@@ -8,6 +8,7 @@ import 'package:harkroom/api/ws.dart';
 import 'package:harkroom/i18n/i18n.dart';
 import 'package:harkroom/main.dart';
 import 'package:harkroom/screens/message_list_screen.dart';
+import 'package:harkroom/screens/message_tile.dart';
 import 'package:harkroom/screens/search_screen.dart';
 import 'package:harkroom/screens/thread_screen.dart';
 import 'package:harkroom/session/recent_search_store.dart';
@@ -61,6 +62,12 @@ class _Server {
   /// 값이 있으면 그 상태로 실패한다.
   int? failWith;
 
+  /// 받은 `POST /dms` 의 accountIds 들.
+  final dmPosts = <List>[];
+
+  /// 값이 있으면 `POST /dms` 답을 그때까지 붙잡는다 — 거듭 누르기·전환 경쟁을 재현한다.
+  Completer<void>? dmGate;
+
   /// 「배포」 를 찾으면 답글 하나가 온다. 그 밖은 0건.
   Map<String, Object?> Function(Map<String, String> q) answer = (q) => {
         'messages': switch (q['q']) {
@@ -87,10 +94,20 @@ class _Server {
           return _json({
             'accounts': [
               {'id': 'a1', 'handle': 'task_manager', 'displayName': 'task_manager', 'kind': 'agent'},
+              {'id': 'a2', 'handle': 'qa_manager', 'displayName': 'qa_manager', 'kind': 'agent'},
             ],
           });
         }
         if (path == '/reads') return _json({'reads': <Object?>[]});
+        // 실서버 모양: DM 은 `/dms`(명단만), 만들기는 `POST /dms {accountIds}` → 201 ChannelRow.
+        if (path == '/dms' && req.method == 'POST') {
+          dmPosts.add((jsonDecode(req.body) as Map)['accountIds'] as List);
+          final g = dmGate;
+          if (g != null) await g.future;
+          return _json({'id': 'd9', 'kind': 'dm', 'name': ''}, 201);
+        }
+        if (path == '/dms') return _json({'dms': <Object?>[]});
+        if (path == '/channels/d9/messages') return _json({'messages': <Object?>[], 'hasMore': false});
         if (path.startsWith('/inbox')) return _json({'entries': <Object?>[]});
         if (path == '/ws-ticket') return _json({'ticket': 'tk'});
         if (path.contains('/agent-models') || path.contains('/auto-mentions')) {
@@ -174,7 +191,7 @@ void main() {
 
     await _type(tester, '배포');
     expect(server.searches, hasLength(1));
-    expect(server.searches.single, {'q': '배포'});
+    expect(server.searches.single, {'q': '배포', 'sort': 'relevance'});
   });
 
   testWidgets('디바운스: 연달아 친 것은 마지막 하나만 보낸다', (tester) async {
@@ -201,14 +218,14 @@ void main() {
     expect(chip.selected, isTrue);
 
     await _type(tester, '없는말');
-    expect(server.searches.last, {'q': '없는말', 'channelId': 'c1'});
+    expect(server.searches.last, {'q': '없는말', 'channelId': 'c1', 'sort': 'relevance'});
     expect(find.text(_t.searchNoResults.replaceFirst('{q}', '없는말')), findsOneWidget);
     // 세 글자라 「한 글자 더」 안내는 없다.
     expect(find.text(_t.searchTwoLetterHint), findsNothing);
 
     await tester.tap(find.byKey(const Key('search-everywhere')));
     await _settle(tester);
-    expect(server.searches.last, {'q': '없는말'});
+    expect(server.searches.last, {'q': '없는말', 'sort': 'relevance'});
     // 이미 전체라 넓힐 곳이 없다.
     expect(find.byKey(const Key('search-everywhere')), findsNothing);
   });
@@ -259,7 +276,7 @@ void main() {
     await _settle(tester);
     expect(find.byKey(const Key('search-scope-thread')), findsOneWidget);
     await _type(tester, '배포');
-    expect(server.searches.last, {'q': '배포', 'channelId': 'c1', 'threadRootId': _root});
+    expect(server.searches.last, {'q': '배포', 'channelId': 'c1', 'threadRootId': _root, 'sort': 'relevance'});
   });
 
   testWidgets('실패는 실패 화면 + [다시 시도], 0건과 다른 말이다', (tester) async {
@@ -307,6 +324,107 @@ void main() {
     await tester.drag(find.byKey(const Key('search-results')), const Offset(0, 500));
     await tester.pump();
     expect(find.byKey(const Key('search-result-00000000-0000-4000-8000-000000000049')), findsOneWidget);
+  });
+
+  group('결과 순서(designer 찾기 정렬 안 A)', () {
+    // 날짜가 섞인 세 줄. 관련도순은 서버가 준 순서 그대로, 최신순은 서버가 날짜 내림차순으로 준다.
+    Map<String, Object?> at(String id, DateTime when) => {..._row(id, 1, body: '배포 $id'), 'createdAt': when.toUtc().toIso8601String()};
+    const a = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const b = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const c = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    final d1 = DateTime(2026, 9, 30, 9, 5);
+    final d2 = DateTime(2026, 10, 1, 14, 30);
+    final d2b = DateTime(2026, 10, 1, 8, 0);
+    _Server sorted() => _Server()
+      ..answer = (q) => {
+            'messages': q['sort'] == 'recent' ? [at(b, d2), at(c, d2b), at(a, d1)] : [at(c, d2b), at(a, d1), at(b, d2)],
+            'hasMore': false,
+          };
+
+    Future<void> pick(WidgetTester tester, SearchSort s) async {
+      await tester.tap(find.byKey(const Key('search-sort')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.byKey(Key('search-sort-${s.name}')));
+      await tester.pump(searchDebounce);
+      await _settle(tester);
+    }
+
+    testWidgets('전체 찾기에도 머리 줄에 「메시지 N개」 와 「관련도순」 이 선다, 기본은 관련도순·날짜 머리 없음', (tester) async {
+      final server = sorted();
+      await _boot(tester, server);
+      await tester.tap(find.byKey(const Key('tab-search')));
+      await _settle(tester);
+      await _type(tester, '배포');
+      expect(server.searches.single['sort'], 'relevance');
+      expect(find.byKey(const Key('search-result-header')), findsOneWidget);
+      expect(find.text(_t.searchCount.replaceFirst('{n}', '3')), findsOneWidget);
+      expect(find.descendant(of: find.byKey(const Key('search-sort')), matching: find.text(_t.searchSortRelevance)), findsOneWidget);
+      // 단추: 누르는 칸 44 이상, 글자는 먹색(fg)·▾ 만 흐리게(designer #1175 nit ①②).
+      expect(tester.getSize(find.byKey(const Key('search-sort-button'))).height, greaterThanOrEqualTo(44));
+      final k = tester.element(find.byKey(const Key('search-sort-button'))).tokens;
+      final label = tester.widget<Text>(
+          find.descendant(of: find.byKey(const Key('search-sort')), matching: find.text(_t.searchSortRelevance)));
+      expect(label.style?.color, k.fg);
+      expect(tester.widget<Icon>(find.descendant(of: find.byKey(const Key('search-sort')), matching: find.byIcon(Icons.arrow_drop_down))).color, k.fgMuted);
+      expect(find.byType(DayDivider), findsNothing, reason: '관련도순은 날짜가 섞여 묶지 않는다');
+      expect(find.textContaining('14:30'), findsNothing, reason: '줄에는 날짜를 둔다');
+    });
+
+    testWidgets('최신순을 고르면 같은 말로 다시 찾고, 날짜 머리로 묶고 줄엔 시각만, 기기에 기억한다', (tester) async {
+      final server = sorted();
+      final store = MemoryRecentSearchStore();
+      final app = await _boot(tester, server, recent: store);
+      await tester.tap(find.byKey(const Key('tab-search')));
+      await _settle(tester);
+      await _type(tester, '배포');
+      await pick(tester, SearchSort.recent);
+      expect(server.searches, hasLength(2));
+      expect(server.searches.last, {'q': '배포', 'sort': 'recent'});
+      expect(app.searchSort, SearchSort.recent);
+      expect(store.sort, 'recent');
+      expect(find.descendant(of: find.byKey(const Key('search-sort')), matching: find.text(_t.searchSortRecent)), findsOneWidget);
+      // b·c 는 같은 날(10/1) — 머리는 b 위에 하나, a(9/30) 위에 하나.
+      expect(find.byKey(const Key('search-day-$b')), findsOneWidget);
+      expect(find.byKey(const Key('search-day-$c')), findsNothing);
+      expect(find.byKey(const Key('search-day-$a')), findsOneWidget);
+      expect(find.textContaining('14:30'), findsOneWidget);
+      expect(find.textContaining('09:05'), findsOneWidget);
+    });
+
+    testWidgets('기억해 둔 최신순으로 연다(범위와 무관)', (tester) async {
+      final server = sorted();
+      final store = MemoryRecentSearchStore()..sort = 'recent';
+      final app = await _boot(tester, server, recent: store);
+      await _openChannel(tester, app);
+      await tester.tap(find.byKey(const Key('channel-search')));
+      await _settle(tester);
+      await _type(tester, '배포');
+      expect(server.searches.last['sort'], 'recent');
+      expect(server.searches.last['channelId'], 'c1');
+    });
+
+    testWidgets('이어 받기는 지금 선 결과의 순서로 묻는다', (tester) async {
+      final server = _Server()
+        ..answer = (q) {
+          final offset = int.tryParse(q['offset'] ?? '') ?? 0;
+          return {
+            'messages': [
+              for (var i = offset; i < offset + 50 && i < 60; i++)
+                _row('00000000-0000-4000-8000-${i.toString().padLeft(12, '0')}', 100 - i, body: '배포 $i'),
+            ],
+            'hasMore': offset == 0,
+          };
+        };
+      await _boot(tester, server, recent: MemoryRecentSearchStore()..sort = 'recent');
+      await tester.tap(find.byKey(const Key('tab-search')));
+      await _settle(tester);
+      await _type(tester, '배포');
+      expect(find.text(_t.searchCountMore.replaceFirst('{n}', '50')), findsOneWidget);
+      await tester.drag(find.byKey(const Key('search-results')), const Offset(0, -6000));
+      await _settle(tester);
+      expect(server.searches.last, {'q': '배포', 'offset': '50', 'sort': 'recent'});
+    });
   });
 
   group('highlightSpans', () {
@@ -359,8 +477,8 @@ void main() {
       final k = tester.element(find.byType(SearchScreen)).tokens;
       expect(chip('search-scope-channel').selected, isTrue);
       expect(chip('search-scope-channel').selectedColor, k.fg);
-      expect(chip('search-scope-channel').labelStyle?.color, k.bg);
-      expect(chip('search-scope-all').labelStyle?.color, k.mute);
+      expect(chip('search-scope-channel').labelStyle?.color, k.surface);
+      expect(chip('search-scope-all').labelStyle?.color, k.fgMuted);
     });
 
     testWidgets('최근 찾은 말: 결과를 열면 남고, 누르면 그 말로 찾고, 지울 수 있다', (tester) async {
@@ -409,6 +527,94 @@ void main() {
       await tester.tap(find.byKey(const Key('search-shortcut-d1')));
       await _settle(tester);
       expect(tester.widget<MessageListScreen>(find.byType(MessageListScreen)).channelId, 'd1');
+    });
+
+    testWidgets('바로 가기: DM 이 없는 사람·에이전트도 서고, 누르면 POST /dms 로 그 DM 을 연다(designer 찾기 F2 n2)', (tester) async {
+      final server = _Server();
+      await _boot(tester, server);
+      await tester.tap(find.byKey(const Key('tab-search')));
+      await _settle(tester);
+      await _type(tester, '@qa');
+      final row = find.byKey(const Key('search-shortcut-person-a2'));
+      expect(row, findsOneWidget);
+      // 나는 바로 가기에 서지 않는다.
+      await _type(tester, 'me');
+      expect(find.byKey(const Key('search-shortcut-person-me-1')), findsNothing);
+      await _type(tester, '@qa');
+      await tester.tap(find.byKey(const Key('search-shortcut-person-a2')));
+      await _settle(tester);
+      expect(server.dmPosts, [
+        ['a2'],
+      ]);
+      expect(tester.widget<MessageListScreen>(find.byType(MessageListScreen)).channelId, 'd9');
+    });
+
+    testWidgets('바로 가기 사람을 거듭 눌러도 POST /dms 는 한 번이다(designer ③ · security L2)', (tester) async {
+      final server = _Server()..dmGate = Completer<void>();
+      await _boot(tester, server);
+      await tester.tap(find.byKey(const Key('tab-search')));
+      await _settle(tester);
+      await _type(tester, '@qa');
+      await tester.tap(find.byKey(const Key('search-shortcut-person-a2')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('search-shortcut-person-a2')));
+      await tester.pump();
+      server.dmGate!.complete();
+      await _settle(tester);
+      expect(server.dmPosts.length, 1);
+      expect(find.byType(MessageListScreen), findsOneWidget);
+    });
+
+    test('DM 을 여는 사이 커뮤니티를 떠나면 그 DM 을 붙이지 않는다(security L1)', () async {
+      final server = _Server()..dmGate = Completer<void>();
+      final app = AppState(
+        sessions: SessionStore.inMemory(
+          seed: jsonEncode({
+            'active': 'me-1',
+            'communities': [
+              {'accountId': 'me-1', 'baseUrl': 'https://h.example.com', 'token': 'tok', 'handle': 'me'},
+            ],
+          }),
+        ),
+        apiFactory: (b, t) => ApiClient(baseUrl: b, token: t, httpClient: server.client),
+        connector: (_) async => _Idle(),
+      );
+      addTearDown(app.dispose);
+      await app.boot();
+      final pending = app.openDmWith('a2');
+      await app.signOutCommunity(app.activeKey!);
+      server.dmGate!.complete();
+      expect(await pending, isNull);
+      expect(app.channels.any((c) => c.id == 'd9'), isFalse);
+    });
+
+    test('로그아웃과 겹친 최근 찾은 말 쓰기는 버린다 — 지운 말이 되살아나지 않는다(security 찾기 F2 r1)', () async {
+      final store = _GatedRecentStore();
+      final server = _Server();
+      final app = AppState(
+        sessions: SessionStore.inMemory(
+          seed: jsonEncode({
+            'active': 'me-1',
+            'communities': [
+              {'accountId': 'me-1', 'baseUrl': 'https://h.example.com', 'token': 'tok', 'handle': 'me'},
+            ],
+          }),
+        ),
+        apiFactory: (b, t) => ApiClient(baseUrl: b, token: t, httpClient: server.client),
+        connector: (_) async => _Idle(),
+        recentSearchStore: store,
+      );
+      addTearDown(app.dispose);
+      await app.boot();
+      final key = app.activeKey!;
+      // 찾기 화면을 열기 전이라 rememberSearch 는 보관본을 읽는다 — 그 읽기를 붙잡아 둔다.
+      store.gate = Completer<void>();
+      final pending = app.rememberSearch('배포');
+      await app.signOutCommunity(key);
+      expect(store.values.containsKey(key), isFalse);
+      store.gate!.complete();
+      await pending;
+      expect(store.values.containsKey(key), isFalse, reason: '로그아웃 뒤에 쓰면 지운 말이 되살아난다');
     });
 
     for (final all in [false, true]) {
@@ -461,4 +667,16 @@ void main() {
       expect(searchExcerpt(long, '없는말'), long);
     });
   });
+}
+
+/// 읽기를 붙잡아 둘 수 있는 보관소 — 로그아웃과 쓰기의 경쟁을 재현한다.
+class _GatedRecentStore extends MemoryRecentSearchStore {
+  Completer<void>? gate;
+
+  @override
+  Future<List<String>> load(String communityKey) async {
+    final g = gate;
+    if (g != null) await g.future;
+    return super.load(communityKey);
+  }
 }

@@ -26,9 +26,11 @@
  * writer 가 되면 lost update 가 조용히 난다. daemon 이 소유하는 것은 **프로세스**이지
  * 세션이 아니다.
  */
+import { readProviderLaneConfig, type ProviderLaneConfig, type ProviderLaneStatus } from './providerLane.js';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 
 import { DAEMON_PROTOCOL_VERSION } from './daemonEndpoint.js';
+import { checkMcpEnvKey, checkMcpStdioCommand, MCP_STDIO_LIMITS } from './mcpStdio.js';
 
 /**
  * 이 프로토콜의 버전 — **`daemonEndpoint` 의 것을 그대로 다시 낸다.**
@@ -94,17 +96,40 @@ export const REQUEST_TYPES = [
   'claudeAccountMove',
   // 사람이 지나야 하는 관문을 그 계정의 터미널에서 고르게 한다(2026-10-01). 이름만 받는다.
   'claudeAccountOpenTerminal',
-  // codex 계정(2026-09-28). claude 와 달리 풀이 없고 `active.json` 이 한 계정을 가리킨다
-  // (`codexAccounts.ts` 머리 주석). 로그인은 브라우저가 localhost 로 돌아오므로 코드 제출이 없다.
-  'codexAccountsList',
-  'codexAccountLoginStart',
+  // codex 로그인 취소(2026-09-28) — 공통 `accountsLoginCancel{codex}` 의 몸통. 로그인은 브라우저가 localhost 로
+  // 돌아오므로 코드 제출이 없다. 옛 `codexAccount{sList,LoginStart,Remove,Activate}`(활성 계정 하나)는 H11d 에서 걷었다.
   'codexAccountLoginCancel',
-  'codexAccountRemove',
-  'codexAccountActivate',
   // 한도 사용률(2026-09-28, 2단계). CLI 먼저, 실패하면 API — 출처는 같다(`operator/src/usageChain.ts`).
   // payload 가 없다 — 어느 계정을 셀지는 디스크가 정한다.
   'claudeAccountsProviderUsage',
   'codexAccountsProviderUsage',
+  // codex 풀(H11b, 2026-12-09). claude 와 같은 풀 꼴 — 아래 하네스 공통 요청이 codex 일 때 여기로 옮겨 간다.
+  'codexPoolsList',
+  'codexPoolsConfigure',
+  'codexPoolLoginStart',
+  'codexPoolMove',
+  'codexPoolAccountRemove',
+  'codexPoolRemove',
+  // 등록부의 나머지 하네스 풀(H11c, 2026-12-10) — opencode·kilo·pi·omp. 하네스는 payload `harness` 로 고른다.
+  'harnessPoolsList',
+  'harnessPoolsConfigure',
+  'harnessPoolLoginStart',
+  'harnessPoolLoginCancel',
+  'harnessPoolMove',
+  'harnessPoolAccountRemove',
+  'harnessPoolRemove',
+  // 하네스 공통 계정 요청(H11a·H11b). payload `harness`(등록부 저장 이름)를 보고 오퍼레이터가 위 하네스별 요청으로
+  // 옮긴다(`socket.rs` `account_request_alias`). 소켓 입구(`parse_request`)는 옮기기 **전** 이름으로 재므로 여기 있어야 한다.
+  'accountsHarnesses',
+  'accountsList',
+  'accountsConfigure',
+  'accountsLoginStart',
+  'accountsLoginSubmit',
+  'accountsLoginCancel',
+  'accountsMove',
+  'accountsRemove',
+  'accountsPoolRemove',
+  'accountsUsage',
   // ── 오퍼레이터 로컬 설정(스펙 2026-09-20 §3 능력) ─────────────────────────────
   //
   // "이 머신이 어떤 에이전트를 돌릴 수 있나"는 `operator.json` 에 있고 그 파일은 오퍼레이터의
@@ -112,6 +137,8 @@ export const REQUEST_TYPES = [
   'operatorAgentsList',
   'operatorAgentSet',
   'operatorAgentRemove',
+  // 전용 제공사 경로(provider lane, `providerLane.ts`). base URL·비밀 **이름**만 오간다 — 값은 보관소에 있다. 사람이 앱에서만 정한다.
+  'operatorAgentProviderLaneSet',
   // 등록(스펙 §3). 앱이 발급한 코드를 이 머신의 오퍼레이터에 넘기면 오퍼레이터가 claim 을 대신
   // 하고 곧바로 그 커뮤니티에 붙는다 — 사람이 터미널을 열거나 오퍼레이터를 다시 띄울 일이 없다.
   'operatorRegister',
@@ -120,12 +147,45 @@ export const REQUEST_TYPES = [
   // env·headers 의 **값을 싣지 않는다**(키만) — 웹뷰가 토큰을 되읽을 길을 만들지 않는다.
   'operatorMcpList',
   'operatorMcpSet',
+  // stdio 정의. 앱에서는 Rust 가 OS 확인창에서 사람의 허락을 받은 뒤에만 이 요청을 보낸다(`mcp_stdio_confirm.rs`).
+  'operatorMcpSetStdio',
   'operatorMcpRemove',
   // 원격 MCP 의 OAuth(2026-09-30). 토큰은 오퍼레이터가 갖고(`operator/src/mcpOAuth.ts`), 소켓으로는
   // **상태만** 오간다 — 앱은 받은 인가 url 을 브라우저로 열 뿐 토큰을 보지 않는다.
   'operatorMcpAuthStart',
   'operatorMcpAuthStatus',
   'operatorMcpAuthForget',
+  // 에이전트 머지 래퍼가 쓸 gh 계정(`operator.json` 의 `merge.ghUser`, 스레드 febe9ff8 P2). 목록은 `gh auth status`
+  // 의 로그인 이름뿐이고 **토큰은 오가지 않는다**. set 은 그 순간 목록에 있는 이름만 받는다(security C7).
+  'operatorMergeGet',
+  'operatorMergeSet',
+  // 그 계정이 그 권한 줄의 저장소·조직에 닿는가(스레드 e085b6a7 시안 상태 A·B·E). 앱이 주는 것은 범위 문자열뿐이고, 토큰은
+  // 오퍼레이터 안에서만 꺼내 쓴다 — 답은 범위 × 로그인 이름 → ok|no|unknown 이다.
+  'operatorMergeCheck',
+  // 작업 폴더 정리(스레드 9e909150). 원장은 이 기기의 것이다(`operator/src/workspaceCleanup.ts`). 사람의 손은 보존·되돌리기·
+  // 삭제 예정에 넣기 셋뿐이고, **바로 지우는 메서드는 없다**(D3·D5 결정) — 지우기는 청소기 회차만 한다.
+  'workspaceCleanupGet',
+  'workspaceCleanupSettingsSet',
+  'workspaceCleanupAct',
+  'workspaceCleanupSweep',
+  // 같은 머신의 터미널 직결(R1 PR-3, 스레드 8d233406). 러너 PTY 바이트를 서버를 거치지 않고 이 소켓으로 받고 보낸다
+  // (`operator/src/localTerminal.ts`). **소켓 토큰은 허가가 아니다**(같은 uid 의 에이전트도 읽는다) — 구독은 서버가 내린
+  // 열람 키, 입력·크기는 서버가 내린 writer 키로만 연다. 판정은 서버에 남는다. 같은 토큰을 가진 CLI 도 이 말을 그대로 쓴다.
+  // `terminalIsLocal` 은 한 sessionId 가 이 머신 것인지만 답한다 — 세션 목록은 내주지 않는다.
+  'terminalIsLocal',
+  'terminalSubscribe',
+  'terminalUnsubscribe',
+  'terminalInput',
+  'terminalResize',
+  // 오퍼레이터 ↔ 서버 링크 상태(안 A). 끊긴 도중에 앱이 켜져도 첫 값을 받게 `serverLinkGet`, 카드의 [지금 다시 시도]가
+  // `serverLinkRetryNow`(재접속 대기를 건너뛴다). 바뀔 때마다는 `serverLinkState` 이벤트로 온다.
+  'serverLinkGet',
+  'serverLinkRetryNow',
+  // 붙어 있는 러너들의 announce(세션·caps)를 서버에 다시 낸다 — 읽기 전용 gate 창의 [다시 연결]. `{ resynced }`.
+  'relayResync',
+  // 오퍼레이터를 내린다(W2a-3). Windows 에는 SIGTERM 이 없어 앱이 이 요청으로 내린다 — 답을 먼저 쓰고 진행 중인 로그인을
+  // 거둔 뒤 끝난다. 토큰으로 인증한 app role 접속만 받는다(러너 role 접속은 링크로 넘어가 이 요청에 닿지 않는다).
+  'operatorShutdown',
 ] as const;
 export type DaemonRequestType = (typeof REQUEST_TYPES)[number];
 
@@ -186,8 +246,38 @@ export interface DaemonEventMessage {
  * 로그인 출력이 **응답이 아니라 이벤트**인 이유: `claude auth login` 은 URL 을 찍고 사람이
  * 브라우저를 다녀오는 동안 기다린다 — 요청 하나에 대한 답으로 담을 수 없는 길이의 시간이다.
  */
-export const EVENT_NAMES = ['runnerExit', 'claudeLoginOutput', 'codexLoginOutput'] as const;
+export const EVENT_NAMES = ['runnerExit', 'claudeLoginOutput', 'codexLoginOutput', 'terminalOutput', 'terminalEnded', 'serverLinkState', 'localAccess'] as const;
 export type DaemonEventName = (typeof EVENT_NAMES)[number];
+
+/**
+ * `localAccess` 이벤트의 몸 — 이 커뮤니티의 요청을 오퍼레이터의 직접 연결로 보낼 수 있는지. `up` 이 거짓이면 https 로 간다.
+ * 앱(Rust)이 `127.0.0.1` 포트를 쥐고, 받은 접속 하나마다 소켓에 `role: 'local'` hello 로 붙어 바이트를 넘긴다.
+ */
+export interface LocalAccessEvent {
+  baseUrl: string;
+  up: boolean;
+}
+
+/**
+ * 오퍼레이터가 서버에 붙지 못한 까닭(안 A). 오퍼레이터가 접속 오류를 이 낱말로 접어 넘기고 **원문 오류는 싣지 않는다**.
+ * `dns` 주소 풀이 실패 · `offline` 네트워크 없음 · `closed` 연결이 끊김 · `refused` 서버가 받지 않음 ·
+ * `tls` 보안 연결 실패 · `auth` 오퍼레이터 인증 거절 · `other` 그 밖.
+ */
+export const SERVER_LINK_REASONS = ['dns', 'offline', 'closed', 'refused', 'tls', 'auth', 'other'] as const;
+export type ServerLinkReason = (typeof SERVER_LINK_REASONS)[number];
+
+/** `serverLinkState` 이벤트·`serverLinkGet` 응답의 몸. 시각은 epoch ms. 붙어 있으면 `reason`·`downSinceMs` 는 null 이다. */
+export interface ServerLinkState {
+  state: 'up' | 'down';
+  reason: ServerLinkReason | null;
+  closeCode: number | null;
+  host: string;
+  downSinceMs: number | null;
+  lastUpMs: number | null;
+  /** 끊긴 뒤 실패한 접속 시도 수(붙으면 0). */
+  attempts: number;
+  nextRetryAtMs: number | null;
+}
 
 /**
  * 실패의 갈래. **코드가 사유이고, 메시지는 사람이 읽는 덧말이다**(`#368`).
@@ -573,6 +663,10 @@ export interface RunnerInfo {
    * 무엇을 아는지와 무엇을 모르는지를 말할 뿐이고, 화면 문구는 `#443` 의 몫이다.
    */
   adopted: boolean;
+  /** 이 러너를 띄운 구현(B4-5c, `"node"`·`"rust"`). 옛 오퍼레이터·채택한 러너는 싣지 않는다. */
+  runnerImpl?: 'node' | 'rust';
+  /** 에이전트가 `rust` 를 청했는데 node 로 떨어뜨린 이유(`rust_needs_account_pool`·`rust_needs_provider_lane`·`rust_runner_missing`). */
+  runnerFallback?: string;
 }
 
 export interface ListRunnersResult {
@@ -634,8 +728,35 @@ export interface OperatorAgentsListResult {
    * 아직 모르면 null: 한 번도 붙지 못한 옛 설정이다.
    */
   communities: { baseUrl: string; registered: boolean; operatorId: string | null; agents: Record<string, OperatorLocalAgent> }[];
+  /**
+   * API 키 연결 에이전트의 마지막 키 받기 결과(에이전트 id → 상태, `providerLane.ts::ProviderLaneStatus`). 오퍼레이터 메모리에만
+   * 있어 재기동하면 비어 있다. 옛 오퍼레이터는 싣지 않는다.
+   */
+  laneStatus?: Record<string, ProviderLaneStatus>;
+  /**
+   * 에이전트별 「적용 대기」(C1) — 지금 러너의 API 키 연결 모드가 설정과 달라 오퍼레이터가 새 턴을 막고 있다(러너가 도는 턴을 끝내고
+   * 다시 뜨기 전). 오퍼레이터 턴 자리 문과 **같은 판정**이다 — 앱은 이 값만 쓴다. 이 머신에 배정된 에이전트만 실린다. 옛 오퍼레이터는 싣지 않는다.
+   */
+  lanePending?: Record<string, boolean>;
 }
-export interface OperatorLocalAgent { workingDir?: string; claudePool?: string }
+export interface OperatorLocalAgent {
+  workingDir?: string;
+  claudePool?: string;
+  /** 전용 제공사 경로(`providerLane.ts`). `operatorAgentSet` 은 이 칸을 건드리지 않는다 — `operatorAgentProviderLaneSet` 만 쓴다. */
+  providerLane?: ProviderLaneConfig;
+}
+
+/** `operatorAgentProviderLaneSet` — `lane: null` 이면 뺀다. */
+export function readOperatorAgentProviderLanePayload(payload: unknown): { baseUrl: string; agentId: string; lane: ProviderLaneConfig | null } | DaemonError {
+  const p = payload as { baseUrl?: unknown; agentId?: unknown; lane?: unknown } | null;
+  if (!p || typeof p.baseUrl !== 'string' || !p.baseUrl || typeof p.agentId !== 'string' || !p.agentId) {
+    return daemonError('bad-payload', 'operatorAgentProviderLaneSet 에는 baseUrl·agentId 가 필요하다');
+  }
+  if (p.lane === null) return { baseUrl: p.baseUrl, agentId: p.agentId, lane: null };
+  const lane = readProviderLaneConfig(p.lane);
+  if (!lane) return daemonError('bad-payload', 'lane 은 { baseUrl: https URL, secretName: 비밀 이름 } 이어야 한다');
+  return { baseUrl: p.baseUrl, agentId: p.agentId, lane };
+}
 
 export function readOperatorAgentSetPayload(payload: unknown): { baseUrl: string; agentId: string; config: OperatorLocalAgent } | DaemonError {
   const p = payload as { baseUrl?: unknown; agentId?: unknown; config?: unknown } | null;
@@ -658,9 +779,8 @@ export function readOperatorAgentSetPayload(payload: unknown): { baseUrl: string
 
 /** 이 머신의 MCP 정의 — claude `mcpServers` 한 항목과 같은 모양. `oauth` 는 claude 가 그대로 읽는다. */
 export interface OperatorMcpRemoteDefinition { type: 'http' | 'sse'; url: string; headers?: Record<string, string>; oauth?: { clientId?: string; callbackPort?: number } }
-export type OperatorMcpDefinition =
-  | { type?: 'stdio'; command: string; args?: string[]; env?: Record<string, string> }
-  | OperatorMcpRemoteDefinition;
+export interface OperatorMcpStdioDefinition { type?: 'stdio'; command: string; args?: string[]; env?: Record<string, string> }
+export type OperatorMcpDefinition = OperatorMcpStdioDefinition | OperatorMcpRemoteDefinition;
 
 /**
  * `operatorMcpList` 의 한 줄. `source` 는 정의가 어디서 왔나 — `operator` 는 앱이 고칠 수 있는
@@ -676,6 +796,10 @@ export interface OperatorMcpEntry {
   envKeys: string[];
   headerKeys: string[];
   oauth: boolean;
+  /** 정의의 `oauth.clientId`(공개 값). 없으면 동적 등록·공용 클라이언트. */
+  oauthClientId?: string;
+  /** 정의의 `oauth.callbackPort`(공개 값) — 앱이 편집할 때 손으로 넣은 포트를 지킨다(MCP 설정 v2 PR3). */
+  oauthCallbackPort?: number;
   /** 오퍼레이터가 든 OAuth 토큰의 상태(원격 정의만). 없으면 옛 오퍼레이터 — 모른다. */
   auth?: OperatorMcpAuthState;
 }
@@ -687,7 +811,8 @@ export interface OperatorMcpEntry {
 export type OperatorMcpAuthState =
   | { state: 'none' }
   | { state: 'pending' }
-  | { state: 'ok'; expiresAt?: number }
+  /** `at` 은 지금 토큰을 받은 때(ms, 인증·refresh). 옛 오퍼레이터는 싣지 않는다. */
+  | { state: 'ok'; expiresAt?: number; at?: number }
   | { state: 'expired' }
   /**
    * MCP 서버가 토큰을 거절했고 즉시 refresh 한 것도 거절됐다(2026-10-01). `at` 은 그때(ms),
@@ -730,26 +855,184 @@ export function readOperatorMcpSetPayload(payload: unknown): { name: string; def
     const def: OperatorMcpRemoteDefinition = { type: d.type, url: d.url.trim() };
     if (d.headers && Object.keys(d.headers).length) def.headers = d.headers as Record<string, string>;
     if (d.oauth !== undefined) {
-      const o = d.oauth as { clientId?: unknown; callbackPort?: unknown } | null;
+      const o = d.oauth as { clientId?: unknown; callbackPort?: unknown; clientSecret?: unknown } | null;
       if (!o || typeof o !== 'object') return daemonError('bad-payload', 'oauth 는 객체여야 한다');
       if (o.clientId !== undefined && typeof o.clientId !== 'string') return daemonError('bad-payload', 'oauth.clientId 는 문자열이어야 한다');
       if (o.callbackPort !== undefined && !(Number.isInteger(o.callbackPort) && (o.callbackPort as number) > 0 && (o.callbackPort as number) < 65536)) {
         return daemonError('bad-payload', 'oauth.callbackPort 는 1~65535 정수여야 한다');
       }
-      def.oauth = { ...(o.clientId ? { clientId: o.clientId as string } : {}), ...(o.callbackPort ? { callbackPort: o.callbackPort as number } : {}) };
+      // client secret 은 받지 않는다 — 정의 파일·러너 설정에 실리는 값이라 비밀을 둘 자리가 아니다.
+      // 전용 Slack 앱은 PKCE 공개 클라이언트로 쓴다(2026-10-21).
+      if (o.clientSecret !== undefined) return daemonError('bad-payload', 'oauth.clientSecret 은 받지 않는다 — PKCE 공개 클라이언트의 clientId 만 넣는다');
+      const clientId = typeof o.clientId === 'string' ? o.clientId.trim() : '';
+      def.oauth = { ...(clientId ? { clientId } : {}), ...(o.callbackPort ? { callbackPort: o.callbackPort as number } : {}) };
     }
     return { name, definition: def };
   }
-  // stdio 정의는 **소켓으로 받지 않는다**(#431). 그 command 는 에이전트 턴이 그대로 실행한다 —
-  // 웹뷰가 채우게 두면 "웹뷰는 프로그램·인자를 고르지 못한다"는 경계에 옆문이 난다. stdio 는
-  // 사람이 `mcp-servers.json`·`~/.claude.json` 에 손으로 적는다(목록에는 보인다).
-  return daemonError('bad-payload', '앱에서는 http·sse 정의만 넣는다 — stdio 는 mcp-servers.json 에 손으로 적는다');
+  // 이 요청으로는 stdio 를 받지 않는다(#431). 그 command 는 에이전트 턴이 그대로 실행한다 — 웹뷰가 바로 채우게 두면
+  // "웹뷰는 프로그램·인자를 고르지 못한다"는 경계에 옆문이 난다. stdio 는 `operatorMcpSetStdio` 로만 들어오고, 앱에서
+  // 그 요청은 Rust 가 OS 확인창에서 사람의 허락을 받은 뒤에만 나간다(`mcp_stdio_confirm.rs`).
+  return daemonError('bad-payload', 'operatorMcpSet 은 http·sse 정의만 받는다 — stdio 는 operatorMcpSetStdio 로 넣는다');
+}
+
+/** `keepEnv` 는 값을 다시 넣지 않고 지금 값을 둘 env 이름들이다 — 목록이 값을 돌려주지 않으므로 편집에 필요하다. */
+export function readOperatorMcpSetStdioPayload(payload: unknown): { name: string; definition: OperatorMcpStdioDefinition; keepEnv: string[] } | DaemonError {
+  const p = payload as { name?: unknown; command?: unknown; args?: unknown; env?: unknown; keepEnv?: unknown } | null;
+  if (!p) return daemonError('bad-payload', 'operatorMcpSetStdio 에는 name·command 가 필요하다');
+  const name = readMcpName(p.name, 'operatorMcpSetStdio');
+  if (typeof name !== 'string') return name;
+  if (typeof p.command !== 'string') return daemonError('bad-payload', 'command 는 문자열이어야 한다');
+  const args = p.args ?? [];
+  if (!Array.isArray(args) || !args.every((a) => typeof a === 'string')) return daemonError('bad-payload', 'args 는 문자열 배열이어야 한다');
+  const problem = checkMcpStdioCommand(p.command, args as string[]);
+  if (problem) return daemonError('bad-payload', `명령·인자를 받을 수 없다: ${problem}`);
+  const env = p.env ?? {};
+  if (!isStringRecord(env)) return daemonError('bad-payload', 'env 는 문자열 표여야 한다');
+  const keepEnv = p.keepEnv ?? [];
+  if (!Array.isArray(keepEnv) || !keepEnv.every((k) => typeof k === 'string')) return daemonError('bad-payload', 'keepEnv 는 문자열 배열이어야 한다');
+  if (Object.keys(env).length + keepEnv.length > MCP_STDIO_LIMITS.envs) return daemonError('bad-payload', `env 는 ${MCP_STDIO_LIMITS.envs}개까지다`);
+  for (const [key, value] of Object.entries(env)) {
+    const bad = checkMcpEnvKey(key);
+    if (bad) return daemonError('bad-payload', `env ${key} 를 받을 수 없다: ${bad}`);
+    if (value.length > MCP_STDIO_LIMITS.envValue || value.includes('\0')) return daemonError('bad-payload', `env ${key} 의 값을 받을 수 없다`);
+  }
+  // 그대로 둘 이름은 사람이 전에 적은 값이라 코드 적재 변수도 막지 않는다 — 있는 이름인지는 포트가 파일에서 잰다.
+  for (const key of keepEnv as string[]) if (checkMcpEnvKey(key) === 'env-key' || key in env) return daemonError('bad-payload', `keepEnv ${key} 를 받을 수 없다`);
+  const definition: OperatorMcpStdioDefinition = { type: 'stdio', command: p.command };
+  if ((args as string[]).length) definition.args = [...(args as string[])];
+  if (Object.keys(env).length) definition.env = { ...env };
+  return { name, definition, keepEnv: [...(keepEnv as string[])] };
 }
 
 export function readOperatorMcpRemovePayload(payload: unknown): { name: string } | DaemonError {
   const p = payload as { name?: unknown } | null;
   const name = readMcpName(p?.name, 'operatorMcpRemove');
   return typeof name === 'string' ? { name } : name;
+}
+
+/** gh 에 로그인된 계정 하나 — `gh auth status --json hosts` 의 github.com 항목에서 이름과 활성 여부만 옮긴다. */
+export interface OperatorGhAccount { login: string; active: boolean }
+
+/**
+ * 머지 래퍼의 gh 계정 상태(`operatorMergeGet`·`operatorMergeSet` 의 답).
+ * - `ghUser`: `operator.json` 의 `merge.ghUser`. 없으면 null — 그때 래퍼는 머지하지 않는다(`no_gh_user`).
+ * - `accounts`: 이 머신의 gh 로그인 목록. gh 가 없거나 답이 깨졌으면 null 이고 `accountsError` 에 까닭.
+ * - `host`: 이 값이 어느 기기의 것인지(security C8) — 화면이 함께 보인다.
+ */
+export interface OperatorMergeState {
+  ghUser: string | null;
+  /**
+   * 머지 권한 줄마다 고른 계정 — 키는 `owner/name`·`owner/*`(소문자). null 이면 아직 옮기기 전이다(그때만 `ghUser` 가
+   * 쓰인다). 옮긴 뒤로는 줄에 계정이 없으면 그 줄로는 머지하지 않는다(`no_gh_user`).
+   */
+  byScope: Record<string, string> | null;
+  accounts: OperatorGhAccount[] | null;
+  accountsError?: string;
+  host: string;
+}
+
+/** GitHub 로그인 이름 모양 — `turnMerge.ts` 의 `tokenFor` 가 받는 것과 같다. */
+export const GH_LOGIN_RE = /^[A-Za-z0-9-]{1,39}$/;
+
+/** 머지 권한 줄의 범위 — `owner/name` 또는 조직 전체 `owner/*`. 서버 grant scope 에서 `repo:` 를 뗀 모양이다. */
+// 저장소 칸이 `.`·`..` 이면 gh API 경로(`repos/<owner>/<name>/…`)가 위로 올라간다 — GitHub 도 그 이름을 받지 않는다(s21d).
+export const MERGE_SCOPE_RE = /^[a-z0-9][a-z0-9._-]{0,99}\/(?:\*|(?!\.{1,2}$)[a-z0-9._-]{1,100})$/;
+
+export type OperatorMergeSetPayload =
+  /** 옛 기기 기본값(`merge.ghUser`). 옮긴 뒤에는 쓰이지 않는다. */
+  | { ghUser: string | null }
+  /** 줄 하나의 계정. `ghUser: null` 은 그 줄의 지정을 지운다. */
+  | { scope: string; ghUser: string | null }
+  /** 옛 `merge.ghUser` 를 이 줄들에 한 번 복사하고 지운다(이미 고른 줄은 그대로). 이미 옮겼으면 아무것도 안 한다. */
+  | { migrate: string[] };
+
+/** 닿음 확인 결과 — `ok` 쓸 수 있음 · `no` 닿지 않음(404·쓰기 권한 없음) · `unknown` 확인 못 함(read:org 부족·네트워크 등). */
+export type OperatorMergeReach = 'ok' | 'no' | 'unknown';
+
+/** `operatorMergeCheck` 의 답 — 범위마다, 이 기기 gh 에 로그인된 계정마다. `checkedAt` 은 그 값을 잰 시각(10분 캐시). */
+export interface OperatorMergeCheckResult {
+  reach: Record<string, Record<string, { status: OperatorMergeReach; checkedAt: string }>>;
+}
+
+/** 범위 목록만 받는다(200개까지). 어느 계정으로 잴지는 오퍼레이터가 그 순간의 `gh auth status` 로 정한다. */
+export function readOperatorMergeCheckPayload(payload: unknown): { scopes: string[] } | DaemonError {
+  const p = payload as { scopes?: unknown } | null;
+  if (!p || typeof p !== 'object' || !Array.isArray(p.scopes) || p.scopes.length > 200) {
+    return daemonError('bad-payload', 'operatorMergeCheck 에는 scopes 배열이 필요하다(200개까지)');
+  }
+  const scopes: string[] = [];
+  for (const v of p.scopes) {
+    const s = readMergeScope(v);
+    if (!s) return daemonError('bad-payload', 'scopes 의 항목은 owner/name 이나 owner/* 여야 한다');
+    if (!scopes.includes(s)) scopes.push(s);
+  }
+  return { scopes };
+}
+
+function readMergeScope(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const s = v.toLowerCase();
+  return MERGE_SCOPE_RE.test(s) ? s : null;
+}
+
+/** `ghUser: null` 은 지우기다. 목록에 있는지는 오퍼레이터가 그 순간의 gh 로 다시 잰다. */
+export function readOperatorMergeSetPayload(payload: unknown): OperatorMergeSetPayload | DaemonError {
+  const p = payload as { ghUser?: unknown; scope?: unknown; migrate?: unknown } | null;
+  if (!p || typeof p !== 'object') return daemonError('bad-payload', 'operatorMergeSet 에는 ghUser 나 migrate 가 필요하다');
+  if ('migrate' in p) {
+    if (!Array.isArray(p.migrate) || p.migrate.length > 200) return daemonError('bad-payload', 'migrate 는 범위 배열이어야 한다(200개까지)');
+    const scopes: string[] = [];
+    for (const v of p.migrate) {
+      const s = readMergeScope(v);
+      if (!s) return daemonError('bad-payload', 'migrate 의 항목은 owner/name 이나 owner/* 여야 한다');
+      if (!scopes.includes(s)) scopes.push(s);
+    }
+    return { migrate: scopes };
+  }
+  if (!('ghUser' in p)) return daemonError('bad-payload', 'operatorMergeSet 에는 ghUser 가 필요하다(지우려면 null)');
+  let ghUser: string | null = null;
+  if (p.ghUser !== null) {
+    if (typeof p.ghUser !== 'string' || !GH_LOGIN_RE.test(p.ghUser)) return daemonError('bad-payload', 'ghUser 는 GitHub 로그인 이름이어야 한다');
+    ghUser = p.ghUser;
+  }
+  if (p.scope === undefined) return { ghUser };
+  const scope = readMergeScope(p.scope);
+  if (!scope) return daemonError('bad-payload', 'scope 는 owner/name 이나 owner/* 여야 한다');
+  return { scope, ghUser };
+}
+
+/** `workspaceCleanupSettingsSet` — 둘 다 선택이다. graceDays 는 1~30 으로 자른다. */
+export function readWorkspaceCleanupSettingsPayload(payload: unknown): { enabled?: boolean; graceDays?: number } | DaemonError {
+  const p = payload as { enabled?: unknown; graceDays?: unknown } | null;
+  if (!p || typeof p !== 'object') return daemonError('bad-payload', 'workspaceCleanupSettingsSet 에는 enabled 나 graceDays 가 필요하다');
+  const out: { enabled?: boolean; graceDays?: number } = {};
+  if (p.enabled !== undefined) {
+    if (typeof p.enabled !== 'boolean') return daemonError('bad-payload', 'enabled 는 boolean 이어야 한다');
+    out.enabled = p.enabled;
+  }
+  if (p.graceDays !== undefined) {
+    if (typeof p.graceDays !== 'number' || !Number.isInteger(p.graceDays)) return daemonError('bad-payload', 'graceDays 는 정수여야 한다');
+    out.graceDays = p.graceDays;
+  }
+  if (out.enabled === undefined && out.graceDays === undefined) return daemonError('bad-payload', 'enabled 나 graceDays 가 필요하다');
+  return out;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * `workspaceCleanupAct` — 항목은 원장의 경로로 가리키고(원장에 없는 경로는 오퍼레이터가 거절한다), `by` 는 누른 사람의
+ * 계정 id 다(화면의 「누가 보존」). 이름이 아니라 id 다 — 이름은 바뀐다.
+ */
+/** 사람의 손: 보존·되돌리기·삭제 예정에 넣기·「지금 정리」(삭제 예정인 것을 기한 전에 — 지우기 직전 검사는 그대로). */
+export type WorkspaceCleanupAction = 'keep' | 'unkeep' | 'list' | 'deleteNow';
+
+export function readWorkspaceCleanupActPayload(payload: unknown): { path: string; action: WorkspaceCleanupAction; by: string } | DaemonError {
+  const p = payload as { path?: unknown; action?: unknown; by?: unknown } | null;
+  if (!p || typeof p.path !== 'string' || !p.path.startsWith('/')) return daemonError('bad-payload', 'path 는 원장의 절대 경로여야 한다');
+  if (p.action !== 'keep' && p.action !== 'unkeep' && p.action !== 'list' && p.action !== 'deleteNow') return daemonError('bad-payload', 'action 은 keep·unkeep·list·deleteNow 중 하나다');
+  if (typeof p.by !== 'string' || !UUID_RE.test(p.by)) return daemonError('bad-payload', 'by 는 계정 id 여야 한다');
+  return { path: p.path, action: p.action, by: p.by };
 }
 
 export interface OperatorRegisterResult {
@@ -920,29 +1203,6 @@ export interface CodexAuthStatus {
   signedInAtMs?: number;
 }
 
-export interface CodexAccountView {
-  name: string;
-  status: CodexAuthStatus;
-}
-
-export interface CodexAccountsSnapshot {
-  root: string;
-  /** 지금 러너가 쓰는 계정. `null` = 시스템 기본 로그인(`~/.codex`). */
-  active: string | null;
-  /** 시스템 기본 로그인의 상태. 관리 계정이 없을 때 화면의 "시스템 기본값" 줄이 이것이다. */
-  system: CodexAuthStatus;
-  accounts: CodexAccountView[];
-}
-
-export interface CodexAccountRef {
-  account: string;
-}
-
-/** `account: null` 이면 시스템 기본으로 돌린다. */
-export interface CodexAccountActivateParams {
-  account: string | null;
-}
-
 export interface CodexLoginEvent {
   loginId: string;
   url?: string;
@@ -963,7 +1223,7 @@ export interface ProviderUsageWindow {
 export interface ProviderAccountUsage {
   /** claude 는 계정 이름, codex 는 계정 이름 또는 `''`(시스템 기본 로그인). */
   account: string;
-  /** claude 만. 평평한 구조면 `''`. */
+  /** 계정이 든 풀. 평평한 구조면 `''`, codex 의 시스템 기본 로그인이면 없다. */
   pool?: string;
   /** 어떻게 읽었나(진단용). `cli` = 하네스 CLI, `api` = 같은 공급자 API 를 직접. 출처는 같다. */
   source?: 'cli' | 'api';
@@ -980,6 +1240,17 @@ export interface ProviderAccountUsage {
    * 사람이 읽는 문장이 아니다 — 화면이 i18n 으로 고른다. 토큰·URL 은 여기에 싣지 않는다.
    */
   error?: string;
+}
+
+/**
+ * 사용량 요청(`claudeAccountsProviderUsage`·`codexAccountsProviderUsage`)의 payload(2026-10-09).
+ * 비우면 지금처럼 캐시(SWR) 값을 곧바로 준다. `force` = 사람이 [Refresh usage] 를 눌렀다 — 캐시를 건너뛰고
+ * 새로 잰 값을 기다린다. `account`(+claude 는 `pool`)를 주면 **그 계정만** 새로 재고 나머지는 캐시 값이다.
+ */
+export interface ProviderUsageRequest {
+  force?: boolean;
+  pool?: string;
+  account?: string;
 }
 
 export interface ProviderUsageSnapshot {

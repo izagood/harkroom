@@ -8,6 +8,7 @@ import { Identity } from '../Identity';
 import { Button } from './primitives';
 import { TeamMemberPicker } from './TeamMemberPicker';
 import { useT } from '../../i18n/useT';
+import { errorText } from '../../lib/errorText';
 
 /**
  * 팀 이름 문법. **`HANDLE_PATTERN` 을 그대로 쓴다** — 팀 이름은 계정 handle 과 같은
@@ -150,7 +151,7 @@ export function TeamDetail({ team, agents, onBack, onChanged }: {
       await getController().updateTeam(team.id, next);
       onChanged({ deleted: false });
     } catch (e) {
-      setError(e instanceof Error ? e.message : t('agents.teams.renameFailed'));
+      setError(errorText(e, t, t('agents.teams.renameFailed')));
     } finally { setBusy(false); }
   };
 
@@ -162,7 +163,7 @@ export function TeamDetail({ team, agents, onBack, onChanged }: {
       setConfirmDelete(false);
       onChanged({ deleted: true });
     } catch (e) {
-      setError(e instanceof Error ? e.message : t('agents.teams.deleteFailed'));
+      setError(errorText(e, t, t('agents.teams.deleteFailed')));
     } finally { setBusy(false); }
   };
 
@@ -181,7 +182,7 @@ export function TeamDetail({ team, agents, onBack, onChanged }: {
       setLead(row.leadAccountId);
       onChanged({ deleted: false });
     } catch (e) {
-      setError(e instanceof Error ? e.message : t('agents.teams.leadFailed'));
+      setError(errorText(e, t, t('agents.teams.leadFailed')));
     } finally { setBusy(false); }
   };
 
@@ -195,7 +196,7 @@ export function TeamDetail({ team, agents, onBack, onChanged }: {
       // 바뀌었으면 목록도 다시 읽어야 그 수가 맞는다(`TeamGrid` 의 그 주석).
       onChanged({ deleted: false });
     } catch (e) {
-      setError(e instanceof Error ? e.message : t('agents.teams.memberAddFailed'));
+      setError(errorText(e, t, t('agents.teams.memberAddFailed')));
     } finally { setBusy(false); }
   };
 
@@ -207,7 +208,7 @@ export function TeamDetail({ team, agents, onBack, onChanged }: {
       setMembers(m);
       onChanged({ deleted: false });
     } catch (e) {
-      setError(e instanceof Error ? e.message : t('agents.teams.memberRemoveFailed'));
+      setError(errorText(e, t, t('agents.teams.memberRemoveFailed')));
     } finally { setBusy(false); }
   };
 
@@ -221,18 +222,18 @@ export function TeamDetail({ team, agents, onBack, onChanged }: {
             격자에서 열리므로 돌아가는 길이 다르게 생기면 사람이 그것을 배워야 한다. */}
         <button
           data-testid="team-back"
-          className="rounded px-1.5 py-0.5 text-body text-fg-muted hover:bg-surface-hover"
+          className="rounded-row px-1.5 py-0.5 text-body text-fg-muted hover:bg-surface-hover"
           onClick={onBack}
         >
           {t('agents.teams.back')}
         </button>
-        <h2 className="text-name font-bold">@{team.name}</h2>
+        <h2 className="text-name font-semibold">@{team.name}</h2>
       </header>
 
       <div className="w-full max-w-2xl flex-1 space-y-4 overflow-y-auto p-5">
         {error && <p role="alert" className="text-meta text-danger">{error}</p>}
 
-        <div className="rounded border border-border p-3">
+        <div className="rounded-row border border-border p-3">
           <div className="text-meta font-medium text-fg-muted">{t('agents.teams.nameHeading')}</div>
           {/*
             ## **이름의 뜻을 말한다** (문서 4단계)
@@ -250,7 +251,7 @@ export function TeamDetail({ team, agents, onBack, onChanged }: {
             함께 깬다는 것을 알고 정해야 하고, 그 경고가 입력칸 위에 있으면 사람이 칸을
             채우기 전에 읽고 잊는다.
 
-            **`Handle Groups` 를 여기서 가리킨다.** 문서가 그 관계를 *"이 문서가 정하지 않는
+            **「멤버와 그룹」의 그룹 를 여기서 가리킨다.** 문서가 그 관계를 *"이 문서가 정하지 않는
             열린 결정"* 으로 남겼고 코디네이터가 갈라 두기로 정했다 — 그러면 남는 일은
             *"각 화면이 서로를 가리키는 것"* 이다(문서가 적은 그 선택지). 이 자리인 근거는
             위 문단과 같다: 두 장치를 혼동하는 순간이 **이름을 정하는 순간**이다. 같은
@@ -265,14 +266,14 @@ export function TeamDetail({ team, agents, onBack, onChanged }: {
           <div className="mt-2 flex gap-2">
             <input
               aria-label={t('agents.teams.nameEdit')}
-              className="flex-1 rounded border border-border bg-field px-3 py-2"
+              className="flex-1 rounded-row border border-border bg-field px-3 py-2"
               value={editName}
               onChange={(e) => { setEditName(e.target.value); setError(null); }}
               disabled={!isAdmin}
             />
             {isAdmin && (
               <Button
-                variant="primary"
+                variant="solid"
                 disabled={busy || editName.trim() === team.name}
                 onClick={() => void submitEdit()}
               >
@@ -298,14 +299,13 @@ export function TeamDetail({ team, agents, onBack, onChanged }: {
           />
         )}
 
-        <div className="rounded border border-border p-3">
+        <div className="rounded-row border border-border p-3">
           <div className="text-meta font-medium text-fg-muted">{t('agents.teams.membersHeading')}</div>
           {/*
             **팀장의 뜻을 여기서 한 번 말한다.** 배지만 두면 그것이 무엇을 바꾸는지 아무도
-            모르고, 지금은 실제로 **아무것도 바꾸지 않는다** — 팀 멘션은 여전히 명단
-            전체를 깨운다(`services/messages.ts`). 그 사실을 적지 않으면 팀장을 세운 사람은
-            창구가 하나로 좁혀졌다고 믿고 팀을 부른다. 라우팅이 이 값을 읽는 날 이 문장이
-            바뀌는 자리다.
+            모른다. 팀장은 **창구**다 — `@팀` 을 부르면 팀장 하나만 깨어난다.
+            권한이 아니다: 팀장이 팀원을 부를 때도 호출 범위를 건너뛰지 않는다. 그래서
+            "일을 나눠 주는 자리"처럼 권한으로 읽히는 말은 여기 두지 않는다.
           */}
           <p data-testid="team-lead-note" className="mt-1 text-meta text-fg-subtle">
             {t('agents.teams.leadNote')}
@@ -342,7 +342,7 @@ export function TeamDetail({ team, agents, onBack, onChanged }: {
               <div
                 key={m.accountId}
                 data-testid={`team-member-${m.handle}`}
-                className="flex items-center gap-2 rounded bg-surface px-2 py-1.5"
+                className="flex items-center gap-2 rounded-row bg-surface px-2 py-1.5"
               >
                 <Identity account={accounts[m.accountId]} className="h-8 w-8 text-sm" variant="avatar" />
                 {/* 팀원 이름도 상자 안의 단(11px)이다 — 옆의 `(비활성)`·`빼기` 가 이미 그
@@ -365,7 +365,7 @@ export function TeamDetail({ team, agents, onBack, onChanged }: {
                 {lead === m.accountId && (
                   <span
                     data-testid={`team-lead-badge-${m.handle}`}
-                    className="shrink-0 rounded bg-accent-surface px-1.5 py-0.5 text-meta font-medium text-accent"
+                    className="shrink-0 rounded-row bg-accent-surface px-1.5 py-0.5 text-meta font-medium text-accent"
                   >
                     {t('agents.teams.lead')}
                   </span>
@@ -432,7 +432,7 @@ export function TeamDetail({ team, agents, onBack, onChanged }: {
         </div>
 
         {isAdmin && (
-          <div className="rounded border border-danger-border p-3">
+          <div className="rounded-row border border-danger-border p-3">
             <div className="text-meta font-medium text-danger">{t('agents.teams.deleteHeading')}</div>
             <p className="mt-1 text-meta text-fg-subtle">{t('agents.teams.deleteNote')}</p>
             {/* 인라인 확인은 그대로 두고 **버튼 모양만 프리미티브를 통과한다**(문서). */}

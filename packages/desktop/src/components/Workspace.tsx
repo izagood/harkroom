@@ -1,52 +1,76 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useActiveStore } from '../state/communities';
+import { useActiveStore, useCommunityRegistry } from '../state/communities';
+import { dumpEnterTrace, enterTraceSnapshot, isEnterTraceDumpShortcut } from '../lib/enterTrace';
+import { copyText } from '../lib/clipboard';
 import { getController } from '../state/controller';
-import { sidebarStorage, MIN_CHANNEL_WIDTH, MIN_INBOX_WIDTH } from '../lib/prefs';
+import { sidebarStorage, MIN_CHANNEL_WIDTH } from '../lib/prefs';
 import { usePrefsStore } from '../state/prefsStore';
 import { DEFAULT_ZOOM, stepZoom } from '../lib/zoom';
 // `isMacOS`·`MAC_TRAFFIC_LIGHT_PL` 이 여기 있었다 — 좌상단은 이제 늘 레일이다(아래 주석).
-import { TOP_BAR_BG, TOP_BAR_H } from '../lib/platform';
-import { Rail, type RailPanel } from './Rail';
+import { TOP_BAR_BG, TOP_BAR_H, macTopBarMinHeight, macTrafficLightInset } from '../lib/platform';
+import { Rail, RAIL_W_PX, type RailPanel } from './Rail';
 import { Sidebar } from './Sidebar';
 import { SidebarToggleIcon } from './SidebarToggleIcon';
 import { ChannelPane } from './ChannelPane';
+import { MyTurnPane } from './MyTurnPane';
+import { ProposalsPane } from './ProposalsPane';
 import { AgentTower } from './AgentTower';
+import { SavedReader } from './SavedReader';
+import { SavedListProvider } from '../state/savedList';
 import { Notice } from './Notice';
+import { SaveToast } from './SaveToast';
+import { AttentionStack } from './AuthWarningCards';
+import { ReloginPanel, type ReloginDone } from './ReloginPanel';
 import { PROJECTION_SECTION, ProjectionBanner } from './ProjectionBanner';
+import { PasswordResetNoticeBanner } from './PasswordReset';
+import { FullDiskAccessHost } from './FullDiskAccessHost';
+import { LoginItemHost } from './LoginItemHost';
 import { ServerCompatBanner } from './ServerCompatBanner';
+import { ConnectionBanner } from './ConnectionBanner';
+import { OperatorStartupBanner } from './OperatorStartupBanner';
 import { UpdateToast } from './UpdateToast';
 import { ThreadPanel } from './ThreadPanel';
+import { openWindow, popOutChannel } from '../lib/windowActions';
 import { TerminalPanel } from './TerminalPanel';
+import { ArtifactPanel } from './ArtifactPreview';
+import { previewLayout, terminalInThread } from '../lib/previewLayout';
 import { SearchPalette, type SearchScope } from './SearchPalette';
-import { Directory } from './Directory';
 import { ChannelSettingsSheet } from './ChannelSettingsSheet';
 import { Profile } from './Profile';
 import { ChannelDirectory } from './ChannelDirectory';
-import { Inbox } from './Inbox';
-import { SavedMessages } from './SavedMessages';
 import type { SectionId } from './settings/sections';
 import { useT } from '../i18n/useT';
+import { appChordYields } from '../lib/appChord';
+import { historyShortcut } from '../lib/historyShortcut';
 
-export function Workspace({ onLogout, onOpenSettings }: {
+const reloginNotWired: ReloginDone = async () => { throw new Error('relogin is not wired'); };
+
+export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWired }: {
   onLogout: () => void;
+  /**
+   * 보고 있는 커뮤니티의 세션이 끝났을 때 그 자리 패널에서 다시 로그인했다(designer 시안 ④ B). App 은 늘 넘긴다.
+   * 옵셔널인 것은 세션 없이 화면만 그리는 시험 때문이고, 빠지면 조용히 넘어가지 않고 패널에 오류로 보인다.
+   */
+  onRelogin?: ReloginDone;
   /** #279: `targetId` 는 "이 에이전트가 선택된 상태로" 라는 뜻이다. */
   onOpenSettings: (section?: SectionId, targetId?: string) => void;
 }) {
   const t = useT();
+  const activeEntry = useCommunityRegistry((r) => r.entries.find((e) => e.id === r.activeId));
   const threadRootId = useActiveStore((s) => s.threadRootId);
   /** 본문을 채널에게 돌려 달라는 요구. 올라갈 때마다 아래 `useEffect` 가 자리를 비운다. */
   const channelRevealSeq = useActiveStore((s) => s.channelRevealSeq);
   const terminalTarget = useActiveStore((s) => s.terminalTarget);
+  // 미리보기가 열린 동안 내용 칸은 둘 — 누른 칸 + 미리보기(`lib/previewLayout.ts`, designer 수정 1).
+  const previewFrom = useActiveStore((s) => (s.artifactPreview ? s.artifactPreviewFrom ?? 'channel' : null));
+  const { hideThread, hideTerminal } = previewLayout(previewFrom);
   const history = useActiveStore((s) => s.history);
   const historyIndex = useActiveStore((s) => s.historyIndex);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [fdaDialogOpen, setFdaDialogOpen] = useState(false);
   const [searchInitialScope, setSearchInitialScope] = useState<SearchScope>('all');
-  const [directoryOpen, setDirectoryOpen] = useState(false);
   const [channelDirectoryOpen, setChannelDirectoryOpen] = useState(false);
-  const [directoryAccountId, setDirectoryAccountId] = useState<string | null>(null);
   const [profileAccountId, setProfileAccountId] = useState<string | null>(null);
-  const [inboxOpen, setInboxOpen] = useState(false);
-  const [savedOpen, setSavedOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => sidebarStorage.loadCollapsed());
   /**
    * 레일이 고른 칸(정본 문서 `docs/desktop-rail.html` 1단계). **레일 안이 아니라 여기서
@@ -54,32 +78,54 @@ export function Workspace({ onLogout, onOpenSettings }: {
    * 되받는 배선이 생긴다. 형제 둘의 공통 부모가 이 화면이다.
    *
    * **영속하지 않는다.** 다시 열었을 때 DM 칸에서 시작하면 "채널이 사라졌다"로 읽히고,
-   * 홈은 Inbox·즐겨찾기·채널이 모두 있는 칸이라 어디로 갈지 고르기에 가장 나은 출발점이다.
+   * 홈은 즐겨찾기·채널이 모두 있는 칸이라 어디로 갈지 고르기에 가장 나은 출발점이다.
    * 기억해 둘 값이라는 근거가 실제로 생기면 `prefs` 에 넣는다(지금 넣으면 추측이다).
    */
   const [railPanel, setRailPanel] = useState<RailPanel>('home');
+  /**
+   * 「내 차례」(s219) 화면이 본문을 빌렸나. **관제탑과 같은 규칙**이다: 채널로 가는 이동이 나면
+   * (`channelRevealSeq`) 내려놓는다 — 사이드바에서 채널을 눌렀는데 이 화면이 그대로 서 있으면
+   * 클릭이 안 먹은 것으로 읽힌다. 영속하지 않는다(다시 열면 채널에서 시작).
+   */
+  const myTurnOpen = useActiveStore((s) => s.myTurnOpen);
+  const proposalsOpen = useActiveStore((s) => s.proposalsOpen);
+  const setMyTurnOpen = useCallback((open: boolean) => useActiveStore.getState().set({ myTurnOpen: open }), []);
 
   /**
    * **누른 것은 반드시 보인다** — 본문 자리에 대한 그 규칙의 정본이다(2026-09-16).
    *
-   * 신고: *"채널이랑 Inbox 를 누르면 ... 기존에 있던 창을 닫아야만 보인다."* 인박스를 열어
-   * 둔 채 사이드바에서 채널을 누르면 채널이 인박스 **뒤로** 열렸다 — 화면에는 아무 일도
-   * 일어나지 않아, 사람은 클릭이 먹지 않았다고 읽는다. 관제탑도 같다.
+   * 관제탑을 열어 둔 채 사이드바에서 채널을 누르면 채널이 관제탑 **뒤로** 열렸다 — 화면에는
+   * 아무 일도 일어나지 않아, 사람은 클릭이 먹지 않았다고 읽는다.
    *
    * 여기서 듣는 이유: 채널로 가는 길은 이 앱에 스무 곳이 넘고(사이드바·검색·링크·대기
    * 줄·뒤로/앞으로 …), 그 전부가 `controller.openChannel` 하나로 모인다. 그 자리에서 난
    * 신호 하나를 **본문을 쥐고 있는 이 화면**이 받는다(`channelRevealSeq` 주석).
    *
    * 답글로 가는 이동은 이 수를 올리지 않는다 — 스레드 패널은 오른쪽에 **형제로** 서므로
-   * 인박스가 접힐 이유가 없다(#783 이 세운 기본 동작).
+   * 본문을 바꿀 이유가 없다(#783 이 세운 기본 동작).
    *
-   * 마운트에도 한 번 돈다. 두 `set` 이 그때의 값과 같아(닫힘·홈) 아무 일도 일어나지 않으므로
+   * 마운트에도 한 번 돈다. `set` 이 그때의 값과 같아(홈) 아무 일도 일어나지 않으므로
    * 첫 실행을 따로 건너뛰지 않는다 — 건너뛰는 장치(ref)가 하나 더 있는 편이 더 틀리기 쉽다.
    */
   useEffect(() => {
-    setInboxOpen(false);
-    setRailPanel((p) => (p === 'agents' ? 'home' : p));
+    setRailPanel((p) => (p === 'agents' || p === 'saved' ? 'home' : p));
+    useActiveStore.getState().set({ myTurnOpen: false, proposalsOpen: false });
   }, [channelRevealSeq]);
+
+  /**
+   * 레일 칸 고르기. **북마크 칸은 접힌 사이드바를 편다** — 북마크가 오버레이였을 때는 접혀
+   * 있어도 목록이 떴다. 칸으로 옮기면서 접힌 채 누르면 아무것도 안 보이는 클릭이 되므로
+   * 그 동작만은 지킨다. 다른 칸은 예전처럼 접힘을 건드리지 않는다.
+   */
+  const handleRailPanel = useCallback((next: RailPanel) => {
+    setRailPanel(next);
+    // 스레드에서 연 미리보기는 본문을 접는다(`hideMain`) — 두면 읽기 칸이 안 서고, 글을 골라도 아무 일도 안 일어난다.
+    if (next === 'saved' && useActiveStore.getState().artifactPreview) getController().closeArtifactPreview();
+    if (next === 'saved' && sidebarCollapsed) {
+      setSidebarCollapsed(false);
+      sidebarStorage.saveCollapsed(false);
+    }
+  }, [sidebarCollapsed]);
 
   const canGoBack = historyIndex > 0;
   const canGoForward = historyIndex < history.length - 1;
@@ -106,21 +152,25 @@ export function Workspace({ onLogout, onOpenSettings }: {
   }, []);
 
   /**
-   * 이름을 누르면 **프로필**이 열리고, 아무도 지목하지 않으면 디렉터리(검색 목록)가 열린다
-   * (identity 문서 · Task 14).
-   *
-   * 지금까지는 둘 다 디렉터리였다 — `MessageBody` 는 접근성 이름을 이미 "프로필 열기"로
-   * 부르고 있었으므로 **그 이름이 거짓이었다.** 디렉터리는 "누가 있나"에 답하는 검색이고,
-   * 프로필은 "이 사람이 무엇인가"에 답한다: 물음이 다르므로 화면도 다르다.
+   * 이름을 누르면 **프로필**이 열린다(identity 문서 · Task 14). 아무도 지목하지 않은 부름은
+   * 디렉터리(검색 목록) 겹창을 열었는데, 그 겹창은 지웠다(소유자 결정 2026-11-23) — 사람·에이전트
+   * 찾기는 사이드바 맨 위 찾기(`SidebarFind`)가 한다. 그래서 이 함수는 id 를 반드시 받는다.
    */
-  const handleOpenDirectory = useCallback((accountId: string | null = null) => {
-    if (accountId) { setProfileAccountId(accountId); return; }
-    setDirectoryAccountId(null);
-    setDirectoryOpen(true);
+  const handleOpenProfile = useCallback((accountId: string) => {
+    setProfileAccountId(accountId);
   }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
+      // ⌘⌥⇧E: 입력창 Enter 기록을 클립보드로(진단 — `lib/enterTrace`). 증상을 본 그 자리에서 한 번에 꺼낸다.
+      if (isEnterTraceDumpShortcut(e)) {
+        e.preventDefault();
+        const n = enterTraceSnapshot().length;
+        void copyText(dumpEnterTrace()).then((r) => {
+          useActiveStore.getState().pushNotice(r === 'copied' ? t('composer.enterTrace.copied', { n }) : t('composer.enterTrace.failed'));
+        });
+        return;
+      }
       /**
        * ⌘F 는 **입력 중에도** 먹는다. 브라우저·에디터에서 ⌘F 는 글을 쓰다가도 찾기를 여는
        * 키라, 여기서만 안 되면 사람은 키가 없는 줄 안다. 나머지 단축키는 아래 가드대로
@@ -167,30 +217,48 @@ export function Workspace({ onLogout, onOpenSettings }: {
         }
       }
 
-      // 입력 요소에 포커스가 있으면 단축키를 가로채지 않는다.
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
+      /**
+       * 뒤로·앞으로도 **입력 중에 먹는다** — 채널에 있는 동안 포커스는 대개 작성창에 있어서, 여기서 안 들으면 키가
+       * 없는 것과 같다. 예외 둘: 터미널에서 Ctrl+[ 는 ESC 이므로 터미널이 갖고, 겹창이 열려 있으면 뒤의 버튼을
+       * 누를 수 없는 것과 같게 아무것도 하지 않는다.
+       */
+      const historyKey = historyShortcut(e);
+      if (historyKey) {
+        if ((e.target as Partial<Element>).closest?.('.xterm') || document.querySelector('[aria-modal="true"]')) return;
+        e.preventDefault();
+        void (historyKey === 'back' ? handleGoBack() : handleGoForward());
         return;
       }
 
+      /*
+       * 아래 단축키도 **입력 중에 먹는다** — 예전에는 입력 요소에 포커스가 있으면 통째로 돌아가서, 작성창에 커서가
+       * 있는 동안 ⌘⇧O·⌘K·⌘\ 가 죽어 있었다. 모두 ⌘/Ctrl 조합이라 타이핑과 부딪치지 않는다. 안쪽 처리기가 이미
+       * 쓴 키(작성창의 ⌘K 링크)·조합 중·터미널·겹창 입력칸은 양보한다(`lib/appChord`).
+       */
+      if (!(e.metaKey || e.ctrlKey) || appChordYields(e)) return;
+
+      /**
+       * ⌘⇧O — **포커스가 있는 쪽**을 새 창으로 뗀다(판 3). 스레드 패널 안이면 그 스레드를, 아니면 채널을 옮긴다(W1:
+       * 창이 열리면 메인의 그 자리는 비운다). ⌘K·⌘[·⌘]·⌘\\·⌘⇧M 과 겹치지 않는다.
+       */
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'o') {
+        const s = useActiveStore.getState();
+        if (!s.activeChannelId) return;
+        e.preventDefault();
+        // 포커스가 스레드 패널 안이면 스레드를, 아니면 채널을 뗀다.
+        const inThread = !!(document.activeElement as HTMLElement | null)?.closest?.('[data-testid="thread-pane"]');
+        if (s.threadRootId && inThread) {
+          const r = openWindow({ kind: 'thread', channelId: s.activeChannelId, rootId: s.threadRootId });
+          if (r.kind === 'opened' || r.kind === 'focused') getController().closeThread();
+        } else {
+          void popOutChannel(s.activeChannelId);
+        }
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
         e.preventDefault();
         setSearchInitialScope('all');
         setSearchOpen(true);
-        return;
-      }
-
-      // 뒤로: Cmd/Ctrl + [
-      if ((e.metaKey || e.ctrlKey) && e.key === '[') {
-        e.preventDefault();
-        void handleGoBack();
-        return;
-      }
-
-      // 앞으로: Cmd/Ctrl + ]
-      if ((e.metaKey || e.ctrlKey) && e.key === ']') {
-        e.preventDefault();
-        void handleGoForward();
         return;
       }
 
@@ -226,7 +294,26 @@ export function Workspace({ onLogout, onOpenSettings }: {
    * 않는다 — 그러면 `text-sm` 이 문서의 14px 과 다른 값이 되어 사람이 두 뜻을 계속
    * 구분해야 한다. 대신 4단에 **역할 이름**을 새로 줬다. 회귀선은 `test/typeScale.test.ts` 다.
    */
+  // 보고 있는 커뮤니티의 세션이 끝났다 — 레일은 남기고 사이드바+본문 자리에 다시 로그인 패널을 세운다.
+  // 레일이 남아야 다른 커뮤니티로 갈 길이 있다(2026-10-27: 전체 로그인 화면이 그 길을 지웠다).
+  if (activeEntry?.signedOut) {
+    return (
+      <div className="flex h-full text-body">
+        {/* 패널이 칸 내용을 덮고 있으니 어느 칸도 선택된 것으로 그리지 않는다(designer n5). */}
+        <Rail
+          panel={null}
+          onPanelChange={handleRailPanel}
+          onOpenSettings={onOpenSettings}
+          onManageCommunities={() => onOpenSettings('communities')}
+          onLogout={onLogout}
+        />
+        <ReloginPanel key={activeEntry.id} entry={activeEntry} onDone={onRelogin} />
+      </div>
+    );
+  }
   return (
+    /* 저장 화면은 사이드바의 목록과 본문의 읽기 칸이 **같은 목록**을 본다 — 둘의 공통 부모가 여기다. */
+    <SavedListProvider active={railPanel === 'saved'}>
     <div className="flex h-full text-body">
       {/*
         레일은 **사이드바 밖**이다(정본 문서 1단계): 사이드바 안에 넣으면 사이드바를 접는
@@ -241,8 +328,7 @@ export function Workspace({ onLogout, onOpenSettings }: {
       */}
       <Rail
         panel={railPanel}
-        onPanelChange={setRailPanel}
-        onOpenSaved={() => setSavedOpen(true)}
+        onPanelChange={handleRailPanel}
         onOpenSettings={onOpenSettings}
         onManageCommunities={() => onOpenSettings('communities')}
         onLogout={onLogout}
@@ -270,17 +356,15 @@ export function Workspace({ onLogout, onOpenSettings }: {
       )}
       <Sidebar
         panel={railPanel}
-        onOpenDirectory={() => handleOpenDirectory(null)}
-        onOpenChannelDirectory={() => setChannelDirectoryOpen(true)}
-        onOpenInbox={() => setInboxOpen(true)}
+        onOpenSearch={() => { setSearchInitialScope('all'); setSearchOpen(true); }}
         /* 에이전트 격자의 카드가 여는 곳. 신호는 `#279` 의 `onOpenSettings(section, targetId)`
            를 **재사용**한다 — 프로필의 `에이전트 설정` 버튼과 본문 멘션이 이미 그것으로 같은
            자리를 열고 있으므로, 새 신호를 만들면 같은 문에 손잡이가 셋이 된다. */
         onOpenAgentConfig={(agentId) => onOpenSettings('agents', agentId)}
-        onOpenProjectionSettings={() => onOpenSettings(PROJECTION_SECTION)}
+        onOpenClaudeReauth={() => onOpenSettings('claude-accounts')}
         /* 설정을 볼 수 없는 사람이 카드를 눌렀을 때. 프로필을 여는 함수는 이미 하나다
-           (`handleOpenDirectory` — id 를 주면 프로필, 안 주면 디렉터리). */
-        onOpenProfile={(accountId) => handleOpenDirectory(accountId)}
+           (`handleOpenProfile` — id 를 주면 프로필). */
+        onOpenProfile={(accountId) => handleOpenProfile(accountId)}
         collapsed={sidebarCollapsed}
         onToggleCollapse={handleToggleSidebar}
         footer={<UpdateToast placement="footer" />}
@@ -302,11 +386,17 @@ export function Workspace({ onLogout, onOpenSettings }: {
             방금 사용자가 지적한 것이다.
           */
           className={`flex ${TOP_BAR_H} items-center gap-2 border-b border-border ${TOP_BAR_BG} pl-2 pr-2`}
+          /*
+            사이드바가 접히면 이 헤더가 레일 바로 오른쪽이다 — 펼치기 버튼이 신호등 쪽 첫 내용이
+            되므로 브랜드 바와 같은 이유로 배율에 맞춰 여백을 지킨다. 펴져 있으면 사이드바가 그
+            사이에 있어 여백을 늘리지 않는다(높이는 세 조각이 한 줄이라 늘 같이 맞춘다).
+          */
+          style={{ ...(sidebarCollapsed ? macTrafficLightInset(RAIL_W_PX, 'calc(var(--spacing) * 2)') : undefined), ...macTopBarMinHeight() }}
         >
           {sidebarCollapsed && (
             <button
               onClick={handleToggleSidebar}
-              className="rounded px-2 py-1 hover:bg-surface-hover"
+              className="rounded-row px-2 py-1 hover:bg-surface-hover"
               aria-label={t('workspace.showSidebar')}
               title={t('workspace.showSidebar')}
             >
@@ -316,7 +406,7 @@ export function Workspace({ onLogout, onOpenSettings }: {
           <button
             onClick={handleGoBack}
             disabled={!canGoBack}
-            className={`rounded px-2 py-1 ${canGoBack ? 'hover:bg-surface-hover' : 'text-fg-muted cursor-not-allowed'}`}
+            className={`rounded-row px-2 py-1 ${canGoBack ? 'hover:bg-surface-hover' : 'text-fg-muted cursor-not-allowed'}`}
             aria-label={t('workspace.back')}
             title={t('workspace.backTitle')}
           >
@@ -325,27 +415,40 @@ export function Workspace({ onLogout, onOpenSettings }: {
           <button
             onClick={handleGoForward}
             disabled={!canGoForward}
-            className={`rounded px-2 py-1 ${canGoForward ? 'hover:bg-surface-hover' : 'text-fg-muted cursor-not-allowed'}`}
+            className={`rounded-row px-2 py-1 ${canGoForward ? 'hover:bg-surface-hover' : 'text-fg-muted cursor-not-allowed'}`}
             aria-label={t('workspace.forward')}
             title={t('workspace.forwardTitle')}
           >
             →
           </button>
         </div>
-        {/* 알림은 헤더 바로 아래, 대화 위에 둔다 — 채널 안에 그리면 채널을 못 연 실패를
-            보여 줄 자리 자체가 없다. */}
-        <Notice />
         {/*
           투영 고장은 **여기**서 말한다(#488 A3-a). 전에는 사이드바 `ACTIVE WORK` 안에
           있었는데, 그 칸은 "지금 무슨 일이 벌어지는가"를 말하는 자리라 **고장이 일처럼**
           보였고 고치는 문(설정 열기)도 그 좁은 칸에 들어가지 못했다.
         */}
+        {/* 끊김 띠는 **맨 위**다(A3 시안 ①) — 끊긴 동안에는 아래 띠들이 말하는 상태도 최신이 아닐 수 있다. */}
+        <ConnectionBanner />
         <ProjectionBanner onOpenSettings={onOpenSettings} />
+        <OperatorStartupBanner onOpenSettings={onOpenSettings} />
         {/* 호환 하한보다 낮은 서버도 **고장**이라 같은 자리에서 말한다(#693 후속).
             투영 띠와 나란히 두는 이유: 둘 다 "지금 무언가 돌지 않는다"는 말이고, 자리를
             갈라 두면 사람이 화면의 두 곳을 봐야 한다. */}
         <ServerCompatBanner onOpenSettings={onOpenSettings} />
-        <div className="flex flex-1 overflow-hidden">
+        {/* 내 계정에 재설정 코드가 발급됐다는 알림(R7) — 확인할 때까지 남는다. */}
+        <PasswordResetNoticeBanner />
+        {/* 전체 디스크 접근 — 첫 안내 창과, 켜졌는데 다시 시작해야 할 때만 서는 띠(`FullDiskAccessHost`). */}
+        <FullDiskAccessHost onDialogChange={setFdaDialogOpen} />
+        {/* 로그인할 때 자동으로 시작 — 첫 등록 뒤 한 번 묻는 띠와, 승인 대기·켜지 못함일 때만 서는 주의 띠(`LoginItemHost`). */}
+        <LoginItemHost fdaDialogOpen={fdaDialogOpen} onOpenSettings={onOpenSettings} />
+        <div className="relative flex flex-1 overflow-hidden">
+          {/* 관문 카드·실패 토스트는 본문 위에 **겹쳐** 그린다(2026-10-09 A안). 전에는 헤더 아래
+              흐름 안의 띠라 뜰 때마다 화면 전체가 한 줄 내려갔다. 채널 안이 아니라 여기인 이유는
+              그대로다 — 채널을 못 연 실패를 보여 줄 자리가 채널 안에는 없다. */}
+          <AttentionStack onOpenSettings={onOpenSettings} />
+          <Notice />
+          {/* 저장 성공은 아래쪽 토스트로 말한다 — Notice 는 실패 자리다(`SaveToast` 머리 주석). */}
+          <SaveToast />
           {/* 멘션 이동(#279)의 배선은 **여기**다. 초판이 이 두 줄을 빼먹어 앱에서 모든
               멘션이 눌러도 아무 일이 없는 버튼이었다 — 단위 테스트는 props 를 손으로
               넘겨 그 사실을 볼 수 없었다. `test/mentionClick.test.tsx` 가 이 화면을
@@ -360,36 +463,6 @@ export function Workspace({ onLogout, onOpenSettings }: {
             `ThreadPanel`·`TerminalPanel` 은 **형제로 그대로** 남는다 — 관제탑에서 문을
             열면 그 오른쪽에 서므로, 목록에서 방금 누른 줄이 밀려나지 않는다.
           */}
-          {/*
-            **본문 자리를 누가 갖는가.** 셋이 같은 칸을 쓰고, 순서가 곧 규칙이다.
-
-            ## 인박스는 열이 아니라 **본문**이다 (2026-09-11)
-
-            인박스는 오래 채널의 **왼쪽 열**이었다(#488 C2). 그 자리를 고른 이유는 지금도
-            옳다 — 문서가 *"막는 말을 확인하면서 그 스레드를 여는 것이 기본 동작"* 이라
-            했으므로 인박스와 스레드가 **동시에** 보여야 한다. 틀린 것은 자리가 아니라
-            **열을 하나 더 만든 것**이다: 레일·사이드바·인박스·채널·스레드 다섯이 서면
-            1440px 에서 맨 오른쪽이 잘리고, 하필 잘리는 것이 함께 보여야 할 그 스레드였다
-            (2026-09-11 신고, 스크린샷의 `Thr…`).
-
-            그래서 인박스가 **채널 열을 대신** 차지한다. 열이 하나 줄어 스레드가 온전히
-            서고, 인박스는 400px 에서 본문 폭으로 넓어진다. "동시에 보인다"는 잃지 않는다 —
-            잃는 것은 **그 뒤의 채널 타임라인**이고, 인박스를 훑는 동안 사람이 보는 것은
-            인박스와 그 줄이 여는 스레드지 뒤의 타임라인이 아니다.
-
-            선례가 이 파일에 이미 있다: Agents 칸이 똑같이 본문을 갈아 끼우고 스레드·
-            터미널은 형제로 남긴다. 새 규칙이 아니라 **있는 규칙을 인박스에도 적용**한 것이다.
-
-            ## Agents 칸이 인박스보다 앞이다
-
-            인박스를 여는 줄은 **홈 칸**에만 있다. 인박스를 열어 둔 채 Agents 칸을 누르면
-            관제탑이 서야 한다 — 인박스가 이 판정을 이기면 그 클릭이 **아무 일도 하지
-            않는다**. 인박스 상태는 그대로 남으므로 홈으로 돌아오면 보던 목록이 그대로 있다
-            (인박스는 홈 칸의 자리다).
-
-            목적지가 본문인 줄을 누르면 인박스가 스스로 접힌다 — 그 판정은 `Inbox.tsx` 의
-            `openEntry` 에 있다(누른 것이 반드시 보여야 하기 때문이다).
-          */}
           {railPanel === 'agents' ? (
             <AgentTower
               onOpenThread={(rootId) => {
@@ -400,32 +473,53 @@ export function Workspace({ onLogout, onOpenSettings }: {
                 void getController().openMessage(rootId);
               }}
             />
-          ) : inboxOpen ? (
-            <Inbox open onClose={() => setInboxOpen(false)} />
+          ) : railPanel === 'saved' ? (
+            <SavedReader
+              onOpenThread={(messageId) => {
+                // 관제탑과 같은 까닭으로 칸을 먼저 되돌린다 — 이 칸이 본문을 쥔 채면 채널이 가려진다.
+                setRailPanel('home');
+                void getController().openMessage(messageId);
+              }}
+              onOpenProfile={handleOpenProfile}
+              onOpenSettings={onOpenSettings}
+            />
+          ) : myTurnOpen ? (
+            <MyTurnPane
+              onOpenThread={(messageId) => {
+                // 화면을 **먼저 내려놓고** 연다 — 이 화면이 본문을 쥔 채로 스레드를 열면 그 대화가
+                // 있는 채널이 가려진다(관제탑과 같은 이유). 이동은 `openMessage` 하나에 맡긴다.
+                setMyTurnOpen(false);
+                void getController().openMessage(messageId);
+              }}
+            />
+          ) : proposalsOpen ? (
+            <ProposalsPane onOpenConnection={() => onOpenSettings(PROJECTION_SECTION)} />
           ) : (
             <ChannelPane
               onOpenSearch={handleOpenSearch}
-              onOpenDirectory={handleOpenDirectory}
+              onOpenProfile={handleOpenProfile}
               onOpenSettings={onOpenSettings}
             />
           )}
-          {threadRootId && (
+          {threadRootId && !hideThread && (
             <ThreadPanel
-              onOpenDirectory={handleOpenDirectory}
+              onOpenProfile={handleOpenProfile}
               onOpenSettings={onOpenSettings}
-              // 인박스가 본문일 때는 스레드가 더 넓어지지 못하게 인박스 몫을 남긴다(UX ① H2).
-              reserveLeft={railPanel !== 'agents' && inboxOpen ? MIN_INBOX_WIDTH : MIN_CHANNEL_WIDTH}
+              reserveLeft={MIN_CHANNEL_WIDTH}
             />
           )}
           {/* #141: 터미널은 스레드 패널과 **같은 자리**를 쓰고 둘이 나란히 열린다.
               채널 레이아웃 안에 심지 않는다 — `#189`(앱 안 터미널 패널이 어디서 도는가)가
               열려 있어서, 지금 심으면 그 결정이 코드로 먼저 굳는다. */}
-          {terminalTarget && <TerminalPanel />}
+          {terminalTarget && !hideTerminal && !terminalInThread(terminalTarget, threadRootId) && <TerminalPanel />}
+          {/* 채널 카드의 미리보기 패널(④) — 오른쪽 줄. 스레드 카드의 것은 스레드의 옆 칸이 그린다(`ThreadSide`). */}
+          <ArtifactPanel place="channel" />
         </div>
       </div>
-      <SearchPalette open={searchOpen} onClose={() => setSearchOpen(false)} initialScope={searchInitialScope} />
+      {/* 커뮤니티가 바뀌면 새로 선다 — 앞 커뮤니티의 결과·스레드 id 를 새 서버에 들고 가지 않는다. */}
+      <SearchPalette key={activeEntry?.id} open={searchOpen} onClose={() => setSearchOpen(false)} initialScope={searchInitialScope}
+        onOpenChannelDirectory={() => setChannelDirectoryOpen(true)} />
       <ChannelSettingsSheet />
-      <Directory open={directoryOpen} onClose={() => { setDirectoryOpen(false); setDirectoryAccountId(null); }} accountId={directoryAccountId} />
       {profileAccountId && (
         <Profile
           accountId={profileAccountId}
@@ -434,9 +528,7 @@ export function Workspace({ onLogout, onOpenSettings }: {
         />
       )}
       <ChannelDirectory open={channelDirectoryOpen} onClose={() => setChannelDirectoryOpen(false)} />
-      {/* `<Inbox>` 가 여기 있었다 — 이 묶음은 **화면을 덮는 것들**이고, 인박스는 이제
-          덮지 않는다(위 패널 줄의 주석). 나머지는 그대로 `Overlay` 를 쓴다. */}
-      <SavedMessages open={savedOpen} onClose={() => setSavedOpen(false)} />
     </div>
+    </SavedListProvider>
   );
 }

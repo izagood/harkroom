@@ -5,8 +5,10 @@ import { selectAccountNames } from '../lib/accountNames';
 import { displayBody } from '../lib/mention';
 import { elapsedMs } from '../lib/progressGroup';
 import { runningLabel, tookLabel } from '../lib/time';
+import { useMinuteTick } from '../lib/useMinuteTick';
 import { useT, useLocale } from '../i18n/useT';
 import { TerminalChip } from './TerminalChip';
+import { useWindowKey } from '../state/windowView';
 
 /**
  * 진행(progress)을 **상태 한 줄**로 그린다(규칙 02 · 계획 Task 4).
@@ -39,9 +41,11 @@ export function ProgressRow({ messages, endedAt = null }: {
    * 같은 자리 주석). 진행 줄은 `MessageItem` 이 아니라 글줄(`<li>`)이라 강조가 스스로 화면에
    * 서지 못한다 — 그래서 여기서 그 줄로 옮기고 강조 색을 입힌다. 강조가 풀려도 접지 않는다.
    */
-  const highlightedId = useActiveStore((s) =>
-    s.highlightedMessageId !== null && messages.some((m) => m.id === s.highlightedMessageId)
-      ? s.highlightedMessageId : null);
+  const highlightKey = useWindowKey();
+  const highlightedId = useActiveStore((s) => {
+    const h = s.highlightIn === highlightKey ? s.highlightedMessageId : null;
+    return h !== null && messages.some((m) => m.id === h) ? h : null;
+  });
   const [open, setOpen] = useState(highlightedId !== null);
   useEffect(() => { if (highlightedId) setOpen(true); }, [highlightedId]);
   const highlightRef = useRef<HTMLLIElement>(null);
@@ -53,7 +57,7 @@ export function ProgressRow({ messages, endedAt = null }: {
     if (!highlightedId) return;
     const timeout = setTimeout(() => {
       const store = useActiveStore.getState();
-      if (store.highlightedMessageId === highlightedId) store.set({ highlightedMessageId: null });
+      if (store.highlightedMessageId === highlightedId) store.set({ highlightedMessageId: null, highlightIn: null });
     }, 5000);
     return () => clearTimeout(timeout);
   }, [highlightedId]);
@@ -75,6 +79,8 @@ export function ProgressRow({ messages, endedAt = null }: {
   // (2026-09-07 실측: 사용자가 그 화면을 보고 "죽었나 도나?" 를 물었다).
   const ended = endedAt === null ? null : new Date(endedAt).getTime();
   const 끝났다 = ended !== null && !Number.isNaN(ended);
+  // 도는 동안만 1분마다 다시 그린다 — 안 하면 「N분」이 그릴 때 값으로 멈춘다(`useMinuteTick`).
+  useMinuteTick(!끝났다);
   const ms = elapsedMs(first.createdAt, 끝났다 ? ended! : Date.now());
   // **두 상태를 사전 항목 둘로 가른다**(`lib/time.ts::runningLabel` 주석). 여기 있던
   // `elapsed.replace(/째$/, '')` 는 한국어 어미를 정규식으로 자르던 것이라 다른 언어에서
@@ -104,7 +110,7 @@ export function ProgressRow({ messages, endedAt = null }: {
         {messages.length > 1 && (
           <button
             data-testid="progress-expand"
-            className="rounded px-1 text-fg-subtle hover:bg-surface-hover"
+            className="rounded-sm px-1 text-fg-subtle hover:bg-surface-hover"
             aria-expanded={open}
             onClick={() => setOpen((v) => !v)}
           >
@@ -114,7 +120,7 @@ export function ProgressRow({ messages, endedAt = null }: {
           </button>
         )}
         {/*
-          터미널로 가는 길(규칙 06). 소유자·admin 이 아니면 `TerminalChip` 이 스스로 렌더를
+          터미널로 가는 길(규칙 06). 소유자가 아니면 `TerminalChip` 이 스스로 렌더를
           하지 않는다 — 비활성이 아니라 부재다. 판정을 여기서 다시 쓰지 않고 그 컴포넌트를
           그대로 재사용하는 것이 요점이다: 두 곳에 두면 한쪽만 고쳐진다.
         */}
@@ -127,7 +133,7 @@ export function ProgressRow({ messages, endedAt = null }: {
               key={m.id}
               ref={m.id === highlightedId ? highlightRef : undefined}
               data-highlighted={m.id === highlightedId ? 'true' : undefined}
-              className={`text-meta text-fg-subtle${m.id === highlightedId ? ' rounded bg-warning-surface-strong ring-1 ring-warning-border' : ''}`}
+              className={`text-meta text-fg-subtle${m.id === highlightedId ? ' rounded-row bg-warning-surface-strong ring-1 ring-warning-border' : ''}`}
             >
               {displayBody(m, accounts, groups, teams)}
             </li>

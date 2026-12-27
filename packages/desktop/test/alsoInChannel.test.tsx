@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, act } from '@testing-library/react';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { setController, Controller } from '../src/state/controller';
 import { ChannelPane } from '../src/components/ChannelPane';
@@ -13,7 +13,7 @@ import { en } from '../src/i18n/en';
 // 이 파일이 조용히 옛 문구를 지킨다. jsdom 은 영어라 영어 사전이 뜬다.
 const RECENT_REPLIES = en['message.recentReplies'];
 const CHANNEL_ECHO = en['message.channelEcho'];
-const ALSO_POST = en['thread.alsoPostToChannel'];
+const ALSO_POST = en['thread.alsoPostToChannel'].replace('{channel}', '# general');
 
 // #231: 스레드 답을 채널에도 함께 올린다. **메시지는 하나**이고 두 곳에 보인다 —
 // 그래서 이 파일의 회귀선은 "같은 id 가 두 화면에 각각 뜨는가"를 본다.
@@ -70,7 +70,8 @@ describe('#231 스레드 답을 채널에도 함께 올린다', () => {
   it('채널에도 올렸어도 스레드 뷰에서 사라지지 않는다', () => {
     fakeController();
     render(<ThreadPanel />);
-    expect(screen.getByText('root message')).toBeTruthy();
+    // 루트 첫 줄은 머리의 규칙 제목(ThreadTitleLine)과 본문에 두 번 선다.
+    expect(screen.getAllByText('root message')).toHaveLength(2);
     expect(screen.getByText('thread answer')).toBeTruthy();
   });
 
@@ -168,6 +169,81 @@ describe('#231 스레드 답을 채널에도 함께 올린다', () => {
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(c.reply).toHaveBeenCalledWith('on it', [], 'c1', 'm1', true);
   });
+
+  // 입력창 후속 f1(10-23): 「…에도 올리기」는 이번 글에만 딸린 선택이다 — 보내면 꺼지고, 다음 답글은 스레드에만 간다.
+  it('보내면 체크가 꺼지고, 다음 답글은 스레드에만 간다', () => {
+    const c = fakeController();
+    render(<ThreadPanel />);
+    const check = screen.getByLabelText(ALSO_POST) as HTMLInputElement;
+    fireEvent.click(check);
+    const box = screen.getByPlaceholderText('Reply…') as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: 'first' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(c.reply).toHaveBeenLastCalledWith('first', [], 'c1', 'm1', true);
+    expect(check.checked).toBe(false);
+    fireEvent.change(box, { target: { value: 'second' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(c.reply).toHaveBeenLastCalledWith('second', [], 'c1', 'm1', false);
+  });
+
+  it('스레드를 옮기면 체크가 꺼진다', () => {
+    fakeController();
+    render(<ThreadPanel />);
+    fireEvent.click(screen.getByLabelText(ALSO_POST));
+    expect((screen.getByLabelText(ALSO_POST) as HTMLInputElement).checked).toBe(true);
+    act(() => { useAppStore.getState().set({ threadRootId: 'm2', messages: { c1: [...useAppStore.getState().messages.c1!, msg('m2', 'c1', 3, 'other root', 'u1')] } }); });
+    expect((screen.getByLabelText(ALSO_POST) as HTMLInputElement).checked).toBe(false);
+  });
+
+  // f2: 긴 채널 이름은 한 줄로 말줄임하고 전체는 마우스 올림으로, 체크는 강조색·다크 색 체계를 따른다.
+  it('긴 채널 이름은 말줄임하고 전체 문구는 title 로 보인다 · 체크는 강조색', () => {
+    fakeController();
+    render(<ThreadPanel />);
+    const check = screen.getByLabelText(ALSO_POST);
+    const label = check.closest('label')!;
+    expect(label.getAttribute('title')).toBe(ALSO_POST);
+    // 이름만 말줄임하고 나머지 문구는 늘 남긴다(#1491 designer 1).
+    expect(label.querySelector('strong')!.className).toContain('truncate');
+    const rest = [...label.querySelectorAll('span span')];
+    expect(rest.length).toBeGreaterThan(0);
+    for (const r of rest) expect(r.className).toContain('shrink-0');
+    expect(check.className).toContain('accent-[var(--app-accent)]');
+    expect(check.className).toContain('dark:[color-scheme:dark]');
+  });
+
+  // 입력창 개편 P3: 체크는 입력 상자 **안**, 본문 아래·동작줄 위에 서고, 어느 채널인지 이름(굵게)으로 말한다.
+  it('채널에도 올리기는 입력 상자 안, 채널 이름을 굵게 단다', () => {
+    fakeController();
+    render(<ThreadPanel />);
+    const check = screen.getByLabelText(ALSO_POST);
+    const box = document.querySelector('.composer-box');
+    expect(box?.contains(check)).toBe(true);
+    expect(check.closest('label')?.querySelector('strong')?.textContent).toBe('# general');
+    const text = screen.getByPlaceholderText('Reply…');
+    expect(text.compareDocumentPosition(check) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(check.compareDocumentPosition(screen.getByTestId('composer-toolbar-toggle')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  // DM 은 채널이 아니다 — 「# 」 뒤가 빈칸으로 깨지지 않고 낱말 「conversation」을 쓴다(#1441 designer 1, ChannelPane 머리글과 같은 갈래).
+  it('DM 스레드에서는 「# 」 없이 대화로 말한다', () => {
+    fakeController();
+    useAppStore.getState().set({
+      channels: [],
+      dms: [{ id: 'c1', memberIds: ['u1', 'u2'] }] as never,
+    });
+    render(<ThreadPanel />);
+    const label = en['thread.alsoSendToDm'].replace('{conversation}', en['thread.alsoDmTarget']);
+    const check = screen.getByLabelText(label);
+    expect(check.closest('label')?.querySelector('strong')?.textContent).toBe('conversation');
+    expect(check.closest('label')?.textContent).not.toContain('#');
+  });
+
+  it('채널도 DM 도 못 찾으면 이름 없는 옛 문구로 떨어진다', () => {
+    fakeController();
+    useAppStore.getState().set({ channels: [], dms: [] });
+    render(<ThreadPanel />);
+    expect(screen.getByLabelText(en['thread.alsoPostFallback'])).toBeTruthy();
+  });
 });
 
 
@@ -176,7 +252,7 @@ describe('#231 스레드 답을 채널에도 함께 올린다', () => {
 // 이 블록이 지키는 것은 항목이 뜨는 조건이다. 이미 거둔 메시지·채널 메시지·남의 메시지에
 // 항목이 남아 있으면, 눌러도 아무 일이 없거나 서버가 403 으로 돌려보낸다 — 둘 다
 // 화면이 없는 것을 있다고 말한 것이다.
-describe('#231 채널에서 거두기', () => {
+describe('#231 채널에서 내리기', () => {
   const openMenu = (): void => { fireEvent.click(screen.getByLabelText('More actions')); };
   const recallItem = () => screen.queryByRole('menuitem', { name: 'Remove from channel' });
 

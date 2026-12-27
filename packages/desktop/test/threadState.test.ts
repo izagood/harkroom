@@ -65,6 +65,13 @@ describe('threadState — 5단 판정표', () => {
     expect(state([ask('a1', { kind: 'human' }, true)])).toBe('done');
   });
 
+  /** 「답하지 않기」로 닫힌 카드(`closedAt`)도 끝난 물음이다 — 답만 보면 🙋 이 다시 켜졌다. */
+  it('답 없이 닫힌 선택도 아무도 막지 않는다 → 끝남', () => {
+    const m = ask('a1', { kind: 'human' });
+    (m.meta as { ask: AskMeta['ask'] }).ask.closedAt = '2026-10-09T00:00:00.000Z';
+    expect(state([m])).toBe('done');
+  });
+
   it('실패가 있으면 막힘', () => {
     expect(state([fail('f1')])).toBe('stuck');
   });
@@ -216,6 +223,14 @@ describe('threadStateFromFacts — 채널 요약의 판정', () => {
   const from = (row: ReturnType<typeof facts>, live: Liveness = new Set([FORGE, CODEX])) =>
     threadStateFromFacts({ row, myAccountId: ME, isAgent, live });
 
+  it('계획에 막힌 단계가 있으면 끝남이 아니라 막힘이다 — 스레드 머리의 띠와 같은 판정', () => {
+    const plan = (blocked: number) => ({ done: 1, total: 3, blocked }) as never;
+    expect(from(facts({ planProgress: plan(1) }))).toBe('stuck');
+    expect(from(facts({ planProgress: plan(0) }))).toBe('done');
+    // 내 차례가 여전히 먼저다.
+    expect(from(facts({ planProgress: plan(1), openAskHumanCount: 1 }))).toBe('my-turn');
+  });
+
   it('재료가 없으면 null 이다 — 모르는 것을 끝남이라 하지 않는다', () => {
     // 답글 행이거나 옛 서버다. '끝남'으로 떨어뜨리는 것이 바로 그 거짓말이다.
     expect(threadStateFromFacts({
@@ -293,6 +308,26 @@ describe('계정 관문 — 차례 주인에게는 내 차례', () => {
     expect(state([gate('g1', ME)])).toBe('my-turn');
     expect(state([gate('g1', 'u-other')])).toBe('stuck');
     expect(state([gate('g1', ME), msg('r1', 'c1', 2, '이어서 했다', FORGE)])).toBe('done');
+  });
+  const coded = (code: string, awaiting?: string): MessageRow => msg('f1', 'c1', 1, '관문', FORGE, {
+    meta: { kind: 'failure', failure: { retryable: false, code, ...(awaiting ? { awaitingAccountId: awaiting } : {}) } } as unknown as Record<string, unknown>,
+  });
+  it('폴더 신뢰는 관문과 같이 내 차례, 늦은 시작은 막힘이 아니라 기다림 — 이어지면 끝', () => {
+    expect(state([coded('folder_trust', ME)])).toBe('my-turn');
+    expect(state([coded('slow_start')])).toBe('waiting');
+    expect(state([coded('slow_start'), msg('r1', 'c1', 2, '이어서 했다', FORGE)])).toBe('done');
+  });
+  it('사람이 멈춘 턴은 막힘도 끝남도 아니라 멈춤 — 사람의 말로는 안 풀리고, 이어서 하면 끝', () => {
+    expect(state([coded('canceled')])).toBe('stopped');
+    expect(state([coded('canceled'), msg('r1', 'c1', 2, '알겠어', ME)])).toBe('stopped');
+    expect(state([coded('canceled'), msg('r1', 'c1', 2, '이어서 했다', FORGE)])).toBe('done');
+  });
+  it('서버 집계로도 멈춤은 멈춤이다 — 상태 리액션의 사유로 안다', () => {
+    const row = { openAskHumanCount: 0, openAskAccountIds: [], failureCount: 1, unresolvedFailureCount: 0, lastKind: 'user' as const, lastAuthorId: FORGE };
+    const reaction = (reason: string | null) => ({ status: 'done' as const, emoji: '⏹️', accountId: FORGE, reason, updatedAt: '2026-01-01T00:00:00Z' });
+    const of = (reason: string | null) => threadStateFromFacts({ row: { ...row, statusReaction: reaction(reason) }, myAccountId: ME, isAgent, live: new Set([FORGE]) });
+    expect(of('stopped')).toBe('stopped');
+    expect(of(null)).toBe('done');
   });
   it('서버 집계로 판정: openGateAccountIds 에 내가 있으면 my-turn — 옛 서버(칸 없음)는 그대로', () => {
     const row = { openAskHumanCount: 0, openAskAccountIds: [], failureCount: 1, unresolvedFailureCount: 1, lastKind: 'user' as const, lastAuthorId: FORGE };

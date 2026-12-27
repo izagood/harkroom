@@ -3,8 +3,8 @@
 // `kind='progress'` 는 이미 서버에 있고 러너가 `message.progress` 로 보내는데, 데스크탑이
 // 특별히 그리지 않아 **일반 발화로 흘렀다** — 규칙 02("로그가 아니라 사람의 말")가 새고 있던
 // 자리다. 이 파일은 그 구멍이 다시 열리지 않게 잠근다.
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent } from '@testing-library/react';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { render, screen, cleanup, fireEvent, act } from '@testing-library/react';
 import type { MessageRow } from '@harkroom/shared';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { ProgressRow } from '../src/components/ProgressRow';
@@ -29,9 +29,9 @@ beforeEach(() => {
   // 진행이 상태 한 줄로 접히는가이지 그 문구의 언어가 아니다.
   usePrefsStore.getState().setLocale('ko');
   useAppStore.getState().set({
-    me: acc(ME, 'jaebin'),
+    me: acc(ME, 'alice'),
     accounts: {
-      [ME]: acc(ME, 'jaebin'),
+      [ME]: acc(ME, 'alice'),
       // 소유자가 나인 에이전트 — 터미널 링크가 뜬다.
       [FORGE]: acc(FORGE, 'forge', 'agent', false, { ownerAccountId: ME }),
       // 소유자가 남인 에이전트 — 링크가 **없어야** 한다.
@@ -167,12 +167,12 @@ describe('runningLabel · tookLabel — 상[aspect]은 언어마다 다른 문�
 });
 
 describe('ProgressRow — 상태 한 줄', () => {
-  it('본문이 아니라 저자 + 작업 중을 그리고, 펼치면 접힌 줄이 보인다', () => {
+  it('본문이 아니라 저자 + 일하는 중을 그리고, 펼치면 접힌 줄이 보인다', () => {
     render(<ProgressRow messages={[prog('p1', '파일을 읽는다'), prog('p2', '테스트를 돌린다')]} />);
 
     expect(screen.getByTestId('progress-row')).toBeTruthy();
     expect(screen.getByText('forge')).toBeTruthy();
-    expect(screen.getByText('작업 중')).toBeTruthy();
+    expect(screen.getByText('일하는 중')).toBeTruthy();
     // **본문은 기본으로 안 보인다** — progress 본문은 요약의 재료이지 발화가 아니다.
     expect(screen.queryByText('파일을 읽는다')).toBeNull();
     expect(screen.queryByTestId('progress-detail')).toBeNull();
@@ -202,12 +202,12 @@ describe('ProgressRow — 상태 한 줄', () => {
 });
 
 /**
- * **끝난 진행은 "작업 중" 이라고 말하지 않는다** (2026-09-07 후속).
+ * **끝난 진행은 "일하는 중" 이라고 말하지 않는다** (2026-09-07 후속).
  *
  * 그날 15:15 에 사용자가 화면을 보고 물은 것이 `죽었나 도나?` 였다. 화면은 이랬다:
  *
  * ```
- * ● mumur  작업 중 · 11분째   2줄 펼치기   터미널 보기
+ * ● mumur  일하는 중 · 11분째   2줄 펼치기   터미널 보기
  * mumur  (답 없이 턴을 끝냈습니다 — 프로세스는 정상 종료, 발화 없음)   오후 03:08
  * ```
  *
@@ -256,7 +256,7 @@ describe('groupProgress — 무엇이 그 진행을 끝내는가', () => {
 });
 
 describe('ProgressRow — 끝난 묶음', () => {
-  it('끝난 묶음은 "작업 중" 이라고 말하지 않고 경과를 고정한다', () => {
+  it('끝난 묶음은 "일하는 중" 이라고 말하지 않고 경과를 고정한다', () => {
     render(
       <ProgressRow
         messages={[prog('p1', '파일을 읽는다', FORGE, AT_P1), prog('p2', '테스트를 돌린다', FORGE, AT_P2)]}
@@ -265,7 +265,7 @@ describe('ProgressRow — 끝난 묶음', () => {
     );
 
     const row = screen.getByTestId('progress-row');
-    expect(row.textContent).not.toContain('작업 중');
+    expect(row.textContent).not.toContain('일하는 중');
     // 첫 progress(06:04)부터 끝(06:08)까지 — `Date.now()` 가 아니라 **끝난 시각**으로 잰다.
     expect(row.textContent).toContain('4분');
     expect(row.textContent).not.toContain('째');
@@ -273,14 +273,14 @@ describe('ProgressRow — 끝난 묶음', () => {
     expect(screen.getByTestId('progress-expand')).toBeTruthy();
   });
 
-  it('도는 묶음은 그대로 "작업 중" 이다 (회귀)', () => {
+  it('도는 묶음은 그대로 "일하는 중" 이다 (회귀)', () => {
     render(
       <ProgressRow
         messages={[prog('p1', '파일을 읽는다', FORGE, AT_P1), prog('p2', '테스트', FORGE, AT_P2)]}
         endedAt={null}
       />,
     );
-    expect(screen.getByTestId('progress-row').textContent).toContain('작업 중');
+    expect(screen.getByTestId('progress-row').textContent).toContain('일하는 중');
   });
 
   /**
@@ -325,5 +325,32 @@ describe('endedAt 배선', () => {
     ]);
     expect(channel).toMatch(/<ProgressRow[^>]*endedAt=\{slot\.endedAt\}/s);
     expect(thread).toMatch(/<ProgressRow[^>]*endedAt=\{slot\.endedAt\}/s);
+  });
+});
+
+describe('ProgressRow — 도는 경과는 1분마다 다시 그린다(#1188 후속 n1)', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('도는 줄 여럿이 타이머 하나를 나눠 쓰고, 끝난 줄은 구독하지 않는다', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    vi.setSystemTime(new Date('2026-10-06T05:00:00.000Z'));
+    const started = '2026-10-06T04:57:00.000Z';
+    const { unmount } = render(
+      <>
+        <ProgressRow messages={[prog('p1', 'a', FORGE, started)]} />
+        <ProgressRow messages={[prog('p2', 'b', CODEX, started)]} />
+        <ProgressRow messages={[prog('p3', 'c', FORGE, started)]} endedAt="2026-10-06T04:58:00.000Z" />
+      </>,
+    );
+    expect(vi.getTimerCount()).toBe(1);
+    const rows = () => screen.getAllByTestId('progress-row').map((r) => r.textContent ?? '');
+    expect(rows()[0]).toContain('3분째');
+    act(() => { vi.advanceTimersByTime(60_000); });
+    expect(rows()[0]).toContain('4분째');
+    expect(rows()[1]).toContain('4분째');
+    // 끝난 줄은 끝난 시각까지만 잰다 — 틱이 와도 그대로다.
+    expect(rows()[2]).not.toContain('4분');
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

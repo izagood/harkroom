@@ -1,0 +1,891 @@
+//! 서버 링크의 배정 배선(s21c-1b-2b) — TS `community.ts` 의 `onFrame`(assign·unassign·agent.restart)·`ownerAccountId`·
+//! `notifyRunnerStarted/Exited`·`onRunnerExit` 와 `communities.ts` 의 `runnerDeps` 이식.
+//!
+//! **TS 와 다른 점**
+//! - 배정 처리(MCP 설정 쓰기·OAuth refresh·spawn)는 링크 스레드를 붙잡지 않게 **작업 스레드 하나**에서 차례로 한다. TS 의
+//!   `assignsInFlight`(재시작이 앞 assign 을 기다림)는 같은 큐의 순서로 지켜진다 — assign 다음에 온 restart 는 assign 뒤에 돈다.
+//! - 러너 종료 사유(`runnerExitReason(tailLines)`)는 serve.rs 가 종료 꼬리로 가려 넘긴다(`runner_log::runner_exit_reason`).
+//! - `/operators/self` 의 operator id 를 `operator.json` 에 적는 일(`rememberOperatorId`)은 하지 않는다 — 앱 기본값용이고 아직 TS 몫.
+use crate::assignments::{
+    AssignOutcome, AssignmentDeps, AssignmentReconciler, Cancel, LocalAgent, Sig, SpawnError,
+    SpawnResult, Task,
+};
+use crate::forward::Transport;
+use crate::local_agents::LocalAgents;
+use crate::mcp_config::{build_mcp_config, read_local_mcp_definitions, write_agent_mcp_config};
+use crate::mcp_oauth::{DefRef, McpOAuth};
+use crate::runner_link::RunnerLinkServer;
+use crate::runners::{RunnerTable, SpawnOutcome, pid_alive};
+use harkroom_proto::p2::{AgentDefinition, OperatorToServerFrame, ServerToOperatorFrame};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// personal 배정이 기다리는 최대 시간 — 붙자마자 온 assign 이 `/operators/self` 답을 기다린다(TS 는 약속을 기다린다).
+pub const OWNER_WAIT: Duration = Duration::from_secs(15);
+
+/// `/operators/self` 의 소유자 id — 붙을 때마다 새로 읽는다(TS `selfOwner`). 읽는 중이면 기다린다.
+#[derive(Default)]
+pub struct OwnerCell {
+    st: Mutex<Option<Option<String>>>,
+    cv: Condvar,
+}
+
+impl OwnerCell {
+    /// 새로 읽기 시작 — 그 사이 묻는 쪽은 기다린다.
+    pub fn begin(&self) {
+        *lock(&self.st) = None;
+    }
+    pub fn set(&self, owner: Option<String>) {
+        *lock(&self.st) = Some(owner);
+        self.cv.notify_all();
+    }
+    /// 답이 오면 그 값, 시한을 넘기면 `None`(모른다 → personal 거절).
+    pub fn wait(&self, timeout: Duration) -> Option<String> {
+        let g = lock(&self.st);
+        let (g, _) = self
+            .cv
+            .wait_timeout_while(g, timeout, |s| s.is_none())
+            .unwrap_or_else(|p| p.into_inner());
+        g.clone().flatten()
+    }
+}
+
+/// TS `readSelf` — `GET <base>/operators/self`. 실패는 `None`(personal 배정 거절).
+pub fn read_self(transport: &dyn Transport, base_url: &str, token: &str) -> Option<String> {
+    let url = format!("{}/operators/self", base_url.trim_end_matches('/'));
+    let headers = [("authorization".to_string(), format!("Bearer {token}"))];
+    match transport.send("GET", &url, &headers, None) {
+        Ok(r) if (200..300).contains(&r.status) => {
+            let v: Value = serde_json::from_str(&r.body).ok()?;
+            v.get("ownerAccountId")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        }
+        Ok(r) => {
+            eprintln!(
+                "/operators/self 실패({}) — personal 배정은 거절된다: {base_url}",
+                r.status
+            );
+            None
+        }
+        Err(e) => {
+            eprintln!("/operators/self 실패 — personal 배정은 거절된다: {e}");
+            None
+        }
+    }
+}
+
+/// 로컬 설정의 한 에이전트 칸 → 조정기의 `LocalAgent`. `pool_default` 는 오퍼레이터의 풀 기본값 스위치(뜰 때 한 번 읽은 값)다 —
+/// `runnerPool` 을 안 적은 에이전트만 이 값을 따른다.
+pub fn local_agent_of(entry: &Value, pool_default: bool) -> LocalAgent {
+    let s = |k: &str| entry.get(k).and_then(Value::as_str).map(str::to_string);
+    LocalAgent {
+        working_dir: s("workingDir"),
+        claude_pool: s("claudePool"),
+        provider_lane: entry.get("providerLane").cloned(),
+        runner: crate::local_agents::runner_kind_of(Some(entry)),
+        pool: crate::local_agents::runner_pool_with_default(Some(entry), pool_default),
+        auto: crate::local_agents::is_auto(entry),
+    }
+}
+
+/// 새로 띄운 러너를 서버에 알리는 자리(agent id, runner id).
+pub type StartedSink = Box<dyn Fn(&str, &str) + Send + Sync>;
+
+/// TS `runnerDeps` — 실제 러너 표·러너 링크·로컬 설정·MCP 정의에 잇는다.
+pub struct SystemDeps {
+    pub runners: Arc<RunnerTable>,
+    pub link: Arc<RunnerLinkServer>,
+    pub local: LocalAgents,
+    /// 러너 풀 기본값(뜰 때 읽은 값) — 자동으로 받은 칸을 읽을 때 쓴다.
+    pub pool_default: bool,
+    /// 깨움 넘기기 스위치 — 오퍼레이터가 뜰 때 읽은 값(`switches.rs`). 러너에 그대로 넘긴다.
+    pub wake_turn: bool,
+    /// 지금 안 쓰는 하네스를 여는 플래그 — 위와 같이 읽고 러너에 그대로 넘긴다.
+    pub extra_harnesses: bool,
+    pub mcp_registry: PathBuf,
+    pub claude_config: Option<PathBuf>,
+    pub oauth: Arc<McpOAuth>,
+    /// 하네스 MCP 설정 파일을 쓸 폴더(`<root>/operator/mcp`).
+    pub mcp_dir: PathBuf,
+    pub operator_bin: String,
+    /// 러너가 하네스에 넘기는 PATH(로그인 셸 PATH, 못 읽었으면 이 프로세스의 PATH) — avcs MCP 를 실을지 여기서 본다.
+    pub harness_path: Option<String>,
+    pub owner: Arc<OwnerCell>,
+    /// 새로 띄웠으면 서버에 `runner.started` 를 낸다(TS `notifyRunnerStarted`).
+    pub on_started: StartedSink,
+    /// 스레드 없는 실행 조합 물음(CR5) — 브릿지의 문지기 물음과 같은 길(`GET /agent/exec-combo`).
+    pub combo_boot: crate::bridge::ComboBoot,
+    /// 앱이 띄운 오퍼레이터인가(`--launch-nonce` 를 받았다) — Claude in Chrome 판정의 첫 조건(s9 G6).
+    pub app_launched: bool,
+    /// Chrome native host 매니페스트를 찾을 HOME.
+    pub home: String,
+}
+
+impl AssignmentDeps for SystemDeps {
+    fn spawn(
+        &self,
+        agent_id: &str,
+        env: &BTreeMap<String, String>,
+        runner_id: &str,
+        pick: crate::runner_pick::RunnerPick,
+    ) -> Result<SpawnResult, SpawnError> {
+        let env: Vec<(String, String)> = env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        match self
+            .runners
+            .spawn_runner_with(agent_id, &env, Some(runner_id), pick)
+        {
+            Ok(SpawnOutcome::Started(r)) => {
+                (self.on_started)(agent_id, &r.incarnation_id);
+                Ok(SpawnResult {
+                    spawned: true,
+                    pid: r.pid,
+                    runner_id: r.incarnation_id,
+                })
+            }
+            Ok(SpawnOutcome::Existing(r)) => Ok(SpawnResult {
+                spawned: false,
+                pid: r.pid,
+                runner_id: r.incarnation_id,
+            }),
+            Err(e) if e.starts_with(crate::runners::SPAWN_RETIRING) => Err(SpawnError::Retiring(e)),
+            Err(e) => Err(SpawnError::Other(e)),
+        }
+    }
+
+    fn signal(&self, agent_id: &str, sig: Sig) -> bool {
+        match sig {
+            Sig::Term => self.runners.kill_runner(agent_id, None).is_some(),
+            Sig::Kill => self.runners.force_kill(agent_id),
+        }
+    }
+
+    fn rust_runner_present(&self) -> bool {
+        self.runners.rust_runner_present()
+    }
+    /// TS `chromeHostAvailable` — 배정마다 다시 잰다(확장을 깔면 오퍼레이터 재시작 없이 따라간다).
+    fn chrome_host(&self) -> bool {
+        crate::chrome_host::chrome_host_on_disk(self.app_launched, &self.home)
+    }
+    /// node 러너를 띄울 수 있는가 — node 러너 프로그램이 있고(앱 번들은 싣지 않는다), 그것이 물려받는 PATH(이 프로세스의
+    /// PATH)에 실행할 수 있는 `node` 가 있는가(s9). 프로그램이 없으면 PATH 를 볼 것도 없다.
+    fn node_present(&self) -> bool {
+        self.runners.node_runner_present() && node_on_path(std::env::var_os("PATH").as_deref())
+    }
+    /// 러너와 같은 풀 해석(`harkroom-accounts::claude_account_use`, L3c-3e) — 러너 env 는 이 프로세스 env 위에 얹히므로 같은 env 로 잰다.
+    /// HOME 을 모르면 닫힌 쪽(`Unreadable`).
+    fn claude_account_use(
+        &self,
+        agent_id: &str,
+        forced_pool: Option<&str>,
+    ) -> crate::runner_pick::AccountUse {
+        let Ok(home) = std::env::var("HOME") else {
+            return crate::runner_pick::AccountUse::Unreadable;
+        };
+        harkroom_accounts::claude_account_use(
+            agent_id,
+            forced_pool,
+            |k| std::env::var(k).ok(),
+            std::path::Path::new(&home),
+        )
+        .into()
+    }
+    /// 러너가 그 이름으로 강제돼 떴을 때와 같은 env·같은 해석으로 잰다. HOME 을 모르면 거짓.
+    fn account_pool_known(&self, harness: harkroom_accounts::AccountHarness, name: &str) -> bool {
+        let Ok(home) = std::env::var("HOME") else {
+            return false;
+        };
+        harkroom_accounts::named_pool_known(
+            harness,
+            name,
+            |k| std::env::var(k).ok(),
+            std::path::Path::new(&home),
+        )
+    }
+    fn combo_boot(&self, agent_id: &str) -> Result<crate::assignments::ComboWant, String> {
+        (self.combo_boot)(agent_id)
+    }
+    fn pool_room(&self, idle_pool_runners: &[String]) -> bool {
+        let slots = crate::turn_slots::TurnSlots::process();
+        let s = slots.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(max) = s.max() else {
+            return true;
+        };
+        // 떠 있지만 아직 턴 칸을 안 잡은 풀 러너도 쓴 칸으로 친다.
+        let by = s.by_runner();
+        let idle = idle_pool_runners
+            .iter()
+            .filter(|r| by.get(r.as_str()).copied().unwrap_or(0) == 0)
+            .count();
+        s.in_use() + idle < max as usize
+    }
+    fn runner_took_turn(&self, runner_id: &str) -> bool {
+        crate::turn_slots::TurnSlots::process()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take_took(runner_id)
+    }
+
+    fn is_alive(&self, agent_id: &str) -> bool {
+        self.runners
+            .records()
+            .iter()
+            .any(|r| r.agent_id == agent_id && pid_alive(r.pid))
+    }
+
+    fn list_runners(&self) -> Vec<Value> {
+        crate::hello::announce_of(&self.runners)
+            .into_iter()
+            .filter_map(|a| serde_json::to_value(a).ok())
+            .collect()
+    }
+
+    fn link_expect(&self, runner_id: &str, agent_id: &str, secret: &str) {
+        self.link.expect(runner_id, agent_id, secret);
+    }
+
+    fn link_forget(&self, runner_id: &str) {
+        self.link.forget(runner_id);
+    }
+
+    fn wake_turn(&self) -> bool {
+        self.wake_turn
+    }
+
+    fn extra_harnesses(&self) -> bool {
+        self.extra_harnesses
+    }
+
+    fn command_hook(&self) -> bool {
+        self.local
+            .read_config()
+            .is_ok_and(|c| c.get("commandHook") == Some(&Value::Bool(true)))
+    }
+
+    fn post_tool_hook(&self) -> bool {
+        self.local
+            .read_config()
+            .map_or(true, |c| c.get("postToolHook") != Some(&Value::Bool(false)))
+    }
+
+    fn operator_owner_id(&self) -> Option<String> {
+        self.owner.wait(OWNER_WAIT)
+    }
+
+    fn auto_consent(
+        &self,
+        definition: &AgentDefinition,
+        had: Option<LocalAgent>,
+    ) -> Option<LocalAgent> {
+        let id = definition.agent_id.as_str();
+        if definition.line_pools.is_empty() {
+            self.auto_release(id);
+            return None;
+        }
+        // 주인을 못 읽었으면 새로 받지도, 받아 둔 것을 거두지도 않는다.
+        let Some(owner) = self.operator_owner_id() else {
+            return had;
+        };
+        if !auto_ok(definition, &owner, &|h, n| self.account_pool_known(h, n)) {
+            self.auto_release(id);
+            return None;
+        }
+        match self.local.auto_allow(id) {
+            Ok(true) => eprintln!(
+                "자동으로 받는다: agent={} — 기기 주인이 넣은 계정 풀이 이 기기에 있다",
+                definition.handle
+            ),
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!(
+                    "자동으로 받은 것을 적지 못했다: agent={} — {e:?}",
+                    definition.handle
+                );
+                return None;
+            }
+        }
+        // 사람이 이 기기에서 끈 에이전트면 칸이 없다 → 거절.
+        self.local
+            .agent_entry(id)
+            .map(|e| local_agent_of(&e, self.pool_default))
+    }
+
+    fn auto_agents(&self) -> Vec<String> {
+        self.local.auto_agent_ids()
+    }
+
+    fn auto_release(&self, agent_id: &str) {
+        match self.local.auto_release(agent_id) {
+            Ok(true) => eprintln!("자동으로 받은 것을 푼다: agent={agent_id}"),
+            Ok(false) => {}
+            Err(e) => eprintln!("자동으로 받은 것을 풀지 못했다: agent={agent_id} — {e:?}"),
+        }
+    }
+
+    fn mcp_config(&self, definition: &AgentDefinition) -> Result<String, Vec<String>> {
+        let definitions =
+            match read_local_mcp_definitions(&self.mcp_registry, self.claude_config.as_deref()) {
+                Ok(d) => d,
+                Err(e) => {
+                    // TS 는 읽기 실패를 배정 처리 실패로 던진다 — 여기서는 모든 이름을 missing 으로 거절한다(덜 띄우는 쪽).
+                    eprintln!("MCP 정의를 읽지 못했다: {e}");
+                    return Err(definition.mcp_servers.clone());
+                }
+            };
+        let mut remote = BTreeMap::new();
+        for n in &definition.mcp_servers {
+            if let Some(d) = definitions.get(n)
+                && let Some(url) = d.get("url").and_then(Value::as_str)
+            {
+                remote.insert(
+                    n.clone(),
+                    DefRef {
+                        url: Some(url.to_string()),
+                        client_id: d
+                            .get("oauth")
+                            .and_then(|o| o.get("clientId"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                    },
+                );
+            }
+        }
+        let auth = self.oauth.tokens_for(&remote).unwrap_or_else(|e| {
+            eprintln!("MCP OAuth 토큰을 읽지 못했다(토큰 없이 띄운다): {e:?}");
+            Default::default()
+        });
+        let mut built = build_mcp_config(
+            &self.operator_bin,
+            &definition.mcp_servers,
+            &definitions,
+            &auth.tokens,
+            &auth.expired,
+        );
+        if !built.missing.is_empty() {
+            return Err(built.missing);
+        }
+        if crate::mcp_config::without_missing_avcs(
+            &mut built.mcp_servers,
+            self.harness_path.as_deref(),
+            &crate::mcp_config::is_executable_file,
+        ) {
+            eprintln!(
+                "avcs 가 PATH 에 없어 avcs MCP 를 싣지 않는다: agent={} (`doctor` 의 avcs 줄 참고)",
+                definition.handle
+            );
+        }
+        if !built.needs_auth.is_empty() {
+            eprintln!(
+                "MCP 인증 필요: agent={} — {} (데스크톱 › 에이전트 › MCP 에서 인증)",
+                definition.handle,
+                built.needs_auth.join(", ")
+            );
+        }
+        match write_agent_mcp_config(&self.mcp_dir, &definition.agent_id, &built.mcp_servers) {
+            Ok(p) => Ok(p.to_string_lossy().into_owned()),
+            Err(e) => {
+                eprintln!("MCP 설정 파일을 쓰지 못했다: {e}");
+                Err(definition.mcp_servers.clone())
+            }
+        }
+    }
+
+    fn schedule(&self, task: Task, ms: u64) -> Cancel {
+        schedule_thread(task, ms)
+    }
+
+    fn log(&self, line: &str) {
+        eprintln!("{line}");
+    }
+
+    fn now_ms(&self) -> u64 {
+        crate::runners::now_ms().max(0) as u64
+    }
+}
+
+/// 예약 하나 = 잠자는 스레드 하나. 취소하면 깨어나도 아무것도 안 한다.
+pub fn schedule_thread(task: Task, ms: u64) -> Cancel {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&cancelled);
+    let spawned = std::thread::Builder::new()
+        .name("assign-timer".into())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_millis(ms));
+            if !flag.load(Ordering::SeqCst) {
+                task();
+            }
+        });
+    if spawned.is_err() {
+        eprintln!("예약 스레드를 띄우지 못했다({ms}ms)");
+    }
+    Box::new(move || cancelled.store(true, Ordering::SeqCst))
+}
+
+/// 로컬 설정에 없는 에이전트를 자동으로 받는 조건(순수). 서버 버그·잘못된 배정을 거른다 — 주인 값도 풀 이름도
+/// 서버가 아는 값이라, 서버가 뚫린 경우까지 막지는 못한다. 견주는 것:
+/// - 에이전트 주인 = 이 기기 주인. 남의 에이전트는 지금처럼 이 기기에서 사람이 넣어야 한다.
+/// - 서버가 실은 계정 풀(이 기기 주인이 그 에이전트의 실행 줄에 넣은 것) 가운데 하나가 **실제로 이 기기에** 있다.
+pub fn auto_ok(
+    definition: &AgentDefinition,
+    operator_owner: &str,
+    pool_here: &dyn Fn(harkroom_accounts::AccountHarness, &str) -> bool,
+) -> bool {
+    !operator_owner.is_empty()
+        && definition.owner_account_id.as_deref() == Some(operator_owner)
+        && definition.line_pools.iter().any(|p| {
+            harkroom_accounts::account_harness_of_server(&p.harness)
+                .is_some_and(|h| pool_here(h, &p.name))
+        })
+}
+
+/// 로컬 동의가 없어 거절한 배정의 사유 코드(`runner.exited.reason`).
+pub const LOCAL_CONSENT_MISSING: &str = "local_consent_missing";
+
+enum Job {
+    /// 로컬 칸이 없으면(`None`) 작업 스레드가 자동으로 받을지 잰다(기기 주인을 읽느라 기다릴 수 있어 링크 스레드에서 하지 않는다).
+    Assign(Box<AgentDefinition>, Option<LocalAgent>),
+    Unassign(String, bool),
+    /// 배정 묶음에 없는 자동 칸 — 러너를 내린 뒤 칸을 지운다(칸을 먼저 지우면 이어받은 러너를 거둘 길이 없다).
+    ReleaseAuto(String),
+    Restart(String),
+    /// 깨움(I1b) — 반납된 풀 에이전트면 러너를 빌려 띄운다.
+    Wake(String),
+    /// 앞에 넣은 일이 다 끝났다는 신호(시험·종료 정리용).
+    Flush(Sender<()>),
+}
+
+/// 서버가 내린 배정 프레임을 조정기로 넘기는 배선. 처리는 작업 스레드 하나에서 받은 순서대로 한다.
+pub struct AssignmentFrames {
+    tx: Mutex<Sender<Job>>,
+    assigned: Arc<Mutex<HashSet<String>>>,
+    /// 받아들인 배정의 주인(`definition.ownerAccountId`) — gh 계정 보고가 머신 값을 실어도 되나 잰다(TS `assignments`).
+    /// 거절된 배정은 작업 스레드가 `assigned` 와 함께 여기서도 지운다(security L1 — 안 붙은 주인 에이전트로 머신 값을 싣지 않게).
+    owners: Arc<Mutex<std::collections::HashMap<String, Option<String>>>>,
+    reconciler: Arc<AssignmentReconciler>,
+    /// 회수 기준(s21c-2c-1b-2, TS community.ts `syncedKeep`) — 이번 연결에서 받은 「남길 것」. 못 받았으면 None.
+    synced: Arc<Mutex<SyncedState>>,
+}
+
+#[derive(Default)]
+struct SyncedState {
+    keep: Option<HashSet<String>>,
+    this_link: HashSet<String>,
+}
+
+/// `assign.synced` 의 목록 모양 검사(TS `parseAssignSynced`) — 틀리면 None(= 못 받음 → 회수 안 함).
+pub fn parse_synced_ids(ids: &[String]) -> Option<HashSet<String>> {
+    if ids.len() > 10_000 {
+        return None;
+    }
+    let mut out = HashSet::new();
+    for id in ids {
+        if id.is_empty() || id.chars().count() > 64 {
+            return None;
+        }
+        out.insert(id.clone());
+    }
+    Some(out)
+}
+
+/// 배정에 없는 채택 러너 회수(TS `adoptedReap.ts`). 이 오퍼레이터는 커뮤니티 하나를 맡으므로 「모든 커뮤니티」는
+/// 이 커뮤니티다. 채택한 러너 중 로컬 설정에 있는(`knows`) 에이전트이면서 남길 것에 없는 것만, 신호 직전에 남길 것을
+/// 다시 보고 `kill_runner`(채택 러너면 커널 시작 시각 재대조)로 SIGTERM. 회수한 에이전트 id 를 돌려준다.
+pub fn reap_unassigned_adopted(
+    keep: &dyn Fn() -> Option<HashSet<String>>,
+    table: &RunnerTable,
+    knows: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
+    let mut reaped = Vec::new();
+    if keep().is_none() {
+        return reaped;
+    }
+    for rec in table.records() {
+        if !rec.adopted || !knows(&rec.agent_id) {
+            continue;
+        }
+        // 다시 붙었거나 배정이 왔으면 안 죽인다 — 매번 지금 값을 본다.
+        let unassigned = || matches!(keep(), Some(k) if !k.contains(&rec.agent_id));
+        if !unassigned() {
+            continue;
+        }
+        // 시작 시각 재대조(ps) 뒤 신호 직전에 한 번 더 본다 — ps 사이에 온 assign 을 놓치지 않게(security #1900 낮음).
+        if table
+            .kill_runner_if(&rec.agent_id, Some(&rec.incarnation_id), &unassigned)
+            .is_some()
+        {
+            eprintln!(
+                "채택 러너 회수: agent={} pid={} — 이 오퍼레이터의 배정에 없다(SIGTERM)",
+                rec.agent_id, rec.pid
+            );
+            reaped.push(rec.agent_id);
+        } else {
+            eprintln!(
+                "채택 러너 회수 안 함: agent={} pid={} — 세대가 바뀌었거나, 시작 시각이 장부와 다르거나, 그 사이 배정이 왔다",
+                rec.agent_id, rec.pid
+            );
+        }
+    }
+    reaped
+}
+
+pub type SendFrame = Arc<dyn Fn(OperatorToServerFrame) -> bool + Send + Sync>;
+
+impl AssignmentFrames {
+    pub fn start(
+        reconciler: Arc<AssignmentReconciler>,
+        base_url: String,
+        send: SendFrame,
+        new_id: Box<dyn Fn() -> String + Send>,
+    ) -> Arc<Self> {
+        let (tx, rx) = channel::<Job>();
+        let assigned = Arc::new(Mutex::new(HashSet::new()));
+        let worker_rec = Arc::clone(&reconciler);
+        let worker_set = Arc::clone(&assigned);
+        let owners = Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let worker_owners = Arc::clone(&owners);
+        let synced = Arc::new(Mutex::new(SyncedState::default()));
+        let worker_synced = Arc::clone(&synced);
+        let _ = std::thread::Builder::new()
+            .name("assignments".into())
+            .spawn(move || {
+                for job in rx {
+                    match job {
+                        Job::Assign(def, local) => {
+                            let agent_id = def.agent_id.clone();
+                            let local = match local {
+                                Some(l) if !l.auto => Some(l),
+                                l => worker_rec.auto_consent(&def, l),
+                            };
+                            // 양쪽 동의(스펙 §3): 이 기기가 받지 않으면 서버가 무엇을 내려도 띄우지 않는다.
+                            let Some(mut local) = local else {
+                                eprintln!(
+                                    "배정을 거절한다: agent={agent_id} — 이 머신의 로컬 설정에 없다"
+                                );
+                                lock(&worker_set).remove(&agent_id);
+                                lock(&worker_owners).remove(&agent_id);
+                                // 받았던 조건이 사라졌다 — 도는 러너가 있으면 턴을 마치고 내려간다. 배정 집합에 있었는지는
+                                // 보지 않는다: 다시 뜬 오퍼레이터는 집합이 비었어도 앞 오퍼레이터의 러너를 이어받아 있다.
+                                worker_rec.on_unassign(&base_url, &agent_id, true);
+                                send(OperatorToServerFrame::RunnerExited {
+                                    runner_id: new_id(),
+                                    code: None,
+                                    reason: Some(LOCAL_CONSENT_MISSING.into()),
+                                    agent_id: Some(agent_id),
+                                });
+                                continue;
+                            };
+                            // MO5: 허용 표로만 온 추가 기기는 풀로 돈다(서버 표지) — 로컬에서 켠 풀은 그대로 둔다(켜기만, 끄지 않는다).
+                            if def.runner_pool {
+                                local.pool = true;
+                            }
+                            lock(&worker_set).insert(agent_id.clone());
+                            lock(&worker_owners)
+                                .insert(agent_id.clone(), def.owner_account_id.clone());
+                            match worker_rec.on_assign(&base_url, *def, Some(local)) {
+                                Ok(AssignOutcome::Refused(reason)) => {
+                                    // 거절은 조용히 안 뜨는 것이 아니다 — 서버가 사유를 본다. runnerId 는 이 통지만을 위한 새 값.
+                                    lock(&worker_set).remove(&agent_id);
+                                    lock(&worker_owners).remove(&agent_id);
+                                    send(OperatorToServerFrame::RunnerExited {
+                                        runner_id: new_id(),
+                                        code: None,
+                                        reason: Some(reason),
+                                        agent_id: Some(agent_id),
+                                    });
+                                }
+                                Ok(_) => {}
+                                Err(e) => eprintln!("배정 처리 실패: {e}"),
+                            }
+                        }
+                        Job::Unassign(agent_id, drain) => {
+                            worker_rec.on_unassign(&base_url, &agent_id, drain);
+                            worker_rec.auto_release(&agent_id);
+                        }
+                        Job::ReleaseAuto(agent_id) => {
+                            // 그 사이 배정이 왔거나 연결이 바뀌었으면 두고, 다음 묶음에서 다시 본다.
+                            let unassigned = matches!(
+                                &lock(&worker_synced).keep,
+                                Some(k) if !k.contains(&agent_id)
+                            );
+                            if unassigned {
+                                worker_rec.on_unassign(&base_url, &agent_id, true);
+                                worker_rec.auto_release(&agent_id);
+                            }
+                        }
+                        Job::Flush(done) => {
+                            let _ = done.send(());
+                        }
+                        Job::Wake(agent_id) => {
+                            use crate::assignments::PoolWake;
+                            match worker_rec.on_wake(&agent_id) {
+                                PoolWake::Borrowed => {
+                                    eprintln!(
+                                        "러너 풀: 깨움으로 러너를 빌려 띄웠다: agent={agent_id}"
+                                    )
+                                }
+                                PoolWake::WaitFull => {
+                                    eprintln!("러너 풀: 턴 칸이 차서 기다린다: agent={agent_id}")
+                                }
+                                // 못 띄운 사유는 조정기가 적는다. 나머지(풀 아님·이미 떠 있음)는 조용히 둔다.
+                                _ => {}
+                            }
+                        }
+                        Job::Restart(agent_id) => {
+                            if !worker_rec.restart(&agent_id) {
+                                eprintln!("재시작 무시: agent={agent_id} — 배정·러너가 없다");
+                            }
+                        }
+                    }
+                }
+            });
+        Arc::new(Self {
+            tx: Mutex::new(tx),
+            assigned,
+            owners,
+            reconciler,
+            synced,
+        })
+    }
+
+    fn push(&self, job: Job) {
+        if lock(&self.tx).send(job).is_err() {
+            eprintln!("배정 작업 스레드가 없다 — 프레임을 버린다");
+        }
+    }
+
+    /// 앞서 넣은 프레임 처리가 끝날 때까지 기다린다. 시한 안에 끝나면 `true`.
+    pub fn flush(&self, timeout: Duration) -> bool {
+        let (tx, rx) = channel();
+        self.push(Job::Flush(tx));
+        rx.recv_timeout(timeout).is_ok()
+    }
+
+    /// 연결이 열리거나 끊겼다 — 받음 표지를 지운다(지난 연결의 목록으로 회수하지 않는다).
+    pub fn reset_synced(&self) {
+        *lock(&self.synced) = SyncedState::default();
+    }
+
+    /// 이번 연결의 「남길 것」. 아직 못 받았으면(옛 서버 포함) None.
+    pub fn synced_keep(&self) -> Option<HashSet<String>> {
+        lock(&self.synced).keep.clone()
+    }
+
+    /// assign·unassign·agent.restart 면 맡고 `true`. `local` 은 이 머신의 로컬 설정에서 그 에이전트 칸.
+    pub fn on_frame(
+        &self,
+        frame: &ServerToOperatorFrame,
+        local: &dyn Fn(&str) -> Option<LocalAgent>,
+    ) -> bool {
+        match frame {
+            ServerToOperatorFrame::Assign {
+                agent_id,
+                definition,
+            } => {
+                // 「남길 것」은 받은 그대로 먼저 적는다 — 아래 검사로 거절해도 그 에이전트의 러너를 회수 길로 죽이지 않는다.
+                {
+                    let mut st = lock(&self.synced);
+                    st.this_link.insert(agent_id.clone());
+                    if let Some(k) = st.keep.as_mut() {
+                        k.insert(agent_id.clone());
+                    }
+                }
+                // 동의를 확인한 에이전트와 띄울 에이전트가 같아야 한다 — 다르면 로컬에 없는 에이전트가 남의 로컬 설정
+                // (작업 폴더 등)으로 뜬다. 오퍼레이터는 서버만 믿지 않는다(security #1892 낮음).
+                if definition.agent_id != *agent_id {
+                    eprintln!(
+                        "배정을 거절한다: agent={agent_id} — 정의의 agentId({})와 다르다",
+                        definition.agent_id
+                    );
+                    return true;
+                }
+                let l = local(agent_id);
+                // 사람이 넣은 칸이면 곧바로 배정 집합에 든다(뒤따르는 깨움을 놓치지 않게). 없거나 자동으로 받은 칸은 작업 스레드가 재고 넣는다.
+                if l.as_ref().is_some_and(|l| !l.auto) {
+                    lock(&self.assigned).insert(agent_id.clone());
+                    lock(&self.owners)
+                        .insert(agent_id.clone(), definition.owner_account_id.clone());
+                }
+                self.push(Job::Assign(Box::new(definition.clone()), l));
+                true
+            }
+            ServerToOperatorFrame::Unassign { agent_id, drain } => {
+                lock(&self.assigned).remove(agent_id);
+                lock(&self.owners).remove(agent_id);
+                self.push(Job::Unassign(agent_id.clone(), *drain));
+                true
+            }
+            ServerToOperatorFrame::AgentRestart { agent_id } => {
+                self.push(Job::Restart(agent_id.clone()));
+                true
+            }
+            ServerToOperatorFrame::AssignSynced { agent_ids } => {
+                let Some(mut keep) = parse_synced_ids(agent_ids) else {
+                    eprintln!("assign.synced 를 버린다 — agentIds 모양이 틀렸다");
+                    return true;
+                };
+                {
+                    let mut st = lock(&self.synced);
+                    keep.extend(st.this_link.iter().cloned());
+                    st.keep = Some(keep.clone());
+                }
+                // 끊긴 사이 서버에서 풀린 배정(지운 에이전트 등)은 `Unassign` 을 못 받았다 — 묶음에 없으면 배정 집합에서 뺀다.
+                // 사람이 넣은 에이전트의 러너는 여기서 건드리지 않는다(회수는 채택 러너 길의 몫). 서버가 다시 `Assign` 을 보내면 그때 다시 든다.
+                let gone: Vec<String> = {
+                    let mut set = lock(&self.assigned);
+                    let gone: Vec<String> =
+                        set.iter().filter(|a| !keep.contains(*a)).cloned().collect();
+                    set.retain(|a| keep.contains(a));
+                    gone
+                };
+                // 자동으로 받은 것은 배정이 유일한 근거다 — 묶음에 없으면 러너까지 내린다. 다시 뜬 오퍼레이터는 배정 집합이
+                // 비어 있으므로 집합이 아니라 로컬 칸에서 찾는다.
+                for id in self.reconciler.auto_agents() {
+                    if !keep.contains(&id) {
+                        self.push(Job::ReleaseAuto(id));
+                    }
+                }
+                if !gone.is_empty() {
+                    lock(&self.owners).retain(|a, _| keep.contains(a));
+                    eprintln!(
+                        "배정 묶음에 없는 에이전트 {}개를 배정 집합에서 뺀다",
+                        gone.len()
+                    );
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 깨움 프레임(I1b) — 이 커뮤니티의 배정이면 조정기에 넘긴다(작업 스레드에서 차례로). 풀 에이전트가 아니면 거기서 아무 일도 없다.
+    pub fn on_wake(&self, agent_id: &str) {
+        if lock(&self.assigned).contains(agent_id) {
+            self.push(Job::Wake(agent_id.to_string()));
+        }
+    }
+
+    /// 이 커뮤니티에 배정된 풀 에이전트(`runnerPool: true`)인가 — 잡기(I2b)는 이것일 때만 묻는다.
+    pub fn is_pool(&self, agent_id: &str) -> bool {
+        lock(&self.assigned).contains(agent_id) && self.reconciler.is_pool(agent_id)
+    }
+
+    /// 이 커뮤니티에 배정된 풀 에이전트들(정렬) — 좁히지 않은 잡기(I2d)가 이들로 청한다.
+    pub fn pool_agents(&self) -> Vec<String> {
+        let assigned: Vec<String> = lock(&self.assigned).iter().cloned().collect();
+        let mut v: Vec<String> = assigned
+            .into_iter()
+            .filter(|a| self.reconciler.is_pool(a))
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// TS `onRunnerExit` — 이 커뮤니티의 배정이면 조정기에(재기동 판단).
+    pub fn on_runner_exit(&self, agent_id: &str, code: Option<i32>, reason: Option<&str>) {
+        if lock(&self.assigned).contains(agent_id) {
+            self.reconciler.on_runner_exit(agent_id, code, reason);
+        }
+    }
+
+    /// TS `setAgents` — 배정된 에이전트의 로컬 설정을 조정기에 넘긴다.
+    pub fn set_locals(&self, local: &dyn Fn(&str) -> Option<LocalAgent>) {
+        let ids: Vec<String> = lock(&self.assigned).iter().cloned().collect();
+        for id in ids {
+            self.reconciler.set_local(&id, local(&id));
+        }
+    }
+
+    /// TS `ownAgentAttached` — 받아들인 배정 중 하나라도 주인이 `me` 와 같은가. 배정이 없거나 `me` 가 없으면 false.
+    pub fn own_agent_attached(&self, me: Option<&str>) -> bool {
+        let Some(me) = me else {
+            return false;
+        };
+        lock(&self.owners)
+            .values()
+            .any(|o| o.as_deref() == Some(me))
+    }
+
+    pub fn is_assigned(&self, agent_id: &str) -> bool {
+        lock(&self.assigned).contains(agent_id)
+    }
+
+    /// TS `community.laneMismatch` — 러너 모드가 그 에이전트의 지금 설정과 다른가(op-lane 턴 자리 막기).
+    pub fn lane_mismatch(&self, runner_id: &str, agent_id: &str) -> bool {
+        self.reconciler.lane_mismatch(runner_id, agent_id)
+    }
+
+    /// 문지기(J2c 「다」) — 조합이 바라는 모드와 러너 모드를 견주고, 다르면 다음 기동 모드를 적어 다시 띄운다. 막으면 true.
+    pub fn combo_gate(
+        &self,
+        runner_id: &str,
+        agent_id: &str,
+        want: &crate::assignments::ComboWant,
+    ) -> bool {
+        self.reconciler.combo_gate(runner_id, agent_id, want)
+    }
+
+    /// 그 계정 풀 이름이 이 기기에서 계정으로 풀리는가(security J1).
+    pub fn pool_known(&self, agent_id: &str, name: &str) -> bool {
+        self.reconciler.pool_known(agent_id, name)
+    }
+
+    /// [`Self::pool_known`] 을 기동 답이 실은 줄 하네스(H4)로 본다 — 없으면 정의 하네스.
+    pub fn pool_known_in(&self, agent_id: &str, harness: Option<&str>, name: &str) -> bool {
+        self.reconciler.pool_known_in(agent_id, harness, name)
+    }
+
+    /// TS `community.noteRunnerLane` — 러너가 relay 로 알린 제 모드.
+    pub fn note_runner_lane(&self, runner_id: &str, on: bool) {
+        self.reconciler.note_runner_lane(runner_id, on);
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+/// `PATH` 의 칸마다 실행할 수 있는 일반 파일 `node` 가 있는가 — `/usr/bin/env node` 가 찾는 것과 같은 순서.
+pub fn node_on_path(path: Option<&std::ffi::OsStr>) -> bool {
+    let Some(path) = path else { return false };
+    let node = if cfg!(windows) { "node.exe" } else { "node" };
+    std::env::split_paths(path).any(|dir| harkroom_os::exe::is_executable_file(&dir.join(node)))
+}
+
+#[cfg(unix)]
+#[cfg(test)]
+mod node_on_path_tests {
+    use super::node_on_path;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn finds_only_an_executable_node_file_on_path() {
+        let base = std::env::temp_dir().join(format!("hk-node-path-{}", std::process::id()));
+        let (a, b) = (base.join("a"), base.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let joined = std::env::join_paths([&a, &b]).unwrap();
+        assert!(!node_on_path(Some(&joined)));
+        assert!(!node_on_path(None));
+        // 실행 권한 없는 파일은 아니다.
+        let f = b.join("node");
+        std::fs::write(&f, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!node_on_path(Some(&joined)));
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(node_on_path(Some(&joined)));
+        // 디렉터리 이름이 node 여도 아니다.
+        std::fs::create_dir(a.join("node")).ok();
+        let only_a = std::env::join_paths([&a]).unwrap();
+        assert!(!node_on_path(Some(&only_a)));
+        std::fs::remove_dir_all(&base).ok();
+    }
+}

@@ -2,16 +2,21 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../api/api_client.dart';
 import '../api/models.dart';
 import '../i18n/i18n.dart';
 import '../mention/render.dart';
 import '../state/app_scope.dart';
 import '../state/app_state.dart';
+import '../ui/parts.dart';
 import '../ui/states.dart';
+import '../ui/status_bar_scroll.dart';
 import '../ui/tokens.dart';
+import 'channel_list_screen.dart';
 import 'message_link.dart';
 import 'message_list_screen.dart';
 import 'message_tile.dart';
+import 'tab_nav.dart';
 
 /// 찾기의 범위. **연 자리가 정한다**(designer 찾기 안 F1): 탭 막대 버튼 = 전체, 채널 머리 = 이
 /// 채널, 스레드 머리 = 이 스레드. 데스크톱 `SearchPalette` 의 ⌘K·⌘F 와 같은 물음이다.
@@ -25,9 +30,9 @@ Future<void> openSearch(
   String? channelId,
   String? threadRootId,
 }) =>
-    Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => SearchScreen(initialScope: scope, channelId: channelId, threadRootId: threadRootId),
-    ));
+    // 찾기는 탭 바를 숨기는 전체 화면이다(하단 네비 숨김 규칙). 지금 탭 쌓기에 올린다 — 결과로 연
+    // 스레드에서 뒤로 오면 결과가 남는다.
+    pushBarless<void>(context, (_) => SearchScreen(initialScope: scope, channelId: channelId, threadRootId: threadRootId));
 
 /// 탭 막대·머리에 다는 돋보기. 열쇠는 시험과 VoiceOver 가 찾는 자리다.
 class SearchButton extends StatelessWidget {
@@ -85,6 +90,10 @@ class _SearchScreenState extends State<SearchScreen> {
   bool _loadingMore = false;
   LoadFailure? _failure;
 
+  /// 지금 선 결과의 순서. 이어 받기([_more])는 이 순서로 묻는다 — 그 사이 메뉴를 바꿔도 새 요청이
+  /// [_req] 를 올리므로 옛 순서의 이어 받기는 버려진다.
+  SearchSort _shownSort = SearchSort.relevance;
+
   /// 마지막으로 보낸 요청의 번호. 답이 왔을 때 이 값이 아니면 늦은 답이다.
   int _req = 0;
 
@@ -100,7 +109,21 @@ class _SearchScreenState extends State<SearchScreen> {
     super.initState();
     _scroll.addListener(_onScroll);
     // 빌드 밖이라 구독하지 않고 읽는다.
-    AppScope.read(context).loadRecentSearches();
+    final app = AppScope.read(context);
+    app.loadRecentSearches();
+    app.loadSearchSort();
+  }
+
+  /// 순서를 바꾸면 기기에 기억하고 같은 검색어로 다시 찾는다([_run] 이 맨 위로 올린다).
+  void _setSort(SearchSort sort) {
+    final app = context.app;
+    if (sort == app.searchSort) return;
+    app.setSearchSort(sort);
+    final q = _input.text.trim();
+    if (q.length >= searchMinChars) {
+      _debounce?.cancel();
+      _run(q);
+    }
   }
 
   /// 최근 찾은 말을 누르면 그 말로 바로 찾는다.
@@ -151,11 +174,14 @@ class _SearchScreenState extends State<SearchScreen> {
       _failure = null;
     });
     final target = _target;
+    final sort = context.app.searchSort;
     try {
-      final page = await context.app.searchMessages(q, channelId: target.channelId, threadRootId: target.threadRootId);
+      final page =
+          await context.app.searchMessages(q, channelId: target.channelId, threadRootId: target.threadRootId, sort: sort);
       if (!mounted || req != _req || page == null) return;
       setState(() {
         _shown = q;
+        _shownSort = sort;
         _results = page.messages;
         _hasMore = page.hasMore;
         _loading = false;
@@ -185,7 +211,7 @@ class _SearchScreenState extends State<SearchScreen> {
     setState(() => _loadingMore = true);
     try {
       final page = await context.app.searchMessages(q,
-          channelId: target.channelId, threadRootId: target.threadRootId, offset: _results.length);
+          channelId: target.channelId, threadRootId: target.threadRootId, offset: _results.length, sort: _shownSort);
       if (!mounted || req != _req || page == null) return;
       // 그 사이 새 글이 들어오면 offset 이 한 칸 밀려 같은 행이 두 번 올 수 있다 — id 로 거른다.
       final seen = {for (final m in _results) m.id};
@@ -228,7 +254,7 @@ class _SearchScreenState extends State<SearchScreen> {
       if (c.id == widget.channelId) channel = c;
     }
 
-    return Scaffold(
+    return StatusBarScroll(controller: _scroll, child: Scaffold(
       appBar: AppBar(
         automaticallyImplyLeading: false,
         titleSpacing: HarkroomSize.gutter,
@@ -262,8 +288,8 @@ class _SearchScreenState extends State<SearchScreen> {
                 : null,
             isDense: true,
             filled: true,
-            fillColor: k.soft,
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(20), borderSide: BorderSide.none),
+            fillColor: k.surfaceRaised,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(HarkroomRadius.compose), borderSide: BorderSide.none),
           ),
         ),
         actions: [
@@ -311,7 +337,7 @@ class _SearchScreenState extends State<SearchScreen> {
           ],
         ),
       ),
-    );
+    ));
   }
 
   Widget _body(BuildContext context) {
@@ -319,7 +345,7 @@ class _SearchScreenState extends State<SearchScreen> {
     if (_failure != null) {
       return FailedState(title: t.searchFailed, cause: _failure!, onRetry: () => _run(_shown));
     }
-    final shortcuts = _input.text.trim().isEmpty ? const <ChannelRow>[] : searchShortcuts(context.app, _input.text);
+    final shortcuts = _input.text.trim().isEmpty ? const <SearchShortcut>[] : searchShortcuts(context.app, _input.text);
     if (_shown.isEmpty) {
       if (_loading) return const SizedBox.shrink();
       final recent = context.app.recentSearches;
@@ -343,7 +369,7 @@ class _SearchScreenState extends State<SearchScreen> {
               ListTile(
                 key: Key('search-recent-$q'),
                 dense: true,
-                leading: Icon(Icons.history, size: 20, color: context.tokens.mute),
+                leading: Icon(Icons.history, size: 20, color: context.tokens.fgMuted),
                 title: Text(q),
                 trailing: IconButton(
                   tooltip: t.searchRecentRemove,
@@ -381,7 +407,7 @@ class _SearchScreenState extends State<SearchScreen> {
             if (_shown.length == searchMinChars) ...[
               const SizedBox(height: 6),
               Text(t.searchTwoLetterHint,
-                  textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: context.tokens.mute)),
+                  textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: context.tokens.fgMuted)),
             ],
             if (_scope != SearchScope.all) ...[
               const SizedBox(height: 12),
@@ -397,75 +423,218 @@ class _SearchScreenState extends State<SearchScreen> {
     );
   }
 
-  Widget _resultList(BuildContext context, List<ChannelRow> shortcuts) {
+  Widget _resultList(BuildContext context, List<SearchShortcut> shortcuts) {
+    final t = context.t;
+    // 최신순일 때만 날짜로 묶는다 — 관련도순은 날짜가 섞여 있어 묶으면 같은 날이 여러 번 선다.
+    final byDay = _shownSort == SearchSort.recent;
+    final head = shortcuts.isEmpty ? 1 : 2;
     return ListView.separated(
       key: const Key('search-results'),
       controller: _scroll,
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: const EdgeInsets.only(bottom: 24),
-      itemCount: _results.length + (_loadingMore ? 1 : 0) + (shortcuts.isEmpty ? 0 : 1),
-      separatorBuilder: (_, _) => Divider(height: 1, color: context.tokens.line),
+      itemCount: _results.length + (_loadingMore ? 1 : 0) + head,
+      separatorBuilder: (_, i) => i < head - 1 ? const SizedBox.shrink() : Divider(height: 1, color: context.tokens.border),
       itemBuilder: (context, i) {
         // 이름이 맞는 대화가 있으면 결과 위에 한 묶음으로.
         if (shortcuts.isNotEmpty) {
           if (i == 0) return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: _shortcutRows(context, shortcuts));
           i -= 1;
         }
+        // 결과 머리 줄: 「메시지 N개」 + 오른쪽 순서 메뉴. 칩 줄이 없는 「전체」 찾기에서도 같은 자리다.
+        if (i == 0) {
+          final n = _results.length;
+          return _SectionHeader(
+            key: const Key('search-result-header'),
+            label: (_hasMore ? t.searchCountMore : t.searchCount).replaceFirst('{n}', '$n'),
+            trailing: _SortMenu(current: context.app.searchSort, onSelected: _setSort),
+          );
+        }
+        i -= 1;
         if (i == _results.length) {
           return const Padding(
             padding: EdgeInsets.all(16),
             child: Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))),
           );
         }
-        return SearchResultTile(
-          message: _results[i],
+        final m = _results[i];
+        final tile = SearchResultTile(
+          message: m,
           query: _shown,
+          timeOnly: byDay,
           onOpened: () => context.app.rememberSearch(_shown),
+        );
+        if (!byDay || (i > 0 && sameLocalDay(_results[i - 1].createdAt, m.createdAt))) return tile;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [DayDivider(key: Key('search-day-${m.id}'), at: m.createdAt), tile],
         );
       },
     );
   }
 
-  List<Widget> _shortcutRows(BuildContext context, List<ChannelRow> shortcuts) {
+  /// 1:1 DM 의 상대 id. 채널이거나 여럿인 DM 이면 null.
+  String? _dmPeer(BuildContext context, ChannelRow c) {
+    if (!c.isDm || c.memberIds.length != 2) return null;
+    final me = context.app.me?.id;
+    final others = c.memberIds.where((id) => id != me).toList(growable: false);
+    return others.length == 1 ? others.single : null;
+  }
+
+  List<Widget> _shortcutRows(BuildContext context, List<SearchShortcut> shortcuts) {
     if (shortcuts.isEmpty) return const [];
     return [
       _SectionHeader(label: context.t.searchShortcuts),
-      for (final c in shortcuts)
-        ListTile(
-          key: Key('search-shortcut-${c.id}'),
-          dense: true,
-          leading: Icon(c.isDm ? Icons.person_outline : Icons.tag, size: 20, color: context.tokens.mute),
-          title: Text(c.name),
-          subtitle: c.isDm ? Text(context.t.tabDms) : null,
-          onTap: () {
-            context.app.openChannel(c.id);
-            Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => MessageListScreen(channelId: c.id)));
-          },
-        ),
+      for (final x in shortcuts)
+        if (x.channel case final c?)
+          ListTile(
+            key: Key('search-shortcut-${c.id}'),
+            dense: true,
+            // 1:1 DM 은 상대 아바타로 — DM 없는 사람 줄과 같은 「사람」 모양이다(designer ②).
+            leading: _dmPeer(context, c) != null
+                ? HarkroomAvatar(id: _dmPeer(context, c)!, name: context.app.displayNameOf(_dmPeer(context, c)!), size: 20)
+                : Icon(c.isDm ? Icons.person_outline : Icons.tag, size: 20, color: context.tokens.fgMuted),
+            title: Text(c.name),
+            subtitle: c.isDm ? Text(context.t.tabDms) : null,
+            onTap: () {
+              context.app.openChannel(c.id);
+              // 찾기 위에 쌓는다 — 채널 안에서는 탭 바가 돌아오고, 뒤로 오면 찾기가 남는다.
+              openChannelScreen(context, c.id, (_) => MessageListScreen(channelId: c.id));
+            },
+          )
+        else
+          ListTile(
+            key: Key('search-shortcut-${x.key}'),
+            dense: true,
+            leading: HarkroomAvatar(id: x.person!.id, name: x.person!.handle, size: 20),
+            title: Text(x.person!.displayName.isNotEmpty ? x.person!.displayName : x.person!.handle),
+            subtitle: Text('@${x.person!.handle}'),
+            onTap: () => openDmScreen(context, x.person!.id),
+          ),
     ];
   }
+
+
 }
 
-/// 바로 가기: 이름이 친 말을 담은 채널·DM(이미 받은 목록에서 — 서버를 묻지 않는다). 앞부분이 맞는 것을
-/// 먼저, 그 안에서 원래 순서. 많으면 산만하니 5개까지.
-List<ChannelRow> searchShortcuts(AppState app, String query) {
+/// 바로 가기 한 줄: 대화(채널·DM) 또는 **아직 DM 이 없는 사람·에이전트**(누르면 DM 을 연다, designer 찾기 F2 n2).
+class SearchShortcut {
+  const SearchShortcut.channel(ChannelRow this.channel) : person = null;
+  const SearchShortcut.person(AccountView this.person) : channel = null;
+
+  final ChannelRow? channel;
+  final AccountView? person;
+
+  String get key => channel?.id ?? 'person-${person!.id}';
+}
+
+/// 바로 가기: 이름이 친 말을 담은 채널·DM, 그리고 DM 이 아직 없는 사람·에이전트(이미 받은 목록에서 — 서버를
+/// 묻지 않는다. 에이전트는 S7 탭과 같은 계정 목록이다). 앞부분이 맞는 것을 먼저, 그 안에서 대화 → 사람 순.
+/// 많으면 산만하니 5개까지.
+List<SearchShortcut> searchShortcuts(AppState app, String query) {
   final q = query.trim().toLowerCase().replaceFirst(RegExp(r'^[#@]'), '');
   if (q.isEmpty) return const [];
-  final starts = <ChannelRow>[];
-  final contains = <ChannelRow>[];
+  final starts = <SearchShortcut>[];
+  final contains = <SearchShortcut>[];
+  void put(String name, SearchShortcut item) {
+    final n = name.toLowerCase();
+    if (n.startsWith(q)) {
+      starts.add(item);
+    } else if (n.contains(q)) {
+      contains.add(item);
+    }
+  }
+
   for (final c in app.channels) {
-    final name = c.name.toLowerCase();
-    if (name.startsWith(q)) {
-      starts.add(c);
-    } else if (name.contains(q)) {
-      contains.add(c);
+    put(c.name, SearchShortcut.channel(c));
+  }
+  // 이미 1:1 DM 이 있는 상대는 그 DM 줄이 맡는다 — 같은 사람이 두 줄로 서지 않게.
+  final myId = app.me?.id;
+  final hasDm = <String>{
+    for (final c in app.channels)
+      if (c.isDm && c.memberIds.length == 2) ...c.memberIds.where((id) => id != myId),
+  };
+  final people = app.accounts.values
+      .where((a) => a.id != myId && !a.isDisabled && !hasDm.contains(a.id))
+      .toList(growable: false)
+    ..sort((a, b) => a.handle.toLowerCase().compareTo(b.handle.toLowerCase()));
+  for (final a in people) {
+    final shortcut = SearchShortcut.person(a);
+    final h = a.handle.toLowerCase();
+    final d = a.displayName.toLowerCase();
+    if (h.startsWith(q) || d.startsWith(q)) {
+      starts.add(shortcut);
+    } else if (h.contains(q) || d.contains(q)) {
+      contains.add(shortcut);
     }
   }
   return [...starts, ...contains].take(5).toList(growable: false);
 }
 
+/// 결과 머리 줄 오른쪽의 「관련도순 ▾」. 누르면 작은 메뉴(체크 + 한 줄 설명)가 뜬다(designer 찾기 정렬 안 A).
+/// 지금 순서를 글로 늘 보여 「날짜가 왜 섞였지?」 에 답한다.
+class _SortMenu extends StatelessWidget {
+  const _SortMenu({required this.current, required this.onSelected});
+
+  final SearchSort current;
+  final ValueChanged<SearchSort> onSelected;
+
+  static String label(Strings t, SearchSort s) => switch (s) {
+        SearchSort.relevance => t.searchSortRelevance,
+        SearchSort.recent => t.searchSortRecent,
+      };
+
+  static String hint(Strings t, SearchSort s) => switch (s) {
+        SearchSort.relevance => t.searchSortRelevanceHint,
+        SearchSort.recent => t.searchSortRecentHint,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.t;
+    final k = context.tokens;
+    return PopupMenuButton<SearchSort>(
+      key: const Key('search-sort'),
+      tooltip: t.searchSort,
+      initialValue: current,
+      onSelected: onSelected,
+      itemBuilder: (_) => [
+        for (final s in SearchSort.values)
+          PopupMenuItem<SearchSort>(
+            key: Key('search-sort-${s.name}'),
+            value: s,
+            child: Row(children: [
+              SizedBox(width: 24, child: s == current ? Icon(Icons.check, size: 18, color: k.fg) : null),
+              const SizedBox(width: 4),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(label(t, s), style: TextStyle(fontSize: 14, color: k.fg)),
+                  Text(hint(t, s), style: TextStyle(fontSize: 12, color: k.fgMuted)),
+                ],
+              ),
+            ]),
+          ),
+      ],
+      // 누르는 칸은 iOS 권장 44 높이(designer #1175 nit ①). 글자는 먹색으로 눌리는 곳임을 보이고 ▾ 만 흐리게(nit ②).
+      child: ConstrainedBox(
+        key: const Key('search-sort-button'),
+        constraints: const BoxConstraints(minHeight: 44),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Text(label(t, current), style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: k.fg)),
+            Icon(Icons.arrow_drop_down, size: 18, color: k.fgMuted),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
 class _SectionHeader extends StatelessWidget {
-  const _SectionHeader({required this.label, this.trailing});
+  const _SectionHeader({super.key, required this.label, this.trailing});
 
   final String label;
   final Widget? trailing;
@@ -476,7 +645,7 @@ class _SectionHeader extends StatelessWidget {
         child: Row(children: [
           Expanded(
             child: Text(label,
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: context.tokens.mute)),
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: context.tokens.fgMuted)),
           ),
           ?trailing,
         ]),
@@ -494,15 +663,15 @@ class _ScopeChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final k = context.tokens;
     // 고른 칩은 먹색 바탕 + 흰 글자 — 지금 어디서 찾는지가 이 화면의 첫 정보다(designer #1092 f2).
-    // 「흰」 은 다크에서도 바탕(`fg` = 밝은 글자색)과 맞서는 색이어야 하므로 `bg` 를 쓴다.
+    // 「흰」 은 다크에서도 바탕(`fg` = 밝은 글자색)과 맞서는 색이어야 하므로 `surface` 를 쓴다.
     return ChoiceChip(
       label: Text(label),
       selected: selected,
       showCheckmark: false,
       selectedColor: k.fg,
-      backgroundColor: k.bg,
-      side: BorderSide(color: selected ? k.fg : k.line),
-      labelStyle: TextStyle(color: selected ? k.bg : k.mute, fontWeight: selected ? FontWeight.w600 : FontWeight.w400),
+      backgroundColor: k.surface,
+      side: BorderSide(color: selected ? k.fg : k.border),
+      labelStyle: TextStyle(color: selected ? k.surface : k.fgMuted, fontWeight: selected ? FontWeight.w600 : FontWeight.w400),
       onSelected: (_) => onTap(),
     );
   }
@@ -510,10 +679,13 @@ class _ScopeChip extends StatelessWidget {
 
 /// 결과 한 줄: **어디(채널·스레드) · 누가 · 언제** + 본문 두 줄, 찾은 낱말 강조.
 class SearchResultTile extends StatelessWidget {
-  const SearchResultTile({super.key, required this.message, required this.query, this.onOpened});
+  const SearchResultTile({super.key, required this.message, required this.query, this.onOpened, this.timeOnly = false});
 
   final MessageRow message;
   final String query;
+
+  /// 날짜 머리로 묶인 목록(최신순)이면 줄에는 시각만 둔다 — 날짜는 머리가 이미 말했다.
+  final bool timeOnly;
 
   /// 눌러 열었을 때(최근 찾은 말에 넣는 자리).
   final VoidCallback? onOpened;
@@ -533,17 +705,18 @@ class SearchResultTile extends StatelessWidget {
       channelLabel(channel),
       if (message.threadRootId != null) t.searchInThread,
     ].where((s) => s.isNotEmpty).join(' · ');
-    final who = app.displayNameOf(message.authorId);
-    final when = dayLabel(t, message.createdAt);
+    // 시스템 줄은 author 이름 대신 시스템(C안 c4) — 그 사람의 말로 검색 결과에 서지 않게.
+    final who = message.kind == MessageKind.system ? t.systemAuthor : app.displayNameOf(message.authorId);
+    final when = timeOnly ? clockLabel(message.createdAt) : dayLabel(t, message.createdAt);
     // 본문은 한 덩어리로 — 줄바꿈이 두 줄 칸을 첫 줄에서 다 먹지 않게.
-    final full = renderMentions(message.body, app.accounts, t.mentionUnknown).replaceAll(RegExp(r'\s+'), ' ').trim();
+    final full = displayBody(message, app.accounts, unknownMention: t.mentionUnknown, unknownAccount: t.systemAccountUnknown, t: t).replaceAll(RegExp(r'\s+'), ' ').trim();
     // 찾은 낱말이 두 줄 밖에 있으면 강조가 안 보여 왜 걸렸는지 모른다 — 첫 일치 앞에서 자른 발췌로 보인다.
     final body = searchExcerpt(full, query);
 
     return Semantics(
       button: true,
       excludeSemantics: true,
-      // VoiceOver 는 한 문장으로 읽는다: "# task, jaebin, 어제, 서버 최신버전 배포해".
+      // VoiceOver 는 한 문장으로 읽는다: "# task, alice, 어제, 서버 최신버전 배포해".
       label: [where, who, when, body].where((s) => s.isNotEmpty).join(', '),
       child: InkWell(
         key: Key('search-result-${message.id}'),
@@ -564,11 +737,11 @@ class SearchResultTile extends StatelessWidget {
                 ]),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12, color: k.mute),
+                style: TextStyle(fontSize: 12, color: k.fgMuted),
               ),
               const SizedBox(height: 2),
               Text.rich(
-                TextSpan(children: highlightSpans(body, query, TextStyle(backgroundColor: k.warnSoft, color: k.fg, fontWeight: FontWeight.w600))),
+                TextSpan(children: highlightSpans(body, query, TextStyle(backgroundColor: k.warningSurface, color: k.fg, fontWeight: FontWeight.w600))),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 14, color: k.fg),
@@ -661,4 +834,11 @@ List<InlineSpan> highlightSpans(String text, String query, TextStyle mark) {
     }
   }
   return spans;
+}
+
+/// 현지 시각 `HH:mm`. 최신순 결과 줄에서 날짜 머리 아래에 쓴다.
+String clockLabel(DateTime at) {
+  final l = at.toLocal();
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${two(l.hour)}:${two(l.minute)}';
 }

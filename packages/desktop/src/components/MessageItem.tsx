@@ -1,15 +1,31 @@
+import { BlockedCard } from './BlockedCard';
+import { SecretNoticeAction } from './SecretNoticeAction';
+import { MergeDenialPanel } from './MergeDenialPanel';
+import { PermissionOncePanel } from './PermissionOncePanel';
+import { OwnerAskCard, readOwnerAsk } from './OwnerAskCard';
+import { readCardSource } from './MandateLineBody';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { messagePermalink, readAskMeta, readModelMeta, type MessageRow } from '@harkroom/shared';
+import { UNKNOWN_ACCOUNT_LABEL, countsAsReply, isAskOpen, messagePermalink, readAskMeta, readModelMeta, type MessageRow } from '@harkroom/shared';
 import { readAutomationMeta } from '../lib/automation';
 import { useActiveStore } from '../state/communities';
 import { getController } from '../state/controller';
+import { useIsHighlighted, useWindowView } from '../state/windowView';
+import { openThreadFrom, openWindow } from '../lib/windowActions';
+import { useHostView } from '../lib/hostDocument';
+import { copyText } from '../lib/clipboard';
 import { AskCard } from './AskCard';
+import { AskBundleCard } from './AskBundleCard';
 import { ThreadStateBadge } from './ThreadStateBadge';
+import { PlanChip } from './PlanChip';
+import { WorkLogFold } from './WorkLogFold';
 import { threadStateFromFacts, isBlocking, threadStateLabel } from '../lib/threadState';
 import { waitChainFromLinks, chainEnds } from '../lib/waitChain';
 import { FailureCard } from './FailureCard';
 import { ReportCard } from './ReportCard';
 import { MessageBody } from './MessageBody';
+import { AutomationPill } from './AutomationPill';
+import { serverCardUi } from './CardUi';
+import { A2uiView } from './A2uiView';
 import { Reactions } from './Reactions';
 import { MessageToolbar } from './MessageToolbar';
 import { Identity, StatusMark } from './Identity';
@@ -23,11 +39,15 @@ import { Attachments } from './Attachments';
 import { ConfirmDialog } from './ConfirmDialog';
 import { MessageEditBox } from './MessageEditBox';
 import { bodyAsHandles, displayBody } from '../lib/mention';
-import { selectAccountNames } from '../lib/accountNames';
+import { bodyForLineCard } from './MandateLineBody';
+import { selectAccountNames, type AccountNames } from '../lib/accountNames';
 import { accountOpen } from '../lib/accountOpen';
 import { stampLabel } from '../lib/day';
 import type { SectionId } from './settings/sections';
 import { useT, useLocale } from '../i18n/useT';
+import { systemText, chainBackstopText, loopStallText, planStallText } from '../lib/systemText';
+import { planReadyTitles, systemLineShape, systemLineTarget, systemRecordIcon, systemRecordTone } from '../lib/systemLine';
+import { isPressLine } from '../lib/cardPressLine';
 
 /**
  * 얼굴 슬롯의 칸 수. **폭이 고정되는 것이 이 숫자의 일**이다 — 참여자가 늘어도 요약 줄이
@@ -80,13 +100,26 @@ const MSG_NO_TEAMS: never[] = [];
  */
 export const MessageItem = memo(MessageItemImpl);
 
-function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSettings }: {
+function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSettings, foldKey, foldCount, foldFirstAt, foldOpen, onFoldToggle }: {
   message: MessageRow;
   inThread?: boolean;
+  /**
+   * 접힌 넘김 줄 묶음의 마지막 줄일 때(`lib/credFailoverFold`) — 줄 끝에 「×N · 첫 시각부터」 버튼을 단다.
+   * 값을 낱개로 받는다: 이 행은 `memo` 라 객체로 묶으면 그릴 때마다 새로 그려진다.
+   */
+  foldKey?: string;
+  foldCount?: number;
+  foldFirstAt?: string;
+  foldOpen?: boolean;
+  onFoldToggle?: (foldKey: string) => void;
   /** 멘션을 눌렀을 때 갈 곳(#279). 넘기지 않으면 멘션은 버튼이 아니다 — `MessageBody` 참고. */
-  onOpenDirectory?: (accountId: string | null) => void;
+  onOpenProfile?: (accountId: string) => void;
   onOpenSettings?: (section?: SectionId, targetId?: string) => void;
 }) {
+  // 「스레드 열기」는 **이 창의** 자리로 간다(채널 창이면 자기 패널, W4 — `state/windowView`).
+  const windowView = useWindowView();
+  // 복사는 이 행이 그려진 창의 클립보드로 한다(새 창이면 그 창 — `lib/clipboard`).
+  const hostView = useHostView();
   const t = useT();
   const locale = useLocale();
   const isMine = useActiveStore((s) => s.me?.id === message.authorId);
@@ -112,10 +145,11 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
    * 이름·얼굴을 눌렀을 때 갈 곳. **`@멘션` 칩과 같은 함수**를 지난다(`lib/accountOpen`) —
    * 화면에서 한 사람을 가리키는 자리는 셋(멘션 칩·이름줄·거터 아바타)인데 그 셋이 서로
    * 다른 곳으로 가면, 사람은 "어디를 눌러야 프로필이 나오는지"를 매번 시험해 봐야 한다.
-   * 신호(`onOpenDirectory`·`onOpenSettings`)가 없는 자리에서는 `null` 이라 **버튼이 아니다**
+   * 신호(`onOpenProfile`·`onOpenSettings`)가 없는 자리에서는 `null` 이라 **버튼이 아니다**
    * — 눌러도 아무 일이 없는 컨트롤을 남기지 않는다(`MessageBody` 의 같은 규칙).
    */
-  const authorOpen = accountOpen(author, { id: myId, isAdmin }, { onOpenDirectory, onOpenSettings }, t);
+  // 시스템 줄의 author 는 말한 사람이 아니다 — 이름·얼굴을 누를 자리도 없다(시스템 줄 C안 c5).
+  const authorOpen = message.kind === 'system' ? null : accountOpen(author, { id: myId, isAdmin }, { onOpenProfile, onOpenSettings }, t);
   // 생존 판정의 두 축 — `connected` 가 false 면 `online` 은 '아무도 없다'가 아니라 '모른다'다.
   //
   // `online` 은 **이 행의 판정에 드는 계정만** 구독한다. 목록 전체를 구독하면 누가 접속하거나
@@ -140,7 +174,8 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
   const liveToolbar = () => { if (!toolbarLive) setToolbarLive(true); };
   // 링크로 방금 온 메시지인가. **스토어의 화면 상태**를 보고 그린다 — 이 사실을 message 에
   // 넣으면 서버에서 온 데이터와 지금 화면의 사정이 한 값에 섞인다(#178).
-  const highlighted = useActiveStore((s) => s.highlightedMessageId === message.id);
+  // 이 창의 강조만 본다(`highlightIn`) — 같은 글을 띄운 다른 창의 점프에 끌려가지 않는다.
+  const highlighted = useIsHighlighted(message.id);
   const rowRef = useRef<HTMLDivElement>(null);
 
   // 강조만 하고 화면 밖에 두면 긴 채널에서는 아무 일도 안 일어난 것과 같다.
@@ -158,13 +193,18 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
     const timeout = setTimeout(() => {
       const store = useActiveStore.getState();
       if (store.highlightedMessageId === message.id) {
-        store.set({ highlightedMessageId: null });
+        store.set({ highlightedMessageId: null, highlightIn: null });
       }
     }, 5000);
     return () => clearTimeout(timeout);
   }, [highlighted, message.id]);
 
   const isSystem = message.kind === 'system';
+  /** 시스템 줄의 두 겹(C안) — `record` 는 이름줄 없는 한 줄, `response` 는 「Harkroom · 시스템」 + 대상 칩. */
+  const systemShape = systemLineShape(message);
+  /** 자격 길 줄의 색 — ⤵(단계 넘어감)만 경고색이고, ↪↩(선호)·⤴(돌아옴)은 다른 기록 줄처럼 흐린 글자다(designer s61). */
+  const recordTone = systemShape === 'record' ? systemRecordTone(message) : null;
+  const recordToneText = recordTone === 'tier' ? 'text-warning' : null;
   /**
    * 그릴 본문(#329). 시스템 메시지는 본문에 이름이 없고 자리표시자만 있으므로,
    * `displayBody` 가 `meta.accountId` 로 지금의 handle 을 찾아 채운다 — 본문을 보여 주는
@@ -175,7 +215,16 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
    * 그린다. 거기에 대상의 이름을 넣으면 admin 이 내보낸 메시지가 내보내진 사람의 말처럼
    * 보이고, 한 줄 안에서 이름과 아바타가 서로 다른 사람을 가리킨다.
    */
-  const shownBody = displayBody(message, accounts, groups, teams);
+  const ownerAsk = readOwnerAsk(message.meta);
+  // 소유자 확인 카드는 카드가 다 말한다 — 서버가 옛 앱과 알림에 쓴 본문은 그리지 않는다.
+  const shownBody = ownerAsk ? '' : bodyForLineCard(displayBody(message, accounts, groups, teams), message.meta, t);
+  /**
+   * 번역 표지가 있는 시스템 줄(i18n P5 ②)은 **글로만** 그린다 — 마크다운·링크·멘션 렌더(`MessageBody`)를
+   * 지나지 않는다(security C4). 인자에는 경로·저장소 이름처럼 바깥에서 온 글자가 들어간다.
+   */
+  const systemLine = systemText(message, accounts, t) ?? chainBackstopText(message, accounts, t) ?? loopStallText(message, accounts, t)
+    ?? planStallText(message, accounts, t, locale);
+  const planReady = planReadyTitles(message);
 
   /**
    * 이 답이 딸린 스레드의 **뿌리 메시지**(#624 요구 2). 뿌리는 같은 채널의 최상위
@@ -205,6 +254,8 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
    * 드물고 곧 문제이므로(간단한 일에 Opus, 어려운 일에 Fable) 그것만 눈에 보인다.
    */
   const model = readModelMeta(message.meta);
+  // 카드 B(R5) — server_* 출처이고 cardUi 가 그 층 판정을 지나면 새 틀, 아니면 옛 카드(B6).
+  const serverCard = serverCardUi(message);
   // 자동화(064)가 쓴 글. 작성자는 만든 사람이고, 자동이라는 사실은 이 칩이 말한다.
   const automation = readAutomationMeta(message.meta);
   const avcsType = typeof message.meta.avcsType === 'string' ? message.meta.avcsType : null;
@@ -241,6 +292,15 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
   const mentionDenied = Array.isArray(message.meta.mentionDenied)
     ? (message.meta.mentionDenied as unknown[]).filter((h): h is string => typeof h === 'string')
     : [];
+  /**
+   * **요청자 권한으로 연 부름·막힌 이유**(호출 권한 재설계 4단계). 서버가 에이전트 글에 적는다 —
+   * `invokedAsPrincipal`(누구 권한으로 열었나, C6 감사 표시)·`mentionDeniedPrincipal`(none·denied·capped).
+   * 둘 다 서버 키라 입력 meta 에서 걷히므로(`postMessage`) 위조되지 않는다. 화면은 이 둘만 읽고
+   * 본문·스레드에서 요청자를 짐작하지 않는다. 막힌 줄에는 요청자 이름을 넣지 않는다 — 서버가 그쪽엔
+   * principalId 를 주지 않고, 다른 채널에서 온 요청자가 이 채널에 드러나는 것을 줄인다.
+   */
+  const asPrincipal = readInvokedAsPrincipal(message.meta.invokedAsPrincipal);
+  const deniedReason = message.meta.mentionDeniedPrincipal;
   /**
    * **부르지 않고 이름만 부른 계정**(`meta.mentionRefs`, 2026-09-09). 에이전트가 동료를
    * 본문 한가운데서 지칭한 자리다 — 서버는 알림을 만들지 않고, 화면은 그 이름을 칩이 아닌
@@ -287,7 +347,7 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
    * **무언가 달렸는가** — 요약 줄과 툴바 진입점을 가르는 판정. `hasReplies` 와 갈라진
    * 이유(2026-09-09): `replyCount` 가 접힌 진행(`ProgressRow`)·대기 줄(`WakeRow`)을 더는
    * 세지 않으므로, 진행만 있는 스레드에서 그 값은 `0` 이다. 그 하나로 요약 줄을 가르면
-   * **도는 스레드의 `작업 중` 배지가 통째로 사라진다** — 이 줄이 배지를 얹고 있는 유일한
+   * **도는 스레드의 `일하는 중` 배지가 통째로 사라진다** — 이 줄이 배지를 얹고 있는 유일한
    * 자리이고, 열어 보지 않은 스레드가 도는지 끝났는지는 오직 그 배지가 답한다.
    *
    * 그래서 판정을 둘로 가른다: **자리가 서는가**(이것)와 **글자를 그리는가**(`hasReplies`).
@@ -426,6 +486,8 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
   // 집합을 통째로 들지 않고 **이 행의 답**만 구독한다 — 하나를 담거나 풀 때 행 전부가 다시
   // 그려지지 않도록(대화 불러오기 성능, 2026-09-29).
   const isSaved = useActiveStore((s) => s.savedIds.includes(message.id));
+  // 줄 전체 띠·면은 강조·시스템 줄이 아닐 때만 — 순위는 아래 행 className 주석.
+  const savedBand = isSaved && !highlighted && !isSystem;
 
   const save = () => {
     const next = draft ?? '';
@@ -456,20 +518,16 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
    * 덮이고, 잘 된 일을 사람이 손으로 치워야 한다. 복사가 됐다는 것은 붙여넣으면 바로 안다.
    */
   const copyToClipboard = async (text: string, fail: string) => {
-    try {
-      // clipboard 자체가 없는 환경(비보안 컨텍스트)도 실패다 — 같은 자리에서 잡는다.
-      if (!navigator.clipboard) throw new Error('no clipboard');
-      await navigator.clipboard.writeText(text);
-    } catch {
-      useActiveStore.getState().set({ notice: fail });
-    }
+    // 이 행이 그려진 창의 클립보드로 쓴다 — 새 창에서 메인 창 것을 부르면 WebKit 이
+    // 거절한다(`lib/clipboard` 머리말). clipboard 가 없는 환경(비보안 컨텍스트)도 실패다.
+    if (await copyText(text, null, hostView) !== 'copied') useActiveStore.getState().pushNotice(fail);
   };
 
   // 링크는 화면 어디에도 안 보인다 — 그래서 실패하면 링크 문자열 자체를 알림에 실어야
   // 손으로 복사할 길이 남는다.
   const copyLink = () => {
     const link = messagePermalink(message.id);
-    return copyToClipboard(link, `Could not copy the link. Copy it by hand: ${link}`);
+    return copyToClipboard(link, t('message.copyLinkFailed', { link }));
   };
 
   /**
@@ -486,7 +544,7 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
    * 긴 메시지를 알림에 통째로 밀어 넣으면 알림이 화면을 덮는다.
    */
   const copyBody = () =>
-    copyToClipboard(bodyAsHandles(message.body, accounts, groups, teams), 'Could not copy the message. Select it in the message and copy by hand.');
+    copyToClipboard(bodyAsHandles(message.body, accounts, groups, teams), t('chat.message.copyFailed'));
 
   /**
    * 대기 줄(마이그레이션 040)은 말풍선이 아니다 — 발화가 아니므로 리액션·툴바·스레드
@@ -511,7 +569,12 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
     // 열 항목이라 "덜 쓰는 것들"이라는 뜻을 잃은 것이 실제 문제였다. 남은 일곱이 그 뜻이다.
     // 복사는 **권한 게이트가 없다**(#179) — 읽을 수 있으면 이미 본문을 눈으로 옮길 수 있다.
     // Edit·Delete 와 성격이 다르니 그 둘의 조건을 따라가지 않는다.
-    { label: 'Copy text', onSelect: () => { void copyBody(); } },
+    { label: t('chat.message.copyText'), onSelect: () => { void copyBody(); } },
+    // 스레드를 새 창으로(판 3 여는 곳 ②, 우클릭도 같은 메뉴다). 스레드 창 안에서는 뜻이 없어 뺀다.
+    ...(windowView.kind !== 'thread' ? [{
+      label: t('window.openThread'),
+      onSelect: () => { openWindow({ kind: 'thread', channelId: message.channelId, rootId: message.threadRootId ?? message.id }); },
+    }] : []),
     /**
      * 여기부터 안 읽음(#179). #154 의 `PUT /channels/:id/unread` 를 그대로 부른다.
      *
@@ -522,20 +585,20 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
      * (`readPositions.ts` 의 `author_id <> $1`) 눌러도 숫자가 그대로다. 아무 일도
      * 일어나지 않는 항목은 거짓 신호다(design.md §4).
      */
-    ...(!isMine ? [{ label: 'Mark unread from here', onSelect: () => { void getController().markChannelUnread(message.channelId, message.seq); } }] : []),
+    ...(!isMine ? [{ label: t('chat.message.markUnread'), onSelect: () => { void getController().markChannelUnread(message.channelId, message.seq); } }] : []),
     // 고정은 **글을 쓸 수 있는 사람 누구나** 한다(#218) — 그래서 작성자·admin 조건이 없다.
     // 보관된 채널에서만 뺀다: 서버가 거절하는 것을 메뉴에 남겨 두면 없는 것을 있다고
     // 표시하는 셈이다(design.md §4). 해제는 보관된 채널에서도 남는다 — 잘못 올라간 핀을
     // 치울 길이 있어야 한다(서버의 DELETE 도 보관을 보지 않는다).
-    ...(!pin && !isArchived ? [{ label: 'Pin', onSelect: () => { void getController().pinMessage(message.channelId, message.id); } }] : []),
-    ...(canUnpin ? [{ label: 'Unpin', onSelect: () => { void getController().unpinMessage(message.channelId, message.id); } }] : []),
+    ...(!pin && !isArchived ? [{ label: t('chat.message.pin'), onSelect: () => { void getController().pinMessage(message.channelId, message.id); } }] : []),
+    ...(canUnpin ? [{ label: t('chat.message.unpin'), onSelect: () => { void getController().unpinMessage(message.channelId, message.id); } }] : []),
     // #271: 수정창에는 `@handle` 을 채운다 — 저장된 정본은 `<@id>` 라, 그대로 넣으면
     // 사람이 `<@0f3c…>` 를 고치게 된다. 저장할 때 서버가 다시 정규화한다.
-    ...(canEdit ? [{ label: 'Edit', onSelect: () => setDraft(bodyAsHandles(message.body, accounts, groups, teams)) }] : []),
+    ...(canEdit ? [{ label: t('chat.message.edit'), onSelect: () => setDraft(bodyAsHandles(message.body, accounts, groups, teams)) }] : []),
     // 확인은 **겹창**으로 묻는다(#ConfirmDialog). 예전에는 툴바 안에 확인 버튼을 끼워 넣느라
     // `!confirmingDelete` 로 이 항목을 숨겨야 했다 — 같은 자리를 두 UI 가 나눠 썼기 때문이다.
     // 겹창은 툴바 밖이라 자리를 다투지 않으므로 조건은 권한 하나로 돌아온다.
-    ...(canDelete ? [{ label: 'Delete', onSelect: () => setConfirmingDelete(true) }] : []),
+    ...(canDelete ? [{ label: t('chat.message.delete'), onSelect: () => setConfirmingDelete(true) }] : []),
     /**
      * #231 되돌리기. 문구가 'Delete' 가 아닌 이유를 문구 자체가 말해야 한다 — 이것은
      * 지우기가 아니라 **채널에서만** 거두는 일이고, 메시지는 스레드에 그대로 남는다.
@@ -544,14 +607,14 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
      * 확인 단계를 두지 않는다: 지우기와 달리 본문이 사라지지 않는다. 다만 되돌린 것을
      * 다시 채널로 올리는 길은 없으므로(다시 쓰면 된다) 'Undo' 라고 부르지도 않는다.
      */
-    ...(canRecall ? [{ label: 'Remove from channel', onSelect: () => { void getController().recallFromChannel(message.id); } }] : []),
+    ...(canRecall ? [{ label: t('chat.message.removeFromChannel'), onSelect: () => { void getController().recallFromChannel(message.id); } }] : []),
     /**
      * 거두기와 **같은 자리, 반대 방향**이다. 둘은 조건이 배타적이라(`alsoInChannel`)
      * 한 메뉴에 함께 뜨는 일이 없다 — 지금 상태가 어느 쪽인지 항목 하나가 말한다.
      *
      * 확인 단계를 두지 않는다: 되돌리는 길(`Remove from channel`)이 바로 옆에 있다.
      */
-    ...(canPostToChannel ? [{ label: 'Post to channel', onSelect: () => { void getController().postToChannel(message.id); } }] : []),
+    ...(canPostToChannel ? [{ label: t('chat.message.postToChannel'), onSelect: () => { void getController().postToChannel(message.id); } }] : []),
   ];
 
   /**
@@ -569,8 +632,17 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
       ref={rowRef}
       // 강조는 system 배경을 덮는다 — 둘 다 배경을 칠하면 어느 쪽이 이길지 클래스 문자열이
       // 정하지 못한다. 링크로 방금 왔다는 사실이 더 급한 정보다.
-      className={`group relative flex gap-2 px-4 py-1.5 hover:bg-surface ${isSystem ? 'border-l-2 border-warning-border' : ''} ${highlighted ? 'bg-warning-surface-strong ring-1 ring-warning-border' : isSystem ? 'bg-warning-surface' : ''}`}
+      //
+      // **담아 둔 줄**(B안, 2026-10-14)은 왼쪽 3px 띠 + 옅은 면이다. 순위는 강조 > 시스템 >
+      // 담김: 강조는 잠깐이고, 시스템 줄은 이미 왼쪽 띠(경고색)를 갖고 있어 띠를 둘 겹치면
+      // 무엇의 띠인지 읽히지 않는다 — 그때 담김은 이름줄 끝 글자만 말한다. 띠는 `border-l`
+      // 이 아니라 **안쪽 그림자**로 긋는다: 테두리는 폭을 먹어 담고 풀 때마다 본문이 3px
+      // 옆으로 뛴다. 담긴 줄은 hover 면을 바꾸지 않는다 — `bg-surface` 로 덮으면 마우스를
+      // 올린 줄만 담김 면이 사라져 "풀렸다"로 읽힌다.
+      // 기록 줄(C안)은 띠·면 없이 낮게 — 사람 글과 높이부터 다르다. 응답 줄만 경고 띠를 이어 받는다.
+      className={`group relative flex gap-2 px-4 ${systemShape === 'record' ? 'py-0.5' : 'py-1.5'} ${savedBand ? '' : 'hover:bg-surface'} ${systemShape === 'response' ? 'border-l-2 border-warning-border' : ''} ${highlighted ? 'bg-warning-surface-strong ring-1 ring-warning-border' : systemShape === 'response' ? 'bg-warning-surface' : savedBand ? 'bg-saved-surface shadow-[inset_3px_0_0_var(--color-saved)]' : ''}`}
       data-highlighted={highlighted ? 'true' : undefined}
+      data-saved={isSaved ? 'true' : undefined}
       onPointerEnter={liveToolbar}
       onMouseEnter={liveToolbar}
       onFocus={liveToolbar}
@@ -591,11 +663,18 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
           버튼이 **같은 곳**으로 가므로, 둘 다 내면 메시지마다 같은 이름의 버튼이 둘씩
           서서 목록과 탭 순서가 두 배가 된다. 잃는 것은 없다 — 키보드·스크린리더는
           이름줄로 가고, 여기는 얼굴을 눌러 여는 마우스 길이다. */}
-      {authorOpen ? (
+      {systemShape ? (
+        /* 시스템 줄의 거터는 **누구의 얼굴도 아니다**(C안). 기록 줄은 작은 아이콘, 응답 줄은 점선 ⚙ 타일. */
+        <div data-testid="author-gutter" data-system={systemShape} data-tone={recordTone ?? undefined} aria-hidden="true"
+          className={systemShape === 'record'
+            ? `flex w-8 shrink-0 justify-center text-meta ${recordToneText ?? 'text-fg-subtle'}`
+            : 'flex h-8 w-8 shrink-0 items-center justify-center rounded-avatar border border-dashed border-border-strong bg-surface-sunken text-fg-muted'}
+        >{systemShape === 'record' ? systemRecordIcon(message) : '⚙'}</div>
+      ) : authorOpen ? (
         <button
           type="button"
           data-testid="author-gutter"
-          className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full"
+          className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-avatar"
           onClick={authorOpen.run}
           aria-hidden="true"
           tabIndex={-1}
@@ -630,54 +709,7 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
         최대폭과는 다른 문제다.
       */}
       <div data-testid="message-body-column" className="min-w-0 max-w-[1422px] flex-1">
-        {/*
-          **담아 둔 표식**(요청 2026-09-09). `⋯` 메뉴를 열어야만 알 수 있던 사실을 목록에
-          그대로 세운다 — 담아 두는 까닭이 "나중에 이 자리로 돌아온다"인데, 정작 채널을
-          훑을 때 어느 것을 담았는지 보이지 않으면 담긴 목록(레일 `Saved`)을 따로 열어
-          맞춰 보는 수밖에 없었다.
-
-          **이름줄 위**다. 이름줄 안(배지들 옆)에 두면 작성자·시각과 나란히 서서 "이 말에
-          붙은 사실"로 읽히는데, 담김은 말이 아니라 **나만의** 표시다(`savedIds` 는 내
-          것이다). 위에 한 줄을 따로 세우면 그 다름이 자리로 말해진다 — 채널 메아리
-          배지(`channel-echo-mark`)가 이름줄에 있는 것과 반대되는 이유가 이것이다.
-
-          강조색을 쓰지 않는다(`accentBudget.test.tsx`): 이것은 나를 막는 것이 아니라 내가
-          스스로 붙여 둔 표시다. 눈에 띄는 일은 책갈피 그림이 하고, 색은 곁정보단에 맡긴다.
-
-          **글자 줄이 아니라 칩이다**(요청 2026-09-10 — *"기존 디자인과 통일성은 있지만 너무
-          눈에 띄지 않는다"*). 앞 판은 배경 없는 12px 회색 글자였는데, 그 무게가 같은 줄의
-          시각·꼬리표와 정확히 같아서 훑는 눈에는 이름줄 위 여백으로 지나갔다 — 게다가 이
-          줄의 세로 위치는 앞 메시지의 본문 길이를 따라 매번 달라지므로, 눈이 따라갈 열이
-          없다. 그래서 **선과 면을 준다**: 색을 하나도 더 쓰지 않고 형태만으로 "물건"이 되게
-          하는 것이 강조 예산을 지키면서 무게를 올리는 유일한 길이다(색을 올리면 곁정보단이
-          본문단보다 진해지고, 강조색은 위 문단이 금한다).
-
-          책갈피는 **채운다** — 툴바의 담김 상태와 같은 어휘다(`MessageToolbar` 의
-          `[&_path]:fill-current`). 담김을 두 자리가 그리는데 한쪽은 빈 그림, 한쪽은 채운
-          그림이면 같은 사실이 서로 다른 것으로 읽힌다. 그림을 복제하지 않고 CSS 로 채우는
-          이유도 그 파일과 같다(`SavedIcon` 의 `fill="none"` 속성을 CSS 가 이긴다).
-
-          `w-fit` 이라 칩은 글자만큼만 넓다. `inline-flex` 가 아니라 `flex` 인 것은 줄상자를
-          만들지 않기 위해서다 — 인라인이면 글꼴의 아랫여백이 `mb-0.5` 위에 얹혀 이름줄과의
-          간격이 이 자리에서만 커진다.
-
-          해제하면 이 줄은 사라진다 — `savedIds` 는 `unsaveMessage` 가 요약을 다시 받아
-          갱신하므로(`controller.unsaveMessage`) 별도 상태가 없다. 담김을 '완료'로 옮긴
-          것은 여전히 담긴 것이라 표식이 남는다(`savedIds` 는 open+done 전부다).
-        */}
-        {isSaved && (
-          <div
-            data-testid="saved-mark"
-            className="mb-0.5 flex w-fit items-center gap-1 rounded border border-border
-                       bg-surface-raised px-1.5 py-0.5 text-meta font-medium text-fg"
-          >
-            <span className="[&_path]:fill-current">
-              <SavedIcon size={12} />
-            </span>
-            {t('message.savedMark')}
-          </div>
-        )}
-        <div className="flex items-baseline gap-2">
+        {systemShape !== 'record' && (<div className="flex items-baseline gap-2">
           {/* `data-testid` 를 두는 이유는 위 `author-gutter` 와 같다: 이 자리가 **작성자**의
               것이라는 사실을 회귀선이 클래스 문자열로 더듬지 않게 한다. 아바타(`Identity`)도
               handle 을 sr-only 로 내보내므로 글자로 찾으면 두 곳이 걸려, 이름줄이 다른
@@ -691,7 +723,15 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
               글자 크기·굵기는 위 문단이 정한 그대로이고(15px 이름줄), 누를 수 있다는
               것은 hover 밑줄과 커서로만 말한다: 여기에 색을 칠하면 이름마다 강조가
               하나씩 서서 정작 나를 막는 말의 색이 죽는다(규칙 04, #488 B2). */}
-          {authorOpen ? (
+          {systemShape ? (
+            /* 응답 줄의 작성자는 시스템이다(C안) — 누를 수 없고, 그 사람은 아래 칩에 **대상**으로만 나온다. */
+            <span data-testid="author-name" data-system="true" className="text-body font-semibold text-fg-muted">
+              {t('message.system.author')}
+              <span className="ml-1.5 rounded-sm border border-border-strong px-1 align-[2px] text-meta font-bold text-fg-muted">
+                {t('message.system.badge')}
+              </span>
+            </span>
+          ) : authorOpen ? (
             <button
               type="button"
               data-testid="author-name"
@@ -727,7 +767,7 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
           {automation && (
             <span
               data-testid="automation-chip"
-              className="rounded border border-border px-1 text-meta text-fg-subtle"
+              className="rounded-sm border border-border px-1 text-meta text-fg-subtle"
               title={automation.initiatedBy
                 // 에이전트가 돌린 회차(082) — 글은 소유자 이름이지만 누가 눌렀는지는 여기서 말한다.
                 ? t('message.automation.tooltipByAgent', {
@@ -750,15 +790,15 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
           */}
           {/* 작성 시점이 아니라 **지금**의 상태다 — 이 줄이 답하는 질문은 "이 사람에게
               지금 물어봐도 되는가"이지 "그때 무슨 상태였나"가 아니다(#186). */}
-          <AuthorStatus id={message.authorId} />
+          {!isSystem && <AuthorStatus id={message.authorId} />}
           {/* 수신자 배지(규칙 04) — 이 말이 **누구에게 갔는지**. `→ 나` 만 강조색을 받고
               남에게 간 것은 무채색이다. 지금은 선택 요청만 수신자를 싣지만 배지 자체는
               되물음·실패도 쓸 것이므로 `AskCard` 밖(이름줄)에 둔다. */}
           <AudienceBadge message={message} />
-          {/* #141: 진행 중인 터미널 진입점. 소유자·admin 이 아니면 렌더 자체가 없다
+          {/* #141: 진행 중인 터미널 진입점. 소유자가 아니면 렌더 자체가 없다
               (TerminalChip 이 판정한다) — 이름줄에 두는 이유는 소유자 배지와 같다:
               32px 거터에 넣으면 넘친다(#277). */}
-          <AuthorTerminal id={message.authorId} message={message} />
+          {!isSystem && <AuthorTerminal id={message.authorId} message={message} />}
           {/* #624 요구 1: 스레드에서 **채널에도** 함께 보낸 답. 스레드 안에서 이 사실이
               보여야 한다 — 안 보이면 "우리끼리 한 말"로 읽고 다음 말을 고르게 된다.
               채널 쪽 사본에는 이 표시를 달지 않는다: 거기서 필요한 것은 반대 사실
@@ -769,10 +809,42 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
               #↵ {t('message.channelEcho')}
             </span>
           )}
-          {avcsType && <span className="rounded bg-warning-surface-strong px-1 text-meta text-warning">{avcsType}</span>}
+          {avcsType && <span className="rounded-sm bg-warning-surface-strong px-1 text-meta text-warning">{avcsType}</span>}
           <span className="text-meta text-fg-muted">{time}</span>
-          {message.editedAt && <span className="text-meta text-fg-muted">(edited)</span>}
-        </div>
+          {message.editedAt && <span className="text-meta text-fg-muted">{t('chat.message.edited')}</span>}
+          {/*
+            **담아 둔 표식**(요청 2026-09-09, B안 2026-10-14). `⋯` 메뉴를 열어야만 알 수 있던
+            사실을 목록에 세운다 — 담아 두는 까닭이 "나중에 이 자리로 돌아온다"인데, 채널을
+            훑을 때 어느 것을 담았는지 보이지 않으면 레일 `Saved` 를 따로 열어 맞춰 보는
+            수밖에 없었다.
+
+            앞 판은 이름줄 **위** 회색 칩이었다. 칩 면(`surface-raised`)과 바닥의 명도 차가
+            라이트 1.02:1·다크 1.12:1 이라 형태가 안 보였고, 그 줄의 세로 위치가 앞 메시지
+            길이를 따라 매번 달라져 눈이 따라갈 열이 없었다(2026-10-14 「눈에 안 띈다」).
+            그래서 눈에 띄는 일은 **줄의 왼쪽 띠**(위 행 className — 늘 같은 x)가 하고, 여기는
+            그 띠가 무슨 뜻인지 말하는 짧은 글자만 남는다. 줄이 하나 줄어 세로 흔들림도 없다.
+
+            색은 강조가 아니라 `saved` 토큰이다(`accentBudget.test.tsx`): 담김은 나를 막는
+            것이 아니라 내가 붙인 표시다. 책갈피는 **채운다** — 툴바의 담김 상태와 같은
+            어휘다(`MessageToolbar` 의 `[&_path]:fill-current`).
+
+            해제하면 사라진다 — `savedIds` 만 보므로 별도 상태가 없다. '완료'로 옮긴 것도
+            여전히 담긴 것이라 남는다(`savedIds` 는 open+done 전부다).
+          */}
+          {isSaved && (
+            <span
+              data-testid="saved-mark"
+              className="inline-flex items-center gap-0.5 self-center text-meta font-semibold text-saved"
+              title={t('message.savedMarkTooltip')}
+            >
+              <span className="[&_path]:fill-current">
+                <SavedIcon size={11} />
+              </span>
+              {t('message.savedMark')}
+            </span>
+          )}
+        </div>)}
+        {systemShape === 'response' && <SystemTargetChip message={message} accounts={accounts} />}
 
         {draft === null ? (
           <>
@@ -786,9 +858,9 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
                 data-testid="thread-origin-link"
                 // 아래 "최근 댓글 보기"와 **같은 처리**를 받는다(#488 B2): 스레드로 가는
                 // 링크이지 나를 막는 말이 아니므로 색이 아니라 점선 밑줄이 링크임을 말한다.
-                className="mb-0.5 -mx-1 flex max-w-full items-baseline gap-1 rounded px-1 py-0.5
+                className="mb-0.5 -mx-1 flex max-w-full items-baseline gap-1 rounded-sm px-1 py-0.5
                            text-meta text-fg-muted hover:bg-surface-hover"
-                onClick={() => void getController().openThread(message.threadRootId!)}
+                onClick={(e) => openThreadFrom(e, windowView, message.channelId, message.threadRootId!)}
                 // 미리보기는 화면에서 접히므로(`truncate`) 귀로 듣는 쪽에는 온전히 실어 준다.
                 aria-label={rootPreview ? `${t('message.threadOrigin')}: ${rootPreview}` : t('message.threadOrigin')}
               >
@@ -800,12 +872,63 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
                 )}
               </button>
             )}
-            {shownBody.trim() && <MessageBody body={shownBody} messageId={message.id} refIds={mentionRefs} onOpenDirectory={onOpenDirectory} onOpenSettings={onOpenSettings} />}
+            {systemShape === 'record'
+              /* 기록 줄(C안) — 이름줄 없이 작은 한 줄, 시각은 끝에. 보조기술에는 「시스템 알림」 이 먼저 간다(c2). */
+              ? <p className={`whitespace-pre-wrap break-words text-meta ${recordToneText ?? 'text-fg-muted'}`} data-testid="system-record-line" data-tone={recordTone ?? undefined}>
+                  <span className="sr-only">{t('message.system.srLabel')}: </span>
+                  {avcsType && <span className="mr-1.5 rounded-sm bg-warning-surface-strong px-1 text-warning">{avcsType}</span>}
+                  {planReady.length
+                    /* 계획판 ready 줄(P6) — 제목이 있으면 「단계 n개:」 머리 + 제목만(id 는 제목이 없을 때만 대신, designer 2).
+                       제목은 남이 쓴 글이라 meta 에만 온다. React 텍스트로만 그린다(멘션·링크·마크다운으로 풀지 않음). */
+                    ? <>
+                        {t('plan.readyHead', { n: planReady.length })}{' '}
+                        {planReady.map(({ id, label }, i) => (
+                          <span key={id} data-testid="plan-ready-title">{i > 0 && ' · '}{label}</span>
+                        ))}
+                      </>
+                    : isPressLine(message)
+                    /* 에이전트 그림 누름 줄 — 누른 사람을 앞에 「누른 사람 · 「라벨」 · 시각」(선택지 A안 #6). 일으킨 계정이 곧 누른 사람이다. */
+                    ? <>{author?.displayName || author?.handle || t('message.system.srLabel')} · {systemLine ?? shownBody}</>
+                    : systemLine ?? shownBody}
+                  <span className="ml-1.5 text-fg-subtle">{isPressLine(message) ? '· ' : ''}{time}</span>
+                  {foldKey !== undefined && foldCount !== undefined && foldCount > 1 && foldFirstAt && (
+                    /* 같은 넘김 줄 묶음 — 이 줄이 마지막이고 앞의 것은 숨었다. 누르면 숨긴 줄이 제자리에 펼쳐진다. */
+                    <button
+                      type="button"
+                      data-testid="cred-fold-toggle"
+                      aria-expanded={foldOpen === true}
+                      aria-label={t(foldOpen ? 'chat.credFold.hide' : 'chat.credFold.show', { count: foldCount - 1 })}
+                      onClick={() => onFoldToggle?.(foldKey)}
+                      className="ml-1.5 rounded-row px-1 text-fg-subtle hover:bg-surface-sunken hover:text-fg-muted"
+                    >{t('chat.credFold.tail', { count: foldCount, time: stampLabel(foldFirstAt, locale) })}</button>
+                  )}
+                </p>
+              : systemLine !== null
+              ? <p className="whitespace-pre-wrap break-words" data-testid="system-i18n-line">{systemLine}</p>
+              : automation && shownBody.trim()
+              /* 자동화 글(시안 v2) — 본문을 「⚡ 이름 ›」 알약으로 접는다. 누르면 같은 본문이 그 자리에 펼쳐진다.
+                 본문이 비면 알약을 그리지 않는다(펼쳐도 빈 상자뿐 — 모바일 body.isNotEmpty 와 같은 조건). */
+              ? <AutomationPill name={automation.name}>
+                  <MessageBody body={shownBody} messageId={message.id} createdAt={message.createdAt} refIds={mentionRefs} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
+                </AutomationPill>
+              : shownBody.trim() && <MessageBody body={shownBody} messageId={message.id} createdAt={message.createdAt} refIds={mentionRefs} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />}
+            {/* 선언형 그림(A2UI 카탈로그 v1) — 본문 → 그림 → 첨부 → 리액션 순. 시스템 줄에는 그리지 않는다. */}
+            {/* 에이전트 그림은 언제나 A2uiView 입구 하나(agent 층) — 플래그 분기 없음(카드 통합 P1). */}
+            {!isSystem && <A2uiView tier="agent" message={message} />}
+            {/* 카드 B — server_* 출처이고 cardUi 가 맞으면 A2uiView 입구 하나(서버 층), 아니면 아래 옛 카드(B6). */}
+            {serverCard && <A2uiView tier={serverCard.origin} ui={serverCard.ui} message={message} fallback={null} />}
             {/* 선택지는 본문 **바로 아래**에 붙는다 — 답할 자리가 말 옆에 있어야 한다(규칙 05).
                 형식을 못 알아보면 `AskCard` 가 스스로 아무것도 그리지 않는다. */}
-            <AskCard message={message} />
+            {/* 머지 거절 카드(P5) — 권한 칸은 서버 기록(meta.mergeDenial), 선택지는 그 아래 AskCard. */}
+            {!serverCard && message.meta.mergeDenial !== undefined && <MergeDenialPanel message={message} onOpenSettings={onOpenSettings} />}
+            {/* 머지 거절에서 온 권한 카드의 [이번 한 번 머지](스레드 1b75d7a0) — 줄 없는 옛 카드만. 줄 카드는 AskCard 안에서 한 카드로 그린다(g5). */}
+            {!serverCard && message.meta.permissionRequest !== undefined && !readCardSource(message.meta) && <PermissionOncePanel message={message} />}
+            {ownerAsk && <OwnerAskCard message={message} ask={ownerAsk} />}
+            {!serverCard && !ownerAsk && <AskCard message={message} onOpenSettings={onOpenSettings} />}
+            {/* 묶음 카드(선택 카드 P1) — 여러 에이전트의 사람 앞 카드를 줄로 모은 것. 형식을 못 알아보면 그리지 않는다. */}
+            {!serverCard && <AskBundleCard message={message} />}
             {/* 실패도 본문 바로 아래다 — 고치는 경로가 말 옆에 있어야 한다(규칙 05). */}
-            <FailureCard message={message} inThread={inThread} />
+            <FailureCard message={message} inThread={inThread} onOpenSettings={onOpenSettings} />
             {/* 완료 보고 — 읽히는 말이므로 강조를 받지 않는다(규칙 03). */}
             <ReportCard message={message} inThread={inThread} />
             {chainCapped.length > 0 && (
@@ -813,28 +936,59 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
                  사람이 **해야 하는 일**이 아니다. 다시 부르고 싶으면 사람이 직접 한 줄
                  쓰면 되고, 그러면 깊이가 0 에서 다시 세어진다. */
               <p data-testid="mention-chain-capped" className="mt-1 text-meta text-fg-muted">
-                {t('message.chainCapped', {
+                {/* 카드는 결과 글에만 선다(서버 `countsAsReply`) — 진행 글에는 옛 꼴로 사람 한 줄을 안내한다. */}
+                {t(message.meta.mentionChainReason === 'age'
+                  ? (countsAsReply(message.kind) ? 'message.chainCappedAge' : 'message.chainCappedAgeNoCard')
+                  : (countsAsReply(message.kind) ? 'message.chainCapped' : 'message.chainCappedNoCard'), {
                   handles: chainCapped.map((h) => `@${h}`).join(' '),
                   limit: chainLimit ?? '',
                 })}
               </p>
             )}
-            {mentionDenied.length > 0 && (
-              /* 같은 톤이다 — 부른 사람이 할 수 있는 일은 그 에이전트의 소유자에게 묻는 것뿐이다. */
-              <p data-testid="mention-denied" className="mt-1 text-meta text-fg-muted">
-                {t('message.mentionDenied', { handles: mentionDenied.map((h) => `@${h}`).join(' ') })}
+            {asPrincipal && (
+              /* 통과한 부름이 막힌 줄보다 위다. 같은 톤 — 감사 표시라 숨기지 않지만 강조도 하지 않는다(규칙 03). */
+              <p data-testid="mention-as-principal" className="mt-1 flex items-start gap-1 text-meta text-fg-muted">
+                <svg aria-hidden="true" className="mt-0.5 h-3 w-3 shrink-0" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3">
+                  <circle cx="6" cy="4" r="2" />
+                  <path d="M2.5 10.5c.6-2 2-3 3.5-3s2.9 1 3.5 3" />
+                </svg>
+                <span className="min-w-0 break-words">
+                  {asPrincipal.principalId === myId
+                    ? t('message.invokedAsPrincipalSelf', { handles: asPrincipal.handles.map((h) => `@${h}`).join(' ') })
+                    : t('message.invokedAsPrincipal', {
+                      handles: asPrincipal.handles.map((h) => `@${h}`).join(' '),
+                      name: principalName(accounts, asPrincipal.principalId),
+                    })}
+                </span>
               </p>
             )}
+            {mentionDenied.length > 0 && (
+              /* 같은 톤이다. 다음 할 일은 막힌 이유가 정한다 — 사람 없는 턴·하루 상한은 사람이 직접 부르고,
+                 요청자도 못 부르는 상대만 그 에이전트의 소유자에게 묻는다. 이유가 없으면(사람 글·옛 글) 옛 문구. */
+              <p data-testid="mention-denied" className="mt-1 text-meta text-fg-muted">
+                {t(deniedReason === 'none'
+                  ? 'message.mentionDeniedNone'
+                  : deniedReason === 'denied'
+                    ? 'message.mentionDeniedDenied'
+                    : deniedReason === 'capped'
+                      ? 'message.mentionDeniedCapped'
+                      : 'message.mentionDenied', { handles: mentionDenied.map((h) => `@${h}`).join(' ') })}
+              </p>
+            )}
+            {/* API 막힘 카드(P4b) — 서버가 세운 시스템 줄의 meta.blocked. */}
+            {!serverCard && isSystem && message.meta.blocked !== undefined && <BlockedCard message={message} onOpenSettings={onOpenSettings} />}
+            {/* 비밀 만들기 알림(서버 102 n4) — 소유자에게만 비밀 화면으로 가는 버튼. 본문은 서버가 쓴 그대로다. */}
+            {isSystem && message.meta.secretNotice !== undefined && <SecretNoticeAction message={message} onOpenSettings={onOpenSettings} />}
             {skillSlug && onOpenSettings && (
               <button
-                className="mt-1 rounded-lg border border-border px-2 py-1 text-meta font-medium
+                className="mt-1 rounded-card border border-border px-2 py-1 text-meta font-medium
                            text-fg hover:bg-surface-hover"
                 onClick={() => onOpenSettings('skills', skillSlug)}
               >
                 {t('message.openSkillApproval')}
               </button>
             )}
-            <Attachments attachments={message.attachments} />
+            <Attachments attachments={message.attachments} from={inThread ? 'thread' : 'channel'} message={message} />
             {/*
               **집합 호출의 결과**(정본 문서). 리액션·답글 요약보다 **앞**에 둔다: 이 줄은
               내가 방금 부른 것의 결과라 본문에 붙어 읽혀야 하고, 아래의 둘은 그 뒤에 남들이
@@ -880,9 +1034,9 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
                 // #424: 상자(테두리+옅은 면)를 벗긴다 — 채널을 스크롤하면 답글이 달린 메시지마다
                 // 파란 상자가 줄줄이 서서 본문보다 먼저 눈에 띄었다. Slack 처럼 참여자 얼굴 +
                 // 강조색 텍스트 링크로만 두고, 면은 hover 에서만 옅게 깔아 클릭 대상임을 알린다.
-                className="mt-0.5 self-start -mx-1 flex items-center gap-1.5 rounded px-1 py-0.5
+                className="mt-0.5 self-start -mx-1 flex items-center gap-1.5 rounded-sm px-1 py-0.5
                            text-meta hover:bg-surface-hover"
-                onClick={() => void getController().openThread(message.threadRootId ?? message.id)}
+                onClick={(e) => openThreadFrom(e, windowView, message.channelId, message.threadRootId ?? message.id)}
                 /*
                   **상태를 라벨에도 싣는다.** `aria-label` 은 자식 글자를 **덮어쓰므로**,
                   뱃지가 화면에 보여도 이 문자열에 없으면 스크린리더에는 존재하지 않는다 —
@@ -895,16 +1049,16 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
                     읽지 않도록 aria-hidden 처리하고 sr-only 도 안 준다. #277: variant="avatar" */}
                 <span className="flex -space-x-1" aria-hidden="true">
                   {displayedParticipants.map((id) => (
-                    // #471: 래퍼에 `rounded-full` 이 **있어야 한다**. 링을 그리는 것은 안쪽
+                    // #471: 래퍼에 아바타와 같은 곡률(`rounded-avatar`)이 **있어야 한다**. 링을 그리는 것은 안쪽
                     // 아바타가 아니라 이 래퍼라, 곡률이 없으면 링이 사각형으로 그려지고
                     // 겹친 자리에서 그 세로 변이 앞 아바타 위에 선처럼 얹힌다. 링의 목적은
                     // 겹친 원들을 떼어 놓는 것인데 사각 링은 반대로 경계를 만든다.
-                    <span key={id} className="rounded-full ring-1 ring-surface">
+                    <span key={id} className="rounded-avatar ring-1 ring-surface">
                       <ParticipantFace id={id} />
                     </span>
                   ))}
                   {remainingCount > 0 && (
-                    <span className="flex h-4 w-4 items-center justify-center rounded-full bg-surface-hover text-[8px] font-medium text-fg-muted ring-1 ring-surface">
+                    <span className="flex h-4 w-4 items-center justify-center rounded-avatar bg-surface-hover text-[8px] font-medium text-fg-muted ring-1 ring-surface">
                       +{remainingCount}
                     </span>
                   )}
@@ -956,6 +1110,8 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
                       })}
                   </span>
                 ) : summaryState && <ThreadStateBadge state={summaryState} />}
+                {/* 계획 진행 칩(P5·D2) — 서버가 루트 행에 실은 청중 기준 값. 계획 없는 스레드·옛 서버는 그리지 않는다. */}
+                <PlanChip progress={message.planProgress} />
                 {/*
                   **답장 수는 강조색을 받지 않는다**(#488 B2). 문서: *"N replies 는
                   '현재 상태'이지 '급한 것'이 아니다."* 강조색은 나를 막는 말에만 쓴다 —
@@ -980,8 +1136,21 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
                     {t('message.summary.replies', { count: message.replyCount ?? 0 })}
                   </span>
                 )}
+                {/* 스레드 제목(시안 7, 「답글 N개 · 제목 · 시각」). 저장된 제목(사람 > 에이전트)만 — 규칙 제목은 바로 위 본문
+                    첫 줄이라 겹치고, 계획판 목표는 목록 행에 없다. */}
+                {hasReplies && (message.threadTitle?.manual || message.threadTitle?.agent) && (
+                  <span data-testid="reply-summary-title" className="min-w-0 max-w-[24rem] truncate text-fg-muted">
+                    {message.threadTitle.manual || message.threadTitle.agent}
+                  </span>
+                )}
                 {lastReplyTime && <span className="text-fg-subtle">{lastReplyTime}</span>}
               </button>
+            )}
+            {/* 작업 기록(시안 11판) — 스레드를 열지 않고 그 자리에서 본다. 기록이 있는 머리 글에만 선다:
+                서버가 시각을 줬거나, 답글 수에 안 드는 줄이 있을 때. */}
+            {!inThread && !message.threadRootId
+              && (message.workLog || (message.activityCount ?? 0) > (message.replyCount ?? 0)) && (
+              <WorkLogFold message={message} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
             )}
             {/* #396: 답글이 없을 때는 본문 아래에 버튼을 두지 않는다 — 답글이 달린 뒤의
                 답글 요약(위 블록)과 같은 자리에 서서 "아직 아무 일도 없는 메시지"가
@@ -999,10 +1168,10 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
                 // 한쪽만 상자면 두 진입점이 다른 종류처럼 보인다.
                 // #488 B2: 답글 요약과 **같은 처리**를 받는다 — 스레드로 가는 링크이지
                 // 나를 막는 말이 아니다. 색 대신 점선 밑줄이 링크임을 말한다.
-                className="mt-0.5 self-start -mx-1 rounded px-1 py-0.5 text-meta font-medium
+                className="mt-0.5 self-start -mx-1 rounded-sm px-1 py-0.5 text-meta font-medium
                            text-fg-muted underline decoration-dotted underline-offset-2
                            hover:bg-surface-hover"
-                onClick={() => void getController().openThread(message.threadRootId!, { focusMessageId: message.id })}
+                onClick={(e) => openThreadFrom(e, windowView, message.channelId, message.threadRootId!, { focusMessageId: message.id })}
               >
                 {t('message.recentReplies')}
               </button>
@@ -1039,13 +1208,13 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
           겹창은 무엇을 지우는지 본문째 보여 주기까지 한다(`ConfirmDialog` 주석). */}
       {confirmingDelete && (
         <ConfirmDialog
-          title="Delete message?"
+          title={t('chat.message.deleteTitle')}
           // 본문이 빈 메시지(첨부만 올린 것)에서는 미리보기를 아예 그리지 않는다 —
           // 빈 상자는 "본문이 이렇다"가 아니라 "못 읽었다"로 보인다.
           detail={deletePreview === '' ? undefined : (
             <span className="line-clamp-3 whitespace-pre-wrap break-words">{deletePreview}</span>
           )}
-          confirmLabel="Delete"
+          confirmLabel={t('chat.message.delete')}
           danger
           onConfirm={() => { setConfirmingDelete(false); void getController().deleteMessage(message.id); }}
           onCancel={() => setConfirmingDelete(false)}
@@ -1070,6 +1239,7 @@ function MessageItemImpl({ message, inThread = false, onOpenDirectory, onOpenSet
  * **스레드로 들어가는 문** 하나다 — 그것이 이 행이 존재하는 이유다.
  */
 function DeletedMessageRow({ message, inThread }: { message: MessageRow; inThread: boolean }) {
+  const windowView = useWindowView();
   const t = useT();
   const replyCount = message.replyCount ?? 0;
   return (
@@ -1084,9 +1254,9 @@ function DeletedMessageRow({ message, inThread }: { message: MessageRow; inThrea
         {!inThread && replyCount > 0 && (
           <button
             data-testid="deleted-message-replies"
-            className="mt-0.5 -mx-1 rounded px-1 py-0.5 text-meta font-medium text-fg-muted
+            className="mt-0.5 -mx-1 rounded-sm px-1 py-0.5 text-meta font-medium text-fg-muted
                        underline decoration-dotted underline-offset-2 hover:bg-surface-hover"
-            onClick={() => void getController().openThread(message.id)}
+            onClick={(e) => openThreadFrom(e, windowView, message.channelId, message.id)}
           >
             {t('message.summary.replies', { count: replyCount })}
           </button>
@@ -1100,7 +1270,7 @@ function DeletedMessageRow({ message, inThread }: { message: MessageRow; inThrea
  * `→ 나` / `→ forge`. **강조는 나에게 온 것에만 간다**(규칙 04) — 이 배지 하나로 팀
  * 스레드의 "무엇이 내 일인가"가 풀린다.
  *
- * 이미 답이 있으면 그리지 않는다: 끝난 물음의 수신자는 더 이상 아무도 기다리게 하지 않고,
+ * 이미 답이 있거나 닫혔으면 그리지 않는다: 끝난 물음의 수신자는 더 이상 아무도 기다리게 하지 않고,
  * 남겨 두면 끝난 스레드가 계속 나를 부른다.
  */
 function AudienceBadge({ message }: { message: MessageRow }) {
@@ -1108,7 +1278,7 @@ function AudienceBadge({ message }: { message: MessageRow }) {
   const myId = useActiveStore((s) => s.me?.id ?? null);
   const ask = readAskMeta(message.meta);
   const toHandle = useActiveStore((s) => (ask?.to.kind === 'account' ? s.accounts[ask.to.accountId]?.handle ?? null : null));
-  if (!ask || ask.answeredWith != null) return null;
+  if (!ask || !isAskOpen(ask)) return null;
 
   const forMe = ask.to.kind === 'human' ? myId != null : ask.to.accountId === myId;
   // 화살표는 문구가 진다 — **방향을 말하는 기호**라 이름과 떨어지면 뜻을 잃는다.
@@ -1123,7 +1293,7 @@ function AudienceBadge({ message }: { message: MessageRow }) {
     <span
       data-testid="audience-badge"
       data-for-me={forMe}
-      className={`rounded px-1 text-meta font-medium ${
+      className={`rounded-sm px-1 text-meta font-medium ${
         forMe ? 'bg-accent-surface text-state-turn' : 'text-fg-agent'
       }`}
     >
@@ -1157,3 +1327,38 @@ const AuthorTerminal = memo(function AuthorTerminal({ id, message }: { id: strin
   const account = useActiveStore((s) => s.accounts[id]);
   return <TerminalChip account={account} message={message} />;
 });
+
+/**
+ * 응답 줄의 대상 칩(시스템 줄 C안) — 「↳ jaebin 의 글에 대해」. 이 줄을 일으킨 사람은 **말한 사람이 아니라 대상**이다.
+ * 채팅 승인 결과는 그 글로 가는 링크다. 이름은 지금 handle 로, 모르면 「알 수 없음」.
+ */
+function SystemTargetChip({ message, accounts }: { message: MessageRow; accounts: Record<string, { handle: string }> }) {
+  const t = useT();
+  const target = systemLineTarget(message);
+  const name = (Object.hasOwn(accounts, target.accountId) ? accounts[target.accountId]?.handle : undefined) ?? UNKNOWN_ACCOUNT_LABEL;
+  const label = t(target.what === 'post' ? 'message.system.re.post' : 'message.system.re.request', { name });
+  // `inline-block` 이어야 말줄임이 선다 — `inline-flex` 면 글자가 익명 flex 항목이 돼 `text-overflow` 가 안 먹고,
+  // 긴 handle 에서 「…」 없이 끝(「's message」)만 잘렸다(designer s2).
+  const cls = 'mb-0.5 inline-block max-w-full truncate align-top rounded-full border border-border bg-surface-sunken px-2 text-meta text-fg-muted';
+  // 「↳」는 보이는 글자에만 — 화면 읽기에는 「아래쪽 화살표」로 읽히므로 접근 이름에서 뺀다.
+  const arrow = <span aria-hidden="true">↳ </span>;
+  return target.href
+    ? <a data-testid="system-target-chip" className={`${cls} hover:bg-surface-hover`} href={target.href}
+        aria-label={t('message.system.re.open', { label })}>{arrow}{label}</a>
+    : <span data-testid="system-target-chip" className={cls}>{arrow}{label}</span>;
+}
+
+/** `meta.invokedAsPrincipal` 을 읽는다. 꼴이 어긋나거나 이름이 하나도 없으면 그리지 않는다. */
+function readInvokedAsPrincipal(raw: unknown): { principalId: string; handles: string[] } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const { principalId, handles } = raw as { principalId?: unknown; handles?: unknown };
+  if (typeof principalId !== 'string' || !Array.isArray(handles)) return null;
+  const names = handles.filter((h): h is string => typeof h === 'string');
+  return names.length ? { principalId, handles: names } : null;
+}
+
+/** 요청자 이름 — 표시 이름이 있으면 그것, 없으면 handle, 모르는 계정이면 공용 이름표. */
+function principalName(accounts: AccountNames, id: string): string {
+  const a = Object.hasOwn(accounts, id) ? accounts[id] : undefined;
+  return a?.displayName || a?.handle || UNKNOWN_ACCOUNT_LABEL;
+}

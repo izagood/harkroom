@@ -1,13 +1,13 @@
 # harkroom — 설계 문서
 
 - 날짜: 2026-08-31
-- 상태: 초안
+- 상태: 초안 — 2026-08 의 첫 설계다. 에이전트를 부르고 깨우는 방식, 맡은 일의 끝맺음, 실행 자리는 그 뒤로 바뀌었고 [`work-model.md`](work-model.md) 가 지금 모습을 적는다. 문서 전체의 색인은 [`README.md`](README.md)
 - 관련: avcs self-hosted 프로토콜 스펙 (별도 공개 예정, 이 설계의 외부 계약)
-- 데스크탑 디자인 언어: [`desktop-design-directions.html`](desktop-design-directions.html) ([PDF](desktop-design-directions.pdf)) — 말의 종류와 수신자, 세 방향. 구현 계획은 [`plans/2026-09-05-desktop-design-language.md`](plans/2026-09-05-desktop-design-language.md)
-- 에이전트 얼굴과 설정: [`desktop-agent-identity.html`](desktop-agent-identity.html) ([PDF](desktop-agent-identity.pdf)) — 아바타·프로필·답글 스택과 설정 › 에이전트 재설계
-- 나머지 여덟 곳: [`desktop-remaining-gaps.html`](desktop-remaining-gaps.html) ([PDF](desktop-remaining-gaps.pdf)) — 위 두 문서를 적용한 뒤 남는 사이드바 · 앱 전체 규칙 · 화면 제안
-- 레일: [`desktop-rail.html`](desktop-rail.html) ([PDF](desktop-rail.pdf)) — 사이드바 옆에 좁은 레일을 내고 DM · 에이전트를 옮긴다
-- 설정 › 에이전트 카드와 팀: [`desktop-agent-cards.html`](desktop-agent-cards.html) ([PDF](desktop-agent-cards.pdf)) — 세로 카드 · 러너 버전 · 팀을 같은 카드로
+- 데스크탑 디자인 언어: [`desktop-design-directions.html`](desktop-design-directions.html) — 말의 종류와 수신자, 세 방향. 구현 계획은 [`plans/2026-09-05-desktop-design-language.md`](plans/2026-09-05-desktop-design-language.md)
+- 에이전트 얼굴과 설정: [`desktop-agent-identity.html`](desktop-agent-identity.html) — 아바타·프로필·답글 스택과 설정 › 에이전트 재설계
+- 나머지 여덟 곳: [`desktop-remaining-gaps.html`](desktop-remaining-gaps.html) — 위 두 문서를 적용한 뒤 남는 사이드바 · 앱 전체 규칙 · 화면 제안
+- 레일: [`desktop-rail.html`](desktop-rail.html) — 사이드바 옆에 좁은 레일을 내고 DM · 에이전트를 옮긴다
+- 설정 › 에이전트 카드와 팀: [`desktop-agent-cards.html`](desktop-agent-cards.html) — 세로 카드 · 러너 버전 · 팀을 같은 카드로
 - 협업 탭: [`desktop-collab.html`](desktop-collab.html) — harkroom 가 avcs hub 자리에 선다(제안 트리 · 상태 · 결정). 상태는 avcs-server 의 `GET /reduced` 가 준다(0.7.0)
 - 허브 자리(제안 · 승인 · 배달): [`hub-seat.md`](hub-seat.md) — 위 문서가 "범위 밖"으로 남긴 칸. `repo` 레코드(`linked`/`hosted`) · 서명된 decision → `POST /integrate` · 배달 대상 N개, 그리고 네 서비스 도그푸딩 루프
 
@@ -76,7 +76,7 @@ compose 밖에서 따로 띄우고 `AVCS_BASE_URL` 로 가리킨다(§0, §5):
 │  채널/스레드/DM UI · WS 실시간 · 작업 현황판 │
 └──────────────┬───────────────────────────────┘
                │ REST + WebSocket
-┌─ workspace-server (Node, Fastify) ───────────┐
+┌─ workspace-server (Rust, axum) ──────────────┐
 │  REST(채널·스레드·메시지·멤버십)             │
 │  WebSocket(알림 푸시) · MCP(에이전트 표면)   │
 │  avcs 이벤트 구독 → lease 상태 투영          │
@@ -138,9 +138,9 @@ compose 밖에서 따로 띄우고 `AVCS_BASE_URL` 로 가리킨다(§0, §5):
 
 ```
 harkroom/
-  packages/server     # Fastify: REST + WS + MCP + avcs lease 투영
-  packages/agent      # 멘션 러너: PTY 안에서 harness CLI 를 돌린다
-  packages/operator   # 러너 프로세스의 소유자 (기계마다 하나; 서버에 붙어 배정을 받고, 앱과는 unix 소켓)
+  crates/harkroom-server    # 서버(Rust, 실행 파일 harkroom-server): REST + WS + MCP + avcs lease 투영
+  crates/harkroom-runner    # 멘션 러너(Rust, 실행 파일 harkroom-runner): PTY 안에서 harness CLI 를 돌린다
+  crates/harkroom-operator  # 러너 프로세스의 소유자(Rust, 실행 파일 harkroom-operator) (기계마다 하나; 서버에 붙어 배정을 받고, 앱과는 unix 소켓)
   packages/desktop    # Tauri 2 + React
   packages/shared     # 프로토콜 타입·스키마 (server/desktop/agent/operator 공유)
 ```
@@ -149,7 +149,7 @@ MVP 제외: cli, 모바일, 웹 UI, 상주 에이전트 러너.
 
 #### 오퍼레이터와 server 의 경계 — **누가 무엇의 주인인가**
 
-`packages/operator`(옛 이름 daemon)은 뒤늦게 생긴 패키지이고, 그 공백 때문에 *"에이전트
+오퍼레이터(옛 이름 daemon, 지금은 `crates/harkroom-operator`)는 뒤늦게 생긴 패키지이고, 그 공백 때문에 *"에이전트
 관리는 daemon 이 하니 에이전트에 관한 통지도 daemon 이 중계하면 되지 않나"* 라는 물음이
 반복됐다. 앞 판본의 답은 *"daemon 은 서버를 모르고 서버는 daemon 을 모른다"* 였고, 스펙
 [2026-09-20](specs/2026-09-20-operator-and-permissions-design.md) §8 이 그 결정 **하나**를
@@ -357,6 +357,9 @@ Buzz 의 "Agent runtimes 탐지 + Install" 목록은 **의도적으로 베끼지
 
 ### 에이전트 MCP 표면 (Streamable HTTP `/mcp`) — 도구 17개
 
+> 아래 표는 2026-09 의 목록이다. 그 뒤로 도구가 늘었다(`agent.call`·`message.report`·`message.ask`·`thread.plan`·
+> `objective.set`·`turn.wake` 등). 지금 목록의 정본은 `crates/harkroom-server/golden/mcp_tools_list.json` 이다.
+
 초판의 9개에 8개가 더해졌다(각 도구의 근거 이슈는 `mcpPlugin.ts`). 이 표는 코드가
 바뀔 때 함께 갱신한다 — 갱신을 놓치면 "표면이 있다는 것"의 문서적 근거가 이 표이므로,
 새 도구가 설계 밖의 존재처럼 읽힌다.
@@ -387,7 +390,7 @@ Buzz 의 "Agent runtimes 탐지 + Install" 목록은 **의도적으로 베끼지
 `claude mcp add --transport http harkroom .../mcp --header "Authorization: Bearer <PAT>"`)
 에이전트가 harkroom의 도구를 쓸 수 있지만, 그것은 **사람이 프롬프트할 때만** 움직인다.
 `@handle` 을 불렀을 때 찾아오게 하려면 `inbox.poll` 을 물고 대기하는 프로세스가 필요하다 —
-`packages/agent` 가 그 참조 구현이며, 사용자가 직접 실행하는 외부 프로세스다(§6의 "상주형
+`crates/harkroom-runner` 가 그 참조 구현이며(오퍼레이터가 띄운다), 서버 밖의 프로세스다(§6의 "상주형
 에이전트(서버 호스팅)" 제외와 모순되지 않는다: 서버는 여전히 에이전트 런타임을 모른다).
 
 ### 인증
@@ -415,7 +418,9 @@ Buzz 의 "Agent runtimes 탐지 + Install" 목록은 **의도적으로 베끼지
   서버 origin(`http://localhost:5173`).
   **Origin 헤더가 없는 요청은 허용한다** — Origin 은 브라우저만 보내고, 에이전트·CLI 는 보내지
   않는다. 부재를 거부하면 사람이 아닌 참여자가 전부 끊긴다.
-- 에이전트: admin이 발급하는 Bearer PAT(account 귀속). `DELETE /accounts/:id/pats/:label`로
+- 에이전트: 러너는 오퍼레이터 토큰(`hkop_`)+`X-Harkroom-Agent` 로 선다. 옛 Bearer PAT(account 귀속)는
+  인증만 남아 있고 발급(`POST /accounts/:id/pats`)은 410 이다 — `pat.last_used_at`(103)을 지켜본 뒤
+  인증도 걷어낸다. 남은 토큰은 `DELETE /accounts/:id/pats/:label`로
   폐기한다 — 라벨 단위이고, `pat.label`에 유일성이 없어 같은 라벨의 토큰이 여러 개면 전부
   폐기된다(폐기에서는 하나 남기는 것보다 하나 더 끊는 쪽이 안전하다).
 - **폐기가 실제 폐기가 된다.** `POST /auth/logout`은 그 세션 행만 지운다(이 토큰만 — 다른
@@ -441,7 +446,7 @@ Buzz 의 "Agent runtimes 탐지 + Install" 목록은 **의도적으로 베끼지
 
 ### 에러 처리
 
-- **업데이트로 에이전트 세션이 끊기지 않는다**: 종료 신호(SIGTERM)를 받으면 소켓을 닫기
+- **업데이트로 에이전트 세션이 끊기지 않는다**(TS 서버 시절 기록 — 파일 이름은 옛 TS 것): 종료 신호(SIGTERM)를 받으면 소켓을 닫기
   **전에** in-flight `inbox.poll`을 정상 타임아웃과 같은 모양(빈 결과 200)으로 마감하고
   (`lifecycle.ts`), 그 응답들이 빠질 때까지 최대 2초 기다린 뒤 닫는다. `/mcp`는
   `reply.hijack()`으로 raw 소켓을 가져가 Fastify `close()`의 in-flight 대기 대상에서
@@ -463,8 +468,7 @@ Buzz 의 "Agent runtimes 탐지 + Install" 목록은 **의도적으로 베끼지
   여기서 막으면 네트워크가 불안한 클라이언트가 영구히 못 붙는다. 발화·조회는 건드리지 않는다
   (에이전트가 정상적으로 많이 부른다). 한계: **카운터는 인스턴스 로컬이고 재시작으로 리셋된다**
   (인스턴스 1개 전제). 앞단 프록시를 두면 `TRUST_PROXY=1`을 켜야 실제 클라이언트 주소로
-  계수된다 — **안 켜면 전체가 한 키를 공유해 서로를 밀어낸다. compose 기본 배포가 실제로 그
-  상태다**(모든 요청이 Docker 브리지 게이트웨이로 보인다 — 2026-09-01 실측, `operations.md` §8).
+  계수된다 — 안 켜면 주소별 제한이 주소 하나로 합쳐진다(`operations.md` §9).
   반대로 **프록시가 없는데 켜면 헤더 위조로 리밋을 무한히 우회할 수 있다**(요청마다 다른
   `X-Forwarded-For`를 보내면 매번 새 버킷이다). 그래서 기본값은 끔이고, 끈 상태에서 헤더가
   무시되는 것을 테스트로 고정했다.
@@ -524,7 +528,7 @@ Buzz 의 "Agent runtimes 탐지 + Install" 목록은 **의도적으로 베끼지
   시계열이 생겨 스크레이프가 곧 메모리 사고가 된다. 게이지 수집 실패는 그 지표만 생략한다
   (DB가 내려간 상황에서 에러율을 못 보는 것이 최악이다). `/metrics`는 자기 스크레이프를 세지
   않는다. admin이 아니라 인증된 계정이면 되는 이유: 스크레이퍼의 실용적 자격증명은 만료 없는
-  에이전트 PAT이고 사람 세션 토큰은 14일에 만료된다.
+  에이전트 PAT이고 사람 세션 토큰은 안 쓰면 14일에 만료된다(쓰는 동안 늘어나되 처음 로그인에서 90일이 상한).
 - **토큰은 OS 키체인에 넣는다**: 데스크탑은 macOS Keychain / Windows Credential Manager /
   Linux Secret Service(`keyring` 크레이트를 `secret_get`·`secret_set`·`secret_delete` 세 명령으로
   노출 — Tauri에 공식 키체인 플러그인이 없다). 키체인이 없는 환경(브라우저 개발·테스트)에서는
@@ -555,7 +559,7 @@ Buzz 의 "Agent runtimes 탐지 + Install" 목록은 **의도적으로 베끼지
   내려야 한다). 삽입 실패는 **fail-open**이다 — `audit_log` 하나가 로그인을 막으면 감사 공백보다
   나쁘다. 실패는 요청 로그에 남는다. 조회는 admin 전용 `GET /audit`(id 커서 — 같은 밀리초에
   여러 건이 들어오면 시각 커서는 항목을 건너뛴다).
-- **관측**: 요청 로깅은 pino(Fastify 기본)이고 레벨은 `LOG_LEVEL`(기본 `info`)이다. 로그로
+- **관측**(TS 서버 시절 기록 — Rust 서버는 stderr 한 줄 로그이고 `LOG_LEVEL` 을 읽지 않는다): 요청 로깅은 pino(Fastify 기본)였다. 로그로
   자격증명이 새지 않는 것이 이 층의 요구사항이다 — `authorization`·`cookie` 헤더는 redact하고,
   URL 쿼리의 `ticket`·`token`·`idempotency-key` 값은 `REDACTED`로 치환한다(`logging.ts`).
   WS 티켓은 URL에 실리므로(브라우저가 헤더를 못 붙인다) 이 치환이 없으면 "URL은 프록시 로그에
@@ -567,7 +571,7 @@ Buzz 의 "Agent runtimes 탐지 + Install" 목록은 **의도적으로 베끼지
 ### 테스트 전략
 
 - Vitest, 프로젝트 test 스크립트 단일 진입.
-- server: Fastify inject + 실제 Postgres(compose test DB) 라우트 통합 테스트.
+- server: `cargo test`(crates/harkroom-server) + 실제 Postgres 통합 시험(`crates/harkroom-server/scripts/db-tests.sh`).
 - avcs 어댑터(`avcs/client.ts`): **실제 `@izagood/avcs-server`를 in-process로 띄워**
   검증한다. 아래 "contract test 승격"이 완료된 상태다 — fake 상대로 통과하는 테스트는
   wire 드리프트를 잡지 못한다는 것을 실제로 겪었다(fake는 `204`/`{entries}`를 가정했고
@@ -673,4 +677,4 @@ harkroom 개발 워크스페이스를 harkroom 자신으로 운영할 수 있다
 7. **workspace-server를 업데이트(프로세스 교체)해도 에이전트 세션은 중단되지 않는다** —
    진행 중이던 `inbox.poll`은 빈 결과로 정상 마감되고, 교체된 인스턴스에서 같은 에이전트의
    다음 poll이 그동안 쌓인 inbox를 그대로 받으며, 교체를 가로지른 재시도는 메시지를
-   중복 생성하지 않는다 (`packages/server/test/restart.test.ts`)
+   중복 생성하지 않는다 (옛 TS `packages/server/test/restart.test.ts` 가 지키던 계약 — 그 시험은 TS 서버와 함께 빠졌다)

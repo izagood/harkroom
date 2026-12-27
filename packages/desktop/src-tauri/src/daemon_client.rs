@@ -46,7 +46,6 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -55,9 +54,78 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-/// daemon 사이드카의 이름. **`tauri.conf.json` 의 `bundle.externalBin` 항목과 같아야 한다**
-/// — 러너 쪽 `RUNNER_SIDECAR_NAME` 과 같은 계약이다.
+/// 앱 ↔ 오퍼레이터 연결 하나. 유닉스는 유닉스 소켓, Windows 는 named pipe(`harkroom_os::ipc::Stream`) —
+/// 둘 다 `Read`·`Write`·`try_clone`·`set_read_timeout` 을 같은 꼴로 준다. Windows 쪽은 접속할 때 서버가
+/// 나(같은 사용자·medium 이상 무결성)인지를 hello 전에 확인한다(설계: internal#8 §2).
+#[cfg(unix)]
+type OperatorStream = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+type OperatorStream = harkroom_os::ipc::Stream;
+
+/// 엔드포인트에 붙는다. 유닉스는 소켓 경로 그대로다.
+#[cfg(unix)]
+fn connect_stream(paths: &EndpointPaths) -> Result<OperatorStream, String> {
+    OperatorStream::connect(&paths.socket)
+        .map_err(|e| format!("daemon 소켓에 붙지 못했다: `{}`: {e}", paths.socket.display()))
+}
+
+/// 엔드포인트에 붙는다. Windows 는 pipe 이름 끝의 무작위 16hex 가 오퍼레이터가 뜰 때마다 바뀌므로 이름을 쥐지 않고,
+/// **접속할 때마다** 커뮤니티 뿌리(`paths.dir` 의 부모) 아래 이름 파일을 다시 읽는다(`harkroom_os::ipc::connect_operator`).
+/// 러너·CLI 와 같은 풀이를 쓴다 — 이름 파일은 길잡이일 뿐이고 신원은 `Stream::connect` 가 확인한다.
+#[cfg(windows)]
+fn connect_stream(paths: &EndpointPaths) -> Result<OperatorStream, String> {
+    let root = operator_root(paths)?;
+    harkroom_os::ipc::connect_operator(&root)
+        .map_err(|e| format!("오퍼레이터 pipe 에 붙지 못했다(뿌리 `{root}`): {e}"))
+}
+
+/// 엔드포인트 디렉터리(`<뿌리>/operator`)의 부모 = 커뮤니티 뿌리. 오퍼레이터 `--app-data` 가 짓는 뿌리와 같은 자리다.
+#[cfg(windows)]
+fn operator_root(paths: &EndpointPaths) -> Result<String, String> {
+    paths
+        .dir
+        .parent()
+        .and_then(|p| p.to_str())
+        .map(str::to_string)
+        .ok_or_else(|| format!("오퍼레이터 뿌리를 읽지 못했다: `{}`", paths.dir.display()))
+}
+
+/// 토큰 파일을 읽는다. Windows 는 연 그 핸들에서 reparse·소유자·DACL 을 확인한다(오퍼레이터 CLI 와 같은 읽기).
+#[cfg(unix)]
+fn read_token(path: &Path) -> std::io::Result<String> {
+    std::fs::read_to_string(path)
+}
+
+#[cfg(windows)]
+fn read_token(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let f = harkroom_os::privfs::open_read_owned_private(path)?;
+    let mut s = String::new();
+    // 토큰은 64hex 한 줄이다 — 그보다 훨씬 큰 파일은 읽지 않는다.
+    f.take(4096).read_to_string(&mut s)?;
+    Ok(s)
+}
+
+/// 오퍼레이터 사이드카의 이름 — Rust 오퍼레이터(`crates/harkroom-operator` 의 `harkroom-operator`)다.
+/// **`tauri.conf.json` 의 `bundle.externalBin` 항목과 같아야 한다** — 이름이 갈리면 번들에서 못 찾는다.
+/// 앱이 띄우는 오퍼레이터는 이것 하나다(P2 — Node 오퍼레이터와 구현 스위치 `HARKROOM_OPERATOR_IMPL` 를 걷었다).
 pub const OPERATOR_SIDECAR_NAME: &str = "harkroom-operator";
+
+/// 옛 판 오퍼레이터 사이드카의 이름 — Rust 오퍼레이터가 TS 판과 갈리려고 `-rs` 를 달고 있던 때(~v0.5.357)의 이름이다.
+/// **번들에 싣지 않고 띄우지도 않는다.** 앱을 새 판으로 올린 직후, 옛 판이 띄워 둔 오퍼레이터가 소켓을 쥐고 남아 있으면
+/// 그것이 「내 번들의 옛 이름」인지 알아보고 내리는 데만 쓴다(`ensure_at` 의 G2·기동 때 `retire_operators_at`). 이것이 없으면
+/// 기록의 `entryPath` 가 지금 이름과 달라 「다른 빌드」로 읽히고, 띄운 새 오퍼레이터는 점유로 물러나 앱이 오퍼레이터를 못 쓴다.
+/// (그보다 옛 Node 오퍼레이터는 지금 이름과 같은 `harkroom-operator` 였다 — 같은 자리로 읽혀 판 비교(`should_retire_daemon`)로 내린다.)
+pub const LEGACY_OPERATOR_SIDECAR_NAME: &str = "harkroom-operator-rs";
+
+/// **내 번들**의 오퍼레이터 실행 파일 자리 — 지금 이름과 옛 이름(`-rs`). 회수는 기록의 `entryPath` 가 이 중 하나일 때만 한다
+/// (G2·#2254 security L1) — 같은 HOME 의 dev·시험 빌드가 릴리스 앱의 오퍼레이터를 내리지 않게 한다.
+pub fn my_bundle_operators() -> Vec<PathBuf> {
+    [OPERATOR_SIDECAR_NAME, LEGACY_OPERATOR_SIDECAR_NAME]
+        .iter()
+        .filter_map(|n| crate::sidecar_path(n).ok())
+        .collect()
+}
 
 /// 소켓·pid·토큰 파일명에 박히는 프로토콜 버전. **`@harkroom/shared` 의
 /// `DAEMON_PROTOCOL_VERSION` 과 같은 값이어야 한다** — 다르면 앱은 `daemon-v1.sock` 을
@@ -74,28 +142,29 @@ pub const DAEMON_PROTOCOL_VERSION: u32 = 1;
 ///
 /// 넘으면 `bind` 가 **`EINVAL`** 로 실패하는데, 그 에러 이름만으로는 원인을 알 수 없다.
 /// 2/3 실물 검증에서 115바이트짜리 워크트리 경로로 실제로 밟았고, `listen EINVAL:
-/// invalid argument …` 앞에서 한참 헤맸다(`packages/operator/src/server.ts::bindTemporary`
+/// invalid argument …` 앞에서 한참 헤맸다(옛 Node 오퍼레이터(P3 에서 지움)의 `src/server.ts::bindTemporary`
 /// 주석에 그 원문이 남아 있다).
 ///
 /// ## 여유가 얼마나 되나 — 실측 (2026-09-06)
 ///
 /// ```text
-/// /Users/alice2/Library/Application Support/app.harkroom.desktop/daemon/daemon-v1.sock
-/// = 82바이트 (여유 22)
+/// /Users/alice2/Library/Application Support/app.harkroom.desktop/operator/operator-v1.sock
+/// = 88바이트 (여유 16)
 /// ```
 ///
-/// 디렉터리 부분(`…/daemon/`)이 68바이트, 파일명 `daemon-v1.sock` 이 14바이트다.
-/// `jaebin` 이 6자이므로 **사용자 이름이 28자까지는 통과하고 29자부터 넘는다.**
+/// 디렉터리 부분(`…/operator/`)이 72바이트, 파일명 `operator-v1.sock` 이 16바이트다.
+/// 위 바이트 수는 6자 사용자 이름 기준이므로 **사용자 이름이 22자까지는 통과하고 23자부터 넘는다.**
+/// (2026-09-06 실측은 82바이트였다 — 그 뒤 `daemon`→`operator` 개명이 6바이트를 더 썼다.)
 ///
-/// **그 22바이트를 갉는 것들** — 다음 사람이 "한 단계쯤 더 넣어도 되겠지"라고 생각할 때
+/// **그 16바이트를 갉는 것들** — 다음 사람이 "한 단계쯤 더 넣어도 되겠지"라고 생각할 때
 /// 답이 여기 있어야 한다:
 ///
 /// | 무엇 | 얼마나 |
 /// |---|---|
 /// | 긴 사용자 이름 | 1자당 1바이트 |
-/// | 프로토콜 버전 자릿수(`daemon-v10`) | 1바이트 — 허용 이름이 27자로 준다 |
+/// | 프로토콜 버전 자릿수(`operator-v10`) | 1바이트 — 허용 이름이 21자로 준다 |
 /// | 앱 식별자(`app.harkroom.desktop`, 18자)가 길어지면 | 그만큼 |
-/// | `<appDataDir>/daemon/` 밑에 단계를 더 넣으면 | 그만큼 |
+/// | `<appDataDir>/operator/` 밑에 단계를 더 넣으면 | 그만큼 |
 ///
 /// **그래서 "운영 경로는 안전하다"고 단정하지 않는다.** 아래 `check_socket_path_length`
 /// 가 실제 경로를 만들 때마다 재고, 넘으면 `EINVAL` 대신 **사실을 그대로** 말한다.
@@ -107,6 +176,10 @@ pub const SOCKET_PATH_MAX: usize = 104;
 /// 문자열에는 "길이"라는 말이 한 글자도 없다. 사유를 지어내는 것이 아니라 **잰 사실을
 /// 그대로** 말하는 것이 요점이다(`#368`).
 pub fn check_socket_path_length(socket_path: &Path) -> Result<(), String> {
+    // Windows 는 소켓 파일을 쓰지 않는다(named pipe) — `sun_path` 상한이 없다.
+    if cfg!(windows) {
+        return Ok(());
+    }
     let bytes = socket_path.as_os_str().as_encoded_bytes().len();
     if bytes > SOCKET_PATH_MAX {
         return Err(format!(
@@ -147,15 +220,16 @@ const DEV_DATA_DIR_ENV: &str = "HARKROOM_DEV_DATA_DIR";
 /// ## 왜 8인가 — 104바이트 예산에서 역산했다 (실측 2026-09-06)
 ///
 /// ```text
-/// 릴리즈: …/app.harkroom.desktop/daemon/daemon-v1.sock              = 82바이트 (여유 22)
-/// 개발  : …/app.harkroom.desktop/dev-XXXXXXXX/daemon/daemon-v1.sock = 95바이트 (여유 9)
+/// 릴리즈: …/app.harkroom.desktop/operator/operator-v1.sock              = 88바이트 (여유 16)
+/// 개발  : …/app.harkroom.desktop/dev-XXXXXXXX/operator/operator-v1.sock = 101바이트 (여유 3)
 /// ```
 ///
-/// `dev-` 4자 + 해시 8자 + `/` 1자 = **13바이트**를 그 22에서 갉는다. 남는 9바이트가
-/// 사용자 이름의 여유이므로 **`jaebin`(6자) 기준으로 이름이 15자까지 통과한다**
-/// (릴리즈에서는 28자였다).
+/// `dev-` 4자 + 해시 8자 + `/` 1자 = **13바이트**를 그 16에서 갉는다. 남는 3바이트가
+/// 사용자 이름의 여유이므로 **6자 사용자 이름 기준으로 이름이 9자까지 통과한다**
+/// (릴리즈에서는 22자였다). 처음 정할 때(2026-09-06)는 `daemon` 이름으로 95바이트·여유 9였고,
+/// `operator` 개명이 6바이트를 더 썼다.
 ///
-/// 12자로 늘리면 99바이트가 되어 이름 여유가 11자로 준다. **개발 빌드만 쓰는 구획이라
+/// 12자로 늘리면 105바이트가 되어 6자 사용자 이름에서도 상한을 넘는다. **개발 빌드만 쓰는 구획이라
 /// 충돌 확률보다 예산이 더 비싸다** — 한 사람의 기계에 동시에 존재하는 워크트리는 많아야
 /// 수십 개이고, 32비트 공간에서 그 정도의 생일 충돌 확률은 백만분의 일 수준이다.
 /// 충돌해도 잃는 것은 "두 워크트리가 한 구획을 공유한다" 뿐이고, 그것은 이 변경 **이전의
@@ -598,13 +672,47 @@ pub struct EndpointPaths {
     pub log: PathBuf,
 }
 
+/// 오퍼레이터가 「여기서 받는다」를 알리는 파일. 유닉스는 소켓 파일 자체이고, **Windows 는 `.pipe` 이름 파일**이다 —
+/// Windows 오퍼레이터의 claim 은 `.sock` 을 만들지 않는다(lock·pid·token·이름 파일만). 붙기·띄운 뒤 기다리기·회수가
+/// 모두 이 판정 하나를 쓴다 — 갈리면 Windows 앱이 떠 있는 오퍼레이터를 「없음」으로 읽는다.
+fn rendezvous_path(paths: &EndpointPaths, windows: bool) -> PathBuf {
+    if windows {
+        paths.dir.join(format!("operator-v{DAEMON_PROTOCOL_VERSION}.pipe"))
+    } else {
+        paths.socket.clone()
+    }
+}
+
+impl EndpointPaths {
+    /// 이 OS 에서 오퍼레이터가 접속 자리를 알리는 파일(`rendezvous_path`).
+    pub fn rendezvous(&self) -> PathBuf {
+        rendezvous_path(self, cfg!(windows))
+    }
+
+    /// 붙기를 시도할 만한가 — 접속 자리 파일과 토큰이 **둘 다** 있다. 누가 쥐었는지는 그 뒤 pid 기록·hello 가 가린다.
+    pub fn endpoint_present(&self) -> bool {
+        self.rendezvous().exists() && self.token.exists()
+    }
+
+    /// 엔드포인트가 아직 다 비지 않았다 — 접속 자리 파일이나 토큰 중 하나라도 남았다.
+    pub fn endpoint_any(&self) -> bool {
+        self.rendezvous().exists() || self.token.exists()
+    }
+}
+
 pub fn endpoint_paths(app_data_dir: &Path) -> EndpointPaths {
-    let dir = app_data_dir.join("operator");
-    let base = format!("operator-v{DAEMON_PROTOCOL_VERSION}");
+    let paths = endpoint_files(app_data_dir);
     // 앱 클라이언트 로그도 **같은 디렉터리**에 둔다 — 사람이 daemon 로그와 한자리에서
     // 대조한다(`log_line` 주석, `#456`). 경로를 여기서 정하는 것이 요점이다: 웹뷰는
     // 이 함수를 부르지 못하므로 임의 파일을 앱 권한으로 덮어쓸 수 없다.
-    let _ = CLIENT_LOG.set(dir.join(format!("{base}-client.log")));
+    let _ = CLIENT_LOG.set(paths.dir.join(format!("operator-v{DAEMON_PROTOCOL_VERSION}-client.log")));
+    paths
+}
+
+/// `endpoint_paths` 의 경로 조립만 — 클라이언트 로그 자리를 정하지 않는다(내리기만 할 남의 자리에 쓴다).
+fn endpoint_files(app_data_dir: &Path) -> EndpointPaths {
+    let dir = app_data_dir.join("operator");
+    let base = format!("operator-v{DAEMON_PROTOCOL_VERSION}");
     EndpointPaths {
         socket: dir.join(format!("{base}.sock")),
         pid: dir.join(format!("{base}.pid")),
@@ -697,7 +805,7 @@ type Pending = Arc<Mutex<HashMap<String, mpsc::Sender<ResponseBody>>>>;
 
 /// 붙어 있는 daemon 연결 하나. **읽기 스레드 하나 + 쓰기 뮤텍스 하나**다.
 pub struct DaemonConnection {
-    write: Mutex<UnixStream>,
+    write: Mutex<OperatorStream>,
     pending: Pending,
     next_id: Mutex<u64>,
     /// 이 연결이 붙은 daemon 의 pid. 실물 검증이 "붙었나 새로 띄웠나"를 이 값으로 가른다.
@@ -708,16 +816,11 @@ impl DaemonConnection {
     /// 소켓에 붙고 `hello` 로 인증한다. **토큰은 파일에서 읽는다** — 웹뷰가 고르지 않는다.
     fn connect(paths: &EndpointPaths) -> Result<Self, String> {
         check_socket_path_length(&paths.socket)?;
-        let token = std::fs::read_to_string(&paths.token)
+        let token = read_token(&paths.token)
             .map_err(|e| format!("토큰 파일을 읽지 못했다: `{}`: {e}", paths.token.display()))?;
         let token = token.trim().to_string();
 
-        let stream = UnixStream::connect(&paths.socket).map_err(|e| {
-            format!(
-                "daemon 소켓에 붙지 못했다: `{}`: {e}",
-                paths.socket.display()
-            )
-        })?;
+        let stream = connect_stream(paths)?;
         // 답이 영영 안 오면 앱이 멈춘다 — 읽기 스레드는 무한이지만 hello 왕복만은 잰다.
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
@@ -788,7 +891,7 @@ impl DaemonConnection {
     /// 읽기 스레드를 띄운다. 응답은 `pending` 으로, 이벤트는 `on_event` 로 흐른다.
     fn start_reader(
         &self,
-        mut reader: BufReader<UnixStream>,
+        mut reader: BufReader<OperatorStream>,
         on_event: impl Fn(&str, Value) + Send + 'static,
     ) {
         let pending = self.pending.clone();
@@ -831,6 +934,8 @@ impl DaemonConnection {
                     let _ = tx.send(resp);
                 }
             }
+            // 앱 입구를 바로 거둔다 — 웹뷰가 https 로 돌아간다.
+            on_event(DISCONNECTED, Value::Null);
             // 연결이 끊겼다 — 기다리던 요청들은 채널이 닫히면서 실패로 풀린다.
             if let Ok(mut m) = pending.lock() {
                 m.clear();
@@ -926,7 +1031,7 @@ pub fn read_pid_record(path: &Path) -> Option<PidRecord> {
 /// daemon 은 러너 경로를 클라이언트에게 받지 않고 **자기 옆에서** 찾는다:
 ///
 /// ```ts
-/// // packages/operator/src/run.ts
+/// // 옛 Node 오퍼레이터(P3 에서 지움)의 src/run.ts
 /// export function defaultRunnerCommand(entryPath: string): string {
 ///   return resolve(dirname(resolve(entryPath)), 'harkroom-runner');
 /// }
@@ -1004,14 +1109,16 @@ pub enum EnsureKind {
 /// **`Option` 인 이유**: 연결은 **처음 필요해진 순간**에 만들어진다. `#431` 2단계 A 이후
 /// 그 순간은 앱 기동 직후(`daemon_ensure`)이지 러너를 띄우려 할 때가 아니다 — 그러나
 /// 이 타입 자체는 그 시점을 모른다. 아직 안 붙었으면 `None` 이다.
+///
+/// **오퍼레이터는 커뮤니티마다 하나다(격리 C)** — 연결도 커뮤니티 키(`community_root::community_key`)마다 하나.
 pub struct DaemonState {
-    pub inner: Mutex<Option<Arc<DaemonConnection>>>,
+    pub inner: Mutex<std::collections::HashMap<String, Arc<DaemonConnection>>>,
 }
 
 impl DaemonState {
     pub fn new() -> Self {
         DaemonState {
-            inner: Mutex::new(None),
+            inner: Mutex::new(std::collections::HashMap::new()),
         }
     }
 }
@@ -1053,35 +1160,160 @@ impl DaemonState {
 /// 그래서 콜백을 파라미터에서 **없앴다.** 이 함수가 `AppHandle` 로 emitter 를 직접
 /// 조립한다 — 호출자가 셋이든 열이든 붙는 콜백은 언제나 같은 하나다. "누가 먼저
 /// 부르느냐"가 동작을 바꾸지 못하게 만드는 것이 이 변경의 전부다.
+///
+/// ## `community` — 격리 C P6
+///
+/// `community`(baseUrl)가 **있어야 한다** — 없을 때 아무 커뮤니티에나 붙지 않는다.
+///
+/// 락은 맵 전체에 하나다: 한 커뮤니티의 오퍼레이터를 띄우는 동안 다른 커뮤니티 요청은 기다린다. 띄우기는
+/// 처음 한 번뿐이라 그 대기는 짧고, 커뮤니티별 락을 따로 두는 복잡함보다 낫다.
 pub fn ensure_daemon(
     app: &tauri::AppHandle,
     state: &DaemonState,
+    community: Option<&str>,
 ) -> Result<(Arc<DaemonConnection>, EnsureKind), String> {
-    let mut guard = state
-        .inner
-        .lock()
-        .map_err(|_| "daemon 상태 락이 깨졌다".to_string())?;
-    if let Some(conn) = guard.as_ref() {
-        // 이미 붙어 있다. 살아 있는지는 `ping` 으로 확인한다 — 소켓이 조용히 끊겨 있으면
-        // 다음 `spawnRunner` 가 실패하는데, 그 실패는 "daemon 이 죽었다"가 아니라
-        // "요청이 안 갔다"로 보인다.
+    let base_url = community
+        .filter(|c| !c.trim().is_empty())
+        .ok_or_else(|| "커뮤니티마다 오퍼레이터 모드인데 어느 커뮤니티인지 받지 못했다".to_string())?;
+    let target = resolve_community_target(app, base_url)?;
+    let slot = target.key.clone();
+    let lock = || {
+        state
+            .inner
+            .lock()
+            .map_err(|_| "daemon 상태 락이 깨졌다".to_string())
+    };
+    // 이미 붙어 있다. 살아 있는지는 `ping` 으로 확인한다 — 소켓이 조용히 끊겨 있으면
+    // 다음 `spawnRunner` 가 실패하는데, 그 실패는 "daemon 이 죽었다"가 아니라
+    // "요청이 안 갔다"로 보인다.
+    // **ping 은 전역 잠금 밖에서 한다.** 같은 접속에 앞서 보낸 요청이 오퍼레이터에서 막히면 ping 도 그 뒤에 줄을
+    // 서 시한(30초)까지 기다린다 — 잠금을 쥔 채면 다른 커뮤니티·다른 명령의 `ensure_daemon` 까지 함께 굳는다.
+    let existing = lock()?.get(&slot).cloned();
+    if let Some(conn) = &existing {
         if conn.request("ping", json!({})).is_ok() {
             return Ok((conn.clone(), EnsureKind::Attached));
         }
-        *guard = None;
+    }
+    let mut guard = lock()?;
+    if let Some(cur) = guard.get(&slot) {
+        match &existing {
+            // ping 이 실패한 그 접속이 아직 자리에 있다 — 빼고 다시 붙는다.
+            Some(old) if Arc::ptr_eq(cur, old) => {
+                guard.remove(&slot);
+            }
+            // 잠금을 놓은 사이 다른 호출이 이미 새로 붙였다 — 그것을 쓴다.
+            _ => return Ok((cur.clone(), EnsureKind::Attached)),
+        }
     }
 
-    let paths = resolve_endpoint_paths(app)?;
+    let paths = community_endpoint_paths(&target)?;
+    // 확인을 마친 뿌리만 색인에 남긴다 — 오퍼레이터(P1 `readRootsIndex`)와 다음 기동이 같은 자리를 찾는다.
+    record_community_root(app, &target)?;
     // **내 빌드의 daemon 실행 파일.** 소켓을 쥔 daemon 이 이것과 다른 것이면 안 붙는다
     // (`same_entry_path` 주석: 소켓이 워크트리를 가로질러 공유된다).
     let my_entry = crate::sidecar_path(OPERATOR_SIDECAR_NAME)?;
+    // 내 번들의 옛 이름(`-rs`) 사이드카 자리(G2) — 소켓을 쥔 것이 이것이면 옛 판이 띄워 둔 것이라 내리고 띄운다.
+    let my_other = crate::sidecar_path(LEGACY_OPERATOR_SIDECAR_NAME)?;
     let launch_app = app.clone();
     let launch_paths = paths.clone();
-    let (conn, kind) = ensure_at(&paths, &my_entry, runner_exit_emitter(app), move || {
-        spawn_daemon(&launch_app, &launch_paths)
+    let launch_target = target.clone();
+    let (conn, kind) = ensure_at(&paths, &my_entry, &[my_other], runner_exit_emitter(app, base_url, paths.clone()), move || {
+        spawn_daemon(&launch_app, &launch_paths, &launch_target)
     })?;
-    *guard = Some(conn.clone());
+    guard.insert(slot, conn.clone());
     Ok((conn, kind))
+}
+
+/// 커뮤니티 baseUrl → 뿌리. 색인은 앱 데이터 뿌리(`app_data_root`)에 있다 — 오퍼레이터의 `readRootsIndex` 와 같은 자리.
+fn resolve_community_target(
+    app: &tauri::AppHandle,
+    base_url: &str,
+) -> Result<crate::community_root::CommunityTarget, String> {
+    use tauri::Manager;
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("앱 데이터 디렉터리를 찾지 못했다: {e}"))?;
+    let home = app
+        .path()
+        .home_dir()
+        .map_err(|e| format!("홈 디렉터리를 찾지 못했다: {e}"))?;
+    crate::community_root::resolve(&app_data_root(&app_data_dir), &home, base_url)
+}
+
+fn record_community_root(
+    app: &tauri::AppHandle,
+    target: &crate::community_root::CommunityTarget,
+) -> Result<(), String> {
+    use tauri::Manager;
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("앱 데이터 디렉터리를 찾지 못했다: {e}"))?;
+    crate::community_root::record_root(&app_data_root(&app_data_dir), target)
+}
+
+/// 커뮤니티 뿌리 아래의 엔드포인트. **뿌리 디렉터리를 먼저 확인한다** — 그 아래에 토큰·소켓이 들어가므로
+/// 심링크·남의 디렉터리면 아무것도 쓰기 전에 멈춘다(security P1-n2·P2a 지적).
+fn community_endpoint_paths(
+    target: &crate::community_root::CommunityTarget,
+) -> Result<EndpointPaths, String> {
+    crate::community_root::ensure_root_dir(target)?;
+    let paths = endpoint_paths(&target.root);
+    check_socket_path_length(&paths.socket)?;
+    std::fs::create_dir_all(&paths.dir).map_err(|e| {
+        format!(
+            "daemon 디렉터리를 만들지 못했다: `{}`: {e}",
+            paths.dir.display()
+        )
+    })?;
+    Ok(paths)
+}
+
+/// 읽기 스레드가 접속이 끊겼음을 알리는 이름. 오퍼레이터가 보내는 이벤트 이름이 아니다.
+const DISCONNECTED: &str = "(disconnected)";
+
+static LOCAL_ACCESS_TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// 커뮤니티 → (알린 접속의 차례, 주소). 화면이 늦게 떠도 지금 값을 읽게 둔다. 메모리에만 있다.
+type LocalAccess = std::collections::BTreeMap<String, (u64, Option<String>)>;
+static LOCAL_ACCESS: Mutex<LocalAccess> = Mutex::new(LocalAccess::new());
+
+/// 앱이 쥔 포트의 주소. 맥에서만 연다. 개발 모드(`tauri dev`)는 웹뷰 출처가 달라 입구가 모두 거절하므로 열지 않는다.
+#[cfg(target_os = "macos")]
+fn open_door(community: &str, paths: &EndpointPaths) -> Option<String> {
+    if tauri::is_dev() {
+        return None;
+    }
+    let to = crate::local_door::Operator {
+        socket: paths.socket.clone(),
+        token: paths.token.clone(),
+    };
+    crate::local_door::open(community, &to)
+        .inspect_err(|e| log_line(&format!("앱 입구를 열지 못했다({e}) — https 로 간다")))
+        .ok()
+}
+#[cfg(not(target_os = "macos"))]
+fn open_door(_: &str, _: &EndpointPaths) -> Option<String> {
+    None
+}
+
+/// 주소를 적거나 거둔다. 새 접속이 말한 뒤에 온 옛 접속의 말이거나 바뀐 것이 없으면 `false`.
+fn note_local_access(community: &str, turn: u64, url: Option<&str>) -> bool {
+    let mut now = LOCAL_ACCESS.lock().unwrap_or_else(|e| e.into_inner());
+    let (last, had) = now.entry(community.to_string()).or_default();
+    if *last > turn {
+        return false;
+    }
+    *last = turn;
+    let changed = had.as_deref() != url;
+    *had = url.map(str::to_owned);
+    changed
+}
+
+/// 지금 알려진 주소. 오퍼레이터를 띄우거나 붙지 않는다.
+pub fn local_access(community: &str) -> Option<String> {
+    let now = LOCAL_ACCESS.lock().unwrap_or_else(|e| e.into_inner());
+    now.get(community.trim_end_matches('/'))?.1.clone()
 }
 
 /// 러너 exit 을 웹뷰로 올리는 **유일한** 콜백.
@@ -1091,8 +1323,12 @@ pub fn ensure_daemon(
 /// 소켓 너머로 이어지는 자리).
 fn runner_exit_emitter(
     app: &tauri::AppHandle,
+    community: &str,
+    paths: EndpointPaths,
 ) -> impl Fn(&str, Value) + Send + Clone + 'static {
     let emitter = app.clone();
+    let community = community.trim_end_matches('/').to_string();
+    let turn = LOCAL_ACCESS_TURN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     move |name, payload| {
         use tauri::Emitter;
         match name {
@@ -1113,6 +1349,24 @@ fn runner_exit_emitter(
             // codex 로그인도 같은 규율 — 모양은 화면이 판단한다.
             "codexLoginOutput" => {
                 let _ = emitter.emit(crate::CODEX_LOGIN_EVENT, payload);
+            }
+            // 서버 링크 상태(안 A ①) — 까닭은 오퍼레이터가 이미 낱말로 접어 보낸다. 모양은 화면이 가린다.
+            "serverLinkState" => {
+                let _ = emitter.emit(crate::OPERATOR_LINK_EVENT, payload);
+            }
+            // 앱 입구. 주소에는 열쇠가 들어 있으니 로그에 적지 않는다. 다른 커뮤니티의 말이면 버린다.
+            "localAccess" | DISCONNECTED => {
+                let said = payload.get("baseUrl").and_then(Value::as_str);
+                if name != DISCONNECTED && said.map(|b| b.trim_end_matches('/')) != Some(&community) {
+                    return;
+                }
+                let up = payload.get("up").and_then(Value::as_bool) == Some(true);
+                let url = if up { open_door(&community, &paths) } else { None };
+                let url = url.as_deref();
+                if note_local_access(&community, turn, url) {
+                    let body = json!({ "baseUrl": community, "url": url });
+                    let _ = emitter.emit(crate::LOCAL_ACCESS_EVENT, body);
+                }
             }
             // 모르는 이벤트는 버린다 — 데몬이 우리보다 새 판본일 수 있다.
             _ => {}
@@ -1211,6 +1465,7 @@ fn parse_version(text: &str) -> Option<Vec<u64>> {
 /// `claimDaemonEndpoint` 의 3중 증거가 "점유 중"을 보고 `EXIT_OCCUPIED` 로 물러나고,
 /// 앱은 `occupied_reason` 으로 사람에게 누가 쥐고 있는지 말한다. 즉 실패도 **이미 있는
 /// 경로**로 흐른다.
+#[cfg(unix)]
 fn retire_daemon(paths: &EndpointPaths, pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -1229,7 +1484,7 @@ fn retire_daemon(paths: &EndpointPaths, pid: u32) -> bool {
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
         // 세 파일 중 소켓·토큰이 사라지면 엔드포인트가 빈 것이다 — 그 둘이 붙기의 조건이다.
-        if !paths.socket.exists() && !paths.token.exists() {
+        if !paths.endpoint_any() {
             log_line(&format!("낡은 daemon 이 물러났다: pid {pid}"));
             return true;
         }
@@ -1247,16 +1502,207 @@ fn retire_daemon(paths: &EndpointPaths, pid: u32) -> bool {
     false
 }
 
+/// Windows 판 `retire_daemon` — SIGTERM 이 없어서 **`operatorShutdown` 요청**으로 내린다(W2a-3 이 연 길).
+///
+/// 이 요청은 토큰으로 인증한 app role 접속만 닿는다(러너 role 은 hello 에서 링크로 넘어간다). 오퍼레이터는 답을 먼저 쓰고,
+/// 진행 중인 로그인 자식을 거둔 뒤 엔드포인트(토큰·pid·이름 파일)를 걷고 끝난다 — 유닉스 SIGTERM 핸들러와 같은 퇴장 경로다.
+/// 러너에게는 아무것도 가지 않는다(유닉스와 같은 계약). 기다리는 값·실패 처리도 유닉스판과 같다.
+#[cfg(windows)]
+fn retire_daemon(paths: &EndpointPaths, pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    match request_operator_shutdown(paths) {
+        Ok(()) => {}
+        Err(e) => {
+            log_line(&format!("낡은 오퍼레이터에 종료 요청을 못 보냈다: pid {pid}: {e}"));
+            return false;
+        }
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        // 토큰과 이름 파일이 사라지면 엔드포인트가 빈 것이다 — 그 둘이 붙기의 조건이다.
+        if !paths.endpoint_any() {
+            log_line(&format!("낡은 오퍼레이터가 물러났다: pid {pid}"));
+            return true;
+        }
+        // 파일이 남았어도 pipe 자체가 없으면(접속이 NotFound) 프로세스는 끝났고 파일은 잔해다 — 새 오퍼레이터의 claim 이
+        // 회수한다(유닉스판의 `kill(pid, 0)` 자리). 붙어 버리면 아직 살아 있는 것이니 그 연결은 바로 버린다.
+        if let Ok(root) = operator_root(paths) {
+            if let Err(e) = harkroom_os::ipc::connect_operator(&root) {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    log_line(&format!("낡은 오퍼레이터의 pipe 가 사라졌다(파일은 잔해): pid {pid}"));
+                    return true;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    log_line(&format!(
+        "낡은 오퍼레이터가 30초 안에 물러나지 않았다: pid {pid} — 그대로 띄워 본다"
+    ));
+    false
+}
+
+/// app role 로 붙어 `operatorShutdown` 을 보내고 답(ok)을 기다린다.
+#[cfg(windows)]
+fn request_operator_shutdown(paths: &EndpointPaths) -> Result<(), String> {
+    let conn = open_connection(paths, |_, _| {})?;
+    conn.request("operatorShutdown", json!({})).map(|_| ())
+}
+
+/// pid 의 실행 파일 경로와 argv(macOS `sysctl KERN_PROCARGS2`). 못 읽으면 None.
+///
+/// 실행 파일만 보면 안 된다 — 번들의 오퍼레이터는 `#!/usr/bin/env node` 스크립트라 실행 파일은 `node` 이고,
+/// 기록의 `entryPath` 는 argv 에 있다(실물 #2254 에서 드러남). Rust 오퍼레이터면 실행 파일 쪽이 맞는다.
+#[cfg(target_os = "macos")]
+fn process_image(pid: u32) -> Option<Vec<PathBuf>> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
+    let mut size: libc::size_t = 0;
+    // SAFETY: 크기만 묻는 호출이다(버퍼 null).
+    if unsafe { libc::sysctl(mib.as_mut_ptr(), 3, std::ptr::null_mut(), &mut size, std::ptr::null_mut(), 0) } != 0 || size == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; size];
+    // SAFETY: buf 는 size 만큼 쓸 수 있고, 커널이 돌려준 size 만 읽는다.
+    if unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) } != 0 {
+        return None;
+    }
+    buf.truncate(size);
+    parse_procargs2(&buf)
+}
+
+/// `KERN_PROCARGS2` 버퍼: `argc`(i32) · 실행 파일 경로 · NUL 채움 · argv[0..argc]. 돌려주는 값은 [실행 파일, argv…].
+fn parse_procargs2(buf: &[u8]) -> Option<Vec<PathBuf>> {
+    let argc = i32::from_ne_bytes(buf.get(..4)?.try_into().ok()?).max(0) as usize;
+    let mut rest = &buf[4..];
+    let take = |rest: &mut &[u8]| -> Option<PathBuf> {
+        while let Some((&0, tail)) = rest.split_first() {
+            *rest = tail;
+        }
+        let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
+        if end == 0 {
+            return None;
+        }
+        let s = String::from_utf8_lossy(&rest[..end]).into_owned();
+        *rest = &rest[end..];
+        Some(PathBuf::from(s))
+    };
+    let mut out = vec![take(&mut rest)?];
+    for _ in 0..argc {
+        match take(&mut rest) {
+            Some(a) => out.push(a),
+            None => break,
+        }
+    }
+    Some(out)
+}
+
+/// Windows: 실행 파일 경로만(`QueryFullProcessImageNameW`). 남의 argv(PEB)는 읽지 않는다 — Windows 오퍼레이터는
+/// Rust 사이드카(`harkroom-operator.exe`)라 실행 파일이 곧 `entryPath` 다(node 스크립트 오퍼레이터는 Windows 에 없다).
+/// 열 권한은 `PROCESS_QUERY_LIMITED_INFORMATION` 하나 — 같은 사용자 프로세스면 열린다. 못 열면 None(내리지 않는다).
+#[cfg(windows)]
+fn process_image(pid: u32) -> Option<Vec<PathBuf>> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: 핸들 상속 없음. 실패하면 null.
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if h.is_null() {
+        return None;
+    }
+    let mut buf = vec![0u16; 32_768];
+    let mut len = buf.len() as u32;
+    // SAFETY: buf 는 len 칸이다. 성공하면 len 에 NUL 뺀 길이가 온다.
+    let ok = unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) };
+    // SAFETY: 위에서 연 핸들이다.
+    unsafe { CloseHandle(h) };
+    if ok == 0 || len == 0 {
+        return None;
+    }
+    buf.truncate(len as usize);
+    Some(vec![PathBuf::from(std::ffi::OsString::from_wide(&buf))])
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn process_image(pid: u32) -> Option<Vec<PathBuf>> {
+    let mut out = vec![std::fs::read_link(format!("/proc/{pid}/exe")).ok()?];
+    if let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+        out.extend(raw.split(|&b| b == 0).filter(|a| !a.is_empty()).map(|a| PathBuf::from(String::from_utf8_lossy(a).into_owned())));
+    }
+    Some(out)
+}
+
+/// 그 pid 가 기록의 `entryPath` 를 돌리는 프로세스인가 — 실행 파일이거나(Rust) argv 의 한 칸이다(node 스크립트).
+fn process_runs_entry(pid: u32, entry_path: &str) -> bool {
+    process_image(pid).is_some_and(|img| img.iter().any(|p| same_entry_path(entry_path, p)))
+}
+
+/// **스위치가 바뀐 기동에서 반대쪽 모드의 오퍼레이터를 내린다**(`community_root::roots_to_retire_on_switch` 가 자리를 준다).
+///
+/// 내리지 않으면 같은 operatorId 로 서버에 붙는 프로세스가 둘이 되어 1초마다 서로 밀어낸다(실물 G1 ③, `close 4409`).
+/// 내리는 길은 `retire_daemon`(SIGTERM → 엔드포인트가 비기를 기다림)과 같다 — 러너에게는 시그널이 가지 않고, 다시 뜬
+/// 오퍼레이터가 장부로 데려간다. 앱 setup 에서 **오퍼레이터를 띄우기 전에** 부르므로 내린 자리에는 지금 모드로 다시 뜬다.
+///
+/// 남의 프로세스를 죽이지 않게 셋을 다 본다: 소켓이 있다 · pid 파일에 pid 와 `entryPath` 가 있다 · 그 pid 의 실행 파일이
+/// `entryPath` 와 같다(pid 재사용·옛 기록이면 건너뛴다). 돌려주는 값은 사람이 읽을 줄(내렸다/건너뛰었다).
+pub fn retire_operators_at(roots: &[PathBuf], mine: &[PathBuf]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for root in roots {
+        let paths = endpoint_files(root);
+        let before = lines.len();
+        retire_operator_at(&paths, mine, &mut lines);
+        // 이 회수는 앱 setup 에서 클라이언트 로그 자리(`CLIENT_LOG`)가 정해지기 **전**에 돈다 — 그 자리의 클라이언트 로그에 직접 남긴다.
+        for line in &lines[before..] {
+            append_client_log(&paths.dir, line);
+        }
+    }
+    lines
+}
+
+fn retire_operator_at(paths: &EndpointPaths, mine: &[PathBuf], lines: &mut Vec<String>) {
+    {
+        if !paths.rendezvous().exists() {
+            return;
+        }
+        let Some(rec) = read_pid_record(&paths.pid) else {
+            lines.push(format!("스위치 바뀜: `{}` 에 접속 자리 파일은 있는데 pid 기록이 없어 건너뛴다", paths.dir.display()));
+            return;
+        };
+        if rec.pid == 0 || rec.entry_path.is_empty() {
+            lines.push(format!("스위치 바뀜: `{}` 의 pid 기록에 실행 파일이 없어 건너뛴다", paths.dir.display()));
+            return;
+        }
+        if !mine.iter().any(|m| same_entry_path(&rec.entry_path, m)) {
+            lines.push(format!("스위치 바뀜: `{}` 의 오퍼레이터(pid {})는 다른 번들(`{}`)의 것이라 건너뛴다", paths.dir.display(), rec.pid, rec.entry_path));
+            return;
+        }
+        let same = process_runs_entry(rec.pid, &rec.entry_path);
+        if !same {
+            lines.push(format!("스위치 바뀜: `{}` 의 pid {} 는 그 오퍼레이터가 아니다(끝났거나 다른 프로세스) — 건너뛴다", paths.dir.display(), rec.pid));
+            return;
+        }
+        let gone = retire_daemon(paths, rec.pid);
+        lines.push(format!(
+            "스위치 바뀜: `{}` 의 오퍼레이터(pid {})를 {}",
+            paths.dir.display(),
+            rec.pid,
+            if gone { "내렸다" } else { "내리지 못했다(30초)" }
+        ));
+    }
+}
+
 fn ensure_at(
     paths: &EndpointPaths,
     my_entry: &Path,
+    my_others: &[PathBuf],
     on_event: impl Fn(&str, Value) + Send + Clone + 'static,
     mut launch: impl FnMut() -> Result<DaemonExitWatch, String>,
 ) -> Result<(Arc<DaemonConnection>, EnsureKind), String> {
     // 물러나게 한 daemon 이 있었는가 — 그때만 "점유 중" 종료를 재시도로 읽는다(아래 2번).
     let mut retired_one = false;
     // ── 1. 붙어 본다 — 다만 **내 빌드의 daemon 에만** ──────────────────────────
-    if paths.socket.exists() && paths.token.exists() {
+    if paths.endpoint_present() {
         // **붙기 전에 pid 레코드를 읽는다.** 소켓·토큰은 워크트리를 가로질러 공유되므로
         // (`same_entry_path` 주석의 실측) 파일이 있다는 것만으로는 "내 daemon" 이 아니다.
         //
@@ -1266,7 +1712,28 @@ fn ensure_at(
         // daemon 을 죽이는 경로는 이 변경으로 생기지 않는다.
         let record = read_pid_record(&paths.pid);
         let theirs = record.as_ref().map(|r| r.entry_path.as_str()).unwrap_or("");
-        if !same_entry_path(theirs, my_entry) {
+        let their_pid = record.as_ref().map(|r| r.pid).unwrap_or(0);
+        if !same_entry_path(theirs, my_entry)
+            && their_pid != 0
+            && my_others.iter().any(|o| same_entry_path(theirs, o))
+            && process_runs_entry(their_pid, theirs)
+        {
+            // ── G2: 소켓을 쥔 것이 **내 번들의 다른 구현**(옛 Node ↔ Rust) 오퍼레이터다 ──────
+            //
+            // 옛 판(Node 오퍼레이터를 싣던 판)에서 앱을 올린 뒤 처음 뜬 자리다(예전에는 구현 스위치를 바꿔 뜬 자리이기도 했다). 그대로 두면 붙지도 못하고, 띄운 우리 것은
+            // 점유로 물러난다 — 같은 operatorId 로 둘이 서버에 붙을 일은 없지만 앱이 오퍼레이터를 못 쓴다. 내 번들 경로일
+            // 때만 내린다: 남의 빌드(dev·시험·다른 워크트리)는 아래 「다른 빌드」 가지로 가서 그대로 산다.
+            log_line(&format!(
+                "구현 바뀜: 소켓을 쥔 오퍼레이터가 내 번들의 다른 구현이다(`{theirs}`) — pid {their_pid} 를 내리고 `{}` 를 띄운다",
+                my_entry.display(),
+            ));
+            let gone = retire_daemon(paths, their_pid);
+            log_line(&format!(
+                "구현 바뀜: 옛 오퍼레이터(pid {their_pid})를 {}",
+                if gone { "내렸다" } else { "내리지 못했다(30초)" }
+            ));
+            retired_one = true;
+        } else if !same_entry_path(theirs, my_entry) {
             // **사유를 값으로 남긴다. 화면 문구는 만들지 않는다**(`#443`·`#460` 범위).
             // 로그에 두 경로를 함께 찍는 이유: 이 로그 파일은 지금 여러 빌드가 공유하고
             // 있어 누가 쓴 줄인지 모른다(별건). `entryPath` 가 그 줄의 출처를 말해 준다.
@@ -1285,7 +1752,6 @@ fn ensure_at(
             // 이 가지가 없으면 daemon 쪽 수정은 릴리스를 타고도 사람에게 도달하지 않는다
             // (`should_retire_daemon` 주석의 실측). 붙어 버리면 그 순간 옛 코드가 계속
             // 러너를 띄우고, 앱은 그 사실을 로그 한 줄로만 남긴다.
-            let their_pid = record.as_ref().map(|r| r.pid).unwrap_or(0);
             log_line(&format!(
                 "소켓을 쥔 daemon 이 낡은 번들의 것이다(앱 {} < 내 {}) — 물러나게 한다: pid {their_pid}",
                 record.as_ref().map(|r| r.app_version.as_str()).unwrap_or("?"),
@@ -1335,7 +1801,7 @@ fn ensure_at(
                 ));
                 let free_by = std::time::Instant::now() + Duration::from_secs(20);
                 while std::time::Instant::now() < free_by
-                    && (paths.socket.exists() || paths.token.exists())
+                    && paths.endpoint_any()
                 {
                     std::thread::sleep(Duration::from_millis(100));
                 }
@@ -1343,7 +1809,7 @@ fn ensure_at(
             }
             return Err(reason);
         }
-        if paths.socket.exists() && paths.token.exists() {
+        if paths.endpoint_present() {
             // **여기서도 같은 관문을 지난다.** 우리가 띄운 daemon 이 소켓을 잡기 전에
             // 남의 daemon 이 아직 쥐고 있을 수 있고(우리 것이 `EXIT_OCCUPIED` 로 물러났다면
             // 계속 그렇다), 그때 붙으면 1번 관문을 통과한 것과 같은 상태가 된다.
@@ -1432,7 +1898,11 @@ pub fn resolve_endpoint_paths(app: &tauri::AppHandle) -> Result<EndpointPaths, S
 ///
 /// **인자는 전부 Rust 가 조립한다.** 웹뷰는 이 함수에 아무것도 못 넘긴다 —
 /// 프로그램 경로도, 소켓·토큰·pid 경로도, nonce 도 여기서 만든다.
-fn spawn_daemon(app: &tauri::AppHandle, paths: &EndpointPaths) -> Result<DaemonExitWatch, String> {
+fn spawn_daemon(
+    app: &tauri::AppHandle,
+    paths: &EndpointPaths,
+    community: &crate::community_root::CommunityTarget,
+) -> Result<DaemonExitWatch, String> {
     let program = crate::sidecar_path(OPERATOR_SIDECAR_NAME)?;
     if !program.is_file() {
         return Err(format!(
@@ -1444,7 +1914,36 @@ fn spawn_daemon(app: &tauri::AppHandle, paths: &EndpointPaths) -> Result<DaemonE
     let nonce = new_nonce();
     let app_version = app.package_info().version.to_string();
 
-    let mut cmd = daemon_command(&program, paths, &nonce, &app_version);
+    let app_data_dir = {
+        use tauri::Manager;
+        app.path()
+            .app_data_dir()
+            .map_err(|e| format!("앱 데이터 디렉터리를 찾지 못했다: {e}"))?
+    };
+    let mut cmd = rust_daemon_command(
+        &program,
+        paths,
+        &nonce,
+        &app_version,
+        &RustServeArgs {
+            base_url: &community.key,
+            app_data_root: &app_data_root(&app_data_dir),
+        },
+    );
+    // 커뮤니티마다 모드: 이 오퍼레이터(와 그 러너)가 맡은 커뮤니티·뿌리를 준다. 오퍼레이터는 이 값으로 계정 선택
+    // 자리(`claudePoolsFilePath`)를 정하고, `operator.json` 에 이 커뮤니티 칸만 받는다(`assertSingleCommunity`).
+    // 옛 자리 커뮤니티(D5)면 `HARKROOM_OPERATOR_LEGACY=1` 도 준다 — 러너가 작업 폴더를 옛 경로 그대로 쓴다(P4
+    // `agentStateBaseDir`). 그 칸이 아니면 지운다(security #1641 n2). 무엇을 주고 지울지는 `community_env` 한 곳이 정한다.
+    for (name, value) in crate::community_root::community_env(community) {
+        match value {
+            Some(v) => {
+                cmd.env(name, v);
+            }
+            None => {
+                cmd.env_remove(name);
+            }
+        }
+    }
 
     // **자식을 기다리지 않는다** — daemon 은 상주 프로세스다. 다만 핸들을 떨어뜨리면
     // 좀비가 남으므로, 종료를 거두는 스레드 하나만 붙여 둔다. 그 스레드가 하는 일은
@@ -1486,7 +1985,7 @@ fn spawn_daemon(app: &tauri::AppHandle, paths: &EndpointPaths) -> Result<DaemonE
 /// 127 은 "명령을 못 찾았다"의 관례적 코드이지만 그것을 낸 것은 daemon 이 아니라
 /// `/usr/bin/env` 다. 그리고 daemon 자신도 자기 사정으로 죽으며 코드를 낼 수 있다
 /// (`EXIT_OCCUPIED`(10) 등). **그 줄을 읽는 것이 둘을 가르는 유일한 길**이고, 그것이
-/// 이미 `daemon_command` 가 stdout·stderr 를 이 파일로 돌려 둔 이유다(`#450`).
+/// 이미 오퍼레이터 커맨드가 stdout·stderr 를 이 파일로 돌려 둔 이유다(`#450`).
 ///
 /// 한 줄만 가져온다 — 화면에 오르는 값이므로 로그 전체를 실을 수는 없고, `env` 가
 /// 뱉는 것도 정확히 한 줄이다(`env: node: No such file or directory`).
@@ -1559,16 +2058,22 @@ const EXIT_COMMAND_NOT_FOUND: i32 = 127;
 
 /// daemon 이 **점유를 보고 물러났다**는 종료 코드.
 ///
-/// **출처는 `packages/operator/src/run.ts` 의 `EXIT_OCCUPIED` 다.** 그 값이 이 상수와
+/// **출처는 `crates/harkroom-operator/src/serve.rs` 의 `EXIT_OCCUPIED` 다.** 그 값이 이 상수와
 /// 갈리면 앱은 점유를 다른 사유로 읽고(또는 그 반대로) 사람에게 엉뚱한 말을 한다.
-/// 두 언어를 가로질러 값을 공유할 방법이 없으므로 **회귀선이 두 파일을 읽어 대조한다** —
-/// `packages/desktop/test/daemonExitCodes.test.ts`.
+/// 두 값이 같은지는 `packages/desktop/test/operatorExitCodes.test.ts` 가 대조하고,
+/// 앱이 이 상수로 판정하는지는 `packages/desktop/test/daemonExitCodes.test.ts` 가 본다.
 ///
-/// daemon 쪽에서 이 코드는 **실패가 아니다**(`daemon/src/main.ts`: *"앱은 그쪽에 붙으면
-/// 된다"*). 앱이 그 조언을 실행할 수 있는 자리에서는 애초에 여기까지 오지 않는다 —
+/// daemon 쪽에서 이 코드는 **실패가 아니다**(앱은 그쪽에 붙으면 된다). 앱이 그 조언을
+/// 실행할 수 있는 자리에서는 애초에 여기까지 오지 않는다 —
 /// `ensure_at` 의 1번 관문이 먼저 붙는다. 여기 온 것은 **붙을 수 없는 상대**가 쥐고
 /// 있다는 뜻이고, 그때 사람이 할 일은 `occupied_reason` 이 말한다.
 const EXIT_OCCUPIED: i32 = 10;
+
+/// 사이드카가 **Node 가 너무 낡았다**고 보고 물러난 종료 코드.
+///
+/// 출처는 `packages/desktop/scripts/nodeVersionGuard.mjs` 의 `EXIT_NODE_TOO_OLD`(번들 머리의 판 검사).
+/// 대조는 `EXIT_OCCUPIED` 와 같은 `test/daemonExitCodes.test.ts` 다.
+const EXIT_NODE_TOO_OLD: i32 = 12;
 
 impl DaemonExitWatch {
     fn new(program: PathBuf, pid_path: PathBuf) -> Self {
@@ -1656,6 +2161,14 @@ fn exit_reason(
         if let Some(line) = tail {
             if looks_like_missing_node(line) {
                 return node_missing_reason(program, line);
+            }
+        }
+    }
+    // 판 검사도 **코드와 끝줄 표식이 둘 다** 맞을 때만 단정한다(위 갈래와 같은 좁음).
+    if code == Some(EXIT_NODE_TOO_OLD) {
+        if let Some(line) = tail {
+            if looks_like_old_node(line) {
+                return node_too_old_reason(line);
             }
         }
     }
@@ -1759,6 +2272,22 @@ fn looks_like_missing_node(line: &str) -> bool {
     lower.contains("no such file or directory") || lower.contains("not found")
 }
 
+/// 사이드카 머리의 판 검사(`nodeVersionGuard.mjs`)가 남긴 줄인가.
+fn looks_like_old_node(line: &str) -> bool {
+    line.contains("harkroom: Node.js") && line.contains("is required")
+}
+
+/// **Node 가 너무 낡았다**는 사유의 문구. 어느 `node` 를 집었는지(끝줄의 경로)와 그때의
+/// `PATH` 를 함께 적는다 — 낡은 판이 앞서 잡혔다면 사람은 그 자리를 고쳐야 한다.
+fn node_too_old_reason(tail: &str) -> String {
+    format!(
+        "오퍼레이터가 쓸 Node.js 가 너무 낡았다 — 22 이상이 필요하다. \
+         Node.js 22 이상을 설치하라: https://nodejs.org/en/download \
+         (오퍼레이터 로그: {tail} / 이때 쓴 PATH: {})",
+        crate::login_path::child_path(),
+    )
+}
+
 /// **`node` 가 없다**는 사유의 문구. `spawn_failure_reason` 과 같은 말을 한다.
 ///
 /// 설치 안내는 `@harkroom/shared::installHint('node')` 가 이미 갖고 있는 그 문장이다
@@ -1774,7 +2303,7 @@ fn node_missing_reason(program: &Path, tail: &str) -> String {
     format!(
         "daemon 이 뜨자마자 끝났다 — 사이드카(`{}`)는 있는데 그것을 실행할 `node` 를 찾지 못했다. \
          harkroom 는 Node.js 를 동봉하지 않는다. \
-         Node.js 를 설치하라(LTS 판이면 된다): https://nodejs.org/en/download \
+         Node.js 22 이상을 설치하라: https://nodejs.org/en/download \
          (daemon 로그: {tail} / 이때 쓴 PATH: {})",
         program.display(),
         crate::login_path::child_path(),
@@ -1815,66 +2344,58 @@ fn spawn_failure_reason(program: &Path, e: &std::io::Error) -> String {
         return format!(
             "daemon 을 띄우지 못했다 — 사이드카(`{}`)는 있는데 그것을 실행할 `node` 를 찾지 못했다. \
              harkroom 는 Node.js 를 동봉하지 않는다. \
-             Node.js 를 설치하라(LTS 판이면 된다): https://nodejs.org/en/download (원문: {e})",
+             Node.js 22 이상을 설치하라: https://nodejs.org/en/download (원문: {e})",
             program.display()
         );
     }
     format!("daemon 을 띄우지 못했다: {e}")
 }
 
-/// daemon 을 띄울 `Command` 를 조립한다 — **프로그램·인자·리다이렉션이 전부 여기서 정해진다.**
+
+/// Rust 오퍼레이터에 줄 인자 중 Node 판에 없는 것. 전부 Rust 가 정한 값이다(웹뷰가 닿지 않는다).
+struct RustServeArgs<'a> {
+    /// 커뮤니티 키(`community_root::community_key` — 끝 `/` 를 뗀 baseUrl). 오퍼레이터가 이 값으로 뿌리를 다시 계산한다.
+    base_url: &'a str,
+    /// `operators.json` 색인이 있는 앱 데이터 뿌리 — 앱이 방금 적은 색인 칸을 오퍼레이터가 같이 읽는다.
+    app_data_root: &'a Path,
+}
+
+/// Rust 오퍼레이터(`harkroom-operator serve`)를 띄울 `Command` (S2 A4②).
 ///
-/// ## 왜 `spawn_daemon` 에서 떼어냈나 — 회귀선이 실물을 재게 하려고
-///
-/// 이 함수가 `spawn_daemon` 안에 인라인돼 있으면 `AppHandle` 없이는 부를 수 없고, 그러면
-/// 회귀선이 daemon 을 띄우기 위해 **자기 손으로 커맨드를 다시 조립**하게 된다. 그 사본은
-/// 프로덕션 코드가 아니므로, `detached_command` 를 `Command::new` 로 바꿔도 사본은 그대로
-/// 초록이다 — 즉 `setsid` 회귀선이 아무것도 안 지킨다(이 구조를 만들기 전에 실제로 그렇게
-/// 됐고, 되돌려 RED 가 통과하는 것으로 그 사실이 드러났다).
-///
-/// `detached_command()` 가 `main.rs` 에서 `runner_spawn` 과 테스트에 공유되던 것과 같은
-/// 이유다 — **재는 대상과 도는 대상이 같아야 한다.**
-fn daemon_command(
+/// Node 판과 다른 점: 소켓·토큰·pid 경로를 넘기지 않는다 — Rust 판은 `--base-url` 로 뿌리를 스스로 정하고 그 아래
+/// `operator/operator-v1.*` 를 쓴다. 그 자리는 앱의 `endpoint_paths(&target.root)` 와 같다(같은 색인·같은 해시).
+/// `--app-version` 을 꼭 준다 — 없으면 crate 판(0.1.0)이 pid 레코드에 실려 앱이 띄울 때마다 물린다(`should_retire_daemon`).
+/// 띄우는 방식(`detached_command`·`PATH`·로그 돌리기)은 Node 판과 같다.
+fn rust_daemon_command(
     program: &Path,
     paths: &EndpointPaths,
     nonce: &str,
     app_version: &str,
+    serve: &RustServeArgs<'_>,
 ) -> std::process::Command {
     use std::process::Stdio;
 
     let mut cmd = crate::detached_command(program);
-
-    // **`PATH` 를 명시한다 — `#513` 이 고치는 한 줄이 이것이다.**
-    //
-    // daemon 사이드카는 셔뱅 스크립트(`#!/usr/bin/env node`)이고, Finder·Dock 으로 띄운
-    // 앱이 물려받는 `PATH` 는 `/usr/bin:/bin:/usr/sbin:/sbin` 정도다 — Homebrew 도
-    // nvm 도 거기 없다. 실측(2026-09-06)에서 daemon 로그의 마지막 줄이
-    // `env: node: No such file or directory` 였고, 그것이 "모든 에이전트가 기동 실패"의
-    // 유일한 원인이었다.
-    //
-    // **값은 웹뷰가 주지 않는다.** daemon 은 웹뷰보다 먼저 뜨므로(`#431` 2단계 A —
-    // `controller.start` 가 `ensureDaemon` 을 기동 직후 부른다) 웹뷰가 캐낸 값을 기다릴
-    // 수 없다. Rust 가 스스로 캐낸다 — 그 근거와 "출처가 둘이 되지 않게 한 방법"은
-    // `login_path.rs` 모듈 주석에 있다.
-    //
-    // **여기서 `env_clear()` 를 하지 않는다.** daemon 이 물려받아야 할 것이 `PATH` 만은
-    // 아니다(`HOME` 이 없으면 앱 데이터 자리를 못 찾고, `TMPDIR`·로케일도 그대로여야
-    // 한다). 고치는 것은 비어 있던 한 칸이지 환경 전체가 아니다.
+    // 러너가 하네스(`claude`·`codex` 등)를 `PATH` 에서 찾는다 — 로그인 셸의 `PATH` 를 준다(`#513`).
+    // 러너 프로그램은 넘기지 않는다: 번들에 node 러너가 없고, 오퍼레이터는 자기 옆의 Rust 러너를 스스로 찾는다.
     cmd.env("PATH", crate::login_path::child_path());
-
-    cmd.arg("--socket")
-        .arg(&paths.socket)
-        .arg("--token")
-        .arg(&paths.token)
-        .arg("--pid-record")
-        .arg(&paths.pid)
-        .arg("--launch-nonce")
-        .arg(nonce)
-        .arg("--entry-path")
-        .arg(program)
+    cmd.arg("serve")
+        .arg("--base-url")
+        .arg(serve.base_url)
+        .arg("--app-data")
+        .arg(serve.app_data_root)
         .arg("--app-version")
         .arg(app_version)
+        .arg("--launch-nonce")
+        .arg(nonce)
         .stdin(Stdio::null());
+    redirect_output_to_log(&mut cmd, paths);
+    cmd
+}
+
+/// 오퍼레이터의 stdout·stderr 를 로그 파일로 돌린다.
+fn redirect_output_to_log(cmd: &mut std::process::Command, paths: &EndpointPaths) {
+    use std::process::Stdio;
 
     // **stdout·stderr 를 파일로 돌린다** — `EndpointPaths::log` 주석의 이유다.
     // `open` 으로 띄운 앱의 자식 출력은 그러지 않으면 어디에도 안 남는다(`#450`).
@@ -1904,7 +2425,6 @@ fn daemon_command(
             cmd.stdout(Stdio::null()).stderr(Stdio::null());
         }
     }
-    cmd
 }
 
 /// 기동 난스. daemon 이 pid 레코드에 그대로 적고, 앱이 "내가 방금 띄운 그 daemon 인가"를
@@ -1945,6 +2465,16 @@ static CLIENT_LOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 ///
 /// 로그를 못 남기는 것이 앱 기동을 막을 이유는 아니다. 다만 그 사실 자체는 stderr 에
 /// 남긴다 — 터미널 실행에서는 보인다.
+/// 회수 줄을 그 자리(`dir`)의 클라이언트 로그에 남긴다 — `CLIENT_LOG` 가 서기 전(앱 setup)에 도는 회수용이다.
+/// 경로는 Rust 가 정한 오퍼레이터 디렉터리 안의 고정 이름뿐이다(웹뷰가 고르지 못한다). 못 쓰면 조용히 넘어간다.
+fn append_client_log(dir: &Path, line: &str) {
+    use std::io::Write;
+    let path = dir.join(format!("operator-v{DAEMON_PROTOCOL_VERSION}-client.log"));
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "[daemon-client] {line}");
+    }
+}
+
 pub fn log_line(line: &str) {
     eprintln!("[daemon-client] {line}");
 
@@ -2039,35 +2569,41 @@ impl DaemonConnection {
     }
 
     // codex 계정(2026-09-28). 계정 풀과 같은 규율 — 이름만 넘기고 실행은 데몬이 한다.
-    /// 한도 사용률. CLI 먼저, 실패하면 같은 공급자 API. **인자가 없다** — 어느 계정을 물을지는
-    /// 데몬이 디스크를 보고 정한다.
-    pub fn claude_accounts_provider_usage(&self) -> Result<Value, String> {
-        self.request("claudeAccountsProviderUsage", json!({}))
+    /// 한도 사용률. CLI 먼저, 실패하면 같은 공급자 API. 어느 계정을 물을지는 데몬이 디스크를 보고
+    /// 정한다 — 넘기는 것은 **이름뿐**이다. `force` = 사람이 [Refresh usage] 를 눌렀다(캐시를 건너뛴다),
+    /// `pool`·`account` 를 주면 그 계정만(2026-10-09).
+    pub fn claude_accounts_provider_usage(
+        &self,
+        force: bool,
+        pool: Option<&str>,
+        account: Option<&str>,
+    ) -> Result<Value, String> {
+        self.request(
+            "claudeAccountsProviderUsage",
+            usage_payload(force, pool, account),
+        )
     }
 
-    pub fn codex_accounts_provider_usage(&self) -> Result<Value, String> {
-        self.request("codexAccountsProviderUsage", json!({}))
+    pub fn codex_accounts_provider_usage(
+        &self,
+        force: bool,
+        account: Option<&str>,
+    ) -> Result<Value, String> {
+        self.request(
+            "codexAccountsProviderUsage",
+            usage_payload(force, None, account),
+        )
     }
 
-    pub fn codex_accounts_list(&self) -> Result<Value, String> {
-        self.request("codexAccountsList", json!({}))
-    }
-
-    pub fn codex_account_login_start(&self, account: &str) -> Result<Value, String> {
-        self.request("codexAccountLoginStart", json!({ "account": account }))
-    }
-
-    pub fn codex_account_login_cancel(&self, login_id: &str) -> Result<Value, String> {
-        self.request("codexAccountLoginCancel", json!({ "loginId": login_id }))
-    }
-
-    pub fn codex_account_remove(&self, account: &str) -> Result<Value, String> {
-        self.request("codexAccountRemove", json!({ "account": account }))
-    }
-
-    /// `None` 이면 시스템 기본 로그인으로 돌린다.
-    pub fn codex_account_activate(&self, account: Option<&str>) -> Result<Value, String> {
-        self.request("codexAccountActivate", json!({ "account": account }))
+    /// H11b — 하네스 공통 계정 요청(`accounts<동사>` + `harness`). 동사는 [`harness_account_request`] 가 고른 고정 글자뿐이다.
+    pub fn harness_accounts_request(
+        &self,
+        verb: &str,
+        harness: &str,
+        payload: Option<Value>,
+    ) -> Result<Value, String> {
+        let (ty, body) = harness_account_request(verb, harness, payload)?;
+        self.request(ty, body)
     }
 
     // ── 오퍼레이터 로컬 설정(스펙 2026-09-20 §3 능력) ─────────────────────────
@@ -2082,6 +2618,21 @@ impl DaemonConnection {
         )
     }
 
+    /// 서버 링크 상태(안 A ②). 링크가 없으면 null.
+    pub fn server_link_get(&self) -> Result<Value, String> {
+        self.request("serverLinkGet", json!({}))
+    }
+
+    /// 재접속 대기 건너뛰기(안 A ③).
+    pub fn server_link_retry_now(&self) -> Result<Value, String> {
+        self.request("serverLinkRetryNow", json!({}))
+    }
+
+    /// 붙어 있는 러너들의 announce(caps 포함)를 다시 낸다 — 읽기 전용 gate 창의 [다시 연결].
+    pub fn relay_resync(&self) -> Result<Value, String> {
+        self.request("relayResync", json!({}))
+    }
+
     pub fn operator_agents_list(&self) -> Result<Value, String> {
         self.request("operatorAgentsList", json!({}))
     }
@@ -2090,6 +2641,14 @@ impl DaemonConnection {
         self.request(
             "operatorAgentSet",
             json!({ "baseUrl": base_url, "agentId": agent_id, "config": config }),
+        )
+    }
+
+    /// API 키 연결(provider lane) — 주소·비밀 **이름**만 오간다. `lane` 이 null 이면 그 칸을 지운다.
+    pub fn operator_agent_provider_lane_set(&self, base_url: &str, agent_id: &str, lane: Value) -> Result<Value, String> {
+        self.request(
+            "operatorAgentProviderLaneSet",
+            json!({ "baseUrl": base_url, "agentId": agent_id, "lane": lane }),
         )
     }
 
@@ -2111,8 +2670,67 @@ impl DaemonConnection {
         self.request("operatorMcpSet", json!({ "name": name, "definition": definition }))
     }
 
+    /// stdio 정의. **사람의 허락을 받은 뒤에만 부른다**(`mcp_stdio_confirm.rs`) — 이 함수 자체는 묻지 않는다.
+    pub fn operator_mcp_set_stdio(&self, request: &crate::mcp_stdio_confirm::StdioRequest) -> Result<Value, String> {
+        self.request(
+            "operatorMcpSetStdio",
+            json!({
+                "name": request.name,
+                "command": request.command,
+                "args": request.args,
+                "env": request.env,
+                "keepEnv": request.keep_env,
+            }),
+        )
+    }
+
     pub fn operator_mcp_remove(&self, name: &str) -> Result<Value, String> {
         self.request("operatorMcpRemove", json!({ "name": name }))
+    }
+
+    // 머지 래퍼의 gh 계정(`operator.json` 의 `merge.ghUser`, P2). 오가는 것은 로그인 이름뿐이다 — 목록에 있는
+    // 이름인지는 오퍼레이터가 그 순간의 `gh auth status` 로 다시 잰다(security C7). `None` 은 지우기다.
+    pub fn operator_merge_get(&self) -> Result<Value, String> {
+        self.request("operatorMergeGet", json!({}))
+    }
+
+    pub fn operator_merge_set(
+        &self,
+        gh_user: Option<&str>,
+        scope: Option<&str>,
+        migrate: Option<&[String]>,
+    ) -> Result<Value, String> {
+        let payload = match (migrate, scope) {
+            (Some(scopes), _) => json!({ "migrate": scopes }),
+            (None, Some(scope)) => json!({ "scope": scope, "ghUser": gh_user }),
+            (None, None) => json!({ "ghUser": gh_user }),
+        };
+        self.request("operatorMergeSet", payload)
+    }
+
+    // 닿음 확인(e085b6a7) — 오가는 것은 범위 문자열과 ok|no|unknown 뿐이다. 어느 계정·토큰으로 잴지는 오퍼레이터가 정한다.
+    pub fn operator_merge_check(&self, scopes: &[String]) -> Result<Value, String> {
+        self.request("operatorMergeCheck", json!({ "scopes": scopes }))
+    }
+
+    // 작업 폴더 정리(스레드 9e909150). 원장은 오퍼레이터의 것이고 앱은 읽기·설정·보존/넣기만 한다 — 바로 지우는 메서드는 없다.
+    pub fn workspace_cleanup_get(&self) -> Result<Value, String> {
+        self.request("workspaceCleanupGet", json!({}))
+    }
+
+    pub fn workspace_cleanup_settings_set(&self, enabled: Option<bool>, grace_days: Option<u32>) -> Result<Value, String> {
+        let mut payload = serde_json::Map::new();
+        if let Some(v) = enabled { payload.insert("enabled".into(), json!(v)); }
+        if let Some(v) = grace_days { payload.insert("graceDays".into(), json!(v)); }
+        self.request("workspaceCleanupSettingsSet", Value::Object(payload))
+    }
+
+    pub fn workspace_cleanup_act(&self, path: &str, action: &str, by: &str) -> Result<Value, String> {
+        self.request("workspaceCleanupAct", json!({ "path": path, "action": action, "by": by }))
+    }
+
+    pub fn workspace_cleanup_sweep(&self) -> Result<Value, String> {
+        self.request("workspaceCleanupSweep", json!({}))
     }
 
     // 원격 MCP 의 OAuth(2026-09-30). 토큰은 오퍼레이터가 든다 — 소켓으로는 인가 url 과 상태만 온다.
@@ -2159,10 +2777,64 @@ impl DaemonConnection {
     }
 }
 
+/// 사용량 요청 payload(`ProviderUsageRequest`). 빈 칸은 싣지 않는다 — 옛 데몬은 `{}` 만 알았다.
+fn usage_payload(force: bool, pool: Option<&str>, account: Option<&str>) -> Value {
+    let mut m = serde_json::Map::new();
+    if force {
+        m.insert("force".into(), Value::Bool(true));
+    }
+    if let Some(p) = pool {
+        m.insert("pool".into(), Value::String(p.to_string()));
+    }
+    if let Some(a) = account {
+        m.insert("account".into(), Value::String(a.to_string()));
+    }
+    Value::Object(m)
+}
+
 // `libc::getpgid` 를 쓰는 회귀선이 있어 unix 로 좁힌다 — `main.rs` 의 테스트 모듈과 같다.
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// **F1 회귀선 — Windows 앱은 `.pipe` 이름 파일+토큰으로 「오퍼레이터 있음」을 읽는다.** Windows 오퍼레이터는 `.sock` 을
+    /// 만들지 않아서, 소켓 파일로 판정하던 앞 판은 떠 있는 오퍼레이터에 붙지도, 띄운 뒤 기다리지도, 회수하지도 못했다.
+    #[test]
+    fn 접속_자리_파일은_유닉스는_소켓_windows_는_pipe_이름_파일() {
+        let dir = std::env::temp_dir().join(format!("hk-rendezvous-{}", std::process::id()));
+        let paths = endpoint_files(&dir);
+        assert_eq!(rendezvous_path(&paths, false), paths.socket);
+        let win = rendezvous_path(&paths, true);
+        assert_eq!(win.parent(), Some(paths.dir.as_path()));
+        assert_eq!(
+            win.file_name().and_then(|n| n.to_str()),
+            Some(format!("operator-v{DAEMON_PROTOCOL_VERSION}.pipe").as_str())
+        );
+        assert_eq!(paths.rendezvous(), rendezvous_path(&paths, cfg!(windows)));
+    }
+
+    /// 이 OS 의 접속 자리 파일+토큰이 있으면 붙기를 시도하고(`endpoint_present`), 하나만 남아도 「아직 안 빔」이다.
+    /// Windows CI 에서는 `.sock` 없이 이름 파일+토큰만으로 present 가 서는 것을 고정한다.
+    #[test]
+    fn 접속_자리_파일과_토큰이_둘_다_있어야_붙기를_시도한다() {
+        let dir = std::env::temp_dir().join(format!("hk-present-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let paths = endpoint_files(&dir);
+        std::fs::create_dir_all(&paths.dir).unwrap();
+        assert!(!paths.endpoint_present());
+        assert!(!paths.endpoint_any());
+        std::fs::write(&paths.token, "t").unwrap();
+        assert!(!paths.endpoint_present());
+        assert!(paths.endpoint_any());
+        std::fs::write(paths.rendezvous(), "x").unwrap();
+        assert!(paths.endpoint_present());
+        if cfg!(windows) {
+            assert!(!paths.socket.exists(), "Windows 는 .sock 없이 붙기를 시도해야 한다");
+        }
+        std::fs::remove_file(&paths.token).unwrap();
+        assert!(!paths.endpoint_present());
+        assert!(paths.endpoint_any());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// **회귀선 — 낡은 번들이 띄운 daemon 은 물러나게 한다** (2026-09-07).
     ///
@@ -2274,37 +2946,37 @@ mod tests {
     #[test]
     fn 상한_안의_경로는_통과한다() {
         let ok = PathBuf::from(
-            "/Users/alice2/Library/Application Support/app.harkroom.desktop/daemon/daemon-v1.sock",
+            "/Users/alice2/Library/Application Support/app.harkroom.desktop/operator/operator-v1.sock",
         );
         assert_eq!(
             ok.as_os_str().as_encoded_bytes().len(),
-            82,
+            88,
             "실측 값이 바뀌었다"
         );
-        check_socket_path_length(&ok).expect("82바이트가 막혔다");
+        check_socket_path_length(&ok).expect("88바이트가 막혔다");
     }
 
     /// 조립 규칙이 `@harkroom/shared/daemonEndpoint::daemonEndpointPaths` 와 같아야 한다.
     #[test]
     fn 엔드포인트_경로_조립이_shared_와_같은_규칙이다() {
         let paths = endpoint_paths(Path::new("/tmp/appdata"));
-        assert_eq!(paths.dir, PathBuf::from("/tmp/appdata/daemon"));
+        assert_eq!(paths.dir, PathBuf::from("/tmp/appdata/operator"));
         assert_eq!(
             paths.socket,
-            PathBuf::from("/tmp/appdata/daemon/daemon-v1.sock")
+            PathBuf::from("/tmp/appdata/operator/operator-v1.sock")
         );
         assert_eq!(
             paths.pid,
-            PathBuf::from("/tmp/appdata/daemon/daemon-v1.pid")
+            PathBuf::from("/tmp/appdata/operator/operator-v1.pid")
         );
         assert_eq!(
             paths.token,
-            PathBuf::from("/tmp/appdata/daemon/daemon-v1.token")
+            PathBuf::from("/tmp/appdata/operator/operator-v1.token")
         );
         // 로그는 `daemonEndpointPaths` 에 없는 앱 쪽 추가다 — 같은 디렉터리에 둔다.
         assert_eq!(
             paths.log,
-            PathBuf::from("/tmp/appdata/daemon/daemon-v1.log")
+            PathBuf::from("/tmp/appdata/operator/operator-v1.log")
         );
     }
 
@@ -2312,8 +2984,7 @@ mod tests {
     // 개발 구획 회귀선 — 워크트리마다 앱 데이터 뿌리가 갈린다
     //
     // 여기서 재는 것은 **경로 계산**이다. 그 밑의 daemon 이 그 뿌리를 실제로 쓰는지는
-    // `packages/operator` 의 회귀선(`appDataDirFromSocket` 되짚기)과 아래 실물 daemon
-    // 회귀선이 잰다.
+    // 오퍼레이터 쪽이 잰다(옛 Node 오퍼레이터와 그 실물 daemon 회귀선은 P3 에서 지웠다).
     // -----------------------------------------------------------------------
 
     /// 실측 기준의 앱 데이터 디렉터리. 문자열을 그대로 쓰는 이유는 이 파일의 다른
@@ -2537,10 +3208,10 @@ target/release/bundle/macos/Harkroom.app/Contents/MacOS/harkroom-desktop";
         ));
         let socket = endpoint_paths(&root).socket;
         let bytes = socket.as_os_str().as_encoded_bytes().len();
-        assert_eq!(bytes, 95, "실측 값이 바뀌었다: {}", socket.display());
+        assert_eq!(bytes, 101, "실측 값이 바뀌었다: {}", socket.display());
         check_socket_path_length(&socket).expect("구획을 넣었더니 상한을 넘었다");
-        // 릴리즈 82바이트에서 **13바이트**를 갉는다(`dev-` 4 + 해시 8 + `/` 1).
-        assert_eq!(bytes - 82, 13);
+        // 릴리즈 88바이트에서 **13바이트**를 갉는다(`dev-` 4 + 해시 8 + `/` 1).
+        assert_eq!(bytes - 88, 13);
     }
 
     /// **회귀선 ⑤ — 장부·로그가 소켓과 **함께** 갈린다.**
@@ -2821,512 +3492,19 @@ target/release/bundle/macos/Harkroom.app/Contents/MacOS/harkroom-desktop";
         );
     }
 
-    // -----------------------------------------------------------------------
-    // 실물 daemon 회귀선 — **진짜 사이드카를 띄운다**
-    //
-    // 여기 있는 성질들은 목으로는 못 잰다. "이미 있으면 새로 안 띄운다"를 목으로 재면
-    // 재는 것이 "내가 짠 분기가 내가 짠 대로 돈다"가 되고, 정작 daemon 이 소켓을 언제
-    // 올리는지·토큰이 언제 쓰이는지는 하나도 안 걸린다.
-    //
-    // 사이드카가 없으면(=`build:sidecar` 전) **실패 대신 건너뛴다** — `main.rs` 의
-    // `사이드카_실행_위치에서_node_pty_가_해석된다` 와 같은 방식이다.
-    // -----------------------------------------------------------------------
-
-    fn daemon_sidecar() -> Option<PathBuf> {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join("debug");
-        let p = dir.join(OPERATOR_SIDECAR_NAME);
-        if p.is_file() {
-            Some(p)
-        } else {
-            None
-        }
-    }
-
     /// 짧은 임시 앱 데이터 디렉터리. **`/tmp` 밑에 짧게 만든다** — 워크트리 경로에
     /// 만들면 소켓 경로가 104바이트를 넘어 `bind` 가 `EINVAL` 로 죽는다(2/3 이 그것을
     /// 실제로 밟았다, 위 `SOCKET_PATH_MAX` 주석).
+    ///
+    /// `std::env::temp_dir()`(=`$TMPDIR`)을 쓰지 않는 이유: macOS 의 `$TMPDIR` 은
+    /// `/var/folders/xx/…/T/` 로 이미 49바이트이고, 시험을 띄운 쪽(에이전트 턴·샌드박스)이
+    /// 더 긴 값으로 바꿔 줄 수 있다 — 그러면 시험만 104바이트를 넘어 로컬에서만 빨개진다.
+    /// 제품 경로(`endpoint_paths`)는 이 함수와 무관하다.
     fn temp_app_data_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("mmr-{tag}-{}", std::process::id()));
+        let dir = Path::new("/tmp").join(format!("mmr-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("임시 디렉터리를 못 만들었다");
         dir
-    }
-
-    /// 테스트가 띄운 daemon 과 임시 디렉터리를 **반드시** 거둔다.
-    ///
-    /// ## 왜 `Drop` 인가 — 실측으로 배웠다 (2026-09-06)
-    ///
-    /// 처음에는 테스트 끝에 `child.kill()` 을 적어 뒀다. 그런데 **되돌려 RED 절차에서
-    /// 테스트가 패닉하면 그 줄에 닿지 못한다** — 실제로 그렇게 daemon 둘이 `ppid=1` 로
-    /// 남았고, 다른 세션이 그것을 발견했다. daemon 은 `setsid` 로 떠 있으니(그것이 이
-    /// 기능의 핵이다) 테스트 프로세스가 죽어도 함께 죽지 않는다.
-    ///
-    /// **즉 이 기능을 재는 테스트는 구조적으로 고아를 남긴다.** `Drop` 은 패닉 언와인딩
-    /// 중에도 불리므로 그 경로를 막는 유일한 자리다.
-    struct DaemonGuard {
-        child: std::process::Child,
-        dir: PathBuf,
-    }
-
-    impl Drop for DaemonGuard {
-        fn drop(&mut self) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
-
-    /// daemon 을 띄운다. **`spawn_daemon` 과 같은 `daemon_command()` 를 쓴다** —
-    /// 여기서 커맨드를 다시 조립하면 재는 대상과 도는 대상이 갈리고, 그러면
-    /// `detached_command` 를 빼도 이 테스트가 초록으로 통과한다(그 함수 주석 참고).
-    /// `AppHandle` 이 필요한 것은 프로그램 경로와 앱 버전뿐이라 그 둘만 여기서 준다.
-    fn launch_daemon(program: &Path, paths: &EndpointPaths, nonce: &str) -> std::process::Child {
-        // `"test"` 는 **숫자가 아니라** `should_retire_daemon` 이 비교를 포기한다 — 그래서
-        // 기존 회귀선들은 버전 판정에 걸리지 않고 붙기·띄우기만 잰다. 판정을 재는 쪽은
-        // 아래 `launch_daemon_versioned` 로 버전을 명시한다.
-        launch_daemon_versioned(program, paths, nonce, "test")
-    }
-
-    fn launch_daemon_versioned(
-        program: &Path,
-        paths: &EndpointPaths,
-        nonce: &str,
-        app_version: &str,
-    ) -> std::process::Child {
-        daemon_command(program, paths, nonce, app_version)
-            .spawn()
-            .expect("daemon 을 못 띄웠다")
-    }
-
-    fn wait_for_endpoint(paths: &EndpointPaths) -> bool {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while std::time::Instant::now() < deadline {
-            if paths.socket.exists() && paths.token.exists() && paths.pid.exists() {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        false
-    }
-
-    /// **회귀선 — 낡은 번들이 띄운 daemon 은 갈린다** (2026-09-07, 배선).
-    ///
-    /// 판정 자체는 `낡은_버전이면_물러나게_한다` 가 순수 함수로 재고, 여기서는 그 판정이
-    /// **실제로 서는가**를 진짜 daemon 으로 잰다: 낡은 버전으로 띄운 daemon 이 도는 중에
-    /// `ensure_at` 을 부르면 붙지 않고 **물러나게 한 뒤 우리 것을 띄운다.**
-    ///
-    /// 이 배선이 없으면(=`should_retire_daemon` 가지를 지우면) `EnsureKind::Attached` 가
-    /// 되어 이 단언이 빨개진다. 그것이 2026-09-07 의 상태였다: `--app-version 0.1.6`
-    /// daemon 에 0.1.26 앱이 붙어, 고쳐 릴리스한 daemon 코드가 실행되지 않았다.
-    #[test]
-    fn 낡은_버전의_daemon_은_갈린다() {
-        let Some(program) = daemon_sidecar() else {
-            eprintln!("건너뜀: daemon 사이드카가 없다 — `pnpm --filter @harkroom/desktop build:sidecar` 먼저");
-            return;
-        };
-        let dir = temp_app_data_dir("stale-version");
-        let paths = endpoint_paths(&dir);
-        std::fs::create_dir_all(&paths.dir).unwrap();
-
-        // 낡은 세대. `0.0.1` 은 어떤 실제 버전보다 낮다.
-        //
-        // **가드로 감싸는 것이 필수다.** 이 파일이 이미 배운 교훈이다(`DaemonGuard` 주석,
-        // 2026-09-06): 되돌려 RED 절차에서 아래 단언이 패닉하면 `wait()` 줄에 닿지 못하고,
-        // daemon 은 `setsid` 로 떠 있어 테스트 프로세스와 함께 죽지 않는다 — 실제로 이
-        // 테스트를 처음 쓸 때 `0.0.1` daemon 하나를 그렇게 남겼다(pid 79993).
-        //
-        // 물러나게 하는 데 성공하면 이 가드의 `kill` 은 이미 죽은 자식에게 가고 조용히
-        // 실패한다 — 그것이 맞는 동작이다.
-        let 낡은 = launch_daemon_versioned(&program, &paths, "nonce-stale", "0.0.1");
-        let 낡은_pid = 낡은.id();
-        let _낡은_가드 = DaemonGuard {
-            child: 낡은,
-            dir: dir.clone(),
-        };
-        assert!(wait_for_endpoint(&paths), "낡은 daemon 이 엔드포인트를 올리지 않았다");
-
-        let child = std::sync::Mutex::new(None::<std::process::Child>);
-        let outcome = ensure_at(
-            &paths,
-            &program,
-            |_, _| {},
-            || {
-                *child.lock().unwrap() = Some(launch_daemon(&program, &paths, "nonce-fresh"));
-                Ok(DaemonExitWatch::alive())
-            },
-        );
-        let _guard = child.lock().unwrap().take().map(|c| DaemonGuard {
-            child: c,
-            dir: dir.clone(),
-        });
-
-        let (conn, kind) = outcome.expect("낡은 daemon 을 갈고도 못 붙었다");
-        assert_eq!(kind, EnsureKind::Spawned, "낡은 daemon 에 그냥 붙었다");
-        assert!(
-            conn.daemon_pid > 0 && conn.daemon_pid != 낡은_pid,
-            "새 daemon 이 아니라 낡은 것(pid {낡은_pid})에 붙어 있다"
-        );
-    }
-
-    /// **회귀선 2 — daemon 이 이미 있으면 새로 안 띄운다.**
-    ///
-    /// 붙기를 먼저 시도하는 것이 `ensure_daemon` 의 첫 단계이고, 이 테스트는 그 단계가
-    /// 실제로 **선다**는 것을 진짜 소켓으로 잰다: 이미 도는 daemon 에 붙어 `ping` 이
-    /// 오가고, 그 pid 가 처음 띄운 그 pid 다.
-    ///
-    /// 되돌려 RED: `ensure_daemon` 의 "1. 붙어 본다" 블록을 지우면 두 번째 daemon 이 뜨고
-    /// 그것은 `EXIT_OCCUPIED`(10)로 물러난다 — 즉 붙는 데 실패하거나(소켓은 첫 daemon 것)
-    /// 아무 daemon 에도 못 붙는다.
-    #[test]
-    fn 이미_있는_daemon_에는_붙고_새로_띄우지_않는다() {
-        let Some(program) = daemon_sidecar() else {
-            eprintln!("건너뜀: daemon 사이드카가 없다 — `pnpm --filter @harkroom/desktop build:sidecar` 먼저");
-            return;
-        };
-        let dir = temp_app_data_dir("attach");
-        let paths = endpoint_paths(&dir);
-        std::fs::create_dir_all(&paths.dir).unwrap();
-        // 이 경로 자체가 상한 안이어야 테스트가 성립한다 — 아니면 아래 실패가 길이 탓인지
-        // 로직 탓인지 못 가린다.
-        check_socket_path_length(&paths.socket).expect("임시 소켓 경로가 이미 상한을 넘는다");
-
-        // **가드가 먼저다** — 아래 어느 단언이 패닉해도 이 daemon 은 거둬진다.
-        let _guard = DaemonGuard {
-            child: launch_daemon(&program, &paths, "nonce-1"),
-            dir: dir.clone(),
-        };
-        assert!(
-            wait_for_endpoint(&paths),
-            "daemon 이 엔드포인트를 올리지 않았다"
-        );
-
-        let record = read_pid_record(&paths.pid).expect("pid 레코드를 못 읽었다");
-        let first_pid = record.pid;
-
-        // **`ensure_at` 을 부른다** — 프로덕션이 도는 그 판단이다. 여기서
-        // `DaemonConnection::connect` 를 직접 부르면 "붙어 본다" 분기를 우회하게 되고,
-        // 그 분기를 통째로 지워도 테스트가 초록이다(그 함수 주석의 근거).
-        let launched = std::sync::atomic::AtomicBool::new(false);
-        let (conn, kind) = ensure_at(
-            &paths,
-            &program,
-            |_, _| {},
-            || {
-                launched.store(true, std::sync::atomic::Ordering::SeqCst);
-                Ok(DaemonExitWatch::alive())
-            },
-        )
-        .expect("붙지 못했다");
-
-        assert_eq!(
-            kind,
-            EnsureKind::Attached,
-            "이미 서비스 중인 daemon 이 있는데 `Attached` 가 아니다"
-        );
-        assert!(
-            !launched.load(std::sync::atomic::Ordering::SeqCst),
-            "이미 daemon 이 도는데 띄우는 자리가 불렸다 — 두 번째 daemon 이 뜬다"
-        );
-        assert_eq!(
-            conn.daemon_pid, first_pid,
-            "붙은 daemon 의 pid 가 처음 띄운 것과 다르다 — 새로 띄운 것이다"
-        );
-        // 실제로 말이 오가는지도 본다. 붙기만 하고 인증이 안 됐으면 여기서 걸린다.
-        conn.request("ping", json!({})).expect("ping 이 안 돌았다");
-
-        // 두 번째 daemon 을 같은 엔드포인트로 띄우면 **점유로 물러난다**(코드 10).
-        let second = launch_daemon(&program, &paths, "nonce-2")
-            .wait()
-            .expect("두 번째 daemon 을 기다리지 못했다");
-        assert_eq!(
-            second.code(),
-            Some(10),
-            "이미 서비스 중인데 두 번째 daemon 이 물러나지 않았다 — 소유권이 갈린다"
-        );
-        // 그리고 첫 daemon 은 그대로 살아 있다.
-        assert!(read_pid_record(&paths.pid).map(|r| r.pid) == Some(first_pid));
-        // 정리는 `_guard` 의 `Drop` 이 한다 — 패닉해도 불린다.
-    }
-
-    /// **회귀선 2 의 반대편 — 없으면 띄운다.**
-    ///
-    /// "붙기를 먼저 시도한다"가 "없을 때도 안 띄운다"로 잘못 굳는 것을 막는다. 앞 테스트만
-    /// 있으면 `ensure_at` 이 항상 `Attached` 를 돌려주게 만들어도 초록이다.
-    #[test]
-    fn daemon_이_없으면_띄우고_그_daemon_에_붙는다() {
-        let Some(program) = daemon_sidecar() else {
-            eprintln!("건너뜀: daemon 사이드카가 없다 — `pnpm --filter @harkroom/desktop build:sidecar` 먼저");
-            return;
-        };
-        let dir = temp_app_data_dir("spawn");
-        let paths = endpoint_paths(&dir);
-        std::fs::create_dir_all(&paths.dir).unwrap();
-        assert!(!paths.socket.exists(), "빈 디렉터리에 소켓이 이미 있다");
-
-        // 띄우는 자리는 프로덕션과 같은 `daemon_command()` 를 쓴다.
-        let child = std::sync::Mutex::new(None::<std::process::Child>);
-        let outcome = ensure_at(
-            &paths,
-            &program,
-            |_, _| {},
-            || {
-                *child.lock().unwrap() = Some(launch_daemon(&program, &paths, "nonce-spawn"));
-                Ok(DaemonExitWatch::alive())
-            },
-        );
-        // **단언보다 먼저 가드로 감싼다** — `ensure_at` 이 성공했든 아니든 띄운 daemon 은
-        // 이미 있고, 아래 단언이 패닉하면 그것을 거둘 자리가 여기밖에 없다.
-        let _guard = child.lock().unwrap().take().map(|c| DaemonGuard {
-            child: c,
-            dir: dir.clone(),
-        });
-
-        let (conn, kind) = outcome.expect("daemon 을 띄우고도 못 붙었다");
-        assert_eq!(kind, EnsureKind::Spawned, "없는데 붙었다고 한다");
-        assert!(conn.daemon_pid > 0, "붙은 daemon 의 pid 를 못 읽었다");
-        conn.request("ping", json!({})).expect("ping 이 안 돌았다");
-    }
-
-    /// **회귀선 5 — exit 이벤트가 앱까지 온다** (`#431` 2단계 A 가 밟을 뻔한 자리).
-    ///
-    /// ## 이 테스트가 없으면 무엇이 조용히 깨지나
-    ///
-    /// 읽기 스레드는 **연결당 한 번만** 뜨고(`open_connection` → `start_reader`), 연결은
-    /// `DaemonState` 에 캐시된다. 즉 **`ensure_daemon` 을 먼저 부른 쪽의 콜백이 이긴다.**
-    ///
-    /// 앞 판본에서는 그 승부가 우연히 맞았다 — `daemon_spawn_runner`(emitter 를 넘긴다)가
-    /// 언제나 첫 호출자였기 때문이다. **2단계 A 가 그 순서를 뒤집는다**: 앱 기동 직후
-    /// `daemon_list_runners` 가 먼저 붙는데, 그쪽은 `|_| {}` 를 넘기고 있었다. 그러면
-    /// 빈 콜백이 자리를 잡고 exit 통지가 **영영 앱에 안 온다** — 죽은 러너가 화면에 계속
-    /// `running` 으로 남고 `#419`·`#473` 의 판정이 전부 굶는다.
-    ///
-    /// 고친 방법은 콜백을 파라미터에서 없앤 것이다(`ensure_daemon` 주석). 이 테스트는
-    /// 그 성질을 **실물 daemon 과 실물 러너로** 잰다: `ensure_at` 이 세운 콜백 하나가
-    /// spawn → exit 을 끝까지 실어 나르는가.
-    ///
-    /// ## 왜 `listRunners` 를 먼저 부르나
-    ///
-    /// 그것이 2단계 A 의 실제 순서이기 때문이다. 콜백을 다시 파라미터로 되돌리고
-    /// 목록 조회에 `|_| {}` 를 넘기면 이 테스트가 빨개진다 — 그것이 되돌려 RED 다.
-    #[test]
-    fn exit_이벤트가_목록조회를_먼저_해도_앱에_온다() {
-        let Some(program) = daemon_sidecar() else {
-            eprintln!("건너뜀: daemon 사이드카가 없다 — `pnpm --filter @harkroom/desktop build:sidecar` 먼저");
-            return;
-        };
-        let dir = temp_app_data_dir("exit-event");
-        let paths = endpoint_paths(&dir);
-        std::fs::create_dir_all(&paths.dir).unwrap();
-
-        let _guard = DaemonGuard {
-            child: launch_daemon(&program, &paths, "nonce-exit"),
-            dir: dir.clone(),
-        };
-        assert!(
-            wait_for_endpoint(&paths),
-            "daemon 이 엔드포인트를 올리지 않았다"
-        );
-
-        // **콜백은 여기서 한 번 세워진다** — 프로덕션의 `runner_exit_emitter` 자리다.
-        let seen: Arc<Mutex<Vec<RunnerExitEvent>>> = Arc::new(Mutex::new(Vec::new()));
-        let sink = seen.clone();
-        let (conn, _) = ensure_at(
-            &paths,
-            &program,
-            // 콜백이 `(name, payload)` 로 일반화됐다(이벤트가 둘이 됐다) — 이 테스트는
-            // 러너 exit 만 보므로 그 이름만 걸러 옛 단언을 그대로 유지한다.
-            move |name, payload| {
-                if name != "runnerExit" {
-                    return;
-                }
-                if let Ok(ev) = serde_json::from_value::<RunnerExitEvent>(payload) {
-                    if let Ok(mut v) = sink.lock() {
-                        v.push(ev);
-                    }
-                }
-            },
-            || Err("띄우면 안 된다 — 이미 있다".to_string()),
-        )
-        .expect("daemon 에 붙지 못했다");
-
-        // **2단계 A 의 순서를 그대로 밟는다**: 목록 조회가 먼저다.
-        conn.list_runners().expect("listRunners 가 안 돌았다");
-
-        // 그 다음 러너를 띄운다. PAT·URL 은 아무 값이어도 된다 — 이 테스트가 재는 것은
-        // 러너가 무엇을 하는가가 아니라 **그 종료가 여기까지 오는가**다. 자격증명이
-        // 틀렸으니 러너는 곧 스스로 물러나고, 그 종료가 곧 우리가 기다리는 이벤트다.
-        let mut env = HashMap::new();
-        env.insert("HARKROOM_PAT".to_string(), "hrkp_회귀선".to_string());
-        env.insert(
-            "HARKROOM_URL".to_string(),
-            "http://127.0.0.1:1/".to_string(), // 아무도 안 듣는 포트 — 러너가 빨리 물러난다
-        );
-        env.insert(
-            "PATH".to_string(),
-            "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin".to_string(),
-        );
-        let spawned = match conn.spawn_runner("regress-exit", env) {
-            Ok(s) => s,
-            Err(err) => {
-                // 러너 사이드카가 없으면 daemon 이 띄우지 못한다 — 이 기계의 배치 문제이지
-                // 이 회귀선이 재는 성질이 아니다. **초록으로 위장하지 않고 건너뛴다.**
-                eprintln!("건너뜀: daemon 이 러너를 띄우지 못했다 — {err}");
-                return;
-            }
-        };
-
-        // 러너가 물러날 때까지 기다린다. 고정 `sleep` 이 아니라 폴링이다 — 기기마다 다르다.
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        while std::time::Instant::now() < deadline {
-            if seen.lock().map(|v| !v.is_empty()).unwrap_or(false) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-
-        let events = seen.lock().expect("이벤트 락이 깨졌다");
-        assert!(
-            !events.is_empty(),
-            "러너가 끝났는데 exit 이벤트가 콜백에 오지 않았다 — \
-             목록 조회가 먼저 붙으면서 빈 콜백이 자리를 잡은 그 회귀다"
-        );
-        assert_eq!(
-            events[0].agent_id, "regress-exit",
-            "다른 러너의 exit 이 왔다"
-        );
-        assert_eq!(
-            events[0].incarnation_id, spawned.incarnation_id,
-            "exit 이벤트의 세대가 spawn 이 돌려준 것과 다르다 — `#419` 의 판정이 굶는다"
-        );
-    }
-
-    /// **회귀선 6 — 다른 빌드의 daemon 에는 붙지 않는다.**
-    ///
-    /// ## 무엇을 재는가
-    ///
-    /// 소켓·토큰·pid 는 **번들 식별자**로 정해지는 한 자리를 모든 워크트리가 공유한다
-    /// (`same_entry_path` 주석). 실측(2026-09-06): 릴리즈 앱이 다른 워크트리의 debug
-    /// daemon(pid 35721)에 그대로 붙었고, 토큰도 같은 파일이라 인증이 자동으로 통과했다.
-    ///
-    /// 그 daemon 은 **자기 옆에서** 러너를 찾는다(`daemon/src/run.ts::defaultRunnerCommand`).
-    /// 즉 붙는 순간 이 앱의 러너가 아니라 그쪽 빌드의 러너가 뜬다.
-    ///
-    /// ## 실물 daemon 을 띄운다 — 그것이 요점이다
-    ///
-    /// pid 파일만 손으로 써 두고 재면 "붙지 않는다"가 **소켓이 없어서**인지 판정 때문인지
-    /// 못 가린다. 그래서 진짜 daemon 을 띄워 진짜 소켓이 서비스 중인 상태를 만들고,
-    /// 그 상태에서 `my_entry` 만 남의 경로로 준다.
-    ///
-    /// 되돌려 RED: `ensure_at` 의 `same_entry_path` 관문을 지우면 붙어 버려서 빨개진다.
-    #[test]
-    fn 다른_entry_path_의_daemon_에는_붙지_않는다() {
-        let Some(program) = daemon_sidecar() else {
-            eprintln!("건너뜀: daemon 사이드카가 없다 — `pnpm --filter @harkroom/desktop build:sidecar` 먼저");
-            return;
-        };
-        let dir = temp_app_data_dir("entry-mismatch");
-        let paths = endpoint_paths(&dir);
-        std::fs::create_dir_all(&paths.dir).unwrap();
-
-        let guard = DaemonGuard {
-            child: launch_daemon(&program, &paths, "nonce-entry"),
-            dir: dir.clone(),
-        };
-        assert!(
-            wait_for_endpoint(&paths),
-            "daemon 이 엔드포인트를 올리지 않았다"
-        );
-        let their_pid = guard.child.id();
-
-        // **내 빌드의 daemon 은 다른 자리에 있다고 말한다** — 다른 워크트리의 체크아웃이
-        // 이 자리에 오는 그 상황이다. 파일이 실재하지 않아도 된다: 판정은 경로 비교이고,
-        // `canonicalize` 실패는 원문 비교로 떨어진다(`same_entry_path` 주석).
-        let my_entry = dir.join("other-build").join(OPERATOR_SIDECAR_NAME);
-
-        // 붙지 못하면 그 다음은 "띄운다"인데, 여기서는 띄우지 않고 **불렸는지만** 센다 —
-        // 살아 있는 남의 daemon 을 건드리지 않는 것이 이 회귀선의 절반이다.
-        let launched = std::sync::atomic::AtomicBool::new(false);
-        let outcome = ensure_at(
-            &paths,
-            &my_entry,
-            |_, _| {},
-            || {
-                launched.store(true, std::sync::atomic::Ordering::SeqCst);
-                Ok(DaemonExitWatch::alive())
-            },
-        );
-
-        assert!(
-            launched.load(std::sync::atomic::Ordering::SeqCst),
-            "남의 빌드 daemon 에 그대로 붙었다 — 띄우는 자리에 닿지도 않았다"
-        );
-        assert!(
-            outcome.is_err(),
-            "남의 daemon 이 소켓을 쥐고 있는데 붙었다고 한다"
-        );
-
-        // **회귀선 8 — 강탈하지 않는다.** 안 붙었다고 남의 daemon 을 죽이거나 소켓을
-        // 날리지 않는다. 그쪽은 그대로 살아 있어야 한다.
-        assert_eq!(
-            read_pid_record(&paths.pid).map(|r| r.pid),
-            Some(their_pid),
-            "안 붙은 뒤 남의 daemon 의 pid 레코드가 사라지거나 바뀌었다 — 강탈했다"
-        );
-        assert_eq!(
-            unsafe { libc::kill(their_pid as libc::pid_t, 0) },
-            0,
-            "안 붙은 뒤 남의 daemon 이 죽었다 — 살아 있는 daemon 을 죽이는 경로가 생겼다"
-        );
-        assert!(paths.socket.exists(), "남의 소켓 파일을 지웠다");
-    }
-
-    /// **회귀선 7 — 대조군: 같은 `entryPath` 면 붙는다.**
-    ///
-    /// **이것이 없으면 회귀선 6 은 무의미하다.** `same_entry_path` 가 언제나 `false` 를
-    /// 돌려줘도 6은 초록이기 때문이다 — "아무것도 안 붙는다"로도 통과한다.
-    ///
-    /// 위 `이미_있는_daemon_에는_붙고_새로_띄우지_않는다` 와 겹쳐 보이지만 **재는 것이
-    /// 다르다**: 그쪽은 "붙기를 먼저 시도한다"를, 이쪽은 "경로 관문이 내 것을 막지
-    /// 않는다"를 잰다. 관문을 `false` 로 고정하면 이쪽만 빨개진다.
-    #[test]
-    fn 같은_entry_path_의_daemon_에는_붙는다() {
-        let Some(program) = daemon_sidecar() else {
-            eprintln!("건너뜀: daemon 사이드카가 없다 — `pnpm --filter @harkroom/desktop build:sidecar` 먼저");
-            return;
-        };
-        let dir = temp_app_data_dir("entry-match");
-        let paths = endpoint_paths(&dir);
-        std::fs::create_dir_all(&paths.dir).unwrap();
-
-        let _guard = DaemonGuard {
-            child: launch_daemon(&program, &paths, "nonce-match"),
-            dir: dir.clone(),
-        };
-        assert!(
-            wait_for_endpoint(&paths),
-            "daemon 이 엔드포인트를 올리지 않았다"
-        );
-
-        let launched = std::sync::atomic::AtomicBool::new(false);
-        let (conn, kind) = ensure_at(
-            &paths,
-            &program,
-            |_, _| {},
-            || {
-                launched.store(true, std::sync::atomic::Ordering::SeqCst);
-                Ok(DaemonExitWatch::alive())
-            },
-        )
-        .expect("내 빌드의 daemon 인데 붙지 못했다");
-
-        assert_eq!(kind, EnsureKind::Attached, "같은 빌드인데 안 붙었다");
-        assert!(
-            !launched.load(std::sync::atomic::Ordering::SeqCst),
-            "같은 빌드의 daemon 이 도는데 새로 띄웠다"
-        );
-        conn.request("ping", json!({})).expect("ping 이 안 돌았다");
     }
 
     /// 경로 판정 자체의 성질 — 프로세스 없이 잰다.
@@ -3391,44 +3569,54 @@ target/release/bundle/macos/Harkroom.app/Contents/MacOS/harkroom-desktop";
     // `#513` — daemon 이 `node` 를 못 찾은 사유가 화면에 온다
     // -----------------------------------------------------------------------
 
-    /// **회귀선 1 — `spawn_daemon` 이 `PATH` 를 env 로 넘긴다**(`#513`).
-    ///
-    /// 이것이 이 이슈의 한 줄이다. 빠지면 Finder 로 띄운 앱의 daemon 이
-    /// `/usr/bin:/bin:/usr/sbin:/sbin` 만 들고 뜨고, 셔뱅의 `node` 를 못 찾아
-    /// **모든 에이전트가** 기동에 실패한다(실측 2026-09-06).
-    ///
-    /// `daemon_command()` 가 조립한 실물 `Command` 를 잰다 — 커맨드를 손으로 다시
-    /// 조립하면 프로덕션 코드를 걷어내도 초록이 된다(이 파일이 반복해서 겪은 실패
-    /// 모드이고, `daemon_command` 를 떼어낸 이유가 그것이다).
-    ///
-    /// 되돌려 RED: `daemon_command` 의 `cmd.env("PATH", …)` 한 줄을 지우면 빨개진다.
+    /// 앱이 싣고 띄우는 오퍼레이터는 하나다. 옛 `-rs` 이름은 회수용으로만 남는다(두 이름이 갈려야 G2 가 산다).
     #[test]
-    fn daemon_커맨드가_path_를_env_로_넘긴다() {
-        let dir = std::env::temp_dir().join(format!("mmr-env-{}", std::process::id()));
+    fn 오퍼레이터는_하나이고_옛_rs_이름은_회수용이다() {
+        assert_eq!(OPERATOR_SIDECAR_NAME, "harkroom-operator");
+        assert_eq!(LEGACY_OPERATOR_SIDECAR_NAME, "harkroom-operator-rs");
+        assert_ne!(OPERATOR_SIDECAR_NAME, LEGACY_OPERATOR_SIDECAR_NAME);
+    }
+
+    /// S2 A4② — Rust 오퍼레이터 커맨드가 `serve` 와 앱이 정한 값만 싣는다. `--app-version` 이 빠지면
+    /// crate 판이 pid 레코드에 실려 앱이 띄울 때마다 물린다. 소켓·토큰 경로는 넘기지 않는다(뿌리에서 스스로 정한다).
+    #[test]
+    fn rust_오퍼레이터_커맨드가_serve_인자와_path_를_싣는다() {
+        let dir = std::env::temp_dir().join(format!("mmr-rs-{}", std::process::id()));
         let paths = endpoint_paths(&dir);
-        let cmd = daemon_command(Path::new("/A/harkroom-operator"), &paths, "n", "0.0.0");
-
-        let path = cmd
-            .get_envs()
-            .find(|(k, _)| *k == std::ffi::OsStr::new("PATH"))
-            .and_then(|(_, v)| v)
-            .expect("daemon 커맨드에 PATH 가 없다 — 그러면 셔뱅의 `node` 를 못 찾는다");
-        let path = path.to_string_lossy();
-
-        // **회귀선 2 — 빈 PATH 를 넘기지 않는다.** 조회가 실패한 환경에서도 이 단언이
-        // 서야 한다: 빈 `PATH` 는 없는 것보다 나쁘다(`login_path::child_path` 주석).
-        assert!(!path.trim().is_empty(), "빈 PATH 를 넘겼다");
-        assert!(
-            path.split(':').any(|d| Path::new(d).is_absolute()),
-            "절대 경로가 하나도 없다: {path}"
+        let cmd = rust_daemon_command(
+            Path::new("/A/harkroom-operator"),
+            &paths,
+            "nonce-x",
+            "0.4.999",
+            &RustServeArgs {
+                base_url: "https://c.example.com",
+                app_data_root: Path::new("/D/app"),
+            },
         );
-        // 조회가 실패했다면 폴백이어야 한다 — 그 둘 중 하나이지 제3의 값이 아니다.
-        let looks_like_fallback = path == crate::login_path::SYSTEM_PATH_FALLBACK;
-        let looks_like_login = crate::login_path::login_path().as_deref() == Some(path.as_ref());
-        assert!(
-            looks_like_fallback || looks_like_login,
-            "로그인 셸 값도 폴백도 아닌 값을 넘겼다: {path}"
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "serve",
+                "--base-url",
+                "https://c.example.com",
+                "--app-data",
+                "/D/app",
+                "--app-version",
+                "0.4.999",
+                "--launch-nonce",
+                "nonce-x",
+            ]
         );
+        assert!(
+            cmd.get_envs()
+                .any(|(k, v)| k == std::ffi::OsStr::new("PATH") && v.is_some()),
+            "Rust 오퍼레이터 커맨드에 PATH 가 없다 — 러너가 하네스를 못 찾는다"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// **회귀선 2 — 로그인 셸 조회가 실패해도 폴백 `PATH` 가 나간다**(`#513`).
@@ -3502,6 +3690,24 @@ target/release/bundle/macos/Harkroom.app/Contents/MacOS/harkroom-desktop";
             watch.death_reason().is_none(),
             "안 죽었는데 죽었다고 말하면 정상 기동이 실패로 뒤집힌다"
         );
+    }
+
+    /// **Node 가 낡아 물러났으면 그 판과 22 이상이 필요하다는 말을 한다.** 코드만 12 이고
+    /// 끝줄이 다른 이야기면 단정하지 않는다.
+    #[test]
+    fn node_가_낡았으면_판_사유를_말한다() {
+        let old = DaemonExitWatch::exited(
+            "/A/harkroom-operator",
+            Some(EXIT_NODE_TOO_OLD),
+            Some("harkroom: Node.js 22+ is required, found v20.18.1 at /x/node"),
+        );
+        let msg = old.death_reason().unwrap();
+        assert!(msg.contains("22 이상"), "{msg}");
+        assert!(msg.contains("v20.18.1"), "집은 판이 남는다: {msg}");
+
+        let other = DaemonExitWatch::exited("/A/harkroom-operator", Some(EXIT_NODE_TOO_OLD), Some("다른 일"));
+        let msg = other.death_reason().unwrap();
+        assert!(!msg.contains("22 이상"), "지어내지 않는다: {msg}");
     }
 
     /// **대조군 ② — 다른 사유로 죽으면 Node 이야기를 안 한다**(`#513` 회귀선 4).
@@ -3694,127 +3900,237 @@ target/release/bundle/macos/Harkroom.app/Contents/MacOS/harkroom-desktop";
         assert!(!looks_like_missing_node("node 모듈을 불러왔다"));
     }
 
-    /// **`#513` 실물 회귀선 — `PATH` 를 비운 채 daemon 사이드카를 띄우면 127 로 죽는다.**
-    ///
-    /// 위 문구 테스트들은 전부 `DaemonExitWatch::exited` 로 만든 값을 잰다 — 즉
-    /// *"127 + 그 줄이 오면 이렇게 말한다"* 만 재고 **"실제로 그런 일이 나는가"** 는
-    /// 안 잰다. 이 테스트가 그 칸을 메운다: 진짜 사이드카를, GUI 가 주는 그 빈약한
-    /// `PATH` 로 띄워 본다.
-    ///
-    /// 실측(2026-09-07, 이 테스트를 만들며):
-    ///
-    /// ```text
-    /// $ env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin ./harkroom-operator-aarch64-apple-darwin --version
-    /// env: node: No such file or directory
-    /// exit=127
-    /// ```
-    ///
-    /// **이것이 `#513` 의 전부다.** 그리고 같은 사이드카를 로그인 셸 `PATH` 로 띄우면
-    /// 인자를 파싱하고 자기 말을 한다(아래 대조군).
+    /// 스위치가 바뀐 기동의 회수(실물 G1 ③): pid 의 실행 파일이 pid 기록의 `entryPath` 와 같을 때만 SIGTERM 을 보낸다.
     #[test]
-    fn 빈약한_path_로는_사이드카가_뜨지_않고_충분한_path_로는_뜬다() {
-        let Some(program) = daemon_sidecar() else {
-            eprintln!("건너뜀: daemon 사이드카가 없다 — `pnpm --filter @harkroom/desktop build:sidecar` 먼저");
-            return;
-        };
-
-        // ── 고치기 전의 조건 — GUI 가 주는 PATH ────────────────────────────
-        let poor = std::process::Command::new(&program)
-            .arg("--version")
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-            .output()
-            .expect("사이드카를 띄우지 못했다");
-        // **`spawn` 자체는 성공한다** — 그것이 `spawn_failure_reason` 이 이 자리를 못
-        // 메우는 이유다(`DaemonExitWatch` 주석의 표).
-        assert_eq!(
-            poor.status.code(),
-            Some(EXIT_COMMAND_NOT_FOUND),
-            "GUI PATH 로도 떴다면 이 기계의 `/usr/bin` 에 node 가 있다는 뜻이다 — \
-             그러면 이 테스트가 재는 조건이 성립하지 않는다"
-        );
-        let stderr = String::from_utf8_lossy(&poor.stderr);
-        assert!(
-            looks_like_missing_node(stderr.trim()),
-            "실패 사유가 `node` 부재가 아니다: {stderr}"
-        );
-        // **그 줄에 우리 문구가 붙는가** — 회귀선 3 이 재는 판정을 실물 출력에 건다.
-        let watch = DaemonExitWatch::exited(
-            &program.to_string_lossy(),
-            poor.status.code(),
-            Some(stderr.trim()),
-        );
-        assert!(
-            watch
-                .death_reason()
-                .unwrap()
-                .contains("https://nodejs.org/en/download"),
-            "실물 실패에 안내가 안 붙었다"
-        );
-
-        // ── 대조군: 고친 뒤의 조건 — 앱이 넘기는 그 PATH ────────────────────
-        let rich = std::process::Command::new(&program)
-            .arg("--version")
-            .env_clear()
-            .env("PATH", crate::login_path::child_path())
-            .output()
-            .expect("사이드카를 띄우지 못했다");
-        if rich.status.code() == Some(EXIT_COMMAND_NOT_FOUND) {
-            // 이 기계에는 `node` 가 정말 없다 — `#513` 을 고쳐도 안 뜨는 그 경우이고,
-            // 그때 화면이 답하는 것이 회귀선 3 이다. 여기서 실패로 칠 일은 아니다.
-            eprintln!("건너뜀: 앱이 넘기는 PATH 안에도 node 가 없다 — 이 기계에는 node 가 없다");
-            return;
-        }
-        let err = String::from_utf8_lossy(&rich.stderr);
-        assert!(
-            !looks_like_missing_node(err.trim()),
-            "앱이 넘기는 PATH 로도 node 를 못 찾았다: {err}"
-        );
+    fn retire_operators_at_terminates_only_the_recorded_operator() {
+        let root = std::env::temp_dir().join(format!("hk-retire-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = endpoint_files(&root);
+        std::fs::create_dir_all(&paths.dir).unwrap();
+        std::fs::write(&paths.socket, "").unwrap();
+        let child = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let pid = child.id();
+        // 실제 오퍼레이터는 앞 앱이 띄운 고아라 launchd 가 거둔다. 시험에선 내가 부모라 따로 거둬야 좀비로 안 남는다.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut child = child;
+            let _ = tx.send(child.wait().unwrap());
+        });
+        // 기록의 실행 파일이 다르면(pid 재사용·남의 프로세스) 건너뛴다 — 살아 있어야 한다.
+        std::fs::write(&paths.pid, format!(r#"{{"pid":{pid},"entryPath":"/bin/cat"}}"#)).unwrap();
+        let mine = [PathBuf::from("/bin/sleep"), PathBuf::from("/bin/cat")];
+        let lines = retire_operators_at(std::slice::from_ref(&root), &mine);
+        assert!(lines[0].contains("건너뛴다"), "{lines:?}");
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        // 같으면 내린다.
+        std::fs::write(&paths.pid, format!(r#"{{"pid":{pid},"entryPath":"/bin/sleep"}}"#)).unwrap();
+        let lines = retire_operators_at(std::slice::from_ref(&root), &mine);
+        assert!(lines[0].contains("내렸다"), "{lines:?}");
+        assert!(!rx.recv_timeout(Duration::from_secs(5)).unwrap().success());
+        // 소켓이 없으면 아무 줄도 없다(그 자리엔 오퍼레이터가 없다).
+        std::fs::remove_file(&paths.socket).unwrap();
+        assert!(retire_operators_at(std::slice::from_ref(&root), &mine).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// **회귀선 5 — 앱이 죽어도 daemon 이 산다: `setsid` 가 걸렸는가.**
-    ///
-    /// `detached_command()` 로 띄우므로 daemon 은 자기 세션/프로세스 그룹의 리더가 된다.
-    /// 그러면 앱 프로세스 그룹에 오는 시그널이 daemon 에 닿지 않는다 — `#431` D2 가 이
-    /// 설계의 핵심 메커니즘이라고 못박은 자리이고, 실측(2026-09-05)이 그 근거다.
-    ///
-    /// 되돌려 RED: `daemon_command` 의 `crate::detached_command(program)` 를
-    /// `std::process::Command::new(program)` 로 바꾸면 PGID 가 이 테스트 프로세스의 것과
-    /// 같아져 빨개진다.
+    /// 번들 오퍼레이터는 node 스크립트다 — 실행 파일은 인터프리터이고 `entryPath` 는 argv 에 있다. 그래도 내린다(실물 #2254).
     #[test]
-    fn daemon_의_pgid_는_자기_자신이다() {
-        let Some(program) = daemon_sidecar() else {
-            eprintln!("건너뜀: daemon 사이드카가 없다 — `pnpm --filter @harkroom/desktop build:sidecar` 먼저");
-            return;
-        };
-        let dir = temp_app_data_dir("pgid");
-        let paths = endpoint_paths(&dir);
+    fn retire_operators_at_terminates_a_script_operator_by_argv() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("hk-retire-script-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = endpoint_files(&root);
         std::fs::create_dir_all(&paths.dir).unwrap();
+        std::fs::write(&paths.socket, "").unwrap();
+        let script = root.join("fake-operator");
+        std::fs::write(&script, "#!/bin/sh\nsleep 30\n:\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let child = std::process::Command::new(&script).spawn().unwrap();
+        let pid = child.id();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut child = child;
+            let _ = tx.send(child.wait().unwrap());
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let img = process_image(pid).expect("image");
+        assert!(!same_entry_path(script.to_str().unwrap(), &img[0]), "실행 파일은 인터프리터여야 시험이 뜻이 있다: {img:?}");
+        std::fs::write(&paths.pid, format!(r#"{{"pid":{pid},"entryPath":"{}"}}"#, script.display())).unwrap();
+        let lines = retire_operators_at(std::slice::from_ref(&root), std::slice::from_ref(&script));
+        assert!(lines[0].contains("내렸다"), "{lines:?}");
+        assert!(!rx.recv_timeout(Duration::from_secs(5)).unwrap().success());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
-        // **가드가 먼저다** — 이 테스트가 바로 되돌려 RED 로 패닉시키는 자리이고,
-        // 실제로 그때 daemon 이 `ppid=1` 로 남았다(`DaemonGuard` 주석의 실측).
-        let guard = DaemonGuard {
-            child: launch_daemon(&program, &paths, "nonce-pgid"),
-            dir: dir.clone(),
-        };
-        let pid = guard.child.id();
-        assert!(
-            wait_for_endpoint(&paths),
-            "daemon 이 엔드포인트를 올리지 않았다"
-        );
+    /// 시험용 「가짜 오퍼레이터」 — 셸 스크립트(실행 파일은 `/bin/sh`, 경로는 argv). SIGTERM 을 받으면 소켓·토큰을 걷고 물러난다
+    /// (진짜 오퍼레이터의 퇴장 경로와 같은 모양). 돌려주는 값: (스크립트 경로, pid, 끝나면 신호가 오는 rx).
+    fn spawn_fake_operator(root: &Path, paths: &EndpointPaths, name: &str) -> (PathBuf, u32, std::sync::mpsc::Receiver<std::process::ExitStatus>) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(&paths.dir).unwrap();
+        std::fs::write(&paths.socket, "").unwrap();
+        std::fs::write(&paths.token, "t").unwrap();
+        let script = root.join(name);
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\ntrap 'rm -f \"{}\" \"{}\"; exit 0' TERM\nwhile :; do sleep 0.05; done\n", paths.socket.display(), paths.token.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let child = std::process::Command::new(&script).spawn().unwrap();
+        let pid = child.id();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut child = child;
+            let _ = tx.send(child.wait().unwrap());
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        std::fs::write(&paths.pid, format!(r#"{{"pid":{pid},"entryPath":"{}"}}"#, script.display())).unwrap();
+        (script, pid, rx)
+    }
 
-        let pgid = unsafe { libc::getpgid(pid as libc::pid_t) };
-        let own = unsafe { libc::getpgid(0) };
-        assert_ne!(
-            pgid, own,
-            "daemon 의 PGID({pgid})가 이 프로세스의 PGID({own})와 같다 — setsid 가 빠졌다. \
-             그러면 앱 그룹에 오는 시그널 한 번에 daemon 이 함께 죽는다(`#431` D2)."
-        );
-        assert_eq!(
-            pgid, pid as libc::pid_t,
-            "PGID 가 자기 pid 와도 다르다 — 분리는 됐지만 세션 리더가 아니다"
-        );
-        // 정리는 `guard` 의 `Drop` 이 한다 — 패닉해도 불린다.
-        drop(guard);
+    /// G2 — 소켓을 쥔 것이 **내 번들의 옛 이름**(`-rs` 시절 판이 띄운 오퍼레이터)이면 내리고 우리 것을 띄운다.
+    #[test]
+    fn ensure_at_retires_my_bundles_other_impl_operator() {
+        let root = std::env::temp_dir().join(format!("hk-g2-other-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = endpoint_files(&root);
+        let (node_op, _pid, rx) = spawn_fake_operator(&root, &paths, LEGACY_OPERATOR_SIDECAR_NAME);
+        let my_entry = root.join("harkroom-operator");
+        let launched = std::sync::atomic::AtomicBool::new(false);
+        let _ = ensure_at(&paths, &my_entry, std::slice::from_ref(&node_op), |_, _| {}, || {
+            launched.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(DaemonExitWatch::exited("fake", Some(1), None))
+        });
+        assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok(), "내 번들의 옛 구현 오퍼레이터가 살아 있다");
+        assert!(launched.load(std::sync::atomic::Ordering::SeqCst), "내린 뒤 우리 것을 띄우지 않았다");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// G2 대조군 — 소켓을 쥔 것이 **다른 번들**(dev·시험 빌드·다른 설치 경로)이면 구현이 달라도 건드리지 않는다(#2254 security L1).
+    #[test]
+    fn ensure_at_leaves_another_bundles_operator_alone() {
+        let root = std::env::temp_dir().join(format!("hk-g2-foreign-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = endpoint_files(&root);
+        let (_theirs, pid, rx) = spawn_fake_operator(&root, &paths, LEGACY_OPERATOR_SIDECAR_NAME);
+        let my_entry = root.join("mine").join("harkroom-operator");
+        let my_other = root.join("mine").join(LEGACY_OPERATOR_SIDECAR_NAME);
+        let out = ensure_at(&paths, &my_entry, &[my_other], |_, _| {}, || Ok(DaemonExitWatch::exited("fake", Some(1), None)));
+        assert!(out.is_err());
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "다른 번들의 오퍼레이터를 내렸다");
+        assert!(paths.socket.exists());
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        let _ = rx.recv_timeout(Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #2254 security L1 — 스위치 회수도 기록의 `entryPath` 가 내 번들일 때만 내린다. 내린 줄은 그 자리의 클라이언트 로그에 남는다.
+    #[test]
+    fn retire_operators_at_only_my_bundle_and_logs_to_client_log() {
+        let root = std::env::temp_dir().join(format!("hk-retire-bundle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = endpoint_files(&root);
+        let (op, _pid, rx) = spawn_fake_operator(&root, &paths, "harkroom-operator");
+        let lines = retire_operators_at(std::slice::from_ref(&root), &[root.join("mine").join("harkroom-operator")]);
+        assert!(lines[0].contains("다른 번들"), "{lines:?}");
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "다른 번들의 오퍼레이터를 내렸다");
+        let lines = retire_operators_at(std::slice::from_ref(&root), &[op]);
+        assert!(lines[0].contains("내렸다"), "{lines:?}");
+        assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok());
+        let log = std::fs::read_to_string(paths.dir.join(format!("operator-v{DAEMON_PROTOCOL_VERSION}-client.log"))).unwrap();
+        assert!(log.contains("다른 번들") && log.contains("내렸다"), "{log}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parse_procargs2_reads_exec_path_and_argv() {
+        let mut buf = 2i32.to_ne_bytes().to_vec();
+        buf.extend_from_slice(b"/usr/local/bin/node\0\0\0\0node\0/app/harkroom-operator\0HOME=/x\0");
+        let got = parse_procargs2(&buf).unwrap();
+        assert_eq!(got, vec![PathBuf::from("/usr/local/bin/node"), PathBuf::from("node"), PathBuf::from("/app/harkroom-operator")]);
+        assert!(parse_procargs2(&[0, 0]).is_none());
+    }
+}
+
+
+/// H11b — 웹뷰가 고를 수 있는 하네스 공통 계정 동사. 이 밖의 동사는 소켓에 닿지 않는다.
+const HARNESS_ACCOUNT_VERBS: &[(&str, &str)] = &[
+    ("Harnesses", "accountsHarnesses"),
+    ("List", "accountsList"),
+    ("Configure", "accountsConfigure"),
+    ("LoginStart", "accountsLoginStart"),
+    ("LoginSubmit", "accountsLoginSubmit"),
+    ("LoginCancel", "accountsLoginCancel"),
+    ("Move", "accountsMove"),
+    ("Remove", "accountsRemove"),
+    ("PoolRemove", "accountsPoolRemove"),
+];
+
+/// 동사·하네스 이름을 재고 소켓 요청(이름, 몸통)을 만든다. 몸통은 객체여야 하고 `harness` 는 여기서 덮어쓴다.
+/// 이름·풀 문법은 데몬이 잰다(두 곳에 같은 규칙을 두지 않는다).
+pub fn harness_account_request(
+    verb: &str,
+    harness: &str,
+    payload: Option<Value>,
+) -> Result<(&'static str, Value), String> {
+    let ty = HARNESS_ACCOUNT_VERBS
+        .iter()
+        .find(|(v, _)| *v == verb)
+        .map(|(_, ty)| *ty)
+        .ok_or_else(|| format!("모르는 계정 동사다: {verb}"))?;
+    if ty == "accountsHarnesses" {
+        return Ok((ty, json!({})));
+    }
+    let ok = !harness.is_empty()
+        && harness.len() <= 32
+        && harness
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if !ok {
+        return Err("하네스 이름 문법이 아니다".into());
+    }
+    let mut body = match payload {
+        None | Some(Value::Null) => serde_json::Map::new(),
+        Some(Value::Object(m)) => m,
+        Some(_) => return Err("계정 요청 몸통은 객체여야 한다".into()),
+    };
+    body.insert("harness".into(), Value::from(harness));
+    Ok((ty, Value::Object(body)))
+}
+
+#[cfg(test)]
+mod harness_account_request_tests {
+    use super::*;
+
+    #[test]
+    fn only_whitelisted_verbs_and_harness_names_reach_the_socket() {
+        let (ty, body) = harness_account_request("List", "codex", None).unwrap();
+        assert_eq!(ty, "accountsList");
+        assert_eq!(body, json!({ "harness": "codex" }));
+        let (ty, body) =
+            harness_account_request("Move", "codex", Some(json!({ "account": "a1", "toPool": "team", "harness": "x" })))
+                .unwrap();
+        assert_eq!(ty, "accountsMove");
+        assert_eq!(body["harness"], "codex", "harness 는 인자 값으로 덮는다");
+        assert!(harness_account_request("Activate", "codex", None).is_err());
+        assert!(harness_account_request("List", "../x", None).is_err());
+        assert!(harness_account_request("List", "Codex", None).is_err());
+        assert!(harness_account_request("List", "codex", Some(json!("s"))).is_err());
+        assert_eq!(harness_account_request("Harnesses", "", None).unwrap().0, "accountsHarnesses");
+    }
+
+    /// 끊긴 접속은 자기 주소만 거둔다 — 늦게 온 옛 접속의 끊김이 새 주소를 지우지 않는다.
+    #[test]
+    fn a_dropped_connection_withdraws_only_its_own_address() {
+        let c = "https://local-access.example.com";
+        assert!(note_local_access(c, 1, Some("http://127.0.0.1:1/a")));
+        assert_eq!(local_access(&format!("{c}/")).as_deref(), Some("http://127.0.0.1:1/a"));
+        assert!(note_local_access(c, 1, None));
+        assert_eq!(local_access(c), None);
+        assert!(!note_local_access(c, 1, None), "거둘 것이 없으면 알리지 않는다");
+        assert!(note_local_access(c, 2, Some("http://127.0.0.1:2/b")));
+        assert!(!note_local_access(c, 1, None));
+        assert!(!note_local_access(c, 1, Some("http://127.0.0.1:1/a")));
+        assert_eq!(local_access(c).as_deref(), Some("http://127.0.0.1:2/b"));
     }
 }

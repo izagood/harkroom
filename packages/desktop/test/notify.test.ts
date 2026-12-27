@@ -90,6 +90,21 @@ describe('mention notifications', () => {
     expect(n.sent).toHaveLength(0);
   });
 
+  // 부름 재설계 P2 — 새 사유 이름(call_*)도 옛 위임 사유처럼 알림을 만들지 않는다("undefined #ch" 가 새지 않는다).
+  it('새 부름 사유(call_*) 항목은 옛 위임 사유처럼 알림을 만들지 않는다', async () => {
+    setFocus(false);
+    const n = fakeNotifier();
+    const { callbacks } = await started(n, [
+      entry(1, 'm1', 'call_received'), entry(2, 'm2', 'call_done'),
+      entry(3, 'm3', 'call_update'), entry(4, 'm4', 'call_followup'),
+    ]);
+
+    callbacks.current!.onEvent({ type: 'inbox.updated', accountId: 'u1' });
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(n.sent).toHaveLength(0);
+  });
+
   // 같은 항목이 여러 번 알려지면 알림이 쓸모없어진다.
   it('announces each inbox entry at most once', async () => {
     setFocus(false);

@@ -40,11 +40,10 @@ afterEach(() => {
 });
 
 describe('#271 불리는 이름 바꾸기', () => {
-  it('확인 문구를 지나야 실제로 바뀐다 — 누르자마자 보내지 않는다', async () => {
+  it('무엇이 바뀌는지 적용을 누르기 전에 말한다 — 이름을 적는 것만으로 보내지 않는다', async () => {
     const setHandle = mount();
     typeNewHandle('fizzy');
 
-    fireEvent.click(screen.getByRole('button', { name: '확인' }));
     // 이 변경은 되돌릴 수 없으므로, 무엇이 따라 바뀌는지 먼저 말한다.
     //
     // **낱말이 아니라 두 사실을 잰다.** 어투를 `~다` 로 맞추면서 문구가 바뀌었는데
@@ -52,7 +51,7 @@ describe('#271 불리는 이름 바꾸기', () => {
     // 글자를 재고 있었기 때문이다. 지켜야 할 것은 **과거에 미치는 범위**와
     // **되돌릴 수 없다는 것**이 둘 다 화면에 있다는 사실이다.
     const notice = screen.getByTestId('handle-change-confirm').textContent ?? '';
-    expect(notice).toContain('과거 메시지의 멘션');
+    expect(notice).toContain('지난 글의 멘션');
     expect(notice).toContain('되돌릴 수 없다');
     expect(setHandle).not.toHaveBeenCalled();
 
@@ -60,10 +59,23 @@ describe('#271 불리는 이름 바꾸기', () => {
     expect(setHandle).toHaveBeenCalledWith('fizzy');
   });
 
+  it('Esc 는 취소이고 포커스는 [바꾸기]로 돌아간다 — Enter 는 적용하지 않는다', () => {
+    const setHandle = mount();
+    typeNewHandle('fizzy');
+    const input = screen.getByPlaceholderText('새 이름');
+    input.focus();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(setHandle).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByPlaceholderText('새 이름')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '바꾸기' }));
+    expect(setHandle).not.toHaveBeenCalled();
+  });
+
   it('대문자는 **보내기 전에** 막는다 — 서버 400 을 받아 뭉개지 않는다', () => {
     const setHandle = mount();
     typeNewHandle('Fizzy');
-    fireEvent.click(screen.getByRole('button', { name: '확인' }));
+    fireEvent.click(screen.getByRole('button', { name: '적용' }));
 
     expect(screen.getByRole('alert').textContent).toContain('소문자');
     expect(setHandle).not.toHaveBeenCalled();
@@ -75,7 +87,6 @@ describe('#271 불리는 이름 바꾸기', () => {
     });
     mount(setHandle);
     typeNewHandle('taken');
-    fireEvent.click(screen.getByRole('button', { name: '확인' }));
     await act(async () => { screen.getByRole('button', { name: '적용' }).click(); });
 
     // 판정은 **코드**로 갈렸고(위 주석), 이 줄은 그 결과가 사람에게 닿는지만 본다.
@@ -88,7 +99,6 @@ describe('#271 불리는 이름 바꾸기', () => {
     const setHandle = vi.fn(async () => { throw new Error('network down'); });
     mount(setHandle);
     typeNewHandle('other');
-    fireEvent.click(screen.getByRole('button', { name: '확인' }));
     await act(async () => { screen.getByRole('button', { name: '적용' }).click(); });
 
     expect(screen.getByRole('alert')).toBeTruthy();

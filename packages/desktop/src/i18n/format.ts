@@ -38,8 +38,8 @@ function pickPlural(plural: Plural, count: number, locale: string): string {
  * 조립이 번역기 안으로 들어오면 **영어는 이 코드를 안 지난다**(영어 사전에 `:이가`
  * 표기가 없으므로 아래 정규식이 아무것도 안 잡는다).
  *
- * 판정 규칙 자체는 원래 것 그대로다 — 영문·숫자로 끝나면 받침을 알 수 없어 `가` 로
- * 두고(화면에서 읽히는 대부분이 `forge 가`·`codex 가` 다), 한글이면 종성으로 가른다.
+ * 영문으로 끝나면 받침을 알 수 없어 `가` 로 두고(화면에서 읽히는 대부분이 `forge 가`·`codex 가` 다),
+ * 한글이면 종성으로, 숫자면 읽는 소리로 가른다(`linux-2를`).
  */
 const PARTICLES: Record<string, [withFinal: string, withoutFinal: string]> = {
   이가: ['이', '가'],
@@ -48,10 +48,12 @@ const PARTICLES: Record<string, [withFinal: string, withoutFinal: string]> = {
   과와: ['과', '와'],
 };
 
-/** 마지막 글자에 받침이 있나. 한글이 아니면 `null` — '모른다'다. */
+/** 마지막 글자에 받침이 있나. 한글·숫자가 아니면 `null` — '모른다'다. */
 function hasFinalConsonant(word: string): boolean | null {
   if (word.length === 0) return null;
   const last = word.charCodeAt(word.length - 1);
+  // 숫자는 읽는 소리가 정해져 있다 — 영·일·삼·육·칠·팔은 받침이 있고 이·사·오·구는 없다(10·100 도 십·백이다).
+  if (last >= 0x30 && last <= 0x39) return '013678'.includes(word.charAt(word.length - 1));
   if (last < 0xac00 || last > 0xd7a3) return null;
   // 한글 음절은 (초성 × 21 + 중성) × 28 + 종성 구조다 — 종성이 0 이면 받침이 없다.
   return (last - 0xac00) % 28 !== 0;

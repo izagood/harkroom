@@ -5,8 +5,10 @@
   제각기 매니페스트를 갖고 있다.
 
   - 추적하지 않는다(광고·분석 SDK 가 없다).
-  - 모으는 것은 **앱 기능에 쓰이고 계정과 이어진다**: 계정 id, 메시지 본문, 사람이 고르거나 찍은 사진.
-    전부 사람이 붙은 워크스페이스 서버로만 간다.
+  - 모으는 것은 **앱 기능에 쓰이고 계정과 이어진다**: 계정 id, 이름(표시 이름), 이메일, 메시지 본문,
+    사람이 고르거나 찍은 사진, 푸시 기기 토큰. 전부 사람이 붙은 워크스페이스 서버로만 간다(SEC-6).
+    메시지 본문은 EmailsOrTextMessages(대화)와 OtherUserContent(첨부·반응 같은 그 밖의 글) 둘로 적는다.
+  - 크래시 SDK 는 넣지 않는다 — Apple 기본 크래시 보고만 쓴다(앱이 모으는 것이 아니다).
   - required-reason API 를 앱 코드가 직접 쓰지 않는다. 업로드 때 ITMS-91053 이 오면 그 목록대로 더한다.
 -->
 <plist version="1.0">
@@ -44,6 +46,54 @@
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
 			<string>NSPrivacyCollectedDataTypePhotosorVideos</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeName</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeEmailAddress</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeEmailsOrTextMessages</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeDeviceID</string>
 			<key>NSPrivacyCollectedDataTypeLinked</key>
 			<true/>
 			<key>NSPrivacyCollectedDataTypeTracking</key>

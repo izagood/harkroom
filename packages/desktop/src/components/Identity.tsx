@@ -120,7 +120,7 @@ function useAvatarUrl(accountId: string | null, attachmentId: string | null): st
  * 4단(11 / 13 / 15 / 17)은 *읽는 글자*의 단이다. 아래 `avatar` 분기의 `text-[10px]` 은
  * 읽는 글자가 아니라 `h-5 w-5` 원을 채우는 그림이고, 크기가 원의 지름에서 따라 나온다.
  * 그래서 호출부도 상자와 글자를 **한 쌍으로** 넘긴다: `h-8`→`text-sm`, `h-5`→`text-[10px]`,
- * `h-4`→`text-[8px]`. `AgentGrid` 의 `face`/`faceText` 가 같은 규칙을 표로 갖고 있다.
+ * `h-4`→`text-[8px]`.
  *
  * 이 쌍을 4단으로 끌어올리면 지름은 그대로인데 글자만 커져 원 안에서 머리글자가 가장자리에
  * 붙는다. 20px 원에 11px 글자는 줄높이 12.96px 로 넘치지는 않지만(실측), 넘치지 않는 것과
@@ -187,7 +187,7 @@ export function Identity({ account, className = '', variant = 'badge' }: Identit
   if (!account) {
     return (
       <span
-        className={`relative inline-flex h-5 w-5 items-center justify-center rounded-full bg-fg-subtle text-[10px] font-semibold text-fg-on-strong ${className}`}
+        className={`relative inline-flex h-5 w-5 items-center justify-center rounded-avatar bg-fg-subtle text-[10px] font-semibold text-fg-on-strong ${className}`}
       >
         <span aria-hidden="true">?</span>
         <span className="sr-only">{t('identity.account.unknown')}</span>
@@ -207,13 +207,17 @@ export function Identity({ account, className = '', variant = 'badge' }: Identit
   // 이 자리에 있던 #277 의 주석은 여기에 variant 분기를 넣지 않은 근거였다: "고칠 것 없는
   // 자리를 바꿔 `rounded-full` 이 `rounded` 로 갈리는 식의 무관한 회귀만 생긴다."
   // **그 판단은 그때 기준으로 틀리지 않았다** — 사람 아바타는 32px 거터를 넘친 적이 없다.
-  // 넘친 것은 에이전트 쪽 배지였고, 그 배지는 이제 없다. `rounded-full`·`overflow-hidden`
-  // 은 그대로이며 #277 회귀선이 계속 지킨다.
+  // 넘친 것은 에이전트 쪽 배지였고, 그 배지는 이제 없다. 곡률(`rounded-avatar`)·`overflow-hidden`
+  // 은 #277 회귀선이 계속 지킨다.
+  //
+  // **모양은 원이 아니라 둥근 사각형이다(10-14 소유자).** 모바일(`HarkroomAvatar`: 36px 에 반지름 10px)과
+  // 같은 비율 10/36 = 27.78% 를 토큰 `rounded-avatar`(index.css `--radius-avatar`)로, 크기마다 px 이 아니라 비율로 준다 — 데스크톱에서 맞춘 사진이 모바일에서도
+  // 같은 모양으로 잘린다. 겹친 아바타의 링 래퍼(#471)도 같은 곡률이어야 링이 아바타를 따라 그려진다.
   //
   // `overflow-hidden` 은 이 자리에도 걸려 있다 — 사진(#159)이 상자를 넘지 않아야 한다.
   return (
     <span
-      className={`relative inline-flex h-5 w-5 items-center justify-center overflow-hidden rounded-full text-[10px] font-semibold text-fg-on-strong ${avatarUrl ? 'bg-surface-hover' : handleColor(account.handle)} ${className}`}
+      className={`relative inline-flex h-5 w-5 items-center justify-center overflow-hidden rounded-avatar text-[10px] font-semibold text-fg-on-strong ${avatarUrl ? 'bg-surface-hover' : handleColor(account.handle)} ${className}`}
     >
       {avatarUrl ? (
         // `alt` 를 **비운다**. 접근성 이름은 아래 sr-only 가 이미 내고 있고, 사진에 핸들을
@@ -247,7 +251,7 @@ export function GroupBadge({ group, className = '' }: { group: HandleGroupRow; c
   return (
     <span
       data-testid={`group-badge-${group.handle}`}
-      className={`relative inline-flex items-center gap-1 rounded bg-warning-surface-strong px-1 text-meta text-warning ${className}`}
+      className={`relative inline-flex items-center gap-1 rounded-sm bg-warning-surface-strong px-1 text-meta text-warning ${className}`}
     >
       <span aria-hidden="true">👥</span>
       <span className="sr-only">{t('identity.badge.group')}</span>
@@ -279,7 +283,7 @@ export function TeamBadge({ team, className = '' }: { team: AgentTeamRow; classN
   return (
     <span
       data-testid={`team-badge-${team.name}`}
-      className={`relative inline-flex items-center gap-1 rounded bg-surface-hover px-1 text-meta text-fg-muted ${className}`}
+      className={`relative inline-flex items-center gap-1 rounded-sm bg-surface-hover px-1 text-meta text-fg-muted ${className}`}
     >
       <span aria-hidden="true">🤖</span>
       <span className="sr-only">{t('identity.badge.team')}</span>

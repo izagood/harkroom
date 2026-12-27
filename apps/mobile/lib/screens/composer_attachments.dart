@@ -10,6 +10,7 @@ import '../ui/tokens.dart';
 import 'artifact_preview.dart' show formatBytes;
 import 'attach_pickers.dart';
 import 'attachments.dart' show ImageViewport;
+import 'tab_nav.dart';
 
 /// 작성칸에 붙여 둔 첨부와, 파일을 고르는 버튼.
 ///
@@ -50,7 +51,7 @@ class ComposerAttachments extends StatelessWidget {
 }
 
 /// 작성칸의 첨부 한 칸. **그림은 64×64 타일, 그림이 아닌 것은 같은 높이의 파일 카드**다
-/// (designer 시안 24878e97, jaebin D4: 캡션 없음 — 이름은 탭해서 전체 화면에서 본다).
+/// (designer 시안 24878e97, 소유자 D4: 캡션 없음 — 이름은 탭해서 전체 화면에서 본다).
 /// 예전에는 클립 아이콘과 파일명 칩뿐이라, 사진 보관함에서 고른 `IMG_0001.jpg` 가 무엇인지
 /// 보내기 전에 확인할 길이 없었다.
 ///
@@ -90,7 +91,7 @@ class _PendingTile extends StatelessWidget {
           key: Key('pending-open-${item.filename}'),
           onTap: onOpen,
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(HarkroomRadius.card),
             child: Stack(
               fit: StackFit.expand,
               children: [
@@ -104,7 +105,7 @@ class _PendingTile extends StatelessWidget {
                     cacheWidth: 192,
                     gaplessPlayback: true,
                     errorBuilder: (context, error, stack) =>
-                        ColoredBox(color: k.soft, child: Icon(Icons.image_not_supported_outlined, color: k.mute)),
+                        ColoredBox(color: k.surfaceRaised, child: Icon(Icons.image_not_supported_outlined, color: k.fgMuted)),
                   ),
                 ),
                 if (uploading) Center(child: spinner),
@@ -119,13 +120,13 @@ class _PendingTile extends StatelessWidget {
         key: Key('pending-file-${item.filename}'),
         padding: const EdgeInsets.symmetric(horizontal: 10),
         decoration: BoxDecoration(
-          color: k.soft,
-          border: Border.all(color: k.line),
-          borderRadius: BorderRadius.circular(8),
+          color: k.surfaceRaised,
+          border: Border.all(color: k.border),
+          borderRadius: BorderRadius.circular(HarkroomRadius.card),
         ),
         child: Row(
           children: [
-            if (uploading) spinner else Icon(Icons.insert_drive_file_outlined, color: k.mute),
+            if (uploading) spinner else Icon(Icons.insert_drive_file_outlined, color: k.fgMuted),
             const SizedBox(width: 8),
             Expanded(
               child: Column(
@@ -137,7 +138,7 @@ class _PendingTile extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: HarkroomType.meta, fontWeight: FontWeight.w600, color: k.fg)),
                   if (item.byteSize != null)
-                    Text(formatBytes(item.byteSize!), style: TextStyle(fontSize: HarkroomType.meta, color: k.mute)),
+                    Text(formatBytes(item.byteSize!), style: TextStyle(fontSize: HarkroomType.meta, color: k.fgMuted)),
                 ],
               ),
             ),
@@ -172,11 +173,11 @@ class _PendingTile extends StatelessWidget {
                     width: 22,
                     height: 22,
                     decoration: BoxDecoration(
-                      color: k.ink,
+                      color: k.surfaceInverse,
                       shape: BoxShape.circle,
-                      border: Border.all(color: k.bg, width: 1.5),
+                      border: Border.all(color: k.surface, width: 1.5),
                     ),
-                    child: Icon(Icons.close, size: 14, color: k.bg),
+                    child: Icon(Icons.close, size: 14, color: k.surface),
                   ),
                 ),
               ),
@@ -200,7 +201,7 @@ void _openViewer(
   final images = [for (final p in items) if (p.preview != null) p];
   final index = images.indexOf(start);
   if (index < 0) return;
-  Navigator.of(context).push(MaterialPageRoute<void>(
+  pushRoot(context, MaterialPageRoute<void>(
     builder: (_) => PendingViewer(items: images, initialIndex: index, onRemove: remove),
   ));
 }
@@ -410,31 +411,36 @@ enum _AttachChoice { library, camera, file }
 Future<_AttachChoice?> _showAttachSheet(BuildContext context, {required bool hasCamera}) {
   final t = context.t;
   final k = context.tokens;
-  Widget row(_AttachChoice c, IconData icon, String label, String key, {bool enabled = true, String? note}) {
+  // 시트는 **루트** Navigator 에 뜬다. 닫을 때는 시트 안의 context(`ctx`)로 그 Navigator 를 집는다 —
+  // 바깥 [context] 는 탭 쌓기(#1368) 안의 채널·스레드 화면이라, 그것으로 `pop` 하면 시트는 남고
+  // **보던 화면이 빠져** 탭 뿌리(홈)로 간다. picker 도 열리지 않는다.
+  Widget row(BuildContext ctx, _AttachChoice c, IconData icon, String label, String key,
+      {bool enabled = true, String? note}) {
     return ListTile(
       key: Key(key),
       enabled: enabled,
       minTileHeight: 52,
       leading: Icon(icon),
       title: Text(label),
-      subtitle: note == null ? null : Text(note, style: TextStyle(fontSize: HarkroomType.meta, color: k.mute)),
+      subtitle: note == null ? null : Text(note, style: TextStyle(fontSize: HarkroomType.meta, color: k.fgMuted)),
       // 비활성이면 누르면 아무 일도 없다.
-      onTap: enabled ? () => Navigator.of(context).pop(c) : null,
+      onTap: enabled ? () => Navigator.of(ctx).pop(c) : null,
     );
   }
 
   return showModalBottomSheet<_AttachChoice>(
     context: context,
+    useRootNavigator: true,
     showDragHandle: true,
     builder: (ctx) => SafeArea(
       child: Column(
         key: const Key('attach-sheet'),
         mainAxisSize: MainAxisSize.min,
         children: [
-          row(_AttachChoice.library, Icons.photo_library_outlined, t.attachLibrary, 'attach-library'),
-          row(_AttachChoice.camera, Icons.photo_camera_outlined, t.attachCamera, 'attach-camera',
+          row(ctx, _AttachChoice.library, Icons.photo_library_outlined, t.attachLibrary, 'attach-library'),
+          row(ctx, _AttachChoice.camera, Icons.photo_camera_outlined, t.attachCamera, 'attach-camera',
               enabled: hasCamera, note: hasCamera ? null : t.attachCameraUnavailable),
-          row(_AttachChoice.file, Icons.insert_drive_file_outlined, t.attachFile, 'attach-file'),
+          row(ctx, _AttachChoice.file, Icons.insert_drive_file_outlined, t.attachFile, 'attach-file'),
           const SizedBox(height: 8),
         ],
       ),
@@ -449,6 +455,7 @@ Future<void> _showCameraDenied(BuildContext context, Future<void> Function() ope
   final k = context.tokens;
   return showModalBottomSheet<void>(
     context: context,
+    useRootNavigator: true,
     showDragHandle: true,
     builder: (ctx) => SafeArea(
       child: Padding(
@@ -459,9 +466,9 @@ Future<void> _showCameraDenied(BuildContext context, Future<void> Function() ope
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(t.cameraDeniedTitle,
-                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: k.fg)),
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600, color: k.fg)),
             const SizedBox(height: 4),
-            Text(t.cameraDeniedBody, style: TextStyle(fontSize: HarkroomType.meta, color: k.mute)),
+            Text(t.cameraDeniedBody, style: TextStyle(fontSize: HarkroomType.meta, color: k.fgMuted)),
             const SizedBox(height: 12),
             Row(
               children: [

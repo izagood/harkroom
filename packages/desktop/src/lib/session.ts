@@ -17,6 +17,9 @@
  * - accountId는 서버 DB의 UUID라 어느 URL로 접근해도 동일하고, 다른 서버와는 다르다.
  */
 import { useActiveStore } from '../state/communities';
+import { nowT } from '../i18n/useT';
+import { desktopOs } from './platform';
+import type { MessageKey } from '../i18n';
 
 export interface StoredCommunity {
   accountId: string;
@@ -33,6 +36,11 @@ export interface StoredCommunity {
    * 하나에 함께 실린다. **서버에 보내지 않는다.**
    */
   label: string | null;
+  /**
+   * 로그인 칸에 넣은 ID. handle 과 다를 수 있다 — 세션이 끝났을 때 「다시 로그인」 패널이 고정 글자로 채운다.
+   * 이 칸 전의 보관본에는 없다(그때 패널은 칸을 연다). 비밀이 아니지만 같은 항목에 함께 실린다.
+   */
+  loginId?: string | null;
 }
 
 export interface StoredSessions {
@@ -52,8 +60,8 @@ const LEGACY_KEY = 'murmur.session';
  *
  * 문구는 영어다(저장소 관례 — UI 문자열은 영어, 주석은 한국어).
  */
-const SAVE_FAILED_NOTICE =
-  'Could not save your session to the OS keychain. You can keep using the app now, but you will need to sign in again the next time you open it.';
+const SAVE_FAILED_NOTICE: MessageKey = 'notice.sessionSaveFailed';
+const SAVE_FAILED_NOTICE_LINUX: MessageKey = 'notice.sessionSaveFailedLinux';
 
 type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
@@ -208,7 +216,8 @@ export const sessionStore = {
       //
       // 재시도는 넣지 않는다 — 키체인 잠김은 사람이 풀어야 하는 것이고, 조용한 재시도는
       // 실패를 다시 숨긴다. 이번 실행은 메모리의 세션으로 계속된다(로그인을 막지 않는다).
-      useActiveStore.getState().set({ notice: SAVE_FAILED_NOTICE });
+      // Linux 는 OS 키체인이 아니라 Secret Service(D-Bus) 다 — 없거나 잠긴 데스크톱이 흔하고 고칠 길도 달라 문구를 가른다(L1a).
+      useActiveStore.getState().pushNotice(nowT()(desktopOs() === 'linux' ? SAVE_FAILED_NOTICE_LINUX : SAVE_FAILED_NOTICE));
     }
   },
 

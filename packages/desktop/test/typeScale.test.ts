@@ -62,9 +62,9 @@ import { join, resolve } from 'node:path';
  * ## 무엇을 재고 무엇을 안 재는가
  *
  * 이 파일은 이제 넷을 잰다: ① 임의값이 4단 값을 적지 않는다(토큰을 써라) ② 4단 밖 임의값도
- * 여전히 위반이다(예외만 통과) ③ 척도 이름은 여전히 위반이다 ④ **토큰이 넷뿐이고 그 값이
- * 17 / 15 / 13 / 11 이다** — 마지막 것은 `index.css` 를 직접 읽어서 잰다. 다섯째 토큰이
- * 생기면 4단이 다섯 단이 되고, 그때 이 파일이 빨개지지 않으면 아무도 안 막는다.
+ * 여전히 위반이다(예외만 통과) ③ 척도 이름은 여전히 위반이다 ④ **토큰이 다섯뿐이고 그 값이
+ * 20 / 17 / 15 / 13 / 12 다** — 마지막 것은 `index.css` 를 직접 읽어서 잰다. 다섯째(`sub` 13)는
+ * 스레드 시안 6판이 정한 단이다. 여섯째 토큰이 생길 때 이 파일이 빨개지지 않으면 아무도 안 막는다.
  *
  * **예외는 줄 단위로 적는다.** 파일 전체를 면제하면 그 파일에 새로 들어오는 크기까지
  * 조용히 통과한다.
@@ -76,7 +76,7 @@ const SRC = `${resolve(process.cwd(), 'src')}/`;
  * 4단 — **토큰 이름과 그 값**. 이 표가 `src/index.css` 의 `@theme` 과 일치하는지는 아래
  * 별도 단언이 소스를 읽어 잰다. 여기 적어 두는 것만으로는 두 곳이 갈라질 수 있다.
  */
-const SCALE = { title: 20, name: 17, body: 15, meta: 12 } as const;
+const SCALE = { title: 20, name: 17, body: 15, sub: 13, meta: 12 } as const;
 
 /** 값만 필요한 자리. */
 const SCALE_PX: number[] = Object.values(SCALE);
@@ -127,15 +127,14 @@ const SCALE_NAME = /(?<![\w-])(?:[a-z-]+:)*text-(xs|sm|base|lg|xl|[2-9]xl)(?![\w
  * 1. **아바타 원 안의 머리글자** — 4단이 아니라 `h-*` 상자에 묶인 글리프다. 크기가 원의
  *    지름에서 따라 나오므로(`h-12`→16px, `h-8`→14px, `h-5`→10px, `h-4`→8px) 단으로
  *    끌어올리면 지름은 그대로인데 글자만 커진다. 근거는 `Identity.tsx` 의 주석에 길게
- *    적어 뒀고, `AgentGrid.tsx` 의 `faceText`·`glyph` 표가 같은 규칙을 표로 갖고 있다.
+ *    적어 뒀다.
  * 2. **등폭 글꼴의 12px** — 본문단 13px 을 *광학적으로* 맞추는 보정이다. 등폭은 같은 pt
  *    에서 산세리프보다 크게 보여, 13px 로 두면 옆의 13px 본문보다 한 단 커 보인다.
  *    단을 어긴 것이 아니라 단을 지키기 위해 한 단 내린 것이다.
  * 3. ~~레일의 이모지 아이콘~~ — **없어졌다.** 그 자리는 이제 선 아이콘(`RailIcons.tsx`)이고
  *    지름을 `width`/`height` 가 정하므로 글자 크기의 예외가 아니다.
  *
- * **1 은 척도 이름 쪽에도 그대로 적용된다**. `AgentGrid.tsx` 의 주석이 그 근거를 이미
- * 적어 뒀다: *"여기만 임의값으로 바꾸면 표 안에서 두 어휘가 섞이고, 다음에 이 표를 고치는
+ * **1 은 척도 이름 쪽에도 그대로 적용된다**. *"여기만 임의값으로 바꾸면 표 안에서 두 어휘가 섞이고, 다음에 이 표를 고치는
  * 사람이 어느 쪽을 따라야 하는지 알 수 없다."* 그래서 상자 글리프는 임의값으로 옮기지도
  * 않고 척도 이름을 그대로 두고 예외로 적는다 — `h-*` 와 짝을 이루는 자리라 Tailwind 의
  * 상대 척도가 오히려 그 짝을 읽기 쉽게 한다.
@@ -151,23 +150,33 @@ const SCALE_NAME = /(?<![\w-])(?:[a-z-]+:)*text-(xs|sm|base|lg|xl|[2-9]xl)(?![\w
 const ALLOWED: { file: string; contains: string; why: string }[] = [
   {
     file: 'components/Identity.tsx',
-    contains: 'rounded-full bg-fg-subtle text-[10px] font-semibold',
+    contains: 'rounded-avatar bg-fg-subtle text-[10px] font-semibold',
     why: '아바타 원(h-5) 안의 `?` 글리프 — 상자에 묶인 크기다',
   },
   {
     file: 'components/Identity.tsx',
-    contains: "overflow-hidden rounded-full text-[10px] font-semibold text-fg-on-strong ${avatarUrl ? 'bg-surface-hover' : handleColor(account.handle)}",
+    contains: "overflow-hidden rounded-avatar text-[10px] font-semibold text-fg-on-strong ${avatarUrl ? 'bg-surface-hover' : handleColor(account.handle)}",
     why: '아바타 원(h-5) 안의 머리글자 — 사람·에이전트 두 분기가 같은 줄을 쓴다',
   },
   {
-    file: 'components/Inbox.tsx',
-    contains: '<Identity account={who} className="h-5 w-5 shrink-0 text-[10px]"',
-    why: '아바타 상자(h-5)와 글리프를 한 쌍으로 넘기는 호출부',
+    file: 'components/settings/SecretsSettings.tsx',
+    contains: '<Identity account={accounts[g.agentId]} className="h-5 w-5 text-[10px]"',
+    why: '같은 쌍 — 비밀 받는 에이전트 줄의 h-5 얼굴',
   },
   {
-    file: 'components/ThreadParticipants.tsx',
+    file: 'components/settings/SecretsSettings.tsx',
+    contains: '<Identity account={agent} className="h-5 w-5 text-[10px]"',
+    why: '같은 쌍 — 비밀 주기 확인 줄의 h-5 얼굴',
+  },
+  {
+    file: 'components/settings/SecretAgentPicker.tsx',
     contains: '<Identity account={a} className="h-5 w-5 text-[10px]"',
-    why: '같은 쌍 — h-5 상자에는 10px 글리프',
+    why: '같은 쌍 — 비밀 받을 에이전트 고르기의 h-5 얼굴',
+  },
+  {
+    file: 'components/ThreadModelRow.tsx',
+    contains: '<Identity account={a} className="mt-px h-5 w-5 shrink-0 text-[10px]"',
+    why: '같은 쌍 — 에이전트 표 패널 행의 h-5 얼굴',
   },
   {
     file: 'components/MessageItem.tsx',
@@ -176,7 +185,7 @@ const ALLOWED: { file: string; contains: string; why: string }[] = [
   },
   {
     file: 'components/MessageItem.tsx',
-    contains: 'flex h-4 w-4 items-center justify-center rounded-full bg-surface-hover text-[8px]',
+    contains: 'flex h-4 w-4 items-center justify-center rounded-avatar bg-surface-hover text-[8px]',
     why: '그 줄 끝의 `+N` — 옆 아바타와 같은 h-4 상자이므로 같은 글리프 크기',
   },
   {
@@ -190,7 +199,7 @@ const ALLOWED: { file: string; contains: string; why: string }[] = [
     why: '같은 등폭 보정(본문 13 / mono 12)',
   },
   {
-    file: 'components/settings/SkillsSettings.tsx',
+    file: 'components/settings/SkillBody.tsx',
     contains: 'border border-border bg-surface p-3 font-mono text-[12px] text-fg',
     why: '같은 등폭 보정 — 스킬 본문은 읽는 글자이고 등폭이라 한 단 내렸다',
   },
@@ -226,32 +235,12 @@ const ALLOWED: { file: string; contains: string; why: string }[] = [
     contains: '<Identity account={me ?? undefined} className="h-10 w-10 text-base" variant="avatar" />',
     why: '내 프로필의 아바타(h-10) — 40px 원에 묶인 글리프다',
   },
-  {
-    file: 'components/settings/AgentGrid.tsx',
-    contains: "faceText: 'text-2xl',",
-    why: '설정 그리드의 88px 얼굴 안 머리글자 — 얼굴이 커지면 함께 커져야 한다',
-  },
-  {
-    file: 'components/settings/AgentGrid.tsx',
-    contains: "glyph: 'h-[88px] w-[88px] text-2xl',",
-    why: '같은 88px 상자의 `+` 글리프 — 상자와 한 문자열로 묶여 있다',
-  },
-  {
-    file: 'components/settings/AgentGrid.tsx',
-    contains: "faceText: 'text-sm',",
-    why: '사이드바 그리드의 40px 얼굴 안 머리글자 — 같은 표의 한 단 아래 칸',
-  },
-  {
-    file: 'components/settings/AgentGrid.tsx',
-    contains: "glyph: 'h-10 w-10 text-base',",
-    why: '같은 40px 상자의 `+` 글리프',
-  },
   // **레일 칸의 이모지 예외는 사라졌다**(2026-09-08). 네 칸의 그림이 선 아이콘이 되면서
   //   (`RailIcons.tsx`) 크기를 `width`/`height` 속성이 정한다 — 글자 크기가 아니므로 척도의
   //   예외로 등록할 것이 남지 않는다. 예외 목록은 짧을수록 좋고, 사라진 예외는 지운다.
   {
     file: 'components/CommunitySwitcher.tsx',
-    contains: 'flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent text-sm font-bold',
+    contains: 'flex h-9 w-9 shrink-0 items-center justify-center rounded-compose text-sm font-semibold',
     why: '레일 맨 위 커뮤니티 타일(h-9) 안 머리글자 — 36px 원에 묶인 글리프다',
   },
   // ↓ **값이 4단과 같은 상자 글리프**(위 넷째 종류). 임의값이 위반이 된 이 판에서 새로
@@ -259,8 +248,8 @@ const ALLOWED: { file: string; contains: string; why: string }[] = [
   //   때문이다 — 근거는 `TeamGrid.tsx` 의 `FACE` 주석에 길게 적혀 있다.
   {
     file: 'components/settings/TeamGrid.tsx',
-    contains: "const FACE = 'h-11 w-11 text-[15px]';",
-    why: '팀 카드의 겹친 얼굴(h-11) 안 머리글자 — 44px 원의 지름에서 따라 나온 값이다',
+    contains: "const FACE = 'h-[40px] w-[40px] text-[15px]';",
+    why: '팀 카드의 겹친 얼굴(40px 고정) 안 머리글자 — 원의 지름에서 따라 나온 값이다',
   },
   {
     file: 'components/settings/TeamGrid.tsx',
@@ -384,7 +373,7 @@ function themeTypeTokens(): Record<string, string> {
   return found;
 }
 
-describe('타이포 4단 (title 20 / name 17 / body 15 / meta 12)', () => {
+describe('타이포 다섯 단 (title 20 / name 17 / body 15 / sub 13 / meta 12)', () => {
   const files = sourceFiles(SRC);
 
   it('스캔 대상이 실제로 있다 — 목록이 비면 아래 단언이 아무것도 지키지 않는다', () => {
@@ -478,19 +467,19 @@ describe('타이포 4단 (title 20 / name 17 / body 15 / meta 12)', () => {
   });
 
   /**
-   * **토큰이 넷뿐이다.** 위 스캔은 "토큰이 아닌 것"만 잡으므로 다섯째 토큰(`--text-tiny`)이
-   * 생겨도 초록이다 — 그러면 4단이 조용히 다섯 단이 되고, 이 회귀선의 이름이 거짓이 된다.
+   * **토큰이 다섯뿐이다.** 위 스캔은 "토큰이 아닌 것"만 잡으므로 여섯째 토큰(`--text-tiny`)이
+   * 생겨도 초록이다 — 그러면 단이 조용히 하나 늘고, 이 회귀선의 이름이 거짓이 된다.
    * 10px 이 59곳까지 늘어난 것도 아무도 그것을 단으로 정한 적이 없었기 때문이다.
    */
-  it('`@theme` 의 타이포 토큰이 넷뿐이고 값이 4단이다', () => {
+  it('`@theme` 의 타이포 토큰이 다섯뿐이고 값이 표와 같다', () => {
     const tokens = themeTypeTokens();
     expect(
       Object.keys(tokens).sort(),
-      '`src/index.css` 의 `--text-*` 가 넷이 아니다. 단을 늘리는 것은 문서\n'
+      '`src/index.css` 의 `--text-*` 가 표의 다섯과 다르다. 단을 늘리는 것은 문서\n'
       + '(`docs/desktop-design-directions.html` 의 위생 항목)를 함께 고치는 일이다.',
-    ).toEqual(['body', 'meta', 'name', 'title']);
+    ).toEqual(['body', 'meta', 'name', 'sub', 'title']);
 
-    // 값도 잰다 — 이름만 맞고 `--text-body: 14px` 이면 4단이 아니라 다른 넷이다.
+    // 값도 잰다 — 이름만 맞고 `--text-body: 14px` 이면 표의 단이 아니다.
     for (const [key, px] of Object.entries(SCALE)) {
       expect(tokens[key], `--text-${key} 가 ${px}px 이 아니다`).toBe(`${px}px`);
     }
@@ -521,7 +510,7 @@ describe('타이포 4단 (title 20 / name 17 / body 15 / meta 12)', () => {
   it('토큰을 소스에서 실제로 읽어 온다', () => {
     const css = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf-8');
     expect(css).toContain('--text-body: 15px');
-    expect(Object.keys(themeTypeTokens()).length).toBe(4);
+    expect(Object.keys(themeTypeTokens()).length).toBe(5);
   });
 
   /**

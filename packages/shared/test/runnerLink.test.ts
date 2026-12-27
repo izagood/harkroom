@@ -17,10 +17,17 @@ const session = {
 describe('runnerLink — hello', () => {
   it('runner 역할·runnerId·secret 이 있어야 hello 다', () => {
     expect(checkRunnerHello({ type: 'hello', version: RUNNER_LINK_PROTOCOL_VERSION, role: 'runner', runnerId: 'r', secret: 's' }))
-      .toEqual({ runnerId: 'r', secret: 's', kind: 'relay' });
+      .toEqual({ runnerId: 'r', secret: 's', turnKey: null, kind: 'relay' });
     expect(checkRunnerHello({ type: 'hello', version: 1, role: 'app', token: 't' })).toBeNull();
     expect(checkRunnerHello({ type: 'hello', version: 99, role: 'runner', runnerId: 'r', secret: 's' })).toBeNull();
     expect(checkRunnerHello({ type: 'hello', version: 1, role: 'runner', runnerId: 'r' })).toBeNull();
+  });
+
+  it('턴 열쇠로도 hello 가 된다 — 자격은 secret·turnKey 중 하나만, 모르는 kind 는 거절', () => {
+    const base = { type: 'hello', version: RUNNER_LINK_PROTOCOL_VERSION, role: 'runner', runnerId: 'r' };
+    expect(checkRunnerHello({ ...base, turnKey: 'k', kind: 'wrapper' })).toEqual({ runnerId: 'r', secret: null, turnKey: 'k', kind: 'wrapper' });
+    expect(checkRunnerHello({ ...base, secret: 's', turnKey: 'k' })).toBeNull();
+    expect(checkRunnerHello({ ...base, turnKey: 'k', kind: 'shell' })).toBeNull();
   });
 });
 
@@ -33,8 +40,14 @@ describe('runnerLink — 러너 프레임을 서버 채널 프레임으로', () 
     { type: 'replay', sessionId: 's1', data: '' },
     { type: 'interactive.opened', requestId: 'q', sessionId: 's1', created: true },
     { type: 'interactive.error', requestId: 'q', message: '거절' },
-    { type: 'attention.required', sessionId: 's1', accountLabel: 'work', screen: 'AA==' },
+    { type: 'attention.required', sessionId: 's1', screen: 'AA==', claudePoolRank: 2, claudeAccountRank: 1 },
+    { type: 'attention.required', sessionId: 's2', screen: 'AA==', claudeAccountRank: null },
   ];
+  // 칩 ③(#1039): 옛 러너가 보낸 계정 이름은 오퍼레이터가 서버로 넘기지 않는다.
+  it('attention.required 의 옛 accountLabel 은 넘기지 않는다', () => {
+    const wrapped = wrapRunnerFrame('r-1', { type: 'attention.required', sessionId: 's1', screen: '', accountLabel: 'pool-a-acct1' });
+    expect(JSON.stringify(wrapped)).not.toContain('pool-a-acct1');
+  });
   it.each(cases)('$type 이 runnerId 를 달고 갔다가 그대로 돌아온다', (frame) => {
     const wrapped = wrapRunnerFrame('r-1', frame);
     expect(wrapped).not.toBeNull();
@@ -54,10 +67,10 @@ describe('runnerLink — 서버 채널 프레임을 러너 프레임으로', () 
   const cases: RelayServerFrame[] = [
     { type: 'replay.request', sessionId: 's1' },
     { type: 'input', sessionId: 's1', data: 'AA==' },
-    { type: 'session.cancel', sessionId: 's1', byHandle: 'jaebin' },
+    { type: 'session.cancel', sessionId: 's1', byHandle: 'alice' },
     { type: 'resize', sessionId: 's1', cols: 80, rows: 24 },
     { type: 'viewer.count', sessionId: 's1', count: 2 },
-    { type: 'interactive.open', requestId: 'q', channelId: 'c1', threadRootId: 'm1', openedByHandle: 'jaebin', cols: 80, rows: 24 },
+    { type: 'interactive.open', requestId: 'q', channelId: 'c1', threadRootId: 'm1', openedByHandle: 'alice', cols: 80, rows: 24 },
   ];
   it.each(cases)('$type 이 왕복한다', (frame) => {
     const wrapped = wrapServerFrame('r-1', frame);

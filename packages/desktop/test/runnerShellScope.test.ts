@@ -122,7 +122,7 @@ describe('웹뷰가 프로그램을 실행할 수 있는 표면이 없다 (#513)
   });
 
   // `PATH` 를 묻던 invoke(`login_path`)는 웹뷰에서 사라졌다 — 로그인 셸의 PATH 는
-  // 러너를 띄우는 쪽이 필요한 값이고, 그것은 오퍼레이터다(`packages/operator/src/loginPath.ts`).
+  // 러너를 띄우는 쪽이 필요한 값이고, 그것은 오퍼레이터다(옛 Node 오퍼레이터(P3 에서 지움)의 `src/loginPath.ts`).
 });
 
 describe('어떤 스코프 항목에도 와일드카드가 없다', () => {
@@ -171,6 +171,10 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
   const loginPathRs = readFileSync(
     path.resolve(__dirname, '../src-tauri/src/login_path.rs'), 'utf8',
   );
+  /** 전체 디스크 접근 확인(`fda_probe.rs`)도 프로세스를 띄운다 — 같은 이유로 스캔 대상이다. */
+  const fdaProbeRs = readFileSync(
+    path.resolve(__dirname, '../src-tauri/src/fda_probe.rs'), 'utf8',
+  );
 
   /**
    * **계정 풀 명령의 웹뷰 파라미터(2026-09-08).** 이 스위트는 회귀선을 **확장**한다,
@@ -184,24 +188,20 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
    * 되돌려 RED: 아래 어느 명령에든 `dir: String` 이나 `command: String` 을 더하면 빨개진다.
    */
   const 계정명령파라미터: Record<string, string[]> = {
-    claude_accounts_list: [],
-    claude_accounts_configure: ['config: serde_json::Value'],
-    claude_account_login_start: ['account: String', 'pool: String', 'reauth: Option<bool>'],
-    claude_account_login_submit: ['code: String', 'login_id: String'],
-    claude_account_login_cancel: ['login_id: String'],
-    claude_account_remove: ['account: String', 'pool: String'],
-    claude_account_open_terminal: ['account: String', 'pool: String'],
-    claude_pool_remove: ['pool: String'],
-    claude_account_move: ['account: String', 'to_pool: String'],
-    // codex 계정(2026-09-28): 이름·로그인 id 뿐이다.
-    codex_accounts_list: [],
-    // 한도 사용률(2026-09-28): 아무것도 안 받는다. CLI·토큰은 데몬이 다룬다.
-    claude_accounts_provider_usage: [],
-    codex_accounts_provider_usage: [],
-    codex_account_login_start: ['account: String'],
-    codex_account_login_cancel: ['login_id: String'],
-    codex_account_remove: ['account: String'],
-    codex_account_activate: ['account: Option<String>'],
+    claude_accounts_list: ['community: Option<String>'],
+    claude_accounts_configure: ['community: Option<String>', 'config: serde_json::Value'],
+    claude_account_login_start: ['account: String', 'community: Option<String>', 'pool: String', 'reauth: Option<bool>'],
+    claude_account_login_submit: ['code: String', 'community: Option<String>', 'login_id: String'],
+    claude_account_login_cancel: ['community: Option<String>', 'login_id: String'],
+    claude_account_remove: ['account: String', 'community: Option<String>', 'pool: String'],
+    claude_account_open_terminal: ['account: String', 'community: Option<String>', 'pool: String'],
+    claude_pool_remove: ['community: Option<String>', 'pool: String'],
+    claude_account_move: ['account: String', 'community: Option<String>', 'to_pool: String'],
+    // 한도 사용률(2026-09-28): 이름과 새로고침 여부(2026-10-09)뿐이다. CLI·토큰은 데몬이 다룬다.
+    claude_accounts_provider_usage: ['account: Option<String>', 'community: Option<String>', 'force: Option<bool>', 'pool: Option<String>'],
+    codex_accounts_provider_usage: ['account: Option<String>', 'community: Option<String>', 'force: Option<bool>'],
+    // H11b(2026-12-09): 하네스 공통 계정 요청 — 동사(고정 목록)·하네스 이름·이름들의 표뿐이다.
+    harness_accounts_request: ['community: Option<String>', 'harness: String', 'payload: Option<serde_json::Value>', 'verb: String'],
   };
 
   for (const [fn, expected] of Object.entries(계정명령파라미터)) {
@@ -240,6 +240,7 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
     expect(params.sort()).toEqual([
       'agent_id: String',
       'agent_version: Option<String>',
+      'community: Option<String>',
       'harkroom_pat: String',
       'harkroom_url: String',
       'path: String',
@@ -258,9 +259,13 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
   it('daemon spawn 이 경로를 파라미터로 받지 않는다 — 프로그램도 소켓·토큰도 Rust 가 고정한다', () => {
     const spawnDaemon = daemonRs.slice(
       daemonRs.indexOf('fn spawn_daemon('),
-      daemonRs.indexOf('fn daemon_command('),
+      daemonRs.indexOf('fn log_tail('),
     );
     expect(spawnDaemon.length).toBeGreaterThan(0);
+    // P2·P3: 띄우는 것은 Rust 오퍼레이터 하나다 — 옛 Node 조립(`daemon_command`)은 P3 에서 지웠다.
+    expect(spawnDaemon).toContain('rust_daemon_command(');
+    expect(spawnDaemon).not.toMatch(/(?<!rust_)daemon_command\(/);
+    expect(daemonRs).not.toMatch(/fn daemon_command\(/);
 
     // 1. 프로그램은 `sidecar_path(OPERATOR_SIDECAR_NAME)` 이 고정한다 — 상수다.
     expect(spawnDaemon).toContain('crate::sidecar_path(OPERATOR_SIDECAR_NAME)?');
@@ -269,18 +274,21 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
     // 3. **`spawn_daemon` 의 파라미터에 웹뷰가 닿는 값이 없다** — `AppHandle` 과
     //    Rust 가 만든 `EndpointPaths` 뿐이다. 문자열 경로를 받는 자리가 생기면 여기서 멈춘다.
     const sig = daemonRs.match(/fn spawn_daemon\(([\s\S]*?)\)\s*->/);
+    // `community` 는 웹뷰 문자열이 아니라 Rust 가 색인·해시로 정한 뿌리다(`community_root::resolve`, 격리 C P6).
     expect(splitParams(sig![1]!).sort()).toEqual([
       'app: &tauri::AppHandle',
+      'community: &crate::community_root::CommunityTarget',
       'paths: &EndpointPaths',
     ]);
-    // 4. 커맨드를 조립하는 자리(`daemon_command`)도 마찬가지다 — 웹뷰가 닿는 값이 없다.
-    //    `nonce`·`app_version` 은 Rust 가 만든 값이고 프로그램·경로는 위 둘이 정한다.
-    const cmdSig = daemonRs.match(/fn daemon_command\(([\s\S]*?)\)\s*->/);
+    // 4. 커맨드를 조립하는 자리(`rust_daemon_command`)도 마찬가지다 — 웹뷰가 닿는 값이 없다.
+    //    `nonce`·`app_version` 은 Rust 가 만든 값이고 프로그램·경로는 위 둘이 정한다. `serve` 는 Rust 가 정한 커뮤니티 키·뿌리·러너다.
+    const cmdSig = daemonRs.match(/fn rust_daemon_command\(([\s\S]*?)\)\s*->/);
     expect(splitParams(cmdSig![1]!).sort()).toEqual([
       'app_version: &str',
       'nonce: &str',
       'paths: &EndpointPaths',
       'program: &Path',
+      "serve: &RustServeArgs<'_>",
     ]);
     // 5. **경로를 만드는 자리도 하나다** — `app_data_dir()` 에서 Rust 가 계산한다.
     expect(daemonRs).toContain('.app_data_dir()');
@@ -290,7 +298,9 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
 
   it('토큰은 파일에서 읽는다 — 웹뷰가 값을 넘기지 않는다', () => {
     // 토큰이 파라미터로 들어오는 순간 인증이 무의미해진다(자기가 아는 값을 넘기면 된다).
-    expect(daemonRs).toContain('std::fs::read_to_string(&paths.token)');
+    // 유닉스는 그대로 파일을 읽고, Windows 는 연 핸들에서 소유자·DACL 을 확인하고 읽는다(`read_token` 두 판) — 어느 쪽이든 경로는 Rust 가 정한 `paths.token` 이다.
+    expect(daemonRs).toContain('read_token(&paths.token)');
+    expect(daemonRs).toMatch(/#\[cfg\(unix\)\]\s*fn read_token\(path: &Path\)[^{]*\{\s*std::fs::read_to_string\(path\)/);
     const connect = daemonRs.match(/fn connect\(([\s\S]*?)\)\s*->/);
     expect(splitParams(connect![1]!)).toEqual(['paths: &EndpointPaths']);
   });
@@ -306,8 +316,8 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
    */
   it('daemon 이 `detached_command` 로 뜬다 — 앱이 죽어도 살아야 한다', () => {
     const daemonCommand = daemonRs.slice(
-      daemonRs.indexOf('fn daemon_command('),
-      daemonRs.indexOf('fn new_nonce('),
+      daemonRs.indexOf('fn rust_daemon_command('),
+      daemonRs.indexOf('fn redirect_output_to_log('),
     );
     expect(daemonCommand.length).toBeGreaterThan(0);
     expect(daemonCommand).toContain('crate::detached_command(program)');
@@ -319,8 +329,13 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
   });
 
   it('사이드카 이름이 고정 리터럴이다', () => {
-    expect(mainRs).toContain('const RUNNER_SIDECAR_NAME: &str = "harkroom-runner"');
     expect(daemonRs).toContain('pub const OPERATOR_SIDECAR_NAME: &str = "harkroom-operator"');
+    // 옛 Node 이름은 회수(G2)용으로만 남는다 — 번들에 싣지 않는다(`daemonSidecar.test.ts`).
+    expect(daemonRs).toContain('pub const LEGACY_OPERATOR_SIDECAR_NAME: &str = "harkroom-operator-rs"');
+    // Node 러너는 번들에 없다 — 앱은 러너 프로그램을 오퍼레이터에 넘기지 않는다(오퍼레이터가 자기 옆의 Rust 러너를 찾는다).
+    expect(mainRs).not.toContain('RUNNER_SIDECAR_NAME');
+    expect(daemonRs).not.toContain('RUNNER_SIDECAR_FOR_OPERATOR');
+    expect(daemonRs).not.toContain('"--runner-command"');
   });
 
   /**
@@ -458,6 +473,7 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
      */
     const daemonStripped = stripTestModule(daemonRs);
     const loginPathStripped = stripTestModule(loginPathRs);
+    const fdaProbeStripped = stripTestModule(fdaProbeRs);
 
     /** 프로덕션 소스에서 `Command::new(...)` 이 나오는 자리와, 그 앞의 함수 이름. */
     function scanSpawns(src: string, file: string): { program: string; fn: string; file: string }[] {
@@ -472,6 +488,7 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
       ...scanSpawns(stripped.rest, 'main.rs'),
       ...scanSpawns(daemonStripped.rest, 'daemon_client.rs'),
       ...scanSpawns(loginPathStripped.rest, 'login_path.rs'),
+      ...scanSpawns(fdaProbeStripped.rest, 'fda_probe.rs'),
     ];
 
     /**
@@ -568,12 +585,34 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
      *    `shell:allow-execute` 항목이 사라졌다 — 웹뷰가 실행할 수 있는 프로그램이
      *    `sh` 하나에서 **0개**가 됐다. 셸을 부르는 일이 Rust 로 **옮겨간** 것이지
      *    새로 생긴 것이 아니다.
+     *
+     * ## 전체 디스크 접근 확인에서 **하나가 더 늘었다** — 그 근거 (소유자 결정 2026-10-29 #8)
+     *
+     * | 자리 | 무엇을 띄우나 | 프로그램을 누가 고르나 |
+     * |---|---|---|
+     * | **`fda_probe.rs::probe_fresh_process`** | **이 앱 자신**(`current_exe`) + 인자 `PROBE_ARG` 하나 | **Rust** |
+     *
+     * **왜 늘려야 했나**: 권한을 켠 직후 이미 떠 있는 프로세스가 계속 막혀 있는지는 새 프로세스로만 갈라
+     * 볼 수 있다(「다시 시작해야 함」 띠를 필요할 때만 띄우는 조건). **경계가 넓어지지 않은 이유**: ① 프로그램은
+     * 자기 실행 파일이다 ② 인자는 상수 하나다(아래 단언) ③ 그 명령 `fda_status` 는 파라미터가 없다
+     * ④ 띄워진 쪽은 `main` 맨 앞에서 확인만 하고 끝난다(`exit_if_probe_child`).
      */
-    it('프로세스를 띄우는 자리가 정확히 둘이고, 둘 다 프로그램을 Rust 가 고른다', () => {
+    it('프로세스를 띄우는 자리가 정확히 셋이고, 셋 다 프로그램을 Rust 가 고른다', () => {
       expect(processSpawns).toEqual([
         { program: 'program', fn: 'detached_command', file: 'main.rs' },
         { program: 'shell', fn: 'run_login_shell', file: 'login_path.rs' },
+        { program: 'exe', fn: 'probe_fresh_process', file: 'fda_probe.rs' },
       ]);
+    });
+
+    it('전체 디스크 접근 확인은 자기 실행 파일에 상수 인자 하나만 붙인다', () => {
+      expect(fdaProbeRs).toContain('let Ok(exe) = std::env::current_exe() else');
+      expect(fdaProbeRs).toContain('pub const PROBE_ARG: &str = "--harkroom-fda-probe";');
+      const body = fdaProbeStripped.rest.match(/fn probe_fresh_process\(\)[\s\S]*?\n\}/)![0];
+      expect([...body.matchAll(/\.args?\(/g)].length).toBe(1);
+      expect(body).toContain('.arg(PROBE_ARG)');
+      // 띄워진 쪽은 Tauri 를 띄우기 전에 끝난다.
+      expect(mainRs).toMatch(/fn main\(\) \{\s*(?:\/\/[^\n]*\n\s*)*fda_probe::exit_if_probe_child\(\);/);
     });
 
     /**
@@ -587,12 +626,19 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
       expect(loginPathRs).toContain(
         'pub const LOGIN_SHELL_ARGS: [&str; 2] = ["-lc", "echo $PATH"];',
       );
-      // 셸을 부르는 함수가 받는 것은 셸 경로 하나뿐이고, 그 값은 `shell_program()` 이 만든다.
+      // `.zshrc` 까지 읽는 두 번째 조회도 리터럴이다 — `node` 를 못 찾았을 때만 부른다.
+      expect(loginPathRs).toContain(
+        'pub const INTERACTIVE_SHELL_ARGS: [&str; 2] = ["-ilc", "echo $PATH"];',
+      );
+      // 셸을 부르는 함수가 받는 것은 셸 경로와 「대화형이냐」 한 비트뿐이다 — 인자 배열을 받지 않는다.
+      // 셸 경로는 `shell_program()` 이 만든다.
       const sig = loginPathRs.match(/fn run_login_shell\(([\s\S]*?)\)\s*->/);
-      expect(splitParams(sig![1]!)).toEqual(['shell: &str']);
+      expect(splitParams(sig![1]!)).toEqual(['shell: &str', 'interactive: bool']);
       expect(loginPathRs).toMatch(/fn shell_program\(\)\s*->\s*String/);
-      // 인자를 조립하는 자리가 없다 — `args(LOGIN_SHELL_ARGS)` 그대로 넘긴다.
-      expect(loginPathRs).toContain('.args(LOGIN_SHELL_ARGS)');
+      // 인자를 조립하는 자리가 없다 — 두 리터럴 중 하나를 그대로 넘긴다.
+      expect(loginPathRs).toContain(
+        '.args(if interactive { INTERACTIVE_SHELL_ARGS } else { LOGIN_SHELL_ARGS })',
+      );
     });
 
     it('`detached_command` 를 부르는 자리는 daemon 커맨드 조립 하나뿐이다 — 러너는 daemon 이 띄운다', () => {
@@ -600,17 +646,26 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
         ...scanCallers(stripped.rest, 'main.rs'),
         ...scanCallers(daemonStripped.rest, 'daemon_client.rs'),
       ];
-      expect(callers).toEqual([{ fn: 'daemon_command', file: 'daemon_client.rs' }]);
+      // S2 A4②: Rust 오퍼레이터 커맨드(`rust_daemon_command`)가 둘째 자리다. 프로그램은 같은 `sidecar_path` 상수
+      // (`OPERATOR_SIDECAR_NAME`)이고 인자는 전부 Rust 가 정한다 — 늘어난 것은 오퍼레이터 조립 자리이지 옆문이 아니다.
+      // P3: 옛 Node 조립(`daemon_command`)을 지워 자리는 하나다.
+      expect(callers).toEqual([
+        { fn: 'rust_daemon_command', file: 'daemon_client.rs' },
+      ]);
     });
 
-    it('`#[tauri::command]` 중 웹뷰가 채울 수 있는 파라미터를 받는 것은 시크릿 3종·daemon 2종·로컬 설정 5종뿐이다', () => {
+    it('`#[tauri::command]` 중 웹뷰가 채울 수 있는 파라미터를 받는 것은 시크릿 3종·daemon 2종·로컬 설정 10종(operator_*)·작업 폴더 정리 2종·로그인 항목 켜기 1종뿐이다', () => {
       const commands = [...mainRs.matchAll(
         /#\[tauri::command\]\s*\n\s*(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*\(([^)]*)\)/g,
       )].map((m) => {
         const params = splitParams(m[2]!)
           // `AppHandle`·`State` 는 Tauri 가 채우는 프레임워크 값이지 웹뷰의 입력이 아니다.
           .filter((p) => !/^(registry|state):\s*tauri::State/.test(p))
-          .filter((p) => !/^app:\s*tauri::AppHandle/.test(p));
+          .filter((p) => !/^app:\s*tauri::AppHandle/.test(p))
+          // 격리 C P6: 오퍼레이터 명령은 모두 어느 커뮤니티의 오퍼레이터인지(baseUrl) 받는다. 그 값은 경로가 아니라
+          // Rust 가 색인·해시로 뿌리를 정하는 키다(`community_root::resolve`). **정확히 이 모양만** 걸러 낸다 —
+          // 다른 이름·타입이면 그대로 남아 아래 목록에서 빨개진다.
+          .filter((p) => p !== 'community: Option<String>');
         return { fn: m[1]!, webviewParams: params };
       });
 
@@ -627,15 +682,34 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
       // 경로·프로그램을 뜻하는 이름을 금지한다. 두 스위트가 함께여야 이 성질이 선다.
       expect(commands.filter((c) => c.webviewParams.length > 0).map((c) => c.fn).sort())
         .toEqual([
+          'allow_preview_once',
           'claude_account_login_cancel', 'claude_account_login_start',
           'claude_account_login_submit', 'claude_account_move', 'claude_account_open_terminal',
-          'claude_account_remove', 'claude_accounts_configure', 'claude_pool_remove',
-          'codex_account_activate', 'codex_account_login_cancel', 'codex_account_login_start',
-          'codex_account_remove',
+          'claude_account_remove', 'claude_accounts_configure', 'claude_accounts_provider_usage', 'claude_pool_remove',
+          'codex_accounts_provider_usage',
           'daemon_kill_runner', 'daemon_spawn_runner',
-          'operator_agent_remove', 'operator_agent_set', 'operator_mcp_auth', 'operator_mcp_remove', 'operator_mcp_set', 'operator_register',
+          'harness_accounts_request',
+          'login_item_set',
+          'operator_agent_provider_lane_set', 'operator_agent_remove', 'operator_agent_set', 'operator_mcp_auth', 'operator_mcp_remove', 'operator_mcp_set', 'operator_mcp_set_stdio', 'operator_merge_check', 'operator_merge_set', 'operator_register',
+          'pick_save_target', 'reveal_saved_attachment',
           'secret_delete', 'secret_get', 'secret_set',
+          'workspace_cleanup_act', 'workspace_cleanup_settings_set',
+          'write_saved_attachment',
         ]);
+      // 사용량 새로고침(2026-10-09): [Refresh usage] 여부와 계정 **이름**뿐이다 — 이름은 디렉터리를 고르지 않고
+      // 오퍼레이터가 디스크에서 읽은 목록과 같은지만 본다(`readUsageRequest`). 정확한 목록은 위 스위트가 고정한다.
+      // 작업 폴더 정리(스레드 9e909150): 켜기·N일 값, 그리고 원장 경로·동작 이름·누른 사람 id 문자열뿐이다. 경로가 원장에
+      // 있는지·동작이 keep|unkeep|list 인지는 오퍼레이터가 본다(`readWorkspaceCleanupActPayload`) — 지우는 동작은 없다.
+      expect(commands.find((c) => c.fn === 'workspace_cleanup_settings_set')!.webviewParams.sort())
+        .toEqual(['enabled: Option<bool>', 'grace_days: Option<u32>']);
+      expect(commands.find((c) => c.fn === 'workspace_cleanup_act')!.webviewParams.sort())
+        .toEqual(['action: String', 'by: String', 'path: String']);
+      // 미리보기 허용(#1069 A′): URL **문자열** 하나와, Tauri 가 채우는 웹뷰(라벨이 main 인지 본다)뿐이다.
+      // 판정(http(s)·/preview/·90초·한 번)은 Rust `PreviewAllowance` 가 하고 그 단위 시험이 고정한다.
+      const preview = commands.find((c) => c.fn === 'allow_preview_once')!;
+      expect(preview.webviewParams.sort()).toEqual(['url: String', 'webview: tauri::Webview']);
+      // 로그인 항목(2026-11-09): 켜기/끄기 불리언 하나뿐 — 무엇을 등록할지(이 앱 번들)는 Rust 가 정한다(`login_item.rs`).
+      expect(commands.find((c) => c.fn === 'login_item_set')!.webviewParams).toEqual(['enabled: bool']);
       // 등록: 서버 URL·코드·이름 문자열뿐 — claim 은 데몬이 한다.
       const reg = commands.find((c) => c.fn === 'operator_register')!;
       expect(reg.webviewParams.sort()).toEqual(['base_url: String', 'code: String', 'name: Option<String>']);
@@ -643,12 +717,29 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
       // 작업 디렉터리 **문자열**뿐이다. 파일은 데몬이 쓰고, 프로그램·인자를 고를 자리가 없다.
       const setLocal = commands.find((c) => c.fn === 'operator_agent_set')!;
       expect(setLocal.webviewParams.sort()).toEqual(['agent_id: String', 'base_url: String', 'config: serde_json::Value']);
+      // API 키 연결(provider lane): 서버 URL·에이전트 id 와 { baseUrl, secretName } 또는 null. 값은 싣지 않는다 —
+      // 주소 모양·비밀 이름 문법은 오퍼레이터가 다시 잰다(`readOperatorAgentProviderLanePayload`).
+      const setLane = commands.find((c) => c.fn === 'operator_agent_provider_lane_set')!;
+      expect(setLane.webviewParams.sort()).toEqual(['agent_id: String', 'base_url: String', 'lane: serde_json::Value']);
       const removeLocal = commands.find((c) => c.fn === 'operator_agent_remove')!;
       expect(removeLocal.webviewParams.sort()).toEqual(['agent_id: String', 'base_url: String']);
       // 이 머신의 MCP 정의(스펙 §6): 이름 문자열과 정의 JSON. 그 JSON 에 **stdio command 를 실을 수
       // 없다** — 오퍼레이터가 http·sse 만 받는다(`readOperatorMcpSetPayload`, localMcp.test.ts).
       const setMcp = commands.find((c) => c.fn === 'operator_mcp_set')!;
       expect(setMcp.webviewParams.sort()).toEqual(['definition: serde_json::Value', 'name: String']);
+      // stdio 정의만 웹뷰가 프로그램·인자를 **제안**한다. 그 값은 아래처럼 OS 확인창에서 사람이 허락해야 소켓으로 나간다.
+      const setStdio = commands.find((c) => c.fn === 'operator_mcp_set_stdio')!;
+      expect(setStdio.webviewParams.sort()).toEqual([
+        'args: Vec<String>', 'command: String', 'env: std::collections::BTreeMap<String, String>', 'keep_env: Vec<String>', 'locale: String', 'name: String', 'webview: tauri::Webview',
+      ]);
+      const stdioBody = mainRs.slice(mainRs.indexOf('async fn operator_mcp_set_stdio('), mainRs.indexOf('async fn operator_mcp_remove('));
+      // 소켓으로 나가는 호출은 묻는 호출 **뒤에** 있고, 메인 창 검사가 그보다 앞선다.
+      expect(stdioBody.indexOf('ensure_main_window')).toBeGreaterThan(-1);
+      expect(stdioBody.indexOf('ensure_main_window')).toBeLessThan(stdioBody.indexOf('ask_human'));
+      expect(stdioBody.indexOf('ask_human')).toBeGreaterThan(-1);
+      expect(stdioBody.indexOf('ask_human')).toBeLessThan(stdioBody.indexOf('conn.operator_mcp_set_stdio'));
+      // 웹뷰에는 dialog 권한이 없다 — 있으면 웹뷰가 같은 모양의 창을 부르거나 우회할 재료가 생긴다.
+      expect(JSON.stringify(capabilities.permissions)).not.toContain('dialog:');
       const removeMcp = commands.find((c) => c.fn === 'operator_mcp_remove')!;
       expect(removeMcp.webviewParams).toEqual(['name: String']);
       // 원격 MCP 의 OAuth(2026-09-30): 동작 이름(start·status·forget — Rust 가 고정 표로 소켓 메서드에
@@ -656,6 +747,23 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
       // 서버를 고를 자리가 없다.
       const authMcp = commands.find((c) => c.fn === 'operator_mcp_auth')!;
       expect(authMcp.webviewParams.sort()).toEqual(['action: String', 'name: String']);
+      // 머지 gh 계정(P2): 로그인 이름 **문자열** 하나(None = 비우기). 모양·목록에 있는지는 오퍼레이터가 그 순간의
+      // `gh auth status` 로 다시 잰다(`readOperatorMergeSetPayload`·localMerge.test.ts, security C7) — 웹뷰가 gh 의
+      // 인자·경로를 고를 자리가 없다.
+      const mergeSet = commands.find((c) => c.fn === 'operator_merge_set')!;
+      // 줄별 계정(e085b6a7): 범위(`owner/name`·`owner/*`)와 옮길 범위 목록도 문자열뿐이다 — 모양은 오퍼레이터가 MERGE_SCOPE_RE 로 다시 잰다.
+      expect(mergeSet.webviewParams.sort()).toEqual(['gh_user: Option<String>', 'migrate: Option<Vec<String>>', 'scope: Option<String>']);
+      // 닿음 확인: 범위 문자열 목록뿐이다. 토큰·계정은 웹뷰가 고르지 않는다(오퍼레이터가 그 순간의 gh 목록으로 잰다).
+      expect(commands.find((c) => c.fn === 'operator_merge_check')!.webviewParams).toEqual(['scopes: Vec<String>']);
+      // 첨부 저장(2026-10-23, #1212 대체): 웹뷰가 주는 것은 ① 이름 **제안** 문자열, ② raw 본문(바이트)과 헤더의 표,
+      // ③ 표(u64)뿐이다 — 경로는 사람이 저장 창에서 고르고 Rust 표에만 있다(`attachment_save.rs`). 셋 다 부른 창의
+      // label(`webview`)을 받아 우리 앱 창만 받는다.
+      const pick = commands.find((c) => c.fn === 'pick_save_target')!;
+      expect(pick.webviewParams.sort()).toEqual(['filename: String', 'webview: tauri::Webview']);
+      const write = commands.find((c) => c.fn === 'write_saved_attachment')!;
+      expect(write.webviewParams.sort()).toEqual(["request: tauri::ipc::Request<'_>", 'webview: tauri::Webview']);
+      const reveal = commands.find((c) => c.fn === 'reveal_saved_attachment')!;
+      expect(reveal.webviewParams.sort()).toEqual(['token: u64', 'webview: tauri::Webview']);
       // `daemon_kill_runner` 가 받는 것은 **누구를·어느 세대를** 뿐이다 — 프로그램·인자·경로를
       // 다시 고를 수 있는 자리가 아니다.
       const kill = commands.find((c) => c.fn === 'daemon_kill_runner')!;

@@ -44,6 +44,12 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); usePrefsStore.getState().setLocale('system'); });
 
+/** 예약은 보내기 옆 ⌄ 메뉴 안에 있다(입력창 개편 P2 — 지금까지는 왼쪽 🕐). */
+const openLater = () => {
+  fireEvent.click(screen.getByRole('button', { name: '보내기 옵션' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: '나중에 보내기' }));
+};
+
 describe('예약 발송 컴포저 (#222)', () => {
   it('시계 버튼 → 시각 입력 → 예약 요청이 나가고 컴포저가 빈다', async () => {
     const api = mount({});
@@ -51,9 +57,9 @@ describe('예약 발송 컴포저 (#222)', () => {
 
     const textbox = screen.getByRole('textbox') as HTMLTextAreaElement;
     fireEvent.change(textbox, { target: { value: '나중에 보낼 말' } });
-    fireEvent.click(screen.getByRole('button', { name: '나중에 보내기' }));
+    openLater();
 
-    const at = screen.getByLabelText('예약 시각') as HTMLInputElement;
+    const at = screen.getByLabelText('보낼 때') as HTMLInputElement;
     // 열릴 때 **미래**로 채워져야 한다 — 지금으로 채우면 그대로 눌렀을 때 서버가 400 을 준다.
     expect(new Date(at.value).getTime()).toBeGreaterThan(Date.now());
 
@@ -79,7 +85,7 @@ describe('예약 발송 컴포저 (#222)', () => {
     render(<Composer onSend={vi.fn()} scopeKey="c1" channelId="c1" />);
 
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'x' } });
-    fireEvent.click(screen.getByRole('button', { name: '나중에 보내기' }));
+    openLater();
     fireEvent.click(screen.getByRole('button', { name: '예약' }));
 
     const alert = await screen.findByRole('alert');
@@ -96,9 +102,15 @@ describe('예약 발송 컴포저 (#222)', () => {
     });
     render(<Composer onSend={vi.fn()} scopeKey="c1" channelId="c1" />);
 
-    const toggle = await screen.findByRole('button', { name: /실패 1건/ });
-    fireEvent.click(toggle);
-    expect(await screen.findByText(/channel_archived/)).toBeTruthy();
+    expect(await screen.findByText(/채널이 보관됐다|the channel is archived/)).toBeTruthy();
+  });
+
+  it('못 보낸 예약이 기다리는 예약보다 위에 선다 — 칸이 작아도 가려지지 않는다', async () => {
+    mount({ scheduledMessages: vi.fn().mockResolvedValue([view('s1'), view('s9', { failedReason: 'channel_archived' })]) });
+    render(<Composer onSend={vi.fn()} scopeKey="c1" channelId="c1" />);
+
+    const failed = await screen.findByTestId('scheduled-fail-reason');
+    expect(failed.compareDocumentPosition(screen.getByTestId('scheduled-when')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('취소 버튼이 취소를 부르고 목록을 다시 읽는다', async () => {
@@ -107,7 +119,7 @@ describe('예약 발송 컴포저 (#222)', () => {
     });
     render(<Composer onSend={vi.fn()} scopeKey="c1" channelId="c1" />);
 
-    fireEvent.click(await screen.findByRole('button', { name: /예약 1건/ }));
+    expect((await screen.findByTestId('scheduled-list')).textContent).toContain('예약한 글 1개');
     fireEvent.click(await screen.findByRole('button', { name: '예약 취소' }));
 
     await waitFor(() => expect(api.cancelScheduledMessage).toHaveBeenCalledWith('s2'));
@@ -141,11 +153,11 @@ describe('예약 발송 컴포저 (#222)', () => {
     await screen.findByText(/note\.txt/);
 
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '첨부와 함께' } });
-    fireEvent.click(screen.getByRole('button', { name: '나중에 보내기' }));
+    openLater();
     fireEvent.click(screen.getByRole('button', { name: '예약' }));
 
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toContain('첨부');
+    expect(alert.textContent).toContain('파일이 붙은 글');
     expect(api.scheduleMessage).not.toHaveBeenCalled();
     // 첨부는 컴포저에 그대로 남는다 — 떼거나 지금 보내는 두 길이 다 열려 있어야 한다.
     expect(screen.getByText(/note\.txt/)).toBeTruthy();
@@ -156,7 +168,8 @@ describe('예약 발송 컴포저 (#222)', () => {
   it('channelId 가 없으면 시계 버튼이 없다', () => {
     setController({ typing: vi.fn(), upload: vi.fn() } as unknown as Controller);
     render(<Composer onSend={vi.fn()} scopeKey="c1" />);
-    expect(screen.queryByRole('button', { name: '나중에 보내기' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '보내기 옵션' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '나중에 보내기' })).toBeNull();
   });
 
   // (#398) min 제약이 있어 모달을 연 시점 이후만 고를 수 있어야 한다.
@@ -165,8 +178,8 @@ describe('예약 발송 컴포저 (#222)', () => {
     render(<Composer onSend={vi.fn()} scopeKey="c1" channelId="c1" />);
 
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '예약 메시지' } });
-    fireEvent.click(screen.getByRole('button', { name: '나중에 보내기' }));
-    const at = screen.getByLabelText('예약 시각') as HTMLInputElement;
+    openLater();
+    const at = screen.getByLabelText('보낼 때') as HTMLInputElement;
 
     expect(at.min).not.toBe('');
     expect(new Date(at.min).getTime()).toBeGreaterThan(0);
@@ -178,9 +191,9 @@ describe('예약 발송 컴포저 (#222)', () => {
     render(<Composer onSend={vi.fn()} scopeKey="c1" channelId="c1" />);
 
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '과거 예약' } });
-    fireEvent.click(screen.getByRole('button', { name: '나중에 보내기' }));
+    openLater();
 
-    const at = screen.getByLabelText('예약 시각') as HTMLInputElement;
+    const at = screen.getByLabelText('보낼 때') as HTMLInputElement;
     const pastValue = new Date(Date.now() - 3600_000).toISOString().slice(0, 16);
     fireEvent.change(at, { target: { value: pastValue } });
 

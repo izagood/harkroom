@@ -1,4 +1,4 @@
-import { THREAD_STATUS_EMOJI, type MessageRow, type ThreadStatusReaction } from '@harkroom/shared';
+import { isStoppedStatus, threadStatusEmoji, type MessageRow, type ThreadStatusReaction } from '@harkroom/shared';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useActiveStore } from '../state/communities';
@@ -9,6 +9,7 @@ import type { Translate } from '../i18n';
 import type { AccountNames } from '../lib/accountNames';
 import { reactionSentence, reactorNames } from '../lib/reactionNames';
 import { clipBounds, PLACEMENT_GAP } from './Menu';
+import { useHostDocument, viewOf } from '../lib/hostDocument';
 
 /**
  * 피커에 올려 둘 이모지. 전체 이모지 검색은 별개 작업이고, 실제로 쓰이는 것은 소수다 —
@@ -17,7 +18,7 @@ import { clipBounds, PLACEMENT_GAP } from './Menu';
  * #145: 인라인 버튼(툴바에 바로 보이는 3개)은 👀💬 를 제외한다 — 그 둘은 에이전트 상태 신호로 쓰이고,
  * 사람이 그걸 흉내 내면 신호의 의미가 무너진다.
  */
-const QUICK = ['👀', '💬', '👍', '🎉', '✅', '🔥', '🤔', '😄'];
+export const QUICK_REACTIONS = ['👀', '💬', '👍', '🎉', '✅', '🔥', '🤔', '😄'];
 
 /**
  * 에이전트가 상태 신호로 쓰는 이모지. 인라인 버튼에서 제외하는 근거가 이 목록이다.
@@ -28,7 +29,7 @@ export const STATUS_SIGNAL_EMOJI = ['👀', '💬'];
 /**
  * 인라인 세 칸 — **요청받은 순서 그대로의 고정 목록**(2026-09-09).
  *
- * 앞 판은 규칙으로 골랐다: `QUICK` 에서 상태 신호(👀 💬)를 뺀 뒤 앞에서 셋(`pickInline`).
+ * 앞 판은 규칙으로 골랐다: `QUICK_REACTIONS` 에서 상태 신호(👀 💬)를 뺀 뒤 앞에서 셋(`pickInline`).
  * 그 규칙의 목적은 **상태 신호가 인라인으로 새어 들어오지 않게** 하는 것이었다(#144·#145 —
  * 사람이 에이전트의 신호를 흉내 내면 신호의 뜻이 무너진다).
  *
@@ -105,21 +106,21 @@ export function ReactionPickerPanel({ message, onClose }: { message: MessageRow;
       data-placement={below ? 'bottom' : 'top'}
       /* 오른쪽 끝을 툴바에 맞춘다(`right-0`) — 툴바가 행의 오른쪽에 붙어 있으므로 왼쪽에
          맞추면 창이 화면 밖으로 나간다. `bottom-full` 은 "내 아래끝 = 부모의 위끝"이다. */
-      className={`absolute right-0 z-10 w-58 rounded-[10px] border border-border bg-surface-raised
-                  p-2.5 shadow-lg ${below ? 'top-full mt-1.5' : 'bottom-full mb-1.5'}`}
+      className={`absolute right-0 z-10 w-58 rounded-card bg-surface-raised
+                  p-2.5 shadow-float ${below ? 'top-full mt-1.5' : 'bottom-full mb-1.5'}`}
     >
       <div className="mb-2 flex items-center justify-between px-0.5 text-meta text-fg-subtle">
         <span>{t('reactions.pickTitle')}</span>
         <button
-          aria-label="Close reaction picker"
-          className="rounded px-1 hover:bg-surface-hover hover:text-fg"
+          aria-label={t('chat.closeReactionPicker')}
+          className="rounded-sm px-1 hover:bg-surface-hover hover:text-fg"
           onClick={onClose}
         >
           Esc
         </button>
       </div>
       <div className="grid grid-cols-6 gap-1">
-        {QUICK.map((e) => {
+        {QUICK_REACTIONS.map((e) => {
           const mine = myId !== null && !!message.reactions.find((r) => r.emoji === e)?.accountIds.includes(myId);
           return (
             <button
@@ -129,7 +130,7 @@ export function ReactionPickerPanel({ message, onClose }: { message: MessageRow;
                  테스트가 어느 것인지 가리지 못한다). */
               aria-label={e}
               aria-pressed={mine}
-              className={`flex h-8 w-8 items-center justify-center rounded-lg text-title
+              className={`flex h-8 w-8 items-center justify-center rounded-card text-title
                 ${mine ? 'bg-surface-sunken ring-1 ring-border' : 'hover:bg-surface-hover'}`}
               onClick={() => toggle(e, !mine)}
             >
@@ -219,12 +220,11 @@ export function Reactions({ message }: { message: MessageRow }) {
   };
 
   const status = message.threadRootId === null ? message.statusReaction ?? null : null;
-  const chips = status ? withoutAgentStatusEchoes(message.reactions, accounts) : message.reactions;
-  if (!chips.length && !status) return null;
+  const chips = withStatusReaction(message.reactions, status);
+  if (!chips.length) return null;
 
   return (
     <div className="mt-1 flex flex-wrap items-center gap-1" data-testid="reactions">
-      {status && <StatusReactionChip status={status} accounts={accounts} />}
       {chips.map((r) => (
         <ReactionChip
           key={r.emoji}
@@ -233,32 +233,42 @@ export function Reactions({ message }: { message: MessageRow }) {
           nameOf={nameOf}
           myId={myId}
           onToggle={toggle}
+          status={isStatusChip(r, status) ? status : null}
         />
       ))}
     </div>
   );
 }
 
-/** 상태 리액션이 쓰는 이모지들. 루트에 상태가 있으면 에이전트만 단 같은 이모지 칩은 숨긴다. */
-const STATUS_EMOJI_SET = new Set(Object.values(THREAD_STATUS_EMOJI));
+/**
+ * 이 칩이 **서버가 단 상태 리액션**인가(2026-10-06, 소유자) — 상태 이모지이고 그 주인 에이전트가 들어 있다.
+ * 서버는 상태를 진짜 리액션으로 단다(server 108, `services/threadStatus.ts`) — 주인 에이전트 이름으로,
+ * 끝남 ✅ 까지(소유자 B1). 그래서 상태는 데스크톱·모바일·웹 모두 같은 리액션으로 보이고, 화면은 그 칩을 알아보기만 한다.
+ */
+export function isStatusChip(r: MessageRow['reactions'][number], status: ThreadStatusReaction | null): boolean {
+  if (!status?.accountId) return false;
+  return r.emoji === threadStatusEmoji(status) && r.accountIds.includes(status.accountId);
+}
 
 /**
- * 루트에 상태 리액션이 있으면 **에이전트만 단** 👀·💬·✅ 칩은 그리지 않는다 — 러너가 멘션을
- * 받았다고 단 👀 와 상태 💬 가 나란히 서면 "루트에 언제나 하나"(D안 규칙 1)가 화면에서 깨진다.
- * 사람이 하나라도 단 칩은 그대로 둔다(사람 리액션은 건드리지 않는다). 모르는 계정은 사람으로 친다.
+ * 상태가 있는데 그 리액션이 아직 없으면 붙여서 그린다 — 옛 서버(리액션으로 달지 않는다)와, 실시간
+ * `thread.status` 가 리액션 이벤트보다 먼저 닿은 찰나를 받친다. 서버가 이미 달았으면 그대로다.
  */
-export function withoutAgentStatusEchoes(
-  reactions: MessageRow['reactions'], accounts: AccountNames,
+export function withStatusReaction(
+  reactions: MessageRow['reactions'], status: ThreadStatusReaction | null,
 ): MessageRow['reactions'] {
-  return reactions.filter((r) => !STATUS_EMOJI_SET.has(r.emoji)
-    || r.accountIds.some((id) => accounts[id]?.kind !== 'agent'));
+  if (!status?.accountId || reactions.some((r) => isStatusChip(r, status))) return reactions;
+  const emoji = threadStatusEmoji(status);
+  const same = reactions.find((r) => r.emoji === emoji);
+  if (same) return reactions.map((r) => (r === same ? { emoji, accountIds: [status.accountId!, ...r.accountIds] } : r));
+  return [{ emoji, accountIds: [status.accountId] }, ...reactions];
 }
 
 /** 이유는 80자에서 자른다 — 긴 물음이 말풍선을 화면만큼 키우지 않게(designer). */
 const REASON_MAX = 80;
 const clip = (x: string) => (x.length > REASON_MAX ? `${x.slice(0, REASON_MAX)}…` : x);
 
-/** 상태 → 낱말 키. 화면의 다섯 배지(`thread.state.*`)와 달리 스레드 기준 여섯 상태다. */
+/** 상태 → 낱말 키. 화면의 다섯 배지(`thread.state.*`)와 달리 스레드 기준 여섯 상태다. 말풍선 문장의 머리다. */
 const STATUS_LABEL = {
   received: 'threadStatus.label.received',
   running: 'threadStatus.label.running',
@@ -281,7 +291,7 @@ export function statusSentence(
     return a ? (a.displayName || a.handle) : null;
   };
   const who = nameOf(s.accountId) ?? t('threadStatus.someone');
-  const parts: string[] = [t(STATUS_LABEL[s.status])];
+  const parts: string[] = [t(isStoppedStatus(s) ? 'threadStatus.label.stopped' : STATUS_LABEL[s.status])];
   switch (s.status) {
     case 'my-turn':
       parts.push(t('threadStatus.tip.myTurn', { who }));
@@ -308,73 +318,30 @@ export function statusSentence(
   return parts.join(' · ');
 }
 
-/**
- * **상태 리액션 칩**(D안) — 맨 앞에, 숫자 없이, 누를 수 없다.
- *
- * - 버튼이 아니라 `span` 이다: 사람이 눌러 토글하면 서버 판정과 화면이 갈라진다(규칙 4).
- *   포커스는 받는다(`tabIndex=0`) — 키보드로도 이유를 읽을 수 있어야 한다.
- * - 🙋·🚨 만 색 테두리와 낱말을 받는다. 나머지 넷은 사람을 부르지 않으므로 이모지 하나다
- *   (`isBlocking` 과 같은 강조 예산).
- * - 말풍선은 사람 칩과 **같은 틀**(`ReactionTooltip`)을 쓴다 — 두 모양이면 어느 것이 무엇인지 배워야 한다.
- */
-function StatusReactionChip({ status, accounts }: { status: ThreadStatusReaction; accounts: AccountNames }) {
-  const t = useT();
-  const locale = useLocale();
-  const ref = useRef<HTMLSpanElement>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [anchor, setAnchor] = useState<DOMRect | null>(null);
-  const clear = () => { if (timer.current) { clearTimeout(timer.current); timer.current = null; } };
-  const openSoon = () => {
-    clear();
-    timer.current = setTimeout(() => {
-      if (ref.current) setAnchor(ref.current.getBoundingClientRect());
-    }, TOOLTIP_OPEN_DELAY_MS);
-  };
-  const close = () => { clear(); setAnchor(null); };
-  useEffect(() => clear, []);
-
-  const sentence = statusSentence(status, accounts, t, locale);
-  const label = status.status === 'my-turn' || status.status === 'stuck' ? t(STATUS_LABEL[status.status]) : null;
-  const tone = status.status === 'my-turn'
-    ? 'border-state-turn text-state-turn font-medium'
-    : status.status === 'stuck'
-      ? 'border-state-stuck text-state-stuck font-medium'
-      : 'border-border text-fg-muted';
-  return (
-    <>
-      <span
-        ref={ref}
-        role="status"
-        tabIndex={0}
-        data-testid="status-reaction"
-        data-status={status.status}
-        aria-label={t('threadStatus.aria', { sentence })}
-        onMouseEnter={openSoon}
-        onMouseLeave={close}
-        onFocus={openSoon}
-        onBlur={close}
-        className={`flex cursor-default select-none items-center gap-1 rounded-full border bg-surface px-1.5 text-meta ${tone}`}
-      >
-        <span>{status.emoji}</span>
-        {label && <span data-testid="status-reaction-label">{label}</span>}
-      </span>
-      {anchor && <ReactionTooltip emoji={status.emoji} text={sentence} anchor={anchor} />}
-    </>
-  );
-}
-
 /** 올린 뒤 이만큼 머물러야 말풍선을 연다 — 칩 줄을 가로지르는 커서마다 깜빡이지 않게. */
 const TOOLTIP_OPEN_DELAY_MS = 150;
 
 /** 칩 하나. 말풍선의 열림 상태가 칩마다 따로라 컴포넌트로 뗐다. */
-function ReactionChip({ emoji, accountIds, nameOf, myId, onToggle }: {
+function ReactionChip({ emoji, accountIds, nameOf, myId, onToggle, status }: {
   emoji: string;
   accountIds: string[];
   nameOf: (id: string) => string | null;
   myId: string | null;
   onToggle: (emoji: string, on: boolean) => void;
+  /**
+   * 서버가 단 **상태 리액션** 칩이면 그 상태(`isStatusChip`). 보통 칩과 같은 모양·숫자로 그린다 — 모바일·웹과
+   * 같게 보이려는 것이 이 모양의 이유다. 다른 셋:
+   * - 누르면 보통 칩처럼 **내 리액션**을 달고 뗀다(designer, B1) — 사람이 끝남 ✅ 를 누르는 칩이 이것이다.
+   *   내 행은 `source=user` 로 따로 저장되고, 상태 행은 사람이 못 지운다(서버 `status_kept`).
+   * - 말풍선 첫 줄은 **상태 문장**(`statusSentence`: 상태 · 누구 · 이유), 둘째 줄은 주인 말고 같이 단 사람
+   *   (`reactionSentence`) — 소유자가 B1 을 받아들인 조건이 "hover 하면 누가 남겼는지 보인다"다.
+   * - 🙋·🚨 만 색 테두리(사람을 부르는 둘 — 앞판의 강조 예산 그대로).
+   */
+  status?: ThreadStatusReaction | null;
 }) {
   const t = useT();
+  const locale = useLocale();
+  const accounts = useActiveStore(selectAccountNames);
   const chipRef = useRef<HTMLButtonElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
@@ -393,12 +360,20 @@ function ReactionChip({ emoji, accountIds, nameOf, myId, onToggle }: {
   // 말풍선(`ReactionTooltip`)과 스크린리더(`aria-label`)가 **같은 목록**을 말한다. 갈라 두면
   // 한쪽만 고쳐지고, 그러면 눈으로 본 것과 읽힌 것이 다르다.
   const who = reactorNames(accountIds, nameOf, myId, t);
+  const sentence = status ? statusSentence(status, accounts, t, locale) : null;
+  // 상태 칩에서 주인 말고 같이 단 사람 — 말풍선 둘째 줄과 aria-label 이 같이 읽는다.
+  const others = status ? accountIds.filter((id) => id !== status.accountId) : [];
+  const othersSentence = others.length ? reactionSentence(emoji, others, nameOf, myId, t) : null;
+  const tone = status?.status === 'my-turn'
+    ? 'border-state-turn'
+    : status?.status === 'stuck' ? 'border-state-stuck' : null;
   return (
     <>
       <button
         ref={chipRef}
         data-testid={`reaction-${emoji}`}
         data-mine={mine ? 'true' : 'false'}
+        data-status={status?.status}
         /*
           **호버로 누가 달았는지 보여 준다** — 앞 판(2026-09-09)은 OS `title` 에 이름
           목록만 실었다. OS 툴팁은 작고 늦게 뜨며(약 1초) 우리가 모양을 못 정한다.
@@ -414,10 +389,12 @@ function ReactionChip({ emoji, accountIds, nameOf, myId, onToggle }: {
         onFocus={openSoon}
         onBlur={close}
         // 이모지 문자만으로는 스크린리더가 무엇인지 읽을 수 없다 — 누가 눌렀는지 함께 준다.
-        aria-label={`${emoji} — ${who}`}
+        aria-label={sentence
+          ? `${emoji} — ${t('threadStatus.aria', { sentence })}${othersSentence ? `. ${othersSentence.sentence}` : ''}`
+          : `${emoji} — ${who}`}
         aria-pressed={mine}
         /*
-          **내가 단 것은 선으로도 구별한다**(2026-09-09, 요청자 jaebin).
+          **내가 단 것은 선으로도 구별한다**(2026-09-09, 소유자 요청).
 
           앞판은 면과 굵기만 갈랐다(#488 B2: *"테두리는 양쪽이 같다 — 선까지 갈라
           두면 칩이 셋만 붙어도 줄이 시끄러워진다"*). 실사용에서 그 구별이 안 읽혔다:
@@ -435,7 +412,7 @@ function ReactionChip({ emoji, accountIds, nameOf, myId, onToggle }: {
         className={`flex items-center gap-1 rounded-full border px-1.5 text-meta ${
           mine
             ? 'border-accent-brand bg-surface-sunken font-medium text-fg'
-            : 'border-border bg-surface text-fg-muted'
+            : `${tone ?? 'border-border'} bg-surface text-fg-muted`
         }`}
         onClick={() => onToggle(emoji, !mine)}
       >
@@ -443,14 +420,16 @@ function ReactionChip({ emoji, accountIds, nameOf, myId, onToggle }: {
         <span>{accountIds.length}</span>
       </button>
       {anchor && (
-        <ReactionTooltip emoji={emoji} who={{ accountIds, nameOf, myId }} anchor={anchor} />
+        sentence
+          ? <ReactionTooltip emoji={emoji} text={sentence} also={othersSentence} anchor={anchor} />
+          : <ReactionTooltip emoji={emoji} who={{ accountIds, nameOf, myId }} anchor={anchor} />
       )}
     </>
   );
 }
 
 /**
- * 폭·이모지·여백은 첫 판(240 · 64px · h-24)에서 한 단씩 줄였다(2026-09-29 jaebin: "좋은데 너무
+ * 폭·이모지·여백은 첫 판(240 · 64px · h-24)에서 한 단씩 줄였다(2026-09-29 소유자: "좋은데 너무
  * 크다 … 전체적으로 조금만 축소"). 실앱에서 말풍선이 칩에 비해 너무 넓고 높았고, 이모지 위아래
  * 빈 자리가 컸다.
  */
@@ -475,31 +454,45 @@ const EDGE_GAP = 8;
  * - 스크린리더는 이 말풍선을 따로 읽지 않는다(`aria-hidden`) — 칩의 `aria-label` 이 같은 목록을
  *   이미 말한다. 둘 다 읽히면 같은 이름이 두 번 들린다.
  */
-function ReactionTooltip({ emoji, who, text, anchor }: {
+function ReactionTooltip({ emoji, who, text, also, anchor }: {
   emoji: string;
   /** 사람 칩: 누가 달았는지로 문장을 만든다. */
   who?: { accountIds: string[]; nameOf: (id: string) => string | null; myId: string | null };
   /** 상태 칩: 이미 만든 문장(`statusSentence`). */
   text?: string;
+  /** 상태 칩의 둘째 줄: 주인 말고 같이 단 사람(`reactionSentence`). 없으면 한 줄이다. */
+  also?: { hint: string | null; sentence: string } | null;
   anchor: DOMRect;
 }) {
   const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   const [below, setBelow] = useState(false);
+  // 말풍선은 칩이 그려진 **그 창**에 띄우고 그 창 크기로 자른다 — 메인 `document.body`·`window` 를 쓰면
+  // 새 창에서 올린 칩의 말풍선이 메인 창에 뜬다(2026-10-06 F1).
+  const hostDoc = useHostDocument();
+  const view = viewOf(hostDoc);
+  // 떠 있는 동안 **그 창** 크기가 바뀌면 위/아래를 다시 잰다(security nit, #1224 후속). 아래 위치 계산은
+  // 렌더마다 돌지만 위/아래 판정은 layout 효과라 크기를 딸림값으로 줘야 다시 돈다.
+  const [viewHeight, setViewHeight] = useState(view.innerHeight);
+  useEffect(() => {
+    const onResize = () => setViewHeight(view.innerHeight);
+    view.addEventListener('resize', onResize);
+    return () => view.removeEventListener('resize', onResize);
+  }, [view]);
   const { hint, sentence } = who
     ? reactionSentence(emoji, who.accountIds, who.nameOf, who.myId, t)
     : { hint: null, sentence: text ?? '' };
 
   useLayoutEffect(() => {
     const height = ref.current?.getBoundingClientRect().height ?? 0;
-    setBelow(anchor.top - TOOLTIP_GAP - height < EDGE_GAP && anchor.bottom + TOOLTIP_GAP + height <= window.innerHeight - EDGE_GAP);
-  }, [anchor]);
+    setBelow(anchor.top - TOOLTIP_GAP - height < EDGE_GAP && anchor.bottom + TOOLTIP_GAP + height <= viewHeight - EDGE_GAP);
+  }, [anchor, viewHeight]);
 
   const center = anchor.left + anchor.width / 2;
-  const left = Math.max(EDGE_GAP, Math.min(center - TOOLTIP_WIDTH / 2, window.innerWidth - TOOLTIP_WIDTH - EDGE_GAP));
+  const left = Math.max(EDGE_GAP, Math.min(center - TOOLTIP_WIDTH / 2, view.innerWidth - TOOLTIP_WIDTH - EDGE_GAP));
   const style = below
     ? { position: 'fixed' as const, left, top: anchor.bottom + TOOLTIP_GAP, width: TOOLTIP_WIDTH }
-    : { position: 'fixed' as const, left, bottom: window.innerHeight - anchor.top + TOOLTIP_GAP, width: TOOLTIP_WIDTH };
+    : { position: 'fixed' as const, left, bottom: view.innerHeight - anchor.top + TOOLTIP_GAP, width: TOOLTIP_WIDTH };
   // 꼬리는 칩 가운데에 — 풍선이 창 가장자리로 밀려도 가리키는 곳은 그대로다.
   const tailLeft = Math.max(12, Math.min(center - left, TOOLTIP_WIDTH - 12));
 
@@ -510,23 +503,29 @@ function ReactionTooltip({ emoji, who, text, anchor }: {
       data-testid="reaction-tooltip"
       data-placement={below ? 'bottom' : 'top'}
       style={style}
-      className="pointer-events-none z-50 flex flex-col items-center gap-1 rounded-lg bg-fg px-3 py-2 text-surface shadow-lg"
+      className="pointer-events-none z-50 flex flex-col items-center gap-1 rounded-card bg-fg px-3 py-2 text-surface shadow-float"
     >
       {/* 칩의 이모지를 크게 다시 그린다 — 칩 여럿이 붙어 있으면 이 풍선이 **어느** 칩 것인지를 이것이 답한다. */}
       <span className="flex h-14 w-14 items-center justify-center text-[48px] leading-none" data-testid="reaction-tooltip-emoji">{emoji}</span>
       {/* **글자는 본문과 같다** — 단(`text-body`)도 굵기도. 첫 판의 `font-semibold` 는 같은 14px 이어도
           본문보다 커 보였고 폭을 더 먹어 "반응 / 했다" 처럼 낱말 가운데서 꺾였다. `break-keep` 은
           한글 낱말을 가운데서 자르지 않게 한다(줄은 띄어쓰기에서만 바뀐다). */}
-      <p className="text-center text-body break-keep break-words">
-        {hint && <span data-testid="reaction-tooltip-hint">{hint} </span>}
-        {sentence}
-      </p>
+      <p className="text-center text-body break-keep break-words">{sentence}</p>
+      {/* 안내는 문장 **뒤** 한 줄이다(designer, #1224 후속) — 앞에 괄호로 붙이면 「(제거하려면 클릭) 나, bot이(가)…」
+          처럼 읽는 순서가 뒤집힌다. 누가 달았는지가 먼저고, 누르면 무엇이 되는지는 덧붙임이다. */}
+      {hint && <p data-testid="reaction-tooltip-hint" className="text-center text-meta opacity-70 break-keep">{hint}</p>}
+      {also && (
+        <>
+          <p className="text-center text-body break-keep break-words" data-testid="reaction-tooltip-also">{also.sentence}</p>
+          {also.hint && <p data-testid="reaction-tooltip-hint" className="text-center text-meta opacity-70 break-keep">{also.hint}</p>}
+        </>
+      )}
       <span
         aria-hidden="true"
         className={`absolute h-3 w-3 -translate-x-1/2 rotate-45 bg-fg ${below ? '-top-1.5' : '-bottom-1.5'}`}
         style={{ left: tailLeft }}
       />
     </div>,
-    document.body,
+    hostDoc.body,
   );
 }

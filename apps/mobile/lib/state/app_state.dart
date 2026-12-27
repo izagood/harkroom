@@ -13,17 +13,27 @@
 library;
 
 
+import 'dart:async' show StreamController;
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 
 import '../api/api_client.dart';
 import '../api/api_error.dart';
+import '../api/ask.dart';
 import '../api/models.dart';
+import '../api/owner_ask.dart';
+import '../api/thread_plan.dart';
+import '../api/thread_title.dart';
+import '../api/permission_card.dart' show CardWork, DecideCheck;
 import '../api/ws.dart';
 import '../api/ws_socket.dart';
 import '../mention/sticky.dart';
 import '../mention/usage.dart';
+import '../session/lane_view_store.dart';
+import '../session/plan_fold_store.dart';
 import '../session/recent_search_store.dart';
 import '../session/session_store.dart';
+import 'ref_preview_cache.dart';
 
 /// 앱이 지금 어느 단계에 있나. 화면 하나가 이것만 보고 무엇을 그릴지 정한다.
 enum AppPhase {
@@ -114,13 +124,90 @@ class AppState extends ChangeNotifier {
     this.otherPollEvery = const Duration(seconds: 60),
     this.otherRequestTimeout = const Duration(seconds: 10),
     RecentSearchStore? recentSearchStore,
+    PlanFoldStore? planFoldStore,
+    LaneViewStore? laneViewStore,
   })  : _sessions = sessions,
+        _laneViewStore = laneViewStore ?? LaneViewStore.inMemory(),
         _recentStore = recentSearchStore ?? RecentSearchStore.inMemory(),
+        _foldStore = planFoldStore ?? PlanFoldStore.inMemory(),
         _apiFactory = apiFactory ?? ((b, t) => ApiClient(baseUrl: b, token: t)),
         _connector = connector ?? RealWsConnection.connect;
 
   final SessionStore _sessions;
   final RecentSearchStore _recentStore;
+  final PlanFoldStore _foldStore;
+  final LaneViewStore _laneViewStore;
+
+  /// 스레드 머리 「대화 / 전체」(CL-6b). 참이면 「전체」 — 접힌 작업 로그·주고받기 띠를 모두 펼쳐 그린다.
+  /// 지금 커뮤니티의 값이고, [loadLaneView] 가 처음 한 번 키체인에서 채운다(못 읽으면 「대화」).
+  bool get laneViewAll => _laneViewFor == (activeKey ?? '') && _laneViewAll;
+  bool _laneViewAll = false;
+  String? _laneViewFor;
+
+  Future<void> loadLaneView() async {
+    final key = activeKey ?? '';
+    if (_laneViewFor == key) return;
+    final all = await _laneViewStore.loadAll(key);
+    if ((activeKey ?? '') != key) return;
+    // 기다리는 사이 사람이 스위치를 눌렀으면 그 값이 이긴다(security n1) — 늦게 온 load 로 덮지 않는다.
+    if (_laneViewFor == key) return;
+    _laneViewAll = all;
+    _laneViewFor = key;
+    notifyListeners();
+  }
+
+  void setLaneViewAll(bool all) {
+    final key = activeKey ?? '';
+    _laneViewAll = all;
+    _laneViewFor = key;
+    notifyListeners();
+    unawaited(_laneViewStore.saveAll(key, all));
+  }
+
+  /// 지금 커뮤니티의 계획판 접힘 기억(스레드 id → 그룹 id → 접힘). [loadPlanFolds] 가 처음 한 번 채운다.
+  Map<String, Map<String, bool>>? _planFolds;
+  String? _foldsFor;
+
+  /// 기억할 스레드 수 — 넘치면 가장 오래 안 고친 스레드부터 버린다(키체인 한 칸이 끝없이 크지 않게).
+  static const int planFoldThreadsMax = 200;
+
+  Future<Map<String, Map<String, bool>>> _folds() async {
+    final key = activeKey ?? '';
+    if (_foldsFor != key || _planFolds == null) {
+      _planFolds = await _foldStore.load(key);
+      _foldsFor = key;
+    }
+    return _planFolds!;
+  }
+
+  Future<void> _dropPlanFolds(String key) async {
+    if (_laneViewFor == key) {
+      _laneViewFor = null;
+      _laneViewAll = false;
+    }
+    await _laneViewStore.delete(key);
+    if (_foldsFor == key) {
+      _planFolds = null;
+      _foldsFor = null;
+    }
+    await _foldStore.delete(key);
+  }
+
+  /// 그 스레드에서 사람이 직접 접거나 편 그룹(그룹 id → 접힘). 없는 그룹은 기본값을 따른다.
+  Future<Map<String, bool>> loadPlanFolds(String rootId) async => {...?(await _folds())[rootId]};
+
+  /// 사람이 그룹 머리를 눌러 정한 것을 기억한다. 칩·링크로 찾아가 편 것은 부르지 않는다.
+  Future<void> savePlanFold(String rootId, String groupId, bool folded) async {
+    final key = activeKey ?? '';
+    final all = await _folds();
+    final g = all.remove(rootId) ?? <String, bool>{};
+    g[groupId] = folded;
+    all[rootId] = g; // 맨 뒤로 — 가장 최근에 고친 스레드
+    while (all.length > planFoldThreadsMax) {
+      all.remove(all.keys.first);
+    }
+    await _foldStore.save(key, all);
+  }
 
   /// 지금 커뮤니티의 최근 찾은 말(새것이 앞, [recentSearchMax] 개까지). [loadRecentSearches] 가 채운다.
   List<String> recentSearches = const [];
@@ -128,6 +215,11 @@ class AppState extends ChangeNotifier {
 
   /// 최근 찾은 말을 몇 개까지 두나.
   static const int recentSearchMax = 10;
+
+  /// 커뮤니티마다 최근 찾은 말을 **지운 횟수**. 로그아웃이 올린다 — 그 전에 시작한 쓰기를 버리는 표지다.
+  final Map<String, int> _recentEpoch = {};
+
+  void _bumpRecent(String key) => _recentEpoch[key] = (_recentEpoch[key] ?? 0) + 1;
   final ApiClient Function(String baseUrl, String? token) _apiFactory;
   final WsConnector _connector;
 
@@ -149,15 +241,45 @@ class AppState extends ChangeNotifier {
   /// 넣은 직후(아직 로그인 전)는 비어 있다.
   String? activeKey;
 
-  /// 홈의 탭(0 채널 · 1 인박스 · 2 나). **홈 위젯이 아니라 여기 둔다** — 커뮤니티를 옮기는 동안
+  /// 홈의 탭(0 홈 · 1 DM · 2 에이전트). **홈 위젯이 아니라 여기 둔다** — 커뮤니티를 옮기는 동안
   /// 부팅 화면이 서면 홈이 통째로 다시 만들어지고, 위젯 안의 탭은 채널로 튄다. 망이 빠르면 안
   /// 튀고 느리면 튀면, 같은 동작이 망 속도에 따라 다르게 보인다(designer #1046).
   int homeTab = 0;
+
+  /// 에이전트 탭의 번호 — 화면 쪽 `TabNavigators.agents` 가 이 값을 쓴다.
+  static const agentsTab = 2;
 
   void selectTab(int tab) {
     if (homeTab == tab) return;
     homeTab = tab;
     notifyListeners();
+    // 에이전트 탭은 열 때마다 새로 읽는다 — 도는 턴은 분 단위로 바뀌고 소켓이 알려 주지 않는다.
+    if (tab == agentsTab) unawaited(loadAgents());
+  }
+
+  /// 쓰던 글(D8): 커뮤니티 열쇠 → 작성칸 키(채널 id · 스레드 루트 id) → 글.
+  ///
+  /// **열쇠는 커뮤니티 key(origin#계정 id)다** — 채널 id 만으로 두면 다른 서버의 같은 id 작성칸에 글이
+  /// 샌다. 커뮤니티를 옮겨도 남고(돌아오면 이어 쓴다), 그 커뮤니티에서 로그아웃하면 지운다(모두
+  /// 로그아웃이면 전부). 메모리에만 둔다 — 앱을 껐다 켜면 비는 것은 전과 같다.
+  final Map<String, Map<String, String>> _drafts = {};
+
+  /// 지금(또는 [community]) 커뮤니티의 그 작성칸에 쓰던 글. 없으면 빈 글.
+  String draftFor(String composerKey, {String? community}) =>
+      _drafts[community ?? activeKey]?[composerKey] ?? '';
+
+  /// 쓰던 글을 적어 둔다. [community] 는 **화면이 열릴 때 쥔** 커뮤니티 key 다 — 옮긴 뒤에 닫히는 화면이
+  /// 지금 커뮤니티 자리에 앞 커뮤니티의 글을 쓰지 않게. 이미 빠진 커뮤니티면 버린다(로그아웃 뒤에 닫히는
+  /// 화면이 지운 글을 되살리지 않게).
+  void saveDraft(String community, String composerKey, String text) {
+    if (!communities.any((c) => c.key == community)) return;
+    if (text.isEmpty) {
+      final m = _drafts[community];
+      m?.remove(composerKey);
+      if (m != null && m.isEmpty) _drafts.remove(community);
+      return;
+    }
+    (_drafts[community] ??= {})[composerKey] = text;
   }
 
   /// 다른 커뮤니티의 열쇠 → 나를 기다리는 것(안 읽은 부름) 수. 지금 커뮤니티는 [inboxUnread] 가 센다.
@@ -195,7 +317,7 @@ class AppState extends ChangeNotifier {
   /// 나를 부른 것들(새것 먼저). 서버가 준 순서를 뒤집지 않는다.
   final List<InboxEntry> inbox = [];
 
-  /// 아직 안 본 부름의 수. 탭 배지가 읽는다.
+  /// 아직 안 본 부름(멘션·DM·답글 등)의 수 — 앱 아이콘 배지(푸시)가 읽는다.
   int get inboxUnread => inbox.where((e) => e.isUnread).length;
 
   /// 채널 id → 읽음 위치와 안 읽은 수. **서버가 센다** — 클라이언트가 세면 열지 않은
@@ -206,8 +328,26 @@ class AppState extends ChangeNotifier {
   /// 있고, 그때 홈은 지금처럼 이름순 한 묶음이다.
   final Map<String, ChannelPref> channelPrefs = {};
 
-  /// 홈에서 접어 둔 묶음(섹션 키). 이 기기·이 세션만 기억한다.
+  /// 내 섹션(position 순, 빈 섹션 포함). null 이면 옛 서버(0.4.140 전) — 홈은 [ChannelPref.section]
+  /// 이름으로 묶고 섹션 옮기기를 내지 않는다.
+  List<ChannelSection>? sections;
+
+  /// 홈에서 접어 둔 묶음(섹션 키). 이 기기·이 세션만 기억한다 — 즐겨찾기·채널 묶음과 옛 서버의 이름 섹션.
+  /// 서버 섹션의 접힘은 [ChannelSection.collapsed] 가 정본이다(데스크톱과 같게).
   final Set<String> collapsedSections = {};
+
+  /// 이 묶음이 접혀 있는가. 서버 섹션(`sid:<id>`)이면 서버 값, 아니면 이 기기 값.
+  bool isSectionCollapsed(String key) {
+    if (key.startsWith('sid:')) {
+      final id = key.substring(4);
+      return sections?.any((x) => x.id == id && x.collapsed) ?? false;
+    }
+    return collapsedSections.contains(key);
+  }
+
+  /// 이 채널에 아직 안 본 부름(멘션·답글·DM)이 있는가 — 접힌 섹션에도 그 줄은 남는다(D4).
+  /// 모바일에는 채널별 멘션 수가 없어서 인박스의 안 읽은 부름으로 가른다.
+  bool hasUnreadCallIn(String channelId) => inbox.any((e) => e.isUnread && e.channelId == channelId);
 
   /// 홈을 「새로 온 것」(안 읽은 채널)만으로 좁혔는가 — 바로가기 카드(S5c)가 켜고 끈다. 세션 동안만.
   bool homeUnreadOnly = false;
@@ -217,9 +357,27 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 지금 DM 을 여는 중인 상대들.
+  final Set<String> _openingDm = {};
+
   /// 그 사람과의 DM 을 열거나 만들고 id 를 준다. 목록에 없던 DM 이면 더한다(이름은 상대로).
-  Future<String> openDmWith(String accountId) async {
-    final id = await _api!.openDm([accountId]);
+  ///
+  /// `null` 이면 **아무것도 하지 마라**는 뜻이다. 둘 중 하나다.
+  /// - 같은 사람에게 여는 중이다 — 거듭 누르기(designer ③). 서버는 찾기와 만들기가 한 트랜잭션이
+  ///   아니라 동시에 두 번 오면 같은 짝 DM 이 둘 생길 수 있다(security L2).
+  /// - 기다리는 사이 커뮤니티가 바뀌었다(security L1) — 옛 커뮤니티의 DM 을 새 커뮤니티 목록에
+  ///   붙이고 그리로 밀어 넣으면 안 된다.
+  Future<String?> openDmWith(String accountId) async {
+    if (!_openingDm.add(accountId)) return null;
+    final gen = _generation;
+    final key = activeKey;
+    final String id;
+    try {
+      id = await _api!.openDm([accountId]);
+    } finally {
+      _openingDm.remove(accountId);
+    }
+    if (gen != _generation || key != activeKey) return null;
     if (!channels.any((c) => c.id == id)) {
       final myId = me?.id ?? '';
       final row = ChannelRow(id: id, name: '', isPrivate: true, isDm: true, topic: null, memberIds: [myId, accountId]);
@@ -229,8 +387,183 @@ class AppState extends ChangeNotifier {
     return id;
   }
 
+  /// 채널 명단 캐시(`GET /channels/:id/members`). 멤버 이벤트가 오면 그 채널 것을 버린다.
+  final Map<String, List<ChannelMember>> channelMembers = {};
+
+  /// 채널 행을 넣거나 바꾼다. DM 은 건드리지 않는다 — DM 이름은 상대로 짓고 `channel.*` 이벤트로 오지 않는다.
+  void _upsertChannel(ChannelRow row) {
+    if (row.isDm) return;
+    final i = channels.indexWhere((c) => c.id == row.id);
+    if (i >= 0) {
+      channels[i] = row;
+    } else {
+      channels.add(row);
+    }
+    notifyListeners();
+  }
+
+  /// 채널 만들기 — 만든 뒤 [memberIds] 를 차례로 넣는다(서버에 「만들며 넣기」가 없다, 데스크톱 초대와 같은 길).
+  /// 채널은 만들어졌는데 몇 명이 실패하면 그 id 들을 돌려준다 — 채널을 되돌리지 않는다(화면이 알린다).
+  /// 기다리는 사이 커뮤니티가 바뀌었으면 옛 커뮤니티 채널을 새 목록에 붙이지 않는다(`openDmWith` 와 같은 규칙).
+  Future<({ChannelRow channel, List<String> failedMemberIds})?> createChannel({
+    required String name,
+    String? topic,
+    required bool isPrivate,
+    List<String> memberIds = const [],
+  }) async {
+    final api = _api!;
+    final gen = _generation;
+    final row = await api.createChannel(name: name, topic: topic, isPrivate: isPrivate);
+    if (gen != _generation) return null;
+    _upsertChannel(row);
+    final failed = <String>[];
+    for (final id in memberIds) {
+      if (id == me?.id) continue;
+      try {
+        channelMembers[row.id] = await api.addChannelMember(row.id, id);
+      } on Object {
+        failed.add(id);
+      }
+      if (gen != _generation) return null;
+    }
+    return (channel: row, failedMemberIds: failed);
+  }
+
+  /// 이름·주제·보관을 고친다. 바뀐 것만 넘긴다(호출부 몫). 응답 행으로 목록을 바로 고친다 — 이벤트가 늦어도.
+  Future<void> updateChannel(String id, {String? name, String? topic, bool? archived}) async {
+    final gen = _generation;
+    final row = await _api!.updateChannel(id, name: name, topic: topic, archived: archived);
+    if (gen != _generation) return;
+    _upsertChannel(row);
+  }
+
+  Future<List<ChannelMember>> loadChannelMembers(String channelId) async {
+    final gen = _generation;
+    final list = await _api!.channelMembers(channelId);
+    if (gen == _generation) {
+      channelMembers[channelId] = list;
+      notifyListeners();
+    }
+    return list;
+  }
+
+  Future<void> addChannelMember(String channelId, String accountId) async {
+    final gen = _generation;
+    final list = await _api!.addChannelMember(channelId, accountId);
+    if (gen != _generation) return;
+    channelMembers[channelId] = list;
+    notifyListeners();
+  }
+
+  /// 멤버 빼기 — 나 자신이면 나가기다. 목록에서 채널이 빠지는지는 서버가 `channel.deleted` 로 알린다
+  /// (비공개 채널만 빠진다 — 공개 채널은 멤버가 아니어도 목록에 있다).
+  Future<void> removeChannelMember(String channelId, String accountId) async {
+    final gen = _generation;
+    await _api!.removeChannelMember(channelId, accountId);
+    if (gen != _generation) return;
+    final cached = channelMembers[channelId];
+    if (cached != null) channelMembers[channelId] = cached.where((m) => m.accountId != accountId).toList();
+    notifyListeners();
+  }
+
+  /// 목록에 없는 채널이 DM 인지 알아야 할 때(알림으로 막 생긴 DM 이 들어왔다) `GET /dms` 를 다시 받아
+  /// 새 DM 을 목록에 붙인다. 알림에는 채널 종류가 실려 오지 않는다 — 목록을 다시 받는 것이 유일한 근거다.
+  /// 이미 있는 채널이면 묻지 않는다. 못 받으면 조용히 그대로 둔다(그 채널은 홈 탭에 열린다, 전과 같다).
+  static const dmsRefreshTimeout = Duration(seconds: 2);
+
+  Future<void> refreshDmsFor(String channelId) async {
+    if (channels.any((c) => c.id == channelId)) return;
+    final gen = _generation;
+    final api = _api;
+    if (api == null) return;
+    final List<ChannelRow> rows;
+    try {
+      // 2초 넘게 걸리면 기다리지 않는다(designer #1371 n2-1) — 알림을 누르고 아무것도 안 열린 채 있으면
+      // 사람은 알림이 안 먹혔다고 본다. 넘기면 아래 catch 로 빠져 전처럼 홈 탭에 연다.
+      rows = await api.dms().timeout(dmsRefreshTimeout);
+    } on Object {
+      return;
+    }
+    // 기다리는 사이 커뮤니티가 바뀌었다 — 옛 커뮤니티의 DM 을 새 목록에 붙이지 않는다.
+    if (gen != _generation) return;
+    final myId = me?.id ?? '';
+    var added = false;
+    for (final d in rows) {
+      if (channels.any((c) => c.id == d.id)) continue;
+      channels.add(d.withName(dmTitle(d, myId)));
+      added = true;
+    }
+    if (added) notifyListeners();
+  }
+
+  /// 이 기기에서 이번에 만든 섹션 id. 빈 섹션 안내(「채널을 길게 눌러…」)는 여기 든 섹션에만 선다(designer n7) —
+  /// 서버에서 받아 온 빈 섹션마다 안내가 서면 빈 섹션이 많을 때 시끄럽다. 저장하지 않으니 앱을 다시 열면 사라진다.
+  final Set<String> freshSections = {};
+
   void toggleSection(String key) {
+    if (key.startsWith('sid:')) {
+      final id = key.substring(4);
+      final cur = sections?.where((x) => x.id == id).firstOrNull;
+      if (cur != null) unawaited(setServerSectionCollapsed(id, !cur.collapsed));
+      return;
+    }
     if (!collapsedSections.remove(key)) collapsedSections.add(key);
+    notifyListeners();
+  }
+
+  /// 서버 섹션 접힘을 [collapsed] 로 **정해** 쓴다 — 먼저 그리고(낙관적) 서버에 적는다. 실패하면 되돌린다.
+  /// 이미 그 값이면 아무것도 보내지 않는다. 뒤집기가 아니라 정하기인 이유: 옮기기의 「펼침」 이 뒤집기면
+  /// 그새 펼쳐진 섹션을 도로 접을 수 있다(security 참고).
+  Future<void> setServerSectionCollapsed(String id, bool collapsed) async {
+    final list = sections;
+    final i = list?.indexWhere((x) => x.id == id) ?? -1;
+    if (list == null || i < 0 || list[i].collapsed == collapsed) return;
+    sections = [...list]..[i] = list[i].withCollapsed(collapsed);
+    notifyListeners();
+    try {
+      await _api!.setSectionCollapsed(id, collapsed);
+    } on Object {
+      final now = sections;
+      final j = now?.indexWhere((x) => x.id == id) ?? -1;
+      if (now == null || j < 0) return;
+      sections = [...now]..[j] = now[j].withCollapsed(!collapsed);
+      notifyListeners();
+    }
+  }
+
+  /// 채널을 섹션으로 옮긴다(null 이면 섹션에서 빼기 → 「채널」). 먼저 그리고 서버에 적는다.
+  /// 실패하면 원래 자리로 되돌리고 던진다 — 부른 쪽이 알린다.
+  Future<void> moveChannelToSection(String channelId, String? sectionId) async {
+    final before = channelPrefs[channelId];
+    final name = sectionId == null ? null : sections?.where((x) => x.id == sectionId).firstOrNull?.name;
+    channelPrefs[channelId] = (before ??
+            ChannelPref(channelId: channelId, starred: false, section: null, sortOrder: null, hidden: false))
+        .withSection(sectionId, name);
+    // 접힌 섹션으로 옮기면 펼친다(designer s2) — 아니면 옮긴 채널이 목록에서 말없이 사라진다.
+    if (sectionId != null) unawaited(setServerSectionCollapsed(sectionId, false));
+    notifyListeners();
+    try {
+      await _api!.setChannelSection(channelId, sectionId);
+    } on Object {
+      if (before == null) {
+        channelPrefs.remove(channelId);
+      } else {
+        channelPrefs[channelId] = before;
+      }
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  /// 새 섹션을 만들면서 그 채널을 넣는다(채널 시트의 「새 섹션…」). 같은 이름이 있으면 서버가 409 로 막는다.
+  Future<void> createSectionWith(String name, String channelId) async {
+    final created = await _api!.createSection(name, channelIds: [channelId]);
+    freshSections.add(created.id);
+    sections = [...?sections, created]..sort((a, b) => a.position.compareTo(b.position));
+    final before = channelPrefs[channelId];
+    channelPrefs[channelId] = (before ??
+            ChannelPref(channelId: channelId, starred: false, section: null, sortOrder: null, hidden: false))
+        .withSection(created.id, created.name);
     notifyListeners();
   }
 
@@ -262,6 +595,32 @@ class AppState extends ChangeNotifier {
   /// 스레드 루트 id → 옛 답글을 받는 중. 겹쳐 받지 않는다.
   final Set<String> loadingOlderThread = {};
 
+  /// 스레드 루트 id → **최신 답글이 빠져 있다**(2026-10-06, #1191 후속 d1). 링크·찾기로 옛 답글의 창을
+  /// 받았는데 창이 꽉 차서(limit 만큼) 그 뒤의 답글이 더 있을 수 있고, 손에 든 최신 쪽과도 맞닿지 않은
+  /// 상태다. 화면은 창 아래에 「최신 답글로 ↓」 띠를 세운다 — 없으면 스레드가 거기서 끝난 것처럼 보인다.
+  /// 최신 페이지를 받으면([jumpToLatestReplies]·[catchUp]·창 없는 [openThread]) 지운다.
+  final Set<String> threadTailMissing = {};
+
+  /// 스레드 루트 id → 「최신 답글로 ↓」를 눌러 최신 페이지를 **받는 중**(designer m1). 띠는 스피너로 바뀌고
+  /// 다시 눌리지 않는다. 겹쳐 부르면 한 번만 간다.
+  final Set<String> jumpingToLatest = {};
+
+  /// 스레드 루트 id → 「최신 답글로 ↓」가 **실패했다**(designer m2). 띠가 「못 불러왔다 · 다시 시도」로
+  /// 바뀐다. 다시 눌러 성공하거나 최신 페이지가 어떤 길로든 들어오면 지운다.
+  final Set<String> latestJumpFailed = {};
+
+  /// 스레드 루트 id → 띠가 선 동안([threadTailMissing]) **소켓으로 온 새 답글의 id**. 옛 창 끝에 이어 붙이면 그
+  /// 사이 답글이 빠진 채 새 답글이 서므로 붙이지 않고 여기에 적는다 — 띠가 「최신 답글로 ↓ · 새 답글 n개」로
+  /// 알린다. **수가 아니라 id 집합**인 이유: 같은 글이 두 번 오는 것이 정상 경로다(내 답글은 POST 응답과
+  /// 소켓으로, 재연결 직후는 겹쳐서, 수정은 같은 길로) — 수만 올리면 두 번 센다. 최신 페이지를 받으면
+  /// ([_storeThreadPage]) 그 안에 들어 있으므로 지운다.
+  final Map<String, Set<String>> threadTailNew = {};
+
+  /// 띠가 선 채로 **내가 보낸** 답글의 id(POST 응답에서 적는다). [threadTailNew] 에 세지 않고, 그 뒤 소켓으로
+  /// 다시 와도 세지 않는다 — "새 답글 n개" 는 남이 말한 수다. m3 가 최신으로 옮기기에 실패했을 때만 생기는
+  /// 자리이고, 띠가 「다시 시도」로 남아 있어 거기서 최신으로 가면 내 글이 보인다.
+  final Set<String> _ownTailSent = {};
+
   /// 스레드 루트 id → 옛 답글을 못 받았다. 채널의 [olderFailed] 와 같이 스크롤로는 다시 부르지
   /// 않고 "다시 시도" 를 누를 때만 간다.
   final Set<String> olderThreadFailed = {};
@@ -269,6 +628,9 @@ class AppState extends ChangeNotifier {
   /// 세션 세대. 로그인·로그아웃·다시 들어오기마다 올린다. 받는 데 걸린 사이에 계정이 바뀌면
   /// **그 응답을 버린다** — 안 버리면 옛 계정의 말이 새 계정 화면에 섞인다(security #996).
   int _generation = 0;
+
+  /// 지금 세대. 화면이 쥐고 있다가 늦게 눌린 동작(토스트의 되돌리기)이 다른 계정에 가지 않게 대 본다.
+  int get sessionGeneration => _generation;
 
   /// 스레드 루트 id → 그 스레드를 읽는 상태.
   final Map<String, LoadState> threadLoad = {};
@@ -393,6 +755,25 @@ class AppState extends ChangeNotifier {
 
   ApiClient? get api => _api;
 
+  /// 본문 속 `harkroom://message/<id>` 칩의 미리보기. 세션(서버·로그인)마다 비운다([_resetSession]).
+  late final RefPreviewCache messagePreviews = RefPreviewCache((ids) {
+    final api = _api;
+    if (api == null) return Future.error(StateError('서버 주소가 없다'));
+    return api.messagePreviews(ids);
+  });
+
+  /// 미리보기 캐시를 채운 계정. 다른 계정으로 로그인하면 비운다([_signInWith]). 캐시를 비우는
+  /// [_resetSession] 이 함께 내린다 — `switchTo`·`boot` 로 들어간 계정은 여기 남지 않으므로, 표지만 남으면
+  /// 그 뒤 앞 계정으로 다시 로그인할 때 캐시를 안 비운다(security r2).
+  String? _previewsAccountId;
+
+  /// 본문 속 첨부 id 의 `📎 파일명` 칩 요약.
+  late final RefPreviewCache attachmentPreviews = RefPreviewCache((ids) {
+    final api = _api;
+    if (api == null) return Future.error(StateError('서버 주소가 없다'));
+    return api.attachmentsMeta(ids);
+  });
+
   /// 작성자 id 를 이름으로 푼다. **모르는 id 는 id 를 그대로 보여 준다** — 빈칸을 두면
   /// 말풍선에 작성자가 없어지고, 사람은 누가 말했는지 알 수 없다.
   String displayNameOf(String accountId) =>
@@ -429,6 +810,8 @@ class AppState extends ChangeNotifier {
   void setServer(String url) {
     baseUrl = url;
     _api = _apiFactory(url, null);
+    messagePreviews.clear();
+    attachmentPreviews.clear();
     phase = AppPhase.needsLogin;
     notifyListeners();
   }
@@ -441,9 +824,57 @@ class AppState extends ChangeNotifier {
   Future<void> login(String loginId, String password) async {
     final api = _api;
     if (api == null || baseUrl == null) throw StateError('서버 주소가 없다');
-    final token = await api.login(loginId, password);
+    await _signInWith(await api.login(loginId, password));
+  }
+
+  /// 관리자가 발급한 재설정 코드로 비밀번호를 바꾸고 곧바로 들어간다(스레드 a6017542, 서버 #1409).
+  /// 서버가 0.4.122 보다 옛 판이면 라우트를 부르지 않고 [ResetUnsupported] 를 던진다 — 옛 서버의 404 가
+  /// 「코드가 틀렸다」로 읽히지 않게.
+  Future<void> resetPasswordWithCode(String loginId, String code, String newPassword) async {
+    final api = _api;
+    if (api == null || baseUrl == null) throw StateError('서버 주소가 없다');
+    final version = await api.serverVersion().catchError((Object _) => null);
+    if (version != null && !versionAtLeast(version, passwordResetSince)) throw const ResetUnsupported();
+    await _signInWith(await api.resetPasswordWithCode(loginId, code, newPassword));
+  }
+
+  /// 내게 발급된 재설정 코드 알림(R7). 전부 들고 있고, 화면이 전부 그린다.
+  List<PasswordResetNotice> passwordResetNotices = const [];
+
+  Future<void> _loadPasswordResetNotices() async {
+    final api = _api;
+    if (api == null) return;
+    try {
+      passwordResetNotices = await api.passwordResetNotices();
+    } on Object {
+      // 옛 서버(404)·일시 실패 — 띠를 안 그릴 이유일 뿐이다.
+      passwordResetNotices = const [];
+    }
+    notifyListeners();
+  }
+
+  /// [ids] 는 **화면에 보인 것만**(security #1410 F1). 그 사이 새로 온 알림은 남는다.
+  Future<void> ackPasswordResetNotices(List<String> ids) async {
+    passwordResetNotices = passwordResetNotices.where((n) => !ids.contains(n.id)).toList(growable: false);
+    notifyListeners();
+    try {
+      await _api?.ackPasswordResetNotices(ids);
+    } on Object {
+      // 못 내렸으면 다음 기동에 다시 보인다 — 숨긴 것을 되살리지는 않는다.
+    }
+  }
+
+  Future<void> _signInWith(String token) async {
+    final api = _api!;
     api.token = token;
     final who = await api.me();
+    // 토큰이 끊겨 로그인 화면으로 온 길은 [_resetSession] 을 거치지 않는다 — 같은 서버에 **다른 계정**으로
+    // 들어오면 앞 계정이 보던 미리보기가 남는다(security r1). 계정이 바뀌면 비운다.
+    if (_previewsAccountId != who.id) {
+      messagePreviews.clear();
+      attachmentPreviews.clear();
+    }
+    _previewsAccountId = who.id;
 
     final c = await _remember(StoredCommunity(
       accountId: who.id,
@@ -573,16 +1004,22 @@ class AppState extends ChangeNotifier {
         api.accounts(),
         api.reads(),
         // 선호는 **못 받아도 들어간다** — 홈이 묶이지 않을 뿐 채널은 다 보인다(옛 서버·일시 실패).
-        api.channelPrefs().catchError((Object _) => const <ChannelPref>[]),
+        api.channelPrefsAndSections().catchError(
+            (Object _) => (prefs: const <ChannelPref>[], sections: null as List<ChannelSection>?)),
         // DM 도 못 받으면 채널만으로 들어간다 — DM 탭이 빌 뿐이다.
         api.dms().catchError((Object _) => const <ChannelRow>[]),
       ]);
       // 기다리는 사이 로그아웃했거나 다른 계정으로 들어왔다 — 옛 답을 새 세션에 붓지 않는다.
       if (gen != _generation) return;
+      final prefsAndSections = results[3] as ({List<ChannelPref> prefs, List<ChannelSection>? sections});
       channelPrefs
         ..clear()
-        ..addEntries((results[3] as List<ChannelPref>).map((p) => MapEntry(p.channelId, p)));
+        ..addEntries(prefsAndSections.prefs.map((p) => MapEntry(p.channelId, p)));
+      sections = prefsAndSections.sections == null
+          ? null
+          : ([...prefsAndSections.sections!]..sort((a, b) => a.position.compareTo(b.position)));
       me = who;
+      unawaited(_loadPasswordResetNotices());
       channels
         ..clear()
         ..addAll(results[0] as List<ChannelRow>);
@@ -627,6 +1064,7 @@ class AppState extends ChangeNotifier {
     _openSocket();
     // 부팅을 막지 않는다 — 채널 목록이 먼저 서고 받은 것은 뒤따라 온다.
     unawaited(loadInbox());
+    unawaited(loadSavedSummary());
     _startOtherPolling();
   }
 
@@ -691,15 +1129,16 @@ class AppState extends ChangeNotifier {
       getTicket: () => _api!.wsTicket(),
       connect: _connector,
       onOpen: () {
-        final wasDown = connection == SocketState.reconnecting;
         connection = SocketState.online;
         notifyListeners();
         // **다시 붙으면 빠진 것을 읽는다.** 끊긴 사이의 이벤트는 서버가 다시 보내 주지
         // 않는다 — 안 읽으면 그 사이의 말이 영영 화면에 없다. 처음 붙을 때는 방금 읽었으므로
-        // 하지 않는다.
-        if (wasDown) unawaited(catchUp());
+        // 하지 않는다. 끊긴 적이 있는지는 [connection] 이 아니라 [_missedEvents] 로 본다 — 띠의
+        // 「다시」([reconnectNow])는 상태를 `connecting` 으로 되돌리므로, 상태로 보면 그 길만 따라잡기를 건너뛴다.
+        if (_missedEvents) unawaited(catchUp());
       },
       onDown: (reason) {
+        _missedEvents = true;
         connection =
             reason == WsDownReason.network ? SocketState.reconnecting : SocketState.dead;
         notifyListeners();
@@ -716,8 +1155,8 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 끊긴 사이에 빠진 것을 다시 읽는다: 읽어 둔 채널은 마지막 `seq` 뒤부터, 열어 둔
-  /// 스레드는 통째로, 그리고 안 읽은 수와 인박스.
+  /// 끊긴 사이에 빠진 것을 다시 읽는다: 읽어 둔 채널과 열어 둔 스레드는 최신 페이지로 다시,
+  /// 그리고 안 읽은 수와 인박스.
   ///
   /// 하나가 실패해도 나머지는 읽는다 — 한 채널 때문에 인박스가 낡은 채로 남으면 안 된다.
   Future<void> catchUp() async {
@@ -728,26 +1167,34 @@ class AppState extends ChangeNotifier {
     // N+M+2 왕복이 직렬로 쌓였다 — 왕복 하나가 130~300ms(Cloudflare 해외 PoP 경로)라 열어 둔 것이
     // 열 개면 다시 붙은 뒤 화면이 맞기까지 1.5~3초였다. 각 조회는 서로 다른 자리(채널·스레드·
     // reads)에 쓰므로 어느 것이 먼저 끝나도 결과가 같다. 동시 요청 수는 [catchUpConcurrency] 로 묶는다.
+    _missedEvents = false;
+    // 끊긴 사이 못 받은 미리보기는 다시 묻는다(designer n3 — 한 번 실패하면 세션 내내 「불러오지 못함」이던 것).
+    messagePreviews.retryFailed();
+    attachmentPreviews.retryFailed();
+    // 못 읽은 채널·스레드. 한 번 더 묻고, 그래도 안 되면 다음에 다시 붙을 때 읽게 표시를 남긴다 —
+    // 소켓은 붙어 있어 그 뒤로는 아무도 이 틈을 메우지 않는다.
+    final failed = <Future<void> Function()>[];
+    Future<void> Function() retried(Future<void> Function() job) => () async {
+          try {
+            await job();
+          } on Object {
+            failed.add(job);
+          }
+        };
     final jobs = <Future<void> Function()>[
-      for (final entry in messages.entries.toList())
-        if (entry.value.isNotEmpty)
-          () async {
-            final page = await api.messages(entry.key, since: entry.value.last.seq, limit: 200);
-            if (gen != _generation) return;
-            for (final m in page.messages) {
-              _upsertMessage(m);
-            }
-          },
+      for (final channelId in messages.keys.toList())
+        if (channelLoad[channelId] == LoadState.loaded) retried(() => _resyncChannel(api, channelId, gen)),
       for (final rootId in threads.keys.toList())
         if (_channelOfThread(rootId) case final channelId?)
-          () async {
+          retried(() async {
+            final mark = _liveSeq;
             final page = await api.messages(channelId, thread: rootId, limit: 100);
             if (gen != _generation) return;
             // 최신 페이지로 **통째로 간다**. 밀어 올려 받아 둔 옛 답글은 버리고 `hasMore` 를 다시 세워
             // 다시 밀면 받게 한다 — 남겨 두면 끊긴 사이 지워진 옛 답글이 화면에 남는다(security #1051).
-            _storeThreadPage(rootId, page.messages);
+            _storeThreadPage(rootId, page.messages, mark);
             threadHasMore[rootId] = page.hasMore;
-          },
+          }),
       () async {
         final fresh = await api.reads();
         if (gen != _generation) return;
@@ -756,10 +1203,62 @@ class AppState extends ChangeNotifier {
           ..addEntries(fresh.map((r) => MapEntry(r.channelId, r)));
       },
       loadInbox,
+      loadSavedSummary,
     ];
     await runLimited(jobs, catchUpConcurrency);
     if (gen != _generation) return;
+    if (failed.isNotEmpty) {
+      final again = failed.toList();
+      failed.clear();
+      await runLimited([for (final job in again) retried(job)], catchUpConcurrency);
+      if (gen != _generation) return;
+      if (failed.isNotEmpty) _missedEvents = true;
+    }
     notifyListeners();
+  }
+
+  /// 소켓이 끊긴 적이 있고 그 뒤 따라잡기를 아직 끝내지 못했다. 다음에 붙을 때 [catchUp] 이 돈다.
+  bool _missedEvents = false;
+
+  /// 다시 붙은 뒤 채널 하나를 맞춘다 — **최신 페이지를 다시 받아 손에 든 줄을 갈아 끼운다.**
+  ///
+  /// 전에는 손에 든 마지막 줄 뒤(`since`)만 물었다. 그러면 (1) 이미 실린 줄에 끊긴 사이 붙은 반응·
+  /// 스레드 상태·답글 수는 영영 오지 않고, (2) 따라잡기보다 먼저 더 새 줄이 실리면(내 글의 응답·다시 붙은
+  /// 소켓의 첫 이벤트) 커서가 그 줄로 건너뛰어 사이의 답글까지 빠진다 — 채널 화면에 「답글 n개」 줄과
+  /// 이모지가 안 섰다(2026-11-24). 열어 둔 스레드를 통째로 다시 받는 것과 같은 규칙이다.
+  ///
+  /// 페이지보다 오래된 줄(위로 밀어 받아 둔 것)은 페이지와 맞닿아 있을 때만 남긴다. 사이가 떴으면 버리고
+  /// `hasMore` 를 다시 세운다 — 남기면 그 틈을 받았다고 거짓말하게 된다. 페이지가 채널의 전부면(`hasMore`
+  /// 거짓) 그보다 오래된 줄은 서버에 없는 줄이다.
+  Future<void> _resyncChannel(ApiClient api, String channelId, int gen) async {
+    final mark = _liveSeq;
+    final page = await api.messages(channelId, limit: channelPageSize);
+    if (gen != _generation) return;
+    final held = messages[channelId];
+    if (held == null || channelLoad[channelId] != LoadState.loaded) return;
+    final rows = _pageRows(page.messages, mark);
+    final ids = {for (final m in page.messages) m.id};
+    final live = _liveAfter(mark, ids, (m) => m.channelId == channelId).toList();
+    rows.addAll(live);
+    // 페이지를 보낸 뒤 실시간으로 온 답글은 페이지의 루트 답글 수에 없다 — 실시간 쪽이 올려 둔 수를 페이지가
+    // 되돌리지 않게 다시 센다. 루트가 그 뒤 실시간으로 바뀌었으면 손에 든 줄을 쓰므로 이미 세어져 있다.
+    for (final reply in live) {
+      final rootId = reply.threadRootId;
+      if (rootId == null || reply.kind == MessageKind.progress || reply.kind == MessageKind.wake) continue;
+      if ((_liveTouched[rootId] ?? 0) > mark) continue;
+      final at = rows.indexWhere((m) => m.id == rootId);
+      if (at >= 0) rows[at] = rows[at].withReplyCount((rows[at].replyCount ?? 0) + 1);
+    }
+    final pageMin = page.messages.isEmpty ? null : page.messages.map((m) => m.seq).reduce(min);
+    final touches = pageMin != null && page.hasMore && held.any((m) => m.seq >= pageMin);
+    if (touches) {
+      final have = {for (final m in rows) m.id};
+      rows.addAll(held.where((m) => m.seq < pageMin && !have.contains(m.id)));
+    } else {
+      channelHasMore[channelId] = page.hasMore;
+      olderFailed.remove(channelId);
+    }
+    messages[channelId] = rows..sort((a, b) => a.seq.compareTo(b.seq));
   }
 
   /// 다시 붙은 뒤 따라잡기에서 동시에 내보내는 요청 수 상한. 브라우저의 호스트당 연결 수(6~8)와
@@ -790,24 +1289,93 @@ class AppState extends ChangeNotifier {
   void applyEvent(Map<String, Object?> event) {
     switch (event['type']) {
       case 'message.created':
-      case 'message.updated':
         final raw = event['message'];
         if (raw is! Map) return;
         _upsertMessage(MessageRow.fromJson(Map<String, Object?>.from(raw)));
+      case 'message.updated':
+        final raw = event['message'];
+        if (raw is! Map) return;
+        var row = MessageRow.fromJson(Map<String, Object?>.from(raw));
+        // 고친 글 이벤트에는 `uiState` 칸이 없다(s290 서버) — 칸 없음은 「꺼짐」이 아니므로 앞 행의 ✓ 상태를 지킨다.
+        if (!raw.containsKey('uiState')) {
+          final prev = _findMessage(row.channelId, row.id) ?? _liveRows[row.id];
+          if (prev?.uiState != null) row = row.withUiState(prev!.uiState);
+        }
+        _upsertMessage(row);
+        messagePreviews.evict(row.id);
       case 'message.deleted':
         final channelId = event['channelId'];
         final messageId = event['messageId'];
         if (channelId is! String || messageId is! String) return;
-        messages[channelId]?.removeWhere((m) => m.id == messageId);
-        notifyListeners();
+        _removeMessage(channelId, messageId);
+        messagePreviews.evict(messageId);
+      case 'saved.changed':
+        _applySavedChanged(event);
       case 'inbox.updated':
-        // 서버는 "바뀌었다"만 알린다 — 무엇이 바뀌었는지는 싣지 않는다. 한 건을
-        // 끼워 넣으면 그 사이 다른 기기에서 읽은 것이 화면에서 되살아나므로,
-        // **목록을 다시 읽는다**(데스크탑의 같은 판단).
-        unawaited(loadInbox());
+        // 서버는 "바뀌었다"만 알린다. 전에는 그때마다 inbox **전체**(읽은 것까지 수천 줄)를 다시 읽었다.
+        // 이제 마지막 줄 **뒤에 생긴 것만** 받아 합친다(2026-10-12 inbox 호출 설계 A, 소유자 승인).
+        // 대가: 다른 기기에서 읽은 옛 줄의 읽음 표시는 다음 전체 읽기(시작·따라잡기·당겨서 새로고침)
+        // 때 맞춰진다.
+        unawaited(loadInboxNew());
       case 'reaction.added':
       case 'reaction.removed':
         _applyReactionDelta(event);
+      case 'message.ui_state':
+        // Checklist 한 칸의 ✓ — 리액션처럼 델타로 온다. 채널 id 가 없으니 들고 있는 모든 목록에서 찾는다.
+        final messageId = event['messageId'];
+        final componentId = event['componentId'];
+        final itemId = event['itemId'];
+        final checked = event['checked'];
+        final actorId = event['actorId'];
+        final updatedAt = event['updatedAt'];
+        if (messageId is! String ||
+            componentId is! String ||
+            itemId is! String ||
+            checked is! bool ||
+            actorId is! String ||
+            updatedAt is! String) {
+          return;
+        }
+        applyUiCheck(messageId,
+            componentId: componentId, itemId: itemId, checked: checked, actorId: actorId, updatedAt: updatedAt);
+      case 'thread.status':
+        // 스레드 상태가 바뀌었다 — 리액션 칸은 리액션 이벤트로 따로 오고, 이것은 그 칸이 상태 칸인지만 알린다.
+        final channelId = event['channelId'];
+        final rootId = event['rootId'];
+        if (channelId is! String || rootId is! String) return;
+        _applyThreadStatus(channelId, rootId, ThreadStatusMark.fromJson(event['statusReaction']));
+      case 'thread.turns.changed':
+        // 값 없는 신호다. 그 스레드를 보고 있는 화면(「내가 시킨 일」 줄)만 다시 읽는다.
+        final rootId = event['rootId'];
+        if (rootId is String) _threadTurns.add(rootId);
+      case 'thread.plan.changed':
+        // 계획판. 칩은 이벤트 값 그대로(청중 기준). 판은 여기서 받지 않는다 — 루트 행 rev 가 바뀌면 띠가 받는다(데스크톱 R1).
+        final channelId = event['channelId'];
+        final rootId = event['rootId'];
+        if (channelId is! String || rootId is! String) return;
+        _applyThreadPlan(channelId, rootId, event['rev'], event['progress']);
+      case 'thread.title.changed':
+        // 스레드 제목(사람·에이전트 두 칸). null 이면 둘 다 비었다 — 자동 제목으로 돌아간다.
+        final channelId = event['channelId'];
+        final rootId = event['rootId'];
+        if (channelId is! String || rootId is! String) return;
+        _applyThreadTitle(channelId, rootId, ThreadTitle.fromJson(event['title']));
+      case 'avatar.changed':
+        // 다른 기기(데스크톱)에서 사진을 바꾸면 여기로 온다. 이것을 안 받으면 앱을 다시 켤 때까지 옛 사진(또는 글자)이다.
+        final id = event['accountId'];
+        final att = event['avatarAttachmentId'];
+        if (id is! String || (att != null && att is! String)) return;
+        final existing = accounts[id];
+        if (existing == null) return;
+        accounts[id] = AccountView(
+          id: existing.id,
+          handle: existing.handle,
+          displayName: existing.displayName,
+          isAgent: existing.isAgent,
+          isDisabled: existing.isDisabled,
+          avatarAttachmentId: att as String?,
+        );
+        notifyListeners();
       case 'account.handle_changed':
         final id = event['accountId'];
         final handle = event['newHandle'];
@@ -822,6 +1390,34 @@ class AppState extends ChangeNotifier {
           isDisabled: existing.isDisabled,
           avatarAttachmentId: existing.avatarAttachmentId,
         );
+        notifyListeners();
+      case 'grant.changed':
+        // 역할·전역 권한이 바뀌었다(서버 `grantRoutes.ts` — grant 주기·거두기·역할 변경이 모두 이 신호다).
+        // **나**면 `/auth/me` 를 다시 읽는다(데스크톱 `controller.ts` 와 같다) — 안 읽으면 admin 이 되거나
+        // 풀린 사람이 앱을 껐다 켤 때까지 옛 역할로 손잡이(남의 글 지우기 등)를 그린다.
+        final id = event['accountId'];
+        if (id is! String || id != me?.id) return;
+        unawaited(_refreshMe());
+      case 'channel.created':
+      case 'channel.updated':
+        // 남이 만들거나 고친 채널(또는 나를 넣어 목록에 새로 생긴 채널). 이것을 안 받으면 앱을 다시 켤 때까지
+        // 목록·이름·보관 상태가 옛것이다(데스크톱 `controller.ts` 와 같은 두 이벤트).
+        final raw = event['channel'];
+        if (raw is! Map) return;
+        _upsertChannel(ChannelRow.fromJson(Map<String, Object?>.from(raw)));
+      case 'channel.deleted':
+        // 지워졌거나 내가 더는 볼 수 없게 됐다(비공개화·내보내짐) — 그 사람에게는 사라진 것이다.
+        final id = event['channelId'];
+        if (id is! String) return;
+        channelMembers.remove(id);
+        final before = channels.length;
+        channels.removeWhere((c) => c.id == id && !c.isDm);
+        if (channels.length != before) notifyListeners();
+      case 'channel.member_added':
+      case 'channel.member_removed':
+        // 명단은 화면을 열 때 받는다 — 들고 있던 것은 버리고 다음에 다시 읽게 한다(낡은 명단을 그리지 않는다).
+        final id = event['channelId'];
+        if (id is! String || channelMembers.remove(id) == null) return;
         notifyListeners();
       case 'thread.agent_model.changed':
         final rootId = event['threadRootId'];
@@ -839,6 +1435,178 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// 내 계정(`/auth/me`)을 다시 읽는다 — 역할·권한이 바뀐 뒤(`grant.changed`).
+  ///
+  /// 기다리는 사이 로그아웃했거나 커뮤니티를 옮겼으면 옛 답을 새 세션에 붓지 않는다. 못 읽으면 이전 값을
+  /// 둔다 — 다음 시작 때 다시 읽힌다(한 번 실패했다고 `me` 를 지우면 화면이 로그아웃처럼 보인다).
+  Future<void> _refreshMe() async {
+    final gen = _generation;
+    final api = _api;
+    if (api == null) return;
+    final MeView who;
+    try {
+      who = await api.me();
+    } on Object {
+      return;
+    }
+    if (gen != _generation || who.id != me?.id) return;
+    me = who;
+    notifyListeners();
+  }
+
+  /// 루트의 스레드 상태를 갈아 끼운다. 모르는 루트는 버린다(다음에 읽을 때 서버가 함께 준다).
+  void _applyThreadPlan(String channelId, String rootId, Object? rev, Object? progress) {
+    _touch(rootId);
+    final mark = PlanProgressMark.fromEvent(rev, progress);
+    if (rev == null) {
+      // 지워졌으면 들고 있던 판도 버린다(R3) — 다시 세운 판(rev 1)을 옛 판이 가리지 않게. 오던 응답도 무효로 한다.
+      threadPlans.remove(rootId);
+      threadPlanFailed.remove(rootId);
+      _threadPlanReq[rootId] = (_threadPlanReq[rootId] ?? 0) + 1;
+    }
+    for (final list in [messages[channelId], ...threads.values]) {
+      if (list == null) continue;
+      final idx = list.indexWhere((m) => m.id == rootId);
+      if (idx >= 0) list[idx] = list[idx].withPlanProgress(mark?.keepUndisposed(list[idx].planProgress));
+    }
+    final root = threadRoots[rootId];
+    if (root != null && root.channelId == channelId) threadRoots[rootId] = root.withPlanProgress(mark?.keepUndisposed(root.planProgress));
+    notifyListeners();
+  }
+
+  /// 스레드 응답의 루트가 채널 줄과 같은 사실을 보게 한다 — 스레드 화면은 채널 줄을 먼저 읽는다.
+  void _syncRootPlan(MessageRow root) {
+    if (!root.planProgressKnown) return;
+    final list = messages[root.channelId];
+    if (list == null) return;
+    final idx = list.indexWhere((m) => m.id == root.id);
+    if (idx >= 0) list[idx] = list[idx].withPlanProgress(root.planProgress).withThreadTitle(root.threadTitle);
+  }
+
+  /// 루트의 스레드 제목을 갈아 끼운다(`thread.title.changed`·고치기 응답). 모르는 루트는 버린다.
+  void _applyThreadTitle(String channelId, String rootId, ThreadTitle? title) {
+    _touch(rootId);
+    for (final list in [messages[channelId], ...threads.values]) {
+      if (list == null) continue;
+      final idx = list.indexWhere((m) => m.id == rootId);
+      if (idx >= 0) list[idx] = list[idx].withThreadTitle(title);
+    }
+    final root = threadRoots[rootId];
+    if (root != null && root.channelId == channelId) threadRoots[rootId] = root.withThreadTitle(title);
+    notifyListeners();
+  }
+
+  /// 사람이 스레드 제목을 정한다. 빈 글자면 비운다(자동 제목으로). 받은 값을 바로 싣는다 — 실패는 던진다.
+  /// 답을 기다리는 사이 커뮤니티가 바뀌었으면 버린다.
+  Future<void> setThreadTitle(String channelId, String rootId, String title) async {
+    final gen = _generation;
+    final next = await _api!.setThreadTitle(rootId, title);
+    if (gen != _generation) return;
+    _applyThreadTitle(channelId, rootId, next);
+  }
+
+  /// 사람이 정한 제목을 비워 자동 제목으로 돌아간다. 실패는 던진다.
+  Future<void> clearThreadTitle(String channelId, String rootId) async {
+    final gen = _generation;
+    final next = await _api!.clearThreadTitle(rootId);
+    if (gen != _generation) return;
+    _applyThreadTitle(channelId, rootId, next);
+  }
+
+  /// 앞 행의 계획 진행률을 지킨다 — `planProgress` 키가 없는 응답(실시간·POST·PATCH)은 「모른다」이지 「없다」가 아니다
+  /// (데스크톱 `keepThreadFacts`). 키가 있으면 null 이어도 그 값이 맞다.
+  /// 키는 있는데 멈춤 수만 없는 응답(쓰기 응답)은 같은 판이면 앞 행의 수를 지킨다.
+  MessageRow _keepPlan(MessageRow? prev, MessageRow next) {
+    if (prev == null || !prev.planProgressKnown) return next;
+    // 제목 칸도 같은 목록 행에만 실린다 — 칸 없음이 「모른다」인 행은 앞 행의 제목을 지킨다.
+    if (!next.planProgressKnown) return next.withPlanProgress(prev.planProgress).withThreadTitle(prev.threadTitle);
+    final mark = next.planProgress;
+    final kept = mark?.keepUndisposed(prev.planProgress);
+    return identical(kept, mark) ? next : next.withPlanProgress(kept);
+  }
+
+  void _applyThreadStatus(String channelId, String rootId, ThreadStatusMark? status) {
+    _touch(rootId);
+    for (final list in [messages[channelId], ...threads.values]) {
+      if (list == null) continue;
+      final idx = list.indexWhere((m) => m.id == rootId);
+      if (idx < 0) continue;
+      list[idx] = list[idx].withStatus(status);
+      notifyListeners();
+    }
+    final root = threadRoots[rootId];
+    if (root != null && root.channelId == channelId) {
+      threadRoots[rootId] = root.withStatus(status);
+      notifyListeners();
+    }
+  }
+
+  /// 담기·빼기·상태 바뀜(#219) — 서버는 **내 소켓에만** 보낸다. 다른 기기(데스크톱)에서 담은 것이 폰의
+  /// 표식·카드 숫자·열어 둔 목록에 바로 서게 한다.
+  ///
+  /// 표식(`savedIds`)은 이벤트대로 바로 고치고, 숫자와 목록은 **서버에서 다시 읽는다** — 이벤트에는 줄을
+  /// 그릴 본문이 없다. 내가 이 기기에서 한 일도 메아리로 돌아오지만, 다시 읽어도 결과가 같다(목록은 다시
+  /// 읽는 동안 그대로 서 있어 깜빡이지 않는다).
+  void _applySavedChanged(Map<String, Object?> event) {
+    final messageId = event['messageId'];
+    final accountId = event['accountId'];
+    if (messageId is! String) return;
+    // 남의 이벤트는 오지 않지만, 온다면 내 표식을 건드리지 않는다.
+    if (accountId is String && me != null && accountId != me!.id) return;
+    final state = event['state'];
+    if (state == null) {
+      savedIds.remove(messageId);
+      for (final list in saved.values) {
+        list.removeWhere((e) => e.messageId == messageId);
+      }
+    } else {
+      savedIds.add(messageId);
+    }
+    notifyListeners();
+    unawaited(loadSavedSummary());
+    for (final s in SavedState.values) {
+      if (savedLoad[s] == LoadState.loaded) unawaited(loadSaved(s));
+    }
+  }
+
+  /// Checklist ✓ 하나를 들고 있는 행에 적는다(`message.ui_state` 이벤트, ui-check 응답). 모르는 글이면 버린다 —
+  /// 나중에 읽을 때 서버가 `uiState` 를 함께 준다. 더 늦은 시각의 값이 이미 있으면 덮지 않는다(이벤트·응답 순서가 바뀌어도).
+  void applyUiCheck(
+    String messageId, {
+    required String componentId,
+    required String itemId,
+    required bool checked,
+    required String actorId,
+    required String updatedAt,
+  }) {
+    MessageRow patch(MessageRow m) {
+      final comp = m.uiState?[componentId];
+      final held = comp is Map ? comp[itemId] : null;
+      final heldAt = held is Map ? DateTime.tryParse('${held['updatedAt']}') : null;
+      final at = DateTime.tryParse(updatedAt);
+      if (heldAt != null && at != null && heldAt.isAfter(at)) return m;
+      return m.withUiCheck(
+          componentId: componentId, itemId: itemId, checked: checked, actorId: actorId, updatedAt: updatedAt);
+    }
+
+    var changed = false;
+    for (final list in [...messages.values, ...threads.values]) {
+      final idx = list.indexWhere((m) => m.id == messageId);
+      if (idx < 0) continue;
+      list[idx] = patch(list[idx]);
+      changed = true;
+    }
+    final root = threadRoots[messageId];
+    if (root != null) {
+      threadRoots[messageId] = patch(root);
+      changed = true;
+    }
+    if (changed) {
+      _touch(messageId);
+      notifyListeners();
+    }
+  }
+
   /// 리액션은 **델타로 온다** — 메시지 전체를 다시 싣지 않는다. 한 번 누를 때마다
   /// 본문이 오가는 것을 막으려는 서버의 결정이고, 받는 쪽도 그 모양대로 고쳐야 한다.
   ///
@@ -853,6 +1621,7 @@ class AppState extends ChangeNotifier {
       return;
     }
     final added = event['type'] == 'reaction.added';
+    _touch(messageId);
 
     for (final list in [messages[channelId], ...threads.values]) {
       if (list == null) continue;
@@ -868,12 +1637,69 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /*
+    페이지는 **보낸 순간의 스냅숏**이다. 늦게 도착하면 그 사이 실시간으로 바뀐 행을 옛것으로 되돌린다
+    (2026-10-24 답한 선택 카드가 다시 열린 사고 — 5.3초 걸린 스레드 페이지가 답 1초 뒤에 도착해 카드를 덮었고,
+    다시 누르면 409 만 돌아왔다). 그래서 행마다 마지막 실시간 갱신 차례를 적어 두고, 페이지는 보내기 **직전**의
+    차례([_liveSeq])를 들고 가서 그 뒤에 바뀐 행은 덮지 않는다. 데스크톱 `appStore.upsertMessages(asOf)` 와 같은 규칙.
+  */
+  int _liveSeq = 0;
+  final Map<String, int> _liveTouched = {};
+
+  /// 실시간으로 마지막에 받은 행. 그 행을 담을 목록이 아직 없을 때(채널을 읽는 중·인박스에서 답함) 늦은 페이지
+  /// 대신 이것을 쓴다. 값이 `null` 이면 지워졌다.
+  final Map<String, MessageRow?> _liveRows = {};
+
+  void _touch(String id) => _liveTouched[id] = ++_liveSeq;
+
+  /// 페이지 행 하나를 무엇으로 담을지. 페이지를 보낸 뒤([asOf]) 실시간으로 바뀐 행이면 지금 손에 든 것을
+  /// 쓰고, 그 사이 지워졌으면 `null`(되살리지 않는다). 그 뒤의 변화는 이벤트로 온다.
+  MessageRow? _fromPage(MessageRow row, int asOf) {
+    if ((_liveTouched[row.id] ?? 0) <= asOf) return row;
+    // 실시간으로 더 새 행을 들고 있으면 그것이 맞다. 다만 그 행에 비어 오는 계획 진행률은 페이지 것으로 채운다.
+    final held = _findMessage(row.channelId, row.id);
+    if (held != null) return _keepPlan(row, held);
+    if (_liveRows.containsKey(row.id)) {
+      final live = _liveRows[row.id];
+      return live == null ? null : _keepPlan(row, live);
+    }
+    return row;
+  }
+
+  List<MessageRow> _pageRows(Iterable<MessageRow> page, int asOf) => [
+        for (final m in page) ?_fromPage(m, asOf),
+      ];
+
+  /// 페이지를 보낸 뒤([asOf]) 실시간으로 들어와 그 페이지에는 없는 행. 페이지로 목록을 **갈아 끼울 때** 같이
+  /// 담는다 — 안 담으면 받는 사이 온 새 글이 사라진다.
+  Iterable<MessageRow> _liveAfter(int asOf, Set<String> pageIds, bool Function(MessageRow) where) sync* {
+    for (final e in _liveRows.entries) {
+      final row = e.value;
+      if (row == null || pageIds.contains(e.key)) continue;
+      if ((_liveTouched[e.key] ?? 0) > asOf && where(row)) yield _findMessage(row.channelId, row.id) ?? row;
+    }
+  }
+
   /// 같은 메시지가 두 번 와도 한 줄로 남는다.
   ///
   /// 두 번 오는 것은 **정상 경로**다: 내가 올린 메시지는 POST 응답으로 한 번, 소켓으로 또
   /// 한 번 온다. 재연결 직후에도 겹칠 수 있다. `seq` 가 채널 안에서 유일하므로 그것으로
   /// 가려내고, 이미 있으면 **덮어쓴다**(수정·리액션이 그 경로로 온다).
-  void _upsertMessage(MessageRow message) {
+  ///
+  /// [asOf] 는 **페이지 조회**가 줄 때만 쓴다 — 그 조회를 보낸 순간의 [_liveSeq] 다([_fromPage]).
+  /// 없으면 실시간 쓰기(소켓·내 동작의 응답)다 — 그 행의 갱신 차례를 올린다.
+  void _upsertMessage(MessageRow message, {int? asOf}) {
+    if (asOf == null) {
+      _touch(message.id);
+      if (message.isThreadRoot) {
+        message = _keepPlan(_findMessage(message.channelId, message.id) ?? _liveRows[message.id], message);
+      }
+      _liveRows[message.id] = message;
+    } else {
+      final row = _fromPage(message, asOf);
+      if (row == null) return;
+      message = row;
+    }
     // 스레드 답글이면 그 스레드에도 넣는다. **둘 다 갱신해야 한다** — 채널 화면의
     // 요약(답글 수)과 열려 있는 스레드가 같은 사실을 봐야 하기 때문이다.
     final rootId = message.threadRootId;
@@ -888,6 +1714,14 @@ class AppState extends ChangeNotifier {
         final at = replies.indexWhere((m) => m.seq == message.seq);
         if (at >= 0) {
           replies[at] = message;
+        } else if (threadTailMissing.contains(rootId)) {
+          // 옛 답글 창을 보는 중이다 — 끝에 이어 붙이면 그 사이 답글이 빠진 채 새 답글이 선다. 붙이지 않고
+          // 세기만 한다. 띠가 알리고, 최신 페이지로 가면 거기 들어 있다. `progress`·`wake` 는 답글로 안 센다.
+          if (message.kind != MessageKind.progress &&
+              message.kind != MessageKind.wake &&
+              !_ownTailSent.contains(message.id)) {
+            threadTailNew.putIfAbsent(rootId, () => {}).add(message.id);
+          }
         } else {
           replies.add(message);
           replies.sort((a, b) => a.seq.compareTo(b.seq));
@@ -925,6 +1759,66 @@ class AppState extends ChangeNotifier {
 
   // ── 받은 것 ───────────────────────────────────────────────────────────
 
+  // ── 에이전트 탭(S7) ─────────────────────────────────────────────────────
+
+  final List<AgentActivity> agentActivity = [];
+  final List<AgentWake> agentWakes = [];
+  LoadState agentsLoad = LoadState.loading;
+
+  final _threadTurns = StreamController<String>.broadcast();
+
+  /// 도는 턴이 생기거나 사라진 스레드의 뿌리 id.
+  Stream<String> get threadTurnsChanged => _threadTurns.stream;
+
+  /// 볼 수 있는 채널에서 도는 턴 전부. 못 읽으면 null — 「없다」와 가른다.
+  Future<List<AgentActivity>?> visibleTurns() async {
+    final gen = _generation;
+    try {
+      final got = await _api?.agentActivity();
+      return gen == _generation ? got : null;
+    } on Object {
+      return null;
+    }
+  }
+
+  /// 내가 시킨 턴을 멈추게 한다. 실패는 그대로 던진다 — 까닭은 줄이 말한다.
+  Future<void> stopRequestedTurn(String sessionId) async {
+    final api = _api;
+    if (api == null) throw NetworkError('not connected');
+    await api.stopAgentSession(sessionId);
+  }
+
+  /// 에이전트 탭을 채운다. 소켓이 알려 주지 않으므로 **탭을 열 때와 당겨 새로 고칠 때** 읽는다.
+  Future<void> loadAgents() async {
+    final api = _api;
+    if (api == null) return;
+    if (agentsLoad != LoadState.loaded) {
+      agentsLoad = LoadState.loading;
+      notifyListeners();
+    }
+    final gen = _generation;
+    try {
+      final got = await Future.wait([api.agentActivity(), api.agentWakes()]);
+      if (gen != _generation) return;
+      agentActivity
+        ..clear()
+        ..addAll(got[0] as List<AgentActivity>);
+      agentWakes
+        ..clear()
+        ..addAll(got[1] as List<AgentWake>);
+      agentsLoad = LoadState.loaded;
+    } on Object catch (e) {
+      if (gen != _generation) return;
+      failures['agents'] = LoadFailure.of(e);
+      if (agentsLoad != LoadState.loaded) agentsLoad = LoadState.failed;
+    }
+    notifyListeners();
+  }
+
+  /// inbox 줄 id → 읽은 차례. [loadInbox] 가 제 요청보다 늦게 읽은 줄을 가려낸다.
+  final Map<int, int> _inboxReadAt = {};
+  int _inboxReadTick = 0;
+
   Future<void> loadInbox() async {
     final api = _api;
     if (api == null) return;
@@ -935,6 +1829,7 @@ class AppState extends ChangeNotifier {
       notifyListeners();
     }
     final gen = _generation;
+    final tick = _inboxReadTick;
     try {
       final entries = await api.inbox();
       // 로그인 직후 로그아웃하고 다른 계정으로 들어왔을 때, 옛 계정의 인박스가 늦게 와서
@@ -942,7 +1837,10 @@ class AppState extends ChangeNotifier {
       if (gen != _generation) return;
       inbox
         ..clear()
-        ..addAll(entries);
+        // 이 요청을 보낸 **뒤에** 읽은 줄은 응답이 아직 안 읽음이라 해도 읽음으로 둔다 — 안 그러면 채널을
+        // 열어 줄인 배지가 늦은 응답에 되살아난다(알림을 눌러 앱에 돌아올 때가 그렇다).
+        ..addAll(entries.map((e) =>
+            e.isUnread && (_inboxReadAt[e.id] ?? -1) > tick ? e.withReadAt(DateTime.now().toUtc().toIso8601String()) : e));
       inboxLoad = LoadState.loaded;
     } on Object catch (e) {
       if (gen != _generation) return;
@@ -953,34 +1851,246 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 한 줄을 읽음으로 만든다.
+  /// [inbox] 의 마지막 줄 뒤에 생긴 것만 받아 합친다(`inbox.updated`). 아직 한 번도 못 읽었으면 전체를 읽는다.
+  ///
+  /// **id 로 합친다** — 같은 id 면 새 것으로 바꾸고, 새 id 는 더한 뒤 id 순으로 둔다. 옛 서버는 `since` 를 몰라
+  /// 전체를 주는데, 그때도 이 합치기가 전체 읽기와 같은 결과를 낸다(지워진 줄만 남는다 — 다음 전체 읽기에서 걷힌다).
+  Future<void> loadInboxNew() async {
+    final api = _api;
+    if (api == null) return;
+    if (inboxLoad != LoadState.loaded) return loadInbox();
+    final gen = _generation;
+    final since = inbox.isEmpty ? 0 : inbox.map((e) => e.id).reduce((a, b) => a > b ? a : b);
+    try {
+      final fresh = await api.inbox(since: since);
+      if (gen != _generation) return;
+      if (fresh.isEmpty) return;
+      final byId = {for (final e in inbox) e.id: e};
+      for (final e in fresh) {
+        byId[e.id] = e;
+      }
+      final merged = byId.values.toList()..sort((a, b) => a.id.compareTo(b.id));
+      inbox
+        ..clear()
+        ..addAll(merged);
+    } on Object catch (e) {
+      if (gen != _generation) return;
+      // 보이는 목록은 그대로 둔다(`loadInbox` 와 같은 판단).
+      failures['inbox'] = LoadFailure.of(e);
+    }
+    notifyListeners();
+  }
+
+  /// 이 채널로 온 안 읽은 것을 모두 읽음으로 — **채널을 열었을 때** 부른다(데스크톱 `settleReadPosition` 과 같다).
+  /// 채널 읽음(`PUT /channels/:id/read`)은 서버가 inbox 로 옮겨 적지 않으므로, 이것이 없으면 채널을 열어도
+  /// 앱 아이콘 배지([inboxUnread])가 줄지 않는다.
+  Future<void> markChannelInboxRead(String channelId) => markInboxRead([
+        for (final e in inbox)
+          if (e.isUnread && e.channelId == channelId) e.id,
+      ]);
+
+  /// 여러 줄을 읽음으로 만든다.
   ///
   /// **화면을 먼저 고친다** — 눌렀는데 배지가 그대로면 사람은 안 눌린 줄 알고 다시
   /// 누른다. 실패해도 되돌리지 않는다: 사람은 이미 봤고, 되살아나는 배지가 더 이상하다.
   Future<void> markInboxRead(List<int> ids) async {
     if (ids.isEmpty) return;
+    final api = _api;
+    if (api == null) return;
+    final tick = ++_inboxReadTick;
+    for (final id in ids) {
+      _inboxReadAt[id] = tick;
+    }
     final now = DateTime.now().toUtc().toIso8601String();
     for (var i = 0; i < inbox.length; i += 1) {
       final e = inbox[i];
       if (!ids.contains(e.id) || !e.isUnread) continue;
-      inbox[i] = InboxEntry(
-        id: e.id,
-        messageId: e.messageId,
-        reason: e.reason,
-        channelId: e.channelId,
-        authorId: e.authorId,
-        body: e.body,
-        createdAt: e.createdAt,
-        threadRootId: e.threadRootId,
-        readAt: now,
-      );
+      inbox[i] = e.withReadAt(now);
     }
     notifyListeners();
     try {
-      await _api!.markInboxRead(ids);
+      await api.markInboxRead(ids);
     } on Object {
+      ids.forEach(_inboxReadAt.remove);
       // 다음 `loadInbox` 가 서버의 사실로 덮는다.
     }
+  }
+
+  // ── 나중에 볼 메시지(#219) ─────────────────────────────────────────────
+
+  /// 담아 둔 메시지 id(할 것·완료 둘 다). 시트의 「담기/빼기」와 줄 위 표식이 이것을 본다.
+  final Set<String> savedIds = {};
+
+  /// 할 것 개수 — 홈 카드 「저장 N」.
+  int savedOpenCount = 0;
+
+  /// 저장 화면의 두 칸. 화면을 열 때 읽는다(소켓 동기화는 다음 단계).
+  final Map<SavedState, List<SavedEntry>> saved = {SavedState.open: [], SavedState.done: []};
+  final Map<SavedState, LoadState> savedLoad = {SavedState.open: LoadState.loading, SavedState.done: LoadState.loading};
+
+  bool isSaved(String messageId) => savedIds.contains(messageId);
+
+  /// 요약을 다시 받는다. **실패는 조용히 넘긴다** — 표식과 숫자가 낡을 뿐 다른 화면은 멀쩡하고, 다음
+  /// 담기·다시 붙기에서 다시 받는다. 들어갈 때 이것 때문에 막히면 안 된다.
+  Future<void> loadSavedSummary() async {
+    final api = _api;
+    if (api == null) return;
+    final gen = _generation;
+    try {
+      final summary = await api.savedSummary();
+      if (gen != _generation) return;
+      savedIds
+        ..clear()
+        ..addAll(summary.messageIds);
+      savedOpenCount = summary.openCount;
+      notifyListeners();
+    } on Object {
+      // 위 주석.
+    }
+  }
+
+  /// 한 칸을 읽는다. 이미 보이는 목록은 다시 읽는 동안 그대로 둔다(인박스와 같은 판단).
+  Future<void> loadSaved(SavedState state) async {
+    final api = _api;
+    if (api == null) return;
+    // **첫 await 전에 알리지 않는다** — 화면이 그리는 중에 부를 수 있다. 처음 상태가 이미 loading 이라
+    // 다시 시도(failed → loading)일 때만 알린다. 그때는 사람이 누른 뒤라 그리는 중이 아니다.
+    if (savedLoad[state] == LoadState.failed) {
+      savedLoad[state] = LoadState.loading;
+      notifyListeners();
+    }
+    final gen = _generation;
+    _savedReadsInFlight++;
+    try {
+      final entries = await api.savedMessages(state);
+      if (gen != _generation) return;
+      final list = saved[state]!
+        ..clear()
+        ..addAll(entries);
+      // 답을 기다리는 옮기기를 겹친다 — 떠난 줄은 빼고, 들어온 줄은 없으면 끼운다.
+      for (final moved in _savedMoving.values) {
+        if (moved.state == state) {
+          if (!list.any((e) => e.messageId == moved.messageId)) _insertSaved(list, moved);
+        } else {
+          list.removeWhere((e) => e.messageId == moved.messageId);
+        }
+      }
+      savedLoad[state] = LoadState.loaded;
+    } on Object catch (e) {
+      if (gen != _generation) return;
+      failures['saved-${state.name}'] = LoadFailure.of(e);
+      if (savedLoad[state] != LoadState.loaded) savedLoad[state] = LoadState.failed;
+    } finally {
+      // 겹치기를 **마친 뒤에** 끝난 옮기기를 걷는다 — 먼저 걷으면 이 (옛) 목록이 옮긴 줄을 되살린다.
+      if (gen == _generation && --_savedReadsInFlight == 0) {
+        _savedSettled.forEach(_savedMoving.remove);
+        _savedSettled.clear();
+      }
+    }
+    notifyListeners();
+  }
+
+  /// 지금 읽어 둔 칸 중 그 메시지가 있는 칸. 모르면 `null`(칸을 아직 안 읽었거나 담기지 않았다).
+  SavedState? savedStateOf(String messageId) {
+    for (final state in SavedState.values) {
+      if (saved[state]!.any((e) => e.messageId == messageId)) return state;
+    }
+    return null;
+  }
+
+  /// 담는다. 서버가 받은 **뒤에** 표식을 세운다 — 낙관적으로 세웠다 지우면 표식이 깜빡인다.
+  ///
+  /// [restore] 가 done 이면 담은 뒤 완료로 되돌린다 — 완료 칸에서 뺀 것을 「되돌리기」하면 원래 칸으로
+  /// 가야 한다(서버는 새로 담은 행을 할 것으로 만든다, designer #1231 n1). PATCH 까지 끝낸 **뒤에** 목록을
+  /// 다시 읽는다 — 그 사이에 읽으면 할 것 칸에 잠깐 섰다가 사라진다.
+  ///
+  /// 기다리는 사이 계정이 바뀌었으면 화면에 붓지 않는다(security #1231 n1) — 새 계정 화면에 옛 계정의
+  /// 표식이 서면 안 된다.
+  Future<void> saveMessage(String messageId, {SavedState restore = SavedState.open}) async {
+    final gen = _generation;
+    final api = _api!;
+    await api.saveMessage(messageId);
+    if (restore == SavedState.done) await api.setSavedState(messageId, SavedState.done);
+    if (gen != _generation) return;
+    savedIds.add(messageId);
+    notifyListeners();
+    // 숫자와 열어 둔 목록은 서버의 사실로 맞춘다 — 완료에 있던 것을 다시 담으면 할 것으로 돌아간다.
+    unawaited(loadSavedSummary());
+    for (final state in SavedState.values) {
+      if (savedLoad[state] == LoadState.loaded) unawaited(loadSaved(state));
+    }
+  }
+
+  /// 뺀다. 두 칸 어디에 있든 줄을 지운다.
+  Future<void> unsaveMessage(String messageId) async {
+    final gen = _generation;
+    await _api!.unsaveMessage(messageId);
+    if (gen != _generation) return;
+    savedIds.remove(messageId);
+    for (final list in saved.values) {
+      list.removeWhere((e) => e.messageId == messageId);
+    }
+    notifyListeners();
+    unawaited(loadSavedSummary());
+  }
+
+  /// 할 것 ↔ 완료 옮기기: id → 옮겨 간 칸의 모양(state 는 이미 새 칸). [loadSaved] 가 서버가 아직
+  /// 반영하기 전의 목록을 받아도 옮긴 줄이 되살아나거나 사라지지 않게 겹친다. 답이 와도(성공) 그 전에
+  /// 떠난 읽기가 남아 있으면 그 읽기가 옛 목록을 가져오므로, 날아가는 읽기가 없어질 때까지 둔다.
+  final _savedMoving = <String, SavedEntry>{};
+  final _savedSettled = <String>{};
+  var _savedReadsInFlight = 0;
+
+  /// 할 것 ↔ 완료. **줄을 먼저 옮기고**(낙관적) 요청은 뒤에서 보낸다 — 서버 답(~0.4초)을 기다리는 동안
+  /// 줄이 제자리에 서 있었다(데스크톱 #1347 과 같은 동작). 줄마다 따로 돈다 — 연달아 눌러도 서로를
+  /// 기다리지 않는다. 실패하면 **그 줄만** 원래 칸·원래 자리로 되돌리고 던진다(부르는 화면이 알린다).
+  /// 옮긴 칸은 읽어 둔 때만 끼운다 — 안 읽었으면 열 때 서버에서 읽는다.
+  Future<void> setSavedState(String messageId, SavedState next) async {
+    final gen = _generation;
+    final api = _api!;
+    if (_savedMoving.containsKey(messageId)) return;
+    final fromState = next == SavedState.open ? SavedState.done : SavedState.open;
+    final from = saved[fromState]!;
+    final at = from.indexWhere((e) => e.messageId == messageId);
+    SavedEntry? original;
+    if (at >= 0) {
+      original = from.removeAt(at);
+      final moved = original.withState(next);
+      _savedMoving[messageId] = moved;
+      if (savedLoad[next] == LoadState.loaded) _insertSaved(saved[next]!, moved);
+    }
+    final delta = next == SavedState.open ? 1 : -1;
+    savedOpenCount = (savedOpenCount + delta).clamp(0, 1 << 30);
+    notifyListeners();
+    try {
+      await api.setSavedState(messageId, next);
+    } on Object {
+      if (gen != _generation) rethrow;
+      _savedMoving.remove(messageId);
+      _savedSettled.remove(messageId);
+      saved[next]!.removeWhere((e) => e.messageId == messageId);
+      if (original != null && savedLoad[fromState] == LoadState.loaded) {
+        final list = saved[fromState]!..removeWhere((e) => e.messageId == messageId);
+        list.insert(at.clamp(0, list.length), original);
+      }
+      savedOpenCount = (savedOpenCount - delta).clamp(0, 1 << 30);
+      notifyListeners();
+      rethrow;
+    }
+    if (gen != _generation) return;
+    if (_savedReadsInFlight == 0) {
+      _savedMoving.remove(messageId);
+    } else {
+      _savedSettled.add(messageId);
+    }
+    unawaited(loadSavedSummary());
+  }
+
+  /// 서버 순서(담은 때 새것 먼저)대로 끼운다. 이미 있으면 바꿔 끼운다.
+  void _insertSaved(List<SavedEntry> to, SavedEntry entry) {
+    to.removeWhere((e) => e.messageId == entry.messageId);
+    final pos = to.indexWhere((e) => e.createdAt.isBefore(entry.createdAt));
+    to.insert(pos < 0 ? to.length : pos, entry);
   }
 
   /// DM 의 이름: 나를 뺀 상대들의 이름을 쉼표로. 나 혼자인 DM(메모)이면 내 이름.
@@ -1008,6 +2118,7 @@ class AppState extends ChangeNotifier {
     if (channelLoad[channelId] == LoadState.loaded ||
         channelLoad[channelId] == LoadState.loading) {
       notifyListeners();
+      if (channelLoad[channelId] == LoadState.loaded) unawaited(markChannelInboxRead(channelId));
       return;
     }
     channelLoad[channelId] = LoadState.loading;
@@ -1015,9 +2126,13 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     final gen = _generation;
     try {
+      final mark = _liveSeq;
       final page = await _api!.messages(channelId, limit: channelPageSize);
       if (gen != _generation) return;
-      messages[channelId] = [...page.messages]..sort((a, b) => a.seq.compareTo(b.seq));
+      final rows = _pageRows(page.messages, mark);
+      final ids = {for (final m in page.messages) m.id};
+      rows.addAll(_liveAfter(mark, ids, (m) => m.channelId == channelId));
+      messages[channelId] = rows..sort((a, b) => a.seq.compareTo(b.seq));
       channelHasMore[channelId] = page.hasMore;
       channelLoad[channelId] = LoadState.loaded;
     } on Object catch (e) {
@@ -1038,6 +2153,8 @@ class AppState extends ChangeNotifier {
       if (!await loadOlder(channelId)) break;
     }
     if (gen != _generation) return;
+    // 응답을 기다리는 사이 다른 채널로 갔으면 한 줄도 못 본 채널이다 — inbox 는 읽음으로 하지 않는다.
+    if (openChannelId == channelId) unawaited(markChannelInboxRead(channelId));
     await markRead(channelId);
   }
 
@@ -1068,13 +2185,14 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     final gen = _generation;
     try {
+      final mark = _liveSeq;
       final page = await _api!.messages(channelId, before: list.first.seq, limit: channelPageSize);
       if (gen != _generation) return false;
       channelHasMore[channelId] = page.hasMore;
       final current = messages[channelId];
       if (current == null) return false;
       final seen = current.map((m) => m.seq).toSet();
-      final older = page.messages.where((m) => !seen.contains(m.seq)).toList();
+      final older = _pageRows(page.messages.where((m) => !seen.contains(m.seq)), mark);
       if (older.isEmpty) return false;
       messages[channelId] = [...older, ...current]..sort((a, b) => a.seq.compareTo(b.seq));
       return true;
@@ -1115,6 +2233,66 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// 내 글을 고친다. 응답(고쳐진 행)으로 바로 덮는다 — 소켓이 같은 행을 또 주면 같은 자리에 선다.
+  Future<void> editMessage(String channelId, String messageId, String body) async {
+    final updated = await _api!.editMessage(channelId, messageId, body);
+    _upsertMessage(updated);
+  }
+
+  /// 지운다. 소켓을 기다리지 않고 응답으로 바로 고친다 — 끊긴 동안 지운 글이 남아 보이면 안 된다.
+  ///
+  /// 답글이 남은 스레드 머리는 서버가 자리표시자 행을 돌려준다 — 그때는 **빼지 않고 덮는다.**
+  /// 빼면 소켓의 `message.updated` 가 응답보다 먼저 온 경우 살아 있는 답글로 들어갈 머리가 사라진다.
+  Future<void> deleteMessage(String channelId, String messageId) async {
+    final tombstone = await _api!.deleteMessage(channelId, messageId);
+    if (tombstone != null) {
+      _upsertMessage(tombstone);
+    } else {
+      _removeMessage(channelId, messageId);
+    }
+  }
+
+  /// 스레드 답글을 채널에도 올리거나(`true`) 채널에서 거둔다(`false`).
+  Future<void> setAlsoInChannel(String channelId, String messageId, bool on) async {
+    final updated = on
+        ? await _api!.postToChannel(channelId, messageId)
+        : await _api!.recallFromChannel(channelId, messageId);
+    _upsertMessage(updated);
+  }
+
+  /// 여기부터 안 읽음. 경계는 이 메시지 **앞**이다 — 데스크톱 `markChannelUnread` 와 같은 셈.
+  /// 내 글은 안 읽은 수에 들지 않는다(서버도 빼고 센다).
+  Future<void> markUnreadFrom(MessageRow message) async {
+    final channelId = message.channelId;
+    await _api!.markUnread(channelId, message.seq);
+    final current = reads[channelId];
+    final last = current?.lastReadSeq ?? message.seq - 1;
+    final boundary = last < message.seq - 1 ? last : message.seq - 1;
+    final mine = me?.id;
+    final unread = (messages[channelId] ?? const <MessageRow>[])
+        .where((m) => m.seq > boundary && m.authorId != mine)
+        .length;
+    reads[channelId] = ReadState(channelId: channelId, lastReadSeq: boundary, unread: unread);
+    notifyListeners();
+  }
+
+  /// 채널 목록·열린 스레드·받아 둔 루트에서 한 메시지를 뺀다. 소켓 `message.deleted` 와 내 삭제가 같이 쓴다.
+  void _removeMessage(String channelId, String messageId) {
+    // 지운 줄도 차례를 올린다 — 지우기 전에 보낸 페이지가 늦게 와서 그 줄을 되살리지 않게.
+    _touch(messageId);
+    _liveRows[messageId] = null;
+    messages[channelId]?.removeWhere((m) => m.id == messageId);
+    for (final list in threads.values) {
+      list.removeWhere((m) => m.id == messageId && m.channelId == channelId);
+    }
+    // 띠가 세어 둔 새 답글이 지워졌으면 수에서도 뺀다.
+    for (final root in threadTailNew.keys.toList()) {
+      final set = threadTailNew[root]!..remove(messageId);
+      if (set.isEmpty) threadTailNew.remove(root);
+    }
+    notifyListeners();
+  }
+
   /// 링크가 가리키는 메시지가 **어디에 있는가**(채널·스레드). 이미 읽어 둔 것이면 왕복하지 않는다.
   ///
   /// 실패는 **던진다** — 404(없다)·403(못 보는 대화)·연결 실패마다 사람에게 할 말이 다르고, 그것은
@@ -1133,6 +2311,29 @@ class AppState extends ChangeNotifier {
     return found;
   }
 
+  /// 찾기 결과 순서. 기본은 관련도(서버 기본과 같다), 마지막에 고른 것을 기기에 하나 기억한다.
+  SearchSort searchSort = SearchSort.relevance;
+  bool _searchSortLoaded = false;
+
+  /// 기억해 둔 순서를 한 번 읽는다. 그 사이 사람이 이미 골랐으면 읽은 값으로 덮지 않는다.
+  Future<void> loadSearchSort() async {
+    if (_searchSortLoaded) return;
+    _searchSortLoaded = true;
+    final raw = await _recentStore.loadSort();
+    final saved = SearchSort.values.where((s) => s.name == raw).firstOrNull;
+    if (saved == null || saved == searchSort) return;
+    searchSort = saved;
+    notifyListeners();
+  }
+
+  Future<void> setSearchSort(SearchSort sort) async {
+    _searchSortLoaded = true;
+    if (sort == searchSort) return;
+    searchSort = sort;
+    notifyListeners();
+    await _recentStore.saveSort(sort.name);
+  }
+
   /// 찾기 화면을 열 때 부른다. 커뮤니티가 바뀌었으면 그 커뮤니티 것으로 갈아 낀다.
   Future<void> loadRecentSearches() async {
     final key = activeKey;
@@ -1149,20 +2350,26 @@ class AppState extends ChangeNotifier {
     final q = query.trim();
     final key = activeKey;
     if (q.isEmpty || key == null) return;
+    final epoch = _recentEpoch[key] ?? 0;
     final base = _recentFor == key ? recentSearches : await _recentStore.load(key);
     final next = [q, ...base.where((s) => s.toLowerCase() != q.toLowerCase())].take(recentSearchMax).toList(growable: false);
-    await _setRecent(key, next);
+    await _setRecent(key, next, epoch);
   }
 
   /// 하나 지우기(`query` 가 null 이면 전부).
   Future<void> forgetSearch(String? query) async {
     final key = activeKey;
     if (key == null) return;
+    final epoch = _recentEpoch[key] ?? 0;
     final base = _recentFor == key ? recentSearches : await _recentStore.load(key);
-    await _setRecent(key, query == null ? const [] : base.where((s) => s != query).toList(growable: false));
+    await _setRecent(key, query == null ? const [] : base.where((s) => s != query).toList(growable: false), epoch);
   }
 
-  Future<void> _setRecent(String key, List<String> next) async {
+  Future<void> _setRecent(String key, List<String> next, int epoch) async {
+    // 그 사이 이 커뮤니티에서 로그아웃했으면 쓰지 않는다 — `rememberSearch` 가 보관본을 읽는 await
+    // 사이에 로그아웃이 보관본을 지우면, 여기서 쓰는 순간 지운 최근 찾은 말이 되살아난다(security 찾기 F2 r1).
+    // 로그아웃은 **첫 await 전에** 이 수를 올리므로, 시작할 때 쥔 수와 다르면 버린다.
+    if ((_recentEpoch[key] ?? 0) != epoch) return;
     if (key == activeKey) {
       recentSearches = next;
       _recentFor = key;
@@ -1173,9 +2380,10 @@ class AppState extends ChangeNotifier {
 
   /// 메시지 찾기. 실패는 **던진다** — 할 말(연결·서버·권한)은 화면이 정한다([LoadFailure.of]).
   /// 그 사이 커뮤니티·계정이 바뀌었으면 `null` — 옛 서버의 결과를 새 커뮤니티 화면에 그리면 안 된다.
-  Future<MessagePage?> searchMessages(String query, {String? channelId, String? threadRootId, int offset = 0}) async {
+  Future<MessagePage?> searchMessages(String query,
+      {String? channelId, String? threadRootId, int offset = 0, SearchSort? sort}) async {
     final gen = _generation;
-    final page = await _api!.search(query, channelId: channelId, threadRootId: threadRootId, offset: offset);
+    final page = await _api!.search(query, channelId: channelId, threadRootId: threadRootId, offset: offset, sort: sort);
     if (gen != _generation) return null;
     return page;
   }
@@ -1250,6 +2458,17 @@ class AppState extends ChangeNotifier {
     // 화면이 보내기 버튼을 잠그므로(`isUploading`) 여기 닿는 것은 버그다 — 그래도 글을
     // 잃지 않게 `false` 를 돌려 작성칸이 비우지 않게 한다.
     if (isUploading(key)) return false;
+    // 옛 답글 창에서 답을 보내면 **먼저 최신 묶음으로 옮긴다**(designer m3) — 그냥 보내면 내 글이 옛 창 끝에
+    // 붙고 그 아래에 「최신 답글로 ↓」가 남아, 방금 쓴 글이 마지막이 아닌 것처럼 보인다. 옮기기에 실패해도
+    // 글은 보낸다(글을 잃지 않는 쪽이 먼저다 — 띠는 「다시 시도」로 남는다).
+    //
+    // **기다리는 사이 세션이 바뀌면 보내지 않는다**(보내기 전 세션 확인). 세대가 다르면 `false` 로 돌려
+    // 작성칸이 글을 비우지 않게 한다 — 첨부도 그래서 기다린 뒤에 뗀다.
+    if (threadRootId != null && threadTailMissing.contains(threadRootId)) {
+      final gen = _generation;
+      await jumpToLatestReplies(channelId, threadRootId);
+      if (gen != _generation) return false;
+    }
     pending.remove(key);
     await _post(FailedSend(
       localId: 'local-${_localSeq++}',
@@ -1272,6 +2491,7 @@ class AppState extends ChangeNotifier {
   /// 보낸다. 실패하면 **던지지 않고** [failedSends] 에 남긴다 — 던지면 받을 사람이 없어
   /// 글이 조용히 사라졌다(지난 검토의 "조용한 실패").
   Future<void> _post(FailedSend item) async {
+    final gen = _generation;
     try {
       final sent = await _api!.postMessage(
         item.channelId,
@@ -1280,9 +2500,19 @@ class AppState extends ChangeNotifier {
         attachmentIds: item.attachmentIds,
         agentModels: item.agentModels,
       );
+      // 보내는 사이 세션이 바뀌었으면 이 답은 지금 화면의 것이 아니다 — 아무 데도 적지 않는다.
+      if (gen != _generation) return;
+      final root = item.threadRootId;
+      if (root != null && threadTailMissing.contains(root)) {
+        // 내 답글은 "새 답글 n개" 에 들지 않는다 — 소켓이 먼저 세어 뒀어도 뺀다.
+        _ownTailSent.add(sent.id);
+        threadTailNew[root]?.remove(sent.id);
+        if (threadTailNew[root]?.isEmpty ?? false) threadTailNew.remove(root);
+      }
       _removeFailed(item);
       _upsertMessage(sent);
     } on Object {
+      if (gen != _generation) return;
       final key = item.threadRootId ?? item.channelId;
       final list = failedSends.putIfAbsent(key, () => []);
       item.retrying = false;
@@ -1408,17 +2638,40 @@ class AppState extends ChangeNotifier {
     super.notifyListeners();
   }
 
-  /// 스레드 응답 한 페이지를 루트([threadRoots])와 답글([threads])로 나눠 담는다.
-  void _storeThreadPage(String rootId, List<MessageRow> page) {
+  /// 스레드 응답 한 페이지를 루트([threadRoots])와 답글([threads])로 나눠 담는다. [asOf] 는 그 조회를
+  /// 보내기 직전의 [_liveSeq] — 그 뒤에 실시간으로 바뀐 줄은 덮지 않는다([_fromPage]).
+  void _storeThreadPage(String rootId, List<MessageRow> fetched, int asOf) {
+    final page = _pageRows(fetched, asOf)
+      ..addAll(_liveAfter(asOf, {for (final m in fetched) m.id}, (m) => m.threadRootId == rootId));
+    // 최신 페이지를 통째로 받았다 — 꼬리가 비어 있던 사실은 여기서 끝난다.
+    threadTailMissing.remove(rootId);
+    latestJumpFailed.remove(rootId);
+    threadTailNew.remove(rootId);
+    _ownTailSent.removeWhere((id) => page.any((m) => m.id == id));
     final replies = <MessageRow>[];
     for (final m in page) {
       if (m.id == rootId) {
         threadRoots[rootId] = m;
+        _syncRootPlan(m);
       } else {
         replies.add(m);
       }
     }
     threads[rootId] = replies..sort((a, b) => a.seq.compareTo(b.seq));
+  }
+
+  /// 스레드 응답 한 페이지를 이미 있는 답글에 **합친다**(id 로 겹침 제거, seq 순). 점프 창용이다.
+  void _mergeThreadPage(String rootId, List<MessageRow> page, int asOf) {
+    final byId = <String, MessageRow>{for (final m in threads[rootId] ?? const <MessageRow>[]) m.id: m};
+    for (final m in _pageRows(page, asOf)) {
+      if (m.id == rootId) {
+        threadRoots[rootId] = m;
+        _syncRootPlan(m);
+      } else {
+        byId[m.id] = m;
+      }
+    }
+    threads[rootId] = byId.values.toList()..sort((a, b) => a.seq.compareTo(b.seq));
   }
 
   /// 스레드를 연다.
@@ -1430,17 +2683,52 @@ class AppState extends ChangeNotifier {
   ///
   /// 알리지 않아도 손해가 없다: 화면은 `threads[rootId] ?? []` 를 읽으므로 빈 목록이
   /// 그려지고, 답글이 도착하면 아래에서 알린다.
-  Future<void> openThread(String channelId, String rootId) async {
+  ///
+  /// [aroundSeq] 를 주면(링크·찾기 결과로 **그 줄에** 가야 할 때) 최신 페이지 대신 **그 seq 를 가운데
+  /// 둔 창**을 받는다 — 긴 스레드의 옛 답글은 최신 페이지에 없어, 창 없이는 굴러갈 줄이 아예 없다
+  /// (2026-10-06, 링크 이동이 대상으로 안 감). 이미 그 줄이 손에 있으면(또는 스레드를 처음부터 다
+  /// 받았으면) 전처럼 최신 페이지를 받는다. 창은 **합친다**: 이미 받은 답글을 버리면 사람이 읽던 최신
+  /// 쪽이 사라진다.
+  Future<void> openThread(String channelId, String rootId, {int? aroundSeq}) async {
     threads.putIfAbsent(rootId, () => []);
     // 여기서 **알리지 않는다** — 화면이 `didChangeDependencies`(빌드 중)에서 부르므로 알리면
     // "빌드 중 setState" 가 된다. 아직 상태가 없으면 화면은 읽는 중으로 그린다.
     if (threadLoad[rootId] == LoadState.failed) threadLoad[rootId] = LoadState.loading;
     final gen = _generation;
+    final have = threads[rootId] ?? const <MessageRow>[];
+    final needsWindow = aroundSeq != null &&
+        !have.any((m) => m.seq == aroundSeq) &&
+        // 루트로 가는 길: 스레드를 처음부터 다 받았으면 루트는 이미 맨 위다.
+        !(threadRoots[rootId]?.seq == aroundSeq && threadLoad[rootId] == LoadState.loaded && threadHasMore[rootId] == false);
     try {
-      final page = await _api!.messages(channelId, thread: rootId, limit: 100);
+      final mark = _liveSeq;
+      final page = needsWindow
+          ? await _api!.messages(channelId, thread: rootId, around: aroundSeq, limit: _threadPageLimit)
+          : await _api!.messages(channelId, thread: rootId, limit: _threadPageLimit);
       if (gen != _generation) return;
-      _storeThreadPage(rootId, page.messages);
-      threadHasMore[rootId] = page.hasMore;
+      if (needsWindow) {
+        // 창 **아래**가 비었는가. 서버는 `around` 아래쪽에 `ceil(limit/2)` 줄까지 준다(services/messages.ts) —
+        // 꼭 그만큼 왔으면 그 뒤가 더 있을 수 있고, 모자라면 `around` 뒤를 다 준 것이라 최신까지 들어 있다.
+        // 위쪽이 짧아 창 전체는 모자라도 아래쪽만 보면 된다. 손에 든 최신 쪽(이미 받은 답글 중 가장 오래된
+        // 것)과 맞닿으면 빈 자리가 없다.
+        final windowReplies = page.messages.where((m) => m.id != rootId);
+        final after = windowReplies.where((m) => m.seq > aroundSeq).length;
+        final windowMax = windowReplies.isEmpty ? null : windowReplies.map((m) => m.seq).reduce(max);
+        final heldMin = have.isEmpty ? null : have.map((m) => m.seq).reduce(min);
+        final tailCut = after >= (_threadPageLimit / 2).ceil();
+        if (tailCut && windowMax != null && (heldMin == null || windowMax < heldMin)) {
+          threadTailMissing.add(rootId);
+        } else {
+          threadTailMissing.remove(rootId);
+        }
+        _mergeThreadPage(rootId, page.messages, mark);
+        // 창 응답의 `hasMore` 는 서버가 늘 `false` 로 준다(과거를 말할 자격이 없는 조회). 답글이 하나라도
+        // 왔으면 "더 있을 수 있다"로 두고 위로 밀 때 `before` 로 확인한다 — 끝이면 그 답이 `false` 를 준다.
+        threadHasMore[rootId] = page.messages.any((m) => m.id != rootId);
+      } else {
+        _storeThreadPage(rootId, page.messages, mark);
+        threadHasMore[rootId] = page.hasMore;
+      }
       olderThreadFailed.remove(rootId);
       threadLoad[rootId] = LoadState.loaded;
     } on Object catch (e) {
@@ -1468,13 +2756,14 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     final gen = _generation;
     try {
+      final mark = _liveSeq;
       final page = await _api!.messages(channelId, thread: rootId, before: list.first.seq, limit: 100);
       if (gen != _generation) return false;
       threadHasMore[rootId] = page.hasMore;
       final current = threads[rootId] ?? const <MessageRow>[];
       final seen = current.map((m) => m.seq).toSet();
       // 루트는 옛 페이지에 실리지 않지만, 실려도 답글로 넣지 않는다.
-      final older = page.messages.where((m) => m.id != rootId && !seen.contains(m.seq)).toList();
+      final older = _pageRows(page.messages.where((m) => m.id != rootId && !seen.contains(m.seq)), mark);
       if (older.isEmpty) return false;
       threads[rootId] = [...older, ...current]..sort((a, b) => a.seq.compareTo(b.seq));
       return true;
@@ -1495,8 +2784,110 @@ class AppState extends ChangeNotifier {
     return loadOlderThread(channelId, rootId);
   }
 
+  /// 스레드 한 페이지의 줄 수(첫 페이지·옛 페이지·점프 창 모두).
+  static const int _threadPageLimit = 100;
+
+  /// 「최신 답글로 ↓」 띠([threadTailMissing]) — 창을 버리고 **최신 페이지로 간다**(처음 여는 것과 같은 조회).
+  /// 창과 최신 사이를 이어 받지 않는 이유: 사이가 몇 쪽인지 모르고, 사람이 누른 뜻은 "지금 대화로"다.
+  /// 옛 답글은 다시 위로 밀면 `before` 로 받는다. 실패하면 [failures] 에 적고 띠는 남긴다(다시 누를 수 있다).
+  /// 받는 동안은 [jumpingToLatest] 에, 실패하면 [latestJumpFailed] 에 적는다(designer m1·m2). 받았으면 `true`.
+  Future<bool> jumpToLatestReplies(String channelId, String rootId) async {
+    if (jumpingToLatest.contains(rootId)) return false;
+    jumpingToLatest.add(rootId);
+    notifyListeners();
+    final gen = _generation;
+    var ok = false;
+    try {
+      final mark = _liveSeq;
+      final page = await _api!.messages(channelId, thread: rootId, limit: _threadPageLimit);
+      if (gen != _generation) return false;
+      _storeThreadPage(rootId, page.messages, mark);
+      threadHasMore[rootId] = page.hasMore;
+      olderThreadFailed.remove(rootId);
+      threadLoad[rootId] = LoadState.loaded;
+      ok = true;
+    } on Object catch (e) {
+      if (gen != _generation) return false;
+      failures[rootId] = LoadFailure.of(e);
+      latestJumpFailed.add(rootId);
+    } finally {
+      if (gen == _generation) {
+        jumpingToLatest.remove(rootId);
+        notifyListeners();
+      }
+    }
+    return ok;
+  }
+
   /// 스레드 루트 id → 에이전트 모델 지정(서버 079). 키가 없으면 아직 못 받았다.
   final Map<String, List<ThreadAgentModel>> threadAgentModels = {};
+
+  /// 받아 둔 계획판(루트 id → 판). 없으면 아직 안 받았거나 계획이 없다.
+  final Map<String, ThreadPlanView> threadPlans = {};
+
+  /// 물어 보아 볼 수 없다고 답을 받은 스레드(단계 칩이 제목을 감춘다).
+  final Set<String> threadPlanDenied = {};
+
+  /// 물어 보아 답을 받은 스레드 — 판이 없으면 정말 계획이 없다.
+  final Set<String> threadPlanChecked = {};
+
+  /// 계획판을 못 받은 스레드 — 시트가 오류와 다시 시도를 보인다. 띠는 루트 행 값으로 그대로 선다.
+  final Set<String> threadPlanFailed = {};
+
+  /// 스레드별 마지막 요청 번호. 나중에 시작한 요청이 있으면 먼저 시작한 응답은 버린다.
+  final Map<String, int> _threadPlanReq = {};
+
+  /// 계획판을 받는다. 늦게 온 옛 응답은 버린다(데스크톱 R1·R3) — 더 앞선 요청이거나, 들고 있는 판보다 옛 시각이면 덮지 않는다.
+  /// rev 는 지웠다 다시 세우면 1로 돌아가므로 시각으로 견준다.
+  Future<void> loadThreadPlan(String rootId) async {
+    final api = _api;
+    if (api == null) return;
+    final gen = _generation;
+    final req = (_threadPlanReq[rootId] ?? 0) + 1;
+    _threadPlanReq[rootId] = req;
+    try {
+      final plan = await api.threadPlan(rootId);
+      if (gen != _generation || _threadPlanReq[rootId] != req) return;
+      threadPlanFailed.remove(rootId);
+      threadPlanDenied.remove(rootId);
+      threadPlanChecked.add(rootId);
+      final held = threadPlans[rootId];
+      if (plan == null) {
+        threadPlans.remove(rootId);
+      } else if (held?.updatedAt == null || plan.updatedAt == null || !plan.updatedAt!.isBefore(held!.updatedAt!)) {
+        threadPlans[rootId] = plan;
+      }
+    } on Object catch (e) {
+      if (gen != _generation || _threadPlanReq[rootId] != req) return;
+      threadPlanFailed.add(rootId);
+      if (e is ApiError && (e.status == 403 || e.status == 404)) threadPlanDenied.add(rootId);
+    }
+    notifyListeners();
+  }
+
+  /// 계획판 「시작」 미리보기. 실패는 던진다 — 확인 시트가 사유를 보인다.
+  Future<PlanStartPreview> previewPlanStart(String rootId, List<Map<String, String>> steps, String locale) =>
+      _api!.planStartPreview(rootId, steps, locale);
+
+  /// 계획판 「시작」. 받은 판을 바로 싣는다 — 이벤트를 기다리면 줄이 늦게 바뀐다. 실패는 던진다.
+  Future<PlanStartDone> startPlan(String rootId, List<Map<String, String>> steps, int ifRev, String locale) async {
+    final res = await _api!.planStart(rootId, steps, ifRev, locale);
+    final plan = res.plan;
+    if (plan != null) {
+      threadPlans[rootId] = plan;
+      notifyListeners();
+    }
+    return res;
+  }
+
+  /// 관리 에이전트를 바꾸거나 비운다. 실패는 던진다.
+  Future<void> setPlanManager(String rootId, String? managerId) async {
+    final plan = await _api!.setPlanManager(rootId, managerId);
+    if (plan != null) {
+      threadPlans[rootId] = plan;
+      notifyListeners();
+    }
+  }
 
   /// 스레드의 모델 지정을 읽는다. 실패는 삼킨다 — 칩이 안 설 뿐 스레드는 열린다.
   Future<void> loadThreadAgentModels(String channelId, String rootId) async {
@@ -1528,13 +2919,136 @@ class AppState extends ChangeNotifier {
 
   /// 선택지를 고른다. 돌아온 메시지로 **그 자리를 덮어쓴다** — 버튼이 사라지고 고른
   /// 것이 남는다. 누른 뒤에도 버튼이 있으면 사람은 자기가 누른 것을 의심한다.
-  Future<void> answerAsk(String channelId, String messageId, String optionId) async {
-    _upsertMessage(await _api!.answerAsk(channelId, messageId, optionId));
+  /// 권한 카드를 누가 정하나(P1 `decide-check`) — (에이전트, 채널)마다 한 번 받아 둔다. 같은 쌍의 카드는 답이 같다.
+  /// 받기 전·실패면 null — 카드는 지금처럼 소유자만 꼴로 그린다. 실패하면 그 키를 지워 다음에 그릴 때 다시 묻는다(n2, 데스크톱과 같다).
+  final Map<String, DecideCheck> decideChecks = {};
+  final Set<String> _decideCheckAsked = {};
+
+  DecideCheck? decideCheckFor(String agentId, String channelId) {
+    final key = '$agentId:$channelId';
+    final hit = decideChecks[key];
+    if (hit != null) return hit;
+    final api = _api;
+    if (api != null && _decideCheckAsked.add(key)) {
+      unawaited(api.decideCheck(agentId, channelId).then((v) {
+        decideChecks[key] = v;
+        notifyListeners();
+      }).catchError((Object _) {
+        _decideCheckAsked.remove(key);
+      }));
+    }
+    return null;
   }
 
-  /// 답하지 않기로 한다.
+  /// 보는 사람마다 다르고 일이 멈추면 바뀐다 — 받아 두지 않고 카드가 그때마다 묻는다.
+  Future<CardWork> cardWork(String agentId, String requestId) => _api!.cardWork(agentId, requestId);
+
+  Future<OwnerApprovalView> ownerApproval(String messageId) => _api!.ownerApproval(messageId);
+
+  /// 소유자 확인 카드의 허락. 거절된 까닭은 그대로 던진다 — 카드가 한 줄로 적는다.
+  Future<void> approveOwnerApproval(String messageId, String digest) async {
+    try {
+      _upsertMessage(await _api!.approveOwnerApproval(messageId, digest));
+    } on ApiError catch (e) {
+      if (!await _settleAsk(e, messageId)) rethrow;
+    }
+  }
+
+  Future<void> answerAsk(String channelId, String messageId, String optionId) async {
+    try {
+      _upsertMessage(await _api!.answerAsk(channelId, messageId, optionId));
+    } on ApiError catch (e) {
+      if (!await _settleAsk(e, messageId)) rethrow;
+    }
+  }
+
+  /// 선택지 대신 직접 쓴 답을 보낸다. 고르기와 같은 길이다.
+  Future<void> answerAskText(String channelId, String messageId, String text) async {
+    try {
+      _upsertMessage(await _api!.answerAskText(channelId, messageId, text));
+    } on ApiError catch (e) {
+      if (!await _settleAsk(e, messageId)) rethrow;
+    }
+  }
+
+  /// 답하지 않기로 한다 — 보류할 수 없는 카드(멈춤·특정 계정 앞 카드 등)에 남은 닫는 길이다.
   Future<void> closeAsk(String channelId, String messageId) async {
-    _upsertMessage(await _api!.closeAsk(channelId, messageId));
+    try {
+      _upsertMessage(await _api!.closeAsk(channelId, messageId));
+    } on ApiError catch (e) {
+      if (!await _settleAsk(e, messageId)) rethrow;
+    }
+  }
+
+  /// 카드를 **보류**한다(「지금은 안 고름」, `reason: held`). 돌아온 행으로 그 자리를 덮는다 — 화면은 그 행의
+  /// `ask.closedReason` 으로만 「보류함」을 그린다(200 이었다는 것만으로 그리지 않는다).
+  ///
+  /// 서버가 거절하면(409 — 보류할 수 없는 카드이거나 그 사이 답·닫힘) 그 한 줄을 다시 받아 맞추고 **오류는 그대로 던진다** —
+  /// 카드가 까닭 한 줄을 적는다.
+  Future<void> holdAsk(String channelId, String messageId) async {
+    try {
+      _upsertMessage(await _api!.closeAsk(channelId, messageId, reason: 'held'));
+    } on ApiError catch (e) {
+      await _settleAsk(e, messageId);
+      rethrow;
+    }
+  }
+
+  /// 카드가 409(이미 정해짐)를 받았으면 그 한 줄을 서버에서 다시 받아 맞춘다(2026-10-24). 화면이 열린 카드를
+  /// 그리는데 눌러도 409 만 돌아오고 카드는 열린 채 남았다. 맞췄으면 `true` — 카드가 정해진 답을 보이므로
+  /// 실패 토스트를 띄우지 않는다. 다른 오류·다시 받기 실패는 `false`(부르는 쪽이 전처럼 알린다).
+  ///
+  /// 다시 받은 카드가 **아직 열려 있으면** `false` 다(2026-12-04). 409 가 「이미 정해짐」만 뜻하지 않는다 — 위임장이 끝난
+  /// 스레드의 머지 카드는 409 `mandate_unavailable` 를 받고도 열린 채다. 그때 조용히 넘기면 눌러도 아무 일이 없는 것처럼 보였다.
+  Future<bool> _settleAsk(ApiError e, String messageId) async {
+    if (e.status != 409) return false;
+    final MessageRow row;
+    try {
+      row = await _api!.message(messageId);
+    } on Object {
+      return false;
+    }
+    _upsertMessage(row);
+    final ask = AskMeta.read(row.meta);
+    return ask == null || !ask.isOpen;
+  }
+
+  /// 묶음 카드의 줄 하나를 원본에서 새로 읽는다 — 캐시를 쓰지 않는다(원본이 다른 채널이면 이 기기에 새 판이 안 온다).
+  Future<MessageRow> fetchMessage(String messageId) => _api!.message(messageId);
+
+  /// `ask-bundle/answer` 가 권한 줄을 받기 시작한 서버 릴리스. 그 앞 서버에는 권한 줄을 지금처럼 링크로 그린다.
+  static const bundleDecideSince = '0.4.386';
+  bool? _bundleDecide;
+
+  /// 이 서버가 묶음 줄의 권한 결정을 받는가. 버전을 못 읽으면 거짓이고 다음에 다시 묻는다.
+  Future<bool> bundleDecideSupported() async {
+    final known = _bundleDecide;
+    if (known != null) return known;
+    final version = await _api?.serverVersion().catchError((Object _) => null);
+    if (version == null) return false;
+    return _bundleDecide = versionAtLeast(version, bundleDecideSince);
+  }
+
+  /// 묶음 줄의 「답하지 않기」 — 보류할 수 없는 원본 카드에만 남는다. 원본 채널 목록에 낱개 행을 넣지 않는다(묶음은 이벤트로 다시 읽는다).
+  Future<void> closeBundleRoot(String rootChannelId, String rootId) async {
+    await _api!.closeAsk(rootChannelId, rootId);
+  }
+
+  /// 묶음 줄의 「보류」 — 원 카드의 보류 줄과 같은 문(`reason: held`). 원본 채널 목록에 낱개 행을 넣지 않는다(묶음은 이벤트로
+  /// 다시 읽는다). 서버가 돌려준 원본 행을 그대로 낸다 — 줄은 그 행의 `ask.closedReason` 으로 그린다.
+  Future<MessageRow> holdBundleRoot(String rootChannelId, String rootId) =>
+      _api!.closeAsk(rootChannelId, rootId, reason: 'held');
+
+  /// 묶음 카드의 한 줄에 답한다. 돌아온 묶음 행으로 덮으면 카드가 원본을 다시 읽는다.
+  Future<void> answerBundleItem(String channelId, String bundleId, String rootId, String optionId) async {
+    _upsertMessage(await _api!.answerBundleItem(channelId, bundleId, rootId, optionId));
+  }
+
+  /// 「남은 n개 추천대로」. 줄마다 결과를 돌려준다 — 빠진 줄의 까닭은 화면이 줄마다 보인다(security 3b ②).
+  Future<List<BundleAcceptResult>> acceptRecommendedBundle(String channelId, String bundleId) async {
+    final (row, results) = await _api!.acceptRecommendedBundle(channelId, bundleId);
+    _upsertMessage(row);
+    return results;
   }
 
   void clearNotice() {
@@ -1566,15 +3080,18 @@ class AppState extends ChangeNotifier {
   /// 지금 커뮤니티가 아니면 목록에서만 빠진다. 지금 커뮤니티면 다음 커뮤니티로 옮기고(산 것 먼저),
   /// 마지막 하나였으면 연결 화면으로 간다(designer ⑨).
   Future<void> signOutCommunity(String key) async {
+    _bumpRecent(key);
     final gone = communities.where((c) => c.key == key).firstOrNull;
     final rest = communities.where((c) => c.key != key).toList(growable: false);
     if (key != activeKey) {
       communities = rest;
+      _dropDrafts(key);
       otherWaiting.remove(key);
       notifyListeners();
       await _revoke(gone);
       await _sessions.remove(key);
       await _recentStore.delete(key);
+      await _dropPlanFolds(key);
       return;
     }
     _generation++;
@@ -1582,11 +3099,13 @@ class AppState extends ChangeNotifier {
     await _revoke(gone);
     await _sessions.remove(key);
     await _recentStore.delete(key);
+    await _dropPlanFolds(key);
     // 위 두 await 사이에 화면이 부른 요청은 첫 줄에서 올린 세대를 쥐고 옛 토큰으로 간다.
     // 비우기 직전에 한 번 더 올려 그 답도 버린다.
     _generation++;
     _resetSession();
     communities = rest;
+    _dropDrafts(key);
     final next = rest.where((c) => !c.isExpired).firstOrNull ?? rest.firstOrNull;
     activeKey = next?.key;
     baseUrl = next?.baseUrl;
@@ -1613,18 +3132,31 @@ class AppState extends ChangeNotifier {
     await _enter();
   }
 
+  /// 그 커뮤니티에서 쓰던 글을 지운다 — 다시 로그인해도 되살아나지 않는다.
+  ///
+  /// **목록에서 그 행을 뺀 뒤에** 부른다(security #1066). 먼저 지우면 `_revoke`(최대 2초)를 기다리는
+  /// 동안 key 가 아직 목록에 있어서, 열린 작성칸의 `saveDraft` 가 지운 자리에 글을 다시 남긴다.
+  void _dropDrafts(String key) => _drafts.remove(key);
+
   /// 이 기기의 모든 커뮤니티에서 로그아웃한다. 보관본을 지우고 연결 화면으로 간다.
   Future<void> signOutAll() async {
+    for (final c in communities) {
+      _bumpRecent(c.key);
+    }
     _generation++;
     _dropSocket();
     otherWaiting.clear();
+    _drafts.clear();
     homeTab = 0;
     await Future.wait([for (final c in communities) _revoke(c)]);
     await _sessions.clear();
     await Future.wait([for (final c in communities) _recentStore.delete(c.key)]);
+    await Future.wait([for (final c in communities) _dropPlanFolds(c.key)]);
     _generation++;
     _resetSession();
     communities = const [];
+    // 위 await 동안 열린 작성칸이 적은 것도 지운다(목록이 비기 전까지는 `saveDraft` 가 받는다).
+    _drafts.clear();
     activeKey = null;
     baseUrl = null;
     _api = null;
@@ -1666,19 +3198,45 @@ class AppState extends ChangeNotifier {
   /// 한 커뮤니티 세션의 화면 상태를 비운다(로그아웃·전환이 함께 쓴다). 단계·주소는 부르는 쪽이 정한다.
   void _resetSession() {
     me = null;
+    messagePreviews.clear();
+    attachmentPreviews.clear();
+    _previewsAccountId = null;
     inbox.clear();
+    _inboxReadAt.clear();
+    threadPlans.clear();
+    threadPlanDenied.clear();
+    threadPlanChecked.clear();
+    threadPlanFailed.clear();
+    _threadPlanReq.clear();
+    agentActivity.clear();
+    agentWakes.clear();
+    agentsLoad = LoadState.loading;
     reads.clear();
     channelPrefs.clear();
+    sections = null;
     collapsedSections.clear();
+    freshSections.clear();
     homeUnreadOnly = false;
     threads.clear();
     threadRoots.clear();
+    _liveTouched.clear();
+    _liveRows.clear();
     threadHasMore.clear();
     loadingOlderThread.clear();
     olderThreadFailed.clear();
+    threadTailMissing.clear();
+    jumpingToLatest.clear();
+    latestJumpFailed.clear();
+    threadTailNew.clear();
+    _ownTailSent.clear();
     channels.clear();
+    channelMembers.clear();
     accounts.clear();
     messages.clear();
+    decideChecks.clear();
+    _decideCheckAsked.clear();
+    // 커뮤니티마다 서버 판이 다르다 — 옛 서버로 옮겨 가서 버튼을 세우지 않게 다시 묻는다.
+    _bundleDecide = null;
     channelLoad.clear();
     channelHasMore.clear();
     loadingOlder.clear();
@@ -1686,6 +3244,16 @@ class AppState extends ChangeNotifier {
     threadLoad.clear();
     failures.clear();
     inboxLoad = LoadState.loading;
+    // 담아 둔 것도 그 계정의 것이다.
+    savedIds.clear();
+    savedOpenCount = 0;
+    _savedMoving.clear();
+    _savedSettled.clear();
+    _savedReadsInFlight = 0;
+    for (final state in SavedState.values) {
+      saved[state]!.clear();
+      savedLoad[state] = LoadState.loading;
+    }
     // 못 보낸 말도 버린다 — 다른 계정으로 들어온 뒤에 남은 말이 그 계정 이름으로 가면 안 된다.
     failedSends.clear();
     pending.clear();
@@ -1704,6 +3272,7 @@ class AppState extends ChangeNotifier {
   void dispose() {
     _ws?.close();
     _api?.close();
+    _threadTurns.close();
     super.dispose();
   }
 }
@@ -1768,4 +3337,23 @@ Future<void> runLimited(List<Future<void> Function()> jobs, int limit) async {
   }
 
   await Future.wait([for (var i = 0; i < limit && i < jobs.length; i++) worker()]);
+}
+
+/// 재설정 코드가 들어간 서버 릴리스(#1409).
+const passwordResetSince = '0.4.122';
+
+/// 서버가 아직 재설정 코드를 모른다.
+class ResetUnsupported implements Exception {
+  const ResetUnsupported();
+}
+
+/// `X.Y.Z` 만 견준다. 모양이 다르면 「모른다」로 보고 막지 않는다(서버가 판정한다).
+bool versionAtLeast(String version, String min) {
+  final a = version.split('.').map(int.tryParse).toList();
+  final b = min.split('.').map(int.tryParse).toList();
+  if (a.length != 3 || a.contains(null)) return true;
+  for (var i = 0; i < 3; i++) {
+    if (a[i]! != b[i]!) return a[i]! > b[i]!;
+  }
+  return true;
 }

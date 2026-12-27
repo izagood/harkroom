@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useAppWindows } from '../lib/appWindows';
 import { NOTIFY_LEVELS, notifyLevelOf, type NotifyLevel } from '@harkroom/shared';
 import { Overlay } from './Overlay';
 import { useActiveStore } from '../state/communities';
@@ -8,6 +9,7 @@ import type { MessageKey } from '../i18n';
 import { hasCapability } from '../lib/capabilities';
 import { ChannelEditForm } from './ChannelEditForm';
 import { ChannelMembersPanel } from './ChannelMembersPanel';
+import { errorText } from '../lib/errorText';
 
 const NOTIFY_KEY: Record<NotifyLevel, MessageKey> = {
   all: 'sidebar.notify.all',
@@ -34,8 +36,15 @@ const TABS: Tab[] = ['info', 'members', 'notify', 'agents'];
  * - 나가기 전에 멤버 목록을 받아 **마지막 멤버면 한 번 묻는다**. 조회 실패를 빈 목록으로 삼키지 않는다.
  * - 보관·편집은 `channel.manage` 능력이 있을 때만 낸다(`hasCapability` — 서버 `PATCH /channels/:id` 의 그 능력과 같다).
  */
-export function ChannelSettingsSheet() {
+/**
+ * `onlyFor` 를 주면 **그 채널의 시트만** 그린다 — 채널 창이 자기 안에 띄울 때다(판 3 C2: 창에서 연 시트는 그 창에).
+ * 메인은 안 준다. 대신 그 채널이 새 창에 떠 있으면 메인은 그리지 않는다 — 같은 시트가 두 창에 뜨면 안 된다.
+ */
+export function ChannelSettingsSheet({ onlyFor }: { onlyFor?: string } = {}) {
   const t = useT();
+  const sheetId = useActiveStore((s) => s.channelSheetId);
+  const poppedOut = useAppWindows((s) => s.entries.some((e) => e.target.kind === 'channel' && e.target.channelId === sheetId));
+  const mine = onlyFor ? sheetId === onlyFor : !poppedOut;
   const channelId = useActiveStore((s) => s.channelSheetId);
   const channel = useActiveStore((s) => s.channels.find((c) => c.id === s.channelSheetId));
   const me = useActiveStore((s) => s.me);
@@ -67,7 +76,7 @@ export function ChannelSettingsSheet() {
     void leaveRef.current?.(false);
   }, [startLeave, channel]);
 
-  if (!channelId || !channel) return null;
+  if (!mine || !channelId || !channel) return null;
   const close = () => useActiveStore.getState().set({ channelSheetId: null, channelSheetTab: null });
   const canManage = hasCapability(me, 'channel.manage');
   const isArchived = channel.archivedAt != null;
@@ -79,7 +88,7 @@ export function ChannelSettingsSheet() {
   const archive = async () => {
     setError(null); setBusy(true);
     try { await getController().archiveChannel(channel.id, !isArchived); }
-    catch (err) { setError(err instanceof Error ? err.message : t('channelSheet.archiveFailed')); }
+    catch (err) { setError(errorText(err, t, t('channelSheet.archiveFailed'))); }
     finally { setBusy(false); }
   };
 
@@ -90,12 +99,12 @@ export function ChannelSettingsSheet() {
       if (!confirmed) {
         let members;
         try { members = await getController().loadChannelMembers(channel.id); }
-        catch (err) { setError(err instanceof Error ? err.message : t('sidebar.members.listFailed')); return; }
+        catch (err) { setError(errorText(err, t, t('sidebar.members.listFailed'))); return; }
         if (!members.some((m) => m.accountId === me.id)) { setError(t('sidebar.members.notAMember')); return; }
         if (members.length === 1) { setLeaveConfirm(true); return; }
       }
       try { await getController().leaveChannel(channel.id, me.id); close(); }
-      catch (err) { setError(err instanceof Error ? err.message : t('sidebar.members.leaveFailed')); }
+      catch (err) { setError(errorText(err, t, t('sidebar.members.leaveFailed'))); }
     } finally { setBusy(false); }
   };
 
@@ -134,8 +143,8 @@ export function ChannelSettingsSheet() {
     <Overlay label={t('channelSheet.label', { name: channel.name ?? '' })} onClose={close} className="w-[32rem]">
       <div data-testid="channel-sheet" className="flex flex-col">
         <div className="flex items-center gap-2 border-b border-border px-4 pt-3">
-          <span className="text-name font-bold">#{channel.name}</span>
-          <button onClick={close} aria-label={t('channelSheet.close')} className="ml-auto rounded px-2 py-1 text-fg-muted hover:bg-surface-hover">✕</button>
+          <span className="text-name font-semibold">#{channel.name}</span>
+          <button onClick={close} aria-label={t('channelSheet.close')} className="ml-auto rounded-row px-2 py-1 text-fg-muted hover:bg-surface-hover">✕</button>
         </div>
         <div role="tablist" className="flex border-b border-border px-2">
           {tabButton('info', t('channelSheet.tab.info'))}
@@ -146,7 +155,7 @@ export function ChannelSettingsSheet() {
         </div>
 
         <div className="p-4">
-          {error && <p role="alert" className="mb-3 rounded border border-danger-border bg-danger-surface p-2 text-danger">{error}</p>}
+          {error && <p role="alert" className="mb-3 rounded-row border border-danger-border bg-danger-surface p-2 text-danger">{error}</p>}
 
           {tab === 'info' && editing && (
             <div role="tabpanel" id={panelId('info')} aria-labelledby={tabId('info')}>
@@ -166,28 +175,28 @@ export function ChannelSettingsSheet() {
                 {isArchived && <><dt className="text-fg-subtle">{t('channelSheet.info.state')}</dt><dd className="text-fg">{t('channel.header.archived')}</dd></>}
               </dl>
               {canManage && (
-                <button data-testid="channel-sheet-edit" onClick={() => setEditing(true)} className="mt-3 rounded border border-border px-3 py-1 text-fg-muted hover:bg-surface-hover">
+                <button data-testid="channel-sheet-edit" onClick={() => setEditing(true)} className="mt-3 rounded-row border border-border px-3 py-1 text-fg-muted hover:bg-surface-hover">
                   {t('channelSheet.edit')}
                 </button>
               )}
               {leaveConfirm ? (
-                <div className="mt-6 rounded border border-warning-border bg-warning-surface p-3">
+                <div className="mt-6 rounded-row border border-warning-border bg-warning-surface p-3">
                   <p className="text-warning">{t('channelSheet.leaveLast')}</p>
                   <div className="mt-2 flex gap-2">
-                    <button disabled={busy} onClick={() => void leave(true)} className="rounded bg-danger px-3 py-1 text-fg-on-strong hover:bg-danger-hover">{t('channelSheet.leaveAnyway')}</button>
-                    <button autoFocus onClick={() => setLeaveConfirm(false)} className="rounded border border-border px-3 py-1 text-fg-muted hover:bg-surface-hover">{t('channelSheet.cancel')}</button>
+                    <button disabled={busy} onClick={() => void leave(true)} className="rounded-row bg-danger px-3 py-1 text-fg-on-strong hover:bg-danger-hover">{t('channelSheet.leaveAnyway')}</button>
+                    <button autoFocus onClick={() => setLeaveConfirm(false)} className="rounded-row border border-border px-3 py-1 text-fg-muted hover:bg-surface-hover">{t('channelSheet.cancel')}</button>
                   </div>
                 </div>
               ) : (
                 <div className="mt-6 flex gap-2 border-t border-border pt-4">
                   {canManage && (
-                    <button data-testid="channel-sheet-archive" disabled={busy} onClick={() => void archive()} className="rounded border border-border px-3 py-1 text-fg-muted hover:bg-surface-hover disabled:opacity-50">
+                    <button data-testid="channel-sheet-archive" disabled={busy} onClick={() => void archive()} className="rounded-row border border-border px-3 py-1 text-fg-muted hover:bg-surface-hover disabled:opacity-50">
                       {isArchived ? t('sidebar.menu.unarchive') : t('sidebar.menu.archive')}
                     </button>
                   )}
                   {/* 되돌리기 어려운 쪽이라 빨강이다(designer ⑦: [채널 나가기(빨강)]). */}
                   {knownMember && (
-                    <button data-testid="channel-sheet-leave" disabled={busy} onClick={() => void leave(false)} className="rounded border border-danger-border px-3 py-1 text-danger hover:bg-danger-surface disabled:opacity-50">
+                    <button data-testid="channel-sheet-leave" disabled={busy} onClick={() => void leave(false)} className="rounded-row border border-danger-border px-3 py-1 text-danger hover:bg-danger-surface disabled:opacity-50">
                       {t('channelSheet.leave')}
                     </button>
                   )}
@@ -217,7 +226,7 @@ export function ChannelSettingsSheet() {
                     type="radio"
                     name="channel-notify"
                     checked={level === l}
-                    onChange={() => { setError(null); void getController().setChannelNotifyLevel(channel.id, l).catch((err: unknown) => setError(err instanceof Error ? err.message : t('channelSheet.notify.failed'))); }}
+                    onChange={() => { setError(null); void getController().setChannelNotifyLevel(channel.id, l).catch((err: unknown) => setError(errorText(err, t, t('channelSheet.notify.failed')))); }}
                   />
                   {t(NOTIFY_KEY[l])}
                 </label>

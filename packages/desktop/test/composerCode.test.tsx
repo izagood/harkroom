@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { useActiveStore as useAppStore } from '../src/state/communities';
@@ -9,8 +11,8 @@ import { MessageBody } from '../src/components/MessageBody';
 import { Controller, setController } from '../src/state/controller';
 import { acc, fakeApi } from './helpers/fakeApi';
 import { undoSendStorage } from '../src/lib/prefs';
-import { codeMarks, codePieces, toggleCode } from '../src/lib/codeMarks';
-import { COMPOSER_BOX } from '../src/components/ComposerCode';
+import { codeMarks, toggleCode } from '../src/lib/codeMarks';
+import { COMPOSER_BOX } from '../src/components/ComposerEditor';
 
 /*
   입력 중인 코드(사용자 요청, 2026-09-10 — "채팅창에서도 인터랙티브하게 적용되도록").
@@ -18,8 +20,8 @@ import { COMPOSER_BOX } from '../src/components/ComposerCode';
   이 파일이 지키는 축은 셋이다.
   1. **판정이 한 벌이다** — 입력창이 칠하는 구간은 `splitCode` 가 정한 그 구간이다.
      닫히지 않은 백틱은 칠하지 않는다(보낸 뒤에도 코드가 아니므로).
-  2. **글자를 잃지 않는다** — 겹판 조각을 이어 붙이면 초안과 글자 하나까지 같다. 이것이
-     칠이 글자에서 밀리지 않는 조건이다.
+  2. **그림만 바뀐다** — 기호를 숨겨도 초안(보낼 글)에는 기호가 그대로 있다(입력창 개편 P1,
+     CodeMirror 6 — 원문은 마크다운 그대로다).
   3. **⌘E 는 되돌릴 수 있다** — 감싼 것을 다시 누르면 원문으로 돌아온다.
 */
 
@@ -30,11 +32,8 @@ const typeInto = (value: string) => {
   return box as HTMLTextAreaElement;
 };
 
-/** 겹판이 코드로 칠한 글자들. 자리(`data-kind`)까지 함께 본다. */
-const marks = () => screen.queryAllByTestId('code-mark').map((el) => ({
-  text: el.textContent,
-  kind: el.getAttribute('data-kind'),
-}));
+/** 편집기가 코드로 칠한 글자(인라인 코드). 기호가 숨으면 백틱은 빠진다. */
+const codeText = () => [...document.querySelectorAll('.cm-content .cm-md-code')].map((el) => el.textContent).join('');
 
 beforeEach(() => {
   usePrefsStore.getState().setLocale('ko');
@@ -53,17 +52,19 @@ afterEach(() => {
 });
 
 describe('입력 중인 코드에 면이 깔린다', () => {
-  it('백틱으로 감싼 것은 입력칸 안에서도 코드로 칠해진다', () => {
+  it('백틱으로 감싼 것은 입력칸 안에서도 코드로 칠해진다 — 커서 밖이면 백틱은 숨는다', () => {
     render(<Composer onSend={vi.fn()} />);
-    typeInto('마지막에 `🤖 Generated with Claude Code` 라는 줄이 있다');
+    const box = typeInto('마지막에 `🤖 Generated with Claude Code` 라는 줄이 있다');
 
-    expect(marks()).toEqual([{ text: '`🤖 Generated with Claude Code`', kind: 'inline' }]);
+    expect(codeText()).toBe('🤖 Generated with Claude Code');
+    // 숨긴 것은 그림뿐이다 — 초안(보낼 글)에는 백틱이 그대로 있다.
+    expect(box.value).toContain('`🤖 Generated with Claude Code`');
   });
 
   it('짝이 없는 백틱은 칠하지 않는다 — 보낸 뒤에도 코드가 아니다', () => {
     const { unmount } = render(<Composer onSend={vi.fn()} />);
     typeInto('`아직 안 닫았다');
-    expect(marks()).toEqual([]);
+    expect(codeText()).toBe('');
     unmount();
 
     // 같은 글을 메시지로 그려도 코드는 없다. 두 화면이 같은 판정을 쓴다는 뜻이다.
@@ -75,44 +76,77 @@ describe('입력 중인 코드에 면이 깔린다', () => {
     render(<Composer onSend={vi.fn()} />);
     typeInto('보기:\n```\nls -la\n```\n끝');
 
-    expect(marks()).toEqual([{ text: '```\nls -la\n```', kind: 'block' }]);
+    expect(document.querySelectorAll('.cm-md-codeblock')).toHaveLength(3);
   });
 
-  it('겹판의 조각을 이어 붙이면 초안과 글자 하나까지 같다', () => {
-    // 칠이 글자에서 밀리지 않는 조건이다 — 하나라도 빠지면 그 줄부터 어긋난다.
-    for (const draft of [
-      '앞 `가운데` 뒤',
-      '```\nblock\n```',
-      '줄\n```js\ncode\n```\n뒤',
-      '`a` 와 `b`',
-      '코드 없는 평범한 글',
-      '끝이 개행이다\n',
-    ]) {
-      expect(codePieces(draft).map((p) => p.text).join('')).toBe(draft);
-    }
-  });
-
-  /*
-    **입력칸과 겹판이 같은 상자를 쓴다.** 이 축이 무너지면 화면에서 칠이 글자에서 밀리는데,
-    그 어긋남은 짧은 한 줄에서는 보이지 않고 두 줄째부터 벌어진다 — 눈으로 보는 검증에
-    맡길 수 없어서 여기서 잰다. 여백·모서리·줄높이·테두리 굵기를 한 곳(`COMPOSER_BOX`)이
-    정한다는 사실 자체를 지킨다.
-  */
-  it('입력칸과 겹판은 같은 상자 값을 쓴다', () => {
+  it('커서가 들어온 구간만 기호가 옅게 보인다 (결정 2)', () => {
     render(<Composer onSend={vi.fn()} />);
-    const box = screen.getByRole('textbox');
-    const layer = screen.getByTestId('composer-code-layer');
+    const box = typeInto('앞 **굵게** 뒤');
+    // 커서가 끝(구간 밖)에 있다 — 기호는 숨는다.
+    expect(screen.getByTestId('composer-editor').textContent).toBe('앞 굵게 뒤');
 
-    for (const cls of COMPOSER_BOX.split(' ')) {
-      expect(box.className).toContain(cls);
-      expect(layer.className).toContain(cls);
-    }
-    // 면은 **감싸는 칸**이 든다 — 입력칸이 불투명한 면을 들면 그 아래 코드 면이 가려진다.
-    expect(box.className).toContain('bg-transparent');
-    expect(box.parentElement!.className).toContain('bg-field');
-    // 겹판은 손을 받지 않고 보조기기에도 보이지 않는다(같은 글이 두 번 읽히지 않게).
-    expect(layer.getAttribute('aria-hidden')).toBe('true');
-    expect(layer.className).toContain('pointer-events-none');
+    box.setSelectionRange(4, 4);
+    expect(screen.getByTestId('composer-editor').textContent).toBe('앞 **굵게** 뒤');
+    expect([...document.querySelectorAll('.cm-md-mark')].map((el) => el.textContent)).toEqual(['**', '**']);
+  });
+
+  it('취소선은 클래스(cm-md-strike)로 칠한다 — 인라인 스타일은 WKWebView 에서 줄이 안 그어졌다', () => {
+    render(<Composer onSend={vi.fn()} />);
+    typeInto('~~지운 말~~ 끝');
+    expect([...document.querySelectorAll('.cm-content .cm-md-strike')].map((el) => el.textContent).join('')).toBe('지운 말');
+  });
+
+  it('링크는 커서 밖이면 이름만 남는다 — 주소도 기호처럼 숨고, 초안에는 그대로 있다', () => {
+    render(<Composer onSend={vi.fn()} />);
+    const box = typeInto('[문서](https://example.com) 끝');
+    expect(screen.getByTestId('composer-editor').textContent).toBe('문서 끝');
+    expect(useAppStore.getState().drafts['']).toBe('[문서](https://example.com) 끝');
+
+    box.setSelectionRange(2, 2);
+    expect(screen.getByTestId('composer-editor').textContent).toBe('[문서](https://example.com) 끝');
+  });
+
+  it('링크 이름에 마우스를 올리면 실제 주소가 보인다 — 보이는 이름과 주소가 다른 것을 보내기 전에 알 수 있다', () => {
+    render(<Composer onSend={vi.fn()} />);
+    typeInto('[문서](https://example.com) 끝');
+    const titled = [...document.querySelectorAll('.cm-content [title]')];
+    expect(titled.map((el) => el.getAttribute('title'))).toEqual(['https://example.com']);
+    expect(titled[0]!.textContent).toBe('문서');
+  });
+
+  it('마우스 올림 주소에서는 방향 바꿈·제어 문자를 지운다 — 주소 안의 RLO 가 보이는 주소를 뒤집지 못한다(#1431 security n1)', () => {
+    render(<Composer onSend={vi.fn()} />);
+    typeInto('[문서](https://example.com/‮gpj.exe) 끝');
+    const title = document.querySelector('.cm-content [title]')!.getAttribute('title')!;
+    expect(title).not.toMatch(/[‪-‮⁦-⁩‎‏]/);
+    expect(title).toBe('https://example.com/ gpj.exe');
+  });
+
+  it('취소선은 글자를 옅게, 줄을 1.5px 로 — 한글은 줄이 ㅗ·ㅜ 가로획과 겹친다(#1428 designer f1)', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');
+    const rule = css.match(/\.composer-cm \.cm-md-strike \{([^}]*)\}/)?.[1] ?? '';
+    expect(rule).toContain('color: var(--color-fg-muted)');
+    expect(rule).toContain('text-decoration-thickness: 1.5px');
+  });
+
+  it('인용 줄은 왼쪽 선으로 표시하고, 커서 밖이면 `> ` 를 빈칸까지 숨긴다', () => {
+    render(<Composer onSend={vi.fn()} />);
+    const box = typeInto('> 첫 줄\n> 둘째 줄\n평문');
+    const quoted = () => [...document.querySelectorAll('.cm-content .cm-md-quoteline')].map((el) => el.textContent);
+    // 커서는 인용 밖(마지막 평문 줄)이다 — 선은 `>` 줄에만, 기호는 빈칸까지 숨는다.
+    expect(quoted()).toEqual(['첫 줄', '둘째 줄']);
+    // 커서가 든 줄만 기호가 보인다(둘째 줄의 `>` 는 부모가 문단이어도 같다).
+    box.setSelectionRange(8, 8);
+    expect(quoted()).toEqual(['첫 줄', '> 둘째 줄']);
+    expect(useAppStore.getState().drafts['']).toBe('> 첫 줄\n> 둘째 줄\n평문');
+  });
+
+  it('입력칸 상자 값은 한 곳(COMPOSER_BOX)에서 오고, 면은 감싸는 칸이 든다', () => {
+    render(<Composer onSend={vi.fn()} />);
+    const editor = screen.getByTestId('composer-editor');
+    for (const cls of COMPOSER_BOX.split(' ')) expect(editor.className).toContain(cls);
+    expect(editor.className).toContain('bg-transparent');
+    expect(editor.parentElement!.className).toContain('bg-field');
   });
 
   it('코드 구간의 위치는 백틱까지 포함한다', () => {
@@ -136,7 +170,7 @@ describe('⌘E — 고른 글을 코드로 감싸고 벗긴다', () => {
     render(<Composer onSend={vi.fn()} />);
     const box = pressToggle('설정은 pnpm typecheck 로', 4, 18);
     expect(box.value).toBe('설정은 `pnpm typecheck` 로');
-    expect(marks()).toEqual([{ text: '`pnpm typecheck`', kind: 'inline' }]);
+    expect(codeText()).toBe('pnpm typecheck');
   });
 
   it('여러 줄 선택은 펜스로 감싼다 — 인라인 코드는 개행을 넘지 못한다', () => {

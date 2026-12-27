@@ -16,46 +16,56 @@ import {
 } from '@harkroom/shared/claudePools';
 
 import { Button, TextInput } from './primitives';
+import { useT } from '../../i18n/useT';
+import type { MessageKey } from '../../i18n';
 
-const FIELDS: { key: keyof ClaudeAssignThresholds; label: string }[] = [
-  { key: 'newSessionPct', label: 'Skip for new threads at 5-hour %' },
-  { key: 'newWeeklyPct', label: 'Skip for new threads at weekly %' },
-  { key: 'moveSessionPct', label: 'Move a thread at 5-hour %' },
-  { key: 'moveWeeklyPct', label: 'Move a thread at weekly %' },
+const FIELDS: { key: keyof ClaudeAssignThresholds; labelKey: MessageKey }[] = [
+  { key: 'newSessionPct', labelKey: 'claudeAccounts.assign.newSession' },
+  { key: 'newWeeklyPct', labelKey: 'claudeAccounts.assign.newWeekly' },
+  { key: 'moveSessionPct', labelKey: 'claudeAccounts.assign.moveSession' },
+  { key: 'moveWeeklyPct', labelKey: 'claudeAccounts.assign.moveWeekly' },
 ];
 
-export function ClaudeAssignThresholdsRow({ pool, assign, onSave }: {
+export function ClaudeAssignThresholdsRow({ pool, assign, editing, onEditing, onSave }: {
   pool: string;
   assign: NonNullable<ClaudePoolsConfig['assign']>;
-  onSave(next: Partial<ClaudeAssignThresholds>): Promise<void>;
+  /** 고치는 칸이 열렸는가 — ⋯ 메뉴에서도 연다. */
+  editing: boolean;
+  onEditing(on: boolean): void;
+  /** 저장이 됐으면 true. 안 됐으면 적던 값을 그대로 둔다. */
+  onSave(next: Partial<ClaudeAssignThresholds>): Promise<boolean>;
 }) {
+  const t = useT();
   const current = resolveAssignThresholds({ defaultPool: null, order: {}, agents: {}, assign }, pool);
-  const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<Record<string, string>>({});
+  const [was, setWas] = useState(false);
+  if (editing !== was) {
+    setWas(editing);
+    if (editing) setDraft(Object.fromEntries(FIELDS.map((f) => [f.key, String(current[f.key])])));
+  }
 
   const parsed = FIELDS.map((f) => {
     const n = Number(draft[f.key]);
-    return { ...f, n, ok: Number.isFinite(n) && n >= 1 && n <= 100 };
+    return { ...f, label: t(f.labelKey), n, ok: Number.isFinite(n) && n >= 1 && n <= 100 };
   });
   const allOk = parsed.every((p) => p.ok);
 
   if (!editing) {
     return (
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-meta text-fg-muted" data-testid={`claude-assign-${pool}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-meta text-fg-muted" data-testid={`claude-assign-${pool}`}>
         <span>
-          New threads skip an account at {current.newSessionPct}% (5-hour) or {current.newWeeklyPct}% (weekly).
-          {' '}A thread moves at {current.moveSessionPct}% or {current.moveWeeklyPct}%.
+          {t('claudeAccounts.assign.summary', {
+            newSession: current.newSessionPct, newWeekly: current.newWeeklyPct,
+            moveSession: current.moveSessionPct, moveWeekly: current.moveWeeklyPct,
+          })}
         </span>
-        <Button ariaLabel={`Edit assignment limits for ${pool}`} onClick={() => {
-          setDraft(Object.fromEntries(FIELDS.map((f) => [f.key, String(current[f.key])])));
-          setEditing(true);
-        }}>Edit limits</Button>
+        <Button ariaLabel={t('claudeAccounts.assign.editAria', { pool })} onClick={() => onEditing(true)}>{t('claudeAccounts.assign.edit')}</Button>
       </div>
     );
   }
   return (
-    <div className="px-4 py-3" data-testid={`claude-assign-${pool}`}>
-      <div className="grid grid-cols-2 gap-x-4 gap-y-2">
+    <div className="px-3.5 py-3" data-testid={`claude-assign-${pool}`}>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2">
         {parsed.map((p) => (
           <label key={p.key} className="flex items-center justify-between gap-2 text-meta text-fg-muted">
             <span>{p.label}</span>
@@ -69,22 +79,21 @@ export function ClaudeAssignThresholdsRow({ pool, assign, onSave }: {
           </label>
         ))}
       </div>
-      {!allOk && <div className="mt-2 text-meta text-warning">Use whole percentages from 1 to 100.</div>}
+      {!allOk && <div className="mt-2 text-meta text-danger">{t('claudeAccounts.assign.invalid')}</div>}
       <div className="mt-3 flex gap-2">
         <Button
-          variant="primary"
+          variant="solid"
           disabled={!allOk}
           onClick={async () => {
             // 기본값과 같은 칸은 적지 않는다(파일 머리말).
             const next: Partial<ClaudeAssignThresholds> = {};
             for (const p of parsed) if (p.n !== DEFAULT_ASSIGN_THRESHOLDS[p.key]) next[p.key] = p.n;
-            await onSave(next);
-            setEditing(false);
+            if (await onSave(next)) onEditing(false);
           }}
         >
-          Save
+          {t('claudeAccounts.assign.save')}
         </Button>
-        <Button onClick={() => setEditing(false)}>Cancel</Button>
+        <Button onClick={() => onEditing(false)}>{t('claudeAccounts.cancel')}</Button>
       </div>
     </div>
   );

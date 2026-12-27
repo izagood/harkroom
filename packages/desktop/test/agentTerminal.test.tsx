@@ -1,8 +1,8 @@
 // #141 Phase 2 — 데스크탑 쪽 회귀선. 두 가지를 지킨다:
-//   4. 소유자·admin 이 아니면 진입점이 **렌더되지 않는다**(비활성 아님 — 부재).
+//   4. 소유자가 아니면 진입점이 **렌더되지 않는다**(비활성 아님 — 부재).
 //   8. 패널을 닫으면 구독이 끊긴다(WS 메시지가 더 오지 않는다).
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, cleanup, act } from '@testing-library/react';
+import { render, screen, cleanup, act, within } from '@testing-library/react';
 import type { AgentSessionView } from '@harkroom/shared';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { setController, type Controller } from '../src/state/controller';
@@ -73,20 +73,34 @@ afterEach(() => {
   setController(null as unknown as Controller);
 });
 
-describe('#141-4 진입점은 소유자·admin 에게만 렌더된다', () => {
+describe('#141-4 진입점은 소유자에게만 렌더된다', () => {
   it('소유자에게는 칩이 뜬다', () => {
     useAppStore.getState().set({ me: acc('u1', 'owner'), accounts: { a1: agent('a1', 'forge', 'u1') } });
     render(<TerminalChip account={agent('a1', 'forge', 'u1')} message={chipMsg} />);
     expect(screen.getByText('터미널 보기')).toBeTruthy();
   });
 
-  it('admin 에게도 뜬다 — 서버의 checkOwnerOrAdmin 과 같은 판정이어야 한다', () => {
+  it('소유자가 아닌 admin 에게는 없다 — 서버의 터미널 문과 같은 판정이어야 한다', () => {
     useAppStore.getState().set({ me: acc('u9', 'admin', 'human', true) });
-    render(<TerminalChip account={agent('a1', 'forge', 'u1')} message={chipMsg} />);
+    const { container } = render(<TerminalChip account={agent('a1', 'forge', 'u1')} message={chipMsg} />);
+    expect(container.innerHTML).toBe('');
+  });
+
+  it('소유자인 admin 에게는 뜬다', () => {
+    useAppStore.getState().set({ me: acc('u9', 'admin', 'human', true) });
+    render(<TerminalChip account={agent('a1', 'forge', 'u9')} message={chipMsg} />);
     expect(screen.getByText('터미널 보기')).toBeTruthy();
   });
 
-  it('소유자도 admin 도 아니면 **아무것도 렌더하지 않는다** — 비활성 버튼이 아니다', () => {
+  it('소유자가 바뀌면 옛 소유자에게서 사라지고 새 소유자에게 뜬다', () => {
+    useAppStore.getState().set({ me: acc('u1', 'owner') });
+    const view = render(<TerminalChip account={agent('a1', 'forge', 'u1')} message={chipMsg} />);
+    expect(screen.getByText('터미널 보기')).toBeTruthy();
+    view.rerender(<TerminalChip account={agent('a1', 'forge', 'u2')} message={chipMsg} />);
+    expect(view.container.innerHTML).toBe('');
+  });
+
+  it('소유자가 아니면 **아무것도 렌더하지 않는다** — 비활성 버튼이 아니다', () => {
     useAppStore.getState().set({ me: acc('u2', 'stranger') });
     const { container } = render(<TerminalChip account={agent('a1', 'forge', 'u1')} message={chipMsg} />);
     // 부재를 본다. `disabled` 버튼을 찾는 방식으로 쓰면 "비활성으로 보여 주기"가 통과한다 —
@@ -95,17 +109,16 @@ describe('#141-4 진입점은 소유자·admin 에게만 렌더된다', () => {
     expect(screen.queryByRole('button')).toBeNull();
   });
 
-  it('소유자가 없는 에이전트(null)에는 admin 에게만 뜬다', () => {
-    // `008` 이 backfill 을 넣지 않은 것은 의도였다(#181) — null 은 "아무나"가 아니라
-    // "아직 아무도"다. null 을 "일치"로 읽으면 소유자 미지정 에이전트가 전원에게 열린다.
+  it('소유자가 없는 에이전트(null)에는 아무에게도 안 뜬다', () => {
+    // null 은 "아무나"가 아니라 "아직 아무도"다. null 을 "일치"로 읽으면 소유자 미지정 에이전트가 전원에게 열린다.
     useAppStore.getState().set({ me: acc('u1', 'owner') });
     const { container } = render(<TerminalChip account={agent('a2', 'orphan', null)} message={chipMsg} />);
     expect(container.innerHTML).toBe('');
 
     cleanup();
     useAppStore.getState().set({ me: acc('u9', 'admin', 'human', true) });
-    render(<TerminalChip account={agent('a2', 'orphan', null)} message={chipMsg} />);
-    expect(screen.getByText('터미널 보기')).toBeTruthy();
+    const again = render(<TerminalChip account={agent('a2', 'orphan', null)} message={chipMsg} />);
+    expect(again.container.innerHTML).toBe('');
   });
 
   it('사람 계정에는 칩을 만들지 않는다', () => {
@@ -123,7 +136,7 @@ describe('#141-8 패널을 닫으면 구독이 끊긴다', () => {
       dispose: () => { /* 가짜라 정리할 것이 없다 */ },
     }));
     const api = {
-      baseUrl: 'http://localhost:8080',
+      baseUrl: 'http://localhost:8080', accessUrl: 'http://localhost:8080',
       agentSessions: vi.fn(async () => sessions),
       attachAgentSession: vi.fn(async () => ({ ticket: 'murt_x', session: sessions[0]! })),
       // 조회가 빈손이면 패널이 스스로 이것을 부른다(2026-09-09) — 없으면 그 경로가
@@ -206,7 +219,7 @@ describe('#337 인터랙티브 열기 — 세션이 없으면 패널이 스스�
 
   it('스토어의 target 세 필드로 REST 를 부르고, 받은 티켓으로 attach 소켓이 열린다', async () => {
     const api = {
-      baseUrl: 'http://localhost:8080',
+      baseUrl: 'http://localhost:8080', accessUrl: 'http://localhost:8080',
       agentSessions: vi.fn(async () => []),
       attachAgentSession: vi.fn(),
       openInteractiveSession: vi.fn(async () => ({ ticket: 'murt_opened', session: session() })),
@@ -228,7 +241,7 @@ describe('#337 인터랙티브 열기 — 세션이 없으면 패널이 스스�
 
   it('열기 실패(러너 오프라인·구버전·codex 거절)는 서버 문구 그대로 error 화면에 온다', async () => {
     const api = {
-      baseUrl: 'http://localhost:8080',
+      baseUrl: 'http://localhost:8080', accessUrl: 'http://localhost:8080',
       agentSessions: vi.fn(async () => []),
       openInteractiveSession: vi.fn(async () => {
         throw new Error('codex 인터랙티브 턴은 지원하지 않는다');
@@ -242,12 +255,88 @@ describe('#337 인터랙티브 열기 — 세션이 없으면 패널이 스스�
     expect(FakeSocket.last).toBeNull();
   });
 
+  it('다른 탭에 다녀온 사이 실행이 끝났으면 저절로 새로 띄우지 않는다 — [터미널 열기]를 눌러야 연다', async () => {
+    let live = [session()];
+    const api = {
+      baseUrl: 'http://localhost:8080',
+      agentSessions: vi.fn(async () => live),
+      attachAgentSession: vi.fn(async () => ({ ticket: 'murt_a', session: session() })),
+      openInteractiveSession: vi.fn(async () => ({ ticket: 'murt_new', session: session() })),
+    };
+    const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    await mountNoSession(api);
+    await flush();
+    expect(api.attachAgentSession).toHaveBeenCalledTimes(1);
+    cleanup();
+    // 아직 돌고 있으면 그대로 다시 붙는다.
+    render(<TerminalPanel fill embedded />);
+    await flush();
+    expect(api.attachAgentSession).toHaveBeenCalledTimes(2);
+    cleanup();
+    live = [];
+    render(<TerminalPanel fill embedded />);
+    await flush();
+    expect(screen.getByTestId('terminal-left')).toBeTruthy();
+    expect(api.openInteractiveSession).not.toHaveBeenCalled();
+    await act(async () => { screen.getByText('터미널 열기').click(); });
+    await flush();
+    expect(api.openInteractiveSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('붙어 있는 채 같은 자리를 다시 눌렀어도, 돌아왔을 때 실행이 끝났으면 저절로 새로 띄우지 않는다', async () => {
+    let live = [session()];
+    const api = {
+      baseUrl: 'http://localhost:8080',
+      agentSessions: vi.fn(async () => live),
+      attachAgentSession: vi.fn(async () => ({ ticket: 'murt_a', session: session() })),
+      openInteractiveSession: vi.fn(async () => ({ ticket: 'murt_new', session: session() })),
+    };
+    const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    const spot = (threadRootId: string) => act(async () => {
+      useAppStore.getState().set({ terminalTarget: { agentAccountId: 'a1', channelId: 'c1', threadRootId } });
+    });
+    await mountNoSession(api);
+    await flush();
+    await spot('m1');
+    await flush();
+    expect(api.attachAgentSession).toHaveBeenCalledTimes(1);
+    cleanup();
+    live = [];
+    render(<TerminalPanel fill embedded />);
+    await flush();
+    expect(screen.getByTestId('terminal-left')).toBeTruthy();
+    expect(api.openInteractiveSession).not.toHaveBeenCalled();
+    // 처음 여는 다른 자리는 지금처럼 바로 띄운다 — 앞 자리를 정리하며 새 자리를 적지 않는다.
+    await spot('m2');
+    await flush();
+    expect(api.openInteractiveSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('붙어 있다가 처음 여는 다른 자리로 옮기면 그 자리는 바로 띄운다', async () => {
+    const api = {
+      baseUrl: 'http://localhost:8080',
+      agentSessions: vi.fn(async () => [session()]),
+      attachAgentSession: vi.fn(async () => ({ ticket: 'murt_a', session: session() })),
+      openInteractiveSession: vi.fn(async () => ({ ticket: 'murt_new', session: session() })),
+    };
+    const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    await mountNoSession(api);
+    await flush();
+    expect(api.attachAgentSession).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      useAppStore.getState().set({ terminalTarget: { agentAccountId: 'a1', channelId: 'c1', threadRootId: 'm9' } });
+    });
+    await flush();
+    expect(screen.queryByTestId('terminal-left')).toBeNull();
+    expect(api.openInteractiveSession).toHaveBeenCalledTimes(1);
+  });
+
   it('실패 화면에는 다시 열기가 남는다 — 러너를 올린 뒤 누를 자리가 없으면 막다른 길이다', async () => {
     // 자동 열기가 지운 것은 「턴이 없다」는 막다른 길 하나다. 실패는 다르다: 사람이
     // 러너를 올리고 다시 누를 수 있어야 하고, 그 두 번째 시도는 같은 열기 경로를 탄다.
     let attempt = 0;
     const api = {
-      baseUrl: 'http://localhost:8080',
+      baseUrl: 'http://localhost:8080', accessUrl: 'http://localhost:8080',
       agentSessions: vi.fn(async () => []),
       openInteractiveSession: vi.fn(async () => {
         attempt += 1;
@@ -269,7 +358,7 @@ describe('#337 인터랙티브 열기 — 세션이 없으면 패널이 스스�
 
   it('세션이 이미 있으면 곧장 붙는다 — 열기는 턴이 없을 때만이다', async () => {
     const api = {
-      baseUrl: 'http://localhost:8080',
+      baseUrl: 'http://localhost:8080', accessUrl: 'http://localhost:8080',
       agentSessions: vi.fn(async () => [session()]),
       attachAgentSession: vi.fn(async () => ({ ticket: 'murt_x', session: session() })),
       openInteractiveSession: vi.fn(),
@@ -296,7 +385,7 @@ describe('#315 writer 인 창만 친다 — 차례는 서버가 정한다', () =
       return { write: () => { /* 이 describe 는 출력이 아니라 입력을 본다 */ }, dispose: () => {} };
     });
     const api = {
-      baseUrl: 'http://localhost:8080',
+      baseUrl: 'http://localhost:8080', accessUrl: 'http://localhost:8080',
       agentSessions: vi.fn(async () => [session()]),
       attachAgentSession: vi.fn(async () => ({ ticket: 'murt_x', session: session() })),
     };
@@ -374,7 +463,7 @@ describe('#335 writer 의 폭이 PTY 폭이 되고, 읽기 전용 창의 폭은 
       return { write: () => { /* 이 describe 는 출력이 아니라 크기를 본다 */ }, refit, dispose: () => {} };
     });
     const api = {
-      baseUrl: 'http://localhost:8080',
+      baseUrl: 'http://localhost:8080', accessUrl: 'http://localhost:8080',
       agentSessions: vi.fn(async () => [session()]),
       attachAgentSession: vi.fn(async () => ({ ticket: 'murt_x', session: session() })),
     };
@@ -425,6 +514,92 @@ describe('#335 writer 의 폭이 PTY 폭이 되고, 읽기 전용 창의 폭은 
   });
 });
 
+describe('터미널 T2 — 폭을 못 정하는 창은 서버가 알려 준 PTY 크기로 그린다', () => {
+  const mountPanel = async () => {
+    let opts: TerminalSinkOptions | undefined;
+    const follow = vi.fn();
+    setTerminalSinkFactory((_el, o) => {
+      opts = o;
+      return { write: () => {}, refit: () => {}, follow, dispose: () => {} };
+    });
+    const api = {
+      baseUrl: 'http://localhost:8080', accessUrl: 'http://localhost:8080',
+      // 두 번째 세션은 갈아타기 시험(security n1)용이다.
+      agentSessions: vi.fn(async () => [session(), session({ sessionId: 'sess-2', threadRootId: 'm2' })]),
+      attachAgentSession: vi.fn(async (id: string) => ({
+        ticket: `murt_${id}`, session: id === 'sess-2' ? session({ sessionId: 'sess-2', threadRootId: 'm2' }) : session(),
+      })),
+    };
+    setController({ api } as unknown as Controller);
+    useAppStore.getState().set({
+      me: acc('u1', 'owner'),
+      accounts: { a1: agent('a1', 'forge', 'u1') },
+      terminalTarget: { agentAccountId: 'a1', channelId: 'c1', threadRootId: 'm1' },
+    });
+    render(<TerminalPanel />);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    return { sinkOpts: () => opts, follow };
+  };
+
+  it('읽기 전용 창은 받은 크기로 따라가고, 폭의 주인이 되면 자기 크기로 돌아온다', async () => {
+    const { follow } = await mountPanel();
+    await act(async () => { FakeSocket.last!.deliver({ type: 'writer', writer: false, resize: false, reason: 'other-writer' }); });
+    await act(async () => { FakeSocket.last!.deliver({ type: 'size', cols: 180, rows: 50 }); });
+    expect(follow).toHaveBeenLastCalledWith({ cols: 180, rows: 50 });
+    await act(async () => { FakeSocket.last!.deliver({ type: 'writer', writer: true, resize: true, reason: null }); });
+    expect(follow).toHaveBeenLastCalledWith(null);
+    // 주인은 크기 통지를 받아도(자기가 정한 값이다) 따라가지 않는다.
+    follow.mockClear();
+    await act(async () => { FakeSocket.last!.deliver({ type: 'size', cols: 90, rows: 30 }); });
+    expect(follow).not.toHaveBeenCalled();
+  });
+
+  it('강등되면 그때까지 받은 크기로 곧장 따라간다', async () => {
+    const { follow } = await mountPanel();
+    await act(async () => { FakeSocket.last!.deliver({ type: 'writer', writer: true, resize: true, reason: null }); });
+    await act(async () => { FakeSocket.last!.deliver({ type: 'size', cols: 150, rows: 40 }); });
+    await act(async () => { FakeSocket.last!.deliver({ type: 'writer', writer: false, resize: false, reason: 'other-writer' }); });
+    expect(follow).toHaveBeenLastCalledWith({ cols: 150, rows: 40 });
+  });
+
+  it('범위 밖 크기(0·1001·소수)는 버린다 — 서버를 믿더라도 xterm 버퍼 상한', async () => {
+    const { follow } = await mountPanel();
+    await act(async () => { FakeSocket.last!.deliver({ type: 'writer', writer: false, resize: false, reason: 'other-writer' }); });
+    follow.mockClear();
+    for (const [cols, rows] of [[0, 40], [1001, 40], [120.5, 40], [120, 5000]]) {
+      await act(async () => { FakeSocket.last!.deliver({ type: 'size', cols, rows }); });
+    }
+    expect(follow).not.toHaveBeenCalled();
+  });
+
+  it('다른 세션으로 다시 붙으면 앞 세션의 크기로 그리지 않는다(security n1)', async () => {
+    const { follow } = await mountPanel();
+    await act(async () => { FakeSocket.last!.deliver({ type: 'writer', writer: false, resize: false, reason: 'other-writer' }); });
+    await act(async () => { FakeSocket.last!.deliver({ type: 'size', cols: 180, rows: 50 }); });
+    expect(follow).toHaveBeenLastCalledWith({ cols: 180, rows: 50 });
+    const first = FakeSocket.last;
+    // 같은 패널이 다른 스레드의 세션으로 갈아탄다 — 새 세션의 writer 가 size 보다 먼저 온다.
+    await act(async () => {
+      useAppStore.getState().set({ terminalTarget: { agentAccountId: 'a1', channelId: 'c1', threadRootId: 'm2' } });
+    });
+    for (let k = 0; k < 5; k += 1) await act(async () => { await Promise.resolve(); });
+    expect(FakeSocket.last).not.toBe(first);
+    follow.mockClear();
+    await act(async () => { FakeSocket.last!.deliver({ type: 'writer', writer: false, resize: false, reason: 'other-writer' }); });
+    expect(follow).toHaveBeenLastCalledWith(null);
+  });
+
+  it('남의 크기로 그릴 때만 배지에 그 크기를 덧붙인다', async () => {
+    const { sinkOpts } = await mountPanel();
+    await act(async () => { FakeSocket.last!.deliver({ type: 'writer', writer: false, resize: false, reason: 'other-writer' }); });
+    expect(screen.queryByTestId('terminal-follow-note')).toBeNull();
+    await act(async () => { sinkOpts()!.onFollow!({ cols: 120, rows: 40, fontSize: 13, scroll: false, differs: false }); });
+    expect(screen.queryByTestId('terminal-follow-note')).toBeNull();
+    await act(async () => { sinkOpts()!.onFollow!({ cols: 120, rows: 40, fontSize: 10, scroll: false, differs: true }); });
+    expect(screen.getByTestId('terminal-follow-note').textContent).toContain('120×40');
+  });
+});
+
 /**
  * #369 — 진행 중인 멘션 턴은 관찰 전용이고, 화면이 **왜**인지 말한다.
  *
@@ -449,7 +624,7 @@ describe('#369 관찰 전용 세션 — 못 치는 이유가 화면에 있다', 
       };
     });
     const api = {
-      baseUrl: 'http://localhost:8080',
+      baseUrl: 'http://localhost:8080', accessUrl: 'http://localhost:8080',
       // 진행 중인 멘션 턴이다 — 러너가 "이 세션은 입력을 받을 수 없다"로 announce 한 것.
       agentSessions: vi.fn(async () => [session({ acceptsInput: false, mode: 'mention' })]),
       attachAgentSession: vi.fn(async () => ({ ticket: 'murt_x', session: session({ acceptsInput: false }) })),
@@ -638,7 +813,7 @@ describe('#339 칩·패널은 스레드에 스코프된다 — 같은 에이전�
     // target 은 m1 스레드인데 목록에는 m2 세션과 threadRootId 미상 세션뿐이다.
     // 예전처럼 에이전트 일치만 보면 여기서 sess-B 에 붙는다 — 그것이 이 이슈의 결함이다.
     const api = {
-      baseUrl: 'http://localhost:8080',
+      baseUrl: 'http://localhost:8080', accessUrl: 'http://localhost:8080',
       agentSessions: vi.fn(async () => [
         session({ sessionId: 'sess-B', threadRootId: 'm2' }),
         session({ sessionId: 'sess-N', threadRootId: null }),
@@ -681,5 +856,103 @@ describe('#339 칩·패널은 스레드에 스코프된다 — 같은 에이전�
     // 채널 이름과 스레드 루트 본문이 함께 보인다 — 같은 에이전트의 터미널이 여럿일 수
     // 있으니, 지금 보는 화면이 어느 스레드의 것인지 헤더가 말해야 한다.
     expect(screen.getByTestId('terminal-scope').textContent).toBe('#general · 배포 준비');
+  });
+});
+
+/**
+ * 2026-10-09 — **터미널 창에서 턴을 끝낸다.** 예전에는 이 창에 손잡이가 없어 사람이 TUI 에
+ * Ctrl-C 를 두 번 쳐야 했다. 관제탑의 `조종 끝내기`·`멈추기` 와 같은 문(`cancelAgentTurns`)을
+ * 연다 — 다른 길을 새로 내면 같은 일에 손잡이가 둘이 된다.
+ */
+describe('터미널 창의 턴 끝내기', () => {
+  const mount = async (attached: AgentSessionView, cancelAgentTurns = vi.fn(async () => true)) => {
+    const written: string[] = [];
+    setTerminalSinkFactory(() => ({
+      write: (bytes) => written.push(Buffer.from(bytes).toString('utf8')),
+      dispose: () => {},
+    }));
+    const api = {
+      baseUrl: 'http://localhost:8080', accessUrl: 'http://localhost:8080',
+      agentSessions: vi.fn(async () => [attached]),
+      attachAgentSession: vi.fn(async () => ({ ticket: 'murt_x', session: attached })),
+      openInteractiveSession: vi.fn(),
+    };
+    setController({ api, cancelAgentTurns } as unknown as Controller);
+    useAppStore.getState().set({
+      me: acc('u1', 'owner'),
+      accounts: { a1: agent('a1', 'forge', 'u1') },
+      terminalTarget: { agentAccountId: 'a1', channelId: 'c1', threadRootId: 'm1' },
+    });
+    render(<TerminalPanel />);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    return { written, cancelAgentTurns };
+  };
+
+  it('조종 중인 턴은 「조종 끝내기」 → 확인 → 그 세션 id 로 cancelAgentTurns', async () => {
+    const { cancelAgentTurns } = await mount(session({ mode: 'interactive' }));
+    // 돌고 있다는 프레임이 오기 전에는 버튼이 없다 — 끝난 턴에 선 버튼은 눌러도 아무 일이 없다.
+    expect(screen.queryByTestId('terminal-end-turn')).toBeNull();
+    await act(async () => { FakeSocket.last!.deliver({ type: 'status', state: 'running' }); });
+    const button = screen.getByTestId('terminal-end-turn');
+    expect(button.textContent).toBe('조종 끝내기');
+    // 확인 없이는 보내지 않는다 — 바로 옆이 `닫기` 라 헷갈려 누른 한 번이 하네스를 죽인다.
+    await act(async () => { button.click(); });
+    expect(cancelAgentTurns).not.toHaveBeenCalled();
+    await act(async () => { within(screen.getByRole('dialog')).getByRole('button', { name: '조종 끝내기' }).click(); });
+    expect(cancelAgentTurns).toHaveBeenCalledWith(['sess-1']);
+    expect(screen.getByTestId('terminal-end-turn').textContent).toBe('끝내는 중…');
+    expect((screen.getByTestId('terminal-end-turn') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('멘션 턴(모드 모름 포함)은 관제탑처럼 「멈추기」', async () => {
+    await mount(session());
+    await act(async () => { FakeSocket.last!.deliver({ type: 'status', state: 'running' }); });
+    expect(screen.getByTestId('terminal-end-turn').textContent).toBe('멈추기');
+  });
+
+  it('보내기가 실패하면 버튼이 다시 풀린다', async () => {
+    await mount(session({ mode: 'interactive' }), vi.fn(async () => false));
+    await act(async () => { FakeSocket.last!.deliver({ type: 'status', state: 'running' }); });
+    await act(async () => { screen.getByTestId('terminal-end-turn').click(); });
+    await act(async () => { within(screen.getByRole('dialog')).getByRole('button', { name: '조종 끝내기' }).click(); });
+    await act(async () => { await Promise.resolve(); });
+    expect((screen.getByTestId('terminal-end-turn') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('턴이 끝나면 버튼이 사라지고 xterm 의 마우스 추적을 내린다', async () => {
+    const { written } = await mount(session({ mode: 'interactive' }));
+    // 차례를 먼저 받는다 — 그래야 「입력 가능」 줄이 서 있다가 내려가는지를 잰다.
+    await act(async () => { FakeSocket.last!.deliver({ type: 'writer', writer: true, resize: true, reason: null }); });
+    expect(screen.getByTestId('writer-note').textContent).toBe('입력 가능 — 마지막으로 연 창이 입력을 가진다.');
+    await act(async () => { FakeSocket.last!.deliver({ type: 'status', state: 'running' }); });
+    await act(async () => { FakeSocket.last!.deliver({ type: 'status', state: 'ended' }); });
+    expect(screen.queryByTestId('terminal-end-turn')).toBeNull();
+    // TUI 가 끄지 못하고 죽으면 xterm 이 마우스 보고(`ESC[<35;…M`)를 계속 입력으로 낸다(실측).
+    const off = written.join('');
+    for (const mode of ['1000', '1002', '1003', '1006']) expect(off).toContain(`\x1b[?${mode}l`);
+     // 입력을 닫았으니 「입력 가능」 줄이 남으면 거짓말이다(designer #1260 d1).
+    const note = screen.getByTestId('writer-note');
+    expect(note.getAttribute('data-writer-reason')).toBe('ended');
+    expect(note.textContent).toBe('턴이 끝나 입력이 닫혔다.');
+    expect(screen.queryByText('입력 가능 — 마지막으로 연 창이 입력을 가진다.')).toBeNull();
+  });
+
+  it('조종 확인창은 이 창의 말을 쓴다 — 관제탑의 "터미널이 닫히고"가 아니다', async () => {
+    await mount(session({ mode: 'interactive' }));
+    await act(async () => { FakeSocket.last!.deliver({ type: 'status', state: 'running' }); });
+    await act(async () => { screen.getByTestId('terminal-end-turn').click(); });
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('이 창은 「턴 종료」로 남는다');
+    expect(dialog.textContent).not.toContain('터미널이 닫히고');
+  });
+
+  it('확인창이 열린 채 턴이 끝나면 겹창이 내려간다 — 남은 확인이 다음 턴을 멈추지 않는다', async () => {
+    const { cancelAgentTurns } = await mount(session({ mode: 'interactive' }));
+    await act(async () => { FakeSocket.last!.deliver({ type: 'status', state: 'running' }); });
+    await act(async () => { screen.getByTestId('terminal-end-turn').click(); });
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    await act(async () => { FakeSocket.last!.deliver({ type: 'status', state: 'ended' }); });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(cancelAgentTurns).not.toHaveBeenCalled();
   });
 });

@@ -43,7 +43,6 @@ const mountRail = () =>
     <Rail
       panel="home"
       onPanelChange={vi.fn()}
-      onOpenSaved={vi.fn()}
       onOpenSettings={vi.fn()}
       onManageCommunities={vi.fn()}
       onLogout={vi.fn()}
@@ -61,8 +60,8 @@ beforeEach(() => {
   resetCommunityRegistry();
   useAppStore.getState().reset();
   useAppStore.getState().set({
-    me: acc('u1', 'jaebin'),
-    accounts: { u1: acc('u1', 'jaebin') },
+    me: acc('u1', 'alice'),
+    accounts: { u1: acc('u1', 'alice') },
     channels: [chan('c1', 'general'), chan('c2', 'dev')],
     connected: true,
     activeChannelId: 'c1',
@@ -163,7 +162,7 @@ describe('요청 2 — 네 칸의 그림이 선 아이콘이다', () => {
 
   it('그림 옆의 글자는 그대로다 — 아이콘만 두지 않는다(레일 문서)', () => {
     mountRail();
-    expect(within(screen.getByTestId('rail-agents')).getByText('Agents')).toBeTruthy();
+    expect(within(screen.getByTestId('rail-agents')).getByText('에이전트')).toBeTruthy();
   });
 });
 

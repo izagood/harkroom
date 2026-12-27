@@ -28,8 +28,8 @@ import { acc, accountsResult, chan, fakeApi, msg } from './helpers/fakeApi';
 function countingWsFactory() {
   const urls: string[] = [];
   const callbacks: WsCallbacks[] = [];
-  const makeWs = ((url: string, _getTicket: unknown, cb: WsCallbacks) => {
-    urls.push(url);
+  const makeWs = ((url: () => string, _getTicket: unknown, cb: WsCallbacks) => {
+    urls.push(url());
     callbacks.push(cb);
     return { close: vi.fn(), send: vi.fn() };
   }) as unknown as typeof connectWs;
@@ -68,8 +68,7 @@ function seed(entry: CommunityEntry, handle: string, connected: boolean) {
 
 const renderSidebar = () => render(
   <Sidebar panel="home"
-    onOpenDirectory={() => {}}
-    onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
+    onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
     collapsed={false} onToggleCollapse={() => {}}
   />,
 );
@@ -80,7 +79,7 @@ const renderSidebar = () => render(
  */
 const renderRail = () => render(
   <Rail
-    panel="home" onPanelChange={() => {}} onOpenSaved={() => {}}
+    panel="home" onPanelChange={() => {}}
     onOpenSettings={() => {}} onManageCommunities={() => {}} onLogout={() => {}}
   />,
 );

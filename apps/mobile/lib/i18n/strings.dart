@@ -57,12 +57,128 @@ abstract class Strings {
   /// 다시 해 보기.
   String get commonRetry;
 
+  // ── 소유자 확인 카드(비밀·외부 API) ──
+  String ownerAskTitleSecret(String agent, String owner);
+  String ownerAskTitleApi(String agent);
+  String ownerAskOwnerTitleSecret(String agent);
+  String ownerAskOwnerTitleApi(String agent);
+  String ownerAskWaiting(String owner);
+  String get ownerAskAskedBy;
+  String get ownerAskSecret;
+  String get ownerAskConnection;
+  String get ownerAskAddress;
+  String get ownerAskLimit;
+  String get ownerAskLimitOnce;
+  String get ownerAskPrivateSecret;
+  String get ownerAskPrivateApi;
+  String get ownerAskLockedSecret;
+  String get ownerAskLockedApi;
+  String get ownerAskLoadFailedSecret;
+  String get ownerAskLoadFailedApi;
+  String get ownerAskWhyServer;
+  String ownerAskWhyUnknown(String code);
+  String get ownerAskChangedHands;
+  String get ownerAskContentChanged;
+  String ownerAskSendFailed(String why);
+  String get ownerAskWarnSecret;
+  String ownerAskHidden(int count);
+  String get ownerAskUnnamed;
+  String get ownerAskAllow;
+  String get ownerAskDeny;
+  String ownerAskAllowed(String who, String time, String until);
+  String ownerAskAllowedUsed(String who, String time);
+  String ownerAskUsedSecret(String time);
+  String ownerAskUsedApi(String time);
+  String ownerAskDeniedSecret(String who, String time);
+  String ownerAskDeniedApi(String who, String time);
+  String get ownerAskExpired;
+  String get ownerAskRanOut;
+
   // ── P2 ───────────────────────────────────────────────────────────────
   /// 파일 고르기 버튼의 접근성 이름.
   String get attachmentAdd;
 
   /// 리액션 줄 끝의 「이모지 달기」 칩의 접근성 이름.
   String get reactionAdd;
+
+  /// 같은 시트: 스레드를 열고 작성칸에 키보드를 올린다(채널의 최상위 글만).
+  String get messageReplyInThread;
+
+  /// 메시지를 길게 눌러 여는 시트: `harkroom://message/<id>` 링크 복사.
+  String get messageCopyLink;
+
+  /// 같은 시트: 본문(마크다운 원문, 첨부·리액션 제외) 복사.
+  String get messageCopyBody;
+
+  /// 링크를 담았다는 짧은 확인.
+  String get messageLinkCopied;
+
+  /// 본문을 담았다는 짧은 확인.
+  String get messageBodyCopied;
+
+  /// 클립보드에 못 담았다. 조용히 지나가면 사람은 붙여넣고서야 안다.
+  String get messageCopyFailed;
+
+  /// 코드 블록 머리의 복사 버튼(데스크톱 `message.code.copy` 와 같은 말).
+  String get codeCopy;
+
+  /// 복사 버튼이 잠깐 바뀌는 말(데스크톱 `message.code.copied`).
+  String get codeCopied;
+
+  /// 코드 블록을 담았다는 짧은 확인.
+  String get codeCopiedToast;
+
+  /// 시트(남의 글): 이 메시지부터 안 읽은 것으로 되돌린다.
+  String get messageMarkUnread;
+
+  /// 안 읽음으로 표시했다는 짧은 확인.
+  String get messageMarkedUnread;
+
+  // 스레드 상태 칸 길게 누르기 문장(상태 · 누구 · 이유) — 데스크톱 threadStatus.label.* 와 같은 낱말.
+  String get threadStatusReceived;
+  String get threadStatusRunning;
+  String get threadStatusWaiting;
+  String get threadStatusMyTurn;
+  String get threadStatusStuck;
+  String get threadStatusDone;
+  String get threadStatusStopped;
+  String get threadStatusSomeone;
+
+  /// 시트(내 스레드 답글): 채널에도 올린다.
+  String get messagePostToChannel;
+
+  /// 채널에도 올렸다는 짧은 확인.
+  String get messagePostedToChannel;
+
+  /// 채널에서 거뒀다는 짧은 확인.
+  String get messageRecalledFromChannel;
+
+  /// 시트(채널에도 올린 답글): 채널에서만 거둔다. 글은 스레드에 남는다.
+  String get messageRecallFromChannel;
+
+  /// 시트(내 글): 본문 수정.
+  String get messageEdit;
+
+  /// 수정창의 저장 단추.
+  String get messageEditSave;
+
+  /// 수정창·삭제 확인창의 취소 단추.
+  String get messageEditCancel;
+
+  /// 시트(내 글·admin): 삭제. 빨강, 구분선 아래.
+  String get messageDelete;
+
+  /// 삭제 확인창 제목.
+  String get messageDeleteConfirmTitle;
+
+  /// 삭제 확인창 본문. 되돌릴 수 없다는 것을 말한다.
+  String get messageDeleteConfirmBody;
+
+  /// 삭제 확인창의 지우기 단추.
+  String get messageDeleteConfirm;
+
+  /// 수정·삭제·올리기·거두기·안 읽음 실패. 조용히 지나가지 않는다.
+  String get messageActionFailed;
 
   /// 작성칸 왼쪽 @ 버튼(개정판 3.4)의 접근성 이름. 누르면 칸에 `@` 를 넣어 후보 줄을 연다.
   String get mentionAdd;
@@ -109,6 +225,60 @@ abstract class Strings {
   /// 그 밖의 실패(연결 등).
   String get messageLinkFailed;
 
+  /// 본문 속 글 링크 칩 — 볼 수 없는 글(작성자·채널·시각을 싣지 않는다).
+  String get msgRefLocked;
+  /// 글 링크 칩 — 지워진 글.
+  String get msgRefDeleted;
+  /// 글 링크 칩 — 이 서버에 없는 글(깨진 링크).
+  String get msgRefMissing;
+  /// 글 링크 칩 — 미리보기를 못 받았다.
+  String get msgRefFailed;
+  /// 첨부 칩 — 첨부 요약을 못 받았다.
+  String get attRefFailed;
+  /// 글 링크 칩 — 지금 보는 스레드 안의 글.
+  String get msgRefAbove;
+  /// 글 링크 칩의 화면 읽기 라벨. `{author}`·`{excerpt}` 자리.
+  String get msgRefSemantics;
+
+  /// 시트 주 버튼 — 그 글로 간다.
+  String get msgRefOpen;
+
+  /// 시트 — 그 글이 든 스레드를 연다.
+  String get msgRefOpenThread;
+
+  /// 시트 — 글 링크를 복사.
+  String get msgRefCopyLink;
+
+  /// 시트 머리 — 작성자가 에이전트.
+  String get msgRefAgent;
+
+  /// 시트 머리 — 작성자가 사람.
+  String get msgRefPerson;
+
+  /// 시트·카드 경로 「# 채널 › 스레드」.
+  String get msgRefThread;
+
+  /// 시트·카드 — 그 글의 첨부 수.
+  String get msgRefAttachments;
+
+  /// 🔒 시트 머리 아래 줄.
+  String get msgRefLockedSub;
+
+  /// 🔒 시트 안내.
+  String get msgRefLockedBody;
+
+  /// 🗑 시트 머리 아래 줄.
+  String get msgRefDeletedSub;
+
+  /// ⛓ 시트 머리 아래 줄.
+  String get msgRefMissingSub;
+
+  /// 불러오지 못함 시트 머리 아래 줄.
+  String get msgRefFailedSub;
+
+  /// 칩 접근성 힌트(시안 규칙 10).
+  String get msgRefHint;
+
   /// 링크 확인: 열기.
   String get linkConfirmOpen;
 
@@ -153,8 +323,45 @@ abstract class Strings {
   /// 스레드의 원글을 끝내 못 찾았다(지워졌거나 채널·스레드 응답 둘 다에 없다). 회색 한 줄로 그 자리에 선다.
   String get threadRootMissing;
 
-  /// 인박스를 못 읽음.
-  String get inboxLoadFailed;
+  /// 링크·찾기로 옛 답글의 창을 받았는데 최신 답글이 빠져 있다 — 창 아래 띠. 누르면 최신 페이지로 간다.
+  String get threadLatestReplies;
+
+  /// 「최신 답글로 ↓」를 눌렀는데 못 받았다 — 같은 줄에 「다시 시도」와 함께.
+  String get threadLatestLoadFailed;
+
+  /// 띠가 선 동안 소켓으로 온 새 답글이 있을 때의 띠 문구 **전체**(수 앞, 행동·화살표 끝). `{n}` 은 99 넘으면 「99+」.
+  /// 두 문구를 이어 붙이지 않는다 — 언어마다 순서가 다르다.
+  String get threadLatestNewReplies;
+
+  /// 스레드를 위로 굴렸을 때 작성칸 위 오른쪽에 뜨는 「↓ 최신 답글」 알약의 대기 문구(화살표는 아이콘이 맡는다).
+  String get threadJumpLatest;
+
+  /// 위로 굴린 동안 새 답글이 왔을 때의 알약 문구. `{n}` 은 99 넘으면 「99+」.
+  String get threadJumpNew;
+
+  /// 알약의 읽기 도구 이름(새 답글 없음).
+  String get threadJumpA11y;
+
+  /// 알약의 읽기 도구 이름(새 답글 n개). `{n}` 은 [threadJumpNew] 와 같다.
+  String get threadJumpA11yNew;
+
+  /// 채널을 위로 굴렸을 때 작성칸 위 오른쪽에 뜨는 「↓ 최신 메시지」 알약의 대기 문구. 스레드 알약([threadJumpLatest])의 채널판.
+  String get channelJumpLatest;
+
+  /// 위로 굴린 동안 새 메시지가 왔을 때의 알약 문구. `{n}` 은 99 넘으면 「99+」.
+  String get channelJumpNew;
+
+  /// 알약의 읽기 도구 이름(새 메시지 없음).
+  String get channelJumpA11y;
+
+  /// 알약의 읽기 도구 이름(새 메시지 n개). `{n}` 은 [channelJumpNew] 와 같다.
+  String get channelJumpA11yNew;
+
+  /// 위로 올라가 있는 동안 온 줄의 시작을 표시하는 구분선 글자(채널).
+  String get channelNewDivider;
+
+  /// 같은 구분선의 글자(스레드).
+  String get threadNewDivider;
 
   /// 빈 채널에서 할 일.
   String get messagesEmptyHint;
@@ -164,9 +371,6 @@ abstract class Strings {
 
   /// 채널 맨 위 — 이전 페이지를 못 받았다. 옆에 "다시 시도" 가 붙는다.
   String get olderLoadFailed;
-
-  /// 빈 인박스의 뜻.
-  String get inboxEmptyHint;
 
   /// 부팅 때 서버에 못 닿음.
   String get bootUnreachableTitle;
@@ -195,8 +399,187 @@ abstract class Strings {
   /// 첨부가 올라가는 동안 잠긴 보내기.
   String get sendWaitsForUpload;
 
+  /// 권한 카드(W4 위임장).
+  /// H4: 권한 카드 경고(서버 경고 코드) — 굵은 머리와 까닭.
+  String permWarnHead(String code);
+  String permWarnWhy(String code);
+  String get permMandateChip;
+
+  /// 권한 카드(W4 위임장).
+  String permMandateStarted(String date);
+
+  /// 권한 카드(W4 위임장).
+  String get permAskAddLine;
+
+  /// 단추가 셋인 명령 카드의 머리와 [이번 실행만 허락].
+  String get permAskCommand;
+  String get permApproveThisRun;
+
+  /// 권한 카드(W4 위임장).
+  String get permAskNewMandate;
+  String permAskOwnerTurn(String owner);
+
+  /// 권한 카드(W4 위임장).
+  String get permApproveMandate;
+
+  /// 권한 카드(W4 위임장).
+  String get permApproveNewMandate;
+
+  /// 권한 카드(W4 위임장).
+  String get permApproveOnce;
+
+  /// 권한 카드(W4 위임장).
+  String get permDeny;
+
+  /// 권한 카드(W4 위임장).
+  String get permOnceOperatorPicks;
+
+  /// 권한 카드(W4 위임장).
+  String get permStateAdded;
+
+  /// 권한 카드(W4 위임장).
+  String get permStateOnce;
+
+  /// 권한 카드(W4 위임장).
+  String permStateOnceGh(String gh);
+
+  /// 권한 카드(W4 위임장).
+  String get permStateDenied;
+
+  /// 권한 카드(W4 위임장).
+  String get permStateExpired;
+
+  /// 권한 카드(W4 위임장).
+  String get permStateSuperseded;
+
+  /// 권한 카드(W4 위임장).
+  String get permOpenNewCard;
+
+  /// 권한 카드(W4 위임장).
+  String get permStateMandateEnded;
+
+  /// 권한 카드(W4 위임장) — r5: 끝난 줄 카드의 머리는 결과를 쓴다(누가 무엇을 했나).
+  String permResultDenied(String who);
+
+  /// 권한 카드(W4 위임장).
+  String permResultAdded(String who);
+  String permResultStandingUntil(String who, String date);
+  String permResultStandingEnded(String who);
+  String permResultTurn(String who);
+  /// 단추가 셋인 명령 카드를 [이번 실행만 허락]으로 끝냈을 때 — 단추와 같은 말을 쓴다.
+  String permResultThisRun(String who);
+  /// 7일로 끝났는데 기한을 모를 때(원본을 못 읽은 거울) — 끝났다고 말하지 않는다.
+  String permResultWeek(String who);
+  String get permApproveWeek;
+  String get permAskerYou;
+  String get permAskerOwner;
+  String get permAskerOther;
+  String get permAskerUnknown;
+  String get permAskerUnseen;
+  String get permUnreadHead;
+  String get permUnreadWhy;
+  String get permWeekHead;
+  String get permWeekRunsFileCode;
+  String get permWeekScopeAnyone;
+  String get permNoWeekHead;
+  String permWeekScopeAsker(String name);
+  String permNoWeekWhy(String code);
+  String get permApproveTurn;
+  String get permLimitTurn;
+  String get permStateTurn;
+  String get permStateThisRun;
+  String get permStateWeek;
+  String get permStateWeekEnded;
+  String get permCapCommand;
+
+  /// 권한 카드(W4 위임장).
+  String permResultOnce(String who);
+
+  /// 권한 카드(W4 위임장).
+  String permResultNewAdded(String who);
+
+  /// 권한 카드(W4 위임장).
+  String get permYouCanDecide;
+  String permDecideByOwner(String owner);
+  String permDecideByList(String owner);
+  String permDecideByChannel(String owner);
+  String permDecideByCommunity(String owner);
+  String permDecideBySwitchOff(String owner);
+  String get permDecideByUnknown;
+  String get permDecideByOwnerUnnamed;
+  String get permDecideBySwitchOffUnnamed;
+  String get permDecideByListUnnamed;
+  String get permDecideByChannelUnnamed;
+  String get permDecideByCommunityUnnamed;
+  String get permErrForbidden;
+  String get permErrMandateUnavailable;
+
+  /// 권한 카드(W4 위임장).
+  String get permViaChat;
+
+  /// 권한 카드(W4 위임장).
+  String get permMirrorNeutral;
+
+  /// 권한 카드(W4 위임장).
+  String get permOpenOriginal;
+  String permMirrorTitle(String agent);
+  String get permMirrorDecide;
+  String get permOpenOriginalCard;
+
+  /// 권한 카드(W4 위임장).
+  String get permMirrorOf;
+
+  /// 권한 카드(W4 위임장).
+  String permLimitUses(int n);
+
+  /// 권한 카드(W4 위임장).
+  // 머지 카드의 [이 일의 스레드에 더하기].
+  String get permWorkRow;
+  String get permWorkApplies;
+  String get permWorkUntilRow;
+  String permWorkUntil(String span);
+  String get permWorkAppliesMine;
+  String get permWorkAppliesTheirs;
+  String permWorkAgent(String agent);
+  String get permWorkAgentUnnamed;
+  String get permWorkLoading;
+  String get permWorkFailed;
+  String get permWorkUnnamed;
+  String get permWorkHidden;
+  String get permWorkHiddenEnded;
+  String get permWorkAdd;
+  String permWorkAddUpTo(String span);
+  String get permWorkClosed;
+  String get permWorkNotMine;
+  String get permWorkNotPending;
+  String get permWorkNone;
+  String get permWorkElsewhere;
+  String get permWorkDenyOnly;
+  String get permWorkDenyOnlyRequester;
+  String get permWorkDenyOnlyClosed;
+  String get permWorkHead;
+  String get permStateAddedWork;
+  String get permStateWorkRevoked;
+  String get permWorkRemoveOnDesktop;
+  String get permWorkOwnerRemoves;
+  String permResultAddedWork(String who);
+  String get permOldMerge;
+  String get permOldMergeDenyOnly;
+  String get permOldMergeRefused;
+  
+  String permLimitDays(int n);
+
+  /// 권한 카드(W4 위임장).
+  String permLimitHours(int n);
+
+  /// 권한 카드(W4 위임장).
+  String get permLimitCi;
+
   /// ask 답 실패 토스트.
   String get askFailed;
+
+  /// CI 거절 카드(스레드 1fccc9a5)의 [이번 한 번] 버튼 — 「CI 실패 무시하고 이번 한 번 머지」.
+  String get mergeOnceCiButton;
 
   /// 리액션 실패 토스트.
   String get reactionFailed;
@@ -234,8 +617,111 @@ abstract class Strings {
   /// 진행 줄의 머리말. 뒤에 마지막 진행 문구가 붙는다.
   String get agentWorking;
 
+  /// 접힌 에이전트 주고받기 줄(데스크톱 `speech.exchange.*` 와 같은 말).
+  String get exchangeDecided;
+  String get exchangeFinished;
+  String get exchangeCollapse;
+  String exchangeCount(int n);
+  /// 작업 로그 칸(CL-6)으로 접힌 띠의 머리 — 데스크톱 `speech.lane.workLog`.
+  String laneWorkLog(int n);
+  /// 접힌 띠 칩(s127) — 띠 안에 든 미리보기·머지·카드 수.
+  String bandChipPreviews(int n);
+  String bandChipMerges(int n);
+  String bandChipCards(int n);
+  /// 결과 아래 줄(s127) — 「v3 · 버전 3개」 · 「✓승인됨」.
+  String resultVersions(int version, int count);
+  String get resultAnswered;
+  String resultAnsweredWith(String label);
+  /// 긴 띠 가운데를 여는 단추(s127 ⑥).
+  String bandMore(int n);
+  String exchangeAttachments(int n);
+
+  /// 접힌 줄 끝 「마지막 {time}」 — 데스크톱 `speech.exchange.last`.
+  String get exchangeLast;
+
+  /// 스레드 머리 「대화 / 전체」 스위치(CL-6b) — 데스크톱 `speech.lane.view.*`.
+  String get resultsTitle;
+  String get resultsOpen;
+  String get resultsSearchHint;
+  String get resultsFilterAll;
+  String get resultsFilterArtifact;
+  String get resultsFilterReport;
+  String get resultsFilterPr;
+  String get resultsFilterCard;
+  String get resultsLabelArtifact;
+  String get resultsLabelReport;
+  String get resultsLabelPr;
+  String get resultsLabelCard;
+  String get resultsJump;
+  String get resultsEmpty;
+  String get resultsNoMatch;
+  String get resultsLoadFailed;
+  String get laneViewLabel;
+  String get laneViewChat;
+  String get laneViewAll;
+
+  /// 작업 로그 한 줄 목록의 종류 칩 — 데스크톱 `speech.lane.kind.*`.
+  String get laneKindDelegation;
+  String get laneKindReport;
+  String get laneKindProgress;
+  String get laneKindWake;
+  String get laneKindSystem;
+  String get laneKindPost;
+  String get laneKindMerge;
+
+  /// 1시간 묶음 머리(`{hour}` 는 두 자리) · 줄 수 · 「N줄 더」 · 긴 구간 기간 `{from}–{to} ({duration})`.
+  String get laneHour;
+  String laneLines(int n);
+  String laneMore(int n);
+  String get lanePeriod;
+
+  /// 시스템 줄의 「누가」 자리 — 줄을 일으킨 계정을 말한 사람처럼 적지 않는다.
+  String get laneSystemAuthor;
+
+  /// 옛/새 경계 줄 — 데스크톱 `speech.lane.boundary`.
+  String get laneBoundary;
+
+  // CL-9 N7 — 스레드 작업 로그 칸(일에 붙임).
+
   /// 대기 줄의 머리말.
-  String get agentWaiting;
+  String get wakeStatusChecked;
+  String get wakeStatusCheckedNoTime;
+  String get wakeStatusCanceled;
+  String get wakeStatusFired;
+  String get wakeStatusAgain;
+  String get wakeStatusPassed;
+
+  /// 목적 확인 대기 줄(`meta.wake.loop`) — 서버가 목적을 다시 알리려고 세운 줄. 서버 사유는 에이전트에게 하는
+  /// 긴 지시문이라 그리지 않고 회차·시각만 적는다(데스크톱 `chat.wake.loop.*`).
+  String wakeLoopRound(int round, int max);
+  String get wakeLoopAgainAt;
+  String get wakeLoopAgain;
+  String get wakeLoopFiredAt;
+  String get wakeLoopCanceled;
+  String get wakeLoopQuiet;
+  String get wakeLoopChanged;
+  String get wakeLoopLast;
+
+  /// 목적 확인 멈춤 카드(`meta.loopStall`) — 서버 본문은 에이전트도 읽는 한국어 고정 문장이라 앱 언어로 바꿔 적는다
+  /// (데스크톱 `ask.loopStall.*`).
+  String get loopStallHead;
+  String loopStallBody(String handle, int idle, int round, int max);
+  String get loopStallCapHead;
+  String loopStallCapBody(String handle, int max);
+  String get loopStallCapContinue;
+  String get loopStallPrompt;
+  String get loopStallContinue;
+  String get loopStallClose;
+  String get loopStallCloseHint;
+  String get loopStallRedirect;
+  String get loopStallRedirectHint;
+  String get loopStallWrapUp;
+  String get loopStallWrapUpHint;
+  String get pastRunSummary;
+  String get pastRunExpand;
+  String get pastRunCollapse;
+  String get agentWorked;
+  String get agentEnded;
 
   /// 완료 보고 카드 제목.
   String get reportTitle;
@@ -265,19 +751,58 @@ abstract class Strings {
   /// 탭 이름 — 채널.
   String get tabChannels;
 
-  /// 탭 이름 — 나를 부른 것들.
-  String get tabInbox;
-
   /// 탭 이름 — 나와 연결.
   String get tabMe;
 
-  /// 탭바(개정판 3.1): 홈 · DM · 인박스 · 에이전트. 「나」 는 탭이 아니라 머리의 프로필 사진이다.
+  /// 머리 프로필 사진 버튼의 이름(tooltip·스크린리더) — 나 시트를 연다.
+  String get meSettings;
+
+  /// 탭바: 홈 · DM · 에이전트. 「나」 는 탭이 아니라 머리의 프로필 사진이다.
   String get tabHome;
   String get tabDms;
   String get tabAgents;
 
-  /// 에이전트 탭이 S7 전까지 서는 한 줄.
-  String get agentsSoon;
+
+  /// 에이전트 탭(S7) 묶음: 지금 도는 턴.
+  String get agentsRunning;
+
+  /// 에이전트 탭 묶음: 스스로 걸어 둔 다음 깨움.
+  String get agentsWaiting;
+
+  /// 에이전트 탭 묶음: 이 커뮤니티의 에이전트 전부.
+  String get agentsAll;
+
+  /// 도는 턴이 없을 때.
+  String get agentsNoneRunning;
+
+  /// 에이전트 상태를 못 읽었을 때.
+  String get agentsLoadFailed;
+
+  /// 내 에이전트 표시(owned).
+  String get agentsMine;
+
+  /// 「내가 시킨 일」 줄(`RequestedTurns`)과 에이전트 탭의 「내가 시킴」.
+  String get requestedTag;
+  String get requestedMine;
+  String get requestedWorking;
+  String get requestedMixed;
+  String get requestedStop;
+  String get requestedKeep;
+  String get requestedConfirmMine;
+  String get requestedConfirmOthers;
+  String get requestedStopping;
+  String get requestedLate;
+  String get requestedStopAgain;
+  String get requestedStopped;
+  String get requestedEnded;
+  String get requestedOffline;
+  String get requestedOutdated;
+  String get requestedDenied;
+  String get requestedUnsent;
+  String get requestedRetry;
+  String requestedMinutes(String n);
+  String requestedMore(String n);
+  String requestedConfirmTitle(String name);
 
   /// DM 탭이 빌 때.
   String get dmsEmpty;
@@ -286,47 +811,439 @@ abstract class Strings {
   String get sectionStarred;
   String get sectionChannels;
 
-  /// 바로가기 카드(S5c): 나를 기다리는 것(인박스 안 본 수).
-  String get cardMyTurn;
+  /// 섹션 옮기기 시트·섹션 머리(S4, 서버 섹션 표).
+  String sectionMoveTitle(String channel);
+  String get sectionNew;
+  String get sectionRemove;
+  String get sectionNameHint;
+  String get sectionCreate;
+  String get sectionCancel;
+  String get sectionMoveFailed;
+  String get sectionNameTaken;
+  /// 옮긴 뒤 스낵바(designer s2) — 「#채널 → 섹션」. 빼기면 section 자리에 [sectionChannels].
+  String sectionMoved(String channel, String section);
+  /// 별표 채널의 시트 안내(designer n4) — 별표면 FAVORITES 에만 보인다.
+  String get sectionStarredNote;
+  String get sectionHasUnread;
+  String get sectionEmpty;
 
   /// 바로가기 카드(S5c): 안 읽은 말이 있는 채널.
   String get cardNew;
 
-  /// 떠 있는 새 메시지 버튼(S5c).
-  String get newMessage;
+  /// 바로가기 카드: 담아 둔 것 중 할 것 개수(#219).
+  String get cardSaved;
 
-  /// 새 메시지 시트의 사람 묶음.
-  String get newMessagePeople;
+  /// 메시지 시트: 나중에 볼 목록에 담기(데스크톱 message.save 와 같은 말).
+  String get messageSave;
+
+  /// 메시지 시트: 담은 것을 목록에서 빼기.
+  String get messageUnsave;
+
+  /// 담긴 글의 이름줄 끝 표식(데스크톱 message.savedMark) — 짧은 말.
+  String get messageSavedMark;
+
+  /// 그 표식의 긴 말(스크린리더, 데스크톱 message.savedMarkTooltip).
+  String get messageSavedMarkLong;
+
+  /// 담은 뒤 토스트.
+  String get savedAdded;
+
+  /// 담은 뒤 토스트의 버튼 — 저장 화면으로 간다.
+  String get savedOpenList;
+
+  /// 뺀 뒤 토스트.
+  String get savedRemoved;
+
+  /// 저장 토스트의 되돌리기 버튼.
+  String get savedUndo;
+
+  /// 담기 실패(403·404 — 다시 해도 같다).
+  String get savedSaveFailed;
+
+  /// 빼기·완료 표시 실패.
+  String get savedActionFailed;
+
+  /// 저장 화면 제목.
+  String get savedTitle;
+
+  /// 저장 화면 칸: 할 것.
+  String get savedTabOpen;
+
+  /// 저장 화면 칸: 완료.
+  String get savedTabDone;
+
+  /// 할 것 칸이 비었다.
+  String get savedEmptyOpen;
+
+  /// 할 것 칸이 비었을 때 담는 법.
+  String get savedEmptyOpenHint;
+
+  /// 완료 칸이 비었다 — 담는 법은 말하지 않는다.
+  String get savedEmptyDone;
+
+  /// 저장 목록을 못 읽었다.
+  String get savedLoadFailed;
+
+  /// 줄의 ✓ 버튼(접근 이름).
+  String get savedMarkDone;
+
+  /// 완료 칸 줄의 ↺ 버튼(접근 이름).
+  String get savedMarkOpen;
+
+  /// 완료로 옮긴 뒤 토스트.
+  String get savedMovedDone;
+
+  /// 할 것으로 되돌린 뒤 토스트.
+  String get savedMovedOpen;
+
+  /// 지운 글의 자리.
+  String get savedDeleted;
+
+  /// 볼 수 없는 채널의 글 자리.
+  String get savedUnavailable;
+
+  /// DM 탭 머리 ＋·사람 고르기 화면 제목(하단 네비 D8).
+  String get newDm;
+
+  /// DM 이 없을 때 빈 화면의 버튼.
+  String get newDmStart;
+
+  /// 사람 고르기 화면의 거르기 칸.
+  String get newDmFilter;
+
+  /// 거르기에 맞는 사람이 없다.
+  String get newDmNoMatch;
+
+  // ── 채널 만들기·정보(새 채널 화면·채널 정보 화면) ──
+  String get chNew;
+  String get chCreate;
+  String get chNameLabel;
+  String get chNameRule;
+  String get chNameTaken;
+  String get chNameBadChars;
+  String get chNameTooLong;
+  String get chVisibilityDesktopOnly;
+  String get chVisibility;
+  String get chPublic;
+  String get chPrivate;
+  String get chPrivateHint;
+  String get chPublicHint;
+  String get chTopicOptional;
+  String get chTopic;
+  String get chInitialMembers;
+  String get chAddMember;
+  String chRemoveChip(String name);
+  String get chCreateFailed;
+  String chMembersPartial(String n);
+  String get chPickPeople;
+  String get chPickAgents;
+  String chPickDone(String n);
+  String get chPickFilter;
+  String get chPickNoMatch;
+  String get chInfo;
+  String get chEdit;
+  String get chSave;
+  String get chEditTitle;
+  String get chNoTopic;
+  String get chArchived;
+  String get chRepo;
+  String chMembersCount(String n);
+  String get chMembersLoadFailed;
+  String get chRetry;
+  String get chArchive;
+  String get chUnarchive;
+  String get chArchiveConfirm;
+  String get chUnarchiveConfirm;
+  String get chLeave;
+  String get chLeaveConfirm;
+  String get chLeaveLast;
+  String get chLeaveAnyway;
+  String get chCancel;
+  String get chRemoveMember;
+  String chRemoveMemberConfirm(String name);
+  String get chActionFailed;
+  String get chGone;
+  String get chAgentBadge;
+
+  // ── 스레드 계획판 ────────────────────────────────────────────────────
+  /// 칩. 「Plan 3/7」.
+  String planChip(int done, int total);
+
+  /// 칩에 붙는 막힘 글자. 폰에는 마우스를 올려 보는 설명이 없다(시안 v3).
+  String planChipBlocked(int n);
+
+  /// 칩의 VoiceOver. 「Plan 13 of 27 steps done」.
+  String planChipSemantics(int done, int total);
+
+  /// 칩 VoiceOver 의 막힘.
+  String planBlockedSemantics(int n);
+
+
+
+  /// 띠의 VoiceOver 힌트.
+  String get planOpenHint;
+  String get planTitle;
+  String get planNext;
+  String get planBlocked;
+  String get planWaitingOn;
+  String get planReady;
+  String get planReadyAfter;
+  String get planOpenLinked;
+  String get planLinkedHidden;
+  String get planStale;
+
+
+  String get planFlagged;
+  String get planLoadFailed;
+
+  /// 시트 머리 「5분 전 고침」.
+  String planEditedAgo(String ago);
+
+  /// 머리의 「그룹 8 · 단계 40」.
+  String planMetaCounts(int groups, int steps);
+  String get planFlowShow;
+  String get planFlowHide;
+  String planSum(String kind, int n);
+  String planSumCycle(int i, int n);
+
+  /// 그룹 머리의 「· 진행 n」.
+  String planGroupActive(int n);
+  String get planRowDone;
+  String get planRowMine;
+  String get planRowPerson;
+  String planRowWaiters(int n);
+  String planRowPr(int number);
+  String planRowMore(int n);
+  String get planRowNoLink;
+  String get planManagerLabel;
+  String get planManagerNone;
+  String get planManagerEdit;
+  String get planManagerFailed;
+  String get planStartButton;
+  String get planStartAll;
+  String get planStartGo;
+  String planStartGoN(int n);
+  String get planStartStarting;
+  String get planStartCancel;
+  String get planAskButton;
+  String get planAskBar;
+  String get planAskTo;
+  String get planAskToNone;
+  String get planAskReasonManager;
+  String get planAskReasonAssignee;
+  String get planAskReasonHuman;
+  String get planAskReasonNone;
+  String get planAskClose;
+  String get planAskHint;
+  String get planRefDeleted;
+  String get planRefNoPlan;
+  String get planRefHidden;
+  String get planRefTitleChanged;
+  String get planStartBodyLabel;
+  String planStartBodyLabelTo(String handle);
+  String planStartRowTo(String handle);
+  String get planStartRefreshing;
+  String planStartPartial(int n, int m);
+  String get planStartPostFailed;
+  String planStartNotNotified(String handles);
+  String get planStartClose;
+  String planStartViaManager(String handle);
+  String planStartToAssignee(String handle);
+  String get planStartSelf;
+  String get planStartPickTitle;
+  String get planStartPick;
+  String get planStartLoading;
+  String planStartBulkTitle(int n);
+  String planStartBulkTurns(int n);
+  String get planStartChanged;
+  String get planStartFailed;
+  String get planStartOtherHuman;
+  String planStartJustStarted(String who);
+  String get planStartPostLink;
+
+  /// 시작하지 못한 사유(서버 코드 → 글). 모르는 코드는 일반 실패 글로 떨어진다.
+  String planStartSkip(String code);
+
+  /// 관리 에이전트를 못 거친 사유(서버 코드 → 글).
+  String planStartManagerSkip(String code);
+  String get planWhyToggle;
+  String get planWhyCollapse;
+  String get planWhyTitle;
+  String get planWhyDep;
+  String get planWhyCard;
+  String get planWhyMessage;
+  String get planWhyPr;
+  String get planWhyWorkitem;
+  String get planWhyGoto;
+  String get planWhyNone;
+  String planPillMine(String title, int n);
+  String planPillActive(String title, int n, int done, int total);
+  String planPillDone(String title);
+  String planPillBlocked(String title, int done, int total);
+  String planPillWaiting(String title);
+  String planPillWaitingCount(String title, int done, int total);
+  String planPillCount(String title, int done, int total);
+
+
+  String get planStateBlocked;
+  String get planStateActive;
+  String get planStateDone;
+  String get planStateWaiting;
+  String get planStateReady;
+  String get planStateHidden;
+
+  /// 「손볼 곳」 — 서버 단계 처분 판정에서 미처분으로 남은 단계. 추정이 아니라 판정이라 물음표가 없다.
+  String planSumAttn(int n);
+  String planChipAttn(int n);
+
+  /// 낭독: 「손볼 곳 3개」.
+  String planAttnSemantics(int n);
+
+  /// 꼴(`idle`·`startable`·`no_assignee`·`human_no_card`·`blocked_no_reason`·`review_due`)의 꼬리표·제목·고치는 법.
+  String planDisposeTag(String shape);
+  String planDisposeTitle(String shape);
+  String planDisposeFix(String shape);
+
+  /// 「다시 볼 때 지남 — {at}에 다시 보기로 했다」.
+  String planDisposeReviewDueAt(String at);
+
+  /// 있는 근거 한 줄 「… 있음」 — [key] 는 `delegation`·`turn`·`card`·`watch`·`dep`.
+  String planDisposeSignal(String key);
+
+  /// 없는 근거를 묶은 줄의 머리 「없음:」.
+  String get planDisposeNone;
+
+  /// 묶은 줄에 쓰는 짧은 이름 — 「위임」·「턴」….
+  String planDisposeSignalShort(String key);
+
+  /// 「7시간째」 — 가장 큰 단위 하나.
+  String planDisposeSince(Duration quiet);
+  String planDisposeJudged(String since);
+  String planStallWoke(String at, String who);
+
+  /// 「멈춤?」 관리자 깨움 시스템 줄(`meta.planStall`) — 첫 줄 사유, 단계 줄, 넘친 수, 끝줄 할 일. [who] 가 없으면 「담당 모름」.
+  String planStallWakeHead(String manager, int hours);
+  String planStallWakeStep(String id, String title, String? who, String since);
+  String planStallWakeMore(int n);
+  String get planStallWakeTail;
+
+  /// 메시지 `ui` 그림 — 그릴 수 없을 때의 점선 한 줄, 표의 접기·빈 표.
+
+  // ── 카드 B 틀(R5 카드 통합 B, Q3) ──────────────────────────────────────
+  /// 등급 배지 ① 에이전트 버튼.
+  String get cardGradeAgent;
+  /// 등급 배지 ② 선택.
+  String get cardGradeChoice;
+  /// 등급 배지 ③🔒 서버 권한.
+  String get cardGradeGrant;
+  /// 서버 권한 카드의 봉인 머리(에이전트 글은 이 안에 들어가지 않는다, B9).
+  String get cardSealHeader;
+  /// C1 고정 캡션 — 배지 옆 muted 한 줄. ① {agent} 는 글쓴이.
+  String cardCaptionAgent(String agent);
+  String get cardCaptionChoice;
+  /// ③ {owner} 는 같은 글 meta 의 소유자.
+  String cardCaptionGrant(String owner);
+  String get cardGrantApprove;
+  String get cardGrantDecline;
+  String get cardGrantReapprove;
+  String get cardGrantSevenDays;
+  String get cardGrantApproveOnce;
+  /// AccountSelect — 누를 때 서버에서 계정을 받아 온다(B3).
+  String get cardAccountPick;
+  String get cardAccountNone;
+  String get cardGrantApproveTurn;
+  String get cardChoiceHint;
+  String get cardMyTurn;
+  String cardAnswered(String label, String time);
+  String cardAnsweredBy(String label, String time, String who);
+  String get cardTextSend;
+  /// 묶음 카드의 n번째 줄(1부터) — 원본 카드로 간다.
+  String cardBundleRow(int n);
+  /// ScopeList 칸 이름(repo·pr·head·rule·account·channel·expires).
+  String cardScopeField(String field);
+  /// 누름이 실패했을 때.
+  String get cardPressFailed;
+  /// v10 — 입력 값을 보내는 버튼 옆 한 줄(보낸 값은 채널 사람이 본다).
+  String get a2uiValuesHint;
+  /// v10 — 시각만 고르는 DateTimeInput 에서 min·max 밖을 골라 버렸을 때.
+  String a2uiTimeOutOfRange(String min, String max);
+
+  /// 누름이 서버에서 거절됐을 때 — 서버가 준 code 를 같이 보인다(무엇이 막았는지 사람이 알게).
+  String cardPressRejected(String code);
+  /// 결정 버튼 거절 까닭 한 줄(시안 v1 ③) — 데스크톱 `cardUi.grantErr.*` 와 같은 문구.
+  String get cardGrantErrMandateUnavailable;
+  String get cardGrantErrMandateLineFailed;
+  String get cardGrantErrNotOnce;
+  String cardGrantErrOther(String code);
+  String get cardHintChatOnce;
+  String get cardHintMandateEnded;
+  String get cardHintThreadClosed;
+  /// 글 「승인」으로 닫힌 권한 카드 상태 줄(시안 v1 ⑤) — 「✓ 이번 한 번 허락함 · 누구 · 글로 HH:MM」.
+  String get cardGrantedOnce;
+  /// 머지 권한 카드에 서버가 쓴 글(`api/merge_card_text.dart`). [mergeCardBlocked] 의 code 는 네 거절 코드뿐이다.
+  String mergeCardRequest(String who);
+  String mergeCardReason(String reason);
+  String mergeCardFailedChecks(String names);
+  String mergeCardCiTarget(String repo, String number, String head);
+  String mergeCardTarget(String repo);
+  /// 만료 시각 — [at] 의 시·분을 그대로 적는다(시간대는 부르는 쪽이 맞춘다).
+  String mergeCardExpiry(DateTime at);
+  String get mergeCardPrompt;
+  String get mergeCardPromptCi;
+  String mergeCardBlocked(String code, String number);
+  String cardViaChat(String time);
+
+  String get a2uiRejected;
+  String get a2uiRejectedInvalid;
+  /// 모르는 컴포넌트 이름 **뒤에** 붙는 말(이름은 코드 글꼴로 따로 그린다).
+  String get a2uiUnknownComponentTail;
+  /// v9 Modal 겹창 머리 — 누가 보낸 창인지(앱 창과 헷갈리지 않게).
+  String a2uiModalFrom(String name);
+  String get a2uiModalFromAgent;
+  String get a2uiModalClose;
+  /// Modal trigger 의 화면 읽기 힌트.
+  String get a2uiModalOpenHint;
+  /// 라벨 없는 ChoicePicker 가 Modal trigger 일 때 빌릴 라벨.
+  String get a2uiModalOpenFallback;
+  /// v9 Tabs 화면 읽기 힌트 — 「탭 i/n」.
+  String a2uiTabOf(int i, int n);
+  /// v9 Video·AudioPlayer — 누르기 전에는 받지 않는다.
+  String get a2uiMediaVideo;
+  String get a2uiMediaAudio;
+  String a2uiMediaPlay(String what);
+  String get a2uiMediaFailed;
+  String a2uiMoreRows(int n);
+  String get a2uiNoRows;
+  /// 보고 그림 「할 일」 상자의 고정 머리(Text 가 `☐ ` 로 시작할 때).
+  String get a2uiTodoHeading;
+  /// 결과 한 줄(✅/❌/⚠️)을 읽어 줄 때 앞에 붙는 말(화면은 ✓✕! 기호만).
+  String get a2uiResultOk;
+  String get a2uiResultFail;
+  String get a2uiResultWarn;
+  /// Checklist(카탈로그 v5) — 다 ✓ 했을 때 머리 오른쪽.
+  String get a2uiChecklistAllDone;
+  /// 서버가 ✓ 를 받지 않을 때(옛 서버·스위치 꺼짐·404) 목록 아래 조용한 한 줄.
+  String get a2uiChecklistReadOnly;
+  /// 403 — 이 사람은 ✓ 할 수 없다.
+  String get a2uiChecklistForbidden;
+  /// 429 — 너무 잦다.
+  String get a2uiChecklistRateLimited;
+  /// 그 밖의 실패.
+  String get a2uiChecklistFailed;
+  /// ✓ 한 사람을 계정 목록에서 못 찾을 때 — id 를 그대로 보이지 않는다.
+  String get a2uiChecklistUnknownUser;
+  /// 어제 ✓ 한 시각(`어제 09:30`).
+  String a2uiChecklistYesterday(String time);
+  /// Stat trend 를 읽어 줄 때의 말(화면은 ▲▼– 만).
+  String get a2uiTrendUp;
+  String get a2uiTrendDown;
+  String get a2uiTrendFlat;
 
   /// DM 을 열지 못했을 때.
   String get newMessageDmFailed;
 
   /// 「새로 온 것」 만 볼 때 안 읽은 채널이 없다.
   String get unreadOnlyEmpty;
-
-  /// 부른 사람이 없다.
-  String get inboxEmpty;
-
-  /// 전부 읽음으로.
-  String get inboxMarkAllRead;
-
-  /// 누가 나를 불렀다.
-  String get inboxReasonMention;
-
-  /// 내 스레드에 답이 달렸다.
-  String get inboxReasonThreadReply;
-
-  /// DM.
-  String get inboxReasonDm;
-
-  /// 내가 낸 물음에 답이 왔다.
-  String get inboxReasonAskAnswered;
-
-  /// 내가 낸 물음을 접었다.
-  String get inboxReasonAskClosed;
-
-  /// 모르는 사유. 줄을 **지우지 않는다** — 사유를 몰라도 보이는 편이 낫다.
-  String get inboxReasonOther;
 
   /// 어느 계정으로 들어와 있나. `{handle}` 이 바뀐다.
   String get meSignedInAs;
@@ -410,6 +1327,12 @@ abstract class Strings {
   /// 첨부를 못 불러왔다. **조용히 빈칸을 두지 않는다.**
   String get attachmentFailed;
 
+  /// 그림 넘겨 보기의 메뉴 — 닫고 그 그림이 달린 글을 연다.
+  String get attachmentGoToMessage;
+
+  /// HTML 첨부 카드의 아랫줄 — 종류와 크기. [size] 는 `formatBytes` 가 낸 값이다(i18n P3, 2026-10-10).
+  String attachmentHtmlMeta(String size);
+
   /// 미리보기 버전 표기. {v} 를 번호로 바꾼다.
   String get artifactVersion;
 
@@ -467,8 +1390,62 @@ abstract class Strings {
   /// 답하지 않기로 한 물음.
   String get askClosed;
 
-  /// 답하지 않기 버튼. **고르기만 있으면** 그만두려는 사람에게 남는 수단이 메시지를 지우는 것뿐이다.
+  /// 카드의 직접 입력 칸. 선택지에 없는 답을 그 카드에만 쓴다.
+  String get askWritePlaceholder;
+
+  /// 직접 입력을 보내는 버튼.
+  String get askWriteSend;
+
+  /// 선택지 대신 직접 쓴 답의 머리. 데스크톱 `speech.ask.writtenBy` 와 같은 말이다.
+  String askWrittenBy(String name);
+
+  /// 쓴 사람을 모를 때의 머리 — 이름만 빠질 뿐 직접 쓴 답이라는 것은 그대로 말한다.
+  String get askWrittenAnon;
+
+  /// 거울 카드에서 직접 쓴 답의 글을 보러 원본 카드로 가는 링크.
+  String get askWrittenSource;
+
+  /// 사람이 카드를 누르지 않고 같은 스레드에 글로 답해 닫힌 물음(A′, 2026-10-09).
+  String get askReplied;
+
+  /// 물어본 쪽이 새 카드로 대신한 물음(`supersedes`).
+  String get askSuperseded;
+
+  /// 권한 요청 시한(24시간)이 지나 닫힌 카드(스레드 65f3b26e). [askExpiredHint] 와 한 줄로 그린다.
+  String get askExpired;
+  String get askExpiredHint;
+
+  /// 글로 답한 뒤에도 고를 수 있게 선택지를 다시 펼치는 단추. [n] 은 선택지 수.
+  String askPickAnyway(int n);
+
+  /// 답하지 않기 버튼 — **보류할 수 없는 카드**(멈춤·특정 계정 앞 카드 등)에만 남는다. 없으면 그 카드를 닫을 길이
+  /// 메시지를 지우는 것뿐이다. 보류할 수 있는 카드는 [askHold] 줄이 그 자리다.
   String get askDecline;
+
+  /// 보류 줄(「지금은 안 고름」) — 카드 맨 끝의 한 줄. 옛 「답하지 않기」 자리다. [askHoldWhy] 는 그 아래 덧말.
+  String get askHold;
+  String get askHoldWhy;
+
+  /// 보류를 보내는 중.
+  String get askHoldBusy;
+
+  /// 보류한 카드의 상태 줄 머리. [time] 은 보류한 시각(hh:mm, 모르면 빈 글).
+  String askHeld(String time);
+
+  /// 보류한 카드 — 내가 답할 사람이 아닐 때 누가 보류했는지.
+  String askHeldBy(String name);
+
+  /// 보류한 카드 — 내가 답할 사람일 때의 덧말.
+  String get askHeldWhy;
+
+  /// 서버가 보류를 거절했다(409) — 그 사이 답이 왔거나 닫혔다.
+  String get askHoldRejected;
+
+  /// 서버가 보류를 거절했다(409 `hold_not_allowed`) — 보류할 수 없는 카드.
+  String get askHoldNotAllowed;
+
+  /// 묶음 줄의 보류 링크.
+  String get bundleHold;
 
   /// 나에게 온 물음. 강조해야 "내 차례"가 보인다.
   String get askToYou;
@@ -476,8 +1453,99 @@ abstract class Strings {
   /// 사람 아무나에게 온 물음.
   String get askToAnyone;
 
+  /// 묶음 카드 머리 — 아직 정할 줄 [n] / 전체 [m].
+  String bundleRemaining(int n, int m);
+
+  /// 묶음 카드 머리 — 전부 정해짐.
+  String bundleAllDone(int m);
+
+  /// 「추천대로」 단추. [n] 은 추천이 하나뿐인 열린 줄 수.
+  String bundleAcceptRecommended(int n);
+
+  /// 「추천대로」 옆 설명 — 무엇이 빠지는지.
+  String get bundleAcceptNote;
+
+  /// 「추천대로」를 누른 뒤 보내기까지 남은 초(#1288 designer s2).
+  String bundleAcceptPending(int n, int s);
+
+  String get bundleAcceptCancel;
+
+  /// 추천 선택지 표시.
+  String get bundleRecommended;
+
+  /// 원 스레드로 가서 글로 답한다.
+  String get bundleReplyInThread;
+
+  /// 권한 요청 줄 — 원 스레드에서만 정한다.
+  String get bundleDecideInThread;
+  String get bundleOriginalThread;
+  String get bundleExpandToDecide;
+  String get permApproveMandateElsewhere;
+  String get permApproveNewMandateElsewhere;
+  String get permStateAddedElsewhere;
+  String permResultAddedElsewhere(String who);
+  String permResultNewAddedElsewhere(String who);
+
+  /// 원본을 읽는 중.
+  String get bundleLoading;
+
+  /// 원본 카드를 볼 수 없다(403 등).
+  String get bundleUnavailable;
+
+  /// 고른 줄.
+  String bundleAnswered(String label, String name);
+
+  /// 글로 답한 줄.
+  String bundleReplied(String name);
+
+  /// 요지 앞머리 — 관리 에이전트가 옮긴 말임을 밝힌다(security n1).
+  String bundleNoteBy(String name);
+
+  /// 일괄에서 빠진 까닭 — 되돌릴 수 없음.
+  String get bundleSkipIrreversible;
+
+  /// 일괄에서 빠진 까닭 — 추천 없음.
+  String get bundleSkipNoRecommendation;
+
+  /// 일괄에서 빠진 까닭 — 원 스레드 카드.
+  String get bundleSkipLink;
+  String get bundleSkipInThread;
+
+  /// 일괄에서 빠진 까닭 — 실패.
+  String get bundleSkipFailed;
+
+  /// 이름을 모르는 계정.
+  String get bundleSomeone;
+
   /// 스레드 화면 제목.
   String get threadTitle;
+
+  /// 머리 제목을 누르면 고치기 시트가 열린다는 안내(접근성).
+  String get threadTitleEditTooltip;
+
+  /// 제목 고치기 시트의 머리.
+  String get threadTitleSheetTitle;
+
+  /// 고치기 시트의 도움말 — 지금 제목이 자동으로 붙은 것이다.
+  String get threadTitleHelperAuto;
+
+  /// 고치기 시트의 도움말 — 지금 제목을 사람이 정했다.
+  String get threadTitleHelperManual;
+
+  /// 고치기 시트의 도움말 — 제목이 없어 채널 이름이 보인다.
+  String get threadTitleHelperNone;
+
+  /// 제목 저장.
+  String get threadTitleSave;
+
+  /// 사람이 정한 제목을 비우고 자동 제목으로.
+  String get threadTitleUseAuto;
+
+  /// 고치기 취소.
+  String get threadTitleCancel;
+
+  /// 제목을 저장하지 못했다.
+  String get threadTitleSaveFailed;
 
   /// 스레드 작성칸.
   String get threadReplyHint;
@@ -497,6 +1565,33 @@ abstract class Strings {
   /// 본문의 멘션이 가리키는 대상을 모른다(지워졌거나, 모바일이 이름표를 안 받는 팀·집합).
   String get mentionUnknown;
 
+  /// 시스템 메시지(입·퇴장·모델 지정)가 가리키는 계정을 모른다. `@` 를 붙이지 않는다 —
+  /// 서버 시스템 줄의 문장 틀(i18n P5 ③) — 키는 `system_text.dart` 의 [systemI18nArgs] 와 같고, `{인자}` 를
+  /// 채운다. 키를 모르면(이 앱이 서버보다 옛것) 본문으로 물러난다. 한국어 틀은 조사 자리표시자를 쓰지 않는다
+  /// (모바일에는 받침 판정이 없다 — 영문 이름 뒤 「 가」 꼴, 서버 본문과 같다).
+  Map<String, String> get systemTemplates;
+
+  /// API 막힘 사유 code → 말(데스크톱 `blocked.why.*` 와 같은 9개, designer n5). 모르는 code 는 표에 없고,
+  /// 그때 화면은 code 글자를 그대로 보인다(security n2).
+  Map<String, String> get blockedWhy;
+
+  /// 자격 길 줄(P2 s47)의 까닭 — 선호 빗나감 `miss.<갈래>`, 단계 넘어감 `reason.<갈래>`. 데스크톱 `credRoute.*` 와 같다.
+  /// 모르는 갈래면 줄 전체가 본문으로 물러난다(`credRouteArgs`).
+  Map<String, String> get credRouteWhy;
+
+  /// 시스템 줄은 부르는 말이 아니다(`fillSystemAccount`).
+  String get systemAccountUnknown;
+
+  /// 시스템 줄 C안 — 응답 줄의 작성자 이름·배지, 기록 줄의 화면 읽기 머리말, 대상 칩(`{name}`).
+  String get systemAuthor;
+  String get systemBadge;
+  String get systemNotice;
+  String get systemAboutPost;
+  String get systemAboutRequest;
+
+  /// 대상 칩이 링크일 때 접근 이름 뒤에 붙는 말 — 「jaebin 의 글에 대해, 원 글 열기」.
+  String get systemOpenOriginal;
+
   // ── P0 ───────────────────────────────────────────────────────────────
   /// 로그인 화면 제목.
   String get loginTitle;
@@ -512,6 +1607,39 @@ abstract class Strings {
 
   /// 서버가 자격증명을 거절했다. **무엇이 틀렸는지 말하지 않는다** — 아이디가 있는지 없는지를 알려 주면 계정 목록을 훑을 수 있다.
   String get loginErrorRejected;
+
+  // ── 비밀번호 재설정 코드(스레드 a6017542, 서버 #1409) ──────────────────────
+  String get loginForgot;
+  String get pwresetGuideTitle;
+  String get pwresetGuideBody;
+  String get pwresetGuideStep1;
+  String get pwresetGuideStep2;
+  String get pwresetGuideNote;
+  String get pwresetGuideHaveCode;
+  String get pwresetGuideClose;
+  String get pwresetGuideNoAdminSummary;
+  String get pwresetGuideNoAdminBody;
+  String get pwresetFormTitle;
+  String get pwresetFormCode;
+  String get pwresetFormCodeHint;
+  String get pwresetFormNewPassword;
+  String get pwresetFormConfirm;
+  String get pwresetFormTooShort;
+  String get pwresetFormTooLong;
+  String get pwresetFormMismatch;
+  String get pwresetFormSubmit;
+  String get pwresetFormSubmitting;
+  String get pwresetFormInvalid;
+  String get pwresetFormLimited;
+  String get pwresetFormUnsupported;
+  String get pwresetNoticeIssuedDetail;
+  String get pwresetNoticeUsedDetail;
+  String get pwresetNoticeUnknownAdmin;
+  String get pwresetNoticeRevokedTag;
+  String get pwresetNoticeAck;
+  String pwresetNoticeIssued(String by, String when);
+  String pwresetNoticeUsed(String by, String when);
+
 
   /// 서버에 닿지 못했다. 자격증명 문제와 **갈라서** 말한다 — 사람이 할 일이 다르다.
   String get loginErrorUnreachable;
@@ -613,6 +1741,27 @@ abstract class Strings {
   /// 모델 지정(서버 079): 무효 지정을 다시 고른다.
   String get modelRepick;
 
+  /// 모델 요약 칩(에이전트 4명 이상): 지정이 하나도 없을 때.
+  String get modelSummaryAllDefault;
+
+  /// 모델 요약 칩의 머리(`모델 opus·high 2 · 기본 36`).
+  String get modelSummaryHead;
+
+  /// 모델 요약 칩: 기본으로 도는 에이전트 수. {n} 은 수.
+  String get modelSummaryDefaultCount;
+
+  /// 모델 요약 칩: 지정 값이 셋보다 많을 때 종류 수로 접는다. {n} 은 종류 수.
+  String get modelSummaryKinds;
+
+  /// 모델 요약 시트 머리. {total} 은 에이전트 수, {set} 은 지정 수.
+  String get modelSummarySheetHeader;
+
+  /// 모델 요약 시트 거르개: 지정된 것만. {n} 은 수.
+  String get modelFilterSetOnly;
+
+  /// 모델 요약 시트 거르개: 전부. {n} 은 수.
+  String get modelFilterAll;
+
   /// 소켓이 붙어 있다.
   String get connectionOnline;
 
@@ -630,6 +1779,15 @@ abstract class Strings {
 
   /// 에이전트 계정임을 나타내는 짧은 표. 사람과 갈라 보여야 누구를 부르는지 안다.
   String get agentBadge;
+
+  /// 자동화가 올린 글의 이름줄 칩(데스크톱 `message.automation.chip` 과 같은 말). 사람이 친 글과 가른다.
+  String get automationChip;
+
+  /// 자동화 글 알약(접힘)을 펼치는 버튼의 읽기 이름. 화면에는 「⚡ 이름 ›」만 보인다.
+  String automationPillExpand(String name);
+
+  /// 펼친 자동화 글 알약을 접는 버튼의 읽기 이름.
+  String automationPillCollapse(String name);
 
   // ── 푸시 알림 ──────────────────────────────────────────────────────────
   /// 첫 로그인 뒤 한 번 뜨는 안내 시트의 제목. OS 권한 창보다 먼저 이유를 말한다.
@@ -719,6 +1877,21 @@ abstract class Strings {
 
   /// 이름이 맞는 채널·DM 묶음의 머리.
   String get searchShortcuts;
+
+  /// 결과 머리 줄의 건수. `{n}` 은 받은 수.
+  String get searchCount;
+
+  /// 더 있을 때의 건수(`{n}+`).
+  String get searchCountMore;
+
+  /// 순서 메뉴 단추의 이름(VoiceOver).
+  String get searchSort;
+
+  /// 순서: 관련도순 · 최신순과 그 한 줄 설명.
+  String get searchSortRelevance;
+  String get searchSortRelevanceHint;
+  String get searchSortRecent;
+  String get searchSortRecentHint;
 }
 
 /// **영어와 같아도 되는 키.** 고유명사처럼 번역이 존재하지 않는 것들이다.
@@ -727,12 +1900,39 @@ abstract class Strings {
 /// 무조건 빨개지고, 그 시험을 끄면 진짜로 번역이 빠진 키도 함께 통과한다. 예외를
 /// **값으로** 적어 두는 것이 시험을 끄는 것보다 낫다 — 늘어나면 눈에 보인다.
 const Set<String> i18nAllowSameAsEnglish = {
+  // 결과물 줄 앞 표지 「PR」 — 약어라 두 언어가 같다(s132 E designer 3, 데스크톱 `thread.results.label.merge`).
+  'resultsLabelPr',
+  // 띠 칩 「🎨 N」·「PR N」 — 그림 글자·약어와 수뿐이라 두 언어가 같다(데스크톱 `speech.band.chip.*`).
+  'bandChipPreviews',
+  'bandChipMerges',
+  // 작업 로그 긴 구간의 기간 「{from}–{to} ({duration})」 — 시각·길이뿐이라 두 언어가 같다(데스크톱 `speech.lane.period`).
+  'lanePeriod',
+  // 카드 B 상태 줄 — 기호·선택지 이름·시각·계정 이름뿐이라 두 언어가 같다(Q4 designer a).
+  'cardAnswered',
+  'cardAnsweredBy',
+  // 번호·기호뿐인 계획판 표기 — 두 언어가 같다(데스크톱 `plan.sum.cycle`·`plan.row.pr`·`plan.why.pr`).
+  'planSumCycle',
+  'planRowPr',
+  'planRowMore',
+  'planStartRowTo',
+  'planWhyPr',
+  // 계획판 기호 표기 — 글자 없이 기호·숫자·제목만이라 두 언어가 같다(데스크톱 `plan.moreGroups`·`plan.pill.done`·`plan.pill.count`).
+  'planPillDone',
+  'planPillCount',
+  // 시스템 줄의 작성자 이름 — 앱 이름이라 번역하지 않는다(appName 과 같은 고유명사).
+  'systemAuthor',
   // 버전 표기 `v3` — 기호라 두 언어가 같다(데스크톱 `artifact.card.version` 과 같다).
   'artifactVersion',
   // 고유명사.
   'appName',
+  // 「라벨 · 이름」 — 조사를 빼려고 기호로만 잇는다(#1288 designer n1). 두 언어 모두 같은 꼴이다.
+  'bundleAnswered',
+  // 「#채널 → 섹션」 — 화살표 기호로만 잇는다(designer s2 시안 문구). 두 언어 모두 같은 꼴이다.
+  'sectionMoved',
   // 주소 예시다. 번역할 말이 없다 — `https://example.com` 은 어느 언어에서도 같다.
   'connectServerUrlHint',
+  // 파일 형식 이름 `HTML` 과 크기뿐이다. 번역하지 않는 이름이다(데스크톱 `artifact.card.html` 도 두 언어 `HTML`).
+  'attachmentHtmlMeta',
 };
 
 /// 키 → 값 표로 펼친다. **시험이 문구를 훑는 유일한 통로**다.
@@ -757,6 +1957,37 @@ Map<String, String> stringsToMap(Strings s) => {
       'commonRetry': s.commonRetry,
       'attachmentAdd': s.attachmentAdd,
       'reactionAdd': s.reactionAdd,
+      'messageReplyInThread': s.messageReplyInThread,
+      'messageCopyLink': s.messageCopyLink,
+      'messageCopyBody': s.messageCopyBody,
+      'messageLinkCopied': s.messageLinkCopied,
+      'messageBodyCopied': s.messageBodyCopied,
+      'messageCopyFailed': s.messageCopyFailed,
+      'codeCopy': s.codeCopy,
+      'codeCopied': s.codeCopied,
+      'codeCopiedToast': s.codeCopiedToast,
+      'messageMarkUnread': s.messageMarkUnread,
+      'messageMarkedUnread': s.messageMarkedUnread,
+      'threadStatusReceived': s.threadStatusReceived,
+      'threadStatusRunning': s.threadStatusRunning,
+      'threadStatusWaiting': s.threadStatusWaiting,
+      'threadStatusMyTurn': s.threadStatusMyTurn,
+      'threadStatusStuck': s.threadStatusStuck,
+      'threadStatusDone': s.threadStatusDone,
+      'threadStatusStopped': s.threadStatusStopped,
+      'threadStatusSomeone': s.threadStatusSomeone,
+      'messagePostToChannel': s.messagePostToChannel,
+      'messageRecallFromChannel': s.messageRecallFromChannel,
+      'messagePostedToChannel': s.messagePostedToChannel,
+      'messageRecalledFromChannel': s.messageRecalledFromChannel,
+      'messageEdit': s.messageEdit,
+      'messageEditSave': s.messageEditSave,
+      'messageEditCancel': s.messageEditCancel,
+      'messageDelete': s.messageDelete,
+      'messageDeleteConfirmTitle': s.messageDeleteConfirmTitle,
+      'messageDeleteConfirmBody': s.messageDeleteConfirmBody,
+      'messageDeleteConfirm': s.messageDeleteConfirm,
+      'messageActionFailed': s.messageActionFailed,
       'mentionAdd': s.mentionAdd,
       'attachmentUploadFailed': s.attachmentUploadFailed,
       'attachmentRemove': s.attachmentRemove,
@@ -774,6 +2005,26 @@ Map<String, String> stringsToMap(Strings s) => {
       'messageLinkGone': s.messageLinkGone,
       'messageLinkForbidden': s.messageLinkForbidden,
       'messageLinkFailed': s.messageLinkFailed,
+      'msgRefLocked': s.msgRefLocked,
+      'msgRefDeleted': s.msgRefDeleted,
+      'msgRefMissing': s.msgRefMissing,
+      'msgRefFailed': s.msgRefFailed,
+      'attRefFailed': s.attRefFailed,
+      'msgRefAbove': s.msgRefAbove,
+      'msgRefSemantics': s.msgRefSemantics,
+      'msgRefOpen': s.msgRefOpen,
+      'msgRefOpenThread': s.msgRefOpenThread,
+      'msgRefCopyLink': s.msgRefCopyLink,
+      'msgRefAgent': s.msgRefAgent,
+      'msgRefPerson': s.msgRefPerson,
+      'msgRefThread': s.msgRefThread,
+      'msgRefAttachments': s.msgRefAttachments,
+      'msgRefLockedSub': s.msgRefLockedSub,
+      'msgRefLockedBody': s.msgRefLockedBody,
+      'msgRefDeletedSub': s.msgRefDeletedSub,
+      'msgRefMissingSub': s.msgRefMissingSub,
+      'msgRefFailedSub': s.msgRefFailedSub,
+      'msgRefHint': s.msgRefHint,
       'linkConfirmOpen': s.linkConfirmOpen,
       'linkConfirmCancel': s.linkConfirmCancel,
       'markdownTableMoreRows': s.markdownTableMoreRows,
@@ -789,11 +2040,22 @@ Map<String, String> stringsToMap(Strings s) => {
       'messagesLoadFailed': s.messagesLoadFailed,
       'threadLoadFailed': s.threadLoadFailed,
       'threadRootMissing': s.threadRootMissing,
-      'inboxLoadFailed': s.inboxLoadFailed,
+      'threadLatestReplies': s.threadLatestReplies,
+      'threadLatestLoadFailed': s.threadLatestLoadFailed,
+      'threadLatestNewReplies': s.threadLatestNewReplies,
+      'threadJumpLatest': s.threadJumpLatest,
+      'threadJumpNew': s.threadJumpNew,
+      'threadJumpA11y': s.threadJumpA11y,
+      'threadJumpA11yNew': s.threadJumpA11yNew,
+      'channelJumpLatest': s.channelJumpLatest,
+      'channelJumpNew': s.channelJumpNew,
+      'channelJumpA11y': s.channelJumpA11y,
+      'channelJumpA11yNew': s.channelJumpA11yNew,
+      'channelNewDivider': s.channelNewDivider,
+      'threadNewDivider': s.threadNewDivider,
       'messagesEmptyHint': s.messagesEmptyHint,
       'channelStartLine': s.channelStartLine,
       'olderLoadFailed': s.olderLoadFailed,
-      'inboxEmptyHint': s.inboxEmptyHint,
       'bootUnreachableTitle': s.bootUnreachableTitle,
       'connectionLostBand': s.connectionLostBand,
       'connectionRetryNow': s.connectionRetryNow,
@@ -804,6 +2066,76 @@ Map<String, String> stringsToMap(Strings s) => {
       'discard': s.discard,
       'sendWaitsForUpload': s.sendWaitsForUpload,
       'askFailed': s.askFailed,
+      'permMandateChip': s.permMandateChip,
+      'permAskAddLine': s.permAskAddLine,
+      'permAskCommand': s.permAskCommand,
+      'permApproveThisRun': s.permApproveThisRun,
+      'permAskNewMandate': s.permAskNewMandate,
+      'permApproveMandate': s.permApproveMandate,
+      'permApproveNewMandate': s.permApproveNewMandate,
+      'permApproveOnce': s.permApproveOnce,
+      'permApproveTurn': s.permApproveTurn,
+      'permLimitTurn': s.permLimitTurn,
+      'permStateTurn': s.permStateTurn,
+      'permStateThisRun': s.permStateThisRun,
+      'permStateWeek': s.permStateWeek,
+      'permStateWeekEnded': s.permStateWeekEnded,
+      'permCapCommand': s.permCapCommand,
+      'permDeny': s.permDeny,
+      'permOnceOperatorPicks': s.permOnceOperatorPicks,
+      'permStateAdded': s.permStateAdded,
+      'permStateOnce': s.permStateOnce,
+      'permStateDenied': s.permStateDenied,
+      'permStateExpired': s.permStateExpired,
+      'permStateSuperseded': s.permStateSuperseded,
+      'permOpenNewCard': s.permOpenNewCard,
+      'permStateMandateEnded': s.permStateMandateEnded,
+      'permYouCanDecide': s.permYouCanDecide,
+      'permDecideByUnknown': s.permDecideByUnknown,
+      'permDecideByOwnerUnnamed': s.permDecideByOwnerUnnamed,
+      'permDecideBySwitchOffUnnamed': s.permDecideBySwitchOffUnnamed,
+      'permDecideByListUnnamed': s.permDecideByListUnnamed,
+      'permDecideByChannelUnnamed': s.permDecideByChannelUnnamed,
+      'permDecideByCommunityUnnamed': s.permDecideByCommunityUnnamed,
+      'permWorkRow': s.permWorkRow,
+      'permWorkApplies': s.permWorkApplies,
+      'permWorkUntilRow': s.permWorkUntilRow,
+      'permWorkAppliesMine': s.permWorkAppliesMine,
+      'permWorkAppliesTheirs': s.permWorkAppliesTheirs,
+      'permWorkAgentUnnamed': s.permWorkAgentUnnamed,
+      'permWorkLoading': s.permWorkLoading,
+      'permWorkFailed': s.permWorkFailed,
+      'permWorkUnnamed': s.permWorkUnnamed,
+      'permWorkHidden': s.permWorkHidden,
+      'permWorkHiddenEnded': s.permWorkHiddenEnded,
+      'permWorkAdd': s.permWorkAdd,
+      'permWorkClosed': s.permWorkClosed,
+      'permWorkNotMine': s.permWorkNotMine,
+      'permWorkNotPending': s.permWorkNotPending,
+      'permWorkNone': s.permWorkNone,
+      'permWorkElsewhere': s.permWorkElsewhere,
+      'permWorkDenyOnly': s.permWorkDenyOnly,
+      'permWorkDenyOnlyRequester': s.permWorkDenyOnlyRequester,
+      'permWorkDenyOnlyClosed': s.permWorkDenyOnlyClosed,
+      'permWorkHead': s.permWorkHead,
+      'permStateAddedWork': s.permStateAddedWork,
+      'permStateWorkRevoked': s.permStateWorkRevoked,
+      'permWorkRemoveOnDesktop': s.permWorkRemoveOnDesktop,
+      'permWorkOwnerRemoves': s.permWorkOwnerRemoves,
+      'permOldMerge': s.permOldMerge,
+      'permOldMergeDenyOnly': s.permOldMergeDenyOnly,
+      'permOldMergeRefused': s.permOldMergeRefused,
+      'permErrForbidden': s.permErrForbidden,
+      'permErrMandateUnavailable': s.permErrMandateUnavailable,
+      'permViaChat': s.permViaChat,
+      'permMirrorNeutral': s.permMirrorNeutral,
+      'permOpenOriginal': s.permOpenOriginal,
+      'permMirrorTitle': s.permMirrorTitle('A'),
+      'permMirrorDecide': s.permMirrorDecide,
+      'permOpenOriginalCard': s.permOpenOriginalCard,
+      'permMirrorOf': s.permMirrorOf,
+      'permLimitCi': s.permLimitCi,
+      'mergeOnceCiButton': s.mergeOnceCiButton,
       'reactionFailed': s.reactionFailed,
       'timeUnderMinute': s.timeUnderMinute,
       'timeMinutes': s.timeMinutes,
@@ -816,7 +2148,84 @@ Map<String, String> stringsToMap(Strings s) => {
       'timeIn': s.timeIn,
       'timeSoon': s.timeSoon,
       'agentWorking': s.agentWorking,
-      'agentWaiting': s.agentWaiting,
+      'exchangeDecided': s.exchangeDecided,
+      'exchangeFinished': s.exchangeFinished,
+      'exchangeCollapse': s.exchangeCollapse,
+      'exchangeCount': s.exchangeCount(0),
+      'laneWorkLog': s.laneWorkLog(0),
+      'bandChipPreviews': s.bandChipPreviews(0),
+      'bandChipMerges': s.bandChipMerges(0),
+      'bandChipCards': s.bandChipCards(0),
+      'resultVersions': s.resultVersions(0, 0),
+      'resultAnswered': s.resultAnswered,
+      'resultAnsweredWith': s.resultAnsweredWith('x'),
+      'bandMore': s.bandMore(0),
+      'exchangeAttachments': s.exchangeAttachments(0),
+      'exchangeLast': s.exchangeLast,
+      'resultsTitle': s.resultsTitle,
+      'resultsOpen': s.resultsOpen,
+      'resultsSearchHint': s.resultsSearchHint,
+      'resultsFilterAll': s.resultsFilterAll,
+      'resultsFilterArtifact': s.resultsFilterArtifact,
+      'resultsFilterReport': s.resultsFilterReport,
+      'resultsFilterPr': s.resultsFilterPr,
+      'resultsFilterCard': s.resultsFilterCard,
+      'resultsLabelArtifact': s.resultsLabelArtifact,
+      'resultsLabelReport': s.resultsLabelReport,
+      'resultsLabelPr': s.resultsLabelPr,
+      'resultsLabelCard': s.resultsLabelCard,
+      'resultsJump': s.resultsJump,
+      'resultsEmpty': s.resultsEmpty,
+      'resultsNoMatch': s.resultsNoMatch,
+      'resultsLoadFailed': s.resultsLoadFailed,
+      'laneViewLabel': s.laneViewLabel,
+      'laneViewChat': s.laneViewChat,
+      'laneViewAll': s.laneViewAll,
+      'laneKindDelegation': s.laneKindDelegation,
+      'laneKindReport': s.laneKindReport,
+      'laneKindProgress': s.laneKindProgress,
+      'laneKindWake': s.laneKindWake,
+      'laneKindSystem': s.laneKindSystem,
+      'laneKindPost': s.laneKindPost,
+      'laneKindMerge': s.laneKindMerge,
+      'laneHour': s.laneHour,
+      'laneLines': s.laneLines(0),
+      'laneMore': s.laneMore(0),
+      'lanePeriod': s.lanePeriod,
+      'laneSystemAuthor': s.laneSystemAuthor,
+      'laneBoundary': s.laneBoundary,
+      'wakeStatusChecked': s.wakeStatusChecked,
+      'wakeStatusCheckedNoTime': s.wakeStatusCheckedNoTime,
+      'wakeStatusCanceled': s.wakeStatusCanceled,
+      'wakeStatusFired': s.wakeStatusFired,
+      'wakeStatusAgain': s.wakeStatusAgain,
+      'wakeStatusPassed': s.wakeStatusPassed,
+      'wakeLoopRound': s.wakeLoopRound(3, 20),
+      'wakeLoopAgainAt': s.wakeLoopAgainAt,
+      'wakeLoopAgain': s.wakeLoopAgain,
+      'wakeLoopFiredAt': s.wakeLoopFiredAt,
+      'wakeLoopCanceled': s.wakeLoopCanceled,
+      'wakeLoopQuiet': s.wakeLoopQuiet,
+      'wakeLoopChanged': s.wakeLoopChanged,
+      'wakeLoopLast': s.wakeLoopLast,
+      'loopStallHead': s.loopStallHead,
+      'loopStallBody': s.loopStallBody('{handle}', 3, 5, 20),
+      'loopStallCapHead': s.loopStallCapHead,
+      'loopStallCapBody': s.loopStallCapBody('{handle}', 20),
+      'loopStallCapContinue': s.loopStallCapContinue,
+      'loopStallPrompt': s.loopStallPrompt,
+      'loopStallContinue': s.loopStallContinue,
+      'loopStallClose': s.loopStallClose,
+      'loopStallCloseHint': s.loopStallCloseHint,
+      'loopStallRedirect': s.loopStallRedirect,
+      'loopStallRedirectHint': s.loopStallRedirectHint,
+      'loopStallWrapUp': s.loopStallWrapUp,
+      'loopStallWrapUpHint': s.loopStallWrapUpHint,
+      'pastRunSummary': s.pastRunSummary,
+      'pastRunExpand': s.pastRunExpand,
+      'pastRunCollapse': s.pastRunCollapse,
+      'agentWorked': s.agentWorked,
+      'agentEnded': s.agentEnded,
       'reportTitle': s.reportTitle,
       'reportChecks': s.reportChecks,
       'reportFiles': s.reportFiles,
@@ -826,29 +2235,84 @@ Map<String, String> stringsToMap(Strings s) => {
       'failureRetryable': s.failureRetryable,
       'failureNeedsHand': s.failureNeedsHand,
       'tabChannels': s.tabChannels,
-      'tabInbox': s.tabInbox,
       'tabMe': s.tabMe,
+      'meSettings': s.meSettings,
       'tabHome': s.tabHome,
       'tabDms': s.tabDms,
       'tabAgents': s.tabAgents,
-      'agentsSoon': s.agentsSoon,
+      'agentsRunning': s.agentsRunning,
+      'agentsWaiting': s.agentsWaiting,
+      'agentsAll': s.agentsAll,
+      'agentsNoneRunning': s.agentsNoneRunning,
+      'agentsLoadFailed': s.agentsLoadFailed,
+      'agentsMine': s.agentsMine,
+      'requestedTag': s.requestedTag,
+      'requestedMine': s.requestedMine,
+      'requestedWorking': s.requestedWorking,
+      'requestedMixed': s.requestedMixed,
+      'requestedStop': s.requestedStop,
+      'requestedKeep': s.requestedKeep,
+      'requestedConfirmMine': s.requestedConfirmMine,
+      'requestedConfirmOthers': s.requestedConfirmOthers,
+      'requestedStopping': s.requestedStopping,
+      'requestedLate': s.requestedLate,
+      'requestedStopAgain': s.requestedStopAgain,
+      'requestedStopped': s.requestedStopped,
+      'requestedEnded': s.requestedEnded,
+      'requestedOffline': s.requestedOffline,
+      'requestedOutdated': s.requestedOutdated,
+      'requestedDenied': s.requestedDenied,
+      'requestedUnsent': s.requestedUnsent,
+      'requestedRetry': s.requestedRetry,
+      'requestedMinutes': s.requestedMinutes('{n}'),
+      'requestedMore': s.requestedMore('{n}'),
+      'requestedConfirmTitle': s.requestedConfirmTitle('{name}'),
       'dmsEmpty': s.dmsEmpty,
       'sectionStarred': s.sectionStarred,
       'sectionChannels': s.sectionChannels,
-      'cardMyTurn': s.cardMyTurn,
+      'sectionMoveTitle': s.sectionMoveTitle('{channel}'),
+      'sectionNew': s.sectionNew,
+      'sectionRemove': s.sectionRemove,
+      'sectionNameHint': s.sectionNameHint,
+      'sectionCreate': s.sectionCreate,
+      'sectionCancel': s.sectionCancel,
+      'sectionMoveFailed': s.sectionMoveFailed,
+      'sectionNameTaken': s.sectionNameTaken,
+      'sectionMoved': s.sectionMoved('{channel}', '{section}'),
+      'sectionStarredNote': s.sectionStarredNote,
+      'sectionHasUnread': s.sectionHasUnread,
+      'sectionEmpty': s.sectionEmpty,
       'cardNew': s.cardNew,
-      'newMessage': s.newMessage,
-      'newMessagePeople': s.newMessagePeople,
+      'cardSaved': s.cardSaved,
+      'messageSave': s.messageSave,
+      'messageUnsave': s.messageUnsave,
+      'messageSavedMark': s.messageSavedMark,
+      'messageSavedMarkLong': s.messageSavedMarkLong,
+      'savedAdded': s.savedAdded,
+      'savedOpenList': s.savedOpenList,
+      'savedRemoved': s.savedRemoved,
+      'savedUndo': s.savedUndo,
+      'savedSaveFailed': s.savedSaveFailed,
+      'savedActionFailed': s.savedActionFailed,
+      'savedTitle': s.savedTitle,
+      'savedTabOpen': s.savedTabOpen,
+      'savedTabDone': s.savedTabDone,
+      'savedEmptyOpen': s.savedEmptyOpen,
+      'savedEmptyOpenHint': s.savedEmptyOpenHint,
+      'savedEmptyDone': s.savedEmptyDone,
+      'savedLoadFailed': s.savedLoadFailed,
+      'savedMarkDone': s.savedMarkDone,
+      'savedMarkOpen': s.savedMarkOpen,
+      'savedMovedDone': s.savedMovedDone,
+      'savedMovedOpen': s.savedMovedOpen,
+      'savedDeleted': s.savedDeleted,
+      'savedUnavailable': s.savedUnavailable,
+      'newDm': s.newDm,
+      'newDmStart': s.newDmStart,
+      'newDmFilter': s.newDmFilter,
+      'newDmNoMatch': s.newDmNoMatch,
       'newMessageDmFailed': s.newMessageDmFailed,
       'unreadOnlyEmpty': s.unreadOnlyEmpty,
-      'inboxEmpty': s.inboxEmpty,
-      'inboxMarkAllRead': s.inboxMarkAllRead,
-      'inboxReasonMention': s.inboxReasonMention,
-      'inboxReasonThreadReply': s.inboxReasonThreadReply,
-      'inboxReasonDm': s.inboxReasonDm,
-      'inboxReasonAskAnswered': s.inboxReasonAskAnswered,
-      'inboxReasonAskClosed': s.inboxReasonAskClosed,
-      'inboxReasonOther': s.inboxReasonOther,
       'meSignedInAs': s.meSignedInAs,
       'meCommunitiesSection': s.meCommunitiesSection,
       'communityAdd': s.communityAdd,
@@ -876,6 +2340,8 @@ Map<String, String> stringsToMap(Strings s) => {
       'loginOtherCommunity': s.loginOtherCommunity,
       'attachmentOpen': s.attachmentOpen,
       'attachmentFailed': s.attachmentFailed,
+      'attachmentGoToMessage': s.attachmentGoToMessage,
+      'attachmentHtmlMeta': s.attachmentHtmlMeta('{size}'),
       'artifactVersion': s.artifactVersion,
       'artifactVersionWithPrev': s.artifactVersionWithPrev,
       'artifactLatest': s.artifactLatest,
@@ -895,21 +2361,106 @@ Map<String, String> stringsToMap(Strings s) => {
       'artifactLeaveCancel': s.artifactLeaveCancel,
       'askAnswered': s.askAnswered,
       'askClosed': s.askClosed,
+      'askWritePlaceholder': s.askWritePlaceholder,
+      'askWriteSend': s.askWriteSend,
+      'askWrittenBy': s.askWrittenBy('x'),
+      'askWrittenAnon': s.askWrittenAnon,
+      'askWrittenSource': s.askWrittenSource,
+      'askReplied': s.askReplied,
+      'askSuperseded': s.askSuperseded,
+      'askExpired': s.askExpired,
+      'askExpiredHint': s.askExpiredHint,
+      'askPickAnyway': s.askPickAnyway(0),
       'askDecline': s.askDecline,
+      'askHold': s.askHold,
+      'askHoldWhy': s.askHoldWhy,
+      'askHoldBusy': s.askHoldBusy,
+      'askHeld': s.askHeld(''),
+      'askHeldBy': s.askHeldBy(''),
+      'askHeldWhy': s.askHeldWhy,
+      'askHoldRejected': s.askHoldRejected,
+      'askHoldNotAllowed': s.askHoldNotAllowed,
+      'bundleHold': s.bundleHold,
       'askToYou': s.askToYou,
       'askToAnyone': s.askToAnyone,
+      'bundleRemaining': s.bundleRemaining(0, 0),
+      'bundleAllDone': s.bundleAllDone(0),
+      'bundleAcceptRecommended': s.bundleAcceptRecommended(0),
+      'bundleAcceptNote': s.bundleAcceptNote,
+      'bundleAcceptPending': s.bundleAcceptPending(0, 0),
+      'bundleAcceptCancel': s.bundleAcceptCancel,
+      'bundleRecommended': s.bundleRecommended,
+      'bundleReplyInThread': s.bundleReplyInThread,
+      'bundleDecideInThread': s.bundleDecideInThread,
+      'bundleLoading': s.bundleLoading,
+      'bundleUnavailable': s.bundleUnavailable,
+      'bundleAnswered': s.bundleAnswered('', ''),
+      'bundleReplied': s.bundleReplied(''),
+      'bundleNoteBy': s.bundleNoteBy(''),
+      'bundleSkipIrreversible': s.bundleSkipIrreversible,
+      'bundleSkipNoRecommendation': s.bundleSkipNoRecommendation,
+      'bundleSkipLink': s.bundleSkipLink,
+      'bundleSkipInThread': s.bundleSkipInThread,
+      'bundleSkipFailed': s.bundleSkipFailed,
+      'bundleSomeone': s.bundleSomeone,
       'threadTitle': s.threadTitle,
+      'threadTitleEditTooltip': s.threadTitleEditTooltip,
+      'threadTitleSheetTitle': s.threadTitleSheetTitle,
+      'threadTitleHelperAuto': s.threadTitleHelperAuto,
+      'threadTitleHelperManual': s.threadTitleHelperManual,
+      'threadTitleHelperNone': s.threadTitleHelperNone,
+      'threadTitleSave': s.threadTitleSave,
+      'threadTitleUseAuto': s.threadTitleUseAuto,
+      'threadTitleCancel': s.threadTitleCancel,
+      'threadTitleSaveFailed': s.threadTitleSaveFailed,
       'threadReplyHint': s.threadReplyHint,
       'threadRepliesZero': s.threadRepliesZero,
       'threadRepliesOne': s.threadRepliesOne,
       'threadRepliesMany': s.threadRepliesMany,
       'mentionPickerEmpty': s.mentionPickerEmpty,
       'mentionUnknown': s.mentionUnknown,
+      'systemAccountUnknown': s.systemAccountUnknown,
+      'systemAuthor': s.systemAuthor,
+      'systemBadge': s.systemBadge,
+      'systemNotice': s.systemNotice,
+      'systemAboutPost': s.systemAboutPost,
+      'systemAboutRequest': s.systemAboutRequest,
+      'systemOpenOriginal': s.systemOpenOriginal,
       'loginTitle': s.loginTitle,
       'loginIdLabel': s.loginIdLabel,
       'loginPasswordLabel': s.loginPasswordLabel,
       'loginSubmit': s.loginSubmit,
       'loginErrorRejected': s.loginErrorRejected,
+      'loginForgot': s.loginForgot,
+      'pwresetGuideTitle': s.pwresetGuideTitle,
+      'pwresetGuideBody': s.pwresetGuideBody,
+      'pwresetGuideStep1': s.pwresetGuideStep1,
+      'pwresetGuideStep2': s.pwresetGuideStep2,
+      'pwresetGuideNote': s.pwresetGuideNote,
+      'pwresetGuideHaveCode': s.pwresetGuideHaveCode,
+      'pwresetGuideClose': s.pwresetGuideClose,
+      'pwresetGuideNoAdminSummary': s.pwresetGuideNoAdminSummary,
+      'pwresetGuideNoAdminBody': s.pwresetGuideNoAdminBody,
+      'pwresetFormTitle': s.pwresetFormTitle,
+      'pwresetFormCode': s.pwresetFormCode,
+      'pwresetFormCodeHint': s.pwresetFormCodeHint,
+      'pwresetFormNewPassword': s.pwresetFormNewPassword,
+      'pwresetFormConfirm': s.pwresetFormConfirm,
+      'pwresetFormTooShort': s.pwresetFormTooShort,
+      'pwresetFormTooLong': s.pwresetFormTooLong,
+      'pwresetFormMismatch': s.pwresetFormMismatch,
+      'pwresetFormSubmit': s.pwresetFormSubmit,
+      'pwresetFormSubmitting': s.pwresetFormSubmitting,
+      'pwresetFormInvalid': s.pwresetFormInvalid,
+      'pwresetFormLimited': s.pwresetFormLimited,
+      'pwresetFormUnsupported': s.pwresetFormUnsupported,
+      'pwresetNoticeIssuedDetail': s.pwresetNoticeIssuedDetail,
+      'pwresetNoticeUsedDetail': s.pwresetNoticeUsedDetail,
+      'pwresetNoticeUnknownAdmin': s.pwresetNoticeUnknownAdmin,
+      'pwresetNoticeRevokedTag': s.pwresetNoticeRevokedTag,
+      'pwresetNoticeAck': s.pwresetNoticeAck,
+      'pwresetNoticeIssued': s.pwresetNoticeIssued('', ''),
+      'pwresetNoticeUsed': s.pwresetNoticeUsed('', ''),
       'loginErrorUnreachable': s.loginErrorUnreachable,
       'signOut': s.signOut,
       'channelsTitle': s.channelsTitle,
@@ -943,12 +2494,22 @@ Map<String, String> stringsToMap(Strings s) => {
       'modelClearThread': s.modelClearThread,
       'modelStaleDetail': s.modelStaleDetail,
       'modelRepick': s.modelRepick,
+      'modelSummaryAllDefault': s.modelSummaryAllDefault,
+      'modelSummaryHead': s.modelSummaryHead,
+      'modelSummaryDefaultCount': s.modelSummaryDefaultCount,
+      'modelSummaryKinds': s.modelSummaryKinds,
+      'modelSummarySheetHeader': s.modelSummarySheetHeader,
+      'modelFilterSetOnly': s.modelFilterSetOnly,
+      'modelFilterAll': s.modelFilterAll,
       'connectionOnline': s.connectionOnline,
       'connectionConnecting': s.connectionConnecting,
       'connectionReconnecting': s.connectionReconnecting,
       'connectionDead': s.connectionDead,
       'noticeSessionNotSaved': s.noticeSessionNotSaved,
       'agentBadge': s.agentBadge,
+      'automationChip': s.automationChip,
+      'automationPillExpand': s.automationPillExpand('{name}'),
+      'automationPillCollapse': s.automationPillCollapse('{name}'),
       'pushPromptTitle': s.pushPromptTitle,
       'pushPromptBody': s.pushPromptBody,
       'pushPromptEnable': s.pushPromptEnable,
@@ -978,4 +2539,284 @@ Map<String, String> stringsToMap(Strings s) => {
       'searchRecentClear': s.searchRecentClear,
       'searchRecentRemove': s.searchRecentRemove,
       'searchShortcuts': s.searchShortcuts,
+      'searchCount': s.searchCount,
+      'searchCountMore': s.searchCountMore,
+      'searchSort': s.searchSort,
+      'searchSortRelevance': s.searchSortRelevance,
+      'searchSortRelevanceHint': s.searchSortRelevanceHint,
+      'searchSortRecent': s.searchSortRecent,
+      'searchSortRecentHint': s.searchSortRecentHint,
+      'chNew': s.chNew,
+      'chCreate': s.chCreate,
+      'chNameLabel': s.chNameLabel,
+      'chNameRule': s.chNameRule,
+      'chNameTaken': s.chNameTaken,
+      'chNameBadChars': s.chNameBadChars,
+      'chNameTooLong': s.chNameTooLong,
+      'chVisibilityDesktopOnly': s.chVisibilityDesktopOnly,
+      'chVisibility': s.chVisibility,
+      'chPublic': s.chPublic,
+      'chPrivate': s.chPrivate,
+      'chPrivateHint': s.chPrivateHint,
+      'chPublicHint': s.chPublicHint,
+      'chTopicOptional': s.chTopicOptional,
+      'chTopic': s.chTopic,
+      'chInitialMembers': s.chInitialMembers,
+      'chAddMember': s.chAddMember,
+      'chRemoveChip': s.chRemoveChip('{name}'),
+      'chCreateFailed': s.chCreateFailed,
+      'chMembersPartial': s.chMembersPartial('{n}'),
+      'chPickPeople': s.chPickPeople,
+      'chPickAgents': s.chPickAgents,
+      'chPickDone': s.chPickDone('{n}'),
+      'chPickFilter': s.chPickFilter,
+      'chPickNoMatch': s.chPickNoMatch,
+      'chInfo': s.chInfo,
+      'chEdit': s.chEdit,
+      'chSave': s.chSave,
+      'chEditTitle': s.chEditTitle,
+      'chNoTopic': s.chNoTopic,
+      'chArchived': s.chArchived,
+      'chRepo': s.chRepo,
+      'chMembersCount': s.chMembersCount('{n}'),
+      'chMembersLoadFailed': s.chMembersLoadFailed,
+      'chRetry': s.chRetry,
+      'chArchive': s.chArchive,
+      'chUnarchive': s.chUnarchive,
+      'chArchiveConfirm': s.chArchiveConfirm,
+      'chUnarchiveConfirm': s.chUnarchiveConfirm,
+      'chLeave': s.chLeave,
+      'chLeaveConfirm': s.chLeaveConfirm,
+      'chLeaveLast': s.chLeaveLast,
+      'chLeaveAnyway': s.chLeaveAnyway,
+      'chCancel': s.chCancel,
+      'chRemoveMember': s.chRemoveMember,
+      'chRemoveMemberConfirm': s.chRemoveMemberConfirm('{name}'),
+      'chActionFailed': s.chActionFailed,
+      'chGone': s.chGone,
+      'chAgentBadge': s.chAgentBadge,
+      'planChip': s.planChip(1, 2),
+      'planChipBlocked': s.planChipBlocked(1),
+      'planChipSemantics': s.planChipSemantics(1, 2),
+      'planBlockedSemantics': s.planBlockedSemantics(1),
+      'planOpenHint': s.planOpenHint,
+      'planTitle': s.planTitle,
+      'planNext': s.planNext,
+      'planBlocked': s.planBlocked,
+      'planWaitingOn': s.planWaitingOn,
+      'planReady': s.planReady,
+      'planReadyAfter': s.planReadyAfter,
+      'planOpenLinked': s.planOpenLinked,
+      'planLinkedHidden': s.planLinkedHidden,
+      'planStale': s.planStale,
+      'planFlagged': s.planFlagged,
+      'planLoadFailed': s.planLoadFailed,
+      'planEditedAgo': s.planEditedAgo('{ago}'),
+      'planMetaCounts': s.planMetaCounts(8, 40),
+      'planFlowShow': s.planFlowShow,
+      'planFlowHide': s.planFlowHide,
+      'planSumDone': s.planSum('done', 1),
+      'planSumActive': s.planSum('active', 1),
+      'planSumBlocked': s.planSum('blocked', 1),
+      'planSumMine': s.planSum('mine', 1),
+      'planSumReady': s.planSum('ready', 1),
+      'planSumWaiting': s.planSum('waiting', 1),
+      'planSumCycle': s.planSumCycle(1, 2),
+      'planGroupActive': s.planGroupActive(1),
+      'planRowDone': s.planRowDone,
+      'planRowMine': s.planRowMine,
+      'planRowPerson': s.planRowPerson,
+      'planRowWaiters': s.planRowWaiters(1),
+      'planRowPr': s.planRowPr(7),
+      'planRowMore': s.planRowMore(2),
+      'planRowNoLink': s.planRowNoLink,
+      'planManagerLabel': s.planManagerLabel,
+      'planManagerNone': s.planManagerNone,
+      'planManagerEdit': s.planManagerEdit,
+      'planManagerFailed': s.planManagerFailed,
+      'planStartButton': s.planStartButton,
+      'planStartAll': s.planStartAll,
+      'planStartGo': s.planStartGo,
+      'planStartGoN': s.planStartGoN(2),
+      'planStartStarting': s.planStartStarting,
+      'planStartCancel': s.planStartCancel,
+      'planAskButton': s.planAskButton,
+      'planAskBar': s.planAskBar,
+      'planAskTo': s.planAskTo,
+      'planAskToNone': s.planAskToNone,
+      'planAskReasonManager': s.planAskReasonManager,
+      'planAskReasonAssignee': s.planAskReasonAssignee,
+      'planAskReasonHuman': s.planAskReasonHuman,
+      'planAskReasonNone': s.planAskReasonNone,
+      'planAskClose': s.planAskClose,
+      'planAskHint': s.planAskHint,
+      'planRefDeleted': s.planRefDeleted,
+      'planRefNoPlan': s.planRefNoPlan,
+      'planRefHidden': s.planRefHidden,
+      'planRefTitleChanged': s.planRefTitleChanged,
+      'planStartBodyLabel': s.planStartBodyLabel,
+      'planStartBodyLabelTo': s.planStartBodyLabelTo('{handle}'),
+      'planStartRowTo': s.planStartRowTo('{handle}'),
+      'planStartRefreshing': s.planStartRefreshing,
+      'planStartPartial': s.planStartPartial(2, 1),
+      'planStartPostFailed': s.planStartPostFailed,
+      'planStartNotNotified': s.planStartNotNotified('{handles}'),
+      'planStartClose': s.planStartClose,
+      'planStartViaManager': s.planStartViaManager('{handle}'),
+      'planStartToAssignee': s.planStartToAssignee('{handle}'),
+      'planStartSelf': s.planStartSelf,
+      'planStartPickTitle': s.planStartPickTitle,
+      'planStartPick': s.planStartPick,
+      'planStartLoading': s.planStartLoading,
+      'planStartBulkTitle': s.planStartBulkTitle(2),
+      'planStartBulkTurns': s.planStartBulkTurns(2),
+      'planStartChanged': s.planStartChanged,
+      'planStartFailed': s.planStartFailed,
+      'planStartOtherHuman': s.planStartOtherHuman,
+      'planStartJustStarted': s.planStartJustStarted('{who}'),
+      'planStartPostLink': s.planStartPostLink,
+      'planStartSkipAlready': s.planStartSkip('already_started'),
+      'planStartSkipNotReady': s.planStartSkip('not_ready'),
+      'planStartSkipNoAssignee': s.planStartSkip('no_assignee'),
+      'planStartSkipNotInvokable': s.planStartSkip('not_invokable'),
+      'planStartSkipGone': s.planStartSkip('unknown_item'),
+      'planStartManagerOff': s.planStartManagerSkip('manager_off'),
+      'planStartManagerNoAccess': s.planStartManagerSkip('manager_no_access'),
+      'planStartManagerNotInvokable': s.planStartManagerSkip('manager_not_invokable'),
+      'planWhyToggle': s.planWhyToggle,
+      'planWhyCollapse': s.planWhyCollapse,
+      'planWhyTitle': s.planWhyTitle,
+      'planWhyDep': s.planWhyDep,
+      'planWhyCard': s.planWhyCard,
+      'planWhyMessage': s.planWhyMessage,
+      'planWhyPr': s.planWhyPr,
+      'planWhyWorkitem': s.planWhyWorkitem,
+      'planWhyGoto': s.planWhyGoto,
+      'planWhyNone': s.planWhyNone,
+      'planPillMine': s.planPillMine('{title}', 2),
+      'planPillActive': s.planPillActive('{title}', 1, 2, 3),
+      'planPillDone': s.planPillDone('{title}'),
+      'planPillBlocked': s.planPillBlocked('{title}', 1, 2),
+      'planPillWaiting': s.planPillWaiting('{title}'),
+      'planPillWaitingCount': s.planPillWaitingCount('{title}', 1, 2),
+      'planPillCount': s.planPillCount('{title}', 1, 2),
+      'planStateBlocked': s.planStateBlocked,
+      'planStateActive': s.planStateActive,
+      'planStateDone': s.planStateDone,
+      'planStateWaiting': s.planStateWaiting,
+      'planStateReady': s.planStateReady,
+      'planStateHidden': s.planStateHidden,
+      'planSumAttn': s.planSumAttn(1),
+      'planChipAttn': s.planChipAttn(1),
+      'planAttnSemantics': s.planAttnSemantics(1),
+      for (final shape in const ['idle', 'startable', 'no_assignee', 'human_no_card', 'blocked_no_reason', 'review_due']) ...{
+        'planDisposeTag.$shape': s.planDisposeTag(shape),
+        'planDisposeTitle.$shape': s.planDisposeTitle(shape),
+        'planDisposeFix.$shape': s.planDisposeFix(shape),
+      },
+      'planDisposeReviewDueAt': s.planDisposeReviewDueAt('{at}'),
+      'planDisposeNone': s.planDisposeNone,
+      for (final key in const ['delegation', 'turn', 'card', 'watch', 'dep']) ...{
+        'planDisposeSignal.$key': s.planDisposeSignal(key),
+        'planDisposeSignalShort.$key': s.planDisposeSignalShort(key),
+      },
+      'planDisposeSince': s.planDisposeSince(const Duration(hours: 7)),
+      'planDisposeJudged': s.planDisposeJudged('{since}'),
+      'planStallWoke': s.planStallWoke('{at}', '{who}'),
+      'planStallWakeHead': s.planStallWakeHead('{manager}', 6),
+      'planStallWakeStep': s.planStallWakeStep('{id}', '{title}', '{who}', '{since}'),
+      'planStallWakeStepNoWho': s.planStallWakeStep('{id}', '{title}', null, '{since}'),
+      'planStallWakeMore': s.planStallWakeMore(3),
+      'planStallWakeTail': s.planStallWakeTail,
+      'cardGradeAgent': s.cardGradeAgent,
+      'cardGradeChoice': s.cardGradeChoice,
+      'cardGradeGrant': s.cardGradeGrant,
+      'cardSealHeader': s.cardSealHeader,
+      'cardCaptionAgent': s.cardCaptionAgent('a'),
+      'cardCaptionChoice': s.cardCaptionChoice,
+      'cardCaptionGrant': s.cardCaptionGrant('o'),
+      'cardGrantApprove': s.cardGrantApprove,
+      'cardGrantDecline': s.cardGrantDecline,
+      'cardGrantReapprove': s.cardGrantReapprove,
+      'cardGrantSevenDays': s.cardGrantSevenDays,
+      'cardGrantApproveOnce': s.cardGrantApproveOnce,
+      'cardGrantErrMandateUnavailable': s.cardGrantErrMandateUnavailable,
+      'cardGrantErrMandateLineFailed': s.cardGrantErrMandateLineFailed,
+      'cardGrantErrNotOnce': s.cardGrantErrNotOnce,
+      'cardGrantErrOther': s.cardGrantErrOther('x_code'),
+      'cardHintChatOnce': s.cardHintChatOnce,
+      'cardHintMandateEnded': s.cardHintMandateEnded,
+      'cardHintThreadClosed': s.cardHintThreadClosed,
+      'cardGrantedOnce': s.cardGrantedOnce,
+      'mergeCardRequest': s.mergeCardRequest('@a'),
+      'mergeCardReason': s.mergeCardReason('r'),
+      'mergeCardFailedChecks': s.mergeCardFailedChecks('c'),
+      'mergeCardCiTarget': s.mergeCardCiTarget('o/r', '1', 'h'),
+      'mergeCardTarget': s.mergeCardTarget('o/r'),
+      'mergeCardExpiry': s.mergeCardExpiry(DateTime(2026, 12, 25, 23)),
+      'mergeCardPrompt': s.mergeCardPrompt,
+      'mergeCardPromptCi': s.mergeCardPromptCi,
+      for (final c in const ['cause_not_human', 'ci_not_green', 'no_mandate_line', 'not_granted']) 'mergeCardBlocked.$c': s.mergeCardBlocked(c, '1'),
+      'cardViaChat': s.cardViaChat('10:00'),
+      'cardAccountPick': s.cardAccountPick,
+      'cardAccountNone': s.cardAccountNone,
+      'cardGrantApproveTurn': s.cardGrantApproveTurn,
+      'cardChoiceHint': s.cardChoiceHint,
+      'cardMyTurn': s.cardMyTurn,
+      'cardAnswered': s.cardAnswered('l', '10:00'),
+      'cardAnsweredBy': s.cardAnsweredBy('l', '10:00', 'w'),
+      'cardTextSend': s.cardTextSend,
+      'cardBundleRow': s.cardBundleRow(2),
+      'cardScopeRepo': s.cardScopeField('repo'),
+      'cardScopeExpires': s.cardScopeField('expires'),
+      'cardPressFailed': s.cardPressFailed,
+      'a2uiValuesHint': s.a2uiValuesHint,
+      'a2uiTimeOutOfRange': s.a2uiTimeOutOfRange('{min}', '{max}'),
+      'ownerAskTitleSecret': s.ownerAskTitleSecret('a', 'o'),
+      'ownerAskTitleApi': s.ownerAskTitleApi('a'),
+      'ownerAskOwnerTitleSecret': s.ownerAskOwnerTitleSecret('a'),
+      'ownerAskOwnerTitleApi': s.ownerAskOwnerTitleApi('a'),
+      'ownerAskWaiting': s.ownerAskWaiting('o'),
+      'ownerAskAskedBy': s.ownerAskAskedBy,
+      'permApproveWeek': s.permApproveWeek,
+      'permAskerYou': s.permAskerYou,
+      'permAskerOwner': s.permAskerOwner,
+      'permAskerOther': s.permAskerOther,
+      'permAskerUnknown': s.permAskerUnknown,
+      'permAskerUnseen': s.permAskerUnseen,
+      'permUnreadHead': s.permUnreadHead,
+      'permUnreadWhy': s.permUnreadWhy,
+      'permWeekHead': s.permWeekHead,
+      'permWeekRunsFileCode': s.permWeekRunsFileCode,
+      'permWeekScopeAnyone': s.permWeekScopeAnyone,
+      'permNoWeekHead': s.permNoWeekHead,
+      'ownerAskSecret': s.ownerAskSecret,
+      'ownerAskConnection': s.ownerAskConnection,
+      'ownerAskAddress': s.ownerAskAddress,
+      'ownerAskLimit': s.ownerAskLimit,
+      'ownerAskLimitOnce': s.ownerAskLimitOnce,
+      'ownerAskPrivateSecret': s.ownerAskPrivateSecret,
+      'ownerAskPrivateApi': s.ownerAskPrivateApi,
+      'ownerAskLockedSecret': s.ownerAskLockedSecret,
+      'ownerAskLockedApi': s.ownerAskLockedApi,
+      'ownerAskLoadFailedSecret': s.ownerAskLoadFailedSecret,
+      'ownerAskLoadFailedApi': s.ownerAskLoadFailedApi,
+      'ownerAskWhyServer': s.ownerAskWhyServer,
+      'ownerAskWhyUnknown': s.ownerAskWhyUnknown('c'),
+      'ownerAskChangedHands': s.ownerAskChangedHands,
+      'ownerAskContentChanged': s.ownerAskContentChanged,
+      'ownerAskSendFailed': s.ownerAskSendFailed('w'),
+      'ownerAskWarnSecret': s.ownerAskWarnSecret,
+      'ownerAskHidden': s.ownerAskHidden(2),
+      'ownerAskUnnamed': s.ownerAskUnnamed,
+      'ownerAskAllow': s.ownerAskAllow,
+      'ownerAskDeny': s.ownerAskDeny,
+      'ownerAskAllowed': s.ownerAskAllowed('w', 't', 'u'),
+      'ownerAskAllowedUsed': s.ownerAskAllowedUsed('w', 't'),
+      'ownerAskUsedSecret': s.ownerAskUsedSecret('t'),
+      'ownerAskUsedApi': s.ownerAskUsedApi('t'),
+      'ownerAskDeniedSecret': s.ownerAskDeniedSecret('w', 't'),
+      'ownerAskDeniedApi': s.ownerAskDeniedApi('w', 't'),
+      'ownerAskExpired': s.ownerAskExpired,
+      'ownerAskRanOut': s.ownerAskRanOut,
     };

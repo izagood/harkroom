@@ -1,204 +1,163 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Overlay } from './Overlay';
 import type { SavedMessageRow } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
-import { getController } from '../state/controller';
+import { useSavedList, type SavedTab } from '../state/savedList';
 import { displayBody } from '../lib/mention';
-import { useT, useLocale } from '../i18n/useT';
-import { stampLabel } from '../lib/day';
-
-interface Props {
-  open: boolean;
-  onClose: () => void;
-}
-
-/**
- * 담아 둔 메시지 목록(#219). **세 상태**다 — loading / ready / error.
- * 조회 실패를 빈 배열로 삼키면 "담은 것이 없다"와 "못 읽었다"가 한 화면이 된다(design.md §4).
- */
-type LoadState = { kind: 'loading' } | { kind: 'ready' } | { kind: 'error'; message: string };
-type Tab = 'open' | 'done';
+import { monthDayLabel, stampLabel } from '../lib/day';
+import { savedPlace, savedPreview } from '../lib/savedText';
+import { useLocale, useT } from '../i18n/useT';
 
 /** 빈 배열 리터럴을 매 렌더 새로 만들지 않는다. */
 const NO_TEAMS_FALLBACK: never[] = [];
 
-export function SavedMessages({ open, onClose }: Props) {
+/** 글이 있는 곳의 이름 — 못 보는 곳이면 그렇다고만 말한다(`savedPlace`). 목록과 읽기 칸이 함께 쓴다. */
+export function useSavedPlace(): (row: SavedMessageRow) => string {
   const t = useT();
-  const locale = useLocale();
   const channels = useActiveStore((s) => s.channels);
   const dms = useActiveStore((s) => s.dms);
+  const accounts = useActiveStore((s) => s.accounts);
+  const meId = useActiveStore((s) => s.me?.id ?? null);
+  return (row) => {
+    const place = savedPlace(row, { channels, dms, accounts, meId });
+    return place === null ? t('saved.hiddenChannel') : place || t('sidebar.dm.justMe');
+  };
+}
+
+export function CheckGlyph() {
+  return (
+    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m3.5 8.5 3 3 6-7" />
+    </svg>
+  );
+}
+
+/**
+ * 저장한 글 목록 — 레일의 「저장」을 고르면 사이드바에 선다. 줄을 누르면 본문 자리의 읽기 칸
+ * (`SavedReader`)에 그 글이 서고, 목록은 그대로 남는다.
+ *
+ * 조회 실패를 빈 목록으로 삼키지 않는다 — "저장한 것이 없다"와 "못 읽었다"는 다른 화면이다.
+ */
+export function SavedMessages() {
+  const t = useT();
+  const { entries, load, tab, setTab, retry, counts, nothing } = useSavedList();
+
+  const chip = (value: SavedTab, label: string) => (
+    <button
+      role="tab"
+      aria-selected={tab === value}
+      data-testid={`saved-tab-${value}`}
+      className={`whitespace-nowrap rounded-full border px-2.5 py-0.5 text-meta ${
+        tab === value ? 'border-link bg-state-active-surface font-semibold text-fg' : 'border-border-strong text-fg-muted hover:bg-surface-raised'
+      }`}
+      onClick={() => setTab(value)}
+    >
+      {counts ? t('saved.tabCount', { label, count: counts[value] }) : label}
+    </button>
+  );
+
+  return (
+    <section aria-label={t('saved.label')} data-testid="saved-panel">
+      <h2 className="px-2 pb-2 text-body font-bold text-fg">{t('saved.label')}</h2>
+      {!nothing && (
+        <div role="tablist" aria-label={t('saved.label')} className="mb-2 flex flex-wrap items-center gap-1.5 px-2">
+          {chip('open', t('saved.tabOpen'))}
+          {chip('done', t('saved.tabDone'))}
+        </div>
+      )}
+      {load.kind === 'error' && (
+        <div role="alert" className="mx-1 rounded-row border border-danger-border bg-danger-surface p-2.5 text-meta text-danger [overflow-wrap:anywhere]">
+          <p className="font-semibold">{t('saved.listFailed')}</p>
+          <p className="mt-0.5 text-fg-muted">{load.message}</p>
+          <button onClick={retry} className="mt-2 rounded-row border border-border-strong bg-surface-raised px-2.5 py-1 font-semibold text-fg hover:bg-surface-hover">
+            {t('saved.retry')}
+          </button>
+        </div>
+      )}
+      {load.kind === 'loading' && <p role="status" className="px-2 text-meta text-fg-muted">{t('saved.loading')}</p>}
+      {load.kind === 'ready' && entries.length === 0 && (
+        <div data-testid="saved-empty" className="break-keep px-3 py-10 text-center text-meta text-fg-muted">
+          <p className="mb-1 text-body font-semibold text-fg">
+            {nothing ? t('saved.empty') : tab === 'open' ? t('saved.emptyOpen') : t('saved.emptyDone')}
+          </p>
+          {nothing && t('saved.emptyHint')}
+        </div>
+      )}
+      {load.kind === 'ready' && entries.length > 0 && (
+        <ul className="flex flex-col gap-0.5">{entries.map((row) => <SavedRow key={row.messageId} row={row} />)}</ul>
+      )}
+    </section>
+  );
+}
+
+/**
+ * 줄 하나. 바깥을 `<button>` 으로 감싸지 않는다 — 안의 체크 버튼이 버튼 안의 버튼이 된다.
+ * 지워졌거나 볼 수 없는 글에는 체크가 없다: 할 일로 남겨 둘 내용이 없고, 읽기 칸에서 저장을 푼다.
+ */
+function SavedRow({ row }: { row: SavedMessageRow }) {
+  const t = useT();
+  const locale = useLocale();
   const accounts = useActiveStore((s) => s.accounts);
   // 집합·팀 토큰(#845)도 이름으로 되돌린다 — 안 주면 미리보기에 `@알 수 없음` 이 뜬다.
   const groups = useActiveStore((s) => s.groups);
   const teams = useActiveStore((s) => s.teams) ?? NO_TEAMS_FALLBACK;
-  const me = useActiveStore((s) => s.me);
-
-  const [entries, setEntries] = useState<SavedMessageRow[]>([]);
-  const [load, setLoad] = useState<LoadState>({ kind: 'loading' });
-  const [tab, setTab] = useState<Tab>('open');
-  // 체크를 누른 뒤 목록을 다시 받게 하는 방아쇠. 서버가 행을 다른 탭으로 옮겼으니
-  // 지역 상태만 고쳐 두면 화면과 서버가 갈라진다.
-  const [reloadSeq, setReloadSeq] = useState(0);
-
-  const reload = useCallback((): (() => void) => {
-    let alive = true;
-    setLoad({ kind: 'loading' });
-    getController().loadSavedMessages(tab).then(
-      (rows) => { if (alive) { setEntries(rows); setLoad({ kind: 'ready' }); } },
-      (err: unknown) => {
-        if (!alive) return;
-        setEntries([]);
-        setLoad({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
-      },
-    );
-    return () => { alive = false; };
-  }, [tab]);
-
-  useEffect(() => {
-    if (!open) return;
-    // `reloadSeq` 가 의존성에 있는 것이 핵심이다 — 체크를 누르면 이 effect 가 다시 돌아
-    // 서버의 새 상태를 받는다.
-    void reloadSeq;
-    return reload();
-  }, [open, reload, reloadSeq]);
-
-  useEffect(() => {
-    if (!open) return;
-    // 배지와 `⋯` 메뉴 문구를 패널을 열 때 한 번 맞춰 둔다. 실패는 배지 숫자를 그대로 두는
-    // 것뿐이라 여기서는 화면에 그리지 않는다 — 목록의 실패는 위에서 따로 보인다.
-    void getController().loadSavedSummary().catch(() => undefined);
-  }, [open]);
-
-  const channelLabel = useCallback((id: string): string => {
-    const ch = channels.find((c) => c.id === id);
-    if (ch?.kind === 'standard') return `#${ch.name ?? id}`;
-    const dm = dms.find((d) => d.id === id);
-    if (dm) {
-      const peers = dm.memberIds.filter((p) => p !== me?.id);
-      return peers.map((p) => accounts[p]?.handle ?? '…').join(', ') || 'just me';
-    }
-    return ch?.name ? `#${ch.name}` : id;
-  }, [channels, dms, accounts, me]);
-
-  if (!open) return null;
-
-  const openEntry = (e: SavedMessageRow): void => {
-    void getController().openMessage(e.messageId);
-    onClose();
-  };
-
-  const toggleState = async (e: SavedMessageRow): Promise<void> => {
-    const next = e.state === 'open' ? 'done' : 'open';
-    await getController().updateSavedMessageState(e.messageId, next);
-    setReloadSeq((n) => n + 1);
-  };
-
-  /**
-   * 행 하나. 바깥을 `<button>` 으로 감싸지 않는다 — 안의 체크 버튼이 버튼 안의 버튼이 되어
-   * 유효하지 않은 문서가 되고, 클릭이 어느 쪽으로 가는지 브라우저마다 갈린다.
-   */
-  const entryRow = (e: SavedMessageRow) => {
-    const time = stampLabel(e.createdAt, locale);
-    // 시스템 메시지는 본문에 이름이 없고 자리표시자만 있다 — `displayBody` 를 지나지 않으면
-    // 이 목록에만 그 글자가 남는다(#329).
-    const body = e.message ? displayBody(e.message, accounts, groups, teams) : '';
-    const preview = body.length > 100 ? `${body.slice(0, 100)}…` : body;
-
-    return (
-      <li key={e.messageId} className="flex items-center gap-2 rounded px-2 py-1.5 hover:bg-surface-hover">
-        {/* #219 결정 3: 지워진 메시지도 자리가 남는다 — 담아 둔 사실은 내 기록이다.
-            본문은 서버가 내주지 않으므로(`message: null`) 그릴 것이 없고, 갈 곳도 없어
-            누를 수 없게 둔다. 눌러도 아무 일이 없는 버튼은 거짓 신호다(design.md §4). */}
-        {e.message === null ? (
-          <span
-            data-testid={`saved-entry-${e.messageId}`}
-            className="flex flex-1 items-center gap-2 text-left"
-          >
-            <span className="rounded bg-surface-sunken px-1 text-meta uppercase tracking-wide text-fg-muted">
-              {channelLabel(e.channelId)}
-            </span>
-            <span className="flex-1 italic text-fg-subtle">{e.deleted ? t('saved.deleted') : t('saved.unavailable')}</span>
-            <span className="text-meta text-fg-subtle">{time}</span>
-          </span>
-        ) : (
-          <button
-            data-testid={`saved-entry-${e.messageId}`}
-            onClick={() => openEntry(e)}
-            className="flex min-w-0 flex-1 items-center gap-2 text-left"
-          >
-            <span className="rounded bg-surface-sunken px-1 text-meta uppercase tracking-wide text-fg-muted">
-              {channelLabel(e.channelId)}
-            </span>
-            <span className="text-fg-muted">@{accounts[e.message.authorId]?.handle ?? '…'}</span>
-            <span className="min-w-0 flex-1 truncate text-fg-muted">
-              {preview}
-            </span>
-            <span className="text-meta text-fg-subtle">
-              {stampLabel(e.message.createdAt, locale)}
-            </span>
-          </button>
-        )}
-        <button
-          data-testid={`saved-toggle-${e.messageId}`}
-          aria-label={e.state === 'open' ? t('saved.markDone') : t('saved.markOpen')}
-          onClick={() => { void toggleState(e); }}
-          className="shrink-0 rounded border border-border px-1.5 py-0.5 text-meta text-fg-muted hover:bg-surface-hover"
-        >
-          {e.state === 'open' ? '✓' : '↺'}
-        </button>
-      </li>
-    );
-  };
+  const meId = useActiveStore((s) => s.me?.id);
+  const placeOf = useSavedPlace();
+  const { selected, select, toggle, failures } = useSavedList();
+  const { message } = row;
+  const on = selected?.messageId === row.messageId;
+  const failure = failures[row.messageId];
+  const when = message?.createdAt ?? row.createdAt;
+  const author = message && (message.authorId === meId ? t('saved.me') : accounts[message.authorId]?.handle ?? '…');
+  const checkLabel = row.state === 'open' ? t('saved.markDone') : t('saved.markOpen');
+  const files = message?.attachments.map((a) => a.filename).join(', ') ?? '';
 
   return (
-    <Overlay label={t('saved.label')} onClose={onClose}>
-        <div className="flex items-center gap-2 border-b border-border p-3">
-          <span className="font-bold">Saved</span>
-          <button
-            onClick={onClose}
-            className="ml-auto rounded px-2 py-1 text-fg-muted hover:bg-surface-hover"
-            aria-label={t('saved.close')}
-          >
-            ✕
-          </button>
-        </div>
-        <div className="flex items-center gap-3 border-b border-border p-3">
-          <button
-            className={`rounded px-2 py-1 ${tab === 'open' ? 'bg-accent text-fg-on-strong' : 'text-fg-muted hover:bg-surface-hover'}`}
-            onClick={() => setTab('open')}
-          >
-            {t('saved.tabOpen')}
-          </button>
-          <button
-            className={`rounded px-2 py-1 ${tab === 'done' ? 'bg-accent text-fg-on-strong' : 'text-fg-muted hover:bg-surface-hover'}`}
-            onClick={() => setTab('done')}
-          >
-            {t('saved.tabDone')}
-          </button>
-        </div>
-        <div className="flex-1 overflow-y-auto p-2">
-          {load.kind === 'error' && (
-            <div role="alert" className="mb-3 rounded border border-danger-border bg-danger-surface p-2 text-danger">
-              {t('saved.listFailed', { reason: load.message })}
-              <button
-                onClick={() => setReloadSeq((n) => n + 1)}
-                className="ml-2 rounded bg-danger px-2 py-0.5 text-fg-on-strong hover:bg-danger-hover"
-              >
-                {t('saved.retry')}
-              </button>
-            </div>
+    <li className={`rounded-row ${on ? 'bg-surface-raised ring-1 ring-border' : 'hover:bg-surface-hover'}`}>
+      <div className="flex items-start gap-2 p-2">
+        <button
+          data-testid={`saved-entry-${row.messageId}`}
+          aria-current={on ? 'true' : undefined}
+          onClick={() => select(row.messageId)}
+          className="flex min-w-0 flex-1 flex-col gap-0.5 text-left"
+        >
+          <span className="flex w-full min-w-0 items-center gap-1.5 text-meta text-fg-muted">
+            <span className="min-w-0 truncate">{placeOf(row)}{author && ` · ${author}`}</span>
+            <span className="ml-auto shrink-0" title={stampLabel(when, locale)}>
+              {message ? monthDayLabel(when, locale) : t('saved.savedOn', { date: monthDayLabel(when, locale) })}
+            </span>
+          </span>
+          {message ? (
+            <span className="line-clamp-2 text-fg [overflow-wrap:anywhere]">
+              {savedPreview(displayBody(message, accounts, groups, teams)) || files}
+            </span>
+          ) : (
+            <span className="text-meta text-fg-muted">
+              <b className="font-semibold">{row.deleted ? t('saved.deleted') : t('saved.unavailable')}</b>
+              {' · '}
+              {row.deleted ? t('saved.deletedWhy') : t('saved.unavailableWhy')}
+            </span>
           )}
-          {/* 오류·대기·'없다' 는 전부 **본문단**이다(앱 기본값 13px 이라 안 적는다) —
-              목록이 비었을 때 화면에 남는 유일한 글자를 아랫단으로 내리지 않는다. */}
-          {load.kind === 'loading' && <p className="px-2 text-fg-subtle">{t('saved.loading')}</p>}
-
-          {load.kind === 'ready' && entries.length === 0 && (
-            <p data-testid="saved-empty" className="px-2 text-fg-subtle">
-              {tab === 'open' ? t('saved.emptyOpen') : t('saved.emptyDone')}
-            </p>
-          )}
-          {load.kind === 'ready' && entries.length > 0 && <ul>{entries.map(entryRow)}</ul>}
-        </div>
-    </Overlay>
+        </button>
+        {message && (
+          <button
+            data-testid={`saved-toggle-${row.messageId}`}
+            aria-label={checkLabel}
+            title={checkLabel}
+            onClick={() => toggle(row)}
+            className={`grid size-7 shrink-0 place-items-center rounded-row border ${
+              row.state === 'done' ? 'border-link bg-state-active-surface text-link' : 'border-border-strong bg-surface-raised text-fg-muted hover:bg-surface-hover'
+            }`}
+          >
+            <CheckGlyph />
+          </button>
+        )}
+      </div>
+      {failure && (
+        <p role="status" data-testid={`saved-move-failed-${row.messageId}`} title={failure.reason} className="px-2 pb-2 text-meta text-danger">
+          <span aria-hidden="true">✗ </span>
+          {failure.to === 'done' ? t('saved.moveDoneFailed') : t('saved.moveOpenFailed')}{' '}
+          <button onClick={() => toggle(row)} className="font-semibold text-link hover:underline">{t('saved.retry')}</button>
+        </p>
+      )}
+    </li>
   );
 }

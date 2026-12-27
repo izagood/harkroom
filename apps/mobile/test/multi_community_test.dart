@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/semantics.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/api/ws.dart';
@@ -38,6 +38,9 @@ class _Fake {
   /// 채우면 `/channels` 가 그때까지 매달린다 — 부팅 화면이 실제로 서게 한다.
   Future<void>? holdChannels;
 
+  /// 채우면 `/auth/logout` 이 그때까지 매달린다 — 로그아웃의 `_revoke` 를 기다리는 틈을 만든다.
+  Future<void>? holdLogout;
+
   /// `/auth/logout` 에 실려 온 토큰들(security F2).
   final logouts = <String?>[];
   int logoutStatus = 204;
@@ -48,6 +51,7 @@ class _Fake {
   MockClient client(String? token) => MockClient((req) async {
         final path = req.url.path;
         if (path == '/auth/logout') {
+          if (holdLogout case final hold?) await hold;
           logouts.add(req.headers['authorization']);
           return http.Response('', logoutStatus);
         }
@@ -178,6 +182,7 @@ void main() {
       f.inboxAsks = 0;
       f.holdChannels = null;
       f.holdInbox = null;
+      f.holdLogout = null;
     }
   });
 
@@ -335,9 +340,9 @@ void main() {
 
     testWidgets('시트에서 옮기면 채널 탭·목록으로 가고 토스트가 선다', (tester) async {
       final app = await pumpHome(tester, _seed());
-      // 나 탭에 있다가 머리로 갈 길은 없지만, 인박스 탭에서 채널 탭으로 돌아와 시트를 연다 —
+      // 나 탭에 있다가 머리로 갈 길은 없지만, 에이전트 탭에서 홈 탭으로 돌아와 시트를 연다 —
       // 시트 전환은 어느 탭에서 왔든 채널 탭으로 간다.
-      await tester.tap(find.byKey(const Key('tab-inbox')));
+      await tester.tap(find.byKey(const Key('tab-agents')));
       await _settle(tester);
       await tester.tap(find.byKey(const Key('tab-home')));
       await _settle(tester);
@@ -482,6 +487,78 @@ void main() {
         expect(t.communitySwitched, matches(RegExp(r'\{name\} · @\{handle\}$')));
         expect(t.communitySignOutOne, contains('{name}'));
       }
+    });
+  });
+
+  group('M3 쓰던 글', () {
+    test('쓰던 글은 커뮤니티 key 별로 남고 다른 커뮤니티로 새지 않는다(D8)', () async {
+      final app = _app(SessionStore.inMemory(seed: _seed()));
+      await app.boot();
+      app.saveDraft(_acmeKey, 'c1', 'acme 에서 쓰던 글');
+      await app.switchTo(_betaKey);
+      expect(app.draftFor('c1'), '', reason: '같은 작성칸 키라도 다른 커뮤니티에는 없다');
+      app.saveDraft(_betaKey, 'c1', 'beta 글');
+      await app.switchTo(_acmeKey);
+      expect(app.draftFor('c1'), 'acme 에서 쓰던 글');
+      expect(app.draftFor('c1', community: _betaKey), 'beta 글');
+    });
+
+    test('그 커뮤니티에서 로그아웃하면 그 글만 지우고, 모두 로그아웃이면 전부 지운다', () async {
+      final app = _app(SessionStore.inMemory(seed: _seed()));
+      await app.boot();
+      app.saveDraft(_acmeKey, 'c1', 'a');
+      app.saveDraft(_betaKey, 'c1', 'b');
+      await app.signOutCommunity(_betaKey);
+      expect(app.draftFor('c1', community: _betaKey), '');
+      expect(app.draftFor('c1', community: _acmeKey), 'a');
+      // 로그아웃 뒤에 닫히는 화면이 쓰려 해도 되살아나지 않는다.
+      app.saveDraft(_betaKey, 'c1', '늦게 닫힌 화면');
+      expect(app.draftFor('c1', community: _betaKey), '');
+      await app.signOutAll();
+      expect(app.draftFor('c1', community: _acmeKey), '');
+    });
+
+    test('지금 커뮤니티 로그아웃이 revoke 를 기다리는 사이 적힌 글도 남지 않는다(security #1066)', () async {
+      final app = _app(SessionStore.inMemory(seed: _seed()));
+      await app.boot();
+      app.saveDraft(_acmeKey, 'c1', 'a');
+      final gate = Completer<void>();
+      _acme.holdLogout = gate.future;
+      final out = app.signOutCommunity(_acmeKey);
+      await Future<void>.delayed(Duration.zero);
+      // revoke 가 매달린 동안 열린 작성칸이 적는다 — key 는 아직 목록에 있다.
+      app.saveDraft(_acmeKey, 'c1', '틈에 적힌 글');
+      gate.complete();
+      await out;
+      expect(app.draftFor('c1', community: _acmeKey), '');
+    });
+
+    testWidgets('채널에서 쓰던 글은 다른 커뮤니티에 다녀와도 작성칸에 남아 있다', (tester) async {
+      final app = _app(SessionStore.inMemory(seed: _seed()));
+      addTearDown(app.dispose);
+      await tester.pumpWidget(HarkroomApp(state: app));
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('channel-acme-c1')));
+      await _settle(tester);
+      await tester.enterText(find.byKey(const Key('composer')), '아직 안 보낸 글');
+      await tester.pageBack();
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('community-header')));
+      await _settle(tester);
+      await tester.tap(find.byKey(Key('switcher-$_betaKey')));
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('channel-beta-c1')));
+      await _settle(tester);
+      expect(tester.widget<TextField>(find.byKey(const Key('composer'))).controller!.text, '');
+      await tester.pageBack();
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('community-header')));
+      await _settle(tester);
+      await tester.tap(find.byKey(Key('switcher-$_acmeKey')));
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('channel-acme-c1')));
+      await _settle(tester);
+      expect(tester.widget<TextField>(find.byKey(const Key('composer'))).controller!.text, '아직 안 보낸 글');
     });
   });
 

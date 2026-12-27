@@ -150,7 +150,8 @@ describe('창으로 좁힌 채널 줄', () => {
     expect(ids).not.toContain('m0');
     expect(ids.length).toBeLessThan(60);
     const el = scrollBox();
-    expect(el.scrollHeight - el.scrollTop - el.clientHeight).toBe(0);
+    // 멈춘 뒤 맞추기(`lib/scrollResync.ts`)가 잠깐 1px 위에 둘 수 있다.
+    expect(el.scrollHeight - el.scrollTop - el.clientHeight).toBeLessThanOrEqual(1);
   });
 
   it('강조 점프: 창 밖 줄도 번호로 찾아가 마운트하고, 바닥 추종을 끈다', async () => {
@@ -183,8 +184,8 @@ describe('창으로 좁힌 채널 줄', () => {
     open(rows(1500), { dividerSeq: { c1: 1000 + 1494 } });
     await flush();
     const row = document.querySelector<HTMLElement>('[data-anchor-id="m1495"]')!;
-    expect(row.textContent).toContain('New messages');
-    expect(screen.getAllByText('New messages')).toHaveLength(1);
+    expect(row.textContent).toContain('새 메시지');
+    expect(screen.getAllByText('새 메시지')).toHaveLength(1);
   });
 
   it('loadOlder 앵커: 과거가 앞에 붙어도 보던 줄이 같은 자리에 있다', async () => {
@@ -204,7 +205,7 @@ describe('창으로 좁힌 채널 줄', () => {
     await flush();
     expect(loadOlder).toHaveBeenCalled();
     // 앞에 100줄이 어림 높이로 붙었다 — 자란 만큼 내려가 있어야 m0 이 그 자리에 있다.
-    expect(el.scrollTop).toBe(100 * ROW_ESTIMATE_PX);
+    expect(Math.abs(el.scrollTop - 100 * ROW_ESTIMATE_PX)).toBeLessThanOrEqual(1);
     fireEvent.scroll(el);
     await flush();
     expect(mounted()).toContain('m0');
@@ -217,8 +218,8 @@ describe('창으로 좁힌 채널 줄', () => {
     open(rows(300));
     await flush();
     const row = screen.getByText('줄 m299').closest('.group') as HTMLElement;
-    expect(within(row).queryByRole('toolbar', { name: 'message toolbar' })).toBeNull();
+    expect(within(row).queryByRole('toolbar', { name: '메시지 도구' })).toBeNull();
     fireEvent.mouseEnter(row);
-    expect(within(row).getByRole('toolbar', { name: 'message toolbar' })).toBeTruthy();
+    expect(within(row).getByRole('toolbar', { name: '메시지 도구' })).toBeTruthy();
   });
 });

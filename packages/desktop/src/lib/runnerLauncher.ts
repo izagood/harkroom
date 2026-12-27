@@ -13,7 +13,7 @@
  * | 앞 판본의 자리 | 지금 |
  * |---|---|
  * | `startAll`·`startCreated`(무엇을 띄울까) | 서버의 **배정**(`agent_assignment`)이 오퍼레이터에 내려간다 |
- * | `spawnRunner`(env 조립·PAT) | `packages/operator/src/assignments.ts` |
+ * | `spawnRunner`(env 조립·PAT) | 옛 Node 오퍼레이터(P3 에서 지움)의 `src/assignments.ts` |
  * | `pursueRespawn`(죽으면 다시) | 같은 파일 `onRunnerExit` |
  * | `reissue`(PAT 회전) | 사라졌다 — 단계 4 에서 PAT 자체가 사라진다 |
  * | `restart`(새 번들로 갈아 띄우기) | 오퍼레이터 자체를 갱신하면 된다 |
@@ -31,6 +31,7 @@
  * 오퍼레이터의 능력(`hello.capabilities.harnesses`)으로 서버에 오르고 화면은 그것을 다시
  * 보게 된다 — 갈래를 지우면 그 문구까지 사전에서 사라진다.
  */
+import { withCommunity } from './operatorCommunity';
 
 /**
  * 러너의 지금 상태.
@@ -72,7 +73,7 @@ export interface DaemonObserver {
    * 오퍼레이터를 확보하고 그 장부를 읽는다. 실패는 **던진다** — 삼키면 "오퍼레이터가 도는
    * 줄 알았는데 아니었다"가 되고, 그 상태가 `#431` 이 없애려는 바로 그것이다.
    */
-  observe(): Promise<DaemonObservation>;
+  observe(community?: string | null): Promise<DaemonObservation>;
 }
 
 /**
@@ -125,8 +126,34 @@ export interface ObservedRunner {
   termSentAtMs?: number | null;
 }
 
+/**
+ * 이 머신의 오퍼레이터 장부를 다시 읽는 간격(ms).
+ *
+ * 앞 판본은 장부를 **앱 기동 때 한 번만** 읽었다. 그런데 기동 직후의 장부는 비어 있기 쉽다 — 앱이 새 번들이면
+ * 오퍼레이터도 새로 뜨고, 옛 세대 러너는 채택하지 않으며(회수), 새 러너는 서버에 붙은 **뒤** 배정이 띄운다.
+ * 그 빈 장부가 앱이 끝날 때까지 굳어, 이 기기의 러너 전부가 「다른 기기의 뒤처진 러너」로 세어졌다
+ * (2026-11-18 실측: 앱이 붙은 13:34:25, 첫 러너 13:34:27). 로컬 소켓 왕복 하나라 짧게 둔다.
+ */
+export const LEDGER_REOBSERVE_MS = 15_000;
+
+/** 주기 재관측의 타이머 표면 — 시험이 바꿔 끼운다. */
+export interface ReobserveTimers {
+  set(fn: () => void, ms: number): unknown;
+  clear(handle: unknown): void;
+}
+
+const realTimers: ReobserveTimers = {
+  set: (fn, ms) => setInterval(fn, ms),
+  clear: (h) => clearInterval(h as ReturnType<typeof setInterval>),
+};
+
 export class RunnerLauncher {
   private states = new Map<string, RunnerState>();
+  /** `watch` 가 건 타이머. `dispose` 가 걷는다. */
+  private watchHandle: unknown = null;
+  private watchTimers: ReobserveTimers | null = null;
+  /** 앞 재관측이 아직 안 끝났으면 겹쳐 묻지 않는다(오퍼레이터가 느릴 때 줄이 쌓이지 않게). */
+  private reobserving = false;
   private onStateChange?: (states: RunnerState[]) => void;
   /** `setOnObservation` 이 건 구독자. 오퍼레이터가 말한 사실이 화면까지 가는 통로다(`#443`). */
   private onObservation?: (runners: ObservedRunner[]) => void;
@@ -137,6 +164,8 @@ export class RunnerLauncher {
   constructor(
     private daemon: DaemonObserver = tauriDaemonObserver,
     private appVersion: AppVersionReader = tauriAppVersionReader,
+    /** 이 런처가 묶인 커뮤니티(컨트롤러의 baseUrl). 활성 커뮤니티가 아니다(security P6-F1). */
+    private community: () => string | null = () => null,
   ) {}
 
   /**
@@ -149,11 +178,19 @@ export class RunnerLauncher {
    * 스펙 §2)에서는 이것이 늘 `null` 이고, 그것이 정상이다.
    */
   async ensureOperator(): Promise<DaemonObservation | null> {
-    if (this.disposed) return null;
+    return (await this.ensureOperatorWithReason()).observation;
+  }
+
+  /**
+   * `ensureOperator` 와 같되 **실패의 원인을 버리지 않는다** — 앱 기동이 그 사유를 화면 띠로 올린다
+   * (`controller.ts::ensureOperatorAndRegister`). 여기서도 던지지 않는다(기동 경로다).
+   */
+  async ensureOperatorWithReason(): Promise<{ observation: DaemonObservation | null; error: unknown }> {
+    if (this.disposed) return { observation: null, error: null };
     try {
-      return await this.observeAndPublish();
-    } catch {
-      return null;
+      return { observation: await this.observeAndPublish(), error: null };
+    } catch (error) {
+      return { observation: null, error };
     }
   }
 
@@ -180,13 +217,37 @@ export class RunnerLauncher {
    * 채로 `stopped` 를 단정하면 다른 오퍼레이터가 돌리는 러너를 멈춘 것으로 그린다.
    */
   private async observeAndPublish(): Promise<DaemonObservation> {
-    const observation = await this.daemon.observe();
+    const observation = await this.daemon.observe(this.community());
     this.onObservation?.(observation.runners);
     this.states = new Map(observation.runners
       .filter((r) => r.alive)
       .map((r) => [r.agentId, { agentId: r.agentId, status: 'adopted' as const, exitCode: null, message: null }]));
     this.onStateChange?.(this.getStates());
     return observation;
+  }
+
+  /**
+   * 장부를 `intervalMs` 마다 다시 읽어 상태·관측을 갈아 끼운다(`LEDGER_REOBSERVE_MS` 주석). 두 번 불러도 타이머는
+   * 하나다. **실패는 던지지 않고 지난 상태를 그대로 둔다** — 한 번 못 읽었다고 살아 있는 러너를 지우면 화면이
+   * 깜빡이고, 못 읽은 것을 「0개」로 그리는 것은 지어낸 사실이다(`ensureOperatorWithReason` 과 같은 태도).
+   */
+  watch(intervalMs: number = LEDGER_REOBSERVE_MS, timers: ReobserveTimers = realTimers): void {
+    if (this.disposed || this.watchHandle !== null) return;
+    this.watchTimers = timers;
+    this.watchHandle = timers.set(() => { void this.reobserve(); }, intervalMs);
+  }
+
+  /** 한 번 다시 읽는다. 겹치면 건너뛴다. 결과는 구독자로만 간다. */
+  async reobserve(): Promise<void> {
+    if (this.disposed || this.reobserving) return;
+    this.reobserving = true;
+    try {
+      await this.observeAndPublish();
+    } catch {
+      // 지난 상태를 둔다(위 주석).
+    } finally {
+      this.reobserving = false;
+    }
   }
 
   getStates(): RunnerState[] {
@@ -204,6 +265,8 @@ export class RunnerLauncher {
   /** 앱이 닫힌다. 상태는 지우지 않는다(창이 다시 열리면 보여야 한다). */
   dispose(): void {
     this.disposed = true;
+    if (this.watchHandle !== null) this.watchTimers?.clear(this.watchHandle);
+    this.watchHandle = null;
   }
 }
 
@@ -222,13 +285,13 @@ function tauriInvoke(): Invoke | null {
  * 응답 형태가 계약과 다르면 그것도 실패다. 지어내지 않고 온 것을 그대로 보인다(`#368`).
  */
 export const tauriDaemonObserver: DaemonObserver = {
-  async observe() {
+  async observe(community?: string | null) {
     const invoke = tauriInvoke();
     if (!invoke) {
       // 브라우저 개발에는 unix 소켓도 자식 프로세스도 없다.
       throw new Error('이 환경에서는 오퍼레이터를 세울 수 없다 — Tauri invoke 표면이 없다');
     }
-    const result = await invoke('daemon_list_runners');
+    const result = await invoke('daemon_list_runners', withCommunity(community ? { community } : undefined));
     const body = result as {
       daemonPid?: unknown;
       attached?: unknown;

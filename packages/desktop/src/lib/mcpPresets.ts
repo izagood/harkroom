@@ -7,7 +7,7 @@
  * `oauth.clientId`·`callbackPort` 는 그 흐름이 쓰는 값이다(slack 은 등록된 redirect 가 3118). 토큰은
  * 오퍼레이터가 **서버 이름**을 키로 든다 — 이름을 바꾸면 다시 인증해야 하므로 프리셋 이름은 고정해 둔다.
  *
- * 앱은 http·sse 만 넣는다(stdio 는 오퍼레이터가 거절한다, #431).
+ * 프리셋은 http·sse 뿐이다. stdio 는 사람이 명령을 적고 OS 확인창에서 허락한다(`mcp_stdio_confirm.rs`).
  */
 import type { OperatorMcpRemoteDefinition } from '@harkroom/shared/daemonProtocol';
 
@@ -18,11 +18,17 @@ export interface McpPreset {
   label: string;
   credentialKind: 'community' | 'personal';
   definition: OperatorMcpRemoteDefinition;
+  /**
+   * 그 서비스가 한 사람·한 OAuth 앱에 살려 두는 토큰 수 상한(알려진 것만). 있으면 같은 앱으로 내 다른 operator 가
+   * 이미 인증돼 있을 때 [인증] 전에 경고한다(시안 v2 D11) — 갱신 때 서로 밀어내 한쪽이 끊긴다(Slack 은 2개).
+   * 이름 글자로 고르지 않는다(이름은 바뀐다).
+   */
+  tokenSlots?: number;
 }
 
 export const MCP_PRESETS: readonly McpPreset[] = [
   {
-    id: 'slack', name: 'slack', label: 'Slack', credentialKind: 'personal',
+    id: 'slack', name: 'slack', label: 'Slack', credentialKind: 'personal', tokenSlots: 2,
     definition: { type: 'http', url: 'https://mcp.slack.com/mcp', oauth: { clientId: '1601185624273.8899143856786', callbackPort: 3118 } },
   },
   {
@@ -30,3 +36,8 @@ export const MCP_PRESETS: readonly McpPreset[] = [
     definition: { type: 'http', url: 'https://mcp.atlassian.com/v2/mcp' },
   },
 ];
+
+/** 이름이 프리셋의 것이면 그 프리셋. 프리셋 이름은 고정이라(토큰 키) 이름으로 찾는다. */
+export function presetForName(name: string): McpPreset | undefined {
+  return MCP_PRESETS.find((p) => p.name === name);
+}

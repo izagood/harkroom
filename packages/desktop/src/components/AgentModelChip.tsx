@@ -1,5 +1,5 @@
 /**
- * 에이전트 모델 칩 + 고르개(스레드별 모델 지정, 서버 079 · jaebin 승인 결정 1~13).
+ * 에이전트 모델 칩 + 고르개(스레드별 모델 지정, 서버 079 · 소유자 승인 결정 1~13).
  *
  * 두 자리에서 쓴다:
  * - **스레드 머리**(`mode: 'thread'`): 적용하면 곧바로 그 스레드의 지정이 바뀐다(다음 턴부터).
@@ -11,17 +11,19 @@
  * `ModelPicker` 가 직접 입력으로 물러선다 — "고를 것이 없다" 고 그리지 않는다.
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useHostDocument } from '../lib/hostDocument';
 import type { AgentModelOptions } from '@harkroom/shared';
 import { getController } from '../state/controller';
 import { ModelPicker } from './settings/ModelPicker';
-import { formatModelValue, type ModelValue } from '../lib/threadModels';
+import { formatModelValue, pickedHarness, type ModelValue } from '../lib/threadModels';
 import { useT } from '../i18n/useT';
+import { harnessOpen, useExtraHarnesses } from '../lib/extraHarnesses';
 
-const FIELD = 'w-full rounded border border-border bg-surface px-2 py-1 text-meta';
+const FIELD = 'w-full rounded-row border border-border bg-surface px-2 py-1 text-meta';
 
 export function AgentModelChip({
   agentId, handle, value, stale = false, inherited = false, setByAgent = null, highlight = false, mode, placement = 'below',
-  open: openProp, onOpenChange, onApply, onReset, trigger,
+  open: openProp, onOpenChange, onApply, onReset, trigger, inPanel = false,
 }: {
   agentId: string;
   handle: string;
@@ -52,6 +54,11 @@ export function AgentModelChip({
   onOpenChange?: (open: boolean) => void;
   onApply: (next: ModelValue) => void | Promise<unknown>;
   onReset: () => void | Promise<unknown>;
+  /**
+   * 에이전트 표 패널의 행 안이다(스레드 머리 F, designer 검토 1·2). 이름은 행이 이미 보이니 칩에서 빼고,
+   * 고르개는 칩 아래에 띄우지 않고 **행 아래 흐름 안에** 편다 — 패널 목록이 스크롤 상자라 띄우면 잘린다.
+   */
+  inPanel?: boolean;
 }) {
   const t = useT();
   const [openSelf, setOpenSelf] = useState(false);
@@ -70,8 +77,13 @@ export function AgentModelChip({
           ? 'bg-accent-surface font-medium text-fg'
           : 'border border-dashed border-border text-fg-subtle';
 
+  const tail = set && (mode === 'thread' || inherited) && !stale
+    ? (setByAgent === null ? t('threadModel.threadSet')
+      : setByAgent ? t('threadModel.agentSet', { handle: setByAgent }) : t('threadModel.agentSetUnknown'))
+    : null;
   return (
-    <span className="relative inline-flex">
+    // 패널 안에서는 감싸개를 `contents` 로 풀어 칩과 고르개가 행(flex-wrap)의 항목이 되게 한다 — 고르개가 다음 줄을 통째로 쓴다.
+    <span className={inPanel ? 'contents' : 'relative inline-flex'}>
       <button
         type="button"
         data-testid={trigger ? `model-trigger-${handle}` : `model-chip-${handle}`}
@@ -79,23 +91,24 @@ export function AgentModelChip({
         aria-haspopup="dialog"
         aria-expanded={open}
         data-inherited={(inherited && set) || undefined}
-        aria-label={trigger ?? t('threadModel.chipLabel', { handle, value: label ?? t('threadModel.default') })}
+        // 패널 안에서는 꼬리가 칩에 안 보이니 스크린리더용 이름 끝에 붙인다(designer 검토 F 접근성 메모).
+        aria-label={trigger ?? `${t('threadModel.chipLabel', { handle, value: label ?? t('threadModel.default') })}${
+          inPanel && tail !== null ? ` · ${tail}` : ''
+        }`}
         // 단축키는 칩에 적는다 — 줄 끝의 힌트는 부른 직후에만 선다(designer 검토 4).
-        title={mode === 'composer' ? t('threadModel.chipHint') : undefined}
+        // 패널 안에서는 「스레드 지정」 꼬리를 빼고(지정은 accent 바탕이 보여 준다) 누가 정했는지는 title 로 넘긴다(designer 검토 F#1).
+        title={mode === 'composer' ? t('threadModel.chipHint') : inPanel && tail !== null ? tail : undefined}
         onClick={() => setOpen(!open)}
-        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-meta ${style} ${
+        className={`inline-flex items-center gap-1 rounded-row px-1.5 py-0.5 text-meta ${style} ${
           highlight ? 'ring-2 ring-accent' : ''
         } hover:bg-surface-sunken`}
       >
         {trigger ? trigger : (
           <>
-            {mode === 'thread' && <span className="text-fg-muted">@{handle} ·</span>}
+            {mode === 'thread' && !inPanel && <span className="text-fg-muted">@{handle} ·</span>}
             <span className={stale ? 'line-through' : undefined}>{label ?? t('threadModel.default')}</span>
-            {set && (mode === 'thread' || inherited) && !stale && (
-              <span className="text-fg-subtle" data-testid={setByAgent !== null ? 'model-chip-agent-set' : undefined}>
-                {setByAgent === null ? t('threadModel.threadSet')
-                  : setByAgent ? t('threadModel.agentSet', { handle: setByAgent }) : t('threadModel.agentSetUnknown')}
-              </span>
+            {tail !== null && !inPanel && (
+              <span className="text-fg-subtle" data-testid={setByAgent !== null ? 'model-chip-agent-set' : undefined}>{tail}</span>
             )}
             <span aria-hidden className="text-fg-subtle">▾</span>
           </>
@@ -106,9 +119,11 @@ export function AgentModelChip({
           agentId={agentId}
           handle={handle}
           value={value}
+          stale={stale}
           mode={mode}
           placement={placement}
           clearsThread={inherited && set}
+          inPanel={inPanel}
           onClose={() => setOpen(false)}
           onApply={onApply}
           onReset={onReset}
@@ -120,13 +135,16 @@ export function AgentModelChip({
 
 type PickerOptions = Omit<AgentModelOptions, 'harness'> & { harness: AgentModelOptions['harness'] | null };
 
-function AgentModelPicker({ agentId, handle, value, mode, placement, clearsThread, onClose, onApply, onReset }: {
-  agentId: string; handle: string; value: ModelValue | null; mode: 'thread' | 'composer';
-  placement: 'below' | 'above'; clearsThread: boolean; onClose: () => void;
+function AgentModelPicker({ agentId, handle, value, stale, mode, placement, clearsThread, inPanel = false, onClose, onApply, onReset }: {
+  agentId: string; handle: string; value: ModelValue | null; stale: boolean; mode: 'thread' | 'composer';
+  placement: 'below' | 'above'; clearsThread: boolean; inPanel?: boolean; onClose: () => void;
   onApply: (next: ModelValue) => void | Promise<unknown>;
   onReset: () => void | Promise<unknown>;
 }) {
+  // 새 창 안이면 그 창의 문서를 듣는다(`lib/hostDocument`).
+  const hostDoc = useHostDocument();
   const t = useT();
+  const extraOn = useExtraHarnesses();
   const ref = useRef<HTMLDivElement>(null);
   const [options, setOptions] = useState<PickerOptions | null>(null);
   // 칩이 오른쪽에 있으면 왼쪽 맞춤으로는 패널 밖으로 넘친다 — 열 때 재서 오른쪽 맞춤으로 바꾼다.
@@ -134,38 +152,66 @@ function AgentModelPicker({ agentId, handle, value, mode, placement, clearsThrea
   useLayoutEffect(() => {
     const el = ref.current;
     const parent = el?.parentElement;
-    if (!el || !parent) return;
-    const pane = el.closest('section') ?? document.body;
+    if (!el || !parent || inPanel) return;
+    const pane = el.closest('section') ?? hostDoc.body;
     const room = pane.getBoundingClientRect().right - parent.getBoundingClientRect().left;
     setAlignRight(room < el.offsetWidth);
   }, []);
   const [model, setModel] = useState(value?.model ?? '');
   const [effort, setEffort] = useState(value?.effort ?? '');
+  /**
+   * H8b — 고른 하네스. null 이면 기본 하네스. 스레드 칩에서만 고른다(작성창 `agentModels[]` 는 하네스를 싣지 않는다).
+   * 낡은(stale) 지정의 옛 하네스로 시작하지 않는다 — 그대로 적용하면 서버가 403 `harness_not_allowed` 로 막는다
+   * (designer #3048 #1). 지금 쓸 수 있는 하네스(`harnesses[]`)인지는 답이 와야 알므로 받은 뒤 한 번 더 거른다.
+   */
+  const [harness, setHarness] = useState<string | null>(mode === 'thread' && !stale ? pickedHarness(value) : null);
+  const harnessRef = useRef(harness);
+  harnessRef.current = harness;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
     getController().agentModelOptions(agentId)
-      .then((o) => { if (alive) setOptions(o); })
-      // 못 받으면 "모른다" 로 둔다 — 직접 입력은 그대로 된다.
-      .catch(() => { if (alive) setOptions({ harness: null, model: null, effort: null }); });
+      .then((o) => {
+        if (!alive) return;
+        setOptions(o);
+        // 집합 밖 하네스(권한 없음·옛 서버로 `harnesses` 없음 포함)면 기본 하네스로 되돌린다.
+        // 실제로 되돌렸으면 모델·effort 도 비운다 — 라디오로 하네스를 바꿀 때와 같다(옛 하네스 모델이 기본 하네스로 실리지 않게, designer #3048 n3).
+        const h = harnessRef.current;
+        if (h && !(o.harnesses ?? []).some((g) => g.harness === h)) {
+          setHarness(null); setModel(''); setEffort('');
+        }
+      })
+      // 못 받으면 "모른다" 로 둔다 — 직접 입력은 그대로 된다. 하네스는 기본으로 둔다.
+      .catch(() => { if (alive) { setOptions({ harness: null, model: null, effort: null }); setHarness(null); } });
     return () => { alive = false; };
   }, [agentId]);
 
   // 바깥을 누르면 닫는다. 고르개 안의 select 가 띄운 목록은 이 상자 안의 클릭으로 온다.
   useEffect(() => {
     const onDown = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) onClose(); };
-    document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
+    hostDoc.addEventListener('mousedown', onDown);
+    return () => hostDoc.removeEventListener('mousedown', onDown);
   }, [onClose]);
 
-  const models = options === null ? null : options.models;
-  // effort 목록은 **이 턴이 쓸 모델**의 것이다 — 모델을 안 골랐으면 에이전트 설정 모델.
-  const target = model || options?.model || null;
+  // H8b(H0 D4·D10) — 에이전트가 하네스 여럿을 쓰면 하네스별로 묶는다: 하네스를 고르면 그 하네스의 기본 모델·기기 목록으로 바뀐다
+  // (모델 이름이 하네스마다 다르다). 서버가 `harnesses` 를 안 실으면(옛 서버·권한 없음) 기본 하네스 하나뿐이다.
+  // 서버에서 꺼 둔 하네스는 빼되, 이 스레드가 이미 그것으로 정해져 있으면 남긴다.
+  const others = mode === 'thread' ? (options?.harnesses ?? []).filter((h) => harnessOpen(h.harness, extraOn) || h.harness === harness) : [];
+  const group = harness ? others.find((h) => h.harness === harness) ?? null : null;
+  const base = group ?? (options && { model: options.model, effort: options.effort, models: options.models });
+  const models = options === null ? null : base?.models;
+  // effort 목록은 **이 턴이 쓸 모델**의 것이다 — 모델을 안 골랐으면 그 하네스의 기본 모델.
+  const target = model || base?.model || null;
   const efforts = target ? models?.find((m) => m.id === target)?.efforts : undefined;
-  const agentDefault = formatModelValue({ model: options?.model ?? null, effort: options?.effort ?? null })
+  const agentDefault = formatModelValue({ model: base?.model ?? null, effort: base?.effort ?? null })
     ?? t('threadModel.picker.harnessDefault');
+  const pickHarness = (next: string | null) => {
+    if (next === harness) return;
+    // 다른 하네스의 모델 이름은 이 하네스가 모른다 — 고른 모델·effort 는 비운다.
+    setHarness(next); setModel(''); setEffort('');
+  };
 
   const run = async (fn: () => void | Promise<unknown>) => {
     setBusy(true);
@@ -179,7 +225,7 @@ function AgentModelPicker({ agentId, handle, value, mode, placement, clearsThrea
       setBusy(false);
     }
   };
-  const apply = () => run(() => onApply({ model: model.trim() || null, effort: effort.trim() || null }));
+  const apply = () => run(() => onApply({ model: model.trim() || null, effort: effort.trim() || null, harness }));
 
   return (
     <div
@@ -192,14 +238,36 @@ function AgentModelPicker({ agentId, handle, value, mode, placement, clearsThrea
         // select 안의 Enter 는 목록을 닫는 데 쓰인다 — 버튼·입력에서만 적용한다.
         if (e.key === 'Enter' && (e.target as HTMLElement).tagName !== 'SELECT' && !busy) { e.preventDefault(); void apply(); }
       }}
-      className={`absolute ${alignRight ? 'right-0' : 'left-0'} z-30 w-80 rounded-md border border-border bg-surface-raised p-3 shadow-lg ${
-        placement === 'above' ? 'bottom-full mb-1' : 'top-full mt-1'
-      }`}
+      className={inPanel
+        ? 'order-last mt-1 w-full basis-full rounded-card border border-border bg-surface p-3'
+        : `absolute ${alignRight ? 'right-0' : 'left-0'} z-30 w-80 rounded-card bg-surface-raised p-3 shadow-float ${
+          placement === 'above' ? 'bottom-full mb-1' : 'top-full mt-1'
+        }`}
       style={{ maxHeight: 'min(26rem, 60vh)', overflowY: 'auto' }}
     >
       <p className="mb-2 font-medium">
         {t(mode === 'thread' ? 'threadModel.picker.title' : 'threadModel.picker.composerTitle', { handle })}
       </p>
+      {others.length > 0 && options && (
+        <fieldset className="mb-2" data-testid="model-harness-group">
+          <legend className="mb-1 text-meta text-fg-muted">{t('threadModel.picker.harness')}</legend>
+          <div role="radiogroup" className="flex flex-wrap gap-1">
+            {[null, ...others.map((h) => h.harness)].map((h) => {
+              const on = h === harness;
+              return (
+                <button key={h ?? ''} type="button" role="radio" aria-checked={on}
+                  data-testid={`model-harness-${h ?? options.harness}`}
+                  onClick={() => pickHarness(h)}
+                  className={`rounded-row border px-1.5 py-0.5 font-mono text-meta ${
+                    on ? 'border-accent bg-accent-surface text-fg' : 'border-border text-fg-muted hover:bg-surface-sunken'
+                  }`}>
+                  {h ?? t('threadModel.picker.harnessPrimary', { harness: options.harness ?? '' })}
+                </button>
+              );
+            })}
+          </div>
+        </fieldset>
+      )}
       <p className="-mt-1 mb-2 text-meta text-fg-subtle" data-testid="model-agent-default">
         {t('threadModel.picker.agentDefault', { value: agentDefault })}
       </p>
@@ -228,16 +296,16 @@ function AgentModelPicker({ agentId, handle, value, mode, placement, clearsThrea
         <li>{t('threadModel.picker.costCache')}</li>
         <li>{t('threadModel.picker.costContext')}</li>
       </ul>
-      {mode === 'thread' && <p className="mb-2 text-meta text-fg-muted">{t('threadModel.picker.nextTurn')}</p>}
+      {mode === 'thread' && !inPanel && <p className="mb-2 text-meta text-fg-muted">{t('threadModel.picker.nextTurn')}</p>}
       {error && <p role="alert" className="mb-2 text-meta text-danger">{error}</p>}
       <div className="flex items-center justify-end gap-2">
         <button type="button" data-testid="model-reset" disabled={busy}
-          className="rounded px-2 py-1 text-meta text-fg-muted hover:bg-surface-sunken"
+          className="rounded-row px-2 py-1 text-meta text-fg-muted hover:bg-surface-sunken"
           onClick={() => void run(onReset)}>
           {t(clearsThread ? 'threadModel.picker.clearThread' : 'threadModel.picker.reset')}
         </button>
         <button type="button" data-testid="model-apply" disabled={busy}
-          className="rounded bg-accent px-2 py-1 text-meta font-medium text-fg-on-strong hover:bg-accent-hover"
+          className="rounded-row bg-accent px-2 py-1 text-meta font-medium text-fg-on-strong hover:bg-accent-hover"
           onClick={() => void apply()}>
           {t('threadModel.picker.apply')}
         </button>

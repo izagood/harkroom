@@ -32,7 +32,6 @@ const agent = (handle: string, extra: Partial<AgentView> = {}): AgentView => ({
   id: `id-${handle}`, handle, displayName: handle, kind: 'agent', isAdmin: false, role: 'member', assignment: null, invokeScope: 'community', credentialScope: 'none', invokers: [], delegates: [], mcpServers: [],
   instructions: '', harness: 'claude-code', model: null, effort: null, workingDir: null,
   mentionPermission: 'auto', ownerAccountId: null, disabled: false, deleted: false, runnerVersion: null,
-  claudeLane: null,
   stopRequestedAt: null, stopAckedAt: null,
   // #176: 기본은 '아직 한 번도 턴을 돌린 적 없음' — 필요한 테스트가 덮는다.
   lastTurnAt: null,
@@ -95,7 +94,7 @@ describe('마지막 활동 표시 (#176)', () => {
     fireEvent.click(await screen.findByTestId(`agent-card-${idle.handle}`));
     const idlePresence = await screen.findByTestId(`agent-presence-${idle.id}`);
     expect(idlePresence.dataset.online).toBe('true');
-    expect(idlePresence.textContent).toBe('온라인');
+    expect(idlePresence.textContent).toContain('부를 수 있음');
     expect(screen.getByTestId(`agent-last-turn-${idle.id}`).textContent).toBe('마지막 활동: 2시간 전');
 
     // 붙어 있는데 오래 쉰 것 / 방금까지 일했는데 지금 없는 것 — 한 필드로 뭉갠 화면은
@@ -105,7 +104,7 @@ describe('마지막 활동 표시 (#176)', () => {
     fireEvent.click(await screen.findByTestId(`agent-card-${gone.handle}`));
     const gonePresence = await screen.findByTestId(`agent-presence-${gone.id}`);
     expect(gonePresence.dataset.online).toBe('false');
-    expect(gonePresence.textContent).toBe('오프라인');
+    expect(gonePresence.textContent).toContain('연결 안 됨');
     expect(screen.getByTestId(`agent-last-turn-${gone.id}`).textContent).toBe('마지막 활동: 3분 전');
   });
 
@@ -119,7 +118,7 @@ describe('마지막 활동 표시 (#176)', () => {
 
     expect((await screen.findByTestId(`agent-last-turn-${fresh.id}`)).textContent).toBe('활동 없음');
     // 온라인 표시는 그대로 살아 있다 — 활동 기록이 없는 것이 러너가 없다는 뜻은 아니다.
-    expect(screen.getByTestId(`agent-presence-${fresh.id}`).textContent).toBe('온라인');
+    expect(screen.getByTestId(`agent-presence-${fresh.id}`).textContent).toContain('부를 수 있음');
     // harkroom 는 러너 프로세스를 보지 못하므로 이 문구들은 화면이 알 수 없는 것을 단정하는 말이다.
     for (const forbidden of ['죽었', '멈췄', '멈춤', '중단됨', '응답 없음']) {
       expect(document.body.textContent).not.toContain(forbidden);
@@ -142,16 +141,15 @@ describe('마지막 활동 표시 (#176)', () => {
     // 에이전트 여섯이 전부 초록이었다. 바로 아래 상세 표시가 이미 `'unknown'` 을 말하고
     // 있었으므로, 같은 화면의 두 자리가 서로 다른 말을 하고 있었던 셈이다.
     const card = await screen.findByTestId(`agent-card-${bot.handle}`);
-    expect(card.dataset.face).toBe('unknown');
+    expect(card.dataset.state).toBe('unknown');
 
     fireEvent.click(card);
     const presence = await screen.findByTestId(`agent-presence-${bot.id}`);
     expect(presence.dataset.online).toBe('unknown');
-    // 문구가 `알 수 없음` 에서 `연결 끊김 — 살아 있는지 알 수 없다` 로 길어졌다(i18n PR).
     // **재는 것은 낱말이 아니라 그 사실이다** — 끊긴 동안 이 자리가 '모른다'고 말하는가.
     // 그리고 '오프라인'이라고 단정하지 않는가: 그 둘이 이 축의 전부다.
     expect(presence.textContent).toContain('알 수 없다');
-    expect(presence.textContent).not.toContain('오프라인');
+    expect(presence.textContent).not.toContain('연결 안 됨');
     // 마지막 활동은 서버가 준 값이라 소켓과 무관하게 그대로 보인다.
     expect(screen.getByTestId(`agent-last-turn-${bot.id}`).textContent).toBe('마지막 활동: 5분 전');
   });
@@ -232,9 +230,7 @@ describe('lastTurnLabel', () => {
    * 올렸다).
    *
    * 계산은 `lib/lastTurn.ts` 의 `lastTurnAgo` 로 나갔고 이 함수는 접두만 붙인다. 나눈
-   * 이유가 둘이다: ① 카드는 왼쪽에 `활동` 라벨을 이미 세워 두므로 접두가 붙으면 같은 말이
-   * 두 번이고, ② `settings/AgentGrid.tsx` 는 이 파일에서 함수를 가져올 수 없다(이 파일이
-   * `AgentGrid` 를 import 하므로 순환).
+   * 이유: 라벨을 따로 세우는 목록(`AgentList`)은 접두 없는 값이 필요하다.
    *
    * 위 시험들이 문구를 그대로 지키므로 **이 시험은 두 함수가 갈라지지 않는 것**만 본다 —
    * 사본을 하나 더 만들면 문구는 맞는데 계산이 어긋나는 날이 온다(`faceState`·

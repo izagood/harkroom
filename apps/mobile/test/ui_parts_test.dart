@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/theme.dart';
 import 'package:harkroom/ui/parts.dart';
@@ -20,7 +21,7 @@ void main() {
 
     test('남보라 씨앗색을 쓰지 않는다 — 주 색은 먹색, 강조는 주황 하나', () {
       final t = harkroomTheme(Brightness.light);
-      expect(t.colorScheme.primary, HarkroomTokens.light.ink);
+      expect(t.colorScheme.primary, HarkroomTokens.light.surfaceInverse);
       expect(t.colorScheme.secondary, HarkroomTokens.light.accent);
       expect(t.badgeTheme.backgroundColor, HarkroomTokens.light.accent);
     });
@@ -31,7 +32,7 @@ void main() {
 
     test('"내 차례" 면이 비어 있지 않다 — 비우면 Material 이 먹색을 지어낸다', () {
       final s = harkroomTheme(Brightness.light).colorScheme;
-      expect(s.primaryContainer, HarkroomTokens.light.accentSoft);
+      expect(s.primaryContainer, HarkroomTokens.light.accentSurface);
       expect(s.onPrimaryContainer, HarkroomTokens.light.fg);
     });
   });
@@ -46,7 +47,7 @@ void main() {
     test('첫 글자 — 기호는 건너뛰고 영문은 대문자', () {
       expect(HarkroomAvatar.initialOf('forge'), 'F');
       expect(HarkroomAvatar.initialOf('@_task'), 'T');
-      expect(HarkroomAvatar.initialOf('재빈'), '재');
+      expect(HarkroomAvatar.initialOf('앨리스'), '앨');
       expect(HarkroomAvatar.initialOf('—'), '?');
     });
 
@@ -87,11 +88,11 @@ void main() {
       expect((acted, closed), (1, 1));
     });
 
-    testWidgets('면을 칠하지 않는다 — 옅은 바탕(warnSoft)', (tester) async {
+    testWidgets('면을 칠하지 않는다 — 옅은 바탕(warningSurface)', (tester) async {
       await tester.pumpWidget(_host(const StatusBand(text: '연결 끊김')));
       final m = tester.widget<Material>(
           find.descendant(of: find.byType(StatusBand), matching: find.byType(Material)).first);
-      expect(m.color, HarkroomTokens.light.warnSoft);
+      expect(m.color, HarkroomTokens.light.warningSurface);
     });
   });
 
@@ -123,5 +124,30 @@ void main() {
     await tester.pump();
     expect(focus.hasFocus, isFalse);
     expect(field.text, '쓰던 글');
+  });
+
+  group('상태바 글자색', () {
+    Future<Brightness?> statusBar(WidgetTester tester, Brightness b, PreferredSizeWidget bar) async {
+      await tester.pumpWidget(MaterialApp(
+        theme: harkroomTheme(b),
+        home: Scaffold(extendBodyBehindAppBar: true, appBar: bar, body: const SizedBox.expand()),
+      ));
+      // 테마가 바뀌면 MaterialApp 이 색을 200ms 동안 옮겨 간다 — 끝까지 흘려야 새 밝기가 선다.
+      await tester.pumpAndSettle();
+      return SystemChrome.latestStyle?.statusBarBrightness;
+    }
+
+    testWidgets('불투명 머리(투명도 줄이기)도 테마를 따른다', (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue = FakeAccessibilityFeatures(highContrast: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      for (final b in Brightness.values) {
+        expect(await statusBar(tester, b, GlassAppBar(bar: AppBar(title: const Text('t')))), b, reason: b.name);
+      }
+    });
+
+    testWidgets('검은 바탕 뷰어 머리는 밝은 모드에서도 흰 글자 그대로 — 테마 값으로 덮지 않는다', (tester) async {
+      final viewer = AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white);
+      expect(await statusBar(tester, Brightness.light, viewer), Brightness.dark);
+    });
   });
 }

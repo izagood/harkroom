@@ -52,7 +52,6 @@ const agentView = (id: string, handle: string, over: Partial<AgentView> = {}): A
   id, handle, displayName: handle, kind: 'agent', isAdmin: false, role: 'member', assignment: null, invokeScope: 'community', credentialScope: 'none', invokers: [], delegates: [], mcpServers: [],
   instructions: '', harness: 'claude-code', model: null, effort: null, workingDir: null,
   mentionPermission: 'auto', ownerAccountId: null, disabled: false, deleted: false, runnerVersion: null,
-  claudeLane: null,
   stopRequestedAt: null, stopAckedAt: null, lastTurnAt: null,
   status: 'available', statusText: null, avatarAttachmentId: null, ...over,
 });
@@ -209,7 +208,7 @@ describe('팀 설정 화면 (#172)', () => {
     // 그리고 후보가 **얼굴을 갖는다** — 옆 격자의 그 얼굴이다(`Identity` 의 avatar variant).
     // 앞 화면의 결함이 정확히 *"같은 에이전트가 여기서는 얼굴이 없다"* 였다.
     const candidate = screen.getByTestId('team-candidate-helper');
-    expect(candidate.querySelector('.rounded-full')).toBeTruthy();
+    expect(candidate.querySelector('.rounded-avatar')).toBeTruthy();
     expect(candidate.textContent).toContain('helper');
   });
 
@@ -301,7 +300,7 @@ describe('팀 설정 화면 (#172)', () => {
     expect(botRow.textContent).toContain('@bot');
     expect(botRow.textContent).not.toContain('비활성');
     // **얼굴이 남는다**(문서: *"지우면 왜 안 불렸는지를 알 수 없으므로 얼굴은 남긴다"*).
-    expect(helperRow.querySelector('.rounded-full')).toBeTruthy();
+    expect(helperRow.querySelector('.rounded-avatar')).toBeTruthy();
     expect(helperRow.textContent).toContain('@helper');
     expect(helperRow.textContent).toContain('비활성');
   });
@@ -435,19 +434,19 @@ describe('팀 설정 화면 (#172)', () => {
    *
    * 되돌려 RED: 두 문구 중 하나를 지우면 그 단언이 빨개진다.
    */
-  it('7c. 팀과 Handle Groups 가 서로를 가리킨다', async () => {
+  it('7c. 팀과 그룹이 서로를 가리킨다', async () => {
     mountTeams();
     await openTeam();
-    // 팀 → 집합
-    expect(screen.getByTestId('team-mention-note').textContent).toContain('Handle Groups');
+    // 팀 → 그룹
+    expect(screen.getByTestId('team-mention-note').textContent).toContain('멤버와 그룹');
     cleanup();
 
-    // 집합 → 팀
+    // 그룹 → 팀
     const api = fakeApi({});
     setController(new Controller(api, fakeWsFactory().makeWs));
-    const { HandleGroupsSettings } = await import('../src/components/settings/HandleGroupsSettings');
-    render(<HandleGroupsSettings />);
-    expect(screen.getByText(/에이전트를 묶으려면 설정 › 에이전트/)).toBeTruthy();
+    const { HandleGroupsPanel } = await import('../src/components/settings/HandleGroupsSettings');
+    render(<HandleGroupsPanel />);
+    expect(screen.getByText(/에이전트를 묶는 것은 「에이전트」의 팀/)).toBeTruthy();
   });
   /**
    * 팀장 지정(046).
@@ -572,8 +571,8 @@ describe('설정 목차에서 Teams 가 사라졌다 (문서 4단계)', () => {
     // 목차 이름은 이제 사전 키다(UX ④) — 줄의 **id** 로 잰다.
     const ids = SETTINGS_GROUPS.flatMap((g) => g.items.map((i) => i.id as string));
     expect(ids).not.toContain('teams');
-    // `handle-groups` 는 **남는다** — 갈라 두기로 한 결정(`sections.ts` 의 근거).
-    expect(ids).toContain('handle-groups');
+    // 사람 묶음(그룹)은 팀과 합치지 않는다 — 「멤버와 그룹」의 탭이다(`sections.ts` 의 근거).
+    expect(ids).toContain('invite');
     // 옛 배선이 들고 오는 `'teams'` 는 섹션이 아니다.
     expect(isSectionId('teams')).toBe(false);
     expect(isSectionId('agents')).toBe(true);
@@ -587,16 +586,16 @@ describe('설정 목차에서 Teams 가 사라졌다 (문서 4단계)', () => {
     setController(new Controller(api, fakeWsFactory().makeWs));
     render(<SettingsScreen onBack={vi.fn()} onSignOut={vi.fn()} onCommunitiesEmpty={vi.fn()} />);
 
-    fireEvent.click(screen.getByRole('button', { name: '목록' }));
+    fireEvent.click(screen.getByRole('button', { name: '에이전트' }));
     // 기본 묶음은 **에이전트**다 — 그것이 이 화면의 오늘 모양이고, 팀이 기본이 되면
     // 에이전트를 보러 온 사람이 매번 탭을 눌러야 한다.
-    await waitFor(() => expect(screen.getByTestId('agent-grid')).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId('agent-list')).toBeTruthy());
     expect(screen.queryByTestId('team-grid')).toBeNull();
 
     fireEvent.click(screen.getByTestId('agent-group-teams'));
     await waitFor(() => expect(screen.getByTestId('team-card-ops')).toBeTruthy());
     // 묶음을 옮기면 **그 묶음의 격자**다 — 에이전트 격자가 함께 서 있지 않다.
-    expect(screen.queryByTestId('agent-grid')).toBeNull();
+    expect(screen.queryByTestId('agent-list')).toBeNull();
   });
 
   /**
@@ -623,11 +622,11 @@ describe('설정 목차에서 Teams 가 사라졌다 (문서 4단계)', () => {
     fireEvent.click(screen.getByTestId('team-back'));
     // **팀 묶음이 그대로다** — `view` 만 되돌아왔다.
     await waitFor(() => expect(screen.getByTestId('team-grid')).toBeTruthy());
-    expect(screen.queryByTestId('agent-grid')).toBeNull();
+    expect(screen.queryByTestId('agent-list')).toBeNull();
 
     // 여기서 탭이 다시 선다. 에이전트로 옮기면 팀 상세가 남지 않는다.
     fireEvent.click(screen.getByTestId('agent-group-agents'));
-    await waitFor(() => expect(screen.getByTestId('agent-grid')).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId('agent-list')).toBeTruthy());
     expect(screen.queryByRole('heading', { name: '@ops' })).toBeNull();
   });
 });
@@ -644,8 +643,8 @@ describe('멤버 패널 팀 추가 (#172)', () => {
   };
 
   const sidebar = () => render(
-    <SidebarWithSheet panel="home" onOpenDirectory={vi.fn()}
-      onOpenChannelDirectory={vi.fn()} onOpenInbox={vi.fn()} onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
+    <SidebarWithSheet panel="home"
+      onOpenSearch={vi.fn()} onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
       collapsed={false} onToggleCollapse={vi.fn()} />,
   );
 

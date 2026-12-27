@@ -11,6 +11,9 @@
 /// 그 일을 한다. 서버가 모양을 바꾸면 사람이 앱을 열기 전에 시험이 먼저 빨개진다.
 library;
 
+import 'thread_plan.dart';
+import 'thread_title.dart';
+
 /// `null` 도 아니고 문자열도 아닌 것이 올 수 있다 — JSON 은 무엇이든 담는다.
 String _str(Object? v, [String fallback = '']) => v is String ? v : fallback;
 
@@ -23,18 +26,32 @@ List<String> _strList(Object? v) =>
 
 /// 로그인한 나. `GET /auth/me`.
 class MeView {
-  const MeView({required this.id, required this.handle, required this.displayName, required this.isAdmin});
+  const MeView({
+    required this.id,
+    required this.handle,
+    required this.displayName,
+    required this.isAdmin,
+    this.capabilities = const [],
+  });
 
   final String id;
   final String handle;
   final String displayName;
   final bool isAdmin;
 
+  /// 서버가 계산한 내 능력(`channel.create`·`channel.manage` 등). 손잡이는 역할이 아니라 이것으로 그린다 —
+  /// 서버 라우트의 `requireCap` 과 같은 이름이라, 눌러서 403 이 나는 버튼을 세우지 않는다(데스크톱 `hasCapability`).
+  /// 옛 서버가 안 실으면 빈 목록 — 능력 손잡이는 숨는다(눌러 보고 실패하는 것보다 낫다).
+  final List<String> capabilities;
+
+  bool can(String capability) => capabilities.contains(capability);
+
   static MeView fromJson(Map<String, Object?> j) => MeView(
         id: _str(j['id']),
         handle: _str(j['handle']),
         displayName: _str(j['displayName']),
         isAdmin: _bool(j['isAdmin']),
+        capabilities: _strList(j['capabilities']),
       );
 }
 
@@ -82,11 +99,23 @@ class ChannelRow {
     required this.isDm,
     required this.topic,
     this.memberIds = const [],
+    this.repo,
+    this.isArchived = false,
   });
 
   final String id;
   final String name;
+
+  /// 서버 `visibility == 'private'`. 서버는 `isPrivate` 칸을 주지 않는다 — 그 칸을 읽던 동안 비공개 채널에도
+  /// 자물쇠 대신 # 가 섰다.
   final bool isPrivate;
+
+  /// 묶인 저장소(`owner/name`). 없으면 null.
+  final String? repo;
+
+  /// 서버 `archivedAt` 이 있으면 보관된 채널이다. 목록에서는 빼지만 [AppState.channels] 에는 남긴다 —
+  /// 옛 글 링크·검색·저장 화면이 그 채널 이름을 계속 찾아야 한다.
+  final bool isArchived;
 
   /// DM 의 참여자(나 포함). 채널이면 비어 있다 — `GET /channels` 는 명단을 주지 않는다.
   final List<String> memberIds;
@@ -98,9 +127,11 @@ class ChannelRow {
   static ChannelRow fromJson(Map<String, Object?> j) => ChannelRow(
         id: _str(j['id']),
         name: _str(j['name']),
-        isPrivate: _bool(j['isPrivate']),
+        isPrivate: _str(j['visibility']) == 'private',
         isDm: _str(j['kind']) == 'dm',
         topic: j['topic'] as String?,
+        repo: j['repo'] as String?,
+        isArchived: j['archivedAt'] is String,
       );
 
   /// `GET /dms` 의 한 줄(`id`·`memberIds`). **`GET /channels` 는 DM 을 주지 않는다**(kind standard 만) —
@@ -114,8 +145,20 @@ class ChannelRow {
         memberIds: _strList(j['memberIds']),
       );
 
-  ChannelRow withName(String n) =>
-      ChannelRow(id: id, name: n, isPrivate: isPrivate, isDm: isDm, topic: topic, memberIds: memberIds);
+  ChannelRow withName(String n) => ChannelRow(
+      id: id, name: n, isPrivate: isPrivate, isDm: isDm, topic: topic, memberIds: memberIds,
+      repo: repo, isArchived: isArchived);
+}
+
+/// 채널 멤버 한 명. `GET /channels/:id/members`.
+class ChannelMember {
+  const ChannelMember({required this.accountId, required this.handle});
+
+  final String accountId;
+  final String handle;
+
+  static ChannelMember fromJson(Map<String, Object?> j) =>
+      ChannelMember(accountId: _str(j['accountId']), handle: _str(j['handle']));
 }
 
 /// 리액션 한 칸. 누가 눌렀는지까지 온다 — 내가 눌렀는지를 화면이 알아야 한다.
@@ -129,6 +172,39 @@ class ReactionRow {
         emoji: _str(j['emoji']),
         accountIds: _strList(j['accountIds']),
       );
+}
+
+/// 스레드 상태(서버 `statusReaction`, 루트에만). 서버는 이 상태를 루트의 **진짜 리액션**으로도 단다 —
+/// 주인 에이전트 이름으로, 끝남(done) ✅ 까지(server 108, 2026-10-06, 소유자 B1). 화면은 이것으로 그 리액션 칸이
+/// 상태 칸인지 알아볼 뿐이다 — 따로 그리지 않는다.
+class ThreadStatusMark {
+  const ThreadStatusMark({required this.status, required this.emoji, required this.accountId, required this.reason});
+
+  /// `received`·`running`·`waiting`·`my-turn`·`stuck`·`done`.
+  final String status;
+  final String emoji;
+  final String? accountId;
+  final String? reason;
+
+  /// 사람이 멈춘 스레드 — `done` 에 사유 `stopped` 로 온다(shared `THREAD_STATUS_STOPPED`).
+  bool get stopped => status == 'done' && reason == 'stopped';
+
+  /// 이 리액션 칸이 서버가 단 상태 칸인가 — 상태 이모지이고 주인 에이전트가 들어 있다.
+  bool marks(ReactionRow r) =>
+      accountId != null && r.emoji == emoji && r.accountIds.contains(accountId);
+
+  static ThreadStatusMark? fromJson(Object? j) {
+    if (j is! Map) return null;
+    final status = j['status'];
+    final emoji = j['emoji'];
+    if (status is! String || emoji is! String) return null;
+    return ThreadStatusMark(
+      status: status,
+      emoji: emoji,
+      accountId: j['accountId'] as String?,
+      reason: j['reason'] as String?,
+    );
+  }
 }
 
 /// 첨부 하나.
@@ -171,6 +247,9 @@ class ArtifactRef {
     this.latestTitle,
     this.summary,
     this.coverAttachmentId,
+    this.display,
+    this.height,
+    this.width,
   });
 
   final String artifactId;
@@ -181,6 +260,15 @@ class ArtifactRef {
   final String? summary;
   final String? coverAttachmentId;
 
+  /// `inline` 이면 글 안 뷰어로 그린다(서버가 스크립트 없는 좁은 CSP 로 연다). null 은 지금까지의 카드다.
+  final String? display;
+
+  /// 글 안 뷰어 높이·폭 힌트(px). 비면 기본값 — 범위는 [clampInlineHeight]·[clampInlineWidth] 가 정한다.
+  final int? height;
+  final int? width;
+
+  bool get isInline => display == 'inline';
+
   static ArtifactRef fromJson(Map<String, Object?> j) => ArtifactRef(
         artifactId: _str(j['artifactId']),
         version: _int(j['version'], 1),
@@ -189,6 +277,9 @@ class ArtifactRef {
         latestTitle: j['latestTitle'] is String ? j['latestTitle']! as String : null,
         summary: j['summary'] is String ? j['summary']! as String : null,
         coverAttachmentId: j['coverAttachmentId'] is String ? j['coverAttachmentId']! as String : null,
+        display: j['display'] is String ? j['display']! as String : null,
+        height: j['height'] is num ? (j['height']! as num).round() : null,
+        width: j['width'] is num ? (j['width']! as num).round() : null,
       );
 }
 
@@ -246,9 +337,27 @@ class MessageRow {
     this.alsoInChannel = false,
     this.participantIds = const [],
     this.lastReplyAt,
+    this.status,
+    this.planProgress,
+    this.planProgressKnown = false,
+    this.threadTitle,
+    this.ui,
+    this.uiOrigin,
+    this.cardUi,
+    this.uiState,
+    this.lane,
+    this.work,
   });
 
   final String id;
+
+  /// 서버가 찍은 칸 표지(CL-2′) — `'human'`(사람 칸)·`'work'`(작업 로그 칸). 표지 없는 옛 글과
+  /// 모르는 값은 `null` 이다 — 그때는 규칙 04 추측으로 접는다(데스크톱 `lane` 과 같다).
+  final String? lane;
+
+  /// CL-9 N4 — 작업 로그 피드(`?thread=&lane=work`)가 글마다 싣는 「어느 일의 글인지」(`{id, delegationId, planStepId}`).
+  /// 그 피드에서 받은 글에만 있다 — 실시간 글·채팅 피드 글은 `null`. (s127 이후 모바일은 쓰지 않는다.)
+  final Map<String, Object?>? work;
 
   /// 채널 안에서 **단조 증가**한다. 목록을 이어 붙일 때의 커서이고, 같은 메시지가 두 번
   /// 와도 이것으로 가려낸다(재연결 직후에 실제로 그런 일이 생긴다).
@@ -269,6 +378,22 @@ class MessageRow {
   final List<ReactionRow> reactions;
   final List<AttachmentRow> attachments;
 
+  /// 메시지 `ui` — A2UI v1.0 그림(harkroom 카탈로그 v1). 없으면 `null`. **해석하지 않고 들고만 있는다** —
+  /// 그리기 직전에 `lib/a2ui/a2ui_check.dart` 가 다시 본다.
+  final List<Object?>? ui;
+
+  /// 서버가 읽을 때 찍는 출처 도장(Q1, R5 카드 통합 B): `agent`·`server_choice`·`server_grant`. 옛 서버·모르는 값은 null.
+  /// 화면은 이 값을 **누름 길 표의 출처**로만 쓴다 — 트리 안의 값으로 정하지 않는다.
+  final String? uiOrigin;
+
+  /// 서버가 meta 에서 만든 카드 그림(server_choice·server_grant 만). 저장되지 않고 `ui` 와 섞이지 않는다(B5③).
+  /// 그리기 직전에 tier = [uiOrigin] 으로 다시 본다. 없거나 틀리면 옛 카드다(B6).
+  final List<Object?>? cardUi;
+
+  /// 그림 속 Checklist 의 ✓ 상태(카탈로그 v5) — `{componentId: {itemId: {checked, actorId, updatedAt}}}`.
+  /// **키가 없으면 null** 이다: 옛 서버거나 스위치가 꺼졌다 — 체크리스트는 읽기 전용으로 그린다. `{}` 이면 누를 수 있다.
+  final Map<String, Object?>? uiState;
+
   /// **스레드 루트에만 있다.** 답글이면 `null` — "답글이 0개"가 아니라 "이 질문의 대상이
   /// 아니다"다. 둘을 0 으로 뭉치면 모든 답글이 스레드 진입점을 갖게 된다.
   final int? replyCount;
@@ -279,6 +404,20 @@ class MessageRow {
 
   /// **스레드 루트에만**: 마지막 답글 시각. 요약 줄 「· 2분 전」 이 쓴다.
   final DateTime? lastReplyAt;
+
+  /// **스레드 루트에만**: 스레드 상태(`ThreadStatusMark`). 옛 서버·답글·에이전트가 안 낀 스레드는 `null`.
+  final ThreadStatusMark? status;
+
+  /// 스레드 계획판 진행률(루트에만). 청중 기준이라 채널 칩에 그대로 쓴다. 계획이 없으면 null.
+  final PlanProgressMark? planProgress;
+
+  /// 응답에 `planProgress` 키가 있었는가. **없으면 「모른다」다**(답글·한 줄 응답·실시간 갱신·옛 서버) — 앞 값을 지킨다.
+  /// 키가 있고 null 이면 「계획 없음」이라 지운다(데스크톱 `keepThreadFacts` 와 같은 규칙).
+  final bool planProgressKnown;
+
+  /// 스레드 제목 두 칸(루트에만, 마이그 250). 목록 행([planProgressKnown] 이 참인 행)에서 null 이면 「제목 없음」,
+  /// 그 밖의 행(실시간·쓰기 응답)에서 null 이면 「모른다」다 — 앞 값은 상태층이 지킨다.
+  final ThreadTitle? threadTitle;
 
   /// 스레드 답글인데 **채널에도 보이라고** 올린 것(#231). 채널 화면은 루트와 이것만 그린다.
   final bool alsoInChannel;
@@ -306,9 +445,160 @@ class MessageRow {
         alsoInChannel: alsoInChannel,
         participantIds: participantIds,
         lastReplyAt: lastReplyAt,
+        status: status,
+        planProgress: planProgress,
+        planProgressKnown: planProgressKnown,
+        threadTitle: threadTitle,
+        ui: ui,
+        uiOrigin: uiOrigin,
+        cardUi: cardUi,
+        uiState: uiState,
+        lane: lane,
+        work: work,
+      );
+
+  /// 스레드 상태를 바꾼 사본(`thread.status` 이벤트).
+  MessageRow withStatus(ThreadStatusMark? next) => MessageRow(
+        id: id,
+        seq: seq,
+        channelId: channelId,
+        threadRootId: threadRootId,
+        authorId: authorId,
+        body: body,
+        kind: kind,
+        meta: meta,
+        createdAt: createdAt,
+        editedAt: editedAt,
+        reactions: reactions,
+        attachments: attachments,
+        replyCount: replyCount,
+        alsoInChannel: alsoInChannel,
+        participantIds: participantIds,
+        lastReplyAt: lastReplyAt,
+        status: next,
+        planProgress: planProgress,
+        planProgressKnown: planProgressKnown,
+        threadTitle: threadTitle,
+        ui: ui,
+        uiOrigin: uiOrigin,
+        cardUi: cardUi,
+        uiState: uiState,
+        lane: lane,
+        work: work,
+      );
+
+  /// 계획판 진행률을 갈아 끼운 사본(`thread.plan.changed`·앞 값 지키기).
+  MessageRow withPlanProgress(PlanProgressMark? next, {bool known = true}) => MessageRow(
+        id: id,
+        seq: seq,
+        channelId: channelId,
+        threadRootId: threadRootId,
+        authorId: authorId,
+        body: body,
+        kind: kind,
+        meta: meta,
+        createdAt: createdAt,
+        editedAt: editedAt,
+        reactions: reactions,
+        attachments: attachments,
+        replyCount: replyCount,
+        alsoInChannel: alsoInChannel,
+        participantIds: participantIds,
+        lastReplyAt: lastReplyAt,
+        status: status,
+        planProgress: next,
+        planProgressKnown: known,
+        threadTitle: threadTitle,
+        ui: ui,
+        uiOrigin: uiOrigin,
+        cardUi: cardUi,
+        uiState: uiState,
+        lane: lane,
+        work: work,
+      );
+
+  /// 스레드 제목을 갈아 끼운 사본(`thread.title.changed`·앞 값 지키기).
+  MessageRow withThreadTitle(ThreadTitle? next) => MessageRow(
+        id: id,
+        seq: seq,
+        channelId: channelId,
+        threadRootId: threadRootId,
+        authorId: authorId,
+        body: body,
+        kind: kind,
+        meta: meta,
+        createdAt: createdAt,
+        editedAt: editedAt,
+        reactions: reactions,
+        attachments: attachments,
+        replyCount: replyCount,
+        alsoInChannel: alsoInChannel,
+        participantIds: participantIds,
+        lastReplyAt: lastReplyAt,
+        status: status,
+        planProgress: planProgress,
+        planProgressKnown: planProgressKnown,
+        threadTitle: next,
+        ui: ui,
+        uiOrigin: uiOrigin,
+        cardUi: cardUi,
+        uiState: uiState,
+        lane: lane,
+        work: work,
       );
 
   bool get isThreadRoot => threadRootId == null;
+
+  /// Checklist 한 칸의 ✓ 를 바꾼 사본(`message.ui_state` 이벤트·ui-check 응답). [uiState] 가 없던 글(옛 서버)이라도
+  /// 이벤트가 왔다면 서버가 켠 것이므로 새로 만든다.
+  MessageRow withUiCheck({
+    required String componentId,
+    required String itemId,
+    required bool checked,
+    required String actorId,
+    required String updatedAt,
+  }) {
+    final next = <String, Object?>{...?uiState};
+    final comp = next[componentId];
+    next[componentId] = <String, Object?>{
+      if (comp is Map) ...Map<String, Object?>.from(comp),
+      itemId: <String, Object?>{'checked': checked, 'actorId': actorId, 'updatedAt': updatedAt},
+    };
+    return withUiState(next);
+  }
+
+  /// [uiState] 만 바꾼 사본. 서버의 `message.updated` 에는 `uiState` 칸이 없다(s290) — 고친 글 이벤트를 받으면
+  /// 앞 행의 상태를 이것으로 옮겨 실어, 칸 없음을 「스위치 꺼짐 = 읽기 전용」으로 읽지 않게 한다.
+  MessageRow withUiState(Map<String, Object?>? next) {
+    return MessageRow(
+      id: id,
+      seq: seq,
+      channelId: channelId,
+      threadRootId: threadRootId,
+      authorId: authorId,
+      body: body,
+      kind: kind,
+      meta: meta,
+      createdAt: createdAt,
+      editedAt: editedAt,
+      reactions: reactions,
+      attachments: attachments,
+      replyCount: replyCount,
+      alsoInChannel: alsoInChannel,
+      participantIds: participantIds,
+      lastReplyAt: lastReplyAt,
+      status: status,
+      planProgress: planProgress,
+      planProgressKnown: planProgressKnown,
+      threadTitle: threadTitle,
+      ui: ui,
+      uiOrigin: uiOrigin,
+      cardUi: cardUi,
+      uiState: next,
+      lane: lane,
+      work: work,
+    );
+  }
 
   /// 화면이 **말풍선으로 그릴 말**인가. `progress`·`wake` 는 아니다.
   bool get isSpeech => kind == MessageKind.user || kind == MessageKind.system;
@@ -353,6 +643,16 @@ class MessageRow {
       alsoInChannel: alsoInChannel,
       participantIds: participantIds,
       lastReplyAt: lastReplyAt,
+      status: status,
+      planProgress: planProgress,
+      planProgressKnown: planProgressKnown,
+      threadTitle: threadTitle,
+      ui: ui,
+        uiOrigin: uiOrigin,
+        cardUi: cardUi,
+        uiState: uiState,
+        lane: lane,
+        work: work,
     );
   }
 
@@ -388,6 +688,16 @@ class MessageRow {
             ? (j['participantIds']! as List).whereType<String>().toList(growable: false)
             : const [],
         lastReplyAt: DateTime.tryParse(_str(j['lastReplyAt']))?.toUtc(),
+        status: ThreadStatusMark.fromJson(j['statusReaction']),
+        planProgress: PlanProgressMark.fromJson(j['planProgress']),
+        planProgressKnown: j.containsKey('planProgress'),
+        threadTitle: ThreadTitle.fromJson(j['threadTitle']),
+        lane: const ['human', 'work'].contains(j['lane']) ? j['lane']! as String : null,
+        work: j['work'] is Map ? Map<String, Object?>.from(j['work']! as Map) : null,
+        ui: j['ui'] is List ? List<Object?>.unmodifiable(j['ui']! as List) : null,
+        uiOrigin: const ['agent', 'server_choice', 'server_grant'].contains(j['uiOrigin']) ? j['uiOrigin']! as String : null,
+        cardUi: j['cardUi'] is List ? List<Object?>.unmodifiable(j['cardUi']! as List) : null,
+        uiState: j['uiState'] is Map ? Map<String, Object?>.from(j['uiState']! as Map) : null,
       );
 }
 
@@ -436,6 +746,7 @@ class ChannelPref {
     required this.channelId,
     required this.starred,
     required this.section,
+    this.sectionId,
     required this.sortOrder,
     required this.hidden,
   });
@@ -448,6 +759,9 @@ class ChannelPref {
   /// 사용자 섹션 이름. null 이면 섹션 없음(맨 아래 「채널」).
   final String? section;
 
+  /// 섹션 id(`channel_section`, 서버 0.4.140~). 옛 서버는 보내지 않는다 — 그때는 [section] 이름으로 묶는다.
+  final String? sectionId;
+
   /// 섹션 안 수동 순서. null 이면 이름순 뒤.
   final int? sortOrder;
 
@@ -458,8 +772,36 @@ class ChannelPref {
         channelId: _str(j['channelId']),
         starred: j['starredAt'] is String,
         section: j['section'] is String && (j['section']! as String).trim().isNotEmpty ? j['section']! as String : null,
+        sectionId: j['sectionId'] is String ? j['sectionId']! as String : null,
         sortOrder: j['sortOrder'] is num ? (j['sortOrder']! as num).toInt() : null,
         hidden: j['hiddenAt'] is String,
+      );
+
+  /// 섹션만 바꾼 사본 — 옮기기를 서버 답 전에 그린다(낙관적).
+  ChannelPref withSection(String? id, String? name) => ChannelPref(
+        channelId: channelId, starred: starred, section: name, sectionId: id, sortOrder: sortOrder, hidden: hidden);
+}
+
+/// 내 사이드바 섹션 하나(`GET /channels/prefs` 의 `sections`, 서버 0.4.140~). 채널이 없어도 선다(빈 섹션).
+class ChannelSection {
+  const ChannelSection({required this.id, required this.name, required this.position, required this.collapsed});
+
+  final String id;
+  final String name;
+
+  /// 손으로 정한 순서(0..n-1).
+  final int position;
+
+  /// 접힘 — 서버에 저장돼 데스크톱과 같다.
+  final bool collapsed;
+
+  ChannelSection withCollapsed(bool v) => ChannelSection(id: id, name: name, position: position, collapsed: v);
+
+  static ChannelSection fromJson(Map<String, Object?> j) => ChannelSection(
+        id: _str(j['id']),
+        name: _str(j['name']),
+        position: j['position'] is num ? (j['position']! as num).toInt() : 0,
+        collapsed: j['collapsed'] == true,
       );
 }
 
@@ -490,6 +832,12 @@ enum InboxReason {
         'team_mention' => InboxReason.teamMention,
         'team_delegated' => InboxReason.teamDelegated,
         'delegation_done' => InboxReason.delegationDone,
+        'delegation_followup' => InboxReason.delegationDone,
+        // 부름 재설계의 새 이름 — 옛 이름과 같은 값(서버가 새 이름을 쓰기 전에 먼저 받는다).
+        // `call_update` 는 옛 `delegation_update` 처럼 모르는 사유(unknown)로 둔다.
+        'call_received' => InboxReason.teamDelegated,
+        'call_done' => InboxReason.delegationDone,
+        'call_followup' => InboxReason.delegationDone,
         _ => InboxReason.unknown,
       };
 }
@@ -506,6 +854,8 @@ class InboxEntry {
     required this.createdAt,
     required this.threadRootId,
     required this.readAt,
+    this.meta = const {},
+    this.system = false,
   });
 
   /// 읽음 처리에 쓰는 열쇠. **메시지 id 가 아니다** — 같은 메시지로 두 번 불릴 수 있다.
@@ -521,7 +871,45 @@ class InboxEntry {
   final String? threadRootId;
   final String? readAt;
 
+  /// 그 말의 `meta`(물음·실패 등). 해석하지 않고 들고만 있는다.
+  /// 옛 서버나 간추린 판에서 빠질 수 있다 — 그때는 빈 맵이다.
+  final Map<String, Object?> meta;
+
+  /// 시스템 줄인가(시스템 줄 C안 c4) — 그러면 [authorId] 는 그 줄을 일으킨 계정일 뿐 말한 사람이 아니라,
+  /// 화면이 이름을 앞에 달지 않는다. 옛 서버는 `kind` 를 싣지 않는다(그때 false).
+  final bool system;
+
   bool get isUnread => readAt == null;
+
+  /// 읽음 시각만 바꾼 사본(카드를 열었을 때 화면에서 먼저 고친다).
+  InboxEntry withReadAt(String at) => InboxEntry(
+        id: id,
+        messageId: messageId,
+        reason: reason,
+        channelId: channelId,
+        authorId: authorId,
+        body: body,
+        createdAt: createdAt,
+        threadRootId: threadRootId,
+        readAt: at,
+        meta: meta,
+        system: system,
+      );
+
+  /// 본문만 바꾼 사본(간추린 판의 잘린 멘션 떼기).
+  InboxEntry withBody(String next) => InboxEntry(
+        id: id,
+        messageId: messageId,
+        reason: reason,
+        channelId: channelId,
+        authorId: authorId,
+        body: next,
+        createdAt: createdAt,
+        threadRootId: threadRootId,
+        readAt: readAt,
+        meta: meta,
+        system: system,
+      );
 
   static InboxEntry fromJson(Map<String, Object?> j) => InboxEntry(
         id: _int(j['id']),
@@ -534,6 +922,8 @@ class InboxEntry {
             DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
         threadRootId: j['threadRootId'] as String?,
         readAt: j['readAt'] as String?,
+        meta: j['meta'] is Map ? Map<String, Object?>.from(j['meta']! as Map) : const {},
+        system: j['kind'] == 'system',
       );
 }
 
@@ -628,5 +1018,159 @@ class AgentModelOptions {
             }).toList(growable: false)
           : null,
     );
+  }
+}
+
+/// 에이전트가 지금 도는 턴 하나(`GET /agent-sessions?scope=visible`, S7). 세션 id 는 **내가 시켜서 멈출 수 있는 줄**에서만 읽는다.
+///
+/// **옛 서버**(scope 를 모르는 0.3.153 이하)는 소유자·admin 목록을 옛 모양으로 준다 — `owned` 가 없으면
+/// 그 목록은 원래 내 것만이므로 참으로 읽는다.
+class AgentActivity {
+  const AgentActivity({
+    required this.agentAccountId,
+    required this.channelId,
+    required this.threadRootId,
+    required this.harness,
+    required this.startedAt,
+    required this.owned,
+    this.requested = false,
+    this.canStop = false,
+    this.sessionId,
+  });
+
+  final String agentAccountId;
+  final String channelId;
+  final String? threadRootId;
+  final String harness;
+  final DateTime? startedAt;
+  final bool owned;
+
+  /// 남의 에이전트에게 내가 시킨 턴인가. 옛 서버는 싣지 않는다(거짓).
+  final bool requested;
+
+  /// 지금 내가 이 턴만 따로 멈출 수 있는가 — 서버 판정. 누를 때 서버가 다시 본다.
+  final bool canStop;
+  final String? sessionId;
+
+  static AgentActivity fromJson(Map<String, Object?> j) => AgentActivity(
+        agentAccountId: _str(j['agentAccountId']),
+        channelId: _str(j['channelId']),
+        threadRootId: j['threadRootId'] is String ? j['threadRootId'] as String : null,
+        harness: _str(j['harness']),
+        startedAt: j['startedAt'] is String ? DateTime.tryParse(j['startedAt'] as String) : null,
+        owned: j['owned'] is bool ? j['owned'] as bool : true,
+        requested: j['requested'] == true,
+        canStop: j['canStop'] == true,
+        sessionId: j['canStop'] == true && j['sessionId'] is String ? j['sessionId'] as String : null,
+      );
+}
+
+/// 에이전트가 스스로 걸어 둔 다음 깨움(`GET /agent-wakes?scope=visible`).
+class AgentWake {
+  const AgentWake({
+    required this.agentAccountId,
+    required this.channelId,
+    required this.threadRootId,
+    required this.wakeAt,
+    required this.reason,
+  });
+
+  final String agentAccountId;
+  final String channelId;
+  final String threadRootId;
+  final DateTime? wakeAt;
+
+  /// wake 메시지 본문. 지워졌으면 null.
+  final String? reason;
+
+  static AgentWake fromJson(Map<String, Object?> j) => AgentWake(
+        agentAccountId: _str(j['agentAccountId']),
+        channelId: _str(j['channelId']),
+        threadRootId: _str(j['threadRootId']),
+        wakeAt: j['wakeAt'] is String ? DateTime.tryParse(j['wakeAt'] as String) : null,
+        reason: j['reason'] is String ? j['reason'] as String : null,
+      );
+}
+
+/// 담아 둔 메시지의 상태(#219). `open` 은 할 것, `done` 은 완료다. 이름이 곧 서버 값이다.
+enum SavedState {
+  open,
+  done;
+
+  static SavedState parse(Object? v) => v == 'done' ? SavedState.done : SavedState.open;
+}
+
+/// 나중에 볼 메시지 한 줄. `GET /saved?state=`.
+///
+/// [message] 가 `null` 인 것은 **정상 경로**다 — 지운 글이거나 지금 볼 수 없는 채널의 글이면 서버가
+/// 본문을 떼고 행만 준다. 그래도 줄은 남긴다: 목록에서 빼면 사람이 그 항목을 지울 길이 없어진다.
+class SavedEntry {
+  const SavedEntry({
+    required this.messageId,
+    required this.channelId,
+    required this.state,
+    required this.createdAt,
+    required this.deleted,
+    required this.message,
+  });
+
+  final String messageId;
+  final String channelId;
+  final SavedState state;
+  final DateTime createdAt;
+
+  /// 지운 글이다. `message == null` 이면서 이것이 거짓이면 **볼 수 없는 채널**의 글이다.
+  final bool deleted;
+  final MessageRow? message;
+
+  SavedEntry withState(SavedState next) => SavedEntry(
+        messageId: messageId,
+        channelId: channelId,
+        state: next,
+        createdAt: createdAt,
+        deleted: deleted,
+        message: message,
+      );
+
+  static SavedEntry fromJson(Map<String, Object?> j) => SavedEntry(
+        messageId: _str(j['messageId']),
+        channelId: _str(j['channelId']),
+        state: SavedState.parse(j['state']),
+        createdAt: DateTime.tryParse(_str(j['createdAt']))?.toUtc() ??
+            DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+        deleted: _bool(j['deleted']),
+        message: j['message'] is Map ? MessageRow.fromJson(Map<String, Object?>.from(j['message']! as Map)) : null,
+      );
+}
+
+/// `GET /saved/summary` — 할 것 개수(홈 카드)와 담긴 메시지 id(시트 문구·표식). id 는 할 것·완료 **둘 다**다.
+class SavedSummary {
+  const SavedSummary({required this.openCount, required this.messageIds});
+
+  final int openCount;
+  final Set<String> messageIds;
+
+  static SavedSummary fromJson(Map<String, Object?> j) =>
+      SavedSummary(openCount: _int(j['openCount']), messageIds: _strList(j['messageIds']).toSet());
+}
+
+/// 내 계정에 발급된 비밀번호 재설정 코드 알림(서버 #1409, `GET /auth/password-reset-notices`). 발급자는 id 로만 온다 —
+/// 이름은 계정 목록에서 푼다(이름은 바뀌는 이름표다).
+class PasswordResetNotice {
+  const PasswordResetNotice({required this.id, required this.issuedById, required this.issuedAt, this.usedAt, this.revokedAt});
+
+  final String id;
+  final String issuedById;
+  final DateTime issuedAt;
+  final DateTime? usedAt;
+  final DateTime? revokedAt;
+
+  static PasswordResetNotice? fromJson(Map<String, Object?> j) {
+    final id = j['id'];
+    final by = j['issuedById'];
+    final at = DateTime.tryParse('${j['issuedAt']}');
+    if (id is! String || by is! String || at == null) return null;
+    DateTime? opt(Object? v) => v is String ? DateTime.tryParse(v) : null;
+    return PasswordResetNotice(id: id, issuedById: by, issuedAt: at, usedAt: opt(j['usedAt']), revokedAt: opt(j['revokedAt']));
   }
 }

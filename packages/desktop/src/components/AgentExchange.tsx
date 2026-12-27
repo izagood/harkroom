@@ -1,11 +1,23 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import type { MessageRow } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
-import { exchangeParticipants, exchangeConclusion } from '../lib/agentExchange';
+import {
+  exchangeParticipants, laneParticipants, exchangeConclusion, exchangeLastLine, isSpeech, bandChips, bandWindow,
+} from '../lib/agentExchange';
+import type { Slot } from '../lib/progressGroup';
+import { elapsedMs } from '../lib/progressGroup';
+import { selectAccountNames } from '../lib/accountNames';
+import { displayBody } from '../lib/mention';
+import { durationLabel } from '../lib/time';
+import { useMinuteTick } from '../lib/useMinuteTick';
 import { MessageItem } from './MessageItem';
+import { ProgressRow } from './ProgressRow';
+import { LANE_HOUR_GROUP_MIN, LaneLogList, laneKindCounts } from './LaneLogList';
 import type { SectionId } from './settings/sections';
 import { useT, useLocale } from '../i18n/useT';
-import { stampLabel } from '../lib/day';
+import { stampLabel, timeRangeLabels } from '../lib/day';
+import { useLaneView } from '../lib/laneView';
+import { useWindowKey } from '../state/windowView';
 
 /**
  * 에이전트 둘 사이의 주고받기를 **접힌 한 줄**로 그린다(규칙 04 · 계획 Task 5).
@@ -31,11 +43,21 @@ import { stampLabel } from '../lib/day';
  * 색은 강조가 아니라 `fg-agent`·`border-agent` 다. 진행을 막지만 나를 막지는 않으므로
  * 무채색이고, 회색이 아니라 채도 낮춘 청록인 이유는 '비활성'이 아니라 **남의 일**이기 때문이다.
  */
-export function AgentExchange({ messages, onOpenDirectory, onOpenSettings, inThread = false }: {
+const NO_TEAMS_FALLBACK: never[] = [];
+
+export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, inThread = false, lane = false }: {
+  /** 구간의 말(예약 줄 포함). 횟수·참여자·마지막 말은 이 가운데 **말**만 센다(`isSpeech`). */
   messages: MessageRow[];
-  onOpenDirectory?: (accountId: string | null) => void;
+  /**
+   * 구간의 자리 전부 — 진행 묶음까지 원래 순서로(`groupAgentExchanges` 가 낸다). 없으면
+   * `messages` 만으로 그린다(견본 화면처럼 진행이 없는 자리).
+   */
+  items?: Slot[];
+  onOpenProfile?: (accountId: string) => void;
   onOpenSettings?: (section?: SectionId, targetId?: string) => void;
   inThread?: boolean;
+  /** 서버 칸 표지(`work`)로 접은 구간 — 「작업 로그 N줄」로 센다(CL-5, s350 시안 A안). */
+  lane?: boolean;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -50,47 +72,198 @@ export function AgentExchange({ messages, onOpenDirectory, onOpenSettings, inThr
    * 강조가 풀려도 **다시 접지 않는다** — 사람은 아직 그것을 읽는 중이고, 접고 펴는 것은
    * 그 뒤로 사람의 손이다.
    */
-  const holdsHighlight = useActiveStore((s) =>
-    s.highlightedMessageId !== null && messages.some((m) => m.id === s.highlightedMessageId));
+  const slots: Slot[] = items ?? messages.map((m) => ({ kind: 'message' as const, message: m }));
+  // 이 창의 강조만 본다(`highlightIn`, `state/windowView` 의 `useHighlightedId`).
+  const highlightKey = useWindowKey();
+  const highlightIndex = useActiveStore((s) => {
+    const h = s.highlightIn === highlightKey ? s.highlightedMessageId : null;
+    return h === null ? -1 : slots.findIndex((it) => (it.kind === 'message' ? it.message.id === h : it.messages.some((m) => m.id === h)));
+  });
+  const holdsHighlight = highlightIndex >= 0;
+  /** 긴 띠(> 20줄)의 가운데를 손으로 다 펼쳤나(s127 A ⑥). */
+  const [showAllLines, setShowAllLines] = useState(false);
   const [open, setOpen] = useState(holdsHighlight);
   useEffect(() => { if (holdsHighlight) setOpen(true); }, [holdsHighlight]);
+  /**
+   * 머리 「전체」면 모든 접힌 줄을 펼친다(⑥ 시안 s350 D3). 「대화」로 돌아오면 손으로 펼친 구간도
+   * 접는다 — 「대화」는 접힌 모습이라는 약속이다. 강조 점프 대상이 든 구간은 그대로 둔다.
+   */
+  // 「전체」 보기는 스레드의 ⋯ 메뉴에만 있다(대화 쪽 시안 11판) — 채널은 그 기억을 읽지 않는다. 읽으면 접을 손잡이 없이 다 펼쳐진다.
+  const laneView = useLaneView(useActiveStore((s) => s.me?.id ?? null));
+  const viewAll = inThread && laneView === 'all';
+  // deps 에 holdsHighlight 를 넣지 않는다 — 강조가 풀릴 때 접히면 읽던 구간이 사라진다(위 「다시 접지 않는다」).
+  // 이 효과는 스위치를 「대화」로 돌린 그 순간에만 돈다.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!viewAll && !holdsHighlight) setOpen(false); }, [viewAll]);
   const accounts = useActiveStore((s) => s.accounts);
+  const names = useActiveStore(selectAccountNames);
+  const groups = useActiveStore((s) => s.groups);
+  const teams = useActiveStore((s) => s.teams) ?? NO_TEAMS_FALLBACK;
 
-  const names = exchangeParticipants(messages).map((id) => accounts[id]?.handle ?? '…');
-  const last = messages[messages.length - 1]!;
+  /** 채널에 선 작업 글 묶음 — 스레드의 작업 로그 띠와 다른 꼴로 선다(시안 11판). */
+  const channelLane = lane && !inThread;
+  const speech = messages.filter(isSpeech);
+  /** 칸 접힘은 **줄 수**를 센다 — 한 줄 목록의 줄(말·진행 묶음·예약)이 그대로 「N줄」이다(시안 s350 A안). */
+  const laneLines = slots.length;
+  /**
+   * **긴 작업 로그 구간(≥ 50줄)은 띠에 기간과 종류별 수를 싣는다**(시안 s350 ④ D2) — 「214줄」만으로는
+   * 밤새인지 5분인지 모른다. 참여자·마지막 말 대신 「00:10–07:40 (7시간 30분) · 위임 31 · 보고 28 · 머지 13」.
+   */
+  const longLane = lane && laneLines >= LANE_HOUR_GROUP_MIN;
+  const laneFirst = slots[0] ? (slots[0].kind === 'message' ? slots[0].message : slots[0].messages[0]!) : null;
+  const laneLast = messages[messages.length - 1]!;
+  const lanePeriod = longLane && laneFirst
+    ? t('speech.lane.period', {
+      ...timeRangeLabels(laneFirst.createdAt, laneLast.createdAt, locale),
+      // 분까지(시안 「7시간 30분」) — 초는 버린다. coarse 는 1시간 58분을 「1시간」으로 줄여 거짓에 가깝다.
+      duration: durationLabel(Math.floor(Math.max(0, Date.parse(laneLast.createdAt) - Date.parse(laneFirst.createdAt)) / 60_000) * 60_000, locale),
+    })
+    : null;
+  const laneCounts = longLane
+    ? laneKindCounts(slots.map((it) => (it.kind === 'message' ? it.message : it.messages[0]!)))
+    : [];
+  /** 띠의 기간·종류 수 — 접혔을 때도 펼쳤을 때도 같은 글이다(펼쳐 훑는 동안 전체 규모가 머리에 남게, designer #2954 n1). */
+  const laneSummary = lanePeriod !== null
+    ? `${lanePeriod}${laneCounts.map((c) => ` · ${t(`speech.lane.kind.${c.kind}`)} ${c.count}`).join('')}`
+    : null;
+  const participants = (lane ? laneParticipants(messages) : exchangeParticipants(messages)).map((id) => accounts[id]?.handle ?? '…');
+  // 시각도 **마지막 말**의 것이다 — 뒤에 붙은 예약 줄이 "마지막"을 끌고 가지 않게.
+  const last = speech[speech.length - 1] ?? messages[messages.length - 1]!;
   const lastTime = stampLabel(last.createdAt, locale);
   const conclusion = exchangeConclusion(messages);
+  const lastLine = conclusion ? null : exchangeLastLine(messages, (m) => displayBody(m, names, groups, teams));
+  /**
+   * 구간 안에서 **아직 도는** 진행(판정 ③). 끝난 진행은 접힌 줄에 흔적을 남기지 않는다 —
+   * 펼치면 원래 자리에 보인다. 도는 것만 말하는 이유: 그것이 "지금 기다리는 중인가"에 대한
+   * 답이고, 끝난 진행 줄 셋은 그 답에 보탤 것이 없다.
+   */
+  const running = slots.flatMap((it) => (it.kind === 'progress' && it.endedAt === null ? [it] : []));
+  // 칩의 「N분」도 `ProgressRow` 와 같은 틱으로 간다. 펼친 뒤에는 진행 줄이 스스로 구독한다.
+  useMinuteTick(!open && running.length > 0);
 
-  if (open) {
+  function runningChip(first: MessageRow, handle: string): string {
+    const ms = elapsedMs(first.createdAt, Date.now());
+    return ms === null
+      ? t('speech.exchange.running', { handle })
+      : t('speech.exchange.runningFor', { handle, duration: durationLabel(ms, locale, 'coarse') });
+  }
+
+  const chips = bandChips(slots.map((it) => (it.kind === 'message' ? it.message : it.messages[0]!)));
+  const chipText = [
+    chips.previews > 0 ? t('speech.band.chip.preview', { count: chips.previews }) : null,
+    chips.merges > 0 ? t('speech.band.chip.merge', { count: chips.merges }) : null,
+    chips.cards > 0 ? t('speech.band.chip.card', { count: chips.cards }) : null,
+  ].filter((x): x is string => x !== null).join(' · ');
+
+  const renderSlots = (part: Slot[]) => (lane ? (
+    <LaneLogList items={part} look={channelLane ? 'posts' : 'thread'} inThread={inThread} viewAll={viewAll} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
+  ) : (
+    <div className="border-l-2 border-border-agent">
+      {/* 진행은 원래 자리에 **평소의 진행 줄** 그대로 선다(판정 ③) — 따로 조판하지 않는다. */}
+      {part.map((it) => (it.kind === 'progress'
+        ? <ProgressRow key={it.messages[0]!.id} messages={it.messages} endedAt={it.endedAt} />
+        : (
+          <MessageItem
+            key={it.message.id}
+            message={it.message}
+            inThread={inThread}
+            onOpenProfile={onOpenProfile}
+            onOpenSettings={onOpenSettings}
+          />
+        )))}
+    </div>
+  ));
+
+  if (open || viewAll) {
+    /**
+     * 긴 띠는 앞 3줄 + 뒤 3줄과 「N줄 더 보기」만 보인다(s127 A ⑥). 링크로 연 자리면 그 줄 앞뒤 3줄도 보인다.
+     * 「전체」 보기는 모두 펼친다는 약속이라 걷지 않는다. 50줄 넘는 작업 띠는 `LaneLogList` 의 시간 묶음이 맡는다.
+     */
+    const windows = viewAll || showAllLines || longLane ? [[0, slots.length] as [number, number]] : bandWindow(slots.length, highlightIndex >= 0 ? highlightIndex : null);
+    const head = lane ? t('speech.lane.workLog', { count: laneLines }) : participants.join(' ↔ ');
     return (
-      <div data-testid="agent-exchange" data-open="true">
+      <div data-testid="agent-exchange" data-open="true" className={channelLane ? 'px-4 py-1' : undefined}>
+        {!channelLane && (<>
+        {/* 한 줄로 둔다(designer nit n2) — 종류가 많아 좁은 패널(480px)에서 넘치면 말줄임, 전체는 title.
+            「전체」 보기에서는 접기가 머리 스위치 몫이라 이 줄은 누를 수 없는 머리말이다. */}
         <button
           data-testid="agent-exchange-toggle"
           aria-expanded
-          className="mx-4 my-0.5 rounded px-1 text-meta text-fg-agent hover:bg-surface-hover"
+          disabled={viewAll}
+          title={laneSummary !== null ? `${head} · ${laneSummary}` : head}
+          className="mx-4 my-0.5 block max-w-[calc(100%-2rem)] truncate rounded-sm px-1 text-left text-meta text-fg-agent enabled:hover:bg-surface-hover"
           onClick={() => setOpen(false)}
         >
-          {names.join(' ↔ ')} · {t('speech.exchange.collapse')}
+          {head}
+          {laneSummary !== null && <span data-testid="lane-period" className="text-fg-muted"> · {laneSummary}</span>}
+          {!viewAll && <>{' · '}{t('speech.exchange.collapse')}</>}
         </button>
+        </>)}
         {/* 펼치면 **평소의 메시지 그대로** 보인다 — 접힘은 표시 단계의 일이고, 펼친 뒤에는
             다른 말과 같은 대접을 받아야 한다(별도 조판을 두면 어휘가 하나 더 늘어난다). */}
-        <div className="border-l-2 border-border-agent">
-          {messages.map((m) => (
-            <MessageItem
-              key={m.id}
-              message={m}
-              inThread={inThread}
-              onOpenDirectory={onOpenDirectory}
-              onOpenSettings={onOpenSettings}
-            />
-          ))}
-        </div>
+        {windows.map(([start, end], i) => (
+          <Fragment key={start}>
+            {i > 0 && (
+              <button
+                type="button"
+                data-testid="band-more"
+                className="mx-4 my-0.5 block rounded-sm px-1 text-left text-meta text-fg-muted hover:bg-surface-hover"
+                onClick={() => setShowAllLines(true)}
+              >
+                {t('speech.band.more', { count: start - windows[i - 1]![1] })}
+              </button>
+            )}
+            {renderSlots(slots.slice(start, end))}
+          </Fragment>
+        ))}
+        {channelLane && (
+          <button
+            type="button"
+            data-testid="agent-exchange-toggle"
+            aria-expanded
+            className="mt-1 rounded-sm px-1 text-sub text-link hover:underline"
+            onClick={() => setOpen(false)}
+          >
+            {t('channel.workPosts.hide')}
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  if (channelLane) {
+    return (
+      <div data-testid="agent-exchange" data-open="false" data-lane="work" className="px-4 py-1">
+        <button
+          type="button"
+          data-testid="agent-exchange-toggle"
+          aria-expanded={false}
+          title={laneSummary ?? undefined}
+          className="flex max-w-full items-center gap-2 rounded-row border border-dashed border-border-strong px-2.5 py-1 text-left text-sub text-fg-muted hover:bg-surface-hover"
+          onClick={() => setOpen(true)}
+        >
+          <span aria-hidden="true">›</span>
+          {/* 좁으면 이름이 먼저 줄어든다 — 몇 줄인지와 시각은 남는다. */}
+          <span data-testid="exchange-participants" className="min-w-0 truncate">
+            {participants.length > 0 ? t('channel.workPosts.show', { names: participants.join(' · ') }) : t('channel.workPosts.showSystem')}
+          </span>
+          <span className="shrink-0 text-meta">
+            {t('speech.lane.lines', { count: laneLines })} · {t('speech.exchange.last', { time: stampLabel(laneLast.createdAt, locale) })}
+          </span>
+          {chipText !== '' && <span data-testid="band-chips" className="shrink-0 text-meta">· {chipText}</span>}
+          {running.length > 0 && (
+            <span data-testid="exchange-running" className="flex shrink-0 items-center gap-1 text-meta">
+              <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-state-running" />
+              {t('speech.exchange.runningMany', { count: running.length })}
+            </span>
+          )}
+        </button>
       </div>
     );
   }
 
   return (
-    <div data-testid="agent-exchange" data-open="false" className="px-4 py-0.5">
+    <div data-testid="agent-exchange" data-open="false" data-lane={lane ? 'work' : undefined} className="px-4 py-0.5">
       {/*
         **줄 전체가 손잡이다.** 문서: *"지금은 긴 메타 줄 맨 끝의 세 글자가 유일한
         손잡이다."* 실측하면 이 `<button>` 은 처음부터 줄 전체를 감쌌으므로 클릭 자체는
@@ -105,12 +278,23 @@ export function AgentExchange({ messages, onOpenDirectory, onOpenSettings, inThr
       <button
         data-testid="agent-exchange-toggle"
         aria-expanded={false}
-        className="flex w-full min-w-0 items-center gap-1.5 rounded px-1 text-left text-meta
+        className="flex w-full min-w-0 items-center gap-1.5 rounded-sm px-1 text-left text-meta
                    text-fg-agent hover:bg-surface-hover"
         onClick={() => setOpen(true)}
       >
         <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-sm bg-border-agent" />
-        <span className="shrink-0 font-medium">{names.join(' ↔ ')}</span>
+        {lane && <span className="shrink-0 font-medium">{t('speech.lane.workLog', { count: laneLines })} ·</span>}
+        {/* 칸 접힘은 참여자를 줄이지 않고 다 적는 대신 **이 칸이 먼저 줄어든다** — 「작업 로그 N줄」과
+            시각(`shrink-0`)은 남는다(designer #2952 판정 3). */}
+        {lanePeriod !== null ? (
+          <span data-testid="lane-period" className="min-w-0 truncate text-fg-muted">
+            {laneSummary}
+          </span>
+        ) : <>
+        {/* 칸 참여자는 쉼표로 잇는다 — 필드 구분자 「·」와 같으면 참여자가 어디서 끝나는지 안 갈린다(designer #2959 n1). */}
+        <span data-testid="exchange-participants" className={lane ? 'min-w-0 truncate' : 'shrink-0 font-medium'}>
+          {participants.join(lane ? ', ' : ' ↔ ')}
+        </span>
         {conclusion ? (
           <>
             {/*
@@ -135,23 +319,51 @@ export function AgentExchange({ messages, onOpenDirectory, onOpenSettings, inThr
               {conclusion.text}
             </span>
           </>
-        ) : (
+        ) : lastLine && (
           /*
-            결론이 없는 구간이 실제로 있다 — 서로 자리를 나누기만 하고 아무것도 정하지
-            않은 경우다. 그때 본문 첫 줄을 결론처럼 싣지 않고 **정해진 것이 없다고
-            말한다**: 이것도 "열어야 하나"에 대한 답이고(열 이유가 약하다), 마지막 발언을
-            결론으로 내세우는 것보다 정직하다.
+            결론이 없으면 **마지막 말의 첫 줄**을 `handle: 첫 줄` 로 싣는다(2026-10-06, designer
+            판정 ②). 예전에는 「아직 정해진 것 없음」이었는데, 에이전트가 거의 `message.post`
+            로만 말해서 접힌 줄 거의 전부가 그 문구였다 — "열어야 하나"에 아무것도 답하지
+            못했다. 동사 머리말을 붙이지 않는 것이 결론과의 경계다: 이름과 글만 있으면
+            "정해졌다"로 읽히지 않는다. 색은 결론과 같다(이름은 subtle, 글은 muted).
           */
-          <span className="shrink-0 text-fg-subtle">· {t('speech.exchange.undecided')}</span>
+          <>
+            <span className="shrink-0 text-fg-subtle">
+              · {accounts[lastLine.authorId]?.handle ?? '…'}:
+            </span>
+            <span data-testid="exchange-last-line" className="min-w-0 truncate text-fg-muted">
+              {'text' in lastLine
+                ? lastLine.text
+                : t('speech.exchange.attachments', { count: lastLine.attachments })}
+            </span>
+          </>
         )}
         {/* 횟수와 시각은 **결론 뒤**다. 지우지 않는다 — 문서가 "부수적인 숫자"라고 한 것은
             없애라는 말이 아니라 앞자리를 내주라는 말이다. `ml-auto` 로 줄 끝에 붙여
             결론이 짧을 때도 두 숫자가 같은 자리에서 읽히게 한다. */}
-        <span className="ml-auto shrink-0 text-fg-subtle">
-          · {t('speech.exchange.count', { count: messages.length })}
+        {/*
+          **아직 도는 진행이 있을 때만** 칩 하나(판정 ③). 점은 `ProgressRow` 와 같은
+          `state-running` 이다 — 같은 상태를 두 자리가 같은 색으로 말한다. 여럿이면 이름 대신
+          수로 합친다: 칩이 이름을 줄줄이 늘어놓으면 참여자 줄과 겹쳐 읽힌다.
+        */}
+        </>}
+        {chipText !== '' && (
+          <span data-testid="band-chips" className="shrink-0 text-fg-muted">· {chipText}</span>
+        )}
+        {running.length > 0 && (
+          <span data-testid="exchange-running" className="ml-auto flex shrink-0 items-center gap-1 text-fg-muted">
+            <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-state-running" />
+            {running.length === 1
+              ? runningChip(running[0]!.messages[0]!, accounts[running[0]!.messages[0]!.authorId]?.handle ?? '…')
+              : t('speech.exchange.runningMany', { count: running.length })}
+          </span>
+        )}
+        {/* 횟수는 **말만** 센다 — 진행·예약 줄은 주고받은 말이 아니다(판정 ③). */}
+        <span className={`${running.length > 0 ? '' : 'ml-auto '}shrink-0 text-fg-subtle`}>
+          {!lane && <>· {t('speech.exchange.count', { count: speech.length })}</>}
         </span>
         {/* 시각은 `stampLabel` 이 그 언어로 낸다 — 사전은 앞의 낱말만 진다. */}
-        <span className="shrink-0 text-fg-subtle">· {t('speech.exchange.last', { time: lastTime })}</span>
+        {lanePeriod === null && <span className="shrink-0 text-fg-subtle">· {t('speech.exchange.last', { time: lastTime })}</span>}
       </button>
     </div>
   );

@@ -1,7 +1,10 @@
-import { Fragment, useState, useRef, useEffect, useCallback, useLayoutEffect, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { Fragment, useId, useState, useRef, useEffect, useCallback, useLayoutEffect, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { useHostDocument, viewOf } from '../lib/hostDocument';
 
 export interface MenuItem {
   label: string;
+  /** 라벨 아래 흐린 한 줄. 접근성 이름에는 넣지 않고 설명으로 읽힌다. */
+  detail?: string;
   onSelect: () => void;
   disabled?: boolean;
   /**
@@ -30,7 +33,30 @@ export interface MenuItem {
    * 이미 `✓ ` 로 시작하므로 세 줄의 글자 시작이 맞는다. 칸은 CSS 의사 요소라 접근성 이름·textContent 에 안 섞인다.
    */
   checkable?: boolean;
+  /** 지금 값(알림 수준·내 상태) — 오른쪽에 흐리게 선다. 이름이 아니라 설명으로 읽힌다(`aria-description`). */
+  value?: string;
+  /**
+   * 고를 값들. 있으면 이 줄은 `onSelect` 대신 **그 자리에서 펼쳐진다**(대화 쪽 11판 「알림」) — 메뉴는 열린 채
+   * 남고, 값을 고르면 닫힌다. → 로 펼치고 ← 로 접는다.
+   */
+  options?: MenuOption[];
+  /**
+   * 이 줄은 **묶음 이름**이다 — 누를 수 없고 화살표도 건너뛰며, `options` 가 늘 펼쳐져 있다(스레드 ⋯ 의 「보이는 글」).
+   */
+  heading?: boolean;
 }
+
+/** 펼친 줄 안에서 하나만 고르는 값. */
+export interface MenuOption {
+  label: string;
+  /** 고르면 무엇이 달라지는지 한 구절. */
+  detail?: string;
+  checked: boolean;
+  onSelect: () => void;
+}
+
+/** 화면에 선 줄 하나 — 항목이거나, 펼친 항목 밑의 값이다. 화살표는 이 순서로 돈다. */
+type MenuLine = { item: MenuItem; option?: MenuOption };
 
 /**
  * 트리거에 붙일 속성. 소비자가 자기 요소에 그대로 펼친다.
@@ -94,6 +120,8 @@ interface MenuProps {
 
 /** `absolute` 배치와 트리거 사이의 간격(`mt-1`/`mb-1`) — 뒤집을지 잴 때 함께 센다. */
 export const PLACEMENT_GAP = 4;
+/** 목록 밖으로 꺼낸 메뉴(`floatAt`)와 창 가장자리 사이 — 좌표로 연 메뉴의 `EDGE_GAP` 과 같다. */
+const FLOAT_EDGE_GAP = 8;
 
 /**
  * 메뉴가 실제로 잘리는 상자. 화면(뷰포트)과 **스크롤되는 조상들**의 교집합이다.
@@ -105,18 +133,46 @@ export const PLACEMENT_GAP = 4;
  *
  * 조상 하나에서 멈추지 않고 끝까지 올라가며 교집합을 좁힌다. 스크롤 상자 안에 스크롤
  * 상자가 있는 배치(스레드 패널 안의 목록)에서 바깥 상자가 더 좁을 수 있다.
+ *
+ * 뷰포트는 **그 요소가 그려지는 창**의 것이다(`viewOf`) — 새 창 안의 메뉴를 메인 창 높이로 자르면
+ * 작은 창에서 아래로 나간다.
  */
 export function clipBounds(el: HTMLElement): { top: number; bottom: number } {
+  const view = viewOf(el.ownerDocument);
   let top = 0;
-  let bottom = window.innerHeight;
+  let bottom = view.innerHeight;
   for (let p = el.parentElement; p; p = p.parentElement) {
-    const overflowY = getComputedStyle(p).overflowY;
+    const overflowY = view.getComputedStyle(p).overflowY;
     if (overflowY === 'visible' || overflowY === '') continue;
     const r = p.getBoundingClientRect();
     top = Math.max(top, r.top);
     bottom = Math.min(bottom, r.bottom);
   }
   return { top, bottom };
+}
+
+/**
+ * `clipBounds` 의 가로판 — **가로로 자르는 조상들**의 교집합.
+ *
+ * 사이드바 섹션의 `⋯` 메뉴가 사이드바 오른쪽 테두리(`overflow-hidden`·`overflow-y-auto` — 세로만 굴려도
+ * 가로가 `auto` 로 계산돼 자른다)에서 잘려 「섹션 삭제 — 채널 N개는 Ch…」가 안 보였다(2026-10-22).
+ * 세로만 재서는 그 사실을 알 방법이 없었다. 세로판과 따로 두는 것은 세로판의 모양(`{top, bottom}`)을
+ * 다른 소비자(`Reactions`)가 그대로 쓰기 때문이다.
+ *
+ * **창 폭은 넣지 않는다** — 조상이 자르지 않는데 창 가장자리에 걸린 메뉴는 예전 동작 그대로 둔다.
+ */
+export function clipBoundsX(el: HTMLElement): { left: number; right: number } {
+  const view = viewOf(el.ownerDocument);
+  let left = -Infinity;
+  let right = Infinity;
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const overflowX = view.getComputedStyle(p).overflowX;
+    if (overflowX === 'visible' || overflowX === '') continue;
+    const r = p.getBoundingClientRect();
+    left = Math.max(left, r.left);
+    right = Math.min(right, r.right);
+  }
+  return { left, right };
 }
 
 /**
@@ -145,6 +201,9 @@ export function clipBounds(el: HTMLElement): { top: number; bottom: number } {
 const MENU_ITEM_FOCUS = 'outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-1';
 
 export function Menu({ renderTrigger, items, placement = 'top', openOnContextMenu = false, header, className = '' }: MenuProps) {
+  // 새 창 안이면 그 창의 문서를 듣는다(`lib/hostDocument`).
+  const hostDoc = useHostDocument();
+  const detailId = useId();
   const [open, setOpen] = useState(false);
   const [openAt, setOpenAt] = useState<MenuPosition | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
@@ -155,14 +214,32 @@ export function Menu({ renderTrigger, items, placement = 'top', openOnContextMen
    * 반대쪽으로 뒤집힌다.
    */
   const [resolvedPlacement, setResolvedPlacement] = useState(placement);
+  /**
+   * 위·아래 **어느 쪽도 잘리는 상자 안에 다 들어가지 않을 때** 메뉴를 띄울 창 좌표(`position: fixed`).
+   *
+   * 메뉴는 보통 트리거 옆의 `absolute` 라 스크롤 상자(메시지 목록) 안에 산다. 목록이 메뉴보다 낮으면
+   * 뒤집어도 잘린다 — 520×480 채널 창은 목록이 230px 남짓이라 맨 아래 글의 ⋯ 에서 Pin·Edit·Delete 를
+   * 누를 수 없었다(2026-10-06, designer #1224 수정 1). 그때만 목록 밖으로 꺼내 **그 창** 안으로 자른다.
+   * 들어가는 평소 경우는 예전 그대로 `absolute` 다 — 메인 창 동작을 바꾸지 않는다. 메뉴 안 스크롤
+   * (`max-height`)은 쓰지 않는다: 여덟 줄 메뉴가 세 줄짜리 스크롤 상자가 된다.
+   */
+  const [floatAt, setFloatAt] = useState<{ left: number; top: number } | null>(null);
 
   const close = useCallback(() => {
     setOpen(false);
     setOpenAt(null);
+    setFloatAt(null);
     triggerRef.current?.focus();
   }, []);
 
-  const enabledIndexes = items.flatMap((item, i) => (item.disabled ? [] : [i]));
+  /** 펼친 항목의 라벨. 메뉴가 닫히면 접힌다. */
+  const [expanded, setExpanded] = useState<string | null>(null);
+  useEffect(() => { if (!open) setExpanded(null); }, [open]);
+  const lines: MenuLine[] = items.flatMap((item): MenuLine[] => [
+    { item },
+    ...(item.options && (item.heading || item.label === expanded) ? item.options.map((option) => ({ item, option })) : []),
+  ]);
+  const enabledIndexes = lines.flatMap(({ item, option }, i) => (item.disabled || (item.heading && !option) ? [] : [i]));
 
   // 열리면 첫 활성 항목으로 포커스를 옮긴다 — 키보드로 연 사람이 곧바로 ↑/↓ 를 쓸 수 있어야
   // 하고, Escape·화살표 처리가 메뉴 안의 포커스에 달려 있다.
@@ -196,12 +273,20 @@ export function Menu({ renderTrigger, items, placement = 'top', openOnContextMen
   useLayoutEffect(() => {
     if (!open) return;
     // 좌표로 연 메뉴는 `position: fixed` 라 조상에 잘리지 않고, 이미 화면 안으로 잘라 둔다.
-    if (openAt) { setResolvedPlacement(placement); return; }
+    if (openAt) {
+      setResolvedPlacement(placement);
+      // 어림한 높이(`menuStyle`)보다 실제가 크면 아래가 잘린다 — 값을 펼쳤을 때도. 잰 만큼만 위로 올린다.
+      const rect = menuRef.current?.getBoundingClientRect();
+      const over = rect ? rect.bottom - (viewOf(hostDoc).innerHeight - FLOAT_EDGE_GAP) : 0;
+      if (rect && over > 0) setOpenAt({ x: openAt.x, y: Math.max(FLOAT_EDGE_GAP, rect.top - over) });
+      return;
+    }
     const menu = menuRef.current;
     const trigger = triggerRef.current;
     if (!menu || !trigger) return;
 
-    const height = menu.getBoundingClientRect().height;
+    const menuRect = menu.getBoundingClientRect();
+    const height = menuRect.height;
     const triggerRect = trigger.getBoundingClientRect();
     const clip = clipBounds(menu);
     const roomBelow = clip.bottom - triggerRect.bottom - PLACEMENT_GAP;
@@ -211,10 +296,33 @@ export function Menu({ renderTrigger, items, placement = 'top', openOnContextMen
     const wantsBelow = placement === 'bottom';
     const room = wantsBelow ? roomBelow : roomAbove;
     const other = wantsBelow ? roomAbove : roomBelow;
-    setResolvedPlacement(height > room && other > room ? (wantsBelow ? 'top' : 'bottom') : placement);
+    const resolved = height > room && other > room ? (wantsBelow ? 'top' : 'bottom') : placement;
+    setResolvedPlacement(resolved);
+
+    // 세로로 어느 쪽도 다 안 들어가거나, **가로로** 자르는 조상을 넘으면(사이드바 오른쪽 테두리 — `clipBoundsX`)
+    // 목록 밖으로 꺼낸다(`floatAt` 의 주석). 세로로 들어가면 고른 쪽(`resolved`) 그대로 두고, 아니면 원하는
+    // 쪽에 창 자리가 있으면 그쪽에, 없으면 반대쪽에 둔다. 끝으로 창 안으로 자른다 — 창보다 큰 메뉴는 위를 맞춘다.
+    const clipX = clipBoundsX(menu);
+    const fitsVertically = height <= roomBelow || height <= roomAbove;
+    const fitsHorizontally = menuRect.left >= clipX.left && menuRect.right <= clipX.right;
+    if (!fitsVertically || !fitsHorizontally) {
+      const view = viewOf(hostDoc);
+      const below = triggerRect.bottom + PLACEMENT_GAP;
+      const above = triggerRect.top - PLACEMENT_GAP - height;
+      const fitsBelow = below + height <= view.innerHeight - FLOAT_EDGE_GAP;
+      const fitsAbove = above >= FLOAT_EDGE_GAP;
+      const top = fitsVertically ? (resolved === 'bottom' ? below : above)
+        : wantsBelow ? (fitsBelow || !fitsAbove ? below : above) : (fitsAbove || !fitsBelow ? above : below);
+      setFloatAt({
+        top: Math.max(FLOAT_EDGE_GAP, Math.min(top, view.innerHeight - height - FLOAT_EDGE_GAP)),
+        left: Math.max(FLOAT_EDGE_GAP, Math.min(menuRect.left, view.innerWidth - menuRect.width - FLOAT_EDGE_GAP)),
+      });
+    } else {
+      setFloatAt(null);
+    }
     // 항목이 바뀌면 높이도 바뀐다 — 열려 있는 동안 항목이 바뀌는 소비자는 아직 없지만,
     // 길이를 의존성에 두면 그때 조용히 틀리지 않는다.
-  }, [open, openAt, placement, items.length, header]);
+  }, [open, openAt, placement, lines.length, header]);
 
   // 바깥 클릭으로 닫는다. document 리스너라 **네이티브** MouseEvent 다 — React 의 합성
   // 이벤트 타입을 쓰면 캐스트로 타입을 속이게 된다(초판이 그랬다).
@@ -234,15 +342,41 @@ export function Menu({ renderTrigger, items, placement = 'top', openOnContextMen
       if (triggerRef.current?.contains(target)) return;
       close();
     };
-    document.addEventListener('mousedown', onMouseDown);
-    return () => document.removeEventListener('mousedown', onMouseDown);
+    hostDoc.addEventListener('mousedown', onMouseDown);
+    return () => hostDoc.removeEventListener('mousedown', onMouseDown);
   }, [open, close]);
+
+  /**
+   * **띄운 메뉴(`floatAt`)는 그 창이 굴리면 닫는다**(designer f1·security nit, #1224 후속). 띄운 메뉴는 창 좌표에
+   * 고정돼 목록을 굴려도 제자리에 남는다 — 그러면 ⋯ 를 누른 글과 떨어져 **옆에 보이는 글**의 메뉴처럼
+   * 읽히고, 그 상태에서 Delete 를 누르면 사람이 생각한 글이 아닌 원래 글에 걸린다. macOS 메뉴도 굴리면 닫힌다.
+   * `scroll` 은 거품이 일지 않으므로 그 창 문서에 **캡처 단계**로 건다. 메뉴 자신의 스크롤은 빼고,
+   * 평소(`absolute`) 메뉴는 목록과 함께 움직이므로 손대지 않는다.
+   */
+  useEffect(() => {
+    if (!open || !floatAt) return;
+    const onScroll = (e: Event): void => {
+      const target = e.target as Node | null;
+      if (target && menuRef.current?.contains(target)) return;
+      close();
+    };
+    hostDoc.addEventListener('scroll', onScroll, true);
+    return () => hostDoc.removeEventListener('scroll', onScroll, true);
+  }, [open, floatAt, close, hostDoc]);
 
   /** 메뉴 안에서의 키보드 이동. 항목 버튼에 직접 걸어 리스너 재부착을 피한다. */
   const onMenuKeyDown = (e: React.KeyboardEvent<HTMLElement>, index: number): void => {
     if (e.key === 'Escape') {
       e.preventDefault();
       close();
+      return;
+    }
+    const line = lines[index];
+    if (line?.item.options && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+      e.preventDefault();
+      setExpanded(e.key === 'ArrowRight' ? line.item.label : null);
+      // 값 줄에서 접으면 그 줄이 사라진다 — 포커스를 접힌 항목으로 돌려준다.
+      if (e.key === 'ArrowLeft') itemRefs.current[lines.findIndex((l) => l.item === line.item)]?.focus();
       return;
     }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
@@ -287,8 +421,11 @@ export function Menu({ renderTrigger, items, placement = 'top', openOnContextMen
         // 머리가 있으면 그만큼 더 높다(약 44px). 좌표로 여는 소비자(#111)는 아직 머리를
         // 쓰지 않지만, 어림값을 항목 수에만 매어 두면 다음 소비자가 조용히 화면 밖으로 나간다.
         const height = items.length * 28 + items.filter((it, i) => i > 0 && it.separatorBefore).length * 9 + (header ? 44 : 0) + 8;
-        const x = Math.max(EDGE_GAP, Math.min(openAt.x, window.innerWidth - MENU_WIDTH - EDGE_GAP));
-        const y = Math.max(EDGE_GAP, Math.min(openAt.y, window.innerHeight - height - EDGE_GAP));
+        // 자르는 기준은 메뉴가 그려지는 창이다(`viewOf`) — 새 창이면 그 창의 크기.
+        const view = viewOf(hostDoc);
+        const width = menuRef.current?.offsetWidth || MENU_WIDTH;
+        const x = Math.max(EDGE_GAP, Math.min(openAt.x, view.innerWidth - width - EDGE_GAP));
+        const y = Math.max(EDGE_GAP, Math.min(openAt.y, view.innerHeight - height - EDGE_GAP));
         return { position: 'fixed' as const, left: x, top: y };
       })()
     : undefined;
@@ -301,8 +438,8 @@ export function Menu({ renderTrigger, items, placement = 'top', openOnContextMen
           ref={menuRef}
           role="menu"
           onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } }}
-          className={`${openAt ? '' : `absolute ${resolvedPlacement === 'top' ? 'bottom-full mb-1' : 'top-full mt-1'}`} z-10 min-w-32 rounded border border-border bg-surface-raised py-1 shadow-lg ${className}`}
-          style={menuStyle}
+          className={`${openAt || floatAt ? '' : `absolute ${resolvedPlacement === 'top' ? 'bottom-full mb-1' : 'top-full mt-1'}`} ${floatAt || openAt ? 'z-50' : 'z-10'} ${openAt ? 'max-h-[calc(100vh-16px)] overflow-y-auto' : ''} w-max min-w-32 max-w-[calc(100vw-16px)] rounded-card bg-surface-raised py-1 shadow-float ${className}`}
+          style={menuStyle ?? (floatAt ? { position: 'fixed', left: floatAt.left, top: floatAt.top } : undefined)}
         >
           {/*
             머리와 항목은 **같은 가로 축**에 선다 — 둘 다 `px-3` 이다. 항목만 넓히면
@@ -312,19 +449,59 @@ export function Menu({ renderTrigger, items, placement = 'top', openOnContextMen
             `py-2`(8px) 로 올려 33px 을 준다 — 머리(`pb-2 pt-1`)와 같은 8px 축을 쓰고,
             줄끼리 붙지 않으면서 네 줄짜리 메뉴가 길어지지도 않는 최소치다.
           */}
+          {/*
+            `z-50`: 목록 밖으로 꺼낸 메뉴(`floatAt`)는 사이드바를 벗어나 본문 위에 서야 한다 — 본문은 DOM 에서 더 뒤라
+            같은 `z-10` 인 Files·Doc 보기 패널(`ChannelPane`)과 토스트 줄(`Notice`, `z-40`) 밑에 깔렸다(designer #1457).
+            업데이트 토스트(`UpdateToast`, `z-50`)와는 같은 층이라 DOM 순서로 갈린다 — 둘이 겹치는 자리(레일 아래 왼쪽)는
+            메뉴가 열려 있는 짧은 동안뿐이라 더 올리지 않는다. 평소(`absolute`) 메뉴는 `z-10` 그대로다.
+          */}
+          {/*
+            `w-max`: 메뉴 폭은 항목 글자가 정한다 — 담는 상자 폭에 눌려 접히지 않는다. 사이드바 오른쪽 끝의 `⋯` 에서
+            연 메뉴는 남은 폭에 눌려 「섹션 삭제 — 채널 N개는 Ch…」가 두 줄로 접힌 채 잘렸다. 접히지 않아야 꺼내기
+            전에 잰 크기(`floatAt`)가 꺼낸 뒤 크기와 같다. 창보다 넓어지지는 않게 막는다.
+          */}
           {header && (
             <div className="border-b border-border px-3 pb-2 pt-1">{header}</div>
           )}
-          {items.map((item, index) => (
+          {lines.map(({ item, option }, index) => (option ? (
+            <button
+              key={`${item.label}/${option.label}`}
+              ref={(el) => { itemRefs.current[index] = el; }}
+              role="menuitemradio"
+              aria-checked={option.checked}
+              aria-label={option.label}
+              aria-description={option.detail}
+              onClick={() => { option.onSelect(); close(); }}
+              onKeyDown={(e) => onMenuKeyDown(e, index)}
+              className={`flex w-full items-start gap-2 py-1.5 pl-5 pr-3 text-left hover:bg-surface-hover ${MENU_ITEM_FOCUS}`}
+            >
+              <span aria-hidden="true" className="w-3 shrink-0 text-fg">{option.checked ? '✓' : ''}</span>
+              <span className="min-w-0">
+                <span className={`block text-fg ${option.checked ? 'font-semibold' : ''}`}>{option.label}</span>
+                {option.detail && <span className="block text-meta text-fg-muted">{option.detail}</span>}
+              </span>
+            </button>
+          ) : (
             <Fragment key={item.label}>
             {index > 0 && item.separatorBefore && (
               <div role="separator" className="my-1 border-t border-border" />
             )}
+            {item.heading ? (
+              <div role="presentation" className="px-3 pb-0.5 pt-1.5 text-meta font-semibold text-fg-muted">{item.label}</div>
+            ) : (
             <button
               ref={(el) => { itemRefs.current[index] = el; }}
               role="menuitem"
+              aria-describedby={item.detail ? `${detailId}-${index}` : undefined}
               disabled={item.disabled}
-              onClick={() => { if (!item.disabled) { item.onSelect(); close(); } }}
+              aria-expanded={item.options ? item.label === expanded : undefined}
+              aria-description={item.value}
+              onClick={() => {
+                if (item.disabled) return;
+                if (item.options) { setExpanded((v) => (v === item.label ? null : item.label)); return; }
+                item.onSelect();
+                close();
+              }}
               onKeyDown={(e) => onMenuKeyDown(e, index)}
               // 항목은 본문단(앱 기본값 13px), 단축키는 이미 아랫단 11px 이다 — 고르려면
               // 항목을 읽어야 하고 단축키는 한 번 배우면 안 읽는다.
@@ -334,13 +511,23 @@ export function Menu({ renderTrigger, items, placement = 'top', openOnContextMen
                   : 'text-fg-muted hover:bg-surface-hover hover:text-fg'
               }`}
             >
-              <span className={item.checkable ? "before:invisible before:content-['✓_']" : undefined}>{item.label}</span>
+              <span className={item.checkable ? "before:invisible before:content-['✓_']" : undefined}>
+                {item.label}
+                {item.detail && <span id={`${detailId}-${index}`} aria-hidden="true" className="block max-w-72 text-meta text-fg-muted">{item.detail}</span>}
+              </span>
+              {(item.value || item.options) && (
+                <span aria-hidden="true" className="ml-auto flex min-w-0 max-w-40 items-center gap-1.5 text-meta text-fg-subtle">
+                  <span className="truncate">{item.value}</span>
+                  {item.options && <span className={item.label === expanded ? 'rotate-90' : ''}>›</span>}
+                </span>
+              )}
               {item.shortcut && (
                 <span aria-hidden="true" className="ml-auto text-meta text-fg-subtle">{item.shortcut}</span>
               )}
             </button>
+            )}
             </Fragment>
-          ))}
+          )))}
         </div>
       )}
     </>

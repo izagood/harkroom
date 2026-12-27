@@ -54,6 +54,15 @@ dependencies:
   # 미리보기(아티팩트) 전체 화면(⑤). flutter.dev 1st-party 플러그인이다. 사파리로 넘기지 않는 이유: 사파리는
   # 앱 로그인을 모르고(claude.ai 링크와 같은 벽), 서명 URL 이 브라우저 기록에 남는다(#1069 F1).
   webview_flutter: ^4.14.1
+  # 메시지 `ui`(A2UI v1.0, harkroom 카탈로그 v1). 정확히 고정한다 — 렌더러 계약이 판마다 흔들리면 안 된다.
+  # 그리기는 라이브러리를 거친다(a2ui_view.dart). core·스키마 빌더도 정확히 고정한다.
+  a2ui_flutter: 0.5.0
+  a2ui_core: 0.9.0
+  json_schema_builder: 0.1.7
+  # v9 Video·AudioPlayer(첨부 받기 길 + 로그인 헤더, 누른 뒤에만 받는다)와 Icon svgPath. 둘 다 a2ui_flutter 가 이미 끌어오는
+  # 판(잠금 파일과 같은 판)을 직접 쓴다 — 새 네이티브 플러그인은 늘지 않는다.
+  video_player: 2.14.1
+  path_parsing: 1.1.0
 
 dev_dependencies:
   flutter_test:

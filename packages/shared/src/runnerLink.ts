@@ -17,6 +17,7 @@
  * 토큰)뿐이다. 오퍼레이터는 첫 줄의 `role` 로 갈라 받는다. 그 뒤 줄들은 양쪽 다 릴레이 프레임
  * 한 개씩이다.
  */
+import { PROVIDER_LANE_FAILURE_CODES, type ProviderLaneFailureCode } from './providerLane.js';
 import type { RelayRunnerFrame, RelayServerFrame } from './index.js';
 import type { OperatorToServerFrame, ServerToOperatorFrame } from './operatorProtocol.js';
 
@@ -57,8 +58,41 @@ export const RUNNER_LINK_ENV = {
  * 링크 셋과 달리 **없어도 된다**(옛 러너·대화형 턴). 없으면 서버는 스레드를 훑던 옛 셈으로 간다.
  */
 export const RUNNER_TURN_CAUSE_ENV = 'HARKROOM_TURN_CAUSE';
+/**
+ * **이 턴의 id**(2026-10-12, 스레드 6eca9cee). 러너가 턴마다 새 UUID 를 만들어 하네스 env 에 심고, 브릿지가
+ * `mcp.request.turnId` 로, 오퍼레이터가 `TURN_ID_HEADER` 로 서버에 넘긴다. 서버는 에이전트 발화의 `meta.turnId` 에 적는다.
+ *
+ * 원인(`RUNNER_TURN_CAUSE_ENV`)으로는 턴을 못 가른다 — 같은 멘션을 다시 도는 턴(재시도·편집)이 같은 원인을 쓴다.
+ * 러너가 「이 턴이 무엇을 썼나」를 계정이 아니라 턴으로 세려고 둔다(`agent/src/prompt.ts::ownedByTurn`) — 계정으로만
+ * 세면 같은 계정으로 동시에 도는 다른 턴의 글이 이 턴의 것으로 잡힌다(10-12 #task 32ce2cdf: 남의 턴 글 링크 15개).
+ * 없어도 된다(옛 러너·대화형 턴). 없으면 그 글은 「어느 턴 것인지 모른다」로 남는다.
+ */
+export const RUNNER_TURN_ID_ENV = 'HARKROOM_TURN_ID';
+/**
+ * **브릿지가 `tools/list` 에 답한 뒤 만들 표식 파일**(2026-10-10, 스레드 20914e42). 러너가 턴마다 새 경로를
+ * 심고, 그 파일이 생길 때까지(시한 있음) 프롬프트를 넣지 않는다 — 하네스가 harkroom 도구를 받기 전에 첫
+ * 호출을 내면 이어 받은 세션의 캐시가 깨진다(`agent/src/mentionTurn.ts` 의 `mcpReadyFile`).
+ * 없으면 브릿지는 아무것도 안 쓴다. 파일은 비어 있다 — 있는가만 뜻이 있다.
+ */
+export const RUNNER_MCP_READY_FILE_ENV = 'HARKROOM_MCP_READY_FILE';
+/**
+ * **하네스가 사람의 확인을 기다린다는 신호 파일**(하네스 물음 C안 P2). 러너가 턴마다 새 경로를 심고, claude 의 Notification hook
+ * (`harkroom-operator hook notify`)이 `permission_prompt` 를 받을 때마다 받은 시각(ms) 한 줄을 덧붙인다. 러너는 이 파일로만
+ * 「확인을 기다려 멈춤」을 판정한다(화면 정규식 대신). 실측(claude 2.1.321): PermissionRequest hook 이 결정하면 Notification 은
+ * 오지 않고, 결정하지 않아 화면 물음이 남으면 약 6초 뒤에 온다.
+ */
+export const RUNNER_GATE_FILE_ENV = 'HARKROOM_GATE_FILE';
 /** 오퍼레이터 → 서버 `/mcp` 요청에서 `RUNNER_TURN_CAUSE_ENV` 값을 싣는 헤더. */
 export const CAUSE_HEADER = 'x-harkroom-cause';
+/** 오퍼레이터 → 서버 `/mcp` 요청에서 `RUNNER_TURN_ID_ENV` 값을 싣는 헤더. */
+export const TURN_ID_HEADER = 'x-harkroom-turn-id';
+/**
+ * 「정확한 명령」 권한 요청(H③a)의 파일 해시 — **오퍼레이터가** 그 명령의 파일 자리(shared `validateExactCommand.files`)를 재서
+ * `/mcp` 요청에 싣는 헤더(base64 JSON `CommandFileDigest[]`). MCP 본문이 아니라 헤더인 이유: 본문은 에이전트가 쓰고, 헤더는
+ * 오퍼레이터만 쓴다(브릿지 프레임의 어떤 칸도 이 헤더로 옮기지 않는다). 이 헤더가 없는 요청(옛 오퍼레이터)은 파일이 있는 명령을 못 청한다.
+ */
+export const COMMAND_FILES_HEADER = 'x-harkroom-command-files';
+export interface CommandFileDigest { path: string; sha256: string; size: number; preview?: string }
 
 /** `RUNNER_LINK_ENV` 의 이름들 — 순서는 사람에게 보이는 오류 문구의 순서다. */
 export const RUNNER_LINK_ENV_KEYS = [
@@ -75,24 +109,60 @@ export const RUNNER_LINK_ENV_KEYS = [
  * **bridge**(요청/응답만, 러너당 여럿일 수 있다 — 하네스가 MCP 서버를 여러 번 띄운다).
  * 생략은 relay 다.
  */
+/**
+ * 링크 소켓의 종류. `hook` 은 PreToolUse hook(`harkroom-operator hook pretool`)이 여는 소켓이다(H③b) — 요청/응답만 하고, 받는 것은
+ * `command.check` 하나뿐이다. 거꾸로 `command.check` 는 hook 소켓에서만 받는다(에이전트가 MCP 로 불러 1회 grant 를 미리 써 버리지 않게).
+ */
+export type RunnerLinkKind = 'relay' | 'bridge' | 'hook' | 'wrapper';
+
+/**
+ * `wrapper` — 셸에서 도는 `harkroom-operator merge`·`api` 래퍼가 여는 소켓. 요청/응답만 하고, 받는 것은 그 두 도구뿐이다.
+ *
+ * 자격은 둘 중 하나다: `secret`(러너 링크 비밀) 또는 `turnKey`(그 턴에만 사는 턴 열쇠, `RUNNER_TURN_KEY_ENV`).
+ * 턴 열쇠는 relay 를 열지 못하고, 열쇠마다 열 수 있는 kind 가 정해져 있다(`TURN_KEY_SCOPE_KINDS`).
+ */
 export interface RunnerHello {
   type: 'hello';
   version: typeof RUNNER_LINK_PROTOCOL_VERSION;
   role: 'runner';
   runnerId: string;
-  secret: string;
-  kind?: 'relay' | 'bridge';
+  secret?: string;
+  turnKey?: string;
+  kind?: RunnerLinkKind;
 }
 
-/** 모양만 본다 — secret 이 맞는지는 오퍼레이터가 자기 장부로 판정한다. */
-export function checkRunnerHello(value: unknown): { runnerId: string; secret: string; kind: 'relay' | 'bridge' } | null {
+const LINK_KINDS: readonly RunnerLinkKind[] = ['relay', 'bridge', 'hook', 'wrapper'];
+
+/** 모양만 본다 — 자격이 맞는지는 오퍼레이터가 자기 장부로 판정한다. 자격은 `secret`·`turnKey` 중 **하나만** 싣는다. */
+export function checkRunnerHello(value: unknown): { runnerId: string; secret: string | null; turnKey: string | null; kind: RunnerLinkKind } | null {
   if (typeof value !== 'object' || value === null) return null;
   const m = value as Record<string, unknown>;
   if (m.type !== 'hello' || m.role !== 'runner' || m.version !== RUNNER_LINK_PROTOCOL_VERSION) return null;
-  if (typeof m.runnerId !== 'string' || typeof m.secret !== 'string') return null;
-  if (m.kind !== undefined && m.kind !== 'relay' && m.kind !== 'bridge') return null;
-  return { runnerId: m.runnerId, secret: m.secret, kind: m.kind === 'bridge' ? 'bridge' : 'relay' };
+  if (typeof m.runnerId !== 'string') return null;
+  const secret = typeof m.secret === 'string' ? m.secret : null;
+  const turnKey = typeof m.turnKey === 'string' ? m.turnKey : null;
+  if ((secret === null) === (turnKey === null)) return null;
+  if (m.kind !== undefined && !LINK_KINDS.includes(m.kind as RunnerLinkKind)) return null;
+  return { runnerId: m.runnerId, secret, turnKey, kind: (m.kind as RunnerLinkKind | undefined) ?? 'relay' };
 }
+
+/**
+ * 턴 열쇠(좁은 턴 자격). 러너가 하네스를 띄울 때마다 둘을 만들어 relay 로 오퍼레이터에 맡긴다(`TURN_KEYS_PATH`).
+ * - `bridge`: harkroom MCP 다리만 받는다(하네스의 MCP 설정으로 준다).
+ * - `shell`: 하네스 env 로 셸·hook·래퍼가 본다.
+ * 값은 32바이트 난수의 hex 64자다.
+ */
+export type TurnKeyScope = 'bridge' | 'shell';
+export const TURN_KEY_SCOPE_KINDS: Readonly<Record<TurnKeyScope, readonly RunnerLinkKind[]>> = {
+  bridge: ['bridge'],
+  shell: ['hook', 'wrapper'],
+};
+export const TURN_KEY_PATTERN = /^[0-9a-f]{64}$/;
+/** 하네스 env 로 주는 셸 열쇠의 이름. 다리 열쇠 이름은 셸 env 에 두지 않는다(MCP 설정의 `env` 칸으로만 간다). */
+export const RUNNER_TURN_KEY_ENV = { shell: 'HARKROOM_TURN_GRANT', bridge: 'HARKROOM_TURN_BRIDGE_KEY' } as const;
+/** 러너 → 오퍼레이터(relay 만): 턴 열쇠 맡기기·끝내기. 서버로 나가지 않는다. */
+export const TURN_KEYS_PATH = '/agent/turn-keys';
+export const TURN_KEYS_END_PATH = '/agent/turn-keys/end';
 
 // ---------------------------------------------------------------------------
 // 요청/응답 — 러너가 서버에 하던 말을 오퍼레이터가 대신 한다(스펙 §5 MCP 행).
@@ -112,7 +182,16 @@ export type RunnerLinkRequest =
    * `cwd` — 브릿지 프로세스의 작업 디렉터리(= 하네스가 띄운 턴 워크스페이스, claude 실측 2026-10-02).
    * 오퍼레이터의 `attachment.upload` 가 경로를 이 아래로만 받는 데 쓴다. 옛 브릿지·러너 코어는 싣지 않는다.
    */
-  | { type: 'mcp.request'; id: string; payload: unknown; cause?: string; cwd?: string }
+  | {
+    type: 'mcp.request'; id: string; payload: unknown; cause?: string; cwd?: string;
+    /** `turnId` — 이 요청을 낸 턴의 id(`RUNNER_TURN_ID_ENV`). 옛 브릿지는 싣지 않는다. */
+    turnId?: string;
+    /**
+     * **오퍼레이터 안에서만 쓰는 칸**(H③b): 오퍼레이터가 잰 「정확한 명령」 파일 해시(base64 JSON `CommandFileDigest[]`). forwarder 가
+     * `COMMAND_FILES_HEADER` 로 옮긴다. 링크(러너·브릿지)에서 들어온 값은 오퍼레이터가 받자마자 지운다(`turnCommand.stripLinkOnlyFields`).
+     */
+    commandFiles?: string;
+  }
   /** `bodyBase64` — 이진 본문(multipart 업로드). 있으면 `body` 대신 이것을 바이트로 풀어 보낸다. */
   | { type: 'http.forward'; id: string; method: string; path: string; body?: string; bodyBase64?: string; contentType?: string };
 
@@ -134,12 +213,30 @@ export type RunnerLinkResponse =
  * `holding` — 아직 도는 턴의 inbox entry id 들. `markRead` 는 턴 **완료 후**라 이것들은
  * 여전히 미읽음이고, 그대로 두면 **교체 러너가 같은 멘션을 다시 집어 두 번 답한다.**
  * 오퍼레이터가 이 목록을 교체 러너에게 넘겨 그동안만 건너뛰게 한다.
+ *
+ * `done` — **턴은 끝났는데 읽음 처리만 못 한** entry id 들(2026-10-03, #1119 후속 L2). 서버 링크가
+ * 끊긴 채 물러나는 러너가 남기는 것이다. `holding` 과 다르다: 이것들은 기다릴 턴이 없으므로 교체
+ * 러너는 보류 시한과 무관하게 **읽음 처리만** 한다 — 턴을 띄우면 끝난 일에 두 번째 턴이 선다.
+ * 생략은 "없다"다(이 필드를 모르는 옛 러너).
  */
 export type RunnerLinkNotice =
-  | { type: 'runner.pollStopped'; holding: number[] }
+  | { type: 'runner.pollStopped'; holding: number[]; done?: number[] }
   | McpAuthRejectedNotice
   | SecretLeaseNotice
-  | SecretLeaseEndedNotice;
+  | SecretLeaseEndedNotice
+  | SecretLeaseHeartbeatNotice
+  | ProviderLaneResultNotice
+  | ProviderLaneModeNotice
+  | ProviderLaneTurnNotice;
+
+/** API 키 연결 턴의 끝(n16) — 끝까지 돌았나(true), 하네스 API 오류로 끝났나(false). */
+export type ProviderLaneTurnNotice = { type: 'providerLane.turn'; ok: boolean };
+
+/** 러너가 붙을 때 알리는 제 API 키 연결 모드(C1) — 오퍼레이터가 설정과 다른 러너의 턴 자리를 막는다. */
+export type ProviderLaneModeNotice = { type: 'providerLane.mode'; on: boolean };
+
+/** API 키 연결(provider lane)의 그 턴 키 받기 결과(`providerLane.ts::ProviderLaneStatus`). 코드는 허용 목록만 — 밖이면 통지째 버린다. */
+export type ProviderLaneResultNotice = { type: 'providerLane.result'; ok: boolean; code?: ProviderLaneFailureCode };
 
 /**
  * 비밀 보관소(PR 3): 러너가 멘션을 집으며 받은 **턴 임대**를 오퍼레이터에 맡긴다.
@@ -151,8 +248,18 @@ export type RunnerLinkNotice =
  * 브릿지 소켓으로 온 통지는 오퍼레이터가 버린다(`runnerLink.ts` 의 kind 분기) — relay 만 맡길 수 있다.
  */
 export type SecretLeaseNotice = { type: 'secret.lease'; cause: string; leaseId: string; token: string; expiresAt: string };
-/** 그 멘션의 일이 끝났다 — 오퍼레이터는 임대를 끝내고 턴 디렉터리를 지운다. */
-export type SecretLeaseEndedNotice = { type: 'secret.leaseEnded'; cause: string };
+/**
+ * 그 멘션의 일이 끝났다 — 오퍼레이터는 임대를 끝내고 턴 디렉터리를 지운다.
+ * `workdirChanged`(N2) 는 그 턴 동안 작업 폴더(커밋 head·고친 파일 목록)가 달라졌는가다 — 러너가 시작과 끝에 뜬 지문을 견준
+ * 한 칸이고 경로·내용은 싣지 않는다. 모르면 싣지 않는다. 오퍼레이터는 임대 끝내기 본문에 그대로 옮긴다.
+ */
+export type SecretLeaseEndedNotice = { type: 'secret.leaseEnded'; cause: string; workdirChanged?: boolean };
+/**
+ * 그 멘션의 턴이 **아직 돈다**(C-1) — 오퍼레이터는 쥔 토큰으로 임대를 늘린다(`POST /agent/turn-leases/:id/renew`, 상한 발급 + 70분).
+ * 러너가 턴 동안만 주기적으로 보낸다. 러너가 죽으면 끊기고 임대는 발급 수명(35분)대로 끝난다. 이 말을 모르는 옛 오퍼레이터는
+ * `isRunnerLinkNotice` 에서 버린다 — 지금처럼 35분에 끝날 뿐이다.
+ */
+export type SecretLeaseHeartbeatNotice = { type: 'secret.leaseHeartbeat'; cause: string };
 
 /**
  * `mcp.authRejected`(2026-10-01): 하네스가 **오퍼레이터가 구워 준 `Authorization` 헤더를 MCP
@@ -184,6 +291,20 @@ export type McpAuthRejectedNotice = { type: 'mcp.authRejected'; servers: string[
  */
 export type OperatorToRunnerNotice = { type: 'handover.released' };
 
+/**
+ * 오퍼레이터가 이 러너의 hello 를 **거절했다**(모르는 runnerId 이거나 secret 이 다르다). 소켓을 끊기 직전에
+ * 한 줄 보낸다 — 러너가 「끊겼다(곧 다시 붙는다)」와 「받아 주지 않는다」를 가를 수 있게.
+ *
+ * 비밀도 runnerId 도 싣지 않는다: 거절된 쪽은 아직 누구인지 확인되지 않은 상대다. 이 말을 모르는 옛 러너는
+ * 모르는 프레임으로 버린다(릴레이 switch 의 `default`) — 지금 동작 그대로 다시 붙는다.
+ */
+export type RunnerLinkRejectedNotice = { type: 'link.rejected'; reason: 'unknown_runner' };
+
+export function isRunnerLinkRejected(value: unknown): value is RunnerLinkRejectedNotice {
+  return typeof value === 'object' && value !== null
+    && (value as { type?: unknown }).type === 'link.rejected';
+}
+
 export function isOperatorToRunnerNotice(value: unknown): value is OperatorToRunnerNotice {
   return typeof value === 'object' && value !== null
     && (value as { type?: unknown }).type === 'handover.released';
@@ -198,9 +319,16 @@ export function isRunnerLinkNotice(value: unknown): value is RunnerLinkNotice {
   }
   const str = (v: unknown, max = 200) => typeof v === 'string' && v.length > 0 && v.length <= max;
   if (m.type === 'secret.lease') return str(m.cause) && str(m.leaseId) && str(m.token) && str(m.expiresAt);
-  if (m.type === 'secret.leaseEnded') return str(m.cause);
+  if (m.type === 'secret.leaseEnded') return str(m.cause) && (m.workdirChanged === undefined || typeof m.workdirChanged === 'boolean');
+  if (m.type === 'secret.leaseHeartbeat') return str(m.cause);
+  if (m.type === 'providerLane.mode') return typeof m.on === 'boolean';
+  if (m.type === 'providerLane.turn') return typeof m.ok === 'boolean';
+  if (m.type === 'providerLane.result') {
+    return typeof m.ok === 'boolean' && (m.code === undefined || (PROVIDER_LANE_FAILURE_CODES as readonly unknown[]).includes(m.code));
+  }
   if (m.type !== 'runner.pollStopped') return false;
-  return Array.isArray(m.holding) && m.holding.every((v) => typeof v === 'number' && Number.isInteger(v));
+  const ids = (v: unknown) => Array.isArray(v) && v.every((x) => typeof x === 'number' && Number.isInteger(x));
+  return ids(m.holding) && (m.done === undefined || ids(m.done));
 }
 
 const REQUEST_TYPES = new Set(['mcp.request', 'http.forward']);
@@ -236,7 +364,14 @@ export function wrapRunnerFrame(runnerId: string, frame: RelayRunnerFrame): Oper
     case 'interactive.error':
       return { type: 'interactive.error', runnerId, requestId: frame.requestId, message: frame.message };
     case 'attention.required':
-      return { type: 'attention.required', runnerId, sessionId: frame.sessionId, accountLabel: frame.accountLabel, screen: frame.screen };
+      // 계정 이름(`accountLabel`, 옛 러너)은 넘기지 않는다 — 순번만(칩 ③).
+      return {
+        type: 'attention.required', runnerId, sessionId: frame.sessionId, screen: frame.screen,
+        ...(frame.claudePoolRank !== undefined ? { claudePoolRank: frame.claudePoolRank } : {}),
+        ...(frame.claudeAccountRank !== undefined ? { claudeAccountRank: frame.claudeAccountRank } : {}),
+      };
+    case 'local.input':
+      return { type: 'local.input', runnerId, sessionId: frame.sessionId, gen: frame.gen, bytes: frame.bytes };
     default:
       return null;
   }
@@ -260,7 +395,13 @@ export function unwrapOperatorFrame(frame: OperatorToServerFrame): { runnerId: s
     case 'interactive.error':
       return { runnerId: frame.runnerId, frame: { type: 'interactive.error', requestId: frame.requestId, message: frame.message } };
     case 'attention.required':
-      return { runnerId: frame.runnerId, frame: { type: 'attention.required', sessionId: frame.sessionId, accountLabel: frame.accountLabel, screen: frame.screen } };
+      return { runnerId: frame.runnerId, frame: {
+        type: 'attention.required', sessionId: frame.sessionId, screen: frame.screen,
+        ...(frame.claudePoolRank !== undefined ? { claudePoolRank: frame.claudePoolRank } : {}),
+        ...(frame.claudeAccountRank !== undefined ? { claudeAccountRank: frame.claudeAccountRank } : {}),
+      } };
+    case 'local.input':
+      return { runnerId: frame.runnerId, frame: { type: 'local.input', sessionId: frame.sessionId, gen: frame.gen, bytes: frame.bytes } };
     default:
       return null;
   }
@@ -286,6 +427,10 @@ export function wrapServerFrame(runnerId: string, frame: RelayServerFrame): Serv
         ...(frame.cols !== undefined ? { cols: frame.cols } : {}),
         ...(frame.rows !== undefined ? { rows: frame.rows } : {}),
       };
+    case 'local.writer':
+      return { type: 'local.writer', runnerId, sessionId: frame.sessionId, writerKey: frame.writerKey, gen: frame.gen };
+    case 'local.view':
+      return { type: 'local.view', runnerId, sessionId: frame.sessionId, viewKey: frame.viewKey, granted: frame.granted };
   }
 }
 
@@ -313,3 +458,9 @@ export function unwrapServerFrame(frame: ServerToOperatorFrame): RelayServerFram
       return null;
   }
 }
+
+/**
+ * 러너가 도는 턴의 임대를 늘려 달라고 박동하는 주기(`agent/src/secretLeases.ts` 의 `LEASE_HEARTBEAT_MS` 와 같아야 한다 — 시험이 묶는다).
+ * 서버는 이 값으로 「박동이 끊긴 임대」 문턱을 만든다(`LEASE_REISSUE_STALE_MS`).
+ */
+export const TURN_LEASE_HEARTBEAT_MS = 4 * 60_000;

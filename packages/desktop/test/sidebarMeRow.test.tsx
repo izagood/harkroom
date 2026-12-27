@@ -50,15 +50,13 @@ const mount = (props: Partial<{ onOpenSettings: (section?: SectionId) => void; o
       <Rail
         panel="home"
         onPanelChange={vi.fn()}
-        onOpenSaved={vi.fn()}
         onOpenSettings={props.onOpenSettings ?? (() => {})}
         onManageCommunities={vi.fn()}
         onLogout={props.onLogout ?? (() => {})}
       />
       <Sidebar panel="home"
-        onOpenDirectory={() => {}}
-        onOpenChannelDirectory={() => {}}
-        onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
+        onOpenSearch={() => {}}
+        onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
         collapsed={false}
         onToggleCollapse={vi.fn()}
       />
@@ -77,11 +75,11 @@ const mountBothPanels = () =>
   render(
     <>
       <Sidebar panel="home"
-        onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
+        onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
         collapsed={false} onToggleCollapse={vi.fn()}
       />
       <Sidebar panel="dm"
-        onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
+        onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
         collapsed={false} onToggleCollapse={vi.fn()}
       />
     </>,
@@ -91,8 +89,8 @@ beforeEach(() => {
   resetCommunityRegistry();
   useAppStore.getState().reset();
   useAppStore.getState().set({
-    me: { ...acc('u1', 'jaebin'), isAdmin: true },
-    accounts: { u1: acc('u1', 'jaebin'), u2: acc('u2', 'nari') },
+    me: acc('u1', 'alice', 'human', true),
+    accounts: { u1: acc('u1', 'alice'), u2: acc('u2', 'nari') },
     channels: [chan('c1', 'general')],
     dms: [],
     connected: true,
@@ -119,10 +117,10 @@ describe('A1 · 내 자리가 얼굴을 갖고 눌린다', () => {
     const meRow = screen.getByTestId('me-row');
     expect(meRow.textContent).not.toContain('@');
     // 얼굴이 실제로 선다 — `Identity` 의 avatar 자리가 이니셜을 그린다.
-    expect(within(meRow).getByText('J')).toBeTruthy();
+    expect(within(meRow).getByText('A')).toBeTruthy();
     // 접근성 이름은 여전히 누구인지 말한다. 글자를 뗀 대가를 여기서 갚는다 —
     // 스크린리더 사용자에게 "버튼" 하나만 남기지 않는다.
-    expect(meRow.getAttribute('aria-label')).toContain('jaebin');
+    expect(meRow.getAttribute('aria-label')).toContain('alice');
   });
 
   it('행 전체가 하나의 트리거다 — 미니 톱니도 `⌄` 화살표도 없다', () => {
@@ -162,7 +160,7 @@ describe('A1 · 내 자리가 얼굴을 갖고 눌린다', () => {
     // 정상에서 사라졌다고 해서 비정상에서도 사라지면 상태를 아예 말하지 못하게 된다.
     fakeController();
     useAppStore.getState().set({
-      me: { ...acc('u1', 'jaebin'), isAdmin: true, status: 'away', statusText: '점심' },
+      me: { ...acc('u1', 'alice', 'human', true), status: 'away', statusText: '점심' },
     });
     mount();
 
@@ -184,7 +182,7 @@ describe('A1 · 내 자리가 얼굴을 갖고 눌린다', () => {
 
     fireEvent.click(screen.getByTestId('me-row'));
     const menu = screen.getByRole('menu');
-    expect(menu.textContent).toContain('@jaebin');
+    expect(menu.textContent).toContain('@alice');
     expect(menu.textContent).toContain('Acme');
   });
 
@@ -196,10 +194,10 @@ describe('A1 · 내 자리가 얼굴을 갖고 눌린다', () => {
 
     fireEvent.click(screen.getByTestId('me-row'));
     const names = screen.getAllByRole('menuitem').map((el) => el.textContent);
-    expect(names).toEqual(['내 프로필', '상태 바꾸기', '설정⌘,', '로그아웃']);
+    expect(names).toEqual(['내 프로필', '상태 바꾸기정하지 않음', '설정⌘,', '로그아웃']);
   });
 
-  it('메뉴에 아이콘을 두지 않는다 — 오른쪽 `⌘,` 만 남는다', () => {
+  it('메뉴에 아이콘을 두지 않는다 — 오른쪽에는 지금 상태와 `⌘,` 만 선다', () => {
     /*
       문서: "한 줄짜리 항목들에 붙는 12px 글리프는 정보가 아니라 장식이다. 오른쪽 `⌘,` 만
       남는데 그건 가르치는 정보다."
@@ -213,7 +211,9 @@ describe('A1 · 내 자리가 얼굴을 갖고 눌린다', () => {
     fireEvent.click(screen.getByTestId('me-row'));
     const hidden = screen.getAllByRole('menuitem')
       .flatMap((el) => [...el.querySelectorAll('[aria-hidden="true"]')].map((h) => h.textContent));
-    expect(hidden).toEqual(['⌘,']);
+    // 「상태 바꾸기」의 지금 값은 장식이 아니라 정보다(대화 쪽 11판) — 이름이 아니라 설명으로 읽힌다.
+    expect(hidden).toEqual(['정하지 않음', '⌘,']);
+    expect(screen.getByRole('menuitem', { name: '상태 바꾸기' }).getAttribute('aria-description')).toBe('정하지 않음');
   });
 
   it('`설정` 옆의 `⌘,` 가 참이다 — 그 단축키가 실제로 설정을 연다', () => {
@@ -230,17 +230,18 @@ describe('A1 · 내 자리가 얼굴을 갖고 눌린다', () => {
     expect(onOpenSettings).toHaveBeenCalledWith();
   });
 
-  it('입력 중에는 `⌘,` 를 가로채지 않는다', () => {
-    // 쉼표는 사람이 실제로 타이핑하는 글자다. 컴포저에서 `⌘,` 가 설정을 열면 쓰던 말이
-    // 화면 뒤로 사라진다.
+  it('입력 중에도 `⌘,` 는 설정을 연다 — ⌘ 없는 쉼표는 글자다', () => {
+    // ⌘ 를 누른 쉼표는 타이핑하는 글자가 아니다(`lib/appChord`). 포커스는 대개 작성창에 있다.
     fakeController();
     const onOpenSettings = vi.fn();
     mount({ onOpenSettings });
 
     const input = document.createElement('input');
     document.body.appendChild(input);
-    fireEvent.keyDown(input, { key: ',', metaKey: true });
+    fireEvent.keyDown(input, { key: ',' });
     expect(onOpenSettings).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: ',', metaKey: true });
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
     input.remove();
   });
 
@@ -254,7 +255,7 @@ describe('A1 · 내 자리가 얼굴을 갖고 눌린다', () => {
     const onOpenSettings = vi.fn();
     mount({ onOpenSettings });
 
-    const avatar = within(screen.getByTestId('me-row')).getByText('J');
+    const avatar = within(screen.getByTestId('me-row')).getByText('A');
     fireEvent.click(avatar);
     expect(screen.getByRole('menu')).toBeTruthy();
 
@@ -315,8 +316,6 @@ describe('A2 · `+` 는 그 목록의 첫 칸에 산다', () => {
 
     expect(screen.queryByText(/Add or edit agents/)).toBeNull();
     /*
-      이동 묶음은 그대로 있다 — 설정 한 줄을 뺀 것이지 묶음을 지운 것이 아니다.
-
       **`Saved` 는 이제 여기 없다**(레일 문서): *"북마크는 레일에만 둔다 — 자기 칸이 있는데
       홈에도 한 줄을 세우면 같은 것으로 가는 길이 둘이 되고, 그때부터 사람은 어느 쪽이
       맞는지 매번 고른다."* 그래서 `nav` 안에서 찾아 없음을 확인하고, 레일에 그 칸이
@@ -324,16 +323,17 @@ describe('A2 · `+` 는 그 목록의 첫 칸에 산다', () => {
     */
     const nav = screen.getByRole('navigation', { name: '주 목록' });
     const sidebarNav = document.querySelector('aside nav')!;
-    expect(within(sidebarNav as HTMLElement).getByText('Inbox')).toBeTruthy();
-    expect(within(sidebarNav as HTMLElement).getByText('Directory')).toBeTruthy();
-    expect(within(sidebarNav as HTMLElement).queryByText('Saved')).toBeNull();
+    // `인박스`·`디렉터리` 한 줄도 여기 있었다 — 지웠다.
+    expect(within(sidebarNav as HTMLElement).queryByText('인박스')).toBeNull();
+    expect(within(sidebarNav as HTMLElement).queryByText('디렉터리')).toBeNull();
+    expect(within(sidebarNav as HTMLElement).queryByText('저장한 메시지')).toBeNull();
     expect(within(nav).getByTestId('rail-saved')).toBeTruthy();
   });
 
   it('채널의 `+` 가 목록의 **첫 칸**이다 — 끝이 아니라', () => {
     /*
       예전에는 채널 목록 끝이라 채널이 스무 개면 스크롤 끝까지 내려가야 닿았고, 보관·숨김
-      묶음이 그 아래 또 붙어 자리가 계속 밀렸다. `AgentGrid` 의 `+` 카드가 이미 세운 규칙이다.
+      묶음이 그 아래 또 붙어 자리가 계속 밀렸다.
     */
     fakeController();
     useAppStore.getState().set({ channels: [chan('c1', 'ay'), chan('c2', 'zed')] });
@@ -345,19 +345,12 @@ describe('A2 · `+` 는 그 목록의 첫 칸에 산다', () => {
     expect(add.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('DM 의 `+` 도 같은 모양·같은 자리다', () => {
-    /*
-      예전에는 섹션 머리 오른쪽 끝의 작은 버튼이라 채널의 `+` 와 모양도 자리도 달랐다.
-      **같은 클래스**를 쓰는 것으로 "같은 모양"을 잠근다 — 한쪽만 손대면 여기서 갈라진다.
-    */
+  it('DM 의 「새 대화」는 목록 머리에 선다 — 첫 줄보다 앞이다', () => {
     fakeController();
     useAppStore.getState().set({ dms: [{ id: 'd1', memberIds: ['u1', 'u2'], lastMessageAt: null }] });
-    // 두 `+` 가 서로 다른 칸에 살게 됐다 — 비교하려면 두 칸을 함께 세운다(위 주석).
     mountBothPanels();
-
-    const addChannel = screen.getByTestId('add-channel');
-    const addDm = screen.getByTestId('add-dm');
-    expect(addDm.className).toBe(addChannel.className);
+    const row = screen.getByTestId('dm-face-d1');
+    expect(screen.getByTestId('add-dm').compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('`+` 는 접근성 이름에 들어가지 않는다', () => {
@@ -366,15 +359,15 @@ describe('A2 · `+` 는 그 목록의 첫 칸에 산다', () => {
     fakeController();
     mountBothPanels();
 
-    expect(screen.getByRole('button', { name: 'Create channel' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'New' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '채널 만들기' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '새 대화' })).toBeTruthy();
   });
 
   it('admin 이 아니면 채널 `+` 는 없고 DM `+` 는 남는다', () => {
     // POST /channels 는 admin 전용이라 없는 것을 있다고 표시하지 않는다(#97). DM 은
     // 누구나 열 수 있으므로 그 `+` 는 자리를 지킨다 — 자리를 옮겼다고 권한이 바뀌지 않는다.
     fakeController();
-    useAppStore.getState().set({ me: { ...acc('u1', 'jaebin'), isAdmin: false } });
+    useAppStore.getState().set({ me: { ...acc('u1', 'alice'), isAdmin: false } });
     mountBothPanels();
 
     expect(screen.queryByTestId('add-channel')).toBeNull();

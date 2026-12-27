@@ -1,0 +1,2 @@
+# 픽스처·서명 대상·셸 스크립트는 OS 와 무관하게 LF 로 체크아웃한다(Windows autocrlf 가 바이트를 바꾸면 서명·JSON 시험이 깨진다).
+* text=auto eol=lf

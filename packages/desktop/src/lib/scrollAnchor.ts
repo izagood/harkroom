@@ -1,7 +1,7 @@
 /**
  * **읽던 자리를 붙잡는다** — 위쪽에서 내용이 자라도.
  *
- * 왜 필요한가(jaebin 보고 2026-09-22: "채널을 다시 열면 제일 밑으로 갔다가 채팅들 응답으로
+ * 왜 필요한가(소유자 보고 2026-09-22: "채널을 다시 열면 제일 밑으로 갔다가 채팅들 응답으로
  * 들어오면서 스크롤이 위로 올라가 버린다"): 스크롤 상자는 **보고 있는 줄**이 아니라 위에서부터
  * 잰 거리(`scrollTop`)를 기억한다. 그래서 시야 **위쪽**에 한 줄이라도 끼어들면 `scrollTop` 은
  * 그대로인데 보던 줄은 그만큼 아래로 밀린다 — 사람 눈에는 화면이 위로 올라간 것으로 보인다.
@@ -74,6 +74,28 @@ export function pickAnchor(rows: AnchorRow[], scrollTop: number): ScrollAnchor |
  */
 export function anchoredScrollTop(anchor: ScrollAnchor, currentTop: number): number {
   return Math.max(0, currentTop - anchor.offset);
+}
+
+/**
+ * 붙잡아 둔 줄이 **움직인 만큼만** 옮긴 `scrollTop` 을 낸다. 옮길 것이 없으면 `null` 이다.
+ *
+ * 왜 절대값이 아니라 변화량인가(S2, 증상 3 — 관성 스크롤이 중간에 멈춘다): 기준은 마지막 scroll
+ * 이벤트 때 적어 둔다. 그 뒤 커밋까지 관성 스크롤은 이벤트 없이도 `scrollTop` 을 계속 옮기는데,
+ * 예전처럼 "그 줄이 그때 그 자리에 오는 `scrollTop`"을 절대값으로 되쓰면 **사람이 굴린 거리**를
+ * 되감아 관성이 끊겼다. 그 줄의 위치(`offsetTop`)가 그대로면 내용은 자라지 않은 것이고, 바뀐
+ * `scrollTop` 은 전부 사람의 몫이다 — 그래서 줄이 움직인 Δ 만 더한다. 위에 N px 이 끼면 +N 이다.
+ *
+ * 1px 미만의 Δ 는 건드리지 않는다(`needsAnchorFix` 와 같은 이유). 음수로 내려가지 않는다
+ * (`anchoredScrollTop` 과 같은 이유).
+ */
+export function anchorShiftedScrollTop(
+  anchor: ScrollAnchor,
+  currentTop: number,
+  scrollTop: number,
+): number | null {
+  const delta = currentTop - anchor.top;
+  if (!needsAnchorFix(0, delta)) return null;
+  return Math.max(0, scrollTop + delta);
 }
 
 /**

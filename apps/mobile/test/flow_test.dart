@@ -7,11 +7,13 @@ import 'dart:async';
 import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/api/ws.dart';
 import 'package:harkroom/main.dart';
+import 'package:harkroom/screens/feed_pin.dart';
 import 'package:harkroom/screens/agent_model.dart';
 import 'package:harkroom/screens/message_tile.dart';
 import 'package:harkroom/screens/thread_screen.dart';
 import 'package:harkroom/session/session_store.dart';
 import 'package:harkroom/state/app_state.dart';
+import 'package:harkroom/ui/parts.dart' show GlassStrip;
 import 'package:harkroom/ui/tokens.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -86,7 +88,7 @@ MockClient _server() => MockClient((req) async {
               'channelId': 'c1',
               'authorId': 'a1',
               'body': '@me 이거 봐 줘',
-              'createdAt': '2026-09-28T00:00:00.000Z',
+              'createdAt': DateTime.now().toUtc().toIso8601String(),
               'readAt': null,
             },
           ],
@@ -281,6 +283,9 @@ void main() {
   });
 
   testWidgets('보관된 세션으로 켜면 채널 목록이 뜨고, 채널을 열어 말을 보낸다', (tester) async {
+    // 탭 바가 채널 안에서도 남는다 — 600 높이에서는 맨 위 「채널 시작」 줄이 화면 밖으로 밀린다.
+    tester.view.physicalSize = const Size(2400, 2400);
+    addTearDown(tester.view.resetPhysicalSize);
     final state = _state();
     await tester.pumpWidget(HarkroomApp(state: state));
     await tester.pumpAndSettle();
@@ -299,6 +304,13 @@ void main() {
     // 서버가 더 오래된 것이 없다고 했다 → 맨 위에 채널 시작 줄이 선다(designer #996).
     expect(find.byKey(const Key('channel-start')), findsOneWidget);
     expect(find.textContaining('#harkroom'), findsWidgets);
+    // D3 반투명 머리: 피드는 머리 밑(화면 맨 위)부터 그리고, 맨 위 줄은 위 여백으로 머리 밑에 선다.
+    await _settle(tester);
+    final glass = tester.getRect(find.byKey(const Key('glass-app-bar')));
+    expect(tester.getRect(find.byKey(const Key('channel-feed'))).top, 0);
+    // 맨 위(가장 옛 줄)까지 굴렸을 때 머리에 가리지 않게 — 목록 위 여백이 머리 높이 이상이다.
+    final pad = tester.widget<SliverPadding>(find.byKey(feedOlderKey)).padding as EdgeInsets;
+    expect(pad.top, greaterThanOrEqualTo(glass.bottom));
 
     await tester.enterText(find.byKey(const Key('composer')), '@forge 이거 해 줘');
     // 친 글이 있어야 보내기가 살아난다(빈 칸이면 soft) — 그 한 프레임을 그린다.
@@ -489,6 +501,11 @@ void main() {
     expect(find.byKey(const Key('mention-candidate-forge')), findsOneWidget);
 
     // 지정이 없으면 접힌 칩 하나 → 누르면 에이전트 칩.
+    // 칩은 머리 밑에 겹쳐 서므로 바탕 띠(GlassStrip) 안에 있어야 한다 — 맨몸이면 밑으로 흐르는 본문을 가린다.
+    expect(
+      find.ancestor(of: find.byKey(const Key('thread-models-collapsed')), matching: find.byType(GlassStrip)),
+      findsOneWidget,
+    );
     await tester.tap(find.byKey(const Key('thread-models-collapsed')));
     await _settle(tester);
     await tester.tap(find.byKey(const Key('thread-model-chip-forge')));
@@ -529,12 +546,14 @@ void main() {
     expect(inThread, findsOneWidget);
     expect(find.byKey(const Key('message-r1')), findsOneWidget);
     // S4c: 원글은 위에 **한 번만**(응답에 실린 원글을 답글로 또 그리지 않는다), 그 아래 「답글 1개」.
-    expect(find.descendant(of: find.byType(ThreadScreen), matching: find.text('먼저 있던 말')), findsOneWidget);
+    // 머리 제목도 원글에서 뽑은 규칙 제목이라 같은 글이 선다 — 피드 안만 센다.
+    expect(find.descendant(of: find.byKey(const Key('thread-feed')), matching: find.text('먼저 있던 말')), findsOneWidget);
+    expect(find.descendant(of: find.byType(ThreadScreen), matching: find.byKey(const Key('thread-title-edit'))), findsOneWidget);
     expect(find.byKey(const Key('thread-replies-divider')), findsOneWidget);
-    // 머리 부제에 채널과 답글 수. 목록은 아래부터 쌓는다.
+    // 머리 부제에 채널(시안 B — 제목 줄은 스레드 제목). 목록은 아래부터 쌓는다.
     final screen = find.byType(ThreadScreen);
     expect(find.descendant(of: screen, matching: find.textContaining('# harkroom')), findsOneWidget);
-    expect(tester.widget<ListView>(find.byKey(const Key('thread-feed'))).reverse, isTrue);
+    expect(tester.widget<ScrollView>(find.byKey(const Key('thread-feed'))).reverse, isTrue);
     // S4d: 첫 답글 위에는 날짜 줄이 서지 않는다(구분 줄과 겹치지 않게).
     expect(find.descendant(of: screen, matching: find.byType(DayDivider)), findsNothing);
     // **스레드 안에서는 또 들어갈 문을 그리지 않는다.**
@@ -620,6 +639,8 @@ void main() {
     addTearDown(state.dispose);
     await tester.tap(find.byKey(const Key('channel-c1')));
     await _settle(tester);
+    await tester.ensureVisible(find.byKey(const Key('thread-open-m1')));
+    await _settle(tester);
     await tester.tap(find.byKey(const Key('thread-open-m1')));
     await _settle(tester);
 
@@ -635,6 +656,8 @@ void main() {
     expect(find.byType(ThreadScreen), findsNothing);
     // 스레드의 고정은 채널 작성칸으로 새지 않는다.
     expect(find.byKey(const Key('sticky-mentions')), findsNothing);
+    await tester.ensureVisible(find.byKey(const Key('thread-open-m1')));
+    await _settle(tester);
     await tester.tap(find.byKey(const Key('thread-open-m1')));
     await _settle(tester);
     expect(find.byKey(const Key('sticky-mention-forge')), findsOneWidget);
@@ -760,6 +783,8 @@ void main() {
     addTearDown(state.dispose);
     await tester.tap(find.byKey(const Key('channel-c2')));
     await _settle(tester);
+    await tester.ensureVisible(find.byKey(const Key('thread-open-m1')));
+    await _settle(tester);
     await tester.tap(find.byKey(const Key('thread-open-m1')));
     await _settle(tester);
 
@@ -788,22 +813,16 @@ void main() {
     expect(find.byKey(const Key('mention-picker')), findsNothing);
   });
 
-  testWidgets('받은 것 탭에서 부름을 눌러 그 채널로 간다', (tester) async {
+  testWidgets('채널을 열면 그 채널의 안 읽은 부름이 읽음이 된다', (tester) async {
     final state = _state();
     await tester.pumpWidget(HarkroomApp(state: state));
     await tester.pumpAndSettle();
     addTearDown(state.dispose);
 
-    await tester.tap(find.byKey(const Key('tab-inbox')));
-    await tester.pumpAndSettle();
-
-    expect(find.byKey(const Key('inbox-1')), findsOneWidget);
-    await tester.tap(find.byKey(const Key('inbox-1')));
+    expect(state.inboxUnread, 1);
+    await tester.tap(find.byKey(const Key('channel-c1')));
     await _settle(tester);
-
-    // 눌러서 열면 읽음이 된다 — **훑기만 해도 사라지지는 않는다.**
     expect(state.inboxUnread, 0);
-    // 그 채널의 메시지가 선다.
     expect(find.byKey(const Key('message-m1')), findsOneWidget);
   });
 
@@ -823,12 +842,55 @@ void main() {
     // 채널 화면을 닫고 탭을 옮겼다 돌아온다.
     Navigator.of(tester.element(find.byKey(const Key('composer')))).pop();
     await _settle(tester);
-    await tester.tap(find.byKey(const Key('tab-inbox')));
+    await tester.tap(find.byKey(const Key('tab-agents')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('tab-home')));
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('channel-c1')), findsOneWidget);
+  });
+
+  testWidgets('④ 탭 첫 화면 셋도 반투명 머리 — 목록은 머리 밑부터, 끊김 띠만 고정, 바로 가기 카드는 목록 안', (tester) async {
+    final state = _state();
+    await tester.pumpWidget(HarkroomApp(state: state));
+    await tester.pumpAndSettle();
+    addTearDown(state.dispose);
+    state.connection = SocketState.reconnecting;
+    state.notifyListeners();
+    await _settle(tester);
+
+    // 지금 보이는 탭의 머리·끊김 띠(다른 탭은 IndexedStack 뒤에 숨어 finder 가 건너뛴다).
+    Rect glass() => tester.getRect(find.byKey(const Key('glass-app-bar')));
+    void bandUnderHead() {
+      final band = find.byKey(const Key('connection-band'));
+      expect(band, findsOneWidget);
+      // 끊김 띠는 머리 바로 밑에 붙고, 굴러가는 목록 밖이다(고정).
+      expect(tester.getRect(band).top, glass().bottom);
+      expect(find.ancestor(of: band, matching: find.byType(Scrollable)), findsNothing);
+    }
+
+    // 홈: 목록은 화면 맨 위부터 그리고, 맨 위 여백이 머리 + 띠를 비운다.
+    expect(tester.getRect(find.byType(CustomScrollView)).top, 0);
+    final top = tester.getRect(find.byKey(const Key('channel-list-top')));
+    expect(top.bottom, greaterThanOrEqualTo(tester.getRect(find.byKey(const Key('connection-band'))).bottom));
+    bandUnderHead();
+    // 바로 가기 카드는 목록의 첫 줄 — 같이 굴러간다.
+    expect(
+      find.descendant(of: find.byType(CustomScrollView), matching: find.byKey(const Key('card-new'))),
+      findsOneWidget,
+    );
+    expect(tester.getRect(find.byKey(const Key('card-new'))).top, greaterThanOrEqualTo(glass().bottom));
+
+    // DM
+    await tester.tap(find.byKey(const Key('tab-dms')));
+    await tester.pumpAndSettle();
+    bandUnderHead();
+    expect(find.byKey(const Key('card-new')), findsNothing);
+
+    // 에이전트 탭의 목록 여백은 tab_bar_test(S7)가 잰다 — 이 가짜 서버에는 에이전트 응답이 없다.
+    await tester.tap(find.byKey(const Key('tab-agents')));
+    await tester.pumpAndSettle();
+    bandUnderHead();
   });
 
   testWidgets('빈 작성칸이면 보내기가 흐리고 아무것도 안 가며, 글을 치면 주황이 된다', (tester) async {
@@ -838,7 +900,7 @@ void main() {
     addTearDown(state.dispose);
     await tester.tap(find.byKey(const Key('channel-c1')));
     await _settle(tester);
-    final soft = tester.element(find.byKey(const Key('composer'))).tokens.soft;
+    final soft = tester.element(find.byKey(const Key('composer'))).tokens.surfaceRaised;
     Color? bg() => tester
         .widget<IconButton>(
             find.descendant(of: find.byKey(const Key('composer-send')), matching: find.byType(IconButton)))
@@ -943,7 +1005,7 @@ void main() {
       await tester.pump();
       expect(focused(tester, 'composer'), isTrue);
 
-      final scroll = tester.widget<ListView>(find.byKey(const Key('channel-feed'))).controller!;
+      final scroll = tester.widget<ScrollView>(find.byKey(const Key('channel-feed'))).controller!;
       scroll.jumpTo(40);
       await tester.pump();
       unawaited(scroll.animateTo(0, duration: const Duration(milliseconds: 100), curve: Curves.linear));
@@ -964,7 +1026,8 @@ void main() {
       expect(focused(tester, 'composer'), isTrue);
 
       // 목록은 아래부터 쌓이므로 맨 위 띠는 빈 곳이다.
-      await tester.tapAt(tester.getTopLeft(find.byKey(const Key('channel-feed'))) + const Offset(100, 4));
+      // 피드는 반투명 머리(D3) 밑까지 흐른다 — 머리 바로 밑의 빈 곳을 누른다.
+      await tester.tapAt(tester.getBottomLeft(find.byKey(const Key('glass-app-bar')).last) + const Offset(100, 40));
       await _settle(tester);
       expect(focused(tester, 'composer'), isFalse);
       expect(text(tester, 'composer'), '쓰던 글');
@@ -985,7 +1048,7 @@ void main() {
       await tester.pump();
       expect(focused(tester, 'thread-composer'), isTrue);
       // 이 스레드는 스크롤할 거리가 0 이다 — 목록이 안 움직여도 끌기는 듣는다.
-      expect(tester.widget<ListView>(find.byKey(const Key('thread-feed'))).controller!.position.maxScrollExtent, 0);
+      expect(tester.widget<ScrollView>(find.byKey(const Key('thread-feed'))).controller!.position.maxScrollExtent, 0);
       await tester.drag(find.byKey(const Key('thread-feed')), const Offset(0, 300));
       await _settle(tester);
       expect(focused(tester, 'thread-composer'), isFalse);
@@ -994,7 +1057,8 @@ void main() {
       await tester.tap(find.byKey(const Key('thread-composer')));
       await tester.pump();
       expect(focused(tester, 'thread-composer'), isTrue);
-      await tester.tapAt(tester.getTopLeft(find.byKey(const Key('thread-feed'))) + const Offset(100, 4));
+      // 피드는 반투명 머리(D3)·모델 바 밑까지 흐른다 — 모델 바 바로 밑의 빈 곳을 누른다.
+      await tester.tapAt(tester.getBottomLeft(find.byType(ThreadModelBar)) + const Offset(100, 20));
       await _settle(tester);
       expect(focused(tester, 'thread-composer'), isFalse);
       expect(text(tester, 'thread-composer'), '답글 쓰는 중');

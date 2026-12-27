@@ -27,13 +27,33 @@
  */
 export const CLAUDE_POOL_NAME_PATTERN = /^[a-z0-9-]{1,32}$/;
 
+/**
+ * 에이전트 하나의 풀 순서 길이 상한(security n3, 2026-10-15). 화면이 그리는 줄 수이고 러너가 턴마다
+ * 재는 풀 수다. 넘는 꼬리는 읽을 때 버리고(모듈 규율), 오퍼레이터는 쓰기 전에 거절한다.
+ */
+export const MAX_AGENT_POOLS = 16;
+
+/**
+ * 객체 키로 쓰면 프로토타입을 바꾸는 이름(security n1). 에이전트 id 는 문법을 재지 않으므로 이것만
+ * 따로 막는다 — 풀 이름은 문법(`[a-z0-9-]`)이 이미 막는다.
+ */
+export function isUnsafeKey(key: string): boolean {
+  return key === '__proto__' || key === 'constructor' || key === 'prototype';
+}
+
 export interface ClaudePoolsConfig {
   /** 어느 풀이 기본인가. `null` 은 지정 없음. */
   defaultPool: string | null;
   /** 풀별 계정 순서(페일오버 순서). 디스크에서 유도할 수 없으므로 파일이 유일한 표현이다. */
   order: Record<string, string[]>;
-  /** 에이전트 계정 id → 풀 이름. 배정이 없는 에이전트는 여기 없다. */
-  agents: Record<string, string>;
+  /**
+   * 에이전트 계정 id → 풀 이름 **목록**(쓸 순서). 배정이 없는 에이전트는 여기 없다 — 빈 목록도 적지 않는다.
+   *
+   * 2026-10-15(풀 n개) 전에는 풀 이름 하나였다. 옛 파일의 문자열은 길이 1 목록으로 읽는다
+   * (`parseClaudePoolsConfig`). 앞 풀의 계정이 **모두** 새 배정 기준에 닿으면 다음 풀로 넘어가고,
+   * 앞 풀이 풀리면 새 스레드부터 앞으로 돌아온다(`claudePoolChain.ts`).
+   */
+  agents: Record<string, string[]>;
   /**
    * 풀별 계정 배정 기준(2026-09-29 C ③). 없는 풀·없는 칸은 `DEFAULT_ASSIGN_THRESHOLDS` 를 쓴다.
    * **선택 필드다** — 이 칸을 모르는 옛 데몬·UI 가 쓴 파일도 그대로 읽힌다.
@@ -56,7 +76,7 @@ export interface ClaudeAssignThresholds {
   moveWeeklyPct: number;
 }
 
-/** jaebin 이 고른 숫자(2026-09-29 12:09Z). */
+/** 소유자가 고른 숫자(2026-09-29 12:09Z). */
 export const DEFAULT_ASSIGN_THRESHOLDS: ClaudeAssignThresholds = {
   newSessionPct: 85,
   newWeeklyPct: 97,
@@ -113,13 +133,16 @@ export function parseClaudePoolsConfig(raw: unknown): ClaudePoolsConfig {
     }
   }
 
-  const agents: Record<string, string> = {};
+  const agents: Record<string, string[]> = {};
   if (isRecord(raw.agents)) {
-    for (const [agentId, pool] of Object.entries(raw.agents)) {
+    for (const [agentId, pools] of Object.entries(raw.agents)) {
+      if (isUnsafeKey(agentId)) continue;
       // agentId 는 서버가 발급한 UUID 라 문법을 여기서 재지 않는다 — 재면 서버의 형식 변경이
       // 이 파일을 깨뜨린다. **풀 이름만** 잰다: 그것이 경로가 되는 쪽이다.
-      const p = name(pool);
-      if (p !== null) agents[agentId] = p;
+      // 옛 모양(문자열 하나)은 길이 1 목록이다. 틀린 이름·겹친 이름만 버린다(모듈 규율).
+      const list = (Array.isArray(pools) ? pools : [pools]).map(name)
+        .filter((n, i, all): n is string => n !== null && all.indexOf(n) === i);
+      if (list.length) agents[agentId] = list.slice(0, MAX_AGENT_POOLS);
     }
   }
 
@@ -151,7 +174,15 @@ export function resolvePoolName(
   forced?: string | null,
 ): string | null {
   if (forced) return forced;
-  return cfg.agents[agentId] ?? cfg.defaultPool;
+  return agentPoolChain(cfg, agentId)[0] ?? cfg.defaultPool;
+}
+
+/**
+ * 이 에이전트의 풀 순서. 배정이 없으면 빈 목록이다 — 그때는 기본 풀을 쓴다(D5: 목록이 비었을
+ * 때만 기본 풀, 목록이 있으면 목록이 전부다). 실재 여부는 여기서 모른다(디스크를 안 본다).
+ */
+export function agentPoolChain(cfg: ClaudePoolsConfig, agentId: string): string[] {
+  return cfg.agents[agentId] ?? [];
 }
 
 /**
@@ -163,7 +194,7 @@ export function resolvePoolName(
  *   만들었다 — 그때 빠뜨리면 "만들었는데 안 쓴다"가 된다).
  */
 export function orderAccounts(
-  cfg: ClaudePoolsConfig,
+  cfg: Pick<ClaudePoolsConfig, 'order'>,
   pool: string,
   found: string[],
 ): string[] {

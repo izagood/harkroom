@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { AppWindowsHost } from './components/AppWindowsHost';
+import { TrayHost } from './components/TrayHost';
+import { forgetSavedAppWindows } from './lib/appWindows';
 import { createNotifier } from './lib/notify';
 import { sessionStore, type StoredCommunity, type StoredSessions } from './lib/session';
 import { useColorMode } from './lib/useColorMode';
@@ -6,17 +9,22 @@ import { useZoom } from './lib/useZoom';
 import { useNotificationOpen } from './lib/useNotificationOpen';
 import { useDockBadge } from './lib/useDockBadge';
 import { useFileDropGuard } from './lib/useFileDropGuard';
-import { getActiveEntry } from './state/communities';
+import { getActiveEntry, useCommunityRegistry } from './state/communities';
 import {
   getController, isCredentialRejection, openNotificationTarget, restoreCommunitySession, startCommunitySession,
   type Controller, type RestoreHandle,
 } from './state/controller';
 import { ConnectScreen } from './screens/ConnectScreen';
 import { Workspace } from './components/Workspace';
+import type { ReloginDone } from './components/ReloginPanel';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { WindowDragStrip } from './components/WindowDragStrip';
+import { markBoot } from './lib/bootTimings';
 import { BootNotice, type BootWait } from './components/BootNotice';
+import { guardedLeave } from './components/settings/pendingEdits';
 import type { SectionId } from './components/settings/sections';
+import { nowT } from './i18n/useT';
+import { forgetPlaces, lastChannelScope } from './lib/prefs';
 
 /**
  * #166: 세션을 레지스트리를 거쳐 띄운다. `active: true` 는 "화면이 이 커뮤니티를 본다" 는
@@ -27,13 +35,17 @@ import type { SectionId } from './components/settings/sections';
 async function startSession(
   community: StoredCommunity,
   onSessionLost: (message: string, accountId: string) => void,
+  /** 이 칸에 세운다(다시 로그인). 주지 않으면 지금 활성 칸이다. */
+  slotId?: string,
 ): Promise<Controller> {
   const entry = await startCommunitySession({
     baseUrl: community.baseUrl,
     token: community.token,
     accountId: community.accountId,
     label: community.label,
+    loginId: community.loginId ?? null,
     active: true,
+    slotId,
     notifier: createNotifier(),
     onSessionLost: (message: string, accountId: string) => onSessionLost(message, accountId),
   });
@@ -62,6 +74,7 @@ function restoreOthers(
       token: c.token,
       accountId: c.accountId,
       label: c.label,
+      loginId: c.loginId ?? null,
       notifier: createNotifier(),
       onSessionLost,
       onCredentialRejected: (accountId) => { void sessionStore.remove(accountId); },
@@ -103,10 +116,15 @@ export default function App() {
    * **설정은 닫는다.** 사람은 그 메시지를 보려고 누른 것이다. 설정이 열린 채 커뮤니티만 바뀌면
    * 메시지는 안 보이고, 설정은 말없이 다른 커뮤니티의 값이 된다 — 그 상태에서 에이전트 사진을
    * 저장해 남의 서버로 간 일이 있었다(2026-10-02).
+   *
+   * 저장 안 한 것이 있으면 「← 뒤로」와 같은 확인을 먼저 거친다(`guardedLeave`). 커뮤니티 전환도 그 안에 둔다 —
+   * 전환만 먼저 하면 설정 본문이 새로 떠서 초안이 묻지도 않고 사라진다.
    */
   useNotificationOpen((target) => {
-    setSettings(null);
-    void openNotificationTarget(target);
+    guardedLeave(() => {
+      setSettings(null);
+      void openNotificationTarget(target);
+    });
   });
   /**
    * 부팅이 **무엇을 기다리는가**(`#460`). `unknown` 이 기본이고, 그 자리에서 사유를
@@ -132,10 +150,38 @@ export default function App() {
   // 잡혀 있었고, 전환기가 활성을 바꾸면 그 낡음이 그대로 오답이 된다. 같은 사실을 두 곳에
   // 두지 않는 것이 이 저장소의 규칙이기도 하다.
   const handleSessionLost = (message: string, accountId: string) => {
-    if (accountId === getActiveEntry().accountId) {
+    // 그 커뮤니티의 「로그인 필요」 표시는 팩토리가 이미 세웠다(`signedOutThen`). 여기서 정하는 것은
+    // **전체 로그인 화면으로 갈지**뿐이다: 살아 있는 다른 커뮤니티가 있으면 가지 않는다 — 레일을 남기고
+    // 그 자리에 다시 로그인 패널을 띄운다(designer 시안 ④ B). 예전에는 활성 하나가 만료되면 레일까지
+    // 사라져 살아 있던 다른 커뮤니티로 갈 길이 없었다(2026-10-27).
+    const { entries } = useCommunityRegistry.getState();
+    const othersAlive = entries.some((e) => e.accountId && e.accountId !== accountId && !e.signedOut);
+    if (accountId === getActiveEntry().accountId && !othersAlive) {
       setConnectError(message);
       setPhase('connect');
     }
+  };
+
+  /**
+   * 다시 로그인 패널이 성공했다 — 보관본에 적고 **패널의 그 칸**(`entryId`)에 세션을 다시 세운다(`claimEntry` 가
+   * 표시를 걷는다).
+   *
+   * 「지금 활성」이 아니라 그 칸인 이유(security F1): 로그인·키체인을 기다리는 사이 사람이 다른 커뮤니티로 옮길 수
+   * 있다. 그때 활성 칸에 세우면 살아 있던 그 커뮤니티의 컨트롤러가 멈추고, 만료됐던 계정이 남의 이름표를 달고 선다.
+   * 그래서 칸·이름표는 패널이 넘긴 엔트리의 것만 쓰고, 활성이 바뀌었으면 보관본의 `active` 도 건드리지 않는다.
+   */
+  const handleRelogin: ReloginDone = async ({ entryId, baseUrl, token, accountId, handle, loginId }) => {
+    const entry = useCommunityRegistry.getState().entries.find((e) => e.id === entryId);
+    // 기다리는 사이 그 커뮤니티를 이 기기에서 뺐다 — 세울 칸이 없다. 사람이 한 일이므로 조용히 끝낸다.
+    if (!entry) return;
+    const stored = (await sessionStore.load()) ?? { active: null, communities: [] };
+    const existing = stored.communities.findIndex((c) => c.accountId === accountId);
+    const record: StoredCommunity = { accountId, baseUrl, token, handle, loginId, label: entry.label };
+    if (existing >= 0) stored.communities[existing] = { ...record, label: stored.communities[existing]!.label ?? entry.label };
+    else stored.communities.push(record);
+    if (useCommunityRegistry.getState().activeId === entryId) stored.active = accountId;
+    await sessionStore.save(stored);
+    await startSession(stored.communities.find((c) => c.accountId === accountId)!, handleSessionLost, entryId);
   };
 
   useEffect(() => {
@@ -146,10 +192,12 @@ export default function App() {
       // 키체인 접근은 IPC 뒤라 비동기다(lib/session.ts). 부팅 화면이 그 사이를 덮는데,
       // **그 화면이 무엇을 덮고 있는지 말하지 않는 것**이 `#460` 이다(실측 36분).
       // 콜백은 `secret_get` 을 부르기 직전에 온다 — 폴백(`localStorage`) 경로에서는 안 온다.
+      markBoot('keychain:start');
       const stored = await sessionStore.load(() => {
         if (cancelled) return;
         setBootWait('keychain');
       });
+      markBoot('keychain:done');
       // **대기가 끝났으면 되돌린다.** 아래 `cancelled` 문지기보다 앞이다: 여기를 지나면
       // 키체인은 이미 답했고, 그 뒤에도 문구가 서 있으면 사람은 없는 대화상자를 찾는다.
       setBootWait('unknown');
@@ -176,6 +224,7 @@ export default function App() {
           startedController.stop();
           return;
         }
+        markBoot('ready');
         setPhase('ready');
         restores.current.push(...restoreOthers(stored, active.accountId, handleSessionLost));
       } catch (err) {
@@ -185,10 +234,11 @@ export default function App() {
         // 막으려던 바로 그것). 서버가 토큰을 거절했을 때만 **그 커뮤니티 하나**를 뺀다.
         if (isCredentialRejection(err)) {
           await sessionStore.remove(active.accountId);
+          forgetPlaces(lastChannelScope(active.baseUrl, active.accountId));
           if (cancelled) return;
-          setConnectError('Your saved session has expired, or it was signed out elsewhere. Please sign in again.');
+          setConnectError(nowT()('notice.savedSessionExpired'));
         } else {
-          setConnectError(`Could not reach ${hostOf(active.baseUrl)}. Your saved communities are kept — sign in again, or restart the app to retry.`);
+          setConnectError(nowT()('notice.savedSessionUnreachable', { host: hostOf(active.baseUrl) }));
         }
         setPhase('connect');
       }
@@ -214,8 +264,17 @@ export default function App() {
    * 로그인 화면이 혼자 한 단 크게 서 있었다. 실측으로 발견한 세 번째 뿌리다.
    * 셋을 같은 값으로 맞추면 화면을 넘어가도 본문이 같은 크기로 남는다.
    */
+  /**
+   * 맥이 아닌 OS 의 트레이(L1a-2). 종료 요청을 듣는 자리라 **모든 화면**(부팅·접속·설정·작업)에 둔다 —
+   * `Workspace` 안에만 두면 설정 화면·로그아웃 뒤 트레이 [종료]·Ctrl+Q 가 먹지 않았다(#3049 security).
+   * 상태 줄을 누르면 러너 상태(설정 › 에이전트)를 연다 — 작업 화면이 없는 부팅·접속 화면에서는 창만 연다.
+   */
+  const trayHost = (
+    <TrayHost onOpenRunners={() => { if (phase === 'ready') setSettings({ section: 'agents' }); }} />
+  );
   const withDragStrip = (screen: ReactElement) => (
     <div className="flex h-full flex-col bg-surface-sunken text-body">
+      {trayHost}
       <WindowDragStrip />
       {/* 띠가 세로를 먹은 만큼 화면이 넘치지 않도록 나머지를 준다. */}
       <div className="min-h-0 flex-1">{screen}</div>
@@ -227,18 +286,25 @@ export default function App() {
     return withDragStrip(
       <ConnectScreen
         initialError={connectError}
-        onConnected={async (baseUrl, token, accountId, handle) => {
+        onConnected={async (baseUrl, token, accountId, handle, loginId) => {
           const stored = (await sessionStore.load()) ?? { active: null, communities: [] };
           const existing = stored.communities.findIndex((c) => c.accountId === accountId);
           if (existing >= 0) {
             // 이름은 **살려 둔다**(#165). 재로그인이 사람이 붙인 꼬리표를 지우면, 이름을
             // 붙인 이유(같은 화면의 서버 둘을 구분한다)가 로그인 한 번에 사라진다.
-            stored.communities[existing] = { accountId, baseUrl, token, handle, label: stored.communities[existing]!.label };
+            stored.communities[existing] = { accountId, baseUrl, token, handle, loginId, label: stored.communities[existing]!.label };
           } else {
-            stored.communities.push({ accountId, baseUrl, token, handle, label: null });
+            stored.communities.push({ accountId, baseUrl, token, handle, loginId, label: null });
           }
           stored.active = accountId;
           await sessionStore.save(stored);
+          // 세션이 끝난 커뮤니티 줄(시안 ④ d5)에서 다시 들어왔다 — 그 엔트리가 이미 레지스트리에 있으면 그것을
+          // 활성으로 돌린 뒤 세운다. 안 그러면 `claimActive` 가 **다른** 엔트리 자리를 덮어 같은 계정이 둘 선다.
+          {
+            const reg = useCommunityRegistry.getState();
+            const hit = reg.entries.find((e) => e.accountId === accountId);
+            if (hit && hit.id !== reg.activeId) reg.setActive(hit.id);
+          }
           try {
             await startSession(stored.communities.find((c) => c.accountId === accountId)!, handleSessionLost);
             setPhase('ready');
@@ -257,13 +323,20 @@ export default function App() {
     );
   }
   const signOut = () => {
+    forgetSavedAppWindows(useCommunityRegistry.getState().activeId);
     getController().logout();
     setSettings(null);
     setPhase('connect');
   };
 
+  /**
+   * 채널·스레드 새 창의 포털(`AppWindowsHost`)은 **설정 화면과 작업 화면에 걸쳐** 한 자리에 둔다 — 조각의 둘째
+   * 자식이라 둘 사이를 오가도 내려가지 않는다(설정을 연다고 새 창이 닫히면 안 된다). 접속 화면으로 가면 내려가며
+   * 창을 모두 닫는다(security L1).
+   */
   if (settings) {
     return (
+      <>
       <SettingsScreen
         initialSection={settings.section}
         targetId={settings.targetId}
@@ -273,12 +346,20 @@ export default function App() {
         // 커뮤니티 제거가 이 경로 말고는 `phase` 를 건드리지 않는다.
         onCommunitiesEmpty={() => { setSettings(null); setPhase('connect'); }}
       />
+      <AppWindowsHost />
+      {trayHost}
+      </>
     );
   }
   return (
+    <>
     <Workspace
-      onLogout={() => setPhase('connect')}
+      onRelogin={handleRelogin}
+      onLogout={() => { forgetSavedAppWindows(useCommunityRegistry.getState().activeId); setPhase('connect'); }}
       onOpenSettings={(section, targetId) => setSettings({ section, targetId })}
     />
+    <AppWindowsHost />
+    {trayHost}
+    </>
   );
 }

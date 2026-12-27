@@ -64,19 +64,31 @@ void main() {
     await tester.tap(find.byKey(const Key('section-starred')));
     await shot(tester, '01b-home-starred-folded');
     await tester.tap(find.byKey(const Key('section-starred')));
-    // S5c: 「새로 온 것」 카드로 좁힌 홈 · 새 메시지 시트.
+    // S5c: 「새로 온 것」 카드로 좁힌 홈.
     await tester.tap(find.byKey(const Key('card-new')));
     await shot(tester, '01d-home-new-only');
     await tester.tap(find.byKey(const Key('card-new')));
-    await tester.tap(find.byKey(const Key('new-message')));
-    await shot(tester, '01e-new-message-sheet');
-    await tester.tapAt(const Offset(20, 80));
-    for (var i = 0; i < 8; i++) {
-      await tester.pump(const Duration(milliseconds: 60));
-    }
 
     await tester.tap(find.byKey(const Key('channel-c1')));
     await shot(tester, '02-channel');
+    // designer g1: 「대비 증가」(iOS 손쉬운 사용)면 반투명 머리를 걷고 불투명으로.
+    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(highContrast: true);
+    await shot(tester, '02i-channel-opaque-head');
+    tester.platformDispatcher.clearAccessibilityFeaturesTestValue();
+    await tester.pump(const Duration(milliseconds: 100));
+    // 하단 네비 D2: 입력창을 누르면 키보드가 올라오고 탭 바는 숨는다.
+    await tester.tap(find.byKey(const Key('composer')));
+    await tester.pump(const Duration(milliseconds: 700));
+    await shot(tester, '02g-channel-keyboard');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pump(const Duration(milliseconds: 700));
+    // designer #1369 d1·d3: 글이 있으면 보내기가 accent 로 찬다 · 여섯 줄을 쳐도 칸은 다섯 줄에서 멈춘다.
+    await tester.enterText(find.byKey(const Key('composer')), '하나\n둘\n셋\n넷\n다섯\n여섯');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await shot(tester, '02h-channel-typed');
+    await tester.enterText(find.byKey(const Key('composer')), '');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pump(const Duration(milliseconds: 300));
 
     // 첨부 시트. 시뮬레이터라 [사진 찍기] 줄이 비활성으로 선다 — 실기기와 배치가 같다.
     await tester.tap(find.byKey(const Key('attach')));
@@ -107,6 +119,11 @@ void main() {
     }
     await tester.tap(open);
     await shot(tester, '03-thread');
+    await tester.tap(find.byKey(const Key('thread-composer')));
+    await tester.pump(const Duration(milliseconds: 700));
+    await shot(tester, '03b-thread-keyboard');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pump(const Duration(milliseconds: 700));
     // @ 버튼(S4c): 누르면 칸에 @ 가 들어가 후보 줄이 선다. 키보드는 내려서 찍는다.
     await tester.tap(find.byKey(const Key('mention-add')).last);
     await tester.pump(const Duration(milliseconds: 300));
@@ -122,20 +139,39 @@ void main() {
       await tester.pump(const Duration(milliseconds: 60));
     }
 
-    await tester.tap(find.byKey(const Key('tab-inbox')));
-    await shot(tester, '04-inbox');
     // S5a: DM 탭 · 에이전트 탭(S7 전 빈 자리).
     await tester.tap(find.byKey(const Key('tab-dms')));
     await shot(tester, '04b-dms');
+    // 하단 네비 D8: DM 탭 머리 ＋ → 사람 고르기.
+    await tester.tap(find.byKey(const Key('new-dm')));
+    await shot(tester, '04e-new-dm');
+    await tester.tap(find.byType(BackButton));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 60));
+    }
     await tester.tap(find.byKey(const Key('tab-agents')));
     await shot(tester, '04c-agents');
+    // 찾기 n2: 바로 가기에 DM 이 없는 에이전트도 선다(한 글자라 서버에는 묻지 않는다).
+    await tester.tap(find.byKey(const Key('tab-search')));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.enterText(find.byKey(const Key('search-input')), 'h');
+    await shot(tester, '04d-search-shortcuts');
+    await tester.tap(find.byKey(const Key('search-cancel')));
+    await tester.pump(const Duration(milliseconds: 400));
 
     // S5a: 「나」 는 머리의 프로필 사진으로 연다.
     await tester.tap(find.byKey(const Key('tab-home')));
     await tester.pump(const Duration(milliseconds: 200));
     await tester.tap(find.byKey(const Key('open-me')).first);
+    // S6: 나 시트 — 처음 0.6 · 끝까지 끌어 올린 것 · [모두 로그아웃] 확인.
     await shot(tester, '05-me');
-    await tester.tap(find.byType(BackButton));
+    await tester.drag(find.byKey(const Key('me-sheet')), const Offset(0, -600));
+    await shot(tester, '05b-me-full');
+    await tester.scrollUntilVisible(find.byKey(const Key('me-sign-out-all')), 200,
+        scrollable: find.descendant(of: find.byKey(const Key('me-sheet')), matching: find.byType(Scrollable)).first);
+    await tester.tap(find.byKey(const Key('me-sign-out-all')));
+    await shot(tester, '05c-me-sign-out-confirm');
+    await tester.tap(find.byKey(const Key('me-sign-out-all-cancel')));
     await tester.pump(const Duration(milliseconds: 400));
 
     // ── 다크 판. 기기 밝기를 바꾸면 `MaterialApp.darkTheme` 이 선다.
@@ -214,6 +250,39 @@ void main() {
   });
 
   // ── 답글이 많은 채널(실기기 #task 의 모양). 최근 500 줄 대부분이 스레드 답글이다.
+  // ── ④ 탭 첫 화면 반투명(2026-10-14): 네 목록을 굴리기 전 · 손가락으로 위로 끄는 중(목록이 머리 밑으로
+  // 흐르는 모습). 끊김 띠를 세워 그 띠만 머리 밑에 고정되는 것도 같이 본다.
+  testWidgets('첫 화면 반투명', (tester) async {
+    final app = _galleryApp(_busyServer());
+    addTearDown(app.dispose);
+    await tester.pumpWidget(HarkroomApp(state: app));
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+    app.connection = SocketState.reconnecting;
+    app.notifyListeners();
+    Future<void> pair(String name) async {
+      await shot(tester, '40-$name-top');
+      final size = tester.view.physicalSize / tester.view.devicePixelRatio;
+      final g = await tester.startGesture(Offset(size.width / 2, size.height * 0.6));
+      for (var i = 0; i < 8; i++) {
+        await g.moveBy(const Offset(0, -40));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await shot(tester, '40-$name-scrolled');
+      await g.up();
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+    }
+
+    await pair('a-home');
+    await tester.tap(find.byKey(const Key('tab-dms')));
+    await pair('b-dms');
+    await tester.tap(find.byKey(const Key('tab-agents')));
+    await pair('d-agents');
+  });
+
   testWidgets('답글 많은 채널', (tester) async {
     final app = _galleryApp(_busyServer());
     addTearDown(app.dispose);
@@ -395,7 +464,7 @@ Map<String, Object?> _m(String id, int seq, String author, String body,
     };
 
 /// [states] 가 참이면 **실패를 일부러 섞는다**(S2 상태 화면을 찍으려고): `#testbed` 는 못 읽고,
-/// `#homelab` 은 비어 있고, 보내기는 실패한다.
+/// `#infra` 은 비어 있고, 보내기는 실패한다.
 MockClient _server({bool states = false}) => MockClient((req) async {
       final path = req.url.path;
       if (states) {
@@ -421,11 +490,33 @@ MockClient _server({bool states = false}) => MockClient((req) async {
             {'id': 'c1', 'name': 'task', 'kind': 'standard', 'visibility': 'public'},
             {'id': 'c2', 'name': 'harkroom', 'kind': 'standard', 'visibility': 'public'},
             {'id': 'c3', 'name': 'testbed', 'kind': 'standard', 'visibility': 'private'},
-            {'id': 'c4', 'name': 'homelab', 'kind': 'standard', 'visibility': 'public'},
+            {'id': 'c4', 'name': 'infra', 'kind': 'standard', 'visibility': 'public'},
           ],
         });
       }
       // S5c: DM 은 /dms 로만 온다(실서버와 같이 이름 없이 명단만).
+      // S7: 에이전트 탭(scope=visible 모양 — 세션 id 없음).
+      if (path == '/agent-sessions') {
+        return _json({
+          'sessions': [
+            {'agentAccountId': '00000000-0000-4000-8000-000000000003', 'channelId': 'c1', 'threadRootId': null,
+             'harness': 'claude-code', 'startedAt': DateTime.now().subtract(const Duration(minutes: 7)).toUtc().toIso8601String(),
+             'owned': true},
+            {'agentAccountId': '00000000-0000-4000-8000-000000000004', 'channelId': 'c2', 'threadRootId': null,
+             'harness': 'claude-code', 'startedAt': DateTime.now().subtract(const Duration(minutes: 2)).toUtc().toIso8601String(),
+             'owned': false},
+          ],
+        });
+      }
+      if (path == '/agent-wakes') {
+        return _json({
+          'wakes': [
+            {'id': 'w1', 'agentAccountId': '00000000-0000-4000-8000-000000000002', 'channelId': 'c1', 'threadRootId': 'm1',
+             'messageId': 'mw', 'wakeAt': DateTime.now().add(const Duration(minutes: 12)).toUtc().toIso8601String(),
+             'reason': 'CI 결과 확인'},
+          ],
+        });
+      }
       if (path == '/dms' && req.method == 'GET') {
         return _json({
           'dms': [

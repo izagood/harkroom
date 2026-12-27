@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent a
 import { useStore } from 'zustand';
 import { communityLabel, useCommunityRegistry, type CommunityEntry } from '../state/communities';
 import { switchCommunity } from '../state/controller';
+import { useReconnect } from './useReconnect';
+import { unreadMentionCount } from '../state/unread';
 import { useT } from '../i18n/useT';
 
 /**
@@ -14,7 +16,7 @@ import { useT } from '../i18n/useT';
  * 좁아졌다. 이제 커뮤니티 수와 무관하게 레일은 하나이고, 전환은 이 타일의 팝오버가 한다.
  * 모양은 1개일 때나 여럿일 때나 같고 팝오버의 행 수만 다르다.
  *
- * ## 열림 — 호버는 미리보기, 클릭은 고정 (jaebin 결정)
+ * ## 열림 — 호버는 미리보기, 클릭은 고정 (소유자 결정)
  *
  * - 포인터를 올리면 **클릭했을 때와 똑같은 팝오버**가 미리 선다. 벗어나면 닫힌다.
  * - 누르면 고정된다. 바깥을 누르거나 Esc 로 닫는다. 고정된 채로 다시 누르면 닫힌다.
@@ -27,7 +29,7 @@ import { useT } from '../i18n/useT';
  *
  * 지금 커뮤니티의 수는 Home 칸 배지가 이미 센다. 다른 커뮤니티에 나를 기다리는 것이 있으면
  * 타일 오른쪽 위에 **점 하나**만 찍고, 커뮤니티별 수는 팝오버 행에서 본다 — 레일에 숫자
- * 둘이 서면 어느 쪽의 수인지 헷갈린다. 세는 값은 `inboxMine`(보드의 내 차례 수) 하나다(독 배지와 같다).
+ * 둘이 서면 어느 쪽의 수인지 헷갈린다. 세는 값은 안 읽은 멘션·DM 수(`unreadMentionCount`) 하나다(독 배지와 같다).
  */
 
 /** 호버에서 열기까지. 레일을 스쳐 지나가는 포인터마다 팝오버가 번쩍이지 않게 한다
@@ -105,6 +107,7 @@ export function CommunitySwitcher({ onManage }: {
   }, [mode, byPointer]);
 
   useCommunityShortcuts(entries, activeId);
+  const turns = useOthersTurns(others, mode !== 'closed');
 
   if (!active) return null;
 
@@ -179,9 +182,9 @@ export function CommunitySwitcher({ onManage }: {
           /* 레일 몸통 기준: `left-full` 은 몸통의 padding box 오른쪽(= 레일 70px − 오른쪽 테두리
              1px)이라 7px 을 더해 레일 경계에서 6px 띄운다. `top-2` 는 몸통의 `pt-2` 와 같아
              팝오버 위쪽 끝이 타일 위쪽 끝에 맞는다. */
-          className="absolute left-full top-2 z-50 ml-[7px] w-[288px] rounded-lg border border-border bg-surface-raised p-1.5 shadow-lg"
+          className="absolute left-full top-2 z-50 ml-[7px] w-[340px] rounded-card bg-surface-raised p-1.5 shadow-float"
         >
-          <div className="px-2 pb-1 pt-1.5 text-meta font-medium uppercase tracking-wide text-fg-subtle">
+          <div className="px-2 pb-1 pt-1.5 text-meta font-semibold text-fg-muted">
             {t('rail.community.title')}
           </div>
           {entries.map((entry, i) => (
@@ -190,6 +193,7 @@ export function CommunitySwitcher({ onManage }: {
               entry={entry}
               current={entry.id === activeId}
               shortcut={numbered && i < SHORTCUT_MAX ? `⌥⌘${i + 1}` : null}
+              turns={turns[entry.id]}
               onSelect={() => {
                 close();
                 // 전환 자체는 동기로 끝난다(레지스트리). 이 프로미스는 보관본의 `active` 를
@@ -204,9 +208,9 @@ export function CommunitySwitcher({ onManage }: {
             role="menuitem"
             data-testid="community-switcher-add"
             onClick={() => { close(); onManage(); }}
-            className={`flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-body text-fg hover:bg-surface-hover focus:bg-surface-hover ${FOCUS_RING}`}
+            className={`flex w-full items-center gap-2.5 rounded-row px-2 py-1.5 text-left text-body text-fg hover:bg-surface-hover focus:bg-surface-hover ${FOCUS_RING}`}
           >
-            <span aria-hidden="true" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-surface-hover text-name">+</span>
+            <span aria-hidden="true" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-card bg-surface-hover text-name">+</span>
             {t('rail.community.add')}
           </button>
           <button
@@ -214,8 +218,9 @@ export function CommunitySwitcher({ onManage }: {
             role="menuitem"
             data-testid="community-switcher-manage"
             onClick={() => { close(); onManage(); }}
-            className={`flex w-full items-center rounded-md px-2 py-1.5 text-left text-meta text-fg-muted hover:bg-surface-hover focus:bg-surface-hover ${FOCUS_RING}`}
+            className={`flex w-full items-center gap-2.5 rounded-row px-2 py-1.5 text-left text-body text-fg hover:bg-surface-hover focus:bg-surface-hover ${FOCUS_RING}`}
           >
+            <span aria-hidden="true" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-card bg-surface-hover text-name">⚙</span>
             {t('rail.community.manage')}
           </button>
         </div>
@@ -245,15 +250,40 @@ function useCommunityShortcuts(entries: CommunityEntry[], activeId: string): voi
   }, [entries, activeId]);
 }
 
+/** 다른 커뮤니티의 내 차례 — 수, 또는 물었지만 못 받음(`unknown`). 길이 없는 옛 서버(404)는 아예 없다. */
+type Turns = { count: number; more: boolean } | 'unknown';
+
+/**
+ * 다른 커뮤니티의 **내 차례 수**. 메뉴를 **열 때만** 묻는다 — 안 보는 커뮤니티마다 폴러를 돌리지 않는다.
+ * 끊겼거나 로그인이 필요한 곳은 묻지 않는다(그 줄은 이미 그 상태를 말한다). 닫으면 답을 버린다.
+ */
+function useOthersTurns(others: CommunityEntry[], open: boolean): Record<string, Turns | undefined> {
+  const [turns, setTurns] = useState<Record<string, Turns | undefined>>({});
+  useEffect(() => {
+    if (!open) { setTurns({}); return; }
+    let gone = false;
+    for (const entry of others) {
+      if (!entry.controller || entry.signedOut || !entry.store.getState().connected) continue;
+      const put = (value: Turns | undefined): void => { if (!gone) setTurns((prev) => ({ ...prev, [entry.id]: value })); };
+      entry.controller.api.inboxTodayOpen().then(
+        (res) => put(Array.isArray(res?.items) ? { count: res.items.length, more: !!res.truncated } : 'unknown'),
+        (err: { status?: number } | null) => put(err?.status === 404 ? undefined : 'unknown'),
+      );
+    }
+    return () => { gone = true; };
+  }, [open, others]);
+  return turns;
+}
+
 /**
  * 다른 커뮤니티들의 "나를 기다리는 것" 합. 커뮤니티마다 스토어가 따로라 엔트리 수만큼
  * 구독한다(`useDockBadge` 와 같은 방식).
  */
 function useOthersBlocking(others: CommunityEntry[]): number {
-  const sum = (): number => others.reduce((n, e) => n + e.store.getState().inboxMine, 0);
+  const sum = (): number => others.reduce((n, e) => n + unreadMentionCount(e.store.getState()), 0);
   const [count, setCount] = useState(sum);
   useEffect(() => {
-    const recompute = (): void => setCount(others.reduce((n, e) => n + e.store.getState().inboxMine, 0));
+    const recompute = (): void => setCount(others.reduce((n, e) => n + unreadMentionCount(e.store.getState()), 0));
     recompute();
     const offs = others.map((e) => e.store.subscribe(recompute));
     return () => { for (const off of offs) off(); };
@@ -262,7 +292,13 @@ function useOthersBlocking(others: CommunityEntry[]): number {
 }
 
 /** 이니셜은 **코드 포인트 단위**로 자른다 — `label[0]` 은 이모지를 반쪽만 잘라 깨진 글자를 그린다. */
-function initialOf(label: string): string {
+/** 타일·행이 읽는 상태 글자. 세션이 끝난 것은 연결 끊김보다 먼저다 — 기다려도 안 풀린다. */
+function communityState(t: ReturnType<typeof useT>, signedOut: boolean, connected: boolean): string {
+  if (signedOut) return t('rail.community.signedOut');
+  return t(connected ? 'rail.community.connected' : 'rail.community.disconnected');
+}
+
+export function initialOf(label: string): string {
   return Array.from(label)[0]?.toUpperCase() ?? '?';
 }
 
@@ -289,38 +325,56 @@ function CommunityTile({ ref, entry, others, open, onClick }: {
   const connected = useStore(entry.store, (s) => s.connected);
   const iconUrl = useStore(entry.store, (s) => s.workspaceIconUrl);
   const othersBlocking = useOthersBlocking(others);
+  // 다른 커뮤니티의 세션이 끝났으면 오른쪽 위 점을 노랑으로 — 「기다리는 것」 점보다 먼저다(시안 ④ B-1).
+  const othersSignedOut = others.filter((o) => o.signedOut).length;
   const label = communityLabel(entry);
-  const base = t('rail.community.tile', {
-    name: label,
-    state: t(connected ? 'rail.community.connected' : 'rail.community.disconnected'),
-  });
+  const base = t('rail.community.tile', { name: label, state: communityState(t, entry.signedOut, connected) });
+  const tileLabel = [
+    othersBlocking > 0 ? t('rail.community.tileOthers', { tile: base, count: othersBlocking }) : base,
+    othersSignedOut > 0 ? t('rail.community.othersSignedOut', { count: othersSignedOut }) : null,
+  ].filter(Boolean).join(' · ');
   return (
     <button
       ref={ref}
       type="button"
       data-testid="rail-community-mark"
-      aria-label={othersBlocking > 0 ? t('rail.community.tileOthers', { tile: base, count: othersBlocking }) : base}
+      aria-label={tileLabel}
       aria-haspopup="menu"
       aria-expanded={open}
       onClick={onClick}
       // `text-sm` 은 4단이 아니라 **h-9 원에 묶인 머리글자**다 — `initial` 하나가 이 버튼의
       // 내용 전부이고 크기가 원의 지름에서 따라 나온다(`Identity.tsx` 와 같은 근거).
-      className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent text-sm font-bold text-fg-on-strong ${FOCUS_RING}
+      // 로고가 있으면 면을 깔지 않는다 — 배경 없는 SVG·PNG 뒤로 레일 색이 그대로 비쳐야 한다.
+      // 주황 면(bg-accent)은 로고가 없을 때 머리글자를 얹는 자리다.
+      className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-compose text-sm font-semibold ${FOCUS_RING}
+        ${entry.signedOut ? 'border border-border-strong bg-surface-sunken text-fg-muted' : iconUrl ? '' : 'bg-accent text-fg-on-strong'}
         ${open ? 'ring-2 ring-accent ring-offset-2 ring-offset-surface-rail' : ''}
-        ${connected ? '' : 'border-2 border-danger'}`}
+        ${connected || entry.signedOut ? '' : 'border-2 border-danger'}`}
     >
       {/* 사진이 있으면 타일을 채운다. 이름은 aria-label 이 말하므로 alt 는 비운다. */}
       {iconUrl
-        ? <img src={iconUrl} alt="" data-testid={`community-icon-${entry.id}`} className="h-full w-full rounded-xl object-cover" />
+        ? <img src={iconUrl} alt="" data-testid={`community-icon-${entry.id}`} className="h-full w-full rounded-compose object-cover" />
         : initialOf(label)}
-      {othersBlocking > 0 && (
+      {othersSignedOut > 0 ? (
+        <span
+          aria-hidden="true"
+          data-testid="rail-community-others-signed-out"
+          className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full border-2 border-surface-rail bg-warning"
+        />
+      ) : othersBlocking > 0 && (
         <span
           aria-hidden="true"
           data-testid="rail-community-dot"
           className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full border-2 border-surface-rail bg-accent"
         />
       )}
-      {!connected && (
+      {entry.signedOut ? (
+        <span
+          aria-hidden="true"
+          data-testid="rail-community-signed-out"
+          className="absolute -bottom-1 -right-1 h-2.5 w-2.5 rounded-full border-2 border-surface-rail bg-warning"
+        />
+      ) : !connected && (
         <span
           aria-hidden="true"
           data-testid="rail-community-offline"
@@ -332,67 +386,86 @@ function CommunityTile({ ref, entry, others, open, onClick }: {
 }
 
 /**
- * 팝오버 행 하나 — 아이콘 · 이름 · 주소 · (다른 커뮤니티면) 나를 기다리는 것 수 · 단축키.
- * 지금 커뮤니티는 면으로 표시하고 수를 적지 않는다(Home 배지가 이미 센다). 끊겼으면 수
- * 자리에 "연결 끊김"을 글자로 적는다.
+ * 메뉴의 커뮤니티 한 줄(대화 쪽 11판) — 아이콘 · 이름 · 주소(다른 커뮤니티면 내 차례 수) · 단축키.
+ * 지금 커뮤니티는 면과 「지금 여기」로, 끊긴 곳은 「연결 안 됨」과 [다시 연결]로 말한다.
  */
-function CommunityRow({ entry, current, shortcut, onSelect }: {
+function CommunityRow({ entry, current, shortcut, turns, onSelect }: {
   entry: CommunityEntry;
   current: boolean;
   shortcut: string | null;
+  turns: Turns | undefined;
   onSelect: () => void;
 }) {
   const t = useT();
   const connected = useStore(entry.store, (s) => s.connected);
   const iconUrl = useStore(entry.store, (s) => s.workspaceIconUrl);
-  const blocking = useStore(entry.store, (s) => s.inboxMine);
+  const { reconnecting, reconnect } = useReconnect(entry.id);
   const label = communityLabel(entry);
   const host = hostOf(entry);
-  const state = t(connected ? 'rail.community.connected' : 'rail.community.disconnected');
-  const name = !current && blocking > 0
-    ? t('rail.cell.withCount', {
-      name: t('rail.community.tile', { name: label, state }),
-      count: t('rail.cell.blocking', { count: blocking }),
-    })
-    : t('rail.community.tile', { name: label, state });
+  const state = communityState(t, entry.signedOut, connected);
+  const offline = !connected && !entry.signedOut;
+  const turnText = current || !connected || !turns ? null
+    : turns === 'unknown' ? t('rail.community.turnsUnknown')
+      : turns.count > 0 ? t('rail.community.turns', { count: `${turns.count}${turns.more ? '+' : ''}` }) : null;
+  const name = [t('rail.community.tile', { name: label, state }), turnText].filter(Boolean).join(', ');
   return (
-    <button
-      type="button"
-      role="menuitem"
-      data-testid={`community-tile-${entry.id}`}
-      data-current={current ? 'true' : undefined}
-      aria-current={current ? 'true' : undefined}
-      aria-label={name}
-      aria-keyshortcuts={shortcut ? shortcut.replace('⌥⌘', 'Alt+Meta+') : undefined}
-      onClick={onSelect}
-      className={`flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left ${FOCUS_RING}
-        ${current ? 'bg-surface-hover' : 'hover:bg-surface-hover focus:bg-surface-hover'}`}
-    >
-      <span
-        aria-hidden="true"
-        className={`flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-lg text-meta font-bold
-          ${current ? 'bg-accent text-fg-on-strong' : 'bg-surface-sunken text-fg-muted'}`}
+    <div className={`flex items-center gap-2 rounded-row pr-2 ${current ? 'bg-state-active-surface' : 'hover:bg-surface-hover focus-within:bg-surface-hover'}`}>
+      <button
+        type="button"
+        role="menuitem"
+        data-testid={`community-tile-${entry.id}`}
+        data-current={current ? 'true' : undefined}
+        aria-current={current ? 'true' : undefined}
+        aria-label={name}
+        aria-keyshortcuts={shortcut ? shortcut.replace('⌥⌘', 'Alt+Meta+') : undefined}
+        onClick={onSelect}
+        className={`flex min-w-0 flex-1 items-center gap-2.5 rounded-row px-2 py-1.5 text-left ${FOCUS_RING}`}
       >
-        {iconUrl
-          ? <img src={iconUrl} alt="" data-testid={`community-row-icon-${entry.id}`} className="h-full w-full object-cover" />
-          : initialOf(label)}
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-body font-medium text-fg">{label}</span>
-        {host && host !== label && <span className="block truncate text-meta text-fg-subtle">{host}</span>}
-      </span>
-      {!connected
-        ? <span data-testid={`community-offline-${entry.id}`} className="shrink-0 whitespace-nowrap text-meta text-danger">{state}</span>
-        : !current && blocking > 0 && (
+        <span
+          aria-hidden="true"
+          className={`flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-card text-meta font-semibold
+            ${iconUrl ? '' : current ? 'bg-accent text-fg-on-strong' : 'bg-surface-sunken text-fg-muted'}`}
+        >
+          {iconUrl
+            ? <img src={iconUrl} alt="" data-testid={`community-row-icon-${entry.id}`} className="h-full w-full object-cover" />
+            : initialOf(label)}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-body font-semibold text-fg">{label}</span>
+          {offline
+            ? <span className="block text-meta text-danger"><span aria-hidden="true" className="font-bold">! </span><span data-testid={`community-offline-${entry.id}`}>{state}</span></span>
+            : (host || turnText) && (
+              <span className="block truncate text-meta text-fg-muted">
+                {host}
+                {turnText && <span data-testid={`community-turns-${entry.id}`}>{host ? ' · ' : ''}{turnText}</span>}
+              </span>
+            )}
+        </span>
+        {entry.signedOut && (
           <span
-            aria-hidden="true"
-            data-testid={`community-count-${entry.id}`}
-            className="shrink-0 rounded-full bg-accent px-1.5 text-meta font-bold text-fg-on-strong"
+            data-testid={`community-signed-out-${entry.id}`}
+            className="shrink-0 whitespace-nowrap rounded-card border border-warning-border bg-warning-surface px-1.5 text-meta font-semibold text-warning"
           >
-            {blocking}
+            {state}
           </span>
         )}
-      {shortcut && <span aria-hidden="true" className="shrink-0 whitespace-nowrap font-mono text-meta text-fg-subtle">{shortcut}</span>}
-    </button>
+        {current && !offline && !entry.signedOut
+          ? <span aria-hidden="true" className="shrink-0 whitespace-nowrap text-meta text-fg-muted">{t('rail.community.here')}</span>
+          : !current && !offline && shortcut && <span aria-hidden="true" className="shrink-0 whitespace-nowrap text-meta text-fg-muted">{shortcut}</span>}
+      </button>
+      {offline && (
+        <button
+          type="button"
+          role="menuitem"
+          data-testid={`community-reconnect-${entry.id}`}
+          aria-label={t('rail.community.reconnectFor', { name: label })}
+          aria-disabled={reconnecting || undefined}
+          onClick={reconnect}
+          className={`shrink-0 rounded-row border border-border-strong bg-surface-raised px-2.5 py-1 text-meta font-semibold hover:bg-surface-hover ${reconnecting ? 'text-fg-subtle' : 'text-fg'} ${FOCUS_RING}`}
+        >
+          {t(reconnecting ? 'rail.community.reconnecting' : 'rail.community.reconnect')}
+        </button>
+      )}
+    </div>
   );
 }

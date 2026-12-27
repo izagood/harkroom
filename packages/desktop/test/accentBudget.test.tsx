@@ -78,7 +78,7 @@ describe('회수한 자리가 되돌아가지 않는다', () => {
    * 내가 단 칩과 남이 단 칩이 실사용에서 안 갈렸다. 구별이 면 한 단계
    * (`bg-surface-sunken` vs `bg-surface`)와 굵기뿐이어서, 칩이 본문 아래 작게 붙어
    * 있으면 내가 누른 것인지 알아보려고 **눌러 보게 된다** — 그리고 누르면 취소된다.
-   * 요청자(jaebin)가 그 자리에 테두리 강조를 달라고 지목했다.
+   * 요청자(alice)가 그 자리에 테두리 강조를 달라고 지목했다.
    *
    * 예산이 지키려던 것은 **그대로 지킨다.** `#488 B2` 가 회수한 것은 강조로 *채운 면*과
    * *강조색 글자* 아홉 군데였고 그 둘은 여기서 계속 막는다. 선은 다른 축이다 —
@@ -112,7 +112,7 @@ describe('회수한 자리가 되돌아가지 않는다', () => {
   it('멘션 칩은 강조색을 쓰지 않는다 — 링크는 예외다', () => {
     const src = read('components/MessageBody.tsx');
     // 멘션 칩을 만드는 자리(`isGroup` 삼항)에 accent 가 없어야 한다.
-    const chip = src.slice(src.indexOf('const className = `rounded px-0.5'));
+    const chip = src.slice(src.indexOf('const className = `rounded-sm px-0.5'));
     expect(chip.slice(0, 300)).not.toContain('accent');
   });
 
@@ -151,9 +151,9 @@ describe('컴포넌트 갤러리 — 강조 카드는 하나뿐이다', () => {
     'a-codex': acc('a-codex', 'codex', 'agent'),
   };
 
-  /** 강조 배경(`bg-accent-surface`)을 입은 카드 수. 이 화면의 강조 예산이 곧 이 숫자다. */
+  /** 강조 테두리(`border-state-turn`)을 입은 카드 수. 이 화면의 강조 예산이 곧 이 숫자다. */
   const accentCards = (): number =>
-    document.querySelectorAll('[data-testid="ask-card"].bg-accent-surface').length;
+    document.querySelectorAll('[data-testid="ask-card"].border-state-turn').length;
 
   for (const [label, accounts] of [
     ['에이전트 없음', {}],
@@ -175,7 +175,7 @@ describe('컴포넌트 갤러리 — 강조 카드는 하나뿐이다', () => {
       const cards = screen.getAllByTestId('ask-card');
       expect(cards.map((c) => c.dataset.forMe)).toEqual(['true', 'false', 'true']);
       // 강조를 받는 유일한 카드는 **첫째**(나에게 왔고 아직 안 답한 것)다.
-      expect(cards[0]!.className).toContain('bg-accent-surface');
+      expect(cards[0]!.className).toContain('border-state-turn');
       // 남에게 간 것은 무채색이고 **누를 수 없다**(규칙 04) — 색만 맞고 눌리면 반쪽이다.
       expect(cards[1]!.className).toContain('bg-surface-agent');
       expect(cards[1]!.querySelectorAll('button:not([disabled])')).toHaveLength(0);

@@ -215,7 +215,7 @@ describe('#145 인라인 선정 규칙과 접근성 이름', () => {
 });
 
 /**
- * **누가 달았는지 호버로 보여 준다**(2026-09-09, 요청자 jaebin).
+ * **누가 달았는지 호버로 보여 준다**(2026-09-09, 요청자 alice).
  *
  * 그 전까지 칩에는 이모지와 수만 있었다 — `👀 1` 을 보고도 그 1 이 누구인지 알 방법이
  * 화면에 없었다. `👀`·`💬` 는 에이전트가 상태 신호로 쓰는 것이라 특히 아팠다:
@@ -303,7 +303,7 @@ describe('리액션을 단 사람을 호버로 보여 준다', () => {
 });
 
 /**
- * **내가 단 것은 테두리로도 가른다**(2026-09-09, 요청자 jaebin).
+ * **내가 단 것은 테두리로도 가른다**(2026-09-09, 요청자 alice).
  *
  * 앞판은 면 한 단계(`bg-surface-sunken` vs `bg-surface`)와 굵기로만 갈랐는데, 실사용에서
  * 그 구별이 안 읽혔다 — 내가 눌렀는지 알아보려고 눌러 보게 되고, 누르면 취소된다.
@@ -370,13 +370,16 @@ describe('리액션 말풍선 (2026-09-29, Slack 본)', () => {
     expect(screen.queryByTestId('reaction-tooltip')).toBeNull();
   });
 
-  it('내가 누른 칩이면 제거 안내가 앞에 붙는다', async () => {
+  it('내가 누른 칩이면 제거 안내가 문장 **뒤**에 괄호 없이 붙는다', async () => {
     fakeController();
     render(<MessageItem message={withReactions([{ emoji: '🎉', accountIds: ['u1'] }])} />);
 
     fireEvent.mouseEnter(screen.getByTestId('reaction-🎉'));
     const tip = await screen.findByTestId('reaction-tooltip');
-    expect(within(tip).getByTestId('reaction-tooltip-hint').textContent).toContain('(click to remove)');
-    expect(tip.textContent).toContain('You reacted with 🎉');
+    const hint = within(tip).getByTestId('reaction-tooltip-hint');
+    expect(hint.textContent).toBe('Click to remove');
+    // 읽는 순서: 누가 달았는지가 먼저, 안내가 뒤(designer — 괄호가 맨 앞에 오던 것).
+    expect(tip.textContent!.indexOf('You reacted with 🎉')).toBeLessThan(tip.textContent!.indexOf('Click to remove'));
+    expect(tip.textContent).not.toContain('(');
   });
 });

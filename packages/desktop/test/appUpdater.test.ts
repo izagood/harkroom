@@ -179,6 +179,41 @@ describe('릴리즈 워크플로(release.yml)', () => {
     }
   });
 
+  /**
+   * ## Linux 데스크톱(AppImage·deb)은 macOS 공개를 막지 않는다
+   *
+   * `linux-desktop` 이 실패해도 `.dmg` 는 나가야 한다. `finalize` 가 그 잡을 `needs` 에 두면서
+   * `if:` 를 빼면 암묵 `success()` 가 되어 Linux 실패 하나로 macOS 릴리즈까지 서 버린다.
+   * 거꾸로 `latest.json` 의 `linux-x86_64` 는 그 잡이 초록일 때만 붙어야 한다 — 없는 AppImage 를
+   * 가리키면 이미 깔린 Linux 앱이 받다 실패한다.
+   *
+   * **되돌려 RED**: `if:` 를 지우거나, `linux-x86_64` 를 결과와 상관없이 붙이면 빨개진다.
+   */
+  it('linux-desktop 은 finalize 를 막지 않고, 초록일 때만 linux-x86_64 를 싣는다', () => {
+    const fin = workflow.slice(workflow.indexOf('\n  finalize:'), workflow.indexOf('\n  cleanup:'));
+    expect(fin).toMatch(/needs: \[prepare, build, linux-desktop\]/);
+    expect(fin).toContain("if: ${{ !cancelled() && needs.build.result == 'success' }}");
+    expect(fin).toContain('LINUX_RESULT: ${{ needs.linux-desktop.result }}');
+    const gate = fin.indexOf('if [ "$LINUX_RESULT" = "success" ]; then');
+    const key = fin.indexOf('"linux-x86_64": {signature: $sig, url: $url}');
+    expect(gate, 'linux-x86_64 를 결과로 가르는 자리가 없다').toBeGreaterThan(-1);
+    expect(key).toBeGreaterThan(gate);
+    expect(key).toBeLessThan(fin.indexOf('\n          else', gate));
+    // darwin 항목은 그대로 늘 싣는다.
+    expect(fin).toContain('{"darwin-aarch64": {signature: $sig, url: $url}}');
+  });
+
+  it('linux-desktop 은 AppImage 서명까지 확인하고 올린다', () => {
+    const job = workflow.slice(workflow.indexOf('\n  linux-desktop:'), workflow.indexOf('\n  linux-operator:'));
+    expect(job, 'linux-desktop 잡이 없다').not.toBe('');
+    expect(job).toContain('runs-on: ubuntu-24.04');
+    expect(job).toContain('TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}');
+    expect(job).toContain('"$appimage.sig"');
+    expect(job).toMatch(/gh release upload[\s\S]*"\$APPIMAGE\.sig"[\s\S]*--repo "\$GITHUB_REPOSITORY"/);
+    // deb 은 수동 갱신이다 — updater 키를 따로 두지 않는다.
+    expect(workflow).not.toContain('linux-x86_64-deb"');
+  });
+
   it('공증 뒤에 updater 산출물을 다시 만든다', () => {
     // **`- name:` 으로 짚는다.** 그냥 문구를 찾으면 이 파일 위쪽 설명 주석이 먼저
     // 걸려서, 실제 단계가 어디 있든 통과해 버린다(이 회귀선을 처음 쓸 때 실제로
@@ -255,10 +290,55 @@ describe('PR 검증 빌드(ci.yml)는 서명 키를 요구하지 않는다', () 
     // #441: 사이드카가 빌드보다 먼저다
     expect(ci).toContain('build:sidecar');
     expect(ci.indexOf('build:sidecar')).toBeLessThan(ci.indexOf('tauri build'));
-    // #441: 번들 안에 사이드카 둘이 들어갔는지 본다
+    // #441: 번들 안에 사이드카 둘(Rust 오퍼레이터·Rust 러너)이 들어갔는지 본다
     expect(ci).toContain('Contents/MacOS/harkroom-runner');
     expect(ci).toContain('Contents/MacOS/harkroom-operator');
-    // #470: node-pty 는 Resources 에 있고, 번들에 링크를 만들지 않는다
-    expect(ci).toContain('Contents/Resources/node_modules/node-pty');
+    // Node 러너와 그 node-pty 는 번들에 없어야 한다 — CI 가 「없음」을 본다
+    expect(ci).toContain('Contents/Resources/node_modules');
+  });
+});
+
+/**
+ * Stable 채널의 매니페스트는 `promote.yml` 이 돌려 쓰는 `stable` 릴리즈에 둔다. 그 릴리즈가
+ * 보통 릴리즈가 되면 GitHub 의 `releases/latest` 가 그쪽으로 넘어가 **Ludicrous 업데이터가
+ * Stable 판을 읽는다** — 사람 눈에는 아무 일도 없어 보이고, 최신 판을 고른 사람만 조용히 뒤처진다.
+ */
+describe('Stable 승격 워크플로(promote.yml)', () => {
+  const promote = readFileSync(resolve(process.cwd(), '../../.github/workflows/promote.yml'), 'utf8');
+
+  it('stable 릴리즈는 prerelease 이고 latest 가 되지 않는다', () => {
+    expect(promote).toContain('--prerelease --latest=false');
+    expect(promote).toContain('-F prerelease=true -f make_latest=false');
+  });
+
+  it('다시 굽거나 서명하지 않고 원본 판의 latest.json 을 옮긴다', () => {
+    expect(promote).toMatch(/gh release download "\$TAG"[\s\S]*--pattern latest\.json/);
+    expect(promote).toMatch(/gh release upload "\$CHANNEL_TAG" "\$RUNNER_TEMP\/manifest\/latest\.json"/);
+    expect(promote).not.toContain('TAURI_SIGNING_PRIVATE_KEY');
+  });
+
+  /**
+   * `stable` 릴리즈가 있는데 매니페스트를 못 읽으면 "첫 승격"처럼 보여 되돌림 막기를 건너뛰었다
+   * (#1468 security n1). 판을 못 읽으면 서고, `allow_older=true` 로만 지나간다.
+   */
+  it('stable 릴리즈의 판을 못 읽으면 allow_older 없이는 선다', () => {
+    expect(promote).toMatch(/if ! \[\[ "\$current" =~ \^\[0-9\]\+/);
+    expect(promote).toMatch(/if \[ "\$ALLOW_OLDER" != "true" \]; then\n\s+echo "::error::\$CHANNEL_TAG 릴리즈는 있는데/);
+  });
+
+  /** 404 가 아닌 실패(5xx·속도 제한)를 "릴리즈 없음 = 첫 승격"으로 읽지 않는다(#1529 security n2). */
+  it('stable 릴리즈 조회가 404 가 아닌 이유로 실패하면 선다', () => {
+    expect(promote).toMatch(/elif ! grep -q "HTTP 404" "\$RUNNER_TEMP\/stable-lookup\.err"; then\n[^\n]*\n[^\n]*\n\s+exit 1/);
+  });
+
+  /** 매니페스트 원문을 워크플로 명령 줄에 그대로 싣지 않는다(#1529 security n1). */
+  it('오류 줄에 싣는 판 원문은 줄바꿈을 없애고 40자로 자른다', () => {
+    expect(promote).toContain('shown="${shown:0:40}"');
+    expect(promote).toContain("('${shown}')");
+    expect(promote).not.toContain("('${current}')");
+  });
+
+  it('승격만 바꾼 머지는 앱 릴리즈를 돌리지 않는다', () => {
+    expect(workflow).toContain("- '.github/workflows/promote.yml'");
   });
 });

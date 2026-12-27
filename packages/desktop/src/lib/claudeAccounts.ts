@@ -15,6 +15,8 @@
  * 표면 부재 판정(`hasTauri`)도 두 가지가 된다.
  */
 import type { ClaudePoolsConfig } from '@harkroom/shared/claudePools';
+import { runnerExitReason, type RunnerExitReason } from '@harkroom/shared';
+import { withCommunity } from './operatorCommunity';
 // **사용량 타입은 베끼지 않는다.** 아래 `ClaudeAccountsSnapshot` 은 데몬의 선언을 손으로
 // 베낀 것인데(이 파일이 생긴 순서 때문이다) 그 결과 필드가 늘면 두 곳을 고쳐야 한다.
 // 새 말은 프로토콜의 한 벌을 그대로 쓴다.
@@ -29,6 +31,11 @@ export interface ClaudeAuthStatus {
   accountId?: string;
   subscriptionType?: string;
   authMethod?: string;
+  /**
+   * 로그인 흔적을 파일로 볼 수 없는 하네스(omp, H11c). `loggedIn` 은 폴더 있음만 본 값이라 화면은
+   * 「로그인됨」 대신 「로그인 확인 못 함」으로 보인다. 옛 데몬·다른 하네스는 싣지 않는다.
+   */
+  marker?: 'unknown';
 }
 
 export interface ClaudeAccountView {
@@ -39,6 +46,12 @@ export interface ClaudeAccountView {
    * (2026-10-01). 있으면 화면이 "승인 필요"와 [터미널 열기]를 보인다. 옛 데몬은 싣지 않는다.
    */
   attention?: { atMs: number };
+  /**
+   * 러너가 이 계정의 턴을 **하네스 로그인 실패**로 넘겼다(2026-10-15, operator #1386). `status.loggedIn` 은
+   * Keychain 항목의 존재만 봐서 만료 계정도 참이다 — 이것이 그 빈틈을 메운다. 그 계정으로 턴이 성공하거나
+   * 다시 로그인하면 사라진다. 옛 데몬은 싣지 않는다.
+   */
+  authFailure?: { atMs: number };
 }
 
 export interface ClaudePoolView {
@@ -51,9 +64,18 @@ export interface ClaudeAccountsSnapshot {
   /** `flat` = `pools.json` 이 없다. 그때 `pools` 는 이름이 빈 풀 하나다. */
   mode: 'flat' | 'pools';
   defaultPool: string | null;
-  agents: Record<string, string>;
+  /**
+   * 에이전트 id → 풀 순서(2026-10-15 풀 n개). 옛 데몬은 풀 이름 하나(문자열)를 싣는다 — 읽을 때는
+   * `agentPoolsOf` 를 거친다.
+   */
+  agents: Record<string, string[]>;
   /** 풀별 배정 기준(`pools.json` 의 `assign`). 옛 데몬은 싣지 않는다 — 없으면 기본값이다. */
   assign?: NonNullable<ClaudePoolsConfig['assign']>;
+  /**
+   * 풀별 계정 순서(`pools.json` 의 `order`). `pools[].accounts` 는 이름순이다. 칩 ②(2026-11-12) 전 오퍼레이터는
+   * 싣지 않는다 — 없으면 이름순으로 본다.
+   */
+  order?: Record<string, string[]>;
   pools: ClaudePoolView[];
   /** 풀 모드인데 뿌리에 남은 평평한 계정. UI 가 이전을 안내하는 근거다. */
   strays: string[];
@@ -98,7 +120,7 @@ function call(cmd: string, args?: Record<string, unknown>): Promise<unknown> {
     // `hasClaudeAccountsSurface` 로 **먼저** 알아야 하는 사실이고, 여기까지 왔다면 배선 결함이다.
     return Promise.reject(new Error('이 빌드에는 Tauri 표면이 없다 — 계정 풀을 다룰 수 없다'));
   }
-  return invoke(cmd, args);
+  return invoke(cmd, withCommunity(args));
 }
 
 export function listClaudeAccounts(): Promise<ClaudeAccountsSnapshot> {
@@ -238,13 +260,97 @@ export async function listenClaudeLogin(
  * 스냅샷을 그대로 실어 보내는 것이 바로 위 문단이 말한 '조용히 날아가는' 경로다.
  */
 export async function assignAgentPool(agentId: string, pool: string): Promise<void> {
+  await assignAgentPools(agentId, pool === '' ? [] : [pool]);
+}
+
+/**
+ * 에이전트의 **풀 순서**를 통째로 바꾼다(2026-10-15 풀 n개). 빈 목록이면 배정을 지운다(= 기본 풀).
+ * 병합 규율은 위 `assignAgentPool` 과 같다 — 스냅샷을 매번 다시 읽어 기본 풀·순서를 같이 싣는다.
+ */
+export function assignAgentPools(agentId: string, pools: readonly string[]): Promise<void> {
+  const next = [...pools];
+  // **한 번에 하나씩, 부른 순서대로**(풀 n개 후속 f4). 이 쓰기는 읽고-고치고-쓰기다 — ↑↓ 를 빠르게
+  // 누르면 두 쓰기가 같은 스냅샷을 읽고 엇갈려 끝나, 늦게 끝난 **앞** 쓰기가 마지막 순서를 덮는다.
+  // 줄을 세우면 각 쓰기는 앞 쓰기가 끝난 뒤의 스냅샷을 읽고, 마지막에 부른 순서가 남는다.
+  // 앞 쓰기가 실패해도 줄은 이어진다(그 실패는 그 호출자에게만 간다).
+  const run = assignQueue.then(() => writeAgentPools(agentId, next));
+  assignQueue = run.catch(() => {});
+  return run;
+}
+
+/** `assignAgentPools` 의 줄. 모듈 하나에 하나 — 웹뷰 안의 모든 배정 쓰기가 이 줄을 지난다. */
+let assignQueue: Promise<void> = Promise.resolve();
+
+async function writeAgentPools(agentId: string, pools: readonly string[]): Promise<void> {
   const snap = await listClaudeAccounts();
   const order: Record<string, string[]> = {};
   for (const p of snap.pools) if (p.name) order[p.name] = p.accounts.map((a) => a.name);
-  const agents = { ...snap.agents };
-  // 빈 문자열은 이름 문법(`CLAUDE_POOL_NAME_PATTERN`)에 걸려 데몬이 거절한다 —
-  // **키를 지우는 것**이 "기본 풀 사용"의 유일한 표현이다.
-  if (pool === '') delete agents[agentId];
-  else agents[agentId] = pool;
+  const agents: Record<string, string[]> = {};
+  for (const id of Object.keys(snap.agents)) agents[id] = agentPoolsOf(snap, id);
+  // 빈 목록은 데몬이 "이름이 떨어져 나갔다"로 거절한다 — **키를 지우는 것**이 "기본 풀 사용"의
+  // 유일한 표현이다.
+  if (!pools.length) delete agents[agentId];
+  else agents[agentId] = [...pools];
   await configureClaudeAccounts({ defaultPool: snap.defaultPool, order, agents });
+}
+
+/** 이 에이전트의 풀 순서. 옛 데몬의 문자열 하나는 길이 1 목록이다. 배정이 없으면 빈 목록. */
+export function agentPoolsOf(snap: Pick<ClaudeAccountsSnapshot, 'agents'>, agentId: string): string[] {
+  const v: unknown = snap.agents[agentId];
+  if (Array.isArray(v)) return v.filter((p): p is string => typeof p === 'string');
+  return typeof v === 'string' && v ? [v] : [];
+}
+
+
+/** Rust 가 쓰는 러너 종료 이벤트 이름. `main.rs::RUNNER_EXIT_EVENT` 와 **같은 값**이어야 한다. */
+export const RUNNER_EXIT_EVENT = 'harkroom://runner-exit';
+
+/** 러너 종료 — 화면이 쓰는 것만. **로그 꼬리 원문은 싣지 않는다**(사유 이름만, security ③ 조건). */
+export interface RunnerExitNotice {
+  agentId: string;
+  code: number | null;
+  reason: RunnerExitReason | null;
+}
+
+/**
+ * 이 맥 오퍼레이터가 띄운 러너의 종료를 듣는다(2026-10-15, 로그인 끊김 경고 S2). 반환값은 해제 함수다.
+ *
+ * 이벤트는 오퍼레이터 `broadcastRunnerExit` → Rust `runner_exit_emitter` 로 이미 올라오고 있었다 — 옛
+ * `listenRunnerExit` 이 지워진 뒤 아무도 안 들었다. 사유는 shared `runnerExitReason` 한 곳에서 가리고
+ * **꼬리 줄은 여기서 버린다** — 화면 어디에도 원문이 닿지 않게. 이 맥 오퍼레이터의 러너뿐이라 다른 기기·
+ * 다른 오퍼레이터의 에이전트는 섞이지 않는다. 표면이 없으면 아무것도 안 하는 해제 함수(`listenClaudeLogin` 과 같다).
+ */
+export async function listenRunnerExit(cb: (e: RunnerExitNotice) => void): Promise<() => void> {
+  const api = internals();
+  if (typeof api?.invoke !== 'function' || typeof api.transformCallback !== 'function') {
+    return () => undefined;
+  }
+  const invoke = api.invoke;
+  const handlerId = api.transformCallback((payload) => {
+    const body = (payload as { payload?: unknown })?.payload as
+      { agentId?: unknown; code?: unknown; tailLines?: unknown } | undefined;
+    if (!body || typeof body.agentId !== 'string') return;
+    const tail = Array.isArray(body.tailLines) ? body.tailLines.filter((l): l is string => typeof l === 'string') : [];
+    cb({ agentId: body.agentId, code: typeof body.code === 'number' ? body.code : null, reason: runnerExitReason(tail) });
+  });
+  const eventId = await invoke('plugin:event|listen', {
+    event: RUNNER_EXIT_EVENT,
+    target: { kind: 'Any' },
+    handler: handlerId,
+  });
+  return () => {
+    void invoke('plugin:event|unlisten', { event: RUNNER_EXIT_EVENT, eventId });
+  };
+}
+
+/**
+ * 전역 경고 카드의 [다시 로그인] 이 설정 › Claude 계정에 넘기는 부탁(2026-10-15). 설정 화면이 목록을 읽은 뒤
+ * 한 번 꺼내 그 계정의 다시 로그인 확인창을 연다. 화면 사이 한 번 건네는 값이라 스토어에 두지 않는다.
+ */
+let reauthRequest: { pool: string; account: string } | null = null;
+export function requestClaudeReauth(pool: string, account: string): void { reauthRequest = { pool, account }; }
+export function takeClaudeReauthRequest(): { pool: string; account: string } | null {
+  const r = reauthRequest;
+  reauthRequest = null;
+  return r;
 }

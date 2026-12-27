@@ -19,15 +19,14 @@ const agentView = (id: string, handle: string, over: Partial<AgentView> = {}): A
   id, handle, displayName: handle, kind: 'agent', isAdmin: false, role: 'member', assignment: null, invokeScope: 'community', credentialScope: 'none', invokers: [], delegates: [], mcpServers: [],
   instructions: '', harness: 'claude-code', model: null, effort: null, workingDir: null,
   mentionPermission: 'auto', ownerAccountId: ME, disabled: false, deleted: false, runnerVersion: null,
-  claudeLane: null,
   stopRequestedAt: null, stopAckedAt: null, lastTurnAt: null,
   status: 'available', statusText: null, avatarAttachmentId: null, ...over,
 });
 
-/** 이 에이전트를 돌리는 오퍼레이터 — 러너 버전의 비교 기준이다(`runnerVersions.ts`). */
+/** 이 러너를 띄운 오퍼레이터 — 러너 버전의 비교 기준이다(`runnerVersions.ts`). */
 const OP = 'op-mac';
-const assignedTo = (operatorId = OP): Partial<AgentView> => ({
-  assignment: { agentId: MINE, operatorId, assignedBy: ME, assignedAt: '2026-09-21T00:00:00Z' },
+const ranOn = (runnerVersion: string, operatorId = OP): Partial<AgentView> => ({
+  runnerVersion, runnerDevices: [{ operatorId, version: runnerVersion }],
 });
 
 const fakeController = (agents: AgentView[] = [], operatorVersion: string | null = '0.1.15') => {
@@ -46,14 +45,14 @@ const fakeController = (agents: AgentView[] = [], operatorVersion: string | null
 const setup = (isAdmin = false) => {
   useAppStore.getState().reset();
   useAppStore.getState().set({
-    me: acc(ME, 'jaebin', 'human', isAdmin),
+    me: acc(ME, 'alice', 'human', isAdmin),
     connected: true,
     online: [MINE],
     // 보는 앱의 버전. **판정 기준이 아니다** — 기준은 오퍼레이터다. 일부러 러너보다 낡은 값을
     // 둔다: 이 값이 판정에 새어 들면 아래 "앱보다 새 러너" 시험이 빨개진다.
     appVersion: '0.1.0',
     accounts: {
-      [ME]: acc(ME, 'jaebin', 'human', isAdmin),
+      [ME]: acc(ME, 'alice', 'human', isAdmin),
       [MINE]: acc(MINE, 'mine', 'agent', false, { ownerAccountId: ME }),
       [THEIRS]: acc(THEIRS, 'theirs', 'agent', false, { ownerAccountId: 'someone-else' }),
     },
@@ -71,7 +70,7 @@ describe('Profile — 사람과 에이전트가 같은 틀', () => {
   it('사람은 사람이라고 말한다', () => {
     fakeController();
     render(<Profile accountId={ME} onClose={vi.fn()} />);
-    const dialog = screen.getByRole('dialog', { name: 'jaebin 프로필' });
+    const dialog = screen.getByRole('dialog', { name: 'alice 프로필' });
     expect(dialog.textContent).toContain('사람');
     // 사람에게는 연결·하네스 행이 없다 — 없는 것에 자리를 주지 않는다.
     expect(dialog.textContent).not.toContain('하네스');
@@ -83,7 +82,7 @@ describe('Profile — 사람과 에이전트가 같은 틀', () => {
     const dialog = screen.getByRole('dialog', { name: 'mine 프로필' });
     expect(dialog.textContent).toContain('에이전트');
     expect(dialog.textContent).toContain('온라인');
-    expect(dialog.textContent).toContain('@jaebin'); // 소유자
+    expect(dialog.textContent).toContain('@alice'); // 소유자
   });
 
   it('생존을 모르면 모른다고 말한다 — 소켓이 끊긴 것과 죽은 것은 다르다', () => {
@@ -171,7 +170,7 @@ describe('Profile — 러너 버전', () => {
   // 재기동 버튼은 사라졌다(스펙 2026-09-20 §2): 러너를 갈아 띄우는 것은 그 러너를 돌리는
   // 오퍼레이터의 일이다. 남는 것은 **사실** — 뒤처졌는지는 사람이 여전히 알아야 한다.
   it('러너가 자기 오퍼레이터보다 뒤처졌으면 그렇게 말한다 — 버튼은 없다', async () => {
-    fakeController([agentView(MINE, 'mine', { runnerVersion: '0.1.6', ...assignedTo() })]);
+    fakeController([agentView(MINE, 'mine', ranOn('0.1.6'))]);
     live(MINE);
     render(<Profile accountId={MINE} onClose={vi.fn()} />);
 
@@ -183,7 +182,7 @@ describe('Profile — 러너 버전', () => {
 
   /** **이번 버그의 회귀선**(2026-09-29) — 보는 앱(0.1.0)보다 새 러너가 뒤처짐으로 뜨던 것. */
   it('러너가 보는 앱보다 새것이어도 오퍼레이터와 같으면 뒤처졌다고 하지 않는다', async () => {
-    fakeController([agentView(MINE, 'mine', { runnerVersion: '0.1.15', ...assignedTo() })]);
+    fakeController([agentView(MINE, 'mine', ranOn('0.1.15'))]);
     live(MINE);
     render(<Profile accountId={MINE} onClose={vi.fn()} />);
 
@@ -192,10 +191,14 @@ describe('Profile — 러너 버전', () => {
     expect(dialog.textContent).not.toContain('뒤처진');
   });
 
-  it('오퍼레이터 버전을 모르면(미배정·버전 없음) 뒤처졌다고 하지 않는다 — 앱 버전으로 물러서지 않는다', async () => {
+  it('오퍼레이터 버전을 모르면(띄운 기기 모름·버전 없음) 뒤처졌다고 하지 않는다 — 앱 버전으로 물러서지 않는다', async () => {
     for (const [agent, operatorVersion] of [
-      [agentView(MINE, 'mine', { runnerVersion: '0.1.6' }), '0.1.15'],
-      [agentView(MINE, 'mine', { runnerVersion: '0.1.6', ...assignedTo() }), null],
+      // 옛 서버 — 띄운 기기를 모른다. 배정된 기기로 물러서지 않는다.
+      [agentView(MINE, 'mine', {
+        runnerVersion: '0.1.6',
+        assignment: { agentId: MINE, operatorId: OP, assignedBy: ME, assignedAt: '2026-09-21T00:00:00Z' },
+      }), '0.1.15'],
+      [agentView(MINE, 'mine', ranOn('0.1.6')), null],
     ] as const) {
       fakeController([agent], operatorVersion);
       live(MINE);
@@ -209,7 +212,7 @@ describe('Profile — 러너 버전', () => {
   });
 
   it('버전을 모르면 뒤처졌다고 하지 않는다 — 모르는 것을 단정하지 않는다', async () => {
-    fakeController([agentView(MINE, 'mine', { runnerVersion: 'unknown', ...assignedTo() })]);
+    fakeController([agentView(MINE, 'mine', ranOn('unknown'))]);
     live(MINE);
     render(<Profile accountId={MINE} onClose={vi.fn()} />);
 

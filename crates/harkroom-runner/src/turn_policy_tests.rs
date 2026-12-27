@@ -1,0 +1,432 @@
+use super::*;
+use crate::mention_turn_parts::StallScreen;
+use crate::thread_model::{AxisSource, TurnModel, TurnModelSource};
+
+fn marks(api: Option<&str>) -> FailureMarks {
+    FailureMarks {
+        harness_api_error: api.map(str::to_string),
+        ..FailureMarks::default()
+    }
+}
+
+fn err(api: Option<&str>) -> AttemptError {
+    AttemptError {
+        message: "턴이 실패했다".into(),
+        marks: marks(api),
+        ..AttemptError::default()
+    }
+}
+
+#[test]
+fn quota_text_with_reset_stops_at_line_end_or_esc() {
+    assert_eq!(
+        quota_from_text("You've hit your session limit · resets 4:10pm (Asia/Seoul)\x1b[0m"),
+        Some(Some("4:10pm (Asia/Seoul)".to_string()))
+    );
+    assert_eq!(quota_from_text("You’ve hit your usage limit"), Some(None));
+    assert_eq!(quota_from_text("hit a wall"), None);
+}
+
+/// 시각 뒤에 덧붙은 말(`· out of usage credits`)은 시각이 아니다 — 잘라야 풀림 시각을 읽는다(2026-12-09 실측 문구).
+#[test]
+fn quota_text_drops_the_tail_after_the_reset_time() {
+    let text = "You've hit your limit · resets 3pm (Asia/Seoul) · out of usage credits";
+    assert_eq!(
+        quota_from_text(text),
+        Some(Some("3pm (Asia/Seoul)".to_string()))
+    );
+    assert_eq!(
+        quota_from_text("You've hit your limit · resets 3pm (Asia/Seoul) • out of usage credits"),
+        Some(Some("3pm (Asia/Seoul)".to_string()))
+    );
+    let at = quota_from_text(text).flatten().unwrap();
+    // IANA 시간대(Asia/Seoul)는 OS zoneinfo 로 읽는다 — Windows 에는 그 파일이 없어 아직 못 읽는다(후속, UTC 만 읽힘).
+    #[cfg(unix)]
+    assert!(
+        harkroom_accounts::reset_time::parse_reset(&at, 0.0).is_some(),
+        "잘린 시각은 파서가 읽는다"
+    );
+}
+
+/// 모델별 한도 문구도 한도 소진이다(2026-11-30 실측: Fable 을 다 쓴 계정에서 「그 밖의 실패」로 6번 되풀이).
+#[test]
+fn quota_text_names_a_model_limit() {
+    assert_eq!(
+        quota_from_text("You've hit your Fable limit · resets Dec 3 at 3pm (Asia/Seoul)"),
+        Some(Some("Dec 3 at 3pm (Asia/Seoul)".to_string()))
+    );
+    assert_eq!(
+        quota_from_text("You’ve hit your Opus 4.5 limit"),
+        Some(None)
+    );
+    assert_eq!(quota_from_text("You've hit your weekly limit"), Some(None));
+    assert_eq!(quota_from_text("You've hit your limit"), Some(None));
+    // 사이에 문장이 끼면 한도 문구가 아니다.
+    assert_eq!(
+        quota_from_text("you hit your head on the door and there is no speed limit"),
+        None
+    );
+    assert_eq!(quota_from_text("hit your stride"), None);
+}
+
+/// 정본 2026-09-16: 한도·자격증명은 하네스 기록의 API 오류 줄만 본다 — 화면 꼬리(사람 글이 에코됨)는 보지 않는다.
+#[test]
+fn quota_and_credential_ignore_tail() {
+    let mut e = err(None);
+    e.tail = "You've hit your session limit · authentication_error · Not logged in".into();
+    assert!(e.account_failure().is_none());
+    assert_eq!(e.attempt_end(), AttemptEnd::OtherErr);
+    assert!(matches!(e.into_turn_end(), TurnEnd::Other { .. }));
+}
+
+#[test]
+fn credential_patterns_match_without_whitespace() {
+    for s in [
+        "Could not resolve authentication method",
+        "invalid x-api-\nkey",
+        "authentication_error",
+        "Failed to authenticate: token",
+        "OAuth session expired and could not be refreshed",
+        "Not logged in · Please run /login",
+    ] {
+        assert!(harness_credential(&marks(Some(s))), "{s}");
+    }
+    assert!(!harness_credential(&marks(Some("overloaded_error"))));
+    let e = err(Some("Not logged in"));
+    assert_eq!(e.attempt_end(), AttemptEnd::Credential);
+    assert_eq!(
+        e.account_failure().unwrap().kind,
+        AccountFailureKind::Credential
+    );
+}
+
+#[test]
+fn quota_folds_with_reset_and_api_line() {
+    let e = err(Some("You've hit your session limit · resets 10:50pm"));
+    assert_eq!(e.account_failure().unwrap().kind, AccountFailureKind::Quota);
+    match e.into_turn_end() {
+        TurnEnd::Quota {
+            resets_at,
+            api_line,
+            marked,
+        } => {
+            assert!(!marked, "표지 답은 축 소진 뒤 run 이 싣는다");
+            assert_eq!(resets_at.as_deref(), Some("10:50pm"));
+            assert!(api_line.is_some());
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn not_delivered_maps_to_gate_or_timeout() {
+    let mut e = err(None);
+    e.not_delivered = Some(NotDelivered::Waiting);
+    assert_eq!(e.account_failure().unwrap().kind, AccountFailureKind::Gate);
+    assert_eq!(e.attempt_end(), AttemptEnd::Waiting);
+    e.not_delivered = Some(NotDelivered::Timeout);
+    assert_eq!(
+        e.account_failure().unwrap().kind,
+        AccountFailureKind::Timeout
+    );
+    assert_eq!(e.attempt_end(), AttemptEnd::OtherErr);
+}
+
+#[test]
+fn session_conflict_from_tail_even_when_front_cut() {
+    let mut e = err(None);
+    e.tail = "…42d8-0000 is already\n in use.".into();
+    assert!(matches!(e.into_turn_end(), TurnEnd::SessionConflict { .. }));
+}
+
+#[test]
+fn lane_code_folds_to_provider_lane() {
+    let mut e = err(None);
+    e.lane_code = Some("operator_unreachable".into());
+    match e.into_turn_end() {
+        TurnEnd::ProviderLane { code, recallable } => {
+            assert_eq!(code, "operator_unreachable");
+            assert_eq!(recallable, provider_lane_recallable("operator_unreachable"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+fn thread_model() -> TurnModel {
+    TurnModel {
+        model: Some("opus".into()),
+        effort: Some("max".into()),
+        source: TurnModelSource {
+            model: AxisSource::Thread,
+            effort: AxisSource::Thread,
+        },
+    }
+}
+
+/// 스레드 지정으로 돌았고 API 오류가 모델·effort 를 말할 때만 거절 — 일시 장애는 아니다.
+#[test]
+fn thread_model_rejected_needs_both_facts() {
+    let mut e = err(Some("invalid model: opus"));
+    e.marks.thread_model = Some(thread_model());
+    e.marks.harness_api_error_shown = Some("invalid model: opus".into());
+    match e.into_turn_end() {
+        TurnEnd::ThreadModelRejected { model, effort, .. } => {
+            assert_eq!(
+                (model.as_deref(), effort.as_deref()),
+                (Some("opus"), Some("max"))
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    let mut e = err(Some("overloaded_error"));
+    e.marks.thread_model = Some(thread_model());
+    assert!(matches!(e.into_turn_end(), TurnEnd::Other { .. }));
+    let e = err(Some("invalid model: opus"));
+    assert!(
+        matches!(e.into_turn_end(), TurnEnd::Other { .. }),
+        "지정 없이 돈 턴"
+    );
+    // `models` 같은 다른 낱말은 `model` 이 아니다(정본 `\bmodel\b`).
+    let mut e = err(Some("rate limit on models endpoint"));
+    e.marks.thread_model = Some(thread_model());
+    assert!(matches!(e.into_turn_end(), TurnEnd::Other { .. }));
+}
+
+#[test]
+fn stall_folds_with_screen() {
+    let mut e = err(None);
+    e.marks.stalled_ms = Some(600_000);
+    e.marks.stalled_screen = Some(StallScreen::Gate);
+    e.marks.stalled_screen_line = Some("> Allow?".into());
+    match e.into_turn_end() {
+        TurnEnd::Stall {
+            stall_ms,
+            screen,
+            screen_line,
+        } => {
+            assert_eq!(stall_ms, 600_000);
+            assert_eq!(screen.as_deref(), Some("gate"));
+            assert_eq!(screen_line.as_deref(), Some("> Allow?"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// 순서: 한도가 세션 충돌·lane·정지보다 먼저.
+#[test]
+fn quota_wins_over_everything() {
+    let mut e = err(Some("You've hit your session limit"));
+    e.tail = "is already in use".into();
+    e.lane_code = Some("lane_unset".into());
+    e.marks.stalled_ms = Some(1);
+    assert!(matches!(e.into_turn_end(), TurnEnd::Quota { .. }));
+}
+
+#[test]
+fn debug_hides_tail_and_api_line() {
+    let mut e = err(Some("401 key sk-secret-1"));
+    e.tail = "human wrote secret-tail-2".into();
+    let d = format!("{e:?}");
+    assert!(
+        !d.contains("sk-secret-1") && !d.contains("secret-tail-2"),
+        "{d}"
+    );
+}
+
+/// #2028 security 낮음: API 오류에 PAT·토큰 꼴이 있으면 모델 거절 실패 글에 안 실린다.
+#[test]
+fn thread_model_rejection_notice_carries_masked_api_error_only() {
+    use crate::turn_end::EndState;
+    use crate::turn_failure::{ExitFacts, FailFacts, StallInputs, failure_marks};
+    let pat = "hk_pat_secret_value_42";
+    let token = format!("ghp_{}", "b".repeat(36));
+    let raw = format!("400 invalid model opus (key {pat} {token})");
+    let end = EndState {
+        api_error: Some(raw.clone()),
+        ..EndState::default()
+    };
+    let f = FailFacts {
+        exit: ExitFacts {
+            exit_code: 1,
+            timed_out: false,
+            tail: "",
+            injected: true,
+        },
+        end: &end,
+        canceled_by: None,
+        fenced_out: false,
+        thread_unreadable: false,
+        turn_timeout_ms: 1,
+        harness_stall_ms: 1,
+    };
+    let stall = StallInputs {
+        watch_now: None,
+        screen_tail: "",
+        harness: crate::adapter::AgentHarness::ClaudeCode,
+        signal: None,
+    };
+    let tm = thread_model();
+    let mut e = err(None);
+    e.marks = failure_marks(&f, &stall, None, Some(&tm), pat, &[]);
+    let TurnEnd::ThreadModelRejected {
+        model,
+        effort,
+        api_error,
+    } = e.into_turn_end()
+    else {
+        panic!("모델 거절이어야 한다");
+    };
+    let notice = crate::fail_text::thread_model_rejected_notice(
+        model.as_deref(),
+        effort.as_deref(),
+        &api_error,
+    );
+    assert!(notice.contains("invalid model"), "{notice}");
+    assert!(
+        !notice.contains(pat) && !notice.contains(&token),
+        "{notice}"
+    );
+}
+
+fn turn_err(harness: crate::adapter::AgentHarness, kind: HarnessErrorKind) -> AttemptError {
+    AttemptError {
+        message: "턴이 실패했다".into(),
+        marks: FailureMarks {
+            harness_turn_error: Some(crate::harness_records::HarnessTurnError {
+                harness,
+                kind,
+                info: "x".into(),
+                // 문장이 claude 한도 문구처럼 보여도 판정은 이름으로만 한다(D2).
+                message: "You've hit your usage limit. try again at Aug 5th".into(),
+            }),
+            ..FailureMarks::default()
+        },
+        ..AttemptError::default()
+    }
+}
+
+/// C1a — codex 한도는 「한도」로 닫히고 풀리는 때는 rate_limits 의 epoch 를 RFC 3339 로 옮긴 것이다(D3).
+#[test]
+fn codex_quota_folds_to_quota_with_rfc3339_reset() {
+    use crate::adapter::AgentHarness;
+    let e = turn_err(
+        AgentHarness::Codex,
+        HarnessErrorKind::Quota {
+            resets_at_ms: Some(1_785_910_168_000),
+        },
+    );
+    assert_eq!(
+        quota_exhausted(&e.marks),
+        Some(Some("2026-08-05T06:09:28Z".to_string()))
+    );
+    assert!(e.harness_api_error(), "턴 결과는 하네스 오류로 셈한다");
+    match e.into_turn_end() {
+        TurnEnd::Quota { resets_at, .. } => {
+            assert_eq!(resets_at.as_deref(), Some("2026-08-05T06:09:28Z"));
+            // 서버 waitUntil 로 그대로 읽힌다.
+            assert_eq!(
+                harkroom_accounts::reset_time::reset_wait_until(resets_at.as_deref().unwrap(), 0.0)
+                    .as_deref(),
+                Some("2026-08-05T06:09:28Z")
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    // 풀리는 때를 못 읽은 한도도 한도다.
+    let e = turn_err(
+        AgentHarness::Codex,
+        HarnessErrorKind::Quota { resets_at_ms: None },
+    );
+    assert!(matches!(
+        e.into_turn_end(),
+        TurnEnd::Quota {
+            resets_at: None,
+            ..
+        }
+    ));
+}
+
+/// codex 의 「그 밖」·로그인 풀림은 한도가 아니다. 문장이 한도 문구를 닮아도 이름이 정한다.
+#[test]
+fn codex_other_and_credential_are_not_quota() {
+    use crate::adapter::AgentHarness;
+    for kind in [HarnessErrorKind::Other, HarnessErrorKind::Credential] {
+        let e = turn_err(AgentHarness::Codex, kind);
+        assert_eq!(quota_exhausted(&e.marks), None, "{kind:?}");
+        assert!(
+            matches!(e.into_turn_end(), TurnEnd::Other { .. }),
+            "{kind:?}"
+        );
+    }
+    assert!(harness_credential(
+        &turn_err(AgentHarness::Codex, HarnessErrorKind::Credential).marks
+    ));
+}
+
+/// codex 는 아직 계정 축이 없다(C1b 전) — 지금 축은 claude 계정이라, codex 오류로 축을 넘기거나 claude 계정에 로그인 풀림
+/// 표식을 세우면 안 된다.
+#[test]
+fn codex_errors_drive_the_codex_axis_after_c1b() {
+    // C1b — codex 가 제 계정 축(codex 풀 계정)을 가진다. 축은 하네스별 허브라 이 표식은 codex 계정 폴더에 선다.
+    use crate::adapter::AgentHarness;
+    assert!(crate::adapter::has_account_pool(AgentHarness::Codex).unwrap());
+    let q = turn_err(
+        AgentHarness::Codex,
+        HarnessErrorKind::Quota {
+            resets_at_ms: Some(1_785_910_168_000),
+        },
+    );
+    let f = q.account_failure().unwrap();
+    assert_eq!(f.kind, AccountFailureKind::Quota);
+    assert_eq!(f.resets_at.as_deref(), Some("2026-08-05T06:09:28Z"));
+    let c = turn_err(AgentHarness::Codex, HarnessErrorKind::Credential);
+    assert_eq!(
+        c.account_failure().unwrap().kind,
+        AccountFailureKind::Credential
+    );
+}
+
+/// 계정 축을 가진 하네스(claude)의 구조값 오류면 축이 쓴다 — C1b 에서 codex 가 풀을 가지면 같은 길을 탄다.
+#[test]
+fn structured_errors_drive_the_axis_for_a_pooled_harness() {
+    use crate::adapter::AgentHarness;
+    let q = turn_err(
+        AgentHarness::ClaudeCode,
+        HarnessErrorKind::Quota {
+            resets_at_ms: Some(1_785_910_168_000),
+        },
+    );
+    let f = q.account_failure().unwrap();
+    assert_eq!(f.kind, AccountFailureKind::Quota);
+    assert_eq!(f.resets_at.as_deref(), Some("2026-08-05T06:09:28Z"));
+    let c = turn_err(AgentHarness::ClaudeCode, HarnessErrorKind::Credential);
+    assert_eq!(
+        c.account_failure().unwrap().kind,
+        AccountFailureKind::Credential
+    );
+    assert_eq!(c.attempt_end(), AttemptEnd::Credential);
+}
+
+/// H11c-2 B2 — opencode·kilo 의 로그인 죽음(export `APIError` 401)은 그 시도 계정의 「로그인 풀림」이다: 시도가 `Credential` 로
+/// 끝나 `mention_run` 이 그 계정 폴더에 표식을 세우고 다음 계정으로 넘어간다(`failover_moves_to_next_account_and_logs_kind_only`).
+/// 계정 축이 없는 하네스(omp, D 전)의 구조값 오류는 축을 넘기지도 표식을 세우지도 않는다.
+/// B3 — pi 도 같다(세션 기록 `stopReason: error` + 401·OAuth 갱신 실패 → `Credential`).
+#[test]
+fn opencode_and_kilo_credential_errors_drive_their_own_axis() {
+    use crate::adapter::AgentHarness;
+    for h in [AgentHarness::Opencode, AgentHarness::Kilo, AgentHarness::Pi] {
+        assert!(crate::adapter::has_account_pool(h).unwrap(), "{h:?}");
+        let c = turn_err(h, HarnessErrorKind::Credential);
+        assert_eq!(c.attempt_end(), AttemptEnd::Credential, "{h:?}");
+        assert_eq!(
+            c.account_failure().unwrap().kind,
+            AccountFailureKind::Credential,
+            "{h:?}"
+        );
+        let o = turn_err(h, HarnessErrorKind::Other);
+        assert_eq!(o.attempt_end(), AttemptEnd::OtherErr, "{h:?}");
+    }
+    let c = turn_err(AgentHarness::Omp, HarnessErrorKind::Credential);
+    assert_eq!(c.attempt_end(), AttemptEnd::OtherErr);
+    assert!(c.account_failure().is_none());
+}

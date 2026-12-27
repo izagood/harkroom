@@ -1,7 +1,7 @@
 /**
  * **바닥에 붙어 있으면, 내용이 늦게 자라도 바닥에 남는다.**
  *
- * 보고(jaebin, 2026-09-09): "harkroom 채널에 들어오면 가장 최신 채팅으로 포커스되어야 하는데
+ * 보고(alice, 2026-09-09): "harkroom 채널에 들어오면 가장 최신 채팅으로 포커스되어야 하는데
  * 항상 어중간한 가운데 시점으로 들어와서 매번 밑으로 내려가야 한다."
  *
  * `jumpToBottom.test.tsx` 가 세운 규율(바닥에 붙어 있을 때만 따라 내려간다)은 **목록이 몇
@@ -57,9 +57,15 @@ beforeEach(() => {
     private watch: Watch;
     constructor(callback: Watch['callback'], options?: { root?: Element | Document | null }) {
       this.watch = { callback, root: (options?.root as Element | null) ?? null, targets: [] };
-      watches.push(this.watch);
     }
-    observe(target: Element): void { this.watch.targets.push(target); }
+    observe(target: Element): void {
+      // 입력창 편집기(CodeMirror 6)도 제 자리를 재려고 이것을 만든다 — 그건 이 시험이 재는 보정이
+      // 아니다. 그래서 만들 때가 아니라 편집기 밖의 것을 지켜볼 때 센다. 편집기는 제 class 가 붙기
+      // 전에 지켜보기 시작하므로 입력창 칸(`.composer-cm`)으로 가른다.
+      if (target.closest('.composer-cm')) return;
+      if (!watches.includes(this.watch)) watches.push(this.watch);
+      this.watch.targets.push(target);
+    }
     unobserve(): void {}
     disconnect(): void {}
     takeRecords(): [] { return []; }
@@ -150,7 +156,7 @@ describe('늦게 자라는 내용', () => {
 
   /**
    * **앱의 실제 순서로 마운트한다.** 이 회귀선이 없으면 위의 것들이 전부 초록인데 앱에서는
-   * 보정이 한 번도 안 붙는다(jaebin 보고 2026-09-09: "채널간 이동할 때는 기존처럼 애매한
+   * 보정이 한 번도 안 붙는다(alice 보고 2026-09-09: "채널간 이동할 때는 기존처럼 애매한
    * 위치에서 열린다"). 앱을 켜면 `activeChannelId` 가 null 이고 — 기동은 채널을 열지 않는다 —
    * 그 첫 커밋에서 `ChannelPane` 은 `Pick a channel to start` 를 그리므로 스크롤 상자가
    * 아직 없다. 관찰자를 매다는 효과의 딸림값이 `[]` 이면 그 한 번으로 끝난다.

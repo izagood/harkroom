@@ -1,31 +1,40 @@
-import { useLayoutEffect, useMemo, useRef, useState, useEffect } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, useEffect, useId, type ReactNode } from 'react';
+import { ActionButton } from './ui/ActionButton';
+import { useHostDocument, viewOf } from '../lib/hostDocument';
 import { MAX_MESSAGE_BODY_CHARS, messagePermalink, parseMessagePermalink, type ScheduledMessageView } from '@harkroom/shared';
 import type { AgentModelPick, AttachmentRow } from '@harkroom/shared';
 import { getActiveStore, useActiveStore, useCommunityRegistry, type AppStore } from '../state/communities';
 import { NO_TEAMS } from '../state/appStore';
 import { getController } from '../state/controller';
 import { ApiError } from '../lib/api';
+import { errorText } from '../lib/errorText';
 import {
   MentionSuggestList, mentionMatches, rankWithChannelFirst, asAccountCandidates, asGroupCandidates,
   asTeamCandidates, MAX_SUGGESTIONS, MAX_GROUP_SUGGESTIONS, type Candidate,
 } from './MentionSuggest';
-import { AttachmentThumb, LocalFileThumb, formatSize } from './Attachments';
+import { PendingAttachmentTile } from './Attachments';
 import {
   discardUploads, retryUpload, returnUploads, startUploads, takeUploads, uploadPercent, waitForUploads,
   UploadFailedError,
 } from '../lib/attachmentUploads';
 import {
   mentionQueryAt, applyMention, withStickyMentions, keepMentioned, bodyRecipients,
-  stickyKeyOf, stickyNameOf,
+  stickyKeyOf, stickyNameOf, bodyAsHandles,
   type MentionQuery,
 } from '../lib/mention';
-import { undoSendStorage } from '../lib/prefs';
+import { sentHistory, stepHistory, type HistoryWalk } from '../lib/inputHistory';
+import { composerToolbarStorage, undoSendStorage } from '../lib/prefs';
+import { announceScheduledChange, useScheduledChange } from '../lib/scheduledChange';
 // 붙여넣기가 누구를 부르는지 · 인용으로 바꾸는 방법. 판정은 서버가 쓰는 것과 같은
 // 함수 하나(`mentionedHandles`)에 얹혀 있다 — 그 파일의 주석이 근거다.
 import { callsInText, quoteText, MANY_CALLS } from '../lib/pasteCalls';
 // 입력 중인 코드에 면을 깔고(겹판), ⌘E 로 감싸거나 벗긴다. 무엇이 코드인지는 보낸 뒤
 // 메시지를 그리는 것과 **같은 함수**(`splitCode`)가 정한다 — 그 파일의 주석이 근거다.
-import { ComposerCode, COMPOSER_BOX } from './ComposerCode';
+import { continueList, formatShortcut, inFence, toggleFence, toggleInline, toggleLinePrefix, type FormatEdit } from '../lib/mdFormat';
+import { ComposerToolbar, type FormatKind } from './ComposerToolbar';
+import { focusKind, recordEnter, type EnterRoute, type SendOutcome } from '../lib/enterTrace';
+import { QUICK_REACTIONS } from './Reactions';
+import { COMPOSER_BOX, ComposerEditor, type ActiveFormats, type ComposerKeyEvent, type ComposerPasteEvent, type ComposerTextBox } from './ComposerEditor';
 import { toggleCode } from '../lib/codeMarks';
 // 하이퍼링크를 **쓰는** 쪽(⌘K · 고른 글 위에 주소 붙여넣기). 그리는 쪽은 #216 부터 있었다 —
 // 무엇이 링크 문법인지는 렌더러가 쓰는 함수(`linkAt`)가 정한다. 그 파일의 주석이 근거다.
@@ -33,7 +42,10 @@ import { toggleLink, linkFromPaste, applyPastedLink, type PastedLink } from '../
 // 파일 드래그의 판정은 창 전체 안전망(`useFileDropGuard`)과 **같은 함수**를 쓴다.
 import { isFileDrag } from '../lib/fileDrag';
 import { ConfirmDialog } from './ConfirmDialog';
-import { useT } from '../i18n/useT';
+import type { Translate } from '../i18n';
+import { useLocale, useT } from '../i18n/useT';
+import { numberText } from '../lib/localeText';
+import { scheduleFailText, scheduleTimeText } from '../lib/scheduleText';
 import { AgentModelChip } from './AgentModelChip';
 import { formatModelValue, isModelShortcut, picksToSend, setByAgentHandle, threadRowFor, type ModelValue } from '../lib/threadModels';
 
@@ -79,11 +91,11 @@ const TYPING_THROTTLE_MS = 3_000;
 
 
 /**
- * 서버가 준 사유를 사람이 읽을 문구로. `ApiError` 는 사유를 `message` 에 들고 온다
- * (`code` 는 프로그램용이다) — 다른 예외는 기본 문구로 떨어뜨린다.
+ * 서버가 거절한 까닭은 공통 번역(`lib/errorText`)을 거치고, 서버의 답이 아닌 실패(끊김 등)는 기본 문구로 떨어뜨린다 —
+ * 날 `Failed to fetch` 를 입력칸 위에 세우지 않는다.
  */
-function errorText(err: unknown, fallback: string): string {
-  return err instanceof ApiError ? err.message : fallback;
+function failureText(err: unknown, t: Translate, fallback: string, what = fallback): string {
+  return err instanceof ApiError ? errorText(err, t, what) : fallback;
 }
 
 /**
@@ -135,9 +147,16 @@ interface Props {
    * 두 번째 인자는 이미 업로드된 첨부의 id 들이다(업로드는 파일을 고른 순간 끝나 있다).
    */
   onSend: (body: string, attachmentIds: string[], agentModels?: AgentModelPick[]) => void | Promise<unknown>;
+  /**
+   * 보내기를 **누른 순간** 부른다(보냄 취소 창이 끝나 실제로 나가기 전). 이번 글에만 딸린 선택(스레드의 「…에도 올리기」)을
+   * 끄는 자리다 — `onSend` 는 창이 끝난 뒤에 불려서, 그 사이 친 다음 글까지 같은 선택으로 나간다.
+   */
+  onSubmitted?: () => void;
   placeholder?: string;
   rows?: number;
   autoFocus?: boolean;
+  /** 값이 바뀌면 작성칸에 포커스를 준다(계획판 💬). */
+  focusRequest?: number;
   /**
    * 고정 멘션을 담아 두는 대화의 이름. 채널을 옮기면 부르던 상대도 달라진다 —
    * 앞 채널의 에이전트를 끌고 가면 엉뚱한 곳에서 깨어난다.
@@ -147,12 +166,21 @@ interface Props {
    * 예약 발송(#222)이 글을 올릴 채널. **"이 작성창이 채널에 직접 올린다"**는 뜻이다 —
    * 없으면 예약 표면을 아예 그리지 않는다(눌러도 아무 일이 없는 죽은 버튼이 되므로).
    *
-   * 스레드 작성창은 이것을 넘기지 않는다: `POST /channels/:id/scheduled` 는 스레드 뿌리를
-   * 받지 않으므로, 스레드에서 예약하면 답글이 **채널 본문으로** 나가 스레드가 조용히
-   * 사라진다. 그래서 자동 멘션에 필요한 채널 열쇠는 아래 `autoMentionChannelId` 로 따로
-   * 받는다 — 두 뜻을 한 prop 에 얹으면 스레드에 채널을 알려 주는 순간 예약 버튼이 되살아난다.
+   * 답글 칸은 `reply` 를 **함께** 넘긴다. 채널만 넘기면 예약한 답글이 채널 본문으로 나가 스레드에서 사라진다.
    */
   channelId?: string;
+  /**
+   * 이 칸이 스레드의 답글 칸이다 — 예약하면 그 스레드의 답글로 올라가고, 목록에는 이 스레드의 예약만 선다.
+   * 「채널에도 올리기」는 예약에 싣지 않는다(서버가 받지 않는다). 예약 창이 그 사실을 말한다.
+   */
+  reply?: {
+    threadRootId: string;
+    /** 예약 창에 적는 스레드 제목. 모르면 「이 스레드」로만 말한다. */
+    title?: string | null;
+    /** 보낼 본문을 마지막에 고친다 — 계획 단계를 묻는 중이면 그 링크가 예약한 글에도 붙어야 한다. */
+    bodyFor?: (typed: string) => string;
+    onScheduled?: () => void;
+  };
   /**
    * 자동 멘션(#173)을 찾을 채널. 채널이 자동으로 멘션하는 에이전트를 스토어에서 찾는 열쇠다.
    *
@@ -160,6 +188,11 @@ interface Props {
    * 채널의 사실이라 스레드 안에서도 그 채널의 것을 봐야 한다. 없으면 자동 멘션은 없다.
    */
   autoMentionChannelId?: string;
+  /**
+   * 상자 안, 본문 아래·동작줄 위에 서는 줄(입력창 개편 P3). 스레드의 「# 채널에도 올리기」가 여기 선다 —
+   * 상자 밖 위에 두면 보내는 글에 딸린 선택인지 패널의 설정인지 갈리지 않는다.
+   */
+  belowText?: ReactNode;
 }
 
 /**
@@ -204,9 +237,12 @@ interface HeldMessage {
 }
 
 export function Composer({
-  onSend, placeholder, rows = 2, autoFocus, scopeKey = '', channelId, autoMentionChannelId,
+  onSend, onSubmitted, placeholder, rows = 2, autoFocus, focusRequest, scopeKey = '', channelId, reply, autoMentionChannelId, belowText,
 }: Props) {
+  // 새 창 안이면 그 창의 문서를 듣는다(`lib/hostDocument`).
+  const hostDoc = useHostDocument();
   const t = useT();
+  const locale = useLocale();
   const accounts = useActiveStore((s) => s.accounts);
   const groups = useActiveStore((s) => s.groups);
   /**
@@ -217,6 +253,9 @@ export function Composer({
    */
   const teams = useActiveStore((s) => s.teams) ?? NO_TEAMS;
   const myId = useActiveStore((s) => s.me?.id);
+  // 끊긴 동안은 **보내기만** 잠근다(A3 시안 ⑤, 소유자 D4). 쓰기는 막지 않는다 — 초안은 자리별로 남는다.
+  // 국면(`link`)을 보는 이유는 끊김 띠와 같다: 1~2초 끊김마다 버튼이 깜빡이지 않게.
+  const offline = useActiveStore((s) => s.link === 'offline');
   // 채널이 자동으로 멘션하는 에이전트(#173). 키가 없으면 아직 못 받은 것이고 그때는 칩도 접두도 없다.
   const autoRows = useActiveStore((s) => (autoMentionChannelId ? s.channelAutoMentions[autoMentionChannelId] : undefined));
   // `MessageBody` 와 같은 자리에서 읽는다 — 자기 멘션 판정이 두 화면에서 달라지면 안 된다.
@@ -254,9 +293,22 @@ export function Composer({
    */
   const [skippedAutoByScope, setSkippedAutoByScope] = useState<Record<string, string[]>>({});
   const [picking, setPicking] = useState(false);
-  const ref = useRef<HTMLTextAreaElement>(null);
-  // 코드 겹판. 입력칸이 굴러간 만큼 이 판도 옮겨야 하므로(`onScroll`) 부모가 들고 있다.
-  const codeLayerRef = useRef<HTMLDivElement>(null);
+  const ref = useRef<ComposerTextBox>(null);
+  useEffect(() => {
+    if (focusRequest === undefined) return;
+    // 초안이 편집기에 들어간 뒤에 준다. 새 창이면 그 창의 프레임이다.
+    const view = viewOf(hostDoc);
+    const id = view.requestAnimationFrame(() => {
+      const box = ref.current;
+      if (!box) return;
+      box.focus();
+      // 채운 받는 이 뒤에서 쓰기 시작한다 — 앞에 놓이면 질문이 멘션 앞으로 들어간다.
+      const end = box.value.length;
+      box.setSelectionRange(end, end);
+    });
+    return () => view.cancelAnimationFrame(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 요청 번호가 바뀔 때만 준다
+  }, [focusRequest]);
   const fileRef = useRef<HTMLInputElement>(null);
   // 업로드는 파일을 고른 순간 **시작한다.** 전송 시점에 올리면 Enter 를 누르고 기다려야 하고,
   // 실패했을 때 본문까지 붙잡힌다. 다만 끝나기를 기다리지도 않는다 — 칩은 고른 순간 서고
@@ -369,10 +421,16 @@ export function Composer({
 
   // 예약 발송 상태(#222)
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
+  // 서식 도구줄(결정 3 — 기본 켬, Aa 로 끄면 이 기기에서 기억).
+  const [toolbarOn, setToolbarOn] = useState(() => composerToolbarStorage.load());
+  // 커서 자리에 켜진 서식 — 도구줄 단추의 켜짐 표시(시안 「서식 적용 중」). 편집기가 커서·글이 바뀔 때 알려 준다.
+  const [activeFormats, setActiveFormats] = useState<ActiveFormats>(() => new Set());
+  // 동작줄의 두 작은 메뉴. 한쪽을 열면 다른 쪽은 닫는다 — 둘이 겹쳐 뜨면 Escape 가 어디로 갈지 모른다.
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const [sendMenu, setSendMenu] = useState(false);
   const [scheduleDateTime, setScheduleDateTime] = useState('');
   const [scheduleMin, setScheduleMin] = useState('');
   const [scheduledMessages, setScheduledMessages] = useState<ScheduledMessageView[]>([]);
-  const [scheduledExpanded, setScheduledExpanded] = useState(false);
   const [scheduleError, setScheduleError] = useState<string | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [isScheduling, setIsScheduling] = useState(false);
@@ -405,6 +463,15 @@ export function Composer({
     setPastedText(null);
   }, [scopeKey]);
 
+  // 다른 작성칸이 이 채널의 예약을 바꾼 횟수 — 내가 바꾼 것은 세지 않는다(`lib/scheduledChange`).
+  const composerId = useId();
+  const scheduleInputId = useId();
+  const scheduleBoxRef = useRef<HTMLDivElement>(null);
+  const [scheduledElsewhere, setScheduledElsewhere] = useState(0);
+  useEffect(() => useScheduledChange.subscribe((c) => {
+    if (c.channelId === channelId && c.by !== composerId) setScheduledElsewhere((n) => n + 1);
+  }), [channelId, composerId]);
+
   // 예약 메시지 목록 조회(#222). 채널이 바뀔 때마다 새로 받는다.
   //
   // 실패를 **빈 배열로 삼키지 않는다**: 조회가 실패한 것과 예약이 하나도 없는 것은
@@ -414,15 +481,16 @@ export function Composer({
     if (!channelId) return;
     let alive = true;
     setListError(null);
-    getController().api.scheduledMessages(channelId)
+    Promise.resolve().then(() => getController().api.scheduledMessages(channelId))
       .then((rows) => { if (alive) setScheduledMessages(rows); })
       .catch((err: unknown) => {
         if (!alive) return;
         setScheduledMessages([]);
-        setListError(errorText(err, t('composer.schedule.listFailed')));
+        setListError(failureText(err, t, t('composer.schedule.listFailed')));
       });
     return () => { alive = false; };
-  }, [channelId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 채널이 바뀌거나 다른 칸이 예약을 바꿨을 때만 다시 받는다
+  }, [channelId, scheduledElsewhere]);
 
   /**
    * 자동 멘션 handle(#173). 디렉터리에서 그 계정을 다시 확인한다 — 설정된 뒤 비활성화된
@@ -664,9 +732,22 @@ export function Composer({
       if (containerRef.current?.contains(target)) return;
       closeLists();
     };
-    document.addEventListener('mousedown', onMouseDown);
-    return () => document.removeEventListener('mousedown', onMouseDown);
+    hostDoc.addEventListener('mousedown', onMouseDown);
+    return () => hostDoc.removeEventListener('mousedown', onMouseDown);
   }, [open]);
+
+  /** ☺·⌄ 메뉴도 입력창 밖을 누르면 닫는다 — 자동완성 목록과 같은 경계(`containerRef`)다. */
+  useEffect(() => {
+    if (!emojiOpen && !sendMenu) return;
+    const onMouseDown = (e: MouseEvent): void => {
+      const target = e.target as Node | null;
+      if (target && containerRef.current?.contains(target)) return;
+      setEmojiOpen(false);
+      setSendMenu(false);
+    };
+    hostDoc.addEventListener('mousedown', onMouseDown);
+    return () => hostDoc.removeEventListener('mousedown', onMouseDown);
+  }, [emojiOpen, sendMenu]);
 
   /**
    * 입력 상태를 서버에 알린다. 초안이 비면 즉시 멈춤을 보낸다 — 만료를 기다리면 지운 뒤에도
@@ -886,7 +967,7 @@ export function Composer({
         ...prev,
         [item.scope]: err instanceof UploadFailedError
           ? t('composer.send.uploadFailed', { filename: err.filename })
-          : errorText(err, t('composer.send.failed')),
+          : failureText(err, t, t('composer.send.failed'), t('composer.send.notSent')),
       }));
       // 실패하면 사용자가 친 것만 되돌린다 — 접두사까지 남기면 다음 전송에서 두 번 붙는다.
       // **쓴 자리로** 되돌린다: 대기 중에 채널을 옮겼다면 지금 입력창은 남의 자리다.
@@ -977,13 +1058,28 @@ export function Composer({
    *   **초안을 겹창에 넘기지 않는다** — 여기서 되돌아가도 초안이 그대로라 같은 값이 다시
    *   계산된다. 넘기면 겹창이 뜬 사이의 편집이 무시되어, 화면에 보이는 글과 다른 글이 나간다.
    */
+  /** 보내기 판정을 Enter 기록(`lib/enterTrace`)에 남긴다 — 글자 없이 길이만. */
+  const traceSend = (outcome: SendOutcome) => recordEnter({
+    kind: 'send', outcome, docLen: ref.current?.value.length, draftLen: draft.length, offline, listOpen: open,
+  });
   const send = (confirmed = false) => {
+    /*
+      보낼 글은 **그 순간의 편집기 글**이다(「Enter 두 번」 고침). 입력기가 확정한 마지막 음절은 편집기에 먼저 들어가고, React 의
+      `draft` 는 다시 그린 뒤에야 따라온다 — 조합이 끝난 다음 틱에 보내는 길(`ComposerEditor` 의 조합 중 Enter)에서는 그 사이가
+      벌어질 수 있다. 편집기가 없으면(그릴 수 없는 환경) `draft` 를 쓴다.
+    */
+    const current = ref.current?.value ?? draft;
     // 고정 멘션만으로는 보낼 것이 없다 — 빈 Enter 가 '@fizz' 하나만 던지면 사고다.
     // 다만 파일만 보내는 것은 자연스럽다.
-    if (!draft.trim() && !pending.length) return;
+    if (!current.trim() && !pending.length) { traceSend('empty'); return; }
+    // 끊긴 동안 Enter 는 보내지 않는다 — 나갔다 실패하고 초안을 되돌리는 동안 "나갔나?" 하는 순간이 생긴다.
+    // 사유는 작성창 아래 줄이 이미 말하고 있다. 줄 세워 뒀다 붙으면 보내기(outbox)는 하지 않는다 — 몇 분
+    // 전 글이 갑자기 나가 에이전트 턴을 띄운다.
+    if (offline) { traceSend('offline'); return; }
     // 올리지 못한 첨부를 든 채로는 보내지 않는다 — 보내면 그 글은 기다리다 곧장 실패해 돌아온다.
     // 무엇을 하면 되는지 지금 말한다(칩에 [다시]·[×] 가 있다).
     if (failedUpload) {
+      traceSend('failedUpload');
       setSendErrorByScope((prev) => ({
         ...prev, [scopeKey]: t('composer.send.hasFailedUpload', { filename: failedUpload.file.name }),
       }));
@@ -995,17 +1091,23 @@ export function Composer({
      * 키보드로 누른 사람은 버튼이 왜 흐려졌는지 볼 기회가 없었기 때문이다.
      */
     if (tooLong) {
+      traceSend('tooLong');
       setSendErrorByScope((prev) => ({
         ...prev,
         [scopeKey]: t('composer.send.tooLong', {
-          over: overBy.toLocaleString(), max: MAX_MESSAGE_BODY_CHARS.toLocaleString(),
+          over: numberText(overBy, locale), max: numberText(MAX_MESSAGE_BODY_CHARS, locale),
         }),
       }));
       return;
     }
     // 다시 누른 순간 앞의 사유는 지난 일이다 — 남겨 두면 성공한 뒤에도 붉은 줄이 남는다.
     if (sendError) setSendErrorByScope((prev) => ({ ...prev, [scopeKey]: '' }));
-    const typed = draft;
+    /*
+      **끝의 빈 줄·공백은 지운다**(소유자 결정, 10-22 카드 ada56034). 앞과 가운데의 줄·들여쓰기는 그대로 둔다 — 코드 블록이
+      끝에 있으면 닫는 펜스 뒤만 지워진다. Shift+Enter 로 일부러 남긴 끝 줄도 함께 사라진다(알고 고른 것이다).
+      「비었나」 판정(`draft.trim()`)은 위에서 이미 했으므로 여기서 빈 글이 되는 일은 없다.
+    */
+    const typed = current.trimEnd();
     /**
      * 접두는 **여기, 발송 시점에** 본문에 들어간다(#173, design.md §4 "접두는 실제 본문에
      * 들어간다"). 서버가 저장 직후 본문에 접두하는 방식은 에이전트가 MCP 로 올린 답에도
@@ -1028,8 +1130,10 @@ export function Composer({
       바꾼 글은 이 문에 걸리지 않는다 — 두 장치가 같은 판정 위에 서 있다는 뜻이다.
     */
     const calls = callsInText(typed, known);
-    if (!confirmed && calls.length >= MANY_CALLS) { setManyCalls(calls); return; }
+    if (!confirmed && calls.length >= MANY_CALLS) { traceSend('manyCalls'); setManyCalls(calls); return; }
     setManyCalls(null);
+    traceSend('sent');
+    onSubmitted?.();
     // 칩을 작성창에서 걷되 업로드는 계속된다 — 이 글이 그것을 기다렸다가 함께 나간다.
     const attachments = takeUploads(scopeKey);
     // 앞의 것이 아직 대기 중이면 **먼저 내보낸다.** 한 번에 하나만 들 수 있으므로 덮으면
@@ -1094,7 +1198,7 @@ export function Composer({
    * 판정은 그대로 `parseMessagePermalink` 다. 그 함수는 **전체 일치만** 링크로 보므로
    * 문장 속에 섞인 링크에는 제안이 서지 않는다 — 그 경우는 애초에 인용이다.
    */
-  const onPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+  const onPaste = (e: ComposerPasteEvent) => {
     const text = e.clipboardData.getData('text');
     /**
      * 클립보드에 파일이 들어 있으면 첨부로 올린다 — 스크린샷 붙여넣기가 이 길로 온다.
@@ -1174,9 +1278,9 @@ export function Composer({
     // 스스로 사람 앞에 세운다. 여기서 남는 것은 그보다 뒤에서 터진 경우(채널·스레드를
     // 여는 중 연결이 끊김)뿐이고, 그것도 조용히 삼키면 링크를 누른 사람은 앱이 멈춘 줄 안다.
     void controller.openMessage(messageId).catch(() => {
-      useActiveStore.getState().set({
-        notice: 'Could not open that message. Check your connection and try again.',
-      });
+      useActiveStore.getState().pushNotice(
+        t('chat.openMessageFailed'),
+      );
     });
   };
 
@@ -1280,7 +1384,56 @@ export function Composer({
     }
   };
 
-  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+  /** Enter 가 열쇠 처리기에서 어디로 갔는지 남긴다(`lib/enterTrace`). 글자는 안 적는다. */
+  const traceKey = (e: ComposerKeyEvent, route: EnterRoute) => recordEnter({
+    kind: 'key', route, key: e.key, code: e.code, shift: e.shiftKey, meta: e.metaKey || e.ctrlKey,
+    isComposing: e.isComposing, editorComposing: e.editorComposing,
+    docLen: e.currentTarget.value.length, draftLen: draft.length, listOpen: open, offline, focus: focusKind(),
+  });
+  /** ↑·↓ 입력 기록을 걷는 중이면 그 자리(`lib/inputHistory`). 사람이 글을 고치거나 자리를 옮기면 저절로 끝난다. */
+  const historyWalk = useRef<HistoryWalk | null>(null);
+  /**
+   * ↑ 로 내가 이 채널에 보낸 글을 최근 것부터 꺼내고, ↓ 로 되돌아와 끝에서 쓰던 초안을 되살린다(셸 history).
+   *
+   * 넘기는 때: 꾸밈 열쇠 없이, 조합 중이 아니고(한글 입력 — 그 ↑ 는 입력기의 것이다), 커서가 첫 줄(↑)·마지막 줄(↓)에 있을 때.
+   * 여러 줄 글 안에서는 평소처럼 줄을 옮긴다. 멘션 목록이 열려 있으면 그 목록이 먼저 먹는다(위 `open` 갈래).
+   * 범위는 채널이다 — 스레드 입력창도 그 채널의 내 글을 걷는다(`sentHistory` 주석).
+   */
+  const walkHistory = (e: ComposerKeyEvent): boolean => {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return false;
+    if (e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return false;
+    if (e.isComposing || e.editorComposing || e.justComposed) return false;
+    const historyChannel = autoMentionChannelId ?? channelId;
+    if (!historyChannel) return false;
+    const box = e.currentTarget;
+    const up = e.key === 'ArrowUp';
+    if (!box.caretOnEdgeLine(up ? 'up' : 'down')) return false;
+    const s = useActiveStore.getState();
+    const entries = sentHistory(s.messages[historyChannel], s.me?.id, (body) => bodyAsHandles(body, s.accounts, s.groups, s.teams ?? NO_TEAMS));
+    const step = stepHistory(historyWalk.current, up ? 'older' : 'newer', scopeKey, box.value, entries);
+    if (step.kind === 'pass') return false;
+    e.preventDefault();
+    if (step.kind === 'stay') return true;
+    historyWalk.current = step.walk;
+    // 커서는 글 끝 — 이어서 ↑ 를 누르면 여러 줄 글은 줄을 거슬러 오르고, 첫 줄에서 다음 기록으로 간다.
+    // 새 글이 편집기에 들어간 뒤에 둔다(`pendingCaret` 효과). 글이 같으면 그 효과가 안 돌므로 바로 둔다.
+    const end = step.text.length;
+    if (step.text === box.value) box.setSelectionRange(end, end);
+    else pendingCaret.current = end;
+    setDraftLocal(step.text);
+    recompute(step.text, end);
+    return true;
+  };
+
+  const onKeyDown = (e: ComposerKeyEvent) => {
+    // ☺·⌄ 메뉴는 누를 때 편집기 포커스를 뺏지 않으므로(고른 범위를 지키려고) Escape 는 메뉴가 아니라
+    // 여기로 온다. 메뉴의 onKeyDown 만 믿으면 열린 메뉴가 Escape 로 닫히지 않는다.
+    if (e.key === 'Escape' && (emojiOpen || sendMenu)) {
+      e.preventDefault();
+      setEmojiOpen(false);
+      setSendMenu(false);
+      return;
+    }
     if (open) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -1293,6 +1446,7 @@ export function Composer({
         return;
       }
       if (e.key === 'Enter' || e.key === 'Tab') {
+        if (e.key === 'Enter') traceKey(e, 'list');
         e.preventDefault();
         // 계정이든 집합이든 본문에 들어가는 것은 `@핸들` 하나다(멘션은 본문 문자열 —
         // docs/design.md). 그래서 고르는 자리에서 둘을 갈라 다룰 것이 없다.
@@ -1305,6 +1459,7 @@ export function Composer({
         return;
       }
     }
+    if (walkHistory(e)) return;
     /*
       ⌘E / Ctrl+E — 고른 글을 코드로 감싸거나, 이미 코드면 벗긴다.
 
@@ -1324,6 +1479,27 @@ export function Composer({
     if (isModelShortcut(e)) {
       const last = [...bodyMentionList].reverse().map((r) => agentIdOf(r.handle)).find((id): id is string => !!id);
       if (last) { e.preventDefault(); setOpenModelFor(last); }
+      return;
+    }
+    /*
+      ⌘B·⌘I·⌘⇧X·⌘⇧7/8/9 — 서식 단축키(입력창 개편 P1, 시안 v1 키보드 표). ⌘E·⌘K 와 같은
+      길이다: 문자열에 기호를 넣고 빼고(`mdFormat`), 커서는 렌더 뒤에 돌려놓는다.
+      `e.code` 로 가린다 — 한글 입력 상태에서는 `e.key` 가 `ㅠ`·`ㅑ` 로 오고, ⇧ 와 함께면
+      숫자 열쇠가 `&`·`*`·`(` 로 온다.
+    */
+    // ⌘⌥C: 코드 블록(시안 키보드 표). `formatShortcut` 은 ⌥ 를 받지 않으므로 따로 본다 — `e.code` 인 이유는 같다.
+    if ((e.metaKey || e.ctrlKey) && e.altKey && !e.shiftKey && e.code === 'KeyC') {
+      e.preventDefault();
+      applyFormat('codeBlock');
+      return;
+    }
+    const fmt = formatShortcut(e);
+    if (fmt) {
+      e.preventDefault();
+      const el = e.currentTarget;
+      applyEdit(fmt.kind === 'inline'
+        ? toggleInline(el.value, el.selectionStart, el.selectionEnd, fmt.mark)
+        : toggleLinePrefix(el.value, el.selectionStart, el.selectionEnd, fmt.line));
       return;
     }
     if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === 'e') {
@@ -1359,7 +1535,7 @@ export function Composer({
       const el = e.currentTarget;
       const next = toggleLink(el.value, el.selectionStart, el.selectionEnd);
       if (!next) {
-        useActiveStore.getState().set({ notice: t('composer.link.oneLine') });
+        useActiveStore.getState().pushNotice(t('composer.link.oneLine'));
         return;
       }
       setDraftLocal(next.text);
@@ -1372,10 +1548,78 @@ export function Composer({
       });
       return;
     }
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key !== 'Enter') return;
+    if (e.isComposing) { traceKey(e, 'composing'); return; }
+    // ⌘Enter 는 어디서든 보낸다 — 코드 블록 안에서 Enter 가 줄바꿈이 되므로 보낼 길이 따로 있어야 한다.
+    if (e.metaKey || e.ctrlKey) {
+      traceKey(e, 'meta-send');
       e.preventDefault();
       send();
+      return;
     }
+    const el = e.currentTarget;
+    if (e.shiftKey) {
+      traceKey(e, 'shift');
+      // 목록 항목에서 줄을 바꾸면 다음 기호를 이어 준다. 목록이 아니면 편집기가 그냥 줄을 바꾼다.
+      const next = el.selectionStart === el.selectionEnd ? continueList(el.value, el.selectionStart) : null;
+      if (next) { e.preventDefault(); applyEdit(next); }
+      return;
+    }
+    // 코드 블록 안의 Enter 는 줄바꿈이다 — 보내기면 블록의 첫 줄만 치고 날아간다.
+    if (inFence(el.value, el.selectionStart)) { traceKey(e, 'fence'); return; }
+    traceKey(e, 'send');
+    e.preventDefault();
+    send();
+  };
+
+  /** 서식 단축키·목록 잇기의 결과를 초안에 넣고, 렌더가 끝난 뒤 선택 범위를 돌려놓는다(⌘E 와 같은 이유). */
+  const applyEdit = (next: FormatEdit) => {
+    setDraftLocal(next.text);
+    recompute(next.text, next.end);
+    requestAnimationFrame(() => {
+      const box = ref.current;
+      if (!box) return;
+      box.focus();
+      box.setSelectionRange(next.start, next.end);
+    });
+  };
+
+  /**
+   * 도구줄 단추(P2). **단축키와 같은 함수**를 부른다 — 단추와 열쇠가 다른 기호를 넣으면 같은 서식이
+   * 두 모양으로 남는다(`ComposerToolbar` 주석). 링크는 ⌘K 와 같이 여러 줄이면 사유를 말한다.
+   */
+  const applyFormat = (kind: FormatKind) => {
+    const el = ref.current;
+    if (!el) return;
+    const { value, selectionStart: from, selectionEnd: to } = el;
+    switch (kind) {
+      case 'bold': return applyEdit(toggleInline(value, from, to, '**'));
+      case 'italic': return applyEdit(toggleInline(value, from, to, '*'));
+      case 'strike': return applyEdit(toggleInline(value, from, to, '~~'));
+      case 'ordered':
+      case 'bullet':
+      case 'quote': return applyEdit(toggleLinePrefix(value, from, to, kind));
+      case 'code': return applyEdit(toggleCode(value, from, to));
+      case 'codeBlock': return applyEdit(toggleFence(value, from, to));
+      case 'link': {
+        const next = toggleLink(value, from, to);
+        if (!next) {
+          useActiveStore.getState().pushNotice(t('composer.link.oneLine'));
+          el.focus();
+          return;
+        }
+        return applyEdit(next);
+      }
+    }
+  };
+
+  /** ☺ 로 고른 이모지를 커서 자리에(고른 글이 있으면 그 자리에) 넣는다. */
+  const insertAtCaret = (piece: string) => {
+    const el = ref.current;
+    if (!el) return;
+    const { value, selectionStart: from, selectionEnd: to } = el;
+    const at = from + piece.length;
+    applyEdit({ text: value.slice(0, from) + piece + value.slice(to), start: at, end: at });
   };
 
   // 예약 발송 핸들러(#222)
@@ -1395,6 +1639,16 @@ export function Composer({
     setScheduleModalOpen(true);
   };
 
+  // 창 밖을 누르면 닫는다. 쓰던 글은 입력칸에 그대로 있다. 예약을 보내는 동안은 결과를 보여야 하니 두고 본다.
+  useEffect(() => {
+    if (!scheduleModalOpen || isScheduling) return;
+    const onDown = (e: MouseEvent): void => {
+      if (e.target instanceof Node && !scheduleBoxRef.current?.contains(e.target)) setScheduleModalOpen(false);
+    };
+    hostDoc.addEventListener('mousedown', onDown);
+    return () => hostDoc.removeEventListener('mousedown', onDown);
+  }, [scheduleModalOpen, isScheduling, hostDoc]);
+
   const handleSchedule = async () => {
     if (!channelId || !scheduleDateTime || !draft.trim()) return;
     // 예약 표면(`POST /channels/:id/scheduled`)은 `attachmentIds` 를 받지 않는다. 그런데도
@@ -1410,18 +1664,21 @@ export function Composer({
     setIsScheduling(true);
     try {
       const sendAt = new Date(scheduleDateTime).toISOString();
-      await api.scheduleMessage(channelId, draft, sendAt);
+      if (reply) await api.scheduleMessage(channelId, reply.bodyFor ? reply.bodyFor(draft) : draft, sendAt, reply.threadRootId);
+      else await api.scheduleMessage(channelId, draft, sendAt);
     } catch (err: unknown) {
       // 서버가 준 사유(`send_at_in_past`·`send_at_too_far`·`agents_cannot_schedule`)를
       // 그대로 보인다. `ApiError` 는 사유를 `message` 에 들고 오지 `error.message` 가
       // 아니다 — 초판이 그 자리를 잘못 읽어 늘 "예약에 실패했다"만 떴다.
-      setScheduleError(errorText(err, t('composer.schedule.failed')));
+      setScheduleError(failureText(err, t, t('composer.schedule.failed')));
       return;
     } finally {
       setIsScheduling(false);
     }
     setDraftLocal('');
     setScheduleModalOpen(false);
+    reply?.onScheduled?.();
+    announceScheduledChange(channelId, composerId);
     // 목록 재조회는 **예약이 끝난 뒤의 별개 일**이다. 이것을 위 try 안에 두면 재조회
     // 실패가 `scheduleError` 로 들어가는데 모달은 이미 닫혀 있어 사유가 보이지 않는다 —
     // 예약은 성공했는데 화면에 줄이 안 뜨고 아무 말도 없는 모양이 된다. 예약 줄 쪽
@@ -1429,7 +1686,7 @@ export function Composer({
     try {
       setScheduledMessages(await api.scheduledMessages(channelId));
     } catch (err: unknown) {
-      setListError(errorText(err, t('composer.schedule.listFailed')));
+      setListError(failureText(err, t, t('composer.schedule.listFailed')));
     }
   };
 
@@ -1439,17 +1696,20 @@ export function Composer({
     setListError(null);
     try {
       await api.cancelScheduledMessage(id);
+      announceScheduledChange(channelId, composerId);
       setScheduledMessages(await api.scheduledMessages(channelId));
     } catch (err: unknown) {
       // 취소가 실패했는데 줄이 그대로 남으면 "눌렀는데 안 지워진다"만 보인다. 사유를 적는다.
-      setListError(errorText(err, t('composer.schedule.cancelFailed')));
+      setListError(failureText(err, t, t('composer.schedule.cancelFailed')));
     }
   };
 
-  const pendingScheduled = scheduledMessages.filter(
+  // 답글 칸에는 이 스레드의 예약만, 채널 칸에는 답글 예약까지 모두 선다(소유자 결정 2026-12-25).
+  const scheduledHere = reply ? scheduledMessages.filter((m) => m.threadRootId === reply.threadRootId) : scheduledMessages;
+  const pendingScheduled = scheduledHere.filter(
     (m) => !m.sentMessageId && !m.failedReason && !m.canceledAt,
   );
-  const failedScheduled = scheduledMessages.filter((m) => m.failedReason);
+  const failedScheduled = scheduledHere.filter((m) => m.failedReason);
 
   const listId = 'mention-suggestions';
 
@@ -1476,7 +1736,7 @@ export function Composer({
           /* 오버레이는 **이벤트를 받지 않는다**(pointer-events-none). 받으면 손이 이 위로
              들어서는 순간 컨테이너 기준으로 dragleave 가 나면서 표시가 꺼지고, 그 꺼진
              자리에 drop 이 떨어진다 — 보이는 것과 받는 것이 갈린다. */
-          className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded border-2 border-dashed border-accent bg-accent-surface/90 font-medium text-accent"
+          className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-row border-2 border-dashed border-accent bg-accent-surface/90 font-medium text-accent"
         >
           {t('composer.attach.drop')}
         </div>
@@ -1484,7 +1744,7 @@ export function Composer({
       {open && (
         <MentionSuggestList
           id={listId}
-          label={picking ? 'Mentions to keep' : 'Mention suggestions'}
+          label={picking ? t('chat.mentionsToKeep') : t('chat.mentionSuggestions')}
           options={options}
           active={active}
           onActive={setActive}
@@ -1525,64 +1785,12 @@ export function Composer({
                 data-testid="channel-agent"
                 data-handle={h}
                 title={t('composer.mention.channelAgentTitle')}
-                className="rounded border border-dashed border-border px-1.5 py-0.5 font-medium text-fg-muted hover:border-accent hover:text-accent"
+                className="rounded-row border border-dashed border-border px-1.5 py-0.5 font-medium text-fg-muted hover:border-accent hover:text-accent"
                 // 목록·칩의 버튼과 같은 이유로 blur 를 막는다 — 누른 뒤에도 커서는 글 안에 있어야 한다.
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => callChannelAgent(h)}
               >
                 @{h}
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {(autoActive.length > 0 || sticky.length > 0) && (
-        <ul className="mb-1 flex flex-wrap items-center gap-1" aria-label="Kept mentions">
-          {/* 자동 멘션 칩(#173). 고정 칩과 같은 줄을 쓰되 '자동' 배지와 색으로 구분한다 —
-              사람이 부른 것과 채널이 부르는 것이 같아 보이면 × 가 무엇을 지우는지 알 수 없다.
-              × 는 이번 메시지에서만 뺀다. 설정을 지우는 자리는 채널의 멤버 패널이다. */}
-          {autoActive.map((h) => (
-            <li
-              key={`auto:${h}`}
-              data-testid="auto-mention"
-              data-handle={h}
-              title={t('composer.mention.autoTitle')}
-              // 멘션 칩은 **아랫단 11px** — 안의 `자동` 배지가 이미 11px 이라 칩 자체를
-              // 본문단으로 두면 칩 하나 안에 두 단이 섰다. 아래 입력칸과 전송·첨부는
-              // 본문단이다: 여기서 사람이 읽고 쓰는 것은 글이고, 칩은 그 글이 누구에게
-              // 가는지 알려 주는 꼬리표다.
-              className="flex items-center gap-1 rounded border border-accent bg-accent-surface px-1.5 py-0.5 text-meta font-medium text-accent"
-            >
-              <span>@{h}</span>
-              <span className="rounded bg-accent px-1 text-meta font-normal text-fg-on-strong">{t('composer.mention.autoBadge')}</span>
-              <button
-                type="button"
-                aria-label={`Skip @${h} this time`}
-                className="rounded px-0.5 text-accent hover:bg-surface-hover"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => skipAuto(h)}
-              >
-                ×
-              </button>
-            </li>
-          ))}
-          {sticky.map((h) => (
-            <li
-              key={h}
-              data-testid="sticky-mention"
-              data-handle={h}
-              className="flex items-center gap-1 rounded bg-surface-sunken px-1.5 py-0.5 text-meta font-medium text-fg"
-            >
-              <span>@{h}</span>
-              <button
-                type="button"
-                aria-label={`Remove @${h}`}
-                className="rounded px-0.5 text-fg-subtle hover:bg-surface-hover"
-                // 목록의 버튼과 같은 이유로 blur 를 막는다 — 지운 뒤에도 커서는 글 안에 있어야 한다.
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => drop(h)}
-              >
-                ×
               </button>
             </li>
           ))}
@@ -1696,74 +1904,13 @@ export function Composer({
         <p role="alert" data-testid="send-error" className="mb-1 text-meta text-danger">{sendError}</p>
       )}
 
-      {pending.length > 0 && (
-        <div className="mb-1 flex flex-wrap gap-1">
-          {pending.map((u) => {
-            const name = u.row?.filename ?? u.file.name;
-            const pct = u.fraction === null ? null : Math.round(u.fraction * 100);
-            return (
-              <span
-                key={u.localId}
-                data-testid="pending-attachment"
-                data-status={u.status}
-                /* 이름만 있는 칩은 **무엇을 붙였는지 확인해 주지 못한다** — 스크린샷 파일명은
-                   서로 거의 같아서(`screenshot-20260908-151256.png`) 눈으로 가릴 수 없다.
-                   그래서 이미지면 칩 안에 작은 그림을 세운다. 다 올라간 칩은 **서버의 바이트**를
-                   받아 그린다: 고른 파일이 아니라 실제로 붙은 것을 보여야 한다. 올리는 중에는
-                   고른 파일로 흐리게 그린다 — 칩이 고른 순간 서야 사람이 기다리지 않는다. */
-                className={`inline-flex items-center gap-1 rounded border bg-surface px-1.5 py-0.5 text-meta text-fg ${
-                  u.status === 'failed' ? 'border-danger' : 'border-border'}`}
-              >
-                {/* 다 올라간 뒤 서버 바이트가 올 때까지는 고른 파일로 **진하게** 그린다 — 안 그러면
-                    `흐린 그림 → 📎 → 그림` 으로 한 번 꺼졌다 켜진다(designer 검토 A). */}
-                {u.row
-                  ? <AttachmentThumb attachment={u.row} placeholderFile={u.file} />
-                  : <LocalFileThumb file={u.file} dim />}
-                {name}
-                {u.status === 'done' && u.row && (
-                  <span className="text-fg-subtle">{formatSize(u.row.sizeBytes)}</span>
-                )}
-                {u.status === 'uploading' && (
-                  <span className="text-fg-subtle tabular-nums" role="status">
-                    {pct === null || pct >= 100
-                      ? t('composer.attach.uploading')
-                      : t('composer.attach.uploadingPct', { pct })}
-                  </span>
-                )}
-                {u.status === 'failed' && (
-                  <>
-                    <span className="text-danger">{t('composer.attach.failedShort')}</span>
-                    <button
-                      type="button"
-                      aria-label={`Retry ${name}`}
-                      className="rounded px-1 font-medium text-accent hover:bg-surface-hover"
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => retryUpload(u.localId)}
-                    >
-                      {t('composer.attach.retry')}
-                    </button>
-                  </>
-                )}
-                <button
-                  aria-label={`Remove ${name}`}
-                  className="rounded px-0.5 text-fg-muted hover:bg-surface-hover"
-                  onClick={() => discardUploads([u.localId])}
-                >
-                  ×
-                </button>
-              </span>
-            );
-          })}
-        </div>
-      )}
-
       {callOffer && (
         /* 붙여넣은 글이 부르는 이름을 말하는 줄. 링크 제안 줄과 **같은 자리·같은 모양**이다 —
            둘 다 "컴포저가 지금 무엇을 들고 있는가"를 말하고, 사람은 한 자리를 익혀 둘을 읽는다. */
         <div
           role="status"
           data-testid="pasted-calls"
-          className="mb-1 flex items-center gap-2 rounded bg-surface-sunken px-2 py-1 text-meta text-fg-muted"
+          className="mb-1 flex items-center gap-2 rounded-row bg-surface-sunken px-2 py-1 text-meta text-fg-muted"
         >
           <span className="min-w-0 flex-1 truncate">
             {t('composer.paste.calls', { handles: callOffer.handles.map((h) => `@${h}`).join(' ') })}
@@ -1771,7 +1918,7 @@ export function Composer({
           <button
             type="button"
             data-testid="pasted-calls-quote"
-            className="rounded px-1.5 py-0.5 font-medium text-accent hover:bg-surface-hover"
+            className="rounded-row px-1.5 py-0.5 font-medium text-accent hover:bg-surface-hover"
             // 커서를 지킨다 — 누른 뒤에도 초안을 이어서 쓰는 사람이 있다(링크 줄과 같은 이유).
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => quotePastedCalls(callOffer)}
@@ -1783,7 +1930,7 @@ export function Composer({
             data-testid="pasted-calls-dismiss"
             aria-label={t('composer.paste.keep')}
             title={t('composer.paste.keep')}
-            className="rounded px-1 text-fg-muted hover:bg-surface-hover"
+            className="rounded-sm px-1 text-fg-muted hover:bg-surface-hover"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setPastedCalls(null)}
           >
@@ -1801,7 +1948,7 @@ export function Composer({
         <div
           role="status"
           data-testid="pasted-href"
-          className="mb-1 flex items-center gap-2 rounded bg-surface-sunken px-2 py-1 text-meta text-fg-muted"
+          className="mb-1 flex items-center gap-2 rounded-row bg-surface-sunken px-2 py-1 text-meta text-fg-muted"
         >
           <span className="min-w-0 flex-1 truncate">
             {t('composer.link.pastedOver', { label: hrefOffer.label })}
@@ -1809,7 +1956,7 @@ export function Composer({
           <button
             type="button"
             data-testid="pasted-href-link"
-            className="rounded px-1.5 py-0.5 font-medium text-accent hover:bg-surface-hover"
+            className="rounded-row px-1.5 py-0.5 font-medium text-accent hover:bg-surface-hover"
             // 커서를 지킨다 — 누른 뒤에도 초안을 이어서 쓰는 사람이 있다(다른 제안 줄과 같다).
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => makePastedLink(hrefOffer)}
@@ -1821,7 +1968,7 @@ export function Composer({
             data-testid="pasted-href-dismiss"
             aria-label={t('composer.paste.keep')}
             title={t('composer.paste.keep')}
-            className="rounded px-1 text-fg-muted hover:bg-surface-hover"
+            className="rounded-sm px-1 text-fg-muted hover:bg-surface-hover"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setPastedHref(null)}
           >
@@ -1850,15 +1997,15 @@ export function Composer({
         <div
           role="status"
           data-testid="paste-as-file"
-          className="mb-1 flex items-center gap-2 rounded bg-surface-sunken px-2 py-1 text-meta text-fg-muted"
+          className="mb-1 flex items-center gap-2 rounded-row bg-surface-sunken px-2 py-1 text-meta text-fg-muted"
         >
           <span className="min-w-0 flex-1 truncate">
-            {t('composer.paste.long', { chars: fileOffer.length.toLocaleString() })}
+            {t('composer.paste.long', { chars: numberText(fileOffer.length, locale) })}
           </span>
           <button
             type="button"
             data-testid="paste-as-file-move"
-            className="rounded px-1.5 py-0.5 font-medium text-accent hover:bg-surface-hover disabled:opacity-40"
+            className="rounded-row px-1.5 py-0.5 font-medium text-accent hover:bg-surface-hover disabled:opacity-40"
             // 커서를 지킨다 — 옮긴 뒤에도 초안을 이어서 쓰는 사람이 있다.
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => void moveToFile(fileOffer)}
@@ -1871,8 +2018,8 @@ export function Composer({
           {pastedText !== null && !tooLong && (
             <button
               type="button"
-              aria-label="Dismiss long paste"
-              className="rounded px-1 text-fg-muted hover:bg-surface-hover"
+              aria-label={t('chat.dismissLongPaste')}
+              className="rounded-sm px-1 text-fg-muted hover:bg-surface-hover"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setPastedText(null)}
             >
@@ -1889,12 +2036,12 @@ export function Composer({
         <div
           role="status"
           data-testid="pasted-link"
-          className="mb-1 flex items-center gap-2 rounded bg-surface-sunken px-2 py-1 text-meta text-fg-muted"
+          className="mb-1 flex items-center gap-2 rounded-row bg-surface-sunken px-2 py-1 text-meta text-fg-muted"
         >
           <span className="min-w-0 flex-1 truncate">{t('composer.link.pasted')}</span>
           <button
             type="button"
-            className="rounded px-1.5 py-0.5 font-medium text-accent hover:bg-surface-hover"
+            className="rounded-row px-1.5 py-0.5 font-medium text-accent hover:bg-surface-hover"
             // 커서를 지킨다 — 누른 뒤에도 초안을 이어서 쓰는 사람이 있다(@·첨부 버튼과 같은 이유).
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => openPastedLink(linkOffer)}
@@ -1903,8 +2050,8 @@ export function Composer({
           </button>
           <button
             type="button"
-            aria-label="Dismiss pasted link"
-            className="rounded px-1 text-fg-muted hover:bg-surface-hover"
+            aria-label={t('chat.dismissPastedLink')}
+            className="rounded-sm px-1 text-fg-muted hover:bg-surface-hover"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setPastedLink(null)}
           >
@@ -1922,7 +2069,7 @@ export function Composer({
           key={key}
           role="status"
           data-testid="waiting-uploads"
-          className="mb-1 flex items-center gap-2 rounded bg-surface-sunken px-2 py-1 text-meta text-fg-muted"
+          className="mb-1 flex items-center gap-2 rounded-row bg-surface-sunken px-2 py-1 text-meta text-fg-muted"
         >
           <span className="min-w-0 flex-1 truncate">
             {/* 개수가 아니라 **바이트로 잰 %** 다(designer 검토 B) — 큰 그림 한 장이면 `0/1` 이
@@ -1937,8 +2084,8 @@ export function Composer({
           <button
             type="button"
             // 보냄 취소 줄과 **같은 이름**이다 — 하는 일(원문·첨부가 작성창으로 돌아온다)이 같다.
-            aria-label="Undo send"
-            className="rounded px-1.5 py-0.5 font-medium text-accent hover:bg-surface-hover"
+            aria-label={t('chat.undoSend')}
+            className="rounded-row px-1.5 py-0.5 font-medium text-accent hover:bg-surface-hover"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => cancelWaiting(key)}
           >
@@ -1956,7 +2103,7 @@ export function Composer({
         <div
           role="status"
           data-testid="undo-send"
-          className="mb-1 flex items-center gap-2 rounded bg-surface-sunken px-2 py-1 text-meta text-fg-muted"
+          className="mb-1 flex items-center gap-2 rounded-row bg-surface-sunken px-2 py-1 text-meta text-fg-muted"
         >
           <span className="min-w-0 flex-1 truncate">
             {t('composer.send.sending')}{' '}
@@ -1964,8 +2111,8 @@ export function Composer({
           </span>
           <button
             type="button"
-            aria-label="Undo send"
-            className="rounded px-1.5 py-0.5 font-medium text-accent hover:bg-surface-hover"
+            aria-label={t('chat.undoSend')}
+            className="rounded-row px-1.5 py-0.5 font-medium text-accent hover:bg-surface-hover"
             // 누른 뒤 원문이 입력창으로 돌아오므로 커서를 지켜야 한다 — @·첨부 버튼과 같은 이유다.
             onMouseDown={(e) => e.preventDefault()}
             onClick={undoSend}
@@ -1979,53 +2126,7 @@ export function Composer({
           실패만 있을 때 줄 전체가 사라지면, 작성자는 자기 글이 안 나갔다는 것을 영영
           모른다. 목록 조회·취소가 실패한 경우도 여기서 말한다. */}
       {(pendingScheduled.length > 0 || failedScheduled.length > 0 || listError) && (
-        <div className="mb-1 flex flex-col rounded bg-accent-surface px-2 py-1 text-meta text-accent">
-          {listError && <p role="alert" className="text-danger">{listError}</p>}
-          {(pendingScheduled.length > 0 || failedScheduled.length > 0) && (
-            <button
-              type="button"
-              className="flex items-center justify-between text-left"
-              aria-expanded={scheduledExpanded}
-              onClick={() => setScheduledExpanded(!scheduledExpanded)}
-            >
-              <span>
-                {t('composer.schedule.summary', { count: pendingScheduled.length })}
-                {failedScheduled.length > 0
-                  && t('composer.schedule.summaryFailed', { count: failedScheduled.length })}
-              </span>
-              <span aria-hidden="true">{scheduledExpanded ? '▼' : '▶'}</span>
-            </button>
-          )}
-          {scheduledExpanded && (
-            <div className="mt-1 flex flex-col gap-1">
-              {pendingScheduled.map((m) => (
-                <div key={m.id} className="flex items-center justify-between rounded bg-surface-raised px-2 py-1 text-fg">
-                  <span className="min-w-0 flex-1 truncate">{m.body}</span>
-                  <span className="ml-2 shrink-0 text-fg-subtle">{new Date(m.sendAt).toLocaleString()}</span>
-                  <button
-                    type="button"
-                    aria-label={t('composer.schedule.cancelOne')}
-                    className="ml-2 rounded px-1 text-danger hover:bg-danger-surface-strong"
-                    onClick={() => void handleCancelScheduled(m.id)}
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
-              {failedScheduled.map((m) => (
-                <div key={m.id} className="flex items-center justify-between rounded bg-danger-surface px-2 py-1 text-danger">
-                  <span className="min-w-0 flex-1 truncate">{m.body}</span>
-                  {/* 사유는 **글로도** 보여야 한다 — 색만으로 실패를 말하면 색을 못 보는
-                      사람에게는 평범한 줄이다. */}
-                  {/* 사유는 **서버가 준 것**이다 — 사전은 그것을 감싸는 앞말만 진다. */}
-                  <span className="ml-2 shrink-0">
-                    {t('composer.schedule.notSent', { reason: m.failedReason ?? '' })}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+        <ScheduledList inThread={!!reply} pending={pendingScheduled} failed={failedScheduled} error={listError} onCancel={(id) => void handleCancelScheduled(id)} />
       )}
 
       {/*
@@ -2034,176 +2135,391 @@ export function Composer({
         입력칸이 불투명한 면을 들고 있으면 그 아래 코드 면이 통째로 가려진다. 그래서 면은
         아래에, 글자와 테두리는 위에 둔다.
       */}
-      <div className="relative rounded bg-field">
-        <ComposerCode text={draft} boxRef={ref} layerRef={codeLayerRef} />
-        <textarea
+      {/* 입력창의 선은 `shadow-compose` 가 그린다(A · Paper §7) — 칸의 border 는 자리만 지키고 투명하다.
+          둘 다 그리면 1px 선이 두 겹이 된다. */}
+      {/* `composer-box`: 포커스 링이 이 바깥 상자에 선다(index.css) — 안쪽 본문 칸에 세우면 상자 안에 상자가 하나 더 생기고
+          도구줄·동작줄이 링 밖으로 떨어져 한 입력창으로 읽히지 않는다(#1431 designer 1). */}
+      {/* `@container/composer`: 좁은 칸(스레드 패널·분할 칸)에서 동작줄·도구줄이 **이 상자 폭**을 재고 줄어든다 — 창 폭이 아니라
+          입력창이 놓인 칸의 폭이 문제라 미디어 쿼리로는 못 잡는다. */}
+      <div className="composer-box @container/composer relative flex flex-col rounded-compose bg-field shadow-compose">
+        {toolbarOn && <ComposerToolbar onFormat={applyFormat} active={activeFormats} />}
+        {(autoActive.length > 0 || sticky.length > 0) && (
+          <ul className="flex flex-wrap items-center gap-1 px-3 pt-2" aria-label={t('chat.keptMentions')}>
+            {/* 자동 멘션 칩(#173). 고정 칩과 같은 줄을 쓰되 '자동' 배지와 색으로 구분한다 —
+                사람이 부른 것과 채널이 부르는 것이 같아 보이면 × 가 무엇을 지우는지 알 수 없다.
+                × 는 이번 메시지에서만 뺀다. 설정을 지우는 자리는 채널의 멤버 패널이다. */}
+            {autoActive.map((h) => (
+              <li
+                key={`auto:${h}`}
+                data-testid="auto-mention"
+                data-handle={h}
+                title={t('composer.mention.autoTitle')}
+                // 멘션 칩은 **아랫단 11px** — 안의 `자동` 배지가 이미 11px 이라 칩 자체를
+                // 본문단으로 두면 칩 하나 안에 두 단이 섰다. 아래 입력칸과 전송·첨부는
+                // 본문단이다: 여기서 사람이 읽고 쓰는 것은 글이고, 칩은 그 글이 누구에게
+                // 가는지 알려 주는 꼬리표다.
+                className="flex items-center gap-1 rounded-row border border-accent bg-accent-surface px-1.5 py-0.5 text-meta font-medium text-accent"
+              >
+                <span>@{h}</span>
+                <span className="rounded-sm bg-accent px-1 text-meta font-normal text-fg-on-strong">{t('composer.mention.autoBadge')}</span>
+                <button
+                  type="button"
+                  aria-label={`Skip @${h} this time`}
+                  className="rounded-sm px-0.5 text-accent hover:bg-surface-hover"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => skipAuto(h)}
+                >
+                  ×
+                </button>
+              </li>
+            ))}
+            {sticky.map((h) => (
+              <li
+                key={h}
+                data-testid="sticky-mention"
+                data-handle={h}
+                className="flex items-center gap-1 rounded-row bg-surface-sunken px-1.5 py-0.5 text-meta font-medium text-fg"
+              >
+                <span>@{h}</span>
+                <button
+                  type="button"
+                  aria-label={`Remove @${h}`}
+                  className="rounded-sm px-0.5 text-fg-subtle hover:bg-surface-hover"
+                  // 목록의 버튼과 같은 이유로 blur 를 막는다 — 지운 뒤에도 커서는 글 안에 있어야 한다.
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => drop(h)}
+                >
+                  ×
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <ComposerEditor
           ref={ref}
-          /*
-           * 글자와 테두리 사이의 숨 쉴 공간. `py-2`(8px) + 줄높이 `normal` 이었고, 그
-           * 조합은 **두 군데서** 글자를 테두리에 붙였다: 세로 여백 자체가 8px 로 얕고,
-           * 줄높이가 좁아 half-leading 이 거의 0 이라 첫 줄 윗변·마지막 줄 밑변이 테두리를
-           * 스쳤다. 한글은 라틴보다 글자틀을 꽉 채워 이 압박이 더 크게 보인다.
-           *
-           * 그래서 둘을 같이 올린다 — 여백만 키우면 여러 줄을 쓸 때 **줄 사이**가 여전히
-           * 붙어 답답하고, 줄높이만 키우면 첫/마지막 줄과 테두리 간격이 그대로다.
-           * `rows` 는 줄 수를 세므로(높이를 못 박지 않는다) 칸이 줄높이만큼 함께 자란다.
-           *
-           * 상자 값(`COMPOSER_BOX`: 모서리·테두리 굵기·여백·줄높이)은 **겹판과 나눠 쓴다** —
-           * 이 값이 갈리면 칠이 글자에서 밀린다(`ComposerCode` 의 주석이 근거다).
-           * `block` 을 못박는 이유: textarea 는 기본이 inline-block 이라 아래에 베이스라인
-           * 틈이 남고, 감싸는 칸에 면이 생긴 뒤로는 그 틈이 테두리 밖의 띠로 보인다.
-           * `bg-transparent` 도 같은 판단의 짝이다(면은 감싸는 칸이 든다).
-           */
-          className={`block w-full resize-none border-border bg-transparent ${COMPOSER_BOX}`}
+          historyKey={scopeKey}
+          className={`block w-full border-transparent bg-transparent ${COMPOSER_BOX}`}
           rows={rows}
           autoFocus={autoFocus}
           placeholder={placeholder}
           value={draft}
-          aria-expanded={open}
-          aria-controls={open ? listId : undefined}
-          aria-activedescendant={open ? `${listId}-${active}` : undefined}
-          onChange={(e) => {
-            setDraftLocal(e.target.value);
-            recompute(e.target.value, e.target.selectionStart);
-            signalTyping(e.target.value);
+          ariaExpanded={open}
+          ariaControls={open ? listId : undefined}
+          ariaActiveDescendant={open ? `${listId}-${active}` : undefined}
+          onChange={(value, caret) => {
+            setDraftLocal(value);
+            recompute(value, caret);
+            signalTyping(value);
           }}
           // 커서만 움직여도 후보가 달라진다. 목록이 열린 동안의 화살표는 위에서 막으므로
           // 여기서 커서가 튀는 일은 없다.
-          onSelect={(e) => {
-            const t = e.currentTarget;
-            recompute(t.value, t.selectionStart);
-          }}
-          // 겹판은 스크롤되지 않는 상자다(`overflow-hidden`) — 입력칸이 굴러간 만큼을
-          // 그대로 옮겨 준다. 이것을 빼면 두 줄을 넘긴 초안에서 칠만 위에 남는다.
-          onScroll={(e) => {
-            const layer = codeLayerRef.current;
-            if (layer) layer.scrollTop = e.currentTarget.scrollTop;
-          }}
+          onSelect={(value, caret) => recompute(value, caret)}
           onKeyDown={onKeyDown}
           onPaste={onPaste}
+          onFormatState={setActiveFormats}
         />
-      </div>
-      <div className="mt-1 flex items-center justify-between">
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            aria-label="Add mention"
-            aria-pressed={picking}
-            className={`rounded px-2 py-0.5 text-fg-muted hover:bg-surface-sunken ${
-              picking ? 'bg-surface-hover' : ''
-            }`}
-            // 누르는 동안 textarea 가 blur 되면 커서 자리가 사라진다.
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              if (picking) return closeLists();
-              // 자동완성이 열려 있었다면 자리를 넘겨받는다 — 두 목록이 겹치면 안 된다.
-              setQuery(null);
-              setPicking(true);
-              setActive(0);
-            }}
-          >
-            @
-          </button>
-          {/* aria-label 은 **input** 에 붙인다. label 에 붙이면 그 요소 자신의 이름이
-              될 뿐 input 과 연결되지 않아 입력이 접근 불가가 된다. */}
-          <label className="cursor-pointer rounded px-2 py-0.5 text-fg-muted hover:bg-surface-sunken">
-            📎
-            <input
-              ref={fileRef}
-              type="file"
-              multiple
-              aria-label="Attach a file"
-              className="hidden"
-              onChange={(e) => void pickFiles(e.target.files)}
-            />
-          </label>
-          {/* 예약은 채널이 있어야 건다(#222). `channelId` 가 없는 자리(스레드 답장 등
-              단독 컴포저)에서 버튼을 그리면 눌러도 아무 일이 없는 죽은 버튼이 된다.
-              본문이 비어 있을 때 막는 것도 전송 버튼과 같은 이유다 — 서버가 400 으로
-              돌려보낼 것을 굳이 왕복시키지 않는다. */}
-          {channelId && (
+        {pending.length > 0 && (
+          /* 붙인 순서대로, 넘치면 줄을 바꾼다. 위·오른쪽 여백은 모서리에 반 걸친 × 자리다.
+             본문 **아래**·동작줄 위다(입력창 개편 P3, designer n5) — 쓰는 자리가 위에서 밀려 내려가지 않고, ＋ 단추 바로 위에 붙은 것이 선다. */
+          <div className="flex flex-wrap gap-2 px-3 pb-1 pt-2">
+            {pending.map((u) => (
+              <PendingAttachmentTile
+                key={u.localId}
+                upload={u}
+                onRemove={() => discardUploads([u.localId])}
+                onRetry={() => retryUpload(u.localId)}
+              />
+            ))}
+          </div>
+        )}
+
+        {/* 시안: 본문 바로 아래·동작줄 위(첨부가 있으면 그 아래). */}
+        {belowText && <div className="px-3 pb-1 pt-1">{belowText}</div>}
+        {/* 동작줄(입력창 개편 P2): 왼쪽 ＋첨부 · Aa 도구줄 · ☺ · @ │ 오른쪽 글자 수 · 보내기 · ⌄ 예약. */}
+        {/* 좁아지면(입력창 폭 < 18rem) 단추 여백을 줄이고 「전송」을 화살표 아이콘으로 접는다. 그래도 모자라는 극단 폭에서는
+            오른쪽 묶음이 다음 줄로 내려간다(`flex-wrap` + `ml-auto`) — 어떤 폭에서도 전송이 상자 밖으로 잘리지 않는다. */}
+        <div className="flex flex-wrap items-center justify-between gap-y-1 px-2 pb-1.5 @max-[18rem]/composer:px-1.5">
+          <div className="flex min-w-0 items-center gap-0.5">
+            {/* aria-label 은 **input** 에 붙인다. label 에 붙이면 그 요소 자신의 이름이
+                될 뿐 input 과 연결되지 않아 입력이 접근 불가가 된다. */}
+            {/* 원형 면: 글자 「+」 하나로는 첨부 입구가 약하다(#1431 designer n3). */}
+            <label className="mr-0.5 @max-[18rem]/composer:mr-0 flex h-6 w-6 cursor-pointer items-center justify-center rounded-full bg-surface-sunken text-fg-muted hover:bg-surface-hover hover:text-fg">
+              ＋
+              <input
+                ref={fileRef}
+                type="file"
+                multiple
+                aria-label={t('chat.attachFile')}
+                className="hidden"
+                onChange={(e) => void pickFiles(e.target.files)}
+              />
+            </label>
             <button
               type="button"
-              aria-label={t('composer.schedule.later')}
-              className="rounded px-2 py-0.5 text-fg-muted hover:bg-surface-sunken disabled:opacity-40"
-              disabled={!draft.trim()}
+              aria-label={t('composer.fmt.toggle')}
+              aria-pressed={toolbarOn}
+              data-testid="composer-toolbar-toggle"
+              title={t('composer.fmt.toggle')}
+              className={`rounded-row px-2 py-0.5 text-fg-muted hover:bg-surface-sunken @max-[18rem]/composer:px-0.5 ${toolbarOn ? 'bg-surface-hover text-fg' : ''}`}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={openScheduleModal}
+              onClick={() => setToolbarOn((on) => { composerToolbarStorage.save(!on); return !on; })}
             >
-              🕐
+              {t('composer.fmt.toggleGlyph')}
             </button>
-          )}
-        </div>
-        <div className="flex items-center gap-2">
-          {/* 남은 글자. **끝에서만 선다**(`BODY_COUNT_FROM`) — 넘긴 뒤에는 넘긴 양을 말한다.
-              `aria-live` 를 안 붙인 이유: 글자마다 바뀌는 값이라 읽어 주면 입력을 덮는다.
-              넘겼다는 사실은 위 `role="alert"` 줄이 전한다. */}
-          {outgoing.length >= BODY_COUNT_FROM && (
-            <span
-              data-testid="body-count"
-              className={`text-meta ${tooLong ? 'text-danger' : 'text-fg-subtle'}`}
+            {/* ☺ 빠른 이모지(결정 6 — 1단계는 리액션과 같은 8개). 고른 것은 커서 자리에 들어간다. */}
+            <div className="relative">
+              <button
+                type="button"
+                aria-label={t('composer.emoji.open')}
+                aria-haspopup="menu"
+                aria-expanded={emojiOpen}
+                data-testid="composer-emoji"
+                className="rounded-row px-2 py-0.5 text-fg-muted hover:bg-surface-sunken @max-[18rem]/composer:px-0.5"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => { setSendMenu(false); setEmojiOpen((v) => !v); }}
+              >
+                ☺
+              </button>
+              {emojiOpen && (
+                <div
+                  role="menu"
+                  aria-label={t('composer.emoji.list')}
+                  className="absolute bottom-full left-0 z-30 mb-1 flex gap-0.5 rounded-card bg-surface-raised p-1 shadow-float"
+                  onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); setEmojiOpen(false); ref.current?.focus(); } }}
+                >
+                  {QUICK_REACTIONS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      role="menuitem"
+                      aria-label={emoji}
+                      className="rounded-row px-1 py-0.5 text-body hover:bg-surface-sunken"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => { setEmojiOpen(false); insertAtCaret(emoji); }}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              aria-label={t('chat.addMention')}
+              aria-pressed={picking}
+              className={`rounded-row px-2 py-0.5 text-fg-muted hover:bg-surface-sunken @max-[18rem]/composer:px-0.5 ${
+                picking ? 'bg-surface-hover' : ''
+              }`}
+              // 누르는 동안 textarea 가 blur 되면 커서 자리가 사라진다.
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                if (picking) return closeLists();
+                // 자동완성이 열려 있었다면 자리를 넘겨받는다 — 두 목록이 겹치면 안 된다.
+                setQuery(null);
+                setPicking(true);
+                setActive(0);
+              }}
             >
-              {tooLong
-                ? t('composer.send.over', { over: overBy.toLocaleString() })
-                : t('composer.send.remaining', { remaining: (-overBy).toLocaleString() })}
-            </span>
-          )}
-          <button
-            type="button"
-            aria-label="Send message"
-            className="rounded-full bg-accent px-3 py-1 font-medium text-fg-on-strong hover:bg-accent-hover disabled:bg-border disabled:text-fg-subtle"
-            // 여기는 blur 를 막지 않는다 — 전송에 성공하면 초안이 비므로 커서를 보존할
-            // 이유가 없고, 실패하면 사용자가 다시 textarea 를 눌러 이어 쓴다. 반면 위
-            // @·첨부 버튼은 누른 뒤에도 같은 자리에 계속 써야 하므로 막는다.
-            onMouseDown={(e) => e.preventDefault()}
-            /* **인자 없이 부른다.** `onClick={send}` 로 두면 클릭 이벤트가 `confirmed` 자리에
-               들어가 항상 참이 되어, 다수 호출 확인이 조용히 건너뛰어진다. */
-            onClick={() => send()}
-            // 상한을 넘긴 채로는 누를 수 없다 — 누를 수 있게 두고 실패를 보여 주는 것보다,
-            // 애초에 못 누르게 하고 얼마나 넘겼는지 옆에 세우는 것이 고칠 길을 준다.
-            disabled={(!draft.trim() && !pending.length) || tooLong}
-          >
-            {t('composer.send.submit')}
-          </button>
+              @
+            </button>
+          </div>
+          <div className="ml-auto flex shrink-0 items-center gap-2">
+            {/* 남은 글자. **끝에서만 선다**(`BODY_COUNT_FROM`) — 넘긴 뒤에는 넘긴 양을 말한다.
+                `aria-live` 를 안 붙인 이유: 글자마다 바뀌는 값이라 읽어 주면 입력을 덮는다.
+                넘겼다는 사실은 위 `role="alert"` 줄이 전한다. */}
+            {outgoing.length >= BODY_COUNT_FROM && (
+              <span
+                data-testid="body-count"
+                className={`text-meta ${tooLong ? 'text-danger' : 'text-fg-subtle'}`}
+              >
+                {tooLong
+                  ? t('composer.send.over', { over: numberText(overBy, locale) })
+                  : t('composer.send.remaining', { remaining: numberText(-overBy, locale) })}
+              </span>
+            )}
+            {/* [보내기] 와 ⌄ 는 붙어 선 두 단추다(시안 11판). 주황은 내 차례인 카드에만 쓰므로 여기는 검정이다. */}
+            <div className="flex items-stretch gap-1">
+              <button
+                type="button"
+                aria-label={t('chat.send')}
+                data-testid="composer-send"
+                className="flex items-center rounded-row bg-fg px-3 py-1 font-medium text-surface hover:opacity-90 disabled:bg-border disabled:text-fg-subtle disabled:opacity-100 @max-[18rem]/composer:px-2"
+                // 여기는 blur 를 막지 않는다 — 전송에 성공하면 초안이 비므로 커서를 보존할
+                // 이유가 없고, 실패하면 사용자가 다시 textarea 를 눌러 이어 쓴다. 반면 위
+                // @·첨부 버튼은 누른 뒤에도 같은 자리에 계속 써야 하므로 막는다.
+                onMouseDown={(e) => e.preventDefault()}
+                /* **인자 없이 부른다.** `onClick={send}` 로 두면 클릭 이벤트가 `confirmed` 자리에
+                   들어가 항상 참이 되어, 다수 호출 확인이 조용히 건너뛰어진다. */
+                onClick={() => send()}
+                // 상한을 넘긴 채로는 누를 수 없다 — 누를 수 있게 두고 실패를 보여 주는 것보다,
+                // 애초에 못 누르게 하고 얼마나 넘겼는지 옆에 세우는 것이 고칠 길을 준다.
+                disabled={(!draft.trim() && !pending.length) || tooLong || offline}
+              >
+                {/* 좁은 칸에서는 글자를 숨기고 화살표만 — 이름은 위 aria-label 이 그대로 지킨다. */}
+                <span className="@max-[18rem]/composer:hidden">{t('composer.send.submit')}</span>
+                <svg aria-hidden="true" data-testid="composer-send-icon" className="hidden @max-[18rem]/composer:block" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" />
+                </svg>
+              </button>
+              {/* 예약은 보내기 옆 ⌄ 메뉴다(입력창 개편 결정 5 — 지금까지는 왼쪽 🕐). 채널이 있어야 건다(#222):
+                  `channelId` 가 없는 자리(스레드 답장 등 단독 컴포저)에서 그리면 눌러도 아무 일이 없는 죽은 단추가 된다. */}
+              {channelId && (
+                <div className="relative flex">
+                  <button
+                    type="button"
+                    aria-label={t('composer.send.options')}
+                    aria-haspopup="menu"
+                    aria-expanded={sendMenu}
+                    data-testid="composer-send-options"
+                    className="flex h-full items-center rounded-row border border-border-strong px-1.5 text-fg-muted hover:bg-surface-hover disabled:border-border disabled:text-fg-subtle"
+                    // 빈 입력이면 전송과 같이 흐리다 — 메뉴의 유일한 항목(나중에 보내기)도 본문이 있어야 한다.
+                    disabled={!draft.trim() || offline}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => { setEmojiOpen(false); setSendMenu((v) => !v); }}
+                  >
+                    {/* 글자 「⌄」는 글꼴의 아래쪽에 앉아 2~3px 내려 보였다(designer n4) — 선 아이콘으로 상자 가운데에 세운다. */}
+                    <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M3 4.5l3 3 3-3" />
+                    </svg>
+                  </button>
+                  {sendMenu && (
+                    <div
+                      role="menu"
+                      className="absolute bottom-full right-0 z-30 mb-1 min-w-40 rounded-card bg-surface-raised p-1 shadow-float"
+                      onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); setSendMenu(false); ref.current?.focus(); } }}
+                    >
+                      {/* 본문이 비어 있을 때 막는 것은 전송 단추와 같은 이유다 — 서버가 400 으로 돌려보낼 것을 왕복시키지 않는다. */}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        aria-label={t('composer.schedule.later')}
+                        className="block w-full rounded-row px-2 py-1 text-left hover:bg-surface-sunken disabled:opacity-40"
+                        disabled={!draft.trim()}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => { setSendMenu(false); openScheduleModal(); }}
+                      >
+                        {t('composer.schedule.later')}…
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       </div>
+      {offline && (
+        <p role="status" data-testid="composer-offline-hint" className="mt-1 text-meta text-fg-muted">
+          {t('composer.send.offline')}
+        </p>
+      )}
       {scheduleModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 pt-20">
-          <div className="w-80 rounded-lg bg-surface-raised p-4 shadow-lg">
-            {/* 겹창 제목은 **이름줄단 15px** — 화면 제목단(17px)은 화면 하나를 여는 자리
-                (설정·로그인)에만 준다. 16px(`text-base`)이었고 4단 밖이었다. */}
-            <h3 className="mb-3 text-name font-medium">{t('composer.schedule.title')}</h3>
+        <div className="absolute bottom-full right-0 z-30 mb-2 w-80 max-w-full">
+          <div
+            ref={scheduleBoxRef}
+            role="dialog"
+            aria-label={t('composer.schedule.later')}
+            onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); setScheduleModalOpen(false); ref.current?.focus(); } }}
+            className="w-full rounded-card bg-surface-raised p-4 shadow-float"
+          >
+            <h3 className="mb-2 font-semibold">{t('composer.schedule.later')}</h3>
+            {reply && (
+              <p data-testid="schedule-reply-target" className="mb-2 flex gap-1.5 rounded-row border border-border bg-surface-sunken px-2.5 py-1.5 text-sub [overflow-wrap:anywhere]">
+                <span aria-hidden="true" className="shrink-0 font-bold text-state-active">↳</span>
+                <span>{reply.title ? t('composer.schedule.replyTo', { title: reply.title }) : t('composer.schedule.replyToThis')}</span>
+              </p>
+            )}
+            <label htmlFor={scheduleInputId} className="mb-1 block text-sub text-fg-muted">{t('composer.schedule.timeLabel')}</label>
             <input
               type="datetime-local"
-              aria-label={t('composer.schedule.timeLabel')}
-              className="mb-3 w-full rounded border border-border bg-field px-3 py-2"
+              id={scheduleInputId}
+              // Esc 는 이 창 안에 포커스가 있어야 닿는다.
+              autoFocus
+              className="mb-3 w-full rounded-row border border-border bg-field px-3 py-2"
               value={scheduleDateTime}
               min={scheduleMin}
               onChange={(e) => setScheduleDateTime(e.target.value)}
             />
+            <p className="mb-3 text-sub text-fg-muted">{t(reply ? 'composer.schedule.replyNote' : 'composer.schedule.channelNote')}</p>
             {scheduleError && (
               <p role="alert" className="mb-3 text-danger">{scheduleError}</p>
             )}
             <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                className="rounded px-3 py-1 text-fg-muted hover:bg-surface-sunken"
-                onClick={() => setScheduleModalOpen(false)}
-              >
-                {t('composer.schedule.cancel')}
-              </button>
-              <button
-                type="button"
-                className="rounded bg-accent px-3 py-1 font-medium text-fg-on-strong hover:bg-accent-hover disabled:bg-border"
-                onClick={handleSchedule}
-                disabled={isScheduling || !scheduleDateTime || (scheduleMin !== '' && scheduleDateTime < scheduleMin)}
+              <ActionButton size="sm" onClick={() => setScheduleModalOpen(false)}>{t('composer.schedule.cancel')}</ActionButton>
+              <ActionButton
+                size="sm"
+                variant="solid"
+                busy={isScheduling}
+                onClick={() => void handleSchedule()}
+                disabled={!scheduleDateTime || (scheduleMin !== '' && scheduleDateTime < scheduleMin)}
               >
                 {isScheduling ? t('composer.schedule.submitting') : t('composer.schedule.submit')}
-              </button>
+              </ActionButton>
             </div>
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * 입력칸 위의 예약 줄(스레드 6판 · 대화 쪽 11판). 접지 않는다 — 예약은 대개 한두 개라 펼치는 한 번이 군더더기다.
+ * 많으면 줄 안에서 굴린다. 채널 칸에는 이 채널로 갈 글과 스레드 답글이 함께 있으니 줄마다 **어디로 가는지**를 적는다.
+ * 실패한 예약은 색만이 아니라 점선 테두리와 낱말로 말한다.
+ */
+function ScheduledList({ inThread, pending, failed, error, onCancel }: {
+  inThread: boolean;
+  pending: ScheduledMessageView[]; failed: ScheduledMessageView[]; error: string | null; onCancel: (id: string) => void;
+}) {
+  const t = useT();
+  const locale = useLocale();
+  // 어디로(스레드 제목)와 언제를 나눠 그린다 — 좁으면 제목만 줄고, 제목이 다 줄어든 뒤에는 때가 두 줄로 접힌다(잘리지 않는다).
+  const toThread = (m: ScheduledMessageView): string | null => {
+    const title = m.threadTitle?.manual || m.threadTitle?.agent;
+    return !inThread && m.threadRootId && title ? t('composer.schedule.toThread', { title }) : null;
+  };
+  const target = (m: ScheduledMessageView) => !inThread && (
+    <span data-testid={m.threadRootId ? 'scheduled-reply-mark' : 'scheduled-channel-mark'} className="shrink-0 rounded-row border border-border-strong px-1.5 text-meta text-fg-muted">
+      <span aria-hidden="true">{m.threadRootId ? '↳ ' : '# '}</span>{t(m.threadRootId ? 'composer.schedule.replyMark' : 'composer.schedule.channelMark')}
+    </span>
+  );
+  return (
+    <div data-testid={inThread ? 'scheduled-replies' : 'scheduled-list'} className="mb-1.5 max-h-32 overflow-y-auto px-1 text-sub text-fg-muted">
+      {error && <p role="alert" className="text-danger">{error}</p>}
+      {/* 못 보낸 것이 먼저다 — 칸이 작아 굴려야 하면 아래쪽은 가려진 채 열린다. */}
+      {failed.map((m) => (
+        <div key={m.id} className="mb-1 flex items-start gap-2 rounded-row border border-dashed border-danger px-2 py-0.5">
+          {target(m)}
+          {/* 좁으면 까닭이 다음 줄로 내려가고, 거기서도 길면 접힌다 — 칸을 넘치지 않는다. */}
+          <span className="flex min-w-0 flex-1 flex-wrap gap-x-2">
+            <span className="min-w-0 max-w-full truncate" title={m.body}>「{m.body}」</span>
+            <span data-testid="scheduled-fail-reason" className="min-w-0 max-w-full break-keep font-semibold text-danger [overflow-wrap:anywhere]">{t('composer.schedule.notSent', { reason: scheduleFailText(m.failedReason, t) })}</span>
+          </span>
+        </div>
+      ))}
+      {pending.length > 0 && (
+        <p className="font-semibold text-fg">{t(inThread ? 'composer.schedule.replies' : 'composer.schedule.list', { count: pending.length })}</p>
+      )}
+      {pending.map((m) => (
+        // 좁으면 때가 다음 줄로 내려간다 — 본문이 0 폭으로 눌리거나 [예약 취소] 가 잘리지 않게.
+        <div key={m.id} className="flex items-start gap-2 py-0.5">
+          {target(m)}
+          <span className="flex min-w-0 flex-1 flex-wrap gap-x-1.5">
+            <span className="min-w-0 max-w-full truncate" title={m.body}>「{m.body}」</span>
+            <span className="flex min-w-0 max-w-full gap-x-1">
+              <span aria-hidden="true">·</span>
+              {toThread(m) && <span className="min-w-0 shrink-[9999] truncate" title={toThread(m)!}>{toThread(m)}</span>}
+              <span data-testid="scheduled-when" className="min-w-0">
+                {t(inThread ? 'composer.schedule.replyAt' : 'composer.schedule.at', { time: scheduleTimeText(m.sendAt, locale) })}
+              </span>
+            </span>
+          </span>
+          <button type="button" className="shrink-0 rounded-row px-1 text-link hover:underline" onClick={() => onCancel(m.id)}>
+            {t('composer.schedule.cancelOne')}
+          </button>
+        </div>
+      ))}
     </div>
   );
 }

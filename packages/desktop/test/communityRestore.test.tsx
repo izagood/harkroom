@@ -2,14 +2,15 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, waitFor, cleanup } from '@testing-library/react';
 import App from '../src/App';
 import { ApiError } from '../src/lib/api';
+import { lastChannelScope, lastChannelStorage, recentPlacesStorage } from '../src/lib/prefs';
 import { sessionStore, type StoredSessions } from '../src/lib/session';
 import type { connectWs } from '../src/lib/ws';
 import { resetCommunityRegistry, useCommunityRegistry } from '../src/state/communities';
-import { restoreCommunitySession, startCommunitySession } from '../src/state/controller';
+import { reconnectCommunity, restoreCommunitySession, startCommunitySession } from '../src/state/controller';
 import { acc, fakeApi } from './helpers/fakeApi';
 
 /**
- * 기동 때 비활성 커뮤니티를 되살린다(2026-09-29 jinbin 사고).
+ * 기동 때 비활성 커뮤니티를 되살린다(2026-09-29 beta-team 사고).
  *
  * 사고: 앱이 기동할 때 보관본의 **활성 커뮤니티 하나만** 띄웠다. 나머지는 키체인에 그대로
  * 있었는데 레지스트리에 없어서, 앱을 다시 켤 때마다 레일에서 사라졌다. 곁가지로 활성 하나가
@@ -29,7 +30,7 @@ const two: StoredSessions = {
   active: 'acct-a',
   communities: [
     { accountId: 'acct-a', baseUrl: 'https://a.example', token: 't-a', handle: 'ja', label: null },
-    { accountId: 'acct-b', baseUrl: 'https://b.example', token: 't-b', handle: 'jb', label: 'jinbin' },
+    { accountId: 'acct-b', baseUrl: 'https://b.example', token: 't-b', handle: 'jb', label: 'beta-team' },
   ],
 };
 const stored = (): StoredSessions => JSON.parse(localStorage.getItem(KEY) ?? 'null') as StoredSessions;
@@ -57,6 +58,17 @@ function stubServers(hosts: Record<string, 'ok' | 'down' | 'unauthorized'>) {
   vi.stubGlobal('WebSocket', class { close() {} send() {} addEventListener() {} removeEventListener() {} });
 }
 
+const scopeOf = (x: 'a' | 'b') => lastChannelScope(`https://${x}.example`, `acct-${x}`)!;
+/** 두 계정 모두 어딘가를 보고 있었다. */
+function seedPlaces() {
+  for (const x of ['a', 'b'] as const) {
+    lastChannelStorage.save(scopeOf(x), `c-${x}`);
+    recentPlacesStorage.push(scopeOf(x), { c: `c-${x}`, t: `m-${x}` });
+  }
+}
+const placesOf = (x: 'a' | 'b') => [lastChannelStorage.load(scopeOf(x)), recentPlacesStorage.load(scopeOf(x))];
+const seeded = (x: 'a' | 'b') => [`c-${x}`, [{ c: `c-${x}`, t: `m-${x}` }]];
+
 const accountIds = () => useCommunityRegistry.getState().entries.map((e) => e.accountId);
 
 describe('기동 복원 — App', () => {
@@ -68,7 +80,7 @@ describe('기동 복원 — App', () => {
 
     await waitFor(() => expect(accountIds()).toEqual(['acct-a', 'acct-b']));
     // 사람이 붙인 이름이 복원에서도 살아 있다.
-    expect(useCommunityRegistry.getState().entries[1]!.label).toBe('jinbin');
+    expect(useCommunityRegistry.getState().entries[1]!.label).toBe('beta-team');
   });
 
   it('keeps an unreachable inactive community on the rail instead of dropping it', async () => {
@@ -93,6 +105,35 @@ describe('기동 복원 — App', () => {
 
     await waitFor(() => expect(stored().communities.map((c) => c.accountId)).toEqual(['acct-a']));
     expect(accountIds()).toEqual(['acct-a']);
+  });
+
+  it.each([['a', 'b'], ['b', 'a']] as const)('켤 때 %s 의 로그인이 풀려 있으면(401) 그 계정이 본 곳만 지운다', async (gone, kept) => {
+    localStorage.setItem(KEY, JSON.stringify(two));
+    seedPlaces();
+    stubServers({ [`${kept}.example`]: 'ok', [`${gone}.example`]: 'unauthorized' });
+
+    render(<App />);
+
+    await waitFor(() => expect(placesOf(gone)).toEqual([null, []]));
+    expect(recentPlacesStorage.load(scopeOf(kept))).toEqual(seeded(kept)[1]);
+    expect(stored().communities.map((c) => c.accountId)).toEqual([`acct-${kept}`]);
+  });
+
+  it('하나뿐인 커뮤니티가 401 이어도 지운다. 서버가 안 닿은 것이면 둔다', async () => {
+    const one = JSON.stringify({ ...two, communities: two.communities.slice(0, 1) });
+    localStorage.setItem(KEY, one);
+    seedPlaces();
+    stubServers({ 'a.example': 'down' });
+    render(<App />);
+    await screen.findByText(/Could not reach a\.example/);
+    expect(placesOf('a')).toEqual(seeded('a'));
+
+    cleanup();
+    resetCommunityRegistry();
+    stubServers({ 'a.example': 'unauthorized' });
+    render(<App />);
+    await screen.findByText(/expired/);
+    expect(placesOf('a')).toEqual([null, []]);
   });
 
   it('keeps every stored community when the active server is unreachable at boot', async () => {
@@ -148,6 +189,28 @@ describe('restoreCommunitySession', () => {
     await waitFor(() => expect(useCommunityRegistry.getState().entries[1]!.controller).not.toBeNull());
   });
 
+  it('「다시 연결」은 다음 차례를 기다리지 않고 지금 시도한다 — 눌러도 두 번 붙지 않는다', async () => {
+    await withActive();
+    let calls = 0;
+    const makeApi = vi.fn(() => fakeApi({
+      baseUrl: 'https://b.example',
+      me: vi.fn(async () => {
+        calls += 1;
+        if (calls === 1) throw new TypeError('Failed to fetch');
+        return acc('acct-b', 'jb');
+      }),
+    }));
+    // 한 시간 뒤에나 다시 시도한다 — 저절로 붙은 것이 아님을 가른다.
+    restoreCommunitySession({ ...base, makeApi, retryDelaysMs: [3_600_000], onCredentialRejected: vi.fn() });
+    const id = useCommunityRegistry.getState().entries[1]!.id;
+    const controller = () => useCommunityRegistry.getState().entries[1]!.controller;
+    await waitFor(() => expect(controller()).toBeNull());
+    reconnectCommunity(id);
+    reconnectCommunity(id);
+    await waitFor(() => expect(controller()).not.toBeNull());
+    expect(makeApi).toHaveBeenCalledTimes(2);
+  });
+
   it('drops the entry and reports it when the server rejects the token', async () => {
     await withActive();
     const onCredentialRejected = vi.fn();
@@ -192,7 +255,7 @@ describe('보관본 중복 접기', () => {
       active: 'acct-a',
       communities: [
         { accountId: 'acct-a', baseUrl: 'https://a.example', token: 't-a', handle: 'ja', label: null },
-        { accountId: 'acct-b', baseUrl: 'https://b.example', token: 'old', handle: 'jb', label: 'jinbin' },
+        { accountId: 'acct-b', baseUrl: 'https://b.example', token: 'old', handle: 'jb', label: 'beta-team' },
         { accountId: 'acct-b', baseUrl: 'https://b.example', token: 'new', handle: 'jb', label: null },
       ],
     }));
@@ -201,7 +264,7 @@ describe('보관본 중복 접기', () => {
 
     expect(loaded!.communities).toEqual([
       { accountId: 'acct-a', baseUrl: 'https://a.example', token: 't-a', handle: 'ja', label: null },
-      { accountId: 'acct-b', baseUrl: 'https://b.example', token: 'new', handle: 'jb', label: 'jinbin' },
+      { accountId: 'acct-b', baseUrl: 'https://b.example', token: 'new', handle: 'jb', label: 'beta-team' },
     ]);
   });
 });

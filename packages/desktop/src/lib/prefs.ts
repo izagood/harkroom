@@ -55,7 +55,11 @@ const SIDEBAR_COLLAPSED_KEY = 'harkroom.sidebarCollapsed';
 const UNDO_SEND_KEY = 'harkroom.undoSendMs';
 const THREAD_WIDTH_KEY = 'harkroom.threadWidth';
 const TERMINAL_WIDTH_KEY = 'harkroom.terminalWidth';
+const PREVIEW_WIDTH_KEY = 'harkroom.previewWidth';
 const LAST_WORKSPACE_URL_KEY = 'harkroom.lastWorkspaceUrl';
+const LAST_CHANNEL_KEY = 'harkroom.lastChannel';
+const RECENT_PLACES_KEY = 'harkroom.recentPlaces';
+const AUTO_REGISTERED_KEY = 'harkroom.operatorAutoRegistered';
 
 export const MIN_SIDEBAR_WIDTH = 200;
 export const MAX_SIDEBAR_WIDTH = 480;
@@ -70,7 +74,7 @@ export const MAX_SIDEBAR_WIDTH = 480;
  * 만들던 폭, 터미널은 `w-[38rem]`(608px). 기능이 들어오면서 레이아웃이 조용히 달라지면
  * 사람은 폭 조절이 아니라 "화면이 망가졌다"를 먼저 본다.
  */
-export const DEFAULT_THREAD_WIDTH = 711;
+export const DEFAULT_THREAD_WIDTH = 780;
 export const MIN_THREAD_WIDTH = 400;
 /**
  * 스레드의 상한은 **거의 걸리지 않도록** 크게 둔다. 실질 상한은 이 상수가 아니라 대화에
@@ -86,6 +90,15 @@ export const MAX_THREAD_WIDTH = 2000;
 export const DEFAULT_TERMINAL_WIDTH = 676;
 export const MIN_TERMINAL_WIDTH = 400;
 export const MAX_TERMINAL_WIDTH = 1000;
+/**
+ * 미리보기(아티팩트) 패널. 끌기 전에는 숫자가 아니라 CSS 기본 폭(`PREVIEW_DEFAULT_CSS`)으로 선다 — 시안은 대개
+ * 데스크톱 폭으로 그려져 640px 이면 첫 화면부터 잘렸다(소유자 신고 2026-10-05, designer 답). 손잡이를 끌면
+ * 그 숫자를 기억하고, 더블클릭하면 기억을 지워 기본 폭으로 돌아간다. 상한은 스레드처럼 난간으로만 둔다 —
+ * 실질 상한은 왼쪽에 남길 폭이다.
+ */
+export const PREVIEW_DEFAULT_CSS = 'min(48rem, 50vw)';
+export const MIN_PREVIEW_WIDTH = 360;
+export const MAX_PREVIEW_WIDTH = 2000;
 
 /**
  * 대화에 반드시 남겨 두는 폭. 상한이 상수뿐이면 스레드·터미널이 대화를 폭 0 으로 밀어낼
@@ -104,12 +117,6 @@ export const MAX_TERMINAL_WIDTH = 1000;
  * `min-width` 와 부딪쳐 줄이 넘치고, 부모가 `overflow-hidden` 이라 그것이 조용히 잘린다.
  */
 export const MIN_CHANNEL_WIDTH = 222;
-/**
- * 인박스가 본문 자리에 설 때 남길 폭(UX ① H2). 인박스 줄 하나는 얼굴·라벨·본문 두 줄·
- * "채널 · 시각" 을 담는다 — 대화의 하한(222px)에서는 라벨이 한 글자씩 세로로 꺾였다
- * (2026-09-29 designer 실측, 약 210px). 스레드가 그 이상 넓어지지 못하게 이 값을 남긴다.
- */
-export const MIN_INBOX_WIDTH = 420;
 
 /**
  * 오른쪽 패널(스레드·터미널)이 **실제로 커질 수 있는 상한**을 CSS 로 적는다.
@@ -282,6 +289,15 @@ export const paneStorage = {
   saveTerminalWidth(width: number): void {
     saveWidth(TERMINAL_WIDTH_KEY, width, MIN_TERMINAL_WIDTH, MAX_TERMINAL_WIDTH);
   },
+  /** `null` 은 "끈 적 없음" — 기본 폭(`PREVIEW_DEFAULT_CSS`)으로 선다. */
+  loadPreviewWidth(): number | null {
+    const w = loadWidth(PREVIEW_WIDTH_KEY, -1, -1, MAX_PREVIEW_WIDTH);
+    return w < 0 ? null : Math.max(MIN_PREVIEW_WIDTH, w);
+  },
+  savePreviewWidth(width: number | null): void {
+    if (width !== null) { saveWidth(PREVIEW_WIDTH_KEY, width, MIN_PREVIEW_WIDTH, MAX_PREVIEW_WIDTH); return; }
+    try { localStorage.removeItem(PREVIEW_WIDTH_KEY); } catch { /* 저장 불가 환경 허용 */ }
+  },
 };
 
 /**
@@ -355,6 +371,146 @@ export const draftsStorage = {
 };
 
 /**
+ * 커뮤니티·계정마다 **마지막으로 연 채널**을 기억한다(콜드 스타트 A안, 2026-10-06).
+ *
+ * 재시작 뒤 그 채널을 다시 열고, 첫 페이지를 기동 묶음과 **병렬로** 미리 받는다
+ * (`Controller.start`). 담는 것은 채널 id 하나뿐이다 — 이름·본문은 싣지 않는다.
+ *
+ * 열쇠는 `scope`(서버 주소 + 계정 id)다. 같은 기기에서 두 커뮤니티·두 계정을 쓰면 각자의
+ * 마지막 채널이 따로 남아야 하고, 한 계정의 채널 id 를 다른 서버에 물으면 404 만 난다.
+ * 로그아웃하면 그 scope 의 값을 지운다(`Controller.clearLocal`) — 초안과 같은 수명이다.
+ */
+export const lastChannelStorage = {
+  load(scope: string): string | null {
+    try {
+      const raw = localStorage.getItem(LAST_CHANNEL_KEY);
+      if (!raw) return null;
+      const map = JSON.parse(raw) as Record<string, unknown>;
+      const id = map[scope];
+      return typeof id === 'string' && id ? id : null;
+    } catch {
+      return null;
+    }
+  },
+  save(scope: string, channelId: string): void {
+    try {
+      const raw = localStorage.getItem(LAST_CHANNEL_KEY);
+      const map = (raw ? JSON.parse(raw) : {}) as Record<string, string>;
+      if (map[scope] === channelId) return;
+      map[scope] = channelId;
+      localStorage.setItem(LAST_CHANNEL_KEY, JSON.stringify(map));
+    } catch { /* 저장 불가 환경 허용 */ }
+  },
+  /** 모든 scope 를 지운다 — 전체 로그아웃(`sessionStore.clear()`)과 같은 수명. */
+  clear(): void {
+    try { localStorage.removeItem(LAST_CHANNEL_KEY); } catch { /* noop */ }
+  },
+  remove(scope: string): void {
+    try {
+      const raw = localStorage.getItem(LAST_CHANNEL_KEY);
+      if (!raw) return;
+      const map = JSON.parse(raw) as Record<string, string>;
+      if (!(scope in map)) return;
+      delete map[scope];
+      if (Object.keys(map).length === 0) localStorage.removeItem(LAST_CHANNEL_KEY);
+      else localStorage.setItem(LAST_CHANNEL_KEY, JSON.stringify(map));
+    } catch { /* noop */ }
+  },
+};
+
+/**
+ * 이 기계를 **자동으로** 커뮤니티에 세운 적이 있는지 커뮤니티마다 기억한다(격리 C P8).
+ *
+ * 자동 등록은 커뮤니티마다 **한 번뿐**이다. 사람이 그 뒤에 이 기계를 뺐으면 다음 기동에 다시 세우지 않는다 —
+ * 뺀 것이 그 사람의 뜻이다. 열쇠는 커뮤니티 주소(끝 슬래시를 뗀 값)이고 담는 것은 처음 표시한 시각뿐이다.
+ * 로그아웃해도 지우지 않는다 — 계정이 아니라 이 기계의 사실이다.
+ */
+export const operatorAutoRegisteredStorage = {
+  has(baseUrl: string): boolean {
+    try {
+      const raw = localStorage.getItem(AUTO_REGISTERED_KEY);
+      if (!raw) return false;
+      const map = JSON.parse(raw) as Record<string, unknown>;
+      return typeof map[communityKeyOf(baseUrl)] === 'string';
+    } catch {
+      return false;
+    }
+  },
+  mark(baseUrl: string): void {
+    try {
+      const raw = localStorage.getItem(AUTO_REGISTERED_KEY);
+      const map = (raw ? JSON.parse(raw) : {}) as Record<string, string>;
+      const key = communityKeyOf(baseUrl);
+      if (key in map) return;
+      map[key] = new Date().toISOString();
+      localStorage.setItem(AUTO_REGISTERED_KEY, JSON.stringify(map));
+    } catch { /* 저장 불가 환경 허용 */ }
+  },
+};
+
+function communityKeyOf(baseUrl: string): string {
+  return baseUrl.replace(/\/+$/, '');
+}
+
+/** 최근 간 곳 하나 — 채널이면 `c` 뿐이고, 스레드면 뿌리 글 id 가 `t` 에 같이 선다. */
+export interface RecentPlace { c: string; t?: string }
+
+/** 기억하는 최근 간 곳 수. 화면에는 이 중 지금 볼 수 있는 앞쪽 몇만 선다. */
+export const RECENT_PLACES_MAX = 12;
+
+/**
+ * 커뮤니티·계정마다 **최근 간 곳**(⌘K 를 빈칸으로 열었을 때의 목록). 새것이 앞이다.
+ *
+ * 담는 것은 **id 뿐**이다 — 이름·제목·본문은 그릴 때 스토어에서 읽는다. 기기에 글이 남지 않고, 이름이
+ * 바뀌거나 볼 수 없게 된 곳은 저절로 새 이름이 되거나 빠진다. 열쇠와 수명은 `lastChannelStorage` 와 같다.
+ */
+export const recentPlacesStorage = {
+  load(scope: string): RecentPlace[] {
+    try {
+      const list = (JSON.parse(localStorage.getItem(RECENT_PLACES_KEY) ?? '{}') as Record<string, unknown>)[scope];
+      if (!Array.isArray(list)) return [];
+      return list.flatMap((p: Partial<RecentPlace> | null): RecentPlace[] =>
+        !p || typeof p.c !== 'string' || !p.c ? []
+          : typeof p.t === 'string' && p.t ? [{ c: p.c, t: p.t }] : [{ c: p.c }]);
+    } catch {
+      return [];
+    }
+  },
+  push(scope: string, place: RecentPlace): void {
+    try {
+      const map = JSON.parse(localStorage.getItem(RECENT_PLACES_KEY) ?? '{}') as Record<string, RecentPlace[]>;
+      const rest = recentPlacesStorage.load(scope).filter((p) => p.c !== place.c || p.t !== place.t);
+      map[scope] = [place, ...rest].slice(0, RECENT_PLACES_MAX);
+      localStorage.setItem(RECENT_PLACES_KEY, JSON.stringify(map));
+    } catch { /* 저장 불가 환경 허용 */ }
+  },
+  remove(scope: string): void {
+    try {
+      const map = JSON.parse(localStorage.getItem(RECENT_PLACES_KEY) ?? '{}') as Record<string, unknown>;
+      if (!(scope in map)) return;
+      delete map[scope];
+      if (Object.keys(map).length === 0) localStorage.removeItem(RECENT_PLACES_KEY);
+      else localStorage.setItem(RECENT_PLACES_KEY, JSON.stringify(map));
+    } catch { /* noop */ }
+  },
+  clear(): void {
+    try { localStorage.removeItem(RECENT_PLACES_KEY); } catch { /* noop */ }
+  },
+};
+
+/** `lastChannelStorage` 의 열쇠. 계정 id 가 비면(옛 단일 세션 이관분) 기억하지 않는다. */
+export function lastChannelScope(baseUrl: string, accountId: string): string | null {
+  return accountId ? `${baseUrl}|${accountId}` : null;
+}
+
+/** 이 기기에서 떠난 계정이 *어디를 봤나*를 지운다 — 마지막 채널과 최근 간 곳. 보관본에서 계정을 빼는 자리가 부른다. */
+export function forgetPlaces(scope: string | null): void {
+  if (!scope) return;
+  lastChannelStorage.remove(scope);
+  recentPlacesStorage.remove(scope);
+}
+
+/**
  * 스코프별 **멘션 고정**을 기기 로컬에 보관한다(#706).
  *
  * 초안과 **같은 매체·같은 수명**인 것이 요점이다. 고정은 "다음 줄도 이 상대를 부른다"는
@@ -402,5 +558,26 @@ export const projectionBannerStorage = {
   },
   snooze(testid: string): void {
     try { localStorage.setItem(PROJECTION_SNOOZE_KEY, testid); } catch { /* 저장 불가 환경 허용 */ }
+  },
+};
+
+const COMPOSER_TOOLBAR_KEY = 'harkroom.composerToolbar';
+
+/**
+ * 입력창 서식 도구줄을 켤지. 기본은 **끔** — 시안 6판에서 「Aa」 를 눌렀을 때만 서도록 바꿨다(그전에는 늘 켜져 있었다).
+ * 켜거나 끄면 **이 기기에서** 기억한다(설정은 기기의 속성만 담는다 — `design.md`).
+ */
+export const composerToolbarStorage = {
+  load(): boolean {
+    try {
+      return localStorage.getItem(COMPOSER_TOOLBAR_KEY) === 'on';
+    } catch {
+      return false;
+    }
+  },
+  save(on: boolean): void {
+    try {
+      localStorage.setItem(COMPOSER_TOOLBAR_KEY, on ? 'on' : 'off');
+    } catch { /* 저장 불가 환경 허용 */ }
   },
 };

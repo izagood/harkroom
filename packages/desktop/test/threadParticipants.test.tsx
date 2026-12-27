@@ -1,12 +1,12 @@
-// Task 8 Step 3·4 — 참여자 줄과 터미널 선택자.
+// Task 8 Step 3·4 — 참여자 얼굴과 터미널 목록.
 //
 // 세션은 **(에이전트, 스레드)당 하나**이므로 문은 스레드에 달리고, 여럿이 일하면 문도
 // 여럿이라 손잡이는 버튼이 아니라 선택자여야 한다. 소유자가 아닌 에이전트는 그 목록에
 // **아예 없다** — 비활성이 아니라 부재다(규칙 06).
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent } from '@testing-library/react';
+import { act, render, renderHook, screen, cleanup } from '@testing-library/react';
 import { useActiveStore as useAppStore } from '../src/state/communities';
-import { ThreadParticipants } from '../src/components/ThreadParticipants';
+import { ThreadParticipants, useThreadTerminals } from '../src/components/ThreadParticipants';
 import { acc, msg } from './helpers/fakeApi';
 
 const ME = 'u-me';
@@ -23,9 +23,9 @@ const thread = [
 const setup = (isAdmin = false) => {
   useAppStore.getState().reset();
   useAppStore.getState().set({
-    me: acc(ME, 'jaebin', 'human', isAdmin),
+    me: acc(ME, 'alice', 'human', isAdmin),
     accounts: {
-      [ME]: acc(ME, 'jaebin'),
+      [ME]: acc(ME, 'alice'),
       [MINE]: acc(MINE, 'mine', 'agent', false, { ownerAccountId: ME }),
       [THEIRS]: acc(THEIRS, 'theirs', 'agent', false, { ownerAccountId: 'someone-else' }),
     },
@@ -40,7 +40,7 @@ describe('ThreadParticipants — 참여자 줄', () => {
     render(<ThreadParticipants messages={thread} live={new Set([MINE, THEIRS])} />);
     expect(screen.getByTestId('participant-mine')).toBeTruthy();
     expect(screen.getByTestId('participant-theirs')).toBeTruthy();
-    expect(screen.queryByTestId('participant-jaebin')).toBeNull();
+    expect(screen.queryByTestId('participant-alice')).toBeNull();
   });
 
   it('응답 없는 에이전트는 흐리다', () => {
@@ -62,37 +62,26 @@ describe('ThreadParticipants — 참여자 줄', () => {
   });
 });
 
-describe('ThreadParticipants — 터미널 선택자', () => {
-  it('내가 소유자인 에이전트만 목록에 든다 — 남의 것은 부재다', () => {
-    render(<ThreadParticipants messages={thread} live={null} />);
-    fireEvent.click(screen.getByTestId('terminal-picker'));
-    expect(screen.getByTestId('terminal-open-mine')).toBeTruthy();
+describe('useThreadTerminals — ⋯ 메뉴의 「터미널 보기」', () => {
+  const handles = (messages = thread) => renderHook(() => useThreadTerminals(messages)).result.current;
+
+  it('내가 소유자인 에이전트만 든다 — 남의 것은 부재다', () => {
     // 남의 러너 셸이 여기 있다는 사실 자체가 새면 안 된다.
-    expect(screen.queryByTestId('terminal-open-theirs')).toBeNull();
+    expect(handles().map((x) => x.handle)).toEqual(['mine']);
   });
 
-  it('admin 은 남의 것도 연다 — 서버의 checkOwnerOrAdmin 과 같은 판정이다', () => {
+  it('admin 도 남의 것은 못 연다 — 소유자 본인만이다', () => {
     setup(true);
-    render(<ThreadParticipants messages={thread} live={null} />);
-    fireEvent.click(screen.getByTestId('terminal-picker'));
-    expect(screen.getByTestId('terminal-open-theirs')).toBeTruthy();
+    expect(handles().map((x) => x.handle)).toEqual(['mine']);
   });
 
-  it('고를 것이 하나도 없으면 손잡이 자체가 없다 — 0 은 자리를 차지하지 않는다', () => {
-    render(
-      <ThreadParticipants
-        messages={[msg('m1', 'c1', 1, 'a', THEIRS)]}
-        live={null}
-      />,
-    );
-    expect(screen.getByTestId('thread-participants')).toBeTruthy();
-    expect(screen.queryByTestId('terminal-picker')).toBeNull();
+  it('고를 것이 하나도 없으면 비어 있다', () => {
+    expect(handles([msg('m1', 'c1', 1, 'a', THEIRS)])).toEqual([]);
   });
 
   it('고르면 그 에이전트의 마지막 메시지로 세션 키를 낸다', () => {
-    render(<ThreadParticipants messages={thread} live={null} />);
-    fireEvent.click(screen.getByTestId('terminal-picker'));
-    fireEvent.click(screen.getByTestId('terminal-open-mine'));
+    const [mine] = handles();
+    act(() => mine!.open());
     // #98 앵커식: threadRootId 가 null 인 채널 최상위 메시지는 그 자신이 루트다.
     expect(useAppStore.getState().terminalTarget).toEqual({
       agentAccountId: MINE, channelId: 'c1', threadRootId: 'm4',

@@ -59,11 +59,14 @@ class ReportNext {
 
 /// 실패. **`retryable` 이 사람이 할 일을 가른다** — 다시 해 보면 되는 것과 손이 필요한 것.
 class FailureMeta {
-  const FailureMeta({this.what, this.reason, required this.retryable});
+  const FailureMeta({this.what, this.reason, required this.retryable, this.stopped = false});
 
   final String? what;
   final String? reason;
   final bool retryable;
+
+  /// 사람이 그 턴을 멈췄다(`code: canceled`) — 고장이 아니다.
+  final bool stopped;
 
   static FailureMeta? read(Map<String, Object?> meta) {
     if (meta['kind'] != 'failure') return null;
@@ -75,16 +78,58 @@ class FailureMeta {
       // 모르면 **다시 해 볼 수 있다고 말하지 않는다** — 헛된 재시도를 권하는 쪽이
       // 손이 필요하다고 말하는 쪽보다 나쁘다.
       retryable: failure['retryable'] == true,
+      stopped: failure['code'] == 'canceled',
     );
   }
 }
 
+/// 예약 줄의 상태. 위에 있는 것이 먼저다 — ✅가 가장 구체적인 사실이다.
+enum WakeState {
+  /// 깨어난 턴이 새 글 없이 끝났다(`checkedAt` 또는 줄 주인의 ✅).
+  checked,
+
+  /// 접혔거나 대체됐다(`canceledAt`).
+  canceled,
+
+  /// 깨어났다(`firedAt`).
+  fired,
+
+  /// 값이 없고 남은 1분 미만 ~ 지난 지 2분 안. 깨우기는 주기적으로 돌아 몇십 초 늦을 수 있다.
+  soon,
+
+  /// 값이 없고 1분 넘게 남았다.
+  waiting,
+
+  /// 값이 없고 지난 지 2분이 넘었다 — 서버가 시각을 적기 전에 닫힌 옛 줄이다.
+  passed;
+
+  /// 끝난 줄인가. 아니면 아직 기다리는 줄이다.
+  bool get isPast => this != soon && this != waiting;
+}
+
 /// 대기 줄 — 에이전트가 걸어 둔 예약의 **시각**.
 class WakeMeta {
-  const WakeMeta({required this.wakeAt, this.reason});
+  const WakeMeta({required this.wakeAt, this.reason, this.firedAt, this.canceledAt, this.checkedAt, this.loop});
 
   final DateTime wakeAt;
   final String? reason;
+  final DateTime? firedAt;
+  final DateTime? canceledAt;
+  final DateTime? checkedAt;
+
+  /// 목적 확인 줄의 회차 칸(`wake.loop`) — 서버가 목적을 다시 알리려고 세운 줄에만 있다. 모양이 틀리면 `null` 이고
+  /// 그때는 보통 대기 줄로 그린다.
+  final WakeLoop? loop;
+
+  /// [ownerChecked] 는 줄 주인이 이 줄에 ✅를 달았는가다. 남이 단 ✅는 확인이 아니다.
+  WakeState stateAt(DateTime now, {bool ownerChecked = false}) {
+    if (checkedAt != null || ownerChecked) return WakeState.checked;
+    if (canceledAt != null) return WakeState.canceled;
+    if (firedAt != null) return WakeState.fired;
+    final left = wakeAt.difference(now);
+    if (left >= const Duration(minutes: 1)) return WakeState.waiting;
+    return left > const Duration(minutes: -2) ? WakeState.soon : WakeState.passed;
+  }
 
   static WakeMeta? read(Map<String, Object?> meta) {
     if (meta['kind'] != 'wake') return null;
@@ -92,9 +137,70 @@ class WakeMeta {
     if (wake is! Map) return null;
     final at = DateTime.tryParse(wake['wakeAt'] as String? ?? '');
     if (at == null) return null;
-    return WakeMeta(wakeAt: at.toUtc(), reason: wake['reason'] as String?);
+    return WakeMeta(
+      wakeAt: at.toUtc(),
+      reason: wake['reason'] as String?,
+      firedAt: _time(wake['firedAt']),
+      canceledAt: _time(wake['canceledAt']),
+      checkedAt: _time(wake['checkedAt']),
+      loop: WakeLoop.read(wake['loop']),
+    );
   }
 }
+
+/// 목적 루프 대기 줄의 회차 칸(`meta.wake.loop`). 원본은 shared `readWakeLoop` 이다.
+class WakeLoop {
+  const WakeLoop({required this.workId, required this.round, required this.max, required this.changed});
+
+  final String workId;
+  final int round;
+  final int max;
+
+  /// 지난 회차 뒤 바뀐 것이 있었는가.
+  final bool changed;
+
+  static const int _cap = 1000;
+  static bool _count(Object? v) => v is int && v >= 1 && v <= _cap;
+
+  /// 하나라도 모양이 틀리면 `null`.
+  static WakeLoop? read(Object? raw) {
+    if (raw is! Map) return null;
+    final workId = raw['workId'];
+    final round = raw['round'];
+    final max = raw['max'];
+    final changed = raw['changed'];
+    if (workId is! String || workId.isEmpty || !_count(round) || !_count(max) || changed is! bool) return null;
+    if ((round as int) > (max as int)) return null;
+    return WakeLoop(workId: workId, round: round, max: max, changed: changed);
+  }
+}
+
+/// 목적 확인 멈춤 카드의 표지(`meta.loopStall`). 서버만 싣는다. 원본은 shared `readLoopStall` 이다.
+class LoopStall {
+  const LoopStall({required this.workId, required this.round, required this.idle, this.cap = false});
+
+  final String workId;
+  final int round;
+  final int idle;
+
+  /// 회차 상한(FX2c) 카드 — 진전이 있었어도 사람의 새 글 없이 상한까지 불러 멈춘 것이다(shared `LoopStall.cap`).
+  final bool cap;
+
+  /// 목적 루프의 회차 상한 — 서버 `objective_loop.rs` 의 `ROUND_MAX`(shared `LOOP_ROUND_MAX`). 표지에 상한이 없어 이 값을 쓴다.
+  static const int roundMax = 20;
+
+  static LoopStall? read(Map<String, Object?> meta) {
+    final s = meta['loopStall'];
+    if (s is! Map) return null;
+    final workId = s['workId'];
+    final round = s['round'];
+    final idle = s['idle'];
+    if (workId is! String || !WakeLoop._count(round) || !WakeLoop._count(idle)) return null;
+    return LoopStall(workId: workId, round: round as int, idle: idle as int, cap: s['cap'] == true);
+  }
+}
+
+DateTime? _time(Object? v) => v is String ? DateTime.tryParse(v)?.toUtc() : null;
 
 List<String> _strings(Object? v) =>
     v is List ? v.whereType<String>().where((e) => e.trim().isNotEmpty).toList(growable: false) : const [];

@@ -4,6 +4,7 @@ import { useActiveStore } from '../state/communities';
 import { getController } from '../state/controller';
 import { ApiError } from '../lib/api';
 import { useT } from '../i18n/useT';
+import { errorText } from '../lib/errorText';
 
 /**
  * 채널 이름·주제·저장소 편집 폼(UX ⑦b-2). `Sidebar` 의 인라인 폼을 **그대로** 꺼냈다 — 규칙과 그 근거
@@ -12,6 +13,8 @@ import { useT } from '../i18n/useT';
 export function ChannelEditForm({ channel, onDone }: { channel: ChannelRow; onDone: () => void }) {
   const t = useT();
   const projectionStatus = useActiveStore((s) => s.projectionStatus);
+  /** 저장소 연결은 관리자만 바꾼다(서버 판정 `repo_link_admin_only`). 나머지에게는 칸을 그리지 않는다 — 지금 값은 정보 탭에 있다. */
+  const canLinkRepo = useActiveStore((s) => s.me?.isAdmin === true);
   const [editName, setEditName] = useState(channel.name ?? '');
   const [editTopic, setEditTopic] = useState(channel.topic);
   const [editRepo, setEditRepo] = useState(channel.repo ?? '');
@@ -51,7 +54,7 @@ export function ChannelEditForm({ channel, onDone }: { channel: ChannelRow; onDo
     // 이 자리에 `editRepo || undefined` 가 있었는데, 그러면 키는 들어가지만 값이
     // undefined 라 JSON 에서 사라진다 — 사용자가 필드를 비우고 저장했는데 아무 일도
     // 일어나지 않고 안내도 없었다.
-    if (editRepo !== (original?.repo ?? '')) {
+    if (canLinkRepo && editRepo !== (original?.repo ?? '')) {
       input.repo = editRepo === '' ? null : editRepo;
     }
     try {
@@ -65,12 +68,12 @@ export function ChannelEditForm({ channel, onDone }: { channel: ChannelRow; onDo
         setEditError(t('sidebar.edit.nameTaken'));
         return;
       }
-      setEditError(err instanceof Error ? err.message : t('sidebar.edit.failed'));
+      setEditError(errorText(err, t, t('sidebar.edit.failed')));
     }
   };
 
   return (
-        <div data-testid="channel-edit-form" className="rounded border border-border bg-surface-raised p-1">
+        <div data-testid="channel-edit-form" className="rounded-row border border-border bg-surface-raised p-1">
           {/*
             **사이드바의 단은 아랫단 11px 이다** — 이 파일이 이미 그렇게 서 있었다: 오류·
             안내·멤버 이름·구획 라벨·미읽음 개수가 전부 11px 이고, 그것은 10px 27곳을
@@ -90,31 +93,33 @@ export function ChannelEditForm({ channel, onDone }: { channel: ChannelRow; onDo
           */}
           <input
             type="text"
-            aria-label="Channel name"
+            aria-label={t('chat.channelEdit.name')}
             data-testid="channel-edit-name"
-            className="mb-1 w-full rounded border border-border bg-field px-2 py-1 text-fg placeholder-fg-subtle"
+            className="mb-1 w-full rounded-row border border-border bg-field px-2 py-1 text-fg placeholder-fg-subtle"
             placeholder={t('sidebar.edit.namePlaceholder')}
             value={editName}
             onChange={(e) => { setEditName(e.target.value); setEditError(null); }}
           />
           <input
             type="text"
-            aria-label="Topic"
-            className="mb-1 w-full rounded border border-border bg-field px-2 py-1 text-fg placeholder-fg-subtle"
+            aria-label={t('chat.channelEdit.topic')}
+            className="mb-1 w-full rounded-row border border-border bg-field px-2 py-1 text-fg placeholder-fg-subtle"
             placeholder={t('sidebar.edit.topicPlaceholder')}
             value={editTopic}
             onChange={(e) => { setEditTopic(e.target.value); setEditError(null); }}
           />
-          <div className="mb-1 flex items-center gap-1">
-            <input
-              type="text"
-              aria-label="Repository"
-              className="flex-1 rounded border border-border bg-field px-2 py-1 text-fg placeholder-fg-subtle"
-              placeholder={t('sidebar.edit.repoPlaceholder')}
-              value={editRepo}
-              onChange={(e) => { setEditRepo(e.target.value); setEditError(null); }}
-            />
-          </div>
+          {canLinkRepo && (
+            <div className="mb-1 flex items-center gap-1">
+              <input
+                type="text"
+                aria-label={t('chat.channelEdit.repo')}
+                className="flex-1 rounded-row border border-border bg-field px-2 py-1 text-fg placeholder-fg-subtle"
+                placeholder={t('sidebar.edit.repoPlaceholder')}
+                value={editRepo}
+                onChange={(e) => { setEditRepo(e.target.value); setEditError(null); }}
+              />
+            </div>
+          )}
           {editError && <p role="alert" className="mb-1 text-meta text-danger">{editError}</p>}
           {/*
             repo 를 채워도 아무도 읽지 않는다는 사실을 폼 안에서 말한다(#381). 배지가 뜨는
@@ -122,18 +127,18 @@ export function ChannelEditForm({ channel, onDone }: { channel: ChannelRow; onDo
             말고는 이 값을 읽는 곳이 없다. 문구는 `LeasePanel` 배너와 **같은 상수**다 —
             사본을 만들면 둘이 갈라진다.
           */}
-          {editRepo && projectionStatus?.state === 'unconfigured' && (
+          {canLinkRepo && editRepo && projectionStatus?.state === 'unconfigured' && (
             <p className="mb-1 text-meta text-warning">{PROJECTION_UNCONFIGURED_NOTICE}</p>
           )}
           <div className="flex gap-1">
             <button
-              className="rounded bg-accent px-2 py-0.5 text-meta text-fg-on-strong hover:bg-accent-hover"
+              className="rounded-row bg-accent px-2 py-0.5 text-meta text-fg-on-strong hover:bg-accent-hover"
               onClick={() => void submitEdit()}
             >
               {t('sidebar.edit.save')}
             </button>
             <button
-              className="rounded px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-hover"
+              className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-hover"
               onClick={onDone}
             >
               {t('sidebar.edit.cancel')}

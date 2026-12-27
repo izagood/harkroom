@@ -1,6 +1,6 @@
 import { vi } from 'vitest';
 import type {
-  InboxEntry, AccountView, AgentSessionView, AgentTeamRow, ChannelRow, HandleGroupRow, MeView, MessageRow, PinRow } from '@harkroom/shared';
+  InboxEntry, AccountView, AgentActivityView, AgentSessionView, AgentTeamRow, ChannelPrefRow, ChannelRow, HandleGroupRow, MeView, MessageRow, PinRow } from '@harkroom/shared';
 import { CAPABILITIES } from '@harkroom/shared';
 import type { ApiClient } from '../../src/lib/api';
 
@@ -107,11 +107,40 @@ export const sess = (overrides: Partial<AgentSessionView> = {}): AgentSessionVie
 export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
   const base = {
     baseUrl: 'http://x',
+    probeResponseTime: vi.fn(async () => 48),
+    onAccessChange: vi.fn(() => () => {}),
     setToken: vi.fn(),
     login: vi.fn(), bootstrap: vi.fn(),
     me: vi.fn(async () => acc('u1', 'admin')),
     // 베이스가 클라이언트 표면을 다 덮어야 한다 — 빠져 있으면 "호출되지 않았다" 를 단언할 수 없다.
     logout: vi.fn(async () => undefined),
+    // 실행 자격(CR7) — 기본은 「길 없음」(옛 서버)이다: 화면은 자격 칸을 접는다. 자격을 보는 시험이 덮어쓴다.
+    execCredentials: vi.fn(async () => { throw new Error('no exec credentials'); }),
+    renameExecCredential: vi.fn(async () => undefined),
+    execKeyLinks: vi.fn(async () => []),
+    createExecKeyCredential: vi.fn(async () => ({ id: 'new' })),
+    enterAgentExecKey: vi.fn(async () => ({ id: 'new-key' })),
+    replaceAgentExecKey: vi.fn(async () => ({ id: 'k1' })),
+    // 한곳에서 다루는 키 — 기본은 「길이 없는 서버」다.
+    execKeys: vi.fn(async () => null),
+    execKeyImpactOfProvider: vi.fn(async () => []),
+    execKeyImpactOfKey: vi.fn(async () => []),
+    enterExecKey: vi.fn(async () => ({ id: 'new-key', agents: [] })),
+    giveExecKey: vi.fn(async (_id: string, agentId: string) => ({ agentId, already: false, newHarness: null, grantsSuspended: 0 })),
+    replaceExecKey: vi.fn(async () => ({ id: 'k1' })),
+    deleteExecKey: vi.fn(async () => undefined),
+    agentExecCredentials: vi.fn(async () => { throw new Error('no exec credentials'); }),
+    // 줄 상태(AG1) — 기본은 「길이 없는 서버」다.
+    agentExecLines: vi.fn(async () => null),
+    // 단계(X7) — 기본은 「단계 고르기가 꺼진 서버」다(단계 칸 없음).
+    agentExecCredentialTierGroups: vi.fn(async () => null),
+    setAgentExecCredentialTierGroups: vi.fn(async () => undefined),
+    allowAgentExecCredential: vi.fn(async () => undefined),
+    disallowAgentExecCredential: vi.fn(async () => undefined),
+    setAgentExecCredentialDefault: vi.fn(async () => undefined),
+    threadAgentCredentials: vi.fn(async () => { throw new Error('no thread credentials'); }),
+    threadAgentCredentialOptions: vi.fn(async () => []),
+    setThreadAgentCredential: vi.fn(async () => undefined),
     reads: vi.fn(async () => []),
     markChannelRead: vi.fn(async () => undefined),
     markChannelUnread: vi.fn(async () => undefined),
@@ -126,12 +155,23 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
       lastPolledAt: Date.now(), lastAdvancedAt: null, lastError: null,
     })),
     channelPrefs: vi.fn(async () => []),
+    // 섹션 표(136)를 모르는 서버 흉내가 기본이다 — 옛 섹션 시험들이 그 모양 위에 서 있다.
+    // `channelPrefs` 를 덮은 시험이 그대로 돌도록 그 함수를 거쳐 읽는다(`this` = 완성된 목).
+    channelPrefsAndSections: vi.fn(async function (this: { channelPrefs: () => Promise<ChannelPrefRow[]> }) {
+      return { prefs: await this.channelPrefs(), sections: null };
+    }),
+    createChannelSection: vi.fn(async (body: { name: string; position?: number }) =>
+      ({ section: { id: `sec-${body.name}`, name: body.name, position: body.position ?? 0, collapsed: false, createdAt: '2026-10-21T00:00:00.000Z' }, prefs: [] })),
+    updateChannelSection: vi.fn(async (id: string, patch: { name?: string; collapsed?: boolean }) =>
+      ({ section: { id, name: patch.name ?? id, position: 0, collapsed: !!patch.collapsed, createdAt: '2026-10-21T00:00:00.000Z' } })),
+    deleteChannelSection: vi.fn(async (id: string) =>
+      ({ section: { id, name: id, position: 0, collapsed: false, createdAt: '2026-10-21T00:00:00.000Z' }, channelIds: [] as string[] })),
+    reorderChannelSections: vi.fn(async () => ({ sections: [] })),
     agentDefaults: vi.fn(async () => ({ harness: 'claude-code', model: null, effort: null })),
     // 스레드 × 에이전트 모델 지정(079). 기본은 "지정 없음" — 머리 줄이 `모두 기본` 으로 접힌다.
     threadAgentModels: vi.fn(async () => []),
     setThreadAgentModel: vi.fn(async () => null),
     agentModelOptions: vi.fn(async () => ({ harness: 'claude-code' as const, model: null, effort: null })),
-    setAgentPickableModels: vi.fn(async (_id: string, models: unknown) => ({ models, outside: 0, cleared: 0 })),
     updateAgentDefaults: vi.fn(async () => ({ harness: 'claude-code', model: null, effort: null })),
     agentMemory: vi.fn(async () => []),
     deleteAgentMemory: vi.fn(async () => undefined),
@@ -151,12 +191,9 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     scheduleMessage: vi.fn(),
     cancelScheduledMessage: vi.fn(async () => undefined),
     inboxUnread: vi.fn(async () => []),
-    // #185: 읽은 것까지 포함한 inbox 전체. 베이스가 덮어야 목록 화면 테스트가 fake 를 갈아끼울 수 있다.
-    inbox: vi.fn(async () => []),
-    inboxBoard: vi.fn(async () => ({ entries: [], threads: null, threadStates: [] })),
     markRead: vi.fn(async () => undefined),
     wsTicket: vi.fn(async () => 'murt_fake'),
-    editMessage: vi.fn(async () => ({ message: msg('m-edit', 'c1', 1, 'edited'), notified: null, mentionSkipped: null })),
+    editMessage: vi.fn(async () => ({ message: msg('m-edit', 'c1', 1, 'edited'), mentionSkipped: null })),
     deleteMessage: vi.fn(async () => undefined),
     // #231 되돌리기: 거두면 **같은 메시지**가 `alsoInChannel: false` 로 돌아온다 —
     // 지우기가 아니라 갱신이라는 사실을 fake 도 그렇게 말해야 한다.
@@ -178,6 +215,9 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     search: vi.fn(async () => ({ messages: [], hasMore: false })),
     // #215: 링크 미리보기 카드. 베이스가 덮어야 "부르지 않았다" 를 단언할 수 있고, 본문에
     // URL 이 있는 다른 테스트가 없는 표면을 부르지 않는다.
+    // 앱 안 링크 칩(P2) — 기본은 옛 서버(404): 본문은 지금처럼 맨 링크다. 칩을 보는 시험이 덮어쓴다.
+    messagePreviews: vi.fn(async () => { throw Object.assign(new Error('not found'), { status: 404 }); }),
+    attachmentMeta: vi.fn(async () => { throw Object.assign(new Error('not found'), { status: 404 }); }),
     getLinkPreview: vi.fn(async () => { throw Object.assign(new Error('not found'), { status: 404 }); }),
     // #232: 채널 파일 색인. 베이스가 덮어야 "부르지 않았다" 를 단언할 수 있다.
     channelFiles: vi.fn(async () => ({ files: [], hasMore: false })),
@@ -203,6 +243,8 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     // "부르지 않았다" 도 단언할 수 있다.
     savedMessages: vi.fn(async (_state: 'open' | 'done') => []),
     savedSummary: vi.fn(async () => ({ openCount: 0, messageIds: [] as string[] })),
+    inboxTodayOpen: vi.fn(async () => ({ items: [], truncated: false, counts: { running: 0, waiting: 0 }, seenAt: null })),
+    inboxTodaySeen: vi.fn(async () => undefined),
     saveMessage: vi.fn(),
     updateSavedMessage: vi.fn(),
     unsaveMessage: vi.fn(async () => undefined),
@@ -226,12 +268,12 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
       ({ agentId, operatorId, assignedBy: 'u1', assignedAt: new Date(0).toISOString() })),
     unassignAgent: vi.fn(async () => undefined),
     listPats: vi.fn(async () => []),
-    mintPat: vi.fn(async (_id: string, label: string) => `murp_${label}`),
     revokePat: vi.fn(async () => ({ revoked: 1 })),
     // #141: 터미널 패널이 부르는 표면. 베이스가 덮어야 패널을 띄우는 배선 테스트가
     // "못 물어봤다"(error) 화면 위에서 돌지 않고, "세션을 묻지 않았다" 도 단언할 수 있다.
     // 기본은 **진행 중인 턴이 없는** 상태다 — 세션이 있는 화면은 각 테스트가 덮어쓴다.
     agentSessions: vi.fn(async (): Promise<AgentSessionView[]> => []),
+    visibleTurns: vi.fn(async (): Promise<AgentActivityView[]> => []),
     // 쓰기 차례는 응답이 아니라 attach 뒤 `writer` 프레임이 알린다(스펙 §5-2 결정 2) —
     // 베이스에서는 아무 프레임도 안 오므로 읽기 전용이다. 쓰기를 열려면 테스트가 가짜
     // 소켓으로 `{type:'writer', writer:true}` 를 직접 흘려야 한다.
@@ -261,12 +303,14 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     renameSection: vi.fn(async (_oldName: string, _newName: string | null) => ({ prefs: [] })),
     ...overrides,
   };
+  // 접속 주소는 따로 정하지 않으면 열쇠와 같다(`ApiClient.accessUrl`).
+  if (!('accessUrl' in base)) Object.defineProperty(base, 'accessUrl', { get: () => base.baseUrl });
   return base as unknown as ApiClient;
 }
 
 export function fakeWsFactory() {
   const callbacks: { current: import('../../src/lib/ws').WsCallbacks | null } = { current: null };
-  const makeWs = ((_url: string, _getTicket: import('../../src/lib/ws').TicketProvider, cb: import('../../src/lib/ws').WsCallbacks) => {
+  const makeWs = ((_url: () => string, _getTicket: import('../../src/lib/ws').TicketProvider, cb: import('../../src/lib/ws').WsCallbacks) => {
     callbacks.current = cb;
     return { close: vi.fn(), send: vi.fn() };
   }) as typeof import('../../src/lib/ws').connectWs;

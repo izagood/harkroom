@@ -10,6 +10,7 @@ import '../ui/parts.dart';
 import '../ui/states.dart';
 import '../ui/tokens.dart';
 import 'me_screen.dart';
+import 'tab_nav.dart';
 
 /// 여러 커뮤니티(designer 설계 harkroom://message/30621120-f955-4f07-8f23-9f1837ab99cd, M1 = ③⑧⑨).
 ///
@@ -41,7 +42,8 @@ Future<void> enterCommunity(BuildContext context, String key, {bool toChannels =
   final messenger = ScaffoldMessenger.of(context);
   final t = context.t;
   final margin = toastMargin(context);
-  Navigator.of(context).popUntil((r) => r.isFirst);
+  Navigator.of(context, rootNavigator: true).popUntil((r) => r.isFirst);
+  TabNavigators.active?.popAll();
   if (!await app.switchTo(key)) return;
   showSwitchedToast(messenger, t, app.activeCommunity!, app.me?.handle, margin);
 }
@@ -71,7 +73,7 @@ void showSwitchedToast(
 ///
 /// [initialUrl] 은 만료된 커뮤니티의 「다시 로그인」이 주소를 채워 둘 때 쓴다.
 Future<void> openAddCommunity(BuildContext context, {String? initialUrl}) async {
-  final added = await Navigator.of(context).push<StoredCommunity>(MaterialPageRoute(
+  final added = await pushRoot<StoredCommunity>(context, MaterialPageRoute(
     fullscreenDialog: true,
     builder: (_) => AddCommunityScreen(initialUrl: initialUrl),
   ));
@@ -176,17 +178,17 @@ class _AddCommunityScreenState extends State<AddCommunityScreen> {
                 hintText: t.connectServerUrlHint,
                 errorText: problem == null ? null : _urlMessage(t, problem),
                 filled: _fixedUrl,
-                fillColor: _fixedUrl ? context.tokens.soft : null,
+                fillColor: _fixedUrl ? context.tokens.surfaceRaised : null,
                 border: _fixedUrl ? InputBorder.none : null,
                 enabledBorder: _fixedUrl
                     ? OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(HarkroomRadius.row),
                         borderSide: BorderSide.none,
                       )
                     : null,
                 focusedBorder: _fixedUrl
                     ? OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(HarkroomRadius.row),
                         borderSide: BorderSide.none,
                       )
                     : null,
@@ -194,7 +196,7 @@ class _AddCommunityScreenState extends State<AddCommunityScreen> {
                     ? Icon(Icons.lock_outline,
                         key: const Key('community-add-url-locked'),
                         size: 18,
-                        color: context.tokens.mute)
+                        color: context.tokens.fgMuted)
                     : null,
               ),
             ),
@@ -369,7 +371,7 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
               child: TextButton(
                 key: const Key('community-sign-out'),
-                style: TextButton.styleFrom(foregroundColor: k.err),
+                style: TextButton.styleFrom(foregroundColor: k.danger),
                 onPressed: () => _signOut(c),
                 child: Text(t.communitySignOutOne.replaceAll('{name}', c.displayLabel)),
               ),
@@ -406,7 +408,7 @@ class CommunityHeader extends StatelessWidget {
       excludeSemantics: true,
       child: InkWell(
       key: const Key('community-header'),
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(HarkroomRadius.row),
       onTap: () => showCommunitySwitcher(context),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
@@ -428,7 +430,7 @@ class CommunityHeader extends StatelessWidget {
                       decoration: BoxDecoration(
                         color: k.accent,
                         shape: BoxShape.circle,
-                        border: Border.all(color: k.bg, width: 2),
+                        border: Border.all(color: k.surface, width: 2),
                       ),
                     ),
                   ),
@@ -441,10 +443,10 @@ class CommunityHeader extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                    fontSize: HarkroomType.screenTitle, fontWeight: FontWeight.w700, color: k.fg),
+                    fontSize: HarkroomType.name, fontWeight: FontWeight.w600, color: k.fg),
               ),
             ),
-            Icon(Icons.expand_more, size: 20, color: k.mute),
+            Icon(Icons.expand_more, size: 20, color: k.fgMuted),
           ],
         ),
       ),
@@ -458,6 +460,7 @@ class CommunityHeader extends StatelessWidget {
 Future<void> showCommunitySwitcher(BuildContext context) {
   return showModalBottomSheet<void>(
     context: context,
+    useRootNavigator: true,
     isScrollControlled: true,
     builder: (sheet) => const _CommunitySwitcher(),
   ).then((_) {});
@@ -528,7 +531,7 @@ class _CommunitySwitcher extends StatelessWidget {
               onTap: () {
                 close();
                 // 「나」 는 탭이 아니다(S5a) — 커뮤니티 관리는 나 화면 안에 있다.
-                Navigator.of(root).push(MaterialPageRoute<void>(builder: (_) => const MeScreen()));
+                openMeSheet(root);
               },
             ),
           ],
@@ -549,9 +552,9 @@ class ExpiredChip extends StatelessWidget {
     final k = context.tokens;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(color: k.warnSoft, borderRadius: BorderRadius.circular(999)),
+      decoration: BoxDecoration(color: k.warningSurface, borderRadius: BorderRadius.circular(HarkroomRadius.full)),
       child: Text(label,
-          style: TextStyle(color: k.warn, fontSize: 12, fontWeight: FontWeight.w600)),
+          style: TextStyle(color: k.warning, fontSize: 12, fontWeight: FontWeight.w600)),
     );
   }
 }

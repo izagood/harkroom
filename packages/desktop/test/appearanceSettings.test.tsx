@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { en } from '../src/i18n/en';
 import { useActiveStore as useAppStore } from '../src/state/communities';
-import { prefsStorage, DEFAULT_PREFS } from '../src/lib/prefs';
+import { prefsStorage, undoSendStorage, DEFAULT_PREFS } from '../src/lib/prefs';
 import { AppearanceSettings } from '../src/components/settings/AppearanceSettings';
 import { useColorMode } from '../src/lib/useColorMode';
 
@@ -200,7 +200,31 @@ describe('요구 5 — segmented control 3단', () => {
 
   it('묶음에 접근 가능한 이름이 있다 — 라디오 셋이 무엇을 고르는 것인지 말해야 한다', () => {
     render(<Themed><AppearanceSettings /></Themed>);
-    expect(screen.getByRole('radiogroup', { name: /color mode/i })).toBeTruthy();
+    expect(screen.getByRole('radiogroup', { name: 'Color' })).toBeTruthy();
+  });
+});
+
+describe('화면과 메시지 — 보내기 취소와 키보드 (설정 10판)', () => {
+  it('보내기 취소를 고르면 저장되고, 끄면 바로 보낸다고 말한다', () => {
+    render(<AppearanceSettings />);
+    const undo = within(screen.getByRole('radiogroup', { name: 'Undo send' }));
+    fireEvent.click(undo.getByRole('radio', { name: '10s' }));
+    expect(undoSendStorage.loadWindowMs()).toBe(10_000);
+    expect(screen.queryByTestId('undo-send-off')).toBeNull();
+    fireEvent.click(undo.getByRole('radio', { name: 'Off' }));
+    expect(undoSendStorage.loadWindowMs()).toBe(0);
+    expect(screen.getByTestId('undo-send-off')).toBeTruthy();
+  });
+
+  it('Tab 은 고른 칸에만 서고, 화살표가 끝에서 처음으로 돈다', () => {
+    render(<AppearanceSettings />);
+    expect(colorRadios().map((b) => b.tabIndex)).toEqual([0, -1, -1]);
+    const group = screen.getByRole('radiogroup', { name: 'Color' });
+    fireEvent.keyDown(group, { key: 'ArrowLeft' });
+    expect(usePrefsStore.getState().colorMode).toBe('dark');
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Dark appearance');
+    fireEvent.keyDown(group, { key: 'ArrowRight' });
+    expect(usePrefsStore.getState().colorMode).toBe('system');
   });
 });
 

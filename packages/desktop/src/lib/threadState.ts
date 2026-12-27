@@ -1,16 +1,17 @@
-import { readAskMeta, readFailureMeta, readReportMeta, type MessageRow } from '@harkroom/shared';
+import { isAskOpen, isStoppedStatus, readAskMeta, readFailureMeta, readReportMeta, type MessageRow } from '@harkroom/shared';
 import type { MessageKey, Translate } from '../i18n';
 
 /**
- * 스레드가 지금 어떤 상태인가 — 화면 전체가 같은 어휘를 쓰기 위한 5단(규칙 03).
+ * 스레드가 지금 어떤 상태인가 — 화면 전체가 같은 어휘를 쓰기 위한 6단(규칙 03).
  *
  * - `my-turn`  내 차례. **화면에서 유일하게 강조를 받는 상태다**
  * - `stuck`    실패했거나 교착이다. 사람만이 풀 수 있으므로 실패와 같은 대접
  * - `waiting`  남을 기다린다. 진행을 막지만 나를 막지는 않는다
  * - `running`  도는 중. 답이 필요 없는 구간
  * - `done`     끝났다
+ * - `stopped`  사람이 멈췄다. 끝까지 한 것이 아니므로 `done` 과 가른다. 사람을 부르지는 않는다
  */
-export type ThreadState = 'my-turn' | 'stuck' | 'waiting' | 'running' | 'done';
+export type ThreadState = 'my-turn' | 'stuck' | 'waiting' | 'running' | 'done' | 'stopped';
 
 /**
  * 러너 생존을 **모를 수도 있다**는 것을 타입으로 강제한다.
@@ -44,12 +45,13 @@ export interface ThreadStateInput {
  * 2. **`stuck`** — 실패가 있거나, 도는 줄 알았던 에이전트가 죽었다
  * 3. **`waiting`** — 남에게 간 미답 선택이 있다
  * 4. **`running`** — 마지막 말이 진행이고 그 에이전트가 살아 있다
- * 5. **`done`** — 그 외
+ * 5. **`stopped`** — 마지막 턴을 사람이 멈췄고 그 뒤 에이전트가 움직이지 않았다
+ * 6. **`done`** — 그 외
  *
  * ## 빈 목록은 `done` 이 **아니다**
  *
  * `null` 을 준다 — '모른다'다. 예전에는 `done` 이었고, 그 값이 실제로 거짓말을 했다
- * (jaebin 보고, 2026-09-09): 스레드 패널이 **못 불러온** 스레드를 열어 두었을 때 배지가
+ * (소유자 보고, 2026-09-09): 스레드 패널이 **못 불러온** 스레드를 열어 두었을 때 배지가
  * `끝남` 이라고 적혀 있었다. 아무 말도 못 본 것과 할 말이 없는 것은 사람이 다음에 할 일이
  * 다르다(`design.md` §4) — 화면은 이때 배지를 **그리지 않는다**.
  *
@@ -75,21 +77,30 @@ export function threadState(input: ThreadStateInput): ThreadState | null {
   let failed = false;
   let failedBy: string | null = null;
   let gateMine = false;
+  // 늦은 시작(`slow_start`)은 알림일 뿐이다 — 실패처럼 켜고 끄되 막힘이 아니라 기다림으로 센다.
+  let quiet = false;
+  let stoppedBy: string | null = null;
 
   for (const m of messages) {
     const fm = readFailureMeta(m.meta);
-    if (fm != null) {
+    // 사람이 멈춘 것(`canceled`)은 막힘이 아니라 「멈춤」이다 — 같은 규칙으로 켜고 끈다(서버 `thread_status_facts` 와 같다).
+    if (stoppedBy && resolvesFailure(m, stoppedBy)) stoppedBy = null;
+    if (fm?.code === 'canceled') stoppedBy = m.authorId;
+    if (fm != null && fm.code !== 'canceled') {
       failed = true;
       failedBy = m.authorId;
       // 계정 관문(서버 #1039): 그 차례 주인에게는 내 차례다 — 실패가 풀리면 함께 풀린다(아래).
-      gateMine = fm.code === 'account_gate' && myAccountId != null && fm.awaitingAccountId === myAccountId;
+      // 폴더 신뢰(`folder_trust`)도 같은 결의 관문이다.
+      gateMine = (fm.code === 'account_gate' || fm.code === 'folder_trust') && myAccountId != null && fm.awaitingAccountId === myAccountId;
+      quiet = fm.code === 'slow_start';
     } else if (failed && resolvesFailure(m, failedBy)) {
       failed = false;
       failedBy = null;
       gateMine = false;
+      quiet = false;
     }
     const ask = readAskMeta(m.meta);
-    if (!ask || ask.answeredWith != null) continue;
+    if (!ask || !isAskOpen(ask)) continue;
     // `human` 은 '사람 아무나'이므로 내가 사람이면 내 차례다(`AskCard::isForMe` 와 같은 판정).
     if (ask.to.kind === 'human' ? myAccountId != null : ask.to.accountId === myAccountId) {
       myTurn = true;
@@ -98,11 +109,13 @@ export function threadState(input: ThreadStateInput): ThreadState | null {
     }
   }
 
-  const last = messages[messages.length - 1]!;
+  // 「마지막 말」은 시스템 줄을 건너뛴다(C안 c3 — 서버 `thread_last` 와 같은 기준). 다 시스템 줄이면 마지막 줄.
+  const last = [...messages].reverse().find((m) => m.kind !== 'system') ?? messages[messages.length - 1]!;
   return decide({
     myTurn: myTurn || gateMine,
-    othersTurn,
-    failed,
+    othersTurn: othersTurn || (failed && quiet),
+    failed: failed && !quiet,
+    stopped: stoppedBy !== null,
     lastIsProgress: last.kind === 'progress' && isAgent(last.authorId),
     lastAuthorId: last.authorId,
     live,
@@ -147,7 +160,7 @@ function resolvesFailure(m: MessageRow, failedBy: string | null): boolean {
 export function threadStateFromFacts(input: {
   row: Pick<MessageRow,
     'openAskHumanCount' | 'openAskAccountIds' | 'failureCount' | 'lastKind' | 'lastAuthorId'>
-    & Partial<Pick<MessageRow, 'unresolvedFailureCount' | 'openGateAccountIds'>>;
+    & Partial<Pick<MessageRow, 'unresolvedFailureCount' | 'openGateAccountIds' | 'planProgress' | 'statusReaction'>>;
   myAccountId: string | null;
   isAgent: (accountId: string) => boolean;
   live: Liveness;
@@ -169,7 +182,11 @@ export function threadStateFromFacts(input: {
     othersTurn: row.openAskAccountIds.some((id) => id !== myAccountId),
     // 해소를 아는 서버면 그것을 보고, 모르는 **옛 서버**면 누적으로 물러난다 — 해소를
     // 모를 때는 실패를 숨기는 쪽보다 남기는 쪽이 안전하다.
-    failed: (row.unresolvedFailureCount ?? row.failureCount) > 0,
+    // 계획의 막힌 단계도 막힘이다(R2-d) — 스레드 머리의 진행 띠가 그렇게 세므로, 목록의 배지가 「끝남」이라 하면
+    // 같은 스레드가 자리마다 다른 말을 한다. 계획 칸이 없는 행(옛 서버·계획 없는 스레드)은 앞과 같다.
+    failed: (row.unresolvedFailureCount ?? row.failureCount) > 0 || (row.planProgress?.blocked ?? 0) > 0,
+    // 「멈춤」은 서버 판정을 읽는다 — 집계 칸에는 멈춤이 없고, 막힘 수에서는 이미 빠져 온다.
+    stopped: isStoppedStatus(row.statusReaction),
     lastIsProgress: row.lastKind === 'progress' && row.lastAuthorId != null && isAgent(row.lastAuthorId),
     lastAuthorId: row.lastAuthorId,
     live,
@@ -184,6 +201,7 @@ function decide(f: {
   myTurn: boolean;
   othersTurn: boolean;
   failed: boolean;
+  stopped: boolean;
   lastIsProgress: boolean;
   lastAuthorId: string | null;
   live: Liveness;
@@ -197,7 +215,7 @@ function decide(f: {
     if (f.live === null) return 'running';      // 모른다 — 마지막으로 알던 사실을 유지한다
     return f.live.has(f.lastAuthorId) ? 'running' : 'stuck';
   }
-  return 'done';
+  return f.stopped ? 'stopped' : 'done';
 }
 
 /**
@@ -210,6 +228,7 @@ const LABEL_KEY: Record<ThreadState, MessageKey> = {
   waiting: 'thread.state.waiting',
   running: 'thread.state.running',
   done: 'thread.state.done',
+  stopped: 'thread.state.stopped',
 };
 
 /**

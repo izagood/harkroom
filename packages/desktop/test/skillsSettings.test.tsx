@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import type { WorkspaceSkillView } from '@harkroom/shared';
 import { skillGroupOf } from '@harkroom/shared';
 import { useActiveStore as useAppStore } from '../src/state/communities';
@@ -9,6 +9,7 @@ import {
   SkillsSettings, approveConfirmText, rejectConfirmText, disableConfirmText,
 } from '../src/components/settings/SkillsSettings';
 import { translator } from '../src/i18n';
+import { ApiError } from '../src/lib/api';
 import { Workspace } from '../src/components/Workspace';
 import { acc, chan, fakeApi, fakeWsFactory, msg } from './helpers/fakeApi';
 
@@ -84,16 +85,20 @@ afterEach(() => {
 });
 
 describe('1. 세 묶음으로 나뉜다', () => {
-  it('대기 중·승인됨·비활성이 각각 자기 항목을 갖는다', async () => {
+  it('승인 대기·쓰는 중·끈 것이 각각 자기 항목을 갖는다', async () => {
     signIn(true);
     fakeController();
     render(<SkillsSettings />);
 
     await screen.findByText('pending-one');
     // 제목에 개수가 붙는다 — 셋이 한 묶음에 몰려 있으면 여기서 갈린다.
-    expect(screen.getByText('대기 중 (1)')).toBeTruthy();
-    expect(screen.getByText('승인됨 (1)')).toBeTruthy();
-    expect(screen.getByText('비활성 (1)')).toBeTruthy();
+    expect(screen.getByTestId('skills-group-pending').textContent).toContain('승인 대기 1');
+    expect(screen.getByTestId('skills-group-approved').textContent).toContain('쓰는 중 1');
+    expect(screen.getByTestId('skills-group-disabled').textContent).toContain('끈 것 1');
+    // 거르면 그 묶음만 남는다.
+    fireEvent.click(screen.getByTestId('skill-filter-approved'));
+    expect(screen.queryByText('pending-one')).toBeNull();
+    fireEvent.click(screen.getByTestId('skill-filter-all'));
     expect(screen.getByText('approved-one')).toBeTruthy();
     expect(screen.getByText('disabled-one')).toBeTruthy();
   });
@@ -119,7 +124,7 @@ describe('2. 비-admin 에게 컨트롤이 렌더되지 않는다', () => {
     expect(screen.getByText('approved-one')).toBeTruthy();
 
     // 눌러도 403 이 나는 버튼을 보여 주면, 사람은 자기가 뭘 잘못했다고 생각한다.
-    for (const label of ['승인', '거부', '비활성화']) {
+    for (const label of ['승인', '거부', '끄기…']) {
       expect(screen.queryByRole('button', { name: label })).toBeNull();
     }
     // 비활성 상태로도 존재하지 않는다.
@@ -134,7 +139,7 @@ describe('2. 비-admin 에게 컨트롤이 렌더되지 않는다', () => {
     await screen.findByText('pending-one');
     expect(screen.getByRole('button', { name: '승인' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '거부' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '비활성화' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '끄기…' })).toBeTruthy();
   });
 });
 
@@ -158,26 +163,23 @@ describe('3. 승인은 확인을 거친다 — `window.confirm` 이 아니다', 
     expect(confirmText.textContent).toContain('모든 에이전트');
 
     fireEvent.click(screen.getByRole('button', { name: '승인 확인' }));
-    await waitFor(() => expect(c.approveSkill).toHaveBeenCalledWith('pending-one'));
+    await waitFor(() => expect(c.approveSkill).toHaveBeenCalledWith('pending-one', 'pending-one 본문'));
 
     vi.unstubAllGlobals();
   });
 
   /**
-   * **확인 문구는 실제로 일어나는 일을 말해야 한다.** 이 문구는 "승인하면 모든 에이전트가
-   * 이 스킬을 **시스템 프롬프트로** 읽는다"였다. 실제로 일어나는 일은 러너가 본문을
-   * `SKILL.md` 로 깔고(`mentionTurn.ts::syncSkills`) 하네스가 그 파일을 필요할 때 읽는
-   * 것이며, 프롬프트에 상주하는 것은 이름·설명뿐이다. 승인하는 사람이 "본문 전체가 언제나
-   * 모두의 프롬프트에 들어간다"고 읽으면 승인 판단이 실제보다 무거워진다.
-   *
-   * 아래 거부·비활성 문구를 둘로 가른 것과 **같은 이유**다: 확인 문구가 한 번 사실과
-   * 어긋나면 다음 문구도 읽히지 않는다. 그래서 옛 표현이 돌아오는 것까지 막는다.
+   * **확인 문구는 실제로 일어나는 일을 말해야 한다.** 옛 문구는 "모든 에이전트가 이 스킬을 시스템 프롬프트로
+   * 읽는다"였는데, 실제로는 러너가 본문을 파일로 깔고 에이전트가 **필요할 때** 읽는다. 본문 전체가 언제나
+   * 모두에게 들어간다고 읽히면 승인 판단이 실제보다 무거워진다. 도구 이름은 적지 않는다(소유자 결정 2026-12-25).
    */
-  it('승인 문구는 실제 동작(스킬 파일로 깔린다)을 말한다 — 시스템 프롬프트라고 하지 않는다', () => {
+  it('승인 문구는 「필요할 때 읽고 따른다」고 말한다 — 시스템 프롬프트라고도, 도구 이름으로도 말하지 않는다', () => {
+    expect(approveConfirmText(ko)).toContain('필요할 때');
+    expect(approveConfirmText(en)).toContain('when needed');
     for (const t of [ko, en]) {
-      expect(approveConfirmText(t)).toContain('SKILL.md');
-      expect(approveConfirmText(t)).not.toContain('시스템 프롬프트');
-      expect(approveConfirmText(t)).not.toContain('system prompt');
+      for (const text of [approveConfirmText(t), rejectConfirmText(t), disableConfirmText(t), t('skills.group.subtitle'), t('skills.usage.staleHint')]) {
+        expect(text).not.toMatch(/시스템 프롬프트|system prompt|하네스|harness|claude|codex|opencode/i);
+      }
     }
     // 승인이 **모두에게** 미치는 일이라는 사실은 그대로 남는다 — 그것이 게이트의 이유다.
     expect(approveConfirmText(ko)).toContain('모든 에이전트');
@@ -231,11 +233,11 @@ describe('3-b. 거부·비활성도 확인을 거친다(#325)', () => {
     render(<SkillsSettings />);
     await screen.findByText('approved-one');
 
-    fireEvent.click(screen.getByRole('button', { name: '비활성화' }));
+    fireEvent.click(screen.getByRole('button', { name: '끄기…' }));
     expect(c.disableSkill).not.toHaveBeenCalled();
     expect(screen.getByText(disableConfirmText(ko))).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: '비활성화 확인' }));
+    fireEvent.click(screen.getByRole('button', { name: '끄기 확인' }));
     await waitFor(() => expect(c.disableSkill).toHaveBeenCalledWith('approved-one'));
   });
 
@@ -252,7 +254,7 @@ describe('3-b. 거부·비활성도 확인을 거친다(#325)', () => {
     expect(c.disableSkill).not.toHaveBeenCalled();
   });
 
-  it('거부와 비활성의 문구가 다르다 — 미승인에는 지울 파일이 없다', async () => {
+  it('거부와 비활성의 문구가 다르다 — 미승인에는 지울 것이 없다', async () => {
     // 한 문구를 둘에 돌려 쓰면, 승인된 적 없는 스킬을 거부하는 사람에게 "파일을
     // 삭제한다"고 경고하게 된다. 일어나지 않는 일이다.
     signIn(true);
@@ -262,10 +264,10 @@ describe('3-b. 거부·비활성도 확인을 거친다(#325)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '거부' }));
     expect(screen.queryByText(disableConfirmText(ko))).toBeNull();
-    expect(screen.getByText(rejectConfirmText(ko)).textContent).not.toContain('파일');
+    expect(screen.getByText(rejectConfirmText(ko)).textContent).not.toContain('지워진다');
 
-    fireEvent.click(screen.getByRole('button', { name: '비활성화' }));
-    expect(screen.getByText(disableConfirmText(ko)).textContent).toContain('파일');
+    fireEvent.click(screen.getByRole('button', { name: '끄기…' }));
+    expect(screen.getByText(disableConfirmText(ko)).textContent).toContain('지워진다');
   });
 
   it('승인 확인을 열면 거부 확인이 닫힌다 — 취소 버튼이 둘씩 뜨지 않는다', async () => {
@@ -298,14 +300,14 @@ describe('4. 승인하면 그 항목이 승인됨으로 옮겨간다', () => {
 
     render(<SkillsSettings />);
     await screen.findByText('pending-one');
-    expect(screen.getByText('대기 중 (1)')).toBeTruthy();
+    expect(screen.getByTestId('skills-group-pending').textContent).toContain('승인 대기 1');
 
     fireEvent.click(screen.getByRole('button', { name: '승인' }));
     fireEvent.click(screen.getByRole('button', { name: '승인 확인' }));
 
     // 서버가 정본이다. 화면이 자기 배열만 옮기면, 승인이 실패했는데도 옮겨간 것처럼 보인다.
-    await waitFor(() => expect(screen.getByText('승인됨 (1)')).toBeTruthy());
-    expect(screen.getByText('대기 중 (0)')).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId('skills-group-approved').textContent).toContain('쓰는 중 1'));
+    expect(screen.queryByTestId('skills-group-pending')).toBeNull();
     expect(c.listSkills).toHaveBeenCalledTimes(2);
   });
 
@@ -323,6 +325,215 @@ describe('4. 승인하면 그 항목이 승인됨으로 옮겨간다', () => {
     // 서버가 말해 준 사유를 그대로 보인다 — 우리가 지어낸 한 줄로 덮으면 사유가 사라진다.
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('이미 승인되었다');
+    // 누른 줄 안에 선다 — 목록 맨 위면 긴 목록에서 화면 밖이다.
+    expect(screen.getByTestId('skill-row-pending-one').contains(alert)).toBe(true);
+  });
+});
+
+describe('4-b. 읽는 사이 내용이 바뀌면 승인되지 않는다', () => {
+  const V1 = skill('pending-one', { body: '첫 내용' });
+  const V2 = skill('pending-one', { body: '바뀐 내용', proposedAt: '2026-09-01T00:05:00.000Z' });
+  const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+
+  it('승인을 누르면 본문이 펼쳐지고, 그 본문이 요청에 실린다', async () => {
+    signIn(true);
+    const c = fakeController({ listSkills: vi.fn(async () => [V1]) });
+    render(<SkillsSettings />);
+    await screen.findByText('pending-one');
+    expect(screen.queryByTestId('skill-body-pending-one')).toBeNull();
+    click('승인');
+    expect(screen.getByTestId('skill-body-pending-one').textContent).toBe('첫 내용');
+    click('승인 확인');
+    await waitFor(() => expect(c.approveSkill).toHaveBeenCalledWith('pending-one', '첫 내용'));
+    expect(screen.queryByTestId('skill-changed-pending-one')).toBeNull();
+  });
+
+  it('서버가 `skill_changed` 로 거절하면 새 내용을 보이고, 다시 눌러야 승인된다', async () => {
+    signIn(true);
+    let list = [V1];
+    const c = fakeController({
+      listSkills: vi.fn(async () => list),
+      approveSkill: vi.fn(async (_slug: string, body: string) => {
+        if (body === V1.body) { list = [V2]; throw new ApiError(409, 'skill_changed', 'changed'); }
+        return V2;
+      }),
+    });
+    render(<SkillsSettings />);
+    await screen.findByText('pending-one');
+    click('승인');
+    click('승인 확인');
+
+    expect((await screen.findByTestId('skill-changed-pending-one')).textContent).toContain(ko('skills.changed'));
+    expect(screen.getByTestId('skill-body-pending-one').textContent).toBe('바뀐 내용');
+    // 확인은 닫혔다 — 같은 자리를 한 번 더 눌러 승인되지 않는다.
+    expect(screen.queryByRole('button', { name: '승인 확인' })).toBeNull();
+    expect(c.approveSkill).toHaveBeenCalledTimes(1);
+
+    click('승인');
+    click('승인 확인');
+    await waitFor(() => expect(c.approveSkill).toHaveBeenLastCalledWith('pending-one', '바뀐 내용'));
+    await waitFor(() => expect(screen.queryByTestId('skill-changed-pending-one')).toBeNull());
+  });
+
+  it('확인을 연 사이 새 제안 이벤트가 오면 확인이 닫히고 바뀌었다고 말한다', async () => {
+    signIn(true);
+    let list = [V1];
+    const c = fakeController({ listSkills: vi.fn(async () => list) });
+    render(<SkillsSettings />);
+    await screen.findByText('pending-one');
+    click('승인');
+    list = [V2];
+    act(() => useAppStore.getState().set({ skillsRevision: 1 }));
+
+    await screen.findByTestId('skill-changed-pending-one');
+    expect(screen.getByTestId('skill-body-pending-one').textContent).toBe('바뀐 내용');
+    expect(screen.queryByRole('button', { name: '승인 확인' })).toBeNull();
+    expect(c.approveSkill).not.toHaveBeenCalled();
+  });
+
+  it('읽고 접어 둔 뒤 바뀌어도 말하고, 읽은 적 없거나 그대로면 말하지 않는다', async () => {
+    signIn(true);
+    const other = skill('other-one');
+    let list = [V1, other];
+    fakeController({ listSkills: vi.fn(async () => list) });
+    render(<SkillsSettings targetId="pending-one" />);
+    await screen.findByTestId('skill-body-pending-one');
+    click('본문 접기');
+    act(() => useAppStore.getState().set({ skillsRevision: 1 }));
+    await screen.findByText('pending-one');
+    expect(screen.queryByTestId('skill-changed-pending-one')).toBeNull();
+
+    list = [V2, { ...other, body: '다른 내용' }];
+    act(() => useAppStore.getState().set({ skillsRevision: 2 }));
+    await screen.findByTestId('skill-changed-pending-one');
+    expect(screen.queryByTestId('skill-changed-other-one')).toBeNull();
+  });
+
+  it('새로 들어온 줄만 짚고, 본문의 글자는 승인될 것과 같다', async () => {
+    signIn(true);
+    const old = skill('pending-one', { body: 'a\nb\nc' });
+    const next = skill('pending-one', { body: 'a\nc\nd' });
+    let list = [old];
+    fakeController({ listSkills: vi.fn(async () => list) });
+    render(<SkillsSettings targetId="pending-one" />);
+    await screen.findByTestId('skill-body-pending-one');
+    list = [next];
+    act(() => useAppStore.getState().set({ skillsRevision: 1 }));
+    expect((await screen.findByTestId('skill-diff-pending-one')).textContent).toContain('새 줄 1개, 빠진 줄 1개');
+    const body = screen.getByTestId('skill-body-pending-one');
+    expect(body.textContent).toBe('a\nc\nd');
+    expect([...body.querySelectorAll('[data-added]')].map((e) => e.textContent)).toEqual(['d']);
+  });
+
+  it('읽은 뒤 연달아 바뀌면 처음 읽은 본문과 견주고, 접으면 거기서부터 다시 견준다', async () => {
+    signIn(true);
+    let list = [skill('pending-one', { body: 'a\nb' })];
+    fakeController({ listSkills: vi.fn(async () => list) });
+    render(<SkillsSettings targetId="pending-one" />);
+    await screen.findByTestId('skill-body-pending-one');
+    const change = async (revision: number, body: string) => {
+      list = [skill('pending-one', { body })];
+      await act(async () => { useAppStore.getState().set({ skillsRevision: revision }); });
+      expect(screen.getByTestId('skill-body-pending-one').textContent).toBe(body);
+    };
+    const added = () => [...screen.getByTestId('skill-body-pending-one').querySelectorAll('[data-added]')].map((e) => e.textContent);
+    await change(1, 'a\nSECOND\nb');
+    expect(added()).toEqual(['SECOND\n']);
+    await change(2, 'a\nSECOND\nb\nthird');
+    expect(added()).toEqual(['SECOND\n', 'third']);
+    expect(screen.getByTestId('skill-diff-pending-one').textContent).toContain('새 줄 2개');
+
+    click('본문 접기');
+    await change(3, 'a\nSECOND\nb\nthird\nfourth');
+    expect(added()).toEqual(['fourth']);
+  });
+
+  it('다시 읽는 동안에는 승인하지 못하고, 늦게 온 앞 답은 버린다', async () => {
+    signIn(true);
+    const answers: ((list: WorkspaceSkillView[]) => void)[] = [];
+    const listSkills = vi.fn<() => Promise<WorkspaceSkillView[]>>(async () => [V1]);
+    const c = fakeController({ listSkills });
+    render(<SkillsSettings targetId="pending-one" />);
+    await screen.findByTestId('skill-body-pending-one');
+    click('승인');
+    const confirm = () => screen.getByRole<HTMLButtonElement>('button', { name: '승인 확인' });
+    expect(confirm().disabled).toBe(false);
+    listSkills.mockImplementation(() => new Promise((r) => { answers.push(r); }));
+    act(() => useAppStore.getState().set({ skillsRevision: 1 }));
+    act(() => useAppStore.getState().set({ skillsRevision: 2 }));
+    expect(confirm().disabled).toBe(true);
+    fireEvent.click(confirm());
+    expect(c.approveSkill).not.toHaveBeenCalled();
+
+    await act(async () => answers[1]!([V2]));
+    await act(async () => answers[0]!([V1]));
+    expect(screen.getByTestId('skill-body-pending-one').textContent).toBe('바뀐 내용');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '승인' }).disabled).toBe(false);
+  });
+
+  it('바뀐 것을 안 때 한 번만 그 줄로 옮기고, 다른 스킬 소식에는 움직이지 않는다', async () => {
+    signIn(true);
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    try {
+      let list = [V1];
+      fakeController({ listSkills: vi.fn(async () => list) });
+      render(<SkillsSettings targetId="pending-one" />);
+      await screen.findByTestId('skill-body-pending-one');
+      const news = async (revision: number, next: WorkspaceSkillView[]) => {
+        list = next;
+        await act(async () => { useAppStore.getState().set({ skillsRevision: revision }); });
+      };
+      await news(1, [V2]);
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(scroll.mock.contexts[0]).toBe(screen.getByTestId('skill-row-pending-one'));
+      await news(2, [V2, skill('other-one')]);
+      expect(screen.getByText('other-one')).toBeTruthy();
+      expect(scroll).toHaveBeenCalledTimes(1);
+    } finally { Reflect.deleteProperty(Element.prototype, 'scrollIntoView'); }
+  });
+
+  it('다시 읽는 동안 목록을 비우지 않고, 바뀐 스킬이 있으면 거르기를 전체로 되돌린다', async () => {
+    signIn(true);
+    const using = skill('pending-one', { body: '첫 내용', approvedAt: '2026-09-01T00:00:00.000Z', approvedBy: 'u1' });
+    let answer: (list: WorkspaceSkillView[]) => void = () => {};
+    const listSkills = vi.fn<() => Promise<WorkspaceSkillView[]>>(async () => [using]);
+    fakeController({ listSkills });
+    render(<SkillsSettings targetId="pending-one" />);
+    fireEvent.click(await screen.findByTestId('skill-filter-approved'));
+    listSkills.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+    act(() => useAppStore.getState().set({ skillsRevision: 1 }));
+    expect(screen.getByTestId('skill-body-pending-one').textContent).toBe('첫 내용');
+    await act(async () => answer([V2]));
+    expect(screen.getByTestId('skill-filter-all').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('skill-changed-pending-one')).toBeTruthy();
+  });
+
+  it('관리자가 아니면 승인하라고 말하지 않는다', async () => {
+    signIn(false);
+    let list = [V1];
+    fakeController({ listSkills: vi.fn(async () => list) });
+    render(<SkillsSettings targetId="pending-one" />);
+    await screen.findByTestId('skill-body-pending-one');
+    list = [V2];
+    act(() => useAppStore.getState().set({ skillsRevision: 1 }));
+    expect((await screen.findByTestId('skill-changed-pending-one')).textContent).not.toContain('승인');
+  });
+
+  it('본문이 칸보다 길면 아래에 더 있다고 말하고, 끝까지 내리면 거둔다', async () => {
+    signIn(true);
+    const size = (name: 'scrollHeight' | 'clientHeight', value: number) =>
+      vi.spyOn(Element.prototype, name, 'get').mockReturnValue(value);
+    const spies = [size('scrollHeight', 900), size('clientHeight', 384)];
+    try {
+      fakeController({ listSkills: vi.fn(async () => [V1]) });
+      render(<SkillsSettings targetId="pending-one" />);
+      const body = await screen.findByTestId('skill-body-pending-one');
+      expect(screen.getByTestId('skill-more-pending-one').textContent).toContain('아래에 내용이 더 있다');
+      body.scrollTop = 516;
+      fireEvent.scroll(body);
+      expect(screen.queryByTestId('skill-more-pending-one')).toBeNull();
+    } finally { spies.forEach((s) => s.mockRestore()); }
   });
 });
 
@@ -494,8 +705,8 @@ describe('스킬 사용 기록·검사 표시', () => {
     expect((await screen.findByTestId('skill-usage-approved-one')).textContent).toContain('3번 쓰임');
     expect(screen.queryByTestId('skill-stale-approved-one')).toBeNull();
     expect(screen.getByTestId('skill-usage-idle-one').textContent).toContain('아직 쓴 기록이 없다');
-    expect(screen.getByTestId('skill-stale-idle-one').textContent).toBe('안 쓰는 후보');
-    expect(screen.getByTestId('skill-stale-idle-one').getAttribute('title')).toContain('Claude Code 에이전트 기준');
+    expect(screen.getByTestId('skill-stale-idle-one').textContent).toBe('30일 동안 안 쓰임');
+    expect(screen.getByTestId('skill-stale-idle-one').getAttribute('title')).toContain('실제보다 적게 보일 수 있다');
     expect(screen.queryByTestId('skill-usage-old-server')).toBeNull();
   });
 

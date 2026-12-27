@@ -56,7 +56,6 @@ const blocking = (id: number, channelId: string): InboxEntry => ({
 const mountRail = (props: Partial<{
   panel: RailPanel;
   onPanelChange: (p: RailPanel) => void;
-  onOpenSaved: () => void;
   onOpenSettings: (section?: SectionId) => void;
   onManageCommunities: () => void;
   onLogout: () => void;
@@ -65,7 +64,6 @@ const mountRail = (props: Partial<{
     <Rail
       panel={props.panel ?? 'home'}
       onPanelChange={props.onPanelChange ?? vi.fn()}
-      onOpenSaved={props.onOpenSaved ?? vi.fn()}
       onOpenSettings={props.onOpenSettings ?? vi.fn()}
       onManageCommunities={props.onManageCommunities ?? vi.fn()}
       onLogout={props.onLogout ?? vi.fn()}
@@ -76,9 +74,8 @@ const mountSidebar = (panel: 'home' | 'dm' | 'agents') =>
   render(
     <Sidebar
       panel={panel}
-      onOpenDirectory={vi.fn()}
-      onOpenChannelDirectory={vi.fn()}
-      onOpenInbox={vi.fn()} onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
+      onOpenSearch={vi.fn()}
+      onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
       collapsed={false}
       onToggleCollapse={vi.fn()}
     />,
@@ -88,9 +85,9 @@ beforeEach(() => {
   resetCommunityRegistry();
   useAppStore.getState().reset();
   useAppStore.getState().set({
-    me: { ...acc('u1', 'jaebin'), isAdmin: true },
+    me: { ...acc('u1', 'alice'), isAdmin: true },
     accounts: {
-      u1: acc('u1', 'jaebin'),
+      u1: acc('u1', 'alice'),
       u2: acc('u2', 'bot', 'agent'),
       u3: acc('u3', 'codex', 'agent'),
     },
@@ -106,10 +103,9 @@ afterEach(() => { cleanup(); });
 describe('레일 네 칸', () => {
   it('칸이 넷이고 순서가 홈 · DM · 에이전트 · 북마크다', () => {
     /*
-      문서: *"칸은 넷 — 홈 · DM · 에이전트 · 북마크"* 에 **협업이 다섯째로 붙었다**
-      (`desktop-collab.html` 「협업 탭 — 레일의 다섯째 칸」). 순서가 계약인 이유는 **숫자
+      문서: *"칸은 넷 — 홈 · DM · 에이전트 · 북마크"* 다. 다섯째였던
+      협업은 홈 칸의 「변경 제안」 줄로 옮겼다(대화 쪽 시안 11판). 순서가 계약인 이유는 **숫자
       단축키가 그 순서를 그대로 따르기** 때문이다 — 순서가 바뀌면 `⌘2` 가 다른 곳을 연다.
-      새 칸을 **끝에** 붙인 이유도 그것이다: 앞을 밀면 손이 기억한 단축키가 전부 어긋난다.
     */
     fakeController();
     mountRail();
@@ -117,7 +113,7 @@ describe('레일 네 칸', () => {
     const scroller = screen.getByTestId('rail-home').parentElement!;
     const order = within(scroller).getAllByRole('button')
       .map((b) => b.getAttribute('data-testid'));
-    expect(order).toEqual(['rail-home', 'rail-dm', 'rail-agents', 'rail-saved', 'rail-collab']);
+    expect(order).toEqual(['rail-home', 'rail-dm', 'rail-agents', 'rail-saved']);
   });
 
   it('첫 칸이 `채널` 이 아니라 `홈` 이다', () => {
@@ -130,8 +126,8 @@ describe('레일 네 칸', () => {
     mountRail();
 
     const home = screen.getByTestId('rail-home');
-    expect(home.textContent).toContain('Home');
-    expect(home.textContent).not.toContain('Channel');
+    expect(home.textContent).toContain('홈');
+    expect(home.textContent).not.toContain('채널');
   });
 
   it('아이콘에 글자를 붙인다 — 그림만 두지 않는다', () => {
@@ -143,7 +139,7 @@ describe('레일 네 칸', () => {
     mountRail();
 
     for (const [testId, label] of [
-      ['rail-home', 'Home'], ['rail-dm', 'DM'], ['rail-agents', 'Agents'], ['rail-saved', 'Saved'],
+      ['rail-home', '홈'], ['rail-dm', 'DM'], ['rail-agents', '에이전트'], ['rail-saved', '저장'],
     ] as const) {
       expect(screen.getByTestId(testId).textContent).toContain(label);
     }
@@ -168,21 +164,21 @@ describe('레일 네 칸', () => {
     expect(onPanelChange).toHaveBeenCalledWith('agents');
   });
 
-  it('북마크 칸은 패널이 아니라 오버레이를 연다', () => {
+  it('북마크 칸도 DM 칸처럼 사이드바 칸을 고른다 — 오버레이가 아니다', () => {
     /*
-      문서: *"북마크는 레일에만 둔다 — 자기 칸이 있는데 홈에도 한 줄을 세우면 같은 것으로
-      가는 길이 둘이 되고, 그때부터 사람은 어느 쪽이 맞는지 매번 고른다."* 그 칸이 여는 것은
-      기존 `SavedMessages` 오버레이라, 칸을 골라 둔 상태가 따로 생기지 않는다.
+      alice(2026-10-15): 저장한 메시지는 모달이 아니라 DM 처럼 사이드바에 선다. 칸을 고른
+      상태가 생기므로 고른 칸의 면도 북마크 칸에 선다.
     */
     fakeController();
-    const onOpenSaved = vi.fn();
     const onPanelChange = vi.fn();
-    mountRail({ onOpenSaved, onPanelChange });
+    mountRail({ onPanelChange });
 
     fireEvent.click(screen.getByTestId('rail-saved'));
-    expect(onOpenSaved).toHaveBeenCalled();
-    // 칸이 바뀌지 않는다 — 오버레이를 닫으면 원래 보던 목록으로 돌아온다.
-    expect(onPanelChange).not.toHaveBeenCalled();
+    expect(onPanelChange).toHaveBeenCalledWith('saved');
+
+    cleanup();
+    mountRail({ panel: 'saved' });
+    expect(screen.getByTestId('rail-saved').getAttribute('aria-current')).toBeTruthy();
   });
 
   it('키보드로 칸에 갈 수 있고 포커스 링이 앱 강조색이다', () => {
@@ -212,8 +208,8 @@ describe('홈 칸이 배지를 대신 받는다', () => {
       것 2개'가 계속 보인다."*
     */
     fakeController();
-    // 숫자는 보드의 내 차례 수(`inboxMine`, 배지 A)다.
-    useAppStore.getState().set({ inboxMine: 2, unread: [blocking(1, 'c1'), blocking(2, 'c2')] });
+    // 숫자는 안 읽은 멘션·DM 수(`unreadMentionCount`)다.
+    useAppStore.getState().set({ unread: [blocking(1, 'c1'), blocking(2, 'c2')] });
     mountRail({ panel: 'agents' });
 
     expect(screen.getByTestId('rail-home-badge').textContent).toBe('2');
@@ -240,37 +236,47 @@ describe('홈 칸이 배지를 대신 받는다', () => {
   });
 });
 
+describe('지운 에이전트', () => {
+  it('에이전트 칸에서 지운 것은 접혀 있고 꺼 둔 것은 남는다', async () => {
+    fakeController();
+    const agent = (id: string, extra: object) => ({ ...acc(id, id, 'agent'), ...extra });
+    useAppStore.getState().set({ accounts: {
+      'live-bot': agent('live-bot', {}), 'off-bot': agent('off-bot', { disabled: true }), 'gone-bot': agent('gone-bot', { deleted: true }),
+    } });
+    const { container } = mountSidebar('agents');
+    await screen.findByTestId('agent-card-live-bot');
+    expect(container.textContent).toContain('off-bot');
+    expect(container.textContent).not.toContain('gone-bot');
+  });
+});
+
 describe('숫자 단축키가 레일 순서를 그대로 따른다', () => {
-  it('⌘1~⌘3 이 세 패널을, ⌘4 가 북마크를, ⌘5 가 협업을 연다', () => {
+  it('⌘1~⌘4 가 레일 순서대로 칸을 연다 — ⌘4 는 북마크 칸', () => {
     fakeController();
     const onPanelChange = vi.fn();
-    const onOpenSaved = vi.fn();
-    mountRail({ onPanelChange, onOpenSaved });
+    mountRail({ onPanelChange });
 
     fireEvent.keyDown(document, { key: '1', metaKey: true });
     fireEvent.keyDown(document, { key: '2', metaKey: true });
     fireEvent.keyDown(document, { key: '3', metaKey: true });
     fireEvent.keyDown(document, { key: '4', metaKey: true });
-    fireEvent.keyDown(document, { key: '5', metaKey: true });
 
-    expect(onPanelChange.mock.calls.map((c) => c[0])).toEqual(['home', 'dm', 'agents', 'collab']);
-    expect(onOpenSaved).toHaveBeenCalledTimes(1);
+    expect(onPanelChange.mock.calls.map((c) => c[0])).toEqual(['home', 'dm', 'agents', 'saved']);
   });
 
   it('없는 칸의 숫자는 아무 일도 하지 않는다', () => {
-    // `⌘6` 으로 여섯 번째 칸을 여는 척하지 않는다 — 칸은 다섯이다(협업이 끝에 붙었다).
+    // `⌘5` 로 다섯 번째 칸을 여는 척하지 않는다 — 칸은 넷이다.
     fakeController();
     const onPanelChange = vi.fn();
     mountRail({ onPanelChange });
 
-    fireEvent.keyDown(document, { key: '6', metaKey: true });
+    fireEvent.keyDown(document, { key: '5', metaKey: true });
     fireEvent.keyDown(document, { key: '0', metaKey: true });
     expect(onPanelChange).not.toHaveBeenCalled();
   });
 
-  it('입력 중에는 숫자를 가로채지 않는다', () => {
-    // 숫자는 사람이 실제로 타이핑하는 글자다 — 컴포저에서 `⌘2` 가 칸을 바꾸면
-    // 쓰던 말이 화면 뒤로 사라진다.
+  it('입력 중에도 ⌘숫자는 칸을 바꾼다 — 조합키 숫자는 타이핑하는 글자가 아니다', () => {
+    // 포커스는 대개 작성창에 있다 — 거기서 안 들으면 키가 없는 것과 같다(`lib/appChord`, `shortcutsInComposer.test.tsx`).
     fakeController();
     const onPanelChange = vi.fn();
     mountRail({ onPanelChange });
@@ -278,7 +284,9 @@ describe('숫자 단축키가 레일 순서를 그대로 따른다', () => {
     const input = document.createElement('input');
     document.body.appendChild(input);
     fireEvent.keyDown(input, { key: '2', metaKey: true });
-    expect(onPanelChange).not.toHaveBeenCalled();
+    // 조합 중인 키는 입력기 것이다.
+    fireEvent.keyDown(input, { key: '3', metaKey: true, isComposing: true });
+    expect(onPanelChange.mock.calls.map((c) => c[0])).toEqual(['dm']);
     input.remove();
   });
 
@@ -475,12 +483,12 @@ describe('축이 실제로 하나 늘었다 — 밀려나던 둘이 세로를 �
    * 3단계의 핵이고, 그것 자체는 `agentsPanelGrid.test.tsx` 가 잠근다. 여기가 재는 것은
    * 문서의 1단계 — *"채널이 서른이어도 에이전트가 밀려나지 않는다"* — 하나다.
    */
-  it('채널이 서른이어도 에이전트 칸은 에이전트만 그린다', () => {
+  it('채널이 서른이어도 에이전트 칸은 에이전트만 그린다', async () => {
     fakeController();
     useAppStore.getState().set({ channels: thirtyChannels() });
     mountSidebar('agents');
 
-    expect(screen.getByTestId('agent-card-codex')).toBeTruthy();
+    expect(await screen.findByTestId('agent-card-codex')).toBeTruthy();
     expect(screen.queryByText('ch-00')).toBeNull();
   });
 
@@ -526,7 +534,7 @@ describe('즐겨찾기가 채널 위에 선다', () => {
       .filter((t) => t.startsWith('#'));
     // 섹션이 있는 beta 보다 **위**에 선다 — 섹션 정렬이 별표를 이기지 못한다.
     expect(names.findIndex((t) => t.startsWith('#zulu'))).toBe(0);
-    expect(screen.getByText('Favorites')).toBeTruthy();
+    expect(screen.getByText('즐겨찾기')).toBeTruthy();
   });
 
   it('한 채널이 두 묶음에 동시에 서지 않는다', () => {
@@ -549,24 +557,18 @@ describe('즐겨찾기가 채널 위에 선다', () => {
     fakeController();
     mountSidebar('home');
 
-    expect(screen.queryByText('Favorites')).toBeNull();
+    expect(screen.queryByText('즐겨찾기')).toBeNull();
   });
 });
 
-describe('Inbox 는 홈 맨 위, 북마크는 레일에만', () => {
-  it('Inbox 가 홈 패널의 첫 줄이다', () => {
-    /*
-      문서: *"Inbox 는 목록이 아니라 하나의 화면이라 레일 한 칸을 통째로 쓸 만큼 크지 않다.
-      홈 패널 맨 위 한 줄로 두고…"* 예전에는 채널·보관·숨김 **다음**이라 채널이 몇 개만
-      늘어도 아래로 밀렸다.
-    */
+describe('북마크는 레일에만, Inbox 줄은 없다', () => {
+  it('홈 패널에 Inbox 줄이 없다 — 첫 줄은 채널 묶음이다', () => {
     fakeController();
     useAppStore.getState().set({ channels: [chan('c1', 'general')] });
     mountSidebar('home');
 
-    const inbox = screen.getByText('Inbox');
-    const channel = screen.getByRole('button', { name: /# general/ });
-    expect(inbox.compareDocumentPosition(channel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText('인박스')).toBeNull();
+    expect(screen.getByRole('button', { name: /# general/ })).toBeTruthy();
   });
 
   it('홈에 `Saved` 한 줄을 세우지 않는다 — 같은 것으로 가는 길을 둘로 만들지 않는다', () => {
@@ -580,7 +582,7 @@ describe('Inbox 는 홈 맨 위, 북마크는 레일에만', () => {
 /**
  * **메뉴 머리의 굵은 줄은 `displayName` 이다**(실측 2026-09-07, 사용자가 화면에서 발견).
  *
- * 두 줄이 **똑같이 `handle` 을 쓰고 있어** `jaebin / @jaebin · harkroom` 처럼 같은 값이
+ * 두 줄이 **똑같이 `handle` 을 쓰고 있어** `alice / @alice · harkroom` 처럼 같은 값이
  * 두 번 섰다. 필드는 이미 있었고(`AccountView.displayName`) 화면이 안 쓴 것이다 —
  * "이름이 없어서"가 아니었다.
  *
@@ -590,30 +592,30 @@ describe('Inbox 는 홈 맨 위, 북마크는 레일에만', () => {
 describe('계정 메뉴 머리가 이름과 핸들을 가른다', () => {
   it('굵은 줄은 이름, 아래 줄은 핸들이다', async () => {
     useAppStore.getState().set({
-      me: { ...acc('u1', 'jaebin', 'human', true), displayName: '재빈' },
-      accounts: { u1: { ...acc('u1', 'jaebin', 'human', true), displayName: '재빈' } },
+      me: { ...acc('u1', 'alice', 'human', true), displayName: '앨리스' },
+      accounts: { u1: { ...acc('u1', 'alice', 'human', true), displayName: '앨리스' } },
     });
     mountRail({ panel: 'home' });
     fireEvent.click(screen.getByRole('button', { name: /내 계정 메뉴/ }));
 
     // 이름이 굵은 줄에 선다.
-    expect(await screen.findByText('재빈')).toBeTruthy();
+    expect(await screen.findByText('앨리스')).toBeTruthy();
     // 핸들은 아래 줄에 `@` 와 워크스페이스와 함께 선다 — 이름을 되풀이하지 않는다.
-    expect(screen.getByText(/@jaebin/)).toBeTruthy();
+    expect(screen.getByText(/@alice/)).toBeTruthy();
   });
 
   /** `displayName` 이 비면 `handle` 로 떨어진다 — 굵은 줄이 사라지면 안 된다. */
   it('이름이 비어 있으면 핸들로 떨어진다', async () => {
     useAppStore.getState().set({
-      me: { ...acc('u1', 'jaebin', 'human', true), displayName: '' },
-      accounts: { u1: { ...acc('u1', 'jaebin', 'human', true), displayName: '' } },
+      me: { ...acc('u1', 'alice', 'human', true), displayName: '' },
+      accounts: { u1: { ...acc('u1', 'alice', 'human', true), displayName: '' } },
     });
     mountRail({ panel: 'home' });
     fireEvent.click(screen.getByRole('button', { name: /내 계정 메뉴/ }));
 
-    // `jaebin` 은 굵은 줄·`@jaebin`·버튼 라벨 여러 곳에 나온다 — **굵은 줄만** 집는다.
+    // `alice` 은 굵은 줄·`@alice`·버튼 라벨 여러 곳에 나온다 — **굵은 줄만** 집는다.
     const bold = await screen.findByText((t, el) =>
-      t === 'jaebin' && el?.className.includes('font-medium') === true);
+      t === 'alice' && el?.className.includes('font-medium') === true);
     expect(bold).toBeTruthy();
   });
 });

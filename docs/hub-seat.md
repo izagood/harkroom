@@ -1,12 +1,12 @@
 # harkroom 가 허브 자리에 선다 — 제안 · 승인 · 배달
 
-> 상태: 설계 (2026-09-10, jaebin 승인 — "제안한 방식으로 진행하자")
+> 상태: 설계 (2026-09-10, 소유자 승인 — "제안한 방식으로 진행하자")
 > 그림 정본: [`hub-seat.html`](hub-seat.html) — 구조 비교도 · 승인 흐름도 · 협업 탭 목업이 붙은 판
 > 선행 문서: [`desktop-collab.html`](desktop-collab.html) — 협업 탭(읽는 자리)
 > 이 문서가 채우는 칸: 그 문서가 *"harkroom 에서 제안을 만들고 결정하는 것은 범위 밖"* 이라고
 > 적어 둔 바로 그 자리.
 
-## 0. 무엇을 없애려는 것인가 (2026-09-10, jaebin)
+## 0. 무엇을 없애려는 것인가 (2026-09-10, 소유자)
 
 **harkroom 를 파일 보관소로 만들려는 것이 아니다.** 목표는 하나다 —
 **여러 작업이 동시에 돌 때 생기는 라인 충돌의 낭비를 없애는 것.**
@@ -68,15 +68,15 @@ avcs 는 그 자리를 op 그래프로 바꾼다. 무엇을 하려 했는지(`in
 ### 층 2 — 판정: 승인은 서명이다
 
 승인 버튼을 누르면 **harkroom 서버가 자기 키로** 정규 문자열에 서명한다:
-`decision:<verdict>:<view>:<intentId>:<head>` (avcshub `packages/shared/src/proposal.ts` 의
-`decisionMessage`). 다른 intent 나 다른 head 로 재생할 수 없다.
+`decision:<verdict>:<view>:<intentId>:<head>` (avcshub 와 같은 정규 문자열).
+다른 intent 나 다른 head 로 재생할 수 없다.
 
-**왜 사람 키가 아니라 서버 키인가**(2026-09-10 결정, jaebin). 사람 키로 서명하면 개인키를 쥔
+**왜 사람 키가 아니라 서버 키인가**(2026-09-10 결정, 소유자). 사람 키로 서명하면 개인키를 쥔
 클라이언트에서만 승인이 된다 — 데스크탑은 되지만 **모바일·웹 앱에서는 영영 안 된다.** 승인은
 "어디서든 할 수 있어야 하는 일" 이므로, 확장을 막는 쪽을 버렸다.
 
 **그래서 무엇을 잃고 무엇으로 대신하나.** 잃는 것은 *암호학적 귀속* 하나다 — 서명은 "harkroom 가
-보냈다" 까지만 증명하고 "jaebin 이 눌렀다" 는 증명하지 않는다. 대신 셋으로 받친다:
+보냈다" 까지만 증명하고 "소유자가 눌렀다" 는 증명하지 않는다. 대신 셋으로 받친다:
 `decision.decidedBy` 에 **사람 actor 를 그대로 적고**(avcs `Decision` 의 필드다, 전송 서명과 별개다),
 harkroom 의 감사 기록(`recordAudit`)에 누가 눌렀는지 남기고, 승인 버튼은 harkroom 로그인 뒤에만 선다.
 즉 **신뢰의 뿌리가 개인키에서 harkroom 인증으로 옮겨간다** — harkroom 서버를 장악한 자는 아무 이름으로나
@@ -121,8 +121,8 @@ harkroom 의 감사 기록(`recordAudit`)에 누가 눌렀는지 남기고, 승�
 3. 결과는 제안 줄의 칩으로(`PR #124 열림` · `배달 실패 · 재시도 3회`). 알림은 이미 있는
    실패 통지(`message.fail`)와 인박스 배지를 쓴다.
 
-`github-pr` 은 처음부터 짜지 않아도 된다 — avcshub `packages/api/src/integration/gitPort.ts` 에
-이 경로가 이미 있고, `--force` 류 인자를 금지하는 테스트(`FORBIDDEN_GIT_ARGS`)까지 붙어 있다.
+`github-pr` 은 처음부터 짜지 않아도 된다 — avcshub 에
+이 경로가 이미 있고, `--force` 류 인자를 금지하는 테스트까지 붙어 있다.
 
 **미러는 원격지면 무엇이든 되고, 동시에 여럿이어도 된다.** 대상이 목록이라는 것이 그 뜻이다 —
 GitHub 와 avcshub 를 함께 걸면 같은 체크포인트가 양쪽으로 나간다(멱등키가 대상별이므로 서로
@@ -187,7 +187,7 @@ op 이 아니라 diff 로 도착하므로 그 판정을 다시 텍스트로 해�
 
 1~3 이 끝나면 한 바퀴가 돈다: **harkroom 에서 작업 → 제안이 뜸 → 승인 → GitHub PR.**
 
-## 5. 정해진 셋 (2026-09-10, jaebin)
+## 5. 정해진 셋 (2026-09-10, 소유자)
 
 | # | 결정 | 왜 |
 |---|---|---|
@@ -208,5 +208,4 @@ fine-grained PAT 를 물려 두고 나머지를 먼저 굴릴 수 있다.
   막는 순 정렬 · "잠금은 그리지 않는다".
 - **avcs 프로토콜** — `docs/26-hub-protocol.md` §6: `POST /finalize`(head CAS),
   `POST /integrate`(판정 5종, `ticketId` 멱등), `GET /events`. `integration` 객체는 허브만 쓴다.
-- **avcshub** — `packages/api/src/integration/gitPort.ts`·`gitProjection.ts`(승인→git push),
-  `packages/shared/src/proposal.ts`(`decisionMessage`, 제안 트리 조립).
+- **avcshub** — 승인→git push 와 제안 트리 조립. avcshub 도 같은 조립을 한다.

@@ -30,7 +30,7 @@ function Bar({ label, w, nowMs }: { label: string; w: ProviderUsageWindow; nowMs
       hour: 'numeric', minute: '2-digit',
     }).format(new Date(w.resetsAtMs));
   return (
-    <div className="min-w-0 flex-1" data-testid="provider-usage-bar">
+    <div className="min-w-[120px] flex-1" data-testid="provider-usage-bar">
       <div className="flex items-baseline justify-between gap-2 text-meta">
         <span className="text-fg-muted">{label}</span>
         <span className="tabular-nums text-fg">{pct}%</span>
@@ -59,7 +59,8 @@ export function ProviderUsageBars({ usage, nowMs }: { usage: ProviderAccountUsag
   }
   if (!usage.session && !usage.weekly) return null;
   return (
-    <div className="flex items-start gap-6" data-testid="provider-usage">
+    // 좁으면 막대가 겹치지 않고 아랫줄로 내려간다.
+    <div className="flex flex-wrap items-start gap-x-6 gap-y-2" data-testid="provider-usage">
       {usage.session && <Bar label={t('providerUsage.session')} w={usage.session} nowMs={nowMs} />}
       {usage.weekly && <Bar label={t('providerUsage.weekly')} w={usage.weekly} nowMs={nowMs} />}
       {usage.extra?.map((x) => <Bar key={x.label} label={x.label} w={x.window} nowMs={nowMs} />)}
@@ -77,7 +78,7 @@ export function ProviderUsageSkeleton() {
     <div className="flex items-start gap-6" data-testid="provider-usage-skeleton" role="status" aria-label={t('providerUsage.loading')}>
       {[0, 1].map((i) => (
         <div key={i} className="min-w-0 flex-1" aria-hidden="true">
-          <div className="h-3 w-16 animate-pulse rounded bg-border" />
+          <div className="h-3 w-16 animate-pulse rounded-row bg-border" />
           <div className="mt-1.5 h-1.5 animate-pulse rounded-full bg-border" />
         </div>
       ))}
@@ -92,10 +93,67 @@ export function AccountRowsSkeleton({ rows = 2 }: { rows?: number }) {
     <div className="space-y-3 px-4 py-3" data-testid="provider-accounts-skeleton" role="status" aria-label={t('providerAccounts.loading')}>
       {Array.from({ length: rows }, (_, i) => (
         <div key={i} className="flex items-center gap-4" aria-hidden="true">
-          <div className="h-3.5 w-24 animate-pulse rounded bg-border" />
-          <div className="h-3.5 flex-1 animate-pulse rounded bg-border" />
+          <div className="h-3.5 w-24 animate-pulse rounded-row bg-border" />
+          <div className="h-3.5 flex-1 animate-pulse rounded-row bg-border" />
         </div>
       ))}
     </div>
+  );
+}
+
+/**
+ * 칸 머리의 **[Refresh usage]**(2026-10-09). 사용량은 1분 폴 + 데몬 2분 캐시라 사람이 "지금 값"을 보려면
+ * 기다려야 했다 — 이 버튼은 캐시를 건너뛰고 새로 잰다(`useProviderUsage.refresh`). 누르는 동안 버튼이
+ * 돌고 잠기며(연달아 눌러도 CLI 는 하나다), 옆에 값이 **언제 잰 것인지**를 적는다. 실패는 아래 한 줄로.
+ */
+export function UsageRefreshControl({ refreshing, updatedAtMs, error, onRefresh, testId }: {
+  refreshing: boolean;
+  updatedAtMs: number | null;
+  error: string | null;
+  onRefresh(): void;
+  testId: string;
+}) {
+  const t = useT();
+  const locale = useLocale();
+  const time = updatedAtMs === null
+    ? null
+    : new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' }).format(new Date(updatedAtMs));
+  return (
+    <div className="flex flex-col items-end gap-1" data-testid={testId}>
+      <div className="flex items-center gap-3">
+        {time && (
+          <span className="text-meta text-fg-subtle" data-testid={`${testId}-updated`}>
+            {t('providerUsage.updatedAt', { time })}
+          </span>
+        )}
+        <button
+          type="button"
+          onClick={onRefresh}
+          disabled={refreshing}
+          aria-busy={refreshing}
+          className="flex items-center gap-1.5 rounded-row border border-border bg-surface-raised px-2.5 py-1 text-meta font-medium text-fg hover:bg-surface-hover disabled:opacity-60"
+        >
+          <RefreshIcon spinning={refreshing} />
+          {refreshing ? t('providerUsage.refreshing') : t('providerUsage.refresh')}
+        </button>
+      </div>
+      {error && (
+        <span role="alert" className="max-w-[28rem] text-right text-meta text-danger" data-testid={`${testId}-error`}>
+          {t('providerUsage.refreshFailed', { reason: error })}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** 새로고침 화살표. ↻ 글자는 돌리면 글꼴 여백 때문에 일그러져 보여 SVG 로 그린다(designer n4). */
+function RefreshIcon({ spinning }: { spinning: boolean }) {
+  return (
+    <svg aria-hidden width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6"
+      strokeLinecap="round" strokeLinejoin="round" className={spinning ? 'motion-safe:animate-spin' : undefined}
+      data-testid="usage-refresh-icon">
+      <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9" />
+      <path d="M13.5 2.5v3.6H9.9" />
+    </svg>
   );
 }

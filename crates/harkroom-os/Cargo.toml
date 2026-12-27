@@ -1,0 +1,30 @@
+[package]
+name = "harkroom-os"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+publish = false
+description = "OS layer for the operator and runner (ipc · pty · proctree · privfs). W1.5: unix code moved as-is; windows parts come later."
+
+# 버전은 `=` 로 고정한다(Rust 전환 계획의 약속). 올리는 것은 따로 PR 로.
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+# 오퍼레이터 주소(뿌리) → 이름 파일 → pipe 이름 풀이(`ipc::connect_operator`). 뿌리·pipe 이름 규칙의 정본이다.
+harkroom-roots = { path = "../harkroom-roots" }
+windows-sys = { version = "=0.61.2", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  # OS 난수(`rand::fill` = BCryptGenRandom).
+  "Win32_Security_Cryptography",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Console",
+  "Win32_System_IO",
+  "Win32_System_JobObjects",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+  "Win32_System_Time",
+] }

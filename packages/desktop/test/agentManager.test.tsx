@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
-import type { AgentConfig, AgentDefaults, AgentView, PatView } from '@harkroom/shared';
+import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react';
+import { RUNNABLE_HARNESSES, type AgentConfig, type AgentDefaults, type AgentView, type PatView } from '@harkroom/shared';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { translator } from '../src/i18n';
 import { usePrefsStore } from '../src/state/prefsStore';
@@ -8,6 +8,14 @@ import { setController, type Controller } from '../src/state/controller';
 import { AgentsSettings } from '../src/components/settings/AgentsSettings';
 import { acc } from './helpers/fakeApi';
 import { ApiError } from '../src/lib/api';
+import { pickAndSave } from './helpers/avatarCrop';
+
+// 캔버스가 없는 jsdom — 잘라 내기만 목으로 바꾼다(셈은 진짜를 쓴다).
+vi.mock('../src/lib/avatarCrop', async (orig) => ({
+  ...(await orig<typeof import('../src/lib/avatarCrop')>()),
+  renderCrop: vi.fn(async () => new Blob(['cropped'], { type: 'image/webp' })),
+}));
+import { guardedLeave } from '../src/components/settings/pendingEdits';
 
 /** 문구가 아니라 **사실**을 잰다 — 어투가 바뀌어도(`~습니다` → `~다`) 이 축은 산다. */
 const ko = translator('ko');
@@ -16,7 +24,6 @@ const agent = (handle: string, extra: Partial<AgentView> = {}): AgentView => ({
   id: `id-${handle}`, handle, displayName: handle, kind: 'agent', isAdmin: false, role: 'member', assignment: null, invokeScope: 'community', credentialScope: 'none', invokers: [], delegates: [], mcpServers: [],
   instructions: '', harness: 'claude-code', model: null, effort: null, workingDir: null,
   mentionPermission: 'auto', ownerAccountId: null, disabled: false, deleted: false, runnerVersion: null,
-  claudeLane: null,
   // #129: 종료 요청은 읽기 전용 사실이다 — 기본은 '요청 없음'이고, 필요한 테스트가 덮는다.
   stopRequestedAt: null, stopAckedAt: null,
   // #176: 기본은 '아직 한 번도 턴을 돌린 적 없음'이다 — 화면은 그것을 '활동 없음'으로만 그린다.
@@ -37,7 +44,6 @@ const fakeController = (agents: AgentView[] = []) => {
     // 「할 수 있는 일」 절(스레드 3deac356)이 상세를 열며 부른다 — 빈 목록이면 절은 '없음'만 그린다.
     listGrants: vi.fn(async () => []),
     revokePat: vi.fn(async (): Promise<{ revoked: number }> => ({ revoked: 1 })),
-    mintPat: vi.fn(async (): Promise<string> => 'murp_new'),
     // #171: 기본은 "읽었다". 실패가 필요한 테스트가 갈아끼운다.
     agentDefaults: vi.fn(async (): Promise<AgentDefaults> => (
       { harness: 'claude-code', model: null, effort: null }
@@ -50,6 +56,8 @@ const fakeController = (agents: AgentView[] = []) => {
       agent('rusalka', { id, stopRequestedAt: '2026-09-03T10:00:00.000Z', stopAckedAt: null })
     )),
     // #139: 기본은 "읽었고 비어 있다". 실패나 목록이 필요한 테스트가 갈아끼운다.
+    agentMemoryCleanup: vi.fn(async () => ({ enabled: true })),
+    agentBackground: vi.fn(async () => ({ enabled: false, paused: [], serverEnabled: true, runs: [] })),
     agentMemory: vi.fn(async (): Promise<{ slug: string; value: string; updatedAt: string }[]> => []),
     deleteAgentMemory: vi.fn(async (): Promise<void> => undefined),
     // 사진을 건 에이전트를 그리면 `Identity` 가 바이트를 받으러 온다 — 없으면 화면이
@@ -81,8 +89,8 @@ describe('AgentsSettings', () => {
     // Task 15: 그리드가 먼저 뜬다 — 새 에이전트 폼은 `+` 를 눌러야 열린다.
     fireEvent.click(await screen.findByTestId('agent-create'));
 
-    fireEvent.change(await screen.findByLabelText('Agent name'), { target: { value: 'fizz' } });
-    fireEvent.change(screen.getByLabelText('Agent instructions'), {
+    fireEvent.change(await screen.findByLabelText('에이전트 이름'), { target: { value: 'fizz' } });
+    fireEvent.change(screen.getByLabelText('에이전트 지시문'), {
       target: { value: '느린 쿼리를 찾아 원인을 설명한다.' },
     });
     fireEvent.click(screen.getByRole('button', { name: '에이전트 만들기' }));
@@ -104,37 +112,43 @@ describe('AgentsSettings', () => {
     expect(c.createAgent).not.toHaveBeenCalled();
   });
 
-  // harkroom 가 실행할 수 없는 harness 를 고를 수 있으면 안 된다. 없는 것은 사용자의 CLI 가
-  // 아니라 harkroom 의 구현이므로 '지원 예정'이라고 적는다.
+  // 고를 수 없는 harness 는 흐리게도 보이지 않는다(소유자 결정 2026-12-24).
   it('offers only the harness harkroom can actually run', async () => {
     fakeController();
     render(<AgentsSettings />);
     // Task 15: 그리드가 먼저 뜬다 — 폼은 `+` 를 눌러야 열린다.
     fireEvent.click(await screen.findByTestId('agent-create'));
 
-    const options = (await screen.findByLabelText('Agent harness')).querySelectorAll('option');
-    const enabled = [...options].filter((o) => !(o as HTMLOptionElement).disabled);
-
-    // 켜진 선택지는 정확히 RUNNABLE_HARNESSES 이고, 각자 자기 이름표를 단다.
-    expect(enabled.map((o) => (o as HTMLOptionElement).value)).toEqual(['claude-code', 'codex', 'opencode', 'kilo', 'pi']);
-    expect(enabled.find((o) => (o as HTMLOptionElement).value === 'kilo')?.textContent).toBe('kilo (default)');
-    expect([...options].some((o) => o.textContent?.includes('지원 예정'))).toBe(true);
+    const options = [...(await screen.findByLabelText('기본 하네스')).querySelectorAll('option')];
+    expect(options.map((o) => o.value)).toEqual(['claude-code', 'codex']);
+    expect(options.map((o) => o.disabled)).toEqual([false, false]);
+    expect(options[1]!.textContent).toBe('codex (기본)');
   });
 
-  // AGENT_HARNESSES(타입이 아는 이름)와 RUNNABLE_HARNESSES(러너가 실제로 돌릴 수 있는 부분집합)가
-  // 갈라질 수 있다 — gemini 는 타입 목록에는 들어왔지만 아직 러너가 못 돌린다. 옵션 자체는 보이되
-  // disabled 여야 한다. 다음 harness 가 타입에 먼저 들어오고 UI 가 안 따라가는 재발을 막는 회귀 테스트.
-  it('shows a harness the type list knows but the runner cannot yet run — as a disabled option', async () => {
+  it('서버가 스위치를 켜면 꺼 두었던 하네스가 선택지에 돌아온다', async () => {
     fakeController();
+    useAppStore.getState().set({ serverVersion: { version: null, commit: null, startedAt: '', extraHarnesses: true } });
     render(<AgentsSettings />);
-    // Task 15: 그리드가 먼저 뜬다 — 폼은 `+` 를 눌러야 열린다.
     fireEvent.click(await screen.findByTestId('agent-create'));
 
-    const options = [...(await screen.findByLabelText('Agent harness')).querySelectorAll('option')];
-    const gemini = options.find((o) => o.textContent?.includes('gemini'));
+    const options = [...(await screen.findByLabelText('기본 하네스')).querySelectorAll('option')];
+    expect(options.map((o) => o.value)).toEqual([...RUNNABLE_HARNESSES]);
+    expect(options.some((o) => o.disabled)).toBe(false);
+  });
 
-    expect(gemini).toBeTruthy();
-    expect((gemini as HTMLOptionElement).disabled).toBe(true);
+  // 숨긴 하네스로 저장된 에이전트: 값이 「꺼짐」으로 보이고, 다른 칸만 고쳐 저장해도 하네스가 바뀌지 않는다.
+  it.each(['opencode', 'kilo', 'pi', 'omp', 'gemini'] as const)('숨긴 하네스(%s) 에이전트는 다른 칸만 저장해도 하네스가 그대로다', async (harness) => {
+    const c = fakeController([agent('rusalka', { harness, instructions: '기존 지시문' })]);
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+
+    // 만든 에이전트의 화면에는 하네스를 적지 않는다.
+    expect(screen.queryByLabelText('기본 하네스')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('에이전트 지시문'), { target: { value: '고친 지시문' } });
+    fireEvent.click(await screen.findByRole('button', { name: '저장' }));
+    await waitFor(() => expect(c.updateAgent).toHaveBeenCalled());
+    expect(c.updateAgent.mock.calls[0]![1]).toMatchObject({ instructions: '고친 지시문', harness });
   });
 
   it('lists the agents that already exist', async () => {
@@ -150,7 +164,7 @@ describe('AgentsSettings', () => {
 
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-    expect((screen.getByLabelText('Agent instructions') as HTMLTextAreaElement).value).toBe('기존 지시문');
+    expect((screen.getByLabelText('에이전트 지시문') as HTMLTextAreaElement).value).toBe('기존 지시문');
   });
 
   // 저장은 폼 전체를 보낸다 — 바뀐 필드만 보내면 'harness 기본값으로 되돌리기'를 표현할 수 없다.
@@ -159,7 +173,7 @@ describe('AgentsSettings', () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-    fireEvent.change(screen.getByLabelText('Agent instructions'), { target: { value: '고친 지시문' } });
+    fireEvent.change(screen.getByLabelText('에이전트 지시문'), { target: { value: '고친 지시문' } });
     fireEvent.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(c.updateAgent).toHaveBeenCalled());
@@ -168,14 +182,15 @@ describe('AgentsSettings', () => {
     expect(patch).toMatchObject({ instructions: '고친 지시문', harness: 'claude-code' });
   });
 
-  // 'Use harness defaults' 로 되돌리는 조작은 model/effort 를 null 로 비우는 것이다 —
+  // '기본값' 으로 되돌리는 조작은 model/effort 를 null 로 비우는 것이다 —
   // 필드를 그냥 안 보내면 서버가 기존 값을 유지해 되돌리기가 되지 않는다.
   it('clears model and effort when the operator returns to harness defaults', async () => {
     const c = fakeController([agent('rusalka', { model: 'claude-opus-5', effort: 'high' })]);
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    fireEvent.click(await screen.findByTestId('agent-tab-run'));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Use harness defaults' }));
+    fireEvent.click(screen.getByRole('button', { name: '기본값' }));
     fireEvent.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(c.updateAgent).toHaveBeenCalled());
@@ -189,9 +204,9 @@ describe('AgentsSettings', () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-    expect((screen.getByLabelText('Mention permission') as HTMLSelectElement).value).toBe('auto');
+    expect((screen.getByLabelText('도구 쓰기') as HTMLSelectElement).value).toBe('auto');
 
-    fireEvent.change(screen.getByLabelText('Mention permission'), { target: { value: 'readonly' } });
+    fireEvent.change(screen.getByLabelText('도구 쓰기'), { target: { value: 'readonly' } });
     fireEvent.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(c.updateAgent).toHaveBeenCalled());
@@ -205,53 +220,80 @@ describe('AgentsSettings', () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-    expect((screen.getByLabelText('Mention permission') as HTMLSelectElement).value).toBe('readonly');
+    expect((screen.getByLabelText('도구 쓰기') as HTMLSelectElement).value).toBe('readonly');
   });
 
-  describe('PAT management', () => {
+  describe('PAT management — 옛 러너 토큰 정리 자리(발급은 닫혔다)', () => {
     const pats: PatView[] = [
       { label: 'runner', createdAt: '2024-01-01T00:00:00Z', revokedAt: null },
+      { label: 'desktop:d43faaed', createdAt: '2024-01-04T00:00:00Z', revokedAt: null },
       { label: 'backup', createdAt: '2024-01-02T00:00:00Z', revokedAt: '2024-01-03T00:00:00Z' },
     ];
 
-    it('shows PAT section when editing an agent and user is admin', async () => {
+    const openPermissions = async () => {
+      fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+      fireEvent.click(await screen.findByTestId('agent-tab-permissions'));
+    };
+
+    it('살아 있는 토큰이 있으면 칸이 서고, 살아 있는 것만 보인다', async () => {
       useAppStore.getState().set({ me: acc('u1', 'admin', 'human', true) });
       const c = fakeController([agent('rusalka')]);
       (c.listPats as ReturnType<typeof vi.fn>).mockResolvedValue(pats);
       render(<AgentsSettings />);
-      fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+      await openPermissions();
 
-      expect(await screen.findByText('PAT (Personal Access Token)')).toBeTruthy();
+      expect(await screen.findByTestId('legacy-pats')).toBeTruthy();
+      expect(await screen.findByText('runner')).toBeTruthy();
+      expect(await screen.findByText('desktop:d43faaed')).toBeTruthy();
+      // 폐기된 줄은 할 일이 없는 줄이다 — 그리지 않는다.
+      expect(screen.queryByText('backup')).toBeNull();
+    });
+
+    it('발급 손잡이가 없다(입력·[+ New PAT])', async () => {
+      useAppStore.getState().set({ me: acc('u1', 'admin', 'human', true) });
+      const c = fakeController([agent('rusalka')]);
+      (c.listPats as ReturnType<typeof vi.fn>).mockResolvedValue(pats);
+      render(<AgentsSettings />);
+      await openPermissions();
+      await screen.findByTestId('legacy-pats');
+
+      expect(screen.queryByRole('button', { name: '+ New PAT' })).toBeNull();
+      expect(screen.queryByLabelText('New PAT label')).toBeNull();
+    });
+
+    it('살아 있는 토큰이 0개면 칸 자체가 없고 「발급하라」 안내도 없다', async () => {
+      useAppStore.getState().set({ me: acc('u1', 'admin', 'human', true) });
+      const c = fakeController([agent('rusalka')]);
+      (c.listPats as ReturnType<typeof vi.fn>).mockResolvedValue([pats[2]]);
+      render(<AgentsSettings />);
+      await openPermissions();
+      await waitFor(() => expect(c.listPats).toHaveBeenCalled());
+      await act(async () => {});
+
+      expect(screen.queryByTestId('legacy-pats')).toBeNull();
+      expect(screen.queryByText(/PAT 가 없다|No PAT/)).toBeNull();
+      expect(screen.queryByText(/새로 발급해야 한다|mint one/)).toBeNull();
+    });
+
+    it('목록을 못 읽으면 숨기지 않고 그 사실을 말한다', async () => {
+      useAppStore.getState().set({ me: acc('u1', 'admin', 'human', true) });
+      const c = fakeController([agent('rusalka')]);
+      (c.listPats as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('boom'));
+      render(<AgentsSettings />);
+      await openPermissions();
+
+      const box = await screen.findByTestId('legacy-pats');
+      expect(box.querySelector('[role="alert"]')).toBeTruthy();
     });
 
     it('does not show PAT section when user is not admin', async () => {
       useAppStore.getState().set({ me: acc('u1', 'user', 'human', false) });
-      fakeController([agent('rusalka')]);
-      render(<AgentsSettings />);
-      fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
-
-      expect(screen.queryByText('PAT (Personal Access Token)')).toBeNull();
-    });
-
-    it('lists PATs when editing an agent', async () => {
-      useAppStore.getState().set({ me: acc('u1', 'admin', 'human', true) });
       const c = fakeController([agent('rusalka')]);
       (c.listPats as ReturnType<typeof vi.fn>).mockResolvedValue(pats);
       render(<AgentsSettings />);
       fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-      expect(await screen.findByText('runner')).toBeTruthy();
-      expect(await screen.findByText('backup')).toBeTruthy();
-    });
-
-    it('shows revoked PATs with indicator', async () => {
-      useAppStore.getState().set({ me: acc('u1', 'admin', 'human', true) });
-      const c = fakeController([agent('rusalka')]);
-      (c.listPats as ReturnType<typeof vi.fn>).mockResolvedValue(pats);
-      render(<AgentsSettings />);
-      fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
-
-      expect(await screen.findByText('(폐기됨)')).toBeTruthy();
+      expect(screen.queryByTestId('legacy-pats')).toBeNull();
     });
 
     it('calls revokePat when confirming revoke', async () => {
@@ -260,29 +302,52 @@ describe('AgentsSettings', () => {
       (c.listPats as ReturnType<typeof vi.fn>).mockResolvedValue(pats);
       (c.revokePat as ReturnType<typeof vi.fn>).mockResolvedValue({ revoked: 1 });
       render(<AgentsSettings />);
-      fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+      await openPermissions();
 
-      const revokeBtn = await screen.findByText('Revoke');
-      fireEvent.click(revokeBtn);
-      const confirmBtn = await screen.findByText('Really revoke');
-      fireEvent.click(confirmBtn);
+      fireEvent.click((await screen.findAllByText('폐기'))[0]!);
+      fireEvent.click(await screen.findByText('정말 폐기'));
 
       await waitFor(() => expect(c.revokePat).toHaveBeenCalledWith('id-rusalka', 'runner'));
+      expect(c.revokePat).toHaveBeenCalledTimes(1);
     });
 
-    it('shows newly minted PAT once', async () => {
+    it('[모두 폐기]는 확인창을 거치고, 살아 있는 라벨마다 한 번씩 DELETE 한다', async () => {
       useAppStore.getState().set({ me: acc('u1', 'admin', 'human', true) });
       const c = fakeController([agent('rusalka')]);
-      (c.listPats as ReturnType<typeof vi.fn>).mockResolvedValue([]);
-      (c.mintPat as ReturnType<typeof vi.fn>).mockResolvedValue('murp_new_token');
+      (c.listPats as ReturnType<typeof vi.fn>).mockResolvedValue(pats);
+      (c.revokePat as ReturnType<typeof vi.fn>).mockResolvedValue({ revoked: 1 });
       render(<AgentsSettings />);
-      fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+      await openPermissions();
 
-      const newPatBtn = await screen.findByRole('button', { name: '+ New PAT' });
-      fireEvent.click(newPatBtn);
+      fireEvent.click(await screen.findByTestId('pat-revoke-all'));
+      // 확인창 전에는 아무것도 지우지 않는다(security 조건 a).
+      expect(c.revokePat).not.toHaveBeenCalled();
+      const dialog = await screen.findByRole('dialog');
+      const confirm = Array.from(dialog.querySelectorAll('button')).find((b) => /모두 폐기|Revoke all/.test(b.textContent ?? ''));
+      fireEvent.click(confirm!);
 
-      expect((await screen.findAllByText(/murp_new_token/)).length).toBeGreaterThan(0);
-      expect(await screen.findByText(/이 토큰은 지금만 보인다/)).toBeTruthy();
+      await waitFor(() => expect(c.revokePat).toHaveBeenCalledTimes(2));
+      expect(c.revokePat).toHaveBeenCalledWith('id-rusalka', 'runner');
+      expect(c.revokePat).toHaveBeenCalledWith('id-rusalka', 'desktop:d43faaed');
+      expect(c.revokePat).not.toHaveBeenCalledWith('id-rusalka', 'backup');
+      // 다 지운 뒤 목록을 다시 읽는다 — 남은 것이 무엇인지는 서버가 말한다.
+      await waitFor(() => expect((c.listPats as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(1));
+    });
+
+    it('[모두 폐기] 확인창에서 취소하면 아무것도 지우지 않는다', async () => {
+      useAppStore.getState().set({ me: acc('u1', 'admin', 'human', true) });
+      const c = fakeController([agent('rusalka')]);
+      (c.listPats as ReturnType<typeof vi.fn>).mockResolvedValue(pats);
+      render(<AgentsSettings />);
+      await openPermissions();
+
+      fireEvent.click(await screen.findByTestId('pat-revoke-all'));
+      const dialog = await screen.findByRole('dialog');
+      const cancel = Array.from(dialog.querySelectorAll('button')).find((b) => b.textContent === '취소');
+      fireEvent.click(cancel!);
+
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(c.revokePat).not.toHaveBeenCalled();
     });
   });
 
@@ -308,13 +373,13 @@ describe('AgentsSettings', () => {
       expect(screen.queryByText('u2')).toBeNull();
     });
 
-    it('shows "없음" when owner is null', async () => {
+    it('소유자가 없으면 빈 값으로 고른 채 선다', async () => {
       fakeController([agent('rusalka', { ownerAccountId: null })]);
       render(<AgentsSettings />);
 
       // Task 15-2: 소유자는 카드가 아니라 **상세**가 말한다 — 먼저 고른다.
       fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
-      expect(await screen.findByText('없음')).toBeTruthy();
+      expect((await screen.findByLabelText('책임자') as HTMLSelectElement).value).toBe('');
     });
 
     // 소유자 id 는 있는데 디렉터리에 그 계정이 없으면 "모른다" 다. 빈 칸으로 그리면
@@ -325,8 +390,9 @@ describe('AgentsSettings', () => {
 
       // Task 15-2: 소유자는 카드가 아니라 **상세**가 말한다 — 먼저 고른다.
       fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
-      expect(await screen.findByText('알 수 없는 계정')).toBeTruthy();
-      expect(screen.queryByText('없음')).toBeNull();
+      const owner = await screen.findByLabelText('책임자') as HTMLSelectElement;
+      expect(owner.value).toBe('ghost-account');
+      expect(owner.selectedOptions[0]!.textContent).toBe('알 수 없는 계정');
     });
 
     it('does not show owner control for non-admin', async () => {
@@ -335,8 +401,8 @@ describe('AgentsSettings', () => {
       render(<AgentsSettings />);
       fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-      expect(screen.queryByLabelText('Owner')).toBeNull();
-      expect(await screen.findByText(/소유자: @alice/)).toBeTruthy();
+      expect(screen.queryByLabelText('책임자')).toBeNull();
+      expect(await screen.findByText(/책임자: @alice/)).toBeTruthy();
     });
 
     it('shows owner control for admin', async () => {
@@ -345,7 +411,7 @@ describe('AgentsSettings', () => {
       render(<AgentsSettings />);
       fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-      expect(await screen.findByLabelText('Owner')).toBeTruthy();
+      expect(await screen.findByLabelText('책임자')).toBeTruthy();
     });
 
     it('sends ownerAccountId when admin selects an owner', async () => {
@@ -354,7 +420,7 @@ describe('AgentsSettings', () => {
       render(<AgentsSettings />);
       fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-      fireEvent.change(screen.getByLabelText('Owner'), { target: { value: 'u2' } });
+      fireEvent.change(screen.getByLabelText('책임자'), { target: { value: 'u2' } });
       fireEvent.click(screen.getByRole('button', { name: '저장' }));
 
       await waitFor(() => expect(c.updateAgent).toHaveBeenCalled());
@@ -367,7 +433,7 @@ describe('AgentsSettings', () => {
       render(<AgentsSettings />);
       fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-      fireEvent.change(screen.getByLabelText('Owner'), { target: { value: '' } });
+      fireEvent.change(screen.getByLabelText('책임자'), { target: { value: '' } });
       fireEvent.click(screen.getByRole('button', { name: '저장' }));
 
       await waitFor(() => expect(c.updateAgent).toHaveBeenCalled());
@@ -380,7 +446,7 @@ describe('AgentsSettings', () => {
       render(<AgentsSettings />);
       fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-      const ownerSelect = await screen.findByLabelText('Owner');
+      const ownerSelect = await screen.findByLabelText('책임자');
       const options = ownerSelect.querySelectorAll('option');
       const optionTexts = [...options].map((o) => o.textContent);
 
@@ -396,12 +462,12 @@ describe('에이전트 기억 (#139 3단계)', () => {
   it('기억 목록이 slug 와 값으로 그려진다', async () => {
     useAppStore.getState().set({ me: acc('u1', 'admin', 'human', true) });
     const c = fakeController([agent('rusalka')]);
-    c.agentMemory.mockResolvedValue([mem('core', '재빈은 러너를 담당한다')]);
+    c.agentMemory.mockResolvedValue([mem('core', '앨리스는 러너를 담당한다')]);
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
     expect(await screen.findByText('core')).toBeTruthy();
-    expect(screen.getByText('재빈은 러너를 담당한다')).toBeTruthy();
+    expect(screen.getByText('앨리스는 러너를 담당한다')).toBeTruthy();
   });
 
   // 빈 목록을 그대로 두면 "기억이 없다" 와 "못 읽었다" 가 구분되지 않는다.
@@ -412,7 +478,7 @@ describe('에이전트 기억 (#139 3단계)', () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-    expect(await screen.findByText('기억이 없다')).toBeTruthy();
+    expect(await screen.findByText(/아직 기억이 없다/)).toBeTruthy();
   });
 
   // 실패를 빈 배열로 삼키면 위 "없다" 와 같은 화면이 된다 — 이게 이 절의 핵심 구분이다.
@@ -422,9 +488,10 @@ describe('에이전트 기억 (#139 3단계)', () => {
     c.agentMemory.mockRejectedValue(new Error('boom'));
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    fireEvent.click(await screen.findByTestId('agent-tab-memory'));
 
     expect(await screen.findByRole('alert')).toBeTruthy();
-    expect(screen.queryByText('기억이 없다')).toBeNull();
+    expect(screen.queryByText(/아직 기억이 없다/)).toBeNull();
   });
 
   it('삭제에 확인이 한 번 더 있고 확인해야 실제로 지운다', async () => {
@@ -433,7 +500,10 @@ describe('에이전트 기억 (#139 3단계)', () => {
     c.agentMemory.mockResolvedValue([mem('mem/deploy', '배포는 redeploy.sh')]);
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    fireEvent.click(await screen.findByTestId('agent-tab-memory'));
 
+    // 지우기는 펼친 안쪽에 있다(Memory 탭 결정 2 — 줄의 기본 버튼은 보관).
+    fireEvent.click(await screen.findByRole('button', { name: 'mem/deploy 펼치기' }));
     fireEvent.click(await screen.findByRole('button', { name: 'mem/deploy 기억 지우기' }));
     expect(c.deleteAgentMemory).not.toHaveBeenCalled();
 
@@ -449,6 +519,7 @@ describe('에이전트 기억 (#139 3단계)', () => {
     c.agentMemory.mockResolvedValue([mem('core', '값')]);
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    fireEvent.click(await screen.findByTestId('agent-tab-memory'));
     await screen.findByText('core');
 
     expect(screen.queryByLabelText(/기억.*편집|edit.*memory/i)).toBeNull();
@@ -470,7 +541,7 @@ describe('새 에이전트 기본값', () => {
     // Task 15: 그리드가 먼저 뜬다 — 새 에이전트 폼은 `+` 를 눌러야 열린다.
     fireEvent.click(await screen.findByTestId('agent-create'));
 
-    fireEvent.change(await screen.findByLabelText('Agent name'), { target: { value: 'fizz' } });
+    fireEvent.change(await screen.findByLabelText('에이전트 이름'), { target: { value: 'fizz' } });
     fireEvent.click(screen.getByRole('button', { name: '에이전트 만들기' }));
 
     await waitFor(() => expect(c.createAgent).toHaveBeenCalled());
@@ -493,144 +564,44 @@ describe('새 에이전트 기본값', () => {
 
     expect((await screen.findByRole('alert')).textContent).toContain('기본값을 불러오지 못했다');
     // 조용한 기본값이 아니다 — 초안 자체가 없으므로 harness 를 고르는 자리도 없다.
-    expect(screen.queryByLabelText('Agent harness')).toBeNull();
+    expect(screen.queryByLabelText('기본 하네스')).toBeNull();
     expect((screen.getByRole('button', { name: '에이전트 만들기' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
 
   // 복사본이므로 만들어진 뒤에는 '물려받았다'가 더 이상 참이 아니다 — 표시하면 거짓말이 된다.
-  it('실제 harness 만 보여준다 — 물려받았다는 표시를 두지 않는다', async () => {
+  it('목록에도 상세에도 하네스를 적지 않는다', async () => {
     fakeController([agent('rusalka', { harness: 'claude-code' })]);
     render(<AgentsSettings />);
-
-    /**
-     * **Task 15-2 로 자리가 바뀌었다**: harness 는 카드가 아니라 상세가 말한다
-     * (문서: "카드에 남는 것은 아바타와 이름 둘뿐"). 이 테스트가 지키는 것은 자리가 아니라
-     * **'물려받았다' 표시를 두지 않는다**이다 — 기본값은 복사본이므로 만들어진 뒤에는
-     * 더 이상 참이 아니고, 표시하면 거짓말이 된다.
-     */
     const card = await screen.findByTestId('agent-card-rusalka');
-    expect(card.textContent).not.toMatch(/기본값|inherit/i);
-
+    expect(card.textContent).not.toMatch(/claude-code|하네스/);
     fireEvent.click(card);
-    const harness = await screen.findByLabelText('Agent harness');
-    expect((harness as HTMLSelectElement).value).toBe('claude-code');
-    expect(harness.closest('label')?.textContent).not.toMatch(/기본값|inherit/i);
+    await screen.findByTestId('agent-run-columns');
+    expect(screen.queryByLabelText('기본 하네스')).toBeNull();
   });
 });
 
 /**
- * 러너 실행·중지(#129, 어휘는 #493). 화면이 말할 수 있는 것은 **세 가지**뿐이다:
- * 중지 없음 / 중지했고 러너가 아직 못 봄 / 러너가 읽어 감.
- * 넷째("멈췄다")는 harkroom 가 알 수 없는 사실이라 절대 쓰지 않는다 — 러너가 종료하면
- * 다음 GET /agent/config 자체가 오지 않으므로 서버는 프로세스의 생사를 관측하지 못한다.
- *
- * `#493` 이 버튼 자리를 하나로 접었어도 **이 세 상태는 그대로 그린다** — 접힌 것은 버튼이지
- * 상태가 아니다. 그래서 아래 단언들도 이름만 갈고 그대로 둔다.
+ * 쉬게 하기(#129 → #493 → 시안 v7). 누른 뒤에도 아직 전해지지 않은 것과 전해진 것이 다르게 보여야 한다.
+ * 상태 글의 값마다의 시험은 `agentStates.test.tsx` 에 있다.
  */
-describe('러너 실행·중지 (#129, #493)', () => {
-  /** 이 절만 떼어 본다 — 다른 절의 문구가 단언에 섞이지 않게 한다. */
-  const stopPanel = async () => (await screen.findByText('러너 실행 · 중지')).parentElement!;
-
+describe('쉬게 하기', () => {
   beforeEach(() => {
     useAppStore.getState().set({ me: acc('u1', 'admin', 'human', true) });
   });
 
-  it('중지 전에는 자동 기동 대상이라고만 말하고, 누르면 아직 읽어 가지 않았음을 보여준다', async () => {
+  it('누르기 전에 무엇을 기다리는지 말하고, 누르면 아직 못 받았다고 보인다', async () => {
     const c = fakeController([agent('rusalka')]);
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-    expect((await stopPanel()).textContent).toContain('중지를 걸어 둔 적이 없다');
-
-    fireEvent.click(screen.getByRole('button', { name: '러너 중지' }));
+    const button = screen.getByRole('button', { name: '쉬게 하기' });
+    expect(button.title).toContain('10분까지 기다리고');
+    expect(screen.queryByTestId('agent-halt-band')).toBeNull();
+    fireEvent.click(button);
     await waitFor(() => expect(c.requestAgentStop).toHaveBeenCalledWith('id-rusalka'));
-
-    const panel = await stopPanel();
-    await waitFor(() => expect(panel.textContent).toContain('아직 읽어 가지 않았다'));
-    expect(panel.textContent).not.toContain('중지를 걸어 둔 적이 없다');
-  });
-
-  it('러너가 읽어 간 상태는 요청만 한 상태와 다르게 보인다', async () => {
-    fakeController([agent('rusalka', {
-      stopRequestedAt: '2026-09-03T10:00:00.000Z',
-      stopAckedAt: '2026-09-03T10:00:20.000Z',
-    })]);
-    render(<AgentsSettings />);
-    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
-
-    const panel = await stopPanel();
-    expect(panel.textContent).toContain('러너가 요청을 읽어 갔다');
-    expect(panel.textContent).not.toContain('아직 읽어 가지 않았다');
-    expect(panel.textContent).not.toContain('중지를 걸어 둔 적이 없다');
-  });
-
-  it('어느 상태에서도 멈췄다고 단정하지 않는다', async () => {
-    // 세 상태를 모두 그려 보고, 셋 다 harkroom 가 관측할 수 없는 사실을 주장하지 않는지 본다.
-    const states: Partial<AgentView>[] = [
-      {},
-      { stopRequestedAt: '2026-09-03T10:00:00.000Z', stopAckedAt: null },
-      { stopRequestedAt: '2026-09-03T10:00:00.000Z', stopAckedAt: '2026-09-03T10:00:20.000Z' },
-    ];
-    for (const state of states) {
-      fakeController([agent('rusalka', state)]);
-      render(<AgentsSettings />);
-      fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
-      const text = (await stopPanel()).textContent ?? '';
-
-      /**
-       * 프로세스의 생사를 단정하는 문구를 막는다. **이 가드는 `#493` 뒤에도 그대로다** —
-       * 버튼이 "중지"가 되어도 harkroom 는 여전히 프로세스의 생사를 모른다(러너가 종료하면
-       * 다음 GET /agent/config 자체가 오지 않는다).
-       *
-       * `재시작` 은 계속 막는다. `#493` 이 허용한 것은 **"실행"** 이지 "재시작"이 아니다 —
-       * 실행은 "자동 기동 대상에 넣는다 → 다음 기동에서 뜬다"라는, 이 앱이 daemon 을 통해
-       * 실제로 하는 일의 이름이다(#431 2단계·#482). "재시작"은 여전히 지금 이 자리에서
-       * 프로세스를 다시 세운다는 약속이고, 그건 `startAll` 이 앱 기동 시 한 번만 도는 지금
-       * 참이 아니다. `중지됨`·`종료됨` 같은 **완료형**도 그대로 막는다 — 진행형("중지")은
-       * 사람의 의도이지만 완료형은 관측 못 한 사실의 단정이다.
-       *
-       * **2026-09-28: `재시작` 은 풀었다.** 오퍼레이터 시대에는 그 약속이 참이다 —
-       * `POST .../restart` 가 배정받은 오퍼레이터에 `agent.restart` 를 보내고, 오퍼레이터가
-       * SIGTERM 뒤 곧바로 다시 띄운다(`assignments.ts::restart`). 대신 **완료형**(`재시작됨`)은
-       * 여전히 막는다 — 화면은 요청이 갔다는 것만 안다.
-       */
-      expect(text).not.toMatch(/멈췄|멈춤|중지됨|종료됨|정지됨|재시작됨|재시작했/);
-      /**
-       * #427 → #493: 반드시 있어야 하는 **사실**이 두 번 바뀌었다. 그 이력을 여기 남긴다.
-       *
-       * 첫 판본(#129)은 `'다시 띄우는 것은 사람'` 을 요구했다. 그때는 참이었다 — 앱이 러너를
-       * 다시 띄우는 길이 없었다. `#431` 2단계에서 **앱이 daemon 을 통해 그 감독이 됐고**,
-       * `#427` 이 그 자리를 `'되돌리'` 로 갈았다.
-       *
-       * `#493` 은 한 걸음 더 간다. `'되돌리'` 는 **서버 API 의 어휘**(stop ↔ stop/undo)라,
-       * 그것만 요구하면 화면이 "내가 보낸 요청을 취소한다"고 말해도 초록이 된다. 사람이
-       * 알아야 하는 사실은 그게 아니라 **"이 에이전트를 다시 켤 수 있다"** 이다. 그래서
-       * 세 상태 어디서 봐도 `실행` 이라는 조작이 있다는 것이 보여야 한다.
-       *
-       * 그리고 **버튼 이름이 짧아지며 잃을 뻔한 사실**을 함께 못박는다: 중지는 즉시 끊는 것이
-       * 아니라 **진행 중인 턴을 마친 뒤** 스스로 물러나는 것이다. 버튼만 보면 "중지 = 지금
-       * 끊긴다"로 읽히므로 이 뉘앙스는 반드시 글로 남아 있어야 한다 — 사라지면 사람이
-       * 턴 중간에 답을 잃는다고 오해하고 누르기를 주저한다.
-       *
-       * 단언을 지우지 않고 바꾸는 이유(세 번 다 같다): 지우면 이 자리가 아무 사실도 요구하지
-       * 않게 되어, 문구가 통째로 사라져도 초록이 된다.
-       */
-      expect(text).toContain('실행');
-      expect(text).toContain('진행 중인 턴을 마친 뒤');
-      cleanup();
-    }
-  });
-
-  it('러너가 읽어 갔다는 표시가 종료를 뜻하지 않음을 화면이 직접 말한다', async () => {
-    fakeController([agent('rusalka', {
-      stopRequestedAt: '2026-09-03T10:00:00.000Z',
-      stopAckedAt: '2026-09-03T10:00:20.000Z',
-    })]);
-    render(<AgentsSettings />);
-    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
-
-    expect((await stopPanel()).textContent).toContain('실제로 종료했는지는 Harkroom 가 알 수 없다');
+    expect((await screen.findByTestId('agent-halt-band')).textContent).toContain('쉬라는 말을 아직 받지 못했다');
+    expect(screen.getByRole('button', { name: '다시 일하게 하기' })).toBeTruthy();
   });
 });
 
@@ -646,9 +617,76 @@ describe('상세는 세 묶음, 저장은 한 쌍 (Task 15-3)', () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-    for (const title of ['프로필', '실행', '권한']) {
+    // 세 묶음은 이제 각자의 탭이다(A2) — 탭을 눌러야 그 묶음 제목이 보인다.
+    for (const [tab, title] of [['profile', '프로필'], ['run', '모델'], ['permissions', '혼자 할 수 있는 일']] as const) {
+      fireEvent.click(screen.getByTestId(`agent-tab-${tab}`));
       expect(await screen.findByRole('heading', { name: title })).toBeTruthy();
     }
+  });
+
+  it('상세는 프로필 탭으로 열리고, 사용 중지·삭제는 ⋯ 메뉴 안에만 있다', async () => {
+    fakeController([agent('rusalka')]);
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+
+    expect(screen.getAllByRole('tab').map((x) => x.id)).toEqual(
+      ['profile', 'run', 'permissions', 'memory'].map((id) => `agent-tab-${id}`));
+    expect(screen.getByTestId('agent-tabpanel-profile').hidden).toBe(false);
+    for (const id of ['run', 'permissions', 'memory']) {
+      expect(screen.getByTestId(`agent-tabpanel-${id}`).hidden, id).toBe(true);
+    }
+    expect(screen.queryByText('삭제…')).toBeNull();
+    fireEvent.click(screen.getByTestId('agent-more'));
+    expect(screen.getAllByRole('menuitem').map((x) => x.textContent))
+      .toEqual(['다시 시작', '사진 바꾸기', '사용 중지…', '삭제…']);
+  });
+
+  it('[쉬게 하기]와 ⋯ 는 상세 머리에 있고, 어느 탭에서든 보인다 (alice "멈춤은 머리")', async () => {
+    const c = fakeController([agent('rusalka')]);
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+
+    const actions = screen.getByTestId('agent-header-actions');
+    expect(actions.closest('header')).toBeTruthy();
+    expect(actions.contains(screen.getByTestId('agent-more'))).toBe(true);
+    // 탭 칸 밖이라 다른 탭으로 옮겨도 숨지 않는다.
+    expect(screen.getByTestId('agent-tabpanel-profile').contains(actions)).toBe(false);
+    fireEvent.click(screen.getByTestId('agent-tab-memory'));
+    fireEvent.click(screen.getByRole('button', { name: '쉬게 하기' }));
+    await waitFor(() => expect(c.requestAgentStop).toHaveBeenCalledWith('id-rusalka'));
+  });
+
+  it('targetId 의 #탭 으로 그 탭을 바로 연다 (A2)', async () => {
+    fakeController([agent('rusalka')]);
+    render(<AgentsSettings targetId="id-rusalka#memory" />);
+    await waitFor(() => expect(screen.getByTestId('agent-tab-memory').getAttribute('aria-selected')).toBe('true'));
+    expect(screen.getByTestId('agent-tabpanel-memory').hidden).toBe(false);
+  });
+
+  it('모르는 탭 이름과 없앤 개요 탭은 프로필로 연다', async () => {
+    fakeController([agent('rusalka')]);
+    render(<AgentsSettings targetId="id-rusalka#overview" />);
+    await waitFor(() => expect(screen.getByTestId('agent-tab-profile').getAttribute('aria-selected')).toBe('true'));
+  });
+
+  it('탭을 옮겨도 고치던 초안이 남는다 — 칸이 언마운트되지 않는다 (A2)', async () => {
+    fakeController([agent('rusalka', { workingDir: '/repo' })]);
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    fireEvent.click(screen.getByTestId('agent-tab-run'));
+    fireEvent.change(await screen.findByLabelText('작업 폴더'), { target: { value: '/other' } });
+
+    fireEvent.click(screen.getByTestId('agent-tab-memory'));
+    fireEvent.click(screen.getByTestId('agent-tab-run'));
+    expect((screen.getByLabelText('작업 폴더') as HTMLInputElement).value).toBe('/other');
+  });
+
+  it('새 에이전트 만들기에는 탭이 없다 (A2)', async () => {
+    fakeController([]);
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-create'));
+    await screen.findByRole('button', { name: '에이전트 만들기' });
+    expect(screen.queryByRole('tablist', { name: '에이전트 상세 묶음' })).toBeNull();
   });
 
   it('고치기 전에는 되돌리기가 없다 — 누를 것이 없는 버튼을 그리지 않는다', async () => {
@@ -656,7 +694,10 @@ describe('상세는 세 묶음, 저장은 한 쌍 (Task 15-3)', () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-    await screen.findByRole('button', { name: '저장' });
+    await screen.findByTestId('agent-tab-profile');
+    // 저장 바도 없다(A3) — 바뀐 것이 없으면 저장할 것도 없다.
+    expect(screen.queryByTestId('agent-save-bar')).toBeNull();
+    expect(screen.queryByRole('button', { name: '저장' })).toBeNull();
     expect(screen.queryByRole('button', { name: '되돌리기' })).toBeNull();
   });
 
@@ -665,12 +706,12 @@ describe('상세는 세 묶음, 저장은 한 쌍 (Task 15-3)', () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-    const dir = await screen.findByLabelText('Working directory');
+    const dir = await screen.findByLabelText('작업 폴더');
     fireEvent.change(dir, { target: { value: '/other' } });
     expect((dir as HTMLInputElement).value).toBe('/other');
 
     fireEvent.click(await screen.findByRole('button', { name: '되돌리기' }));
-    expect((screen.getByLabelText('Working directory') as HTMLInputElement).value).toBe('/repo');
+    expect((screen.getByLabelText('작업 폴더') as HTMLInputElement).value).toBe('/repo');
     // 되돌린 뒤에는 다시 사라진다 — 고친 것이 없으므로.
     expect(screen.queryByRole('button', { name: '되돌리기' })).toBeNull();
   });
@@ -709,13 +750,36 @@ describe('에이전트 사진 (Task 15-4)', () => {
       vi.fn(async () => undefined);
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    // 맞추기 창은 사진이 선 탭 안에서 뜬다 — 다른 탭이 보이는 동안 숨은 칸에서 열리지 않게 탭을 연다.
+    fireEvent.click(await screen.findByTestId('agent-tab-profile'));
 
     const file = new File([new Uint8Array([1, 2, 3])], 'bot.png', { type: 'image/png' });
-    fireEvent.change(await screen.findByTestId('agent-avatar-file'), { target: { files: [file] } });
+    await pickAndSave('agent-avatar-file', file);
 
     await waitFor(() => expect(
       (c as unknown as { setAgentAvatar: ReturnType<typeof vi.fn> }).setAgentAvatar,
-    ).toHaveBeenCalledWith('id-rusalka', file, expect.any(Function)));
+    ).toHaveBeenCalledWith('id-rusalka', expect.objectContaining({ source: { kind: 'file', file: file }, cropped: expect.any(Blob) }), expect.any(Function)));
+  });
+
+  it('올린 직후 설정 화면의 사진이 바로 바뀐다 — 다른 화면에 다녀오지 않아도', async () => {
+    // 이 화면은 고른 에이전트를 자기 상태로 들고 있어서, 스토어만 고치면 여기 사진은 옛 것에 머물렀다(10-14 신고).
+    const c = fakeController([agent('rusalka')]);
+    const fetchAvatar = vi.fn(async () => new Blob(['png'], { type: 'image/png' }));
+    Object.assign(c as object, {
+      setAgentAvatar: vi.fn(async () => 'att-new'),
+      fetchAvatar,
+    });
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    fireEvent.click(await screen.findByTestId('agent-tab-profile'));
+    expect(screen.queryByTestId('identity-avatar')).toBeNull();
+
+    const file = new File([new Uint8Array([1])], 'bot.png', { type: 'image/png' });
+    await pickAndSave('agent-avatar-file', file);
+
+    // 상세 머리와 프로필 칸 둘 다 새 사진이다.
+    await waitFor(() => expect(screen.getAllByTestId('identity-avatar')).toHaveLength(2));
+    expect(fetchAvatar).toHaveBeenCalledWith('id-rusalka');
   });
 
   it('사진이 없으면 지우기가 없다 — 지울 것이 없는 버튼을 그리지 않는다', async () => {
@@ -733,6 +797,7 @@ describe('에이전트 사진 (Task 15-4)', () => {
       vi.fn(async () => undefined);
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    fireEvent.click(await screen.findByTestId('agent-tab-profile'));
 
     fireEvent.click(await screen.findByRole('button', { name: '지우기' }));
     // 첫 클릭은 묻기만 한다 — 되돌릴 수 없는 조작이 스친 클릭 하나로 일어나지 않는다.
@@ -755,6 +820,7 @@ describe('에이전트 사진 (Task 15-4)', () => {
       vi.fn(async () => undefined);
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    fireEvent.click(await screen.findByTestId('agent-tab-profile'));
 
     fireEvent.click(await screen.findByRole('button', { name: '지우기' }));
     fireEvent.click(await screen.findByRole('button', { name: '취소' }));
@@ -771,9 +837,10 @@ describe('에이전트 사진 (Task 15-4)', () => {
       vi.fn(async () => { throw new ApiError(400, 'not_an_image', 'nope'); });
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    fireEvent.click(await screen.findByTestId('agent-tab-profile'));
 
     const file = new File([new Uint8Array([1])], 'evil.png', { type: 'image/png' });
-    fireEvent.change(await screen.findByTestId('agent-avatar-file'), { target: { files: [file] } });
+    await pickAndSave('agent-avatar-file', file);
 
     // 목록을 함께 낸다 — "안 된다"만 말하면 사람은 다음에 무엇을 고를지 모른다.
     const alert = await screen.findByRole('alert');
@@ -787,15 +854,16 @@ describe('에이전트 사진 (Task 15-4)', () => {
       vi.fn(async () => undefined);
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    fireEvent.click(await screen.findByTestId('agent-tab-profile'));
 
     const input = await screen.findByTestId('agent-avatar-file');
     expect(input.getAttribute('accept')).toContain('image/svg+xml');
 
     const file = new File(['<svg/>'], 'face.svg', { type: 'image/svg+xml' });
-    fireEvent.change(input, { target: { files: [file] } });
+    await pickAndSave('agent-avatar-file', file);
     await waitFor(() => expect(
       (c as unknown as { setAgentAvatar: ReturnType<typeof vi.fn> }).setAgentAvatar,
-    ).toHaveBeenCalledWith('id-rusalka', file, expect.any(Function)));
+    ).toHaveBeenCalledWith('id-rusalka', expect.objectContaining({ source: { kind: 'file', file: file }, cropped: expect.any(Blob) }), expect.any(Function)));
   });
 });
 
@@ -809,9 +877,9 @@ describe('그리드와 상세는 한 번에 하나만 (Task 15)', () => {
     fakeController([agent('rusalka')]);
     render(<AgentsSettings />);
 
-    expect(await screen.findByTestId('agent-grid')).toBeTruthy();
+    expect(await screen.findByTestId('agent-list')).toBeTruthy();
     // 아무도 안 골랐으므로 상세가 없다.
-    expect(screen.queryByLabelText('Agent instructions')).toBeNull();
+    expect(screen.queryByLabelText('에이전트 지시문')).toBeNull();
     expect(screen.queryByTestId('agent-back')).toBeNull();
   });
 
@@ -820,8 +888,8 @@ describe('그리드와 상세는 한 번에 하나만 (Task 15)', () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
-    expect(await screen.findByLabelText('Agent instructions')).toBeTruthy();
-    expect(screen.queryByTestId('agent-grid')).toBeNull();
+    expect(await screen.findByLabelText('에이전트 지시문')).toBeTruthy();
+    expect(screen.queryByTestId('agent-list')).toBeNull();
   });
 
   it('← 에이전트 로 돌아온다 — 없으면 나올 방법이 없다', async () => {
@@ -830,8 +898,8 @@ describe('그리드와 상세는 한 번에 하나만 (Task 15)', () => {
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
 
     fireEvent.click(await screen.findByTestId('agent-back'));
-    expect(await screen.findByTestId('agent-grid')).toBeTruthy();
-    expect(screen.queryByLabelText('Agent instructions')).toBeNull();
+    expect(await screen.findByTestId('agent-list')).toBeTruthy();
+    expect(screen.queryByLabelText('에이전트 지시문')).toBeNull();
   });
 
   it('+ 도 상세(새 에이전트)로 간다', async () => {
@@ -840,6 +908,203 @@ describe('그리드와 상세는 한 번에 하나만 (Task 15)', () => {
     fireEvent.click(await screen.findByTestId('agent-create'));
 
     expect(await screen.findByRole('button', { name: '에이전트 만들기' })).toBeTruthy();
-    expect(screen.queryByTestId('agent-grid')).toBeNull();
+    expect(screen.queryByTestId('agent-list')).toBeNull();
+  });
+});
+
+describe('저장 바 (A3)', () => {
+  it('바뀐 것이 있을 때만 서고 그 수를 말한다 — [저장]은 바뀐 것을 한 번에 보낸다', async () => {
+    const c = fakeController([agent('rusalka', { workingDir: '/repo' })]);
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    expect(screen.queryByTestId('agent-save-bar')).toBeNull();
+
+    fireEvent.change(await screen.findByLabelText('작업 폴더'), { target: { value: '/other' } });
+    expect(screen.getByTestId('agent-save-count').textContent).toBe('1개 바뀜');
+    fireEvent.change(screen.getByLabelText('에이전트 지시문'), { target: { value: '고친 지시문' } });
+    expect(screen.getByTestId('agent-save-count').textContent).toBe('2개 바뀜');
+
+    fireEvent.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(c.updateAgent).toHaveBeenCalledTimes(1));
+    expect(c.updateAgent.mock.calls[0]![1]).toMatchObject({ workingDir: '/other', instructions: '고친 지시문' });
+  });
+
+  it('[되돌리기]는 서버 값으로 돌리고 바를 거둔다', async () => {
+    fakeController([agent('rusalka', { workingDir: '/repo' })]);
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    fireEvent.change(await screen.findByLabelText('작업 폴더'), { target: { value: '/other' } });
+
+    fireEvent.click(screen.getByRole('button', { name: '되돌리기' }));
+    expect((screen.getByLabelText('작업 폴더') as HTMLInputElement).value).toBe('/repo');
+    expect(screen.queryByTestId('agent-save-bar')).toBeNull();
+  });
+
+  it('저장 안 한 채 ← 에이전트로 떠나면 묻는다 — [계속 고치기]는 남고 [버리고 나가기]는 떠난다', async () => {
+    fakeController([agent('rusalka', { workingDir: '/repo' })]);
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    fireEvent.change(await screen.findByLabelText('작업 폴더'), { target: { value: '/other' } });
+
+    fireEvent.click(screen.getByTestId('agent-back'));
+    fireEvent.click(await screen.findByRole('button', { name: '계속 고치기' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect((screen.getByLabelText('작업 폴더') as HTMLInputElement).value).toBe('/other');
+
+    fireEvent.click(screen.getByTestId('agent-back'));
+    fireEvent.click(await screen.findByRole('button', { name: '버리고 나가기' }));
+    expect(await screen.findByTestId('agent-card-rusalka')).toBeTruthy();
+  });
+
+  it('고친 것이 없으면 묻지 않고 바로 떠난다', async () => {
+    fakeController([agent('rusalka')]);
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    fireEvent.click(await screen.findByTestId('agent-back'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(await screen.findByTestId('agent-card-rusalka')).toBeTruthy();
+  });
+
+  it('설정 목차로 떠나는 길(guardedLeave)도 저장 안 한 것이 있는 동안만 묻는다', async () => {
+    fakeController([agent('rusalka', { workingDir: '/repo' })]);
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    const go = vi.fn();
+    guardedLeave(go);
+    expect(go).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(await screen.findByLabelText('작업 폴더'), { target: { value: '/other' } });
+    const go2 = vi.fn();
+    act(() => guardedLeave(go2));
+    expect(go2).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole('button', { name: '버리고 나가기' }));
+    expect(go2).toHaveBeenCalledTimes(1);
+  });
+
+  it('저장 실패가 안 보이는 탭의 칸이면 바가 그 탭을 가리킨다 (designer 수정 b)', async () => {
+    const c = fakeController([agent('rusalka', { workingDir: '/repo' })]);
+    c.updateAgent.mockImplementation(async () => { throw new Error('끊겼다'); });
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    fireEvent.click(screen.getByTestId('agent-tab-permissions'));
+    fireEvent.change(await screen.findByLabelText('작업 폴더'), { target: { value: '/other' } });
+
+    fireEvent.click(screen.getByTestId('agent-tab-profile'));
+    fireEvent.click(screen.getByRole('button', { name: '저장' }));
+    const failed = await screen.findByTestId('agent-save-failed');
+    expect(failed.textContent).toContain('1개 저장 못 함');
+    fireEvent.click(screen.getByRole('button', { name: '권한 탭에서 보기' }));
+    expect(screen.getByTestId('agent-tab-permissions').getAttribute('aria-selected')).toBe('true');
+    // 그 탭에 와 있으면 가리킬 필요가 없다 — 문구만 남는다.
+    expect(screen.queryByTestId('agent-save-failed-goto')).toBeNull();
+    // 되돌리면 실패 표시도 걷힌다.
+    fireEvent.click(screen.getByRole('button', { name: '되돌리기' }));
+    expect(screen.queryByTestId('agent-save-failed')).toBeNull();
+  });
+
+  it('바뀐 것이 있는 탭 이름 옆에만 점이 선다 (designer n1)', async () => {
+    fakeController([agent('rusalka')]);
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    expect(screen.queryByTestId('agent-tab-dot-profile')).toBeNull();
+
+    fireEvent.change(await screen.findByLabelText('에이전트 지시문'), { target: { value: '고친 지시문' } });
+    expect(screen.getByTestId('agent-tab-dot-profile')).toBeTruthy();
+    for (const id of ['run', 'permissions', 'memory']) {
+      expect(screen.queryByTestId(`agent-tab-dot-${id}`), id).toBeNull();
+    }
+  });
+
+  it('[저장하고 나가기]는 저장한 뒤 떠나고, 저장이 실패하면 떠나지 않는다 (designer n2)', async () => {
+    const c = fakeController([agent('rusalka', { workingDir: '/repo' })]);
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    fireEvent.change(await screen.findByLabelText('작업 폴더'), { target: { value: '/other' } });
+
+    c.updateAgent.mockImplementationOnce(async () => { throw new Error('끊겼다'); });
+    fireEvent.click(screen.getByTestId('agent-back'));
+    fireEvent.click(await screen.findByRole('button', { name: '저장하고 나가기' }));
+    expect(await screen.findByTestId('agent-save-failed')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByTestId('agent-tab-profile')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('agent-back'));
+    fireEvent.click(await screen.findByRole('button', { name: '저장하고 나가기' }));
+    expect(await screen.findByTestId('agent-card-rusalka')).toBeTruthy();
+    expect(c.updateAgent).toHaveBeenCalledTimes(2);
+    expect(c.updateAgent.mock.calls[1]![1]).toMatchObject({ workingDir: '/other' });
+  });
+
+  it('다른 화면이 targetId 로 다른 에이전트를 열어도 저장 안 한 초안을 묻는다 (security n2)', async () => {
+    fakeController([agent('rusalka', { workingDir: '/repo' }), agent('fizz')]);
+    const { rerender } = render(<AgentsSettings targetId="id-rusalka" />);
+    fireEvent.change(await screen.findByLabelText('작업 폴더'), { target: { value: '/other' } });
+
+    rerender(<AgentsSettings targetId="id-fizz" />);
+    fireEvent.click(await screen.findByRole('button', { name: '계속 고치기' }));
+    expect(screen.getByRole('heading', { name: /@rusalka/ })).toBeTruthy();
+    expect((screen.getByLabelText('작업 폴더') as HTMLInputElement).value).toBe('/other');
+  });
+
+  it('바로 걸리는 칸에는 「바로 적용」 표지가 선다', async () => {
+    fakeController([agent('rusalka')]);
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    // PAT 는 권한 탭.
+    await waitFor(() => expect(
+      screen.getByTestId('agent-tabpanel-permissions').querySelectorAll('[data-testid="immediate-badge"]').length,
+    ).toBeGreaterThan(0));
+  });
+});
+
+describe('상세 머리의 상태와 마지막 활동', () => {
+  const working = { agentId: 'id-rusalka', state: 'working', reason: null, since: null, liveTurns: 1, attention: [] };
+  const never = () => new Promise<never>(() => {});
+  const open = (extra: object, a = agent('rusalka')) => {
+    setController({ ...fakeController([a]), ...extra } as unknown as Controller);
+    useAppStore.getState().set({ connected: true, online: ['id-rusalka'], serverVersion: { version: '0.5.600', commit: null, startedAt: '' } });
+    render(<AgentsSettings />);
+  };
+  const head = () => screen.getByTestId('agent-presence-id-rusalka').textContent;
+
+  it('답이 오기 전에는 목록에서 본 상태를 그대로 보인다', async () => {
+    open({ listAgentStates: async () => ({ agents: [working] }), getAgentActivity: never });
+    await waitFor(() => expect(screen.getByTestId('agent-card-rusalka').getAttribute('data-state')).toBe('working'));
+    fireEvent.click(screen.getByTestId('agent-card-rusalka'));
+    expect(head()).toContain('일하는 중');
+  });
+
+  it('본 적이 없으면 답이 올 때까지 「부를 수 있음」이라고 짐작하지 않고, 못 읽으면 접속으로 말한다', async () => {
+    let fail: (e: Error) => void = () => {};
+    open({ listAgentStates: never, getAgentActivity: () => new Promise((_, no) => { fail = no; }) });
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    expect(head()).toBe('');
+    await act(async () => { fail(new Error('io')); });
+    expect(head()).toContain('부를 수 있음');
+  });
+
+  it('마지막 활동이 최근 일한 스레드보다 옛날이 아니다', async () => {
+    const thread = { channelId: 'c', channelName: 'x', channelKind: 'standard', rootId: 'r', title: '일', excerpt: null };
+    open({
+      listAgentStates: never,
+      getAgentActivity: async () => ({ ...working, working: [], connectionsChecked: true, recentThreads: [{ lastAt: new Date(Date.now() - 60_000).toISOString(), thread }] }),
+    }, agent('rusalka', { lastTurnAt: new Date(Date.now() - 7_200_000).toISOString() }));
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    await waitFor(() => expect(screen.getByTestId('agent-last-turn-id-rusalka').textContent).toContain('1분'));
+  });
+
+  it('쉬게 한 뒤 사용 중지했으면 머리와 띠가 멈추는 중이라고 말한다', async () => {
+    const a = agent('rusalka', { disabled: true, stopRequestedAt: '2026-12-25T00:00:00Z', stopAckedAt: '2026-12-25T00:00:01Z' });
+    open({ listAgentStates: never, getAgentActivity: async () => ({ ...working, state: 'stopping', working: [], recentThreads: [], connectionsChecked: true }) }, a);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    await waitFor(() => expect(head()).toContain('하던 일을 멈추는 중'));
+    expect(screen.getByTestId('agent-halt-band').textContent).toContain(ko('agents.halt.disabled'));
+  });
+
+  it('목록 탭에 에이전트와 팀의 수를 적는다', async () => {
+    useAppStore.getState().set({ teams: [] });
+    open({ listAgentStates: never });
+    await screen.findByTestId('agent-card-rusalka');
+    expect(screen.getByTestId('agent-group-agents').textContent).toBe('에이전트1');
   });
 });

@@ -1,11 +1,18 @@
-import { readFailureMeta, type MessageRow } from '@harkroom/shared';
+import { CARD_FRAME, CARD_KIND } from './ui/cardFrame';
+import { CrossGlyph, StopGlyph } from './ui/glyphs';
+import { isAccountRank, isPoolRank, readFailureMeta, type MessageRow } from '@harkroom/shared';
+import { accountChipOf } from '../lib/accountChip';
 import { useActiveStore } from '../state/communities';
-import { TerminalChip } from './TerminalChip';
+import { TerminalChip, canOpenTerminal } from './TerminalChip';
 import { useT } from '../i18n/useT';
 import { getController } from '../state/controller';
 import { threadRowFor } from '../lib/threadModels';
 import { AgentModelChip } from './AgentModelChip';
 import { GateTerminalButton } from './GateTerminalButton';
+import { laneCodeName, laneCodeText } from '../lib/laneCodes';
+import { providerLaneRecallable } from '@harkroom/shared/providerLane';
+import { useLocalLane } from '../lib/localLanes';
+import type { SectionId } from './settings/sections';
 
 /**
  * 실패 카드 — 에이전트가 **스스로 못 끝냈다**(규칙 03).
@@ -27,19 +34,24 @@ import { GateTerminalButton } from './GateTerminalButton';
  * 형식을 못 알아보면 아무것도 그리지 않는다 — `MessageItem` 이 본문을 이미 그렸으므로
  * 사람은 평문으로 읽는다. 빈 상자는 거짓 신호다.
  */
-export function FailureCard({ message, inThread = false }: {
+export function FailureCard({ message, inThread = false, onOpenSettings }: {
   message: MessageRow;
   /** 스레드 안이면 작성창의 scope 가 다르다 — 채널 작성창을 채우면 사람이 그것을 못 본다. */
   inThread?: boolean;
+  /** API 키 연결 실패의 [에이전트 설정 열기]. 없는 자리(미리보기 등)면 버튼을 그리지 않는다. */
+  onOpenSettings?: (section?: SectionId, targetId?: string) => void;
 }) {
   const t = useT();
   const author = useActiveStore((s) => s.accounts[message.authorId]);
+  const me = useActiveStore((s) => s.me);
   const setDraft = useActiveStore((s) => s.setDraft);
   const failure = readFailureMeta(message.meta);
   const rootId = message.threadRootId ?? message.id;
   // 이 스레드에 그 에이전트의 모델 지정이 살아 있나(079). 있으면 실패 원인일 수 있다 — 하네스가
   // 그 모델을 거절했으면 러너가 재시도하지 않고 여기로 온다(결정 6).
   const modelRow = useActiveStore((s) => threadRowFor(s.threadAgentModels[rootId], message.authorId));
+  // 훅은 아래 `return null` 보다 먼저다 — 이 맥에서 API 키로 도는 에이전트인가(n17).
+  const localLane = useLocalLane(message.authorId);
   if (!failure) return null;
   /*
     **표지로 가른다**(designer 검토 1). 러너가 스레드 지정 모델 거절을 알릴 때 `code` 를 싣는다 —
@@ -52,7 +64,55 @@ export function FailureCard({ message, inThread = false }: {
     카드(AskCard)의 내 차례 모양을 쓴다 — 빨간 "끝내지 못했다"는 고장으로 읽힌다(10-01 오독). 이유 줄도
     러너의 what·reason 대신 계정 이름을 말하는 한 줄로 대신한다(F2).
   */
-  const gate = failure.code === 'account_gate' && !!failure.account;
+  const gate = failure.code === 'account_gate';
+  /*
+    **폴더 신뢰**: 턴 시작 때 「이 폴더를 신뢰할지」 창이 사람을 기다린다. 관문과 같은 내 차례 카드지만 여는 곳은
+    계정 터미널이 아니라 **이 턴의 터미널**이다 — 그래서 계정 칩·계정 터미널·[다시 부르기]가 없다(designer v1).
+  */
+  const folderTrust = failure.code === 'folder_trust';
+  /* **늦은 시작**: 물음이 보이지 않는 알림일 뿐이다 — 회색 조용한 카드, [터미널 보기] 하나(designer v1 안 A). */
+  const slowStart = failure.code === 'slow_start';
+  /* **사람이 멈췄다**: 고장이 아니다 — 회색 조용한 카드에 「멈춤」과 [다시 부르기]만 둔다. 까닭은 바로 위 본문이 말한다. */
+  const stopped = failure.code === 'canceled';
+  const quietCard = slowStart || stopped;
+  /*
+    **풀렸다**(designer v1 안 2): 작성자 에이전트가 그 글에 ✅ 를 달았으면 관문 셋은 한 줄로 접고 버튼을 다 숨긴다.
+    사람의 ✅ 는 풀림의 증거가 아니다 — 작성자만 본다.
+  */
+  const resolvedKey = gate ? 'gate.resolved.account' as const
+    : folderTrust ? 'gate.resolved.folderTrust' as const
+    : slowStart ? 'gate.resolved.slowStart' as const : null;
+  if (resolvedKey && message.reactions?.some((r) => r.emoji === '✅' && r.accountIds.includes(message.authorId))) {
+    return (
+      <div data-testid="failure-card" data-resolved="true" className="mt-1.5 rounded-card border border-border bg-surface-raised">
+        <p data-testid="gate-resolved-line" className="px-3 py-1.5 text-meta font-semibold text-state-done">✓ {t(resolvedKey)}</p>
+      </div>
+    );
+  }
+  /* 내 차례 모양(주황)은 관문 둘이 같이 쓴다. */
+  const turnCard = gate || folderTrust;
+  /*
+    관문이 선 계정은 **순번**으로만 온다(칩 ②) — 글은 턴 줄 칩과 같은 `accountChipOf` 로 만든다(「풀 2 · 계정 1」).
+    순번이 없으면(옛 러너·기본 로그인) 계정 없이 말하는 줄로 물러선다. 옛 카드의 이름표는 169 가 지웠다.
+  */
+  const gateAccountRank = isAccountRank(failure.claudeAccountRank) ? failure.claudeAccountRank : null;
+  const gatePoolRank = isPoolRank(failure.claudePoolRank) ? failure.claudePoolRank : undefined;
+  const gateChip = gate && gateAccountRank !== null ? accountChipOf(t, gatePoolRank ?? null, gateAccountRank) : null;
+  /*
+    **API 키 연결 실패**(designer v3 ④). 턴이 아예 안 떴다 — 러너의 what·reason 대신 까닭 코드를 표(`laneCodes`)로
+    사람 말로 바꾸고, 계정 로그인으로 넘어가지 않는다는 것을 같은 줄에 둔다. 고칠 곳은 이 맥의 에이전트 설정이다.
+  */
+  const lane = failure.code === 'provider_lane';
+  /*
+    **고칠 설정이 없는 lane 실패**(designer #1584): 러너가 다시 떠서 그 멘션의 임대를 잃었다. 할 일은 다시 부르는 것뿐이라
+    [에이전트 설정 열기]를 감추고 [다시 부르기]를 주 버튼으로 세운다 — 설정을 열게 두면 사람은 고칠 것 없는 칸을 뒤진다.
+  */
+  const recallable = lane && providerLaneRecallable(failure.laneCode);
+  /*
+    **API 키로 도는 에이전트의 그 밖의 실패**(designer n17) — 키는 받았는데 그 턴이 API 오류 등으로 끝났다. 가장 흔한 원인이 API 주소라
+    그 연결을 가리키는 한 줄과 [에이전트 설정 열기]를 붙인다. 이 맥 설정만 안다(터미널 꺼짐과 같은 한계) — 서버 표지는 바꾸지 않는다.
+  */
+  const laneAgent = localLane !== null && !lane && !gate && !folderTrust && !quietCard;
   const scope = inThread ? `thread:${rootId}` : message.channelId;
 
   /* 폭 상한을 여기서 다시 두지 않는다 — 부모(`MessageItem` 의 본문 열)가 이미 상한을 쥐고
@@ -62,43 +122,85 @@ export function FailureCard({ message, inThread = false }: {
     <div
       data-testid="failure-card"
       data-retryable={failure.retryable}
-      data-gate={gate || undefined}
-      className={`mt-1.5 rounded-lg border ${gate ? 'border-state-turn bg-accent-surface' : 'border-state-stuck bg-danger-surface'}`}
+      data-gate={turnCard || undefined}
+      data-code={folderTrust || quietCard ? failure.code : undefined}
+      className={`mt-1.5 rounded-card ${turnCard ? CARD_FRAME.question
+        : quietCard ? 'border border-border bg-surface-raised'
+        : CARD_FRAME.stuck}`}
     >
       <div className="flex items-baseline gap-2 px-3 pt-2">
-        <span className={`text-meta font-semibold ${gate ? 'text-state-turn' : 'text-state-stuck'}`}>
-          {t(gate ? 'gate.card.title' : 'speech.failure.title')}
+        <span className={`${CARD_KIND} ${turnCard ? 'text-state-turn' : slowStart ? 'text-state-running' : stopped ? 'text-fg-muted' : 'text-danger'}`}>
+          {stopped && <StopGlyph size={14} />}
+          {!turnCard && !quietCard && <CrossGlyph size={14} />}
+          {gate ? t('gate.card.title')
+            : folderTrust ? t('gate.folderTrust.title')
+            : slowStart ? t('slowStart.title')
+            : stopped ? t('speech.stopped.title')
+            : lane ? t('agents.lane.failTitle', { handle: author?.handle ?? '' })
+            : t('speech.failure.title')}
         </span>
-        {!gate && failure.what && <span className="text-meta text-fg-muted">{failure.what}</span>}
+        {!turnCard && !quietCard && !lane && failure.what && <span className="text-meta text-fg-muted">{failure.what}</span>}
       </div>
-      {gate ? (
+      {folderTrust ? (
+        <p data-testid="gate-card-line" className="px-3 pt-1 text-body text-fg-muted">{t('gate.folderTrust.line')}</p>
+      ) : slowStart ? (
+        <p data-testid="slow-start-line" className="px-3 pt-1 text-body text-fg-muted">{t('slowStart.line')}</p>
+      ) : gate ? (
         <p data-testid="gate-card-line" className="px-3 pt-1 text-body text-fg-muted">
-          {gateLine(t('gate.card.line', { account: GATE_ACCOUNT_SLOT }), failure.account!)}
+          {gateChip
+            ? gateLine(t('gate.card.line', { account: GATE_ACCOUNT_SLOT }), gateChip.label)
+            : t('gate.card.lineNoAccount')}
         </p>
-      ) : (
+      ) : lane ? (
+        <p data-testid="lane-failure-line" data-lane-code={failure.laneCode ?? 'unknown'} className="px-3 pt-1 text-body text-fg-muted">
+          {laneCodeText(t, failure.laneCode)} · {t('agents.lane.failNoFallback')}
+        </p>
+      ) : !stopped && (
         /* 이유는 **사람이 읽는 말**이다 — 스택트레이스가 아니다. 자세한 것은 터미널이 답한다. */
         failure.reason && <p className="px-3 pt-1 text-body text-fg-muted">{failure.reason}</p>
       )}
+      {laneAgent && <p data-testid="lane-agent-hint" className="px-3 pt-1 text-meta text-fg-muted">{t('agents.lane.failHint')}</p>}
 
       <div className="flex items-center gap-2 p-2 pt-1.5">
-        <TerminalChip account={author} message={message} />
+        {/* API 키 연결 에이전트는 아직 터미널을 못 연다 — 눌러도 안 되는 문을 그리지 않는다. 다른 자리(참여자 메뉴·터미널 칩)는
+            「꺼 두고 보이기」지만, 실패 카드는 터미널 진입점이 아니라 고칠 곳([에이전트 설정 열기])을 가리키는 자리라 숨긴다. */}
+        {/* 폴더 신뢰는 이 턴의 터미널이 고칠 곳이라 주 버튼으로 세운다. 못 여는 사람은 어디서도 못 여니 「소유자가 답한다」고만 말한다. */}
+        {folderTrust
+          ? (canOpenTerminal(author, me)
+            ? <TerminalChip account={author} message={message} variant="primary" />
+            : <span data-testid="folder-trust-owner-answers" className="text-meta text-fg-muted">{t('gate.folderTrust.ownerAnswers')}</span>)
+          : !lane && !stopped && <TerminalChip account={author} message={message} variant={slowStart ? 'secondary' : 'chip'} />}
+        {(lane || laneAgent) && !recallable && onOpenSettings && (
+          <button
+            type="button"
+            data-testid="lane-open-settings"
+            className="rounded-row bg-accent px-2 py-0.5 text-meta font-medium text-fg-on-strong hover:bg-accent-hover"
+            onClick={() => onOpenSettings('agents', `${message.authorId}#run`)}
+          >
+            {t('agents.lane.openSettings')}
+          </button>
+        )}
+        {/* 코드는 맨 끝에 작게(designer v3 ④) — 문장은 사람 말, 코드는 물어볼 때 쓸 이름표. 허용 목록 밖은 unknown 으로 접힌다. */}
+        {lane && <span data-testid="lane-failure-code" className="ml-auto font-mono text-meta text-fg-subtle">{laneCodeName(failure.laneCode)}</span>}
         {/*
           **계정 관문**(2026-10-02, 관문 대응 PR-4): 턴 시작 때 그 계정의 설정 확인 화면이 사람을 기다린다.
           그 계정의 터미널을 열면 사람이 거기서 고르고, 러너가 같은 멘션을 다시 띄운다(#1047).
         */}
-        {failure.code === 'account_gate' && failure.account && (
-          <GateTerminalButton label={failure.account} agentId={message.authorId} />
+        {gate && gateAccountRank !== null && (
+          <GateTerminalButton poolRank={gatePoolRank} accountRank={gateAccountRank} agentId={message.authorId} />
         )}
         {/*
           다시 부르기는 **작성창을 채우는 방식**으로 둔다(완료 보고의 다음 제안 칩과 같은 규약):
           누르자마자 보내면 사람이 무엇이 나갈지 보지 못한 채 러너가 또 돈다. 한 번의 확인을 남긴다.
         */}
         {/* 모델 거절이면 [다시 부르기]를 숨긴다 — 같은 모델로 또 실패한다. */}
-        {failure.retryable && author && !modelRejected && (
+        {failure.retryable && author && !modelRejected && !folderTrust && !slowStart && (
           <button
             data-testid="failure-retry"
-            className="rounded border border-border bg-surface-raised px-2 py-0.5 text-meta
-                       font-medium text-fg hover:bg-surface-hover"
+            className={recallable
+              ? 'rounded-row bg-accent px-2 py-0.5 text-meta font-medium text-fg-on-strong hover:bg-accent-hover'
+              : `rounded-row border border-border bg-surface-raised px-2 py-0.5 text-meta
+                       font-medium text-fg hover:bg-surface-hover`}
             onClick={() => setDraft(
               // 작성창의 scope 는 채널이면 채널 id, 스레드면 `thread:<rootId>` 다
               // (`ChannelPane`·`ThreadPanel` 의 `scopeKey`). 여기서 다른 식을 쓰면 채운 초안이
@@ -120,7 +222,7 @@ export function FailureCard({ message, inThread = false }: {
         {modelRejected && author && (
           <button
             data-testid="failure-reset-model"
-            className="rounded bg-accent px-2 py-0.5 text-meta font-medium text-fg-on-strong hover:bg-accent-hover"
+            className="rounded-row bg-accent px-2 py-0.5 text-meta font-medium text-fg-on-strong hover:bg-accent-hover"
             onClick={() => {
               void getController().setThreadAgentModel(message.channelId, rootId, message.authorId, null, null)
                 .then(() => setDraft(scope, t('speech.failure.retryDraft', { handle: author.handle })))

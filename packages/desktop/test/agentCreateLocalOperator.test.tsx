@@ -20,18 +20,23 @@ import { ApiError } from '../src/lib/api';
 import { acc, fakeApi } from './helpers/fakeApi';
 
 const setLocalAgent = vi.fn(async () => undefined);
-vi.mock('../src/lib/operatorLocal', () => ({
+// 만든 뒤 상세가 열리며 다른 절(MCP 등)도 이 모듈을 부른다 — 나머지는 진짜를 두고 여기 것만 바꾼다.
+vi.mock('../src/lib/operatorLocal', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/lib/operatorLocal')>()),
+  listLocalMcpServers: async () => ({ servers: [] }),
   hasOperatorLocalSurface: () => true,
   listLocalAgents: async () => ({
     communities: [{ baseUrl: 'http://x', registered: true, operatorId: 'op-1', agents: {} }],
   }),
   setLocalAgent: (...args: unknown[]) => setLocalAgent(...(args as [])),
   removeLocalAgent: async () => undefined,
+  onLocalAgentsChanged: () => () => {},
   registerLocalOperator: async () => ({ operatorId: 'op-1', name: 'n', baseUrl: 'http://x' }),
 }));
 
 const ME_ID = 'admin-1';
-const made = { id: 'agent-new' } as unknown as AgentView;
+// 만든 뒤 상세를 연다(명령 허용 안내 띠) — 상세가 그리는 이름 칸이 있어야 한다.
+const made = { id: 'agent-new', handle: 'newbie', displayName: 'newbie' } as unknown as AgentView;
 
 beforeEach(() => {
   usePrefsStore.getState().setLocale('ko');
@@ -69,7 +74,7 @@ describe('만들기 — 이 기기가 기본 배정처', () => {
     await openCreate();
     const box = await screen.findByLabelText('이 기기에서 돌린다');
     expect((box as HTMLInputElement).checked).toBe(true);
-    fireEvent.change(await screen.findByLabelText('Agent name'), { target: { value: 'newbie' } });
+    fireEvent.change(await screen.findByLabelText('에이전트 이름'), { target: { value: 'newbie' } });
     screen.getByRole('button', { name: '에이전트 만들기' }).click();
     await waitFor(() => expect(createAgent).toHaveBeenCalled());
     expect(createAgent.mock.calls[0]![1]).toMatchObject({ localOperator: { baseUrl: 'http://x', operatorId: 'op-1' } });
@@ -79,7 +84,7 @@ describe('만들기 — 이 기기가 기본 배정처', () => {
     const createAgent = setupUi();
     await openCreate();
     fireEvent.click(await screen.findByLabelText('이 기기에서 돌린다'));
-    fireEvent.change(await screen.findByLabelText('Agent name'), { target: { value: 'newbie' } });
+    fireEvent.change(await screen.findByLabelText('에이전트 이름'), { target: { value: 'newbie' } });
     screen.getByRole('button', { name: '에이전트 만들기' }).click();
     await waitFor(() => expect(createAgent).toHaveBeenCalled());
     expect(createAgent.mock.calls[0]![1]).toBeUndefined();

@@ -6,8 +6,11 @@ import '../i18n/i18n.dart';
 import '../screens/message_list_screen.dart';
 import '../screens/thread_screen.dart';
 import '../state/app_scope.dart';
+import '../state/app_state.dart';
 import 'push_coordinator.dart';
 import 'push_platform.dart';
+import 'push_target.dart';
+import '../screens/tab_nav.dart';
 
 /// 준비된 앱(홈) 위에 서서 푸시의 화면 일을 한다.
 /// - 첫 로그인 뒤 **한 번** 안내 시트를 띄운다(결정 7). OS 권한 창은 사람이 [켜기]를 누를 때만 뜬다
@@ -47,7 +50,9 @@ class _PushGateState extends State<PushGate> {
   }
 
   void _popToHome() {
-    if (mounted) Navigator.of(context).popUntil((r) => r.isFirst);
+    if (!mounted) return;
+    Navigator.of(context).popUntil((r) => r.isFirst);
+    TabNavigators.active?.popAll();
   }
 
   Future<void> _maybePrompt(PushCoordinator push) async {
@@ -60,6 +65,7 @@ class _PushGateState extends State<PushGate> {
     if (!mounted) return;
     final enable = await showModalBottomSheet<bool>(
       context: context,
+      useRootNavigator: true,
       showDragHandle: true,
       builder: (context) => const _PushPromptSheet(),
     );
@@ -75,14 +81,36 @@ class _PushGateState extends State<PushGate> {
     if (push == null || !mounted) return;
     final target = push.takePending();
     if (target == null) return;
+    unawaited(_open(target));
+  }
+
+  Future<void> _readPushed(AppState app, String channelId) async {
+    await app.loadInboxNew();
+    // 채널을 아직 받는 중이면 `openChannel` 이 다 받은 뒤 같은 일을 한다.
+    if (app.openChannelId == channelId && app.channelLoad[channelId] == LoadState.loaded) {
+      await app.markChannelInboxRead(channelId);
+    }
+  }
+
+  Future<void> _open(PushTarget target) async {
     final app = context.app;
     unawaited(app.openChannel(target.channelId));
+    // 이 알림이 만든 inbox 줄은 앱이 아직 못 받았을 수 있다 — 받은 뒤 읽음으로 해야 배지가 준다.
+    unawaited(_readPushed(app, target.channelId));
+    // 목록에 아직 없는 채널(알림으로 막 생긴 DM)이면 DM 목록을 다시 받는다 — 그래야 DM 탭을 고른다
+    // (security #1368 n2). 이미 아는 채널이면 묻지 않고 곧장 간다.
+    await app.refreshDmsFor(target.channelId);
+    if (!mounted) return;
     final root = target.threadRootId;
-    unawaited(Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => root == null
+    // 홈 **위**에서 부른다 — 루트를 걷고 그 채널이 사는 탭(DM·홈)을 골라 그 쌓기에 민다.
+    await openChannelScreen(
+      context,
+      target.channelId,
+      navigator: Navigator.of(context),
+      (_) => root == null
           ? MessageListScreen(channelId: target.channelId)
           : ThreadScreen(channelId: target.channelId, rootId: root),
-    )));
+    );
   }
 
   @override

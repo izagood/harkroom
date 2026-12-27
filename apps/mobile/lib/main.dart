@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'connect/connect_screen.dart';
@@ -8,7 +9,10 @@ import 'push/push_gate.dart';
 import 'push/push_platform.dart';
 import 'screens/home_screen.dart';
 import 'screens/login_screen.dart';
+import 'session/lane_view_store.dart';
+import 'session/plan_fold_store.dart';
 import 'session/recent_search_store.dart';
+import 'ui/parts.dart';
 import 'session/session_store.dart';
 import 'state/app_scope.dart';
 import 'state/app_state.dart';
@@ -22,7 +26,7 @@ void main() => runApp(bootApp());
 /// 빌드는 아무 오류도 없이 흰 화면에 멈춘다(TestFlight 281). 시험은 [sessions] 를 바꿔 끼운다.
 HarkroomApp bootApp({SessionStore? sessions}) {
   WidgetsFlutterBinding.ensureInitialized();
-  final state = AppState(sessions: sessions ?? SessionStore.keychain(), recentSearchStore: RecentSearchStore.keychain());
+  final state = AppState(sessions: sessions ?? SessionStore.keychain(), recentSearchStore: RecentSearchStore.keychain(), planFoldStore: PlanFoldStore.keychain(), laneViewStore: LaneViewStore.keychain());
   return HarkroomApp(state: state, push: PushCoordinator(state, MethodChannelPush()));
 }
 
@@ -58,6 +62,17 @@ class _HarkroomAppState extends State<HarkroomApp> {
     // 보관된 세션을 읽는다. 키체인 접근은 느릴 수 있어서 그동안 `booting` 이 선다 —
     // 화면이 "연결 중"이라고 **지어내지 않게** 단계를 값으로 둔다.
     widget.state.boot();
+    // 반투명 머리를 걷을지(designer g1) — 켤 때 한 번, 설정 앱에서 돌아올 때마다 다시.
+    unawaited(ReduceTransparency.refresh());
+    _life = AppLifecycleListener(onResume: () => unawaited(ReduceTransparency.refresh()));
+  }
+
+  late final AppLifecycleListener _life;
+
+  @override
+  void dispose() {
+    _life.dispose();
+    super.dispose();
   }
 
   @override
@@ -98,11 +113,15 @@ class _HarkroomAppState extends State<HarkroomApp> {
       },
       theme: harkroomTheme(Brightness.light),
       darkTheme: harkroomTheme(Brightness.dark),
-      builder: (context, child) => I18n(
-        strings: stringsFor(Localizations.localeOf(context).languageCode),
-        child: AppScope(
-          state: widget.state,
-          child: PushScope(push: widget.push, child: child ?? const SizedBox.shrink()),
+      // 머리(AppBar)가 없는 화면(부팅·연결 끊김 등)의 상태바 글자색 바닥값 — 머리가 있으면 그쪽이 덮는다.
+      builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+        value: statusBarStyle(Theme.of(context).brightness),
+        child: I18n(
+          strings: stringsFor(Localizations.localeOf(context).languageCode),
+          child: AppScope(
+            state: widget.state,
+            child: PushScope(push: widget.push, child: child ?? const SizedBox.shrink()),
+          ),
         ),
       ),
       home: _Root(push: widget.push),

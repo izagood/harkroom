@@ -1,0 +1,978 @@
+//! SW1~SW3 — 스위치 등록부, 스위치 표의 메모리 사본, 읽기 함수.
+//!
+//! 「시험 요청으로 재고 저절로 켬」 장치(안 A: 실행 중 스위치 표 + 서버 판정기)의 앞 두 조각이다. 값의 출처는 둘이고 차례는
+//! **스위치 표(`switch_value`) → env → 기본값**이다. 표가 비어 있으면 동작은 env 만 읽던 때와 같다. 표에 쓰는 길은 시험 장치
+//! ([`super::switch_trial`]) 하나다.
+//!
+//! - 등록부([`REGISTRY`]): 이 길로 읽는 스위치의 키·받는 값·기본값·등급. 등록부에 없는 키는 이 길로 읽지 못한다([`find`]) —
+//!   표에 그런 키의 줄이 있어도 사본에 싣지 않는다.
+//! - 읽기([`read`]): 지금 유효한 값 — 받는 값 가운데 하나를 돌려준다([`effective`]). 표의 글자가 받는 값이 아니면 그 줄은 없는
+//!   것으로 보고 env 로 넘어간다. env 가 없거나 모르는 글자면 기본값이다([`resolve`]).
+//!   env 는 프로세스에서 한 번만 읽는다(파드가 뜬 뒤 바뀌지 않는다, `env_once` 와 같은 약속).
+//! - 시험 범위([`read_for`]): 표의 `account:<계정 id>` 줄은 그 계정이 한 일에만 그 값을 준다 — 시험이 열린 동안만 있다.
+//!   계정을 아는 자리에서 [`read_for`] 로 읽어야 그 줄이 보인다. [`read`] 는 전체 범위만 본다.
+//! - 사본([`reload`]): 표의 전체 범위 줄(`scope = 'all'`)과 시험 범위 줄을 읽어 프로세스 안에 쥔다. 기동 때 한 번, 그 뒤 30초마다
+//!   ([`spawn_refresh`]), 그리고 표가 바뀌었다는 알림([`SWITCH_CHANNEL`], 표의 트리거가 보낸다)이 오면 다시 읽는다. 읽기가
+//!   실패하면 쥐고 있던 사본을 그대로 둔다(표가 아직 없으면 빈 사본 = env 만). 요청 길은 DB 를 읽지 않는다.
+//! - 등급([`Grade`]): 시험을 통과했을 때 사람 카드 없이 켜도 되는가. 판정 루프([`super::switch_trial`])가 읽는다 — `Auto` 만
+//!   전체 줄을 쓴다. 등급을 코드에 두는 까닭은 PR 에서 검토받기 위해서다.
+//!
+//! 값의 뜻(무엇이 켬인가)은 스위치를 쓰는 모듈의 판정 함수가 그대로 가진다(`parse_wait_switch`·`parse_scope`·
+//! `workdir_note::parse_switch`). 여기는 「어느 글자가 지금 값인가」만 답한다.
+use sqlx::PgPool;
+use std::collections::HashMap;
+use std::sync::{OnceLock, RwLock};
+use std::time::Duration;
+
+/// 시험을 통과했을 때 켜는 길.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Grade {
+    /// 사람 카드 없이 켜도 된다 — 끄면 그대로 원복되고, 권한·비밀·머지·비용 상한을 넓히지 않고, 지우는 데이터가 없다.
+    Auto,
+    /// 시험을 통과해도 사람 카드가 필요하다.
+    Card,
+}
+
+/// 등록부 한 줄.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Switch {
+    /// 환경 변수 이름이자 스위치의 키.
+    pub key: &'static str,
+    /// 받는 값(소문자). 이 밖의 글자는 기본값으로 읽는다.
+    pub values: &'static [&'static str],
+    /// 기본값 — `values` 가운데 하나이고, 옛 동작 그대로인 값이다.
+    pub default: &'static str,
+    pub grade: Grade,
+}
+
+/// V1 — `on` 이면 근거 없는 `waiting` 선언을 거절하고 목적 루프가 그런 선언만으로는 쉬지 않는다.
+pub const WAIT_BASIS: Switch = Switch {
+    key: "HARKROOM_WAIT_BASIS",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// N1 — 목적 루프가 진전을 가리는 지문의 범위. `work` 면 일 단위 지문이다.
+pub const PROGRESS_SCOPE: Switch = Switch {
+    key: "HARKROOM_PROGRESS_SCOPE",
+    values: &["thread", "work"],
+    default: "thread",
+    grade: Grade::Auto,
+};
+
+/// N2 — `on` 이면 턴 동안 작업 폴더가 달라진 것을 진전으로 친다. `mark` 는 러너가 지문을 뜨게만 하고(사건·측정의 그 칸이
+/// 채워진다) 진전에는 치지 않는다 — 켜기 전 값을 쌓는 데 쓴다.
+pub const WORKDIR_PROGRESS: Switch = Switch {
+    key: "HARKROOM_WORKDIR_PROGRESS",
+    values: &["off", "mark", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// N3 — `on` 이면 자격 단계 고르기가 「임대 수 ≥ 풀의 계정 수」를 바쁨으로 보지 않는다(`cred_tier::no_busy`).
+/// **`HARKROOM_CRED_TIER` 가 `shadow`·`on` 일 때만 뜻이 있다** — 단계 고르기가 꺼져 있으면 바쁨 판정도 측정 줄
+/// (`cred.tier_pick`)도 돌지 않아, 이 스위치를 켜도 달라지는 것이 없고 켜기 전 값도 쌓이지 않는다.
+/// 한 계정에 턴이 몰려 한도에 빨리 닿을 수 있어 등급은 카드다.
+pub const CRED_NO_BUSY: Switch = Switch {
+    key: "HARKROOM_CRED_NO_BUSY",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// V3 — `on` 이면 위임 담당의 「진행 소식」(결과 글이 아닌 턴 끝 update)으로는 위임자를 깨우지 않는다. 결말·막힘·물음은 그대로 깨운다.
+pub const NO_PROGRESS_WAKE: Switch = Switch {
+    key: "HARKROOM_NO_PROGRESS_WAKE",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// V8 — 턴 임대·깨움 행에 찍힌 위임 id 읽기(`delegation_shadow`). `shadow` 는 다섯 자리에서 지금 추론과 견주어 세기만 한다.
+/// `on` 은 **중간 소식(update) 자리만** 찍힌 값을 쓴다: 찍힌 값이 그 턴의 의무 하나를 줄 때 그 의무에만 표시하고, 아니면 옛 추론
+/// 그대로다 — 표시되는 의무는 옛 집합의 부분집합이라 깨움이 줄기만 하고, 권한·비밀·머지 범위를 넓히지 않는다. 끄면 그대로 원복된다.
+/// 닫기·보고처로 범위를 넓히는 판에서는 등급을 카드로 올린다.
+pub const DELEGATION_THREAD: Switch = Switch {
+    key: "HARKROOM_DELEGATION_THREAD",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// V4 — `on` 이면 계획 단계에 이어진 카드에 답이 달릴 때 그 단계의 담당(카드 쓴 이와 다른 에이전트)도 깨운다.
+/// 깨움 문(채널 보임·답한 사람이 부를 수 있음)은 그대로 탄다 — 권한·비밀·머지 범위는 넓히지 않는다.
+pub const ASK_STEP_WAKE: Switch = Switch {
+    key: "HARKROOM_ASK_STEP_WAKE",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// V5 — `on` 이면 보고된 의무를 그 보고를 받은 위임자의 턴이 끝날 때 「받음」으로 닫는다(`report_ack`).
+/// **켜기 전에 `HARKROOM_LATE_REPORT_NOTIFY=on` 이 먼저다** — 닫힌 뒤 담당이 올리는 후속 보고는 늦은 보고 길
+/// (`late_report`)로만 위임자에게 닿는데, 그 스위치가 꺼져 있으면 조용히 닿지 않고, 켜져 있어도 닫힌 지
+/// `LATE_REPORT_WINDOW_SEC`(6시간)를 넘으면 닿지 않는다. 그 스위치는 등록부 밖이라 판정기가 이 앞 조건을 보지 못한다 —
+/// 그래서 등급은 카드다.
+pub const REPORT_ACK: Switch = Switch {
+    key: "HARKROOM_REPORT_ACK",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// V9a — `on` 이면 작업 나무 읽기(`GET /threads/{rootId}/work`)가 작업별 토큰·턴 시간 합(`cost`)과 뿌리의 나무 합(`treeCost`)을
+/// 싣는다(`work::cost_for` — 시험 값은 시험 계정이 담당인 작업 행에만 닿는다). 읽기 답에 칸을 더할 뿐이다 — 이 수로 멈추거나 거절하는 곳이 없고, 끄면 칸이 빠진다.
+pub const WORK_COST: Switch = Switch {
+    key: "HARKROOM_WORK_COST",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// V10b — `on` 이면 박동이 끊긴 턴 임대를 **다른 오퍼레이터**에게 다시 줄 수 있다. 조건 셋이 모두 참일 때만이다
+/// (`turn_lease::handover_ok` — 앞 임대 박동 끊김 · 묻는 오퍼레이터의 살아 있는 잡은 줄 · 묻는 러너만 스레드 임대를 쥠).
+/// 턴 임대는 비밀·머지 권한의 근거라 등급은 카드다. 쓰기 역할에 `turn_lease::LEASE_HANDOVER_PRIVILEGES` 가 없으면 켜도 넘기지 않는다.
+pub const LEASE_HANDOVER: Switch = Switch {
+    key: "HARKROOM_LEASE_HANDOVER",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// N3 나머지 — `on` 이면 자격 단계 기다림(409 `credential_tier_wait`) 답에 `quietWait` 칸을 싣는다. 그 칸을 아는 러너는 8분 뒤
+/// 「임대 잃음」 실패 글을 내는 대신 60초마다 다시 물으며 길게 기다린다(판에서 다른 기기가 잡거나 줄이 풀릴 때까지, 러너의 긴
+/// 상한을 넘으면 까닭을 적은 실패 글 하나). 답에 칸 하나를 더할 뿐이다 — 임대는 여전히 나가지 않고 권한·비밀·머지 범위를 넓히지
+/// 않으며, 끄면 다음 물음부터 옛 길(8분 상한)이다. 시험 범위는 묻는 러너의 에이전트 계정이다.
+pub const TIER_WAIT_QUIET: Switch = Switch {
+    key: "HARKROOM_TIER_WAIT_QUIET",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// V2 — 진전 없음 사다리(`objective_loop::ladder_for`). `on` 이면 목적 루프가 진전 없는 구간마다 위임자에게 한 번 알리고, 다시
+/// 부르는 간격이 끝까지 벌어져도 그대로면 사람 카드를 세우고 쉰다. 기다림이 된 한도 실패(`quota_wait`)로 끝난 턴은 실패로 닫지 않고
+/// 기다림으로 읽는다. 세우는 카드·알림은 그 일의 스레드 안이고 권한·비밀·머지 범위를 넓히지 않으며, 끄면 다시 부르기만 하는
+/// 옛 동작으로 돌아간다(이미 선 카드는 답할 수 있다).
+/// **켜는 차례**: 터미널 안에서만 한 일을 진전으로 치는 [`WORKDIR_PROGRESS`] 가 먼저다 — 꺼져 있으면 그런 턴이 진전 없음으로 세어진다.
+pub const STALL_LADDER: Switch = Switch {
+    key: "HARKROOM_STALL_LADDER",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// s245 W-B — 한도 대기 길(`quota_wait`). `on` 이면 기다리면 풀리는 실패 글(키 하루 상한·풀리는 때를 실은 한도)이 위임 의무를
+/// 닫지 않고 풀리는 때에 대기 줄 + 예약을 세운다. `shadow` 는 그 판정을 적기만 한다.
+/// 서는 것은 그 에이전트가 `turn.wake` 로 스스로 걸 수 있는 예약과 같은 꼴이다(하한 1분은 같고, 상한은 `turn.wake` 의 6시간보다 긴 하루 — 키 상한이 다음 자정에 풀려서다) — 권한·비밀·머지 범위를 넓히지 않고,
+/// 끄면 새 실패 글은 다시 의무를 닫는다(이미 걸린 예약은 한 번 깨우고 끝난다).
+pub const QUOTA_WAIT: Switch = Switch {
+    key: "HARKROOM_QUOTA_WAIT",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// 자격② 나머지 — `on` 이면 기다림이 된 한도 실패(`quota_wait`)에서 실패 글을 세우지 않고 대기 줄 하나만 세운다
+/// (`mcp::msg_post::answer_fail`). **[`QUOTA_WAIT`] 가 `on` 일 때만 뜻이 있다.** 대기 줄을 새로 세우지 못했으면(풀리는 때를 못 읽음 ·
+/// 이미 걸린 예약 · 줄 쓰기 실패 · 사람 차례를 알리는 실패) 실패 글은 지금처럼 선다. 서는 글이 하나 줄 뿐이다 — 권한·비밀·머지
+/// 범위를 넓히지 않고, 끄면 다음 실패부터 실패 글 + 대기 줄이다.
+pub const QUOTA_WAIT_LINE_ONLY: Switch = Switch {
+    key: "HARKROOM_QUOTA_WAIT_LINE_ONLY",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// 한도 대기의 지난 시각 물러서기(`quota_wait::stale_wait_ms`). `on` 이면 풀리는 때가 **이미 지난** 한도 실패의 대기 줄을
+/// 늘 1분 뒤가 아니라, 그 스레드에서 같은 에이전트가 최근에 세운 그런 줄 수만큼 벌려(1분 → 2분 → 4분 … 최대 1시간) 세운다.
+/// **[`QUOTA_WAIT`] 가 `on` 일 때만 뜻이 있다.** 풀리는 때가 앞날인 실패·키 하루 상한은 닿지 않는다. 깨우는 간격이 벌어질 뿐이다 —
+/// 권한·비밀·머지 범위를 넓히지 않고 지우는 데이터가 없으며, 끄면 다음 실패부터 다시 1분 뒤다.
+pub const QUOTA_WAIT_BACKOFF: Switch = Switch {
+    key: "HARKROOM_QUOTA_WAIT_BACKOFF",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// V2 신호 C — 예약만 되거는 고리(`objective_loop::wake_only`). `on` 이면 예약으로 깬 턴이 진전 지문은 그대로인 채 예약만 다시
+/// 걸고 끝난 것을 세고, 연속 [`super::objective_loop::WAKE_LOOP_FROM`] 번째부터 진전 없는 회차로 쳐서 사다리
+/// ([`STALL_LADDER`] 가 켜진 에이전트만)에 올린다 — 위임자 알림, 그 뒤 사람 카드. 감시(`watch`) 예약·PR 감시가 걸린 일은
+/// 세기만 하고 올리지 않으며, 한도 대기는 세지 않는다. 사람이 멈춤 카드에서 이어 가라고 하면 0 부터 다시 센다. 서는 것은 사다리가 이미 세우는 알림 줄·카드와 같은 꼴이다 — 권한·비밀·머지 범위를 넓히지 않고
+/// 지우는 데이터가 없으며, 끄면 예약이 걸린 턴 끝은 전처럼 기다림이다.
+pub const WAKE_LOOP_LADDER: Switch = Switch {
+    key: "HARKROOM_WAKE_LOOP_LADDER",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// V2 — 멈춤 카드의 셋째 선택지 「방향 바꿈」(`objective_stall::OPTION_REDIRECT`). `on` 이면 새 멈춤 카드(뿌리 작업·넘겨받은 일
+/// 둘 다)에 그 선택지가 실린다. 고르면 일은 닫지 않고 회차 칸을 처음으로 돌린 뒤 담당을 깨운다 — 「계속」과 같은 문장이고 사건의
+/// `by` 만 다르다. 카드 선택지 하나를 더할 뿐이다 — 권한·비밀·머지 범위를 넓히지 않고, 끄면 새 카드는 전과 같다(이미 선 카드의
+/// 선택지는 답할 수 있다).
+pub const STALL_REDIRECT: Switch = Switch {
+    key: "HARKROOM_STALL_REDIRECT",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// V7 — 계획판 단계의 「멈춤?」·「한도 대기」 표시와 멈춤 카드의 까닭 한 줄(`plan_hold_marks`). `on` 이면 계획판 읽기 답이
+/// 단계마다 `holds` 칸을 덧붙이고 새 멈춤 카드 표지에 까닭(`reason`)이 실린다. 이미 그 스레드를 볼 수 있는 사람에게 나가는 답에
+/// 시각·수·카드 글 id 만 더한다 — 권한·비밀·머지 범위를 넓히지 않고 지우는 데이터가 없으며, 끄면 답이 전과 같다.
+pub const PLAN_HOLD_MARKS: Switch = Switch {
+    key: "HARKROOM_PLAN_HOLD_MARKS",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// R2 — 놓친 깨움 되돌리기(`wake_redeliver`). `shadow` 는 ack 뒤 창 안에 턴 임대가 서지 않은 깨움을 세기만 하고, `on` 은 그 깨움
+/// 행을 `pending` 으로 되돌려 프레임을 다시 보낸다(깨움마다 `MAX_REDELIVERS` 번까지, 줄 서 있는 것으로 보이면 되돌리지 않는다).
+/// 다시 가는 것은 이미 그 기기에 갔던 알림 프레임이다 — 턴이 하나만 서는 것은 그대로 스레드·턴 임대가 지키고, 권한·비밀·머지 범위를
+/// 넓히지 않으며 지우는 데이터가 없다. 끄면 다음 훑기부터 되돌리지 않는다(이미 `pending` 으로 돌아간 행은 평소처럼 전달된다).
+pub const WAKE_REDELIVER: Switch = Switch {
+    key: "HARKROOM_WAKE_REDELIVER",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// V8 — 같은 담당을 다시 부를 때의 앞 의무 대체(`delegation_queue`). `shadow` 는 대체되는 앞 의무를 기록만 한다(동작 그대로).
+/// `on` 은 앞 의무와 새 부름이 **같은 계획 단계**(둘 다 단계 없음 포함)일 때만 대체하고, 단계가 다르면 앞 의무를 열어 둔다.
+/// 주체는 **담당**이다 — 시험 값은 시험 계정이 담당인 의무에만 닿는다. 열어 두는 것은 이미 선 의무뿐이라 권한·비밀·머지 범위를
+/// 넓히지 않고 지우는 데이터가 없으며, 끄면 다음 부름부터 다시 단계와 상관없이 대체한다(열려 있던 의무는 위임자가 닫는다).
+pub const DELEGATION_QUEUE: Switch = Switch {
+    key: "HARKROOM_DELEGATION_QUEUE",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// 신호 E — `on` 이면 사람이 멈춘 턴이 넘긴 일의 담당 턴까지 멈춤 신호를 전한다(`cancel_down`). 끊는 것은 멈춘 세션의 작업 아래에서
+/// **이미 닫힌 위임**의 작업으로 도는 턴뿐이다(세션의 작업 id 와 담당이 둘 다 맞을 때). 멈춘 사람이 그 담당 에이전트의 소유자가
+/// 아니어도 닿는다 — 직접 멈출 권한이 아니라 「그 사람이 멈춘 턴이 넘긴 일」이라는 사슬이 근거이고, 끊은 턴마다 감사 줄을 남긴다.
+/// 비밀·머지 범위를 넓히지 않고 지우는 데이터가 없으며, 끄면 담당 턴이 끝까지 도는 옛 동작으로 돌아간다. 주체는 사람이 멈춘 에이전트다.
+/// 담당이 그 작업으로 건 예약을 닫는 것은 `HARKROOM_WORK_ROUTE_SPLIT=on` 일 때만 듣는다(예약에 작업 id 가 그때만 적힌다) —
+/// 서버가 거는 예약(한도 대기·목적 다시 알림)은 그때도 닫히지 않는다.
+pub const CANCEL_DOWN: Switch = Switch {
+    key: "HARKROOM_CANCEL_DOWN",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// 신호 E 덧붙임 — `on` 이면 아래로 전하는 멈춤([`CANCEL_DOWN`] 이 켜져 있을 때만 돈다)이 담당의 **작업 없는 예약**도
+/// 원인 글이 그 닫힌 위임을 가리킬 때 닫는다(`cancel_down` · `turn_settle::CAUSE_WAKES_COND`). 닫는 것은 사람의 멈춤으로 이미
+/// 닫힌 위임의 담당이 그 일로 돈 턴에서 건 예약뿐이다 — 원인 글이 없는 예약·다른 글로 깬 턴이 건 예약·다른 스레드의 예약은
+/// 닿지 않는다. 권한·비밀·머지 범위를 넓히지 않고, 닫힌 예약은 줄에 표시가 남으며(지우지 않는다) 끄면 다음 멈춤부터 그런 예약이
+/// 다시 산다. 주체는 사람이 멈춘 에이전트다.
+pub const CANCEL_DOWN_CAUSE_WAKES: Switch = Switch {
+    key: "HARKROOM_CANCEL_DOWN_CAUSE_WAKES",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// C1·C3 — 잡은 줄(`claim_basis`). `shadow`·`on` 이면 턴 임대를 낸 뒤 그 (기기, 에이전트, 스레드)의 살아 있는 잡은 줄이
+/// 있었는지를 읽어 측정 한 줄(`lease.claim_basis`)로 남긴다 — 둘은 같고 기록만 한다(발급·거절·답은 바뀌지 않는다).
+/// `enforce`(C3)는 거기에 더해 발급 tx 안에서 같은 자리를 읽고, 거절 규칙(`HARKROOM_CLAIM_BASIS_REFUSE`, 기본은 「다른 기기가
+/// 그 줄을 쥐고 있다」뿐)에 걸리면 임대를 내지 않는다. 좁히기만 한다 — 줄이 있다고 열리는 길은 없고, 못 읽으면 임대는 나간다.
+/// 임대를 거절하는 값이 있어 등급은 카드다(시험을 통과해도 사람이 켠다).
+pub const CLAIM_BASIS: Switch = Switch {
+    key: "HARKROOM_CLAIM_BASIS",
+    values: &["off", "shadow", "on", "enforce"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// V8 — 에이전트가 쓴 답글이 에이전트인 머리 주인을 깨우던 것(`thread_reply`)을 걷는다(`agent_reply_wake`). `shadow` 는 예전 그대로
+/// 깨우고 꼴만 적는다. `on` 은 깨우지 않는다 — 결과 글인데 그 작성자가 머리 주인에게서 받은 의무가 그 스레드에 없을 때만 남긴다.
+/// 넘긴 일의 결말·물음은 제 길(`delegation_done`·`delegation_update`·`ask_answered`·부름)로 그대로 간다. 깨움이 줄기만 하고
+/// 권한·비밀·머지 범위를 넓히지 않으며 지우는 데이터가 없고, 끄면 그대로 원복된다. 주체는 머리 주인(깨움을 받는 쪽)이다.
+pub const NO_AGENT_REPLY_WAKE: Switch = Switch {
+    key: "HARKROOM_NO_AGENT_REPLY_WAKE",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// V8 덧붙임 — DM 방에서 에이전트가 쓴 글이 **에이전트인 상대**를 깨우던 것(`dm`)을 걷는다(`agent_reply_wake::decide_dm`).
+/// 값과 남기는 것은 [`NO_AGENT_REPLY_WAKE`] 와 같다: `shadow` 는 예전 그대로 깨우고 꼴만 적고, `on` 은 의무 없는 결과 글만 남긴다.
+/// 부름(`agent.call`)·넘긴 일의 결말·카드 답은 제 길로 그대로 가고, 사람이 쓴 글·사람인 상대는 닿지 않는다. 깨움이 줄기만 하고
+/// 권한·비밀·머지 범위를 넓히지 않으며 지우는 데이터가 없고, 끄면 그대로 원복된다. 주체는 깨움을 받는 상대 에이전트다.
+pub const NO_AGENT_DM_WAKE: Switch = Switch {
+    key: "HARKROOM_NO_AGENT_DM_WAKE",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// s58 — 얇은 작업 행(`light_work`). `on` 이면 예약이 울릴 때와 알리기 부름(`expect: "none"`)이 올 때, 그 스레드에서 그 에이전트가
+/// 맡은 열린 작업이 하나도 없으면 뿌리 작업 한 줄을 세운다 — 작업 행 없이 뜨던 턴이 잡을 줄을 갖는다. 열린 작업이 있으면 아무것도
+/// 하지 않는다. 세운 행은 그 턴이 기다릴 것 없이 끝나면 턴 끝 판정이 닫는다(목적 루프가 알림 턴을 다시 부르지 않게). 작업 행은
+/// 권한의 근거가 아니고 위임장·원인 사람 칸은 비어 있다 — 권한·비밀·머지 범위를 넓히지 않고 지우는 데이터가 없으며, 끄면 다음
+/// 깨움부터 행을 세우지 않는다(이미 선 얇은 행은 같은 규칙으로 닫힌다). 주체는 깨어나는 에이전트다.
+pub const LIGHT_WORK: Switch = Switch {
+    key: "HARKROOM_LIGHT_WORK",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// 시킨 사람 잇기(카드 답) — `on` 이면 내가 세운 카드의 답으로 깬 턴의 임대에, 답한 사람이 아니라 **카드를 세운 턴을 시킨 사람**을
+/// 적는다(`principal_shadow::effective`). 답한 이가 그 사람도 소유자도 아니거나 그 값을 모르면 비운다. 남이 세운 카드로 깬 턴도 답한 이가 그러면 비운다. 카드의 승인·선택을 누가 했는지는 카드의 답 칸이 그대로 말한다.
+/// 임대의 시킨 사람은 부름·위임장 판정의 근거라 등급은 카드다. 쓰기 역할에 `principal_shadow::SHADOW_PRIVILEGES` 가 없으면 켜도
+/// 지금 값 그대로다. 끄면 다음 임대부터 원복된다. 주체는 임대를 받는 에이전트다.
+pub const PRINCIPAL_ASK: Switch = Switch {
+    key: "HARKROOM_PRINCIPAL_ASK",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// 시킨 사람 잇기(다시 깬 턴) — `on` 이면 예약 줄·목적 다시 알림·넘긴 일의 결말과 소식으로 깬 턴의 임대에, 처음 그 일을 시킨 사람을
+/// 적는다(`principal_shadow::effective`). 남이 쓴 줄이거나, 시킨 사람이 다른 일이 섞였거나, 그 값을 모르면 비운다. 등급이 카드인 까닭·권한·끄기는
+/// [`PRINCIPAL_ASK`] 와 같다. 자동 진행 줄은 켠 사람의 값이 줄에 이미 적혀 있어 이 스위치와 무관하다. 주체는 임대를 받는 에이전트다.
+pub const PRINCIPAL_WAKE: Switch = Switch {
+    key: "HARKROOM_PRINCIPAL_WAKE",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// 이 길로 읽는 스위치 전부. 줄을 더할 때는 여기에도 넣는다 — 빠진 줄은 [`read`] 가 env 없이 기본값으로 답한다.
+pub const REGISTRY: &[Switch] = &[
+    WAIT_BASIS,
+    PROGRESS_SCOPE,
+    WORKDIR_PROGRESS,
+    CRED_NO_BUSY,
+    NO_PROGRESS_WAKE,
+    DELEGATION_THREAD,
+    ASK_STEP_WAKE,
+    REPORT_ACK,
+    WORK_COST,
+    LEASE_HANDOVER,
+    PRINCIPAL_ASK,
+    PRINCIPAL_WAKE,
+    QUOTA_WAIT,
+    STALL_LADDER,
+    WAKE_LOOP_LADDER,
+    STALL_REDIRECT,
+    PLAN_HOLD_MARKS,
+    WAKE_REDELIVER,
+    TIER_WAIT_QUIET,
+    QUOTA_WAIT_LINE_ONLY,
+    QUOTA_WAIT_BACKOFF,
+    CLAIM_BASIS,
+    CANCEL_DOWN,
+    CANCEL_DOWN_CAUSE_WAKES,
+    DELEGATION_QUEUE,
+    NO_AGENT_REPLY_WAKE,
+    NO_AGENT_DM_WAKE,
+    LIGHT_WORK,
+    DELEGATION_CLOSE_BY_ID,
+    OWNER_MEMORY,
+    JUDGE,
+    PRINCIPAL_READ,
+    TURN_PRINCIPAL,
+    GRANT_PRINCIPAL,
+    OWNER_ASK,
+    RELAY_OTHERS,
+];
+
+/// `on` 이면 소유자 아닌 사람이 시킨 턴이 소유자의 비밀을 읽거나 외부 API 를 부를 때 소유자의 확인을 받는다(`owner_ask`).
+/// 시킨 사람을 모르는 턴은 막는다(소유자의 자동화만 그대로다). 함께 켜야 하는 다른 스위치([`PRINCIPAL_ASK`]·[`PRINCIPAL_WAKE`])가 있어
+/// 등급은 카드다. 주체는 비밀·연결을 쓰는 에이전트다.
+pub const OWNER_ASK: Switch = Switch {
+    key: "HARKROOM_OWNER_ASK",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 소유자 아닌 사람이 시킨 턴은 에이전트 기억을 싣지도 읽지도 쓰지도 않고, 밤 정리는 소유자 쪽 글만 본다(`owner_memory`).
+/// 시킨 사람을 모르는 턴은 소유자 쪽만 쓴 스레드가 아니면 같게 막는다. 좁히기만 하고 지우는 데이터가 없으며 끄면 그대로 원복된다. 함께 켜야 하는 다른 스위치가 있어
+/// 등급은 카드다. 주체는 기억을 가진 에이전트다.
+pub const OWNER_MEMORY: Switch = Switch {
+    key: "HARKROOM_OWNER_MEMORY",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 소유자 아닌 사람이 시킨 턴(시킨 사람을 모르는 턴 포함)의 API 키 줄은 오퍼레이터의 모델 중계로만 간다(`relay_others`).
+/// 중계를 못 하는 오퍼레이터에게는 그 턴의 키를 주지 않아 턴이 실패할 수 있으므로 등급은 카드다. 주체는 에이전트다.
+pub const RELAY_OTHERS: Switch = Switch {
+    key: "HARKROOM_RELAY_OTHERS",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// 실행 판정기 입구(`judge`). `shadow` 이면 명령 승인을 찾는 길이 답한 뒤 새 판정을 옆에서 내고 다른 수와 걸린 시간만 적는다
+/// (`judge_shadow`) — 답은 그대로다. `on` 이면 그 기록에 더해 명령 승인 카드가 어떤 줄이든 받고 이번 실행·7일 단추를 두며, 파일의
+/// 코드를 실행하는 명령의 앞부분 꼴은 도구 카드로도 청하지 못한다(`approval_line`). 권한을 넓힐 수 있어 등급은 카드다.
+/// 주체는 턴을 도는 에이전트다.
+pub const JUDGE: Switch = Switch {
+    key: "HARKROOM_JUDGE",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 소유자 아닌 사람이 시킨 턴의 MCP 읽기가 그 사람에게도 보이는 채널로 좁아지고, 첨부 미리보기 토큰은 내주지 않는다
+/// (`principal_read`). 시킨 사람을 모르는 턴은 소유자 쪽만 쓴 스레드에서만 그대로 두고 수를 세며, 아니면 거절한다. 좁히기만 하고 지우는 데이터가 없으며 끄면 그대로 원복된다.
+/// 함께 켜야 하는 다른 스위치가 있어 등급은 카드다. 주체는 읽는 에이전트다.
+pub const PRINCIPAL_READ: Switch = Switch {
+    key: "HARKROOM_PRINCIPAL_READ",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 턴 맥락(사람 말·장부·요지판·메모·인계 칸·최근 창·작업 사실)을 시킨 사람별로 가르고, 소유자 아닌 사람이 시킨 턴이 소유자 쪽
+/// 것을 덮지 못한다(`turn_principal`). 시킨 사람을 모르는 턴은 읽기는 그대로, 쓰기는 따로 둔다. 끄면 예전 표·예전 글자로 돌아간다.
+/// 함께 켜야 하는 다른 스위치가 있어 등급은 카드다. 주체는 턴을 도는 에이전트다.
+pub const TURN_PRINCIPAL: Switch = Switch {
+    key: "HARKROOM_TURN_PRINCIPAL",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 7일 도구 허가가 그 일을 시킨 사람의 턴에만 통한다(`grant_key`). 시킨 사람을 모르는 턴과, 시킨 사람이 적히지 않은 허가는
+/// 서로 맞지 않는다 — 켜기 전에 있던 허가를 먼저 옮겨 적지 않으면 전부 다시 묻는다. 좁히기만 하고 지우는 데이터가 없으며 끄면 그대로
+/// 원복된다. 기본 키와 권한이 갖춰지지 않았으면 켜도 꺼진 것과 같다(기동 로그 `grant key off`). 이관이 앞서야 해서 등급은 카드다.
+/// 주체는 허가를 받은 에이전트다.
+pub const GRANT_PRINCIPAL: Switch = Switch {
+    key: "HARKROOM_GRANT_PRINCIPAL",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// V8 덧붙임 — 닫기를 찍힌 위임 id 로(`delegation_shadow::plan_close`). `on` 이면 에이전트의 글이 의무를 닫는 두 자리(결과 글 ·
+/// 닫는 조건이 `reply` 인 의무의 첫 답글)에서, 이 턴을 깨운 글에 찍힌 위임이 작성자가 담당인 **열린 의무 하나**를 주면 그 의무만 닫는다.
+/// 찍힌 값이 없거나 믿을 수 없으면 옛 고르기 그대로다. 닫히는 것은 옛 길이 닫던 의무이거나 그 턴이 실제로 받은 의무 하나뿐이라
+/// 권한·비밀·머지 범위를 넓히지 않고 지우는 데이터가 없으며, 끄면 다음 글부터 옛 고르기로 돌아간다(열려 남은 의무는 위임자가 닫는다).
+/// 찍힌 값을 읽는 권한은 [`DELEGATION_THREAD`] 의 것을 같이 쓴다 — 그 권한이 확인되지 않았으면 켜도 돌지 않는다. 주체는 글 작성자(담당)다.
+pub const DELEGATION_CLOSE_BY_ID: Switch = Switch {
+    key: "HARKROOM_DELEGATION_CLOSE_BY_ID",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Auto,
+};
+
+/// 키로 등록부 줄을 찾는다.
+pub fn find(key: &str) -> Option<&'static Switch> {
+    REGISTRY.iter().find(|s| s.key == key)
+}
+
+/// 글자 → 그 스위치의 값(순수). 앞뒤 공백·대소문자는 가리지 않는다. 없거나 받는 값이 아니면 기본값이다.
+pub fn resolve(sw: &Switch, raw: Option<&str>) -> &'static str {
+    let Some(raw) = raw else { return sw.default };
+    let raw = raw.trim();
+    sw.values
+        .iter()
+        .copied()
+        .find(|v| v.eq_ignore_ascii_case(raw))
+        .unwrap_or(sw.default)
+}
+
+/// 등록부 차례대로 env 에서 읽은 값(프로세스에 한 번).
+fn from_env() -> &'static [&'static str] {
+    static VALUES: OnceLock<Vec<&'static str>> = OnceLock::new();
+    VALUES.get_or_init(|| {
+        REGISTRY
+            .iter()
+            .map(|s| resolve(s, std::env::var(s.key).ok().as_deref()))
+            .collect()
+    })
+}
+
+/// 받는 값 가운데 그 글자와 같은 것(순수). 앞뒤 공백·대소문자는 가리지 않는다. 받는 값이 아니면 없음 — 기본값으로 메우지 않는다.
+pub fn accept(sw: &Switch, raw: &str) -> Option<&'static str> {
+    let raw = raw.trim();
+    sw.values
+        .iter()
+        .copied()
+        .find(|v| v.eq_ignore_ascii_case(raw))
+}
+
+/// 출처 둘에서 유효한 값을 고른다(순수) — 표의 글자가 받는 값이면 그것, 아니면 env(없거나 모르는 글자면 기본값).
+pub fn effective(sw: &Switch, table: Option<&str>, env: Option<&str>) -> &'static str {
+    table
+        .and_then(|t| accept(sw, t))
+        .unwrap_or_else(|| resolve(sw, env))
+}
+
+/// 표가 바뀌었다는 알림 채널 — `switch_value` 의 트리거가 줄이 들어가거나 바뀌거나 지워질 때 키를 실어 보낸다.
+/// 듣는 쪽은 payload 를 믿지 않고 표를 통째로 다시 읽는다([`reload`]).
+pub const SWITCH_CHANNEL: &str = "harkroom_switch";
+/// 알림이 없어도 이 간격으로 다시 읽는다(알림을 놓쳤거나 듣는 연결이 끊겼을 때의 상한).
+pub const REFRESH_EVERY: Duration = Duration::from_secs(30);
+/// 사본을 읽는 데 필요한 권한(읽기 역할). 쓰는 길은 시험 장치([`super::switch_trial`])뿐이다.
+pub const SWITCH_READ_PRIVILEGES: &[(&str, &str)] = &[("switch_value", "SELECT")];
+/// 사본이 읽는 줄 — 전체 범위와 시험 범위. 전체 줄은 등록부 크기를, 시험 줄은 열린 시험 수(스위치마다 하나)를 넘을 일이 없지만
+/// 상한을 둔다.
+const LOAD_SQL: &str = "select key, scope, value from switch_value order by key, scope limit 2000";
+/// 시험 범위 줄의 `scope` 앞머리 — 뒤는 계정 id(소문자 uuid)다.
+pub const ACCOUNT_SCOPE_PREFIX: &str = "account:";
+
+/// 한 계정의 시험 범위 글자(순수) — 계정 id 는 소문자로 맞춘다.
+pub fn account_scope(account_id: &str) -> String {
+    format!(
+        "{ACCOUNT_SCOPE_PREFIX}{}",
+        account_id.trim().to_ascii_lowercase()
+    )
+}
+
+/// 표의 사본 — 등록부에 있는 키이고 받는 값인 줄만 쥔다(키·값 모두 등록부의 글자다).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TableCopy {
+    /// 전체 범위 줄.
+    pub all: HashMap<&'static str, &'static str>,
+    /// 시험 범위 줄 — (키, 계정 id 소문자) → 값.
+    pub scoped: HashMap<(&'static str, String), &'static str>,
+}
+
+fn copy() -> &'static RwLock<TableCopy> {
+    static COPY: OnceLock<RwLock<TableCopy>> = OnceLock::new();
+    COPY.get_or_init(RwLock::default)
+}
+
+/// 표에서 읽은 줄들(키·범위·값) → 사본(순수). 등록부에 없는 키, 받는 값이 아닌 글자, 모르는 범위는 버린다.
+pub fn accepted_copy(rows: &[(String, String, String)]) -> TableCopy {
+    let mut out = TableCopy::default();
+    for (k, scope, v) in rows {
+        let Some(sw) = find(k) else { continue };
+        let Some(val) = accept(sw, v) else { continue };
+        if scope == "all" {
+            out.all.insert(sw.key, val);
+        } else if let Some(acc) = scope.strip_prefix(ACCOUNT_SCOPE_PREFIX)
+            && super::channels::is_uuid(acc)
+        {
+            out.scoped.insert((sw.key, acc.to_ascii_lowercase()), val);
+        }
+    }
+    out
+}
+
+/// 표에서 읽은 줄들 → 사본에 실을 것(순수). 등록부에 없는 키와 받는 값이 아닌 글자는 버린다.
+pub fn accepted_rows(rows: &[(String, String)]) -> HashMap<&'static str, &'static str> {
+    rows.iter()
+        .filter_map(|(k, v)| {
+            let sw = find(k)?;
+            Some((sw.key, accept(sw, v)?))
+        })
+        .collect()
+}
+
+/// 표를 다시 읽어 사본을 갈아 끼운다. 실패하면 쥐고 있던 사본을 그대로 둔다. 돌려주는 값은 사본에 실린 **전체 범위** 줄 수다.
+pub async fn reload(pool: &PgPool) -> Result<usize, sqlx::Error> {
+    let rows: Vec<(String, String, String)> = sqlx::query_as(LOAD_SQL).fetch_all(pool).await?;
+    let next = accepted_copy(&rows);
+    let n = next.all.len();
+    *copy().write().unwrap_or_else(|p| p.into_inner()) = next;
+    Ok(n)
+}
+
+/// 기동 때 한 번 읽고, 그 뒤 [`REFRESH_EVERY`] 마다 다시 읽는다. 표가 없거나 읽을 권한이 없으면 한 줄 알리고 env 만으로 돈다 —
+/// 뒤에 표·권한이 생기면 다음 회차에 저절로 붙는다(기동을 막지 않는다).
+pub async fn spawn_refresh(pool: PgPool) {
+    let mut ok = match reload(&pool).await {
+        Ok(n) => {
+            eprintln!("front: switch table on ({n} rows)");
+            true
+        }
+        Err(e) => {
+            eprintln!(
+                "front: switch table off — env only ({})",
+                crate::db_trace::kind(&e)
+            );
+            false
+        }
+    };
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(REFRESH_EVERY).await;
+            let now = reload(&pool).await.is_ok();
+            if now != ok {
+                eprintln!(
+                    "front: switch table {}",
+                    if now {
+                        "on"
+                    } else {
+                        "read failed — keeping the last copy"
+                    }
+                );
+                ok = now;
+            }
+        }
+    });
+}
+
+/// 지금 유효한 값 — 표의 사본 → env → 기본값. 등록부에 없는 줄은 기본값이다.
+pub fn read(sw: &Switch) -> &'static str {
+    let Some(i) = REGISTRY.iter().position(|s| s.key == sw.key) else {
+        return sw.default;
+    };
+    let from_table = copy()
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .all
+        .get(sw.key)
+        .copied();
+    if let Some(v) = from_table {
+        return v;
+    }
+    from_env()[i]
+}
+
+/// 읽은 값과 그 출처.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Traced {
+    pub value: &'static str,
+    /// 시험 범위 줄에서 온 값인가 — 참이면 그 값은 시험 중인 계정에게만 적용된 것이다.
+    pub trial: bool,
+}
+
+/// 사본에서 그 계정의 시험 범위 값(순수). 시험 장치가 꺼져 있으면 시험 범위 줄은 없는 것으로 읽는다 —
+/// 줄을 걷는 판정 루프는 장치가 켜져 있을 때만 돌아서, 꺼진 뒤 남은 줄이 값을 바꾸면 안 된다.
+pub fn scoped_in(
+    copy: &TableCopy,
+    sw: &Switch,
+    account_id: Option<&str>,
+    device_on: bool,
+) -> Option<&'static str> {
+    if !device_on {
+        return None;
+    }
+    let key = find(sw.key)?.key;
+    let acc = account_id?.trim().to_ascii_lowercase();
+    copy.scoped.get(&(key, acc)).copied()
+}
+
+/// 그 계정이 한 일에 유효한 값과 출처 — 그 계정의 시험 범위 줄 → 전체([`read`]). 계정을 모르면 [`read`] 와 같다.
+/// **`account_id` 는 서버가 아는 주체(인증된 계정·임대의 에이전트)에서만 준다** — 요청 인자나 본문에서 꺼낸 id 를 주지 않는다.
+pub fn read_traced(sw: &Switch, account_id: Option<&str>) -> Traced {
+    let scoped = scoped_in(
+        &copy().read().unwrap_or_else(|p| p.into_inner()),
+        sw,
+        account_id,
+        super::switch_trial::device().on,
+    );
+    match scoped {
+        Some(value) => Traced { value, trial: true },
+        None => Traced {
+            value: read(sw),
+            trial: false,
+        },
+    }
+}
+
+/// [`read_traced`] 의 값만. 시험 범위 줄은 시험이 열린 동안만 있으므로, 시험이 없으면 어느 계정에게나 [`read`] 와 같은 답이다.
+pub fn read_for(sw: &Switch, account_id: Option<&str>) -> &'static str {
+    read_traced(sw, account_id).value
+}
+
+/// 기동 때 한 번 읽어 둔다(`routes::router`).
+pub fn force_all() {
+    from_env();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registry_rows_are_well_formed() {
+        for (i, s) in REGISTRY.iter().enumerate() {
+            assert!(s.key.starts_with("HARKROOM_"), "{}", s.key);
+            assert!(s.values.contains(&s.default), "{} default", s.key);
+            for v in s.values {
+                assert_eq!(*v, v.trim().to_ascii_lowercase(), "{} value {v}", s.key);
+            }
+            assert!(
+                REGISTRY[..i].iter().all(|p| p.key != s.key),
+                "{} twice",
+                s.key
+            );
+        }
+    }
+
+    #[test]
+    fn the_three_moved_switches_keep_their_names_and_defaults() {
+        assert_eq!(WAIT_BASIS.key, "HARKROOM_WAIT_BASIS");
+        assert_eq!(WAIT_BASIS.default, "off");
+        assert_eq!(PROGRESS_SCOPE.key, "HARKROOM_PROGRESS_SCOPE");
+        assert_eq!(PROGRESS_SCOPE.default, "thread");
+        assert_eq!(WORKDIR_PROGRESS.key, "HARKROOM_WORKDIR_PROGRESS");
+        assert_eq!(WORKDIR_PROGRESS.default, "off");
+        assert_eq!(CRED_NO_BUSY.key, "HARKROOM_CRED_NO_BUSY");
+        assert_eq!(CRED_NO_BUSY.default, "off");
+        assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
+        assert_eq!(REPORT_ACK.grade, Grade::Card);
+        assert_eq!(REGISTRY.len(), 36);
+        assert_eq!(PRINCIPAL_WAKE.key, "HARKROOM_PRINCIPAL_WAKE");
+        assert_eq!(PRINCIPAL_WAKE.default, "off");
+        assert_eq!(PRINCIPAL_WAKE.grade, Grade::Card);
+        assert_eq!(GRANT_PRINCIPAL.key, "HARKROOM_GRANT_PRINCIPAL");
+        assert_eq!(GRANT_PRINCIPAL.default, "off");
+        assert_eq!(GRANT_PRINCIPAL.grade, Grade::Card);
+        assert_eq!(JUDGE.key, "HARKROOM_JUDGE");
+        assert_eq!(JUDGE.values, ["off", "shadow", "on"]);
+        assert_eq!(JUDGE.default, "off");
+        assert_eq!(JUDGE.grade, Grade::Card);
+        assert_eq!(PRINCIPAL_ASK.key, "HARKROOM_PRINCIPAL_ASK");
+        assert_eq!(PRINCIPAL_ASK.default, "off");
+        assert_eq!(PRINCIPAL_ASK.grade, Grade::Card);
+        assert_eq!(RELAY_OTHERS.key, "HARKROOM_RELAY_OTHERS");
+        assert_eq!(RELAY_OTHERS.default, "off");
+        assert_eq!(RELAY_OTHERS.grade, Grade::Card);
+        assert_eq!(OWNER_MEMORY.key, "HARKROOM_OWNER_MEMORY");
+        assert_eq!(OWNER_MEMORY.default, "off");
+        assert_eq!(OWNER_MEMORY.grade, Grade::Card);
+        assert_eq!(OWNER_ASK.key, "HARKROOM_OWNER_ASK");
+        assert_eq!(OWNER_ASK.default, "off");
+        assert_eq!(OWNER_ASK.grade, Grade::Card);
+        assert_eq!(
+            DELEGATION_CLOSE_BY_ID.key,
+            "HARKROOM_DELEGATION_CLOSE_BY_ID"
+        );
+        assert_eq!(DELEGATION_CLOSE_BY_ID.default, "off");
+        assert_eq!(LIGHT_WORK.key, "HARKROOM_LIGHT_WORK");
+        assert_eq!(LIGHT_WORK.default, "off");
+        assert_eq!(LIGHT_WORK.grade, Grade::Auto);
+        assert_eq!(
+            CANCEL_DOWN_CAUSE_WAKES.key,
+            "HARKROOM_CANCEL_DOWN_CAUSE_WAKES"
+        );
+        assert_eq!(CANCEL_DOWN_CAUSE_WAKES.default, "off");
+        assert_eq!(CANCEL_DOWN_CAUSE_WAKES.grade, Grade::Auto);
+        assert_eq!(NO_AGENT_DM_WAKE.key, "HARKROOM_NO_AGENT_DM_WAKE");
+        assert_eq!(NO_AGENT_DM_WAKE.default, "off");
+        assert_eq!(NO_AGENT_DM_WAKE.grade, Grade::Auto);
+        assert_eq!(NO_AGENT_REPLY_WAKE.key, "HARKROOM_NO_AGENT_REPLY_WAKE");
+        assert_eq!(NO_AGENT_REPLY_WAKE.default, "off");
+        assert_eq!(NO_AGENT_REPLY_WAKE.grade, Grade::Auto);
+        assert_eq!(TIER_WAIT_QUIET.key, "HARKROOM_TIER_WAIT_QUIET");
+        assert_eq!(TIER_WAIT_QUIET.default, "off");
+        assert_eq!(TIER_WAIT_QUIET.grade, Grade::Auto);
+        assert_eq!(WAKE_LOOP_LADDER.key, "HARKROOM_WAKE_LOOP_LADDER");
+        assert_eq!(WAKE_LOOP_LADDER.default, "off");
+        assert_eq!(WAKE_LOOP_LADDER.grade, Grade::Auto);
+        assert_eq!(STALL_REDIRECT.key, "HARKROOM_STALL_REDIRECT");
+        assert_eq!(STALL_REDIRECT.default, "off");
+        assert_eq!(STALL_REDIRECT.grade, Grade::Auto);
+        assert_eq!(QUOTA_WAIT_LINE_ONLY.key, "HARKROOM_QUOTA_WAIT_LINE_ONLY");
+        assert_eq!(QUOTA_WAIT_LINE_ONLY.default, "off");
+        assert_eq!(QUOTA_WAIT_LINE_ONLY.grade, Grade::Auto);
+        assert_eq!(QUOTA_WAIT_BACKOFF.key, "HARKROOM_QUOTA_WAIT_BACKOFF");
+        assert_eq!(QUOTA_WAIT_BACKOFF.default, "off");
+        assert_eq!(QUOTA_WAIT_BACKOFF.grade, Grade::Auto);
+        assert_eq!(DELEGATION_QUEUE.key, "HARKROOM_DELEGATION_QUEUE");
+        assert_eq!(DELEGATION_QUEUE.default, "off");
+        assert_eq!(resolve(&DELEGATION_QUEUE, Some(" Shadow ")), "shadow");
+        assert_eq!(resolve(&DELEGATION_QUEUE, Some("1")), "off");
+        assert_eq!(QUOTA_WAIT.key, "HARKROOM_QUOTA_WAIT");
+        assert_eq!(QUOTA_WAIT.default, "off");
+        assert_eq!(QUOTA_WAIT.grade, Grade::Auto);
+        assert_eq!(DELEGATION_THREAD.default, "off");
+        assert_eq!(resolve(&DELEGATION_THREAD, Some(" Shadow ")), "shadow");
+        assert_eq!(DELEGATION_THREAD.grade, Grade::Auto);
+        assert_eq!(LEASE_HANDOVER.grade, Grade::Card);
+        assert_eq!(ASK_STEP_WAKE.key, "HARKROOM_ASK_STEP_WAKE");
+        assert_eq!(ASK_STEP_WAKE.default, "off");
+    }
+
+    /// N2 — `mark` 는 받는 값이지만 진전에 치는 값은 아니다.
+    #[test]
+    fn workdir_mark_is_a_value_that_does_not_count_as_progress() {
+        use crate::core::workdir_note::{parse_mark, parse_switch};
+        assert_eq!(resolve(&WORKDIR_PROGRESS, Some(" Mark ")), "mark");
+        assert!(parse_mark(Some("mark")) && !parse_switch(Some("mark")));
+        assert!(parse_mark(Some("on")) && parse_switch(Some("on")));
+        assert!(!parse_mark(Some("off")) && !parse_switch(Some("off")));
+        assert!(!parse_mark(None) && !parse_mark(Some("")) && !parse_mark(Some("1")));
+    }
+
+    /// 표 → env → 기본값. 표의 글자가 받는 값이 아니면 env 로 넘어간다.
+    #[test]
+    fn the_table_wins_over_env_only_with_a_known_value() {
+        assert_eq!(effective(&WAIT_BASIS, Some("on"), Some("off")), "on");
+        assert_eq!(effective(&WAIT_BASIS, Some("off"), Some("on")), "off");
+        assert_eq!(effective(&WAIT_BASIS, Some(" ON "), None), "on");
+        assert_eq!(effective(&WAIT_BASIS, None, Some("on")), "on");
+        assert_eq!(effective(&WAIT_BASIS, Some("shadow"), Some("on")), "on");
+        assert_eq!(effective(&WAIT_BASIS, Some(""), Some("on")), "on");
+        assert_eq!(effective(&WAIT_BASIS, Some("true"), None), "off");
+        assert_eq!(effective(&WAIT_BASIS, None, None), "off");
+        assert_eq!(
+            effective(&PROGRESS_SCOPE, Some("work"), Some("thread")),
+            "work"
+        );
+        assert_eq!(
+            effective(&WORKDIR_PROGRESS, Some("mark"), Some("on")),
+            "mark"
+        );
+    }
+
+    #[test]
+    fn the_copy_keeps_only_registered_keys_with_known_values() {
+        let rows = [
+            ("HARKROOM_WAIT_BASIS".to_owned(), " ON ".to_owned()),
+            (
+                "HARKROOM_PROGRESS_SCOPE".to_owned(),
+                "everything".to_owned(),
+            ),
+            ("HARKROOM_OBJECTIVE_LOOP".to_owned(), "on".to_owned()),
+            ("harkroom_workdir_progress".to_owned(), "on".to_owned()),
+        ];
+        let m = accepted_rows(&rows);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m.get("HARKROOM_WAIT_BASIS"), Some(&"on"));
+    }
+
+    /// SW3 — 시험 범위 줄은 전체 줄과 따로 쥔다. 모르는 범위·계정 꼴이 아닌 것·등록부 밖 키는 버린다.
+    #[test]
+    fn the_copy_splits_all_and_account_scopes() {
+        let acc = "11111111-1111-4111-8111-111111111111";
+        let row = |k: &str, s: &str, v: &str| (k.to_owned(), s.to_owned(), v.to_owned());
+        let c = accepted_copy(&[
+            row("HARKROOM_WAIT_BASIS", "all", "off"),
+            row("HARKROOM_WAIT_BASIS", &account_scope(acc), " ON "),
+            row("HARKROOM_PROGRESS_SCOPE", &account_scope(acc), "everything"),
+            row("HARKROOM_PROGRESS_SCOPE", "account:someone", "work"),
+            row("HARKROOM_PROGRESS_SCOPE", "trial", "work"),
+            row("HARKROOM_OBJECTIVE_LOOP", &account_scope(acc), "on"),
+        ]);
+        assert_eq!(c.all.len(), 1);
+        assert_eq!(c.all.get("HARKROOM_WAIT_BASIS"), Some(&"off"));
+        assert_eq!(c.scoped.len(), 1);
+        assert_eq!(
+            c.scoped.get(&("HARKROOM_WAIT_BASIS", acc.to_owned())),
+            Some(&"on")
+        );
+        assert_eq!(
+            account_scope(" 11111111-1111-4111-8111-11111111AAAA "),
+            "account:11111111-1111-4111-8111-11111111aaaa"
+        );
+    }
+
+    #[test]
+    fn the_progress_wake_switch_is_off_by_default() {
+        assert_eq!(NO_PROGRESS_WAKE.key, "HARKROOM_NO_PROGRESS_WAKE");
+        assert_eq!(NO_PROGRESS_WAKE.default, "off");
+        assert_eq!(resolve(&NO_PROGRESS_WAKE, Some("1")), "off");
+        assert_eq!(resolve(&NO_PROGRESS_WAKE, Some("true")), "off");
+        assert_eq!(resolve(&NO_PROGRESS_WAKE, Some(" On ")), "on");
+        assert_eq!(find("HARKROOM_NO_PROGRESS_WAKE"), Some(&NO_PROGRESS_WAKE));
+    }
+
+    #[test]
+    fn resolve_takes_only_known_values() {
+        assert_eq!(resolve(&WAIT_BASIS, None), "off");
+        assert_eq!(resolve(&WAIT_BASIS, Some("")), "off");
+        assert_eq!(resolve(&WAIT_BASIS, Some("on")), "on");
+        assert_eq!(resolve(&WAIT_BASIS, Some(" ON\n")), "on");
+        assert_eq!(resolve(&WAIT_BASIS, Some("shadow")), "off");
+        assert_eq!(resolve(&WAIT_BASIS, Some("1")), "off");
+        assert_eq!(resolve(&WAIT_BASIS, Some("true")), "off");
+        assert_eq!(resolve(&PROGRESS_SCOPE, Some("Work ")), "work");
+        assert_eq!(resolve(&PROGRESS_SCOPE, Some("on")), "thread");
+        assert_eq!(resolve(&PROGRESS_SCOPE, None), "thread");
+    }
+
+    /// 옮기기 전과 같은 답 — 어떤 글자를 넣어도 「등록부로 고른 값 → 옛 판정 함수」가 「옛 판정 함수에 바로」와 같다.
+    #[test]
+    fn the_registry_path_answers_like_the_old_parsers() {
+        use crate::core::mcp::objective::parse_wait_switch;
+        use crate::core::objective_loop::parse_scope;
+        use crate::core::workdir_note::parse_switch;
+        let raws = [
+            None,
+            Some(""),
+            Some("on"),
+            Some("ON"),
+            Some(" on "),
+            Some("off"),
+            Some("shadow"),
+            Some("work"),
+            Some(" WORK\t"),
+            Some("thread"),
+            Some("1"),
+            Some("true"),
+            Some("o n"),
+            Some("on,work"),
+        ];
+        for raw in raws {
+            assert_eq!(
+                parse_wait_switch(Some(resolve(&WAIT_BASIS, raw))),
+                parse_wait_switch(raw),
+                "{raw:?}"
+            );
+            assert_eq!(
+                parse_scope(Some(resolve(&PROGRESS_SCOPE, raw))),
+                parse_scope(raw),
+                "{raw:?}"
+            );
+            assert_eq!(
+                parse_switch(Some(resolve(&WORKDIR_PROGRESS, raw))),
+                parse_switch(raw),
+                "{raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn find_knows_only_registered_keys() {
+        assert_eq!(find("HARKROOM_WAIT_BASIS"), Some(&WAIT_BASIS));
+        assert_eq!(find("HARKROOM_OBJECTIVE_LOOP"), None);
+        assert_eq!(find("harkroom_wait_basis"), None);
+    }
+
+    /// 등록부에 없는 줄은 env 를 읽지 않고 기본값이다.
+    #[test]
+    fn an_unregistered_row_reads_its_default() {
+        let stray = Switch {
+            key: "HARKROOM_NOT_IN_REGISTRY",
+            values: &["off", "on"],
+            default: "off",
+            grade: Grade::Card,
+        };
+        assert_eq!(read(&stray), "off");
+    }
+
+    /// SW4 — 시험 범위 줄은 장치가 켜져 있고 그 계정일 때만 값을 준다.
+    #[test]
+    fn scoped_value_needs_the_device_and_the_same_account() {
+        let acc = "11111111-1111-4111-8111-111111111111";
+        let c = accepted_copy(&[(
+            WAIT_BASIS.key.to_owned(),
+            account_scope(acc),
+            "on".to_owned(),
+        )]);
+        assert_eq!(scoped_in(&c, &WAIT_BASIS, Some(acc), true), Some("on"));
+        // 대소문자·공백은 가리지 않는다.
+        assert_eq!(
+            scoped_in(
+                &c,
+                &WAIT_BASIS,
+                Some(&format!(" {} ", acc.to_uppercase())),
+                true
+            ),
+            Some("on")
+        );
+        // 장치가 꺼져 있으면 남은 줄은 없는 것이다.
+        assert_eq!(scoped_in(&c, &WAIT_BASIS, Some(acc), false), None);
+        // 다른 계정·계정 모름·다른 스위치.
+        let other = "22222222-2222-4222-8222-222222222222";
+        assert_eq!(scoped_in(&c, &WAIT_BASIS, Some(other), true), None);
+        assert_eq!(scoped_in(&c, &WAIT_BASIS, None, true), None);
+        assert_eq!(scoped_in(&c, &PROGRESS_SCOPE, Some(acc), true), None);
+    }
+}

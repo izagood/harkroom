@@ -26,7 +26,7 @@ class LoadingSkeleton extends StatelessWidget {
           alignment: Alignment.centerLeft,
           child: Container(
             height: 10,
-            decoration: BoxDecoration(color: k.soft, borderRadius: BorderRadius.circular(5)),
+            decoration: BoxDecoration(color: k.surfaceHover, borderRadius: BorderRadius.circular(HarkroomRadius.row)),
           ),
         );
     const widths = [(0.35, 0.9), (0.28, 0.7), (0.4, 0.82), (0.3, 0.6)];
@@ -48,8 +48,8 @@ class LoadingSkeleton extends StatelessWidget {
                   width: HarkroomSize.avatar,
                   height: HarkroomSize.avatar,
                   decoration: BoxDecoration(
-                    color: k.soft,
-                    borderRadius: BorderRadius.circular(HarkroomSize.avatarRadius),
+                    color: k.surfaceHover,
+                    borderRadius: BorderRadius.circular(HarkroomRadius.avatar),
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -92,7 +92,7 @@ class EmptyState extends StatelessWidget {
               const SizedBox(height: 6),
               Text(hint!,
                   textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: HarkroomType.meta, color: k.mute)),
+                  style: TextStyle(fontSize: HarkroomType.meta, color: k.fgMuted)),
             ],
           ],
         ),
@@ -140,7 +140,7 @@ class FailedState extends StatelessWidget {
               Text(detail!,
                   key: const Key('state-failed-detail'),
                   textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: HarkroomType.meta, color: k.mute)),
+                  style: TextStyle(fontSize: HarkroomType.meta, color: k.fgMuted)),
             ],
             const SizedBox(height: 6),
             Text(
@@ -150,7 +150,7 @@ class FailedState extends StatelessWidget {
                   LoadFailure.forbidden => t.loadFailedForbidden,
                 },
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: HarkroomType.meta, color: k.mute)),
+                style: TextStyle(fontSize: HarkroomType.meta, color: k.fgMuted)),
             const SizedBox(height: 14),
             OutlinedButton(
               key: const Key('state-retry'),
@@ -214,7 +214,7 @@ class FailedSendRow extends StatelessWidget {
       key: Key('failed-${item.localId}'),
       margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       padding: const EdgeInsets.fromLTRB(8, 8, 4, 4),
-      decoration: BoxDecoration(color: k.errSoft, borderRadius: BorderRadius.circular(8)),
+      decoration: BoxDecoration(color: k.dangerSurface, borderRadius: BorderRadius.circular(HarkroomRadius.card)),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -226,7 +226,7 @@ class FailedSendRow extends StatelessWidget {
               children: [
                 Text(t.sendFailed,
                     style: TextStyle(
-                        fontSize: HarkroomType.meta, fontWeight: FontWeight.w600, color: k.err)),
+                        fontSize: HarkroomType.meta, fontWeight: FontWeight.w600, color: k.danger)),
                 const SizedBox(height: 2),
                 Text(item.body,
                     style: TextStyle(
@@ -236,13 +236,13 @@ class FailedSendRow extends StatelessWidget {
                     TextButton(
                       key: Key('resend-${item.localId}'),
                       onPressed: item.retrying ? null : () => app.resend(item),
-                      style: TextButton.styleFrom(foregroundColor: k.err),
+                      style: TextButton.styleFrom(foregroundColor: k.danger),
                       child: Text(item.retrying ? t.sending : t.resend),
                     ),
                     TextButton(
                       key: Key('discard-${item.localId}'),
                       onPressed: item.retrying ? null : () => app.discardFailed(item),
-                      style: TextButton.styleFrom(foregroundColor: k.mute),
+                      style: TextButton.styleFrom(foregroundColor: k.fgMuted),
                       child: Text(t.discard),
                     ),
                   ],
@@ -319,8 +319,17 @@ void showFailureToast(BuildContext context, String text, {VoidCallback? retry}) 
     behavior: SnackBarBehavior.floating,
     margin: toastMargin(context),
     action: retry == null ? null : SnackBarAction(label: t.commonRetry, onPressed: retry),
+    persist: actionToastPersists(context),
   ));
 }
+
+/// 행동(되돌리기·다시 시도)을 단 토스트의 `persist` — 그런 토스트는 **언제나 이것을 준다**.
+///
+/// Flutter 는 `action` 이 있으면 `persist` 를 기본 true 로 잡아 `duration` 이 지나도 안 내린다 —
+/// 쓸어내려야만 사라지는 띠가 남았다. 그래서 시간이 되면 내리되, VoiceOver 같은 접근성 탐색 중에는
+/// 붙잡아 둔다: 3.47 의 ScaffoldMessenger 는 그때도 타이머로 내려서, 스크린리더 사용자는 버튼까지
+/// 가기 전에 띠를 잃는다.
+bool actionToastPersists(BuildContext context) => MediaQuery.accessibleNavigationOf(context);
 
 /// 작성칸이 있는 화면(채널·스레드)의 몸통을 감싼다. 그 안에서 뜨는 토스트는 작성칸 **위**에
 /// 선다(개정판 3.3) — 작성칸은 Scaffold 몸통 안에 있어서, 그냥 띄우면 토스트가 작성칸을 덮는다.

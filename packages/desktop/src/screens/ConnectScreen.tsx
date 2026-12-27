@@ -1,13 +1,23 @@
 import { useState, useEffect, useRef } from 'react';
 import { ApiClient, ApiError } from '../lib/api';
+import { errorText, signInErrorText } from '../lib/errorText';
 import { GateClient, gateErrorText, gateProgressText, looksLikeWorkspaceAddress, pendingWorkspace,
   type PendingWorkspace } from '../lib/gate';
 import { Logo } from '../components/Logo';
+import { RecoveryKeyStep } from '../components/RecoveryKeyStep';
 import { ConnectUpdateBanner } from '../components/ConnectUpdateBanner';
 import { lastWorkspaceUrlStorage } from '../lib/prefs';
+import { serverAddressReason, type AddressReason } from '../lib/serverAddress';
+import { PASSWORD_MAX_LENGTH } from '@harkroom/shared';
+import { JoinWithInviteForm } from '../components/JoinWithInviteForm';
+import { ForgotPasswordGuide, ResetWithCodeForm } from '../components/PasswordReset';
+import { useT } from '../i18n/useT';
+import { communityLabel, useCommunityRegistry } from '../state/communities';
+import { initialOf } from '../components/CommunitySwitcher';
 
 /** 로그인이 성공했을 때 위로 올려 보내는 것. 두 모드가 같은 값을 다른 곳으로 보낸다. */
-type Credentials = (baseUrl: string, token: string, accountId: string, handle: string) => void | Promise<void>;
+/** `loginId` 는 사람이 로그인 칸에 넣은 값이다 — handle 과 다를 수 있어 따로 올린다(다시 로그인 패널이 쓴다). */
+type Credentials = (baseUrl: string, token: string, accountId: string, handle: string, loginId: string) => void | Promise<void>;
 
 /**
  * 이 화면이 서는 두 자리(#165).
@@ -23,29 +33,82 @@ type Credentials = (baseUrl: string, token: string, accountId: string, handle: s
  */
 export type ConnectScreenProps =
   | { mode?: 'initial'; onConnected: Credentials; initialError?: string | null }
-  | { mode: 'add'; onAdded: Credentials; onCancel(): void; initialError?: string | null };
+  | {
+    mode: 'add'; onAdded: Credentials; onCancel(): void; initialError?: string | null;
+    /**
+     * 겹창이 무엇으로 열렸나. `create` 는 설정 › Communities 의 「커뮤니티 만들기」다 — 최초 진입의
+     * 만들기 흐름을 **그대로** 쓰고, 성공은 다른 추가와 같이 `onAdded` 로 올라간다. 주지 않으면
+     * 로그인(`signin`)으로 연다(오늘의 「커뮤니티 추가」).
+     */
+    start?: 'signin' | 'create';
+    /**
+     * 겹창을 닫으면 잃는 것이 있는 동안 참이다 — 지금은 **복구 키 단계**다. 그 키는 다시 볼 수
+     * 없으므로(R1) 겹창 쪽이 바깥 클릭·Esc 로 닫지 않게 이 신호를 받는다.
+     */
+    onHoldOpen?(hold: boolean): void;
+  };
 
 export function ConnectScreen(props: ConnectScreenProps) {
+  const t = useT();
   const { initialError = null } = props;
   const adding = props.mode === 'add';
+  /** 설정에서 「커뮤니티 만들기」로 연 겹창. 만들기가 이 겹창의 처음이자 끝이다. */
+  const createOnly = props.mode === 'add' && props.start === 'create';
+  /**
+   * 이 기기에서 세션이 끝난 커뮤니티들(designer 시안 ④ d5). 전부 끝났을 때만 이 화면으로 온다 — 하나라도 살아 있으면
+   * 레일이 남은 다시 로그인 패널이 선다. 첫 실행 화면과 달리 「어디에 다시 들어갈지」를 줄로 먼저 보여 준다.
+   * `add` 겹창은 이미 들어와 있는 사람의 것이라 쓰지 않는다.
+   */
+  const saved = useCommunityRegistry((r) => r.entries).filter((e) => e.signedOut && e.baseUrl && !adding);
+  const [pickedId, setPickedId] = useState<string | null>(() => saved[0]?.id ?? null);
+  /** 저장된 커뮤니티가 있을 때 첫 실행 링크 셋(초대·관리자 만들기·호스티드)은 이 한 줄 뒤에 접혀 있다. */
+  const [showNew, setShowNew] = useState(false);
+  const passwordRef = useRef<HTMLInputElement>(null);
+  const addressRef = useRef<HTMLInputElement>(null);
+  /** 로그인을 눌렀을 때 주소 칸이 못 쓰는 주소였던 까닭. 그 칸을 고치면 지운다. */
+  const [addressProblem, setAddressProblem] = useState<AddressReason | null>(null);
+  /** 저장된 줄 하나를 고른다 — 주소·ID 를 채운다. 누른 것이면 비밀번호로 포커스를 옮긴다(방향키는 줄에 남긴다). */
+  const pickSaved = (id: string, toPassword: boolean) => {
+    const e = saved.find((x) => x.id === id);
+    if (!e || busy) return;
+    setAddressProblem(null);
+    setPickedId(id); setBaseUrl(e.baseUrl); setLoginId(e.loginId ?? ''); setError(null);
+    if (toPassword) passwordRef.current?.focus();
+  };
+  const onSavedKey = (ev: React.KeyboardEvent<HTMLDivElement>) => {
+    const step = ev.key === 'ArrowDown' || ev.key === 'ArrowRight' ? 1 : ev.key === 'ArrowUp' || ev.key === 'ArrowLeft' ? -1 : 0;
+    if (!step || !saved.length) return;
+    ev.preventDefault();
+    const at = Math.max(0, saved.findIndex((x) => x.id === pickedId));
+    const next = saved[(at + step + saved.length) % saved.length]!;
+    pickSaved(next.id, false);
+    ev.currentTarget.querySelector<HTMLButtonElement>(`[data-saved-id="${next.id}"]`)?.focus();
+  };
   // 직전에 로그인에 성공한 주소로 채운다. 한 번도 없으면 self-host 기본값(localhost)이다.
-  const [baseUrl, setBaseUrl] = useState(() => lastWorkspaceUrlStorage.load());
-  const [loginId, setLoginId] = useState('');
+  // 세션이 끝난 커뮤니티가 있으면 그 첫 줄의 주소·로그인 ID 로 채운다.
+  const [baseUrl, setBaseUrl] = useState(() => saved[0]?.baseUrl ?? lastWorkspaceUrlStorage.load());
+  const [loginId, setLoginId] = useState(() => saved[0]?.loginId ?? '');
   const [handle, setHandle] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
-  const [inviteToken, setInviteToken] = useState('');
   /**
    * 이 화면이 다루는 세 경우(#120). 불리언 하나로는 표현되지 않는다:
    * - `signin`: 이미 계정이 있다 (`add` 모드에서 기본이자 사실상 유일한 시작점이다)
    * - `bootstrap`: **첫 사람**. 사람 계정이 이미 있으면 서버가 409 로 막는다
-   * - `register`: **초대받은 사람**. admin 이 발급한 토큰이 필요하다
+   * - `register`: **초대받은 사람**. 칸별 조건·거절은 `JoinWithInviteForm` 이 맡는다
    *
    * 서버에 "지금 부트스트랩이 가능한가"를 묻는 표면이 없어서(`POST /bootstrap` 을 실제로
    * 불러 봐야 409 를 안다) 사용자가 고르게 둔다 — 추측해서 잘못된 폼을 보여주면 그게 더 나쁘다.
    */
-  const [authMode, setAuthMode] = useState<'signin' | 'bootstrap' | 'register' | 'create'>('signin');
+  const [authMode, setAuthMode] = useState<'signin' | 'bootstrap' | 'register' | 'create'>(
+    createOnly ? 'create' : 'signin',
+  );
   const [error, setError] = useState<string | null>(initialError ?? null);
+  /**
+   * 비밀번호 되찾기(스레드 a6017542). `authMode` 와 따로 둔다 — 로그인 폼 위에 덮는 두 단계(안내 → 코드)일 뿐이라
+   * 로그인 제출·버튼 규칙을 건드리지 않는다. 안내 단계는 서버를 부르지 않는다(R2).
+   */
+  const [recover, setRecover] = useState<null | 'guide' | 'code'>(null);
   const [busy, setBusy] = useState(false);
 
   /**
@@ -53,6 +116,9 @@ export function ConnectScreen(props: ConnectScreenProps) {
    * 호스팅 서비스의 주소는 그 배포 하나의 사정이라 제품 코드가 알 이유가 없다.
    */
   const [gateUrl, setGateUrl] = useState('');
+  const gateRef = useRef<HTMLInputElement>(null);
+  /** 만들기를 눌렀을 때 서비스 주소가 못 쓰는 주소였나. 그 칸을 고치면 지운다. */
+  const [gateProblem, setGateProblem] = useState(false);
   const [wsName, setWsName] = useState('');
   const [inviteCode, setInviteCode] = useState('');
   const [email, setEmail] = useState('');
@@ -62,23 +128,41 @@ export function ConnectScreen(props: ConnectScreenProps) {
   /** 클레임할 수 있게 됐는가. 폴링이 `ready` 를 본 뒤에만 참이다. */
   const [claimable, setClaimable] = useState(false);
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /**
+   * 생성 응답에 실려 온 복구 키. **이 상태에만** 있다 — 보관본(`pendingWorkspace`)에 넣지 않으므로 앱을
+   * 닫으면 사라진다(그것이 "한 번만"이다). 사람이 저장했다고 확인하면 비운다.
+   */
+  const [recoveryKey, setRecoveryKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (initialError) setError(initialError);
   }, [initialError]);
 
   /**
-   * 앱을 닫았다 열어도 **만들다 만 것을 이어받는다**(`add` 겹창에서는 하지 않는다 —
-   * 거기서 새 워크스페이스를 만드는 것은 이 화면의 일이 아니다).
+   * 앱을 닫았다 열어도 **만들다 만 것을 이어받는다**. 로그인으로 연 `add` 겹창에서는 하지
+   * 않는다 — 다른 서버에 로그인하러 온 사람에게 만들던 것을 들이밀지 않는다. 「커뮤니티 만들기」로
+   * 연 겹창은 이어받는다: 기다리다 겹창을 닫은 사람이 다시 열면 그 자리로 돌아와야 한다.
    *
    * 이것이 없으면 기다리는 동안 앱을 닫은 사람은 `claimToken` 을 잃고, 그 토큰은 다시 볼
    * 수 없으므로 워크스페이스가 **만들어졌는데 아무도 가져갈 수 없는** 상태가 된다.
    */
   useEffect(() => {
-    if (adding) return;
+    if (adding && !createOnly) return;
     const saved = pendingWorkspace.read();
     if (saved) { setPending(saved); setAuthMode('create'); }
-  }, [adding]);
+  }, [adding, createOnly]);
+
+  /**
+   * 복구 키 단계 동안 겹창을 붙잡는다(`onHoldOpen`). 키를 싣는 **같은 자리에서** 부른다 — effect 로
+   * 따라가게 두면 키가 그려진 뒤 한 프레임 동안 겹창이 아직 안 붙잡혀 있어, 그 사이 바깥 클릭이
+   * 키를 날린다(시험이 부하에서 실제로 잡았다). 화면이 사라질 때는 놓는다.
+   */
+  const onHoldOpen = props.mode === 'add' ? props.onHoldOpen : undefined;
+  const showRecoveryKey = (key: string | null): void => {
+    setRecoveryKey(key);
+    onHoldOpen?.(key !== null);
+  };
+  useEffect(() => () => onHoldOpen?.(false), [onHoldOpen]);
 
   /** 화면이 사라질 때 폴링을 멈춘다 — 안 멈추면 언마운트 뒤에도 setState 가 돈다. */
   useEffect(() => () => { if (pollTimer.current) clearTimeout(pollTimer.current); }, []);
@@ -93,20 +177,20 @@ export function ConnectScreen(props: ConnectScreenProps) {
   const poll = async (p: PendingWorkspace) => {
     try {
       const job = await new GateClient(p.gateUrl).job(p.jobId);
-      setProgress(gateProgressText(job));
+      setProgress(gateProgressText(job, t));
       if (job.status === 'ready') { setClaimable(true); return; }
       if (job.status === 'failed') {
         // **진행 줄은 비운다.** 같은 문장을 진행과 오류 두 자리에 두면 화면에 두 번 뜨고,
         // 읽는 사람은 서로 다른 두 사실이라고 읽는다.
         setProgress(null);
-        setError(gateProgressText(job));
+        setError(gateProgressText(job, t));
         return;
       }
       pollTimer.current = setTimeout(() => { void poll(p); }, 5000);
     } catch (err) {
       // 폴링 실패로 **보관본을 지우지 않는다.** 네트워크가 잠깐 끊긴 것과 작업이 죽은 것을
       // 여기서 구분할 수 없고, 지우면 클레임 토큰이 함께 사라진다.
-      setProgress(err instanceof ApiError ? err.message : 'Could not reach the provisioning service');
+      setProgress(err instanceof ApiError ? errorText(err, t) : t('connect.gate.unreachableShort'));
       pollTimer.current = setTimeout(() => { void poll(p); }, 15000);
     }
   };
@@ -118,23 +202,28 @@ export function ConnectScreen(props: ConnectScreenProps) {
 
   /** 워크스페이스를 만들어 달라고 한다. 성공하면 **곧바로 보관**한다. */
   const createWorkspace = async () => {
-    setBusy(true);
     setError(null);
+    // 빈 칸이면 단추가 꺼져 있다 — 여기서 걸리는 것은 `https://` 를 뺀 주소다.
+    const badAddress = serverAddressReason(gateUrl) !== null;
+    setGateProblem(badAddress);
+    if (badAddress) { gateRef.current?.focus(); return; }
+    setBusy(true);
     try {
-      const res = await new GateClient(gateUrl).create({
+      const res = await new GateClient(gateUrl.trim()).create({
         name: wsName.trim(), inviteCode: inviteCode.trim(), email: email.trim(),
       });
       const p: PendingWorkspace = {
-        gateUrl: gateUrl.replace(/\/$/, ''), jobId: res.jobId,
+        gateUrl: gateUrl.trim().replace(/\/$/, ''), jobId: res.jobId,
         claimToken: res.claimToken, url: res.url, name: res.name,
       };
       // **응답을 화면에 그리기 전에 적는다.** 클레임 토큰은 이 응답에만 있고, 여기서
       // 앱이 죽으면 그 워크스페이스는 영영 가져갈 수 없다.
       pendingWorkspace.write(p);
+      if (res.recoveryKey) showRecoveryKey(res.recoveryKey);
       setPending(p);
-      setProgress('Submitted — waiting for approval…');
+      setProgress(t('connect.gate.committed'));
     } catch (err) {
-      setError(gateErrorText(err));
+      setError(gateErrorText(err, t));
     } finally {
       setBusy(false);
     }
@@ -157,10 +246,10 @@ export function ConnectScreen(props: ConnectScreenProps) {
       // 클레임이 끝나야 지운다 — 실패하면 토큰이 남아 있어야 다시 시도할 수 있다.
       pendingWorkspace.clear();
       lastWorkspaceUrlStorage.save(api.baseUrl);
-      if (props.mode === 'add') await props.onAdded(api.baseUrl, token, me.id, me.handle);
-      else await props.onConnected(api.baseUrl, token, me.id, me.handle);
+      if (props.mode === 'add') await props.onAdded(api.baseUrl, token, me.id, me.handle, loginId);
+      else await props.onConnected(api.baseUrl, token, me.id, me.handle, loginId);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not reach the server');
+      setError(signInErrorText(err, t));
     } finally {
       setBusy(false);
     }
@@ -170,17 +259,19 @@ export function ConnectScreen(props: ConnectScreenProps) {
   const discardPending = () => {
     if (pollTimer.current) clearTimeout(pollTimer.current);
     pendingWorkspace.clear();
-    setPending(null); setClaimable(false); setProgress(null); setError(null);
+    setPending(null); setClaimable(false); setProgress(null); setError(null); showRecoveryKey(null);
   };
 
   const submit = async () => {
-    setBusy(true);
     setError(null);
+    const reason = serverAddressReason(baseUrl);
+    setAddressProblem(reason);
+    if (reason) { addressRef.current?.focus(); return; }
+    setBusy(true);
     try {
-      const api = new ApiClient(baseUrl);
+      const api = new ApiClient(baseUrl.trim());
       if (authMode === 'bootstrap') await api.bootstrap(loginId, handle, displayName || handle, password);
-      if (authMode === 'register') await api.register(loginId, handle, displayName || handle, password, inviteToken.trim());
-      // 계정 생성 라우트는 둘 다 세션을 주지 않는다(`{ id }` 만) — 만든 자격증명으로 이어서
+      // 계정 생성 라우트는 세션을 주지 않는다(`{ id }` 만) — 만든 자격증명으로 이어서
       // 로그인한다. 그래서 가입 성공이 곧 로그인 상태가 된다.
       const { token } = await api.login(loginId, password);
       // 토큰을 **여기서** 클라이언트에 싣는다. `login()` 은 토큰을 돌려주기만 하므로,
@@ -192,16 +283,29 @@ export function ConnectScreen(props: ConnectScreenProps) {
       lastWorkspaceUrlStorage.save(api.baseUrl);
       // 성공을 **어디로** 올려 보내는가가 두 모드의 유일한 차이다. `add` 는 `onAdded` 로
       // 가고 `onConnected`(= `phase` 를 옮기는 초기 흐름)를 부르지 않는다.
-      if (props.mode === 'add') await props.onAdded(api.baseUrl, token, me.id, me.handle);
-      else await props.onConnected(api.baseUrl, token, me.id, me.handle);
+      if (props.mode === 'add') await props.onAdded(api.baseUrl, token, me.id, me.handle, loginId);
+      else await props.onConnected(api.baseUrl, token, me.id, me.handle, loginId);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not reach the server');
+      setError(signInErrorText(err, t));
     } finally {
       setBusy(false);
     }
   };
 
-  const field = 'w-full rounded border border-border bg-field px-3 py-2 text-fg placeholder-fg-subtle';
+  const field = 'w-full rounded-row border border-border bg-field px-3 py-2 text-fg placeholder-fg-subtle read-only:bg-surface-sunken read-only:text-fg-muted';
+  /**
+   * 새 비밀번호를 **정하는** 자리(첫 관리자·호스팅 클레임)에서 서버 상한을 넘었는가. 칸에 maxLength 를
+   * 걸면 붙여 넣은 값이 말없이 잘리므로 문구로 알리고 제출을 막는다. 로그인은 정해 둔 것을 대는 자리라 보지 않는다.
+   */
+  const passwordTooLong = authMode !== 'signin' && password.length > PASSWORD_MAX_LENGTH;
+  /** 코드로 비밀번호를 바꾼 뒤나 초대로 가입한 뒤의 로그인 — `submit` 의 뒷부분과 같은 길(토큰 싣기 → me → 주소 적기 → 올려 보내기). */
+  const signedInWith = async (api: ApiClient, token: string, asLoginId: string) => {
+    api.setToken(token);
+    const me = await api.me();
+    lastWorkspaceUrlStorage.save(api.baseUrl);
+    if (props.mode === 'add') await props.onAdded(api.baseUrl, token, me.id, me.handle, asLoginId);
+    else await props.onConnected(api.baseUrl, token, me.id, me.handle, asLoginId);
+  };
   // `add` 는 겹창 안에서 그려진다 — 화면 전체를 차지하는 껍데기는 겹창이 이미 갖고 있고,
   // 여기서 창 높이(`h-full`)를 또 두면 모달 안에 빈 화면 하나가 더 생긴다.
   //
@@ -211,14 +315,50 @@ export function ConnectScreen(props: ConnectScreenProps) {
   const shell = adding
     ? 'flex items-center justify-center'
     : 'flex h-full items-center justify-center bg-surface-sunken';
+  if (recover) {
+    return (
+      <div className={shell}>
+        <div className="w-80 space-y-3 rounded-card bg-surface-raised p-6 shadow-float">
+          <p className="truncate font-mono text-meta text-fg-subtle">{baseUrl}</p>
+          {recover === 'guide'
+            ? <ForgotPasswordGuide onHaveCode={() => setRecover('code')} onBack={() => setRecover(null)} />
+            : <ResetWithCodeForm baseUrl={baseUrl} initialLoginId={loginId} onSignedIn={(api, token) => signedInWith(api, token, loginId)} onBack={() => setRecover('guide')} />}
+          {props.mode === 'add' && (
+            <button type="button" className="w-full rounded-row border border-border py-1.5 text-meta font-medium hover:bg-surface" onClick={props.onCancel}>
+              {t('connect.cancel')}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+  if (authMode === 'register') {
+    // 칸마다 설명이 붙어 창보다 길 수 있다 — 첫 실행 화면은 여기서, 겹창은 겹창이 스크롤한다.
+    return (
+      <div className={adding ? 'flex justify-center' : 'flex h-full overflow-y-auto bg-surface-sunken p-4'}>
+        <JoinWithInviteForm
+          initialBaseUrl={baseUrl}
+          initialLoginId={loginId}
+          onSignedIn={signedInWith}
+          onBack={() => { setAuthMode('signin'); setError(null); }}
+          onCancel={props.mode === 'add' ? props.onCancel : undefined}
+        />
+      </div>
+    );
+  }
   return (
     <div className={shell}>
       <form
-        className="w-80 space-y-3 rounded-lg bg-surface-raised p-6 shadow"
+        className="w-80 space-y-3 rounded-card bg-surface-raised p-6 shadow-float"
         onSubmit={(e) => {
           e.preventDefault();
           // `create` 는 두 단계다 — 만들기, 그리고 준비되면 클레임.
-          if (authMode === 'create') { void (pending ? claimWorkspace() : createWorkspace()); return; }
+          if (authMode === 'create') {
+            // 복구 키 단계에서는 Enter 로 아무것도 하지 않는다 — 저장했다는 확인은 그 단계의 버튼만 받는다.
+            if (recoveryKey) return;
+            void (pending ? claimWorkspace() : createWorkspace());
+            return;
+          }
           void submit();
         }}
       >
@@ -229,9 +369,12 @@ export function ConnectScreen(props: ConnectScreenProps) {
           {/* **화면 제목단 17px.** 18px(`text-lg`)이었고 4단 중 아무것도 아니었다. 이 자리는
               화면 하나가 무엇을 하는 중인지 말하는 유일한 줄이라 맨 윗단이 맞다 —
               `SettingsPage` 의 제목과 같은 단이다(그 파일에 근거를 적어 뒀다). */}
-          <h1 className="text-title font-bold">
-            {authMode === 'create' ? 'Create a community' : adding ? 'Sign in to another community' : 'Harkroom'}
+          <h1 className="text-title font-semibold">
+            {authMode === 'create' ? t('connect.title.create') : adding ? t('connect.title.add') : saved.length > 0 ? t('relogin.connect.title') : 'Harkroom'}
           </h1>
+          {saved.length > 0 && authMode === 'signin' && (
+            <p className="text-center text-meta text-fg-muted">{t('relogin.connect.body')}</p>
+          )}
         </div>
         {/* 로그인 **전**에도 업데이트할 수 있어야 한다(실측 2026-09-07): 서버에 못 붙는
             버전이면 업데이트가 필요한데, 업데이트가 로그인 뒤에만 있으면 빠져나갈 길이 없다.
@@ -247,43 +390,42 @@ export function ConnectScreen(props: ConnectScreenProps) {
         {/* `create` 는 **서버 주소를 묻지 않는다** — 그 주소는 아직 존재하지 않고, gate 가
             만들어 준 뒤에야 정해진다. 대신 만들어 달라고 할 곳(gate)을 묻는다. */}
         {authMode === 'create' ? (
-          pending ? (
+          pending && recoveryKey ? (
+            /* 진행·클레임으로 넘어가기 **전에** 복구 키를 받게 한다. 폴링은 뒤에서 계속 돈다. */
+            <RecoveryKeyStep recoveryKey={recoveryKey} communityName={pending.name} onDone={() => showRecoveryKey(null)} />
+          ) : pending ? (
             <>
               {/* 만들어지는 중이거나, 준비돼 클레임을 기다리는 자리. */}
-              <div className="rounded border border-border bg-field px-3 py-2">
-                <p className="text-meta text-fg-subtle">Community</p>
+              <div className="rounded-row border border-border bg-field px-3 py-2">
+                <p className="text-meta text-fg-subtle">{t('connect.create.community')}</p>
                 <p className="text-fg">{pending.url}</p>
               </div>
-              {progress && <p className="text-meta text-fg-subtle">{progress}</p>}
+              {progress && <p className="break-keep text-meta text-fg-subtle">{progress}</p>}
               {claimable ? (
                 <>
                   {/* 준비됐다. 이제 첫 관리자를 만든다 — **토큰은 화면이 들고 있다.** */}
-                  <p className="text-meta text-fg-subtle">
-                    Ready. Create the first admin account for this community.
-                  </p>
+                  <p className="break-keep text-meta text-fg-subtle">{t('connect.create.readyNote')}</p>
                   <label className="block text-meta font-medium">
-                    Login ID
-                    <input className={field} value={loginId} onChange={(e) => setLoginId(e.target.value)} />
+                    {t('connect.field.loginId')}
+                    <input className={field} readOnly={busy} value={loginId} onChange={(e) => setLoginId(e.target.value)} />
                   </label>
                   <label className="block text-meta font-medium">
-                    Handle (@)
-                    <input className={field} value={handle} onChange={(e) => setHandle(e.target.value)} />
+                    {t('connect.field.handle')}
+                    <input className={field} readOnly={busy} value={handle} onChange={(e) => setHandle(e.target.value)} />
                   </label>
                   <label className="block text-meta font-medium">
-                    Display name
-                    <input className={field} value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
+                    {t('connect.field.displayName')}
+                    <input className={field} readOnly={busy} value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
                   </label>
                   <label className="block text-meta font-medium">
-                    Password
-                    <input className={field} type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
+                    {t('connect.field.password')}
+                    <input className={field} readOnly={busy} type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
                   </label>
                 </>
               ) : (
                 /* **기다림이 길 수 있다**(승인이 필요하다). 그래서 "닫아도 된다"를 말해 준다 —
                    말하지 않으면 사람은 창을 붙잡고 있거나, 닫고 나서 잃었다고 생각한다. */
-                <p className="text-meta text-fg-subtle">
-                  This can take a while. You can close the app — we saved this, and it will be here when you return.
-                </p>
+                <p className="break-keep text-meta text-fg-subtle">{t('connect.create.waitNote')}</p>
               )}
             </>
           ) : (
@@ -295,109 +437,175 @@ export function ConnectScreen(props: ConnectScreenProps) {
                   설명까지 삼킨다. */}
               <div>
                 <label className="block text-meta font-medium">
-                  Provisioning service URL
+                  {t('connect.field.gateUrl')}
                   <input
+                    ref={gateRef}
                     className={field}
+                    readOnly={busy}
                     value={gateUrl}
-                    onChange={(e) => setGateUrl(e.target.value)}
+                    onChange={(e) => { setGateUrl(e.target.value); setGateProblem(false); }}
                     placeholder="https://gate.…"
-                    aria-describedby="gate-url-hint"
+                    aria-invalid={gateProblem}
+                    aria-describedby="gate-url-problem gate-url-hint"
                   />
                 </label>
-                <p id="gate-url-hint" className="mt-1 text-meta text-fg-subtle">
+                <p id="gate-url-problem" role="alert" className={gateProblem ? 'mt-1 break-keep text-meta text-danger' : undefined}>
+                  {gateProblem && <><span aria-hidden="true">✗ </span>{t('connect.address.scheme')}</>}
+                </p>
+                <p id="gate-url-hint" className="mt-1 break-keep text-meta text-fg-subtle">
                   {looksLikeWorkspaceAddress(gateUrl, wsName)
-                    ? 'This looks like the new community\'s own address — it does not exist yet. Enter the service that creates communities.'
-                    : 'The service that creates communities — not your new community\'s address. It comes with your invite code.'}
+                    ? t('connect.field.gateUrlLooksLikeCommunity')
+                    : t('connect.field.gateUrlHint')}
                 </p>
               </div>
               <label className="block text-meta font-medium">
-                Community name
-                <input className={field} value={wsName} onChange={(e) => setWsName(e.target.value)} placeholder="my-team" />
+                {t('connect.field.communityName')}
+                <input className={field} readOnly={busy} value={wsName} onChange={(e) => setWsName(e.target.value)} placeholder="my-team" />
               </label>
               <label className="block text-meta font-medium">
-                Invite code
-                <input className={field} value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} />
+                {t('connect.field.inviteCode')}
+                <input className={field} readOnly={busy} value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} />
               </label>
               {/* 이메일은 **복구 경로**다. 계정에는 이메일이 없으므로(설계상) 비밀번호를
                   잃었을 때 본인 확인에 쓸 것이 이것뿐이다. */}
               <label className="block text-meta font-medium">
-                Email
-                <input className={field} type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+                {t('connect.field.email')}
+                <input className={field} readOnly={busy} type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
               </label>
             </>
           )
         ) : (
         <>
-        <label className="block text-meta font-medium">
-          Server URL
-          <input className={field} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} />
-        </label>
+        {saved.length > 0 && authMode === 'signin' && (
+          /* 라디오 묶음 — Tab 으로는 고른 줄 하나에만 들어오고 방향키로 옮긴다(roving tabindex, designer n3).
+             고르면 주소·ID 가 채워지고 포커스는 비밀번호로 간다. 고른 줄은 테두리 색에 ✓ 를 더한다. */
+          <div className="space-y-1" role="radiogroup" aria-label={t('relogin.connect.saved')} onKeyDown={onSavedKey}>
+            {saved.map((e) => (
+              <button
+                key={e.id}
+                type="button"
+                role="radio"
+                aria-checked={pickedId === e.id}
+                tabIndex={pickedId === e.id ? 0 : -1}
+                data-testid={`connect-saved-${e.id}`}
+                data-saved-id={e.id}
+                onClick={() => pickSaved(e.id, true)}
+                className={`flex w-full items-center gap-2 rounded-row border px-2 py-1.5 text-left ${pickedId === e.id ? 'border-accent' : 'border-border'} bg-surface hover:bg-surface-hover`}
+              >
+                <span aria-hidden="true" className="flex h-5 w-5 shrink-0 items-center justify-center rounded-card bg-surface-sunken text-meta font-semibold text-fg-muted">
+                  {initialOf(communityLabel(e))}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-semibold text-fg">{communityLabel(e)}</span>
+                  <span className="block truncate text-meta text-fg-subtle">{hostOfUrl(e.baseUrl)}</span>
+                </span>
+                {pickedId === e.id && <span aria-hidden="true" data-testid="connect-saved-check" className="shrink-0 text-accent">✓</span>}
+              </button>
+            ))}
+          </div>
+        )}
+        <div>
+          <label className="block text-meta font-medium">
+            {t('connect.field.serverUrl')}
+            <input
+              ref={addressRef}
+              className={field}
+              readOnly={busy}
+              value={baseUrl}
+              onChange={(e) => { setBaseUrl(e.target.value); setAddressProblem(null); }}
+              aria-invalid={addressProblem !== null}
+              aria-describedby="connect-address-problem"
+            />
+          </label>
+          {/* 라벨 밖에 둔다 — 안에 두면 칸의 이름이 까닭까지 삼킨다. */}
+          <p id="connect-address-problem" role="alert" className={addressProblem ? 'mt-1 break-keep text-meta text-danger' : undefined}>
+            {addressProblem && <><span aria-hidden="true">✗ </span>{t(addressProblem === 'empty' ? 'connect.join.baseUrl.empty' : 'connect.address.scheme')}</>}
+          </p>
+        </div>
         {authMode === 'signin' ? (
           <label className="block text-meta font-medium">
-            Login ID
-            <input className={field} value={loginId} onChange={(e) => setLoginId(e.target.value)} />
+            {t('connect.field.loginId')}
+            <input className={field} readOnly={busy} value={loginId} onChange={(e) => setLoginId(e.target.value)} />
           </label>
         ) : (
           <>
             <label className="block text-meta font-medium">
-              Login ID
-              <input className={field} value={loginId} onChange={(e) => setLoginId(e.target.value)} />
+              {t('connect.field.loginId')}
+              <input className={field} readOnly={busy} value={loginId} onChange={(e) => setLoginId(e.target.value)} />
             </label>
             <label className="block text-meta font-medium">
-              Handle (@)
-              <input className={field} value={handle} onChange={(e) => setHandle(e.target.value)} />
+              {t('connect.field.handle')}
+              <input className={field} readOnly={busy} value={handle} onChange={(e) => setHandle(e.target.value)} />
             </label>
             <label className="block text-meta font-medium">
-              Display name
-              <input className={field} value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
+              {t('connect.field.displayName')}
+              <input className={field} readOnly={busy} value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
             </label>
           </>
         )}
-        {authMode === 'register' && (
+        {/* 링크는 비밀번호 라벨 오른쪽(시안 ①) — 아래 「다른 길」 목록에 넣으면 초대·관리자 만들기 사이에 묻힌다.
+            **label 밖에 둔다**(designer #1410 s1): label 안 input 앞에 버튼이 있으면 label 이 그 버튼에 붙어, 「비밀번호」를
+            누르면 되찾기가 열리고 칸은 이름을 잃는다. DOM 에서는 칸 **뒤**에 두고 자리만 라벨 줄 오른쪽으로 올린다 —
+            Tab 이 ID → 비밀번호 → 잊었다면 → 로그인 순으로 간다. 로그인에서만 보인다. 실패해도 자리·오류 문구는 그대로다. */}
+        <div className="relative">
           <label className="block text-meta font-medium">
-            Invite token
-            <input
-              className={field}
-              value={inviteToken}
-              onChange={(e) => setInviteToken(e.target.value)}
-              placeholder="muri_…"
-            />
+            {t('connect.field.password')}
+            <input ref={passwordRef} className={field} readOnly={busy} type="password" value={password} onChange={(e) => setPassword(e.target.value)} data-testid="connect-password" />
           </label>
-        )}
-        <label className="block text-meta font-medium">
-          Password
-          <input className={field} type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
-        </label>
+          {authMode === 'signin' && (
+            <button type="button" data-testid="connect-forgot" className="absolute right-0 top-0 text-meta font-normal text-accent hover:underline"
+              onClick={() => { setError(null); setRecover('guide'); }}>
+              {t('connect.alt.forgot')}
+            </button>
+          )}
+        </div>
         </>
         )}
+        {passwordTooLong && (
+          <p className="break-keep text-danger" data-testid="connect-password-too-long">
+            {t('connect.passwordTooLong', { max: String(PASSWORD_MAX_LENGTH) })}
+          </p>
+        )}
         {/* 오류는 본문단이다 — 로그인이 막힌 사람에게 이 한 줄이 유일한 단서다. */}
-        {error && <p className="text-danger">{error}</p>}
+        {/* 세션이 끝났다는 안내는 위 설명 줄이 중립으로 이미 말한다 — 같은 말을 빨강으로 겹치지 않는다(시안 ④ 1-4). */}
+        {error && !(saved.length > 0 && error === initialError) && <p className="break-keep text-danger">{error}</p>}
+        {!recoveryKey && (
         <button
           type="submit"
           disabled={
             busy
-            // 초대 가입은 토큰 없이 보내면 서버가 400 을낸다 — 보내기 전에 막는다.
-            || (authMode === 'register' && inviteToken.trim() === '')
+            // 서버 상한을 넘은 새 비밀번호는 보내지 않는다 — 서버의 400 원문이 그대로 뜬다.
+            || passwordTooLong
             // 만들기도 같다: 네 칸이 다 있어야 gate 가 받는다.
             || (authMode === 'create' && !pending
               && (gateUrl.trim() === '' || wsName.trim() === '' || inviteCode.trim() === '' || email.trim() === ''))
             // 준비되기 전에는 누를 것이 없다 — 기다리는 중에 버튼만 살아 있으면 눌러 보게 된다.
             || (authMode === 'create' && pending !== null && !claimable)
           }
-          className="w-full rounded bg-accent py-2 font-medium text-fg-on-strong disabled:opacity-50"
+          className="w-full rounded-row bg-accent py-2 font-medium text-fg-on-strong disabled:opacity-50"
         >
           {authMode === 'create'
-            ? (pending ? (claimable ? 'Create admin account' : 'Waiting…') : 'Create community')
-            : authMode === 'signin' ? 'Sign in' : authMode === 'bootstrap' ? 'Create account' : 'Join with invite'}
+            ? (pending ? (claimable ? t('connect.submit.createAdmin') : t('connect.submit.waiting')) : t('connect.submit.createCommunity'))
+            : authMode === 'signin' ? t('connect.submit.signIn') : t('connect.submit.createAccount')}
         </button>
-        {authMode === 'signin' ? (
+        )}
+        {authMode === 'signin' && saved.length > 0 && !showNew ? (
+          <button
+            type="button"
+            data-testid="connect-show-new"
+            className="w-full text-meta text-fg-subtle underline"
+            onClick={() => setShowNew(true)}
+          >
+            {t('relogin.connect.new')}
+          </button>
+        ) : authMode === 'signin' ? (
           <div className="space-y-1">
             <button
               type="button"
               className="w-full text-meta text-fg-subtle underline"
               onClick={() => setAuthMode('register')}
             >
-              Have an invite token? Join this community
+              {t('connect.alt.join')}
             </button>
             {/* 부트스트랩은 `add` 에서 **감춘다**(#165 결정 3). 이미 서버가 있는 사람이 새
                 서버의 첫 관리자 계정을 만드는 것은 "커뮤니티를 하나 더 붙인다" 와 다른 일이고,
@@ -408,7 +616,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
                 className="w-full text-meta text-fg-subtle underline"
                 onClick={() => setAuthMode('bootstrap')}
               >
-                First run? Create the admin account
+                {t('connect.alt.bootstrap')}
               </button>
             )}
             {/* 부트스트랩과 **다른 일**이다: 저쪽은 이미 있는 서버의 첫 계정이고, 이쪽은
@@ -420,11 +628,15 @@ export function ConnectScreen(props: ConnectScreenProps) {
                 className="w-full text-meta text-fg-subtle underline"
                 onClick={() => setAuthMode('create')}
               >
-                Have an invite code? Create a hosted community
+                {t('connect.alt.create')}
               </button>
             )}
           </div>
         ) : authMode === 'create' ? (
+          // 복구 키 단계에서는 빠져나가는 길이 Continue 하나다 — 여기서 버리면 다시 볼 수 없는 키가
+          // 클레임 보관본과 함께 사라진다(designer F1). 겹창의 Cancel 도 같은 이유로 숨긴다(아래).
+          // 「커뮤니티 만들기」 겹창에는 돌아갈 로그인이 없다 — 빈 폼에서 나가는 길은 Cancel 이다.
+          recoveryKey || (createOnly && !pending) ? null : (
           <button
             type="button"
             className="w-full text-meta text-fg-subtle underline"
@@ -432,30 +644,36 @@ export function ConnectScreen(props: ConnectScreenProps) {
               // 만들던 것이 있으면 **그것까지 버린다.** 보관본만 남겨 두고 화면을 벗어나면
               // 다음 기동에 되살아나 사용자가 버린 것이 돌아온다.
               if (pending) discardPending();
-              setAuthMode('signin'); setError(null);
+              // 만들기로 연 겹창은 버린 뒤 빈 만들기 폼으로 돌아간다 — 로그인 폼은 그 겹창의 일이 아니다.
+              setAuthMode(createOnly ? 'create' : 'signin'); setError(null);
             }}
           >
-            {pending ? 'Discard and go back to sign in' : 'Back to sign in'}
+            {pending ? (createOnly ? t('connect.alt.discardRestart') : t('connect.alt.discard')) : t('connect.alt.back')}
           </button>
+          )
         ) : (
           <button
             type="button"
             className="w-full text-meta text-fg-subtle underline"
             onClick={() => { setAuthMode('signin'); setError(null); }}
           >
-            Back to sign in
+            {t('connect.alt.back')}
           </button>
         )}
-        {props.mode === 'add' && (
+        {props.mode === 'add' && !recoveryKey && (
           <button
             type="button"
-            className="w-full rounded border border-border py-1.5 text-meta font-medium hover:bg-surface"
+            className="w-full rounded-row border border-border py-1.5 text-meta font-medium hover:bg-surface"
             onClick={props.onCancel}
           >
-            Cancel
+            {t('connect.cancel')}
           </button>
         )}
       </form>
     </div>
   );
+}
+
+function hostOfUrl(baseUrl: string): string {
+  try { return new URL(baseUrl).host || baseUrl; } catch { return baseUrl; }
 }

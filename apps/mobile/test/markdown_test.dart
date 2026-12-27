@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/markdown/markdown.dart';
 import 'package:harkroom/markdown/markdown_view.dart';
@@ -267,6 +270,21 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    testWidgets('취소선은 글자를 옅게, 줄을 1.5 로 — 한글은 줄이 ㅗ·ㅜ 가로획과 겹친다(designer f1)', (tester) async {
+      await tester.pumpWidget(host(const MarkdownBody('앞 ~~취소~~ 뒤')));
+      TextStyle? strike;
+      for (final rich in tester.widgetList<RichText>(find.byType(RichText))) {
+        rich.text.visitChildren((span) {
+          if (span is TextSpan && span.text == '취소') strike = span.style;
+          return true;
+        });
+      }
+      const k = HarkroomTokens.light;
+      expect(strike!.decoration, TextDecoration.lineThrough);
+      expect(strike!.decorationThickness, 1.5);
+      expect(strike!.color, k.fgMuted);
+    });
+
     testWidgets('맨 주소는 보이는 그대로라 바로 연다', (tester) async {
       final opened = <Uri>[];
       await tester.pumpWidget(host(MarkdownBody(
@@ -332,7 +350,7 @@ void main() {
       final rich = tester.widget<RichText>(find.byType(RichText).first);
       final chips = <String>[];
       rich.text.visitChildren((span) {
-        if (span is TextSpan && span.style?.backgroundColor == HarkroomTokens.light.mentionSoft) {
+        if (span is TextSpan && span.style?.backgroundColor == HarkroomTokens.light.accentSurface) {
           chips.add(span.text!);
         }
         return true;
@@ -532,5 +550,165 @@ void main() {
     expect(find.byKey(const Key('link-warn-nonascii')), findsOneWidget);
     expect(find.descendant(of: find.byKey(const Key('link-open')), matching: find.byType(Text)), findsOneWidget);
     expect(tester.widget(find.byKey(const Key('link-open'))), isA<OutlinedButton>());
+  });
+
+  group('눌린 것이 보인다(스레드 ae5505cc)', () {
+    Widget host(Widget child) => MaterialApp(
+          theme: harkroomTheme(Brightness.light),
+          home: I18n(strings: stringsFor('ko'), child: Scaffold(body: child)),
+        );
+
+    /// 본문의 첫 링크 조각(인식기가 달린 것).
+    TextSpan linkSpan(WidgetTester tester) {
+      TextSpan? hit;
+      for (final rich in tester.widgetList<RichText>(find.byType(RichText))) {
+        rich.text.visitChildren((span) {
+          if (span is TextSpan && span.recognizer is TapGestureRecognizer) hit ??= span;
+          return true;
+        });
+      }
+      return hit!;
+    }
+
+    testWidgets('누르는 동안 바탕이 깔리고, 떼면 걷힌다 — 인식기는 다시 그려도 같은 것이다', (tester) async {
+      await tester.pumpWidget(host(MarkdownBody('여기 https://docs.example.com/a 봐', openLink: (_) async {})));
+      final r = linkSpan(tester).recognizer! as TapGestureRecognizer;
+      expect(linkSpan(tester).style!.backgroundColor, isNull);
+
+      r.onTapDown!(TapDownDetails());
+      await tester.pump();
+      expect(linkSpan(tester).style!.backgroundColor, isNotNull);
+      // 다시 그리면서 인식기를 갈아 끼우면 손가락이 잡은 탭이 사라진다.
+      expect(identical(linkSpan(tester).recognizer, r), isTrue);
+
+      r.onTapCancel!();
+      await tester.pump();
+      expect(linkSpan(tester).style!.backgroundColor, isNull);
+    });
+
+    test('링크 눌림색은 줄 꾹 누름 강조색·멘션 칩 색과 다르다 — 밝은·다크 모두', () {
+      // 줄 강조(`message_tile` InkWell)가 surfaceHover 다. 같으면 링크를 눌러도 줄 전체와 한 색이 된다.
+      for (final b in Brightness.values) {
+        final k = harkroomTheme(b).extension<HarkroomTokens>()!;
+        final pressed = linkPressedColor(k, b);
+        expect(pressed, isNot(k.surfaceHover), reason: '$b');
+        expect(pressed, isNot(k.accentSurface), reason: '$b');
+        expect(pressed.a, b == Brightness.dark ? closeTo(0.18, 0.01) : closeTo(0.14, 0.01));
+      }
+    });
+
+    testWidgets('앱 안 링크는 이동이 끝날 때까지 바탕을 두고, 그 사이 다시 눌러도 한 번만 간다', (tester) async {
+      final went = <String>[];
+      final done = Completer<void>();
+      await tester.pumpWidget(host(MarkdownBody(
+        '결정은 harkroom://message/11111111-2222-4333-8444-555555555555',
+        openMessage: (m) {
+          went.add(m);
+          return done.future;
+        },
+      )));
+      final r = linkSpan(tester).recognizer! as TapGestureRecognizer;
+      r.onTap!();
+      await tester.pump();
+      expect(linkSpan(tester).style!.backgroundColor, isNotNull);
+      r.onTap!();
+      await tester.pump();
+      expect(went, hasLength(1));
+
+      done.complete();
+      // 완료가 finally 의 setState 에 닿기까지 한 프레임이 더 든다.
+      await tester.pump();
+      await tester.pump();
+      expect(linkSpan(tester).style!.backgroundColor, isNull);
+    });
+  });
+
+  group('코드 블록 복사', () {
+    Widget host(Widget child) => MaterialApp(
+          theme: harkroomTheme(Brightness.light),
+          home: I18n(strings: stringsFor('ko'), child: Scaffold(body: child)),
+        );
+
+    /// 클립보드·햅틱 플랫폼 호출을 가로챈다.
+    (List<String>, List<String>) fakePlatform(WidgetTester tester) {
+      final copied = <String>[];
+      final haptics = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied.add((call.arguments as Map)['text'] as String);
+        if (call.method == 'HapticFeedback.vibrate') haptics.add(call.arguments as String);
+        return null;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      return (copied, haptics);
+    }
+
+    testWidgets('가로로 넘치는 긴 줄도 원문 전부를 담고, 체크·토스트·햅틱으로 알린 뒤 1.5초에 돌아온다', (tester) async {
+      tester.view.physicalSize = const Size(390 * 3, 844 * 3);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.reset);
+      final (copied, haptics) = fakePlatform(tester);
+      final long = 'curl -fsSL https://a.example.com/${'x' * 400} | sh';
+      final code = '$long\n  들여쓴 둘째 줄\n\n마지막';
+      await tester.pumpWidget(host(MarkdownBody('앞\n```bash\n$code\n```\n뒤')));
+      expect(find.byKey(const Key('code-lang')), findsOneWidget);
+      expect(find.text('복사'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('code-copy')));
+      await tester.pump();
+      expect(copied, [code]);
+      expect(haptics, ['HapticFeedbackType.lightImpact']);
+      expect(find.byKey(const Key('code-copy-done')), findsOneWidget);
+      expect(find.text('복사됨'), findsOneWidget);
+      expect(find.byKey(const Key('code-copied')), findsOneWidget);
+      expect(find.text('코드를 복사했다'), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 1600));
+      expect(find.byKey(const Key('code-copy-idle')), findsOneWidget);
+      expect(find.text('복사'), findsOneWidget);
+      await tester.pumpAndSettle(const Duration(seconds: 3));
+    });
+
+    testWidgets('언어가 없어도 머리 줄과 버튼이 서고, 블록마다 제 것만 담는다', (tester) async {
+      final (copied, _) = fakePlatform(tester);
+      await tester.pumpWidget(host(const MarkdownBody('```\n하나\n```\n\n```\n둘\n```')));
+      expect(find.byKey(const Key('code-lang')), findsNothing);
+      expect(find.byKey(const Key('code-copy')), findsNWidgets(2));
+      await tester.tap(find.byKey(const Key('code-copy')).last);
+      await tester.pump();
+      expect(copied, ['둘']);
+      await tester.pumpAndSettle(const Duration(seconds: 3));
+    });
+
+    testWidgets('물결은 머리 줄의 sunken Material 에 그려진다 — 바탕색에 가려지지 않는다', (tester) async {
+      fakePlatform(tester);
+      await tester.pumpWidget(host(const MarkdownBody('```\nx\n```')));
+      final k = harkroomTheme(Brightness.light).extension<HarkroomTokens>()!;
+      // [복사] 에서 가장 가까운 Material(= InkWell 물결이 그려지는 곳)이 머리 줄이고, 그 색이 sunken 이다.
+      final nearest = tester.widget<Material>(
+          find.ancestor(of: find.byKey(const Key('code-copy')), matching: find.byType(Material)).first);
+      expect(nearest.key, const Key('code-head'));
+      expect(nearest.color, k.surfaceSunken);
+      // 그 Material 과 버튼 사이에 색을 칠하는 상자가 없다(있으면 물결을 덮는다).
+      final between = find.descendant(
+          of: find.byKey(const Key('code-head')),
+          matching: find.ancestor(of: find.byKey(const Key('code-copy')), matching: find.byType(Container)));
+      for (final c in tester.widgetList<Container>(between)) {
+        final d = c.decoration;
+        expect(d is BoxDecoration ? d.color : null, isNull);
+      }
+    });
+
+    testWidgets('VoiceOver 이름은 눌린 뒤에도 「복사」다', (tester) async {
+      fakePlatform(tester);
+      final h = tester.ensureSemantics();
+      await tester.pumpWidget(host(const MarkdownBody('```\nx\n```')));
+      expect(find.bySemanticsLabel('복사'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('code-copy')));
+      await tester.pump();
+      expect(find.bySemanticsLabel('복사'), findsOneWidget);
+      expect(find.bySemanticsLabel('복사됨'), findsNothing);
+      await tester.pumpAndSettle(const Duration(seconds: 3));
+      h.dispose();
+    });
   });
 }

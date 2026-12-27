@@ -1,20 +1,26 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useT } from '../i18n/useT';
+import type { Translate } from '../i18n';
 import { useActiveStore } from '../state/communities';
 import { selectAccountNames } from '../lib/accountNames';
 import { NO_TEAMS } from '../state/appStore';
 import { splitMentions } from '../lib/mention';
 import { splitLinks, type LinkTarget, type BodyPart } from '../lib/link';
+import { planRefRoots } from '../lib/planRef';
+import { PlanRefChip } from './PlanRefChip';
+import { MessageRefCard, MessageRefChip, RefHostContext, singleMessageLinkId, withAttachmentUuids } from './RefChips';
 import { extractPreviewUrls, mentionTargetKey, renderMentions } from '@harkroom/shared';
 import { splitCode } from '../lib/code';
 import { parseBlocks, type Align, type Block, type Emphasis, type Inline } from '../lib/markdown';
 import { getExternalOpener } from '../lib/openExternal';
 import { copyText } from '../lib/clipboard';
+import { copyWithChipHrefs } from '../lib/chipCopy';
 import { accountOpen } from '../lib/accountOpen';
 import { getController } from '../state/controller';
 import { LinkPreview } from './LinkPreview';
 import { MentionCard, type MentionCardTarget } from './MentionCard';
 import type { SectionId } from './settings/sections';
+import { useWindowView } from '../state/windowView';
 
 /**
  * 본문을 그리면서 멘션만 강조한다. 존재하는 handle 만 칠한다 — 오타를 멘션처럼 보여 주면
@@ -82,15 +88,15 @@ function CodeBlock({ code, lang }: { code: string; lang: string | null }) {
     }
     // 실패는 눈에 보이게 남긴다(`lib/clipboard` 머리말). 코드는 이미 화면에 그려져 있고
     // `copyText` 가 선택까지 해 두었으므로, 실패 문구가 할 말은 **다음에 할 일**이다.
-    useActiveStore.getState().set({
-      notice: outcome === 'selected' ? t('message.code.copyFailedSelected') : t('message.code.copyFailedManual'),
-    });
+    useActiveStore.getState().pushNotice(
+      outcome === 'selected' ? t('message.code.copyFailedSelected') : t('message.code.copyFailedManual'),
+    );
   };
 
   return (
     // 코드는 접히지 않는다 — 줄바꿈된 명령줄은 그대로 복사해도 실행되지 않는다.
     // 대신 가로로 스크롤한다.
-    <div className="my-2 overflow-hidden rounded border border-border last:mb-0">
+    <div className="my-2 overflow-hidden rounded-row border border-border last:mb-0">
       <div className="flex items-center gap-2 border-b border-border bg-surface-sunken px-2 py-0.5">
         {/* 언어는 **표시만** 한다. 문법 강조기를 들이면 의존성과 공격 표면이 같이 커진다. */}
         {lang && (
@@ -105,7 +111,7 @@ function CodeBlock({ code, lang }: { code: string; lang: string | null }) {
           // `aria-label` 을 따로 두는 이유: 글자는 눌린 뒤 `복사됨` 으로 바뀌는데, 그것만
           // 읽히면 스크린리더 사용자에게는 버튼 이름이 상태에 따라 달라지는 셈이 된다.
           aria-label={t('message.code.copy')}
-          className="ml-auto rounded px-1 py-0.5 text-[0.75em] text-fg-subtle hover:bg-surface-raised hover:text-fg"
+          className="ml-auto rounded-sm px-1 py-0.5 text-[0.75em] text-fg-subtle hover:bg-surface-raised hover:text-fg"
         >
           {copied ? t('message.code.copied') : t('message.code.copy')}
         </button>
@@ -129,18 +135,85 @@ function CodeBlock({ code, lang }: { code: string; lang: string | null }) {
  * 여는 데 실패하면 반드시 사람에게 보인다. 조용히 삼키면 사람은 앱이 멈춘 것으로 본다.
  * (`openMessage` 는 자기 실패를 스스로 알린다 — 사유마다 다음에 할 일이 다르기 때문이다.)
  */
-async function followLink(target: LinkTarget): Promise<void> {
+async function followLink(target: LinkTarget, t: Translate, openMessage: (messageId: string) => Promise<void>): Promise<void> {
   if (target.kind === 'message') {
-    await getController().openMessage(target.messageId);
+    // 누른 창이 간다(`WindowView.openMessage`) — 새 창의 링크가 메인을 옮기지 않는다.
+    await openMessage(target.messageId);
     return;
   }
   try {
     await getExternalOpener().open(target.href);
   } catch {
-    useActiveStore.getState().set({
-      notice: `Could not open ${target.href} — no browser answered. Copy the link and open it yourself.`,
-    });
+    useActiveStore.getState().pushNotice(
+      t('chat.openLinkFailed', { href: target.href }),
+    );
   }
+}
+
+/**
+ * 본문 링크 하나. **눌린 것이 보여야 한다**(스레드 ae5505cc) — 앱 안 링크(`harkroom://message`)는
+ * 대상 조회·채널 열기·스레드 조회를 거쳐 1초 넘게 걸릴 수 있는데, 그 사이 화면에 아무 변화가
+ * 없어 사람은 눌린 줄 모르고 다시 눌렀다. 그래서 두 가지를 보인다:
+ *  - 누르는 순간(`active:`) 바탕을 깐다 — 마우스를 떼기 전부터 "잡혔다"가 보인다.
+ *  - 이동이 끝날 때까지 `aria-busy` 와 흐린 글자·진행 커서를 둔다. 그 사이 다시 눌러도
+ *    한 번만 간다 — 같은 조회를 두 번 띄우면 늦게 끝난 쪽이 강조를 덮는다.
+ * 바깥 링크는 OS 로 넘기는 순간 끝나므로 진행 표시는 앱 안 링크에만 실질적으로 보인다.
+ */
+function BodyLink({ label, href, target, t, chip = true }: { label: string; href: string; target: LinkTarget; t: Translate; chip?: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const view = useWindowView();
+  const busyRef = useRef(false);
+  const alive = useRef(true);
+  useEffect(() => () => { alive.current = false; }, []);
+  const activate = () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    void followLink(target, t, view.openMessage).finally(() => {
+      busyRef.current = false;
+      // 이동하면서 이 줄이 화면에서 내려갔을 수 있다 — 내려간 컴포넌트에는 쓰지 않는다.
+      if (alive.current) setBusy(false);
+    });
+  };
+  const plain = (
+    <a
+      // href 를 두는 이유: 마우스를 올리면 어디로 가는지 보이고 키보드로도 잡힌다.
+      // 실제 이동은 우리가 한다 — 웹뷰가 스스로 따라가면 앱이 그 페이지로 바뀐다.
+      href={href}
+      rel="noreferrer noopener"
+      data-testid="body-link"
+      data-link-kind={target.kind}
+      aria-busy={busy || undefined}
+      className={`rounded-sm text-link underline underline-offset-2 hover:decoration-2 active:bg-surface-hover ${busy ? 'cursor-progress bg-surface-hover opacity-70' : ''}`}
+      onClick={(e) => {
+        e.preventDefault();
+        activate();
+      }}
+    >
+      {label}
+    </a>
+  );
+  // 앱 안 글 링크는 칩으로 그린다(P2). 옛 서버(404)면 칩이 `plain` 을 그대로 돌려준다. 가는 곳은 같다.
+  if (target.kind === 'message' && chip) {
+    return <MessageRefChip messageId={target.messageId} href={href} fallback={plain} onActivate={activate} busy={busy} />;
+  }
+  return plain;
+}
+
+/** 글 아래 카드 — 누르면 칩과 같은 곳(원문)으로 간다. 이동은 `followLink` 하나로. */
+function RefCardLink({ messageId, t }: { messageId: string; t: Translate }) {
+  const view = useWindowView();
+  const busy = useRef(false);
+  return (
+    <MessageRefCard
+      messageId={messageId}
+      onActivate={() => {
+        if (busy.current) return;
+        busy.current = true;
+        void followLink({ kind: 'message', messageId }, t, view.openMessage).finally(() => { busy.current = false; });
+      }}
+    />
+  );
 }
 
 /**
@@ -153,19 +226,22 @@ async function followLink(target: LinkTarget): Promise<void> {
  * 그 배선은 `test/mentionClick.test.tsx` 가 `Workspace` 를 통째로 띄워 지킨다.
  */
 interface MentionOpeners {
-  onOpenDirectory?: (accountId: string | null) => void;
+  onOpenProfile?: (accountId: string) => void;
   onOpenSettings?: (section?: SectionId, targetId?: string) => void;
 }
 
 export function MessageBody({
   body,
   messageId,
+  createdAt,
   refIds,
-  onOpenDirectory,
+  onOpenProfile,
   onOpenSettings,
 }: {
   body: string;
   messageId: string;
+  /** 이 글의 시각 — 링크 칩의 「↑ 위 글」은 링크한 글이 이보다 앞일 때만 붙는다. 모르면 붙이지 않는다. */
+  createdAt?: string;
   /**
    * 본문이 이름으로 **지칭만 한** 계정 id 들(`meta.mentionRefs`). 서버가 알림을 만들면서
    * 함께 적어 준 값이고, 화면은 그것을 **다시 판정하지 않는다** — `mentionChainCapped` 와
@@ -253,26 +329,16 @@ export function MessageBody({
    * 누를 수 있는 링크. 맨 URL(#214)과 `[글자](주소)`(#216)가 **같은 여기 하나**를 지난다 —
    * 이동 경로가 신뢰 경계라서(외부 셸로 나가는 자리다) 두 벌로 두면 한쪽만 고쳐진다.
    */
+  const planRoots = useMemo(() => planRefRoots(body), [body]);
   const anchor = (label: string, href: string, target: LinkTarget, key: string) => (
-    <a
-      key={key}
-      // href 를 두는 이유: 마우스를 올리면 어디로 가는지 보이고 키보드로도 잡힌다.
-      // 실제 이동은 우리가 한다 — 웹뷰가 스스로 따라가면 앱이 그 페이지로 바뀐다.
-      href={href}
-      rel="noreferrer noopener"
-      data-testid="body-link"
-      data-link-kind={target.kind}
-      className="text-accent underline underline-offset-2 hover:text-accent-hover"
-      onClick={(e) => { e.preventDefault(); void followLink(target); }}
-    >
-      {label}
-    </a>
+    <BodyLink key={key} label={label} href={href} target={target} t={t} chip={label === href} />
   );
 
   /** 코드가 아닌 구간만 멘션·링크 조각으로 나눠 그린다. */
   const renderPart = (p: BodyPart, key: string) => {
-    if (p.kind === 'text') return <span key={key}>{p.text}</span>;
+    if (p.kind === 'text') return <span key={key}>{withAttachmentUuids(p.text)}</span>;
     if (p.kind === 'link') return anchor(p.text, p.text, p.target, key);
+    if (p.kind === 'planRef') return planRoots.has(p.ref.rootId) ? <PlanRefChip key={key} planRef={p.ref} copyText={p.text} /> : <span key={key}>{p.text}</span>;
     const isGroup = (p as { isGroup?: boolean }).isGroup === true;
     // 지칭은 **자기 멘션보다 먼저 본다.** 나를 지칭했을 뿐인 이름에 주의색을 칠하면 내
     // 차례가 아닌데 내 차례처럼 보인다 — 이 변경이 없애려는 바로 그 거짓말이다.
@@ -287,11 +353,11 @@ export function MessageBody({
     // 오타(`@없는이름`)가 애초에 여기 오지 않는 것과 같은 이유다: 누를 수 있게 만들면
     // "여기에 뭔가 있다" 는 거짓을 말하게 된다.
     //
-    // 에이전트를 어디로 보낼지(admin·소유자면 설정, 그 외는 디렉터리)와 접근 가능한 이름은
+    // 에이전트를 어디로 보낼지(admin·소유자면 설정, 그 외는 프로필)와 접근 가능한 이름은
     // **`lib/accountOpen` 한 곳**에서 나온다. 여기 인라인으로 있던 것을 옮긴 이유는 그
     // 파일 머리에 적었다 — 이름줄·아바타(`MessageItem`)가 같은 곳으로 가야 해서, 그대로
     // 두면 같은 조건문이 두 벌이 된다.
-    const open = isGroup ? null : accountOpen(account, viewer, { onOpenDirectory, onOpenSettings }, t);
+    const open = isGroup ? null : accountOpen(account, viewer, { onOpenProfile, onOpenSettings }, t);
     const target = open?.run ?? null;
     const accessibleName = open?.label;
 
@@ -305,7 +371,7 @@ export function MessageBody({
      * 나를 부른 것은 그대로 주의색을 받는다 — 그것은 실제로 내 차례를 만든다.
      * 집합은 다른 색(teal)으로 구분한다.
      */
-    const className = `rounded px-0.5 font-medium ${
+    const className = `rounded-sm px-0.5 font-medium ${
       isGroup
         ? 'bg-teal-50 text-teal-700'
         : isRef
@@ -363,7 +429,8 @@ export function MessageBody({
    */
   const withEmphasis = (node: ReactNode, e: Emphasis, key: string): ReactNode => {
     let out = node;
-    if (e.strike) out = <s data-testid="md-strike">{out}</s>;
+    // 글자를 옅게 + 줄 1.5px(#1428 designer f1) — 한글은 줄이 ㅗ·ㅜ 가로획과 겹쳐 1px 이면 보통 글처럼 읽힌다. 입력창·모바일과 같은 값.
+    if (e.strike) out = <s data-testid="md-strike" className="text-fg-muted decoration-[1.5px]">{out}</s>;
     if (e.em) out = <em data-testid="md-em">{out}</em>;
     if (e.strong) out = <strong className="font-semibold" data-testid="md-strong">{out}</strong>;
     return <Fragment key={key}>{out}</Fragment>;
@@ -374,7 +441,7 @@ export function MessageBody({
     <code
       key={key}
       data-testid="inline-code"
-      className="rounded bg-surface-sunken px-1 py-0.5 font-mono text-[0.9em] text-fg"
+      className="rounded-sm bg-surface-sunken px-1 py-0.5 font-mono text-[0.9em] text-fg"
     >
       {code}
     </code>
@@ -538,17 +605,21 @@ export function MessageBody({
     // `whitespace-pre-wrap` 은 여기 그대로 둔다 — 문단 안의 한 줄바꿈은 마크다운에서는
     // 사라지는 것이 표준이지만, 채팅에서 줄을 나눠 쓴 사람은 **그렇게 보이기를 기대한다.**
     // 문법을 따르느라 사람이 쓴 줄바꿈을 지우면 렌더링이 내용을 바꾼 것이 된다.
-    <div className="whitespace-pre-wrap break-words" data-testid="message-body">
+    <div className="whitespace-pre-wrap break-words" data-testid="message-body" onCopy={copyWithChipHrefs}>
       {blocks.map((b, i) => renderBlock(b, String(i)))}
     </div>
   );
 
   const linkPreviews = urls.map((url) => <LinkPreview key={url} url={url} />);
+  // 글 링크가 정확히 한 글이면 글 아래 카드(B, 시안 규칙 6). 🔒·🗑·⛓ 이면 카드가 스스로 그리지 않는다.
+  const cardId = useMemo(() => singleMessageLinkId(body), [body]);
+  const host = useMemo(() => ({ createdAt: createdAt ?? null }), [createdAt]);
 
   return (
-    <>
+    <RefHostContext.Provider value={host}>
       {bodyContent}
+      {cardId && cardId !== messageId.toLowerCase() && <RefCardLink messageId={cardId} t={t} />}
       {linkPreviews}
-    </>
+    </RefHostContext.Provider>
   );
 }

@@ -5,7 +5,7 @@
  * 이 줄은 `/settings/projection`(admin). 그래서 한 줄에 합치지 않는다.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react';
 import type { ProjectionConfigView } from '@harkroom/shared';
 import { useActiveStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
@@ -68,6 +68,14 @@ describe('투영 URL 편집 줄', () => {
     expect((await screen.findByTestId('projection-source')).textContent).toContain('앱에서 설정');
   });
 
+  it('https:// 만 떼고 http:// 는 보인다 — 암호화되지 않은 연결인 것을 알 수 있게', async () => {
+    mount({ config: view({ url: 'https://env.example' }) });
+    expect((await screen.findByTestId('projection-source')).textContent).not.toContain('https://');
+    cleanup();
+    mount({ config: view({ url: 'http://env.example' }) });
+    expect((await screen.findByTestId('projection-source')).textContent).toContain('http://env.example');
+  });
+
   it('못 읽으면 그렇게 말한다 — 빈 자리로 두지 않는다', async () => {
     mount({ config: new Error('boom') });
     expect((await screen.findByRole('alert')).textContent).toContain('불러오지 못했다');
@@ -88,10 +96,10 @@ describe('투영 URL 편집 줄', () => {
     setController({ projectionConfig, setProjectionConfig, refreshProjection } as unknown as Controller);
     render(<ProjectionUrl />);
 
-    expect(screen.getByText('투영 설정을 불러오는 중…')).toBeTruthy();
+    expect(screen.getByText('연결 설정을 불러오는 중…')).toBeTruthy();
 
     resolve(view());
-    await waitFor(() => expect(screen.queryByText('투영 설정을 불러오는 중…')).toBeNull());
+    await waitFor(() => expect(screen.queryByText('연결 설정을 불러오는 중…')).toBeNull());
     expect(await screen.findByTestId('projection-source')).toBeTruthy();
   });
 
@@ -140,6 +148,9 @@ describe('투영 URL 편집 줄', () => {
     mount({ config: view({ source: 'app', appUrl: 'http://app.example:5000', url: 'http://app.example:5000' }) });
 
     fireEvent.click(await screen.findByRole('button', { name: '지우기' }));
+    // 한 번 더 묻는다 — 첫 누름으로는 아무것도 지워지지 않는다.
+    expect(setProjectionConfig).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByTestId('projection-clear-confirm')).getByRole('button', { name: '지우기' }));
 
     await waitFor(() => expect(setProjectionConfig).toHaveBeenCalledWith(null));
   });

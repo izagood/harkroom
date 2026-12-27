@@ -145,6 +145,89 @@ void main() {
       // 두 가지를 다 말하는 문구의 키다 — 지금은 쓸 수 있고, 다시 켜면 다시 로그인해야 한다.
       expect(app.noticeKey, 'noticeSessionNotSaved');
     });
+
+    test('다른 계정으로 다시 들어오면 앞 계정이 받은 미리보기를 비운다 — 같은 계정이면 둔다(security r1)', () async {
+      // 토큰이 끊겨 로그인 화면으로 온 길은 세션 정리를 거치지 않는다. 그 길로 다른 계정이 들어오면
+      // 앞 계정만 볼 수 있던 글 요약이 남아 칩으로 보이면 안 된다.
+      var meId = 'me-1';
+      var previewCalls = 0;
+      final client = MockClient((req) async {
+        final path = req.url.path;
+        if (path == '/auth/login') return _json({'token': 'tok-$meId'}, 200);
+        if (path == '/auth/me') {
+          return _json({'id': meId, 'handle': meId, 'displayName': meId, 'isAdmin': false}, 200);
+        }
+        if (path == '/messages/previews') {
+          previewCalls++;
+          return _json({
+            'previews': [
+              {'id': 'm1', 'state': 'ok', 'authorId': 'a1', 'excerpt': '앞 계정만 보는 글'},
+            ],
+          }, 200);
+        }
+        if (path == '/channels') return _json({'channels': const []}, 200);
+        if (path == '/accounts') return _json({'accounts': const []}, 200);
+        if (path == '/reads') return _json({'reads': const []}, 200);
+        if (path.startsWith('/inbox')) return _json({'entries': const []}, 200);
+        return _json({'error': {'code': 'not_found', 'message': path}}, 404);
+      });
+      final app = _app(client: client);
+      app.setServer('https://h.example.com');
+      await app.login('me-1', 'pw');
+
+      app.messagePreviews.request('m1');
+      await pumpEventQueue();
+      expect(app.messagePreviews['m1']?.state, 'ok');
+      expect(previewCalls, 1);
+
+      // 같은 계정으로 다시 들어오면 그대로 둔다 — 쓸데없이 다시 묻지 않는다.
+      await app.login('me-1', 'pw');
+      expect(app.messagePreviews['m1']?.state, 'ok');
+
+      meId = 'me-2';
+      await app.login('me-2', 'pw');
+      expect(app.messagePreviews['m1'], isNull);
+    });
+
+    test('전환(switchTo)으로 들어간 계정의 미리보기도 앞 계정으로 다시 로그인하면 비운다(security r2)', () async {
+      // A 로그인 → B 로그인 → A 로 전환(표지는 B 로 남던 길) → A 가 미리보기를 받음 → 토큰이 끊겨 B 로 다시 로그인.
+      // 표지가 B 그대로면 「같은 계정」으로 읽혀 A 가 받은 요약이 B 화면에 남는다.
+      final client = MockClient((req) async {
+        final path = req.url.path;
+        if (path == '/auth/login') {
+          final who = (jsonDecode(req.body) as Map)['loginId'];
+          return _json({'token': 'tok-$who'}, 200);
+        }
+        final token = (req.headers['authorization'] ?? '').replaceFirst('Bearer tok-', '');
+        if (path == '/auth/me') return _json({'id': token, 'handle': token, 'displayName': token, 'isAdmin': false}, 200);
+        if (path == '/messages/previews') {
+          return _json({
+            'previews': [
+              {'id': 'm1', 'state': 'ok', 'authorId': 'a1', 'excerpt': '$token 만 보는 글'},
+            ],
+          }, 200);
+        }
+        if (path == '/channels') return _json({'channels': const []}, 200);
+        if (path == '/accounts') return _json({'accounts': const []}, 200);
+        if (path == '/reads') return _json({'reads': const []}, 200);
+        if (path.startsWith('/inbox')) return _json({'entries': const []}, 200);
+        return _json({'error': {'code': 'not_found', 'message': path}}, 404);
+      });
+      final app = _app(client: client);
+      app.setServer('https://h.example.com');
+      await app.login('me-1', 'pw');
+      await app.login('me-2', 'pw');
+      final a = app.communities.firstWhere((c) => c.accountId == 'me-1');
+      expect(await app.switchTo(a.key), isTrue);
+      expect(app.me?.id, 'me-1');
+
+      app.messagePreviews.request('m1');
+      await pumpEventQueue();
+      expect(app.messagePreviews['m1']?.str('excerpt'), 'me-1 만 보는 글');
+
+      await app.login('me-2', 'pw');
+      expect(app.messagePreviews['m1'], isNull);
+    });
   });
 
   group('소켓 이벤트', () {
@@ -303,6 +386,35 @@ void main() {
     test('모양이 깨진 델타는 무시한다', () {
       expect(() => app.applyEvent({'type': 'reaction.added'}), returnsNormally);
     });
+
+    test('thread.status 가 루트의 상태를 갈아 끼우고, 서버가 단 상태 칸을 알아본다(server 108)', () {
+      // 서버는 상태를 진짜 리액션으로 단다 — 칸은 리액션 델타로, 상태는 thread.status 로 온다.
+      app.applyEvent(delta('reaction.added', 'bot', '💬'));
+      app.applyEvent({
+        'type': 'thread.status',
+        'channelId': 'c1',
+        'rootId': 'm1',
+        'statusReaction': {'status': 'running', 'emoji': '💬', 'accountId': 'bot', 'reason': null, 'updatedAt': 'x'},
+      });
+      final m = app.messages['c1']!.single;
+      expect(m.status?.status, 'running');
+      expect(m.status!.marks(m.reactions.single), isTrue);
+      // 같은 이모지라도 주인이 없는 칸(사람만 단 것)은 상태 칸이 아니다.
+      expect(m.status!.marks(const ReactionRow(emoji: '💬', accountIds: ['a1'])), isFalse);
+      // 리액션 델타가 상태를 지우지 않는다.
+      app.applyEvent(delta('reaction.added', 'a1', '👍'));
+      expect(app.messages['c1']!.single.status?.status, 'running');
+
+      app.applyEvent({'type': 'thread.status', 'channelId': 'c1', 'rootId': 'm1', 'statusReaction': null});
+      expect(app.messages['c1']!.single.status, isNull);
+    });
+
+    test('끝남(done) ✅ 도 주인이 들어 있으면 상태 칸이다 — 사람만 단 ✅ 는 보통 칸(B1)', () {
+      const done = ThreadStatusMark(status: 'done', emoji: '✅', accountId: 'bot', reason: null);
+      expect(done.marks(const ReactionRow(emoji: '✅', accountIds: ['bot', 'a1'])), isTrue);
+      expect(done.marks(const ReactionRow(emoji: '✅', accountIds: ['a1'])), isFalse);
+      expect(ThreadStatusMark.fromJson('깨진 값'), isNull);
+    });
   });
 
   group('읽음', () {
@@ -383,6 +495,14 @@ void main() {
       final app = await booted([entry(1, reason: '아직없는사유')]);
       expect(app.inbox.single.reason, InboxReason.unknown);
       expect(app.inboxUnread, 1);
+    });
+
+    test('새 부름 사유(call_*)는 옛 위임 사유와 같은 값으로 읽는다', () {
+      expect(InboxReason.parse('call_received'), InboxReason.teamDelegated);
+      expect(InboxReason.parse('call_done'), InboxReason.delegationDone);
+      expect(InboxReason.parse('call_followup'), InboxReason.delegationDone);
+      expect(InboxReason.parse('call_update'),
+          InboxReason.parse('delegation_update'));
     });
 
     test('깨움에는 작성자가 없다 — 사람의 발화가 아니다', () async {

@@ -8,10 +8,23 @@
 //! 물러난다(`lib/session.ts`). 그래서 여기서는 실패를 숨기지 않고 문자열로 돌려준다 —
 //! 조용히 성공한 척하면 프런트가 평문 경로로 내려갈 기회를 잃는다.
 
+mod app_windows;
+mod attachment_save;
+mod community_root;
 mod daemon_client;
+#[cfg(target_os = "macos")]
+mod local_door;
 mod external_link;
+mod fda_probe;
+mod login_item;
 mod login_path;
+mod mcp_stdio_confirm;
 mod notification;
+mod pinch_zoom;
+mod scroll_sync;
+mod tray;
+mod concealed_clipboard;
+mod update_channel;
 
 use std::collections::HashMap;
 
@@ -161,22 +174,8 @@ async fn secret_delete(key: String) -> Result<(), String> {
 // "왜 폴백이 없나"). 실패는 실패로 화면에 오른다(`#368`).
 //
 // `detached_command()` 는 그대로 남는다 — 이제 그것이 띄우는 것이 daemon 이고, 러너는
-// daemon 이 자기 쪽에서 같은 성질(`detached`)로 띄운다(`packages/operator/src/runners.ts`).
+// daemon 이 자기 쪽에서 같은 성질(`detached`)로 띄운다(옛 Node 오퍼레이터(P3 에서 지움)의 `src/runners.ts`).
 // ---------------------------------------------------------------------------
-
-/// 러너 사이드카의 스코프 이름. **`tauri.conf.json` 의 `bundle.externalBin` 항목 이름과
-/// 반드시 같아야 한다** — 다르면 번들 빌드가 그 이름으로 복사한 실행 파일을 여기서 못 찾는다.
-///
-/// **`#[cfg(test)]` 인 이유**: `#433` 을 닫으면서 프로덕션 경로에서 이 이름을 쓰는 자리가
-/// 사라졌다. 러너를 실제로 띄우는 것은 daemon 이고, daemon 은 **자기 위치에서** 러너 경로를
-/// 계산한다(`packages/operator/src/run.ts` — 같은 디렉터리에 있다는 계약을 daemon 쪽이 안다).
-/// 앱은 배치에 더 이상 관여하지 않는다.
-///
-/// 그래도 지우지 않는 이유는 회귀선이 이 이름으로 **실행 위치의 사이드카를 실물로 띄우기**
-/// 때문이다 — 그 테스트가 `#433` 이 재려던 것("빌드 위치가 아니라 실행 위치에서 해석되는가")
-/// 을 계속 잰다.
-#[cfg(test)]
-const RUNNER_SIDECAR_NAME: &str = "harkroom-runner";
 
 /// 이 실행 파일(앱)과 같은 디렉터리에서 사이드카를 찾는다. Tauri 의 `externalBin` 번들링이
 /// `<name>-<target-triple>` 을 `<name>` 으로 이름을 바꿔 앱 실행 파일과 **같은 디렉터리**에
@@ -186,8 +185,8 @@ const RUNNER_SIDECAR_NAME: &str = "harkroom-runner";
 ///
 /// ## `name` 파라미터는 웹뷰의 입력이 아니다 (`#431` 2단계-b 3/3)
 ///
-/// daemon 도 사이드카가 되면서 이 함수가 이름을 받게 됐다. **그 이름을 넘기는 자리는 둘
-/// 뿐이고 둘 다 Rust 안의 상수다** — `RUNNER_SIDECAR_NAME` 과 `OPERATOR_SIDECAR_NAME`.
+/// daemon 도 사이드카가 되면서 이 함수가 이름을 받게 됐다. **그 이름을 넘기는 자리는 Rust 안의
+/// 상수뿐이다** — `OPERATOR_SIDECAR_NAME`(node 러너는 번들에서 빠져 그 이름은 없다).
 /// 웹뷰가 이 함수에 닿는 경로는 없다: 커맨드 시그니처 어디에도 프로그램 이름을 받는
 /// 파라미터가 없고, 그 성질을 `test/runnerShellScope.test.ts` 가 소스를 읽어 못박는다.
 ///
@@ -279,7 +278,10 @@ fn detached_command(program: &std::path::Path) -> std::process::Command {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
-        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        // 오퍼레이터·러너는 콘솔 프로그램이다. GUI 앱(콘솔 없음)이 그대로 띄우면 Windows 가 새 콘솔 창을 열어 사람 앞에
+        // 검은 창이 남는다 — 창 없이 띄운다. 출력은 어차피 로그 파일로 돌린다(`redirect_output_to_log`).
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
     }
 
     cmd
@@ -309,6 +311,13 @@ pub const CLAUDE_LOGIN_EVENT: &str = "harkroom://claude-login";
 /// codex 로그인 진행 통지. `CLAUDE_LOGIN_EVENT` 와 같은 길이다.
 pub const CODEX_LOGIN_EVENT: &str = "harkroom://codex-login";
 
+/// 오퍼레이터 ↔ 서버 링크 상태(안 A). 오퍼레이터의 `serverLinkState` 이벤트를 그대로 올린다 — 까닭은 이미 낱말로
+/// 접혀 오고(원문 오류 없음), 어느 커뮤니티의 것인지는 몸의 `host` 로 화면이 가린다.
+pub const OPERATOR_LINK_EVENT: &str = "harkroom://operator-link";
+
+/// 앱 입구(직접 연결)의 주소가 서거나 거둬졌다 — `{ baseUrl, url | null }`. 주소에는 열쇠가 들어 있다.
+pub const LOCAL_ACCESS_EVENT: &str = "harkroom://local-access";
+
 /// 자식에게 넘길 `PATH` 를 웹뷰에 **알려 준다** — 만들어 주는 것이 아니다(`#513`).
 ///
 /// ## 왜 이 커맨드가 생겼나 — 출처를 하나로 합치려고
@@ -333,6 +342,47 @@ fn login_path() -> String {
     login_path::child_path()
 }
 
+/// 전체 디스크 접근 상태(`fda_probe.rs`). 파라미터가 없다 — 웹뷰는 무엇을 확인할지 고르지 못한다.
+#[tauri::command]
+async fn fda_status() -> String {
+    // 새 프로세스로 확인할 수 있어 IPC 스레드를 막지 않게 블로킹 풀에서 돈다.
+    tauri::async_runtime::spawn_blocking(|| fda_probe::status().as_str())
+        .await
+        .unwrap_or("unknown")
+        .to_string()
+}
+
+/// 시스템 설정의 전체 디스크 접근 칸을 연다. 주소는 Rust 상수다.
+#[tauri::command]
+fn fda_open_settings() -> Result<(), String> {
+    fda_probe::open_settings()
+}
+
+/// 로그인 항목 상태(`login_item.rs`). 파라미터가 없다.
+#[tauri::command]
+fn login_item_status() -> String {
+    login_item::status().as_str().to_string()
+}
+
+/// 로그인 항목을 켜거나 끈다. 웹뷰가 고르는 것은 켜기/끄기 하나뿐이다 — 무엇을 등록할지(이 앱 번들)는 Rust 가 정한다.
+/// 성공하면 바뀐 상태를, 실패하면 macOS 가 준 사유를 돌려준다.
+#[tauri::command]
+fn login_item_set(enabled: bool) -> Result<String, String> {
+    login_item::set(enabled).map(|s| s.as_str().to_string())
+}
+
+/// 시스템 설정 › 일반 › 로그인 항목 화면을 연다.
+#[tauri::command]
+fn login_item_open_settings() -> Result<(), String> {
+    login_item::open_settings()
+}
+
+/// Finder 에서 이 앱 번들을 보인다(설정 목록에 끌어다 놓기용).
+#[tauri::command]
+fn fda_reveal_app() -> Result<(), String> {
+    fda_probe::reveal_app()
+}
+
 /// 이 앱 번들의 버전.
 ///
 /// 웹뷰가 이 값을 두 곳에 쓴다: 러너에 심는 `AGENT_VERSION`(러너가 서버에 자기 버전을
@@ -348,6 +398,48 @@ fn login_path() -> String {
 #[tauri::command]
 fn app_version(app: tauri::AppHandle) -> String {
     app.package_info().version.to_string()
+}
+
+/// 이 앱 번들 안의 `harkroom-operator` 전체 경로 — 설정 › Operators 의 등록 명령에 그대로 쓴다.
+///
+/// 앱은 PATH 에 아무것도 깔지 않는다. 그래서 화면이 맨 이름(`harkroom-operator register …`)을 보여 주면
+/// 첫 설치 맥에서 `command not found` 로 실패했다(10-27). 오퍼레이터를 띄울 때 쓰는 바로 그 경로
+/// (`sidecar_path`)를 준다 — 앱을 어디에 깔았든 붙여 넣으면 된다.
+///
+/// 붙여 넣어도 쓸모없는 경로면 `None` 이다: App Translocation(격리된 다운로드를 그 자리에서 열면 macOS 가
+/// 읽기 전용 임시 경로로 옮겨 띄운다)·DMG 안(`/Volumes/…`). 화면은 그때 맥 기본 설치 경로로 물러선다.
+#[tauri::command]
+fn operator_cli_path() -> Option<String> {
+    // `register` 는 Rust 오퍼레이터에 있다(P1a #2272) — 앱이 싣는 오퍼레이터도 그것 하나다(P2).
+    let path = sidecar_path(daemon_client::OPERATOR_SIDECAR_NAME).ok()?;
+    pastable_cli_path(&path)
+}
+
+fn pastable_cli_path(path: &std::path::Path) -> Option<String> {
+    let text = path.to_str()?;
+    if text.contains("/AppTranslocation/") || text.starts_with("/Volumes/") {
+        return None;
+    }
+    Some(text.to_string())
+}
+
+#[cfg(test)]
+mod operator_cli_path_tests {
+    use super::pastable_cli_path;
+    use std::path::Path;
+
+    #[test]
+    fn 설치된_경로는_그대로_준다() {
+        let p = "/Users/alice/My Apps/Harkroom.app/Contents/MacOS/harkroom-operator";
+        assert_eq!(pastable_cli_path(Path::new(p)).as_deref(), Some(p));
+    }
+
+    #[test]
+    fn 임시_경로는_주지_않는다() {
+        let translocated = "/private/var/folders/x/T/AppTranslocation/ABC/d/Harkroom.app/Contents/MacOS/harkroom-operator";
+        assert_eq!(pastable_cli_path(Path::new(translocated)), None);
+        assert_eq!(pastable_cli_path(Path::new("/Volumes/Harkroom/Harkroom.app/Contents/MacOS/harkroom-operator")), None);
+    }
 }
 
 // ── daemon 을 부르는 커맨드는 전부 블로킹 풀에서 돈다(2026-10-01) ──────────────────────
@@ -397,10 +489,58 @@ async fn on_daemon_pool<T: Send + 'static>(
 #[tauri::command]
 async fn claude_accounts_list(
     app: tauri::AppHandle,
+    community: Option<String>,
 ) -> Result<serde_json::Value, String> {
     on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
         conn.claude_accounts_list()
+    })
+    .await
+}
+
+/// 오퍼레이터의 서버 링크 상태 한 장(안 A ②) — 끊긴 도중에 앱이 켜져도 첫 값을 받게. 링크가 없으면 null,
+/// 옛 오퍼레이터(요청을 모름)면 `Err` 다 — 화면은 둘 다 「카드 없음」으로 둔다.
+#[tauri::command]
+async fn operator_server_link_get(
+    app: tauri::AppHandle,
+    community: Option<String>,
+) -> Result<serde_json::Value, String> {
+    on_daemon_pool(app, move |app, state| {
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
+        conn.server_link_get()
+    })
+    .await
+}
+
+/// 앱 입구의 지금 주소(없으면 null). 이미 들은 값만 답한다 — 오퍼레이터를 띄우지 않는다.
+#[tauri::command]
+fn operator_local_access(community: Option<String>) -> Option<String> {
+    daemon_client::local_access(community.as_deref()?)
+}
+
+/// [지금 다시 시도](안 A ③) — 오퍼레이터의 재접속 대기를 건너뛴다. `{retried}` 를 돌려준다.
+#[tauri::command]
+async fn operator_server_link_retry_now(
+    app: tauri::AppHandle,
+    community: Option<String>,
+) -> Result<serde_json::Value, String> {
+    on_daemon_pool(app, move |app, state| {
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
+        conn.server_link_retry_now()
+    })
+    .await
+}
+
+/// 읽기 전용 gate 창의 [다시 연결] — 서버가 러너의 입력 능력(caps)을 모를 때 오퍼레이터가 announce 를 다시 낸다.
+/// 받는 값이 없다(웹뷰가 넘기는 것은 커뮤니티뿐). `{resynced}` 를 돌려준다.
+#[tauri::command]
+async fn operator_relay_resync(
+    app: tauri::AppHandle,
+    community: Option<String>,
+) -> Result<serde_json::Value, String> {
+    on_daemon_pool(app, move |app, state| {
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
+        conn.relay_resync()
     })
     .await
 }
@@ -409,11 +549,12 @@ async fn claude_accounts_list(
 async fn claude_accounts_configure(
     app: tauri::AppHandle,
     config: serde_json::Value,
+    community: Option<String>,
 ) -> Result<serde_json::Value, String> {
     on_daemon_pool(app, move |app, state| {
         // `config` 는 **경로가 아니라 이름들의 표**다(기본 풀·순서·배정). 이름 문법은 데몬이
         // 잰다 — 여기서 재면 두 곳에 같은 규칙이 생기고 한쪽만 고쳐지는 날이 온다.
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
         conn.claude_accounts_configure(config)
     })
     .await
@@ -425,9 +566,10 @@ async fn claude_account_login_start(
     pool: String,
     account: String,
     reauth: Option<bool>,
+    community: Option<String>,
 ) -> Result<serde_json::Value, String> {
     on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
         conn.claude_account_login_start(&pool, &account, reauth.unwrap_or(false))
     })
     .await
@@ -438,9 +580,10 @@ async fn claude_account_login_submit(
     app: tauri::AppHandle,
     login_id: String,
     code: String,
+    community: Option<String>,
 ) -> Result<serde_json::Value, String> {
     on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
         conn.claude_account_login_submit(&login_id, &code)
     })
     .await
@@ -450,9 +593,10 @@ async fn claude_account_login_submit(
 async fn claude_account_login_cancel(
     app: tauri::AppHandle,
     login_id: String,
+    community: Option<String>,
 ) -> Result<serde_json::Value, String> {
     on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
         conn.claude_account_login_cancel(&login_id)
     })
     .await
@@ -463,9 +607,10 @@ async fn claude_account_remove(
     app: tauri::AppHandle,
     pool: String,
     account: String,
+    community: Option<String>,
 ) -> Result<serde_json::Value, String> {
     on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
         conn.claude_account_remove(&pool, &account)
     })
     .await
@@ -476,9 +621,10 @@ async fn claude_account_open_terminal(
     app: tauri::AppHandle,
     pool: String,
     account: String,
+    community: Option<String>,
 ) -> Result<serde_json::Value, String> {
     on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
         conn.claude_account_open_terminal(&pool, &account)
     })
     .await
@@ -488,9 +634,10 @@ async fn claude_account_open_terminal(
 async fn claude_pool_remove(
     app: tauri::AppHandle,
     pool: String,
+    community: Option<String>,
 ) -> Result<serde_json::Value, String> {
     on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
         conn.claude_pool_remove(&pool)
     })
     .await
@@ -500,15 +647,23 @@ async fn claude_pool_remove(
 //
 // 계정 풀 명령과 같다: 웹뷰는 **계정 이름·로그인 id** 만 넘기고, `codex login` 을 띄우는 것도
 // 파일을 쓰는 것도 데몬이다(`runnerShellScope.test.ts` 가 파라미터를 고정한다).
-// 한도 사용률(2026-09-28). 웹뷰는 아무것도 넘기지 않는다 — CLI 를 띄우고 (실패하면) 토큰을 읽어
-// API 를 부르는 것은 데몬이다.
+// 한도 사용률(2026-09-28). 웹뷰는 이름과 [Refresh usage] 여부(`force`, 2026-10-09)만 넘긴다 — CLI 를
+// 띄우고 (실패하면) 토큰을 읽어 API 를 부르는 것은 데몬이다. 셋 다 빠지면 지금처럼 캐시 값이다.
 #[tauri::command]
 async fn claude_accounts_provider_usage(
     app: tauri::AppHandle,
+    force: Option<bool>,
+    pool: Option<String>,
+    account: Option<String>,
+    community: Option<String>,
 ) -> Result<serde_json::Value, String> {
     on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
-        conn.claude_accounts_provider_usage()
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
+        conn.claude_accounts_provider_usage(
+            force.unwrap_or(false),
+            pool.as_deref(),
+            account.as_deref(),
+        )
     })
     .await
 }
@@ -516,69 +671,30 @@ async fn claude_accounts_provider_usage(
 #[tauri::command]
 async fn codex_accounts_provider_usage(
     app: tauri::AppHandle,
-) -> Result<serde_json::Value, String> {
-    on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
-        conn.codex_accounts_provider_usage()
-    })
-    .await
-}
-
-#[tauri::command]
-async fn codex_accounts_list(
-    app: tauri::AppHandle,
-) -> Result<serde_json::Value, String> {
-    on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
-        conn.codex_accounts_list()
-    })
-    .await
-}
-
-#[tauri::command]
-async fn codex_account_login_start(
-    app: tauri::AppHandle,
-    account: String,
-) -> Result<serde_json::Value, String> {
-    on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
-        conn.codex_account_login_start(&account)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn codex_account_login_cancel(
-    app: tauri::AppHandle,
-    login_id: String,
-) -> Result<serde_json::Value, String> {
-    on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
-        conn.codex_account_login_cancel(&login_id)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn codex_account_remove(
-    app: tauri::AppHandle,
-    account: String,
-) -> Result<serde_json::Value, String> {
-    on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
-        conn.codex_account_remove(&account)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn codex_account_activate(
-    app: tauri::AppHandle,
+    force: Option<bool>,
     account: Option<String>,
+    community: Option<String>,
 ) -> Result<serde_json::Value, String> {
     on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
-        conn.codex_account_activate(account.as_deref())
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
+        conn.codex_accounts_provider_usage(force.unwrap_or(false), account.as_deref())
+    })
+    .await
+}
+
+/// H11b — 하네스 공통 계정 요청 하나. 웹뷰가 넘기는 것은 동사(고정 목록)·하네스 이름·이름들의 표뿐이다 —
+/// 경로·프로그램은 없다. 동사·이름 문법은 `daemon_client::harness_account_request` 가 재고, 나머지는 데몬이 잰다.
+#[tauri::command]
+async fn harness_accounts_request(
+    app: tauri::AppHandle,
+    verb: String,
+    harness: String,
+    payload: Option<serde_json::Value>,
+    community: Option<String>,
+) -> Result<serde_json::Value, String> {
+    on_daemon_pool(app, move |app, state| {
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
+        conn.harness_accounts_request(&verb, &harness, payload)
     })
     .await
 }
@@ -591,9 +707,11 @@ async fn operator_register(
     base_url: String,
     code: String,
     name: Option<String>,
+    community: Option<String>,
 ) -> Result<serde_json::Value, String> {
     on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
+        crate::community_root::check_same_community(&base_url, community.as_deref())?;
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
         conn.operator_register(&base_url, &code, name.as_deref())
     })
     .await
@@ -602,9 +720,10 @@ async fn operator_register(
 #[tauri::command]
 async fn operator_agents_list(
     app: tauri::AppHandle,
+    community: Option<String>,
 ) -> Result<serde_json::Value, String> {
     on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
         conn.operator_agents_list()
     })
     .await
@@ -616,10 +735,29 @@ async fn operator_agent_set(
     base_url: String,
     agent_id: String,
     config: serde_json::Value,
+    community: Option<String>,
 ) -> Result<serde_json::Value, String> {
     on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
+        crate::community_root::check_same_community(&base_url, community.as_deref())?;
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
         conn.operator_agent_set(&base_url, &agent_id, config)
+    })
+    .await
+}
+
+/// API 키 연결 설정(provider lane). 사람이 실행 탭에서 [저장]·[지우고 저장]을 누를 때만 부른다(security n2).
+#[tauri::command]
+async fn operator_agent_provider_lane_set(
+    app: tauri::AppHandle,
+    base_url: String,
+    agent_id: String,
+    lane: serde_json::Value,
+    community: Option<String>,
+) -> Result<serde_json::Value, String> {
+    on_daemon_pool(app, move |app, state| {
+        crate::community_root::check_same_community(&base_url, community.as_deref())?;
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
+        conn.operator_agent_provider_lane_set(&base_url, &agent_id, lane)
     })
     .await
 }
@@ -629,9 +767,11 @@ async fn operator_agent_remove(
     app: tauri::AppHandle,
     base_url: String,
     agent_id: String,
+    community: Option<String>,
 ) -> Result<serde_json::Value, String> {
     on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
+        crate::community_root::check_same_community(&base_url, community.as_deref())?;
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
         conn.operator_agent_remove(&base_url, &agent_id)
     })
     .await
@@ -640,9 +780,10 @@ async fn operator_agent_remove(
 #[tauri::command]
 async fn operator_mcp_list(
     app: tauri::AppHandle,
+    community: Option<String>,
 ) -> Result<serde_json::Value, String> {
     on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
         conn.operator_mcp_list()
     })
     .await
@@ -653,10 +794,40 @@ async fn operator_mcp_set(
     app: tauri::AppHandle,
     name: String,
     definition: serde_json::Value,
+    community: Option<String>,
 ) -> Result<serde_json::Value, String> {
     on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
         conn.operator_mcp_set(&name, definition)
+    })
+    .await
+}
+
+/// stdio MCP 정의를 넣는다. 그 명령은 에이전트 턴이 그대로 실행하므로, 웹뷰의 말만으로는 넣지 않는다 — 여기 Rust 가
+/// 띄우는 OS 확인창에서 사람이 그 명령을 보고 허락해야 소켓으로 나간다(`mcp_stdio_confirm.rs`). 거절은 오류가 아니라
+/// `{ declined: true }` 다. `operator_mcp_set` 은 여전히 stdio 를 못 싣는다.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn operator_mcp_set_stdio(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    name: String,
+    command: String,
+    args: Vec<String>,
+    env: std::collections::BTreeMap<String, String>,
+    keep_env: Vec<String>,
+    locale: String,
+    community: Option<String>,
+) -> Result<serde_json::Value, String> {
+    mcp_stdio_confirm::ensure_main_window(webview.label())?;
+    let request = mcp_stdio_confirm::StdioRequest { name, command, args, env, keep_env };
+    mcp_stdio_confirm::check(&request)?;
+    on_daemon_pool(app, move |app, state| {
+        if !mcp_stdio_confirm::ask_human(app, &request, &locale)? {
+            return Ok(serde_json::json!({ "declined": true }));
+        }
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
+        conn.operator_mcp_set_stdio(&request)
     })
     .await
 }
@@ -665,10 +836,102 @@ async fn operator_mcp_set(
 async fn operator_mcp_remove(
     app: tauri::AppHandle,
     name: String,
+    community: Option<String>,
 ) -> Result<serde_json::Value, String> {
     on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
         conn.operator_mcp_remove(&name)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn operator_merge_get(
+    app: tauri::AppHandle,
+    community: Option<String>,
+) -> Result<serde_json::Value, String> {
+    on_daemon_pool(app, move |app, state| {
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
+        conn.operator_merge_get()
+    })
+    .await
+}
+
+#[tauri::command]
+async fn workspace_cleanup_get(app: tauri::AppHandle, community: Option<String>) -> Result<serde_json::Value, String> {
+    on_daemon_pool(app, move |app, state| {
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
+        conn.workspace_cleanup_get()
+    })
+    .await
+}
+
+#[tauri::command]
+async fn workspace_cleanup_settings_set(
+    app: tauri::AppHandle,
+    enabled: Option<bool>,
+    grace_days: Option<u32>,
+    community: Option<String>,
+) -> Result<serde_json::Value, String> {
+    on_daemon_pool(app, move |app, state| {
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
+        conn.workspace_cleanup_settings_set(enabled, grace_days)
+    })
+    .await
+}
+
+/// 보존·되돌리기·삭제 예정에 넣기. 경로가 원장에 있는지·동작 이름은 오퍼레이터가 검사한다.
+#[tauri::command]
+async fn workspace_cleanup_act(
+    app: tauri::AppHandle,
+    path: String,
+    action: String,
+    by: String,
+    community: Option<String>,
+) -> Result<serde_json::Value, String> {
+    on_daemon_pool(app, move |app, state| {
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
+        conn.workspace_cleanup_act(&path, &action, &by)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn workspace_cleanup_sweep(app: tauri::AppHandle, community: Option<String>) -> Result<serde_json::Value, String> {
+    on_daemon_pool(app, move |app, state| {
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
+        conn.workspace_cleanup_sweep()
+    })
+    .await
+}
+
+/// 머지 래퍼의 gh 계정을 고른다 — `gh_user` 가 None 이면 지운다. `scope` 가 있으면 그 권한 줄의 계정이고(스레드
+/// e085b6a7), `migrate` 가 있으면 옛 기기 기본값을 그 줄들에 한 번 복사한다. 검사는 오퍼레이터가 한다(security C7).
+#[tauri::command]
+async fn operator_merge_set(
+    app: tauri::AppHandle,
+    gh_user: Option<String>,
+    scope: Option<String>,
+    migrate: Option<Vec<String>>,
+    community: Option<String>,
+) -> Result<serde_json::Value, String> {
+    on_daemon_pool(app, move |app, state| {
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
+        conn.operator_merge_set(gh_user.as_deref(), scope.as_deref(), migrate.as_deref())
+    })
+    .await
+}
+
+/// 머지 권한 줄마다 그 계정이 닿는지 — 웹뷰가 주는 것은 범위 문자열뿐이고 모양은 오퍼레이터가 다시 잰다.
+#[tauri::command]
+async fn operator_merge_check(
+    app: tauri::AppHandle,
+    scopes: Vec<String>,
+    community: Option<String>,
+) -> Result<serde_json::Value, String> {
+    on_daemon_pool(app, move |app, state| {
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
+        conn.operator_merge_check(&scopes)
     })
     .await
 }
@@ -679,6 +942,7 @@ async fn operator_mcp_auth(
     app: tauri::AppHandle,
     action: String,
     name: String,
+    community: Option<String>,
 ) -> Result<serde_json::Value, String> {
     on_daemon_pool(app, move |app, state| {
         let method = match action.as_str() {
@@ -687,7 +951,7 @@ async fn operator_mcp_auth(
             "forget" => "operatorMcpAuthForget",
             _ => return Err(format!("알 수 없는 MCP 인증 동작: {action}")),
         };
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
         conn.operator_mcp_auth(method, &name)
     })
     .await
@@ -698,9 +962,10 @@ async fn claude_account_move(
     app: tauri::AppHandle,
     account: String,
     to_pool: String,
+    community: Option<String>,
 ) -> Result<serde_json::Value, String> {
     on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
         conn.claude_account_move(&account, &to_pool)
     })
     .await
@@ -724,12 +989,13 @@ async fn daemon_spawn_runner(
     harkroom_url: String,
     path: String,
     agent_version: Option<String>,
+    community: Option<String>,
 ) -> Result<daemon_client::SpawnRunnerResult, String> {
     on_daemon_pool(app, move |app, state| {
         // **여기서 배치를 손보지 않는다**(`#433` — 위의 큰 주석). `node-pty` 를 찾는 것은
         // 러너 자신의 일이 됐고(`nodePtyLoader.ts`), 그래서 이 커맨드는 daemon 을 확보해
         // 러너를 띄우라고 말하는 것만 한다. 번들에 쓰는 자리가 없어야 서명·공증이 성립한다.
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state)?;
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
 
         let mut env = HashMap::new();
         env.insert("HARKROOM_PAT".to_string(), harkroom_pat);
@@ -763,9 +1029,10 @@ async fn daemon_kill_runner(
     app: tauri::AppHandle,
     agent_id: String,
     incarnation_id: Option<String>,
+    community: Option<String>,
 ) -> Result<(), String> {
     on_daemon_pool(app, move |app, state| {
-        let (conn, _) = daemon_client::ensure_daemon(app, state)?;
+        let (conn, _) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
         conn.kill_runner(&agent_id, incarnation_id.as_deref())
     })
     .await
@@ -787,10 +1054,11 @@ async fn daemon_kill_runner(
 #[tauri::command]
 async fn daemon_list_runners(
     app: tauri::AppHandle,
+    community: Option<String>,
 ) -> Result<serde_json::Value, String> {
     on_daemon_pool(app, move |app, state| {
         let paths = daemon_client::resolve_endpoint_paths(app)?;
-        let (conn, kind) = daemon_client::ensure_daemon(app, state)?;
+        let (conn, kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
         let runners = conn.list_runners()?;
         Ok(serde_json::json!({
             "daemonPid": conn.daemon_pid,
@@ -803,8 +1071,92 @@ async fn daemon_list_runners(
     .await
 }
 
+/// 미리보기 패널(#1069)이 iframe 에 넣으려는 **서명 URL 하나**를 내비게이션 훅에 한 번 허용해 둔다(A′).
+/// 판정·수명·한 번은 `external_link::PreviewAllowance` 가 지킨다. **main 웹뷰에서만** 받는다 — 다른 웹뷰가 생겨도
+/// 그쪽이 앱 화면에 이동 허용을 꽂을 수 없게(capabilities 도 main 뿐이다).
+#[tauri::command]
+fn allow_preview_once(
+    webview: tauri::Webview,
+    state: tauri::State<'_, external_link::PreviewAllowance>,
+    url: String,
+) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err("allow_preview_once is only for the main webview".into());
+    }
+    state
+        .allow(&url, std::time::Instant::now())
+        .map_err(|e| e.to_string())
+}
+
+/// 첨부 저장 ① — **받기 전에** 저장 창을 띄운다(2026-10-23, 소유자 결정 92bf2dea D2 — `attachment_save.rs` 머리 주석).
+///
+/// 웹뷰가 넘기는 것은 이름 **제안** 문자열 하나다. 경로는 사람이 저장 창에서 고르고 Rust 표에만 남는다.
+/// 돌려주는 것은 표(token)·고른 이름·폴더 이름뿐이다. 취소하면 `None` — 그러면 바이트를 받지도 않는다.
+/// 저장 창이 닫힐 때까지 기다리므로 블로킹 풀에서 돈다(메인 스레드에서 기다리면 창 자신이 굳는다).
+#[tauri::command]
+async fn pick_save_target(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    filename: String,
+) -> Result<Option<attachment_save::Picked>, String> {
+    attachment_save::ensure_app_window(webview.label())?;
+    tauri::async_runtime::spawn_blocking(move || attachment_save::pick_with_dialog(&app, &filename))
+        .await
+        .map_err(|e| format!("저장 창 스레드가 끊겼다: {e}"))?
+}
+
+/// 첨부 저장 ② — ①에서 받은 표의 자리에 바이트를 쓴다. 표마다 **한 번만** 쓴다.
+///
+/// 바이트는 raw 본문(`InvokeBody::Raw`), 표는 헤더(`x-harkroom-save-token`)다 — JSON 숫자 배열로 받으면 수 MB
+/// 첨부가 수십 MB JSON 이 된다. 웹뷰는 경로를 줄 자리가 없다.
+/// 디스크 쓰기는 블로킹 풀에서 한다 — 동기 명령은 메인 스레드에서 돌아 큰 파일을 쓰는 동안 창이 굳는다.
+#[tauri::command]
+async fn write_saved_attachment(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    attachment_save::ensure_app_window(webview.label())?;
+    let token = request
+        .headers()
+        .get(attachment_save::TOKEN_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .ok_or_else(|| "저장 표가 없다".to_string())?;
+    let bytes = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
+        tauri::ipc::InvokeBody::Json(_) => return Err("저장할 바이트는 raw 본문으로 보내야 한다".into()),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<attachment_save::SavedFiles>();
+        attachment_save::write(&state, token, &bytes)
+    })
+    .await
+    .map_err(|e| format!("저장 스레드가 끊겼다: {e}"))?
+}
+
+/// 방금 저장한 파일을 Finder 에서 집어 보여 준다. 웹뷰는 **쓴 표**만 줄 수 있다 — 경로를 줄 자리가 없다.
+#[tauri::command]
+fn reveal_saved_attachment(
+    webview: tauri::Webview,
+    state: tauri::State<'_, attachment_save::SavedFiles>,
+    token: u64,
+) -> Result<(), String> {
+    attachment_save::ensure_app_window(webview.label())?;
+    attachment_save::reveal(&state, token)
+}
+
 fn main() {
-    tauri::Builder::default()
+    // 전체 디스크 접근 확인용으로 띄워진 프로세스면 확인만 하고 끝난다(`fda_probe.rs`).
+    fda_probe::exit_if_probe_child();
+    let builder = tauri::Builder::default();
+    // 맥이 아닌 OS: 앱을 한 번 더 실행하면 새로 띄우지 않고 기존 창을 앞으로(L1a-2, D2 시안 7번).
+    // 트레이를 못 띄운 환경에서 숨긴/최소화한 창을 다시 여는 마지막 길이기도 하다. 맨 처음 등록해야 한다(플러그인 문서).
+    // macOS 는 LaunchServices 가 이미 한 벌만 띄우고 Dock `Reopen` 이 창을 연다 — 바꾸지 않는다.
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| app_windows::show_main(app)));
+    builder
+        .manage(tray::TrayState::default())
         // 알림 표면. **발신은 `notification::notification_send` 가 한다** — 이 플러그인의
         // 데스크탑 구현은 클릭을 알려줄 수 없어서다(`src/notification.rs` 머리 주석).
         // 플러그인은 macOS 밖의 발신 경로로 남는다.
@@ -823,14 +1175,82 @@ fn main() {
         // 돌고 있는 것이 갈린다.
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        // 첨부 저장 창. Rust 의 `attachment_save::pick_with_dialog` 만 쓴다 — `dialog:*` 권한을 열지 않는다.
+        .plugin(tauri_plugin_dialog::init())
+        // 메인·새 창의 위치·크기 저장과 복원(`app_windows::window_state_plugin`). 창 이동·크기·닫기·종료 때 적는다.
+        .plugin(app_windows::window_state_plugin())
+        .manage(attachment_save::SavedFiles::default())
+        // 채널(Stable/Ludicrous)을 고르는 확인·설치. 엔드포인트는 JS 가 못 바꿔서 Rust 명령이다(`update_channel.rs`).
+        .manage(update_channel::PendingUpdate::default())
         .manage(daemon_client::DaemonState::new())
         // 알림 클릭을 받는 델리게이트를 세운다(`notification::install`). **기동 때 한 번**
         // 이어야 한다 — 첫 알림을 보낼 때 세우면 그 알림의 클릭을 놓칠 수 있다.
         .setup(|app| {
+            // 메인 창은 설정이 아니라 여기서 세운다 — 채널·스레드 새 창 문(`app_windows`)을
+            // 빌더에 걸어야 해서다.
+            app_windows::build_main(app)?;
+            // 트레이 상주(맥이 아닌 OS 만, `tray.rs`). 실패해도 앱은 뜬다 — 그때 닫기는 최소화다.
+            #[cfg(not(target_os = "macos"))]
+            tray::install(app.handle());
             notification::install(app.handle());
+            pinch_zoom::install(app.handle());
+            update_channel::spawn_probe(app.handle());
+            // 격리 C 옮기기(P7): 커뮤니티마다 모드로 처음 뜨면 옛 자리 커뮤니티를 색인에 `legacy` 로 적는다(이동 0).
+            // 실패해도 앱은 뜬다 — 그때는 옛 자리를 몰라 새 뿌리를 쓴다. 끄는 스위치(`=0`)는 Node 오퍼레이터와 함께 걷었다(P2).
+            if let Ok(dir) = tauri::Manager::path(app).app_data_dir() {
+                let root = daemon_client::app_data_root(&dir);
+                // 색인이 아직 없으면(옛 단일 Node 오퍼레이터를 쓰던 판에서 올라옴) 그 자리에 떠 있던 오퍼레이터를 먼저 내린다 —
+                // 색인을 고치기 전에 자리를 읽는다.
+                for line in daemon_client::retire_operators_at(&community_root::roots_to_retire_on_switch(&root), &daemon_client::my_bundle_operators()) {
+                    eprintln!("harkroom: {line}");
+                    daemon_client::log_line(&line);
+                }
+                let res = community_root::adopt_legacy(&root, &tauri::Manager::path(app).home_dir().unwrap_or_default()).map(|k| k.map(|k| format!("옛 자리를 legacy 칸으로 적었다: {k}")));
+                match res {
+                    Ok(Some(line)) => eprintln!("harkroom: {line}"),
+                    Ok(None) => {}
+                    Err(e) => eprintln!("harkroom: 오퍼레이터 색인 옮기기 실패 — {e}"),
+                }
+            }
+            // 기동 확인(`scripts/launch-smoke.sh`)이 "setup 을 지났다"를 읽는 표지. 켜지 않으면 아무것도 안 한다.
+            if std::env::var_os("HARKROOM_LAUNCH_SMOKE").is_some() {
+                eprintln!("harkroom-launch-smoke: login_item raw_status={:?}", login_item::raw_status());
+                #[cfg(target_os = "linux")]
+                eprintln!("harkroom-launch-smoke: {}", login_item::smoke_line());
+                eprintln!("harkroom-launch-smoke: setup done");
+            }
             Ok(())
         })
+        // 맥에서 메인 창 X·⌘W 는 창만 숨긴다 — 앱·러너·연결·알림은 계속 돈다(`app_windows::hides_on_close`).
+        // Dock 아이콘을 누르면 아래 `run` 의 `Reopen` 이 다시 띄운다. ⌘Q·업데이트 재시작은 이 이벤트를 거치지 않는다.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if app_windows::hides_on_close(window.label()) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else if app_windows::is_main_off_mac(window.label()) {
+                    // 맥이 아닌 OS 의 메인 창(D2 시안): 트레이에 남기 · 트레이 없음이면 최소화 · 설정 「종료」면 종료 길.
+                    let app = window.app_handle();
+                    match tray::current_close_action(app) {
+                        tray::CloseAction::Hide => {
+                            api.prevent_close();
+                            let _ = window.hide();
+                            tray::first_close_notice(app);
+                        }
+                        tray::CloseAction::Minimize => {
+                            api.prevent_close();
+                            let _ = window.minimize();
+                        }
+                        tray::CloseAction::Quit => {
+                            api.prevent_close();
+                            tray::request_quit(app);
+                        }
+                    }
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
+            allow_preview_once,
             secret_get,
             secret_set,
             secret_delete,
@@ -840,7 +1260,26 @@ fn main() {
             login_path,
             notification::notification_send,
             app_version,
+            fda_status,
+            fda_open_settings,
+            fda_reveal_app,
+            login_item_status,
+            login_item_set,
+            login_item_open_settings,
+            operator_cli_path,
+            update_channel::app_update_check,
+            update_channel::app_update_install,
+            concealed_clipboard::clipboard_write_concealed,
+            scroll_sync::scroll_sync_read,
+            scroll_sync::scroll_sync_log,
+            pick_save_target,
+            write_saved_attachment,
+            reveal_saved_attachment,
             claude_accounts_list,
+            operator_server_link_get,
+            operator_local_access,
+            operator_server_link_retry_now,
+            operator_relay_resync,
             claude_accounts_configure,
             claude_account_login_start,
             claude_account_login_submit,
@@ -851,22 +1290,40 @@ fn main() {
             claude_account_move,
             claude_accounts_provider_usage,
             codex_accounts_provider_usage,
-            codex_accounts_list,
-            codex_account_login_start,
-            codex_account_login_cancel,
-            codex_account_remove,
-            codex_account_activate,
+            harness_accounts_request,
             operator_register,
             operator_agents_list,
             operator_agent_set,
+            operator_agent_provider_lane_set,
             operator_mcp_list,
             operator_mcp_set,
+            operator_mcp_set_stdio,
             operator_mcp_remove,
+            operator_merge_get,
+            operator_merge_set,
+            operator_merge_check,
+            workspace_cleanup_get,
+            workspace_cleanup_settings_set,
+            workspace_cleanup_act,
+            workspace_cleanup_sweep,
             operator_mcp_auth,
             operator_agent_remove,
+            tray::tray_attach,
+            tray::tray_update,
+            tray::app_quit,
+            tray::tray_detach,
+            tray::tray_quit_ack,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Harkroom");
+        .build(tauri::generate_context!())
+        .expect("error while building Harkroom")
+        .run(|_app, event| match event {
+            // 복구 키를 복사하고 60초가 지나기 전에 앱을 끄면 비우기 스레드가 함께 죽는다 — 끝나기 전에 한 번 비운다.
+            tauri::RunEvent::Exit => concealed_clipboard::clear_on_exit(),
+            // Dock 아이콘 클릭. X 로 숨긴 메인 창을 다시 띄운다 — 새 창만 떠 있어도 메인을 앞으로 가져온다.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => app_windows::show_main(_app),
+            _ => {}
+        });
 }
 
 #[cfg(all(test, unix))]
@@ -877,7 +1334,7 @@ mod tests {
     //! 앱 프로세스 그룹 그대로였고, `kill -TERM -<그 그룹>` 한 번에 러너 전부가 죽었다.
     //! `setsid` 가 빠지면 이 테스트가 그 회귀를 그대로 재현한다 — "되돌려 RED" 절차가
     //! 확인하는 것이 정확히 이것이다.
-    use super::{detached_command, RUNNER_SIDECAR_NAME};
+    use super::detached_command;
     use std::process::Stdio;
     use std::{thread, time::Duration};
 
@@ -925,91 +1382,5 @@ mod tests {
 
         let _ = child.kill();
         let _ = child.wait();
-    }
-
-    // -----------------------------------------------------------------------
-    // `#433` 회귀선 — **실행 위치**에서 `node-pty` 가 해석되는지를 잰다.
-    //
-    // `#431` 1단계가 이 결함을 놓친 이유가 "빌드 위치(`src-tauri/binaries/`)에서만
-    // 확인했다"이기 때문이다(이슈 본문 "왜 테스트가 못 잡았나" 참고). 그래서 이 테스트는
-    // **앱이 실제로 사이드카를 찾는 그 자리** — `cargo build`/`cargo test` 가 공유하는
-    // `target/<profile>/`(`sidecar_path()`가 `current_exe()`의 부모로 계산하는 것과 같은
-    // 디렉터리) — 에서 사이드카를 직접 spawn 해 `node-pty` 로딩이 성공하는지 확인한다.
-    // -----------------------------------------------------------------------
-
-    /// `cargo test` 가 만드는 테스트 바이너리는 `target/<profile>/deps/` 에 있어 그 부모를
-    /// 그대로 쓸 수 없다 — 대신 `CARGO_MANIFEST_DIR`(이 크레이트 루트) 기준으로 `target/`
-    /// 다음에 프로파일 이름을 붙인다. `cargo test`/`cargo build` 는 기본적으로 `debug`
-    /// 프로파일을 쓰고, 이 회귀선이 재려는 자리도 정확히 그 프로파일의 `target/debug/`다
-    /// (실물 확인 절차의 `target/debug/harkroom-runner` 와 같은 자리).
-    fn target_debug_dir() -> std::path::PathBuf {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join("debug")
-    }
-
-    #[test]
-    fn 사이드카_실행_위치에서_node_pty_가_해석된다() {
-        let dir = target_debug_dir();
-        let program = dir.join(RUNNER_SIDECAR_NAME);
-
-        // `build:sidecar` + `cargo build` 를 아직 안 돌렸으면 이 자리에 사이드카가 없다 —
-        // 이 테스트가 재려는 것은 "배치가 맞으면 통과"이지 "빌드를 대신 해준다"가 아니므로,
-        // 그 경우는 실패 대신 사람이 알아볼 수 있는 이유로 건너뛴다(CI 는 `build:sidecar` 를
-        // cargo 전에 반드시 돌리므로 정상 경로에서는 항상 존재한다).
-        if !program.is_file() {
-            eprintln!(
-                "건너뜀: 사이드카가 `{}` 에 없다 — 먼저 `pnpm --filter @harkroom/desktop build:sidecar` \
-                 와 `cargo build` 를 돌려라",
-                program.display()
-            );
-            return;
-        }
-
-        // **되돌려 RED 로 확인한 배치 계약**: 개발 빌드에서는 `node_modules` 가 사이드카와
-        // 같은 디렉터리에 있어야 한다 — 그것이 `nodePtyLoader.ts` 의 **첫 번째 후보**이고,
-        // 개발 빌드에는 `Contents/Resources` 라는 두 번째 후보가 아예 없다. 여기가 비면
-        // 아래 spawn 이 로더의 "node-pty 를 찾지 못했다" 로 죽는다.
-        //
-        // 배포 번들의 두 번째 후보는 이 자리에서 잴 수 없다(`.app` 이 있어야 한다) —
-        // 그쪽은 `test/bundleSignable.test.ts` 와 실물 검증 절차가 맡는다.
-        assert!(
-            dir.join("node_modules").join("node-pty").is_dir(),
-            "`{}` 옆에 `node_modules/node-pty` 가 없다 — `tauri.conf.json` 의 \
-             `bundle.resources` 가 사이드카와 같은 자리로 배치되는지 확인하라",
-            program.display()
-        );
-
-        let child = std::process::Command::new(&program)
-            .env("HARKROOM_PAT", "test-fake-pat")
-            // 접속하지 않는 포트 — node-pty 로딩 이후 단계(서버 접속)에서 무엇이 나든
-            // 이 테스트가 관심 있는 것은 그 전 단계(모듈 해석)뿐이다.
-            .env("HARKROOM_URL", "http://127.0.0.1:1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("사이드카를 못 띄웠다");
-
-        let output = child
-            .wait_with_output()
-            .expect("사이드카 종료를 기다리지 못했다");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        // **무엇을 찾는지가 바뀌었다.** 예전에는 정적 `import` 가 실패해
-        // `ERR_MODULE_NOT_FOUND` 가 났다. 지금은 러너가 `createRequire` 로 직접 해석하므로
-        // (`nodePtyLoader.ts`) 그 오류 코드는 **영영 안 난다** — 그것만 계속 보고 있으면 이
-        // 회귀선은 배치가 깨져도 초록으로 남는다. 그래서 **로더 자신이 던지는 문구**를 잰다.
-        //
-        // `ERR_MODULE_NOT_FOUND` 도 함께 본다: 누군가 정적 `import pty from 'node-pty'` 로
-        // 되돌리면 배포 번들에서 그 오류가 되살아나고, 그것도 이 회귀선이 잡아야 하는 결함이다.
-        assert!(
-            !stderr.contains("node-pty 를 찾지 못했다") && !stderr.contains("ERR_MODULE_NOT_FOUND"),
-            "사이드카가 실행 위치(`{}`)에서 `node-pty` 를 못 찾았다 — Tauri 는 \
-             `externalBin` 파일 하나만 복사하고 옆의 `node_modules` 는 안 가져간다(#433). \
-             stderr:\n{}",
-            program.display(),
-            stderr,
-        );
     }
 }

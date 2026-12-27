@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useHostDocument } from '../lib/hostDocument';
 
 /** 열려 있는 오버레이의 순서. 맨 뒤가 가장 나중에 열린 것이다. */
 const STACK: object[] = [];
@@ -38,10 +39,12 @@ const STACK: object[] = [];
  * 연 자리는 **첫 렌더에서** 잡는다. effect 에서 잡으면 늦다 — 자식의 effect 가 먼저 돌아서
  * (예: `ConfirmDialog` 가 취소 버튼에 포커스) 그때의 활성 요소는 이미 겹창 안이다.
  */
-export function Overlay({ label, onClose, children, className = 'w-[42rem]', align = 'start' }: {
+export function Overlay({ label, onClose, onOutside = onClose, children, className = 'w-[42rem]', align = 'start' }: {
   /** 접근성 이름. `role="dialog"` 에는 이름이 있어야 스크린리더가 무엇이 열렸는지 말한다. */
   label: string;
   onClose: () => void;
+  /** 바깥(스크림)을 눌렀을 때. 기본은 `onClose` — 적던 것을 잃을 창만 따로 정한다. */
+  onOutside?: () => void;
   children: ReactNode;
   /** 패널 폭 등 자리별 차이. 스크림·모서리·배경은 공통이다. */
   className?: string;
@@ -55,6 +58,8 @@ export function Overlay({ label, onClose, children, className = 'w-[42rem]', ali
    */
   align?: 'start' | 'center';
 }) {
+  // 새 창 안이면 그 창의 문서를 듣는다(`lib/hostDocument`).
+  const hostDoc = useHostDocument();
   /**
    * **스택의 맨 위만 Esc·Tab 을 받는다.** `preventDefault` 로는 안 된다 — 같은 대상에 걸린
    * 형제 리스너는 그것과 무관하게 전부 돌기 때문이다(실측). 그래서 열린 순서를 모듈
@@ -65,19 +70,19 @@ export function Overlay({ label, onClose, children, className = 'w-[42rem]', ali
    */
   const [token] = useState(() => ({}));
   // 연 자리. 첫 렌더에서 잡는다(머리말 "모달이다" 3).
-  const [opener] = useState<Element | null>(() => (typeof document === 'undefined' ? null : document.activeElement));
+  const [opener] = useState<Element | null>(() => (typeof document === 'undefined' ? null : hostDoc.activeElement));
   const panelRef = useRef<HTMLDivElement>(null);
   const isTop = (): boolean => STACK[STACK.length - 1] === token;
 
   useEffect(() => {
     STACK.push(token);
     const panel = panelRef.current;
-    if (panel && !panel.contains(document.activeElement)) panel.focus();
+    if (panel && !panel.contains(hostDoc.activeElement)) panel.focus();
 
     const onTab = (e: KeyboardEvent): void => {
       if (e.key !== 'Tab' || !isTop() || !panel) return;
       const items = focusables(panel);
-      const active = document.activeElement;
+      const active = hostDoc.activeElement;
       if (items.length === 0) {
         e.preventDefault();
         panel.focus();
@@ -94,9 +99,9 @@ export function Overlay({ label, onClose, children, className = 'w-[42rem]', ali
         first.focus();
       }
     };
-    document.addEventListener('keydown', onTab);
+    hostDoc.addEventListener('keydown', onTab);
     return () => {
-      document.removeEventListener('keydown', onTab);
+      hostDoc.removeEventListener('keydown', onTab);
       const i = STACK.indexOf(token);
       if (i >= 0) STACK.splice(i, 1);
       // 연 자리가 아직 문서에 있을 때만 돌려준다 — 지워진 행으로 보내면 포커스가 허공에 뜬다.
@@ -113,8 +118,8 @@ export function Overlay({ label, onClose, children, className = 'w-[42rem]', ali
       e.preventDefault();
       onClose();
     };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    hostDoc.addEventListener('keydown', onKey);
+    return () => hostDoc.removeEventListener('keydown', onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onClose]);
 
@@ -122,7 +127,7 @@ export function Overlay({ label, onClose, children, className = 'w-[42rem]', ali
     <div
       className={`fixed inset-0 z-40 flex justify-center bg-black/60 p-8
                   ${align === 'center' ? 'items-center' : 'items-start'}`}
-      onClick={onClose}
+      onClick={onOutside}
     >
       <div
         ref={panelRef}
@@ -135,7 +140,7 @@ export function Overlay({ label, onClose, children, className = 'w-[42rem]', ali
         // 크기를 안 적는다 — 겹창도 앱 기본값(본문단 13px)을 그대로 물려받는다.
         // 여기 14px 을 박아 두면 겹창 안만 한 단 큰 화면이 되고, 그것이 이 저장소가
         // 어휘를 둘로 갈랐던 방식이다.
-        className={`flex max-h-full flex-col overflow-hidden rounded-lg border border-border
+        className={`flex max-h-full flex-col overflow-hidden rounded-card border border-border
                     bg-surface-raised text-fg outline-none ${className}`}
         // 패널 안의 클릭이 스크림까지 올라가면 무엇을 눌러도 닫힌다.
         onClick={(e) => e.stopPropagation()}

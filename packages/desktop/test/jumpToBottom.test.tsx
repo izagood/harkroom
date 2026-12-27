@@ -1,7 +1,7 @@
 /**
  * **위쪽을 읽는 중에는 화면을 끌어내리지 않는다.**
  *
- * 보고(jaebin, 2026-09-09): "Remove from channel 같은 버튼을 누르면 채팅 보는 화면이
+ * 보고(alice, 2026-09-09): "Remove from channel 같은 버튼을 누르면 채팅 보는 화면이
  * 제일 밑으로 내려가 내가 보고 있던 곳에서 확 이동한다. 새로운 채팅이 생길 때도 마찬가지다."
  *
  * 원인은 `ChannelPane` 의 한 줄이었다 — `roots.length` 가 바뀌면 **조건 없이** 바닥 표식으로
@@ -92,10 +92,35 @@ describe('아래로 내려가기', () => {
     const scrollIntoView = spyScroll();
     arrive('u2');
 
-    await waitFor(() => expect(screen.getByTestId('channel-jump-to-bottom')).toBeTruthy());
+    // 버튼과 그 수는 한 렌더에 같이 서지 않을 수 있다(느린 CI 에서 버튼만 먼저 보여 흔들림 1회) — 수와 이름표까지 기다린다.
+    await waitFor(() => {
+      expect(screen.getByTestId('channel-jump-to-bottom')).toBeTruthy();
+      // 남의 새 줄은 수로 단다 — 스레드 알약과 같은 부품(2026-10-29).
+      expect(screen.getByText('새 글 1')).toBeTruthy();
+      expect(screen.getByTestId('channel-jump-to-bottom').getAttribute('aria-label')).toBe('최신 글로 이동, 새 글 1개');
+    });
     // **이것이 이슈의 핵심이다** — 줄이 늘었다고 화면이 움직여서는 안 된다.
     expect(scrollIntoView).not.toHaveBeenCalled();
-    expect(screen.getByText('아래로 내려가기')).toBeTruthy();
+  });
+
+  it('진행·깨움 줄은 새 글로 세지 않는다', async () => {
+    render(<ChannelPane />);
+    lookUp(screen.getByTestId('channel-scroll'));
+    useAppStore.getState().set({ messages: { c1: [
+      msg('m1', 'c1', 1, '옛날 이야기', 'u2'),
+      msg('m2', 'c1', 2, '진행', 'u2', { kind: 'progress' }),
+      msg('m3', 'c1', 3, '깨움', 'u2', { kind: 'wake' }),
+      msg('m4', 'c1', 4, '진짜 글', 'u2'),
+    ] } });
+    await waitFor(() => expect(screen.getByText('새 글 1')).toBeTruthy());
+  });
+
+  it('내 이름의 글(다른 기기·자동화)은 세지 않는다 — 버튼은 기본 문구다', async () => {
+    render(<ChannelPane />);
+    lookUp(screen.getByTestId('channel-scroll'));
+    arrive('u1');
+    await waitFor(() => expect(screen.getByTestId('channel-jump-to-bottom')).toBeTruthy());
+    expect(screen.getByText('최신 글')).toBeTruthy();
   });
 
   it('버튼을 누를 때 비로소 내려가고, 버튼은 사라진다', async () => {
@@ -123,11 +148,14 @@ describe('아래로 내려가기', () => {
     expect(screen.queryByTestId('channel-jump-to-bottom')).toBeNull();
   });
 
-  it('내가 쓴 것은 위를 보고 있어도 따라 내려간다', async () => {
+  it('내가 작성칸에서 보낸 것은 위를 보고 있어도 따라 내려간다', async () => {
     render(<ChannelPane />);
     lookUp(screen.getByTestId('channel-scroll'));
 
     const scrollIntoView = spyScroll();
+    // 작성칸에서 보낸 글은 컨트롤러가 응답 id 를 적어 둔다(`lib/ownSends.ts`, #1191 후속 d3) — 내 이름만으로는
+    // 따라가지 않는다(자동화·다른 기기, `followOwnSendsOnly.test.tsx`).
+    useAppStore.getState().set({ ownSendIds: { m2: true } });
     arrive('u1');
 
     await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());

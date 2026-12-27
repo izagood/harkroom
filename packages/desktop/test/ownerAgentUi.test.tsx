@@ -21,7 +21,6 @@ const agent = (handle: string, extra: Partial<AgentView> = {}): AgentView => ({
   id: `id-${handle}`, handle, displayName: handle, kind: 'agent', isAdmin: false, role: 'member', assignment: null, invokeScope: 'community', credentialScope: 'none', invokers: [], delegates: [], mcpServers: [],
   instructions: '', harness: 'claude-code', model: null, effort: null, workingDir: null,
   mentionPermission: 'auto', ownerAccountId: null, disabled: false, deleted: false, runnerVersion: null,
-  claudeLane: null,
   stopRequestedAt: null, stopAckedAt: null, lastTurnAt: null,
   status: 'available', statusText: null, avatarAttachmentId: null, ...extra,
 });
@@ -38,7 +37,6 @@ const fakeController = (overrides: Record<string, unknown> = {}) => {
     deleteAgentMemory: vi.fn(async (): Promise<void> => undefined),
     updateAgent: vi.fn(async (_id: string, _patch: Partial<AgentConfig>) => MINE),
     revokePat: vi.fn(async () => ({ revoked: 1 })),
-    mintPat: vi.fn(async () => 'murp_new'),
     // admin 전용 라우트다 — 소유자에게는 403 이 나는 것이 정상이고, 화면은 그것을
     // 오류로 그리지 않아야 한다.
     agentDefaults: vi.fn(async () => { throw new Error('forbidden'); }),
@@ -58,7 +56,7 @@ const openAsOwner = async (overrides: Record<string, unknown> = {}) => {
   render(<AgentsSettings />);
   await screen.findByTestId('agent-card-mybot');
   fireEvent.click(screen.getByTestId('agent-card-mybot'));
-  await screen.findByLabelText('Working directory');
+  await screen.findByLabelText('작업 폴더');
   return c;
 };
 
@@ -76,37 +74,37 @@ describe('소유자의 에이전트 설정 화면 (#299)', () => {
     // 절이 그려지는 것만으로는 모자란다 — 그리기만 하고 조회가 안 나가면 영영 비어 있다.
     // (실측 결함: 소유자 판정을 `useState` 에 담고 같은 `pick` 안에서 읽어, 첫 선택에서
     //  두 조회가 모두 갱신 전 값을 보고 그냥 돌아왔다.)
-    expect(screen.getByText('PAT (Personal Access Token)')).toBeTruthy();
-    expect(screen.getByText('기억 (memory)')).toBeTruthy();
+    expect(await screen.findByTestId('memory-stats')).toBeTruthy();
     await waitFor(() => expect(c.listPats).toHaveBeenCalledWith('id-mybot'));
     await waitFor(() => expect(c.agentMemory).toHaveBeenCalledWith('id-mybot'));
     await screen.findByText('기억 한 줄');
     await screen.findByText('runner');
+    // 옛 러너 토큰 칸은 살아 있는 토큰이 있을 때만 선다 — 이 픽스처에는 'runner' 가 살아 있다.
+    expect(screen.getByTestId('legacy-pats')).toBeTruthy();
   });
 
   it('5b. 배정도 소유자에게 열린다(스펙 2026-09-20 §3) — 자기 에이전트를 어디서 돌릴지는 소유자가 정한다', async () => {
     await openAsOwner();
-    expect(screen.getByText('어디서 돌리나')).toBeTruthy();
+    expect(screen.getByText('기기')).toBeTruthy();
   });
 
   it('6. admin 전용 컨트롤은 소유자 화면에 **없다**(비활성이 아니라 부재)', async () => {
     await openAsOwner();
 
     // 소유자 지정 select, 비활성화 버튼, 멘션 권한 select — 셋 다 부재여야 한다.
-    expect(screen.queryByLabelText('Owner')).toBeNull();
-    expect(screen.queryByLabelText('Mention permission')).toBeNull();
+    expect(screen.queryByLabelText('소유자')).toBeNull();
+    expect(screen.queryByLabelText('도구 쓰기')).toBeNull();
     expect(screen.queryByLabelText('에이전트 비활성화')).toBeNull();
     expect(screen.queryByLabelText('에이전트 활성화')).toBeNull();
 
     // 값 자체는 읽기 전용으로 보인다 — 숨겨 버리면 소유자는 자기 에이전트가 읽기 전용인지도
     // 모른 채 부른다.
-    expect(screen.getByText(/Mention permission: auto/)).toBeTruthy();
+    expect(screen.getByText(/도구 쓰기: 묻지 않고 모두 허락/)).toBeTruthy();
   });
 
-  it('6b. 소유자에게 열린 필드는 그대로 있다 — 지시문·harness·model·workingDir', async () => {
+  it('6b. 소유자에게 열린 필드는 그대로 있다 — 지시문·model·workingDir', async () => {
     await openAsOwner();
-    expect(screen.getByLabelText('Working directory')).toBeTruthy();
-    expect(screen.getByLabelText('Agent harness')).toBeTruthy();
+    expect(screen.getByLabelText('작업 폴더')).toBeTruthy();
   });
 
   /**
@@ -118,7 +116,7 @@ describe('소유자의 에이전트 설정 화면 (#299)', () => {
   it('소유자의 저장 본문에 admin 전용 키가 실리지 않는다', async () => {
     const c = await openAsOwner();
 
-    fireEvent.change(screen.getByLabelText('Working directory'), { target: { value: '/tmp/x' } });
+    fireEvent.change(screen.getByLabelText('작업 폴더'), { target: { value: '/tmp/x' } });
     fireEvent.click(screen.getByRole('button', { name: '저장' }));
 
     await waitFor(() => expect(c.updateAgent).toHaveBeenCalled());
@@ -130,24 +128,18 @@ describe('소유자의 에이전트 설정 화면 (#299)', () => {
     expect(screen.queryByText('저장하지 못했다')).toBeNull();
   });
 
-  it('087: "다른 에이전트가 고를 수 있는 모델" 은 소유자에게만 선다 — admin 이어도 소유자가 아니면 없다', async () => {
+  it('「다른 에이전트가 고를 수 있는 모델」 칸은 소유자에게도 없다 — 에이전트 자신의 모델·생각 깊이는 남는다', async () => {
+    // 옛 서버는 아직 `pickable` 을 싣는다 — 와도 그리지 않는다.
     const options = vi.fn(async () => ({ harness: 'claude-code', model: null, effort: null, pickable: [{ model: 'opus', efforts: [] }] }));
     await openAsOwner({ agentModelOptions: options });
-    expect(await screen.findByTestId('pickable-row-opus')).toBeTruthy();
-    // 상세의 [저장]과 이름이 겹치지 않는다 — 겹치면 어느 저장인지 모른다.
-    expect(screen.getAllByRole('button', { name: '저장' })).toHaveLength(1);
-    cleanup();
-
-    useAppStore.getState().set({
-      me: acc('u1', 'admin', 'human', true),
-      accounts: { u1: acc('u1', 'admin', 'human', true) },
-    });
-    fakeController({ agentModelOptions: options, agentDefaults: vi.fn(async () => ({ harness: 'claude-code', model: null, effort: null })) });
-    render(<AgentsSettings />);
-    await screen.findByTestId('agent-card-mybot');
-    fireEvent.click(screen.getByTestId('agent-card-mybot'));
-    await screen.findByLabelText('Mention permission');
+    // 같은 묶음의 앞 칸이 섰을 때 본다 — 덜 그려진 화면에서 「없다」가 통과하지 않게.
+    expect(await screen.findByTestId('agent-scope')).toBeTruthy();
+    expect(screen.queryByText('다른 에이전트가 고를 수 있는 모델')).toBeNull();
     expect(screen.queryByTestId('agent-pickable')).toBeNull();
+    fireEvent.click(screen.getByTestId('agent-tab-run'));
+    fireEvent.click(screen.getByRole('button', { name: '이 에이전트만 따로' }));
+    expect(screen.getByLabelText('모델')).toBeTruthy();
+    expect(screen.getByLabelText('생각 깊이')).toBeTruthy();
   });
 
   it('admin 의 저장 본문에는 admin 전용 키가 그대로 실린다', async () => {
@@ -159,8 +151,10 @@ describe('소유자의 에이전트 설정 화면 (#299)', () => {
     render(<AgentsSettings />);
     await screen.findByTestId('agent-card-mybot');
     fireEvent.click(screen.getByTestId('agent-card-mybot'));
-    await screen.findByLabelText('Mention permission');
+    await screen.findByLabelText('도구 쓰기');
 
+    // 저장 바는 바뀐 것이 있을 때만 선다(A3) — 무엇이든 하나 고친다.
+    fireEvent.change(screen.getByLabelText('작업 폴더'), { target: { value: '/tmp/y' } });
     fireEvent.click(screen.getByRole('button', { name: '저장' }));
     await waitFor(() => expect(c.updateAgent).toHaveBeenCalled());
     const patch = (c.updateAgent as ReturnType<typeof vi.fn>).mock.calls[0]![1] as Record<string, unknown>;

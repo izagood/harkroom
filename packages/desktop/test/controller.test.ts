@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { useActiveStore as useAppStore } from '../src/state/communities';
-import { Controller } from '../src/state/controller';
+import { Controller, EVENT_REFETCH_DEBOUNCE_MS } from '../src/state/controller';
 import { acc, accountsResult, fakeApi, fakeWsFactory, msg } from './helpers/fakeApi';
+import { ApiError } from '../src/lib/api';
 
 beforeEach(() => useAppStore.getState().reset());
 
@@ -105,12 +106,29 @@ describe('Controller', () => {
 
     callbacks.current!.onEvent({
       type: 'message.created',
-      message: msg('m20', 'c1', 20, '@jaebin intent: 무언가', 'sys', { kind: 'system' }),
+      message: msg('m20', 'c1', 20, '@alice intent: 무언가', 'sys', { kind: 'system' }),
       audience: 'all',
     });
     await vi.waitFor(() => expect(useAppStore.getState().accounts.sys).toBeDefined());
 
     expect(useAppStore.getState().accounts.sys!.handle).toBe('murmur');
+  });
+
+  // 비밀 허락 고르기(SecretAgentPicker)는 스토어의 accounts 에서 「내 에이전트」를 고른다. 방금 만든 에이전트가 거기
+  // 없어서 「My agents · 0」이 떴다(10-23, watcher). 만들기가 디렉터리를 다시 읽어야 한다.
+  it('createAgent 는 만든 뒤 계정 디렉터리를 다시 읽는다 — 새 에이전트가 스토어 accounts 에 든다', async () => {
+    const api = fakeApi();
+    const { makeWs } = fakeWsFactory();
+    const c = new Controller(api, makeWs);
+    await c.start();
+    expect(useAppStore.getState().accounts['a-new']).toBeUndefined();
+    const made = { ...acc('a-new', 'watcher', 'agent'), ownerAccountId: 'u1' };
+    (api as unknown as { createAgent: unknown }).createAgent = vi.fn(async () => made);
+    (api.accounts as ReturnType<typeof vi.fn>).mockResolvedValue(accountsResult([
+      acc('u1', 'admin'), acc('u2', 'bot', 'agent'), made,
+    ]));
+    await c.createAgent({ handle: 'watcher', displayName: 'watcher' });
+    expect(useAppStore.getState().accounts['a-new']?.handle).toBe('watcher');
   });
 
   it('does not refetch the directory for a message from a known author', async () => {
@@ -186,11 +204,11 @@ describe('Controller', () => {
     expect((api.deleteMessage as ReturnType<typeof vi.fn>).mock.calls[0]).toEqual(['c1', 'm1']);
   });
 
-  // 수정으로 넣은 멘션(076) — 부르지 않았으면 이유를, 불렀으면 몇 명인지를 말한다.
+  // 수정으로 넣은 멘션(076) — 부르지 않았으면 이유를 말한다.
   it('edit tells when an added mention was not called because the message is old', async () => {
     const api = fakeApi({
       editMessage: vi.fn(async () => ({
-        message: msg('m1', 'c1', 1, '@forge 뒤늦게'), notified: { count: 0, ids: [], truncated: false }, mentionSkipped: 'too_old' as const,
+        message: msg('m1', 'c1', 1, '@forge 뒤늦게'), mentionSkipped: 'too_old' as const,
       })),
     });
     const { makeWs } = fakeWsFactory();
@@ -200,14 +218,13 @@ describe('Controller', () => {
 
     await c.editMessage('m1', '@forge 뒤늦게');
 
-    expect(useAppStore.getState().notice).toMatch(/more than 24 hours old/);
+    expect(useAppStore.getState().notices.at(-1)?.text ?? null).toMatch(/more than 24 hours old/);
   });
 
-  it('edit tells how many people an added mention called', async () => {
+  // 수정으로 멘션을 불렀다는 것은 상단 띠로 알리지 않는다(alice, 10-06) — 부르지 못한 때만 말한다.
+  it('edit that called someone shows no notice', async () => {
     const api = fakeApi({
-      editMessage: vi.fn(async () => ({
-        message: msg('m1', 'c1', 1, '@forge 봐 달라'), notified: { count: 1, ids: ['a1'], truncated: false }, mentionSkipped: null,
-      })),
+      editMessage: vi.fn(async () => ({ message: msg('m1', 'c1', 1, '@forge 봐 달라'), mentionSkipped: null })),
     });
     const { makeWs } = fakeWsFactory();
     const c = new Controller(api, makeWs);
@@ -216,7 +233,7 @@ describe('Controller', () => {
 
     await c.editMessage('m1', '@forge 봐 달라');
 
-    expect(useAppStore.getState().notice).toBe('Your edit called 1 person.');
+    expect(useAppStore.getState().notices.at(-1)?.text ?? null).toBeNull();
   });
 
   // #231 되돌리기는 **지우기가 아니다**. 스토어에서 빼면 스레드에서도 사라져
@@ -262,22 +279,29 @@ describe('Controller', () => {
   it('loads an older page from the oldest message it holds', async () => {
     const api = fakeApi({
       messages: vi.fn(async (_c: string, opts?: { before?: number }) =>
-        (opts?.before
+        (opts?.before === 5
           ? { messages: [msg('m1', 'c1', 1, '더 오래된 것')], hasMore: false }
-          : { messages: [msg('m9', 'c1', 9, '최신')], hasMore: true }) as never),
+          // 첫 창의 뒤채움(before 9) — 그 아래도 남았다.
+          : opts?.before === 9
+            ? { messages: [msg('m5', 'c1', 5, '뒤채움')], hasMore: true }
+            : { messages: [msg('m9', 'c1', 9, '최신')], hasMore: true }) as never),
     });
     const { makeWs } = fakeWsFactory();
     const c = new Controller(api, makeWs);
     await c.start();
     await c.openChannel('c1');
-    expect(useAppStore.getState().hasMore.c1).toBe(true);
-
-    await c.loadOlder();
+    await vi.waitFor(() => expect(useAppStore.getState().messages.c1!.map((m) => m.id)).toEqual(['m5', 'm9']));
+    // 뒤채움이 **끝난 뒤**에 과거를 묻는다 — 도는 중이면 `loadOlder` 는 그것에 합류하고 새로 묻지 않는다.
+    // 본문이 두 줄뿐이라 화면을 못 채우므로 사람의 손짓 없이도 이어 받는다(`autoFillOlder`).
+    await vi.waitFor(() => expect(useAppStore.getState().hasMore.c1).toBe(false));
 
     const call = (api.messages as ReturnType<typeof vi.fn>).mock.calls.at(-1)!;
-    expect(call[1]).toMatchObject({ before: 9 });
-    expect(useAppStore.getState().messages.c1!.map((m) => m.id)).toEqual(['m1', 'm9']);
-    expect(useAppStore.getState().hasMore.c1).toBe(false);
+    expect(call[1]).toMatchObject({ before: 5, limit: 100, feed: true });
+    expect(useAppStore.getState().messages.c1!.map((m) => m.id)).toEqual(['m1', 'm5', 'm9']);
+    // 남은 것이 없으면 다시 불러도 묻지 않는다.
+    const n = (api.messages as ReturnType<typeof vi.fn>).mock.calls.length;
+    await c.loadOlder();
+    expect((api.messages as ReturnType<typeof vi.fn>).mock.calls.length).toBe(n);
   });
 
   it('does not ask for an older page when none remain', async () => {
@@ -322,42 +346,95 @@ describe('Controller', () => {
     const c = new Controller(api, makeWs);
     await c.start();
 
-    callbacks.current!.onEvent({ type: 'inbox.updated', accountId: 'u1' }); // call #2 — 응답 지연
-    callbacks.current!.onEvent({ type: 'inbox.updated', accountId: 'u1' }); // call #3 — 즉시 resolve
-    await Promise.resolve();
-    await Promise.resolve();
+    // `inbox.updated` 는 꼬리 디바운스로 접히므로, 두 조회를 따로 내려면 창을 하나씩 흘려보낸다.
+    vi.useFakeTimers();
+    try {
+      callbacks.current!.onEvent({ type: 'inbox.updated', accountId: 'u1' });
+      await vi.advanceTimersByTimeAsync(EVENT_REFETCH_DEBOUNCE_MS); // call #2 — 응답 지연
+      callbacks.current!.onEvent({ type: 'inbox.updated', accountId: 'u1' });
+      await vi.advanceTimersByTimeAsync(EVENT_REFETCH_DEBOUNCE_MS); // call #3 — 즉시 resolve
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(call).toBe(3);
     expect(useAppStore.getState().unread).toEqual(entries2);
-
-    const revAfterFresh = useAppStore.getState().inboxRevision;
 
     resolveStale!([{ id: 1, messageId: 'm1', reason: 'mention', readAt: null, channelId: 'c1' , authorId: 'u1', body: '', meta: {}, createdAt: '2024-01-01T00:00:00.000Z', threadRootId: null}]);
     await Promise.resolve();
     await Promise.resolve();
     expect(useAppStore.getState().unread).toEqual(entries2); // stale 응답이 최신 값을 덮지 않는다
-    // 덮지 않았으므로 **"바뀌었다"고 알리지도 않는다.** 여기서 올리면 열려 있는 인박스가
-    // 아무것도 달라지지 않은 채로 조회를 한 번 더 낸다.
-    expect(useAppStore.getState().inboxRevision).toBe(revAfterFresh);
   });
 
   /**
-   * `inboxRevision` 은 **열려 있는 인박스에 "다시 읽어라"를 전하는 신호**다(2026-09-10 신고:
-   * *"메시지가 왔는데 Inbox를 닫았다 열어야 반영돼"*). 패널은 읽은 줄까지 필요해 자기 목록을
-   * 따로 조회하므로 스토어의 `unread` 를 그대로 쓸 수 없다 — 그래서 값이 아니라 신호를 준다.
-   *
-   * 재연결(`reconcile` → `refreshUnread`)도 같은 신호를 낸다: 끊긴 동안 놓친 항목이
-   * 소켓이 붙는 것만으로 화면에 닿는다.
+   * 몰려 오는 `inbox.updated` · `lease.changed` 는 꼬리 디바운스로 한 번의 조회로 접힌다.
+   * 창 안에서는 아무것도 받지 않고, **마지막 신호 뒤** 창이 지나면 반드시 한 번 받는다.
    */
-  it('inbox.updated 는 inboxRevision 을 올린다 — 열려 있는 인박스가 다시 읽는 신호', async () => {
+  it('inbox.updated 가 몰려 오면 /inbox/unread 를 마지막 신호 뒤 한 번만 받는다', async () => {
+    const api = fakeApi();
     const { makeWs, callbacks } = fakeWsFactory();
-    const c = new Controller(fakeApi(), makeWs);
+    const c = new Controller(api, makeWs);
     await c.start();
-    const before = useAppStore.getState().inboxRevision;
+    const unread = api.inboxUnread as ReturnType<typeof vi.fn>;
+    const base = unread.mock.calls.length;
 
-    callbacks.current!.onEvent({ type: 'inbox.updated', accountId: 'u1' });
-    await Promise.resolve();
-    await Promise.resolve();
+    vi.useFakeTimers();
+    try {
+      for (let i = 0; i < 5; i++) {
+        callbacks.current!.onEvent({ type: 'inbox.updated', accountId: 'u1' });
+        await vi.advanceTimersByTimeAsync(EVENT_REFETCH_DEBOUNCE_MS - 50);
+      }
+      expect(unread.mock.calls.length).toBe(base); // 창 안: 아직 없다
+      await vi.advanceTimersByTimeAsync(50);
+      expect(unread.mock.calls.length).toBe(base + 1); // 마지막 신호 뒤 꼭 한 번
+      await vi.advanceTimersByTimeAsync(EVENT_REFETCH_DEBOUNCE_MS * 3);
+      expect(unread.mock.calls.length).toBe(base + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
-    expect(useAppStore.getState().inboxRevision).toBe(before + 1);
+  it('lease.changed 가 몰려 오면 /leases 를 마지막 신호 뒤 한 번만 받는다', async () => {
+    const api = fakeApi();
+    const { makeWs, callbacks } = fakeWsFactory();
+    const c = new Controller(api, makeWs);
+    await c.start();
+    const leases = api.leases as ReturnType<typeof vi.fn>;
+    const base = leases.mock.calls.length;
+
+    vi.useFakeTimers();
+    try {
+      for (let i = 0; i < 4; i++) {
+        callbacks.current!.onEvent({ type: 'lease.changed' });
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      expect(leases.mock.calls.length).toBe(base);
+      await vi.advanceTimersByTimeAsync(EVENT_REFETCH_DEBOUNCE_MS);
+      expect(leases.mock.calls.length).toBe(base + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stop() 은 걸려 있는 디바운스 조회를 걷는다', async () => {
+    const api = fakeApi();
+    const { makeWs, callbacks } = fakeWsFactory();
+    const c = new Controller(api, makeWs);
+    await c.start();
+    const leases = api.leases as ReturnType<typeof vi.fn>;
+    const unread = api.inboxUnread as ReturnType<typeof vi.fn>;
+    const [lBase, uBase] = [leases.mock.calls.length, unread.mock.calls.length];
+
+    vi.useFakeTimers();
+    try {
+      callbacks.current!.onEvent({ type: 'lease.changed' });
+      callbacks.current!.onEvent({ type: 'inbox.updated', accountId: 'u1' });
+      c.stop();
+      await vi.advanceTimersByTimeAsync(EVENT_REFETCH_DEBOUNCE_MS * 2);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(leases.mock.calls.length).toBe(lBase);
+    expect(unread.mock.calls.length).toBe(uBase);
   });
 
   it('send posts to active channel with idempotency key', async () => {
@@ -422,6 +499,67 @@ describe('Controller', () => {
     expect(got).toHaveLength(1);
     expect(got[0]!.accountId).toBeTruthy();
     expect(got[0]!.accountId).toBe('u1');
+  });
+
+  // 소켓의 4401 은 티켓 미스일 수도 있다 — 컨트롤러는 /auth/me 로 판정을 넘긴다. 401 만 "죽었다"다.
+  it('4401 재확인: /auth/me 가 401 일 때만 자격증명이 죽었다고 답한다', async () => {
+    const me = vi.fn();
+    const api = fakeApi();
+    const { makeWs, callbacks } = fakeWsFactory();
+    const c = new Controller(api, makeWs);
+    await c.start();
+    (api as unknown as { me: typeof me }).me = me;
+    const check = callbacks.current!.credentialStillValid!;
+
+    me.mockResolvedValueOnce({ id: 'u1' });
+    await expect(check()).resolves.toBe(true);
+    me.mockRejectedValueOnce(new ApiError(401, 'unauthorized', 'authentication required'));
+    await expect(check()).resolves.toBe(false);
+    me.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await expect(check()).resolves.toBe(true);
+    me.mockRejectedValueOnce(new ApiError(503, 'unavailable', 'down'));
+    await expect(check()).resolves.toBe(true);
+  });
+
+  // `me` 가 아직 없을 때 세션을 잃으면 예전에는 빈 id 로 보관본 **전체**를 지웠다 — 다른 커뮤니티까지 잃었다.
+  describe('me 가 없을 때 세션 손실은 다른 커뮤니티를 지우지 않는다', () => {
+    const two = () => localStorage.setItem('harkroom.sessions', JSON.stringify({
+      active: 'a1',
+      communities: [
+        { accountId: 'a1', baseUrl: 'http://one', token: 't1', handle: 'h1', label: null },
+        { accountId: 'a2', baseUrl: 'http://two', token: 't2', handle: 'h2', label: null },
+      ],
+    }));
+    const stored = () => (JSON.parse(localStorage.getItem('harkroom.sessions') ?? 'null') as { communities: { accountId: string }[] } | null)
+      ?.communities.map((x) => x.accountId) ?? null;
+
+    it('세운 쪽이 준 계정 id 로 그 커뮤니티만 뺀다', async () => {
+      two();
+      const got: string[] = [];
+      const { makeWs, callbacks } = fakeWsFactory();
+      const c = new Controller(fakeApi(), makeWs, undefined, (_m, id) => got.push(id));
+      c.accountId = 'a1';
+      await c.start();
+      useAppStore.getState().set({ me: null });
+
+      callbacks.current!.onDown('credential');
+
+      await vi.waitFor(() => expect(stored()).toEqual(['a2']));
+      expect(got).toEqual(['a1']);
+    });
+
+    it('계정을 모르면 보관본을 건드리지 않는다', async () => {
+      two();
+      const { makeWs, callbacks } = fakeWsFactory();
+      const c = new Controller(fakeApi(), makeWs, undefined, () => {});
+      await c.start();
+      useAppStore.getState().set({ me: null });
+
+      callbacks.current!.onDown('credential');
+      await new Promise((r) => setTimeout(r, 20));
+
+      expect(stored()).toEqual(['a1', 'a2']);
+    });
   });
 
   it('reports an origin rejection with its own wording', async () => {

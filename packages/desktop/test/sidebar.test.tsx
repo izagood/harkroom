@@ -9,7 +9,7 @@ import { ChannelSettingsSheet } from '../src/components/ChannelSettingsSheet';
 const SidebarWithSheet = (p: Parameters<typeof Sidebar>[0]) => (<><Sidebar {...p} /><ChannelSettingsSheet /></>);
 import { usePrefsStore } from '../src/state/prefsStore';
 import { acc, chan } from './helpers/fakeApi';
-import { PROJECTION_UNCONFIGURED_NOTICE, type ChannelPrefRow, type ProjectionStatus } from '@harkroom/shared';
+import { PROJECTION_UNCONFIGURED_NOTICE, type ChannelPrefRow, type MeView, type ProjectionStatus } from '@harkroom/shared';
 
 const fakeController = () => {
   const c = {
@@ -50,58 +50,71 @@ afterEach(() => {
 });
 
 describe('Sidebar', () => {
-  // #97: 부트스트랩 직후 채널을 만들 수단이 UI 에 없었다. POST /channels 는 admin 전용이므로
-  // 일반 사용자에게 보이면 누르는 족족 403 이 된다 — 없는 것을 있다고 표시하지 않는다.
-  describe('채널 만들기 (admin 전용)', () => {
+  // #97: 부트스트랩 직후 채널을 만들 수단이 UI 에 없었다. POST /channels 는 `channel.create` 능력이
+  // 있어야 하므로 없는 사람에게 보이면 누르는 족족 403 이 된다 — 없는 것을 있다고 표시하지 않는다.
+  // 거꾸로 member 가 그 능력을 받았으면 서버는 받아 주므로 보여야 한다(역할이 아니라 능력으로 판정).
+  describe('채널 만들기 (channel.create 능력)', () => {
     const asAdmin = (): void => {
       useAppStore.getState().set({ me: acc('u1', 'admin', 'human', true) });
     };
 
     it('admin 이 아니면 생성 수단이 보이지 않는다', () => {
       fakeController();
-      render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+      render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
       expect(screen.queryByTestId('add-channel')).toBeNull();
+    });
+
+    it('admin 이 아니어도 channel.create 를 받았으면 생성 수단이 보이고 만들 수 있다', async () => {
+      const c = fakeController();
+      c.createChannel.mockResolvedValue(chan('c9', 'design'));
+      useAppStore.getState().set({ me: acc('u1', 'member', 'human', false, { capabilities: ['channel.create'] }) });
+      render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+
+      fireEvent.click(screen.getByTestId('add-channel'));
+      fireEvent.change(screen.getByLabelText('새 채널 이름'), { target: { value: 'design' } });
+      fireEvent.click(screen.getByText('만들기'));
+      await waitFor(() => expect(c.createChannel).toHaveBeenCalledWith('design', 'public'));
     });
 
     it('admin 이면 이름을 넣어 채널을 만들 수 있다', async () => {
       const c = fakeController();
       c.createChannel.mockResolvedValue(chan('c9', 'design'));
       asAdmin();
-      render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+      render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
       fireEvent.click(screen.getByTestId('add-channel'));
-      fireEvent.change(screen.getByLabelText('New channel name'), { target: { value: 'design' } });
+      fireEvent.change(screen.getByLabelText('새 채널 이름'), { target: { value: 'design' } });
       fireEvent.click(screen.getByText('만들기'));
 
       // #182 이후 공개 범위가 인자로 함께 간다. 체크박스를 건드리지 않았으므로 'public' 이다 —
       // 기본값이 조용히 private 이 되면 만든 사람 말고는 아무도 못 보는 채널이 생긴다.
       await waitFor(() => expect(c.createChannel).toHaveBeenCalledWith('design', 'public'));
       // 성공하면 입력 자리는 닫힌다.
-      await waitFor(() => expect(screen.queryByLabelText('New channel name')).toBeNull());
+      await waitFor(() => expect(screen.queryByLabelText('새 채널 이름')).toBeNull());
     });
 
     it('서버가 거절하면 사용자에게 보인다 — 조용히 사라지지 않는다', async () => {
       const c = fakeController();
       c.createChannel.mockRejectedValue(new Error('이미 있는 이름이다'));
       asAdmin();
-      render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+      render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
       fireEvent.click(screen.getByTestId('add-channel'));
-      fireEvent.change(screen.getByLabelText('New channel name'), { target: { value: 'general' } });
+      fireEvent.change(screen.getByLabelText('새 채널 이름'), { target: { value: 'general' } });
       fireEvent.click(screen.getByText('만들기'));
 
       expect((await screen.findByRole('alert')).textContent).toContain('이미 있는 이름이다');
       // 실패했으니 입력 자리는 열린 채로 남아 고쳐 쓸 수 있어야 한다.
-      expect(screen.getByLabelText('New channel name')).toBeTruthy();
+      expect(screen.getByLabelText('새 채널 이름')).toBeTruthy();
     });
 
     it('이름 규칙에 맞지 않으면 서버에 보내지 않고 안내한다', async () => {
       const c = fakeController();
       asAdmin();
-      render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+      render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
       fireEvent.click(screen.getByTestId('add-channel'));
-      fireEvent.change(screen.getByLabelText('New channel name'), { target: { value: 'Design Team' } });
+      fireEvent.change(screen.getByLabelText('새 채널 이름'), { target: { value: 'Design Team' } });
       fireEvent.click(screen.getByText('만들기'));
 
       expect((await screen.findByRole('alert')).textContent).toContain('1~48자');
@@ -120,13 +133,13 @@ describe('Sidebar', () => {
     // "트리거가 없다"로는 더 이상 검사할 수 없다 — 의도는 **편집 항목이 없다**는 것이다.
     it('admin 이 아니면 메뉴에 편집 항목이 없다', () => {
       fakeController();
-      render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+      render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
       fireEvent.contextMenu(screen.getAllByRole('button', { name: /^# / })[0]!);
 
       expect(screen.queryByRole('menuitem', { name: '채널 편집' })).toBeNull();
       // 계정별 항목은 비-admin 에게도 도달 가능해야 한다.
-      expect(screen.getByRole('menuitem', { name: '알림: 없음' })).toBeTruthy();
+      expect(screen.getByRole('menuitem', { name: '알림' })).toBeTruthy();
       expect(screen.getByRole('menuitem', { name: '즐겨찾기' })).toBeTruthy();
     });
 
@@ -145,7 +158,7 @@ describe('Sidebar', () => {
     it('admin 이면 채널 행마다 메뉴가 달려 있다', () => {
       fakeController();
       asAdmin();
-      render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+      render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
       const rows = screen.getAllByRole('button', { name: /^# / });
       expect(rows.length).toBe(2);
       expect(rows.map((b) => b.parentElement?.getAttribute('aria-haspopup')))
@@ -155,28 +168,28 @@ describe('Sidebar', () => {
     it('편집 메뉴를 누르면 폼이 열리고 현재 값이 채워진다', () => {
       const c = fakeController();
       asAdmin();
-      render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+      render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
       openMenuFor('general');
       fireEvent.click(screen.getByRole('menuitem', { name: '채널 설정…' }));
       fireEvent.click(screen.getByTestId('channel-sheet-edit'));
 
       expect(screen.getByText('#general 편집')).toBeTruthy();
-      expect((screen.getByLabelText('Topic') as HTMLInputElement).value).toBe('');
-      expect((screen.getByLabelText('Repository') as HTMLInputElement).value).toBe('');
+      expect((screen.getByLabelText('주제') as HTMLInputElement).value).toBe('');
+      expect((screen.getByLabelText('저장소') as HTMLInputElement).value).toBe('');
     });
 
     it('topic 만 고치면 repo 키가 요청에 없다 — 바인딩이 조용히 끊기지 않는다', async () => {
       const c = fakeController();
       c.updateChannel.mockResolvedValue(chan('c1', 'c1', null));
       asAdmin();
-      render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+      render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
       openMenuFor('general');
       fireEvent.click(screen.getByRole('menuitem', { name: '채널 설정…' }));
       fireEvent.click(screen.getByTestId('channel-sheet-edit'));
 
-      fireEvent.change(screen.getByLabelText('Topic'), { target: { value: '일반 Talk' } });
+      fireEvent.change(screen.getByLabelText('주제'), { target: { value: '일반 Talk' } });
       fireEvent.click(screen.getByText('저장'));
 
       await waitFor(() => expect(c.updateChannel).toHaveBeenCalledWith('c1', { topic: '일반 Talk' }));
@@ -187,14 +200,14 @@ describe('Sidebar', () => {
       c.updateChannel.mockResolvedValue(chan('c1', 'c1', null));
       asAdmin();
       useAppStore.getState().set({ channels: [chan('c1', 'c1', 'old-repo')] });
-      render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+      render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
       openMenuFor('c1');
       fireEvent.click(screen.getByRole('menuitem', { name: '채널 설정…' }));
       fireEvent.click(screen.getByTestId('channel-sheet-edit'));
 
-      expect((screen.getByLabelText('Repository') as HTMLInputElement).value).toBe('old-repo');
-      fireEvent.change(screen.getByLabelText('Repository'), { target: { value: '' } });
+      expect((screen.getByLabelText('저장소') as HTMLInputElement).value).toBe('old-repo');
+      fireEvent.change(screen.getByLabelText('저장소'), { target: { value: '' } });
       fireEvent.click(screen.getByText('저장'));
 
       // 필드를 비운 것은 해제 의사다. undefined 가 아니라 null 이어야 한다 —
@@ -207,23 +220,43 @@ describe('Sidebar', () => {
       c.updateChannel.mockResolvedValue(chan('c1', 'c1', 'new-repo'));
       asAdmin();
       useAppStore.getState().set({ channels: [chan('c1', 'c1', 'old-repo')] });
-      render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+      render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
       openMenuFor('c1');
       fireEvent.click(screen.getByRole('menuitem', { name: '채널 설정…' }));
       fireEvent.click(screen.getByTestId('channel-sheet-edit'));
 
-      fireEvent.change(screen.getByLabelText('Repository'), { target: { value: 'new-repo' } });
+      fireEvent.change(screen.getByLabelText('저장소'), { target: { value: 'new-repo' } });
       fireEvent.click(screen.getByText('저장'));
 
       await waitFor(() => expect(c.updateChannel).toHaveBeenCalledWith('c1', { repo: 'new-repo' }));
+    });
+
+    it('관리자가 아닌 채널 관리자에게는 저장소 칸이 없고, 이름·주제는 고칠 수 있다', async () => {
+      const c = fakeController();
+      c.updateChannel.mockResolvedValue(chan('c1', 'c1', 'old-repo'));
+      useAppStore.getState().set({
+        me: { ...acc('u1', 'manager', 'human', false), capabilities: ['channel.manage'] } as MeView,
+        channels: [chan('c1', 'c1', 'old-repo')],
+      });
+      render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+
+      openMenuFor('c1');
+      fireEvent.click(screen.getByRole('menuitem', { name: '채널 설정…' }));
+      fireEvent.click(screen.getByTestId('channel-sheet-edit'));
+
+      expect(screen.queryByLabelText('저장소')).toBeNull();
+      fireEvent.change(screen.getByLabelText('주제'), { target: { value: '새 주제' } });
+      fireEvent.click(screen.getByText('저장'));
+
+      await waitFor(() => expect(c.updateChannel).toHaveBeenCalledWith('c1', { topic: '새 주제' }));
     });
 
     it('실패하면 사용자에게 오류가 보인다', async () => {
       const c = fakeController();
       c.updateChannel.mockRejectedValue(new Error('권한이 없다'));
       asAdmin();
-      render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+      render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
       openMenuFor('general');
       fireEvent.click(screen.getByRole('menuitem', { name: '채널 설정…' }));
@@ -237,12 +270,12 @@ describe('Sidebar', () => {
       const c = fakeController();
       c.updateChannel.mockResolvedValue(chan('c1', 'c1', 'new-repo'));
       asAdmin();
-      render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+      render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
       openMenuFor('general');
       fireEvent.click(screen.getByRole('menuitem', { name: '채널 설정…' }));
       fireEvent.click(screen.getByTestId('channel-sheet-edit'));
-      fireEvent.change(screen.getByLabelText('Repository'), { target: { value: 'new-repo' } });
+      fireEvent.change(screen.getByLabelText('저장소'), { target: { value: 'new-repo' } });
       fireEvent.click(screen.getByText('저장'));
 
       await waitFor(() => expect(screen.queryByText('#general 편집')).toBeNull());
@@ -273,11 +306,11 @@ describe('Sidebar', () => {
     const openEditWithRepo = (projectionStatus: ProjectionStatus | null) => {
       asAdmin();
       useAppStore.getState().set({ projectionStatus });
-      render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+      render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
       openMenuFor('general');
       fireEvent.click(screen.getByRole('menuitem', { name: '채널 설정…' }));
       fireEvent.click(screen.getByTestId('channel-sheet-edit'));
-      fireEvent.change(screen.getByLabelText('Repository'), { target: { value: 'new-repo' } });
+      fireEvent.change(screen.getByLabelText('저장소'), { target: { value: 'new-repo' } });
     };
 
     it('투영이 설정되지 않았으면 repo 입력에 경고를 보인다', () => {
@@ -301,9 +334,9 @@ describe('Sidebar', () => {
 
   it('lists channels with unread badge and opens on click', () => {
     const c = fakeController();
-    render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+    render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
     expect(screen.getByText('general')).toBeTruthy();
-    expect(screen.getByTestId('unread-c2').textContent).toBe('1');
+    expect(screen.getByTestId('unread-c2').textContent).toBe('@ 1');
     fireEvent.click(screen.getByText('dev'));
     expect(c.openChannel).toHaveBeenCalledWith('c2');
   });
@@ -313,7 +346,7 @@ describe('Sidebar', () => {
     // `Sidebar.tsx` 의 `dmRow`). 여기서 `u2` 는 **에이전트**라 `faceState` 가 판정하고,
     // 붙어 있고(`online`) 러너 기록이 없으므로 `ok` 다.
     fakeController();
-    render(<SidebarWithSheet panel="dm" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+    render(<SidebarWithSheet panel="dm" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
     // `Identity` 가 핸들을 `sr-only` 로도 내므로 **보이는 이름 하나 + 아바타의 sr-only
     // 하나 = 2** 다(`chatAvatars.test.tsx` 가 같은 셈을 적어 뒀다). 여기서 재려는 것은
     // "줄에 상대 이름이 글자로 있다"이므로 **보이는 쪽**을 고른다 — `truncate` 가 그 자리다.
@@ -326,7 +359,7 @@ describe('Sidebar', () => {
 
   it('starts a new dm from account picker', () => {
     const c = fakeController();
-    render(<SidebarWithSheet panel="dm" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+    render(<SidebarWithSheet panel="dm" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
     fireEvent.click(screen.getByTestId('add-dm'));
     fireEvent.click(screen.getByRole('button', { name: /bot/ }));
     expect(c.startDm).toHaveBeenCalledWith('u2');
@@ -357,7 +390,7 @@ describe('채널 음소거·즐겨찾기 (#151, #152)', () => {
       channels: [chan('c1', 'alpha'), chan('c2', 'beta'), chan('c3', 'zulu')],
       channelPrefs: { c3: pref('c3', { starred: true }) },
     });
-    render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+    render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
     // 행 텍스트에는 미읽음 배지 숫자가 섞여 들어온다 — 이름만 뽑지 말고 **상대 순서**를 본다.
     const order = screen.getAllByRole('button')
@@ -371,12 +404,13 @@ describe('채널 음소거·즐겨찾기 (#151, #152)', () => {
   // 알림 수준·즐겨찾기는 **계정별**이라 비-admin 에게도 도달 가능해야 한다.
   it('비-admin 도 알림 수준·즐겨찾기에 도달한다', () => {
     const c = fakeController();
-    render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+    render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
     // 정렬이 있는 화면이라 인덱스로 고른 행이 c1 이라는 보장이 없다 — 채널 id 는
     // 열어 둔 행의 것으로 맞춘다.
     fireEvent.contextMenu(screen.getAllByRole('button', { name: /^# / })[0]!);
-    fireEvent.click(screen.getByRole('menuitem', { name: '알림: 없음' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '알림' }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: '받지 않음' }));
 
     expect(c.setChannelNotifyLevel).toHaveBeenCalledWith(expect.any(String), 'none');
   });
@@ -389,13 +423,18 @@ describe('채널 음소거·즐겨찾기 (#151, #152)', () => {
       channels: [chan('c1', 'general')],
       channelPrefs: { c1: pref('c1', { muted: true }) },
     });
-    render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+    render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
     fireEvent.contextMenu(screen.getByRole('button', { name: /^# general\b/ }));
 
-    expect(screen.getByRole('menuitem', { name: '✓ 알림: 없음' })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: '알림: 전체' })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: '알림: 멘션만' })).toBeTruthy();
+    // 접힌 줄이 지금 값을 말하고, 누르면 메뉴가 닫히지 않고 그 자리에서 펼쳐진다.
+    const notify = screen.getByRole('menuitem', { name: '알림' });
+    expect(notify.getAttribute('aria-description')).toBe('받지 않음');
+    expect(notify.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('menuitemradio')).toBeNull();
+    fireEvent.click(notify);
+    expect(screen.getAllByRole('menuitemradio').map((el) => [el.getAttribute('aria-label'), el.getAttribute('aria-checked')]))
+      .toEqual([['모든 글', 'false'], ['나를 부를 때만', 'false'], ['받지 않음', 'true']]);
     // 음소거 토글은 더 이상 없다.
     expect(screen.queryByRole('menuitem', { name: '음소거' })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: '음소거 해제' })).toBeNull();
@@ -414,21 +453,21 @@ describe('채널 음소거·즐겨찾기 (#151, #152)', () => {
     const seed = {
       channels: [chan('c1', 'general')],
       unread: [
-        { id: 1, channelId: 'c1', messageId: 'm1', readAt: null },
-        { id: 2, channelId: 'c1', messageId: 'm2', readAt: null },
+        { id: 1, channelId: 'c1', messageId: 'm1', reason: 'mention', readAt: null },
+        { id: 2, channelId: 'c1', messageId: 'm2', reason: 'mention', readAt: null },
       ] as never,
     };
 
     useAppStore.getState().set({ ...seed, channelPrefs: {} });
-    const { unmount } = render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+    const { unmount } = render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
     const before = screen.getByTestId('unread-c1').textContent;
     unmount();
 
     useAppStore.getState().set({ ...seed, channelPrefs: { c1: pref('c1', { muted: true }) } });
-    render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+    render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
     // 음소거 전에는 세던 것이(before) 음소거 뒤에는 배지 자체가 없다.
-    expect(before).toBe('2');
+    expect(before).toBe('@ 2');
     expect(screen.queryByTestId('unread-c1')).toBeNull();
   });
 });
@@ -440,20 +479,20 @@ describe('채널 컨텍스트 메뉴 (#111)', () => {
 
   it('채널 행을 우클릭하면 메뉴가 열린다', () => {
     fakeController();
-    render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+    render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
     const button = getChannelButton('general');
     fireEvent.contextMenu(button);
 
     expect(screen.getByRole('menu')).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: '채널명 복사' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: '채널 이름 복사' })).toBeTruthy();
   });
 
   it('우클릭이 브라우저 기본 메뉴를 막는다 (preventDefault)', () => {
     // preventDefault 테스트는 testing-library 와 React event 시스템의 조합으로
     // 정확하게 검증하기 어렵다. 수동 테스트로 대체한다.
     fakeController();
-    render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+    render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
     const button = getChannelButton('general');
     fireEvent.contextMenu(button);
@@ -470,7 +509,7 @@ describe('채널 컨텍스트 메뉴 (#111)', () => {
   // 우클릭해도 안 닫힌다).
   it('여는 우클릭이 자기 메뉴를 닫지 않는다', () => {
     fakeController();
-    render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+    render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
     const button = getChannelButton('general');
     fireEvent.mouseDown(button, { button: 2 });
@@ -481,7 +520,7 @@ describe('채널 컨텍스트 메뉴 (#111)', () => {
 
   it('메뉴가 열린 뒤 바깥을 누르면 닫힌다 — 버튼 종류와 무관하다', () => {
     fakeController();
-    render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+    render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
     fireEvent.contextMenu(getChannelButton('general'));
     expect(screen.getByRole('menu')).toBeTruthy();
@@ -499,7 +538,7 @@ describe('채널 컨텍스트 메뉴 (#111)', () => {
   // Escape 후 포커스 복귀를 잃었다.
   it('트리거에 접근성 속성이 붙어 있다', () => {
     fakeController();
-    render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+    render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
     // 트리거는 채널 버튼을 감싼 행이다(`⋯` 버튼은 없앴다).
     const trigger = getChannelButton('general').parentElement!;
@@ -518,7 +557,7 @@ describe('채널 컨텍스트 메뉴 (#111)', () => {
    */
   it('채널 행에 ⋯ 버튼이 없고, 메뉴는 우클릭으로만 열린다', () => {
     const c = fakeController();
-    render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+    render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
     expect(screen.queryByRole('button', { name: '⋯' })).toBeNull();
 
@@ -529,8 +568,8 @@ describe('채널 컨텍스트 메뉴 (#111)', () => {
 
     fireEvent.contextMenu(getChannelButton('general'));
     const items = screen.getAllByRole('menuitem').map((el) => el.textContent);
-    expect(items).toContain('채널명 복사');
-    expect(items).toContain('알림: 없음');
+    expect(items).toContain('채널 이름 복사');
+    expect(items.some((x) => x?.startsWith('알림'))).toBe(true);
   });
 
   /*
@@ -542,7 +581,7 @@ describe('채널 컨텍스트 메뉴 (#111)', () => {
    */
   it('메뉴가 열린 채 행을 왼쪽 클릭하면 닫힌다', () => {
     fakeController();
-    render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+    render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
     fireEvent.contextMenu(getChannelButton('general'));
     expect(screen.getByRole('menu')).toBeTruthy();
@@ -555,10 +594,10 @@ describe('채널 컨텍스트 메뉴 (#111)', () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', { clipboard: { writeText } });
     fakeController();
-    render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+    render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
     fireEvent.contextMenu(getChannelButton('general'));
-    fireEvent.click(screen.getByRole('menuitem', { name: '채널명 복사' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '채널 이름 복사' }));
 
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('general'));
     vi.unstubAllGlobals();
@@ -568,7 +607,7 @@ describe('채널 컨텍스트 메뉴 (#111)', () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', { clipboard: { writeText } });
     fakeController();
-    render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+    render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
     fireEvent.contextMenu(getChannelButton('general'));
     fireEvent.click(screen.getByRole('menuitem', { name: '채널 ID 복사' }));
@@ -579,13 +618,13 @@ describe('채널 컨텍스트 메뉴 (#111)', () => {
 
   it('안 되는 항목(Archive/Delete/Leave/Mark unread/Move to section)이 메뉴에 없다', () => {
     fakeController();
-    render(<SidebarWithSheet panel="home" onOpenDirectory={() => {}} onOpenChannelDirectory={() => {}} onOpenInbox={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+    render(<SidebarWithSheet panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
 
     fireEvent.contextMenu(getChannelButton('general'));
     const items = screen.getAllByRole('menuitem').map((el) => el.textContent);
 
     expect(items).not.toContain('Archive');
-    expect(items).not.toContain('Delete');
+    expect(items).not.toContain('지우기');
     expect(items).not.toContain('Leave');
     expect(items).not.toContain('Mark unread');
     expect(items).not.toContain('Move to section');

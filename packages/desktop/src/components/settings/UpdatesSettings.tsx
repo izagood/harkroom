@@ -1,6 +1,10 @@
-import { useUpdateCheck } from '../../lib/useUpdateCheck';
-import { useT } from '../../i18n/useT';
-import { Button, ReadonlyRow, SettingsGroup, SettingsPage } from './primitives';
+import { useId, type ReactNode } from 'react';
+import { setUpdateChannel, useUpdateCheck } from '../../lib/useUpdateCheck';
+import type { UpdateChannel } from '../../lib/updateChannel';
+import { useLocale, useT } from '../../i18n/useT';
+import type { Locale } from '../../i18n';
+import { Button, SettingsPage } from './primitives';
+import { Mark, SettingBox, SettingRow, SwitchRow } from './rows';
 
 /**
  * 앱 내부 업데이트 화면.
@@ -27,67 +31,119 @@ import { Button, ReadonlyRow, SettingsGroup, SettingsPage } from './primitives';
  * 이제 `useUpdateCheck` 의 공용 답을 읽고, "아직 확인 안 함" 은 **정말 한 번도 답을 못 받았을
  * 때만** 쓴다. [지금 확인] 은 같은 물음에 합류한다(두 자리가 동시에 물어도 한 번만 묻는다).
  */
-function checkedLabel(at: number): string {
-  return new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+/** 채널 이름은 고유명이라 번역하지 않는다(시안 v1 구현 메모). */
+const CHANNEL_NAME: Record<UpdateChannel, string> = { stable: 'Stable', ludicrous: 'Ludicrous' };
+
+function checkedLabel(at: number, locale: Locale): string {
+  // 앱 언어로 적는다 — `[]` 로 두면 OS 언어를 따라가 영어 화면에 「오후 09:07」 이 섞인다.
+  return new Date(at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
 }
 
 export function UpdatesSettings() {
   const t = useT();
-  const { status, checkedAt, checking, check, install } = useUpdateCheck();
+  const locale = useLocale();
+  const { status, checkedAt, checking, recheckFailure, channel, answeredChannel, installedChannel, check, install } = useUpdateCheck();
   const busy = checking || status.kind === 'installing';
+  const ludicrous = channel === 'ludicrous';
+  /**
+   * Ludicrous 에서 받은 판을 쓰다가 끈 사람에게만 선다(시안 v1 #5). 업데이터는 낮은 판으로 내려가지
+   * 않으므로 Stable 이 이 판을 넘을 때까지 "새 판 없음" 이 이어진다 — 그 이유를 그 자리에서 말한다.
+   * Stable 에서 한 번 설치하면 `installedChannel` 이 stable 이 되어 사라진다.
+   */
+  const aheadOfStable = !ludicrous && installedChannel === 'ludicrous';
+  const warnId = useId();
+  const aheadId = useId();
 
-  let newVersion: string;
-  if (status.kind === 'available') newVersion = `${status.version} · checked ${checkedLabel(checkedAt ?? Date.now())}`;
-  else if (status.kind === 'installing') newVersion = `${status.version} · downloading and installing…`;
-  else if (status.kind === 'uptodate') newVersion = `None — up to date · checked ${checkedLabel(checkedAt ?? Date.now())}`;
+  let newVersion: ReactNode;
+  /**
+   * 실패 원문은 **아랫줄**에 둔다(designer, #1173). 한 줄에 이어 붙이면 말줄임으로 잘려 원문을
+   * 보여 주려던 목적이 사라진다. 길면 3줄에서 자르고 전문은 `title` 에 남긴다.
+   */
+  let failureLine: string | null = null;
+  if (status.kind === 'available') {
+    newVersion = t('settings.updates.availableChecked', { version: status.version, time: checkedLabel(checkedAt ?? Date.now(), locale) });
+    // 새 버전을 안 뒤의 확인이 실패했으면 그것도 적는다 — "checked" 시각이 왜 멈췄는지 사람이 안다.
+    if (recheckFailure) failureLine = t('settings.updates.recheckFailed', { time: checkedLabel(recheckFailure.at, locale), message: recheckFailure.message });
+  }
+  else if (status.kind === 'installing') newVersion = t('settings.updates.installingVersion', { version: status.version });
+  // Stable 보다 앞선 판을 쓰는 동안은 「최신」이라고 하지 않는다 — 그 채널에 더 새 판이 없다고만 말한다(시안 v1 #5).
+  else if (status.kind === 'uptodate') {
+    const time = checkedLabel(checkedAt ?? Date.now(), locale);
+    newVersion = aheadOfStable
+      ? t('settings.updates.upToDate', { channel: CHANNEL_NAME[answeredChannel ?? channel], time })
+      : <><Mark kind="ok">{t('settings.updates.latest')}</Mark>{` · ${t('settings.updates.checkedAt', { time })}`}</>;
+  }
   // 실패는 실패라고 적는다. 원문을 붙여 사람이 원인을 직접 볼 수 있게 한다.
-  else if (status.kind === 'failed') newVersion = `Could not complete: ${status.message}`;
-  else newVersion = checking ? 'Checking…' : 'Not checked yet';
+  // 다시 시작되지 않은 것은 설치 **뒤**의 일이라 「설치하지 못했다」를 붙이지 않는다.
+  else if (status.kind === 'failed') {
+    const restart = status.reason === 'notRestarted';
+    newVersion = <Mark kind="off">{t(restart ? 'update.notRestarted' : status.during === 'install' ? 'settings.updates.installFailed' : 'settings.updates.checkFailed')}</Mark>;
+    if (!restart) failureLine = status.message;
+  }
+  else newVersion = checking ? t('settings.updates.checking') : t('settings.updates.notChecked');
 
   return (
-    <SettingsPage section="updates" description={t('settings.desc.updates')}>
-      <SettingsGroup>
-        {/* 순서가 사양이다(UX ③): 지금 버전 → 새 버전(확인 시각) → 설치. 사이드바 칸의
-            "0.3.59 → 0.3.63" 을 세로로 편 모양이다. */}
-        <ReadonlyRow label="Current version" value={__APP_VERSION__} />
-        <ReadonlyRow label="New version" value={<span role="status" data-testid="updates-new-version">{newVersion}</span>} />
-        <div className="flex items-center justify-end gap-2 px-4 py-3">
-          {status.kind === 'available' || status.kind === 'installing' ? (
-            <Button variant="primary" disabled={busy} onClick={() => void install(status.version)}>
-              {status.kind === 'installing' ? 'Installing…' : 'Restart to install'}
-            </Button>
-          ) : (
-            <Button disabled={busy} onClick={() => void check()}>
-              {checking ? 'Checking…' : 'Check now'}
-            </Button>
+    <SettingsPage section="updates" description={t('settings.desc.updates')} layout="narrow">
+      <SettingBox>
+        <SettingRow label={t('settings.updates.current')}><span className="text-fg-muted">{__APP_VERSION__}</span></SettingRow>
+        <SettingRow
+          label={t('settings.updates.new')}
+          note={(
+            <span role="status" data-testid="updates-new-version" className="block">
+              <span className="block">{newVersion}</span>
+              {failureLine && (
+                <span data-testid="updates-failure" title={failureLine} className="mt-0.5 line-clamp-3 break-words text-warning">
+                  {failureLine}
+                </span>
+              )}
+            </span>
           )}
-        </div>
-      </SettingsGroup>
-
+        >
+          {/* [지금 확인]은 새 버전을 안 뒤에도 남긴다 — 받아 둔 사이 더 새 판이 나왔을 수 있다. 다시 물어 더 새 판이
+              있으면 표시와 설치 버튼이 그 판을 가리킨다(`appUpdater` 가 설치할 핸들을 바꾼다). */}
+          <span className="flex flex-wrap gap-2">
+            <Button disabled={busy} onClick={() => void check()}>
+              {checking ? t('settings.updates.checking') : t('settings.updates.checkNow')}
+            </Button>
+            {(status.kind === 'available' || status.kind === 'installing') && (
+              <Button variant="solid" disabled={busy} onClick={() => void install(status.version)}>
+                {status.kind === 'installing' ? t('update.installing') : t('update.install')}
+              </Button>
+            )}
+          </span>
+        </SettingRow>
+      </SettingBox>
       {/*
-        재시작이 무엇을 건드리고 무엇을 안 건드리는지.
-
-        **에이전트 문장은 유지한다** — 실측으로 여전히 참이고, `#431` 이후 오히려
-        더 강해졌다. 러너는 앱이 아니라 daemon 이 소유하고(`packages/operator/src/runners.ts`),
-        daemon 자신도 `setsid` 로 앱과 다른 프로세스 그룹에 있다
-        (`src-tauri/src/main.rs` 의 `detached_command`). 앱에는 종료 시 러너를 죽이는
-        경로가 아예 없고, 다시 뜰 때는 살아 있는 daemon 에 **다시 붙는다**
-        (`daemon_client.rs` 의 `ensure_daemon` → `EnsureKind::Attached`).
-
-        **초안 문장은 고쳤다** — 그 자리는 이미 거짓이었다. `#184` 가 초안을 기기 로컬에
-        저장하게 했고(`lib/prefs.ts` 의 `draftsStorage`), 앱은 기동 때 그것을 다시
-        읽는다(`state/controller.ts` 의 `hydrateDrafts`). 지금 지워지는 시점은 재시작이
-        아니라 **로그아웃**이다. 업데이트 기능을 넣으면서 이 줄을 그대로 뒀다면 사람이
-        "재시작하면 쓰던 글이 날아간다"고 믿고 업데이트를 미뤘을 것이다.
-
-        열린 스레드는 여전히 복원되지 않는다 — 화면 위치는 세션 한정 인메모리라
-        `localStorage` 에 넣지 않는다(`state/appStore.ts`).
+        재시작이 무엇을 건드리는지(아래 안내 줄). **에이전트 문장**이 참인 까닭: 러너는 앱이 아니라 오퍼레이터가
+        소유하고 오퍼레이터는 앱과 다른 프로세스 그룹이라, 앱이 꺼져도 돌고 다시 뜬 앱이 거기에 붙는다.
+        **쓰던 글**은 기기에 저장되고 기동 때 다시 읽는다(#184) — 지워지는 때는 로그아웃이다. 열린 스레드는
+        화면 위치라 저장하지 않는다(`state/appStore.ts`).
       */}
-      <p className="text-fg-subtle">
-        Installing an update restarts harkroom. That does not disturb your agents: they are owned
-        by a background daemon that outlives the app, and harkroom re-attaches to it on launch.
-        Unsent drafts are kept across a restart; which thread you had open is not.
-      </p>
+      <SettingBox title={t('settings.updates.channelGroup')} hint={t('settings.updates.restartNote')}>
+        {/* 설치하는 중에는 잠근다 — 받는 중인 판의 채널이 바뀌면 `installedChannel` 이 거짓이 된다. */}
+        <SwitchRow
+          label={t('settings.updates.ludicrous')}
+          suffix="(Ludicrous)"
+          note={t('settings.updates.ludicrousNote')}
+          // 켜져 있는 동안의 경고·끈 뒤의 안내도 스위치에서 읽히게 잇는다 — 둘은 동시에 서지 않는다.
+          describedBy={ludicrous ? [warnId] : aheadOfStable ? [aheadId] : undefined}
+          checked={ludicrous}
+          disabled={status.kind === 'installing'}
+          onChange={(on) => { setUpdateChannel(on ? 'ludicrous' : 'stable'); }}
+        />
+        {/* 켜는 것만으로는 바뀌는 것이 없다 — 되돌릴 수 없는 순간은 설치다. 그래서 모달 없이 켜져 있는 동안 한 줄(#3). */}
+        {ludicrous && (
+          <p id={warnId} data-testid="updates-ludicrous-warn" className="break-keep rounded-b-card bg-warning-surface px-3.5 py-2.5 text-meta text-warning">
+            {/* 표지는 눈으로만 본다 — 스크린리더가 「경고 표지」부터 읽지 않게(designer n1). */}
+            <span aria-hidden="true">⚠</span> {t('settings.updates.ludicrousWarn')}
+          </p>
+        )}
+        {aheadOfStable && (
+          <p id={aheadId} data-testid="updates-ahead-note" className="break-keep rounded-b-card bg-state-active-surface px-3.5 py-2.5 text-meta text-fg">
+            {t('settings.updates.aheadNote', { version: __APP_VERSION__ })}
+          </p>
+        )}
+      </SettingBox>
     </SettingsPage>
   );
 }

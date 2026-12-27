@@ -9,12 +9,25 @@ import type { AgentModelPick, ThreadAgentModelView } from '@harkroom/shared';
 export interface ModelValue {
   model: string | null;
   effort: string | null;
+  /**
+   * H8b — 고른 하네스. 없거나 기본 하네스(`currentHarness`)와 같으면 기본 하네스로 돈다. 스레드 칩만 싣는다 —
+   * 작성창 칩(`agentModels[]`)은 하네스를 보내지 않는다.
+   */
+  harness?: string | null;
+  /** 그 에이전트의 기본 하네스(스레드 지정 행의 `currentHarness`). 칩이 하네스를 적을지 가르는 데 쓴다. */
+  currentHarness?: string | null;
 }
 
-/** 칩에 적는 값. 두 축이 다 비면 null(= `기본`). */
+/** 기본 하네스가 아닌 하네스를 골랐나 — 그때만 칩·고르개가 하네스를 적는다. */
+export function pickedHarness(v: ModelValue | null | undefined): string | null {
+  if (!v?.harness) return null;
+  return v.currentHarness && v.harness === v.currentHarness ? null : v.harness;
+}
+
+/** 칩에 적는 값. 두 축이 다 비면 null(= `기본`). 기본 하네스 밖 하네스를 골랐으면 맨 앞에 적는다(`codex · gpt-5`). */
 export function formatModelValue(v: ModelValue | null | undefined): string | null {
   if (!v) return null;
-  const parts = [v.model, v.effort].filter((p): p is string => !!p);
+  const parts = [pickedHarness(v), v.model, v.effort].filter((p): p is string => !!p);
   return parts.length ? parts.join(' · ') : null;
 }
 

@@ -1,22 +1,24 @@
 import { useEffect, useState, type ReactElement } from 'react';
 import { communityLabel, useActiveStore, useCommunityRegistry } from '../state/communities';
 import { getController } from '../state/controller';
+import { unreadMentionCount } from '../state/unread';
 import { Identity, StatusMark } from './Identity';
 import { Menu } from './Menu';
-import { StatusPicker } from './StatusPicker';
+import { LABEL_KEY, StatusPicker } from './StatusPicker';
 import { CommunitySwitcher } from './CommunitySwitcher';
-import { TOP_BAR_BG, TOP_BAR_H } from '../lib/platform';
-import { AgentsIcon, CollabIcon, DmIcon, HomeIcon, SavedIcon } from './RailIcons';
+import { TOP_BAR_BG, TOP_BAR_H, macTopBarMinHeight } from '../lib/platform';
+import { AgentsIcon, DmIcon, HomeIcon, SavedIcon } from './RailIcons';
 import type { SectionId } from './settings/sections';
 import { useT } from '../i18n/useT';
-import type { Translate } from '../i18n';
+import { appChordYields } from '../lib/appChord';
+import type { MessageKey, Translate } from '../i18n';
 
 /**
- * 레일이 고른 칸. **북마크가 없다** — 북마크는 패널이 아니라 오버레이(`SavedMessages`)를
- * 열고 곧 원래 칸으로 돌아온다. 칸을 만들면 "북마크 패널"이라는 없는 화면을 타입이
- * 약속하게 된다.
+ * 레일이 고른 칸. **북마크도 칸이다**(소유자, 2026-10-15) — 예전에는 오버레이를 열고 곧 원래
+ * 칸으로 돌아왔는데, 줄을 누르면 오버레이가 닫혀 다음 것을 보려면 다시 열어야 했다. 이제
+ * DM 칸처럼 사이드바에 목록(`SavedMessages`)이 서고 본문만 바뀐다.
  */
-export type RailPanel = 'home' | 'dm' | 'agents' | 'collab';
+export type RailPanel = 'home' | 'dm' | 'agents' | 'saved';
 
 /**
  * 레일 폭. **62px 에서 70px 로 넓혔다**(사용자 요청 1·3, 2026-09-08 — "제일 오른쪽 버튼이
@@ -39,6 +41,8 @@ export type RailPanel = 'home' | 'dm' | 'agents' | 'collab';
  * 변경의 범위가 아니라 남긴다.
  */
 const RAIL_W = 'w-[70px]';
+/** `RAIL_W` 의 숫자. 레일 오른쪽에서 시작하는 바가 신호등 여백을 셀 때 쓴다(`macTrafficLightInset`). */
+export const RAIL_W_PX = 70;
 
 /**
  * 칸 하나의 정의. 배열 하나로 두는 이유는 **숫자 단축키가 레일 순서를 그대로 따라야**
@@ -46,12 +50,11 @@ const RAIL_W = 'w-[70px]';
  * 단축키 매는 곳)에 적으면 한쪽만 고쳐 `⌘3` 이 두 번째 칸을 여는 날이 온다.
  */
 interface RailCell {
-  /** `panel` 이 없는 칸은 오버레이를 여는 칸이다(북마크). */
-  panel: RailPanel | null;
-  /** 화면에 서는 이름. 9px 한 줄 — 문서: "아이콘에 글자를 붙인다". */
-  label: string;
-  /** 접근성 이름. 그림은 `aria-hidden` 이라 이름을 여기서 준다. */
-  ariaLabel: string;
+  panel: RailPanel;
+  /** 화면에 서는 이름의 사전 키. 11px 한 줄 — 문서: "아이콘에 글자를 붙인다". */
+  label: MessageKey;
+  /** 접근성 이름의 사전 키. 그림은 `aria-hidden` 이라 이름을 여기서 준다. */
+  ariaLabel: MessageKey;
   /** 칸의 그림. 선 아이콘이고 색은 칸에서 물려받는다(`RailIcons.tsx`). */
   Icon: () => ReactElement;
   testId: string;
@@ -71,20 +74,10 @@ interface RailCell {
  * 이모지를 버린 이유가 있다).
  */
 const RAIL_CELLS: RailCell[] = [
-  { panel: 'home', label: 'Home', ariaLabel: 'Home', Icon: HomeIcon, testId: 'rail-home' },
-  { panel: 'dm', label: 'DM', ariaLabel: 'Direct messages', Icon: DmIcon, testId: 'rail-dm' },
-  { panel: 'agents', label: 'Agents', ariaLabel: 'Agents', Icon: AgentsIcon, testId: 'rail-agents' },
-  { panel: null, label: 'Saved', ariaLabel: 'Saved messages', Icon: SavedIcon, testId: 'rail-saved' },
-  /*
-    다섯째 칸(`docs/desktop-collab.html` 「협업 탭 — 레일의 다섯째 칸」). 이 칸이 avcshub 웹의
-    `/[org]/[repo]/proposals` 를 대신한다.
-
-    **끝에 붙인다.** 앞 넷의 자리를 밀면 숫자 단축키가 바뀌어, 손이 기억한 `⌘3` 이 다른 칸을
-    연다 — 새 칸 하나를 위해 쓰던 셋을 흔드는 값이 더 크다.
-
-    라벨은 영어 그대로다(위 넷과 같은 이유: 폭 54px 에 맞춰 재어 고른 값이다).
-  */
-  { panel: 'collab', label: 'Collab', ariaLabel: 'Collaboration', Icon: CollabIcon, testId: 'rail-collab' },
+  { panel: 'home', label: 'rail.cell.home', ariaLabel: 'rail.cell.homeName', Icon: HomeIcon, testId: 'rail-home' },
+  { panel: 'dm', label: 'rail.cell.dm', ariaLabel: 'rail.cell.dmName', Icon: DmIcon, testId: 'rail-dm' },
+  { panel: 'agents', label: 'rail.cell.agents', ariaLabel: 'rail.cell.agentsName', Icon: AgentsIcon, testId: 'rail-agents' },
+  { panel: 'saved', label: 'rail.cell.savedLabel', ariaLabel: 'rail.cell.savedName', Icon: SavedIcon, testId: 'rail-saved' },
 ];
 
 /**
@@ -122,12 +115,10 @@ const RAIL_FOCUS = 'outline-none focus-visible:outline-solid focus-visible:outli
  * 문서: "레일에서 세로를 쓰는 것은 네 칸뿐이어야 한다." 그래서 커뮤니티 마크와 내 얼굴은
  * 스크롤에 들어가지 않고 위아래에 **고정**이고, 가운데 네 칸만 필요하면 스크롤한다.
  */
-export function Rail({ panel, onPanelChange, onOpenSaved, onOpenSettings, onManageCommunities, onLogout }: {
-  panel: RailPanel;
+export function Rail({ panel, onPanelChange, onOpenSettings, onManageCommunities, onLogout }: {
+  /** 지금 펼친 칸. `null` 은 「어느 칸도 보이지 않는다」 — 다시 로그인 패널이 그 자리를 덮은 동안이다(designer n5). */
+  panel: RailPanel | null;
   onPanelChange: (panel: RailPanel) => void;
-  /** 북마크 칸이 여는 오버레이. **옵셔널이 아니다** — 기본값을 여기서 공급하면 배선을
-   *  잊은 화면에서도 칸이 그려지고 눌러도 아무 일이 없다(design.md §4). */
-  onOpenSaved: () => void;
   onOpenSettings: (section?: SectionId) => void;
   /** 전환 팝오버의 「커뮤니티 추가」·「커뮤니티 관리…」가 가는 곳(설정 › 커뮤니티). */
   onManageCommunities: () => void;
@@ -144,15 +135,14 @@ export function Rail({ panel, onPanelChange, onOpenSaved, onOpenSettings, onMana
    * "새 대화가 있다"에 가깝다. 사이드바의 채널별 `UnreadBadge` 와 같은 배열을 쓰므로
    * 두 표시가 갈라지지 않는다.
    *
-   * 세는 규칙은 `lib/inboxBoard::mineCount` 하나다(배지 A, 2026-10-02) — 독·사이드바·커뮤니티 타일이
-   * 같은 `inboxMine` 을 읽는다. 여기서 다시 적으면 화면의 숫자와 독의 숫자가 갈라진다.
+   * 세는 규칙은 `state/unread::unreadMentionCount` 하나다 — 독·커뮤니티 타일이
+   * 같은 함수를 읽는다. 여기서 다시 적으면 화면의 숫자와 독의 숫자가 갈라진다.
    *
-   * **이 배지가 홈 칸에 있는 것이 문서의 요구다** — Inbox 는 홈 패널 맨 위 한 줄로
-   * 내려가고 배지만 레일이 대신 받는다. 그래야 어느 칸에 있든 "나를 기다리는 것 2개"가
-   * 계속 보인다.
+   * **이 배지가 홈 칸에 있는 것이 문서의 요구다** — 어느 칸에 있든 "나를 기다리는 것 2개"가
+   * 계속 보인다. 음소거 채널의 것은 빠진다(`unreadMentionCount`).
    */
-  // 내 차례 수(배지 A) — 보드 머리글 "나를 기다리는 일 N" 과 같은 값(`appStore.inboxMine`).
-  const blockingCount = useActiveStore((s) => s.inboxMine);
+  // 안 읽은 멘션·DM 수(`unreadMentionCount`).
+  const blockingCount = useActiveStore((s) => unreadMentionCount(s));
 
   /**
    * 담아 둔 메시지 수(#219). **배지로 그리지 않는다** — 문서: *"배지는 나를 막는 것만
@@ -171,14 +161,17 @@ export function Rail({ panel, onPanelChange, onOpenSaved, onOpenSettings, onMana
    * 닫는 쪽**이라야 메뉴 항목의 이름과 패널의 존재가 갈리지 않는다(`StatusPicker` 주석).
    */
   const [statusOpen, setStatusOpen] = useState(false);
+  // 메뉴 「상태 바꾸기」 오른쪽의 지금 값 — 적어 둔 문구가 먼저, 기본 상태(대화 가능)는 정한 것이 아니다.
+  const statusValue = me?.statusText
+    || (me && me.status !== 'available' ? t(LABEL_KEY[me.status]) : t('rail.me.statusUnset'));
 
   /**
    * 숫자 단축키(문서: "숫자 단축키가 레일 순서를 그대로 따른다"). `⌘1`~`⌘4` 다 —
    * `⌘1` 은 문서가 커뮤니티 스위처 그림에서 이미 쓴 표기이고, 이 앱의 다른 전역
    * 단축키(`⌘K`·`⌘[`·`⌘]`·`⌘\`·`⌘,`)와 같은 modifier 를 쓴다.
    *
-   * `Workspace`·`Sidebar` 의 전역 핸들러와 같은 규칙을 따른다: 입력 요소에 포커스가
-   * 있으면 가로채지 않는다. 숫자는 사람이 실제로 타이핑하는 글자다.
+   * `Workspace` 의 전역 핸들러와 같은 규칙을 따른다: **입력 중에도 먹는다**(`lib/appChord`). ⌘ 를 누른
+   * 숫자는 타이핑하는 글자가 아니고, 포커스는 대개 작성창에 있어서 거기서 안 들으면 키가 없는 것과 같다.
    */
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
@@ -187,15 +180,13 @@ export function Rail({ panel, onPanelChange, onOpenSaved, onOpenSettings, onMana
       const index = Number(e.key) - 1;
       const cell = RAIL_CELLS[index];
       if (!Number.isInteger(index) || !cell) return;
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      if (appChordYields(e)) return;
       e.preventDefault();
-      if (cell.panel) onPanelChange(cell.panel);
-      else onOpenSaved();
+      onPanelChange(cell.panel);
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [onPanelChange, onOpenSaved]);
+  }, [onPanelChange]);
 
   /**
    * `⌘,` 로 설정을 연다(#488 A1). **`Sidebar` 에서 그대로 옮겨 왔다** — 메뉴에 `⌘,` 를
@@ -205,13 +196,12 @@ export function Rail({ panel, onPanelChange, onOpenSaved, onOpenSettings, onMana
    *
    * 위 숫자 단축키와 한 효과로 합치지 않는다: 두 단축키가 사는 이유가 다르고(하나는
    * 메뉴가 가르치는 약속, 하나는 레일 순서), 합치면 한쪽을 고칠 때 다른 쪽 조건을 읽어야
-   * 한다. 입력 요소 예외는 쉼표에서 특히 중요하다 — 사람이 실제로 타이핑하는 글자다.
+   * 한다. 입력 중에도 먹는 규칙은 숫자 단축키와 같다(`lib/appChord`).
    */
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
       if (!(e.metaKey || e.ctrlKey) || e.key !== ',') return;
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      if (appChordYields(e)) return;
       e.preventDefault();
       onOpenSettings();
     };
@@ -254,6 +244,8 @@ export function Rail({ panel, onPanelChange, onOpenSaved, onOpenSettings, onMana
         data-tauri-drag-region
         aria-hidden="true"
         className={`shrink-0 ${TOP_BAR_H} border-b border-border ${TOP_BAR_BG}`}
+        // 브랜드 바·헤더와 한 줄이라 높이도 같이 지킨다(`macTopBarMinHeight`).
+        style={macTopBarMinHeight()}
       />
       {/*
         몸통. 오른쪽 테두리가 **여기**에 붙는다(위 띠 주석). `min-h-0` 은 아래 네 칸의
@@ -273,14 +265,14 @@ export function Rail({ panel, onPanelChange, onOpenSaved, onOpenSettings, onMana
             <RailButton
               key={cell.testId}
               cell={cell}
-              active={cell.panel !== null && cell.panel === panel}
+              active={cell.panel === panel}
               badge={cell.panel === 'home' ? blockingCount : 0}
               /* 북마크 수는 배지가 아니라 이름으로만 간다(위 `savedCount` 주석). */
               countInName={cell.testId === 'rail-saved' && savedCount > 0
                 ? t('rail.cell.saved', { count: savedCount })
                 : undefined}
               t={t}
-              onClick={() => { if (cell.panel) onPanelChange(cell.panel); else onOpenSaved(); }}
+              onClick={() => onPanelChange(cell.panel)}
             />
           ))}
         </div>
@@ -295,7 +287,7 @@ export function Rail({ panel, onPanelChange, onOpenSaved, onOpenSettings, onMana
         */}
         <div className="relative w-full px-1 pb-1">
           <Menu
-            className="left-0"
+            className="left-0 w-[272px]"
             header={<MeMenuHeader />}
             renderTrigger={(props) => (
               <button
@@ -308,7 +300,7 @@ export function Rail({ panel, onPanelChange, onOpenSaved, onOpenSettings, onMana
                 aria-label={me
                   ? t('rail.me.menuFor', { handle: me.handle })
                   : t('rail.me.menu')}
-                className={`flex h-11 w-full items-center justify-center rounded hover:bg-surface-raised ${RAIL_FOCUS}`}
+                className={`flex h-11 w-full items-center justify-center rounded-row hover:bg-surface-raised ${RAIL_FOCUS}`}
               >
                 <span className="relative">
                   <Identity account={me ?? undefined} variant="avatar" className="h-7 w-7 shrink-0" />
@@ -320,15 +312,15 @@ export function Rail({ panel, onPanelChange, onOpenSaved, onOpenSettings, onMana
             )}
             items={[
               { label: t('rail.me.profile'), onSelect: () => onOpenSettings('profile') },
-              { label: t('rail.me.status'), onSelect: () => setStatusOpen(true) },
+              { label: t('rail.me.status'), value: statusValue, onSelect: () => setStatusOpen(true) },
               { label: t('rail.me.settings'), shortcut: '⌘,', onSelect: () => onOpenSettings() },
-              { label: t('rail.me.signOut'), onSelect: () => { getController().logout(); onLogout(); } },
+              { label: t('rail.me.signOut'), separatorBefore: true, onSelect: () => { getController().logout(); onLogout(); } },
             ]}
           />
           {/* 상태 고르기는 메뉴 항목이 **여는 것**이다. 레일 안에 두면 62px 에 눌려 입력칸이
               못 서므로 레일 오른쪽으로 띄운다 — 열려 있는 동안에만 그린다. */}
           {statusOpen && (
-            <div className="absolute bottom-full left-full z-20 mb-1 w-64 rounded border border-border bg-surface-raised p-2 shadow-lg">
+            <div className="absolute bottom-full left-full z-20 mb-1 w-64 rounded-card bg-surface-raised p-2 shadow-float">
               <StatusPicker onDone={() => setStatusOpen(false)} />
             </div>
           )}
@@ -351,9 +343,9 @@ function MeMenuHeader() {
       <div className="min-w-0">
         {/*
           **굵은 줄은 `displayName` 이다**(실측 2026-09-07, 사용자가 화면에서 발견).
-          두 줄이 **똑같이 `handle` 을 쓰고 있어** `jaebin / @jaebin` 처럼 같은 값이 두 번
+          두 줄이 **똑같이 `handle` 을 쓰고 있어** `alice / @alice` 처럼 같은 값이 두 번
           섰다. 필드는 이미 있었고(`AccountView.displayName`) 화면이 안 쓴 것이다 —
-          이름을 `재빈` 으로 바꿔 두면 `재빈 / @jaebin` 으로 갈린다.
+          이름을 `앨리스` 로 바꿔 두면 `앨리스 / @alice` 로 갈린다.
 
           `displayName` 이 비어 있으면 `handle` 로 떨어진다: 서버가 기본값으로 `handle` 을
           넣지만(빈 문자열이 오는 경로가 있다) 그때 굵은 줄이 사라지면 메뉴 머리가
@@ -391,16 +383,17 @@ function RailButton({ cell, active, badge, countInName, onClick, t }: {
   t: Translate;
 }) {
   /* 칸 이름과 수치를 잇는 방식이 언어의 것이라 **사전이 그 문장을 진다** — 코드가
-     ` — ` 를 붙이면 그 자리가 한 언어의 어순으로 굳는다. `cell.ariaLabel` 자체는
-     안 옮긴다: 그 넷은 이미 영어이고 폭을 재어 고른 값이다(`RAIL_CELLS` 주석). */
+     ` — ` 를 붙이면 그 자리가 한 언어의 어순으로 굳는다. 칸 이름도 사전이 진다(P3-i) —
+     옮기기 전에는 한국어 화면에도 `Home`·`Saved` 가 영어로 섰다. */
+  const ariaName = t(cell.ariaLabel);
   const name = badge > 0
     ? t('rail.cell.withCount', {
-      name: cell.ariaLabel,
-      count: t('rail.cell.blocking', { count: badge }),
+      name: ariaName,
+      count: t('rail.cell.unreadMentions', { count: badge }),
     })
     : countInName
-      ? t('rail.cell.withCount', { name: cell.ariaLabel, count: countInName })
-      : cell.ariaLabel;
+      ? t('rail.cell.withCount', { name: ariaName, count: countInName })
+      : ariaName;
   return (
     <button
       type="button"
@@ -409,7 +402,7 @@ function RailButton({ cell, active, badge, countInName, onClick, t }: {
       aria-label={name}
       title={name}
       onClick={onClick}
-      className={`relative flex w-[54px] flex-col items-center gap-0.5 rounded-lg py-1.5 ${RAIL_FOCUS} ${
+      className={`relative flex w-[54px] flex-col items-center gap-0.5 rounded-card py-1.5 ${RAIL_FOCUS} ${
         active ? 'bg-surface-raised text-fg' : 'text-fg-muted hover:bg-surface-hover'
       }`}
     >
@@ -429,10 +422,11 @@ function RailButton({ cell, active, badge, countInName, onClick, t }: {
         패딩이 없다. SF(시스템 폰트)의 실제 전진폭으로 가장 긴 라벨 `Agents` 가 11px 에서
         32.89px 이라 21px 이 남는다(`Home` 28.00 · `Saved` 29.08 · `DM` 16.61).
         라벨은 이 배열이 정하는 닫힌 집합이라, 여기에 긴 이름을 새로 더할 때만 다시 재면
-        된다. `truncate` 를 달지 않는 이유도 그것이다 — 잘릴 수 없는 폭이면 말줄임은
+        된다. 한국어는 가장 긴 `에이전트` 가 한글 네 자(11px 에서 약 44px)라 54px 안에 든다.
+        `truncate` 를 달지 않는 이유도 그것이다 — 잘릴 수 없는 폭이면 말줄임은
         일어나지 않을 코드이고, 있으면 "잘려도 된다"로 읽힌다.
       */}
-      <span aria-hidden="true" className="text-meta leading-none">{cell.label}</span>
+      <span aria-hidden="true" className="text-meta leading-none">{t(cell.label)}</span>
       {badge > 0 && (
         /*
           배지도 11px 로 올린다. 이것이 커지면 글리프를 덮을까가 걱정이지만 — `right-1` 로
@@ -443,7 +437,7 @@ function RailButton({ cell, active, badge, countInName, onClick, t }: {
         <span
           aria-hidden="true"
           data-testid={`${cell.testId}-badge`}
-          className="absolute right-1 top-0.5 rounded-full bg-accent px-1 text-meta font-bold text-fg-on-strong"
+          className="absolute right-1 top-0.5 rounded-full bg-accent px-1 text-meta font-semibold text-fg-on-strong"
         >
           {badge}
         </span>

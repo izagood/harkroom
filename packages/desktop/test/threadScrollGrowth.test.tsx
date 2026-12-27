@@ -1,7 +1,7 @@
 /**
  * **스레드도 늦게 자라는 내용까지 따라간다.**
  *
- * 보고(jaebin, 2026-09-10): "스레드 열었을 때 가장 최근 댓글로 열리는 기능이 개발된 것으로
+ * 보고(alice, 2026-09-10): "스레드 열었을 때 가장 최근 댓글로 열리는 기능이 개발된 것으로
  * 알고 있는데 제대로 동작 안 해."
  *
  * 원인은 **두 PR 이 갈린 것**이었다. #691 이 `ThreadPanel` 에 넣은 것은 효과 둘(열 때 ·
@@ -63,9 +63,15 @@ beforeEach(() => {
     private watch: Watch;
     constructor(callback: Watch['callback'], options?: { root?: Element | Document | null }) {
       this.watch = { callback, root: (options?.root as Element | null) ?? null, targets: [] };
-      watches.push(this.watch);
     }
-    observe(target: Element): void { this.watch.targets.push(target); }
+    observe(target: Element): void {
+      // 입력창 편집기(CodeMirror 6)도 제 자리를 재려고 이것을 만든다 — 그건 이 시험이 재는 보정이
+      // 아니다. 그래서 만들 때가 아니라 편집기 밖의 것을 지켜볼 때 센다. 편집기는 제 class 가 붙기
+      // 전에 지켜보기 시작하므로 입력창 칸(`.composer-cm`)으로 가른다.
+      if (target.closest('.composer-cm')) return;
+      if (!watches.includes(this.watch)) watches.push(this.watch);
+      this.watch.targets.push(target);
+    }
     unobserve(): void {}
     disconnect(): void {}
     takeRecords(): [] { return []; }

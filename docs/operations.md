@@ -156,7 +156,7 @@ update projection_cursor set last_log_index = 0
 복구는 **해 본 적 있을 때만** 절차다. 다음을 실제로 밟아 확인한다.
 
 - [ ] 덤프를 **다른 데이터베이스 이름**으로 복구해 본다(운영 DB를 건드리지 않고 검증)
-- [ ] 복구본으로 서버를 띄우고 `GET /readyz` 200, `GET /healthz`의 `avcs.connected` 확인
+- [ ] 복구본으로 서버를 띄우고 `GET /readyz` 200, `GET /healthz`의 `avcs.connected` 확인(`avcs.configured` 가 `false` 면 주소가 없는 것이라 `false` 가 정상이다)
 - [ ] 로그인 → 채널 목록 → 메시지 히스토리가 보이는지
 - [ ] 에이전트 PAT로 `inbox.poll` 1회가 정상 응답하는지
 - [ ] 바인딩된 repo 의 커서가 전진하는지(`GET /projection/status`) — 채널을 보고 판정하지
@@ -181,8 +181,8 @@ AVCS_BASE_URL=https://your-avcs-server.example.com
 루트 `README.md` 와 `docs/design.md` 는 여기를 가리키기만 한다 — 같은 목록을 여러 곳에
 두면 한 곳만 낡고, 낡은 쪽을 읽은 사람이 손해를 본다.
 
-앱에서 켜고 끄는 것은 **서버 재시작 없이** 그 자리에서 적용된다 — `ProjectionSupervisor`
-(`packages/server/src/avcs/supervisor.ts`)가 워커를 그 자리에서 갈아 끼운다. 값을 바꿀 때마다
+앱에서 켜고 끄는 것은 **서버 재시작 없이** 그 자리에서 적용된다 — 투영 루프
+(`crates/harkroom-server/src/loops/projection.rs`)가 사이클마다 `projection_config` 를 다시 읽는다. 값을 바꿀 때마다
 `audit_log` 에 `projection.url.updated` 로 남는다(`before`·`after` 의 출처와 앱 값 포함) —
 "누가 서버의 아웃바운드 대상을 바꿨나" 를 나중에 확인할 자리다.
 
@@ -214,16 +214,13 @@ AVCS_BASE_URL=https://your-avcs-server.example.com
 
 ### 꺼지는 것은 하나다 — 투영 워커
 
-`AVCS_BASE_URL` 을 코드가 다루는 자리는 이제 하나가 아니다: `config.ts` 는 여전히 env 값
-하나만 읽고, 그 뒤를 판정과 배선이 잇는다.
+`AVCS_BASE_URL` 을 코드가 다루는 자리(Rust 서버 `crates/harkroom-server`):
 
 | 자리 | 하는 일 |
 |---|---|
-| `packages/server/src/config.ts` | `env.AVCS_BASE_URL ?? null` 을 `config.avcsBaseUrl` 로 읽는다 |
-| `packages/server/src/main.ts` | `resolveProjectionUrl(config.avcsBaseUrl, 앱 저장값)` 으로 실제로 쓸 URL 을 정한다 |
-| `packages/server/src/main.ts` | 그 결과를 `ProjectionSupervisor.reconfigure(...)` 에 넘긴다 — URL 이 있을 때만 워커가 선다 |
-| `packages/server/src/main.ts` | 판정 결과가 없을 때만 기동 경고 한 줄을 남긴다(`warnIfProjectionDisabled`) — env 만 보지 않는다 |
-| `packages/server/src/main.ts` | 기동 로그에 어느 출처가 이겼는지 적는다(`via env`·`via app`) |
+| `src/env_once.rs` | env `AVCS_BASE_URL` 원문을 읽는다 |
+| `src/loops/projection.rs` | `resolve_url(env, 앱 저장값)` 으로 실제로 쓸 URL 을 정한다 — 사이클마다 `projection_config` 를 다시 읽고, URL 이 있을 때만 투영한다 |
+| `src/core/settings_rest.rs` | `GET`·`PUT /settings/projection` 이 같은 판정(`resolve_projection_url`)으로 어느 출처가 이겼는지 돌려준다 |
 
 그래서 꺼지는 것은 **투영 워커 하나**다. 없어지는 라우트도, 404 가 되는 경로도 없다 —
 전부 200 으로 답하고 **결과가 비어 있을 뿐**이다. 그것이 이 절이 필요한 이유다.
@@ -232,7 +229,7 @@ AVCS_BASE_URL=https://your-avcs-server.example.com
 |---|---|---|
 | 사이드바 ACTIVE WORK 의 리스 목록 | `GET /leases` 가 늘 `{leases: []}` | `active_lease` 의 유일한 작성자가 `projection.ts` 의 `runOnce` |
 | `harkroom_projection_cursor` 메트릭 | 시계열이 **아예 없다**(0 이 아니라 없음) | `projection_cursor` 의 유일한 작성자가 같은 `runOnce` |
-| `GET /healthz` 의 `avcs.connected` | 항상 `false` | `main.ts` 의 `getAvcsStatus` 가 `DISABLED_PROJECTION_STATUS` 로 답한다 |
+| `GET /healthz` 의 `avcs` | `connected` 는 항상 `false`, `configured` 도 `false`(「미설정」) | 주소가 없으면 투영 루프가 `projection_status` 에 `configured = false` 를 쓰고 쉰다 |
 | 채팅 전부 — 채널·스레드·DM·검색·첨부·반응·WS·PAT·MCP·러너 릴레이 | **그대로 동작한다** | `buildServer.ts` 가 라우트 모듈에 avcs 클라이언트를 넘기지 않는다 |
 
 이 표에 **두 줄이 더 있었다.** "avcs 객체 → 채널 시스템 메시지 투영"과 "`harkroom` 시스템
@@ -325,8 +322,10 @@ AVCS_BASE_URL=https://your-avcs-server.example.com
 `/projection/status` 는 **투영이 돌고 있는가**다. 다른 사실이라 한 객체에 싣지 않는다 —
 붙어 있어도 폴링이 멈출 수 있고, 잠깐 끊겨도 투영은 곧 따라잡는다.
 
-**`/healthz` 만으로는 "투영을 끈 것"과 "켰는데 못 붙은 것"을 구분할 수 없다** — 둘 다
-`connected: false` 다(`main.ts` 의 `getAvcsStatus`). 그 구분은 `/projection/status` 의 `state` 가 한다:
+"투영을 끈 것"과 "켰는데 못 붙은 것"은 둘 다 `connected: false` 다. `/healthz` 는 그 둘을
+`avcs.configured` 로 가른다 — `false` 면 avcs 주소가 env 에도 앱 설정에도 없는 「미설정」이고(고장이 아니다),
+`true` 인데 `connected: false` 면 「끊김」이다. `null` 은 서버가 그 상태를 읽지 못했다는 뜻이다(이 칸이 없는
+옛 서버도 모름으로 읽는다). 더 자세한 구분은 `/projection/status` 의 `state` 가 한다:
 끈 것은 `unconfigured`, 켰는데 안 도는 것은 `stalled` 다. 감시를 붙인다면 `/healthz` 가
 아니라 이쪽을 봐야 한다.
 
@@ -335,6 +334,220 @@ AVCS_BASE_URL=https://your-avcs-server.example.com
 투영이 켜져 있어도 브리지 쪽에서 `.avcs` 디렉터리가 지워지면 로그가 흐르지 않는다.
 이것은 이 저장소 밖(avcs 브리지)의 일이라 여기서 고치지 않는다 — 위 표시가 그때
 `stalled` 로 보이게 하는 것이 harkroom 쪽의 몫이다.
+
+## 6-1. 임베딩 서비스 (기억 벡터 검색)
+
+`docker-compose.yml` 의 `embed` 는 `--profile embed` 로만 뜨고 `HARKROOM_EMBED_URL` 을 줘야 서버가 쓴다. 준비 전·장애 중에는
+낱말 검색만 쓴다. 운영에서는 `HARKROOM_EMBED_TAG=sha-<7자>` 로 태그를 고정한다(`latest` 는 바뀐다). 켜기 전에 **그 호스트에서**
+지연을 잰다 — CPU 에 따라 몇 배 다르다. 질의 시한은 1,200ms 다(`embed::QUERY_TIMEOUT`). 500자 질의 p95 가 그것을 넘으면 긴 질의는
+낱말로만 답한다. 코어가 적은 저전력 CPU 에서는 `EMBED_THREADS=2` 가 4보다 p95 가 낮았다(500자 약 390ms):
+
+```bash
+docker compose --profile embed up -d embed
+docker compose exec -T embed python - < ops/embed/bench.py
+```
+
+### 기억 조각 표 (pgvector)
+
+벡터는 같은 Postgres 의 `agent_memory_chunk` 에 둔다. pgvector 를 켤 수 없으면 마이그레이션(195)이 표를 만들지 않고 넘어가며
+서버는 낱말 검색만 쓴다. 켜는 순서:
+
+1. pgvector 가 든 Postgres 를 쓴다. compose 는 `HARKROOM_DB_IMAGE=pgvector/pgvector:0.8.7-pg16`. **alpine 이미지의 볼륨을 그대로
+   물리지 않는다** — 글 정렬(musl ↔ glibc)이 달라 text 색인이 어긋난다. 2절의 덤프를 떠서 **새 볼륨**에 복원한다.
+2. 이미 195 가 지나간 DB 라면 확장을 켤 수 있는 역할로 `create extension vector;`, 마이그레이션 역할로
+   `select memory_chunk_setup();` 을 부른다(`t` 면 됐다).
+3. 쓰기 역할에 준다: `grant select, insert, delete on agent_memory_chunk to <쓰기 역할>;` — `agent_memory` 읽기 권한도 있어야 한다.
+   읽기 역할에도 `select` 를 준다.
+4. 서버를 다시 띄운다. 로그의 `front: loop memory.embed on` 뒤로 30초마다 50개씩 채운다(처음 한 번이 백필이다).
+5. (선택) 「같은 걸 또 적음」 검수 표: `grant insert, delete on memory_new_nearest to <쓰기 역할>;`
+   `grant usage on sequence memory_new_nearest_id_seq to <쓰기 역할>;` — 없으면 기동 로그가 `redup table off` 이고 히스토그램
+   (`harkroom_new_memory_nearest_similarity`)만 남는다. 같은 slug 문장 재추가(`harkroom_memory_rewrite_repeated_sentences`)는
+   `agent_memory_revision` 읽기 권한이 있어야 센다(`rewrites on`).
+   같은 표를 매일 기억 정리의 「비슷한 기억」 신호와 `memory.audit` 의 `nearDuplicates` 도 읽는다(읽기 역할 `select`).
+
+기억 읽은 사건 표(`memory.get`, 229, pgvector 와 무관): `grant select, insert, delete on memory_read_event to <쓰기 역할>;` —
+없으면 사건만 안 적히고 읽기·`read_count` 는 그대로 돈다.
+
+끄려면 `HARKROOM_EMBED_URL` 을 비운다. 조각은 본문 사본이 아니라 벡터와 자리만 담는다.
+
+## 6-2. DB 로캘(ctype) 이전 — 한글 부분 검색 색인
+
+본문 부분 일치 검색(`lower(body) like '%…%'`)은 trigram 색인(`message_body_trgm_idx`)을 탄다. 그런데 DB 의 **ctype 이 `C`(또는
+`POSIX`)면 pg_trgm 이 한글을 낱말 글자로 보지 않아** `show_trgm('페르소나')` 가 빈 배열이고, 한글 검색어는 색인을 못 타 `message`
+를 전부 훑는다(검색 문장 시한에 걸려 `search_timeout` 이 난다). 서버는 기동할 때 이것을 한 줄로 알린다:
+
+```
+front: search warning — database ctype is C: the Korean substring search index does not work (…)
+```
+
+ctype 은 DB 를 만들 때 정해지고 바꿀 수 없다. **ctype `C.utf8` 로 새 DB 를 만들어 옮긴다.** 정렬(collate)은 `C` 그대로 둔다 —
+text 색인의 순서가 바뀌지 않고, 바뀌는 것은 글자 분류뿐이다(한글 trigram 이 뽑히고, `lower()` 가 `É`→`é` 처럼 비ASCII 대문자도
+소문자로 바꾼다). 새로 띄우는 compose·CI 는 이미 이 값으로 initdb 한다(`POSTGRES_INITDB_ARGS`) — 이 절은 **있던 DB** 를 옮기는 법이다.
+
+확인:
+
+```sql
+select datcollate, datctype from pg_database where datname = current_database();  -- C / C 면 옮길 대상
+```
+
+### 먼저 — 리허설
+
+같은 이미지로 **따로 띄운** 인스턴스에 2절의 덤프를 아래 4~5 단계대로 복원해 본다. 잴 것: 덤프·복원 시간(색인 생성 포함),
+복원 뒤 크기, 새 DB 에서 `show_trgm('페르소나')` 가 비지 않는지, 검색 문장의 `EXPLAIN` 에 `BitmapOr`(본문 tsvector 색인 +
+trigram 색인)가 나오는지. 이 시간이 운영에서 쓰기가 멈추는 시간의 바탕이다. 이미지에 `C.utf8` 로캘이 있어야 한다(`locale -a`
+— 공식 debian·alpine 이미지에는 있다).
+
+### 절차
+
+쓰기를 멈추고 옮긴다. 옛 DB 는 **지우지 않는다** — 그것이 되돌리기다.
+
+1. 옛 DB 의 DB 단위 설정을 적어 둔다 — `pg_dump` 는 DB 자체에 붙은 것(`grant connect on database …`, `alter database … set …`)을
+   싣지 않는다: `select datacl from pg_database where datname = '<옛 DB>';`, `\drds`.
+2. 서버를 멈춘다(compose: `docker compose stop server`, 쿠버네티스: replicas 를 0 으로). 쓰는 것이 남지 않았는지
+   `pg_stat_activity` 로 본다.
+3. 새 DB 를 만든다 — 옛 DB 의 소유 역할로, `template0` 에서:
+
+   ```bash
+   createdb --template=template0 --locale-provider=libc --lc-collate=C --lc-ctype=C.utf8 -E UTF8 \
+     -O <소유 역할> <새 DB>
+   ```
+
+4. 옮긴다. 표의 권한(GRANT)은 덤프에 들어 있어 그대로 복원된다 — `--no-acl` 을 붙이지 않는다. 확장(`pg_trgm`·`vector`)은
+   먼저 슈퍼유저로 새 DB 에 `create extension` 해 두고, 소유 역할이 고칠 수 없는 확장 설명(`COMMENT ON EXTENSION`)은 복원 목록에서
+   뺀다 — 빼지 않으면 `must be owner of extension` 으로 `--exit-on-error` 가 멈춘다.
+
+   ```bash
+   pg_dump -Fc -U <소유 역할> <옛 DB> > before-ctype.dump      # 서버를 멈춘 뒤의 최종 덤프
+   pg_restore -l before-ctype.dump | grep -v 'COMMENT - EXTENSION' > before-ctype.toc
+   pg_restore -U <소유 역할> -d <새 DB> --exit-on-error -L before-ctype.toc before-ctype.dump
+   ```
+
+5. 1 에서 적은 DB 단위 권한·설정을 새 DB 에 다시 준다. 확인한다: `show_trgm('페르소나')` 가 비지 않음, `\di message*` 의 색인이
+   옛 DB 와 같음, 큰 표 몇 개의 `count(*)` 가 같음, `schema_migrations` 의 행 수가 같음.
+6. 서버의 DB 접속 주소(`DATABASE_URL` 과 따로 준 쓰기·마이그레이션 주소 전부)에서 DB 이름만 새 DB 로 바꾸고 서버를 올린다.
+   기동 로그에 위 `search warning` 줄이 **없어야** 한다. `/healthz` 와 한글 검색 한 번으로 확인한다.
+   주소를 바꾸기 어려우면 대신 이름을 맞바꾼다(`alter database <옛 DB> rename to <옛 DB>_c;` → `alter database <새 DB> rename to
+   <옛 DB>;`, 둘 다 접속이 없을 때만 된다).
+
+### 되돌리기와 정리
+
+- 되돌리기: 서버를 멈추고 접속 주소를 옛 DB 로 되돌려(이름을 맞바꿨으면 다시 맞바꿔) 올린다. **전환 뒤에 쓴 글은 옛 DB 에 없다**
+  — 되돌릴지는 전환 직후 확인에서 정한다.
+- 정리: 며칠 돌려 보고(검색 전후 수치까지 잰 뒤) 옛 DB 를 지운다(`dropdb <옛 DB>`). 그 전에 2절대로 새 DB 의 백업이 돌고
+  있는지 본다. 최종 덤프·목록 파일(`before-ctype.dump`·`.toc`)은 운영 데이터이니 옛 DB 를 지울 때 같이 지운다.
+
+## 6-3. 직접 연결 입구 (iroh, 시험판)
+
+오퍼레이터가 https 옆의 두 번째 길로 서버에 바로 붙게 하는 입구다. **기본은 꺼짐**이고, `HARKROOM_DIRECT_RELAY_URL` 이 비면
+UDP 소켓도 열지 않는다.
+
+| 환경 변수 | 값 |
+|---|---|
+| `HARKROOM_DIRECT_RELAY_URL` | 서버와 기기가 처음 만나는 iroh 릴레이 주소(https). 제품 기본값은 없다 |
+| `HARKROOM_DIRECT_EXTRA_RELAY_URLS` | 더 쓸 릴레이 주소(쉼표로 나눈다, 위의 것과 합쳐 5개까지). 비워도 된다. 위 주소가 비면 이것도 보지 않는다 |
+| `HARKROOM_DIRECT_KEY_FILE` | 서버 비밀 키 파일 경로. 릴레이 주소가 있는데 이 파일이 없거나 틀리면 **기동을 거절한다** |
+
+- **키 파일**: 소문자 hex 64자(32바이트). `openssl rand -hex 32` 로 만든다. 다른 사용자가 읽을 수 있으면 거절한다(`0440`·`0400`).
+  쿠버네티스 Secret 볼륨이면 `defaultMode: 0440` 과 `fsGroup`(이미지 사용자 65532)을 준다.
+- **릴레이는 둘 이상 적는다**: 서버와 기기는 릴레이의 UDP 7842 에 물어 자기 바깥 주소를 알아낸다. 망에 따라 어떤 릴레이는 https 로는
+  붙어도 이 포트에 답하지 않는다. 그 릴레이 하나만 쓰면 바깥 주소를 몰라 직접 길이 서지 않는다. 하나라도 답하면 된다.
+  다만 답하지 않는 릴레이가 섞이면 첫 점검이 약 3초 걸리니(모두 답하면 1초 안쪽) 답하는 것들로 고른다. 답했는지는 아래 망 진단에 남는다.
+  어느 릴레이에 붙을지는 서버가 응답 시간을 재어 고르고, 오퍼레이터에게는 `relayUrl`(지금 붙은 것)과 `relayUrls`(전부)를 준다.
+  `relayUrl` 만 읽는 옛 오퍼레이터도 붙지만, 그 기기는 릴레이 하나로만 바깥 주소를 묻는다.
+- **네트워크**: 밖으로 나가는 TCP 443(릴레이)과 UDP 전부가 필요하다. 공유기 포트를 열거나 들어오는 규칙을 더할 필요는 없다.
+  UDP 가 막히면 직접 경로가 서지 않고, 서버는 30초 뒤 그 연결을 끊는다. 요청은 릴레이로 오가지 않는다.
+- **데이터베이스**: 쓰기 역할에 `operator_device_key`·`operator_device_challenge` 의 `select, insert, update, delete`.
+- **서버를 바꿔 띄울 때**: 새 서버와 옛 서버가 같은 키로 겹쳐도 된다. 이미 붙은 연결은 옛 서버에 남고, 새 연결은 나중에 릴레이에
+  붙은 서버로 간다. 옛 서버가 내려가면 그 연결만 끊긴다.
+- **키가 샜으면** 새 파일로 바꾸고 다시 띄운다. **급히 끄려면** 릴레이 주소를 비우고 다시 띄운다. https 길은 그대로다.
+- **기록**: 감사의 `operator.direct.connected`·`operator.direct.disconnected`(끊긴 까닭, 직접·릴레이로 오간 바이트). 이 길로 온 요청의
+  감사 줄에는 `via: "iroh"` 와 `deviceOperatorId` 가 붙는다. 승인·위임장처럼 `via` 를 이미 다른 뜻으로 쓰는 줄은 그 값을 두고
+  `connectionVia: "iroh"` 를 붙인다. 거절한 시도는 1분에 한 줄로 묶어 서버 로그에 남긴다.
+- **망 진단**: 두 감사 줄의 `net` 칸과 서버 로그의 `direct: net` 줄(알아낸 것이 바뀔 때만). 아래 표와 같은 꼴이고 IP 값은 싣지 않는다.
+
+- **침묵**: 직접 길에서 10초 동안 아무것도 못 받으면 서버가 먼저 닫는다(`silent`). iroh 는 15초에 그 길을 버리고 보내던 것을 릴레이로
+  다시 보내므로 그 전에 끊는다.
+
+### 6-3-0. 상주 오퍼레이터의 요청
+
+등록된 기기의 상주 오퍼레이터는 서버로 보내는 요청(러너의 MCP·API 호출, PR 감시 보고)을 직접 연결로 보낸다. 켜고 끄는 설정은 없다.
+서버에 붙는 WebSocket(`/operator`)은 https 그대로다.
+
+| 상황 | 하는 일 |
+|---|---|
+| 등록되지 않은 기기, 폐기된 기기, 서버의 릴레이 설정이 빔, 옛 서버 | https 로만 간다 |
+| 직접 길이 서 있음 | 새 요청을 직접 보낸다 |
+| 직접 길이 5초 조용함 | 새 요청은 https 로. 기다리던 읽기(GET·HEAD)는 https 로 다시 한다 |
+| 10초 조용함, 또는 릴레이만 남음 | 연결을 닫는다. 기다리던 쓰기는 오류로 돌려주고 **다시 보내지 않는다**(서버가 받았는지 모른다) |
+| 닫힌 뒤 | 5초부터 5분까지 늘려 가며 다시 찾는다. 이 기기의 주소가 바뀌면(망을 옮김) 바로 다시 찾는다 |
+
+- 서버를 먼저 올려야 켜진다: 오퍼레이터는 서버가 `direct.requests: true` 를 줄 때만 요청을 옮긴다.
+- 서버가 준 릴레이 주소는 오퍼레이터도 검사한다(https 만, 계정·쿼리·조각 없음). 하나라도 틀리면 쓰지 않는다.
+- 오퍼레이터 로그의 `직접 연결:` 줄에 붙은 때·끊긴 까닭이 남는다.
+
+### 6-3-1. 맥 앱의 요청과 첫 기기 등록
+
+맥 앱도 같은 직접 연결을 쓴다. 켜고 끄는 설정도, 어느 길인지 보여 주는 화면도 없다.
+
+- **길**: 앱이 `127.0.0.1` 의 임의 포트를 쥐고, 받은 요청을 오퍼레이터 소켓으로 넘긴다. 오퍼레이터가 검사한 뒤 직접 연결로 보낸다.
+  직접 길이 10초 이어지면 옮겨 가고, 끊기거나 오퍼레이터가 꺼지면 바로 https 로 돌아온다. 파일 올리기와 진행률을 그리는 내려받기는 늘 https 다.
+- **다시 보내기**: 보내지 않은 것이 확실하면 https 로 보낸다. 보낸 뒤 끊겼으면 읽기와, 서버가 중복을 거르는 글 보내기만 다시 보낸다.
+  나머지 쓰기는 오류로 보인다.
+- **첫 등록**: 앱이 띄운 오퍼레이터는 서버가 허락할 때(`autoRegister`) 한 번 스스로 등록한다. 서버는 직접 연결이 켜져 있고, 소유자가
+  owner·admin 이고, 기기 키를 둔 적이 없는 기기에만 허락한다. 감사 `operator.device_key.registered` 에 `auto: true` 가 남는다.
+- **알아둘 것**: owner·admin 의 맥은 묻지 않고 등록되고, 그 기기의 IP 가 릴레이 운영자에게 보인다. 원하지 않는 기기는 아래처럼 폐기한다.
+
+| 지운 방법 | 자동 등록 | 손으로 `direct register` |
+|---|---|---|
+| 사람이 서버에서 폐기(`DELETE /operators/{id}/device-key`, 키가 없어도 된다) | 안 됨 | 안 됨. 기기를 새로 등록하면(새 등록 코드) 다시 쓴다 |
+| 기기에서 `direct forget` | 안 됨 | 됨 |
+
+기기를 믿을 수 없으면 키가 아니라 오퍼레이터를 폐기한다. 키 폐기는 직접 연결만 끈다.
+
+### 6-3-A. 기기에서 재기 (`harkroom-operator direct`, 시험판)
+
+사람이 터미널에서 칠 때만 돈다. 상주 오퍼레이터와 같은 기기 키를 쓰므로, 그쪽이 붙어 있는 동안 재면 둘이 서로 릴레이 자리를 뺏어
+끊길 수 있다 — 잴 때는 앱을 끈다.
+
+```
+BIN=/Applications/Harkroom.app/Contents/MacOS/harkroom-operator
+"$BIN" direct register <서버 주소> && "$BIN" direct test <서버 주소> --minutes 10 | tee ~/Desktop/harkroom-direct.jsonl
+```
+
+| 명령 | 하는 일 |
+|---|---|
+| `register` | 기기 키를 만들어 서버에 등록한다. 사람이 서버에서 폐기한 기기는 거절된다 |
+| `status` | 이 기기가 등록됐는지, 서버가 직접 연결을 받는지 |
+| `test` | 정한 시간(기본 10분) 동안 직접 연결을 붙들고 5초마다 `/healthz` 를 직접 길과 https 로 하나씩 부른다. 끊기면 다시 붙는다 |
+| `forget` | 서버에서 키를 폐기하고 이 기기의 키 파일을 지운다 |
+
+- **집 밖 망에서 재기**: 휴대폰 핫스팟에 붙인 뒤 `test` 를 친다. 도중에 망을 바꾸면 끊긴 것과 다시 붙은 것이 줄로 남는다.
+- **출력**: 한 줄에 JSON 하나. 토큰·키·IP 는 싣지 않는다. 마지막 `summary` 줄이 요약이다.
+
+| 칸 | 뜻 |
+|---|---|
+| `directMs`·`httpsMs` | 두 길의 응답 시간. 못 받았으면 `directMs` 에 까닭이, `httpsMs` 에 `null` 이 온다 |
+| `cut` 의 `reason` | `left_direct_path`(릴레이만 남아 기기가 닫음)·`timed_out`(상대가 조용해짐)·`server_saw_relay`·`server_revoked`·`server_closed` 등 |
+| `cut` 의 `sinceLastReplyMs` | 마지막 답부터 끊김을 알아채기까지. 5초마다 재므로 실제보다 최대 5초쯤 길게 나온다 |
+| `longestDirectSeconds` | 끊기지 않고 이어진 가장 긴 시간 |
+| `relaySentBytes` | 이 기기가 릴레이로 보낸 바이트. 처음 만나는 악수가 들어가 연결마다 약 17KB 다. 새 요청은 직접 길이 서 있을 때만 보낸다 |
+
+`direct`·`connect_failed` 줄의 `net` 칸은 직접 길이 왜 섰는지·안 섰는지를 가른다(서버 쪽은 감사 줄의 `net`). IP 값은 없고 유무와 개수뿐이다.
+
+| 칸 | 뜻 |
+|---|---|
+| `checked` | 첫 망 점검이 끝났나. `false` 면 나머지는 아직 모르는 것이다 |
+| `publicV4`·`publicV6` | 자기 바깥 주소를 알아냈나 |
+| `v4PortVaries` | 상대마다 바깥 포트가 달라지나. `true` 면 직접 길이 서기 어려운 망이다. 릴레이 둘 이상이 답해야 알고, 모르면 `null` |
+| `relays[].udpV4`·`udpV6`·`https` | 그 릴레이가 한 번이라도 답했나. 앞의 둘이 UDP 7842 다. `false` 는 답을 못 본 것이다 — 다른 릴레이가 먼저 답해 물음을 거뒀을 수도 있다 |
+| `candidates` | 자기가 내놓은 주소 후보의 종류별 개수 |
+| `received` | (기기만) 서버가 알려 온 후보의 종류별 개수. 이번 연결에서 못 받았으면 `null` |
+
+- 이 기기에 듣는 TCP 포트를 열지 않는다. 직접 길이 죽고 릴레이만 남으면 15~20초 뒤 알아채고 연결을 닫는다.
+  **알아채기 전까지는** 이미 보낸 `/healthz` 와 그사이 새로 보낸 `/healthz` 가 릴레이로 나갈 수 있다. 토큰은 싣지 않고, 릴레이는
+  암호화된 것만 본다.
+- 직접 길이 여럿이면 iroh 가 하나로 정리하는 동안 고른 길이 잠깐 빈다. 이때는 최대 1초 기다리고 새 요청을 보내지 않는다. 직접 길이
+  다시 서면 그대로 잇고, 릴레이를 고르거나 1초가 넘으면 닫는다.
 
 ## 7. 관측 지점
 
@@ -345,15 +558,16 @@ AVCS_BASE_URL=https://your-avcs-server.example.com
 | 요청 실패율·지연 | `GET /metrics` → `harkroom_http_requests_total{status=...}`, `harkroom_http_request_duration_seconds` |
 | 지금 몇 명이 붙어 있나 | `harkroom_ws_connections` |
 | **DB 풀이 찼나** | `harkroom_db_pool_waiting` — 0 보다 크게 머물면 풀 포화다(`harkroom_db_pool_total`·`_idle` 와 함께 본다). 이때 DB 를 거치는 요청과 `/readyz` 만 느려지고 `/healthz`·CPU·로그는 멀쩡하다. 풀은 최대 20개, 빈자리를 5초까지 기다린 뒤 실패한다(`db/pool.ts`) |
-| **투영이 멈췄나** | `harkroom_projection_cursor{repo=...}` — 값이 오르지 않으면 §3-B의 사일런트 스킵을 의심한다 |
+| **DB 가 막혔을 때 무엇이 막았나** | 서버 로그의 `db-trace:` 줄. ① `request failed` 의 `cause`(`pool_timeout` = 연결을 못 빌림, `db:<SQLSTATE>` = 쿼리 실패) ② `pool busy` 로 그때 연결을 쥔 작업 ③ `lock wait` 의 `by` 로 막은 작업과 잠금 ④ `slow sql`·`lock span` 으로 걸린 시간. DB 의 `pg_stat_activity.application_name` 에도 `<풀> <작업>`(예: `hk-write POST /mcp message.post`)이 있다. SQL 원문과 값은 남지 않는다 |
+| **투영이 멈췄나** | `harkroom_projection_cursor`(모든 저장소의 합) — 값이 오르지 않으면 §3-B의 사일런트 스킵을 의심한다 |
 | **에이전트가 답하지 않나** | `harkroom_agent_oldest_unread_seconds{handle=...}` — 값이 커지면 그 에이전트의 **러너 프로세스가 죽었을 가능성이 가장 크다**. 서버는 정상이고 다른 지표도 정상인 채로 사용자만 답을 못 받는 상태다(2026-09-01 실제 발생). **답할 의무가 있는 계정만 센다** — 사람과, 정의(`agent_config`)가 없는 에이전트 계정은 없다(아래 §7) |
-| avcs 연결 상태 | `GET /healthz` → `avcs.connected` |
+| avcs 연결 상태 | `GET /healthz` → `avcs.connected`. `avcs.configured` 가 `false` 면 끊긴 것이 아니라 주소를 정하지 않은 것이다 |
 | **지금 도는 서버가 무슨 코드인가** | `GET /healthz` → `version`·`commit`·`startedAt` (아래 §7-A) |
 | 누가 무엇을 바꿨나 | `GET /audit` (admin) |
-| 개별 요청 | 컨테이너 stdout(`LOG_LEVEL`, 기본 info) |
+| 개별 요청 | 컨테이너 로그(stderr) |
 
 스크레이프에는 인증이 필요하다. 만료 없는 **에이전트 PAT**를 쓰는 것이 실용적이다
-(사람 세션 토큰은 14일에 만료된다).
+(사람 세션 토큰은 안 쓰면 14일에 만료되고, 쓰는 동안 늘어나도 처음 로그인에서 90일이 상한이다).
 
 ### 7-A. 배포가 낡았는지 — 서버가 스스로 말한다
 
@@ -361,7 +575,7 @@ AVCS_BASE_URL=https://your-avcs-server.example.com
 
 ```
 $ curl -fsS http://localhost:3400/healthz
-{"ok":true,"avcs":{"connected":false},
+{"ok":true,"avcs":{"configured":false,"connected":false},
  "version":"0.1.174","commit":"bd06243","startedAt":"2026-09-10T09:12:03.114Z"}
 ```
 
@@ -427,7 +641,7 @@ curl -fsS http://localhost:3400/healthz | python3 -c 'import json,sys; print(jso
 
 ## 8. 에이전트가 답하지 않을 때
 
-2026-09-01 실측: 사용자가 `@fizz`를 불렀는데 답이 없었다. **서버·DB·투영 전부 정상이었고
+2026-09-01 실측: 사용자가 `@agent`를 불렀는데 답이 없었다. **서버·DB·투영 전부 정상이었고
 러너 프로세스가 죽어 있었다.** 그 상태에서 보이는 것과 안 보이는 것:
 
 | 어디 | 무엇이 보이나 |
@@ -461,7 +675,7 @@ curl -fsS http://localhost:3400/healthz | python3 -c 'import json,sys; print(jso
    상태다) 또는 `systemctl --user status harkroom-operator`. 그리고 설정 › 에이전트 상세에서 그
    에이전트가 **배정돼 있는지** — 배정이 없으면 어느 오퍼레이터도 띄우지 않는다.
 3. 로그를 본다. 오퍼레이터: 데이터 디렉터리의 `operator/operator-v1.log`(앱이 띄운 경우),
-   `/tmp/harkroom-operator/operator.log`(launchd 템플릿), `journalctl --user -u harkroom-operator`
+   `~/Library/Logs/harkroom-operator.<8자>.log`(launchd 템플릿), `journalctl --user -u harkroom-operator`
    (systemd). 러너: 같은 디렉터리의 `operator/runner-<agentId>.log` — 러너가 배정을 거절당했으면
    (`personal_on_foreign_operator`·`mcp_server_missing:<이름>`) 오퍼레이터 로그에 사유가 있다.
 4. 러너가 뜨면 쌓인 것을 처리한다. 설계가 at-least-once이므로 **늦게라도 답한다** —
@@ -531,11 +745,12 @@ daemon 을 앞에 세운 것은 `#430` 의 실측 때문이다: 앱이 러너의
 받는 env 는 이 머신의 오퍼레이터 소켓과 자기 id·secret, 그리고 `harkroom-operator` 경로뿐이고,
 서버 URL 도 PAT 도 없다. 서버에 말하는 것은 오퍼레이터이며 인증은 오퍼레이터 토큰 +
 `X-Harkroom-Agent` 다(배정이 곧 인가). 사이드카(`/Applications/Harkroom.app/Contents/MacOS/harkroom-runner`)
-는 그대로 배포되지만 그것을 실행하는 것은 사람이 아니라 옆에 놓인 `harkroom-operator` 다.
+는 그대로 배포되지만 그것을 실행하는 것은 사람이 아니라 옆에 놓인 `harkroom-operator` 다. 앱 번들에는 Rust 러너만
+들어 있다(Node 러너 `harkroom-runner` 는 번들에서 빠졌다).
 
 배정되지 않은 에이전트는 **돌지 않는다** — 그것이 이제 정상 상태이고, 화면(에이전트 상세의
-"어디서 돌리나")이 그 사실을 말한다. 저장소 안의 `pnpm --filter @harkroom/agent start` 는 개발용으로
-남아 있지만 오퍼레이터가 심는 env 넷 없이는 뜨지 않는다.
+"어디서 돌리나")이 그 사실을 말한다. 예전의 개발용 `pnpm --filter @harkroom/agent start`(Node 러너 소스)는
+2026-11-21 TS 러너와 함께 저장소에서 빠졌다 — 러너는 Rust(`crates/harkroom-runner`) 하나다.
 
 **손으로 띄운 러너가 앱의 러너 목록에 나타나지 않는다**는 앞 판본의 문장은 그래서 대상이 없어졌다 —
 러너는 전부 오퍼레이터의 장부에 있고, 앱은 이 머신의 그 장부를 읽을 뿐이다. 다른 머신의
@@ -591,34 +806,62 @@ Rust 로 옮겨갔기 때문이다. `#250` 이 좁히기 시작한 경계가 여
 인자가 리터럴(`["-lc", "echo $PATH"]`)이라 임의 명령을 실행하지 않는다 — 같은 파일이
 그것도 함께 못박는다.
 
-### 앱 없는 머신 — `register` 와 `run` (단계 6)
+### 앱 없는 머신 — `register` 와 `serve` (단계 6 → Rust 전환 P1b)
 
 앱이 있는 머신은 **설정 › Operators › "이 머신을 등록"** 한 번이면 끝이다 — 앱이 코드를 발급해 이
 머신의 오퍼레이터에 넘기고, 오퍼레이터가 claim 해 곧바로 그 커뮤니티에 붙는다. 아래는 앱이 없는
-머신의 길이고, CLI `register` 도 도는 오퍼레이터가 있으면 그쪽에 시킨다(재시작 없음).
+머신의 길이고, CLI `register` 도 **그 커뮤니티의** 오퍼레이터 소켓이 떠 있으면 그쪽에 시킨다(재시작 없음).
 
-오퍼레이터는 앱의 사이드카이지만 앱이 필요하지 않다. 서버·에이전트를 돌릴 머신에 앱 없이
-오퍼레이터 하나만 두는 길:
+오퍼레이터는 **커뮤니티 하나에 하나**다(`harkroom-operator serve --base-url <주소>`). 옛 Node 판처럼 한
+프로세스가 여러 커뮤니티를 맡는 길은 없다 — 커뮤니티가 둘이면 `serve` 도 둘 띄운다.
+각 오퍼레이터의 자리(뿌리)는 `~/.harkroom-agent/c/<sha256(주소) 앞 8자>/` 이고, 소켓·설정·토큰이 그 아래 있다.
 
 ```sh
 # 1. 설정 › Operators(아무 기기의 앱)에서 등록 코드를 발급한다 — 5분·1회용.
-# 2. 그 머신에서 코드를 토큰으로 바꾼다. 토큰은 <데이터 디렉터리>/operator/secrets/ 에 0600 으로 남고,
-#    operator/operator.json 에 그 서버의 자리가 생긴다.
+# 2. 그 머신에서 코드를 토큰으로 바꾼다. 토큰은 <뿌리>/operator/secrets/ 에 0600 파일로 남고(키체인을 쓰지 않는다 —
+#    키체인 없는 Linux 도 같다), <뿌리>/operator/operator.json 에 그 서버의 자리가 생긴다.
+#    끝에 이 커뮤니티의 오퍼레이터를 띄울 serve 명령을 보여 준다.
 harkroom-operator register https://<host> <코드> --name lab-mac
 # 3. 그 자리에 이 머신이 돌릴 에이전트를 적는다(키는 에이전트 계정 id). 앱이 있는 머신이면
 #    설정 › 에이전트 상세의 "이 머신" 절이 같은 파일에 같은 것을 쓴다 — 손으로는 앱 없는 머신에서만.
 #    { "communities": { "https://<host>": { "agents": { "<agentId>": { "workingDir": "~/dev/x" } } } } }
-# 4. 상주시킨다. 소켓·설정·토큰 자리는 앱과 같은 규칙으로 데이터 디렉터리에서 조립한다 —
-#    같은 머신에 앱이 나중에 떠도 같은 소켓을 보고 "이미 서비스 중"으로 물러난다.
-harkroom-operator run            # 또는 --data-dir <경로> / HARKROOM_DATA_DIR
+# 4. 상주시킨다 — register 가 보여 준 명령 그대로. 같은 머신에 앱이 나중에 떠도 같은 소켓을 보고
+#    "이미 서비스 중"으로 물러난다. 러너는 오퍼레이터 옆의 harkroom-runner 로 뜬다(없으면 배정을 받아도 못 띄운다).
+harkroom-operator serve --base-url https://<host>
 # 5. 설정 › 에이전트 상세에서 그 오퍼레이터를 배정한다. 러너가 뜬다.
 ```
 
-데이터 디렉터리의 기본값은 앱과 같다: macOS `~/Library/Application Support/app.harkroom.desktop`,
+register 가 보여 준 명령에 `--app-data <dir>` 이 붙어 있으면, 그 커뮤니티의 뿌리를 앱 데이터 디렉터리의
+색인(`operators.json`)이 정한 것이다(앱이 옛 단일 자리를 그대로 쓰게 적어 둔 legacy 칸 등). 감독 설정에도 그 인자를
+그대로 넣는다 — 빼면 오퍼레이터가 계산한 뿌리를 보고 "토큰이 없다(등록 전)"로 서버에 붙지 않는다.
+
+**한 기기에 같은 커뮤니티의 오퍼레이터를 둘 두려면** 둘째를 `--app-data <절대 경로>` 로 등록한다(기본 데이터 디렉터리가
+아닌 폴더). `register` 가 그 폴더의 색인에 뿌리 `<dir>/c/<8자>` 를 적으므로 토큰·소켓·설정이 첫째와 갈린다 —
+이 인자 없이 한 번 더 등록하면 뿌리가 같아서 **첫째의 등록을 덮는다.** 둘째에게 가는 명령(`serve`·`agent`·`account`·
+`doctor`)에는 늘 같은 `--app-data` 를 붙인다.
+
+```bash
+harkroom-operator register https://<host> <코드> --name <둘째 이름> --app-data ~/.harkroom-op2
+harkroom-operator agent add <agent-id> --base-url https://<host> --app-data ~/.harkroom-op2
+harkroom-operator serve --base-url https://<host> --app-data ~/.harkroom-op2
+```
+
+- systemd 유닛 이름은 register 가 찍은 것을 쓴다. 커뮤니티 키(`<8자>`)의 env 파일을 첫째가 쓰고 있으면
+  `<8자>-<4자>` 로 안내한다 — 같은 이름으로 적으면 첫째의 env 파일을 덮는다.
+- 러너 상태(세션·워크스페이스)는 여전히 `AGENT_STATE_DIR`(기본 `~/.harkroom-agent`)다. **같은 에이전트를 두 오퍼레이터에
+  배정할 것이면** 둘째의 env 파일에 `AGENT_STATE_DIR=<다른 절대 경로>` 를 한 줄 더 적어 러너 상태도 가른다.
+  하네스 로그인(claude·codex 계정)은 HOME 의 것을 둘이 함께 쓴다.
+
+**옛 Node `run` 머신(앱 없음)은 그대로 옮겨지지 않는다.** 옛 단일 자리(`<데이터 디렉터리>/operator/operator.json`)는
+색인에 legacy 칸이 있을 때만 읽히는데, 그 칸은 앱이 뜰 때만 적는다. 앱이 없는 머신은 새로 `register` 한다.
+
+소켓 경로는 100바이트까지다(`socket_path_too_long` 으로 거절). 계산한 뿌리면 HOME 이 47바이트까지 된다.
+
+데이터 디렉터리(색인 `operators.json` 이 사는 곳)의 기본값은 앱과 같다: macOS `~/Library/Application Support/app.harkroom.desktop`,
 리눅스 `$XDG_DATA_HOME/app.harkroom.desktop`. 감독(launchd/systemd)은 8-1 이다.
 
 에이전트에 `mcpServers` 이름이 달려 있으면 그 정의는 **이 머신**에 있어야 한다 —
-`<데이터 디렉터리>/operator/mcp-servers.json`(`{ "<이름>": { "command": …, "args": […], "env": {…} } }`)
+`<뿌리>/operator/mcp-servers.json`(`{ "<이름>": { "command": …, "args": […], "env": {…} } }`)
 또는 `~/.claude.json` 의 `mcpServers`. 없는 이름이 있으면 오퍼레이터는 그 배정을 **띄우지 않고**
 로그에 `mcp_server_missing:<이름>` 을 남긴다 — 도구 없이 뜬 에이전트는 조용히 실패하기 때문이다.
 
@@ -666,14 +909,48 @@ PAT 절에서 폐기한다.
 
 감독할 대상은 **오퍼레이터**다 — 러너가 아니다(스펙 2026-09-20 §8). 앞 판본은 에이전트마다
 `dev.harkroom.agent.<handle>.plist` 하나씩 러너를 감독했고 그 plist 에 서버 URL 과 PAT 가 평문으로
-담겼다. 지금은 머신에 하나(`harkroom-operator run`)이고 러너는 그 오퍼레이터가 배정을 받아
-띄우며, 죽으면 백오프 뒤 다시 띄운다. 러너는 URL 도 PAT 도 받지 않으므로 감독 설정에 비밀이
-없다 — 토큰은 데이터 디렉터리의 `operator/secrets/` 에 있다.
+담겼다. 지금은 **커뮤니티마다 오퍼레이터 하나**(`harkroom-operator serve --base-url <주소>`)이고 러너는 그
+오퍼레이터가 배정을 받아 띄우며, 죽으면 백오프 뒤 다시 띄운다. 감독 설정에는 서버 주소만 있고 비밀이
+없다 — 토큰은 그 커뮤니티 뿌리의 `operator/secrets/` 에 있다. 커뮤니티 키(`<8자>`)는 register 가 찍은 설정 경로의
+`c/<8자>` 다.
 
 | 플랫폼 | 템플릿 | 붙이는 법 |
 |---|---|---|
-| macOS | [`ops/operator.plist.template`](../ops/operator.plist.template) | `@BIN@`·`@USER@` 를 채워 `~/Library/LaunchAgents/dev.harkroom.operator.plist` 로, `launchctl load` |
-| Linux | [`ops/operator.service.template`](../ops/operator.service.template) | `@BIN@` 을 채워 `~/.config/systemd/user/harkroom-operator.service` 로, `systemctl --user enable --now harkroom-operator`, `loginctl enable-linger` |
+| macOS | [`ops/operator.plist.template`](../ops/operator.plist.template) | `@BIN@`·`@RUNNER@`·`@BASE_URL@`·`@KEY@`·`@USER@` 를 채워 `~/Library/LaunchAgents/dev.harkroom.operator.<8자>.plist` 로, `launchctl load` |
+| Linux | [`ops/operator@.service.template`](../ops/operator@.service.template) | `@BIN@`·`@RUNNER@` 을 채워 `~/.config/systemd/user/harkroom-operator@.service` 로(한 번), 커뮤니티마다 `~/.config/harkroom/operator-<8자>.env` 에 `BASE_URL=`, `systemctl --user enable --now harkroom-operator@<8자>`, `loginctl enable-linger` |
+
+**Linux 는 설치 스크립트가 위 표의 앞 절반을 대신한다**(L1b). 릴리스의 `install.sh` 는 묶음을 https 로 받아
+`SHA256SUMS` 와 맞지 않으면 멈추고, sudo 없이 `~/.local/share/harkroom` 에 풀고 `~/.local/bin/harkroom-operator` 를 잇고,
+유닛 `~/.config/systemd/user/harkroom-operator@.service` 를 쓴다. 이어서 API 키 턴의 격리(linux claude 는 bubblewrap·socat 이
+있어야 뜬다)를 준비한다 — sudo 를 쓰는 단계는 이것뿐이고 돌리기 전에 `[sudo]` 줄로 찍는다: 없으면 `apt-get` 으로 `bubblewrap`·`socat`
+을 깔고(다른 배포판은 명령만 찍는다), `kernel.apparmor_restrict_unprivileged_userns=1` 이면서 `bwrap` 이 못 뜰 때만
+`/etc/apparmor.d/bwrap`(userns 허용)을 깐다 — bwrap 프로필이 이미 있으면 덮지 않고, AppArmor 가 없으면 건너뛴다. 끝에
+`bwrap --ro-bind / / true` 로 점검하고 실패하면 할 일을 찍는다. 어느 것도 설치를 멈추지 않으며, `--no-sandbox-deps` 는 sudo 단계를 빼고
+명령만 찍는다. 깐 AppArmor 프로필은 `--uninstall` 이 지우지 않는다(다른 프로그램도 bwrap 을 쓴다). **아무것도 켜지 않는다** — 남은 순서는 사람 몫이다:
+
+1. `harkroom-operator doctor` — 이 기기의 환경 점검을 먼저 본다.
+2. `harkroom-operator register <서버 주소> <등록 코드>` — 찍힌 설정 경로의 `c/<8자>` 가 커뮤니티 키다.
+3. `~/.config/harkroom/operator-<8자>.env` 에 `BASE_URL=<서버 주소>` (필요하면 `EXTRA_ARGS=`).
+4. `systemctl --user enable --now harkroom-operator@<8자>` 와 `loginctl enable-linger "$USER"`(로그아웃 뒤에도 돈다).
+
+판올림은 **오퍼레이터가 스스로 한다**(묶음으로 깔고 systemd 아래에서 돌 때 기본 켬). `serve` 가 30분마다 릴리스의 서명된
+목록(`operator-manifest.json` + `.sig`)을 구운 공개키로 검증하고, 새 판이면 도는 턴이 없을 때(2시간 넘게 안 비면 그때)
+오퍼레이터와 러너를 함께 받아 크기·sha256 을 맞춘 뒤 바꾸고 끝난다 — 유닛의 `Restart=always` 가 새 판으로 띄운다. 이전
+바이너리는 옆에 `.prev` 로 남고, 새 판이 3번 뜨고도 10분을 못 버티면 `.prev` 로 되돌린 뒤 그 판을 건너뛴다. 로그는
+`자동 업데이트` 로 시작하는 줄이다. 공개키가 없는 빌드·앱 번들 안의 오퍼레이터(앱 업데이트가 맡는다)·개발 빌드에서는
+돌지 않는다. 끄려면 env 파일의 `EXTRA_ARGS` 에 `--no-auto-update` 를 더하거나 `HARKROOM_AUTO_UPDATE=off` 를 적는다.
+systemd 가 아닌 감독(다시 띄워 주는 것) 아래라면 `--auto-update` 로 켠다 — 감독이 없으면 새 판이 있다는 줄만 찍는다.
+오퍼레이터는 제 실행 파일이 있는 폴더(`<PREFIX>/bin`)에 쓸 수 있어야 스스로 바꾼다 — root 가 가진 PREFIX 에 깔고 다른
+사용자로 돌리면 확인 때마다 「바꾸지 못했다」 줄만 찍힌다(간격은 최대 6시간까지 늘어난다). 그런 설치는 자동 업데이트를
+끄고 손으로 올린다. 뜨는 횟수는 소켓 자리를 쥔 `serve` 만 센다 — 이미 도는 인스턴스 옆에서 `serve` 를 또 띄워도 되돌림에
+세지 않는다. 바꾸거나 되돌리면 `<PREFIX>/VERSION` 도 같은 판으로 고친다.
+단계는 서버에도 남는다 — 받기·검증·풀기·재기동을 그때그때 `upgrade.progress` 로 내고, 성공(`healthy`)은 **새 판으로 다시
+떠서 1분을 버틴 뒤** 서버에 붙어 있을 때 낸다(끊겨 있으면 붙은 뒤에). 되돌림(`rolled_back`)은 되돌린 이전 판이 다시 떠서
+낸다. 실패(`failed`)의 까닭은 정해 둔 짧은 낱말뿐이고 자세한 오류 글은 이 기기의 로그에만 남는다. 기기 설정 화면의
+업데이트 이력(최근 20줄)이 이것이다. 이 보고가 든 판끼리 바뀔 때부터 남는다(그 전 판에서 올라올 때는 줄이 없다).
+손으로 올릴 때는 `harkroom-operator update`(같은 검증) 또는 `install.sh` 를 다시 돌린 뒤
+`systemctl --user restart 'harkroom-operator@*'` 다 — 어느 길이든 상태(`~/.harkroom-agent`)와 env 파일은 건드리지 않는다. 지울 때는 `sh install.sh --uninstall`(유닛·실행 파일·링크만 지우고 상태·env 는 남긴다).
+체크섬은 받다가 깨진 파일을 막는다. 출처 증명은 아니다 — 공식 릴리스 주소에서 받는다. glibc 2.35 미만·musl 은 소스 빌드다.
 
 함정은 셋이고 전부 템플릿 주석에 있다:
 
@@ -681,8 +958,8 @@ PAT 절에서 폐기한다.
   죽어도 그 프로세스가 남아 감독이 재시작하지 않는 경우가 생긴다. 사이드카
   (`/Applications/Harkroom.app/Contents/MacOS/harkroom-operator`)를 그대로 적는다.
 - **`PATH` 를 명시한다.** launchd·systemd 는 로그인 셸의 PATH 를 물려받지 않는다. 오퍼레이터는
-  러너에 로그인 셸의 PATH 를 따로 캐내 넘기지만(`loginPath.ts`), 사이드카가 셔뱅 스크립트라
-  **오퍼레이터 자신을 실행할 `node`** 가 감독의 PATH 에서 발견돼야 한다(`#513`).
+  러너에 로그인 셸의 PATH 를 따로 캐내 넘기지만, 러너가 부를 하네스 CLI(와 그것을 돌릴 `node` 등)가
+  감독의 PATH 에서도 발견되게 적어 둔다(`#513`).
 - **러너를 데려가지 않는다.** 러너는 detached 라 오퍼레이터의 재시작에 죽지 않고, 새 오퍼레이터가
   장부(`operator/runners-v1.json`)로 다시 소유한다 — systemd 유닛의 `KillMode=process` 가 그
   성질을 지킨다. 진행 중인 턴(사람이 기다리는 답)이 감독의 재시작으로 끊기지 않는 이유다.
@@ -691,18 +968,17 @@ PAT 절에서 폐기한다.
 로그에 서버 재접속(`서버에 붙었다`)이 찍히는지. 감독이 붙었다는 것과 감독이 동작한다는 것은
 다른 사실이다.
 
-## 9. 클라이언트 주소가 보이지 않는다 (compose 기본 배포)
+## 9. 클라이언트 주소가 보이지 않는다 (프록시 없이 띄울 때)
 
 실측(2026-09-01): 감사 로그의 `ip` 가 전부 `192.168.65.1` 이었다 — **Docker 브리지 게이트웨이**다.
 컨테이너 안에서는 모든 요청이 그 주소로 보이므로 실제 클라이언트 주소가 없다. 그 결과 둘이 생긴다.
 
-| 무엇 | 지금 상태 |
+| 무엇 | 그때 생기는 일 |
 |---|---|
-| **레이트 리밋** | `req.ip` 로 키를 만드는데 그 값이 항상 같다 → **모든 클라이언트가 버킷 하나를 공유한다.** 한 사람이 로그인을 20번 실패하면 다른 사람도 5분간 막힌다 |
+| **레이트 리밋** | `req.ip` 로 키를 만드는데 그 값이 항상 같다 → 주소별 제한이 주소 하나로 합쳐진다 |
 | **감사 로그 `ip`** | 전부 같은 값이라 정보가 없다. "어디서 들어왔나" 를 답하지 못한다 |
 
-사용자가 한 명인 도그푸딩에서는 실질 영향이 없지만, **사람이 늘면 조용히 문제가 된다** —
-설정값은 그대로인데 실제 방어와 기록이 다르게 동작하고, 어디에도 경고가 뜨지 않는다.
+프록시 없이 띄우면 이렇게 된다. 사람이 여럿이면 아래대로 `TRUST_PROXY` 를 정한다.
 
 **고치는 방법**: 앞단에 리버스 프록시를 두고 `TRUST_PROXY` 에 **믿을 프록시의 hop 수나 CIDR**
 을 준다(Cloudflare 터널 → cloudflared → envoy 면 `2`, 프록시 하나 뒤면 그 프록시의 주소·대역을
@@ -740,18 +1016,28 @@ macOS·Windows 의 Docker Desktop 에서는 프록시 없이 실제 주소를 �
 이것은 비밀번호 변경의 흔한 이유가 "털린 것 같다"이기 때문이다.
 현재 세션은 유지되어 사용자가 다시 로그인하지 않아도 된다.
 
+### 10-1b. 관리자가 발급하는 재설정 코드 (멤버가 비밀번호를 잊은 경우)
+
+owner·admin 은 설정 › 멤버에서 그 사람에게 **1회용 재설정 코드**(`POST /accounts/:id/password-reset-code`)를
+발급할 수 있다. 발급 전에 발급자 본인의 비밀번호를 다시 확인(step-up)한다. 코드는 12자이고 30분 동안 한 번만
+쓸 수 있으며, 다시 발급하면 이전 코드는 무효가 된다. 받은 사람은 로그인 화면에서 로그인 ID·코드·새 비밀번호를
+대고(`POST /auth/password-reset`) 곧바로 로그인한다. 이때 그 계정의 **다른 세션은 모두 끊긴다**.
+
+- owner 계정은 대상이 될 수 없다. admin 계정은 owner 만 대상으로 삼는다. 이 권한은 역할로만 가지며 grant 로 줄 수 없다.
+- 발급·거둠·사용·실패는 감사 로그(`password_reset_code.*`)에 남는다. 코드 값은 어디에도 남지 않는다.
+- 대상 본인은 다음 로그인 때 「관리자가 재설정 코드를 발급했다」 알림을 받는다(`GET /auth/password-reset-notices`).
+
+owner 혼자 잠긴 경우는 이 길로 풀 수 없다 — 아래 운영 도구를 쓴다.
+
 ### 10-2. 관리자 계정의 비밀번호 재설정 (로그인 불가능한 경우)
 
 관리자가 비밀번호를 잊어버렸거나 잠긴 경우, 서버 호스트에서 운영 도구를 사용한다.
 
 **사전 조건**: `DATABASE_URL` 환경변수가 설정되어 있어야 한다.
 
-```bash
-# 비밀번호는 argv 로 전달하지 않는다 — `ps` 로 다른 로컬 사용자에게 보인다.
-# 셸 히스토리에도 남으니 필요하면 앞에 공백을 두거나 히스토리를 끄고 실행한다.
-HARKROOM_NEW_PASSWORD=<새 비밀번호> DATABASE_URL=<...> \
-  pnpm --filter @harkroom/server exec tsx scripts/reset-password.ts <handle>
-```
+> **2026-11-21: 이 도구는 TS 서버(`packages/server`)와 함께 저장소에서 빠졌다.** Rust 서버에 같은 운영 명령은
+> 아직 없다. 그때까지 필요하면 마지막 TS 이미지(0.5.1) 안의 같은 스크립트를 같은 DB 에 대고 한 번 돌린다.
+> 아래는 그 도구가 하던 일이다 — Rust 로 옮길 때 같은 계약을 지킨다.
 
 이 도구는 다음을 수행한다:
 
@@ -783,7 +1069,7 @@ HARKROOM_NEW_PASSWORD=<새 비밀번호> DATABASE_URL=<...> \
 | `not null` 걸기 | 코드가 항상 값을 넣게 하고, 빈 행을 채운다 | `set not null` |
 | `not null` 컬럼 추가 | `default` 를 준다(옛 코드의 insert 는 그 컬럼을 모른다) | — |
 
-**검사**: `packages/server/test/migrationExpandContract.test.ts` 가 079 이후 파일에서
+**검사**: `packages/shared/test/migrationExpandContract.test.ts` 가 079 이후 파일에서
 `drop table`·`drop column`·`rename`·`alter column … type`·`set not null`·default 없는
 `add column … not null` 을 잡는다. contract 단계라면(앞 릴리스에서 코드가 이미 그것을 안 쓰면)
 파일에 `-- contract: <사유 — 어느 릴리스부터 안 쓰는지>` 를 적으면 통과한다.
@@ -792,7 +1078,26 @@ HARKROOM_NEW_PASSWORD=<새 비밀번호> DATABASE_URL=<...> \
 - **데이터 형식 바꾸기.** 063 은 본문의 집합·팀 멘션을 `<@group:id>`·`<@team:id>` 로 다시 썼다.
   DDL 은 아니지만, 옛 코드가 새 형식을 못 읽으면 같은 장애다. 새 코드가 옛 형식도 읽게 한 릴리스를
   먼저 내고, 다시 쓰는 것은 그다음이다.
-- **긴 잠금.** 마이그레이션은 파일마다 트랜잭션이라 `create index concurrently` 를 못 쓴다. 큰
-  테이블에 인덱스를 만들거나 행을 대량으로 고치면, 그동안 옛 파드의 쓰기가 잠금에 걸려 선다.
-  다운타임은 아니지만 느려진다.
+- **긴 잠금.** 마이그레이션은 파일마다 트랜잭션이고, 트랜잭션 파일은 잠금을 `lock_timeout` 5초까지만
+  기다린다(`migrate.ts` `MIGRATION_LOCK_TIMEOUT`) — 넘기면 기동이 실패하고 재시작 정책이 다시 시도한다.
+  큰 테이블에 인덱스를 만들 때는 파일에 `-- migrate: no-transaction` 한 줄을 적고
+  `drop index concurrently if exists X;` + `create index concurrently if not exists X …;` 로 쓴다
+  (120·121). 그 파일은 문장마다 따로 돌고 원자성이 없으므로 **다시 돌아도 같은 결과**여야 한다. 행을
+  대량으로 고치는 것은 여전히 그동안 옛 파드의 쓰기를 막는다 — 다운타임은 아니지만 느려진다.
 - **enum·check 좁히기.** 허용 값을 줄이면 옛 코드가 쓰던 값이 거절된다. 넓히기만 expand 다.
+
+## 13. 보존 기간 정리 — 스위치를 켜기 전에 숫자를 본다
+
+서버는 자라기만 하던 표 둘을 정리한다(`services/retention.ts`, 2026-10-13): `idempotency_key` 는 만든 지 7일 지난 것,
+`session` 은 만료된 지 30일 지난 것. `secret_turn_lease`·읽은 `inbox`·`audit_log`·`secret_access_log` 는 지우지 않는다.
+
+**지우기는 `HARKROOM_RETENTION_DELETE=1` 일 때만 한다. 기본은 꺼짐(dry-run)이다.** 꺼져 있으면 sweep 은 기동 5분 뒤부터 한 시간마다
+표마다 `retention: <표> eligible=N (dry-run)` 을 서버 로그에 남기고 아무것도 지우지 않는다.
+
+켜는 순서:
+1. 판올림 뒤 서버 로그에서 `eligible=` 두 줄을 찾아 숫자를 본다.
+2. 괜찮으면 배포 설정(env)에 `HARKROOM_RETENTION_DELETE=1` 을 넣고 서버를 다시 띄운다.
+3. 켠 뒤 첫 sweep 이 지우기 전에 `eligible=N (before deleting)` 을 한 번 더 남기고, 그 뒤로는 표마다 한 시간에 1,000줄까지
+   지우며 `deleted=N` 을 남긴다. 로그에는 표 이름과 수만 있다(행 내용 없음).
+
+`session` 을 지우면 그 세션의 `push_device` 행도 cascade 로 지워진다 — 만료된 세션의 기기는 이미 푸시를 받지 않는다.

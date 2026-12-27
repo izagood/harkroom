@@ -64,6 +64,35 @@ afterEach(() => {
   usePrefsStore.getState().setLocale('system');
 });
 
+describe('DM 머리', () => {
+  const open = (memberIds: string[]) => {
+    fakeController();
+    useAppStore.getState().set({ channels: [], dms: [{ id: 'd1', memberIds, lastMessageAt: null }], activeChannelId: 'd1', messages: { d1: [] } });
+    render(<ChannelPane />);
+    return screen.getByTestId('dm-header-avatar');
+  };
+  it('상대의 아바타가 이름 앞에 서고 낭독기는 이름만 읽는다', () => {
+    const face = open(['u1', 'u2']);
+    expect(face.getAttribute('aria-hidden')).toBe('true');
+    expect(face.nextElementSibling?.textContent).toBe('bot');
+  });
+  it('혼자 쓰는 메모는 머리에 「나」라고 적는다', () => {
+    expect(open(['u1']).nextElementSibling?.textContent).toBe('나');
+  });
+  it('목록에 아직 없는 대화는 「나」라고 적지 않고 비워 둔다', () => {
+    fakeController();
+    useAppStore.getState().set({ channels: [], dms: [], activeChannelId: 'd9', messages: { d9: [] } });
+    render(<ChannelPane />);
+    expect(screen.getByTestId('dm-header-name').textContent).toBe('');
+    expect(screen.queryByTestId('dm-header-avatar')).toBeNull();
+  });
+  it('긴 이름은 줄고 전체 이름은 title 로 읽는다', () => {
+    const name = open(['u1', 'u2']).nextElementSibling!;
+    expect(name.className).toContain('truncate');
+    expect(name.getAttribute('title')).toBe('bot');
+  });
+});
+
 describe('ChannelPane', () => {
   /**
    * **문서·파일은 탭이다**(UX ① H1). 곁창이던 때는 채널 열이 좁을 때 곁창이 320px 을 먼저
@@ -74,17 +103,17 @@ describe('ChannelPane', () => {
   it('문서 탭은 대화를 내리지 않고 덮으며, 대화 탭으로 돌아오면 그대로다', async () => {
     fakeController();
     render(<ChannelPane />);
-    const composer = screen.getByPlaceholderText(/Message/);
+    const composer = screen.getByPlaceholderText(/글 쓰기$/);
     expect(screen.getByTestId('channel-view-messages').getAttribute('aria-selected')).toBe('true');
 
     fireEvent.click(screen.getByTestId('channel-view-doc'));
     expect(screen.getByTestId('channel-view-doc').getAttribute('aria-selected')).toBe('true');
     // 작성창은 **남아 있고**(같은 노드), 덮인 상자 안에 있다.
-    expect(screen.getByPlaceholderText(/Message/)).toBe(composer);
+    expect(screen.getByPlaceholderText(/글 쓰기$/)).toBe(composer);
     expect(composer.closest('[inert]')).not.toBeNull();
 
     fireEvent.click(screen.getByTestId('channel-view-messages'));
-    expect(screen.getByPlaceholderText(/Message/)).toBe(composer);
+    expect(screen.getByPlaceholderText(/글 쓰기$/)).toBe(composer);
     expect(composer.closest('[inert]')).toBeNull();
   });
 
@@ -107,7 +136,7 @@ describe('ChannelPane', () => {
     useAppStore.getState().set({ hasMore: { c1: true } });
     render(<ChannelPane />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Load older messages' }));
+    fireEvent.click(screen.getByRole('button', { name: '이전 메시지 불러오기' }));
 
     expect(c.loadOlder).toHaveBeenCalled();
   });
@@ -116,7 +145,7 @@ describe('ChannelPane', () => {
     fakeController();
     useAppStore.getState().set({ hasMore: { c1: false } });
     render(<ChannelPane />);
-    expect(screen.queryByRole('button', { name: 'Load older messages' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '이전 메시지 불러오기' })).toBeNull();
   });
 
   // 수정된 메시지는 원문과 구별돼야 한다 — 아니면 대화 기록이 조용히 바뀐다.
@@ -128,14 +157,14 @@ describe('ChannelPane', () => {
       },
     });
     render(<ChannelPane />);
-    expect(screen.getByText('(edited)')).toBeTruthy();
+    expect(screen.getByText('(고침)')).toBeTruthy();
   });
 
   it('leaves an untouched message unmarked', () => {
     fakeController();
     useAppStore.getState().set({ messages: { c1: [msg('m1', 'c1', 1, '원문', 'u1')] } });
     render(<ChannelPane />);
-    expect(screen.queryByText('(edited)')).toBeNull();
+    expect(screen.queryByText('(고침)')).toBeNull();
   });
 
   // 남의 말을 고치거나 지우는 진입점이 보이면 안 된다 — 서버가 막지만 UI 도 약속을 지켜야 한다.
@@ -150,18 +179,18 @@ describe('ChannelPane', () => {
     // #121: Edit·Delete 는 메시지 호버 툴바의 ⋯ 오버플로 메뉴 안으로 옮겨졌다.
     // #178: 트리거는 이제 **두 메시지 모두**에 있다 — 어떤 메시지든 링크는 만들 수 있어
     // 메뉴가 비지 않는다. 그래서 세는 것은 트리거 수가 아니라 각 메뉴의 내용이다.
-    const triggers = screen.getAllByRole('button', { name: 'More actions' });
+    const triggers = screen.getAllByRole('button', { name: '더 보기' });
     expect(triggers).toHaveLength(2);
     fireEvent.click(triggers[0]!);
-    expect(screen.getByRole('menuitem', { name: 'Edit' })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: 'Delete' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: '고치기' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: '지우기' })).toBeTruthy();
     // 남의 메시지에는 본문 복사만 있다(링크 복사는 2026-09-09 에 툴바로 올라갔다). 바깥
     // mousedown 으로 첫 메뉴를 닫는다 — click 만으로는 안 닫힌다(Menu 는 mousedown 을 본다).
     fireEvent.mouseDown(document.body);
-    fireEvent.click(screen.getAllByRole('button', { name: 'More actions' })[1]!);
-    expect(screen.getByRole('menuitem', { name: 'Copy text' })).toBeTruthy();
-    expect(screen.queryByRole('menuitem', { name: 'Edit' })).toBeNull();
-    expect(screen.queryByRole('menuitem', { name: 'Delete' })).toBeNull();
+    fireEvent.click(screen.getAllByRole('button', { name: '더 보기' })[1]!);
+    expect(screen.getByRole('menuitem', { name: '텍스트 복사' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: '고치기' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '지우기' })).toBeNull();
   });
 
   it('sends the rewritten body when an edit is confirmed', () => {
@@ -169,10 +198,10 @@ describe('ChannelPane', () => {
     useAppStore.getState().set({ messages: { c1: [msg('m1', 'c1', 1, '고치기 전', 'u1')] } });
     render(<ChannelPane />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: '더 보기' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '고치기' }));
     fireEvent.change(screen.getByDisplayValue('고치기 전'), { target: { value: '고친 뒤' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(screen.getByRole('button', { name: '저장' }));
 
     expect(c.editMessage).toHaveBeenCalledWith('m1', '고친 뒤');
   });
@@ -182,10 +211,10 @@ describe('ChannelPane', () => {
     useAppStore.getState().set({ messages: { c1: [msg('m1', 'c1', 1, '그대로', 'u1')] } });
     render(<ChannelPane />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: '더 보기' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '고치기' }));
     fireEvent.change(screen.getByDisplayValue('그대로'), { target: { value: '버릴 수정' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: '취소' }));
 
     expect(c.editMessage).not.toHaveBeenCalled();
     expect(screen.getByText('그대로')).toBeTruthy();
@@ -196,11 +225,11 @@ describe('ChannelPane', () => {
     useAppStore.getState().set({ messages: { c1: [msg('m1', 'c1', 1, '지울 문장', 'u1')] } });
     render(<ChannelPane />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    fireEvent.click(screen.getByRole('button', { name: '더 보기' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '지우기' }));
     // 확인은 메뉴 밖 겹창에 남는다 — 메뉴 안에 두면 항목을 누르는 순간 닫히면서 확인이 사라진다.
-    fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete message?' }))
-      .getByRole('button', { name: 'Delete' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: '메시지를 지울까?' }))
+      .getByRole('button', { name: '지우기' }));
 
     expect(c.deleteMessage).toHaveBeenCalledWith('m1');
   });
@@ -276,13 +305,24 @@ describe('ChannelPane', () => {
       messages: { d1: [] },
     });
     render(<ChannelPane />);
-    expect(screen.getByPlaceholderText('Message bot')).toBeTruthy();
+    expect(screen.getByPlaceholderText('bot에게 메시지 보내기')).toBeTruthy();
+  });
+
+  it('혼자 쓰는 메모의 글 칸은 빈 이름 대신 「나에게 메모 남기기」다', () => {
+    fakeController();
+    useAppStore.getState().set({
+      dms: [{ id: 'd1', memberIds: ['u1'], lastMessageAt: null }],
+      activeChannelId: 'd1',
+      messages: { d1: [] },
+    });
+    render(<ChannelPane />);
+    expect(screen.getByPlaceholderText('나에게 메모 남기기')).toBeTruthy();
   });
 
   it('keeps the channel prefix on the composer for a standard channel', () => {
     fakeController();
     render(<ChannelPane />);
-    expect(screen.getByPlaceholderText('Message #general')).toBeTruthy();
+    expect(screen.getByPlaceholderText('#general에 글 쓰기')).toBeTruthy();
   });
 
   it('renders root messages only, resolves author handles', () => {
@@ -302,7 +342,7 @@ describe('ChannelPane', () => {
   it('sends on Enter and clears composer', () => {
     const c = fakeController();
     render(<ChannelPane />);
-    const box = screen.getByPlaceholderText('Message #general') as HTMLTextAreaElement;
+    const box = screen.getByPlaceholderText('#general에 글 쓰기') as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: 'hi there' } });
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(c.send).toHaveBeenCalledWith('hi there', [], 'c1');
@@ -334,7 +374,7 @@ describe('ChannelPane', () => {
   it('ignores whitespace-only input and keeps draft', () => {
     const c = fakeController();
     render(<ChannelPane />);
-    const box = screen.getByPlaceholderText('Message #general') as HTMLTextAreaElement;
+    const box = screen.getByPlaceholderText('#general에 글 쓰기') as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: '   ' } });
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(c.send).not.toHaveBeenCalled();
@@ -345,7 +385,7 @@ describe('ChannelPane', () => {
     const c = fakeController();
     c.send.mockRejectedValueOnce(new Error('send failed'));
     render(<ChannelPane />);
-    const box = screen.getByPlaceholderText('Message #general') as HTMLTextAreaElement;
+    const box = screen.getByPlaceholderText('#general에 글 쓰기') as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: 'hi there' } });
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(c.send).toHaveBeenCalledWith('hi there', [], 'c1');

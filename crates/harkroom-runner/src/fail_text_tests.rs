@@ -1,0 +1,213 @@
+use super::*;
+
+fn fail(
+    account: Option<&str>,
+    kind: AccountFailureKind,
+    resets_at: Option<&str>,
+) -> AccountFailure {
+    AccountFailure {
+        account: account.map(str::to_string),
+        kind,
+        resets_at: resets_at.map(str::to_string),
+    }
+}
+
+#[test]
+fn fixed_notices_match_canon() {
+    assert_eq!(fail_body_text(&FailBody::LeaseLost), LEASE_LOST_NOTICE);
+    // 중단 통지에는 누른 사람의 이름을 싣지 않는다(본문의 `@이름` 은 그 사람을 다시 부른다).
+    let canceled = fail_body_text(&FailBody::Canceled);
+    assert!(canceled.contains("중단") && canceled.contains("다시 시도하지 않습니다"));
+    assert!(!canceled.contains('@'));
+    assert_eq!(
+        fail_body_text(&FailBody::SessionConflict),
+        "(하네스 세션 상태가 어긋나 답할 수 없었습니다 — 운영자가 러너 로그를 확인해야 합니다)"
+    );
+}
+
+#[test]
+fn quota_with_and_without_reset() {
+    assert_eq!(
+        fail_body_text(&FailBody::Quota {
+            resets_at: None,
+            wait_until: None,
+        }),
+        "(사용량 한도에 걸렸습니다 — 한도가 풀린 뒤 다시 불러 주세요)"
+    );
+    assert_eq!(
+        fail_body_text(&FailBody::Quota {
+            resets_at: Some("11pm".into()),
+            wait_until: None,
+        }),
+        "(사용량 한도에 걸렸습니다 — 11pm 에 풀립니다. 그 뒤에 다시 불러 주세요)"
+    );
+}
+
+#[test]
+fn key_cap_notice_does_not_send_people_to_settings() {
+    let n = provider_lane_notice("key_cap");
+    assert!(n.contains("하루 사용 상한") && n.contains("자정"));
+    assert!(!n.contains("API 주소"));
+    // 풀린 뒤에는 서버의 한도 대기 줄이 이어 준다 — 사람에게 다시 부르라고 하지 않는다.
+    assert!(!n.contains("다시 불러"));
+    assert!(!provider_lane_recallable("key_cap"));
+}
+
+#[test]
+fn provider_lane_splits_on_recallable_codes() {
+    let r = provider_lane_notice("no_lease");
+    assert!(r.starts_with("(이 멘션의 턴 임대가 없어"));
+    assert!(r.contains("잃었습니다. 설정은 고칠 것이 없습니다."));
+    assert!(r.ends_with("까닭: no_lease)"));
+    assert!(provider_lane_recallable("lease_invalid"));
+    let n = provider_lane_notice("secret_missing");
+    assert!(n.starts_with("(API 키 연결을 준비하지 못해"));
+    assert!(n.contains("않습니다. 데스크톱의"));
+    assert!(n.ends_with("까닭: secret_missing)"));
+    assert!(!provider_lane_recallable(""));
+}
+
+#[test]
+fn thread_model_rejected_joins_value_and_folds_reason() {
+    let t = thread_model_rejected_notice(Some("opus"), Some("high"), "bad\n  model\tname");
+    assert!(t.contains("모델 opus · high 을"));
+    assert!(t.ends_with("하네스: bad model name)"));
+    let d = thread_model_rejected_notice(None, Some(""), &"x".repeat(300));
+    assert!(d.contains("모델 설정 모델 을"));
+    assert!(d.ends_with(&format!("하네스: {})", "x".repeat(160))));
+}
+
+#[test]
+fn retry_notice_counts_without_cap() {
+    assert_eq!(
+        fail_body_text(&FailBody::Retry {
+            tried: 1,
+            reason: Some("harness 정지".into())
+        }),
+        "(답하지 못하고 끝나 다시 시도합니다 — 1회째, 원인: harness 정지)"
+    );
+    assert_eq!(
+        retry_notice(2, None),
+        "(답하지 못하고 끝나 다시 시도합니다 — 2회째)"
+    );
+}
+
+#[test]
+fn stall_rounds_minutes_and_branches_on_screen() {
+    // 89_999ms → 1.49분 → 1, 90_000 → 1.5 → 2(정본 Math.round).
+    assert!(stall_notice(89_999, None, Some("idle")).contains("1분 뒤에"));
+    assert!(stall_notice(90_000, None, Some("idle")).contains("2분 뒤에"));
+    assert!(
+        stall_notice(600_000, Some("✘ 404"), Some("gate"))
+            .ends_with("다시 불러 주세요. 화면의 마지막 오류 줄: \"✘ 404\")")
+    );
+    assert!(
+        stall_notice(600_000, None, Some("stuck"))
+            .contains("시도하지 않습니다. 이 스레드의 터미널을 열어 화면을 확인해 주세요.)")
+    );
+    let old = stall_notice(600_000, Some(""), None);
+    assert_eq!(
+        old,
+        "(하네스가 10분 동안 아무것도 하지 않아 접었습니다 — 다시 시도하지 않습니다: 같은 자리에 다시 서기 때문입니다. 이 스레드의 터미널을 열어 화면을 확인해 주세요 — 확인을 기다리는 물음이 서 있을 수 있습니다.)"
+    );
+}
+
+#[test]
+fn account_trail_appends_kinds_and_gate_hint() {
+    assert_eq!(with_account_trail("본문", &[]), "본문");
+    assert_eq!(account_trail_reason(&[]), None);
+    let trail = [
+        fail(Some("pool-alice"), AccountFailureKind::Gate, None),
+        fail(Some("pool-bob"), AccountFailureKind::Quota, Some("11pm")),
+        fail(None, AccountFailureKind::Credential, None),
+        fail(Some("pool-dana"), AccountFailureKind::Timeout, None),
+    ];
+    let t = with_account_trail("본문", &trail);
+    let lines: Vec<&str> = t.lines().collect();
+    assert_eq!(lines[0], "본문");
+    assert_eq!(lines[1], "계정별 이유:");
+    assert_eq!(
+        lines[2],
+        "- 계정 1: 설정 확인 화면에서 사람의 선택을 기다림"
+    );
+    assert_eq!(lines[3], "- 계정 2: 사용량 한도(11pm 에 풀림)");
+    assert_eq!(lines[4], "- (기본 계정): 로그인이 풀림");
+    assert_eq!(lines[5], "- 계정 4: 입력창이 뜨지 않음(시간 초과)");
+    assert!(lines[6].starts_with("설정 확인 화면에 선 계정은"));
+    assert_eq!(
+        account_trail_reason(&trail[1..2]).as_deref(),
+        Some("계정 1: 사용량 한도(11pm 에 풀림)")
+    );
+    // 계정 이름(계정 풀 폴더 이름)은 서버로 가는 본문·reason 에 싣지 않는다(#1039).
+    let reason = account_trail_reason(&trail).unwrap();
+    for name in ["pool-alice", "pool-bob", "pool-dana"] {
+        assert!(!t.contains(name), "{t}");
+        assert!(!reason.contains(name), "{reason}");
+    }
+    assert!(reason.starts_with("계정 1: 설정 확인 화면"), "{reason}");
+    let no_gate = with_account_trail("x", &trail[1..]);
+    assert!(!no_gate.contains("설정 확인 화면에 선 계정은"));
+}
+
+/// B1 — 격리 도구가 없는 실패는 키·주소가 아니라 기기 설치를 말한다. 코드는 허용 목록 안이라 `unknown` 으로 접히지 않는다.
+#[test]
+fn sandbox_missing_notice_points_to_install_not_settings() {
+    let n = provider_lane_notice("sandbox_missing");
+    assert!(n.contains("bubblewrap") && n.contains("sudo apt-get install -y bubblewrap"));
+    assert!(!n.contains("API 주소"));
+    assert!(!provider_lane_recallable("sandbox_missing"));
+    assert_eq!(
+        crate::provider_lane::ProviderLaneError::new("sandbox_missing").code(),
+        "sandbox_missing"
+    );
+}
+
+/// 중계를 쓸 수 없는 실패는 자기 문장이 있고, 코드가 `unknown` 으로 접히지 않는다.
+#[test]
+fn relay_unavailable_notice_has_its_own_text() {
+    let n = provider_lane_notice("relay_unavailable");
+    assert!(n.contains("모델 중계") && n.contains("오퍼레이터"));
+    assert_eq!(
+        crate::provider_lane::ProviderLaneError::new("relay_unavailable").code(),
+        "relay_unavailable"
+    );
+}
+
+/// 기기 로컬 키를 쓰지 않은 실패는 누가 불러야 하는지 말하고, 코드가 `unknown` 으로 접히지 않는다.
+#[test]
+fn device_key_owner_only_notice_says_who_can_call() {
+    let n = provider_lane_notice("device_key_owner_only");
+    assert!(n.contains("이 기기에만 설정된 API 키") && n.contains("소유자"));
+    assert!(!provider_lane_recallable("device_key_owner_only"));
+    assert_eq!(
+        crate::provider_lane::ProviderLaneError::new("device_key_owner_only").code(),
+        "device_key_owner_only"
+    );
+}
+
+/// 작업 폴더 보호 실패는 키·주소가 아니라 폴더의 이름을 치우라고 말한다. 경로·폴더 이름은 싣지 않는다(코드만).
+#[test]
+fn workspace_protected_notice_points_to_folder_not_settings() {
+    let n = provider_lane_notice("workspace_protected");
+    assert!(
+        n.contains("작업 폴더") && n.contains("키 설정은 고칠 것이 없습니다"),
+        "{n}"
+    );
+    assert!(n.contains("까닭: workspace_protected"), "{n}");
+    assert!(!n.contains("API 주소"), "{n}");
+    assert!(!provider_lane_recallable("workspace_protected"));
+    let e = crate::provider_lane::ProviderLaneError::new("workspace_protected");
+    assert_eq!(e.code(), "workspace_protected");
+    let shown = e.to_string();
+    assert!(
+        shown.contains("키 설정은 고칠 것이 없다") && !shown.contains("API 주소"),
+        "{shown}"
+    );
+    // 다른 코드는 지금처럼 키·주소 확인을 말한다.
+    assert!(provider_lane_notice("bad_value").contains("API 주소"));
+    assert!(
+        crate::provider_lane::ProviderLaneError::new("bad_value")
+            .to_string()
+            .contains("API 주소")
+    );
+}
