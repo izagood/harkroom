@@ -18,6 +18,32 @@ struct Fake {
     auto_ids: Mutex<Vec<String>>,
     /// 지금 이 기기의 로컬 칸(모든 에이전트에 같은 답).
     entry: Mutex<Option<LocalAgent>>,
+    /// 작업 스레드를 세워 둘 자리 — 시험이 프레임 순서를 정한다.
+    mcp_gate: Mutex<Option<Gate>>,
+    consent_gate: Mutex<Option<Gate>>,
+    /// 자동으로 받을지 물은 에이전트.
+    consents: Mutex<Vec<String>>,
+    tasks: Mutex<Vec<Task>>,
+}
+
+/// 닿았음을 알리고, 열어 줄 때까지 기다린다.
+struct Gate {
+    reached: Sender<()>,
+    open: std::sync::mpsc::Receiver<()>,
+}
+
+fn gate() -> (Gate, std::sync::mpsc::Receiver<()>, Sender<()>) {
+    let (reached, at) = channel();
+    let (go, open) = channel();
+    (Gate { reached, open }, at, go)
+}
+
+fn stop_at(slot: &Mutex<Option<Gate>>) {
+    let g = lock(slot).take();
+    if let Some(g) = g {
+        let _ = g.reached.send(());
+        let _ = g.open.recv_timeout(WAIT);
+    }
 }
 
 impl AssignmentDeps for Fake {
@@ -54,8 +80,15 @@ impl AssignmentDeps for Fake {
     fn operator_owner_id(&self) -> Option<String> {
         lock(&self.owner).clone()
     }
-    fn auto_consent(&self, _d: &AgentDefinition, _had: Option<LocalAgent>) -> Option<LocalAgent> {
-        lock(&self.auto).clone()
+    fn auto_consent(&self, d: &AgentDefinition, _had: Option<LocalAgent>) -> Option<LocalAgent> {
+        lock(&self.consents).push(d.agent_id.clone());
+        stop_at(&self.consent_gate);
+        let got = lock(&self.auto).clone();
+        // 실물처럼 받으면 칸을 적는다.
+        if got.is_some() {
+            lock(&self.auto_ids).push(d.agent_id.clone());
+        }
+        got
     }
     fn auto_release(&self, agent_id: &str) {
         // 칸을 지울 때 러너가 이미 신호를 받았는지도 적는다 — 순서가 뒤집히면 이어받은 러너가 남는다.
@@ -70,9 +103,11 @@ impl AssignmentDeps for Fake {
         lock(&self.auto_ids).clone()
     }
     fn mcp_config(&self, _d: &AgentDefinition) -> Result<String, Vec<String>> {
+        stop_at(&self.mcp_gate);
         Ok("/cfg/mcp.json".into())
     }
-    fn schedule(&self, _task: Task, _ms: u64) -> Cancel {
+    fn schedule(&self, task: Task, _ms: u64) -> Cancel {
+        lock(&self.tasks).push(task);
         Box::new(|| {})
     }
     fn log(&self, _line: &str) {}
@@ -780,4 +815,230 @@ fn a_kept_definition_is_not_used_offline_or_after_it_was_unassigned() {
     frames.recheck();
     assert!(frames.flush(WAIT));
     assert_eq!(lock(&f.spawns).len(), 1);
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Ended {
+    Unassign,
+    Synced,
+}
+
+/// `gone` 의 배정을 끝낸다 — 푸는 프레임, 또는 다시 붙은 연결의 묶음에 없음.
+fn end_gone(frames: &AssignmentFrames, how: Ended, local: &dyn Fn(&str) -> Option<LocalAgent>) {
+    match how {
+        Ended::Unassign => {
+            frames.on_frame(
+                &ServerToOperatorFrame::Unassign {
+                    agent_id: "gone".into(),
+                    drain: true,
+                },
+                local,
+            );
+        }
+        Ended::Synced => {
+            frames.reset_synced();
+            frames.on_frame(
+                &ServerToOperatorFrame::AssignSynced {
+                    agent_ids: vec!["first".into()],
+                },
+                local,
+            );
+        }
+    }
+}
+
+fn spawns_of(f: &Fake, id: &str) -> usize {
+    lock(&f.spawns).iter().filter(|(a, _)| a == id).count()
+}
+
+/// 러너가 끝났다고 알리고 그때 잡힌 예약을 돌린다.
+fn exit_and_run_scheduled(f: &Fake, frames: &AssignmentFrames, id: &str) {
+    *lock(&f.alive) = false;
+    lock(&f.tasks).clear();
+    frames.on_runner_exit(id, Some(1), None);
+    let tasks = std::mem::take(&mut *lock(&f.tasks));
+    for t in tasks {
+        t();
+    }
+}
+
+fn auto_agent() -> Option<LocalAgent> {
+    Some(LocalAgent {
+        auto: true,
+        ..Default::default()
+    })
+}
+
+fn gone_def() -> AgentDefinition {
+    def("gone", CredentialScope::Community, Some("me"))
+}
+
+/// 배정이 끝난 뒤의 상태를 보고, 다시 배정하면 정상으로 뜨는지까지 본다.
+fn assert_ended_then_reassign(
+    f: &Fake,
+    frames: &AssignmentFrames,
+    local: &dyn Fn(&str) -> Option<LocalAgent>,
+    case: &str,
+) {
+    assert!(!frames.is_assigned("gone"), "{case}: 배정 집합");
+    assert!(!frames.own_agent_attached(Some("me")), "{case}: 주인 표");
+    assert_eq!(spawns_of(f, "gone"), 0, "{case}: 띄우지 않는다");
+    exit_and_run_scheduled(f, frames, "gone");
+    assert_eq!(spawns_of(f, "gone"), 0, "{case}: 다시 띄우지도 않는다");
+    assert!(
+        lock(&f.auto_ids).is_empty(),
+        "{case}: 자동 칸이 남지 않는다"
+    );
+
+    frames.on_frame(&assign(gone_def()), local);
+    assert!(frames.flush(WAIT));
+    assert!(frames.is_assigned("gone"), "{case}: 다시 배정");
+    assert!(frames.own_agent_attached(Some("me")), "{case}: 다시 배정");
+    assert_eq!(spawns_of(f, "gone"), 1, "{case}: 다시 배정하면 뜬다");
+    exit_and_run_scheduled(f, frames, "gone");
+    assert_eq!(spawns_of(f, "gone"), 2, "{case}: 유효한 배정은 되살린다");
+}
+
+/// 앞 일을 처리하는 동안 끝난 배정 — 큐에 남은 `Assign` 은 아무것도 하지 않는다.
+#[test]
+fn assignment_ended_while_queued_is_not_applied() {
+    for how in [Ended::Unassign, Ended::Synced] {
+        for auto in [false, true] {
+            let case = format!("{how:?} auto={auto}");
+            let (f, frames, sent) = setup();
+            let local = |a: &str| (a == "first" || !auto).then(LocalAgent::default);
+            *lock(&f.auto) = auto_agent();
+            let (g, at, go) = gate();
+            *lock(&f.mcp_gate) = Some(g);
+            frames.on_frame(
+                &assign(def("first", CredentialScope::Community, None)),
+                &local,
+            );
+            at.recv_timeout(WAIT).expect("앞 일을 처리하는 중");
+            frames.on_frame(&assign(gone_def()), &local);
+            end_gone(&frames, how, &local);
+            go.send(()).unwrap();
+            assert!(frames.flush(WAIT));
+            assert!(lock(&f.consents).is_empty(), "{case}: 받을지 묻지도 않는다");
+            assert!(frames.is_assigned("first"), "{case}: 다른 배정은 그대로");
+            assert_ended_then_reassign(&f, &frames, &local, &case);
+            assert!(lock(&sent).is_empty(), "{case}");
+        }
+    }
+}
+
+/// 받을지 재는 동안 끝난 배정 — 집합에 넣지 않고, 그 사이 적은 자동 칸도 거둔다.
+#[test]
+fn assignment_ended_while_being_weighed_is_not_applied() {
+    for how in [Ended::Unassign, Ended::Synced] {
+        let case = format!("{how:?}");
+        let (f, frames, sent) = setup();
+        let none = |_: &str| None;
+        *lock(&f.auto) = auto_agent();
+        let (g, at, go) = gate();
+        *lock(&f.consent_gate) = Some(g);
+        frames.on_frame(&assign(gone_def()), &none);
+        at.recv_timeout(WAIT).expect("받을지 재는 중");
+        end_gone(&frames, how, &none);
+        go.send(()).unwrap();
+        assert!(frames.flush(WAIT));
+        assert_ended_then_reassign(&f, &frames, &none, &case);
+        assert!(lock(&sent).is_empty(), "{case}");
+    }
+}
+
+/// 풀렸다가 곧바로 다시 온 배정 — 앞 번호는 버리고 마지막 것만 한 번 띄운다.
+#[test]
+fn only_the_latest_of_queued_assigns_is_applied() {
+    let (f, frames, _sent) = setup();
+    let some = |_: &str| Some(LocalAgent::default());
+    let (g, at, go) = gate();
+    *lock(&f.mcp_gate) = Some(g);
+    frames.on_frame(
+        &assign(def("first", CredentialScope::Community, None)),
+        &some,
+    );
+    at.recv_timeout(WAIT).expect("앞 일을 처리하는 중");
+    frames.on_frame(&assign(gone_def()), &some);
+    end_gone(&frames, Ended::Unassign, &some);
+    let mut latest = gone_def();
+    latest.runner_pool = true;
+    frames.on_frame(&assign(latest), &some);
+    go.send(()).unwrap();
+    assert!(frames.flush(WAIT));
+    assert!(frames.is_assigned("gone") && frames.own_agent_attached(Some("me")));
+    assert!(frames.is_pool("gone"), "마지막 정의로 뜬다");
+    assert_eq!(spawns_of(&f, "gone"), 1);
+}
+
+/// 받을지 재는 동안 더 새 배정이 왔다 — 도는 러너는 건드리지 않고 새 배정이 잇는다.
+#[test]
+fn a_newer_assign_while_weighing_does_not_stop_the_runner() {
+    let (f, frames, sent) = setup();
+    let none = |_: &str| None;
+    *lock(&f.auto) = auto_agent();
+    *lock(&f.alive) = true;
+    let (g, at, go) = gate();
+    *lock(&f.consent_gate) = Some(g);
+    frames.on_frame(&assign(gone_def()), &none);
+    at.recv_timeout(WAIT).expect("받을지 재는 중");
+    frames.on_frame(&assign(gone_def()), &none);
+    go.send(()).unwrap();
+    assert!(frames.flush(WAIT));
+    assert_eq!(*lock(&f.restarts_seen), 0, "종료 신호를 보내지 않는다");
+    assert!(lock(&f.released).is_empty());
+    assert!(frames.is_assigned("gone"));
+    assert_eq!(spawns_of(&f, "gone"), 1);
+    assert!(lock(&sent).is_empty());
+}
+
+/// 설정·풀이 바뀌어 다시 재는 동안 끝난 배정 — 쥐고 있던 정의로 되살리지 않고, 그 사이 적은 자동 칸도 거둔다.
+#[test]
+fn assignment_ended_while_being_rechecked_is_not_applied() {
+    for how in [Ended::Unassign, Ended::Synced] {
+        let case = format!("{how:?}");
+        let (f, frames, sent) = setup();
+        let none = |_: &str| None;
+        frames.on_frame(&assign(gone_def()), &none);
+        frames.on_frame(&synced(&["first", "gone"]), &none);
+        assert!(frames.flush(WAIT));
+        assert_eq!(lock(&sent).len(), 1, "{case}: 아직 받을 수 없다");
+        lock(&sent).clear();
+
+        *lock(&f.auto) = auto_agent();
+        let (g, at, go) = gate();
+        *lock(&f.consent_gate) = Some(g);
+        frames.recheck();
+        at.recv_timeout(WAIT).expect("다시 재는 중");
+        end_gone(&frames, how, &none);
+        go.send(()).unwrap();
+        assert!(frames.flush(WAIT));
+        assert_ended_then_reassign(&f, &frames, &none, &case);
+        assert!(lock(&sent).is_empty(), "{case}");
+    }
+}
+
+/// 다시 재기가 큐에서 기다리는 동안 풀린 배정 — 받을지 묻지도 않는다.
+#[test]
+fn recheck_skips_an_assignment_ended_while_queued() {
+    let (f, frames, _sent) = setup();
+    let local = |a: &str| (a == "first").then(LocalAgent::default);
+    frames.on_frame(&assign(gone_def()), &local);
+    frames.on_frame(&synced(&["first", "gone"]), &local);
+    assert!(frames.flush(WAIT));
+    lock(&f.consents).clear();
+    *lock(&f.auto) = auto_agent();
+    let (g, at, go) = gate();
+    *lock(&f.mcp_gate) = Some(g);
+    frames.on_frame(
+        &assign(def("first", CredentialScope::Community, None)),
+        &local,
+    );
+    at.recv_timeout(WAIT).expect("앞 일을 처리하는 중");
+    frames.recheck();
+    end_gone(&frames, Ended::Unassign, &local);
+    go.send(()).unwrap();
+    assert!(frames.flush(WAIT));
+    assert!(lock(&f.consents).is_empty(), "받을지 묻지도 않는다");
+    assert_ended_then_reassign(&f, &frames, &local, "recheck");
 }
