@@ -3,7 +3,7 @@ import { useActiveStore } from '../state/communities';
 import { setLaneView, useLaneView, type LaneView } from '../lib/laneView';
 import type { HeadExceptions } from '../lib/threadHead';
 import { useT } from '../i18n/useT';
-import type { MessageKey } from '../i18n';
+import type { MessageKey, Translate } from '../i18n';
 import { Menu, type MenuItem } from './Menu';
 import { ActionButton, IconButton } from './ui/ActionButton';
 import { CrossGlyph, DotGlyph, LockGlyph, MoreGlyph, QuestionGlyph, WarnGlyph } from './ui/glyphs';
@@ -28,6 +28,12 @@ export const CHIP_LABEL: Record<ChipState, MessageKey> = {
 /** 좁은 머리의 칩 낱말. 온전한 말은 도움말에 남는다. */
 export const CHIP_LABEL_NARROW: Record<ChipState, MessageKey> = { ...CHIP_LABEL, unknown: 'thread.chip.unknownShort' };
 
+/** 「○○ 답 기다림」을 이름 앞·이름·이름 뒤로 나눈다. 이름이 문장 속 낱말과 겹쳐도 자리를 헷갈리지 않게 빈 자리 표시로 나눈다. */
+export function awaitingParts(t: Translate, handle: string): readonly [string, string, string] {
+  const [before = '', after = ''] = t('thread.chip.awaiting', { handle: '\n' }).split('\n');
+  return [before, handle, after];
+}
+
 const VIEWS: readonly { view: LaneView; label: MessageKey; detail: MessageKey }[] = [
   { view: 'chat', label: 'thread.view.chat', detail: 'thread.view.chat.detail' },
   { view: 'all', label: 'thread.view.all', detail: 'thread.view.all.detail' },
@@ -40,7 +46,7 @@ const VIEWS: readonly { view: LaneView; label: MessageKey; detail: MessageKey }[
  */
 export function ThreadHeader({ title, chip, place, faces, detail, detailInMenu, plan, menu, onClose }: {
   title: ReactNode;
-  chip: { state: ChipState; label: string; hint?: string; named?: boolean } | null;
+  chip: { state: ChipState; label: string; hint?: string; /** 이름이 든 말일 때만 — 이름 앞·이름·이름 뒤. */ parts?: readonly [string, string, string] } | null;
   /** 「# 채널 · 글 n개」. */
   place: string;
   faces: ReactNode;
@@ -72,9 +78,9 @@ export function ThreadHeader({ title, chip, place, faces, detail, detailInMenu, 
     <header data-testid="thread-header" className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-border pl-5 pr-3.5 @max-[470px]:gap-1.5 @max-[470px]:pl-3">
       {title}
       {chip && (
-        // 이름이 든 칩(`named`)은 길어질 수 있다 — 줄의 1/4 을 넘으면 이름이 말줄임한다. 제목이 알아볼 만큼 남고 ✕ 를 밀어내지 않는다.
+        // 이름이 든 칩(`parts`)은 길어질 수 있다 — 줄의 1/4 을 넘으면 이름이 말줄임한다. 제목이 알아볼 만큼 남고 ✕ 를 밀어내지 않는다.
         // 온전한 이름은 도움말에 남는다. 짧은 칩은 줄지 않는다 — 줄이면 글자가 사라지고 표식만 남는다.
-        <span className={`flex ${chip.named ? 'min-w-32 max-w-1/4' : 'max-w-1/2 shrink-0'}`}><StateChip state={chip.state} label={chip.label} hint={chip.hint} testId="thread-state" /></span>
+        <span className={`flex ${chip.parts ? 'min-w-32 max-w-1/4' : 'max-w-1/2 shrink-0'}`}><StateChip state={chip.state} label={chip.label} parts={chip.parts} hint={chip.hint} testId="thread-state" /></span>
       )}
       {/* 다 들어가지 않으면 잘린 채 두지 않고 통째로 숨긴다 — 폭이 0 인 첫 조각 뒤에서 둘째 줄로 밀려 상자 밖으로 나간다. */}
       <span className="flex h-5 min-w-0 flex-1 flex-wrap overflow-hidden text-sub text-fg-muted @max-[820px]:hidden">

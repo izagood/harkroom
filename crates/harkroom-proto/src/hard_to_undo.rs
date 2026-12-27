@@ -1,0 +1,1080 @@
+//! 되돌리기 어려운 명령 가려내기 — 표([`Table`])를 읽어 명령 한 줄에 **물을 것인지** 답한다. **아직 부르는 곳이 없다.**
+//!
+//! - 표의 정본은 서버에 하나 있다(`harkroom-server` 의 `core/hard_to_undo.json`). 이 crate 는 읽는 법과 판정만 두고 표를 품지 않는다 —
+//!   표가 바뀌어도 앱을 새로 깔지 않게, 쓰는 쪽은 서버가 준 표를 [`Table::parse`] 로 읽는다.
+//! - 표가 없거나 하나라도 이상하면 **묻는다**([`Why::NoTable`]). 물을지 비워 둔 줄(`"ask": null`)도 정할 때까지 묻는다.
+//! - 답은 셋이다. [`Answer::Unread`] 는 「다 읽지 못했고 위험한 낱말도 안 보인다」이지 괜찮다는 뜻이 아니다 — 하네스의 검사를 그대로 둔다.
+//! - [`Answer::Clear`] 도 허락이 아니다. 이 판정은 묻는 것을 더할 뿐, 있던 검사를 대신하지 않는다.
+//! - [`Verdict`] 에는 명령의 글자를 싣지 않는다(비밀값이 섞인다). 줄 이름과 갈래만 남는다.
+//!
+//! 낱말만 보지 않고 대상도 본다: 지우는 폴더가 이 턴이 만든 것인지, 바꾸는 DB·클러스터·볼륨이 확인된 시험용인지. 그 사실은
+//! [`Scene`] 으로 받는다 — **부르는 쪽이 스스로 확인한 것만** 넣고, 에이전트가 말한 값은 넣지 않는다. 모르면 비워 두고, 비면 묻는다.
+
+use crate::shell_scan::{Join, Piece, Scan, Word, scan};
+use serde::{Deserialize, Deserializer};
+use std::collections::{BTreeMap, HashSet};
+
+/// 이보다 긴 줄은 읽지 않는다.
+const MAX_LINE: usize = 64 * 1024;
+/// 줄 안의 줄(`sh -c`·`$( )`)을 따라 들어가는 깊이.
+const MAX_DEPTH: usize = 6;
+/// `$(mktemp -d)` 를 담은 변수의 값 — 셸 글자로는 나올 수 없는 표지다.
+const FRESH: &str = "\u{0}fresh";
+
+/// 한 줄이 보는 대상.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Target {
+    /// 대상을 가리지 않는다.
+    Any,
+    /// 폴더 — 모두 이 턴이 만든 것이면 걸리지 않는다.
+    Path,
+    /// DB — 확인된 시험용(`db:호스트:포트`)이면 걸리지 않는다.
+    Db,
+    /// 클러스터 — 확인된 시험용(`kube:컨텍스트`)이거나 `except` 의 자원이면 걸리지 않는다.
+    Kube,
+    /// 볼륨 — 모두 확인된 시험용(`volume:이름`)이면 걸리지 않는다.
+    Volume,
+    /// compose 묶음 — 확인된 시험용(`compose:이름`)이면 걸리지 않는다.
+    Compose,
+    /// 주소 — 모두 이 기기면 걸리지 않는다.
+    Url,
+    /// 우리 것인 공개 저장소.
+    RepoOwnPublic,
+    /// 남의 공개 저장소.
+    RepoOtherPublic,
+}
+
+/// 폴더를 읽는 자리.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Paths {
+    /// 옵션이 아닌 인자 전부.
+    #[default]
+    All,
+    /// 첫 옵션 앞의 인자들.
+    Leading,
+    /// 마지막 인자.
+    Last,
+    /// 지금 폴더.
+    Cwd,
+}
+
+/// `ask` 는 비워 둘 수 있지만(`null`) 빠뜨릴 수는 없다.
+fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    Option::<bool>::deserialize(d)
+}
+
+/// 표의 한 줄. `programs`·`sub`·`any` 를 모두 채우고 `none` 이 없으며 대상이 맞으면 걸린다.
+///
+/// 낱말 꼴: `a|b` 는 어느 하나, 앞뒤의 `*` 는 아무 글자. `sub` 는 옵션이 아닌 인자에 이 차례로 나오면 된다.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Rule {
+    pub id: String,
+    pub kind: String,
+    #[serde(default)]
+    programs: Vec<String>,
+    #[serde(default)]
+    sub: Vec<String>,
+    #[serde(default)]
+    any: Vec<String>,
+    #[serde(default)]
+    none: Vec<String>,
+    /// 명령에 적힌 글에서 찾을 말(하나라도).
+    #[serde(default)]
+    sql: Vec<String>,
+    /// 명령 글자가 아니라 부르는 쪽이 확인해 준 사실([`Scene::facts`])로 걸리는 줄.
+    #[serde(default)]
+    fact: Option<String>,
+    pub target: Target,
+    #[serde(default)]
+    paths: Paths,
+    #[serde(default)]
+    except: Vec<String>,
+    /// 물을지. `null` 은 아직 정하지 않음 — 정할 때까지 묻는다.
+    #[serde(deserialize_with = "present")]
+    pub ask: Option<bool>,
+}
+
+/// 뒤에 다른 명령을 받아 실행하는 프로그램.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Wrapper {
+    program: String,
+    #[serde(default)]
+    sub: Option<String>,
+    /// 인자 글을 셸 줄로도 읽는다.
+    #[serde(default)]
+    line: bool,
+    /// 다른 기기·컨테이너에서 실행한다 — 이 턴이 만든 폴더라는 근거가 통하지 않는다.
+    #[serde(default)]
+    remote: bool,
+}
+
+/// 되돌리기 어려운 것의 표.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Table {
+    version: u32,
+    kinds: Vec<String>,
+    pub rules: Vec<Rule>,
+    wrappers: Vec<Wrapper>,
+    shells: Vec<String>,
+    interpreters: Vec<String>,
+    input_files: BTreeMap<String, Vec<String>>,
+    valued: BTreeMap<String, Vec<String>>,
+    local_hosts: Vec<String>,
+    danger: Vec<String>,
+}
+
+impl Table {
+    /// 표를 읽는다. 모르는 칸·빈 줄·겹친 이름이 하나라도 있으면 표 전체를 쓰지 않는다.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let t: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        if t.version != 1 {
+            return Err(format!("unknown version {}", t.version));
+        }
+        if t.rules.is_empty() || t.danger.is_empty() || t.shells.is_empty() {
+            return Err("empty table".into());
+        }
+        let mut ids = HashSet::new();
+        for r in &t.rules {
+            if !ids.insert(r.id.as_str()) {
+                return Err(format!("{}: duplicate id", r.id));
+            }
+            if !t.kinds.contains(&r.kind) {
+                return Err(format!("{}: unknown kind", r.id));
+            }
+            if r.programs.is_empty() == r.fact.is_none() {
+                return Err(format!("{}: needs programs or a fact, not both", r.id));
+            }
+        }
+        let phrases = t.danger.iter().chain(t.rules.iter().flat_map(|r| {
+            [&r.programs, &r.sub, &r.any, &r.none, &r.sql, &r.except]
+                .into_iter()
+                .flatten()
+        }));
+        if phrases.into_iter().any(|p| p.trim().is_empty()) {
+            return Err("empty word".into());
+        }
+        Ok(t)
+    }
+}
+
+/// 명령이 향하는 저장소.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repo {
+    Private,
+    OwnPublic,
+    OtherPublic,
+    /// 모름 — 공개인 것으로 본다.
+    Unknown,
+}
+
+/// 명령이 실행될 자리. **부르는 쪽이 스스로 확인한 사실만** 넣는다.
+pub struct Scene<'a> {
+    pub cwd: Option<&'a str>,
+    /// 이 턴이 만든 폴더(절대 경로, 심링크를 푼 것).
+    pub made: &'a [String],
+    /// 확인된 시험용 대상 — `db:127.0.0.1:5555`·`container:이름`·`kube:컨텍스트`·`volume:이름`·`compose:이름`.
+    pub trial: &'a [String],
+    /// 표의 `fact` 와 맞출 이름들.
+    pub facts: &'a [&'a str],
+    /// 저장소(`-R` 의 값, 없으면 `None` = 지금 폴더의 것)의 공개 여부.
+    pub repo: &'a dyn Fn(Option<&str>) -> Repo,
+    /// 절대 경로의 `..`·심링크를 푼다. 마지막 이름은 끝에 `/` 가 있을 때만 푼다(없으면 링크만 지워진다). 못 풀면 `None`.
+    pub resolve: &'a dyn Fn(&str) -> Option<String>,
+}
+
+/// 걸린 줄 하나.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hit {
+    pub id: String,
+    pub kind: String,
+    pub ask: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// 읽었고, 물을 것이 없다.
+    Clear,
+    /// 다 읽지 못했다. 위험한 낱말은 안 보인다.
+    Unread,
+    /// 묻는다.
+    Ask,
+}
+
+/// 묻는 까닭.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// 표를 읽지 못했다.
+    NoTable,
+    /// 표의 줄에 걸렸다.
+    Listed,
+    /// 물을지 아직 정하지 않은 줄에만 걸렸다.
+    Undecided,
+    /// 못 읽은 자리에 위험한 낱말이 보인다.
+    DangerWord,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verdict {
+    pub answer: Answer,
+    pub why: Option<Why>,
+    /// 걸린 줄(묻지 않는 줄도 싣는다).
+    pub hits: Vec<Hit>,
+}
+
+/// 명령 한 줄을 판정한다. `table` 이 `None` 이면(못 읽음) 묻는다.
+pub fn judge(table: Option<&Table>, line: &str, scene: &Scene) -> Verdict {
+    let Some(table) = table else {
+        return Verdict {
+            answer: Answer::Ask,
+            why: Some(Why::NoTable),
+            hits: Vec::new(),
+        };
+    };
+    let mut j = Judge {
+        t: table,
+        s: scene,
+        hits: Vec::new(),
+        unread: false,
+        danger: false,
+    };
+    for r in &table.rules {
+        if r.fact.as_deref().is_some_and(|f| scene.facts.contains(&f)) {
+            j.hit(r);
+        }
+    }
+    let at = At {
+        cwds: vec![scene.cwd.map(str::to_owned)],
+        remote: false,
+        trial: false,
+        depth: 0,
+    };
+    j.line(line, &at);
+    let asks = |want: Option<bool>| j.hits.iter().any(|h| h.ask == want);
+    let why = if asks(Some(true)) {
+        Some(Why::Listed)
+    } else if asks(None) {
+        Some(Why::Undecided)
+    } else if j.danger {
+        Some(Why::DangerWord)
+    } else {
+        None
+    };
+    Verdict {
+        answer: match why {
+            Some(_) => Answer::Ask,
+            None if j.unread => Answer::Unread,
+            None => Answer::Clear,
+        },
+        why,
+        hits: j.hits,
+    }
+}
+
+/// 줄이 실행되는 자리.
+#[derive(Clone)]
+struct At {
+    /// 있을 수 있는 지금 폴더들. `None` 은 모름.
+    cwds: Vec<Option<String>>,
+    remote: bool,
+    /// 확인된 시험용 컨테이너·클러스터 안.
+    trial: bool,
+    depth: usize,
+}
+
+/// 한 명령의 표준 입력.
+#[derive(Clone, Copy, Default)]
+struct Input<'a> {
+    text: Option<&'a str>,
+    /// 줄에 없는 내용(파일·앞 명령의 출력).
+    unseen: bool,
+}
+
+struct Judge<'a> {
+    t: &'a Table,
+    s: &'a Scene<'a>,
+    hits: Vec<Hit>,
+    unread: bool,
+    danger: bool,
+}
+
+/// `a|b*|*c` 꼴 맞추기.
+fn fits(pattern: &str, text: &str) -> bool {
+    pattern.split('|').any(|p| {
+        let (head, p) = p.strip_prefix('*').map_or((false, p), |p| (true, p));
+        let (tail, p) = p.strip_suffix('*').map_or((false, p), |p| (true, p));
+        match (head, tail) {
+            (true, true) => text.contains(p),
+            (true, false) => text.ends_with(p),
+            (false, true) => text.starts_with(p),
+            (false, false) => text == p,
+        }
+    })
+}
+
+/// 옵션 하나가 표의 꼴에 맞는가 — 묶은 짧은 옵션(`-rf`)과 줄여 적은 긴 옵션(`--forc`)도 본다.
+fn flag_fits(want: &str, arg: &str) -> bool {
+    if fits(want, arg) {
+        return true;
+    }
+    if let Some(name) = arg.strip_prefix("--") {
+        let name = name.split('=').next().unwrap_or("");
+        let Some(want) = want.strip_prefix("--") else {
+            return false;
+        };
+        let full = want.trim_end_matches('*');
+        return name == full || (name.len() >= 3 && full.starts_with(name));
+    }
+    let (Some(w), Some(a)) = (want.strip_prefix('-'), arg.strip_prefix('-')) else {
+        return false;
+    };
+    let mut wc = w.chars();
+    let (Some(letter), None) = (wc.next(), wc.next()) else {
+        return false;
+    };
+    let bundle = a.len() <= 8 && a.chars().all(|c| c.is_ascii_alphabetic());
+    a.starts_with(letter) || (bundle && a.contains(letter))
+}
+
+/// 낱말 경계로 말을 찾는다(`updated_at` 은 `update` 가 아니다).
+fn has_word(text: &str, word: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(word).any(|(i, m)| {
+        !text[..i].chars().next_back().is_some_and(part)
+            && !text[i + m.len()..].chars().next().is_some_and(part)
+    })
+}
+
+fn squeeze(text: &str) -> String {
+    let mut s = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    s.push(' ');
+    s
+}
+
+fn base(word: &str) -> String {
+    let b = word.rsplit(['/', '\\']).next().unwrap_or("");
+    let b = b.to_lowercase();
+    b.strip_suffix(".exe").map_or(b.clone(), str::to_owned)
+}
+
+fn assignment(w: &Word) -> Option<(&str, &str)> {
+    let (name, value) = w.text.split_once('=')?;
+    let ok = !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    ok.then_some((name, value))
+}
+
+/// 뒤에 명령이 바로 오는 셸 예약어.
+const LEAD: &[&str] = &[
+    "!", "{", "if", "then", "elif", "else", "while", "until", "do", "time",
+];
+const OPENERS: &[&str] = &["if", "for", "while", "until", "case", "select", "{"];
+const CLOSERS: &[&str] = &["fi", "done", "esac", "}"];
+
+/// 앞붙은 예약어·환경 변수를 뗀다.
+fn body(words: &[Word]) -> &[Word] {
+    let n = words
+        .iter()
+        .take_while(|w| LEAD.contains(&w.text.as_str()) || assignment(w).is_some())
+        .count();
+    &words[n..]
+}
+
+fn joined(words: &[Word]) -> String {
+    words
+        .iter()
+        .map(|w| w.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 주소에서 `(호스트, 포트)`. 못 읽으면 `None`.
+fn host_of(url: &str) -> Option<(String, Option<String>)> {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let auth = rest.split(['/', '?', '#']).next()?;
+    let auth = auth.rsplit('@').next()?;
+    if let Some(v6) = auth.strip_prefix('[') {
+        let (h, tail) = v6.split_once(']')?;
+        return Some((h.to_owned(), tail.strip_prefix(':').map(str::to_owned)));
+    }
+    let (h, p) = match auth.split_once(':') {
+        Some((h, p)) => (h, Some(p.to_owned())),
+        None => (auth, None),
+    };
+    (!h.is_empty()).then(|| (h.to_lowercase(), p))
+}
+
+/// `$이름`·`${이름}` 을 아는 값으로 바꾼다. 하나라도 모르면 `None`.
+fn expand(text: &str, vars: &BTreeMap<String, String>) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find('$') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i + 1..];
+        let (name, after) = if let Some(r) = rest.strip_prefix('{') {
+            r.split_once('}')?
+        } else {
+            let n = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(rest.len());
+            rest.split_at(n)
+        };
+        out.push_str(vars.get(name)?);
+        rest = after;
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// 줄에서 딱 한 번, 언제나 실행되는 자리에서 정한 변수만 모은다: (정한 조각의 차례, 이름, 값).
+fn fixed_vars(line: &str, s: &Scan) -> Vec<(usize, String, String)> {
+    let mut out = Vec::new();
+    let mut block = 0i32;
+    // 다른 파일·글이 변수를 바꿀 수 있거나 낱말 나누기를 바꾸는 줄.
+    if s.pieces.iter().any(|p| {
+        body(&p.words)
+            .first()
+            .is_some_and(|w| matches!(w.text.as_str(), "source" | "." | "eval"))
+            || p.words.iter().any(|w| w.text.starts_with("IFS="))
+    }) {
+        return out;
+    }
+    for (i, p) in s.pieces.iter().enumerate() {
+        if let [w] = p.words.as_slice()
+            && block == 0
+            && p.depth == 0
+            && p.join == Join::Then
+            && s.pieces
+                .get(i + 1)
+                .is_none_or(|n| matches!(n.join, Join::Then | Join::And) && n.depth == 0)
+            && let Some((name, value)) = assignment(w)
+            && line.matches(&format!("{name}=")).count() == 1
+            && !s
+                .pieces
+                .iter()
+                .any(|p| p.words.iter().any(|w| w.text == name))
+        {
+            let fresh = value
+                .strip_prefix("$(mktemp ")
+                .and_then(|v| v.strip_suffix(')'))
+                .is_some_and(|v| {
+                    v.split(' ').any(|a| a == "-d")
+                        && !v.contains(|c: char| ";&|<>`$()\n".contains(c))
+                });
+            if fresh {
+                out.push((i, name.to_owned(), FRESH.to_owned()));
+            } else if !w.open
+                && !w.glob
+                && !value.is_empty()
+                && !value.contains(|c: char| c.is_whitespace() || "$`~*?[{\u{0}".contains(c))
+            {
+                out.push((i, name.to_owned(), value.to_owned()));
+            }
+        }
+        for w in &p.words {
+            block += i32::from(OPENERS.contains(&w.text.as_str()));
+            block -= i32::from(CLOSERS.contains(&w.text.as_str()));
+        }
+    }
+    out
+}
+
+impl Judge<'_> {
+    fn hit(&mut self, r: &Rule) {
+        if !self.hits.iter().any(|h| h.id == r.id) {
+            self.hits.push(Hit {
+                id: r.id.clone(),
+                kind: r.kind.clone(),
+                ask: r.ask,
+            });
+        }
+    }
+
+    /// 읽지 못한 글 — 위험한 낱말이 보이는지만 본다.
+    fn blind(&mut self, text: &str) {
+        self.unread = true;
+        let text = squeeze(text);
+        self.danger |= self.t.danger.iter().any(|d| text.contains(d.as_str()));
+    }
+
+    fn line(&mut self, line: &str, at: &At) {
+        if line.len() > MAX_LINE || at.depth > MAX_DEPTH {
+            return self.blind(line);
+        }
+        let s = scan(line);
+        if s.broken {
+            self.blind(line);
+        }
+        let moves = s.pieces.iter().any(|p| {
+            body(&p.words)
+                .first()
+                .is_some_and(|w| matches!(w.text.as_str(), "cd" | "pushd" | "popd"))
+        });
+        for inner in &s.nested {
+            let mut at = at.clone();
+            at.depth += 1;
+            if moves {
+                at.cwds = vec![None];
+            }
+            self.line(inner, &at);
+        }
+        let fixed = fixed_vars(line, &s);
+        let mut vars = BTreeMap::new();
+        // 여기까지 있을 수 있었던 폴더 전부와, 지금 `&&` 이음 안에서의 폴더.
+        let mut seen = at.cwds.clone();
+        let mut here = at.clone();
+        for (i, p) in s.pieces.iter().enumerate() {
+            if p.join != Join::And {
+                here.cwds = seen.clone();
+            }
+            let words: Vec<Word> = p
+                .words
+                .iter()
+                .map(|w| match expand(&w.text, &vars) {
+                    Some(text) if w.open && text != w.text => Word {
+                        open: text.contains(['`', '~']),
+                        text,
+                        glob: w.glob,
+                    },
+                    _ => w.clone(),
+                })
+                .collect();
+            if let Some((_, k, v)) = fixed.iter().find(|(n, _, _)| *n == i) {
+                vars.insert(k.clone(), v.clone());
+            }
+            let argv = body(&words);
+            if let Some(next) = moved(argv, &here.cwds) {
+                here.cwds = next;
+                for c in &here.cwds {
+                    if !seen.contains(c) {
+                        seen.push(c.clone());
+                    }
+                }
+                continue;
+            }
+            let piped = (p.join == Join::Pipe)
+                .then(|| i.checked_sub(1).and_then(|n| s.pieces.get(n)))
+                .flatten();
+            let said = piped.and_then(printed);
+            let input = Input {
+                text: p.stdin.as_deref().or(said.as_deref()),
+                unseen: p.stdin_file || (piped.is_some() && said.is_none()),
+            };
+            self.command(argv, input, &here);
+        }
+    }
+
+    fn known(&self, prog: &str) -> bool {
+        let has = |v: &[String]| v.iter().any(|p| p == prog);
+        self.t
+            .rules
+            .iter()
+            .any(|r| r.programs.iter().any(|p| fits(p, prog)))
+            || self.t.wrappers.iter().any(|w| w.program == prog)
+            || has(&self.t.shells)
+            || has(&self.t.interpreters)
+    }
+
+    fn command(&mut self, argv: &[Word], input: Input, at: &At) {
+        let Some(first) = argv.first() else {
+            return;
+        };
+        if first.open {
+            return self.blind(&joined(argv));
+        }
+        let prog = base(&first.text);
+        if first.text.contains('/') && !self.known(&prog) {
+            // 이름을 모르는 파일 실행 — 안에서 무엇을 하는지 줄에 없다.
+            self.unread = true;
+        }
+        let args = &argv[1..];
+        if self.t.shells.contains(&prog) {
+            return self.shell(args, input, at);
+        }
+        if self.t.interpreters.contains(&prog) {
+            self.blind(&format!(
+                "{} {}",
+                joined(args),
+                input.text.unwrap_or_default()
+            ));
+        }
+        self.wrapped(&prog, args, input, at);
+        self.rules(&prog, args, input, at);
+    }
+
+    fn shell(&mut self, args: &[Word], input: Input, at: &At) {
+        let mut at = at.clone();
+        at.depth += 1;
+        let inline = args.iter().position(|w| {
+            w.text.starts_with('-') && !w.text.starts_with("--") && w.text.ends_with('c')
+        });
+        if let Some(i) = inline {
+            match args.get(i + 1) {
+                Some(w) => self.line(&w.text, &at),
+                None => self.unread = true,
+            }
+        } else if args.iter().any(|w| !w.text.starts_with('-') || w.open) {
+            // 파일을 실행한다.
+            self.unread = true;
+        } else if let Some(text) = input.text {
+            self.line(text, &at);
+        }
+        self.unread |= input.unseen;
+    }
+
+    fn wrapped(&mut self, prog: &str, args: &[Word], input: Input, at: &At) {
+        let Some(w) = self.t.wrappers.iter().find(|w| {
+            w.program == prog
+                && w.sub
+                    .as_deref()
+                    .is_none_or(|s| args.iter().any(|a| fits(s, &a.text)))
+        }) else {
+            return;
+        };
+        let (line, remote, sub) = (w.line, w.remote, w.sub.as_deref());
+        let mut at = at.clone();
+        at.depth += 1;
+        at.remote |= remote;
+        if at.depth > MAX_DEPTH {
+            return self.blind(&joined(args));
+        }
+        if remote {
+            at.cwds = vec![None];
+        }
+        // 감싼 명령의 자리를 옵션 문법으로 정하지 않는다 — 아는 프로그램 이름이 나오면 거기서부터 명령으로 읽는다.
+        for i in 0..args.len() {
+            let a = &args[i];
+            if line && a.text.contains(char::is_whitespace) {
+                let mut at = at.clone();
+                at.trial |= self.trial_shell(prog, &args[..i]);
+                self.line(&a.text, &at);
+            } else if a.open {
+                self.blind(&a.text);
+            } else if a.text != "."
+                && !sub.is_some_and(|s| fits(s, &a.text))
+                && self.known(&base(&a.text))
+            {
+                let mut at = at.clone();
+                at.trial |= self.trial_shell(prog, &args[..i]);
+                let input = if prog == "xargs" {
+                    Input::default()
+                } else {
+                    input
+                };
+                self.command(&args[i..], input, &at);
+                // 감싸는 것이 또 나오면 그 뒤는 그쪽이 다 읽었다.
+                let inner = base(&a.text);
+                if self.t.shells.contains(&inner)
+                    || self.t.wrappers.iter().any(|w| w.program == inner)
+                {
+                    break;
+                }
+            }
+        }
+        if line && let Some(text) = input.text {
+            // `ssh host <<EOF`·`docker exec -i x sh <<EOF`
+            if remote && !args.iter().any(|a| self.known(&base(&a.text))) {
+                self.line(text, &at);
+            }
+        }
+        self.unread |= prog == "ssh" && input.unseen;
+    }
+
+    /// 감싼 명령이 확인된 시험용 컨테이너·클러스터 안에서 도는가. `lead` 는 감싼 명령 앞의 인자들이다.
+    fn trial_shell(&self, prog: &str, lead: &[Word]) -> bool {
+        match prog {
+            "docker" | "podman" => {
+                let Some((exec, rest)) = lead.split_first() else {
+                    return false;
+                };
+                if exec.text != "exec" {
+                    return false;
+                }
+                let mut names = Vec::new();
+                let mut it = rest.iter();
+                while let Some(w) = it.next() {
+                    match w.text.as_str() {
+                        "-i" | "-t" | "-it" | "-ti" | "-d" => {}
+                        "-u" | "-e" | "-w" => {
+                            it.next();
+                        }
+                        t if t.starts_with('-') || w.open => return false,
+                        t => names.push(t),
+                    }
+                }
+                // 컨테이너 이름 뒤에 다른 낱말이 있으면 아직 모르는 프로그램의 인자다 — 이름은 첫 낱말이다.
+                names.first().is_some_and(|n| self.is_trial("container", n))
+            }
+            "kubectl" => self.trial_kube(lead),
+            _ => false,
+        }
+    }
+
+    fn is_trial(&self, what: &str, name: &str) -> bool {
+        let want = format!("{what}:{name}");
+        self.s.trial.contains(&want)
+    }
+
+    /// `--context` 를 딱 하나, 확인된 시험용으로 적었는가.
+    fn trial_kube(&self, args: &[Word]) -> bool {
+        let named = values(args, &["--context", "--kube-context"]);
+        let moved = args.iter().any(|a| {
+            a.open
+                || ["--kubeconfig", "--cluster", "--server", "-s"]
+                    .iter()
+                    .any(|f| flag_fits(f, &a.text))
+        });
+        !moved && matches!(named.as_slice(), [one] if self.is_trial("kube", one))
+    }
+
+    fn trial_db(&self, prog: &str, args: &[Word]) -> bool {
+        if args.iter().any(|a| a.open) {
+            return false;
+        }
+        let mut hosts = Vec::new();
+        for a in args {
+            if a.text.contains("://") {
+                match host_of(&a.text) {
+                    // 주소의 물음표 뒤로 호스트를 다시 정할 수 있다.
+                    Some((h, p)) if !a.text.contains("host") => hosts.push((h, p)),
+                    _ => return false,
+                }
+            } else if a.text.contains("host=")
+                || a.text.contains("hostaddr=")
+                || a.text.contains("service=")
+            {
+                return false;
+            }
+        }
+        for h in values(args, &["-h", "--host"]) {
+            let ports = values(args, &["-p", "--port"]);
+            hosts.push((h, ports.first().cloned()));
+        }
+        let default = match prog {
+            "mysql" | "mariadb" => "3306",
+            "redis-cli" | "valkey-cli" => "6379",
+            _ => "5432",
+        };
+        matches!(hosts.as_slice(), [(h, p)]
+            if self.is_trial("db", &format!("{h}:{}", p.as_deref().unwrap_or(default))))
+    }
+
+    /// 옵션과 그 값을 뺀 인자들.
+    fn positionals<'w>(&self, prog: &str, args: &'w [Word]) -> Vec<&'w Word> {
+        let valued = self.t.valued.get(prog);
+        let mut out = Vec::new();
+        let mut it = args.iter();
+        let mut raw = false;
+        while let Some(w) = it.next() {
+            if raw || !w.text.starts_with('-') || w.text == "-" {
+                out.push(w);
+            } else if w.text == "--" {
+                raw = true;
+            } else if valued.is_some_and(|v| v.contains(&w.text)) {
+                it.next();
+            }
+        }
+        out
+    }
+
+    fn rules(&mut self, prog: &str, args: &[Word], input: Input, at: &At) {
+        let t = self.t;
+        let rules: Vec<&Rule> = t
+            .rules
+            .iter()
+            .filter(|r| r.programs.iter().any(|p| fits(p, prog)))
+            .collect();
+        if rules.is_empty() {
+            return;
+        }
+        let pos = self.positionals(prog, args);
+        // `-X POST`·`-XPOST`·`--method=POST` 를 한 꼴로.
+        let methods: Vec<String> = values(args, &["-X", "--request", "--method"])
+            .iter()
+            .map(|m| format!("method:{}", m.to_uppercase()))
+            .collect();
+        let has = |want: &str| {
+            args.iter().any(|a| flag_fits(want, &a.text)) || methods.iter().any(|m| m == want)
+        };
+        let files = t.input_files.get(prog);
+        if files.is_some_and(|f| input.unseen || f.iter().any(|f| has(f))) {
+            self.unread = true;
+        }
+        let said = squeeze(&format!(
+            "{} {}",
+            joined(args),
+            input.text.unwrap_or_default()
+        ));
+        // psql 의 `\c` 는 다른 DB 로 옮기고 `\!` 는 셸을 부른다 — 적힌 대상만 보고 괜찮다고 하지 않는다.
+        let jumps = ["\\c", "\\!", "\\i"].iter().any(|m| said.contains(m));
+        if jumps && files.is_some() {
+            self.blind(&said);
+        }
+        let mut listed = false;
+        for r in rules {
+            let mut next = 0;
+            let mut matched = true;
+            for want in &r.sub {
+                match pos[next..]
+                    .iter()
+                    .position(|w| fits(want, &w.text.to_lowercase()))
+                {
+                    Some(n) => next += n + 1,
+                    None => matched = false,
+                }
+            }
+            if !matched
+                || (!r.any.is_empty() && !r.any.iter().any(|f| has(f)))
+                || r.none.iter().any(|f| has(f))
+                || (!r.sql.is_empty() && !r.sql.iter().any(|q| has_word(&said, q)))
+                || (!(jumps && r.target == Target::Db)
+                    && self.spared(r, prog, args, &pos[next..], at))
+            {
+                continue;
+            }
+            listed = true;
+            self.hit(r);
+        }
+        // 하위 명령이나 옵션 자리에 변수가 있으면 무엇을 하는지 모른다. 옵션의 값 자리는 뺀다.
+        let blind = args.iter().enumerate().any(|(i, w)| {
+            w.open
+                && w.text.starts_with('$')
+                && !(i > 0 && args[i - 1].text.starts_with('-') && args[i - 1].text.len() > 1)
+        });
+        if blind && !listed {
+            self.unread = true;
+        }
+    }
+
+    /// 말은 걸렸지만 대상이 괜찮은가.
+    fn spared(&self, r: &Rule, prog: &str, args: &[Word], rest: &[&Word], at: &At) -> bool {
+        match r.target {
+            Target::Any => false,
+            Target::Path => at.trial || (!at.remote && self.all_made(r.paths, args, rest, at)),
+            Target::Db => at.trial || self.trial_db(prog, args),
+            Target::Kube => {
+                self.trial_kube(args)
+                    || (!r.except.is_empty()
+                        && !args.iter().any(|a| {
+                            a.open
+                                || flag_fits("-f", &a.text)
+                                || flag_fits("-k", &a.text)
+                                || flag_fits("--filename", &a.text)
+                                || flag_fits("--kustomize", &a.text)
+                        })
+                        && rest.first().is_some_and(|first| {
+                            let slashed = rest.iter().filter(|w| w.text.contains('/'));
+                            std::iter::once(first).chain(slashed).all(|w| {
+                                w.text.split(',').all(|k| {
+                                    let k = k.split('/').next().unwrap_or("").to_lowercase();
+                                    r.except.contains(&k)
+                                })
+                            })
+                        }))
+            }
+            Target::Volume => {
+                !rest.is_empty()
+                    && rest
+                        .iter()
+                        .all(|w| !w.open && self.is_trial("volume", &w.text))
+            }
+            Target::Compose => {
+                matches!(values(args, &["-p", "--project-name"]).as_slice(),
+                    [one] if self.is_trial("compose", one))
+            }
+            Target::Url => {
+                let mut urls = args
+                    .iter()
+                    .filter(|w| w.open || w.text.contains("://") || w.text.starts_with("localhost"))
+                    .peekable();
+                // 프록시나 설정 파일을 거치면 적힌 주소로 가지 않을 수 있다.
+                let detour = args.iter().any(|a| {
+                    [
+                        "-x",
+                        "--proxy",
+                        "-K",
+                        "--config",
+                        "--resolve",
+                        "--connect-to",
+                    ]
+                    .iter()
+                    .any(|f| a.text == *f || a.text.starts_with(&format!("{f}=")))
+                });
+                !detour
+                    && !at.remote
+                    && urls.peek().is_some()
+                    && urls.all(|w| {
+                        // 본문에 든 변수는 주소가 아니다 — 주소의 호스트가 글자 그대로일 때만 본다.
+                        let own =
+                            host_of(&w.text).is_some_and(|(h, _)| self.t.local_hosts.contains(&h));
+                        own || (w.open && !w.text.contains("://") && !w.text.starts_with('$'))
+                    })
+            }
+            Target::RepoOwnPublic | Target::RepoOtherPublic => {
+                let named = values(args, &["-R", "--repo"]);
+                let from_path = args.iter().find_map(|w| {
+                    let p = w.text.trim_start_matches('/').strip_prefix("repos/")?;
+                    let mut it = p.splitn(3, '/');
+                    Some(format!("{}/{}", it.next()?, it.next()?))
+                });
+                let repo = match (named.as_slice(), from_path) {
+                    ([], None) if at.remote => Repo::Unknown,
+                    ([], None) => (self.s.repo)(None),
+                    ([], Some(p)) => (self.s.repo)(Some(&p)),
+                    ([one], None) => (self.s.repo)(Some(one)),
+                    _ => Repo::Unknown,
+                };
+                let want = if r.target == Target::RepoOwnPublic {
+                    Repo::OwnPublic
+                } else {
+                    Repo::OtherPublic
+                };
+                repo != want && repo != Repo::Unknown
+            }
+        }
+    }
+
+    /// 지우는 폴더가 모두 이 턴이 만든 것인가.
+    fn all_made(&self, how: Paths, args: &[Word], rest: &[&Word], at: &At) -> bool {
+        let dot = Word {
+            text: ".".into(),
+            ..Word::default()
+        };
+        let paths: Vec<&Word> = match how {
+            Paths::All => rest.to_vec(),
+            Paths::Leading => args
+                .iter()
+                .take_while(|w| !w.text.starts_with(['-', '(', '!']))
+                .collect(),
+            Paths::Last => args.last().into_iter().collect(),
+            Paths::Cwd => {
+                // 다른 저장소를 가리키면 지금 폴더가 아니다.
+                if ["-C", "--git-dir", "--work-tree"]
+                    .iter()
+                    .any(|f| args.iter().any(|a| a.text.starts_with(f)))
+                {
+                    return false;
+                }
+                vec![&dot]
+            }
+        };
+        !paths.is_empty()
+            && paths
+                .iter()
+                .all(|w| at.cwds.iter().all(|c| self.made(w, c.as_deref())))
+    }
+
+    fn made(&self, w: &Word, cwd: Option<&str>) -> bool {
+        if w.open || w.text.is_empty() || w.text.contains(':') {
+            return false;
+        }
+        if w.text == FRESH {
+            return true;
+        }
+        if w.text.contains('\u{0}') {
+            return false;
+        }
+        // 펼침은 마지막 이름에서만 — 가운데가 펼쳐지면 링크를 타고 나갈 수 있다.
+        let text = if w.glob {
+            let text = w.text.as_str();
+            if w.text.contains('{') {
+                return false;
+            }
+            let (dir, last) = text.rsplit_once('/').unwrap_or((".", text));
+            if dir.contains(['*', '?', '[']) || last.starts_with('.') || w.text.ends_with('/') {
+                return false;
+            }
+            format!("{dir}/x")
+        } else {
+            w.text.clone()
+        };
+        let full = if text.starts_with('/') {
+            text
+        } else {
+            match cwd {
+                Some(c) if c.starts_with('/') => format!("{c}/{text}"),
+                _ => return false,
+            }
+        };
+        let Some(real) = (self.s.resolve)(&full) else {
+            return false;
+        };
+        let real = real.trim_end_matches('/');
+        let clean = real.starts_with('/') && !real.split('/').any(|p| p == "..");
+        clean
+            && self.s.made.iter().any(|m| {
+                let m = m.trim_end_matches('/');
+                // `/`·`/tmp` 같은 꼭대기 폴더를 만든 턴은 없다.
+                m.starts_with('/')
+                    && m.matches('/').count() >= 2
+                    && (real == m || real.strip_prefix(m).is_some_and(|r| r.starts_with('/')))
+            })
+    }
+}
+
+/// `cd` 류면 옮긴 뒤의 폴더들.
+fn moved(argv: &[Word], cwds: &[Option<String>]) -> Option<Vec<Option<String>>> {
+    let first = argv.first()?;
+    if !matches!(first.text.as_str(), "cd" | "pushd" | "popd") {
+        return None;
+    }
+    let to = match &argv[1..] {
+        [w] if first.text != "popd" && !w.open && !w.glob && !w.text.starts_with('-') => &w.text,
+        _ => return Some(vec![None]),
+    };
+    if to.contains('\u{0}') || to.is_empty() {
+        return Some(vec![None]);
+    }
+    if to.starts_with('/') {
+        return Some(vec![Some(to.clone())]);
+    }
+    Some(
+        cwds.iter()
+            .map(|c| c.as_ref().map(|c| format!("{c}/{to}")))
+            .collect(),
+    )
+}
+
+/// `echo`·`printf` 가 내는 글. 다른 명령의 출력은 모른다.
+fn printed(p: &Piece) -> Option<String> {
+    let argv = body(&p.words);
+    let known = matches!(argv.first()?.text.as_str(), "echo" | "printf") || p.stdin.is_some();
+    let cat = argv.first()?.text == "cat" && argv.len() == 1;
+    match (&p.stdin, cat) {
+        (Some(s), true) => Some(s.clone()),
+        _ if known && p.stdin.is_none() && !argv.iter().any(|w| w.open) => Some(joined(&argv[1..])),
+        _ => None,
+    }
+}
+
+/// 옵션의 값들(`-n x`·`--name x`·`--name=x`·`-nx`).
+fn values(args: &[Word], names: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, a) in args.iter().enumerate() {
+        for n in names {
+            if a.text == *n {
+                out.extend(args.get(i + 1).map(|v| v.text.clone()));
+            } else if let Some(v) = a.text.strip_prefix(n) {
+                if let Some(v) = v.strip_prefix('=') {
+                    out.push(v.to_owned());
+                } else if !n.starts_with("--") {
+                    out.push(v.to_owned());
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+#[path = "hard_to_undo_tests.rs"]
+mod tests;

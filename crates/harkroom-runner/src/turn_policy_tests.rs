@@ -69,6 +69,45 @@ fn quota_text_names_a_model_limit() {
     assert_eq!(quota_from_text("hit your stride"), None);
 }
 
+/// 소문자로 바꾸면 바이트 길이가 달라지는 글자(`İ` 2→3, `K` 켈빈 3→1, `ẞ` 3→2)가 앞에 있어도 시각을 제자리에서 뗀다.
+#[test]
+fn 소문자_길이가_다른_글자가_앞에_있어도_시각을_제자리에서_뗀다() {
+    for lead in ["\u{130}", "\u{130}\u{130}", "\u{212a}", "\u{1e9e}"] {
+        for at in ["3pm (Asia/Seoul)", "오후 3시"] {
+            assert_eq!(
+                quota_from_text(&format!("{lead} You've hit your limit · resets {at}")),
+                Some(Some(at.into())),
+                "{lead:?} {at}"
+            );
+        }
+    }
+}
+
+#[test]
+fn 소문자_길이가_다른_글자_뒤에서_글이_resets_로_끝나도_죽지_않는다() {
+    assert_eq!(
+        quota_from_text("\u{130} You've hit your limit · resets"),
+        Some(None)
+    );
+}
+
+#[test]
+fn 소문자_길이가_다른_글자_뒤의_한글_시각에서_죽지_않는다() {
+    assert_eq!(
+        quota_from_text("\u{130}\u{130} You've hit your limit · resets 오후 3시"),
+        Some(Some("오후 3시".into()))
+    );
+}
+
+/// `resets` 의 대소문자는 가리지 않는다.
+#[test]
+fn 대문자_resets_도_시각을_뗀다() {
+    assert_eq!(
+        quota_from_text("YOU'VE HIT YOUR LIMIT · RESETS 3PM (Asia/Seoul)"),
+        Some(Some("3PM (Asia/Seoul)".into()))
+    );
+}
+
 /// 정본 2026-09-16: 한도·자격증명은 하네스 기록의 API 오류 줄만 본다 — 화면 꼬리(사람 글이 에코됨)는 보지 않는다.
 #[test]
 fn quota_and_credential_ignore_tail() {

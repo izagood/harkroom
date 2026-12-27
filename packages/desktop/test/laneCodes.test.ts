@@ -75,7 +75,7 @@ describe('lane_setup 문장', () => {
   });
 });
 
-describe.each(['relay_unavailable', 'device_key_owner_only'] as const)('%s 문장', (code) => {
+describe.each(['relay_unavailable', 'device_key_owner_only', 'key_owner_only'] as const)('%s 문장', (code) => {
   it.each(['ko', 'en'] as const)('%s: 자기 문장이 있다(알 수 없음으로 접지 않는다)', (locale) => {
     const t = translator(locale);
     expect(laneCodeKey(code)).toBe(`lane.code.${code}`);

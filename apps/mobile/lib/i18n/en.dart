@@ -421,6 +421,14 @@ class StringsEn implements Strings {
   @override
   String get permSomeFilesUncheckedWhy => 'this approval still applies if those files change after you approve';
   @override
+  String get permChartUncheckedHead => 'File or chart contents weren’t checked';
+  @override
+  String get permChartUncheckedWhy => 'this approval still applies if the file or chart changes after you approve';
+  @override
+  String get permSomeChartUncheckedHead => 'Some file or chart contents weren’t checked';
+  @override
+  String get permSomeChartUncheckedWhy => 'this approval still applies if those files or charts change after you approve';
+  @override
   String get permWeekHead => 'If you allow 7 days';
   @override
   String get permWeekRunsFileCode => 'This command runs code written in files. If the agent changes those files within 7 days, something else can run without a card. That includes merges, pushes, and deploys.';

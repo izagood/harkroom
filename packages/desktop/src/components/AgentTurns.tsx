@@ -145,8 +145,8 @@ export function AgentTurns({ snapshot, accounts, me, placeOf, titleOf, onOpenThr
               const stopping = isStopping(turn);
               const canWatch = !!turn.threadRootId && !isDriven(turn) && canOpenTerminal(account, me);
               const owner = account?.ownerAccountId ?? null;
-              // 내가 시켰지만 다른 사람의 일과 함께 돌아 따로 멈출 수 없는 일 — 「볼 수만 있다」 대신 까닭을 적는다.
-              const mixed = !turn.owned && !canStop(turn) && !!me && !!turn.requestedBy?.accountIds.includes(me.id);
+              // 내가 시켰지만 다른 사람의 일과 함께 돌아 따로 멈출 수 없는 일 — 「볼 수만 있다」 대신 까닭을 적는다. 서버가 그렇다고 답한 때만이고, 칸이 없으면 까닭을 모른다.
+              const mixed = !turn.owned && turn.requested === true && turn.canStop === false && !!me && !!turn.requestedBy?.accountIds.includes(me.id);
               const siblings = stoppable(group.turns).filter((x) => !isStopping(x));
               const drivenHere = group.turns.filter(isDriven).length;
               return (

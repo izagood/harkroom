@@ -1,0 +1,530 @@
+//! 셸 줄을 **훑는다** — 여러 명령을 이은 줄까지 조각으로 나누고, 낱말마다 읽었는지(글자 그대로인지) 표시를 단다.
+//!
+//! [`crate::command_line`] 의 읽기는 여는 데 쓰므로 모르는 문법이면 줄 전체를 닫는다. 이쪽은 걸리는 것을 찾는 데 쓰므로 끝까지
+//! 나누고, 셸이 바꿔 읽을 자리는 [`Word::open`] 으로 남긴다. **여는 근거로 쓰지 않는다.**
+
+/// 낱말 하나.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Word {
+    pub text: String,
+    /// 변수·치환처럼 셸이 바꿔 읽는 자리가 들었다 — `text` 를 그대로 믿지 못한다.
+    pub open: bool,
+    /// 따옴표 밖의 `*`·`?`·`[`·`{` 가 들었다.
+    pub glob: bool,
+}
+
+/// 앞 조각과 이은 글자.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Join {
+    /// 줄 처음·`;`·줄바꿈.
+    Then,
+    /// `&&`
+    And,
+    /// `|`
+    Pipe,
+    /// `||`·`&`·괄호.
+    Other,
+}
+
+/// 명령 하나.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Piece {
+    pub join: Join,
+    pub words: Vec<Word>,
+    /// 이 명령의 표준 입력으로 줄에 바로 적힌 글(`<<EOF`·`<<<`).
+    pub stdin: Option<String>,
+    /// 표준 입력이 파일이다(`< x`) — 내용은 줄에 없다.
+    pub stdin_file: bool,
+    /// 괄호 안쪽 깊이.
+    pub depth: usize,
+}
+
+/// 훑은 줄.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scan {
+    pub pieces: Vec<Piece>,
+    /// `$( )`·백틱 안의 줄. 바깥 줄보다 먼저 실행된다.
+    pub nested: Vec<String>,
+    /// 닫히지 않은 따옴표·괄호가 있다.
+    pub broken: bool,
+}
+
+struct Heredoc {
+    piece: usize,
+    end: String,
+    literal: bool,
+    strip_tabs: bool,
+}
+
+struct Cur {
+    word: Option<Word>,
+    join: Join,
+    words: Vec<Word>,
+    stdin: Option<String>,
+    stdin_file: bool,
+    depth: usize,
+}
+
+impl Cur {
+    fn new(join: Join, depth: usize) -> Self {
+        Self {
+            word: None,
+            join,
+            words: Vec::new(),
+            stdin: None,
+            stdin_file: false,
+            depth,
+        }
+    }
+}
+
+/// `$(` 바로 뒤에서 시작해 짝이 되는 `)` 까지. 돌려주는 자리는 `)` 다음이다.
+fn until_close(c: &[char], mut i: usize) -> Option<(String, usize)> {
+    let start = i;
+    let mut depth = 1;
+    let mut quote: Option<char> = None;
+    while i < c.len() {
+        let x = c[i];
+        match quote {
+            Some('\'') => {
+                if x == '\'' {
+                    quote = None;
+                }
+            }
+            _ if x == '\\' => i += 1,
+            Some(q) if x == q => quote = None,
+            Some(_) => {}
+            None => match x {
+                '\'' | '"' => quote = Some(x),
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((c[start..i].iter().collect(), i + 1));
+                    }
+                }
+                _ => {}
+            },
+        }
+        i += 1;
+    }
+    None
+}
+
+fn is_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// `$` 자리를 읽어 낱말에 붙인다. 돌려주는 값은 다음 자리다.
+fn dollar(c: &[char], i: usize, w: &mut Word, out: &mut Scan) -> usize {
+    match c.get(i + 1) {
+        Some('(') => {
+            w.open = true;
+            match until_close(c, i + 2) {
+                Some((inner, next)) => {
+                    w.text.push_str("$(");
+                    w.text.push_str(&inner);
+                    w.text.push(')');
+                    out.nested.push(inner);
+                    next
+                }
+                None => {
+                    out.broken = true;
+                    c.len()
+                }
+            }
+        }
+        Some('{') => {
+            w.open = true;
+            let mut j = i;
+            while j < c.len() && c[j] != '}' {
+                w.text.push(c[j]);
+                j += 1;
+            }
+            // `${x:-$(…)}` 의 안쪽은 따로 가려내지 않는다 — 낱말이 통째로 「못 읽음」이다.
+            out.broken |= j >= c.len();
+            w.text.push('}');
+            j + 1
+        }
+        Some(n) if is_name(*n) || "@*#?$!-".contains(*n) => {
+            w.open = true;
+            w.text.push('$');
+            let mut j = i + 1;
+            if is_name(*n) {
+                while j < c.len() && is_name(c[j]) {
+                    w.text.push(c[j]);
+                    j += 1;
+                }
+            } else {
+                w.text.push(*n);
+                j += 1;
+            }
+            j
+        }
+        _ => {
+            w.text.push('$');
+            i + 1
+        }
+    }
+}
+
+fn backtick(c: &[char], i: usize, w: &mut Word, out: &mut Scan) -> usize {
+    w.open = true;
+    match c[i + 1..].iter().position(|x| *x == '`') {
+        Some(n) => {
+            out.nested.push(c[i + 1..i + 1 + n].iter().collect());
+            i + n + 2
+        }
+        None => {
+            out.broken = true;
+            c.len()
+        }
+    }
+}
+
+/// 따옴표를 풀며 낱말 하나를 읽는다(보낼 곳·`<<` 의 끝 표지에 쓴다).
+fn one_word(c: &[char], mut i: usize, out: &mut Scan) -> (Word, bool, usize) {
+    while matches!(c.get(i), Some(' ' | '\t')) {
+        i += 1;
+    }
+    let mut w = Word::default();
+    let mut quoted = false;
+    while let Some(&x) = c.get(i) {
+        if x.is_whitespace() || ";&|<>()".contains(x) {
+            break;
+        }
+        i = match x {
+            '\'' | '"' | '\\' | '$' | '`' => {
+                quoted |= x != '$' && x != '`';
+                in_word(c, i, &mut w, out)
+            }
+            _ => {
+                w.text.push(x);
+                i + 1
+            }
+        };
+    }
+    (w, quoted, i)
+}
+
+/// 낱말 안의 특별한 글자(따옴표·`\`·`$`·백틱) 하나를 읽는다.
+fn in_word(c: &[char], i: usize, w: &mut Word, out: &mut Scan) -> usize {
+    match c[i] {
+        '\\' => {
+            if let Some(n) = c.get(i + 1)
+                && *n != '\n'
+            {
+                w.text.push(*n);
+            }
+            i + 2
+        }
+        '\'' => match c[i + 1..].iter().position(|x| *x == '\'') {
+            Some(n) => {
+                w.text.extend(&c[i + 1..i + 1 + n]);
+                i + n + 2
+            }
+            None => {
+                out.broken = true;
+                w.text.extend(&c[i + 1..]);
+                c.len()
+            }
+        },
+        '"' => {
+            let mut j = i + 1;
+            loop {
+                match c.get(j) {
+                    None => {
+                        out.broken = true;
+                        return j;
+                    }
+                    Some('"') => return j + 1,
+                    Some('$') => j = dollar(c, j, w, out),
+                    Some('`') => j = backtick(c, j, w, out),
+                    Some('\\') => {
+                        match c.get(j + 1) {
+                            Some('\n') | None => {}
+                            Some(n) if "\"\\$`".contains(*n) => w.text.push(*n),
+                            Some(n) => w.text.extend(['\\', *n]),
+                        }
+                        j += 2;
+                    }
+                    Some(x) => {
+                        w.text.push(*x);
+                        j += 1;
+                    }
+                }
+            }
+        }
+        '$' => dollar(c, i, w, out),
+        _ => backtick(c, i, w, out),
+    }
+}
+
+/// 줄 하나를 훑는다.
+pub fn scan(line: &str) -> Scan {
+    let c: Vec<char> = line.chars().collect();
+    let mut out = Scan::default();
+    let mut cur = Cur::new(Join::Then, 0);
+    let mut docs: Vec<Heredoc> = Vec::new();
+    let mut i = 0;
+
+    fn end_word(cur: &mut Cur) {
+        if let Some(w) = cur.word.take() {
+            cur.words.push(w);
+        }
+    }
+    fn end_piece(cur: &mut Cur, out: &mut Scan, join: Join, depth: usize) {
+        end_word(cur);
+        let done = std::mem::replace(cur, Cur::new(join, depth));
+        if done.words.is_empty() && done.stdin.is_none() && !done.stdin_file {
+            // 빈 조각은 버리되 더 느슨한 이음은 남긴다(`&&` 뒤의 줄바꿈은 그대로 `&&` 다).
+            if join == Join::Then && done.join != Join::Then {
+                cur.join = done.join;
+            }
+            return;
+        }
+        out.pieces.push(Piece {
+            join: done.join,
+            words: done.words,
+            stdin: done.stdin,
+            stdin_file: done.stdin_file,
+            depth: done.depth,
+        });
+    }
+
+    while i < c.len() {
+        let x = c[i];
+        match x {
+            '\n' => {
+                let d = cur.depth;
+                end_piece(&mut cur, &mut out, Join::Then, d);
+                i += 1;
+                for doc in std::mem::take(&mut docs) {
+                    let mut body = String::new();
+                    let mut closed = false;
+                    while i < c.len() {
+                        let end = c[i..]
+                            .iter()
+                            .position(|x| *x == '\n')
+                            .map_or(c.len(), |n| i + n);
+                        let row: String = c[i..end].iter().collect();
+                        i = (end + 1).min(c.len());
+                        let bare = if doc.strip_tabs {
+                            row.trim_start_matches('\t')
+                        } else {
+                            row.as_str()
+                        };
+                        if bare == doc.end {
+                            closed = true;
+                            break;
+                        }
+                        body.push_str(bare);
+                        body.push('\n');
+                    }
+                    out.broken |= !closed;
+                    if !doc.literal {
+                        // 표지를 따옴표로 묶지 않으면 본문의 `$( )` 가 실행된다.
+                        let b: Vec<char> = body.chars().collect();
+                        let mut j = 0;
+                        let mut sink = Word::default();
+                        while j < b.len() {
+                            j = match b[j] {
+                                '\\' => j + 2,
+                                '$' => dollar(&b, j, &mut sink, &mut out),
+                                '`' => backtick(&b, j, &mut sink, &mut out),
+                                _ => j + 1,
+                            };
+                        }
+                    }
+                    if let Some(p) = out.pieces.get_mut(doc.piece) {
+                        p.stdin.get_or_insert_default().push_str(&body);
+                    }
+                }
+            }
+            ' ' | '\t' | '\r' => {
+                end_word(&mut cur);
+                i += 1;
+            }
+            '#' if cur.word.is_none() => {
+                while i < c.len() && c[i] != '\n' {
+                    i += 1;
+                }
+            }
+            '\\' if c.get(i + 1) == Some(&'\n') => i += 2,
+            '\'' | '"' | '\\' | '$' | '`' => {
+                let mut w = cur.word.take().unwrap_or_default();
+                i = in_word(&c, i, &mut w, &mut out);
+                cur.word = Some(w);
+            }
+            ';' => {
+                let d = cur.depth;
+                end_piece(&mut cur, &mut out, Join::Then, d);
+                i += 1;
+            }
+            '&' if c.get(i + 1) == Some(&'>') => {
+                end_word(&mut cur);
+                i = one_word(
+                    &c,
+                    i + 2 + usize::from(c.get(i + 2) == Some(&'>')),
+                    &mut out,
+                )
+                .2;
+            }
+            '&' | '|' => {
+                let twice = c.get(i + 1) == Some(&x);
+                let join = match (x, twice) {
+                    ('&', true) => Join::And,
+                    ('|', false) => Join::Pipe,
+                    _ => Join::Other,
+                };
+                let d = cur.depth;
+                end_piece(&mut cur, &mut out, join, d);
+                i += 1 + usize::from(twice || (x == '|' && c.get(i + 1) == Some(&'&')));
+            }
+            '(' => {
+                let d = cur.depth + 1;
+                end_piece(&mut cur, &mut out, Join::Other, d);
+                i += 1;
+            }
+            ')' => {
+                let d = cur.depth.saturating_sub(1);
+                end_piece(&mut cur, &mut out, Join::Other, d);
+                i += 1;
+            }
+            '<' | '>' if c.get(i + 1) == Some(&'(') => {
+                // `<( )` — 안쪽 줄도 실행된다.
+                let mut w = cur.word.take().unwrap_or_default();
+                w.open = true;
+                match until_close(&c, i + 2) {
+                    Some((inner, next)) => {
+                        out.nested.push(inner);
+                        i = next;
+                    }
+                    None => {
+                        out.broken = true;
+                        i = c.len();
+                    }
+                }
+                cur.word = Some(w);
+            }
+            '<' | '>' => {
+                // `2>` 의 숫자는 인자가 아니다.
+                if cur
+                    .word
+                    .as_ref()
+                    .is_some_and(|w| w.text.chars().all(|c| c.is_ascii_digit()))
+                {
+                    cur.word = None;
+                }
+                end_word(&mut cur);
+                let run = c[i..].iter().take_while(|y| **y == x).count();
+                i += run;
+                if x == '<' && run == 2 {
+                    let strip_tabs = c.get(i) == Some(&'-');
+                    let (w, literal, next) = one_word(&c, i + usize::from(strip_tabs), &mut out);
+                    docs.push(Heredoc {
+                        piece: out.pieces.len(),
+                        end: w.text,
+                        literal,
+                        strip_tabs,
+                    });
+                    cur.stdin.get_or_insert_default();
+                    i = next;
+                } else {
+                    if matches!(c.get(i), Some('&' | '|')) {
+                        i += 1;
+                    }
+                    let (w, _, next) = one_word(&c, i, &mut out);
+                    i = next;
+                    if x == '<' && run == 3 && !w.open {
+                        cur.stdin.get_or_insert_default().push_str(&w.text);
+                    } else if x == '<' {
+                        cur.stdin_file = true;
+                    }
+                }
+            }
+            _ => {
+                let w = cur.word.get_or_insert_default();
+                w.glob |= "*?[{".contains(x);
+                // 낱말 앞의 `~` 는 셸이 홈으로 바꾼다.
+                w.open |= x == '~' && w.text.is_empty();
+                w.text.push(x);
+                i += 1;
+            }
+        }
+    }
+    let d = cur.depth;
+    out.broken |= d != 0 || !docs.is_empty();
+    end_piece(&mut cur, &mut out, Join::Then, 0);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts(line: &str) -> Vec<Vec<String>> {
+        scan(line)
+            .pieces
+            .into_iter()
+            .map(|p| p.words.into_iter().map(|w| w.text).collect())
+            .collect()
+    }
+
+    #[test]
+    fn splits_joined_commands() {
+        assert_eq!(
+            texts("a 1 && b '2 3'; c \"x y\" | d 2>&1 >/dev/null\ne # f"),
+            vec![
+                vec!["a", "1"],
+                vec!["b", "2 3"],
+                vec!["c", "x y"],
+                vec!["d"],
+                vec!["e"]
+            ]
+        );
+        let joins: Vec<Join> = scan("a && b || c | d; e")
+            .pieces
+            .iter()
+            .map(|p| p.join)
+            .collect();
+        assert_eq!(
+            joins,
+            [Join::Then, Join::And, Join::Other, Join::Pipe, Join::Then]
+        );
+    }
+
+    #[test]
+    fn heredoc_body_is_input_not_commands() {
+        let s = scan("cat > f <<'EOF' && b\nrm -r x $(c)\nEOF\nd");
+        assert_eq!(
+            texts("cat > f <<'EOF' && b\nrm -r x $(c)\nEOF\nd"),
+            vec![vec!["cat"], vec!["b"], vec!["d"]]
+        );
+        assert_eq!(s.pieces[0].stdin.as_deref(), Some("rm -r x $(c)\n"));
+        assert!(s.nested.is_empty() && !s.broken);
+        assert_eq!(scan("cat <<EOF\n$(c d)\nEOF").nested, ["c d"]);
+        assert!(scan("cat <<EOF\nx").broken);
+    }
+
+    #[test]
+    fn marks_what_the_shell_rewrites() {
+        let s = scan("a $X \"${Y}/z\" `b c` $(d $(e)) ~/x '$q' *.rs");
+        let open: Vec<bool> = s.pieces[0].words.iter().map(|w| w.open).collect();
+        assert_eq!(open, [false, true, true, true, true, true, false, false]);
+        assert!(s.pieces[0].words[7].glob);
+        assert_eq!(s.nested, ["b c", "d $(e)"]);
+        assert!(scan("a 'b").broken);
+        assert!(scan("a $(b").broken);
+        assert!(scan("(a").broken);
+    }
+
+    #[test]
+    fn never_panics_on_cut_lines() {
+        let line = "x=$(a \"b `c`\" <<E) && { d <<<'e' &>f; } | g\\\n<(h) ${i:-j} 'k' &";
+        for n in 0..=line.len() {
+            let _ = scan(&line[..n]);
+            let _ = scan(&line[n..]);
+        }
+    }
+}

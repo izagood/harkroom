@@ -873,7 +873,8 @@ function LoginPanel({ login, waitsForBrowser, testId, onSubmit, onClose, onRetry
   useEffect(() => { root.current?.scrollIntoView?.({ block: 'nearest' }); }, []);
   const failed = login.done && login.error !== null;
   const reason = !failed || login.exitCode === undefined ? login.error
-    : login.exitCode === null ? t('aiConn.loginUnfinished') : t('aiConn.loginUnfinishedCode', { code: login.exitCode });
+    // 0 은 「성공」이라는 뜻이라 까닭으로 적으면 헷갈린다 — 코드 없는 말을 쓴다.
+    : !login.exitCode ? t('aiConn.loginUnfinished') : t('aiConn.loginUnfinishedCode', { code: login.exitCode });
   const title = login.reauth ? t('claudeAccounts.login.reauthTitle', { label: login.reauth.label }) : t('claudeAccounts.pool.addAccountTo', { pool: login.pool });
   return (
     <section ref={root} aria-label={title} data-testid={`${testId}-login`} className="mb-6 break-keep rounded-card border border-border bg-surface-raised px-3.5 py-3">

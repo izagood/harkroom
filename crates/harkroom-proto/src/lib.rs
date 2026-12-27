@@ -23,8 +23,10 @@ pub use serde_json::Value;
 pub mod command_line;
 pub mod direct_net;
 pub mod exec_key_env;
+pub mod hard_to_undo;
 pub mod log_line;
 pub mod readonly_command;
+pub mod shell_scan;
 pub mod tool_rules;
 pub mod version_line;
 

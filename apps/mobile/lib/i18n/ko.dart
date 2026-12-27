@@ -425,6 +425,14 @@ class StringsKo implements Strings {
   @override
   String get permSomeFilesUncheckedWhy => '그 파일은 승인한 뒤에 바뀌어도 이 승인으로 실행된다';
   @override
+  String get permChartUncheckedHead => '파일이나 차트의 내용은 확인하지 않았다';
+  @override
+  String get permChartUncheckedWhy => '승인한 뒤에 파일이나 차트가 바뀌어도 이 승인으로 실행된다';
+  @override
+  String get permSomeChartUncheckedHead => '일부 파일이나 차트는 내용을 확인하지 않았다';
+  @override
+  String get permSomeChartUncheckedWhy => '그 파일이나 차트는 승인한 뒤에 바뀌어도 이 승인으로 실행된다';
+  @override
   String get permWeekHead => '7일 허락하면';
   @override
   String get permWeekRunsFileCode => '이 명령은 파일에 적힌 코드를 실행해. 7일 안에 에이전트가 그 파일을 바꾸면 카드 없이 다른 일이 실행될 수 있어. 머지·push·배포도 포함돼.';

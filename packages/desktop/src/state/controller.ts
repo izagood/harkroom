@@ -4156,6 +4156,12 @@ export class Controller {
   deleteGrant(accountId: string, capability: import('@harkroom/shared').Capability, scope: string): Promise<void> {
     return this.api.deleteGrant(accountId, capability, scope);
   }
+  deleteGrantById(accountId: string, grantId: string): Promise<void> { return this.api.deleteGrantById(accountId, grantId); }
+  listUseGrants(agentId: string) { return this.api.listUseGrants(agentId); }
+  previewUseGrant(agentId: string, body: Parameters<ApiClient['previewUseGrant']>[1]) { return this.api.previewUseGrant(agentId, body); }
+  createUseGrant(agentId: string, body: Parameters<ApiClient['createUseGrant']>[1]) { return this.api.createUseGrant(agentId, body); }
+  updateUseGrant(agentId: string, grantId: string, body: Parameters<ApiClient['updateUseGrant']>[2]) { return this.api.updateUseGrant(agentId, grantId, body); }
+  revokeUseGrant(agentId: string, grantId: string, seen: Parameters<ApiClient['revokeUseGrant']>[2]) { return this.api.revokeUseGrant(agentId, grantId, seen); }
   approveDelegation(grantId: string): Promise<void> { return this.api.approveDelegation(grantId); }
   getMergeAccounts(agentId: string, operatorId?: string) { return this.api.getMergeAccounts(agentId, operatorId); }
   listAllowedOperators(agentId: string) { return this.api.listAllowedOperators(agentId); }

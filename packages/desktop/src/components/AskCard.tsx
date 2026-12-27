@@ -439,7 +439,7 @@ function revealNeutralMirror(src: CardSource | null, root: MessageRow | null): C
   if (!src?.mirror?.neutral || !root) return src;
   const from = readCardSource(root.meta);
   if (!from?.line || !from.request) return src;
-  const pr = from.request as { kind?: PermissionMirrorMeta['kind']; ownerAccountId?: unknown; once?: PermissionMirrorMeta['once']; warnings?: string[] };
+  const pr = from.request as { kind?: PermissionMirrorMeta['kind']; ownerAccountId?: unknown; once?: PermissionMirrorMeta['once']; warnings?: string[]; askerAccountId?: string | null; approval?: Record<string, unknown> };
   return {
     line: from.line, mandate: from.mandate, request: null,
     mirror: {
@@ -449,6 +449,8 @@ function revealNeutralMirror(src: CardSource | null, root: MessageRow | null): C
       ...(pr.once ? { once: pr.once } : {}),
       line: from.line,
       ...(pr.warnings ? { warnings: pr.warnings } : {}),
+      ...(pr.askerAccountId !== undefined ? { askerAccountId: pr.askerAccountId } : {}),
+      ...(pr.approval ? { approval: pr.approval } : {}),
     },
   };
 }
