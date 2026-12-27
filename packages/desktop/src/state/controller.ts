@@ -518,6 +518,7 @@ export class Controller {
         canManage: hasCapability(me, 'operator.manage'),
         listLocal: () => listLocalAgents(this.api.baseUrl).catch((e: unknown) => { listError = e; throw e; }),
         listOperators: () => this.api.operators().catch((e: unknown) => { listError = e; throw e; }),
+        operatorState: (id) => this.api.operatorState(id).catch((e: unknown) => { listError = e; throw e; }),
         wasAutoRegistered: (baseUrl) => operatorAutoRegisteredStorage.has(baseUrl),
         markAutoRegistered: (baseUrl) => operatorAutoRegisteredStorage.mark(baseUrl),
         mintCode: () => this.api.operatorRegisterCode(),

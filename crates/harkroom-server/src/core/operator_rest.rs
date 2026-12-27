@@ -10,7 +10,7 @@ use crate::lists::is_zod_uuid;
 use crate::perm::{Target, TargetKind, can, require_cap};
 use crate::write::{AuditEntry, Body, read_body, record_audit};
 use crate::writes_settings::{ip_of, js_len};
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, RawQuery, Request, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
@@ -362,10 +362,11 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
     ))
 }
 
-/// `GET /operators` — 내 것, `operator.manage` 면 전부.
+/// `GET /operators` — 내 것, `operator.manage` 면 전부. `?check=<id>` 를 주면 그 오퍼레이터의 상태를 `checked` 로 덧붙인다.
 pub async fn list(
     State(core): State<Arc<OperatorCore>>,
     RequireAccount(me, _): RequireAccount,
+    RawQuery(raw): RawQuery,
 ) -> Response {
     let all = db!(can(&core.pool, &me, "operator.manage", None).await);
     let rows: Vec<String> = db!(
@@ -380,7 +381,31 @@ pub async fn list(
         .await
     );
     let items: Vec<String> = rows.iter().map(|r| view(&core, r, Some(&me.id))).collect();
-    json_text(format!(r#"{{"operators":[{}]}}"#, items.join(",")))
+    let check = url::form_urlencoded::parse(raw.as_deref().unwrap_or("").as_bytes())
+        .find(|(k, v)| k == "check" && is_zod_uuid(v))
+        .map(|(_, v)| v.into_owned());
+    let checked = match &check {
+        None => String::new(),
+        Some(id) => {
+            // 목록과 같은 범위에서만 답한다 — 볼 수 없는 것은 `unknown` 이다(남의 id 를 떠보는 길이 되지 않게).
+            let revoked: Option<bool> = db!(sqlx::query_scalar(
+                "select revoked_at is not null from operator \
+                      where id = $1::uuid and ($2::bool or owner_account_id = $3::uuid)"
+            )
+            .bind(id)
+            .bind(all)
+            .bind(&me.id)
+            .fetch_optional(&core.pool)
+            .await);
+            let state = match revoked {
+                Some(true) => "revoked",
+                Some(false) => "active",
+                None => "unknown",
+            };
+            format!(r#","checked":{}"#, json!({ "id": id, "state": state }))
+        }
+    };
+    json_text(format!(r#"{{"operators":[{}]{checked}}}"#, items.join(",")))
 }
 
 /// `GET /operators/self` — 오퍼레이터 토큰.
