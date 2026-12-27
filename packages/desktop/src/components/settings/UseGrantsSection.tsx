@@ -4,7 +4,7 @@
  * 무엇이 보이고 무엇을 누를 수 있는지는 서버가 준 값(`viewer`·`revoke`·`place`)으로만 정한다. 목록을 못 읽은 것을
  * 「나만」으로 그리지 않는다 — 허용이 없다는 뜻이 아니다.
  */
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import type { AgentView, UseGrantView, UseStopping } from '@harkroom/shared';
 import { useActiveStore } from '../../state/communities';
 import { useT } from '../../i18n/useT';
@@ -17,9 +17,10 @@ import { UseGrantForm } from './UseGrantForm';
 import { growthLines, ItemChips, Note, STAGE_NAME, StageChip, useDay, usePlaceName, useSubjectName, useWhyText } from './UseGrantParts';
 
 const DAY = 86_400_000;
+const NEW = 'new';
 const SIGN: Record<UseGrantView['subject']['kind'], string> = { person: '', group: '#', channel_members: '＊', anyone: '＊' };
 // 창이 아니라 **목록 상자의 폭**으로 켠다 — 설정 목차와 칸 나누기에 따라 같은 창에서도 상자 폭이 다르다.
-const GRID = '@min-[760px]:grid @min-[760px]:grid-cols-[minmax(0,1.3fr)_minmax(0,.8fr)_minmax(0,1.6fr)_minmax(0,1.1fr)_minmax(0,.8fr)_12rem] @min-[760px]:items-start @min-[760px]:gap-3';
+const GRID = '@min-[860px]:grid @min-[860px]:grid-cols-[minmax(0,1.3fr)_minmax(0,.8fr)_minmax(0,1.6fr)_minmax(0,1.1fr)_minmax(0,.8fr)_12rem] @min-[860px]:items-start @min-[860px]:gap-3';
 
 export function UseGrantsSection({ agent, state, reload, disabled, children }: {
   agent: AgentView;
@@ -38,6 +39,18 @@ export function UseGrantsSection({ agent, state, reload, disabled, children }: {
   const [why, setWhy] = useState<string | null>(null);
   const [done, setDone] = useState<{ who: string; stopping: UseStopping | null; revoked: boolean } | null>(null);
 
+  // 폼을 닫으면 폼 안에 있던 초점이 사라진다 — 연 단추(그 줄의 [고치기], 새로 주기면 [허용 주기])로 초점과 화면을 돌려준다.
+  const openers = useRef(new Map<string, HTMLButtonElement>());
+  const openerRef = (key: string) => (el: HTMLButtonElement | null) => { if (el) openers.current.set(key, el); else openers.current.delete(key); };
+  const [backTo, setBackTo] = useState<{ key: string } | null>(null);
+  useEffect(() => {
+    const el = backTo && openers.current.get(backTo.key);
+    if (!el) return;
+    el.scrollIntoView?.({ block: 'center' });
+    el.focus({ preventScroll: true });
+  }, [backTo]);
+  const cancelForm = () => { setBackTo({ key: form?.base?.id ?? NEW }); setForm(null); };
+
   const ownerAccount = agent.ownerAccountId ? accounts[agent.ownerAccountId] : undefined;
   const owner = ownerAccount?.handle ?? '?';
   const agentName = agent.displayName || agent.handle;
@@ -53,7 +66,7 @@ export function UseGrantsSection({ agent, state, reload, disabled, children }: {
     <section data-testid="use-grants" className="break-keep rounded-row border border-border p-3">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-body font-semibold text-fg">{t('use.heading')}<ImmediateBadge label={t('agents.detail.immediate')} /></h3>
-        {mine && <span className="ml-auto"><ActionButton size="sm" data-testid="use-add" disabled={disabled} onClick={() => openForm(null)}>{t('use.add')}</ActionButton></span>}
+        {mine && <span className="ml-auto"><ActionButton ref={openerRef(NEW)} size="sm" data-testid="use-add" disabled={disabled} onClick={() => openForm(null)}>{t('use.add')}</ActionButton></span>}
       </div>
       <p className="mt-1 text-meta text-fg-subtle">{t('use.note', { owner })}</p>
 
@@ -91,15 +104,15 @@ export function UseGrantsSection({ agent, state, reload, disabled, children }: {
             </div>
             <ul className="divide-y divide-border">
               {list.grants.map((g) => (
-                <UseRow key={g.id} g={g} mine={mine} off={!!disabled} owner={owner} agentName={agentName} open={why === g.id}
+                <UseRow key={g.id} g={g} editRef={openerRef(g.id)} mine={mine} off={!!disabled} owner={owner} agentName={agentName} open={why === g.id}
                   onWhy={() => setWhy(why === g.id ? null : g.id)} onEdit={() => openForm(g)} onRevoke={() => { setDone(null); setRevoking(g.id); }} />
               ))}
             </ul>
           </div>
         )}
         {list && form && (
-          <UseGrantForm key={form.base?.id ?? 'new'} agent={agent} list={list} base={form.base} openedAt={form.at} onEditOther={(g) => openForm(g)}
-            onSaved={finish(false)} onReload={reload} onCancel={() => setForm(null)} />
+          <UseGrantForm key={form.base?.id ?? NEW} agent={agent} list={list} base={form.base} openedAt={form.at} onEditOther={(g) => openForm(g)}
+            onSaved={finish(false)} onReload={reload} onCancel={cancelForm} />
         )}
         {children}
       </div>
@@ -112,8 +125,8 @@ export function UseGrantsSection({ agent, state, reload, disabled, children }: {
   );
 }
 
-function UseRow({ g, mine, off, owner, agentName, open, onWhy, onEdit, onRevoke }: {
-  g: UseGrantView; mine: boolean; off: boolean; owner: string; agentName: string; open: boolean; onWhy: () => void; onEdit: () => void; onRevoke: () => void;
+function UseRow({ g, editRef, mine, off, owner, agentName, open, onWhy, onEdit, onRevoke }: {
+  g: UseGrantView; editRef: Ref<HTMLButtonElement>; mine: boolean; off: boolean; owner: string; agentName: string; open: boolean; onWhy: () => void; onEdit: () => void; onRevoke: () => void;
 }) {
   const t = useT();
   const nameOf = useSubjectName();
@@ -138,7 +151,7 @@ function UseRow({ g, mine, off, owner, agentName, open, onWhy, onEdit, onRevoke 
         <p className="text-meta text-fg-muted">{t(g.subject.kind === 'person' ? 'use.kind.person' : g.subject.kind === 'group' ? 'use.kind.groupLater' : 'use.kind.wide')}</p>
       </div>
       {g.expired ? (
-        <div data-testid={`use-expired-${g.id}`} className="min-w-0 @min-[760px]:col-span-3">
+        <div data-testid={`use-expired-${g.id}`} className="min-w-0 @min-[860px]:col-span-3">
           <p className="font-medium text-warning"><span aria-hidden="true">! </span>
             {g.subject.kind === 'group' && g.place.kind === 'all' ? t('use.expired.group') : g.place.kind === 'all' ? t('use.expired.all') : t('use.expired.place', { place })}
             {g.expiresAt && <span className="font-normal text-fg-muted"> {t('use.expired.on', { day: day(g.expiresAt) })}</span>}
@@ -165,20 +178,20 @@ function UseRow({ g, mine, off, owner, agentName, open, onWhy, onEdit, onRevoke 
       <div className="min-w-0 text-meta text-fg-muted">
         <p className="truncate">{g.grantedBy ? nameOf({ kind: 'person', id: g.grantedBy }) : '—'}</p><p>{day(g.grantedAt)}</p>
       </div>
-      <div className="flex flex-wrap gap-1.5 @min-[760px]:justify-end">
-        {mine && <ActionButton size="sm" disabled={off} aria-label={t('use.editAria', { who })} onClick={onEdit}>{t(g.expired ? 'use.again' : 'use.edit')}</ActionButton>}
+      <div className="flex flex-wrap gap-1.5 @min-[860px]:justify-end">
+        {mine && <ActionButton ref={editRef} size="sm" disabled={off} aria-label={t('use.editAria', { who })} onClick={onEdit}>{t(g.expired ? 'use.again' : 'use.edit')}</ActionButton>}
         {g.revoke === 'allowed'
           ? <ActionButton size="sm" variant="danger" disabled={off} aria-label={t('use.revokeAria', { who })} onClick={onRevoke}>{t('use.revoke')}</ActionButton>
           : <ActionButton size="sm" data-testid={`use-locked-${g.id}`} aria-expanded={open} onClick={onWhy}>🔒 {t('use.ownerOnly')}</ActionButton>}
         {what && (
-          <ul data-testid={`use-lock-why-${g.id}`} className="basis-full text-meta text-fg-muted [overflow-wrap:anywhere] @min-[760px]:text-right">
+          <ul data-testid={`use-lock-why-${g.id}`} className="basis-full text-meta text-fg-muted [overflow-wrap:anywhere] @min-[860px]:text-right">
             <li>{t(g.subject.kind === 'group' ? 'use.lock.firstGroup' : 'use.lock.first', { what })}</li>
             {lock.slice(1).map((x) => <li key={x}>{x}</li>)}
           </ul>
         )}
       </div>
       {g.revoke === 'owner_only' && open && (
-        <div data-testid={`use-locked-why-${g.id}`} className="@min-[760px]:col-span-6">
+        <div data-testid={`use-locked-why-${g.id}`} className="@min-[860px]:col-span-6">
           <p className="mb-1.5 font-semibold text-fg">🔒 {t('use.ownerOnly.head')}</p>
           {g.after.kind === 'unknown' ? <p className="text-sub text-fg-muted">{t('use.revoke.unknownHead')}</p> : <AfterRows grant={g} after={g.after} />}
           <OwnerOnlyNote who={who} owner={owner} agent={agentName} />

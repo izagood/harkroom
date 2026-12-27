@@ -232,6 +232,25 @@ describe('허용 주기', () => {
       expect(scroll).toHaveBeenCalledTimes(2);
     } finally { proto.scrollIntoView = had; }
   });
+  it('취소하면 폼을 연 단추로 초점과 화면이 돌아온다', () => {
+    const scrolled: Element[] = [];
+    const proto = Element.prototype as { scrollIntoView?: unknown };
+    const had = proto.scrollIntoView;
+    proto.scrollIntoView = function (this: Element) { scrolled.push(this); };
+    try {
+      setup();
+      show([grant(), grant({ id: 'g-2', subject: { kind: 'group', id: 'grp-1' } })]);
+      const cancel = () => fireEvent.click(within(screen.getByTestId('use-form')).getByRole('button', { name: '취소' }));
+      const second = within(screen.getByTestId('use-row-g-2')).getByRole('button', { name: /고치기/ });
+      for (const opener of [second, second, screen.getByTestId('use-add')]) {
+        fireEvent.click(opener);
+        cancel();
+        expect(screen.queryByTestId('use-form')).toBeNull();
+        expect(document.activeElement).toBe(opener);
+        expect(scrolled.at(-1)).toBe(opener);
+      }
+    } finally { proto.scrollIntoView = had; }
+  });
   it('새로 줄 때 항목은 모두 꺼져 있고, 고른 것만 보낸다', async () => {
     const c = setup();
     show([]);
