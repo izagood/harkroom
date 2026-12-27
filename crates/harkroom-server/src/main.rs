@@ -7465,6 +7465,7 @@ async fn enable_turn_end_judge(pool: &sqlx::PgPool) {
             );
             turn_end_judge::enable(pool.clone(), mode);
             enable_no_turn_sweep(pool).await;
+            enable_others_spoke(pool).await;
             enable_loop_shadow(pool).await;
             enable_root_budget(pool).await;
             enable_key_budget(pool).await;
@@ -7499,6 +7500,22 @@ async fn enable_turn_end_judge(pool: &sqlx::PgPool) {
         Err(e) => eprintln!(
             "front: turn end judge off — privilege check failed ({})",
             db(&e)
+        ),
+    }
+}
+
+/// 도는 턴에 다른 사람의 글이 섰는지의 기록(`turn.others_spoke`) — 턴 끝 판정이 켜져 있을 때만 돈다. 권한이 모자라면 적지 않는다.
+async fn enable_others_spoke(pool: &sqlx::PgPool) {
+    use harkroom_server::core::others_spoke;
+    match write::missing_in(pool, others_spoke::PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: others spoke record on");
+            others_spoke::enable();
+        }
+        Ok(m) => eprintln!("front: others spoke record off — missing privileges {m:?}"),
+        Err(e) => eprintln!(
+            "front: others spoke record off — privilege check failed ({})",
+            db_trace::kind(&e)
         ),
     }
 }
