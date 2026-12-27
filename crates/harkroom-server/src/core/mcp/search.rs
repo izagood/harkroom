@@ -8,6 +8,8 @@
 //! - 질의의 `@handle` 은 TS `normalizeSearchQuery` 처럼 저장 토큰으로 바꾼다([`normalize_search_query`](crate::core::mention_parse::normalize_search_query)).
 //! - 결과: TS `searchMessages` 처럼 `limit + 1`(51)을 떠서 50 을 싣고, `hasMore` 는 `searchHasMore`(천장 1000).
 //!   그 뒤 `message.read` 와 같은 `denormalizeBodies` → `markSystemLines`([`super::tools::denormalize_marked`]).
+//! - 글을 찾는 길은 둘이다([`Source`]) — 옛 길은 `message` 의 색인, 새 길은 검색 표(298)와 대기줄. 문장은 후보를 좁히는 조건만
+//!   다르고 일치·삭제·채널 권한·순위는 두 길 모두 원본 `message`·`channel` 에서 본다. 기본은 옛 길이다([`crate::core::search_table`]).
 use super::respond::{minify, text_result};
 use super::tools::{denormalize_marked, err, opt_int, opt_uuid};
 use crate::auth::Account;
@@ -36,16 +38,76 @@ fn rows_sql(golden: &str) -> String {
     )
 }
 
-pub fn sql(recent: bool) -> &'static str {
-    static S: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
-    let s = S.get_or_init(|| {
-        let f = crate::core::channels::frag;
-        (
-            rows_sql(f("search_messages_relevance")),
-            rows_sql(f("search_messages_recent")),
-        )
-    });
-    if recent { &s.1 } else { &s.0 }
+/// 검색어에 맞는 글을 어디에서 찾나.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// `message` 의 검색 색인(기본).
+    Message,
+    /// 검색 표 `message_search` 와 아직 색인되지 않은 글의 대기줄 `message_search_queue`(298).
+    Table,
+}
+
+/// 골든 검색 문장. [`Source::Table`] 이면 일치 조건 앞에 「후보 번호 안에 있다」를 더한다.
+///
+/// - 후보는 검색 표에서 맞는 글과 대기줄에 있는 글 전부다. 한 문장(한 스냅숏)이라 그사이 표로 옮겨진 글이 양쪽에서 빠지지 않고,
+///   `union` 이 겹친 번호를 하나로 만든다. 일치는 원본에서 다시 본다 — 사본에 남은 지운 글·고치기 전 본문은 결과에 나오지 않는다.
+/// - `is true` 는 원본의 일치 조건이 `message` 의 옛 검색 색인을 타지 못하게 한다(뜻은 같다). 후보는 새 표에서만 찾으므로 실행 계획이
+///   옛 색인이 있든 없든 같다.
+/// - 대기줄을 배열로 한 번 감싸는 것은 어림 때문이다. 줄이 빠르게 드나드는 표라 통계가 틀리기 쉽고, 크게 어림하면 드문 낱말 하나를
+///   찾는 데 `message` 를 통째로 훑는다(`tests/scale_explain.rs`). 배열은 길이와 상관없이 작게 어림한다.
+pub fn golden_sql(recent: bool, source: Source) -> String {
+    let key = if recent {
+        "search_messages_recent"
+    } else {
+        "search_messages_relevance"
+    };
+    let golden = crate::core::channels::frag(key);
+    if source == Source::Message {
+        return golden.to_string();
+    }
+    let (head, rest) = golden
+        .split_once("where (")
+        .expect("search golden: match start");
+    let (matches, tail) = rest
+        .split_once(") and m.deleted_at is null")
+        .expect("search golden: match end");
+    let copy = matches
+        .replace("m.search", "s.search")
+        .replace("m.body", "s.body");
+    assert!(
+        !copy.contains("m.") && copy.contains("s.search @@") && copy.contains("lower(s.body)"),
+        "{key}: match condition"
+    );
+    format!(
+        "{head}where m.id in (\
+           select s.message_id from message_search s where ({copy}) \
+           union select unnest(array(select q.message_id from message_search_queue q))\
+         ) and ({matches}) is true and m.deleted_at is null{tail}"
+    )
+}
+
+/// 정렬 두 갈래 × 찾는 길 두 갈래의 문장을 한 번만 짓는다.
+struct Texts([String; 4]);
+
+impl Texts {
+    fn build(f: impl Fn(bool, Source) -> String) -> Self {
+        Texts([
+            f(false, Source::Message),
+            f(true, Source::Message),
+            f(false, Source::Table),
+            f(true, Source::Table),
+        ])
+    }
+
+    fn get(&self, recent: bool, source: Source) -> &str {
+        &self.0[usize::from(recent) + 2 * usize::from(source == Source::Table)]
+    }
+}
+
+pub fn sql(recent: bool, source: Source) -> &'static str {
+    static S: std::sync::OnceLock<Texts> = std::sync::OnceLock::new();
+    S.get_or_init(|| Texts::build(|r, s| rows_sql(&golden_sql(r, s))))
+        .get(recent, source)
 }
 
 /// 동시에 도는 검색 문장의 상한(파드당). 읽기 풀(`READ_POOL_CONNECTIONS`)을 인증 확인 등 다른 요청과 같이 쓰므로, 검색이
@@ -65,23 +127,22 @@ pub const SEARCH_STATEMENT_TIMEOUT_MS: u64 = 5_000;
 /// 짧은 낱말도 trigram 색인을 통째로 훑는다.
 pub const SEARCH_TX_SETUP: &str = "select set_config('statement_timeout', '5000', true), set_config('plan_cache_mode', 'force_custom_plan', true)";
 /// [`sql`] 에 「`$11` 의 계정이 모두 그 채널을 본다」를 가시성 술어 바로 뒤에 더한 문장.
-fn sql_for_askers(recent: bool) -> &'static str {
-    static S: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
-    let s = S.get_or_init(|| {
-        let f = |k: &str| {
+fn sql_for_askers(recent: bool, source: Source) -> &'static str {
+    static S: std::sync::OnceLock<Texts> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        Texts::build(|r, s| {
             let seen = crate::core::channels::frag("channel_visible_c_p1uuid")
                 .replace("$1::uuid", "$3::uuid");
-            let g = crate::core::channels::frag(k);
-            assert_eq!(g.matches(&seen).count(), 1, "{k}: 가시성 술어 자리");
+            let g = golden_sql(r, s);
+            assert_eq!(g.matches(&seen).count(), 1, "가시성 술어 자리");
             let both = format!(
                 "{seen} and {}",
                 crate::core::principal_read::all_see_expr(11)
             );
             rows_sql(&g.replace(&seen, &both))
-        };
-        (f("search_messages_relevance"), f("search_messages_recent"))
-    });
-    if recent { &s.1 } else { &s.0 }
+        })
+    })
+    .get(recent, source)
 }
 
 static SEARCH_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(SEARCH_CONCURRENCY);
@@ -110,7 +171,7 @@ pub enum SearchFail {
     Db(sqlx::Error),
 }
 
-fn is_statement_timeout(e: &sqlx::Error) -> bool {
+pub(crate) fn is_statement_timeout(e: &sqlx::Error) -> bool {
     matches!(e, sqlx::Error::Database(d) if d.code().as_deref() == Some("57014"))
 }
 
@@ -120,8 +181,8 @@ pub async fn fetch_rows(pool: &PgPool, b: &Binds<'_>) -> Result<Vec<String>, Sea
     fetch_rows_for(pool, b, &[]).await
 }
 
-/// [`fetch_rows`] 를 `askers` 모두가 보는 채널로 좁힌 것. 비어 있으면 같은 문장이다.
-async fn fetch_rows_for(
+/// [`fetch_rows`] 를 `askers` 모두가 보는 채널로 좁힌 것. 비어 있으면 같은 문장이다. 찾는 길은 기동 때 정한 것이다.
+pub async fn fetch_rows_for(
     pool: &PgPool,
     b: &Binds<'_>,
     askers: &[String],
@@ -135,10 +196,29 @@ async fn fetch_rows_for(
         .execute(&mut *tx)
         .await
         .map_err(SearchFail::Db)?;
+    let rows = query_rows(&mut tx, b, askers, crate::core::search_table::source()).await;
+    match rows {
+        Ok(r) => {
+            // 읽기만 했다 — 되돌려도 같다. 실패해도 연결은 풀이 정리한다.
+            let _ = tx.rollback().await;
+            Ok(r)
+        }
+        Err(e) if is_statement_timeout(&e) => Err(SearchFail::Timeout),
+        Err(e) => Err(SearchFail::Db(e)),
+    }
+}
+
+/// 검색 문장 하나 — [`SEARCH_TX_SETUP`] 은 부르는 쪽 트랜잭션이 걸어 둔다.
+pub(crate) async fn query_rows(
+    conn: &mut sqlx::PgConnection,
+    b: &Binds<'_>,
+    askers: &[String],
+    source: Source,
+) -> Result<Vec<String>, sqlx::Error> {
     let text = if askers.is_empty() {
-        sql(b.recent)
+        sql(b.recent, source)
     } else {
-        sql_for_askers(b.recent)
+        sql_for_askers(b.recent, source)
     };
     let mut q = sqlx::query_scalar::<_, String>(text)
         .bind(b.query)
@@ -154,16 +234,7 @@ async fn fetch_rows_for(
     if !askers.is_empty() {
         q = q.bind(askers);
     }
-    let rows = q.fetch_all(&mut *tx).await;
-    match rows {
-        Ok(r) => {
-            // 읽기만 했다 — 되돌려도 같다. 실패해도 연결은 풀이 정리한다.
-            let _ = tx.rollback().await;
-            Ok(r)
-        }
-        Err(e) if is_statement_timeout(&e) => Err(SearchFail::Timeout),
-        Err(e) => Err(SearchFail::Db(e)),
-    }
+    q.fetch_all(conn).await
 }
 
 /// TS `searchHasMore`.
@@ -402,7 +473,16 @@ mod tests {
 
     #[test]
     fn golden_statements_load() {
-        assert!(sql(false).contains("ts_rank"));
-        assert!(sql(true).contains("m.created_at desc, m.seq desc"));
+        for source in [Source::Message, Source::Table] {
+            assert!(sql(false, source).contains("ts_rank(m.search"));
+            assert!(sql(true, source).contains("m.created_at desc, m.seq desc"));
+            for recent in [false, true] {
+                assert!(sql_for_askers(recent, source).contains("$11::uuid[]"));
+            }
+            assert_eq!(
+                sql(false, source).contains("message_search"),
+                source == Source::Table
+            );
+        }
     }
 }

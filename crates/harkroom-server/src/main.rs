@@ -70,7 +70,7 @@ async fn main() {
         }
     }
 
-    // 검색 표의 손 도구(옛 글 복사·대기줄 비우기·상태) — 켜면 그것만 하고 끝난다.
+    // 검색 표의 손 도구(옛 글 복사·대기줄 비우기·상태·견주기·대조) — 켜면 그것만 하고 끝난다.
     run_message_search_tool().await;
 
     // `UPSTREAM_URL`(옛 TS 서버)은 읽지 않는다 — TS 백엔드를 지웠다(11-21). 남아 있어도 무시한다.
@@ -131,6 +131,7 @@ async fn main() {
     let embedder = spawn_embed();
     enable_memory_hybrid(&pool, embedder.as_ref()).await;
     harkroom_server::core::search_rest::warn_if_c_ctype(&pool).await;
+    enable_search_table(&pool).await;
     if write.is_some() {
         spawn_loops(embedder).await;
     }
@@ -8011,11 +8012,9 @@ async fn run_message_search_tool() {
             std::process::exit(1);
         }
     };
-    let Some(url) = std::env::var("DATABASE_WRITE_URL")
-        .ok()
-        .filter(|u| !u.is_empty())
-    else {
-        eprintln!("message search tool: DATABASE_WRITE_URL is required");
+    let name = tool.url_env();
+    let Some(url) = std::env::var(name).ok().filter(|u| !u.is_empty()) else {
+        eprintln!("message search tool: {name} is required");
         std::process::exit(1);
     };
     let code = tokio::select! {
@@ -8029,6 +8028,18 @@ async fn run_message_search_tool() {
         _ = shutdown() => 143,
     };
     std::process::exit(code);
+}
+
+/// 검색이 새 표를 읽게 한다 — 스위치가 켜져 있고 준비가 됐을 때만. 아니면 옛 검색에 남는다(기동은 막지 않는다).
+async fn enable_search_table(pool: &sqlx::PgPool) {
+    use harkroom_server::core::search_table as st;
+    use harkroom_server::loops::message_search as ms;
+    st::enable(
+        pool,
+        std::env::var(st::READ_ENV).ok().as_deref(),
+        ms::worker_enabled(std::env::var(ms::WORKER_ENV).ok().as_deref()),
+    )
+    .await;
 }
 
 /// 검색 표의 뒤쪽 작업 — 스위치가 켜져 있을 때만. 긴 색인이 다른 루프의 연결을 쥐지 않게 연결 하나짜리 풀을 따로 연다.
