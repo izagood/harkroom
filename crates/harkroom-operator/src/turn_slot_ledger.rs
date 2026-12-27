@@ -3,7 +3,9 @@
 //! 오퍼레이터마다 자기 턴만 세면, 둘이 각자 같은 가용 메모리를 보고 각자 천장까지 받는다(합치면 기기가 감당할 수를 넘는다).
 //! 그래서 같은 사용자의 오퍼레이터들이 같이 보는 자리(`~/.harkroom-agent/turn-slots.json`)에 장부 한 장을 둔다.
 //!
-//! - 줄 = 오퍼레이터 pid · 쥔 칸 수 · 그 오퍼레이터가 마지막으로 잰 상한과 측정값.
+//! - 줄 = 오퍼레이터 pid · 쥔 칸 수 · 그 오퍼레이터가 마지막으로 잰 값과 거기서 남은 「더 받을 수」.
+//! - 누가 턴 하나를 받으면 잠금 안에서 **모든 줄**의 「더 받을 수」를 하나씩 깎는다 — 저마다 잰 여유를 따로 쓰지 않게.
+//! - 남의 줄은 **덜 받는 쪽으로만** 쓴다. 파일이 위조돼도 자기가 잰 여유보다 더 받지 않는다.
 //! - 고칠 때는 [`crate::file_lock`] 로 잠근다(`turn-slots.json.lock`). 잠금 안에서 죽은 pid 의 줄을 치운다.
 //! - 쓰기는 옆 파일에 쓰고 rename 한다 — 읽는 쪽이 반쯤 쓴 파일을 보지 않는다.
 //! - 잠금을 못 잡거나 파일을 못 읽고 쓰면 부르는 쪽([`crate::turn_slots`])이 자기 턴만 세는 옛 판정으로 돌아간다 —
@@ -17,13 +19,15 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::device_capacity::Capacity;
+use crate::device_capacity::{Bound, Capacity};
 use crate::file_lock::{FileLockOptions, process_alive, with_file_lock};
 
 pub const LEDGER_FILE: &str = "turn-slots.json";
 pub const SHARED_ENV: &str = "HARKROOM_TURN_SLOTS_SHARED";
 /// 한 줄이 쥘 수 있는 칸 수의 상한 — 넘는 줄은 잘못된 줄로 보고 버린다(합계가 넘치지 않게).
 pub const MAX_ROW_HELD: usize = 1024;
+/// 한 줄에서 읽는 이유의 수.
+const MAX_WHY: usize = 8;
 
 /// 끄는 낱말이면 false. 없음·빈 값·그 밖은 켜짐(기본).
 pub fn shared_enabled(raw: Option<&str>) -> bool {
@@ -44,6 +48,12 @@ pub struct Row {
     /// 마지막으로 잰 시각(ms)과 그때 기기 합계로 정한 상한. 잰 적 없으면 `None`.
     pub probed_at: Option<u64>,
     pub limit: Option<u32>,
+    /// 그때 잰 여유에서 남은 「더 받을 수」. 옛 판의 줄에는 없다.
+    pub room: Option<u32>,
+    /// 그 여유를 누른 것.
+    pub why: Vec<Bound>,
+    /// 마지막으로 새 턴을 받은 시각(ms).
+    pub admitted_at: Option<u64>,
     /// 그때 잰 값(바이트) — 판정에는 쓰지 않는다. 사람이 장부를 열어 볼 때와 기다리는 이유를 말할 때의 근거다.
     pub cap: Capacity,
 }
@@ -56,6 +66,9 @@ impl Row {
             "at": self.at,
             "probedAt": self.probed_at,
             "limit": self.limit,
+            "room": self.room,
+            "why": self.why.iter().map(|b| b.word()).collect::<Vec<_>>(),
+            "admittedAt": self.admitted_at,
             "memTotal": self.cap.mem_total,
             "memAvailable": self.cap.mem_available,
             "diskFree": self.cap.disk_free,
@@ -75,6 +88,17 @@ impl Row {
             at: u("at").unwrap_or(0),
             probed_at: u("probedAt"),
             limit: u("limit").and_then(|l| u32::try_from(l).ok()),
+            room: u("room").and_then(|l| u32::try_from(l).ok()),
+            why: v
+                .get("why")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .take(MAX_WHY)
+                .filter_map(Value::as_str)
+                .map(Bound::from_word)
+                .collect(),
+            admitted_at: u("admittedAt"),
             cap: Capacity {
                 mem_total: u("memTotal"),
                 mem_available: u("memAvailable"),
@@ -131,9 +155,11 @@ fn write_rows(path: &Path, rows: &[Row]) -> io::Result<()> {
     fs::rename(&tmp, path)
 }
 
-/// 잠금 안에서 본 남의 줄(살아 있는 것만).
+/// 잠금 안에서 본 남의 줄(살아 있는 것만)과 파일에 있던 내 줄.
+#[derive(Default)]
 pub struct Others {
     pub rows: Vec<Row>,
+    pub mine: Option<Row>,
 }
 
 impl Others {
@@ -143,13 +169,34 @@ impl Others {
             .fold(0usize, |a, r| a.saturating_add(r.held))
     }
 
-    /// 남이 가장 최근에 잰 상한 — `(잰 시각, 상한, 잰 값)`. `now` 보다 뒤 시각(미래)의 줄은 믿지 않는다.
-    pub fn newest_probe(&self, now: u64) -> Option<(u64, u32, Capacity)> {
+    /// 남이 `within` ms 안에 잰 「더 받을 수」 가운데 가장 작은 것과 그 이유. `now` 보다 뒤 시각(미래)의 줄은 믿지 않는다.
+    /// `room` 을 모르는 옛 판의 줄은 상한에서 기기 합계 `total` 을 뺀다.
+    pub fn lowest_room(&self, now: u64, within: u64, total: usize) -> Option<(u32, &[Bound])> {
+        let total = u32::try_from(total).unwrap_or(u32::MAX);
         self.rows
             .iter()
-            .filter_map(|r| Some((r.probed_at?, r.limit?, r.cap)))
-            .filter(|(at, ..)| *at <= now)
-            .max_by_key(|(at, ..)| *at)
+            .filter(|r| r.probed_at.is_some_and(|at| at <= now && now - at < within))
+            .filter_map(|r| {
+                let room = r.room.or_else(|| Some(r.limit?.saturating_sub(total)))?;
+                Some((room, r.why.as_slice()))
+            })
+            .min_by_key(|(room, _)| *room)
+    }
+
+    /// 남이 마지막으로 새 턴을 받은 시각. 미래 시각은 믿지 않는다.
+    pub fn last_admitted(&self, now: u64) -> Option<u64> {
+        self.rows
+            .iter()
+            .filter_map(|r| r.admitted_at)
+            .filter(|at| *at <= now)
+            .max()
+    }
+
+    /// 턴 하나를 받았다 — 남들이 잰 「더 받을 수」도 하나씩 깎는다.
+    pub fn spend_one(&mut self) {
+        for r in &mut self.rows {
+            r.room = r.room.map(|n| n.saturating_sub(1));
+        }
     }
 }
 
@@ -173,7 +220,7 @@ impl Ledger {
 
     /// 잠그고 → 죽은 pid 줄을 치우고 → 남의 줄을 `f` 에 보인다. `f` 가 돌려준 내 줄을 써 넣는다(`None` 이면 내 줄을 지운다).
     /// 잠금·읽기·쓰기 어느 하나라도 실패하면 `Err` — 부르는 쪽이 옛 판정으로 간다.
-    pub fn update<T>(&self, f: impl FnOnce(&Others) -> (Option<Row>, T)) -> io::Result<T> {
+    pub fn update<T>(&self, f: impl FnOnce(&mut Others) -> (Option<Row>, T)) -> io::Result<T> {
         if let Some(dir) = self.path.parent() {
             fs::create_dir_all(dir)?;
         }
@@ -181,12 +228,15 @@ impl Ledger {
         lock.push(".lock");
         let lock = PathBuf::from(lock);
         with_file_lock(&lock, &self.lock, || {
-            let rows: Vec<Row> = read_rows(&self.path)
+            let (mine, rows): (Vec<Row>, Vec<Row>) = read_rows(&self.path)
                 .into_iter()
-                .filter(|r| r.pid != self.pid && (self.alive)(r.pid))
-                .collect();
-            let others = Others { rows };
-            let (mine, out) = f(&others);
+                .filter(|r| r.pid == self.pid || (self.alive)(r.pid))
+                .partition(|r| r.pid == self.pid);
+            let mut others = Others {
+                rows,
+                mine: mine.into_iter().next(),
+            };
+            let (mine, out) = f(&mut others);
             let mut rows = others.rows;
             if let Some(mut mine) = mine {
                 mine.pid = self.pid;
@@ -216,6 +266,9 @@ mod tests {
             at: 1,
             probed_at: None,
             limit: None,
+            room: None,
+            why: Vec::new(),
+            admitted_at: None,
             cap: Capacity::default(),
         }
     }
@@ -247,6 +300,9 @@ mod tests {
                 let mut mine = row(0, 2);
                 mine.probed_at = Some(5);
                 mine.limit = Some(7);
+                mine.room = Some(3);
+                mine.why = vec![Bound::Cpu, Bound::Swap];
+                mine.admitted_at = Some(4);
                 mine.cap.mem_available = Some(42);
                 (Some(mine), o.held())
             })
@@ -257,7 +313,9 @@ mod tests {
             rows.iter().map(|r| (r.pid, r.held)).collect::<Vec<_>>(),
             [(100, 2), (200, 3)]
         );
-        assert_eq!(rows[0].limit, Some(7));
+        assert_eq!((rows[0].limit, rows[0].room), (Some(7), Some(3)));
+        assert_eq!(rows[0].why, [Bound::Cpu, Bound::Swap]);
+        assert_eq!(rows[0].admitted_at, Some(4));
         assert_eq!(rows[0].cap.mem_available, Some(42));
         // 읽기만 하는 길도 내 줄과 죽은 줄을 뺀다.
         assert_eq!(a.others(), [row(200, 3)]);
@@ -277,27 +335,45 @@ mod tests {
         assert!(Row::from_json(&huge).is_none());
         let o = Others {
             rows: vec![row(1, usize::MAX), row(2, 5)],
+            mine: None,
         };
         assert_eq!(o.held(), usize::MAX);
     }
 
     #[test]
-    fn newest_probe_wins_and_broken_file_reads_empty() {
-        let mut r1 = row(1, 0);
-        r1.probed_at = Some(10);
-        r1.limit = Some(4);
-        let mut r2 = row(2, 0);
-        r2.probed_at = Some(20);
-        r2.limit = Some(6);
-        let mut r3 = row(3, 0);
-        r3.probed_at = Some(u64::MAX);
-        r3.limit = Some(u32::MAX);
-        let o = Others {
-            rows: vec![r1, r2, r3],
+    fn the_lowest_fresh_room_wins_and_broken_file_reads_empty() {
+        let probed = |pid, at, room, limit| Row {
+            probed_at: Some(at),
+            room,
+            limit,
+            why: vec![Bound::DiskFree],
+            admitted_at: Some(at),
+            ..row(pid, 0)
         };
-        // 미래 시각의 줄은 믿지 않는다.
-        assert_eq!(o.newest_probe(20), Some((20, 6, Capacity::default())));
-        assert_eq!(o.newest_probe(15), Some((10, 4, Capacity::default())));
+        let mut o = Others {
+            rows: vec![
+                probed(1, 10, Some(4), Some(9)),
+                probed(2, 20, Some(6), Some(9)),
+                // 미래 시각의 줄은 믿지 않는다.
+                probed(3, u64::MAX, Some(0), Some(0)),
+            ],
+            mine: None,
+        };
+        let disk: &[Bound] = &[Bound::DiskFree];
+        assert_eq!(o.lowest_room(20, 11, 3), Some((4, disk)));
+        // 오래된 줄은 빠진다.
+        assert_eq!(o.lowest_room(20, 10, 3), Some((6, disk)));
+        assert_eq!(o.lowest_room(40, 10, 3), None);
+        assert_eq!(o.last_admitted(20), Some(20));
+        assert_eq!(o.last_admitted(15), Some(10));
+        // 받으면 남의 여유도 깎인다. 바닥에서 멈춘다.
+        o.spend_one();
+        assert_eq!(o.lowest_room(20, 11, 3), Some((3, disk)));
+        assert_eq!(o.rows[2].room, Some(0));
+        // 옛 판의 줄은 상한에서 합계를 뺀다.
+        o.rows = vec![probed(4, 20, None, Some(5))];
+        assert_eq!(o.lowest_room(20, 10, 3), Some((2, disk)));
+        assert_eq!(o.lowest_room(20, 10, 9), Some((0, disk)));
         let d = dir("broken");
         let path = d.join(LEDGER_FILE);
         fs::write(&path, "{not json").unwrap();
