@@ -2565,6 +2565,474 @@ class StringsKo implements Strings {
 
   @override
   String get ownerAskRanOut => '허락한 1시간이 지남 · 쓰지 않고 끝났다 · 에이전트가 다시 청해야 한다';
+
+  @override
+  String get useHeading => '사용 허용';
+
+  @override
+  String get useListFailed => '사용 허용을 불러오지 못했다';
+
+  @override
+  String get useListFailedHint => '허용이 없다는 뜻이 아니다.';
+
+  @override
+  String get useKeep => '그대로 두기';
+
+  @override
+  String get useClose => '닫기';
+
+  @override
+  String get useOwnerOnlyHead => '책임자만 거둘 수 있다';
+
+  @override
+  String useOwnerOnlyHow(String owner, String who, String agent) => '바꾸려면 책임자 @$owner에게 말한다. 급하면 $who의 일을 멈추거나 ${withParticle(agent, '을', '를')} 쉬게 한다.';
+
+  @override
+  String get useStage1 => '1단계 조사';
+
+  @override
+  String get useStage2 => '2단계 작업';
+
+  @override
+  String get useStage3 => '3단계 믿음';
+
+  @override
+  String get useNone => '✗ 허용 없음';
+
+  @override
+  String get useKindPerson => '사람';
+
+  @override
+  String get useKindGroup => '그룹';
+
+  @override
+  String get useSubjectChannelMembers => '부르는 채널의 멤버';
+
+  @override
+  String get useSubjectAnyone => '누구나';
+
+  @override
+  String get useSubjectSomeone => '이름을 모르는 사람';
+
+  @override
+  String get useSubjectSomeGroup => '이름을 모르는 그룹';
+
+  @override
+  String get usePlaceAll => '모든 채널';
+
+  @override
+  String get usePlaceHidden => '볼 수 없는 채널';
+
+  @override
+  String usePlaceOnlyIn(String place) => '$place에서만';
+
+  @override
+  String useUntil(String day) => '$day까지';
+
+  @override
+  String get useNoExpiry => '만료 없음';
+
+  @override
+  String useBelowGroup(String group) => '그룹 $group보다 낮게 둠';
+
+  @override
+  String useItemSecret(String name) => '비밀 $name';
+
+  @override
+  String useItemApi(String name) => 'API $name';
+
+  @override
+  String get useItemMemory => '기억 읽기';
+
+  @override
+  String useItemMcp(String name) => 'MCP $name';
+
+  @override
+  String get useItemNone => '켠 항목 없음';
+
+  @override
+  String get useItemWideNone => '항목은 켤 수 없음';
+
+  @override
+  String get useOnlyMe => '나만 쓸 수 있다';
+
+  @override
+  String useOnlyOwner(String owner) => '책임자 @$owner만 쓸 수 있다';
+
+  @override
+  String get useOnlyMeHint => '다른 사람이 부르면 일을 시작하지 않고, 그 스레드에 한 줄로 알린다.';
+
+  @override
+  String get useFailOff => '이 서버에서는 아직 「사용 허용」을 쓸 수 없다. 바뀐 것은 없다.';
+
+  @override
+  String useRevokeTitle(String who) => '$who의 허용을 거둘까?';
+
+  @override
+  String useRevokeTitleExpired(String who) => '$who의 끝난 허용을 거둘까?';
+
+  @override
+  String useRevokeChangedTitle(String who) => '$who의 줄을 아직 거두지 않았다';
+
+  @override
+  String useRevokeRefusedTitle(String who) => '$who의 줄을 거두지 않았다';
+
+  @override
+  String get useRevokeChangedHead => '그 사이 남는 것이 늘었다';
+
+  @override
+  String useRevokeUnknownAdmin(String owner) => '확인이 되면 거둘 수 있다. 모른 채 거두는 것은 책임자 @$owner만 할 수 있다.';
+
+  @override
+  String get useRevokeRevives => '거두면 다시 쓸 수 있게 된다';
+
+  @override
+  String get useRevokeHigh => '3단계는 내 컴퓨터를 거의 다 쓸 수 있다.';
+
+  @override
+  String get useRevokeDo => '거두기';
+
+  @override
+  String useRevokeDoOne(String who) => '$who의 줄 거두기';
+
+  @override
+  String useRevokeDoRemains(String stage) => '$stage가 남아도 거두기';
+
+  @override
+  String useRevokeDoRevive(String stage) => '거두고 $stage 되살리기';
+
+  @override
+  String useRevokeDoRise(String stage) => '거두고 $stage로 올리기';
+
+  @override
+  String get useRevokeBlind => '모른 채 거두기';
+
+  @override
+  String get useRevokeRecheck => '다시 확인';
+
+  @override
+  String get useRevokeAgain => '다시 거두기';
+
+  @override
+  String useRevokeFailed(String who) => '아직 거두지 못했다. ${withParticle(who, '은', '는')} 지금도 쓸 수 있다.';
+
+  @override
+  String useRevokeBusy(String who) => '아직 거두지 못했다. ${withParticle(who, '은', '는')} 지금도 쓸 수 있다. 서버가 다른 변경을 처리하고 있다.';
+
+  @override
+  String get useRevokeUnsure => '거뒀는지 모른다. 다시 확인한다.';
+
+  @override
+  String useStageShort(String n) => '$n단계';
+
+  @override
+  String useLockFirst(String what) => '거두면 $what';
+
+  @override
+  String useLockFirstGroup(String what) => '거두면 일부 멤버에게 $what';
+
+  @override
+  String useGrowStage(String stage) => '$stage로 오른다';
+
+  @override
+  String useGrowStageItems(String stage, String items) => '$stage로 오르고 ${withParticle(items, '이', '가')} 켜진다';
+
+  @override
+  String useGrowItems(String items) => '${withParticle(items, '이', '가')} 켜진다';
+
+  @override
+  String useGrowItemsPaused(String items) => '${withParticle(items, '이', '가')} 켜진다 (정지가 풀리면)';
+
+  @override
+  String get useGrowExpiryNone => '만료가 없어진다';
+
+  @override
+  String get useGrowExpiryLater => '만료가 늦춰진다';
+
+  @override
+  String useRevokeHead(String what) => '거두면 $what';
+
+  @override
+  String useRevokeHeadNow(String what) => '지금 거두면 $what';
+
+  @override
+  String useRevokeRemains(String stage) => '거둬도 $stage가 남는다';
+
+  @override
+  String useRevokeRemainsWider(String stage) => '$stage가 남고, 항목과 기한이 늘어난다';
+
+  @override
+  String get useRevokeUnknownHead => '거둔 뒤 무엇이 남는지 확인하지 못했다';
+
+  @override
+  String get useRevokeUnknownOwner => '단계·항목·기한이 지금보다 늘 수도 있다.';
+
+  @override
+  String useRevokeOpenedNow(String place) => '$place · 창을 열 때 → 지금';
+
+  @override
+  String get useRevokeAskAgain => '단계가 같아도 다시 묻는다.';
+
+  @override
+  String useRevokeBackTo(String stage) => '거두면 다시 $stage가 된다.';
+
+  @override
+  String get useRevokeRefusedOwner => '이런 줄은 책임자만 거둘 수 있다.';
+
+  @override
+  String useRevokeDoItems(String kind) => '거두고 $kind 켜기';
+
+  @override
+  String get useRevokeDoExpiryNone => '거두고 만료 없애기';
+
+  @override
+  String get useRevokeDoExpiryLater => '거두고 만료 늦추기';
+
+  @override
+  String useRevokeDoMoreItems(String kind) => '${withParticle(kind, '이', '가')} 더 켜져도 거두기';
+
+  @override
+  String get useRevokeDoMoreExpiry => '기한이 늘어도 거두기';
+
+  @override
+  String get useItemKindSecret => '비밀';
+
+  @override
+  String get useItemKindApi => 'API';
+
+  @override
+  String get useItemKindMemory => '기억';
+
+  @override
+  String get useItemKindMcp => 'MCP';
+
+  @override
+  String get useItemKindMixed => '항목';
+
+  @override
+  String get useChangeStage => '단계';
+
+  @override
+  String get useChangeItems => '항목';
+
+  @override
+  String get useChangeExpiry => '기한';
+
+  @override
+  String get useChangeSame => '그대로';
+
+  @override
+  String get useChangeUp => '오름';
+
+  @override
+  String get useChangeDown => '내려감';
+
+  @override
+  String get useChangeItemsUp => '새로 켜짐';
+
+  @override
+  String get useChangeItemsDown => '일부 꺼짐';
+
+  @override
+  String get useChangeItemsOff => '모두 꺼짐';
+
+  @override
+  String get useChangeExpiryUp => '늘어남';
+
+  @override
+  String get useChangeExpiryNew => '새로 생김';
+
+  @override
+  String get useChangeExpiryDown => '줄어듦';
+
+  @override
+  String get useChangeNone => '없음';
+
+  @override
+  String useChangeCount(String n) => '$n개';
+
+  @override
+  String useChangeEnded(String day) => '$day에 끝남';
+
+  @override
+  String useChangePaused(String item) => '$item (지금은 정지됨)';
+
+  @override
+  String get useChangeNothing => '바뀌지 않는다';
+
+  @override
+  String get useWhyNone => '다른 줄에 들어 있지 않다';
+
+  @override
+  String get useWhyPerson => '이름으로 적은 다른 줄이 있어서';
+
+  @override
+  String useWhyGroup(String group) => '그룹 $group에 들어 있어서';
+
+  @override
+  String useWhyGroupAgain(String group) => '그룹 $group의 허용이 다시 쓰인다';
+
+  @override
+  String get useWhyChannelMembers => '그 채널의 멤버라서';
+
+  @override
+  String get useWhyAnyone => '누구나 쓸 수 있어서';
+
+  @override
+  String useDoneRevoked(String who) => '$who의 허용을 거뒀다.';
+
+  @override
+  String useDoneStopping(String who, String n) => '$who의 허용을 거뒀다. 하던 일 $n건을 멈추는 중 — 4분 안에 끝난다.';
+
+  @override
+  String useDoneLost(String who, String n, String device) => '$who의 허용을 거뒀다. 다만 하던 일 $n건이 멈췄는지 모른다. 연결돼 있지 않은 기기: $device. 새 일은 시작되지 않는다.';
+
+  @override
+  String agentTurnsByName(String name) => '${withParticle(name, '이', '가')} 시킨 일';
+
+  @override
+  String agentTurnsByTwo(String a, String b) => '${withParticle(a, '과', '와')} ${withParticle(b, '이', '가')} 시킨 일';
+
+  @override
+  String agentTurnsByMeAnd(String name) => '나와 ${withParticle(name, '이', '가')} 시킨 일';
+
+  @override
+  String agentTurnsByMany(String name, String n) => '$name 외 $n명이 시킨 일';
+
+  @override
+  String agentTurnsByMeAndMany(String n) => '나 외 $n명이 시킨 일';
+
+  @override
+  String get agentTurnsBySomeone => '이름을 모르는 사람';
+
+  @override
+  String get agentTurnsByUnknown => '누가 시켰는지 모름';
+
+  @override
+  String get toolAllowHeading => '미리 허락한 명령';
+
+  @override
+  String get toolAllowForMine => '■ 내가 시킨 일에만';
+
+  @override
+  String toolAllowForOther(String name) => '${withParticle(name, '이', '가')} 시킨 일에만';
+
+  @override
+  String get toolAllowForUnknown => '? 누구의 일인지 모름 · ✗ 어느 일에도 통하지 않는다';
+
+  @override
+  String get toolAllowForHidden => '볼 수 없는 채널의 명령';
+
+  @override
+  String get toolAllowRevokeHiddenTitle => '볼 수 없는 채널의 명령 허락을 거둘까?';
+
+  @override
+  String toolAllowRevokeTitle(String rule) => '명령 허용 $rule 을 거둘까?';
+
+  @override
+  String toolAllowRevokeDetail(String handle) => '@$handle 는 다음 턴부터 이 명령을 돌릴 때 다시 권한 카드를 세운다.';
+
+  @override
+  String get toolAllowUnknownChannel => '(알 수 없는 채널)';
+
+  @override
+  String useTitle(String agent) => '$agent · 사용 허용';
+
+  @override
+  String useOpenAria(String agent) => '$agent 사용 허용';
+
+  @override
+  String get useNoteMine => '책임자(나)는 늘 쓸 수 있다.';
+
+  @override
+  String useNoteOwner(String owner) => '책임자 @$owner는 늘 쓸 수 있다.';
+
+  @override
+  String get useDesktopOnly => '허용 주기와 고치기는 데스크톱에서 한다.';
+
+  @override
+  String get useEditDesktop => '고치기는 데스크톱에서 한다.';
+
+  @override
+  String useItemCount(String n) => '항목 $n개';
+
+  @override
+  String get useItemCountNone => '항목 없음';
+
+  @override
+  String useDaysLeft(String n) => '$n일 남음';
+
+  @override
+  String get useEnded => '만료됨';
+
+  @override
+  String useEndedOn(String day) => '$day에 끝남';
+
+  @override
+  String useEndedThen(String stage) => '거두면 $stage';
+
+  @override
+  String useEndedThenGroup(String stage) => '거두면 그룹의 $stage';
+
+  @override
+  String get useRevokeThis => '허용 거두기';
+
+  @override
+  String get useLabelItems => '항목';
+
+  @override
+  String get useLabelWhere => '어디서';
+
+  @override
+  String get useLabelUntil => '언제까지';
+
+  @override
+  String get useLabelBy => '준 사람';
+
+  @override
+  String get useLabelFor => '누구의 일에';
+
+  @override
+  String get useLockedGrows => '거두면 늘어나는 것이 있다';
+
+  @override
+  String get useLowerDesktop => '낮게 두려면 데스크톱에서 1단계·항목 없음으로 고친다.';
+
+  @override
+  String get useStopsSoon => '하던 일은 4분 안에 멈춘다. 올린 답과 고친 파일은 남는다.';
+
+  @override
+  String get useRevoking => '거두는 중…';
+
+  @override
+  String get useGone => '이 줄은 이미 거뒀다.';
+
+  @override
+  String get useRecheckFailed => '다시 확인하지 못했다.';
+
+  @override
+  String toolAllowPhoneTitle(String agent) => '$agent · 미리 허락한 명령';
+
+  @override
+  String toolAllowPhoneBy(String name, String day) => '${withParticle(name, '이', '가')} 허락 · $day';
+
+  @override
+  String get toolAllowLoadFailed => '미리 허락한 명령을 불러오지 못했다';
+
+  @override
+  String get toolAllowEmpty => '미리 허락한 명령이 없다';
+
+  @override
+  String get toolAllowRevokeFailed => '거두지 못했다. 허락은 그대로 있다.';
+
+  @override
+  String get toolAllowRevokeUnsure => '거뒀는지 모른다. 목록을 다시 확인한다.';
+
+  @override
+  String get toolAllowRevoked => '명령 허락을 거뒀다.';
+
+  @override
+  String useDay(int month, int day) => '$month월 $day일';
 }
 
 /// 이름 + 주격 조사 — 받침 있는 한글이면 「이」, 아니면(영문·숫자 포함) 「가」.
@@ -2572,4 +3040,12 @@ String _iga(String name) {
   final last = name.isEmpty ? 0 : name.runes.last;
   final closed = last >= 0xAC00 && last <= 0xD7A3 && (last - 0xAC00) % 28 != 0;
   return '$name${closed ? '이' : '가'}';
+}
+
+/// 이름 + 조사. 데스크톱 `format.ts::applyParticle` 과 같은 규칙 — 한글은 받침, 숫자는 읽는 소리로 고르고, 나머지는 띄고 받침 없는 쪽을 쓴다.
+String withParticle(String word, String closed, String open) {
+  final last = word.isEmpty ? 0 : word.codeUnitAt(word.length - 1);
+  if (last >= 0x30 && last <= 0x39) return '$word${'013678'.contains(word[word.length - 1]) ? closed : open}';
+  if (last < 0xac00 || last > 0xd7a3) return '$word $open';
+  return '$word${(last - 0xac00) % 28 != 0 ? closed : open}';
 }

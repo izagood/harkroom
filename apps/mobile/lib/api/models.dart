@@ -68,6 +68,8 @@ class AccountView {
     required this.isAgent,
     required this.isDisabled,
     required this.avatarAttachmentId,
+    this.ownerAccountId,
+    this.canOpenUseGrants = false,
   });
 
   final String id;
@@ -80,6 +82,26 @@ class AccountView {
   /// (사진을 바꾸면 계정 id 는 그대로인데 그림이 달라진다).
   final String? avatarAttachmentId;
 
+  /// 에이전트의 책임자. 사람 계정이거나 정해지지 않았으면 null.
+  final String? ownerAccountId;
+
+  /// 보는 사람이 이 에이전트의 「사용 허용」 목록을 열 수 있나 — 서버 판정. 옛 서버·꺼진 서버는 칸 자체가 없다(거짓).
+  final bool canOpenUseGrants;
+
+  /// 이름·사진만 바꾼 사본. 칸을 하나 더할 때 고쳐 쓰는 자리마다 빠지지 않게 여기서만 옮긴다.
+  AccountView withHandle(String handle) => _copy(handle, avatarAttachmentId);
+  AccountView withAvatar(String? attachmentId) => _copy(handle, attachmentId);
+  AccountView _copy(String handle, String? avatarAttachmentId) => AccountView(
+        id: id,
+        handle: handle,
+        displayName: displayName,
+        isAgent: isAgent,
+        isDisabled: isDisabled,
+        avatarAttachmentId: avatarAttachmentId,
+        ownerAccountId: ownerAccountId,
+        canOpenUseGrants: canOpenUseGrants,
+      );
+
   static AccountView fromJson(Map<String, Object?> j) => AccountView(
         id: _str(j['id']),
         handle: _str(j['handle']),
@@ -87,6 +109,8 @@ class AccountView {
         isAgent: _str(j['kind']) == 'agent',
         isDisabled: _bool(j['isDisabled']),
         avatarAttachmentId: j['avatarAttachmentId'] as String?,
+        ownerAccountId: j['ownerAccountId'] is String ? j['ownerAccountId'] as String : null,
+        canOpenUseGrants: j['canOpenUseGrants'] == true,
       );
 }
 
@@ -1036,6 +1060,7 @@ class AgentActivity {
     this.requested = false,
     this.canStop = false,
     this.sessionId,
+    this.requestedBy,
   });
 
   final String agentAccountId;
@@ -1052,6 +1077,9 @@ class AgentActivity {
   final bool canStop;
   final String? sessionId;
 
+  /// 누가 시킨 일인가. 보는 사람에게 알려도 되는 만큼만 서버가 싣는다 — 칸이 없으면(null) 아무 표시도 하지 않는다.
+  final AgentTurnRequester? requestedBy;
+
   static AgentActivity fromJson(Map<String, Object?> j) => AgentActivity(
         agentAccountId: _str(j['agentAccountId']),
         channelId: _str(j['channelId']),
@@ -1062,6 +1090,20 @@ class AgentActivity {
         requested: j['requested'] == true,
         canStop: j['canStop'] == true,
         sessionId: j['canStop'] == true && j['sessionId'] is String ? j['sessionId'] as String : null,
+        requestedBy: j['requestedBy'] is Map ? AgentTurnRequester.fromJson(Map<String, Object?>.from(j['requestedBy'] as Map)) : null,
+      );
+}
+
+/// 일을 시킨 사람들. [unknown] 이면 누가 시켰는지 모르는 몫이 있다([accountIds] 와 함께 올 수 있다).
+class AgentTurnRequester {
+  const AgentTurnRequester({required this.accountIds, required this.unknown});
+
+  final List<String> accountIds;
+  final bool unknown;
+
+  static AgentTurnRequester fromJson(Map<String, Object?> j) => AgentTurnRequester(
+        accountIds: [for (final id in j['accountIds'] is List ? j['accountIds'] as List : const <Object?>[]) if (id is String) id],
+        unknown: j['unknown'] == true,
       );
 }
 

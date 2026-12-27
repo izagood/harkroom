@@ -24,6 +24,7 @@ import '../api/models.dart';
 import '../api/owner_ask.dart';
 import '../api/thread_plan.dart';
 import '../api/thread_title.dart';
+import '../api/use_grants.dart';
 import '../api/permission_card.dart' show CardWork, DecideCheck;
 import '../api/ws.dart';
 import '../api/ws_socket.dart';
@@ -369,6 +370,9 @@ class AppState extends ChangeNotifier {
 
   final List<ChannelRow> channels = [];
   final Map<String, AccountView> accounts = {};
+
+  /// 그룹 id → handle.
+  final Map<String, String> groups = {};
 
   /// 나를 부른 것들(새것 먼저). 서버가 준 순서를 뒤집지 않는다.
   final List<InboxEntry> inbox = [];
@@ -1062,7 +1066,7 @@ class AppState extends ChangeNotifier {
       final who = me ?? await api.me();
       final results = await Future.wait([
         api.channels(),
-        api.accounts(),
+        api.directory(),
         api.reads(),
         // 선호는 **못 받아도 들어간다** — 홈이 묶이지 않을 뿐 채널은 다 보인다(옛 서버·일시 실패).
         api.channelPrefsAndSections().catchError(
@@ -1072,6 +1076,7 @@ class AppState extends ChangeNotifier {
       ]);
       // 기다리는 사이 로그아웃했거나 다른 계정으로 들어왔다 — 옛 답을 새 세션에 붓지 않는다.
       if (gen != _generation) return;
+      final directory = results[1] as ({List<AccountView> accounts, Map<String, String> groups});
       final prefsAndSections = results[3] as ({List<ChannelPref> prefs, List<ChannelSection>? sections});
       channelPrefs
         ..clear()
@@ -1086,7 +1091,10 @@ class AppState extends ChangeNotifier {
         ..addAll(results[0] as List<ChannelRow>);
       accounts
         ..clear()
-        ..addEntries((results[1] as List<AccountView>).map((a) => MapEntry(a.id, a)));
+        ..addEntries(directory.accounts.map((a) => MapEntry(a.id, a)));
+      groups
+        ..clear()
+        ..addAll(directory.groups);
       // DM 은 따로 온다(`GET /channels` 는 standard 만). 이름은 상대들로 짓는다 — 계정 목록을 받은 뒤라야 한다.
       channels.addAll((results[4] as List<ChannelRow>).map((d) => d.withName(dmTitle(d, who.id))));
       reads
@@ -1430,14 +1438,7 @@ class AppState extends ChangeNotifier {
         if (id is! String || (att != null && att is! String)) return;
         final existing = accounts[id];
         if (existing == null) return;
-        accounts[id] = AccountView(
-          id: existing.id,
-          handle: existing.handle,
-          displayName: existing.displayName,
-          isAgent: existing.isAgent,
-          isDisabled: existing.isDisabled,
-          avatarAttachmentId: att as String?,
-        );
+        accounts[id] = existing.withAvatar(att as String?);
         notifyListeners();
       case 'account.handle_changed':
         final id = event['accountId'];
@@ -1445,14 +1446,7 @@ class AppState extends ChangeNotifier {
         if (id is! String || handle is! String) return;
         final existing = accounts[id];
         if (existing == null) return;
-        accounts[id] = AccountView(
-          id: existing.id,
-          handle: handle,
-          displayName: existing.displayName,
-          isAgent: existing.isAgent,
-          isDisabled: existing.isDisabled,
-          avatarAttachmentId: existing.avatarAttachmentId,
-        );
+        accounts[id] = existing.withHandle(handle);
         notifyListeners();
       case 'grant.changed':
         // 역할·전역 권한이 바뀌었다(서버 `grantRoutes.ts` — grant 주기·거두기·역할 변경이 모두 이 신호다).
@@ -1850,6 +1844,20 @@ class AppState extends ChangeNotifier {
     if (api == null) throw NetworkError('not connected');
     await api.stopAgentSession(sessionId);
   }
+
+  // ── 사용 허용 ─────────────────────────────────────────────────────────
+  // 실패는 그대로 던진다 — 까닭은 화면이 말한다.
+
+  ApiClient get _useApi => _api ?? (throw NetworkError('not connected'));
+
+  Future<UseGrantList> useGrants(String agentId) async => _useApi.useGrants(agentId);
+
+  Future<UseRevokeResult> revokeUseGrant(String agentId, String grantId, UseAfter shown) async =>
+      _useApi.revokeUseGrant(agentId, grantId, shown.seen);
+
+  Future<List<ToolAllow>> toolAllows(String agentId) async => _useApi.toolAllows(agentId);
+
+  Future<void> revokeToolAllow(String agentId, ToolAllow g) async => _useApi.revokeToolAllow(agentId, g);
 
   /// 에이전트 탭을 채운다. 소켓이 알려 주지 않으므로 **탭을 열 때와 당겨 새로 고칠 때** 읽는다.
   Future<void> loadAgents() async {
@@ -3360,6 +3368,7 @@ class AppState extends ChangeNotifier {
     channels.clear();
     channelMembers.clear();
     accounts.clear();
+    groups.clear();
     messages.clear();
     decideChecks.clear();
     _decideCheckAsked.clear();

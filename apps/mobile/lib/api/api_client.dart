@@ -12,6 +12,7 @@ import 'models.dart';
 import 'owner_ask.dart';
 import 'thread_plan.dart';
 import 'thread_title.dart';
+import 'use_grants.dart';
 import 'thread_results.dart';
 import 'permission_card.dart' show CardWork, DecideCheck;
 
@@ -225,10 +226,40 @@ class ApiClient {
 
   // ── 디렉터리 · 채널 ───────────────────────────────────────────────────
 
-  Future<List<AccountView>> accounts() async =>
-      _list(_obj(await _send('GET', '/accounts'))['accounts'])
-          .map(AccountView.fromJson)
-          .toList(growable: false);
+  /// 계정과 그룹(id → handle). 그룹은 「사용 허용」이 이름을 적을 때 쓴다.
+  Future<({List<AccountView> accounts, Map<String, String> groups})> directory() async {
+    final got = _obj(await _send('GET', '/accounts'));
+    return (
+      accounts: _list(got['accounts']).map(AccountView.fromJson).toList(growable: false),
+      groups: {
+        for (final g in _list(got['groups']))
+          if (g['id'] is String && g['handle'] is String) g['id']! as String: g['handle']! as String,
+      },
+    );
+  }
+
+  // ── 사용 허용(보기와 거두기) ───────────────────────────────────────────
+
+  Future<UseGrantList> useGrants(String agentId) async =>
+      UseGrantList.fromJson(await _send('GET', '/accounts/agents/${Uri.encodeComponent(agentId)}/use-grants'));
+
+  /// 거둔다. [seen] 은 화면이 보여 준 앞날([UseAfter.seen]) — 그 사이 늘었으면 서버가 거두지 않고 새 앞날을 준다.
+  Future<UseRevokeResult> revokeUseGrant(String agentId, String grantId, Object? seen) async => UseRevokeResult.fromJson(await _send(
+        'POST',
+        '/accounts/agents/${Uri.encodeComponent(agentId)}/use-grants/${Uri.encodeComponent(grantId)}/revoke',
+        body: {'seen': seen},
+      ));
+
+  /// 미리 허락한 명령(`tool.allow`)만 추린다.
+  Future<List<ToolAllow>> toolAllows(String agentId) async => [
+        for (final g in _list(_obj(await _send('GET', '/accounts/${Uri.encodeComponent(agentId)}/grants'))['grants']))
+          if (g['capability'] == 'tool.allow') ToolAllow.fromJson(g),
+      ];
+
+  /// 줄 id 로 거둔다. 새 서버만 싣는 칸([ToolAllow.hidden]·[ToolAllow.hasPrincipal])이 있는 줄에서만 부른다.
+  Future<void> revokeToolAllow(String agentId, ToolAllow g) => g.id != null && (g.hidden || g.hasPrincipal)
+      ? _send('DELETE', '/accounts/${Uri.encodeComponent(agentId)}/grants/by-id/${Uri.encodeComponent(g.id!)}')
+      : _send('DELETE', '/accounts/${Uri.encodeComponent(agentId)}/grants/tool.allow?scope=${Uri.encodeQueryComponent(g.scope)}');
 
   Future<List<ChannelRow>> channels() async =>
       _list(_obj(await _send('GET', '/channels'))['channels'])

@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
+import '../api/models.dart';
 import '../i18n/i18n.dart';
 import '../state/app_scope.dart';
 import '../state/app_state.dart';
@@ -14,6 +15,8 @@ import '../ui/states.dart';
 import 'channel_list_screen.dart';
 import 'message_list_screen.dart';
 import 'thread_screen.dart';
+import 'requester_chips.dart';
+import 'use_grants_screen.dart';
 import 'search_screen.dart';
 import 'tab_nav.dart';
 import '../ui/tokens.dart';
@@ -332,6 +335,8 @@ class AgentsScreen extends StatelessWidget {
     final agents = app.accounts.values.where((a) => a.isAgent && !a.isDisabled).toList(growable: false)
       ..sort((a, b) => a.handle.toLowerCase().compareTo(b.handle.toLowerCase()));
     final running = {for (final x in app.agentActivity) x.agentAccountId};
+    // 단추가 하나라도 서는 목록이면 모든 줄에서 점을 이름 뒤로 옮긴다 — 한 목록 안에서 점의 자리가 같다. 없으면 지금 그대로다.
+    final anyUse = agents.any((a) => a.canOpenUseGrants);
 
     Widget head(String text, String key) => Padding(
           key: Key(key),
@@ -392,14 +397,21 @@ class AgentsScreen extends StatelessWidget {
                 dense: true,
                 leading: HarkroomAvatar(id: x.agentAccountId, name: app.displayNameOf(x.agentAccountId), size: 28),
                 title: Text(app.displayNameOf(x.agentAccountId)),
-                subtitle: Text(
-                  [
-                    channelName(x.channelId),
-                    if (x.startedAt != null) runningLabel(now.difference(x.startedAt!), t),
-                    if (x.owned) t.agentsMine,
-                    if (x.requested) t.requestedTag,
-                  ].where((e) => e.isNotEmpty).join(' · '),
-                  style: TextStyle(color: k.fgMuted),
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      [
+                        channelName(x.channelId),
+                        if (x.startedAt != null) runningLabel(now.difference(x.startedAt!), t),
+                        if (x.owned) t.agentsMine,
+                        // 「누구의 일」 칩이 서면 같은 말을 두 번 하지 않는다.
+                        if (x.requested && x.requestedBy == null) t.requestedTag,
+                      ].where((e) => e.isNotEmpty).join(' · '),
+                      style: TextStyle(color: k.fgMuted),
+                    ),
+                    if (x.requestedBy case final by?) RequesterChips(by: by),
+                  ],
                 ),
                 onTap: () => open(x.channelId, x.threadRootId),
               ),
@@ -424,19 +436,7 @@ class AgentsScreen extends StatelessWidget {
               ),
             head(t.agentsAll, 'agents-all'),
             for (final a in agents)
-              ListTile(
-                key: Key('agent-${a.id}'),
-                dense: true,
-                leading: HarkroomAvatar(id: a.id, name: a.handle, size: 28),
-                title: Text(a.displayName.isNotEmpty ? a.displayName : a.handle),
-                subtitle: a.displayName.isNotEmpty && a.displayName != a.handle ? Text('@${a.handle}') : null,
-                // 도는 중이면 작은 점 — 위 묶음과 같은 사실을 전체 목록에서도 한눈에.
-                trailing: running.contains(a.id)
-                    ? Icon(Icons.circle, size: 8, color: k.accent, semanticLabel: t.agentsRunning)
-                    : null,
-                // 누르면 그 에이전트와의 DM — 탭에서 바로 일을 시킨다(designer ①).
-                onTap: () => openDmScreen(context, a.id),
-              ),
+              _AgentRow(agent: a, running: running.contains(a.id), dotByName: anyUse),
             // 떠 있는 막대에 마지막 줄이 가리지 않도록.
             const SizedBox(height: 96),
           ],
@@ -449,6 +449,68 @@ class AgentsScreen extends StatelessWidget {
       extendBodyBehindAppBar: true,
       appBar: GlassAppBar(bar: AppBar(title: Text(t.tabAgents), actions: const [OpenMeButton(), SizedBox(width: 8)])),
       body: SafeArea(top: false, child: GlassBody(header: const ConnectionBand(), builder: (context, inset) => body(inset))),
+    );
+  }
+}
+
+/// 「에이전트 전체」의 한 줄. 누르면 DM, 서버가 열 수 있다고 한 에이전트에만 [사용 허용] 단추가 선다.
+class _AgentRow extends StatelessWidget {
+  const _AgentRow({required this.agent, required this.running, required this.dotByName});
+
+  final AccountView agent;
+  final bool running;
+  final bool dotByName;
+
+  /// 이만큼 키운 글자부터는 단추를 이름 아래로 내린다 — 폭 375 에서 이름이 몇 글자밖에 안 남는다.
+  static const stackFrom = 1.5;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.t;
+    final k = context.tokens;
+    final a = agent;
+    final name = a.displayName.isNotEmpty ? a.displayName : a.handle;
+    // 도는 중이면 작은 점 — 위 묶음과 같은 사실을 전체 목록에서도 한눈에.
+    final dot = running ? Icon(Icons.circle, size: 8, color: k.accent, semanticLabel: t.agentsRunning) : null;
+    final handle = a.displayName.isNotEmpty && a.displayName != a.handle ? Text('@${a.handle}') : null;
+    final stacked = MediaQuery.textScalerOf(context).scale(10) >= stackFrom * 10;
+    final button = !a.canOpenUseGrants
+        ? null
+        : Semantics(
+            button: true,
+            label: t.useOpenAria(name),
+            excludeSemantics: true,
+            onTap: () => openUseGrants(context, a.id),
+            child: OutlinedButton(
+              key: Key('agent-use-${a.id}'),
+              // 줄을 누르면 DM 이다 — 살짝 빗나가지 않게 44 를 지킨다.
+              style: OutlinedButton.styleFrom(
+                foregroundColor: k.fg,
+                side: BorderSide(color: k.borderStrong),
+                minimumSize: const Size(0, HarkroomSize.row),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+              onPressed: () => openUseGrants(context, a.id),
+              child: Text(t.useHeading),
+            ),
+          );
+    return ListTile(
+      key: Key('agent-${a.id}'),
+      dense: true,
+      leading: HarkroomAvatar(id: a.id, name: a.handle, size: 28),
+      title: dotByName
+          ? Row(children: [
+              Flexible(child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis)),
+              if (dot != null) Padding(padding: const EdgeInsets.only(left: 6), child: dot),
+            ])
+          : Text(name),
+      subtitle: button != null && stacked
+          ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [?handle, const SizedBox(height: 4), button])
+          : handle,
+      trailing: dotByName ? (stacked ? null : button) : dot,
+      // 누르면 그 에이전트와의 DM — 탭에서 바로 일을 시킨다(designer ①).
+      onTap: () => openDmScreen(context, a.id),
     );
   }
 }
