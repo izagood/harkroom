@@ -1,11 +1,12 @@
-//! 앱 입구 — 진짜 iroh 연결(`direct_link` 시험의 다리)과 진짜 TCP 로.
+//! 앱 입구 — 진짜 iroh 연결(`testkit` 의 다리)과 진짜 TCP 로.
 use super::*;
-use crate::direct_link::tests::{Rig, rig};
+use crate::testkit::{Rig, rig};
 use iroh::endpoint::Connection;
 use std::sync::Mutex;
 
 type Said = Arc<Mutex<Vec<bool>>>;
 
+const APP_ORIGIN: &str = "tauri://localhost";
 const HERE: &str = "127.0.0.1:50001";
 const KEY: &str = "0123456789abcdef0123456789abcdef";
 
@@ -13,11 +14,11 @@ fn follow(c: &Connection, steady: Duration) -> (Arc<Entry>, Said) {
     let (tx, state) = watch::channel(State::Up(c.clone()));
     let said = Said::default();
     let log = said.clone();
-    let entry = Entry::new(state, "a.example.com".into());
+    let entry = Entry::new(state, "a.example.com".into(), Origin::Exactly(APP_ORIGIN));
     let tell: Announce = Arc::new(move |_, up| log.lock().unwrap().push(up));
     tokio::spawn(run(entry.clone(), steady, tell));
     let c = c.clone();
-    tokio::spawn(async move { crate::direct_link::hold(&c, &tx).await });
+    tokio::spawn(async move { crate::hold(&c, &tx).await });
     (entry, said)
 }
 
@@ -127,6 +128,37 @@ async fn strangers_are_turned_away() {
     assert!(out.contains("access-control-allow-origin: tauri://localhost\r\n"));
     assert!(out.contains("access-control-allow-headers: authorization,content-type\r\n"));
     assert!(r.served.lock().unwrap().is_empty(), "서버에 닿았다");
+}
+
+/// 웹뷰가 아닌 앱의 입구는 `Origin` 이 실린 요청을 모두 거절하고, 열쇠와 `Host` 는 똑같이 본다.
+#[test]
+fn an_entry_without_a_webview_refuses_any_origin() {
+    let door = Door {
+        key: KEY.into(),
+        here: HERE.into(),
+    };
+    let ask = |rule: Origin, host: &str, origin: &str, key: &str| {
+        let raw = format!("GET /{key}/x HTTP/1.1\r\nHost: {host}\r\n{origin}\r\n");
+        judge(raw.as_bytes(), "a.example.com", rule, &door).map(|a| a.head)
+    };
+    let app = format!("Origin: {APP_ORIGIN}\r\n");
+    assert!(ask(Origin::Absent, HERE, "", KEY).is_ok());
+    for (host, origin, key) in [
+        (HERE, app.as_str(), KEY),
+        (HERE, "Origin: null\r\n", KEY),
+        (HERE, "Origin:\r\n", KEY),
+        (HERE, "", "0"),
+        ("evil.example", "", KEY),
+    ] {
+        assert_eq!(ask(Origin::Absent, host, origin, key), Err(No::Stranger));
+    }
+    // 같은 요청이라도 웹뷰의 입구는 `Origin` 이 없으면 거절한다.
+    assert_eq!(
+        ask(Origin::Exactly(APP_ORIGIN), HERE, "", KEY),
+        Err(No::Stranger)
+    );
+    assert!(ask(Origin::Exactly(APP_ORIGIN), HERE, &app, KEY).is_ok());
+    assert!(Origin::Absent.cors().is_empty());
 }
 
 /// 망이 끊긴 때(Wi-Fi → 핫스팟): 기다리던 읽기는 끊기고, 새 요청은 보내지 않았다고 답하고, 쓰기는 두 번 나가지 않고, 주소를 거둔다.

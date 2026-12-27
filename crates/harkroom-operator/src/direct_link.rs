@@ -11,16 +11,15 @@
 //!   받았는지 모른다 — 두 번 하지 않는다).
 //!
 //! 연결을 맡는 것([`DirectLink`])과 오퍼레이터 요청을 싣는 것([`DirectTransport`])을 나눠 둔다. 앱은 [`local_entry`] 로 같은 연결을 쓴다.
-use crate::direct_cli::{
-    Api, LOOK_EVERY, Route, builder, cut_reason, dial, is_direct, key_file, read_key, route,
-    settled, target,
-};
+use crate::direct_cli::{Api, key_file, read_key, target};
 use crate::forward::{HttpReply, Transport};
 use crate::op_token::SharedToken;
+use harkroom_direct::entry as local_entry;
+use harkroom_direct::{HEAD_MAX, OPEN_WAIT, State, builder, dial, hold, is_direct, is_read, lost};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointId, RelayMode, RelayUrl, Watcher};
 use serde_json::Value;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -28,20 +27,10 @@ use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 
-#[path = "local_entry.rs"]
-pub(crate) mod local_entry;
-
-/// 길마다 살아 있음을 묻는 간격. 서버 `direct::PATH_KEEP_ALIVE` 와 같다.
-pub(crate) const PATH_KEEP_ALIVE: Duration = Duration::from_secs(2);
-/// 직접 길에서 이만큼 아무것도 못 받으면 새 요청을 싣지 않고, 기다리던 읽기는 https 로 다시 한다.
-const DOUBT_AFTER: Duration = Duration::from_secs(5);
-/// 이만큼이면 닫는다. 서버 `direct::CUT_AFTER` 와 같다. iroh 가 길을 버리는 15초보다 짧아야 한다.
-const CUT_AFTER: Duration = Duration::from_secs(10);
-/// 빈 스트림을 기다리는 시한. 서버가 받는 수가 찼으면 줄 서지 않고 https 로 간다.
-const OPEN_WAIT: Duration = Duration::from_millis(250);
 /// `UreqTransport` 의 전체 시한과 같다.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
-const HEAD_MAX: usize = 64 * 1024;
+/// 맥 앱 웹뷰의 출처. 앱 입구는 이 출처의 요청만 받는다.
+const APP_ORIGIN: &str = "tauri://localhost";
 
 /// 기기 키 파일을 다시 보는 간격 — 등록하면 이 안에 붙기 시작한다.
 const KEY_RECHECK: Duration = Duration::from_secs(60);
@@ -51,113 +40,6 @@ const RETRY_FIRST: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(300);
 /// 이만큼 붙어 있었으면 잘 되던 길이다 — 기다림을 처음부터 다시 센다.
 const HELD_WELL: Duration = Duration::from_secs(60);
-
-#[derive(Debug, Clone, Default)]
-pub(crate) enum State {
-    /// 직접 길이 없다.
-    #[default]
-    Off,
-    Up(Connection),
-    /// 붙어 있지만 [`DOUBT_AFTER`] 동안 조용하다.
-    Doubt(Connection),
-}
-
-impl State {
-    fn conn(&self) -> Option<&Connection> {
-        match self {
-            Self::Off => None,
-            Self::Up(c) | Self::Doubt(c) => Some(c),
-        }
-    }
-}
-
-/// 직접 길에서 마지막으로 무엇을 받은 때. 릴레이로 받은 것은 세지 않는다.
-struct Heard {
-    seen: HashMap<String, u64>,
-    at: Instant,
-}
-
-impl Heard {
-    fn new() -> Self {
-        Self {
-            seen: HashMap::new(),
-            at: Instant::now(),
-        }
-    }
-
-    fn quiet(&mut self, c: &Connection) -> Duration {
-        let now = c
-            .paths()
-            .iter()
-            .filter(|p| p.is_ip())
-            .map(|p| (p.id().to_string(), p.stats().udp_rx.datagrams))
-            .collect();
-        self.note(now)
-    }
-
-    fn note(&mut self, now: HashMap<String, u64>) -> Duration {
-        if now
-            .iter()
-            .any(|(k, n)| *n > self.seen.get(k).copied().unwrap_or(0))
-        {
-            self.at = Instant::now();
-        }
-        self.seen = now;
-        self.at.elapsed()
-    }
-}
-
-/// 직접 길로 더 갈 수 있나. 열린 IP 길이 하나도 없으면 다음 길은 릴레이뿐이라 기다리지 않는다.
-async fn still_direct(c: &Connection) -> bool {
-    match route(c) {
-        Route::Direct => true,
-        Route::NotDirect => false,
-        Route::Choosing => c.paths().iter().any(|p| p.is_ip()) && settled(|| route(c)).await,
-    }
-}
-
-async fn next<S: futures_core::Stream + Unpin>(s: &mut S) -> Option<S::Item> {
-    std::future::poll_fn(|cx| std::pin::Pin::new(&mut *s).poll_next(cx)).await
-}
-
-/// 연결 하나를 지켜보다 직접이 아니게 되면 닫는다. 끝난 까닭을 돌려준다.
-async fn hold(c: &Connection, tx: &watch::Sender<State>) -> &'static str {
-    let mut events = c.path_events();
-    let mut heard = Heard::new();
-    let why = loop {
-        if let Some(e) = c.close_reason() {
-            break cut_reason(&e);
-        }
-        if !still_direct(c).await {
-            break match c.close_reason() {
-                Some(e) => cut_reason(&e),
-                None => "left_direct_path",
-            };
-        }
-        let quiet = heard.quiet(c);
-        if quiet >= CUT_AFTER {
-            break "silent";
-        }
-        let doubt = quiet >= DOUBT_AFTER;
-        tx.send_if_modified(|s| {
-            let same = matches!(s, State::Doubt(_)) == doubt && s.conn().is_some();
-            if !same {
-                *s = if doubt {
-                    State::Doubt(c.clone())
-                } else {
-                    State::Up(c.clone())
-                };
-            }
-            !same
-        });
-        // 길이 바뀐 사건이 오면 간격을 기다리지 않고 바로 다시 본다.
-        let _ = tokio::time::timeout(LOOK_EVERY, next(&mut events)).await;
-    };
-    // 닫기가 먼저다 — 보내던 것이 다시 나가지 않게 한 뒤에 기다리던 요청을 깨운다.
-    c.close(0u32.into(), b"path is no longer direct");
-    tx.send_replace(State::Off);
-    why
-}
 
 pub(crate) struct Settings {
     pub base_url: String,
@@ -237,7 +119,11 @@ fn supervise(s: &Settings, tx: &watch::Sender<State>, slot: &OnceLock<Handle>) {
     rt.block_on(async {
         if let Some(announce) = &s.announce {
             let host = host_of(&s.base_url).to_owned();
-            let entry = local_entry::Entry::new(tx.subscribe(), host);
+            let entry = local_entry::Entry::new(
+                tx.subscribe(),
+                host,
+                local_entry::Origin::Exactly(APP_ORIGIN),
+            );
             tokio::spawn(local_entry::run(
                 entry,
                 local_entry::STEADY,
@@ -415,10 +301,6 @@ enum Fail {
     Broken(&'static str),
 }
 
-fn is_read(method: &str) -> bool {
-    matches!(method, "GET" | "HEAD")
-}
-
 /// 요청 머리. 줄을 깰 수 있는 글자가 있으면 만들지 않는다.
 fn request_head(
     method: &str,
@@ -497,17 +379,6 @@ fn parse_reply(raw: &[u8], head_only: bool) -> Result<HttpReply, &'static str> {
         content_type: get("content-type").unwrap_or("").to_owned(),
         body: String::from_utf8(body).map_err(|_| "reply_text")?,
     })
-}
-
-/// 이 연결을 더 믿을 수 없을 때까지 기다린다. 읽기는 조용해지기만 해도 https 로 다시 할 수 있어 먼저 놓는다.
-async fn lost(mut state: watch::Receiver<State>, c: &Connection, read: bool) {
-    let id = c.stable_id();
-    let gone = |s: &State| match s {
-        State::Off => true,
-        State::Doubt(c) => read || c.stable_id() != id,
-        State::Up(c) => c.stable_id() != id,
-    };
-    let _ = state.wait_for(gone).await;
 }
 
 struct Request<'a> {

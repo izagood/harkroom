@@ -1,35 +1,59 @@
 //! 앱이 직접 연결을 쓰는 입구. `127.0.0.1` 포트는 **앱(Rust)이 쥐고**, 받은 바이트를 오퍼레이터 소켓(0600·토큰)으로 넘겨준다. 여기서
 //! 요청 하나를 검사해 직접 연결의 스트림 하나로 보낸다. 포트를 앱이 쥐므로 오퍼레이터가 죽어도 다른 프로그램이 그 번호를 잡지 못한다.
 //!
-//! - **앱의 요청만 받는다:** `Host` 가 앱의 포트, `Origin` 이 앱, 경로 첫 칸이 앱이 만든 열쇠와 모두 맞아야 한다. 맞기 전에는 서버로
+//! - **앱의 요청만 받는다:** `Host` 가 앱의 포트, `Origin` 이 쓰는 쪽이 고른 규칙([`Origin`]), 경로 첫 칸이 앱이 만든 열쇠와 모두 맞아야 한다. 맞기 전에는 서버로
 //!   한 바이트도 보내지 않고, 보낼 때는 열쇠 칸을 뗀다. 열쇠는 파일·로그·서버로 나가지 않는다.
 //! - **오퍼레이터 토큰을 붙이지 않는다.** 로그인은 앱이 실은 머리 그대로다. 에이전트로 서는 머리와 프록시 머리는 뗀다.
 //! - 직접 길이 [`STEADY`] 동안 이어졌을 때만 쓸 수 있다고 알리고, 끊기면 바로 거둔다.
 //! - **보내지 않은 요청은 [`NOT_SENT`] 로 답한다** — 앱이 https 로 다시 보내도 두 번이 아니다. 보내기 시작한 뒤 끊기면 소켓을 통째로
 //!   닫고, 답이 온전히 끝났으면 쓰는 쪽만 닫고 기다린다. 앱은 그 차이로 잘린 답을 가려 웹뷰 접속을 RST 로 끊는다.
-use super::{HEAD_MAX, OPEN_WAIT, State, is_direct, lost};
+use crate::{HEAD_MAX, OPEN_WAIT, State, is_direct, lost};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Semaphore, watch};
 
-/// 맥 앱 웹뷰의 출처.
-pub(crate) const APP_ORIGIN: &str = "tauri://localhost";
+/// 앱의 요청에 있어야 하는 `Origin`. **기본값을 두지 않는다** — 쓰는 쪽이 반드시 고른다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// 웹뷰. `Origin` 이 정확히 이 값 하나여야 한다.
+    Exactly(&'static str),
+    /// 웹뷰가 아닌 앱. `Origin` 이 실려 있으면 거절한다.
+    Absent,
+}
+
+impl Origin {
+    fn admits(self, got: &[&[u8]]) -> bool {
+        match self {
+            Self::Exactly(o) => got == [o.as_bytes()],
+            Self::Absent => got.is_empty(),
+        }
+    }
+
+    fn cors(self) -> String {
+        match self {
+            Self::Exactly(o) => format!("access-control-allow-origin: {o}\r\nvary: origin\r\n"),
+            Self::Absent => String::new(),
+        }
+    }
+}
+
 /// 서버로 아무것도 보내지 않았다는 답 머리. 데스크톱 `lib/api.ts`·`local_door.rs` 와 같다.
-pub(crate) const NOT_SENT: &str = "x-harkroom-not-sent";
+pub const NOT_SENT: &str = "x-harkroom-not-sent";
 /// 직접 길이 이만큼 이어져야 앱에 알린다 — 붙자마자 끊기는 망에서 길이 오락가락하지 않게.
-pub(crate) const STEADY: Duration = Duration::from_secs(10);
+pub const STEADY: Duration = Duration::from_secs(10);
 const HEAD_WAIT: Duration = Duration::from_secs(10);
 const CONNS_MAX: usize = 64;
 
 /// 직접 길을 쓸 수 있는지 알린다.
-pub(crate) type Announce = Arc<dyn Fn(&Arc<Entry>, bool) + Send + Sync>;
+pub type Announce = Arc<dyn Fn(&Arc<Entry>, bool) + Send + Sync>;
 
 /// 커뮤니티 하나의 입구.
 pub struct Entry {
     state: watch::Receiver<State>,
     /// 커뮤니티 서버의 호스트.
     server: String,
+    origin: Origin,
     rt: tokio::runtime::Handle,
     seats: Arc<Semaphore>,
 }
@@ -42,10 +66,11 @@ struct Door {
 
 impl Entry {
     /// 직접 연결의 런타임 안에서 부른다.
-    pub(crate) fn new(state: watch::Receiver<State>, server: String) -> Arc<Self> {
+    pub fn new(state: watch::Receiver<State>, server: String, origin: Origin) -> Arc<Self> {
         Arc::new(Self {
             state,
             server,
+            origin,
             rt: tokio::runtime::Handle::current(),
             seats: Arc::new(Semaphore::new(CONNS_MAX)),
         })
@@ -53,12 +78,7 @@ impl Entry {
 
     /// 앱이 넘긴 접속 하나를 맡는다. `here`·`key` 는 앱이 연 포트와 열쇠다.
     #[cfg(unix)]
-    pub(crate) fn serve(
-        self: &Arc<Self>,
-        stream: std::os::unix::net::UnixStream,
-        here: &str,
-        key: &str,
-    ) {
+    pub fn serve(self: &Arc<Self>, stream: std::os::unix::net::UnixStream, here: &str, key: &str) {
         // 짧은 열쇠로는 열지 않는다.
         let Ok(seat) = self.seats.clone().try_acquire_owned() else {
             return;
@@ -83,7 +103,7 @@ impl Entry {
 }
 
 /// 직접 길을 따라 알리고 거둔다.
-pub(crate) async fn run(entry: Arc<Entry>, steady: Duration, announce: Announce) {
+pub async fn run(entry: Arc<Entry>, steady: Duration, announce: Announce) {
     let mut state = entry.state.clone();
     loop {
         if state.wait_for(|s| matches!(s, State::Up(_))).await.is_err() {
@@ -148,7 +168,7 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-fn judge(raw: &[u8], server: &str, door: &Door) -> Result<Asked, No> {
+fn judge(raw: &[u8], server: &str, origin: Origin, door: &Door) -> Result<Asked, No> {
     let mut slots = [httparse::EMPTY_HEADER; 64];
     let mut r = httparse::Request::new(&mut slots);
     if !matches!(r.parse(raw), Ok(httparse::Status::Complete(_))) {
@@ -170,7 +190,7 @@ fn judge(raw: &[u8], server: &str, door: &Door) -> Result<Asked, No> {
     let (Some(path), true, true) = (
         path,
         all("host") == [door.here.as_bytes()],
-        all("origin") == [APP_ORIGIN.as_bytes()],
+        origin.admits(&all("origin")),
     ) else {
         return Err(No::Stranger);
     };
@@ -209,7 +229,7 @@ fn judge(raw: &[u8], server: &str, door: &Door) -> Result<Asked, No> {
         head.extend_from_slice(h.value);
         head.extend_from_slice(b"\r\n");
     }
-    let read = super::is_read(method);
+    let read = crate::is_read(method);
     if body > 0 || !read {
         head.extend_from_slice(format!("content-length: {body}\r\n").as_bytes());
     }
@@ -259,8 +279,8 @@ async fn one<S: AsyncRead + AsyncWrite + Unpin>(mut tcp: S, entry: &Entry, door:
     let Ok(Some((buf, at))) = tokio::time::timeout(HEAD_WAIT, read_head(&mut tcp)).await else {
         return;
     };
-    let cors = format!("access-control-allow-origin: {APP_ORIGIN}\r\nvary: origin\r\n");
-    let asked = match judge(&buf[..at], &entry.server, door) {
+    let cors = entry.origin.cors();
+    let asked = match judge(&buf[..at], &entry.server, entry.origin, door) {
         Ok(a) => a,
         Err(No::Stranger) => return reply(&mut tcp, "403 Forbidden", "").await,
         Err(No::Bad) => return reply(&mut tcp, "400 Bad Request", "").await,
@@ -345,6 +365,6 @@ async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-#[cfg(all(test, unix))]
-#[path = "local_entry_tests.rs"]
+#[cfg(all(test, unix, feature = "testkit"))]
+#[path = "entry_tests.rs"]
 mod tests;

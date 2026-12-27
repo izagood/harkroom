@@ -214,7 +214,7 @@ export const PROBE_TIMEOUT_MS = 5_000;
  */
 export const DIRECT_WAIT_MS = 5_000;
 
-/** 앱 입구가 서버로 아무것도 보내지 않았다는 답 머리. 오퍼레이터 `local_entry.rs` 의 `NOT_SENT` 와 같다. */
+/** 앱 입구가 서버로 아무것도 보내지 않았다는 답 머리. `crates/harkroom-direct` 의 `entry.rs` 의 `NOT_SENT` 와 같다. */
 export const NOT_SENT_HEADER = 'x-harkroom-not-sent';
 
 export class ApiClient {
