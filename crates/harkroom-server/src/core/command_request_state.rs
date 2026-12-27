@@ -11,12 +11,14 @@
 //! - 허락이면 그 자리에서 grant 를 **소모**한다(1회짜리 `used_at`) — hook 의 allow 가 그 한 번이다. 이미 소모됐으면 `used`.
 //! - 소모는 오퍼레이터가 **지금** 잰 명령·파일(`command`·`files`)이 승인 줄과 같을 때만 한다. 다르거나 보내지 않았으면 쓰지 않고
 //!   `changed` 로 답한다(두 칸을 모르는 옛 오퍼레이터는 이 낱말을 `unknown` 으로 읽어 막는다).
+//! - 소모는 준 사람이 **지금도** 정할 수 있을 때만 한다(`match` 와 같은 판정). 아니면 쓰지 않고 `used` 로 답한다.
 //! - 답은 상태 낱말 하나(`pending`·`granted`·`used`·`changed`·`denied`·`expired`·`unknown`)뿐이다. 카드 본문·결정한 사람은 싣지 않는다.
 //! - 답할 시한(`expires_at`)이 지난 pending 은 `expired` 로 읽는다(쓸기가 아직 안 돈 줄).
 use super::command_match::{
     FORBIDDEN, FileDigest, LeaseRow, canonical_digests, db_now, lease_sql, parse_files, sha256_hex,
     str_len_ok,
 };
+use super::decide_stage::{Use, pick};
 use super::grant_reads::{ok_no_store, through_operator};
 use super::msg_read::is_uuid;
 use crate::auth::{Account, Auth, RequireAccount};
@@ -53,6 +55,9 @@ pub const STATE_PRIVILEGES: &[(&str, &str)] = &[
     ("command_grant.command", "SELECT"),
     ("command_grant.file_digests", "SELECT"),
     ("command_grant.used_at", "SELECT"),
+    ("command_grant.agent_id", "SELECT"),
+    ("command_grant.channel_id", "SELECT"),
+    ("command_grant.granted_by", "SELECT"),
     ("command_grant.used_at", "UPDATE"),
     ("command_grant.use_count", "UPDATE"),
 ];
@@ -67,18 +72,44 @@ pub const STATE_SQL: &str = "select status, expires_at <= $6::timestamptz from p
      where id = $1::uuid and agent_id = $2::uuid and kind = 'command' \
        and channel_id = $3::uuid and thread_root_id = $4::uuid and origin_lease_id = $5::uuid";
 
-/// 그 요청·그 임대의 살아 있는 grant 를 한 번 쓴다(1회짜리는 `used_at` 이 차면 끝). 명령(`$4`)과 지금 잰 파일(`$5`)이 승인 줄과
-/// 같을 때만이다. 줄이 돌아오면 이번이 그 한 번이다.
-pub const CONSUME_SQL: &str = "update command_grant set use_count = use_count + 1, used_at = coalesce(used_at, $3::timestamptz) \
-     where id = (select id from command_grant where request_id = $1::uuid and lease_id = $2::uuid \
-                   and expires_at > $3::timestamptz and (not single_use or used_at is null) \
-                   and command = $4 and file_digests = $5::jsonb \
-                 order by created_at limit 1 for update skip locked) \
-       and (not single_use or used_at is null) returning id::text";
+/// 준 사람이 지금도 정할 수 있나 — `grant_match_command` 와 같은 판정.
+fn giver() -> String {
+    super::merge_checks::may_decide_sql(
+        "command_grant.agent_id",
+        "command_grant.granted_by",
+        "command_grant.channel_id",
+    )
+}
 
-/// 그 요청·그 임대에 아직 쓸 수 있는 grant 가 남아 있나 — [`CONSUME_SQL`] 이 0줄일 때 `changed` 와 `used` 를 가른다.
-pub const UNUSED_SQL: &str = "select exists (select 1 from command_grant where request_id = $1::uuid and lease_id = $2::uuid \
-     and expires_at > $3::timestamptz and (not single_use or used_at is null))";
+/// 그 요청·그 임대의 살아 있는 grant 를 한 번 쓴다(1회짜리는 `used_at` 이 차면 끝). 명령(`$4`)과 지금 잰 파일(`$5`)이 승인 줄과
+/// 같고 준 사람이 지금도 정할 수 있을 때만이다. 줄이 돌아오면 이번이 그 한 번이다.
+pub fn consume_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        format!(
+            "update command_grant set use_count = use_count + 1, used_at = coalesce(used_at, $3::timestamptz) \
+             where id = (select id from command_grant where request_id = $1::uuid and lease_id = $2::uuid \
+                           and expires_at > $3::timestamptz and (not single_use or used_at is null) \
+                           and command = $4 and file_digests = $5::jsonb and {} \
+                         order by created_at limit 1 for update skip locked) \
+               and (not single_use or used_at is null) returning id::text",
+            giver()
+        )
+    })
+}
+
+/// 그 요청·그 임대에 아직 쓸 수 있는 grant 가 남아 있나 — [`consume_sql`] 이 0줄일 때 `changed` 와 `used` 를 가른다.
+/// 준 사람이 더는 정할 수 없으면 남아 있지 않은 것이다.
+pub fn unused_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        format!(
+            "select exists (select 1 from command_grant where request_id = $1::uuid and lease_id = $2::uuid \
+             and expires_at > $3::timestamptz and (not single_use or used_at is null) and {})",
+            giver()
+        )
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateBody {
@@ -179,7 +210,7 @@ async fn run(st: &StateState, me: &Account, auth: &Auth, b: &StateBody) -> sqlx:
     let word = if word == "granted" {
         let used: Option<String> = match &b.measured {
             Some((command, files)) => {
-                sqlx::query_scalar(CONSUME_SQL)
+                sqlx::query_scalar(pick(&me.id, consume_sql(), Use::CommandHeld))
                     .bind(&b.request_id)
                     .bind(&b.lease_id)
                     .bind(&now)
@@ -192,7 +223,7 @@ async fn run(st: &StateState, me: &Account, auth: &Auth, b: &StateBody) -> sqlx:
         };
         if used.is_some() {
             "granted"
-        } else if sqlx::query_scalar(UNUSED_SQL)
+        } else if sqlx::query_scalar(pick(&me.id, unused_sql(), Use::CommandHeld))
             .bind(&b.request_id)
             .bind(&b.lease_id)
             .bind(&now)
@@ -331,7 +362,7 @@ mod tests {
         // 차지는 빈 칸에만, 읽기는 그 임대가 차지한 줄만, 소모는 그 임대의 grant 만.
         assert!(CLAIM_SQL.contains("origin_lease_id is null"));
         assert!(STATE_SQL.contains("origin_lease_id = $5"));
-        assert!(CONSUME_SQL.contains("lease_id = $2"));
-        assert!(CONSUME_SQL.contains("used_at is null"));
+        assert!(consume_sql().contains("lease_id = $2"));
+        assert!(consume_sql().contains("used_at is null"));
     }
 }

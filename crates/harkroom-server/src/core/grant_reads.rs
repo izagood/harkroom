@@ -337,7 +337,18 @@ async fn mandate_tool_rules_for(
     if let Some(mut j) = super::tool_work_judge::judge(turn).await {
         let mut rules = vec![];
         if let Some(m) = &j.mandate {
-            match tool_lines_of(pool, m, j.only.as_deref(), agent, channel, cause, n).await {
+            match tool_lines_of(
+                pool,
+                m,
+                j.only.as_deref(),
+                agent,
+                operator,
+                channel,
+                cause,
+                n,
+            )
+            .await
+            {
                 Ok(r) => rules = r,
                 Err(e) => {
                     eprintln!("tool work: lines not read ({})", crate::db_trace::kind(&e));
@@ -359,16 +370,18 @@ async fn mandate_tool_rules_for(
     let Some((Some(mandate),)) = lease else {
         return Ok(vec![]);
     };
-    tool_lines_of(pool, &mandate, None, agent, channel, cause, n).await
+    tool_lines_of(pool, &mandate, None, agent, operator, channel, cause, n).await
 }
 
 /// 위임장 `mandate` 의 저장된 tool 줄 가운데 이 턴에 실을 것. 위임장이 유효하고, 턴과 같은 채널이고, 에이전트의 주인이 위임장 주인일 때만.
 /// `only` 가 있으면 그 줄 하나만 본다 — 조건은 같다.
+#[allow(clippy::too_many_arguments)]
 async fn tool_lines_of(
     pool: &PgPool,
     mandate: &str,
     only: Option<&str>,
     agent: &str,
+    operator: &str,
     channel: &str,
     cause: &str,
     n: &Now,
@@ -395,7 +408,13 @@ async fn tool_lines_of(
         .bind(mandate)
         .fetch_all(pool)
         .await?;
-    let mut still: HashMap<String, bool> = HashMap::new();
+    // 단계로 정하는 에이전트면 소유자가 아닌 사람이 준 줄은 그 사람이 시킨 턴에만 싣는다.
+    let asker = if super::decide_stage::on(agent) && lines.iter().any(|l| l.4 != owner) {
+        super::grant_key::turn_principal(pool, agent, Some(cause), Some(operator)).await?
+    } else {
+        None
+    };
+    let mut still: HashMap<(String, i16), bool> = HashMap::new();
     let mut out = BTreeSet::new();
     for (cap, scope, limits, agent_ids, granted_by, id) in lines {
         if cap != "tool" || only.is_some_and(|o| o != id) {
@@ -406,23 +425,29 @@ async fn tool_lines_of(
         {
             continue;
         }
+        let limits: Value = limits
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or(Value::Null);
         // C-3: 소유자가 아닌 사람이 준 줄은 그 사람이 지금도 이 채널에서 정할 수 있을 때만.
         if granted_by != owner {
-            let ok = match still.get(&granted_by) {
+            let stage = super::decide_stage::line_stage(&limits);
+            let key = (granted_by, stage);
+            let ok = match still.get(&key) {
                 Some(v) => *v,
                 None => {
                     let mut conn = pool.acquire().await?;
                     let v = may_decide_for_unlocked(
                         &mut conn,
                         agent,
-                        &granted_by,
+                        &key.0,
                         Some(channel),
-                        super::decide_stage::Need::stage(super::decide_stage::STANDING),
+                        super::decide_stage::Need::card(stage, asker.as_deref()),
                     )
                     .await?
                     .ok
                     .is_some();
-                    still.insert(granted_by.clone(), v);
+                    still.insert(key, v);
                     v
                 }
             };
@@ -430,10 +455,6 @@ async fn tool_lines_of(
                 continue;
             }
         }
-        let limits: Value = limits
-            .as_deref()
-            .and_then(|s| serde_json::from_str(s).ok())
-            .unwrap_or(Value::Null);
         if !limits_allow(&limits, cause, n.ms) {
             continue;
         }

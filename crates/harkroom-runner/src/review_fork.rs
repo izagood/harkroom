@@ -434,6 +434,10 @@ fn default_read_tool_names(
 pub trait ForkChild: Send {
     /// stdout 을 한 번 넘긴다.
     fn take_stdout(&mut self) -> Option<Box<dyn Read + Send>>;
+    /// stderr 를 한 번 넘긴다. 받지 않는 자식(기본)은 `None`.
+    fn take_stderr(&mut self) -> Option<Box<dyn Read + Send>> {
+        None
+    }
     /// 프롬프트를 stdin 에 쓰고 닫는다.
     fn feed_stdin(&mut self, text: &str) -> io::Result<()>;
     /// 끝났으면 `Some(종료 코드)`(신호로 죽었으면 `Some(None)`), 아직이면 `None`.

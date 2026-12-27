@@ -152,7 +152,8 @@ async fn decide(
         Ok(_) => return Ok(Err(Closed::Broken)),
         Err(c) => return Ok(Err(c)),
     }
-    let Some((line, named)) = consume_line_on(&mut tx, &mandate, agent, action, now_ms).await?
+    let Some((line, named)) =
+        consume_line_on(&mut tx, &mandate, agent, lease, action, now_ms).await?
     else {
         return Ok(Err(Closed::NoLine));
     };

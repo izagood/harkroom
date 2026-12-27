@@ -951,6 +951,18 @@ async fn main() {
         }
         None => None,
     };
+    // 키 줄을 쓸 기기 적기(migration 298) — 권한이 없으면 이 기록만 꺼지고 키 넣기는 그대로 돈다.
+    if let Some(w) = &exec_credential {
+        use harkroom_server::core::exec_line_device as d;
+        match write::missing_in(w, d::LINE_DEVICE_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => d::enable(),
+            Ok(m) => eprintln!("front: exec line device off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: exec line device off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // AG2 — 새 에이전트에 「기기 로그인」 줄 + 「설정함」 표지를 만들 때 같이 넣는다. 자격 줄 권한이 다 있을 때만.
     if exec_credential.is_some() {
         harkroom_server::core::exec_credential::enable_create_seed();

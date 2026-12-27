@@ -330,8 +330,18 @@ fn block(
     log: &dyn Fn(&str),
 ) -> RunnerLinkResponse {
     if logged.lock().insert(runner_id.to_string()) {
+        // 러너를 다시 띄워 풀리는 것은 `lane_pending` 뿐이다.
+        let why = match code {
+            "lane_pending" => {
+                "러너 모드가 설정·실행 조합과 다르거나 아직 판정하지 못했다. 러너가 다시 뜨면 풀린다"
+            }
+            "unavailable" => "서버에 실행 자격을 묻지 못했다. 다음 요청 때 다시 묻는다",
+            _ => {
+                "이 기기에서 쓸 실행 자격이 없다. 에이전트의 구독·키 설정을 고쳐야 풀린다(러너를 다시 띄워도 그대로다)"
+            }
+        };
         log(&format!(
-            "API 키 연결: agent={agent_id} 새 턴을 막는다({code}) — 러너 모드가 설정·실행 조합과 다르거나 판정하지 못했다. 러너가 다시 뜨면 풀린다"
+            "실행 자격: agent={agent_id} 새 턴을 막는다({code}) — {why}"
         ));
     }
     refuse(req, 409, code)

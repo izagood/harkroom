@@ -378,3 +378,89 @@ async fn key_entry_builds_the_whole_line_in_one_transaction() {
     .unwrap();
     assert_eq!(second.harness, "codex");
 }
+
+async fn device(pool: &PgPool, name: &str, owner: &str, revoked: bool) -> String {
+    one(
+        pool,
+        "insert into operator (name, token_hash, owner_account_id, revoked_at) \
+         values ($1, 'hash-' || $1, $2::uuid, case when $3 = 'yes' then now() end) returning id::text",
+        &[name, owner, if revoked { "yes" } else { "no" }],
+    )
+    .await
+}
+
+const DEVICES: &str = "select coalesce(string_agg(operator_id::text, ',' order by operator_id::text), '') \
+      from agent_exec_credential_device where agent_id = $1::uuid and credential_id = $2::uuid";
+
+/// 키를 넣은 컴퓨터가 줄과 함께 적히고, 부여는 전과 같다. 내 산 기기가 아니면 키도 남지 않는다.
+#[tokio::test]
+async fn the_entering_device_is_recorded_with_the_line() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let owner = human(&pool, "kd-owner").await;
+    let other = human(&pool, "kd-other").await;
+    let bot = agent(&pool, "kd-bot", &owner, "claude-code").await;
+    let me = person(&owner, "member");
+    let mine = device(&pool, "kd-mine", &owner, false).await;
+    let revoked = device(&pool, "kd-revoked", &owner, true).await;
+    let theirs = device(&pool, "kd-theirs", &other, false).await;
+    let body = |id: &str| json!({"provider": "anthropic", "value": "k", "operatorId": id});
+
+    // 꺼져 있으면(권한 없음) 기기를 실어도 키는 들어가고 기록만 없다.
+    let (off, _) = enter(&pool, &me, &bot, body(&mine)).await.unwrap();
+    assert_eq!(one(&pool, DEVICES, &[&bot, &off.credential_id]).await, "");
+
+    harkroom_server::core::exec_line_device::enable();
+    let (done, secret_id) = enter(&pool, &me, &bot, body(&mine)).await.unwrap();
+    assert_eq!(
+        one(&pool, DEVICES, &[&bot, &done.credential_id]).await,
+        mine
+    );
+    // 부여는 기기를 고르지 않은 그대로다 — 이 기록은 키가 쓰이는 기기를 바꾸지 않는다.
+    assert_eq!(
+        count(
+            &pool,
+            "select count(*) from secret_grant where secret_id = $1::uuid and agent_id = $2::uuid \
+               and operator_id is null and suspended_at is null",
+            &[&secret_id, &bot],
+        )
+        .await,
+        1
+    );
+    // 기기를 싣지 않으면 모름으로 남는다.
+    let (plain, _) = enter(
+        &pool,
+        &me,
+        &bot,
+        json!({"provider": "anthropic", "value": "k"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(one(&pool, DEVICES, &[&bot, &plain.credential_id]).await, "");
+
+    let before = count(&pool, TOTALS, &[]).await;
+    for id in [
+        revoked.as_str(),
+        theirs.as_str(),
+        "00000000-0000-4000-8000-0000000000aa",
+        "not-an-id",
+    ] {
+        assert!(matches!(
+            enter(&pool, &me, &bot, body(id)).await,
+            Err(ke::EnterError::Combo(ComboError::Invalid("operatorId")))
+        ));
+    }
+    assert_eq!(count(&pool, TOTALS, &[]).await, before);
+
+    // 목록에서 줄을 빼면 기기 기록도 없어진다.
+    run(
+        &pool,
+        "delete from agent_exec_credential where agent_id = $1::uuid and credential_id = $2::uuid",
+        &[&bot, &done.credential_id],
+    )
+    .await;
+    assert_eq!(one(&pool, DEVICES, &[&bot, &done.credential_id]).await, "");
+}

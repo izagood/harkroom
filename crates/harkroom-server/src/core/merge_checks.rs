@@ -1897,6 +1897,7 @@ async fn check_by_mandate(
         pool,
         ledger.as_deref().or(lease.mandate_id.as_deref()),
         agent,
+        &lease.id,
         &merge_action(o),
         now_ms_of(now),
     )
