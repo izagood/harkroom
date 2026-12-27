@@ -102,7 +102,7 @@ impl AssignmentDeps for Fake {
     fn auto_agents(&self) -> Vec<String> {
         lock(&self.auto_ids).clone()
     }
-    fn mcp_config(&self, _d: &AgentDefinition) -> Result<String, Vec<String>> {
+    fn mcp_config(&self, _d: &AgentDefinition) -> Result<String, String> {
         stop_at(&self.mcp_gate);
         Ok("/cfg/mcp.json".into())
     }

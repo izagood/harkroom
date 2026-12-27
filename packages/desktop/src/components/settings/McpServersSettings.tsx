@@ -146,7 +146,7 @@ function LocalCell({ row, entry, collapsed, agentsOn, slotPeers, baseUrl, tailIt
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="min-w-16 text-fg-muted">{defLabel}</span>
             {agentsOn && agentsOn.length > 0
-              ? <span className="text-danger" data-testid={`mcp-cell-missing-on-${row.name}`}>{t('mcpServers.cell.noneOn', { agents: agentsOn.join(' · ') })}</span>
+              ? <span className="text-warning" data-testid={`mcp-cell-missing-on-${row.name}`}><span aria-hidden="true">△ </span>{t('mcpServers.cell.noneOn', { agents: agentsOn.join(' · ') })}</span>
               : <span className="text-fg-subtle">{t('mcpServers.cell.none')}</span>}
           </div>
         </div>
@@ -282,7 +282,7 @@ function RemoteCell({ row, state, agentsOn }: { row: McpServerRow; state: Remote
     if (state.kind === 'unknown') return <span className="text-fg-subtle" data-testid={testid}>{t('mcpServers.remote.unknown')}</span>;
     if (state.kind === 'missing') {
       return agentsOn && agentsOn.length > 0
-        ? <span className="text-danger" data-testid={testid}>{t('mcpServers.remote.missingOn', { agents: agentsOn.join(' · ') })}</span>
+        ? <span className="text-warning" data-testid={testid}><span aria-hidden="true">△ </span>{t('mcpServers.remote.missingOn', { agents: agentsOn.join(' · ') })}</span>
         : <span className="text-fg-subtle" data-testid={testid}>{t('mcpServers.cell.none')}</span>;
     }
     return null;
@@ -404,7 +404,7 @@ export function McpServersSection() {
   /** 「커뮤니티에서 삭제」 — 한 번 묻고(UX ④c), 이 맥의 정의·토큰도 함께 지울지 고른다(기본 끔). */
   const [confirming, setConfirming] = useState<McpServerRow | null>(null);
   // 기본은 끈다 — 이 맥의 정의는 이 맥의 **모든 커뮤니티**가 같이 쓴다. 한 커뮤니티에서 이름을 지운다고
-  // 다른 커뮤니티 에이전트가 쓰던 정의·토큰까지 지우면 그쪽이 mcp_server_missing 으로 멈춘다(security #1453 n3).
+  // 다른 커뮤니티 에이전트가 쓰던 정의·토큰까지 지우면 그쪽이 이 MCP 없이 돌게 된다(security #1453 n3).
   const [alsoLocal, setAlsoLocal] = useState(false);
   const [removing, setRemoving] = useState(false);
   const localEntry = (name: string) => local?.find((d) => d.name === name);

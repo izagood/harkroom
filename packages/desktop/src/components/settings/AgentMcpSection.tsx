@@ -64,7 +64,7 @@ function settled(transport: string | undefined, oauth: boolean | undefined, auth
 const LINK = 'text-fg-muted underline underline-offset-2 hover:text-fg disabled:opacity-50';
 
 /** 글 앞의 표지 — 문제와 모름은 색 말고 모양으로도 갈린다. 화면 낭독기는 뒤의 글만 읽는다. */
-const MARK = { bad: <span aria-hidden="true">✕ </span>, unknown: <span aria-hidden="true">? </span> };
+const MARK = { bad: <span aria-hidden="true">✕ </span>, warn: <span aria-hidden="true">△ </span>, unknown: <span aria-hidden="true">? </span> };
 
 export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
   agent: AgentView;
@@ -164,7 +164,7 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
   const assignedOp = where.kind === 'remote' ? operators?.find((o) => o.id === assignedId) : undefined;
   const remoteState = (n: string) => (assignedOp ? remoteMcpState(assignedOp, n) : { kind: 'unknown' as const });
 
-  /** 켜는 이름에 그 오퍼레이터의 정의가 없을(수 있을) 때 — 켜기는 하되 뜨지 않는다고 말한다(시안 v2 D12). */
+  /** 켜는 이름에 그 오퍼레이터의 정의가 없을(수 있을) 때 — 켜기는 하되 그 MCP만 빼고 돈다고 말한다. */
   const warnFor = (n: string): string | null => {
     if (where.kind === 'here' && definedHere(n) === false) return t('agents.mcp.warnNoDefinitionHere', { name: n });
     if (where.kind === 'remote') {
@@ -259,8 +259,8 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
       if (here === false) {
         return (
           <>
-            <span className={on ? 'text-danger' : 'text-fg-subtle'} data-testid={`agent-mcp-missing-${row.name}`}>
-              {on && MARK.bad}{on ? t('agents.mcp.missingOnHere') : t('agents.mcp.missingHere')}
+            <span className={on ? 'text-warning' : 'text-fg-subtle'} data-testid={`agent-mcp-missing-${row.name}`}>
+              {on && MARK.warn}{on ? t('agents.mcp.missingOnHere') : t('agents.mcp.missingHere')}
             </span>
             {on && link(t('agents.mcp.linkAdd'), row.name, `agent-mcp-link-${row.name}`)}
           </>
@@ -286,8 +286,8 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
       if (st.kind === 'missing') {
         return (
           <>
-            <span className={on ? 'text-danger' : 'text-fg-subtle'} data-testid={`agent-mcp-missing-${row.name}`}>
-              {on && MARK.bad}{on ? t('agents.mcp.missingOnRemote', { host: where.name }) : t('agents.mcp.missingRemote', { host: where.name })}
+            <span className={on ? 'text-warning' : 'text-fg-subtle'} data-testid={`agent-mcp-missing-${row.name}`}>
+              {on && MARK.warn}{on ? t('agents.mcp.missingOnRemote', { host: where.name }) : t('agents.mcp.missingRemote', { host: where.name })}
             </span>
             {on && link(t('agents.mcp.linkView'), row.name, `agent-mcp-link-${row.name}`)}
           </>

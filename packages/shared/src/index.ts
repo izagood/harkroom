@@ -4746,7 +4746,7 @@ export type OperatorMcpAuthSummary = 'none' | 'pending' | 'ok' | 'expired' | 're
 /** 박동의 MCP 한 줄(`OperatorStatus.mcp`). */
 export interface OperatorMcpStatusEntry {
   name: string;
-  /** 이 오퍼레이터에 정의가 있나. false 면 아래 칸은 없다 — 켠 에이전트는 배정이 거절된다(`mcp_server_missing`). */
+  /** 이 오퍼레이터에 정의가 있나. false 면 아래 칸은 없다 — 켠 에이전트는 그 기기에서 이 MCP만 빼고 돈다. */
   defined: boolean;
   /** 정의가 어디서 왔나 — 오퍼레이터의 `mcp-servers.json` 또는 `~/.claude.json`(앱에서 못 고친다). */
   source?: 'operator' | 'claude';
