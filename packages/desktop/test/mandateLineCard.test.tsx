@@ -126,6 +126,14 @@ describe('W4 mandate line card', () => {
       render(<AskCard message={command({ ...approval, filesUnchecked: false }, ME, { warnings: ['reads_file'] })} />);
       expect(document.body.textContent).toContain('파일이 바뀌면 다시 묻는다');
     });
+    it('a chart the approval is not tied to: the line names charts too', () => {
+      const approval = { week: false, noWeek: 'reads_files', runsFileCode: false, byPrincipal: true, filesUnchecked: true, chartUnchecked: true };
+      const { unmount } = render(<AskCard message={command(approval, ME)} />);
+      expect(screen.getByTestId('week-notes').textContent).toContain('파일이나 차트의 내용은 확인하지 않았다 — 승인한 뒤에 파일이나 차트가 바뀌어도 이 승인으로 실행된다');
+      unmount();
+      render(<AskCard message={command(approval, ME, { warnings: ['reads_file'] })} />);
+      expect(screen.getByTestId('week-notes').textContent).toContain('일부 파일이나 차트는 내용을 확인하지 않았다 — 그 파일이나 차트는 승인한 뒤에 바뀌어도 이 승인으로 실행된다');
+    });
     it('approved for 7 days: the head says until when', () => {
       const until = new Date(Date.now() + 6 * 86_400_000);
       render(<AskCard message={command(RUNS, ME, { status: 'granted', grantExpiresAt: until.toISOString() }, { answeredWith: 'approve_exact_7d', answeredBy: ME })} />);
@@ -151,6 +159,15 @@ describe('W4 mandate line card', () => {
         expect(screen.getByTestId('asker-row').textContent).toContain('다른 사람');
         expect(screen.getByTestId('week-notes').textContent).toContain('7일 허락하면');
         expect(screen.getAllByTestId(/^ask-option-/).map((b) => b.dataset.testid)).toEqual(options.map((o) => `ask-option-${o}`));
+      });
+      it('a neutral mirror filled in from the original keeps who asked and the approval notes', async () => {
+        const approval = { week: false, noWeek: 'reads_files', runsFileCode: false, byPrincipal: true, filesUnchecked: true };
+        rootRead.mockResolvedValue({ ...command(approval, 'other', { channelId: 'c-origin', warnings: ['reads_file'] }), id: ROOT, channelId: 'c-origin' });
+        render(<AskCard message={card({ mirror: { rootId: ROOT, neutral: true }, options: ['approve_once', 'approve_turn', 'deny'] })} />);
+        await screen.findByTestId('mandate-line');
+        expect(screen.getByTestId('asker-row').textContent).toContain('다른 사람');
+        expect(screen.getByTestId('week-notes').textContent).toContain('일부 파일은 내용을 확인하지 않았다');
+        expect(document.body.textContent).not.toContain('파일이 바뀌면 다시 묻는다');
       });
       it('someone who cannot decide does not see who asked', () => {
         useActiveStore.getState().set({ me: acc('other', 'carol') });
