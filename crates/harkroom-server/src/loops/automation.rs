@@ -470,6 +470,7 @@ pub async fn deliver_one(
         return unsupported(tx, &id, "no_message_id").await;
     };
     finish(&mut tx, &id, "sent", None, Some(&msg)).await?;
+    crate::core::automation_work::note(&mut tx, &id, &msg, &body, &channel).await;
     sqlx::query("update automation set consecutive_failures = 0 where id = $1::uuid")
         .bind(&automation_id)
         .execute(&mut *tx)

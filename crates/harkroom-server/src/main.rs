@@ -8403,6 +8403,19 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
     match write::missing_in(&pool, &auto_privs, seqs).await {
         Ok(m) if m.is_empty() => {
             let implicit_ok = matches!(write::missing_in(&pool, harkroom_server::core::implicit_delegation::IMPLICIT_DELEGATION_PRIVILEGES, &[]).await, Ok(m) if m.is_empty());
+            use harkroom_server::core::automation_work;
+            match write::missing_in(&pool, automation_work::AUTOMATION_WORK_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => {
+                    automation_work::enable();
+                    eprintln!("front: automation work record on");
+                }
+                Ok(m) => {
+                    eprintln!("front: automation work record off — missing privileges {m:?}")
+                }
+                Err(e) => {
+                    eprintln!("front: automation work record off — privilege check failed: {e}")
+                }
+            }
             eprintln!("front: loop automation on");
             harkroom_server::loops::automation::spawn(gate.clone(), pool.clone(), implicit_ok);
         }

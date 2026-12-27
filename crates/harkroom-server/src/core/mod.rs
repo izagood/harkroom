@@ -66,6 +66,7 @@ pub mod automation_ingress_verify;
 pub mod automation_patch;
 pub mod automation_run_now;
 pub mod automation_time;
+pub mod automation_work;
 pub mod automations_read;
 pub mod automations_write;
 pub mod avatar_read;
