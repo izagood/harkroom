@@ -4131,3 +4131,138 @@ async fn a_push_is_tied_to_who_asked_and_the_root_thread() {
     let r = row(&l5).await;
     assert_eq!((r.0, r.1, r.2), (None, None, None));
 }
+
+/// 머지를 「시킨 일」로 본 기록: 같은 사람이 같은 스레드에서 시킨 일이 올린 head 이거나 그 사람이 저장소와 PR 번호를 적었을 때만 허락이고,
+/// 포크·모르는 출처·다른 head·다른 사람의 push·없는 위임장·멈춘 일은 닫힌다. 자동화 턴은 표지로 갈린다.
+#[tokio::test]
+async fn a_merge_is_also_recorded_as_asked_work() {
+    use harkroom_server::core::merge_asked_shadow::{AskedFacts, compare};
+    let Some(x) = world().await else { return };
+    let ask = async |lease: &str, cause: &str, head_ref: Option<&str>, cross: Option<bool>| {
+        let f = AskedFacts {
+            merge: MergeFacts {
+                agent: x.bot.id.clone(),
+                channel: Some(x.ch.clone()),
+                thread: None,
+                lease: lease.into(),
+                verdict: "no_mandate_line".into(),
+                approval: false,
+                used_line: None,
+                repo: "O/R".into(),
+                pr: Some(7),
+                head: Some(HEAD.into()),
+                gh_user: None,
+            },
+            cause: Some(cause.into()),
+            head_ref: head_ref.map(str::to_owned),
+            cross_repo: cross,
+        };
+        compare(&x.pool, f).await.detail.unwrap()
+    };
+    let pushed = async |lease: &str, branch: &str, sha: &str| {
+        x.run(
+            "insert into work_push(lease_id, agent_account_id, work_id, root_work_id, requester_account_id, root_thread_id, scope, branch, head_sha) \
+             select l.id, l.agent_id, k.id, r.id, r.requester_account_id, r.thread_root_id, 'repo:o/r', $2, $3 \
+               from secret_turn_lease l join auth_work k on k.id = l.auth_work_id join auth_work r on r.id = k.root_id where l.id = $1::uuid",
+            &[lease, branch, sha],
+        )
+        .await;
+    };
+    let same = (Some("feat/x"), Some(false));
+    let old = "b".repeat(40);
+
+    // A 의 첫 일이 다른 head 를, B 의 일이 이 head 를 올렸다.
+    let (head, _, l) = x.started(&x.a, None).await;
+    let d = ask(&l, &head, same.0, same.1).await;
+    assert_eq!(
+        (&d["closed"], &d["branch"]),
+        (&json!("not_ours"), &json!("both_deny"))
+    );
+    pushed(&l, "feat/x", &old).await;
+    x.end(&l).await;
+    let (_, _, lb) = x.started(&x.b, Some(&head)).await;
+    pushed(&lb, "feat/x", HEAD).await;
+    x.end(&lb).await;
+    let (m2, r2, l2) = x.started(&x.a, Some(&head)).await;
+    let d = ask(&l2, &m2, same.0, same.1).await;
+    assert_eq!(
+        (&d["closed"], &d["pushed"], &d["pushedElsewhere"]),
+        (&json!("other_head"), &json!(false), &json!(true))
+    );
+    pushed(&l2, "feat/x", HEAD).await;
+    x.end(&l2).await;
+
+    // 이어서 시킨 새 일에서도 허락이다. 브랜치가 다르거나 포크이거나 출처를 모르면 닫는다.
+    let (m3, r3, l3) = x.started(&x.a, Some(&head)).await;
+    assert_ne!(r2, r3);
+    for (head_ref, cross, closed, pushed) in [
+        (same.0, same.1, Value::Null, json!(true)),
+        (Some("feat/y"), Some(false), json!("not_ours"), json!(false)),
+        (same.0, Some(true), json!("fork"), json!(true)),
+        (None, None, json!("source_unknown"), Value::Null),
+    ] {
+        let d = ask(&l3, &m3, head_ref, cross).await;
+        assert_eq!((&d["closed"], &d["pushed"]), (&closed, &pushed), "{d}");
+        assert_eq!(d["named"], false);
+        assert!(!d.to_string().to_lowercase().contains("o/r"), "{d}");
+    }
+    let d = ask(&l3, &m3, same.0, same.1).await;
+    assert_eq!(
+        (&d["branch"], &d["automation"]),
+        (&json!("new_only"), &json!(false))
+    );
+
+    // 위임장이 7일 쉬었거나 끝났으면 닫지만, 올린 것은 그대로 적는다. 멈춘 일도 닫는다.
+    let mandate = "where root_message_id = $1::uuid and ended_at is null";
+    x.run(&format!("update mandate set last_activity_at = now() - interval '8 days', created_at = now() - interval '9 days' {mandate}"), &[&head]).await;
+    let d = ask(&l3, &m3, same.0, same.1).await;
+    assert_eq!(
+        (&d["closed"], &d["pushed"]),
+        (&json!("mandate_idle"), &json!(true))
+    );
+    x.run(
+        &format!("update mandate set last_activity_at = now() {mandate}"),
+        &[&head],
+    )
+    .await;
+    assert_eq!(ask(&l3, &m3, same.0, same.1).await["closed"], Value::Null);
+    x.run("update auth_work set canceled_at = now(), canceled_by_account_id = $2::uuid, canceled_via = 'turn_stop' where id = $1::uuid", &[&r3, &x.a.0.id]).await;
+    assert_eq!(ask(&l3, &m3, same.0, same.1).await["closed"], "canceled");
+    x.end(&l3).await;
+
+    // 저장소와 PR 번호를 적은 글 — 다른 사람이 적었거나, 나중에 고친 글이면 치지 않는다.
+    let (h2, _, l4) = x.started(&x.a, None).await;
+    x.end(&l4).await;
+    x.say(&x.b, Some(&h2), "@aw-bot o/r#7 merge").await;
+    let (m5, _, l5) = x.started(&x.a, Some(&h2)).await;
+    assert_eq!(
+        ask(&l5, &m5, Some("z"), Some(false)).await["closed"],
+        "not_ours"
+    );
+    let named = x.say(&x.a, Some(&h2), "@aw-bot o/r#7 merge").await;
+    let d = ask(&l5, &m5, Some("z"), Some(false)).await;
+    assert_eq!((&d["closed"], &d["named"]), (&Value::Null, &json!(true)));
+    assert_eq!(ask(&l5, &m5, Some("z"), Some(true)).await["closed"], "fork");
+    x.run(
+        "update message set edited_at = now() where id = $1::uuid",
+        &[&named],
+    )
+    .await;
+    assert_eq!(
+        ask(&l5, &m5, Some("z"), Some(false)).await["closed"],
+        "not_ours"
+    );
+
+    // 일이 없는 자동화 턴.
+    x.run("update message set meta = jsonb_build_object('automation', '{}'::jsonb) where id = $1::uuid", &[&m5]).await;
+    x.run(
+        "update secret_turn_lease set auth_work_id = null where id = $1::uuid",
+        &[&l5],
+    )
+    .await;
+    let d = ask(&l5, &m5, same.0, same.1).await;
+    assert_eq!(
+        (&d["closed"], &d["automation"]),
+        (&json!("no_work"), &json!(true))
+    );
+}

@@ -180,6 +180,7 @@ pub mod mention_calls;
 pub mod mention_fanout;
 pub mod mention_parse;
 pub mod merge_approval_peek;
+pub mod merge_asked_shadow;
 pub mod merge_checks;
 pub mod merge_closed;
 pub mod merge_denial_grant;
