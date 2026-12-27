@@ -412,6 +412,7 @@ async fn the_entering_device_is_recorded_with_the_line() {
     // 꺼져 있으면(권한 없음) 기기를 실어도 키는 들어가고 기록만 없다.
     let (off, _) = enter(&pool, &me, &bot, body(&mine)).await.unwrap();
     assert_eq!(one(&pool, DEVICES, &[&bot, &off.credential_id]).await, "");
+    assert_eq!(off.device, None);
 
     harkroom_server::core::exec_line_device::enable();
     let (done, secret_id) = enter(&pool, &me, &bot, body(&mine)).await.unwrap();
@@ -419,6 +420,7 @@ async fn the_entering_device_is_recorded_with_the_line() {
         one(&pool, DEVICES, &[&bot, &done.credential_id]).await,
         mine
     );
+    assert_eq!(done.device.as_deref(), Some(mine.as_str()));
     // 부여는 기기를 고르지 않은 그대로다 — 이 기록은 키가 쓰이는 기기를 바꾸지 않는다.
     assert_eq!(
         count(
@@ -440,6 +442,7 @@ async fn the_entering_device_is_recorded_with_the_line() {
     .await
     .unwrap();
     assert_eq!(one(&pool, DEVICES, &[&bot, &plain.credential_id]).await, "");
+    assert_eq!(plain.device, None);
 
     let before = count(&pool, TOTALS, &[]).await;
     for id in [

@@ -316,6 +316,8 @@ pub struct Entered {
     pub harness: String,
     /// H7 — 이 넣기로 에이전트 하네스 집합에 새로 든 하네스(있으면 비밀 부여가 정지됐다).
     pub new_harness: Option<String>,
+    /// 이 줄에 적은 기기(오퍼레이터 id) — 안 보냈거나 기록이 꺼졌으면 `None`.
+    pub device: Option<String>,
 }
 
 #[derive(Debug)]
@@ -437,7 +439,7 @@ pub async fn enter(
         .bind(actor)
         .execute(&mut *tx)
         .await?;
-    super::exec_line_device::record_in(
+    let recorded = super::exec_line_device::record_in(
         &mut tx,
         actor,
         agent_id,
@@ -461,6 +463,7 @@ pub async fn enter(
         provider: input.provider,
         harness,
         new_harness,
+        device: input.device.filter(|_| recorded.on_line()),
     })
 }
 
@@ -489,7 +492,7 @@ pub async fn load_state(
     }))
 }
 
-/// `POST /exec/agents/{agentId}/keys` — `{ provider | baseUrl, value }` → 201 `{ id }`(자격 줄 id).
+/// `POST /exec/agents/{agentId}/keys` — `{ provider | baseUrl, value }` → 201 `{ id, deviceRecorded }`(자격 줄 id · 보낸 기기를 적었나).
 /// 순서: 사람의 로그인 세션(PAT 아님) → 기기 판정 켜짐 → 속도 제한 → 값 꼴 → 한 tx. 감사에는 줄 id·공급자·하네스만 싣는다(값·주소 없음).
 pub async fn enter_route(
     axum::extract::State(st): axum::extract::State<std::sync::Arc<KeyEnterState>>,
@@ -554,6 +557,7 @@ pub async fn enter_route(
                         "credentialId": done.credential_id,
                         "provider": done.provider.unwrap_or("custom"),
                         "harness": done.harness,
+                        "operatorId": done.device,
                     }),
                 },
             )
@@ -587,7 +591,7 @@ pub async fn enter_route(
             }
             json_ok(
                 StatusCode::CREATED,
-                serde_json::json!({ "id": done.credential_id }),
+                serde_json::json!({ "id": done.credential_id, "deviceRecorded": done.device.is_some() }),
             )
         }
         Err(EnterError::Combo(e)) => fail(e),
