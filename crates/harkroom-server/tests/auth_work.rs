@@ -2746,6 +2746,12 @@ async fn a_mandate_on_anothers_thread_follows_only_its_delegator() {
         &[&x.a.0.id],
     )
     .await;
+    // B 는 부를 수만 있다 — 정할 수도 있으면 B 의 머리 글에 B 가 맡긴 위임장이 먼저 서고, 그것은 빼앗지 않는다.
+    x.run(
+        "update agent_config set user_decide = false where account_id = $1::uuid",
+        &[&x.bot.id],
+    )
+    .await;
     let head = x.say(&x.b, None, "@aw-bot go").await;
     let mut tx = x.pool.begin().await.unwrap();
     let now: String = sqlx::query_scalar("select now()::text")
