@@ -1168,6 +1168,11 @@ pub fn spawn_server_link(
         crate::turn_slots::TurnSlots::process(),
         std::env::var_os("HOME").map(std::path::PathBuf::from),
     );
+    // CPU·스왑 압박 재기 — 「제안 상한」을 로그에만 적는다(판정은 그대로).
+    crate::device_pressure::spawn(
+        crate::turn_slots::TurnSlots::process(),
+        std::env::var_os("HOME").map(std::path::PathBuf::from),
+    );
     // gh 계정 보고(D1, TS community.ts `beatGh`) — 붙을 때·주인 같은 배정이 올 때·박동(30초)마다. 같은 값이면 보내지 않는다.
     let (gh_kick, gh_rx) = std::sync::mpsc::channel::<()>();
     let gh_reporter = std::sync::Arc::new(crate::gh_report::GhReporter::new(gh_ledger));
@@ -1288,6 +1293,7 @@ pub fn spawn_server_link(
             pool_agents,
             account_pools,
             account_pool_sizes,
+            account_pools_complete,
             pool_harnesses,
             ..
         } = &mut hello
@@ -1306,7 +1312,8 @@ pub fn spawn_server_link(
             );
             *hello_pools_sent.lock().unwrap_or_else(|p| p.into_inner()) = Some(report.clone());
             *account_pools = Some(report.0);
-            *account_pool_sizes = Some(report.1);
+            *account_pool_sizes = Some(Box::new(report.1));
+            *account_pools_complete = Some(report.2);
         }
         hello
     });

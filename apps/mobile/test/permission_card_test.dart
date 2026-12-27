@@ -258,6 +258,20 @@ void main() {
     await head('2999-11-09T12:00:00.000Z', '7일 허락함', '명령 실행', 'ko');
   });
 
+  testWidgets('무엇을 칸은 데스크톱과 같은 말이고, 모르는 값은 온 글자 그대로다', (tester) async {
+    for (final (cap, ko, en) in const [
+      ('tool', '명령·도구 쓰기', 'Use a command or tool'),
+      ('merge', 'PR 머지', 'Merge a pull request'),
+      ('bypass', '묻지 않고 실행', 'Run without asking'),
+      ('later', 'later', 'later'),
+    ]) {
+      for (final (lang, text) in [('ko', ko), ('en', en)]) {
+        await tester.pumpWidget(wrap(app, card(permMeta(pr: {'line': {..._line, 'cap': cap}})), lang: lang));
+        expect(find.descendant(of: find.byKey(const Key('perm-cap')), matching: find.text(text)), findsOneWidget, reason: '$cap $lang');
+      }
+    }
+  });
+
   testWidgets('명령 카드의 거울: 시킨 사람은 정할 수 있는 사람에게만', (tester) async {
     Map<String, Object?> m(String owner) => permMeta(
           options: [for (final o in ['approve_once', 'approve_turn', 'approve_exact_7d', 'deny']) {'id': o, 'label': o}],

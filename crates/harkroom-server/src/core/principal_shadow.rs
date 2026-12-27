@@ -1,7 +1,8 @@
 //! 시킨 사람(principal) 잇기 — 임대와 에이전트 글에 새 값을 옆 칸에 적고(마이그레이션 265·276), 스위치가 켜진 갈래는 임대의 값으로 쓴다.
 //!
 //! - 새 값은 임대를 넣기 **앞**에 한 번만 계산한다([`decide`]). 옆 칸에 적는 값과 스위치가 켜졌을 때 임대에 쓰는 값이 같은 계산이다
-//!   ([`effective`]). 스위치가 꺼져 있으면 임대의 값은 골든 `turn_lease_cause` 가 정한 지금 값 그대로다.
+//!   ([`effective`]). 스위치가 꺼져 있으면 임대의 값은 임대 원인 문장([`super::wake_cause::lease_cause`])이 정한 지금 값 그대로다.
+//!   다른 이가 답한 남의 카드로 깬 턴은 그 문장이 스위치와 상관없이 비운다.
 //! - 스위치는 둘이다: [`PRINCIPAL_ASK`](super::switches::PRINCIPAL_ASK) 는 `ask`, [`PRINCIPAL_WAKE`](super::switches::PRINCIPAL_WAKE)
 //!   는 `wake`·`loop`·`followup` 갈래만 바꾼다. 나머지 갈래는 켜도 지금 값이다(다른 이가 답한 남의 카드로 깬 `call` 만 `ask` 스위치로 비운다).
 //! - 켜져 있는데 계산이 실패하면 값을 비운다(모름) — 지금 값으로 떨어지지 않는다.
@@ -101,7 +102,7 @@ fn source_value(m: &str, a: &str) -> String {
 /// 카드(`ask` = 그 글의 `meta.ask`)의 답이 시킨 사람 `value` 를 그대로 잇게 하는가 — 답이 없거나, 답한 이가 그 사람이거나 에이전트의
 /// 소유자 `owner` 일 때만이다. 글로 답해 닫힌 카드(`replied`)는 닫은 이가 답한 이고, 그 뒤 새 카드로 대체됐으면 `repliedBy` 다.
 /// 누가 답했는지 모르면 잇지 않는다([`reply_unknown`] 포함).
-fn answer_carries(ask: &str, value: &str, owner: &str) -> String {
+pub(super) fn answer_carries(ask: &str, value: &str, owner: &str) -> String {
     format!(
         "(case when {} then false \
                when {ask}->>'answeredWith' is null and {ask}->>'answeredBy' is null \

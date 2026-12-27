@@ -15,6 +15,9 @@
 /// `POST /ws-ticket` 이 주는 것은 단기 1회용이다. 재사용하면 서버가 거절한다. 그래서
 /// 재연결은 "소켓을 다시 연다"가 아니라 **"티켓을 다시 받아 소켓을 연다"** 이고, 티켓
 /// 발급이 401/403 이면 그것 자체가 자격증명이 죽었다는 신호다.
+///
+/// 소켓의 4401 은 그 신호가 **아니다.** 서버는 티켓이 낡았거나(30초) 이미 쓰였을 때도 폐기된 세션과 같은 4401 을 보낸다. 폰에서는
+/// 티켓을 받은 직후 앱이 멈췄다가 한참 뒤에 이어지는 일이 흔하다. 그래서 4401 이면 새 티켓을 청하고, 그 답으로 가린다.
 library;
 
 import 'dart:async';
@@ -25,14 +28,14 @@ enum WsDownReason {
   /// 기다리면 낫는다.
   network,
 
-  /// 티켓이 무효거나, 소켓 수명 중에 자격증명이 폐기됐다(close 4401).
+  /// 자격증명이 폐기됐다 — 티켓 발급이 거절됐다.
   credential,
 
   /// 서버의 허용 origin 목록에 없다(close 4403).
   origin,
 }
 
-/// 서버가 핸드셰이크를 거절하거나 소켓을 끊을 때 쓰는 코드. **둘 다 재시도로 안 낫는다.**
+/// 서버가 핸드셰이크를 거절하거나 소켓을 끊을 때 쓰는 코드. 4403 은 재시도로 안 낫는다. 4401 은 새 티켓으로 다시 확인한다.
 const int wsCloseCredential = 4401;
 const int wsCloseOrigin = 4403;
 
@@ -113,6 +116,13 @@ class WsClient {
   bool _closed = false;
   Duration _backoff = initialBackoff;
   WsConnection? _conn;
+  bool _hop = false;
+
+  /// 프레임 하나 받지 못하고 이어서 4401 로 닫힌 수. 첫 번은 바로 다시 붙고, 되풀이되면 백오프를 따른다.
+  int _refused = 0;
+
+  /// 소켓이 서 있나. 티켓을 받거나 붙거나 기다리는 중이면 거짓이다.
+  bool get isOpen => _socketClosed?.isCompleted == false;
   StreamSubscription<String>? _sub;
 
   /// 지금 열린 소켓이 닫히기를 기다리는 자리.
@@ -141,6 +151,8 @@ class WsClient {
       try {
         ticket = await _getTicket();
       } on Object catch (err) {
+        // 버린 시도의 뒤늦은 실패다. 알리면 새로 붙은 소켓이 끊긴 것처럼 보인다.
+        if (_closed) return;
         // 401/403 은 자격증명이 죽었다는 뜻이다 — 백오프를 아무리 해도 살아나지 않는다.
         // `ApiError` 를 import 하지 않고 덕타이핑으로 본다: 이 파일이 HTTP 계층을 알
         // 필요가 없다(`ws.ts` 가 `api.ts` 를 모르는 것과 같은 선).
@@ -157,9 +169,14 @@ class WsClient {
 
       final url = Uri.parse('$_wsBase?ticket=${Uri.encodeQueryComponent(ticket)}');
       try {
+        _hop = false;
         final conn = await _connect(url);
+        if (_closed || _hop) {
+          unawaited(conn.close().catchError((Object _) {}));
+          continue;
+        }
         _conn = conn;
-        _backoff = initialBackoff;
+        if (_refused == 0) _backoff = initialBackoff;
         onOpen?.call();
 
         final done = Completer<void>();
@@ -190,6 +207,10 @@ class WsClient {
         _sub = conn.messages.listen(
           (raw) {
             rx.reset();
+            if (_refused > 0) {
+              _refused = 0;
+              _backoff = initialBackoff;
+            }
             // 비정형 프레임은 **무시한다.** 하나가 깨졌다고 소켓을 끊으면, 서버가 새
             // 이벤트를 하나 더하는 날 옛 앱이 전부 연결을 잃는다.
             try {
@@ -221,8 +242,15 @@ class WsClient {
         _sub = null;
 
         if (_closed) return;
+        if (_hop) {
+          unawaited(conn.close().catchError((Object _) {}));
+          continue;
+        }
         final code = conn.closeCode;
-        if (code == wsCloseCredential) return _giveUp(WsDownReason.credential);
+        if (code == wsCloseCredential && _refused++ == 0) {
+          onDown?.call(WsDownReason.network);
+          continue;
+        }
         if (code == wsCloseOrigin) return _giveUp(WsDownReason.origin);
       } on Object {
         // 연결 자체가 실패했다. 사유를 알 수 없으면 네트워크로 본다.
@@ -244,6 +272,13 @@ class WsClient {
     final conn = _conn;
     if (conn == null) return;
     conn.send(jsonEncode(payload));
+  }
+
+  /// 지금 소켓을 버리고 기다림 없이 새로 연다 — 쓸 길이 바뀌었을 때. 끊김으로 알리지 않는다. 그 사이의 이벤트는 다시 붙은 뒤([onOpen])
+  /// 부르는 쪽이 읽는다. 붙는 중이면 그 소켓을 쓰지 않고 다시 연다.
+  void hop() {
+    _hop = true;
+    if (_socketClosed?.isCompleted == false) _socketClosed!.complete();
   }
 
   Future<void> close() async {

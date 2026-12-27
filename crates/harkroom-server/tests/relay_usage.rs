@@ -569,3 +569,74 @@ async fn answers_carry_what_is_left_of_the_key_today() {
     let (_, b) = e.credential(&l3, "t-3").await;
     assert_eq!(b["error"]["code"], "key_cap", "{b}");
 }
+
+/// 남은 양은 센 값이 적힌 자격 줄에서 읽는다 — 키의 답도 보고의 답도.
+#[tokio::test]
+async fn a_count_and_what_is_left_use_the_same_line() {
+    use harkroom_server::core::{key_budget, lease_pick};
+    // SAFETY: 시험마다 프로세스가 따로이고 아직 다른 스레드가 env 를 읽지 않는다.
+    unsafe { std::env::set_var(key_budget::CAP_ENV, "1000") };
+    let Some(e) = setup().await else { return };
+    key_budget::enable(e.pool.clone(), key_budget::Mode::On);
+    key_budget::enable_relay_sum();
+    lease_pick::enable_lease_pick();
+    // 같은 비밀을 쓰는 둘째 줄.
+    let second = one(
+        &e.pool,
+        "with link as (insert into exec_key_link(name, base_url, secret_id, secret_name, created_by) \
+           values ('ru-2', 'https://llm.example.com/v1', $1::uuid, 'ru-key', $2::uuid) returning id) \
+         insert into exec_credential(name, kind, harnesses, key_link_id) \
+         select 'ru-2', 'key', array['claude-code'], id from link returning id::text",
+        &[&e.secret, &e.owner],
+    )
+    .await;
+    run(
+        &e.pool,
+        "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by) \
+         values ($1::uuid, $2::uuid, false, 1, 1, $3::uuid)",
+        &[&e.bot, &second, &e.owner],
+    )
+    .await;
+    let l = e.lease("t-1", &e.other).await;
+    let ask = async |line: &str| {
+        run(
+            &e.pool,
+            "update secret_turn_lease set credential_id = $2::uuid where id = $1::uuid",
+            &[&l, line],
+        )
+        .await;
+        let (s, b) = e.credential(&l, "t-1").await;
+        assert_eq!((s, &b["credentialId"]), (200, &json!(line)), "{b}");
+        b["relay"]["left"].clone()
+    };
+    let left = async |counter: &str, input: i64| {
+        let (s, b) = e
+            .call(
+                &e.bot,
+                relay_usage::PATH,
+                json!({"rows": [{
+                    "leaseId": l, "secretId": e.secret, "counterId": counter, "requests": 1, "estimated": 0,
+                    "input": input, "output": 0, "cacheRead": 0, "cacheWrite": 0,
+                }]}),
+            )
+            .await;
+        assert_eq!((s, &b["received"]), (200, &json!([true])), "{b}");
+        b["left"][0].clone()
+    };
+    assert_eq!(ask(&e.line).await, 1000);
+    assert_eq!(left(COUNTER, 400).await, 600);
+
+    let after = ask(&second).await;
+    assert_eq!(left(COUNTER, 500).await, 500);
+    assert_eq!(after, 600);
+    assert_eq!(left(COUNTER, 1200).await, 0);
+    assert_eq!(ask(&second).await, 0);
+    // 새 셈 번호는 지금 줄에 적히고 그 줄에서 읽는다.
+    assert_eq!(left(AGAIN, 100).await, 900);
+
+    // 날이 바뀌면 그날 센 값도 지금 줄에 적힌다.
+    run(&e.pool, "update model_relay_usage set day = day - 1", &[]).await;
+    assert_eq!(ask(&second).await, 1000);
+    assert_eq!(left(COUNTER, 1250).await, 950);
+    assert_eq!(ask(&second).await, 950);
+}

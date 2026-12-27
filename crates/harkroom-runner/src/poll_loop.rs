@@ -23,6 +23,35 @@ pub const IDLE_ADMIT_SLEEP_MS: u64 = 5_000;
 /// 이관 보류의 백스톱. 오퍼레이터의 `handover.released` 가 영영 안 올 때만 쓰인다(턴 예산과 같은 30분).
 pub const HANDOVER_HOLD_MS: i64 = 30 * 60_000;
 
+/// 「이 기기에는 배정이 없다」(403)가 이만큼 이어질 때만 물러난다. 물러나면 도는 턴도 끊기므로 한 번의 답으로 정하지 않는다.
+///
+/// - 서버가 배정을 읽지 못하고 403 으로 답한 실측 구간이 길게는 90초쯤이었다 — 그보다 길게 잡는다.
+/// - 사람이 기기를 빼면 오퍼레이터가 `unassign` 을 받아 SIGTERM 을 보내고 도는 턴을 10분까지 기다린다. 이 판정은 그 통지를
+///   놓쳤을 때의 뒷문이라, 그 10분보다 짧으면 된다. 기다리는 동안에도 서버는 이 러너의 요청을 모두 거절한다.
+/// - 폐기된 토큰은 401 이라 여기 오지 않는다(바로 물러난다).
+pub const NOT_ASSIGNED_GRACE: Duration = Duration::from_secs(120);
+/// 물러나기 전에 받아야 하는 403 의 수 — 사이에 다른 오류가 길게 끼어도 두 번의 답으로 정하지 않는다.
+pub const NOT_ASSIGNED_MIN: u32 = 3;
+
+/// 이어진 403(정상 폴이 한 번이라도 되면 처음부터 다시 센다). 다른 오류는 세지도 지우지도 않는다 — 배정에 대한 답이 아니다.
+#[derive(Debug, Default)]
+struct Refusals {
+    first: Option<std::time::Instant>,
+    count: u32,
+}
+
+impl Refusals {
+    /// 이 오류를 물러남 판정에 넘겨도 되는가. 403 은 [`NOT_ASSIGNED_GRACE`]·[`NOT_ASSIGNED_MIN`] 을 채워야 한다.
+    fn settled(&mut self, e: &HarkroomError, grace: Duration, now: std::time::Instant) -> bool {
+        if e.status != Some(403) {
+            return true;
+        }
+        let first = *self.first.get_or_insert(now);
+        self.count = self.count.saturating_add(1);
+        self.count >= NOT_ASSIGNED_MIN && now.saturating_duration_since(first) >= grace
+    }
+}
+
 /// 정본 `stopRequestedForRunner`(#129) — 내 기동 시각보다 **나중에** 온 요청만 나를 향한 것이다.
 /// 파싱할 수 없는 값은 요청으로 보지 않는다(종료는 되돌리는 데 사람 손이 필요하다).
 /// `…Z` 꼴과 `±HH:MM` 꼴을 읽는다 — 서버는 `toISOString`(`…Z`)으로 쓰지만, 꼴이 바뀌어 못 읽으면 러너가 종료
@@ -357,6 +386,8 @@ pub struct PollLoop {
     /// 「작업 하나」 러너(I1b, 풀 에이전트)일 때만 있다 — 루프 밖의 바쁨(열린 터미널·중계 세션)을 묻는다.
     /// 없으면(기본) 빈 폴에도 끝나지 않는다.
     one_job_busy: Option<BusyFn>,
+    /// [`NOT_ASSIGNED_GRACE`] — 시험만 줄인다.
+    refusal_grace: Duration,
 }
 
 /// 루프 밖에서 본 「아직 할 일이 있다」.
@@ -373,6 +404,7 @@ impl PollLoop {
             directory: Mutex::new(None),
             born: std::time::Instant::now(),
             one_job_busy: None,
+            refusal_grace: NOT_ASSIGNED_GRACE,
         }
     }
 
@@ -515,10 +547,12 @@ impl PollLoop {
     /// 루프를 돌고, 멈추면 물러나는 순서를 밟는다(알림 → drain).
     pub fn run(&self, src: &dyn PollSource, sched: &dyn Scheduler, hooks: &LoopHooks<'_>) {
         let mut backoff = POLL_BACKOFF_START_MS;
+        let mut refusals = Refusals::default();
         while self.running() {
             match self.turn_once(src, sched, hooks) {
                 Ok(wait) => {
                     backoff = POLL_BACKOFF_START_MS;
+                    refusals = Refusals::default();
                     if wait > 0 {
                         self.rest(wait);
                     } else {
@@ -528,7 +562,15 @@ impl PollLoop {
                 }
                 Err(e) => {
                     // 자격증명 실패는 여기서 먼저 거른다 — PAT 회전 때 옛 러너의 401 은 거의 늘 이 롱폴로 온다.
-                    (hooks.exit_if_unrecoverable)(&e);
+                    // 403 은 이어질 때만 넘긴다 — 그 사이 도는 턴은 그대로 둔다.
+                    if refusals.settled(&e, self.refusal_grace, std::time::Instant::now()) {
+                        (hooks.exit_if_unrecoverable)(&e);
+                    } else {
+                        eprintln!(
+                            "[main] 서버가 배정이 없다고 답했다(403, {}번째) — 도는 턴은 두고 다시 확인한다",
+                            refusals.count
+                        );
+                    }
                     eprintln!("poll 루프 오류, 재접속: {}", e.message);
                     src.reset();
                     self.sleep.sleep(backoff);

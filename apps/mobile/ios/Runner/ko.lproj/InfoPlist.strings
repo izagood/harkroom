@@ -2,3 +2,5 @@
 "NSPhotoLibraryUsageDescription" = "메시지에 사진을 붙이려면 사진 보관함에 접근해야 한다.";
 /* 카메라 권한을 묻는 글(한국어 기기). */
 "NSCameraUsageDescription" = "메시지에 붙일 사진을 찍으려면 카메라를 써야 한다.";
+/* 로컬 네트워크 권한을 묻는 글(한국어 기기). */
+"NSLocalNetworkUsageDescription" = "폰이 서버와 같은 네트워크에 있을 때 더 빠르게 연결한다. 허용하지 않아도 인터넷으로 계속 쓸 수 있다.";

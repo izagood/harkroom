@@ -229,6 +229,7 @@ pub mod p1 {
     #[serde(rename_all = "snake_case")]
     pub enum RejectReason {
         UnknownRunner,
+        TooManySockets,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -407,12 +408,21 @@ pub mod p2 {
             account_pools: Option<std::collections::BTreeMap<String, Vec<String>>>,
             /// 풀마다의 크기(X2) — 하네스 → 풀 이름 → 계정 수·로그인 흔적 있는 계정 수. 이름은 `accountPools` 에 있는 것만 싣는다.
             /// 서버는 이 수를 그대로 믿지 않고 자른다. 옛 오퍼레이터는 싣지 않고, 옛 서버는 모르는 칸을 버린다.
+            /// `Box` 는 이 프레임만 커지지 않게 하려는 것이고 JSON 모양은 같다.
             #[serde(
                 default,
                 rename = "accountPoolSizes",
                 skip_serializing_if = "Option::is_none"
             )]
-            account_pool_sizes: Option<AccountPoolSizes>,
+            account_pool_sizes: Option<Box<AccountPoolSizes>>,
+            /// `accountPools` 를 **끝까지 읽은** 하네스(서버 하네스 이름). 여기 든 하네스에서만 「목록에 없음」이 「이 기기에 없음」이다.
+            /// 못 읽었거나 상한에서 잘린 하네스는 싣지 않는다 — 빠진 이름은 모르는 것이다. 옛 오퍼레이터는 칸 자체를 싣지 않는다.
+            #[serde(
+                default,
+                rename = "accountPoolsComplete",
+                skip_serializing_if = "Option::is_none"
+            )]
+            account_pools_complete: Option<Vec<String>>,
             /// 이 기기의 러너가 **턴마다 풀 계정을 바꿔 가며** 돌릴 줄 아는 하네스(서버 하네스 이름, C1b). 서버는 여기 든 하네스의
             /// 풀 줄만 이 기기에 「있음」으로 친다(C2) — 옛 러너는 codex 풀을 받아도 `active.json` 계정 하나로만 돈다.
             /// 옛 오퍼레이터는 싣지 않고(= claude-code 만), 옛 서버는 모르는 칸을 버린다.
@@ -532,6 +542,9 @@ pub mod p2 {
             /// hello 의 `accountPoolSizes` 와 같다(X2). 옛 오퍼레이터는 싣지 않는다.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             account_pool_sizes: Option<AccountPoolSizes>,
+            /// hello 의 `accountPoolsComplete` 와 같다. 옛 오퍼레이터는 싣지 않는다.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            account_pools_complete: Option<Vec<String>>,
         },
         /// 쥔 임대를 묶어서 민다(I2b). `held` 의 횟수는 잡을 때 받은 값 그대로다. 답은 `work.renewed`.
         #[serde(rename = "work.renew", rename_all = "camelCase")]
@@ -1015,6 +1028,7 @@ mod tests {
             ]
             .into(),
             account_pool_sizes: None,
+            account_pools_complete: None,
         };
         let v = serde_json::to_value(&f).unwrap();
         assert_eq!(
@@ -1046,12 +1060,14 @@ mod tests {
         let f = OperatorToServerFrame::AccountPools {
             account_pools: [("claude-code".to_string(), vec!["team".to_string()])].into(),
             account_pool_sizes: Some(sizes),
+            account_pools_complete: Some(vec!["claude-code".into()]),
         };
         let v = serde_json::to_value(&f).unwrap();
         assert_eq!(
             v["accountPoolSizes"],
             json!({"claude-code": {"team": {"accounts": 3, "usable": 2}}})
         );
+        assert_eq!(v["accountPoolsComplete"], json!(["claude-code"]));
         assert_eq!(
             serde_json::from_value::<OperatorToServerFrame>(v).unwrap(),
             f
@@ -1062,6 +1078,7 @@ mod tests {
             serde_json::from_value::<OperatorToServerFrame>(old).unwrap(),
             OperatorToServerFrame::AccountPools {
                 account_pool_sizes: None,
+                account_pools_complete: None,
                 ..
             }
         ));

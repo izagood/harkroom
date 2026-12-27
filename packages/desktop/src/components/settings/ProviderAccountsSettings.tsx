@@ -63,7 +63,19 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
   const [panel, setPanel] = useState<Panel>(null);
   const [filter, setFilter] = useState<string | null>(null);
   const [added, setAdded] = useState<KeyAdded | null>(null);
-  const open = (next: Panel) => { setAdded(null); setPanel(next); };
+  // 지우기를 보낸 키 — 다시 읽은 목록에 없으면 지워진 것이다. 줄이 말없이 사라지지 않게 목록 위에 적고 포커스를 거기로 옮긴다.
+  const deleting = useRef<{ id: string; title: string } | null>(null);
+  const [deleted, setDeleted] = useState<string | null>(null);
+  const deletedRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    const d = deleting.current;
+    if (!d || keys.kind !== 'ready' || keys.keys.some((k) => k.id === d.id)) return;
+    deleting.current = null;
+    setAdded(null);
+    setDeleted(d.title);
+  }, [keys]);
+  useEffect(() => { if (deleted !== null) deletedRef.current?.focus(); }, [deleted]);
+  const open = (next: Panel) => { setAdded(null); setDeleted(null); setPanel(next); };
 
   // 이 기기의 목록을 읽기 전·못 읽었을 때는 「다른 기기에만 있다」고 말할 수 없다.
   const remote = (devices.rows ?? []).filter((row) => {
@@ -154,7 +166,15 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
       {keys.kind === 'loading' && <Skeleton label={t('aiKeys.loading')} rows={1} />}
       {keys.kind === 'error' && <LoadError testId="ai-keys-error" title={t('aiKeys.loadFailed')} note={t('aiConn.loadFailedNote')} onRetry={() => void reloadKeys()} />}
       {keys.kind === 'old' && <p className="mb-4 break-keep text-meta text-fg-muted" data-testid="ai-keys-old">{t('aiKeys.oldServer')}</p>}
-      {keyRows.length > 0 && shows(KEYS) && <KeyLines keys={keyRows} onChanged={reloadKeys} />}
+      {deleted !== null && (
+        <p ref={deletedRef} tabIndex={-1} role="status" data-testid="ai-key-deleted" className="mb-4 outline-none [overflow-wrap:anywhere]">
+          <Mark kind="ok">{t('aiKeys.delete.done', { name: deleted })}</Mark>
+        </p>
+      )}
+      {keyRows.length > 0 && shows(KEYS) && <KeyLines keys={keyRows} onChanged={reloadKeys} onDeleting={(id, title) => {
+        if (title === null) { if (deleting.current?.id === id) deleting.current = null; return; }
+        setDeleted(null); deleting.current = { id, title };
+      }} />}
       {openCodeInfo && only === null && <OpenCodeAccountsCard />}
 
       {empty && (

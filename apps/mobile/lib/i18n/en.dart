@@ -453,6 +453,12 @@ class StringsEn implements Strings {
   String get permStateWeekEnded => '7-day allowance ended';
   @override
   String get permCapCommand => 'Run a command';
+  @override
+  String get permCapTool => 'Use a command or tool';
+  @override
+  String get permCapMerge => 'Merge a pull request';
+  @override
+  String get permCapBypass => 'Run without asking';
 
   @override
   String permResultOnce(String who) => '$who allowed it once';
@@ -2227,6 +2233,7 @@ class StringsEn implements Strings {
         'system.merge.queuedCiOverrideGrew': '📥 {repo}#{number} added to the merge queue · head {head} · permission: {granterId} · CI-failure override · ignored: {checks} (more than when approved) (wrapper report)',
         'system.merge.failed': '⛔ {repo}#{number} merge failed · head {head} (wrapper report)',
         'system.merge.denied': '⛔ {repo}#{number} merge denied · head {head} · {code} (wrapper check)',
+        'system.merge.deniedAutomation': "⛔ {repo}#{number} merge denied · head {head} · {code} (wrapper check) · Work that follows an automation post can only merge with [Just this once]. To continue, ask in a new channel post",
         'system.apiCall.done': '🔌 {connector} {method} {path} · {status} (wrapper report)',
         'system.apiCall.doneGranted': '🔌 {connector} {method} {path} · {status} · permission: {granterId} (wrapper report)',
         'system.apiCall.unreachable': '🔌 {connector} {method} {path} · unreachable (wrapper report)',

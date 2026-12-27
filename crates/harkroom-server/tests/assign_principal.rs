@@ -260,6 +260,52 @@ async fn poll_and_lease_read_carry_who_asked() {
         assert_eq!(env.fields(&c).await, (yes(&alice), Some(json!(want))));
     }
 
+    // ⑤-3 다른 에이전트가 세운 카드로 깬 턴 — 스위치도 그림자도 켜지 않았다. 카드에 적힌 시킨 사람은 bob, 이 에이전트의 소유자는 alice 다.
+    // 둘 가운데 하나가 답했거나 답이 없으면 bob, 다른 이가 답했거나 답한 이를 모르면 빈다. 폴의 값과 임대의 값이 같다.
+    let helper = one(
+        &pool,
+        "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text",
+        &["ap_rs_helper"],
+    )
+    .await;
+    let carol = one(&pool, HUMAN, &["ap_rs_carol"]).await;
+    let h = env.post(&alice, "user", "{}", "").await;
+    let by = |who: &str| format!("{{\"ask\":{{\"answeredWith\":\"a\",\"answeredBy\":\"{who}\"}}}}");
+    let closed = |who: &str, why: &str| {
+        format!(
+            "{{\"ask\":{{\"closedAt\":\"2026-01-01T00:00:00Z\",\"closedBy\":\"{who}\",\"closedReason\":\"{why}\"}}}}"
+        )
+    };
+    for (meta, want) in [
+        (by(&bob), Some(&bob)),
+        (by(&alice), Some(&bob)),
+        (by(&carol), None),
+        (closed(&carol, "replied"), None),
+        (closed(&bob, "replied"), Some(&bob)),
+        (closed(&carol, "declined"), Some(&bob)),
+        ("{\"ask\":{\"answeredWith\":\"a\"}}".to_owned(), None),
+        ("{\"ask\":{}}".to_owned(), Some(&bob)),
+        ("{}".to_owned(), Some(&bob)),
+    ] {
+        let m = env.post(&helper, "user", &meta, &h).await;
+        exec(
+            &pool,
+            "update message set principal_account_id = $2::uuid where id = $1::uuid",
+            &[&m, &bob],
+        )
+        .await;
+        env.wake(&m, "mention").await;
+        let value = Some(want.map_or(Value::Null, |w| json!(w)));
+        assert_eq!(env.fields(&m).await.0, value, "{meta}");
+        let l = env.lease(&m).await;
+        let read = read_lease(&pool, &l.lease_id, &l.token, now)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.principal_account_id.as_ref(), want, "{meta}");
+        env.finish(&m).await;
+    }
+
     // ⑥ 두 물음을 못 읽어도(표가 없어짐) 폴은 답하고, 못 읽은 칸은 싣지 않는다.
     exec(
         &pool,

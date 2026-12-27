@@ -1369,7 +1369,7 @@ struct RequestHook<'a> {
     /// `(에이전트, 원인 글, 지금, 오퍼레이터)` — 있으면 같은 tx 에서 요청을 그 턴 임대에 묶는다([`BIND_TURN_SQL`]).
     bind_turn: Option<(&'a str, &'a str, &'a str, &'a str)>,
     /// `(에이전트, 원인 글, 오퍼레이터)` — 도구 허가를 시킨 사람별로 가를 때만. 그 턴의 임대에서 시킨 사람을 읽어 요청 줄에 적는다
-    /// ([`crate::core::grant_key::STAMP_REQUEST_SQL`]).
+    /// ([`crate::core::grant_key::stamp_request_sql`]).
     principal_of: Option<(&'a str, &'a str, Option<&'a str>)>,
     request_id: std::sync::OnceLock<String>,
     /// 이 tx 에서 대체한 옛 요청에 카드가 붙어 있었나 — 커밋 뒤 [`close_superseded_cards`] 를 부를지.
@@ -1412,7 +1412,7 @@ impl crate::core::msg_post::BeforeCommit for RequestHook<'_> {
                     .await?;
             }
             if let Some((agent, cause, operator)) = self.principal_of {
-                sqlx::query(crate::core::grant_key::STAMP_REQUEST_SQL)
+                sqlx::query(crate::core::grant_key::stamp_request_sql())
                     .bind(&request_id)
                     .bind(agent)
                     .bind(cause)

@@ -5,7 +5,7 @@
 //! - 인계 칸·최근 창: 「참고」로 싣고 쓴 턴의 시킨 사람을 같이 적는다.
 //! - 스레드 메모·작업 사실: 다른 사람 일의 것은 뺀다. 메모는 (에이전트, 스레드, 시킨 사람)마다 따로 둔다.
 //! - 쓰기: 다른 사람의 장부 줄·요지판 줄·인계 칸은 덮거나 뒤집지 못한다 — 소유자의 턴도 같다(한 스레드에 소유자가 다른 에이전트가 있을 수 있다).
-//! - 시킨 사람을 모르는 턴: 읽기는 예전 그대로, 쓰기는 소유자 쪽 것을 덮지 않고 따로 둔다.
+//! - 시킨 사람을 모르는 턴: 읽기는 예전 그대로, 쓰기는 제 표지([`UNKNOWN`])가 달린 것만 고치고 나머지는 덮지 않는다.
 //!
 //! 시킨 사람은 서버가 원인 글에서 정한다([`side`]) — 부르는 쪽이 준 이름은 받지 않는다. 읽지 못하면 오류이고, 부르는 쪽은 닫는다.
 use super::principal_read::{Asker, Unknown, asker};
@@ -65,9 +65,8 @@ impl Side {
             // 주체가 적히지 않은 옛 줄은 소유자의 턴이 고친다.
             Side::Owner(_) => principal.is_none() || self.same(principal),
             Side::Others(_) => self.same(principal),
-            Side::Unknown(owner) => {
-                principal.is_some() && owner.is_some() && principal != owner.as_deref()
-            }
+            // 제 표지([`UNKNOWN`])가 달린 줄은 부르는 쪽이 따로 연다.
+            Side::Unknown(_) => false,
         }
     }
 
@@ -372,8 +371,13 @@ mod tests {
         assert!(a.may_replace(Some("a")) && a.may_replace(None) && !a.may_replace(Some("b")));
         assert!(!others(&["b"]).may_replace(Some("a")) && others(&["b"]).may_replace(Some("b")));
         let u = Side::Unknown(Some("a".into()));
-        assert!(!u.may_replace(Some("a")) && !u.may_replace(None) && u.may_replace(Some("b")));
-        assert!(!Side::Unknown(None).may_replace(Some("b")));
+        for s in [u, Side::Unknown(None)] {
+            assert!(
+                [None, Some("a"), Some("b")]
+                    .iter()
+                    .all(|p| !s.may_replace(*p))
+            );
+        }
     }
 
     #[test]

@@ -46,6 +46,33 @@ pub const BARE_SWAPS: &[(&str, &str)] = &[(
     "from wake where state <> 'canceled' and",
 )];
 
+/// 임대 원인 문장에서 에이전트 글의 시킨 사람을 읽는 갈래 — [`lease_cause`] 가 이 앞에 카드 갈래를 끼운다.
+const AGENT_POST_ARM: &str = "when a.kind = 'agent' then m.principal_account_id";
+
+/// 다른 에이전트가 세운 카드로 깬 턴의 갈래 — 답한 이가 적을 사람(카드에 적힌 시킨 사람)도 이 에이전트의 소유자도 아니거나 누구인지
+/// 모르면 비운다. 답이 없는 카드는 그대로다. 내가 세운 카드는 이보다 앞 갈래가 정한다.
+fn card_arm() -> String {
+    let carries = super::principal_shadow::answer_carries(
+        "m.meta->'ask'",
+        "m.principal_account_id",
+        "(select oc.owner_account_id from agent_config oc where oc.account_id = i.account_id)",
+    );
+    format!("when a.kind = 'agent' and m.meta ? 'ask' and not {carries} then null\n  ")
+}
+
+/// 임대 원인 문장 — 골든을 깨움 행으로 옮기고([`LEASE_CAUSE_SWAPS`]) 카드 갈래([`card_arm`])를 끼운다. 임대 발급과 일 배정이 같이 쓴다.
+/// 카드 판정이 이 문장 안에 있어서 스위치·권한과 상관없이 늘 걸리고, 못 읽으면 문장 전체가 실패해 값이 적히지 않는다.
+pub fn lease_cause(golden: &str) -> String {
+    let out = swap(golden, LEASE_CAUSE_SWAPS);
+    let n = out.matches(AGENT_POST_ARM).count();
+    assert!(n == 1, "wake_cause: the agent post arm appears {n} times");
+    out.replacen(
+        AGENT_POST_ARM,
+        &format!("{}{AGENT_POST_ARM}", card_arm()),
+        1,
+    )
+}
+
 /// `sql` 의 낱말을 바꾼다. 바꿀 낱말이 정확히 한 번 나오지 않으면 멈춘다 — 골든이 바뀌었는데 반만 옮겨진 문장을 돌리지 않으려는 것이다.
 pub fn swap(sql: &str, swaps: &[(&str, &str)]) -> String {
     let mut out = sql.to_string();
@@ -96,6 +123,23 @@ mod tests {
             );
             assert!(!new.contains("work_id"), "{key}");
         }
+    }
+
+    /// 임대 원인 문장은 옮긴 골든에 카드 갈래 하나만 더한 것이고, 그 갈래는 내 카드 갈래 뒤·에이전트 글 갈래 바로 앞이다.
+    #[test]
+    fn lease_cause_only_adds_the_card_arm() {
+        let g = golden("turn_lease_cause");
+        let new = lease_cause(&g);
+        let arm = card_arm();
+        assert_eq!(new.matches(&arm).count(), 1);
+        assert_eq!(new.replacen(&arm, "", 1), swap(&g, LEASE_CAUSE_SWAPS));
+        let own = new
+            .find("when m.meta ? 'ask' and m.author_id = i.account_id")
+            .unwrap();
+        assert!(own < new.find(&arm).unwrap());
+        assert!(new.contains(&format!("{arm}{AGENT_POST_ARM}")));
+        // 새 자리표를 쓰지 않는다 — 발급과 일 배정이 자리표를 저마다 바꿔 끼운다.
+        assert!(!arm.contains('$'));
     }
 
     #[test]

@@ -71,6 +71,8 @@
 	<false/>
 	<key>NSCameraUsageDescription</key>
 	<string>Harkroom uses the camera so you can take a photo and attach it to a message.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Harkroom connects faster when your phone is on the same network as your server. If you decline, it keeps working over the internet.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Harkroom needs access to your photos so you can attach them to a message.</string>
 </dict>
