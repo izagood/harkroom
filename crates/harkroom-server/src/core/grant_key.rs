@@ -4,7 +4,7 @@
 //! 읽지도 쓰지도 않는다 — 같은 규칙이 두 줄이어도(켰다가 끈 뒤) 어느 줄로든 통한다. 위치가 적힌 줄은 꺼져 있어도 맞지 않는다([`anywhere`]).
 //!
 //! 켜면:
-//! - 도구 허가 요청을 낼 때 그 턴을 시킨 사람을 요청 줄에 적고([`STAMP_REQUEST_SQL`]), 승인하면 허가 줄로 옮긴다.
+//! - 도구 허가 요청을 낼 때 그 턴을 시킨 사람을 요청 줄에 적고([`stamp_request_sql`]), 승인하면 허가 줄로 옮긴다.
 //! - 턴에 싣는 규칙과 「이미 허가됨」 판정은 그 턴을 시킨 사람의 줄만 본다([`MATCH`]). 시킨 사람을 모르는 턴에는 맞는 줄이 없고,
 //!   시킨 사람이 적히지 않은 줄(표지 값)은 아무 턴에도 맞지 않는다.
 //! - 이미 기다리는 요청도 같은 사람의 것만 같은 요청으로 본다([`pending_of_principal`]) — 다른 사람의 카드를 가리키지 않는다.
@@ -98,6 +98,22 @@ const TURN_PRINCIPAL_SQL: &str = "select l.principal_account_id::text from secre
         and l.ended_at is null and l.expires_at > now() \
       order by l.created_at desc limit 1";
 
+/// 일로 보는 판([`super::tool_work_judge`] 이 켜져 있을 때)의 시킨 사람 — 고르는 임대는 [`TURN_PRINCIPAL_SQL`] 과 같고, 값은 그 임대에 적힌
+/// 일을 시킨 사람이다. 일이 없거나 이 에이전트가 담당이 아니면 비운다(임대의 값으로 채우지 않는다).
+macro_rules! work_asker {
+    ($agent:literal, $cause:literal, $operator:literal, $value:literal) => {
+        concat!(
+            "select ", $value, " from secret_turn_lease l \
+               left join auth_work k on k.id = l.auth_work_id and k.assignee_account_id = l.agent_id \
+              where l.agent_id = ", $agent, "::uuid and l.cause_message_id = ", $cause, "::uuid \
+                and (", $operator, "::uuid is null or l.operator_id = ", $operator, "::uuid) \
+                and l.ended_at is null and l.expires_at > now() \
+              order by l.created_at desc limit 1"
+        )
+    };
+}
+const TURN_ASKER_SQL: &str = work_asker!("$1", "$2", "$3", "k.requester_account_id::text");
+
 /// 임대가 없거나 비어 있으면 `None`(모름).
 pub async fn turn_principal(
     pool: &PgPool,
@@ -106,7 +122,12 @@ pub async fn turn_principal(
     operator: Option<&str>,
 ) -> sqlx::Result<Option<String>> {
     let Some(cause) = cause else { return Ok(None) };
-    Ok(sqlx::query_scalar::<_, Option<String>>(TURN_PRINCIPAL_SQL)
+    let sql = if super::tool_work_judge::on() {
+        TURN_ASKER_SQL
+    } else {
+        TURN_PRINCIPAL_SQL
+    };
+    Ok(sqlx::query_scalar::<_, Option<String>>(sql)
         .bind(agent)
         .bind(cause)
         .bind(operator)
@@ -117,12 +138,28 @@ pub async fn turn_principal(
 
 /// 요청 줄($1)에 시킨 사람을 적는다(요청을 넣는 tx 안). 값은 인자로 받지 않고 그 턴의 임대에서 읽는다 — 고르는 줄은
 /// [`TURN_PRINCIPAL_SQL`] 과 같다. `$2` 에이전트 · `$3` 원인 글 · `$4` 오퍼레이터.
-pub const STAMP_REQUEST_SQL: &str = "update permission_request set principal_account_id = ( \
+const STAMP_REQUEST_SQL: &str = "update permission_request set principal_account_id = ( \
        select l.principal_account_id from secret_turn_lease l \
         where l.agent_id = $2::uuid and l.cause_message_id = $3::uuid and ($4::uuid is null or l.operator_id = $4::uuid) \
           and l.ended_at is null and l.expires_at > now() \
         order by l.created_at desc limit 1) \
      where id = $1::uuid";
+
+/// [`STAMP_REQUEST_SQL`] 의 일로 보는 판 — 값은 [`TURN_ASKER_SQL`] 과 같다.
+const STAMP_ASKER_SQL: &str = concat!(
+    "update permission_request set principal_account_id = (",
+    work_asker!("$2", "$3", "$4", "k.requester_account_id"),
+    ") where id = $1::uuid"
+);
+
+/// 요청 줄에 시킨 사람을 적는 문장 — 읽는 쪽([`turn_principal`])과 같은 판을 고른다.
+pub fn stamp_request_sql() -> &'static str {
+    if super::tool_work_judge::on() {
+        STAMP_ASKER_SQL
+    } else {
+        STAMP_REQUEST_SQL
+    }
+}
 
 /// 카드 meta `permissionRequest` 의 칸 — 이 허가를 낳은 일을 시킨 사람(계정 id). `null` 은 모름, 칸이 없으면 가르지 않는 카드다.
 pub const ASKER_KEY: &str = "askerAccountId";
