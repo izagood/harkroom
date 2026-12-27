@@ -15,7 +15,7 @@
  */
 import type {
   AgentSessionView, OperatorCapabilities, OperatorCredentialState, OperatorMcpAuthSummary, OperatorMcpStatusEntry, OperatorPlatform,
-  OperatorStatus, OperatorUpgradeStage, RunnerCap,
+  OperatorStatus, OperatorUpgradeStage, OperatorWaitReason, RunnerCap,
 } from './index.js';
 
 /** 오퍼레이터가 spawn 마다 만드는 러너 식별자. 데몬의 `incarnationId` 와 같은 것이다 — 이름만 통일한다. */
@@ -241,6 +241,8 @@ export function isMachineDigest(value: unknown): value is string {
 
 const CREDENTIAL_KINDS = new Set(['claude', 'codex', 'mcp', 'gh']);
 const OPERATOR_PLATFORMS = new Set<string>(['darwin', 'linux', 'win32']);
+/** 박동의 `waitReasons` 가 받는 낱말 — 싣는 순서도 이 순서다. `other` 는 맨 뒤다. */
+const WAIT_REASONS: readonly OperatorWaitReason[] = ['cpu', 'memory', 'disk', 'ceiling', 'other'];
 const CREDENTIAL_NAME = /^[a-z0-9][a-z0-9._-]{0,47}$/;
 const CREDENTIAL_STATES = new Set<OperatorCredentialState>(['present', 'expired', 'missing']);
 const MAX_CREDENTIALS = 64;
@@ -281,6 +283,12 @@ export function parseOperatorStatus(value: unknown): OperatorStatus | null {
   }
   const disk = bytes(v.disk);
   if (disk) out.disk = disk;
+  if (Array.isArray(v.waitReasons)) {
+    // 모르는 낱말은 버리지 않고 `other` 로 바꾼다 — 버려서 빈 목록이 되면 「기다리지 않는다」로 읽힌다.
+    const known = new Set<unknown>(WAIT_REASONS);
+    const sent = new Set<unknown>(v.waitReasons.map((r: unknown) => (known.has(r) ? r : 'other')));
+    out.waitReasons = WAIT_REASONS.filter((r) => sent.has(r));
+  }
   if (Array.isArray(v.runners)) {
     const runners: { agentId: string; turns: number }[] = [];
     for (const r of v.runners.slice(0, MAX_STATUS_AGENTS)) {
