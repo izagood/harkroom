@@ -386,7 +386,13 @@ async fn tool_lines_of(
         .bind(mandate)
         .fetch_all(pool)
         .await?;
-    let mut still: HashMap<String, bool> = HashMap::new();
+    // 단계로 정하는 에이전트면 소유자가 아닌 사람이 준 줄은 그 사람이 시킨 턴에만 싣는다.
+    let asker = if super::decide_stage::on(agent) && lines.iter().any(|l| l.4 != owner) {
+        super::grant_key::turn_principal(pool, agent, Some(cause), Some(operator)).await?
+    } else {
+        None
+    };
+    let mut still: HashMap<(String, i16), bool> = HashMap::new();
     let mut out = BTreeSet::new();
     for (cap, scope, limits, agent_ids, granted_by) in lines {
         if cap != "tool" {
@@ -397,23 +403,29 @@ async fn tool_lines_of(
         {
             continue;
         }
+        let limits: Value = limits
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or(Value::Null);
         // C-3: 소유자가 아닌 사람이 준 줄은 그 사람이 지금도 이 채널에서 정할 수 있을 때만.
         if granted_by != owner {
-            let ok = match still.get(&granted_by) {
+            let stage = super::decide_stage::line_stage(&limits);
+            let key = (granted_by, stage);
+            let ok = match still.get(&key) {
                 Some(v) => *v,
                 None => {
                     let mut conn = pool.acquire().await?;
                     let v = may_decide_for_unlocked(
                         &mut conn,
                         agent,
-                        &granted_by,
+                        &key.0,
                         Some(channel),
-                        super::decide_stage::Need::stage(super::decide_stage::STANDING),
+                        super::decide_stage::Need::card(stage, asker.as_deref()),
                     )
                     .await?
                     .ok
                     .is_some();
-                    still.insert(granted_by.clone(), v);
+                    still.insert(key, v);
                     v
                 }
             };
@@ -421,10 +433,6 @@ async fn tool_lines_of(
                 continue;
             }
         }
-        let limits: Value = limits
-            .as_deref()
-            .and_then(|s| serde_json::from_str(s).ok())
-            .unwrap_or(Value::Null);
         if !limits_allow(&limits, cause, n.ms) {
             continue;
         }

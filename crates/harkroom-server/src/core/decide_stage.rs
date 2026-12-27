@@ -101,6 +101,15 @@ pub fn stage_of(option: &str) -> i16 {
     }
 }
 
+/// 위임장의 저장된 도구 줄이 드는 단계 — 한 턴에 묶인 줄([이번 턴만])은 [`ONCE`], 나머지는 [`STANDING`].
+pub fn line_stage(limits: &serde_json::Value) -> i16 {
+    if limits.get("turnCause").is_some() {
+        ONCE
+    } else {
+        STANDING
+    }
+}
+
 /// 요청 `$1` 의 카드를 세운 일의 뿌리를 시킨 사람. 줄이 없으면 모름이다.
 pub const CARD_ASKER_SQL: &str = "select r.requester_account_id::text \
        from permission_request p \
@@ -153,6 +162,10 @@ pub enum Use {
     Principal,
     /// 명령 승인을 쓰기 — `$8` 은 지금 임대.
     Command,
+    /// 임대에 묶인 명령 승인을 그 임대에서 쓰거나 보기.
+    CommandHeld,
+    /// 임대에 묶이지 않은 명령 승인이 이 턴에 통하는지 보기 — `$7` 은 이 턴을 시킨 사람.
+    CommandAsker,
     /// 명령 승인을 보이기 — 통하는지는 쓸 때 다시 본다.
     CommandList,
 }
@@ -170,6 +183,11 @@ impl Use {
                 COMMAND_STAGE,
                 "command_grant.granted_by = (select sl.principal_account_id from secret_turn_lease sl where sl.id = $8::uuid)",
             ),
+            Use::CommandHeld => (
+                COMMAND_STAGE,
+                "command_grant.granted_by = (select sl.principal_account_id from secret_turn_lease sl where sl.id = command_grant.lease_id)",
+            ),
+            Use::CommandAsker => (COMMAND_STAGE, "command_grant.granted_by = $7::uuid"),
             Use::CommandList => (COMMAND_STAGE, "true"),
         }
     }
@@ -321,6 +339,20 @@ mod tests {
     }
 
     #[test]
+    fn only_a_line_for_one_turn_needs_stage_two() {
+        use serde_json::json;
+        assert_eq!(line_stage(&json!({ "turnCause": "m", "until": "x" })), ONCE);
+        for l in [
+            json!({}),
+            json!(null),
+            json!({ "until": "x" }),
+            json!({ "uses": 1 }),
+        ] {
+            assert_eq!(line_stage(&l), STANDING, "{l}");
+        }
+    }
+
+    #[test]
     fn an_unknown_asker_is_nobody() {
         assert!(Need::stage(2).asked_by("a"));
         assert!(Need::card(2, Some("a")).asked_by("a"));
@@ -346,6 +378,12 @@ mod tests {
             assert_eq!(s.matches("agent_use_relation(").count(), 1, "{k}");
             assert_eq!(s.matches('(').count(), s.matches(')').count(), "{k}");
         }
+        // 이번 실행 승인을 더한 문장도 — 더한 조건과 단계 판정이 함께 남는다.
+        let turn = super::super::approval_line::with_turn_grants(frag("grant_match_command"));
+        let s = swap(&turn, Use::Command);
+        assert_eq!(s.matches("tr.grant_mode = 'turn'").count(), 1);
+        assert_eq!(s.matches("agent_use_relation(").count(), 1);
+        assert!(!s.contains("invoke_scope"));
         let chain = swap(super::super::merge_checks::cause_chain_sql(), Use::Cause);
         assert_eq!(chain.matches("agent_use_relation(").count(), 2);
         assert!(!chain.contains("invoke_scope"));

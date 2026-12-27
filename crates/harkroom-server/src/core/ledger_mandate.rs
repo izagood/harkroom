@@ -309,6 +309,7 @@ pub async fn compare(pool: &PgPool, f: &MergeFacts) -> sqlx::Result<Compared> {
                 pool,
                 f.lease_mandate.as_deref(),
                 &f.agent,
+                &f.lease,
                 &action,
                 now_ms,
             )
@@ -353,7 +354,7 @@ pub async fn compare(pool: &PgPool, f: &MergeFacts) -> sqlx::Result<Compared> {
         // 같은 위임장이면 다시 찾지 않는다 — 지금 길의 결과가 곧 원장 길의 결과다.
         RootMandate::Mandate(m) if f.lease_mandate.as_deref() == Some(m.as_str()) => Some(current),
         RootMandate::Mandate(m) => Some(
-            mandate_line_match::find_line(pool, Some(m), &f.agent, &action, now_ms)
+            mandate_line_match::find_line(pool, Some(m), &f.agent, &f.lease, &action, now_ms)
                 .await?
                 .is_some(),
         ),
