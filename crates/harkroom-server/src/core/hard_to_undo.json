@@ -9,7 +9,7 @@
     { "id": "rsync_delete", "kind": "data_loss", "programs": ["rsync"], "any": ["--del*", "--remove-source-files"], "target": "path", "paths": "last", "ask": true },
     { "id": "git_clean", "kind": "data_loss", "programs": ["git"], "sub": ["clean"], "any": ["-f", "--force"], "none": ["-n", "--dry-run"], "target": "path", "paths": "cwd", "ask": true },
     { "id": "git_reset", "kind": "data_loss", "programs": ["git"], "sub": ["reset"], "any": ["--hard", "--merge"], "target": "path", "paths": "repo", "ask": true },
-    { "id": "git_checkout_paths", "kind": "data_loss", "programs": ["git"], "sub": ["checkout"], "any": [".", ":*", "*/", "--", "-f", "--force", "--pathspec-from-file"], "target": "path", "paths": "repo", "ask": true },
+    { "id": "git_checkout_paths", "kind": "data_loss", "programs": ["git"], "sub": ["checkout"], "any": ["names:files", ".", ":*", "*/", "--", "-f", "--force", "--pathspec-from-file"], "target": "path", "paths": "repo", "ask": true },
     { "id": "git_checkout_from", "kind": "data_loss", "programs": ["git"], "sub": ["checkout", "*", "*"], "target": "path", "paths": "repo", "ask": true },
     { "id": "git_switch_force", "kind": "data_loss", "programs": ["git"], "sub": ["switch"], "any": ["-f", "--force", "--discard-changes"], "target": "path", "paths": "repo", "ask": true },
     { "id": "git_restore", "kind": "data_loss", "programs": ["git"], "sub": ["restore"], "none": ["-S", "--staged"], "target": "path", "paths": "repo", "ask": true },
