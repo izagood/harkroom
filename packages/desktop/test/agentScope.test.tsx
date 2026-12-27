@@ -68,10 +68,23 @@ describe('AgentScopeSection', () => {
       render(<AgentScopeSection agent={agent(over)} onUpdated={vi.fn()} />);
       return screen.queryByTestId('agent-scope-agents')?.textContent ?? null;
     };
-    expect(line({ invokeScope: 'owner', trustSiblings: true })).toBe('부를 수 있는 에이전트: 책임자만 부를 수 있는 내 에이전트 모두');
+    expect(line({ invokeScope: 'owner', trustSiblings: true })).toBe('부를 수 있는 에이전트: 같은 책임자의 에이전트 가운데 책임자만 부를 수 있는 것 모두');
     expect(line({ invokeScope: 'owner', trustSiblings: false, delegates: ['agent-1'] })).toBe('부를 수 있는 에이전트: @alpha');
     expect(line({ invokeScope: 'owner', trustSiblings: false })).toBe('부를 수 있는 에이전트: 없음');
     expect(line({ invokeScope: 'community' })).toBeNull();
+  });
+
+  it('명단에 있어도 지금은 부를 수 없는 에이전트는 요약에서 뺀다', () => {
+    setup();
+    const target = agent({ invokeScope: 'owner', trustSiblings: false, ownerAccountId: ME_ID, delegates: ['u-2'] });
+    const line = (other: Partial<AgentView>) => {
+      cleanup();
+      render(<AgentScopeSection agent={target} agents={[target, agent({ id: 'u-2', handle: 'bob', invokeScope: 'owner', ownerAccountId: ME_ID, ...other })]} onUpdated={vi.fn()} />);
+      return screen.getByTestId('agent-scope-agents').textContent;
+    };
+    expect(line({})).toBe('부를 수 있는 에이전트: @bob');
+    expect(line({ invokeScope: 'community' })).toBe('부를 수 있는 에이전트: 없음');
+    expect(line({ ownerAccountId: 'u-3' })).toBe('부를 수 있는 에이전트: 없음');
   });
 
   it('MCP 가 붙어 있으면 요약에 그 수가 붙는다 — 접힌 채로도 보인다', () => {
@@ -186,7 +199,7 @@ describe('AgentMcpSection — 배정된 오퍼레이터 기준(MCP 설정 시안
     await waitFor(() => expect(screen.getByTestId('agent-mcp-where').textContent).toContain('dev-vm-01 에서 돈다'));
     expect(screen.getByTestId('agent-mcp-where').textContent).toContain('원격');
     // 원격은 이 맥 목록으로 판정하지 않는다 — 켠 줄은 「상태 모름」, 정의 없음이라고 단언하지 않는다.
-    expect(screen.getByTestId('agent-mcp-unknown-github').textContent).toBe('상태 모름');
+    expect(screen.getByTestId('agent-mcp-unknown-github').textContent).toBe('? 상태 모름');
     expect(screen.queryByTestId('agent-mcp-missing-github')).toBeNull();
     expect(screen.getByTestId('agent-mcp-remote-hint').textContent).toContain('그 기기에서 고친다');
     cleanup();
@@ -227,7 +240,7 @@ describe('AgentMcpSection — 배정된 오퍼레이터 기준(MCP 설정 시안
     render(<AgentScopeSection agent={agent({ assignment: HERE, mcpServers: ['slack', 'github'], credentialScope: 'personal', invokeScope: 'owner' })}
       onUpdated={() => {}} onOpenSection={vi.fn()} />);
     const word = await screen.findByTestId('agent-mcp-auth-slack');
-    expect(word.textContent).toBe('다시 로그인 필요');
+    expect(word.textContent).toBe('✕ 다시 로그인 필요');
     expect(word.className).toContain('text-danger');
     expect(screen.getByTestId('agent-mcp-link-slack').textContent).toBe('외부 도구에서 다시 로그인 →');
     expect(screen.queryByTestId('agent-mcp-auth-start-slack')).toBeNull();

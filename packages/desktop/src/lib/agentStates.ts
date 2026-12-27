@@ -100,8 +100,9 @@ export function assumedState(
   if (routeMissing) return guess;
   const unsure = guess.state === 'ready' || (guess.state === 'resting' && guess.reason === 'disabled');
   if (online === null) return unsure ? { ...guess, state: 'unknown', reason: 'disconnected' } : guess;
-  // 그 사이 다시 일하게 했으면 전에 본 「쉬는 중」은 틀린 말이다.
-  const stale = last?.state === 'resting' && !agent.disabled && !agent.stopRequestedAt;
+  // 그 사이 다시 일하게 했으면 전에 본 「쉬는 중」은, 멈추게 했거나 접속이 끊겼으면 전에 본 「부를 수 있음」은 틀린 말이다.
+  const held = agent.disabled || agent.stopRequestedAt !== null;
+  const stale = (last?.state === 'resting' && !held) || (last?.state === 'ready' && (held || online === false));
   if (last && !stale) return last;
   if (!unsure) return guess;
   return asking ? null : { ...guess, state: 'unknown', reason: null };

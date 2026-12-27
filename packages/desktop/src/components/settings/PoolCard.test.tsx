@@ -62,6 +62,25 @@ describe('DeviceChip — 네 상태', () => {
     ]);
   });
 
+  it('까닭은 칩과 같은 순서이고, 모든 기기가 같은 까닭이면 이름을 되풀이하지 않는다', () => {
+    const refused: PoolDevice = { operatorId: 'op-1', name: 'studio', state: 'present', runner: { state: 'refused', reason: 'local_consent_missing' } };
+    const out = (operatorId: string, name: string): PoolDevice => ({ operatorId, name, state: 'loggedOut', reason: 'logged_out' });
+    const { container, unmount } = render(<DeviceChipRow devices={[refused, out('op-2', 'lab')]} />);
+    expect([...container.querySelectorAll('.text-warning[data-testid^="device-chip-"]')].map((x) => x.getAttribute('data-testid')))
+      .toEqual(['device-chip-refused', 'device-chip-why']);
+    unmount();
+    render(<DeviceChipRow devices={[out('op-1', 'studio'), out('op-2', 'lab')]} />);
+    expect(screen.getByTestId('device-chip-why').textContent).toBe('✕ Pool is present but no account is signed in');
+  });
+
+  it('「이 기기」에 연결이 없는 까닭은 에이전트 설정에서만 적는다', () => {
+    const devices: PoolDevice[] = [{ operatorId: 'op-1', name: 'studio', state: 'present' }, { operatorId: 'op-2', name: 'lab', state: 'absent', reason: 'no_pool' }];
+    const { rerender } = render(<DeviceChipRow devices={devices} thisDeviceId="op-2" />);
+    expect(screen.queryByTestId('device-chip-why')).toBeNull();
+    rerender(<DeviceChipRow devices={devices} thisDeviceId="op-2" explainThisDevice />);
+    expect(screen.getByTestId('device-chip-why').textContent).toBe('lab: ✕ Has not reported this pool');
+  });
+
   it('까닭 코드: 새 코드 둘을 알고, 모르는 코드는 코드 글자 대신 뭉뚱그린다', () => {
     expect(deviceWhyKey('no_pool')).toBe('deviceChip.why.noPool');
     expect(deviceWhyKey('logged_out')).toBe('deviceChip.why.loggedOut');
@@ -155,7 +174,7 @@ describe('DeviceChipRow — 그 기기의 러너 상태', () => {
 
   it('도는 기기는 ✓, 빠진 MCP 는 이름을 한 줄로 보인다', () => {
     render(<DeviceChipRow devices={on({ state: 'running', missingMcp: ['jira', 'slack'] })} />);
-    expect(screen.getByTestId('device-chip').textContent).toBe('✓mac-a· Running');
+    expect(screen.getByTestId('device-chip').textContent).toBe('✓mac-a· Agent running');
     expect(screen.getByTestId('device-chip-missing-mcp').textContent).toContain('jira, slack');
     expect(screen.queryByTestId('device-chip-refused')).toBeNull();
   });

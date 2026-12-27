@@ -246,12 +246,13 @@ async function readKeyLines(rows: readonly ExecCredentialRow[]): Promise<Loaded[
 
 /**
  * 카드에 칩으로 세울 기기 — 이 연결이 있는 기기만(시안 v1). 연결이 없거나 키를 다른 기기에만 준 곳은 뺀다.
- * 하나도 안 남으면 그대로 둔다: 빈 칸으로 두면 왜 못 쓰는지 읽을 수 없다.
+ * 하나도 안 남으면 그대로 둔다: 빈 칸으로 두면 왜 못 쓰는지 읽을 수 없다. 에이전트가 도는 기기는 연결이 없어도 남긴다 —
+ * 빼면 다른 기기의 칩만 보여 여기서는 못 쓴다는 것을 알 수 없다.
  */
-export function connectedDevices(devices: PoolDevice[] | null): PoolDevice[] | null {
+export function connectedDevices(devices: PoolDevice[] | null, runsOn: string | null = null): PoolDevice[] | null {
   if (!devices) return null;
   const on = devices.filter((d) => d.state !== 'absent' && d.reason !== 'grant_other_device');
-  return on.length > 0 ? on : devices;
+  return on.length > 0 ? devices.filter((d) => on.includes(d) || d.operatorId === runsOn) : devices;
 }
 
 /** 실행 줄 목록 안에 서는 「도는 기기」 칸(RT6)에 넘길 것 — 배정·오퍼레이터 목록은 부모가 이미 들고 있다. */
@@ -802,7 +803,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         const linkBtn = 'min-h-7 px-1.5 text-meta text-link hover:underline';
         const canDrag = canEdit && !!groups && !busy;
 
-        const cardDevicesOf = (row: ExecCredentialRow) => connectedDevices(poolDevicesOf(data.lines?.get(row.id), data.opNames, noName, data.deviceRunners));
+        const cardDevicesOf = (row: ExecCredentialRow) => connectedDevices(poolDevicesOf(data.lines?.get(row.id), data.opNames, noName, data.deviceRunners), runsOnOperatorId);
         // 거절 까닭·빠진 MCP 는 그 기기가 처음 나오는 줄에만 적는다(시안 v1).
         const notedAbove = new Map<string, ReadonlySet<string>>();
         const noted = new Set<string>();
@@ -854,7 +855,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
           // 기기 상태를 싣는 서버면 세 종류의 줄을 모두 같은 카드·기기 칩으로 그린다(시안 v1). 「이 기기」 = 에이전트가 도는 기기.
           const cardDevices = cardDevicesOf(row);
           // 못 쓰는 까닭을 기기 칩 아래 줄이 이미 말하면 되풀이하지 않는다.
-          const chipSaysWhy = !!cardDevices?.some((d) => d.state === 'loggedOut' || d.state === 'error');
+          const chipSaysWhy = !!cardDevices?.some((d) => d.state === 'loggedOut' || d.state === 'error' || (d.state === 'absent' && d.operatorId === runsOnOperatorId));
           const legacyTag = isLegacyLocal(row) && hasDeviceLogins
             ? <span data-testid={`exec-credential-legacy-${row.id}`} title={t('execCred.legacyLocal.hint')} className={tag}>{t('execCred.legacyLocal')}</span> : null;
           /** 줄 아래 늘 보이는 줄들 — 하네스 불일치·못 쓰는 까닭·고정 스레드 수. 풀 카드로 그려도 접힘과 상관없이 남는다. */
@@ -870,7 +871,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               )}
               {/* 어느 기기에서도 못 쓰는 줄은 까닭을 줄로 적는다 — 칩의 title 만으로는 왜 막혔는지 읽히지 않는다. */}
               {showWhy && !chipSaysWhy && (
-                <div data-testid={`exec-credential-why-${row.id}`} className={`text-meta ${state === 'notInstalled' ? 'text-warning' : 'text-danger'}`}>
+                <div data-testid={`exec-credential-why-${row.id}`} className={`text-meta ${cardDevices || state === 'notInstalled' ? 'text-warning' : 'text-danger'}`}>
                   {whyText(offWhy)}
                 </div>
               )}
@@ -940,11 +941,10 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               {cardDevices ? (
                 <div className="min-w-0 flex-1 basis-64 space-y-1">
                   <PoolCard kind={row.kind} harness={rowHarness(row) ?? (row.kind === 'key' ? null : harness)} name={name} devices={cardDevices} thisDeviceId={runsOnOperatorId} notedAbove={notedAbove.get(row.id)}
-                    accounts={[]} accountsKnown={false} usageKnown={false} collapsed nowMs={now}
+                    accounts={[]} accountsKnown={false} usageKnown={false} collapsed nowMs={now} explainThisDevice notes={extraLines}
                     nameExtra={<>{legacyTag}{inUseTag}</>}
                     // 상태와 버튼은 한 묶음이다 — 이름이 길면 갈라지지 않고 함께 아랫줄로 내려간다.
                     actions={<div data-testid={`exec-credential-actions-${row.id}`} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">{canRenamePool(row, data.myOperators) && <PoolRowName row={row} shown={name} onSaved={load} pencilOnly />}{stateBadge}{rowActions}</div>} />
-                  {extraLines}
                 </div>
               ) : (
               <div className="min-w-0 flex-1 basis-48">

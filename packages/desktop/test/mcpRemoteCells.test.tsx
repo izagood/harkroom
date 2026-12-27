@@ -265,14 +265,14 @@ describe('에이전트 절 — 원격 배정은 그 호스트 박동으로', () 
     expect((await screen.findByTestId('agent-mcp-ready-ok')).textContent).toBe('✓ 준비됨');
     expect(screen.getByTestId('agent-mcp-signingIn-pending').textContent).toBe('로그인 기다리는 중');
     expect(screen.getByTestId('agent-mcp-configured-none').textContent).toBe('설정됨');
-    expect(screen.getByTestId('agent-mcp-unknown-old').textContent).toBe('상태 모름');
+    expect(screen.getByTestId('agent-mcp-unknown-old').textContent).toBe('? 상태 모름');
     expect(screen.getByTestId('agent-mcp-configured-cmd').textContent).toBe('설정됨');
   });
 
   it('박동이 없으면 켠 줄은 「상태 모름」', async () => {
     setup({ rows: [{ name: 'jira', credentialKind: 'personal' }], operators: [op('op-mac', 'mac'), op('op-vm', 'dev-vm-01')] });
     render(<AgentMcpSection agent={agent({ mcpServers: ['jira'] })} onUpdated={() => {}} />);
-    expect((await screen.findByTestId('agent-mcp-unknown-jira')).textContent).toBe('상태 모름');
+    expect((await screen.findByTestId('agent-mcp-unknown-jira')).textContent).toBe('? 상태 모름');
   });
 
   it('원격 [+ 추가]: 이미 등록된 이름·켜기 꺼짐이면 비활성 버튼 곁에 이유(n1), 그 호스트에 정의가 있으면 「정의가 없으면」 안내를 띄우지 않는다(n2)', async () => {
