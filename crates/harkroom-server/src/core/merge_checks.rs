@@ -544,16 +544,23 @@ pub fn failed_line(
 }
 
 /// 판정 거절 줄 — 래퍼 판정(merge-checks)에서 막힌 머지도 스레드에 보이게 한다(소유자 결정 2026-12-04).
-/// 판정을 지나 gh 에서 실패한 줄([`failed_line`])과 같은 꼴이고, 머지 결과 `denied` 로 가른다.
+/// 판정을 지나 gh 에서 실패한 줄([`failed_line`])과 같은 꼴이고, 머지 결과 `denied` 로 가른다. `automation` 이면 자동화 글로 깼거나 자동화 글
+/// 아래의 턴이라 답글로는 풀리지 않으니 새 글로 시키라고 덧붙인다.
 pub fn denied_line(
     repo: &str,
     number: i64,
     head_sha: &str,
     code: &str,
+    automation: bool,
 ) -> (String, Map<String, Value>) {
     let head: String = head_sha.chars().take(9).collect();
     let code = super::api_results::js_slice(code, 64);
-    let body = format!("⛔ {repo}#{number} 머지 거절 · head {head} · {code} (래퍼 판정)");
+    let mut body = format!("⛔ {repo}#{number} 머지 거절 · head {head} · {code} (래퍼 판정)");
+    let mut key = "system.merge.denied";
+    if automation {
+        body.push_str(" · 자동화가 부른 일은 머지할 수 없다. 이어서 시키려면 채널에 새 글로");
+        key = "system.merge.deniedAutomation";
+    }
     let mut merge = Map::new();
     merge.insert("repo".into(), json!(repo));
     merge.insert("number".into(), json!(number));
@@ -564,7 +571,7 @@ pub fn denied_line(
     meta.insert("merge".into(), Value::Object(merge));
     meta.insert(
         "i18n".into(),
-        json!({ "key": "system.merge.denied", "args": {
+        json!({ "key": key, "args": {
             "repo": super::api_results::js_slice(repo, 200), "number": number, "head": head, "code": code } }),
     );
     (body, meta)
@@ -587,6 +594,7 @@ async fn post_denied_line(
     number: i64,
     head_sha: &str,
     code: &str,
+    automation: bool,
 ) -> sqlx::Result<()> {
     use super::msg_post::{Origin, PostBody, channel_is_dm, post_in_tx};
     let w = &st.write;
@@ -602,7 +610,7 @@ async fn post_denied_line(
     if exists {
         return Ok(());
     }
-    let (body, meta) = denied_line(repo, number, head_sha, code);
+    let (body, meta) = denied_line(repo, number, head_sha, code, automation);
     let audience = super::audience::audience_for(w, channel).await?.to_json();
     let is_dm = channel_is_dm(w, channel).await?;
     let input = PostBody {
@@ -1846,6 +1854,12 @@ async fn check_by_mandate(
     root: &str,
     now: &str,
 ) -> sqlx::Result<Response> {
+    if super::merge_work_judge::on() {
+        return check_by_work(
+            pool, post, agent, operator, o, lease, scope, number, channel, root, now,
+        )
+        .await;
+    }
     // G1 `on` — 임대에 위임장이 없을 때만 스레드 위임장으로 채운다(관문은 `resolve_for_merge`). 읽기가 실패하면 지금 길로 닫는다.
     // 까닭(`ledger_why`)은 감사 detail 의 `ledgerWhy` 로 남긴다 — 판정 갈래가 켜졌을 때만 있고, 읽기 실패는 `error` 다.
     let (ledger, ledger_why) = if super::ledger_mandate::judge_enabled() {
@@ -1887,7 +1901,7 @@ async fn check_by_mandate(
             root,
             now,
             "no_mandate_line",
-            ledger_why,
+            ledger_why.map(|why| ("ledgerWhy", json!(why))),
         )
         .await;
     };
@@ -1910,6 +1924,75 @@ async fn check_by_mandate(
                 }
                 d
             },
+        },
+    )
+    .await;
+    let found = super::mandate_line_match::FoundLine {
+        id: line.id.clone(),
+        via: line.via.clone(),
+    };
+    record_shadow(pool, "allowed", agent, scope, o, lease, Some(&found), None).await;
+    Ok(super::grant_reads::ok_no_store(&mandate_allow_body(
+        scope, lease, &line,
+    )))
+}
+
+/// 일로 본 판정([`super::merge_work_judge`]) — 닫히면 그대로 `no_mandate_line` 이고 다른 판정으로 이어 보지 않는다.
+#[allow(clippy::too_many_arguments)]
+async fn check_by_work(
+    pool: &sqlx::PgPool,
+    post: Option<&super::msg_post::PostState>,
+    agent: &str,
+    operator: &str,
+    o: &Value,
+    lease: &super::lease_read::LeaseRow,
+    scope: &str,
+    number: i64,
+    channel: &str,
+    root: &str,
+    now: &str,
+) -> sqlx::Result<Response> {
+    let cause = lease.cause_message_id.as_deref();
+    let judged = super::merge_work_judge::judge(
+        pool,
+        agent,
+        &lease.id,
+        cause,
+        &merge_action(o),
+        now_ms_of(now),
+    )
+    .await;
+    let work = judged.audit(cause);
+    let Some(line) = judged.line else {
+        return not_granted_code(
+            pool,
+            post,
+            agent,
+            operator,
+            o,
+            lease,
+            scope,
+            number,
+            channel,
+            root,
+            now,
+            "no_mandate_line",
+            Some(("work", work)),
+        )
+        .await;
+    };
+    let mut detail = mandate_checked_detail(o, operator, lease, &line);
+    detail["mandateId"] = json!(judged.seen.mandate);
+    detail["work"] = work;
+    crate::write::record_audit(
+        pool,
+        crate::write::AuditEntry {
+            action: "repo.merge.checked",
+            actor_id: Some(agent),
+            actor_handle: None,
+            target: Some(scope),
+            ip: None,
+            detail,
         },
     )
     .await;
@@ -2390,8 +2473,11 @@ async fn not_granted_code(
     root: &str,
     now: &str,
     code: &'static str,
-    ledger_why: Option<&'static str>,
+    why: Option<(&'static str, Value)>,
 ) -> sqlx::Result<Response> {
+    let automation = why
+        .as_ref()
+        .is_some_and(|(_, v)| v.get("automation") == Some(&Value::Bool(true)));
     crate::write::record_audit(
         pool,
         crate::write::AuditEntry {
@@ -2402,9 +2488,9 @@ async fn not_granted_code(
             ip: None,
             detail: {
                 let mut d = denied_detail(code, o, operator, Some(&lease.id));
-                // 원장 위임장 관문이 닫힌 까닭(`gate`·`no_work` 등) — 판정 갈래가 켜진 `no_mandate_line` 에만 실린다.
-                if let Some(why) = ledger_why {
-                    d["ledgerWhy"] = json!(why);
+                // 판정이 닫힌 까닭 — `no_mandate_line` 에만 실린다(원장 관문은 `ledgerWhy`, 일로 본 판정은 `work`).
+                if let Some((k, v)) = why {
+                    d[k] = v;
                 }
                 d
             },
@@ -2430,7 +2516,10 @@ async fn not_granted_code(
     // 에이전트의 말이 아니라 서버 줄로 본다. 같은 스레드·PR·head·코드는 한 줄. 실패해도 거절 응답은 그대로.
     if let Some(st) = line {
         let repo = scope.strip_prefix("repo:").unwrap_or(scope);
-        let _ = post_denied_line(st, agent, channel, root, repo, number, head, code).await;
+        let _ = post_denied_line(
+            st, agent, channel, root, repo, number, head, code, automation,
+        )
+        .await;
     }
     Ok((
         StatusCode::FORBIDDEN,
@@ -3103,7 +3192,7 @@ mod tests {
 
     #[test]
     fn denied_line_shape() {
-        let (body, meta) = denied_line("o/r", 7, "aaaaaaaaabbbb", "no_mandate_line");
+        let (body, meta) = denied_line("o/r", 7, "aaaaaaaaabbbb", "no_mandate_line", false);
         assert_eq!(
             body,
             "⛔ o/r#7 머지 거절 · head aaaaaaaaa · no_mandate_line (래퍼 판정)"

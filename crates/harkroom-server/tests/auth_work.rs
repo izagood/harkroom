@@ -92,6 +92,11 @@ async fn world() -> Option<World> {
     let pool = PgPool::connect(&url).await.unwrap();
     wake_origin::enable();
     wake_origin::enable_watch();
+    // 틀 DB 의 마이그레이션은 방금 돌았다 — 시험이 만드는 일이 「너무 오래된 일」이 되지 않게 한참 전으로 옮긴다.
+    sqlx::query("update schema_migration_run set ended_at = ended_at - interval '1 day' where name = '287_auth_work_cancel_reach.sql'")
+        .execute(&pool)
+        .await
+        .unwrap();
     let a = mk(&pool, "aw-a", "human").await;
     let b = mk(&pool, "aw-b", "human").await;
     let bot = agent(&pool, "aw-bot", &a).await;
@@ -3148,4 +3153,241 @@ async fn a_reply_that_is_also_news_names_one_work() {
             assert_eq!(x.stamped(&r, &x.bot, "thread_reply").await, want);
         }
     }
+}
+
+/// 머지 판정이 일을 볼 때(`core::merge_work_judge`) 도우미 — 머지 판정 길을 끝까지 돈다.
+impl World {
+    /// 임대 `lease` 로 도는 `who` 가 머지를 청한다 — (상태, 가장 새 머지 감사의 detail).
+    async fn merges(&self, who: &Account, lease: &str) -> (u16, Value) {
+        const TOKEN: &str = "aw-lease-token";
+        sqlx::query("update secret_turn_lease set token_hash = $2 where id = $1::uuid")
+            .bind(lease)
+            .bind(harkroom_server::auth::hash_token(TOKEN))
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        let o = json!({ "leaseId": lease, "token": TOKEN, "repo": "o/r", "number": 7, "headSha": HEAD });
+        let r = harkroom_server::core::merge_checks::decide_with_all_pools(
+            &self.pool,
+            &who.id,
+            &self.operator,
+            &o,
+        )
+        .await
+        .unwrap()
+        .expect("not answered");
+        let detail: Value = sqlx::query_scalar(
+            "select detail from audit_log where actor_id = $1::uuid and action in ('repo.merge.checked', 'repo.merge.denied') \
+              order by id desc limit 1",
+        )
+        .bind(&who.id)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        (r.status().as_u16(), detail)
+    }
+
+    /// `head` 의 위임장에 에이전트를 적지 않은 머지 줄을 넣는다.
+    async fn open_line(&self, head: &str, limits: &str, via: &str) -> String {
+        sqlx::query_scalar(
+            "insert into mandate_line(mandate_id, cap, scope, limits, granted_by, via) \
+             select id, 'merge', 'repo:o/r', $2::jsonb, $3::uuid, $4 from mandate where root_message_id = $1::uuid and ended_at is null \
+             returning id::text",
+        )
+        .bind(head)
+        .bind(limits)
+        .bind(&self.a.0.id)
+        .bind(via)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+}
+
+/// 넘겨받은 에이전트도 뿌리의 줄로 머지하고, 감사에 뿌리·사슬·줄·깨운 글·끼어든 글이 남는다. 줄을 빼거나 위임장이 끝나거나 일이 멈추면
+/// 아래 에이전트의 머지도 거절된다.
+#[tokio::test]
+async fn a_merge_is_judged_by_the_root_of_its_work() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::merge_work_judge::enable(x.pool.clone());
+    let second = x.agent_named("aw-second").await;
+    for (how, want) in [
+        ("line", "no_line"),
+        ("mandate", "ended_before"),
+        ("work", "canceled"),
+    ] {
+        let (head, root, l) = x.started(&x.a, None).await;
+        let line = x.open_line(&head, "{}", "button").await;
+        let given = x
+            .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "report")
+            .await;
+        let l2 = x.lease_of(&second, &given).await;
+        x.say(&x.b, Some(&head), "hello").await;
+        let (s, d) = x.merges(&second, &l2).await;
+        assert_eq!(s, 200, "{d}");
+        let w = &d["work"];
+        assert_eq!(
+            (&w["root"], &w["lineId"], &w["lineNamed"], &w["closed"]),
+            (&json!(root), &json!(line), &json!(false), &Value::Null)
+        );
+        let agents: Vec<_> = w["chain"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| (c["agentId"].clone(), c["ownerId"].clone()))
+            .collect();
+        assert_eq!(
+            agents,
+            [
+                (json!(second.id), json!(x.a.0.id)),
+                (json!(x.bot.id), json!(x.a.0.id))
+            ]
+        );
+        assert_eq!(
+            w["wokenBy"],
+            json!({ "messageId": given, "authorId": x.bot.id })
+        );
+        assert_eq!(w["othersSpoke"], true);
+        assert_eq!(d["mandateId"], w["mandateId"]);
+        match how {
+            "line" => x.run("update mandate_line set revoked_at = now() where id = $1::uuid", &[&line]).await,
+            "mandate" => x.run("update mandate set ended_at = now(), end_reason = 'owner' where root_message_id = $1::uuid", &[&head]).await,
+            _ => x.run("update auth_work set canceled_at = now(), canceled_by_account_id = $2::uuid, canceled_via = 'turn_stop' where id = $1::uuid", &[&root, &x.a.0.id]).await,
+        }
+        let (s, d) = x.merges(&second, &l2).await;
+        assert_eq!((s, d["work"]["closed"].as_str()), (403, Some(want)), "{d}");
+        assert_eq!(d["code"], "no_mandate_line");
+        x.end(&l2).await;
+        x.end(&l).await;
+    }
+}
+
+/// 새 판정이 닫으면 임대의 위임장에 맞는 줄이 있어도 거절이다. 범위 줄은 머지를 열지 않고, 한 번짜리 줄은 한 번만 쓰인다.
+#[tokio::test]
+async fn a_closed_judgement_has_no_other_way() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::merge_work_judge::enable(x.pool.clone());
+    let (head, _, l) = x.started(&x.a, None).await;
+    x.open_line(&head, "{}", harkroom_server::core::merge_scope::VIA)
+        .await;
+    let (s, d) = x.merges(&x.bot, &l).await;
+    assert_eq!((s, d["work"]["closed"].as_str()), (403, Some("no_line")));
+
+    x.open_line(&head, r#"{"uses":1}"#, "button").await;
+    assert_eq!(x.merges(&x.bot, &l).await.0, 200);
+    let (s, d) = x.merges(&x.bot, &l).await;
+    assert_eq!((s, d["work"]["closed"].as_str()), (403, Some("no_line")));
+
+    // 임대에는 위임장이 있고 그 위임장에 맞는 줄도 있지만, 일이 비었다.
+    x.open_line(&head, "{}", "button").await;
+    assert_eq!(x.merges(&x.bot, &l).await.0, 200);
+    x.run(
+        "update secret_turn_lease set auth_work_id = null, \
+             mandate_id = (select id from mandate where root_message_id = $2::uuid) where id = $1::uuid",
+        &[&l, &head],
+    )
+    .await;
+    let (s, d) = x.merges(&x.bot, &l).await;
+    assert_eq!((s, d["work"]["closed"].as_str()), (403, Some("no_work")));
+}
+
+/// 자동화 글로 깬 턴과 그 턴이 넘긴 일은 자동화 위임장·상시 허락이 살아 있어도 머지하지 못한다. 자동화 글 아래에 사람이 답글로 시켜도
+/// 그렇고, 거절은 새 글로 시키라는 표지를 싣는다. 그 PR·head 의 1회 승인만 한 번 통한다.
+#[tokio::test]
+async fn an_automation_turn_merges_only_with_a_one_time_approval() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::merge_work_judge::enable(x.pool.clone());
+    let second = x.agent_named("aw-second").await;
+    x.grant(&x.bot).await;
+    x.grant(&second).await;
+    let post = x.say(&x.a, None, "@aw-bot run").await;
+    let auto: String = sqlx::query_scalar(
+        "insert into automation(owner_id, channel_id, name, body, trigger, approved_at, enabled, mandate_session_at) \
+         values ($1::uuid, $2::uuid, 'n', 'b', '{}'::jsonb, now(), true, now()) returning id::text",
+    )
+    .bind(&x.a.0.id)
+    .bind(&x.ch)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    x.run(
+        "update message set mandate_id = null, meta = jsonb_build_object('automation', jsonb_build_object('id', $2::text)) where id = $1::uuid",
+        &[&post, &auto],
+    )
+    .await;
+    x.run(
+        "delete from mandate where root_message_id = $1::uuid",
+        &[&post],
+    )
+    .await;
+    x.run(
+        "insert into automation_run(automation_id, event_key, trigger_kind, status, message_id, initiated_by) \
+         values ($1::uuid, 'k', 'schedule', 'sent', $2::uuid, null)",
+        &[&auto, &post],
+    )
+    .await;
+    x.run(
+        "update wake set auth_work_id = null, origin = 'automation' where message_id = $1::uuid",
+        &[&post],
+    )
+    .await;
+    let l = x.lease(&post).await;
+    let live: i64 = sqlx::query_scalar(
+        "select count(*) from mandate m join secret_turn_lease l on l.mandate_id = m.id \
+          where l.id = $1::uuid and m.automation_id is not null and m.ended_at is null",
+    )
+    .bind(&l)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    assert_eq!(live, 1);
+    let (s, d) = x.merges(&x.bot, &l).await;
+    assert_eq!(
+        (s, d["work"]["closed"].as_str()),
+        (403, Some("no_work")),
+        "{d}"
+    );
+    assert_eq!(d["work"]["automation"], true);
+
+    let given = x
+        .call(&x.bot, Some(&post), &x.ch, &post, "aw-second", "report")
+        .await;
+    let l2 = x.lease_of(&second, &given).await;
+    let (s, d) = x.merges(&second, &l2).await;
+    assert_eq!(s, 403, "{d}");
+    assert_eq!(d["work"]["automation"], true);
+
+    // 1회 승인은 이 판정보다 먼저 본다 — 승인 소모(쓰기 풀)는 이 시험 길에 없어 답이 비는 것으로 그 길에 들어섰음을 안다.
+    x.run(
+        "insert into merge_approval(agent_id, scope, pr_number, head_sha, channel_id, thread_root_id, approved_by, expires_at) \
+         values ($1::uuid, 'repo:o/r', 7, $2, $3::uuid, $4::uuid, $5::uuid, now() + interval '1 hour')",
+        &[&x.bot.id, HEAD, &x.ch, &post, &x.a.0.id],
+    )
+    .await;
+    let o = |head: &str| json!({ "leaseId": l, "token": "aw-lease-token", "repo": "o/r", "number": 7, "headSha": head });
+    let decide = harkroom_server::core::merge_checks::decide_with_all_pools;
+    let r = decide(&x.pool, &x.bot.id, &x.operator, &o(HEAD))
+        .await
+        .unwrap();
+    assert!(r.is_none());
+    let r = decide(&x.pool, &x.bot.id, &x.operator, &o(&"b".repeat(40)))
+        .await
+        .unwrap();
+    assert_eq!(r.unwrap().status().as_u16(), 403);
+    x.end(&l).await;
+
+    let reply = x.say(&x.a, Some(&post), "@aw-bot merge it").await;
+    let l = x.lease(&reply).await;
+    x.run(
+        "delete from merge_approval where agent_id = $1::uuid",
+        &[&x.bot.id],
+    )
+    .await;
+    let (s, d) = x.merges(&x.bot, &l).await;
+    assert_eq!(
+        (s, d["work"]["closed"].as_str()),
+        (403, Some("no_mandate")),
+        "{d}"
+    );
+    assert_eq!(d["work"]["automation"], true);
 }

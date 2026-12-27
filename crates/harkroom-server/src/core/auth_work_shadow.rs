@@ -1,4 +1,5 @@
-//! 일에 묶은 위임장으로 본 머지 판정 — **기록만** 한다. 지금 판정과 응답은 바꾸지 않는다.
+//! 일에 묶은 위임장으로 본 머지 판정의 읽기와, 임대의 위임장으로 본 판정과의 견줌(**기록만**). 머지 판정 자체는
+//! [`super::merge_work_judge`] 이고 여기의 [`reach`] 를 쓴다. 그 판정이 켜지면 견줌은 돌지 않는다.
 //!
 //! - 지금 판정은 턴 임대에 실린 위임장으로 줄을 찾는다. 새 판정은 임대에 적힌 권한용 일([`super::wake_origin`])의 **뿌리**에서 출발해,
 //!   그 뿌리가 선 스레드의 살아 있는 위임장을 판정할 때 찾는다. 두 결과를 나란히 적어 견준다([`KIND_AUTH_WORK_MERGE`]).
@@ -102,8 +103,10 @@ impl Closed {
     }
 }
 
-/// 이보다 앞서 생긴 일은 판정에 쓰지 않는다 — 287 이 이 DB 에 적용된 때. 줄이 없으면 null(닫는다).
-pub const FLOOR_SQL: &str = "select max(r.ended_at)::text from schema_migration_run r \
+/// 이보다 앞서 생긴 일은 판정에 쓰지 않는다 — 287 이 이 DB 에 적용되고 10분 뒤. 적용은 새 판이 뜨는 처음에 끝나고 그 뒤에도 옛 판이
+/// 잠시 함께 돌며 일을 만들므로, 옛 판이 다 끝날 틈을 둔다. 줄이 없으면 null(닫는다). 287 보다 앞선 판으로 되돌렸다가 다시 올리면
+/// 이 때는 움직이지 않는다 — 그 사이에 생긴 일을 가르려면 이 값을 고쳐야 한다.
+pub const FLOOR_SQL: &str = "select (max(r.ended_at) + interval '10 minutes')::text from schema_migration_run r \
       where r.name = '287_auth_work_cancel_reach.sql' and r.outcome = 'applied'";
 
 /// 임대 `$1`(에이전트 `$2` 의 것) — 일, 그 턴을 깨운 출처들, 원인이 답을 받은 카드면 일괄·글 답(`answeredVia`)인가와 거울인가.
@@ -315,7 +318,7 @@ pub async fn judge(pool: &PgPool, f: &MergeFacts) -> sqlx::Result<(Option<Closed
 }
 
 /// 깨움의 출처들이 모두 적혀 있나 — 깨움이 없거나 `unrecorded` 가 섞였으면 아니다.
-fn recorded(origins: &Option<String>) -> bool {
+pub(crate) fn recorded(origins: &Option<String>) -> bool {
     origins.is_some() && !has(origins, "unrecorded")
 }
 
@@ -337,7 +340,7 @@ pub async fn origin_recorded(
     Ok(recorded(&origins))
 }
 
-fn has(origins: &Option<String>, one: &str) -> bool {
+pub(crate) fn has(origins: &Option<String>, one: &str) -> bool {
     origins
         .as_deref()
         .is_some_and(|o| o.split(',').any(|x| x == one))
@@ -561,6 +564,9 @@ pub async fn compare(pool: &PgPool, f: MergeFacts) -> super::measure::Event {
 /// 머지 판정이 난 자리에서 부른다 — 기다리지 않는다. 꺼져 있거나 런타임 밖이면 아무것도 하지 않는다. 끝난·만료 임대의 거절은
 /// 어느 길로도 허락되지 않으므로 견주지 않는다.
 pub fn merge_shadow(f: impl FnOnce() -> MergeFacts) {
+    if super::merge_work_judge::on() {
+        return;
+    }
     let Some(pool) = POOL.get() else { return };
     let Ok(rt) = tokio::runtime::Handle::try_current() else {
         return;
