@@ -4430,6 +4430,93 @@ async fn this_turn_only_reaches_the_turn_its_card_woke() {
     }
 }
 
+/// 켜면 사람에게서 이어지지 않은 턴의 도구 카드에는 [이번 턴만]만 서고, 위임장이 없으면 카드 대신 정확한 명령으로 청하라고 답한다. 켜기 전에
+/// 선 카드와 사람이 시킨 일의 카드는 그대로다.
+#[tokio::test]
+async fn a_tool_card_offers_only_what_reaches_the_turn() {
+    use harkroom_server::core::mcp::permission_request::accept;
+    use harkroom_server::core::permission_command::{Digest, Header};
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    x.switch_on().await;
+    let base = x.ask_base().await;
+    let files = Header::Digests(vec![Digest {
+        path: "/tmp/k".into(),
+        sha256: "0".repeat(64),
+        size: 1,
+        preview: None,
+    }]);
+    let ask = async |cause: &str, kind: &str, key: &str, what: &str| {
+        let mut args =
+            json!({ "channelId": x.ch, "threadRootId": cause, "kind": kind, "reason": "r" });
+        args[key] = json!(what);
+        accept(
+            &x.pool,
+            Some(&x.st),
+            &x.bot,
+            &args,
+            (Some(cause), None, Some(&x.operator)),
+            &files,
+        )
+        .await
+        .expect("no answer")
+    };
+    let requests = "select count(*) from permission_request";
+    let all = ["approve_mandate", "approve_turn", "deny"];
+
+    // 켜기 전에 선 카드.
+    let old = x.automation_post("aw-bot").await;
+    let old_lease = x.lease(&old).await;
+    let (old_card, _) = x.tool_card(&old, &old).await;
+    assert_eq!(options(&x.meta(&old_card).await), all);
+
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    let n = x.count(requests).await;
+    assert!(ask(&old, "tool", "rule", RULE).await.contains(&old_card));
+    assert_eq!(x.count(requests).await, n);
+    assert_eq!(options(&x.meta(&old_card).await), all);
+    x.end(&old_lease).await;
+
+    // 위임장이 있는 카드 — 남은 단추를 누르면 그 답으로 깬 턴에 실린다.
+    let post = x.automation_post("aw-bot").await;
+    let l = x.lease(&post).await;
+    let (card, _) = x.tool_card(&post, &post).await;
+    let m = x.meta(&card).await;
+    assert_eq!(options(&m), ["approve_turn", "deny"]);
+    assert_eq!(m["ask"]["options"][0]["recommended"], json!(true));
+    assert_eq!(
+        m["permissionRequest"]["line"]["limits"],
+        json!({ "approve_turn": { "turn": true } })
+    );
+    x.end(&l).await;
+    x.this_turn_only(&base, &x.a, &card).await;
+    let l = x.lease(&card).await;
+    assert_eq!(x.rules(&x.bot, &card).await, [RULE]);
+    x.end(&l).await;
+
+    // 위임장이 없는 턴 — 도구 규칙은 카드 없이 돌려보내고, 정확한 명령은 카드가 선다.
+    let post = x.automation_post("aw-bot").await;
+    let l = x.lease(&post).await;
+    x.run(
+        "update secret_turn_lease set mandate_id = null where id = $1::uuid",
+        &[&l],
+    )
+    .await;
+    let n = x.count(requests).await;
+    let out = ask(&post, "tool", "rule", RULE).await;
+    assert!(out.contains("ask_exact_command"), "{out}");
+    assert_eq!(x.count(requests).await, n);
+    let line = "kubectl --kubeconfig /tmp/k --context trial get pods";
+    let out = ask(&post, "command", "command", line).await;
+    assert_eq!(x.count(requests).await, n + 1, "{out}");
+    x.end(&l).await;
+
+    // 사람이 시킨 일의 카드는 그대로다.
+    let (head, _, _) = x.started(&x.a, None).await;
+    let (card, _) = x.tool_card(&head, &head).await;
+    assert_eq!(options(&x.meta(&card).await), all);
+}
+
 /// 「이번 턴만」 줄도 다른 줄과 같은 조건을 지난다 — 거뒀거나, 기한이 지났거나, 요청이 승인 상태가 아니거나, 위임장이 끝났거나, 승인한
 /// 사람이 더는 정할 수 없거나, 임대의 위임장이 다르거나, 출처를 모르는 깨움이면 싣지 않는다.
 #[tokio::test]

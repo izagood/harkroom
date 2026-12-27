@@ -940,6 +940,10 @@ fn command_request_meta(
     Value::Object(m)
 }
 
+/// 위임장도 없고 사람에게서 이어지지도 않은 턴의 도구 규칙 요청에 하는 답. 정확한 명령으로 청할 수 없는 줄도 있어 사람에게 묻는 길을 같이 적는다.
+const ASK_EXACT_COMMAND: &str = "a tool rule would not reach this turn: it did not start from a person's message and has no mandate — \
+     request kind \"command\" with the exact command line instead. If that is refused too, say in the thread what you need: a turn woken by a person's reply can request the rule";
+
 fn refusal(code: &'static str) -> String {
     match code {
         "org_wide" => err(
@@ -1215,6 +1219,14 @@ pub async fn accept(
     if work == crate::core::card_work::Offer::Closed {
         return Some(err("work_not_open", crate::core::card_work::NOT_REACHABLE));
     }
+    // 사람에게서 이어지지 않은 턴에는 오래 가는 도구 허가가 실리지 않는다 — 카드에는 [이번 턴만]을 두고, 그것을 적을 위임장이 없으면 세우지 않는다.
+    let turn_only = a.kind == Kind::Tool
+        && crate::core::tool_work_judge::starter(&me.id, cause.filter(|_| operator), operator_id)
+            .await
+            .is_some_and(|s| !s.is_person());
+    if turn_only && mandate.is_none() {
+        return Some(err("ask_exact_command", ASK_EXACT_COMMAND));
+    }
     let reason = args.get("reason")?.as_str()?;
     let chip = match mandate.as_deref() {
         Some(m) => Some((m, card_mandate_meta(read, m, a.channel_id).await?)),
@@ -1319,6 +1331,9 @@ pub async fn accept(
                     pr_meta["reason"].as_str()?,
                 );
                 let mut m = pc::plain_card_meta(pr_meta);
+                if turn_only {
+                    pc::only_this_turn(&mut m);
+                }
                 if work == crate::core::card_work::Offer::Add {
                     crate::core::card_work::mark(&mut m);
                 }
@@ -1760,6 +1775,19 @@ mod tests {
             .map(|o| o["id"].as_str().unwrap())
             .collect();
         assert_eq!(ids, ["approve_mandate", "approve_turn", "deny"]);
+        let mut once = card.clone();
+        pc::only_this_turn(&mut once);
+        assert_eq!(
+            once["ask"]["options"],
+            json!([
+                { "id": "approve_turn", "label": "이번 턴만", "recommended": true },
+                { "id": "deny", "label": "거절" },
+            ])
+        );
+        assert_eq!(
+            once["permissionRequest"]["line"]["limits"],
+            json!({ "approve_turn": { "turn": true } })
+        );
         let mm = pc::plain_request_meta(
             "merge",
             C,
