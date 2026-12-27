@@ -159,6 +159,7 @@ pub fn build_hello_labeled(
         // 계정 풀 이름도 기기 설정을 읽는 쪽(serve)이 채운다.
         account_pools: None,
         account_pool_sizes: None,
+        account_pools_complete: None,
         // C1b — 이 판의 러너는 claude·codex 풀 계정을 턴마다 바꿔 돌린다. 플래그를 켠 기기는 serve 가 나머지까지 채운다.
         pool_harnesses: Some(pool_turn_harnesses(false).map(str::to_string).collect()),
     }
@@ -193,8 +194,13 @@ pub fn account_pools(
 /// 이 연결에서 마지막으로 올린 풀 이름(CR4). 붙을 때(hello) 새로 채우고, 붙어 있는 동안 바뀌면 다시 올린다.
 pub type AccountPools = std::collections::BTreeMap<String, Vec<String>>;
 
-/// 올리는 것 한 벌 — 풀 이름(CR4)과 풀마다의 크기(X2, 계정 수·로그인 흔적 있는 계정 수). 크기의 이름은 이름 목록과 같다.
-pub type PoolReport = (AccountPools, harkroom_proto::p2::AccountPoolSizes);
+/// 올리는 것 한 벌 — 풀 이름(CR4), 풀마다의 크기(X2, 계정 수·로그인 흔적 있는 계정 수), 끝까지 읽은 하네스. 크기의 이름은
+/// 이름 목록과 같다.
+pub type PoolReport = (
+    AccountPools,
+    harkroom_proto::p2::AccountPoolSizes,
+    Vec<String>,
+);
 
 /// [`account_pools`] 에 풀마다의 크기를 붙여 한 번에 읽는다(X2). 계정 이름·경로는 싣지 않는다. 로그에 적지 않는다.
 pub fn pool_report(
@@ -204,11 +210,16 @@ pub fn pool_report(
 ) -> PoolReport {
     let mut names = AccountPools::new();
     let mut sizes = harkroom_proto::p2::AccountPoolSizes::new();
+    let mut complete = Vec::new();
     for h in pool_report_harnesses(extra_on) {
         let Some(harness) = harkroom_accounts::account_harness_of_server(h) else {
             continue;
         };
-        let found = harkroom_accounts::known_pool_sizes(harness, get, home);
+        let scan = harkroom_accounts::scan_pools(harness, get, home);
+        if scan.complete {
+            complete.push((*h).to_string());
+        }
+        let found = scan.pools;
         names.insert(
             (*h).to_string(),
             found.iter().map(|(n, _)| n.clone()).collect(),
@@ -229,11 +240,11 @@ pub fn pool_report(
                 .collect(),
         );
     }
-    (names, sizes)
+    (names, sizes, complete)
 }
 
 /// 붙어 있는 동안 다시 올릴 프레임 — `last` 는 이 연결에서 마지막으로 올린 값(hello 포함)이다. `None` 이면 아직 hello 를
-/// 보내지 않은 것이므로 hello 에 맡긴다. 같으면 보내지 않는다. 다르면(이름이든 크기든) `last` 를 바꾸고 `account.pools` 프레임을 낸다.
+/// 보내지 않은 것이므로 hello 에 맡긴다. 같으면 보내지 않는다. 다르면(이름·크기·끝까지 읽음 어느 것이든) `last` 를 바꾸고 `account.pools` 프레임을 낸다.
 pub fn pools_rereport(
     last: &mut Option<PoolReport>,
     now: PoolReport,
@@ -246,6 +257,7 @@ pub fn pools_rereport(
     Some(OperatorToServerFrame::AccountPools {
         account_pools: now.0,
         account_pool_sizes: Some(now.1),
+        account_pools_complete: Some(now.2),
     })
 }
 
@@ -319,6 +331,7 @@ mod tests {
                     names.iter().map(|n| (n.to_string(), size)).collect(),
                 )]
                 .into(),
+                vec!["claude-code".to_string()],
             )
         };
         // hello 전에는 보내지 않는다 — hello 가 싣는다.
@@ -329,12 +342,13 @@ mod tests {
         let mut last = Some(pools(&["a"]));
         assert_eq!(pools_rereport(&mut last, pools(&["a"])), None);
         // 바뀌면 한 번 보내고, 같은 값은 다시 보내지 않는다.
-        let (n, z) = pools(&["a", "b"]);
+        let (n, z, c) = pools(&["a", "b"]);
         assert_eq!(
             pools_rereport(&mut last, pools(&["a", "b"])),
             Some(OperatorToServerFrame::AccountPools {
                 account_pools: n,
                 account_pool_sizes: Some(z),
+                account_pools_complete: Some(c),
             })
         );
         assert_eq!(last, Some(pools(&["a", "b"])));
@@ -378,7 +392,7 @@ mod tests {
             json!({"claude-code": ["team"], "codex": [], "opencode": [], "kilo": [], "pi": []})
         );
         // 크기(X2): 계정 하나, 로그인 흔적이 없으니 쓸 수 있는 계정 0 — 흔적을 두면 1.
-        let (names, sizes) = pool_report(&get, &home, true);
+        let (names, sizes, _) = pool_report(&get, &home, true);
         assert_eq!(names, pools);
         assert_eq!(
             serde_json::to_value(&sizes).unwrap(),
@@ -389,7 +403,7 @@ mod tests {
             r#"{"oauthAccount":{"emailAddress":"x"}}"#,
         )
         .unwrap();
-        let (_, sizes) = pool_report(&get, &home, true);
+        let (_, sizes, _) = pool_report(&get, &home, true);
         assert_eq!(sizes["claude-code"]["team"].usable, 1);
         let mut hello = build_hello(json!({}), vec![], vec![], None);
         if let OperatorToServerFrame::Hello {
@@ -399,7 +413,7 @@ mod tests {
         } = &mut hello
         {
             *account_pools = Some(pools);
-            *account_pool_sizes = Some(sizes);
+            *account_pool_sizes = Some(Box::new(sizes));
         }
         let v = serde_json::to_value(hello).unwrap();
         assert_eq!(v["accountPools"]["claude-code"], json!(["team"]));
