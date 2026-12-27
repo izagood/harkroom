@@ -829,13 +829,13 @@ pub fn spawn_server_link(
             https: https.clone(),
             // 앱이 띄운 맥 오퍼레이터만 앱 입구를 연다.
             announce: (app_launched && cfg!(target_os = "macos")).then(|| {
-                use crate::direct_link::local_entry::Entry;
+                use harkroom_direct::entry::Entry;
                 let (weak, base) = (std::sync::Arc::downgrade(&state), base_url.clone());
                 std::sync::Arc::new(move |entry: &std::sync::Arc<Entry>, up: bool| {
                     if let Some(st) = weak.upgrade() {
                         st.set_local_access(&base, entry, up);
                     }
-                }) as crate::direct_link::local_entry::Announce
+                }) as harkroom_direct::entry::Announce
             }),
         });
         std::sync::Arc::new(crate::direct_link::DirectTransport::new(
