@@ -120,6 +120,7 @@ pub async fn logout(State(st): State<Arc<AuthLightState>>, req: Request) -> Resp
     {
         return internal(e);
     }
+    super::session_device_key::announce(&st.write).await;
     let ip = crate::writes_settings::ip_of(&parts, &st.trust);
     record_audit(
         &st.write,

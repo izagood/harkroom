@@ -254,6 +254,7 @@ pub mod secret_writes;
 pub mod secrets_read;
 pub mod sections_write;
 pub mod self_serve;
+pub mod session_device_key;
 pub mod settings_rest;
 pub mod shared_instructions;
 pub mod shared_instructions_apply;

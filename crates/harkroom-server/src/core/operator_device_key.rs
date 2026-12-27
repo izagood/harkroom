@@ -90,15 +90,20 @@ pub fn parse_registration(body: &Body) -> Result<Registration, &'static str> {
 
 /// 공개키의 주인이 이 오퍼레이터·이 값에 서명했나.
 pub fn proves_possession(operator_id: &str, r: &Registration) -> bool {
+    verifies(&signed_message(operator_id, &r.nonce, &r.public_key), r)
+}
+
+/// `r` 의 서명이 `text` 의 것인가.
+pub(super) fn verifies(text: &[u8], r: &Registration) -> bool {
     let (Ok(key), Ok(sig)) = (hex::decode(&r.public_key), hex::decode(&r.signature)) else {
         return false;
     };
     ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
-        .verify(&signed_message(operator_id, &r.nonce, &r.public_key), &sig)
+        .verify(text, &sig)
         .is_ok()
 }
 
-fn db_error(e: sqlx::Error) -> Response {
+pub(super) fn db_error(e: sqlx::Error) -> Response {
     // 42501 = 권한 없음. GRANT 가 아직이면 이 라우트만 닫힌다.
     if e.as_database_error()
         .and_then(|d| d.code())

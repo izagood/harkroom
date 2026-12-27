@@ -208,6 +208,7 @@ pub async fn use_code(State(st): State<Arc<PasswordResetUseState>>, req: Request
         return internal(e);
     }
     st.limiter.reset(&key);
+    super::session_device_key::announce(&st.write).await;
     record_audit(
         &st.write,
         AuditEntry {
