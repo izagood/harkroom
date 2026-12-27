@@ -24,7 +24,8 @@ pub fn quota_from_text(text: &str) -> Option<Option<String>> {
     if !HIT_YOUR_LIMIT.is_match(text) {
         return None;
     }
-    let lower = text.to_lowercase();
+    // 여기서 찾은 자리로 원문을 자른다 — 바이트 길이가 그대로인 ASCII 소문자로만 바꾼다.
+    let lower = text.to_ascii_lowercase();
     let resets = lower.find("resets").and_then(|i| {
         let rest = &text[i + "resets".len()..];
         let rest = rest.strip_prefix(|c: char| c.is_whitespace())?;

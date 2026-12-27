@@ -22,7 +22,7 @@ import { ImmediateBadge } from './pendingEdits';
 import { Toggle } from './primitives';
 import { errorText } from '../../lib/errorText';
 
-export function AgentScopeSection({ agent, agents = [], disabled, onUpdated, onOpenSection, withMcp = true }: {
+export function AgentScopeSection({ agent, agents = [], disabled, onUpdated, onOpenSection, withMcp = true, part }: {
   agent: AgentView;
   /** 대리 호출자 후보를 고를 목록 — 상세 화면이 이미 받아 둔 `listAgents()` 결과다(새 왕복 없음). */
   agents?: AgentView[];
@@ -32,6 +32,11 @@ export function AgentScopeSection({ agent, agents = [], disabled, onUpdated, onO
   onOpenSection?: (section: SectionId) => void;
   /** 권한 탭은 외부 도구를 따로 세운다(시안 v7) — 그때는 여기서 그리지 않고 요약에서도 뺀다. */
   withMcp?: boolean;
+  /**
+   * 「사용 허용」이 선 서버에서 이 절의 남는 조각만 그린다 — `agents` 는 허용 목록 맨 아래의 「내 다른 에이전트」, `credential` 은
+   * 「모델과 연결」 탭의 「쓰는 계정」. 없으면 옛 절 그대로다.
+   */
+  part?: 'agents' | 'credential';
 }) {
   const t = useT();
   const accounts = useActiveStore((s) => s.accounts);
@@ -83,6 +88,83 @@ export function AgentScopeSection({ agent, agents = [], disabled, onUpdated, onO
   const trustKnown = agent.trustSiblings !== undefined;
   const showDelegates = agent.trustSiblings !== true;
 
+  const credential = (
+    <label className="flex flex-col gap-1 text-meta text-fg">
+      {t('agents.scope.credential')}
+      <select
+        aria-label={t('agents.scope.credential')}
+        className="app-select rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
+        disabled={off}
+        value={agent.credentialScope}
+        onChange={(e) => {
+          const credentialScope = e.target.value as CredentialScope;
+          void run(() => getController().updateAgent(agent.id, { credentialScope }));
+        }}
+      >
+        {CREDENTIAL_SCOPES.map((v) => <option key={v} value={v}>{t(`agents.scope.credential.${v}`)}</option>)}
+      </select>
+    </label>
+  );
+  const siblings = (
+    <>
+      {trustKnown && (
+        <div className="-mx-4 mt-2 text-meta" data-testid="agent-trust-siblings">
+          <Toggle
+            label={t('agents.scope.trustSiblings')}
+            description={t(agent.trustSiblings ? 'agents.scope.trustSiblingsOn' : 'agents.scope.trustSiblingsOff')}
+            checked={agent.trustSiblings === true}
+            disabled={off}
+            onChange={(trustSiblings) => void run(() => getController().updateAgent(agent.id, { trustSiblings }))}
+          />
+        </div>
+      )}
+
+      {showDelegates && (
+        <div className="mt-3" data-testid="agent-delegates">
+          <div className="text-meta text-fg-muted">{t('agents.scope.delegates')}</div>
+          <p className="mt-1 text-meta text-fg-subtle">{t('agents.scope.delegatesNote')}</p>
+          {delegates.length === 0 && <p className="mt-1 text-meta text-fg-subtle">{t('agents.scope.delegatesNone')}</p>}
+          <ul className="mt-1 flex flex-wrap gap-2">
+            {delegates.map((id) => { const why = cannotCall(id); return (
+              <li key={id} data-testid={`agent-delegate-${id}`} data-callable={why === null}
+                className={`flex min-w-0 items-center gap-1 rounded-row border px-2 py-0.5 text-meta [overflow-wrap:anywhere] ${why ? 'border-dashed border-border-strong bg-surface-sunken text-fg-muted' : 'border-border text-fg'}`}>
+                <span className="min-w-0">@{accounts[id]?.handle ?? id}{why && ` · ${t('agents.scope.cannot', { why: t(why) })}`}</span>
+                <button
+                  className="text-fg-subtle hover:text-danger"
+                  aria-label={t('agents.scope.removeDelegate', { handle: accounts[id]?.handle ?? id })}
+                  disabled={off}
+                  onClick={() => void run(() => getController().removeDelegate(agent.id, id))}
+                >×</button>
+              </li>
+            ); })}
+          </ul>
+          <div className="mt-2 flex items-center gap-2">
+            <select
+              aria-label={t('agents.scope.addDelegate')}
+              className="app-select min-w-0 max-w-full rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
+              disabled={off || delegateCandidates.length === 0}
+              value={pickDelegate}
+              onChange={(e) => setPickDelegate(e.target.value)}
+            >
+              <option value="">{t(delegateCandidates.length ? 'agents.scope.pickAgent' : 'agents.scope.noDelegateCandidates')}</option>
+              {delegateCandidates.map((a) => <option key={a.id} value={a.id}>@{a.handle}</option>)}
+            </select>
+            <button
+              className="shrink-0 rounded-row border border-border px-2 py-1 text-meta font-medium text-fg hover:bg-surface-sunken disabled:opacity-50"
+              disabled={off || !pickDelegate}
+              onClick={() => { const id = pickDelegate; setPickDelegate(''); void run(() => getController().addDelegate(agent.id, id)); }}
+            >
+              {t('agents.scope.addInvoker')}
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+  const failure = error && <p role="alert" className="mt-2 text-meta text-danger" data-testid="agent-scope-error">{error}</p>;
+  if (part === 'agents') return <div data-testid="agent-scope-agents-only">{siblings}{failure}</div>;
+  if (part === 'credential') return <div data-testid="agent-scope-credential">{credential}{failure}</div>;
+
   return (
     <div className="rounded-row border border-border p-3" data-testid="agent-scope">
       {/*
@@ -131,21 +213,7 @@ export function AgentScopeSection({ agent, agents = [], disabled, onUpdated, onO
             {INVOKE_SCOPES.map((v) => <option key={v} value={v}>{t(`agents.scope.invoke.${v}`)}</option>)}
           </select>
         </label>
-        <label className="flex flex-col gap-1 text-meta text-fg">
-          {t('agents.scope.credential')}
-          <select
-            aria-label={t('agents.scope.credential')}
-            className="app-select rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
-            disabled={off}
-            value={agent.credentialScope}
-            onChange={(e) => {
-              const credentialScope = e.target.value as CredentialScope;
-              void run(() => getController().updateAgent(agent.id, { credentialScope }));
-            }}
-          >
-            {CREDENTIAL_SCOPES.map((v) => <option key={v} value={v}>{t(`agents.scope.credential.${v}`)}</option>)}
-          </select>
-        </label>
+        {credential}
       </div>
 
       {agent.invokeScope === 'list' && (
@@ -187,64 +255,13 @@ export function AgentScopeSection({ agent, agents = [], disabled, onUpdated, onO
         </div>
       )}
 
-      {agent.invokeScope === 'owner' && trustKnown && (
-        <div className="-mx-4 mt-2 text-meta" data-testid="agent-trust-siblings">
-          <Toggle
-            label={t('agents.scope.trustSiblings')}
-            description={t(agent.trustSiblings ? 'agents.scope.trustSiblingsOn' : 'agents.scope.trustSiblingsOff')}
-            checked={agent.trustSiblings === true}
-            disabled={off}
-            onChange={(trustSiblings) => void run(() => getController().updateAgent(agent.id, { trustSiblings }))}
-          />
-        </div>
-      )}
-
-      {agent.invokeScope === 'owner' && showDelegates && (
-        <div className="mt-3" data-testid="agent-delegates">
-          <div className="text-meta text-fg-muted">{t('agents.scope.delegates')}</div>
-          <p className="mt-1 text-meta text-fg-subtle">{t('agents.scope.delegatesNote')}</p>
-          {delegates.length === 0 && <p className="mt-1 text-meta text-fg-subtle">{t('agents.scope.delegatesNone')}</p>}
-          <ul className="mt-1 flex flex-wrap gap-2">
-            {delegates.map((id) => { const why = cannotCall(id); return (
-              <li key={id} data-testid={`agent-delegate-${id}`} data-callable={why === null}
-                className={`flex min-w-0 items-center gap-1 rounded-row border px-2 py-0.5 text-meta [overflow-wrap:anywhere] ${why ? 'border-dashed border-border-strong bg-surface-sunken text-fg-muted' : 'border-border text-fg'}`}>
-                <span className="min-w-0">@{accounts[id]?.handle ?? id}{why && ` · ${t('agents.scope.cannot', { why: t(why) })}`}</span>
-                <button
-                  className="text-fg-subtle hover:text-danger"
-                  aria-label={t('agents.scope.removeDelegate', { handle: accounts[id]?.handle ?? id })}
-                  disabled={off}
-                  onClick={() => void run(() => getController().removeDelegate(agent.id, id))}
-                >×</button>
-              </li>
-            ); })}
-          </ul>
-          <div className="mt-2 flex items-center gap-2">
-            <select
-              aria-label={t('agents.scope.addDelegate')}
-              className="app-select min-w-0 max-w-full rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
-              disabled={off || delegateCandidates.length === 0}
-              value={pickDelegate}
-              onChange={(e) => setPickDelegate(e.target.value)}
-            >
-              <option value="">{t(delegateCandidates.length ? 'agents.scope.pickAgent' : 'agents.scope.noDelegateCandidates')}</option>
-              {delegateCandidates.map((a) => <option key={a.id} value={a.id}>@{a.handle}</option>)}
-            </select>
-            <button
-              className="shrink-0 rounded-row border border-border px-2 py-1 text-meta font-medium text-fg hover:bg-surface-sunken disabled:opacity-50"
-              disabled={off || !pickDelegate}
-              onClick={() => { const id = pickDelegate; setPickDelegate(''); void run(() => getController().addDelegate(agent.id, id)); }}
-            >
-              {t('agents.scope.addInvoker')}
-            </button>
-          </div>
-        </div>
-      )}
+      {agent.invokeScope === 'owner' && siblings}
 
       {/* MCP 는 한 절에서 끝낸다(레지스트리·이 머신 정의·scope) — `AgentMcpSection` 머리 주석. */}
       {withMcp && <AgentMcpSection agent={agent} disabled={disabled} onUpdated={onUpdated} {...(onOpenSection ? { onOpenSection } : {})} />}
       </details>
 
-      {error && <p role="alert" className="mt-2 text-meta text-danger" data-testid="agent-scope-error">{error}</p>}
+      {failure}
     </div>
   );
 }

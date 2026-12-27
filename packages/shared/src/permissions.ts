@@ -69,6 +69,10 @@ export interface GrantRow {
   suspendReason?: string | null;
   /** `api.call` 전용(100): 쓰기 메서드는 사람 글로 띄운 턴에서만. */
   writeNeedsHumanCause?: boolean;
+  /** `tool.allow` 전용: 누가 시킨 일에만 통하나. `accountId` 가 null 이면 모른다. 칸을 모르는 서버는 싣지 않는다. */
+  principal?: { accountId: string | null };
+  /** 보는 사람이 못 보는 채널의 줄 — 서버가 `id`·`expiresAt` 만 싣고 나머지 글자 칸은 빈 문자열로 준다. */
+  hidden?: true;
 }
 
 export const API_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
