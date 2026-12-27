@@ -1406,3 +1406,98 @@ fn an_excuse_must_stand_on_its_own() {
         assert_ne!(verdict(line).answer, Answer::Ask, "{line}");
     }
 }
+
+#[test]
+fn a_comment_in_split_string_ends_with_its_text() {
+    asks("env -S# rm -rf /srv", "rm_tree");
+    asks("env -S '# x' dropdb prod", "db_drop");
+    asks("env -S 'sh #' -c 'rm -rf /srv'", "rm_tree");
+    asks("env -S 'sh # it' -c 'rm -rf /srv'", "rm_tree");
+    asks("env --split-string='#' git push --force", "git_force_push");
+    asks("env -iS '#' rm -rf /srv", "rm_tree");
+    asks(r"env -S 'rm\_-rf\c x' /srv", "rm_tree");
+    // `;`·`>` 는 `env` 에게는 글자다.
+    asks("env -S 'rm >' -rf /srv", "rm_tree");
+    asks("env -S 'rm ;#' -rf /srv", "rm_tree");
+    asks("env -S 'rm <<X' -rf /srv", "rm_tree");
+    unread("env -S 'ls #' x");
+    unread("env -S 'ls ${X}'");
+    unread("env -S \"$X\" ls");
+}
+
+#[test]
+fn a_group_hands_its_input_to_what_is_inside() {
+    for line in [
+        "echo 'delete from t' | (psql -h prod)",
+        "echo 'delete from t' | (true; (psql -h prod))",
+        "echo 'delete from t' | { true; psql -h prod; }",
+        "echo 'delete from t' | { echo done; psql -h prod; }",
+        "echo 'delete from t' | { function f { ls; }; psql -h prod; }",
+        "echo 'delete from t' | while true; do psql -h prod; done",
+        "echo 'delete from t' | if true; then psql -h prod; fi",
+        "(echo a; echo 'delete from t') | (psql -h prod)",
+        "(psql -h prod) <<< 'delete from t'",
+        "{ psql -h prod; } <<EOF\ndelete from t\nEOF",
+        "echo 'delete from t' | psql -h prod < /srv/x",
+        "echo 'delete from t' | psql -h prod <<< 'select 1'",
+        "echo 'delete from t' | bash -c 'psql -h prod'",
+        "echo 'delete from t' | sudo sh -c 'true; psql -h prod'",
+        "echo 'delete from t' | env -S 'psql -h prod'",
+        "echo 'delete from t' | eval 'psql -h prod'",
+    ] {
+        asks(line, "sql_change");
+    }
+    for line in [
+        "(psql -h prod) < /srv/x",
+        "while true; do psql -h prod; done < /srv/x",
+        "cat /srv/x | { true; psql -h prod; }",
+        "cat /srv/x | sh -c 'psql -h prod'",
+        "{ true; bash; } < /srv/x",
+    ] {
+        unread(line);
+    }
+    // 묶음 밖의 명령은 받지 않는다.
+    clear("echo 'delete from t' | (cat); psql -h prod -c 'select 1'");
+    clear("echo 'delete from t' | { cat; }; psql -h prod -c 'select 1'");
+    clear("echo a | while true; do ls; done");
+    clear("(echo 'delete from t'); (echo 1) | cat");
+}
+
+#[test]
+fn later_options_and_settings_are_seen() {
+    asks("fish -c ls -C 'rm -rf /srv'", "rm_tree");
+    asks("fish -c ls --command='rm -rf /srv'", "rm_tree");
+    // 주소가 이 기기여도 설정 파일의 프록시로 갈 수 있다.
+    asks(
+        "WGETRC=/srv/x wget -O- --post-data x http://localhost:1",
+        "wget_write",
+    );
+    asks(
+        "SYSTEM_WGETRC=/srv/x wget -O- --post-data x http://localhost:1",
+        "wget_write",
+    );
+    asks("yarn publish --dry-run", "yarn_publish");
+    asks(
+        "curl -G -d x https://a.example --next -d y https://a.example",
+        "http_write",
+    );
+    asks(
+        "curl -G -d x https://a.example -: -d y https://a.example",
+        "http_write",
+    );
+    for line in [
+        "fish -c ls -C x",
+        "wget --post-data x -O- -qa/srv/log http://localhost:1",
+        "wget --post-data x -O- --append-output=/srv/log http://localhost:1",
+        "parallel --results /srv/x ls ::: a",
+        "parallel -j 4 --joblog=/srv/x ls ::: a",
+        "curl --ssl-sessions /srv/x https://example.com",
+        "env -P /srv ls",
+        "env -iP/srv ls",
+    ] {
+        unread(line);
+    }
+    clear("fish -c ls");
+    clear("env -u P ls");
+    clear("curl -G https://a.example --next https://a.example");
+}
