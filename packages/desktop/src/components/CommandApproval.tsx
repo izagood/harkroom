@@ -23,6 +23,8 @@ export interface CommandApproval {
   filesUnchecked: boolean;
   /** 그중 내용에 묶인 파일도 있다 — `reads_file` 경고는 묶은 파일이 있을 때만 온다. */
   someFilesUnchecked: boolean;
+  /** 묶이지 않은 것 가운데 helm 차트가 있다. */
+  chartUnchecked: boolean;
 }
 
 export function readApproval(src: CardSource): CommandApproval | null {
@@ -36,6 +38,7 @@ export function readApproval(src: CardSource): CommandApproval | null {
     byPrincipal: a.byPrincipal === true,
     filesUnchecked: a.filesUnchecked === true,
     someFilesUnchecked: a.filesUnchecked === true && Array.isArray(from?.warnings) && from.warnings.includes('reads_file'),
+    chartUnchecked: a.filesUnchecked === true && a.chartUnchecked === true,
   };
 }
 
@@ -87,7 +90,9 @@ export function WeekNotes({ src, deciding, joined = false }: { src: CardSource; 
     rows.push(<Row key="unread" warn id="unread"><b className="font-semibold">{t('commandCard.unread.head')}</b> — {t('commandCard.unread.why')}</Row>);
   }
   if (a.filesUnchecked) {
-    const which = a.someFilesUnchecked ? 'someFilesUnchecked' : 'filesUnchecked';
+    const which = a.chartUnchecked
+      ? a.someFilesUnchecked ? 'someChartUnchecked' : 'chartUnchecked'
+      : a.someFilesUnchecked ? 'someFilesUnchecked' : 'filesUnchecked';
     rows.push(<Row key="files" warn id="files-unchecked"><b className="font-semibold">{t(`commandCard.${which}.head`)}</b> — {t(`commandCard.${which}.why`)}</Row>);
   }
   if (deciding && a.week && a.runsFileCode) {

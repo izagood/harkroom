@@ -226,6 +226,14 @@ void main() {
     expect(find.byKey(const Key('perm-warning-reads_file')), findsNothing);
   });
 
+  testWidgets('명령 카드: 차트가 묶이지 않으면 차트도 말한다', (tester) async {
+    const approval = {'week': false, 'noWeek': 'reads_files', 'runsFileCode': false, 'byPrincipal': true, 'filesUnchecked': true, 'chartUnchecked': true};
+    await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', week: false, pr: {'approval': approval}))));
+    expect(find.textContaining('파일이나 차트의 내용은 확인하지 않았다 — 승인한 뒤에', findRichText: true), findsOneWidget);
+    await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', week: false, pr: {'warnings': ['reads_file'], 'approval': approval}))));
+    expect(find.textContaining('일부 파일이나 차트는 내용을 확인하지 않았다 — 그 파일이나 차트는', findRichText: true), findsOneWidget);
+  });
+
   testWidgets('명령 카드: 7일로 끝나면 기한을 말한다', (tester) async {
     final until = DateTime.now().add(const Duration(days: 6));
     await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', pr: {'status': 'granted', 'grantExpiresAt': until.toUtc().toIso8601String()}, ask: {'answeredWith': 'approve_exact_7d', 'answeredBy': 'me-1'}))));

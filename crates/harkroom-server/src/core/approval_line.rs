@@ -30,6 +30,9 @@ pub const FILES_UNCHECKED_KO: &str = "이 명령이 읽는 파일의 내용은 �
 /// 묶인 파일과 묶이지 않은 파일이 섞인 줄의 경고(카드 본문). 앱의 문구와 같다.
 pub const SOME_FILES_UNCHECKED_KO: &str =
     "일부 파일은 내용을 확인하지 않았다. 그 파일은 승인한 뒤에 바뀌어도 이 승인으로 실행된다.";
+/// 위 두 줄이 helm 차트 때문에 설 때.
+pub const CHART_UNCHECKED_KO: &str = "이 명령이 읽는 파일이나 차트의 내용은 확인하지 않았다. 승인한 뒤에 파일이나 차트가 바뀌어도 이 승인으로 실행된다.";
+pub const SOME_CHART_UNCHECKED_KO: &str = "일부 파일이나 차트는 내용을 확인하지 않았다. 그 파일이나 차트는 승인한 뒤에 바뀌어도 이 승인으로 실행된다.";
 
 pub fn on(agent: &str) -> bool {
     super::switches::read_for(&super::switches::JUDGE, Some(agent)) == "on"
@@ -63,7 +66,33 @@ const FILE_OPTS: &[&str] = &[
     "--custom",
     "--kuberc",
     "--kubeconfig",
+    "--cert",
+    "--key",
+    "--client-key",
+    "--client-certificate",
+    "--certificate-authority",
+    "--key-file",
+    "--cert-file",
+    "--ca-file",
+    "--kube-ca-file",
+    "--repository-config",
+    "--registry-config",
 ];
+
+/// 줄의 낱말들. 아래 검사가 아는 프로그램 이름은 소문자로 바꿔 둔다 — 7일 목록([`longest_approval`])이 이름을 그렇게 본다.
+fn words_of(line: &str) -> Vec<&str> {
+    let mut words: Vec<&str> = line.split_ascii_whitespace().collect();
+    if let Some(head) = words.first_mut() {
+        let low = head.to_lowercase();
+        if let Some(name) = ["kubectl", "helm", "docker"]
+            .into_iter()
+            .find(|n| *n == low)
+        {
+            *head = name;
+        }
+    }
+    words
+}
 
 fn is_cluster(words: &[&str]) -> bool {
     matches!(words.first(), Some(&("kubectl" | "helm")))
@@ -80,7 +109,7 @@ fn follows(words: &[&str]) -> bool {
     words.first() == Some(&"kubectl") && cluster_command(words).is_some_and(|c| c.sub == "logs")
 }
 
-/// 레지스트리의 고정 판인가 — 릴리스 이름 바로 뒤가 `oci://` 이고 판은 `x.y.z` 하나다. 폴더와 저장소 이름(`repo/chart`)은 승인 뒤에
+/// 레지스트리의 고정 판인가 — 릴리스 이름(`show` 는 볼 것) 바로 뒤가 `oci://` 이고 판은 `x.y.z` 하나다. 폴더와 저장소 이름(`repo/chart`)은 승인 뒤에
 /// 바뀔 수 있다.
 fn chart_pinned(rest: &[&str]) -> bool {
     let [release, chart, opts @ ..] = rest else {
@@ -111,13 +140,13 @@ fn chart_pinned(rest: &[&str]) -> bool {
 fn unpinned_chart(words: &[&str]) -> bool {
     words.first() == Some(&"helm")
         && cluster_command(words).is_some_and(|c| {
-            matches!(c.sub, "install" | "upgrade" | "template") && !chart_pinned(c.rest)
+            matches!(c.sub, "install" | "upgrade" | "template" | "show") && !chart_pinned(c.rest)
         })
 }
 
 /// kubectl·helm 이 인자로 받은 파일을 읽는가. 그 파일이 바뀌면 다른 일이 되므로 7일을 두지 않는다.
 fn reads_argument_file(line: &str) -> bool {
-    let words: Vec<&str> = line.split_ascii_whitespace().collect();
+    let words = words_of(line);
     if !is_cluster(&words) {
         return false;
     }
@@ -133,75 +162,96 @@ pub fn picks_kubeconfig(line: &str) -> bool {
     ["--kubeconfig", "KUBECONFIG="]
         .iter()
         .any(|w| line.contains(w))
-        && ["kubectl", "helm"].iter().any(|w| line.contains(w))
+        && ["kubectl", "helm"]
+            .iter()
+            .any(|w| line.to_lowercase().contains(w))
 }
 
 /// kubectl·helm 줄인데 하위 명령의 자리를 확실히 모른다.
 fn cluster_unread(line: &str) -> bool {
-    let words: Vec<&str> = line.split_ascii_whitespace().collect();
+    let words = words_of(line);
     is_cluster(&words) && cluster_command(&words).is_none()
 }
 
-/// 이 줄의 kubectl·helm 이 읽는 파일 가운데 승인이 내용에 묶지 못한 것이 있는가. `measured` 는 해시를 맞춘 경로다. 이은 줄과 다 읽지
-/// 못한 줄도 거칠게 나눠 본다 — 카드의 문구에만 쓴다.
-pub fn files_unchecked(command: &str, measured: &[&str]) -> bool {
+/// 줄 속의 kubectl·helm 명령들. 이은 줄과 다 읽지 못한 줄도 거칠게 나눠 본다 — 카드의 문구에만 쓴다.
+fn cluster_pieces(command: &str) -> impl Iterator<Item = Vec<&str>> {
     command
         .split([';', '&', '|', '(', ')', '<', '>'])
-        .any(|piece| {
-            let words: Vec<&str> = piece
-                .split_ascii_whitespace()
-                .skip_while(|w| !w.starts_with('-') && w.contains('='))
-                .collect();
-            if !is_cluster(&words) {
-                return false;
+        .map(|piece| {
+            let mut rest = piece.trim_ascii_start();
+            // 앞에 붙은 `이름=값` 은 건너뛴다.
+            while let Some((w, tail)) = rest.split_once(|c: char| c.is_ascii_whitespace()) {
+                if w.starts_with('-') || !w.contains('=') {
+                    break;
+                }
+                rest = tail.trim_ascii_start();
             }
-            let follows = follows(&words);
-            // `--from-file=이름=/경로` 는 마지막 `=` 뒤가 경로다.
-            let known = |v: Option<&str>| {
-                v.is_some_and(|v| {
-                    measured.contains(&v) || measured.contains(&v.rsplit('=').next().unwrap_or(""))
-                })
-            };
-            unpinned_chart(&words)
-                || words.iter().enumerate().skip(1).any(|(i, w)| {
-                    if let Some(p) = w.strip_prefix('@') {
-                        return !known(Some(p));
-                    }
-                    takes_file(w, follows)
-                        && !known(match w.split_once('=') {
-                            Some((_, v)) => Some(v),
-                            None => words.get(i + 1).copied(),
-                        })
-                })
+            words_of(rest)
         })
+        .filter(|words| is_cluster(words))
 }
 
-/// `exec` 뒤가 대상 이름까지 적혔는가. `flags` 는 값이 없는 옵션, `valued` 는 값을 하나 받는 옵션이고 그 밖의 옵션은 안 된다.
-fn names_target(mut rest: &[&str], flags: &[&str], valued: &[&str]) -> bool {
+/// 이 줄의 kubectl·helm 이 읽는 파일·차트 가운데 승인이 내용에 묶지 못한 것이 있는가. `measured` 는 해시를 맞춘 경로다.
+pub fn files_unchecked(command: &str, measured: &[&str]) -> bool {
+    cluster_pieces(command).any(|words| {
+        let follows = follows(&words);
+        // `--from-file=이름=/경로` 는 마지막 `=` 뒤가 경로다.
+        let known = |v: Option<&str>| {
+            v.is_some_and(|v| {
+                measured.contains(&v) || measured.contains(&v.rsplit('=').next().unwrap_or(""))
+            })
+        };
+        unpinned_chart(&words)
+            || words.iter().enumerate().skip(1).any(|(i, w)| {
+                if let Some(p) = w.strip_prefix('@') {
+                    return !known(Some(p));
+                }
+                takes_file(w, follows)
+                    && !known(match w.split_once('=') {
+                        Some((_, v)) => Some(v),
+                        None => words.get(i + 1).copied(),
+                    })
+            })
+    })
+}
+
+/// 그중 고정 판이 아닌 helm 차트가 있는가.
+fn chart_unchecked(command: &str) -> bool {
+    cluster_pieces(command).any(|words| unpinned_chart(&words))
+}
+
+/// `exec` 뒤에 대상 이름까지 적혔으면 그 뒤의 낱말들. `flags` 는 값이 없는 옵션, `valued` 는 값을 하나 받는 옵션이고 그 밖의 옵션은
+/// 안 된다.
+fn after_target<'w, 'a>(
+    mut rest: &'w [&'a str],
+    flags: &[&str],
+    valued: &[&str],
+) -> Option<&'w [&'a str]> {
     loop {
         rest = match rest {
-            [w, ..] if !w.starts_with('-') => return true,
+            [w, tail @ ..] if !w.starts_with('-') => return Some(tail),
             [w, tail @ ..] if flags.contains(w) => tail,
             [w, v, tail @ ..] if valued.contains(w) && !v.starts_with('-') => tail,
-            _ => return false,
+            _ => return None,
         };
     }
 }
 
 const TTY_FLAGS: &[&str] = &["-i", "-t", "-it", "-ti", "--stdin", "--tty"];
 
-/// 앞부분 꼴로 청해도 되는 하위 명령인가 — 뒤에 파일을 붙이면 다른 일을 할 수 있는 kubectl·helm 하위 명령은 안 되고, `exec` 는 어디에서
-/// 돌지까지 적은 것만 된다.
+/// 앞부분 꼴로 청해도 되는 하위 명령인가 — kubectl·helm 은 어디에서 돌지와 `--` 까지 적은 `kubectl exec` 만 되고, `docker exec` 는
+/// 대상까지 적은 것만 된다.
 fn prefix_is_narrow(prefix: &str) -> bool {
-    let words: Vec<&str> = prefix.split_ascii_whitespace().collect();
+    let words = words_of(prefix);
     if words.first() == Some(&"docker") {
         return match words.iter().position(|w| *w == "exec") {
             None => true,
-            Some(1) => names_target(
+            Some(1) => after_target(
                 &words[2..],
                 &[TTY_FLAGS, &["-d", "--detach"]].concat(),
                 &["-u", "--user", "-w", "--workdir"],
-            ),
+            )
+            .is_some(),
             Some(_) => false,
         };
     }
@@ -211,33 +261,13 @@ fn prefix_is_narrow(prefix: &str) -> bool {
     let Some(ClusterCommand { globals, sub, rest }) = cluster_command(&words) else {
         return false;
     };
-    match sub {
-        "rollout" => matches!(rest.first(), Some(&("status" | "history"))),
-        "exec" => {
-            globals
-                .iter()
-                .any(|w| matches!(w.split('=').next(), Some("-n" | "--namespace")))
-                && names_target(rest, TTY_FLAGS, &["-c", "--container"])
-        }
-        _ => matches!(
-            sub,
-            "get"
-                | "describe"
-                | "logs"
-                | "events"
-                | "top"
-                | "explain"
-                | "api-resources"
-                | "api-versions"
-                | "version"
-                | "cluster-info"
-                | "wait"
-                | "status"
-                | "list"
-                | "ls"
-                | "history"
-        ),
-    }
+    words[0] == "kubectl"
+        && sub == "exec"
+        && globals
+            .iter()
+            .any(|w| matches!(w.split('=').next(), Some("-n" | "--namespace")))
+        && after_target(rest, TTY_FLAGS, &["-c", "--container"])
+            .is_some_and(|tail| tail.first() == Some(&"--"))
 }
 
 /// 7일 단추가 없는 까닭.
@@ -331,6 +361,8 @@ pub struct Offer {
     pub by_principal: bool,
     /// 명령이 읽는 파일의 내용에 승인이 묶이지 않는다([`files_unchecked`]).
     pub files_unchecked: bool,
+    /// 그중 고정 판이 아닌 helm 차트가 있다.
+    pub chart_unchecked: bool,
     /// 승인이 내용에 묶는 파일이 하나라도 있다.
     pub files_measured: bool,
 }
@@ -346,6 +378,7 @@ pub fn offer(command: &str, by_principal: bool, asker_known: bool, measured: &[&
         runs_file_code: week.is_ok() && longest(command) == Longest::SevenDaysExact,
         by_principal,
         files_unchecked: files_unchecked(command, measured),
+        chart_unchecked: chart_unchecked(command),
         files_measured: !measured.is_empty(),
     }
 }
@@ -358,6 +391,7 @@ impl Offer {
             "runsFileCode": self.runs_file_code,
             "byPrincipal": self.by_principal,
             "filesUnchecked": self.files_unchecked,
+            "chartUnchecked": self.chart_unchecked,
         })
     }
 
@@ -387,10 +421,11 @@ impl Offer {
 
     /// 카드 본문의 경고 줄.
     pub fn body_warning(&self) -> Option<String> {
-        let unchecked = if self.files_measured {
-            SOME_FILES_UNCHECKED_KO
-        } else {
-            FILES_UNCHECKED_KO
+        let unchecked = match (self.files_measured, self.chart_unchecked) {
+            (true, true) => SOME_CHART_UNCHECKED_KO,
+            (true, false) => SOME_FILES_UNCHECKED_KO,
+            (false, true) => CHART_UNCHECKED_KO,
+            (false, false) => FILES_UNCHECKED_KO,
         };
         let lines: Vec<&str> = [
             (self.files_unchecked, unchecked),
@@ -639,11 +674,11 @@ mod tests {
         for r in [
             "Bash(git status:*)",
             "Bash(npm run build)",
-            "Bash(kubectl get pods:*)",
-            "Bash(kubectl -n web rollout status:*)",
-            "Bash(helm list:*)",
-            "Bash(kubectl -n web exec p:*)",
-            "Bash(kubectl --context ops --namespace=web exec -it -c app deploy/x:*)",
+            "Bash(kubectl get pods)",
+            "Bash(helm list)",
+            "Bash(kubectl -n web exec p --:*)",
+            "Bash(kubectl -n web exec p -- ls:*)",
+            "Bash(kubectl --context ops --namespace=web exec -it -c app deploy/x --:*)",
             "Bash(docker exec web:*)",
             "Bash(docker exec -it -u app web:*)",
             "Bash(docker logs web:*)",
@@ -674,6 +709,17 @@ mod tests {
             "Bash(kubectl exec p:*)",
             "Bash(kubectl -n web exec -it:*)",
             "Bash(kubectl -n web exec -c app:*)",
+            "Bash(kubectl -n web exec p:*)",
+            "Bash(kubectl -n web exec --:*)",
+            "Bash(kubectl -n web exec p -n other --:*)",
+            "Bash(kubectl -n web exec p -it --:*)",
+            "Bash(kubectl exec p --:*)",
+            "Bash(kubectl get:*)",
+            "Bash(kubectl get pods:*)",
+            "Bash(kubectl -n web logs app:*)",
+            "Bash(kubectl -n web rollout status:*)",
+            "Bash(helm list:*)",
+            "Bash(helm -n web status x:*)",
             "Bash(docker exec:*)",
             "Bash(docker exec -it:*)",
             "Bash(docker exec -u app:*)",
@@ -681,6 +727,77 @@ mod tests {
         ] {
             assert!(!tool_rule_ok(r), "{r}");
         }
+    }
+
+    #[test]
+    fn 프로그램_이름의_대소문자를_7일_목록과_같게_본다() {
+        for c in ["KUBECTL apply -f /w/a", "Helm upgrade x /w/chart"] {
+            assert_eq!(week_rule(c), Err(NoWeek::ReadsFiles), "{c}");
+            assert!(files_unchecked(c, &[]), "{c}");
+        }
+        assert_eq!(
+            week_rule("Kubectl --warnings-as-errors run logs"),
+            Err(NoWeek::Unread)
+        );
+        assert!(picks_kubeconfig("KUBECTL get pods --kubeconfig /k | tail"));
+        for r in [
+            "Bash(KUBECTL exec:*)",
+            "Bash(KUBECTL get:*)",
+            "Bash(HELM list:*)",
+            "Bash(Docker exec:*)",
+        ] {
+            assert!(!tool_rule_ok(r), "{r}");
+        }
+        for r in [
+            "Bash(Kubectl -n web exec p --:*)",
+            "Bash(Docker exec web:*)",
+            "Bash(KUBECTL get pods)",
+        ] {
+            assert!(tool_rule_ok(r), "{r}");
+        }
+    }
+
+    #[test]
+    fn 파일을_읽는_옵션이_있으면_7일이_없다() {
+        for c in [
+            "kubectl create secret tls x --cert /w/a --key /w/b",
+            "kubectl create secret tls x --cert=/w/a",
+            "kubectl create secret tls x --key=/w/b",
+            "kubectl get pods --client-key /w/a",
+            "kubectl get pods --client-certificate=/w/a",
+            "kubectl get pods --certificate-authority /w/a",
+            "helm list --repository-config /w/a",
+            "helm list --registry-config=/w/a",
+            "helm show values /w/chart",
+            "helm show chart repo/chart --version 1.0.0",
+        ] {
+            assert_eq!(week_rule(c), Err(NoWeek::ReadsFiles), "{c}");
+            assert!(files_unchecked(c, &[]), "{c}");
+        }
+    }
+
+    #[test]
+    fn 차트_때문에_서는_줄은_차트도_말한다() {
+        let warn = |c: &str, measured: &[&str]| {
+            let o = offer(c, false, false, measured);
+            assert_eq!(o.meta()["filesUnchecked"], true, "{c}");
+            (o.meta()["chartUnchecked"] == true, o.body_warning())
+        };
+        let line = |l: &str| Some(format!("⚠ {l}"));
+        let chart = "helm upgrade x oci://r.example/c --version 1";
+        assert_eq!(warn(chart, &[]), (true, line(CHART_UNCHECKED_KO)));
+        assert_eq!(
+            warn(&format!("{chart} --kubeconfig /k"), &["/k"]),
+            (true, line(SOME_CHART_UNCHECKED_KO))
+        );
+        assert_eq!(
+            warn("helm list --repository-config /w/a", &[]),
+            (false, line(FILES_UNCHECKED_KO))
+        );
+        assert_eq!(
+            offer("make test", false, false, &[]).meta()["chartUnchecked"],
+            false
+        );
     }
 
     #[test]

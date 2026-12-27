@@ -17,7 +17,7 @@ const permissionNoWeek = ['unread', 'piped', 'not_listed', 'reads_files', 'asker
 
 /// 명령 카드의 7일 칸(`permissionRequest.approval`). 서버가 실을 때만 있다.
 class CommandApproval {
-  const CommandApproval({required this.week, this.noWeek, this.runsFileCode = false, this.byPrincipal = false, this.filesUnchecked = false, this.someFilesUnchecked = false});
+  const CommandApproval({required this.week, this.noWeek, this.runsFileCode = false, this.byPrincipal = false, this.filesUnchecked = false, this.someFilesUnchecked = false, this.chartUnchecked = false});
   final bool week;
   final String? noWeek;
   final bool runsFileCode;
@@ -26,6 +26,8 @@ class CommandApproval {
   final bool filesUnchecked;
   /// 그중 내용에 묶인 파일도 있다 — `reads_file` 경고는 묶은 파일이 있을 때만 온다.
   final bool someFilesUnchecked;
+  /// 묶이지 않은 것 가운데 helm 차트가 있다.
+  final bool chartUnchecked;
 
   static CommandApproval? read(Map<Object?, Object?> pr) {
     final a = pr['approval'];
@@ -38,6 +40,7 @@ class CommandApproval {
       byPrincipal: a['byPrincipal'] == true,
       filesUnchecked: a['filesUnchecked'] == true,
       someFilesUnchecked: a['filesUnchecked'] == true && warnings is List && warnings.contains('reads_file'),
+      chartUnchecked: a['filesUnchecked'] == true && a['chartUnchecked'] == true,
     );
   }
 }
