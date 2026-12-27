@@ -284,6 +284,8 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/card_work.rs", 1, 0, 0),
         // 카드에 적힌 일의 시킨 사람을 읽기만 한다 — 단계별로 누를 사람을 정하는 판정.
         ("src/core/decide_stage.rs", 1, 0, 0),
+        // 끝난 임대의 일을 읽기만 한다 — 시킨 사람을 찾아 다른 사람의 글을 센다(+ 권한 목록).
+        ("src/core/others_spoke.rs", 2, 0, 0),
         // 같은 감시의 앞 깨움을 닫을 때 같은 일의 것인지 견주기만 한다.
         ("src/core/pr_watch_status.rs", 1, 0, 0),
         // 같은 글의 깨움에 합칠 때(`MERGE_SQL`) + 권한 목록.
