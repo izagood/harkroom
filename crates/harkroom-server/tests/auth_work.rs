@@ -4833,6 +4833,8 @@ async fn the_checked_privileges_are_enough_to_judge() {
     let (card, _) = x.tool_card(&head, &head).await;
     x.end(&l).await;
     x.say(&x.a, Some(&head), "승인").await;
+    // 같은 답이 적은 채널 허가는 이 판정을 거치지 않는다 — 위임장 줄만 남긴다.
+    run("delete from account_grant where capability = 'tool.allow'".into()).await;
     let l = x.lease(&card).await;
     let got = x.rules(&x.bot, &card).await;
     x.end(&l).await;
