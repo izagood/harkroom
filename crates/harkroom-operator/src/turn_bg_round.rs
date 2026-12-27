@@ -8,6 +8,7 @@
 use crate::merge::MERGE_TOOL;
 use crate::turn_api::API_TOOL;
 use crate::turn_git_credential::GIT_CREDENTIAL_TOOL;
+use crate::turn_git_pushed::GIT_PUSHED_TOOL;
 use crate::turn_pr_status::PR_STATUS_TOOL;
 use crate::turn_review_record::REVIEW_RECORD_TOOL;
 use crate::turn_secrets::{
@@ -20,8 +21,9 @@ use serde_json::{Value, json};
 pub const CODE: &str = "bg_round_not_allowed";
 
 /// 회차 임대로 부르면 오퍼레이터가 먼저 거절하는 도구들.
-pub const REFUSED_TOOLS: [&str; 9] = [
+pub const REFUSED_TOOLS: [&str; 10] = [
     GIT_CREDENTIAL_TOOL,
+    GIT_PUSHED_TOOL,
     SECRET_MOUNT_TOOL,
     SECRET_GENERATE_TOOL,
     SECRET_IMPORT_TOOL,

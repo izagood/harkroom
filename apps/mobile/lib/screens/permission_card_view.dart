@@ -324,7 +324,9 @@ List<(bool, String?, String)> weekNotes(Strings t, CommandApproval? a, {required
   if (a == null) return const [];
   return [
     if (a.noWeek == 'unread') (true, t.permUnreadHead, t.permUnreadWhy),
-    if (a.someFilesUnchecked) (true, t.permSomeFilesUncheckedHead, t.permSomeFilesUncheckedWhy)
+    if (a.chartUnchecked && a.someFilesUnchecked) (true, t.permSomeChartUncheckedHead, t.permSomeChartUncheckedWhy)
+    else if (a.chartUnchecked) (true, t.permChartUncheckedHead, t.permChartUncheckedWhy)
+    else if (a.someFilesUnchecked) (true, t.permSomeFilesUncheckedHead, t.permSomeFilesUncheckedWhy)
     else if (a.filesUnchecked) (true, t.permFilesUncheckedHead, t.permFilesUncheckedWhy),
     if (deciding && a.week && a.runsFileCode) (true, t.permWeekHead, t.permWeekRunsFileCode),
     if (deciding && a.week && a.byPrincipal && !askedByMe && askerName != null) (false, null, t.permWeekScopeAsker(askerName)),

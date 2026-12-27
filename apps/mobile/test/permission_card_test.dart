@@ -226,6 +226,14 @@ void main() {
     expect(find.byKey(const Key('perm-warning-reads_file')), findsNothing);
   });
 
+  testWidgets('명령 카드: 차트가 묶이지 않으면 차트도 말한다', (tester) async {
+    const approval = {'week': false, 'noWeek': 'reads_files', 'runsFileCode': false, 'byPrincipal': true, 'filesUnchecked': true, 'chartUnchecked': true};
+    await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', week: false, pr: {'approval': approval}))));
+    expect(find.textContaining('파일이나 차트의 내용은 확인하지 않았다 — 승인한 뒤에', findRichText: true), findsOneWidget);
+    await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', week: false, pr: {'warnings': ['reads_file'], 'approval': approval}))));
+    expect(find.textContaining('일부 파일이나 차트는 내용을 확인하지 않았다 — 그 파일이나 차트는', findRichText: true), findsOneWidget);
+  });
+
   testWidgets('명령 카드: 7일로 끝나면 기한을 말한다', (tester) async {
     final until = DateTime.now().add(const Duration(days: 6));
     await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', pr: {'status': 'granted', 'grantExpiresAt': until.toUtc().toIso8601String()}, ask: {'answeredWith': 'approve_exact_7d', 'answeredBy': 'me-1'}))));
@@ -440,6 +448,8 @@ void main() {
   testWidgets('끝난 상태들', (tester) async {
     Future<void> expectState(Map<String, Object?> pr, String text, {Map<String, Object?> ask = const {}}) async {
       await tester.pumpWidget(wrap(app, card(permMeta(pr: pr, ask: ask))));
+      await tester.pump(const Duration(milliseconds: 20));
+      await tester.pump(const Duration(milliseconds: 20));
       expect(find.textContaining(text), findsWidgets, reason: text);
       expect(find.byKey(const Key('ask-option-m1-approve_mandate')), findsNothing);
     }
@@ -555,6 +565,8 @@ void main() {
 
   testWidgets('소유자를 모르면 버튼 없이 읽기 전용', (tester) async {
     await tester.pumpWidget(wrap(app, card(permMeta(pr: {'ownerAccountId': null, 'mandate': null}))));
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.pump(const Duration(milliseconds: 20));
     expect(find.byKey(const Key('perm-readonly-m1')), findsOneWidget);
     expect(find.byKey(const Key('ask-option-m1-approve_mandate')), findsNothing);
     expect(find.byKey(const Key('ask-option-m1-deny')), findsNothing);
@@ -623,7 +635,9 @@ void main() {
         ('community', '@bob 또는 이 커뮤니티 사람이 정한다', '@bob or anyone in this community decides'),
         ('switchOff', '소유자 @bob 이 정한다 · 사용자 승인이 꺼져 있다', 'Owner @bob decides · user approval is off'),
       ]) {
-        app.decideChecks['ag1:c1'] = DecideCheck(viewerCanDecide: false, asOwner: false, decideScope: scope, ownerAccountId: 'owner-9');
+        decideCheck = {'viewerCanDecide': false, 'asOwner': false, 'decideScope': scope, 'ownerAccountId': 'owner-9'};
+        addTearDown(() => decideCheck = null);
+        app.decideChecks['ag1:c1:r1'] = DecideCheck.fromJson(decideCheck!);
         await tester.pumpWidget(wrap(app, card(other())));
         await tester.pump();
         expect(tester.widget<Text>(find.byKey(const Key('perm-readonly-m1'))).data, ko, reason: scope);
@@ -644,7 +658,9 @@ void main() {
         ('channel', '소유자 또는 이 채널 멤버가 정한다', 'The owner or members of this channel decide'),
         ('community', '소유자 또는 이 커뮤니티 사람이 정한다', 'The owner or anyone in this community decides'),
       ]) {
-        app.decideChecks['ag1:c1'] = DecideCheck(viewerCanDecide: false, asOwner: false, decideScope: scope, ownerAccountId: 'ghost');
+        decideCheck = {'viewerCanDecide': false, 'asOwner': false, 'decideScope': scope, 'ownerAccountId': 'ghost'};
+        addTearDown(() => decideCheck = null);
+        app.decideChecks['ag1:c1:r1'] = DecideCheck.fromJson(decideCheck!);
         await tester.pumpWidget(wrap(app, card(ghost())));
         await tester.pump();
         expect(tester.widget<Text>(find.byKey(const Key('perm-readonly-m1'))).data, ko, reason: scope);
@@ -666,7 +682,7 @@ void main() {
     });
 
     testWidgets('소유자라도 서버가 정할 수 없다고 하면 버튼을 그리지 않는다(화면이 다시 판정하지 않는다)', (tester) async {
-      app.decideChecks['ag1:c1'] = const DecideCheck(viewerCanDecide: false, asOwner: false, decideScope: 'owner', ownerAccountId: 'me-1');
+      app.decideChecks['ag1:c1:r1'] = const DecideCheck(viewerCanDecide: false, asOwner: false, decideScope: 'owner', ownerAccountId: 'me-1');
       await tester.pumpWidget(wrap(app, card(permMeta())));
       await tester.pump();
       expect(find.byKey(const Key('ask-option-m1-approve_mandate')), findsNothing);
@@ -807,13 +823,13 @@ void main() {
     testWidgets('켜기 전에 선 머지 카드에는 [이번 한 번]과 까닭만 남는다', (tester) async {
       final app = (await tester.runAsync(_open))!;
       final on = {'viewerCanDecide': true, 'asOwner': true, 'decideScope': 'owner', 'ownerAccountId': 'me-1'};
-      app.decideChecks['ag1:c1'] = DecideCheck.fromJson({...on, 'mergeByWork': true});
+      app.decideChecks['ag1:c1:r1'] = DecideCheck.fromJson({...on, 'mergeByWork': true});
       await tester.pumpWidget(wrap(app, card(permMeta(pr: {'channelId': 'c1'}))));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('ask-option-m1-approve_mandate')), findsNothing);
       expect(find.byKey(once), findsOneWidget);
       expect(find.byKey(const Key('perm-merge-note-m1')), findsOneWidget);
-      app.decideChecks['ag1:c1'] = DecideCheck.fromJson(on);
+      app.decideChecks['ag1:c1:r1'] = DecideCheck.fromJson(on);
       await tester.pumpWidget(const SizedBox());
       await tester.pumpWidget(wrap(app, card(permMeta(pr: {'channelId': 'c1'}))));
       await tester.pumpAndSettle();

@@ -53,6 +53,18 @@ describe('상태 표시', () => {
     expect(screen.getByText(label).className).toContain('truncate');
     expect(chip.querySelector('svg')?.getAttribute('class')).toContain('shrink-0');
   });
+
+  it.each([['', ' 답 기다림'], ['Waiting on ', '']])('이름이 든 말은 이름만 줄고 「%s…%s」는 남는다', (before, after) => {
+    const name = 'release-notes-writer';
+    render(<StateChip state="waiting" label={before + name + after} parts={[before, name, after]} />);
+    const chip = screen.getByTestId('state-chip');
+    expect(chip.textContent).toBe(before + name + after);
+    expect(chip.title).toBe(before + name + after);
+    expect(screen.getByText(name).className).toContain('truncate');
+    const rest = screen.getByText((before + after).trim());
+    expect(rest.className).toContain('shrink-0');
+    expect(rest.className).not.toContain('truncate');
+  });
 });
 
 describe('버튼', () => {

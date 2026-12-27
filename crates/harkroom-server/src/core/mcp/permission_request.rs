@@ -1067,14 +1067,18 @@ pub async fn accept(
         None => None,
     };
     let thread = args.get("threadRootId")?.as_str()?;
-    // 허가를 시킨 사람별로 가르는가 — 켜져 있으면 그 사람의 줄만 「이미 허가됨」이고(7일 도구 허가), 기다리는 요청도 그 사람의 것만
+    // 허가를 시킨 사람별로 가르는가 — 켜져 있으면 그 사람의 줄만 「이미 허가됨」이고(7일 도구·머지 허가), 기다리는 요청도 그 사람의 것만
     // 보며, 새 요청과 카드에 그 사람을 적는다.
-    let by_principal =
-        matches!(a.kind, Kind::Tool | Kind::Command) && crate::core::grant_key::on(&me.id);
-    let staged = crate::core::decide_stage::on(&me.id);
-    let principal: Option<String> = if by_principal || (staged && a.kind == Kind::Command) {
+    let by_principal = !matches!(a.kind, Kind::Scope) && crate::core::grant_key::on(&me.id);
+    let key = if a.kind == Kind::Merge {
+        crate::core::grant_key::Kind::Merge
+    } else {
+        crate::core::grant_key::Kind::Tool
+    };
+    let principal: Option<String> = if by_principal {
         crate::core::grant_key::turn_principal(
             read,
+            key,
             &me.id,
             cause.filter(|_| operator),
             operator_id,
@@ -1097,7 +1101,17 @@ pub async fn accept(
             .bind(&now_iso)
             .bind(digests.as_deref());
         if !std::ptr::eq(sql, command_live_sql()) {
-            q = q.bind(principal.as_deref());
+            // 승인을 쓸 때([`Use::Command`])와 같은 칸으로 찾는다 — 다르면 「이미 허가됨」이라 답한 명령이 막힌다.
+            q = q.bind(
+                crate::core::grant_key::leased_principal(
+                    read,
+                    &me.id,
+                    cause.filter(|_| operator),
+                    operator_id,
+                )
+                .await
+                .ok()?,
+            );
         }
         q.fetch_optional(read).await.ok()?
     } else {
@@ -1389,7 +1403,7 @@ pub async fn accept(
             .map(|(c, op)| (me.id.as_str(), c, now_iso.as_str(), op)),
         principal_of: cause
             .filter(|_| by_principal && operator)
-            .map(|c| (me.id.as_str(), c, operator_id)),
+            .map(|c| (key, me.id.as_str(), c, operator_id)),
         request_id: std::sync::OnceLock::new(),
         closes_old: std::sync::OnceLock::new(),
     };
@@ -1430,9 +1444,14 @@ struct RequestHook<'a> {
     noted: Option<String>,
     /// `(에이전트, 원인 글, 지금, 오퍼레이터)` — 있으면 같은 tx 에서 요청을 그 턴 임대에 묶는다([`BIND_TURN_SQL`]).
     bind_turn: Option<(&'a str, &'a str, &'a str, &'a str)>,
-    /// `(에이전트, 원인 글, 오퍼레이터)` — 도구 허가를 시킨 사람별로 가를 때만. 그 턴의 임대에서 시킨 사람을 읽어 요청 줄에 적는다
+    /// `(갈래, 에이전트, 원인 글, 오퍼레이터)` — 허가를 시킨 사람별로 가를 때만. 그 턴의 임대에서 시킨 사람을 읽어 요청 줄에 적는다
     /// ([`crate::core::grant_key::stamp_request_sql`]).
-    principal_of: Option<(&'a str, &'a str, Option<&'a str>)>,
+    principal_of: Option<(
+        crate::core::grant_key::Kind,
+        &'a str,
+        &'a str,
+        Option<&'a str>,
+    )>,
     request_id: std::sync::OnceLock<String>,
     /// 이 tx 에서 대체한 옛 요청에 카드가 붙어 있었나 — 커밋 뒤 [`close_superseded_cards`] 를 부를지.
     closes_old: std::sync::OnceLock<bool>,
@@ -1473,8 +1492,8 @@ impl crate::core::msg_post::BeforeCommit for RequestHook<'_> {
                     .execute(&mut **tx)
                     .await?;
             }
-            if let Some((agent, cause, operator)) = self.principal_of {
-                sqlx::query(crate::core::grant_key::stamp_request_sql())
+            if let Some((key, agent, cause, operator)) = self.principal_of {
+                sqlx::query(crate::core::grant_key::stamp_request_sql(key))
                     .bind(&request_id)
                     .bind(agent)
                     .bind(cause)

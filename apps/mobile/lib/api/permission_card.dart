@@ -17,7 +17,7 @@ const permissionNoWeek = ['unread', 'piped', 'not_listed', 'reads_files', 'asker
 
 /// 명령 카드의 7일 칸(`permissionRequest.approval`). 서버가 실을 때만 있다.
 class CommandApproval {
-  const CommandApproval({required this.week, this.noWeek, this.runsFileCode = false, this.byPrincipal = false, this.filesUnchecked = false, this.someFilesUnchecked = false});
+  const CommandApproval({required this.week, this.noWeek, this.runsFileCode = false, this.byPrincipal = false, this.filesUnchecked = false, this.someFilesUnchecked = false, this.chartUnchecked = false});
   final bool week;
   final String? noWeek;
   final bool runsFileCode;
@@ -26,6 +26,8 @@ class CommandApproval {
   final bool filesUnchecked;
   /// 그중 내용에 묶인 파일도 있다 — `reads_file` 경고는 묶은 파일이 있을 때만 온다.
   final bool someFilesUnchecked;
+  /// 묶이지 않은 것 가운데 helm 차트가 있다.
+  final bool chartUnchecked;
 
   static CommandApproval? read(Map<Object?, Object?> pr) {
     final a = pr['approval'];
@@ -38,6 +40,7 @@ class CommandApproval {
       byPrincipal: a['byPrincipal'] == true,
       filesUnchecked: a['filesUnchecked'] == true,
       someFilesUnchecked: a['filesUnchecked'] == true && warnings is List && warnings.contains('reads_file'),
+      chartUnchecked: a['filesUnchecked'] == true && a['chartUnchecked'] == true,
     );
   }
 }
@@ -311,7 +314,7 @@ List<String> orderedPermissionWarnings(Object? raw) {
 
 /// `GET /agents/:id/decide-check` 응답(P1) — (에이전트, 채널)마다 같다. 보는 사람마다 다르므로 카드 meta 가 아니라 따로 받는다.
 class DecideCheck {
-  const DecideCheck({required this.viewerCanDecide, required this.asOwner, this.decideScope, this.ownerAccountId, this.mergeByWork = false});
+  const DecideCheck({required this.viewerCanDecide, required this.asOwner, this.decideScope, this.ownerAccountId, this.mergeByWork = false, this.card});
 
   final bool viewerCanDecide;
   final bool asOwner;
@@ -323,14 +326,50 @@ class DecideCheck {
   /// 머지 판정이 일을 본다 — 표지 없는 옛 머지 카드의 오래 가는 허락은 서버가 거절한다.
   final bool mergeByWork;
 
+  /// 카드 하나를 두고 물었을 때만 온다. 이 칸을 모르는 서버면 null 이고 화면은 이 칸이 생기기 전 그대로다.
+  final CardDecide? card;
+
   static DecideCheck fromJson(Map<String, Object?> j) => DecideCheck(
         viewerCanDecide: j['viewerCanDecide'] == true,
         asOwner: j['asOwner'] == true,
         decideScope: j['decideScope'] is String ? j['decideScope'] as String : null,
         ownerAccountId: j['ownerAccountId'] is String ? j['ownerAccountId'] as String : null,
         mergeByWork: j['mergeByWork'] == true,
+        card: CardDecide.read(j['card']),
       );
 }
+
+/// 이 카드에서 이 사람이 정할 수 있는 범위(데스크톱 `readDecideCard` 와 같다). 단추는 [options] 만 보고 고르고 나머지는 문구를 고르는 값이다.
+class CardDecide {
+  const CardDecide({required this.upTo, required this.options, this.why, this.stage});
+
+  /// `none`·`once`·`week`.
+  final String upTo;
+  final List<String> options;
+
+  /// 더 넓게 정할 수 없는 까닭 — `stage`·`not_asker`·`asker_unknown`.
+  final String? why;
+
+  /// 묻는 본인의 단계. 허용이 없으면 null.
+  final int? stage;
+
+  static CardDecide? read(Object? raw) {
+    if (raw is! Map || raw['options'] is! List) return null;
+    final upTo = raw['upTo'];
+    if (upTo != 'none' && upTo != 'once' && upTo != 'week') return null;
+    final why = raw['why'];
+    final stage = raw['stage'];
+    return CardDecide(
+      upTo: upTo as String,
+      options: upTo == 'none' ? const [] : [for (final o in raw['options'] as List) if (o is String) o],
+      why: why == 'stage' || why == 'not_asker' || why == 'asker_unknown' ? why as String : null,
+      stage: stage == 1 || stage == 2 || stage == 3 ? stage as int : null,
+    );
+  }
+}
+
+/// `none` 은 물을 것이 없거나 서버에 이 길이 없는 것(404)이다.
+enum DecideLoad { none, loading, failed, ready }
 
 /// `GET /agents/:id/permission-requests/:requestId/work` 응답 — 이 카드가 어느 일에 더하는지, 이 사람이 더할 수 있는지.
 /// [visible] 이 거짓이면 그 일의 자리를 볼 수 없는 사람이다(이름·링크·버튼 없음). [why] 는 더할 수 없는 까닭

@@ -106,6 +106,16 @@ export type DecideCheck = {
   viewerCanDecide: boolean; asOwner: boolean; decideScope: DecideScope | null; ownerAccountId: string | null;
   /** 머지 판정이 일을 본다 — 표지(`permissionRequest.work`) 없는 옛 머지 카드의 오래 가는 허락은 서버가 거절한다. */
   mergeByWork?: boolean;
+  /** 카드 하나를 두고 물었을 때(`requestId`)만 온다. 이 칸을 모르는 서버에는 없다. */
+  card?: DecideScopeCard | null;
+};
+/**
+ * 이 카드에서 이 사람이 정할 수 있는 범위. `options` 는 누를 수 있는 선택지 id 이고 단추는 이것만 본다. `why` 는 더 넓게 정할 수 없는 까닭,
+ * `stage` 는 묻는 본인의 단계다(허용이 없으면 null).
+ */
+export type DecideScopeCard = {
+  upTo: 'none' | 'once' | 'week'; options: string[];
+  why: 'stage' | 'not_asker' | 'asker_unknown' | null; stage: 1 | 2 | 3 | null;
 };
 
 /**
@@ -1262,10 +1272,11 @@ export class ApiClient {
    */
   /**
    * 이 사람이 그 채널에서 이 에이전트의 권한 카드를 정할 수 있나(P1 #1662, 서버 0.4.315~). 버튼을 그릴지는 이 값으로 정한다 —
-   * 판정은 누를 때 서버가 다시 한다. `decideScope` 는 「누가 정하나」 문구를 고르는 값이다.
+   * 판정은 누를 때 서버가 다시 한다. `decideScope` 는 「누가 정하나」 문구를 고르는 값이다. `requestId` 를 주면 그 카드의 `card` 도 받는다.
    */
-  decideCheck(agentId: string, channelId: string): Promise<DecideCheck> {
-    return this.req('GET', `/agents/${encodeURIComponent(agentId)}/decide-check?channelId=${encodeURIComponent(channelId)}`);
+  decideCheck(agentId: string, channelId: string, requestId?: string): Promise<DecideCheck> {
+    const card = requestId ? `&requestId=${encodeURIComponent(requestId)}` : '';
+    return this.req('GET', `/agents/${encodeURIComponent(agentId)}/decide-check?channelId=${encodeURIComponent(channelId)}${card}`);
   }
   /** 이 카드로 일의 스레드에 더한 허락을 뺀다 — 에이전트 주인의 사람 세션만. */
   revokeWorkLine(requestId: string): Promise<{ ok: true; lineId: string; revokedAt: string }> {

@@ -410,7 +410,14 @@ async fn tool_lines_of(
         .await?;
     // 단계로 정하는 에이전트면 소유자가 아닌 사람이 준 줄은 그 사람이 시킨 턴에만 싣는다.
     let asker = if super::decide_stage::on(agent) && lines.iter().any(|l| l.4 != owner) {
-        super::grant_key::turn_principal(pool, agent, Some(cause), Some(operator)).await?
+        super::grant_key::turn_principal(
+            pool,
+            super::grant_key::Kind::Tool,
+            agent,
+            Some(cause),
+            Some(operator),
+        )
+        .await?
     } else {
         None
     };
@@ -487,8 +494,14 @@ pub async fn tool_allows(
         let n = now(&pool).await?;
         let turn = if super::grant_key::on(&me.id) {
             TurnOf::Principal(
-                super::grant_key::turn_principal(&pool, &me.id, q[1].as_deref(), Some(operator))
-                    .await?,
+                super::grant_key::turn_principal(
+                    &pool,
+                    super::grant_key::Kind::Tool,
+                    &me.id,
+                    q[1].as_deref(),
+                    Some(operator),
+                )
+                .await?,
             )
         } else {
             TurnOf::Any

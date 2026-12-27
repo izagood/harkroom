@@ -47,6 +47,10 @@ const STANDING_SQL: &str = concat!(
       order by g.granted_at, g.id"
 );
 
+/// 시킨 사람별로 가르는 에이전트의 머지 줄 가운데 `$2` 에게 묶인 줄의 id. `$1` 주인.
+const KEYED_MERGE_SQL: &str = "select g.id::text from account_grant g join agent_config c on c.account_id = g.account_id \
+      where c.owner_account_id = $1::uuid and g.principal_id = $2::uuid and g.capability = 'repo.merge'";
+
 /// 저장된 줄 — TS 골든 문장을 감싸 한 줄씩 TS 응답 꼴(키 순서까지) json 으로 낸다. 순서는 골든의 `order by created_at, id`.
 fn stored_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -166,7 +170,27 @@ pub async fn list_lines(
                 Ok(v) => v,
                 Err(e) => return internal(e),
             };
-            lines.extend(grants.iter().filter_map(|g| standing_line(g, &channel)));
+            // 시킨 사람별로 가르는 에이전트의 머지 허가는 이 위임장을 맡긴 사람에게 묶인 줄만 보인다 — 판정과 같다.
+            let keyed = |g: &GrantRow| g.2 == "repo.merge" && super::grant_key::on(&g.1);
+            let own: Vec<String> = if grants.iter().any(keyed) {
+                match sqlx::query_scalar(KEYED_MERGE_SQL)
+                    .bind(&owner)
+                    .bind(&delegator)
+                    .fetch_all(pool)
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(e) => return internal(e),
+                }
+            } else {
+                Vec::new()
+            };
+            lines.extend(
+                grants
+                    .iter()
+                    .filter(|g| !keyed(g) || own.contains(&g.0))
+                    .filter_map(|g| standing_line(g, &channel)),
+            );
         }
     }
     // 키 순서를 TS 와 같게 두려고 문자열 그대로 낸다(serde_json `Value` 는 키를 다시 정렬한다).

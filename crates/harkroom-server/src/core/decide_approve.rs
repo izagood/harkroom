@@ -417,7 +417,9 @@ pub const UPSERT_TOOL_GRANT_BY_USER: &str = "insert into account_grant (account_
      returning 1";
 /// [`UPSERT_TOOL_GRANT_BY_USER`] 의 merge 판(capability 만 다르다).
 pub const UPSERT_MERGE_GRANT_BY_USER: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause) \
-     values ($1::uuid, 'repo.merge', $2, $3::uuid, $4::timestamptz, false) \
+     select $1::uuid, 'repo.merge', $2, $3::uuid, $4::timestamptz, false \
+      where not exists (select 1 from account_grant o where o.account_id = $1::uuid and o.capability = 'repo.merge' and o.scope = $2 \
+        and (o.expires_at is null or o.expires_at > $5::timestamptz)) \
      on conflict on constraint account_grant_pkey do update \
        set granted_by = excluded.granted_by, granted_at = now(), expires_at = excluded.expires_at, allow_agent_cause = false \
        where account_grant.expires_at is not null and account_grant.expires_at <= $5::timestamptz \
@@ -811,23 +813,32 @@ pub async fn approve_write(
         command_grant_id = Some(id);
     } else if locked.kind == "merge" && !line_only {
         // TS: capability `repo.merge`, scope 는 저장한 꼴(`repo:owner/name`) 그대로.
+        let principal = grant_principal(conn, args).await?;
         if as_owner {
-            sqlx::query(UPSERT_MERGE_GRANT)
-                .bind(args.agent_id)
-                .bind(&target)
-                .bind(args.actor_id)
-                .bind(expires.as_deref())
-                .execute(&mut *conn)
-                .await?;
+            let mut q = sqlx::query(match &principal {
+                Some(_) => super::grant_key::UPSERT_MERGE_GRANT,
+                None => UPSERT_MERGE_GRANT,
+            })
+            .bind(args.agent_id)
+            .bind(&target)
+            .bind(args.actor_id)
+            .bind(expires.as_deref());
+            if let Some(p) = &principal {
+                q = q.bind(p);
+            }
+            q.execute(&mut *conn).await?;
         } else if let Some(kept) = upsert_grant_by_user(
             conn,
-            UPSERT_MERGE_GRANT_BY_USER,
+            match &principal {
+                Some(_) => super::grant_key::UPSERT_MERGE_GRANT_BY_USER,
+                None => UPSERT_MERGE_GRANT_BY_USER,
+            },
             "repo.merge",
             &target,
             args,
             expires.as_deref(),
             &now,
-            None,
+            principal.as_deref(),
         )
         .await?
         {
@@ -841,17 +852,7 @@ pub async fn approve_write(
             return Ok(ApproveOutcome::HandToTs);
         };
         let scope = format!("tool:{ch}:{rule}");
-        // 시킨 사람별로 가를 때만 그 사람을 읽어 줄에 적는다(꺼져 있으면 새 칸을 건드리지 않는다).
-        let principal: Option<String> = if super::grant_key::on(args.agent_id) {
-            Some(
-                sqlx::query_scalar(super::grant_key::REQUEST_PRINCIPAL_SQL)
-                    .bind(args.request_id)
-                    .fetch_one(&mut *conn)
-                    .await?,
-            )
-        } else {
-            None
-        };
+        let principal = grant_principal(conn, args).await?;
         if as_owner {
             let mut q = sqlx::query(match &principal {
                 Some(_) => super::grant_key::UPSERT_TOOL_GRANT,
@@ -1043,6 +1044,21 @@ pub async fn approve_write(
         grant_mode,
         answer_candidates: candidates,
     })
+}
+
+/// 허가 줄에 적을 시킨 사람 — 시킨 사람별로 가를 때만 요청 줄에서 읽는다(꺼져 있으면 `None`, 새 칸을 건드리지 않는다).
+async fn grant_principal(
+    conn: &mut PgConnection,
+    args: ApproveArgs<'_>,
+) -> sqlx::Result<Option<String>> {
+    if !super::grant_key::on(args.agent_id) {
+        return Ok(None);
+    }
+    sqlx::query_scalar(super::grant_key::REQUEST_PRINCIPAL_SQL)
+        .bind(args.request_id)
+        .fetch_one(&mut *conn)
+        .await
+        .map(Some)
 }
 
 /// P3 B4b — 소유자가 아닌 사람의 7일 grant(TS `kept` 갈래). 살아 있는 grant 를 덮지 않았으면 그 grant 의 기한(`timestamptz` 글자,

@@ -425,6 +425,14 @@ class StringsKo implements Strings {
   @override
   String get permSomeFilesUncheckedWhy => '그 파일은 승인한 뒤에 바뀌어도 이 승인으로 실행된다';
   @override
+  String get permChartUncheckedHead => '파일이나 차트의 내용은 확인하지 않았다';
+  @override
+  String get permChartUncheckedWhy => '승인한 뒤에 파일이나 차트가 바뀌어도 이 승인으로 실행된다';
+  @override
+  String get permSomeChartUncheckedHead => '일부 파일이나 차트는 내용을 확인하지 않았다';
+  @override
+  String get permSomeChartUncheckedWhy => '그 파일이나 차트는 승인한 뒤에 바뀌어도 이 승인으로 실행된다';
+  @override
   String get permWeekHead => '7일 허락하면';
   @override
   String get permWeekRunsFileCode => '이 명령은 파일에 적힌 코드를 실행해. 7일 안에 에이전트가 그 파일을 바꾸면 카드 없이 다른 일이 실행될 수 있어. 머지·push·배포도 포함돼.';
@@ -506,6 +514,50 @@ class StringsKo implements Strings {
   String get permDecideByChannelUnnamed => '소유자 또는 이 채널 멤버가 정한다';
   @override
   String get permDecideByCommunityUnnamed => '소유자 또는 이 커뮤니티 사람이 정한다';
+  @override
+  String permDecideLevel(int n) => '(너는 $n단계)';
+  @override
+  String permDecideOnlyOwner(String owner) => '소유자 @$owner만';
+  @override
+  String get permDecideOnlyOwnerUnnamed => '소유자만';
+  @override
+  String permDecideOwner(String owner) => '소유자 @$owner가 정한다';
+  @override
+  String permDecideNoWeek(String who) => '$who 줄 수 있다';
+  @override
+  String get permDecideWeekOnlyHead => '여기서 허락할 수 없다';
+  @override
+  String permDecideWeekOnlyWhy(String who) => '7일 허락만 있는 카드이고, $who 줄 수 있다';
+  @override
+  String get permDecideNotAsker => '(네가 시킨 일이 아니다)';
+  @override
+  String get permDecideAskerUnknown => '(누가 시킨 일인지 모른다)';
+  @override
+  String get permDecideChecking => '네가 정할 수 있는지 확인하는 중';
+  @override
+  String get permDecideCheckFailed => '네가 정할 수 있는지 확인하지 못했다';
+  @override
+  String get permDecideRecheck => '다시 확인';
+  @override
+  String permDecideRefused(String why) => '정하지 못했다 — $why';
+  @override
+  String permDecideMoved(int n) => '카드를 보는 사이 $n단계로 바뀌었다';
+  @override
+  String permDecideMovedNoWeek(int n) => '카드를 보는 사이 $n단계로 바뀌어 7일은 줄 수 없다';
+  @override
+  String get permDecideOnceLeft => '이번 한 번은 허락할 수 있다';
+  @override
+  String get permDecideEnded => '카드를 보는 사이 허용이 끝났다';
+  @override
+  String get permDecideChanged => '네가 정할 수 있는 범위가 바뀌었다';
+  @override
+  String get permDecideNotAccepted => '서버가 이 선택을 받지 않았다';
+  @override
+  String get permDecideMaybeChanged => '네가 정할 수 있는 범위가 바뀌었을 수 있다';
+  @override
+  String get cardCaptionGrantOnce => '권한을 연다 · 너는 이번 한 번까지';
+  @override
+  String get cardCaptionGrantWeek => '권한을 연다 · 너는 7일까지';
   @override
   String get permErrForbidden => '이 에이전트를 부를 수 있는 사람만 정할 수 있다';
   @override
