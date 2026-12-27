@@ -351,14 +351,19 @@ pub fn startup_pick_event(
     thread_root_id: Option<&str>,
     credential_id: Option<&str>,
     pick: &str,
+    reason: Option<&str>,
 ) -> Event {
+    let mut detail = json!({ "pick": pick, "operatorId": operator_id });
+    if let Some(r) = reason {
+        detail["reason"] = json!(r);
+    }
     Event {
         kind: KIND_STARTUP_PICK,
         account_id: Some(agent_id.to_owned()),
         thread_root_id: thread_root_id.map(str::to_owned),
         ref_id: credential_id.map(str::to_owned),
         value: None,
-        detail: Some(json!({ "pick": pick, "operatorId": operator_id })),
+        detail: Some(detail),
         ..Event::default()
     }
 }
@@ -1149,9 +1154,26 @@ mod tests {
                 "e5_note_failed"
             ]
         );
-        let s = startup_pick_event("a", "o", Some("r"), None, "local");
+        let s = startup_pick_event("a", "o", Some("r"), None, "local", None);
         assert_eq!(s.kind, KIND_STARTUP_PICK);
         assert!(s.ref_id.is_none());
-        assert_eq!(s.detail.unwrap()["pick"], "local");
+        let d = s.detail.unwrap();
+        assert_eq!(d["pick"], "local");
+        assert!(d.get("reason").is_none(), "거절이 아니면 칸이 없다");
+        // 한 코드로 합쳐지는 거절도 까닭이 갈린다.
+        use crate::core::agent_exec_credential::Denial;
+        let why = |d: Denial| {
+            let e = startup_pick_event("a", "o", None, None, d.code(), Some(d.reason()));
+            let v = e.detail.unwrap();
+            (v["pick"].clone(), v["reason"].clone())
+        };
+        assert_eq!(
+            why(Denial::HarnessMismatch),
+            (json!("combo_unusable"), json!("harness_mismatch"))
+        );
+        assert_eq!(
+            why(Denial::WrongOperator),
+            (json!("combo_unusable"), json!("wrong_operator"))
+        );
     }
 }
