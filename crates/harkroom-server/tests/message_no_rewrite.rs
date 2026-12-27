@@ -76,7 +76,7 @@ async fn an_agent_post_is_written_once() {
     let root = one(&pool, POST, &[&ch, &owner, "root"]).await;
     let mandate = one(
         &pool,
-        "insert into mandate(owner_account_id, channel_id, root_message_id) values ($1::uuid, $2::uuid, $3::uuid) returning id::text",
+        "insert into mandate(owner_account_id, channel_id, root_message_id, thread_root_id) values ($1::uuid, $2::uuid, $3::uuid, $3::uuid) returning id::text",
         &[&owner, &ch, &root],
     )
     .await;
