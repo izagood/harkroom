@@ -495,6 +495,9 @@ abstract class Strings {
   String get permStateWeek;
   String get permStateWeekEnded;
   String get permCapCommand;
+  String get permCapTool;
+  String get permCapMerge;
+  String get permCapBypass;
 
   /// 권한 카드(W4 위임장).
   String permResultOnce(String who);
@@ -545,6 +548,7 @@ abstract class Strings {
   String get permWorkAppliesMine;
   String get permWorkAppliesTheirs;
   String permWorkAgent(String agent);
+  String get permWorkEveryone;
   String get permWorkAgentUnnamed;
   String get permWorkLoading;
   String get permWorkFailed;
@@ -2097,6 +2101,9 @@ Map<String, String> stringsToMap(Strings s) => {
       'permStateWeek': s.permStateWeek,
       'permStateWeekEnded': s.permStateWeekEnded,
       'permCapCommand': s.permCapCommand,
+      'permCapTool': s.permCapTool,
+      'permCapMerge': s.permCapMerge,
+      'permCapBypass': s.permCapBypass,
       'permDeny': s.permDeny,
       'permOnceOperatorPicks': s.permOnceOperatorPicks,
       'permStateAdded': s.permStateAdded,
@@ -2118,6 +2125,7 @@ Map<String, String> stringsToMap(Strings s) => {
       'permWorkUntilRow': s.permWorkUntilRow,
       'permWorkAppliesMine': s.permWorkAppliesMine,
       'permWorkAppliesTheirs': s.permWorkAppliesTheirs,
+      'permWorkEveryone': s.permWorkEveryone,
       'permWorkAgentUnnamed': s.permWorkAgentUnnamed,
       'permWorkLoading': s.permWorkLoading,
       'permWorkFailed': s.permWorkFailed,

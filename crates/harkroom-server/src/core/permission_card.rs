@@ -539,13 +539,19 @@ pub fn plain_card_meta(permission_request: Value) -> Map<String, Value> {
 }
 
 /// 카드 스레드에 위임장을 세울 수 있는가 — [`super::mandate_card_thread`] 의 머리 글 조건(소유자가 정할 때)을 잠그지 않고 읽는다:
-/// 이 채널의 지워지지 않은 글, 자동화 글 아님, 소유자 본인이나 그 소유자의 에이전트가 쓴 글. $1 머리 $2 채널 $3 소유자.
+/// 이 채널의 지워지지 않은 글, 자동화 글 아님, 소유자 본인이나 그 소유자의 에이전트가 쓴 글 — 소유자가 워크스페이스 owner·admin 이면
+/// 누가 쓴 글이든. $1 머리 $2 채널 $3 소유자.
 /// 머리에 **끝난 위임장**이 걸려 있어도 세울 수 있다(S2 B) — 머리 키가 끝난 위임장을 가리키거나, 키가 비었는데 그 머리에 끝난 행이
 /// 있으면 누름이 새 위임장을 세우고 머리 키를 그리로 옮긴다(`mandate_root_message_id_key` 를 지운 마이그레이션 227 뒤 — 끝난 행은
 /// 기록으로 남고 살아 있는 행만 머리당 하나다). 판정은 머리 글 하나만 본다 — 답글의 위임 키는 보지 않는다.
-pub const CARD_THREAD_OPEN_SQL: &str = "select exists (select 1 from message m where m.id = $1::uuid and m.channel_id = $2::uuid \
+pub const CARD_THREAD_OPEN_SQL: &str = concat!(
+    "select exists (select 1 from message m where m.id = $1::uuid and m.channel_id = $2::uuid \
      and m.deleted_at is null and not (coalesce(m.meta, '{}'::jsonb) ? 'automation') \
-     and (m.author_id = $3::uuid or exists (select 1 from agent_config c where c.account_id = m.author_id and c.owner_account_id = $3::uuid)))";
+     and (m.author_id = $3::uuid or exists (select 1 from agent_config c where c.account_id = m.author_id and c.owner_account_id = $3::uuid) \
+       or ",
+    super::mandate_card_thread::admin_open_sql!("$3"),
+    "))"
+);
 
 /// 카드 스레드의 위임장이 **끝났는가** — 살아 있는 위임장이 이 머리에 없고(머리에 뿌리를 둔 살아 있는 행도, 머리 키가 가리키는 살아 있는
 /// 위임장도 없음), 끝난 위임장의 흔적이 있다(머리 키가 끝난 위임장을 가리키거나 이 머리에 뿌리를 둔 끝난 행). 그때 [이 스레드로 위임장

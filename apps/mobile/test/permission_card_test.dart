@@ -258,6 +258,20 @@ void main() {
     await head('2999-11-09T12:00:00.000Z', '7일 허락함', '명령 실행', 'ko');
   });
 
+  testWidgets('무엇을 칸은 데스크톱과 같은 말이고, 모르는 값은 온 글자 그대로다', (tester) async {
+    for (final (cap, ko, en) in const [
+      ('tool', '명령·도구 쓰기', 'Use a command or tool'),
+      ('merge', 'PR 머지', 'Merge a pull request'),
+      ('bypass', '묻지 않고 실행', 'Run without asking'),
+      ('later', 'later', 'later'),
+    ]) {
+      for (final (lang, text) in [('ko', ko), ('en', en)]) {
+        await tester.pumpWidget(wrap(app, card(permMeta(pr: {'line': {..._line, 'cap': cap}})), lang: lang));
+        expect(find.descendant(of: find.byKey(const Key('perm-cap')), matching: find.text(text)), findsOneWidget, reason: '$cap $lang');
+      }
+    }
+  });
+
   testWidgets('명령 카드의 거울: 시킨 사람은 정할 수 있는 사람에게만', (tester) async {
     Map<String, Object?> m(String owner) => permMeta(
           options: [for (final o in ['approve_once', 'approve_turn', 'approve_exact_7d', 'deny']) {'id': o, 'label': o}],
@@ -741,6 +755,25 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('perm-work-deny-only')), findsOneWidget);
       expect(find.text('허락 요청'), findsOneWidget);
+    });
+
+    testWidgets('누가 쓰는 허락인지 적는다', (tester) async {
+      final app = (await tester.runAsync(_open))!;
+      final ask = {'answeredWith': 'approve_work', 'answeredBy': 'me-1'};
+      Map<String, Object?> added(bool all) => meta(ask: ask, pr: {'status': 'granted', 'decidedBy': 'me-1', 'work': {'everyone': all}});
+      for (final (answer, m, all) in [
+        (work({'everyone': true}), meta(), true),
+        (work(), meta(), false),
+        (hidden, added(true), true),
+        (work({'everyone': true}), added(false), false),
+      ]) {
+        cardWork = () async => answer;
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpWidget(wrap(app, card(m)));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('perm-work-applies')), findsOneWidget);
+        expect(find.textContaining('다른 스레드로 넘겨받은 에이전트도 쓴다'), all ? findsOneWidget : findsNothing);
+      }
     });
 
     testWidgets('끝난 카드와 뺀 카드', (tester) async {

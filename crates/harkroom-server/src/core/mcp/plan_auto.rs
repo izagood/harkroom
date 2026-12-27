@@ -32,6 +32,9 @@ pub const PLAN_AUTO_PRIVILEGES: &[(&str, &str)] = &[
     ("account.kind", "SELECT"),
     ("account.deleted_at", "SELECT"),
     ("account.disabled_at", "SELECT"),
+    ("mandate.id", "SELECT"),
+    ("mandate.owner_account_id", "SELECT"),
+    ("mandate.delegator_account_id", "SELECT"),
 ];
 
 const AGENTS_ONLY: &str = "자동 진행은 관리 에이전트만 적는다.";
@@ -46,8 +49,12 @@ const LOCK_CLEAR_SQL: &str = "select doc::text, (auto_until is not null) \
 /// 지금 이 에이전트 턴의 원인 글인가. 끝났거나 만료된 임대는 세지 않는다.
 const LEASE_SQL: &str = "select 1::int4 from secret_turn_lease \
      where agent_id = $1::uuid and cause_message_id = $2::uuid and ended_at is null and expires_at > now() limit 1";
-/// 근거 글 — 이 스레드의, 지워지지 않은, 자동화가 쓰지 않은 사람 글. 가시성은 [`crate::core::msg_read::visible_sql`] 로 따로 본다.
-const SOURCE_SQL: &str = "select m.author_id::text, m.mandate_id::text, m.channel_id::text \
+/// 근거 글 — 이 스레드의, 지워지지 않은, 자동화가 쓰지 않은 사람 글. 글에 적힌 위임장은 맡긴 사람(또는 주인)의 글일 때만 잇는다
+/// (골든 `turn_lease_cause` 와 같은 조건). 가시성은 [`crate::core::msg_read::visible_sql`] 로 따로 본다.
+const SOURCE_SQL: &str = "select m.author_id::text, \
+       (select d.id::text from mandate d where d.id = m.mandate_id \
+         and m.author_id in (d.owner_account_id, coalesce(d.delegator_account_id, d.owner_account_id))), \
+       m.channel_id::text \
      from message m join account a on a.id = m.author_id \
      where m.id = $1::uuid and coalesce(m.thread_root_id, m.id) = $2::uuid and m.deleted_at is null \
        and m.kind = 'user' and not jsonb_exists(m.meta, 'automation') \

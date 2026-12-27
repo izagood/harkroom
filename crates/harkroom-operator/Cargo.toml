@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 # 버전은 `=` 로 고정한다(Rust 전환 계획의 약속). lock 의 모든 판은 공개 14일이 지난 것만 쓴다.
 [dependencies]
+harkroom-direct = { path = "../harkroom-direct" }
 harkroom-os = { path = "../harkroom-os" }
 harkroom-proto = { path = "../harkroom-proto" }
 # claude 계정 풀 해석(L3c-3a) — 러너·TS 오퍼레이터와 같은 함수로 「풀 해석을 못 읽음」을 잰다(L3c-3e).
@@ -43,7 +44,6 @@ iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring", "
 # iroh 가 쓰는 QUIC. 알려진 취약점(<1.6.0)이 있는 판으로 풀리지 않게 직접 못 박는다.
 noq = { version = "=1.7.0", default-features = false }
 noq-proto = { version = "=1.7.0", default-features = false }
-futures-core = { version = "=0.3.34", default-features = false }
 tokio = { version = "=1.51.7", default-features = false, features = ["rt-multi-thread", "net", "time", "io-util", "sync", "macros"] }
 # s21b-3b 명령 판정(shared toolRules.ts 이식) — harkroom-screen 과 같은 판.
 # `direct test` 가 iroh 의 「받은 주소 후보」 사건 하나만 듣는다. 이미 잠금 파일에 있던 판.
@@ -51,5 +51,6 @@ tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
 regex = { version = "=1.13.1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
 
 [dev-dependencies]
+harkroom-direct = { path = "../harkroom-direct", features = ["testkit"] }
 # `direct` 시험의 릴레이 — 이 기계 안에만 띄운다. 배포 바이너리에는 들어가지 않는다.
 iroh-relay = { version = "=1.7.0", default-features = false, features = ["server", "tls-ring", "test-utils"] }

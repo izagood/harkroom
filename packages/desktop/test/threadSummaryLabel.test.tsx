@@ -69,7 +69,7 @@ describe('요약 줄의 접근 이름', () => {
     render(<MessageItem message={summary({ openAskHumanCount: null, openAskAccountIds: null, failureCount: null })} />);
     const btn = screen.getByRole('button', { name: /답글 2개/ });
     const label = btn.getAttribute('aria-label') ?? '';
-    for (const word of ['내 차례', '막힘', '남을 기다림', '도는 중', '끝남']) {
+    for (const word of ['내 차례', '막힘', '남을 기다림', '일하는 중', '끝남']) {
       expect(label).not.toContain(word);
     }
   });
