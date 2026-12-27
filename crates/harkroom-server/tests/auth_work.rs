@@ -4613,6 +4613,102 @@ async fn this_turn_only_does_not_revive_a_stopped_work() {
     }
 }
 
+/// 사람이 시킨 일의 카드에 시킨 사람 아닌 소유자가 「이번 턴만」으로 답하면, 답으로 깬 턴의 일은 비어도 그 카드의 줄 하나가 실린다. 카드의 일이
+/// 멈췄거나, 담당이 다르거나, 일의 행이 없으면 싣지 않고 까닭을 측정에 남긴다.
+#[tokio::test]
+async fn this_turn_only_by_the_owner_on_anothers_work() {
+    use harkroom_server::core::tool_work_judge::{self, Turn};
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    x.switch_on().await;
+    let base = x.ask_base().await;
+    let second = x.agent_named("aw-second").await;
+    for (on, what, sql, code) in [
+        (false, "before", "", ""),
+        (
+            true,
+            "stopped",
+            "update auth_work set canceled_at = now(), canceled_by_account_id = requester_account_id, canceled_via = 'turn_stop' where id = $1::uuid",
+            "canceled",
+        ),
+        (
+            true,
+            "other assignee",
+            "update auth_work set assignee_account_id = (select id from account where handle = 'aw-second') where id = $1::uuid",
+            "not_assignee",
+        ),
+        (
+            true,
+            "no row",
+            "delete from auth_work where id = $1::uuid",
+            "broken",
+        ),
+    ] {
+        if on {
+            tool_work_judge::enable(x.pool.clone());
+        }
+        let (head, work, l) = x.started(&x.b, None).await;
+        let (card, _) = x.tool_card(&head, &head).await;
+        x.end(&l).await;
+        x.this_turn_only(&base, &x.a, &card).await;
+        let l = x.lease(&card).await;
+        let blank: bool = sqlx::query_scalar(
+            "select auth_work_id is null from secret_turn_lease where id = $1::uuid",
+        )
+        .bind(&l)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+        assert!(blank, "{what}");
+        assert_eq!(x.rules(&x.bot, &card).await, [RULE], "{what}");
+        if !on {
+            x.end(&l).await;
+            continue;
+        }
+        // 같은 위임장의 다른 줄과, 이 턴이 넘긴 일에는 닿지 않는다.
+        let line = x.tool_line(&head, "{}", "").await;
+        x.run(
+            "update mandate_line set scope = 'Bash(git log:*)' where id = $1::uuid",
+            &[&line],
+        )
+        .await;
+        assert_eq!(x.rules(&x.bot, &card).await, [RULE], "{what}");
+        let given = x
+            .call(&x.bot, Some(&card), &x.ch, &head, "aw-second", "report")
+            .await;
+        let l2 = x.lease_of(&second, &given).await;
+        assert!(x.rules(&second, &given).await.is_empty(), "{what}");
+        x.end(&l2).await;
+
+        let turn = Turn {
+            agent: &x.bot.id,
+            operator: &x.operator,
+            channel: &x.ch,
+            cause: &card,
+        };
+        let d = tool_work_judge::judge(turn).await.unwrap().detail();
+        assert_eq!(
+            (&d["closed"], &d["blank"], &d["once"], &d["card"]),
+            (
+                &json!("no_work"),
+                &json!("card_other_person"),
+                &json!(true),
+                &Value::Null
+            ),
+            "{what}"
+        );
+        x.run(sql, &[&work]).await;
+        assert!(x.rules(&x.bot, &card).await.is_empty(), "{what}");
+        let d = tool_work_judge::judge(turn).await.unwrap().detail();
+        assert_eq!(
+            (&d["once"], &d["card"]),
+            (&json!(false), &json!(code)),
+            "{what}"
+        );
+        x.end(&l).await;
+    }
+}
+
 /// 그림 버튼과 체크 목록을 **실제 라우트로** 누를 때의 도우미.
 impl World {
     /// 누름을 받는 서버.
