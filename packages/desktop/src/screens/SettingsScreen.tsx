@@ -19,7 +19,7 @@ import { UpdatesSettings } from '../components/settings/UpdatesSettings';
 import { useCleanupWarnCount } from '../components/settings/WorkspaceCleanupSettings';
 import { getController } from '../state/controller';
 import { DEFAULT_SECTION, SETTINGS_GROUPS, navKey, navSectionOf, sectionFrom, workspaceEditable, type SectionId } from '../components/settings/sections';
-import { useActiveStore, useCommunityRegistry } from '../state/communities';
+import { communityLabel, useActiveStore, useCommunityRegistry } from '../state/communities';
 import { WindowDragStrip } from '../components/WindowDragStrip';
 import { guardedLeave } from '../components/settings/pendingEdits';
 import { useT } from '../i18n/useT';
@@ -55,12 +55,20 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
   useEffect(() => { setAgentTarget(undefined); }, [targetId]);
   const me = useActiveStore((s) => s.me);
   /**
-   * 설정이 열린 채 커뮤니티가 바뀌면(알림 클릭은 설정을 닫지 않고 전환한다) 본문을 **새로 띄운다.**
+   * 설정이 열린 채 커뮤니티가 바뀌면(알림 클릭은 이제 설정을 닫지만, 다른 길로 전환될 때를 위해 남긴다) 본문을 **새로 띄운다.**
    * 섹션들은 목록을 마운트 때 한 번 읽고 쓰기는 `getController()`(= 그 순간의 활성 커뮤니티)로
    * 한다 — 다시 띄우지 않으면 화면은 옛 커뮤니티의 에이전트를 보이면서 저장은 새 커뮤니티 서버로
    * 보낸다. 에이전트 사진이 그렇게 남의 서버로 가서 "사진을 바꿨습니다"만 남았다(2026-10-02).
    */
   const communityId = useCommunityRegistry((r) => r.activeId);
+  /**
+   * 아래 줄에 **지금 어느 커뮤니티인지** 적는다. 설정은 커뮤니티마다 다른 서버의 값인데 화면 어디에도
+   * 그것이 없어서, 커뮤니티가 바뀐 줄 모르고 남의 서버에 저장하는 일이 생겼다(2026-10-02, designer 후속).
+   */
+  const communityName = useCommunityRegistry((r) => {
+    const entry = r.entries.find((e) => e.id === r.activeId);
+    return entry ? communityLabel(entry) : null;
+  });
 
   return (
     /* #342: 설정도 `Workspace` 를 **대체해서** 그려진다(겹창이 아니다) — 그래서 여기 있는
@@ -117,8 +125,8 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
             ))}
           </nav>
 
-          <div className="border-t border-border px-4 py-3 text-meta text-fg-subtle">
-            {me ? `@${me.handle} · ` : ''}v{__APP_VERSION__}
+          <div className="border-t border-border px-4 py-3 text-meta text-fg-subtle" data-testid="settings-footer">
+            {communityName ? `${communityName} · ` : ''}{me ? `@${me.handle} · ` : ''}v{__APP_VERSION__}
           </div>
         </aside>
 

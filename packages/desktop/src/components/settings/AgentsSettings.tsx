@@ -1409,7 +1409,11 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
     else go();
   };
   // 설정 목차·← 뒤로로 화면째 떠날 때도 같은 것을 묻는다 — 저장 안 한 것이 있는 동안만 건다.
-  const hasPending = selected !== null && pendingTotal > 0;
+  // 새 에이전트 폼도 쓰던 것이 있으면 같다(처음 채워진 기본값과 다를 때만).
+  const newDraftDirty = creating && view === 'detail' && draft !== null
+    && ((defaults !== null && defaults !== 'error' && JSON.stringify(draft) !== JSON.stringify(emptyDraft(defaults)))
+      || createLane.url !== '' || createLane.secretId !== '');
+  const hasPending = (selected !== null && pendingTotal > 0) || newDraftDirty;
   useEffect(() => (hasPending ? setLeaveGuard((go) => setLeaving({ go })) : undefined), [hasPending]);
 
   /**
@@ -3587,14 +3591,14 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
       )}
       {leaving && (
         <ConfirmDialog
-          title={t('agents.detail.leaveTitle', { n: String(pendingTotal) })}
+          title={selected !== null ? t('agents.detail.leaveTitle', { n: String(pendingTotal) }) : t('settings.leaveDraftTitle')}
           detail={t('agents.detail.leaveNote')}
           detailKind="note"
           confirmLabel={t('agents.detail.leaveDiscard')}
           cancelLabel={t('agents.detail.leaveStay')}
           danger
           busy={busy}
-          extraLabel={t('agents.detail.leaveSave')}
+          extraLabel={selected !== null ? t('agents.detail.leaveSave') : undefined}
           // 저장하고 나간다(designer n2). 하나라도 못 저장하면 떠나지 않는다 — 실패를 말할 자리(바)가
           // 이 화면에 있다.
           onExtra={() => {
