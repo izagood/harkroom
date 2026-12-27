@@ -457,6 +457,12 @@ class StringsKo implements Strings {
   String get permStateWeekEnded => '7일 허락 끝남';
   @override
   String get permCapCommand => '명령 실행';
+  @override
+  String get permCapTool => '명령·도구 쓰기';
+  @override
+  String get permCapMerge => 'PR 머지';
+  @override
+  String get permCapBypass => '묻지 않고 실행';
 
   @override
   String permResultOnce(String who) => '이번 한 번 허락함 · $who';
@@ -546,6 +552,9 @@ class StringsKo implements Strings {
 
   @override
   String permWorkAgent(String agent) => '$agent 에이전트가 하는 머지만';
+
+  @override
+  String get permWorkEveryone => '이 일을 맡은 에이전트 모두. 다른 스레드로 넘겨받은 에이전트도 쓴다';
 
   @override
   String get permWorkAgentUnnamed => '이 카드를 세운 에이전트가 하는 머지만';

@@ -14,13 +14,13 @@ use crate::claude_accounts::{self, ClaudeAccounts};
 use crate::claude_login::{self, ClaudeLogins};
 use crate::codex_accounts::CodexAccounts;
 use crate::codex_login::{self, CodexLogins};
-use crate::direct_link::local_entry::Entry;
 use crate::local_agents::{self, LocalAgents};
 use crate::local_mcp::{self, LocalMcp};
 use crate::local_merge::{self, LocalMerge};
 use crate::local_terminal::LocalTerminalHub;
 use crate::runner_link::RunnerLinkServer;
 use crate::runners::{RunnerLaunch, RunnerTable, SpawnOutcome};
+use harkroom_direct::entry::Entry;
 use harkroom_os::ipc::{Listener, Stream};
 use harkroom_proto::p3::{
     DAEMON_PROTOCOL_VERSION, DaemonError, DaemonErrorCode, DaemonIdentity, EVENT_NAMES,
