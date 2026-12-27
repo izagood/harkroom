@@ -58,7 +58,7 @@ fn sql() -> &'static Sql {
             frag("grant_valid_mandate_owner")
         ),
         lines: format!(
-            "select t.cap, t.scope, t.limits::text, t.\"agentIds\"::text[], t.\"grantedBy\"::text from ({}) t",
+            "select t.cap, t.scope, t.limits::text, t.\"agentIds\"::text[], t.\"grantedBy\"::text, t.id::text from ({}) t",
             frag("grant_mandate_lines_stored")
         ),
         // 행 순서는 TS 문장의 `order by created_at` 그대로(`rows_sql`), `expiresAt` 은 toISOString 꼴.
@@ -308,8 +308,15 @@ async fn tool_reach_for(
         .collect())
 }
 
-/// 위임장 저장 줄 한 행 — cap · scope · limits(jsonb 글자) · agentIds · grantedBy.
-type LineRow = (String, String, Option<String>, Option<Vec<String>>, String);
+/// 위임장 저장 줄 한 행 — cap · scope · limits(jsonb 글자) · agentIds · grantedBy · id.
+type LineRow = (
+    String,
+    String,
+    Option<String>,
+    Option<Vec<String>>,
+    String,
+    String,
+);
 
 /// TS `mandateToolRulesFor` — 이 턴(원인 글)의 임대가 가리키는 위임장의 저장된 tool 줄. 일로 찾는 판정([`super::tool_work_judge`])이
 /// 켜져 있으면 위임장을 그 판정에서 받고, 닫혔거나 읽지 못했으면 줄이 없다.
@@ -330,7 +337,7 @@ async fn mandate_tool_rules_for(
     if let Some(mut j) = super::tool_work_judge::judge(turn).await {
         let mut rules = vec![];
         if let Some(m) = &j.mandate {
-            match tool_lines_of(pool, m, agent, channel, cause, n).await {
+            match tool_lines_of(pool, m, j.only.as_deref(), agent, channel, cause, n).await {
                 Ok(r) => rules = r,
                 Err(e) => {
                     eprintln!("tool work: lines not read ({})", crate::db_trace::kind(&e));
@@ -352,13 +359,15 @@ async fn mandate_tool_rules_for(
     let Some((Some(mandate),)) = lease else {
         return Ok(vec![]);
     };
-    tool_lines_of(pool, &mandate, agent, channel, cause, n).await
+    tool_lines_of(pool, &mandate, None, agent, channel, cause, n).await
 }
 
 /// 위임장 `mandate` 의 저장된 tool 줄 가운데 이 턴에 실을 것. 위임장이 유효하고, 턴과 같은 채널이고, 에이전트의 주인이 위임장 주인일 때만.
+/// `only` 가 있으면 그 줄 하나만 본다 — 조건은 같다.
 async fn tool_lines_of(
     pool: &PgPool,
     mandate: &str,
+    only: Option<&str>,
     agent: &str,
     channel: &str,
     cause: &str,
@@ -388,8 +397,8 @@ async fn tool_lines_of(
         .await?;
     let mut still: HashMap<String, bool> = HashMap::new();
     let mut out = BTreeSet::new();
-    for (cap, scope, limits, agent_ids, granted_by) in lines {
-        if cap != "tool" {
+    for (cap, scope, limits, agent_ids, granted_by, id) in lines {
+        if cap != "tool" || only.is_some_and(|o| o != id) {
             continue;
         }
         if let Some(ids) = &agent_ids

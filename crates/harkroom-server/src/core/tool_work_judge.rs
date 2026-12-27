@@ -3,6 +3,8 @@
 //!
 //! - 일에서 위임장까지는 머지 판정([`super::merge_work_judge`])과 같은 [`reach`] 를 쓴다. 일이 없거나, 모르거나, 멈췄거나, 위임장이
 //!   끝났거나, 읽지 못하면 줄은 0개다 — 임대의 위임장으로 이어 보지 않는다.
+//! - 예외 하나: 일이 없는 턴이라도 「이번 턴만」 카드의 답으로 깼으면 **그 카드의 요청에서 나온 줄 하나**는 싣는다([`ONCE_SQL`]). 일이 있던
+//!   턴이 세운 카드는 여기에 들지 않고, 일이 있는데 닫힌 턴에도 열지 않는다.
 //! - 머지와 다른 점: 위임장의 채널과 턴의 채널이 같아야 한다([`super::grant_reads`] 가 줄을 읽을 때 본다). 다른 채널로 넘긴 일에는 싣지 않는다.
 //! - 읽기만 한다. 줄은 턴을 띄우기 전에 한 번 실려 나가므로, 거둔 허락은 다음 턴부터 빠진다.
 //! - 켜면 7일 도구 허가의 「시킨 사람」([`super::grant_key`], 스위치가 켜져 있을 때)도 그 일을 시킨 사람으로 읽는다.
@@ -46,6 +48,9 @@ pub fn privileges() -> Vec<(&'static str, &'static str)> {
         ("mandate.delegator_account_id", "SELECT"),
         ("mandate.ended_at", "SELECT"),
         ("mandate.automation_id", "SELECT"),
+        ("secret_turn_lease.mandate_id", "SELECT"),
+        ("permission_request", "SELECT"),
+        ("mandate_line", "SELECT"),
     ]);
     v.sort_unstable();
     v.dedup();
@@ -56,6 +61,18 @@ pub fn privileges() -> Vec<(&'static str, &'static str)> {
 const TURN_SQL: &str = "select l.id::text from secret_turn_lease l \
       where l.agent_id = $1::uuid and l.cause_message_id = $2::uuid and l.operator_id = $3::uuid and l.channel_id = $4::uuid \
         and l.ended_at is null and l.expires_at > now()";
+
+/// 임대 `$1` 이 「이번 턴만」 카드의 답으로 깬 턴이면 그 줄 — (위임장, 줄). 원인 글이 이 에이전트가 이 채널에서 낸, 승인된 도구 요청의
+/// 카드이고, 줄이 그 요청에서 나와 이 에이전트와 이 턴에만 걸렸고, 임대의 위임장에 있을 때만. 일이 적힌 턴의 카드(`auth_work_card`)는 뺀다.
+/// 기한, 위임장의 유효, 승인한 사람이 지금도 정할 수 있는지는 줄을 읽는 쪽([`super::grant_reads`])이 다른 줄과 똑같이 본다.
+const ONCE_SQL: &str = "select l.mandate_id::text, l.id::text from secret_turn_lease t \
+       join permission_request r on r.card_message_id = t.cause_message_id and r.agent_id = t.agent_id \
+        and r.channel_id = t.channel_id and r.kind = 'tool' and r.status = 'granted' \
+       join mandate_line l on l.request_id = r.id and l.mandate_id = t.mandate_id and l.cap = 'tool' and l.revoked_at is null \
+        and l.agent_ids = array[t.agent_id] and l.limits->>'turnCause' = t.cause_message_id::text and l.limits ? 'until' \
+      where t.id = $1::uuid and t.auth_work_id is null \
+        and not exists (select 1 from auth_work_card c where c.message_id = t.cause_message_id) \
+      limit 1";
 
 /// 읽는 턴.
 #[derive(Debug, Clone, Copy)]
@@ -71,6 +88,8 @@ pub struct Turn<'a> {
 pub struct Judged {
     /// 줄을 찾을 위임장. 비었으면 [`Judged::closed`] 가 까닭이다.
     pub mandate: Option<String>,
+    /// 있으면 그 위임장에서 이 줄 하나만 싣는다([`ONCE_SQL`]). 이때 [`Judged::closed`] 는 `no_work` 로 남는다.
+    pub only: Option<String>,
     /// 닫은 까닭([`Closed::code`]). 읽지 못했으면 `error`.
     pub closed: Option<&'static str>,
     pub lease: Option<String>,
@@ -87,6 +106,7 @@ impl Judged {
             "origins": self.seen.origins,
             "otherThread": self.seen.other_thread,
             "mandate": self.mandate,
+            "once": self.only.is_some(),
         })
     }
 
@@ -143,6 +163,17 @@ async fn decide(
     };
     j.seen.origins = origins;
     let Some(work) = work else {
+        // 출처가 안 적힌 깨움이 섞였으면 예외도 없다.
+        if recorded(&j.seen.origins) {
+            let once: Option<(String, String)> = sqlx::query_as(ONCE_SQL)
+                .bind(j.lease.as_deref())
+                .fetch_optional(&mut *conn)
+                .await?;
+            if let Some((mandate, line)) = once {
+                j.mandate = Some(mandate);
+                j.only = Some(line);
+            }
+        }
         return Ok(Err(Closed::NoWork));
     };
     j.seen.work = Some(work.clone());
@@ -238,7 +269,7 @@ mod tests {
     #[test]
     fn only_reads() {
         assert!(privileges().iter().all(|(_, p)| *p == "SELECT"));
-        for sql in [TURN_SQL, STARTER_SQL] {
+        for sql in [TURN_SQL, ONCE_SQL, STARTER_SQL] {
             assert!(sql.starts_with("select ") && !sql.contains("for update"));
         }
     }

@@ -4277,3 +4277,251 @@ async fn an_unused_channel_grant_is_not_answered_as_already_granted() {
     let (head, _, _) = x.started(&x.a, None).await;
     assert!(ask(&head, &head).await);
 }
+
+/// 「이번 턴만」 카드를 세우고 답할 때의 도우미.
+impl World {
+    /// 카드 답을 받는 서버 — 답하면 카드를 세운 에이전트가 깬다.
+    async fn ask_base(&self) -> String {
+        use harkroom_server::core::ask;
+        let p = || self.pool.clone();
+        let r = ask::routes(
+            ask::AskState {
+                read: p(),
+                write: p(),
+                deny: Some(p()),
+                approve: Some(p()),
+                owner_notice: None,
+            },
+            harkroom_server::auth::AuthPools {
+                read: p(),
+                write: Some(p()),
+            },
+            std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+        );
+        format!("http://{}", common::serve(r.router).await)
+    }
+
+    /// 원인 글 `cause` 로 도는 `bot` 의 턴이 `root` 스레드에 세운 도구 카드 — (카드, 요청).
+    async fn tool_card(&self, cause: &str, root: &str) -> (String, String) {
+        let args = json!({ "channelId": self.ch, "threadRootId": root, "kind": "tool", "rule": RULE, "reason": "r" });
+        let out = harkroom_server::core::mcp::permission_request::accept(
+            &self.pool,
+            Some(&self.st),
+            &self.bot,
+            &args,
+            (Some(cause), None, Some(&self.operator)),
+            &harkroom_server::core::permission_command::Header::Absent,
+        )
+        .await
+        .expect("no answer");
+        sqlx::query_as(
+            "select card_message_id::text, id::text from permission_request \
+              where agent_id = $1::uuid and status = 'pending' and card_message_id is not null order by created_at desc limit 1",
+        )
+        .bind(&self.bot.id)
+        .fetch_optional(&self.pool)
+        .await
+        .unwrap()
+        .unwrap_or_else(|| panic!("no card: {out}"))
+    }
+
+    /// `who` 가 카드에서 「이번 턴만」을 누른다.
+    async fn this_turn_only(&self, base: &str, who: &(Account, String), card: &str) {
+        let h = [
+            ("authorization", who.1.as_str()),
+            ("content-type", "application/json"),
+        ];
+        let (s, _, b) = common::send(
+            base,
+            axum::http::Method::POST,
+            &format!("/channels/{}/messages/{card}/ask-answer", self.ch),
+            &h,
+            r#"{"optionId":"approve_turn"}"#,
+        )
+        .await;
+        assert!(s.is_success(), "{s} {b}");
+    }
+
+    /// 자동화 회차가 세운 카드에 A 가 「이번 턴만」을 눌러 깬 턴 — (회차 글, 카드, 요청, 임대).
+    async fn answered_run(&self, base: &str) -> (String, String, String, String) {
+        let post = self.automation_post("aw-bot").await;
+        let l = self.lease(&post).await;
+        let (card, req) = self.tool_card(&post, &post).await;
+        self.end(&l).await;
+        self.this_turn_only(base, &self.a, &card).await;
+        let l = self.lease(&card).await;
+        (post, card, req, l)
+    }
+}
+
+/// 일이 없는 턴이 세운 카드에 「이번 턴만」으로 답하면 그 답으로 깬 턴에 그 줄 하나가 실린다. 같은 위임장의 다른 줄, 그 턴이 넘긴 일,
+/// 그 턴이 건 예약, 다른 에이전트에는 실리지 않는다.
+#[tokio::test]
+async fn this_turn_only_reaches_the_turn_its_card_woke() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    x.switch_on().await;
+    let base = x.ask_base().await;
+    let second = x.agent_named("aw-second").await;
+    for on in [false, true] {
+        if on {
+            harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+        }
+        let (post, card, _, l) = x.answered_run(&base).await;
+        assert_eq!(x.rules(&x.bot, &card).await, [RULE], "on={on}");
+        if !on {
+            x.end(&l).await;
+            continue;
+        }
+        // 켠 뒤에는 그 요청의 줄만이다 — 요청에서 나오지 않은 줄은 같은 턴에 묶여 있어도 아니다.
+        let limits = format!(r#"{{"turnCause":"{card}","until":"2999-01-01T00:00:00.000Z"}}"#);
+        for (limits, only) in [("{}", ""), (limits.as_str(), x.bot.id.as_str())] {
+            let line = x.tool_line(&post, limits, only).await;
+            x.run(
+                "update mandate_line set scope = 'Bash(git log:*)' where id = $1::uuid",
+                &[&line],
+            )
+            .await;
+        }
+        assert_eq!(x.rules(&x.bot, &card).await, [RULE]);
+
+        // 그 턴이 넘긴 일과 건 예약.
+        let given = x
+            .call(&x.bot, Some(&card), &x.ch, &post, "aw-second", "report")
+            .await;
+        let line = x.woken_later(&x.bot, &card, &post).await;
+        let l2 = x.lease_of(&second, &given).await;
+        x.pin(&l2, &post).await;
+        assert!(x.rules(&second, &given).await.is_empty());
+        x.end(&l2).await;
+
+        // 같은 카드의 답으로 깬 다른 에이전트.
+        x.run(
+            "insert into inbox (account_id, message_id, reason) values ($1::uuid, $2::uuid, 'ask_answered')",
+            &[&second.id, &card],
+        )
+        .await;
+        x.run(
+            "insert into wake (account_id, message_id, reason, origin) \
+             select $1::uuid, message_id, reason, origin from wake where message_id = $2::uuid and account_id = $3::uuid \
+             on conflict do nothing",
+            &[&second.id, &card, &x.bot.id],
+        )
+        .await;
+        let l2 = x.lease_of(&second, &card).await;
+        x.pin(&l2, &post).await;
+        assert!(x.rules(&second, &card).await.is_empty());
+        x.end(&l2).await;
+        assert_eq!(x.rules(&x.bot, &card).await, [RULE]);
+        x.end(&l).await;
+        assert!(x.rules(&x.bot, &card).await.is_empty());
+
+        let l = x.lease(&line).await;
+        x.pin(&l, &post).await;
+        assert!(x.rules(&x.bot, &line).await.is_empty());
+        x.end(&l).await;
+
+        // 다음 회차.
+        let next = x.automation_post("aw-bot").await;
+        let l = x.lease(&next).await;
+        x.pin(&l, &post).await;
+        assert!(x.rules(&x.bot, &next).await.is_empty());
+        x.end(&l).await;
+    }
+}
+
+/// 「이번 턴만」 줄도 다른 줄과 같은 조건을 지난다 — 거뒀거나, 기한이 지났거나, 요청이 승인 상태가 아니거나, 위임장이 끝났거나, 승인한
+/// 사람이 더는 정할 수 없거나, 임대의 위임장이 다르거나, 출처를 모르는 깨움이면 싣지 않는다.
+#[tokio::test]
+async fn this_turn_only_keeps_every_other_condition() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    x.switch_on().await;
+    let base = x.ask_base().await;
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    for (what, sql) in [
+        (
+            "revoked",
+            "update mandate_line set revoked_at = now() where request_id = $1::uuid",
+        ),
+        (
+            "late",
+            "update mandate_line set limits = limits || '{\"until\":\"2020-01-01T00:00:00.000Z\"}' where request_id = $1::uuid",
+        ),
+        (
+            "no end",
+            "update mandate_line set limits = limits - 'until' where request_id = $1::uuid",
+        ),
+        (
+            "other turn",
+            "update mandate_line set limits = limits || '{\"turnCause\":\"00000000-0000-4000-8000-000000000000\"}' where request_id = $1::uuid",
+        ),
+        (
+            "unnamed",
+            "update mandate_line set agent_ids = null where request_id = $1::uuid",
+        ),
+        (
+            "undecided",
+            "update permission_request set status = 'denied' where id = $1::uuid",
+        ),
+        (
+            "other kind",
+            "update permission_request set kind = 'merge' where id = $1::uuid",
+        ),
+        (
+            "mandate over",
+            "update mandate set ended_at = now(), end_reason = 'owner' where id = (select mandate_id from mandate_line where request_id = $1::uuid)",
+        ),
+        (
+            "decider gone",
+            "update mandate_line set granted_by = (select id from account where handle = 'aw-second') where request_id = $1::uuid",
+        ),
+        (
+            "other mandate",
+            "update secret_turn_lease set mandate_id = null where ended_at is null and cause_message_id = (select card_message_id from permission_request where id = $1::uuid)",
+        ),
+        (
+            "unknown origin",
+            "update wake set origin = 'unrecorded' where message_id = (select card_message_id from permission_request where id = $1::uuid)",
+        ),
+    ] {
+        let (_, card, req, l) = x.answered_run(&base).await;
+        assert_eq!(x.rules(&x.bot, &card).await, [RULE], "{what}");
+        x.run(sql, &[&req]).await;
+        assert!(x.rules(&x.bot, &card).await.is_empty(), "{what}");
+        x.end(&l).await;
+    }
+}
+
+/// 사람이 시킨 일의 카드는 그 일로 판정한다 — 일이 살아 있으면 실리고, 멈췄으면 「이번 턴만」이라도 실리지 않는다. 답한 턴에 일이 비어도
+/// 카드가 일의 것이면 예외로 열지 않는다.
+#[tokio::test]
+async fn this_turn_only_does_not_revive_a_stopped_work() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    x.switch_on().await;
+    let base = x.ask_base().await;
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    for blank in [false, true] {
+        let (head, root, l) = x.started(&x.a, None).await;
+        let (card, _) = x.tool_card(&head, &head).await;
+        x.end(&l).await;
+        x.this_turn_only(&base, &x.a, &card).await;
+        let l = x.lease(&card).await;
+        assert_eq!(x.rules(&x.bot, &card).await, [RULE]);
+        x.run(
+            "update auth_work set canceled_at = now(), canceled_by_account_id = $2::uuid, canceled_via = 'turn_stop' where id = $1::uuid",
+            &[&root, &x.a.0.id],
+        )
+        .await;
+        if blank {
+            x.run(
+                "update secret_turn_lease set auth_work_id = null where id = $1::uuid",
+                &[&l],
+            )
+            .await;
+        }
+        assert!(x.rules(&x.bot, &card).await.is_empty(), "blank={blank}");
+        x.end(&l).await;
+    }
+}
