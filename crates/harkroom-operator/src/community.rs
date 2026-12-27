@@ -18,7 +18,7 @@ use crate::runner_link::RunnerLinkServer;
 use crate::runners::{RunnerTable, SpawnOutcome, pid_alive};
 use harkroom_proto::p2::{AgentDefinition, OperatorToServerFrame, ServerToOperatorFrame};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
@@ -453,7 +453,8 @@ pub const LOCAL_CONSENT_MISSING: &str = "local_consent_missing";
 
 enum Job {
     /// 로컬 칸이 없으면(`None`) 작업 스레드가 자동으로 받을지 잰다(기기 주인을 읽느라 기다릴 수 있어 링크 스레드에서 하지 않는다).
-    Assign(Box<AgentDefinition>, Option<LocalAgent>),
+    /// 끝 칸은 [`Live`] 의 번호 — 처리할 때 이 배정이 아직 유효한지 견준다.
+    Assign(Box<AgentDefinition>, Option<LocalAgent>, u64),
     Unassign(String, bool),
     /// 배정 묶음에 없는 자동 칸 — 러너를 내린 뒤 칸을 지운다(칸을 먼저 지우면 이어받은 러너를 거둘 길이 없다).
     ReleaseAuto(String),
@@ -464,9 +465,33 @@ enum Job {
     Flush(Sender<()>),
 }
 
+/// 지금 유효한 배정(에이전트 id → 마지막 `Assign` 의 번호). 프레임을 받는 쪽만 고치고 작업 스레드는 읽기만 한다.
+///
+/// 배정 집합(`assigned`)·주인 표(`owners`)와의 순서: 뺄 때는 여기서 먼저 빼고, 작업 스레드가 넣을 때는 이 잠금을 쥔 채
+/// 넣는다. 잠금은 `live` → `assigned` → `owners` 순서로만 겹쳐 잡는다.
+#[derive(Default)]
+struct Live {
+    last: u64,
+    seqs: HashMap<String, u64>,
+}
+
+impl Live {
+    fn put(&mut self, agent_id: &str) -> u64 {
+        self.last += 1;
+        self.seqs.insert(agent_id.to_string(), self.last);
+        self.last
+    }
+
+    /// 그 번호의 배정이 아직 유효한가 — 풀렸거나 더 새 배정이 왔으면 false.
+    fn is(&self, agent_id: &str, seq: u64) -> bool {
+        self.seqs.get(agent_id) == Some(&seq)
+    }
+}
+
 /// 서버가 내린 배정 프레임을 조정기로 넘기는 배선. 처리는 작업 스레드 하나에서 받은 순서대로 한다.
 pub struct AssignmentFrames {
     tx: Mutex<Sender<Job>>,
+    live: Arc<Mutex<Live>>,
     assigned: Arc<Mutex<HashSet<String>>>,
     /// 받아들인 배정의 주인(`definition.ownerAccountId`) — gh 계정 보고가 머신 값을 실어도 되나 잰다(TS `assignments`).
     /// 거절된 배정은 작업 스레드가 `assigned` 와 함께 여기서도 지운다(security L1 — 안 붙은 주인 에이전트로 머신 값을 싣지 않게).
@@ -551,6 +576,8 @@ impl AssignmentFrames {
         let assigned = Arc::new(Mutex::new(HashSet::new()));
         let worker_rec = Arc::clone(&reconciler);
         let worker_set = Arc::clone(&assigned);
+        let live = Arc::new(Mutex::new(Live::default()));
+        let worker_live = Arc::clone(&live);
         let owners = Arc::new(Mutex::new(std::collections::HashMap::new()));
         let worker_owners = Arc::clone(&owners);
         let synced = Arc::new(Mutex::new(SyncedState::default()));
@@ -560,8 +587,12 @@ impl AssignmentFrames {
             .spawn(move || {
                 for job in rx {
                     match job {
-                        Job::Assign(def, local) => {
+                        Job::Assign(def, local, seq) => {
                             let agent_id = def.agent_id.clone();
+                            // 큐에서 기다리는 사이 풀렸거나 더 새 배정이 왔다 — 뒤처리는 그 프레임의 몫이다.
+                            if !lock(&worker_live).is(&agent_id, seq) {
+                                continue;
+                            }
                             let local = match local {
                                 Some(l) if !l.auto => Some(l),
                                 l => worker_rec.auto_consent(&def, l),
@@ -588,9 +619,26 @@ impl AssignmentFrames {
                             if def.runner_pool {
                                 local.pool = true;
                             }
-                            lock(&worker_set).insert(agent_id.clone());
-                            lock(&worker_owners)
-                                .insert(agent_id.clone(), def.owner_account_id.clone());
+                            // 위에서 재는 동안(기기 주인을 기다릴 수 있다) 바뀌었을 수 있어, 넣기 직전에 잠금을 쥔 채 다시 본다.
+                            let now = {
+                                let live = lock(&worker_live);
+                                let now = live.seqs.get(&agent_id).copied();
+                                if now == Some(seq) {
+                                    lock(&worker_set).insert(agent_id.clone());
+                                    lock(&worker_owners)
+                                        .insert(agent_id.clone(), def.owner_account_id.clone());
+                                }
+                                now
+                            };
+                            if now != Some(seq) {
+                                // 풀렸으면 방금 적은 자동 칸을 묶음 처리 쪽이 못 봤을 수 있다 — 여기서 거둔다.
+                                // 더 새 배정이 와 있으면 건드리지 않는다: 그 처리가 다시 잰다.
+                                if now.is_none() && local.auto {
+                                    worker_rec.on_unassign(&base_url, &agent_id, true);
+                                    worker_rec.auto_release(&agent_id);
+                                }
+                                continue;
+                            }
                             match worker_rec.on_assign(&base_url, *def, Some(local)) {
                                 Ok(AssignOutcome::Refused(reason)) => {
                                     // 거절은 조용히 안 뜨는 것이 아니다 — 서버가 사유를 본다. runnerId 는 이 통지만을 위한 새 값.
@@ -650,6 +698,7 @@ impl AssignmentFrames {
             });
         Arc::new(Self {
             tx: Mutex::new(tx),
+            live,
             assigned,
             owners,
             reconciler,
@@ -709,16 +758,18 @@ impl AssignmentFrames {
                     return true;
                 }
                 let l = local(agent_id);
+                let seq = lock(&self.live).put(agent_id);
                 // 사람이 넣은 칸이면 곧바로 배정 집합에 든다(뒤따르는 깨움을 놓치지 않게). 없거나 자동으로 받은 칸은 작업 스레드가 재고 넣는다.
                 if l.as_ref().is_some_and(|l| !l.auto) {
                     lock(&self.assigned).insert(agent_id.clone());
                     lock(&self.owners)
                         .insert(agent_id.clone(), definition.owner_account_id.clone());
                 }
-                self.push(Job::Assign(Box::new(definition.clone()), l));
+                self.push(Job::Assign(Box::new(definition.clone()), l, seq));
                 true
             }
             ServerToOperatorFrame::Unassign { agent_id, drain } => {
+                lock(&self.live).seqs.remove(agent_id);
                 lock(&self.assigned).remove(agent_id);
                 lock(&self.owners).remove(agent_id);
                 self.push(Job::Unassign(agent_id.clone(), *drain));
@@ -740,6 +791,7 @@ impl AssignmentFrames {
                 }
                 // 끊긴 사이 서버에서 풀린 배정(지운 에이전트 등)은 `Unassign` 을 못 받았다 — 묶음에 없으면 배정 집합에서 뺀다.
                 // 사람이 넣은 에이전트의 러너는 여기서 건드리지 않는다(회수는 채택 러너 길의 몫). 서버가 다시 `Assign` 을 보내면 그때 다시 든다.
+                lock(&self.live).seqs.retain(|a, _| keep.contains(a));
                 let gone: Vec<String> = {
                     let mut set = lock(&self.assigned);
                     let gone: Vec<String> =
