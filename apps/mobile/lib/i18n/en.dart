@@ -511,6 +511,50 @@ class StringsEn implements Strings {
   @override
   String get permDecideByCommunityUnnamed => 'The owner or anyone in this community decides';
   @override
+  String permDecideLevel(int n) => '(you’re at level $n)';
+  @override
+  String permDecideOnlyOwner(String owner) => 'only the owner, @$owner,';
+  @override
+  String get permDecideOnlyOwnerUnnamed => 'only the owner';
+  @override
+  String permDecideOwner(String owner) => 'Owner @$owner decides';
+  @override
+  String permDecideNoWeek(String who) => '$who can give it';
+  @override
+  String get permDecideWeekOnlyHead => 'You can’t allow this here';
+  @override
+  String permDecideWeekOnlyWhy(String who) => 'this card only offers 7 days, and $who can give it';
+  @override
+  String get permDecideNotAsker => '(you didn’t ask for this work)';
+  @override
+  String get permDecideAskerUnknown => '(it isn’t known who asked for this work)';
+  @override
+  String get permDecideChecking => 'Checking whether you can decide';
+  @override
+  String get permDecideCheckFailed => 'Couldn’t check whether you can decide';
+  @override
+  String get permDecideRecheck => 'Check again';
+  @override
+  String permDecideRefused(String why) => 'Couldn’t decide — $why';
+  @override
+  String permDecideMoved(int n) => 'you were moved to level $n while this card was open';
+  @override
+  String permDecideMovedNoWeek(int n) => 'you were moved to level $n while this card was open, so you can’t give 7 days';
+  @override
+  String get permDecideOnceLeft => 'You can still allow it just this once';
+  @override
+  String get permDecideEnded => 'your access ended while this card was open';
+  @override
+  String get permDecideChanged => 'what you can decide has changed';
+  @override
+  String get permDecideNotAccepted => 'the server didn’t accept this choice';
+  @override
+  String get permDecideMaybeChanged => 'what you can decide may have changed';
+  @override
+  String get cardCaptionGrantOnce => 'Opens a permission · you can allow it once';
+  @override
+  String get cardCaptionGrantWeek => 'Opens a permission · you can allow up to 7 days';
+  @override
   String get permErrForbidden => 'Only people who can call this agent can decide.';
   @override
   String get permErrMandateUnavailable => "A mandate can't be started on this thread — use [Just this once].";

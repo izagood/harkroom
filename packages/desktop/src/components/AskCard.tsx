@@ -7,12 +7,13 @@ import { useLocale, useT } from '../i18n/useT';
 import type { Translate } from '../i18n';
 import { isMergeCard, mergePromptText } from '../lib/mergeCardText';
 import { OPTION_WEEK, readApproval } from './CommandApproval';
-import { cardContextText, MandateLineBody, monthDayTime, readCardSource, requestTargetOf, type CardSource } from './MandateLineBody';
+import { approvalsOf, cardContextText, MandateLineBody, monthDayTime, readCardSource, requestTargetOf, type CardSource } from './MandateLineBody';
 import { messageLinkFromMeta } from '../lib/link';
 import { CardMessageLink } from './CardMessageLink';
 import { LoopStallGoal, LoopStallWhy } from './LoopStallNote';
 import { stallChoiceText } from '../lib/stallChoice';
 import { useDecideCheck } from './useDecideCheck';
+import { readDecideCard } from '../lib/cardDecide';
 import { useCardWork } from './useCardWork';
 import { CARD_FRAME, CARD_KIND } from './ui/cardFrame';
 import { LockGlyph, QuestionGlyph } from './ui/glyphs';
@@ -80,10 +81,13 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
   const mirrorRoot = useReadableRoot(mirrorRootId, message);
   const mirrorTarget = mirrorRoot ? requestTargetOf(mirrorRoot) : null;
   // P3 ②: 이 사람이 정할 수 있는지 **요청 채널**로 묻는다(`MandateLineBody` 와 같다).
-  const reqMeta = message.meta?.permissionRequest as { agentId?: unknown; channelId?: unknown } | undefined;
-  const decide = useDecideCheck(
+  const reqMeta = message.meta?.permissionRequest as { agentId?: unknown; channelId?: unknown; requestId?: unknown; status?: unknown } | undefined;
+  const reqOpen = !!ask && ask.answeredWith == null && ask.closedAt == null && serverCardClose(ask, reqMeta) == null && (typeof reqMeta?.status !== 'string' || reqMeta.status === 'pending');
+  const { state: decideState, check: decide } = useDecideCheck(
     mirrorRootId ? mirrorTarget?.agentId ?? null : typeof reqMeta?.agentId === 'string' ? reqMeta.agentId : null,
     mirrorRootId ? mirrorTarget?.channelId ?? null : typeof reqMeta?.channelId === 'string' ? reqMeta.channelId : message.channelId,
+    !reqOpen ? null : mirrorRootId ? mirrorTarget?.requestId ?? null : typeof reqMeta?.requestId === 'string' ? reqMeta.requestId : null,
+    (mirrorRootId ? mirrorRoot : message)?.meta,
   );
   // 일에 더하는 원본 카드 — 거울에는 `permissionRequest` 가 없어 묻지 않는다.
   const workReq = message.meta?.permissionRequest as { requestId?: unknown } | undefined;
@@ -104,17 +108,24 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
   // r3: 줄 있는 권한 카드의 머리는 서버의 `ask.prompt`(한국어 고정) 대신 i18n 키로 그린다 — CI 거절 카드(줄 더하기 아님)는 그대로.
   const ciOnce = (lined?.mirror?.once ?? (lined?.request?.once as { reason?: unknown } | undefined))?.reason === 'ci_not_green';
   const lineHeadOwnerId = typeof lined?.request?.ownerAccountId === 'string' ? lined.request.ownerAccountId : lined?.mandate?.ownerId ?? null;
+  const iAmOwner = !!lineHeadOwnerId && lineHeadOwnerId === myId;
+  const range = iAmOwner ? null : readDecideCard(decide);
+  /** 서버 값으로 허락할 것이 남았나. [거절]만 할 수 있으면 「정할 수 있다」고 하지 않는다. */
+  const rangeAllows = !!range && approvalsOf(lined, ask.options.map((o) => o.id)).some((id) => range.options.includes(id));
+  const asking = !iAmOwner && reqOpen && (decideState === 'loading' || decideState === 'failed');
   const lineHead = lined?.line && !ciOnce
     ? (() => {
       // 단추가 셋인 명령 카드는 위임장에 줄을 더하지 않는다.
-      if (readApproval(lined)) return t('speech.ask.permission');
+      if (readApproval(lined)) return t(rangeAllows ? 'mandateCard.headNewCanDecide' : 'speech.ask.permission');
       // r5(designer s1): 소유자 이름을 모르면 「· {owner} 차례」 꼬리 없이(모바일과 같다).
       // designer 시안 v2 ②: 서버 값이 있으면 보는 사람마다 — 정할 수 있으면 「· 네가 정할 수 있다」, 없으면 꼬리 없음.
       // 받기 전·옛 서버는 전처럼 「· {owner} 차례」(소유자면 버튼이 이미 서 있다).
       // 여기서 허락할 길이 하나도 없으면(더할 수 없고 [이번 한 번]도 없음) 누구 차례라고도, 네가 정할 수 있다고도 하지 않는다.
       if (forWork && !lined.line?.limits.approve_once && cardWork.work?.canAdd !== true) return t('mandateCard.headNew');
+      // 묻는 중이거나 못 받았으면 누구 차례라고도, 네가 정할 수 있다고도 하지 않는다.
+      if (asking) return t(lined.mandate ? 'mandateCard.headNoOwner' : 'mandateCard.headNew');
       if (decide) {
-        const mine = decide.viewerCanDecide || (!!lineHeadOwnerId && lineHeadOwnerId === myId);
+        const mine = iAmOwner || (range ? rangeAllows : decide.viewerCanDecide);
         if (lined.mandate) return mine ? t('mandateCard.headCanDecide') : t('mandateCard.headNoOwner');
         return mine ? t('mandateCard.headNewCanDecide') : t('mandateCard.headNew');
       }
@@ -193,6 +204,8 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
   const resultHead = resultKey && workRevokedAt ? t('mandateCard.work.revoked', { time: monthDayTime(workRevokedAt, locale) }) : resultKey ? t(resultKey, { who: answeredByName ?? t('common.someone'), date: standingDate }) : null;
 
   const permission = isPermissionCardMeta(message.meta ?? {});
+  // 여기서 누를 것이 없는 권한 카드는 나를 부르는 테두리를 두르지 않는다.
+  const idle = permission && !!lined?.line && (asking || range?.upTo === 'none');
   const head = resultHead ?? (lineHead && !answered && !closed ? lineHead
     : permission && canChoose ? t('speech.ask.permission')
       : headline(ask.to, myId, accounts, answered, closed, t, closedReason));
@@ -208,15 +221,16 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
       data-closed={closed}
       data-closed-reason={closed && !answered ? (closedReason ?? 'declined') : undefined}
       data-kind={permission ? 'permission' : 'question'}
+      data-idle={canChoose && idle ? 'true' : undefined}
       className={`mt-1.5 rounded-card ${
         // 강조는 **답을 기다리는 내 차례**에만 간다. 답이 끝난 카드는 기록이므로 강조를
         // 거둔다 — 안 그러면 끝난 스레드가 계속 나를 부른다.
-        canChoose ? CARD_FRAME[permission ? 'permission' : 'question'] : 'border border-border-agent bg-surface-agent'
+        canChoose ? CARD_FRAME[idle ? 'report' : permission ? 'permission' : 'question'] : 'border border-border-agent bg-surface-agent'
       }`}
     >
       <div className="flex flex-wrap items-baseline gap-x-2 px-3 pt-2">
         <span
-          className={canChoose ? `${CARD_KIND} max-w-full ${permission ? 'text-state-active' : 'text-state-turn'}` : 'text-meta font-semibold text-fg-agent'}
+          className={canChoose ? `${CARD_KIND} max-w-full ${idle ? 'text-fg-muted' : permission ? 'text-state-active' : 'text-state-turn'}` : 'text-meta font-semibold text-fg-agent'}
         >
           {canChoose && (permission ? <LockGlyph /> : <QuestionGlyph size={14} />)}
           {head}

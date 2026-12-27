@@ -71,6 +71,25 @@ const newServer = () => useAppStore.getState().set({ serverVersion: { version: '
 afterEach(() => { cleanup(); usePrefsStore.getState().setLocale('system'); });
 
 describe('AskBundleCard', () => {
+  it('권한 줄: 정할 수 없는 사람에게는 까닭을 적고, 원 스레드로 가는 길은 남긴다', async () => {
+    newServer();
+    useAppStore.getState().set({ me: acc('u-other', 'carol') });
+    const card = { upTo: 'once', options: ['approve_once', 'deny'], why: 'stage', stage: 2 };
+    decideCheck.mockResolvedValue({ viewerCanDecide: true, asOwner: false, decideScope: 'list', ownerAccountId: ME, card });
+    roots = { r1: permRoot('r1') };
+    render(<MessageItem message={bundleMessage([item('r1', { options: [] })])} />);
+    expect((await screen.findByTestId('card-no-week')).textContent).toContain('여기서 허락할 수 없다');
+    expect(screen.queryByTestId('ask-option-approve_new_mandate')).toBeNull();
+    expect(screen.getByTestId('ask-option-deny')).toBeTruthy();
+    cleanup();
+    decideCheck.mockResolvedValue({ viewerCanDecide: false, asOwner: false, decideScope: 'list', ownerAccountId: ME, card: { upTo: 'none', options: [], why: 'not_asker', stage: 3 } });
+    roots = { r1: permRoot('r1', { requestId: 'q2' }) };
+    render(<MessageItem message={bundleMessage([item('r1', { options: [] })])} />);
+    expect((await screen.findByTestId('mandate-owner-only')).textContent).toBe('소유자 @alice가 정한다 (네가 시킨 일이 아니다)');
+    expect(screen.queryByTestId('ask-option-deny')).toBeNull();
+    fireEvent.click(screen.getByText(/원 스레드/));
+    expect(openMessage).toHaveBeenCalled();
+  });
   it('열린 줄 수를 머리에 세고, 칩을 누르면 그 줄의 원본에 답한다', async () => {
     roots = { r1: root('r1'), r2: root('r2', { answeredWith: 'b', answeredBy: ME }) };
     render(<MessageItem message={bundleMessage([item('r1'), item('r2')])} />);
@@ -96,7 +115,7 @@ describe('AskBundleCard', () => {
     const main = await screen.findByTestId('ask-option-approve_new_mandate');
     expect(main.textContent).toBe('원 스레드에 위임장 만들고 최대 7일 허락');
     // 결정권은 묶음 채널이 아니라 요청 채널로 묻는다(R3).
-    expect(decideCheck).toHaveBeenCalledWith(SEC, 'c-work');
+    expect(decideCheck).toHaveBeenCalledWith(SEC, 'c-work', 'q1');
     fireEvent.click(main);
     expect(answerBundleItem).toHaveBeenCalledWith('m-bundle', 'c-task', 'r1', 'approve_new_mandate');
     fireEvent.click(screen.getByTestId('ask-bundle-original-r1'));
