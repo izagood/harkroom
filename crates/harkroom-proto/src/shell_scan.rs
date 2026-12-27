@@ -35,6 +35,10 @@ pub struct Piece {
     pub stdin: Option<String>,
     /// 표준 입력이 파일이다(`< x`) — 내용은 줄에 없다.
     pub stdin_file: bool,
+    /// `stdin` 에 셸이 채워 넣는 자리(`$X`·`$( )`)가 있다.
+    pub stdin_open: bool,
+    /// 출력을 적는 파일들(`> x`·`>> x`·`&> x`). `2>&1` 처럼 다른 출력으로 잇는 것은 없다.
+    pub writes: Vec<Word>,
     /// 괄호 안쪽 깊이.
     pub depth: usize,
 }
@@ -62,6 +66,7 @@ struct Cur {
     words: Vec<Word>,
     stdin: Option<String>,
     stdin_file: bool,
+    writes: Vec<Word>,
     depth: usize,
 }
 
@@ -73,6 +78,7 @@ impl Cur {
             words: Vec::new(),
             stdin: None,
             stdin_file: false,
+            writes: Vec::new(),
             depth,
         }
     }
@@ -226,11 +232,14 @@ fn one_word(c: &[char], mut i: usize, out: &mut Scan) -> (Word, bool, usize) {
                 in_word(c, i, &mut w, out)
             }
             _ => {
+                w.glob |= "*?[{".contains(x);
+                w.open |= x == '~' && w.text.is_empty();
                 w.text.push(x);
                 i + 1
             }
         };
     }
+    w.open |= w.text.contains('\u{1}');
     (w, quoted, i)
 }
 
@@ -296,14 +305,20 @@ pub fn scan(line: &str) -> Scan {
     let mut i = 0;
 
     fn end_word(cur: &mut Cur) {
-        if let Some(w) = cur.word.take() {
+        if let Some(mut w) = cur.word.take() {
+            // 부르는 쪽이 「줄에 없는 글」 자리에 넣는 표지다. 따옴표 안에 있어도 모르는 글이다.
+            w.open |= w.text.contains('\u{1}');
             cur.words.push(w);
         }
     }
     fn end_piece(cur: &mut Cur, out: &mut Scan, join: Join, depth: usize) {
         end_word(cur);
         let done = std::mem::replace(cur, Cur::new(join, depth));
-        if done.words.is_empty() && done.stdin.is_none() && !done.stdin_file {
+        if done.words.is_empty()
+            && done.stdin.is_none()
+            && !done.stdin_file
+            && done.writes.is_empty()
+        {
             // 빈 조각은 버리되 더 느슨한 이음은 남긴다(`&&` 뒤의 줄바꿈은 그대로 `&&` 다).
             if join == Join::Then && done.join != Join::Then {
                 cur.join = done.join;
@@ -315,6 +330,8 @@ pub fn scan(line: &str) -> Scan {
             words: done.words,
             stdin: done.stdin,
             stdin_file: done.stdin_file,
+            stdin_open: false,
+            writes: done.writes,
             depth: done.depth,
         });
     }
@@ -349,6 +366,7 @@ pub fn scan(line: &str) -> Scan {
                         body.push('\n');
                     }
                     out.broken |= !closed;
+                    let mut filled = false;
                     if !doc.literal {
                         // 표지를 따옴표로 묶지 않으면 본문의 `$( )` 가 실행된다.
                         let b: Vec<char> = body.chars().collect();
@@ -362,9 +380,11 @@ pub fn scan(line: &str) -> Scan {
                                 _ => j + 1,
                             };
                         }
+                        filled = sink.open;
                     }
                     if let Some(p) = out.pieces.get_mut(doc.piece) {
                         p.stdin.get_or_insert_default().push_str(&body);
+                        p.stdin_open |= filled;
                     }
                 }
             }
@@ -390,12 +410,10 @@ pub fn scan(line: &str) -> Scan {
             }
             '&' if c.get(i + 1) == Some(&'>') => {
                 end_word(&mut cur);
-                i = one_word(
-                    &c,
-                    i + 2 + usize::from(c.get(i + 2) == Some(&'>')),
-                    &mut out,
-                )
-                .2;
+                let at = i + 2 + usize::from(c.get(i + 2) == Some(&'>'));
+                let (w, _, next) = one_word(&c, at, &mut out);
+                cur.writes.push(w);
+                i = next;
             }
             '&' | '|' => {
                 let twice = c.get(i + 1) == Some(&x);
@@ -458,6 +476,7 @@ pub fn scan(line: &str) -> Scan {
                     cur.stdin.get_or_insert_default();
                     i = next;
                 } else {
+                    let dup = c.get(i) == Some(&'&');
                     if matches!(c.get(i), Some('&' | '|')) {
                         i += 1;
                     }
@@ -467,6 +486,11 @@ pub fn scan(line: &str) -> Scan {
                         cur.stdin.get_or_insert_default().push_str(&w.text);
                     } else if x == '<' {
                         cur.stdin_file = true;
+                    } else if !(dup
+                        && !w.open
+                        && w.text.chars().all(|c| c.is_ascii_digit() || c == '-'))
+                    {
+                        cur.writes.push(w);
                     }
                 }
             }

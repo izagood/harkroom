@@ -25,6 +25,11 @@ const MAX_CWDS: usize = 16;
 const MAX_DEPTH: usize = 6;
 /// `$(mktemp -d)` 를 담은 변수의 값 — 셸 글자로는 나올 수 없는 표지다.
 const FRESH: &str = "\u{0}fresh";
+/// 줄에 없는 인자(`xargs` 가 붙이는 것)가 들어올 자리.
+const LATER: &str = "\u{1}";
+/// 줄에 없는 인자는 몇 개일지 모른다 — 하나는 앞 옵션의 값이 될 수 있어 둘을 붙인다.
+const LATER_ARGS: usize = 2;
+const MAX_MARKS: usize = 8;
 
 /// 한 줄이 보는 대상.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -151,6 +156,8 @@ pub struct Table {
     prose: BTreeMap<String, Vec<String>>,
     /// 명령의 대상을 바꾸는 환경 변수. 줄에 나오면 적힌 대상을 믿지 않는다.
     steer: Vec<String>,
+    /// 실행할 프로그램이나 그 프로그램이 부르는 것을 바꾸는 환경 변수. 줄에 나오면 이름만 보고 읽기라고 하지 않는다.
+    swaps: Vec<String>,
     danger: Vec<String>,
 }
 
@@ -183,6 +190,7 @@ impl Table {
         }));
         let phrases = phrases
             .chain(&t.steer)
+            .chain(&t.swaps)
             .chain(t.readers.iter().flat_map(|r| {
                 [&r.programs, &r.sub, &r.unless, &r.unless_words]
                     .into_iter()
@@ -292,6 +300,8 @@ pub fn judge(table: Option<&Table>, line: &str, scene: &Scene) -> Verdict {
         trial: false,
         depth: 0,
     };
+    // 셸에 넘길 수 없는 글자다 — 안에서 쓰는 표지와 섞이지 않게 읽지 않는다.
+    j.over |= line.contains('\0');
     j.line(line, &at);
     let asks = |want: Option<bool>| j.hits.iter().any(|h| h.ask == want);
     let why = if asks(Some(true)) {
@@ -333,6 +343,8 @@ struct Input<'a> {
     text: Option<&'a str>,
     /// 줄에 없는 내용(파일·앞 명령의 출력).
     unseen: bool,
+    /// `text` 에 셸이 채워 넣는 자리가 있다.
+    open: bool,
 }
 
 struct Judge<'a> {
@@ -367,6 +379,13 @@ fn fits(pattern: &str, text: &str) -> bool {
 
 /// 옵션 하나가 표의 꼴에 맞는가 — 묶은 짧은 옵션(`-rf`)과 줄여 적은 긴 옵션(`--forc`)도 본다.
 fn flag_fits(want: &str, arg: &str) -> bool {
+    flag_is(want, arg)
+        || matches!(want.as_bytes(), [b'-', letter] if *letter != b'-'
+            && bundle(arg).is_some_and(|b| b.contains(char::from(*letter))))
+}
+
+/// 묶음을 이미 푼 옵션이 표의 꼴에 맞는가.
+fn flag_is(want: &str, arg: &str) -> bool {
     if fits(want, arg) {
         return true;
     }
@@ -385,8 +404,7 @@ fn flag_fits(want: &str, arg: &str) -> bool {
     let (Some(letter), None) = (wc.next(), wc.next()) else {
         return false;
     };
-    let bundle = a.len() <= 8 && a.chars().all(|c| c.is_ascii_alphabetic());
-    a.starts_with(letter) || (bundle && a.contains(letter))
+    a.starts_with(letter)
 }
 
 /// 짧은 옵션의 묶음(`-rf`)인가.
@@ -412,9 +430,22 @@ fn plainly(want: &str, args: &[Word]) -> bool {
 /// 낱말 경계로 말을 찾는다(`updated_at` 은 `update` 가 아니다).
 fn has_word(text: &str, word: &str) -> bool {
     let part = |c: char| c.is_alphanumeric() || c == '_';
+    // `pg_drop_*` 은 그렇게 시작하는 말이다.
+    let (word, more) = word.strip_suffix('*').map_or((word, false), |w| (w, true));
     text.match_indices(word).any(|(i, m)| {
         !text[..i].chars().next_back().is_some_and(part)
-            && !text[i + m.len()..].chars().next().is_some_and(part)
+            && (more || !text[i + m.len()..].chars().next().is_some_and(part))
+    })
+}
+
+/// 접속 글(`host=x port = 5`)에 이 칸이 있는가.
+fn has_key(text: &str, key: &str) -> bool {
+    text.match_indices(key).any(|(i, m)| {
+        !text[..i]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            && text[i + m.len()..].trim_start().starts_with('=')
     })
 }
 
@@ -453,6 +484,10 @@ const GRAMMAR: &[&str] = &[
 ];
 /// 몸통이 적힌 차례와 다르게(여러 번·나중에) 도는 문법.
 const REPEATS: &[&str] = &["for", "while", "until", "select", "function"];
+/// 뒤에 적힌 이름의 변수를 `=` 없이 바꾸는 명령.
+const SETTERS: &[&str] = &["read", "printf", "mapfile", "readarray", "getopts", "for"];
+/// 쓰면 사라지거나 화면으로 가는 곳.
+const SINKS: &[&str] = &["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"];
 const MOVERS: &[&str] = &["cd", "pushd", "popd"];
 /// 밖의 것을 만든 폴더 안으로 들이는 프로그램.
 const BRINGERS: &[&str] = &["mv", "ln", "mount", "bindfs"];
@@ -464,6 +499,7 @@ const BINS: &[&str] = &[
     "/usr/sbin/",
     "/usr/local/bin/",
     "/opt/homebrew/bin/",
+    "/Applications/Harkroom.app/Contents/MacOS/",
 ];
 const OPENERS: &[&str] = &["if", "for", "while", "until", "case", "select", "{"];
 const CLOSERS: &[&str] = &["fi", "done", "esac", "}"];
@@ -475,7 +511,11 @@ fn body(words: &[Word]) -> &[Word] {
         rest = if w.text == "function" {
             after.get(1..).unwrap_or_default()
         } else if w.text == "time" {
-            let n = after.iter().take_while(|w| w.text.starts_with('-')).count();
+            let n = after.iter().take_while(|w| w.text == "-p").count();
+            if after.get(n).is_some_and(|w| w.text.starts_with('-')) {
+                // 예약어가 받지 않는 옵션이다 — 셸에 따라 `/usr/bin/time` 이 뒤의 명령을 실행한다.
+                break;
+            }
             &after[n..]
         } else if LEAD.contains(&w.text.as_str()) || assignment(w).is_some() {
             after
@@ -513,8 +553,8 @@ fn host_of(url: &str) -> Option<(String, Option<String>)> {
     (!h.is_empty()).then(|| (h.to_lowercase(), p))
 }
 
-/// `$이름`·`${이름}` 을 아는 값으로 바꾼다. 하나라도 모르면 `None`.
-fn expand(text: &str, vars: &BTreeMap<String, String>) -> Option<String> {
+/// `$이름`·`${이름}` 을 아는 값으로 바꾼다. 하나라도 모르면 `None`. 붙인 만큼 `work` 에 더하고 상한을 넘으면 그만둔다.
+fn expand(text: &str, vars: &BTreeMap<String, String>, work: &mut usize) -> Option<String> {
     let mut out = String::new();
     let mut rest = text;
     while let Some(i) = rest.find('$') {
@@ -528,7 +568,12 @@ fn expand(text: &str, vars: &BTreeMap<String, String>) -> Option<String> {
                 .unwrap_or(rest.len());
             rest.split_at(n)
         };
-        out.push_str(vars.get(name)?);
+        let value = vars.get(name)?;
+        *work = work.saturating_add(value.len() + 1);
+        if *work > MAX_WORK {
+            return None;
+        }
+        out.push_str(value);
         rest = after;
     }
     out.push_str(rest);
@@ -615,6 +660,10 @@ impl Judge<'_> {
     /// 읽지 못한 글 — 위험한 낱말이 보이는지만 본다.
     fn blind(&mut self, text: &str) {
         self.unread = true;
+        self.alarm(text);
+    }
+
+    fn alarm(&mut self, text: &str) {
         let text = squeeze(text);
         self.danger |= self.t.danger.iter().any(|d| text.contains(d.as_str()));
     }
@@ -624,6 +673,45 @@ impl Judge<'_> {
         self.work = self.work.saturating_add(n);
         self.over |= self.work > MAX_WORK;
         !self.over
+    }
+
+    /// 아는 변수를 채운 낱말.
+    fn filled(&mut self, w: &Word, vars: &BTreeMap<String, String>) -> Word {
+        if !w.open || vars.is_empty() || self.over {
+            return w.clone();
+        }
+        let text = expand(&w.text, vars, &mut self.work);
+        self.spend(0);
+        match text {
+            Some(text) if text != w.text => Word {
+                open: text.contains(['`', '~']) || text.contains(LATER),
+                text,
+                glob: w.glob,
+            },
+            _ => w.clone(),
+        }
+    }
+
+    /// 파일에 쓴다. 이 턴이 만든 폴더 안이 아니면 읽기만 하는 줄이 아니다.
+    fn write(&mut self, to: &Word, at: &At) {
+        if !self.spend(to.text.len() + WORD_COST) || (to.text.is_empty() && !to.open) {
+            return;
+        }
+        if !to.open && SINKS.contains(&to.text.as_str()) {
+            return;
+        }
+        self.rules(">", std::slice::from_ref(to), Input::default(), at);
+        // 끝에 `/` 를 붙여야 마지막 이름의 링크까지 푼다 — 쓰기는 링크를 따라간다.
+        let real = Word {
+            text: format!("{}/", to.text),
+            ..to.clone()
+        };
+        let ours = !self.steered && at.trial
+            || !at.remote
+                && !self.brought
+                && !to.glob
+                && at.cwds.iter().all(|c| self.made(&real, c.as_deref()));
+        self.unread |= !ours;
     }
 
     fn line(&mut self, line: &str, at: &At) {
@@ -643,6 +731,19 @@ impl Judge<'_> {
                 .split('=')
                 .any(|part| self.t.steer.iter().any(|n| fits(n, var_name(part))))
         });
+        self.unread |= line.contains(LATER)
+            || s.pieces.iter().any(|p| {
+                let sets = body(&p.words)
+                    .first()
+                    .or(p.words.first())
+                    .is_some_and(|w| SETTERS.contains(&w.text.as_str()));
+                p.words.iter().any(|w| {
+                    (sets || w.text.contains('='))
+                        && w.text
+                            .split('=')
+                            .any(|part| self.t.swaps.iter().any(|n| fits(n, var_name(part))))
+                })
+            });
         self.brought |= words().any(|w| BRINGERS.contains(&base(&w.text).as_str()));
         let moves = words().any(|w| MOVERS.iter().any(|m| has_word(&w.text, m)));
         let repeats = line.contains("()") || words().any(|w| REPEATS.contains(&w.text.as_str()));
@@ -667,18 +768,14 @@ impl Judge<'_> {
             if p.join != Join::And {
                 here.cwds = seen.clone();
             }
-            let words: Vec<Word> = p
-                .words
-                .iter()
-                .map(|w| match expand(&w.text, &vars) {
-                    Some(text) if w.open && text != w.text => Word {
-                        open: text.contains(['`', '~']),
-                        text,
-                        glob: w.glob,
-                    },
-                    _ => w.clone(),
-                })
-                .collect();
+            let words: Vec<Word> = p.words.iter().map(|w| self.filled(w, &vars)).collect();
+            for to in &p.writes {
+                let to = self.filled(to, &vars);
+                self.write(&to, &here);
+            }
+            if self.over {
+                return;
+            }
             if let Some((_, k, v)) = fixed.iter().find(|(n, _, _)| *n == i) {
                 vars.insert(k.clone(), v.clone());
             }
@@ -712,8 +809,13 @@ impl Judge<'_> {
                 .flatten();
             let said = piped.and_then(printed);
             let input = Input {
-                text: p.stdin.as_deref().or(said.as_deref()),
+                text: p.stdin.as_deref().or(said.as_ref().map(|s| s.0.as_str())),
                 unseen: p.stdin_file || (piped.is_some() && said.is_none()),
+                open: if p.stdin.is_some() {
+                    p.stdin_open
+                } else {
+                    said.as_ref().is_some_and(|s| s.1)
+                },
             };
             self.command(argv, input, &here);
         }
@@ -752,11 +854,7 @@ impl Judge<'_> {
                 .any(|b| first.text.strip_prefix(b) == Some(prog.as_str()))
         {
             // 이름만 같은 파일일 수 있다 — 안에서 무엇을 하는지 줄에 없다.
-            self.unread |= !self
-                .t
-                .rules
-                .iter()
-                .any(|r| r.programs.iter().any(|p| fits(p, &prog)));
+            self.unread = true;
         }
         let args = &argv[1..];
         if self.t.shells.contains(&prog) {
@@ -764,7 +862,7 @@ impl Judge<'_> {
         }
         // 옵션 자리의 `{}` 는 셸이 여러 옵션으로 펼친다.
         if args.iter().any(|w| {
-            w.glob && w.text.starts_with(['-', '{']) && w.text.contains('{') && w.text != "{}"
+            w.glob && w.text.starts_with(['-', '{']) && w.text.replace("{}", "").contains('{')
         }) {
             self.blind(&joined(argv));
         }
@@ -805,7 +903,11 @@ impl Judge<'_> {
                 self.blind(&joined(args));
             }
             match args[i + 1..].iter().find(|w| !w.text.starts_with('-')) {
-                Some(w) => self.line(&w.text, &at),
+                Some(w) => {
+                    // 채워 넣는 글이 명령을 더할 수 있다.
+                    self.unread |= w.open;
+                    self.line(&w.text, &at);
+                }
                 None => self.unread = true,
             }
         } else if args.iter().any(|w| !w.text.starts_with('-') || w.open) {
@@ -814,7 +916,7 @@ impl Judge<'_> {
         } else if let Some(text) = input.text {
             self.line(text, &at);
         }
-        self.unread |= input.unseen;
+        self.unread |= input.unseen || input.open;
     }
 
     /// 감싼 명령을 읽는다. 감싼 것이 무엇인지 알아보고 다 읽었으면 참이다.
@@ -843,6 +945,16 @@ impl Judge<'_> {
         }
         // 감싼 명령 앞에 오는 이름의 수(기기·컨테이너). 더 있으면 모르는 프로그램의 인자를 명령으로 읽은 것이다.
         let names = usize::from(remote);
+        // 이미지나 그 안의 프로그램이 무엇인지 모른다.
+        self.unread |= remote
+            && args
+                .iter()
+                .any(|a| matches!(a.text.as_str(), "run" | "debug"));
+        let feeds = matches!(prog, "xargs" | "parallel");
+        if feeds && let Some(text) = input.text {
+            // 줄에 적힌 글이 명령의 인자가 된다.
+            self.alarm(text);
+        }
         // 이름은 `exec` 같은 말 뒤에서부터 센다(`docker compose exec 이름 …`).
         let start = sub.map_or(0, |s| {
             args.iter()
@@ -850,7 +962,10 @@ impl Judge<'_> {
                 .map_or(0, |n| n + 1)
         });
         // 인자를 다시 셸 줄로 읽거나 명령이 여럿일 수 있는 것.
-        let rejoins = matches!(prog, "ssh" | "eval" | "trap" | "find");
+        let rejoins = matches!(
+            prog,
+            "ssh" | "eval" | "trap" | "find" | "parallel" | "watch" | "script"
+        );
         let mut strays = 0;
         let mut found = false;
         let mut value = false;
@@ -869,7 +984,16 @@ impl Judge<'_> {
             }
             if line && a.text.contains(char::is_whitespace) {
                 at.trial |= !nested && self.trial_shell(prog, &args[..i]);
-                self.line(&a.text, &at);
+                self.unread |= a.open;
+                if feeds {
+                    let Some(fed) = fed(&args[..i], &args[i..=i]) else {
+                        self.over = true;
+                        return false;
+                    };
+                    self.line(&joined(&fed), &at);
+                } else {
+                    self.line(&a.text, &at);
+                }
                 found |= i >= start && strays == names;
             } else if a.open {
                 self.blind(&a.text);
@@ -895,7 +1019,17 @@ impl Judge<'_> {
                 } else {
                     input
                 };
-                self.command(&args[i..], input, &at);
+                if feeds {
+                    let Some(mut argv) = fed(&args[..i], &args[i..]) else {
+                        self.over = true;
+                        return false;
+                    };
+                    // 이름은 알아보았지만, 그 이름까지 바꿔 넣는 자리면 무엇이 도는지 모른다.
+                    self.unread |= std::mem::take(&mut argv[0].open);
+                    self.command(&argv, input, &at);
+                } else {
+                    self.command(&args[i..], input, &at);
+                }
                 if name {
                     continue;
                 }
@@ -934,7 +1068,7 @@ impl Judge<'_> {
                 self.line(text, &at);
             }
         }
-        self.unread |= prog == "ssh" && input.unseen;
+        self.unread |= prog == "ssh" && (input.unseen || input.open);
         found
     }
 
@@ -971,6 +1105,65 @@ impl Judge<'_> {
         }
     }
 
+    /// 짧은 옵션의 묶음을 표에서 값을 받는 옵션까지 푸는 프로그램인가.
+    fn splits(&self, prog: &str) -> bool {
+        self.t.valued.contains_key(prog)
+    }
+
+    /// 다음 낱말을 값으로 받는 옵션들. `-f` 처럼 compose 에서만 값을 받는 옵션이 있다.
+    fn valued(&self, prog: &str, args: &[Word]) -> Option<&Vec<String>> {
+        args.iter()
+            .any(|a| a.text == "compose")
+            .then(|| self.t.valued.get(&format!("{prog} compose")))
+            .flatten()
+            .or_else(|| self.t.valued.get(prog))
+    }
+
+    /// 묶어 적은 짧은 옵션을 한 글자씩 푼다(`-sSXPOST` → `-s -S -X POST`).
+    fn split(&self, prog: &str, args: &[Word]) -> Vec<Word> {
+        let Some(valued) = self.valued(prog, args) else {
+            return args.to_vec();
+        };
+        let mut out = Vec::with_capacity(args.len());
+        let mut raw = false;
+        for w in args {
+            raw |= w.text == "--";
+            let Some(letters) = w.text.strip_prefix('-') else {
+                out.push(w.clone());
+                continue;
+            };
+            if raw || letters.is_empty() || letters.starts_with('-') {
+                out.push(w.clone());
+                continue;
+            }
+            let first = out.len();
+            for (i, c) in letters.char_indices() {
+                let rest = &letters[i + c.len_utf8()..];
+                // mysql 의 `-p` 뒤에 붙은 것은 비밀번호다.
+                let secret = c == 'p' && matches!(prog, "mysql" | "mariadb");
+                if secret || !(c.is_ascii_alphanumeric() || c == '#') {
+                    out.push(word(format!("-{}", &letters[i..])));
+                    break;
+                }
+                out.push(word(format!("-{c}")));
+                if valued
+                    .iter()
+                    .any(|v| v.strip_prefix('-') == Some(&letters[i..i + 1]))
+                {
+                    if !rest.is_empty() {
+                        out.push(word(rest.strip_prefix('=').unwrap_or(rest).to_owned()));
+                    }
+                    break;
+                }
+            }
+            for part in &mut out[first..] {
+                part.open = w.open;
+                part.glob = w.glob;
+            }
+        }
+        out
+    }
+
     fn is_trial(&self, what: &str, name: &str) -> bool {
         let want = format!("{what}:{name}");
         self.s.trial.contains(&want)
@@ -989,7 +1182,8 @@ impl Judge<'_> {
     }
 
     fn trial_db(&self, prog: &str, args: &[Word]) -> bool {
-        if args.iter().any(|a| a.open || hidden_host(&a.text)) {
+        let split = self.splits(prog);
+        if args.iter().any(|a| a.open || hidden_host(&a.text, split)) {
             return false;
         }
         let mut hosts = Vec::new();
@@ -997,18 +1191,31 @@ impl Judge<'_> {
             if a.text.contains("://") {
                 match host_of(&a.text) {
                     // 주소의 물음표 뒤로 호스트를 다시 정할 수 있다.
-                    Some((h, p)) if !a.text.contains("host") => hosts.push((h, p)),
+                    Some((h, p))
+                        if !a.text.contains("host")
+                            && !a.text.split_once('?').is_some_and(|(_, q)| {
+                                ["port", "service", "%"].iter().any(|k| q.contains(k))
+                            }) =>
+                    {
+                        hosts.push((h, p));
+                    }
                     _ => return false,
                 }
-            } else if a.text.contains("host=")
-                || a.text.contains("hostaddr=")
-                || a.text.contains("service=")
+            } else if ["host", "hostaddr", "port", "service"]
+                .iter()
+                .any(|k| has_key(&a.text, k))
             {
                 return false;
             }
         }
         for h in values(args, &["-h", "--host"]) {
-            let ports = values(args, &["-p", "--port"]);
+            // mysql 의 `-p` 는 비밀번호다.
+            let short = if matches!(prog, "mysql" | "mariadb") {
+                "-P"
+            } else {
+                "-p"
+            };
+            let ports = values(args, &[short, "--port"]);
             if ports.len() > 1 {
                 return false;
             }
@@ -1024,19 +1231,25 @@ impl Judge<'_> {
     }
 
     /// 접속할 곳을 따로 적었거나 적었는지 알 수 없는가.
-    fn names_host(&self, args: &[Word]) -> bool {
+    fn names_host(&self, prog: &str, args: &[Word]) -> bool {
         !values(args, &["-h", "--host"]).is_empty()
             || args.iter().any(|a| {
                 a.open
-                    || hidden_host(&a.text)
-                    || ["://", "host=", "hostaddr=", "service="]
+                    || hidden_host(&a.text, self.splits(prog))
+                    || a.text.contains("://")
+                    || ["host", "hostaddr", "service"]
                         .iter()
-                        .any(|m| a.text.contains(m))
+                        .any(|k| has_key(&a.text, k))
             })
     }
 
     /// 읽기만 하는 것으로 아는 명령인가.
-    fn reads(&self, prog: &str, args: &[Word], pos: &[&Word], said: &str) -> bool {
+    fn reads(&self, prog: &str, args: &[Word], pos: &[&Word], said: &str, open: bool) -> bool {
+        let fit = if self.splits(prog) {
+            flag_is
+        } else {
+            flag_fits
+        };
         self.t.readers.iter().any(|r| {
             let exact = !r.sub.is_empty() || !r.unless.is_empty() || !r.unless_words.is_empty();
             r.programs.iter().any(|p| p == prog)
@@ -1044,25 +1257,18 @@ impl Judge<'_> {
                     .iter()
                     .enumerate()
                     .all(|(i, s)| pos.get(i).is_some_and(|w| !w.open && fits(s, &w.text)))
-                && !(exact && args.iter().any(|a| a.open))
+                && !(exact && (open || args.iter().any(|a| a.open)))
                 && !r
                     .unless
                     .iter()
-                    .any(|f| args.iter().any(|a| flag_fits(f, &a.text)))
+                    .any(|f| args.iter().any(|a| fit(f, &a.text)))
                 && !r.unless_words.iter().any(|w| has_word(said, w))
         })
     }
 
     /// 옵션과 그 값을 뺀 인자들.
     fn positionals<'w>(&self, prog: &str, args: &'w [Word]) -> Vec<&'w Word> {
-        // `-f` 처럼 compose 에서만 값을 받는 옵션이 있다.
-        let compose = format!("{prog} compose");
-        let valued = args
-            .iter()
-            .any(|a| a.text == "compose")
-            .then(|| self.t.valued.get(&compose))
-            .flatten()
-            .or_else(|| self.t.valued.get(prog));
+        let valued = self.valued(prog, args);
         // 묶은 짧은 옵션은 마지막 글자만 다음 낱말을 값으로 받는다.
         let takes = |v: &Vec<String>, a: &str| {
             let short = |c: char| {
@@ -1095,6 +1301,16 @@ impl Judge<'_> {
     /// 표의 줄에 맞춘다. 줄이 대상까지 보았거나 읽기만 하는 명령이면 참이다.
     fn rules(&mut self, prog: &str, args: &[Word], input: Input, at: &At) -> bool {
         let t = self.t;
+        let split = self.split(prog, args);
+        if !self.spend(split.len().saturating_sub(args.len()) * WORD_COST) {
+            return false;
+        }
+        let args = split.as_slice();
+        let fit = if self.splits(prog) {
+            flag_is
+        } else {
+            flag_fits
+        };
         let rules: Vec<&Rule> = t
             .rules
             .iter()
@@ -1107,7 +1323,7 @@ impl Judge<'_> {
             .map(|m| format!("method:{}", m.to_uppercase()))
             .collect();
         let has = |want: &str| {
-            args.iter().any(|a| flag_fits(want, &a.text)) || methods.iter().any(|m| m == want)
+            args.iter().any(|a| fit(want, &a.text)) || methods.iter().any(|m| m == want)
         };
         // 빼 주는 말은 글자 그대로일 때만. 옵션이 아닌 꼴은 옵션의 값에서 찾지 않는다.
         let excused = |want: &str| {
@@ -1132,6 +1348,17 @@ impl Judge<'_> {
         let jumps = ["\\c", "\\!", "\\i"].iter().any(|m| said.contains(m));
         if jumps && files.is_some() {
             self.blind(&said);
+        }
+        // `\d` 말고는 파일에 쓰거나 셸을 부르는 것이 섞여 있고, 백틱은 어디서나 실행된다.
+        let acts = said.contains('\\')
+            && (said.contains('`') || said.split('\\').skip(1).any(|m| !m.starts_with('d')));
+        if acts && rules.iter().any(|r| r.target == Target::Db) {
+            for command in said.split('\\').skip(1) {
+                self.blind(command);
+            }
+        }
+        if prog == "curl" {
+            self.saves(args, at);
         }
         let mut listed = false;
         let mut spared = false;
@@ -1166,10 +1393,44 @@ impl Judge<'_> {
         }
         if spared {
             // 대상은 괜찮아도 변수에 무엇이 들었는지는 모른다.
-            self.unread |= args.iter().any(|w| w.open);
+            self.unread |= input.open || args.iter().any(|w| w.open);
             return true;
         }
-        self.reads(prog, args, &pos, &said)
+        self.reads(prog, args, &pos, &said, input.open)
+    }
+
+    /// curl 이 받은 것을 적는 파일들.
+    fn saves(&mut self, args: &[Word], at: &At) {
+        for (i, a) in args.iter().enumerate() {
+            let mut to = None;
+            if ["-O", "--remote-name*", "-J", "--remote-header-name"]
+                .iter()
+                .any(|f| flag_is(f, &a.text))
+            {
+                to = Some(word("x".into()));
+            } else if let Some(f) = [
+                "-o",
+                "--output",
+                "-D",
+                "--dump-header",
+                "-c",
+                "--cookie-jar",
+            ]
+            .iter()
+            .find(|f| flag_is(f, &a.text))
+            {
+                to = match a.text.split_once('=') {
+                    Some((_, v)) if f.starts_with("--") => Some(Word {
+                        text: v.to_owned(),
+                        ..a.clone()
+                    }),
+                    _ => args.get(i + 1).cloned(),
+                };
+            }
+            if let Some(to) = to.filter(|t| t.text != "-") {
+                self.write(&to, at);
+            }
+        }
     }
 
     /// 말은 걸렸지만 대상이 괜찮은가.
@@ -1180,7 +1441,7 @@ impl Judge<'_> {
             Target::Path if self.steered => false,
             Target::Path => at.trial || (!at.remote && self.all_made(r, prog, args, rest, at)),
             Target::Db => {
-                (at.trial && !self.steered && !self.names_host(args))
+                (at.trial && !self.steered && !self.names_host(prog, args))
                     || (here && self.trial_db(prog, args))
             }
             Target::Kube => {
@@ -1406,6 +1667,14 @@ fn moves_first(a: &Word) -> bool {
 
 /// 감싸는 프로그램의 이 옵션이 다음 낱말을 값으로 받을 수 있는가.
 fn takes_value(prog: &str, a: &str) -> bool {
+    if prog == "xargs"
+        && !a.starts_with("--")
+        && let Some(letters) = a.strip_prefix('-')
+        && let Some(n) = letters.find(['I', 'J', 'n', 'P', 'L', 'd', 's', 'a', 'E', 'R', 'S'])
+    {
+        // `-I%`·`-n1` 은 값이 이미 붙어 있다.
+        return n + 1 == letters.len();
+    }
     let alone: &[&str] = match prog {
         "sudo" | "doas" => &["-n", "-E", "-H", "-S", "-k", "-b", "-i", "-s"],
         "xargs" => &["-0", "-r", "-t", "-p", "-x"],
@@ -1432,23 +1701,83 @@ fn redirected(args: &[Word]) -> bool {
     .any(|f| args.iter().any(|a| flag_fits(f, &a.text)))
 }
 
-/// 묶거나 줄여 적은 호스트·포트 옵션 — 값을 뽑지 못한다.
-fn hidden_host(a: &str) -> bool {
-    let short = bundle(a).is_some_and(|b| !b.starts_with(['h', 'p']) && b.contains(['h', 'p']));
+fn word(text: String) -> Word {
+    Word {
+        text,
+        ..Word::default()
+    }
+}
+
+/// `xargs`·`parallel` 이 실행할 명령 — 뒤에 붙을 인자와 바꿔 넣을 자리를 모르는 것으로 적는다. `lead` 는 그 앞의 인자들이다.
+/// 바꿔 넣을 자리의 이름이 [`MAX_MARKS`] 보다 많으면 `None`.
+fn fed(lead: &[Word], argv: &[Word]) -> Option<Vec<Word>> {
+    // 바꿔 넣을 자리의 이름(`-I%`·`-I %`·`--replace=%`). 틀리게 더 찾아도 묻는 쪽으로만 기운다.
+    let mut marks = vec!["{"];
+    for (i, a) in lead.iter().enumerate() {
+        let mark = if let Some(m) = a.text.strip_prefix("--replace=") {
+            m
+        } else if let Some(n) = a
+            .text
+            .starts_with('-')
+            .then(|| a.text.find(['I', 'i', 'J']))
+            .flatten()
+        {
+            match &a.text[n + 1..] {
+                "" => lead.get(i + 1).map_or("", |w| w.text.as_str()),
+                m => m,
+            }
+        } else {
+            ""
+        };
+        if !mark.is_empty() && !marks.contains(&mark) {
+            marks.push(mark);
+        }
+        if marks.len() > MAX_MARKS {
+            return None;
+        }
+    }
+    let mut out = argv.to_vec();
+    for w in &mut out {
+        for m in &marks {
+            if w.text.contains(m) {
+                w.open = true;
+                // 셸이 다시 읽을 글이면 그 안에서도 모르는 낱말이 되게 한다.
+                if w.text.contains(char::is_whitespace) {
+                    w.text = w.text.replace(m, &format!("{m}{LATER}"));
+                }
+            }
+        }
+    }
+    for _ in 0..LATER_ARGS {
+        out.push(Word {
+            text: LATER.into(),
+            open: true,
+            glob: false,
+        });
+    }
+    Some(out)
+}
+
+/// 묶거나 줄여 적은 호스트·포트 옵션 — 값을 뽑지 못한다. `split` 은 묶음을 이미 풀었는가.
+fn hidden_host(a: &str, split: bool) -> bool {
+    let short =
+        !split && bundle(a).is_some_and(|b| !b.starts_with(['h', 'p']) && b.contains(['h', 'p']));
     let long = a.split('=').next().unwrap_or("");
     short
         || (long.starts_with("--ho") && long != "--host")
         || (long.starts_with("--po") && long != "--port")
 }
 
-/// `echo`·`printf` 가 내는 글. 다른 명령의 출력은 모른다.
-fn printed(p: &Piece) -> Option<String> {
+/// `echo`·`printf` 가 내는 글과, 거기 셸이 채워 넣는 자리가 있는지. 다른 명령의 출력은 모른다.
+fn printed(p: &Piece) -> Option<(String, bool)> {
     let argv = body(&p.words);
     let known = matches!(argv.first()?.text.as_str(), "echo" | "printf") || p.stdin.is_some();
     let cat = argv.first()?.text == "cat" && argv.len() == 1;
     match (&p.stdin, cat) {
-        (Some(s), true) => Some(s.clone()),
-        _ if known && p.stdin.is_none() && !argv.iter().any(|w| w.open) => Some(joined(&argv[1..])),
+        (Some(s), true) => Some((s.clone(), p.stdin_open)),
+        _ if known && p.stdin.is_none() && !argv.iter().any(|w| w.open) => {
+            Some((joined(&argv[1..]), false))
+        }
         _ => None,
     }
 }
