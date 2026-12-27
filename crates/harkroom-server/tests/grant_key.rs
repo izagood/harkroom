@@ -684,6 +684,66 @@ async fn new_request_supersedes_only_the_same_askers() {
     }
 }
 
+/// 파일이 달라져 다시 청하면 기다리던 요청을 대체한다. 가르면 같은 사람의 것만이고, 같은 파일로 기다리는 요청은 남는다.
+#[tokio::test]
+async fn changed_files_supersede_only_the_same_askers() {
+    use harkroom_server::core::mcp::permission_request::supersede_changed_sql;
+    let Some(e) = env().await else { return };
+    for split in [true, false] {
+        let thread = one(&e.pool, "select gen_random_uuid()::text", &[]).await;
+        let add = async |who: Option<&str>, files: &str| -> String {
+            sqlx::query_scalar(
+                "insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, expires_at, \
+                    principal_account_id, file_digests) \
+                 values ($1::uuid, 'command', 'make y', 'r', $2::uuid, $3::uuid, now() + interval '1 hour', $4::uuid, $5::jsonb) \
+                 returning id::text",
+            )
+            .bind(&e.agent)
+            .bind(&e.ch)
+            .bind(&thread)
+            .bind(who)
+            .bind(files)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap()
+        };
+        let (was, now) = (
+            r#"[{"path":"/a","sha256":"1"}]"#,
+            r#"[{"path":"/a","sha256":"2"}]"#,
+        );
+        let bob = Some(e.bob.as_str());
+        let old = [
+            add(Some(&e.alice), was).await,
+            add(bob, was).await,
+            add(None, was).await,
+            add(bob, now).await,
+        ];
+        let new = add(bob, now).await;
+        sqlx::query(supersede_changed_sql(split))
+            .bind(&new)
+            .bind(now)
+            .bind("2026-01-01T00:00:00Z")
+            .execute(&e.pool)
+            .await
+            .unwrap();
+        let mut replaced = Vec::new();
+        for id in old.iter().chain([&new]) {
+            let s = one(
+                &e.pool,
+                "select status from permission_request where id = $1::uuid",
+                &[id],
+            )
+            .await;
+            replaced.push(s == "superseded");
+        }
+        assert_eq!(
+            replaced,
+            [!split, true, !split, false, false],
+            "split {split}"
+        );
+    }
+}
+
 /// 명령 카드의 [이번 실행만]·[7일](`HARKROOM_JUDGE=on`): 이번 실행은 카드의 답으로 깨어난 턴에만 맞고, 7일은 정확 꼴 한 줄이다.
 /// 꺼져 있으면 두 단추는 쓰기 없이 거절된다.
 #[tokio::test]
