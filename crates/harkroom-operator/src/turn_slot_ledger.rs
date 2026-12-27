@@ -286,8 +286,8 @@ mod tests {
             rows: vec![r1, r2, r3],
         };
         // 미래 시각의 줄은 믿지 않는다.
-        assert_eq!(o.newest_probe(20), Some((20, 6)));
-        assert_eq!(o.newest_probe(15), Some((10, 4)));
+        assert_eq!(o.newest_probe(20), Some((20, 6, Capacity::default())));
+        assert_eq!(o.newest_probe(15), Some((10, 4, Capacity::default())));
         let d = dir("broken");
         let path = d.join(LEDGER_FILE);
         fs::write(&path, "{not json").unwrap();
