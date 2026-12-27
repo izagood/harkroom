@@ -31,6 +31,9 @@
 // `…/permission-requests/:p/work`(어느 일에 더하는 카드인지)도 같다 — 새 서버가 표지를 단 카드에서만 묻고, 실패하면 이름과 더하기 버튼을 그리지 않는다(`mandateLineCard.test.tsx`).
 // `/exec/keys…` 여섯(한곳에서 다루는 API 키)도 같다 — 읽기가 404 면 에이전트를 골라 넣는 옛 길로 물러나고, 나머지는 읽기가 답한 뒤에만 부른다(`execKeysSection.test.tsx`).
 // `PUT /inbox/today/seen`(「내 차례」 카드별 봤음)도 같다 — 새로 온 카드가 화면에 머물 때만 부르고, 옛 서버의 400·404 면 그 세션은 다시 보내지 않는다(`myTurn.test.tsx`).
+// `…/use-grants` 다섯(사용 허용)도 같다 — 읽기가 404 면 옛 「누가 부를 수 있나」로 서고, 나머지는 읽은 뒤에만 부른다(`useGrants.test.tsx`).
+// `DELETE …/grants/by-id/:p` 는 새 서버만 싣는 칸(`principal`·`hidden`)이 있는 줄에서만 부른다. 여섯의 `0.5.999` 는 아직 서버에 없다는 뜻이다 —
+// 서버 판이 나가면 그 번호로 고친다.
 //
 // **못 잡는 것:** 있던 라우트에 필드를 더하는 것(#797 `PATCH /channels/:id` 의 `name` —
 // 낡은 서버는 zod strip 으로 조용한 200 을 준다). 그건 여전히 PR 작성자 몫이다.

@@ -356,8 +356,14 @@ class AppState extends ChangeNotifier {
   }
 
   /// 앱이 돌아왔다 — https 로 시작하고, 뒤에서 다시 붙는다.
+  ///
+  /// 소켓을 세우던 중에 앱이 멈췄으면 그 시도는 버린다. 손에 든 티켓은 낡았고, 멈춘 사이 끊긴 요청의 답은 영영 안 올 수 있다.
   void onShown() {
     _hidden = false;
+    if (_ws?.isOpen == false && connection != SocketState.dead) {
+      _missedEvents = true;
+      reconnectNow();
+    }
     _direct?.resume();
   }
 

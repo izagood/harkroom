@@ -8,7 +8,7 @@ import type {
   McpServerRow, AccountStatus, AddTeamToChannelResult, AgentConfig, AgentDefaults, AgentSessionView,
   AgentModelOptions, AgentModelPick, ThreadAgentModelView, ThreadPlanView, ThreadResultsPage, ThreadTitle,
   AgentWakeView, AgentTeamMemberRow, AgentTeamRow, AgentView, AgentAssignmentView, AccountView, MeView, OperatorView, OperatorCapabilities, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelFileRow, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, CollabProposalsView, DmView, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, LeaseRow, MentionEditSkipReason, LinkPreviewView, MessageRow, MessagePreviewsResponse, AttachmentMetaResponse, NotifyLevel, PatView, PinRow, ProjectionConfigView, ProjectionStatus, ServerHealth, ServerVersion, SavedMessageRow, ScheduledMessageView, WorkspaceSkillView } from '@harkroom/shared';
-import { AVATAR_SOURCE_HEADER, MENTION_EDIT_SKIPPED_HEADER, type AvatarCrop, type AvatarSourceMeta, type GrantRow, type Capability, type Role, type ApiAuthKind, type ApiConnectorView, type ApiGrantLimits, type ApiTokenForm, type ApiMethod, type ApiErrorDetail, type InboxTodayOpen } from '@harkroom/shared';
+import { AVATAR_SOURCE_HEADER, MENTION_EDIT_SKIPPED_HEADER, type AvatarCrop, type AvatarSourceMeta, type GrantRow, type Capability, type Role, type ApiAuthKind, type ApiConnectorView, type ApiGrantLimits, type ApiTokenForm, type ApiMethod, type ApiErrorDetail, type InboxTodayOpen, type UseGrantList, type UseGrantPreview, type UseGrantWrite, type UseGrantWriteResult, type UseRevokeResult, type UseSeen } from '@harkroom/shared';
 import type { SharedChange, SharedInstructionsView, SharedPreview, SharedReceiver, SharedRevision, SharedRevisionRow } from './sharedInstructions';
 import type { MemoryAudit, MemoryBatchResult, MemoryEdit, MemoryEntry, MemoryRevision } from './memoryList';
 import { readNotifiedHeaders, type NotifiedResult } from './notified';
@@ -1313,6 +1313,28 @@ export class ApiClient {
   }
   deleteGrant(accountId: string, capability: Capability, scope: string): Promise<void> {
     return this.req('DELETE', `/accounts/${accountId}/grants/${encodeURIComponent(capability)}?scope=${encodeURIComponent(scope)}`);
+  }
+  /** 명령 글자 없이 줄 id 로 거둔다 — 새 서버만 싣는 칸(`hidden`·`principal`)이 있는 줄에서만 부른다. */
+  deleteGrantById(accountId: string, grantId: string): Promise<void> {
+    return this.req('DELETE', `/accounts/${encodeURIComponent(accountId)}/grants/by-id/${encodeURIComponent(grantId)}`);
+  }
+
+  /** 「사용 허용」. 길이 없거나 꺼진 서버는 404 — 그때 화면은 옛 「누가 부를 수 있나」로 선다. 나머지는 이 읽기가 답한 뒤에만 부른다. */
+  listUseGrants(agentId: string): Promise<UseGrantList> {
+    return this.req('GET', `/accounts/agents/${encodeURIComponent(agentId)}/use-grants`);
+  }
+  previewUseGrant(agentId: string, body: UseGrantWrite): Promise<UseGrantPreview> {
+    return this.req('POST', `/accounts/agents/${encodeURIComponent(agentId)}/use-grants/preview`, body);
+  }
+  createUseGrant(agentId: string, body: UseGrantWrite): Promise<UseGrantWriteResult> {
+    return this.req('POST', `/accounts/agents/${encodeURIComponent(agentId)}/use-grants`, body);
+  }
+  updateUseGrant(agentId: string, grantId: string, body: UseGrantWrite & { rev: string }): Promise<UseGrantWriteResult> {
+    return this.req('PUT', `/accounts/agents/${encodeURIComponent(agentId)}/use-grants/${encodeURIComponent(grantId)}`, body);
+  }
+  /** `seen` 은 화면이 보여 준 앞날이다. 서버가 다시 셈해 다르면 거두지 않고 `outcome` 으로 답한다. */
+  revokeUseGrant(agentId: string, grantId: string, seen: UseSeen): Promise<UseRevokeResult> {
+    return this.req('POST', `/accounts/agents/${encodeURIComponent(agentId)}/use-grants/${encodeURIComponent(grantId)}/revoke`, { seen });
   }
   /** 위임 대기 줄(E2) 허락·거절 — 루트 사람만(외부 API P5, #1157). 거절은 줄을 지운다(아래도 함께). */
   approveDelegation(grantId: string): Promise<void> {

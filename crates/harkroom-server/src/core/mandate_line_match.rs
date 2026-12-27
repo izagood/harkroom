@@ -230,6 +230,9 @@ const CONSUME_SQL: &str = "update mandate_line set used_count = used_count + 1 \
 
 const AGENT_OWNER_SQL: &str =
     "select owner_account_id::text from agent_config where account_id = $1::uuid";
+/// 지금 턴을 시킨 사람 — `$1` 임대, `$2` 그 임대의 에이전트. 비면 모름이다.
+const LEASE_ASKER_SQL: &str = "select principal_account_id::text from secret_turn_lease \
+      where id = $1::uuid and agent_id = $2::uuid";
 const MANDATE_ROW_SQL: &str = "select owner_account_id::text, coalesce(delegator_account_id, owner_account_id)::text, channel_id::text \
        from mandate where id = $1::uuid";
 /// TS `listMandateLines` 의 상시 줄 문장(merge 판정이라 `repo.merge` 만 쓴다 — `tool.allow` 줄은 cap 이 달라 어차피 맞지 않는다).
@@ -288,12 +291,13 @@ pub async fn find_line(
     pool: &sqlx::PgPool,
     mandate: Option<&str>,
     agent: &str,
+    lease: &str,
     action: &MergeAction<'_>,
     now_ms: i64,
 ) -> sqlx::Result<Option<FoundLine>> {
     let mut conn = pool.acquire().await?;
     Ok(
-        candidate_lines(&mut conn, mandate, agent, action, now_ms, None)
+        candidate_lines(&mut conn, mandate, agent, lease, action, now_ms, None)
             .await?
             .into_iter()
             .next()
@@ -310,13 +314,14 @@ pub async fn find_line_before(
     pool: &sqlx::PgPool,
     mandate: &str,
     agent: &str,
+    lease: &str,
     action: &MergeAction<'_>,
     now_ms: i64,
     used: Option<&str>,
 ) -> sqlx::Result<Option<(FoundLine, bool)>> {
     let mut conn = pool.acquire().await?;
     Ok(
-        candidate_lines(&mut conn, Some(mandate), agent, action, now_ms, used)
+        candidate_lines(&mut conn, Some(mandate), agent, lease, action, now_ms, used)
             .await?
             .into_iter()
             .next()
@@ -339,6 +344,7 @@ pub async fn consume_line(
     pool: &sqlx::PgPool,
     mandate: Option<&str>,
     agent: &str,
+    lease: &str,
     action: &MergeAction<'_>,
     now_ms: i64,
 ) -> sqlx::Result<Option<ConsumedLine>> {
@@ -346,9 +352,11 @@ pub async fn consume_line(
         return Ok(None);
     };
     let mut conn = pool.acquire().await?;
-    Ok(consume_line_on(&mut conn, mandate, agent, action, now_ms)
-        .await?
-        .map(|(l, _)| l))
+    Ok(
+        consume_line_on(&mut conn, mandate, agent, lease, action, now_ms)
+            .await?
+            .map(|(l, _)| l),
+    )
 }
 
 /// [`consume_line`] 을 부르는 쪽의 연결(트랜잭션)에서 돈다. 둘째 값은 그 줄에 에이전트가 적혀 있나.
@@ -356,13 +364,14 @@ pub async fn consume_line_on(
     conn: &mut sqlx::PgConnection,
     mandate: &str,
     agent: &str,
+    lease: &str,
     action: &MergeAction<'_>,
     now_ms: i64,
 ) -> sqlx::Result<Option<(ConsumedLine, bool)>> {
     let Some(now_txt) = iso(now_ms) else {
         return Ok(None);
     };
-    for l in candidate_lines(conn, Some(mandate), agent, action, now_ms, None).await? {
+    for l in candidate_lines(conn, Some(mandate), agent, lease, action, now_ms, None).await? {
         let named = l.agent_ids.is_some();
         if l.read_only {
             return Ok(Some((
@@ -404,10 +413,12 @@ fn parse_limits(s: Option<&str>) -> Value {
 }
 
 /// TS `candidateLines` — 맞는 후보 전부(순서 그대로, C-3 까지 거른 것). `used` 는 횟수를 하나 덜 센 것으로 볼 줄(판정은 늘 `None`).
+/// `lease` 는 지금 턴의 임대 — 단계로 정하는 에이전트면 소유자가 아닌 사람이 준 줄은 그 사람이 시킨 턴에만 맞는다.
 async fn candidate_lines(
     conn: &mut sqlx::PgConnection,
     mandate: Option<&str>,
     agent: &str,
+    lease: &str,
     action: &MergeAction<'_>,
     now_ms: i64,
     used: Option<&str>,
@@ -497,6 +508,16 @@ async fn candidate_lines(
         .collect();
     // C-3: 소유자가 아닌 사람이 준 저장된 줄은 그 사람이 지금도 이 위임장 채널에서 정할 수 있을 때만.
     let staged = super::decide_stage::on(agent);
+    let asker: Option<String> = if staged && lines.iter().any(|l| l.granted_by != owner) {
+        sqlx::query_scalar::<_, Option<String>>(LEASE_ASKER_SQL)
+            .bind(lease)
+            .bind(agent)
+            .fetch_optional(&mut *conn)
+            .await?
+            .flatten()
+    } else {
+        None
+    };
     let mut still: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
     let mut out = Vec::with_capacity(lines.len());
     for l in lines {
@@ -513,7 +534,10 @@ async fn candidate_lines(
                     agent,
                     &l.granted_by,
                     Some(&channel),
-                    super::decide_stage::Need::stage(super::decide_stage::STANDING),
+                    super::decide_stage::Need::card(
+                        super::decide_stage::STANDING,
+                        asker.as_deref(),
+                    ),
                 )
                 .await?
                 .ok

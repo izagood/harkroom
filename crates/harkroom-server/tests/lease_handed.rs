@@ -354,6 +354,8 @@ async fn used_expired_or_undecidable_approval_is_refused() {
         !f.check(&b, "b", &f.op2, &sha('a')).await,
         "승인한 사람이 이제 못 정한다"
     );
+    let v = f.ask(&f.op2, &sha('a')).await;
+    assert_eq!(v["alreadyGranted"], Value::Null, "못 쓰는 승인: {v}");
     sqlx::query("update agent_config set owner_account_id = $2::uuid where account_id = $1::uuid")
         .bind(&f.agent.id)
         .bind(&f.owner.id)

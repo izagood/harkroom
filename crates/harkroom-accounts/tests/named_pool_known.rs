@@ -139,3 +139,168 @@ fn pool_sizes_count_accounts_and_login_traces_only() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+/// 「끝까지 읽음」 — 빠진 이름을 「없음」으로 봐도 되는 때만 참이다.
+#[test]
+fn scan_is_complete_only_when_the_rest_is_known_to_be_absent() {
+    use harkroom_accounts::{AccountHarness, MAX_REPORTED_POOLS, scan_pools};
+    let root = tmp("complete");
+    let scan = || {
+        let s = scan_pools(AccountHarness::Claude, env(&root), &root);
+        let names: Vec<String> = s.pools.into_iter().map(|(n, _)| n).collect();
+        (names, s.complete)
+    };
+    // 폴더 없음 — 풀이 없는 것이다.
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(scan(), (vec![], true));
+    // 풀이 아님 — 풀 설정이 없는 평평한 계정, 계정이 없는 풀, 문법 밖 이름, 파일.
+    fs::create_dir_all(root.join("team/acct-a")).unwrap();
+    assert_eq!(scan(), (vec![], true));
+    fs::write(root.join("pools.json"), "{}").unwrap();
+    fs::create_dir_all(root.join("empty")).unwrap();
+    fs::create_dir_all(root.join(".terminal/x")).unwrap();
+    assert_eq!(scan(), (vec!["team".into()], true));
+    // 판정 실패 — 계정이 있는데 풀로 풀리지 않는다.
+    fs::create_dir_all(root.join("constructor/acct-a")).unwrap();
+    assert_eq!(scan(), (vec!["team".into()], false));
+    fs::remove_dir_all(root.join("constructor")).unwrap();
+    // 깨진 풀 설정.
+    fs::write(root.join("pools.json"), "{").unwrap();
+    assert_eq!(scan(), (vec![], false));
+    fs::write(root.join("pools.json"), "{}").unwrap();
+    // 상한에서 잘림.
+    for i in 0..MAX_REPORTED_POOLS {
+        fs::create_dir_all(root.join(format!("p{i:02}/acct-a"))).unwrap();
+    }
+    let (names, complete) = scan();
+    assert_eq!((names.len(), complete), (MAX_REPORTED_POOLS, false));
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// 못 읽음 — 뿌리나 풀 폴더 하나라도 열지 못하면 끝까지 읽은 것이 아니다.
+#[cfg(unix)]
+#[test]
+fn scan_is_incomplete_when_a_folder_cannot_be_read() {
+    use harkroom_accounts::{AccountHarness, scan_pools};
+    use std::os::unix::fs::PermissionsExt;
+    let root = tmp("unreadable");
+    fs::write(root.join("pools.json"), "{}").unwrap();
+    fs::create_dir_all(root.join("side/acct-b")).unwrap();
+    fs::create_dir_all(root.join("team/acct-a")).unwrap();
+    let mode = |p: &Path, m| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
+    for dir in [root.join("team"), root.clone()] {
+        mode(&dir, 0o000);
+        // root 로 도는 CI 는 권한을 보지 않는다 — 그때는 잴 수 없다.
+        let blocked = fs::read_dir(&dir).is_err();
+        let s = scan_pools(AccountHarness::Claude, env(&root), &root);
+        mode(&dir, 0o755);
+        if blocked {
+            assert!(!s.complete, "못 읽은 폴더가 있는데 끝까지 읽었다고 했다");
+        }
+    }
+    assert!(scan_pools(AccountHarness::Claude, env(&root), &root).complete);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// codex 는 풀 설정이 없어도 `active.json` 에서 기본 풀이 온다 — 그 파일이 깨졌으면 모르는 것이다.
+#[test]
+fn codex_scan_is_incomplete_when_active_json_is_broken() {
+    use harkroom_accounts::{AccountHarness, scan_pools};
+    let root = tmp("codex-active");
+    let get =
+        |k: &str| (k == "HARKROOM_CODEX_ACCOUNTS_DIR").then(|| root.to_string_lossy().into_owned());
+    assert!(scan_pools(AccountHarness::Codex, get, &root).complete);
+    fs::write(root.join("active.json"), "{").unwrap();
+    assert!(!scan_pools(AccountHarness::Codex, get, &root).complete);
+    fs::create_dir_all(root.join("acct-a")).unwrap();
+    fs::write(root.join("acct-a/auth.json"), "{}").unwrap();
+    fs::write(root.join("active.json"), r#"{"active":"acct-a"}"#).unwrap();
+    let s = scan_pools(AccountHarness::Codex, get, &root);
+    assert_eq!((s.pools.len(), s.complete), (1, true));
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// 끊긴 링크는 「없음」이 아니다(빠진 외장 디스크 등) — 풀 폴더·풀 안 계정·계정 뿌리·뿌리의 윗자리·설정 파일.
+#[cfg(unix)]
+#[test]
+fn scan_is_incomplete_when_a_link_is_broken() {
+    use harkroom_accounts::{AccountHarness, scan_pools};
+    use std::os::unix::fs::symlink;
+    let base = tmp("broken-link");
+    let gone = base.join("gone");
+    let complete = |root: &Path| scan_pools(AccountHarness::Claude, env(root), root).complete;
+    let root = base.join("root");
+    fs::create_dir_all(root.join("team/acct-a")).unwrap();
+    fs::write(root.join("pools.json"), "{}").unwrap();
+    assert!(complete(&root));
+    // 풀 폴더. 링크까지 지우면 정말 없는 것이다.
+    symlink(&gone, root.join("side")).unwrap();
+    assert!(!complete(&root), "풀 폴더");
+    fs::remove_file(root.join("side")).unwrap();
+    assert!(complete(&root));
+    // 풀 안의 계정.
+    fs::create_dir_all(root.join("side")).unwrap();
+    symlink(&gone, root.join("side/acct-b")).unwrap();
+    assert!(!complete(&root), "풀 안 계정");
+    fs::remove_file(root.join("side/acct-b")).unwrap();
+    assert!(complete(&root));
+    // 계정 뿌리와 그 윗자리.
+    let link = base.join("link");
+    symlink(&gone, &link).unwrap();
+    assert!(!complete(&link), "계정 뿌리");
+    assert!(!complete(&link.join("accounts")), "뿌리의 윗자리");
+    // 링크가 살아 있으면 그 아래에 없는 것은 정말 없다.
+    fs::remove_file(&link).unwrap();
+    symlink(&root, &link).unwrap();
+    assert!(complete(&link));
+    assert!(complete(&link.join("accounts")));
+    // 풀 설정 파일.
+    fs::remove_file(root.join("pools.json")).unwrap();
+    symlink(&gone, root.join("pools.json")).unwrap();
+    assert!(!complete(&root), "풀 설정 파일");
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// codex 에 풀 설정이 없고 `active.json` 이 가리키는 계정을 못 읽으면 기본 풀이 없는 것이 아니라 모르는 것이다.
+#[cfg(unix)]
+#[test]
+fn codex_scan_is_incomplete_when_the_active_account_cannot_be_read() {
+    use harkroom_accounts::{AccountHarness, scan_pools};
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = tmp("codex-unreadable");
+    let get =
+        |k: &str| (k == "HARKROOM_CODEX_ACCOUNTS_DIR").then(|| root.to_string_lossy().into_owned());
+    let scan = || {
+        let s = scan_pools(AccountHarness::Codex, get, &root);
+        (s.pools.len(), s.complete)
+    };
+    fs::write(root.join("active.json"), r#"{"active":"acct-a"}"#).unwrap();
+    // 계정 폴더나 로그인이 정말 없으면 기본 풀도 없다.
+    assert_eq!(scan(), (0, true));
+    fs::create_dir_all(root.join("acct-a")).unwrap();
+    assert_eq!(scan(), (0, true));
+    // 로그인은 있는데 폴더를 못 연다 — 평평한 자리와 옮기는 중의 `default/` 자리 둘 다.
+    for dir in [root.join("acct-a"), root.join("default/acct-a")] {
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("auth.json"), "{}").unwrap();
+        assert_eq!(scan(), (1, true));
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+        // root 로 도는 CI 는 권한을 보지 않는다 — 그때는 잴 수 없다.
+        let blocked = fs::read_dir(&dir).is_err();
+        let got = scan();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        if blocked {
+            assert_eq!(
+                got,
+                (0, false),
+                "못 읽은 계정이 있는데 끝까지 읽었다고 했다"
+            );
+        }
+        fs::remove_file(dir.join("auth.json")).unwrap();
+    }
+    // 끊긴 링크.
+    fs::remove_dir_all(root.join("acct-a")).unwrap();
+    symlink(root.join("gone"), root.join("acct-a")).unwrap();
+    assert_eq!(scan(), (0, false));
+    let _ = fs::remove_dir_all(&root);
+}

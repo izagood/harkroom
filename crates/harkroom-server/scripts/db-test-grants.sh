@@ -282,7 +282,7 @@ grants_for() {
     device_lines) echo DEVICE_LINES_GRANTS ;;
     push_loop) echo PUSH_GRANTS ;;
     turn_lease) echo TURN_LEASE_GRANTS ;;
-    lease_handed) echo LEASE_HANDED_GRANTS ;;
+    lease_handed | approval_use) echo LEASE_HANDED_GRANTS ;;
     delegation_deadline) echo DELEGATION_DEADLINE_GRANTS ;;
     claim_seed) echo CLAIM_SEED_GRANTS ;;
     auth_signup) echo AUTH_SIGNUP_GRANTS ;;
@@ -339,6 +339,7 @@ TESTS=(
   inbox_list
   decide_core_db
   decide_stage
+  approval_use
   card_state_db
   no_daily_cap_db
   card_thread_open_db
@@ -495,6 +496,7 @@ TESTS=(
   lease_pick
   model_options_harness
   cred_one_pick
+  threadless_pick
   thread_picks_retired
   turn_lease_quota
   cred_tier_groups

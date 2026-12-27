@@ -311,7 +311,8 @@ async fn tool_reach_for(
 /// 위임장 저장 줄 한 행 — cap · scope · limits(jsonb 글자) · agentIds · grantedBy.
 type LineRow = (String, String, Option<String>, Option<Vec<String>>, String);
 
-/// TS `mandateToolRulesFor` — 이 턴(원인 글)의 임대가 가리키는 위임장의 저장된 tool 줄.
+/// TS `mandateToolRulesFor` — 이 턴(원인 글)의 임대가 가리키는 위임장의 저장된 tool 줄. 일로 찾는 판정([`super::tool_work_judge`])이
+/// 켜져 있으면 위임장을 그 판정에서 받고, 닫혔거나 읽지 못했으면 줄이 없다.
 async fn mandate_tool_rules_for(
     pool: &PgPool,
     agent: &str,
@@ -320,6 +321,26 @@ async fn mandate_tool_rules_for(
     cause: &str,
     n: &Now,
 ) -> sqlx::Result<Vec<String>> {
+    let turn = super::tool_work_judge::Turn {
+        agent,
+        operator,
+        channel,
+        cause,
+    };
+    if let Some(mut j) = super::tool_work_judge::judge(turn).await {
+        let mut rules = vec![];
+        if let Some(m) = &j.mandate {
+            match tool_lines_of(pool, m, agent, operator, channel, cause, n).await {
+                Ok(r) => rules = r,
+                Err(e) => {
+                    eprintln!("tool work: lines not read ({})", crate::db_trace::kind(&e));
+                    j.closed = Some("error");
+                }
+            }
+        }
+        j.record(turn, rules.len());
+        return Ok(rules);
+    }
     let lease: Option<(Option<String>,)> = sqlx::query_as(sql().lease.as_str())
         .bind(agent)
         .bind(cause)
@@ -331,8 +352,21 @@ async fn mandate_tool_rules_for(
     let Some((Some(mandate),)) = lease else {
         return Ok(vec![]);
     };
+    tool_lines_of(pool, &mandate, agent, operator, channel, cause, n).await
+}
+
+/// 위임장 `mandate` 의 저장된 tool 줄 가운데 이 턴에 실을 것. 위임장이 유효하고, 턴과 같은 채널이고, 에이전트의 주인이 위임장 주인일 때만.
+async fn tool_lines_of(
+    pool: &PgPool,
+    mandate: &str,
+    agent: &str,
+    operator: &str,
+    channel: &str,
+    cause: &str,
+    n: &Now,
+) -> sqlx::Result<Vec<String>> {
     let owner: Option<(String,)> = sqlx::query_as(sql().owner.as_str())
-        .bind(&mandate)
+        .bind(mandate)
         .bind(&n.idle_cutoff)
         .fetch_optional(pool)
         .await?;
@@ -340,7 +374,7 @@ async fn mandate_tool_rules_for(
         return Ok(vec![]);
     };
     let same = sqlx::query(frag("grant_mandate_agent_channel"))
-        .bind(&mandate)
+        .bind(mandate)
         .bind(agent)
         .bind(channel)
         .fetch_optional(pool)
@@ -350,10 +384,16 @@ async fn mandate_tool_rules_for(
     }
     // 저장된 줄(회수 제외)만 — 상시 줄(readOnly)은 grant 라 `toolAllowsFor` 가 이미 준다(TS 는 `l.readOnly` 로 건너뛴다).
     let lines: Vec<LineRow> = sqlx::query_as(sql().lines.as_str())
-        .bind(&mandate)
+        .bind(mandate)
         .fetch_all(pool)
         .await?;
-    let mut still: HashMap<String, bool> = HashMap::new();
+    // 단계로 정하는 에이전트면 소유자가 아닌 사람이 준 줄은 그 사람이 시킨 턴에만 싣는다.
+    let asker = if super::decide_stage::on(agent) && lines.iter().any(|l| l.4 != owner) {
+        super::grant_key::turn_principal(pool, agent, Some(cause), Some(operator)).await?
+    } else {
+        None
+    };
+    let mut still: HashMap<(String, i16), bool> = HashMap::new();
     let mut out = BTreeSet::new();
     for (cap, scope, limits, agent_ids, granted_by) in lines {
         if cap != "tool" {
@@ -364,23 +404,29 @@ async fn mandate_tool_rules_for(
         {
             continue;
         }
+        let limits: Value = limits
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or(Value::Null);
         // C-3: 소유자가 아닌 사람이 준 줄은 그 사람이 지금도 이 채널에서 정할 수 있을 때만.
         if granted_by != owner {
-            let ok = match still.get(&granted_by) {
+            let stage = super::decide_stage::line_stage(&limits);
+            let key = (granted_by, stage);
+            let ok = match still.get(&key) {
                 Some(v) => *v,
                 None => {
                     let mut conn = pool.acquire().await?;
                     let v = may_decide_for_unlocked(
                         &mut conn,
                         agent,
-                        &granted_by,
+                        &key.0,
                         Some(channel),
-                        super::decide_stage::Need::stage(super::decide_stage::STANDING),
+                        super::decide_stage::Need::card(stage, asker.as_deref()),
                     )
                     .await?
                     .ok
                     .is_some();
-                    still.insert(granted_by.clone(), v);
+                    still.insert(key, v);
                     v
                 }
             };
@@ -388,10 +434,6 @@ async fn mandate_tool_rules_for(
                 continue;
             }
         }
-        let limits: Value = limits
-            .as_deref()
-            .and_then(|s| serde_json::from_str(s).ok())
-            .unwrap_or(Value::Null);
         if !limits_allow(&limits, cause, n.ms) {
             continue;
         }
@@ -430,7 +472,18 @@ pub async fn tool_allows(
         } else {
             TurnOf::Any
         };
-        let granted = tool_allows_for(&pool, &me.id, channel, &n, &turn).await?;
+        let mut granted = tool_allows_for(&pool, &me.id, channel, &n, &turn).await?;
+        // 일로 찾는 판정이 켜져 있으면 채널 허가는 사람에게서 이어진 턴에만 싣는다. `reach` 는 그대로다 — 모든 채널 규칙의 합이고,
+        // 러너의 hook 이 `rules` 밖의 것을 막는다.
+        if let Some(s) =
+            super::tool_work_judge::starter(&me.id, q[1].as_deref(), Some(operator)).await
+        {
+            let withheld = if s.is_person() { 0 } else { granted.len() };
+            if withheld > 0 {
+                granted.clear();
+            }
+            super::tool_work_judge::record_starter(s, &me.id, channel, withheld);
+        }
         let lines = match q[1].as_deref() {
             Some(cause) => {
                 mandate_tool_rules_for(&pool, &me.id, operator, channel, cause, &n).await?

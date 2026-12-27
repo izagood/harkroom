@@ -117,6 +117,8 @@ describe('박동(status) — 원격 호스트 관리 P2a', () => {
     expect(wait(['other', 'ceiling', 'memory'])?.waitReasons).toEqual(['memory', 'ceiling', 'other']);
     expect(wait(['gpu', 'cpu', '/home/x', 3, null])?.waitReasons).toEqual(['cpu', 'other']);
     expect(wait([])?.waitReasons).toEqual([]);
+    // 앞 64개만 본다.
+    expect(wait([...Array(63).fill('cpu'), 'memory', 'disk'])?.waitReasons).toEqual(['cpu', 'memory']);
     for (const v of [undefined, null, 'cpu', { cpu: true }]) expect(wait(v)).not.toHaveProperty('waitReasons');
   });
 

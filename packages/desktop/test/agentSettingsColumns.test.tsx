@@ -62,4 +62,24 @@ describe('설정 폭 2b — 에이전트 편집 칸', () => {
     const grants = screen.getByTestId('agent-grants');
     expect(perm.compareDocumentPosition(grants) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
+
+  it('권한: 「사용 허용」이 서면 책임자와 함께 두 칸 위에 전체 폭으로 서고, 두 칸에는 나머지만 남는다', async () => {
+    setController({
+      listAgents: vi.fn(async () => [agent('rusalka', { ownerAccountId: 'u1' })]),
+      listPats: vi.fn(async () => []), listGrants: vi.fn(async () => []),
+      listUseGrants: vi.fn(async () => ({ viewer: 'owner', grants: [], holds: { secrets: [], apis: [], memory: false, mcp: [] } })),
+      agentDefaults: vi.fn(async (): Promise<AgentDefaults> => ({ harness: 'claude-code', model: null, effort: null })),
+      agentMemory: vi.fn(async () => []), refreshAccounts: vi.fn(async () => undefined),
+    } as unknown as Controller);
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    fireEvent.click(await screen.findByTestId('agent-tab-permissions'));
+    const full = await screen.findByTestId('agent-permissions-full');
+    expect(full.textContent).toContain('책임자');
+    expect(full.contains(await screen.findByTestId('use-only-me'))).toBe(true);
+    const perm = screen.getByTestId('agent-permissions-columns');
+    expect(perm.contains(screen.getByTestId('use-grants'))).toBe(false);
+    expect(full.compareDocumentPosition(perm) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(col(screen.getByText('도구 쓰기'))).toBe('main');
+  });
 });
