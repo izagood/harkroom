@@ -18,15 +18,17 @@
 //! 감사가 실패하면 grant 도 남지 않는다(`internal`, TS 로 넘기지 않음).
 use super::decide_core::{
     AfterVerdict, AuditDetail, Decision, FORBIDDEN_MESSAGE, LockRetryError, LockedRequest,
-    MAX_RESTARTS, Recheck, Shape, after_verdict, audit_detail, has_lock_fn_privilege, lock_request,
-    may_decide_for_locked, recheck_locked, retry_lock_once,
+    MAX_RESTARTS, Recheck, Shape, Verdict, after_verdict, audit_detail, has_lock_fn_privilege,
+    lock_request, may_decide_for_locked, recheck_locked, retry_lock_once,
 };
 use super::decide_stage::Need;
 use super::mandate_card_thread::{
-    MANDATE_CREATED_AUDIT, Made, card_stamp_sql, mandate_delegator, mandate_for_card_thread,
-    request_stamp_sql,
+    MANDATE_CREATED_AUDIT, Made, can_open_mandate, card_stamp_sql, mandate_delegator,
+    mandate_for_card_thread, request_stamp_sql,
 };
-use super::mandate_line_write::{LINE_AUDIT, LineArgs, LineKind, add_line_from_request};
+use super::mandate_line_write::{
+    LINE_AUDIT, LineArgs, LineKind, add_line_from_request, can_add_line, line_scope,
+};
 use super::msg_read::is_uuid;
 use harkroom_proto::tool_rules::{ExactCommandVerdict, validate_exact_command};
 use serde_json::{Value, json};
@@ -502,38 +504,73 @@ pub(super) fn owner_notice(
     }))
 }
 
-pub async fn approve_write(
+/// 잠근(또는 읽은) 요청 줄로 정한, 이 승인이 갈 길.
+enum Step {
+    /// 쓰기 없이 끝난다.
+    Stop(ApproveOutcome),
+    /// 범위 카드([`super::decide_scope`]).
+    Scope,
+    /// [이 일의 스레드에 더하기]([`super::card_work`]).
+    Work,
+    /// 머지 [이번 한 번]. 위임장은 이 사람이 맡긴 것만 남긴 줄이다.
+    MergeOnce(LockedRequest),
+    Grant(Box<Grant>),
+}
+
+/// [`Step::Grant`] 가 쓸 것.
+struct Grant {
+    locked: LockedRequest,
+    target: String,
+    channel_id: Option<String>,
+    thread_root_id: Option<String>,
+    by_line: bool,
+    turn: bool,
+    week: bool,
+    line_only: bool,
+    new_mandate: bool,
+    ttl: &'static str,
+    grant_mode: Option<&'static str>,
+    candidates: &'static [&'static str],
+    merge_denial: Option<String>,
+}
+
+fn stop(status: u16, code: &'static str, message: impl Into<String>) -> Step {
+    Step::Stop(refused(status, code, message))
+}
+
+/// 쓰기 전 판정 — 누를 때([`approve_write`])와 카드에 단추를 둘지 볼 때([`can_approve`])가 같이 쓴다. 읽기만 한다.
+async fn step(
     conn: &mut PgConnection,
     locked: &LockedRequest,
     args: ApproveArgs<'_>,
     decision: Decision,
     as_owner: bool,
-) -> sqlx::Result<ApproveOutcome> {
+) -> sqlx::Result<Step> {
     // 끝난 상태 → 거절은 한 곳(`card_state`)에서 정한다.
     if let Some(t) = super::card_state::terminal_refusal(&locked.status) {
-        return Ok(refused(t.status, t.code, t.message));
+        return Ok(stop(t.status, t.code, t.message));
     }
     // 일에 더하는 카드 — 카드의 선택지와 다른 승인을 먼저 막는다. 켜지지 않았으면 아래 길은 그대로다.
     if let Some(no) = super::card_work::mismatch(conn, locked, decision).await? {
-        return Ok(no);
+        return Ok(Step::Stop(no));
     }
     // MG3 — 범위 요청·범위 선택지는 제 갈래에서만 정한다(grant 없이 줄 하나, 소유자의 카드 버튼만).
     if locked.kind == "scope" || decision == Decision::ApproveScope {
-        return super::decide_scope::write(conn, locked, args, decision, as_owner).await;
+        return Ok(Step::Scope);
     }
     if locked.expired {
         // TS 는 이 자리에서 카드를 만료로 닫는다 — 그 일은 TS 가 한다(쓰기 전).
-        return Ok(ApproveOutcome::HandToTs);
+        return Ok(Step::Stop(ApproveOutcome::HandToTs));
     }
     if decision == Decision::ApproveWork {
-        return super::card_work::write(conn, locked, args, as_owner).await;
+        return Ok(Step::Work);
     }
     // S5.4 — 머지 거절 카드의 [이번 한 번](rust_takes 가 거절 기록 있음·위임장 없음·카드 once 있음만 들인다).
     if decision == Decision::ApproveOnce && locked.kind == "merge" {
         // P3 B4c — 소유자가 아닌 사람의 [이번 한 번]은 gh 계정을 비운다(TS `decisions.ts` security F1). 비소유자 쓰기는 B4e 가 붙기
         // 전까지 TS 로 넘긴다([`NON_OWNER_APPROVE_WIRED`]).
         if !as_owner && !non_owner_approve_on() {
-            return Ok(ApproveOutcome::HandToTs);
+            return Ok(Step::Stop(ApproveOutcome::HandToTs));
         }
         // TS 는 1회 승인 기록 뒤 C-3 대조로 위임장을 좁히고 그 위임장에 once 줄을 쓴다 — 대조는 읽기뿐이라 여기서 먼저 해도 같다.
         if let (false, Some(m)) = (as_owner, locked.mandate_id.as_deref())
@@ -543,17 +580,17 @@ pub async fn approve_write(
                 mandate_id: None,
                 ..locked.clone()
             };
-            return merge_once_write(conn, &narrowed, args, as_owner).await;
+            return Ok(Step::MergeOnce(narrowed));
         }
-        return merge_once_write(conn, locked, args, as_owner).await;
+        return Ok(Step::MergeOnce(locked.clone()));
     }
     // TS `decidePermissionRequest`: command 가 아닌 카드의 `approve_once` 는 머지 거절 카드 + once 일 때만 — 그 밖은 쓰기 없이 409.
     if decision == Decision::ApproveOnce && locked.kind != "command" {
-        return Ok(refused(409, "not_once", NOT_ONCE_MESSAGE));
+        return Ok(stop(409, "not_once", NOT_ONCE_MESSAGE));
     }
     // 0-1 ② — TS 의 바로 다음 줄: command 요청에 1회 머지 값(`once`)이 붙어 오면 쓰기 없이 409 `not_once`.
     if locked.kind == "command" && args.has_once {
-        return Ok(refused(409, "not_once", NOT_ONCE_MESSAGE));
+        return Ok(stop(409, "not_once", NOT_ONCE_MESSAGE));
     }
     // S5.4 11d — TS 와 같은 차례의 쓰기 없는 409 `bad_decision` 셋(소유자 승인만 여기 온다 — 위임장 줄 지우기 갈래 없음).
     if locked.kind == "command"
@@ -562,7 +599,7 @@ pub async fn approve_write(
             Decision::ApproveMandate | Decision::ApproveNewMandate
         )
     {
-        return Ok(refused(409, "bad_decision", BAD_DECISION_COMMAND_MANDATE));
+        return Ok(stop(409, "bad_decision", BAD_DECISION_COMMAND_MANDATE));
     }
     // P3 B4a(C-3·D2) — 소유자가 아닌 사람의 승인은 **그 사람이 맡긴** 위임장에만 줄을 적는다. 소유자·남이 맡긴 위임장이면 위임장이
     // 없는 것으로 친다(TS 와 같은 자리: [이번 턴만]·merge 위임장 대조보다 먼저). B4e 전에는 [이번 턴만]이면 지금처럼 TS.
@@ -570,7 +607,7 @@ pub async fn approve_write(
     let locked = match locked.mandate_id.as_deref() {
         Some(_) if !as_owner && !non_owner_approve_on() => {
             if decision == Decision::ApproveTurn {
-                return Ok(ApproveOutcome::HandToTs);
+                return Ok(Step::Stop(ApproveOutcome::HandToTs));
             }
             locked
         }
@@ -590,7 +627,7 @@ pub async fn approve_write(
     // 명령 카드의 [이번 실행만]·[7일] — 켜져 있을 때만. 꺼지면 이미 선 카드의 그 단추도 쓰기 없이 409 다.
     let by_line = locked.kind == "command" && super::approval_line::on(args.agent_id);
     if decision == Decision::ApproveWeek && !by_line {
-        return Ok(refused(409, "bad_decision", BAD_DECISION_WEEK));
+        return Ok(stop(409, "bad_decision", BAD_DECISION_WEEK));
     }
     if decision == Decision::ApproveTurn
         && !by_line
@@ -598,14 +635,14 @@ pub async fn approve_write(
             || locked.mandate_id.is_none()
             || locked.card_message_id.is_none())
     {
-        return Ok(refused(409, "bad_decision", BAD_DECISION_TURN));
+        return Ok(stop(409, "bad_decision", BAD_DECISION_TURN));
     }
     if decision == Decision::ApproveHour && locked.kind != "command" {
-        return Ok(refused(409, "bad_decision", BAD_DECISION_HOUR));
+        return Ok(stop(409, "bad_decision", BAD_DECISION_HOUR));
     }
     // S5.4 12e — 소유자가 아닌 사람의 승인은 쓰기 없는 거절(위)까지만 Rust. 쓰는 길은 소유자 알림 줄(B4e)이 붙을 때까지 TS.
     if !as_owner && !non_owner_approve_on() {
-        return Ok(ApproveOutcome::HandToTs);
+        return Ok(Step::Stop(ApproveOutcome::HandToTs));
     }
     let (target, channel_id, thread_root_id): (String, Option<String>, Option<String>) =
         sqlx::query_as(READ_LOCKED_TARGET)
@@ -647,11 +684,7 @@ pub async fn approve_write(
         }
         // 13d — TS D1: merge 는 위임장 없이 7일 승인으로 넘어가지 않는다(쓰기 없음, 거절 기록 대조보다 먼저).
         ("merge", Decision::ApproveMandate) if locked.mandate_id.is_none() => {
-            return Ok(refused(
-                409,
-                "mandate_unavailable",
-                MERGE_NO_MANDATE_MESSAGE,
-            ));
+            return Ok(stop(409, "mandate_unavailable", MERGE_NO_MANDATE_MESSAGE));
         }
         ("tool", Decision::ApproveMandate) => (TOOL_GRANT_TTL, None, ANSWER_TOOL_MANDATE),
         ("tool" | "merge", Decision::ApproveNewMandate) => {
@@ -660,23 +693,23 @@ pub async fn approve_write(
         // [이번 턴만] — grant 없이 줄 하나가 승인의 전부(기한 칸은 비운다, TS 와 같음).
         ("tool", Decision::ApproveTurn) => (COMMAND_GRANT_TTL, None, ANSWER_TOOL_TURN),
         // rust_takes 가 거른다 — 여기 오면 맡지 않는다(쓰기 전).
-        _ => return Ok(ApproveOutcome::HandToTs),
+        _ => return Ok(Step::Stop(ApproveOutcome::HandToTs)),
     };
     // 위임장 있는 승인은 C1 칸이 다 있을 때만(fail-closed), [이번 턴만]은 위임장과 카드 글이 있어야 한다(아니면 TS 409 `bad_decision`).
     if locked.mandate_id.is_some() && !mandate_core_on() {
-        return Ok(ApproveOutcome::HandToTs);
+        return Ok(Step::Stop(ApproveOutcome::HandToTs));
     }
     // C3 — 위임장 있는 command 는 그 스위치로(지금은 C1 과 같다, fail-closed).
     if locked.mandate_id.is_some() && grant_mode.is_some() && !mandate_command_core_on() {
-        return Ok(ApproveOutcome::HandToTs);
+        return Ok(Step::Stop(ApproveOutcome::HandToTs));
     }
     if turn && (locked.mandate_id.is_none() || locked.card_message_id.is_none()) {
-        return Ok(ApproveOutcome::HandToTs);
+        return Ok(Step::Stop(ApproveOutcome::HandToTs));
     }
     // C2 — 위임장 없는 [이 스레드로 위임장 만들고 더하기]는 C2 칸까지 다 있을 때만(fail-closed, 쓰기 전).
     let new_mandate = decision == Decision::ApproveNewMandate && locked.mandate_id.is_none();
     if new_mandate && !new_mandate_core_on() {
-        return Ok(ApproveOutcome::HandToTs);
+        return Ok(Step::Stop(ApproveOutcome::HandToTs));
     }
     // S5.4 13d — 거절 기록이 붙은 merge 카드의 7일 승인: TS 처럼 CI 거절이면 400 `ci_card_once_only`(security D4, 커밋 없음).
     // `merge_denial.reason` 읽기 칸은 [`super::decide_merge_once::MERGE_ONCE_PRIVILEGES`] 에 있다 — 꺼져 있으면 쓰기 전에 TS.
@@ -684,12 +717,62 @@ pub async fn approve_write(
     let merge_denial = match (locked.denial_id.as_deref(), locked.kind.as_str()) {
         (Some(denial_id), "merge") => {
             if !super::decide_merge_once::merge_once_on() {
-                return Ok(ApproveOutcome::HandToTs);
+                return Ok(Step::Stop(ApproveOutcome::HandToTs));
             }
-            Some(denial_id)
+            Some(denial_id.to_owned())
         }
         _ => None,
     };
+    Ok(Step::Grant(Box::new(Grant {
+        locked: locked.clone(),
+        target,
+        channel_id,
+        thread_root_id,
+        by_line,
+        turn,
+        week,
+        line_only,
+        new_mandate,
+        ttl,
+        grant_mode,
+        candidates,
+        merge_denial,
+    })))
+}
+
+pub async fn approve_write(
+    conn: &mut PgConnection,
+    locked: &LockedRequest,
+    args: ApproveArgs<'_>,
+    decision: Decision,
+    as_owner: bool,
+) -> sqlx::Result<ApproveOutcome> {
+    let g = match step(conn, locked, args, decision, as_owner).await? {
+        Step::Stop(no) => return Ok(no),
+        Step::Scope => {
+            return super::decide_scope::write(conn, locked, args, decision, as_owner).await;
+        }
+        Step::Work => return super::card_work::write(conn, locked, args, as_owner).await,
+        Step::MergeOnce(l) => return merge_once_write(conn, &l, args, as_owner).await,
+        Step::Grant(g) => *g,
+    };
+    let rule = grant_rule(&g);
+    let Grant {
+        locked,
+        target,
+        channel_id,
+        thread_root_id,
+        by_line,
+        turn,
+        week,
+        line_only,
+        new_mandate,
+        ttl,
+        grant_mode,
+        candidates,
+        merge_denial,
+    } = g;
+    let locked = &locked;
     let (now, now_iso, expires, expires_iso): (String, String, String, String) =
         sqlx::query_as(TIMES)
             .bind(ttl)
@@ -708,16 +791,10 @@ pub async fn approve_write(
     let mut created: Option<Made> = None;
     // P3 B4a — 위임장의 주인은 언제나 에이전트 소유자다. 소유자가 아닌 사람이 세우면 그 사람이 맡긴 사람이고, 소유자가 없는 에이전트면
     // 세우지 않는다(TS `agentOwner` 없음 — tool 은 아래 그 사람 이름의 grant, merge 는 409 `mandate_unavailable`).
-    let mandate_owner: Option<String> = if !new_mandate {
-        None
-    } else if as_owner {
-        Some(args.actor_id.to_owned())
+    let mandate_owner = if new_mandate {
+        mandate_owner(conn, args, as_owner).await?
     } else {
-        sqlx::query_scalar::<_, Option<String>>(AGENT_OWNER_SQL)
-            .bind(args.agent_id)
-            .fetch_optional(&mut *conn)
-            .await?
-            .flatten()
+        None
     };
     if let Some(owner) = mandate_owner.as_deref() {
         let (Some(ch), Some(root)) = (channel_id.as_deref(), thread_root_id.as_deref()) else {
@@ -762,38 +839,19 @@ pub async fn approve_write(
     }
     // TS 차례: 위임장 세우기(못 세우면 409 `mandate_unavailable`) 다음에 CI 거절 카드 확인 — 둘 다 걸리는 merge
     // `approve_new_mandate` 는 `mandate_unavailable` 이 먼저다. 409/400 이면 커밋하지 않으므로 위에서 세운 위임장도 되돌아간다.
-    if let Some(denial_id) = merge_denial {
-        let reason: Option<(String,)> = sqlx::query_as(DENIAL_REASON)
-            .bind(denial_id)
-            .fetch_optional(&mut *conn)
-            .await?;
-        if reason.is_some_and(|(r,)| r == "ci_not_green") {
-            return Ok(refused(
-                400,
-                "ci_card_once_only",
-                super::merge_denial_grant::CI_ONCE,
-            ));
-        }
+    if let Some(denial_id) = merge_denial.as_deref()
+        && let Some(no) = ci_once_only(conn, denial_id).await?
+    {
+        return Ok(no);
     }
 
     let mut command_grant_id: Option<String> = None;
     let mut tool_scope: Option<String> = None;
-    // 7일은 카드를 세울 때와 같은 판정으로 다시 규칙을 짓는다.
-    let rule = if week {
-        match super::approval_line::week_rule(&target) {
-            Ok(r) => r,
-            Err(_) => return Ok(refused(409, "not_grantable", NOT_GRANTABLE_MESSAGE)),
-        }
-    } else {
-        target.clone()
+    let rule = match rule {
+        Ok(r) => r,
+        Err(no) => return Ok(no),
     };
     if let Some(mode) = grant_mode.filter(|_| !week) {
-        // 승인 시점에 다시 판정한다 — 저장 뒤 판정이 좁아졌으면 열지 않는다(TS 와 같은 조건: ok 이고 정규형이 원문과 같음).
-        match validate_exact_command(&target) {
-            ExactCommandVerdict::Ok { command, .. } if command == target => {}
-            _ if by_line && super::approval_line::approvable(&target) => {}
-            _ => return Ok(refused(409, "not_grantable", NOT_GRANTABLE_MESSAGE)),
-        }
         let id: String = sqlx::query_scalar(if mode == super::approval_line::MODE_TURN {
             insert_turn_grant_sql()
         } else {
@@ -1046,6 +1104,129 @@ pub async fn approve_write(
     })
 }
 
+/// 허가할 규칙·명령을 승인 시점에 다시 판정한다 — 저장 뒤 판정이 좁아졌으면 열지 않는다. 7일은 카드를 세울 때와 같은 판정으로 규칙을
+/// 다시 짓고, 명령은 TS 와 같은 조건(ok 이고 정규형이 원문과 같음)이다.
+#[allow(clippy::result_large_err)]
+fn grant_rule(g: &Grant) -> Result<String, ApproveOutcome> {
+    let no = || refused(409, "not_grantable", NOT_GRANTABLE_MESSAGE);
+    if g.week {
+        return super::approval_line::week_rule(&g.target).map_err(|_| no());
+    }
+    if g.grant_mode.is_some() {
+        match validate_exact_command(&g.target) {
+            ExactCommandVerdict::Ok { command, .. } if command == g.target => {}
+            _ if g.by_line && super::approval_line::approvable(&g.target) => {}
+            _ => return Err(no()),
+        }
+    }
+    Ok(g.target.clone())
+}
+
+/// 새로 세울 위임장의 주인.
+async fn mandate_owner(
+    conn: &mut PgConnection,
+    args: ApproveArgs<'_>,
+    as_owner: bool,
+) -> sqlx::Result<Option<String>> {
+    if as_owner {
+        return Ok(Some(args.actor_id.to_owned()));
+    }
+    Ok(sqlx::query_scalar::<_, Option<String>>(AGENT_OWNER_SQL)
+        .bind(args.agent_id)
+        .fetch_optional(conn)
+        .await?
+        .flatten())
+}
+
+/// CI 거절에서 선 카드면 오래 가는 승인을 받지 않는다.
+async fn ci_once_only(
+    conn: &mut PgConnection,
+    denial_id: &str,
+) -> sqlx::Result<Option<ApproveOutcome>> {
+    let reason: Option<String> = sqlx::query_scalar(DENIAL_REASON)
+        .bind(denial_id)
+        .fetch_optional(conn)
+        .await?;
+    Ok((reason.as_deref() == Some("ci_not_green"))
+        .then(|| refused(400, "ci_card_once_only", super::merge_denial_grant::CI_ONCE)))
+}
+
+/// 지금 누르면 승인되나 — [`approve_write`] 와 같은 판정을 쓰지도 잠그지도 않고 돌린다. 카드에 단추를 둘지 볼 때만 쓰고,
+/// 실제 승인은 이 값을 믿지 않는다.
+async fn can_approve(
+    conn: &mut PgConnection,
+    locked: &LockedRequest,
+    args: ApproveArgs<'_>,
+    decision: Decision,
+    as_owner: bool,
+) -> sqlx::Result<bool> {
+    let g = match step(conn, locked, args, decision, as_owner).await? {
+        Step::Stop(_) => return Ok(false),
+        Step::Scope => {
+            return super::decide_scope::can_write(conn, locked, args, decision, as_owner).await;
+        }
+        Step::Work => return super::card_work::can_write(conn, locked, args, as_owner).await,
+        Step::MergeOnce(l) => return can_merge_once(conn, &l, args).await,
+        Step::Grant(g) => *g,
+    };
+    let writes_rule = !g.turn && !g.line_only && (g.week || g.grant_mode.is_none());
+    if grant_rule(&g).is_err()
+        || (writes_rule && g.locked.kind != "merge" && g.channel_id.is_none())
+    {
+        return Ok(false);
+    }
+    let (now, _, _, until): (String, String, String, String) = sqlx::query_as(TIMES)
+        .bind(g.ttl)
+        .fetch_one(&mut *conn)
+        .await?;
+    let mut mandate = g.locked.mandate_id.clone();
+    if g.new_mandate {
+        let owner = mandate_owner(conn, args, as_owner).await?;
+        if let Some(owner) = owner.as_deref() {
+            let (Some(ch), Some(root)) = (g.channel_id.as_deref(), g.thread_root_id.as_deref())
+            else {
+                return Ok(false);
+            };
+            match can_open_mandate(conn, owner, args.actor_id, ch, root, &now).await? {
+                Some(m) => mandate = m,
+                None => return Ok(false),
+            }
+        } else if g.line_only {
+            return Ok(false);
+        }
+    }
+    if let Some(d) = g.merge_denial.as_deref()
+        && ci_once_only(conn, d).await?.is_some()
+    {
+        return Ok(false);
+    }
+    // 줄이 승인의 전부인 갈래만 줄이 서야 한다. 새로 세울 위임장이면 줄을 막을 것은 범위뿐이다.
+    if !g.turn && !g.line_only {
+        return Ok(true);
+    }
+    let line = LineArgs {
+        mandate_id: mandate.as_deref().unwrap_or_default(),
+        request_id: args.request_id,
+        target: &g.target,
+        card_message_id: g.locked.card_message_id.as_deref(),
+        agent_id: args.agent_id,
+        actor_id: args.actor_id,
+        via: line_via(args),
+        kind: if g.turn {
+            LineKind::Turn
+        } else {
+            LineKind::MergeStanding
+        },
+        now: &now,
+        until: Some(&until),
+        merge_once: None,
+    };
+    match mandate {
+        Some(_) => can_add_line(conn, line).await,
+        None => Ok(line_scope(line).is_ok()),
+    }
+}
+
 /// 허가 줄에 적을 시킨 사람 — 시킨 사람별로 가를 때만 요청 줄에서 읽는다(꺼져 있으면 `None`, 새 칸을 건드리지 않는다).
 async fn grant_principal(
     conn: &mut PgConnection,
@@ -1104,61 +1285,50 @@ async fn upsert_grant_by_user(
     })
 }
 
-/// 머지 거절 카드의 [이번 한 번] — TS `insertApprovalFromDenial` + `decidePermissionRequest` 의 그 갈래. 같은 tx, 감사도 tx 안.
-/// 거절 기록·once 값이 없으면 쓰기 없이 409 `not_once`. 스위치 꺼짐·못 읽은 once 값은 쓰기 전에 TS.
-async fn merge_once_write(
-    conn: &mut PgConnection,
-    locked: &LockedRequest,
-    args: ApproveArgs<'_>,
-    as_owner: bool,
-) -> sqlx::Result<ApproveOutcome> {
-    use super::decide_merge_once as m;
-    // 0-1 ② — TS: `r.kind !== 'merge' || !r.denialId || !args.once` 면 쓰기 없이 409 `not_once`. 거절 기록이 없거나 1회 머지
-    // 값이 아예 없는 꼴은 스위치와 무관하게 여기서 답한다(읽기뿐). 값은 있는데 정수로 못 읽은 드문 꼴(`has_once` 인데 `once`
-    // 없음)과 스위치 꺼짐만 쓰기 전에 TS.
-    let Some(denial_id) = locked.denial_id.as_deref() else {
-        return Ok(refused(409, "not_once", NOT_ONCE_MESSAGE));
+type DenialRow = (
+    String,
+    String,
+    String,
+    i64,
+    String,
+    Option<String>,
+    Option<String>,
+    bool,
+    String,
+    Vec<String>,
+    bool,
+    bool,
+);
+
+/// [이번 한 번]에 드는 거절 기록과 카드가 보인 값. 없으면 쓰기 없는 거절이다.
+#[allow(clippy::result_large_err)]
+fn once_args<'a>(
+    locked: &'a LockedRequest,
+    args: ApproveArgs<'a>,
+) -> Result<(&'a str, &'a super::decide_merge_once::Once), ApproveOutcome> {
+    let Some(denial_id) = locked.denial_id.as_deref().filter(|_| args.has_once) else {
+        return Err(refused(409, "not_once", NOT_ONCE_MESSAGE));
     };
-    if !args.has_once {
-        return Ok(refused(409, "not_once", NOT_ONCE_MESSAGE));
+    match args.once {
+        Some(once) if super::decide_merge_once::merge_once_on() => Ok((denial_id, once)),
+        _ => Err(ApproveOutcome::HandToTs),
     }
-    let (Some(once), true) = (args.once, m::merge_once_on()) else {
-        return Ok(ApproveOutcome::HandToTs);
-    };
-    // TS `decisions.ts`: `if (once && !verdict.asOwner) once = { ...once, ghUser: null }` — gh 계정 고르기는 소유자만(security F1).
-    let narrowed;
-    let once = if as_owner {
-        once
-    } else {
-        narrowed = m::Once {
-            gh_user: None,
-            ..once.clone()
-        };
-        &narrowed
-    };
-    let (now, now_iso, expires, expires_iso): (String, String, String, String) =
-        sqlx::query_as(TIMES)
-            .bind(m::APPROVAL_TTL)
-            .fetch_one(&mut *conn)
-            .await?;
-    type DenialRow = (
-        String,
-        String,
-        String,
-        i64,
-        String,
-        Option<String>,
-        Option<String>,
-        bool,
-        String,
-        Vec<String>,
-        bool,
-        bool,
-    );
-    let row: Option<DenialRow> = sqlx::query_as(m::READ_DENIAL_LOCKED_SQL)
+}
+
+/// 거절 기록을 `sql` 로 읽어 카드가 보인 값과 대조한다 — 기록과 `ci_override`.
+async fn read_once(
+    conn: &mut PgConnection,
+    args: ApproveArgs<'_>,
+    denial_id: &str,
+    once: &super::decide_merge_once::Once,
+    now: &str,
+    sql: &'static str,
+) -> sqlx::Result<Result<(DenialRow, bool), ApproveOutcome>> {
+    use super::decide_merge_once as m;
+    let row: Option<DenialRow> = sqlx::query_as(sql)
         .bind(denial_id)
-        .bind(&now)
-        .fetch_optional(&mut *conn)
+        .bind(now)
+        .fetch_optional(conn)
         .await?;
     let view = row.as_ref().map(|r| m::DenialView {
         agent_id: &r.1,
@@ -1176,13 +1346,76 @@ async fn merge_once_write(
             status,
             code,
             message,
-        } => return Ok(refused(status, code, message)),
+        } => return Ok(Err(refused(status, code, message))),
     };
-    let Some((d_id, d_agent, scope, number, head_sha, d_channel, d_root, _, reason, failed, _, _)) =
-        row
-    else {
-        return Ok(not_found());
+    Ok(row.map(|r| (r, ci_override)).ok_or_else(not_found))
+}
+
+/// [`merge_once_write`] 의 판정만 — 잠그지 않는다.
+async fn can_merge_once(
+    conn: &mut PgConnection,
+    locked: &LockedRequest,
+    args: ApproveArgs<'_>,
+) -> sqlx::Result<bool> {
+    use super::decide_merge_once as m;
+    let Ok((denial_id, once)) = once_args(locked, args) else {
+        return Ok(false);
     };
+    let (now, unused): (String, bool) = match sqlx::query_as(
+        "select now()::text, used_at is null from merge_denial where id = $1::uuid",
+    )
+    .bind(denial_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    {
+        Some(v) => v,
+        None => return Ok(false),
+    };
+    let sql = without_lock(m::READ_DENIAL_LOCKED_SQL, " for update of d");
+    Ok(unused
+        && read_once(conn, args, denial_id, once, &now, sql)
+            .await?
+            .is_ok())
+}
+
+/// 머지 거절 카드의 [이번 한 번] — TS `insertApprovalFromDenial` + `decidePermissionRequest` 의 그 갈래. 같은 tx, 감사도 tx 안.
+/// 거절 기록·once 값이 없으면 쓰기 없이 409 `not_once`. 스위치 꺼짐·못 읽은 once 값은 쓰기 전에 TS.
+async fn merge_once_write(
+    conn: &mut PgConnection,
+    locked: &LockedRequest,
+    args: ApproveArgs<'_>,
+    as_owner: bool,
+) -> sqlx::Result<ApproveOutcome> {
+    use super::decide_merge_once as m;
+    // 0-1 ② — TS: `r.kind !== 'merge' || !r.denialId || !args.once` 면 쓰기 없이 409 `not_once`. 거절 기록이 없거나 1회 머지
+    // 값이 아예 없는 꼴은 스위치와 무관하게 여기서 답한다(읽기뿐). 값은 있는데 정수로 못 읽은 드문 꼴(`has_once` 인데 `once`
+    // 없음)과 스위치 꺼짐만 쓰기 전에 TS.
+    let (denial_id, once) = match once_args(locked, args) {
+        Ok(v) => v,
+        Err(no) => return Ok(no),
+    };
+    // TS `decisions.ts`: `if (once && !verdict.asOwner) once = { ...once, ghUser: null }` — gh 계정 고르기는 소유자만(security F1).
+    let narrowed;
+    let once = if as_owner {
+        once
+    } else {
+        narrowed = m::Once {
+            gh_user: None,
+            ..once.clone()
+        };
+        &narrowed
+    };
+    let (now, now_iso, expires, expires_iso): (String, String, String, String) =
+        sqlx::query_as(TIMES)
+            .bind(m::APPROVAL_TTL)
+            .fetch_one(&mut *conn)
+            .await?;
+    let (row, ci_override) =
+        match read_once(conn, args, denial_id, once, &now, m::READ_DENIAL_LOCKED_SQL).await? {
+            Ok(v) => v,
+            Err(no) => return Ok(no),
+        };
+    let (d_id, d_agent, scope, number, head_sha, d_channel, d_root, _, reason, failed, _, _) = row;
     let used: Option<String> = sqlx::query_scalar(m::USE_DENIAL_SQL)
         .bind(&d_id)
         .bind(&now)
@@ -1337,6 +1570,106 @@ async fn merge_once_write(
     })
 }
 
+enum Admit {
+    Go(Decision, bool),
+    Restart,
+    Stop(ApproveOutcome),
+}
+
+/// 요청 줄과 판정으로 이 승인을 들이나 — 누를 때와 카드에 단추를 둘지 볼 때가 같이 쓴다.
+fn admit(
+    args: ApproveArgs<'_>,
+    agent: &str,
+    channel: Option<&str>,
+    locked: Option<&LockedRequest>,
+    v: &Verdict,
+) -> Admit {
+    // 소유자 확인 카드의 허락은 `owner_ask::approve` 하나뿐이다 — 버튼 답·묶음·거울·글 승인은 모두 여기서 멈춘다.
+    if locked.is_some_and(|l| super::owner_ask::is_kind(&l.kind)) {
+        return Admit::Stop(refused(
+            409,
+            super::owner_ask::UPDATE_REQUIRED,
+            super::owner_ask::UPDATE_REQUIRED_MESSAGE,
+        ));
+    }
+    let shape = Shape {
+        option: args.option,
+        kind: "",
+        has_mandate: false,
+        has_denial: false,
+        has_once: args.has_once,
+        via_mirror: args.mirror_message_id.is_some(),
+    };
+    let d = match recheck_locked(agent, channel, locked, shape) {
+        Recheck::Go(d) => d,
+        Recheck::Restart => return Admit::Restart,
+        Recheck::HandToTs => return Admit::Stop(ApproveOutcome::HandToTs),
+        Recheck::Gone => return Admit::Stop(not_found()),
+    };
+    if d == Decision::Deny {
+        return Admit::Stop(ApproveOutcome::HandToTs);
+    }
+    // S5.4 12e — 소유자가 아닌 사람(`AfterVerdict::HandToTs`)도 여기서는 들인다: 쓰기 없는 거절까지만 Rust, 쓰는 길은
+    // [`approve_write`] 가 쓰기 전에 TS 로 넘긴다.
+    let as_owner = match after_verdict(v, d) {
+        AfterVerdict::Forbidden => {
+            return Admit::Stop(refused(403, "forbidden", FORBIDDEN_MESSAGE));
+        }
+        AfterVerdict::HandToTs => false,
+        AfterVerdict::Go { as_owner } => as_owner,
+    };
+    Admit::Go(d, as_owner)
+}
+
+/// 이 선택지를 누르면 되나 — `v` 는 그 선택지가 드는 단계로 한 판정이다. 읽기만 하고 잠그지 않는다.
+pub async fn can_press(
+    conn: &mut PgConnection,
+    locked: &LockedRequest,
+    args: ApproveArgs<'_>,
+    v: &Verdict,
+) -> sqlx::Result<bool> {
+    if can_press_as(conn, locked, args, v).await? {
+        return Ok(true);
+    }
+    // 도구 카드에서 위임장을 못 세우면 [`decide_approve`] 가 7일 승인으로 한 번 더 한다.
+    if args.option != "approve_new_mandate" || locked.kind != "tool" || !new_mandate_core_on() {
+        return Ok(false);
+    }
+    let again = ApproveArgs {
+        option: "approve",
+        ..args
+    };
+    can_press_as(conn, locked, again, v).await
+}
+
+async fn can_press_as(
+    conn: &mut PgConnection,
+    locked: &LockedRequest,
+    args: ApproveArgs<'_>,
+    v: &Verdict,
+) -> sqlx::Result<bool> {
+    let ch = locked.channel_id.as_deref();
+    match admit(args, &locked.agent_id, ch, Some(locked), v) {
+        Admit::Go(d, as_owner) => can_approve(conn, locked, args, d, as_owner).await,
+        _ => Ok(false),
+    }
+}
+
+/// 잠그는 문장에서 잠금만 뺀다 — 단추를 둘지 보는 읽기가 누를 때와 같은 문장을 쓰게 한다.
+pub(super) fn without_lock(sql: &'static str, lock: &str) -> &'static str {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static S: OnceLock<Mutex<HashMap<&'static str, &'static str>>> = OnceLock::new();
+    let mut m = S
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    m.entry(sql).or_insert_with(|| {
+        assert_eq!(sql.matches(lock).count(), 1, "잠금의 꼴이 바뀌었다: {sql}");
+        Box::leak(sql.replace(lock, "").into_boxed_str())
+    })
+}
+
 const PEEK_REQUEST: &str =
     "select agent_id::text, channel_id::text from permission_request where id = $1::uuid";
 
@@ -1362,42 +1695,10 @@ async fn approve_attempt(
     let need = Need::card(super::decide_stage::stage_of(args.option), asker.as_deref());
     let v = may_decide_for_locked(&mut tx, &agent, args.actor_id, channel.as_deref(), need).await?;
     let locked = lock_request(&mut tx, args.request_id).await?;
-    // 소유자 확인 카드의 허락은 `owner_ask::approve` 하나뿐이다 — 버튼 답·묶음·거울·글 승인은 모두 여기서 멈춘다.
-    if locked
-        .as_ref()
-        .is_some_and(|l| super::owner_ask::is_kind(&l.kind))
-    {
-        return Ok(Some(refused(
-            409,
-            super::owner_ask::UPDATE_REQUIRED,
-            super::owner_ask::UPDATE_REQUIRED_MESSAGE,
-        )));
-    }
-    let shape = Shape {
-        option: args.option,
-        kind: "",
-        has_mandate: false,
-        has_denial: false,
-        has_once: args.has_once,
-        via_mirror: args.mirror_message_id.is_some(),
-    };
-    let d = match recheck_locked(&agent, channel.as_deref(), locked.as_ref(), shape) {
-        Recheck::Go(d) => d,
-        Recheck::Restart => return Ok(None),
-        Recheck::HandToTs => return Ok(Some(ApproveOutcome::HandToTs)),
-        Recheck::Gone => return Ok(Some(not_found())),
-    };
-    if d == Decision::Deny {
-        return Ok(Some(ApproveOutcome::HandToTs));
-    }
-    // S5.4 12e — 소유자가 아닌 사람(`AfterVerdict::HandToTs`)도 여기서는 들인다: 쓰기 없는 거절까지만 Rust, 쓰는 길은
-    // [`approve_write`] 가 쓰기 전에 TS 로 넘긴다.
-    let as_owner = match after_verdict(&v, d) {
-        AfterVerdict::Forbidden => {
-            return Ok(Some(refused(403, "forbidden", FORBIDDEN_MESSAGE)));
-        }
-        AfterVerdict::HandToTs => false,
-        AfterVerdict::Go { as_owner } => as_owner,
+    let (d, as_owner) = match admit(args, &agent, channel.as_deref(), locked.as_ref(), &v) {
+        Admit::Go(d, as_owner) => (d, as_owner),
+        Admit::Restart => return Ok(None),
+        Admit::Stop(no) => return Ok(Some(no)),
     };
     let Some(locked) = locked else {
         return Ok(Some(not_found()));

@@ -221,23 +221,19 @@ fn clip_200(s: &str) -> String {
     out
 }
 
-/// TS `addLineFromRequest`(tool 줄, C3 부터 command 줄 — merge 는 범위 밖). 승인 tx 안에서 부른다.
-/// DB 오류는 savepoint 안의 것만 `error` 로 삼키고(TS 와 같음) 나머지는 그대로 올린다.
-pub async fn add_line_from_request(
-    conn: &mut PgConnection,
-    a: LineArgs<'_>,
-) -> sqlx::Result<LineOutcome> {
+/// 줄에 적을 범위 — 능력 등록부로 다시 판정한 정규형.
+pub fn line_scope(a: LineArgs<'_>) -> Result<String, LineOutcome> {
     use harkroom_proto::tool_rules::{
         ExactCommandVerdict, ToolRuleVerdict, validate_exact_command, validate_tool_rule,
     };
     let m = a.mandate_id;
     let cap = a.kind.cap();
     // TS `validateCapScope(cap, target)` — command 는 `validateExactCommand` 의 정규형.
-    let scope = match a.kind {
+    Ok(match a.kind {
         LineKind::Command { .. } => match validate_exact_command(a.target) {
             ExactCommandVerdict::Ok { command, .. } => command,
             ExactCommandVerdict::Refused(code) => {
-                return Ok(failed(m, cap, "bad_scope", Some(code.to_string())));
+                return Err(failed(m, cap, "bad_scope", Some(code.to_string())));
             }
         },
         LineKind::MergeStanding
@@ -245,31 +241,56 @@ pub async fn add_line_from_request(
         | LineKind::MergeOnce
         | LineKind::MergeScope => match super::mandate_lines_read::merge_scope(a.target) {
             Some(scope) => scope,
-            None => return Ok(failed(m, cap, "bad_scope", Some("bad_repo".to_string()))),
+            None => return Err(failed(m, cap, "bad_scope", Some("bad_repo".to_string()))),
         },
         LineKind::Standing | LineKind::Turn => match validate_tool_rule(a.target) {
             ToolRuleVerdict::Ok { rule, .. } => rule,
             ToolRuleVerdict::Refused(code) => {
-                return Ok(failed(m, cap, "bad_scope", Some(code.to_string())));
+                return Err(failed(m, cap, "bad_scope", Some(code.to_string())));
             }
         },
-    };
-    // 2단계 — TS 와 다른 점(덜 여는 쪽).
-    sqlx::query(LOCK_MANDATE_SHARE)
-        .bind(m)
-        .execute(&mut *conn)
-        .await?;
+    })
+}
+
+/// 있는 위임장에 이 줄이 설 수 있나 — [`add_line_from_request`] 의 판정만, 잠그지도 쓰지도 않는다.
+pub async fn can_add_line(conn: &mut PgConnection, a: LineArgs<'_>) -> sqlx::Result<bool> {
+    Ok(line_scope(a).is_ok() && valid_now(conn, a).await?.0 && line_agents(conn, a).await?.is_ok())
+}
+
+/// 위임장이 지금 유효한가와 1시간 뒤 ISO.
+async fn valid_now(conn: &mut PgConnection, a: LineArgs<'_>) -> sqlx::Result<(bool, String)> {
     let (idle_cutoff, hour_iso): (String, String) = sqlx::query_as(LINE_TIMES)
         .bind(a.now)
         .bind(MANDATE_IDLE)
         .fetch_one(&mut *conn)
         .await?;
     let owner: Option<(String,)> = sqlx::query_as(sql().valid_owner.as_str())
-        .bind(m)
+        .bind(a.mandate_id)
         .bind(&idle_cutoff)
         .fetch_optional(&mut *conn)
         .await?;
-    if owner.is_none() {
+    Ok((owner.is_some(), hour_iso))
+}
+
+/// TS `addLineFromRequest`(tool 줄, C3 부터 command 줄 — merge 는 범위 밖). 승인 tx 안에서 부른다.
+/// DB 오류는 savepoint 안의 것만 `error` 로 삼키고(TS 와 같음) 나머지는 그대로 올린다.
+pub async fn add_line_from_request(
+    conn: &mut PgConnection,
+    a: LineArgs<'_>,
+) -> sqlx::Result<LineOutcome> {
+    let m = a.mandate_id;
+    let cap = a.kind.cap();
+    let scope = match line_scope(a) {
+        Ok(s) => s,
+        Err(no) => return Ok(no),
+    };
+    // 2단계 — TS 와 다른 점(덜 여는 쪽).
+    sqlx::query(LOCK_MANDATE_SHARE)
+        .bind(m)
+        .execute(&mut *conn)
+        .await?;
+    let (valid, hour_iso) = valid_now(conn, a).await?;
+    if !valid {
         return Ok(failed(m, cap, "mandate_invalid", None));
     }
     let limits = match a.kind {
@@ -322,13 +343,11 @@ pub async fn add_line_from_request(
     }
 }
 
-/// savepoint 안 — `Ok(Err)` 는 TS `addMandateLine` 의 `{ ok: false }`(savepoint 되돌림).
-async fn write_line(
+/// 누가 어느 위임장에 적나를 대조하고 줄을 좁힐 에이전트를 정한다(`None` 이면 좁히지 않는다).
+async fn line_agents<'a>(
     conn: &mut PgConnection,
-    a: LineArgs<'_>,
-    scope: &str,
-    limits: &Value,
-) -> sqlx::Result<Result<LineOutcome, LineOutcome>> {
+    a: LineArgs<'a>,
+) -> sqlx::Result<Result<Option<Vec<&'a str>>, LineOutcome>> {
     let m = a.mandate_id;
     let cap = a.kind.cap();
     let m_owner: Option<(String,)> = sqlx::query_as(sql().owner.as_str())
@@ -364,6 +383,22 @@ async fn write_line(
             return Ok(Err(failed(m, cap, "bad_agent", None)));
         }
     }
+    Ok(Ok(agent_ids))
+}
+
+/// savepoint 안 — `Ok(Err)` 는 TS `addMandateLine` 의 `{ ok: false }`(savepoint 되돌림).
+async fn write_line(
+    conn: &mut PgConnection,
+    a: LineArgs<'_>,
+    scope: &str,
+    limits: &Value,
+) -> sqlx::Result<Result<LineOutcome, LineOutcome>> {
+    let agent_ids = match line_agents(conn, a).await? {
+        Ok(ids) => ids,
+        Err(no) => return Ok(Err(no)),
+    };
+    let m = a.mandate_id;
+    let cap = a.kind.cap();
     let (line_id, stored_scope): (String, String) = sqlx::query_as(sql().insert.as_str())
         .bind(m)
         .bind(cap)
