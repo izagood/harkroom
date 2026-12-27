@@ -3783,6 +3783,17 @@ export interface AgentActivityView {
    * 에이전트 세션 id 는 attach·그만두기의 손잡이라 보이는 범위로 넓히지 않는다. 옛 서버는 싣지 않는다.
    */
   sessionId?: string;
+  /**
+   * 누가 시킨 일인가. **보는 사람에게 알려도 되는 만큼만 서버가 싣는다** — 앱은 받은 것을 그대로 그리고 거르지 않는다.
+   * 칸이 없으면(알릴 것이 없거나 옛 서버) 아무 표시도 하지 않는다.
+   */
+  requestedBy?: AgentTurnRequester;
+}
+
+/** 일을 시킨 사람들. `unknown` 이 참이면 누가 시켰는지 모르는 몫이 있다(`accountIds` 와 함께 올 수 있다). */
+export interface AgentTurnRequester {
+  accountIds: string[];
+  unknown: boolean;
 }
 
 /** 뷰어(데스크탑)가 보는 세션 상태. `runner-offline` 은 '끝났다'와 다르다. */

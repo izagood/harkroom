@@ -202,3 +202,71 @@ it('볼 수 없는 채널의 스레드는 그렇게 적고 누를 수 없다. �
   expect(screen.queryByTestId('agent-turns-open-rx')).toBeNull();
   expect(screen.getByTestId('agent-turn-cancel-sx')).toBeTruthy();
 });
+
+describe('누구의 일', () => {
+  const by = (accountIds: string[], unknown = false) => ({ requestedBy: { accountIds, unknown } });
+  const one = (over: Partial<AgentActivityView>, viewer = me) => {
+    show([turn({ sessionId: 's1', ...over })], viewer);
+    return screen.queryByTestId('agent-turn-by-s1')?.textContent ?? null;
+  };
+
+  it('서버가 칸을 주지 않으면 표시도 없고 문구도 지금 그대로다', () => {
+    show([turn({ agentAccountId: 'a2', owned: false, requested: true, canStop: false })]);
+    const row = screen.getByTestId(/^agent-turn-a2/);
+    expect(row.textContent).not.toContain('시킨');
+    expect(row.textContent).toContain('볼 수만 있다');
+  });
+
+  it('혼자 시킨 일 — 나와 다른 사람을 가른다', () => {
+    expect(one(by(['me']))).toBe('■내가 시킨 일');
+    expect(screen.queryByTestId('agent-turn-by-s1-unknown')).toBeNull();
+    cleanup();
+    expect(one(by(['boss']))).toContain('민준이 시킨 일');
+  });
+
+  it('여럿이 시킨 일', () => {
+    expect(one(by(['boss', 'me']))).toContain('나와 민준이 시킨 일');
+    cleanup();
+    expect(one(by(['boss', 'x']))).toContain('민준과 이름을 모르는 사람이 시킨 일');
+    cleanup();
+    expect(one(by(['boss', 'x', 'y']))).toContain('민준 외 2명이 시킨 일');
+    cleanup();
+    expect(one(by(['x', 'me', 'boss']))).toContain('나 외 2명이 시킨 일');
+  });
+
+  it('긴 이름은 이름만 줄이고, 온 이름은 올려 보면 보인다', () => {
+    const name = '아주아주아주아주아주아주아주아주아주긴이름';
+    render(
+      <AgentTurns snapshot={{ kind: 'known', turns: [turn({ sessionId: 's1', ...by(['long']) })] }} accounts={{ ...accounts, long: acc('long', name) }} me={me}
+        placeOf={() => '#general'} titleOf={() => '제목'} now={NOW} onOpenThread={vi.fn()} onStop={vi.fn(async () => true)} onOpenTerminal={vi.fn()} onRetry={vi.fn()} />,
+    );
+    const chip = screen.getByTestId('agent-turn-by-s1');
+    expect(chip.textContent).toMatch(/… 가 시킨 일$/);
+    expect(chip.title).toBe(`${name}이 시킨 일`);
+  });
+
+  it('모르는 일은 내가 시킨 일로 치지 않고 따로 적는다', () => {
+    expect(one(by([], true))).toBeNull();
+    expect(screen.getByTestId('agent-turn-by-s1-unknown').textContent).toBe('?누가 시켰는지 모름');
+    cleanup();
+    expect(one(by(['boss'], true))).toContain('민준이 시킨 일');
+    expect(screen.getByTestId('agent-turn-by-s1-unknown')).toBeTruthy();
+  });
+
+  it('내가 시켰지만 따로 멈출 수 없으면 「볼 수만 있다」 대신 까닭을 적는다', () => {
+    show([turn({ agentAccountId: 'a2', owned: false, requested: true, canStop: false, ...by(['me']) })]);
+    const row = screen.getByTestId(/^agent-turn-a2\/t1\/[^/]*$/);
+    expect(row.textContent).toContain('내가 시킨 일');
+    expect(row.textContent).toContain('따로 멈출 수 없다');
+    expect(row.textContent).not.toContain('볼 수만 있다');
+    expect(within(row).queryByRole('button')).toBeNull();
+  });
+
+  it('멈추기를 고르는 줄에는 이름을 적지 않는다', async () => {
+    show([turn({ sessionId: 's1', ...by(['boss']) }), turn({ sessionId: 's2', ...by(['boss']) })]);
+    await click('agent-turn-cancel-s1');
+    expect(screen.getByTestId('agent-turn-choices-s1').textContent).not.toContain('민준');
+    await click('agent-turns-cancel-all');
+    expect(screen.getByRole('alertdialog').textContent).not.toContain('민준');
+  });
+});
