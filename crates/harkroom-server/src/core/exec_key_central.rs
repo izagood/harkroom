@@ -5,7 +5,7 @@
 //! |---|---|
 //! | `GET /exec/keys` | 내가 넣은 키 목록(이름·공급자·주소·쓰는 에이전트) |
 //! | `GET /exec/keys/impact?provider=` · `?credentialId=` | 내 에이전트마다 「이 키를 주면 멈출 비밀 허락 수」 |
-//! | `POST /exec/keys` | `{ provider \| baseUrl, value, model?, env?, agentIds? }` → 저장하고, 고른 에이전트가 있으면 같은 tx 로 준다 |
+//! | `POST /exec/keys` | `{ provider \| baseUrl, value, model?, env?, agentIds?, operatorId? }` → 저장하고, 고른 에이전트가 있으면 같은 tx 로 준다 |
 //! | `PUT /exec/keys/{credentialId}/agents/{agentId}` | 저장된 키를 내 에이전트에게 준다(목록 끝 + 비밀 부여) |
 //! | `PUT /exec/keys/{credentialId}/value` | 값만 새 판으로 바꾼다 |
 //! | `DELETE /exec/keys/{credentialId}` | 키(줄·연결·비밀)를 지운다 — 쓰던 에이전트 목록에서도 빠진다 |
@@ -367,6 +367,7 @@ async fn give_in(
     credential_id: &str,
     secret_id: &str,
     harnesses: &[String],
+    device: Option<&str>,
 ) -> Result<Given, CentralError> {
     let base: String = sqlx::query_scalar(ke::AGENT_HARNESS_SQL)
         .bind(actor)
@@ -423,6 +424,7 @@ async fn give_in(
         .bind(actor)
         .execute(&mut *tx)
         .await?;
+    super::exec_line_device::record_in(&mut *tx, actor, agent_id, credential_id, device).await?;
     for sql in [xc::ALLOW_PROMOTE_SQL, xc::ALLOW_MARK_SQL] {
         sqlx::query(sql)
             .bind(actor)
@@ -506,6 +508,7 @@ pub async fn enter(
                 &credential_id,
                 s.secret_id,
                 &input.harnesses,
+                input.device.as_deref(),
             )
             .await?,
         );
@@ -525,6 +528,7 @@ pub async fn give(
     auth: &Auth,
     credential_id: &str,
     agent_id: &str,
+    device: Option<&str>,
 ) -> Result<Given, CentralError> {
     let actor = actor(account, auth)?;
     uuid(credential_id, "credentialId")?;
@@ -545,6 +549,7 @@ pub async fn give(
         credential_id,
         &secret_id,
         &harnesses,
+        device,
     )
     .await?;
     tx.commit().await?;
@@ -983,12 +988,22 @@ pub async fn enter_route(
     }
 }
 
-/// `PUT /exec/keys/{credentialId}/agents/{agentId}` → 200 `{ agentId, already, newHarness, grantsSuspended }`.
+/// 주기 요청의 본문 — 비었으면(옛 앱) 기기 없음, 있으면 `{ operatorId? }`.
+fn give_device(raw: &Bytes) -> Result<Option<String>, ComboError> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let body = super::exec_combo_routes::body_json(raw)?;
+    super::exec_line_device::device_of(body.get("operatorId"))
+}
+
+/// `PUT /exec/keys/{credentialId}/agents/{agentId}` — 본문 없음 또는 `{ operatorId? }` → 200 `{ agentId, already, newHarness, grantsSuspended }`.
 pub async fn give_route(
     State(st): St,
     RequireAccount(me, auth): RequireAccount,
     Path((credential_id, agent_id)): Path<(String, String)>,
     parts: Parts,
+    raw: Bytes,
 ) -> Response {
     if !may_enter(&me, &auth) {
         return fail(ComboError::Forbidden.into());
@@ -996,7 +1011,20 @@ pub async fn give_route(
     if !ke::gate_open(super::secret_device::mode()) {
         return gate_off();
     }
-    match give(&st.write, &me, &auth, &credential_id, &agent_id).await {
+    let device = match give_device(&raw) {
+        Ok(v) => v,
+        Err(e) => return fail(e.into()),
+    };
+    let given = give(
+        &st.write,
+        &me,
+        &auth,
+        &credential_id,
+        &agent_id,
+        device.as_deref(),
+    )
+    .await;
+    match given {
         Ok(g) => {
             audit_given(&st, &parts, &me, &credential_id, &g).await;
             super::exec_combo_routes::json_ok(StatusCode::OK, g.json())
