@@ -330,7 +330,7 @@ async fn mandate_tool_rules_for(
     if let Some(mut j) = super::tool_work_judge::judge(turn).await {
         let mut rules = vec![];
         if let Some(m) = &j.mandate {
-            match tool_lines_of(pool, m, agent, channel, cause, n).await {
+            match tool_lines_of(pool, m, agent, operator, channel, cause, n).await {
                 Ok(r) => rules = r,
                 Err(e) => {
                     eprintln!("tool work: lines not read ({})", crate::db_trace::kind(&e));
@@ -352,7 +352,7 @@ async fn mandate_tool_rules_for(
     let Some((Some(mandate),)) = lease else {
         return Ok(vec![]);
     };
-    tool_lines_of(pool, &mandate, agent, channel, cause, n).await
+    tool_lines_of(pool, &mandate, agent, operator, channel, cause, n).await
 }
 
 /// 위임장 `mandate` 의 저장된 tool 줄 가운데 이 턴에 실을 것. 위임장이 유효하고, 턴과 같은 채널이고, 에이전트의 주인이 위임장 주인일 때만.
@@ -360,6 +360,7 @@ async fn tool_lines_of(
     pool: &PgPool,
     mandate: &str,
     agent: &str,
+    operator: &str,
     channel: &str,
     cause: &str,
     n: &Now,
@@ -471,7 +472,18 @@ pub async fn tool_allows(
         } else {
             TurnOf::Any
         };
-        let granted = tool_allows_for(&pool, &me.id, channel, &n, &turn).await?;
+        let mut granted = tool_allows_for(&pool, &me.id, channel, &n, &turn).await?;
+        // 일로 찾는 판정이 켜져 있으면 채널 허가는 사람에게서 이어진 턴에만 싣는다. `reach` 는 그대로다 — 모든 채널 규칙의 합이고,
+        // 러너의 hook 이 `rules` 밖의 것을 막는다.
+        if let Some(s) =
+            super::tool_work_judge::starter(&me.id, q[1].as_deref(), Some(operator)).await
+        {
+            let withheld = if s.is_person() { 0 } else { granted.len() };
+            if withheld > 0 {
+                granted.clear();
+            }
+            super::tool_work_judge::record_starter(s, &me.id, channel, withheld);
+        }
         let lines = match q[1].as_deref() {
             Some(cause) => {
                 mandate_tool_rules_for(&pool, &me.id, operator, channel, cause, &n).await?

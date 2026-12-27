@@ -6,7 +6,9 @@
 //! - 머지와 다른 점: 위임장의 채널과 턴의 채널이 같아야 한다([`super::grant_reads`] 가 줄을 읽을 때 본다). 다른 채널로 넘긴 일에는 싣지 않는다.
 //! - 읽기만 한다. 줄은 턴을 띄우기 전에 한 번 실려 나가므로, 거둔 허락은 다음 턴부터 빠진다.
 //! - 켜면 7일 도구 허가의 「시킨 사람」([`super::grant_key`], 스위치가 켜져 있을 때)도 그 일을 시킨 사람으로 읽는다.
-//! - 일과 무관한 허가(7일 채널 허가·정확한 명령 승인)는 여기서 다루지 않는다.
+//! - 켜면 채널 도구 허가(`tool.allow`)는 **사람에게서 이어진 턴**에만 싣는다([`starter`]): 임대에 권한용 일이 있거나, 임대에 적힌 시킨 사람
+//!   ([`super::principal_shadow`])이 있을 때. 둘 다 없거나 읽지 못하면 싣지 않는다. 누가 시켰는지는 가르지 않는다 — 그것은 [`super::grant_key`] 다.
+//! - 정확한 명령 승인은 여기서 다루지 않는다(그 스레드 안에서만 통한다).
 use super::auth_work_shadow::{Closed, LEASE_SQL, SHADOW_PRIVILEGES, Seen, reach, recorded};
 use super::wake_origin::AUTH_WORK_PRIVILEGES;
 use serde_json::{Value, json};
@@ -15,6 +17,9 @@ use std::sync::OnceLock;
 
 /// 도구 줄 읽기 한 번 — `value` 는 실은 줄 수, `ref_id` 는 임대 id, `detail` 은 [`Judged::detail`]. 켜졌을 때만 적는다.
 pub const KIND_TOOL_WORK: &str = "auth_work.tool_lines";
+
+/// 채널 도구 허가 읽기 한 번 — `value` 는 싣지 않은 규칙 수, `detail.starter` 는 [`Starter::code`]. 켜졌을 때만 적는다.
+pub const KIND_TOOL_GRANTS: &str = "auth_work.tool_grants";
 
 static POOL: OnceLock<PgPool> = OnceLock::new();
 
@@ -34,6 +39,8 @@ pub fn privileges() -> Vec<(&'static str, &'static str)> {
     v.extend([
         ("secret_turn_lease.operator_id", "SELECT"),
         ("secret_turn_lease.channel_id", "SELECT"),
+        ("secret_turn_lease.shadow_principal_id", "SELECT"),
+        ("secret_turn_lease.shadow_principal_branch", "SELECT"),
         ("mandate.id", "SELECT"),
         ("mandate.owner_account_id", "SELECT"),
         ("mandate.delegator_account_id", "SELECT"),
@@ -148,6 +155,82 @@ async fn decide(
     })
 }
 
+/// 턴이 어디에서 이어졌나.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Starter {
+    /// 임대에 권한용 일이 있다 — 일의 뿌리는 늘 사람이 직접 쓴 글이다.
+    Work,
+    /// 일은 비었지만 임대에 시킨 사람이 적혀 있다.
+    Asker,
+    /// 사람에게 닿지 않는다. 턴을 모르는 것도 여기다.
+    Nobody,
+    /// 읽지 못했다.
+    Unread,
+}
+
+impl Starter {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Starter::Work => "work",
+            Starter::Asker => "asker",
+            Starter::Nobody => "nobody",
+            Starter::Unread => "error",
+        }
+    }
+
+    pub const fn is_person(self) -> bool {
+        matches!(self, Starter::Work | Starter::Asker)
+    }
+}
+
+/// 에이전트 `$1` 이 원인 글 `$2` 로 받은 살아 있는 임대(오퍼레이터 `$3`, null 이면 보지 않음)에 일이 있나 · 시킨 사람이 적혀 있나.
+/// 시킨 사람은 계산한 칸만 읽는다 — 임대의 `principal_account_id` 는 스위치에 따라 뜻이 달라 쓰지 않는다.
+const STARTER_SQL: &str = "select l.auth_work_id is not null, \
+            l.shadow_principal_branch is not null and l.shadow_principal_id is not null \
+       from secret_turn_lease l \
+      where l.agent_id = $1::uuid and l.cause_message_id = $2::uuid and ($3::uuid is null or l.operator_id = $3::uuid) \
+        and l.ended_at is null and l.expires_at > now() \
+      order by l.created_at desc limit 1";
+
+/// 이 턴이 어디에서 이어졌나. 꺼져 있으면 `None` — 부르는 쪽이 가르지 않는다.
+pub async fn starter(agent: &str, cause: Option<&str>, operator: Option<&str>) -> Option<Starter> {
+    let pool = POOL.get()?;
+    let Some(cause) = cause else {
+        return Some(Starter::Nobody);
+    };
+    let row: sqlx::Result<Option<(bool, bool)>> = sqlx::query_as(STARTER_SQL)
+        .bind(agent)
+        .bind(cause)
+        .bind(operator)
+        .fetch_optional(pool)
+        .await;
+    Some(match row {
+        Ok(Some((true, _))) => Starter::Work,
+        Ok(Some((false, true))) => Starter::Asker,
+        Ok(_) => Starter::Nobody,
+        Err(e) => {
+            eprintln!(
+                "tool work: starter not read ({})",
+                crate::db_trace::kind(&e)
+            );
+            Starter::Unread
+        }
+    })
+}
+
+/// [`starter`] 로 가른 결과를 적는다 — 기다리지 않는다. `withheld` 는 싣지 않은 규칙 수.
+pub fn record_starter(s: Starter, agent: &str, channel: &str, withheld: usize) {
+    super::measure::record(super::measure::Event {
+        kind: KIND_TOOL_GRANTS,
+        value: i64::try_from(withheld).ok(),
+        detail: Some(json!({ "starter": s.code() })),
+        account_id: Some(agent.to_owned()),
+        channel_id: Some(channel.to_owned()),
+        thread_root_id: None,
+        ref_id: None,
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,7 +238,9 @@ mod tests {
     #[test]
     fn only_reads() {
         assert!(privileges().iter().all(|(_, p)| *p == "SELECT"));
-        assert!(TURN_SQL.starts_with("select ") && !TURN_SQL.contains("for update"));
+        for sql in [TURN_SQL, STARTER_SQL] {
+            assert!(sql.starts_with("select ") && !sql.contains("for update"));
+        }
     }
 
     #[test]

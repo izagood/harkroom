@@ -43,7 +43,7 @@ describe('ThreadModelRow — 4명 이상이면 요약 칩 한 줄', () => {
     const creds = agents.slice(0, 14).map((a) => credRow(a, 'local'));
     render(<ThreadModelRow channelId="c1" rootId="r1" thread={threadOf(agents)} expanded={false} credentials={creds} />);
     const sum = screen.getByTestId('thread-models-summary');
-    expect(sum.textContent).toBe('모델 opus·high 2 · 기본 36 · 자격 local 선호 14 · 기본 24▾');
+    expect(sum.textContent).toBe('모델 opus·high 2 · 기본 36 · 연결 local 선호 14 · 기본 24▾');
     expect(screen.queryByTestId('thread-credential-chip-a0')).toBeNull();
     expect(screen.queryByTestId('thread-agents-panel')).toBeNull();
   });
@@ -52,7 +52,7 @@ describe('ThreadModelRow — 4명 이상이면 요약 칩 한 줄', () => {
     const agents = ids(6);
     seed(agents, [modelRow('a0', 'opus', null), modelRow('a1', 'sonnet', null), modelRow('a2', 'haiku', null), modelRow('a3', 'opus', 'high')]);
     render(<ThreadModelRow channelId="c1" rootId="r1" thread={threadOf(agents)} expanded={false} credentials={[]} />);
-    expect(screen.getByTestId('thread-models-summary').textContent).toBe('모델 선호 4종 4 · 기본 2 · 자격 모두 기본▾');
+    expect(screen.getByTestId('thread-models-summary').textContent).toBe('모델 선호 4종 4 · 기본 2 · 연결 모두 기본▾');
   });
 
   it('누르면 표 패널 — 지정·고정 먼저, [지정만]이 기본이고 [전체]·검색으로 거른다', () => {

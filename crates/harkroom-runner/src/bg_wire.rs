@@ -52,7 +52,7 @@ impl<L: AgentLink + Send + Sync> BgSlots for Client<L> {
         match self.0.rest().acquire_turn_slot(key, Some(keep_free)) {
             SlotOutcome::Granted => SlotGrant::Granted,
             SlotOutcome::Full => SlotGrant::Full,
-            // 거절은 다시 물어도 같은 답이다 — 자리 없음으로 미루지 않고 그 회차를 실패로 닫게 코드를 넘긴다.
+            // 거절은 꽉 참과 다르다 — 코드를 넘겨 로그에 남긴다(일감은 집지 않는다).
             SlotOutcome::Refused(code) => SlotGrant::Refused(code),
             SlotOutcome::Unsupported => SlotGrant::Unsupported,
         }

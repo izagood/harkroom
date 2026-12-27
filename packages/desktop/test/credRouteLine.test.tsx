@@ -44,12 +44,12 @@ describe('자격 길 줄 문장', () => {
     expect(systemText(down(), accounts, ko)).toBe('qa-cc-sub: 1단계 대신 2단계 · 「Local login」(으)로 돎 — 까닭: 1단계 모두 사용 한도 소진·로그인 끊김');
     expect(systemText(up(), accounts, ko)).toBe('qa-cc-sub: 다시 1단계 · 「pool 812c7b」(으)로 돎');
     expect(systemText(miss(), accounts, en)).toBe('qa-cc-sub: runs on “pool 812c7b” · claude-code instead of the preference (codex) — because it can\'t be used on this device');
-    expect(systemText(down(), accounts, en)).toBe('qa-cc-sub: runs on Tier 2 · “Local login” instead of Tier 1 — every Tier 1 line is out of quota or logged out');
+    expect(systemText(down(), accounts, en)).toBe('qa-cc-sub: runs on Tier 2 · “Local login” instead of Tier 1 — every Tier 1 connection is out of quota or logged out');
   });
 
   it('자격 선호와 하네스 선호를 함께 적는다', () => {
     const m = line('pref_miss', { miss: 'limited', pref: { name: 'team key', harness: 'codex' }, to: { name: 'pool', kind: 'pool', harness: 'claude-code' } });
-    expect(systemText(m, accounts, ko)).toBe('qa-cc-sub: 선호(team key · codex) 대신 「pool」 · claude-code(으)로 돎 — 까닭: 선호한 자격이 한도 소진·로그인 끊김');
+    expect(systemText(m, accounts, ko)).toBe('qa-cc-sub: 선호(team key · codex) 대신 「pool」 · claude-code(으)로 돎 — 까닭: 선호한 연결이 한도 소진·로그인 끊김');
   });
 
   it('재료가 틀리면 번역하지 않는다(본문으로 물러남)', () => {
