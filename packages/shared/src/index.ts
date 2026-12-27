@@ -4708,6 +4708,7 @@ export interface OperatorStatus {
   memory?: { totalBytes: number; freeBytes: number; turnRssBytes?: number };
   /** 오퍼레이터 데이터 디렉터리가 놓인 디스크. */
   disk?: { totalBytes: number; freeBytes: number };
+  waitReasons?: ('cpu' | 'memory' | 'disk' | 'ceiling' | 'other')[];
   /** 에이전트별 러너가 돌리는 턴 수. */
   runners?: { agentId: string; turns: number }[];
   credentials?: { kind: 'claude' | 'codex' | 'mcp' | 'gh'; name: string; state: OperatorCredentialState; agentIds: string[] }[];
