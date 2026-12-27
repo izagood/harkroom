@@ -2693,6 +2693,127 @@ async fn adding_starts_a_mandate_on_the_root_thread() {
     assert_eq!(x.judged(&x.bot, &l).await.0, None);
 }
 
+/// 남(B)이 연 스레드에서 A 가 제 에이전트에게 시킨 일 — A 가 워크스페이스 관리자면 카드로 그 스레드에 위임장을 세우고, 아니면 버튼이 없다.
+#[tokio::test]
+async fn adding_on_anothers_thread_takes_an_admin() {
+    let Some(x) = world().await else { return };
+    x.switch_on().await;
+    let head = x.say(&x.b, None, "hello").await;
+    let (m, _, l) = x.started(&x.a, Some(&head)).await;
+    assert_eq!(x.count("select count(*) from mandate").await, 0);
+    let (card, req) = x.refused_card(&x.bot, &x.ch, &head, &m, &l).await;
+    assert_eq!(options(&x.meta(&card).await), ["deny"], "member");
+    assert_ne!(
+        x.press(&x.bot, &req, &x.a.0.id, "approve_work").await,
+        "granted"
+    );
+    assert_eq!(x.count("select count(*) from mandate").await, 0);
+
+    x.run(
+        "update account set role = 'admin', is_admin = true where id = $1::uuid",
+        &[&x.a.0.id],
+    )
+    .await;
+    x.run(
+        "update permission_request set status = 'denied' where id = $1::uuid",
+        &[&req],
+    )
+    .await;
+    let (card, req) = x.refused_card(&x.bot, &x.ch, &head, &m, &l).await;
+    assert_eq!(options(&x.meta(&card).await), ["approve_work", "deny"]);
+    assert_eq!(
+        x.press(&x.bot, &req, &x.a.0.id, "approve_work").await,
+        "granted"
+    );
+    let (at, owner): (String, String) =
+        sqlx::query_as("select root_message_id::text, owner_account_id::text from mandate")
+            .fetch_one(&x.pool)
+            .await
+            .unwrap();
+    assert_eq!((at, owner), (head, x.a.0.id.clone()));
+    assert_eq!(x.judged(&x.bot, &l).await.0, None);
+}
+
+/// 남(B)이 연 스레드에 A 의 위임장이 서도, 위임장은 A 의 글과 A 의 카드 답에서만 잇는다 — B 의 머리 글로 뜬 턴과 그 글로 켠 자동
+/// 진행에는 없다.
+#[tokio::test]
+async fn a_mandate_on_anothers_thread_follows_only_its_delegator() {
+    use harkroom_server::core::mandate_card_thread::mandate_for_card_thread;
+    use harkroom_server::core::mcp::plan_auto;
+    let Some(x) = world().await else { return };
+    x.run(
+        "update account set role = 'admin', is_admin = true where id = $1::uuid",
+        &[&x.a.0.id],
+    )
+    .await;
+    // B 는 부를 수만 있다 — 정할 수도 있으면 B 의 머리 글에 B 가 맡긴 위임장이 먼저 서고, 그것은 빼앗지 않는다.
+    x.run(
+        "update agent_config set user_decide = false where account_id = $1::uuid",
+        &[&x.bot.id],
+    )
+    .await;
+    let head = x.say(&x.b, None, "@aw-bot go").await;
+    let mut tx = x.pool.begin().await.unwrap();
+    let now: String = sqlx::query_scalar("select now()::text")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let made = mandate_for_card_thread(&mut tx, &x.a.0.id, &x.a.0.id, &x.ch, &head, &now)
+        .await
+        .unwrap()
+        .expect("mandate");
+    tx.commit().await.unwrap();
+    let mandate = Some(made.mandate_id);
+    let of = |lease: String| {
+        let pool = x.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "select mandate_id::text from secret_turn_lease where id = $1::uuid",
+            )
+            .bind(lease)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let doc = json!({ "managerId": x.bot.id, "steps": [
+        { "id": "s1", "title": "one", "state": "pending", "dependsOn": [] } ] });
+    x.run(
+        "insert into thread_plan(root_id, channel_id, doc) values ($1::uuid, $2::uuid, $3::jsonb)",
+        &[&head, &x.ch, &doc.to_string()],
+    )
+    .await;
+    let auto = |source: String| {
+        let (x, head) = (&x, head.clone());
+        async move {
+            let args = json!({ "threadRootId": head, "type": "plan",
+                "auto": { "until": "s1", "sourceMessageId": source } });
+            let out = plan_auto::answer(&x.pool, &x.st, &x.bot, &args)
+                .await
+                .expect("answered");
+            assert!(out.contains("changed"), "{out}");
+            sqlx::query_scalar::<_, Option<String>>("select auto_mandate::text from thread_plan")
+                .fetch_one(&x.pool)
+                .await
+                .unwrap()
+        }
+    };
+
+    let l = x.lease(&head).await;
+    assert_eq!(of(l.clone()).await, None, "B 의 머리 글");
+    assert_eq!(auto(head.clone()).await, None, "B 의 글로 켠 자동 진행");
+    x.end(&l).await;
+
+    let (m, _, l) = x.started(&x.a, Some(&head)).await;
+    assert_eq!(of(l.clone()).await, mandate, "A 의 답글");
+    assert_eq!(auto(m.clone()).await, mandate, "A 의 글로 켠 자동 진행");
+    let card = x.ask(&head, &m).await;
+    x.end(&l).await;
+    x.answer(&card, &x.a.0.id).await;
+    let l = x.lease(&card).await;
+    assert_eq!(of(l).await, mandate, "A 의 카드 답");
+}
+
 /// 켜기 전에 선 카드에는 표지가 없다 — 켠 뒤에는 오래 가는 승인이 모두 막히고 아무것도 쓰지 않는다.
 #[tokio::test]
 async fn an_older_card_takes_no_standing_approval_once_on() {

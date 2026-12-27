@@ -3,6 +3,8 @@
 //! 승인 tx(요청 줄을 잠근 뒤, 잠금 순서 6단계 다음) 안에서 부른다(P3 B4a — 소유자가 아닌 사람이면 맡긴 사람으로). 순서:
 //! 7. 카드 스레드의 **머리 글을 `for update of m`** 으로 잠근다 — 이 채널의 지워지지 않은 글이고, 자동화 글이 아니며, 소유자 본인이나
 //!    그 소유자의 에이전트가 쓴 글이어야 한다(W1 불변식: 위임 키는 그런 글에만). 아니면 `None`(→ `mandate_unavailable`).
+//!    예외 하나: **에이전트 소유자 본인이 승인**했고 그 사람이 워크스페이스 owner·admin 이면 머리 글을 누가 썼는지 보지 않는다
+//!    (소유자 결정 2026-11-19, [`workspace_admin_sql`]). 잠금·채널·지움·자동화 조건은 그대로이고, 소유자가 아닌 관리자는 넓히지 않는다.
 //! 8. 머리 키가 살아 있는 위임장을 가리키면 그것이 지금 유효하고(`grant_valid_mandate_owner`) 주인·맡긴 사람이 같을 때만 활동 시각을
 //!    밀어 잇는다. 키가 없거나 **끝난 위임장**을 가리키면(S2 B) 새 위임장을 upsert(살아 있는 행과 충돌이면 활동만 민다 — 끝난 행은
 //!    기록으로 남고 부딪히지 않는다)하고 주인·맡긴 사람·끝남을 대조한 뒤 머리 글 키를 새 위임장으로 적는다(끝난 키는 덮어쓴다).
@@ -12,6 +14,39 @@
 use super::channels::frag;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+
+/// 계정(`$p` 자리표시)이 워크스페이스 owner·admin 인 활성 사람인가.
+macro_rules! workspace_admin_sql {
+    ($p:literal) => {
+        concat!(
+            "exists (select 1 from account w where w.id = ",
+            $p,
+            "::uuid and w.kind = 'human' and w.role in ('owner', 'admin') and w.disabled_at is null and w.deleted_at is null)"
+        )
+    };
+}
+pub(crate) use workspace_admin_sql;
+
+/// 버튼을 세우는 두 판정(`permission_card::CARD_THREAD_OPEN_SQL`, `card_work` 의 `OPENABLE_SQL`)이 **남이 연** 머리 글 `m` 에 쓰는 조건:
+/// 소유자 `$p` 가 워크스페이스 owner·admin 이고, 그 머리에 주인이나 맡긴 사람이 다른 살아 있는 위임장이 없다(있으면 누름이 잇지 않는다 —
+/// 버튼만 서고 늘 409 가 된다).
+macro_rules! admin_open_sql {
+    ($p:literal) => {
+        concat!(
+            "(",
+            $crate::core::mandate_card_thread::workspace_admin_sql!($p),
+            " and not exists (select 1 from mandate d where (d.id = m.mandate_id or d.root_message_id = m.id) and d.ended_at is null \
+              and (d.owner_account_id <> ",
+            $p,
+            "::uuid or coalesce(d.delegator_account_id, d.owner_account_id) <> ",
+            $p,
+            "::uuid)))"
+        )
+    };
+}
+pub(crate) use admin_open_sql;
+
+const WORKSPACE_ADMIN_SQL: &str = concat!("select ", workspace_admin_sql!("$1"));
 
 /// 위임장이 끝났는가(행이 없으면 끝나지 않은 것으로 본다 — 키는 FK `on delete set null` 이라 없는 행을 가리키지 않는다).
 const MANDATE_ENDED_SQL: &str =
@@ -125,7 +160,15 @@ pub async fn mandate_for_card_thread(
         return Ok(None);
     };
     if !own_author {
-        return Ok(None);
+        // 남이 연 스레드 — 소유자 본인이 승인했고 워크스페이스 owner·admin 일 때만 세운다.
+        let admin: bool = by_owner
+            && sqlx::query_scalar(WORKSPACE_ADMIN_SQL)
+                .bind(owner_id)
+                .fetch_one(&mut *conn)
+                .await?;
+        if !admin {
+            return Ok(None);
+        }
     }
     // S2 B — 끝난 위임장을 가리키는 머리 키는 없는 것으로 본다. 그 키가 다른 스레드의 위임장이어도 같다(에이전트 글은 원인 임대의
     // 위임 키를 스레드를 가리지 않고 받는다 — `msg_post` 의 `mandate_for_agent_post`).

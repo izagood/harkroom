@@ -197,6 +197,124 @@ async fn card_thread_open_matches_mandate_for_card_thread() {
     }
 }
 
+async fn set_role(pool: &PgPool, id: &str, role: &str) {
+    sqlx::query(
+        "update account set role = $2, is_admin = $2 in ('owner', 'admin') where id = $1::uuid",
+    )
+    .bind(id)
+    .bind(role)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// 남이 연 스레드 — 에이전트 소유자가 워크스페이스 owner·admin 이면 위임장을 세우고, member·guest 면 그대로 막힌다. 판정과 누름은 늘 같다.
+#[tokio::test]
+async fn only_an_admin_owner_opens_a_mandate_on_anothers_thread() {
+    let Some(pool) = pool().await else { return };
+    let f = fixture(&pool).await;
+    for (role, want) in [
+        ("owner", true),
+        ("admin", true),
+        ("member", false),
+        ("guest", false),
+    ] {
+        set_role(&pool, &f.owner, role).await;
+        let head = root(&pool, &f, &f.other).await;
+        assert_eq!(open(&pool, &f, &head).await, want, "판정 · {role}");
+        assert_eq!(
+            press_makes_mandate(&pool, &f, &head).await,
+            want,
+            "누름 · {role}"
+        );
+        // 끝난 위임장이 걸린 남의 머리도 같다.
+        mandate(&pool, &f, &head, true, true).await;
+        assert_eq!(open(&pool, &f, &head).await, want, "끝남 판정 · {role}");
+        assert_eq!(
+            press_makes_mandate(&pool, &f, &head).await,
+            want,
+            "끝남 누름 · {role}"
+        );
+    }
+
+    // 꺼진 관리자, 자동화 글, 지운 글에는 세우지 않는다.
+    set_role(&pool, &f.owner, "admin").await;
+    for (name, sql) in [
+        (
+            "자동화 글",
+            "update message set meta = '{\"automation\": {}}' where id = $1::uuid",
+        ),
+        (
+            "지운 글",
+            "update message set deleted_at = now() where id = $1::uuid",
+        ),
+    ] {
+        let head = root(&pool, &f, &f.other).await;
+        sqlx::query(sql).bind(&head).execute(&pool).await.unwrap();
+        assert!(!open(&pool, &f, &head).await, "판정 · {name}");
+        assert!(
+            !press_makes_mandate(&pool, &f, &head).await,
+            "누름 · {name}"
+        );
+    }
+    let head = root(&pool, &f, &f.other).await;
+    sqlx::query("update account set disabled_at = now() where id = $1::uuid")
+        .bind(&f.owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(!open(&pool, &f, &head).await, "판정 · 꺼진 관리자");
+    assert!(
+        !press_makes_mandate(&pool, &f, &head).await,
+        "누름 · 꺼진 관리자"
+    );
+}
+
+/// 남의 머리에 다른 사람의 살아 있는 위임장(그 사람이 주인이거나, 그 사람이 맡긴 것)이 걸려 있으면 관리자도 잇지 못한다 — 버튼도 없다.
+#[tokio::test]
+async fn an_admin_does_not_take_over_anothers_live_mandate() {
+    let Some(pool) = pool().await else { return };
+    let f = fixture(&pool).await;
+    set_role(&pool, &f.owner, "admin").await;
+    for (name, owner) in [("남이 주인", &f.other), ("남이 맡김", &f.owner)] {
+        for stamp in [true, false] {
+            let head = root(&pool, &f, &f.other).await;
+            let id = mandate(&pool, &f, &head, false, stamp).await;
+            sqlx::query("update mandate set owner_account_id = $2::uuid, delegator_account_id = $3::uuid where id = $1::uuid")
+                .bind(&id)
+                .bind(owner)
+                .bind(&f.other)
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert!(!open(&pool, &f, &head).await, "판정 · {name} · {stamp}");
+            assert!(
+                !press_makes_mandate(&pool, &f, &head).await,
+                "누름 · {name} · {stamp}"
+            );
+        }
+    }
+}
+
+/// 소유자가 아닌 관리자는 넓히지 않는다 — 남이 연 스레드에서 남의 에이전트에게 맡기지 못한다(C-3 그대로).
+#[tokio::test]
+async fn an_admin_who_is_not_the_agents_owner_stays_refused() {
+    let Some(pool) = pool().await else { return };
+    let f = fixture(&pool).await;
+    set_role(&pool, &f.other, "admin").await;
+    let head = root(&pool, &f, &f.owner).await;
+    let mut tx = pool.begin().await.unwrap();
+    let now: String = sqlx::query_scalar("select now()::text")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let made = mandate_for_card_thread(&mut tx, &f.owner, &f.other, &f.channel, &head, &now)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    assert!(made.is_none());
+}
+
 /// S2 B — 끝난 위임장 스레드에서 누르면 새 위임장이 서고, 끝난 행은 기록으로 남고, 머리 키는 새 위임장으로 옮겨진다.
 /// 머리 키가 **다른 스레드의** 끝난 위임장을 가리켜도(에이전트 글이 원인 임대의 키를 물려받은 머리) 같다.
 #[tokio::test]

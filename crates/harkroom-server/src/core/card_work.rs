@@ -70,11 +70,17 @@ const CARD_WORK_SQL: &str =
 const ROOT_SQL: &str = "select k.channel_id::text, k.thread_root_id::text, k.source_message_id::text \
      from auth_work k join channel c on c.id = k.channel_id where k.id = $1::uuid";
 /// 뿌리 스레드 `$1`(채널 `$2`)에 `$4` 가 맡기는, 주인 `$3` 의 위임장을 세울 수 있나 — 머리 글이 맡기는 사람의 글이거나, 맡기는 사람이
-/// 주인이면 그의 에이전트 글이다. 쓰기 전에 버튼을 가르는 값이고, 세울 때 [`mandate_for_card_thread`] 가 다시 본다.
-const OPENABLE_SQL: &str = "select exists (select 1 from message m where m.id = $1::uuid and m.channel_id = $2::uuid \
+/// 주인이면 그의 에이전트 글이다(주인이 워크스페이스 owner·admin 이면 누가 쓴 글이든). 쓰기 전에
+/// 버튼을 가르는 값이고, 세울 때 [`mandate_for_card_thread`] 가 다시 본다.
+const OPENABLE_SQL: &str = concat!(
+    "select exists (select 1 from message m where m.id = $1::uuid and m.channel_id = $2::uuid \
      and m.deleted_at is null and not (coalesce(m.meta, '{}'::jsonb) ? 'automation') \
-     and (m.author_id = $4::uuid or ($3::uuid = $4::uuid and exists (\
-          select 1 from agent_config c where c.account_id = m.author_id and c.owner_account_id = $3::uuid))))";
+     and (m.author_id = $4::uuid or ($3::uuid = $4::uuid and (exists (\
+          select 1 from agent_config c where c.account_id = m.author_id and c.owner_account_id = $3::uuid) \
+       or ",
+    super::mandate_card_thread::admin_open_sql!("$3"),
+    "))))"
+);
 /// 카드가 일에 더하는 카드인가 — 서버가 카드 meta 에 적은 표지.
 const MARKED_SQL: &str =
     "select coalesce(meta->'permissionRequest' ? 'work', false) from message where id = $1::uuid";
