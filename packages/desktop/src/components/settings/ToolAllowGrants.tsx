@@ -184,7 +184,8 @@ export function ToolAllowList({ rows, canGrant, canRevoke, off, onRenew, onRevok
                   {expired ? t('toolAllow.renewAgain30d') : t('toolAllow.renew30d')}
                 </button>
               )}
-              {canRevoke && (
+              {/* 사람마다 줄이 따로인데 id 가 없으면 이 줄만 거둘 길이 없다. */}
+              {canRevoke && (!g.principal || g.id) && (
                 <button className="rounded-row border border-border px-2 py-0.5 text-meta text-fg hover:text-danger disabled:opacity-50" disabled={off}
                   aria-label={t('toolAllow.revokeAria', { rule })} onClick={() => onRevoke(g)}>
                   {t('agents.grants.revoke')}

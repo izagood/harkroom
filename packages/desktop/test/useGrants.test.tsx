@@ -213,6 +213,25 @@ describe('허용 주기', () => {
     fireEvent.change(within(f).getByLabelText('그룹을 고른다…'), { target: { value: 'grp-1' } });
     fireEvent.click(within(f).getByTestId('use-stage-3'));
   };
+  it('고치기를 누르면 폼 머리로 옮겨 가고, 열린 채 다시 눌러도 고른 것을 둔 채 옮겨 간다', () => {
+    const scroll = vi.fn();
+    const proto = Element.prototype as { scrollIntoView?: unknown };
+    const had = proto.scrollIntoView;
+    proto.scrollIntoView = scroll;
+    try {
+      setup();
+      show([grant()]);
+      const edit = screen.getByRole('button', { name: /고치기/ });
+      fireEvent.click(edit);
+      const form = screen.getByTestId('use-form');
+      expect(document.activeElement).toBe(within(form).getByRole('heading', { level: 4 }));
+      edit.focus();
+      fireEvent.click(edit);
+      expect(screen.getByTestId('use-form')).toBe(form);
+      expect(document.activeElement).toBe(within(form).getByRole('heading', { level: 4 }));
+      expect(scroll).toHaveBeenCalledTimes(2);
+    } finally { proto.scrollIntoView = had; }
+  });
   it('새로 줄 때 항목은 모두 꺼져 있고, 고른 것만 보낸다', async () => {
     const c = setup();
     show([]);
@@ -283,6 +302,14 @@ describe('7일 허가', () => {
     cleanup();
     render(<ToolAllowList {...list} rows={[tool({ id: 't-1' })]} />);
     expect(screen.queryByTestId('tool-allow-for-t-1')).toBeNull();
+  });
+  it('시킨 사람은 있는데 id 가 없는 줄에는 거두기가 없고, 시킨 사람을 안 주는 서버의 줄에는 그대로 있다', () => {
+    const list = { canGrant: true, canRevoke: true, off: false, onRenew: vi.fn(), onRevoke: vi.fn() };
+    render(<ToolAllowList {...list} rows={[tool({ principal: { accountId: 'u-2' } })]} />);
+    expect(screen.queryByRole('button', { name: /거두기/ })).toBeNull();
+    cleanup();
+    render(<ToolAllowList {...list} rows={[tool({})]} />);
+    expect(screen.getByRole('button', { name: /거두기/ })).toBeTruthy();
   });
   it('가려진 줄은 기한과 거두기만 있고, 기한이 가까운 것부터 맨 아래에 선다', () => {
     const onRevoke = vi.fn();

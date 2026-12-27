@@ -6471,6 +6471,7 @@ export const en = {
   'toolAllow.for.other': 'Only for work {name} asked for',
   'toolAllow.for.unknown': '? Unknown whose work · ✗ applies to no work',
   'toolAllow.for.hidden': 'A command in a channel you can’t see',
+  'toolAllow.revokeHiddenTitle': 'Remove the command approval in a channel you can’t see?',
   'toolAllow.revokeHiddenAria': 'Remove the command approval in a channel you can’t see',
   'agents.scope.heading': 'Who can call it',
   'agents.scope.summaryInvokers': '{count} on the list',

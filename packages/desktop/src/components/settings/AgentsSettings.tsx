@@ -2885,9 +2885,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
             </div>
 
             <div {...detailPanel('permissions')}>
-              <SettingsColumns
-                testId="agent-permissions-columns"
-                main={<>
+              {(() => {
+              const who = (<>
               {/* 책임자는 「저장」을 눌러야 바뀐다 — 바로 저장되는 아래 칸과 섞지 않는다. */}
               {draft !== null && selected && (
                 <FieldGroup title={t('agents.permissions.ownerLabel')}>
@@ -2945,6 +2944,15 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                   </UseGrantsSection>
                 );
               })()}
+              </>);
+              // 「사용 허용」은 칸이 여섯이라 두 칸 위에 전체 폭으로 선다. 옛 절은 그대로 주 칸 첫머리다.
+              const full = useGrants.state.kind !== 'off' && !(useGrants.state.kind === 'checking' && !useGrants.state.known);
+              return (<>
+              {full && <div data-testid="agent-permissions-full" className="flex min-w-0 flex-col gap-4">{who}</div>}
+              <SettingsColumns
+                testId="agent-permissions-columns"
+                main={<>
+              {!full && who}
               {draft !== null && (
                 <FieldGroup title={t('agents.permissions.title')} note={t('agents.permissions.note')}>
                 {/* #253 의 표에서 `mentionPermission` 은 **admin 전용**이다. 소유자에게는 비활성
@@ -3009,6 +3017,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 </div>
                 </>) : undefined}
               />
+              </>);
+              })()}
 
               {/* 에이전트 머지 권한(스레드 3deac356) — 권한 탭의 순서는 시안 v7 을 따른다: 누가 부를 수 있나 →
                   혼자 할 수 있는 일 → 외부 도구 → API·저장소·명령. 주는 것은 소유자인 사람만(서버 F2), 거두기는 소유자·admin. */}

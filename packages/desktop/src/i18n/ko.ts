@@ -4721,6 +4721,7 @@ export const ko = {
   'toolAllow.for.other': '{name:이가} 시킨 일에만',
   'toolAllow.for.unknown': '? 누구의 일인지 모름 · ✗ 어느 일에도 통하지 않는다',
   'toolAllow.for.hidden': '볼 수 없는 채널의 명령',
+  'toolAllow.revokeHiddenTitle': '볼 수 없는 채널의 명령 허락을 거둘까?',
   'toolAllow.revokeHiddenAria': '볼 수 없는 채널의 명령 허락 거두기',
   'agents.scope.heading': '누가 부를 수 있나',
   'agents.scope.summaryInvokers': '명단 {count}명',

@@ -5,7 +5,7 @@
  * - 만료된 줄은 아무것도 고르지 않은 채 연다. 단계·항목·만료를 모두 새로 골라야 줄 수 있다 — 옛 값은 위에 참고로만 보인다.
  * - 판정은 서버가 다시 한다. 실패해도 고른 것은 지우지 않는다.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentView, UseGrantList, UseGrantPreview, UseGrantView, UseGrantWrite, UseItems, UsePlaceWrite, UseStage, UseStopping, UseSubjectKind } from '@harkroom/shared';
 import { useItemCount } from '@harkroom/shared';
 import { useActiveStore } from '../../state/communities';
@@ -43,11 +43,13 @@ const countOf = (p: Picked): number => p.secretIds.length + p.apiIds.length + p.
 /** 고른 날의 끝(이 기기의 날짜)까지. */
 const endOfDay = (date: string): string => new Date(`${date}T23:59:59`).toISOString();
 
-export function UseGrantForm({ agent, list, base, onEditOther, onSaved, onReload, onCancel }: {
+export function UseGrantForm({ agent, list, base, openedAt, onEditOther, onSaved, onReload, onCancel }: {
   agent: AgentView;
   list: UseGrantList;
   /** 고치거나 다시 줄 줄. 없으면 새로 준다. */
   base: UseGrantView | null;
+  /** 열 때마다 늘어나는 수. 이미 열린 폼을 다시 눌러도 그리로 옮겨 간다. */
+  openedAt?: number;
   onEditOther: (g: UseGrantView) => void;
   onSaved: (who: string, stopping: UseStopping) => void;
   onReload: () => Promise<void>;
@@ -166,12 +168,18 @@ export function UseGrantForm({ agent, list, base, onEditOther, onSaved, onReload
       {on && <span aria-hidden="true">✓ </span>}{label}
     </button>
   );
+  // 폼은 목록 아래에 열린다 — 줄이 많으면 화면 밖이라, 머리로 내려가 초점을 둔다.
+  const headRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    headRef.current?.scrollIntoView?.({ block: 'start' });
+    headRef.current?.focus({ preventScroll: true });
+  }, [openedAt]);
   const nothingHeld = useItemCount(holds) === 0;
   const stops = preview !== null && preview !== 'unknown' ? preview.stops : 0;
 
   return (
     <div data-testid="use-form" className="mt-3 flex flex-col gap-3 break-keep rounded-card border border-border-strong bg-surface p-3">
-      <h4 className="text-body font-semibold text-fg">{t(again ? 'use.form.again' : base ? 'use.form.edit' : 'use.form.new', { who })}</h4>
+      <h4 ref={headRef} tabIndex={-1} className="scroll-mt-4 text-body font-semibold text-fg outline-none">{t(again ? 'use.form.again' : base ? 'use.form.edit' : 'use.form.new', { who })}</h4>
 
       {again && (
         <div data-testid="use-form-old" className="rounded-row border border-dashed border-border-strong px-2.5 py-1.5 text-meta text-fg-muted">

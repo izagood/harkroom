@@ -18,7 +18,8 @@ import { growthLines, ItemChips, Note, STAGE_NAME, StageChip, useDay, usePlaceNa
 
 const DAY = 86_400_000;
 const SIGN: Record<UseGrantView['subject']['kind'], string> = { person: '', group: '#', channel_members: '＊', anyone: '＊' };
-const GRID = 'lg:grid lg:grid-cols-[minmax(0,1.3fr)_minmax(0,.8fr)_minmax(0,1.6fr)_minmax(0,1.1fr)_minmax(0,.8fr)_12rem] lg:items-start lg:gap-3';
+// 창이 아니라 **목록 상자의 폭**으로 켠다 — 설정 목차와 칸 나누기에 따라 같은 창에서도 상자 폭이 다르다.
+const GRID = '@min-[760px]:grid @min-[760px]:grid-cols-[minmax(0,1.3fr)_minmax(0,.8fr)_minmax(0,1.6fr)_minmax(0,1.1fr)_minmax(0,.8fr)_12rem] @min-[760px]:items-start @min-[760px]:gap-3';
 
 export function UseGrantsSection({ agent, state, reload, disabled, children }: {
   agent: AgentView;
@@ -32,7 +33,7 @@ export function UseGrantsSection({ agent, state, reload, disabled, children }: {
   const accounts = useActiveStore((s) => s.accounts);
   const nameOf = useSubjectName();
   const day = useDay();
-  const [form, setForm] = useState<{ base: UseGrantView | null } | null>(null);
+  const [form, setForm] = useState<{ base: UseGrantView | null; at: number } | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
   const [why, setWhy] = useState<string | null>(null);
   const [done, setDone] = useState<{ who: string; stopping: UseStopping | null; revoked: boolean } | null>(null);
@@ -46,7 +47,7 @@ export function UseGrantsSection({ agent, state, reload, disabled, children }: {
   const finish = (revoked: boolean) => (who: string, stopping: UseStopping | null) => {
     setForm(null); setRevoking(null); setDone({ who, stopping, revoked }); void reload();
   };
-  const openForm = (base: UseGrantView | null) => { setDone(null); setRevoking(null); setForm({ base }); };
+  const openForm = (base: UseGrantView | null) => { setDone(null); setRevoking(null); setForm((f) => ({ base, at: (f?.at ?? 0) + 1 })); };
 
   return (
     <section data-testid="use-grants" className="break-keep rounded-row border border-border p-3">
@@ -84,7 +85,7 @@ export function UseGrantsSection({ agent, state, reload, disabled, children }: {
           </div>
         )}
         {list && list.grants.length > 0 && (
-          <div className="rounded-row border border-border">
+          <div data-testid="use-list" className="@container rounded-row border border-border">
             <div aria-hidden="true" className={`hidden border-b border-border bg-surface-sunken px-3 py-1 text-meta font-medium text-fg-muted ${GRID}`}>
               <span>{t('use.col.who')}</span><span>{t('use.col.stage')}</span><span>{t('use.col.items')}</span><span>{t('use.col.where')}</span><span>{t('use.col.by')}</span><span />
             </div>
@@ -97,7 +98,7 @@ export function UseGrantsSection({ agent, state, reload, disabled, children }: {
           </div>
         )}
         {list && form && (
-          <UseGrantForm key={form.base?.id ?? 'new'} agent={agent} list={list} base={form.base} onEditOther={(g) => openForm(g)}
+          <UseGrantForm key={form.base?.id ?? 'new'} agent={agent} list={list} base={form.base} openedAt={form.at} onEditOther={(g) => openForm(g)}
             onSaved={finish(false)} onReload={reload} onCancel={() => setForm(null)} />
         )}
         {children}
@@ -137,7 +138,7 @@ function UseRow({ g, mine, off, owner, agentName, open, onWhy, onEdit, onRevoke 
         <p className="text-meta text-fg-muted">{t(g.subject.kind === 'person' ? 'use.kind.person' : g.subject.kind === 'group' ? 'use.kind.groupLater' : 'use.kind.wide')}</p>
       </div>
       {g.expired ? (
-        <div data-testid={`use-expired-${g.id}`} className="min-w-0 lg:col-span-3">
+        <div data-testid={`use-expired-${g.id}`} className="min-w-0 @min-[760px]:col-span-3">
           <p className="font-medium text-warning"><span aria-hidden="true">! </span>
             {g.subject.kind === 'group' && g.place.kind === 'all' ? t('use.expired.group') : g.place.kind === 'all' ? t('use.expired.all') : t('use.expired.place', { place })}
             {g.expiresAt && <span className="font-normal text-fg-muted"> {t('use.expired.on', { day: day(g.expiresAt) })}</span>}
@@ -164,20 +165,20 @@ function UseRow({ g, mine, off, owner, agentName, open, onWhy, onEdit, onRevoke 
       <div className="min-w-0 text-meta text-fg-muted">
         <p className="truncate">{g.grantedBy ? nameOf({ kind: 'person', id: g.grantedBy }) : '—'}</p><p>{day(g.grantedAt)}</p>
       </div>
-      <div className="flex flex-wrap gap-1.5 lg:justify-end">
+      <div className="flex flex-wrap gap-1.5 @min-[760px]:justify-end">
         {mine && <ActionButton size="sm" disabled={off} aria-label={t('use.editAria', { who })} onClick={onEdit}>{t(g.expired ? 'use.again' : 'use.edit')}</ActionButton>}
         {g.revoke === 'allowed'
           ? <ActionButton size="sm" variant="danger" disabled={off} aria-label={t('use.revokeAria', { who })} onClick={onRevoke}>{t('use.revoke')}</ActionButton>
           : <ActionButton size="sm" data-testid={`use-locked-${g.id}`} aria-expanded={open} onClick={onWhy}>🔒 {t('use.ownerOnly')}</ActionButton>}
         {what && (
-          <ul data-testid={`use-lock-why-${g.id}`} className="basis-full text-meta text-fg-muted [overflow-wrap:anywhere] lg:text-right">
+          <ul data-testid={`use-lock-why-${g.id}`} className="basis-full text-meta text-fg-muted [overflow-wrap:anywhere] @min-[760px]:text-right">
             <li>{t(g.subject.kind === 'group' ? 'use.lock.firstGroup' : 'use.lock.first', { what })}</li>
             {lock.slice(1).map((x) => <li key={x}>{x}</li>)}
           </ul>
         )}
       </div>
       {g.revoke === 'owner_only' && open && (
-        <div data-testid={`use-locked-why-${g.id}`} className="lg:col-span-6">
+        <div data-testid={`use-locked-why-${g.id}`} className="@min-[760px]:col-span-6">
           <p className="mb-1.5 font-semibold text-fg">🔒 {t('use.ownerOnly.head')}</p>
           {g.after.kind === 'unknown' ? <p className="text-sub text-fg-muted">{t('use.revoke.unknownHead')}</p> : <AfterRows grant={g} after={g.after} />}
           <OwnerOnlyNote who={who} owner={owner} agent={agentName} />

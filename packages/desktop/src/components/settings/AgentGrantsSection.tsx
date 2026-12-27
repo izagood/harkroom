@@ -675,7 +675,7 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
           title={revoking.capability === SECRET_CAP
             ? t('agents.grants.secretCreateRevokeTitle', { handle: agent.handle })
             : revoking.capability === TOOL_CAP
-            ? revoking.hidden ? t('toolAllow.for.hidden') : t('toolAllow.revokeTitle', { rule: revoking.scope.replace(/^tool:[^:]+:/, '') })
+            ? revoking.hidden ? t('toolAllow.revokeHiddenTitle') : t('toolAllow.revokeTitle', { rule: revoking.scope.replace(/^tool:[^:]+:/, '') })
             : revoking.capability === 'api.call'
             ? t('apiGrant.revokeTitle', { name: connectors.find((c) => `connector:${c.id}` === revoking.scope)?.name ?? '' })
             : revoking.capability === READ_CAP
