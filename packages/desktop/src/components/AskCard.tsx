@@ -7,12 +7,13 @@ import { useLocale, useT } from '../i18n/useT';
 import type { Translate } from '../i18n';
 import { isMergeCard, mergePromptText } from '../lib/mergeCardText';
 import { OPTION_WEEK, readApproval } from './CommandApproval';
-import { cardContextText, MandateLineBody, monthDayTime, readCardSource, requestTargetOf, type CardSource } from './MandateLineBody';
+import { approvalsOf, cardContextText, MandateLineBody, monthDayTime, readCardSource, requestTargetOf, type CardSource } from './MandateLineBody';
 import { messageLinkFromMeta } from '../lib/link';
 import { CardMessageLink } from './CardMessageLink';
 import { LoopStallGoal, LoopStallWhy } from './LoopStallNote';
 import { stallChoiceText } from '../lib/stallChoice';
 import { useDecideCheck } from './useDecideCheck';
+import { readDecideCard } from '../lib/cardDecide';
 import { useCardWork } from './useCardWork';
 import { CARD_FRAME, CARD_KIND } from './ui/cardFrame';
 import { LockGlyph, QuestionGlyph } from './ui/glyphs';
@@ -80,10 +81,13 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
   const mirrorRoot = useReadableRoot(mirrorRootId, message);
   const mirrorTarget = mirrorRoot ? requestTargetOf(mirrorRoot) : null;
   // P3 ②: 이 사람이 정할 수 있는지 **요청 채널**로 묻는다(`MandateLineBody` 와 같다).
-  const reqMeta = message.meta?.permissionRequest as { agentId?: unknown; channelId?: unknown } | undefined;
-  const decide = useDecideCheck(
+  const reqMeta = message.meta?.permissionRequest as { agentId?: unknown; channelId?: unknown; requestId?: unknown; status?: unknown } | undefined;
+  const reqOpen = !!ask && ask.answeredWith == null && ask.closedAt == null && serverCardClose(ask, reqMeta) == null && (typeof reqMeta?.status !== 'string' || reqMeta.status === 'pending');
+  const { state: decideState, check: decide } = useDecideCheck(
     mirrorRootId ? mirrorTarget?.agentId ?? null : typeof reqMeta?.agentId === 'string' ? reqMeta.agentId : null,
     mirrorRootId ? mirrorTarget?.channelId ?? null : typeof reqMeta?.channelId === 'string' ? reqMeta.channelId : message.channelId,
+    !reqOpen ? null : mirrorRootId ? mirrorTarget?.requestId ?? null : typeof reqMeta?.requestId === 'string' ? reqMeta.requestId : null,
+    (mirrorRootId ? mirrorRoot : message)?.meta,
   );
   // 일에 더하는 원본 카드 — 거울에는 `permissionRequest` 가 없어 묻지 않는다.
   const workReq = message.meta?.permissionRequest as { requestId?: unknown } | undefined;
@@ -113,8 +117,13 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
       // 받기 전·옛 서버는 전처럼 「· {owner} 차례」(소유자면 버튼이 이미 서 있다).
       // 여기서 허락할 길이 하나도 없으면(더할 수 없고 [이번 한 번]도 없음) 누구 차례라고도, 네가 정할 수 있다고도 하지 않는다.
       if (forWork && !lined.line?.limits.approve_once && cardWork.work?.canAdd !== true) return t('mandateCard.headNew');
+      const iAmOwner = !!lineHeadOwnerId && lineHeadOwnerId === myId;
+      const range = iAmOwner ? null : readDecideCard(decide);
+      // 묻는 중이거나 못 받았으면 누구 차례라고도, 네가 정할 수 있다고도 하지 않는다.
+      if (!iAmOwner && reqOpen && (decideState === 'loading' || decideState === 'failed')) return t(lined.mandate ? 'mandateCard.headNoOwner' : 'mandateCard.headNew');
       if (decide) {
-        const mine = decide.viewerCanDecide || (!!lineHeadOwnerId && lineHeadOwnerId === myId);
+        // [거절]만 할 수 있으면 「정할 수 있다」고 하지 않는다.
+        const mine = iAmOwner || (range ? approvalsOf(lined, ask.options.map((o) => o.id)).some((id) => range.options.includes(id)) : decide.viewerCanDecide);
         if (lined.mandate) return mine ? t('mandateCard.headCanDecide') : t('mandateCard.headNoOwner');
         return mine ? t('mandateCard.headNewCanDecide') : t('mandateCard.headNew');
       }
