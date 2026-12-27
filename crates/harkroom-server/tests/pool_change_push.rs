@@ -1,0 +1,267 @@
+//! 구독 풀이 바뀌면 기기가 [다시 시작]·재접속 없이 새 정의(`linePools`)를 받는지 실제 Postgres 와 가짜 기기 셋으로 본다.
+//! 기기 하나는 배정, 하나는 허용 줄로만 이 에이전트를 돌리고, 셋째는 같은 주인이지만 상관없는 기기다.
+//! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
+mod common;
+
+use axum::http::{Method, StatusCode};
+use futures_util::{SinkExt, StreamExt};
+use harkroom_server::auth::{AuthPools, hash_token};
+use harkroom_server::core::cred_tier;
+use harkroom_server::core::events::Hub;
+use harkroom_server::core::exec_combo_routes::ExecComboState;
+use harkroom_server::core::operator::{OpTiming, OperatorCore, router};
+use harkroom_server::core::operator_hub::{OperatorHub, process_hub, set_process_hub};
+use harkroom_server::core::{device_allow, exec_credential_routes, gate_shadow};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn id(pool: &PgPool, sql: &'static str, binds: &[&str]) -> String {
+    let mut q = sqlx::query_scalar(sql);
+    for b in binds {
+        q = q.bind(b.to_string());
+    }
+    q.fetch_one(pool).await.unwrap()
+}
+
+async fn run(pool: &PgPool, sql: &'static str, binds: &[&str]) {
+    let mut q = sqlx::query(sql);
+    for b in binds {
+        q = q.bind(b.to_string());
+    }
+    q.execute(pool).await.unwrap();
+}
+
+async fn req(base: &str, m: Method, path: &str, tok: &str, body: &str) -> (StatusCode, Value) {
+    let bearer = format!("Bearer {tok}");
+    let mut h = vec![("authorization", bearer.as_str())];
+    if !body.is_empty() {
+        h.push(("content-type", "application/json"));
+    }
+    let (s, _, b) = common::send(base, m, path, &h, body).await;
+    (s, serde_json::from_str(&b).unwrap_or(Value::Null))
+}
+
+async fn say(ws: &mut Ws, frame: Value) {
+    ws.send(Message::Text(frame.to_string().into()))
+        .await
+        .unwrap();
+}
+
+/// 붙어서 hello(풀 이름 목록)를 보낸다.
+async fn hello(base: &str, token: &str, pools: Value) -> Ws {
+    let mut r = format!("{}/operator", base.replace("http://", "ws://"))
+        .into_client_request()
+        .unwrap();
+    r.headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let mut ws = tokio_tungstenite::connect_async(r).await.unwrap().0;
+    say(
+        &mut ws,
+        json!({ "type": "hello", "accountPools": { "claude-code": pools } }),
+    )
+    .await;
+    ws
+}
+
+/// 조용해질 때까지 온 `assign` 의 (에이전트, 풀 이름들).
+async fn assigns(ws: &mut Ws) -> Vec<(String, Vec<String>)> {
+    let mut seen = Vec::new();
+    while let Ok(Some(Ok(m))) = tokio::time::timeout(Duration::from_millis(1500), ws.next()).await {
+        let Message::Text(t) = m else { continue };
+        let v: Value = serde_json::from_str(t.as_str()).unwrap();
+        if v["type"] == "assign" {
+            let pools = v["definition"]["linePools"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|p| p["name"].as_str().unwrap().to_owned())
+                .collect();
+            seen.push((v["agentId"].as_str().unwrap().to_owned(), pools));
+        }
+    }
+    seen
+}
+
+#[tokio::test]
+async fn devices_learn_pool_changes_without_a_restart() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let write = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(w) => PgPool::connect(&w).await.unwrap(),
+        Err(_) => pool.clone(),
+    };
+    let tag = format!("pcp{}", std::process::id());
+    let human = id(
+        &pool,
+        "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text",
+        &[&format!("{tag}-human")],
+    )
+    .await;
+    let bot = id(
+        &pool,
+        "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text",
+        &[&format!("{tag}-bot")],
+    )
+    .await;
+    run(
+        &pool,
+        "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+        &[&bot, &human],
+    )
+    .await;
+    let sess = format!("{tag}-sess");
+    run(
+        &pool,
+        "insert into session(token_hash, account_id, expires_at) values ($1, $2::uuid, now() + interval '1 day')",
+        &[&hash_token(&sess), &human],
+    )
+    .await;
+
+    // 운영과 같은 스위치 — 프로세스에 하나라 이 파일에는 시험이 하나뿐이다.
+    cred_tier::enable(cred_tier::Mode::On);
+    gate_shadow::enable(write.clone(), true);
+    device_allow::enable(write.clone());
+    device_allow::enable_manage();
+    device_allow::enable_lines();
+    set_process_hub(OperatorHub::new());
+    let auth = || AuthPools {
+        read: pool.clone(),
+        write: Some(write.clone()),
+    };
+    let cors = Arc::new(harkroom_server::cors::Cors::from_env_value(None));
+    let trust = Arc::new(harkroom_server::trust_proxy::TrustProxy::None);
+    let hour = Duration::from_secs(3600);
+    let core = OperatorCore::new(
+        pool.clone(),
+        write.clone(),
+        trust.clone(),
+        Hub::new(),
+        process_hub().unwrap(),
+        OpTiming {
+            heartbeat: hour,
+            last_seen_write: hour,
+            revalidate: hour,
+            cap_touch: hour,
+            ..OpTiming::default()
+        },
+    );
+    let app = router(core, auth(), cors.clone()).merge(
+        exec_credential_routes::routes(
+            ExecComboState {
+                write: write.clone(),
+                trust,
+            },
+            auth(),
+            cors,
+            false,
+            false,
+        )
+        .router,
+    );
+    let base = format!("http://{}", common::serve(app).await);
+
+    let mut ops = Vec::new();
+    for n in ["one", "two", "three"] {
+        let (s, rc) = req(
+            &base,
+            Method::POST,
+            "/operators/register-codes",
+            &sess,
+            "{}",
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{rc}");
+        let body = json!({ "code": rc["code"], "name": format!("{tag}-{n}") }).to_string();
+        let (s, c) = req(&base, Method::POST, "/operators/claim", &sess, &body).await;
+        assert_eq!(s, StatusCode::OK, "{c}");
+        ops.push((
+            c["operator"]["id"].as_str().unwrap().to_owned(),
+            c["token"].as_str().unwrap().to_owned(),
+        ));
+    }
+    run(
+        &pool,
+        "insert into agent_assignment(agent_id, operator_id, assigned_by) values ($1::uuid, $2::uuid, $3::uuid)",
+        &[&bot, &ops[0].0, &human],
+    )
+    .await;
+    run(
+        &pool,
+        "insert into agent_operator_allow(agent_id, operator_id, added_by) values ($1::uuid, $2::uuid, $3::uuid)",
+        &[&bot, &ops[1].0, &human],
+    )
+    .await;
+
+    // 둘째·셋째 기기에만 풀이 있다. 아직 아무 줄에도 안 넣었으니 정의에 풀이 없다.
+    let mut one = hello(&base, &ops[0].1, json!([])).await;
+    let mut two = hello(&base, &ops[1].1, json!(["team"])).await;
+    let mut three = hello(&base, &ops[2].1, json!(["team"])).await;
+    let plain = vec![(bot.clone(), vec![])];
+    let with = vec![(bot.clone(), vec!["team".to_owned()])];
+    assert_eq!(assigns(&mut one).await, plain);
+    assert_eq!(assigns(&mut two).await, plain);
+    assert!(assigns(&mut three).await.is_empty());
+    let line = id(
+        &pool,
+        "select id::text from exec_credential where kind = 'pool' and pool_name = 'team' and owner_account_id = $1::uuid",
+        &[&human],
+    )
+    .await;
+
+    // 풀을 넣는다 → 풀이 있는 기기가 바로 안다. 돌릴 수 없는 셋째 기기에는 아무것도 가지 않는다.
+    let path = format!("/exec/agents/{bot}/credentials/{line}");
+    let (s, b) = req(&base, Method::PUT, &path, &sess, "").await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    assert_eq!(assigns(&mut two).await, with);
+    assert_eq!(assigns(&mut one).await, plain, "이 기기에는 그 풀이 없다");
+    assert!(assigns(&mut three).await.is_empty());
+
+    // 첫 기기에 그 풀이 생긴다(붙어 있는 채로) → 그 기기에만 간다.
+    say(
+        &mut one,
+        json!({ "type": "account.pools", "accountPools": { "claude-code": ["team"] } }),
+    )
+    .await;
+    assert_eq!(assigns(&mut one).await, with);
+    assert!(assigns(&mut two).await.is_empty());
+
+    // 풀이 아닌 줄(하나뿐인 「이 기기 로그인」)은 기기에 알릴 것이 없다.
+    let key = id(
+        &pool,
+        "select id::text from exec_credential where kind = 'local' and operator_id is null",
+        &[],
+    )
+    .await;
+    let other = format!("/exec/agents/{bot}/credentials/{key}");
+    let (s, b) = req(&base, Method::PUT, &other, &sess, "").await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    assert!(assigns(&mut two).await.is_empty());
+
+    // 끊긴 사이 풀을 뺀다 → 붙어 있는 기기는 바로, 끊겼던 기기는 다시 붙을 때 안다.
+    two.close(None).await.unwrap();
+    drop(two);
+    let (s, b) = req(&base, Method::DELETE, &path, &sess, "").await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    assert_eq!(assigns(&mut one).await, plain);
+    let mut two = hello(&base, &ops[1].1, json!(["team"])).await;
+    assert_eq!(assigns(&mut two).await, plain);
+
+    // 줄을 통째로 지워도 그 줄을 쓰던 에이전트의 기기가 안다.
+    let (s, _) = req(&base, Method::PUT, &path, &sess, "").await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(assigns(&mut one).await, with);
+    let gone = format!("/exec/credentials/{line}");
+    let (s, b) = req(&base, Method::DELETE, &gone, &sess, "").await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    assert_eq!(assigns(&mut one).await, plain);
+}

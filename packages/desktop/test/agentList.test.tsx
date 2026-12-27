@@ -39,6 +39,14 @@ describe('AgentList', () => {
     expect(screen.getByTestId('agent-card-ready').textContent).not.toContain('부를 수 있음');
   });
 
+  it('상태를 모르면 「부를 수 있음」에 섞지 않고 따로 세운다', () => {
+    show([agent('ready'), agent('new'), agent('off', { disabled: true })], [st('ready', 'ready'), st('off', 'unknown')], { checking: true });
+    const group = screen.getByTestId('agent-group-unknown');
+    expect(group.textContent).toContain('상태 확인하는 중 2');
+    expect(within(group).getByTestId('agent-card-off').textContent).toContain('확인 안 됨 · 사용 중지');
+    expect(within(screen.getByTestId('agent-group-ready')).getAllByTestId(/^agent-card-/)).toHaveLength(1);
+  });
+
   it('고칠 것 안에서 일을 못 하는 것(✗)이 손볼 것(!)보다 위다', () => {
     const tokens = { code: 'old_tokens', count: 1 };
     show([agent('a-tokens'), agent('b-login'), agent('c-off'), agent('d-busy')], [

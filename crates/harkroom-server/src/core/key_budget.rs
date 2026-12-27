@@ -275,6 +275,22 @@ pub async fn observe(
 
 static STATE: OnceLock<(PgPool, Mode)> = OnceLock::new();
 
+/// 그 키의 오늘 남은 가중 토큰(0 이상) — 모델 중계가 도는 중에 스스로 멈추는 데 쓴다. 거절 단계(`on`)이고 상한이 있을 때만 값이 있다.
+/// 중계가 센 값은 [`enable_relay_sum`] 과 상관없이 넣는다 — 이 값을 받는 턴은 그 표에 줄이 있어야 키를 받는다.
+pub async fn left(credential_id: &str) -> sqlx::Result<Option<i64>> {
+    let Some((pool, Mode::On)) = STATE.get() else {
+        return Ok(None);
+    };
+    let Some(cap) = cap_from_env() else {
+        return Ok(None);
+    };
+    let used: i64 = sqlx::query_scalar(USAGE_WITH_RELAY_SQL)
+        .bind(credential_id)
+        .fetch_one(pool)
+        .await?;
+    Ok(Some(cap.saturating_sub(used).max(0)))
+}
+
 /// 판정을 켠다(프로세스에 한 번). 두 번째 부름은 무시한다.
 pub fn enable(pool: PgPool, mode: Mode) {
     let _ = STATE.set((pool, mode));
