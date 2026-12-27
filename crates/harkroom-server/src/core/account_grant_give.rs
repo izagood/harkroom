@@ -351,6 +351,16 @@ async fn check_tool_allow(
         ));
     }
     check_secret_owner(pool, me, id, "tool.allow").await?;
+    // 여기서는 위치를 모른다 — 위치에 묶어야 하는 규칙은 명령을 청한 카드에서만 7일을 준다.
+    if super::grant_place::on(id)
+        && parsed.is_some_and(|(_, r)| super::grant_place::need(r) != super::grant_place::Need::No)
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "bad_scope",
+            "이 규칙은 실행하는 위치에 따라 다른 일을 해서 여기서 줄 수 없다 — 에이전트가 그 명령을 청한 카드에서 허락한다",
+        ));
+    }
     let exp = b.expires_at.clone().flatten();
     let exp_ms = exp.as_deref().and_then(expires_ms);
     if warnings

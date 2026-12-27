@@ -10,7 +10,7 @@
 //! 낱말만 보지 않고 대상도 본다: 지우는 폴더가 이 턴이 만든 것인지, 바꾸는 DB·클러스터·볼륨이 확인된 시험용인지. 그 사실은
 //! [`Scene`] 으로 받는다 — **부르는 쪽이 스스로 확인한 것만** 넣고, 에이전트가 말한 값은 넣지 않는다. 모르면 비워 두고, 비면 묻는다.
 
-use crate::shell_scan::{Join, Piece, Scan, Word, scan};
+use crate::shell_scan::{Join, LEAD, Piece, Scan, Word, scan};
 use serde::{Deserialize, Deserializer};
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
@@ -31,6 +31,12 @@ const LATER: &str = "\u{1}";
 /// 줄에 없는 인자는 몇 개일지 모른다 — 하나는 앞 옵션의 값이 될 수 있어 둘을 붙인다.
 const LATER_ARGS: usize = 2;
 const MAX_MARKS: usize = 8;
+/// 닫는 말의 짝을 이만큼 안쪽까지만 찾는다. 못 찾으면 묶음이 더 이어진 것으로 본다.
+const MAX_NEST: usize = 256;
+/// 이름이 몇 개일지 모르는 인자(`*`·`xargs` 가 붙이는 것)가 있다.
+const MANY: &str = "names:many";
+/// 받는 쪽이 다른 기기다(`scp a 기기:b`).
+const REMOTE: &str = "to:remote";
 
 /// 한 줄이 보는 대상.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -44,6 +50,8 @@ pub enum Target {
     Db,
     /// 클러스터 — 확인된 시험용(`kube:컨텍스트`)이거나 `except` 의 자원이면 걸리지 않는다.
     Kube,
+    /// 컨테이너 — 모두 확인된 시험용(`container:이름`)이면 걸리지 않는다.
+    Container,
     /// 볼륨 — 모두 확인된 시험용(`volume:이름`)이면 걸리지 않는다.
     Volume,
     /// compose 묶음 — 확인된 시험용(`compose:이름`)이면 걸리지 않는다.
@@ -67,8 +75,10 @@ pub enum Paths {
     Leading,
     /// 마지막 인자.
     Last,
-    /// 지금 폴더.
+    /// 지금 폴더와, 따로 적은 인자들.
     Cwd,
+    /// 지금 폴더가 든 저장소 전체.
+    Repo,
 }
 
 /// `ask` 는 비워 둘 수 있지만(`null`) 빠뜨릴 수는 없다.
@@ -79,6 +89,7 @@ fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
 /// 표의 한 줄. `programs`·`sub`·`any` 를 모두 채우고 `none` 이 없으며 대상이 맞으면 걸린다.
 ///
 /// 낱말 꼴: `a|b` 는 어느 하나, 앞뒤의 `*` 는 아무 글자. `sub` 는 옵션이 아닌 인자에 이 차례로 나오면 된다.
+/// `any` 에는 낱말 말고 `method:POST`(요청의 방법)·[`MANY`]·[`REMOTE`] 도 적을 수 있다.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Rule {
@@ -88,6 +99,9 @@ pub struct Rule {
     programs: Vec<String>,
     #[serde(default)]
     sub: Vec<String>,
+    /// `sub` 가 맨 앞에서부터 이 차례여야 한다(`docker push` 이지 `docker exec c git push` 가 아니다).
+    #[serde(default)]
+    lead: bool,
     #[serde(default)]
     any: Vec<String>,
     #[serde(default)]
@@ -235,6 +249,8 @@ pub struct Scene<'a> {
     pub repo: &'a dyn Fn(Option<&str>) -> Repo,
     /// 절대 경로의 `..`·심링크를 푼다. 마지막 이름은 끝에 `/` 가 있을 때만 푼다(없으면 링크만 지워진다). 못 풀면 `None`.
     pub resolve: &'a dyn Fn(&str) -> Option<String>,
+    /// 이 폴더(심링크를 푼 절대 경로)가 든 git 작업 폴더의 꼭대기. 저장소가 아니거나 모르면 `None`.
+    pub root: &'a dyn Fn(&str) -> Option<String>,
 }
 
 /// 걸린 줄 하나.
@@ -543,16 +559,12 @@ fn assignment(w: &Word) -> Option<(&str, &str)> {
     ok.then_some((name, value))
 }
 
-/// 뒤에 명령이 바로 오는 셸 예약어.
-const LEAD: &[&str] = &[
-    "!", "{", "if", "then", "elif", "else", "while", "until", "do", "time", "coproc",
-];
 /// 명령이 아니라 문법인 첫 낱말.
 const GRAMMAR: &[&str] = &[
     "for", "case", "select", "in", "fi", "done", "esac", "}", "[", "[[", "test",
 ];
 /// 몸통이 적힌 차례와 다르게(여러 번·나중에) 도는 문법.
-const REPEATS: &[&str] = &["for", "while", "until", "select", "function"];
+const REPEATS: &[&str] = &["for", "while", "until", "select", "repeat", "function"];
 /// 뒤에 적힌 이름의 변수를 `=` 없이 바꾸는 명령.
 const SETTERS: &[&str] = &["read", "printf", "mapfile", "readarray", "getopts", "for"];
 /// 쓰면 사라지거나 화면으로 가는 곳.
@@ -592,6 +604,10 @@ const BINS: &[&str] = &[
 ];
 const OPENERS: &[&str] = &["if", "for", "while", "until", "case", "select", "{"];
 const CLOSERS: &[&str] = &["fi", "done", "esac", "}"];
+/// 같은 조각의 뒤쪽에 오는 `{` 도 묶음을 여는 예약어(`coproc 이름 {`·zsh 의 `if [[ x ]] {`·`} always {`).
+const BRACED: &[&str] = &[
+    "function", "coproc", "always", "if", "elif", "while", "until", "for", "select", "repeat",
+];
 
 /// 앞붙은 예약어·환경 변수를 뗀다.
 fn body(words: &[Word]) -> &[Word] {
@@ -613,6 +629,33 @@ fn body(words: &[Word]) -> &[Word] {
         };
     }
     rest
+}
+
+/// 문법인 낱말들과 같은 조각에 이어 적은 명령(`} always { 명령`·zsh 의 `if [[ x ]] { 명령`). 없으면 `None`.
+fn tail<'w>(words: &[Word], argv: &'w [Word]) -> Option<&'w [Word]> {
+    let (first, after) = argv.split_first()?;
+    if first.quoted {
+        return None;
+    }
+    let past = |end: &str| {
+        let n = after.iter().position(|w| w.is(end))?;
+        after.get(n + 1..)
+    };
+    let rest = match first.text.as_str() {
+        "}" | "fi" | "done" | "esac" => {
+            let always = after.first().is_some_and(|w| w.is("always"));
+            &after[usize::from(always)..]
+        }
+        "[[" => past("]]")?,
+        "[" => past("]")?,
+        "for" | "select" | "test" => past("{")?,
+        "repeat" => after.get(1..)?,
+        _ if after.first().is_some_and(|w| w.is("{")) && words.iter().any(|w| w.is("coproc")) => {
+            &after[1..]
+        }
+        _ => return None,
+    };
+    (!rest.is_empty()).then_some(rest)
 }
 
 fn joined(words: &[Word]) -> String {
@@ -834,6 +877,8 @@ fn group_inputs(s: &Scan, piped: &[Option<Fed>]) -> Vec<Option<Fed>> {
     struct Open {
         /// 괄호면 그 안쪽 깊이.
         paren: Option<usize>,
+        /// 괄호가 아니면 닫는 말.
+        end: &'static str,
         start: usize,
         fed: Option<Fed>,
     }
@@ -863,40 +908,65 @@ fn group_inputs(s: &Scan, piped: &[Option<Fed>]) -> Vec<Option<Fed>> {
                 close(open, i, if last { own() } else { None }, &mut out);
             }
         }
-        let words = || p.words.iter().map(|w| w.text.as_str());
-        for _ in words().take_while(|w| CLOSERS.contains(w)) {
-            if let Some(open) = stack.pop_if(|o| o.paren.is_none()) {
-                close(open, i, own(), &mut out);
+        let closers = p
+            .words
+            .iter()
+            .take_while(|w| !w.quoted && CLOSERS.contains(&w.text.as_str()))
+            .count();
+        for w in &p.words[..closers] {
+            // 짝을 찾는다. 그 사이에 남은 것은 zsh 에서 닫는 말 없이 끝난 것이다.
+            let inside = stack
+                .iter()
+                .rev()
+                .take(MAX_NEST)
+                .take_while(|o| o.paren.is_none());
+            if let Some(n) = inside.map(|o| o.end).position(|end| end == w.text) {
+                let n = stack.len() - 1 - n;
+                for (k, open) in stack
+                    .drain(n..)
+                    .enumerate()
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                {
+                    close(open, i, if k == 0 { own() } else { None }, &mut out);
+                }
             }
         }
         let mut fed = piped[i].clone();
         for depth in p.floor + 1..=p.depth {
             stack.push(Open {
                 paren: Some(depth),
+                end: "",
                 start: i,
                 fed: fed.take(),
             });
         }
-        let mut opens = 0;
-        let mut named = false;
-        for w in words() {
-            named |= w == "function";
-            if named && w == "{" {
-                // `function 이름 {`
-                named = false;
-                opens += 1;
-            } else if OPENERS.contains(&w) {
-                opens += 1;
-            } else if !named && !LEAD.contains(&w) {
-                break;
+        // 명령 자리인가, 그리고 앞의 예약어가 뒤의 `{` 를 기다리는가.
+        let (mut free, mut braced) = (true, false);
+        let mut before = "";
+        for w in &p.words[closers..] {
+            let text = if w.quoted { "" } else { w.text.as_str() };
+            let end = match text {
+                "{" if free || braced => "}",
+                "if" if free => "fi",
+                "for" | "while" | "until" | "select" | "repeat" if free => "done",
+                "case" if free => "esac",
+                _ => "",
+            };
+            if !end.is_empty() {
+                stack.push(Open {
+                    paren: None,
+                    end,
+                    start: i,
+                    fed: fed.take(),
+                });
             }
-        }
-        for _ in 0..opens {
-            stack.push(Open {
-                paren: None,
-                start: i,
-                fed: fed.take(),
-            });
+            braced = (braced && end != "}") || (free && BRACED.contains(&text));
+            free = end == "}"
+                || (free
+                    && (LEAD.contains(&text) || (text == "-p" && matches!(before, "time" | "-p"))));
+            before = text;
         }
     }
     while let Some(open) = stack.pop() {
@@ -1038,7 +1108,7 @@ impl<'t> Judge<'t> {
             Some(text) if text != w.text => Word {
                 open: text.contains(['`', '~']) || text.contains(LATER),
                 text,
-                glob: w.glob,
+                ..w.clone()
             },
             _ => w.clone(),
         }
@@ -1099,14 +1169,6 @@ impl<'t> Judge<'t> {
         self.brought |= words().any(|w| BRINGERS.contains(&base(&w.text).as_str()));
         let moves = words().any(|w| MOVERS.iter().any(|m| has_word(&w.text, m)));
         let repeats = line.contains("()") || words().any(|w| REPEATS.contains(&w.text.as_str()));
-        for inner in &s.nested {
-            let mut at = at.clone();
-            at.depth += 1;
-            if moves {
-                at.cwds = vec![None];
-            }
-            self.line(inner, &at);
-        }
         let fixed = fixed_vars(line, &s);
         let mut vars = BTreeMap::new();
         // 여기까지 있을 수 있었던 폴더 전부와, 지금 `&&` 이음 안에서의 폴더.
@@ -1124,6 +1186,20 @@ impl<'t> Judge<'t> {
             return;
         }
         let groups = group_inputs(&s, &piped);
+        for (inner, &i) in s.nested.iter().zip(&s.nested_at) {
+            let mut inside = at.clone();
+            inside.depth += 1;
+            if moves {
+                inside.cwds = vec![None];
+            }
+            let before = piped.get(i).and_then(Option::as_ref);
+            let before = before.or(groups.get(i).and_then(Option::as_ref));
+            inside.fed = self.handed(s.pieces.get(i), before.or(at.fed.as_ref()));
+            if self.over {
+                return;
+            }
+            self.line(inner, &inside);
+        }
         for (i, p) in s.pieces.iter().enumerate() {
             if p.join != Join::And {
                 here.cwds = seen.clone();
@@ -1139,7 +1215,11 @@ impl<'t> Judge<'t> {
             if let Some((_, k, v)) = fixed.iter().find(|(n, _, _)| *n == i) {
                 vars.insert(k.clone(), v.clone());
             }
-            let argv = body(&words);
+            let mut argv = body(&words);
+            while let Some(rest) = tail(&words, argv) {
+                self.unread |= argv[0].is("repeat");
+                argv = body(rest);
+            }
             if let Some(next) = moved(argv, &here.cwds) {
                 here.cwds = next;
                 for c in &here.cwds {
@@ -1200,7 +1280,41 @@ impl<'t> Judge<'t> {
                 })
             };
             self.command(argv, input, &here);
+            // zsh 는 `{ 명령 } always { 명령 }`·`if { 명령 } { 명령 }` 처럼 `;` 없이도 묶음을 닫는다.
+            let mut rest = argv;
+            while let Some(n) = rest
+                .windows(2)
+                .position(|w| w[0].is("}") && (w[1].is("{") || w[1].is("always")))
+            {
+                rest = &rest[n + 1..];
+                self.unread = true;
+                here.cwds = vec![None];
+                let next = &rest[usize::from(rest[0].is("always"))..];
+                self.command(body(next), input, &here);
+                if self.over {
+                    return;
+                }
+            }
         }
+    }
+
+    /// 조각에 적힌 치환(`$( )`·`<( )`) 안의 명령이 받을 수 있는 입력 — 그 자리의 것이거나 그 조각에 적은 것이다.
+    fn handed(&mut self, p: Option<&Piece>, before: Option<&Fed>) -> Option<Fed> {
+        let own = p.filter(|p| p.stdin.is_some() || p.stdin_file);
+        let Some(p) = own else {
+            return before.map(|f| Fed {
+                unseen: true,
+                ..f.clone()
+            });
+        };
+        let texts = [before.and_then(|f| f.text.as_deref()), p.stdin.as_deref()];
+        let text = texts.into_iter().flatten().collect::<Vec<_>>().join("\n");
+        self.spend(text.len());
+        Some(Fed {
+            text: Some(text.into()),
+            unseen: true,
+            open: p.stdin_open || before.is_some_and(|f| f.open),
+        })
     }
 
     /// 앞 명령의 출력을 받는 조각이면 그 출력.
@@ -1866,8 +1980,13 @@ impl<'t> Judge<'t> {
                 .collect()
         };
         let methods = methods_in(args);
-        let has = |want: &str| {
-            args.iter().any(|a| fit(want, &a.text)) || methods.iter().any(|m| m == want)
+        let many = pos
+            .iter()
+            .any(|w| w.text.contains(LATER) || (w.glob && w.text.contains(['*', '?', '['])));
+        let has = |want: &str| match want {
+            MANY => many,
+            REMOTE => sends_away(args, &pos),
+            _ => args.iter().any(|a| fit(want, &a.text)) || methods.iter().any(|m| m == want),
         };
         // 빼 주는 말은 묶음을 풀기 전의 낱말에 글자 그대로 있을 때만. 옵션이 아닌 꼴은 옵션의 값에서 찾지 않는다.
         let whole_methods = methods_in(whole);
@@ -1937,12 +2056,12 @@ impl<'t> Judge<'t> {
             let mut upto = 0;
             let mut matched = true;
             for want in &r.sub {
-                match pos[upto..]
+                let found = pos[upto..]
                     .iter()
-                    .position(|w| fits(want, &w.text.to_lowercase()))
-                {
-                    Some(n) => upto += n + 1,
-                    None => matched = false,
+                    .position(|w| fits(want, &w.text.to_lowercase()));
+                match found {
+                    Some(n) if n == 0 || !r.lead => upto += n + 1,
+                    _ => matched = false,
                 }
             }
             if !matched
@@ -2071,12 +2190,15 @@ impl<'t> Judge<'t> {
                             })
                         }))
             }
-            Target::Volume => {
+            Target::Volume | Target::Container => {
+                let what = if r.target == Target::Volume {
+                    "volume"
+                } else {
+                    "container"
+                };
                 here && !redirected(args)
                     && !rest.is_empty()
-                    && rest
-                        .iter()
-                        .all(|w| !w.open && self.is_trial("volume", &w.text))
+                    && rest.iter().all(|w| !w.open && self.is_trial(what, &w.text))
             }
             Target::Compose => {
                 here && !redirected(args)
@@ -2152,7 +2274,24 @@ impl<'t> Judge<'t> {
             text: ".".into(),
             ..Word::default()
         };
+        // 다른 저장소를 가리키면 지금 폴더가 아니다.
+        let elsewhere = prog == "git"
+            && ["-C", "-c", "--git-dir", "--work-tree"]
+                .iter()
+                .any(|f| args.iter().any(|a| a.text.starts_with(f)));
+        if elsewhere {
+            return false;
+        }
         let paths: Vec<&Word> = match r.paths {
+            // git 은 이름의 뒤쪽만 맞아도 다른 작업 폴더를 고른다.
+            Paths::All
+                if prog == "git"
+                    && !rest
+                        .iter()
+                        .all(|w| ["/", "./", "../"].iter().any(|p| w.text.starts_with(p))) =>
+            {
+                return false;
+            }
             Paths::All => rest.to_vec(),
             Paths::Leading => args
                 .iter()
@@ -2178,15 +2317,14 @@ impl<'t> Judge<'t> {
                 }
                 pos.last().copied().into_iter().collect()
             }
-            Paths::Cwd => {
-                // 다른 저장소를 가리키면 지금 폴더가 아니다.
-                if ["-C", "-c", "--git-dir", "--work-tree"]
-                    .iter()
-                    .any(|f| args.iter().any(|a| a.text.starts_with(f)))
-                {
-                    return false;
-                }
-                vec![&dot]
+            Paths::Cwd => std::iter::once(&dot).chain(rest.iter().copied()).collect(),
+            Paths::Repo => {
+                return at.cwds.iter().all(|c| {
+                    let real = c.as_deref().filter(|c| c.starts_with('/'));
+                    real.and_then(|c| (self.s.resolve)(&format!("{c}/")))
+                        .and_then(|c| (self.s.root)(&c))
+                        .is_some_and(|root| self.made(&word(root), None))
+                });
             }
         };
         !paths.is_empty()
@@ -2300,6 +2438,24 @@ fn takes_next(valued: &[&[String]; 3], a: &str) -> bool {
     any(&|v| v == a) || bundle(a).is_some_and(|b| b.find(short).is_some_and(|i| i + 1 == b.len()))
 }
 
+/// 마지막 인자(받는 쪽)가 다른 기기인가. 바로 앞이 옵션이면 그 값일 수 있어 어느 인자든 본다.
+fn sends_away(args: &[Word], pos: &[&Word]) -> bool {
+    let away = |w: &Word| {
+        w.text
+            .split('/')
+            .next()
+            .is_some_and(|host| host.contains(':'))
+    };
+    let known = || pos.iter().filter(|w| w.text != LATER);
+    let Some(last) = known().next_back() else {
+        return false;
+    };
+    let led = args
+        .windows(2)
+        .any(|w| w[0].text.starts_with('-') && std::ptr::eq(*last, &w[1]));
+    away(last) || (led && known().any(|w| away(w)))
+}
+
 /// 다른 도커로 가는 옵션이 있는가.
 fn redirected(args: &[Word]) -> bool {
     [
@@ -2378,7 +2534,7 @@ fn fed(prog: &str, lead: &[Word], argv: &[Word]) -> Option<Vec<Word>> {
         out.push(Word {
             text: LATER.into(),
             open: true,
-            glob: false,
+            ..Word::default()
         });
     }
     Some(out)

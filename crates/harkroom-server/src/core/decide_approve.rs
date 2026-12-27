@@ -731,21 +731,20 @@ async fn step(
         // rust_takes 가 거른다 — 여기 오면 맡지 않는다(쓰기 전).
         _ => return Ok(Step::Stop(ApproveOutcome::HandToTs)),
     };
-    // 위치에 묶어야 하는 7일 — 요청 줄에 위치가 없으면 저장하지 않는다.
-    let place =
-        if (week || (locked.kind == "tool" && !turn)) && super::grant_place::on(args.agent_id) {
-            let rule = if week {
-                format!("Bash({target})")
-            } else {
-                target.clone()
-            };
-            match super::grant_place::for_grant(conn, args.request_id, &rule).await? {
-                Ok(p) => p,
-                Err(_) => return Ok(stop(409, "not_grantable", NOT_GRANTABLE_MESSAGE)),
-            }
+    // 위치에 묶어야 하는 7일 — 요청 줄에 위치가 없으면 저장하지 않고, 있으면 그 위치째로만 저장한다.
+    let place = if week || (locked.kind == "tool" && !turn) {
+        let rule = if week {
+            format!("Bash({target})")
         } else {
-            None
+            target.clone()
         };
+        match super::grant_place::for_grant(conn, args.agent_id, args.request_id, &rule).await? {
+            Ok(p) => p,
+            Err(_) => return Ok(stop(409, "not_grantable", NOT_GRANTABLE_MESSAGE)),
+        }
+    } else {
+        None
+    };
     // 위임장 있는 승인은 C1 칸이 다 있을 때만(fail-closed), [이번 턴만]은 위임장과 카드 글이 있어야 한다(아니면 TS 409 `bad_decision`).
     if locked.mandate_id.is_some() && !mandate_core_on() {
         return Ok(Step::Stop(ApproveOutcome::HandToTs));
@@ -1134,10 +1133,14 @@ pub async fn approve_write(
             .await?;
     }
     if let Some(scope) = &tool_scope {
-        let given = json!({
+        let mut given = json!({
             "capability": if locked.kind == "merge" { "repo.merge" } else { "tool.allow" }, "scope": scope, "expiresAt": expires_iso,
             "allowAgentCause": false, "via": "permission_request", "requestId": args.request_id,
         });
+        if let Some(p) = &place {
+            given["repo"] = json!(p.repo());
+            given["repoPath"] = json!(p.path());
+        }
         sqlx::query(GRANT_GIVEN_AUDIT)
             .bind(args.actor_id)
             .bind(args.agent_id)

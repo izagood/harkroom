@@ -9,7 +9,7 @@
 //!   시킨 사람이 적히지 않은 줄(표지 값)은 아무 턴에도 맞지 않는다.
 //! - 이미 기다리는 요청도 같은 사람의 것만 같은 요청으로 본다([`pending_of_principal`]) — 다른 사람의 카드를 가리키지 않는다.
 //!   카드에는 누가 시킨 일의 허가인지 싣는다([`ASKER_KEY`]).
-//! - 위치가 적힌 줄은 지금 위치를 아는 판정이 붙기 전까지 맞지 않는다.
+//! - 위치가 적힌 줄은 여기의 읽기에 맞지 않는다 — 명령을 실행하기 직전에 [`super::grant_place::find`] 가 찾는다.
 //!
 //! 머지 허가도 같은 열쇠를 쓴다. 다른 것은 시킨 사람을 읽는 판정의 스위치뿐이다 — 도구는 [`super::tool_work_judge`], 머지는
 //! [`super::merge_work_judge`] 가 켜져 있으면 일에서 읽는다([`Kind`]). 읽는 자리: 위임장의 상시 줄(`mandate_line_match`), PR 상태·검토
@@ -63,11 +63,15 @@ pub fn pkey_holds_key(cols: &[String]) -> bool {
         .all(|k| cols.iter().any(|c| c == k))
 }
 
+pub(super) async fn wide_pkey(pool: &PgPool) -> sqlx::Result<bool> {
+    let cols: Vec<String> = sqlx::query_scalar(PKEY_SQL).fetch_one(pool).await?;
+    Ok(pkey_holds_key(&cols))
+}
+
 /// 기동 때 한 번(쓰기 풀) — 모자란 것들. 비었으면 켤 수 있다.
 pub async fn check(pool: &PgPool) -> sqlx::Result<Vec<String>> {
     let mut missing = crate::write::missing_in(pool, GRANT_KEY_PRIVILEGES, &[]).await?;
-    let cols: Vec<String> = sqlx::query_scalar(PKEY_SQL).fetch_one(pool).await?;
-    if !pkey_holds_key(&cols) {
+    if !wide_pkey(pool).await? {
         missing.push("account_grant_pkey (principal_id, repo, repo_path)".into());
     }
     READY.store(missing.is_empty(), Ordering::Relaxed);

@@ -111,6 +111,7 @@ async fn main() {
     check_relation_read(&pool).await;
     if let Some(w) = &write {
         check_decide_stage(&pool, w).await;
+        check_grant_place(&pool, w).await;
         enable_tool_work(&pool, w).await;
     }
     // 잠금 대기·풀 고갈 감시 — 풀 밖의 전용 연결(쓰기 역할 하나, 그 역할이 읽기 연결의 상태를 못 보면 읽기 역할로 하나 더). 풀이 바닥난 때에도 적으려고 따로 쥔다.
@@ -6973,6 +6974,21 @@ async fn check_decide_stage(read: &sqlx::PgPool, write: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: decide stage off — missing {m:?}"),
         Err(e) => eprintln!(
             "front: decide stage off — check failed ({})",
+            db_trace::kind(&e)
+        ),
+    }
+}
+
+/// 7일 허가를 위치에 묶을 수 있는가(`core/grant_place.rs`) — 두 역할의 칸 권한과 기본 키. 모자라면 명령 판정을 켜도 묶지 않는다.
+async fn check_grant_place(read: &sqlx::PgPool, write: &sqlx::PgPool) {
+    match harkroom_server::core::grant_place::prepare(read, write).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: grant place ready");
+            harkroom_server::core::grant_place::spawn_cap(write.clone());
+        }
+        Ok(m) => eprintln!("front: grant place off — missing {m:?}"),
+        Err(e) => eprintln!(
+            "front: grant place off — check failed ({})",
             db_trace::kind(&e)
         ),
     }

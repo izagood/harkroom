@@ -29,6 +29,10 @@ const OLD_UPSERT: &str = "insert into account_grant (account_id, capability, sco
      values ($1::uuid, 'tool.allow', $2, $3::uuid, now() + interval '7 days', false) \
      on conflict (account_id, capability, scope) do update set granted_by = excluded.granted_by, expires_at = excluded.expires_at";
 
+/// 위치 없는 7일 허가.
+const OLD_UPSERT_WIDE: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause) \
+     values ($1::uuid, 'tool.allow', $2, $3::uuid, now() + interval '7 days', false)";
+
 const RULE: &str = "Bash(git status:*)";
 
 struct Env {
@@ -92,6 +96,18 @@ impl Env {
         exec(
             &self.pool,
             "insert into switch_value (key, scope, value) values ('HARKROOM_GRANT_PRINCIPAL', 'all', $1) \
+             on conflict (key, scope) do update set value = excluded.value",
+            &[v],
+        )
+        .await
+        .unwrap();
+        switches::reload(&self.pool).await.unwrap();
+    }
+    /// 명령 판정 스위치.
+    async fn judge(&self, v: &str) {
+        exec(
+            &self.pool,
+            "insert into switch_value (key, scope, value) values ('HARKROOM_JUDGE', 'all', $1) \
              on conflict (key, scope) do update set value = excluded.value",
             &[v],
         )
@@ -1011,7 +1027,7 @@ async fn command_card_turn_and_week() {
     assert!(hit(&card).await);
 }
 
-/// 위치에 묶는 7일의 저장: 꺼져 있으면 요청 줄에 위치가 있어도 지금처럼 위치 없는 줄이다. 켜면 위치가 없거나 다른 폴더를 가리키는 명령은
+/// 위치에 묶는 7일의 저장: 꺼져 있으면 위치 없는 요청은 지금처럼 위치 없는 줄이고, 위치가 적힌 요청은 그 위치째로 적는다. 켜면 위치가 없거나 다른 폴더를 가리키는 명령은
 /// 저장하지 않고, 위치마다 줄이 갈리며, 그 줄은 턴에 실리지 않는다. 소유자가 아닌 사람은 같은 위치의 살아 있는 줄을 덮지 않는다.
 #[tokio::test]
 async fn placed_week_is_stored_only_with_a_place() {
@@ -1082,7 +1098,7 @@ async fn placed_week_is_stored_only_with_a_place() {
     let before = vec![
         row("make -C x c", "", ""),
         row("make a", "", ""),
-        row("make b", "", ""),
+        row("make b", "acme/app", "."),
     ];
     let sorted = |mut v: Vec<(String, String, String)>| {
         v.sort();
@@ -1093,7 +1109,12 @@ async fn placed_week_is_stored_only_with_a_place() {
         .await
         .unwrap();
 
-    grant_place::set_for_test(true);
+    assert!(
+        grant_place::prepare(&e.pool, &e.pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     for (c, r, p) in [("make a", "", ""), ("make -C x a", "acme/app", ".")] {
         let out = week(c, r, p).await;
         assert!(
@@ -1121,7 +1142,15 @@ async fn placed_week_is_stored_only_with_a_place() {
         ])
     );
     let turn = e.turn(&e.alice).await;
-    assert_eq!(e.rules(&turn).await.0, json!([]));
+    assert_eq!(e.rules(&turn).await, (json!([]), json!([])));
+    let audited = one(
+        &e.pool,
+        "select string_agg(concat_ws(' ', detail->>'repo', detail->>'repoPath'), ',' order by id) from audit_log \
+          where action = 'grant.given' and detail->>'scope' like '%(make a)' and detail ? 'repo'",
+        &[],
+    )
+    .await;
+    assert_eq!(audited, "acme/app .,acme/app sub, /w");
     // 어디서나 같은 명령은 위치 없는 줄 그대로이고 턴에 실린다.
     let out = week("git status", "", "").await;
     assert!(matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
@@ -1144,6 +1173,253 @@ async fn placed_week_is_stored_only_with_a_place() {
     let other = Place::new("acme/app", "other").unwrap();
     let kept = grant_place::write(&mut conn, by_bob, &other).await.unwrap();
     assert_eq!(kept, None);
+}
+
+/// 실행 직전에 찾기: 저장소와 위치와 명령과 채널이 모두 같을 때만 맞고, 시킨 사람별로 가르면 그 사람의 줄만 맞는다. 끄면 찾지 않는다.
+#[tokio::test]
+async fn a_placed_grant_is_found_only_at_its_place() {
+    use harkroom_server::core::grant_place::{self, Ask, Place};
+    let Some(e) = env().await else { return };
+    e.ready().await;
+    e.judge("on").await;
+    let here = Place::new("acme/app", "sub").unwrap();
+    let scope = format!("tool:{}:Bash(make a)", e.ch);
+    let write = async |principal: Option<&str>, expires: &str| {
+        let mut conn = e.pool.acquire().await.unwrap();
+        let row = grant_place::Row {
+            agent: &e.agent,
+            scope: &scope,
+            actor: &e.alice,
+            as_owner: true,
+            principal,
+            expires: Some(expires),
+            now: "2026-01-01T00:00:00Z",
+        };
+        grant_place::write(&mut conn, row, &here).await.unwrap();
+    };
+    let ask = Ask {
+        agent: &e.agent,
+        channel: &e.ch,
+        principal: Some(&e.bob),
+        command: "make a",
+        place: Some(&here),
+    };
+    let hit = async |a: Ask<'_>| grant_place::find(&e.pool, a).await.unwrap().is_some();
+    write(None, "2999-01-01T00:00:00Z").await;
+    assert!(!hit(ask).await, "not prepared");
+    assert!(
+        grant_place::prepare(&e.pool, &e.pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let found = grant_place::find(&e.pool, ask).await.unwrap().unwrap();
+    let id = one(&e.pool, "select id::text from account_grant", &[]).await;
+    assert_eq!((found.id, found.expires_ms), (id, 32_472_144_000_000));
+
+    let places = [
+        Place::new("acme/app", ".").unwrap(),
+        Place::new("acme/app", "sub/x").unwrap(),
+        Place::new("acme/other", "sub").unwrap(),
+        Place::new("", "/sub").unwrap(),
+    ];
+    for p in &places {
+        assert!(
+            !hit(Ask {
+                place: Some(p),
+                ..ask
+            })
+            .await,
+            "{p:?}"
+        );
+    }
+    assert!(!hit(Ask { place: None, ..ask }).await);
+    for command in ["make b", "make a b", "make -C x a", "git status"] {
+        assert!(!hit(Ask { command, ..ask }).await, "{command}");
+    }
+    assert!(
+        !hit(Ask {
+            channel: &e.op,
+            ..ask
+        })
+        .await
+    );
+    assert!(
+        !hit(Ask {
+            agent: &e.bob,
+            ..ask
+        })
+        .await
+    );
+
+    // 시킨 사람별로 가른다.
+    e.switch("on").await;
+    assert!(!hit(ask).await);
+    write(Some(&e.bob), "2999-01-01T00:00:00Z").await;
+    assert!(hit(ask).await);
+    assert!(
+        !hit(Ask {
+            principal: Some(&e.alice),
+            ..ask
+        })
+        .await
+    );
+    assert!(
+        !hit(Ask {
+            principal: None,
+            ..ask
+        })
+        .await
+    );
+    e.switch("off").await;
+
+    // 위치 없는 줄은 이 읽기에 맞지 않고, 지난 줄과 정할 수 없게 된 사람이 준 줄도 맞지 않는다.
+    exec(
+        &e.pool,
+        "update account_grant set granted_by = $1::uuid",
+        &[&e.bob],
+    )
+    .await
+    .unwrap();
+    exec(
+        &e.pool,
+        "update account set disabled_at = now() where id = $1::uuid",
+        &[&e.bob],
+    )
+    .await
+    .unwrap();
+    assert!(!hit(ask).await);
+    exec(
+        &e.pool,
+        "update account_grant set granted_by = $1::uuid",
+        &[&e.alice],
+    )
+    .await
+    .unwrap();
+    assert!(hit(ask).await);
+    exec(&e.pool, "update account_grant set expires_at = now()", &[])
+        .await
+        .unwrap();
+    assert!(!hit(ask).await);
+    exec(&e.pool, "delete from account_grant", &[])
+        .await
+        .unwrap();
+    exec(&e.pool, OLD_UPSERT_WIDE, &[&e.agent, &scope, &e.alice])
+        .await
+        .unwrap();
+    assert!(!hit(ask).await);
+    exec(&e.pool, "delete from account_grant", &[])
+        .await
+        .unwrap();
+    write(None, "2999-01-01T00:00:00Z").await;
+    assert!(hit(ask).await);
+    e.judge("off").await;
+    assert!(!hit(ask).await);
+}
+
+/// 위치 없이 이미 준 것: 켜면 앞부분 꼴은 실리지 않고, 정확 꼴은 7일 안으로 줄인 뒤에 실린다. 껐다가 다시 켜도 기한이 늘지 않는다.
+/// 설정 화면은 켜져 있을 때만 위치에 묶는 규칙을 받지 않는다.
+#[tokio::test]
+async fn approvals_given_before_places_end_within_a_week() {
+    use harkroom_server::core::grant_place;
+    let Some(e) = env().await else { return };
+    let give = Arc::new(AccountGrantGiveState {
+        write: e.pool.clone(),
+        trust: Arc::new(TrustProxy::None),
+    });
+    let put = async |rule: &str, days: &'static str| {
+        let until = one(
+            &e.pool,
+            "select to_char((now() + $1::interval) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\".000Z\"')",
+            &[days],
+        )
+        .await;
+        let body = json!({ "capability": "tool.allow", "scope": format!("tool:{}:{rule}", e.ch), "expiresAt": until });
+        put_grants(
+            State(give.clone()),
+            e.as_alice(),
+            Path(e.agent.clone()),
+            ConnectInfo("127.0.0.1:9".parse().unwrap()),
+            axum::http::Request::put("/")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .status()
+        .as_u16()
+    };
+    let (far, near) = ("Bash(make far)", "Bash(make near)");
+    let all = [far, near, "Bash(make pre:*)", "Bash(git status:*)"];
+    for (rule, days) in all.iter().zip(["20 days", "3 days", "3 days", "20 days"]) {
+        assert_eq!(put(rule, days).await, 200, "{rule}");
+    }
+    let turn = e.turn(&e.alice).await;
+    let sorted = |mut v: Vec<&str>| {
+        v.sort_unstable();
+        json!(v)
+    };
+    let every = sorted(all.to_vec());
+    assert_eq!(e.rules(&turn).await, (every.clone(), every.clone()));
+    // 꺼져 있으면 아무것도 줄이지 않는다.
+    assert!(
+        grant_place::prepare(&e.pool, &e.pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(grant_place::cap_leftovers(&e.pool).await.unwrap(), 0);
+    assert_eq!(e.rules(&turn).await.0, every);
+
+    e.judge("on").await;
+    let short = sorted(vec![near, "Bash(git status:*)"]);
+    assert_eq!(e.rules(&turn).await, (short.clone(), short));
+    assert_eq!(grant_place::cap_leftovers(&e.pool).await.unwrap(), 1);
+    let kept = sorted(vec![far, near, "Bash(git status:*)"]);
+    assert_eq!(e.rules(&turn).await, (kept.clone(), kept));
+    let left = async |rule: &str| -> f64 {
+        sqlx::query_scalar(
+            "select (extract(epoch from expires_at - now()) / 86400)::float8 from account_grant where scope like '%:' || $1",
+        )
+        .bind(rule)
+        .fetch_one(&e.pool)
+        .await
+        .unwrap()
+    };
+    assert!((6.9..=7.0).contains(&left(far).await));
+    assert!((2.9..=3.0).contains(&left(near).await));
+    assert!(left("Bash(git status:*)").await > 19.0);
+    let audited = one(
+        &e.pool,
+        "select count(*)::text from audit_log where action = 'grant.updated' and detail->>'via' = 'grant_place'",
+        &[],
+    )
+    .await;
+    assert_eq!(audited, "1");
+
+    exec(
+        &e.pool,
+        "update account_grant set expires_at = expires_at - interval '2 days' where scope like '%(make far)'",
+        &[],
+    )
+    .await
+    .unwrap();
+    e.judge("off").await;
+    e.judge("on").await;
+    assert_eq!(grant_place::cap_leftovers(&e.pool).await.unwrap(), 0);
+    assert!(left(far).await < 5.0);
+
+    for rule in [
+        "Bash(make x)",
+        "Bash(make x:*)",
+        "Bash(npm run:*)",
+        "Bash(./x.sh a:*)",
+    ] {
+        assert_eq!(put(rule, "3 days").await, 400, "{rule}");
+    }
+    assert_eq!(put("Bash(git log:*)", "3 days").await, 200);
+    e.judge("off").await;
+    assert_eq!(put("Bash(make x)", "3 days").await, 200);
 }
 
 /// 설정 화면에서 준 머지 허가: 켜면 준 사람의 줄, 끄면 시킨 사람 없는 줄이고 남은 줄의 기한도 넘지 않는다. 소유자가 아닌 승인은 살아 있는
