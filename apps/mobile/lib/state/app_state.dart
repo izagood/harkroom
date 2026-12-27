@@ -24,7 +24,7 @@ import '../api/models.dart';
 import '../api/owner_ask.dart';
 import '../api/thread_plan.dart';
 import '../api/thread_title.dart';
-import '../api/permission_card.dart' show CardWork, DecideCheck;
+import '../api/permission_card.dart' show DecideLoad, CardWork, DecideCheck;
 import '../api/ws.dart';
 import '../api/ws_socket.dart';
 import '../mention/sticky.dart';

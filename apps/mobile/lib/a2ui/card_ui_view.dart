@@ -656,9 +656,11 @@ class _CardUiViewState extends State<CardUiView> with CardDecisionState<CardUiVi
     final ask = AskMeta.read(widget.message.meta);
     final perm = PermissionCardInfo.read(widget.message.meta);
     if (widget.origin != 'server_grant' || app == null || ask == null || !ask.isOpen || perm?.agentId == null || perm?.requestId == null) return null;
+    // 답이 오면 다시 그려야 한다 — 이 카드만 앱 상태를 구독한다.
+    context.dependOnInheritedWidgetOfExactType<AppScope>();
     final approvals = [for (final o in ask.options) if (o.id != permOptDeny) o.id, if (perm!.once != null) permOptApproveOnce];
     _decision = readDecision(app,
-        agentId: perm!.agentId,
+        agentId: perm.agentId,
         channelId: perm.requestChannelId ?? widget.message.channelId,
         requestId: perm.requestId,
         isOwner: ownerId != null && ownerId == app.me?.id,

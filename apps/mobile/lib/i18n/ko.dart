@@ -507,13 +507,13 @@ class StringsKo implements Strings {
   @override
   String get permDecideByCommunityUnnamed => '소유자 또는 이 커뮤니티 사람이 정한다';
   @override
-  String permDecideLevel(int n) => '(너는 ${n}단계)';
+  String permDecideLevel(int n) => '(너는 $n단계)';
   @override
-  String permDecideOnlyOwner(String owner) => '소유자 @${owner}만';
+  String permDecideOnlyOwner(String owner) => '소유자 @$owner만';
   @override
   String get permDecideOnlyOwnerUnnamed => '소유자만';
   @override
-  String permDecideOwner(String owner) => '소유자 @${owner}가 정한다';
+  String permDecideOwner(String owner) => '소유자 @$owner가 정한다';
   @override
   String permDecideNoWeek(String who) => '$who 줄 수 있다';
   @override
@@ -533,9 +533,9 @@ class StringsKo implements Strings {
   @override
   String permDecideRefused(String why) => '정하지 못했다 — $why';
   @override
-  String permDecideMoved(int n) => '카드를 보는 사이 ${n}단계로 바뀌었다';
+  String permDecideMoved(int n) => '카드를 보는 사이 $n단계로 바뀌었다';
   @override
-  String permDecideMovedNoWeek(int n) => '카드를 보는 사이 ${n}단계로 바뀌어 7일은 줄 수 없다';
+  String permDecideMovedNoWeek(int n) => '카드를 보는 사이 $n단계로 바뀌어 7일은 줄 수 없다';
   @override
   String get permDecideOnceLeft => '이번 한 번은 허락할 수 있다';
   @override
