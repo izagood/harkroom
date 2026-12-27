@@ -980,3 +980,33 @@ fn what_an_unfinished_or_refused_answer_costs() {
     }
     relay.shutdown();
 }
+
+#[test]
+fn a_request_without_an_answer_costs_the_time_it_took() {
+    const WAIT: Duration = Duration::from_millis(400);
+    let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let up = l.local_addr().unwrap().port();
+    // 요청을 다 읽고 한참 뒤 아무 답 없이 끊는 모델 서버.
+    std::thread::spawn(move || {
+        let (mut c, _) = l.accept().unwrap();
+        assert!(read_whole(&mut c).is_some());
+        std::thread::sleep(WAIT);
+    });
+    let relay = ModelRelay::start().unwrap();
+    let k = relay
+        .issue("l", &format!("http://127.0.0.1:{up}"), REAL_A.into())
+        .unwrap();
+    let began = std::time::Instant::now();
+    let (status, _) = call(relay.port(), "POST", "/v1/messages", &bearer(&k.key));
+    let took = began.elapsed();
+    assert_eq!(status, 502);
+    let got = relay.usage_of("l");
+    assert_eq!((got.requests, got.estimated, got.input_tokens), (1, 1, 14));
+    // 1초에 300 토큰 — 끊길 때까지 기다린 만큼이고, 부른 쪽이 잰 시간보다 많지 않다.
+    let tokens = |t: Duration| u64::try_from(t.as_millis()).unwrap() * 300 / 1000;
+    assert!(
+        (tokens(WAIT)..=tokens(took)).contains(&got.output_tokens),
+        "{got:?} {took:?}"
+    );
+    relay.shutdown();
+}

@@ -205,6 +205,7 @@ pub enum Answer {
     /// 자격 줄의 키 — 값 사슬을 지났다.
     CredentialKey {
         credential_id: String,
+        secret_id: String,
         base_url: String,
         model: Option<String>,
         env: Vec<(String, String)>,
@@ -379,6 +380,7 @@ async fn turn_leased(
             });
             Answer::CredentialKey {
                 credential_id,
+                secret_id,
                 base_url,
                 model,
                 env,
@@ -567,6 +569,7 @@ async fn turn_chosen(
                 });
                 Answer::CredentialKey {
                     credential_id,
+                    secret_id,
                     base_url,
                     model,
                     env,
@@ -738,6 +741,7 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
         Ok(Answer::KeyCap) => denied_code(super::key_budget::KEY_CAP_CODE),
         Ok(Answer::CredentialKey {
             credential_id,
+            secret_id,
             base_url,
             model,
             env,
@@ -745,7 +749,14 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
         }) => {
             // 남은 양을 못 읽으면 값을 내주지 않는다(소유자가 시킨 턴은 읽지 않는다).
             let left = if others {
-                match super::key_budget::left(&credential_id).await {
+                match super::relay_usage::left_on_open(
+                    &st.write,
+                    &lease_id,
+                    &secret_id,
+                    &credential_id,
+                )
+                .await
+                {
                     Ok(n) => n,
                     Err(e) => return internal(e),
                 }
