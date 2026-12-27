@@ -62,6 +62,9 @@ void main() {
         ),
       );
 
+  // 오류의 글에 경로 열쇠가 실리지 않는다.
+  final noDoor = isA<NetworkError>().having((e) => '$e', 'text', isNot(contains(key)));
+
   Future<void> cut(HttpRequest r) async => (await r.response.detachSocket(writeHeaders: false)).destroy();
   Future<void> code(HttpRequest r, int status, String code) async {
     r.response
@@ -105,7 +108,7 @@ void main() {
     await api().inbox();
     expect(https.single.method, 'GET');
     https.clear();
-    await expectLater(api().markInboxRead([1]), throwsA(isA<NetworkError>()));
+    await expectLater(api().markInboxRead([1]), throwsA(noDoor));
     expect(https, isEmpty);
   });
 
@@ -149,7 +152,7 @@ void main() {
     };
     final client = api();
     final took = Stopwatch()..start();
-    await expectLater(client.probeResponseTime(), throwsA(isA<NetworkError>()));
+    await expectLater(client.probeResponseTime(), throwsA(noDoor));
     expect(took.elapsed, lessThan(const Duration(seconds: 9)));
     expect(https, isEmpty);
   }, timeout: const Timeout(Duration(seconds: 20)));
@@ -176,7 +179,7 @@ void main() {
       }
 
       final url = Uri.parse('wss://a.example.com/ws?ticket=x');
-      await expectLater(RealWsConnection.connectBy(route, url, other), throwsA(anything));
+      await expectLater(RealWsConnection.connectBy(route, url, other), throwsA(isA<DirectCut>()));
       expect((viaHttps, gaveUp), (0, 1));
       final none = DirectRoute(socket: '${dir.path}/none', door: key, giveUp: () {});
       await expectLater(RealWsConnection.connectBy(none, url, other), throwsA(isA<SocketException>()));

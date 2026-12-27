@@ -97,7 +97,8 @@ jobs:
           name: direct-lib
           path: apps/mobile/native/
           if-no-files-found: error
-          retention-days: 1
+          # 올리는 job 은 사람의 승인을 기다린다. 승인이 늦어도 받을 수 있게 넉넉히 둔다.
+          retention-days: 14
 
   upload:
     needs: direct-lib

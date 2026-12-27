@@ -71,7 +71,7 @@ class RealWsConnection implements WsConnection {
       return https(url);
     } on Object {
       route.giveUp();
-      rethrow;
+      throw DirectCut();
     } finally {
       client.close();
     }

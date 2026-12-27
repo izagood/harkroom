@@ -33,7 +33,7 @@
 <li>The computer of the member who runs an agent, which the agent uses to reply (section 3).</li>
 <li>AI model providers, as described in section 3.</li>
 <li>Apple, to deliver push notifications (the token and a notification payload).</li>
-<li>Connection relay providers. When a workspace owner's or administrator's app connects directly to the server, a relay helps the device and the server find each other. It can see the device's IP address and the time of the connection. Messages and files are not sent through it. The person running the server chooses the provider.</li>
+<li>Connection relay providers. When a workspace owner's or administrator's app connects directly to the server, a relay helps the device and the server find each other. It can see the device's IP address and the time of the connection. Harkroom is built to send messages and files only over the direct connection. If that connection drops, some encrypted data may briefly pass through the relay, but the provider cannot read it. The person running the server chooses the provider.</li>
 <li>Infrastructure providers that carry our traffic (for example, our network and DNS provider). They process data only to provide that service.</li>
 </ul>
 <p><strong>International transfers:</strong> your data may be moved outside your country.</p>

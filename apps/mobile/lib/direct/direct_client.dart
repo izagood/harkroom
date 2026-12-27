@@ -20,6 +20,12 @@ const String _notSent = 'x-harkroom-not-sent';
 /// 소켓에 붙지 못했다 — 보낸 것이 없다.
 class DirectNotReached implements Exception {}
 
+/// 직접 길로 보낸 뒤 끊겼다. 원래 오류의 글에는 [DirectRoute.door] 가 든 주소가 붙을 수 있어 옮기지 않는다.
+class DirectCut implements Exception {
+  @override
+  String toString() => 'direct connection cut';
+}
+
 /// 지금 열려 있는 직접 길 하나.
 class DirectRoute {
   DirectRoute({required this.socket, required this.door, required this.giveUp});
@@ -88,9 +94,9 @@ class DirectFirstClient extends http.BaseClient {
       final res = await _direct(r, request);
       if (res != null) return res;
     } on http.RequestAbortedException {
-      rethrow;
+      throw http.RequestAbortedException(url);
     } on Object catch (e) {
-      if (!read && !keyed && e is! DirectNotReached) rethrow;
+      if (!read && !keyed && e is! DirectNotReached) throw DirectCut();
     }
     return _https.send(again);
   }
