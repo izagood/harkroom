@@ -650,7 +650,13 @@ mod tests {
             .map(|(k, _)| k.as_str())
             .collect();
         golden_writers.sort_unstable();
-        assert_eq!(golden_writers, ["turn_lease_insert"]);
+        // `post_insert` 의 principal 은 글 쓰기 한 모듈이 살아 있는 임대에서 읽어 싣는다(위 `writers` 가 부르는 곳을 묶는다).
+        assert_eq!(golden_writers, ["post_insert", "turn_lease_insert"]);
+        let post = std::fs::read_to_string(root.join("src/core/msg_post.rs")).expect("read source");
+        assert!(post.contains(".bind(principal.as_ref().map(|(p, _)| p))"));
+        assert!(post.contains(
+            "cause_link::principal_for_agent_post(&mut tx, author, c, now_ms(), iso_ms)"
+        ));
         // 임대의 principal 은 원인 글 조회가 정한다 — 그 문장이 principal 을 요청 인자가 아니라 글·계정에서 읽는다.
         let cause = golden["turn_lease_cause"].as_str().expect("cause sql");
         assert!(cause.contains("\"principalId\""));
