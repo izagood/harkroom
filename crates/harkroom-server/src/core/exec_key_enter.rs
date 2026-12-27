@@ -106,6 +106,8 @@ pub struct KeyInput {
     pub model: Option<String>,
     /// 커스텀 줄의 추가 env(이름 순).
     pub env: Vec<(String, String)>,
+    /// 이 키를 넣는 컴퓨터(오퍼레이터 id) — [`super::exec_line_device`].
+    pub device: Option<String>,
 }
 
 /// `{ provider | baseUrl, value, harness }` 를 푼다. `harness` 는 그 에이전트의 하네스다(서버가 읽어 준다) —
@@ -133,11 +135,12 @@ pub fn parse_with(
     if o.keys().any(|k| {
         !matches!(
             k.as_str(),
-            "provider" | "baseUrl" | "value" | "model" | "env" | "harness"
+            "provider" | "baseUrl" | "value" | "model" | "env" | "harness" | "operatorId"
         )
     }) {
         return Err(ComboError::Invalid("body"));
     }
+    let device = super::exec_line_device::device_of(o.get("operatorId"))?;
     let harness = match o.get("harness") {
         None | Some(Value::Null) => default_harness,
         Some(Value::String(h)) if h == default_harness => default_harness,
@@ -167,6 +170,7 @@ pub fn parse_with(
                 harnesses: vec![harness.to_owned()],
                 model: None,
                 env: Vec::new(),
+                device,
             })
         }
         (None, Some(Value::String(raw))) => {
@@ -195,6 +199,7 @@ pub fn parse_with(
                 harnesses: vec![harness.to_owned()],
                 model,
                 env,
+                device,
             })
         }
         _ => Err(ComboError::Invalid("provider")),
@@ -432,6 +437,14 @@ pub async fn enter(
         .bind(actor)
         .execute(&mut *tx)
         .await?;
+    super::exec_line_device::record_in(
+        &mut tx,
+        actor,
+        agent_id,
+        &credential_id,
+        input.device.as_deref(),
+    )
+    .await?;
     sqlx::query(xc::ALLOW_PROMOTE_SQL)
         .bind(actor)
         .bind(agent_id)

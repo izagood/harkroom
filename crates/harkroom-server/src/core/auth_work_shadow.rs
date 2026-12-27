@@ -478,6 +478,7 @@ async fn decide(pool: &PgPool, f: &MergeFacts, seen: &mut Seen) -> sqlx::Result<
         pool,
         &mandate,
         &f.agent,
+        &f.lease,
         &action,
         now_ms,
         f.used_line.as_deref(),

@@ -170,15 +170,20 @@ async fn a_key_saved_without_an_agent_outlives_every_list() {
     assert_eq!(count(&pool, LISTED, &[id]).await, 0);
 
     // 주기 — 줄과 부여가 같이 선다. 두 번 주면 그대로다.
-    let g = kc::give(&pool, &me, &s, id, &bot).await.unwrap();
+    let g = kc::give(&pool, &me, &s, id, &bot, None).await.unwrap();
     assert!(!g.already && g.new_harness.is_none() && g.suspended == 0);
-    assert!(kc::give(&pool, &me, &s, id, &bot).await.unwrap().already);
+    assert!(
+        kc::give(&pool, &me, &s, id, &bot, None)
+            .await
+            .unwrap()
+            .already
+    );
     assert_eq!(count(&pool, GRANT_OF, &[&secret, &bot]).await, 1);
 
     // 남의 키·남의 에이전트는 못 다룬다(관리자도).
     for (who, agent_id) in [(&them, &theirs), (&them, &bot), (&me, &theirs)] {
         assert!(matches!(
-            kc::give(&pool, who, &s, id, agent_id).await,
+            kc::give(&pool, who, &s, id, agent_id, None).await,
             Err(kc::CentralError::Combo(ComboError::Forbidden))
         ));
     }
@@ -229,7 +234,7 @@ async fn a_key_saved_without_an_agent_outlives_every_list() {
     );
 
     // 다시 줄 수 있고, 목록에 쓰는 에이전트가 보인다. 값·봉인 글은 없다.
-    kc::give(&pool, &me, &s, id, &bot).await.unwrap();
+    kc::give(&pool, &me, &s, id, &bot, None).await.unwrap();
     let l = kc::list(&pool, &me, &s).await.unwrap();
     assert_eq!(l[0]["provider"], "anthropic");
     assert_eq!(l[0]["kept"], true);
@@ -409,7 +414,7 @@ async fn the_told_impact_is_what_really_happens() {
                 .unwrap()
                 .clone();
             let before = count(&pool, ACTIVE, &[bot]).await;
-            let g = kc::give(&pool, &me, &s, &e.credential_id, bot)
+            let g = kc::give(&pool, &me, &s, &e.credential_id, bot, None)
                 .await
                 .unwrap();
             let stopped = before + 1 - count(&pool, ACTIVE, &[bot]).await;
@@ -783,4 +788,50 @@ async fn a_key_line_never_lands_without_its_grant() {
     assert!(out.unwrap().unwrap().key_granted);
     assert_eq!(count(&pool, GRANTS, &[&secret, &second]).await, 1);
     assert_eq!(count(&pool, on_extra, &[&second, &extra]).await, 1);
+}
+
+/// 한곳에서 넣거나 나중에 줄 때도 그 요청을 보낸 컴퓨터가 에이전트마다 적힌다. 이미 가진 에이전트에게 다시 주면 그대로다.
+#[tokio::test]
+async fn the_giving_device_is_recorded_for_each_agent() {
+    let Some(pool) = db().await else { return };
+    harness_on();
+    kc::enable();
+    harkroom_server::core::exec_line_device::enable();
+    let owner = human(&pool, "kv-owner").await;
+    let other = human(&pool, "kv-other").await;
+    let first = agent(&pool, "kv-first", &owner, "claude-code").await;
+    let later = agent(&pool, "kv-later", &owner, "claude-code").await;
+    let (me, s) = (person(&owner, "member"), session());
+    let mut ids = Vec::new();
+    for (name, who) in [("kv-a", &owner), ("kv-b", &owner), ("kv-theirs", &other)] {
+        ids.push(
+            one(
+                &pool,
+                "insert into operator (name, token_hash, owner_account_id) values ($1, $1, $2::uuid) returning id::text",
+                &[name, who],
+            )
+            .await,
+        );
+    }
+    let [a, b, theirs] = [ids[0].as_str(), ids[1].as_str(), ids[2].as_str()];
+    const DEVICES: &str = "select coalesce(string_agg(operator_id::text, ','), '') from agent_exec_credential_device \
+          where agent_id = $1::uuid and credential_id = $2::uuid";
+
+    let body = |device: &str| json!({"provider": "anthropic", "value": "k", "agentIds": [first], "operatorId": device});
+    let (e, _) = enter(&pool, &me, body(a)).await.unwrap();
+    let id = e.credential_id.as_str();
+    assert_eq!(one(&pool, DEVICES, &[&first, id]).await, a);
+
+    // 남의 기기면 주기 전체가 되돌아간다.
+    assert!(matches!(
+        kc::give(&pool, &me, &s, id, &later, Some(theirs)).await,
+        Err(kc::CentralError::Combo(ComboError::Invalid("operatorId")))
+    ));
+    assert_eq!(count(&pool, LISTED, &[id]).await, 1);
+
+    kc::give(&pool, &me, &s, id, &later, Some(b)).await.unwrap();
+    assert_eq!(one(&pool, DEVICES, &[&later, id]).await, b);
+    let again = kc::give(&pool, &me, &s, id, &first, Some(b)).await.unwrap();
+    assert!(again.already);
+    assert_eq!(one(&pool, DEVICES, &[&first, id]).await, a);
 }

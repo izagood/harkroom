@@ -72,9 +72,9 @@ export function ThreadHeader({ title, chip, place, faces, detail, detailInMenu, 
     <header data-testid="thread-header" className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-border pl-5 pr-3.5 @max-[470px]:gap-1.5 @max-[470px]:pl-3">
       {title}
       {chip && (
-        // 이름이 든 칩(`named`)은 길어질 수 있다 — 줄의 절반을 넘지 않고, 제목이 더 줄 수 없으면 이름이 말줄임한다(✕ 를 밀어내지 않게).
-        // 짧은 칩은 줄지 않는다 — 줄이면 글자가 사라지고 표식만 남는다.
-        <span className={`flex max-w-1/2 ${chip.named ? 'min-w-32' : 'shrink-0'}`}><StateChip state={chip.state} label={chip.label} hint={chip.hint} testId="thread-state" /></span>
+        // 이름이 든 칩(`named`)은 길어질 수 있다 — 줄의 1/4 을 넘으면 이름이 말줄임한다. 제목이 알아볼 만큼 남고 ✕ 를 밀어내지 않는다.
+        // 온전한 이름은 도움말에 남는다. 짧은 칩은 줄지 않는다 — 줄이면 글자가 사라지고 표식만 남는다.
+        <span className={`flex ${chip.named ? 'min-w-32 max-w-1/4' : 'max-w-1/2 shrink-0'}`}><StateChip state={chip.state} label={chip.label} hint={chip.hint} testId="thread-state" /></span>
       )}
       {/* 다 들어가지 않으면 잘린 채 두지 않고 통째로 숨긴다 — 폭이 0 인 첫 조각 뒤에서 둘째 줄로 밀려 상자 밖으로 나간다. */}
       <span className="flex h-5 min-w-0 flex-1 flex-wrap overflow-hidden text-sub text-fg-muted @max-[820px]:hidden">

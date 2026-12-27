@@ -306,7 +306,9 @@ async fn on_judgement_fills_only_through_every_gate() {
     let hit = |h: &'static str| {
         let (admin, agent, mandate) = (admin.clone(), agent.clone(), mandate.clone());
         async move {
-            find_line(&admin, Some(&mandate), &agent, &act(h), now_ms)
+            // 소유자의 줄은 누가 시킨 턴이든 같다 — 없는 임대로 묻는다.
+            let lease = "00000000-0000-4000-8000-000000000001";
+            find_line(&admin, Some(&mandate), &agent, lease, &act(h), now_ms)
                 .await
                 .unwrap()
                 .is_some()
