@@ -111,6 +111,7 @@ async fn main() {
     check_relation_read(&pool).await;
     if let Some(w) = &write {
         check_decide_stage(&pool, w).await;
+        enable_tool_work(&pool, w).await;
     }
     // 잠금 대기·풀 고갈 감시 — 풀 밖의 전용 연결(쓰기 역할 하나, 그 역할이 읽기 연결의 상태를 못 보면 읽기 역할로 하나 더). 풀이 바닥난 때에도 적으려고 따로 쥔다.
     if let (Some(w), Ok(url)) = (&write, std::env::var("DATABASE_WRITE_URL")) {
@@ -7844,6 +7845,37 @@ async fn enable_merge_work(pool: &sqlx::PgPool) {
         ),
     }
     merge_work_judge::enable(pool.clone());
+}
+
+/// 턴에 싣는 도구 허락을 일로 찾는다(`core/tool_work_judge.rs`). 머지([`enable_merge_work`])처럼 권한이 모자라도 켠다 — 읽지 못한 판정은 줄 0개이고
+/// 예전 판정으로 돌아가지 않는다. 판정은 쓰기 풀이, 시킨 사람은 두 풀이 읽으므로 `HARKROOM_GRANT_PRINCIPAL` 과 상관없이 둘 다 본다.
+/// `HARKROOM_REQUIRE_GRANTS=1` 이면 모자란 채로 뜨지 않는다.
+async fn enable_tool_work(read: &sqlx::PgPool, write: &sqlx::PgPool) {
+    use harkroom_server::core::{grant_key, tool_work_judge};
+    let mut asker = grant_key::asker_privileges();
+    asker.extend(
+        grant_key::GRANT_KEY_PRIVILEGES
+            .iter()
+            .filter(|(c, p)| c.starts_with("secret_turn_lease.") && *p == "SELECT"),
+    );
+    let mut judge = tool_work_judge::privileges();
+    judge.extend_from_slice(&asker);
+    for (name, pool, need) in [("write", write, &judge), ("read", read, &asker)] {
+        match write::missing_in(pool, need, &[]).await {
+            Ok(m) if m.is_empty() => eprintln!("front: tools judged by work on ({name} pool)"),
+            Ok(m) => {
+                eprintln!(
+                    "front: tools judged by work closed — {name} pool missing privileges {m:?}"
+                );
+                refuse_missing_grants(&m);
+            }
+            Err(e) => eprintln!(
+                "front: tools judged by work on — {name} pool privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
+    tool_work_judge::enable(write.clone());
 }
 
 /// E3-5 깨움 행이 유일한 원천이다 — 옛 스위치 넷(`HARKROOM_WAKE_WRITE`·`_SOURCE`·`_CAUSE`·`_ONLY`)과 inbox 되돌아가기 길은 없다.

@@ -1,10 +1,11 @@
 //! 턴에 싣는 위임장 도구 줄을 어느 위임장에서 찾나 — 임대에 적힌 권한용 일의 **뿌리**가 선 스레드의, 지금 살아 있는 위임장이다.
-//! **아직 켜는 곳이 없다**: [`enable`] 을 부르기 전에는 [`super::grant_reads`] 가 임대의 위임장을 그대로 본다.
+//! `main.rs` 가 기동 때 [`enable`] 로 켠다. 부르기 전에는 [`super::grant_reads`] 가 임대의 위임장을 그대로 본다.
 //!
 //! - 일에서 위임장까지는 머지 판정([`super::merge_work_judge`])과 같은 [`reach`] 를 쓴다. 일이 없거나, 모르거나, 멈췄거나, 위임장이
 //!   끝났거나, 읽지 못하면 줄은 0개다 — 임대의 위임장으로 이어 보지 않는다.
-//! - 예외 하나: 일이 없는 턴이라도 「이번 턴만」 카드의 답으로 깼으면 **그 카드의 요청에서 나온 줄 하나**는 싣는다([`ONCE_SQL`]). 일이 있던
-//!   턴이 세운 카드는 여기에 들지 않고, 일이 있는데 닫힌 턴에도 열지 않는다.
+//! - 예외 하나: 일이 없는 턴이라도 「이번 턴만」 카드의 답으로 깼으면 **그 카드의 요청에서 나온 줄 하나**는 싣는다([`ONCE_SQL`]). 일이
+//!   있던 턴이 세운 카드(시킨 사람 아닌 사람이 답해 일이 이어지지 않은 때)는 **그 일이 지금도 닿을 때만**이다([`reach`]) — 멈췄거나 담당이
+//!   아니거나 읽지 못하면 싣지 않는다. 일이 있는데 닫힌 턴에도 열지 않는다.
 //! - 머지와 다른 점: 위임장의 채널과 턴의 채널이 같아야 한다([`super::grant_reads`] 가 줄을 읽을 때 본다). 다른 채널로 넘긴 일에는 싣지 않는다.
 //! - 읽기만 한다. 줄은 턴을 띄우기 전에 한 번 실려 나가므로, 거둔 허락은 다음 턴부터 빠진다.
 //! - 켜면 7일 도구 허가의 「시킨 사람」([`super::grant_key`], 스위치가 켜져 있을 때)도 그 일을 시킨 사람으로 읽는다.
@@ -13,7 +14,9 @@
 //!   셋 다 아니거나 읽지 못하면 싣지 않는다. 누가 시켰는지는 가르지 않는다 — 그것은 [`super::grant_key`] 다.
 //! - 누름 줄은 채널 도구 허가에만 쓴다. 임대의 일과 시킨 사람은 빈 채로 두므로 위임장 줄·머지·비밀, 그 턴이 넘긴 일과 예약에는 닿지 않는다.
 //! - 정확한 명령 승인은 여기서 다루지 않는다(그 스레드 안에서만 통한다).
-use super::auth_work_shadow::{Closed, LEASE_SQL, SHADOW_PRIVILEGES, Seen, reach, recorded};
+use super::auth_work_shadow::{
+    BLANK_SQL, Closed, LEASE_SQL, SHADOW_PRIVILEGES, Seen, reach, recorded,
+};
 use super::wake_origin::AUTH_WORK_PRIVILEGES;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -99,15 +102,15 @@ const TURN_SQL: &str = "select l.id::text from secret_turn_lease l \
         and l.ended_at is null and l.expires_at > now()";
 
 /// 임대 `$1` 이 「이번 턴만」 카드의 답으로 깬 턴이면 그 줄 — (위임장, 줄). 원인 글이 이 에이전트가 이 채널에서 낸, 승인된 도구 요청의
-/// 카드이고, 줄이 그 요청에서 나와 이 에이전트와 이 턴에만 걸렸고, 임대의 위임장에 있을 때만. 일이 적힌 턴의 카드(`auth_work_card`)는 뺀다.
+/// 카드이고, 줄이 그 요청에서 나와 이 에이전트와 이 턴에만 걸렸고, 임대의 위임장에 있을 때만. 셋째 칸은 카드를 세운 턴의 일(`auth_work_card`) — 있으면 부르는 쪽이 [`reach`] 로 본다.
 /// 기한, 위임장의 유효, 승인한 사람이 지금도 정할 수 있는지는 줄을 읽는 쪽([`super::grant_reads`])이 다른 줄과 똑같이 본다.
-const ONCE_SQL: &str = "select l.mandate_id::text, l.id::text from secret_turn_lease t \
+const ONCE_SQL: &str = "select l.mandate_id::text, l.id::text, c.auth_work_id::text from secret_turn_lease t \
        join permission_request r on r.card_message_id = t.cause_message_id and r.agent_id = t.agent_id \
         and r.channel_id = t.channel_id and r.kind = 'tool' and r.status = 'granted' \
        join mandate_line l on l.request_id = r.id and l.mandate_id = t.mandate_id and l.cap = 'tool' and l.revoked_at is null \
         and l.agent_ids = array[t.agent_id] and l.limits->>'turnCause' = t.cause_message_id::text and l.limits ? 'until' \
+       left join auth_work_card c on c.message_id = t.cause_message_id \
       where t.id = $1::uuid and t.auth_work_id is null \
-        and not exists (select 1 from auth_work_card c where c.message_id = t.cause_message_id) \
       limit 1";
 
 /// 읽는 턴.
@@ -126,6 +129,8 @@ pub struct Judged {
     pub mandate: Option<String>,
     /// 있으면 그 위임장에서 이 줄 하나만 싣는다([`ONCE_SQL`]). 이때 [`Judged::closed`] 는 `no_work` 로 남는다.
     pub only: Option<String>,
+    /// 「이번 턴만」 카드에 적힌 일이 닿지 않아 그 줄을 싣지 않은 까닭([`Closed::code`]).
+    pub card: Option<&'static str>,
     /// 닫은 까닭([`Closed::code`]). 읽지 못했으면 `error`.
     pub closed: Option<&'static str>,
     pub lease: Option<String>,
@@ -143,6 +148,8 @@ impl Judged {
             "otherThread": self.seen.other_thread,
             "mandate": self.mandate,
             "once": self.only.is_some(),
+            "blank": self.seen.blank,
+            "card": self.card,
         })
     }
 
@@ -201,15 +208,33 @@ async fn decide(
     let Some(work) = work else {
         // 출처가 안 적힌 깨움이 섞였으면 예외도 없다.
         if recorded(&j.seen.origins) {
-            let once: Option<(String, String)> = sqlx::query_as(ONCE_SQL)
+            let once: Option<(String, String, Option<String>)> = sqlx::query_as(ONCE_SQL)
                 .bind(j.lease.as_deref())
                 .fetch_optional(&mut *conn)
                 .await?;
-            if let Some((mandate, line)) = once {
-                j.mandate = Some(mandate);
-                j.only = Some(line);
+            if let Some((mandate, line, card_work)) = once {
+                let closed = match card_work {
+                    // 측정에는 이 턴의 일이 빈 채로 남긴다 — 카드의 일에서 읽은 사실은 섞지 않는다.
+                    Some(w) => reach(&mut conn, &w, t.agent, &mut Seen::default())
+                        .await?
+                        .err(),
+                    None => None,
+                };
+                match closed {
+                    None => {
+                        j.mandate = Some(mandate);
+                        j.only = Some(line);
+                    }
+                    Some(c) => j.card = Some(c.code()),
+                }
             }
         }
+        // 까닭은 측정에만 쓴다 — 읽지 못해도 판정은 그대로다.
+        j.seen.blank = sqlx::query_scalar(BLANK_SQL)
+            .bind(j.lease.as_deref())
+            .fetch_optional(&mut *conn)
+            .await
+            .unwrap_or_default();
         return Ok(Err(Closed::NoWork));
     };
     j.seen.work = Some(work.clone());

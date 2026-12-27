@@ -229,6 +229,24 @@ pub async fn turn_principal(
         .flatten())
 }
 
+/// 그 턴의 임대에 적힌 시킨 사람 — 판정과 무관하게 늘 [`TURN_PRINCIPAL_SQL`] 로 읽는다. 명령 승인을 쓰는 쪽
+/// ([`super::decide_stage::Use::Command`])이 그 칸을 보므로 「이미 허가됨」도 같은 값으로 찾는다.
+pub async fn leased_principal(
+    pool: &PgPool,
+    agent: &str,
+    cause: Option<&str>,
+    operator: Option<&str>,
+) -> sqlx::Result<Option<String>> {
+    let Some(cause) = cause else { return Ok(None) };
+    Ok(sqlx::query_scalar::<_, Option<String>>(TURN_PRINCIPAL_SQL)
+        .bind(agent)
+        .bind(cause)
+        .bind(operator)
+        .fetch_optional(pool)
+        .await?
+        .flatten())
+}
+
 /// 요청 줄($1)에 시킨 사람을 적는다(요청을 넣는 tx 안). 값은 인자로 받지 않고 그 턴의 임대에서 읽는다 — 고르는 줄은
 /// [`TURN_PRINCIPAL_SQL`] 과 같다. `$2` 에이전트 · `$3` 원인 글 · `$4` 오퍼레이터.
 const STAMP_REQUEST_SQL: &str = "update permission_request set principal_account_id = ( \

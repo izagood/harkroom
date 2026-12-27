@@ -615,6 +615,27 @@ pub fn drop_new_mandate(meta: &mut Map<String, Value>) {
     }
 }
 
+/// 위임장이 있는 도구 카드에서 [이 위임장 동안]을 선택지와 한도에서 빼고 [이번 턴만]을 추천으로 둔다 — 오래 가는 도구 허가가 실리지 않는
+/// 턴([`super::tool_work_judge::starter`])이 세운 카드다.
+pub fn only_this_turn(meta: &mut Map<String, Value>) {
+    if let Some(Value::Array(opts)) = meta.get_mut("ask").and_then(|a| a.get_mut("options")) {
+        opts.retain(|o| o.get("id").and_then(Value::as_str) != Some("approve_mandate"));
+        for o in opts.iter_mut().filter_map(Value::as_object_mut) {
+            if o.get("id").and_then(Value::as_str) == Some("approve_turn") {
+                o.insert("recommended".into(), json!(true));
+            }
+        }
+    }
+    if let Some(limits) = meta
+        .get_mut("permissionRequest")
+        .and_then(|p| p.get_mut("line"))
+        .and_then(|l| l.get_mut("limits"))
+        .and_then(Value::as_object_mut)
+    {
+        limits.remove("approve_mandate");
+    }
+}
+
 /// TS `enqueueAskPush` — golden `enqueue_ask_push` 조각 그대로.
 pub fn enqueue_ask_push_sql() -> &'static str {
     static S: OnceLock<String> = OnceLock::new();
