@@ -144,19 +144,19 @@ fn a_row_stays_until_it_is_received() {
     assert_eq!(first.usage, used(2, 0, 0, 0));
     assert_eq!(l.of("a"), used(7, 0, 0, 0));
     // 임대가 살아 있으면 받았어도 남는다.
-    l.settled(&first);
+    l.settled(&first, true, None);
     assert_eq!(l.counted().len(), 2);
     l.close("a");
     // 도는 요청이 쥐고 있으면 남고, 그 뒤에 쓴 것도 실린다.
-    l.settled(&first);
+    l.settled(&first, true, None);
     assert_eq!(l.counted().len(), 2);
     row.add(used(1, 0, 0, 0));
     drop(row);
     // 받은 값이 낡았으면 남는다.
-    l.settled(&first);
+    l.settled(&first, true, None);
     assert_eq!(l.counted()[0].usage, used(3, 0, 0, 0));
     for c in l.counted() {
-        l.settled(&c);
+        l.settled(&c, true, None);
     }
     assert!(l.counted().is_empty());
 }
@@ -178,4 +178,72 @@ fn a_full_ledger_drops_only_finished_rows() {
     // 쓴 것이 없는 줄은 임대가 끝날 때 지운다.
     l.close("new");
     assert_eq!(l.counted().len(), ROWS_MAX - 1);
+}
+
+fn to(server: &str) -> To {
+    To {
+        server: server.into(),
+        agent_id: "ag".into(),
+    }
+}
+
+#[test]
+fn what_is_left_runs_down_from_the_last_received_count() {
+    let l = Ledger::default();
+    let row = l.row("a", Some("s"));
+    row.add(used(1_000_000, 0, 0, 0));
+    assert!(!row.spent(), "상한을 모르면 멈추지 않는다");
+    l.settled(&l.counted()[0], true, None);
+    l.granted("a", "s", to("h"), Some(100));
+    assert!(!row.spent());
+    // 입력 1 · 출력 5 · 캐시 읽기 0.1 · 캐시 쓰기 1.25: 50 + 40 + 1 + 8.75 = 99.75.
+    row.add(used(50, 8, 10, 7));
+    assert!(!row.spent());
+    row.add(used(1, 0, 0, 0));
+    assert!(row.spent());
+    // 서버가 받은 값까지 셈한 새 값에서 다시 준다.
+    l.settled(&l.counted()[0], true, Some(5));
+    assert!(!row.spent());
+    row.add(used(0, 1, 0, 0));
+    assert!(row.spent());
+    // 안 받은 답은 남은 양을 풀지 않는다.
+    l.settled(&l.counted()[0], false, None);
+    assert!(row.spent());
+}
+
+#[test]
+fn only_changed_or_stopped_rows_of_that_server_are_pending() {
+    let l = Ledger::default();
+    let row = l.row("a", Some("s"));
+    row.add(used(1, 0, 0, 0));
+    l.row("plain", Some("s")).add(used(1, 0, 0, 0));
+    assert!(l.pending("h").is_empty(), "서버가 청하지 않은 임대");
+    l.granted("a", "s", to("h"), Some(10));
+    assert!(l.pending("elsewhere").is_empty());
+    let sent = l.pending("h")["ag"][0].clone();
+    assert_eq!((sent.lease_id.as_str(), sent.closed), ("a", false));
+    l.settled(&sent, true, Some(9));
+    assert!(l.pending("h").is_empty(), "바뀐 것이 없다");
+    // 다 써서 멈춘 줄은 바뀐 것이 없어도 다시 묻는다(자정이 지나면 풀린다).
+    l.settled(&sent, true, Some(0));
+    assert_eq!(l.pending("h").len(), 1);
+    // 끝난 줄은 다시 묻지 않고, 보낼 것도 없으면 지운다.
+    drop(row);
+    l.close("a");
+    l.close("plain");
+    assert!(l.pending("h").is_empty());
+    assert!(l.counted().is_empty());
+}
+
+#[test]
+fn a_row_the_server_does_not_know_is_not_sent_again() {
+    let l = Ledger::default();
+    let row = l.row("a", Some("s"));
+    row.add(used(1, 0, 0, 0));
+    l.granted("a", "s", to("h"), None);
+    l.settled(&l.counted()[0], false, None);
+    row.add(used(1, 0, 0, 0));
+    assert!(l.pending("h").is_empty());
+    // 새 줄은 새 번호로 센다.
+    assert_ne!(row.counter_id, l.row("a", Some("t")).counter_id);
 }
