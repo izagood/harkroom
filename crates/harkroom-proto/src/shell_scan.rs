@@ -146,6 +146,33 @@ fn dollar(c: &[char], i: usize, w: &mut Word, out: &mut Scan) -> usize {
             w.text.push('}');
             j + 1
         }
+        // `$'…'`·`$"…"` 는 셸이 풀어 다른 글이 된다.
+        Some('\'') => {
+            w.open = true;
+            w.text.push_str("$'");
+            let mut j = i + 2;
+            loop {
+                match c.get(j) {
+                    None => {
+                        out.broken = true;
+                        return j;
+                    }
+                    Some('\'') => return j + 1,
+                    Some('\\') => {
+                        w.text.extend(c.get(j + 1));
+                        j += 2;
+                    }
+                    Some(x) => {
+                        w.text.push(*x);
+                        j += 1;
+                    }
+                }
+            }
+        }
+        Some('"') => {
+            w.open = true;
+            i + 1
+        }
         Some(n) if is_name(*n) || "@*#?$!-".contains(*n) => {
             w.open = true;
             w.text.push('$');
