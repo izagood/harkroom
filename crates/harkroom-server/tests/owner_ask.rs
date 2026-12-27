@@ -1193,6 +1193,8 @@ async fn a_card_someone_else_answered_does_not_open_anything() {
     for answer in [
         json!({"closedAt": "2026-01-01T00:00:00Z", "closedReason": "replied", "closedBy": e.other}),
         json!({"answeredWith": "a", "answeredBy": e.other}),
+        // 답한 이를 남기기 전에 새 카드로 대체된 카드.
+        json!({"closedAt": "2026-01-01T00:00:00Z", "closedReason": "superseded", "closedBy": e.agent, "replyMessageId": e.other}),
     ] {
         let t = e.root().await;
         let mine = e.turn(&t, &e.owner, "user", "{}", "mention").await;
