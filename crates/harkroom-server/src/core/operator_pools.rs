@@ -59,7 +59,7 @@ fn rereport_due(seen: &mut HashMap<String, Instant>, operator_id: &str, now: Ins
 
 /// 연결의 hello `poolHarnesses` 를 적는다(없으면 지운다 — 옛 기기로 다시 붙었다). 표가 자라지 않게 상한을 넘으면 비운다 —
 /// 비워진 연결은 다음 hello 까지 옛 기본(claude-code)만 받는다(넓어지지 않는 쪽).
-fn remember_caps(
+pub(super) fn remember_caps(
     caps: &mut HashMap<String, Vec<&'static str>>,
     operator_id: &str,
     reported: Option<Vec<&'static str>>,

@@ -128,6 +128,8 @@ impl OperatorCore {
         );
         // CR4 — hello 의 계정 풀 이름을 실행 자격 줄로 세운다. 권한이 없으면 조용히 꺼진다.
         super::operator_pools::spawn(core.write.clone(), core.hub.clone());
+        // 보고에서 빠진 풀을 「지금 없음」으로 보면 몇 줄이 바뀌는지 세기만 한다 — 줄은 바꾸지 않는다.
+        super::pool_shadow::spawn(core.write.clone(), core.hub.clone());
         // C4 — hello·capabilities 의 「깔린 하네스」마다 기기 로그인 줄을 세운다. 권한이 없으면 조용히 꺼진다.
         super::operator_logins::spawn(core.write.clone(), core.hub.clone());
         super::operator_assign::spawn_resync(core.clone());

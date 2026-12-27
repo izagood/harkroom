@@ -139,3 +139,45 @@ async fn reported_sizes_land_on_the_owners_presence_only() {
         "accountPoolSizes": {"claude-code": {"x2side": {"accounts": 1, "usable": 1}}}}));
     assert_eq!(report(&pool, &a1, &new_pool).await.len(), 1);
 }
+
+/// 보고에서 빠진 풀을 세기만 한다 — 기기마다 제 있음 줄만 보고, 세고 나서도 줄은 그대로다.
+#[tokio::test]
+async fn the_shadow_counts_missing_pools_and_changes_nothing() {
+    use harkroom_server::core::pool_shadow::{Tally, compare, known_pools};
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let a = account(&pool, "shadow-a").await;
+    let a1 = operator(&pool, &a, "shadow-a1").await;
+    let a2 = operator(&pool, &a, "shadow-a2").await;
+    let both = frame(json!({"type": "hello",
+        "accountPools": {"claude-code": ["shadow-one", "shadow-two"]}}));
+    report(&pool, &a1, &both).await;
+    report(&pool, &a2, &both).await;
+    let snapshot = "select coalesce(string_agg(p::text, '|' order by p.credential_id, p.operator_id), '') from credential_presence p";
+    let before: String = sqlx::query_scalar(snapshot).fetch_one(&pool).await.unwrap();
+
+    let tally = |present, would_be_absent, kept_unknown| Tally {
+        present,
+        would_be_absent,
+        kept_unknown,
+    };
+    for (list, complete, want) in [
+        (
+            json!(["shadow-one"]),
+            json!(["claude-code"]),
+            tally(1, 1, 0),
+        ),
+        (json!([]), json!(["claude-code"]), tally(0, 2, 0)),
+        (json!([]), json!([]), tally(0, 0, 2)),
+    ] {
+        let f = frame(json!({"type": "account.pools",
+            "accountPools": {"claude-code": list}, "accountPoolsComplete": complete}));
+        let known = known_pools(&f, &["claude-code"]);
+        assert_eq!(compare(&pool, &a1, &known).await.unwrap(), want);
+    }
+    let after: String = sqlx::query_scalar(snapshot).fetch_one(&pool).await.unwrap();
+    assert_eq!(before, after);
+}

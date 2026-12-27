@@ -223,6 +223,7 @@ pub mod plan_graph;
 pub mod plan_hold_marks;
 pub mod plan_progress;
 pub mod plan_seats;
+pub mod pool_shadow;
 pub mod pr_status_checks;
 pub mod pr_watch_due;
 pub mod pr_watch_status;
