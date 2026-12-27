@@ -4000,7 +4000,7 @@ async fn automation_turns_carry_no_tool_lines_but_the_owners_reply_does() {
 /// 값도 같다.
 #[tokio::test]
 async fn the_asker_of_tool_grants_comes_from_the_work() {
-    use harkroom_server::core::grant_key::{stamp_request_sql, turn_principal};
+    use harkroom_server::core::grant_key::{Kind, stamp_request_sql, turn_principal};
     let Some(x) = world().await else { return };
     let (head, _, l) = x.started(&x.a, None).await;
     x.run(
@@ -4009,9 +4009,15 @@ async fn the_asker_of_tool_grants_comes_from_the_work() {
     )
     .await;
     let asker = async || {
-        let read = turn_principal(&x.pool, &x.bot.id, Some(&head), Some(&x.operator))
-            .await
-            .unwrap();
+        let read = turn_principal(
+            &x.pool,
+            Kind::Tool,
+            &x.bot.id,
+            Some(&head),
+            Some(&x.operator),
+        )
+        .await
+        .unwrap();
         let req: String = sqlx::query_scalar(
             "insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, expires_at) \
              values ($1::uuid, 'tool', 'Bash(git log:*)', 'r', $2::uuid, gen_random_uuid(), now() + interval '1 hour') returning id::text",
@@ -4021,8 +4027,11 @@ async fn the_asker_of_tool_grants_comes_from_the_work() {
         .fetch_one(&x.pool)
         .await
         .unwrap();
-        x.run(stamp_request_sql(), &[&req, &x.bot.id, &head, &x.operator])
-            .await;
+        x.run(
+            stamp_request_sql(Kind::Tool),
+            &[&req, &x.bot.id, &head, &x.operator],
+        )
+        .await;
         let wrote: Option<String> = sqlx::query_scalar(
             "with gone as (delete from permission_request where id = $1::uuid returning principal_account_id) \
              select principal_account_id::text from gone",
@@ -4043,6 +4052,228 @@ async fn the_asker_of_tool_grants_comes_from_the_work() {
     )
     .await;
     assert_eq!(asker().await, None);
+}
+
+/// push 기록(299): 일·시킨 사람·뿌리 스레드는 임대에서 읽는다. 같은 사람이 같은 스레드에서 다시 시키면 뿌리 일은 달라도 묶는 열쇠가 같고,
+/// 다른 사람이면 다르다. 넘겨받은 에이전트의 push 는 뿌리의 것이고, 일이 없는 턴은 비운 채 적는다.
+#[tokio::test]
+async fn a_push_is_tied_to_who_asked_and_the_root_thread() {
+    use harkroom_server::core::work_push::{Noted, PushBody, note};
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    const TOKEN: &str = "aw-push-token";
+    let push = async |who: &Account, lease: &str, token: &str, head: char| {
+        x.run(
+            "update secret_turn_lease set token_hash = $2 where id = $1::uuid",
+            &[lease, &harkroom_server::auth::hash_token(TOKEN)],
+        )
+        .await;
+        let b = PushBody {
+            lease_id: lease.into(),
+            token: token.into(),
+            repo: "O/R".into(),
+            branch: "feat/x".into(),
+            head_sha: head.to_string().repeat(40),
+        };
+        note(&x.pool, &who.id, &x.operator, &b).await.unwrap()
+    };
+    type Row = (Option<String>, Option<String>, Option<String>, String);
+    let row = async |lease: &str| -> Row {
+        sqlx::query_as(
+            "select root_work_id::text, requester_account_id::text, root_thread_id::text, scope from work_push where lease_id = $1::uuid",
+        )
+        .bind(lease)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap()
+    };
+    let linked = Noted::New { linked: true };
+
+    let (head, root, l) = x.started(&x.a, None).await;
+    assert_eq!(push(&x.bot, &l, "wrong", 'a').await, Noted::LeaseInvalid);
+    assert_eq!(push(&second, &l, TOKEN, 'a').await, Noted::LeaseInvalid);
+    assert_eq!(push(&x.bot, &l, TOKEN, 'a').await, linked);
+    assert_eq!(push(&x.bot, &l, TOKEN, 'a').await, Noted::Already);
+    let a = Some(x.a.0.id.clone());
+    let scope = "repo:o/r".to_owned();
+    assert_eq!(
+        row(&l).await,
+        (Some(root.clone()), a.clone(), Some(head.clone()), scope)
+    );
+
+    // 넘겨받은 에이전트 — 뿌리는 그대로다.
+    let given = x
+        .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "report")
+        .await;
+    let l2 = x.lease_of(&second, &given).await;
+    assert_eq!(push(&second, &l2, TOKEN, 'b').await, linked);
+    assert_eq!(row(&l2).await, row(&l).await);
+    x.end(&l).await;
+    assert_eq!(push(&x.bot, &l, TOKEN, 'c').await, Noted::LeaseInvalid);
+
+    // 같은 사람이 이어서 시킨 것 — 새 뿌리, 같은 열쇠. 다른 사람이면 열쇠가 다르다.
+    let (_, again, l3) = x.started(&x.a, Some(&head)).await;
+    assert_eq!(push(&x.bot, &l3, TOKEN, 'd').await, linked);
+    let r = row(&l3).await;
+    assert_ne!(again, root);
+    assert_eq!(
+        (r.0, r.1, r.2),
+        (Some(again), a.clone(), Some(head.clone()))
+    );
+    x.end(&l3).await;
+    let (_, _, l4) = x.started(&x.b, Some(&head)).await;
+    assert_eq!(push(&x.bot, &l4, TOKEN, 'e').await, linked);
+    assert_eq!(row(&l4).await.1.as_ref(), Some(&x.b.0.id));
+    x.end(&l4).await;
+
+    // 일이 없는 턴.
+    let (_, _, l5) = x.started(&x.a, None).await;
+    x.run(
+        "update secret_turn_lease set auth_work_id = null where id = $1::uuid",
+        &[&l5],
+    )
+    .await;
+    assert_eq!(
+        push(&x.bot, &l5, TOKEN, 'f').await,
+        Noted::New { linked: false }
+    );
+    let r = row(&l5).await;
+    assert_eq!((r.0, r.1, r.2), (None, None, None));
+}
+
+/// 머지를 「시킨 일」로 본 기록: 같은 사람이 같은 스레드에서 시킨 일이 올린 head 이거나 그 사람이 저장소와 PR 번호를 적었을 때만 허락이고,
+/// 포크·모르는 출처·다른 head·다른 사람의 push·없는 위임장·멈춘 일은 닫힌다. 자동화 턴은 표지로 갈린다.
+#[tokio::test]
+async fn a_merge_is_also_recorded_as_asked_work() {
+    use harkroom_server::core::merge_asked_shadow::{AskedFacts, compare};
+    let Some(x) = world().await else { return };
+    let ask = async |lease: &str, cause: &str, head_ref: Option<&str>, cross: Option<bool>| {
+        let f = AskedFacts {
+            merge: MergeFacts {
+                agent: x.bot.id.clone(),
+                channel: Some(x.ch.clone()),
+                thread: None,
+                lease: lease.into(),
+                verdict: "no_mandate_line".into(),
+                approval: false,
+                used_line: None,
+                repo: "O/R".into(),
+                pr: Some(7),
+                head: Some(HEAD.into()),
+                gh_user: None,
+            },
+            cause: Some(cause.into()),
+            head_ref: head_ref.map(str::to_owned),
+            cross_repo: cross,
+        };
+        compare(&x.pool, f).await.detail.unwrap()
+    };
+    let pushed = async |lease: &str, branch: &str, sha: &str| {
+        x.run(
+            "insert into work_push(lease_id, agent_account_id, work_id, root_work_id, requester_account_id, root_thread_id, scope, branch, head_sha) \
+             select l.id, l.agent_id, k.id, r.id, r.requester_account_id, r.thread_root_id, 'repo:o/r', $2, $3 \
+               from secret_turn_lease l join auth_work k on k.id = l.auth_work_id join auth_work r on r.id = k.root_id where l.id = $1::uuid",
+            &[lease, branch, sha],
+        )
+        .await;
+    };
+    let same = (Some("feat/x"), Some(false));
+    let old = "b".repeat(40);
+
+    // A 의 첫 일이 다른 head 를, B 의 일이 이 head 를 올렸다.
+    let (head, _, l) = x.started(&x.a, None).await;
+    let d = ask(&l, &head, same.0, same.1).await;
+    assert_eq!(
+        (&d["closed"], &d["branch"]),
+        (&json!("not_ours"), &json!("both_deny"))
+    );
+    assert_eq!(d["branchShared"], false);
+    pushed(&l, "feat/x", &old).await;
+    x.end(&l).await;
+    let (_, _, lb) = x.started(&x.b, Some(&head)).await;
+    pushed(&lb, "feat/x", HEAD).await;
+    x.end(&lb).await;
+    let (m2, r2, l2) = x.started(&x.a, Some(&head)).await;
+    let d = ask(&l2, &m2, same.0, same.1).await;
+    assert_eq!(
+        (&d["closed"], &d["pushed"], &d["pushedElsewhere"]),
+        (&json!("other_head"), &json!(false), &json!(true))
+    );
+    assert_eq!(d["branchShared"], true);
+    pushed(&l2, "feat/x", HEAD).await;
+    x.end(&l2).await;
+
+    // 이어서 시킨 새 일에서도 허락이다. 브랜치가 다르거나 포크이거나 출처를 모르면 닫는다.
+    let (m3, r3, l3) = x.started(&x.a, Some(&head)).await;
+    assert_ne!(r2, r3);
+    for (head_ref, cross, closed, pushed) in [
+        (same.0, same.1, Value::Null, json!(true)),
+        (Some("feat/y"), Some(false), json!("not_ours"), json!(false)),
+        (same.0, Some(true), json!("fork"), json!(true)),
+        (None, None, json!("source_unknown"), Value::Null),
+    ] {
+        let d = ask(&l3, &m3, head_ref, cross).await;
+        assert_eq!((&d["closed"], &d["pushed"]), (&closed, &pushed), "{d}");
+        assert_eq!(d["named"], false);
+        assert!(!d.to_string().to_lowercase().contains("o/r"), "{d}");
+    }
+    let d = ask(&l3, &m3, same.0, same.1).await;
+    assert_eq!(
+        (&d["branch"], &d["automation"]),
+        (&json!("new_only"), &json!(false))
+    );
+
+    // 위임장이 7일 쉬었거나 끝났으면 닫지만, 올린 것은 그대로 적는다. 멈춘 일도 닫는다.
+    let idle = "update mandate set last_activity_at = now() - interval '8 days', created_at = now() - interval '9 days' \
+                where root_message_id = $1::uuid and ended_at is null";
+    let active = "update mandate set last_activity_at = now() where root_message_id = $1::uuid and ended_at is null";
+    x.run(idle, &[&head]).await;
+    let d = ask(&l3, &m3, same.0, same.1).await;
+    assert_eq!(
+        (&d["closed"], &d["pushed"]),
+        (&json!("mandate_idle"), &json!(true))
+    );
+    x.run(active, &[&head]).await;
+    assert_eq!(ask(&l3, &m3, same.0, same.1).await["closed"], Value::Null);
+    x.run("update auth_work set canceled_at = now(), canceled_by_account_id = $2::uuid, canceled_via = 'turn_stop' where id = $1::uuid", &[&r3, &x.a.0.id]).await;
+    assert_eq!(ask(&l3, &m3, same.0, same.1).await["closed"], "canceled");
+    x.end(&l3).await;
+
+    // 저장소와 PR 번호를 적은 글 — 다른 사람이 적었거나, 나중에 고친 글이면 치지 않는다.
+    let (h2, _, l4) = x.started(&x.a, None).await;
+    x.end(&l4).await;
+    x.say(&x.b, Some(&h2), "@aw-bot o/r#7 merge").await;
+    let (m5, _, l5) = x.started(&x.a, Some(&h2)).await;
+    assert_eq!(
+        ask(&l5, &m5, Some("z"), Some(false)).await["closed"],
+        "not_ours"
+    );
+    let named = x.say(&x.a, Some(&h2), "@aw-bot o/r#7 merge").await;
+    let d = ask(&l5, &m5, Some("z"), Some(false)).await;
+    assert_eq!((&d["closed"], &d["named"]), (&Value::Null, &json!(true)));
+    assert_eq!(ask(&l5, &m5, Some("z"), Some(true)).await["closed"], "fork");
+    x.run(
+        "update message set edited_at = now() where id = $1::uuid",
+        &[&named],
+    )
+    .await;
+    assert_eq!(
+        ask(&l5, &m5, Some("z"), Some(false)).await["closed"],
+        "not_ours"
+    );
+
+    // 일이 없는 자동화 턴.
+    x.run("update message set meta = jsonb_build_object('automation', '{}'::jsonb) where id = $1::uuid", &[&m5]).await;
+    x.run(
+        "update secret_turn_lease set auth_work_id = null where id = $1::uuid",
+        &[&l5],
+    )
+    .await;
+    let d = ask(&l5, &m5, same.0, same.1).await;
+    assert_eq!(
+        (&d["closed"], &d["automation"]),
+        (&json!("no_work"), &json!(true))
+    );
 }
 
 /// 채널 도구 허가(`tool.allow`)를 어느 턴에 싣는지 볼 때의 도우미.
@@ -4819,4 +5050,402 @@ async fn a_pressed_turn_carries_only_the_pressers_grants() {
             x.end(&l).await;
         }
     }
+}
+
+/// 7일 머지 허가와 시킨 사람(`core::grant_key`) 도우미.
+impl World {
+    async fn set(&self, key: &str, v: &str) {
+        self.run(
+            "insert into switch_value (key, scope, value) values ($1, 'all', $2) \
+             on conflict (key, scope) do update set value = excluded.value",
+            &[key, v],
+        )
+        .await;
+        harkroom_server::core::switches::reload(&self.pool)
+            .await
+            .unwrap();
+    }
+
+    async fn keyed(&self, v: &str) {
+        let missing = harkroom_server::core::grant_key::check(&self.pool)
+            .await
+            .unwrap();
+        assert!(missing.is_empty(), "{missing:?}");
+        self.set("HARKROOM_GRANT_PRINCIPAL", v).await;
+    }
+
+    async fn staged(&self, v: &str) {
+        let missing = harkroom_server::core::decide_stage::check(&self.pool, &self.pool)
+            .await
+            .unwrap();
+        assert!(missing.is_empty(), "{missing:?}");
+        self.set("HARKROOM_DECIDE_STAGE", v).await;
+    }
+
+    /// 머지 허가를 `by` 가 준, `principal` 에게 묶인 7일 줄 하나로 바꾼다.
+    async fn only_week(&self, by: &str, principal: &str) {
+        self.run(
+            "delete from account_grant where account_id = $1::uuid",
+            &[&self.bot.id],
+        )
+        .await;
+        self.run(
+            "insert into account_grant (account_id, capability, scope, granted_by, expires_at, principal_id) \
+             values ($1::uuid, 'repo.merge', 'repo:o/r', $2::uuid, now() + interval '7 days', $3::uuid)",
+            &[&self.bot.id, by, principal],
+        )
+        .await;
+    }
+
+    /// B 가 연 스레드에서 B 가 시킨 턴 — 그 스레드에는 B 가 맡긴 위임장이 있다.
+    async fn started_by_b(&self) -> (String, String) {
+        let head = self.say(&self.b, None, "hello").await;
+        self.run(
+            "insert into mandate (owner_account_id, delegator_account_id, root_message_id, channel_id, thread_root_id) \
+             values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $3::uuid)",
+            &[&self.a.0.id, &self.b.0.id, &head, &self.ch],
+        )
+        .await;
+        let (m, _, l) = self.started(&self.b, Some(&head)).await;
+        (m, l)
+    }
+
+    /// 이 임대로 머지가 되나, PR 상태를 읽을 수 있나.
+    async fn opens(&self, lease: &str) -> (bool, bool) {
+        let merge = self.merges(&self.bot, lease).await.0 == 200;
+        let read = harkroom_server::core::pr_status_checks::check(
+            &self.pool,
+            &self.bot.id,
+            &self.operator,
+            lease,
+            "aw-lease-token",
+            "o/r",
+            7,
+        )
+        .await
+        .unwrap()
+        .is_ok();
+        (merge, read)
+    }
+
+    async fn askers(&self) -> Vec<String> {
+        sqlx::query_scalar(
+            "select principal_id::text from account_grant where account_id = $1::uuid and capability = 'repo.merge' order by 1",
+        )
+        .bind(&self.bot.id)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap()
+    }
+}
+
+/// 누른 사람은 도구 허가의 시킨 사람일 뿐이다 — 머지 허가를 읽거나 요청·카드에 적을 때는 모름이고, 누른 사람의 7일 머지 허가도 그 턴에
+/// 통하지 않는다. 같은 사람이 글로 시킨 턴은 두 갈래 모두 그 사람이다.
+#[tokio::test]
+async fn a_press_names_no_asker_for_merges() {
+    use harkroom_server::core::grant_key::{Kind, merge_asker, stamp_request_sql, turn_principal};
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    let base = x.press_base().await;
+    harkroom_server::core::merge_work_judge::enable(x.pool.clone());
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    x.keyed("on").await;
+    let a = x.a.0.id.clone();
+    x.only_week(&a, &a).await;
+    let askers = async |cause: &str| {
+        let mut got = Vec::new();
+        for (kind, name) in [(Kind::Tool, "tool"), (Kind::Merge, "merge")] {
+            let read = turn_principal(&x.pool, kind, &x.bot.id, Some(cause), Some(&x.operator))
+                .await
+                .unwrap();
+            let req: String = sqlx::query_scalar(
+                "insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, expires_at) \
+                 values ($1::uuid, $3, 'repo:o/r', 'r', $2::uuid, gen_random_uuid(), now() + interval '1 hour') returning id::text",
+            )
+            .bind(&x.bot.id)
+            .bind(&x.ch)
+            .bind(name)
+            .fetch_one(&x.pool)
+            .await
+            .unwrap();
+            x.run(
+                stamp_request_sql(kind),
+                &[&req, &x.bot.id, cause, &x.operator],
+            )
+            .await;
+            let wrote: Option<String> = sqlx::query_scalar(
+                "with gone as (delete from permission_request where id = $1::uuid returning principal_account_id) \
+                 select principal_account_id::text from gone",
+            )
+            .bind(&req)
+            .fetch_one(&x.pool)
+            .await
+            .unwrap();
+            assert_eq!(read, wrote, "{name}");
+            got.push(read);
+        }
+        got
+    };
+    let (head, _, l) = x.started(&x.a, None).await;
+    assert_eq!(askers(&head).await, [Some(a.clone()), Some(a.clone())]);
+    assert_eq!(x.opens(&l).await, (true, true));
+    x.end(&l).await;
+    for check in [false, true] {
+        let line = x.pressed(&base, &x.a, &head, check).await;
+        let l = x.lease(&line).await;
+        assert_eq!(
+            askers(&line).await,
+            [Some(a.clone()), None],
+            "check={check}"
+        );
+        assert_eq!(merge_asker(&x.pool, &l, &x.bot.id).await.unwrap(), None);
+        assert_eq!(x.opens(&l).await, (false, false), "check={check}");
+        let (card, _) = x.refused_card(&x.bot, &x.ch, &head, &line, &l).await;
+        assert_eq!(
+            x.meta(&card).await["permissionRequest"]["askerAccountId"],
+            Value::Null
+        );
+        x.end(&l).await;
+    }
+}
+
+const NOBODY: &str = "00000000-0000-0000-0000-000000000000";
+
+/// 켜면 7일 머지 허가는 적힌 사람이 시킨 일에만 통한다. 소유자가 아닌 사람이 준 것은 단계로 정하는 에이전트에서, 지금 3단계인 그 사람의
+/// 일에만 통한다.
+#[tokio::test]
+async fn a_week_of_merges_works_for_the_asker_it_names() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::merge_work_judge::enable(x.pool.clone());
+    x.keyed("on").await;
+    let (_, _, la) = x.started(&x.a, None).await;
+    let (_, lb) = x.started_by_b().await;
+    let (a, b) = (x.a.0.id.as_str(), x.b.0.id.as_str());
+    for (by, who, for_a, for_b) in [
+        (a, a, true, false),
+        (a, b, false, true),
+        (a, NOBODY, false, false),
+        (b, a, false, false),
+        (b, b, false, false),
+    ] {
+        x.only_week(by, who).await;
+        let at = format!("by {} for {who}", if by == a { "owner" } else { "user" });
+        assert_eq!(x.opens(&la).await.0, for_a, "owner's work: {at}");
+        assert_eq!(x.opens(&lb).await.0, for_b, "user's work: {at}");
+        if by == a {
+            assert_eq!(x.opens(&la).await.1, for_a, "owner's read: {at}");
+            assert_eq!(x.opens(&lb).await.1, for_b, "user's read: {at}");
+        }
+    }
+
+    x.staged("on").await;
+    for stage in ["1", "2", "3"] {
+        x.run(
+            "delete from agent_use_grant where agent_id = $1::uuid",
+            &[&x.bot.id],
+        )
+        .await;
+        x.run(
+            "insert into agent_use_grant(agent_id, subject_kind, subject_id, stage) values ($1::uuid, 'person', $2::uuid, $3::smallint)",
+            &[&x.bot.id, b, stage],
+        )
+        .await;
+        let open = stage == "3";
+        x.only_week(b, b).await;
+        assert_eq!(x.opens(&la).await, (false, false), "stage {stage}");
+        assert_eq!(x.opens(&lb).await, (open, open), "stage {stage}");
+        x.only_week(b, a).await;
+        assert_eq!(x.opens(&la).await, (false, false), "stage {stage}");
+        assert_eq!(x.opens(&lb).await, (false, false), "stage {stage}");
+        x.only_week(a, b).await;
+        assert_eq!(x.opens(&lb).await, (true, true), "stage {stage}");
+    }
+
+    // 임대에 적힌 사람이 아니라 일을 시킨 사람으로 본다. 일이 없으면 아무 줄도 맞지 않는다.
+    x.only_week(a, a).await;
+    x.run(
+        "update secret_turn_lease set principal_account_id = $2::uuid where id = $1::uuid",
+        &[&la, b],
+    )
+    .await;
+    assert_eq!(x.opens(&la).await, (true, true));
+    x.run(
+        "update secret_turn_lease set auth_work_id = null, principal_account_id = $2::uuid where id = $1::uuid",
+        &[&la, a],
+    )
+    .await;
+    assert_eq!(x.opens(&la).await, (false, false));
+}
+
+/// 꺼져 있으면 소유자가 준 7일 머지 허가는 누구에게 묶여 있든 지금처럼 소유자의 일에 통한다.
+#[tokio::test]
+async fn a_week_of_merges_is_unchanged_while_off() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::merge_work_judge::enable(x.pool.clone());
+    x.keyed("off").await;
+    let (_, _, la) = x.started(&x.a, None).await;
+    let (_, lb) = x.started_by_b().await;
+    let (a, b) = (x.a.0.id.clone(), x.b.0.id.clone());
+    x.grant(&x.bot).await;
+    assert_eq!(x.askers().await, [NOBODY]);
+    assert_eq!(x.opens(&la).await, (true, true));
+    assert_eq!(x.opens(&lb).await, (false, true));
+    for who in [&a, &b] {
+        x.only_week(&a, who).await;
+        assert_eq!(x.opens(&la).await, (true, true));
+        assert_eq!(x.opens(&lb).await, (false, true));
+    }
+    x.only_week(&b, &b).await;
+    assert!(!x.opens(&la).await.0);
+    assert!(!x.opens(&lb).await.0);
+}
+
+/// 머지 요청과 카드에 시킨 사람을 적고, 승인하면 그 사람의 줄이 선다. 다른 사람의 기다리는 카드는 대체하지도 가리키지도 않는다.
+#[tokio::test]
+async fn a_merge_card_names_its_asker_and_the_week_follows() {
+    use harkroom_server::core::decide_approve::{approve_pool, check_mandate_core};
+    use harkroom_server::core::mcp::permission_request::accept;
+    let Some(x) = world().await else { return };
+    assert!(check_mandate_core(&x.pool).await);
+    assert!(approve_pool(&x.pool).await.is_some());
+    harkroom_server::core::decide_owner_notice::set_owner_notice_core(true);
+    assert!(harkroom_server::core::decide_merge_once::check_merge_once_core(&x.pool).await);
+    x.keyed("on").await;
+    let (head, _, la) = x.started(&x.a, None).await;
+    let (mb, _, lb) = x.started(&x.b, Some(&head)).await;
+    let (a, b) = (x.a.0.id.clone(), x.b.0.id.clone());
+    let mut reqs = Vec::new();
+    for (cause, lease, who) in [(&head, &la, &a), (&mb, &lb, &b)] {
+        let (card, req) = x.refused_card(&x.bot, &x.ch, &head, cause, lease).await;
+        assert_eq!(
+            x.meta(&card).await["permissionRequest"]["askerAccountId"],
+            json!(who)
+        );
+        reqs.push(req);
+    }
+    let ask = async |cause: &str| {
+        let args = json!({ "channelId": x.ch, "threadRootId": head, "kind": "merge", "repo": "o/r", "reason": "r" });
+        let out = accept(
+            &x.pool,
+            Some(&x.st),
+            &x.bot,
+            &args,
+            (Some(cause), None, Some(&x.operator)),
+            &harkroom_server::core::permission_command::Header::Absent,
+        )
+        .await
+        .expect("no answer");
+        let v: Value = serde_json::from_str(&out).unwrap();
+        serde_json::from_str::<Value>(v["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    // 이미 기다리는 제 카드를 가리킨다.
+    assert_eq!(ask(&head).await["requestId"], json!(reqs[0]));
+    assert_eq!(ask(&mb).await["requestId"], json!(reqs[1]));
+    let mut both = vec![a.clone(), b.clone()];
+    both.sort();
+    assert_eq!(x.press(&x.bot, &reqs[1], &a, "approve").await, "granted");
+    assert_eq!(x.askers().await, [b.as_str()]);
+    assert_eq!(ask(&mb).await["alreadyGranted"], json!(true));
+    assert_eq!(ask(&head).await["requestId"], json!(reqs[0]));
+    assert_eq!(x.press(&x.bot, &reqs[0], &a, "approve").await, "granted");
+    assert_eq!(x.askers().await, both);
+    assert_eq!(ask(&head).await["alreadyGranted"], json!(true));
+}
+
+/// 옛 거절 카드의 [7일 주기]도 거절된 그 머지를 시킨 사람의 줄을 쓴다. 꺼져 있으면 적지 않는다.
+#[tokio::test]
+async fn the_week_from_a_refusal_names_the_asker_of_that_merge() {
+    use axum::extract::{Path, State};
+    use harkroom_server::auth::{Auth, RequireAccount, Via};
+    let Some(x) = world().await else { return };
+    let (head, _, la) = x.started(&x.a, None).await;
+    let (_, _, lb) = x.started(&x.b, Some(&head)).await;
+    let gone = "11111111-1111-4111-8111-111111111111".to_owned();
+    for (on, lease, want) in [
+        ("on", &la, x.a.0.id.as_str()),
+        ("on", &lb, x.b.0.id.as_str()),
+        ("on", &gone, NOBODY),
+        ("off", &lb, NOBODY),
+    ] {
+        x.keyed(on).await;
+        x.run(
+            "delete from account_grant where account_id = $1::uuid",
+            &[&x.bot.id],
+        )
+        .await;
+        let denial: String = sqlx::query_scalar(
+            "insert into merge_denial(agent_id, scope, pr_number, head_sha, channel_id, thread_root_id, lease_id, expires_at, reason) \
+             values ($1::uuid, 'repo:o/r', 7, $2, $3::uuid, $4::uuid, $5::uuid, now() + interval '1 hour', 'not_granted') returning id::text",
+        )
+        .bind(&x.bot.id)
+        .bind(HEAD)
+        .bind(&x.ch)
+        .bind(&head)
+        .bind(lease)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+        let auth = Auth {
+            account: Some(x.a.0.clone()),
+            via: Some(Via::Session),
+            ..Default::default()
+        };
+        let r = harkroom_server::core::merge_denial_grant::grant_route(
+            State(std::sync::Arc::new(x.pool.clone())),
+            RequireAccount(x.a.0.clone(), auth),
+            Path((x.bot.id.clone(), denial)),
+            axum::http::Request::post("/")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(r.status(), 200);
+        assert_eq!(x.askers().await, [want], "{on}");
+    }
+}
+
+/// 손으로 건 PR 감시도 건 사람의 허가로만 걸리고, 그 허가가 있는 동안만 소식을 받는다. 꺼져 있으면 누구의 줄이든 된다.
+#[tokio::test]
+async fn a_watch_follows_the_grant_of_who_armed_it() {
+    use harkroom_server::core::mcp::pr_watch;
+    use harkroom_server::core::pr_watch_status::{Status, report_status};
+    let Some(x) = world().await else { return };
+    harkroom_server::core::merge_work_judge::enable(x.pool.clone());
+    let (head, _, _) = x.started(&x.a, None).await;
+    let (a, b) = (x.a.0.id.clone(), x.b.0.id.clone());
+    let arm = async |number: i64| {
+        let args = json!({ "repo": "o/r", "number": number, "head": HEAD, "until": "checks",
+            "channelId": x.ch, "threadRootId": head });
+        let out = pr_watch::answer(&x.pool, &x.bot, &args, Some(&head))
+            .await
+            .expect("no answer");
+        !out.contains("not_granted")
+    };
+    let heard = async |number: i64| {
+        let id: String = sqlx::query_scalar("select id::text from pr_watch where number = $1::int")
+            .bind(number as i32)
+            .fetch_one(&x.pool)
+            .await
+            .unwrap();
+        let status = Status {
+            state: "OPEN".into(),
+            head: HEAD.into(),
+            ..Status::default()
+        };
+        report_status(&x.st, &x.bot.id, &id, &status)
+            .await
+            .unwrap()
+            .is_ok()
+    };
+    x.keyed("on").await;
+    x.only_week(&a, &b).await;
+    assert!(!arm(1).await);
+    x.only_week(&a, &a).await;
+    assert!(arm(1).await);
+    assert!(heard(1).await);
+    x.only_week(&a, &b).await;
+    assert!(!heard(1).await);
+    x.keyed("off").await;
+    assert!(heard(1).await);
+    assert!(arm(2).await);
 }

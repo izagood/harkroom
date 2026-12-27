@@ -41,7 +41,7 @@ const CHAIN_LIST_SQL: &str = "with recursive up as (\
 const WAKER_SQL: &str = "select author_id::text from message where id = $1::uuid";
 
 /// 깨운 글 `$1` 이나 임대 `$2` 의 스레드 머리가 자동화 글인가 — 그런 턴에는 일이 없거나 위임장을 세울 수 없다.
-const AUTOMATION_SQL: &str = "select exists (select 1 from message m where m.meta ? 'automation' \
+pub(crate) const AUTOMATION_SQL: &str = "select exists (select 1 from message m where m.meta ? 'automation' \
        and m.id in ($1::uuid, (select l.thread_root_id from secret_turn_lease l where l.id = $2::uuid)))";
 
 /// 판정 하나.

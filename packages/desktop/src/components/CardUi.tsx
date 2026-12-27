@@ -28,6 +28,8 @@ import { isMergeCard, mergeExpiryText, mergeOptionText, mergeReasonText } from '
 import { myPressOf } from '../lib/cardPressLine';
 import { isSendEnter } from '../lib/enterSend';
 import { useActiveStore } from '../state/communities';
+import type { DecideScopeCard } from '../lib/api';
+import { DecideWaiting, NoWeekLine, RefusedLine, useCardDecision, type CardDecision } from './useCardDecision';
 import { useLocale, useT } from '../i18n/useT';
 import {
   A2uiCardBox,
@@ -160,6 +162,16 @@ export function grantLabel(grant: A2uiGrantKind, meta: Record<string, unknown>, 
   return t(`cardUi.grant.${grant}`);
 }
 
+/** 결정 버튼이 답하는 선택지 id. 카드의 선택지로 답하지 않는 `grant_7d` 는 null. */
+function grantOptionId(grant: A2uiGrantKind, meta: Record<string, unknown>): string | null {
+  switch (grant) {
+    case 'approve': case 'reapprove': case 'decline': return permissionOptionFor(grant, meta);
+    case 'approve_once': return PERMISSION_CARD_OPTION.approveOnce;
+    case 'approve_turn': return PERMISSION_CARD_OPTION.approveTurn;
+    default: return null;
+  }
+}
+
 /**
  * 채운(주) 버튼인가 — 한 카드에 하나만. 서버가 추천한 standing 선택지([이 위임장 동안]·[위임장 만들고 더하기])가
  * 있으면 그것이고, 없으면(위임장이 끝난 스레드·CI 카드) [이번 한 번 머지]다(소유자 결정 W4 유지, 2026-12-04).
@@ -204,9 +216,9 @@ export function grantIsAnswered(grant: A2uiGrantKind, meta: Record<string, unkno
  * 버튼 묶음의 순서: 주 버튼 → 보조 → 거절(맨 끝). 같은 무리 안은 서버 순서 그대로.
  * 409 뒤 주 버튼이 바뀌어도 순서는 meta 만으로 정한다 — 방금 누른 자리에 다른 버튼이 오지 않게.
  */
-export function grantOrder(grant: A2uiGrantKind, meta: Record<string, unknown>): number {
+export function grantOrder(grant: A2uiGrantKind, meta: Record<string, unknown>, noStanding = false): number {
   if (grant === 'decline') return 2;
-  return grantIsPrimary(grant, meta) ? 0 : 1;
+  return grantIsPrimary(grant, meta, noStanding) ? 0 : 1;
 }
 
 export interface Press {
@@ -313,8 +325,8 @@ export function ownerIdOf(meta: Record<string, unknown>): string | null {
  * 공통 골격 + 등급 배지 + 고정 캡션(C1). server_grant 는 첫 줄이 warning-surface 봉인이고, 에이전트 글(agent-*)은
  * 그 **아래**다(designer Q2-3). 노란 띠·채운 버튼도 server_grant 에만.
  */
-export function CardFrame({ origin, children, agentText, agentName, ownerName, mine = false, dimmed = false, status, foot, noCaption = false, size }: {
-  origin: A2uiOrigin; children: ReactNode; agentText?: ReactNode; agentName?: string; ownerName?: string;
+export function CardFrame({ origin, children, agentText, agentName, ownerName, viewerUpTo, mine = false, dimmed = false, status, foot, noCaption = false, size }: {
+  origin: A2uiOrigin; children: ReactNode; agentText?: ReactNode; agentName?: string; ownerName?: string; viewerUpTo?: DecideScopeCard['upTo'];
   /** v11 — 에이전트 그림의 createSurface `width`·`height`. 폭은 글 칸을 넘지 않고, 높이는 고정 틀이라 넘치면 안에서 세로 스크롤. */
   size?: { width?: number; height?: number };
   /** ② 선택 카드가 지금 나를 기다린다 — 주황(state-turn) 띠. 노랑(warning)은 ③ 봉인만 갖는다(designer Q4 B1). */
@@ -335,7 +347,9 @@ export function CardFrame({ origin, children, agentText, agentName, ownerName, m
     ? t('cardUi.caption.agent', { agent: agentName ?? '?' })
     : origin === 'server_choice'
       ? t('cardUi.caption.choice')
-      : t('cardUi.caption.grant', { owner: ownerName ?? '?' });
+      : viewerUpTo === 'once' ? t('cardUi.caption.grantOnce')
+        : viewerUpTo === 'week' ? t('cardUi.caption.grantWeek')
+          : t('cardUi.caption.grant', { owner: ownerName ?? '?' });
   return (
     <div
       data-testid="card-frame"
@@ -398,6 +412,8 @@ interface Ctx {
   /** standing 결정이 409 `mandate_unavailable` 로 거절됐다 — [이번 한 번 머지]가 주 버튼이 된다. meta 가 다시 오면 풀린다. */
   mandateDown: boolean;
   markMandateDown(): void;
+  /** 이 사람이 이 카드를 어디까지 정할 수 있나. 권한 카드가 아니면 null. */
+  decide: { d: CardDecision; owner: string | null; may: (grant: A2uiGrantKind) => boolean; canAllow: boolean; noWeek: boolean } | null;
 }
 const CardCtx = createContext<Ctx | null>(null);
 
@@ -409,12 +425,21 @@ const GrantRowCtx = createContext<GrantRowSink | null>(null);
 function GrantRow({ children }: { children: ReactNode }) {
   const [fail, setFail] = useState<{ kind: PressFailure | null; code: string | null }>({ kind: null, code: null });
   const sink = useMemo<GrantRowSink>(() => ({ report: (kind, code) => setFail({ kind, code }) }), []);
+  const { decide, settled } = useCard();
+  const open = decide && !settled ? decide : null;
+  const card = open?.d.card ?? null;
+  // 거절된 까닭을 다시 읽어 말하는 동안에는 「부를 수 있는 사람만」을 같이 적지 않는다.
+  const told = fail.code === 'forbidden' && !!open && (open.d.locked || !!open.d.refused);
+  const waiting = !!open && (open.d.hold !== null || (!!card && !open.canAllow && !open.may('decline')));
   return (
     <GrantRowCtx.Provider value={sink}>
       <div data-testid="card-grant-row" className="flex flex-wrap items-start gap-2">
         {children}
-        {fail.kind && <div data-testid="card-grant-reason" className="basis-full"><PressError kind={fail.kind} code={fail.code} /></div>}
-        <GrantHints />
+        {waiting && <div className="basis-full"><DecideWaiting d={open.d} owner={open.owner} /></div>}
+        {card && !waiting && open?.noWeek && <NoWeekLine card={card} owner={open.owner} left={open.canAllow} className="basis-full" />}
+        {open?.d.refused && <div className="basis-full"><RefusedLine d={open.d} /></div>}
+        {fail.kind && !told && <div data-testid="card-grant-reason" className="basis-full"><PressError kind={fail.kind} code={fail.code} /></div>}
+        {!(open && (waiting || (card && !open.canAllow))) && <GrantHints />}
       </div>
     </GrantRowCtx.Provider>
   );
@@ -555,7 +580,7 @@ function Node({ id }: { id: string }) {
               ? <StatBlock key={g.stats.join('|')} nodes={g.stats.map((id) => ({ id, node: ctx.byId.get(id)! }))} />
               // 결정 버튼(승인·거절 …)은 한 가로 줄(designer Q4-e).
               : <GrantRow key={g.grants.join('|')}>
-                  {sortGrants(g.grants, ctx.byId, ctx.message.meta).map((c) => <Node key={c} id={c} />)}
+                  {sortGrants(g.grants, ctx.byId, ctx.message.meta, ctx.decide?.noWeek).map((c) => <Node key={c} id={c} />)}
                 </GrantRow>))}
         </div>
         </InRowCell.Provider>
@@ -906,7 +931,10 @@ export function GrantButton({ node }: { node: A2uiComponent }) {
   const ctx = useCard();
   const row = useContext(GrantRowCtx);
   const standing = node.grant === 'approve' || node.grant === 'reapprove';
-  const { press, busy, failed, code } = usePress(undefined, (c) => { if (standing && c === 'mandate_unavailable') ctx.markMandateDown(); });
+  const { press, busy, failed, code } = usePress(undefined, (c) => {
+    if (standing && c === 'mandate_unavailable') ctx.markMandateDown();
+    if (c === 'forbidden') void ctx.decide?.d.onForbidden();
+  });
   // 줄 안의 버튼은 까닭을 줄 아래 전체 폭으로 올린다. 마지막에 누른 버튼의 결과가 그 줄을 정한다(누르면 지워진다).
   useEffect(() => {
     if (!row) return;
@@ -915,14 +943,15 @@ export function GrantButton({ node }: { node: A2uiComponent }) {
   }, [row, busy, failed, code]);
   // B2: 결정 종류가 이 글의 meta 와 맞지 않으면 버튼 없음.
   if (!grantMatchesMeta(node.grant, ctx.message.meta)) return null;
-  const primary = grantIsPrimary(node.grant, ctx.message.meta, ctx.mandateDown);
+  if (ctx.decide && !ctx.settled && !ctx.decide.may(node.grant)) return null;
+  const primary = grantIsPrimary(node.grant, ctx.message.meta, ctx.mandateDown || !!ctx.decide?.noWeek);
   // 닫힌 카드: 고른 버튼에 ✓(상태 줄만이 아니라 버튼에서도 무엇을 골랐는지 보이게).
   const chosen = ctx.settled && grantIsAnswered(node.grant, ctx.message.meta);
   return (
     <div>
-      <button type="button" data-testid="card-grant" data-grant={node.grant} data-primary={primary ? 'true' : undefined} data-chosen={chosen ? 'true' : undefined} disabled={busy || ctx.settled}
+      <button type="button" data-testid="card-grant" data-grant={node.grant} data-primary={primary ? 'true' : undefined} data-chosen={chosen ? 'true' : undefined} disabled={busy || ctx.settled || !!ctx.decide?.d.locked}
         className={`${btnClass(ctx.origin, !primary)}${chosen ? ' disabled:opacity-100' : ''}`}
-        onClick={() => press(node)}>
+        onClick={() => { ctx.decide?.d.clearRefused(); press(node); }}>
         {chosen && <span aria-hidden="true" className="mr-1 text-success">✓</span>}
         {grantLabel(node.grant, ctx.message.meta, t)}
         {/* n5: ✓ 는 그림뿐이라 화면 읽기에는 「고름」을 글로 붙인다. */}
@@ -938,7 +967,7 @@ export function AccountSelect({ node: _node }: { node: A2uiComponent }) {
   const ctx = useCard();
   const d = readPermissionOnce(ctx.message.meta);
   const [logins, setLogins] = useState<string[] | 'loading' | 'error' | null>(null);
-  if (!d) return null;
+  if (!d || (ctx.decide && !ctx.settled && !ctx.decide.may('approve_once'))) return null;
   // B3: 계정 목록은 누를 때만 묻는다. 서버가 고른 값을 다시 판정한다.
   const load = () => {
     setLogins('loading');
@@ -964,6 +993,27 @@ export function AccountSelect({ node: _node }: { node: A2uiComponent }) {
       {logins.map((l) => <option key={l} value={l}>{l}</option>)}
     </select>
   );
+}
+
+/** 열린 권한 카드(③)에서 이 사람이 누를 수 있는 결정 버튼. 서버가 그 값을 주지 않으면 전처럼 모두 그린다. */
+function useGrantDecision(message: MessageRow, origin: A2uiOrigin): Ctx['decide'] {
+  const { meta } = message;
+  const myId = useActiveStore((s) => s.me?.id ?? null);
+  const ownerId = ownerIdOf(meta);
+  const owner = useActiveStore((s) => (ownerId ? s.accounts[ownerId]?.handle ?? null : null));
+  const ask = readAskMeta(meta);
+  const pr = origin === 'server_grant' ? meta.permissionRequest as Record<string, unknown> | undefined : undefined;
+  const open = !!ask && ask.answeredWith == null && ask.closedAt == null;
+  const str = (v: unknown) => (typeof v === 'string' ? v : null);
+  const approvals = [...(ask?.options.map((o) => o.id).filter((id) => id !== PERMISSION_CARD_OPTION.deny) ?? []), ...(grantMatchesMeta('approve_once', meta) ? ['approve_once'] : [])];
+  const d = useCardDecision({
+    agentId: open ? str(pr?.agentId) : null, channelId: str(pr?.channelId) ?? message.channelId, requestId: open ? str(pr?.requestId) : null,
+    rev: meta, isOwner: !!ownerId && ownerId === myId, owner, approvals,
+  });
+  if (!pr || !open) return null;
+  const may = (grant: A2uiGrantKind) => { const id = grantOptionId(grant, meta); return id === null || d.may(id); };
+  const standing = permissionOptionFor('approve', meta);
+  return { d, owner, may, canAllow: approvals.some(d.may), noWeek: !!d.card && standing !== null && !d.may(standing) };
 }
 
 /**
@@ -1007,6 +1057,7 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
       : null),
     [verdict, origin, data],
   );
+  const decide = useGrantDecision(message, origin);
   if (!verdict.ok) return <>{fallback}</>;
   const root = verdict.byId.get(A2UI_ROOT_ID);
   // B9: 뿌리 Column 의 agent-* Text 는 봉인 머리 밖으로 뺀다.
@@ -1036,6 +1087,7 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
     folded: false,
     mandateDown,
     markMandateDown: () => setMandateDownFor(message.meta),
+    decide,
   };
   const pressed = pressKey
     ? { label: pressKey.slice(pressKey.indexOf('\u0000') + 1), at: new Date(pressKey.slice(0, pressKey.indexOf('\u0000'))) }
@@ -1072,7 +1124,7 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
     <CardCtx.Provider value={ctx}>
       <A2uiData.Provider value={dataCtx}>
       <A2uiAuthor.Provider value={message.authorId}>
-      <CardFrame origin={origin} size={origin === 'agent' ? surfaceSizeOf(ui) : undefined} mine={mine} status={status} foot={foot} noCaption={origin === 'agent' && !pressable} agentName={nameOf(accounts, message.authorId)} ownerName={ownerId ? nameOf(accounts, ownerId) : undefined} agentText={agentIds.length > 0 ? agentIds.map((id) => <Node key={id} id={id} />) : undefined}>
+      <CardFrame origin={origin} size={origin === 'agent' ? surfaceSizeOf(ui) : undefined} mine={mine} status={status} foot={foot} noCaption={origin === 'agent' && !pressable} agentName={nameOf(accounts, message.authorId)} ownerName={ownerId ? nameOf(accounts, ownerId) : undefined} viewerUpTo={!settled && decide?.canAllow ? decide.d.card?.upTo : undefined} agentText={agentIds.length > 0 ? agentIds.map((id) => <Node key={id} id={id} />) : undefined}>
         {/* 멈춤 카드(`meta.loopStall`) — 까닭 한 줄과 목적 글 링크. 서버 트리에는 없는 줄이라 같은 글의 meta·본문에서 그린다(옛 AskCard 와 같은 줄). */}
         {origin === 'server_choice' && ask?.closedReason !== 'superseded' && <LoopStallWhy message={message} className="mb-1.5" />}
         {origin === 'server_choice' && <LoopStallGoal message={message} className="mb-1.5" />}
@@ -1110,10 +1162,10 @@ function groupGrants(children: string[], byId: Map<string, A2uiComponent>): (str
 }
 
 /** 이어진 GrantButton 묶음을 주 버튼 → 보조 → 거절 순으로(시안 v1). 같은 무리 안은 서버 순서 그대로(안정 정렬). */
-function sortGrants(ids: string[], byId: Map<string, A2uiComponent>, meta: Record<string, unknown>): string[] {
+function sortGrants(ids: string[], byId: Map<string, A2uiComponent>, meta: Record<string, unknown>, noStanding = false): string[] {
   const rank = (id: string) => {
     const g = byId.get(id)?.grant;
-    return grantMatchesMeta(g, meta) ? grantOrder(g, meta) : 1;
+    return grantMatchesMeta(g, meta) ? grantOrder(g, meta, noStanding) : 1;
   };
   return ids.map((id, i) => ({ id, i, r: rank(id) })).sort((a, b) => a.r - b.r || a.i - b.i).map((x) => x.id);
 }

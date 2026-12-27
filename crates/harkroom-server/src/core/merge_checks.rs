@@ -896,18 +896,17 @@ async fn report_failed(
             super::channels::frag("repo_grant_for")
         )
     });
-    let grant_by: Option<Option<String>> = sqlx::query_scalar(super::decide_stage::pick(
-        agent,
-        grant_sql,
-        super::decide_stage::Use::OwnerOnly,
-    ))
-    .bind(agent)
-    .bind(vec![scope.clone(), format!("repo:{owner}/*")])
-    .bind(&scope)
-    .bind(None::<String>)
-    .bind("repo.merge")
-    .fetch_optional(w)
-    .await?;
+    let keyed = super::grant_key::on(agent);
+    let mut q = sqlx::query_scalar(super::grant_key::merge_read(agent, grant_sql, keyed))
+        .bind(agent)
+        .bind(vec![scope.clone(), format!("repo:{owner}/*")])
+        .bind(&scope)
+        .bind(None::<String>)
+        .bind("repo.merge");
+    if keyed {
+        q = q.bind(super::grant_key::merge_asker(w, &lease_id, agent).await?);
+    }
+    let grant_by: Option<Option<String>> = q.fetch_optional(w).await?;
     let used: Option<(String, String, bool, Vec<String>)> = sqlx::query_as(USED_APPROVAL_SQL)
         .bind(&lease_id)
         .bind(&scope)
@@ -2053,7 +2052,7 @@ async fn record_shadow(
         }
     });
     // 일에 묶은 위임장으로 본 판정과도 견준다 — 같은 꼴(요청 밖, 읽기만, 판정은 그대로).
-    super::auth_work_shadow::merge_shadow(|| {
+    let facts = || {
         let a = merge_action(o);
         super::auth_work_shadow::MergeFacts {
             agent: agent.to_string(),
@@ -2068,6 +2067,14 @@ async fn record_shadow(
             head: a.head.map(str::to_string),
             gh_user: a.gh_user.map(str::to_string),
         }
+    };
+    super::auth_work_shadow::merge_shadow(facts);
+    // 머지를 「시킨 일」로 본 판정과도 견준다 — 같은 꼴(요청 밖, 읽기만, 판정은 그대로).
+    super::merge_asked_shadow::note(|| super::merge_asked_shadow::AskedFacts {
+        merge: facts(),
+        cause: lease.cause_message_id.clone(),
+        head_ref: o.get("headRef").and_then(Value::as_str).map(str::to_string),
+        cross_repo: o.get("crossRepo").and_then(Value::as_bool),
     });
     // 위임장 강제는 언제나 켬(옛 스위치 `HARKROOM_MANDATE_ENFORCE` 는 걷었다) — 강제 판정의 그림자 기록만 남긴다.
     let origin = shadow_origin(pool, lease)
@@ -2337,18 +2344,17 @@ async fn checks_allow(
         .split_once('/')
         .map_or("", |(o, _)| o);
     type GrantRow = (Option<String>, String, Option<String>, Option<bool>);
-    let grant: Option<GrantRow> = sqlx::query_as(super::decide_stage::pick(
-        agent,
-        grant_sql,
-        super::decide_stage::Use::OwnerOnly,
-    ))
-    .bind(agent)
-    .bind(vec![scope.clone(), format!("repo:{owner}/*")])
-    .bind(&scope)
-    .bind(channel)
-    .bind("repo.merge")
-    .fetch_optional(pool)
-    .await?;
+    let keyed = super::grant_key::on(agent);
+    let mut q = sqlx::query_as(super::grant_key::merge_read(agent, grant_sql, keyed))
+        .bind(agent)
+        .bind(vec![scope.clone(), format!("repo:{owner}/*")])
+        .bind(&scope)
+        .bind(channel)
+        .bind("repo.merge");
+    if keyed {
+        q = q.bind(super::grant_key::merge_asker(pool, &lease.id, agent).await?);
+    }
+    let grant: Option<GrantRow> = q.fetch_optional(pool).await?;
     let no_grant = grant.is_none();
     let Some((Some(granted_by), grant_scope, granted_at, allow_agent)) = grant else {
         if card && no_grant {

@@ -137,7 +137,7 @@ impl Env {
         .await;
         exec(
             &self.pool,
-            grant_key::stamp_request_sql(),
+            grant_key::stamp_request_sql(grant_key::Kind::Tool),
             &[&req, &self.agent, &cause, &self.op],
         )
         .await
@@ -710,7 +710,7 @@ async fn pending_request_is_split_by_principal() {
         .await;
         exec(
             &e.pool,
-            grant_key::stamp_request_sql(),
+            grant_key::stamp_request_sql(grant_key::Kind::Tool),
             &[&req, &e.agent, &cause, &e.op],
         )
         .await
@@ -1001,4 +1001,102 @@ async fn command_card_turn_and_week() {
     .await;
     assert!(!hit(&other).await);
     assert!(hit(&card).await);
+}
+
+/// 설정 화면에서 준 머지 허가: 켜면 준 사람의 줄, 끄면 시킨 사람 없는 줄이고 남은 줄의 기한도 넘지 않는다. 소유자가 아닌 승인은 살아 있는
+/// 다른 줄이 있으면 쓰지 않는다. 같은 저장소가 여러 줄이어도 목록에는 한 번 나온다.
+#[tokio::test]
+async fn merge_grants_from_settings_and_leftover_rows() {
+    let Some(e) = env().await else { return };
+    e.ready().await;
+    const REPO: &str = "repo:acme/x";
+    let rows = async || -> Vec<(String, String, bool)> {
+        sqlx::query_as(
+            "select principal_id::text, granted_by::text, expires_at > now() + interval '3 days' from account_grant \
+              where account_id = $1::uuid and capability = 'repo.merge' order by granted_at",
+        )
+        .bind(&e.agent)
+        .fetch_all(&e.pool)
+        .await
+        .unwrap()
+    };
+    let give = Arc::new(AccountGrantGiveState {
+        write: e.pool.clone(),
+        trust: Arc::new(TrustProxy::None),
+    });
+    let put = async |days: &'static str| {
+        let until = one(
+            &e.pool,
+            "select to_char((now() + $1::interval) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\".000Z\"')",
+            &[days],
+        )
+        .await;
+        let body = json!({ "capability": "repo.merge", "scope": REPO, "expiresAt": until });
+        let r = put_grants(
+            State(give.clone()),
+            e.as_alice(),
+            Path(e.agent.clone()),
+            ConnectInfo("127.0.0.1:9".parse().unwrap()),
+            axum::http::Request::put("/")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(r.status(), 200);
+    };
+    e.switch("on").await;
+    put("7 days").await;
+    assert_eq!(rows().await, [(e.alice.clone(), e.alice.clone(), true)]);
+
+    e.switch("off").await;
+    // 켰을 때의 줄이 살아 있으면 소유자가 아닌 승인은 새 줄을 더하지 않는다.
+    let by_user = async || -> Option<i32> {
+        sqlx::query_scalar(UPSERT_MERGE_GRANT_BY_USER)
+            .bind(&e.agent)
+            .bind(REPO)
+            .bind(&e.bob)
+            .bind("2999-01-01T00:00:00Z")
+            .bind(one(&e.pool, "select now()::text", &[]).await)
+            .fetch_optional(&e.pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(by_user().await, None);
+    put("2 days").await;
+    assert_eq!(
+        rows().await,
+        [
+            (e.alice.clone(), e.alice.clone(), false),
+            (grant_key::UNSET.to_owned(), e.alice.clone(), false),
+        ]
+    );
+    let me = account(&e.agent, "agent");
+    let auth = Auth {
+        account: Some(me.clone()),
+        operator: Some(Operator {
+            id: e.op.clone(),
+            owner_account_id: e.alice.clone(),
+            name: "gk-op".into(),
+        }),
+        ..Default::default()
+    };
+    let listed = json_of(
+        harkroom_server::core::agent_grants_read::merge_grants(
+            State(Arc::new(e.pool.clone())),
+            RequireAccount(me, auth),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(listed["repos"], json!(["acme/x"]));
+
+    exec(
+        &e.pool,
+        "update account_grant set expires_at = now() - interval '1 day' where account_id = $1::uuid",
+        &[&e.agent],
+    )
+    .await
+    .unwrap();
+    assert_eq!(by_user().await, Some(1));
 }

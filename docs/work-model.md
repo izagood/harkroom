@@ -99,6 +99,10 @@ head 만의 1회 승인은 따로 남는다. 판정과 줄 쓰기는 위임장�
 뿌리·사슬·쓴 줄(`lineNamed` 가 거짓이면 모두가 쓰는 줄)·턴을 깨운 글과 글쓴이·턴이 선 뒤 다른 사람의 글이 왔는지(`othersSpoke`)·닫은 까닭(`closed`)이 남는다.
 되돌리려면 `main.rs` 의 `enable_merge_work` 부름을 뺀 판을 올린다.
 
+7일 머지 허가를 시킨 사람별로 가르면(`HARKROOM_GRANT_PRINCIPAL`, 기본 꺼짐) 위임장의 상시 줄은 그 일을 시킨 사람에게 묶인 허가에서만 펼친다. 시킨 사람은
+같은 일에서 읽는다. 준 사람은 소유자이거나, 단계로 정하는 에이전트(`HARKROOM_DECIDE_STAGE`)면 지금 3단계인 그 시킨 사람 자신이다. PR 상태 읽기·검토
+기록·PR 감시·머지 보고의 준 사람도 같은 줄로 본다. 켜기 전에 준 허가에는 시킨 사람이 없어 맞지 않는다 — 다시 주거나 먼저 옮겨 적는다.
+
 **턴에 싣는 위임장 도구 줄**도 같은 길로 찾을 수 있다(`core/tool_work_judge.rs`). **아직 켜는 곳이 없어** 지금은 임대의 위임장을 그대로 본다. 켜면 턴의 일에서
 뿌리로 올라가 찾은 위임장의 줄만 싣고, 판정이 닫히거나 읽지 못하면 줄은 0개다. 머지와 달리 위임장과 턴의 채널이 같아야 한다. 줄은 턴을 띄우기 전에 한 번
 실려 나가므로 거둔 허락은 다음 턴부터 빠진다. 7일 도구 허가를 시킨 사람별로 가를 때(`HARKROOM_GRANT_PRINCIPAL`)의 시킨 사람도 켜면 그 일에서 읽는다. 읽을
@@ -121,6 +125,17 @@ head 만의 1회 승인은 따로 남는다. 판정과 줄 쓰기는 위임장�
   `quota_wait`(한도 대기)는 의도한 빈칸이다.
 - 판정을 가르지 않고 따로 세는 사실: `indirectAnswer`·`mirrorAnswer`(일괄·글·거울 답), `othersSpoke`(턴이 선 뒤 다른 사람의 글이 옴),
   `news`(담당의 소식으로 깬 턴), `olderWatch`(취소된 일보다 먼저 걸린 감시). 앞의 둘은 그 턴을 바로 깨운 답만 본다.
+
+**머지를 「시킨 일」로 본 판정의 기록**(`core/merge_asked_shadow.rs`). 머지 판정이 답할 때마다 요청 밖에서 읽어 측정 `merge.asked_shadow` 에 남긴다. 실제 판정과
+응답은 그대로다. 일·멈춤·시킨 사람·소유자·살아 있는 위임장은 지금 판정과 같은 함수로 보고, 위임장의 머지 줄 대신 `pushed`(같은 사람이 같은 뿌리 스레드에서 시킨
+일이 그 브랜치에 이 head 를 올렸다) 또는 `named`(시킨 사람이 그 스레드에서 일을 시킨 글에 `owner/name#N` 이나 PR 주소를 적었다)가 있으면 허락으로 센다.
+
+- `detail.branch`: `both_allow`·`both_deny`·`new_only`·`old_only` 는 위와 같고, 1회 승인으로 지난 머지는 `card_spared`(새 판정이면 카드가 없었다)·
+  `card_kept`(그래도 물었다)로 가른다. `error` 는 읽지 못한 것이다.
+- `detail.closed` 는 새 판정이 닫은 까닭이다. 이 판정만의 까닭은 `fork`·`source_unknown`(오퍼레이터가 PR 의 출처를 싣지 않음)·`other_head`(그 브랜치에 다른
+  head 만 올림)·`not_ours`(둘 다 없음)·`no_mandate`·`mandate_idle` 이다. 닫혔어도 `pushed`·`named` 는 읽은 만큼 적는다.
+- `detail.automation` 이 참이면 자동화가 시작한 턴이다. `pushedElsewhere` 는 같은 head 를 다른 묶음의 일도 올렸다고 적힌 것이고,
+  `branchShared` 는 head 와 상관없이 그 브랜치에 다른 묶음의 기록이 있는 것이다.
 
 **멈춤과 취소의 견줌.** 측정 `auth_work.cancel_unmarked` 가 0건이어도 모든 멈춤이 적혔다는 뜻은 아니다. `crates/harkroom-server/scripts/auth-work-stops.sql`
 에 기간을 넣어 감사 줄 `agent.turn.canceled` 를 하나씩 견준다. `missing`·`unknown_mode` 가 0이고 `unmarked:not_owner` 밖의 `unmarked:*` 를 하나씩
@@ -277,8 +292,8 @@ head 만의 1회 승인은 따로 남는다. 판정과 줄 쓰기는 위임장�
   오퍼레이터의 풀 기본값 스위치(`HARKROOM_POOL_DEFAULT`, §2 표)를 켜면 `runnerPool` 을 안 적은 에이전트도 풀 러너다.
   그때 상주로 남길 에이전트에는 `runnerPool: false` 를 적는다 — 앱에서 에이전트 설정을 저장해도 이 칸은 남는다.
   서버가 「추가 기기」로 표시해 내려보낸 배정은 로컬에 `false` 를 적었어도 풀로 돈다(아래 실행 허용 표).
-- **동시 턴 상한** — 한 오퍼레이터의 모든 러너를 합친 수다. 언제나 그 기기의 메모리와 디스크로
-  계산하고(`turn_slots.rs`·`device_capacity.rs`), 숫자로 덮는 설정은 없다. 오퍼레이터는 이 값과 쓰는 칸 수를 주기적으로 서버에 알린다.
+- **동시 턴 상한** — 한 오퍼레이터의 모든 러너를 합친 수다. 언제나 그 기기의 메모리·디스크·CPU·스왑으로
+  계산하고(`turn_slots.rs`·`device_capacity.rs`·`device_pressure.rs`), 숫자로 덮는 설정은 없다. 오퍼레이터는 이 값과 쓰는 칸 수를 주기적으로 서버에 알린다.
 
 **한 에이전트를 여러 기기에서** 돌리는 길은 실행 허용 표다(`core/device_allow.rs`). 배정된 기기 외에 「추가로 돌릴
 기기」를 허용 표에 더하면 그 기기의 오퍼레이터도 그 에이전트를 돌릴 수 있다.

@@ -700,9 +700,9 @@ class ApiClient {
   ///
   /// **답은 원본을 고치지 않는다** — 고른 결과가 `meta.ask.answeredWith/By/At` 로
   /// 덧붙고 본문과 `editedAt` 은 그대로다. 사람이 글을 고친 것이 아니기 때문이다.
-  /// 이 채널에서 이 에이전트의 권한 카드를 내가 정할 수 있나(서버 0.4.315~, P1). 화면은 판정하지 않고 이 값으로 버튼을 그린다.
-  Future<DecideCheck> decideCheck(String agentId, String channelId) async =>
-      DecideCheck.fromJson(_obj(await _send('GET', '/agents/$agentId/decide-check?channelId=${Uri.encodeQueryComponent(channelId)}')));
+  /// 이 채널에서 이 에이전트의 권한 카드를 내가 정할 수 있나(서버 0.4.315~, P1). [requestId] 를 주면 그 카드의 `card` 도 받는다. 화면은 판정하지 않고 이 값으로 버튼을 그린다.
+  Future<DecideCheck> decideCheck(String agentId, String channelId, {String? requestId}) async =>
+      DecideCheck.fromJson(_obj(await _send('GET', '/agents/$agentId/decide-check?channelId=${Uri.encodeQueryComponent(channelId)}${requestId == null ? '' : '&requestId=${Uri.encodeQueryComponent(requestId)}'}')));
 
   /// 이 머지 카드가 어느 일에 더하는지(서버 0.5.641~). 서버가 표지를 단 카드에서만 묻는다.
   Future<CardWork> cardWork(String agentId, String requestId) async =>

@@ -8,31 +8,41 @@
 //! - relay 가 끊기거나 **다시 붙으면** 그 러너의 자리를 전부 돌려받는다(`release_runner`, security #1127 L1).
 //! - 자리는 relay 소켓에서만 잡고 놓는다. 다른 소켓이면 403 이고 서버로도 넘기지 않는다(security #1127 L2).
 //! - 상한은 언제나 기기 메모리·디스크 여유로 계산한다([`crate::device_capacity`]) — 숫자로 덮는 설정은 없다.
-//! - 계산한 상한은 기동 때 한 번 잡고, **새 자리를 줄 때마다 다시 잰다**([`PROBE_EVERY_MS`] 안에서는 앞 값을 쓴다).
-//!   가용 메모리·디스크가 줄면 새 턴이 인박스에서 기다리고, 도는 턴은 건드리지 않는다.
+//! - 기동 때 한 번, 그 뒤로는 [`PROBE_EVERY_MS`] 마다 다시 재서 **「더 받을 수」**를 정하고, 턴을 받을 때마다 하나씩 깎는다.
+//!   그 사이 턴이 끝나도 되돌리지 않는다 — 압박 중에 끝난 자리를 바로 다시 채우지 않게. 도는 턴은 건드리지 않는다.
+//! - CPU·스왑 압박([`crate::device_pressure`])은 [`TurnSlots::tick`] 이 10초마다 받는다. 아무도 자리를 묻지 않아도 그때 상한을
+//!   고친다 — 풀 러너는 상한을 보고 뜨므로, 낮아진 상한이 굳으면 다시 물을 러너가 없다.
+//! - CPU 만 찼고 하크룸이 제 몫을 다 쓰지 않았으면 천천히 받는다: 새로 받은 턴이 [`SLOW_PERSON_MS`](사람이 부른 턴)·
+//!   [`SLOW_AGENT_MS`](그 밖) 동안 없을 때 하나.
 //! - 계산하는 상한은 **기기 합계**로 센다(S3) — 한 기기의 오퍼레이터들(커뮤니티마다 하나)이 공용 장부
-//!   ([`crate::turn_slot_ledger`])에 각자 쥔 칸 수와 잰 상한을 적고, 판정은 장부 잠금 안에서 합계로 한다.
-//!   [`PROBE_EVERY_MS`] 안의 「앞서 잰 상한」도 기기에서 가장 최근에 잰 것을 같이 쓴다. 장부를 못 쓰면 자기 턴만 센다.
+//!   ([`crate::turn_slot_ledger`])에 각자 쥔 칸 수와 「더 받을 수」를 적고, 판정은 장부 잠금 안에서 합계로 한다.
+//!   저마다 직접 재고, 남의 값은 내 값보다 낮을 때만 쓴다. 장부를 못 쓰면 자기 턴만 센다.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::device_capacity::{Capacity, WaitReason, decide, describe, measure, wait_reasons};
-use crate::turn_slot_ledger::{LEDGER_FILE, Ledger, Row, SHARED_ENV, shared_enabled};
+use crate::device_capacity::{Bound, Capacity, Rooms, WaitReason, decide, describe, measure};
+use crate::device_pressure::{Pressure, own_share_left, rooms};
+use crate::turn_slot_ledger::{LEDGER_FILE, Ledger, Others, Row, SHARED_ENV, shared_enabled};
 
 use harkroom_proto::p1::{RunnerLinkKind, RunnerLinkRequest, RunnerLinkResponse};
 use serde_json::{Value, json};
 
 pub const TURN_SLOTS_PATH: &str = "/agent/turn-slots";
 pub const TURN_SLOTS_RELEASE_PATH: &str = "/agent/turn-slots/release";
-/// 계산한 상한을 다시 재는 간격. 이 안에서는 앞서 잰 상한을 그대로 쓴다 — 한꺼번에 몰린 요청이 같은 「가용 메모리」를
+/// 다시 재는 간격. 이 안에서는 앞서 잰 여유를 나눠 쓴다 — 한꺼번에 몰린 요청이 같은 「가용 메모리」를
 /// 저마다 보고 전부 들어오는 것을 막는다(방금 받은 턴은 아직 메모리를 쓰지 않았다).
 pub const PROBE_EVERY_MS: u64 = 10_000;
 const LIMIT_LOG_EVERY_MS: u64 = 60_000;
 /// 러너가 보내는 키(스레드 키) 길이 상한. 비교에만 쓰고 어디에도 찍지 않는다.
 const KEY_MAX: usize = 512;
 const FULL_LOG_EVERY_MS: u64 = 60_000;
+/// CPU 만 찼을 때, 새로 받은 턴이 이만큼 없으면 하나 받는다 — 사람이 부른 턴과 그 밖(러너가 `keepFree` 를 싣는 턴).
+pub const SLOW_PERSON_MS: u64 = 60_000;
+pub const SLOW_AGENT_MS: u64 = 120_000;
+/// 이보다 오래된 CPU·스왑 값은 쓰지 않는다 — 재는 스레드가 멎었으면 못 읽은 것과 같다.
+const PRESSURE_FRESH_MS: u64 = 60_000;
 
 /// 자리를 못 받은 턴을 「기다리는 중」으로 치는 시간. 러너는 약 5초마다 다시 묻는다 — 이만큼 묻지 않으면 그만둔 것이다.
 pub const WAIT_FRESH_MS: u64 = 30_000;
@@ -41,17 +51,111 @@ const WAITING_MAX: usize = 1024;
 
 type Probe = Box<dyn Fn() -> Capacity + Send + Sync>;
 
+/// 내가 직접 잰 여유.
+#[derive(Clone, Copy)]
+struct Own {
+    at: u64,
+    cap: Capacity,
+    rooms: Rooms,
+    /// 거기서 남은 「더 받을 수」 — 기기의 누구든 턴을 받으면 깎인다.
+    left: u32,
+}
+
 /// 계산하는 상한의 상태.
 struct Dynamic {
     probe: Probe,
-    probed_at: Option<u64>,
+    own: Option<Own>,
+    /// 마지막으로 받은 CPU·스왑 값과 그 시각.
+    pressure: Option<(u64, Pressure)>,
+    /// 이 오퍼레이터가 마지막으로 새 턴을 받은 시각. 받은 적이 없으면 기동한 때다.
+    admitted_at: u64,
     logged_at: u64,
     /// 기기 공용 장부(S3). 없으면 이 오퍼레이터 턴만 센다.
     ledger: Option<Ledger>,
-    /// 지금 상한을 정한 값(남이 잰 상한을 쓰면 그쪽이 잰 값) — 장부 줄에 싣고, 기다리는 이유를 여기서 낸다.
-    last_cap: Capacity,
     /// 장부를 못 써서 옛 판정으로 간 것을 마지막으로 찍은 시각.
     ledger_fail_logged_at: Option<u64>,
+}
+
+/// 지금 판정 — 로그가 적는다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    pub limit: u32,
+    /// 기기 합계.
+    pub in_use: usize,
+    /// 비어 있으면 지금 새 턴을 받을 수 있다.
+    pub why: Vec<Bound>,
+    /// CPU 만 찼고 하크룸이 제 몫을 다 쓰지 않았다 — 천천히 받는다.
+    pub slow: bool,
+}
+
+struct Verdict {
+    ok: bool,
+    /// `ok` 가 천천히 받기로 난 것이다.
+    slowly: bool,
+    /// 받지 않은 이유(받았어도 채운다).
+    status: Status,
+}
+
+/// 판정에 드는 것.
+struct Ask<'a> {
+    total: usize,
+    /// 남겨 둘 칸 — 사람이 부른 턴은 0.
+    keep_free: i64,
+    own: &'a Own,
+    /// 남이 잰 가장 적은 「더 받을 수」와 그 이유.
+    theirs: Option<(u32, &'a [Bound])>,
+    pressure: &'a Pressure,
+    /// 기기에서 새 턴을 마지막으로 받은 뒤 지난 시간(ms).
+    quiet_ms: u64,
+}
+
+fn judge(a: &Ask) -> Verdict {
+    let r = &a.own.rooms;
+    // 남의 값은 장부에서 온다 — 내가 잰 것보다 낮을 때만 쓴다.
+    let theirs = a.theirs.filter(|(room, _)| *room < a.own.left);
+    let left = theirs.map_or(a.own.left, |(room, _)| room);
+    let mut limit = r.limit(a.total, left);
+    let total = i64::try_from(a.total).unwrap_or(i64::MAX);
+    let under =
+        |limit: u32, keep: i64| total < i64::from(limit) - clamp_keep_free(keep, limit.into());
+    let mut why = match theirs {
+        Some((_, why)) if limit < r.ceiling() => why.to_vec(),
+        _ => r.bounds(a.total, left),
+    };
+    let spare = |room: Option<u32>| room.is_none_or(|n| i64::from(n) > a.keep_free);
+    let slow = why == [Bound::Cpu]
+        && r.swap != Some(0)
+        && spare(r.mem)
+        && spare(r.disk)
+        && under(r.ceiling(), a.keep_free)
+        && own_share_left(a.pressure, a.total);
+    let wait = if a.keep_free > 0 {
+        SLOW_AGENT_MS
+    } else {
+        SLOW_PERSON_MS
+    };
+    let room = under(limit, a.keep_free);
+    let slowly = !room && slow && a.quiet_ms >= wait;
+    if slowly {
+        limit = limit.max(clamp_u32(a.total).saturating_add(1));
+    }
+    if under(limit, 0) && !slowly && a.keep_free == 0 {
+        why.clear();
+    }
+    Verdict {
+        ok: room || slowly,
+        slowly,
+        status: Status {
+            limit,
+            in_use: a.total,
+            slow: slow && !room,
+            why,
+        },
+    }
+}
+
+fn clamp_u32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 pub struct TurnSlots {
@@ -92,6 +196,46 @@ fn clamp_keep_free(keep_free: i64, limit: i64) -> i64 {
     keep_free.min((limit - 1).max(0))
 }
 
+impl Own {
+    fn of(at: u64, cap: Capacity, p: &Pressure) -> Own {
+        let rooms = rooms(&cap, p);
+        Own {
+            at,
+            cap,
+            rooms,
+            left: rooms.least(),
+        }
+    }
+
+    /// 남이 턴을 받으며 장부의 내 줄에서 깎은 만큼 따라간다. 같은 때 잰 줄만 보고, 늘리지는 않는다.
+    fn spent_by_others(mut self, o: &Others) -> Own {
+        if let Some(room) = o
+            .mine
+            .as_ref()
+            .filter(|r| r.probed_at == Some(self.at))
+            .and_then(|r| r.room)
+        {
+            self.left = self.left.min(room);
+        }
+        self
+    }
+}
+
+/// 장부에 적을 내 줄(pid 는 장부가 채운다).
+fn row(own: Option<&Own>, held: usize, at: u64, limit: Option<u32>, admitted_at: u64) -> Row {
+    Row {
+        pid: 0,
+        held,
+        at,
+        probed_at: own.map(|o| o.at),
+        limit,
+        room: own.map(|o| o.left),
+        why: own.map_or_else(Vec::new, |o| o.rooms.scarcest()),
+        admitted_at: Some(admitted_at),
+        cap: own.map_or_else(Capacity::default, |o| o.cap),
+    }
+}
+
 impl TurnSlots {
     pub fn new(
         max: Option<u32>,
@@ -113,15 +257,12 @@ impl TurnSlots {
         }
     }
 
-    /// 자리를 못 받은 턴을 적는다 — 이유는 지금 상한을 정한 값에서 낸다.
-    fn note_waiting(&mut self, runner_id: &str, key: String, limit: u32) {
+    /// 자리를 못 받은 턴을 적는다 — 이유는 그 턴을 거절한 판정의 것이다.
+    fn note_waiting(&mut self, runner_id: &str, key: String, why: &[Bound]) {
         let t = (self.now)();
         self.waiting
             .retain(|_, (at, _)| t.saturating_sub(*at) < WAIT_FRESH_MS);
-        let why = match &self.dynamic {
-            Some(dy) => wait_reasons(&dy.last_cap, limit),
-            None => vec![WaitReason::Other],
-        };
+        let why = why.iter().map(|b| b.wait_reason()).collect();
         let id = (runner_id.to_string(), key);
         if self.waiting.len() < WAITING_MAX || self.waiting.contains_key(&id) {
             self.waiting.insert(id, (t, why));
@@ -172,10 +313,11 @@ impl TurnSlots {
         slots.max = Some(d.limit);
         slots.dynamic = Some(Dynamic {
             probe: Box::new(probe),
-            probed_at: Some(t),
+            own: Some(Own::of(t, cap, &Pressure::default())),
+            pressure: None,
+            admitted_at: t,
             logged_at: t,
             ledger: None,
-            last_cap: cap,
             ledger_fail_logged_at: None,
         });
         slots
@@ -187,7 +329,7 @@ impl TurnSlots {
         let Some(dy) = self.dynamic.as_mut() else {
             return;
         };
-        dy.probed_at = None;
+        dy.own = None;
         let path = ledger.path.display().to_string();
         dy.ledger = Some(ledger);
         (self.log)(&format!("동시 턴 상한: 기기 공용 장부로 센다({path})"));
@@ -196,78 +338,72 @@ impl TurnSlots {
 
     /// 내 줄을 지금 쥔 칸 수로 고친다(놓을 때). 실패해도 판정은 다음 요청이 다시 한다.
     fn sync_ledger(&mut self) {
-        let Some(dy) = self.dynamic.as_ref() else {
+        let (held, t, limit) = (self.count, (self.now)(), self.max);
+        let Some(dy) = self.dynamic.as_mut() else {
             return;
         };
         let Some(ledger) = dy.ledger.as_ref() else {
             return;
         };
-        let row = Row {
-            pid: 0,
-            held: self.count,
-            at: (self.now)(),
-            probed_at: dy.probed_at,
-            limit: self.max,
-            cap: dy.last_cap,
-        };
-        if let Ok(others) = ledger.update(|o| (Some(row), o.held())) {
+        let (own, admitted_at) = (dy.own, dy.admitted_at);
+        let r = ledger.update(|o| {
+            let own = own.map(|w| w.spent_by_others(o));
+            (
+                Some(row(own.as_ref(), held, t, limit, admitted_at)),
+                (own, o.held()),
+            )
+        });
+        if let Ok((own, others)) = r {
+            dy.own = own;
             self.others_held = others;
         }
     }
 
-    /// 장부 잠금 안에서 기기 합계로 판정하고, 받으면 내 줄을 +1 해 둔다. `(받음, 판정에 쓴 합계)`.
-    /// 장부를 못 쓰면 `None` — 부르는 쪽이 자기 턴만 세는 옛 판정으로 간다.
-    fn judge_shared(&mut self, keep_free: i64) -> Option<(bool, usize)> {
+    /// 자리를 판정한다. `keep_free` 가 있으면 새 턴 하나를 묻는 것이고, 없으면 지금 상한만 고친다.
+    /// 장부가 있으면 그 잠금 안에서 기기 합계로 하고, 못 쓰면 자기 턴만 센다. 계산하는 상한이 아니면 `None`.
+    fn evaluate(&mut self, keep_free: Option<i64>) -> Option<Verdict> {
         let t = (self.now)();
         let count = self.count;
-        let my_limit = self.max;
-        let my_probe = self
-            .dynamic
-            .as_ref()
-            .and_then(|dy| Some((dy.probed_at?, my_limit?, dy.last_cap)));
         let dy = self.dynamic.as_mut()?;
-        let ledger = dy.ledger.as_ref()?;
-        let probe = &dy.probe;
-        let r = ledger.update(|others| {
+        let pressure = dy
+            .pressure
+            .filter(|(at, _)| t.saturating_sub(*at) < PRESSURE_FRESH_MS)
+            .map_or_else(Pressure::default, |(_, p)| p);
+        let known = dy.own.filter(|o| t.saturating_sub(o.at) < PROBE_EVERY_MS);
+        let (probe, mine_admitted) = (&dy.probe, dy.admitted_at);
+        let step = |others: &mut Others| {
             let total = count.saturating_add(others.held());
-            // 간격 안에 잰 상한이 있으면 그것을 쓴다(방금 받은 턴은 아직 메모리를 안 썼다).
-            // 남이 잰 값은 장부에서 온 것이라 더 받는 쪽으로는 믿지 않는다 — 내 상한보다 낮을 때만 쓴다.
-            let fresh = |p: &(u64, u32, Capacity)| p.0 <= t && t - p.0 < PROBE_EVERY_MS;
-            let mine = my_probe.filter(fresh);
-            let theirs = others
-                .newest_probe(t)
-                .filter(fresh)
-                .filter(|(_, l, _)| my_limit.is_some_and(|m| *l <= m));
-            let chosen = match (mine, theirs) {
-                (Some(m), Some(o)) => Some(if o.1 < m.1 { o } else { m }),
-                (m, o) => m.or(o),
-            };
-            let (probed_at, limit, cap, measured) = match chosen {
-                Some((at, limit, cap)) => (at, limit, cap, None),
-                None => {
-                    let cap = probe();
-                    let d = decide(&cap, total);
-                    (t, d.limit, cap, Some(d))
-                }
-            };
-            let ok = i64::try_from(total).unwrap_or(i64::MAX)
-                < i64::from(limit) - clamp_keep_free(keep_free, i64::from(limit));
-            let row = Row {
-                pid: 0,
-                held: count + usize::from(ok),
-                at: t,
-                probed_at: Some(probed_at),
-                limit: Some(limit),
-                cap,
-            };
-            (
-                Some(row),
-                (ok, total, others.held(), probed_at, limit, cap, measured),
-            )
-        });
-        let (ok, total, others, probed_at, limit, cap, measured) = match r {
-            Ok(v) => v,
-            Err(e) => {
+            let mut own = known
+                .unwrap_or_else(|| Own::of(t, probe(), &pressure))
+                .spent_by_others(others);
+            let last = others.last_admitted(t).unwrap_or(0).max(mine_admitted);
+            let v = judge(&Ask {
+                total,
+                keep_free: keep_free.unwrap_or(0),
+                own: &own,
+                theirs: others.lowest_room(t, PROBE_EVERY_MS, total),
+                pressure: &pressure,
+                quiet_ms: t.saturating_sub(last),
+            });
+            let took = keep_free.is_some() && v.ok;
+            if took {
+                own.left = own.left.saturating_sub(1);
+                others.spend_one();
+            }
+            let admitted_at = if took { t } else { mine_admitted };
+            let line = row(
+                Some(&own),
+                count + usize::from(took),
+                t,
+                Some(v.status.limit),
+                admitted_at,
+            );
+            (Some(line), (v, own, admitted_at, others.held()))
+        };
+        let shared = dy.ledger.as_ref().map(|l| l.update(step));
+        let (v, own, admitted_at, others_held) = match shared {
+            Some(Ok(r)) => r,
+            Some(Err(e)) => {
                 if dy
                     .ledger_fail_logged_at
                     .is_none_or(|at| t.saturating_sub(at) >= LIMIT_LOG_EVERY_MS)
@@ -277,53 +413,48 @@ impl TurnSlots {
                         "동시 턴 장부를 못 썼다 — 이 오퍼레이터 턴만 세서 판정한다: {e}"
                     ));
                 }
-                return None;
+                let r = step(&mut Others::default()).1;
+                (r.0, r.1, r.2, self.others_held)
             }
+            None => step(&mut Others::default()).1,
         };
-        self.others_held = others;
-        dy.probed_at = Some(probed_at);
-        dy.last_cap = cap;
+        self.others_held = others_held;
+        dy.own = Some(own);
+        dy.admitted_at = admitted_at;
+        let limit = v.status.limit;
         if self.max != Some(limit) {
             self.max = Some(limit);
-            if let Some(d) = measured
+            // 도는 턴 수에 따라 오르내리므로 줄마다 찍지 않는다. 10초마다 고치는 쪽은 부르는 스레드가 적는다.
+            let d = own.rooms.decide(v.status.in_use);
+            if keep_free.is_some()
+                && known.is_none()
+                && d.limit == limit
                 && t.saturating_sub(dy.logged_at) >= LIMIT_LOG_EVERY_MS
             {
                 dy.logged_at = t;
-                (self.log)(&format!("{} — 기기 합계", describe(&d, &cap, total)));
+                (self.log)(&describe(&d, &own.cap, v.status.in_use));
             }
         }
-        Some((ok, total))
+        if v.slowly && keep_free.is_some() {
+            (self.log)(&format!(
+                "CPU 가 찼지만 새로 받은 턴이 한동안 없어 하나 받는다 (도는 턴 {} → {})",
+                v.status.in_use,
+                v.status.in_use + 1
+            ));
+        }
+        Some(v)
+    }
+
+    /// 새 CPU·스왑 값을 받아 상한을 고친다([`crate::device_pressure`] 가 10초마다 부른다). 새 턴은 받지 않는다.
+    pub fn tick(&mut self, p: Pressure) -> Option<Status> {
+        let t = (self.now)();
+        self.dynamic.as_mut()?.pressure = Some((t, p));
+        self.evaluate(None).map(|v| v.status)
     }
 
     /// 판정에 쓰는 도는 턴 수 — 이 오퍼레이터 것 + 장부에서 마지막으로 본 다른 오퍼레이터들 것.
     pub fn device_in_use(&self) -> usize {
         self.count.saturating_add(self.others_held)
-    }
-
-    /// 계산하는 상한이면 다시 잰다. 간격([`PROBE_EVERY_MS`]) 안이면 앞 값을 둔다.
-    fn refresh_limit(&mut self) {
-        let Some(dy) = self.dynamic.as_mut() else {
-            return;
-        };
-        let t = (self.now)();
-        if dy
-            .probed_at
-            .is_some_and(|at| t.saturating_sub(at) < PROBE_EVERY_MS)
-        {
-            return;
-        }
-        dy.probed_at = Some(t);
-        let cap = (dy.probe)();
-        dy.last_cap = cap;
-        let d = decide(&cap, self.count);
-        if self.max != Some(d.limit) {
-            self.max = Some(d.limit);
-            // 도는 턴 수에 따라 오르내리므로 줄마다 찍지 않는다.
-            if t.saturating_sub(dy.logged_at) >= LIMIT_LOG_EVERY_MS {
-                dy.logged_at = t;
-                (self.log)(&describe(&d, &cap, self.count));
-            }
-        }
     }
 
     /// 프로세스 하나에 하나 — 여러 커뮤니티의 러너를 합쳐 센다(TS run.ts 는 오퍼레이터당 하나를 만든다).
@@ -460,29 +591,26 @@ impl TurnSlots {
             })
             .filter(|n| *n <= 4)
             .unwrap_or(0) as i64;
-        let shared = self.judge_shared(keep_free);
-        let in_use = match shared {
-            Some((_, total)) => total,
+        let (ok, in_use, why) = match self.evaluate(Some(keep_free)) {
+            Some(v) => (v.ok, v.status.in_use, v.status.why),
             None => {
-                self.refresh_limit();
-                self.count
+                let ok = self.max.is_none_or(|max| {
+                    (self.count as i64) < max as i64 - clamp_keep_free(keep_free, max as i64)
+                });
+                (ok, self.count, vec![Bound::Unknown])
             }
         };
-        let full = match shared {
-            Some((ok, _)) => !ok,
-            None => self.max.is_some_and(|max| {
-                self.count as i64 >= max as i64 - clamp_keep_free(keep_free, max as i64)
-            }),
-        };
-        if let Some(max) = self.max.filter(|_| full) {
+        if let Some(max) = self.max.filter(|_| !ok) {
             let t = (self.now)();
             if t.saturating_sub(self.last_full_log_at) > FULL_LOG_EVERY_MS {
                 self.last_full_log_at = t;
+                let names: Vec<&str> = why.iter().map(|b| b.label()).collect();
                 (self.log)(&format!(
-                    "동시 턴 상한({max})이 찼다 — 새 턴은 자리가 날 때까지 인박스에서 기다린다"
+                    "동시 턴 상한({max})이 찼다({}, 도는 턴 {in_use}) — 새 턴은 자리가 날 때까지 인박스에서 기다린다",
+                    names.join("·")
                 ));
             }
-            self.note_waiting(runner_id, key, max);
+            self.note_waiting(runner_id, key, &why);
             return Some(answer(
                     req,
                     409,
@@ -753,7 +881,7 @@ mod tests {
         assert_eq!(acquire(&mut a, "a3"), 409);
         assert_eq!(ledger_rows(&path), [(100, 2), (200, 2)]);
         assert_eq!(a.device_in_use(), 4);
-        // a 가 하나 놓으면 장부가 줄고 b 가 받는다.
+        // a 가 하나 놓으면 장부가 준다.
         assert_eq!(
             status(a.maybe_handle(
                 "r",
@@ -763,6 +891,9 @@ mod tests {
             204
         );
         assert_eq!(ledger_rows(&path), [(100, 1), (200, 2)]);
+        // 잰 여유 4개는 이미 다 썼다 — 끝난 자리는 다시 잰 뒤에 채운다.
+        assert_eq!(acquire(&mut b, "b3"), 409);
+        *clock.lock().unwrap() += PROBE_EVERY_MS;
         assert_eq!(acquire(&mut b, "b3"), 200);
         assert_eq!(ledger_rows(&path), [(100, 1), (200, 3)]);
         // 러너가 죽어 자리를 돌려받아도 장부에 적힌다.
@@ -819,6 +950,249 @@ mod tests {
         forged(json!([{"pid": 200, "held": u64::MAX, "at": 1}]));
         assert_eq!(acquire(&mut a, "a5"), 409);
         assert_eq!(ledger_rows(&path), [(100, 4)]);
+    }
+
+    /// 16GB·10코어 기기. 메모리·디스크는 넉넉하고 CPU·스왑만 시험이 준다. `idle`·`own` 은 코어 비율·코어 수다.
+    fn load(idle: f64, own: f64, swap_mb: f64) -> Pressure {
+        Pressure {
+            secs: 30.0,
+            cores: 10.0,
+            idle: Some(idle),
+            sys: Some(0.5),
+            own_cores: Some(own),
+            swapin_per_sec: Some(swap_mb * 1024.0 * 1024.0),
+            swapout_per_sec: Some(0.0),
+            psi: None,
+        }
+    }
+
+    struct Bench {
+        s: TurnSlots,
+        clock: Arc<Mutex<u64>>,
+    }
+
+    impl Bench {
+        /// 턴 `n` 개가 도는 채로 시작한다.
+        fn running(n: usize) -> Bench {
+            let clock = Arc::new(Mutex::new(1_000_000u64));
+            let c = Arc::clone(&clock);
+            let mut s = TurnSlots::dynamic(
+                || Capacity {
+                    mem_total: Some(16 * GIB),
+                    mem_available: Some(12 * GIB),
+                    disk_free: Some(500 * GIB),
+                },
+                move || *c.lock().unwrap(),
+                |_| {},
+            );
+            for i in 0..n {
+                assert_eq!(acquire(&mut s, &format!("t{i}")), 200);
+            }
+            Bench { s, clock }
+        }
+
+        /// 10초 뒤의 값을 받는다.
+        fn next(&mut self, p: Pressure) -> Status {
+            *self.clock.lock().unwrap() += PROBE_EVERY_MS;
+            self.s.tick(p).expect("dynamic")
+        }
+
+        fn ask(&mut self, key: &str, keep_free: u32) -> u16 {
+            let body = json!({"key": key, "keepFree": keep_free});
+            status(
+                self.s
+                    .maybe_handle("r", &req(TURN_SLOTS_PATH, body), RunnerLinkKind::Relay),
+            )
+        }
+
+        fn end(&mut self, key: &str) {
+            let r = req(TURN_SLOTS_RELEASE_PATH, json!({"key": key}));
+            assert_eq!(
+                status(self.s.maybe_handle("r", &r, RunnerLinkKind::Relay)),
+                204
+            );
+        }
+    }
+
+    #[test]
+    fn full_cpu_admits_one_a_minute_while_our_share_is_left() {
+        let mut b = Bench::running(3);
+        let busy = load(0.0, 1.0, 0.0);
+        let d = b.next(busy);
+        assert_eq!((d.limit, d.in_use, d.slow), (3, 3, true));
+        assert_eq!(d.why, [Bound::Cpu]);
+        assert_eq!(b.ask("p", 0), 409);
+        assert_eq!(b.s.wait_reasons(), [WaitReason::Cpu]);
+        for _ in 0..4 {
+            b.next(busy);
+            assert_eq!(b.ask("p", 0), 409);
+        }
+        // 마지막으로 받은 지 60초 — 상한이 하나 오르고(풀 러너가 이것을 보고 뜬다) 사람이 부른 턴 하나만 받는다.
+        assert_eq!(b.next(busy).limit, 4);
+        assert_eq!(b.ask("a", 1), 409);
+        assert_eq!(b.ask("p", 0), 200);
+        assert_eq!(b.s.max(), Some(4));
+        assert_eq!(b.ask("q", 0), 409);
+        // 에이전트가 부른 턴은 120초.
+        for _ in 0..11 {
+            b.next(busy);
+            assert_eq!(b.ask("a", 1), 409);
+        }
+        b.next(busy);
+        assert_eq!(b.ask("a", 1), 200);
+        assert_eq!(b.s.in_use(), 5);
+    }
+
+    #[test]
+    fn full_cpu_waits_when_our_share_is_spent() {
+        // 하크룸이 5코어(절반)를 쓴다. / 작게 재졌어도 턴 10개 × 0.5 가 절반이다.
+        for (n, own) in [(3, 5.0), (10, 0.5)] {
+            let mut b = Bench::running(n);
+            for _ in 0..30 {
+                let d = b.next(load(0.0, own, 0.0));
+                assert_eq!((d.limit as usize, d.slow), (n, false));
+                assert_eq!(b.ask("p", 0), 409);
+            }
+            assert_eq!(b.s.wait_reasons(), [WaitReason::Cpu]);
+        }
+    }
+
+    #[test]
+    fn swap_and_both_never_admit_slowly_and_clear_when_it_ends() {
+        for (p, bounds, sent) in [
+            (
+                load(0.7, 0.2, 75.0),
+                vec![Bound::Swap],
+                vec![WaitReason::Memory],
+            ),
+            (
+                load(0.0, 0.2, 75.0),
+                vec![Bound::Cpu, Bound::Swap],
+                vec![WaitReason::Cpu, WaitReason::Memory],
+            ),
+        ] {
+            let mut b = Bench::running(6);
+            for _ in 0..30 {
+                let d = b.next(p);
+                assert_eq!((d.limit, d.slow, &d.why), (6, false, &bounds));
+                assert_eq!(b.ask("p", 0), 409);
+                assert_eq!(b.s.wait_reasons(), sent);
+            }
+            // 압박이 풀리면 다음 값에서 받는다. 기다리던 이유도 사라진다.
+            assert_eq!(b.next(load(0.8, 0.2, 0.0)).why, []);
+            assert_eq!(b.ask("p", 0), 200);
+            assert_eq!(b.s.wait_reasons(), []);
+        }
+    }
+
+    #[test]
+    fn turns_that_end_under_pressure_are_not_refilled_down_to_the_floor() {
+        let mut b = Bench::running(6);
+        let p = load(0.0, 0.2, 75.0);
+        b.next(p);
+        for i in 0..4 {
+            b.end(&format!("t{i}"));
+            // 다시 재기 전에도, 잰 뒤에도 끝난 자리를 채우지 않는다. 도는 턴은 그대로다.
+            assert_eq!(b.ask("p", 0), 409);
+            assert_eq!(b.next(p).limit, 5 - i);
+            assert_eq!(b.ask("p", 0), 409);
+        }
+        assert_eq!(b.s.in_use(), 2);
+        // 하한 밑이면 받는다.
+        b.end("t4");
+        assert_eq!(b.ask("p", 0), 200);
+        assert_eq!(b.ask("q", 0), 409);
+    }
+
+    #[test]
+    fn spare_cpu_is_spent_one_by_one() {
+        // 유휴 30% → (3 − 1.25) ÷ 0.5 = 3개 더. 하나가 끝나도 이 값으로는 셋까지다.
+        let mut b = Bench::running(5);
+        assert_eq!(b.next(load(0.3, 2.0, 0.0)).limit, 8);
+        assert_eq!(b.ask("x", 0), 200);
+        assert_eq!(b.ask("y", 0), 200);
+        b.end("t0");
+        assert_eq!(b.ask("z", 0), 200);
+        assert_eq!(b.ask("w", 0), 409);
+        assert_eq!(b.s.wait_reasons(), [WaitReason::Cpu]);
+    }
+
+    #[test]
+    fn unread_or_stale_pressure_leaves_memory_and_disk_only() {
+        let mut b = Bench::running(6);
+        assert_eq!(b.next(Pressure::default()).limit, 16);
+        b.next(load(0.0, 9.0, 75.0));
+        assert_eq!(b.ask("p", 0), 409);
+        // 재는 스레드가 멎었다 — 옛 압박 값에 묶이지 않는다.
+        *b.clock.lock().unwrap() += PRESSURE_FRESH_MS;
+        assert_eq!(b.ask("p", 0), 200);
+        assert_eq!(b.s.max(), Some(16));
+    }
+
+    #[test]
+    fn operators_share_the_slow_pace_and_the_budget() {
+        let avail = Arc::new(Mutex::new(12u64));
+        let clock = Arc::new(Mutex::new(1_000_000u64));
+        let (mut a, mut b, _) = pair("pace", avail, Arc::clone(&clock));
+        assert_eq!(acquire(&mut a, "a1"), 200);
+        assert_eq!(acquire(&mut b, "b1"), 200);
+        let step = |a: &mut TurnSlots, b: &mut TurnSlots, p: Pressure, ms: u64| {
+            *clock.lock().unwrap() += ms;
+            a.tick(p);
+            b.tick(p);
+        };
+        // CPU 가 찼다. 60초가 지나 a 가 하나 받으면 b 는 다시 60초를 기다린다.
+        let busy = load(0.0, 0.5, 0.0);
+        step(&mut a, &mut b, busy, SLOW_PERSON_MS);
+        assert_eq!(acquire(&mut a, "a2"), 200);
+        assert_eq!(acquire(&mut b, "b2"), 409);
+        step(&mut a, &mut b, busy, SLOW_PERSON_MS - 1);
+        assert_eq!(acquire(&mut b, "b2"), 409);
+        step(&mut a, &mut b, busy, 1);
+        assert_eq!(acquire(&mut b, "b2"), 200);
+        // 둘 다 3개 여유를 쟀다 — 합쳐서 3개만 받는다.
+        step(&mut a, &mut b, load(0.3, 2.0, 0.0), PROBE_EVERY_MS);
+        assert_eq!(acquire(&mut a, "a3"), 200);
+        assert_eq!(acquire(&mut b, "b3"), 200);
+        assert_eq!(acquire(&mut a, "a4"), 200);
+        assert_eq!(acquire(&mut b, "b4"), 409);
+        assert_eq!(acquire(&mut a, "a5"), 409);
+        assert_eq!(a.device_in_use(), 7);
+    }
+
+    #[test]
+    fn forged_rows_never_admit_more_under_pressure() {
+        let now = 1_000_000u64 + PROBE_EVERY_MS;
+        // 남의 줄과 내 줄을 무엇으로 바꿔 써도, 내가 잰 압박이 막은 턴은 받지 않는다.
+        let forged = [
+            json!([]),
+            json!([{"pid": 200, "held": 0, "probedAt": now, "limit": 4000, "room": 4000, "why": [], "admittedAt": 0}]),
+            json!([{"pid": 200, "held": 0, "probedAt": now, "limit": 0, "room": 0, "why": ["cpu"], "admittedAt": 0}]),
+            json!([{"pid": 200, "held": 0, "probedAt": u64::MAX, "room": u64::MAX, "why": ["x", 3], "admittedAt": u64::MAX}]),
+            json!([{"pid": 100, "held": 0, "probedAt": now, "limit": 4000, "room": 4000, "why": [], "admittedAt": 0}]),
+        ];
+        for (i, rows) in forged.iter().enumerate() {
+            // 스왑이 찼다 / CPU 가 찼고 60초가 안 지났다 / 하크룸 몫을 다 썼다.
+            for (j, p) in [
+                load(0.7, 0.2, 75.0),
+                load(0.0, 0.2, 0.0),
+                load(0.0, 9.0, 0.0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let avail = Arc::new(Mutex::new(12u64));
+                let clock = Arc::new(Mutex::new(1_000_000u64));
+                let (mut a, _b, path) = pair(&format!("forge-{i}-{j}"), avail, Arc::clone(&clock));
+                for k in ["a1", "a2", "a3"] {
+                    assert_eq!(acquire(&mut a, k), 200);
+                }
+                *clock.lock().unwrap() = now;
+                a.tick(p);
+                std::fs::write(&path, json!({"v": 1, "rows": rows}).to_string()).unwrap();
+                assert_eq!(acquire(&mut a, "a4"), 409, "{rows} {p:?}");
+            }
+        }
     }
 
     #[test]

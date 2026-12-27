@@ -1168,7 +1168,7 @@ pub fn spawn_server_link(
         crate::turn_slots::TurnSlots::process(),
         std::env::var_os("HOME").map(std::path::PathBuf::from),
     );
-    // CPU·스왑 압박 재기 — 「제안 상한」을 로그에만 적는다(판정은 그대로).
+    // CPU·스왑 압박 재기 — 10초마다 동시 턴 상한을 고친다.
     crate::device_pressure::spawn(
         crate::turn_slots::TurnSlots::process(),
         std::env::var_os("HOME").map(std::path::PathBuf::from),
