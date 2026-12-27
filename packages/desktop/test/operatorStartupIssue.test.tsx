@@ -114,6 +114,36 @@ describe('오퍼레이터 기동 실패를 버리지 않는다', () => {
   });
 });
 
+describe('서버에서 뺀 기기', () => {
+  // 서버 목록은 뺀 기기를 싣지 않는다 — 앱의 로컬 기록은 그대로 남는다.
+  const boot = async (state: 'revoked' | 'unknown' | null) => {
+    const invoke = vi.fn(async (cmd: string) => (cmd === 'operator_agents_list'
+      ? { communities: [{ baseUrl: full.baseUrl, registered: true, operatorId: 'op-mine', agents: {} }] }
+      : { name: 'mac' }));
+    const mint = vi.fn(async () => ({ code: 'hkreg_test' }));
+    const full = fakeApi({ operators: vi.fn(async () => []), operatorState: vi.fn(async () => state), operatorRegisterCode: mint } as never);
+    (globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke };
+    const c = new Controller(full, fakeWsFactory().makeWs, undefined, undefined, undefined, ok, { read: async () => null });
+    await c.ensureOperatorAndRegister();
+    return { mint, registered: invoke.mock.calls.some(([cmd]) => cmd === 'operator_register') };
+  };
+
+  it('앱을 다시 켜도 저절로 등록되지 않고, 실패로 보이지도 않는다', async () => {
+    const { mint, registered } = await boot('revoked');
+    expect(mint).not.toHaveBeenCalled();
+    expect(registered).toBe(false);
+    expect(useAppStore.getState().operatorStartupIssue).toBeNull();
+  });
+
+  it('상태를 알려 주지 않는 옛 서버에서도 등록하지 않는다', async () => {
+    expect((await boot(null)).registered).toBe(false);
+  });
+
+  it('서버가 정말 모르는 기기면(서버 DB 를 새로 만듦) 다시 등록한다', async () => {
+    expect((await boot('unknown')).registered).toBe(true);
+  });
+});
+
 describe('OperatorStartupBanner', () => {
   it('사유를 띠로 말하고, 설정 › 이 기기의 오퍼레이터로 보내고, 닫으면 같은 사유로는 다시 서지 않는다', () => {
     useAppStore.getState().set({ operatorStartupIssue: { kind: 'start', reason: NODE_MISSING } });

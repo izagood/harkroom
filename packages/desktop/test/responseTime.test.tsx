@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { ApiClient, DIRECT_WAIT_MS, NOT_SENT_HEADER, PROBE_TIMEOUT_MS } from '../src/lib/api';
-import { REMEASURE_MS, watchResponseTime, type ResponseTime } from '../src/lib/responseTime';
+import { REMEASURE_MS, RETRY_MS, watchResponseTime, type ResponseTime } from '../src/lib/responseTime';
 import { CommunitySettings } from '../src/components/settings/CommunitySettings';
 import { resetCommunityRegistry, useCommunityRegistry } from '../src/state/communities';
 import type { Controller } from '../src/state/controller';
@@ -35,9 +35,9 @@ function slowFetch(...delays: (number | null | 'hang' | 'bad')[]) {
   });
   return calls;
 }
-const watch = (api: ApiClient) => {
+const watch = (api: ApiClient, connected = true) => {
   const seen: ResponseTime[] = [];
-  return { seen, stop: watchResponseTime(api, (s) => seen.push(s)) };
+  return { seen, stop: watchResponseTime(api, connected, (s) => seen.push(s)) };
 };
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
@@ -67,18 +67,70 @@ describe('응답 시간 재기', () => {
     expect(calls).toHaveLength(6);
   });
 
-  it.each([['연결 실패', null, 0], ['실패 답', 'bad', 0], ['답이 없음', 'hang', PROBE_TIMEOUT_MS]] as const)(
-    '%s 이면 앞 값을 버리고 닿지 않음으로 두었다가, 다음 차례에 처음부터 다시 잰다', async (_n, failure, wait) => {
-      const calls = slowFetch(10, 10, 10, 10, failure, 600, 20, 20, 20);
-      const { seen, stop } = watch(new ApiClient(KEY));
-      await pass(40);
-      await pass(REMEASURE_MS + wait);
-      expect(seen.at(-1)).toEqual({ state: 'unreachable' });
-      await pass(REMEASURE_MS + 660);
-      expect(calls).toHaveLength(9);
-      expect(seen.at(-1)).toEqual({ state: 'measured', ms: 20 });
+  const FAILURES = [['연결 실패', null, 0], ['실패 답', 'bad', 0], ['답이 없음', 'hang', PROBE_TIMEOUT_MS]] as const;
+
+  it.each(FAILURES)('붙어 있는데 %s 이면 몇 초 뒤 처음부터 다시 재고, 되면 실패를 보이지 않는다', async (_n, failure, wait) => {
+    const calls = slowFetch(10, 10, 10, 10, failure, 600, 20, 20, 20);
+    const { seen, stop } = watch(new ApiClient(KEY));
+    await pass(40 + REMEASURE_MS + wait);
+    expect(calls).toHaveLength(5);
+    await pass(RETRY_MS + 660);
+    expect(calls).toHaveLength(9);
+    expect(seen).toEqual([{ state: 'measuring' }, { state: 'measured', ms: 10 }, { state: 'measured', ms: 20 }]);
+    stop();
+  });
+
+  it.each(FAILURES)('붙어 있는데 %s 이 두 번 이어지면 재지 못함이다. 다음 차례에 처음부터 다시 잰다', async (_n, failure, wait) => {
+    const calls = slowFetch(failure, failure, 600, 20, 20, 20);
+    const { seen, stop } = watch(new ApiClient(KEY));
+    await pass(wait);
+    expect(seen).toEqual([{ state: 'measuring' }]);
+    await pass(RETRY_MS + wait);
+    expect(calls).toHaveLength(2);
+    expect(seen).toEqual([{ state: 'measuring' }, { state: 'failed' }]);
+    await pass(REMEASURE_MS + 660);
+    expect(calls).toHaveLength(6);
+    expect(seen.at(-1)).toEqual({ state: 'measured', ms: 20 });
+    stop();
+  });
+
+  it('두 번 실패한 뒤에도 다음 차례에 또 한 번의 기회를 준다', async () => {
+    const calls = slowFetch(null, null, null, 10);
+    const { seen, stop } = watch(new ApiClient(KEY));
+    await pass(RETRY_MS + REMEASURE_MS);
+    expect(calls).toHaveLength(3);
+    await pass(RETRY_MS + 40);
+    expect(seen).toEqual([{ state: 'measuring' }, { state: 'failed' }, { state: 'measured', ms: 10 }]);
+    stop();
+  });
+
+  it('다시 재기를 기다리는 사이 멈추면 더 부르지 않는다', async () => {
+    const calls = slowFetch(null);
+    const { stop } = watch(new ApiClient(KEY));
+    await pass(1);
+    stop();
+    await pass(RETRY_MS + REMEASURE_MS);
+    expect(calls).toHaveLength(1);
+  });
+
+  it.each([['연결 실패', null, 0], ['답이 없음', 'hang', PROBE_TIMEOUT_MS]] as const)(
+    '끊겨 있고 %s 이면 기다리지 않고 닿지 않음이다', async (_n, failure, wait) => {
+      const calls = slowFetch(failure);
+      const { seen, stop } = watch(new ApiClient(KEY), false);
+      await pass(wait);
+      expect(seen).toEqual([{ state: 'measuring' }, { state: 'unreachable' }]);
+      await pass(RETRY_MS);
+      expect(calls).toHaveLength(1);
       stop();
     });
+
+  it('끊겨 있어도 서버가 5xx 로 답했으면 닿지 않음이 아니라 재지 못함이다', async () => {
+    slowFetch('bad');
+    const { seen, stop } = watch(new ApiClient(KEY), false);
+    await pass(RETRY_MS);
+    expect(seen).toEqual([{ state: 'measuring' }, { state: 'failed' }]);
+    stop();
+  });
 
   it('접속 주소가 바뀌면 재던 것을 버리고 새 길로 처음부터 잰다', async () => {
     const calls = slowFetch(10, 10, 10, 10, 'hang', 5, 4, 4, 4);
@@ -119,11 +171,11 @@ describe('응답 시간 재기', () => {
       stop();
     });
 
-  it('앱 입구도 https 도 답이 없으면 닿지 않음이다', async () => {
+  it('끊겨 있고 앱 입구도 https 도 답이 없으면 닿지 않음이다', async () => {
     slowFetch('hang');
     const api = new ApiClient(KEY);
     api.setLocalAccess(LOCAL);
-    const { seen, stop } = watch(api);
+    const { seen, stop } = watch(api, false);
     await pass(DIRECT_WAIT_MS + PROBE_TIMEOUT_MS);
     expect(seen.at(-1)).toEqual({ state: 'unreachable' });
     stop();
@@ -151,6 +203,20 @@ describe('참여한 커뮤니티의 줄', () => {
     expect(line()).toBe('응답 시간 재는 중…');
     await act(() => pass(1));
     expect(line()).toBe('응답 시간 · 서버에 닿지 않아 재지 못했다');
+  });
+
+  it.each([
+    ['ko', '응답 시간 · 재지 못했다', '응답 시간 · 서버에 닿지 않아 재지 못했다'],
+    ['en', 'Response time · could not measure', 'Response time · server unreachable'],
+  ] as const)('%s: 붙어 있으면 재지 못했다고, 끊기면 서버에 닿지 않는다고 적는다', async (locale, failed, unreachable) => {
+    usePrefsStore.getState().setLocale(locale);
+    slowFetch(null);
+    const { entry, line } = open();
+    await act(() => pass(RETRY_MS));
+    expect(line()).toBe(failed);
+    act(() => entry.store.getState().set({ connected: false }));
+    await act(() => pass(1));
+    expect(line()).toBe(unreachable);
   });
 
   it('로그인이 끊기면 줄을 숨기고 재지 않는다. 화면을 닫아도 멈춘다', async () => {

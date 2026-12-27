@@ -10,13 +10,14 @@
 use crate::forward::Transport;
 use crate::local_agents::LocalAgents;
 use crate::register_cli::{check_url, default_app_data, register_root};
+use harkroom_direct::{
+    LOOK_EVERY, RELAYS_MAX, builder, cut_reason, dial, is_direct, relay_url, route, settled,
+};
 use harkroom_proto::direct_net::{Candidates, NetSeen};
 use harkroom_roots::{community_root_hash, community_root_key};
-use iroh::endpoint::{Connection, ConnectionError, PortmapperConfig, QuicTransportConfig, presets};
+use iroh::endpoint::Connection;
 use iroh::unstable_net_report::{NetReport, Probe};
-use iroh::{
-    Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr, Watcher,
-};
+use iroh::{Endpoint, EndpointId, RelayMode, RelayUrl, SecretKey, Watcher};
 use ring::rand::SecureRandom;
 use serde_json::{Value, json};
 use std::io::Write;
@@ -26,21 +27,10 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 pub const USAGE: &str = "사용법: harkroom-operator direct <register|status|test|forget> <baseUrl> [--minutes <1~120>] [--home <dir>] [--app-data <dir>]";
-/// 서버 `direct::ALPN` 과 같다.
-const ALPN: &[u8] = b"harkroom/http/1";
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
-const DIRECT_WAIT: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const SAMPLE_EVERY: Duration = Duration::from_secs(5);
-/// 경로를 들여다보는 간격 — 릴레이로 바뀐 것을 이만큼 안에 닫는다.
-pub(crate) const LOOK_EVERY: Duration = Duration::from_millis(100);
-/// 고른 길이 닫힌 뒤 다음 길이 정해질 때까지. 서버 `direct::CHOOSE_WAIT` 와 같다.
-const CHOOSE_WAIT: Duration = Duration::from_secs(1);
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 const REPLY_MAX: usize = 64 * 1024;
-/// 서버 `direct::RELAYS_MAX` 와 같다.
-const RELAYS_MAX: usize = 5;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
     Register,
@@ -255,71 +245,7 @@ pub(crate) fn target(view: &Value, mine: &str) -> Result<(EndpointId, Vec<RelayU
     Ok((id, relays))
 }
 
-/// 서버가 준 릴레이 주소. https 만, 계정·쿼리·조각이 없는 것만 받는다 — 서버 `direct::parse_relay` 와 같은 규칙이고, 서버를 믿고 건너뛰지
-/// 않는다. 오류 글에 주소를 싣지 않는다.
-fn relay_url(raw: &str) -> Result<RelayUrl, String> {
-    let u: RelayUrl = raw.parse().map_err(|_| "릴레이 주소의 꼴이 틀렸다")?;
-    let plain = u.username().is_empty()
-        && u.password().is_none()
-        && u.query().is_none()
-        && u.fragment().is_none();
-    if u.scheme() != "https" || u.host_str().is_none() || raw.contains([',', '@']) || !plain {
-        return Err("릴레이 주소는 계정·쿼리 없는 https 여야 한다".into());
-    }
-    Ok(u)
-}
-
 // ── 직접 연결 ─────────────────────────────────────────────────────────
-
-/// 지금 나가는 길.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Route {
-    Direct,
-    /// 고른 길이 없다. 고른 길이 닫히면 iroh 가 다음 길을 고르기 전까지 잠깐 이렇다.
-    Choosing,
-    NotDirect,
-}
-
-pub(crate) fn route(c: &Connection) -> Route {
-    match c.paths().iter().find(|p| p.is_selected()) {
-        Some(p) if matches!(p.remote_addr(), TransportAddr::Ip(_)) => Route::Direct,
-        Some(_) => Route::NotDirect,
-        None => Route::Choosing,
-    }
-}
-
-pub(crate) fn is_direct(c: &Connection) -> bool {
-    route(c) == Route::Direct
-}
-
-/// 고른 길이 없으면 정해질 때까지 [`CHOOSE_WAIT`] 만 기다린다. 직접 길이 섰는지 돌려준다.
-pub(crate) async fn settled(look: impl Fn() -> Route) -> bool {
-    let until = Instant::now() + CHOOSE_WAIT;
-    loop {
-        match look() {
-            Route::Direct => return true,
-            Route::NotDirect => return false,
-            Route::Choosing if Instant::now() >= until => return false,
-            Route::Choosing => tokio::time::sleep(LOOK_EVERY).await,
-        }
-    }
-}
-
-/// 서버 `direct::CLOSE_*` 와 같은 코드.
-pub(crate) fn cut_reason(e: &ConnectionError) -> &'static str {
-    match e {
-        ConnectionError::TimedOut => "timed_out",
-        ConnectionError::ApplicationClosed(a) => match a.error_code.into_inner() {
-            1 => "server_revoked",
-            2 => "server_saw_relay",
-            3 => "server_replaced",
-            4 => "server_saw_no_direct",
-            5 => "server_heard_nothing",
-            _ => "server_closed",
-        },
-        _ => "closed",
-    }
-}
 
 /// 지금 열린 경로 가운데 릴레이로 나간 바이트.
 fn relay_sent(c: &Connection) -> u64 {
@@ -330,49 +256,11 @@ fn relay_sent(c: &Connection) -> u64 {
         .sum()
 }
 
-pub(crate) fn builder(key: SecretKey, relays: RelayMode) -> iroh::endpoint::Builder {
-    let transport = QuicTransportConfig::builder()
-        .max_concurrent_bidi_streams(0u32.into())
-        .max_concurrent_uni_streams(0u32.into())
-        .datagram_receive_buffer_size(None)
-        .keep_alive_interval(Duration::from_secs(5))
-        .default_path_keep_alive_interval(crate::direct_link::PATH_KEEP_ALIVE)
-        .build();
-    Endpoint::builder(presets::Minimal)
-        .portmapper_config(PortmapperConfig::Disabled)
-        .relay_mode(relays)
-        .secret_key(key)
-        .transport_config(transport)
-}
-
 async fn endpoint(key: SecretKey, relays: &[RelayUrl]) -> Result<Endpoint, String> {
     builder(key, RelayMode::custom(relays.iter().cloned()))
         .bind()
         .await
         .map_err(|_| "직접 연결을 준비하지 못했다".into())
-}
-
-/// 붙고 직접 경로가 설 때까지 기다린다. 서지 않으면 닫는다. 서버는 릴레이 하나에만 붙어 있고 그것이 바뀔 수 있어 모두로 부른다.
-pub(crate) async fn dial(
-    ep: &Endpoint,
-    id: EndpointId,
-    relays: &[RelayUrl],
-) -> Result<Connection, &'static str> {
-    let relays = relays.iter().cloned().map(TransportAddr::Relay);
-    let to = EndpointAddr::from_parts(id, relays);
-    let c = tokio::time::timeout(CONNECT_TIMEOUT, ep.connect(to, ALPN))
-        .await
-        .map_err(|_| "no_answer")?
-        .map_err(|_| "refused")?;
-    let until = Instant::now() + DIRECT_WAIT;
-    while !is_direct(&c) {
-        if c.close_reason().is_some() || Instant::now() > until {
-            c.close(0u32.into(), b"no direct path");
-            return Err("no_direct_path");
-        }
-        tokio::time::sleep(LOOK_EVERY).await;
-    }
-    Ok(c)
 }
 
 /// 직접 경로로 `GET <path>`. 직접이 아니거나 길이 정해지지 않았으면 보내지 않는다.
@@ -788,8 +676,12 @@ pub fn run(
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
+    use harkroom_direct::testkit::bridge;
+    use harkroom_direct::{ALPN, CHOOSE_WAIT, Route};
+    use iroh::endpoint::{ConnectionError, PortmapperConfig, presets};
+    use iroh::{EndpointAddr, TransportAddr};
 
     fn args(v: &[&str]) -> Result<Args, String> {
         parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>())
@@ -957,31 +849,6 @@ pub(crate) mod tests {
         );
         assert!(!settled(|| Route::Choosing).await);
         assert!(at.elapsed() >= CHOOSE_WAIT);
-    }
-
-    /// 기기(`[::1]`)와 서버(`127.0.0.1`)를 잇는 UDP 다리. 멈추면 직접 길만 죽고 릴레이는 남는다.
-    pub(crate) async fn bridge(
-        to: std::net::SocketAddr,
-    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
-        let front = tokio::net::UdpSocket::bind("[::1]:0").await.unwrap();
-        let back = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let at = front.local_addr().unwrap();
-        let h = tokio::spawn(async move {
-            let (mut a, mut b) = (vec![0u8; 65536], vec![0u8; 65536]);
-            let mut client = None;
-            loop {
-                tokio::select! {
-                    Ok((n, from)) = front.recv_from(&mut a) => {
-                        client = Some(from);
-                        let _ = back.send_to(&a[..n], to).await;
-                    }
-                    Ok((n, _)) = back.recv_from(&mut b) => {
-                        if let Some(c) = client { let _ = front.send_to(&b[..n], c).await; }
-                    }
-                }
-            }
-        });
-        (at, h)
     }
 
     /// 직접 길이 죽고 릴레이만 남으면 이 기기가 스스로 닫는다. 이 시험의 서버는 끊지 않는다 — 서버 쪽 판정에 기대지 않는지 본다.

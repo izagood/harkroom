@@ -99,10 +99,12 @@ export function requestTargetOf(root: MessageRow): { agentId: string; channelId:
   return { agentId: pr.agentId, channelId: typeof pr.channelId === 'string' ? pr.channelId : root.channelId };
 }
 
-/** 카드가 그릴 경고 — 원본 요청(거울이면 거울에 옮긴 값)의 코드를 그리는 순서대로. 모르는 코드는 버린다. */
+/** 카드가 그릴 경고 — 원본 요청(거울이면 거울에 옮긴 값)의 코드를 그리는 순서대로. 모르는 코드는 버린다.
+ *  일부 파일만 묶인 카드에서는 「파일을 읽는다」를 뺀다 — 「파일이 바뀌면 다시 묻는다」가 그 카드에서는 맞지 않다. */
 export function cardWarnings(src: CardSource): ToolRuleWarning[] {
   const raw = src.mirror ? src.mirror.warnings : src.request?.warnings;
-  return Array.isArray(raw) ? orderToolRuleWarnings(raw) : [];
+  const all = Array.isArray(raw) ? orderToolRuleWarnings(raw) : [];
+  return readApproval(src)?.someFilesUnchecked ? all.filter((w) => w !== 'reads_file') : all;
 }
 
 function validLine(v: unknown): PermissionCardLine | null {
@@ -141,7 +143,7 @@ function scopeChips(l: PermissionCardLineLimits | undefined, t: Translate, omitP
 }
 
 /** 언제까지 — 기간·횟수. 「이번 실행만」은 서버 상한(1시간)까지 글자로 말한다. */
-function untilChips(id: string, l: PermissionCardLineLimits | undefined, cap: string, t: Translate): string[] {
+function untilChips(id: string, l: PermissionCardLineLimits | undefined, cap: string, t: Translate, named = false): string[] {
   if (id === 'approve_turn' || l?.turn) return [t('mandateCard.turnUntil')];
   if (!l) return [];
   const out: string[] = [];
@@ -150,7 +152,8 @@ function untilChips(id: string, l: PermissionCardLineLimits | undefined, cap: st
     const span = untilText(l.untilMs, t);
     // 머지 허락은 위임장과 같이 끝나고, 명령·도구 허락은 위임장이 끝나도 남는다.
     const key = id === WORK ? 'mandateCard.work.until' : !MANDATE_STANDING.includes(id) ? null : cap === 'merge' ? 'mandateCard.untilWithMandate' : cap === 'tool' ? 'mandateCard.untilPastMandate' : null;
-    out.push(key ? t(key, { span }) : span);
+    // 앞에 「최대 7일 허락」이 붙으면 기간을 되풀이하지 않는다.
+    out.push(named && key === 'mandateCard.untilWithMandate' ? t('mandateCard.untilMandateEnds') : key ? t(key, { span }) : span);
   }
   return out;
 }
@@ -187,7 +190,7 @@ export function LineBox({ line, show, names, omitPr = false, elsewhere = false, 
     const name = names?.[id];
     return name && chips.length > 0 ? [`${name}: ${chips.join(' · ')}`] : chips;
   });
-  const until = show.map((id) => ({ id, name: names?.[id], text: untilChips(id, limitsOf(id), line.cap, t).join(' · ') })).filter((x) => x.text);
+  const until = show.map((id) => ({ id, name: names?.[id], text: untilChips(id, limitsOf(id), line.cap, t, !!names?.[id]).join(' · ') })).filter((x) => x.text);
   const dt = 'text-fg-muted';
   return (
     <div className="mt-1 rounded-row border border-border bg-surface-raised px-2 py-1.5" data-testid="mandate-line" data-cap={line.cap}>
@@ -199,12 +202,12 @@ export function LineBox({ line, show, names, omitPr = false, elsewhere = false, 
         <dt className={dt}>{t('mandateCard.row.scope')}</dt>
         <dd className="flex flex-wrap items-baseline gap-1.5">
           <span className="break-all font-mono text-fg" data-testid="mandate-line-scope">{line.scope}</span>
-          {where.map((c) => <span key={c} className="rounded-row bg-surface-sunken px-1.5 text-fg-muted" data-testid="mandate-line-where">{c}</span>)}
+          {where.map((c) => <span key={c} className="max-w-full break-keep rounded-row bg-surface-sunken px-1.5 text-fg-muted [overflow-wrap:anywhere]" data-testid="mandate-line-where">{c}</span>)}
         </dd>
         {until.length > 0 && (
           <>
             <dt className={dt}>{t('mandateCard.row.until')}</dt>
-            <dd data-testid="mandate-line-limits" className="text-fg">
+            <dd data-testid="mandate-line-limits" className="min-w-0 break-keep text-fg [overflow-wrap:anywhere]">
               {until.map((x) => <div key={x.id} data-option={x.id}>{x.name && <b className="font-semibold">{x.name}: </b>}{x.text}</div>)}
             </dd>
           </>
@@ -233,7 +236,7 @@ export function monthDayTime(iso: string, locale: string): string {
 }
 
 /** 어느 일에 더하나 — 볼 수 있는 사람에게만 이름과 링크. 볼 수 없으면 볼 수 없다는 말만 한다. `denyOnly` 면 [거절]만 남은 까닭과 다음 길을 적는다. */
-function WorkBox({ card, agent, ended, mine, denyOnly, canDecide }: { card: CardWorkState; agent: string; ended: boolean; mine: boolean; denyOnly: boolean; canDecide: boolean }) {
+function WorkBox({ card, agent, everyone, ended, mine, denyOnly, canDecide }: { card: CardWorkState; agent: string; everyone: boolean; ended: boolean; mine: boolean; denyOnly: boolean; canDecide: boolean }) {
   const t = useT();
   const { state, work } = card;
   const name = work?.name || t('mandateCard.work.unnamed');
@@ -261,7 +264,9 @@ function WorkBox({ card, agent, ended, mine, denyOnly, canDecide }: { card: Card
         <dd className="min-w-0 break-keep break-words text-fg" data-testid="card-work-applies">
           {!ended && <b className="font-semibold">{t('mandateCard.work.add')}: </b>}
           {t(mine ? 'mandateCard.work.appliesMine' : 'mandateCard.work.appliesTheirs')}
-          <span className="block text-fg-muted">{t('mandateCard.work.appliesAgent', { agent })}</span>
+          {everyone
+            ? <span className="block" data-testid="card-work-everyone">{t('mandateCard.work.appliesEveryone')}</span>
+            : <span className="block text-fg-muted">{t('mandateCard.work.appliesAgent', { agent })}</span>}
         </dd>
         </>}
       </dl>
@@ -386,9 +391,12 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
     : [...(turnAvailable ? ['approve_turn'] : []), ...(standing ? [standing] : []), ...(onceAvailable ? ['approve_once'] : [])];
   const elsewhere = !!decideHere || !!src.mirror;
   const standingName = standing ? standingLabel(standing, line?.limits[standing as keyof PermissionCardLine['limits']], elsewhere, t, line?.cap) : '';
+  // 상자 안에서는 짧은 이름만 — 긴 이름은 버튼이 말한다. 기간을 모르면 버튼 이름 그대로다.
+  const standingMs = standing ? line?.limits[standing as keyof PermissionCardLine['limits']]?.untilMs : null;
+  const standingShort = standing === WORK ? t('mandateCard.work.add') : typeof standingMs === 'number' && standingMs > 0 ? t('mandateCard.allowUpTo', { span: untilText(standingMs, t) }) : standingName;
   const onceName = t(once.ci || line?.limits.approve_once?.ciOverride ? 'mandateCard.onceCi' : 'mandateCard.once');
   const limitNames = !ended && [turnAvailable, !!standing, onceAvailable].filter(Boolean).length > 1
-    ? { approve_turn: t('mandateCard.turn'), approve_once: onceName, ...(standing ? { [standing]: standing === WORK ? t('mandateCard.work.add') : standingName } : {}) } : undefined;
+    ? { approve_turn: t('mandateCard.turn'), approve_once: onceName, ...(standing ? { [standing]: standingShort } : {}) } : undefined;
   // 계정 고르기는 소유자만이다(서버도 소유자가 아니면 계정을 비운다). 소유자 아닌 결정권자에게는 누가 고르는지만 말한다.
   const canPickAccount = check ? check.asOwner : viewerIsOwner;
   const answer = (id: string) => {
@@ -510,7 +518,8 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
       {viewerIsOwner && !(byLine && !src.mandate) && !forWork && !src.request?.work && <MandateChip mandate={src.mandate} />}
       {/* 거울에서는 정할 수 있는 사람에게만 — 다른 채널에 시킨 사람을 드러내지 않게(designer 시안 v2). */}
       {(!src.mirror || canDecide) && <AskerRow src={src} ownerId={ownerOf} />}
-      {workHere && !workRevoked && (pending || answeredWith === WORK) && <WorkBox card={cardWork} agent={agentHandle ?? t('common.someone')} ended={ended} denyOnly={denyOnly} canDecide={canDecide}
+      {workHere && !workRevoked && (pending || answeredWith === WORK) && <WorkBox card={cardWork} agent={agentHandle ?? t('common.someone')} ended={ended}
+        everyone={(ended ? (src.request?.work as { everyone?: unknown } | undefined)?.everyone : work?.everyone) === true} denyOnly={denyOnly} canDecide={canDecide}
         mine={ended ? !!me && src.request?.decidedBy === me.id : work?.canAdd === true} />}
       {forWork && !workHere && pending && <p className="text-meta text-fg-muted" data-testid="card-work-elsewhere">{t('mandateCard.work.elsewhere')}</p>}
       {pending && !!(src.request?.work as { closed?: unknown } | undefined)?.closed && <p className="text-meta text-fg-muted" data-testid="card-work-none">{t('mandateCard.work.none')}</p>}

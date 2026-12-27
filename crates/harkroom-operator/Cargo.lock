@@ -1111,12 +1111,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "harkroom-direct"
+version = "0.1.0"
+dependencies = [
+ "futures-core",
+ "httparse",
+ "iroh",
+ "iroh-relay",
+ "noq",
+ "noq-proto",
+ "tokio",
+]
+
+[[package]]
 name = "harkroom-operator"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
- "futures-core",
  "harkroom-accounts",
+ "harkroom-direct",
  "harkroom-os",
  "harkroom-proto",
  "harkroom-roots",

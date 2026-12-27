@@ -38,12 +38,15 @@ afterEach(() => { cleanup(); usePrefsStore.getState().setLocale('system'); });
 const col = (el: HTMLElement) => el.closest('[data-settings-col]')?.getAttribute('data-settings-col');
 
 describe('설정 폭 2b — 에이전트 편집 칸', () => {
-  it('실행: 무엇으로(주 칸) | 어디서 — 배정(둘째 칸)', async () => {
+  it('실행: 한 줄기로 모델 → AI 연결 → 기기 차례다', async () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
     const run = await screen.findByTestId('agent-run-columns');
-    expect(col(screen.getByTestId('agent-assignment-current'))).toBe('secondary');
-    expect(run.querySelector('[data-settings-col="main"]')!.textContent).toContain('모델 고르기');
+    expect(col(screen.getByTestId('agent-assignment-current'))).toBe('main');
+    const at = [screen.getByText('모델 고르기'), screen.getByTestId('exec-credentials'), screen.getByTestId('agent-assignment-section')]
+      .map((el) => [...run.querySelectorAll('*')].indexOf(el));
+    expect(at).not.toContain(-1);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
   });
 
   it('권한: 책임자 → 누가 부를 수 있나 → 혼자 할 수 있는 일(주 칸) | 외부 도구(둘째 칸), 그 아래 API·머지·명령', async () => {

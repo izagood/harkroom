@@ -1,14 +1,13 @@
 //! 동시 턴 상한 — TS 옛 Node 오퍼레이터(P3 에서 지움)의 `src/turnSlots.ts` 이식(s21b-3a).
 //!
-//! 오퍼레이터 **전체**에서 센다(`HARKROOM_MAX_TURNS`). 러너가 턴을 띄우기 직전 `http.forward POST /agent/turn-slots`
+//! 오퍼레이터 **전체**에서 센다. 러너가 턴을 띄우기 직전 `http.forward POST /agent/turn-slots`
 //! 로 자리를 묻고, 여기서 답한다 — 서버로 나가지 않는다.
 //!
 //! - 자리가 없으면 409. 러너는 그 멘션을 읽음 처리하지 않는다 — 인박스가 곧 대기열이다.
 //! - 자리의 키는 `(runner_id, key)` 다. runner_id 는 링크 인증이 정한 값이다.
 //! - relay 가 끊기거나 **다시 붙으면** 그 러너의 자리를 전부 돌려받는다(`release_runner`, security #1127 L1).
 //! - 자리는 relay 소켓에서만 잡고 놓는다. 다른 소켓이면 403 이고 서버로도 넘기지 않는다(security #1127 L2).
-//! - `HARKROOM_MAX_TURNS` 가 없으면 상한을 기기 메모리·디스크 여유로 계산한다([`crate::device_capacity`]) — 고정값이 없다.
-//!   값이 있으면 그 값이 덮는다. `0` 이면 상한이 없다(일부러 끈 것).
+//! - 상한은 언제나 기기 메모리·디스크 여유로 계산한다([`crate::device_capacity`]) — 숫자로 덮는 설정은 없다.
 //! - 계산한 상한은 기동 때 한 번 잡고, **새 자리를 줄 때마다 다시 잰다**([`PROBE_EVERY_MS`] 안에서는 앞 값을 쓴다).
 //!   가용 메모리·디스크가 줄면 새 턴이 인박스에서 기다리고, 도는 턴은 건드리지 않는다.
 //! - 계산하는 상한은 **기기 합계**로 센다(S3) — 한 기기의 오퍼레이터들(커뮤니티마다 하나)이 공용 장부
@@ -27,7 +26,6 @@ use serde_json::{Value, json};
 
 pub const TURN_SLOTS_PATH: &str = "/agent/turn-slots";
 pub const TURN_SLOTS_RELEASE_PATH: &str = "/agent/turn-slots/release";
-pub const MAX_TURNS_ENV: &str = "HARKROOM_MAX_TURNS";
 /// 계산한 상한을 다시 재는 간격. 이 안에서는 앞서 잰 상한을 그대로 쓴다 — 한꺼번에 몰린 요청이 같은 「가용 메모리」를
 /// 저마다 보고 전부 들어오는 것을 막는다(방금 받은 턴은 아직 메모리를 쓰지 않았다).
 pub const PROBE_EVERY_MS: u64 = 10_000;
@@ -36,41 +34,9 @@ const LIMIT_LOG_EVERY_MS: u64 = 60_000;
 const KEY_MAX: usize = 512;
 const FULL_LOG_EVERY_MS: u64 = 60_000;
 
-/// `HARKROOM_MAX_TURNS` 를 읽은 결과.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MaxTurns {
-    /// 값이 없다 — 기기 자원으로 계산한다.
-    Auto,
-    /// `0` — 상한 없음(일부러 끈 것).
-    Unlimited,
-    Fixed(u32),
-}
-
-/// 없음·빈 값은 계산([`MaxTurns::Auto`]), `0` 은 상한 없음. 숫자(1~4자리)가 아니면 계산 + 경고 —
-/// 잘못 적은 값이 상한을 조용히 끄지 않는다.
-pub fn parse_max_turns(raw: Option<&str>, log: &dyn Fn(&str)) -> MaxTurns {
-    let v = raw.map(str::trim).unwrap_or_default();
-    if v.is_empty() {
-        return MaxTurns::Auto;
-    }
-    if !(1..=4).contains(&v.len()) || !v.bytes().all(|b| b.is_ascii_digit()) {
-        let shown: String = v.chars().take(20).collect();
-        log(&format!(
-            "{MAX_TURNS_ENV}={} 는 0 이상의 정수가 아니다 — 기기 자원으로 계산한 상한으로 돈다",
-            Value::String(shown)
-        ));
-        return MaxTurns::Auto;
-    }
-    match v.parse::<u32>() {
-        Ok(0) => MaxTurns::Unlimited,
-        Ok(n) => MaxTurns::Fixed(n),
-        Err(_) => MaxTurns::Auto,
-    }
-}
-
 type Probe = Box<dyn Fn() -> Capacity + Send + Sync>;
 
-/// 계산하는 상한의 상태 — `HARKROOM_MAX_TURNS` 가 없을 때만 있다.
+/// 계산하는 상한의 상태.
 struct Dynamic {
     probe: Probe,
     probed_at: Option<u64>,
@@ -180,7 +146,7 @@ impl TurnSlots {
         slots
     }
 
-    /// 기기 공용 장부로 센다(계산하는 상한일 때만 — 정한 상한·상한 없음은 그대로 둔다). 내 줄을 바로 세운다.
+    /// 기기 공용 장부로 센다([`TurnSlots::dynamic`] 으로 만들었을 때만). 내 줄을 바로 세운다.
     /// 기동 때 잰 상한은 남의 턴을 모르고 잰 것이라 버린다 — 첫 요청이 기기 합계로 다시 잰다.
     pub fn share(&mut self, ledger: Ledger) {
         let Some(dy) = self.dynamic.as_mut() else {
@@ -335,41 +301,30 @@ impl TurnSlots {
                     .map(|d| d.as_millis() as u64)
                     .unwrap_or(0)
             };
-            let slots = match parse_max_turns(std::env::var(MAX_TURNS_ENV).ok().as_deref(), &log) {
-                MaxTurns::Fixed(m) => {
-                    eprintln!("동시 턴 상한: {m} ({MAX_TURNS_ENV} 로 정함)");
-                    TurnSlots::new(Some(m), now, log)
-                }
-                MaxTurns::Unlimited => {
-                    eprintln!("동시 턴 상한: 없음({MAX_TURNS_ENV}=0)");
-                    TurnSlots::new(None, now, log)
-                }
-                MaxTurns::Auto => {
-                    // 턴이 쓰는 자리(~/.harkroom-agent)의 디스크를 본다. 아직 없으면 홈.
-                    let home = std::env::var_os("HOME").map(PathBuf::from);
-                    let ledger = home
-                        .as_ref()
-                        .filter(|_| shared_enabled(std::env::var(SHARED_ENV).ok().as_deref()))
-                        .map(|h| Ledger::new(h.join(".harkroom-agent").join(LEDGER_FILE)));
-                    let mut slots = TurnSlots::dynamic(
-                        move || {
-                            let agent = home.as_ref().map(|h| h.join(".harkroom-agent"));
-                            let paths: Vec<&Path> = [agent.as_deref(), home.as_deref()]
-                                .into_iter()
-                                .flatten()
-                                .collect();
-                            measure(&paths)
-                        },
-                        now,
-                        log,
-                    );
-                    match ledger {
-                        Some(l) => slots.share(l),
-                        None => eprintln!("동시 턴 상한: 이 오퍼레이터 턴만 센다({SHARED_ENV} 로 껐거나 HOME 이 없다)"),
-                    }
-                    slots
-                }
-            };
+            // 턴이 쓰는 자리(~/.harkroom-agent)의 디스크를 본다. 아직 없으면 홈.
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let ledger = home
+                .as_ref()
+                .filter(|_| shared_enabled(std::env::var(SHARED_ENV).ok().as_deref()))
+                .map(|h| Ledger::new(h.join(".harkroom-agent").join(LEDGER_FILE)));
+            let mut slots = TurnSlots::dynamic(
+                move || {
+                    let agent = home.as_ref().map(|h| h.join(".harkroom-agent"));
+                    let paths: Vec<&Path> = [agent.as_deref(), home.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    measure(&paths)
+                },
+                now,
+                log,
+            );
+            match ledger {
+                Some(l) => slots.share(l),
+                None => eprintln!(
+                    "동시 턴 상한: 이 오퍼레이터 턴만 센다({SHARED_ENV} 로 껐거나 HOME 이 없다)"
+                ),
+            }
             Arc::new(Mutex::new(slots))
         }))
     }
@@ -527,7 +482,6 @@ impl TurnSlots {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn req(path: &str, body: Value) -> RunnerLinkRequest {
         RunnerLinkRequest::HttpForward {
@@ -571,28 +525,6 @@ mod tests {
         assert!(s.take_took("r1"));
         assert!(!s.take_took("r1"));
         assert!(!s.take_took("r2"));
-    }
-
-    #[test]
-    fn parse_max_turns_computes_when_unset_and_zero_turns_it_off() {
-        let warned = Arc::new(AtomicUsize::new(0));
-        let w = Arc::clone(&warned);
-        let log = move |_: &str| {
-            w.fetch_add(1, Ordering::SeqCst);
-        };
-        assert_eq!(parse_max_turns(None, &log), MaxTurns::Auto);
-        assert_eq!(parse_max_turns(Some(""), &log), MaxTurns::Auto);
-        assert_eq!(parse_max_turns(Some("  "), &log), MaxTurns::Auto);
-        // 0 은 일부러 끈 것이다 — 경고 없이 상한 없음.
-        assert_eq!(parse_max_turns(Some("0"), &log), MaxTurns::Unlimited);
-        assert_eq!(parse_max_turns(Some(" 6 "), &log), MaxTurns::Fixed(6));
-        assert_eq!(parse_max_turns(Some("9999"), &log), MaxTurns::Fixed(9999));
-        assert_eq!(warned.load(Ordering::SeqCst), 0);
-        // 잘못 적은 값은 상한을 끄지 않는다 — 계산 + 경고.
-        assert_eq!(parse_max_turns(Some("10000"), &log), MaxTurns::Auto);
-        assert_eq!(parse_max_turns(Some("-1"), &log), MaxTurns::Auto);
-        assert_eq!(parse_max_turns(Some("3.5"), &log), MaxTurns::Auto);
-        assert_eq!(warned.load(Ordering::SeqCst), 3);
     }
 
     const GIB: u64 = 1024 * 1024 * 1024;

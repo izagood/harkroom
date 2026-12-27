@@ -1,3 +1,4 @@
+import type { OperatorKnownState } from './autoRegisterOperator';
 import type { AgentBackground, AgentCleanup, BackgroundChange, CleanupSchedule, RevertResult } from './memoryCleanupSettings';
 import type { DeviceRunner } from './deviceRunner';
 import type { AgentActivityView as VisibleTurn } from '@harkroom/shared';
@@ -111,9 +112,10 @@ export type DecideCheck = {
  * `GET /agents/:id/permission-requests/:requestId/work` — 이 카드가 어느 일에 더하는지, 이 사람이 더할 수 있는지.
  * `visible` 이 거짓이면 그 일의 자리를 볼 수 없는 사람이다(이름·링크·버튼 없음). `open` 이 거짓이면 그 일이 끝났거나 멈췄다.
  * `why` 는 더할 수 없는 까닭이다(더할 수 있거나 볼 수 없으면 null).
+ * `everyone` 은 더하면 그 일을 맡은 에이전트 모두가 쓰나(거짓이면 청한 에이전트만). 더한 뒤의 값은 카드 meta `permissionRequest.work.everyone` 이다.
  * `canRevoke` 는 이 사람이 이 카드로 더한 허락을 지금 뺄 수 있나 — `visible` 이 거짓이어도 참일 수 있다.
  */
-export type CardWork = { visible: boolean; canAdd: boolean; why: 'closed' | 'not_requester' | 'not_pending' | 'cannot_decide' | null; name: string | null; messageId: string | null; open: boolean | null; canRevoke?: boolean };
+export type CardWork = { visible: boolean; canAdd: boolean; why: 'closed' | 'not_requester' | 'not_pending' | 'cannot_decide' | null; name: string | null; messageId: string | null; open: boolean | null; everyone?: boolean | null; canRevoke?: boolean };
 
 /** 계획판 「시작」에 싣는 단계. 담당이 없는 단계만 `assigneeId` 로 맡길 에이전트를 준다. */
 export interface PlanStartStep { id: string; assigneeId?: string }
@@ -213,7 +215,7 @@ export const PROBE_TIMEOUT_MS = 5_000;
  */
 export const DIRECT_WAIT_MS = 5_000;
 
-/** 앱 입구가 서버로 아무것도 보내지 않았다는 답 머리. 오퍼레이터 `local_entry.rs` 의 `NOT_SENT` 와 같다. */
+/** 앱 입구가 서버로 아무것도 보내지 않았다는 답 머리. `crates/harkroom-direct` 의 `entry.rs` 의 `NOT_SENT` 와 같다. */
 export const NOT_SENT_HEADER = 'x-harkroom-not-sent';
 
 export class ApiClient {
@@ -252,7 +254,7 @@ export class ApiClient {
   }
 
   /**
-   * 지금 쓰는 길로 `/healthz` 를 한 번 부르고 답을 다 받기까지 걸린 ms 를 낸다. 답이 없거나 실패 답이면 던진다.
+   * 지금 쓰는 길로 `/healthz` 를 한 번 부르고 답을 다 받기까지 걸린 ms 를 낸다. 답이 없거나 실패 답이면 던진다(실패 답은 `ApiError`).
    *
    * `req` 를 쓰지 않는다 — 토큰을 실으면 브라우저 엔진이 사전 확인 요청을 하나 더 보내 시간이 는다.
    * 앱 입구가 못 보내면 다른 읽기처럼 https 로 다시 간다. 그때 값은 두 길에 쓴 시간을 합친 것이고, 그것이 읽기가 실제로 겪는
@@ -268,7 +270,7 @@ export class ApiClient {
       const startedAt = performance.now();
       const res = await this.fetchVia('/healthz', { cache: 'no-store', signal: abort.signal }, true);
       await res.arrayBuffer();
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) throw new ApiError(res.status, 'probe_failed', `HTTP ${res.status}`);
       return performance.now() - startedAt;
     } finally {
       clearTimeout(timer);
@@ -1195,6 +1197,16 @@ export class ApiClient {
   /** 내가 볼 수 있는 오퍼레이터. `operator.manage` 가 있으면 전부, 아니면 내 것만(서버가 가른다). */
   async operators(): Promise<OperatorView[]> {
     return (await this.req<{ operators: OperatorView[] }>('GET', '/operators')).operators;
+  }
+
+  /**
+   * 그 오퍼레이터를 서버가 아는가 — 목록은 폐기한 것을 빼므로 「폐기됨」과 「모름」을 가르려면 따로 묻는다.
+   * 옛 서버는 `checked` 를 싣지 않는다 → `null`(판단할 수 없음).
+   */
+  async operatorState(id: string): Promise<OperatorKnownState | null> {
+    const { checked } = await this.req<{ checked?: { id: string; state: OperatorKnownState } }>(
+      'GET', `/operators?check=${encodeURIComponent(id)}`);
+    return checked?.id === id ? checked.state : null;
   }
 
   /** 1회용 등록 코드(`hkreg_`). 5분 안에 그 머신의 `harkroom-operator register` 에 넣는다. */

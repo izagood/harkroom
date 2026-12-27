@@ -11,6 +11,7 @@ use harkroom_server::core::decide_core::{
     Checks, DecideScope, LockRetryError, Verdict, has_lock_fn_privilege, is_retryable_lock_error,
     lock_basis, lock_request, may_decide_for_locked, may_decide_for_with, retry_lock_once,
 };
+use harkroom_server::core::decide_stage::Need;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::sync::Arc;
@@ -240,7 +241,7 @@ async fn locks_writer_wins_decision_waits_then_forbidden() {
         let (agent, actor, channel) = (f.agent.clone(), f.actor.clone(), f.channel.clone());
         let decide = tokio::spawn(async move {
             let mut d = p.begin().await.unwrap();
-            let v = may_decide_for_locked(&mut d, &agent, &actor, Some(&channel))
+            let v = may_decide_for_locked(&mut d, &agent, &actor, Some(&channel), Need::stage(3))
                 .await
                 .unwrap();
             d.rollback().await.unwrap();
@@ -260,9 +261,10 @@ async fn locks_writer_wins_decision_waits_then_forbidden() {
         // 소유자는 그대로 정할 수 있다(에이전트 삭제는 소유자도 남는다 — TS 와 같게 소유자 판정이 먼저).
         if kind != "channel_delete" {
             let mut d = pool.begin().await.unwrap();
-            let o = may_decide_for_locked(&mut d, &f.agent, &f.owner, Some(&f.channel))
-                .await
-                .unwrap();
+            let o =
+                may_decide_for_locked(&mut d, &f.agent, &f.owner, Some(&f.channel), Need::stage(3))
+                    .await
+                    .unwrap();
             d.rollback().await.unwrap();
             assert_eq!(o.ok, Some(true), "{kind}: owner");
         }
@@ -299,7 +301,9 @@ async fn retry_once_then_exhausted() {
                     "set local lock_timeout = '200ms'"
                 };
                 sqlx::query(timeout).execute(&mut *d).await?;
-                let v = may_decide_for_locked(&mut d, &agent, &actor, Some(&channel)).await?;
+                let v =
+                    may_decide_for_locked(&mut d, &agent, &actor, Some(&channel), Need::stage(3))
+                        .await?;
                 d.rollback().await?;
                 Ok::<Verdict, sqlx::Error>(v)
             }
@@ -448,7 +452,7 @@ async fn lock_fn_privilege_gates_rust() {
     .unwrap();
     assert!(has_lock_fn_privilege(&ro).await.unwrap());
     let mut d = ro.begin().await.unwrap();
-    let v = may_decide_for_locked(&mut d, &f.agent, &f.actor, Some(&f.channel))
+    let v = may_decide_for_locked(&mut d, &f.agent, &f.actor, Some(&f.channel), Need::stage(3))
         .await
         .unwrap();
     assert_eq!(v.ok, Some(false));

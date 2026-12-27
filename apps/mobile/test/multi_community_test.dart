@@ -8,6 +8,7 @@ import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/api/ws.dart';
 import 'package:harkroom/main.dart';
 import 'package:harkroom/session/session_store.dart';
+import 'package:harkroom/i18n/en.dart';
 import 'package:harkroom/i18n/i18n.dart';
 import 'package:harkroom/state/app_state.dart';
 import 'package:http/http.dart' as http;
@@ -30,6 +31,10 @@ class _Fake {
 
   /// 안 읽은 부름 수(`/inbox`). 다른 커뮤니티 수(D5)를 흉내 낸다.
   int unreadInbox = 0;
+
+  /// `/healthz` 가 낼 상태와, 받은 토큰들(응답 시간 줄).
+  int healthStatus = 200;
+  final healthTokens = <String?>[];
   int inboxAsks = 0;
 
   /// 채우면 `/inbox` 가 그때까지 매달린다(토큰 확인은 매달린 **뒤**에 — 늦은 401 을 만든다).
@@ -55,7 +60,10 @@ class _Fake {
           logouts.add(req.headers['authorization']);
           return http.Response('', logoutStatus);
         }
-        if (path == '/healthz') return _json({'ok': true, 'version': '0.3.129'});
+        if (path == '/healthz') {
+          healthTokens.add(req.headers['authorization']);
+          return _json({'ok': healthStatus == 200, 'version': '0.3.129'}, healthStatus);
+        }
         if (path == '/auth/login') {
           final body = jsonDecode(req.body) as Map<String, Object?>;
           if (body['password'] != 'pw') {
@@ -624,6 +632,42 @@ void main() {
       expect(find.byKey(Key('me-community-$_betaKey')), findsNothing);
       expect(app.communities.single.key, _acmeKey);
       expect(app.activeKey, _acmeKey);
+    });
+
+    testWidgets('상세의 버전 아래에 응답 시간이 선다 — 토큰 없이 재고, 화면을 떠나면 멈춘다', (tester) async {
+      await pumpApp(tester, _seed());
+      _acme.healthTokens.clear();
+      await tester.tap(find.byKey(Key('me-community-$_acmeKey')));
+      await _settle(tester);
+      final row = find.byKey(const Key('community-response-time'));
+      expect(find.descendant(of: row, matching: find.textContaining(RegExp(r'^\d+ms$'))), findsOneWidget);
+      // 버전 한 번 + 버리는 한 번 + 세 번.
+      expect(_acme.healthTokens, List<String?>.filled(5, null));
+
+      await tester.pump(const Duration(seconds: 30));
+      expect(_acme.healthTokens, hasLength(6));
+      await tester.pageBack();
+      await _settle(tester);
+      await tester.pump(const Duration(seconds: 60));
+      expect(_acme.healthTokens, hasLength(6));
+    });
+
+    testWidgets('붙어 있는데 서버가 5xx 면 「닿지 않아」가 아니라 재지 못했다고 한다', (tester) async {
+      _acme.healthStatus = 503;
+      addTearDown(() => _acme.healthStatus = 200);
+      await pumpApp(tester, _seed());
+      await tester.tap(find.byKey(Key('me-community-$_acmeKey')));
+      await _settle(tester);
+      await tester.pump(const Duration(seconds: 3));
+      await _settle(tester);
+      expect(find.text(const StringsEn().communityResponseTimeFailed), findsOneWidget);
+    });
+
+    testWidgets('로그인이 끊긴 커뮤니티에는 응답 시간 줄이 없다', (tester) async {
+      await pumpApp(tester, _seed(betaToken: ''));
+      await tester.tap(find.byKey(Key('me-community-$_betaKey')));
+      await _settle(tester);
+      expect(find.byKey(const Key('community-response-time')), findsNothing);
     });
 
     testWidgets('「다시 로그인」은 주소가 채워진(고칠 수 없는) 모달을 열고, 로그인하면 그 행을 살려 옮긴다', (tester) async {

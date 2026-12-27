@@ -829,13 +829,13 @@ pub fn spawn_server_link(
             https: https.clone(),
             // 앱이 띄운 맥 오퍼레이터만 앱 입구를 연다.
             announce: (app_launched && cfg!(target_os = "macos")).then(|| {
-                use crate::direct_link::local_entry::Entry;
+                use harkroom_direct::entry::Entry;
                 let (weak, base) = (std::sync::Arc::downgrade(&state), base_url.clone());
                 std::sync::Arc::new(move |entry: &std::sync::Arc<Entry>, up: bool| {
                     if let Some(st) = weak.upgrade() {
                         st.set_local_access(&base, entry, up);
                     }
-                }) as crate::direct_link::local_entry::Announce
+                }) as harkroom_direct::entry::Announce
             }),
         });
         std::sync::Arc::new(crate::direct_link::DirectTransport::new(
@@ -925,6 +925,8 @@ pub fn spawn_server_link(
             |m| m.oauth(),
         );
         crate::mcp_token_push::start(std::sync::Arc::clone(&oauth), operator_dir.join("mcp"));
+        let missing_mcp = crate::community::MissingMcp::default();
+        let started_missing = std::sync::Arc::clone(&missing_mcp);
         let deps = SystemDeps {
             runners: std::sync::Arc::clone(&state.runners),
             link: std::sync::Arc::clone(&bridge.runner_link),
@@ -935,6 +937,7 @@ pub fn spawn_server_link(
             mcp_registry: operator_dir.join("mcp-servers.json"),
             claude_config: mcp.and_then(|m| m.claude_config_path().map(Path::to_path_buf)),
             oauth,
+            missing_mcp: std::sync::Arc::clone(&missing_mcp),
             mcp_dir: operator_dir.join("mcp"),
             // 셸 글(hook 명령·허용 규칙·지시문)에 들어간다 — Windows 드라이브 경로는 `/` 로(Git Bash 가 `\` 를 푼다).
             operator_bin: std::env::current_exe()
@@ -950,6 +953,12 @@ pub fn spawn_server_link(
                 let _ = started_link.send(&OperatorToServerFrame::RunnerStarted {
                     agent_id: agent_id.to_string(),
                     runner_id: runner_id.to_string(),
+                    missing_mcp: started_missing
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .get(agent_id)
+                        .cloned()
+                        .unwrap_or_default(),
                 });
                 // 러너 링크의 첫 announce 가 started 를 앞질렀으면 서버가 버렸다 — caps 째로 한 번 더 낸다(relay_mux::reannounce).
                 started_mux.reannounce(runner_id);
@@ -1228,16 +1237,18 @@ pub fn spawn_server_link(
     let pools_sent: std::sync::Arc<std::sync::Mutex<Option<crate::hello::PoolReport>>> =
         std::sync::Arc::default();
     {
-        let (sent, pools_link, home) = (
+        let (sent, pools_link, home, pools_frames) = (
             std::sync::Arc::clone(&pools_sent),
             link.clone(),
             pools_home.clone(),
+            std::sync::Arc::clone(&frames),
         );
         let _ = std::thread::Builder::new()
             .name("account-pools".into())
             .spawn(move || {
                 loop {
-                    std::thread::sleep(Duration::from_secs(30));
+                    // 파일만 읽는다. 서버가 10초 안의 다시 올림을 버리므로 그보다 길게 잡는다.
+                    std::thread::sleep(Duration::from_secs(15));
                     if !pools_link.connected() {
                         continue;
                     }
@@ -1253,6 +1264,8 @@ pub fn spawn_server_link(
                     // 값(풀 이름)은 로그에 적지 않는다.
                     if let Some(f) = f {
                         let _ = pools_link.send(&f);
+                        // 풀이 생겼거나 없어졌으면 받을 수 있는 에이전트도 바뀐다 — 다시 붙기를 기다리지 않는다.
+                        pools_frames.recheck();
                     }
                 }
             });

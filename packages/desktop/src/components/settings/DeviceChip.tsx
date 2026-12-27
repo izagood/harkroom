@@ -42,8 +42,9 @@ const STATE_KEY: Record<DeviceState, MessageKey> = {
 const STATE_CLASS: Record<DeviceState, string> = {
   present: 'border-state-active bg-state-active-surface text-state-active',
   absent: 'border-dashed border-border-strong text-fg-subtle',
-  loggedOut: 'border-warning-border bg-warning-surface text-warning',
-  error: 'border-danger-border bg-danger-surface text-danger',
+  // 막힌 기기는 점선 테다(시안 v1) — 색을 빼도 돌 수 있는 기기와 갈린다.
+  loggedOut: 'border-dashed border-warning-border bg-warning-surface text-warning',
+  error: 'border-dashed border-warning-border bg-warning-surface text-warning',
 };
 
 /** 풀이 있는 기기에서 러너가 어떤가 → 칩 글자·표지·색. 꺼짐·모름은 쓸 수 있는 기기처럼 보이면 안 된다. */
@@ -56,11 +57,11 @@ const RUN: Record<DeviceRunner['state'], { key: MessageKey; mark: string; cls: s
 };
 
 /** 상태 표지 — 색만으로 가르지 않게 모양도 다르다(색약·흑백 캡처). */
-const STATE_MARK: Record<DeviceState, string> = { present: '●', absent: '○', loggedOut: '⏻', error: '!' };
+const STATE_MARK: Record<DeviceState, string> = { present: '●', absent: '○', loggedOut: '✕', error: '✕' };
 
 /**
  * 서버 까닭 코드 → 문구 키. 모르는 코드(새 서버가 더한 것)는 뭉뚱그려 적는다 — 코드 글자를 그대로 보이지 않는다.
- * `AgentExecCredentials` 의 `whyText` 와 같은 표에 기기 칩의 새 코드 둘(`no_pool`·`logged_out`)을 더했다.
+ * 풀·API 키·기기 로그인 줄이 모두 이 표를 쓴다.
  */
 export function deviceWhyKey(code: string | undefined): MessageKey {
   switch (code) {
@@ -71,6 +72,15 @@ export function deviceWhyKey(code: string | undefined): MessageKey {
     case 'harness_not_installed': return 'execCred.why.harnessNotInstalled';
     case 'other_device': return 'execCred.why.otherDevice';
     case 'not_owner_added': return 'execCred.why.notOwnerAdded';
+    case 'no_key': return 'execCred.why.noKey';
+    case 'secret_expired': return 'execCred.why.secretExpired';
+    case 'owner_inactive': return 'execCred.why.ownerInactive';
+    case 'no_value': return 'execCred.why.noValue';
+    case 'not_own_agent': return 'execCred.why.notOwnAgent';
+    case 'not_granted': return 'execCred.why.notGranted';
+    case 'grant_other_device': return 'execCred.why.grantOtherDevice';
+    case 'grant_suspended': return 'execCred.why.grantSuspended';
+    case 'device_not_allowed': return 'execCred.why.deviceNotAllowed';
     default: return 'execCred.why.other';
   }
 }
@@ -102,10 +112,28 @@ export function DeviceChip({ device, isThisDevice = false }: { device: PoolDevic
   );
 }
 
-/** 기기 칩 줄 — 「기기」 이름표 + 칩들 + 로그아웃·오류 기기의 까닭 한 줄씩(툴팁에 숨기지 않는다). */
-export function DeviceChipRow({ devices, thisDeviceId }: { devices: readonly PoolDevice[]; thisDeviceId?: string | null }) {
+/**
+ * 기기 칩 줄 — 「기기」 이름표 + 칩들 + 까닭 줄(툴팁에 숨기지 않는다). 까닭은 칩과 같은 순서로 선다.
+ */
+export function DeviceChipRow({ devices, thisDeviceId, notedAbove, explainThisDevice = false }: {
+  devices: readonly PoolDevice[]; thisDeviceId?: string | null;
+  /** 시작 거절·빠진 MCP 를 앞 줄이 이미 적은 기기 — 여기서는 칩만 세운다(시안 v1). */
+  notedAbove?: ReadonlySet<string>;
+  /** 「이 기기」에 연결이 없는 것도 까닭을 적는다(에이전트 설정 — 에이전트가 도는 기기라서). */
+  explainThisDevice?: boolean;
+}) {
   const t = useT();
-  const why = devices.filter((d) => (d.state === 'loggedOut' || d.state === 'error'));
+  // 까닭이 같은 기기는 한 줄로 묶고, 그 줄은 처음 나온 기기의 자리에 둔다.
+  const notes: { key: string; why?: MessageKey; names: string[]; quiet?: boolean; device?: PoolDevice }[] = [];
+  for (const d of devices) {
+    const why = whyOf(d, explainThisDevice && !!thisDeviceId && d.operatorId === thisDeviceId);
+    if (why) {
+      const same = notes.find((n) => n.why === why);
+      const name = d.name || t('execCred.device.unknown');
+      if (same) { same.names.push(name); same.quiet = same.quiet && d.state === 'absent'; }
+      else notes.push({ key: why, why, names: [name], quiet: d.state === 'absent' });
+    } else if (hasRunnerNote(d) && !notedAbove?.has(d.operatorId)) notes.push({ key: d.operatorId, names: [], device: d });
+  }
   return (
     <div data-testid="device-chip-row" className="space-y-1">
       <div className="flex flex-wrap items-center gap-1.5">
@@ -114,44 +142,42 @@ export function DeviceChipRow({ devices, thisDeviceId }: { devices: readonly Poo
           ? <span className="text-meta text-fg-subtle" data-testid="device-chip-none">{t('deviceChip.none')}</span>
           : devices.map((d) => <DeviceChip key={d.operatorId} device={d} isThisDevice={!!thisDeviceId && d.operatorId === thisDeviceId} />)}
       </div>
-      {why.map((d) => (
-        <div
-          key={d.operatorId}
-          data-testid="device-chip-why"
-          className={`text-meta ${d.state === 'error' ? 'text-danger' : 'text-warning'}`}
-        >
-          {t('deviceChip.whyLine', {
-            name: d.name || t('execCred.device.unknown'),
-            why: t(d.reason ? deviceWhyKey(d.reason) : d.state === 'loggedOut' ? 'deviceChip.why.loggedOut' : 'execCred.why.other'),
-          })}
+      {notes.map(({ key, why, names, quiet, device }) => (why ? (
+        <div key={key} data-testid="device-chip-why" className={`text-meta ${quiet ? 'text-fg-muted' : 'text-warning'} [overflow-wrap:anywhere]`}>
+          {/* 모든 기기가 같은 까닭이면 칩에 있는 이름을 되풀이하지 않는다. */}
+          {devices.length > 1 && names.length === devices.length
+            ? t('deviceChip.whyAll', { why: t(why) })
+            : t('deviceChip.whyLine', { name: names.join(', '), why: t(why) })}
         </div>
-      ))}
-      <DeviceRunnerNotes devices={devices} />
+      ) : device && <DeviceRunnerNote key={key} device={device} />))}
     </div>
   );
 }
 
-/** 시작을 거절한 기기의 까닭과, MCP 를 빼고 도는 기기의 빠진 이름 — 늘 보이는 줄. 원문 코드는 title 에만 둔다. */
-function DeviceRunnerNotes({ devices }: { devices: readonly PoolDevice[] }) {
+/** 이 연결을 그 기기에서 못 쓰는 까닭. 없는 것(정상)은 `explainAbsent` 일 때만 적는다. */
+function whyOf(d: PoolDevice, explainAbsent: boolean): MessageKey | null {
+  if (d.state === 'present' || (d.state === 'absent' && !explainAbsent)) return null;
+  if (d.reason) return deviceWhyKey(d.reason);
+  return d.state === 'loggedOut' ? 'deviceChip.why.loggedOut' : d.state === 'absent' ? 'deviceChip.why.noPool' : 'execCred.why.other';
+}
+
+/** 이 줄에 러너 이야기(시작 거절·빠진 MCP)가 적히는 기기인가. */
+export const hasRunnerNote = (d: PoolDevice): boolean => refusedOn(d) || (d.state === 'present' && (d.runner?.missingMcp?.length ?? 0) > 0);
+
+/** 시작을 거절한 기기의 까닭, 또는 MCP 를 빼고 도는 기기의 빠진 이름 — 늘 보이는 줄. 원문 코드는 title 에만 둔다. */
+function DeviceRunnerNote({ device: d }: { device: PoolDevice }) {
   const t = useT();
+  const name = d.name || t('execCred.device.unknown');
+  if (refusedOn(d)) {
+    return (
+      <div data-testid="device-chip-refused" title={d.runner?.reason} className="text-meta text-warning [overflow-wrap:anywhere]">
+        {t('deviceChip.whyLine', { name, why: refusalNote(d.runner?.reason ?? '', t) })}
+      </div>
+    );
+  }
   return (
-    <>
-      {devices.filter((d) => d.state === 'present').map((d) => {
-        const name = d.name || t('execCred.device.unknown');
-        if (refusedOn(d)) {
-          return (
-            <div key={d.operatorId} data-testid="device-chip-refused" title={d.runner?.reason} className="text-meta text-warning [overflow-wrap:anywhere]">
-              {t('deviceChip.whyLine', { name, why: refusalNote(d.runner?.reason ?? '', t) })}
-            </div>
-          );
-        }
-        const missing = d.runner?.missingMcp ?? [];
-        return missing.length > 0 && (
-          <div key={d.operatorId} data-testid="device-chip-missing-mcp" className="text-meta text-warning [overflow-wrap:anywhere]">
-            {t('deviceChip.missingMcp', { name, names: missing.join(', ') })}
-          </div>
-        );
-      })}
-    </>
+    <div data-testid="device-chip-missing-mcp" className="text-meta text-warning [overflow-wrap:anywhere]">
+      {t('deviceChip.missingMcp', { name, names: (d.runner?.missingMcp ?? []).join(', ') })}
+    </div>
   );
 }

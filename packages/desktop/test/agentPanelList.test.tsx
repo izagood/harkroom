@@ -126,6 +126,20 @@ describe('앱이 서버와 끊겼을 때', () => {
     expect(screen.queryByTestId('agent-panel-offline')).toBeNull();
   });
 
+  it('다시 붙은 뒤 첫 답이 올 때까지 「확인 안 됨」 목록을 비우지 않는다', async () => {
+    show(two, states, { online: ['busy', 'free', 'theirs'] });
+    await screen.findByTestId('agent-group-working');
+    set({ connected: false, link: 'offline' });
+    let answer!: (v: unknown) => void;
+    setController({ listAgentStates: () => new Promise((r) => { answer = r; }) } as unknown as Controller);
+    set({ connected: true, link: 'online' });
+    expect(screen.queryByTestId('agent-panel-loading')).toBeNull();
+    expect(names('unknown')).toEqual(['busy', 'free']);
+    await act(async () => { answer({ agents: states, connectionsChecked: true }); });
+    expect(names('working')).toEqual(['busy']);
+    expect(screen.queryByTestId('agent-panel-offline')).toBeNull();
+  });
+
   it('한 번도 붙지 못했으면 모두 꺼졌다고 하지 않는다', async () => {
     show(two, new Error('boom'), { connected: false });
     await screen.findByTestId('agent-group-unknown');

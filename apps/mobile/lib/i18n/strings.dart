@@ -478,6 +478,10 @@ abstract class Strings {
   String get permAskerUnseen;
   String get permUnreadHead;
   String get permUnreadWhy;
+  String get permFilesUncheckedHead;
+  String get permFilesUncheckedWhy;
+  String get permSomeFilesUncheckedHead;
+  String get permSomeFilesUncheckedWhy;
   String get permWeekHead;
   String get permWeekRunsFileCode;
   String get permWeekScopeAnyone;
@@ -541,6 +545,7 @@ abstract class Strings {
   String get permWorkAppliesMine;
   String get permWorkAppliesTheirs;
   String permWorkAgent(String agent);
+  String get permWorkEveryone;
   String get permWorkAgentUnnamed;
   String get permWorkLoading;
   String get permWorkFailed;
@@ -1308,6 +1313,18 @@ abstract class Strings {
 
   /// 서버 버전을 못 읽었다.
   String get communityVersionUnknown;
+
+  /// 커뮤니티 화면 — 서버가 답하는 데 걸린 시간.
+  String get communityResponseTime;
+
+  /// 응답 시간을 재는 중.
+  String get communityResponseTimeMeasuring;
+
+  /// 서버와 이어져 있는데 응답 시간을 재지 못했다.
+  String get communityResponseTimeFailed;
+
+  /// 서버에 닿지 않아 응답 시간을 재지 못했다.
+  String get communityResponseTimeUnreachable;
 
   /// 추가 화면의 제출 버튼.
   String get communityAddSubmit;
@@ -2102,6 +2119,7 @@ Map<String, String> stringsToMap(Strings s) => {
       'permWorkUntilRow': s.permWorkUntilRow,
       'permWorkAppliesMine': s.permWorkAppliesMine,
       'permWorkAppliesTheirs': s.permWorkAppliesTheirs,
+      'permWorkEveryone': s.permWorkEveryone,
       'permWorkAgentUnnamed': s.permWorkAgentUnnamed,
       'permWorkLoading': s.permWorkLoading,
       'permWorkFailed': s.permWorkFailed,
@@ -2334,6 +2352,10 @@ Map<String, String> stringsToMap(Strings s) => {
       'communityServer': s.communityServer,
       'communityVersion': s.communityVersion,
       'communityVersionUnknown': s.communityVersionUnknown,
+      'communityResponseTime': s.communityResponseTime,
+      'communityResponseTimeMeasuring': s.communityResponseTimeMeasuring,
+      'communityResponseTimeFailed': s.communityResponseTimeFailed,
+      'communityResponseTimeUnreachable': s.communityResponseTimeUnreachable,
       'communityAddSubmit': s.communityAddSubmit,
       'communityAddClose': s.communityAddClose,
       'communitySave': s.communitySave,
@@ -2786,6 +2808,10 @@ Map<String, String> stringsToMap(Strings s) => {
       'permAskerUnseen': s.permAskerUnseen,
       'permUnreadHead': s.permUnreadHead,
       'permUnreadWhy': s.permUnreadWhy,
+      'permFilesUncheckedHead': s.permFilesUncheckedHead,
+      'permFilesUncheckedWhy': s.permFilesUncheckedWhy,
+      'permSomeFilesUncheckedHead': s.permSomeFilesUncheckedHead,
+      'permSomeFilesUncheckedWhy': s.permSomeFilesUncheckedWhy,
       'permWeekHead': s.permWeekHead,
       'permWeekRunsFileCode': s.permWeekRunsFileCode,
       'permWeekScopeAnyone': s.permWeekScopeAnyone,

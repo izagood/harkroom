@@ -16,6 +16,7 @@ function deps(over: Partial<AutoRegisterDeps> = {}): Spied {
     canManage: true,
     listLocal: async () => ({ communities: [] }),
     listOperators: async () => [],
+    operatorState: async () => 'unknown',
     wasAutoRegistered: () => false,
     markAutoRegistered: vi.fn(),
     mintCode: vi.fn(async () => ({ code: 'hkreg_test' })),
@@ -75,6 +76,31 @@ describe('autoRegisterFirstOperator — 이 기계가 이 커뮤니티에 없으
     expect(d.register).toHaveBeenCalledWith(BASE, 'hkreg_test', AUTO_REGISTER_NAME);
   });
 
+  const stale = async () => ({ communities: [{ baseUrl: BASE, registered: true, operatorId: 'op-gone' }] });
+
+  it('서버에서 폐기한 기기면 목록이 비어도 등록하지 않고, 표시를 남긴다', async () => {
+    const operatorState = vi.fn(async () => 'revoked' as const);
+    const d = deps({ listLocal: stale, operatorState });
+    expect(await autoRegisterFirstOperator(d)).toBe('revoked');
+    expect(operatorState).toHaveBeenCalledWith('op-gone');
+    expect(d.mintCode).not.toHaveBeenCalled();
+    expect(d.register).not.toHaveBeenCalled();
+    expect(d.markAutoRegistered).toHaveBeenCalledWith(BASE);
+  });
+
+  it('상태를 답하지 않는 옛 서버면 등록하지 않는다 — 사람이 정한다', async () => {
+    const d = deps({ listLocal: stale, operatorState: async () => null });
+    expect(await autoRegisterFirstOperator(d)).toBe('state-unavailable');
+    expect(d.mintCode).not.toHaveBeenCalled();
+  });
+
+  it('상태를 못 읽으면 모르는 채로 등록하지 않는다', async () => {
+    const d = deps({ listLocal: stale, operatorState: async () => { throw new Error('503'); } });
+    expect(await autoRegisterFirstOperator(d)).toBe('unknown');
+    expect(d.mintCode).not.toHaveBeenCalled();
+    expect(d.markAutoRegistered).not.toHaveBeenCalled();
+  });
+
   it('로컬 기록이 낡았고 남의 오퍼레이터가 있으면 사람이 정한다 — 이 기계를 뺐을 수 있다', async () => {
     const d = deps({
       listLocal: async () => ({ communities: [{ baseUrl: BASE, registered: true, operatorId: 'op-gone' }] }),
@@ -83,6 +109,39 @@ describe('autoRegisterFirstOperator — 이 기계가 이 커뮤니티에 없으
     expect(await autoRegisterFirstOperator(d)).toBe('community-has-operators');
     expect(d.register).not.toHaveBeenCalled();
     expect(d.markAutoRegistered).not.toHaveBeenCalled();
+  });
+
+  describe('등록 표시는 없고 오퍼레이터 id 만 남아 있으면 서버에 상태를 먼저 묻는다', () => {
+    const idOnly = async () => ({ communities: [{ baseUrl: BASE, registered: false, operatorId: 'op-left' }] });
+
+    it.each([
+      ['revoked', 'revoked', true],
+      ['active', 'already-local', true],
+      [null, 'state-unavailable', false],
+    ] as const)('서버 답이 %s 면 등록하지 않는다', async (state, outcome, marked) => {
+      for (const others of [[], [{ id: 'op-other' }]]) {
+        const operatorState = vi.fn(async () => state);
+        const d = deps({ listLocal: idOnly, operatorState, listOperators: async () => others });
+        expect(await autoRegisterFirstOperator(d)).toBe(outcome);
+        expect(operatorState).toHaveBeenCalledWith('op-left');
+        expect(d.mintCode).not.toHaveBeenCalled();
+        expect(d.register).not.toHaveBeenCalled();
+        expect(d.markAutoRegistered).toHaveBeenCalledTimes(marked ? 1 : 0);
+      }
+    });
+
+    it('상태를 못 읽으면 등록하지 않는다', async () => {
+      const d = deps({ listLocal: idOnly, operatorState: async () => { throw new Error('503'); } });
+      expect(await autoRegisterFirstOperator(d)).toBe('unknown');
+      expect(d.mintCode).not.toHaveBeenCalled();
+    });
+
+    it('서버가 모른다고 답하면 등록한다', async () => {
+      const operatorState = vi.fn(async () => 'unknown' as const);
+      const d = deps({ listLocal: idOnly, operatorState });
+      expect(await autoRegisterFirstOperator(d)).toBe('registered');
+      expect(operatorState).toHaveBeenCalledWith('op-left');
+    });
   });
 
   it('한 번 자동으로 세운 커뮤니티는 다시 하지 않는다 — 사람이 뺀 뒤에도', async () => {

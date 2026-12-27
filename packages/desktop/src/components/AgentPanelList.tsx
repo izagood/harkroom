@@ -6,7 +6,7 @@
  * 상태의 뜻과 묶는 법은 설정 › 에이전트와 같다(`lib/agentStates.ts`). 남의 에이전트는 서버가 상태를 주지 않으므로
  * 접속만 말한다 — 쉬는 중인지 기기가 꺼졌는지 짐작하지 않는다.
  */
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import type { AccountView } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import { stoppedWarningFor, useAuthWarningsStore } from '../state/authWarningsStore';
@@ -77,6 +77,11 @@ export function AgentPanelList({ onOpenAgentConfig, onOpenProfile, onOpenClaudeR
   const link = useOperatorLinkStore();
   const disableStops = useDisableStopsWork();
   const polled = useAgentStates(!down);
+  // 다시 붙은 뒤 첫 답이 올 때까지는 끊긴 동안의 목록(「확인 안 됨」)을 그대로 둔다 — 비웠다가 다시 세우지 않는다.
+  const wasDown = useRef(false);
+  if (down) wasDown.current = true;
+  else if (polled.value || polled.failed) wasDown.current = false;
+  const blind = down || wasDown.current;
   const [query, setQuery] = useState('');
   const [showDeleted, setShowDeleted] = useState(false);
 
@@ -111,7 +116,7 @@ export function AgentPanelList({ onOpenAgentConfig, onOpenProfile, onOpenClaudeR
       };
     }
     // 앱이 끊겼으면 같은 까닭으로 이 기기도 끊긴다 — 에이전트마다 되풀이하지 않는다.
-    if (!down && linkPhaseFor(link, a.id) === 'long') {
+    if (!blind && linkPhaseFor(link, a.id) === 'long') {
       return {
         status: t('agentPanel.linkLost'), note: t('agentPanel.linkLostNote'),
         action: <ActionButton size="sm" data-testid={`agent-link-${a.handle}`} onClick={focusOperatorLinkCard}>{t('opLink.details')}</ActionButton>,
@@ -123,7 +128,7 @@ export function AgentPanelList({ onOpenAgentConfig, onOpenProfile, onOpenClaudeR
 
   const rowOf = (a: AccountView): Row => {
     const served = polled.value?.get(a.id);
-    const guess = fallbackState({ id: a.id, disabled: a.disabled, stopRequestedAt: null, stopAckedAt: null }, presenceKnown ? online.includes(a.id) : null);
+    const guess = fallbackState({ id: a.id, disabled: a.disabled, stopRequestedAt: null, stopAckedAt: null }, presenceKnown && !blind ? online.includes(a.id) : null);
     // 못 읽었는데 사용 중지만 보고 「쉬는 중」이라고 하지 않는다 — 도는 일이 남았을 수 있다. 읽는 길이 없는 옛 서버에서만 그렇게 본다.
     const unread = a.disabled && polled.failed && !polled.off;
     const state: AgentStateView = withDisabled(served ?? (unread ? { ...guess, state: 'unknown', reason: presenceKnown ? null : 'disconnected' } : guess), a.disabled, disableStops);
@@ -147,9 +152,9 @@ export function AgentPanelList({ onOpenAgentConfig, onOpenProfile, onOpenClaudeR
   };
 
   // 상태를 받기 전에 접속만으로 묶으면 쉬는 에이전트가 잠깐 「고칠 것」에 선다.
-  const waiting = !down && !polled.value && !polled.failed && mine.length > 0;
+  const waiting = !blind && !polled.value && !polled.failed && mine.length > 0;
   const rows = waiting ? [] : mine.map(rowOf);
-  const cutOff = down || rows.some((r) => r.bucket === 'unknown');
+  const cutOff = blind || rows.some((r) => r.bucket === 'unknown');
   const pick = (a: AccountView) => (canSeeAgentConfig(a, me) && !a.deleted ? onOpenAgentConfig(a.id) : onOpenProfile(a.id));
 
   if (total === 0) return <EmptyState testId="agent-panel-empty" title={t('agents.list.empty')} detail={t('agents.list.emptyNote')} />;

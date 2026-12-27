@@ -189,6 +189,8 @@ export class Controller {
   /** `refreshDms` 가 보낸 차례와 마지막으로 반영한 차례. */
   private dmsSent = 0;
   private dmsLanded = 0;
+  /** 채널에도 DM 에도 없는 대화의 글을 받고 목록을 다시 물은 id — 답에 또 없어도 글마다 되묻지 않는다. */
+  private strangerAsked = new Set<string>();
   private dmsRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private prefetchedPages = new Map<string, Promise<MessagePage | null>>();
   /**
@@ -518,6 +520,7 @@ export class Controller {
         canManage: hasCapability(me, 'operator.manage'),
         listLocal: () => listLocalAgents(this.api.baseUrl).catch((e: unknown) => { listError = e; throw e; }),
         listOperators: () => this.api.operators().catch((e: unknown) => { listError = e; throw e; }),
+        operatorState: (id) => this.api.operatorState(id).catch((e: unknown) => { listError = e; throw e; }),
         wasAutoRegistered: (baseUrl) => operatorAutoRegisteredStorage.has(baseUrl),
         markAutoRegistered: (baseUrl) => operatorAutoRegisteredStorage.mark(baseUrl),
         mintCode: () => this.api.operatorRegisterCode(),
@@ -1128,6 +1131,12 @@ export class Controller {
         // 서버는 기동 시 투영용 system 계정을 만든다 — 그보다 먼저 부트스트랩한 클라이언트는
         // 그 계정을 모르고, 작성자가 '…'로 표시된다. 디렉터리는 정적이 아니다.
         if (!store.accounts[e.message.authorId]) this.swallow(this.refreshAccounts());
+        // 새 DM 이 생겼다는 신호는 없다 — 모르는 대화의 글이 오면 목록을 한 번 다시 받는다.
+        if (!this.strangerAsked.has(e.message.channelId) && ![...store.channels, ...store.dms].some((c) => c.id === e.message.channelId)) {
+          const id = e.message.channelId;
+          this.strangerAsked.add(id);
+          this.swallow(this.refreshDms().catch(() => { this.strangerAsked.delete(id); }));
+        }
         break;
       case 'message.updated': {
         // 같은 id 로 덮어쓰면 upsert 가 제자리 교체한다. 이 이벤트에는 `uiState` 가 없어 앞 행의 ✓ 상태를 지킨다.

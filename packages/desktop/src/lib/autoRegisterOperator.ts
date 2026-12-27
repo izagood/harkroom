@@ -1,3 +1,6 @@
+/** 서버가 아는 오퍼레이터 상태(`GET /operators?check=<id>`). */
+export type OperatorKnownState = 'active' | 'revoked' | 'unknown';
+
 /**
  * **이 기계가 아직 이 커뮤니티에 없으면 이 기계의 오퍼레이터를 등록한다**(격리 C P8, 결정 D4).
  *
@@ -15,8 +18,10 @@
  *   남의 커뮤니티 목록에 동의 없이 오르면 안 된다(security F1). 그 사람은 버튼으로 정한다.
  * - **커뮤니티마다 한 번뿐**(`wasAutoRegistered`). 사람이 이 기계를 뺐으면 다음 기동에 다시 세우지 않는다 —
  *   뺀 것이 그 사람의 뜻이다. 이미 등록돼 있던 기계도 표시해 둔다(나중에 빼도 되살리지 않게).
- * - **낡은 로컬 기록**(로컬은 등록됨, 서버 전체 목록엔 그 id 가 없음, #1814)은 서버 목록이 비었을 때만 다시 세운다
- *   (서버 DB 를 새로 만든 경우). 다른 기기가 있으면 사람이 정한다.
+ * - **낡은 로컬 기록**(로컬은 등록됨, 서버 전체 목록엔 그 id 가 없음, #1814)은 서버 목록이 비었고 서버가 그 기기를
+ *   **모른다**고 답할 때만 다시 세운다(서버 DB 를 새로 만든 경우). 폐기된 기기이거나, 다른 기기가 있거나, 옛 서버라
+ *   상태를 답하지 않으면 사람이 정한다(버튼).
+ * - **로컬에 오퍼레이터 id 가 남아 있으면** `registered` 와 상관없이 서버에 상태를 묻고, 서버가 **모른다**고 답할 때만 등록한다.
  * - 판단에 필요한 사실을 못 읽으면 하지 않는다 — 모르는 채로 등록하면 같은 기계가 두 번 선다.
  */
 export interface AutoRegisterDeps {
@@ -30,6 +35,8 @@ export interface AutoRegisterDeps {
   listLocal: () => Promise<{ communities: { baseUrl: string; registered: boolean; operatorId?: string | null }[] }>;
   /** 커뮤니티에 등록된 오퍼레이터 목록(`GET /operators`). `canManage` 일 때만 전체다 — 낡은 로컬 기록을 가린다. */
   listOperators: () => Promise<unknown[]>;
+  /** 그 오퍼레이터를 서버가 아는가. `null` 은 답하지 않는 옛 서버다. */
+  operatorState: (operatorId: string) => Promise<OperatorKnownState | null>;
   /** 이 커뮤니티에 이 기계를 자동으로 세운 적이 있는가(`operatorAutoRegisteredStorage`). */
   wasAutoRegistered: (baseUrl: string) => boolean;
   /** 자동 등록을 끝낸 것으로 표시한다 — 다음부터는 하지 않는다. */
@@ -54,6 +61,8 @@ export type AutoRegisterOutcome =
   | 'done-before'
   | 'already-local'
   | 'community-has-operators'
+  | 'revoked'
+  | 'state-unavailable'
   | 'unknown';
 
 function sameCommunity(a: string, b: string): boolean {
@@ -71,23 +80,37 @@ export async function autoRegisterFirstOperator(deps: AutoRegisterDeps): Promise
   } catch {
     return 'unknown';
   }
-  const mine = local.communities.find((c) => sameCommunity(c.baseUrl, baseUrl) && c.registered);
+  const here = local.communities.filter((c) => sameCommunity(c.baseUrl, baseUrl));
+  const registered = here.some((c) => c.registered);
+  // `registered` 가 아니어도 id 는 남아 있을 수 있다 — 그때도 아래에서 서버에 상태를 묻는다.
+  const operatorId = here.find((c) => c.registered && c.operatorId)?.operatorId ?? here.find((c) => c.operatorId)?.operatorId;
   // **로컬 기록만 믿지 않는다**(#1814). 같은 주소로 서버 DB 를 새로 만들면(셀프호스팅 첫 시험이 그렇다) 이 기계의
   // `operator.json` 에는 「등록됨」이 남아 있는데 서버는 그 오퍼레이터를 모르고, 옛 토큰은 거절된다. 이 판단은
   // `canManage`(전체 목록)일 때만 서므로 「목록에 없다」가 곧 「서버가 모른다」다. id 를 모르는 옛 기록은 판단할 수
   // 없으니 등록된 것으로 본다.
-  if (mine && (!mine.operatorId || operators.some((o) => idOf(o) === mine.operatorId))) {
+  if (operatorId ? operators.some((o) => idOf(o) === operatorId) : registered) {
     deps.markAutoRegistered(baseUrl);
     return 'already-local';
   }
-  if (mine) {
-    // 낡은 기록이다 — 이 기계는 한때 여기 섰는데 서버가 모른다. 서버 목록이 **비어 있으면** 서버 DB 를 새로 만든
-    // 것으로 보고 다시 세운다(#1814). 다른 기기가 있으면 사람이 이 기계를 뺐을 수 있으니(P8 표시가 생기기 전에 뺐으면
-    // `wasAutoRegistered` 로도 모른다) **사람이 정한다**(버튼).
-    if (operators.length > 0) return 'community-has-operators';
-  } else if (deps.wasAutoRegistered(baseUrl)) {
-    // 로컬 등록이 없고 한 번 자동으로 세운 적이 있다 — 사람이 뺐다. 다시 세우지 않는다.
-    return 'done-before';
+  // 로컬 등록이 없고 한 번 자동으로 세운 적이 있다 — 사람이 뺐다. 다시 세우지 않는다.
+  if (!registered && deps.wasAutoRegistered(baseUrl)) return 'done-before';
+  if (operatorId) {
+    // 낡은 기록이다 — 이 기계는 한때 여기 섰는데 목록에 없다. 다른 기기가 있으면 사람이 이 기계를 뺐을 수 있으니
+    // (P8 표시가 생기기 전에 뺐으면 `wasAutoRegistered` 로도 모른다) **사람이 정한다**(버튼).
+    if (registered && operators.length > 0) return 'community-has-operators';
+    // 목록이 비었어도 폐기된 것일 수 있다. 서버가 **모른다**고 답할 때만 서버 DB 를 새로 만든 것으로 본다(#1814).
+    let state: OperatorKnownState | null;
+    try {
+      state = await deps.operatorState(operatorId);
+    } catch {
+      return 'unknown';
+    }
+    if (state === null) return 'state-unavailable';
+    if (state !== 'unknown') {
+      // 표시해 둔다 — 나중에 로컬 기록이 지워져도 되살리지 않는다.
+      deps.markAutoRegistered(baseUrl);
+      return state === 'revoked' ? 'revoked' : 'already-local';
+    }
   }
   const { code } = await deps.mintCode();
   await deps.register(baseUrl, code, AUTO_REGISTER_NAME);

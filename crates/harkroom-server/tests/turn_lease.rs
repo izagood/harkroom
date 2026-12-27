@@ -942,6 +942,143 @@ async fn followup_and_loop_wake_inherit_same_thread_mandate() {
     assert_eq!(lease_mandate(&admin, &l7.lease_id).await, None, "닫힌 작업");
 }
 
+/// 글에 적힌 위임장은 맡긴 사람(또는 주인)의 글에서만 잇는다. 에이전트가 쓴 머리 글은 그 에이전트의 소유자가 주인일 때만이다.
+#[tokio::test]
+async fn a_mandate_is_inherited_only_from_the_delegators_post() {
+    use serde_json::json;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let write_url =
+        std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL").unwrap_or_else(|_| url.clone());
+    let admin = PgPool::connect(&url).await.unwrap();
+    let w = PgPool::connect(&write_url).await.unwrap();
+    let owner = account(&admin, "dp_owner", "human").await;
+    let other = account(&admin, "dp_other", "human").await;
+    let lead = account(&admin, "dp_lead", "agent").await;
+    let late = account(&admin, "dp_late", "agent").await;
+    let foreign = account(&admin, "dp_foreign", "agent").await;
+    let op = operator(&admin, &owner, "op-dp").await;
+    for (a, o) in [(&lead, &owner), (&late, &owner), (&foreign, &other)] {
+        sqlx::query(
+            "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+        )
+        .bind(a)
+        .bind(o)
+        .execute(&admin)
+        .await
+        .unwrap();
+    }
+    let ch: String = sqlx::query_scalar(
+        "insert into channel(name, kind) values ('dp-rs', 'standard') returning id::text",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    // `author` 가 쓴 머리 글(부름은 `lead`)과, 그 머리에 선 `owner` 의 위임장(`delegator` 가 맡김).
+    let head = |author: &str, delegator: &str| {
+        let (admin, ch, lead, owner) = (admin.clone(), ch.clone(), lead.clone(), owner.clone());
+        let (author, delegator) = (author.to_owned(), delegator.to_owned());
+        async move {
+            let root = called(&admin, &ch, &author, &lead, "1 minute").await;
+            let id: String = sqlx::query_scalar(
+                "insert into mandate(owner_account_id, delegator_account_id, root_message_id, channel_id, thread_root_id) \
+                 values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $3::uuid) returning id::text",
+            )
+            .bind(&owner)
+            .bind(&delegator)
+            .bind(&root)
+            .bind(&ch)
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+            sqlx::query("update message set mandate_id = $2::uuid where id = $1::uuid")
+                .bind(&root)
+                .bind(&id)
+                .execute(&admin)
+                .await
+                .unwrap();
+            (root, id)
+        }
+    };
+    let got = |agent: &str, cause: &str| {
+        let (admin, w, op) = (admin.clone(), w.clone(), op.clone());
+        let (agent, cause) = (agent.to_owned(), cause.to_owned());
+        async move {
+            let l = ok(issue(&w, &agent, &op, &cause, None).await.unwrap());
+            lease_mandate(&admin, &l.lease_id).await
+        }
+    };
+
+    // ① 머리 글을 누가 썼나 × 누가 맡겼나.
+    for (name, author, delegator, want) in [
+        ("소유자의 머리", &owner, &owner, true),
+        ("맡긴 사람의 머리", &other, &other, true),
+        ("남의 머리", &other, &owner, false),
+        ("소유자의 에이전트가 쓴 머리", &late, &owner, true),
+        ("남의 에이전트가 쓴 머리", &foreign, &owner, false),
+    ] {
+        let (root, id) = head(author, delegator).await;
+        assert_eq!(got(&lead, &root).await, want.then_some(id), "{name}");
+    }
+
+    // ② 남의 머리 — 어떤 깨움으로 떠도 잇지 않는다.
+    let (root, id) = head(&other, &owner).await;
+    rewake(&admin, &late, &root, "pending").await;
+    assert_eq!(got(&late, &root).await, None, "나중에 불린 에이전트");
+    let work = open_work(&admin, &ch, &root, &root, &lead).await;
+    let fu = in_thread(
+        &admin,
+        &ch,
+        &root,
+        &late,
+        &lead,
+        "delegation_followup",
+        json!({}),
+    )
+    .await;
+    assert_eq!(got(&lead, &fu).await, None, "후속 보고");
+    let meta = json!({"kind": "wake", "wake": {"loop": {"workId": work, "round": 1}}});
+    let lw = in_thread(&admin, &ch, &root, &lead, &lead, "wake", meta).await;
+    assert_eq!(got(&lead, &lw).await, None, "목적 다시 알림");
+    // 끝난 위임장도 같다(맨 끝의 되돌림 값).
+    sqlx::query("update mandate set ended_at = now(), end_reason = 'owner' where id = $1::uuid")
+        .bind(&id)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let fu = in_thread(
+        &admin,
+        &ch,
+        &root,
+        &late,
+        &lead,
+        "delegation_followup",
+        json!({}),
+    )
+    .await;
+    assert_eq!(got(&lead, &fu).await, None, "끝난 위임장의 후속 보고");
+
+    // ③ 같은 스레드의 답글 — 맡긴 사람과 주인의 글은 잇고, 그 밖의 사람 글은 키가 적혀 있어도 잇지 않는다.
+    for (name, author, delegator, want) in [
+        ("소유자의 답글", &owner, &owner, true),
+        ("맡긴 사람의 답글", &other, &other, true),
+        ("남이 맡긴 스레드의 주인 답글", &owner, &other, true),
+        ("남의 답글", &other, &owner, false),
+    ] {
+        let (root, id) = head(&other, delegator).await;
+        let m = in_thread(&admin, &ch, &root, author, &lead, "mention", json!({})).await;
+        sqlx::query("update message set mandate_id = $2::uuid where id = $1::uuid")
+            .bind(&m)
+            .bind(&id)
+            .execute(&admin)
+            .await
+            .unwrap();
+        assert_eq!(got(&lead, &m).await, want.then_some(id), "{name}");
+    }
+}
+
 /// 새 위임장의 사정 — 기본은 「끝난 옛 위임장 뒤에 소유자가 카드로 새로 세운, 살아 있는 위임장」이다.
 struct Scene {
     ch: String,

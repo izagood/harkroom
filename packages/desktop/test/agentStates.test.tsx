@@ -67,6 +67,14 @@ describe('묶음과 옛 서버의 상태', () => {
     expect(assumedState(a, true, { last, asking: true, routeMissing: false })).toBeNull();
     expect(assumedState({ ...a, disabled: true }, true, { last, asking: true, routeMissing: false })).toBe(last);
   });
+  it('멈추게 했거나 접속이 끊긴 에이전트에는 전에 본 부를 수 있음을 쓰지 않는다', () => {
+    const a = { id: 'a', disabled: false, stopRequestedAt: null, stopAckedAt: null };
+    const failed = { last: { ...base, state: 'ready' as const }, asking: false, routeMissing: false };
+    expect(assumedState(a, true, failed)).toBe(failed.last);
+    expect(assumedState({ ...a, disabled: true }, true, failed)?.state).toBe('unknown');
+    expect(assumedState({ ...a, stopRequestedAt: 'x' }, true, failed)?.state).toBe('stop_pending');
+    expect(assumedState(a, false, failed)?.state).toBe('offline');
+  });
   it('쉬게 한 뒤 사용 중지했으면 마치기를 기다린다고 하지 않는다 — 옛 서버는 그대로 둔다', () => {
     const stopping = { ...base, state: 'stopping' as const };
     expect(withDisabled(stopping, true, true).reason).toBe('disabled');

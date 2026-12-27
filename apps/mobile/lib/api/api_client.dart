@@ -40,9 +40,10 @@ class ApiClient {
 
   /// 한 번의 왕복. 실패의 **두 갈래를 갈라서** 던진다 — 서버가 답했으면 [ApiError],
   /// 닿지도 못했으면 [NetworkError]. 부르는 쪽이 "기다리면 낫는가"를 판정할 수 있어야 한다.
-  Future<Object?> _send(String method, String path, {Object? body}) async {
+  Future<Object?> _send(String method, String path, {Object? body, Map<String, String>? headers}) async {
     final req = http.Request(method, Uri.parse('$baseUrl$path'))
       ..headers.addAll(_headers(json: body != null));
+    if (headers != null) req.headers.addAll(headers);
     if (body != null) req.body = jsonEncode(body);
 
     late final http.StreamedResponse streamed;
@@ -190,6 +191,18 @@ class ApiClient {
     return v is String && v.isNotEmpty ? v : null;
   }
 
+  /// `/healthz` 를 한 번 불러 답을 다 받기까지 걸린 ms. 실패 답은 [ApiError], 5초 안에 답이 없거나 못 닿으면
+  /// [NetworkError] 다. 연결을 이어 쓰는 시간을 재야 하므로 재는 동안 이 클라이언트 하나를 계속 쓴다.
+  Future<int> probeResponseTime() async {
+    final took = Stopwatch()..start();
+    try {
+      await _send('GET', '/healthz').timeout(const Duration(seconds: 5));
+    } on TimeoutException catch (e) {
+      throw NetworkError(e);
+    }
+    return took.elapsedMilliseconds;
+  }
+
   // ── 디렉터리 · 채널 ───────────────────────────────────────────────────
 
   Future<List<AccountView>> accounts() async =>
@@ -308,6 +321,8 @@ class ApiClient {
   /// 답글은 스레드를 열 때 따로 읽는다.
   /// [around] 는 **점프 창**이다 — 그 `seq` 를 가운데 두고 앞뒤 절반씩 온다(데스크톱의
   /// 검색·링크 점프와 같은 인자). `before`·`since` 와는 서로 다른 방향이라 함께 주지 않는다.
+  /// [feed] 를 켜면 **본문에 서는 줄만**(최상위·채널에도 올린 답글) 온다 — 줄마다 스레드 집계(답글 수 등)를
+  /// 달고 오고 `hasMore` 도 본문 줄 기준이다. 서버는 `before` 와만 받고 한 번에 100 줄까지 준다.
   /// [lane] 은 [thread] 와 함께일 때만 싣는다(CL-9 N4 두 피드).
   Future<MessagePage> messages(
     String channelId, {
@@ -316,10 +331,13 @@ class ApiClient {
     int? around,
     int? limit,
     String? thread,
+    bool feed = false,
     String? lane,
   }) async {
+    assert(!feed || (before != null && thread == null), 'feed 는 채널 before 페이지에만 붙는다');
     final q = <String, String>{
       if (before != null) 'before': '$before',
+      if (feed) 'feed': '1',
       if (since != null) 'since': '$since',
       if (around != null) 'around': '$around',
       if (limit != null) 'limit': '$limit',
@@ -362,14 +380,19 @@ class ApiClient {
   /// 먼저 존재하는 이 순서가 서버의 결정이고, 되돌릴 수 있는 실패를 고른 것이다 —
   /// 올리다 만 파일은 고아로 남아 치울 수 있지만, 가리키는 파일이 없는 메시지는
   /// **깨진 첨부**다.
+  ///
+  /// [idempotencyKey] 가 같은 요청은 서버가 글을 하나만 만들고 먼저 만든 글을 돌려준다.
   Future<MessageRow> postMessage(
     String channelId,
     String body, {
     String? threadRootId,
     List<String> attachmentIds = const [],
     List<Map<String, Object?>> agentModels = const [],
+    String? idempotencyKey,
   }) async {
-    final res = await _send('POST', '/channels/$channelId/messages', body: {
+    final res = await _send('POST', '/channels/$channelId/messages', headers: {
+      'idempotency-key': ?idempotencyKey,
+    }, body: {
       'body': body,
       'threadRootId': ?threadRootId,
       if (attachmentIds.isNotEmpty) 'attachmentIds': attachmentIds,

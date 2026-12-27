@@ -104,6 +104,28 @@ describe('W4 mandate line card', () => {
       expect(screen.getByTestId('week-notes').textContent).toContain('명령을 다 읽지 못했다');
       expect(screen.getByTestId('week-notes').textContent).toContain('7일 허락 없음');
     });
+    it('files the approval is not tied to: says so instead of claiming it is', () => {
+      const files = { week: false, noWeek: 'reads_files', runsFileCode: false, byPrincipal: true };
+      const { unmount } = render(<AskCard message={command({ ...files, filesUnchecked: true }, ME)} />);
+      expect(screen.getByTestId('week-notes').textContent).toContain('파일 내용은 확인하지 않았다');
+      expect(screen.getByTestId('week-notes').textContent).not.toContain('지금 내용에 묶인다');
+      unmount();
+      render(<AskCard message={command(files, ME)} />);
+      expect(screen.getByTestId('week-notes').textContent).toContain('지금 내용에 묶인다');
+      expect(screen.getByTestId('week-notes').textContent).not.toContain('확인하지 않았다');
+    });
+    it('only some files are tied: one line about the rest, and no line that promises to ask again', () => {
+      const approval = { week: false, noWeek: 'reads_files', runsFileCode: false, byPrincipal: true, filesUnchecked: true };
+      const { unmount } = render(<AskCard message={command(approval, ME, { warnings: ['mutates_remote', 'reads_file'] })} />);
+      const notes = screen.getByTestId('week-notes').textContent;
+      expect(notes).toContain('일부 파일은 내용을 확인하지 않았다 — 그 파일은 승인한 뒤에 바뀌어도 이 승인으로 실행된다');
+      expect(notes).toContain('읽는 파일에 따라 하는 일이 달라지는 명령이다');
+      expect(screen.getByTestId('mandate-line-warnings').querySelectorAll('li')).toHaveLength(1);
+      expect(document.body.textContent).not.toContain('파일이 바뀌면 다시 묻는다');
+      unmount();
+      render(<AskCard message={command({ ...approval, filesUnchecked: false }, ME, { warnings: ['reads_file'] })} />);
+      expect(document.body.textContent).toContain('파일이 바뀌면 다시 묻는다');
+    });
     it('approved for 7 days: the head says until when', () => {
       const until = new Date(Date.now() + 6 * 86_400_000);
       render(<AskCard message={command(RUNS, ME, { status: 'granted', grantExpiresAt: until.toISOString() }, { answeredWith: 'approve_exact_7d', answeredBy: ME })} />);
@@ -212,7 +234,7 @@ describe('W4 mandate line card', () => {
   it('merge card with both buttons: each limit is listed under its own button name, no channel scope', () => {
     render(<AskCard message={card({ mirror: { rootId: ROOT, neutral: false, kind: 'merge', line: LINE, mandate: MANDATE } })} />);
     const until = screen.getByTestId('mandate-line-limits').textContent;
-    expect(until).toContain('원 스레드에서 최대 7일 허락: 최대 7일. 위임장이 끝나면 같이 끝난다');
+    expect(until).toContain('최대 7일 허락: 위임장이 끝나면 같이 끝난다');
     expect(until).toContain('이번 한 번: 1회');
     expect(screen.getAllByTestId('mandate-line-where').map((e) => e.textContent)).toEqual(['이번 한 번: PR #404 · head 7b7dd25']);
   });
@@ -730,6 +752,20 @@ describe('일에 더하는 카드', () => {
     await screen.findByTestId('card-work-link');
     expect(names()).toEqual(before);
     expect(buttons().map((b) => b.disabled)).toEqual([false, false, false]);
+  });
+  it('누가 쓰는 허락인지 적는다 — 더하기 전에는 서버 답, 더한 뒤에는 카드에 적힌 값', async () => {
+    const wide = '다른 스레드로 넘겨받은 에이전트도 쓴다';
+    const added = (everyone: boolean) => ({ ask: { answeredWith: 'approve_work', answeredBy: ME }, pr: { ...pr, status: 'granted', decidedBy: ME, work: { everyone } } });
+    for (const [answer, over, all] of [
+      [work({ everyone: true }), {}, true], [work({ everyone: false }), {}, false], [work(), {}, false],
+      [hidden, added(true), true], [work({ everyone: true }), added(false), false],
+    ] as const) {
+      await show(answer, over);
+      const text = (await screen.findByTestId('card-work-applies')).textContent;
+      expect(text?.includes(wide)).toBe(all);
+      expect(text?.includes('에이전트가 하는 머지만')).toBe(!all);
+      cleanup();
+    }
   });
   it('못 불러오면 그렇게 말하고 다시 묻는다 — 그동안에도 [이번 한 번]은 된다', async () => {
     const asked = await show(work());

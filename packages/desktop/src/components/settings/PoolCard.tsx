@@ -77,7 +77,10 @@ export interface PoolAccount {
 }
 
 export interface PoolCardProps {
-  harness: string;
+  /** 줄의 종류 — 배지와 왼쪽 띠. 에이전트 설정의 연결 줄은 API 키·기기 로그인도 같은 카드로 그린다. */
+  kind?: CredentialKind;
+  /** `null` = 하네스 하나로 정할 수 없는 줄(여럿을 덮는 API 키) — 칩을 그리지 않는다. */
+  harness: string | null;
   /** 풀 이름 — 카드 제목. */
   name: string;
   /** 기본 풀인가(이름 옆 「기본 풀」). */
@@ -86,6 +89,8 @@ export interface PoolCardProps {
   devices: readonly PoolDevice[] | null;
   /** 파란 테로 짚을 「이 기기」. 화면이 정한다 — Run 탭은 에이전트가 도는 기기, Provider accounts 는 이 앱이 도는 기기. */
   thisDeviceId?: string | null;
+  /** 앞 줄이 러너 이야기를 이미 적은 기기(`DeviceChipRow`). */
+  notedAbove?: ReadonlySet<string>;
   accounts: readonly PoolAccount[];
   /** 이 하네스가 사용량 창을 주는가. 거짓이면(예: Kilo) 계정 줄의 막대 자리에 「사용량 모름」. */
   usageKnown: boolean;
@@ -99,6 +104,10 @@ export interface PoolCardProps {
   nameExtra?: ReactNode;
   /** 머리줄 오른쪽 동작(편집·더하기·이동 등) — 화면마다 다르다. */
   actions?: ReactNode;
+  /** 기기 줄 바로 아래의 글(에이전트 설정의 못 쓰는 까닭 등). */
+  notes?: ReactNode;
+  /** 「이 기기」에 이 연결이 없으면 그 까닭도 적는다 — 에이전트 설정만. 연결 목록 화면에서는 없는 것이 정상이다. */
+  explainThisDevice?: boolean;
   /** 기기 줄 뒤에 붙일 것(쓰는 에이전트 수 등). */
   deviceExtra?: ReactNode;
   /** 계정 줄 대신 그릴 본문(P4 제공업체 계정 — 계정마다 메뉴·다시 로그인·관문 줄이 있는 화면). 주면 `accounts` 는 머리줄 셈에만 쓴다. */
@@ -108,22 +117,23 @@ export interface PoolCardProps {
 }
 
 export function PoolCard({
-  harness, name, isDefault = false, devices, thisDeviceId, accounts, usageKnown, usageLoading = false,
-  collapsed = false, nowMs, nameExtra, actions, deviceExtra, children, accountsKnown = true,
+  kind = 'pool', harness, name, isDefault = false, devices, thisDeviceId, notedAbove, accounts, usageKnown, usageLoading = false,
+  collapsed = false, nowMs, nameExtra, actions, notes, explainThisDevice, deviceExtra, children, accountsKnown = true,
 }: PoolCardProps) {
   const t = useT();
   const loggedOut = accounts.filter((a) => a.loggedOut).length;
   return (
     <section
       data-testid="pool-card"
-      data-harness={harness}
+      data-harness={harness ?? undefined}
+      data-kind={kind}
       data-collapsed={collapsed ? 'true' : undefined}
       aria-label={name}
-      className={`overflow-hidden rounded-row border border-l-4 border-border bg-surface-raised ${KIND_STRIPE.pool}`}
+      className={`overflow-hidden rounded-row border border-l-4 border-border bg-surface-raised ${KIND_STRIPE[kind]}`}
     >
       <div data-testid="pool-card-head" className="flex flex-wrap items-center gap-2 px-3 pt-2.5 pb-2">
-        <CredentialKindBadge kind="pool" />
-        <HarnessChip harness={harness} />
+        <CredentialKindBadge kind={kind} />
+        {harness !== null && <HarnessChip harness={harness} />}
         <span data-testid="pool-card-name" className="min-w-0 truncate text-body font-semibold text-fg">{name}</span>
         {nameExtra}
         {isDefault && <span className="text-meta text-fg-subtle">{t('poolCard.default')}</span>}
@@ -136,9 +146,12 @@ export function PoolCard({
         <span className="flex-1" />
         {actions}
       </div>
-      {(devices !== null || deviceExtra) && (
+      {(devices !== null || notes || deviceExtra) && (
         <div className="flex flex-wrap items-start gap-2 px-3 pb-2.5">
-          <div className="min-w-0 flex-1">{devices !== null && <DeviceChipRow devices={devices} thisDeviceId={thisDeviceId} />}</div>
+          <div className="min-w-0 flex-1 space-y-1">
+            {devices !== null && <DeviceChipRow devices={devices} thisDeviceId={thisDeviceId} notedAbove={notedAbove} explainThisDevice={explainThisDevice} />}
+            {notes}
+          </div>
           {deviceExtra}
         </div>
       )}

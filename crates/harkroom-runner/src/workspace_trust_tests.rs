@@ -624,3 +624,28 @@ fn claude_trust_replaces_the_file_atomically() {
     assert_eq!(json(&p)["projects"]["/w/a"]["hasTrustDialogAccepted"], true);
     let _ = fs::remove_dir_all(&d);
 }
+
+/// 실측 꼴(2026-12-27): claude 가 잠금을 쥐고 파일을 읽은 뒤 쓰기 전에 러너가 끼면, 러너의 직후 확인은 통과하지만 claude 의
+/// 쓰기가 칸을 덮는다. 러너는 claude 가 놓을 때까지 기다렸다 적어야 한다.
+#[test]
+fn claude_trust_waits_for_a_claude_save_in_progress() {
+    let d = tmp("claude-lock");
+    let p = d.join(".claude.json");
+    fs::write(&p, r#"{"projects":{},"n":1}"#).unwrap();
+    let held = crate::claude_config_lock::ConfigLock::acquire(&p).unwrap();
+    let p2 = p.clone();
+    let claude = std::thread::spawn(move || {
+        let mut old = json(&p2);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        old["n"] = 2.into();
+        fs::write(&p2, old.to_string()).unwrap();
+        drop(held);
+    });
+    trust_for_claude("/w/a", &p).unwrap();
+    claude.join().unwrap();
+    let v = json(&p);
+    assert_eq!(v["projects"]["/w/a"]["hasTrustDialogAccepted"], true);
+    assert_eq!(v["n"], 2, "claude 가 쓴 것도 남는다");
+    assert!(!d.join(".claude.json.lock").exists(), "잠금을 놓았다");
+    let _ = fs::remove_dir_all(&d);
+}

@@ -1,0 +1,28 @@
+[package]
+name = "harkroom-direct"
+version = "0.1.0"
+edition = "2024"
+# n0-watcher(iroh) 가 1.91 을 요구한다.
+rust-version = "1.91"
+license = "Apache-2.0"
+publish = false
+description = "Direct (iroh) connection to the server shared by the desktop operator and the phone app: dial, watch, and the app-facing entry."
+
+[features]
+# 시험 도구(이 기계 안의 릴레이와 끊을 수 있는 다리). 배포물에서 켜지 않는다.
+testkit = ["dep:iroh-relay"]
+
+# 버전은 `=` 로 고정한다. `harkroom-operator`·`harkroom-server` 와 같은 판·같은 기능이다.
+[dependencies]
+httparse = "=1.10.1"
+# 기본 기능을 끈다: 켜면 공유기 포트 열기와 애플 비공개 함수(`fast-apple-datapath`)가 들어온다.
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring"] }
+# iroh 가 쓰는 QUIC. 알려진 취약점(<1.6.0)이 있는 판으로 풀리지 않게 직접 못 박는다.
+noq = { version = "=1.7.0", default-features = false }
+noq-proto = { version = "=1.7.0", default-features = false }
+futures-core = { version = "=0.3.34", default-features = false }
+tokio = { version = "=1.51.7", default-features = false, features = ["rt-multi-thread", "net", "time", "io-util", "sync", "macros"] }
+iroh-relay = { version = "=1.7.0", default-features = false, features = ["server", "tls-ring", "test-utils"], optional = true }
+
+[dev-dependencies]
+harkroom-direct = { path = ".", features = ["testkit"] }

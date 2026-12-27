@@ -8,7 +8,9 @@
 //! - **범위**는 일 하나가 아니다. 줄은 뿌리 스레드의 위임장에 서므로, 같은 사람이 그 스레드에서 따로 시킨 일과 나중에 시킬 일에도 쓰인다.
 //!   카드의 글이 그렇게 말해야 한다.
 //! - 어느 일인지 보이는 원래 카드에서만 더한다 — 거울·묶음·글 답은 [`write`] 가 거절한다.
-//! - 줄의 `agent_ids` 는 언제나 청한 에이전트 하나다([`LineKind::MergeWork`]).
+//! - **누가 쓰나**: 에이전트의 주인이 더하면 그 일을 맡은 에이전트 모두가 쓴다 — 다른 스레드로 넘겨받은 에이전트도다(소유자 결정
+//!   2026-12-27). 주인 아닌 사람이 더하면 청한 에이전트 하나만 쓴다. 카드는 어느 쪽인지 말한다([`Place::everyone`]). 줄이 비어 있어도
+//!   머지 판정은 뿌리까지의 담당이 모두 위임장 주인의 에이전트일 때만 연다([`reach`]).
 //! - 하나라도 어긋나면 쓰기 없이 거절한다. 다른 승인 길로 넘기지 않는다.
 use super::auth_work_shadow::{Closed, Reach, Seen, origin_recorded, reach};
 use super::decide_approve::{
@@ -70,11 +72,17 @@ const CARD_WORK_SQL: &str =
 const ROOT_SQL: &str = "select k.channel_id::text, k.thread_root_id::text, k.source_message_id::text \
      from auth_work k join channel c on c.id = k.channel_id where k.id = $1::uuid";
 /// 뿌리 스레드 `$1`(채널 `$2`)에 `$4` 가 맡기는, 주인 `$3` 의 위임장을 세울 수 있나 — 머리 글이 맡기는 사람의 글이거나, 맡기는 사람이
-/// 주인이면 그의 에이전트 글이다. 쓰기 전에 버튼을 가르는 값이고, 세울 때 [`mandate_for_card_thread`] 가 다시 본다.
-const OPENABLE_SQL: &str = "select exists (select 1 from message m where m.id = $1::uuid and m.channel_id = $2::uuid \
+/// 주인이면 그의 에이전트 글이다(주인이 워크스페이스 owner·admin 이면 누가 쓴 글이든). 쓰기 전에
+/// 버튼을 가르는 값이고, 세울 때 [`mandate_for_card_thread`] 가 다시 본다.
+const OPENABLE_SQL: &str = concat!(
+    "select exists (select 1 from message m where m.id = $1::uuid and m.channel_id = $2::uuid \
      and m.deleted_at is null and not (coalesce(m.meta, '{}'::jsonb) ? 'automation') \
-     and (m.author_id = $4::uuid or ($3::uuid = $4::uuid and exists (\
-          select 1 from agent_config c where c.account_id = m.author_id and c.owner_account_id = $3::uuid))))";
+     and (m.author_id = $4::uuid or ($3::uuid = $4::uuid and (exists (\
+          select 1 from agent_config c where c.account_id = m.author_id and c.owner_account_id = $3::uuid) \
+       or ",
+    super::mandate_card_thread::admin_open_sql!("$3"),
+    "))))"
+);
 /// 카드가 일에 더하는 카드인가 — 서버가 카드 meta 에 적은 표지.
 const MARKED_SQL: &str =
     "select coalesce(meta->'permissionRequest' ? 'work', false) from message where id = $1::uuid";
@@ -90,6 +98,13 @@ pub struct Place {
     pub channel: String,
     pub thread: String,
     pub source: Option<String>,
+}
+
+impl Place {
+    /// 뿌리를 시킨 사람이 더한 줄을 그 일을 맡은 에이전트 모두가 쓰나 — [`add_line_from_request`] 가 줄을 좁히는 규칙과 같다.
+    pub fn everyone(&self) -> bool {
+        self.owner == self.reach.requester
+    }
 }
 
 /// `agent` 가 맡은 일 `work` 의 뿌리에 지금 줄을 더할 수 있나. 살아 있는 위임장이 없으면 뿌리를 시킨 사람이 세울 수 있어야 한다.
@@ -375,6 +390,7 @@ pub async fn write(
     let mut patch = json!({
         "status": "granted", "decidedAt": now_iso, "decidedBy": args.actor_id,
         "grantExpiresAt": expires_iso, "decidedByOwner": as_owner,
+        "work": { "everyone": place.everyone() },
     });
     if let Some(id) = line.line_id() {
         patch["lineId"] = json!(id);
@@ -444,7 +460,7 @@ pub async fn write(
 
 /// 뿌리를 못 보거나, 요청·카드가 없거나, 꺼져 있을 때의 답 — 셋을 가르지 않는다.
 pub fn hidden() -> Value {
-    json!({ "visible": false, "canAdd": false, "why": null, "name": null, "messageId": null, "open": null, "canRevoke": false })
+    json!({ "visible": false, "canAdd": false, "why": null, "name": null, "messageId": null, "open": null, "everyone": null, "canRevoke": false })
 }
 
 /// 보는 사람 `viewer` 에게 이 카드가 말할 것. `session` 은 사람 세션인가 — 아니면 버튼이 없다.
@@ -492,6 +508,7 @@ pub async fn view(
     }
     let place = place(conn, &work, agent).await?;
     let open = place.is_ok();
+    let everyone = place.as_ref().ok().map(Place::everyone);
     let mine = place.is_ok_and(|p| p.reach.requester == viewer);
     // 더할 수 없는 까닭 하나 — 화면이 「시킨 사람만」을 시킨 본인에게 말하지 않게 한다.
     let why = if !open {
@@ -501,10 +518,16 @@ pub async fn view(
     } else if !pending {
         Some("not_pending")
     } else if !session
-        || may_decide_for_unlocked(conn, agent, viewer, Some(&card_channel))
-            .await?
-            .ok
-            .is_none()
+        || may_decide_for_unlocked(
+            conn,
+            agent,
+            viewer,
+            Some(&card_channel),
+            super::decide_stage::Need::stage(super::decide_stage::STANDING),
+        )
+        .await?
+        .ok
+        .is_none()
     {
         Some("cannot_decide")
     } else {
@@ -520,7 +543,7 @@ pub async fn view(
         None => None,
     };
     Ok(json!({
-        "visible": true, "canAdd": why.is_none(), "why": why, "open": open, "canRevoke": false,
+        "visible": true, "canAdd": why.is_none(), "why": why, "open": open, "everyone": everyone, "canRevoke": false,
         "name": super::mcp::permission_request::chip_name(None, body.as_deref()),
         "messageId": body.is_some().then_some(source).flatten().unwrap_or(thread),
     }))

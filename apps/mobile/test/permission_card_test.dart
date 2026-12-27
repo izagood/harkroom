@@ -207,6 +207,25 @@ void main() {
     expect(find.textContaining('7일 허락 없음', findRichText: true), findsOneWidget);
   });
 
+  testWidgets('명령 카드: 승인이 파일 내용에 묶이지 않으면 묶인다고 말하지 않는다', (tester) async {
+    await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', week: false, pr: {
+      'approval': {'week': false, 'noWeek': 'reads_files', 'runsFileCode': false, 'byPrincipal': true, 'filesUnchecked': true},
+    }))));
+    expect(find.textContaining('파일 내용은 확인하지 않았다', findRichText: true), findsOneWidget);
+    expect(find.textContaining('지금 내용에 묶인다', findRichText: true), findsNothing);
+  });
+
+  testWidgets('명령 카드: 일부 파일만 묶이면 다시 묻는다는 줄을 빼고 나머지를 말한다', (tester) async {
+    await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', week: false, pr: {
+      'warnings': ['mutates_remote', 'reads_file'],
+      'approval': {'week': false, 'noWeek': 'reads_files', 'runsFileCode': false, 'byPrincipal': true, 'filesUnchecked': true},
+    }))));
+    expect(find.textContaining('일부 파일은 내용을 확인하지 않았다 — 그 파일은', findRichText: true), findsOneWidget);
+    expect(find.textContaining('읽는 파일에 따라 하는 일이 달라지는', findRichText: true), findsOneWidget);
+    expect(find.byKey(const Key('perm-warning-mutates_remote')), findsOneWidget);
+    expect(find.byKey(const Key('perm-warning-reads_file')), findsNothing);
+  });
+
   testWidgets('명령 카드: 7일로 끝나면 기한을 말한다', (tester) async {
     final until = DateTime.now().add(const Duration(days: 6));
     await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', pr: {'status': 'granted', 'grantExpiresAt': until.toUtc().toIso8601String()}, ask: {'answeredWith': 'approve_exact_7d', 'answeredBy': 'me-1'}))));
@@ -722,6 +741,25 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('perm-work-deny-only')), findsOneWidget);
       expect(find.text('허락 요청'), findsOneWidget);
+    });
+
+    testWidgets('누가 쓰는 허락인지 적는다', (tester) async {
+      final app = (await tester.runAsync(_open))!;
+      final ask = {'answeredWith': 'approve_work', 'answeredBy': 'me-1'};
+      Map<String, Object?> added(bool all) => meta(ask: ask, pr: {'status': 'granted', 'decidedBy': 'me-1', 'work': {'everyone': all}});
+      for (final (answer, m, all) in [
+        (work({'everyone': true}), meta(), true),
+        (work(), meta(), false),
+        (hidden, added(true), true),
+        (work({'everyone': true}), added(false), false),
+      ]) {
+        cardWork = () async => answer;
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpWidget(wrap(app, card(m)));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('perm-work-applies')), findsOneWidget);
+        expect(find.textContaining('다른 스레드로 넘겨받은 에이전트도 쓴다'), all ? findsOneWidget : findsNothing);
+      }
     });
 
     testWidgets('끝난 카드와 뺀 카드', (tester) async {

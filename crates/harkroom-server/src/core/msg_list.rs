@@ -204,11 +204,19 @@ fn lane_sql(frag: &dyn Fn(&str) -> String, lane: FeedLane) -> LaneSql {
     }
 }
 
-/// 작업 로그 글 → 어느 일의 글인가(CL-9 N5). `$1` 스레드 머리, `$2` 글 id 들. 글에 적힌 `message.work_id`(240)를 그대로 읽는다 —
-/// 추론하지 않는다. 그 일이 위임이 낳은 작업이면 위임 id·계획 단계를 같이 준다. `work_id` 가 빈 글(240 전 옛 글 — N2 이관이 채운다,
-/// 쓴 이에게 열린 작업이 없던 글)은 행이 없고 `work` 는 null 이다.
+/// 작업 로그 글 → 어느 일의 글인가(CL-9 N5). `$1` 스레드 머리, `$2` 글 id 들.
+///
+/// - 위임 글은 그 글이 낳은 하위 작업(담당 순 첫째)이다. 글과 **같은 트랜잭션**에서 선 작업만 본다 — 두 행의 `created_at` 은 모두 그
+///   트랜잭션의 `now()` 라 같다. 커밋 뒤 따로 선 작업(240 전·되돌린 갈래)은 시각이 달라 걸리지 않고, 예전처럼 글의 칸을 읽는다.
+/// - 그 밖의 글은 글에 적힌 `message.work_id`(240) 그대로다. 예전 판이 하위 작업으로 고쳐 적은 위임 글도 위와 같은 작업이 나온다.
+///
+/// 그 일이 위임이 낳은 작업이면 위임 id·계획 단계를 같이 준다. 어느 쪽도 없는 글은 행이 없고 `work` 는 null 이다.
 pub const WORK_OF_SQL: &str = "select m.id::text, w.id::text, w.delegation_id::text, d.plan_step_id \
-     from message m join work w on w.id = m.work_id \
+     from message m \
+     left join lateral (select g.id from work g \
+          where g.source_message_id = m.id and g.delegation_id is not null and g.created_at = m.created_at \
+          order by g.assignee_account_id limit 1) made on true \
+     join work w on w.id = coalesce(made.id, m.work_id) \
      left join team_delegation d on d.id = w.delegation_id \
      where m.id = any($2::uuid[]) and m.thread_root_id = $1::uuid and w.thread_root_id = $1::uuid";
 

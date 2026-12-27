@@ -92,15 +92,19 @@ pub(crate) async fn has_grant(
         .strip_prefix("repo:")
         .and_then(|s| s.split_once('/'))
         .map_or("", |(o, _)| o);
-    Ok(sqlx::query_scalar::<_, i32>(grant_sql())
-        .bind(agent)
-        .bind(vec![scope.to_owned(), format!("repo:{owner}/*")])
-        .bind(scope)
-        .bind(channel)
-        .bind(cap)
-        .fetch_optional(w)
-        .await?
-        .is_some())
+    Ok(sqlx::query_scalar::<_, i32>(super::decide_stage::pick(
+        agent,
+        grant_sql(),
+        super::decide_stage::Use::OwnerOnly,
+    ))
+    .bind(agent)
+    .bind(vec![scope.to_owned(), format!("repo:{owner}/*")])
+    .bind(scope)
+    .bind(channel)
+    .bind(cap)
+    .fetch_optional(w)
+    .await?
+    .is_some())
 }
 
 fn no_store(mut r: Response) -> Response {

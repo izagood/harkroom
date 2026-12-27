@@ -369,3 +369,24 @@ describe('다시 붙은 뒤 DM 목록 (시안 11판)', () => {
     expect(shown()).toBe('새 값');
   });
 });
+
+describe('처음 온 DM', () => {
+  it('모르는 대화의 글이 오면 DM 목록을 한 번만 다시 받고, 실패했으면 다음 글에 다시 묻는다', async () => {
+    const { makeWs, callbacks } = fakeWsFactory();
+    const dms = vi.fn(async () => [] as never[]);
+    const c = new Controller(fakeApi({ dms: dms as never }), makeWs);
+    await c.start();
+    callbacks.current!.onOpen();
+    await flush();
+    const come = async (id: string, channelId: string, seq: number) => { callbacks.current!.onEvent({ type: 'message.created', message: msg(id, channelId, seq, '안녕', 'u2') } as never); await flush(); };
+    const before = dms.mock.calls.length;
+    await come('k1', 'c1', 90);
+    expect(dms.mock.calls.length).toBe(before);
+    dms.mockRejectedValueOnce(new Error('503'));
+    await come('n1', 'dm-new', 91);
+    await come('n2', 'dm-new', 92);
+    await come('n3', 'dm-new', 93);
+    expect(dms.mock.calls.length).toBe(before + 2);
+    c.stop();
+  });
+});

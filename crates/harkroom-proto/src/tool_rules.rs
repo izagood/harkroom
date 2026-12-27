@@ -514,15 +514,32 @@ fn check_git(words: &[&str], prefix: bool) -> Option<&'static str> {
         .then_some("merge_bypass")
 }
 
-/// `git rebase` 의 접두 규칙이거나 `--exec` 가 있는 정확 규칙.
-fn git_rebase_exec(words: &[&str], prefix: bool) -> bool {
-    git_subcommand_at(words).is_some_and(|at| {
-        words[at].eq_ignore_ascii_case("rebase")
-            && (prefix
-                || words[at + 1..]
-                    .iter()
-                    .any(|w| w.starts_with("-x") || w.starts_with("--ex")))
-    })
+/// 접두 규칙에 `runs_arbitrary` 경고를 다는 git 하위 명령.
+const GIT_PREFIX_WARN: &[&str] = &[
+    "rebase",
+    "fetch",
+    "ls-remote",
+    "clone",
+    "grep",
+    "difftool",
+    "pull",
+    "archive",
+    "fetch-pack",
+];
+
+/// 경고를 다는 git 규칙 — `GIT_PREFIX_WARN` 의 접두 규칙이거나 exec 옵션이 있는 `git rebase` 정확 규칙.
+fn git_runs_other(words: &[&str], prefix: bool) -> bool {
+    let Some(at) = git_subcommand_at(words) else {
+        return false;
+    };
+    let sub = words[at].to_lowercase();
+    if prefix {
+        return GIT_PREFIX_WARN.contains(&sub.as_str());
+    }
+    sub == "rebase"
+        && words[at + 1..].iter().any(|w| {
+            w.starts_with("--ex") || (w.starts_with('-') && !w.starts_with("--") && w.contains('x'))
+        })
 }
 
 pub(crate) fn runs_arbitrary(head: &str, sub: Option<&str>, words: &[&str]) -> bool {
@@ -711,7 +728,7 @@ pub fn validate_tool_rule(input: &str) -> ToolRuleVerdict {
     if unpinned || nested_mutate || mutate_hit {
         warnings.push("mutates_remote");
     }
-    if runs_arbitrary(head, sub, &words) || (head == "git" && git_rebase_exec(&words, prefix)) {
+    if runs_arbitrary(head, sub, &words) || (head == "git" && git_runs_other(&words, prefix)) {
         warnings.push("runs_arbitrary");
     }
     if prefix && words.len() < 3 {

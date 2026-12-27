@@ -5,7 +5,7 @@
 //! 쓰지 못하게 된 계정은 비움 · 다른 수 세기.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 use harkroom_server::core::principal_shadow::{
-    COUNT_SQL, Decided, SHADOW_PRIVILEGES, decide, enable, stamp_lease, stamp_post,
+    COUNT_SQL, Decided, SHADOW_PRIVILEGES, decide, enable, read_post, stamp_lease,
 };
 use harkroom_server::core::turn_lease::{Issue, issue};
 use sqlx::PgPool;
@@ -90,11 +90,20 @@ impl Env {
         i.lease_id
     }
 
-    /// 살아 있는 임대의 턴이 쓴 글에 그림자 값을 옮겨 적는다(글 쓰기 길이 하는 일).
+    /// 살아 있는 임대의 턴이 쓴 글에 그림자 값을 옮겨 적는다(글 쓰기 길은 INSERT 에 싣는다).
     async fn stamp(&self, message: &str, cause: &str) {
         let now = one(&self.pool, NOW, &[]).await;
         let mut conn = self.pool.acquire().await.unwrap();
-        stamp_post(&mut conn, message, &self.agent, cause, &now).await;
+        let Some((value, branch)) = read_post(&mut conn, &self.agent, cause, &now).await else {
+            return;
+        };
+        sqlx::query("update message set shadow_principal_id = $2::uuid, shadow_principal_branch = $3 where id = $1::uuid")
+            .bind(message)
+            .bind(value)
+            .bind(branch)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
     }
 }
 

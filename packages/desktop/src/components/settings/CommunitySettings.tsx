@@ -283,7 +283,8 @@ function ResponseTimeLine({ entryId, api, connected }: { entryId: string; api: A
     <div className="text-meta text-fg-muted" data-testid={`community-response-time-${entryId}`}>
       {time.state === 'measured' ? t('community.manage.responseTime', { ms: time.ms })
         : time.state === 'measuring' ? t('community.manage.responseTimeMeasuring')
-          : t('community.manage.responseTimeUnreachable')}
+          : time.state === 'failed' ? t('community.manage.responseTimeFailed')
+            : t('community.manage.responseTimeUnreachable')}
     </div>
   );
 }
