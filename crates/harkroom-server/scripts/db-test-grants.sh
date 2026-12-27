@@ -28,6 +28,13 @@ OPERATOR_DEVICE_KEY_GRANTS=("${OPERATOR_GRANTS[@]}"
   'select, insert, update, delete on operator_device_key'
   'select, insert, update, delete on operator_device_challenge'
 )
+# 폰 기기 키(297) — `session_device_key::SESSION_KEY_PRIVILEGES`. 세션을 끝내는 라우트도 함께 본다.
+SESSION_DEVICE_KEY_GRANTS=("${OPERATOR_DEVICE_KEY_GRANTS[@]}"
+  'select, insert, update, delete on session_device_key'
+  'select, insert, update, delete on session_device_challenge'
+  'delete on session'
+  'update (password_hash) on account'
+)
 WAKE_GRANTS=(
   'update (fired_at) on agent_wake'
   'insert on inbox'
@@ -238,6 +245,7 @@ grants_for() {
     operator|relay_live|turn_settle|turn_cancel) echo OPERATOR_GRANTS ;;
     cancel_requester) echo CANCEL_REQUESTER_GRANTS ;;
     operator_device_key|direct_entrance) echo OPERATOR_DEVICE_KEY_GRANTS ;;
+    session_device_key) echo SESSION_DEVICE_KEY_GRANTS ;;
     wake) echo WAKE_GRANTS ;;
     retention) echo RETENTION_GRANTS ;;
     mandate_idle) echo MANDATE_IDLE_GRANTS ;;
@@ -303,6 +311,7 @@ TESTS=(
   perm
   operator
   operator_device_key
+  session_device_key
   direct_entrance
   loops
   wake

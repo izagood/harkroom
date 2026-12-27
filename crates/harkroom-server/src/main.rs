@@ -6583,6 +6583,18 @@ async fn main() {
                 harkroom_server::core::operator::OpTiming::from_env(),
             );
             direct_parts = Some((state.pool.clone(), write.clone(), core.hub.clone()));
+            // 폰의 기기 키. 권한이 모자라면 이 라우트만 503 이다(`session_device_key.rs`).
+            let phones = harkroom_server::core::session_device_key::routes(
+                harkroom_server::core::session_device_key::SessionKeyState {
+                    write: write.clone(),
+                    trust: state.trust.clone(),
+                },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(phones.router);
+            core_routes.http.extend(phones.http);
+            core_routes.sockets.extend(phones.sockets);
             let op = harkroom_server::core::operator::routes(
                 operators,
                 auth.clone(),

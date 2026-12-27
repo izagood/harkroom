@@ -1,10 +1,11 @@
 //! 오퍼레이터 직접 연결 입구(iroh). https 입구 옆에 선 **두 번째 입구**이고, 같은 라우터를 부른다.
 //!
 //! - **기본은 꺼짐.** [`ENV_RELAY`] 가 비어 있으면 아무것도 열지 않는다. 주소가 있는데 비밀 키 파일이 없거나 열려 있으면 기동을 거절한다.
-//! - 등록된 기기([`super::core::operator_device_key::ALLOWED_SQL`])만 받는다. 중계로 온 시도는 악수 전에 공개키로 거르고,
+//! - 등록된 기기([`super::core::operator_device_key::ALLOWED_SQL`], 폰은 [`super::core::session_device_key::ALLOWED_SQL`])만 받는다. 중계로 온 시도는 악수 전에 공개키로 거르고,
 //!   IP 로 온 시도는 주소를 확인(retry)한 뒤 악수 끝에서 거른다.
 //! - **데이터는 직접 경로로만 오간다.** 고른 경로가 IP 가 아니면 요청을 받지 않고, 직접이던 연결이 중계로 바뀌면 끊는다.
 //! - 기기 키는 로그인을 대신하지 않는다. 요청마다 지금과 같은 토큰을 본다. 로그인·가입·비밀번호 재설정은 이 입구로 받지 않는다.
+//! - 폰의 연결은 그 키를 등록한 로그인 세션의 요청만 나른다([`carries`]).
 //! - 요청에는 [`DirectPeer`] 가 실린다. 클라이언트 주소·감사·요청 수 제한이 이것을 먼저 본다. 들어온 `X-Forwarded-For` 는 지운다.
 use axum::Router;
 use axum::body::Body;
@@ -106,10 +107,52 @@ pub const CLOSE_REPLACED: u32 = 3;
 pub const CLOSE_NO_DIRECT: u32 = 4;
 pub const CLOSE_SILENT: u32 = 5;
 
+/// 붙은 기기. 둘은 폐기·감사·요청 수 제한의 단위가 다르므로 타입으로 가른다.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Device {
+    /// `operator` 행의 id.
+    Operator(String),
+    /// 폰. `id` 는 `session_device_key` 행의 id, `session` 은 그 키를 등록한 로그인 세션의 해시다.
+    Phone { id: String, session: String },
+}
+
+impl Device {
+    fn id(&self) -> &str {
+        match self {
+            Self::Operator(id) | Self::Phone { id, .. } => id,
+        }
+    }
+
+    /// 요청 수 제한의 키.
+    pub fn rate_key(&self) -> String {
+        match self {
+            Self::Operator(id) => format!("device:{id}"),
+            Self::Phone { id, .. } => format!("phone:{id}"),
+        }
+    }
+
+    fn actions(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Operator(_) => ("operator.direct.connected", "operator.direct.disconnected"),
+            Self::Phone { .. } => ("phone.direct.connected", "phone.direct.disconnected"),
+        }
+    }
+}
+
+/// 세션 해시는 찍지 않는다.
+impl std::fmt::Debug for Device {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Operator(id) => write!(f, "Operator({id})"),
+            Self::Phone { id, .. } => write!(f, "Phone({id})"),
+        }
+    }
+}
+
 /// 이 입구로 온 요청의 상대. `ip` 는 직접 경로의 실제 주소이고, 모르면 비운다(가짜 값을 넣지 않는다).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectPeer {
-    pub operator_id: String,
+    pub device: Device,
     pub ip: Option<String>,
 }
 
@@ -120,6 +163,31 @@ tokio::task_local! {
 /// 지금 도는 요청이 이 입구로 왔으면 그 상대.
 pub fn current_peer() -> Option<DirectPeer> {
     PEER.try_with(Clone::clone).ok()
+}
+
+/// 이 자격증명을 지금 길로 써도 되나. 폰의 연결은 **키를 등록한 그 세션**만 나른다 — 다른 세션·PAT·오퍼레이터 토큰은 안 된다.
+/// 1회용 티켓은 `Authorization` 없이 오므로 티켓을 쓰는 곳(`/ws`·`/agent-attach`)이 따로 부른다.
+pub fn carries(credential_hash: &str) -> bool {
+    match current_peer().map(|p| p.device) {
+        Some(Device::Phone { session, .. }) => session == credential_hash,
+        _ => true,
+    }
+}
+
+/// 폰의 연결로 온 요청이 다른 자격증명을 실었나. 싣지 않은 요청(`/healthz` 등)은 통과한다.
+fn foreign_credential(device: &Device, headers: &axum::http::HeaderMap) -> bool {
+    let Device::Phone { session, .. } = device else {
+        return false;
+    };
+    headers
+        .get_all(axum::http::header::AUTHORIZATION)
+        .iter()
+        .any(|v| {
+            v.to_str()
+                .ok()
+                .and_then(|v| v.strip_prefix("Bearer "))
+                .is_none_or(|t| crate::auth::hash_token(t) != *session)
+        })
 }
 
 /// 요청이 시킨 일을 다른 task 로 띄울 때 상대를 옮긴다 — 감싸지 않으면 그 일이 적는 감사에서 기기·경로가 빠진다.
@@ -158,7 +226,11 @@ pub fn audit_detail(mut detail: Value) -> Value {
             "via"
         };
         o.insert(slot.into(), json!("iroh"));
-        o.insert("deviceOperatorId".into(), json!(p.operator_id));
+        let (key, id) = match &p.device {
+            Device::Operator(id) => ("deviceOperatorId", id),
+            Device::Phone { id, .. } => ("devicePhoneId", id),
+        };
+        o.insert(key.into(), json!(id));
     }
     detail
 }
@@ -385,7 +457,7 @@ const FORWARDED: [HeaderName; 5] = [
 pub async fn dispatch(
     app: Router,
     mut req: Request<Body>,
-    operator_id: &str,
+    device: &Device,
     addr: SocketAddr,
 ) -> Response {
     if refused(req.method(), req.uri().path()) {
@@ -395,11 +467,19 @@ pub async fn dispatch(
             "this route is not served on a direct connection",
         );
     }
+    // 401 이 아니라 403 이다 — 앱이 로그아웃으로 읽지 않고 https 로 돌아가게.
+    if foreign_credential(device, req.headers()) {
+        return crate::directory::json_err(
+            StatusCode::FORBIDDEN,
+            "direct_session_mismatch",
+            "this direct connection belongs to another sign-in",
+        );
+    }
     for h in &FORWARDED {
         req.headers_mut().remove(h);
     }
     let peer = DirectPeer {
-        operator_id: operator_id.to_owned(),
+        device: device.clone(),
         ip: Some(addr.ip().to_canonical().to_string()),
     };
     req.extensions_mut().insert(ConnectInfo(addr));
@@ -414,22 +494,44 @@ pub async fn dispatch(
 
 // ── 허용 목록 ─────────────────────────────────────────────────────────
 
-type Allowed = Arc<RwLock<HashMap<EndpointId, String>>>;
+type Allowed = Arc<RwLock<HashMap<EndpointId, Device>>>;
 
 /// DB 가 답 없이 멈춰도 [`STALE_MAX`] 판정이 돌도록 시한을 둔다.
-async fn load(pool: &PgPool) -> Result<HashMap<EndpointId, String>, sqlx::Error> {
-    let read = sqlx::query_as(crate::core::operator_device_key::ALLOWED_SQL).fetch_all(pool);
-    let rows: Vec<(String, String)> = tokio::time::timeout(LOAD_TIMEOUT, read)
+async fn load(pool: &PgPool) -> Result<HashMap<EndpointId, Device>, sqlx::Error> {
+    let read = async {
+        let ops: Vec<(String, String)> =
+            sqlx::query_as(crate::core::operator_device_key::ALLOWED_SQL)
+                .fetch_all(pool)
+                .await?;
+        Ok::<_, sqlx::Error>((ops, load_phones(pool).await?))
+    };
+    let (ops, phones) = tokio::time::timeout(LOAD_TIMEOUT, read)
         .await
         .map_err(|_| sqlx::Error::PoolTimedOut)??;
-    Ok(rows
+    // 등록이 막지만, 같은 키가 양쪽에 있으면 오퍼레이터로 본다.
+    Ok(phones
         .into_iter()
-        .filter_map(|(k, op)| {
+        .map(|(k, id, session)| (k, Device::Phone { id, session }))
+        .chain(ops.into_iter().map(|(k, op)| (k, Device::Operator(op))))
+        .filter_map(|(k, d)| {
             let mut b = [0u8; 32];
             hex::decode_to_slice(k, &mut b).ok()?;
-            Some((EndpointId::from_bytes(&b).ok()?, op))
+            Some((EndpointId::from_bytes(&b).ok()?, d))
         })
         .collect())
+}
+
+/// 폰 표가 아직 없거나 읽을 권한이 없으면 폰만 받지 않는다 — 오퍼레이터까지 끊지 않게.
+async fn load_phones(pool: &PgPool) -> Result<Vec<(String, String, String)>, sqlx::Error> {
+    match sqlx::query_as(crate::core::session_device_key::ALLOWED_SQL)
+        .fetch_all(pool)
+        .await
+    {
+        Err(sqlx::Error::Database(e)) if matches!(e.code().as_deref(), Some("42P01" | "42501")) => {
+            Ok(Vec::new())
+        }
+        r => r,
+    }
 }
 
 fn read<T>(l: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
@@ -474,7 +576,7 @@ impl Rejects {
 
 struct Live {
     seq: u64,
-    operator_id: String,
+    device: Device,
     conn: Connection,
 }
 
@@ -498,14 +600,14 @@ impl Shared {
         let allowed = read(&self.allowed);
         for (id, conns) in lock(&self.live).iter() {
             for l in conns {
-                if allowed.get(id) != Some(&l.operator_id) {
+                if allowed.get(id) != Some(&l.device) {
                     l.conn.close(CLOSE_REVOKED.into(), b"device revoked");
                 }
             }
         }
     }
 
-    fn replace(&self, next: HashMap<EndpointId, String>) {
+    fn replace(&self, next: HashMap<EndpointId, Device>) {
         *self.allowed.write().unwrap_or_else(|e| e.into_inner()) = next;
         self.drop_unlisted();
     }
@@ -613,11 +715,12 @@ pub async fn start(
     Ok(Entrance { endpoint, info })
 }
 
-/// 허용 목록이 바뀌었을 수 있는 이벤트. 키·오퍼레이터 폐기는 `operator.changed`, 소유자의 역할 내림은 `grant.changed` 만 낸다.
+/// 허용 목록이 바뀌었을 수 있는 이벤트. 키·오퍼레이터 폐기는 `operator.changed`, 소유자의 역할 내림은 `grant.changed`,
+/// 로그아웃처럼 세션이 끝나거나 폰 키가 바뀐 것은 `session.ended` 만 낸다.
 fn moves_allow_list(e: &Value) -> bool {
     matches!(
         e.get("type").and_then(Value::as_str),
-        Some("operator.changed" | "grant.changed")
+        Some("operator.changed" | "grant.changed" | "session.ended")
     )
 }
 
@@ -811,14 +914,14 @@ async fn follow_paths(c: Connection, tx: watch::Sender<Route>) -> Bytes {
     n
 }
 
-async fn audit(sh: &Shared, action: &str, op: &str, ip: Option<String>, detail: Value) {
+async fn audit(sh: &Shared, action: &str, device: &Device, ip: Option<String>, detail: Value) {
     crate::write::record_audit(
         &sh.write,
         crate::write::AuditEntry {
             action,
             actor_id: None,
             actor_handle: None,
-            target: Some(op),
+            target: Some(device.id()),
             ip: ip.as_deref(),
             detail,
         },
@@ -828,7 +931,7 @@ async fn audit(sh: &Shared, action: &str, op: &str, ip: Option<String>, detail: 
 
 async fn serve(sh: Arc<Shared>, conn: Connection) {
     let id = conn.remote_id();
-    let Some(op) = read(&sh.allowed).get(&id).cloned() else {
+    let Some(device) = read(&sh.allowed).get(&id).cloned() else {
         sh.rejects.add("unknown_device");
         return conn.close(CLOSE_REVOKED.into(), b"unknown device");
     };
@@ -843,12 +946,13 @@ async fn serve(sh: Arc<Shared>, conn: Connection) {
         }
         mine.push(Live {
             seq,
-            operator_id: op.clone(),
+            device: device.clone(),
             conn: conn.clone(),
         });
     }
     // 목록에 올린 뒤 한 번 더 본다 — 그 사이에 폐기가 지나갔을 수 있다.
     sh.drop_unlisted();
+    let (connected, disconnected) = device.actions();
     let started = Instant::now();
     let (tx, mut path) = watch::channel(Route::Choosing);
     let paths = tokio::spawn(follow_paths(conn.clone(), tx));
@@ -859,13 +963,13 @@ async fn serve(sh: Arc<Shared>, conn: Connection) {
     let reason = if addr.is_some() {
         audit(
             &sh,
-            "operator.direct.connected",
-            &op,
+            connected,
+            &device,
             ip.clone(),
             json!({ "path": "direct", "net": sh.net.view() }),
         )
         .await;
-        serve_streams(&sh, &conn, &op, &mut path).await
+        serve_streams(&sh, &conn, &device, &mut path).await
     } else {
         conn.close(CLOSE_NO_DIRECT.into(), b"no direct path");
         "no_direct_path"
@@ -888,8 +992,8 @@ async fn serve(sh: Arc<Shared>, conn: Connection) {
         .unwrap_or_default();
     audit(
         &sh,
-        "operator.direct.disconnected",
-        &op,
+        disconnected,
+        &device,
         ip,
         json!({
             "reason": reason,
@@ -915,7 +1019,7 @@ fn close_reason(c: &Connection) -> &'static str {
 async fn serve_streams(
     sh: &Arc<Shared>,
     conn: &Connection,
-    op: &str,
+    device: &Device,
     path: &mut watch::Receiver<Route>,
 ) -> &'static str {
     let seen = path.clone();
@@ -945,8 +1049,8 @@ async fn serve_streams(
             }
             s = conn.accept_bi() => match s {
                 Ok((send, recv)) => {
-                    let (sh, op, path) = (sh.clone(), op.to_owned(), seen.clone());
-                    tokio::spawn(async move { http(sh, op, path, send, recv).await });
+                    let (sh, device, path) = (sh.clone(), device.clone(), seen.clone());
+                    tokio::spawn(async move { http(sh, device, path, send, recv).await });
                 }
                 Err(_) => return close_reason(conn),
             },
@@ -957,16 +1061,16 @@ async fn serve_streams(
 /// 스트림 하나를 HTTP/1.1 로 받는다(웹소켓 올리기 포함).
 async fn http(
     sh: Arc<Shared>,
-    op: String,
+    device: Device,
     path: watch::Receiver<Route>,
     send: SendStream,
     recv: RecvStream,
 ) {
     let service = hyper::service::service_fn(move |req: Request<hyper::body::Incoming>| {
-        let (app, op, mut path) = (sh.app.clone(), op.clone(), path.clone());
+        let (app, device, mut path) = (sh.app.clone(), device.clone(), path.clone());
         async move {
             let r = match settled(&mut path).await {
-                Some(a) => dispatch(app, req.map(Body::new), &op, a).await,
+                Some(a) => dispatch(app, req.map(Body::new), &device, a).await,
                 None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
             };
             Ok::<_, std::convert::Infallible>(r)
@@ -1000,7 +1104,7 @@ mod tests {
     #[tokio::test]
     async fn audit_mark_is_added_without_replacing_an_existing_via() {
         let peer = DirectPeer {
-            operator_id: "op-1".into(),
+            device: Device::Operator("op-1".into()),
             ip: None,
         };
         let (plain, taken) = (json!({ "a": 1 }), json!({ "via": "requester" }));
@@ -1186,7 +1290,7 @@ mod tests {
                         assert!(FORWARDED.iter().all(|h| !parts.headers.contains_key(h)));
                         let peer = current_peer().unwrap();
                         let d = audit_detail(json!({ "a": 1 }));
-                        assert_eq!(d["deviceOperatorId"], json!(peer.operator_id));
+                        assert_eq!(d["deviceOperatorId"], json!(peer.device.id()));
                         assert_eq!(d["via"], json!("iroh"));
                         assert_eq!(rate_key(&parts, &tp), request_ip(&parts, &tp).unwrap());
                         request_ip(&parts, &tp).unwrap()
@@ -1197,7 +1301,13 @@ mod tests {
             for h in &FORWARDED {
                 req.headers_mut().insert(h, "203.0.113.9".parse().unwrap());
             }
-            let r = dispatch(app, req, "op-1", "198.51.100.7:4000".parse().unwrap()).await;
+            let r = dispatch(
+                app,
+                req,
+                &Device::Operator("op-1".into()),
+                "198.51.100.7:4000".parse().unwrap(),
+            )
+            .await;
             let b = axum::body::to_bytes(r.into_body(), 1024).await.unwrap();
             assert_eq!(&b[..], b"198.51.100.7", "{trust}");
         }
@@ -1207,7 +1317,7 @@ mod tests {
     #[tokio::test]
     async fn peer_is_carried_into_a_spawned_task() {
         let peer = DirectPeer {
-            operator_id: "op-1".into(),
+            device: Device::Operator("op-1".into()),
             ip: None,
         };
         let (bare, carried) = PEER
@@ -1230,7 +1340,7 @@ mod tests {
             .headers
             .insert("x-forwarded-for", "203.0.113.9".parse().unwrap());
         parts.extensions.insert(DirectPeer {
-            operator_id: "op-1".into(),
+            device: Device::Operator("op-1".into()),
             ip: None,
         });
         let tp = parse(Some("1")).unwrap();
