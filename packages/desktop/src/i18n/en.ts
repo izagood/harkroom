@@ -7071,7 +7071,7 @@ export const en = {
   'mcpServers.cell.noneOn': 'none — agents that turned it on ({agents}) run without it on this Mac',
   'mcpServers.cell.agentCount': '{n} agents',
   'mcpServers.confirmAffected': '{n} agents have it on · {agents}',
-  'mcpServers.removeHereAffected': '{n} agents on this Mac ({agents}) will be blocked next time they start — until you turn it off or add it back.',
+  'mcpServers.removeHereAffected': '{n} agents on this Mac have it on · {agents}',
   'agents.devices.heading': "Devices running this agent",
   'agents.devices.count': "Runs on {n} devices ({online} online)",
   'agents.devices.restartAll': "Restart all",

@@ -5321,7 +5321,7 @@ export const ko = {
   'mcpServers.cell.noneOn': '없음 — 켜 둔 에이전트({agents})는 이 맥에서 이 MCP만 빼고 돈다',
   'mcpServers.cell.agentCount': '에이전트 {n}',
   'mcpServers.confirmAffected': '켜 둔 에이전트 {n}개 · {agents}',
-  'mcpServers.removeHereAffected': '이 맥에서 켜 둔 에이전트 {n}개({agents})는 다음에 뜰 때 막힌다 — 끄거나 다시 추가할 때까지.',
+  'mcpServers.removeHereAffected': '이 맥에서 켜 둔 에이전트 {n}개 · {agents}',
   'agents.local.heading': '이 기기',
   'agents.local.loading': '이 기기의 하크룸 설정을 읽는 중…',
   'agents.local.listFailed': '이 기기의 하크룸 설정을 읽지 못했다',
