@@ -185,6 +185,18 @@ fn device_key_owner_only_notice_says_who_can_call() {
     );
 }
 
+/// 키를 내주지 않은 실패는 누가 불러야 하는지 말하고, 코드가 `unknown` 으로 접히지 않는다.
+#[test]
+fn key_owner_only_notice_says_who_can_call() {
+    let n = provider_lane_notice("key_owner_only");
+    assert!(n.contains("이 에이전트의 API 키") && n.contains("소유자"));
+    assert!(!provider_lane_recallable("key_owner_only"));
+    assert_eq!(
+        crate::provider_lane::ProviderLaneError::new("key_owner_only").code(),
+        "key_owner_only"
+    );
+}
+
 /// 작업 폴더 보호 실패는 키·주소가 아니라 폴더의 이름을 치우라고 말한다. 경로·폴더 이름은 싣지 않는다(코드만).
 #[test]
 fn workspace_protected_notice_points_to_folder_not_settings() {
