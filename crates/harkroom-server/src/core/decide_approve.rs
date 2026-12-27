@@ -536,6 +536,8 @@ struct Grant {
     grant_mode: Option<&'static str>,
     candidates: &'static [&'static str],
     merge_denial: Option<String>,
+    /// 7일을 묶을 위치 — 묶지 않는 허가이거나 꺼져 있으면 `None`([`super::grant_place`]).
+    place: Option<super::grant_place::Place>,
 }
 
 fn stop(status: u16, code: &'static str, message: impl Into<String>) -> Step {
@@ -729,6 +731,21 @@ async fn step(
         // rust_takes 가 거른다 — 여기 오면 맡지 않는다(쓰기 전).
         _ => return Ok(Step::Stop(ApproveOutcome::HandToTs)),
     };
+    // 위치에 묶어야 하는 7일 — 요청 줄에 위치가 없으면 저장하지 않는다.
+    let place =
+        if (week || (locked.kind == "tool" && !turn)) && super::grant_place::on(args.agent_id) {
+            let rule = if week {
+                format!("Bash({target})")
+            } else {
+                target.clone()
+            };
+            match super::grant_place::for_grant(conn, args.request_id, &rule).await? {
+                Ok(p) => p,
+                Err(_) => return Ok(stop(409, "not_grantable", NOT_GRANTABLE_MESSAGE)),
+            }
+        } else {
+            None
+        };
     // 위임장 있는 승인은 C1 칸이 다 있을 때만(fail-closed), [이번 턴만]은 위임장과 카드 글이 있어야 한다(아니면 TS 409 `bad_decision`).
     if locked.mandate_id.is_some() && !mandate_core_on() {
         return Ok(Step::Stop(ApproveOutcome::HandToTs));
@@ -741,7 +758,9 @@ async fn step(
         return Ok(Step::Stop(ApproveOutcome::HandToTs));
     }
     // C2 — 위임장 없는 [이 스레드로 위임장 만들고 더하기]는 C2 칸까지 다 있을 때만(fail-closed, 쓰기 전).
-    let new_mandate = decision == Decision::ApproveNewMandate && locked.mandate_id.is_none();
+    // 위치에 묶은 허가는 위임장에 줄을 쓰지 않으므로 새로 세우지도 않는다.
+    let new_mandate =
+        decision == Decision::ApproveNewMandate && locked.mandate_id.is_none() && place.is_none();
     if new_mandate && !new_mandate_core_on() {
         return Ok(Step::Stop(ApproveOutcome::HandToTs));
     }
@@ -771,6 +790,7 @@ async fn step(
         grant_mode,
         candidates,
         merge_denial,
+        place,
     })))
 }
 
@@ -805,6 +825,7 @@ pub async fn approve_write(
         grant_mode,
         candidates,
         merge_denial,
+        place,
     } = g;
     let locked = &locked;
     let (now, now_iso, expires, expires_iso): (String, String, String, String) =
@@ -945,7 +966,20 @@ pub async fn approve_write(
         };
         let scope = format!("tool:{ch}:{rule}");
         let principal = grant_principal(conn, args).await?;
-        if as_owner {
+        if let Some(p) = &place {
+            let row = super::grant_place::Row {
+                agent: args.agent_id,
+                scope: &scope,
+                actor: args.actor_id,
+                as_owner,
+                principal: principal.as_deref(),
+                expires: expires.as_deref(),
+                now: &now,
+            };
+            if let Some(kept) = super::grant_place::write(conn, row, p).await? {
+                (expires, expires_iso) = (Some(kept.0), Some(kept.1));
+            }
+        } else if as_owner {
             let mut q = sqlx::query(match &principal {
                 Some(_) => super::grant_key::UPSERT_TOOL_GRANT,
                 None => UPSERT_TOOL_GRANT,
@@ -979,10 +1013,11 @@ pub async fn approve_write(
     }
     // C1 — 위임장이 있으면 그 위임장에 줄 하나(TS `addLineFromRequest`, savepoint). [이번 턴만]은 줄이 승인의 전부라 실패하면
     // 결정 전체를 되돌린다(409 `mandate_line_failed`, 커밋하지 않음). 7일 승인·command(C3)는 grant 를 썼으므로 줄만 되돌리고 결정은 남긴다.
+    // 위치에 묶은 허가도 grant 한 곳에만 적는다 — 줄에는 위치 칸이 없다.
     // 명령 카드의 [이번 실행만]·[7일]은 grant 한 곳에만 적는다 — 위임장의 명령 줄은 1시간짜리라 뜻이 다르다.
     let line = match mandate_id
         .as_deref()
-        .filter(|_| !week && !(by_line && decision == Decision::ApproveTurn))
+        .filter(|_| !week && place.is_none() && !(by_line && decision == Decision::ApproveTurn))
     {
         Some(mandate_id) => {
             let out = add_line_from_request(
