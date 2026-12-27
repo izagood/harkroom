@@ -453,6 +453,12 @@ class StringsEn implements Strings {
   String get permStateWeekEnded => '7-day allowance ended';
   @override
   String get permCapCommand => 'Run a command';
+  @override
+  String get permCapTool => 'Use a command or tool';
+  @override
+  String get permCapMerge => 'Merge a pull request';
+  @override
+  String get permCapBypass => 'Run without asking';
 
   @override
   String permResultOnce(String who) => '$who allowed it once';

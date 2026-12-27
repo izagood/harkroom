@@ -495,6 +495,9 @@ abstract class Strings {
   String get permStateWeek;
   String get permStateWeekEnded;
   String get permCapCommand;
+  String get permCapTool;
+  String get permCapMerge;
+  String get permCapBypass;
 
   /// 권한 카드(W4 위임장).
   String permResultOnce(String who);
@@ -2097,6 +2100,9 @@ Map<String, String> stringsToMap(Strings s) => {
       'permStateWeek': s.permStateWeek,
       'permStateWeekEnded': s.permStateWeekEnded,
       'permCapCommand': s.permCapCommand,
+      'permCapTool': s.permCapTool,
+      'permCapMerge': s.permCapMerge,
+      'permCapBypass': s.permCapBypass,
       'permDeny': s.permDeny,
       'permOnceOperatorPicks': s.permOnceOperatorPicks,
       'permStateAdded': s.permStateAdded,
