@@ -34,7 +34,7 @@ pub const AGENT_GRANTS_READ_PRIVILEGES: &[(&str, &str)] = &[
 
 const FORBIDDEN: &str = "only an agent through its operator can do this";
 
-const MERGEABLE_REPOS_SQL: &str = "select scope from account_grant where account_id = $1::uuid and capability = 'repo.merge' \
+const MERGEABLE_REPOS_SQL: &str = "select distinct scope from account_grant where account_id = $1::uuid and capability = 'repo.merge' \
      and (expires_at is null or expires_at > now()) order by scope";
 
 const OPEN_APPROVALS_SQL: &str = "select id, scope, pr_number as number, head_sha as \"headSha\", gh_user as \"ghUser\", relax_checks as \"relaxChecks\", \

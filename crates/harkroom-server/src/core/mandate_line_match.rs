@@ -244,6 +244,18 @@ const STANDING_SQL: &str = "select g.id::text, g.account_id::text, g.capability,
         and (g.expires_at is null or g.expires_at > $2::timestamptz) \
       order by g.granted_at, g.id";
 
+/// 시킨 사람별로 가를 때의 상시 줄 — 이 에이전트(`$4`)의, 시킨 사람(`$3`)에게 묶인 줄만. 준 사람은 소유자이거나, 단계로 정하는
+/// 에이전트(`$5`)면 그 시킨 사람 자신이다(단계는 [`candidate_lines`] 가 다시 본다).
+const STANDING_OF_ASKER_SQL: &str = "select g.id::text, g.account_id::text, g.capability, g.scope, g.granted_by::text, \
+            to_char(g.expires_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), \
+            to_char(g.granted_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') \
+       from account_grant g join agent_config c on c.account_id = g.account_id \
+      where c.owner_account_id = $1::uuid and g.account_id = $4::uuid and g.capability = 'repo.merge' \
+        and g.principal_id = $3::uuid and g.principal_id <> '00000000-0000-0000-0000-000000000000' \
+        and (g.granted_by = $1::uuid or ($5::boolean and g.granted_by = g.principal_id)) \
+        and (g.expires_at is null or g.expires_at > $2::timestamptz) \
+      order by g.granted_at, g.id";
+
 fn stored_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| {
@@ -493,7 +505,27 @@ async fn candidate_lines(
             },
         )
         .collect();
-    if delegator == m_owner {
+    let staged = super::decide_stage::on(agent);
+    // 7일 허가를 시킨 사람별로 가르면 이 머지를 시킨 사람이 맡긴 위임장에서, 그 사람에게 묶인 줄만 펼친다.
+    let keyed = super::grant_key::on(agent);
+    let merge_asker = if keyed {
+        super::grant_key::merge_asker(&mut *conn, lease, agent).await?
+    } else {
+        None
+    };
+    if keyed {
+        if merge_asker.as_deref() == Some(delegator.as_str()) {
+            let grants: Vec<StandingRow> = sqlx::query_as(STANDING_OF_ASKER_SQL)
+                .bind(&m_owner)
+                .bind(&now_txt)
+                .bind(&delegator)
+                .bind(agent)
+                .bind(staged)
+                .fetch_all(&mut *conn)
+                .await?;
+            cands.extend(standing_lines(grants));
+        }
+    } else if delegator == m_owner {
         let grants: Vec<StandingRow> = sqlx::query_as(STANDING_SQL)
             .bind(&m_owner)
             .bind(&now_txt)
@@ -524,7 +556,6 @@ async fn candidate_lines(
         })
         .collect();
     // C-3: 소유자가 아닌 사람이 준 저장된 줄은 그 사람이 지금도 이 위임장 채널에서 정할 수 있을 때만.
-    let staged = super::decide_stage::on(agent);
     let asker: Option<String> = if staged && lines.iter().any(|l| l.granted_by != owner) {
         sqlx::query_scalar::<_, Option<String>>(LEASE_ASKER_SQL)
             .bind(lease)
@@ -535,7 +566,8 @@ async fn candidate_lines(
     } else {
         None
     };
-    let mut still: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    let mut still: std::collections::HashMap<(String, bool), bool> =
+        std::collections::HashMap::new();
     let mut out = Vec::with_capacity(lines.len());
     for l in lines {
         // 단계로 정하는 에이전트면 7일 허가에서 펼친 상시 줄도 준 사람을 다시 본다.
@@ -543,7 +575,7 @@ async fn candidate_lines(
             out.push(l);
             continue;
         }
-        let ok = match still.get(&l.granted_by) {
+        let ok = match still.get(&(l.granted_by.clone(), l.read_only)) {
             Some(v) => *v,
             None => {
                 let v = super::decide_core::may_decide_for_unlocked(
@@ -553,13 +585,17 @@ async fn candidate_lines(
                     Some(&channel),
                     super::decide_stage::Need::card(
                         super::decide_stage::STANDING,
-                        asker.as_deref(),
+                        if keyed && l.read_only {
+                            merge_asker.as_deref()
+                        } else {
+                            asker.as_deref()
+                        },
                     ),
                 )
                 .await?
                 .ok
                 .is_some();
-                still.insert(l.granted_by.clone(), v);
+                still.insert((l.granted_by.clone(), l.read_only), v);
                 v
             }
         };

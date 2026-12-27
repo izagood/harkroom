@@ -1054,6 +1054,12 @@ pub const DENIAL_PENDING_SQL: &str = "select id::text, card_message_id::text fro
         and status = 'pending' and expires_at > now() and denial_id = $5::uuid
       order by created_at desc limit 1";
 
+/// [`DENIAL_PENDING_SQL`] 의 시킨 사람 판($6).
+fn denial_pending_of_principal_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| crate::core::grant_key::pending_of_principal(DENIAL_PENDING_SQL, 6))
+}
+
 /// 머지 거절 카드의 읽기 풀 칸 — [`DENIAL_READ_SQL`]·[`DENIAL_AGENT_SQL`]·[`DENIAL_PENDING_SQL`]. 하나라도 없으면 TS.
 pub const MERGE_DENIAL_ASK_READ_PRIVILEGES: &[(&str, &str)] = &[
     ("merge_denial.id", "SELECT"),
@@ -1156,6 +1162,7 @@ async fn merge_denial_answer(
     denial: &str,
     (cause, turn, operator): (Option<&str>, Option<&str>, bool),
 ) -> Option<String> {
+    use crate::core::grant_key;
     let missing = crate::write::missing_in(read, MERGE_DENIAL_ASK_READ_PRIVILEGES, &[])
         .await
         .ok()?;
@@ -1178,15 +1185,31 @@ async fn merge_denial_answer(
         .await
         .ok()?;
     let owner = owner?; // `not_agent` 는 TS 가 답한다.
-    let pending: Option<(String, Option<String>)> = sqlx::query_as(DENIAL_PENDING_SQL)
-        .bind(&me.id)
-        .bind(&target)
-        .bind(thread?)
-        .bind(channel)
-        .bind(denial)
-        .fetch_optional(read)
-        .await
-        .ok()?;
+    // 허가를 시킨 사람별로 가르면 기다리는 카드도 같은 사람의 것만 보고, 새 카드에 그 사람을 적는다.
+    let asker: Option<Option<String>> = if grant_key::on(&me.id) {
+        let turn = cause.filter(|_| operator);
+        Some(
+            grant_key::turn_principal(read, grant_key::Kind::Merge, &me.id, turn, None)
+                .await
+                .ok()?,
+        )
+    } else {
+        None
+    };
+    let mut q = sqlx::query_as(if asker.is_some() {
+        denial_pending_of_principal_sql()
+    } else {
+        DENIAL_PENDING_SQL
+    })
+    .bind(&me.id)
+    .bind(&target)
+    .bind(thread?)
+    .bind(channel)
+    .bind(denial);
+    if let Some(a) = &asker {
+        q = q.bind(a.as_deref());
+    }
+    let pending: Option<(String, Option<String>)> = q.fetch_optional(read).await.ok()?;
     let Some((request_id, card)) = pending else {
         return open_denial_card(
             read,
@@ -1198,6 +1221,7 @@ async fn merge_denial_answer(
             denial,
             &target,
             owner.as_deref(),
+            asker.as_ref().map(|a| a.as_deref()),
             (cause, turn, operator),
         )
         .await;
@@ -1224,6 +1248,7 @@ async fn open_denial_card(
     denial: &str,
     target: &str,
     owner: Option<&str>,
+    asker: Option<Option<&str>>,
     (cause, turn, operator): (Option<&str>, Option<&str>, bool),
 ) -> Option<String> {
     use crate::core::msg_post::{iso_ms, now_ms};
@@ -1274,7 +1299,7 @@ async fn open_denial_card(
     };
     let short = target.strip_prefix("repo:").unwrap_or(target);
     // 요청 id 는 카드와 같은 tx 의 훅이 세운 뒤 meta 에 박는다 — 여기서는 빈 자리.
-    let pr_meta = pc::merge_request_meta(
+    let mut pr_meta = pc::merge_request_meta(
         "",
         &me.id,
         owner,
@@ -1285,6 +1310,9 @@ async fn open_denial_card(
         &expires_iso,
         chip,
     );
+    if let Some(a) = asker {
+        pr_meta[crate::core::grant_key::ASKER_KEY] = Value::from(a);
+    }
     let mut meta = pc::merge_card_meta(pr_meta, once.ci());
     // 위임장 없는 턴이면 [이 스레드로 위임장 만들고 더하기]가 서는데, 이 스레드의 머리 글이 소유자·소유자 에이전트 글이 아니면 그 버튼은
     // 늘 409 `mandate_unavailable` 이다 — 세우지 않고 [이번 한 번]을 주 버튼으로 둔다(안내 `thread_closed`). 세울 수 있는데 이 스레드의
@@ -1349,6 +1377,8 @@ async fn open_denial_card(
         expires: &expires_iso,
         owner,
         mandate: mandate.as_deref(),
+        asker,
+        cause: cause.filter(|_| operator),
         request_id: std::sync::OnceLock::new(),
     };
     let posted = super::msg_post::post_card(
@@ -1400,6 +1430,10 @@ struct DenialRequestHook<'a> {
     expires: &'a str,
     owner: Option<&'a str>,
     mandate: Option<&'a str>,
+    /// 허가를 시킨 사람별로 가를 때만 — 그 턴을 시킨 사람(모르면 안쪽이 `None`).
+    asker: Option<Option<&'a str>>,
+    /// 오퍼레이터를 거친 부름의 원인 글 — 요청 줄에 시킨 사람을 적을 때 임대를 찾는다.
+    cause: Option<&'a str>,
     request_id: std::sync::OnceLock<String>,
 }
 
@@ -1429,12 +1463,22 @@ impl crate::core::msg_post::BeforeCommit for DenialRequestHook<'_> {
                     thread: self.thread,
                     denial: Some((self.denial, self.number)),
                     mandate: self.mandate,
-                    asker: None,
+                    asker: self.asker,
                     now: self.now,
                     expires: self.expires,
                 },
             )
             .await?;
+            if let (Some(_), Some(cause)) = (self.asker, self.cause) {
+                use crate::core::grant_key::{Kind, stamp_request_sql};
+                sqlx::query(stamp_request_sql(Kind::Merge))
+                    .bind(&request_id)
+                    .bind(self.agent)
+                    .bind(cause)
+                    .bind(None::<&str>)
+                    .execute(&mut **tx)
+                    .await?;
+            }
             sqlx::query(DENIAL_CARD_PATCH_SQL)
                 .bind(message_id)
                 .bind(&request_id)

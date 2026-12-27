@@ -896,18 +896,17 @@ async fn report_failed(
             super::channels::frag("repo_grant_for")
         )
     });
-    let grant_by: Option<Option<String>> = sqlx::query_scalar(super::decide_stage::pick(
-        agent,
-        grant_sql,
-        super::decide_stage::Use::OwnerOnly,
-    ))
-    .bind(agent)
-    .bind(vec![scope.clone(), format!("repo:{owner}/*")])
-    .bind(&scope)
-    .bind(None::<String>)
-    .bind("repo.merge")
-    .fetch_optional(w)
-    .await?;
+    let keyed = super::grant_key::on(agent);
+    let mut q = sqlx::query_scalar(super::grant_key::merge_read(agent, grant_sql, keyed))
+        .bind(agent)
+        .bind(vec![scope.clone(), format!("repo:{owner}/*")])
+        .bind(&scope)
+        .bind(None::<String>)
+        .bind("repo.merge");
+    if keyed {
+        q = q.bind(super::grant_key::merge_asker(w, &lease_id, agent).await?);
+    }
+    let grant_by: Option<Option<String>> = q.fetch_optional(w).await?;
     let used: Option<(String, String, bool, Vec<String>)> = sqlx::query_as(USED_APPROVAL_SQL)
         .bind(&lease_id)
         .bind(&scope)
@@ -2345,18 +2344,17 @@ async fn checks_allow(
         .split_once('/')
         .map_or("", |(o, _)| o);
     type GrantRow = (Option<String>, String, Option<String>, Option<bool>);
-    let grant: Option<GrantRow> = sqlx::query_as(super::decide_stage::pick(
-        agent,
-        grant_sql,
-        super::decide_stage::Use::OwnerOnly,
-    ))
-    .bind(agent)
-    .bind(vec![scope.clone(), format!("repo:{owner}/*")])
-    .bind(&scope)
-    .bind(channel)
-    .bind("repo.merge")
-    .fetch_optional(pool)
-    .await?;
+    let keyed = super::grant_key::on(agent);
+    let mut q = sqlx::query_as(super::grant_key::merge_read(agent, grant_sql, keyed))
+        .bind(agent)
+        .bind(vec![scope.clone(), format!("repo:{owner}/*")])
+        .bind(&scope)
+        .bind(channel)
+        .bind("repo.merge");
+    if keyed {
+        q = q.bind(super::grant_key::merge_asker(pool, &lease.id, agent).await?);
+    }
+    let grant: Option<GrantRow> = q.fetch_optional(pool).await?;
     let no_grant = grant.is_none();
     let Some((Some(granted_by), grant_scope, granted_at, allow_agent)) = grant else {
         if card && no_grant {
