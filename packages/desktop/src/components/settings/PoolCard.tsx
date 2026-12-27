@@ -104,6 +104,10 @@ export interface PoolCardProps {
   nameExtra?: ReactNode;
   /** 머리줄 오른쪽 동작(편집·더하기·이동 등) — 화면마다 다르다. */
   actions?: ReactNode;
+  /** 기기 줄 바로 아래의 글(에이전트 설정의 못 쓰는 까닭 등). */
+  notes?: ReactNode;
+  /** 「이 기기」에 이 연결이 없으면 그 까닭도 적는다 — 에이전트 설정만. 연결 목록 화면에서는 없는 것이 정상이다. */
+  explainThisDevice?: boolean;
   /** 기기 줄 뒤에 붙일 것(쓰는 에이전트 수 등). */
   deviceExtra?: ReactNode;
   /** 계정 줄 대신 그릴 본문(P4 제공업체 계정 — 계정마다 메뉴·다시 로그인·관문 줄이 있는 화면). 주면 `accounts` 는 머리줄 셈에만 쓴다. */
@@ -114,7 +118,7 @@ export interface PoolCardProps {
 
 export function PoolCard({
   kind = 'pool', harness, name, isDefault = false, devices, thisDeviceId, notedAbove, accounts, usageKnown, usageLoading = false,
-  collapsed = false, nowMs, nameExtra, actions, deviceExtra, children, accountsKnown = true,
+  collapsed = false, nowMs, nameExtra, actions, notes, explainThisDevice, deviceExtra, children, accountsKnown = true,
 }: PoolCardProps) {
   const t = useT();
   const loggedOut = accounts.filter((a) => a.loggedOut).length;
@@ -142,9 +146,12 @@ export function PoolCard({
         <span className="flex-1" />
         {actions}
       </div>
-      {(devices !== null || deviceExtra) && (
+      {(devices !== null || notes || deviceExtra) && (
         <div className="flex flex-wrap items-start gap-2 px-3 pb-2.5">
-          <div className="min-w-0 flex-1">{devices !== null && <DeviceChipRow devices={devices} thisDeviceId={thisDeviceId} notedAbove={notedAbove} />}</div>
+          <div className="min-w-0 flex-1 space-y-1">
+            {devices !== null && <DeviceChipRow devices={devices} thisDeviceId={thisDeviceId} notedAbove={notedAbove} explainThisDevice={explainThisDevice} />}
+            {notes}
+          </div>
           {deviceExtra}
         </div>
       )}

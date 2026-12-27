@@ -63,6 +63,9 @@ function settled(transport: string | undefined, oauth: boolean | undefined, auth
 // 빨간 상태 글 바로 옆에 붙는다 — 강조색이면 둘이 한 덩어리로 읽혀(designer #1455 n4) 흐린 글+밑줄로 낮춘다.
 const LINK = 'text-fg-muted underline underline-offset-2 hover:text-fg disabled:opacity-50';
 
+/** 글 앞의 표지 — 문제와 모름은 색 말고 모양으로도 갈린다. 화면 낭독기는 뒤의 글만 읽는다. */
+const MARK = { bad: <span aria-hidden="true">✕ </span>, unknown: <span aria-hidden="true">? </span> };
+
 export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
   agent: AgentView;
   disabled?: boolean;
@@ -235,7 +238,7 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
     if (problem) return problem;
     if (!on) return <span className="text-fg-subtle" data-testid={`agent-mcp-off-${row.name}`}>{t('agents.mcp.stateOff')}</span>;
     if (where.kind === 'here' && !definedHere(row.name)) {
-      return <span className="text-fg-subtle" data-testid={`agent-mcp-unknown-${row.name}`}>{t('agents.mcp.stateUnknown')}</span>;
+      return <span className="text-fg-subtle" data-testid={`agent-mcp-unknown-${row.name}`}>{MARK.unknown}{t('agents.mcp.stateUnknown')}</span>;
     }
     // 기기를 고르기 전에는 어디에서 볼지 정해지지 않았다 — 아래 안내가 그것을 말한다.
     if (where.kind === 'none') return null;
@@ -246,7 +249,7 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
     if (found === 'ready') return <span className="text-success" data-testid={`agent-mcp-ready-${row.name}`}>{t('agents.mcp.stateReady')}</span>;
     const word = found === 'configured' ? t('agents.mcp.stateConfigured')
       : found === 'signingIn' ? t('agents.mcp.stateSigningIn') : t('agents.mcp.stateUnknown');
-    return <span className="text-fg-subtle" data-testid={`agent-mcp-${found}-${row.name}`}>{word}</span>;
+    return <span className="text-fg-subtle" data-testid={`agent-mcp-${found}-${row.name}`}>{found === 'unknown' && MARK.unknown}{word}</span>;
   };
 
   /** 손이 필요하거나 모르는 것. 없으면 `null`. */
@@ -257,7 +260,7 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
         return (
           <>
             <span className={on ? 'text-danger' : 'text-fg-subtle'} data-testid={`agent-mcp-missing-${row.name}`}>
-              {on ? t('agents.mcp.missingOnHere') : t('agents.mcp.missingHere')}
+              {on && MARK.bad}{on ? t('agents.mcp.missingOnHere') : t('agents.mcp.missingHere')}
             </span>
             {on && link(t('agents.mcp.linkAdd'), row.name, `agent-mcp-link-${row.name}`)}
           </>
@@ -270,7 +273,7 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
             : here!.auth?.state === 'error' ? t('agents.mcp.authWord.error') : t('agents.mcp.authWord.needed');
         return (
           <>
-            <span className={on ? 'text-danger' : 'text-fg-subtle'} data-testid={`agent-mcp-auth-${row.name}`}>{word}</span>
+            <span className={on ? 'text-danger' : 'text-fg-subtle'} data-testid={`agent-mcp-auth-${row.name}`}>{on && MARK.bad}{word}</span>
             {on && link(need === 'again' ? t('agents.mcp.linkSignInAgain') : t('agents.mcp.linkSignIn'), row.name, `agent-mcp-link-${row.name}`)}
           </>
         );
@@ -284,7 +287,7 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
         return (
           <>
             <span className={on ? 'text-danger' : 'text-fg-subtle'} data-testid={`agent-mcp-missing-${row.name}`}>
-              {on ? t('agents.mcp.missingOnRemote', { host: where.name }) : t('agents.mcp.missingRemote', { host: where.name })}
+              {on && MARK.bad}{on ? t('agents.mcp.missingOnRemote', { host: where.name }) : t('agents.mcp.missingRemote', { host: where.name })}
             </span>
             {on && link(t('agents.mcp.linkView'), row.name, `agent-mcp-link-${row.name}`)}
           </>
@@ -298,17 +301,17 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
           : a === 'error' ? t('agents.mcp.authWord.error') : t('agents.mcp.authWord.needed');
         return (
           <>
-            <span className={on ? 'text-danger' : 'text-fg-subtle'} data-testid={`agent-mcp-auth-${row.name}`}>{word}</span>
+            <span className={on ? 'text-danger' : 'text-fg-subtle'} data-testid={`agent-mcp-auth-${row.name}`}>{on && MARK.bad}{word}</span>
             {on && link(t('agents.mcp.linkView'), row.name, `agent-mcp-link-${row.name}`)}
           </>
         );
       }
       if (!on) return null;
       return <span className="text-fg-subtle" data-testid={`agent-mcp-unknown-${row.name}`}>
-        {st.kind === 'offline' ? t('agents.mcp.stateOffline') : t('agents.mcp.stateUnknown')}</span>;
+        {MARK.unknown}{st.kind === 'offline' ? t('agents.mcp.stateOffline') : t('agents.mcp.stateUnknown')}</span>;
     }
     if (where.kind === 'unknown' && on) {
-      return <span className="text-fg-subtle" data-testid={`agent-mcp-unknown-${row.name}`}>{t('agents.mcp.stateUnknown')}</span>;
+      return <span className="text-fg-subtle" data-testid={`agent-mcp-unknown-${row.name}`}>{MARK.unknown}{t('agents.mcp.stateUnknown')}</span>;
     }
     return null;
   };

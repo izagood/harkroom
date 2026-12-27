@@ -132,15 +132,22 @@ describe('AgentExecCredentials', () => {
     const card = (id: string) => within(screen.getByTestId(`exec-credential-${id}`));
     const names = (id: string) => card(id).getAllByTestId('device-chip').map((c) => c.textContent);
     expect(card('team key').getByTestId('cred-kind-badge').getAttribute('data-kind')).toBe('key');
-    expect(names('team key')).toEqual(['✓mac-a· 도는 중']);
+    expect(names('team key')).toEqual(['✓mac-a· 에이전트 도는 중']);
     // 빠진 MCP 는 그 기기가 처음 나오는 줄에만 적는다.
     expect(card('team key').getByTestId('device-chip-missing-mcp').textContent).toContain('jira');
     expect(card('work').queryByTestId('device-chip-missing-mcp')).toBeNull();
     expect(card('login a').getByTestId('cred-kind-badge').getAttribute('data-kind')).toBe('local');
     expect(names('login a')).toEqual(['●linux-b']);
     // 까닭이 같으면 한 줄로 묶고, 카드 밖에서 되풀이하지 않는다.
-    expect(card('old key').getAllByTestId('device-chip-why').map((x) => x.textContent)).toEqual(['mac-a, linux-b: ✕ 키가 이 에이전트에게 주어지지 않았다']);
+    expect(card('old key').getAllByTestId('device-chip-why').map((x) => x.textContent)).toEqual(['✕ 키가 이 에이전트에게 주어지지 않았다']);
     expect(screen.queryByTestId('exec-credential-why-old key')).toBeNull();
+    // 에이전트가 도는 기기는 연결이 없어도 까닭과 함께 남는다.
+    cleanup();
+    render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit runsOnOperatorId="op-1" />);
+    await screen.findAllByTestId('pool-card');
+    expect(names('login a')).toEqual(['○mac-a이 기기', '●linux-b']);
+    expect(card('login a').getAllByTestId('device-chip-why').map((x) => x.textContent)).toEqual(['mac-a: ✕ 다른 기기의 연결이다']);
+    expect(names('team key')).toEqual(['✓mac-a· 에이전트 도는 중이 기기']);
   });
 
   it('P3 — 기기 상태를 싣는 서버면 풀 줄을 접힌 풀 카드로 그리고, 「이 기기」는 에이전트가 도는 기기, 로그아웃 까닭은 한 줄로 보인다', async () => {
@@ -262,7 +269,7 @@ describe('AgentExecCredentials', () => {
     expect(chips.map((c) => c.getAttribute('data-usable'))).toEqual(['true', 'false']);
     expect(chips[0]!.textContent).toContain('mac-a');
     // 못 쓰는 기기의 까닭은 코드가 아니라 문구다.
-    expect(chips[1]!.getAttribute('title')).toBe('linux-b에서 못 쓴다 — 다른 기기의 구독 풀이다');
+    expect(chips[1]!.getAttribute('title')).toBe('linux-b에서 못 쓴다 — 다른 기기의 연결이다');
     // 한 기기에서라도 쓸 수 있으면 까닭 줄은 서지 않는다.
     expect(screen.queryByTestId('exec-credential-why-pool a')).toBeNull();
     expect(screen.queryByTestId('exec-credential-pins-pool a')).toBeNull();

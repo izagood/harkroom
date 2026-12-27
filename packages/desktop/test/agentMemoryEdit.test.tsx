@@ -133,6 +133,7 @@ describe('기억 고치기 (M5)', () => {
     // 접힌 카드의 머리에서 바로 고친다 — 펼친 안쪽에 같은 단추를 또 두지 않는다.
     fireEvent.click(await screen.findByTestId('memory-core-edit'));
     expect((screen.getByTestId('memory-edit-value') as HTMLTextAreaElement).value).toBe('핵심');
+    expect(document.activeElement).toBe(screen.getByTestId('memory-edit-value'));
     expect(screen.queryByTestId('memory-core-edit')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '취소' }));
     expect(screen.queryByTestId('memory-edit-start')).toBeNull();

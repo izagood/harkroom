@@ -129,7 +129,9 @@ export function MemoryDetail({ agentId, entry, onChanged, body, editing: editing
           {entry.archivedAt && (
             <p data-testid="memory-edit-unarchives" className="text-meta text-warning">{t('agents.memory.archivedEditNote')}</p>
           )}
+          {/* 누른 [고치기]는 사라진다 — 키보드로 이어서 고치게 포커스를 칸에 둔다. */}
           <textarea
+            autoFocus
             data-testid="memory-edit-value"
             aria-label={t('agents.memory.editValue')}
             className="h-40 w-full rounded-row border border-border bg-surface p-1 font-mono text-meta"
