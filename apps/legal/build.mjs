@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const dist = join(root, 'dist');
-// 시행일 — 문구를 고칠 때 같이 올린다.
-const EFFECTIVE = '2026-12-03';
+// 쪽마다의 시행일 — 그 쪽의 문구를 고칠 때 같이 올린다.
+const EFFECTIVE = { privacy: '2026-12-28', terms: '2026-12-03' };
 const CONTACT = 'support@harkroom.com';
 const PAGES = ['privacy', 'terms', 'support'];
 const LANGS = {
@@ -40,15 +40,15 @@ function layout(lang, page, title, body) {
 <main>
 ${body}
 </main>
-<footer>© ${EFFECTIVE.slice(0, 4)} Harkroom · <a href="mailto:${CONTACT}">${CONTACT}</a></footer>
+<footer>© ${EFFECTIVE.privacy.slice(0, 4)} Harkroom · <a href="mailto:${CONTACT}">${CONTACT}</a></footer>
 </body>
 </html>
 `;
 }
 
-function fill(lang, text) {
-  return text
-    .replaceAll('{{EFFECTIVE}}', LANGS[lang].date(EFFECTIVE))
+function fill(lang, page, text) {
+  const dated = EFFECTIVE[page] ? text.replaceAll('{{EFFECTIVE}}', LANGS[lang].date(EFFECTIVE[page])) : text;
+  return dated
     .replaceAll('{{CONTACT}}', CONTACT)
     .replaceAll('{{PRIVACY}}', href(lang, 'privacy'))
     .replaceAll('{{TERMS}}', href(lang, 'terms'))
@@ -70,7 +70,7 @@ for (const lang of Object.keys(LANGS)) {
     const raw = readFileSync(join(root, 'src', lang, `${page}.html`), 'utf8');
     const m = raw.match(/^<!-- title: (.+?) -->\n/);
     if (!m) throw new Error(`${lang}/${page}: 첫 줄에 title 주석이 없다`);
-    const body = fill(lang, raw.slice(m[0].length));
+    const body = fill(lang, page, raw.slice(m[0].length));
     if (/\{\{\w+\}\}/.test(body)) throw new Error(`${lang}/${page}: 채우지 못한 자리표시자`);
     write(join(dist, L.prefix, page, 'index.html'), layout(lang, page, m[1], body));
     items.push(`<li><a href="${href(lang, page)}">${esc(m[1])}</a></li>`);
