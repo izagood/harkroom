@@ -66,3 +66,6 @@ ios/Runner.xcodeproj/xcuserdata/
 ios/fastlane/report.xml
 ios/fastlane/Preview.html
 ios/fastlane/screenshots/
+
+# 미리 빌드한 직접 연결 라이브러리(tool/build-direct.sh)
+/native/
