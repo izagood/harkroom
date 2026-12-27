@@ -17,6 +17,7 @@ import { runningLabel } from '../lib/time';
 import { useLocale, useT } from '../i18n/useT';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Identity } from './Identity';
+import { RequesterChip } from './RequesterChip';
 import { canOpenTerminal } from './TerminalChip';
 import { ActionButton } from './ui/ActionButton';
 import { EmptyState, ErrorState, LoadingState } from './ui/PaneState';
@@ -144,6 +145,8 @@ export function AgentTurns({ snapshot, accounts, me, placeOf, titleOf, onOpenThr
               const stopping = isStopping(turn);
               const canWatch = !!turn.threadRootId && !isDriven(turn) && canOpenTerminal(account, me);
               const owner = account?.ownerAccountId ?? null;
+              // 내가 시켰지만 다른 사람의 일과 함께 돌아 따로 멈출 수 없는 일 — 「볼 수만 있다」 대신 까닭을 적는다.
+              const mixed = !turn.owned && !canStop(turn) && !!me && !!turn.requestedBy?.accountIds.includes(me.id);
               const siblings = stoppable(group.turns).filter((x) => !isStopping(x));
               const drivenHere = group.turns.filter(isDriven).length;
               return (
@@ -162,6 +165,8 @@ export function AgentTurns({ snapshot, accounts, me, placeOf, titleOf, onOpenThr
                               : t('agentTurns.human')}
                         </span>
                       )}
+                      <RequesterChip by={turn.requestedBy} accounts={accounts} meId={me?.id ?? null} testId={`agent-turn-by-${key}`} />
+                      {mixed && <span className="text-sub text-fg-muted break-keep"><span aria-hidden="true">ⓘ </span>{t('requestedTurns.mixed')}</span>}
                     </span>
                     <span className="ml-auto flex shrink-0 items-center gap-2">
                       {stopping ? <span role="status" className="text-sub text-fg-muted">{t('agentTurns.stopping')}</span> : (
@@ -184,7 +189,7 @@ export function AgentTurns({ snapshot, accounts, me, placeOf, titleOf, onOpenThr
                               {t('agentTurns.cancelMore')}
                             </ActionButton>
                           ))}
-                          {!canWatch && !canStop(turn) && <span className="text-sub text-fg-muted">{t('agentTurns.viewOnly')}</span>}
+                          {!canWatch && !canStop(turn) && !mixed && <span className="text-sub text-fg-muted">{t('agentTurns.viewOnly')}</span>}
                         </>
                       )}
                     </span>

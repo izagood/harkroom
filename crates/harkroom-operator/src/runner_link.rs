@@ -36,11 +36,23 @@ pub const LINK_REJECT_LOG_WINDOW_MS: u64 = 10 * 60_000;
 pub const LINK_REJECT_LOG_MAX_KEYS: usize = 256;
 /// 한 소켓에서 답을 기다리는 요청 수 상한(Rust 판만). 하네스 MCP 호출은 직렬이라 평소엔 1~2개다.
 pub const MAX_INFLIGHT_PER_SOCKET: usize = 32;
-/// 인증된 러너 소켓 상한(security C3 후속, 10:56 A안). 러너 하나가 relay·bridge·hook·wrapper 를 열므로
-/// 러너 표(`expect` 된 러너) 수×[`RUNNER_SOCKETS_PER_RUNNER`], 그래도 [`MAX_RUNNER_SOCKETS`] 를 넘지 않는다.
+/// 인증된 러너 소켓 상한. 종류마다 몫이 따로다 — 한 종류가 차도 다른 종류는 붙는다.
+/// - relay: 러너마다 하나를 계속 쥔다. 다시 붙을 때 앞 소켓과 잠깐 겹치므로 러너 수×[`RELAY_SOCKETS_PER_RUNNER`].
+/// - bridge: 도는 턴이 하네스 MCP 로 계속 쥔다. 턴마다 [`BRIDGE_SOCKETS_PER_TURN`].
+/// - 짧은 연결(hook·wrapper = push·머지·api·git 자격): 턴마다 [`SHORT_SOCKETS_PER_TURN`].
+///
+/// 턴은 턴 열쇠 장부에 있는 것만 붙으므로(러너당 `TURN_KEYS_PER_RUNNER` 까지) 턴 몫은 도는 턴 수를 따라 는다.
+/// 기기 전체는 종류별 `MAX_*` 로 묶고, 그 합이 [`MAX_RUNNER_SOCKETS`] 다(연결마다 스레드가 하나다 — security C3).
 /// 인증 전 소켓은 `socket::MAX_CONNECTIONS` 자리를 쓰고, 인증되면 그 자리를 놓고 이 몫으로 옮긴다.
-pub const RUNNER_SOCKETS_PER_RUNNER: usize = 4;
-pub const MAX_RUNNER_SOCKETS: usize = 512;
+pub const RELAY_SOCKETS_PER_RUNNER: usize = 2;
+pub const BRIDGE_SOCKETS_PER_TURN: usize = 8;
+pub const SHORT_SOCKETS_PER_TURN: usize = 32;
+pub const MAX_RELAY_SOCKETS: usize = 128;
+pub const MAX_BRIDGE_SOCKETS: usize = 192;
+pub const MAX_SHORT_SOCKETS: usize = 192;
+pub const MAX_RUNNER_SOCKETS: usize = MAX_RELAY_SOCKETS + MAX_BRIDGE_SOCKETS + MAX_SHORT_SOCKETS;
+/// 상한을 넘어 거절할 때 `link.rejected` 의 `reason`. 요청을 읽기 전에 거절하므로 받은 쪽은 다시 보내도 된다.
+pub const REJECT_TOO_MANY_SOCKETS: &str = "too_many_sockets";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -254,16 +266,59 @@ pub struct RunnerLinkServer {
     linked: Mutex<HashMap<String, Conn>>,
     /// 받아들인 소켓 전부(relay·bridge·hook·wrapper). `close` 가 전부 끊는다 — 남기면 종료가 멈춘다(2026-09-21).
     accepted: Mutex<Vec<Conn>>,
-    /// 인증된 소켓 수 — [`RunnerLinkServer::socket_limit`] 과 견준다.
-    sockets: Arc<AtomicUsize>,
+    /// 인증된 소켓이 쥔 자리.
+    sockets: Arc<Mutex<SocketCounts>>,
+}
+
+/// 소켓 몫의 종류.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum SocketPool {
+    Relay,
+    Bridge,
+    Short,
+}
+
+impl SocketPool {
+    fn of(kind: RunnerLinkKind) -> Self {
+        match kind {
+            RunnerLinkKind::Relay => Self::Relay,
+            RunnerLinkKind::Bridge => Self::Bridge,
+            RunnerLinkKind::Hook | RunnerLinkKind::Wrapper => Self::Short,
+        }
+    }
+}
+
+/// (러너, 턴, 종류) — 턴 id 만으로는 다른 러너의 턴과 섞일 수 있다.
+type TurnPool = (String, String, SocketPool);
+
+#[derive(Default)]
+struct SocketCounts {
+    by_pool: HashMap<SocketPool, usize>,
+    /// 0 이 되면 지운다 — 끝난 턴이 쌓이지 않는다.
+    by_turn: HashMap<TurnPool, usize>,
 }
 
 /// 인증된 러너 소켓 자리. 소켓이 끝나면(패닉이어도) 돌려준다.
-struct RunnerSlot(Arc<AtomicUsize>);
+struct RunnerSlot {
+    counts: Arc<Mutex<SocketCounts>>,
+    pool: SocketPool,
+    turn: Option<TurnPool>,
+}
 
 impl Drop for RunnerSlot {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
+        let mut c = lock(&self.counts);
+        if let Some(n) = c.by_pool.get_mut(&self.pool) {
+            *n = n.saturating_sub(1);
+        }
+        if let Some(t) = &self.turn
+            && let Some(n) = c.by_turn.get_mut(t)
+        {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                c.by_turn.remove(t);
+            }
+        }
     }
 }
 
@@ -370,30 +425,46 @@ impl RunnerLinkServer {
             expected: Mutex::new(HashMap::new()),
             linked: Mutex::new(HashMap::new()),
             accepted: Mutex::new(Vec::new()),
-            sockets: Arc::new(AtomicUsize::new(0)),
+            sockets: Arc::default(),
         })
     }
 
-    /// 지금 받을 수 있는 인증된 러너 소켓 수.
-    pub fn socket_limit(&self) -> usize {
-        (lock(&self.expected).len() * RUNNER_SOCKETS_PER_RUNNER).min(MAX_RUNNER_SOCKETS)
-    }
-
-    fn take_socket_slot(&self) -> Option<RunnerSlot> {
-        let limit = self.socket_limit();
-        let mut n = self.sockets.load(Ordering::Acquire);
-        loop {
-            if n >= limit {
-                return None;
-            }
-            match self
-                .sockets
-                .compare_exchange_weak(n, n + 1, Ordering::AcqRel, Ordering::Acquire)
-            {
-                Ok(_) => return Some(RunnerSlot(Arc::clone(&self.sockets))),
-                Err(now) => n = now,
-            }
+    /// 인증된 소켓의 자리를 잡는다. 못 잡으면 어느 상한에 걸렸는지 돌려준다.
+    fn take_socket_slot(
+        &self,
+        runner_id: &str,
+        kind: RunnerLinkKind,
+        turn: Option<&KeyedTurn>,
+    ) -> Result<RunnerSlot, String> {
+        let pool = SocketPool::of(kind);
+        let (device_max, turn_max) = match pool {
+            SocketPool::Relay => (
+                (lock(&self.expected).len() * RELAY_SOCKETS_PER_RUNNER).min(MAX_RELAY_SOCKETS),
+                None,
+            ),
+            SocketPool::Bridge => (MAX_BRIDGE_SOCKETS, Some(BRIDGE_SOCKETS_PER_TURN)),
+            SocketPool::Short => (MAX_SHORT_SOCKETS, Some(SHORT_SOCKETS_PER_TURN)),
+        };
+        let turn = turn.map(|t| (runner_id.to_string(), t.turn_id.clone(), pool));
+        let mut c = lock(&self.sockets);
+        let in_pool = c.by_pool.get(&pool).copied().unwrap_or(0);
+        if in_pool >= device_max {
+            return Err(format!("기기 전체의 {pool:?} 소켓 상한({device_max})"));
         }
+        if let (Some(t), Some(max)) = (&turn, turn_max) {
+            let n = c.by_turn.entry(t.clone()).or_insert(0);
+            if *n >= max {
+                return Err(format!("턴 하나의 {pool:?} 소켓 상한({max})"));
+            }
+            *n += 1;
+        }
+        c.by_pool.insert(pool, in_pool + 1);
+        drop(c);
+        Ok(RunnerSlot {
+            counts: Arc::clone(&self.sockets),
+            pool,
+            turn,
+        })
     }
 
     /// spawn 직전에 적는다. 같은 runnerId 를 다시 적으면 덮어쓴다(재spawn).
@@ -691,16 +762,26 @@ impl RunnerLinkServer {
         let Some(s) = self.admit(&conn, hello) else {
             return false;
         };
-        let Some(_slot) = self.take_socket_slot() else {
-            self.handler.log(&format!(
-                "러너 링크 거절: runnerId={} — 인증된 러너 소켓 상한({})을 넘었다",
-                s.runner_id,
-                self.socket_limit()
-            ));
-            let _ =
-                conn.write_line(b"{\"type\":\"link.rejected\",\"reason\":\"too_many_sockets\"}\n");
-            conn.destroy();
-            return false;
+        let _slot = match self.take_socket_slot(&s.runner_id, s.kind, s.turn.as_ref()) {
+            Ok(slot) => slot,
+            Err(why) => {
+                // 받는 쪽이 다시 시도하므로 줄이 이어질 수 있다 — 모르는 러너 거절처럼 묶어 쓴다.
+                let who = format!("runnerId={} {why}", s.runner_id);
+                let line = lock(&self.reject_log).hit(
+                    &who,
+                    &format!("러너 링크 거절: {who}을 넘었다"),
+                    (self.now)(),
+                );
+                if let Some(l) = line {
+                    self.handler.log(&l);
+                }
+                let mut line =
+                    json!({"type":"link.rejected","reason":REJECT_TOO_MANY_SOCKETS}).to_string();
+                line.push('\n');
+                let _ = conn.write_line(line.as_bytes());
+                conn.destroy();
+                return false;
+            }
         };
         release();
         if s.kind == RunnerLinkKind::Relay {
@@ -868,6 +949,22 @@ mod tests {
         panic!("시간 안에 안 왔다");
     }
 
+    fn relay_slot(srv: &RunnerLinkServer, r: &str) -> Result<RunnerSlot, String> {
+        srv.take_socket_slot(r, RunnerLinkKind::Relay, None)
+    }
+
+    fn turn_slot(
+        srv: &RunnerLinkServer,
+        kind: RunnerLinkKind,
+        turn: &str,
+    ) -> Result<RunnerSlot, String> {
+        let turn = KeyedTurn {
+            turn_id: turn.into(),
+            cause: None,
+        };
+        srv.take_socket_slot("r1", kind, Some(&turn))
+    }
+
     #[test]
     fn runner_sockets_have_their_own_cap_and_release_pre_auth_only_after_admit() {
         let rec = Arc::new(Rec::default());
@@ -876,30 +973,39 @@ mod tests {
             RUNNER_LINK_MAX_LINE_BYTES,
             Arc::new(AtomicU64::new(0)),
         );
-        // 러너가 없으면 인증된 자리도 없다.
-        assert_eq!(srv.socket_limit(), 0);
+        // 러너가 없으면 relay 자리도 없다.
+        assert!(relay_slot(&srv, "r1").is_err());
         srv.expect("r1", "a1", "s1");
-        assert_eq!(srv.socket_limit(), RUNNER_SOCKETS_PER_RUNNER);
-        let mut held: Vec<_> = (0..RUNNER_SOCKETS_PER_RUNNER)
-            .map(|_| srv.take_socket_slot().expect("자리"))
+        let mut held: Vec<_> = (0..RELAY_SOCKETS_PER_RUNNER)
+            .map(|_| relay_slot(&srv, "r1").expect("자리"))
             .collect();
-        assert!(srv.take_socket_slot().is_none());
+        assert!(relay_slot(&srv, "r1").is_err());
 
         // 자리가 꽉 찼으면 맞는 secret 이어도 거절 한 줄 + 끊음, 인증 전 자리는 링크가 놓지 않는다(돌아간 뒤 호출자가 놓는다).
-        let c = Arc::new(FakeConn::default());
-        let released = std::sync::atomic::AtomicBool::new(false);
-        let ok = srv.run_with(
-            c.clone(),
-            Cursor::new(Vec::new()),
-            &hello("r1", "s1", None),
-            vec![],
-            vec![],
-            || released.store(true, Ordering::SeqCst),
-        );
-        assert!(!ok);
-        assert!(!released.load(Ordering::SeqCst));
-        assert!(c.destroyed.load(Ordering::SeqCst));
-        assert_eq!(c.lines()[0]["reason"], "too_many_sockets");
+        // hello 뒤에 붙어 온 요청은 처리하지 않는다 — 받는 쪽이 다시 보내도 되는 근거다.
+        for _ in 0..2 {
+            let c = Arc::new(FakeConn::default());
+            let released = std::sync::atomic::AtomicBool::new(false);
+            let ok = srv.run_with(
+                c.clone(),
+                Cursor::new(Vec::new()),
+                &hello("r1", "s1", None),
+                vec![json!({"type":"mcp.request","id":"q","payload":{}})],
+                vec![],
+                || released.store(true, Ordering::SeqCst),
+            );
+            assert!(!ok);
+            assert!(!released.load(Ordering::SeqCst));
+            assert!(c.destroyed.load(Ordering::SeqCst));
+            assert_eq!(
+                c.lines(),
+                vec![json!({"type":"link.rejected","reason":"too_many_sockets"})]
+            );
+        }
+        assert!(lock(&rec.requests).is_empty());
+        let logs = lock(&rec.logs).clone();
+        assert_eq!(logs.len(), 1, "되풀이한 거절은 묶는다: {logs:?}");
+        assert!(logs[0].contains("Relay 소켓 상한(2)"), "{logs:?}");
 
         // 하나 놓으면 다시 받고, 그때 인증 전 자리를 놓는다. 끝나면 러너 자리도 돌려준다.
         drop(held.pop());
@@ -915,8 +1021,8 @@ mod tests {
         ));
         assert!(released.load(Ordering::SeqCst));
         assert_eq!(
-            srv.sockets.load(Ordering::SeqCst),
-            RUNNER_SOCKETS_PER_RUNNER - 1
+            lock(&srv.sockets).by_pool[&SocketPool::Relay],
+            RELAY_SOCKETS_PER_RUNNER - 1
         );
 
         // 나쁜 secret 은 자리를 잡지 않고 인증 전 자리도 놓지 않는다.
@@ -935,17 +1041,59 @@ mod tests {
     }
 
     #[test]
-    fn runner_socket_cap_is_bounded() {
-        let rec = Arc::new(Rec::default());
-        let srv = server(
-            &rec,
-            RUNNER_LINK_MAX_LINE_BYTES,
-            Arc::new(AtomicU64::new(0)),
+    fn one_turn_cannot_use_up_another_turns_sockets() {
+        let srv = server(&Arc::default(), 1 << 20, Arc::new(AtomicU64::new(0)));
+        srv.expect("r1", "a1", "s1");
+        let bridges: Vec<_> = (0..BRIDGE_SOCKETS_PER_TURN)
+            .map(|_| turn_slot(&srv, RunnerLinkKind::Bridge, "t1").expect("자리"))
+            .collect();
+        assert!(turn_slot(&srv, RunnerLinkKind::Bridge, "t1").is_err());
+        // hook 과 wrapper 는 같은 몫을 나눠 쓴다.
+        let short: Vec<_> = (0..SHORT_SOCKETS_PER_TURN)
+            .map(|i| {
+                let kind = if i % 2 == 0 {
+                    RunnerLinkKind::Hook
+                } else {
+                    RunnerLinkKind::Wrapper
+                };
+                turn_slot(&srv, kind, "t1").expect("자리")
+            })
+            .collect();
+        assert!(turn_slot(&srv, RunnerLinkKind::Wrapper, "t1").is_err());
+        for kind in [RunnerLinkKind::Bridge, RunnerLinkKind::Wrapper] {
+            assert!(turn_slot(&srv, kind, "t2").is_ok(), "{kind:?}");
+        }
+        assert!(relay_slot(&srv, "r1").is_ok());
+        drop((bridges, short));
+        assert!(
+            lock(&srv.sockets).by_turn.is_empty(),
+            "끝난 턴은 남지 않는다"
         );
-        for i in 0..(MAX_RUNNER_SOCKETS / RUNNER_SOCKETS_PER_RUNNER + 10) {
+        assert!(turn_slot(&srv, RunnerLinkKind::Bridge, "t1").is_ok());
+    }
+
+    #[test]
+    fn runner_socket_caps_are_bounded_for_the_whole_device() {
+        let srv = server(&Arc::default(), 1 << 20, Arc::new(AtomicU64::new(0)));
+        for i in 0..MAX_RELAY_SOCKETS {
             srv.expect(&format!("r{i}"), "a", "s");
         }
-        assert_eq!(srv.socket_limit(), MAX_RUNNER_SOCKETS);
+        let mut held = Vec::new();
+        while let Ok(s) = relay_slot(&srv, "r1") {
+            held.push(s);
+        }
+        assert_eq!(held.len(), MAX_RELAY_SOCKETS);
+        for (kind, max) in [
+            (RunnerLinkKind::Bridge, MAX_BRIDGE_SOCKETS),
+            (RunnerLinkKind::Hook, MAX_SHORT_SOCKETS),
+        ] {
+            for i in 0..max {
+                held.push(turn_slot(&srv, kind, &format!("t{i}")).expect("자리"));
+            }
+            assert!(turn_slot(&srv, kind, "over").is_err(), "{kind:?}");
+        }
+        assert_eq!(held.len(), MAX_RUNNER_SOCKETS);
+        assert_eq!(MAX_RUNNER_SOCKETS, 512);
     }
 
     #[test]

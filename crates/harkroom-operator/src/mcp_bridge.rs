@@ -266,6 +266,8 @@ fn run_loop<W: Write, E: Write>(
     let mut link_down_hard = false;
     let mut grace_deadline: Option<Instant> = None;
     let mut tools_listed = false;
+    // 마지막 접속이 소켓 상한 때문에 거절됐다 — 시한이 지났을 때 까닭을 그대로 말하려고 둔다.
+    let mut refused_busy = false;
 
     macro_rules! out {
         ($v:expr) => {{
@@ -433,6 +435,8 @@ fn run_loop<W: Write, E: Write>(
                     if !first {
                         continue;
                     }
+                    refused_busy = v.get("reason").and_then(Value::as_str)
+                        == Some(crate::runner_link::REJECT_TOO_MANY_SOCKETS);
                     // 거절된 연결로 나간 줄은 나간 적이 없는 것과 같다 — 큐 앞으로 되돌린다.
                     let back: Vec<_> = sent_unconfirmed
                         .drain(..)
@@ -448,6 +452,7 @@ fn run_loop<W: Write, E: Write>(
                     // 읽기 스레드가 곧 SocketClosed 를 보낸다 — 그때 다음 접속을 건다(되돌린 지연으로).
                     continue;
                 }
+                refused_busy = false;
                 sent_unconfirmed.clear();
                 let ty = v.get("type").and_then(Value::as_str);
                 let Some(id) = v.get("id").and_then(Value::as_str) else {
@@ -538,7 +543,13 @@ fn run_loop<W: Write, E: Write>(
             .collect();
         for id in expired {
             if let Some(p) = pending.remove(&id) {
+                let waiting = queued.iter().any(|(q, _)| q == &id);
                 queued.retain(|(q, _)| q != &id);
+                // 큐에 남은 줄은 오퍼레이터가 처리한 적이 없다.
+                if waiting && refused_busy {
+                    answer_error(&mut stdout, &p.rpc_id, crate::merge::LINK_BUSY_MESSAGE);
+                    continue;
+                }
                 answer_error(
                     &mut stdout,
                     &p.rpc_id,
@@ -897,6 +908,52 @@ mod tests {
             out.lines(),
             vec![json!({ "jsonrpc": "2.0", "id": 1, "result": {} })],
             "거절된 연결의 줄은 다음 연결로 한 번만 간다"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn socket_cap_refusal_is_told_as_it_is() {
+        let path = tmp_sock("busy");
+        let listener = Listener::bind(&path).unwrap();
+        std::thread::spawn(move || {
+            // 한 번 상한으로 거절하고, 그 뒤로는 접속이 안 된다 — 요청은 큐에 남은 채 시한을 넘긴다.
+            let (s, _) = listener.accept().unwrap();
+            drop(listener);
+            let mut w = s.try_clone().unwrap();
+            let mut line = String::new();
+            BufReader::new(s).read_line(&mut line).unwrap();
+            writeln!(
+                w,
+                "{}",
+                json!({ "type": "link.rejected", "reason": "too_many_sockets" })
+            )
+            .unwrap();
+        });
+        let (mut feed, stdin) = pipe();
+        let out = Sink::default();
+        let out2 = out.clone();
+        let tuning = BridgeTuning {
+            link_down_grace: Duration::from_secs(60),
+            ..fast()
+        };
+        let h = std::thread::spawn(move || {
+            run_bridge(link(&path), stdin, out2, std::io::sink(), tuning)
+        });
+        writeln!(feed, r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call"}}"#).unwrap();
+        for _ in 0..500 {
+            if !out.lines().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(feed);
+        h.join().unwrap();
+        let lines = out.lines();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(
+            lines[0]["error"]["message"],
+            crate::merge::LINK_BUSY_MESSAGE
         );
     }
 

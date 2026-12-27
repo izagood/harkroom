@@ -6,6 +6,7 @@
 //! 상한은 실측의 약 2~3배다. 쿼리를 일부러 무겁게 바꿨거나(새 집계 등) 색인으로 가볍게 만들었으면 아래 `BUDGET` 을
 //! 새 실측에 맞춰 고친다 — 실측은 `eprintln` 으로 찍힌다(`cargo test --test scale_explain -- --nocapture`).
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
+use harkroom_server::core::mcp::search::{Source, golden_sql};
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -31,7 +32,17 @@ const BUDGET: &[(&str, i64)] = &[
     ("has_older_thread", 400),
     ("search_relevance", 7_000),
     ("search_recent", 7_000),
+    ("search_table_relevance", SEARCH_TABLE_CAP),
+    ("search_table_recent", SEARCH_TABLE_CAP),
+    ("search_table_rare", 1_700),
+    ("search_table_two_chars", SEARCH_TABLE_CAP),
 ];
+/// 흔한 낱말은 `message` 를 통째로 훑는 계획도 받아들인다(실측 3,900). 드문 낱말(실측 153, 대기줄 100이면 554)은 그러면 안 된다.
+const SEARCH_TABLE_CAP: i64 = 9_000;
+/// 새 검색을 재는 대기줄 길이 — 상한은 [`QUEUE_CAPPED`] 에만 건다. 나머지는 운영 문서의 표를 다시 잴 때 읽는 값이다.
+const QUEUES: &[i64] = &[0, QUEUE_CAPPED, 1_000, 10_000, 50_000];
+/// 뒤쪽 작업의 경보 기준(`message_search::BACKLOG_ALERT`)과 같은 길이.
+const QUEUE_CAPPED: i64 = harkroom_server::loops::message_search::BACKLOG_ALERT;
 
 fn frag(k: &str) -> String {
     let v: Value = serde_json::from_str(include_str!("../golden/sql_fragments.json")).unwrap();
@@ -167,7 +178,8 @@ async fn scale_explain_buffers_within_budget() {
     .execute(&db)
     .await
     .unwrap();
-    sqlx::query("analyze").execute(&db).await.unwrap();
+    // vacuum 까지 한다 — 하지 않으면 자동 청소가 시드 도중에 돌았는지에 따라 beforeFeed·threadLatest 가 서너 배로 갈린다.
+    sqlx::query("vacuum analyze").execute(&db).await.unwrap();
     let seeded = started.elapsed();
 
     let (max_seq, big_root, mid_seq): (i64, String, i64) = sqlx::query_as(
@@ -275,9 +287,65 @@ async fn scale_explain_buffers_within_budget() {
             over.push(format!("{name}: {b} > {cap}"));
         }
     }
+    // 색인을 더 만들므로 맨 뒤에 잰다 — 위 쿼리들의 조건을 바꾸지 않는다.
+    over.extend(search_table(&db, &search).await);
     eprintln!(
         "scale_explain: total {:.1}s",
         started.elapsed().as_secs_f64()
     );
     assert!(over.is_empty(), "버퍼 상한을 넘은 쿼리: {over:?}");
+}
+
+/// 검색 표(298)로 찾는 새 검색 — 대기줄이 비었을 때와 밀렸을 때. 옛 색인(`message` 의 GIN 둘)을 타지 않는지도 본다.
+async fn search_table(db: &PgPool, search: &impl Fn(&str) -> Vec<Arg>) -> Vec<String> {
+    // 운영 절차와 같은 차례: 복사한 뒤 색인을 만든다.
+    for sql in [
+        "insert into message_search select id, body, search from message where deleted_at is null and kind not in ('progress', 'wake') on conflict do nothing",
+        "create index message_search_body_trgm_idx on message_search using gin (lower(body) gin_trgm_ops) with (fastupdate = off)",
+        "create index message_search_tsv_idx on message_search using gin (search) with (fastupdate = off)",
+        "analyze message_search",
+    ] {
+        sqlx::query(sql).execute(db).await.unwrap();
+    }
+    let cases = [
+        ("search_table_relevance", false, "deploy"),
+        ("search_table_recent", true, "deploy"),
+        ("search_table_rare", false, "reply 77777"),
+        ("search_table_two_chars", false, "de"),
+    ];
+    let mut over = Vec::new();
+    for &queued in QUEUES {
+        sqlx::query("truncate message_search_queue")
+            .execute(db)
+            .await
+            .unwrap();
+        // 최근 글이 밀린 모양.
+        sqlx::query("insert into message_search_queue (message_id) select id from message order by seq desc limit $1")
+            .bind(queued)
+            .execute(db)
+            .await
+            .unwrap();
+        for (name, recent, query) in cases {
+            for source in [Source::Message, Source::Table] {
+                // 옛 검색은 대기줄을 읽지 않는다 — 견줄 값으로 한 번만 잰다.
+                if source == Source::Message && queued > 0 {
+                    continue;
+                }
+                let sql = golden_sql(recent, source);
+                let args = search(query);
+                explain(db, &sql, &args).await;
+                let (b, ms) = explain(db, &sql, &args).await;
+                eprintln!(
+                    "scale_explain: queue={queued:<6} {name:<24} {source:?} buffers={b:>8} time={ms:.1}ms"
+                );
+                if source == Source::Table && queued <= QUEUE_CAPPED {
+                    let cap = BUDGET.iter().find(|(n, _)| *n == name).unwrap().1;
+                    if b > cap {
+                        over.push(format!("{name} (queue {queued}): {b} > {cap}"));
+                    }
+                }
+            }
+        }
+    }
+    over
 }

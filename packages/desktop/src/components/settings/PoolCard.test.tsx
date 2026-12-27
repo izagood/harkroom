@@ -57,7 +57,7 @@ describe('DeviceChip — 네 상태', () => {
     render(<DeviceChipRow devices={DEVICES} />);
     const lines = screen.getAllByTestId('device-chip-why').map((l) => l.textContent);
     expect(lines).toEqual([
-      'linux-c: ✕ Pool is present but no account is signed in',
+      'linux-c: ✕ The connection is there but no account is signed in',
       'mac-d: ✕ The device was revoked or cannot run this agent',
     ]);
   });
@@ -70,7 +70,7 @@ describe('DeviceChip — 네 상태', () => {
       .toEqual(['device-chip-refused', 'device-chip-why']);
     unmount();
     render(<DeviceChipRow devices={[out('op-1', 'studio'), out('op-2', 'lab')]} />);
-    expect(screen.getByTestId('device-chip-why').textContent).toBe('✕ Pool is present but no account is signed in');
+    expect(screen.getByTestId('device-chip-why').textContent).toBe('✕ The connection is there but no account is signed in');
   });
 
   it('「이 기기」에 연결이 없는 까닭은 에이전트 설정에서만 적는다', () => {
@@ -78,7 +78,7 @@ describe('DeviceChip — 네 상태', () => {
     const { rerender } = render(<DeviceChipRow devices={devices} thisDeviceId="op-2" />);
     expect(screen.queryByTestId('device-chip-why')).toBeNull();
     rerender(<DeviceChipRow devices={devices} thisDeviceId="op-2" explainThisDevice />);
-    expect(screen.getByTestId('device-chip-why').textContent).toBe('lab: ✕ Has not reported this pool');
+    expect(screen.getByTestId('device-chip-why').textContent).toBe('lab: This device does not have this connection');
   });
 
   it('까닭 코드: 새 코드 둘을 알고, 모르는 코드는 코드 글자 대신 뭉뚱그린다', () => {
@@ -89,7 +89,7 @@ describe('DeviceChip — 네 상태', () => {
 
   it('기기가 하나도 없으면 빈 칸 대신 그렇다고 적는다', () => {
     render(<DeviceChipRow devices={[]} />);
-    expect(screen.getByTestId('device-chip-none').textContent).toBe('No device has reported this pool');
+    expect(screen.getByTestId('device-chip-none').textContent).toBe('No device has this connection');
   });
 });
 
@@ -97,7 +97,7 @@ describe('CredentialKindBadge', () => {
   it('종류 셋이 서로 다른 글자·색으로 갈린다', () => {
     render(<div>{(['pool', 'key', 'local'] as const).map((k) => <CredentialKindBadge key={k} kind={k} />)}</div>);
     const badges = screen.getAllByTestId('cred-kind-badge');
-    expect(badges.map((b) => b.textContent)).toEqual(['▦Subscription pool', '⚿API key', '▭Device login']);
+    expect(badges.map((b) => b.textContent)).toEqual(['▦Subscription', '⚿API key', '▭Device login']);
     expect(new Set(badges.map((b) => b.className)).size).toBe(3);
   });
 });
@@ -110,7 +110,7 @@ describe('PoolCard', () => {
     expect(within(head).getByTestId('cred-kind-badge').dataset.kind).toBe('pool');
     expect(within(head).getByTestId('harness-chip').textContent).toBe('Claude Code');
     expect(within(head).getByTestId('pool-card-name').textContent).toBe('main');
-    expect(within(head).getByText('Default pool')).toBeTruthy();
+    expect(within(head).getByText('Default connection')).toBeTruthy();
     expect(within(head).getByTestId('pool-card-summary').textContent).toBe('2 accounts · 1 logged out');
     const rows = within(card).getAllByTestId('pool-card-account');
     expect(rows).toHaveLength(2);
@@ -167,7 +167,7 @@ describe('DeviceChipRow — 그 기기의 러너 상태', () => {
     render(<DeviceChipRow devices={on({ state: 'refused', reason: 'local_consent_missing', at: '2026-01-01T00:00:00Z' })} />);
     expect(screen.getByTestId('device-chip').textContent).toBe('✕mac-a· Refused to start');
     const why = screen.getByTestId('device-chip-refused');
-    expect(why.textContent).toContain("mac-a: ✕ Not in this device's local config");
+    expect(why.textContent).toContain('mac-a: ✕ This agent is not in this device’s Harkroom settings');
     expect(why.textContent).not.toContain('local_consent_missing');
     expect(why.getAttribute('title')).toBe('local_consent_missing');
   });

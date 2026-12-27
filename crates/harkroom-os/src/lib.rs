@@ -6,6 +6,7 @@ pub mod clock;
 pub mod exe;
 pub mod home;
 pub mod ipc;
+pub mod load;
 pub mod privfs;
 pub mod proctree;
 pub mod pty;

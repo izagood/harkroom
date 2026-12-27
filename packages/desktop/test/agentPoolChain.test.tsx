@@ -98,10 +98,10 @@ describe('AgentPoolChain', () => {
       { pool: 'work', account: 'w2', s: 90, reset: NOW + 3 * H },
       { pool: 'personal', account: 'p1', s: 90, reset: NOW + H },
     ]));
-    expect(screen.getByTestId('agent-pool-chain-status').textContent).toMatch(/모든 풀이 소진됐다 — 가장 먼저 풀리는 2번 personal/);
+    expect(screen.getByTestId('agent-pool-chain-status').textContent).toMatch(/모든 연결의 한도를 다 썼다. 가장 먼저 풀리는 2번 personal/);
   });
 
-  it('목록이 상한(MAX_AGENT_POOLS)에 닿으면 「＋ 풀 추가」를 그리지 않는다(security n3)', () => {
+  it('목록이 상한(MAX_AGENT_POOLS)에 닿으면 「＋ 연결 추가」를 그리지 않는다(security n3)', () => {
     const full = Array.from({ length: MAX_AGENT_POOLS }, (_, i) => `p${i}`);
     render(<AgentPoolChain chain={full} pools={[...full, 'extra']} defaultPool="work" state={null} ready onChange={() => {}} />);
     expect(screen.queryByTestId('agent-pool-chain-add')).toBeNull();
@@ -130,7 +130,7 @@ describe('AgentPoolChain', () => {
 
   it('넘어갈 풀이 없으면(풀 1개) 그것을 미리 말한다', () => {
     show(['work'], usage([{ pool: 'work', account: 'w1', s: 20 }]));
-    expect(screen.getByTestId('agent-pool-chain-status').textContent).toBe('1번 work 을 쓰는 중 — 넘어갈 풀이 없다. 다 쓰면 가장 먼저 풀리는 계정으로 보낸다.');
+    expect(screen.getByTestId('agent-pool-chain-status').textContent).toBe('1번 work 을 쓰는 중. 넘어갈 연결이 없다. 다 쓰면 가장 먼저 풀리는 계정으로 보낸다.');
     cleanup();
     show(['work', 'personal'], usage([{ pool: 'work', account: 'w1', s: 20 }]));
     expect(screen.getByTestId('agent-pool-chain-status').textContent).toBe('1번 work 을 쓰는 중.');
@@ -145,7 +145,7 @@ describe('AgentPoolChain', () => {
   it('풀을 다 넣으면 「추가」 자리에 그 사실을 한 줄 남긴다', () => {
     show(['work', 'personal'], null);
     expect(screen.queryByTestId('agent-pool-chain-add')).toBeNull();
-    expect(screen.getByTestId('agent-pool-chain-add-none').textContent).toBe('모든 풀을 넣었다.');
+    expect(screen.getByTestId('agent-pool-chain-add-none').textContent).toBe('모든 연결을 넣었다.');
   });
 
   it('이 기기에 없는 풀은 건너뛰되 목록에서 빼지 않는다', () => {

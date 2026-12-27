@@ -65,7 +65,7 @@ describe('PoolGateBand', () => {
   it('② 미배정 — 노란 띠에 할 일 하나, [이 맥에서 돌리기] 는 주 버튼(designer s1). 지우기는 띠 밖(s2)', () => {
     const p = band({ kind: 'unassigned' });
     const el = screen.getByTestId('agent-pool-gate');
-    expect(el.textContent).toMatch(/어디에도 배정되지 않아/);
+    expect(el.textContent).toMatch(/돌릴 기기가 정해지지 않아/);
     expect(el.className).toMatch(/bg-warning-surface/);
     expect(buttons()).toEqual(['agent-pool-gate-run-here']);
     expect(screen.getByTestId('agent-pool-gate-run-here').className).toMatch(/\bbg-fg\b/);
@@ -80,7 +80,7 @@ describe('PoolGateBand', () => {
 
   it('③ 다른 머신 — 옮기지 않고 「어디서 돌리나」로 데려가기만 한다(E2 A)', () => {
     const p = band({ kind: 'elsewhere', operatorId: 'op-vm' });
-    expect(screen.getByTestId('agent-pool-gate').textContent).toMatch(/^homelab-vm 에서 돈다 — 계정 풀은 그 머신에서 정한다/);
+    expect(screen.getByTestId('agent-pool-gate').textContent).toMatch(/^homelab-vm 에서 돈다\. 연결은 그 기기에서 정한다/);
     // 고칠 상태가 아니라 사실이다 — 중립 띠, 보조 버튼(designer s3).
     expect(screen.getByTestId('agent-pool-gate').className).not.toMatch(/bg-warning-surface/);
     expect(screen.getByTestId('agent-pool-gate').className).toMatch(/bg-surface-raised/);
@@ -98,18 +98,18 @@ describe('PoolGateBand', () => {
       band({ kind: 'elsewhere', operatorId: 'op-vm' }, { recent });
       return screen.queryByTestId('agent-pool-gate-recent')?.textContent ?? null;
     };
-    expect(line({ pool: 1, account: 2 })).toBe('그 머신에서 최근 턴: 풀 1 · 계정 2');
-    expect(line({ pool: 2, account: 1 })).toBe('그 머신에서 최근 턴: ↓ 풀 2 · 계정 1');
-    expect(line({ pool: null, account: 1 })).toBe('그 머신에서 최근 턴: 계정 1');
-    expect(line({ pool: null, account: null })).toBe('그 머신에서 최근 턴: 기본 로그인');
+    expect(line({ pool: 1, account: 2 })).toBe('그 기기에서 최근에 쓴 연결: 연결 1 · 계정 2');
+    expect(line({ pool: 2, account: 1 })).toBe('그 기기에서 최근에 쓴 연결: ↓ 연결 2 · 계정 1');
+    expect(line({ pool: null, account: 1 })).toBe('그 기기에서 최근에 쓴 연결: 계정 1');
+    expect(line({ pool: null, account: null })).toBe('그 기기에서 최근에 쓴 연결: 기본 로그인');
     // 옛 러너가 풀 순번만 실었으면 내려왔을 때만 말하고, 아무것도 단언할 수 없으면 줄을 생략한다.
-    expect(line({ pool: 3, account: undefined })).toBe('그 머신에서 최근 턴: ↓ 풀 3');
+    expect(line({ pool: 3, account: undefined })).toBe('그 기기에서 최근에 쓴 연결: ↓ 연결 3');
     expect(line({ pool: 1, account: undefined })).toBeNull();
   });
 
-  it('④ 반쪽 — [이 맥 오퍼레이터에서 켜기] 체크 하나만', () => {
+  it('④ 반쪽 — [이 맥에서 허용하기] 체크 하나만', () => {
     const p = band({ kind: 'half' });
-    expect(screen.getByTestId('agent-pool-gate').textContent).toMatch(/오퍼레이터에 켜져 있지 않다/);
+    expect(screen.getByTestId('agent-pool-gate').textContent).toMatch(/이 맥에서 이 에이전트를 허용하지 않았다/);
     expect(buttons()).toEqual(['agent-pool-gate-enable']);
     expect(screen.getByTestId('agent-pool-gate-enable').className).toMatch(/\bbg-fg\b/);
     fireEvent.click(screen.getByTestId('agent-pool-gate-enable'));
@@ -146,7 +146,7 @@ describe('AgentPoolChain — 잠긴 순서(E1 A)', () => {
       expect(screen.queryByTestId(`agent-pool-chain-handle-${pool}`)).toBeNull();
     }
     expect(screen.queryAllByRole('button')).toEqual([]);
-    expect(screen.queryByLabelText('＋ 풀 추가')).toBeNull();
+    expect(screen.queryByLabelText('＋ 연결 추가')).toBeNull();
     expect(screen.queryByTestId('agent-pool-chain-status')).toBeNull();
     expect(screen.queryByTestId('agent-pool-chain-add-none')).toBeNull();
     expect(onChange).not.toHaveBeenCalled();
@@ -171,14 +171,14 @@ describe('AgentPoolChain — 목록의 다른 줄이 먼저(s363 R6c)', () => {
   it('빈 목록(막힘)이면 1번을 말하지 않는다', () => {
     render(<AgentPoolChain chain={['work']} pools={['work']} defaultPool="work" state={null} ready onChange={() => {}} bypassed="blocked" />);
     const note = screen.getByTestId('agent-pool-chain-bypassed').textContent ?? '';
-    expect(note).toContain('고른 줄로만 돈다');
+    expect(note).toContain('고른 연결로만 일한다');
     expect(note).not.toContain('1번');
     expect(screen.getByTestId('agent-pool-chain-chip-work').textContent).toBe('쓰이지 않음');
   });
 
   it('로컬 줄을 쓰던 스레드가 남을 수 있으면 「쓰이지 않음」으로 걷지 않고 한 줄만 더한다', () => {
     render(<AgentPoolChain chain={['work']} pools={['work']} defaultPool="work" state={null} ready onChange={() => {}} bypassed="pinned" />);
-    expect(screen.getByTestId('agent-pool-chain-bypassed').textContent).toContain('계속 이 순서로 돈다');
+    expect(screen.getByTestId('agent-pool-chain-bypassed').textContent).toContain('계속 이 순서로 일한다');
     expect(screen.queryByText('쓰이지 않음')).toBeNull();
   });
 });
@@ -198,9 +198,9 @@ describe('접힌 풀 순서 머리 — 쓰이지 않을 때(designer s415 #1)', 
 
   it('elsewhere 면 접힌 머리에 순서 뒤 「쓰이지 않음」이 붙고, 펼쳐 있으면 없다', () => {
     const unused = poolOrderUnused({ kind: 'elsewhere', operatorId: 'op-vm' }, null) ? '쓰이지 않음' : null;
-    render(<PoolOrderFold title="이 기기 계정 풀 순서" summary="main → work" unusedLabel={unused} defaultOpen={false}><p>body</p></PoolOrderFold>);
+    render(<PoolOrderFold title="이 기기의 구독 연결 순서" summary="main → work" unusedLabel={unused} defaultOpen={false}><p>body</p></PoolOrderFold>);
     const head = screen.getByTestId('pool-order-fold').querySelector('summary')!;
-    expect(head.textContent).toBe('이 기기 계정 풀 순서 — main → work · 쓰이지 않음');
+    expect(head.textContent).toBe('이 기기의 구독 연결 순서 — main → work · 쓰이지 않음');
     expect(screen.getByTestId('pool-order-fold-unused').parentElement!.className).toMatch(/text-fg-subtle/);
     cleanup();
     render(<PoolOrderFold title="T" summary="main → work" unusedLabel={unused} defaultOpen><p>body</p></PoolOrderFold>);

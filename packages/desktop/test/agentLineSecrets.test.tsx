@@ -54,14 +54,14 @@ describe('AgentLineSecrets', () => {
     );
     render(<AgentLineSecrets agentId="agent-1" onOpenRun={onOpenRun} />);
     const row = await screen.findByTestId('agent-line-secret-alpha-api-key');
-    expect(row.textContent).toContain('실행 줄 2번');
+    expect(row.textContent).toContain('2번 연결');
     expect(row.textContent).toContain('모든 채널');
     expect(screen.queryByTestId('agent-line-secret-beta-api-key')).toBeNull();
     expect(screen.queryByTestId('agent-line-secret-deploy-token')).toBeNull();
     // 손으로 만든 비밀의 부여는 읽지도 않는다.
     expect(c.listSecretGrants).not.toHaveBeenCalledWith('id-deploy-token');
     expect(screen.queryByRole('button', { name: /거두기/ })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'alpha-api-key — 실행 탭에서 보기' }));
+    fireEvent.click(screen.getByRole('button', { name: 'alpha-api-key — 「모델과 연결」 탭에서 보기' }));
     expect(onOpenRun).toHaveBeenCalledTimes(1);
   });
 
@@ -75,7 +75,7 @@ describe('AgentLineSecrets', () => {
     } });
     render(<AgentLineSecrets agentId="agent-1" onOpenRun={() => {}} />);
     const row = await screen.findByTestId('agent-line-secret-alpha-api-key');
-    expect(row.textContent).toContain('실행 줄 2번');
+    expect(row.textContent).toContain('2번 연결');
     expect(row.textContent).not.toContain('3번');
   });
 
@@ -83,14 +83,14 @@ describe('AgentLineSecrets', () => {
     setup([secret('alpha-api-key', { execEntered: true })], { 'id-alpha-api-key': [grant('agent-1', { suspendedAt: '2026-10-03T00:00:00Z', suspendReason: 'instructions_changed' })] });
     render(<AgentLineSecrets agentId="agent-1" onOpenRun={() => {}} />);
     expect((await screen.findByTestId('agent-line-secret-paused')).textContent).toBe('멈춤');
-    expect(screen.getByTestId('agent-line-secret-alpha-api-key').textContent).toContain('실행 탭에서 고치기');
+    expect(screen.getByTestId('agent-line-secret-alpha-api-key').textContent).toContain('「모델과 연결」 탭에서 고치기');
   });
 
   it('줄을 읽지 못해도 번호 없이 그린다', async () => {
     setup([secret('alpha-api-key', { execEntered: true })], { 'id-alpha-api-key': [grant('agent-1')] }, { api: undefined });
     render(<AgentLineSecrets agentId="agent-1" onOpenRun={() => {}} />);
     const row = await screen.findByTestId('agent-line-secret-alpha-api-key');
-    expect(row.textContent).not.toContain('실행 줄');
+    expect(row.textContent).not.toContain('번 연결');
   });
 
   it('없거나(옛 서버는 표지가 없다) 읽지 못하면 묶음을 그리지 않는다', async () => {
