@@ -115,8 +115,8 @@ fn is_name(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
-/// `$` 자리를 읽어 낱말에 붙인다. 돌려주는 값은 다음 자리다.
-fn dollar(c: &[char], i: usize, w: &mut Word, out: &mut Scan) -> usize {
+/// `$` 자리를 읽어 낱말에 붙인다. 돌려주는 값은 다음 자리다. `quoted` 는 큰따옴표나 `<<` 본문 안 — 거기서 `$'`·`$"` 의 `$` 는 글자다.
+fn dollar(c: &[char], i: usize, quoted: bool, w: &mut Word, out: &mut Scan) -> usize {
     match c.get(i + 1) {
         Some('(') => {
             w.open = true;
@@ -147,7 +147,7 @@ fn dollar(c: &[char], i: usize, w: &mut Word, out: &mut Scan) -> usize {
             j + 1
         }
         // `$'…'`·`$"…"` 는 셸이 풀어 다른 글이 된다.
-        Some('\'') => {
+        Some('\'') if !quoted => {
             w.open = true;
             w.text.push_str("$'");
             let mut j = i + 2;
@@ -169,7 +169,7 @@ fn dollar(c: &[char], i: usize, w: &mut Word, out: &mut Scan) -> usize {
                 }
             }
         }
-        Some('"') => {
+        Some('"') if !quoted => {
             w.open = true;
             i + 1
         }
@@ -265,7 +265,7 @@ fn in_word(c: &[char], i: usize, w: &mut Word, out: &mut Scan) -> usize {
                         return j;
                     }
                     Some('"') => return j + 1,
-                    Some('$') => j = dollar(c, j, w, out),
+                    Some('$') => j = dollar(c, j, true, w, out),
                     Some('`') => j = backtick(c, j, w, out),
                     Some('\\') => {
                         match c.get(j + 1) {
@@ -282,7 +282,7 @@ fn in_word(c: &[char], i: usize, w: &mut Word, out: &mut Scan) -> usize {
                 }
             }
         }
-        '$' => dollar(c, i, w, out),
+        '$' => dollar(c, i, false, w, out),
         _ => backtick(c, i, w, out),
     }
 }
@@ -357,7 +357,7 @@ pub fn scan(line: &str) -> Scan {
                         while j < b.len() {
                             j = match b[j] {
                                 '\\' => j + 2,
-                                '$' => dollar(&b, j, &mut sink, &mut out),
+                                '$' => dollar(&b, j, true, &mut sink, &mut out),
                                 '`' => backtick(&b, j, &mut sink, &mut out),
                                 _ => j + 1,
                             };
@@ -544,6 +544,17 @@ mod tests {
         assert!(scan("a 'b").broken);
         assert!(scan("a $(b").broken);
         assert!(scan("(a").broken);
+    }
+
+    #[test]
+    fn dollar_quote_is_plain_inside_quotes() {
+        assert_eq!(
+            texts("a \"$'\"; b c; d \"'\""),
+            vec![vec!["a", "$'"], vec!["b", "c"], vec!["d", "'"]]
+        );
+        assert_eq!(texts("a \"x$\"; b"), vec![vec!["a", "x$"], vec!["b"]]);
+        assert_eq!(scan("a <<E\n$' $(b c)\nE\nd '").nested, ["b c"]);
+        assert_eq!(texts("a $'x\\'y'; b"), vec![vec!["a", "$'x'y"], vec!["b"]]);
     }
 
     #[test]

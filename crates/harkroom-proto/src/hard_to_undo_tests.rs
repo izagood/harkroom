@@ -704,3 +704,83 @@ fn too_much_to_read_is_asked_quickly() {
     // 느린 기기에서도 넘지 않게 넉넉히 둔다.
     assert!(start.elapsed().as_secs() < 60);
 }
+
+#[test]
+fn quotes_and_container_names_do_not_hide_commands() {
+    for line in [
+        // 큰따옴표 안의 `$'` 는 글자다.
+        "echo \"$'\"; rm -rf /srv; echo \"'\"",
+        "echo \"a $' b\" && rm -rf /srv && echo \"it's\"",
+        "echo \"$\"; rm -rf /srv; echo \"\"",
+        "cat <<E\n$'\nE\nrm -rf /srv\necho \"'\"",
+        "cat <<E\n$' $(rm -rf /srv) '\nE",
+        // 컨테이너·기기 이름이 아는 프로그램과 같다.
+        "docker exec psql dropdb prod",
+        "docker exec -it node redis-cli flushall",
+        "docker exec bash dropdb prod",
+        "docker exec env dropdb prod",
+        "docker exec -u git psql dropdb prod",
+        "docker compose exec psql dropdb prod",
+        "docker compose -f a.yml exec -T psql dropdb prod",
+        "docker-compose exec psql dropdb prod",
+        "podman exec psql dropdb prod",
+        "docker run --rm python find /d -delete",
+        "docker run -v /d:/d python find /d -delete",
+        "kubectl exec curl -- redis-cli flushall",
+        "kubectl -n x exec -it curl -c psql -- redis-cli flushall",
+        "ssh psql dropdb prod",
+        "ssh git 'dropdb prod'",
+    ] {
+        assert_eq!(verdict(line).answer, Answer::Ask, "{line}");
+    }
+    // 이름만 알아보았거나 옵션의 값만 알아본 것은 다 읽은 것이 아니다.
+    for line in [
+        "docker exec psql frob ls",
+        "docker compose exec psql frob",
+        "ssh -o 'ls x' host frob",
+        "sudo -u git frob",
+        "kubectl exec curl -- frob",
+    ] {
+        assert_eq!(verdict(line).answer, Answer::Unread, "{line}");
+    }
+    for line in [
+        "docker exec psql ls /srv",
+        "docker exec 3f2a ls /srv",
+        "ssh 10.0.0.1 ls /srv",
+        "docker compose exec db ls /srv",
+        "kubectl exec -it curl -- ls /srv",
+        "echo \"$'\"",
+    ] {
+        clear(line);
+    }
+}
+
+#[test]
+fn a_trial_container_may_be_named_like_a_program() {
+    let trial = ["container:node".to_owned()];
+    let v = |line: &str| {
+        judge(
+            Some(&table()),
+            line,
+            &Scene {
+                cwd: Some("/home/work"),
+                made: &[],
+                trial: &trial,
+                facts: &[],
+                repo: &|_| Repo::Private,
+                resolve: &resolve,
+            },
+        )
+        .answer
+    };
+    assert_eq!(v("docker exec node psql -c 'delete from t'"), Answer::Clear);
+    for line in [
+        "docker exec psql psql -c 'delete from t'",
+        "docker exec --env-file node psql psql -c 'delete from t'",
+        "kubectl exec node -- psql -c 'delete from t'",
+        "ssh node psql -c 'delete from t'",
+        "docker exec node psql -h p.example.com -c 'delete from t'",
+    ] {
+        assert_eq!(v(line), Answer::Ask, "{line}");
+    }
+}

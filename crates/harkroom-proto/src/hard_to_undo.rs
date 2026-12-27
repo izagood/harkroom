@@ -841,8 +841,14 @@ impl Judge<'_> {
             at.trial = false;
             at.cwds = vec![None];
         }
-        // 감싼 명령 앞에 올 수 있는 이름의 수(기기·컨테이너). 더 있으면 모르는 프로그램의 인자를 명령으로 읽은 것이다.
+        // 감싼 명령 앞에 오는 이름의 수(기기·컨테이너). 더 있으면 모르는 프로그램의 인자를 명령으로 읽은 것이다.
         let names = usize::from(remote);
+        // 이름은 `exec` 같은 말 뒤에서부터 센다(`docker compose exec 이름 …`).
+        let start = sub.map_or(0, |s| {
+            args.iter()
+                .position(|a| fits(s, &a.text))
+                .map_or(0, |n| n + 1)
+        });
         // 인자를 다시 셸 줄로 읽거나 명령이 여럿일 수 있는 것.
         let rejoins = matches!(prog, "ssh" | "eval" | "trap" | "find");
         let mut strays = 0;
@@ -864,13 +870,25 @@ impl Judge<'_> {
             if line && a.text.contains(char::is_whitespace) {
                 at.trial |= !nested && self.trial_shell(prog, &args[..i]);
                 self.line(&a.text, &at);
-                found |= strays <= names;
+                found |= i >= start && strays == names;
             } else if a.open {
                 self.blind(&a.text);
             } else if a.text != "."
                 && !sub.is_some_and(|s| fits(s, &a.text))
                 && self.known(&base(&a.text))
             {
+                // 이름 자리다 — 컨테이너 이름이 아는 프로그램과 같을 수 있으니 여기서 멈추지 않는다.
+                let name = i < start || strays < names;
+                if name && i >= start && !after_option {
+                    strays += 1;
+                    if !nested
+                        && matches!(prog, "docker" | "podman")
+                        && self.trial_shell(prog, &args[..=i])
+                    {
+                        // 확인된 시험용 컨테이너의 이름이다.
+                        continue;
+                    }
+                }
                 at.trial |= !nested && self.trial_shell(prog, &args[..i]);
                 let input = if prog == "xargs" {
                     Input::default()
@@ -878,18 +896,22 @@ impl Judge<'_> {
                     input
                 };
                 self.command(&args[i..], input, &at);
+                if name {
+                    continue;
+                }
                 let inner = base(&a.text);
-                found |= strays <= names;
+                found |= !after_option && strays == names;
                 // 감싸는 것이 또 나오면 그 뒤는 그쪽이 다 읽었다. 셸이 다시 나누지 않는 자리의 명령도 하나뿐이다.
                 if self.t.shells.contains(&inner)
                     || self.t.wrappers.iter().any(|w| w.program == inner)
-                    || (!rejoins && !after_option && strays <= names)
+                    || (!rejoins && !after_option && strays == names)
                 {
                     break;
                 }
-            } else if !after_option
+            } else if i >= start
+                && !after_option
                 && !a.text.starts_with('-')
-                && !a.text.starts_with(|c: char| c.is_ascii_digit())
+                && (remote || !a.text.starts_with(|c: char| c.is_ascii_digit()))
                 && assignment(a).is_none()
                 && !sub.is_some_and(|s| fits(s, &a.text))
             {
