@@ -156,8 +156,15 @@ async fn the_shadow_counts_missing_pools_and_changes_nothing() {
         "accountPools": {"claude-code": ["shadow-one", "shadow-two"]}}));
     report(&pool, &a1, &both).await;
     report(&pool, &a2, &both).await;
-    let snapshot = "select coalesce(string_agg(p::text, '|' order by p.credential_id, p.operator_id), '') from credential_presence p";
-    let before: String = sqlx::query_scalar(snapshot).fetch_one(&pool).await.unwrap();
+    // 이 두 기기의 줄만 견준다 — 같은 파일의 다른 시험도 이 표에 쓴다.
+    let snapshot = "select coalesce(string_agg(p::text, '|' order by p.credential_id, p.operator_id), '') from credential_presence p \
+                     where p.operator_id in ($1::uuid, $2::uuid)";
+    let before: String = sqlx::query_scalar(snapshot)
+        .bind(&a1)
+        .bind(&a2)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
 
     let tally = |present, would_be_absent, kept_unknown| Tally {
         present,
@@ -178,6 +185,11 @@ async fn the_shadow_counts_missing_pools_and_changes_nothing() {
         let known = known_pools(&f, &["claude-code"]);
         assert_eq!(compare(&pool, &a1, &known).await.unwrap(), want);
     }
-    let after: String = sqlx::query_scalar(snapshot).fetch_one(&pool).await.unwrap();
+    let after: String = sqlx::query_scalar(snapshot)
+        .bind(&a1)
+        .bind(&a2)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(before, after);
 }

@@ -1,0 +1,299 @@
+//! 「쓰는 차례」의 줄에서 셈한 도는 기기(`core/run_device_shadow.rs`)를 실제 스키마에서 본다: 줄 종류마다 어느 기기가 나오고,
+//! 지금 문지기와 어떻게 갈리는지. 셈은 읽기뿐이다.
+//! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
+use harkroom_server::core::run_device_shadow::{Verdict, pairs, verdict};
+use sqlx::PgPool;
+
+async fn one(pool: &PgPool, sql: &str, args: &[&str]) -> String {
+    let mut q = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()));
+    for a in args {
+        q = q.bind(*a);
+    }
+    q.fetch_one(pool).await.unwrap()
+}
+
+async fn run(pool: &PgPool, sql: &str, args: &[&str]) {
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()));
+    for a in args {
+        q = q.bind(*a);
+    }
+    q.execute(pool).await.unwrap();
+}
+
+async fn human(pool: &PgPool, handle: &str) -> String {
+    one(
+        pool,
+        "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text",
+        &[handle],
+    )
+    .await
+}
+
+async fn agent(pool: &PgPool, handle: &str, owner: &str) -> String {
+    let id = one(
+        pool,
+        "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text",
+        &[handle],
+    )
+    .await;
+    run(
+        pool,
+        "insert into agent_config(account_id, owner_account_id, harness) values ($1::uuid, $2::uuid, 'claude-code')",
+        &[&id, owner],
+    )
+    .await;
+    id
+}
+
+async fn device(pool: &PgPool, owner: &str, name: &str) -> String {
+    one(
+        pool,
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, $2, md5($2)) returning id::text",
+        &[owner, name],
+    )
+    .await
+}
+
+async fn assign(pool: &PgPool, agent: &str, device: &str, by: &str) {
+    run(
+        pool,
+        "insert into agent_assignment(agent_id, operator_id, assigned_by) values ($1::uuid, $2::uuid, $3::uuid) \
+         on conflict (agent_id) do update set operator_id = excluded.operator_id",
+        &[agent, device, by],
+    )
+    .await;
+}
+
+/// 풀 자격 — 첫 기기의 줄로 세우고 「있음」을 적는다.
+async fn pool_line(pool: &PgPool, first: &str, harness: &str, name: &str) -> String {
+    let id = one(
+        pool,
+        "insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name) \
+         values ('rds-' || gen_random_uuid(), 'pool', array[$2::text], $1::uuid, $2, $3) returning id::text",
+        &[first, harness, name],
+    )
+    .await;
+    present(pool, &id, first, "1").await;
+    id
+}
+
+async fn present(pool: &PgPool, cred: &str, device: &str, usable: &str) {
+    run(
+        pool,
+        "insert into credential_presence(credential_id, operator_id, usable, capacity) \
+         values ($1::uuid, $2::uuid, $3::text::int, 1) \
+         on conflict (credential_id, operator_id) do update set usable = excluded.usable",
+        &[cred, device, usable],
+    )
+    .await;
+}
+
+async fn put_line(pool: &PgPool, agent: &str, cred: &str, by: &str) {
+    run(
+        pool,
+        "insert into agent_exec_credential(agent_id, credential_id, added_by) values ($1::uuid, $2::uuid, $3::uuid)",
+        &[agent, cred, by],
+    )
+    .await;
+}
+
+async fn drop_line(pool: &PgPool, agent: &str, cred: &str) {
+    run(
+        pool,
+        "delete from agent_exec_credential where agent_id = $1::uuid and credential_id = $2::uuid",
+        &[agent, cred],
+    )
+    .await;
+}
+
+async fn key_line(pool: &PgPool, tag: &str, owner: &str) -> String {
+    let secret = one(
+        pool,
+        "insert into secret(name, kind, owner_account_id) values ($1, 'text', $2::uuid) returning id::text",
+        &[tag, owner],
+    )
+    .await;
+    let link = one(
+        pool,
+        "insert into exec_key_link(name, base_url, secret_id, secret_name) \
+         values ($1, 'https://llm.example.com/v1', $2::uuid, $1) returning id::text",
+        &[tag, &secret],
+    )
+    .await;
+    one(
+        pool,
+        "insert into exec_credential(name, kind, harnesses, key_link_id) \
+         values ($1, 'key', '{claude-code}', $2::uuid) returning id::text",
+        &[tag, &link],
+    )
+    .await
+}
+
+/// 그 에이전트가 그 기기에서 턴을 돈 기록.
+async fn ran(pool: &PgPool, agent: &str, device: &str, owner: &str, tag: &str) {
+    let channel = one(
+        pool,
+        "insert into channel(name, kind) values ($1, 'standard') returning id::text",
+        &[tag],
+    )
+    .await;
+    let msg = one(
+        pool,
+        "insert into message(channel_id, author_id, body, kind, meta) values ($1::uuid, $2::uuid, 'x', 'user', '{}') returning id::text",
+        &[&channel, owner],
+    )
+    .await;
+    run(
+        pool,
+        "insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, expires_at) \
+         values (md5($1), $2::uuid, $3::uuid, $4::uuid, $5::uuid, $4::uuid, now())",
+        &[tag, agent, device, &msg, &channel],
+    )
+    .await;
+}
+
+/// 그 에이전트의 (기기, 판정) — 준 기기 순서로.
+async fn got(pool: &PgPool, agent: &str, allow: bool, devices: &[&str]) -> Vec<Option<Verdict>> {
+    let rows = pairs(pool, allow, Some(agent)).await.unwrap();
+    devices
+        .iter()
+        .map(|d| rows.iter().find(|p| p.device == *d).map(verdict))
+        .collect()
+}
+
+#[tokio::test]
+async fn each_line_kind_names_its_devices() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let me = human(&pool, "rds-me").await;
+    let other = human(&pool, "rds-other").await;
+    let a = device(&pool, &me, "rds-a").await;
+    let b = device(&pool, &me, "rds-b").await;
+    let theirs = device(&pool, &other, "rds-theirs").await;
+    let ag = agent(&pool, "rds-agent", &me).await;
+    let all = [a.as_str(), b.as_str(), theirs.as_str()];
+    use Verdict::*;
+
+    // 줄이 없으면 배정 기기는 근거가 없다.
+    assign(&pool, &ag, &a, &me).await;
+    assert_eq!(
+        got(&pool, &ag, false, &all).await,
+        [Some(WouldStop), None, None]
+    );
+
+    // 풀: 있는 기기 전부. 남의 기기에 「있음」이 있어도 나오지 않는다.
+    let p = pool_line(&pool, &a, "claude-code", "rds-work").await;
+    put_line(&pool, &ag, &p, &me).await;
+    present(&pool, &p, &b, "2").await;
+    present(&pool, &p, &theirs, "2").await;
+    assert_eq!(
+        got(&pool, &ag, false, &all).await,
+        [Some(Same), Some(WouldRun), None]
+    );
+    // 더한 기기는 문지기가 그 표를 볼 때만 「지금 도는 기기」다.
+    run(
+        &pool,
+        "insert into agent_operator_allow(agent_id, operator_id) values ($1::uuid, $2::uuid)",
+        &[&ag, &b],
+    )
+    .await;
+    assert_eq!(
+        got(&pool, &ag, true, &all).await,
+        [Some(Same), Some(Same), None]
+    );
+    assert_eq!(
+        got(&pool, &ag, false, &all).await,
+        [Some(Same), Some(WouldRun), None]
+    );
+    // 로그인이 모두 풀리면 쉰다. 크기를 모르면(null) 돈다.
+    present(&pool, &p, &a, "0").await;
+    assert_eq!(got(&pool, &ag, false, &[&a]).await, [Some(WouldRest)]);
+    run(
+        &pool,
+        "update credential_presence set usable = null where credential_id = $1::uuid and operator_id = $2::uuid",
+        &[&p, &a],
+    )
+    .await;
+    assert_eq!(got(&pool, &ag, false, &[&a]).await, [Some(Same)]);
+    // 폐기된 기기는 어느 쪽에도 없다.
+    run(
+        &pool,
+        "update operator set revoked_at = now() where id = $1::uuid",
+        &[&b],
+    )
+    .await;
+    assert_eq!(got(&pool, &ag, true, &[&b]).await, [None]);
+    run(
+        &pool,
+        "update operator set revoked_at = null where id = $1::uuid",
+        &[&b],
+    )
+    .await;
+    // 주인이 아닌 사람이 넣은 줄은 근거가 아니다.
+    run(
+        &pool,
+        "update agent_exec_credential set added_by = $2::uuid where agent_id = $1::uuid",
+        &[&ag, &other],
+    )
+    .await;
+    assert_eq!(got(&pool, &ag, false, &[&a]).await, [Some(WouldStop)]);
+    drop_line(&pool, &ag, &p).await;
+
+    // 키: 적은 기기가 없으면 모름, 있으면 그 기기만.
+    let k = key_line(&pool, "rds-key", &me).await;
+    put_line(&pool, &ag, &k, &me).await;
+    assert_eq!(
+        got(&pool, &ag, false, &all).await,
+        [Some(Unknown), None, None]
+    );
+    run(
+        &pool,
+        "insert into agent_exec_credential_device(agent_id, credential_id, operator_id) values ($1::uuid, $2::uuid, $3::uuid)",
+        &[&ag, &k, &b],
+    )
+    .await;
+    assert_eq!(
+        got(&pool, &ag, false, &all).await,
+        [Some(WouldStop), Some(WouldRun), None]
+    );
+    drop_line(&pool, &ag, &k).await;
+
+    // 남의 기기에 배정돼 있으면 모르는 줄이 있어도 멈춘다.
+    let local = one(
+        &pool,
+        "select id::text from exec_credential where kind = 'local' and operator_id is null",
+        &[],
+    )
+    .await;
+    put_line(&pool, &ag, &local, &me).await;
+    assign(&pool, &ag, &theirs, &me).await;
+    ran(&pool, &ag, &theirs, &me, "rds-ran-theirs").await;
+    assert_eq!(
+        got(&pool, &ag, false, &all).await,
+        [None, None, Some(WouldStopForeign)]
+    );
+    // 기기 없는 옛 로그인 줄: 배정 기기에서 돈 기록이 있어야 그 기기로 본다.
+    assign(&pool, &ag, &a, &me).await;
+    assert_eq!(got(&pool, &ag, false, &[&a]).await, [Some(Unknown)]);
+    ran(&pool, &ag, &a, &me, "rds-ran-a").await;
+    assert_eq!(got(&pool, &ag, false, &all).await, [Some(Same), None, None]);
+    drop_line(&pool, &ag, &local).await;
+
+    // codex 의 `default` 는 두 기기에 있어도 돌던 배정 기기 하나다.
+    let d = pool_line(&pool, &a, "codex", "default").await;
+    present(&pool, &d, &b, "1").await;
+    put_line(&pool, &ag, &d, &me).await;
+    assert_eq!(got(&pool, &ag, false, &all).await, [Some(Same), None, None]);
+
+    // 끈 에이전트는 나오지 않는다.
+    run(
+        &pool,
+        "update account set disabled_at = now() where id = $1::uuid",
+        &[&ag],
+    )
+    .await;
+    assert!(pairs(&pool, true, Some(&ag)).await.unwrap().is_empty());
+}
