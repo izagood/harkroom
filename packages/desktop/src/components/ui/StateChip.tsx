@@ -35,13 +35,19 @@ const CHIP: Record<ChipState, { tone: string; mark: ReactElement | null }> = {
   unknown: { tone: 'border-dashed border-border-strong text-fg-muted', mark: <QuestionGlyph /> },
 };
 
-export function StateChip({ state, label, testId = 'state-chip' }: { state: ChipState; label: string; testId?: string }) {
+export function StateChip({ state, label, hint = label, testId = 'state-chip' }: {
+  state: ChipState;
+  label: string;
+  /** 좁아서 짧은 낱말을 쓸 때 도움말에 남길 온전한 말. 없으면 `label`. */
+  hint?: string;
+  testId?: string;
+}) {
   const { tone, mark } = CHIP[state];
   return (
     <span
       data-testid={testId}
       data-state={state}
-      title={label}
+      title={hint}
       className={`inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border px-2 text-meta font-semibold ${tone}`}
     >
       {mark}
