@@ -2858,7 +2858,7 @@ async fn only_the_owner_takes_back_what_the_card_added() {
         .fetch_one(&x.pool)
         .await
         .unwrap();
-    assert_eq!(agents, [x.bot.id.clone()]);
+    assert_eq!(agents, [x.bot.id.as_str()]);
     assert_eq!(
         x.meta(&card).await["permissionRequest"]["work"],
         json!({ "everyone": false })
