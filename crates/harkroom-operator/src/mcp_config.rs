@@ -2,7 +2,8 @@
 //! `writeAgentMcpConfig` 다. 러너는 완성된 파일의 경로(`HARKROOM_MCP_CONFIG`)만 받는다.
 //!
 //! 정의를 찾는 순서: `<root>/operator/mcp-servers.json`(오퍼레이터 표) → claude `~/.claude.json` 의 `mcpServers`. 앞이 이긴다.
-//! 이름이 이 머신에 없으면 `missing` 으로 돌려주고 조정기가 배정을 거절한다(조용히 도구 없이 뜨지 않게).
+//! 이름이 이 머신에 없으면 그것만 빼고 `missing` 으로 돌려준다 — 에이전트는 뜨고, 빠진 이름은 로그와 `runner.started.missingMcp` 로
+//! 서버에 알려 사람이 본다(조용히 도구 없이 뜨지 않게).
 //!
 //! **TS 와 다른 점**: 쓰는 폴더가 심링크면 거절하고, 파일은 임시 파일(0600) → rename 으로 쓴다(TS 는 `writeFile` 덮어쓰기).
 use serde_json::{Map, Value, json};
