@@ -700,7 +700,24 @@ pub async fn lock_request(
     conn: &mut PgConnection,
     request_id: &str,
 ) -> sqlx::Result<Option<LockedRequest>> {
-    let r: Option<LockedRow> = sqlx::query_as(LOCK_REQUEST)
+    request_row(conn, LOCK_REQUEST, request_id).await
+}
+
+/// 같은 줄을 잠그지 않고 읽는다 — 카드에 단추를 둘지 볼 때만 쓴다.
+pub async fn peek_request(
+    conn: &mut PgConnection,
+    request_id: &str,
+) -> sqlx::Result<Option<LockedRequest>> {
+    let sql = super::decide_approve::without_lock(LOCK_REQUEST, " for update");
+    request_row(conn, sql, request_id).await
+}
+
+async fn request_row(
+    conn: &mut PgConnection,
+    sql: &'static str,
+    request_id: &str,
+) -> sqlx::Result<Option<LockedRequest>> {
+    let r: Option<LockedRow> = sqlx::query_as(sql)
         .bind(request_id)
         .fetch_optional(conn)
         .await?;
@@ -1061,6 +1078,22 @@ pub(crate) async fn card_asker_if_staged(
 const PEEK_REQUEST: &str =
     "select agent_id::text, channel_id::text from permission_request where id = $1::uuid";
 
+fn owner_only_deny(locked: &LockedRequest, as_owner: bool) -> bool {
+    super::owner_ask::is_kind(&locked.kind) && !as_owner
+}
+
+/// 거절을 누르면 되나 — [`decide_deny`] 의 판정만. `v` 는 거절이 드는 단계로 한 판정이다.
+pub fn can_deny(locked: &LockedRequest, v: &Verdict) -> bool {
+    match after_verdict(v, Decision::Deny) {
+        AfterVerdict::Go { as_owner } => {
+            !owner_only_deny(locked, as_owner)
+                && super::card_state::terminal_refusal(&locked.status).is_none()
+                && !locked.expired
+        }
+        _ => false,
+    }
+}
+
 /// 한 시도(새 tx): 엿보기 → 근거 잠금·판정 → 요청 줄 잠금·다시 대조 → 쓰기 → 커밋. `None` = [`Recheck::Restart`].
 async fn deny_attempt(
     pool: &sqlx::PgPool,
@@ -1107,7 +1140,7 @@ async fn deny_attempt(
         return Ok(Some(not_found()));
     };
     // 소유자 확인 카드는 결정권을 나눠 받은 사람도 거절하지 못한다.
-    if super::owner_ask::is_kind(&locked.kind) && !as_owner {
+    if owner_only_deny(&locked, as_owner) {
         return Ok(Some(refused(403, "forbidden", FORBIDDEN_MESSAGE)));
     }
     // S5.4 12e — 만료면 TS 처럼 tx 를 버리고 그 요청만 만료로 닫은 뒤 409(거절 풀에 만료 칸이 다 있을 때만, 아니면 TS).

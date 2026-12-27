@@ -41,6 +41,19 @@ pub const DECIDE_STAGE_PRIVILEGES: &[(&str, &str)] = &[
     ("secret_turn_lease.principal_account_id", "SELECT"),
 ];
 
+/// 카드마다의 범위([`super::decide_check`])가 읽기 역할로 더 읽는 칸 — 승인의 쓰기 전 판정이 읽는 것과 같다.
+pub const DECIDE_CARD_PRIVILEGES: &[(&str, &str)] = &[
+    ("permission_request", "SELECT"),
+    ("message", "SELECT"),
+    ("mandate", "SELECT"),
+    ("merge_denial", "SELECT"),
+    ("thread_plan", "SELECT"),
+    ("automation.id", "SELECT"),
+    ("automation.deleted_at", "SELECT"),
+    ("automation.enabled", "SELECT"),
+    ("automation.approved_at", "SELECT"),
+];
+
 /// 기동 때 한 번 — 읽기·쓰기 역할에 모자란 것들. 둘 다 비었으면 켤 수 있다.
 pub async fn check(read: &PgPool, write: &PgPool) -> sqlx::Result<Vec<String>> {
     let mut missing = Vec::new();
@@ -49,6 +62,8 @@ pub async fn check(read: &PgPool, write: &PgPool) -> sqlx::Result<Vec<String>> {
         m.extend(crate::write::missing_in(pool, DECIDE_STAGE_PRIVILEGES, &[]).await?);
         missing.extend(m.into_iter().map(|x| format!("{who}: {x}")));
     }
+    let card = crate::write::missing_in(read, DECIDE_CARD_PRIVILEGES, &[]).await?;
+    missing.extend(card.into_iter().map(|x| format!("read: {x}")));
     READY.store(missing.is_empty(), Ordering::Relaxed);
     Ok(missing)
 }
