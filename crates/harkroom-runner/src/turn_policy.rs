@@ -82,9 +82,14 @@ pub fn harness_credential(marks: &FailureMarks) -> bool {
     if let Some(e) = &marks.harness_turn_error {
         return e.kind == HarnessErrorKind::Credential;
     }
-    let Some(s) = marks.harness_api_error.as_deref() else {
-        return false;
-    };
+    marks
+        .harness_api_error
+        .as_deref()
+        .is_some_and(credential_from_text)
+}
+
+/// 그 글이 자격증명 실패를 말하는가([`HARNESS_CREDENTIAL_PATTERNS`]).
+pub fn credential_from_text(s: &str) -> bool {
     let squashed: String = s
         .chars()
         .filter(|c| !c.is_whitespace())

@@ -10,15 +10,17 @@
 //!   프롬프트로 돌렸다. `id` 는 작업 폴더 이름이 되므로 uuid 꼴만 받는다. 둘 다 아니면 띄우지 않고 skipped 로 닫는다.
 //! ③ 자식은 통째로 걷을 수 있게(유닉스 프로세스 그룹 · Windows Job) 띄우고 env 를 비운 뒤 plan env 만 준다(security). 시한에는
 //!   손자까지 죽이고 거둔다 — claude 가 띄운 MCP 브릿지 자식이 남지 않는다.
-//! ④ `bg.complete` 의 `error` 는 고정 코드만(timeout·stopped·quota·max_turns·exit N·runner·unknown_kind·bad_job), 요약은 하네스의
+//! ④ `bg.complete` 의 `error` 는 고정 코드만(timeout·stopped·quota·max_turns·exit N (까닭)·runner·unknown_kind·bad_job), 요약은 하네스의
 //!   마지막 답 첫 줄에서 상태 디렉터리·HOME 경로를 가린다(security: 행에 경로·키가 남지 않게). 러너 오류 본문은 로그에만.
+//!   까닭은 [`exit_reason`] 의 고정 낱말이다 — 하네스가 stdout·stderr 에 낸 글은 행에도 로그에도 남기지 않는다.
+//! ⑤ 자리가 거절되면 일감을 집지 않는다 — 대기로 남아 다른 기기나 다음 주기가 집는다.
 
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -28,6 +30,7 @@ use crate::adapter::AgentHarness;
 use crate::bg_executor::{BG_SLOT_KEY, BG_TIMEOUT, BgJob, bg_executor_args, bg_prompt};
 use crate::link::random_uuid;
 use crate::review_fork::{ForkChild, ForkSpawn, parse_fork_result};
+use crate::turn_policy::{credential_from_text, quota_from_text, session_id_conflict};
 
 /// 서버 `bgJobs.ts::BG_KINDS` 와 같아야 한다. 이 밖의 종류는 돌리지 않는다.
 pub const BG_KINDS: &[&str] = &["distill", "cleanup", "organize"];
@@ -138,7 +141,7 @@ pub enum BgTickResult {
     NotClaude,
     Busy,
     NoSlot,
-    /// 자리 요청이 거절됐다 — 회차를 돌리지 않고 실패로 닫았다(일감이 없었으면 아무것도 안 했다).
+    /// 자리 요청이 거절됐다 — 일감을 집지 않았다(대기로 남는다).
     Refused,
     None,
     Ran,
@@ -149,6 +152,8 @@ pub struct BgExecutor {
     deps: BgExecutorDeps,
     in_flight: AtomicBool,
     stop: AtomicBool,
+    /// 마지막으로 적은 자리 거절 코드 — 같은 거절이 이어지는 동안 주기마다 같은 줄을 적지 않는다.
+    refused: Mutex<Option<&'static str>>,
 }
 
 /// 틱이 끝나면(어느 길로든) 도는 표시를 내린다.
@@ -166,6 +171,7 @@ impl BgExecutor {
             deps,
             in_flight: AtomicBool::new(false),
             stop: AtomicBool::new(false),
+            refused: Mutex::new(None),
         }
     }
 
@@ -203,10 +209,10 @@ impl BgExecutor {
         match self.deps.slots.acquire(BG_SLOT_KEY, 1) {
             SlotGrant::Full => return BgTickResult::NoSlot,
             SlotGrant::Refused(code) => {
-                self.refuse(code);
+                self.note_refused(Some(code));
                 return BgTickResult::Refused;
             }
-            SlotGrant::Granted | SlotGrant::Unsupported => {}
+            SlotGrant::Granted | SlotGrant::Unsupported => self.note_refused(None),
         }
         let out = match self.deps.harkroom.claim_bg() {
             Err(e) => {
@@ -223,23 +229,19 @@ impl BgExecutor {
         out
     }
 
-    /// 자리 거절 — 자리는 쥐지 않았다. 다음 주기에 같은 거절을 되풀이하지 않게 이 회차를 집어 **돌리지 않고** 실패로 닫는다.
-    /// 행에는 거절 코드만 남긴다.
-    fn refuse(&self, code: &'static str) {
-        self.log(&format!("[bg] 자리 거절 — 회차를 실패로 닫는다: {code}"));
-        let job = match self.deps.harkroom.claim_bg() {
-            Ok(Some(job)) => job,
-            Ok(None) => return,
-            Err(e) => {
-                self.log(&format!("[bg] claim 실패 — 다음 주기에 다시: {e}"));
-                return;
-            }
-        };
-        let outcome = BgOutcome::fail(BgStatus::Failed, code, None, 0);
-        if let Err(e) = self.deps.harkroom.complete_bg(&job.id, &outcome) {
-            self.log(&format!(
-                "[bg] complete 보고 실패 — 서버가 시한 뒤 닫는다: {e}"
-            ));
+    /// 자리 거절(`Some`)·풀림(`None`)을 적는다 — 코드가 바뀔 때만 한 줄. 일감은 집지 않는다: 이 기기에서 못 도는 회차를 집어 닫으면
+    /// 돌릴 수 있는 다른 기기도 그날 회차를 잃는다. 끝내 아무도 못 집은 회차는 서버가 만료로 닫는다.
+    fn note_refused(&self, code: Option<&'static str>) {
+        let mut last = self.refused.lock().unwrap_or_else(|e| e.into_inner());
+        if *last == code {
+            return;
+        }
+        *last = code;
+        match code {
+            Some(c) => self.log(&format!(
+                "[bg] 자리 거절({c}) — 일감을 집지 않고 대기로 둔다"
+            )),
+            None => self.log("[bg] 자리 거절이 풀렸다"),
         }
     }
 
@@ -311,6 +313,14 @@ impl BgExecutor {
             });
             rx
         });
+        // stdin 을 먹이기 전에 읽기 시작한다 — 자식이 가득 찬 stderr 에 막히면 stdin 도 안 읽는다.
+        let errors = child.take_stderr().map(|r| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(read_tail(r, STDERR_KEEP));
+            });
+            rx
+        });
         let _ = child.feed_stdin(&bg_prompt(job));
         let timeout = self.deps.timeout.unwrap_or(BG_TIMEOUT);
         let mut timed_out = false;
@@ -342,8 +352,13 @@ impl BgExecutor {
         let stdout = reader
             .and_then(|rx| rx.recv_timeout(READER_GRACE).ok())
             .unwrap_or_default();
+        // 까닭을 가르는 데만 쓰고 버린다 — 글 자체는 어디에도 적지 않는다.
+        let stderr = errors
+            .and_then(|rx| rx.recv_timeout(READER_GRACE).ok())
+            .unwrap_or_default();
         let outcome = classify(
             &stdout,
+            &stderr,
             exit_code,
             timed_out,
             elapsed_ms(started),
@@ -409,6 +424,7 @@ fn check_job(job: &BgJob) -> Option<&'static str> {
 /// 정본 `run` 의 결과 분류. 순수 함수다.
 pub fn classify(
     stdout: &str,
+    stderr: &str,
     exit_code: Option<i32>,
     timed_out: bool,
     duration_ms: u64,
@@ -433,7 +449,7 @@ pub fn classify(
         let code = exit_code.map_or_else(|| "spawn".to_owned(), |c| c.to_string());
         return BgOutcome::fail(
             BgStatus::Failed,
-            &format!("exit {code}"),
+            &format!("exit {code} ({})", exit_reason(stdout, stderr)),
             tokens,
             duration_ms,
         );
@@ -462,6 +478,88 @@ pub fn classify(
     }
 }
 
+static LIMIT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)usage limit|rate.?limit|quota|credit balance|API Error:? ?429")
+        .expect("LIMIT_RE")
+});
+static LOGIN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)run /login|invalid (api key|bearer token)|oauth token (has expired|revoked)|API Error:? ?40[13]",
+    )
+    .expect("LOGIN_RE")
+});
+static OVERLOADED_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)overloaded|API Error:? ?5\d\d").expect("OVERLOADED_RE"));
+static NETWORK_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|fetch failed|connection error|unable to connect",
+    )
+    .expect("NETWORK_RE")
+});
+static MODEL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)issue with the selected model|model_not_found|invalid model")
+        .expect("MODEL_RE")
+});
+static USAGE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)unknown (option|argument)|invalid mcp config|argument missing")
+        .expect("USAGE_RE")
+});
+
+/// 비정상 종료의 까닭 — **고정 낱말 하나**(순수). stderr 와 하네스의 오류 답(오류가 아니라고 한 답은 보지 않는다 — 기억 본문이다)을
+/// 맞춰 보기만 하고, 그 글은 돌려주지 않는다. 토큰·메일·대화가 섞여 있어도 나가는 것은 이 목록뿐이다.
+pub fn exit_reason(stdout: &str, stderr: &str) -> &'static str {
+    let parsed = parse_fork_result(stdout);
+    let answer = match parsed.is_error {
+        Some(true) => parsed.result.unwrap_or_default(),
+        Some(false) => String::new(),
+        None => stdout.to_owned(),
+    };
+    if stdout.trim().is_empty() && stderr.trim().is_empty() {
+        return "no_output";
+    }
+    let said = |f: &dyn Fn(&str) -> bool| f(stderr) || f(&answer);
+    if said(&|t| quota_from_text(t).is_some() || LIMIT_RE.is_match(t)) {
+        "limit"
+    } else if said(&|t| credential_from_text(t) || LOGIN_RE.is_match(t)) {
+        "login"
+    } else if said(&|t| OVERLOADED_RE.is_match(t)) {
+        "overloaded"
+    } else if said(&|t| NETWORK_RE.is_match(t)) {
+        "network"
+    } else if said(&|t| MODEL_RE.is_match(t)) {
+        "model"
+    } else if said(&session_id_conflict) {
+        "session_conflict"
+    } else if said(&|t| USAGE_RE.is_match(t)) {
+        "usage"
+    } else {
+        "unknown"
+    }
+}
+
+/// 까닭을 가르려고 쥐는 stderr 꼬리의 상한(바이트).
+const STDERR_KEEP: usize = 16 * 1024;
+
+/// 끝까지 읽되(안 읽으면 자식이 파이프에 막힌다) 꼬리 `keep` 바이트만 쥔다.
+fn read_tail(mut r: impl Read, keep: usize) -> String {
+    let mut tail: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        match r.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                tail.extend_from_slice(&buf[..n]);
+                if tail.len() > keep {
+                    tail.drain(..tail.len() - keep);
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&tail).into_owned()
+}
+
 /// 자식이 끝난 뒤 읽기 스레드를 기다리는 상한.
 const READER_GRACE: Duration = Duration::from_secs(2);
 
@@ -473,6 +571,13 @@ impl ForkChild for GroupChild {
         self.0
             .child_mut()
             .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>)
+    }
+    fn take_stderr(&mut self) -> Option<Box<dyn Read + Send>> {
+        self.0
+            .child_mut()
+            .stderr
             .take()
             .map(|s| Box::new(s) as Box<dyn Read + Send>)
     }
@@ -511,7 +616,7 @@ fn default_spawn(
             .envs(env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null()),
+            .stderr(Stdio::piped()),
     )?;
     Ok(Box::new(GroupChild(child)))
 }

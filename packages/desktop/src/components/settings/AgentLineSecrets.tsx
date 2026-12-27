@@ -52,7 +52,8 @@ export function AgentLineSecrets({ agentId, onOpenRun }: { agentId: string; onOp
               {position !== null && (
                 <span aria-hidden className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border font-semibold text-fg-muted">{position + 1}</span>
               )}
-              <span className="min-w-0 flex-1">
+              {/* 기본 폭이 있어야 좁을 때 버튼이 아랫줄로 내려간다 — 없으면 이름이 먼저 잘린다. */}
+              <span className="min-w-0 grow basis-48">
                 <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
                   <span className="min-w-0 truncate font-mono font-semibold text-fg" title={secret.name}>{secret.name}</span>
                   <span className="shrink-0 rounded border border-border px-1 text-fg-muted">{t('agents.lineSecrets.kind')}</span>
