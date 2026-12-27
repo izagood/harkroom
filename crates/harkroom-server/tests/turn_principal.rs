@@ -7,7 +7,7 @@ use harkroom_server::auth::{Account, Auth};
 use harkroom_server::core::mcp::route::{McpState, handle};
 use harkroom_server::core::mcp::{note, thread_fact};
 use harkroom_server::core::switches;
-use harkroom_server::core::turn_principal::{CODE, Side, side};
+use harkroom_server::core::turn_principal::{CODE, Side, own_words, side};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -942,4 +942,101 @@ async fn two_agents_in_one_thread_keep_each_persons_lines() {
         assert!(!x.live(&a).await.contains(&line), "{handle}");
         assert_eq!(y.live(&b).await.contains(&line), *owner == bob, "{handle}");
     }
+}
+
+/// 시킨 사람을 모르는 턴은 제 표지가 달린 장부 줄만 고친다 — 에이전트의 소유자가 같은 경우와 다른 경우. 요지판 줄·처분도 같다.
+#[tokio::test]
+async fn unknown_turns_change_only_unknown_lines() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let (x, alice, bob) = setup(&url).await;
+    let base = x.root.clone();
+    let mut changed: Vec<String> = Vec::new();
+    for (handle, owner) in [("tp_same", &alice), ("tp_other", &bob)] {
+        // 경우마다 새 스레드.
+        let root = one(
+            &x.pool,
+            "insert into message(channel_id, author_id, body, kind) select channel_id, author_id, 'root', 'user' \
+               from message where id = $1::uuid returning id::text",
+            &[&base],
+        )
+        .await;
+        let x = Env { root, ..x.clone() };
+        let y = x.with_agent(handle, owner).await;
+        let a = x.say(&alice, "alice-go").await;
+        x.turn(&a, &alice).await;
+        let b = y.say(&bob, "bob-go").await;
+        y.turn(&b, &bob).await;
+        x.switch("on").await;
+        let lines = [
+            ("alice", x.line(&a, json!({})).await),
+            ("bob", y.line(&b, json!({})).await),
+        ];
+        let fact = |old: Vec<String>| thread_fact::Fact {
+            kind: "state".into(),
+            text: "f".into(),
+            condition: None,
+            supersedes: old,
+        };
+        let mut facts = Vec::new();
+        for (who, id, env) in [("alice", &alice, &x), ("bob", &bob, &y)] {
+            let src = env.agent_post(id, "report").await;
+            let by = Side::Others(vec![id.clone()]);
+            let f = thread_fact::write(&env.pool, &env.me(), &env.root, &src, &fact(vec![]), &by)
+                .await
+                .unwrap()
+                .unwrap();
+            facts.push((who, f.id));
+        }
+
+        let u = y.say(&alice, "third-call").await;
+        y.turn(&u, "").await;
+        let unknown = side(&y.pool, &y.agent, Some(&u)).await.unwrap();
+        assert_eq!(unknown, Side::Unknown(Some(owner.clone())), "{handle}");
+
+        // 결정 장부.
+        for (who, line) in &lines {
+            let r = y.decide(Some(&u), &u, &[line]).await;
+            if r["error"]["code"] != CODE {
+                changed.push(format!("{handle}: {who} line: {r}"));
+            }
+        }
+        // 요지판.
+        let src = y.agent_post("", "report").await;
+        for (who, f) in &facts {
+            let r = thread_fact::write(
+                &y.pool,
+                &y.me(),
+                &y.root,
+                &src,
+                &fact(vec![f.clone()]),
+                &unknown,
+            )
+            .await
+            .unwrap();
+            if r.err() != Some(CODE) {
+                changed.push(format!("{handle}: {who} fact"));
+            }
+        }
+        // 「결정 없음」 처분.
+        for (who, word) in [("alice", &a), ("bob", &b)] {
+            let own = own_words(&y.pool, &unknown, vec![word.clone()])
+                .await
+                .unwrap();
+            if !own.is_empty() {
+                changed.push(format!("{handle}: {who} word"));
+            }
+        }
+
+        // 제 표지가 달린 줄은 고친다.
+        let mine = y.line(&u, json!({})).await;
+        let u2 = y.say(&alice, "fourth-call").await;
+        y.turn(&u2, "").await;
+        let r = y.decide(Some(&u2), &u2, &[&mine]).await;
+        assert_eq!(r["ok"], true, "{handle}: {r}");
+        assert!(!y.live(&u2).await.contains(&mine), "{handle}");
+    }
+    assert!(changed.is_empty(), "{changed:#?}");
 }

@@ -147,7 +147,7 @@ describe('FailureCard — 계정 관문', () => {
     expect(card.textContent).toContain('선택을 기다립니다');
     expect(card.textContent).not.toContain('끝내지 못했다');
     const line = screen.getByTestId('gate-card-line');
-    expect(line.querySelector('strong')?.textContent).toBe('↓ 풀 2 · 계정 1');
+    expect(line.querySelector('strong')?.textContent).toBe('↓ 연결 2 · 계정 1');
     expect(line.textContent).toContain('다시 시작됩니다');
     expect(card.textContent).not.toContain('하네스');
   });

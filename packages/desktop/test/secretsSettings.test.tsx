@@ -708,7 +708,8 @@ describe('거르기와 찾기', () => {
   const landed = async (name: string) => {
     await waitFor(() => expect(screen.getByTestId(`secret-${name}`).getAttribute('data-flash')).toBe('true'));
     expect(screen.queryByTestId('secret-create')).toBeNull();
-    expect(screen.getByTestId(`secret-${name}`).contains(document.activeElement)).toBe(true);
+    // 강조는 렌더에서, 포커스는 그 뒤의 effect 에서 옮겨진다 — 강조가 보인 순간에는 아직 아닐 수 있다.
+    await waitFor(() => expect(screen.getByTestId(`secret-${name}`).contains(document.activeElement)).toBe(true));
   };
 
   it('비밀을 넣으면 접힌 줄·찾기·거르기를 풀고 새 줄을 보여 준다', async () => {
@@ -813,6 +814,21 @@ describe('넣기·바꾸기의 결과', () => {
     listSecrets.mockResolvedValue({ enabled: true, secrets: [] });
     await menu('api-token', '지우기…');
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '지우기' }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('secrets')));
+  });
+
+  it('고친 뒤 줄이 거르기에서 빠지면 포커스를 목록으로 옮긴다', async () => {
+    const PAST = '2026-01-01T00:00:00Z';
+    const listSecrets = vi.fn().mockResolvedValue({ enabled: true, secrets: [secret('old', { expiresAt: PAST }), secret('older', { expiresAt: PAST })] });
+    setup({ listSecrets });
+    render(<SecretsSettings />);
+    fireEvent.click(await screen.findByTestId('secret-filter-expired'));
+    await menu('old', '만료 바꾸기');
+    listSecrets.mockResolvedValue({ enabled: true, secrets: [secret('old'), secret('older', { expiresAt: PAST })] });
+    const form = screen.getByTestId('secret-expiry-form');
+    fireEvent.click(within(form).getByRole('radio', { name: '90일' }));
+    fireEvent.click(within(form).getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(screen.queryByTestId('secret-old')).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('secrets')));
   });
 

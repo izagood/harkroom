@@ -21,7 +21,7 @@ describe('관문 카드', () => {
     render(<GateCard />);
     expect(screen.getByTestId('gate-card').textContent).toContain('murmur');
     // 계정은 순번 칩 글로(칩 ③) — 이름은 서버에서 오지 않는다.
-    expect(screen.getByTestId('gate-card').textContent).toContain('Pool 1 · Account 2');
+    expect(screen.getByTestId('gate-card').textContent).toContain('Connection 1 · Account 2');
 
     fireEvent.click(screen.getByTestId('gate-card-open'));
     expect(useAppStore.getState().terminalTarget).toEqual({ agentAccountId: 'agent-1', channelId: 'c1', threadRootId: 't1' });

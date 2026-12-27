@@ -137,6 +137,7 @@ describe('기억 고치기 (M5)', () => {
     expect(screen.queryByTestId('memory-core-edit')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '취소' }));
     expect(screen.queryByTestId('memory-edit-start')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId('memory-core-edit'));
     fireEvent.click(screen.getByTestId('memory-core-edit'));
     expect(screen.queryByTestId('memory-edit-kind')).toBeNull();
   });

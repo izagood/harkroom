@@ -341,7 +341,7 @@ describe('W4 mandate line card', () => {
     // 버튼이 둘이면 어느 버튼의 기한인지 이름을 붙여 줄마다 적는다.
     const until = screen.getByTestId('mandate-line-limits').textContent;
     expect(until).toContain('이번 실행만 허락: 이번 실행이 끝날 때까지, 최대 1시간');
-    expect(until).toContain('최대 7일 허락: 7일. 위임장이 먼저 끝나도 남는다');
+    expect(until).toContain('최대 7일 허락: 위임장이 먼저 끝나도 남는다');
     // 채널 전체에 걸리는 것은 오래 가는 허락뿐이다.
     expect(screen.getAllByTestId('mandate-line-where').map((e) => e.textContent)).toEqual(['최대 7일 허락: 이 채널 전체']);
     cleanup();

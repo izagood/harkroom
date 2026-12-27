@@ -291,14 +291,17 @@ pub async fn find_line(
     action: &MergeAction<'_>,
     now_ms: i64,
 ) -> sqlx::Result<Option<FoundLine>> {
-    Ok(candidate_lines(pool, mandate, agent, action, now_ms, None)
-        .await?
-        .into_iter()
-        .next()
-        .map(|l| FoundLine {
-            id: l.id,
-            via: l.via,
-        }))
+    let mut conn = pool.acquire().await?;
+    Ok(
+        candidate_lines(&mut conn, mandate, agent, action, now_ms, None)
+            .await?
+            .into_iter()
+            .next()
+            .map(|l| FoundLine {
+                id: l.id,
+                via: l.via,
+            }),
+    )
 }
 
 /// [`find_line`] 과 같되, 지금 판정이 방금 쓴 줄 `used` 는 쓰기 전의 횟수로 본다(그림자가 한 번짜리 줄을 놓치지 않게). 둘째 값은 그 줄에
@@ -311,8 +314,9 @@ pub async fn find_line_before(
     now_ms: i64,
     used: Option<&str>,
 ) -> sqlx::Result<Option<(FoundLine, bool)>> {
+    let mut conn = pool.acquire().await?;
     Ok(
-        candidate_lines(pool, Some(mandate), agent, action, now_ms, used)
+        candidate_lines(&mut conn, Some(mandate), agent, action, now_ms, used)
             .await?
             .into_iter()
             .next()
@@ -338,33 +342,57 @@ pub async fn consume_line(
     action: &MergeAction<'_>,
     now_ms: i64,
 ) -> sqlx::Result<Option<ConsumedLine>> {
+    let Some(mandate) = mandate else {
+        return Ok(None);
+    };
+    let mut conn = pool.acquire().await?;
+    Ok(consume_line_on(&mut conn, mandate, agent, action, now_ms)
+        .await?
+        .map(|(l, _)| l))
+}
+
+/// [`consume_line`] 을 부르는 쪽의 연결(트랜잭션)에서 돈다. 둘째 값은 그 줄에 에이전트가 적혀 있나.
+pub async fn consume_line_on(
+    conn: &mut sqlx::PgConnection,
+    mandate: &str,
+    agent: &str,
+    action: &MergeAction<'_>,
+    now_ms: i64,
+) -> sqlx::Result<Option<(ConsumedLine, bool)>> {
     let Some(now_txt) = iso(now_ms) else {
         return Ok(None);
     };
-    for l in candidate_lines(pool, mandate, agent, action, now_ms, None).await? {
+    for l in candidate_lines(conn, Some(mandate), agent, action, now_ms, None).await? {
+        let named = l.agent_ids.is_some();
         if l.read_only {
-            return Ok(Some(ConsumedLine {
-                id: l.id,
-                via: l.via,
-                granted_by: l.granted_by,
-                limits: l.limits,
-                created_at: l.created_at,
-            }));
+            return Ok(Some((
+                ConsumedLine {
+                    id: l.id,
+                    via: l.via,
+                    granted_by: l.granted_by,
+                    limits: l.limits,
+                    created_at: l.created_at,
+                },
+                named,
+            )));
         }
         type Row = (String, String, String, Option<String>, Option<String>);
         let row: Option<Row> = sqlx::query_as(CONSUME_SQL)
             .bind(&l.id)
             .bind(&now_txt)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *conn)
             .await?;
         if let Some((id, via, granted_by, limits, created_at)) = row {
-            return Ok(Some(ConsumedLine {
-                id,
-                via,
-                granted_by,
-                limits: parse_limits(limits.as_deref()),
-                created_at,
-            }));
+            return Ok(Some((
+                ConsumedLine {
+                    id,
+                    via,
+                    granted_by,
+                    limits: parse_limits(limits.as_deref()),
+                    created_at,
+                },
+                named,
+            )));
         }
     }
     Ok(None)
@@ -377,7 +405,7 @@ fn parse_limits(s: Option<&str>) -> Value {
 
 /// TS `candidateLines` — 맞는 후보 전부(순서 그대로, C-3 까지 거른 것). `used` 는 횟수를 하나 덜 센 것으로 볼 줄(판정은 늘 `None`).
 async fn candidate_lines(
-    pool: &sqlx::PgPool,
+    conn: &mut sqlx::PgConnection,
     mandate: Option<&str>,
     agent: &str,
     action: &MergeAction<'_>,
@@ -393,14 +421,14 @@ async fn candidate_lines(
     let owner: Option<(String,)> = sqlx::query_as(owner_sql())
         .bind(mandate)
         .bind(&cutoff)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await?;
     let Some((owner,)) = owner else {
         return Ok(vec![]);
     };
     let agent_owner: Option<(Option<String>,)> = sqlx::query_as(AGENT_OWNER_SQL)
         .bind(agent)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await?;
     if agent_owner.and_then(|(o,)| o).as_deref() != Some(owner.as_str()) {
         return Ok(vec![]);
@@ -408,14 +436,14 @@ async fn candidate_lines(
     // listMandateLines
     let m: Option<(String, String, String)> = sqlx::query_as(MANDATE_ROW_SQL)
         .bind(mandate)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await?;
     let Some((m_owner, delegator, channel)) = m else {
         return Ok(vec![]);
     };
     let stored: Vec<StoredRow> = sqlx::query_as(stored_sql())
         .bind(mandate)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
     let mut cands: Vec<Cand> = stored
         .into_iter()
@@ -442,7 +470,7 @@ async fn candidate_lines(
             .bind(&m_owner)
             .bind(&now_txt)
             .bind(&delegator)
-            .fetch_all(pool)
+            .fetch_all(&mut *conn)
             .await?;
         cands.extend(standing_lines(grants));
     }
@@ -480,9 +508,8 @@ async fn candidate_lines(
         let ok = match still.get(&l.granted_by) {
             Some(v) => *v,
             None => {
-                let mut conn = pool.acquire().await?;
                 let v = super::decide_core::may_decide_for_unlocked(
-                    &mut conn,
+                    &mut *conn,
                     agent,
                     &l.granted_by,
                     Some(&channel),
