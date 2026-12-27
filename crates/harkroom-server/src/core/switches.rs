@@ -685,6 +685,17 @@ pub fn read_traced(sw: &Switch, account_id: Option<&str>) -> Traced {
     }
 }
 
+/// 그 스위치가 지금 어느 계정에게든 시험 중인가(사본의 시험 범위 줄). 장치가 꺼져 있으면 거짓이다.
+pub fn trial_open(sw: &Switch) -> bool {
+    super::switch_trial::device().on
+        && copy()
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .scoped
+            .keys()
+            .any(|(k, _)| *k == sw.key)
+}
+
 /// [`read_traced`] 의 값만. 시험 범위 줄은 시험이 열린 동안만 있으므로, 시험이 없으면 어느 계정에게나 [`read`] 와 같은 답이다.
 pub fn read_for(sw: &Switch, account_id: Option<&str>) -> &'static str {
     read_traced(sw, account_id).value

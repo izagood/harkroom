@@ -1124,3 +1124,194 @@ async fn a_line_or_work_shared_by_two_askers_names_neither() {
         assert!(got.1.is_some(), "{number}");
     }
 }
+
+/// 살아 있는 임대의 턴이 쓴 글 — 임대의 두 값을 글에 싣고(글 쓰기 길과 같게) `to` 를 `reason` 으로 깨운다.
+async fn call(from: &Env, cause: &str, meta: String, to: &Env, reason: &'static str) -> String {
+    let m = from.agent_line("user", meta, "").await;
+    from.stamp(&m, cause).await;
+    exec(
+        &from.pool,
+        "update message set principal_account_id = (select l.principal_account_id from secret_turn_lease l \
+            where l.agent_id = $2::uuid and l.cause_message_id = $3::uuid order by l.created_at desc limit 1) \
+          where id = $1::uuid",
+        &[&m, &from.agent, cause],
+    )
+    .await;
+    exec(&from.pool, WAKE, &[&to.agent, &m, reason]).await;
+    m
+}
+
+/// 시험은 에이전트 하나에만 닿는다 — 시험 계정과 켜지 않은 에이전트가 서로 부르고 예약·카드로 다시 깨도, 임대에는 처음 시킨 사람이거나
+/// 빈 값만 적힌다. 시험 줄을 걷으면 재시작 없이 다음 임대부터 지금 값이다.
+#[tokio::test]
+async fn a_trial_on_one_agent_never_names_the_wrong_asker_on_either_side() {
+    use harkroom_server::core::switches::{account_scope, reload};
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    // SAFETY: 시험마다 프로세스가 하나이고, 장치 설정을 읽기 전에 적는다.
+    unsafe { std::env::set_var("HARKROOM_SWITCH_TRIAL", "on") };
+    harkroom_server::core::switches::force_all();
+    enable();
+    let pool = PgPool::connect(&url).await.unwrap();
+    let (on, alice, bob) = env(&pool, "pc_trial").await;
+    let other = one(
+        &pool,
+        "insert into account(handle, display_name, kind) values ('pc_trial_off', 'x', 'agent') returning id::text",
+        &[],
+    )
+    .await;
+    exec(
+        &pool,
+        "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
+        &[&on.ch, &other],
+    )
+    .await;
+    exec(
+        &pool,
+        "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+        &[&other, &alice],
+    )
+    .await;
+    let off = Env {
+        pool: pool.clone(),
+        ch: on.ch.clone(),
+        root: on.root.clone(),
+        op: on.op.clone(),
+        agent: other,
+    };
+    let a = Some(alice.clone());
+    let b = Some(bob.clone());
+    let wake_meta = || "{\"kind\":\"wake\",\"wake\":{}}".to_owned();
+    let answered =
+        |who: &str| format!("{{\"ask\":{{\"answeredWith\":\"a\",\"answeredBy\":\"{who}\"}}}}");
+    const SCOPED: &str = "insert into switch_value (key, scope, value) values ($1, $2, 'on')";
+    let scope = account_scope(&on.agent);
+    on.lease_for(&on.root).await;
+    exec(&pool, WAKE, &[&off.agent, &off.root, "mention"]).await;
+    off.lease_for(&off.root).await;
+
+    exec(&pool, SCOPED, &["HARKROOM_PRINCIPAL_WAKE", &scope]).await;
+    reload(&pool).await.unwrap();
+    // 같은 꼴의 예약 — 시험 계정만 새 값이고 켜지 않은 에이전트는 지금 값(빔)이다.
+    let w_on = on.agent_line("wake", wake_meta(), "wake").await;
+    on.stamp(&w_on, &on.root).await;
+    let l = on.lease_for(&w_on).await;
+    assert_eq!(lease(&pool, &l).await.0, a);
+    let w_off = off.agent_line("wake", wake_meta(), "wake").await;
+    off.stamp(&w_off, &off.root).await;
+    let l = off.lease_for(&w_off).await;
+    assert_eq!(lease(&pool, &l).await.0, None);
+
+    // 시험 계정 → 켜지 않은 에이전트 → 시험 계정: 처음 시킨 사람 그대로다.
+    let m1 = call(&on, &w_on, "{}".into(), &off, "mention").await;
+    let l = off.lease_for(&m1).await;
+    assert_eq!(
+        lease(&pool, &l).await,
+        (a.clone(), a.clone(), Some("call".into()))
+    );
+    let m2 = call(&off, &m1, "{}".into(), &on, "mention").await;
+    let l = on.lease_for(&m2).await;
+    assert_eq!(lease(&pool, &l).await.0, a);
+    // 켜지 않은 에이전트의 빈 임대에서 온 부름은 비어 있다 — 옆 칸의 값으로 채우지 않는다.
+    let m3 = call(&off, &w_off, "{}".into(), &on, "mention").await;
+    let l = on.lease_for(&m3).await;
+    assert_eq!(lease(&pool, &l).await.0, None);
+    // 시험 계정이 세운 카드에 다른 이가 답했으면 켜지 않은 에이전트도 비운다. 일 배정의 값도 같다.
+    for (who, want) in [(&alice, a.clone()), (&bob, None)] {
+        let card = call(&on, &w_on, answered(who), &off, "mention").await;
+        let read = harkroom_server::core::assign_principal::principal_of(&pool, &off.agent, &card)
+            .await
+            .unwrap();
+        assert_eq!(read, want);
+        let l = off.lease_for(&card).await;
+        assert_eq!(lease(&pool, &l).await.0, want);
+    }
+    // 켜지 않은 에이전트의 카드 답은 지금 값(답한 이)이고, 거기서 온 부름을 받은 시험 계정이 예약으로 다시 깨면 답한 이로 적히지 않는다.
+    let card = off.agent_line("user", answered(&bob), "ask_answered").await;
+    off.stamp(&card, &off.root).await;
+    let l = off.lease_for(&card).await;
+    assert_eq!(lease(&pool, &l).await.0, b);
+    let m4 = call(&off, &card, "{}".into(), &on, "mention").await;
+    on.lease_for(&m4).await;
+    let w = on.agent_line("wake", wake_meta(), "wake").await;
+    on.stamp(&w, &m4).await;
+    let l = on.lease_for(&w).await;
+    assert_eq!(lease(&pool, &l).await.0, None);
+    // 카드 답 스위치까지 시험하면 두 값이 갈린 그 부름도 비운다.
+    exec(&pool, SCOPED, &["HARKROOM_PRINCIPAL_ASK", &scope]).await;
+    reload(&pool).await.unwrap();
+    let m5 = call(&off, &card, "{}".into(), &on, "mention").await;
+    let l = on.lease_for(&m5).await;
+    assert_eq!(lease(&pool, &l).await.0, None);
+
+    // 시험 줄을 걷으면 다음 임대부터 지금 값이다.
+    exec(
+        &pool,
+        "delete from switch_value where scope = $1",
+        &[&scope],
+    )
+    .await;
+    reload(&pool).await.unwrap();
+    let w = on.agent_line("wake", wake_meta(), "wake").await;
+    on.stamp(&w, &on.root).await;
+    let l = on.lease_for(&w).await;
+    assert_eq!(lease(&pool, &l).await, (None, a, Some("wake".into())));
+}
+
+/// 담당이 쓴 소식 글로 깬 턴 — 깨움 행에 찍힌 내 위임의 글에서 읽는다. 담당의 글에 적힌 값은 쓰지 않는다. 찍힌 것이 없거나, 남이 넘겼거나,
+/// 다른 스레드의 위임이면 비운다.
+#[tokio::test]
+async fn news_of_handed_work_reads_the_delegation_that_woke_me() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    // SAFETY: 시험마다 프로세스가 하나이고, 스위치를 읽기 전에 적는다.
+    unsafe { std::env::set_var("HARKROOM_PRINCIPAL_WAKE", "on") };
+    harkroom_server::core::switches::force_all();
+    enable();
+    let pool = PgPool::connect(&url).await.unwrap();
+    let (env, alice, bob) = env(&pool, "pc_news").await;
+    let helper = one(
+        &pool,
+        "insert into account(handle, display_name, kind) values ('pc_news_helper', 'x', 'agent') returning id::text",
+        &[],
+    )
+    .await;
+    env.lease_for(&env.root).await;
+    let far = thread(&env, &alice).await;
+    const DELEGATION: &str = "insert into team_delegation (message_id, lead_account_id, channel_id, thread_root_id, deadline_at) \
+         values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, now() + interval '1 hour') returning id::text";
+    let post = env.agent_line("user", "{}".into(), "").await;
+    env.stamp(&post, &env.root).await;
+    let mine = one(&pool, DELEGATION, &[&post, &env.agent, &env.ch, &env.root]).await;
+    let others = one(&pool, DELEGATION, &[&post, &helper, &env.ch, &env.root]).await;
+    let away = one(&pool, DELEGATION, &[&post, &env.agent, &env.ch, &far.root]).await;
+    for (stamped, want) in [
+        (Some(&mine), Some(alice.as_str())),
+        (None, None),
+        (Some(&others), None),
+        (Some(&away), None),
+    ] {
+        let news = env.agent_line("user", "{}".into(), "").await;
+        exec(
+            &pool,
+            "update message set author_id = $2::uuid, principal_account_id = $3::uuid, shadow_principal_id = $3::uuid, \
+               shadow_principal_branch = 'call' where id = $1::uuid",
+            &[&news, &helper, &bob],
+        )
+        .await;
+        exec(&pool, WAKE, &[&env.agent, &news, "delegation_update"]).await;
+        if let Some(d) = stamped {
+            exec(
+                &pool,
+                "update wake set delegation_id = $2::uuid where message_id = $1::uuid",
+                &[&news, d],
+            )
+            .await;
+        }
+        carried(&env, &news, want, "followup").await;
+    }
+}

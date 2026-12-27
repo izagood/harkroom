@@ -16,8 +16,8 @@
 //!     PR 감시 줄은 감시를 걸 때 구독에 적어 둔 값에서([`stamp_watch`]·[`stamp_watch_line`]). 남이 쓴 줄로 깬 턴은 비운다.
 //!   - `loop` — 목적 다시 알림 줄로 깬 턴: 그 줄이 가리키는, 같은 스레드의 내 **열린** 작업의 목적 글에서 읽는다.
 //!     그 작업에 시킨 사람이 다르거나 모르는 글·카드 답·턴이 섞였으면 비운다([`work_value`]).
-//!   - `followup` — 넘긴 일의 결말·소식으로 깬 턴(`delegation_done`·`delegation_update`): 원인 글이 내가 쓴 위임 글이므로 그 글에
-//!     적힌 값이다. 같은 스레드에 시킨 사람이 다른 일이 여럿 열려 있어도 보고가 온 그 위임의 값만 읽는다.
+//!   - `followup` — 넘긴 일의 결말·소식으로 깬 턴(`delegation_done`·`delegation_update`): 원인 글이 내가 쓴 위임 글이면 그 글에
+//!     적힌 값이다. 담당이 쓴 소식 글이면 깨움 행에 찍힌 위임이 하나뿐일 때 그 위임 글의 값이다([`news_value`]). 같은 스레드에 시킨 사람이 다른 일이 여럿 열려 있어도 보고가 온 그 위임의 값만 읽는다.
 //!   - `call` — 에이전트가 쓴 글로 깬 턴(위 갈래가 아닐 때): 그 글을 쓴 턴의 값(글에 적힌 값).
 //! - 글에 적힌 값은 계산 표지(`shadow_principal_branch`)가 있으면 그림자 칸 그대로다(비었으면 모름). 표지가 없는 글(이 판 전의 글)만
 //!   그림자 칸, 없으면 지금 칸을 읽는다([`noted_value`]). 목적 글이 사람 글이면 그 사람이다.
@@ -42,6 +42,7 @@ pub const SHADOW_PRIVILEGES: &[(&str, &str)] = &[
     ("account", "SELECT"),
     ("wake", "SELECT"),
     ("work", "SELECT"),
+    ("team_delegation", "SELECT"),
     ("work_event.work_id", "SELECT"),
     ("work_event.kind", "SELECT"),
     ("work_event.payload", "SELECT"),
@@ -155,6 +156,19 @@ fn work_value(work: &str) -> String {
     )
 }
 
+/// 담당이 쓴 소식 글 `b` 로 깬 에이전트 `$1` 의 값 — 그 깨움 행에 찍힌 위임(`wake.delegation_id`)의 위임 글에 적힌 값이다. 같은 스레드에서
+/// 내가 넘긴 위임만 보고, 찍힌 것이 없거나 둘 이상이면 비운다. 소식 글에 적힌 값(담당의 턴)은 쓰지 않는다.
+fn news_value() -> String {
+    format!(
+        "(select {} from message dm where dm.author_id = $1::uuid and dm.deleted_at is null and dm.id = ( \
+            select min(nd.message_id::text)::uuid from wake nw join team_delegation nd on nd.id = nw.delegation_id \
+             where nw.state <> 'canceled' and nw.account_id = $1::uuid and nw.message_id = b.id \
+               and nw.reason = 'delegation_update' and nd.lead_account_id = $1::uuid and nd.thread_root_id = b.root_id \
+            having count(distinct nd.id) = 1))",
+        noted_value("dm")
+    )
+}
+
 /// 에이전트 `$1`·원인 글 `$2` 의 갈래와 새 값. 갈래가 null 이면 지금 값 그대로인 갈래다(`same`).
 ///
 /// 갈래를 고르는 순서는 지금 값을 정하는 문장과 같다: 그림 버튼 → 예약·후속 보고 깨움 → 자동 진행 → 내 카드 → 에이전트 글 → 나머지.
@@ -165,7 +179,7 @@ pub fn shadow_sql() -> &'static str {
 }
 
 fn build_shadow_sql() -> String {
-    let noted = noted_value("b");
+    let (noted, news) = (noted_value("b"), news_value());
     let (stall, looped) = (work_value("b.stall_work"), work_value("b.loop_work"));
     let carries = answer_carries("b.ask", "v.id", "b.owner_id");
     let owner = "(select oc.owner_account_id from agent_config oc where oc.account_id = $1::uuid)";
@@ -174,7 +188,7 @@ fn build_shadow_sql() -> String {
         "select b.branch, \
            (select h.id::text from account h \
              where h.kind = 'human' and h.deleted_at is null and h.disabled_at is null and h.id = v.id and {carries}) as id \
-         from (select m.author_id, m.channel_id, coalesce(m.thread_root_id, m.id) as root_id, \
+         from (select m.id, m.author_id, m.channel_id, coalesce(m.thread_root_id, m.id) as root_id, \
                       m.shadow_principal_id, m.shadow_principal_branch, m.principal_account_id, \
                       m.meta->'ask' as ask, \
                       {owner} as owner_id, \
@@ -201,7 +215,7 @@ fn build_shadow_sql() -> String {
                when 'wake' then {noted} \
                when 'call' then {noted} \
                when 'loop' then {looped} \
-               when 'followup' then (case when b.author_id = $1::uuid then {noted} end) \
+               when 'followup' then (case when b.author_id = $1::uuid then {noted} else {news} end) \
                end) as id) v"
     )
 }
@@ -313,16 +327,48 @@ pub enum Decided {
 pub struct Apply {
     pub ask: bool,
     pub wake: bool,
+    /// 그 값이 시험 범위 줄에서 왔는가 — 측정 줄의 시험 표지에만 쓴다.
+    pub ask_trial: bool,
+    pub wake_trial: bool,
+    /// 두 스위치 가운데 하나라도 어느 에이전트에게 시험 중인가. 그동안은 켜지 않은 에이전트도 다른 이가 답한 남의 카드에서 값을 잇지 않는다.
+    pub trial_open: bool,
 }
 
 impl Apply {
     /// 이 에이전트의 임대에 켜진 것. 시험 범위는 임대를 받는 에이전트 계정이다.
     pub fn for_agent(agent_id: &str) -> Apply {
+        use super::switches::{PRINCIPAL_ASK, PRINCIPAL_WAKE, read_traced, trial_open};
+        let ask = read_traced(&PRINCIPAL_ASK, Some(agent_id));
+        let wake = read_traced(&PRINCIPAL_WAKE, Some(agent_id));
         Apply {
-            ask: super::switches::read_for(&super::switches::PRINCIPAL_ASK, Some(agent_id)) == "on",
-            wake: super::switches::read_for(&super::switches::PRINCIPAL_WAKE, Some(agent_id))
-                == "on",
+            ask: ask.value == "on",
+            wake: wake.value == "on",
+            ask_trial: ask.trial,
+            wake_trial: wake.trial,
+            trial_open: trial_open(&PRINCIPAL_ASK) || trial_open(&PRINCIPAL_WAKE),
         }
+    }
+
+    /// 다른 이가 답한 남의 카드로 깬 턴을 비우는가.
+    fn guards_cards(self) -> bool {
+        self.ask || self.trial_open
+    }
+
+    /// 새 값을 읽어야 하는가 — 켜진 갈래가 있거나 카드를 본다.
+    pub fn reads(self) -> bool {
+        self.any() || self.trial_open
+    }
+
+    /// 이 임대의 값을 정한 스위치가 켜져 있으면 그 값이 시험 범위 줄에서 왔는가. 스위치와 무관한 임대는 `None`.
+    pub fn ruled_by(self, d: &Decision) -> Option<bool> {
+        if self.covers(d.branch) {
+            return Some(if d.branch == "ask" {
+                self.ask_trial
+            } else {
+                self.wake_trial
+            });
+        }
+        (self.ask && (d.other_answered || d.call_differs)).then_some(self.ask_trial)
     }
 
     /// 켜진 갈래가 하나라도 있는가.
@@ -344,9 +390,21 @@ impl Apply {
 pub fn effective(decided: &Decided, apply: Apply, current: Option<&str>) -> Option<String> {
     match decided {
         Decided::Known(d) if apply.covers(d.branch) => d.value.clone(),
-        Decided::Known(d) if apply.ask && (d.other_answered || d.call_differs) => None,
+        Decided::Known(d) if apply.guards_cards() && d.other_answered => None,
+        Decided::Known(d) if apply.ask && d.call_differs => None,
         Decided::Failed if apply.any() => None,
         _ => current.map(str::to_owned),
+    }
+}
+
+/// 스위치가 정한 임대에서 지금 값 `current` 가 임대에 쓴 값 `used` 로 어떻게 바뀌었나(순수) — 측정 줄의 `detail.step` 뒷말.
+pub fn change(current: Option<&str>, used: Option<&str>) -> &'static str {
+    match (current, used) {
+        (None, None) => "empty",
+        (None, Some(_)) => "filled",
+        (Some(_), None) => "emptied",
+        (Some(a), Some(b)) if a == b => "kept",
+        _ => "moved",
     }
 }
 
@@ -658,11 +716,11 @@ mod tests {
         let (ask, wake) = (
             Apply {
                 ask: true,
-                wake: false,
+                ..Apply::default()
             },
             Apply {
-                ask: false,
                 wake: true,
+                ..Apply::default()
             },
         );
         for (computed, now, want) in [
@@ -681,6 +739,57 @@ mod tests {
         }
         let same = Decision::read(Some("press"), None, Some("a"));
         assert!(!same.call_differs);
+    }
+
+    /// 시험이 열려 있는 동안은 켜지 않은 에이전트도 다른 이가 답한 남의 카드에서 값을 잇지 않는다. 그 밖의 임대는 지금 값 그대로다.
+    #[test]
+    fn an_open_trial_only_guards_cards_for_the_others() {
+        let guard = Apply {
+            trial_open: true,
+            ..Apply::default()
+        };
+        let card = Decided::Known(Decision::read(Some("call_other"), None, Some("a")));
+        assert_eq!(effective(&card, guard, Some("a")), None);
+        for b in ["ask", "wake", "loop", "followup", "call"] {
+            let d = Decided::Known(Decision::read(Some(b), Some("b".into()), Some("a")));
+            assert_eq!(effective(&d, guard, Some("a")).as_deref(), Some("a"), "{b}");
+        }
+        assert_eq!(
+            effective(&Decided::Failed, guard, Some("a")).as_deref(),
+            Some("a")
+        );
+        assert!(guard.reads() && !guard.any() && !Apply::default().reads());
+    }
+
+    /// 시험 표지는 그 임대의 값을 정한 스위치에서만 온다.
+    #[test]
+    fn the_trial_mark_follows_the_switch_that_ruled_the_lease() {
+        let ask = Apply {
+            ask: true,
+            ask_trial: true,
+            wake: true,
+            ..Apply::default()
+        };
+        let read =
+            |b: &str, v: Option<&str>| Decision::read(Some(b), v.map(str::to_owned), Some("a"));
+        assert_eq!(ask.ruled_by(&read("ask", None)), Some(true));
+        assert_eq!(ask.ruled_by(&read("call_other", None)), Some(true));
+        assert_eq!(ask.ruled_by(&read("call", Some("b"))), Some(true));
+        assert_eq!(ask.ruled_by(&read("call", Some("a"))), None);
+        assert_eq!(ask.ruled_by(&read("press", None)), None);
+        for b in ["wake", "loop", "followup"] {
+            assert_eq!(ask.ruled_by(&read(b, None)), Some(false), "{b}");
+        }
+        assert_eq!(Apply::default().ruled_by(&read("ask", None)), None);
+        for (now, used, want) in [
+            (None, None, "empty"),
+            (None, Some("a"), "filled"),
+            (Some("a"), None, "emptied"),
+            (Some("a"), Some("a"), "kept"),
+            (Some("a"), Some("b"), "moved"),
+        ] {
+            assert_eq!(change(now, used), want);
+        }
     }
 
     #[test]
@@ -716,7 +825,7 @@ mod tests {
             read.contains("h.kind = 'human' and h.deleted_at is null and h.disabled_at is null")
         );
         // 닫힌 깨움은 세지 않는다.
-        assert_eq!(read.matches("state <> 'canceled'").count(), 2);
+        assert_eq!(read.matches("state <> 'canceled'").count(), 3);
         // 옮겨 적기는 살아 있는 임대에서만, 계산한 임대에서만.
         assert!(POST_VALUE_SQL.contains("l.ended_at is null"));
         assert!(POST_VALUE_SQL.contains("l.shadow_principal_branch is not null"));
@@ -726,11 +835,11 @@ mod tests {
     #[test]
     fn a_computed_empty_value_never_falls_back_to_the_current_column() {
         let read = shadow_sql();
-        for t in ["b", "os", "rm", "sl", "m"] {
+        for t in ["b", "os", "rm", "sl", "m", "dm"] {
             assert!(read.contains(&noted_value(t)), "{t}");
         }
         let mut rest = read.to_owned();
-        for t in ["b", "os", "rm", "sl", "m"] {
+        for t in ["b", "os", "rm", "sl", "m", "dm"] {
             rest = rest.replace(&noted_value(t), "");
         }
         assert!(!rest.contains("coalesce(b.shadow") && !rest.contains("coalesce(os.shadow"));

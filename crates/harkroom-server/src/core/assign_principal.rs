@@ -62,7 +62,7 @@ pub async fn principals(
         Option<String>,
     );
     let apply = Apply::for_agent(agent);
-    let carried = ready() && apply.any();
+    let carried = ready() && apply.reads();
     let read = async |carried: bool| {
         sqlx::query_as::<_, Row>(principal_sql(carried))
             .bind(agent)
