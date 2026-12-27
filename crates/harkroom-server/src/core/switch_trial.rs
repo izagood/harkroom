@@ -718,8 +718,7 @@ const PRINCIPAL_ASK_SCRIPT: &str = "Before opening: the server log has no `princ
 1) In a new test thread, have the person call the test agent and ask it for a question card addressed to that person, then press one of the choices - \
 the turn that wakes must keep the person. 2) Have the test agent open a second card in the same thread and have the same person close it without choosing \
 - the turn that wakes must carry the person. (Answering with a post does not count: the post itself wakes the agent, not the card.) \
-3) By eye, when a second person who does not own the test agent is available: have that person answer a third card - the lease of that turn must name nobody. \
-While the trial is open, a turn of any agent woken by another agent's card that someone else answered names nobody either.";
+3) By eye, when a second person who does not own the test agent is available: have that person answer a third card - the lease of that turn must name nobody.";
 
 /// `HARKROOM_PRINCIPAL_WAKE=on` 의 통과 조건 — 시험 계정이 ① 제 예약 줄로 깬 턴(`wake_filled`)과 ② 목적 다시 알림으로 깬 턴
 /// (`loop_filled`)의 임대에 예전에는 비던 시킨 사람이 적히고 ③ 넘긴 일의 결말로 깬 턴에 같은 사람이 남는다(`followup_kept`).

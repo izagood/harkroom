@@ -1218,7 +1218,7 @@ async fn a_trial_on_one_agent_never_names_the_wrong_asker_on_either_side() {
     let m3 = call(&off, &w_off, "{}".into(), &on, "mention").await;
     let l = on.lease_for(&m3).await;
     assert_eq!(lease(&pool, &l).await.0, None);
-    // 시험 계정이 세운 카드에 다른 이가 답했으면 켜지 않은 에이전트도 비운다. 일 배정의 값도 같다.
+    // 시험 계정이 세운 카드에 다른 이가 답했으면 켜지 않은 에이전트도 비운다(시험과 상관없는 규칙). 일 배정의 값도 같다.
     for (who, want) in [(&alice, a.clone()), (&bob, None)] {
         let card = call(&on, &w_on, answered(who), &off, "mention").await;
         let read = harkroom_server::core::assign_principal::principal_of(&pool, &off.agent, &card)
@@ -1260,8 +1260,22 @@ async fn a_trial_on_one_agent_never_names_the_wrong_asker_on_either_side() {
     assert_eq!(lease(&pool, &l).await, (None, a, Some("wake".into())));
 }
 
-/// 담당이 쓴 소식 글로 깬 턴 — 깨움 행에 찍힌 내 위임의 글에서 읽는다. 담당의 글에 적힌 값은 쓰지 않는다. 찍힌 것이 없거나, 남이 넘겼거나,
-/// 다른 스레드의 위임이면 비운다.
+/// 글을 `author` 가 `asker` 의 일로 쓴 것으로 바꾼다. `asker` 가 없으면 계산했는데 모름이다.
+async fn said_by(pool: &PgPool, message: &str, author: &str, asker: Option<&str>) {
+    sqlx::query(
+        "update message set author_id = $2::uuid, principal_account_id = $3::uuid, shadow_principal_id = $3::uuid, \
+           shadow_principal_branch = 'call' where id = $1::uuid",
+    )
+    .bind(message)
+    .bind(author)
+    .bind(asker)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// 담당이 쓴 소식 글로 깬 턴 — 깨움 행에 찍힌 내 위임의 글과 담당의 글에 적힌 사람이 같을 때만 잇는다. 다른 사람이거나, 담당의 글이
+/// 모름이거나, 찍힌 것이 없거나, 남이 넘겼거나, 다른 스레드의 위임이면 비운다.
 #[tokio::test]
 async fn news_of_handed_work_reads_the_delegation_that_woke_me() {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
@@ -1289,20 +1303,17 @@ async fn news_of_handed_work_reads_the_delegation_that_woke_me() {
     let mine = one(&pool, DELEGATION, &[&post, &env.agent, &env.ch, &env.root]).await;
     let others = one(&pool, DELEGATION, &[&post, &helper, &env.ch, &env.root]).await;
     let away = one(&pool, DELEGATION, &[&post, &env.agent, &env.ch, &far.root]).await;
-    for (stamped, want) in [
-        (Some(&mine), Some(alice.as_str())),
-        (None, None),
-        (Some(&others), None),
-        (Some(&away), None),
+    let a = Some(alice.as_str());
+    for (stamped, said, want) in [
+        (Some(&mine), a, a),
+        (Some(&mine), Some(bob.as_str()), None),
+        (Some(&mine), None, None),
+        (None, a, None),
+        (Some(&others), a, None),
+        (Some(&away), a, None),
     ] {
         let news = env.agent_line("user", "{}".into(), "").await;
-        exec(
-            &pool,
-            "update message set author_id = $2::uuid, principal_account_id = $3::uuid, shadow_principal_id = $3::uuid, \
-               shadow_principal_branch = 'call' where id = $1::uuid",
-            &[&news, &helper, &bob],
-        )
-        .await;
+        said_by(&pool, &news, &helper, said).await;
         exec(&pool, WAKE, &[&env.agent, &news, "delegation_update"]).await;
         if let Some(d) = stamped {
             exec(
@@ -1312,6 +1323,60 @@ async fn news_of_handed_work_reads_the_delegation_that_woke_me() {
             )
             .await;
         }
+        carried(&env, &news, want, "followup").await;
+    }
+
+    // 담당의 글 하나가 두 위임(alice 의 일·bob 의 일)의 소식이다 — 깨움 행은 하나로 합쳐져 나중 위임만 찍힌다. 글을 쓴 턴의 사람과
+    // 찍힌 위임의 사람이 같을 때만 잇고, 어느 쪽이 나중이든 다른 사람의 이름은 적히지 않는다.
+    harkroom_server::core::delegation_thread::enable();
+    let by_bob = human_line(&env, &bob).await;
+    env.lease_for(&by_bob).await;
+    let bobs_post = env.agent_line("user", "{}".into(), "").await;
+    env.stamp(&bobs_post, &by_bob).await;
+    let bobs = one(
+        &pool,
+        DELEGATION,
+        &[&bobs_post, &env.agent, &env.ch, &env.root],
+    )
+    .await;
+    for d in [&mine, &bobs] {
+        exec(
+            &pool,
+            "insert into team_delegation_item(delegation_id, delegate_account_id) values ($1::uuid, $2::uuid)",
+            &[d, &helper],
+        )
+        .await;
+    }
+    const PENDING: &str = "update team_delegation_item set update_pending_message_id = $2::uuid, \
+         update_pending_at = now() - $3::interval where delegation_id = $1::uuid";
+    let b = Some(bob.as_str());
+    for (first, last, said, want) in [
+        (&mine, &bobs, a, None),
+        (&bobs, &mine, a, a),
+        (&mine, &bobs, b, b),
+        (&bobs, &mine, b, None),
+    ] {
+        let news = env.agent_line("user", "{}".into(), "").await;
+        said_by(&pool, &news, &helper, said).await;
+        exec(&pool, PENDING, &[first, &news, "3 minutes"]).await;
+        exec(&pool, PENDING, &[last, &news, "2 minutes"]).await;
+        let mut tx = pool.begin().await.unwrap();
+        let mut out = harkroom_server::core::wake_preempt::Preempted::default();
+        harkroom_server::loops::delegation_deadline::flush_updates_with(&mut tx, &mut out, |_| {
+            (false, false)
+        })
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let stamped: Vec<Option<String>> = sqlx::query_scalar(
+            "select delegation_id::text from wake where message_id = $1::uuid and account_id = $2::uuid and state <> 'canceled'",
+        )
+        .bind(&news)
+        .bind(&env.agent)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stamped, vec![Some(last.clone())]);
         carried(&env, &news, want, "followup").await;
     }
 }

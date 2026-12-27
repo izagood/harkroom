@@ -169,7 +169,7 @@ pub fn rate_key(parts: &axum::http::request::Parts, tp: &TrustProxy) -> String {
     parts
         .extensions
         .get::<crate::direct::DirectPeer>()
-        .map(|p| format!("device:{}", p.operator_id))
+        .map(|p| p.device.rate_key())
         .unwrap_or_default()
 }
 

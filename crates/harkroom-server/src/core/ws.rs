@@ -315,6 +315,10 @@ async fn run(core: Arc<Core>, socket: WebSocket, origin: Option<String>, ticket:
     let Some(claim) = ticket.as_deref().and_then(|t| core.tickets.consume(t)) else {
         return close(socket, 4401, "unauthorized").await;
     };
+    // 폰의 직접 연결은 자기 세션의 티켓만 쓴다. 4401 이 아니다 — 앱이 로그아웃으로 읽지 않게.
+    if !crate::direct::carries(&claim.credential_hash) {
+        return close(socket, 4403, "direct_session_mismatch").await;
+    }
     let account = claim.account_id.clone();
     let id = next_id();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Out>();

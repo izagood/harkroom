@@ -1,7 +1,8 @@
 //! 시킨 사람(principal) 잇기 — 임대와 에이전트 글에 새 값을 옆 칸에 적고(마이그레이션 265·276), 스위치가 켜진 갈래는 임대의 값으로 쓴다.
 //!
 //! - 새 값은 임대를 넣기 **앞**에 한 번만 계산한다([`decide`]). 옆 칸에 적는 값과 스위치가 켜졌을 때 임대에 쓰는 값이 같은 계산이다
-//!   ([`effective`]). 스위치가 꺼져 있으면 임대의 값은 골든 `turn_lease_cause` 가 정한 지금 값 그대로다.
+//!   ([`effective`]). 스위치가 꺼져 있으면 임대의 값은 임대 원인 문장([`super::wake_cause::lease_cause`])이 정한 지금 값 그대로다.
+//!   다른 이가 답한 남의 카드로 깬 턴은 그 문장이 스위치와 상관없이 비운다.
 //! - 스위치는 둘이다: [`PRINCIPAL_ASK`](super::switches::PRINCIPAL_ASK) 는 `ask`, [`PRINCIPAL_WAKE`](super::switches::PRINCIPAL_WAKE)
 //!   는 `wake`·`loop`·`followup` 갈래만 바꾼다. 나머지 갈래는 켜도 지금 값이다(다른 이가 답한 남의 카드로 깬 `call` 만 `ask` 스위치로 비운다).
 //! - 켜져 있는데 계산이 실패하면 값을 비운다(모름) — 지금 값으로 떨어지지 않는다.
@@ -17,7 +18,7 @@
 //!   - `loop` — 목적 다시 알림 줄로 깬 턴: 그 줄이 가리키는, 같은 스레드의 내 **열린** 작업의 목적 글에서 읽는다.
 //!     그 작업에 시킨 사람이 다르거나 모르는 글·카드 답·턴이 섞였으면 비운다([`work_value`]).
 //!   - `followup` — 넘긴 일의 결말·소식으로 깬 턴(`delegation_done`·`delegation_update`): 원인 글이 내가 쓴 위임 글이면 그 글에
-//!     적힌 값이다. 담당이 쓴 소식 글이면 깨움 행에 찍힌 위임이 하나뿐일 때 그 위임 글의 값이다([`news_value`]). 같은 스레드에 시킨 사람이 다른 일이 여럿 열려 있어도 보고가 온 그 위임의 값만 읽는다.
+//!     적힌 값이다. 담당이 쓴 소식 글이면 깨움 행에 찍힌 위임 글의 값과 담당 글의 값이 같을 때만 그 값이다([`news_value`]). 같은 스레드에 시킨 사람이 다른 일이 여럿 열려 있어도 보고가 온 그 위임의 값만 읽는다.
 //!   - `call` — 에이전트가 쓴 글로 깬 턴(위 갈래가 아닐 때): 그 글을 쓴 턴의 값(글에 적힌 값).
 //! - 글에 적힌 값은 계산 표지(`shadow_principal_branch`)가 있으면 그림자 칸 그대로다(비었으면 모름). 표지가 없는 글(이 판 전의 글)만
 //!   그림자 칸, 없으면 지금 칸을 읽는다([`noted_value`]). 목적 글이 사람 글이면 그 사람이다.
@@ -102,7 +103,7 @@ fn source_value(m: &str, a: &str) -> String {
 /// 카드(`ask` = 그 글의 `meta.ask`)의 답이 시킨 사람 `value` 를 그대로 잇게 하는가 — 답이 없거나, 답한 이가 그 사람이거나 에이전트의
 /// 소유자 `owner` 일 때만이다. 글로 답해 닫힌 카드(`replied`)는 닫은 이가 답한 이고, 그 뒤 새 카드로 대체됐으면 `repliedBy` 다.
 /// 누가 답했는지 모르면 잇지 않는다([`reply_unknown`] 포함).
-fn answer_carries(ask: &str, value: &str, owner: &str) -> String {
+pub(super) fn answer_carries(ask: &str, value: &str, owner: &str) -> String {
     format!(
         "(case when {} then false \
                when {ask}->>'answeredWith' is null and {ask}->>'answeredBy' is null \
@@ -157,15 +158,18 @@ fn work_value(work: &str) -> String {
 }
 
 /// 담당이 쓴 소식 글 `b` 로 깬 에이전트 `$1` 의 값 — 그 깨움 행에 찍힌 위임(`wake.delegation_id`)의 위임 글에 적힌 값이다. 같은 스레드에서
-/// 내가 넘긴 위임만 보고, 찍힌 것이 없거나 둘 이상이면 비운다. 소식 글에 적힌 값(담당의 턴)은 쓰지 않는다.
+/// 내가 넘긴 위임만 보고, 찍힌 것이 없거나 둘 이상이면 비운다.
+/// 소식 글에 적힌 값(담당의 턴)과 견줘 다르거나 한쪽이라도 모르면 비운다 — 담당이 다른 사람의 일로 쓴 글도 이 위임의 소식이 된다.
 fn news_value() -> String {
     format!(
-        "(select {} from message dm where dm.author_id = $1::uuid and dm.deleted_at is null and dm.id = ( \
+        "(select {} from message dm where dm.author_id = $1::uuid and dm.deleted_at is null and {} = {} and dm.id = ( \
             select min(nd.message_id::text)::uuid from wake nw join team_delegation nd on nd.id = nw.delegation_id \
              where nw.state <> 'canceled' and nw.account_id = $1::uuid and nw.message_id = b.id \
                and nw.reason = 'delegation_update' and nd.lead_account_id = $1::uuid and nd.thread_root_id = b.root_id \
             having count(distinct nd.id) = 1))",
-        noted_value("dm")
+        noted_value("dm"),
+        noted_value("dm"),
+        noted_value("b")
     )
 }
 
@@ -330,14 +334,12 @@ pub struct Apply {
     /// 그 값이 시험 범위 줄에서 왔는가 — 측정 줄의 시험 표지에만 쓴다.
     pub ask_trial: bool,
     pub wake_trial: bool,
-    /// 두 스위치 가운데 하나라도 어느 에이전트에게 시험 중인가. 그동안은 켜지 않은 에이전트도 다른 이가 답한 남의 카드에서 값을 잇지 않는다.
-    pub trial_open: bool,
 }
 
 impl Apply {
     /// 이 에이전트의 임대에 켜진 것. 시험 범위는 임대를 받는 에이전트 계정이다.
     pub fn for_agent(agent_id: &str) -> Apply {
-        use super::switches::{PRINCIPAL_ASK, PRINCIPAL_WAKE, read_traced, trial_open};
+        use super::switches::{PRINCIPAL_ASK, PRINCIPAL_WAKE, read_traced};
         let ask = read_traced(&PRINCIPAL_ASK, Some(agent_id));
         let wake = read_traced(&PRINCIPAL_WAKE, Some(agent_id));
         Apply {
@@ -345,18 +347,7 @@ impl Apply {
             wake: wake.value == "on",
             ask_trial: ask.trial,
             wake_trial: wake.trial,
-            trial_open: trial_open(&PRINCIPAL_ASK) || trial_open(&PRINCIPAL_WAKE),
         }
-    }
-
-    /// 다른 이가 답한 남의 카드로 깬 턴을 비우는가.
-    fn guards_cards(self) -> bool {
-        self.ask || self.trial_open
-    }
-
-    /// 새 값을 읽어야 하는가 — 켜진 갈래가 있거나 카드를 본다.
-    pub fn reads(self) -> bool {
-        self.any() || self.trial_open
     }
 
     /// 이 임대의 값을 정한 스위치가 켜져 있으면 그 값이 시험 범위 줄에서 왔는가. 스위치와 무관한 임대는 `None`.
@@ -390,8 +381,7 @@ impl Apply {
 pub fn effective(decided: &Decided, apply: Apply, current: Option<&str>) -> Option<String> {
     match decided {
         Decided::Known(d) if apply.covers(d.branch) => d.value.clone(),
-        Decided::Known(d) if apply.guards_cards() && d.other_answered => None,
-        Decided::Known(d) if apply.ask && d.call_differs => None,
+        Decided::Known(d) if apply.ask && (d.other_answered || d.call_differs) => None,
         Decided::Failed if apply.any() => None,
         _ => current.map(str::to_owned),
     }
@@ -739,26 +729,6 @@ mod tests {
         }
         let same = Decision::read(Some("press"), None, Some("a"));
         assert!(!same.call_differs);
-    }
-
-    /// 시험이 열려 있는 동안은 켜지 않은 에이전트도 다른 이가 답한 남의 카드에서 값을 잇지 않는다. 그 밖의 임대는 지금 값 그대로다.
-    #[test]
-    fn an_open_trial_only_guards_cards_for_the_others() {
-        let guard = Apply {
-            trial_open: true,
-            ..Apply::default()
-        };
-        let card = Decided::Known(Decision::read(Some("call_other"), None, Some("a")));
-        assert_eq!(effective(&card, guard, Some("a")), None);
-        for b in ["ask", "wake", "loop", "followup", "call"] {
-            let d = Decided::Known(Decision::read(Some(b), Some("b".into()), Some("a")));
-            assert_eq!(effective(&d, guard, Some("a")).as_deref(), Some("a"), "{b}");
-        }
-        assert_eq!(
-            effective(&Decided::Failed, guard, Some("a")).as_deref(),
-            Some("a")
-        );
-        assert!(guard.reads() && !guard.any() && !Apply::default().reads());
     }
 
     /// 시험 표지는 그 임대의 값을 정한 스위치에서만 온다.

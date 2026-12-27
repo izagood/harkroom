@@ -1,7 +1,7 @@
 //! 일 배정(`inbox.poll` 의 에이전트 줄)에 싣는 두 칸 — 이 부름을 시킨 사람과, 이 스레드가 소유자 아닌 사람에게 불린 적이 있는가.
 //! 여기서는 실어 나르기만 한다 — 이 값으로 판정하는 곳은 [`super::owner_memory`](기본 꺼짐) 하나다.
 //!
-//! - [`PRINCIPAL_FIELD`]: 임대를 발급할 때와 **같은 계산**([`principals`])으로 읽는다: 지금 값(골든 `turn_lease_cause`)이고, 시킨 사람
+//! - [`PRINCIPAL_FIELD`]: 임대를 발급할 때와 **같은 계산**([`principals`])으로 읽는다: 지금 값([`super::wake_cause::lease_cause`])이고, 시킨 사람
 //!   잇기 스위치가 켜진 갈래는 새 값이다. 정하지 못하면 `null` 이고 「모름」이라는 뜻이다 — 소유자로 읽지 않는다.
 //! - [`OTHERS_FIELD`]: 이 에이전트가 이 스레드에서 소유자가 아닌 사람의 부름으로 턴을 돈 적이 있는가. 시킨 사람을 적어 둔 임대로
 //!   정하고, 적혀 있지 않은 턴이 하나라도 있으면(시킨 사람이 빈 임대, 또는 첫 임대보다 앞선 이 에이전트의 글) 스레드에 소유자가
@@ -19,12 +19,9 @@ pub const OTHERS_FIELD: &str = "threadCalledByOthers";
 /// 글마다 지금 값. `$1` 에이전트 · `$2` 글 id 들. 시각 하한은 두지 않는다 — 오래된 부름도 시킨 사람은 같다.
 /// `carried` 면 시킨 사람 잇기의 갈래와 새 값(`principal_shadow::shadow_sql`)도 같이 읽는다.
 fn build_principal_sql(carried: bool) -> String {
-    let cause = super::wake_cause::swap(
-        super::channels::frag("turn_lease_cause"),
-        super::wake_cause::LEASE_CAUSE_SWAPS,
-    )
-    .replace("$2::uuid", "x.id")
-    .replace("$3::timestamptz", "'-infinity'::timestamptz");
+    let cause = super::wake_cause::lease_cause(super::channels::frag("turn_lease_cause"))
+        .replace("$2::uuid", "x.id")
+        .replace("$3::timestamptz", "'-infinity'::timestamptz");
     let (cols, join) = if carried {
         let shadow = super::principal_shadow::shadow_sql().replace("$2::uuid", "x.id");
         (
@@ -62,7 +59,7 @@ pub async fn principals(
         Option<String>,
     );
     let apply = Apply::for_agent(agent);
-    let carried = ready() && apply.reads();
+    let carried = ready() && apply.any();
     let read = async |carried: bool| {
         sqlx::query_as::<_, Row>(principal_sql(carried))
             .bind(agent)

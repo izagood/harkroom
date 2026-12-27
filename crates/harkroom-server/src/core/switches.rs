@@ -323,7 +323,7 @@ pub const LIGHT_WORK: Switch = Switch {
 };
 
 /// 시킨 사람 잇기(카드 답) — `on` 이면 내가 세운 카드의 답으로 깬 턴의 임대에, 답한 사람이 아니라 **카드를 세운 턴을 시킨 사람**을
-/// 적는다(`principal_shadow::effective`). 답한 이가 그 사람도 소유자도 아니거나 그 값을 모르면 비운다. 남이 세운 카드로 깬 턴도 답한 이가 그러면 비운다. 카드의 승인·선택을 누가 했는지는 카드의 답 칸이 그대로 말한다.
+/// 적는다(`principal_shadow::effective`). 답한 이가 그 사람도 소유자도 아니거나 그 값을 모르면 비운다. 남이 세운 카드로 깬 턴은 이 스위치와 상관없이 답한 이가 그러면 비운다(`wake_cause::lease_cause`). 카드의 승인·선택을 누가 했는지는 카드의 답 칸이 그대로 말한다.
 /// 임대의 시킨 사람은 부름·위임장 판정의 근거라 등급은 카드다. 쓰기 역할에 `principal_shadow::SHADOW_PRIVILEGES` 가 없으면 켜도
 /// 지금 값 그대로다. 끄면 다음 임대부터 원복된다. 주체는 임대를 받는 에이전트다.
 pub const PRINCIPAL_ASK: Switch = Switch {
@@ -683,17 +683,6 @@ pub fn read_traced(sw: &Switch, account_id: Option<&str>) -> Traced {
             trial: false,
         },
     }
-}
-
-/// 그 스위치가 지금 어느 계정에게든 시험 중인가(사본의 시험 범위 줄). 장치가 꺼져 있으면 거짓이다.
-pub fn trial_open(sw: &Switch) -> bool {
-    super::switch_trial::device().on
-        && copy()
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .scoped
-            .keys()
-            .any(|(k, _)| *k == sw.key)
 }
 
 /// [`read_traced`] 의 값만. 시험 범위 줄은 시험이 열린 동안만 있으므로, 시험이 없으면 어느 계정에게나 [`read`] 와 같은 답이다.
