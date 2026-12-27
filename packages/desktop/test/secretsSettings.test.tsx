@@ -708,7 +708,8 @@ describe('거르기와 찾기', () => {
   const landed = async (name: string) => {
     await waitFor(() => expect(screen.getByTestId(`secret-${name}`).getAttribute('data-flash')).toBe('true'));
     expect(screen.queryByTestId('secret-create')).toBeNull();
-    expect(screen.getByTestId(`secret-${name}`).contains(document.activeElement)).toBe(true);
+    // 강조는 렌더에서, 포커스는 그 뒤의 effect 에서 옮겨진다 — 강조가 보인 순간에는 아직 아닐 수 있다.
+    await waitFor(() => expect(screen.getByTestId(`secret-${name}`).contains(document.activeElement)).toBe(true));
   };
 
   it('비밀을 넣으면 접힌 줄·찾기·거르기를 풀고 새 줄을 보여 준다', async () => {
