@@ -73,7 +73,7 @@ class _FakeApp extends AppState {
   @override
   Future<bool> bundleDecideSupported() async => decide;
   @override
-  DecideCheck? decideCheckFor(String agentId, String channelId) {
+  DecideCheck? decideCheckFor(String agentId, String channelId, {String? requestId}) {
     checkedChannels.add(channelId);
     return check;
   }

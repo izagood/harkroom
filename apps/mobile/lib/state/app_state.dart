@@ -3007,7 +3007,7 @@ class AppState extends ChangeNotifier {
     if (hit != null) return hit;
     final load = _decideLoads[key];
     // 카드 하나를 두고 물은 것은 [다시 시도]로만 다시 묻는다 — 그릴 때마다 묻지 않는다.
-    if (_api != null && (load == null || (load == DecideLoad.failed && requestId == null))) {
+    if (_api != null && (load == null || (requestId == null && load != DecideLoad.loading))) {
       unawaited(recheckDecide(agentId, channelId, requestId: requestId));
     }
     return null;
@@ -3046,7 +3046,8 @@ class AppState extends ChangeNotifier {
     } else {
       decideChecks[key] = got;
     }
-    notifyListeners();
+    // 끝난 카드는 실패해도 다시 그리지 않는다 — 그리면 또 묻는다.
+    if (got != null || requestId != null) notifyListeners();
     return got;
   }
 
