@@ -3187,6 +3187,18 @@ impl World {
         (r.status().as_u16(), detail)
     }
 
+    /// 임대 `lease` 의 거절에 A 가 준, 이 PR·이 head 의 1회 승인.
+    async fn approve_once(&self, root: &str, lease: &str) {
+        self.run(
+            "with d as (insert into merge_denial(agent_id, scope, pr_number, head_sha, channel_id, thread_root_id, lease_id, expires_at, reason) \
+               values ($1::uuid, 'repo:o/r', 7, $2, $3::uuid, $4::uuid, $6::uuid, now() + interval '1 hour', 'no_mandate_line') returning *) \
+             insert into merge_approval(denial_id, agent_id, scope, pr_number, head_sha, channel_id, thread_root_id, approved_by, expires_at) \
+             select d.id, d.agent_id, d.scope, d.pr_number, d.head_sha, d.channel_id, d.thread_root_id, $5::uuid, d.expires_at from d",
+            &[&self.bot.id, HEAD, &self.ch, root, &self.a.0.id, lease],
+        )
+        .await;
+    }
+
     /// `head` 의 위임장에 에이전트를 적지 않은 머지 줄을 넣는다.
     async fn open_line(&self, head: &str, limits: &str, via: &str) -> String {
         sqlx::query_scalar(
@@ -3358,12 +3370,7 @@ async fn an_automation_turn_merges_only_with_a_one_time_approval() {
     assert_eq!(d["work"]["automation"], true);
 
     // 1회 승인은 이 판정보다 먼저 본다 — 승인 소모(쓰기 풀)는 이 시험 길에 없어 답이 비는 것으로 그 길에 들어섰음을 안다.
-    x.run(
-        "insert into merge_approval(agent_id, scope, pr_number, head_sha, channel_id, thread_root_id, approved_by, expires_at) \
-         values ($1::uuid, 'repo:o/r', 7, $2, $3::uuid, $4::uuid, $5::uuid, now() + interval '1 hour')",
-        &[&x.bot.id, HEAD, &x.ch, &post, &x.a.0.id],
-    )
-    .await;
+    x.approve_once(&post, &l).await;
     let o = |head: &str| json!({ "leaseId": l, "token": "aw-lease-token", "repo": "o/r", "number": 7, "headSha": head });
     let decide = harkroom_server::core::merge_checks::decide_with_all_pools;
     let r = decide(&x.pool, &x.bot.id, &x.operator, &o(HEAD))
@@ -3507,12 +3514,7 @@ async fn answering_a_card_below_an_automation_does_not_open_merges() {
         (403, Some("no_work")),
         "{d}"
     );
-    x.run(
-        "insert into merge_approval(agent_id, scope, pr_number, head_sha, channel_id, thread_root_id, approved_by, expires_at) \
-         values ($1::uuid, 'repo:o/r', 7, $2, $3::uuid, $4::uuid, $5::uuid, now() + interval '1 hour')",
-        &[&x.bot.id, HEAD, &x.ch, &post, &x.a.0.id],
-    )
-    .await;
+    x.approve_once(&post, &l).await;
     // 승인 소모(쓰기 풀)는 이 시험 길에 없다 — 답이 비면 1회 승인 길에 들어선 것이다.
     for (head, once) in [(HEAD.to_owned(), true), ("b".repeat(40), false)] {
         let o = json!({ "leaseId": l, "token": "aw-lease-token", "repo": "o/r", "number": 7, "headSha": head });

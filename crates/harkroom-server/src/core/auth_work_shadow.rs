@@ -607,7 +607,7 @@ mod tests {
 
     #[test]
     fn the_floor_names_a_real_migration() {
-        let name = FLOOR_SQL.split('\'').nth(1).unwrap();
+        let name = FLOOR_SQL.split('\'').find(|s| s.ends_with(".sql")).unwrap();
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
         assert!(dir.join(name).is_file(), "{name}");
     }
