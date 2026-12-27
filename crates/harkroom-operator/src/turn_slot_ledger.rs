@@ -163,6 +163,14 @@ impl Ledger {
         }
     }
 
+    /// 살아 있는 다른 오퍼레이터의 줄 — 읽기만 한다(잠그지 않는다. 쓰기가 rename 이라 반쯤 쓴 파일은 보이지 않는다).
+    pub fn others(&self) -> Vec<Row> {
+        read_rows(&self.path)
+            .into_iter()
+            .filter(|r| r.pid != self.pid && (self.alive)(r.pid))
+            .collect()
+    }
+
     /// 잠그고 → 죽은 pid 줄을 치우고 → 남의 줄을 `f` 에 보인다. `f` 가 돌려준 내 줄을 써 넣는다(`None` 이면 내 줄을 지운다).
     /// 잠금·읽기·쓰기 어느 하나라도 실패하면 `Err` — 부르는 쪽이 옛 판정으로 간다.
     pub fn update<T>(&self, f: impl FnOnce(&Others) -> (Option<Row>, T)) -> io::Result<T> {
@@ -251,6 +259,8 @@ mod tests {
         );
         assert_eq!(rows[0].limit, Some(7));
         assert_eq!(rows[0].cap.mem_available, Some(42));
+        // 읽기만 하는 길도 내 줄과 죽은 줄을 뺀다.
+        assert_eq!(a.others(), [row(200, 3)]);
         // 내 줄을 지우면 남의 줄만 남는다.
         a.update(|_| (None, ())).unwrap();
         assert_eq!(read_rows(&path), [row(200, 3)]);

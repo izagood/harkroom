@@ -82,7 +82,7 @@ describe('키 한 칸 넣기(K1)', () => {
     expect(input.type).toBe('password');
     expect(input.autocomplete).toBe('off');
     // 넣으면 설 줄 번호를 미리 말한다(지금 3줄 → 4번).
-    expect(screen.getByTestId('exec-key-preview').textContent).toContain('실행 줄 4번(끝)');
+    expect(screen.getByTestId('exec-key-preview').textContent).toContain('연결 목록의 4번(맨 끝)');
     fireEvent.change(input, { target: { value: `  ${KEY}\n` } });
     expect(screen.getByTestId('exec-key-masked').textContent).toContain('•••• a1f3');
     fireEvent.click(screen.getByText('넣기'));
@@ -100,7 +100,7 @@ describe('키 한 칸 넣기(K1)', () => {
     fireEvent.change(screen.getByLabelText('키'), { target: { value: KEY } });
     fireEvent.click(screen.getByText('넣기'));
     const alert = await screen.findByTestId('exec-key-failed');
-    expect(alert.textContent).toBe('넣지 못했다 — 아무것도 바뀌지 않았다 (이 에이전트의 키 줄이 이미 상한이다) — 키를 다시 붙여 넣는다');
+    expect(alert.textContent).toBe('넣지 못했다 — 아무것도 바뀌지 않았다 (이 에이전트에 넣을 수 있는 키가 꽉 찼다) — 키를 다시 붙여 넣는다');
     expect((screen.getByLabelText('키') as HTMLInputElement).value).toBe('');
     expect(document.body.innerHTML).not.toContain(KEY);
     expect(api.enterAgentExecKey).toHaveBeenCalledTimes(1);
@@ -233,7 +233,7 @@ describe('키 바꾸기(K5)', () => {
     expect(screen.queryByTestId(`exec-key-replace-open-${LOCAL.id}`)).toBeNull();
     fireEvent.click(screen.getByTestId('exec-key-replace-open-k1'));
     const form = screen.getByTestId('exec-key-replace-k1');
-    expect(form.textContent).toContain('실행 줄 2번');
+    expect(form.textContent).toContain('2번 연결');
     fireEvent.change(screen.getByLabelText('새 키'), { target: { value: KEY } });
     fireEvent.click(screen.getByText('바꾸기'));
     await waitFor(() => expect(api.replaceAgentExecKey).toHaveBeenCalledWith('a1', 'k1', KEY));
@@ -268,8 +268,8 @@ describe('키 줄 빼기 확인(K6)', () => {
     });
     fireEvent.click(await screen.findByTestId('exec-credential-remove-k1'));
     const dialog = await screen.findByRole('dialog');
-    expect(dialog.textContent).toContain('실행 줄 2번(API key · Anthropic)을 뺄까?');
-    expect(dialog.textContent).toContain('이 줄의 키도 함께 지워진다');
+    expect(dialog.textContent).toContain('2번 연결(API key · Anthropic)을 뺄까?');
+    expect(dialog.textContent).toContain('이 연결의 키도 함께 지워진다');
     expect(dialog.textContent).toContain('사람이 고른 스레드 2개');
     fireEvent.click(screen.getByText('취소'));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -284,7 +284,7 @@ describe('키 줄 빼기 확인(K6)', () => {
     const api = setup();
     fireEvent.click(await screen.findByTestId('exec-credential-remove-k2'));
     const dialog = await screen.findByRole('dialog');
-    expect(dialog.textContent).toContain('이 줄의 비밀(gateway-key)은 남는다');
+    expect(dialog.textContent).toContain('이 연결의 비밀(gateway-key)은 남는다');
     expect(dialog.textContent).not.toContain('함께 지워진다');
     fireEvent.click(screen.getByText('빼기'));
     await waitFor(() => expect(api.disallowAgentExecCredential).toHaveBeenCalledWith('a1', 'k2'));

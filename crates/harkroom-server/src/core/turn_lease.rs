@@ -124,10 +124,7 @@ fn sql() -> &'static Sql {
             )
         };
         Sql {
-            cause: cause(&super::wake_cause::swap(
-                &frag("turn_lease_cause"),
-                super::wake_cause::LEASE_CAUSE_SWAPS,
-            )),
+            cause: cause(&super::wake_cause::lease_cause(&frag("turn_lease_cause"))),
             used: frag("turn_lease_used"),
             prior: format!(
                 "select p.id::text, p.\"operatorId\"::text, p.ended, p.\"lastBeat\"::text, \

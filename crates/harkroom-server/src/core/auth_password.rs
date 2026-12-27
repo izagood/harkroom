@@ -141,6 +141,7 @@ pub async fn change(State(st): State<Arc<AuthPasswordState>>, req: Request) -> R
     {
         return internal(e);
     }
+    super::session_device_key::announce(&st.write).await;
     record_audit(
         &st.write,
         AuditEntry {

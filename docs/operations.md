@@ -457,6 +457,9 @@ UDP 소켓도 열지 않는다.
 - **네트워크**: 밖으로 나가는 TCP 443(릴레이)과 UDP 전부가 필요하다. 공유기 포트를 열거나 들어오는 규칙을 더할 필요는 없다.
   UDP 가 막히면 직접 경로가 서지 않고, 서버는 30초 뒤 그 연결을 끊는다. 요청은 릴레이로 오가지 않는다.
 - **데이터베이스**: 쓰기 역할에 `operator_device_key`·`operator_device_challenge` 의 `select, insert, update, delete`.
+  폰까지 받으려면 `session_device_key`·`session_device_challenge` 에도 같은 권한을 준다. 없으면 폰의 등록만 503 이고 나머지는 그대로다.
+  읽기 역할에는 `session_device_key` 의 `select` 를 준다(`pg_read_all_data` 가 있으면 따로 줄 것이 없다). 없으면 등록은 되는데 폰의
+  직접 연결만 거절되고, 서버 로그에 `direct: phones are not accepted` 가 한 줄 남는다.
 - **서버를 바꿔 띄울 때**: 새 서버와 옛 서버가 같은 키로 겹쳐도 된다. 이미 붙은 연결은 옛 서버에 남고, 새 연결은 나중에 릴레이에
   붙은 서버로 간다. 옛 서버가 내려가면 그 연결만 끊긴다.
 - **키가 샜으면** 새 파일로 바꾸고 다시 띄운다. **급히 끄려면** 릴레이 주소를 비우고 다시 띄운다. https 길은 그대로다.
@@ -508,6 +511,24 @@ UDP 소켓도 열지 않는다.
 **오퍼레이터를 폐기한 뒤**: 앱을 다시 켜도 그 기기는 저절로 등록되지 않는다. 다시 쓰려면 사람이 그 기기의 설정 › 실행 기기에서
 [다시 등록]을 누른다. 앱이 저절로 다시 등록하는 것은 서버가 그 기기를 모른다고 답할 때(서버 DB 를 새로 만든 경우)뿐이고, 기기 상태를
 답하지 않는 옛 서버에서는 그때도 사람이 등록한다.
+
+### 6-3-2. 폰의 기기 키
+
+폰에는 오퍼레이터가 없어 기기 키를 **로그인 세션**에 묶는다. 세션이 끝나면 키도, 열린 직접 연결도 함께 끝난다.
+
+- **누가**: owner·admin 이 사람으로 로그인한 세션만 등록한다. 만료된 세션, 꺼진 계정, 역할이 내려간 계정의 키는 받지 않는다.
+- **무엇을 나르나**: 폰의 직접 연결은 키를 등록한 그 세션의 요청만 받는다. 다른 세션·PAT·오퍼레이터 토큰은 403 `direct_session_mismatch`,
+  다른 세션의 `/ws`·`/agent-attach` 티켓은 닫기 코드 4403 이다.
+- **알아둘 것**: owner·admin 폰의 IP 가 릴레이 운영자에게 보인다.
+- **기록**: 감사의 `session.device_key.registered`·`session.device.ended`·`phone.direct.connected`·`phone.direct.disconnected`. 이 길로 온
+  요청의 감사 줄에는 `devicePhoneId` 가 붙는다. 세션 해시는 남기지 않는다.
+
+잃어버린 폰은 본인이 다른 기기에 로그인해 끊는다. 화면은 아직 없다.
+
+| 방법 | 끊기는 것 |
+|---|---|
+| `GET /auth/devices` 로 `id` 를 찾아 `DELETE /auth/devices/{id}` | 그 폰의 로그인과 직접 연결만. 직접 연결 키를 등록한 폰만 목록에 나온다 |
+| 비밀번호 변경 | 바꾼 기기 말고 모두 |
 
 ### 6-3-A. 기기에서 재기 (`harkroom-operator direct`, 시험판)
 
@@ -1106,3 +1127,127 @@ owner 혼자 잠긴 경우는 이 길로 풀 수 없다 — 아래 운영 도구
    지우며 `deleted=N` 을 남긴다. 로그에는 표 이름과 수만 있다(행 내용 없음).
 
 `session` 을 지우면 그 세션의 `push_device` 행도 cascade 로 지워진다 — 만료된 세션의 기기는 이미 푸시를 받지 않는다.
+
+## 14. 검색 표 켜기 — 복사, 색인, 확인, 작업 켜기
+
+검색용 사본(`message_search`)을 글 저장과 따로 고치는 구조다(마이그레이션 298). 마이그레이션은 표·대기줄·트리거만 만든다.
+옛 글 복사와 큰 색인 둘은 오래 걸려 **사람이 아래 차례로 한다.** 검색은 14-6 에서 바꾸기 전까지 `message` 의 색인을 읽으므로,
+이 절차를 하지 않거나 도중에 멈춰도 글 저장과 검색은 그대로다.
+
+- 트리거는 마이그레이션이 끝난 때부터 새 글·편집·삭제를 `message_search_queue` 에 적는다. 작업이 꺼져 있으면 줄이 쌓이기만 한다.
+  새 글·본문 편집·삭제 하나에 한 줄이고, 한 줄은 색인까지 약 150바이트다(칸 크기로 셈한 값). 하루 1만 줄이면 약 1.5MB 다.
+  오래 꺼 둘 때 치우는 법은 14-5 에 있다.
+- 뒤쪽 작업은 `HARKROOM_MESSAGE_SEARCH_WORKER=on` 일 때만 돈다. 기본은 꺼짐이다. 켜면 파드마다 쓰기 역할 연결이 1개 더 필요하다.
+- 도구는 서버 이미지를 `HARKROOM_MESSAGE_SEARCH_TOOL=copy|drain|status|compare|check` 로 한 번 돌리는 Job 이다. 앞의 셋은
+  `DATABASE_WRITE_URL`, 뒤의 둘은 `DATABASE_URL`(읽기 역할)이 필요하고, 끝나면 0, 실패하면 1 로 나간다. **서버 Deployment 에는 이 값을 넣지 않는다** — 서버가 뜨지 않고 도구만 돌고 끝난다.
+
+### 14-1. 권한
+
+쓰기 역할에 준다. 없으면 작업과 도구만 뜨지 않고, 글 저장은 영향을 받지 않는다(트리거는 표 주인 권한으로 돈다).
+
+```sql
+grant select, insert, update, delete on message_search to <쓰기 역할>;
+grant select, update, delete on message_search_queue to <쓰기 역할>;
+grant select, insert, update on message_search_copy to <쓰기 역할>;
+```
+
+`message_search` 에는 글 본문의 사본이 있다. `message` 를 읽지 못하는 역할에는 이 표도 주지 않는다.
+
+### 14-2. 옛 글 복사
+
+한가한 때 `HARKROOM_MESSAGE_SEARCH_TOOL=copy` 로 Job 을 돌린다. 묶음 크기는 `HARKROOM_MESSAGE_SEARCH_COPY_BATCH`(기본 50건),
+묶음 사이의 가장 짧은 쉼은 `HARKROOM_MESSAGE_SEARCH_COPY_PAUSE_MS`(기본 200)로 바꾼다. 묶음이 그보다 오래 걸리면 걸린 만큼 쉰다.
+묶음마다 `scanned=<본 글> copied=<넣은 글> ms=<걸린 시간>` 을 남긴다.
+
+**멈출 기준**: `ms` 가 3000 을 넘거나 500 이 직전 10분보다 늘면 Job 을 멈춘다. 진행 위치가 DB 에 남아, 같은 Job 을 다시 돌리면 이어서 한다.
+글 쓰기 멈춤이 겹치면 `message` 의 옛 검색 색인 정리 때문인지 먼저 가린 뒤 이어 간다. 디스크가 느릴 때(평균 응답 30ms 이상)의 안전은
+시험하지 못했으니 지켜보며 돌린다.
+
+이어서 `HARKROOM_MESSAGE_SEARCH_TOOL=drain` 으로 그동안 쌓인 대기줄을 비운다. 색인이 없을 때 하면 훨씬 싸다.
+
+### 14-3. 색인 만들기
+
+DB 주인 역할의 세션에서 **한 문장씩, 트랜잭션 밖에서** 돌린다. 시한을 이 세션에서만 푼다.
+
+```sql
+set statement_timeout = 0;
+set maintenance_work_mem = '256MB';  -- DB 메모리 한도 안에서 정한다
+create index concurrently message_search_body_trgm_idx on message_search using gin (lower(body) gin_trgm_ops) with (fastupdate = off);
+create index concurrently message_search_tsv_idx on message_search using gin (search) with (fastupdate = off);
+```
+
+`fastupdate = off` 를 빼지 않는다 — 빼면 밀린 색인 정리를 글 하나가 떠안는 일이 이 표에서 되풀이된다.
+`if not exists` 를 붙이지 않는다 — 도중에 멈춰 남은 못 쓰는 색인을 「있음」으로 보고 성공한 것처럼 건너뛴다.
+
+만든 뒤 확인한다. 색인 셋(기본 키 포함)이 모두 `t` 여야 한다.
+
+```sql
+select c.relname, i.indisvalid from pg_index i join pg_class c on c.oid = i.indexrelid
+ where i.indrelid = 'message_search'::regclass;
+```
+
+`f` 인 색인은 `drop index concurrently <이름>;` 으로 지우고 다시 만든다. 첫 색인이 `t` 인 것을 본 뒤 둘째를 만든다.
+
+**멈출 기준**: 500 이 직전 10분보다 늘거나 3초 넘는 글 쓰기가 1분 이어지면 만들기를 취소하고, 남은 색인을 위 문장으로 지운다.
+
+### 14-4. 작업 켜기와 확인
+
+서버 배포 설정에 `HARKROOM_MESSAGE_SEARCH_WORKER=on` 을 넣고 다시 띄운다. 기동 로그에 `loop message.search on` 이 보여야 한다.
+
+1. `HARKROOM_MESSAGE_SEARCH_TOOL=status` 로 `finished=true` 이고 `waiting` 이 0 근처인지 본다.
+2. 원본과 어긋난 글이 0건인지 본다 — 14-6 의 「대조」.
+
+서버 로그의 `loop message.search: ALERT` 를 본다. 밀린 줄이 100개를 넘거나 건너뛴 글이 있으면 10분마다 남는다. 한 글이 다섯 번
+실패하면 건너뛰고 뒤의 글로 간다. 원인(`last_error` 의 SQLSTATE)을 고친 뒤 다시 시키려면:
+
+```sql
+update message_search_queue set failed_at = null, attempts = 0, retry_at = now() where failed_at is not null;
+```
+
+### 14-5. 끄기와 되돌리기
+
+- **작업만 끄기**: `HARKROOM_MESSAGE_SEARCH_WORKER` 를 빼고 다시 띄운다. 대기줄은 남아서, 다시 켜면 이어서 처리한다. 검색이 새 표를
+  읽는 중이었다면 이때 옛 검색으로 함께 돌아온다.
+- **서버를 옛 판으로 내리기**: DB 는 그대로 둔다. 옛 판이 쓴 글도 트리거가 대기줄에 넣는다.
+- **오래 꺼 둘 때 대기줄 치우기**: 먼저 검색이 옛 길인지 본다(14-6 — 새 표를 읽는 동안 비우면 글이 검색에서 사라진다). 세 표를 함께 비우고, 다시 쓸 때 14-2 부터 한다. 대기줄만 비우면 그 사이의 편집·삭제가 빠진다.
+  `truncate message_search_queue, message_search_copy, message_search;`
+- **구조째 걷기**: 작업과 도구를 끈 뒤 `298_message_search_table.sql` 머리말의 되돌리기 문장을 한 트랜잭션으로 돌린다. 검색을 새 표로
+  바꾼 뒤에는 검색부터 되돌린다.
+
+### 14-6. 검색을 새 표로 바꾸기
+
+14-4 까지 끝나 작업이 켜져 있고 대기줄이 거의 비어 있을 때 한다. **권한 → 견주기 → 대조 → 전환** 차례다.
+
+**1) 권한.** 검색은 읽기 역할로 돈다. 그 역할에 준다(`pg_read_all_data` 가 있으면 이미 읽을 수 있다). 권한을 배포 설정의 목록으로
+관리하면 손으로 치지 말고 그 목록에 더한다.
+
+```sql
+grant select on message_search, message_search_queue, message_search_copy to <읽기 역할>;
+```
+
+**2) 견주기.** `HARKROOM_MESSAGE_SEARCH_TOOL=compare` 로 Job 을 한 번 돌린다. 실제 글에서 뽑은 낱말로 옛 검색과 새 검색을 같은
+스냅숏에서 돌려 결과를 줄과 차례까지 견준다. 쓰는 것은 없고, 물음마다 걸린 시간만큼(적어도 `HARKROOM_MESSAGE_SEARCH_COPY_PAUSE_MS`)
+쉰다. 물음 수는 `HARKROOM_MESSAGE_SEARCH_COMPARE_CASES`(기본 168 — 낱말·거르기·정렬·쪽의 모양을 한 번씩)로 바꾼다.
+
+- `different=0` 이고 `only_new_timeouts=0` 이며 `with_rows` 가 0 이 아니면 통과(종료 0)다. 아니면 전환하지 않는다.
+- `new_ms` 가 `old_ms` 보다 크게 느리면 전환하지 않는다. 검색 시한은 5초다.
+- 로그에는 수·시간·물음의 모양(글자 수, 거르기 번호)만 남는다. 글 본문·검색어·id 는 적지 않는다.
+
+**3) 대조.** `HARKROOM_MESSAGE_SEARCH_TOOL=check` 로 Job 을 돌린다. 두 표를 모두 읽으므로 한가한 때 한 번만 한다.
+`missing`(검색 표에 없는 글)·`extra`(검색 표에만 남은 글)·`different`(본문이나 검색 값이 다른 글)·`skipped`(작업이 건너뛴 글)가 모두 0 이면
+종료 0 이다. 대기줄에 있는 글은 아직 처리 전이라 `waiting` 으로 따로 센다. **옛 색인을 지우기 직전에도 이 값이 0 이어야 한다.**
+
+**4) 전환.** 서버 배포 설정에 `HARKROOM_MESSAGE_SEARCH_READ=table` 을 넣고 다시 띄운다. 기동 로그에
+`front: message search reads message_search` 가 보여야 한다. 아래 가운데 하나라도 걸리면 서버는 뜨되 **옛 검색에 남고**
+`front: ALERT message search stays on message — <까닭>` 을 적는다: 읽기 권한 없음 · 두 색인 가운데 없거나 `indisvalid` 가 아닌 것 ·
+옛 글 복사가 안 끝남 · `HARKROOM_MESSAGE_SEARCH_WORKER` 가 `on` 이 아님 · 모르는 값. 기동 때 한 번만 보므로, 전환한 뒤에 색인을 지우거나
+표를 비우지 않는다.
+
+**대기줄 길이**: 새 검색은 대기줄에 있는 글을 모두 원본에서 확인하므로 줄이 길수록 느려진다. 로컬 DB(지어낸
+글 13만 건, 표 크기 `message` 519MB)에서는 글 전부(130,000줄)가 밀려 있어도 가장 느린 검색이 3.2초로 시한 안이었다. 디스크가 느리면(초당 300블록) 캐시에 없는 글 약 1,000건을 읽는
+데만 시한 5초가 다 가므로(계산값), **대기줄이 1,000을 넘은 채 줄지 않으면 되돌린다.** 작업의 경보는 100부터 울린다.
+흔한 낱말은 대기줄이 비어 있어도 옛 검색보다 디스크를 두 배쯤 읽는다(같은 시험에서 1.5~2.3배) — 2) 의 `new_ms` 로 확인한다.
+
+**5) 되돌리기.** `HARKROOM_MESSAGE_SEARCH_READ` 를 빼고 다시 띄운다. 두 검색 모두 읽기만 하므로 DB 에 되돌릴 것이 없다. 검색이 느려지거나
+(`search_timeout` 503) 결과가 이상하면 바로 되돌린다. **`message` 의 옛 색인을 지운 뒤에는 옛 검색이 시한 안에 끝나지 않으므로, 되돌리려면
+옛 색인부터 다시 만들어야 한다.**
