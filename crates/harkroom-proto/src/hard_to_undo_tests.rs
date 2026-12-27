@@ -1795,6 +1795,36 @@ fn zsh_groups_without_a_command_word_receive_the_pipe() {
 }
 
 #[test]
+fn a_group_receives_what_is_written_before_it() {
+    for line in [
+        "echo 'delete from t' | time ( psql -h prod )",
+        "echo 'delete from t' | time (ls; psql -h prod)",
+        "echo 'delete from t' | time -p ( psql -h prod )",
+        "echo 'delete from t' | time ! ( psql -h prod )",
+        "echo 'delete from t' | time ( ( psql -h prod ) )",
+        "echo 'delete from t' | time ( ! ( psql -h prod ) )",
+        "echo 'delete from t' | { ls; time ( psql -h prod ); }",
+        "echo 'delete from t' | 2>/dev/null ( psql -h prod )",
+        "echo 'delete from t' | 2>/dev/null () { ls; psql -h prod; }",
+        "echo in | time <<< 'delete from t' ( psql -h prod )",
+        "time ( psql -h prod ) <<< 'delete from t'",
+        "<<< 'delete from t' ( ls; psql -h prod )",
+        "<<< 'delete from t' { ls; psql -h prod; }",
+        "<<< 'delete from t' { ls; } always { psql -h prod; }",
+        "<<< 'delete from t' () { ls; psql -h prod; }",
+        "<<< 'delete from t' () psql -h prod",
+        "<<< 'delete from t' if true; then ls; psql -h prod; fi",
+        "time <<< 'delete from t' { ls; psql -h prod; }",
+    ] {
+        asks(line, "sql_change");
+    }
+    asks("echo 'rm -rf /srv' | time ( sh )", "rm_tree");
+    clear("time ( ls )");
+    clear("echo a | time ( cat )");
+    clear("{ ls <<< 'delete from t'; cat; }");
+}
+
+#[test]
 fn commands_after_a_brace_or_bracket_are_judged() {
     for line in [
         "{ ls; } always { rm -rf /srv; }",

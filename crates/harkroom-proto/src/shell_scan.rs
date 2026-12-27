@@ -46,6 +46,8 @@ pub struct Piece {
     pub stdin: Option<String>,
     /// 표준 입력이 파일이다(`< x`) — 내용은 줄에 없다.
     pub stdin_file: bool,
+    /// 표준 입력을 처음 적은 자리 — 그 앞의 낱말 수. 묶음을 여는 말보다 앞이면 묶음이 받는다.
+    pub stdin_at: Option<usize>,
     /// `stdin` 에 셸이 채워 넣는 자리(`$X`·`$( )`)가 있다.
     pub stdin_open: bool,
     /// 출력을 적는 파일들(`> x`·`>> x`·`&> x`). `2>&1` 처럼 다른 출력으로 잇는 것은 없다.
@@ -113,6 +115,7 @@ struct Cur {
     words: Vec<Word>,
     stdin: Option<String>,
     stdin_file: bool,
+    stdin_at: Option<usize>,
     writes: Vec<Word>,
     depth: usize,
     floor: usize,
@@ -129,6 +132,7 @@ impl Cur {
             words: Vec::new(),
             stdin: None,
             stdin_file: false,
+            stdin_at: None,
             writes: Vec::new(),
             depth,
             floor: depth,
@@ -451,6 +455,7 @@ pub fn scan(line: &str) -> Scan {
             words: done.words,
             stdin: done.stdin,
             stdin_file: done.stdin_file,
+            stdin_at: done.stdin_at,
             stdin_open: false,
             writes: done.writes,
             depth: done.depth,
@@ -633,6 +638,9 @@ pub fn scan(line: &str) -> Scan {
                     cur.word = None;
                 }
                 end_word(&mut cur);
+                if x == '<' {
+                    cur.stdin_at.get_or_insert(cur.words.len());
+                }
                 let run = c[i..].iter().take_while(|y| **y == x).count();
                 i += run;
                 if x == '<' && run == 2 {
