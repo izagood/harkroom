@@ -456,6 +456,7 @@ TESTS=(
   mention_calls
   mention_fanout
   gate_shadow
+  gate_read_failure
   secret_device
   root_cascade
   wake_only

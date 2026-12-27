@@ -54,6 +54,18 @@ pub const CHECK_DEADLINE: Duration = Duration::from_secs(60);
 /// 프레임을 조용히 버리지는 않는다(빠진 채 이어 붙지 않는다). 상한은 폭주 시험(10,000)보다 넉넉하다.
 pub const WORKER_BACKLOG_CAP: usize = 65_536;
 
+/// DB 오류 → 다시 해 볼 것인가.
+fn check_err(e: sqlx::Error) -> CheckErr {
+    match e {
+        sqlx::Error::Io(_)
+        | sqlx::Error::PoolTimedOut
+        | sqlx::Error::PoolClosed
+        | sqlx::Error::Tls(_)
+        | sqlx::Error::WorkerCrashed => CheckErr::Unreachable,
+        _ => CheckErr::Other,
+    }
+}
+
 /// 기본 배정 확인 — 읽기 풀로 `agent_assignment` 를 본다. uuid 모양이 아니면 조회하지 않고 「배정 아님」.
 pub fn db_assign_check(pool: sqlx::PgPool) -> AssignCheck {
     Arc::new(move |op: String, agent: String| {
@@ -71,19 +83,15 @@ pub fn db_assign_check(pool: sqlx::PgPool) -> AssignCheck {
             .fetch_optional(&pool)
             .await
             .map(|r| r.is_some())
-            .map_err(|e| match e {
-                sqlx::Error::Io(_)
-                | sqlx::Error::PoolTimedOut
-                | sqlx::Error::PoolClosed
-                | sqlx::Error::Tls(_)
-                | sqlx::Error::WorkerCrashed => CheckErr::Unreachable,
-                _ => CheckErr::Other,
-            })?;
+            .map_err(check_err)?;
             if assigned {
                 return Ok(true);
             }
-            // MO2b 켬: 배정이 없으면 허용 표로 판정한다(읽기 실패는 거절).
-            if super::gate_shadow::admits(&agent, &op).await {
+            // MO2b 켬: 배정이 없으면 허용 표로 판정한다. 읽지 못했으면 붙이지 않고 배정 읽기와 같은 갈래로 다시 확인한다.
+            if super::gate_shadow::admits(&agent, &op)
+                .await
+                .map_err(check_err)?
+            {
                 return Ok(true);
             }
             // MO2a 그림자: 허용 표로 판정했다면 붙였을지 잰다(거절은 그대로).
