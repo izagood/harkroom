@@ -243,6 +243,8 @@ const CREDENTIAL_KINDS = new Set(['claude', 'codex', 'mcp', 'gh']);
 const OPERATOR_PLATFORMS = new Set<string>(['darwin', 'linux', 'win32']);
 /** 박동의 `waitReasons` 가 받는 낱말 — 싣는 순서도 이 순서다. `other` 는 맨 뒤다. */
 const WAIT_REASONS: readonly OperatorWaitReason[] = ['cpu', 'memory', 'disk', 'ceiling', 'other'];
+/** 앞에서 이만큼만 본다 — 낱말은 다섯이라 넘치는 목록은 정상이 아니다. */
+const MAX_WAIT_REASONS = 64;
 const CREDENTIAL_NAME = /^[a-z0-9][a-z0-9._-]{0,47}$/;
 const CREDENTIAL_STATES = new Set<OperatorCredentialState>(['present', 'expired', 'missing']);
 const MAX_CREDENTIALS = 64;
@@ -286,7 +288,7 @@ export function parseOperatorStatus(value: unknown): OperatorStatus | null {
   if (Array.isArray(v.waitReasons)) {
     // 모르는 낱말은 버리지 않고 `other` 로 바꾼다 — 버려서 빈 목록이 되면 「기다리지 않는다」로 읽힌다.
     const known = new Set<unknown>(WAIT_REASONS);
-    const sent = new Set<unknown>(v.waitReasons.map((r: unknown) => (known.has(r) ? r : 'other')));
+    const sent = new Set<unknown>(v.waitReasons.slice(0, MAX_WAIT_REASONS).map((r: unknown) => (known.has(r) ? r : 'other')));
     out.waitReasons = WAIT_REASONS.filter((r) => sent.has(r));
   }
   if (Array.isArray(v.runners)) {

@@ -311,7 +311,8 @@ async fn tool_reach_for(
 /// 위임장 저장 줄 한 행 — cap · scope · limits(jsonb 글자) · agentIds · grantedBy.
 type LineRow = (String, String, Option<String>, Option<Vec<String>>, String);
 
-/// TS `mandateToolRulesFor` — 이 턴(원인 글)의 임대가 가리키는 위임장의 저장된 tool 줄.
+/// TS `mandateToolRulesFor` — 이 턴(원인 글)의 임대가 가리키는 위임장의 저장된 tool 줄. 일로 찾는 판정([`super::tool_work_judge`])이
+/// 켜져 있으면 위임장을 그 판정에서 받고, 닫혔거나 읽지 못했으면 줄이 없다.
 async fn mandate_tool_rules_for(
     pool: &PgPool,
     agent: &str,
@@ -320,6 +321,26 @@ async fn mandate_tool_rules_for(
     cause: &str,
     n: &Now,
 ) -> sqlx::Result<Vec<String>> {
+    let turn = super::tool_work_judge::Turn {
+        agent,
+        operator,
+        channel,
+        cause,
+    };
+    if let Some(mut j) = super::tool_work_judge::judge(turn).await {
+        let mut rules = vec![];
+        if let Some(m) = &j.mandate {
+            match tool_lines_of(pool, m, agent, channel, cause, n).await {
+                Ok(r) => rules = r,
+                Err(e) => {
+                    eprintln!("tool work: lines not read ({})", crate::db_trace::kind(&e));
+                    j.closed = Some("error");
+                }
+            }
+        }
+        j.record(turn, rules.len());
+        return Ok(rules);
+    }
     let lease: Option<(Option<String>,)> = sqlx::query_as(sql().lease.as_str())
         .bind(agent)
         .bind(cause)
@@ -331,8 +352,20 @@ async fn mandate_tool_rules_for(
     let Some((Some(mandate),)) = lease else {
         return Ok(vec![]);
     };
+    tool_lines_of(pool, &mandate, agent, channel, cause, n).await
+}
+
+/// 위임장 `mandate` 의 저장된 tool 줄 가운데 이 턴에 실을 것. 위임장이 유효하고, 턴과 같은 채널이고, 에이전트의 주인이 위임장 주인일 때만.
+async fn tool_lines_of(
+    pool: &PgPool,
+    mandate: &str,
+    agent: &str,
+    channel: &str,
+    cause: &str,
+    n: &Now,
+) -> sqlx::Result<Vec<String>> {
     let owner: Option<(String,)> = sqlx::query_as(sql().owner.as_str())
-        .bind(&mandate)
+        .bind(mandate)
         .bind(&n.idle_cutoff)
         .fetch_optional(pool)
         .await?;
@@ -340,7 +373,7 @@ async fn mandate_tool_rules_for(
         return Ok(vec![]);
     };
     let same = sqlx::query(frag("grant_mandate_agent_channel"))
-        .bind(&mandate)
+        .bind(mandate)
         .bind(agent)
         .bind(channel)
         .fetch_optional(pool)
@@ -350,7 +383,7 @@ async fn mandate_tool_rules_for(
     }
     // 저장된 줄(회수 제외)만 — 상시 줄(readOnly)은 grant 라 `toolAllowsFor` 가 이미 준다(TS 는 `l.readOnly` 로 건너뛴다).
     let lines: Vec<LineRow> = sqlx::query_as(sql().lines.as_str())
-        .bind(&mandate)
+        .bind(mandate)
         .fetch_all(pool)
         .await?;
     let mut still: HashMap<String, bool> = HashMap::new();

@@ -367,6 +367,8 @@ impl ClaudeLogins {
         ev.insert("done".into(), Value::Bool(true));
         ev.insert("status".into(), status);
         if !logged_in {
+            // 화면은 이 값으로 제 말의 문구를 고른다(신호로 죽었으면 null). `error` 는 옛 화면과 터미널이 읽는다.
+            ev.insert("exitCode".into(), json!(code));
             let c = code.map_or_else(|| "없음".to_string(), |c| c.to_string());
             ev.insert(
                 "error".into(),

@@ -130,6 +130,7 @@ fn failure_reports_exit_code_and_keeps_dir_like_ts() {
         e["error"],
         json!("로그인이 끝나지 않았다 (종료 코드 3) — 다시 시도해라")
     );
+    assert_eq!(e["exitCode"], json!(3));
     assert!(!*called.lock().unwrap());
     // TS 와 같이 실패해도 지우지 않는다.
     assert!(root.join("work").is_dir());
