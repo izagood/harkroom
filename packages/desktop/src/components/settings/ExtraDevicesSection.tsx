@@ -156,6 +156,10 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
     setNeedLine(next !== '' && !!lineless?.(next) && ((lineChoices?.(next) ?? []).length > 0 || !!onAddKey));
   };
   const pickRef = useRef<HTMLSelectElement>(null);
+  // [취소]로 닫으면 포커스를 [+ 기기 더하기]로 돌려준다.
+  const addRef = useRef<HTMLButtonElement>(null);
+  const cancelled = useRef(false);
+  useEffect(() => { if (!adding && cancelled.current) { cancelled.current = false; addRef.current?.focus(); } }, [adding]);
   const requestSeq = addRequest?.seq ?? 0;
   const seenRequest = useRef(requestSeq);
   useEffect(() => {
@@ -267,7 +271,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
         {t('agents.devices.addAction')}
       </button>
       <button type="button" className="rounded-row px-1 text-meta text-fg-muted hover:underline disabled:opacity-50"
-        disabled={busy} onClick={() => { setAdding(false); setPick(''); setNeedLine(false); setLine(''); setNotice(null); }}>
+        disabled={busy} onClick={() => { cancelled.current = true; setAdding(false); setPick(''); setNeedLine(false); setLine(''); setNotice(null); }}>
         {t('agents.devices.addCancel')}
       </button>
     </>
@@ -382,7 +386,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
       )}
       <div className="mt-2 flex flex-wrap items-center gap-2">
         {!adding ? (
-          <button type="button" className="rounded-row px-1 text-meta font-medium text-link hover:underline disabled:opacity-50"
+          <button ref={addRef} type="button" className="rounded-row px-1 text-meta font-medium text-link hover:underline disabled:opacity-50"
             disabled={off || addable.length === 0} onClick={() => setAdding(true)}>
             {t('agents.devices.add')}
           </button>

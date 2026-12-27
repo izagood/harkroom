@@ -171,7 +171,10 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
           <Mark kind="ok">{t('aiKeys.delete.done', { name: deleted })}</Mark>
         </p>
       )}
-      {keyRows.length > 0 && shows(KEYS) && <KeyLines keys={keyRows} onChanged={reloadKeys} onDeleting={(id, title) => { setDeleted(null); deleting.current = { id, title }; }} />}
+      {keyRows.length > 0 && shows(KEYS) && <KeyLines keys={keyRows} onChanged={reloadKeys} onDeleting={(id, title) => {
+        if (title === null) { if (deleting.current?.id === id) deleting.current = null; return; }
+        setDeleted(null); deleting.current = { id, title };
+      }} />}
       {openCodeInfo && only === null && <OpenCodeAccountsCard />}
 
       {empty && (

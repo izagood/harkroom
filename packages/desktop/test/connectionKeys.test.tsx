@@ -312,6 +312,26 @@ describe('답을 못 받았을 때와 생길 일을 모를 때', () => {
     expect(document.activeElement).toBe(said);
   });
 
+  it('지우기가 거절된 뒤 그 줄이 다른 까닭으로 사라지면 지워졌다고 적지 않는다', async () => {
+    const execKeys = vi.fn(async (): Promise<ExecKeyRow[] | null> => [key({ agentIds: ['a1'] })]);
+    setup({
+      execKeys,
+      deleteExecKey: vi.fn(async () => { throw new ApiError(403, 'forbidden', 'x'); }),
+      disallowAgentExecCredential: vi.fn(async () => { execKeys.mockResolvedValue([]); }),
+      execKeyImpactOfKey: vi.fn(async () => [hit('a1', { has: true })]),
+    });
+    const row = await screen.findByTestId('ai-key-k1');
+    fireEvent.click(within(row).getByRole('button', { name: /지우기/ }));
+    fireEvent.click(within(await screen.findByTestId('ai-key-delete-k1')).getByRole('button', { name: '지우기' }));
+    expect((await screen.findByTestId('ai-key-note-k1')).textContent).toContain('지우지 못했다');
+    fireEvent.click(within(row).getByRole('button', { name: /쓸 에이전트 고치기/ }));
+    await screen.findByTestId('ai-key-agent-a1');
+    fireEvent.click(box('a1'));
+    fireEvent.click(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(screen.queryByTestId('ai-key-k1')).toBeNull());
+    expect(screen.queryByTestId('ai-key-deleted')).toBeNull();
+  });
+
   it('이름이 같은 에이전트는 @handle 로 갈라 적는다', async () => {
     setup({ execKeys: vi.fn(async () => [key({ agentIds: ['a1'] })]) });
     act(() => useActiveStore.getState().set({ accounts: { u1: acc('u1', 'hana'), a1: { ...acc('a1', 'planner'), displayName: 'Bot' }, a2: { ...acc('a2', 'writer'), displayName: 'Bot' } } } as never));

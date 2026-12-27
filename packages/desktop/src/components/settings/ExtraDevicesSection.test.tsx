@@ -208,6 +208,13 @@ describe('RT6 — add a device together with a line (AG4)', () => {
     expect(screen.queryByTestId('agent-extra-devices-need-line')).toBeNull();
   });
 
+  it('cancel returns focus to the add button', async () => {
+    mountWith({}, {});
+    fireEvent.click(await screen.findByText('＋ 기기 더하기'));
+    fireEvent.click(screen.getByText('취소'));
+    expect(document.activeElement).toBe(screen.getByText('＋ 기기 더하기'));
+  });
+
   it('a picked line that disappears or signs out on re-read no longer counts as picked', async () => {
     const addAllowedOperator = vi.fn().mockRejectedValue(new ApiError(409, 'no_credential_on_operator', 'no credential'));
     setController({ listAllowedOperators: vi.fn(async () => view), addAllowedOperator } as unknown as Controller);
