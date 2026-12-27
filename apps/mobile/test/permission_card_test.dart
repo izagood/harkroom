@@ -743,6 +743,25 @@ void main() {
       expect(find.text('허락 요청'), findsOneWidget);
     });
 
+    testWidgets('누가 쓰는 허락인지 적는다', (tester) async {
+      final app = (await tester.runAsync(_open))!;
+      final ask = {'answeredWith': 'approve_work', 'answeredBy': 'me-1'};
+      Map<String, Object?> added(bool all) => meta(ask: ask, pr: {'status': 'granted', 'decidedBy': 'me-1', 'work': {'everyone': all}});
+      for (final (answer, m, all) in [
+        (work({'everyone': true}), meta(), true),
+        (work(), meta(), false),
+        (hidden, added(true), true),
+        (work({'everyone': true}), added(false), false),
+      ]) {
+        cardWork = () async => answer;
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpWidget(wrap(app, card(m)));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('perm-work-applies')), findsOneWidget);
+        expect(find.textContaining('다른 스레드로 넘겨받은 에이전트도 쓴다'), all ? findsOneWidget : findsNothing);
+      }
+    });
+
     testWidgets('끝난 카드와 뺀 카드', (tester) async {
       final app = (await tester.runAsync(_open))!;
       cardWork = () async => work({'canAdd': false, 'why': 'not_pending'});

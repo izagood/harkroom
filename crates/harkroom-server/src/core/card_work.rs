@@ -8,7 +8,9 @@
 //! - **범위**는 일 하나가 아니다. 줄은 뿌리 스레드의 위임장에 서므로, 같은 사람이 그 스레드에서 따로 시킨 일과 나중에 시킬 일에도 쓰인다.
 //!   카드의 글이 그렇게 말해야 한다.
 //! - 어느 일인지 보이는 원래 카드에서만 더한다 — 거울·묶음·글 답은 [`write`] 가 거절한다.
-//! - 줄의 `agent_ids` 는 언제나 청한 에이전트 하나다([`LineKind::MergeWork`]).
+//! - **누가 쓰나**: 에이전트의 주인이 더하면 그 일을 맡은 에이전트 모두가 쓴다 — 다른 스레드로 넘겨받은 에이전트도다(소유자 결정
+//!   2026-12-27). 주인 아닌 사람이 더하면 청한 에이전트 하나만 쓴다. 카드는 어느 쪽인지 말한다([`Place::everyone`]). 줄이 비어 있어도
+//!   머지 판정은 뿌리까지의 담당이 모두 위임장 주인의 에이전트일 때만 연다([`reach`]).
 //! - 하나라도 어긋나면 쓰기 없이 거절한다. 다른 승인 길로 넘기지 않는다.
 use super::auth_work_shadow::{Closed, Reach, Seen, origin_recorded, reach};
 use super::decide_approve::{
@@ -96,6 +98,13 @@ pub struct Place {
     pub channel: String,
     pub thread: String,
     pub source: Option<String>,
+}
+
+impl Place {
+    /// 뿌리를 시킨 사람이 더한 줄을 그 일을 맡은 에이전트 모두가 쓰나 — [`add_line_from_request`] 가 줄을 좁히는 규칙과 같다.
+    pub fn everyone(&self) -> bool {
+        self.owner == self.reach.requester
+    }
 }
 
 /// `agent` 가 맡은 일 `work` 의 뿌리에 지금 줄을 더할 수 있나. 살아 있는 위임장이 없으면 뿌리를 시킨 사람이 세울 수 있어야 한다.
@@ -381,6 +390,7 @@ pub async fn write(
     let mut patch = json!({
         "status": "granted", "decidedAt": now_iso, "decidedBy": args.actor_id,
         "grantExpiresAt": expires_iso, "decidedByOwner": as_owner,
+        "work": { "everyone": place.everyone() },
     });
     if let Some(id) = line.line_id() {
         patch["lineId"] = json!(id);
@@ -450,7 +460,7 @@ pub async fn write(
 
 /// 뿌리를 못 보거나, 요청·카드가 없거나, 꺼져 있을 때의 답 — 셋을 가르지 않는다.
 pub fn hidden() -> Value {
-    json!({ "visible": false, "canAdd": false, "why": null, "name": null, "messageId": null, "open": null, "canRevoke": false })
+    json!({ "visible": false, "canAdd": false, "why": null, "name": null, "messageId": null, "open": null, "everyone": null, "canRevoke": false })
 }
 
 /// 보는 사람 `viewer` 에게 이 카드가 말할 것. `session` 은 사람 세션인가 — 아니면 버튼이 없다.
@@ -498,6 +508,7 @@ pub async fn view(
     }
     let place = place(conn, &work, agent).await?;
     let open = place.is_ok();
+    let everyone = place.as_ref().ok().map(Place::everyone);
     let mine = place.is_ok_and(|p| p.reach.requester == viewer);
     // 더할 수 없는 까닭 하나 — 화면이 「시킨 사람만」을 시킨 본인에게 말하지 않게 한다.
     let why = if !open {
@@ -532,7 +543,7 @@ pub async fn view(
         None => None,
     };
     Ok(json!({
-        "visible": true, "canAdd": why.is_none(), "why": why, "open": open, "canRevoke": false,
+        "visible": true, "canAdd": why.is_none(), "why": why, "open": open, "everyone": everyone, "canRevoke": false,
         "name": super::mcp::permission_request::chip_name(None, body.as_deref()),
         "messageId": body.is_some().then_some(source).flatten().unwrap_or(thread),
     }))

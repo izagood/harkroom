@@ -2476,7 +2476,7 @@ async fn a_card_is_unchanged_until_merges_are_judged_by_work() {
     assert_eq!(x.count("select count(*) from mandate_line").await, 0);
 }
 
-/// 하위 일(다른 채널)의 카드로 뿌리에 더한다. 카드에는 뿌리의 이름·채널이 없고, 뿌리를 시킨 사람만 더하며, 줄은 청한 에이전트만 쓴다.
+/// 하위 일(다른 채널)의 카드로 뿌리에 더한다. 카드에는 뿌리의 이름·채널이 없고, 뿌리를 시킨 사람만 더하며, 주인이 더한 줄은 그 일을 맡은 에이전트 모두가 쓴다.
 #[tokio::test]
 async fn a_card_of_a_handed_piece_adds_to_the_root() {
     let Some(x) = world().await else { return };
@@ -2535,6 +2535,7 @@ async fn a_card_of_a_handed_piece_adds_to_the_root() {
     );
     assert_eq!(a["messageId"], json!(head));
     assert_eq!(a["name"], json!("go"));
+    assert_eq!(a["everyone"], json!(true));
     // 볼 수는 있어도 시키지 않은 사람에게는 버튼이 없다.
     x.run(
         "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
@@ -2576,23 +2577,84 @@ async fn a_card_of_a_handed_piece_adds_to_the_root() {
         x.press(&second, &req, &x.a.0.id, "approve_work").await,
         "granted"
     );
-    let (at, agents, cap): (String, Vec<String>, String) = sqlx::query_as(
+    let (at, agents, cap): (String, Option<Vec<String>>, String) = sqlx::query_as(
         "select m.root_message_id::text, l.agent_ids::text[], l.cap from mandate_line l join mandate m on m.id = l.mandate_id",
     )
     .fetch_one(&x.pool)
     .await
     .unwrap();
-    assert_eq!(
-        (at, agents, cap.as_str()),
-        (head.clone(), vec![second.id.clone()], "merge")
-    );
+    assert_eq!((at, agents, cap.as_str()), (head.clone(), None, "merge"));
     assert_eq!(x.count("select count(*) from account_grant").await, 0);
     let meta = x.meta(&card).await;
     assert_eq!(meta["permissionRequest"]["status"], "granted");
     assert!(!meta["permissionRequest"].to_string().contains(&x.ch));
-    // 머지 판정이 그 줄을 찾는다. 같은 일의 다른 에이전트는 이 줄을 쓰지 못한다.
+    assert_eq!(
+        meta["permissionRequest"]["work"],
+        json!({ "everyone": true })
+    );
+    // 머지 판정이 그 줄을 찾는다. 같은 일의 다른 에이전트도 쓴다.
     assert_eq!(x.judged(&second, &l2).await.0, None);
-    assert_eq!(x.judged(&x.bot, &l).await.0, Some("no_line"));
+    assert_eq!(x.judged(&x.bot, &l).await.0, None);
+    x.end(&l2).await;
+
+    // 주인이 다른 에이전트가 낀 일과, 글로만 불린 에이전트는 줄이 비어 있어도 쓰지 못한다.
+    let theirs = agent(&x.pool, "aw-theirs", &x.b.0).await;
+    let given = x
+        .call(&x.bot, Some(&head), &far, &far_head, "aw-theirs", "report")
+        .await;
+    let l3 = x.lease_of(&theirs, &given).await;
+    assert_eq!(x.judged(&theirs, &l3).await.0, Some("other_owner"));
+    let called = x
+        .call(&x.bot, Some(&head), &far, &far_head, "aw-second", "none")
+        .await;
+    let l4 = x.lease_of(&second, &called).await;
+    assert_eq!(x.judged(&second, &l4).await.0, Some("not_assignee"));
+}
+
+/// 위에서 준 허락을 빼거나 뿌리의 위임장이 끝나거나 일이 멈추면, 넘겨받은 에이전트의 머지도 그때부터 닫힌다.
+#[tokio::test]
+async fn what_reaches_a_handed_piece_ends_with_the_root() {
+    let Some(x) = world().await else { return };
+    x.switch_on().await;
+    let base = x.revoke_base().await;
+    let second = x.agent_named("aw-second").await;
+    for (how, want) in [
+        ("revoke", "no_line"),
+        ("end", "ended_before"),
+        ("stop", "canceled"),
+    ] {
+        let (head, root, l) = x.started(&x.a, None).await;
+        let (_, req) = x.refused_card(&x.bot, &x.ch, &head, &head, &l).await;
+        assert_eq!(
+            x.press(&x.bot, &req, &x.a.0.id, "approve_work").await,
+            "granted"
+        );
+        let given = x
+            .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "report")
+            .await;
+        let l2 = x.lease_of(&second, &given).await;
+        assert_eq!(x.judged(&second, &l2).await.0, None, "{how}");
+        match how {
+            "revoke" => assert_eq!(x.unadd(&base, &x.a.1, &req).await.0, 200),
+            "end" => {
+                x.run(
+                    "update mandate set ended_at = now(), end_reason = 'owner' where root_message_id = $1::uuid",
+                    &[&head],
+                )
+                .await
+            }
+            _ => {
+                x.run(
+                    "update auth_work set canceled_at = now(), canceled_by_account_id = $2::uuid, canceled_via = 'turn_stop' where id = $1::uuid",
+                    &[&root, &x.a.0.id],
+                )
+                .await
+            }
+        }
+        assert_eq!(x.judged(&second, &l2).await.0, Some(want), "{how}");
+        x.end(&l2).await;
+        x.end(&l).await;
+    }
 }
 
 /// 카드가 선 뒤 일이 멈췄거나 위임이 끝났으면 버튼이 없고 눌러도 닫힌다. 그런 턴이 새로 세우는 카드에는 [이번 한 번]만 남는다.
@@ -2912,6 +2974,16 @@ async fn only_the_owner_takes_back_what_the_card_added() {
         "granted"
     );
     assert_eq!(x.judged(&x.bot, &l).await.0, None);
+    // 주인 아닌 사람이 더한 줄은 청한 에이전트만 쓰고, 카드도 그렇게 적는다.
+    let agents: Vec<String> = sqlx::query_scalar("select agent_ids::text[] from mandate_line")
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+    assert_eq!(agents, [x.bot.id.as_str()]);
+    assert_eq!(
+        x.meta(&card).await["permissionRequest"]["work"],
+        json!({ "everyone": false })
+    );
     // 같은 요청 id 를 적은 [이번 한 번] 꼴의 줄과, 같은 위임장의 다른 줄.
     for (limits, own) in [(r#"{"uses":1}"#, true), ("{}", false)] {
         sqlx::query(

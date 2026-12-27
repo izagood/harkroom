@@ -548,6 +548,9 @@ class StringsKo implements Strings {
   String permWorkAgent(String agent) => '$agent 에이전트가 하는 머지만';
 
   @override
+  String get permWorkEveryone => '이 일을 맡은 에이전트 모두. 다른 스레드로 넘겨받은 에이전트도 쓴다';
+
+  @override
   String get permWorkAgentUnnamed => '이 카드를 세운 에이전트가 하는 머지만';
 
   @override

@@ -7415,6 +7415,7 @@ export const en = {
   'mandateCard.work.denyOnly': "You can't allow this here. The person who asked for this work decides, or once a merge is blocked, decide with [Just this once]",
   'mandateCard.work.denyOnlyClosed': "You can't allow this here. Once a merge is blocked, you can also decide with [Just this once]",
   'mandateCard.work.appliesAgent': "Only merges by {agent}",
+  'mandateCard.work.appliesEveryone': "Every agent on this work, including agents it was handed to in other threads",
   'mandateCard.work.until': "Up to {span}. Ends with that thread's mandate",
   'mandateCard.work.denyOnlyRequester': "You can't allow this here. The person who asked for this work decides",
   'mandateCard.oldMerge': "This card was raised before merge permission changed. Here you can only allow [Just this once]",

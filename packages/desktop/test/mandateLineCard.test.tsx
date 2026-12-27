@@ -753,6 +753,20 @@ describe('일에 더하는 카드', () => {
     expect(names()).toEqual(before);
     expect(buttons().map((b) => b.disabled)).toEqual([false, false, false]);
   });
+  it('누가 쓰는 허락인지 적는다 — 더하기 전에는 서버 답, 더한 뒤에는 카드에 적힌 값', async () => {
+    const wide = '다른 스레드로 넘겨받은 에이전트도 쓴다';
+    const added = (everyone: boolean) => ({ ask: { answeredWith: 'approve_work', answeredBy: ME }, pr: { ...pr, status: 'granted', decidedBy: ME, work: { everyone } } });
+    for (const [answer, over, all] of [
+      [work({ everyone: true }), {}, true], [work({ everyone: false }), {}, false], [work(), {}, false],
+      [hidden, added(true), true], [work({ everyone: true }), added(false), false],
+    ] as const) {
+      await show(answer, over);
+      const text = (await screen.findByTestId('card-work-applies')).textContent;
+      expect(text?.includes(wide)).toBe(all);
+      expect(text?.includes('에이전트가 하는 머지만')).toBe(!all);
+      cleanup();
+    }
+  });
   it('못 불러오면 그렇게 말하고 다시 묻는다 — 그동안에도 [이번 한 번]은 된다', async () => {
     const asked = await show(work());
     cleanup();

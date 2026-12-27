@@ -545,6 +545,7 @@ abstract class Strings {
   String get permWorkAppliesMine;
   String get permWorkAppliesTheirs;
   String permWorkAgent(String agent);
+  String get permWorkEveryone;
   String get permWorkAgentUnnamed;
   String get permWorkLoading;
   String get permWorkFailed;
@@ -2118,6 +2119,7 @@ Map<String, String> stringsToMap(Strings s) => {
       'permWorkUntilRow': s.permWorkUntilRow,
       'permWorkAppliesMine': s.permWorkAppliesMine,
       'permWorkAppliesTheirs': s.permWorkAppliesTheirs,
+      'permWorkEveryone': s.permWorkEveryone,
       'permWorkAgentUnnamed': s.permWorkAgentUnnamed,
       'permWorkLoading': s.permWorkLoading,
       'permWorkFailed': s.permWorkFailed,
