@@ -243,6 +243,23 @@ fn one_word(c: &[char], mut i: usize, out: &mut Scan) -> (Word, bool, usize) {
     (w, quoted, i)
 }
 
+/// zsh 의 `>! 파일`·`>!파일` 이면 그 파일도 쓰는 곳에 더한다. 다른 셸에서는 `!` 가 파일 이름이고 뒤의 낱말은 인자라서,
+/// 뒤의 낱말을 없애지 않는다. `next` 는 `w` 다음 자리다.
+fn forced(c: &[char], next: usize, w: &Word, quoted: bool, writes: &mut Vec<Word>) {
+    let Some(rest) = w.text.strip_prefix('!').filter(|_| !quoted) else {
+        return;
+    };
+    writes.push(if rest.is_empty() {
+        // 치환은 이 낱말을 인자로 읽을 때 모은다.
+        one_word(c, next, &mut Scan::default()).0
+    } else {
+        Word {
+            text: rest.to_owned(),
+            ..w.clone()
+        }
+    });
+}
+
 /// 낱말 안의 특별한 글자(따옴표·`\`·`$`·백틱) 하나를 읽는다.
 fn in_word(c: &[char], i: usize, w: &mut Word, out: &mut Scan) -> usize {
     match c[i] {
@@ -411,7 +428,8 @@ pub fn scan(line: &str) -> Scan {
             '&' if c.get(i + 1) == Some(&'>') => {
                 end_word(&mut cur);
                 let at = i + 2 + usize::from(c.get(i + 2) == Some(&'>'));
-                let (w, _, next) = one_word(&c, at, &mut out);
+                let (w, quoted, next) = one_word(&c, at, &mut out);
+                forced(&c, next, &w, quoted, &mut cur.writes);
                 cur.writes.push(w);
                 i = next;
             }
@@ -480,8 +498,11 @@ pub fn scan(line: &str) -> Scan {
                     if matches!(c.get(i), Some('&' | '|')) {
                         i += 1;
                     }
-                    let (w, _, next) = one_word(&c, i, &mut out);
+                    let (w, quoted, next) = one_word(&c, i, &mut out);
                     i = next;
+                    if x == '>' {
+                        forced(&c, next, &w, quoted, &mut cur.writes);
+                    }
                     if x == '<' && run == 3 && !w.open {
                         cur.stdin.get_or_insert_default().push_str(&w.text);
                     } else if x == '<' {

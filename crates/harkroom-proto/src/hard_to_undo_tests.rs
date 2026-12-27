@@ -1162,3 +1162,247 @@ fn an_option_takes_a_value_only_where_it_does() {
     assert_ne!(verdict("docker compose -fv.yml down").answer, Answer::Ask);
     clear("docker compose -f v.yml -p trial down -v");
 }
+
+#[track_caller]
+fn unread(line: &str) {
+    let v = verdict(line);
+    assert_eq!(v.answer, Answer::Unread, "{line}: {v:?}");
+}
+
+#[test]
+fn what_find_fills_in_is_unknown() {
+    asks(r#"find /srv -exec sh -c 'rm -rf "{}"' \;"#, "rm_tree");
+    asks("find . -exec bash -c 'cd {} && rm -rf x' ';'", "rm_tree");
+    asks("find /srv -execdir sh -c 'rm -rf x' ';'", "rm_tree");
+    unread("find . -exec sh -c 'ls {}' ';'");
+    unread("find /srv -exec ls ';' -fprint /srv/db");
+    clear("find . -exec grep -n x {} +");
+}
+
+#[test]
+fn output_of_a_group_is_not_its_last_command() {
+    for line in [
+        "(echo 'rm -rf /srv'; echo ls) | bash",
+        "(echo 'rm -rf /srv'; echo ls) | sudo bash",
+        r"printf 'ls \nrm -rf /srv\n' | bash",
+        r"echo 'ls\nrm -rf /srv' | sh",
+        "printf '%s\n' 'rm -rf /srv' | bash",
+        "echo 'rm -rf /srv' | { bash; }",
+    ] {
+        assert_eq!(verdict(line).answer, Answer::Ask, "{line}");
+    }
+    asks(
+        "(echo begin; echo 'update t set a = 1'; echo commit) | psql",
+        "sql_change",
+    );
+    for line in [
+        "(echo pwd; echo ls) | bash",
+        "((echo pwd; echo ls)) | bash",
+        "echo ls | (bash)",
+        "echo ls | { true; bash; }",
+        r"printf '\x6c\x73' | bash",
+        "printf '%s%s' l s | bash",
+        "bash",
+    ] {
+        unread(line);
+    }
+    clear("echo ls | bash");
+    clear("(grep -rn 'rm -rf' src; ls) | head");
+    clear(r"printf 'a\nb\n' | wc -l");
+}
+
+#[test]
+fn env_split_string_is_a_command() {
+    for line in [
+        "env -S 'rm -rf /srv' ls",
+        "env -S'rm -rf /srv' ls",
+        "env -iS 'rm -rf /srv'",
+        "env -u X --split-string='rm -rf' /srv",
+        "env --split 'rm -rf /srv'",
+        "env -S 'env -S \"rm -rf /srv\"'",
+        "env -C /srv -S 'rm -rf x'",
+        "env -S 'rm -rf' $X",
+    ] {
+        asks(line, "rm_tree");
+    }
+    unread("env -S 'A=1 PATH=/srv/x ls'");
+    unread(r"env -S 'ls\_x'");
+    clear("env -S 'A=1 ls' src");
+    clear("env -u S ls");
+}
+
+#[test]
+fn settings_named_by_variables_are_not_read() {
+    for line in [
+        "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.external GIT_CONFIG_VALUE_0=x git diff",
+        "GIT_CONFIG_GLOBAL=/srv/x git log",
+        "CURL_HOME=/srv/x curl https://example.com",
+        "KUBECONFIG=/srv/x kubectl get pods",
+        "export KUBECONFIG=/srv/x; kubectl get pods",
+    ] {
+        unread(line);
+    }
+}
+
+#[test]
+fn zsh_forced_writes_name_the_next_word() {
+    for line in [
+        "echo x >! /srv/db",
+        "echo x >>! /srv/db",
+        "echo x &>! /srv/db",
+        "echo x &>>! /srv/db",
+        "echo x >!/srv/db",
+        "echo x >! $F",
+    ] {
+        unread(line);
+    }
+    asks("cat x >! /dev/sda", "write_device");
+    // 다른 셸에서는 뒤의 낱말이 인자다.
+    asks("rm -rf >! /srv", "rm_tree");
+    clear("echo x >! a.txt");
+}
+
+#[test]
+fn shortened_replace_names_the_mark() {
+    asks("ls /srv | xargs --repl=% sh -c 'rm -rf %'", "rm_tree");
+    asks("ls /srv | xargs --r=% sh -c 'rm -rf %'", "rm_tree");
+    asks("ls /srv | parallel --rpl '% s/a//' 'rm -rf %'", "rm_tree");
+}
+
+#[test]
+fn options_that_run_something_first_are_not_read() {
+    for line in [
+        "bash --rcfile /srv/x -ic ls",
+        "bash --init-file=/srv/x -ic ls",
+        "fish -C 'x' -c ls",
+        "fish --init-command x -c ls",
+        "ssh -o ProxyCommand=x host ls",
+        "ssh -oProxyCommand=x host ls",
+        "ssh -To 'LocalCommand x' host ls",
+        "ssh host -o ProxyCommand=x ls",
+        "ssh -F /srv/x host ls",
+    ] {
+        unread(line);
+    }
+    assert_eq!(verdict("fish --command='rm -rf /srv'").answer, Answer::Ask);
+    clear("bash --norc -c ls");
+    clear("ssh -o ConnectTimeout=5 host ls");
+}
+
+#[test]
+fn options_that_write_files_are_seen() {
+    for line in [
+        "time -o /srv/db ls",
+        "gtime -vo /srv/db ls",
+        "gtime --out=/srv/db ls",
+        "ssh -E /srv/log host ls",
+        "curl -w '%output{/srv/a}x' https://example.com",
+        "curl -w '%output{>>/srv/a}x' https://example.com",
+        "curl -sw@/srv/form https://example.com",
+        "wget --post-data x -O /srv/a http://localhost:1",
+        "wget --post-data x -P /srv http://localhost:1",
+        "cd /srv && wget --post-data x http://localhost:1",
+        "script -c ls /srv/a",
+    ] {
+        unread(line);
+    }
+    asks(
+        "ssh -E /root/.ssh/authorized_keys host ls",
+        "write_login_key",
+    );
+    clear("gtime -o t.txt ls");
+    clear("curl -w '%{http_code}' https://example.com");
+    clear("wget --post-data x -O a http://localhost:1");
+    clear("wget --post-data x -qO- http://localhost:1");
+}
+
+#[test]
+fn only_web_addresses_are_read() {
+    for line in [
+        "curl --expand-data x https://example.com",
+        "curl gopher://example.com/x",
+        "curl gopher:/example.com/x",
+        "curl dict://localhost:6379/flushall",
+        "curl --url dict://localhost:6379/flushall",
+        "curl dict.example.com/x",
+        "curl -d x gopher://localhost:6379/_x",
+    ] {
+        unread(line);
+    }
+    asks("curl -d x --expand-url x http://localhost:1", "http_write");
+    clear("curl HTTPS://example.com/a:/b");
+    clear("curl 'example.com/?u=ftp://x'");
+}
+
+#[test]
+fn psql_load_and_into_are_not_reading() {
+    unread("psql -c \"load 'x'\"");
+    unread("psql -c 'select * into t2 from t'");
+}
+
+#[test]
+fn a_test_port_counts_only_when_the_client_uses_it() {
+    let mysql = "mysql -h127.0.0.1 -P5555";
+    for option in [
+        "--protocol=socket",
+        "--protocol socket",
+        "-S /srv/s",
+        "-S/srv/s",
+        "--socket=/srv/s",
+        "--defaults-file=/srv/x",
+        "--defaults-extra-file=/srv/x",
+        "--login-path=x",
+        "--te=/srv/a",
+        "--pag=sh",
+        "--prot=socket",
+    ] {
+        asks(
+            &format!("{mysql} {option} -e 'delete from t'"),
+            "sql_change",
+        );
+        asks(
+            &format!("docker exec trial-pg mariadb {option} -e 'delete from t'"),
+            "sql_change",
+        );
+    }
+    clear(&format!("{mysql} --batch --database=x -e 'delete from t'"));
+    clear("docker exec trial-pg mysql -uroot --force -e 'delete from t'");
+}
+
+#[test]
+fn an_excuse_must_stand_on_its_own() {
+    for (line, id) in [
+        ("git push --repo -n --delete origin v1", "git_push_delete"),
+        (
+            "git push --push-opt -n --delete origin v1",
+            "git_push_delete",
+        ),
+        ("cd /srv/r && git clean -fdx --excl -n", "git_clean"),
+        (
+            "git --namespace x push -o -n --delete origin v1",
+            "git_push_delete",
+        ),
+        ("curl --proto -G -d x https://api.example.com", "http_write"),
+        ("cd /srv/r && git clean -fdx -n --no-dry-run", "git_clean"),
+        (
+            "git push -n --no-dry-run --delete origin v1",
+            "git_push_delete",
+        ),
+        ("git push -n --no-dry --delete origin v1", "git_push_delete"),
+        ("npm publish --dry-run false", "package_publish"),
+        ("npm publish --tag --dry-run", "package_publish"),
+        ("dd if=/dev/zero of=/dev/null of=/dev/sda", "dd_device"),
+        ("dd if=/dev/zero of=/dev/sda of=/dev/null", "dd_device"),
+    ] {
+        asks(line, id);
+    }
+    for line in [
+        "git push --tags -n --delete origin v1",
+        "git push --no-verify --dry-run --delete origin v1",
+        "uv publish --quiet --dry-run",
+        "curl --silent -G -d x https://api.example.com",
+        "dd if=/dev/zero of=/dev/null",
+    ] {
+        assert_ne!(verdict(line).answer, Answer::Ask, "{line}");
+    }
+}

@@ -95,7 +95,7 @@
   "valued": {
     "kubectl": ["-n", "--namespace", "--context", "--kubeconfig", "--cluster", "--user", "-l", "--selector", "-c", "--container", "-o", "--output"],
     "helm": ["-n", "--namespace", "--kube-context", "--kubeconfig"],
-    "git": ["-C", "-c", "--git-dir", "--work-tree"],
+    "git": ["-C", "-c", "--git-dir", "--work-tree", "--namespace"],
     "git clean": ["-e", "--exclude"],
     "git push": ["-o", "--push-option"],
     "gh": ["-R", "--repo", "-H", "--header", "-b", "--body", "-t", "--title", "-F", "--body-file", "-X", "--method"],
@@ -114,6 +114,20 @@
     "podman compose": ["-c", "-p", "--project-name", "-f", "--file", "--profile", "--env-file", "--project-directory", "--progress", "--ansi", "--parallel"],
     "docker-compose": ["-p", "--project-name", "-f", "--file", "--profile", "--env-file", "--project-directory", "--progress", "--ansi", "--parallel"]
   },
+  "alone": {
+    "git": ["--no-*", "--force", "--quiet", "--verbose", "--delete", "--tags", "--follow-tags", "--all", "--branches", "--mirror", "--prune", "--atomic", "--porcelain", "--progress", "--set-upstream", "--force-with-lease", "--force-if-includes", "--dry-run", "--bare", "--paginate"],
+    "curl": ["--silent", "--show-error", "--fail", "--fail-with-body", "--location", "--include", "--verbose", "--compressed", "--insecure", "--globoff", "--get"],
+    "npm": ["--no-*", "--provenance", "--force", "--json", "--dry-run"],
+    "pnpm": ["--no-*", "--provenance", "--force", "--json", "--recursive", "--dry-run"],
+    "yarn": ["--no-*", "--provenance", "--json", "--dry-run"],
+    "cargo": ["--no-*", "--allow-dirty", "--locked", "--offline", "--frozen", "--all-features", "--workspace", "--quiet", "--verbose", "--dry-run"],
+    "poetry": ["--no-*", "--build", "--skip-existing", "--quiet", "--verbose", "--dry-run"],
+    "uv": ["--no-*", "--quiet", "--verbose", "--dry-run"]
+  },
+  "plainOptions": {
+    "mysql": ["--host", "--port", "--user", "--password", "--database", "--execute", "--batch", "--silent", "--table", "--raw", "--vertical", "--html", "--xml", "--force", "--quick", "--compress", "--verbose", "--unbuffered", "--safe-updates", "--skip-column-names", "--column-names", "--no-auto-rehash", "--skip-auto-rehash", "--no-defaults", "--connect-timeout", "--default-character-set", "--ssl-mode", "--ssl", "--skip-ssl"],
+    "mariadb": ["--host", "--port", "--user", "--password", "--database", "--execute", "--batch", "--silent", "--table", "--raw", "--vertical", "--html", "--xml", "--force", "--quick", "--compress", "--verbose", "--unbuffered", "--safe-updates", "--skip-column-names", "--column-names", "--no-auto-rehash", "--skip-auto-rehash", "--no-defaults", "--connect-timeout", "--default-character-set", "--ssl", "--skip-ssl"]
+  },
   "localHosts": ["localhost", "127.0.0.1", "::1", "0.0.0.0"],
   "readers": [
     {"programs": ["ls", "cat", "head", "tail", "grep", "egrep", "fgrep", "wc", "pwd", "echo", "printf", "true", "false", ":", "which", "type", "whoami", "id", "uname", "stat", "du", "df", "ps", "sleep", "basename", "dirname", "realpath", "readlink", "cut", "tr", "nl", "cmp", "diff", "comm", "md5sum", "sha1sum", "sha256sum", "shasum", "jq", "free", "uptime", "nproc", "seq", "mkdir", "mktemp", "cd", "pushd", "popd", "exit", "return", "wait", "break", "continue", "set", "shift", "export", "unset", "local"]},
@@ -125,16 +139,16 @@
     {"programs": ["git"], "sub": ["status|log|diff|show|rev-parse|rev-list|ls-files|ls-tree|ls-remote|blame|grep|describe|merge-base|cat-file|shortlog"], "unless": ["-c", "--config-env", "--output", "--ext-diff", "--textconv", "--upload-pack", "--exec", "--exec-path", "-O", "--open-files-in-pager"]},
     {"programs": ["gh"], "sub": ["pr|issue|run|repo|release|workflow", "view|list|status|checks|diff"]},
     {"programs": ["gh"], "sub": ["api"], "unless": ["-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"]},
-    {"programs": ["curl"], "unless": ["-X", "--request", "-d", "--data*", "--json", "-F", "--form*", "-T", "--upload-file", "--mail*", "-K", "--config", "-Q", "--quote", "--trace*", "--libcurl", "--stderr", "--hsts", "--alt-svc", "--etag-save", "--output-dir"]},
+    {"programs": ["curl"], "unless": ["-X", "--request", "-d", "--data*", "--json", "-F", "--form*", "-T", "--upload-file", "--mail*", "-K", "--config", "-Q", "--quote", "--trace*", "--libcurl", "--stderr", "--hsts", "--alt-svc", "--etag-save", "--output-dir", "--expand-*", "--proto-default"]},
     {"programs": ["kubectl", "oc"], "sub": ["get|describe|logs|top|version|explain|api-resources|api-versions|cluster-info"], "unless": ["--raw"]},
     {"programs": ["helm"], "sub": ["list|ls|status|history|get|version"]},
     {"programs": ["docker", "podman"], "sub": ["ps|images|logs|inspect|version|info|stats|top|port|diff"]},
     {"programs": ["docker", "podman"], "sub": ["volume|network|image|container", "ls|list|inspect"]},
-    {"programs": ["psql"], "unless": ["-f", "--file", "-o", "--output", "-L", "--log-file"], "unlessWords": ["do", "call", "execute", "gexec", "vacuum", "reindex", "refresh", "comment", "security", "reassign", "create", "import", "lock", "notify", "setval", "nextval", "set_config", "dblink*", "lo_*", "pg_drop_*", "pg_terminate_*", "pg_cancel_*", "pg_create_*", "pg_switch_*", "pg_promote", "pg_reload_*", "pg_rotate_*", "pg_notify", "pg_replication_*", "pg_logical_*", "pg_wal_replay_*", "pg_backup_*", "pg_start_*", "pg_stop_*", "pg_file_*", "pg_write_*", "pg_restore_*", "pg_clear_*", "pg_set_*", "pg_stat_reset*", "pg_import_*", "pg_sync_*", "pg_copy_*"]}
+    {"programs": ["psql"], "unless": ["-f", "--file", "-o", "--output", "-L", "--log-file"], "unlessWords": ["do", "load", "into", "call", "execute", "gexec", "vacuum", "reindex", "refresh", "comment", "security", "reassign", "create", "import", "lock", "notify", "setval", "nextval", "set_config", "dblink*", "lo_*", "pg_drop_*", "pg_terminate_*", "pg_cancel_*", "pg_create_*", "pg_switch_*", "pg_promote", "pg_reload_*", "pg_rotate_*", "pg_notify", "pg_replication_*", "pg_logical_*", "pg_wal_replay_*", "pg_backup_*", "pg_start_*", "pg_stop_*", "pg_file_*", "pg_write_*", "pg_restore_*", "pg_clear_*", "pg_set_*", "pg_stat_reset*", "pg_import_*", "pg_sync_*", "pg_copy_*"]}
   ],
   "prose": { "git": ["-m", "--message"], "gh": ["-b", "--body", "-t", "--title", "--notes"] },
   "steer": ["PGHOST*", "PGPORT", "PGSERVICE*", "PGSYSCONFDIR", "MYSQL_HOST", "MYSQL_TCP_PORT", "MYSQL_UNIX_PORT", "MYSQL_HOME", "KUBECONFIG", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "CONTAINER_HOST", "CONTAINER_CONNECTION", "COMPOSE_PROJECT_NAME", "COMPOSE_FILE", "GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG*", "GH_REPO", "GH_HOST", "CURL_HOME", "*_proxy", "*_PROXY", "CDPATH"],
-  "swaps": ["PATH", "HOME", "XDG_CONFIG_HOME", "ENV", "BASH_ENV", "ZDOTDIR", "SHELL", "PROMPT_COMMAND", "PS4", "LD_*", "DYLD_*", "*PAGER", "*EDITOR", "VISUAL", "BROWSER", "*_BROWSER", "*_ASKPASS", "LESSOPEN", "LESSCLOSE", "GIT_EXTERNAL_DIFF", "KUBECTL_EXTERNAL_DIFF", "GIT_SSH*", "GIT_EXEC_PATH", "GIT_PROXY_COMMAND", "GIT_TEMPLATE_DIR", "RIPGREP_CONFIG_PATH", "PSQLRC", "NODE_OPTIONS", "NODE_PATH", "PYTHON*", "PERL5*", "RUBY*"],
+  "swaps": ["GIT_CONFIG*", "CURL_HOME", "KUBECONFIG", "DOCKER_CONFIG", "PGSYSCONFDIR", "PATH", "HOME", "XDG_CONFIG_HOME", "ENV", "BASH_ENV", "ZDOTDIR", "SHELL", "PROMPT_COMMAND", "PS4", "LD_*", "DYLD_*", "*PAGER", "*EDITOR", "VISUAL", "BROWSER", "*_BROWSER", "*_ASKPASS", "LESSOPEN", "LESSCLOSE", "GIT_EXTERNAL_DIFF", "KUBECTL_EXTERNAL_DIFF", "GIT_SSH*", "GIT_EXEC_PATH", "GIT_PROXY_COMMAND", "GIT_TEMPLATE_DIR", "RIPGREP_CONFIG_PATH", "PSQLRC", "NODE_OPTIONS", "NODE_PATH", "PYTHON*", "PERL5*", "RUBY*"],
   "danger": [
     "rm -r", "rm -fr", "rm -f -r", "rmtree", "rmsync(", "fs.rm(", "remove_dir_all", "delete from", "drop table", "drop database", "drop schema", "truncate ",
     "push --force", "push -f", "--force-with-lease", "delete pvc", "delete pv", "delete ns", "delete namespace", "delete secret", "volume rm", "repo delete",
