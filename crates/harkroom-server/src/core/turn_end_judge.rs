@@ -783,6 +783,8 @@ async fn follow(pool: &PgPool, lease: String, agent: String, late: Option<&'stat
             // V5 — 이 턴이 받은 보고(턴이 서기 전에 `reported` 가 된 의무)를 「받음」으로 닫는다(스위치 `HARKROOM_REPORT_ACK`, 기본
             // 꺼짐 — 꺼져 있으면 닫혔을 건수만 측정에 적는다). 늦은 판정·취소·실패로 끝난 턴은 건드리지 않는다.
             super::report_ack::after_judged(pool, &agent, &lease, &j, late).await;
+            // 턴이 도는 사이 시킨 사람 아닌 사람의 글이 섰는지 측정에 적는다(기록만).
+            super::others_spoke::after_judged(pool, &agent, &lease, &j, late).await;
             super::measure::record(super::measure::Event {
                 kind: super::measure::KIND_TURN_JUDGED,
                 account_id: Some(agent),

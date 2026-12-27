@@ -219,6 +219,21 @@ impl Denial {
             | Denial::Unusable => "combo_unusable",
         }
     }
+
+    /// 측정 줄(`startup_pick` 의 `reason`)에만 적는 세부 까닭 — [`Denial::code`] 가 한 코드로 합치는 것을 가른다.
+    /// 오퍼레이터·러너에는 나가지 않는다. 고정 글자뿐이라 이름·주소·기기는 실리지 않는다.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Denial::ThreadMismatch => "thread_mismatch",
+            Denial::Blocked => "no_default",
+            Denial::Gone => "pin_gone",
+            Denial::NotAllowed => "not_allowed",
+            Denial::HarnessMismatch => "harness_mismatch",
+            Denial::WrongOperator => "wrong_operator",
+            Denial::Unsupported => "unsupported",
+            Denial::Unusable => "unusable",
+        }
+    }
 }
 
 /// 한 번의 판정. `lease_channel` 은 턴 답에서만 준다(기동 답에는 임대가 없다). `operator_id` 는 이 물음을 보낸 오퍼레이터다.
