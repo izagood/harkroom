@@ -20,7 +20,7 @@ afterEach(() => cleanup());
 function silentController(): Controller {
   const never = () => new Promise(() => undefined);
   const deaf = (extra: object = {}) => new Proxy(extra, { get: (t, k) => (k in t ? (t as Record<PropertyKey, unknown>)[k] : k === 'then' ? undefined : never) });
-  return deaf({ api: deaf() }) as unknown as Controller;
+  return deaf({ api: deaf({ onAccessChange: () => () => undefined }) }) as unknown as Controller;
 }
 
 describe('SettingsScreen', () => {

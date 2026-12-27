@@ -69,7 +69,7 @@ function countingWs() {
  * 부르는지가 이 이슈의 결정 4 그 자체다.
  */
 const fakeController = (baseUrl: string) => ({
-  api: { baseUrl, inboxTodayOpen: vi.fn(async () => ({ items: [], truncated: false, counts: null, seenAt: null })) },
+  api: { baseUrl, probeResponseTime: vi.fn(async () => 48), onAccessChange: vi.fn(() => () => {}), inboxTodayOpen: vi.fn(async () => ({ items: [], truncated: false, counts: null, seenAt: null })) },
   reconnectNow: vi.fn(),
   openChannel: vi.fn(), startDm: vi.fn(), logout: vi.fn(), stop: vi.fn(),
   createChannel: vi.fn(), updateChannel: vi.fn(), goBack: vi.fn(), goForward: vi.fn(),
