@@ -135,20 +135,20 @@ impl Made {
     }
 }
 
-/// 카드 스레드에 위임장을 세우거나 잇는다(TS `mandateForCardThread`). `owner_id` 는 에이전트 소유자, `delegator_id` 는 승인한 사람
-/// (소유자 본인이면 같다). P3 B4a — 소유자가 아닌 사람이 세우면 머리 글은 **그 사람 본인의 글**이어야 하고(C-3, `$5` 거짓), 머리에
-/// 있던 위임장도 맡긴 사람이 같아야 잇는다. `now` 는 결정 시각(`timestamptz` 문자열).
-pub async fn mandate_for_card_thread(
+/// 머리 글을 `root_sql` 로 읽어, 이 사람이 여기에 위임장을 둘 수 있나를 판정한다. `None` 이면 못 두고, 안쪽 값은 머리 글이 가리키는
+/// 살아 있는 위임장이다.
+async fn live_mandate(
     conn: &mut PgConnection,
     owner_id: &str,
     delegator_id: &str,
     channel_id: &str,
     thread_root_id: &str,
     now: &str,
-) -> sqlx::Result<Option<Made>> {
+    root_sql: &'static str,
+) -> sqlx::Result<Option<Option<String>>> {
     let s = sql();
     let by_owner = delegator_id == owner_id;
-    let root: Option<(Option<String>, bool)> = sqlx::query_as(s.root.as_str())
+    let root: Option<(Option<String>, bool)> = sqlx::query_as(root_sql)
         .bind(thread_root_id)
         .bind(channel_id)
         .bind(owner_id)
@@ -203,6 +203,79 @@ pub async fn mandate_for_card_thread(
         if d.as_deref() != Some(delegator_id) {
             return Ok(None);
         }
+        return Ok(Some(Some(m)));
+    }
+    Ok(Some(None))
+}
+
+/// [`mandate_for_card_thread`] 가 세우거나 이을 수 있나 — 잠그지도 쓰지도 않는다. `None` 이면 못 하고, 안쪽 값은 이을 위임장이다
+/// (`None` 이면 새로 세운다).
+pub async fn can_open_mandate(
+    conn: &mut PgConnection,
+    owner_id: &str,
+    delegator_id: &str,
+    channel_id: &str,
+    thread_root_id: &str,
+    now: &str,
+) -> sqlx::Result<Option<Option<String>>> {
+    let root = super::decide_approve::without_lock(sql().root.as_str(), " for update of m");
+    let live = live_mandate(
+        conn,
+        owner_id,
+        delegator_id,
+        channel_id,
+        thread_root_id,
+        now,
+        root,
+    )
+    .await?;
+    if live != Some(None) {
+        return Ok(live);
+    }
+    // 새로 세우는 문장이 부딪힐 살아 있는 위임장 — 주인과 맡긴 사람이 같아야 그것을 잇는다.
+    let held: Option<(String, bool)> = sqlx::query_as(
+        "select id::text, owner_account_id = $2::uuid and coalesce(delegator_account_id, owner_account_id) = $3::uuid \
+           from mandate where root_message_id = $1::uuid and ended_at is null",
+    )
+    .bind(thread_root_id)
+    .bind(owner_id)
+    .bind(delegator_id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(match held {
+        None => Some(None),
+        Some((id, true)) => Some(Some(id)),
+        Some((_, false)) => None,
+    })
+}
+
+/// 카드 스레드에 위임장을 세우거나 잇는다(TS `mandateForCardThread`). `owner_id` 는 에이전트 소유자, `delegator_id` 는 승인한 사람
+/// (소유자 본인이면 같다). P3 B4a — 소유자가 아닌 사람이 세우면 머리 글은 **그 사람 본인의 글**이어야 하고(C-3, `$5` 거짓), 머리에
+/// 있던 위임장도 맡긴 사람이 같아야 잇는다. `now` 는 결정 시각(`timestamptz` 문자열).
+pub async fn mandate_for_card_thread(
+    conn: &mut PgConnection,
+    owner_id: &str,
+    delegator_id: &str,
+    channel_id: &str,
+    thread_root_id: &str,
+    now: &str,
+) -> sqlx::Result<Option<Made>> {
+    let s = sql();
+    let by_owner = delegator_id == owner_id;
+    let live = live_mandate(
+        conn,
+        owner_id,
+        delegator_id,
+        channel_id,
+        thread_root_id,
+        now,
+        s.root.as_str(),
+    )
+    .await?;
+    let Some(live) = live else {
+        return Ok(None);
+    };
+    if let Some(m) = live {
         sqlx::query(s.touch)
             .bind(&m)
             .bind(now)

@@ -23,8 +23,12 @@ use super::decide_core::{
     AuditDetail, Decision, LockedRequest, audit_detail, channel_visible_conn,
     may_decide_for_unlocked,
 };
-use super::mandate_card_thread::{MANDATE_CREATED_AUDIT, mandate_for_card_thread};
-use super::mandate_line_write::{LINE_AUDIT, LineArgs, LineKind, add_line_from_request};
+use super::mandate_card_thread::{
+    MANDATE_CREATED_AUDIT, can_open_mandate, mandate_for_card_thread,
+};
+use super::mandate_line_write::{
+    LINE_AUDIT, LineArgs, LineKind, add_line_from_request, can_add_line, line_scope,
+};
 use super::msg_read::is_uuid;
 use super::permission_card::PERMISSION_GRANT_TTL_MS;
 use crate::auth::RequireAccount;
@@ -293,6 +297,76 @@ async fn asked(conn: &mut PgConnection, work: &str, actor: &str) -> sqlx::Result
     .await
 }
 
+/// 쓰기 전 판정 — 더할 카드와 뿌리. 읽기만 한다.
+async fn ready_place<'a>(
+    conn: &mut PgConnection,
+    locked: &'a LockedRequest,
+    args: ApproveArgs<'_>,
+    as_owner: bool,
+) -> sqlx::Result<Result<(&'a str, Place), ApproveOutcome>> {
+    if args.bundle_message_id.is_some() || args.mirror_message_id.is_some() || args.chat.is_some() {
+        return Ok(Err(refused(409, "bad_decision", ORIGINAL_ONLY)));
+    }
+    let ready = merge_on() && mandate_core_on() && (as_owner || non_owner_approve_on());
+    let (Some(card), true) = (locked.card_message_id.as_deref(), ready) else {
+        return Ok(Err(refused(409, "work_closed", WORK_CLOSED)));
+    };
+    if args.has_once {
+        return Ok(Err(refused(409, "bad_decision", NOT_WORK_CARD)));
+    }
+    Ok(
+        match may_add(conn, card, args.agent_id, args.actor_id).await? {
+            Ok(p) => Ok((card, p)),
+            Err((s, c, m)) => Err(refused(s, c, m)),
+        },
+    )
+}
+
+/// 지금 누르면 더해지나 — [`write`] 의 판정만, 잠그지도 쓰지도 않는다.
+pub async fn can_write(
+    conn: &mut PgConnection,
+    locked: &LockedRequest,
+    args: ApproveArgs<'_>,
+    as_owner: bool,
+) -> sqlx::Result<bool> {
+    let Ok((card, place)) = ready_place(conn, locked, args, as_owner).await? else {
+        return Ok(false);
+    };
+    let (target, now): (String, String) =
+        sqlx::query_as("select target, now()::text from permission_request where id = $1::uuid")
+            .bind(args.request_id)
+            .fetch_one(&mut *conn)
+            .await?;
+    let line = LineArgs {
+        mandate_id: place.reach.mandate.as_deref().unwrap_or_default(),
+        request_id: args.request_id,
+        target: &target,
+        card_message_id: Some(card),
+        agent_id: args.agent_id,
+        actor_id: args.actor_id,
+        via: line_via(args),
+        kind: LineKind::MergeWork,
+        now: &now,
+        until: None,
+        merge_once: None,
+    };
+    if place.reach.mandate.is_some() {
+        return can_add_line(conn, line).await;
+    }
+    Ok(new_mandate_core_on()
+        && line_scope(line).is_ok()
+        && can_open_mandate(
+            conn,
+            &place.owner,
+            args.actor_id,
+            &place.channel,
+            &place.thread,
+            &now,
+        )
+        .await?
+        .is_some())
+}
+
 /// [이 일의 스레드에 더하기]의 쓰기 — 요청 줄을 잠근 tx 안에서 부른다. 카드의 표지는 [`mismatch`] 가 먼저 봤다. 거절이면 커밋하지 않는다.
 pub async fn write(
     conn: &mut PgConnection,
@@ -300,19 +374,9 @@ pub async fn write(
     args: ApproveArgs<'_>,
     as_owner: bool,
 ) -> sqlx::Result<ApproveOutcome> {
-    if args.bundle_message_id.is_some() || args.mirror_message_id.is_some() || args.chat.is_some() {
-        return Ok(refused(409, "bad_decision", ORIGINAL_ONLY));
-    }
-    let ready = merge_on() && mandate_core_on() && (as_owner || non_owner_approve_on());
-    let (Some(card), true) = (locked.card_message_id.as_deref(), ready) else {
-        return Ok(refused(409, "work_closed", WORK_CLOSED));
-    };
-    if args.has_once {
-        return Ok(refused(409, "bad_decision", NOT_WORK_CARD));
-    }
-    let place = match may_add(conn, card, args.agent_id, args.actor_id).await? {
-        Ok(p) => p,
-        Err((s, c, m)) => return Ok(refused(s, c, m)),
+    let (card, place) = match ready_place(conn, locked, args, as_owner).await? {
+        Ok(v) => v,
+        Err(no) => return Ok(no),
     };
     let (target, channel_id, thread_root_id): (String, Option<String>, Option<String>) =
         sqlx::query_as(READ_LOCKED_TARGET)

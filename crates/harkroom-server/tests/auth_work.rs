@@ -5751,3 +5751,137 @@ async fn a_watch_follows_the_grant_of_who_armed_it() {
     assert!(heard(1).await);
     assert!(arm(2).await);
 }
+
+/// 머지가 일로 판정되는 서버의 머지 카드 — `decide-check` 의 `card.options` 는 실제로 누른 결과와 같고, 옛 7일 선택지 셋은 소유자에게도
+/// 3단계인 사람에게도 나오지 않는다. 표지 없는 옛 카드도 그렇다.
+#[tokio::test]
+async fn the_merge_card_offers_what_a_press_does() {
+    use harkroom_server::core::decide_approve::{ApproveArgs, ApproveOutcome, decide_approve};
+    use harkroom_server::core::decide_core::{DenyArgs, DenyOutcome, decide_deny};
+    use harkroom_server::core::decide_merge_once::{check_merge_once_core, once_from_card};
+    const OLD: [&str; 3] = ["approve", "approve_mandate", "approve_new_mandate"];
+    let Some(x) = world().await else { return };
+    x.switch_on().await;
+    assert!(check_merge_once_core(&x.pool).await);
+    x.staged("on").await;
+    let r = harkroom_server::core::decide_check::routes(
+        x.pool.clone(),
+        harkroom_server::auth::AuthPools {
+            read: x.pool.clone(),
+            write: Some(x.pool.clone()),
+        },
+        std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+    );
+    let base = format!("http://{}", common::serve(r.router).await);
+    let mut done = std::collections::BTreeSet::new();
+    for stage in ["2", "3"] {
+        x.run(
+            "delete from agent_use_grant where agent_id = $1::uuid",
+            &[&x.bot.id],
+        )
+        .await;
+        x.run(
+            "insert into agent_use_grant(agent_id, subject_kind, subject_id, stage) values ($1::uuid, 'person', $2::uuid, $3::smallint)",
+            &[&x.bot.id, &x.b.0.id, stage],
+        )
+        .await;
+        for asker in [&x.a, &x.b] {
+            for marked in [true, false] {
+                for who in [&x.a, &x.b] {
+                    for option in OLD
+                        .into_iter()
+                        .chain(["approve_work", "approve_once", "deny"])
+                    {
+                        let (head, _, l) = x.started(asker, None).await;
+                        let (card, req) = x.refused_card(&x.bot, &x.ch, &head, &head, &l).await;
+                        if marked {
+                            assert_eq!(options(&x.meta(&card).await), ["approve_work", "deny"]);
+                        }
+                        let all: Vec<Value> = OLD
+                            .into_iter()
+                            .chain(["approve_work", "deny"])
+                            .map(|o| json!({ "id": o, "label": o }))
+                            .collect();
+                        x.run(
+                            "update message set meta = jsonb_set(meta, '{ask,options}', $2::jsonb) where id = $1::uuid",
+                            &[&card, &Value::from(all).to_string()],
+                        )
+                        .await;
+                        if !marked {
+                            x.run(
+                                "update message set meta = meta #- '{permissionRequest,work}' where id = $1::uuid",
+                                &[&card],
+                            )
+                            .await;
+                        }
+                        let (s, _, b) = common::send(
+                            &base,
+                            axum::http::Method::GET,
+                            &format!(
+                                "/agents/{}/decide-check?channelId={}&requestId={req}",
+                                x.bot.id, x.ch
+                            ),
+                            &[("authorization", who.1.as_str())],
+                            "",
+                        )
+                        .await;
+                        assert_eq!(s.as_u16(), 200, "{b}");
+                        let seen: Value = serde_json::from_str(&b).unwrap();
+                        let shown: Vec<&str> = seen["card"]["options"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|o| o.as_str().unwrap())
+                            .collect();
+                        let at = format!(
+                            "stage {stage} asker {} marked {marked} who {} {option}: {b}",
+                            asker.0.handle, who.0.handle
+                        );
+                        assert!(!shown.iter().any(|o| OLD.contains(o)), "{at}");
+                        let once = once_from_card(&x.meta(&card).await);
+                        assert!(once.is_some(), "{at}");
+                        let once = once.as_ref().filter(|_| option == "approve_once");
+                        let (agent_id, request_id, actor_id) =
+                            (x.bot.id.as_str(), req.as_str(), who.0.id.as_str());
+                        let ok = if option == "deny" {
+                            let args = DenyArgs {
+                                agent_id,
+                                request_id,
+                                actor_id,
+                                bundle_message_id: None,
+                                mirror_message_id: None,
+                                chat: None,
+                            };
+                            let out = decide_deny(&x.pool, args).await.unwrap();
+                            matches!(out, DenyOutcome::Denied { .. })
+                        } else {
+                            let args = ApproveArgs {
+                                agent_id,
+                                request_id,
+                                actor_id,
+                                option,
+                                has_once: once.is_some(),
+                                once,
+                                bundle_message_id: None,
+                                mirror_message_id: None,
+                                chat: None,
+                            };
+                            let out = decide_approve(&x.pool, args).await.unwrap();
+                            matches!(out, ApproveOutcome::Granted { .. })
+                        };
+                        assert_eq!(shown.contains(&option), ok, "{at}");
+                        if ok {
+                            done.insert((who.0.handle.clone(), option));
+                        }
+                        x.end(&l).await;
+                    }
+                }
+            }
+        }
+    }
+    let want: std::collections::BTreeSet<_> = ["aw-a", "aw-b"]
+        .into_iter()
+        .flat_map(|w| ["approve_once", "approve_work", "deny"].map(|o| (w.to_owned(), o)))
+        .collect();
+    assert_eq!(done, want);
+}
