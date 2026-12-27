@@ -440,9 +440,10 @@ pub async fn answer(read: &PgPool, me: &Account, args: &Value) -> Option<String>
 const OWNER_SQL: &str = "select c.owner_account_id::text from account a join agent_config c on c.account_id = a.id \
      where a.id = $1::uuid and a.kind = 'agent'";
 
-/// TS `openPermissionRequest` 의 「이미 있는 grant」.
+/// TS `openPermissionRequest` 의 「이미 있는 grant」 — 위치가 적힌 줄은 뺀다(머지 줄에는 위치가 없다).
 pub(crate) const LIVE_GRANT_SQL: &str = "select (extract(epoch from expires_at) * 1000)::bigint from account_grant \
      where account_id = $1::uuid and capability = $2 and scope = $3 and (expires_at is null or expires_at > $4::timestamptz) \
+     and repo = '' and repo_path = '' \
      order by account_grant.expires_at desc nulls first limit 1";
 
 /// [`LIVE_GRANT_SQL`] 의 시킨 사람 판($5) — 모르면(null) 맞는 줄이 없다.
@@ -632,6 +633,8 @@ pub(crate) const ACCEPT_READ_PRIVILEGES: &[(&str, &str)] = &[
     ("account_grant.capability", "SELECT"),
     ("account_grant.scope", "SELECT"),
     ("account_grant.expires_at", "SELECT"),
+    ("account_grant.repo", "SELECT"),
+    ("account_grant.repo_path", "SELECT"),
     ("permission_request.id", "SELECT"),
     ("permission_request.agent_id", "SELECT"),
     ("permission_request.kind", "SELECT"),
