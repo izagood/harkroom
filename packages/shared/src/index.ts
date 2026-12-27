@@ -39,6 +39,11 @@ export interface AccountView {
    */
   ownerAccountId: string | null;
   /**
+   * 보는 사람이 이 에이전트의 「사용 허용」 목록을 열 수 있나. 열 수 있는 소유자와 관리자에게만 `true` 로 온다 — 그 밖의 사람,
+   * 사람 계정, 기능이 꺼진 서버, 옛 서버는 칸 자체가 없다.
+   */
+  canOpenUseGrants?: true;
+  /**
    * 비활성화된 계정. **디렉터리에서 빼지 않고 표시만 한다** — 이 목록은 멘션 자동완성의
    * 원천이면서 동시에 **작성자 이름을 푸는 표**이기도 하다(`MessageItem` 이 `accounts[authorId]`
    * 를 본다). 빼 버리면 그 에이전트의 과거 메시지가 작성자를 잃는다 — "이력은 건드리지
@@ -4619,6 +4624,7 @@ export const MEMORY_ITEMS_WARN_COUNT = 180;
 export const JOURNAL_EXPIRING_WINDOW = 5;
 
 export * from './permissions.js';
+export * from './useGrants.js';
 export * from './passwordRule.js';
 export * from './toolRules.js';
 export * from './threadStatus.js';

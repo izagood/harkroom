@@ -46,6 +46,8 @@ import { useAgentTurns } from '../../lib/agentTurns';
 import { isAccountRank, isPoolRank } from '@harkroom/shared';
 import { AgentMcpSection } from './AgentMcpSection';
 import { AgentScopeSection } from './AgentScopeSection';
+import { UseGrantsSection } from './UseGrantsSection';
+import { useUseGrants } from '../../lib/useGrants';
 import { AgentGrantsSection } from './AgentGrantsSection';
 import { kindLabel, MemoryDetail } from './MemoryDetail';
 import { MemoryBody } from './MemoryBody';
@@ -888,6 +890,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
    * 상태로 두면 `pick` 이 세팅한 값을 같은 `pick` 안의 조회가 못 본다(위 주석).
    */
   const isOwner = !isAdmin && selected !== null && myId !== undefined && selected.ownerAccountId === myId;
+  const useGrants = useUseGrants(selected && (isAdmin || isOwner) ? selected.id : null, selected?.canOpenUseGrants === true);
 
   const loadPats = (a: AgentView) => {
     if (!canReadSecrets(a)) return;
@@ -2624,6 +2627,14 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 );
                 const linesGroup = (
                 <FieldGroup title={t('agents.run.title')} note={t('agents.run.note')}>
+                {/* 「쓰는 계정」 — 권한 탭이 「사용 허용」으로 바뀐 서버에서만 여기로 온다. */}
+                {selected && (isAdmin || isOwner) && useGrants.state.kind === 'ready' && (
+                  <AgentScopeSection agent={selected} disabled={busy} withMcp={false} part="credential"
+                    onUpdated={(updated) => {
+                      setSelected(updated);
+                      setAgents((prev) => prev.map((x) => (x.id === updated.id ? withHarnessSet(x, updated) : x)));
+                    }} />
+                )}
                 {/* 쓸 자격(CR7 결정 2) — 모델 칸 바로 아래. 「무엇으로 도나」를 한 곳에서 읽는다. 저장 바와 따로 바로 쓴다. */}
                 {/* 기기 API 키 설정을 목록으로 옮기는 띠(s363 R6) — 이 기기에 그 설정이 있을 때만 선다. 옮기면 목록을 다시 읽는다. */}
                 {selected && (
@@ -2910,19 +2921,30 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
               )}
               {/* 스펙 2026-09-20 §6: 누가 깨울 수 있고 무슨 자격증명을 쥐나. 배정 뒤에 두는 이유는
                   personal 자격증명이 배정을 제한하기 때문이다(소유자 자신의 오퍼레이터에만). */}
-              {selected && (isAdmin || isOwner) && (
-                <AgentScopeSection
-                  agent={selected}
-                  agents={agents}
-                  disabled={busy}
-                  withMcp={false}
-                  {...(onOpenSection ? { onOpenSection } : {})}
-                  onUpdated={(updated) => {
-                    setSelected(updated);
-                    setAgents((prev) => prev.map((x) => (x.id === updated.id ? withHarnessSet(x, updated) : x)));
-                  }}
-                />
-              )}
+              {selected && (isAdmin || isOwner) && (() => {
+                const scope = (part?: 'agents') => (
+                  <AgentScopeSection
+                    agent={selected}
+                    agents={agents}
+                    disabled={busy}
+                    withMcp={false}
+                    {...(part ? { part } : {})}
+                    {...(onOpenSection ? { onOpenSection } : {})}
+                    onUpdated={(updated) => {
+                      setSelected(updated);
+                      setAgents((prev) => prev.map((x) => (x.id === updated.id ? withHarnessSet(x, updated) : x)));
+                    }}
+                  />
+                );
+                // 「사용 허용」을 모르거나 꺼 둔 서버, 아직 모르는 동안에는 옛 절 그대로다.
+                const use = useGrants.state;
+                if (use.kind === 'off' || (use.kind === 'checking' && !use.known)) return scope();
+                return (
+                  <UseGrantsSection key={selected.id} agent={selected} state={use} reload={useGrants.reload} disabled={busy}>
+                    {scope('agents')}
+                  </UseGrantsSection>
+                );
+              })()}
               {draft !== null && (
                 <FieldGroup title={t('agents.permissions.title')} note={t('agents.permissions.note')}>
                 {/* #253 의 표에서 `mentionPermission` 은 **admin 전용**이다. 소유자에게는 비활성
