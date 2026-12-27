@@ -6890,6 +6890,7 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             enable_piece_verdict(&pool).await;
             enable_ledger_mandate(&pool).await;
             enable_auth_work_shadow(&pool).await;
+            enable_merge_work(&pool).await;
             check_use_grant_revoke(&pool).await;
             Some(pool)
         }
@@ -7733,6 +7734,34 @@ async fn enable_auth_work_shadow(pool: &sqlx::PgPool) {
             db_trace::kind(&e)
         ),
     }
+}
+
+/// 머지 판정이 일의 뿌리 위임장을 본다. 권한이 모자라도 켠다 — 읽지 못한 판정은 닫히고(1회 승인은 남는다), 예전 판정으로 돌아가지 않는다.
+/// `HARKROOM_REQUIRE_GRANTS=1` 이면 모자란 채로 뜨지 않는다.
+async fn enable_merge_work(pool: &sqlx::PgPool) {
+    use harkroom_server::core::{
+        auth_work_shadow, mandate_line_match, merge_work_judge, wake_origin,
+    };
+    let need: Vec<(&str, &str)> = [
+        auth_work_shadow::SHADOW_PRIVILEGES,
+        mandate_line_match::MERGE_CHECKS_MANDATE_PRIVILEGES,
+        mandate_line_match::MERGE_CHECKS_ENFORCE_PRIVILEGES,
+        wake_origin::AUTH_WORK_PRIVILEGES,
+        merge_work_judge::JUDGE_PRIVILEGES,
+    ]
+    .concat();
+    match write::missing_in(pool, &need, &[]).await {
+        Ok(m) if m.is_empty() => eprintln!("front: merge judged by work on"),
+        Ok(m) => {
+            eprintln!("front: merge judged by work closed — missing privileges {m:?}");
+            refuse_missing_grants(&m);
+        }
+        Err(e) => eprintln!(
+            "front: merge judged by work on — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
+    }
+    merge_work_judge::enable(pool.clone());
 }
 
 /// E3-5 깨움 행이 유일한 원천이다 — 옛 스위치 넷(`HARKROOM_WAKE_WRITE`·`_SOURCE`·`_CAUSE`·`_ONLY`)과 inbox 되돌아가기 길은 없다.
