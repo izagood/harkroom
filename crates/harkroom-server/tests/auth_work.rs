@@ -198,14 +198,38 @@ impl World {
         Some((row.0?, row.1?, row.2?, row.3?))
     }
 
+    /// 임대를 받는다. 도구 허락을 일로 찾을 때는 러너처럼 허락을 먼저 읽고, 임대를 받은 뒤에 읽은 것과 같은지도 본다.
     async fn lease(&self, msg: &str) -> String {
-        match issue(&self.pool, &self.bot.id, &self.operator, msg, None)
+        self.issued(&self.bot, msg).await
+    }
+
+    async fn issued(&self, who: &Account, msg: &str) -> String {
+        let ch: String =
+            sqlx::query_scalar("select channel_id::text from message where id = $1::uuid")
+                .bind(msg)
+                .fetch_one(&self.pool)
+                .await
+                .unwrap();
+        let on = harkroom_server::core::tool_work_judge::on();
+        let before = match on {
+            true => Some(self.allows(who, msg, &ch).await),
+            false => None,
+        };
+        let l = match issue(&self.pool, &who.id, &self.operator, msg, None)
             .await
             .unwrap()
         {
             Issue::Ok(l) => l.lease_id,
             other => panic!("no lease: {other:?}"),
+        };
+        if let Some(b) = before {
+            assert_eq!(
+                b,
+                self.allows(who, msg, &ch).await,
+                "before and after the lease"
+            );
         }
+        l
     }
 
     async fn end(&self, lease: &str) {
@@ -379,13 +403,7 @@ impl World {
     }
 
     async fn lease_of(&self, who: &Account, msg: &str) -> String {
-        match issue(&self.pool, &who.id, &self.operator, msg, None)
-            .await
-            .unwrap()
-        {
-            Issue::Ok(l) => l.lease_id,
-            other => panic!("no lease: {other:?}"),
-        }
+        self.issued(who, msg).await
     }
 
     async fn turn_of(&self, who: &Account, cause: &str) -> Option<String> {
@@ -3496,6 +3514,44 @@ async fn a_closed_judgement_has_no_other_way() {
     assert_eq!((s, d["work"]["closed"].as_str()), (403, Some("no_work")));
 }
 
+/// 회차 줄까지 있는 자동화 — 임대를 낼 때 자동화 위임장이 선다.
+impl World {
+    async fn automation_run(&self) -> String {
+        let post = self.say(&self.a, None, "@aw-bot run").await;
+        let auto: String = sqlx::query_scalar(
+            "insert into automation(owner_id, channel_id, name, body, trigger, approved_at, enabled, mandate_session_at) \
+             values ($1::uuid, $2::uuid, 'n', 'b', '{}'::jsonb, now(), true, now()) returning id::text",
+        )
+        .bind(&self.a.0.id)
+        .bind(&self.ch)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        self.run(
+            "update message set mandate_id = null, meta = jsonb_build_object('automation', jsonb_build_object('id', $2::text)) where id = $1::uuid",
+            &[&post, &auto],
+        )
+        .await;
+        self.run(
+            "delete from mandate where root_message_id = $1::uuid",
+            &[&post],
+        )
+        .await;
+        self.run(
+            "insert into automation_run(automation_id, event_key, trigger_kind, status, message_id, initiated_by) \
+             values ($1::uuid, 'k', 'schedule', 'sent', $2::uuid, null)",
+            &[&auto, &post],
+        )
+        .await;
+        self.run(
+            "update wake set auth_work_id = null, origin = 'automation' where message_id = $1::uuid",
+            &[&post],
+        )
+        .await;
+        post
+    }
+}
+
 /// 자동화 글로 깬 턴과 그 턴이 넘긴 일은 자동화 위임장·상시 허락이 살아 있어도 머지하지 못하고, 거절은 자동화 표지를 싣는다.
 /// 그 PR·head 의 1회 승인만 한 번 통한다. 그 스레드에 위임장이 없으면 답글로 시켜도 거절이다.
 #[tokio::test]
@@ -3505,37 +3561,7 @@ async fn an_automation_turn_merges_only_with_a_one_time_approval() {
     let second = x.agent_named("aw-second").await;
     x.grant(&x.bot).await;
     x.grant(&second).await;
-    let post = x.say(&x.a, None, "@aw-bot run").await;
-    let auto: String = sqlx::query_scalar(
-        "insert into automation(owner_id, channel_id, name, body, trigger, approved_at, enabled, mandate_session_at) \
-         values ($1::uuid, $2::uuid, 'n', 'b', '{}'::jsonb, now(), true, now()) returning id::text",
-    )
-    .bind(&x.a.0.id)
-    .bind(&x.ch)
-    .fetch_one(&x.pool)
-    .await
-    .unwrap();
-    x.run(
-        "update message set mandate_id = null, meta = jsonb_build_object('automation', jsonb_build_object('id', $2::text)) where id = $1::uuid",
-        &[&post, &auto],
-    )
-    .await;
-    x.run(
-        "delete from mandate where root_message_id = $1::uuid",
-        &[&post],
-    )
-    .await;
-    x.run(
-        "insert into automation_run(automation_id, event_key, trigger_kind, status, message_id, initiated_by) \
-         values ($1::uuid, 'k', 'schedule', 'sent', $2::uuid, null)",
-        &[&auto, &post],
-    )
-    .await;
-    x.run(
-        "update wake set auth_work_id = null, origin = 'automation' where message_id = $1::uuid",
-        &[&post],
-    )
-    .await;
+    let post = x.automation_run().await;
     let l = x.lease(&post).await;
     let live: i64 = sqlx::query_scalar(
         "select count(*) from mandate m join secret_turn_lease l on l.mandate_id = m.id \
@@ -3736,6 +3762,13 @@ impl World {
     }
 
     async fn rules_in(&self, who: &Account, cause: &str, ch: &str) -> Vec<String> {
+        let v = self.allows(who, cause, ch).await;
+        assert_eq!(v["rules"], v["reach"]);
+        serde_json::from_value(v["rules"].clone()).unwrap()
+    }
+
+    /// `GET /agent/tool-allows` 의 답 그대로.
+    async fn allows(&self, who: &Account, cause: &str, ch: &str) -> Value {
         use harkroom_server::auth::{Auth, Operator, RequireAccount};
         let auth = Auth {
             account: Some(who.clone()),
@@ -3757,9 +3790,7 @@ impl World {
             .await
             .unwrap()
             .to_bytes();
-        let v: Value = serde_json::from_slice(&b).unwrap();
-        assert_eq!(v["rules"], v["reach"]);
-        serde_json::from_value(v["rules"].clone()).unwrap()
+        serde_json::from_slice(&b).unwrap()
     }
 
     /// `head` 의 살아 있는 위임장에 A 가 더한 도구 줄. `only` 가 비면 에이전트를 적지 않는다.
@@ -4290,28 +4321,7 @@ impl World {
 
     /// `cause` 로 도는 `who` 의 턴에 채널 허가가 실리나. 모든 채널의 합(`reach`)에는 늘 있다.
     async fn granted(&self, who: &Account, cause: &str) -> bool {
-        use harkroom_server::auth::{Auth, Operator, RequireAccount};
-        let auth = Auth {
-            account: Some(who.clone()),
-            operator: Some(Operator {
-                id: self.operator.clone(),
-                owner_account_id: self.a.0.id.clone(),
-                name: "aw".into(),
-            }),
-            ..Default::default()
-        };
-        let r = harkroom_server::core::grant_reads::tool_allows(
-            axum::extract::State(std::sync::Arc::new(self.pool.clone())),
-            RequireAccount(who.clone(), auth),
-            axum::extract::RawQuery(Some(format!("channelId={}&cause={cause}", self.ch))),
-        )
-        .await;
-        assert_eq!(r.status().as_u16(), 200);
-        let b = http_body_util::BodyExt::collect(r.into_body())
-            .await
-            .unwrap()
-            .to_bytes();
-        let v: Value = serde_json::from_slice(&b).unwrap();
+        let v = self.allows(who, cause, &self.ch).await;
         assert_eq!(v["reach"], json!([RULE]));
         v["rules"] == json!([RULE])
     }
@@ -5084,9 +5094,9 @@ async fn this_turn_only_by_the_owner_on_anothers_work() {
             agent: &x.bot.id,
             operator: &x.operator,
             channel: &x.ch,
-            cause: &card,
+            cause: Some(&card),
         };
-        let d = tool_work_judge::judge(turn).await.unwrap().detail();
+        let d = tool_work_judge::read(turn).await.unwrap().detail(&card);
         assert_eq!(
             (&d["closed"], &d["blank"], &d["once"], &d["card"]),
             (
@@ -5099,7 +5109,7 @@ async fn this_turn_only_by_the_owner_on_anothers_work() {
         );
         x.run(sql, &[&work]).await;
         assert!(x.rules(&x.bot, &card).await.is_empty(), "{what}");
-        let d = tool_work_judge::judge(turn).await.unwrap().detail();
+        let d = tool_work_judge::read(turn).await.unwrap().detail(&card);
         assert_eq!(
             (&d["once"], &d["card"]),
             (&json!(false), &json!(code)),
@@ -6081,4 +6091,246 @@ async fn rules_are_read_before_the_lease() {
 
     assert_eq!((line_after, grant_after), (vec![RULE.to_owned()], true));
     assert_eq!((line, grant), (vec![RULE.to_owned()], true));
+}
+
+/// 위임장 줄의 규칙 — 채널 허가([`RULE`])와 가른다.
+const LINE: &str = "Bash(git log:*)";
+
+impl World {
+    /// A 가 시킨, 위임장 줄과 채널 허가가 모두 걸린 부름.
+    async fn both(&self) -> String {
+        let m = self.say(&self.a, None, "@aw-bot go").await;
+        let line = self.tool_line(&m, "{}", "").await;
+        self.run(
+            "update mandate_line set scope = 'Bash(git log:*)' where id = $1::uuid",
+            &[&line],
+        )
+        .await;
+        m
+    }
+
+    /// 실리는 규칙과 값의 출처.
+    async fn seen_from(&self, who: &Account, cause: &str, ch: &str) -> (Vec<String>, &'static str) {
+        let v = self.allows(who, cause, ch).await;
+        let r = harkroom_server::core::tool_work_judge::read(
+            harkroom_server::core::tool_work_judge::Turn {
+                agent: &who.id,
+                operator: &self.operator,
+                channel: ch,
+                cause: Some(cause),
+            },
+        )
+        .await
+        .unwrap();
+        (serde_json::from_value(v["rules"].clone()).unwrap(), r.basis)
+    }
+}
+
+/// 임대 전에 읽을 때, 임대를 내주지 않을 부름에는 아무것도 싣지 않는다. 내줄 부름에는 임대 뒤와 같은 것을 싣는다([`World::issued`]).
+#[tokio::test]
+async fn rules_before_the_lease_follow_whether_it_would_be_given() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    x.channel_grant(&x.bot).await;
+    let second = x.agent_named("aw-second").await;
+    x.channel_grant(&second).await;
+    let other: String = sqlx::query_scalar(
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, 'aw2', md5(random()::text)) returning id::text",
+    )
+    .bind(&x.a.0.id)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    let all = vec![LINE.to_owned(), RULE.to_owned()];
+    let grant = vec![RULE.to_owned()];
+    let none: Vec<String> = vec![];
+    let see = async |m: &str| x.seen_from(&x.bot, m, &x.ch).await;
+    let expire = "update secret_turn_lease set created_at = now() - interval '2 hours', last_renewed_at = now() - interval '1 hour', \
+         expires_at = now() - interval '1 minute' where cause_message_id = $1::uuid and ended_at is null";
+
+    // 앞 임대가 없다.
+    let m = x.both().await;
+    assert_eq!(see(&m).await, (all.clone(), "foreseen"));
+    assert_eq!(
+        x.seen_from(&second, &m, &x.ch).await,
+        (none.clone(), "not_invoked")
+    );
+    let far: String = sqlx::query_scalar(
+        "insert into channel(name, kind, visibility, created_by) values ('aw-far', 'standard', 'public', $1::uuid) returning id::text",
+    )
+    .bind(&x.a.0.id)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        x.seen_from(&x.bot, &m, &far).await,
+        (none.clone(), "other_channel")
+    );
+
+    // 이 오퍼레이터의 임대 — 살아 있으면 그것만 본다.
+    let l = x.lease(&m).await;
+    assert_eq!(see(&m).await, (all.clone(), "lease"));
+    x.run(
+        "update secret_turn_lease set auth_work_id = null, shadow_principal_id = null where id = $1::uuid",
+        &[&l],
+    )
+    .await;
+    assert_eq!(see(&m).await, (none.clone(), "lease"));
+    // 끝나지 않고 만료됐다 — 박동이 끊긴 것만, 다시 주기 한도 안에서만.
+    x.run(
+        "update secret_turn_lease set expires_at = now() - interval '1 minute' where id = $1::uuid",
+        &[&l],
+    )
+    .await;
+    assert_eq!(see(&m).await, (none.clone(), "used"));
+    x.run(expire, &[&m]).await;
+    assert_eq!(see(&m).await, (all.clone(), "foreseen"));
+    x.run(
+        "update secret_turn_lease set operator_id = $2::uuid where id = $1::uuid",
+        &[&l, &other],
+    )
+    .await;
+    assert_eq!(see(&m).await, (none.clone(), "other_operator"));
+    x.run(
+        "update secret_turn_lease set expires_at = now() + interval '5 minutes' where id = $1::uuid",
+        &[&l],
+    )
+    .await;
+    assert_eq!(see(&m).await, (none.clone(), "other_operator"));
+    x.run(
+        "update secret_turn_lease set operator_id = $2::uuid where id = $1::uuid",
+        &[&l, &x.operator],
+    )
+    .await;
+    for left in [true, true, false] {
+        x.run(expire, &[&m]).await;
+        let want = if left {
+            (all.clone(), "foreseen")
+        } else {
+            (none.clone(), "used")
+        };
+        assert_eq!(see(&m).await, want);
+        if left {
+            x.lease(&m).await;
+        }
+    }
+
+    // 끝났다 — 그 뒤에 선 깨움이 있을 때만.
+    let m = x.both().await;
+    let l = x.lease(&m).await;
+    x.end(&l).await;
+    assert_eq!(see(&m).await, (none.clone(), "used"));
+    x.run(
+        "update wake set created_at = now() + interval '5 milliseconds' where message_id = $1::uuid",
+        &[&m],
+    )
+    .await;
+    assert_eq!(see(&m).await, (all.clone(), "foreseen"));
+    x.lease(&m).await;
+
+    // 부름이 닫혔거나 오래됐다.
+    for sql in [
+        "update wake set state = 'done', closed_at = now() where message_id = $1::uuid",
+        "update wake set created_at = now() - interval '7 hours' where message_id = $1::uuid",
+    ] {
+        let m = x.both().await;
+        x.run(sql, &[&m]).await;
+        assert_eq!(see(&m).await, (none.clone(), "not_invoked"));
+    }
+
+    // 멈춘 일과 출처를 모르는 깨움 — 임대 뒤와 같다.
+    let m = x.both().await;
+    x.run(
+        "update auth_work set canceled_at = now(), canceled_by_account_id = $2::uuid, canceled_via = 'turn_stop' \
+          where id = (select auth_work_id from wake where message_id = $1::uuid)",
+        &[&m, &x.a.0.id],
+    )
+    .await;
+    assert_eq!(see(&m).await, (grant.clone(), "foreseen"));
+    x.lease(&m).await;
+    let m = x.both().await;
+    x.run(
+        "update wake set auth_work_id = null, origin = 'unrecorded' where message_id = $1::uuid",
+        &[&m],
+    )
+    .await;
+    assert_eq!(see(&m).await, (grant, "foreseen"));
+    x.lease(&m).await;
+}
+
+/// 임대 전에 읽어도 아무 줄도 생기거나 바뀌지 않는다 — 측정 줄만 뺀다.
+#[tokio::test]
+async fn reading_before_the_lease_writes_nothing() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    x.channel_grant(&x.bot).await;
+    let m = x.both().await;
+    let post = x.automation_run().await;
+    let rows = async || -> String {
+        sqlx::query_scalar(
+            "select concat_ws(' ', \
+               (select md5(string_agg(t::text, ',' order by t.id)) from secret_turn_lease t), \
+               (select md5(string_agg(t::text, ',' order by t.id)) from mandate t), \
+               (select md5(string_agg(t::text, ',' order by t.id)) from mandate_line t), \
+               (select md5(string_agg(t::text, ',' order by t.id)) from auth_work t), \
+               (select md5(string_agg(t::text, ',' order by t.id)) from wake t), \
+               (select count(*)::text from audit_log))",
+        )
+        .fetch_one(&x.pool)
+        .await
+        .unwrap()
+    };
+    let before = rows().await;
+    assert_eq!(x.seen_from(&x.bot, &m, &x.ch).await.1, "foreseen");
+    assert_eq!(x.seen_from(&x.bot, &post, &x.ch).await.1, "foreseen");
+    assert_eq!(rows().await, before);
+    x.lease(&m).await;
+    x.lease(&post).await;
+    assert_ne!(rows().await, before);
+}
+
+/// 켤 때 확인하는 권한만 가진 역할로, 임대 전에 읽는 판정이 끝까지 돈다.
+#[tokio::test]
+async fn the_checked_privileges_are_enough_before_the_lease() {
+    use harkroom_server::core::tool_work_judge as judge;
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    let role = format!("judge_ahead_{}", std::process::id());
+    let run = async |q: String| {
+        sqlx::query(sqlx::AssertSqlSafe(q))
+            .execute(&x.pool)
+            .await
+            .unwrap();
+    };
+    run(format!("create role {role} login password 'x'")).await;
+    for (what, _) in judge::privileges() {
+        run(match what.split_once('.') {
+            Some((t, c)) => format!("grant select ({c}) on {t} to {role}"),
+            None => format!("grant select on {what} to {role}"),
+        })
+        .await;
+    }
+    let opts = x.pool.connect_options().as_ref().clone();
+    let narrow = PgPool::connect_with(opts.username(&role).password("x"))
+        .await
+        .unwrap();
+    judge::enable(narrow.clone());
+    x.channel_grant(&x.bot).await;
+    let m = x.both().await;
+    let fresh = x.seen_from(&x.bot, &m, &x.ch).await;
+    let l = x.lease(&m).await;
+    x.end(&l).await;
+    x.run(
+        "update wake set created_at = now() + interval '5 milliseconds' where message_id = $1::uuid",
+        &[&m],
+    )
+    .await;
+    let again = x.seen_from(&x.bot, &m, &x.ch).await;
+    narrow.close().await;
+    run(format!("drop owned by {role}")).await;
+    run(format!("drop role {role}")).await;
+    let want = (vec![LINE.to_owned(), RULE.to_owned()], "foreseen");
+    assert_eq!((fresh, again), (want.clone(), want));
 }
