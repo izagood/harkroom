@@ -113,6 +113,7 @@ class WsClient {
   bool _closed = false;
   Duration _backoff = initialBackoff;
   WsConnection? _conn;
+  bool _hop = false;
   StreamSubscription<String>? _sub;
 
   /// 지금 열린 소켓이 닫히기를 기다리는 자리.
@@ -157,7 +158,12 @@ class WsClient {
 
       final url = Uri.parse('$_wsBase?ticket=${Uri.encodeQueryComponent(ticket)}');
       try {
+        _hop = false;
         final conn = await _connect(url);
+        if (_closed || _hop) {
+          unawaited(conn.close().catchError((Object _) {}));
+          continue;
+        }
         _conn = conn;
         _backoff = initialBackoff;
         onOpen?.call();
@@ -221,6 +227,10 @@ class WsClient {
         _sub = null;
 
         if (_closed) return;
+        if (_hop) {
+          unawaited(conn.close().catchError((Object _) {}));
+          continue;
+        }
         final code = conn.closeCode;
         if (code == wsCloseCredential) return _giveUp(WsDownReason.credential);
         if (code == wsCloseOrigin) return _giveUp(WsDownReason.origin);
@@ -244,6 +254,13 @@ class WsClient {
     final conn = _conn;
     if (conn == null) return;
     conn.send(jsonEncode(payload));
+  }
+
+  /// 지금 소켓을 버리고 기다림 없이 새로 연다 — 쓸 길이 바뀌었을 때. 끊김으로 알리지 않는다. 그 사이의 이벤트는 다시 붙은 뒤([onOpen])
+  /// 부르는 쪽이 읽는다. 붙는 중이면 그 소켓을 쓰지 않고 다시 연다.
+  void hop() {
+    _hop = true;
+    if (_socketClosed?.isCompleted == false) _socketClosed!.complete();
   }
 
   Future<void> close() async {

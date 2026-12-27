@@ -519,7 +519,10 @@ UDP 소켓도 열지 않는다.
 - **누가**: owner·admin 이 사람으로 로그인한 세션만 등록한다. 만료된 세션, 꺼진 계정, 역할이 내려간 계정의 키는 받지 않는다.
 - **무엇을 나르나**: 폰의 직접 연결은 키를 등록한 그 세션의 요청만 받는다. 다른 세션·PAT·오퍼레이터 토큰은 403 `direct_session_mismatch`,
   다른 세션의 `/ws`·`/agent-attach` 티켓은 닫기 코드 4403 이다.
-- **알아둘 것**: owner·admin 폰의 IP 가 릴레이 운영자에게 보인다.
+- **알아둘 것**: owner·admin 폰의 IP 가 릴레이 운영자에게 보인다. 처리방침(`apps/legal`)에도 적혀 있다.
+- **앱의 동작**: 로그인하면 앱이 스스로 등록하고, 직접 길이 10초 이어지면 요청과 `/ws` 를 옮긴다. 앱 안 통로는 앱 폴더의 Unix 소켓이고
+  TCP 포트는 열지 않는다. 앱이 뒤로 가면 바로 닫고, 돌아오면 https 로 시작해 다시 붙는다. 로그인·로그아웃·비밀번호·계정 삭제, 첨부 파일의
+  바이트, 그림은 늘 https 로 간다. 보낸 뒤 끊기면 읽기와 `idempotency-key` 가 실린 글만 https 로 다시 보낸다.
 - **기록**: 감사의 `session.device_key.registered`·`session.device.ended`·`phone.direct.connected`·`phone.direct.disconnected`. 이 길로 온
   요청의 감사 줄에는 `devicePhoneId` 가 붙는다. 세션 해시는 남기지 않는다.
 

@@ -27,6 +27,8 @@ import '../api/thread_title.dart';
 import '../api/permission_card.dart' show CardWork, DecideCheck;
 import '../api/ws.dart';
 import '../api/ws_socket.dart';
+import '../direct/direct_client.dart';
+import '../direct/direct_link.dart';
 import '../mention/sticky.dart';
 import '../mention/usage.dart';
 import '../session/lane_view_store.dart';
@@ -133,11 +135,13 @@ class AppState extends ChangeNotifier {
     RecentSearchStore? recentSearchStore,
     PlanFoldStore? planFoldStore,
     LaneViewStore? laneViewStore,
+    DirectSetup? direct,
   })  : _sessions = sessions,
         _laneViewStore = laneViewStore ?? LaneViewStore.inMemory(),
         _recentStore = recentSearchStore ?? RecentSearchStore.inMemory(),
         _foldStore = planFoldStore ?? PlanFoldStore.inMemory(),
         _apiFactory = apiFactory ?? ((b, t) => ApiClient(baseUrl: b, token: t)),
+        _directSetup = direct,
         _connector = connector ?? RealWsConnection.connect;
 
   final SessionStore _sessions;
@@ -317,6 +321,45 @@ class AppState extends ChangeNotifier {
 
   ApiClient? _api;
   WsClient? _ws;
+
+  /// 서버와의 직접 연결. 없으면(시험·라이브러리를 넣지 않은 빌드) https 만 쓴다.
+  final DirectSetup? _directSetup;
+  DirectLink? _direct;
+  bool _hidden = false;
+
+  /// 지금 커뮤니티의 클라이언트. 직접 길이 있으면 그리로, 없으면 https 로 보낸다.
+  ApiClient _activeClient(String url, String? token) => _directSetup == null
+      ? _apiFactory(url, token)
+      : ApiClient(baseUrl: url, token: token, httpClient: DirectFirstClient(baseUrl: url, route: () => _direct?.route));
+
+  void _startDirect() {
+    final c = activeCommunity;
+    if (c == null || c.isExpired || _direct != null) return;
+    _direct = _directSetup?.link(c.baseUrl, c.key, _apiFactory(c.baseUrl, c.token), (_) {
+      // 길이 바뀌면 소켓도 옮긴다. 옮기는 사이의 이벤트는 다시 붙은 뒤 읽는다.
+      _missedEvents = true;
+      _ws?.hop();
+    });
+    if (!_hidden) _direct?.resume();
+  }
+
+  void _dropDirect() {
+    final d = _direct;
+    _direct = null;
+    d?.dispose();
+  }
+
+  /// 앱이 뒤로 갔다 — 직접 연결을 바로 닫는다.
+  void onHidden() {
+    _hidden = true;
+    _direct?.pause();
+  }
+
+  /// 앱이 돌아왔다 — https 로 시작하고, 뒤에서 다시 붙는다.
+  void onShown() {
+    _hidden = false;
+    _direct?.resume();
+  }
 
   final List<ChannelRow> channels = [];
   final Map<String, AccountView> accounts = {};
@@ -801,7 +844,7 @@ class AppState extends ChangeNotifier {
       return;
     }
     baseUrl = current.baseUrl;
-    _api = _apiFactory(current.baseUrl, current.token);
+    _api = _activeClient(current.baseUrl, current.token);
     await _enter();
   }
 
@@ -958,7 +1001,7 @@ class AppState extends ChangeNotifier {
     activeKey = target.key;
     otherWaiting.remove(target.key);
     baseUrl = target.baseUrl;
-    _api = _apiFactory(target.baseUrl, target.token);
+    _api = _activeClient(target.baseUrl, target.token);
     phase = AppPhase.booting;
     notifyListeners();
     try {
@@ -992,7 +1035,9 @@ class AppState extends ChangeNotifier {
   ApiClient apiFor(StoredCommunity community) => _apiFactory(community.baseUrl, community.token);
 
   /// 응답 시간을 재는 클라이언트. 토큰을 싣지 않는다. 다 쓰면 `close` 한다.
-  ApiClient responseTimeClient(StoredCommunity community) => _apiFactory(community.baseUrl, null);
+  /// 지금 커뮤니티면 앱이 쓰는 길로 잰다.
+  ApiClient responseTimeClient(StoredCommunity community) =>
+      community.key == activeKey ? _activeClient(community.baseUrl, null) : _apiFactory(community.baseUrl, null);
 
   /// 그 커뮤니티 서버의 릴리스 번호(`/healthz`). 모르면 `null`.
   Future<String?> serverVersionOf(StoredCommunity community) async {
@@ -1132,12 +1177,13 @@ class AppState extends ChangeNotifier {
   }
 
   void _openSocket() {
+    _startDirect();
     _ws?.close();
     connection = SocketState.connecting;
     _ws = WsClient(
       baseUrl: baseUrl!,
       getTicket: () => _api!.wsTicket(),
-      connect: _connector,
+      connect: (url) => RealWsConnection.connectBy(_direct?.route, url, _connector),
       onOpen: () {
         connection = SocketState.online;
         notifyListeners();
@@ -1149,6 +1195,7 @@ class AppState extends ChangeNotifier {
       },
       onDown: (reason) {
         _missedEvents = true;
+        if (reason == WsDownReason.credential) _dropDirect();
         connection =
             reason == WsDownReason.network ? SocketState.reconnecting : SocketState.dead;
         notifyListeners();
@@ -3160,6 +3207,7 @@ class AppState extends ChangeNotifier {
       otherWaiting.remove(key);
       notifyListeners();
       await _revoke(gone);
+      await _directSetup?.forget(key);
       await _sessions.remove(key);
       await _recentStore.delete(key);
       await _dropPlanFolds(key);
@@ -3168,6 +3216,7 @@ class AppState extends ChangeNotifier {
     _generation++;
     _dropSocket();
     await _revoke(gone);
+    await _directSetup?.forget(key);
     await _sessions.remove(key);
     await _recentStore.delete(key);
     await _dropPlanFolds(key);
@@ -3192,7 +3241,7 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    _api = _apiFactory(next.baseUrl, next.token);
+    _api = _activeClient(next.baseUrl, next.token);
     phase = AppPhase.booting;
     notifyListeners();
     try {
@@ -3220,6 +3269,7 @@ class AppState extends ChangeNotifier {
     _drafts.clear();
     homeTab = 0;
     await Future.wait([for (final c in communities) _revoke(c)]);
+    await Future.wait([for (final c in communities) ?_directSetup?.forget(c.key)]);
     await _sessions.clear();
     await Future.wait([for (final c in communities) _recentStore.delete(c.key)]);
     await Future.wait([for (final c in communities) _dropPlanFolds(c.key)]);
@@ -3261,6 +3311,7 @@ class AppState extends ChangeNotifier {
   /// 걷으므로 그 뒤로 이벤트는 안 온다. 기다리면 망이 나쁠 때 서버의 답을 기다리느라 전환·로그아웃이
   /// 멈춘다(위젯 시험이 잡았다 — 대역 소켓의 닫힘이 끝나지 않자 옮기기가 그대로 섰다).
   void _dropSocket() {
+    _dropDirect();
     final ws = _ws;
     _ws = null;
     if (ws != null) unawaited(ws.close());
@@ -3341,6 +3392,7 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _dropDirect();
     _ws?.close();
     _api?.close();
     _threadTurns.close();

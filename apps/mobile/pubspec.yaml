@@ -42,6 +42,10 @@ dependencies:
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
   http: ^1.6.0
+  # 앱 안 직접 연결(iroh) 라이브러리를 묶는 빌드 훅(`hook/build.dart`). 판은 다른 플러그인이 이미 쓰던 것에 맞춘다.
+  hooks: ^2.0.2
+  code_assets: ^1.2.1
+  ffi: ^2.2.0
   web_socket_channel: ^3.0.3
   flutter_secure_storage: ^11.2.0
   file_picker: ^13.1.0
@@ -82,6 +86,7 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
+  fake_async: ^1.3.3
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
