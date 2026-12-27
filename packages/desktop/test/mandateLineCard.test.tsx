@@ -301,7 +301,7 @@ describe('W4 mandate line card', () => {
     const m = card({ mirror: { rootId: ROOT, neutral: false, kind: 'tool', ownerAccountId: 'other', line: { cap: 'tool', scope: 'x', limits: {} } } });
     render(<AskCard message={m} />);
     fireEvent.click(await screen.findByTestId('ask-option-approve_mandate'));
-    expect(decideCheck).toHaveBeenCalledWith('agent-1', 'c-origin');
+    expect(decideCheck).toHaveBeenCalledWith('agent-1', 'c-origin', 'r1');
     expect(screen.getByTestId('ask-option-approve_mandate').textContent).toBe('원 스레드 위임장 동안 허락');
     expect(answerAsk).toHaveBeenCalledWith('m1', 'approve_mandate', 'c1');
     expect(screen.queryByTestId('mandate-chip')).toBeNull();
@@ -630,7 +630,7 @@ describe('P3 decide-check: people who can call the agent decide too (designer v2
     const decideCheck = useServer({ viewerCanDecide: true, asOwner: false, decideScope: 'community', ownerAccountId: ME });
     render(<AskCard message={newCard()} />);
     await screen.findByTestId('ask-option-approve_new_mandate');
-    expect(decideCheck).toHaveBeenCalledWith('agent-1', 'c1');
+    expect(decideCheck).toHaveBeenCalledWith('agent-1', 'c1', 'r1');
     expect(screen.getByText('허락 요청 · 네가 정할 수 있다')).toBeTruthy();
     expect(screen.queryByTestId('mandate-owner-only')).toBeNull();
     expect(screen.queryByTestId('mandate-chip')).toBeNull();
@@ -662,16 +662,13 @@ describe('P3 decide-check: people who can call the agent decide too (designer v2
     render(<AskCard message={card({ options: ['approve_new_mandate', 'deny'], pr: { ownerAccountId: 'ghost', mandate: undefined, line: { cap: 'tool', scope: 'x', limits: { approve_new_mandate: { untilMs: 1 } } } } })} />);
     await waitFor(() => expect(screen.getByTestId('mandate-owner-only').textContent).toBe(text));
   });
-  it('check failed or server older than 0.4.315 → owner-only as before', async () => {
+  it('server older than 0.4.315 → owner-only as before, never asked', async () => {
     const decideCheck = useServer('fail');
-    render(<AskCard message={newCard()} />);
-    await waitFor(() => expect(decideCheck).toHaveBeenCalled());
-    expect(screen.getByTestId('mandate-owner-only').textContent).toBe('소유자 alice의 결정을 기다린다');
-    cleanup();
     useActiveStore.getState().set({ serverVersion: { version: '0.4.314' } as never });
     decideCheck.mockClear();
     render(<AskCard message={newCard()} />);
     expect(decideCheck).not.toHaveBeenCalled();
+    expect(screen.getByTestId('mandate-owner-only').textContent).toBe('소유자 alice의 결정을 기다린다');
     expect(screen.queryByTestId('ask-option-approve_new_mandate')).toBeNull();
   });
   it('merge-refusal card: a decider gets [이번 한 번] but never [계정 바꾸기]', async () => {

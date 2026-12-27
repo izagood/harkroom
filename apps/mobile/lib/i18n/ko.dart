@@ -507,6 +507,48 @@ class StringsKo implements Strings {
   @override
   String get permDecideByCommunityUnnamed => '소유자 또는 이 커뮤니티 사람이 정한다';
   @override
+  String permDecideLevel(int n) => '(너는 ${n}단계)';
+  @override
+  String permDecideOnlyOwner(String owner) => '소유자 @${owner}만';
+  @override
+  String get permDecideOnlyOwnerUnnamed => '소유자만';
+  @override
+  String permDecideOwner(String owner) => '소유자 @${owner}가 정한다';
+  @override
+  String permDecideNoWeek(String who) => '$who 줄 수 있다';
+  @override
+  String get permDecideWeekOnlyHead => '여기서 허락할 수 없다';
+  @override
+  String permDecideWeekOnlyWhy(String who) => '7일 허락만 있는 카드이고, $who 줄 수 있다';
+  @override
+  String get permDecideNotAsker => '(네가 시킨 일이 아니다)';
+  @override
+  String get permDecideAskerUnknown => '(누가 시킨 일인지 모른다)';
+  @override
+  String get permDecideChecking => '네가 정할 수 있는지 확인하는 중';
+  @override
+  String get permDecideCheckFailed => '네가 정할 수 있는지 확인하지 못했다';
+  @override
+  String get permDecideRecheck => '다시 확인';
+  @override
+  String permDecideRefused(String why) => '정하지 못했다 — $why';
+  @override
+  String permDecideMoved(int n) => '카드를 보는 사이 ${n}단계로 바뀌었다';
+  @override
+  String permDecideMovedNoWeek(int n) => '카드를 보는 사이 ${n}단계로 바뀌어 7일은 줄 수 없다';
+  @override
+  String get permDecideOnceLeft => '이번 한 번은 허락할 수 있다';
+  @override
+  String get permDecideEnded => '카드를 보는 사이 허용이 끝났다';
+  @override
+  String get permDecideChanged => '네가 정할 수 있는 범위가 바뀌었다';
+  @override
+  String get permDecideMaybeChanged => '네가 정할 수 있는 범위가 바뀌었을 수 있다';
+  @override
+  String get cardCaptionGrantOnce => '권한을 연다 · 너는 이번 한 번까지';
+  @override
+  String get cardCaptionGrantWeek => '권한을 연다 · 너는 7일까지';
+  @override
   String get permErrForbidden => '이 에이전트를 부를 수 있는 사람만 정할 수 있다';
   @override
   String get permErrMandateUnavailable => '이 스레드에는 위임장을 만들 수 없다 — [이번 한 번]으로 정한다';

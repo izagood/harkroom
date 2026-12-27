@@ -5703,7 +5703,7 @@ export const ko = {
   'cardDecide.level': "(너는 {n}단계)",
   'cardDecide.onlyOwner': "소유자 @{owner}만",
   'cardDecide.onlyOwnerUnnamed': "소유자만",
-  'cardDecide.ownerDecides': "소유자 @{owner:이가} 정한다",
+  'cardDecide.ownerDecides': "소유자 @{owner}가 정한다",
   'cardDecide.noWeek': "{who} 줄 수 있다",
   'cardDecide.weekOnly.head': "여기서 허락할 수 없다",
   'cardDecide.weekOnly.why': "7일 허락만 있는 카드이고, {who} 줄 수 있다",

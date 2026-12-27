@@ -15,10 +15,13 @@ import '../api/api_error.dart';
 import '../api/ask.dart';
 import '../api/merge_card_text.dart';
 import '../api/models.dart';
-import '../api/permission_card.dart' show permOptApproveMandate, permOptApproveNewMandate, permOptApproveOnce, permOptApproveTurn;
+import '../api/permission_card.dart'
+    show PermissionCardInfo, permOptApproveMandate, permOptApproveNewMandate, permOptApproveOnce, permOptApproveTurn, permOptDeny;
 import '../i18n/i18n.dart';
+import '../screens/card_decision.dart';
 import '../screens/message_link.dart' show openMessageLink;
 import '../state/app_scope.dart';
+import '../state/app_state.dart' show AppState;
 import '../ui/ask_hold_row.dart';
 import '../ui/tokens.dart';
 import 'a2ui_check.dart';
@@ -208,7 +211,7 @@ class CardUiView extends StatefulWidget {
   State<CardUiView> createState() => _CardUiViewState();
 }
 
-class _CardUiViewState extends State<CardUiView> {
+class _CardUiViewState extends State<CardUiView> with CardDecisionState<CardUiView> {
   /// v10 데이터 모델 — 이 그림(surface)의 화면 상태. 세 번째 메시지 `updateDataModel` 로 시작하고, 그림이 바뀌면 다시 시작한다.
   late A2uiDataModel _dm = A2uiDataModel.fromTree(widget.tree);
 
@@ -219,12 +222,22 @@ class _CardUiViewState extends State<CardUiView> {
       _dm = A2uiDataModel.fromTree(widget.tree);
     }
     // 카드 meta 가 다시 오면 409 뒤 바꾼 주 버튼을 푼다.
-    if (!identical(old.message.meta, widget.message.meta)) _mandateDown = false;
+    if (!identical(old.message.meta, widget.message.meta)) {
+      _mandateDown = false;
+      cardChanged();
+    }
   }
 
   String? _account;
   List<String>? _accounts;
   bool _busy = false;
+
+  /// 이 사람이 이 카드에서 누를 수 있는 것과 소유자 이름. [build] 가 매번 다시 정한다. 권한 카드가 아니면 비어 있다.
+  CardDecisionView _decision = const CardDecisionView();
+  String? _ownerHandle;
+
+  /// 오래 가는 허락이 실린 카드인데 이 사람은 줄 수 없다.
+  bool _noStanding = false;
 
   /// 답했거나 닫힌 물음 — 버튼을 모두 끈다(Q4 designer d). [build] 가 매번 다시 정한다.
   bool _closed = false;
@@ -290,6 +303,7 @@ class _CardUiViewState extends State<CardUiView> {
   Future<bool> _run(Future<bool> Function() f, {String? doneLabel, int? index, bool standing = false}) async {
     if (_busy) return false;
     setState(() {
+      refused = null;
       _busy = true;
       _pendingIndex = index;
       _failed = false;
@@ -307,6 +321,7 @@ class _CardUiViewState extends State<CardUiView> {
       }
       return ok;
     } catch (e) {
+      if (widget.origin == 'server_grant' && e is ApiError && e.code == 'forbidden' && await onForbidden()) return false;
       if (mounted) {
         // ① 그림은 꼬리에 한 줄로 말한다(A안 #3). ②·③ 은 머리가 있는 카드라 전처럼 토스트.
         if (widget.origin == 'agent') {
@@ -396,7 +411,11 @@ class _CardUiViewState extends State<CardUiView> {
     final caption = switch (widget.origin) {
       'agent' => t.cardCaptionAgent(nameOf(widget.message.authorId)),
       'server_choice' => t.cardCaptionChoice,
-      _ => t.cardCaptionGrant(ownerId == null ? '?' : nameOf(ownerId)),
+      _ => switch (_readGrantDecision(app, ownerId)) {
+          'once' => t.cardCaptionGrantOnce,
+          'week' => t.cardCaptionGrantWeek,
+          _ => t.cardCaptionGrant(ownerId == null ? '?' : nameOf(ownerId)),
+        },
     };
     // Q4 — 물음의 상태는 같은 글의 meta 에서만 읽는다(새 서버 요청 없음).
     final ask = AskMeta.read(widget.message.meta);
@@ -629,15 +648,52 @@ class _CardUiViewState extends State<CardUiView> {
     return _pressable.contains(c['component']) ? A2uiUnselectable(child: w) : w;
   }
 
+  /// 열린 권한 카드에서 이 사람이 정할 수 있는 범위를 읽어 둔다. 무엇이든 허락할 수 있으면 그 범위(`once`·`week`)를 준다.
+  String? _readGrantDecision(AppState? app, String? ownerId) {
+    _decision = const CardDecisionView();
+    _noStanding = false;
+    _ownerHandle = ownerId == null ? null : app?.accounts[ownerId]?.handle;
+    final ask = AskMeta.read(widget.message.meta);
+    final perm = PermissionCardInfo.read(widget.message.meta);
+    if (widget.origin != 'server_grant' || app == null || ask == null || !ask.isOpen || perm?.agentId == null || perm?.requestId == null) return null;
+    final approvals = [for (final o in ask.options) if (o.id != permOptDeny) o.id, if (perm!.once != null) permOptApproveOnce];
+    _decision = readDecision(app,
+        agentId: perm!.agentId,
+        channelId: perm.requestChannelId ?? widget.message.channelId,
+        requestId: perm.requestId,
+        isOwner: ownerId != null && ownerId == app.me?.id,
+        owner: _ownerHandle,
+        approvals: approvals);
+    final standing = _router(context).approveOptionId;
+    _noStanding = _decision.card != null && standing != null && !_decision.may(standing);
+    return approvals.any(_decision.may) ? _decision.card?.upTo : null;
+  }
+
+  /// 이 결정 버튼을 이 사람이 눌러도 되나. 카드의 선택지로 답하지 않는 `grant_7d` 는 가리지 않는다.
+  bool _mayGrant(CardPressRouter router, Object? grant) {
+    final id = switch (grant) {
+      'approve' || 'reapprove' => router.approveOptionId,
+      'decline' => permOptDeny,
+      'approve_once' => permOptApproveOnce,
+      'approve_turn' => permOptApproveTurn,
+      _ => null,
+    };
+    return _closed || id == null || _decision.may(id);
+  }
+
   /// 결정 버튼 묶음 — 주 버튼(한 장)은 한 줄 전체, 나머지는 서버 순서대로 둘씩 반반, 거절은 맨 끝.
-  Widget _grantBlock(BuildContext context, CardPressRouter router, Map<String, Map> byId, List<Map> run, int depth) {
+  Widget _grantBlock(BuildContext context, CardPressRouter router, Map<String, Map> byId, List<Map> all, int depth) {
+    final run = [for (final c in all) if (_mayGrant(router, c['grant'])) c];
+    final card = _closed ? null : _decision.card;
+    final canAllow = run.any((c) => c['grant'] != 'decline');
+    final waiting = _closed || run.isNotEmpty ? null : decideWaiting(_decision, _ownerHandle);
     final sorted = [for (var i = 0; i < run.length; i++) (i, run[i])]
       ..sort((a, b) {
         final d = router.grantOrder(a.$2['grant']) - router.grantOrder(b.$2['grant']);
         return d != 0 ? d : a.$1 - b.$1;
       });
-    final primary = [for (final e in sorted) if (router.grantIsPrimary(e.$2['grant'])) e.$2];
-    final rest = [for (final e in sorted) if (!router.grantIsPrimary(e.$2['grant'])) e.$2];
+    final primary = [for (final e in sorted) if (router.grantIsPrimary(e.$2['grant'], mandateDown: _noStanding)) e.$2];
+    final rest = [for (final e in sorted) if (!router.grantIsPrimary(e.$2['grant'], mandateDown: _noStanding)) e.$2];
     Widget one(Map c) => _node(context, router, byId, c, depth + 1);
     return Column(
       key: const Key('card-grant-block'),
@@ -654,8 +710,24 @@ class _CardUiViewState extends State<CardUiView> {
                   )
                 : one(rest[i]),
           ),
+        ?waiting,
+        if (card != null && run.isNotEmpty && _noStanding)
+          if (noWeekParts(card, _ownerHandle, canAllow, context.t) case (final head, final why))
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Text.rich(
+                TextSpan(children: [
+                  const TextSpan(text: '· '),
+                  TextSpan(text: head, style: TextStyle(fontWeight: FontWeight.w600, color: context.tokens.fg)),
+                  TextSpan(text: ' — $why'),
+                ]),
+                key: const Key('card-no-week'),
+                style: TextStyle(fontSize: 12, color: context.tokens.fgMuted),
+              ),
+            ),
+        if (!_closed) ?refusedLine(),
         // B3 — 서버가 실은 안내 칸(글 「승인」 = 이번 한 번 · 위임장 끝남 · 만들 수 없음). 열린 카드에만.
-        if (!_closed)
+        if (!_closed && waiting == null && (card == null || canAllow))
           for (final h in grantHints(widget.message.meta))
             Padding(
               padding: const EdgeInsets.only(bottom: 4),
@@ -710,14 +782,14 @@ class _CardUiViewState extends State<CardUiView> {
                   style: chosen
                       ? FilledButton.styleFrom(minimumSize: min, disabledBackgroundColor: cs.primary, disabledForegroundColor: cs.onPrimary)
                       : FilledButton.styleFrom(minimumSize: min),
-                  onPressed: _busy || _closed ? null : onPressed,
+                  onPressed: _busy || decideLocked || _closed ? null : onPressed,
                   child: Text(label))
               : OutlinedButton(
                   key: key,
                   style: chosen
                       ? OutlinedButton.styleFrom(minimumSize: min, disabledForegroundColor: k.fg).copyWith(side: chosenSide)
                       : OutlinedButton.styleFrom(minimumSize: min).copyWith(side: outlineSide),
-                  onPressed: _busy || _closed ? null : onPressed,
+                  onPressed: _busy || decideLocked || _closed ? null : onPressed,
                   child: Text(label)),
           );
         });
@@ -1073,9 +1145,9 @@ class _CardUiViewState extends State<CardUiView> {
         final chosen = _closed && router.grantIsAnswered(g);
         return button(chosen ? '✓ $label' : label,
             () => _run(() => router.press(c, account: _account), standing: g == 'approve' || g == 'reapprove'),
-            key: Key('card-grant-$g'), outline: !router.grantIsPrimary(g, mandateDown: _mandateDown), chosen: chosen);
+            key: Key('card-grant-$g'), outline: !router.grantIsPrimary(g, mandateDown: _mandateDown || _noStanding), chosen: chosen);
       case 'AccountSelect':
-        if (router.onceAgentId == null) return const SizedBox.shrink();
+        if (router.onceAgentId == null || !_mayGrant(router, 'approve_once')) return const SizedBox.shrink();
         final accounts = _accounts;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
