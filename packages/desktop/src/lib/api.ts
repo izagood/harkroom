@@ -1,3 +1,4 @@
+import type { OperatorKnownState } from './autoRegisterOperator';
 import type { AgentBackground, AgentCleanup, BackgroundChange, CleanupSchedule, RevertResult } from './memoryCleanupSettings';
 import type { DeviceRunner } from './deviceRunner';
 import type { AgentActivityView as VisibleTurn } from '@harkroom/shared';
@@ -1195,6 +1196,16 @@ export class ApiClient {
   /** 내가 볼 수 있는 오퍼레이터. `operator.manage` 가 있으면 전부, 아니면 내 것만(서버가 가른다). */
   async operators(): Promise<OperatorView[]> {
     return (await this.req<{ operators: OperatorView[] }>('GET', '/operators')).operators;
+  }
+
+  /**
+   * 그 오퍼레이터를 서버가 아는가 — 목록은 폐기한 것을 빼므로 「폐기됨」과 「모름」을 가르려면 따로 묻는다.
+   * 옛 서버는 `checked` 를 싣지 않는다 → `null`(판단할 수 없음).
+   */
+  async operatorState(id: string): Promise<OperatorKnownState | null> {
+    const { checked } = await this.req<{ checked?: { id: string; state: OperatorKnownState } }>(
+      'GET', `/operators?check=${encodeURIComponent(id)}`);
+    return checked?.id === id ? checked.state : null;
   }
 
   /** 1회용 등록 코드(`hkreg_`). 5분 안에 그 머신의 `harkroom-operator register` 에 넣는다. */

@@ -16,6 +16,7 @@ function deps(over: Partial<AutoRegisterDeps> = {}): Spied {
     canManage: true,
     listLocal: async () => ({ communities: [] }),
     listOperators: async () => [],
+    operatorState: async () => 'unknown',
     wasAutoRegistered: () => false,
     markAutoRegistered: vi.fn(),
     mintCode: vi.fn(async () => ({ code: 'hkreg_test' })),
@@ -73,6 +74,31 @@ describe('autoRegisterFirstOperator — 이 기계가 이 커뮤니티에 없으
     });
     expect(await autoRegisterFirstOperator(d)).toBe('registered');
     expect(d.register).toHaveBeenCalledWith(BASE, 'hkreg_test', AUTO_REGISTER_NAME);
+  });
+
+  const stale = async () => ({ communities: [{ baseUrl: BASE, registered: true, operatorId: 'op-gone' }] });
+
+  it('서버에서 폐기한 기기면 목록이 비어도 등록하지 않고, 표시를 남긴다', async () => {
+    const operatorState = vi.fn(async () => 'revoked' as const);
+    const d = deps({ listLocal: stale, operatorState });
+    expect(await autoRegisterFirstOperator(d)).toBe('revoked');
+    expect(operatorState).toHaveBeenCalledWith('op-gone');
+    expect(d.mintCode).not.toHaveBeenCalled();
+    expect(d.register).not.toHaveBeenCalled();
+    expect(d.markAutoRegistered).toHaveBeenCalledWith(BASE);
+  });
+
+  it('상태를 답하지 않는 옛 서버면 등록하지 않는다 — 사람이 정한다', async () => {
+    const d = deps({ listLocal: stale, operatorState: async () => null });
+    expect(await autoRegisterFirstOperator(d)).toBe('state-unavailable');
+    expect(d.mintCode).not.toHaveBeenCalled();
+  });
+
+  it('상태를 못 읽으면 모르는 채로 등록하지 않는다', async () => {
+    const d = deps({ listLocal: stale, operatorState: async () => { throw new Error('503'); } });
+    expect(await autoRegisterFirstOperator(d)).toBe('unknown');
+    expect(d.mintCode).not.toHaveBeenCalled();
+    expect(d.markAutoRegistered).not.toHaveBeenCalled();
   });
 
   it('로컬 기록이 낡았고 남의 오퍼레이터가 있으면 사람이 정한다 — 이 기계를 뺐을 수 있다', async () => {

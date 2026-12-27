@@ -807,6 +807,30 @@ async fn fake_operator_against_real_schema() {
     let (s, list) = req(&base, Method::GET, "/operators", Some(&sess), "").await;
     assert_eq!(s, StatusCode::OK, "{list}");
     assert!(list.to_string().contains(&op1), "{list}");
+    assert!(list.get("checked").is_none(), "only when asked: {list}");
+    // `?check=` — 폐기한 것과 서버가 모르는 것을 가른다. 볼 수 없는 남의 것은 모르는 것과 같다.
+    let check = async |id: &str| -> Value {
+        let path = format!("/operators?check={id}");
+        let (s, v) = req(&base, Method::GET, &path, Some(&sess), "").await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        v
+    };
+    let nobody = "00000000-0000-4000-8000-000000000999";
+    assert_eq!(
+        check(&op1).await["checked"],
+        json!({ "id": op1, "state": "active" })
+    );
+    assert_eq!(check(nobody).await["checked"]["state"], "unknown");
+    assert!(check("not-a-uuid").await.get("checked").is_none());
+    let theirs: String = sqlx::query_scalar(
+        "with a as (insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id) \
+         insert into operator (owner_account_id, name, token_hash, revoked_at) select id, 'other', $1, now() from a returning id::text",
+    )
+    .bind(format!("{tag}-other"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(check(&theirs).await["checked"]["state"], "unknown");
     let (s, renamed) = req(
         &base,
         Method::PATCH,
@@ -919,6 +943,13 @@ async fn fake_operator_against_real_schema() {
     );
     let (s, _) = req(&base, Method::GET, "/operators/self", Some(&tok2), "").await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let after = check(&op2).await;
+    assert_eq!(after["operators"], json!([]), "revoked is not listed");
+    assert_eq!(
+        after["checked"],
+        json!({ "id": op2, "state": "revoked" }),
+        "but it is still known as revoked"
+    );
 
     // ---- 다른 프로세스(TS)가 폐기한 것 — 재검증이 4401 로 끊는다 ----
     let (_, rc) = req(
