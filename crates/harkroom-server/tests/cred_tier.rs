@@ -1331,3 +1331,90 @@ async fn harness_preference_never_skips_first_tier() {
     assert!(matches!(&t, Tier::Use { t_star: 2, harness, .. } if harness == "codex"));
     assert_eq!(issue("p2h-2").await, format!("codex/{t2}"));
 }
+
+/// 기기가 죽어 끝을 알리지 못한 턴은 자리를 만료까지 쥐지 않는다 — 박동이 끊기고, 스레드 임대가 살아 있지 않고, 기기가 붙은 지
+/// 1분이 지났을 때만 자리에서 뺀다. 셋 가운데 하나라도 아니면 아직 도는 턴으로 보고 기다린다.
+#[tokio::test]
+async fn a_turn_whose_device_died_stops_holding_the_seat_but_a_running_one_keeps_it() {
+    let Some(pool) = connect().await else { return };
+    let fx = fixture(pool, "dead").await;
+    let p = &fx.pool;
+    let a = operator(p, &fx.owner, "ct-dead-a").await;
+    let pl = pool_line(p, &fx.owner, &a, "deadpool").await;
+    presence(p, &pl, &a, "1", "1").await;
+    allow(p, &fx.bot, &pl, "0", "1", &fx.owner).await;
+    // 턴 임대 — 7분 전에 받고 그 뒤 박동이 없다. 만료는 28분 남았다.
+    let lease = one(
+        p,
+        "insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, \
+           created_at, last_renewed_at, expires_at, credential_id) \
+         values (encode(sha256(convert_to('ct-dead', 'UTF8')), 'hex'), $1::uuid, $2::uuid, $3::uuid, $4::uuid, $3::uuid, \
+           now() - interval '7 minutes', now() - interval '7 minutes', now() + interval '28 minutes', $5::uuid) returning id::text",
+        &[&fx.bot, &a, &fx.root, &fx.ch, &pl],
+    )
+    .await;
+    let claim = "insert into agent_thread_claim (agent_id, channel_id, thread_root_id, holder, claimed_at, expires_at) \
+                 values ($1::uuid, $2::uuid, $3::uuid, 'r', now() - $4::interval, now() + $5::interval) \
+                 on conflict (agent_id, channel_id, thread_root_id, work_key) do update \
+                   set claimed_at = excluded.claimed_at, expires_at = excluded.expires_at";
+    let connected = "insert into operator_capability (operator_id, body, updated_at) \
+                     values ($1::uuid, '{}', now() - $2::interval) \
+                     on conflict (operator_id) do update set updated_at = excluded.updated_at";
+    let beat =
+        "update secret_turn_lease set last_renewed_at = now() - $2::interval where id = $1::uuid";
+    let held = || async {
+        let mut out = vec![];
+        for multi in [false, true] {
+            let mut conn = p.acquire().await.unwrap();
+            let rows = ct::load_with(&mut conn, &fx.bot, &fx.root, &a, &fx.ch, multi)
+                .await
+                .unwrap()
+                .unwrap();
+            out.push(line(&rows, &pl).leases == 1);
+        }
+        assert_eq!(out[0], out[1], "두 판이 같은 자리를 센다");
+        out[0]
+    };
+    let (ch, root, bot) = (fx.ch.as_str(), fx.root.as_str(), fx.bot.as_str());
+
+    // 죽은 턴 — 스레드 임대도 만료됐고 기기는 붙은 지 2분이다.
+    run(p, claim, &[bot, ch, root, "7 minutes", "-5 minutes"]).await;
+    run(p, connected, &[&a, "2 minutes"]).await;
+    assert!(!held().await, "죽은 턴은 자리를 쥐지 않는다");
+    let mut conn = p.acquire().await.unwrap();
+    let on = Some(ct::Mode::On);
+    let g = ct::gate_with(&mut conn, on, bot, root, &a, ch).await;
+    assert_eq!(g.unwrap(), ct::Gate::Go);
+    drop(conn);
+
+    // ① 박동이 아직 신선하면(5분 전) 도는 턴이다.
+    run(p, beat, &[&lease, "5 minutes"]).await;
+    assert!(held().await, "박동이 끊긴 지 6분이 안 됐다");
+    run(p, beat, &[&lease, "7 minutes"]).await;
+    assert!(!held().await);
+
+    // ② 그 턴의 스레드 임대가 살아 있으면 도는 턴이다. 턴보다 나중에 잡은 줄은 다음 턴의 것이라 죽은 턴을 살리지 않는다.
+    run(p, claim, &[bot, ch, root, "8 minutes", "1 minute"]).await;
+    assert!(held().await, "스레드 임대가 아직 박동한다");
+    run(p, claim, &[bot, ch, root, "10 seconds", "1 minute"]).await;
+    assert!(!held().await, "다시 켠 기기가 새로 잡은 스레드 임대");
+
+    // ③ 막 다시 붙은 기기면 박동이 닿을 때까지 기다린다.
+    run(p, connected, &[&a, "10 seconds"]).await;
+    assert!(held().await, "붙은 지 1분이 안 됐다");
+    run(
+        p,
+        "delete from operator_capability where operator_id = $1::uuid",
+        &[&a],
+    )
+    .await;
+    assert!(held().await, "붙은 때를 모르면 비우지 않는다");
+    run(p, connected, &[&a, "2 minutes"]).await;
+    assert!(!held().await);
+
+    // 자리만 비웠다 — 임대는 그대로라, 그 턴이 살아 있었다면 박동 한 번으로 다시 자리로 센다.
+    let open = "select (ended_at is null and expires_at > now())::text from secret_turn_lease where id = $1::uuid";
+    assert_eq!(one(p, open, &[&lease]).await, "true");
+    run(p, beat, &[&lease, "0 seconds"]).await;
+    assert!(held().await);
+}

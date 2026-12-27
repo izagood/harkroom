@@ -31,6 +31,12 @@
 //! - 키 줄은 점수 앞에서 비밀 부여(`secret_grant`, 안 멈춤, 기기·채널 맞음)로 거른다.
 //!   `anywhere` 도 같은 채널 조건을 쓰고, 기기를 적은 부여는 그 기기가 살아 있을 때만 센다(security C4) — 다른 채널 부여만
 //!   있는 키가 `T*` 가 돼 이 채널에서 늘 기다리는 일을 막는다.
+//! - 「살아 있는 임대 수」에서 **기기가 죽어 끝을 알리지 못한 턴**은 뺀다. 그런 임대는 만료(발급 때 35분)까지 남아, 계정이 하나인
+//!   풀이면 다시 켠 그 기기가 그동안 새 턴을 못 띄운다. 셋이 모두 참일 때만 뺀다: ① 임대 박동이 [`SEAT_STALE_SECS`] 넘게 끊김
+//!   ② 그 턴이 쥔 스레드 임대가 살아 있지 않음(턴보다 나중에 잡은 줄은 다음 턴의 것이라 세지 않는다) ③ 기기가 붙은 지
+//!   [`SEAT_RECONNECT_GRACE_SECS`] 넘음. 붙은 때는 능력 줄(`operator_capability`)로 보고, 줄이 없으면(붙었지만 hello 전 등)
+//!   넘지 않은 것으로 본다. 임대 행은 고치지 않는다 — 자리만 비운다. 그 턴이 아직 돌고 있었다면 끊기지 않고, 박동이 다시 닿는
+//!   순간 자리로 다시 센다.
 //! - 기기 로그인 줄(`local` + `operator_id`)은 그 기기에 묶여 있다(security C3): `here` = 줄의 기기 = 이 턴의 기기 ∧ 그 기기
 //!   살아 있음 ∧ 기기 주인 = 자격 주인. 있음 줄은 **없어도 된다** — 줄 자체가 그 기기의 로그인이라 있음 줄이 겹치는 정보이고,
 //!   238 뒤에 만든 로그인 줄에는 있음 줄이 서지 않는다(`PRESENCE_UPSERT_SQL` 은 풀만). 있음 줄이 있으면 `usable` 만 따른다.
@@ -49,6 +55,14 @@ pub const STICKY_SCORE: f64 = 0.25;
 
 /// 기기가 살아 있다고 보는 `operator.last_seen_at` 의 나이(초, D8). 오퍼레이터는 붙어 있는 동안 30초마다 적는다.
 pub const LIVE_SECS: i64 = 120;
+
+/// 턴 임대의 박동이 이만큼(초) 끊기면 끊긴 임대다 — 같은 부름의 임대를 다시 주는 기준(골든 `turn_lease_consts` 의 다섯째 값)과 같다.
+/// 러너는 턴이 도는 동안 4분마다 박동한다.
+pub const SEAT_STALE_SECS: i64 = 360;
+
+/// 기기가 다시 붙은 뒤 이만큼(초)은 박동이 끊긴 임대도 자리로 센다. 오래 끊겼다 돌아온 기기에서 턴이 아직 돌고 있으면 스레드 임대
+/// 박동(30초마다)이 이 안에 닿아 살아 있음이 드러난다.
+pub const SEAT_RECONNECT_GRACE_SECS: i64 = 60;
 
 /// 스위치 단계.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +104,11 @@ pub const CRED_TIER_PRIVILEGES: &[(&str, &str)] = &[
     ("exec_credential_limit.operator_id", "SELECT"),
     ("operator.last_seen_at", "SELECT"),
     ("secret_turn_lease.credential_id", "SELECT"),
+    // 끊긴 턴의 자리 비우기 — 임대 박동·그 턴의 스레드 임대·기기가 붙은 때.
+    ("secret_turn_lease.last_renewed_at", "SELECT"),
+    ("secret_turn_lease.created_at", "SELECT"),
+    ("agent_thread_claim", "SELECT"),
+    ("operator_capability", "SELECT"),
 ];
 
 /// X5b — 하네스 집합으로 고르기([`TIER_SQL_MULTI`])가 더 쓰는 칸. 없으면 고르기는 첫 하네스 하나로만 본다(지금 그대로).
@@ -145,7 +164,7 @@ pub struct TierRow {
     /// 이 기기의 있음 줄이 보고한 쓸 수 있는 계정 수 · 용량(없으면 모름).
     pub usable: Option<i32>,
     pub capacity: Option<i32>,
-    /// 이 기기에서 이 줄로 살아 있는 임대 수.
+    /// 이 기기에서 이 줄로 살아 있는 임대 수(끊긴 턴의 임대는 뺀다 — 머리말).
     pub leases: i64,
     /// H2 D8′ — 그 (에이전트, 스레드)의 가장 최근 임대 하네스(모든 줄에 같다). 줄 하네스 판에서만 찬다.
     pub last_harness: Option<String>,
@@ -496,7 +515,13 @@ macro_rules! tier_body {
               (select p.capacity from credential_presence p where p.credential_id = c.id and p.operator_id = $3::uuid) as capacity, \
               (select count(*) from secret_turn_lease s \
                 where s.credential_id = c.id and s.operator_id = $3::uuid \
-                  and s.ended_at is null and s.expires_at > now()) as leases, \
+                  and s.ended_at is null and s.expires_at > now() \
+                  and (coalesce(s.last_renewed_at, s.created_at) > now() - make_interval(secs => 360) \
+                    or exists (select 1 from agent_thread_claim tc \
+                      where tc.agent_id = s.agent_id and tc.channel_id = s.channel_id and tc.thread_root_id = s.thread_root_id \
+                        and tc.claimed_at <= s.created_at + interval '1 millisecond' and tc.expires_at > now()) \
+                    or not exists (select 1 from operator_capability oc \
+                      where oc.operator_id = s.operator_id and oc.updated_at <= now() - make_interval(secs => 60)))) as leases, \
               (select p.set_by_kind from thread_agent_credential p \
                 where p.agent_id = $1::uuid and p.thread_root_id = $2::uuid) as pin_kind, \
               a.last_harness \
@@ -1733,6 +1758,22 @@ mod tests {
         assert!(TIER_SQL.contains("o.owner_account_id = c.owner_account_id"));
         assert!(TIER_SQL.contains("s.ended_at is null"));
         assert_eq!(LIVE_SECS, 120);
+    }
+
+    #[test]
+    fn dead_turn_cutoff_matches_the_reissue_cutoff() {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../../golden/sql_fragments.json")).unwrap();
+        let ms = v["turn_lease_consts"].as_str().unwrap().split(',').nth(4);
+        assert_eq!(ms, Some((SEAT_STALE_SECS * 1000).to_string().as_str()));
+        for sql in [TIER_SQL, TIER_SQL_MULTI] {
+            assert!(sql.contains(&format!(
+                "coalesce(s.last_renewed_at, s.created_at) > now() - make_interval(secs => {SEAT_STALE_SECS})"
+            )));
+            assert!(sql.contains(&format!(
+                "oc.updated_at <= now() - make_interval(secs => {SEAT_RECONNECT_GRACE_SECS})"
+            )));
+        }
     }
 
     #[test]
