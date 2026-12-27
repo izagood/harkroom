@@ -11,7 +11,7 @@ use harkroom_server::core::relay_link::{CheckErr, db_assign_check};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use std::time::Duration;
-use tower::ServiceExt;
+use tower_service::Service;
 
 async fn id(pool: &PgPool, sql: &'static str, binds: &[&str]) -> String {
     let mut q = sqlx::query_scalar(sql);
@@ -94,9 +94,9 @@ async fn an_unread_allow_table_is_a_server_error_not_a_missing_assignment() {
             .header("x-harkroom-agent", &agent)
             .body(Body::empty())
             .unwrap();
-        let app = app.clone();
+        let mut app = app.clone();
         async move {
-            let r = app.oneshot(req).await.unwrap();
+            let r = app.call(req).await.unwrap();
             let st = r.status();
             let b = to_bytes(r.into_body(), 64 * 1024).await.unwrap();
             (st, String::from_utf8(b.to_vec()).unwrap())
