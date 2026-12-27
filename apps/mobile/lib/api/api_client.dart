@@ -190,6 +190,21 @@ class ApiClient {
     return v is String && v.isNotEmpty ? v : null;
   }
 
+  /// `/healthz` 를 한 번 불러 답을 다 받기까지 걸린 ms. 실패 답은 [ApiError], 5초 안에 답이 없거나 못 닿으면
+  /// [NetworkError] 다. 연결을 이어 쓰는 시간을 재야 하므로 재는 동안 이 클라이언트 하나를 계속 쓴다.
+  Future<int> probeResponseTime() async {
+    final took = Stopwatch()..start();
+    try {
+      await _send('GET', '/healthz').timeout(const Duration(seconds: 5));
+    } on TimeoutException catch (e) {
+      throw NetworkError(e);
+    }
+    return took.elapsedMilliseconds;
+  }
+
+  /// 이어 둔 연결을 닫는다. 잠깐 쓰려고 따로 만든 클라이언트만 부른다.
+  void close() => _http.close();
+
   // ── 디렉터리 · 채널 ───────────────────────────────────────────────────
 
   Future<List<AccountView>> accounts() async =>

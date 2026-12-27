@@ -2025,6 +2025,18 @@ class StringsEn implements Strings {
   String get communityVersionUnknown => 'Unknown';
 
   @override
+  String get communityResponseTime => 'Response time';
+
+  @override
+  String get communityResponseTimeMeasuring => 'Measuring…';
+
+  @override
+  String get communityResponseTimeFailed => 'Could not measure';
+
+  @override
+  String get communityResponseTimeUnreachable => 'Server unreachable';
+
+  @override
   String get communityAddSubmit => 'Sign in and switch';
 
   @override

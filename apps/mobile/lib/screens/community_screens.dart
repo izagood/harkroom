@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 
+import '../api/api_client.dart';
 import '../api/api_error.dart';
 import '../connect/server_url.dart';
 import '../i18n/i18n.dart';
 import '../session/session_store.dart';
 import '../state/app_scope.dart';
 import '../state/app_state.dart';
+import '../state/response_time.dart';
 import '../ui/parts.dart';
 import '../ui/states.dart';
 import '../ui/tokens.dart';
@@ -348,6 +350,13 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
                     : (snap.data ?? t.communityVersionUnknown)),
               ),
             ),
+            // 로그인이 끊겼으면 재지 않는다 — 아래 「다시 로그인」이 할 말이다.
+            if (!c.isExpired)
+              ResponseTimeTile(
+                key: ValueKey(c.key),
+                community: c,
+                connected: isCurrent && app.connection == SocketState.online,
+              ),
             const Divider(),
             if (c.isExpired)
               Padding(
@@ -379,6 +388,79 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// 커뮤니티 상세의 「응답 시간」 줄. 화면이 보이는 동안만 잰다.
+class ResponseTimeTile extends StatefulWidget {
+  const ResponseTimeTile({super.key, required this.community, required this.connected});
+
+  final StoredCommunity community;
+
+  /// 이 커뮤니티의 소켓이 지금 붙어 있나. 바뀌면 처음부터 다시 잰다.
+  final bool connected;
+
+  @override
+  State<ResponseTimeTile> createState() => _ResponseTimeTileState();
+}
+
+class _ResponseTimeTileState extends State<ResponseTimeTile> {
+  late final AppLifecycleListener _life = AppLifecycleListener(onHide: _stop, onShow: () => setState(_start));
+  ResponseTime _time = const ResponseTime(ResponseTimeState.measuring);
+  ResponseTimeWatch? _watch;
+  ApiClient? _client;
+
+  @override
+  void initState() {
+    super.initState();
+    _life;
+    _start();
+  }
+
+  @override
+  void didUpdateWidget(ResponseTimeTile old) {
+    super.didUpdateWidget(old);
+    if (old.connected != widget.connected) _start();
+  }
+
+  @override
+  void dispose() {
+    _life.dispose();
+    _stop();
+    super.dispose();
+  }
+
+  void _stop() {
+    _watch?.stop();
+    _watch = null;
+    _client?.close();
+    _client = null;
+  }
+
+  void _start() {
+    _stop();
+    final client = _client = AppScope.read(context).responseTimeClient(widget.community);
+    _watch = ResponseTimeWatch(
+      probe: client.probeResponseTime,
+      connected: widget.connected,
+      // 첫 알림(재는 중)은 만드는 자리에서 바로 온다 — 그리는 중일 수 있어 값만 바꾼다.
+      onChange: (next) => _watch == null ? _time = next : setState(() => _time = next),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.t;
+    return ListTile(
+      key: const Key('community-response-time'),
+      title: Text(t.communityResponseTime),
+      subtitle: Text(switch (_time.state) {
+        ResponseTimeState.measuring => t.communityResponseTimeMeasuring,
+        ResponseTimeState.measured => '${_time.ms}ms',
+        ResponseTimeState.failed => t.communityResponseTimeFailed,
+        ResponseTimeState.unreachable => t.communityResponseTimeUnreachable,
+      }),
     );
   }
 }
