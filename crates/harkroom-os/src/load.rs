@@ -1,8 +1,8 @@
-//! 기기가 얼마나 바쁜지 읽는다 — CPU 누적 시간·스왑에서 되읽은 양·프로세스 나무가 쓴 CPU 시간.
+//! 기기가 얼마나 바쁜지 읽는다 — CPU 누적 시간·스왑에서 되읽은 양과 내보낸 양·프로세스 나무가 쓴 CPU 시간.
 //!
 //! 여기서는 **누적값**만 읽는다. 속도는 부르는 쪽이 두 번 읽어 뺀다. 못 읽은 값은 `None` 이다.
-//! - macOS: `host_statistics`(CPU)·`host_statistics64`(swapins)·`proc_pid_rusage`(프로세스).
-//! - 리눅스: `/proc/stat`·`/proc/vmstat` 의 `pswpin`·`/proc/pressure/memory`·`/proc/<pid>/stat`.
+//! - macOS: `host_statistics`(CPU)·`host_statistics64`(swapins·swapouts)·`proc_pid_rusage`(프로세스).
+//! - 리눅스: `/proc/stat`·`/proc/vmstat` 의 `pswpin`·`pswpout`·`/proc/pressure/memory`·`/proc/<pid>/stat`.
 //! - 프로세스의 명령·인자·환경 변수는 읽지 않는다.
 
 /// 부팅 뒤 모든 코어가 쓴 시간(틱). 단위는 OS 마다 다르다 — 비율로만 쓴다.
@@ -51,14 +51,17 @@ fn parse_proc_stat(text: &str) -> Option<CpuTicks> {
     })
 }
 
-/// `/proc/vmstat` 의 `pswpin`(쪽 수).
+/// `/proc/vmstat` 의 `pswpin`·`pswpout`(쪽 수).
 #[cfg(any(target_os = "linux", test))]
-fn parse_pswpin(text: &str) -> Option<u64> {
-    text.lines()
-        .find_map(|l| l.strip_prefix("pswpin "))?
-        .trim()
-        .parse()
-        .ok()
+fn parse_swap_pages(text: &str) -> Option<(u64, u64)> {
+    let field = |name: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(name)?.strip_prefix(' '))?
+            .trim()
+            .parse::<u64>()
+            .ok()
+    };
+    field("pswpin").zip(field("pswpout"))
 }
 
 /// `/proc/pressure/memory` 의 `some avg10`(%).
@@ -117,7 +120,7 @@ mod sys {
         })
     }
 
-    pub fn swapin_bytes() -> Option<u64> {
+    pub fn swap_bytes() -> Option<(u64, u64)> {
         // SAFETY: 0 으로 채운 vm_statistics64 는 유효하고, n 은 그 크기다.
         let mut vm: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
         let mut n = libc::HOST_VM_INFO64_COUNT;
@@ -126,7 +129,10 @@ mod sys {
             libc::host_statistics64(host(), libc::HOST_VM_INFO64, (&raw mut vm).cast(), &mut n)
         };
         (rc == libc::KERN_SUCCESS).then_some(())?;
-        vm.swapins.checked_mul(super::page_size()?)
+        let page = super::page_size()?;
+        vm.swapins
+            .checked_mul(page)
+            .zip(vm.swapouts.checked_mul(page))
     }
 
     pub fn memory_stall_pct() -> Option<f64> {
@@ -160,8 +166,10 @@ mod sys {
         super::parse_proc_stat(&read_to_string("/proc/stat").ok()?)
     }
 
-    pub fn swapin_bytes() -> Option<u64> {
-        super::parse_pswpin(&read_to_string("/proc/vmstat").ok()?)?.checked_mul(super::page_size()?)
+    pub fn swap_bytes() -> Option<(u64, u64)> {
+        let (read, written) = super::parse_swap_pages(&read_to_string("/proc/vmstat").ok()?)?;
+        let page = super::page_size()?;
+        read.checked_mul(page).zip(written.checked_mul(page))
     }
 
     pub fn memory_stall_pct() -> Option<f64> {
@@ -181,7 +189,7 @@ mod sys {
     pub fn cpu_ticks() -> Option<super::CpuTicks> {
         None
     }
-    pub fn swapin_bytes() -> Option<u64> {
+    pub fn swap_bytes() -> Option<(u64, u64)> {
         None
     }
     pub fn memory_stall_pct() -> Option<f64> {
@@ -200,9 +208,9 @@ pub fn cpu_ticks() -> Option<CpuTicks> {
     sys::cpu_ticks()
 }
 
-/// 부팅 뒤 스왑에서 되읽은 바이트.
-pub fn swapin_bytes() -> Option<u64> {
-    sys::swapin_bytes()
+/// 부팅 뒤 스왑에서 되읽은 바이트와 스왑으로 내보낸 바이트.
+pub fn swap_bytes() -> Option<(u64, u64)> {
+    sys::swap_bytes()
 }
 
 /// 최근 10초 가운데 메모리를 기다리느라 멈춘 작업이 있던 시간(%) — 리눅스 PSI `some avg10`. 다른 OS 는 `None`.
@@ -262,7 +270,8 @@ mod tests {
             })
         );
         assert_eq!(parse_proc_stat("intr 1 2\n"), None);
-        assert_eq!(parse_pswpin("pswpout 9\npswpin 42\n"), Some(42));
+        assert_eq!(parse_swap_pages("pswpout 9\npswpin 42\n"), Some((42, 9)));
+        assert_eq!(parse_swap_pages("pswpin 42\n"), None);
         let psi = "some avg10=12.34 avg60=1.00 avg300=0.10 total=5\nfull avg10=3.00 avg60=0 avg300=0 total=1\n";
         assert_eq!(parse_psi_some_avg10(psi), Some(12.34));
         assert_eq!(parse_psi_some_avg10(""), None);
@@ -294,7 +303,7 @@ mod tests {
     fn this_device_is_readable_and_reaped_children_count() {
         let a = cpu_ticks().expect("cpu");
         assert!(a.user + a.sys + a.idle > 0);
-        assert!(swapin_bytes().is_some());
+        assert!(swap_bytes().is_some());
         let me = [std::process::id() as i32];
         let before = tree_cpu_ns(&me).expect("tree");
         // 떴다가 끝난 자식 — 두 번 읽는 사이에만 살았다.

@@ -482,6 +482,10 @@ abstract class Strings {
   String get permFilesUncheckedWhy;
   String get permSomeFilesUncheckedHead;
   String get permSomeFilesUncheckedWhy;
+  String get permChartUncheckedHead;
+  String get permChartUncheckedWhy;
+  String get permSomeChartUncheckedHead;
+  String get permSomeChartUncheckedWhy;
   String get permWeekHead;
   String get permWeekRunsFileCode;
   String get permWeekScopeAnyone;
@@ -518,6 +522,28 @@ abstract class Strings {
   String get permDecideByListUnnamed;
   String get permDecideByChannelUnnamed;
   String get permDecideByCommunityUnnamed;
+  String permDecideLevel(int n);
+  String permDecideOnlyOwner(String owner);
+  String get permDecideOnlyOwnerUnnamed;
+  String permDecideOwner(String owner);
+  String permDecideNoWeek(String who);
+  String get permDecideWeekOnlyHead;
+  String permDecideWeekOnlyWhy(String who);
+  String get permDecideNotAsker;
+  String get permDecideAskerUnknown;
+  String get permDecideChecking;
+  String get permDecideCheckFailed;
+  String get permDecideRecheck;
+  String permDecideRefused(String why);
+  String permDecideMoved(int n);
+  String permDecideMovedNoWeek(int n);
+  String get permDecideOnceLeft;
+  String get permDecideEnded;
+  String get permDecideChanged;
+  String get permDecideNotAccepted;
+  String get permDecideMaybeChanged;
+  String get cardCaptionGrantOnce;
+  String get cardCaptionGrantWeek;
   String get permErrForbidden;
   String get permErrMandateUnavailable;
 
@@ -2311,6 +2337,28 @@ Map<String, String> stringsToMap(Strings s) => {
       'permOldMerge': s.permOldMerge,
       'permOldMergeDenyOnly': s.permOldMergeDenyOnly,
       'permOldMergeRefused': s.permOldMergeRefused,
+      'permDecideLevel': s.permDecideLevel(2),
+      'permDecideOnlyOwner': s.permDecideOnlyOwner('o'),
+      'permDecideOnlyOwnerUnnamed': s.permDecideOnlyOwnerUnnamed,
+      'permDecideOwner': s.permDecideOwner('o'),
+      'permDecideNoWeek': s.permDecideNoWeek('o'),
+      'permDecideWeekOnlyHead': s.permDecideWeekOnlyHead,
+      'permDecideWeekOnlyWhy': s.permDecideWeekOnlyWhy('o'),
+      'permDecideNotAsker': s.permDecideNotAsker,
+      'permDecideAskerUnknown': s.permDecideAskerUnknown,
+      'permDecideChecking': s.permDecideChecking,
+      'permDecideCheckFailed': s.permDecideCheckFailed,
+      'permDecideRecheck': s.permDecideRecheck,
+      'permDecideRefused': s.permDecideRefused('o'),
+      'permDecideMoved': s.permDecideMoved(2),
+      'permDecideMovedNoWeek': s.permDecideMovedNoWeek(2),
+      'permDecideOnceLeft': s.permDecideOnceLeft,
+      'permDecideEnded': s.permDecideEnded,
+      'permDecideChanged': s.permDecideChanged,
+      'permDecideNotAccepted': s.permDecideNotAccepted,
+      'permDecideMaybeChanged': s.permDecideMaybeChanged,
+      'cardCaptionGrantOnce': s.cardCaptionGrantOnce,
+      'cardCaptionGrantWeek': s.cardCaptionGrantWeek,
       'permErrForbidden': s.permErrForbidden,
       'permErrMandateUnavailable': s.permErrMandateUnavailable,
       'permViaChat': s.permViaChat,
@@ -2980,6 +3028,10 @@ Map<String, String> stringsToMap(Strings s) => {
       'permFilesUncheckedWhy': s.permFilesUncheckedWhy,
       'permSomeFilesUncheckedHead': s.permSomeFilesUncheckedHead,
       'permSomeFilesUncheckedWhy': s.permSomeFilesUncheckedWhy,
+      'permChartUncheckedHead': s.permChartUncheckedHead,
+      'permChartUncheckedWhy': s.permChartUncheckedWhy,
+      'permSomeChartUncheckedHead': s.permSomeChartUncheckedHead,
+      'permSomeChartUncheckedWhy': s.permSomeChartUncheckedWhy,
       'permWeekHead': s.permWeekHead,
       'permWeekRunsFileCode': s.permWeekRunsFileCode,
       'permWeekScopeAnyone': s.permWeekScopeAnyone,

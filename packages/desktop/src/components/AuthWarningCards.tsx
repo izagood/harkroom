@@ -255,7 +255,7 @@ export function AttentionStack({ onOpenSettings }: { onOpenSettings: (section?: 
             <p className="text-body font-semibold text-fg">
               <span className={w.kind === 's2' ? 'text-danger' : 'text-warning'}>{w.kind === 's2' ? '⛔' : '⚠'}</span> {title}
             </p>
-            <p className="mt-0.5 truncate text-meta text-fg-muted" title={line}>{line}</p>
+            <p className="mt-0.5 line-clamp-2 break-words text-meta text-fg-muted" title={line}>{line}</p>
             {names.length > 1 && <p className="truncate text-meta text-fg-muted">{shortNames(names)}</p>}
             <p className="text-meta text-fg-subtle">{t('authWarn.hint')}</p>
             <div className="mt-2 flex items-center gap-1.5">

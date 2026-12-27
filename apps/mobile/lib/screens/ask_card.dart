@@ -14,6 +14,7 @@ import '../ui/ask_hold_row.dart';
 import '../ui/states.dart';
 import '../ui/tokens.dart';
 import 'message_link.dart';
+import 'card_decision.dart';
 import 'permission_card_view.dart';
 
 /// r5(designer F1): 권한 카드가 줄 상자를 그리면(`_permission` 의 [PermissionLineBox] 조건과 같다) 본문에서 서버가 쓴
@@ -75,7 +76,7 @@ class AskCard extends StatefulWidget {
   State<AskCard> createState() => _AskCardState();
 }
 
-class _AskCardState extends State<AskCard> {
+class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
   bool _busy = false;
 
   /// 글로 답했거나 보류한 카드의 「그래도 고르기」를 펼쳤나.
@@ -171,6 +172,7 @@ class _AskCardState extends State<AskCard> {
   @override
   void didUpdateWidget(AskCard old) {
     super.didUpdateWidget(old);
+    if (!identical(old.message.meta, widget.message.meta)) cardChanged();
     _readMirrorRoot();
     _readWork();
   }
@@ -188,6 +190,7 @@ class _AskCardState extends State<AskCard> {
   Future<void> _run(Future<void> Function() action) async {
     if (_busy) return;
     setState(() {
+      refused = null;
       _busy = true;
       _inlineError = null;
       _holdNote = null;
@@ -195,6 +198,8 @@ class _AskCardState extends State<AskCard> {
     try {
       await action();
     } on ApiError catch (e) {
+      // 정할 수 있는 범위가 바뀐 것이면 까닭을 카드 안에 남긴다 — 사라지는 알림으로는 단추가 왜 없어졌는지 모른다.
+      if (e.code == 'forbidden' && await onForbidden()) return;
       if (widget.embeddedAnswer != null) {
         if (mounted) {
           final t = context.t;
@@ -550,16 +555,20 @@ class _AskCardState extends State<AskCard> {
     // 결정권은 언제나 **요청 채널**로 묻는다 — 거울·묶음 채널로 물으면 범위가 channel 인 에이전트에서 버튼과 서버 판정이 어긋난다. 거울은 원본을 읽었을 때만 안다.
     final elsewhere = perm.isMirror || widget.embeddedAnswer != null;
     final asker = perm.isMirror ? mirrorRoot : perm;
-    final check = asker?.agentId == null ? null : app.decideCheckFor(asker!.agentId!, asker.requestChannelId ?? widget.message.channelId);
     final viewerIsOwner = perm.ownerId != null && meId != null && perm.ownerId == meId;
-    final owner = check?.viewerCanDecide ?? viewerIsOwner;
     final ended = perm.mandate?.ended ?? false;
     final open = ask.isOpen && (perm.status == null || perm.status == 'pending') && !ended;
-    final canPickLate = ask.isReplied && owner && _pickAnyway && !ended;
-    final showOptions = (open || canPickLate) && owner;
-
     // 선택지 — 서버가 실은 순서대로. 머지 거절 카드의 [이번 한 번]은 서버가 선택지에 싣지 않는다(once 칸으로 그린다).
     final ids = [for (final o in ask.options) o.id];
+    final decision = readDecision(app,
+        agentId: asker?.agentId,
+        channelId: asker?.requestChannelId ?? widget.message.channelId,
+        requestId: open ? asker?.requestId : null,
+        isOwner: viewerIsOwner,
+        owner: app.accounts[perm.ownerId]?.handle,
+        approvals: [for (final o in ids) if (o != permOptDeny) o, if (perm.once != null) permOptApproveOnce]);
+    final check = decision.check;
+    final card = decision.card;
     final hasMandateOpt = ids.contains(permOptApproveMandate) || ids.contains(permOptApproveNewMandate);
     // 켜기 전에 선, 표지 없는 머지 카드 — 오래 가는 허락은 서버가 거절하므로 버튼도 두지 않는다.
     final oldMerge = open && hasMandateOpt && (check?.mergeByWork ?? false) && perm.line?.cap == 'merge' && !perm.work;
@@ -572,7 +581,7 @@ class _AskCardState extends State<AskCard> {
     final offerWork = workHere && (!workReady || (work?.canAdd ?? false));
     // 단추가 셋인 명령 카드는 좁은 것부터 — [이번 한 번]이 주 단추다(designer 시안 v2).
     final byLine = perm.approval != null;
-    final order = byLine ? <String>[
+    final offered = byLine ? <String>[
       for (final o in const [permOptApproveOnce, permOptApproveTurn, permOptApproveWeek])
         if (ids.contains(o)) o,
     ] : <String>[
@@ -583,8 +592,17 @@ class _AskCardState extends State<AskCard> {
       if (ids.contains(permOptApproveTurn)) permOptApproveTurn,
       if (ids.contains(permOptApproveOnce) || perm.once != null) permOptApproveOnce,
     ];
+    final order = open ? [for (final o in offered) if (decision.may(o)) o] : offered;
+    final canDeny = !open || decision.may(permOptDeny);
+    final owner = card != null
+        ? order.isNotEmpty || canDeny
+        : decision.hold == null && (check?.viewerCanDecide ?? viewerIsOwner);
+    final canPickLate = ask.isReplied && owner && _pickAnyway && !ended;
+    final showOptions = (open || canPickLate) && owner;
+    // 오래 가는 허락이 실린 카드인데 이 사람은 줄 수 없다 — 단추 대신 까닭을 적는다.
+    final noWeek = open && owner && card != null && offered.any((o) => !order.contains(o) && o != permOptApproveOnce && o != permOptApproveTurn);
     bool lockedOption(String o) => workHere && (o == permOptApproveWork ? !workReady : _workLoad == CardWorkLoad.loading);
-    final denyOnly = open && workHere && workReady && work != null && !work.canAdd && !order.contains(permOptApproveOnce)
+    final denyOnly = open && !noWeek && card?.upTo != 'none' && decision.hold == null && workHere && workReady && work != null && !work.canAdd && !order.contains(permOptApproveOnce)
         && work.why != 'not_pending' && work.why != 'cannot_decide';
     final workMs = perm.line?.limits[permOptApproveWork]?.untilMs;
     final workSpan = workMs == null
@@ -615,8 +633,8 @@ class _AskCardState extends State<AskCard> {
     final ownerHandle = ownerId == null ? null : app.accounts[ownerId]?.handle;
     // r5(designer nit): 새 위임장 머리도 소유자를 알면 「· {owner} 차례」 꼬리를 단다.
     // 시안 v2 ②: 값을 받았으면 정할 수 있는 사람에게만 「· 네가 정할 수 있다」, 아니면 꼬리 없음.
-    final turnTail = check != null
-        ? (check.viewerCanDecide ? ' · ${t.permYouCanDecide}' : '')
+    final turnTail = check != null || decision.hold != null
+        ? ((card != null ? order.isNotEmpty : decision.hold == null && check!.viewerCanDecide) ? ' · ${t.permYouCanDecide}' : '')
         : ownerHandle != null
             ? ' · ${t.permAskOwnerTurn(ownerHandle)}'
             : owner
@@ -756,8 +774,8 @@ class _AskCardState extends State<AskCard> {
                 load: _workLoad,
                 work: work,
                 ended: !open,
-                mine: open ? (work?.canAdd ?? false) : meId != null && perm.decidedBy == meId,
-                everyone: open ? (work?.everyone ?? false) : perm.workEveryone,
+                mine: open ? !noWeek && (work?.canAdd ?? false) : meId != null && perm.decidedBy == meId,
+                everyone: open ? !noWeek && (work?.everyone ?? false) : perm.workEveryone,
                 agentHandle: perm.agentId == null ? null : app.accounts[perm.agentId!]?.handle,
                 span: workSpan,
                 denyOnlyText: !denyOnly
@@ -785,7 +803,10 @@ class _AskCardState extends State<AskCard> {
                 once: shownOnce,
                 warnings: perm.shownWarnings,
                 // 7일 이야기는 아직 고를 수 있거나 7일을 고른 카드에만 — 데스크톱과 같다.
-                notes: weekNotes(t, perm.approval, deciding: owner && (showOptions || chose == permOptApproveWeek), askedByMe: perm.askerId != null && perm.askerId == app.me?.id, askerName: askerName),
+                notes: [...weekNotes(t, perm.approval, deciding: owner && !noWeek && (showOptions || chose == permOptApproveWeek), askedByMe: perm.askerId != null && perm.askerId == app.me?.id, askerName: askerName),
+                  if (noWeek)
+                    if (noWeekParts(card, ownerHandle, order.isNotEmpty, t) case (final head, final why)) (false, head, why),
+                ],
               ),
             ],
             // 더한 뒤 — 빼는 길. 버튼은 데스크톱에만 있고, 주인이 아니면 더한 사람도 스스로 거둘 수 없다.
@@ -803,7 +824,7 @@ class _AskCardState extends State<AskCard> {
             ],
             const SizedBox(height: 10),
             if (open && !owner && !denyOnly)
-              Text(waitLine, key: Key('perm-readonly-$id'), style: theme.textTheme.bodySmall?.copyWith(color: tok.fgMuted)),
+              decideWaiting(decision, ownerHandle) ?? Text(waitLine, key: Key('perm-readonly-$id'), style: theme.textTheme.bodySmall?.copyWith(color: tok.fgMuted)),
             if (ask.isReplied && owner && !_pickAnyway && !ended && (s == null || s == 'pending'))
               TextButton(
                 key: Key('ask-pick-anyway-$id'),
@@ -811,6 +832,8 @@ class _AskCardState extends State<AskCard> {
                 onPressed: () => setState(() => _pickAnyway = true),
                 child: Text(t.askPickAnyway(order.length + 1)),
               ),
+            if (open && !owner && (card != null || decision.hold != null) && widget.embeddedTrailing != null)
+              Align(alignment: Alignment.centerRight, child: widget.embeddedTrailing),
             if (showOptions) ...[
               for (final o in order)
                 Padding(
@@ -821,18 +844,18 @@ class _AskCardState extends State<AskCard> {
                     child: o == primary
                         ? FilledButton(
                             key: Key('ask-option-$id-$o'),
-                            onPressed: _busy || lockedOption(o) ? null : () => _run(() => _answer(app, o)),
+                            onPressed: _busy || decideLocked || lockedOption(o) ? null : () => _run(() => _answer(app, o)),
                             child: Text(label(o), textAlign: TextAlign.center),
                           )
                         : OutlinedButton(
                             key: Key('ask-option-$id-$o'),
                             style: OutlinedButton.styleFrom(backgroundColor: tok.surface),
-                            onPressed: _busy || lockedOption(o) ? null : () => _run(() => _answer(app, o)),
+                            onPressed: _busy || decideLocked || lockedOption(o) ? null : () => _run(() => _answer(app, o)),
                             child: Text(label(o), textAlign: TextAlign.center),
                           ),
                   ),
                 ),
-              if (perm.once != null)
+              if (perm.once != null && order.contains(permOptApproveOnce))
                 Padding(
                   padding: const EdgeInsets.only(bottom: 4),
                   child: Text(t.permOnceOperatorPicks, style: theme.textTheme.bodySmall?.copyWith(color: tok.fgMuted)),
@@ -841,24 +864,24 @@ class _AskCardState extends State<AskCard> {
               if (widget.embeddedTrailing != null)
                 Row(
                   children: [
-                    TextButton(
+                    if (canDeny) TextButton(
                       key: Key('ask-option-$id-$permOptDeny'),
                       style: TextButton.styleFrom(foregroundColor: tok.danger, minimumSize: const Size(0, 44), padding: const EdgeInsets.symmetric(horizontal: 8)),
-                      onPressed: _busy ? null : () => _run(() => _answer(app, permOptDeny)),
+                      onPressed: _busy || decideLocked ? null : () => _run(() => _answer(app, permOptDeny)),
                       child: Text(t.permDeny),
                     ),
                     const Spacer(),
                     widget.embeddedTrailing!,
                   ],
                 )
-              else
+              else if (canDeny)
                 SizedBox(
                   width: double.infinity,
                   height: 44,
                   child: TextButton(
                     key: Key('ask-option-$id-$permOptDeny'),
                     style: TextButton.styleFrom(foregroundColor: tok.danger),
-                    onPressed: _busy ? null : () => _run(() => _answer(app, permOptDeny)),
+                    onPressed: _busy || decideLocked ? null : () => _run(() => _answer(app, permOptDeny)),
                     child: Text(t.permDeny),
                   ),
                 ),
@@ -873,6 +896,7 @@ class _AskCardState extends State<AskCard> {
                   child: Text('→ ${t.permOpenNewCard}'),
                 ),
             ],
+            if (open) ?refusedLine(decision),
           ],
         ),
       );

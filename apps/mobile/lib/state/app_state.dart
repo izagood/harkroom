@@ -25,7 +25,7 @@ import '../api/owner_ask.dart';
 import '../api/thread_plan.dart';
 import '../api/thread_title.dart';
 import '../api/use_grants.dart';
-import '../api/permission_card.dart' show CardWork, DecideCheck;
+import '../api/permission_card.dart' show DecideLoad, CardWork, DecideCheck;
 import '../api/ws.dart';
 import '../api/ws_socket.dart';
 import '../direct/direct_client.dart';
@@ -3053,23 +3053,78 @@ class AppState extends ChangeNotifier {
   /// 것이 남는다. 누른 뒤에도 버튼이 있으면 사람은 자기가 누른 것을 의심한다.
   /// 권한 카드를 누가 정하나(P1 `decide-check`) — (에이전트, 채널)마다 한 번 받아 둔다. 같은 쌍의 카드는 답이 같다.
   /// 받기 전·실패면 null — 카드는 지금처럼 소유자만 꼴로 그린다. 실패하면 그 키를 지워 다음에 그릴 때 다시 묻는다(n2, 데스크톱과 같다).
+  /// 열린 카드는 요청 번호를 붙여 카드마다 묻는다 — 누가 시킨 일인지에 따라 답이 갈린다. 카드가 바뀌거나 앱으로 돌아오면 다시 묻고, 그동안은 앞 답을 둔다.
   final Map<String, DecideCheck> decideChecks = {};
-  final Set<String> _decideCheckAsked = {};
+  final Map<String, DecideLoad> _decideLoads = {};
+  final Map<String, int> _decideAsked = {};
+  final Map<String, DateTime> _decideAt = {};
 
-  DecideCheck? decideCheckFor(String agentId, String channelId) {
-    final key = '$agentId:$channelId';
+  /// 누름이 거절돼 앞 답이 틀린 것이 된 카드 — 새 답을 받을 때까지 앞 답을 믿지 않는다.
+  final Set<String> _decideDoubt = {};
+
+  static String _decideKey(String agentId, String channelId, String? requestId) =>
+      requestId == null ? '$agentId:$channelId' : '$agentId:$channelId:$requestId';
+
+  DecideCheck? decideCheckFor(String agentId, String channelId, {String? requestId}) {
+    final key = _decideKey(agentId, channelId, requestId);
     final hit = decideChecks[key];
     if (hit != null) return hit;
-    final api = _api;
-    if (api != null && _decideCheckAsked.add(key)) {
-      unawaited(api.decideCheck(agentId, channelId).then((v) {
-        decideChecks[key] = v;
-        notifyListeners();
-      }).catchError((Object _) {
-        _decideCheckAsked.remove(key);
-      }));
+    final load = _decideLoads[key];
+    // 카드 하나를 두고 물은 것은 [다시 시도]로만 다시 묻는다 — 그릴 때마다 묻지 않는다.
+    if (_api != null && (load == null || (requestId == null && load != DecideLoad.loading))) {
+      unawaited(recheckDecide(agentId, channelId, requestId: requestId));
     }
     return null;
+  }
+
+  DecideLoad decideLoadFor(String agentId, String channelId, {String? requestId}) {
+    final key = _decideKey(agentId, channelId, requestId);
+    if (decideChecks.containsKey(key)) return DecideLoad.ready;
+    return _decideLoads[key] ?? DecideLoad.none;
+  }
+
+  /// 다시 묻고 그 답을 준다. 못 받으면 null. 늦게 온 옛 답은 버린다.
+  /// 뒤에서 다시 묻다(앱으로 돌아옴·카드 바뀜) 실패하면 앞 답을 그대로 둔다 — 판정은 누를 때 서버가 한다. [doubt] 는 누름이 거절된 뒤다.
+  Future<DecideCheck?> recheckDecide(String agentId, String channelId, {String? requestId, bool doubt = false}) async {
+    final api = _api;
+    if (api == null) return null;
+    final key = _decideKey(agentId, channelId, requestId);
+    final n = (_decideAsked[key] ?? 0) + 1;
+    _decideAsked[key] = n;
+    if (doubt) _decideDoubt.add(key);
+    final again = _decideLoads[key] == DecideLoad.failed;
+    if (!decideChecks.containsKey(key)) _decideLoads[key] = DecideLoad.loading;
+    if (again && requestId != null) notifyListeners();
+    DecideCheck? got;
+    var load = DecideLoad.ready;
+    try {
+      got = await api.decideCheck(agentId, channelId, requestId: requestId);
+    } on ApiError catch (e) {
+      load = e.status == 404 ? DecideLoad.none : DecideLoad.failed;
+    } catch (_) {
+      load = DecideLoad.failed;
+    }
+    if (_decideAsked[key] != n || !identical(api, _api)) return got;
+    _decideAt[key] = DateTime.now();
+    if (load != DecideLoad.failed) _decideDoubt.remove(key);
+    if (load == DecideLoad.failed && decideChecks.containsKey(key) && !_decideDoubt.contains(key)) return got;
+    _decideLoads[key] = load;
+    if (got == null) {
+      decideChecks.remove(key);
+    } else {
+      decideChecks[key] = got;
+    }
+    // 끝난 카드는 실패해도 다시 그리지 않는다 — 그리면 또 묻는다.
+    if (got != null || requestId != null) notifyListeners();
+    return got;
+  }
+
+  /// 앱으로 돌아왔다 — 5초보다 지난 답만 다시 묻는다.
+  void refreshDecide(String agentId, String channelId, String requestId) {
+    final at = _decideAt[_decideKey(agentId, channelId, requestId)];
+    if (at != null && DateTime.now().difference(at) > const Duration(seconds: 5)) {
+      unawaited(recheckDecide(agentId, channelId, requestId: requestId));
+    }
   }
 
   /// 보는 사람마다 다르고 일이 멈추면 바뀐다 — 받아 두지 않고 카드가 그때마다 묻는다.
@@ -3371,7 +3426,10 @@ class AppState extends ChangeNotifier {
     groups.clear();
     messages.clear();
     decideChecks.clear();
-    _decideCheckAsked.clear();
+    _decideLoads.clear();
+    _decideAsked.clear();
+    _decideAt.clear();
+    _decideDoubt.clear();
     // 커뮤니티마다 서버 판이 다르다 — 옛 서버로 옮겨 가서 버튼을 세우지 않게 다시 묻는다.
     _bundleDecide = null;
     channelLoad.clear();
