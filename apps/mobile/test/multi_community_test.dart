@@ -8,6 +8,7 @@ import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/api/ws.dart';
 import 'package:harkroom/main.dart';
 import 'package:harkroom/session/session_store.dart';
+import 'package:harkroom/i18n/en.dart';
 import 'package:harkroom/i18n/i18n.dart';
 import 'package:harkroom/state/app_state.dart';
 import 'package:http/http.dart' as http;

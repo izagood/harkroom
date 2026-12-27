@@ -202,9 +202,6 @@ class ApiClient {
     return took.elapsedMilliseconds;
   }
 
-  /// 이어 둔 연결을 닫는다. 잠깐 쓰려고 따로 만든 클라이언트만 부른다.
-  void close() => _http.close();
-
   // ── 디렉터리 · 채널 ───────────────────────────────────────────────────
 
   Future<List<AccountView>> accounts() async =>
