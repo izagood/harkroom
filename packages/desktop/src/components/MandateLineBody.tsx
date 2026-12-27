@@ -99,10 +99,12 @@ export function requestTargetOf(root: MessageRow): { agentId: string; channelId:
   return { agentId: pr.agentId, channelId: typeof pr.channelId === 'string' ? pr.channelId : root.channelId };
 }
 
-/** 카드가 그릴 경고 — 원본 요청(거울이면 거울에 옮긴 값)의 코드를 그리는 순서대로. 모르는 코드는 버린다. */
+/** 카드가 그릴 경고 — 원본 요청(거울이면 거울에 옮긴 값)의 코드를 그리는 순서대로. 모르는 코드는 버린다.
+ *  일부 파일만 묶인 카드에서는 「파일을 읽는다」를 뺀다 — 「파일이 바뀌면 다시 묻는다」가 그 카드에서는 맞지 않다. */
 export function cardWarnings(src: CardSource): ToolRuleWarning[] {
   const raw = src.mirror ? src.mirror.warnings : src.request?.warnings;
-  return Array.isArray(raw) ? orderToolRuleWarnings(raw) : [];
+  const all = Array.isArray(raw) ? orderToolRuleWarnings(raw) : [];
+  return readApproval(src)?.someFilesUnchecked ? all.filter((w) => w !== 'reads_file') : all;
 }
 
 function validLine(v: unknown): PermissionCardLine | null {

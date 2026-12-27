@@ -114,6 +114,18 @@ describe('W4 mandate line card', () => {
       expect(screen.getByTestId('week-notes').textContent).toContain('지금 내용에 묶인다');
       expect(screen.getByTestId('week-notes').textContent).not.toContain('확인하지 않았다');
     });
+    it('only some files are tied: one line about the rest, and no line that promises to ask again', () => {
+      const approval = { week: false, noWeek: 'reads_files', runsFileCode: false, byPrincipal: true, filesUnchecked: true };
+      const { unmount } = render(<AskCard message={command(approval, ME, { warnings: ['mutates_remote', 'reads_file'] })} />);
+      const notes = screen.getByTestId('week-notes').textContent;
+      expect(notes).toContain('일부 파일은 내용을 확인하지 않았다 — 그 파일은 승인한 뒤에 바뀌어도 이 승인으로 실행된다');
+      expect(notes).toContain('읽는 파일에 따라 하는 일이 달라지는 명령이다');
+      expect(screen.getByTestId('mandate-line-warnings').querySelectorAll('li')).toHaveLength(1);
+      expect(document.body.textContent).not.toContain('파일이 바뀌면 다시 묻는다');
+      unmount();
+      render(<AskCard message={command({ ...approval, filesUnchecked: false }, ME, { warnings: ['reads_file'] })} />);
+      expect(document.body.textContent).toContain('파일이 바뀌면 다시 묻는다');
+    });
     it('approved for 7 days: the head says until when', () => {
       const until = new Date(Date.now() + 6 * 86_400_000);
       render(<AskCard message={command(RUNS, ME, { status: 'granted', grantExpiresAt: until.toISOString() }, { answeredWith: 'approve_exact_7d', answeredBy: ME })} />);

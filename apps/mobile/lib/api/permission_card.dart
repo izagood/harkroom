@@ -17,16 +17,19 @@ const permissionNoWeek = ['unread', 'piped', 'not_listed', 'reads_files', 'asker
 
 /// 명령 카드의 7일 칸(`permissionRequest.approval`). 서버가 실을 때만 있다.
 class CommandApproval {
-  const CommandApproval({required this.week, this.noWeek, this.runsFileCode = false, this.byPrincipal = false, this.filesUnchecked = false});
+  const CommandApproval({required this.week, this.noWeek, this.runsFileCode = false, this.byPrincipal = false, this.filesUnchecked = false, this.someFilesUnchecked = false});
   final bool week;
   final String? noWeek;
   final bool runsFileCode;
   final bool byPrincipal;
   /// 승인이 명령이 읽는 파일의 내용에 묶이지 않는다.
   final bool filesUnchecked;
+  /// 그중 내용에 묶인 파일도 있다 — `reads_file` 경고는 묶은 파일이 있을 때만 온다.
+  final bool someFilesUnchecked;
 
   static CommandApproval? read(Map<Object?, Object?> pr) {
     final a = pr['approval'];
+    final warnings = pr['warnings'];
     if (pr['kind'] != 'command' || a is! Map) return null;
     return CommandApproval(
       week: a['week'] == true,
@@ -34,6 +37,7 @@ class CommandApproval {
       runsFileCode: a['runsFileCode'] == true,
       byPrincipal: a['byPrincipal'] == true,
       filesUnchecked: a['filesUnchecked'] == true,
+      someFilesUnchecked: a['filesUnchecked'] == true && warnings is List && warnings.contains('reads_file'),
     );
   }
 }
@@ -213,6 +217,10 @@ class PermissionCardInfo {
   final bool lineRevoked;
 
   bool get isMirror => mirrorRootId != null;
+
+  /// 카드에 그릴 경고. 일부 파일만 묶인 카드에서는 「파일을 읽는다」를 뺀다 — 「파일이 바뀌면 다시 묻는다」가 맞지 않다.
+  List<String> get shownWarnings =>
+      approval?.someFilesUnchecked == true ? [for (final w in warnings) if (w != 'reads_file') w] : warnings;
 
   /// 거울에서 읽은 원본으로 다시 그린다 — 답·닫힘은 거울의 ask 칸에서 읽으므로 상태는 싣지 않는다.
   /// 이 사람 화면에만 그려지므로 원본을 못 보는 사람에게 새지 않는다. 버튼은 그대로 거울 글로 답한다(`via: mirror`).

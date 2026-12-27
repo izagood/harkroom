@@ -780,7 +780,7 @@ class _AskCardState extends State<AskCard> {
                 line: perm.line!,
                 limits: shownLimits,
                 once: shownOnce,
-                warnings: perm.warnings,
+                warnings: perm.shownWarnings,
                 notes: weekNotes(t, perm.approval, deciding: owner, askedByMe: perm.askerId != null && perm.askerId == app.me?.id, askerName: askerName),
               ),
             ],

@@ -27,6 +27,9 @@ pub const RUNS_FILE_CODE_KO: &str = "이 명령은 파일에 적힌 코드를 �
 
 /// 승인이 파일 내용에 묶이지 않는 줄의 경고(카드 본문). 앱의 문구와 같다.
 pub const FILES_UNCHECKED_KO: &str = "이 명령이 읽는 파일의 내용은 확인하지 않았다. 승인한 뒤에 파일이 바뀌어도 이 승인으로 실행된다.";
+/// 묶인 파일과 묶이지 않은 파일이 섞인 줄의 경고(카드 본문). 앱의 문구와 같다.
+pub const SOME_FILES_UNCHECKED_KO: &str =
+    "일부 파일은 내용을 확인하지 않았다. 그 파일은 승인한 뒤에 바뀌어도 이 승인으로 실행된다.";
 
 pub fn on(agent: &str) -> bool {
     super::switches::read_for(&super::switches::JUDGE, Some(agent)) == "on"
@@ -328,6 +331,8 @@ pub struct Offer {
     pub by_principal: bool,
     /// 명령이 읽는 파일의 내용에 승인이 묶이지 않는다([`files_unchecked`]).
     pub files_unchecked: bool,
+    /// 승인이 내용에 묶는 파일이 하나라도 있다.
+    pub files_measured: bool,
 }
 
 /// `asker_known` 은 시킨 사람별로 가를 때(`by_principal`)만 뜻이 있다. `measured` 는 승인이 내용에 묶는 파일의 경로다.
@@ -341,6 +346,7 @@ pub fn offer(command: &str, by_principal: bool, asker_known: bool, measured: &[&
         runs_file_code: week.is_ok() && longest(command) == Longest::SevenDaysExact,
         by_principal,
         files_unchecked: files_unchecked(command, measured),
+        files_measured: !measured.is_empty(),
     }
 }
 
@@ -381,8 +387,13 @@ impl Offer {
 
     /// 카드 본문의 경고 줄.
     pub fn body_warning(&self) -> Option<String> {
+        let unchecked = if self.files_measured {
+            SOME_FILES_UNCHECKED_KO
+        } else {
+            FILES_UNCHECKED_KO
+        };
         let lines: Vec<&str> = [
-            (self.files_unchecked, FILES_UNCHECKED_KO),
+            (self.files_unchecked, unchecked),
             (self.runs_file_code, RUNS_FILE_CODE_KO),
         ]
         .into_iter()
@@ -598,6 +609,12 @@ mod tests {
         assert_eq!(o.body_warning(), Some(format!("⚠ {FILES_UNCHECKED_KO}")));
         let o = offer("kubectl apply -f /w/a", false, false, &["/w/a"]);
         assert_eq!(o.body_warning(), None);
+        let some = "kubectl --kubeconfig /k --context x apply -Rf /w/a";
+        let o = offer(some, false, false, &["/k"]);
+        assert_eq!(
+            o.body_warning(),
+            Some(format!("⚠ {SOME_FILES_UNCHECKED_KO}"))
+        );
     }
 
     #[test]
