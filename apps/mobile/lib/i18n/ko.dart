@@ -2034,6 +2034,18 @@ class StringsKo implements Strings {
   String get communityVersionUnknown => '알 수 없음';
 
   @override
+  String get communityResponseTime => '응답 시간';
+
+  @override
+  String get communityResponseTimeMeasuring => '재는 중…';
+
+  @override
+  String get communityResponseTimeFailed => '재지 못했다';
+
+  @override
+  String get communityResponseTimeUnreachable => '서버에 닿지 않아 재지 못했다';
+
+  @override
   String get communityAddSubmit => '로그인하고 옮기기';
 
   @override

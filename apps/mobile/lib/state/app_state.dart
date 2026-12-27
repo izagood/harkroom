@@ -991,6 +991,9 @@ class AppState extends ChangeNotifier {
   /// 로그인해 둔 커뮤니티마다 따로 한다(`lib/push/push_coordinator.dart`).
   ApiClient apiFor(StoredCommunity community) => _apiFactory(community.baseUrl, community.token);
 
+  /// 응답 시간을 재는 클라이언트. 토큰을 싣지 않는다. 다 쓰면 `close` 한다.
+  ApiClient responseTimeClient(StoredCommunity community) => _apiFactory(community.baseUrl, null);
+
   /// 그 커뮤니티 서버의 릴리스 번호(`/healthz`). 모르면 `null`.
   Future<String?> serverVersionOf(StoredCommunity community) async {
     try {
