@@ -1,16 +1,18 @@
-//! 파일의 코드를 실행하는 명령(`make`·`npm run` 등)의 7일 허가를 저장소와 그 안의 위치에 묶는다. **아직 꺼져 있다** — [`on`] 하나가
-//! 이 파일의 모든 동작을 여닫고, 켜는 길은 뒤 판에서 붙는다.
+//! 파일의 코드를 실행하는 명령(`make`·`npm run` 등)의 7일 허가를 저장소와 그 안의 위치에 묶는다. 스위치를 따로 두지 않는다 — 명령 판정
+//! (`HARKROOM_JUDGE`)이 `on` 이면 함께 켜진다([`on`]). 칸 권한이 모자라면 켜도 꺼진 것과 같다([`prepare`], 기동 로그 `grant place off`).
 //!
 //! 켜면:
 //! - 위치는 오퍼레이터가 [`PLACE_HEADER`] 로 보낸 것만 쓴다([`from_headers`]). 도구 인자는 보지 않는다.
 //! - 위치가 있어야 하는 허가([`need`])인데 위치가 없거나 명령이 다른 폴더를 가리키면 7일을 내놓지 않는다([`check`]). 저장할 때도 요청 줄에
 //!   적힌 위치로 같은 판정을 다시 한다([`for_grant`]) — 재지 못한 것을 빈 값으로 저장하지 않는다.
 //! - 위치가 적힌 허가는 `account_grant` 한 곳에만 적는다. 위임장의 줄에는 위치 칸이 없다.
-//! - 위치가 적힌 줄은 [`super::grant_key`] 의 읽기에 맞지 않는다. 위치로 찾는 읽기는 뒤 판에서 붙는다.
+//! - 위치가 적힌 줄은 턴에 싣는 규칙([`super::grant_key`] 의 읽기)에 들지 않는다. 명령을 실행하기 직전에 그 위치로 [`find`] 가 찾는다.
+//! - 위치 없이 이미 준 것은 [`leftover`] 가 정한다: 앞부분 꼴은 싣지 않고, 정확 꼴은 원래 기한과 켠 날부터 7일 가운데 빠른 쪽까지다.
 use super::approval_line::{self, NoWeek};
 use harkroom_proto::command_line::Longest;
 use serde_json::{Value, json};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, PgPool};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 오퍼레이터가 잰 위치 — base64 로 싼 `{"repo": "owner/name" | "", "path": "…"}`.
@@ -20,17 +22,52 @@ pub const META_KEY: &str = "place";
 /// 위치의 길이 한도(바이트) — `account_grant` 의 check 와 같다.
 pub const PATH_MAX: usize = 1024;
 
-static ON: AtomicBool = AtomicBool::new(false);
+static READY: AtomicBool = AtomicBool::new(false);
 
-/// 이 에이전트의 7일 허가를 위치에 묶는가. 명령 판정([`approval_line::on`])이 꺼져 있으면 묶을 규칙을 가릴 수 없어 꺼진 것과 같다.
+/// 이 에이전트의 7일 허가를 위치에 묶는가.
 pub fn on(agent: &str) -> bool {
-    ON.load(Ordering::Relaxed) && approval_line::on(agent)
+    READY.load(Ordering::Relaxed) && approval_line::on(agent)
 }
 
-/// 시험에서만 부른다 — 서버에는 켜는 길이 없다.
-#[doc(hidden)]
-pub fn set_for_test(v: bool) {
-    ON.store(v, Ordering::Relaxed);
+/// 읽기 풀이 드는 칸.
+const READ_PRIVILEGES: &[(&str, &str)] = &[
+    ("permission_request.repo", "SELECT"),
+    ("permission_request.repo_path", "SELECT"),
+    ("account_grant.id", "SELECT"),
+    ("account_grant.principal_id", "SELECT"),
+    ("account_grant.repo", "SELECT"),
+    ("account_grant.repo_path", "SELECT"),
+];
+/// 쓰기 풀이 [`REQUEST_PRIVILEGES`] 에 더해 드는 칸.
+const WRITE_PRIVILEGES: &[(&str, &str)] = &[
+    ("account_grant.principal_id", "SELECT"),
+    ("account_grant.repo", "SELECT"),
+    ("account_grant.repo_path", "SELECT"),
+    ("account_grant.principal_id", "INSERT"),
+    ("account_grant.repo", "INSERT"),
+    ("account_grant.repo_path", "INSERT"),
+    ("account_grant.expires_at", "UPDATE"),
+];
+
+/// 기동 때 한 번 — 모자란 것들. 비었으면 켤 수 있다.
+pub async fn prepare(read: &PgPool, write: &PgPool) -> sqlx::Result<Vec<String>> {
+    let mut missing = Vec::new();
+    for (who, pool, privs) in [
+        ("read", read, READ_PRIVILEGES.to_vec()),
+        (
+            "write",
+            write,
+            [REQUEST_PRIVILEGES, WRITE_PRIVILEGES].concat(),
+        ),
+    ] {
+        let m = crate::write::missing_in(pool, &privs, &[]).await?;
+        missing.extend(m.into_iter().map(|x| format!("{who}: {x}")));
+    }
+    if !super::grant_key::wide_pkey(write).await? {
+        missing.push("account_grant_pkey (principal_id, repo, repo_path)".into());
+    }
+    READY.store(missing.is_empty(), Ordering::Relaxed);
+    Ok(missing)
 }
 
 /// 저장소와 그 안의 위치. 저장소가 아니면 `repo` 는 비고 `path` 가 절대 경로다.
@@ -189,20 +226,33 @@ fn moves_of(prog: &str) -> Moves {
 const GO_MOVES: &[&str] = &[
     "C", "modfile", "overlay", "exec", "toolexec", "pkgdir", "vettool",
 ];
-const MVN_MOVES: &[&str] = &[
-    "f",
-    "file",
-    "s",
-    "settings",
-    "gs",
-    "global-settings",
-    "t",
-    "toolchains",
-    "gt",
-    "global-toolchains",
+const MVN_LONG: &[&str] = &[
+    "--file",
+    "--settings",
+    "--global-settings",
+    "--toolchains",
+    "--global-toolchains",
 ];
-/// `-f` 로 시작하지만 파일을 받지 않는 mvn 옵션.
-const MVN_FLAGS: &[&str] = &["ff", "fn", "fae", "fail-fast", "fail-never", "fail-at-end"];
+/// mvn 의 한 줄기 `-` 옵션 — 값을 붙여 쓸 수 있고 긴 이름도 한 줄기로 통해서 앞머리로 본다.
+const MVN_MOVES: &[&str] = &["f", "s", "t", "gs", "gt", "global-"];
+/// 위의 앞머리로 시작하지만 파일을 받지 않는 mvn 옵션.
+const MVN_FLAGS: &[&str] = &[
+    "ff",
+    "fn",
+    "fae",
+    "fail-fast",
+    "fail-never",
+    "fail-at-end",
+    "show-version",
+    "strict-checksums",
+    "threads",
+];
+
+/// 긴 옵션은 줄여 써도 통하는 프로그램이 있다.
+fn long_moves(name: &str, long: &[&str]) -> bool {
+    let n = name.to_lowercase();
+    n.len() > 2 && long.iter().any(|l| l.starts_with(&n))
+}
 
 /// 명령이 지금 폴더가 아닌 곳의 코드를 실행할 수 있는가. 넓게 잡는다 — 틀려도 7일이 빠질 뿐이다.
 pub fn moves_folder(command: &str) -> bool {
@@ -223,14 +273,15 @@ pub fn moves_folder(command: &str) -> bool {
         let name = w.split('=').next().unwrap_or(w);
         match prog.as_str() {
             "go" => GO_MOVES.contains(&name.trim_start_matches('-')),
+            "mvn" if name.starts_with("--") => long_moves(name, MVN_LONG),
             "mvn" => {
-                let n = name.trim_start_matches('-');
-                MVN_MOVES.contains(&n) || (n.starts_with('f') && !MVN_FLAGS.contains(&n))
+                let n = &name[1..];
+                MVN_MOVES.iter().any(|m| n.starts_with(m)) && !MVN_FLAGS.contains(&n)
             }
-            _ if name.starts_with("--") => {
-                // 긴 옵션은 줄여 써도 통하는 프로그램이 있다.
-                let n = name.to_lowercase();
-                n.len() > 2 && long.iter().any(|l| l.starts_with(&n))
+            _ if name.starts_with("--") => long_moves(name, long),
+            // 긴 이름을 한 줄기로 써도 통한다.
+            "npm" | "pnpm" | "yarn" if name.len() > 2 && long_moves(&format!("-{name}"), long) => {
+                true
             }
             _ => name[1..]
                 .chars()
@@ -269,17 +320,34 @@ pub fn pending_of_place(sql: &str, n: u8) -> String {
 
 const REQUEST_PLACE_SQL: &str =
     "select repo, repo_path from permission_request where id = $1::uuid";
+/// 위치 칸 둘을 읽을 수 있는가. 못 읽으면 위치를 적은 적도 없다.
+const PLACE_READABLE_SQL: &str = "select count(*) = 2 from pg_attribute a \
+     where a.attrelid = 'permission_request'::regclass and a.attname in ('repo', 'repo_path') and not a.attisdropped \
+       and has_column_privilege(a.attrelid, a.attnum, 'SELECT')";
 
-/// 승인할 때 — 요청 줄에 적힌 위치로 [`check`] 를 다시 한다.
+/// 승인할 때 — 요청 줄에 적힌 위치로 [`check`] 를 다시 한다. 꺼져 있어도 위치가 적힌 요청이면 그 위치째로만 저장한다 — 카드에 보인
+/// 것보다 넓은 허가가 되지 않는다. 꺼져 있고 위치도 없으면 묶지 않는다.
 pub async fn for_grant(
     conn: &mut PgConnection,
+    agent: &str,
     request: &str,
     rule: &str,
 ) -> sqlx::Result<Result<Option<Place>, NoWeek>> {
+    let bound = on(agent);
+    if !bound
+        && !sqlx::query_scalar::<_, bool>(PLACE_READABLE_SQL)
+            .fetch_one(&mut *conn)
+            .await?
+    {
+        return Ok(Ok(None));
+    }
     let (repo, path): (Option<String>, Option<String>) = sqlx::query_as(REQUEST_PLACE_SQL)
         .bind(request)
         .fetch_one(conn)
         .await?;
+    if !bound && repo.is_none() && path.is_none() {
+        return Ok(Ok(None));
+    }
     let place = repo.zip(path).and_then(|(r, p)| Place::new(&r, &p));
     Ok(check(rule, place.as_ref()))
 }
@@ -355,6 +423,192 @@ pub async fn write(
     Ok(kept.and_then(|(e, iso)| e.zip(iso)))
 }
 
+// ───────────────────────── 실행 직전에 찾기 ─────────────────────────
+
+/// 명령 하나를 그 위치에서 실행해도 되는지 묻는 것.
+#[derive(Debug, Clone, Copy)]
+pub struct Ask<'a> {
+    pub agent: &'a str,
+    pub channel: &'a str,
+    /// 그 턴을 시킨 사람([`super::grant_key::turn_principal`]). 시킨 사람별로 가를 때만 본다 — 그때 `None` 이면 맞는 줄이 없다.
+    pub principal: Option<&'a str>,
+    pub command: &'a str,
+    pub place: Option<&'a Place>,
+}
+
+/// 맞는 허가.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub id: String,
+    /// 기한(epoch ms).
+    pub expires_ms: i64,
+}
+
+/// $1 에이전트 · $2 scope · $3 저장소 · $4 위치 · $5 채널 (· $6 시킨 사람).
+fn find_sql(by_principal: bool) -> &'static str {
+    static S: OnceLock<[String; 2]> = OnceLock::new();
+    let both = S.get_or_init(|| {
+        ["", " and principal_id = $6::uuid and principal_id <> '00000000-0000-0000-0000-000000000000'"].map(|asker| {
+            let giver = super::merge_checks::may_decide_sql(
+                "account_grant.account_id",
+                "account_grant.granted_by",
+                "$5::uuid",
+            );
+            format!(
+                "select id::text, (extract(epoch from expires_at) * 1000)::bigint from account_grant \
+                  where account_id = $1::uuid and capability = 'tool.allow' and scope = $2 \
+                    and repo = $3 and repo_path = $4 and repo_path <> '' and expires_at > now(){asker} and {giver} \
+                  order by account_grant.expires_at desc limit 1"
+            )
+        })
+    });
+    &both[usize::from(by_principal)]
+}
+
+/// 이 명령을 이 위치에서 실행해도 된다는 살아 있는 7일 허가. 읽기만 한다. 위치가 없거나, 꺼져 있거나, 위치에 묶는 명령이 아니면 찾지 않는다.
+///
+/// 채널 허가는 사람에게서 이어진 턴에만 통한다([`super::tool_work_judge::starter`]) — 그것은 부르는 쪽이 본다.
+pub async fn find(pool: &PgPool, a: Ask<'_>) -> sqlx::Result<Option<Found>> {
+    use super::decide_stage::{Use, pick};
+    if !on(a.agent) {
+        return Ok(None);
+    }
+    let rule = format!("Bash({})", a.command);
+    let Ok(Some(p)) = check(&rule, a.place) else {
+        return Ok(None);
+    };
+    let by_principal = super::grant_key::on(a.agent);
+    let how = if by_principal {
+        Use::Principal
+    } else {
+        Use::OwnerOnly
+    };
+    let mut q = sqlx::query_as(pick(a.agent, find_sql(by_principal), how))
+        .bind(a.agent)
+        .bind(format!("tool:{}:{rule}", a.channel))
+        .bind(p.repo)
+        .bind(p.path)
+        .bind(a.channel);
+    if by_principal {
+        q = q.bind(a.principal);
+    }
+    let row: Option<(String, i64)> = q.fetch_optional(pool).await?;
+    Ok(row.map(|(id, expires_ms)| Found { id, expires_ms }))
+}
+
+// ───────────────────────── 위치 없이 이미 준 것 ─────────────────────────
+
+/// 위치 없이 준 허가를 켠 뒤에 어떻게 하는가.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Leftover {
+    /// 어느 폴더에서나 같은 일이다 — 그대로 통한다.
+    Keep,
+    /// 원래 기한과 켠 날부터 7일 가운데 빠른 쪽까지 통한다.
+    Cap,
+    /// 통하지 않는다.
+    Close,
+}
+
+/// `rule` 은 정규 도구 규칙.
+pub fn leftover(rule: &str) -> Leftover {
+    let Some(body) = rule.strip_prefix("Bash(").and_then(|r| r.strip_suffix(')')) else {
+        return Leftover::Keep;
+    };
+    let prefix = body.strip_suffix(":*");
+    if approval_line::longest(prefix.unwrap_or(body)) == Longest::SevenDays {
+        Leftover::Keep
+    } else if prefix.is_some() {
+        Leftover::Close
+    } else {
+        Leftover::Cap
+    }
+}
+
+fn scope_leftover(scope: &str) -> Leftover {
+    super::mcp::reads4::parse_tool_scope(scope).map_or(Leftover::Keep, |(_, r)| leftover(r))
+}
+
+/// 기한이 아직 줄지 않은 줄. $1 에이전트 · $2 scope 들.
+const LONG_SQL: &str = "select scope from account_grant \
+     where account_id = $1::uuid and capability = 'tool.allow' and scope = any($2::text[]) and repo = '' and repo_path = '' \
+       and (expires_at is null or expires_at > now() + interval '7 days')";
+
+/// 위치 없는 허가의 scope 가운데 지금도 통하는 것. 꺼져 있으면 그대로다. 기한을 아직 줄이지 않은 줄([`cap_leftovers`])은 줄일 때까지 뺀다.
+pub async fn still_anywhere(
+    pool: &PgPool,
+    agent: &str,
+    mut scopes: Vec<String>,
+) -> sqlx::Result<Vec<String>> {
+    if !on(agent) {
+        return Ok(scopes);
+    }
+    scopes.retain(|s| scope_leftover(s) != Leftover::Close);
+    let capped: Vec<String> = scopes
+        .iter()
+        .filter(|s| scope_leftover(s) == Leftover::Cap)
+        .cloned()
+        .collect();
+    if !capped.is_empty() {
+        let long: Vec<String> = sqlx::query_scalar(LONG_SQL)
+            .bind(agent)
+            .bind(&capped)
+            .fetch_all(pool)
+            .await?;
+        scopes.retain(|s| !long.contains(s));
+    }
+    Ok(scopes)
+}
+
+const LONG_ALL_SQL: &str = "select distinct account_id::text, scope from account_grant \
+     where capability = 'tool.allow' and repo = '' and repo_path = '' \
+       and (expires_at is null or expires_at > now() + interval '7 days')";
+/// 줄이기만 한다. 감사 줄도 같은 문장으로 적는다.
+const CAP_SQL: &str = "with cut as ( \
+       update account_grant set expires_at = now() + interval '7 days' \
+        where account_id = $1::uuid and capability = 'tool.allow' and scope = $2 and repo = '' and repo_path = '' \
+          and (expires_at is null or expires_at > now() + interval '7 days') returning 1) \
+     insert into audit_log (action, target, detail) \
+     select 'grant.updated', $1::text, jsonb_build_object('capability', 'tool.allow', 'scope', $2::text, \
+            'expiresAt', now() + interval '7 days', 'via', 'grant_place') \
+      where exists (select 1 from cut)";
+
+/// 켜진 에이전트의 [`Leftover::Cap`] 줄의 기한을 지금부터 7일로 줄인다 — 줄인 규칙 수. 이미 7일 안인 줄은 건드리지 않아서 되풀이하거나
+/// 껐다가 다시 켜도 기한이 늘지 않는다.
+pub async fn cap_leftovers(write: &PgPool) -> sqlx::Result<u64> {
+    let rows: Vec<(String, String)> = sqlx::query_as(LONG_ALL_SQL).fetch_all(write).await?;
+    let mut n = 0;
+    for (agent, scope) in rows {
+        if on(&agent) && scope_leftover(&scope) == Leftover::Cap {
+            n += sqlx::query(CAP_SQL)
+                .bind(&agent)
+                .bind(&scope)
+                .execute(write)
+                .await?
+                .rows_affected();
+        }
+    }
+    Ok(n)
+}
+
+const CAP_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// [`cap_leftovers`] 를 되풀이한다 — 스위치는 서버가 도는 중에도 켜진다.
+pub fn spawn_cap(write: PgPool) {
+    tokio::spawn(async move {
+        loop {
+            match cap_leftovers(&write).await {
+                Ok(0) => {}
+                Ok(n) => eprintln!("grant place: shortened {n} approvals without a place"),
+                Err(e) => eprintln!(
+                    "grant place: shorten failed ({})",
+                    crate::db_trace::kind(&e)
+                ),
+            }
+            tokio::time::sleep(CAP_EVERY).await;
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,7 +621,7 @@ mod tests {
     }
 
     #[test]
-    fn off_unless_a_test_turns_it_on() {
+    fn off_until_prepared() {
         assert!(!on("a"));
     }
 
@@ -481,6 +735,16 @@ mod tests {
             "mvn -f sub test",
             "mvn -fsub test",
             "mvn --file=sub test",
+            "mvn -sx.xml test",
+            "mvn -s/w/x.xml test",
+            "mvn -tx.xml test",
+            "mvn -gsx.xml test",
+            "mvn -settings x.xml test",
+            "mvn --set x.xml test",
+            "npm run test -prefix sub",
+            "npm run test -prefix=sub",
+            "pnpm test -dir sub",
+            "yarn run test -cwd sub",
             "go run ../x",
             "go run /w/x",
             "go test -C=sub ./...",
@@ -502,8 +766,39 @@ mod tests {
             "go test -run TestC ./pkg",
             "gradle build -Pprofile=x",
             "mvn -fae -Dx=y test",
+            "mvn -T4 --show-version -q test",
+            "npm test -w pkg",
+            "pnpm test -r",
         ] {
             assert!(!moves_folder(c), "{c}");
+        }
+    }
+
+    #[test]
+    fn what_happens_to_rules_given_without_a_place() {
+        for (r, want) in [
+            ("Bash(git status:*)", Leftover::Keep),
+            ("Bash(kubectl get:*)", Leftover::Keep),
+            ("mcp__a__b", Leftover::Keep),
+            ("Bash(make test)", Leftover::Cap),
+            ("Bash(make -C x test)", Leftover::Cap),
+            ("Bash(./x.sh a)", Leftover::Cap),
+            ("Bash(make test:*)", Leftover::Close),
+            ("Bash(npm run:*)", Leftover::Close),
+            ("Bash(./x.sh:*)", Leftover::Close),
+        ] {
+            assert_eq!(leftover(r), want, "{r}");
+        }
+    }
+
+    /// 준 사람의 조건을 단계 판정으로 바꿔 끼워도 위치·시킨 사람 조건이 남는다.
+    #[test]
+    fn the_lookup_keeps_its_conditions() {
+        use super::super::decide_stage::{Use, swap};
+        for (by, how) in [(false, Use::OwnerOnly), (true, Use::Principal)] {
+            let s = swap(find_sql(by), how);
+            assert!(s.contains("repo = $3 and repo_path = $4"));
+            assert_eq!(s.contains("principal_id = $6::uuid"), by);
         }
     }
 

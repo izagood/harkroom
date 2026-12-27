@@ -4833,7 +4833,12 @@ async fn a_seven_day_card_is_tied_to_the_measured_place() {
     let plain = ["approve_mandate", "approve_turn", "deny"];
     assert_eq!(options(&x.meta(&card).await), plain);
 
-    grant_place::set_for_test(true);
+    assert!(
+        grant_place::prepare(&x.pool, &x.pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     // 재지 못했거나 다른 폴더를 가리키면 7일이 없다.
     for (what, place, why) in [
         ("make e", None, "place_unknown"),
@@ -4907,6 +4912,15 @@ async fn a_seven_day_card_is_tied_to_the_measured_place() {
     .await
     .unwrap();
     assert_eq!((row.0.as_str(), row.1.as_str()), ("acme/app", "."));
+    // 같은 위치에서 다시 청하면 이미 허가됐다고 답하고, 다른 위치면 새로 묻는다.
+    let n = x.count(requests).await;
+    for (kind, what) in [("tool", "Bash(make i)"), ("command", "make i")] {
+        let out = ask(&head, kind, what, root.as_ref()).await;
+        assert!(out.contains("alreadyGranted"), "{kind}: {out}");
+    }
+    assert_eq!(x.count(requests).await, n);
+    ask(&head, "command", "make i", sub.as_ref()).await;
+    assert_eq!(x.count(requests).await, n + 1);
     let lines = "select count(*) from mandate_line";
     assert_eq!(x.count(lines).await, 0);
     // 묶지 않는 허가는 지금처럼 위임장에도 줄이 선다.

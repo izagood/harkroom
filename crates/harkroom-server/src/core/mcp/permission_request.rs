@@ -1164,7 +1164,14 @@ pub async fn accept(
         if by_principal {
             q = q.bind(principal.as_deref());
         }
-        let live: Option<Option<i64>> = q.fetch_optional(read).await.ok()?;
+        let mut live: Option<Option<i64>> = q.fetch_optional(read).await.ok()?;
+        // 위치 없이 준 허가 가운데 더는 턴에 실리지 않는 것도 「이미 허가됨」이 아니다.
+        if a.kind == Kind::Tool && live.is_some() {
+            let still = crate::core::grant_place::still_anywhere(read, &me.id, vec![scope.clone()]);
+            if still.await.ok()?.is_empty() {
+                live = None;
+            }
+        }
         // 그 턴에 실리지 않는 채널 허가는 「이미 허가됨」이 아니다 — 턴에 싣는 쪽([`crate::core::grant_reads`])과 같은 판정이다.
         let carried = !matches!(a.kind, Kind::Tool)
             || live.is_none()
@@ -1202,6 +1209,36 @@ pub async fn accept(
     let live = match live {
         None => handed_once().await.map(Some),
         l => l,
+    };
+    // 이 위치에 이미 준 7일 허가. 채널 허가와 같이 사람에게서 이어진 턴에만 통한다.
+    let live = match (live, at) {
+        (None, Some(p)) => {
+            let command = match a.kind {
+                Kind::Tool => target
+                    .strip_prefix("Bash(")
+                    .and_then(|r| r.strip_suffix(')'))
+                    .unwrap_or(&target),
+                _ => &target,
+            };
+            let ask = crate::core::grant_place::Ask {
+                agent: &me.id,
+                channel: a.channel_id,
+                principal: principal.as_deref(),
+                command,
+                place: Some(p),
+            };
+            let found = crate::core::grant_place::find(read, ask).await.ok()?;
+            let by_person = found.is_some()
+                && crate::core::tool_work_judge::starter(
+                    &me.id,
+                    cause.filter(|_| operator),
+                    operator_id,
+                )
+                .await
+                .is_none_or(|s| s.is_person());
+            found.filter(|_| by_person).map(|f| Some(f.expires_ms))
+        }
+        (l, _) => l,
     };
     if let Some(exp) = live {
         let exp = exp.map(iso_ms);
