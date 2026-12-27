@@ -70,6 +70,9 @@ async fn main() {
         }
     }
 
+    // 검색 표의 손 도구(옛 글 복사·대기줄 비우기·상태) — 켜면 그것만 하고 끝난다.
+    run_message_search_tool().await;
+
     // `UPSTREAM_URL`(옛 TS 서버)은 읽지 않는다 — TS 백엔드를 지웠다(11-21). 남아 있어도 무시한다.
     let db = std::env::var("DATABASE_URL").expect("DATABASE_URL is required");
     let port: u16 = std::env::var("PORT")
@@ -7985,6 +7988,75 @@ async fn plan_dispose_state(
     )
 }
 
+/// `HARKROOM_MESSAGE_SEARCH_TOOL` 이 있으면 그 도구만 돌리고 끝난다(성공 0 · 실패 1 · SIGTERM 143). 멈춰도 이어서 할 수 있다.
+async fn run_message_search_tool() {
+    use harkroom_server::loops::message_search as ms;
+    let tool = match ms::tool(std::env::var(ms::TOOL_ENV).ok().as_deref()) {
+        Ok(None) => return,
+        Ok(Some(t)) => t,
+        Err(e) => {
+            eprintln!("front: refusing to start — {e}");
+            std::process::exit(1);
+        }
+    };
+    let Some(url) = std::env::var("DATABASE_WRITE_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        eprintln!("message search tool: DATABASE_WRITE_URL is required");
+        std::process::exit(1);
+    };
+    let code = tokio::select! {
+        r = ms::run_tool(tool, &url, |n| std::env::var(n).ok()) => match r {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        },
+        _ = shutdown() => 143,
+    };
+    std::process::exit(code);
+}
+
+/// 검색 표의 뒤쪽 작업 — 스위치가 켜져 있을 때만. 긴 색인이 다른 루프의 연결을 쥐지 않게 연결 하나짜리 풀을 따로 연다.
+async fn spawn_message_search(url: &str) {
+    use harkroom_server::loops::message_search as ms;
+    if !ms::worker_enabled(std::env::var(ms::WORKER_ENV).ok().as_deref()) {
+        eprintln!("front: loop message.search off");
+        return;
+    }
+    let pool = match db_trace::options(url, "hk-search") {
+        Ok(o) => {
+            db_trace::with_work(loop_pool_options(1), "hk-search")
+                .connect_with(o)
+                .await
+        }
+        Err(e) => Err(e),
+    };
+    let pool = match pool {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!(
+                "front: loop message.search off — connect failed ({})",
+                db_trace::kind(&e)
+            );
+            return;
+        }
+    };
+    match write::missing_in(&pool, ms::PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: loop message.search on");
+            ms::spawn(pool);
+        }
+        Ok(m) => eprintln!("front: loop message.search off — missing privileges {m:?}"),
+        Err(e) => eprintln!(
+            "front: loop message.search off — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
+    }
+}
+
 /// 서버 루프 전용 풀(문지기·sweep)을 따로 연다 — 루프 tick 은 문지기 연결 1 + sweep 연결 1 + 이벤트 연결 1 을 쓰는데 쓰기 풀은
 /// 요청과 나눠 쓴다. 이 풀이 막혀도 요청은 막히지 않는다. 권한([`loops::wake::WAKE_PRIVILEGES`])이 모자라면 띄우지 않는다(TS 에 남는다).
 async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Embedder>>) {
@@ -7998,6 +8070,7 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
     else {
         return;
     };
+    spawn_message_search(&url).await;
     // 풀 둘 — 문지기(잠금) 연결 전용 `gate` 와 sweep 이 쓰는 `pool`. 잠금 연결을 쥔 채 같은 풀에서 sweep 연결을 빌리면 루프가 겹칠 때
     // 풀이 바닥나 sweep 이 acquire 시한에 걸린다. gate 는 루프 수만큼(한 루프는 tick 하나에 잠금 연결 하나), pool 은 sweep 몫(wake 는
     // 한 건 트랜잭션 + 커밋 뒤 이벤트 = 2).
@@ -8410,6 +8483,7 @@ const WRITE_POOL_CONNECTIONS: u32 = 4;
 /// |---|---|---|---|
 /// | 읽기(`DATABASE_URL`) | 읽기 풀 4 + core outbox 리스너 1 + 감시(`db_trace::watch`) 1 | 6 | 12 |
 /// | 쓰기(`DATABASE_WRITE_URL`) | 쓰기 풀 4 + 루프 문지기 17 + sweep 3 + 루프 outbox 리스너 1 + 감시(`db_trace::watch`) 1 | 26 | 52 |
+/// | 쓰기, 검색 표 작업을 켰을 때(`HARKROOM_MESSAGE_SEARCH_WORKER=on`) | 위에 1 더 | 27 | 54 |
 // 파드 2 대에서도 12 까지 — 읽기 풀 + core 리스너 1 + 감시 1. 읽기 역할 한도(운영 14)에 2 를 남긴다. 늘리면 컴파일이 멈춘다.
 const _: () = assert!(2 * (READ_POOL_CONNECTIONS + 2) <= 12);
 // 검색은 읽기 풀의 일부만 쥔다 — 남은 자리로 인증 확인·목록 읽기가 돈다(검색 지연이 로그인 확인까지 막은 12-04 사건).

@@ -650,8 +650,31 @@ mod tests {
             .map(|(k, _)| k.as_str())
             .collect();
         golden_writers.sort_unstable();
-        // `post_insert` 의 principal 은 글 쓰기 한 모듈이 살아 있는 임대에서 읽어 싣는다(위 `writers` 가 부르는 곳을 묶는다).
+        // `post_insert` 의 principal 은 글 쓰기 한 모듈이 살아 있는 임대에서 읽어 싣는다.
         assert_eq!(golden_writers, ["post_insert", "turn_lease_insert"]);
+        // 위 `writers` 는 칸 이름이 적힌 파일만 찾는다 — 그 문장을 이름으로 가져다 쓰는 파일도 묶는다(chat_lane 과 이 파일은 시험에서만 읽는다).
+        let mut users: Vec<String> = files
+            .iter()
+            .filter(|p| {
+                let src = std::fs::read_to_string(p).expect("read source");
+                src.contains("\"post_insert\"")
+            })
+            .map(|p| {
+                p.strip_prefix(root)
+                    .expect("under crate")
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        users.sort();
+        assert_eq!(
+            users,
+            [
+                "src/core/chat_lane.rs",
+                "src/core/ledger_mandate.rs",
+                "src/core/msg_post.rs"
+            ]
+        );
         let post = std::fs::read_to_string(root.join("src/core/msg_post.rs")).expect("read source");
         assert!(post.contains(".bind(principal.as_ref().map(|(p, _)| p))"));
         assert!(post.contains(
