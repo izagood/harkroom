@@ -3428,3 +3428,61 @@ async fn an_automation_turn_is_judged_by_its_work_not_its_mandate() {
     );
     assert_eq!(d["work"]["automation"], true);
 }
+
+/// 자동화 글로 깬 턴이 넘긴 일에서 세운 카드에 사람이 답해도 그 턴에는 일이 없다 — 상시 허락이 있어도 거절이고, 그 PR·head 의 1회 승인만 통한다.
+#[tokio::test]
+async fn answering_a_card_below_an_automation_does_not_open_merges() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::merge_work_judge::enable(x.pool.clone());
+    let second = x.agent_named("aw-second").await;
+    x.grant(&x.bot).await;
+    let post = x.say(&x.a, None, "@aw-second run").await;
+    x.run(
+        "update message set meta = jsonb_build_object('automation', jsonb_build_object('id', gen_random_uuid()::text)) where id = $1::uuid",
+        &[&post],
+    )
+    .await;
+    x.run(
+        "update wake set auth_work_id = null, origin = 'automation' where message_id = $1::uuid",
+        &[&post],
+    )
+    .await;
+    x.lease_of(&second, &post).await;
+    let given = x
+        .call(&second, Some(&post), &x.ch, &post, "aw-bot", "report")
+        .await;
+    let l = x.lease(&given).await;
+    let card = x.ask(&post, &given).await;
+    x.end(&l).await;
+    x.answer(&card, &x.a.0.id).await;
+
+    let l = x.lease(&card).await;
+    let (s, d) = x.merges(&x.bot, &l).await;
+    assert_eq!(
+        (s, d["work"]["closed"].as_str()),
+        (403, Some("no_work")),
+        "{d}"
+    );
+    x.run(
+        "insert into merge_approval(agent_id, scope, pr_number, head_sha, channel_id, thread_root_id, approved_by, expires_at) \
+         values ($1::uuid, 'repo:o/r', 7, $2, $3::uuid, $4::uuid, $5::uuid, now() + interval '1 hour')",
+        &[&x.bot.id, HEAD, &x.ch, &post, &x.a.0.id],
+    )
+    .await;
+    // 승인 소모(쓰기 풀)는 이 시험 길에 없다 — 답이 비면 1회 승인 길에 들어선 것이다.
+    for (head, once) in [(HEAD.to_owned(), true), ("b".repeat(40), false)] {
+        let o = json!({ "leaseId": l, "token": "aw-lease-token", "repo": "o/r", "number": 7, "headSha": head });
+        let r = harkroom_server::core::merge_checks::decide_with_all_pools(
+            &x.pool,
+            &x.bot.id,
+            &x.operator,
+            &o,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.is_none(), once);
+        if let Some(r) = r {
+            assert_eq!(r.status().as_u16(), 403);
+        }
+    }
+}
