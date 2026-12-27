@@ -15,6 +15,7 @@ import { useT } from '../../i18n/useT';
 import { ApiError, type ExecKeyCustom, type ExecKeyImpact, type ExecKeyRow } from '../../lib/api';
 import { useActiveStore } from '../../state/communities';
 import { getController } from '../../state/controller';
+import { useNames } from './accountNames';
 import { CUSTOM_KEY_HARNESSES, customUrlOk, EXEC_KEY_PROVIDERS, KeyInput, keyFailReason, parseEnvLines, providerLabel, providersFor } from './ExecKeyForms';
 import { Button } from './primitives';
 import { ChoiceSeg, ConfirmBand, Mark, RowActions, RowNote, SettingRow, Tag } from './rows';
@@ -74,11 +75,6 @@ function centralFail(err: unknown, t: Translate, custom = false): string {
 
 /** 서버 답을 못 받았거나 서버 안에서 깨졌다 — 일이 됐는지 안 됐는지 모른다. */
 const unsure = (err: unknown): boolean => !(err instanceof ApiError) || err.status >= 500;
-
-function useNames(): (id: string) => string {
-  const accounts = useActiveStore((s) => s.accounts);
-  return (id) => accounts[id]?.displayName || accounts[id]?.handle || id.slice(0, 8);
-}
 
 type Impact = { kind: 'loading' } | { kind: 'error' } | { kind: 'ready'; rows: ExecKeyImpact[] };
 
@@ -325,7 +321,13 @@ function KeyLine({ k, title, onChanged }: { k: ExecKeyRow; title: string; onChan
   const remove = async () => {
     setBusy(true); setNote(null);
     try { await getController().api.deleteExecKey(k.id); await onChanged(); }
-    catch (e) { setNote({ ok: false, text: t('aiKeys.delete.failed', { reason: centralFail(e, t) }) }); setBusy(false); }
+    catch (e) {
+      const unknown = unsure(e);
+      setNote({ ok: false, text: unknown ? t('aiKeys.delete.unsure') : t('aiKeys.delete.failed', { reason: centralFail(e, t) }) });
+      // 지워졌으면 다시 읽은 목록에서 이 줄이 사라진다.
+      if (unknown) await onChanged();
+      setBusy(false);
+    }
   };
   const below = open || note ? (
     <div className="space-y-2">

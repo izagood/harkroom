@@ -24,16 +24,19 @@ export function ThreadPlanButton({ panel, visible, onToggle }: {
       aria-label={[t('plan.button.aria', { done: counts.done, total: counts.total }),
         ...(counts.blocked > 0 ? [t('plan.button.ariaBlocked', { n: counts.blocked })] : []),
         popped ? t('window.inWindow') : visible ? t('plan.button.close') : t('plan.button.open')].join(', ')}
+      title={popped ? t('window.inWindow') : undefined}
       data-popped={popped ? 'true' : undefined}
       onClick={popped ? panel.focusWindow : onToggle}
       onKeyDown={(e) => { if (e.key === 'Escape' && visible) { e.stopPropagation(); onToggle(); } }}
       className="inline-flex h-[28px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-row border border-border-strong bg-surface-raised px-2.5 text-sub font-semibold text-fg hover:bg-surface-hover aria-expanded:bg-surface-hover"
     >
-      <span className="flex @max-[470px]:hidden"><ListGlyph /></span>
+      {/* 새 창으로 뗀 동안 좁으면 목록 그림 자리에 ⧉ 만 선다 — 글자까지 두면 닫기 버튼이 밀려난다. */}
+      <span className={popped ? 'flex @max-[900px]:hidden' : 'flex @max-[470px]:hidden'}><ListGlyph /></span>
+      {popped && <span aria-hidden="true" className="text-state-active @min-[900px]:hidden">⧉</span>}
       <span className="truncate">{t('plan.chip', { done: counts.done, total: counts.total })}</span>
       <ProgressBar done={counts.done} total={counts.total} />
       {popped
-        ? <span data-testid="plan-button-popped" className="text-state-active">⧉ {t('window.inWindow')}</span>
+        ? <span data-testid="plan-button-popped" className="text-state-active @max-[900px]:hidden">⧉ {t('window.inWindow')}</span>
         : null}
     </button>
   );

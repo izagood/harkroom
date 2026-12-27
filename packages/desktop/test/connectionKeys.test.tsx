@@ -290,6 +290,23 @@ describe('답을 못 받았을 때와 생길 일을 모를 때', () => {
     expect(screen.getByTestId('ai-key-add-failed')).toBeTruthy();
   });
 
+  it('지우기의 답을 못 받으면 모른다고 말하고 목록을 다시 읽는다', async () => {
+    const execKeys = vi.fn(async (): Promise<ExecKeyRow[] | null> => [key()]);
+    setup({ execKeys, deleteExecKey: vi.fn(async () => { throw new TypeError('network'); }) });
+    const row = await screen.findByTestId('ai-key-k1');
+    const asked = execKeys.mock.calls.length;
+    fireEvent.click(within(row).getByRole('button', { name: /지우기/ }));
+    fireEvent.click(within(await screen.findByTestId('ai-key-delete-k1')).getByRole('button', { name: '지우기' }));
+    expect((await screen.findByTestId('ai-key-note-k1')).textContent).toContain('키가 지워졌는지 모른다');
+    expect(execKeys.mock.calls.length).toBe(asked + 1);
+  });
+
+  it('이름이 같은 에이전트는 @handle 로 갈라 적는다', async () => {
+    setup({ execKeys: vi.fn(async () => [key({ agentIds: ['a1'] })]) });
+    act(() => useActiveStore.getState().set({ accounts: { u1: acc('u1', 'hana'), a1: { ...acc('a1', 'planner'), displayName: 'Bot' }, a2: { ...acc('a2', 'writer'), displayName: 'Bot' } } } as never));
+    await waitFor(() => expect(screen.getByTestId('ai-key-k1').textContent).toContain('Bot (@planner)'));
+  });
+
   it('서비스를 바꾸면 적어 둔 키를 비운다', async () => {
     setup();
     await openAdd();

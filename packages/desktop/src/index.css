@@ -633,3 +633,8 @@ button:disabled,
   background-color: var(--app-link);
 }
 .app-radio:disabled { opacity: 0.5; }
+
+/* 다크에서 빈 체크 칸이 흰색으로 차 고른 것처럼 보이지 않게, 브라우저가 그리는 칸도 어둡게 한다. */
+:root[data-theme="dark"] input:is([type="checkbox"], [type="radio"]) {
+  color-scheme: dark;
+}

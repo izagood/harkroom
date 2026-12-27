@@ -106,9 +106,10 @@ const PATH_KEYS = new Set(['path', 'fromPath', 'key']);
 
 /**
  * 경로의 보이지 않는 글자는 지우지 않고 `‹U+202E›` 로 적는다. 지우면 그 글자만 다른 파일들이 한 줄로 합쳐져
- * 바뀐 파일 수가 적게 보이고, 두면(폭 없는 글자) 다른 파일과 똑같아 보인다.
+ * 바뀐 파일 수가 적게 보이고, 두면(폭 없는 글자) 다른 파일과 똑같아 보인다. 보통 공백이 아닌 공백과 빈 점자도 같다.
+ * 표시에 쓰는 `‹` 도 바꾼다 — 이름에 `‹U+202E›` 라고 적은 파일이 진짜 숨은 글자가 든 파일과 합쳐지지 않게.
  */
-const markHidden = (path: string): string => path.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu,
+const markHidden = (path: string): string => path.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800\u2039]|(?! )\p{Zs}/gu,
   (c) => `‹U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}›`);
 
 /**

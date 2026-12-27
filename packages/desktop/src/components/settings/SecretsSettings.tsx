@@ -10,9 +10,10 @@ import { Menu, type MenuItem } from '../Menu';
 import { Overlay } from '../Overlay';
 import { keyTitle, keyTitles } from './ConnectionKeys';
 import { Button, Field, SettingsPage, TextInput } from './primitives';
-import { Chevron, ChoiceSeg, EmptyBox, LoadError, Mark, RowNote, SettingRow, Skeleton, Tag } from './rows';
+import { Chevron, ChoiceSeg, EmptyBox, LoadError, Mark, RowActions, RowNote, SettingRow, Skeleton, Tag } from './rows';
 import { SecretAgentPicker } from './SecretAgentPicker';
 import { Identity } from '../Identity';
+import { useNames } from './accountNames';
 import { downloadSecretFile, RevealPanel, RevealToast, UnlockBar, UnlockDialog, useRevealSupported, type Ticket, type UnlockState } from './SecretReveal';
 import { errorText } from '../../lib/errorText';
 import type { SectionId } from './sections';
@@ -199,6 +200,20 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
     return () => { live = false; };
   }, [strayIds]);
 
+  /** 누른 것이 사라지는 자리에서 포커스를 옮길 곳 — 줄의 단추(`more`·`expand`)나 목록. 그 자리가 서고 바쁨이 풀린 그리기에서 옮긴다. */
+  const focusNext = useRef<{ id: string; part: 'more' | 'expand' } | 'list' | null>(null);
+  const listRef = useRef<HTMLElement>(null);
+  const [, nudge] = useState(0);
+  useEffect(() => {
+    const to = focusNext.current;
+    if (!to || busy) return;
+    const el = to === 'list' ? listRef.current : rowRefs.current.get(to.id)?.querySelector<HTMLElement>(`[data-testid^="secret-${to.part}-"]`);
+    if (!el) return;
+    focusNext.current = null;
+    el.focus();
+  });
+  const closeForm = (id: string) => { focusNext.current = { id, part: 'more' }; setPanel(null); };
+
   const explain = useExplain();
   const run = async (id: string | null, fn: () => Promise<void>): Promise<boolean> => {
     setBusy(true); setError(null);
@@ -227,10 +242,10 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
 
   const titles = keyTitles(keyRows, t);
   /** 「AI 연결」의 키 한 줄에 적을 것. 그 화면의 목록에서 찾으면 이름까지 같게 적는다. */
-  const keyInfo = (s: SecretView): { title: string; here: boolean; users: string[]; known: boolean } => {
+  const keyInfo = (s: SecretView): { title: string; here: boolean; users: string[]; known: boolean; loading: boolean } => {
     const i = keyRows.findIndex((k) => k.secretId === s.id);
     const ids = i >= 0 ? keyRows[i]!.agentIds : holders[s.id];
-    return { title: i >= 0 ? titles[i]! : s.name, here: i >= 0, known: ids !== null,  users: (ids ?? []).map(nameOf).sort((a, b) => a.localeCompare(b)) };
+    return { title: i >= 0 ? titles[i]! : s.name, here: i >= 0, known: ids !== null, loading: ids === undefined, users: (ids ?? []).map(nameOf).sort((a, b) => a.localeCompare(b)) };
   };
   const q = query.trim().toLowerCase();
   const hit = (...text: (string | null)[]) => !q || text.some((x) => x?.toLowerCase().includes(q));
@@ -326,7 +341,7 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
                   : s.expiresAt ? t('secrets.until', { when: date(s.expiresAt) }) : t('secrets.noExpiry')}
             </div>
           </div>
-          <div className="ml-auto flex min-w-[min(9rem,100%)] flex-wrap items-center justify-end gap-2 [&_button]:whitespace-nowrap">
+          <div className="ml-auto flex min-w-[min(9rem,100%)] items-center justify-end gap-2 [&_button]:whitespace-nowrap">
             {mine && enabled && revealSupported && (
               <Button onClick={() => reveal(s)} disabled={busy} ariaLabel={t(s.kind === 'file' ? 'secrets.downloadAria' : 'secrets.revealAria', { name: s.name })}>
                 {s.kind === 'file' ? t('secrets.download') : t('secrets.reveal')}
@@ -348,12 +363,12 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
                 onLocked={() => { lock('server'); setUnlockAsk({ thenId: s.id }); }} />
             )}
             {shown === 'replace' && (
-              <ReplaceForm secret={s} busy={busy} onCancel={() => setPanel(null)}
-                onSubmit={async (body) => { if (await run(s.id, async () => { await getController().replaceSecretValue(s.id, body); })) { setPanel(null); setToast(t('secrets.replaced', { name: s.name })); } }} />
+              <ReplaceForm secret={s} busy={busy} onCancel={() => closeForm(s.id)}
+                onSubmit={async (body) => { if (await run(s.id, async () => { await getController().replaceSecretValue(s.id, body); })) { closeForm(s.id); setToast(t('secrets.replaced', { name: s.name })); } }} />
             )}
             {shown === 'expiry' && (
-              <ExpiryForm secret={s} busy={busy} onCancel={() => setPanel(null)}
-                onSubmit={async (expiresAt) => { if (await run(s.id, async () => { await getController().patchSecret(s.id, { expiresAt }); })) setPanel(null); }} />
+              <ExpiryForm secret={s} busy={busy} onCancel={() => closeForm(s.id)}
+                onSubmit={async (expiresAt) => { if (await run(s.id, async () => { await getController().patchSecret(s.id, { expiresAt }); })) closeForm(s.id); }} />
             )}
             {error?.id === s.id && <RowNote testId="secrets-error">{error.text}{shown === 'replace' && ` ${t('secrets.valueCleared')}`}</RowNote>}
             {isOpen && (
@@ -376,19 +391,21 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
   };
 
   const keyRow = (s: SecretView): ReactNode => {
-    const { title, here, users, known } = keyInfo(s);
+    const { title, here, users, known, loading } = keyInfo(s);
     const mine = s.ownerAccountId === me?.id;
     const agentId = holders[s.id]?.[0];
     return (
       <div key={s.id} ref={rowRef(s.id)} data-flash={flash === s.id || undefined} className={flash === s.id ? 'bg-state-active-surface' : ''}>
         <SettingRow testId={`secret-${s.name}`} label={title} below={errorOf(s.id) ?? undefined}
-          note={<><span data-testid={`secret-users-${s.name}`}>{users.length > 0 ? t('aiKeys.usedBy', { names: users.join(', ') }) : t(known ? 'aiKeys.unused' : 'secrets.keyUsersUnknown')}</span>
+          note={<><span data-testid={`secret-users-${s.name}`}>{users.length > 0 ? t('aiKeys.usedBy', { names: users.join(', ') }) : t(loading ? 'secrets.keyUsersLoading' : known ? 'aiKeys.unused' : 'secrets.keyUsersUnknown')}</span>
             {!mine && <> · {t('secrets.keyOwner', { name: nameOf(s.ownerAccountId) })}</>}</>}>
+          <RowActions>
           {here && onOpenSection && <Button ariaLabel={`${title} — ${t('secrets.openConnections')}`} onClick={() => onOpenSection('claude-accounts')}>{t('secrets.openConnections')}</Button>}
           {/* 한곳에서 다루는 길이 없는 서버 — 그 키는 에이전트 설정에서 고친다. */}
           {!here && mine && agentId && onOpenAgent && <Button ariaLabel={`${title} — ${t('secrets.openAgentSettings')}`} onClick={() => onOpenAgent(`${agentId}#run`)}>{t('secrets.openAgentSettings')}</Button>}
           <Button ariaLabel={`${title} — ${t('secrets.access')}`} onClick={() => setLogOf({ id: s.id, title })}>{t('secrets.access')}</Button>
           <Button variant="danger" disabled={busy || keyLocked(s)} ariaLabel={t('secrets.deleteLineAria', { name: title })} onClick={() => setDeleting(s)}>{t('secrets.delete')}</Button>
+          </RowActions>
         </SettingRow>
       </div>
     );
@@ -400,13 +417,13 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
       action={enabled && secrets.length > 0 ? <Button variant="solid" onClick={openAdd} disabled={busy}>{t('secrets.add')}</Button> : undefined}>
       {helpOn && <SecretsHelp />}
       {state === 'loading' && <Skeleton label={t('secrets.loading')} rows={4} />}
-      {state === 'error' && <LoadError testId="secrets-load-error" title={t('secrets.listFailed')} note={added ? t('secrets.addedListFailed') : t('secrets.listFailedNote')} onRetry={() => { setState('loading'); void load(); }} />}
+      {state === 'error' && <LoadError testId="secrets-load-error" title={t('secrets.listFailed')} note={added ? t('secrets.addedListFailed') : t('secrets.listFailedNote')} onRetry={() => { focusNext.current = 'list'; setState('loading'); void load(); }} />}
       {typeof state === 'object' && !state.enabled && (
         <p className="mb-4 break-keep rounded-card border border-border bg-surface-sunken px-3.5 py-3 text-fg" data-testid="secrets-disabled"><Mark kind="attention">{t('secrets.disabled')}</Mark></p>
       )}
 
       {typeof state === 'object' && (
-        <section data-testid="secrets">
+        <section ref={listRef} tabIndex={-1} aria-label={t('secrets.list')} className="outline-none" data-testid="secrets">
           {revealSupported && state.enabled && plain.some((x) => x.ownerAccountId === me?.id) && (
             <UnlockBar unlock={unlock} onLock={() => lock()} onUnlock={() => { setError(null); setUnlockAsk({ thenId: null }); }} />
           )}
@@ -435,7 +452,7 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
             <div className="mb-6 rounded-card border border-border bg-surface-raised">
               <ul className="divide-y divide-border" data-testid="secrets-list">{visible.map(secretRow)}</ul>
               {visible.length < shownPlain.length && (
-                <button type="button" data-testid="secrets-more" onClick={() => setShowAll(true)}
+                <button type="button" data-testid="secrets-more" onClick={() => { focusNext.current = { id: shownPlain[visible.length]!.id, part: 'expand' }; setShowAll(true); }}
                   className="w-full rounded-b-card border-t border-border px-3.5 py-2.5 font-medium text-fg hover:bg-surface-hover">{t('secrets.showMore', { n: String(shownPlain.length - visible.length) })}</button>
               )}
             </div>
@@ -509,7 +526,8 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
             if (keyLocked(s)) return;
             if (panel?.id === s.id) setPanel(null);
             if (open === s.id) setOpen(null);
-            void run(s.id, () => (key ? getController().api.deleteExecKey(key.id) : getController().deleteSecret(s.id)));
+            void run(s.id, () => (key ? getController().api.deleteExecKey(key.id) : getController().deleteSecret(s.id)))
+              .then((ok) => { if (ok) { focusNext.current = 'list'; nudge((n) => n + 1); } });
           }}
         />
       )}
@@ -571,19 +589,6 @@ function useExplain() {
       if (err.status === 403) return t('secrets.errForbidden');
     }
     return t('secrets.errFailed', { reason: errorText(err, t) });
-  };
-}
-
-function useNames(): (id: string) => string {
-  const accounts = useActiveStore((s) => s.accounts);
-  const shown = (a: AccountView) => a.displayName || a.handle;
-  const count = new Map<string, number>();
-  for (const a of Object.values(accounts)) count.set(shown(a), (count.get(shown(a)) ?? 0) + 1);
-  return (id) => {
-    const a = accounts[id];
-    if (!a) return id.slice(0, 8);
-    // 표시 이름은 겹칠 수 있다 — 비밀을 줄 상대와 기록에서 누구인지 갈려야 한다.
-    return count.get(shown(a))! > 1 ? `${shown(a)} (@${a.handle})` : shown(a);
   };
 }
 
@@ -683,12 +688,20 @@ function CreateForm({ busy, dirty, error, onSubmit, onCancel }: { busy: boolean;
   );
 }
 
+/** 메뉴에서 연 칸 — 서면 첫 조작으로 포커스를 옮긴다. 메뉴의 단추에 남으면 열린 줄 모른다. */
+function useFocusFirst(selector: string) {
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => { root.current?.querySelector<HTMLElement>(selector)?.focus(); }, [selector]);
+  return root;
+}
+
 function ReplaceForm({ secret, busy, onSubmit, onCancel }: {
   secret: SecretView; busy: boolean; onSubmit(b: { value?: string; valueBase64?: string }): Promise<void>; onCancel(): void;
 }) {
   const t = useT();
   const [value, setValue] = useState('');
   const [file, setFile] = useState<File | null>(null);
+  const root = useFocusFirst('input');
   const tooBig = secret.kind === 'file' ? (file?.size ?? 0) > MAX_BYTES : new TextEncoder().encode(value).length > MAX_BYTES;
   const ready = (secret.kind === 'file' ? file !== null : value !== '') && !tooBig;
   const submit = async () => {
@@ -697,7 +710,7 @@ function ReplaceForm({ secret, busy, onSubmit, onCancel }: {
     await onSubmit(body);
   };
   return (
-    <div className="space-y-3 rounded-row bg-surface-sunken px-3 py-2.5" data-testid="secret-replace">
+    <div ref={root} className="space-y-3 rounded-row bg-surface-sunken px-3 py-2.5" data-testid="secret-replace">
       <Field label={t('secrets.newValue')} hint={tooBig ? t('secrets.tooBig') : secret.kind === 'text' ? `${t('secrets.replaceHint')} ${t('secrets.multilineHint')}` : t('secrets.replaceHint')} tone={tooBig ? 'warning' : 'muted'}>
         <ValueInput kind={secret.kind} value={value} onValue={setValue} onFile={setFile} disabled={busy} />
       </Field>
@@ -721,6 +734,7 @@ function ExpiryForm({ secret, busy, onSubmit, onCancel }: {
   const currentMs = secret.expiresAt === null ? null : Date.parse(secret.expiresAt);
   const expired = currentMs !== null && currentMs <= Date.now();
   const today = localDay(Date.now());
+  const root = useFocusFirst('[role="radio"][aria-checked="true"]');
   const [expiry, setExpiry] = useState<Expiry>(currentMs === null ? 'none' : 'date');
   // 이미 지났으면 날짜 칸을 비워 둔다 — 지난 날짜를 그대로 저장하는 일이 없게.
   const [date, setDate] = useState(currentMs === null || expired ? '' : localDay(currentMs));
@@ -729,7 +743,7 @@ function ExpiryForm({ secret, busy, onSubmit, onCancel }: {
     : expiry === 'date' && currentMs !== null && date === localDay(currentMs);
   const ready = !(expiry === 'date' && (!date || date < today)) && !unchanged;
   return (
-    <div className="space-y-3 rounded-row bg-surface-sunken px-3 py-2.5" data-testid="secret-expiry-form">
+    <div ref={root} className="space-y-3 rounded-row bg-surface-sunken px-3 py-2.5" data-testid="secret-expiry-form">
       <div>
         <span className="mb-1 block font-medium text-fg">{t('secrets.expiry')}</span>
         <ChoiceSeg label={t('secrets.expiry')} value={expiry} onChange={(v) => setExpiry(v as Expiry)} options={[

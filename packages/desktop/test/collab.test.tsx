@@ -102,6 +102,9 @@ describe('변경 제안 — 값 읽기', () => {
     const file = (path: string) => ({ path, change: 'edit' as const, fromPath: null });
     const got = cleanDeep(proposal('p', { ops: [op('o', { files: ['src/a.ts', 'src/\u200ba.ts', 'src/\u202ea.ts', 'src/a.ts'].map(file) })] }));
     expect(proposalFiles(got)!.map((f) => f.path)).toEqual(['src/a.ts', 'src/‹U+200B›a.ts', 'src/‹U+202E›a.ts']);
+    // 표시와 똑같이 적은 이름, 보통이 아닌 공백, 빈 점자도 저마다 다른 줄이다.
+    const alike = cleanDeep(proposal('p', { ops: [op('o', { files: ['src/\u202ea.ts', 'src/‹U+202E›a.ts', 'src/ a.ts', 'src/\u00a0a.ts', 'src/\u2800a.ts'].map(file) })] }));
+    expect(proposalFiles(alike)!.map((f) => f.path)).toEqual(['src/‹U+202E›a.ts', 'src/‹U+2039›U+202E›a.ts', 'src/ a.ts', 'src/‹U+00A0›a.ts', 'src/‹U+2800›a.ts']);
     expect(cleanDeep({ key: 'file:한글 이름.md', title: '\u{1F468}\u200d\u{1F4BB}' })).toEqual({ key: 'file:한글 이름.md', title: '\u{1F468}\u200d\u{1F4BB}' });
   });
 

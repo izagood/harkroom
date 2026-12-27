@@ -168,7 +168,7 @@ describe('상세 안의 작업 목록', () => {
       return { text: el.textContent, hint: el.title, detail: screen.queryByTestId('thread-detail-toggle') !== null };
     };
 
-    it('폭 700 까지는 칩에서 이름을 빼고 「상세」를 메뉴로 보내며, 온전한 말은 도움말에 남는다', () => {
+    it('폭 760 까지는 칩에서 이름을 빼고 700 까지는 「상세」를 메뉴로 보내며, 온전한 말은 도움말에 남는다', () => {
       const wait = msg('m4', 'c1', 4, 'please', 'u2', {
         threadRootId: 'm1', meta: { kind: 'ask', ask: { options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], to: { kind: 'account', accountId: 'u3' } } },
       } as never);
@@ -176,13 +176,14 @@ describe('상세 안의 작업 목록', () => {
         accounts: { u1: acc('u1', 'admin'), u2: acc('u2', 'bot', 'agent'), u3: acc('u3', 'release-notes-writer', 'agent') },
         messages: { c1: [root, reply, wait] },
       });
-      expect(at(701)).toEqual({ text: 'Waiting on release-notes-writer', hint: 'Waiting on release-notes-writer', detail: true });
+      expect(at(761)).toEqual({ text: 'Waiting on release-notes-writer', hint: 'Waiting on release-notes-writer', detail: true });
+      expect(at(760)).toEqual({ text: 'Waiting', hint: 'Waiting on release-notes-writer', detail: true });
       expect(at(700)).toEqual({ text: 'Waiting', hint: 'Waiting on release-notes-writer', detail: false });
     });
 
     it('상태를 모를 때도 짧은 말을 쓴다', () => {
       useAppStore.getState().set({ connected: false, link: 'offline' });
-      expect(at(701)).toMatchObject({ text: 'Status not confirmed', hint: 'Status not confirmed' });
+      expect(at(761)).toMatchObject({ text: 'Status not confirmed', hint: 'Status not confirmed' });
       expect(at(420)).toMatchObject({ text: 'Unconfirmed', hint: 'Status not confirmed' });
     });
   });
