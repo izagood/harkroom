@@ -187,7 +187,8 @@ fn person_edit_result(r: io::Result<PersonEdit>) -> io::Result<()> {
 /// claude 들도 쉬지 않고 통째로 다시 쓴다. 한 턴의 칸만 사라져 그 턴의 claude 가 폴더 신뢰 확인창에 섰고 사람이 눌러야 했다
 /// (그 칸은 러너가 적는 꼴이 아니라 claude 기본 꼴로 다시 생겼다 — 러너가 적은 칸이 지워졌다는 흔적).
 /// 그래서 [`edit_person_json`](읽은 뒤 바뀌었으면 다시 읽기 · 임시 파일 → rename)으로 적고, 쓴 뒤 다시 읽어 칸이 없으면
-/// 조금 쉬었다 다시 적는다. `Ok(true)` 는 이번에 적었다, `Ok(false)` 는 이미 적혀 있었다. 끝내 못 적으면 마지막 까닭을 돌려준다.
+/// 조금 쉬었다 다시 적는다. 다시 읽기만으로는 **읽은 뒤에** 덮이는 것을 못 잡는다 — 부르는 쪽이 [`trust_lock`] 을 쥐고 부른다.
+/// `Ok(true)` 는 이번에 적었다, `Ok(false)` 는 이미 적혀 있었다. 끝내 못 적으면 마지막 까닭을 돌려준다.
 fn trust_claude_json(
     workspace_dir: &str,
     path: &Path,
@@ -223,6 +224,22 @@ fn trust_claude_json(
 const TRUST_ATTEMPTS: usize = 3;
 const TRUST_RETRY_GAP: std::time::Duration = std::time::Duration::from_millis(150);
 
+/// 신뢰를 적는 동안 쥘 claude 설정 잠금([`crate::claude_config_lock`]). 이미 적혀 있거나 일반 파일이 아니면(쓰지 않을 것이다)
+/// 잡지 않는다. 못 잡으면 로그만 남기고 잠금 없이 적는다 — 확인창이 뜰 수는 있어도 턴을 막지는 않는다.
+fn trust_lock(path: &Path, workspace_dir: &str) -> Option<crate::claude_config_lock::ConfigLock> {
+    if is_trusted(path, workspace_dir)
+        || fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_file())
+        || mkdir_parent(path).is_err()
+    {
+        return None;
+    }
+    let lock = crate::claude_config_lock::ConfigLock::acquire(path);
+    if lock.is_none() {
+        eprintln!("[workspaceTrust] claude 설정 잠금을 잡지 못했다 — 잠금 없이 신뢰를 적는다");
+    }
+    lock
+}
+
 /// 지금 파일에 이 작업 폴더의 신뢰 칸이 있나.
 fn is_trusted(path: &Path, workspace_dir: &str) -> bool {
     read_object(path)
@@ -235,6 +252,7 @@ fn is_trusted(path: &Path, workspace_dir: &str) -> bool {
 /// 기본 로그인 claude 의 신뢰 — 사람의 `<home>/.claude.json` 에 **이 작업 폴더 한 칸만**, 엄격한 길로 적는다.
 /// 못 적으면(링크·깨짐·계속 고쳐짐) 쓰지 않고 까닭을 돌려준다 — 사람 설정 위에 빈 문서를 쓰지 않는다.
 pub fn trust_for_claude_person(workspace_dir: &str, path: &Path) -> io::Result<()> {
+    let _lock = trust_lock(path, workspace_dir);
     match trust_claude_json(workspace_dir, path, |_| {})? {
         Ok(_) => Ok(()),
         Err(why) => Err(io::Error::other(format!(
@@ -255,6 +273,7 @@ fn trust_for_claude_with(
     path: &Path,
     after_write: impl FnMut(&Path),
 ) -> io::Result<()> {
+    let _lock = trust_lock(path, workspace_dir);
     if trust_claude_json(workspace_dir, path, after_write)?.is_ok() {
         return Ok(());
     }
