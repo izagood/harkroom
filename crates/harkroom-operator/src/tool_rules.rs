@@ -208,6 +208,7 @@ mod tests {
         assert!(n > 100, "골든 사례가 너무 적다: {n}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn measure_pins_regular_files_and_refuses_links() {
         let dir = std::fs::canonicalize(std::env::temp_dir())

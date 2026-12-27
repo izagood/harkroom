@@ -69,8 +69,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # 서버 이미지는 Rust 서버 하나다(TS `harkroom-server` 는 더 굽지 않는다 — image.yml 머리 주석).
-  IMAGE: ghcr.io/${{ github.repository_owner }}/harkroom-server-rs
+  # 서버 이미지는 Rust 서버 하나다(image.yml 머리 주석).
+  IMAGE: ghcr.io/${{ github.repository_owner }}/harkroom-server
   CHANNEL_TAG: stable
 
 jobs:

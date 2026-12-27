@@ -23,6 +23,11 @@ OPERATOR_GRANTS=(
   'insert on event_outbox'
   'usage on sequence event_outbox_id_seq'
 )
+# 기기 키(286) — `operator_device_key::DEVICE_KEY_PRIVILEGES`.
+OPERATOR_DEVICE_KEY_GRANTS=("${OPERATOR_GRANTS[@]}"
+  'select, insert, update, delete on operator_device_key'
+  'select, insert, update, delete on operator_device_challenge'
+)
 WAKE_GRANTS=(
   'update (fired_at) on agent_wake'
   'insert on inbox'
@@ -36,6 +41,29 @@ MEMORY_EMBED_GRANTS=('select, insert, delete on agent_memory_chunk')
 # 「또 적음」 지표 — 조각 권한 + 검수 표(`REDUP_TABLE_*`). 판 표 읽기는 pg_read_all_data 로 이미 있다.
 MEMORY_REDUP_GRANTS=('select, insert, delete on agent_memory_chunk' 'insert, delete on memory_new_nearest' 'usage on sequence memory_new_nearest_id_seq')
 MEASURE_GRANTS=('insert on measure_event')
+# EC5 결정 장부 — `thread_decision::THREAD_DECISION_PRIVILEGES`.
+THREAD_DECISION_GRANTS=('select, insert, update on thread_decision')
+# 요지판 — `thread_fact::THREAD_FACT_PRIVILEGES`.
+THREAD_FACT_GRANTS=('select, insert, update on thread_fact' 'select, insert, delete on thread_continuation')
+# 스레드 자동 제목 — `thread_title::THREAD_TITLE_PRIVILEGES`(+ 이벤트 수열).
+THREAD_TITLE_GRANTS=('select, insert, update on thread_title' 'insert on event_outbox' 'usage on sequence event_outbox_id_seq')
+# 가입 표면 — `core::auth_signup::AUTH_SIGNUP_PRIVILEGES`(칸 단위 그대로).
+AUTH_SIGNUP_GRANTS=('select (id, kind), insert (handle, login_id, display_name, kind, is_admin, role, password_hash) on account'
+  'select (id), insert (name, topic, kind, repo, visibility, created_by) on channel' 'select (handle) on handle_group'
+  'select (token_hash, used_by, revoked_at, expires_at), update (used_by) on invite'
+  'select (token_hash, used_at), update (used_at, used_by) on claim_token'
+  'insert (action, actor_id, actor_handle, target, ip, detail) on audit_log')
+# 공통 지시문 — `shared_instructions::SHARED_INSTRUCTIONS_PRIVILEGES`.
+SHARED_INSTRUCTIONS_GRANTS=('select, insert on shared_instructions_revision'
+  'update (body, redacted_at, redacted_by) on shared_instructions_revision' 'insert on audit_log'
+  'insert, update on agent_config' 'update (suspended_at, suspend_reason) on secret_grant')
+# 기기마다의 러너 버전(292) — `runner_device::RUNNER_DEVICE_PRIVILEGES`.
+RUNNER_DEVICE_GRANTS=('select, insert, update on agent_runner_device')
+# X5a 하네스 집합 쓰기 — `for update of c` 가 agent_config UPDATE 칸 하나를 요구한다(시험 끝의 첫 하네스 바꾸기도 이 칸).
+# X5b — 하네스를 더하면 비밀 부여 정지(에이전트 PATCH 와 같은 칸). 키 넣기 예외 길(K3)은 secret 세 칸을 읽는다.
+AGENT_HARNESS_GRANTS=('select, insert, delete on agent_harness' 'update (harness) on agent_config'
+  'select (agent_id, secret_id, suspended_at), update (suspended_at, suspend_reason) on secret_grant'
+  'select (id, exec_entered, owner_account_id) on secret')
 # 끝의 수열 권한은 단독 쓰기(`write_alone`, WAKE_ALONE_SEQUENCES)만 쓴다 — inbox PK 수열에서 `wire_id` 를 뽑는다.
 WAKE_WRITE_GRANTS=('select, insert, update on wake' 'select on work' 'update (read_at) on inbox' 'usage on sequence inbox_id_seq')
 WAKE_ONLY_GRANTS=('select, insert, update on wake' 'update (read_at, stale_notified_at) on inbox')
@@ -48,7 +76,11 @@ WAKE_GRANTS+=("${WAKE_ONLY_ON_GRANTS[@]}")
 WAKE_WRITE_GRANTS+=("${WAKE_ONLY_ON_GRANTS[@]}")
 # 위임 결말로 팀장을 깨우는 오퍼레이터 쓰기(turn_settle 등)도 같은 같이 쓰기 문장을 탄다.
 OPERATOR_GRANTS+=("${WAKE_ONLY_ON_GRANTS[@]}")
+# 멈춘 턴의 일에 취소를 적는 권한(285) — `wake_origin::MARK_WORK_PRIVILEGES`.
+CANCEL_REQUESTER_GRANTS=("${OPERATOR_GRANTS[@]}" 'update (canceled_at, canceled_by_account_id, canceled_via) on auth_work')
 DEVICE_ALLOW_GRANTS=('select, insert, delete on agent_operator_allow')
+# AG4 기기+줄 한 tx — 허용 표 + 실행 자격 길이 쓰는 표(`EXEC_CREDENTIAL_PRIVILEGES` 중 넣기·빼기가 쓰는 것). 읽기는 pg_read_all_data.
+DEVICE_LINES_GRANTS=('select, insert, delete on agent_operator_allow' 'insert, update, delete on agent_exec_credential' 'insert on agent_exec_credential_set')
 CLAIM_SEED_GRANTS=('select (token_hash), insert (token_hash) on claim_token')
 PUSH_GRANTS=(
   'insert, update, delete on push_job'
@@ -115,6 +147,9 @@ WORK_CLAIM_GRANTS=(
   'insert, update on work_claim'
   'update on work'
 )
+# 기기를 넘겨받은 턴의 1회 승인 — `command_match::MATCH_PRIVILEGES`·`command_request_state::STATE_PRIVILEGES` 의 쓰기 칸.
+LEASE_HANDED_GRANTS=('update (use_count, used_at, bound_cwd) on command_grant'
+  'update (origin_lease_id) on permission_request' 'insert on audit_log')
 TURN_CAP_GRANTS=(
   'insert, update, delete on agent_thread_claim'
 )
@@ -127,6 +162,11 @@ WORK_GRANTS=(
   'insert on work_event'
   'usage on sequence work_event_id_seq'
 )
+# V9a 작업별 비용 합산(`core/work_cost.rs` WORK_COST_WRITE_PRIVILEGES) — 장부·합계 표. 원본 표 읽기는 기본 select.
+WORK_COST_GRANTS=("${WORK_GRANTS[@]}" 'insert, update on work_cost_turn' 'insert, update on work_cost')
+# CL-9 N5 — 글을 일에 붙이기(`core/message_work.rs` WORK_ID_WRITE_PRIVILEGES) + 위임 작업 행(WORK_GRANTS)을 글 쓰기 tx 에서.
+# 글 쓰기 자체는 아래 줄들(부름이 쓰는 표)이 덮는다.
+MESSAGE_WORK_ID_GRANTS=("${WORK_GRANTS[@]}" 'insert (work_id), update (work_id) on message')
 
 # R5 그림 버튼 누름(`core/ui_action.rs` UI_ACTION_PRIVILEGES) — 시스템 줄·누름 행·inbox·깨움 행.
 UI_ACTION_GRANTS=(
@@ -167,13 +207,37 @@ GRANT_DELEGATE_GRANTS=(
   'usage on sequence event_outbox_id_seq'
 )
 
+# 사용 허용 정리(`core/use_grant_revoke.rs` USE_GRANT_REVOKE_PRIVILEGES).
+USE_GRANT_REVOKE_GRANTS=(
+  'select, update (secret_ids, api_connector_ids, mcp_servers, updated_at, revoked_at, revoked_by) on agent_use_grant'
+)
+
+# 사용 허용 쓰기(`core/use_grant_write.rs`) — 정리 권한에 더해. `account_grant` 의 update 는 거둘 부여를 잠그는 데 쓴다.
+USE_GRANT_WRITE_GRANTS=("${USE_GRANT_REVOKE_GRANTS[@]}"
+  'insert, update (stage, memory, expires_at, granted_by) on agent_use_grant'
+  'update (suspended_at) on account_grant'
+)
+
+# 깨움의 출처·일 잇기(280): 깨움 쓰기 + 임대 내기 + 예약 넣기.
+# 권한용 일 장부(281) — `wake_origin::AUTH_WORK_PRIVILEGES`.
+WAKE_ORIGIN_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WAKE_ONLY_ON_GRANTS[@]}" 'insert on agent_wake'
+  'select, insert on auth_work' 'select, insert on auth_work_card'
+  'update (canceled_at, canceled_by_account_id, canceled_via) on auth_work'
+  'select, insert, update (auth_work_id, armed_at) on pr_watch_work' 'update (auth_work_id) on agent_wake'
+  'update (meta) on message'
+  'insert on event_outbox' 'usage on sequence event_outbox_id_seq')
+
 # 턴 끝 판정은 임대를 내고 끝내며(`turn_lease`) 작업 판을 쓴다(`work`).
 TURN_END_JUDGE_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WORK_GRANTS[@]}")
+# 정리 회차를 보통 턴으로(마이그 233): 임대를 내고 끝내는 역할·글 쓰는 역할·sweep 역할이 bg_job 에 새 GRANT 없이 회차를 옮기는지 본다.
+BG_ROUND_GRANTS=("${BG_GRANTS[@]}" "${TURN_LEASE_GRANTS[@]}" 'insert on message')
 
 # 시험 → 쓰기 역할 표(없으면 쓰기 풀 없이 돈다).
 grants_for() {
   case "$1" in
     operator|relay_live|turn_settle|turn_cancel) echo OPERATOR_GRANTS ;;
+    cancel_requester) echo CANCEL_REQUESTER_GRANTS ;;
+    operator_device_key|direct_entrance) echo OPERATOR_DEVICE_KEY_GRANTS ;;
     wake) echo WAKE_GRANTS ;;
     retention) echo RETENTION_GRANTS ;;
     mandate_idle) echo MANDATE_IDLE_GRANTS ;;
@@ -186,42 +250,250 @@ grants_for() {
     memory_embed) echo MEMORY_EMBED_GRANTS ;;
     memory_redup) echo MEMORY_REDUP_GRANTS ;;
     measure) echo MEASURE_GRANTS ;;
+    thread_decision_db) echo THREAD_DECISION_GRANTS ;;
+    disposal_db) echo THREAD_DECISION_GRANTS ;;
+    thread_fact_db) echo THREAD_FACT_GRANTS ;;
+    thread_title_db) echo THREAD_TITLE_GRANTS ;;
+    shared_instructions | shared_instructions_apply) echo SHARED_INSTRUCTIONS_GRANTS ;;
+    agent_harness) echo AGENT_HARNESS_GRANTS ;;
+    runner_device) echo RUNNER_DEVICE_GRANTS ;;
     work_route) echo WORK_GRANTS ;;
     objective) echo WORK_GRANTS ;;
     piece_verdict) echo PIECE_VERDICT_GRANTS ;;
     wake_write) echo WAKE_WRITE_GRANTS ;;
+    wake_origin) echo WAKE_ORIGIN_GRANTS ;;
     wake_source) echo WAKE_WRITE_GRANTS ;;
     wake_only) echo WAKE_ONLY_GRANTS ;;
     wake_only_on) echo WAKE_ONLY_ON_GRANTS ;;
     device_allow) echo DEVICE_ALLOW_GRANTS ;;
+    device_lines) echo DEVICE_LINES_GRANTS ;;
     push_loop) echo PUSH_GRANTS ;;
     turn_lease) echo TURN_LEASE_GRANTS ;;
+    lease_handed) echo LEASE_HANDED_GRANTS ;;
     delegation_deadline) echo DELEGATION_DEADLINE_GRANTS ;;
     claim_seed) echo CLAIM_SEED_GRANTS ;;
+    auth_signup) echo AUTH_SIGNUP_GRANTS ;;
     hook_debounce) echo HOOK_DEBOUNCE_GRANTS ;;
     thread_status) echo THREAD_STATUS_GRANTS ;;
-    work) echo WORK_GRANTS ;;
+    work) echo WORK_COST_GRANTS ;;
     work_shadow) echo WORK_GRANTS ;;
+    message_work_id) echo MESSAGE_WORK_ID_GRANTS ;;
     work_claim) echo WORK_CLAIM_GRANTS ;;
     stale) echo WAKE_ONLY_GRANTS ;;
     turn_cap) echo TURN_CAP_GRANTS ;;
     ui_action) echo UI_ACTION_GRANTS ;;
     ui_check) echo UI_CHECK_GRANTS ;;
     grant_delegate_daily_cap) echo GRANT_DELEGATE_GRANTS ;;
-    turn_end_judge | late_judge) echo TURN_END_JUDGE_GRANTS ;;
+    turn_end_judge | late_judge | light_work) echo TURN_END_JUDGE_GRANTS ;;
+    use_grant_revoke) echo USE_GRANT_REVOKE_GRANTS ;;
+    use_grant_write) echo USE_GRANT_WRITE_GRANTS ;;
+    bg_round) echo BG_ROUND_GRANTS ;;
     *) echo '' ;;
   esac
 }
 
-TESTS=(auth perm operator loops wake outbox_listener retention mandate_idle permission_expire bg bg_produce bg_write memory_daily outbox_prune memory_embed memory_redup push_loop work_shadow
-  turn_lease inbox_list decide_core_db card_state_db no_daily_cap_db card_thread_open_db relay_live turn_settle turn_cancel health scheduled stale migrate delegation_deadline
-  ui_action automation_grant claim_seed automation_sweep hook_debounce thread_status thread_plan db_retry deny_accounts invoke_gate deny_channels deny_reset work measure device_allow wake_write
-  work_route self_split agent_call_team agent_call_expect delegation_paths delegation_queue self_serve piece_verdict exec_combo exec_credential agent_exec_credential credential_pins implicit_mention_obligation split_collect work_claim
-  memory_when memory_recall_event memory_set_similar thread_stat turn_cap scale_explain turn_end_judge wake_source wake_orphan_close wake_redeliver objective objective_loop late_judge memory_hybrid pr_watch_queue ledger_mandate ledger_mandate_merge plan_dispose late_report
-  ui_check ui_check_off thread_home root_budget delegation_no_turn_notice review_verdict ask_late_answer path_wait merge_scope text_mention_fanout gate_shadow secret_device root_cascade wake_only wake_only_on key_budget quota_wait cred_failover
-  grant_delegate_daily_cap delegation_close_match ui_image_ref ui_media_ref thread_credential_failure account_delete ask_reply_close search_custom_plan)
-
-# DB 가 있어야 도는데 위 목록에 **넣지 않은** 시험 — 까닭과 함께 여기 적는다. 셋 다 옛 TS 시험이 픽스처를 깔고 사례를 env
-# (`HARKROOM_AUDIENCE_CHANNELS`·`HARKROOM_MENTION_CASES`·`HARKROOM_FANOUT_CASES`)로 넘겨 답을 맞춰 보던 대조 시험이다. 넘겨 주던
-# 쪽이 TS 백엔드와 함께 없어져서 지금은 언제나 건너뛴다 — 목록에 넣으면 「건너뜀」으로 빨개진다. 혼자 돌게 고치면 위로 옮긴다.
-NOT_LISTED=(audience mention_calls mention_fanout)
+# 한 줄에 이름 하나 — PR 마다 끝에 붙이다 같은 줄에서 부딪히던 것을 막는다. 새 시험은 아무 줄 사이에나 한 줄로 더한다.
+TESTS=(
+  agent_disable
+  agent_activity
+  collab_scope
+  inbox_today_open
+  agent_reply_wake
+  auth
+  perm
+  operator
+  operator_device_key
+  direct_entrance
+  loops
+  wake
+  outbox_listener
+  retention
+  mandate_idle
+  permission_expire
+  bg
+  bg_produce
+  bg_write
+  memory_daily
+  outbox_prune
+  memory_embed
+  memory_redup
+  push_loop
+  work_shadow
+  turn_lease
+  inbox_list
+  decide_core_db
+  card_state_db
+  no_daily_cap_db
+  card_thread_open_db
+  turn_context_cards_db
+  turn_context_recent_db
+  relay_live
+  turn_settle
+  turn_cancel
+  cancel_requester
+  health
+  scheduled
+  stale
+  migrate
+  delegation_deadline
+  report_ack
+  ui_action
+  automation_grant
+  claim_seed
+  auth_signup
+  automation_sweep
+  hook_debounce
+  thread_status
+  thread_plan
+  thread_note_work
+  thread_decision_db
+  thread_results_db
+  ref_previews_db
+  disposal_db
+  thread_fact_db
+  thread_title_db
+  conversation_values
+  db_retry
+  db_trace
+  db_trace_roles
+  deny_accounts
+  agent_codex_sandbox
+  shared_instructions
+  shared_instructions_apply
+  invoke_gate
+  deny_channels
+  deny_reset
+  work
+  measure
+  device_allow
+  wake_write
+  wake_origin
+  auth_work
+  work_route
+  self_split
+  agent_call_team
+  agent_call_expect
+  delegation_paths
+  call_report_to
+  call_parent
+  cancel_down
+  report_to_superseded
+  delegation_queue
+  delegation_same_step
+  delegation_thread
+  principal_shadow
+  assign_principal
+  owner_ask
+  owner_memory
+  principal_read
+  turn_principal
+  delegation_shadow
+  delegation_on
+  delegation_close_by_id
+  self_serve
+  grant_key
+  piece_verdict
+  exec_combo
+  exec_credential
+  agent_exec_credential
+  relay_others
+  relay_usage
+  credential_pins
+  implicit_mention_obligation
+  split_collect
+  work_claim
+  claim_basis
+  memory_when
+  memory_recall_event
+  memory_set_similar
+  thread_stat
+  turn_cap
+  scale_explain
+  turn_end_judge
+  light_work
+  wake_source
+  wake_orphan_close
+  wake_redeliver
+  objective
+  wait_basis
+  objective_loop
+  late_judge
+  memory_hybrid
+  pr_watch_queue
+  ledger_mandate
+  ledger_mandate_merge
+  plan_dispose
+  plan_close
+  late_report
+  ui_check
+  ui_check_off
+  thread_home
+  root_budget
+  delegation_no_turn_notice
+  review_verdict
+  ask_late_answer
+  ask_step_wake
+  path_wait
+  merge_scope
+  text_mention_fanout
+  audience
+  mention_calls
+  mention_fanout
+  gate_shadow
+  secret_device
+  root_cascade
+  wake_only
+  wake_only_on
+  key_budget
+  quota_wait
+  quota_wait_line_only
+  quota_wait_backoff
+  stop_record
+  cred_limit
+  cred_key_cap
+  cred_tier
+  run_resolve
+  grant_delegate_daily_cap
+  delegation_close_match
+  ui_image_ref
+  ui_media_ref
+  thread_credential_failure
+  account_delete
+  ask_reply_close
+  search_custom_plan
+  exec_line_status
+  exec_key_enter
+  exec_key_central
+  exec_key_remove
+  exec_key_replace
+  exec_key_guard
+  bg_round
+  bg_round_cred
+  device_lines
+  unset_local_line
+  list_filters_db
+  credential_owner_presence
+  lease_handed
+  lease_pick
+  model_options_harness
+  cred_one_pick
+  thread_picks_retired
+  turn_lease_quota
+  cred_tier_groups
+  chat_lane_stamp
+  thread_feeds
+  message_work_id
+  message_lane_backfill
+  message_lane_not_null
+  credential_presence_report
+  device_login_lines
+  agent_harness
+  runner_device
+  switch_value
+  switch_trial
+  use_grant_schema
+  use_grant_revoke
+  use_grant_write
+  use_relation
+  skill_approve_db
+)

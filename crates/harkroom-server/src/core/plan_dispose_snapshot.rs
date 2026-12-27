@@ -162,7 +162,8 @@ fn shown<'a>(
     snap: &'a Snapshot,
     now: i64,
 ) -> impl Iterator<Item = (&'a str, &'a Snap)> {
-    let live = snap.live(now);
+    // 닫힌 계획(EC8)은 스냅숏이 다음 훑기에 비워지기 전에도 바로 「손볼 곳」이 없다.
+    let live = snap.live(now) && !crate::core::plan_dispose::plan_closed(doc);
     doc["steps"]
         .as_array()
         .into_iter()

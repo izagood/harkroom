@@ -22,7 +22,7 @@ import { errorText } from '../lib/errorText';
  * `Identity::STATUS_MARKS` 와 **같은 키를 본다** — 두 화면이 같은 세 상태를 그리므로,
  * 다른 키를 들면 고르는 자리와 읽는 자리의 말이 갈린다(`status` 영역 머리말의 근거).
  */
-const LABEL_KEY: Record<AccountStatus, MessageKey> = {
+export const LABEL_KEY: Record<AccountStatus, MessageKey> = {
   available: 'status.value.available',
   away: 'status.value.away',
   dnd: 'status.value.dnd',

@@ -91,7 +91,7 @@ impl RunnerLink for &Link {
                     body: body.to_string(),
                 }
             }
-            LinkRequest::Mcp { payload } => {
+            LinkRequest::Mcp { payload, .. } => {
                 let id = payload.get("id").cloned();
                 let messages = match (payload["method"].as_str().unwrap(), id) {
                     ("notifications/initialized", None) => vec![],
@@ -128,7 +128,7 @@ impl LeaseNotice for Link {
 }
 impl LeaseHandoff for Link {
     fn heartbeat(&self, _cause: &str) {}
-    fn lease(&self, cause: &str, _lease_id: &str, _token: &str, _expires_at: &str) {
+    fn lease(&self, cause: &str, _lease_id: &str, _token: &str, _expires_at: &str, _bg: bool) {
         push(&self.leased, cause.into());
     }
     fn lease_ended(&self, cause: &str) {
@@ -346,6 +346,7 @@ fn call<'a>(
         }),
         base: BaseInputs {
             harness: AgentHarness::ClaudeCode,
+            built_model: None,
             can_register_turn_keys: false,
             state_dir: state,
             mcp_config_path: state,
@@ -433,17 +434,17 @@ fn normal_path_releases_slot_once_and_keeps_lease_for_retry() {
     assert_eq!(book.get("m7"), Some(Booked::Held), "장부가 쥔다");
 }
 
-/// 재시도 갈래 두 번 → 발급 1회·임대 끝 0회, 마지막 실패(시도 상한) → 임대 끝 1회·장부 빔. 되돌리면(Drop 이 정상 길에서도 놓으면)
-/// 둘째 시도가 다시 발급을 청한다(서버는 끝난 멘션에 409 `lease_used`).
+/// 재시도 갈래 세 번 → 발급 1회·임대 끝 0회·장부가 계속 쥔다. 시도 횟수 상한이 없으니 몇 번째 실패든 임대를 놓지 않는다.
+/// 되돌리면(Drop 이 정상 길에서도 놓으면) 다음 시도가 다시 발급을 청한다(서버는 끝난 멘션에 409 `lease_used`).
 #[test]
-fn retries_reuse_one_lease_and_final_failure_ends_it_once() {
+fn retries_reuse_one_lease_and_never_end_it() {
     let w = world("retry");
     let (mine, other) = (link(Read::Error), link(Read::Error));
     let clients = AgentClients::new(&mine, "t");
     let seen = RefCell::new(Seen::default());
     let (ledger, book) = (fresh(), LeaseBook::default());
 
-    for _ in 0..2 {
+    for _ in 0..3 {
         call(
             &w,
             &ledger,
@@ -457,30 +458,8 @@ fn retries_reuse_one_lease_and_final_failure_ends_it_once() {
     }
     assert_eq!(got(&mine.http), ["POST /agent/turn-leases"], "발급은 한 번");
     assert_eq!(got(&mine.leased), ["m7"], "오퍼레이터 맡김도 한 번");
-    assert_eq!(n(&mine.lease_ended), 0, "재시도 사이 임대 끝 없음");
-    assert_eq!(book.get("m7"), Some(Booked::Held));
-
-    call(
-        &w,
-        &ledger,
-        &book,
-        (&mine, &other),
-        &clients,
-        Sched::default(),
-        &seen,
-        false,
-    );
-    assert_eq!(
-        got(&mine.http),
-        ["POST /agent/turn-leases"],
-        "마지막 시도도 다시 청하지 않는다"
-    );
-    assert_eq!(
-        got(&mine.lease_ended),
-        ["m7"],
-        "마지막 실패에 임대 끝 한 번"
-    );
-    assert!(book.is_empty(), "장부에서 지웠다");
+    assert_eq!(n(&mine.lease_ended), 0, "셋째 실패에도 임대 끝 없음");
+    assert_eq!(book.get("m7"), Some(Booked::Held), "장부가 계속 쥔다");
     assert_eq!(n(&other.lease_ended), 0);
 }
 
@@ -576,6 +555,11 @@ fn each_attempt_notes_its_own_account_folder_transcript() {
             id: "l1".into(),
             token: "t".into(),
             expires_at: "x".into(),
+            bg_round: false,
+            workdir_mark: false,
+            harness: None,
+            model: None,
+            effort: None,
         },
     );
     let mut fold = noting_outcome(
@@ -594,6 +578,8 @@ fn each_attempt_notes_its_own_account_folder_transcript() {
         ctx: LoopCtx {
             session_id: Some("sess".into()),
             claude_config_dir: Some(dir.to_path_buf()),
+            opencode_home: None,
+            pi_home: None,
             ..LoopCtx::default()
         },
         ..OutcomeCtx::default()

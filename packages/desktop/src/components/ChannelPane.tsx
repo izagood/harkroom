@@ -1,14 +1,17 @@
+import { copyWithChipHrefsInList } from '../lib/chipCopy';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { GalleryScopeContext } from './Attachments';
 import type { GalleryScope } from '../lib/imageGallery';
 import { getCommunityController, useActiveStore, useCommunityRegistry } from '../state/communities';
-import { useWindowView } from '../state/windowView';
+import { useHighlightedId, useWindowView } from '../state/windowView';
 import { popOutChannel } from '../lib/windowActions';
 import { getController } from '../state/controller';
 import { MessageRows, OLDER_SKELETON_ROWS } from './MessageRows';
 import { groupProgress } from '../lib/progressGroup';
 import { groupAgentExchanges } from '../lib/agentExchange';
 import { Composer } from './Composer';
+import { DmAvatar } from './DmAvatar';
+import { DmLoginNotice } from './DmLoginNotice';
 import { TypingLine } from './TypingLine';
 import { JumpToLatestPill } from './JumpToLatestPill';
 import { ChannelFiles } from './ChannelFiles';
@@ -17,11 +20,15 @@ import { ChannelEmptyState } from './ChannelEmptyState';
 import { RunnerStatusLine } from './RunnerStatus';
 import { distanceFromBottom, isNearBottom, shouldPrefetchOlder } from '../lib/stickyBottom';
 import { appendedFromHere } from '../lib/ownSends';
-import { anchoredScrollTop, needsAnchorFix, pickAnchor, type ScrollAnchor } from '../lib/scrollAnchor';
+import { isResyncing, noteScrollWrite, watchScrollResync } from '../lib/scrollResync';
+import { anchorShiftedScrollTop, pickAnchor, type ScrollAnchor } from '../lib/scrollAnchor';
 import { useLocale, useT } from '../i18n/useT';
 import { displayBody } from '../lib/mention';
 import { selectAccountNames } from '../lib/accountNames';
 import { mentionedHandles, mentionedIds } from '@harkroom/shared';
+import { ActionButton } from './ui/ActionButton';
+import { ErrorState, Skeleton } from './ui/PaneState';
+import { SearchGlyph } from './ui/glyphs';
 import type { SectionId } from './settings/sections';
 
 /**
@@ -119,7 +126,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
    * 강조 점프가 걸린 커밋에 **이 화면도 함께 커밋되게** 구독한다. 그려지는 데는 쓰지 않는다 —
    * `jumpedThisCommitRef` 를 그 커밋 끝에서 지우는 효과가 돌려면 이 컴포넌트가 커밋돼야 한다.
    */
-  useActiveStore((s) => s.highlightedMessageId);
+  useHighlightedId();
   const bottomRef = useRef<HTMLDivElement>(null);
   /** 스크롤 상자 자체. 바닥에서 얼마나 떨어졌는지는 이 요소만 안다. */
   const listRef = useRef<HTMLDivElement>(null);
@@ -227,6 +234,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
     : dm
       ? dm.memberIds.filter((id) => id !== me?.id).map((id) => accounts[id]?.handle ?? '…').join(', ')
       : null;
+  const dmName = dm ? title || t('sidebar.dm.justMe') : undefined;
   // DM은 채널이 아니다 — '#'을 붙이면 존재하지 않는 채널 이름을 가리키게 된다.
   const composerTarget = channel ? `#${channel.name}` : (title ?? '');
 
@@ -361,6 +369,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
     setJumpVisible(false);
     setNewCount(0);
     bottomRef.current?.scrollIntoView?.({ block: 'nearest' });
+    noteScrollWrite(listRef.current, 'scrollToBottom');
     // 방금 **우리가** 옮긴 자리를 직전 위치로 적어 둔다. 이 두 줄이 없으면 다음 스크롤을
     // 재는 기준이 0 으로 남아, 사람이 위로 올린 것을 "내용이 자랐다"로 오해한다 —
     // 그러면 읽던 자리를 빼앗는다.
@@ -407,9 +416,12 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
     // `offsetTop` 이 0 이라 맨 위로 튄다. 기준은 그대로 두어, 창이 그 줄을 다시 그리면 다시 듣는다.
     const node = anchorRows().find((r) => r.dataset.anchorId === held.id);
     if (!node) return;
-    const next = anchoredScrollTop(held.anchor, node.offsetTop);
-    if (!needsAnchorFix(el.scrollTop, next)) return;
+    // **그 줄이 움직인 만큼만** 옮긴다. 줄이 그대로면 쓰지 않는다 — 마지막 scroll 이벤트 뒤에
+    // 바뀐 `scrollTop` 은 관성 스크롤(사람의 손)이고, 절대값으로 되쓰면 그것을 되감아 멈춘다(S2).
+    const next = anchorShiftedScrollTop(held.anchor, node.offsetTop, el.scrollTop);
+    if (next === null) return;
     el.scrollTop = next;
+    noteScrollWrite(el, 'restoreAnchor');
     // 방금 **우리가** 옮긴 자리다 — 적어 두지 않으면 다음 스크롤을 "사람이 올렸다"로 읽는다.
     lastScrollTopRef.current = el.scrollTop;
     held.anchor = { top: node.offsetTop, offset: held.anchor.offset };
@@ -715,9 +727,17 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
    * 스크롤 한 번에 채널 화면이 프레임마다 다시 그려진다(목록이 수백 줄인 자리다).
    * 화면에 나오는 것은 버튼의 유무뿐이고, 그것만 상태로 둔다.
    */
+  /** 굴리는 중 앱이 쓴 위치와 화면이 엇갈린 채 멈추지 않게 한다(`lib/scrollResync.ts` 의 근거). */
+  useEffect(() => {
+    const el = listRef.current;
+    return el ? watchScrollResync(el, 'channel') : undefined;
+  }, [activeChannelId]);
+
   const onListScroll = () => {
     const el = listRef.current;
     if (!el) return;
+    // 맞추기가 민 1px 은 사람의 스크롤이 아니다 — 읽으면 바닥 추종이 꺼진다.
+    if (isResyncing(el)) return;
     // **바닥 판정보다 먼저 본다.** 스크롤이 없는 짧은 상자에서는 위와 아래가 같은 자리라,
     // 바닥 분기의 이른 반환 뒤에 두면 그 채널에서는 영원히 돌지 않는다.
     maybeLoadOlder(el);
@@ -785,6 +805,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
   }
 
   const isArchived = channel?.archivedAt != null;
+  const nothingLoaded = roots.length === 0 && !!channelHasMore && olderFailed && !olderSkeleton && !backfilling;
   const channelPins = channelPinsRaw ?? [];
 
   return (
@@ -811,7 +832,17 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
             {title} <span aria-hidden="true" className="text-meta text-fg-subtle">⌄</span>
           </button>
         ) : (
-          <span className="shrink-0 whitespace-nowrap text-name font-semibold">{title}</span>
+          <>
+            {/* 이름은 바로 옆에 글자로 서 있다 — 아바타는 읽지 않는다. 상태는 적지 않는다(모르는 때가 있다). */}
+            {dm && (
+              <span aria-hidden="true" data-testid="dm-header-avatar" className="shrink-0">
+                <DmAvatar peers={dm.memberIds.filter((id) => id !== me?.id)} accounts={accounts} me={me} />
+              </span>
+            )}
+            {/* 「나」는 혼자 쓰는 메모일 때만이다 — 목록에 아직 없는 대화(`dm` 없음)는 상대를 모르니 비워 둔다.
+                이름이 길면 이름이 준다: 옆의 [찾기]·⧉ 를 화면 밖으로 밀지 않는다. */}
+            <span data-testid="dm-header-name" title={dmName} className="min-w-0 truncate text-name font-semibold">{dmName}</span>
+          </>
         )}
         {channel?.topic && <span className="truncate text-meta text-fg-subtle">{channel.topic}</span>}
         {channel?.repo && <span className="rounded-row bg-surface-sunken px-1.5 text-meta text-fg-muted">{channel.repo}</span>}
@@ -819,14 +850,17 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
         {/* 검색은 ⌘K 로도 열리지만 단축키만으로는 보이지 않는다(#258). 헤더 버튼은
             **지금 보는 대화로 좁힌 채** 열고, ⌘K 는 전역으로 남는다 — 두 진입점이 서로
             다른 뜻을 가지므로 title 에 그 차이를 적는다. DM 에도 같은 버튼이 나온다. */}
-        <button
-          className="ml-auto shrink-0 rounded-row border border-border px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-sunken"
-          onClick={() => onOpenSearch?.(true)}
-          aria-label={t('channel.header.searchLabel')}
-          title={t('channel.header.searchTitle')}
-        >
-          {t('channel.header.search')}
-        </button>
+        <span className="ml-auto shrink-0">
+          <ActionButton
+            size="sm"
+            icon={<SearchGlyph />}
+            onClick={() => onOpenSearch?.(true)}
+            aria-label={t('channel.header.searchLabel')}
+            title={t('channel.header.searchTitle')}
+          >
+            {t('channel.header.search')}
+          </ActionButton>
+        </span>
         {/* ⧉ 채널을 새 창으로(판 3 C1, 채널 머리). 메인에만 있다 — 채널 창은 이미 창이다. 옮긴다(W1). */}
         {windowView.kind === 'main' && (
           <button
@@ -857,8 +891,8 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
             data-testid={`channel-view-${value}`}
             onClick={() => setView(value)}
             // 밑줄 탭: 고른 것만 강조색 밑줄. 칩 모양으로 두면 인박스 필터와 헷갈린다.
-            className={`-mb-px border-b-2 px-2 py-1.5 text-meta ${view === value
-              ? 'border-accent font-medium text-fg'
+            className={`-mb-px border-b-2 px-2.5 py-2 text-sub ${view === value
+              ? 'border-accent font-semibold text-fg'
               : 'border-transparent text-fg-muted hover:text-fg'}`}
           >
             {label}
@@ -891,7 +925,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
                       패널까지 열고 강조를 거는 일이 이미 거기 한 곳에 있다(#178). */}
                   <button
                     className="flex w-full gap-2 px-6 py-0.5 text-left text-body text-fg hover:bg-surface-sunken"
-                    onClick={() => void getController().openMessage(p.messageId)}
+                    onClick={() => void windowView.openMessage(p.messageId).catch(() => {})}
                   >
                     <span className="shrink-0 font-semibold">{p.message.kind === 'system' ? t('message.system.author') : accounts[p.message.authorId]?.handle ?? '…'}</span>
                     {/* 본문은 한 줄만 미리 보여 준다 — 목록이 대화를 두 번 그리는 자리가 되면
@@ -927,7 +961,16 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
         className="flex-1 overflow-y-auto py-2"
       >
         {/* 뒤채움 중에는 숨긴다 — 곧 그 구간이 채워져 사라질 버튼이다(#1226 designer n2). */}
-        {activeChannelId && channelHasMore && !backfilling && (
+        {/* 한 줄도 못 받은 채 실패했으면 버튼 위 한 줄이 아니라 화면이 말한다(시안 11판). */}
+        {nothingLoaded && (
+          <ErrorState
+            testId="channel-load-failed"
+            title={t('channel.loadFailed')}
+            detail={t('channel.loadFailedDetail')}
+            action={<ActionButton size="sm" onClick={loadOlderPage}>{t('common.retry')}</ActionButton>}
+          />
+        )}
+        {activeChannelId && channelHasMore && !backfilling && !nothingLoaded && (
           // 서버 히스토리 창(최신 N개) 밖으로 밀려난 대화로 돌아가는 유일한 경로다.
           <div className="px-4 py-2 text-center">
             {/* 받는 중(자리표시가 선 동안)에는 **숨기지 않고** 비활성 + 「불러오는 중」으로 바꾼다(#1463 designer
@@ -958,13 +1001,20 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
           <ChannelEmptyState channel={channel} isArchived={isArchived} />
         )}
         {(roots.length === 0 || holdForBackfill) && waitingFirstWindow && slowFirstPage && (
-          <div className="px-4 py-10 text-center text-meta text-fg-subtle" role="status" data-testid="channel-loading">
-            {t('channel.loadingMessages')}
+          <div role="status" data-testid="channel-loading" className="px-4 py-2">
+            {/* 늦게 세우는 일(400ms)은 `slowFirstPage` 가 이미 한다 — `LoadingState` 를 쓰면 두 번 늦는다. */}
+            <span className="sr-only">{t('channel.loadingMessages')}</span>
+            {[0, 1, 2].map((i) => (
+              <div key={i} aria-hidden="true" className="flex gap-3 py-2.5">
+                <Skeleton className="size-8 shrink-0" />
+                <div className="flex flex-1 flex-col gap-2 pt-1"><Skeleton className="h-3 w-1/4" /><Skeleton className="h-3 w-3/4" /></div>
+              </div>
+            ))}
           </div>
         )}
         {/* 줄들을 한 상자에 담는다 — 높이 변화를 지켜볼 대상이자, 붙잡을 후보의 범위다
             (`contentRef` 주석). 상자는 아무 모양도 주지 않으므로 목록의 배치는 그대로다. */}
-        <div ref={contentRef}>
+        <div ref={contentRef} onCopy={copyWithChipHrefsInList}>
         {/* 줄은 창으로 좁혀 그린다(`MessageRows` 의 근거). 채널마다 새로 만드는 이유: 잰 높이·
             창 위치는 그 채널의 것이다 — 들고 가면 새 채널의 첫 계산이 남의 높이로 시작한다. */}
         <MessageRows
@@ -1034,6 +1084,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
         );
       })()}
       <div className="border-t border-border p-3">
+        {dm && <DmLoginNotice onOpenSettings={onOpenSettings} />}
         {isArchived ? (
           <div className="rounded-row bg-surface-sunken p-2 text-center text-fg-subtle">
             {t('channel.pane.archived')}
@@ -1045,7 +1096,10 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
             // 같은 값을 두 번 넘긴다 — 뜻이 둘이라서다(Composer 의 prop 주석): 여기는
             // 채널에 직접 올리는 자리라 예약도 되고 자동 멘션도 그 채널의 것을 본다.
             autoMentionChannelId={activeChannelId}
-            placeholder={`Message ${composerTarget}`}
+            placeholder={dm && title === ''
+              // 혼자 쓰는 메모는 상대 이름이 없다.
+              ? t('channel.pane.composerPlaceholderMemo')
+              : t(channel ? 'channel.pane.composerPlaceholder' : 'channel.pane.composerPlaceholderDm', { target: composerTarget })}
             // 채널을 **지금 렌더된 것으로 붙여 준다**(#223). 보냄 취소 창이 도는 동안
             // 채널을 옮겨도 이 클로저가 든 채널로 나간다 — 컨트롤러가 스토어를 다시 읽으면
             // 옮긴 채널로 새어 나간다.
@@ -1062,7 +1116,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
           "널일 수도 있다" 는 거짓 신호가 남는다. */}
       {view === 'files' && (
         <div className="absolute inset-0 z-10 flex">
-          <ChannelFiles key={activeChannelId} channelId={activeChannelId} onClose={() => setView('messages')} />
+          <ChannelFiles key={activeChannelId} channelId={activeChannelId} />
         </div>
       )}
       {view === 'doc' && channel && (
@@ -1070,7 +1124,6 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
           <ChannelDocPanel
             key={activeChannelId}
             channelId={activeChannelId}
-            onClose={() => setView('messages')}
             // 채널 문서의 본문도 멘션을 담는다(#279) — 여기서 신호를 끊으면 같은 `@handle` 이
             // 대화에서는 눌리고 문서에서는 안 눌린다.
             onOpenProfile={onOpenProfile}

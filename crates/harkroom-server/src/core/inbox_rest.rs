@@ -7,8 +7,7 @@
 //! - `threads=1` 이면 스레드 머리·처리 상태(`threads`·`threadStates`)도 싣는다 — [`super::inbox_threads`](S5.4 MS2c). 키 차례는 TS
 //!   `{ entries, threads, threadStates, ...extra }` 그대로(`truncated` 가 맨 끝).
 //! - **답하지 않고 읽은 요청 그대로 TS 로 넘기는 것**:
-//!   - 위임 v2 스위치(`HARKROOM_DELEGATION_V2`) 값이 없으면 — 켜진 서버는 줄마다 위임 요약(`delegations`)을 싣는데, 값이 없으면
-//!     TS 의 env 를 모르므로 넘긴다(`msg_post` 와 같은 판단). 켜짐·꺼짐이 적혀 있으면 Rust 가 그대로 답한다(MS2b-2).
+//!   - (없음 — 위임 v2 는 언제나 켬이라 줄마다 위임 요약(`delegations`)을 싣는다. 옛 스위치 `HARKROOM_DELEGATION_V2` 는 걷었다.)
 use crate::auth::RequireAccount;
 use crate::core::inbox_list::{
     INBOX_PAGE_LIMIT, InboxQuery, InboxRow, list_inbox, list_inbox_newest,
@@ -140,18 +139,15 @@ async fn threads_part(pool: &PgPool, me: &str, rows: &[InboxRow]) -> sqlx::Resul
 
 async fn inbox(
     State(st): State<Arc<InboxRestState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
     RequireAccount(me, _): RequireAccount,
     req: Request,
 ) -> Response {
-    let v2 =
-        crate::core::msg_post::delegation_v2(crate::env_once::get(&crate::env_once::DELEGATION_V2));
+    // 위임 v2 는 언제나 켬(옛 스위치 `HARKROOM_DELEGATION_V2` 는 걷었다).
+    let v2 = true;
     let Some(q) = parse(req.uri().query()) else {
         // TS zod 오류와 같은 400 — 문구는 다르다(대조는 상태만 본다, `ask.rs` 와 같은 약속).
         return json_err(StatusCode::BAD_REQUEST, "invalid_request", "query: invalid");
-    };
-    let Some(v2) = v2 else {
-        return crate::proxy::forward(ConnectInfo(peer), req).await;
     };
     // TS `capped = since === undefined && unread !== true`.
     if q.since.is_none() && !q.unread {

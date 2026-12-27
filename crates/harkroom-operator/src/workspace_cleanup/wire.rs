@@ -221,6 +221,7 @@ mod tests {
         assert!(t.join().unwrap());
     }
 
+    #[cfg(unix)]
     #[test]
     fn protected_roots_are_real_paths_and_skip_missing() {
         let t = std::env::temp_dir().join(format!("hk-wire-{}", std::process::id()));

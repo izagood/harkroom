@@ -74,8 +74,6 @@ async fn self_piece_opens_without_team_and_keeps_siblings() {
     };
     // 스위치는 처음 읽힐 때 한 번만 읽힌다 — 이 바이너리의 시험은 이것 하나다.
     unsafe {
-        std::env::set_var("HARKROOM_SELF_SPLIT", "on");
-        std::env::set_var("HARKROOM_DELEGATION_V2", "on");
         // 조각 수 상한(F1c) — 이 시험은 열린 조각 2개에서 막히는 것을 본다.
         std::env::set_var("HARKROOM_SELF_PIECE_CAP", "2");
     }
@@ -131,7 +129,7 @@ async fn self_piece_opens_without_team_and_keeps_siblings() {
     let ask = |who: &Account, to: &[&str]| {
         let args = json!({ "channelId": channel, "threadRootId": root, "body": "조각", "to": to });
         let (pool, st, who) = (pool.clone(), &st, who.clone());
-        async move { answer(&pool, Some(st), false, &who, &args, None, None, false).await }
+        async move { answer(&pool, Some(st), &who, &args, None, None, false).await }
     };
 
     // 남과 섞인 `to`·사람의 자기 위임은 스위치가 켜져도 예전 거절이고 아무것도 쓰지 않는다.
@@ -189,7 +187,7 @@ async fn self_piece_opens_without_team_and_keeps_siblings() {
     .unwrap();
     let args =
         json!({ "channelId": channel, "threadRootId": other, "body": "조각", "to": ["ss-me"] });
-    let elsewhere = answer(&pool, Some(&st), false, &me, &args, None, None, false)
+    let elsewhere = answer(&pool, Some(&st), &me, &args, None, None, false)
         .await
         .expect("answered");
     assert!(elsewhere.contains("delegationId"), "{elsewhere}");

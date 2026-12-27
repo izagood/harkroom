@@ -48,6 +48,7 @@ pub struct RetiringEntry {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reaped {
     pub agent_id: String,
+    pub pid: i32,
     /// 있으면 이 id 로 exit 통지(code·signal 모름)를 낸다.
     pub incarnation_id: Option<String>,
     /// 그 에이전트의 회수 중 러너가 다 물러났고 보류를 심었던 적이 있다 — 지금 러너에 보류 풀기를 알린다.
@@ -143,6 +144,7 @@ impl RetiringSet {
         }
         Some(Reaped {
             agent_id: agent_id.to_string(),
+            pid,
             incarnation_id: entry.incarnation_id,
             // 회수 중인 러너가 아직 남았으면 풀지 않는다 — 보류는 그 러너들의 턴도 담고 있다.
             release_handover: empty && any_stopped,

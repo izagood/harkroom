@@ -53,6 +53,7 @@ impl TurnError for Err {
             Err::Quota => TurnEnd::Quota {
                 resets_at: None,
                 api_line: None,
+                marked: false,
             },
             Err::Gate => TurnEnd::GateRequeue {
                 why: "passed".into(),
@@ -123,6 +124,8 @@ struct Fake {
     /// 정리 때 멘션 자리가 열려 있었나(`run_mention` 시험).
     probe: Option<crate::turn_attempt_account::MentionSlots>,
     open_at_release: Vec<bool>,
+    /// H12-B″ — 서버가 한도 표지를 적었다고 답할지.
+    pool_marked: bool,
 }
 
 impl SettleDeps for Fake {
@@ -170,6 +173,15 @@ impl RunDeps<Err> for Fake {
     }
     fn account_trail(&mut self, trail: &[AccountFailure]) {
         self.trails.push(trail.to_vec());
+    }
+    fn pool_exhausted(
+        &mut self,
+        _trail: &[AccountFailure],
+        _last: Option<&FailureOf>,
+        _mention_id: &str,
+    ) -> bool {
+        self.order.push("pool_exhausted");
+        self.pool_marked
     }
     fn before_fail(&mut self, err: &Err, _mention_id: &str) {
         self.order.push("before_fail");
@@ -351,10 +363,51 @@ fn exhausted_lane_runs_before_fail_then_trail_then_fail_notice() {
     assert_eq!(d.fails.len(), 1);
     assert!(matches!(d.fails[0].body, FailBody::Quota { .. }));
     // 물러남 판정은 통지보다 먼저, 정리는 그 뒤.
-    assert_eq!(d.order, vec!["before_fail", "fail", "slot", "ended"]);
+    assert_eq!(
+        d.order,
+        vec!["before_fail", "pool_exhausted", "fail", "slot", "ended"]
+    );
     assert_eq!(d.outcomes, vec![false]);
     assert_eq!(d.read, vec![vec![7]]);
     assert_eq!(s.released.load(Ordering::SeqCst), 1);
+}
+
+/// H12-B″ — 축이 한도로 끝나고 서버가 표지를 적었으면(`pool_exhausted` → true) 첫 턴은 실패 글·읽음 없이 접혀 다시 띄워진다.
+/// 다시 띄운 턴도 한도면 그때 실패 글이다.
+#[test]
+fn marked_pool_limit_requeues_once_through_run_one() {
+    let s = setup();
+    let mut d = Fake {
+        lane: vec![acc("a")],
+        pool_marked: true,
+        ..Fake::default()
+    };
+    let mut t = turn(vec![(Err(Err::Quota), true)]);
+    run_one(&s.ledger, &mut d, &mut t, s.launch);
+    assert!(d.fails.is_empty(), "{:?}", d.fails);
+    assert!(d.read.is_empty());
+    assert_eq!(d.lease_released, 1);
+    assert_eq!(s.released.load(Ordering::SeqCst), 1, "스레드 임대도 놓는다");
+    assert!(!s.ledger.lock().unwrap().thread_in_flight("c:t"));
+
+    // 폴이 같은 항목을 다시 내준다 — 두 번째 한도는 실패 글.
+    let tried = s.ledger.lock().unwrap().start(&[7], "c:t");
+    let launch = Launch {
+        lead_entry: json!({ "id": 7, "reason": "mention", "messageId": "m7" }),
+        lead_mention: json!({ "id": "m7", "channelId": "c" }),
+        bundled: vec![],
+        anchor: "t".into(),
+        thread_key: "c:t".into(),
+        tried,
+        claim: None,
+        slot_held: true,
+        reservation: None,
+    };
+    let mut t = turn(vec![(Err(Err::Quota), true)]);
+    run_one(&s.ledger, &mut d, &mut t, launch);
+    assert_eq!(d.fails.len(), 1);
+    assert!(matches!(d.fails[0].body, FailBody::Quota { .. }));
+    assert_eq!(d.read, vec![vec![7]]);
 }
 
 #[test]
@@ -819,6 +872,8 @@ fn relay_cancel_between_attempts_blocks_next() {
                 agent_account_id: "agent".into(),
                 channel_id: "c".into(),
                 thread_root_id: Some("t".into()),
+                work_id: None,
+                cause_message_id: None,
                 harness: "claude-code".into(),
                 mode: None,
                 accepts_input: true,
@@ -847,4 +902,142 @@ fn relay_cancel_between_attempts_blocks_next() {
     assert!(relay.is_empty(), "정리 뒤 세션이 닫혔다");
     assert!(!slots.is_open("m7"));
     assert_eq!(d.fails.len(), 1);
+}
+
+/// s1(앱 업데이트 고아 턴): 물러나는 러너의 턴이 관문에서 접히면(`fold_if_draining`) 실패가 아니다 — 실패 통지·물러남 판정·
+/// 읽음·임대 잃음 표지 없이 접고 시도도 세지 않는다. 읽지 않은 멘션은 이관 보류가 풀리면 새 러너가 다시 띄운다.
+/// 다음 계정으로도 넘어가지 않는다(물러남 [중단] 이 다음 시도의 관문을 막는다).
+#[test]
+fn run_mention_drain_fold_is_not_a_failure_and_stays_unread() {
+    struct DrainTurn {
+        slot: LiveSlot,
+        slots: MentionSlots,
+        ran: u32,
+        blocked: u32,
+    }
+    impl TurnAttempt for DrainTurn {
+        type Err = Err;
+        fn run(
+            &mut self,
+            _target: &MentionTarget,
+            _account: Option<&ClaudeAccount>,
+            _is_last: bool,
+            _delivered: &mut bool,
+        ) -> Result<TurnOk, Err> {
+            let live = Arc::new(LiveTurn::default());
+            self.slot.bind(Some(Arc::clone(&live)));
+            let out = if live.gate().is_err() {
+                self.blocked += 1;
+                Err(Err::Other("blocked"))
+            } else {
+                self.ran += 1;
+                // 턴 도중 러너가 물러나기에 들어갔고, 그 뒤 관문이 떴다 → 사람 대신 물러남으로 접혀 SIGTERM 으로 끝난다.
+                self.slots.begin_drain();
+                assert!(self.slot.fold_if_draining(true));
+                Err(Err::Quota)
+            };
+            self.slot.bind(None);
+            out
+        }
+    }
+    let s = setup();
+    let slots = MentionSlots::default();
+    let mut d = Fake {
+        lane: vec![acc("a1"), acc("a2")],
+        ..Fake::default()
+    };
+    let (mut ran, mut blocked) = (0, 0);
+    {
+        struct Out<'o> {
+            t: DrainTurn,
+            ran: &'o mut u32,
+            blocked: &'o mut u32,
+        }
+        impl TurnAttempt for Out<'_> {
+            type Err = Err;
+            fn run(
+                &mut self,
+                t: &MentionTarget,
+                a: Option<&ClaudeAccount>,
+                l: bool,
+                d: &mut bool,
+            ) -> Result<TurnOk, Err> {
+                let r = self.t.run(t, a, l, d);
+                (*self.ran, *self.blocked) = (self.t.ran, self.t.blocked);
+                r
+            }
+        }
+        run_mention(
+            &s.ledger,
+            &mut d,
+            &slots,
+            s.launch,
+            |_| (),
+            |slot, _| Out {
+                t: DrainTurn {
+                    slot,
+                    slots: slots.clone(),
+                    ran: 0,
+                    blocked: 0,
+                },
+                ran: &mut ran,
+                blocked: &mut blocked,
+            },
+        );
+    }
+    assert_eq!((ran, blocked), (1, 1), "a2 는 띄우지 않는다");
+    assert!(d.fails.is_empty(), "실패 통지가 없다: {:?}", d.fails);
+    assert!(d.read.is_empty(), "읽음 처리하지 않는다");
+    assert!(
+        d.before_fail.is_empty(),
+        "물러남 판정(before_fail)을 지나지 않는다"
+    );
+    assert_eq!(d.fenced_notices, 0, "임대 잃음 표지도 아니다");
+    assert_eq!(d.lease_released, 1);
+    let l = s.ledger.lock().unwrap();
+    assert!(l.done_entries().is_empty(), "끝낸 것으로 넘기지 않는다");
+    assert!(!l.thread_in_flight("c:t"));
+}
+
+/// 물러나기 표지 없이 접힌 턴(같은 오류)은 지금처럼 실패 갈래로 간다 — 위 시험의 대조.
+#[test]
+fn run_one_with_not_stopped_keeps_failure_path() {
+    let s = setup();
+    let mut d = Fake {
+        lane: vec![acc("a")],
+        ..Fake::default()
+    };
+    let mut t = turn(vec![(Err(Err::Other("x")), true)]);
+    run_one_with(
+        &s.ledger,
+        &mut d,
+        &mut t,
+        s.launch,
+        &|| false,
+        &|| false,
+        &|| false,
+    );
+    assert_eq!(d.fails.len(), 1);
+}
+
+/// V10c — 다른 기기가 턴을 넘겨받았으면 스레드 임대를 쥔 채여도 실패가 아니라 접힘이다(실패 글·읽음 없음).
+#[test]
+fn handed_over_turn_folds_without_failure_path() {
+    let s = setup();
+    let mut d = Fake {
+        lane: vec![acc("a")],
+        ..Fake::default()
+    };
+    let mut t = turn(vec![(Err(Err::Other("sigterm")), true)]);
+    run_one_with(
+        &s.ledger,
+        &mut d,
+        &mut t,
+        s.launch,
+        &|| false,
+        &|| true,
+        &|| false,
+    );
+    assert!(d.before_fail.is_empty() && d.fails.is_empty() && d.read.is_empty());
+    assert_eq!((d.fenced_notices, d.lease_released), (1, 1));
 }

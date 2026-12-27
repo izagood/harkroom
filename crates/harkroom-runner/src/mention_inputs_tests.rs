@@ -23,6 +23,12 @@ fn target(wake: Option<TargetWake>) -> MentionTarget {
         delegations: vec![],
         delegated_by: None,
         edited_mention: None,
+        bg_round: None,
+        work_id: None,
+        principal_account_id: None,
+        thread_called_by_others: None,
+        memory_withheld: false,
+        context_asker: None,
     }
 }
 
@@ -62,6 +68,54 @@ fn promise_only_from_this_mentions_scheduled_wake() {
         None,
         "카드 깨움은 아니다"
     );
+}
+
+/// 부름 재설계 P3 — 보고처 있는 부름의 결말로 깬 턴도 약속을 짓는다(기준선 = 결말 글 seq, 사유 없음).
+#[test]
+fn promise_from_call_outcome_with_other_report_thread() {
+    let call = |report_to: Value, seq: Value| MentionTarget {
+        mention_row: json!({ "id": "m", "seq": seq }),
+        delegation: Some(json!({ "callId": "d1", "reportTo": report_to })),
+        ..target(None)
+    };
+    let p = report_promise(&call(
+        json!({"channelId": "ctask", "threadRootId": "rtask"}),
+        json!(77),
+    ))
+    .unwrap();
+    assert_eq!(p.kind, PromiseKind::Call);
+    assert_eq!(
+        (
+            p.report_to.channel_id.as_str(),
+            p.report_to.thread_root_id.as_str()
+        ),
+        ("ctask", "rtask")
+    );
+    assert_eq!((p.base_seq, p.reason.as_str()), (77, ""));
+    assert_eq!(p.scheduled_turn_id, None);
+    assert_eq!(
+        report_promise(&call(
+            json!({"channelId": "c", "threadRootId": "root"}),
+            json!(77)
+        )),
+        None,
+        "보고처가 이 앵커면 약속이 아니다"
+    );
+    assert_eq!(
+        report_promise(&call(json!(null), json!(77))),
+        None,
+        "보고처 없음"
+    );
+    assert_eq!(
+        report_promise(&call(
+            json!({"channelId": "ctask", "threadRootId": "rtask"}),
+            json!(null)
+        )),
+        None,
+        "결말 글 seq 가 없으면 판정을 접는다"
+    );
+    let p = report_promise(&target(Some(scheduled(true, Some(42))))).unwrap();
+    assert_eq!(p.kind, PromiseKind::Wake, "예약 갈래는 그대로");
 }
 
 fn reads() -> MentionReads {
@@ -214,7 +268,7 @@ impl RunnerLink for &SlowLink {
                     body,
                 }
             }
-            LinkRequest::Mcp { payload } => {
+            LinkRequest::Mcp { payload, .. } => {
                 let id = payload.get("id").cloned();
                 let messages = match (payload["method"].as_str().unwrap(), id) {
                     ("notifications/initialized", None) => vec![],
@@ -246,7 +300,7 @@ impl crate::turn_attempt::LeaseNotice for SlowLink {
 }
 impl crate::mention_hooks::LeaseHandoff for SlowLink {
     fn heartbeat(&self, _cause: &str) {}
-    fn lease(&self, _cause: &str, _lease_id: &str, _token: &str, _expires_at: &str) {}
+    fn lease(&self, _cause: &str, _lease_id: &str, _token: &str, _expires_at: &str, _bg: bool) {}
     fn lease_ended(&self, _cause: &str) {}
 }
 impl AgentLink for &SlowLink {
@@ -303,5 +357,161 @@ fn read_mention_without_a_definition_does_not_launch() {
     assert_eq!(
         read_mention(&clients, &target(None)).unwrap_err(),
         DefinitionUnreadable
+    );
+}
+
+#[test]
+fn bg_round_swaps_instructions_read_only_and_budget() {
+    let ctx = || SystemContext {
+        handle: "h".into(),
+        channel_name: "sys".into(),
+        memory: MemoryContext::Unavailable,
+        operator_bin: "/bin/op",
+        harness: AgentHarness::Codex,
+        command_hook: false,
+        post_tool_hook: false,
+        lane: true,
+        lane_model: None,
+        turn_budget_ms: 1_800_000,
+    };
+    let mut t = target(None);
+    t.bg_round = Some(crate::bg_executor::BgJob {
+        id: "j1".into(),
+        kind: "cleanup".into(),
+        day: "2026-12-06".into(),
+        input: Default::default(),
+    });
+    let s = system_inputs(&reads(), &t, ctx());
+    assert_eq!(s.instructions, crate::bg_executor::BG_ROUND_INSTRUCTIONS);
+    assert!(s.read_only);
+    assert_eq!(s.turn_budget_ms, Some(15 * 60_000));
+    // 보통 턴은 그대로.
+    let s = system_inputs(&reads(), &target(None), ctx());
+    assert_ne!(s.instructions, crate::bg_executor::BG_ROUND_INSTRUCTIONS);
+    assert_eq!(s.turn_budget_ms, Some(1_800_000));
+}
+
+/// H6: 임대가 모델·effort 를 실었으면 그 축을 임대 값으로(출처 Agent — 스레드 고정이 졌다) · 같으면 출처 그대로 · 칸이 없으면
+/// 지금 길 · 하네스가 바뀌고 모델이 실렸으면 그 하네스의 그 모델.
+#[test]
+fn lease_pick_onto_takes_lease_model_and_effort() {
+    use crate::adapter::AgentHarness;
+    use crate::mention_body::lease_pick_onto;
+    use crate::mention_hooks::LeasePick;
+    let base = || {
+        let mut r = reads();
+        r.def = json!({"harness": "claude-code", "model": "opus", "effort": "high"});
+        r.turn_model.model = Some("opus".into());
+        r.turn_model.effort = Some("high".into());
+        r.turn_model.source.model = AxisSource::Thread;
+        r.turn_model.source.effort = AxisSource::Thread;
+        r
+    };
+    // 같은 하네스, 다른 모델(키 줄 모델) — 모델만 바뀌고 출처는 Agent, effort 는 그대로(Thread).
+    let mut r = base();
+    lease_pick_onto(
+        &mut r,
+        &LeasePick {
+            harness: Some(AgentHarness::ClaudeCode),
+            model: Some("sonnet".into()),
+            effort: None,
+        },
+    );
+    assert_eq!(r.turn_model.model.as_deref(), Some("sonnet"));
+    assert_eq!(r.turn_model.source.model, AxisSource::Agent);
+    assert_eq!(r.turn_model.effort.as_deref(), Some("high"));
+    assert_eq!(r.turn_model.source.effort, AxisSource::Thread);
+    // 같은 값이면 출처를 지킨다(스레드 고정을 서버가 그대로 돌려줌).
+    let mut r = base();
+    lease_pick_onto(
+        &mut r,
+        &LeasePick {
+            harness: None,
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+        },
+    );
+    assert_eq!(r.turn_model.source.model, AxisSource::Thread);
+    assert_eq!(r.turn_model.source.effort, AxisSource::Thread);
+    // 빈 임대(옛 서버) — 그대로.
+    let mut r = base();
+    lease_pick_onto(&mut r, &LeasePick::default());
+    assert_eq!(r.turn_model, base().turn_model);
+    assert_eq!(r.def, base().def);
+    // 하네스가 바뀌고 모델·effort 가 실림 — 그 하네스의 그 모델로 짓는다(옛 하네스 값은 버림).
+    let mut r = base();
+    lease_pick_onto(
+        &mut r,
+        &LeasePick {
+            harness: Some(AgentHarness::Codex),
+            model: Some("gpt-5".into()),
+            effort: Some("medium".into()),
+        },
+    );
+    assert_eq!(r.def["harness"], "codex");
+    assert_eq!(r.turn_model.model.as_deref(), Some("gpt-5"));
+    assert_eq!(r.turn_model.effort.as_deref(), Some("medium"));
+    assert_eq!(r.turn_model.source.model, AxisSource::Agent);
+    // 하네스가 바뀌고 모델이 없음 — 그 하네스의 기본(X5c 그대로).
+    let mut r = base();
+    lease_pick_onto(
+        &mut r,
+        &LeasePick {
+            harness: Some(AgentHarness::Codex),
+            ..LeasePick::default()
+        },
+    );
+    assert_eq!((r.turn_model.model, r.turn_model.effort), (None, None));
+}
+
+/// X5c: 임대 하네스가 정의와 다르면 정의 하네스를 갈고 모델·effort 를 비운다(그 하네스의 기본) · 같거나 없으면 그대로.
+#[test]
+fn lease_harness_onto_swaps_harness_and_clears_model() {
+    use crate::adapter::AgentHarness;
+    use crate::mention_body::lease_harness_onto;
+    let with_model = || {
+        let mut r = reads();
+        r.def = json!({"harness": "claude-code", "model": "opus", "effort": "high"});
+        r.turn_model.model = Some("opus".into());
+        r.turn_model.effort = Some("high".into());
+        r.turn_model.source.model = AxisSource::Thread;
+        r
+    };
+    let mut r = with_model();
+    lease_harness_onto(&mut r, Some(AgentHarness::Codex));
+    assert_eq!(r.def["harness"], "codex");
+    assert!(r.def.get("model").is_none() && r.def.get("effort").is_none());
+    assert_eq!((r.turn_model.model, r.turn_model.effort), (None, None));
+    assert_eq!(r.turn_model.source.model, AxisSource::Agent);
+    for h in [Some(AgentHarness::ClaudeCode), None] {
+        let mut r = with_model();
+        lease_harness_onto(&mut r, h);
+        assert_eq!(r.def["model"], "opus");
+        assert_eq!(r.turn_model.model.as_deref(), Some("opus"));
+        assert_eq!(r.turn_model.source.model, AxisSource::Thread);
+    }
+}
+
+/// H4: 임대 하네스가 아직 없으면 칸 답의 줄 하네스로 짓는다 · 임대 하네스가 있으면 그것이 이긴다 · 모델 축은 임대 것만.
+#[test]
+fn slot_harness_fills_only_a_missing_lease_harness() {
+    use crate::adapter::AgentHarness;
+    use crate::mention_body::with_slot_harness;
+    use crate::mention_hooks::LeasePick;
+    let p = with_slot_harness(LeasePick::default(), Some(AgentHarness::Codex));
+    assert_eq!(p.harness, Some(AgentHarness::Codex));
+    assert_eq!((p.model, p.effort), (None, None));
+    let leased = LeasePick {
+        harness: Some(AgentHarness::ClaudeCode),
+        model: Some("opus".into()),
+        effort: None,
+    };
+    assert_eq!(
+        with_slot_harness(leased.clone(), Some(AgentHarness::Codex)),
+        leased
+    );
+    assert_eq!(
+        with_slot_harness(LeasePick::default(), None),
+        LeasePick::default()
     );
 }

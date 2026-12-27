@@ -8,7 +8,7 @@
 //! - 알림(id 없음)만 든 본문 → 202
 //!
 //! 본문이 JSON 이 아니거나 id 꼴이 이상하면 `None` — 부르는 쪽이 404(`proxy::closed`)로 답한다.
-//! [`CODE`](`temporarily_unavailable`)는 이제 DB 재시도 소진([`super::db_retry`])에만 쓴다 — 다시 부르면 될 수 있는 경우다.
+//! [`CODE`](`temporarily_unavailable`)는 이제 DB 재시도 소진([`super::db_retry`] — 입장 확인 앞부분의 DB 읽기 포함)에만 쓴다 — 다시 부르면 될 수 있는 경우다.
 use axum::body::Body;
 use axum::http::Response;
 use serde_json::Value;

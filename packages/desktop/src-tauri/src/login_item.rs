@@ -146,27 +146,356 @@ mod mac {
 #[cfg(target_os = "macos")]
 pub use mac::{launched_at_login, open_settings, raw_status, set, status};
 
-#[cfg(not(target_os = "macos"))]
+/// Linux: XDG autostart(`$XDG_CONFIG_HOME/autostart/harkroom.desktop`, L1a). macOS 로그인 항목과 같은 뜻 —
+/// 로그인하면 앱째 **창 없이** 뜬다(`--autostart` 인자로 `launched_at_login` 이 안다).
+///
+/// 무엇을 띄울지는 여기서 정한다(웹뷰는 불리언만 넘긴다): AppImage 로 떴으면 `$APPIMAGE`(그 파일), 아니면 지금 실행
+/// 파일(deb 은 `/usr/bin/harkroom`). 우리가 쓴 파일인지는 `X-Harkroom-Autostart=1` 줄로 가린다 — 사람이 손으로 만든 같은
+/// 이름 파일을 끄기가 지우지 않는다.
+#[cfg(target_os = "linux")]
+mod xdg {
+    use super::Status;
+    use std::path::{Path, PathBuf};
+
+    pub const FILE_NAME: &str = "harkroom.desktop";
+    pub const MARKER: &str = "X-Harkroom-Autostart=1";
+    pub const ARG: &str = "--autostart";
+
+    pub fn dir_from(xdg_config_home: Option<&str>, home: Option<&Path>) -> Option<PathBuf> {
+        match xdg_config_home {
+            // 명세: 절대 경로가 아니면 무시한다.
+            Some(x) if x.starts_with('/') => Some(PathBuf::from(x).join("autostart")),
+            _ => home.map(|h| h.join(".config").join("autostart")),
+        }
+    }
+
+    fn file() -> Option<PathBuf> {
+        let x = std::env::var("XDG_CONFIG_HOME").ok();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        dir_from(x.as_deref(), home.as_deref()).map(|d| d.join(FILE_NAME))
+    }
+
+    /// Desktop Entry 명세의 Exec 인자 따옴표: `"…"` 안에서 `"` `` ` `` `$` `\` 를 역슬래시로, `%` 는 `%%` 로.
+    pub fn exec_quote(arg: &str) -> String {
+        let mut out = String::from("\"");
+        for c in arg.chars() {
+            match c {
+                '"' | '`' | '$' | '\\' => {
+                    out.push('\\');
+                    out.push(c);
+                }
+                '%' => out.push_str("%%"),
+                _ => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    }
+
+    pub fn entry_text(exe: &str) -> String {
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Harkroom\nExec={} {ARG}\nIcon=harkroom\nTerminal=false\nX-GNOME-Autostart-enabled=true\n{MARKER}\n",
+            exec_quote(exe)
+        )
+    }
+
+    /// 파일 글 → 상태. 우리 표지가 있고 `Hidden=true`·`X-GNOME-Autostart-enabled=false` 가 아니면 켜짐.
+    pub fn status_of(text: Option<&str>) -> Status {
+        let Some(text) = text else { return Status::Off };
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        if !lines.contains(&MARKER) {
+            return Status::Off;
+        }
+        if lines.iter().any(|l| *l == "Hidden=true" || *l == "X-GNOME-Autostart-enabled=false") {
+            return Status::Off;
+        }
+        Status::On
+    }
+
+    fn launch_target() -> Result<String, String> {
+        if let Some(app_image) = std::env::var_os("APPIMAGE") {
+            return app_image.into_string().map_err(|_| "AppImage path is not UTF-8".to_string());
+        }
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        exe.into_os_string().into_string().map_err(|_| "executable path is not UTF-8".to_string())
+    }
+
+    pub fn status() -> Status {
+        let Some(f) = file() else { return Status::Unknown };
+        status_at(&f)
+    }
+
+    pub fn set(enabled: bool) -> Result<Status, String> {
+        let f = file().ok_or("HOME is not set")?;
+        let target = if enabled { Some(launch_target()?) } else { None };
+        set_at(&f, target.as_deref())
+    }
+
+    pub fn status_at(f: &Path) -> Status {
+        status_of(std::fs::read_to_string(f).ok().as_deref())
+    }
+
+    /// `target` 이 있으면 그것을 띄우는 항목을 쓰고(켜기), 없으면 우리가 쓴 항목만 지운다(끄기).
+    pub fn set_at(f: &Path, target: Option<&str>) -> Result<Status, String> {
+        if let Some(exe) = target {
+            let dir = f.parent().ok_or("bad autostart path")?;
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            let tmp = dir.join(format!(".{FILE_NAME}.tmp"));
+            std::fs::write(&tmp, entry_text(exe)).map_err(|e| e.to_string())?;
+            std::fs::rename(&tmp, f).map_err(|e| e.to_string())?;
+        } else {
+            match std::fs::read_to_string(f) {
+                // 우리가 쓴 파일만 지운다.
+                Ok(text) if text.lines().any(|l| l.trim() == MARKER) => {
+                    std::fs::remove_file(f).map_err(|e| e.to_string())?;
+                }
+                Ok(_) => return Err(format!("{} was not written by Harkroom", f.display())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Ok(status_at(f))
+    }
+
+    /// 기동 확인(`HARKROOM_LAUNCH_SMOKE`)용 — 실제 자리(`~/.config/autostart`)를 건드리지 않고 임시 폴더에서 켜고 끈다.
+    pub fn smoke_line() -> String {
+        let f = std::env::temp_dir().join(format!("harkroom-smoke-autostart-{}", std::process::id())).join(FILE_NAME);
+        let target = launch_target().unwrap_or_else(|e| format!("<{e}>"));
+        let on = set_at(&f, Some(&target));
+        let exec = std::fs::read_to_string(&f).ok().and_then(|t| t.lines().find(|l| l.starts_with("Exec=")).map(str::to_string));
+        let off = set_at(&f, None);
+        let _ = std::fs::remove_dir(f.parent().unwrap_or(Path::new("/nonexistent")));
+        format!("xdg autostart on={:?} off={:?} {}", on.map(|s| s.as_str()), off.map(|s| s.as_str()), exec.unwrap_or_default())
+    }
+
+    pub fn launched_at_login() -> bool {
+        std::env::args().skip(1).any(|a| a == ARG)
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use xdg::{launched_at_login, set, smoke_line, status};
+
+#[cfg(target_os = "linux")]
+pub fn raw_status() -> Option<isize> {
+    Some(match status() {
+        Status::On => 1,
+        _ => 0,
+    })
+}
+
+/// Linux 에는 열 「시스템 설정 › 로그인 항목」이 없다 — 토글이 곧 그 설정이다.
+#[cfg(target_os = "linux")]
+pub fn open_settings() -> Result<(), String> {
+    Err("not available on Linux".into())
+}
+
+/// Windows: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 의 `Harkroom` 값(W5). macOS 로그인 항목·XDG
+/// autostart 와 같은 뜻 — 로그인하면 앱째 **창 없이** 뜬다(`--autostart` 인자로 `launched_at_login` 이 안다).
+///
+/// 사용자별 설치(NSIS currentUser)라 HKCU 만 쓴다 — 관리자 권한이 필요 없고 다른 사용자에게 번지지 않는다.
+/// 우리가 쓴 값인지는 값 글이 `--autostart` 로 끝나는지로 가린다 — 끄기는 그런 값만 지운다.
+/// 작업 관리자 › 시작 앱에서 사람이 「사용 안 함」으로 바꾸면 Windows 는 `…\Explorer\StartupApproved\Run` 에 표시를
+/// 남기고 Run 값은 그대로 둔다. 그때는 다음 로그인에 뜨지 않으므로 **꺼짐**으로 읽고, 앱에서 다시 켜면 그 표시를 지운다
+/// (사람이 이 앱에서 켜기를 고른 것이 가장 새 뜻이다).
+#[cfg(windows)]
+mod win {
+    use super::Status;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE,
+        KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
+    };
+
+    pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    pub const APPROVED_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+    pub const VALUE: &str = "Harkroom";
+    pub const ARG: &str = "--autostart";
+
+    fn wide(s: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    /// Run 값 글: 실행 파일은 따옴표로 감싼다(경로에 빈칸이 있을 수 있다 — `%LOCALAPPDATA%\Programs\…`).
+    pub fn command_line(exe: &str) -> String {
+        format!("\"{exe}\" {ARG}")
+    }
+
+    pub fn is_ours(value: &str) -> bool {
+        value.trim_end().ends_with(ARG)
+    }
+
+    /// 그 Run 값이 **지금 이 실행 파일**을 띄우는가 — 설치 자리가 옮겨졌거나 옛 판이 남긴 값이면 켜져 있어도 이 앱은
+    /// 뜨지 않으니 꺼짐으로 읽는다(스위치를 켜면 지금 exe 로 다시 쓴다). Windows 경로는 대소문자를 가리지 않는다.
+    pub fn points_to(value: &str, exe: &str) -> bool {
+        value.trim().eq_ignore_ascii_case(&command_line(exe))
+    }
+
+    /// StartupApproved 값의 첫 바이트: 짝수(02·06 …)면 사용, 홀수(03·07 …)면 사람이 끔. 값이 없으면 사용.
+    pub fn approved(raw: Option<&[u8]>) -> bool {
+        raw.and_then(|b| b.first()).is_none_or(|b| b & 1 == 0)
+    }
+
+    struct Key(HKEY);
+    impl Drop for Key {
+        fn drop(&mut self) {
+            // SAFETY: open 이 돌려준 열린 키다.
+            unsafe { RegCloseKey(self.0) };
+        }
+    }
+
+    fn open(path: &str, access: u32) -> Result<Key, u32> {
+        let p = wide(path);
+        let mut h: HKEY = std::ptr::null_mut();
+        // SAFETY: p 는 NUL 로 끝난다. 없으면 만든다(HKCU 아래 사용자 키 — Run 은 보통 이미 있다).
+        let rc = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                p.as_ptr(),
+                0,
+                std::ptr::null(),
+                REG_OPTION_NON_VOLATILE,
+                access,
+                std::ptr::null(),
+                &mut h,
+                std::ptr::null_mut(),
+            )
+        };
+        if rc == ERROR_SUCCESS { Ok(Key(h)) } else { Err(rc) }
+    }
+
+    fn get(path: &str, flags: u32) -> Option<Vec<u8>> {
+        let p = wide(path);
+        let v = wide(VALUE);
+        let mut len: u32 = 0;
+        // SAFETY: 크기만 묻는다(버퍼 null).
+        let rc = unsafe {
+            RegGetValueW(HKEY_CURRENT_USER, p.as_ptr(), v.as_ptr(), flags, std::ptr::null_mut(), std::ptr::null_mut(), &mut len)
+        };
+        if rc != ERROR_SUCCESS || len == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; len as usize];
+        // SAFETY: buf 는 len 바이트다. 커널이 돌려준 len 만 남긴다.
+        let rc = unsafe {
+            RegGetValueW(HKEY_CURRENT_USER, p.as_ptr(), v.as_ptr(), flags, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut len)
+        };
+        if rc != ERROR_SUCCESS {
+            return None;
+        }
+        buf.truncate(len as usize);
+        Some(buf)
+    }
+
+    fn run_value() -> Option<String> {
+        let raw = get(RUN_KEY, RRF_RT_REG_SZ)?;
+        let u: Vec<u16> =
+            (0..raw.len() / 2).map(|i| u16::from_le_bytes([raw[2 * i], raw[2 * i + 1]])).take_while(|&c| c != 0).collect();
+        Some(String::from_utf16_lossy(&u))
+    }
+
+    fn current_exe() -> Option<String> {
+        std::env::current_exe().ok()?.into_os_string().into_string().ok()
+    }
+
+    pub fn status() -> Status {
+        let Some(exe) = current_exe() else { return Status::Off };
+        match run_value() {
+            Some(v) if points_to(&v, &exe) && approved(get(APPROVED_KEY, RRF_RT_REG_BINARY).as_deref()) => Status::On,
+            _ => Status::Off,
+        }
+    }
+
+    fn delete(path: &str) -> Result<(), String> {
+        let key = match open(path, KEY_SET_VALUE) {
+            Ok(k) => k,
+            Err(rc) => return Err(format!("open {path}: {rc}")),
+        };
+        let v = wide(VALUE);
+        // SAFETY: 열린 키, NUL 로 끝나는 이름.
+        let rc = unsafe { RegDeleteValueW(key.0, v.as_ptr()) };
+        if rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND { Ok(()) } else { Err(format!("delete {path}: {rc}")) }
+    }
+
+    pub fn set(enabled: bool) -> Result<Status, String> {
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let exe = exe.into_os_string().into_string().map_err(|_| "executable path is not UTF-8".to_string())?;
+            let key = open(RUN_KEY, KEY_SET_VALUE | KEY_QUERY_VALUE).map_err(|rc| format!("open Run: {rc}"))?;
+            let data = wide(&command_line(&exe));
+            let v = wide(VALUE);
+            // SAFETY: data 는 NUL 포함 UTF-16, 크기는 바이트로 준다.
+            let rc = unsafe {
+                windows_sys::Win32::System::Registry::RegSetValueExW(
+                    key.0,
+                    v.as_ptr(),
+                    0,
+                    REG_SZ,
+                    data.as_ptr().cast(),
+                    (data.len() * 2) as u32,
+                )
+            };
+            if rc != ERROR_SUCCESS {
+                return Err(format!("set Run: {rc}"));
+            }
+            // 작업 관리자에서 꺼 둔 표시가 있으면 지운다(머리 주석).
+            if get(APPROVED_KEY, RRF_RT_REG_BINARY).is_some() {
+                delete(APPROVED_KEY)?;
+            }
+        } else {
+            match run_value() {
+                Some(v) if is_ours(&v) => delete(RUN_KEY)?,
+                Some(_) => return Err("the Harkroom Run entry was not written by Harkroom".into()),
+                None => {}
+            }
+        }
+        Ok(status())
+    }
+
+    pub fn launched_at_login() -> bool {
+        std::env::args().skip(1).any(|a| a == ARG)
+    }
+}
+
+#[cfg(windows)]
+pub use win::{launched_at_login, set, status};
+
+#[cfg(windows)]
+pub fn raw_status() -> Option<isize> {
+    Some(match status() {
+        Status::On => 1,
+        _ => 0,
+    })
+}
+
+/// Windows 는 토글이 곧 그 설정이다(작업 관리자 › 시작 앱에서 끈 것도 위 status 가 읽는다).
+#[cfg(windows)]
+pub fn open_settings() -> Result<(), String> {
+    Err("not available on Windows".into())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub fn status() -> Status {
     Status::Unsupported
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub fn set(_enabled: bool) -> Result<Status, String> {
-    Err("macOS only".into())
+    Err("not supported on this OS yet".into())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub fn open_settings() -> Result<(), String> {
-    Err("macOS only".into())
+    Err("not supported on this OS yet".into())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub fn raw_status() -> Option<isize> {
     None
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub fn launched_at_login() -> bool {
     false
 }
@@ -189,5 +518,67 @@ mod tests {
         let all = [Status::Unsupported, Status::Off, Status::On, Status::Approval, Status::Unknown];
         let names: Vec<_> = all.iter().map(|s| s.as_str()).collect();
         assert_eq!(names, ["unsupported", "off", "on", "approval", "unknown"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    mod xdg_tests {
+        use super::super::xdg::*;
+        use super::Status;
+        use std::path::Path;
+
+        #[test]
+        fn 자리는_xdg_config_home_절대경로만_따르고_아니면_home_config() {
+            assert_eq!(dir_from(Some("/x/cfg"), Some(Path::new("/home/alice"))).unwrap(), Path::new("/x/cfg/autostart"));
+            assert_eq!(dir_from(Some("rel"), Some(Path::new("/home/alice"))).unwrap(), Path::new("/home/alice/.config/autostart"));
+            assert_eq!(dir_from(None, Some(Path::new("/home/alice"))).unwrap(), Path::new("/home/alice/.config/autostart"));
+            assert!(dir_from(None, None).is_none());
+        }
+
+        #[test]
+        fn exec_따옴표는_명세대로() {
+            assert_eq!(exec_quote("/usr/bin/harkroom"), "\"/usr/bin/harkroom\"");
+            assert_eq!(exec_quote("/h/My $Apps/a\"b%.AppImage"), "\"/h/My \\$Apps/a\\\"b%%.AppImage\"");
+        }
+
+        #[test]
+        fn 우리_표지가_있고_꺼짐_표시가_없을_때만_켜짐() {
+            let on = entry_text("/usr/bin/harkroom");
+            assert!(on.contains("Exec=\"/usr/bin/harkroom\" --autostart"));
+            assert_eq!(status_of(Some(&on)), Status::On);
+            assert_eq!(status_of(Some(&format!("{on}Hidden=true\n"))), Status::Off);
+            assert_eq!(status_of(Some("[Desktop Entry]\nExec=harkroom\n")), Status::Off);
+            assert_eq!(status_of(None), Status::Off);
+        }
+    }
+
+    #[cfg(windows)]
+    mod win_tests {
+        use super::super::win::*;
+
+        #[test]
+        fn run_값은_따옴표_exe_와_autostart_이고_그런_값만_우리_것() {
+            let v = command_line(r"C:\Users\a b\AppData\Local\Programs\Harkroom\harkroom.exe");
+            assert_eq!(v, "\"C:\\Users\\a b\\AppData\\Local\\Programs\\Harkroom\\harkroom.exe\" --autostart");
+            assert!(is_ours(&v));
+            assert!(!is_ours(r"C:\other\harkroom.exe"));
+        }
+
+        #[test]
+        fn run_값이_다른_exe_를_가리키면_지금_앱의_것이_아니다() {
+            let exe = r"C:\Users\a b\AppData\Local\Programs\Harkroom\harkroom.exe";
+            assert!(points_to(&command_line(exe), exe));
+            assert!(points_to(&command_line(&exe.to_uppercase()), exe));
+            assert!(!points_to(&command_line(r"C:\Old\Harkroom\harkroom.exe"), exe));
+            assert!(!points_to(&format!("\"{exe}\""), exe));
+        }
+
+        #[test]
+        fn startup_approved_홀수_첫_바이트만_꺼짐() {
+            assert!(approved(None));
+            assert!(approved(Some(&[2, 0, 0, 0])));
+            assert!(approved(Some(&[6, 0])));
+            assert!(!approved(Some(&[3, 0, 0, 0])));
+            assert!(!approved(Some(&[7])));
+        }
     }
 }

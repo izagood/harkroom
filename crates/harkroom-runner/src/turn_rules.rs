@@ -104,8 +104,11 @@ pub const POST_TOOLS: &[&str] = &[
     "mcp__harkroom__message_progress",
 ];
 
-/// `MENTION_DENY_TOOLS` — auto 멘션 턴에서 빼는 내장 도구(답할 사람이 없는 선택 화면).
-pub const MENTION_DENY_TOOLS: &[&str] = &["AskUserQuestion"];
+/// `MENTION_DENY_TOOLS` — auto 멘션 턴에서 빼는 내장 도구(답할 사람이 없는 화면을 띄운다).
+/// - `AskUserQuestion`: 선택 화면.
+/// - `Workflow`: auto 모드에서도 매번 사용자 확인을 묻는다(사용자가 명시로 고른 때만 쓰는 도구) — 무인 턴에서는
+///   그 확인이 gate 로 잡혀 사람이 답할 때까지 턴이 선다. 병렬 일은 `Agent` 로 한다.
+pub const MENTION_DENY_TOOLS: &[&str] = &["AskUserQuestion", "Workflow"];
 
 pub const MERGE_DENY_RULES: &[&str] = &[
     "Bash(gh pr merge:*)",

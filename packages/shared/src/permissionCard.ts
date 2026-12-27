@@ -16,6 +16,11 @@ export const PERMISSION_CARD_OPTION = {
   approveTurn: 'approve_turn',
   /** [이 스레드로 위임장 만들고 더하기] — 위임 없는 턴의 요청. */
   approveNewMandate: 'approve_new_mandate',
+  /**
+   * [이 일의 스레드에 더하기] — merge. 카드를 세운 일의 뿌리 위임장에 청한 에이전트의 머지 줄을 더한다. 카드 meta 에는 어느 일인지 싣지 않는다
+   * (`permissionRequest.work` 표지만) — 보는 사람마다 `GET /agents/:id/permission-requests/:requestId/work` 로 묻는다.
+   */
+  approveWork: 'approve_work',
   deny: 'deny',
   /** 옛 id — 7일 승인. 위임이 있으면 `approve_mandate` 와 같다. */
   approveLegacy: 'approve',
@@ -73,6 +78,9 @@ export interface PermissionMirrorMeta {
   /** H4: 본문 속 서버가 쓴 경고 줄(`⚠ …`) — 경고를 줄 상자에 그리는 화면이 본문에서 이 줄 하나만 뺀다. */
   bodyWarningLine?: string;
   mandate?: PermissionCardMandate;
+  /** 시킨 사람(계정 id, null 은 모름)과 명령 카드의 7일 칸 — 원본을 볼 수 있는 거울에만 원본 값 그대로 온다. */
+  askerAccountId?: string | null;
+  approval?: Record<string, unknown>;
   /** 원본의 1회 승인(계정 비움)으로 머지했을 때 오퍼레이터가 쓴 gh 이름(래퍼 보고) — 머지 보고 뒤 원본과 함께 적힌다. */
   ghUserUsed?: string;
 }

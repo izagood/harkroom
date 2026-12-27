@@ -4,9 +4,7 @@
 //! - 판정 순서는 TS 와 같다: `requireAccount`(401) → 본문 해석(fastify 400·415) → 에이전트 403 `agents_cannot_automate` →
 //!   경로 id(400 `invalid_request`) → 내 것이 아니거나 지운 것은 404 → 회차 → 202 `{run}`.
 //!   `duplicate`·`inactive` 는 409 `{code: status, message: 'not queued'}`.
-//! - 1시간 회차가 `RATE_LIMIT_PER_HOUR` 에 닿으면 TS `enqueueRun` 처럼 자동화를 멈추고(`paused_reason = 'rate_limited'`)
-//!   위임장을 `automation_off` 로 끝낸 뒤 429 `rate_limited` — sweeper 와 같은 [`RATE_LIMIT_SQL`]·[`end_automation_mandates_tx`]
-//!   를 한 트랜잭션으로 쓴다(TS 는 풀에서 문장마다 커밋한다 — 결과는 같다). 권한은 [`AUTOMATION_RUN_NOW_PAUSE_PRIVILEGES`].
+//! - 1시간 회차 수에는 상한이 없다(소유자 결정 2026-12-14) — 옛 429 `rate_limited` 갈래는 지웠다.
 //! - TS 로 넘기는 갈래는 없다. 저장된 일정 트리거의 tz 를 못 읽거나 넣은 회차 줄을 못 읽으면 500 `internal` 과 서버 로그다.
 //! - 비밀 칸(`ingress_token_hash`·`ingress_secret_enc`)은 문장에 없다. 소유 확인은 읽기 풀, 회차 셈·INSERT 는 쓰기 풀.
 //! - 권한은 [`AUTOMATION_RUN_NOW_PRIVILEGES`] — MCP `automation.run` 이 이미 받는 칸의 부분집합이다(새 GRANT 없음).
@@ -14,7 +12,6 @@ use super::automation_approve::broken;
 use crate::auth::RequireAccount;
 use crate::core::mcp::automation_run as ar;
 use crate::directory::{internal, json_err};
-use crate::loops::automation::{RATE_LIMIT_SQL, end_automation_mandates_tx};
 use axum::body::to_bytes;
 use axum::extract::{Path, Request, State};
 use axum::http::{StatusCode, header};
@@ -23,7 +20,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 use std::sync::Arc;
 
-/// 쓰기 풀이 쓰는 칸 권한(enqueueRun 의 행 읽기·1시간 셈·INSERT·`returning`).
+/// 쓰기 풀이 쓰는 칸 권한(enqueueRun 의 행 읽기·INSERT·`returning`).
 pub const AUTOMATION_RUN_NOW_PRIVILEGES: &[(&str, &str)] = &[
     ("automation.id", "SELECT"),
     ("automation.enabled", "SELECT"),
@@ -79,7 +76,6 @@ pub struct RunNowState {
 enum Out {
     Queued(String),
     Refused(&'static str),
-    RateLimited,
     Broken,
 }
 
@@ -96,20 +92,6 @@ async fn enqueue(
         .await?;
     if row.is_none() {
         return Ok(Out::Refused("inactive"));
-    }
-    let recent: i32 = sqlx::query_scalar(ar::RECENT_SQL)
-        .bind(id)
-        .fetch_one(write)
-        .await?;
-    if recent >= ar::RATE_LIMIT_PER_HOUR {
-        let mut tx = write.begin().await?;
-        sqlx::query(RATE_LIMIT_SQL)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        end_automation_mandates_tx(&mut tx, id, "automation_off").await?;
-        tx.commit().await?;
-        return Ok(Out::RateLimited);
     }
     let ins = sqlx::query(ar::INSERT_SQL)
         .bind(id)
@@ -198,11 +180,6 @@ pub async fn run_now(
         )
             .into_response(),
         Ok(Out::Refused(code)) => json_err(StatusCode::CONFLICT, code, "not queued"),
-        Ok(Out::RateLimited) => json_err(
-            StatusCode::TOO_MANY_REQUESTS,
-            "rate_limited",
-            "too many runs in the last hour; automation paused",
-        ),
         // 회차는 이미 들어갔다 — 넘기면 TS 가 한 번 더 넣는다.
         Ok(Out::Broken) => broken("run-now: inserted run row is unreadable"),
         Err(e) => internal(e),
@@ -241,12 +218,7 @@ mod tests {
 
     #[test]
     fn never_touches_ingress_secrets() {
-        for q in [
-            OWNED_SQL,
-            ar::ENQUEUE_ROW_SQL,
-            ar::RECENT_SQL,
-            ar::INSERT_SQL,
-        ] {
+        for q in [OWNED_SQL, ar::ENQUEUE_ROW_SQL, ar::INSERT_SQL] {
             assert!(!q.contains("ingress_"), "{q}");
             assert!(!q.contains("returning *"), "{q}");
         }

@@ -219,6 +219,7 @@ impl AttemptParts for Parts {
             exit_code: 1,
             timed_out: false,
             tail: String::new(),
+            injected: true,
         })
     }
     fn outcome(
@@ -507,58 +508,6 @@ fn slot_stop_requested_sees_fence_and_cancel() {
     assert!(slot.stop_requested(), "다음 시도에도 남는다");
 }
 
-/// security P2-5: SIGTERM 을 무시하는 자식(손자 포함) — 그룹 SIGKILL 뒤 그 그룹에 남은 프로세스가 없다.
-#[test]
-fn sigterm_ignoring_child_group_is_gone_after_group_sigkill() {
-    use std::os::unix::process::CommandExt;
-    let mut child = unsafe {
-        std::process::Command::new("sh")
-            .args(["-c", "trap '' TERM; sleep 60 & wait"])
-            .pre_exec(|| {
-                // forkpty 자식처럼 자기 그룹을 갖게 한다.
-                libc::setpgid(0, 0);
-                Ok(())
-            })
-            .spawn()
-            .unwrap()
-    };
-    let pid = child.id();
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    let pgid = unsafe { libc::getpgid(pid as i32) };
-    unsafe { libc::killpg(pgid, libc::SIGTERM) };
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    assert!(
-        child.try_wait().unwrap().is_none(),
-        "SIGTERM 을 무시하고 산다"
-    );
-
-    assert_eq!(kill_process_group(pid), KillGroup::Sent);
-    let t = std::time::Instant::now();
-    while child.try_wait().unwrap().is_none() && t.elapsed() < std::time::Duration::from_secs(5) {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    assert!(child.try_wait().unwrap().is_some(), "자식이 죽었다");
-    // 그룹 전체(손자 sleep 포함)가 없다.
-    let mut gone = false;
-    for _ in 0..100 {
-        if unsafe { libc::killpg(pgid, 0) } != 0 {
-            gone = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    assert!(gone, "그룹에 남은 프로세스가 없다");
-}
-
-/// security P2-2: 러너 자신의 그룹이면 보내지 않는다. pid 0·1 은 거른다.
-#[test]
-fn never_kills_own_group_or_invalid_pids() {
-    assert_eq!(kill_process_group(std::process::id()), KillGroup::OwnGroup);
-    assert_eq!(kill_process_group(0), KillGroup::Invalid);
-    assert_eq!(kill_process_group(1), KillGroup::Invalid);
-    assert_eq!(kill_process_group(u32::MAX), KillGroup::Invalid);
-}
-
 /// security P2-3: 물러남은 `operator` [중단]으로 접고 임대 잃음(펜스)을 세우지 않는다 — 감시 루프는 `stopping` 으로 거둔다.
 /// 다음 시도도 막힌다.
 #[test]
@@ -614,4 +563,101 @@ fn kill_all_skips_slots_without_a_running_pty() {
     let slots = MentionSlots::default();
     let _opened = slots.open("m1");
     assert_eq!(slots.kill_all(), 0);
+}
+
+/// s1(앱 업데이트 고아 턴): 물러나기(drain)에 들어간 러너에서 사람을 기다리는 턴만 물러남으로 접는다 — 표지는 `begin_drain`
+/// 하나로 서고, 그 뒤에 연 슬롯도 같은 표지를 본다. 물러남은 `operator` [중단]이고 임대 잃음이 아니다.
+#[test]
+fn fold_if_draining_folds_only_gated_turns_after_begin_drain() {
+    let slots = MentionSlots::default();
+    let opened = slots.open("m1");
+    let s = opened.slot();
+    let live = Arc::new(crate::turn_attempt_live::LiveTurn::default());
+    s.bind(Some(Arc::clone(&live)));
+    assert!(!s.fold_if_draining(true), "물러나기 전에는 사람을 부른다");
+    assert!(!s.stopping());
+    slots.begin_drain();
+    assert!(s.draining());
+    assert!(!s.fold_if_draining(false), "관문이 아닌 턴은 끝까지 돈다");
+    assert!(!s.stopping());
+    assert!(s.fold_if_draining(true));
+    assert!(s.stopping());
+    assert_eq!(live.canceled_by().as_deref(), Some(SHUTDOWN_CANCELED_BY));
+    assert!(!live.fenced_out());
+    assert!(s.fold_if_draining(true), "두 번 불러도 접힌 그대로");
+    let later = slots.open("m2");
+    assert!(later.slot().draining(), "물러나기 뒤에 연 슬롯도 같은 표지");
+    assert!(
+        !LiveSlot::default().draining(),
+        "따로 만든 슬롯은 물러나기와 무관"
+    );
+}
+
+/// V10c — 「넘겨받음」 통지는 지금 쥔 임대의 것일 때만, 열린 멘션만 접는다. 시도가 끝난 뒤에도 멘션에 남고 다음 시도도 펜스된다.
+#[test]
+fn superseded_notice_folds_only_the_lease_in_hand() {
+    use serde_json::json;
+    let slots = MentionSlots::default();
+    let held = |c: &str| (c == "m1").then(|| "L2".to_string());
+    let frame = json!({"type":"lease.superseded","cause":"m1","leaseId":"L2"});
+    assert!(!slots.on_superseded(&frame, held), "열리지 않은 멘션");
+    assert!(!slots.has_pending_fence("m1"), "기억하지도 않는다");
+    let opened = slots.open("m1");
+    let s = opened.slot();
+    let live = Arc::new(crate::turn_attempt_live::LiveTurn::default());
+    s.bind(Some(Arc::clone(&live)));
+    for bad in [
+        json!({"cause":"m1","leaseId":"L1"}),
+        json!({"cause":"m2","leaseId":"L2"}),
+        json!({"cause":"m1"}),
+        json!({"leaseId":"L2"}),
+        json!({"cause":"m1","leaseId":2}),
+    ] {
+        assert!(!slots.on_superseded(&bad, held), "{bad}");
+    }
+    assert!(!live.fenced_out() && !s.handed_over());
+    assert!(slots.on_superseded(&frame, held));
+    assert!(live.fenced_out());
+    s.bind(None);
+    assert!(s.handed_over() && s.stop_requested());
+    let next = Arc::new(crate::turn_attempt_live::LiveTurn::default());
+    s.bind(Some(Arc::clone(&next)));
+    assert!(next.fenced_out());
+}
+
+/// 사람의 [중단] 만 도는 시도의 닫개를 부른다 — `operator`(물러나기 표지)는 표지만 세운다. 닫개의 답이 그대로 갈고리의 답이다.
+#[test]
+fn cancel_and_stop_calls_the_stop_closure_only_for_a_human() {
+    use std::sync::atomic::AtomicU32;
+    let calls = Arc::new(AtomicU32::new(0));
+    let slot_with = |sent: bool| {
+        let s = LiveSlot::default();
+        s.bind(Some(
+            Arc::new(crate::turn_attempt_live::LiveTurn::default()),
+        ));
+        let c = calls.clone();
+        s.set_stop_now(Some(Arc::new(move || {
+            c.fetch_add(1, Ordering::SeqCst);
+            sent
+        })));
+        s
+    };
+    let s = slot_with(true);
+    assert!(!s.cancel_and_stop("operator"));
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "operator 는 부르지 않는다");
+    assert!(!s.human_canceled());
+    let s = slot_with(true);
+    assert!(cancel_hook(&s)("lead"));
+    assert!(s.human_canceled());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    // 보낼 프로세스가 없으면(닫개가 false) 갈고리도 false — 표지는 남는다.
+    let s = slot_with(false);
+    assert!(!cancel_hook(&s)("lead"));
+    assert!(s.stop_requested());
+    // 시도가 끝나면 닫개를 비운다 — 시도 사이의 [중단] 은 부를 것이 없다.
+    let s = slot_with(true);
+    s.bind(None);
+    let before = calls.load(Ordering::SeqCst);
+    assert!(!cancel_hook(&s)("lead"));
+    assert_eq!(calls.load(Ordering::SeqCst), before);
 }

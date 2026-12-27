@@ -203,7 +203,7 @@ describe('PermissionOncePanel', () => {
       const sel = screen.getByTestId('merge-once-remote-account') as HTMLSelectElement;
       expect(sel.value).toBe('');
       const opts = [...sel.options].map((o) => [o.value, o.textContent, o.disabled]);
-      expect(opts).toEqual([['', '오퍼레이터가 고름 (기본)', false], ['remote-a', 'remote-a ✓', false], ['remote-b', 'remote-b', false], ['remote-x', 'remote-x ✕', true]]);
+      expect(opts).toEqual([['', '실행 기기가 고름 (기본)', false], ['remote-a', 'remote-a ✓', false], ['remote-b', 'remote-b', false], ['remote-x', 'remote-x ✕', true]]);
       fireEvent.change(sel, { target: { value: 'remote-a' } });
       fireEvent.click(screen.getByTestId('merge-once-submit'));
       await waitFor(() => expect(c.approvePermissionOnce).toHaveBeenCalledWith('agent-1', 'req-1', { ghUser: 'remote-a', relaxChecks: false, number: 42, headSha: HEAD }));

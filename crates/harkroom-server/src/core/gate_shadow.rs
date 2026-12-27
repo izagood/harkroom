@@ -88,7 +88,7 @@ macro_rules! allowed {
 
 /// 한 쌍(에이전트 `$1`, 기기 `$2`) — 살아 있는 에이전트인가 · 배정돼 있나 · 허용 표에 유효한가.
 pub const PAIR_SQL: &str = concat!(
-    "select exists (select 1 from account a where a.id = $1::uuid and a.kind = 'agent' and a.deleted_at is null), \
+    "select exists (select 1 from account a where a.id = $1::uuid and a.kind = 'agent' and a.deleted_at is null and a.disabled_at is null), \
             exists (select 1 from agent_assignment s where s.agent_id = $1::uuid and s.operator_id = $2::uuid), ",
     allowed!("$1::uuid", "$2::uuid")
 );
@@ -96,7 +96,7 @@ pub const PAIR_SQL: &str = concat!(
 /// 정의 재전송(기기 `$1`) — 「허용 표였다면」 보냈을 것과 안 보냈을 것. 지금 재전송과 같은 거르개(에이전트 계정·멈춤 요청 없음).
 pub const RESYNC_SQL: &str = concat!(
     "select al.agent_id::text, 'would_allow' from agent_operator_allow al \
-       join account ac on ac.id = al.agent_id and ac.kind = 'agent' \
+       join account ac on ac.id = al.agent_id and ac.kind = 'agent' and ac.disabled_at is null \
        left join agent_config c on c.account_id = al.agent_id \
       where al.operator_id = $1::uuid and c.stop_requested_at is null \
         and not exists (select 1 from agent_assignment s where s.agent_id = al.agent_id and s.operator_id = $1::uuid) \
@@ -104,7 +104,7 @@ pub const RESYNC_SQL: &str = concat!(
     allowed!("al.agent_id", "$1::uuid"),
     " union all \
      select a.agent_id::text, 'would_deny' from agent_assignment a \
-       join account ac on ac.id = a.agent_id and ac.kind = 'agent' \
+       join account ac on ac.id = a.agent_id and ac.kind = 'agent' and ac.disabled_at is null \
        left join agent_config c on c.account_id = a.agent_id \
       where a.operator_id = $1::uuid and c.stop_requested_at is null \
         and not ",
@@ -133,7 +133,7 @@ pub const WAKE_SQL: &str = concat!(
 /// MO2b 켬 — 정의 재전송이 배정 말고 더 보낼 에이전트(기기 `$1`): 허용 표에 유효하고 배정은 아닌 것. 재전송과 같은 거르개.
 pub const EXTRA_AGENTS_SQL: &str = concat!(
     "select al.agent_id::text from agent_operator_allow al \
-       join account ac on ac.id = al.agent_id and ac.kind = 'agent' and ac.deleted_at is null \
+       join account ac on ac.id = al.agent_id and ac.kind = 'agent' and ac.deleted_at is null and ac.disabled_at is null \
        left join agent_config c on c.account_id = al.agent_id \
       where al.operator_id = $1::uuid and c.stop_requested_at is null \
         and not exists (select 1 from agent_assignment s where s.agent_id = al.agent_id and s.operator_id = $1::uuid) \
@@ -276,6 +276,27 @@ pub async fn extra_devices(agent: &str) -> sqlx::Result<Vec<String>> {
         .await
 }
 
+/// [`EXTRA_DEVICES_SQL`] 을 에이전트 여럿(`$1`)에 한 번에 — (에이전트, 기기).
+pub const EXTRA_DEVICES_MANY_SQL: &str = concat!(
+    "select al.agent_id::text, al.operator_id::text from agent_operator_allow al \
+      where al.agent_id = any($1::uuid[]) \
+        and not exists (select 1 from agent_assignment s where s.agent_id = al.agent_id and s.operator_id = al.operator_id) \
+        and ",
+    allowed!("al.agent_id", "al.operator_id"),
+    " order by al.agent_id, al.added_at, al.operator_id"
+);
+
+/// [`extra_devices`] 를 목록 화면용으로 한 번에 읽는다. 켜져 있지 않으면 빈 목록.
+pub async fn extra_devices_many(agents: &[String]) -> sqlx::Result<Vec<(String, String)>> {
+    let Some(pool) = gate_pool() else {
+        return Ok(vec![]);
+    };
+    sqlx::query_as(EXTRA_DEVICES_MANY_SQL)
+        .bind(agents)
+        .fetch_all(pool)
+        .await
+}
+
 /// MO5 — 그 에이전트의 턴을 받을 수 있는 기기 전부: 배정된 기기(있으면 맨 앞) 다음에 [`extra_devices`].
 /// 멈춤·재시작·모델 목록·머지 줄·stale 이 「배정 기기 하나」 대신 이것을 본다. 꺼져 있으면 배정 하나뿐이다.
 pub async fn devices_for(pool: &PgPool, agent: &str) -> sqlx::Result<Vec<String>> {
@@ -374,7 +395,7 @@ fn is_uuid(s: &str) -> bool {
 fn log_err(what: &str, err: &sqlx::Error) {
     eprintln!(
         "core: gate shadow {what} read failed: {}",
-        err.as_database_error().map_or("io", |_| "db")
+        crate::db_trace::kind(err)
     );
 }
 

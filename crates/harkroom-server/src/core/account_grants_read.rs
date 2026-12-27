@@ -39,7 +39,7 @@ pub(crate) const GRANTS_SQL: &str = concat!(
     "'delegateDepth', delegate_depth, 'limits', limits, 'suspendedAt', ",
     iso!("suspended_at"),
     ", 'suspendReason', suspend_reason, 'writeNeedsHumanCause', write_needs_human_cause",
-    ") order by capability, scope), '[]')::text ",
+    ") order by capability, scope, expires_at desc nulls first, id), '[]')::text ",
     "from account_grant where account_id = $1::uuid"
 );
 

@@ -13,7 +13,10 @@ import { Sidebar } from './Sidebar';
 import { SidebarToggleIcon } from './SidebarToggleIcon';
 import { ChannelPane } from './ChannelPane';
 import { MyTurnPane } from './MyTurnPane';
+import { ProposalsPane } from './ProposalsPane';
 import { AgentTower } from './AgentTower';
+import { SavedReader } from './SavedReader';
+import { SavedListProvider } from '../state/savedList';
 import { Notice } from './Notice';
 import { SaveToast } from './SaveToast';
 import { AttentionStack } from './AuthWarningCards';
@@ -30,13 +33,14 @@ import { ThreadPanel } from './ThreadPanel';
 import { openWindow, popOutChannel } from '../lib/windowActions';
 import { TerminalPanel } from './TerminalPanel';
 import { ArtifactPanel } from './ArtifactPreview';
-import { previewLayout } from '../lib/previewLayout';
+import { previewLayout, terminalInThread } from '../lib/previewLayout';
 import { SearchPalette, type SearchScope } from './SearchPalette';
 import { ChannelSettingsSheet } from './ChannelSettingsSheet';
 import { Profile } from './Profile';
 import { ChannelDirectory } from './ChannelDirectory';
 import type { SectionId } from './settings/sections';
 import { useT } from '../i18n/useT';
+import { appChordYields } from '../lib/appChord';
 import { historyShortcut } from '../lib/historyShortcut';
 
 const reloginNotWired: ReloginDone = async () => { throw new Error('relogin is not wired'); };
@@ -59,7 +63,7 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
   const terminalTarget = useActiveStore((s) => s.terminalTarget);
   // 미리보기가 열린 동안 내용 칸은 둘 — 누른 칸 + 미리보기(`lib/previewLayout.ts`, designer 수정 1).
   const previewFrom = useActiveStore((s) => (s.artifactPreview ? s.artifactPreviewFrom ?? 'channel' : null));
-  const { hideMain, hideThread, hideTerminal, fillPreview } = previewLayout(previewFrom, !!threadRootId);
+  const { hideThread, hideTerminal } = previewLayout(previewFrom);
   const history = useActiveStore((s) => s.history);
   const historyIndex = useActiveStore((s) => s.historyIndex);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -84,6 +88,7 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
    * 클릭이 안 먹은 것으로 읽힌다. 영속하지 않는다(다시 열면 채널에서 시작).
    */
   const myTurnOpen = useActiveStore((s) => s.myTurnOpen);
+  const proposalsOpen = useActiveStore((s) => s.proposalsOpen);
   const setMyTurnOpen = useCallback((open: boolean) => useActiveStore.getState().set({ myTurnOpen: open }), []);
 
   /**
@@ -103,8 +108,8 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
    * 첫 실행을 따로 건너뛰지 않는다 — 건너뛰는 장치(ref)가 하나 더 있는 편이 더 틀리기 쉽다.
    */
   useEffect(() => {
-    setRailPanel((p) => (p === 'agents' ? 'home' : p));
-    useActiveStore.getState().set({ myTurnOpen: false });
+    setRailPanel((p) => (p === 'agents' || p === 'saved' ? 'home' : p));
+    useActiveStore.getState().set({ myTurnOpen: false, proposalsOpen: false });
   }, [channelRevealSeq]);
 
   /**
@@ -114,6 +119,8 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
    */
   const handleRailPanel = useCallback((next: RailPanel) => {
     setRailPanel(next);
+    // 스레드에서 연 미리보기는 본문을 접는다(`hideMain`) — 두면 읽기 칸이 안 서고, 글을 골라도 아무 일도 안 일어난다.
+    if (next === 'saved' && useActiveStore.getState().artifactPreview) getController().closeArtifactPreview();
     if (next === 'saved' && sidebarCollapsed) {
       setSidebarCollapsed(false);
       sidebarStorage.saveCollapsed(false);
@@ -223,11 +230,12 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
         return;
       }
 
-      // 입력 요소에 포커스가 있으면 단축키를 가로채지 않는다.
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
-        return;
-      }
+      /*
+       * 아래 단축키도 **입력 중에 먹는다** — 예전에는 입력 요소에 포커스가 있으면 통째로 돌아가서, 작성창에 커서가
+       * 있는 동안 ⌘⇧O·⌘K·⌘\ 가 죽어 있었다. 모두 ⌘/Ctrl 조합이라 타이핑과 부딪치지 않는다. 안쪽 처리기가 이미
+       * 쓴 키(작성창의 ⌘K 링크)·조합 중·터미널·겹창 입력칸은 양보한다(`lib/appChord`).
+       */
+      if (!(e.metaKey || e.ctrlKey) || appChordYields(e)) return;
 
       /**
        * ⌘⇧O — **포커스가 있는 쪽**을 새 창으로 뗀다(판 3). 스레드 패널 안이면 그 스레드를, 아니면 채널을 옮긴다(W1:
@@ -304,6 +312,8 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
     );
   }
   return (
+    /* 저장 화면은 사이드바의 목록과 본문의 읽기 칸이 **같은 목록**을 본다 — 둘의 공통 부모가 여기다. */
+    <SavedListProvider active={railPanel === 'saved'}>
     <div className="flex h-full text-body">
       {/*
         레일은 **사이드바 밖**이다(정본 문서 1단계): 사이드바 안에 넣으면 사이드바를 접는
@@ -346,13 +356,12 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
       )}
       <Sidebar
         panel={railPanel}
-        onOpenChannelDirectory={() => setChannelDirectoryOpen(true)}
+        onOpenSearch={() => { setSearchInitialScope('all'); setSearchOpen(true); }}
         /* 에이전트 격자의 카드가 여는 곳. 신호는 `#279` 의 `onOpenSettings(section, targetId)`
            를 **재사용**한다 — 프로필의 `에이전트 설정` 버튼과 본문 멘션이 이미 그것으로 같은
            자리를 열고 있으므로, 새 신호를 만들면 같은 문에 손잡이가 셋이 된다. */
         onOpenAgentConfig={(agentId) => onOpenSettings('agents', agentId)}
         onOpenClaudeReauth={() => onOpenSettings('claude-accounts')}
-        onOpenProjectionSettings={() => onOpenSettings(PROJECTION_SECTION)}
         /* 설정을 볼 수 없는 사람이 카드를 눌렀을 때. 프로필을 여는 함수는 이미 하나다
            (`handleOpenProfile` — id 를 주면 프로필). */
         onOpenProfile={(accountId) => handleOpenProfile(accountId)}
@@ -454,7 +463,7 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
             `ThreadPanel`·`TerminalPanel` 은 **형제로 그대로** 남는다 — 관제탑에서 문을
             열면 그 오른쪽에 서므로, 목록에서 방금 누른 줄이 밀려나지 않는다.
           */}
-          {hideMain ? null : railPanel === 'agents' ? (
+          {railPanel === 'agents' ? (
             <AgentTower
               onOpenThread={(rootId) => {
                 // 칸을 **되돌린 뒤** 연다. 관제탑이 본문을 쥔 채로 스레드를 열면 스레드
@@ -463,6 +472,16 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
                 setRailPanel('home');
                 void getController().openMessage(rootId);
               }}
+            />
+          ) : railPanel === 'saved' ? (
+            <SavedReader
+              onOpenThread={(messageId) => {
+                // 관제탑과 같은 까닭으로 칸을 먼저 되돌린다 — 이 칸이 본문을 쥔 채면 채널이 가려진다.
+                setRailPanel('home');
+                void getController().openMessage(messageId);
+              }}
+              onOpenProfile={handleOpenProfile}
+              onOpenSettings={onOpenSettings}
             />
           ) : myTurnOpen ? (
             <MyTurnPane
@@ -473,6 +492,8 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
                 void getController().openMessage(messageId);
               }}
             />
+          ) : proposalsOpen ? (
+            <ProposalsPane onOpenConnection={() => onOpenSettings(PROJECTION_SECTION)} />
           ) : (
             <ChannelPane
               onOpenSearch={handleOpenSearch}
@@ -490,12 +511,14 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
           {/* #141: 터미널은 스레드 패널과 **같은 자리**를 쓰고 둘이 나란히 열린다.
               채널 레이아웃 안에 심지 않는다 — `#189`(앱 안 터미널 패널이 어디서 도는가)가
               열려 있어서, 지금 심으면 그 결정이 코드로 먼저 굳는다. */}
-          {terminalTarget && !hideTerminal && <TerminalPanel />}
-          {/* 미리보기(아티팩트) 패널(④) — 오른쪽 줄. 열린 동안 누른 칸 하나만 곁에 남는다(위 hideMain 주석). */}
-          <ArtifactPanel fill={fillPreview} />
+          {terminalTarget && !hideTerminal && !terminalInThread(terminalTarget, threadRootId) && <TerminalPanel />}
+          {/* 채널 카드의 미리보기 패널(④) — 오른쪽 줄. 스레드 카드의 것은 스레드의 옆 칸이 그린다(`ThreadSide`). */}
+          <ArtifactPanel place="channel" />
         </div>
       </div>
-      <SearchPalette open={searchOpen} onClose={() => setSearchOpen(false)} initialScope={searchInitialScope} />
+      {/* 커뮤니티가 바뀌면 새로 선다 — 앞 커뮤니티의 결과·스레드 id 를 새 서버에 들고 가지 않는다. */}
+      <SearchPalette key={activeEntry?.id} open={searchOpen} onClose={() => setSearchOpen(false)} initialScope={searchInitialScope}
+        onOpenChannelDirectory={() => setChannelDirectoryOpen(true)} />
       <ChannelSettingsSheet />
       {profileAccountId && (
         <Profile
@@ -506,5 +529,6 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
       )}
       <ChannelDirectory open={channelDirectoryOpen} onClose={() => setChannelDirectoryOpen(false)} />
     </div>
+    </SavedListProvider>
   );
 }

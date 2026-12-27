@@ -96,17 +96,40 @@ export const REQUEST_TYPES = [
   'claudeAccountMove',
   // 사람이 지나야 하는 관문을 그 계정의 터미널에서 고르게 한다(2026-10-01). 이름만 받는다.
   'claudeAccountOpenTerminal',
-  // codex 계정(2026-09-28). claude 와 달리 풀이 없고 `active.json` 이 한 계정을 가리킨다
-  // (`codexAccounts.ts` 머리 주석). 로그인은 브라우저가 localhost 로 돌아오므로 코드 제출이 없다.
-  'codexAccountsList',
-  'codexAccountLoginStart',
+  // codex 로그인 취소(2026-09-28) — 공통 `accountsLoginCancel{codex}` 의 몸통. 로그인은 브라우저가 localhost 로
+  // 돌아오므로 코드 제출이 없다. 옛 `codexAccount{sList,LoginStart,Remove,Activate}`(활성 계정 하나)는 H11d 에서 걷었다.
   'codexAccountLoginCancel',
-  'codexAccountRemove',
-  'codexAccountActivate',
   // 한도 사용률(2026-09-28, 2단계). CLI 먼저, 실패하면 API — 출처는 같다(`operator/src/usageChain.ts`).
   // payload 가 없다 — 어느 계정을 셀지는 디스크가 정한다.
   'claudeAccountsProviderUsage',
   'codexAccountsProviderUsage',
+  // codex 풀(H11b, 2026-12-09). claude 와 같은 풀 꼴 — 아래 하네스 공통 요청이 codex 일 때 여기로 옮겨 간다.
+  'codexPoolsList',
+  'codexPoolsConfigure',
+  'codexPoolLoginStart',
+  'codexPoolMove',
+  'codexPoolAccountRemove',
+  'codexPoolRemove',
+  // 등록부의 나머지 하네스 풀(H11c, 2026-12-10) — opencode·kilo·pi·omp. 하네스는 payload `harness` 로 고른다.
+  'harnessPoolsList',
+  'harnessPoolsConfigure',
+  'harnessPoolLoginStart',
+  'harnessPoolLoginCancel',
+  'harnessPoolMove',
+  'harnessPoolAccountRemove',
+  'harnessPoolRemove',
+  // 하네스 공통 계정 요청(H11a·H11b). payload `harness`(등록부 저장 이름)를 보고 오퍼레이터가 위 하네스별 요청으로
+  // 옮긴다(`socket.rs` `account_request_alias`). 소켓 입구(`parse_request`)는 옮기기 **전** 이름으로 재므로 여기 있어야 한다.
+  'accountsHarnesses',
+  'accountsList',
+  'accountsConfigure',
+  'accountsLoginStart',
+  'accountsLoginSubmit',
+  'accountsLoginCancel',
+  'accountsMove',
+  'accountsRemove',
+  'accountsPoolRemove',
+  'accountsUsage',
   // ── 오퍼레이터 로컬 설정(스펙 2026-09-20 §3 능력) ─────────────────────────────
   //
   // "이 머신이 어떤 에이전트를 돌릴 수 있나"는 `operator.json` 에 있고 그 파일은 오퍼레이터의
@@ -158,6 +181,11 @@ export const REQUEST_TYPES = [
   // `serverLinkRetryNow`(재접속 대기를 건너뛴다). 바뀔 때마다는 `serverLinkState` 이벤트로 온다.
   'serverLinkGet',
   'serverLinkRetryNow',
+  // 붙어 있는 러너들의 announce(세션·caps)를 서버에 다시 낸다 — 읽기 전용 gate 창의 [다시 연결]. `{ resynced }`.
+  'relayResync',
+  // 오퍼레이터를 내린다(W2a-3). Windows 에는 SIGTERM 이 없어 앱이 이 요청으로 내린다 — 답을 먼저 쓰고 진행 중인 로그인을
+  // 거둔 뒤 끝난다. 토큰으로 인증한 app role 접속만 받는다(러너 role 접속은 링크로 넘어가 이 요청에 닿지 않는다).
+  'operatorShutdown',
 ] as const;
 export type DaemonRequestType = (typeof REQUEST_TYPES)[number];
 
@@ -218,8 +246,17 @@ export interface DaemonEventMessage {
  * 로그인 출력이 **응답이 아니라 이벤트**인 이유: `claude auth login` 은 URL 을 찍고 사람이
  * 브라우저를 다녀오는 동안 기다린다 — 요청 하나에 대한 답으로 담을 수 없는 길이의 시간이다.
  */
-export const EVENT_NAMES = ['runnerExit', 'claudeLoginOutput', 'codexLoginOutput', 'terminalOutput', 'terminalEnded', 'serverLinkState'] as const;
+export const EVENT_NAMES = ['runnerExit', 'claudeLoginOutput', 'codexLoginOutput', 'terminalOutput', 'terminalEnded', 'serverLinkState', 'localAccess'] as const;
 export type DaemonEventName = (typeof EVENT_NAMES)[number];
+
+/**
+ * `localAccess` 이벤트의 몸 — 이 커뮤니티의 요청을 오퍼레이터의 직접 연결로 보낼 수 있는지. `up` 이 거짓이면 https 로 간다.
+ * 앱(Rust)이 `127.0.0.1` 포트를 쥐고, 받은 접속 하나마다 소켓에 `role: 'local'` hello 로 붙어 바이트를 넘긴다.
+ */
+export interface LocalAccessEvent {
+  baseUrl: string;
+  up: boolean;
+}
 
 /**
  * 오퍼레이터가 서버에 붙지 못한 까닭(안 A). 오퍼레이터가 접속 오류를 이 낱말로 접어 넘기고 **원문 오류는 싣지 않는다**.
@@ -1166,29 +1203,6 @@ export interface CodexAuthStatus {
   signedInAtMs?: number;
 }
 
-export interface CodexAccountView {
-  name: string;
-  status: CodexAuthStatus;
-}
-
-export interface CodexAccountsSnapshot {
-  root: string;
-  /** 지금 러너가 쓰는 계정. `null` = 시스템 기본 로그인(`~/.codex`). */
-  active: string | null;
-  /** 시스템 기본 로그인의 상태. 관리 계정이 없을 때 화면의 "시스템 기본값" 줄이 이것이다. */
-  system: CodexAuthStatus;
-  accounts: CodexAccountView[];
-}
-
-export interface CodexAccountRef {
-  account: string;
-}
-
-/** `account: null` 이면 시스템 기본으로 돌린다. */
-export interface CodexAccountActivateParams {
-  account: string | null;
-}
-
 export interface CodexLoginEvent {
   loginId: string;
   url?: string;
@@ -1209,7 +1223,7 @@ export interface ProviderUsageWindow {
 export interface ProviderAccountUsage {
   /** claude 는 계정 이름, codex 는 계정 이름 또는 `''`(시스템 기본 로그인). */
   account: string;
-  /** claude 만. 평평한 구조면 `''`. */
+  /** 계정이 든 풀. 평평한 구조면 `''`, codex 의 시스템 기본 로그인이면 없다. */
   pool?: string;
   /** 어떻게 읽었나(진단용). `cli` = 하네스 CLI, `api` = 같은 공급자 API 를 직접. 출처는 같다. */
   source?: 'cli' | 'api';

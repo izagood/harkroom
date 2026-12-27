@@ -76,7 +76,7 @@ async fn answer_card(st: &AskState, card: &str, actor: &str) -> sqlx::Result<()>
     answer_card_with(st, card, actor, DENY_OPTION).await
 }
 
-async fn answer_card_with(
+pub(super) async fn answer_card_with(
     st: &AskState,
     card: &str,
     actor: &str,
@@ -534,6 +534,8 @@ pub fn is_approve_option(option: &str) -> bool {
             | "approve_once"
             | "approve_hour"
             | "approve_scope"
+            | super::approval_line::OPTION_WEEK
+            | super::card_work::OPTION
     )
 }
 

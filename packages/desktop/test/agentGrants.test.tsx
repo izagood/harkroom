@@ -1,5 +1,5 @@
 /**
- * 「머지·API·명령 권한」 절(옛 「할 수 있는 일」, 에이전트 머지 권한, 스레드 3deac356 · febe9ff8 P1). 판정은 전부 서버가 한다 — 여기서 재는 것은 목록이
+ * 「API 호출, PR 머지, 명령」 절(옛 「할 수 있는 일」, 에이전트 머지 권한, 스레드 3deac356 · febe9ff8 P1). 판정은 전부 서버가 한다 — 여기서 재는 것은 목록이
  * 응답을 그대로 앉히는가, 주기/거두기가 컨트롤러 표면(`putGrant`·`deleteGrant`)에 **정확한 scope** 로 닿는가,
  * 소유자가 아니면 [권한 주기] 가 없는가, 거두기는 확인창을 거치는가, 서버 거절이 사람 말로 보이는가다.
  */
@@ -143,7 +143,7 @@ describe('AgentGrantsSection', () => {
     render(<AgentGrantsSection agent={agent()} canGrant={false} canRevoke />);
     await screen.findByTestId('agent-grant-izagood/harkroom');
     expect(screen.queryByText('+ 권한 주기')).toBeNull();
-    expect(screen.getByText(/소유자만 할 수 있다/)).toBeTruthy();
+    expect(screen.getByText(/책임자만 할 수 있다/)).toBeTruthy();
     expect(screen.getByLabelText('izagood/harkroom 머지 권한 거두기')).toBeTruthy();
   });
 
@@ -171,22 +171,22 @@ describe('AgentGrantsSection', () => {
     pickMerge();
     fireEvent.change(screen.getByLabelText('저장소 (정확한 이름 또는 조직 전체 owner/*, 한 줄에 하나)'), { target: { value: 'izagood/x' } });
     fireEvent.click(screen.getByText('머지 권한 주기'));
-    await waitFor(() => expect(screen.getByTestId('agent-grants-error').textContent).toContain('소유자(사람)만'));
+    await waitFor(() => expect(screen.getByTestId('agent-grants-error').textContent).toContain('책임자(사람)만'));
   });
 
-  it('P1: 절 이름은 「머지·API·명령 권한」, 비어 있으면 설명 없이 한 줄로 접히고 [+ 권한 주기]로 펼친다', async () => {
+  it('P1: 절 이름은 「API 호출, PR 머지, 명령」, 비어 있으면 설명 없이 한 줄로 접히고 [+ 권한 주기]로 펼친다', async () => {
     setup({ listGrants: vi.fn(async () => []) });
     render(<AgentGrantsSection agent={agent()} canGrant canRevoke />);
     const none = await screen.findByTestId('agent-grants-none');
     expect(none.textContent).toContain('준 권한 없음');
     const box = screen.getByTestId('agent-grants');
-    expect(box.textContent).toContain('머지·API·명령 권한');
-    expect(box.textContent).not.toContain('부여가 곧 승인');  // 설명 문단은 접힌다
+    expect(box.textContent).toContain('API 호출, PR 머지, 명령');
+    expect(box.textContent).not.toContain('다시 묻지 않는다');  // 설명 문단은 접힌다
     fireEvent.click(screen.getByText('+ 권한 주기'));
     // 펼치면 종류 고르기(#1144: API 가 기본)가 서고, 저장소를 고르면 저장소 칸이 열린다
     fireEvent.click(screen.getByRole('radio', { name: '저장소' }));
     expect(screen.getByTestId('agent-grants-add')).toBeTruthy();
-    expect(screen.getByTestId('agent-grants').textContent).toContain('부여가 곧 승인');
+    expect(screen.getByTestId('agent-grants').textContent).toContain('다시 묻지 않는다');
   });
 
   // 비밀 만들기(서버 102): capability secret.create · scope '' 하나. 기본 꺼짐, 소유자만 준다(서버 판정).
@@ -251,13 +251,13 @@ describe('AgentGrantsSection', () => {
     let resolve!: (v: GrantRow[]) => void;
     setup({ listGrants: vi.fn(() => new Promise<GrantRow[]>((r) => { resolve = r; })) });
     render(<AgentGrantsSection agent={agent()} canGrant canRevoke />);
-    expect(screen.getByRole('heading', { level: 3, name: /^머지·API·명령 권한/ })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 3, name: /^API 호출, PR 머지, 명령/ })).toBeTruthy();
     expect(screen.getByTestId('agent-grants-loading')).toBeTruthy();
     expect(screen.getByTestId('agent-grants').className).not.toContain('border');
-    expect(screen.getByTestId('agent-grants').textContent).not.toContain('부여가 곧 승인');
+    expect(screen.getByTestId('agent-grants').textContent).not.toContain('다시 묻지 않는다');
     resolve([grant('repo:izagood/harkroom')]);
     await screen.findByTestId('agent-grant-izagood/harkroom');
-    expect(screen.getByRole('heading', { level: 3, name: /^머지·API·명령 권한/ })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 3, name: /^API 호출, PR 머지, 명령/ })).toBeTruthy();
     expect(screen.getByTestId('agent-grants').className).not.toContain('border');
   });
 
@@ -266,7 +266,7 @@ describe('AgentGrantsSection', () => {
     setup({ listGrants: vi.fn(async () => [{ ...grant(`connector:${cid}`), capability: 'api.call', limits: { methods: ['GET'], pathPrefix: '/' } }]) });
     render(<AgentGrantsSection agent={agent()} canGrant canRevoke />);
     expect(await screen.findByTestId('agent-api-grants')).toBeTruthy();
-    expect(screen.getByTestId('agent-grants').textContent).toContain('부여가 곧 승인');
+    expect(screen.getByTestId('agent-grants').textContent).toContain('다시 묻지 않는다');
   });
 
   it('P1: 소유자가 아니면(admin) 수를 알리지 않는다 — 남의 에이전트 배지가 목록에 끼지 않게(#1146 security n2)', async () => {

@@ -1,4 +1,5 @@
 import { ApiError } from './api';
+import { errorText } from './errorText';
 import type { Translate } from '../i18n';
 
 /**
@@ -159,7 +160,7 @@ export function gateErrorText(err: unknown, t: Translate): string {
       return t('connect.gate.atCapacity');
     default:
       // 이름 규칙 위반(`invalid_name` 등)은 서버 문구가 무엇이 틀렸는지 말해 준다.
-      return err.message;
+      return errorText(err, t);
   }
 }
 

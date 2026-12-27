@@ -1,6 +1,7 @@
 //! 정본 `packages/agent/test/opencodeHome.test.ts` 의 `ensureOpencodeHome`·`withConfigLock` 경우를 옮겼다.
 
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -83,6 +84,7 @@ fn lane<'a>(model: Option<&'a str>, channel: Option<LaneChannel<'a>>) -> Option<
     })
 }
 
+#[cfg(unix)]
 #[test]
 fn inherits_provider_and_model_but_not_mcp_and_writes_readonly_agent() {
     let f = fixture("inherit");
@@ -133,6 +135,7 @@ fn links_auth_one_level_deep_and_is_idempotent() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn wrong_auth_link_fails_loudly_and_runner_owned_file_is_kept() {
     let f = fixture("badlink");
@@ -435,6 +438,7 @@ fn live_owner_lock_times_out_without_writing() {
     assert!(!opencode_config_file(&f.home, &OPENCODE_APP).exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn config_is_swapped_in_with_new_inode_no_tmp_left_mode_0600() {
     let f = fixture("swap");

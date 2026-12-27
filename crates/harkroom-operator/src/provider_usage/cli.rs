@@ -44,11 +44,7 @@ pub fn default_usage_probe_dir() -> PathBuf {
 }
 
 fn ensure_probe_dir(dir: &Path) {
-    use std::os::unix::fs::DirBuilderExt;
-    let _ = std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir);
+    let _ = harkroom_os::privfs::create_dir_all_private(dir);
 }
 
 // ── Claude `/usage` ─────────────────────────────────────────────────────────────
@@ -59,9 +55,14 @@ pub use harkroom_accounts::reset_time::parse_claude_reset;
 static ANSI_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").expect("ansi regex"));
 static LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^\s*Current (session|week(?: \(([^)]+)\))?):\s*(\d+(?:\.\d+)?)% used(?:\s*[·•-]\s*resets\s+(.+))?\s*$")
+    // `% used` 뒤는 구분자(· • -)로 이어진 칸들이다. CLI 2.1.346 부터 `resets` 앞에
+    // 덧칸(`27m of 5h`·`day 3 of 7`)이 끼므로 꼬리를 통째로 받고 `resets` 칸은 따로 찾는다.
+    Regex::new(r"(?i)^\s*Current (session|week(?: \(([^)]+)\))?):\s*(\d+(?:\.\d+)?)% used(\s*[·•-].*)?\s*$")
         .expect("usage line regex")
 });
+/// 꼬리 칸 가운데 `resets …` 칸. 그 뒤 글자는 전부 시각이다(지금까지 본 판은 `resets` 가 마지막 칸).
+static RESETS_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)[·•-]\s*resets\s+(.+?)\s*$").expect("usage resets regex"));
 static ALL_MODELS_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^all models$").expect("all models regex"));
 
@@ -81,7 +82,10 @@ pub fn parse_claude_usage_text(text: &str, now: f64) -> Option<Measured> {
         };
         let w = UsageWindow {
             used_percent: clamp_percent(used),
-            resets_at_ms: m.get(4).and_then(|r| parse_claude_reset(r.as_str(), now)),
+            resets_at_ms: m
+                .get(4)
+                .and_then(|tail| RESETS_RE.captures(tail.as_str()))
+                .and_then(|r| parse_claude_reset(&r[1], now)),
             window_minutes: None,
         };
         if m[1].eq_ignore_ascii_case("session") {
@@ -226,12 +230,8 @@ pub struct StdSpawnRpc;
 
 /// SIGTERM 을 보내고, 뒤에서 거둔다 — 5초 안에 안 끝나면 SIGKILL.
 fn terminate_child(mut child: Child) {
-    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
-        // SAFETY: 우리가 띄운 자식의 pid 에 신호만 보낸다.
-        unsafe {
-            libc::kill(pid, libc::SIGTERM);
-        }
-    }
+    // 유닉스는 SIGTERM, Windows 는 TerminateProcess(그만두기 신호가 없다). 거두기 전이라 번호가 아직 내 자식 것이다.
+    harkroom_os::proctree::stop_child(&child, false);
     std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {

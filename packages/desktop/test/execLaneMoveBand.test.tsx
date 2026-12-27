@@ -36,10 +36,10 @@ describe('ExecLaneMoveBand', () => {
     expect(onOpenPermissions).toHaveBeenCalled();
   });
 
-  it('로컬로 도는 동안(목록 미설정·1번이 로컬 줄)은 띠가 「지금 씀」을 단다', () => {
+  it('로컬로 도는 동안(목록 미설정·1번이 로컬 줄)은 본문이 말하고 「지금 씀」은 달지 않는다(P4)', () => {
     setController(new Controller(fakeApi({})));
     render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={laneState()} canEdit onMoved={() => {}} use="runs" />);
-    expect(screen.getByTestId('exec-lane-in-use').textContent).toBe('지금 씀');
+    expect(screen.queryByTestId('exec-lane-in-use')).toBeNull();
     expect(screen.getByTestId('exec-lane-body').textContent).toContain('지금은 이 기기에서만 이 설정으로 돈다');
   });
 
@@ -196,7 +196,7 @@ describe('ExecLaneMoveBand', () => {
     render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={lane} canEdit onMoved={onMoved} />);
     fireEvent.click(screen.getByTestId('exec-lane-move'));
     const err = await screen.findByTestId('exec-lane-error');
-    expect(err.textContent).toContain('그 비밀의 주인인 소유자·관리자만');
+    expect(err.textContent).toContain('그 비밀의 주인인 책임자·관리자만');
     expect(err.textContent).toContain('이 기기의 설정은 그대로다');
     expect(lane.save).not.toHaveBeenCalled();
     expect(onMoved).not.toHaveBeenCalled();

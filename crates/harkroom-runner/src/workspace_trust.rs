@@ -13,7 +13,6 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -33,12 +32,7 @@ pub enum TrustTarget {
 
 /// 0600 제자리 쓰기(TS `writeFile(path, …, { mode: 0o600 })` — 모드는 새로 만들 때만 걸린다).
 fn write_0600(path: &Path, text: &str) -> io::Result<()> {
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut f = harkroom_os::privfs::open_truncate_private(path)?;
     f.write_all(text.as_bytes())
 }
 
@@ -137,11 +131,7 @@ pub fn edit_person_json(
         mkdir_parent(path)?;
         let tmp = temp_beside(path);
         let wrote = (|| {
-            let mut f = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&tmp)?;
+            let mut f = harkroom_os::privfs::create_new_private(&tmp)?;
             f.write_all(text.as_bytes())?;
             f.sync_all()
         })();

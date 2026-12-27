@@ -1,4 +1,4 @@
-//! `harkroom-operator-rs account <list|login|remove> --base-url <url> …` — 화면 없는 기기(리눅스 서버 등)에서 claude 계정을
+//! `harkroom-operator account <list|login|remove> --base-url <url> …` — 화면 없는 기기(리눅스 서버 등)에서 claude 계정을
 //! 터미널로 다룬다(L1a-2). **도는 오퍼레이터의 앱 소켓**에 앱과 같은 요청을 보낸다 — 계정 풀을 직접 건드리지 않는다.
 //!
 //! - `list`: `claudeAccountsList` 를 표로(또는 `--json` 그대로).
@@ -14,16 +14,16 @@
 //! - `login` 은 Ctrl-C·TERM·HUP·입력 끝(EOF)·시한에 `claudeAccountLoginCancel` 을 보내고 끝낸다 — 로그인 자식을 남기지 않는다.
 //!   시작 요청을 보낸 뒤 그 답(loginId) 전에 끝나게 되면 답을 잠깐 더 기다려 취소한다. 보내기 전에 온 신호면 시작하지 않는다.
 use crate::register_cli::{check_url, default_app_data, register_root};
+use harkroom_os::ipc::Stream;
 use harkroom_roots::{DAEMON_PROTOCOL_VERSION, community_root_key, daemon_endpoint_paths};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
-use std::os::unix::io::AsRawFd;
-use std::os::unix::net::UnixStream;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
-pub const USAGE: &str = "사용법:\n  harkroom-operator-rs account list --base-url <url> [--json]\n  harkroom-operator-rs account login <pool> <account> --base-url <url> [--reauth]\n  harkroom-operator-rs account remove <pool> <account> --base-url <url> [--yes]\n  공통: [--home <dir>] [--app-data <dir>]";
+pub const USAGE: &str = "사용법:\n  harkroom-operator account list --base-url <url> [--json]\n  harkroom-operator account login <pool> <account> --base-url <url> [--reauth]\n  harkroom-operator account remove <pool> <account> --base-url <url> [--yes]\n  공통: [--home <dir>] [--app-data <dir>]";
 
 /// 토큰 파일 상한 — 토큰은 hex 64자다.
 const MAX_TOKEN_BYTES: u64 = 4096;
@@ -150,6 +150,7 @@ pub fn parse_account_args(argv: &[String]) -> Result<AccountArgs, String> {
 
 /// 소켓 토큰을 읽는다 — 심링크를 따르지 않고(`O_NOFOLLOW`), **연 파일**이 내 소유의 0600 보통 파일일 때만.
 /// `Ok(None)` 은 파일이 없다(오퍼레이터가 뜬 적 없다)는 뜻이다. 오류 글에는 경로만 싣는다.
+#[cfg(unix)]
 pub fn read_socket_token(path: &str, euid: u32) -> Result<Option<String>, String> {
     let f = match std::fs::OpenOptions::new()
         .read(true)
@@ -180,6 +181,24 @@ pub fn read_socket_token(path: &str, euid: u32) -> Result<Option<String>, String
             m.mode() & 0o777
         ));
     }
+    token_from(f, path).map(Some)
+}
+
+/// 소켓 토큰을 읽는다(Windows) — reparse point 를 따르지 않고, **연 핸들**이 일반 파일이며 소유자가 나이고 DACL 이
+/// 나·SYSTEM 에게만 허용할 때만(`harkroom_os::privfs::open_read_owned_private`). `Ok(None)` 은 파일이 없다는 뜻이다.
+#[cfg(windows)]
+pub fn read_socket_token(path: &str) -> Result<Option<String>, String> {
+    match harkroom_os::privfs::open_read_owned_private(std::path::Path::new(path)) {
+        Ok(f) => token_from(f, path).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!(
+            "소켓 토큰이 내 소유의 비공개 보통 파일이 아니다(링크는 읽지 않는다): {path} — {e}"
+        )),
+    }
+}
+
+/// 확인을 마친 토큰 파일에서 토큰 한 줄을 꺼낸다 — 비었거나 상한을 넘으면 거절.
+fn token_from(f: std::fs::File, path: &str) -> Result<String, String> {
     let mut text = String::new();
     f.take(MAX_TOKEN_BYTES + 1)
         .read_to_string(&mut text)
@@ -188,10 +207,11 @@ pub fn read_socket_token(path: &str, euid: u32) -> Result<Option<String>, String
     if token.is_empty() || text.len() as u64 > MAX_TOKEN_BYTES {
         return Err(format!("소켓 토큰이 비었거나 너무 크다: {path}"));
     }
-    Ok(Some(token.to_string()))
+    Ok(token.to_string())
 }
 
 /// 소켓과 그 폴더가 내 것인가 — 토큰을 보내기 전에 본다. 폴더는 심링크가 아닌 내 소유 디렉터리이고 남이 쓸 수 없어야 한다.
+#[cfg(unix)]
 fn check_socket_place(dir: &str, socket_path: &str, euid: u32) -> Result<(), String> {
     let d = std::fs::symlink_metadata(dir)
         .map_err(|e| format!("소켓 폴더를 재지 못했다: {dir} — {e}"))?;
@@ -202,7 +222,7 @@ fn check_socket_place(dir: &str, socket_path: &str, euid: u32) -> Result<(), Str
     }
     let s = std::fs::symlink_metadata(socket_path)
         .map_err(|e| format!("소켓을 재지 못했다: {socket_path} — {e}"))?;
-    if !s.file_type().is_socket() || s.uid() != euid {
+    if !harkroom_os::ipc::is_socket_file(&s) || s.uid() != euid {
         return Err(format!(
             "소켓이 내 소유의 소켓 파일이 아니다: {socket_path}"
         ));
@@ -210,54 +230,35 @@ fn check_socket_place(dir: &str, socket_path: &str, euid: u32) -> Result<(), Str
     Ok(())
 }
 
-/// 붙은 상대의 uid. 못 읽으면 `None`.
-fn peer_uid(sock: &UnixStream) -> Option<u32> {
-    let fd = sock.as_raw_fd();
-    #[cfg(target_os = "linux")]
-    {
-        // SAFETY: 0 으로 채운 `ucred` 와 그 크기를 넘기는 표준 호출이다.
-        let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
-        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-        let rc = unsafe {
-            libc::getsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                (&raw mut cred).cast(),
-                &raw mut len,
-            )
-        };
-        (rc == 0).then_some(cred.uid)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let (mut uid, mut gid): (libc::uid_t, libc::gid_t) = (0, 0);
-        // SAFETY: 열린 소켓 fd 와 받을 자리 둘을 넘기는 표준 호출이다.
-        let rc = unsafe { libc::getpeereid(fd, &raw mut uid, &raw mut gid) };
-        (rc == 0).then_some(uid)
-    }
+/// 엔드포인트 폴더가 내 것인가(Windows) — 토큰을 보내기 전에 본다. reparse point 아닌 폴더이고 소유자가 나이며 DACL 이
+/// 나·SYSTEM 에게만 허용해야 한다. pipe 는 파일이 아니라 여기서 보지 않는다 — 서버가 누구인지는 `Stream::connect` 가
+/// 소유자·서버 프로세스 사용자·무결성으로 확인한다.
+#[cfg(windows)]
+pub(crate) fn check_endpoint_dir(dir: &str) -> Result<(), String> {
+    harkroom_os::privfs::check_owned_private_dir(std::path::Path::new(dir))
+        .map_err(|e| format!("엔드포인트 폴더가 내 소유의 닫힌 디렉터리가 아니다: {dir} — {e}"))
 }
 
 /// 인증을 마친 앱 접속.
 pub struct Conn {
-    writer: UnixStream,
-    reader: BufReader<UnixStream>,
+    writer: Stream,
+    reader: BufReader<Stream>,
 }
 
 /// 앱이 오퍼레이터를 띄우는 기기(macOS)의 안내.
 #[cfg(not(target_os = "linux"))]
-pub const NOT_RUNNING: &str = "이 커뮤니티의 오퍼레이터가 떠 있지 않다 — 앱을 열거나 `harkroom-operator-rs serve --base-url <url>` 을 먼저 띄운다";
+pub const NOT_RUNNING: &str = "이 커뮤니티의 오퍼레이터가 떠 있지 않다 — 앱을 열거나 `harkroom-operator serve --base-url <url>` 을 먼저 띄운다";
 /// Linux 는 앱이 없다 — 설치기가 깐 유닛(키는 `register` 가 찍은 설정 경로의 `c/<8자>`)이나 `serve` 로 띄운다.
 #[cfg(target_os = "linux")]
 pub const NOT_RUNNING: &str = "이 커뮤니티의 오퍼레이터가 떠 있지 않다 — `systemctl --user start harkroom-operator@<키>` 로 띄우거나 `harkroom-operator serve --base-url <url>` 을 먼저 띄운다";
 
-fn send(w: &mut UnixStream, v: &Value) -> Result<(), String> {
+fn send(w: &mut Stream, v: &Value) -> Result<(), String> {
     w.write_all(format!("{v}\n").as_bytes())
         .map_err(|e| format!("오퍼레이터에 요청을 보내지 못했다: {e}"))
 }
 
 /// 한 줄(JSON)을 읽는다. 깨진 줄은 건너뛴다. 끊기거나 시한이면 `None`.
-fn next_line(r: &mut BufReader<UnixStream>) -> Option<Value> {
+fn next_line(r: &mut BufReader<Stream>) -> Option<Value> {
     let mut buf = String::new();
     loop {
         buf.clear();
@@ -281,16 +282,30 @@ fn error_message(msg: &Value) -> String {
 impl Conn {
     /// 뿌리 `root` 의 도는 오퍼레이터에 앱으로 붙는다.
     pub fn open(root: &str, timeout: Duration) -> Result<Conn, String> {
-        // SAFETY: 인자 없는 조회다.
-        let euid = unsafe { libc::geteuid() };
         let paths = daemon_endpoint_paths(root);
-        let Some(token) = read_socket_token(&paths.token_path, euid)? else {
-            return Err(NOT_RUNNING.to_string());
+        #[cfg(unix)]
+        let token = {
+            // SAFETY: 인자 없는 조회다.
+            let euid = unsafe { libc::geteuid() };
+            let Some(token) = read_socket_token(&paths.token_path, euid)? else {
+                return Err(NOT_RUNNING.to_string());
+            };
+            check_socket_place(&paths.dir, &paths.socket_path, euid)?;
+            token
         };
-        check_socket_place(&paths.dir, &paths.socket_path, euid)?;
-        let sock = UnixStream::connect(&paths.socket_path).map_err(|_| NOT_RUNNING.to_string())?;
-        // 경로를 잰 뒤 붙기까지의 틈에 소켓이 바뀌었어도, 붙은 상대가 내 uid 가 아니면 토큰을 보내지 않는다.
-        if peer_uid(&sock) != Some(euid) {
+        #[cfg(windows)]
+        let token = {
+            let Some(token) = read_socket_token(&paths.token_path)? else {
+                return Err(NOT_RUNNING.to_string());
+            };
+            check_endpoint_dir(&paths.dir)?;
+            token
+        };
+        let addr = crate::connect_addr::connect_address(root, &paths)
+            .map_err(|_| NOT_RUNNING.to_string())?;
+        let sock = Stream::connect(&addr).map_err(|_| NOT_RUNNING.to_string())?;
+        // 경로를 잰 뒤 붙기까지의 틈에 소켓이 바뀌었어도, 붙은 상대가 내 계정이 아니면 토큰을 보내지 않는다.
+        if !harkroom_os::ipc::peer_is_me(&sock) {
             return Err(format!(
                 "소켓의 상대가 내 계정의 프로세스가 아니다: {}",
                 paths.socket_path
@@ -426,7 +441,7 @@ pub fn pump_stdin(mut input: Box<dyn BufRead + Send>, tx: Sender<Msg>) {
     });
 }
 
-struct Hangup(UnixStream);
+struct Hangup(Stream);
 impl Drop for Hangup {
     fn drop(&mut self) {
         let _ = self.0.shutdown(std::net::Shutdown::Both);
@@ -435,7 +450,7 @@ impl Drop for Hangup {
 
 /// 취소를 보낸다. id 를 아직 모르면(시작 답 전) 그 답을 `grace` 만큼 더 기다려 id 가 오면 취소한다 —
 /// 그냥 끊으면 오퍼레이터는 접속이 끊겨도 로그인을 거두지 않아 로그인 자식이 남는다.
-fn cancel_login(writer: &mut UnixStream, id: Option<&str>, rx: &Receiver<Msg>, grace: Duration) {
+fn cancel_login(writer: &mut Stream, id: Option<&str>, rx: &Receiver<Msg>, grace: Duration) {
     let late: Option<String>;
     let id = match id {
         Some(id) => id,
@@ -531,7 +546,7 @@ pub fn run_login(
     let mut url_shown = false;
     let mut submitted = false;
     let mut deadline = Instant::now() + t.url;
-    let cancel = |writer: &mut UnixStream, id: &Option<String>| {
+    let cancel = |writer: &mut Stream, id: &Option<String>| {
         cancel_login(writer, id.as_deref(), &rx, t.grace);
     };
     loop {
@@ -650,6 +665,7 @@ pub fn run_login(
 }
 
 /// INT·TERM·HUP(터미널 닫힘)을 이 스레드부터 막고(뒤에 띄우는 스레드가 물려받는다) 전용 스레드가 기다렸다가 알린다.
+#[cfg(unix)]
 fn watch_signals(tx: Sender<Msg>) {
     // SAFETY: 초기화한 신호 집합을 넘기는 표준 호출이다. 다른 스레드를 띄우기 전에 부른다.
     let set = unsafe {
@@ -668,6 +684,19 @@ fn watch_signals(tx: Sender<Msg>) {
             let _ = tx.send(Msg::Interrupt);
         }
     });
+}
+
+/// Windows 판: 콘솔의 Ctrl-C·Ctrl-Break·창 닫기를 같은 `Interrupt` 로 알린다 — 로그인 자식을 거두는 길은 유닉스와 같다.
+/// 처리를 못 걸면(이미 걸림 등) 기본 처리(곧바로 끝)로 남는다.
+#[cfg(windows)]
+fn watch_signals(tx: Sender<Msg>) {
+    let tx = std::sync::Mutex::new(tx);
+    let _ = harkroom_os::proctree::on_console_interrupt(Box::new(move || {
+        let _ = tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(Msg::Interrupt);
+    }));
 }
 
 /// `account` 진입점. 주소·표는 `out`, 오류는 `err`. 돌려주는 것은 종료 코드(0 됨 · 1 실패 · 2 인자 틀림 · 130 취소).
@@ -787,5 +816,6 @@ pub fn account_main(
     }
 }
 
-#[cfg(test)]
+// 시험은 유닉스 소켓·mode 비트·uid 를 직접 다룬다. Windows 판 토큰 읽기는 harkroom-os 의 privfs 시험이 맡는다.
+#[cfg(all(test, unix))]
 mod tests;

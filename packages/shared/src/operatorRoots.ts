@@ -118,6 +118,42 @@ export function codexActiveFilePath(codexRoot: string, env: NodeJS.ProcessEnv): 
   return root ? join(root, 'codex-active.json') : join(codexRoot, 'active.json');
 }
 
+/** Windows named pipe 이름의 머리. 전체 이름은 `\\.\pipe\harkroom-op-<SID해시8>-<커뮤니티해시8>-<무작위16hex>`. */
+export const PIPE_NAME_HEAD = 'harkroom-op';
+/** pipe 이름 앞에 붙는 Windows 네임스페이스. */
+export const PIPE_NAMESPACE = '\\\\.\\pipe\\';
+/** 무작위 접미사 길이(16진수 글자 수). */
+export const PIPE_SUFFIX_HEX_LENGTH = 16;
+
+/**
+ * pipe 이름의 정해진 앞부분 — `harkroom-op-<sha256(사용자 SID 문자열) 앞 8자>-<커뮤니티 해시 8자>`.
+ * 사용자 SID 는 한 기계의 다른 사용자 오퍼레이터와 겹치지 않게, 커뮤니티는 커뮤니티마다 하나씩 뜨는 오퍼레이터를 가르려고 넣는다.
+ */
+export function pipeNamePrefix(userSid: string, baseUrl: string): string {
+  const sid8 = createHash('sha256').update(userSid).digest('hex').slice(0, 8);
+  return `${PIPE_NAME_HEAD}-${sid8}-${communityRootHash(baseUrl)}`;
+}
+
+/**
+ * 앞부분 + 무작위 접미사(소문자 16진수 16자) → 전체 이름. 접미사 꼴이 틀리면 null.
+ * 접미사는 **비밀이 아니다** — 막는 것은 이름 선점뿐이고, 서버가 누구인지는 접속한 핸들의 소유자·서버 프로세스 사용자 확인이 맡는다.
+ */
+export function pipeFullName(prefix: string, suffix: string): string | null {
+  return /^[0-9a-f]{16}$/.test(suffix) ? `${PIPE_NAMESPACE}${prefix}-${suffix}` : null;
+}
+
+/**
+ * 이름 파일(`operator-v1.pipe`) 내용 → 전체 pipe 이름. 끝 줄바꿈 하나만 허용하고, 앞부분이 다르거나 접미사 꼴이 틀리면 null
+ * (= 오퍼레이터 없음). 이름 파일은 오퍼레이터가 다시 뜰 때마다 바뀌므로 **접속할 때마다 다시 읽는다**.
+ */
+export function parsePipeNameFile(contents: string, prefix: string): string | null {
+  let line = contents.endsWith('\n') ? contents.slice(0, -1) : contents;
+  if (line.endsWith('\r')) line = line.slice(0, -1);
+  const head = `${PIPE_NAMESPACE}${prefix}-`;
+  if (!line.startsWith(head)) return null;
+  return pipeFullName(prefix, line.slice(head.length));
+}
+
 export type CommunityRootResolution =
   | { ok: true; root: string; socketPath: string; fromIndex: boolean }
   /** 소켓 경로가 상한을 넘는다 — 이 뿌리로는 오퍼레이터가 뜨지 못한다. */

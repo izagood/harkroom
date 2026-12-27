@@ -15,6 +15,10 @@ use std::sync::{Mutex, OnceLock};
 
 /// 감시(DB): 위임(또는 옛 서버가 마지막으로 다시 부른 때) 뒤 이만큼 턴이 안 서면 못 잡힌 것으로 본다.
 pub const UNCLAIMED_SEC: i32 = 10 * 60;
+/// 감시(DB): 목적 루프의 다시 알림 깨움이 발화한 뒤 이만큼 그 스레드에서 담당의 턴 임대가 안 서면 못 잡힌 것으로 본다
+/// (2026-12-10: 다시 알림 뒤 턴이 안 떠 회차가 멈춘 채 위임자가 아무것도 몰랐다). 첫 턴의 [`UNCLAIMED_SEC`] 보다 길다 —
+/// 다시 알림은 앞 턴이 막 끝난 뒤라 그 기기가 정리 중일 수 있다.
+pub const RECALL_UNCLAIMED_SEC: i32 = 30 * 60;
 /// 감시(DB): 임대가 끝내기 없이 만료된 뒤 이만큼 지나야 본다(러너의 늦은 끝내기를 기다린다).
 pub const EXPIRED_GRACE_SEC: i32 = 120;
 /// 감시(DB): 만든 지 이보다 오래된 위임은 보지 않는다(기한 루프의 나이 닫힘 몫).
@@ -83,11 +87,16 @@ pub const NOTICE_SQL: &str = "insert into inbox (account_id, message_id, reason)
 /// 판정을 지나지 않은 열린 위임 항목(DB) — `$1` 턴이 안 선 채 기다린 초, `$2` 만료 뒤 기다린 초, `$3` 위임 나이 상한(초), `$4` 줄 수.
 /// 돌려주는 칸: 스레드, 담당, 까닭(`no_turn` | `lease_expired`). 그 (스레드, 담당)의 가장 최근 열린 위임만 본다([`CANDIDATE_SQL`] 과 같은 줄).
 /// 기준 시각(`anchor`)은 위임을 만든 때와 마지막으로 다시 부른 때 가운데 늦은 쪽이다.
-/// 빼는 것: 이미 막힘 · 자기 조각 · 살아 있는 임대 · 열린 카드(권한 카드 제외) · 걸린 예약 · 자기가 넘긴 열린 위임
+/// 빼는 것: 이미 막힘 · 자기 조각 · 살아 있는 임대 · 열린 카드(권한 카드 제외) · 걸린 예약 · 자기가 넘긴 열린 위임(그 스레드로
+/// 보고하기로 한 다른 스레드의 부름 포함, P4)
 /// (`turn_end_judge` 의 기다림 근거와 같은 규칙). 열린 PR 감시는 [`decide`] 가 가른다.
 pub const UNJUDGED_SQL: &str = "with open as ( \
        select d.thread_root_id as thread, i.delegate_account_id as agent, \
-              greatest(d.created_at, coalesce(i.recalled_at, d.created_at)) as anchor \
+              greatest(d.created_at, coalesce(i.recalled_at, d.created_at)) as base, \
+              (select max(rk.fired_at) from agent_wake rk join message rm on rm.id = rk.message_id \
+                where rk.account_id = i.delegate_account_id and rk.fired_at is not null and rk.canceled_at is null \
+                  and coalesce(rm.thread_root_id, rm.id) = d.thread_root_id and rm.meta->'wake' ? 'loop' \
+                  and rk.fired_at > d.created_at) as recalled \
          from team_delegation_item i join team_delegation d on d.id = i.delegation_id \
         where i.outcome is null and i.recall_blocked_at is null \
           and i.delegate_account_id <> d.lead_account_id and d.thread_root_id is not null \
@@ -96,14 +105,18 @@ pub const UNJUDGED_SQL: &str = "with open as ( \
                            where d2.thread_root_id = d.thread_root_id and i2.delegate_account_id = i.delegate_account_id \
                              and i2.outcome is null and i2.delegate_account_id <> d2.lead_account_id \
                              and (d2.created_at, d2.id) > (d.created_at, d.id)) \
+     ), anchored as ( \
+       select o.thread, o.agent, greatest(o.base, coalesce(o.recalled, o.base)) as anchor, \
+              (o.recalled is not null and o.recalled > o.base) as by_recall \
+         from open o \
      ), seen as ( \
-       select o.thread, o.agent, o.anchor, \
+       select o.thread, o.agent, o.anchor, o.by_recall, \
               exists (select 1 from secret_turn_lease tl where tl.agent_id = o.agent and tl.thread_root_id = o.thread \
                         and coalesce(tl.ended_at, tl.expires_at) >= o.anchor) as any_turn, \
               coalesce((select tl.ended_at is null and tl.expires_at <= now() - ($2::int * interval '1 second') \
                           from secret_turn_lease tl where tl.agent_id = o.agent and tl.thread_root_id = o.thread \
                          order by tl.created_at desc limit 1), false) as last_expired \
-         from open o \
+         from anchored o \
         where not exists (select 1 from secret_turn_lease tl where tl.agent_id = o.agent and tl.thread_root_id = o.thread \
                             and tl.ended_at is null and tl.expires_at > now()) \
           and not exists (select 1 from message q where q.thread_root_id = o.thread and q.author_id = o.agent \
@@ -114,12 +127,14 @@ pub const UNJUDGED_SQL: &str = "with open as ( \
                              and (coalesce(km.thread_root_id, km.id) = o.thread \
                                or lower(km.meta->'wake'->'reportTo'->>'threadRootId') = o.thread::text)) \
           and not exists (select 1 from team_delegation sd join team_delegation_item si on si.delegation_id = sd.id \
-                           where sd.lead_account_id = o.agent and sd.thread_root_id = o.thread \
+                           where sd.lead_account_id = o.agent \
+                             and (sd.thread_root_id = o.thread or sd.report_to_root_id = o.thread) \
                              and si.outcome is null and si.delegate_account_id <> sd.lead_account_id) \
      ) \
      select s.thread::text, s.agent::text, case when s.any_turn then 'lease_expired' else 'no_turn' end \
        from seen s \
-      where (not s.any_turn and s.anchor < now() - ($1::int * interval '1 second')) or (s.any_turn and s.last_expired) \
+      where (not s.any_turn and s.anchor < now() - ((case when s.by_recall then $5::int else $1::int end) * interval '1 second')) \
+         or (s.any_turn and s.last_expired) \
       order by s.anchor limit $4";
 
 /// 열린 위임 항목에 대해 읽은 것.
@@ -199,12 +214,13 @@ pub async fn unjudged(
         .bind(expired_grace_sec)
         .bind(UNJUDGED_MAX_AGE_SEC)
         .bind(UNJUDGED_BATCH)
+        .bind(RECALL_UNCLAIMED_SEC)
         .fetch_all(pool)
         .await
 }
 
 fn kind_of(e: &sqlx::Error) -> &'static str {
-    e.as_database_error().map_or("io", |_| "db")
+    crate::db_trace::kind(e)
 }
 
 /// 못 잡힌 위임 감시(DB) — 기한 루프가 문지기 아래에서 부른다. 켜지 않았거나 위임자 알림이 꺼져 있으면 아무것도 하지 않는다.
@@ -353,6 +369,22 @@ mod tests {
         ] {
             assert!(UNJUDGED_SQL.contains(needle), "{needle}");
         }
+        // P4 — 이 스레드로 보고하기로 한 다른 스레드의 부름도 기다림 근거다.
+        assert!(
+            UNJUDGED_SQL
+                .contains("(sd.thread_root_id = o.thread or sd.report_to_root_id = o.thread)")
+        );
+        // 다시 알림 깨움이 발화한 뒤 턴이 안 서면(30분) 같은 no_turn 으로 본다 — 목적 루프 깨움만, 그 스레드·그 담당만.
+        for needle in [
+            "rk.account_id = i.delegate_account_id and rk.fired_at is not null and rk.canceled_at is null",
+            "coalesce(rm.thread_root_id, rm.id) = d.thread_root_id and rm.meta->'wake' ? 'loop'",
+            "case when s.by_recall then $5::int else $1::int end",
+        ] {
+            assert!(UNJUDGED_SQL.contains(needle), "{needle}");
+        }
+        const { assert!(RECALL_UNCLAIMED_SEC > UNCLAIMED_SEC) };
+        assert!(UNJUDGED_PRIVILEGES.contains(&("agent_wake", "SELECT")));
+        assert!(UNJUDGED_PRIVILEGES.contains(&("message", "SELECT")));
         assert_eq!(unjudged_case("no_turn"), Some("no_turn"));
         assert_eq!(unjudged_case("lease_expired"), Some("lease_expired"));
         assert_eq!(unjudged_case("x"), None);

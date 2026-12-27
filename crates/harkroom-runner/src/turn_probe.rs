@@ -10,7 +10,8 @@
 
 use crate::harness_records::RecordedTurnEnd;
 use crate::turn_end::{
-    EndAction, EndConfig, EndState, StallProbe, StallVerdict, probe_stall, reconsider_end,
+    EndAction, EndConfig, EndState, SilenceVerdict, StallProbe, StallVerdict, probe_silence,
+    probe_stall, reconsider_end,
 };
 
 /// 정본 `end` 객체 중 탐침 주기만 쓰는 몫과 턴의 고정값.
@@ -109,6 +110,10 @@ pub trait ProbeIo {
     fn stall_probe(&mut self, end: &EndState, now_ms: i64) -> StallProbe;
     /// [`probe_stall`] 의 판정을 실행한다 — Enter 치기·SIGTERM·정지 통지.
     fn apply_stall(&mut self, verdict: StallVerdict);
+    /// 무발화 시계가 찼다 — `kill` 이면 SIGTERM(정본 `onSilence` 의 `reclaim()`). 실패 문장은 턴 끝이 `silenced` 로 고른다.
+    fn apply_silence(&mut self, kill: bool);
+    /// 무발화 시계를 한 번 미뤘다(정본 `console.error`).
+    fn log_silence_deferred(&mut self) {}
 }
 
 fn gone(end: &mut EndState, io: &impl ProbeIo) -> bool {
@@ -215,6 +220,21 @@ pub fn probe_cycle(
     }
     let action = reconsider_end(end, io.now_ms(), cfg);
     io.apply_end_action(action);
+    // 무발화 시계(정본 `onSilence`) — 정지 판정과 달리 사람을 기다리는 중에도 잰다.
+    match probe_silence(
+        end,
+        probe.turn_started_at_ms,
+        probe.thread_unreadable,
+        io.now_ms(),
+        cfg,
+    ) {
+        SilenceVerdict::Alive => {}
+        SilenceVerdict::Deferred => io.log_silence_deferred(),
+        SilenceVerdict::Silenced { kill } => {
+            io.apply_silence(kill);
+            return CycleOutcome::Stop;
+        }
+    }
     // 끝나지 않았고 말도 없다 — 일하는 중인가, 서 있는가. 발화를 모를 때는 접지 않는다.
     if spoke == Some(false) && !end.spoke && !end.finished {
         let now = io.now_ms();

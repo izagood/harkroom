@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { readPlanHold } from '@harkroom/shared';
 import type { PlanGroup, PlanStep, ThreadPlanProgress, ThreadPlanUndisposed, ThreadPlanView } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import { getController } from '../state/controller';
@@ -11,10 +12,13 @@ import {
   type PlanChipKind, type PlanPill, type PlanRowKind,
 } from '../lib/threadPlan';
 import { agoLabel } from '../lib/time';
+import { useMinuteTick } from '../lib/useMinuteTick';
 import { PlanStartBox } from './PlanStartBox';
 import { CardMessageLink } from './CardMessageLink';
 import { useHostDocument, viewOf } from '../lib/hostDocument';
 import { useLocale, useT } from '../i18n/useT';
+import { useWindowView } from '../state/windowView';
+import { openThreadFromWindow } from '../lib/windowLinks';
 
 /**
  * 판을 받는 곳(architect R1·R3). 루트 행의 rev 가 들고 있는 판과 다르면 받는다 — 버튼과 계획판 창이 같이 쓴다.
@@ -42,7 +46,7 @@ export function usePlanSync(rootId: string, progress: ThreadPlanProgress | null 
  *
  * - 목표·제목·사유는 남이 쓴 글이라 **글자로만** 그린다. 앱 밖으로 나가는 주소는 꼴을 지난 PR 번호로만 짓는다(`stepGoTargets`).
  */
-export function PlanBody({ plan, headActions, onLeave, onOpenMessage, onAsked }: {
+export function PlanBody({ plan, headActions, onLeave, onOpenMessage, onAsked, windowKey }: {
   plan: ThreadPlanView;
   /** 머리 오른쪽 끝에 틀이 놓는 단추. */
   headActions?: ReactNode;
@@ -52,6 +56,8 @@ export function PlanBody({ plan, headActions, onLeave, onOpenMessage, onAsked }:
   onOpenMessage?: (id: string) => void;
   /** 💬 를 누른 뒤. 작성칸이 다른 창이면 틀이 그 창을 앞으로 가져온다. */
   onAsked?: () => void;
+  /** 단계 초점(`planFocus.window`)을 받을 창의 키 — 공급자 없는 계획 창이 자기 키를 준다. 없으면 이 창의 것. */
+  windowKey?: string | null;
 }) {
   // 뒤에 깔린 메인 창의 프레임은 멈출 수 있다 — 이 본문이 그려지는 창의 것을 쓴다.
   const hostView = viewOf(useHostDocument());
@@ -141,7 +147,10 @@ export function PlanBody({ plan, headActions, onLeave, onOpenMessage, onAsked }:
     goTo(p.id);
   };
   // 글 안 칩이 이 판의 단계를 가리켰다. 막힌 단계면 까닭도 편다.
-  const planFocus = useActiveStore((s) => (s.planFocus?.rootId === plan.rootId ? s.planFocus : null));
+  // 이 창으로 온 초점만 받는다(`planFocus.window`). 계획 창은 공급자가 없어 자기 키를 `windowKey` 로 준다.
+  const windowView = useWindowView();
+  const focusKey = windowKey !== undefined ? windowKey : windowView.windowKey;
+  const planFocus = useActiveStore((s) => (s.planFocus?.rootId === plan.rootId && (s.planFocus.window ?? null) === focusKey ? s.planFocus : null));
   useEffect(() => {
     if (!planFocus) return;
     const step = plan.doc.steps.find((s) => s.id === planFocus.stepId);
@@ -157,9 +166,14 @@ export function PlanBody({ plan, headActions, onLeave, onOpenMessage, onAsked }:
   const goToMessage = (id: string) => {
     onLeave?.();
     if (onOpenMessage) onOpenMessage(id);
-    else void getController().openMessage(id).catch(() => {});
+    else void windowView.openMessage(id).catch(() => {});
   };
-  const shared: RowActions = { plan, me, flash, whyOpen, attn: new Set(attnIds), goTo, goToMessage, ask, human, started, startFor, setStartFor, onStarted,
+  // 메인(focusKey null)이면 지금까지대로 메인 패널. 새 창·계획 창이면 메인은 그대로 두고 그 창의 길로(2026-12-09 소유자 신고).
+  const openLinked = (rootId: string, channelId: string) => {
+    if (focusKey === null) { window.focus(); void getController().openThread(rootId, { channelId }).catch(() => {}); return; }
+    openThreadFromWindow(windowView, rootId, channelId);
+  };
+  const shared: RowActions = { plan, me, flash, whyOpen, attn: new Set(attnIds), goTo, goToMessage, openLinked, ask, human, started, startFor, setStartFor, onStarted,
     toggleWhy: (id) => setWhyOpen((w) => ({ ...w, [id]: !w[id] })) };
   const loose = stepsOf(plan.doc, null);
 
@@ -295,6 +309,8 @@ interface RowActions {
   attn: ReadonlySet<string>;
   goTo: (id: string, why?: boolean) => void;
   goToMessage: (id: string) => void;
+  /** 이어진 스레드를 연다 — 메인에서 누르면 메인 패널, 새 창(계획 창 포함)에서 누르면 메인은 그대로 두고 그 창의 길로. */
+  openLinked: (rootId: string, channelId: string) => void;
   toggleWhy: (id: string) => void;
   human: boolean;
   started: Record<string, { who: string; messageId: string | null }>;
@@ -334,7 +350,7 @@ function GroupRow({ group, collapsed, onToggle, actions }: { group: PlanGroup; c
         ? <div data-testid="plan-linked-hidden" className="ml-8 mr-1 rounded-row border border-dashed border-border px-2.5 py-1.5 text-meta text-fg-subtle">{t('plan.linkedHidden')}</div>
         : (
           <button type="button" data-testid="plan-open-linked" className="ml-8 mr-1 block rounded-row border border-border px-2.5 py-1.5 text-meta font-semibold text-link hover:bg-surface-sunken"
-            onClick={() => { window.focus(); void getController().openThread(linked.rootId, { channelId: linked.channelId! }).catch(() => {}); }}>
+            onClick={() => actions.openLinked(linked.rootId, linked.channelId!)}>
             {t('plan.openLinked')}
           </button>
         ))}
@@ -359,7 +375,18 @@ function StepRow({ step, actions, indent = false }: { step: PlanStep; actions: R
   const attnKey = `attn:${step.id}`;
   const attnOpen = !!whyOpen[attnKey];
   const locale = useLocale();
-  const attn = actions.attn.has(step.id) ? plan.undisposed?.[step.id] : undefined;
+  // V7 — 서버가 준 「멈춤?」·「한도 대기」. 끝·막힘이 이긴다(둘 다 안 그린다). 한도 대기 시각 전에는 멈춤?을 숨기고 줄 제목에만 적는다
+  // (대기 중의 진전 없음은 당연하다). 서버 멈춤이 있으면 같은 뜻인 「손볼 곳: 멈춤」 태그는 뺀다.
+  const hold = kind === 'done' || kind === 'blocked' ? null : readPlanHold(plan.holds?.[step.id]);
+  // 표시가 있는 줄만 1분마다 다시 그린다 — 안 그러면 풀리는 시각이 지나도 「…에 다시」가 그대로 남는다.
+  useMinuteTick(hold !== null);
+  const now = Date.now();
+  const quota = hold?.quotaWait ?? null;
+  const quotaAhead = quota !== null && Date.parse(quota.wakeAt) > now;
+  const stalled = hold?.stall ?? null;
+  const showStall = stalled !== null && !quotaAhead;
+  const disposed = actions.attn.has(step.id) ? plan.undisposed?.[step.id] : undefined;
+  const attn = stalled && disposed?.shape === 'idle' ? undefined : disposed;
   const targets = stepGoTargets(step);
   const startState = human ? stepStartState(plan, step, me, (id) => accounts[id]?.kind === 'human') : 'none';
   const note = started[step.id];
@@ -381,6 +408,9 @@ function StepRow({ step, actions, indent = false }: { step: PlanStep; actions: R
       className={`rounded-row ${indent ? 'ml-5' : ''} ${flash === step.id ? 'ring-2 ring-accent' : ''} ${kind === 'blocked' ? 'bg-danger-surface' : ''}`}>
       <div data-testid="plan-row" role={press ? 'button' : undefined} tabIndex={press ? 0 : undefined} onClick={onRowClick}
         onKeyDown={(e) => { if (press && e.key === 'Enter' && e.target === e.currentTarget) press(); }}
+        data-stall={showStall ? '' : undefined}
+        title={stalled && quotaAhead ? t('plan.stall.hiddenByQuota', { n: stalled.idle }) : undefined}
+        style={showStall ? STALL_BAND : undefined}
         className={`group flex items-start gap-2 rounded-row px-1.5 py-1 ${press ? 'cursor-pointer hover:bg-surface-sunken' : ''}`}>
         <PlanMark kind={kind} />
         <div className="min-w-0 flex-1">
@@ -396,6 +426,35 @@ function StepRow({ step, actions, indent = false }: { step: PlanStep; actions: R
           <RowParts parts={[
             kind === 'done' && <span className="font-semibold text-success">{t('plan.row.done')}</span>,
             kind === 'active' && <span className="font-semibold text-state-active">{t('plan.state.active')}</span>,
+            // 한도 대기(시각 전) — 사람이 손댈 일이 아니라 시계를 기다린다: 진행과 같은 파랑, 실선.
+            quota && quotaAhead && (
+              <span data-testid="plan-quota" data-wait={quota.wait} className="inline-flex items-center gap-x-0.5 whitespace-nowrap rounded-row border border-state-active bg-state-active-surface px-1 font-semibold text-state-active">
+                <ClockIcon />{quota.wait === 'key_cap' ? t('plan.quota.key_cap') : t('plan.quota.quota')}
+              </span>
+            ),
+            quota && quotaAhead && <span data-testid="plan-quota-at" className="text-state-active">{t('plan.quota.at', { at: stallClockLabel(Date.parse(quota.wakeAt), now, locale) })}</span>,
+            // 멈춤? — 서버가 잰 추정이라 점선·물음표다(판정인 손볼 곳·막힘은 실선).
+            showStall && stalled && (
+              <span data-testid="plan-stall" className="inline-flex items-center gap-x-0.5 whitespace-nowrap rounded-row border border-dashed border-warning px-1 font-semibold text-warning">
+                <PauseIcon />{t('plan.stall.tag')}
+              </span>
+            ),
+            showStall && stalled && (
+              <span data-testid="plan-stall-detail" className="inline-flex flex-wrap gap-x-1 text-warning">
+                <span>{t('plan.stall.idle', { n: stalled.idle })}</span>
+                <span aria-hidden="true">·</span>
+                <span>{t('plan.stall.since', { at: stallClockLabel(Date.parse(stalled.since), now, locale) })}</span>
+              </span>
+            ),
+            showStall && stalled?.cardId && (
+              <CardMessageLink messageId={stalled.cardId} testId="plan-stall-card" className="underline decoration-dotted underline-offset-2">{t('plan.stall.card')}</CardMessageLink>
+            ),
+            // 시각이 지난 한도 대기 — 흐린 점선으로 내려앉는다(서버가 예약을 거두면 사라진다).
+            quota && !quotaAhead && (
+              <span data-testid="plan-quota-past" className="inline-flex items-center gap-x-0.5 whitespace-nowrap rounded-row border border-dotted border-state-waiting px-1 text-fg-muted">
+                <ClockIcon />{t('plan.quota.past', { at: stallClockLabel(Date.parse(quota.wakeAt), now, locale) })}
+              </span>
+            ),
             // 판정이라 실선이다. 경고색 하나만 쓴다 — 단계 상태색(진행 파랑·막힘 빨강)은 그대로 둔다.
             attn && (
               <button type="button" data-testid="plan-attn-toggle" data-shape={attn.shape} aria-expanded={attnOpen} onClick={() => toggleWhy(attnKey)}
@@ -574,7 +633,7 @@ function Waiting({ ids, fromGroupId, actions, goTo, indent = false }: {
   const press = (id: string) => {
     const linked = plan.linked.find((l) => l.groupId === id);
     if (linked && linked.channelId && !linked.hidden) {
-      void getController().openThread(linked.rootId, { channelId: linked.channelId }).catch(() => {});
+      actions.openLinked(linked.rootId, linked.channelId);
       return;
     }
     goTo(id);
@@ -602,6 +661,30 @@ function Waiting({ ids, fromGroupId, actions, goTo, indent = false }: {
  * 둘째 줄의 조각들. 구분점은 **조각 사이에만** 두고 **앞 조각 끝에** 붙인다 — 좁은 폭에서 줄이 바뀌어도 새 줄이
  * 「· @builder」처럼 구분점으로 시작하지 않게(까닭 상자 신호 줄과 같은 규칙). 링크 밑줄에도 섞이지 않는다.
  */
+/** 「멈춤?」 줄의 왼쪽 점선 띠(3px) — 색을 못 가려도 보이는 무늬다. 장식이라 글은 태그가 읽는다. */
+const STALL_BAND = {
+  backgroundImage: 'repeating-linear-gradient(180deg, var(--color-warning) 0 4px, transparent 4px 7px)',
+  backgroundSize: '3px 100%', backgroundRepeat: 'no-repeat', backgroundPosition: 'left top',
+} as const;
+
+function PauseIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 12 12" className="h-3 w-3 shrink-0">
+      <rect x="2.5" y="2" width="2.4" height="8" rx="1" fill="currentColor" />
+      <rect x="7.1" y="2" width="2.4" height="8" rx="1" fill="currentColor" />
+    </svg>
+  );
+}
+
+function ClockIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 12 12" className="h-3 w-3 shrink-0">
+      <circle cx="6" cy="6" r="4.8" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M6 3.4V6l1.9 1.2" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 function RowParts({ parts }: { parts: ReactNode[] }) {
   const shown = parts.filter(Boolean);
   if (!shown.length) return null;

@@ -117,7 +117,7 @@ const fakeController = (overrides: Record<string, unknown> = {}) => {
 
 const mount = () => render(
   <Sidebar panel="home"
-    onOpenChannelDirectory={() => {}}
+    onOpenSearch={() => {}}
     onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
     collapsed={false} onToggleCollapse={vi.fn()}
   />,
@@ -206,7 +206,7 @@ describe('사이드바의 섹션 (#157)', () => {
     expect(visibleOrder()).toEqual(['Work', '#ay', '#zed']);
 
     openMenuFor('ay');
-    fireEvent.click(screen.getByRole('menuitem', { name: '섹션에서 빼기' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '묶음에서 빼기' }));
     expect(c.setChannelSection).toHaveBeenCalledWith('c1', null);
 
     // 서버 응답이 스토어에 반영되면 헤더가 사라지고 이름순 맨 아래로 간다.
@@ -223,7 +223,7 @@ describe('사이드바의 섹션 (#157)', () => {
 
     openMenuFor('ay');
     // 눌러도 아무 일이 없는 항목은 "할 수 있다"는 거짓 신호다.
-    expect(screen.queryByRole('menuitem', { name: '섹션에서 빼기' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '묶음에서 빼기' })).toBeNull();
   });
 
   it('이미 쓴 섹션이 메뉴 항목으로 선다 — 이름을 다시 치게 하지 않는다', () => {
@@ -235,7 +235,7 @@ describe('사이드바의 섹션 (#157)', () => {
     mount();
 
     openMenuFor('ay');
-    fireEvent.click(screen.getByRole('menuitem', { name: '섹션: Work' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '묶음: Work' }));
     expect(c.setChannelSection).toHaveBeenCalledWith('c1', 'Work');
   });
 
@@ -250,10 +250,10 @@ describe('사이드바의 섹션 (#157)', () => {
     mount();
 
     openMenuFor('ay');
-    fireEvent.click(screen.getByRole('menuitem', { name: '새 섹션…' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '새 묶음…' }));
     expect(promptSpy).not.toHaveBeenCalled();
 
-    const input = screen.getByLabelText('새 섹션 이름');
+    const input = screen.getByLabelText('새 묶음 이름');
     fireEvent.change(input, { target: { value: '  Work  ' } });
     fireEvent.click(screen.getByRole('button', { name: '옮기기' }));
 
@@ -270,12 +270,12 @@ describe('사이드바의 섹션 (#157)', () => {
     mount();
 
     openMenuFor('ay');
-    fireEvent.click(screen.getByRole('menuitem', { name: '새 섹션…' }));
-    fireEvent.change(screen.getByLabelText('새 섹션 이름'), { target: { value: 'Oops' } });
+    fireEvent.click(screen.getByRole('menuitem', { name: '새 묶음…' }));
+    fireEvent.change(screen.getByLabelText('새 묶음 이름'), { target: { value: 'Oops' } });
     fireEvent.click(screen.getByRole('button', { name: '취소' }));
 
     expect(c.setChannelSection).not.toHaveBeenCalled();
-    expect(screen.queryByLabelText('새 섹션 이름')).toBeNull();
+    expect(screen.queryByLabelText('새 묶음 이름')).toBeNull();
   });
 
   it('DM 에는 섹션 항목이 아예 없다 — 서버도 400 을 준다', () => {
@@ -287,7 +287,7 @@ describe('사이드바의 섹션 (#157)', () => {
     });
     mount();
 
-    expect(screen.queryByRole('menuitem', { name: '새 섹션…' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '새 묶음…' })).toBeNull();
   });
 
   /**
@@ -402,7 +402,7 @@ describe('사이드바의 섹션 (#157)', () => {
       fireEvent.contextMenu(sectionHeader);
       fireEvent.click(screen.getByRole('menuitem', { name: '이름 바꾸기' }));
 
-      expect(screen.getByLabelText('섹션 새 이름')).toBeTruthy();
+      expect(screen.getByLabelText('묶음 새 이름')).toBeTruthy();
       expect(screen.getByDisplayValue('Work')).toBeTruthy();
     });
 
@@ -421,12 +421,12 @@ describe('사이드바의 섹션 (#157)', () => {
       fireEvent.contextMenu(sectionHeader);
       fireEvent.click(screen.getByRole('menuitem', { name: '이름 바꾸기' }));
 
-      const input = screen.getByLabelText('섹션 새 이름');
+      const input = screen.getByLabelText('묶음 새 이름');
       fireEvent.change(input, { target: { value: 'NewName' } });
       fireEvent.keyDown(input, { key: 'Enter' });
 
       expect(c.renameSection).toHaveBeenCalledWith('Work', 'NewName');
-      expect(screen.queryByLabelText('섹션 새 이름')).toBeNull();
+      expect(screen.queryByLabelText('묶음 새 이름')).toBeNull();
     });
 
     it('"바꾸기" 버튼을 눌러도 renameSection 이 호출된다', () => {
@@ -444,7 +444,7 @@ describe('사이드바의 섹션 (#157)', () => {
       fireEvent.contextMenu(sectionHeader);
       fireEvent.click(screen.getByRole('menuitem', { name: '이름 바꾸기' }));
 
-      const input = screen.getByLabelText('섹션 새 이름');
+      const input = screen.getByLabelText('묶음 새 이름');
       fireEvent.change(input, { target: { value: 'NewName' } });
       fireEvent.click(screen.getByRole('button', { name: '바꾸기' }));
 
@@ -466,12 +466,12 @@ describe('사이드바의 섹션 (#157)', () => {
       fireEvent.contextMenu(sectionHeader);
       fireEvent.click(screen.getByRole('menuitem', { name: '이름 바꾸기' }));
 
-      const input = screen.getByLabelText('섹션 새 이름');
+      const input = screen.getByLabelText('묶음 새 이름');
       fireEvent.change(input, { target: { value: 'NewName' } });
       fireEvent.click(screen.getByRole('button', { name: '취소' }));
 
       expect(c.renameSection).not.toHaveBeenCalled();
-      expect(screen.queryByLabelText('섹션 새 이름')).toBeNull();
+      expect(screen.queryByLabelText('묶음 새 이름')).toBeNull();
     });
 
     it('빈 이름으로 바꾸면 섹션이 제거된다(null)', () => {
@@ -489,7 +489,7 @@ describe('사이드바의 섹션 (#157)', () => {
       fireEvent.contextMenu(sectionHeader);
       fireEvent.click(screen.getByRole('menuitem', { name: '이름 바꾸기' }));
 
-      const input = screen.getByLabelText('섹션 새 이름');
+      const input = screen.getByLabelText('묶음 새 이름');
       fireEvent.change(input, { target: { value: '' } });
       fireEvent.click(screen.getByRole('button', { name: '바꾸기' }));
 
@@ -537,7 +537,7 @@ describe('섹션 이름 바꾸기 배선 (#323 요구 5)', () => {
     fireEvent.contextMenu(screen.getByTestId('section-header-Work'));
     fireEvent.click(screen.getByRole('menuitem', { name: '이름 바꾸기' }));
 
-    const input = screen.getByLabelText('섹션 새 이름');
+    const input = screen.getByLabelText('묶음 새 이름');
     fireEvent.change(input, { target: { value: 'Focus' } });
     fireEvent.keyDown(input, { key: 'Enter' });
 
@@ -548,7 +548,7 @@ describe('섹션 이름 바꾸기 배선 (#323 요구 5)', () => {
     await waitFor(() => expect(visibleOrder()).toEqual(['Focus', '#ay', '#bee']));
     expect(screen.queryByTestId('section-header-Work')).toBeNull();
     // 입력은 닫힌다 — 열린 채로 남으면 다음 클릭이 헤더가 아니라 입력으로 간다.
-    expect(screen.queryByLabelText('섹션 새 이름')).toBeNull();
+    expect(screen.queryByLabelText('묶음 새 이름')).toBeNull();
   });
 
   /**
@@ -585,7 +585,7 @@ describe('섹션 이름 바꾸기 배선 (#323 요구 5)', () => {
 
     fireEvent.contextMenu(screen.getByTestId('section-header-Work'));
     fireEvent.click(screen.getByRole('menuitem', { name: '이름 바꾸기' }));
-    fireEvent.change(screen.getByLabelText('섹션 새 이름'), { target: { value: '   ' } });
+    fireEvent.change(screen.getByLabelText('묶음 새 이름'), { target: { value: '   ' } });
     fireEvent.click(screen.getByRole('button', { name: '바꾸기' }));
 
     // 공백뿐인 이름은 명시적 null 로 간다 — `undefined` 로 보내면 서버가 키를 못 본다.

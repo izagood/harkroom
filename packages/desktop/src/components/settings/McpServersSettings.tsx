@@ -18,6 +18,8 @@ import type { AgentView, McpServerRow, OperatorView } from '@harkroom/shared';
 import type { OperatorMcpEntry } from '@harkroom/shared/daemonProtocol';
 import { hasOperatorLocalSurface, listLocalMcpServers, removeLocalMcpServer } from '../../lib/operatorLocal';
 import { useMcpSignIn } from './McpLocalAuth';
+import { Button } from './primitives';
+import { Tag } from './rows';
 import { McpServerDialog, clientIdTail, type McpDialogMode } from './McpServerDialog';
 import { presetForName } from '../../lib/mcpPresets';
 import { getController } from '../../state/controller';
@@ -66,7 +68,10 @@ function editable(entry: OperatorMcpEntry): boolean {
 }
 
 const BTN = 'shrink-0 rounded-row border border-border px-2 py-0.5 text-meta font-medium text-fg hover:bg-surface-sunken disabled:opacity-50';
-const BTN_PRI = 'shrink-0 rounded-row border border-accent bg-accent px-2 py-0.5 text-meta font-medium text-fg-on-strong hover:bg-accent-hover disabled:opacity-50';
+const BTN_PRI = 'shrink-0 rounded-row border border-fg bg-fg px-2 py-0.5 text-meta font-medium text-surface hover:opacity-90 disabled:opacity-50';
+
+/** 로그인 상태의 모양 — 색을 가려도 갈린다. */
+const AUTH_SHAPE = { ok: '✓', wait: '…', bad: '!' } as const;
 
 function MenuButton({ items, label, testid }: { items: MenuItem[]; label: string; testid: string }) {
   if (items.length === 0) return null;
@@ -114,7 +119,7 @@ function LocalCell({ row, entry, collapsed, agentsOn, slotPeers, baseUrl, tailIt
   const locale = useLocale();
   const names = useActiveStore(selectAccountNames);
   const { waiting, signIn: rawSignIn, signOut } = useMcpSignIn(row.name, onChanged, onError);
-  const defLabel = collapsed ? t('mcpServers.cell.defHere') : t('mcpServers.cell.def');
+  const defLabel = entry?.transport === 'stdio' ? t('mcpServers.cell.command') : collapsed ? t('mcpServers.cell.defHere') : t('mcpServers.cell.def');
 
   // D11: 이 맥 정의의 Client ID 지문(오퍼레이터와 같은 식). 지문이 같은 다른 operator 가 인증돼 있으면 묻고 연다.
   const clientId = entry?.oauthClientId ?? (entry ? presetForName(entry.name)?.definition.oauth?.clientId : undefined);
@@ -161,22 +166,22 @@ function LocalCell({ row, entry, collapsed, agentsOn, slotPeers, baseUrl, tailIt
     if (!remote || !st) return null;
     // 받은 때를 같이 적는다(designer #1453 n3). 옛 오퍼레이터는 `at` 을 안 실어 낱말만 보인다.
     if (st.state === 'ok') {
-      return { tone: 'text-fg-muted', dot: 'bg-success', text: typeof st.at === 'number'
+      return { tone: 'text-fg-muted', dot: 'ok' as const, text: typeof st.at === 'number'
         ? t('mcpServers.cell.okAt', { time: stampLabel(new Date(st.at).toISOString(), locale) })
         : t('agents.mcp.auth.ok') };
     }
-    if (st.state === 'pending') return { tone: 'text-fg-subtle', dot: 'bg-fg-subtle', text: t('agents.mcp.auth.pending') };
+    if (st.state === 'pending') return { tone: 'text-fg-subtle', dot: 'wait' as const, text: t('agents.mcp.auth.pending') };
     if (st.state === 'rejected') {
       const agent = st.agentId ? names[st.agentId] : undefined;
       const time = stampLabel(new Date(st.at).toISOString(), locale);
       return {
-        tone: 'text-danger', dot: 'bg-danger',
+        tone: 'text-danger', dot: 'bad' as const,
         text: agent ? t('mcpServers.cell.rejected', { time, agent: agent.displayName || agent.handle }) : t('mcpServers.cell.rejectedNoAgent', { time }),
       };
     }
-    if (st.state === 'expired') return { tone: 'text-danger', dot: 'bg-danger', text: t('mcpServers.cell.expired') };
-    if (st.state === 'error') return { tone: 'text-danger', dot: 'bg-danger', text: t('agents.mcp.auth.error', { reason: st.reason }) };
-    return entry.oauth ? { tone: 'text-warning', dot: 'bg-warning', text: t('mcpServers.cell.needed') } : null;
+    if (st.state === 'expired') return { tone: 'text-danger', dot: 'bad' as const, text: t('mcpServers.cell.expired') };
+    if (st.state === 'error') return { tone: 'text-danger', dot: 'bad' as const, text: t('agents.mcp.auth.error', { reason: st.reason }) };
+    return entry.oauth ? { tone: 'text-warning', dot: 'bad' as const, text: t('mcpServers.cell.needed') } : null;
   })();
 
   const signInNeeded = needsSignIn(entry) && !waiting;
@@ -213,8 +218,10 @@ function LocalCell({ row, entry, collapsed, agentsOn, slotPeers, baseUrl, tailIt
           <div className="mt-1 flex flex-wrap items-center gap-1.5" data-testid={`agent-mcp-auth-${row.name}`}
             title={st?.state === 'rejected' ? t('agents.mcp.auth.rejectedNote') : t('agents.mcp.auth.note')}>
             <span className="min-w-16 text-fg-muted">{t('mcpServers.cell.auth')}</span>
-            <span aria-hidden className={`inline-block h-1.5 w-1.5 rounded-full ${authText.dot}`} />
-            <span className={authText.tone}>{authText.text}</span>
+            <span className={`inline-flex min-w-0 items-baseline gap-1.5 ${authText.tone}`}>
+              <span aria-hidden className="font-semibold">{AUTH_SHAPE[authText.dot]}</span>
+              <span className="min-w-0">{authText.text}</span>
+            </span>
           </div>
         )}
       </div>
@@ -285,19 +292,19 @@ function RemoteCell({ row, state, agentsOn }: { row: McpServerRow; state: Remote
     if (!entry || entry.transport === 'stdio' || !entry.auth) return null;
     const time = entry.authAt ? stampLabel(entry.authAt, locale) : null;
     switch (entry.auth) {
-      case 'ok': return { tone: 'text-fg-muted', dot: 'bg-success', text: time ? t('mcpServers.cell.okAt', { time }) : t('agents.mcp.auth.ok') };
-      case 'rejected': return { tone: 'text-danger', dot: 'bg-danger', text: time ? t('mcpServers.cell.rejectedNoAgent', { time }) : t('agents.mcp.authWord.rejected') };
-      case 'expired': return { tone: 'text-danger', dot: 'bg-danger', text: t('mcpServers.cell.expired') };
-      case 'error': return { tone: 'text-danger', dot: 'bg-danger', text: t('agents.mcp.authWord.error') };
-      case 'pending': return { tone: 'text-fg-subtle', dot: 'bg-fg-subtle', text: t('agents.mcp.auth.pending') };
-      default: return entry.oauth ? { tone: 'text-warning', dot: 'bg-warning', text: t('mcpServers.cell.needed') } : null;
+      case 'ok': return { tone: 'text-fg-muted', dot: 'ok' as const, text: time ? t('mcpServers.cell.okAt', { time }) : t('agents.mcp.auth.ok') };
+      case 'rejected': return { tone: 'text-danger', dot: 'bad' as const, text: time ? t('mcpServers.cell.rejectedNoAgent', { time }) : t('agents.mcp.authWord.rejected') };
+      case 'expired': return { tone: 'text-danger', dot: 'bad' as const, text: t('mcpServers.cell.expired') };
+      case 'error': return { tone: 'text-danger', dot: 'bad' as const, text: t('agents.mcp.authWord.error') };
+      case 'pending': return { tone: 'text-fg-subtle', dot: 'wait' as const, text: t('agents.mcp.auth.pending') };
+      default: return entry.oauth ? { tone: 'text-warning', dot: 'bad' as const, text: t('mcpServers.cell.needed') } : null;
     }
   })();
   return (
     <div className="flex items-start gap-3">
       <div className="min-w-0 flex-1 text-meta">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="min-w-16 text-fg-muted">{t('mcpServers.cell.def')}</span>
+          <span className="min-w-16 text-fg-muted">{t(entry?.transport === 'stdio' ? 'mcpServers.cell.command' : 'mcpServers.cell.def')}</span>
           {line ?? (
             <span className="text-fg-muted" data-testid={testid}>
               {entry!.source === 'claude' ? t('mcpServers.remote.definedClaude') : t('mcpServers.remote.defined')}
@@ -307,8 +314,10 @@ function RemoteCell({ row, state, agentsOn }: { row: McpServerRow; state: Remote
         {auth && (
           <div className="mt-1 flex flex-wrap items-center gap-1.5" data-testid={`mcp-remote-auth-${row.name}`}>
             <span className="min-w-16 text-fg-muted">{t('mcpServers.cell.auth')}</span>
-            <span aria-hidden className={`inline-block h-1.5 w-1.5 rounded-full ${auth.dot}`} />
-            <span className={auth.tone}>{auth.text}</span>
+            <span className={`inline-flex min-w-0 items-baseline gap-1.5 ${auth.tone}`}>
+              <span aria-hidden className="font-semibold">{AUTH_SHAPE[auth.dot]}</span>
+              <span className="min-w-0">{auth.text}</span>
+            </span>
           </div>
         )}
       </div>
@@ -438,16 +447,14 @@ export function McpServersSection() {
   return (
     <>
       <section className="mb-8">
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <h3 className="text-body font-semibold text-fg-subtle">{t('integrations.mcp')}</h3>
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-body font-semibold text-fg">{t('integrations.mcp')}{Array.isArray(rows) && <span className="font-normal text-fg-muted"> {registry.length}</span>}</h3>
           {canAdd && (
-            <button type="button" className={BTN} data-testid="mcp-server-add-open" onClick={() => { setError(null); setDialog({ kind: 'add' }); }}>
-              {t('mcpServers.addOpen')}
-            </button>
+            <Button testId="mcp-server-add-open" onClick={() => { setError(null); setDialog({ kind: 'add' }); }}>{t('mcpServers.addOpen')}</Button>
           )}
         </div>
-        <div className="divide-y divide-border rounded-compose border border-border bg-surface-raised">
-          <p className="px-4 py-3 text-meta text-fg-subtle" data-testid="mcp-servers-description">{remotes.length > 0 ? t('mcpServers.descriptionOperators') : t('mcpServers.descriptionHere')}</p>
+        <p className="mb-2 break-keep text-meta text-fg-muted" data-testid="mcp-servers-description">{remotes.length > 0 ? t('mcpServers.descriptionOperators') : t('mcpServers.descriptionHere')}</p>
+        <div className="divide-y divide-border rounded-card border border-border bg-surface-raised">
           {rows === null && <p className="px-4 py-3 text-meta text-fg-muted">{t('mcpServers.loading')}</p>}
           {rows === 'error' && <p role="alert" className="px-4 py-3 text-meta text-danger">{t('mcpServers.listFailed')}</p>}
           {Array.isArray(rows) && rows.length === 0 && <p className="px-4 py-3 text-meta text-fg-subtle">{t('mcpServers.none')}</p>}
@@ -464,8 +471,8 @@ export function McpServersSection() {
                 data-testid={`mcp-server-${row.name}`} data-flash={rowLit ? 'true' : undefined}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="min-w-0">
-                    <span className="font-mono font-medium text-fg">{row.name}</span>
-                    <span className="text-meta text-fg-subtle"> · {t(`mcpServers.kind.${row.credentialKind}`)}</span>
+                    <span className="font-medium text-fg">{row.name}</span>{' '}
+                    <Tag>{t(`mcpServers.kind.${row.credentialKind}`)}</Tag>
                   </span>
                   {!collapsed && <MenuButton items={headItems} label={t('mcpServers.removeAction', { name: row.name })} testid={`mcp-server-menu-${row.name}`} />}
                 </div>
@@ -483,7 +490,7 @@ export function McpServersSection() {
                   const lit = flash === row.name && flashOp === cell.key;
                   return collapsed ? <div key={cell.key}>{body}</div> : (
                     <div key={cell.key} data-testid={`mcp-cell-${row.name}-${cell.key}`} data-flash={lit ? 'true' : undefined}
-                      className={`grid grid-cols-1 gap-2 rounded-row border px-2.5 py-2 sm:grid-cols-[8.5rem_1fr] ${cell.local ? 'border-border' : 'border-dashed border-border'} ${lit ? 'bg-accent-surface' : cell.local ? 'bg-surface' : 'bg-transparent'}`}>
+                      className={`grid grid-cols-1 gap-2 rounded-row border px-2.5 py-2 md:grid-cols-[8.5rem_1fr] ${cell.local ? 'border-border' : 'border-dashed border-border'} ${lit ? 'bg-accent-surface' : cell.local ? 'bg-surface' : 'bg-transparent'}`}>
                       <span className="flex min-w-0 flex-col text-meta font-semibold text-fg">
                         <span className="truncate" title={cell.label}>
                           {cell.label}

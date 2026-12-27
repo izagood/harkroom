@@ -132,8 +132,15 @@ where
             &launch.lead_mention,
             &launch.anchor,
             &launch.bundled,
+        )
+        // P2a C — 작업 턴이면 작업 id 를 싣는다(세션·작업 폴더·지시문이 `채널/뿌리#작업` 으로 나뉜다).
+        .with_turn_key(&launch.thread_key);
+        let mut reads = read_mention(clients, &target).ok()?;
+        let pick = with_slot_harness(
+            sh.book.pick(&target.mention_id),
+            clients.rest().slot_harness(&launch.thread_key),
         );
-        let reads = read_mention(clients, &target).ok()?;
+        lease_pick_onto(&mut reads, &pick);
         let system = system_inputs(&reads, &target, sh.maker.system_context(&target, &reads));
         Some(
             sh.maker
@@ -147,7 +154,8 @@ where
                 &launch.lead_mention,
                 &launch.anchor,
                 &launch.bundled,
-            );
+            )
+            .with_turn_key(&launch.thread_key);
             let harness = inputs.base.harness;
             let panicked = run_mention_guarded(
                 &sh.ledger,
@@ -178,6 +186,74 @@ where
             BodyEnd::PreparePanicked
         }
     }
+}
+
+/// X5c — 이 멘션의 임대가 하네스를 실었으면(`lease.harness`) 그 하네스로 짓게 정의의 `harness` 를 갈아 끼운다. 정의와 다른
+/// 하네스면 스레드·정의 모델·effort 는 그 하네스 것이 아니므로 비운다(그 하네스의 기본 모델로 돈다). 임대가 없거나 칸이 없으면
+/// (옛 서버·`CRED_TIER` off·첫 시도) 아무것도 바꾸지 않는다 — 지금 그대로다.
+pub fn lease_harness_onto(
+    reads: &mut crate::mention_inputs::MentionReads,
+    h: Option<crate::adapter::AgentHarness>,
+) {
+    let Some(h) = h else { return };
+    let def_harness = reads
+        .def
+        .get("harness")
+        .and_then(serde_json::Value::as_str)
+        .and_then(crate::adapter::AgentHarness::parse);
+    if def_harness == Some(h) {
+        return;
+    }
+    if let Some(o) = reads.def.as_object_mut() {
+        o.insert("harness".into(), serde_json::json!(h.as_str()));
+        o.remove("model");
+        o.remove("effort");
+    }
+    reads.turn_model.model = None;
+    reads.turn_model.effort = None;
+    reads.turn_model.source = crate::thread_model::TurnModelSource {
+        model: crate::thread_model::AxisSource::Agent,
+        effort: crate::thread_model::AxisSource::Agent,
+    };
+}
+
+/// H6(H0 D5) — 임대가 실은 하네스·모델·effort 로 짓게 한다. 하네스는 [`lease_harness_onto`] 그대로, 그 뒤 임대가 모델·effort 를
+/// 실었으면 그 축을 임대 값으로 바꾼다 — 서버가 키 줄 → 같은 하네스 스레드 고정 → 하네스별 기본 → 기본 하네스면 에이전트 설정
+/// 순으로 이미 골랐다(H3). 값이 바뀐 축의 출처는 `Agent`(스레드 고정이 진 것)이고, 같으면 출처를 그대로 둔다. 칸이 없는 축은
+/// 지금 길(스레드 지정 → 정의, 하네스가 바뀌었으면 그 하네스 기본)이다.
+pub fn lease_pick_onto(
+    reads: &mut crate::mention_inputs::MentionReads,
+    pick: &crate::mention_hooks::LeasePick,
+) {
+    use crate::thread_model::AxisSource;
+    lease_harness_onto(reads, pick.harness);
+    let tm = &mut reads.turn_model;
+    if let Some(m) = &pick.model
+        && tm.model.as_ref() != Some(m)
+    {
+        tm.model = Some(m.clone());
+        tm.source.model = AxisSource::Agent;
+    }
+    if let Some(e) = &pick.effort
+        && tm.effort.as_ref() != Some(e)
+    {
+        tm.effort = Some(e.clone());
+        tm.source.effort = AxisSource::Agent;
+    }
+}
+
+/// H4 — 임대가 아직 하네스를 싣지 않았으면(첫 시도는 임대가 argv 를 지은 **뒤에** 온다) 턴 칸 답에 풀과 같이 실려 온 줄
+/// 하네스로 짓는다. 오퍼레이터는 서버 기동 답(임대 고르기와 같은 함수)의 하네스를 실으므로, 임대 하네스와 어긋나 다시 짓는
+/// 일이 대부분 사라지고, 계정 축(C1b codex 집 고르기)도 그 하네스로 바로 들어간다. 임대 하네스가 있으면 그것이 이긴다(정본).
+/// 모델·effort 는 임대 것만 쓴다 — 칸 답은 모델을 싣지 않는다(하네스가 바뀌면 그 하네스 기본으로 짓고, 임대 모델이 다르면 다시 짓는다).
+pub fn with_slot_harness(
+    mut pick: crate::mention_hooks::LeasePick,
+    slot: Option<crate::adapter::AgentHarness>,
+) -> crate::mention_hooks::LeasePick {
+    if pick.harness.is_none() {
+        pick.harness = slot;
+    }
+    pick
 }
 
 /// `ThreadLauncher` 에 넘길 몸통 닫개.

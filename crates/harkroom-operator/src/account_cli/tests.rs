@@ -1,6 +1,6 @@
 use super::*;
+use harkroom_os::ipc::Listener;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
 
 const URL: &str = "http://c.example.com";
 const LOGIN_URL: &str = "https://login.example.com/oauth?state=SECRETSTATE";
@@ -46,14 +46,14 @@ fn chmod(path: &str, mode: u32) {
 /// 가짜 도는 오퍼레이터 — 토큰(0600)·폴더(0700)를 운영과 같은 권한으로 두고, 접속 하나를 `script` 에 넘긴다.
 fn fake_operator<F>(root: &str, script: F) -> std::thread::JoinHandle<Vec<Value>>
 where
-    F: FnOnce(&mut BufReader<UnixStream>, &mut UnixStream, &mut Vec<Value>) + Send + 'static,
+    F: FnOnce(&mut BufReader<Stream>, &mut Stream, &mut Vec<Value>) + Send + 'static,
 {
     let paths = daemon_endpoint_paths(root);
     std::fs::create_dir_all(&paths.dir).unwrap();
     chmod(&paths.dir, 0o700);
     std::fs::write(&paths.token_path, "sock-tok\n").unwrap();
     chmod(&paths.token_path, 0o600);
-    let listener = UnixListener::bind(&paths.socket_path).unwrap();
+    let listener = Listener::bind(&paths.socket_path).unwrap();
     std::thread::spawn(move || {
         let (sock, _) = listener.accept().unwrap();
         let mut w = sock.try_clone().unwrap();
@@ -66,7 +66,7 @@ where
     })
 }
 
-fn read(r: &mut BufReader<UnixStream>) -> Option<Value> {
+fn read(r: &mut BufReader<Stream>) -> Option<Value> {
     let mut line = String::new();
     if r.read_line(&mut line).unwrap_or(0) == 0 {
         return None;
@@ -74,7 +74,7 @@ fn read(r: &mut BufReader<UnixStream>) -> Option<Value> {
     serde_json::from_str(line.trim_end()).ok()
 }
 
-fn write(w: &mut UnixStream, v: Value) {
+fn write(w: &mut Stream, v: Value) {
     let _ = w.write_all(format!("{v}\n").as_bytes());
 }
 
@@ -254,7 +254,7 @@ fn open_refuses_loose_places_and_reports_not_running() {
     assert!(e.contains("소켓 파일이 아니다"), "{e}");
     std::fs::remove_file(&paths.socket_path).unwrap();
     // 폴더를 남이 쓸 수 있으면 붙지 않는다.
-    let _l = UnixListener::bind(&paths.socket_path).unwrap();
+    let _l = Listener::bind(&paths.socket_path).unwrap();
     chmod(&paths.dir, 0o777);
     let e = Conn::open(d.p(), Duration::from_secs(1)).err().unwrap();
     assert!(e.contains("닫힌 디렉터리가 아니다"), "{e}");

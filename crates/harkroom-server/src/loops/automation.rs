@@ -6,8 +6,8 @@
 //!    `select id, trigger, next_at from automation where enabled and deleted_at is null and next_at is not null and next_at <= $now
 //!     and not (id = any($skip)) order by next_at limit 1 for update skip locked`
 //!    → `enqueueRun(eventKey = 'schedule:<next_at ISO>', triggerKind 'schedule', vars = timeVars(next_at, tz))`
-//!    (시간당 상한 [`RATE_LIMIT_PER_HOUR`] 을 넘으면 enqueueRun 이 자동화를 일시정지하고 `rate_limited`)
-//!    → `rate_limited` 가 아니면 `update automation set next_at = nextOccurrence(trigger, now)` (밀린 회차는 따라잡지 않는다) → 커밋.
+//!    (시간당 회차 상한은 없다 — 소유자 결정 2026-12-14. 옛 `paused_reason = 'rate_limited'` 행은 그대로 읽힌다)
+//!    → `update automation set next_at = nextOccurrence(trigger, now)` (밀린 회차는 따라잡지 않는다) → 커밋.
 //! 2. `deliverOne` × 최대 20 — [`DUE_SQL`] 로 대기 회차 하나를 `for update of r skip locked` 로 잡고:
 //!    - 자동화 삭제 → `skipped / automation_deleted`
 //!    - 보낼 수 있게 된 때(`max(created_at, not_before)`)부터 1시간 지남 → `failed / expired`
@@ -27,8 +27,8 @@
 //!
 //! TODO(이것이 끝나야 주인을 `rust` 로 넘길 수 있다):
 //! - [x] 1 `fireOneSchedule` — [`fire_one_schedule`]: [`DUE_SCHEDULE_SQL`](`$2` = 프로세스 시각, TS 와 같다) →
-//!   [`enqueue_schedule_tx`](TS `enqueueRun` 의 schedule 갈래 — 디바운스는 schedule 에 걸리지 않고, 시간당 상한이면
-//!   [`RATE_LIMIT_SQL`] + 위임장 끝내기) → `rate_limited` 가 아니면 [`SET_NEXT_AT_SQL`](`next_occurrence(trigger, now)`).
+//!   [`enqueue_schedule_tx`](TS `enqueueRun` 의 schedule 갈래 — 디바운스는 schedule 에 걸리지 않고, 시간당 상한은 없다)
+//!   → [`SET_NEXT_AT_SQL`](`next_occurrence(trigger, now)`).
 //!   남은 차이: chrono-tz 가 모르는 tz·zod 가 받지 않을 trigger 는 되돌려 TS 몫으로 둔다(`Fired::Left`).
 //!   `pool.begin` 실패는 TS 에선 sweep 전체를 끝내지만 여기선 그 한 건만 넘긴다(다음 건도 같은 실패라 결과는 같다).
 //! - [x] 3 `pauseForRefusal` + `endAutomationMandatesTx` — [`pause_for_refusal`]·[`end_automation_mandates_tx`].
@@ -58,8 +58,6 @@ use std::time::Duration;
 pub const SWEEP_INTERVAL: Duration = Duration::from_secs(15);
 /// TS `SWEEP_BATCH_SIZE`.
 pub const SWEEP_BATCH_SIZE: usize = 20;
-/// TS `RATE_LIMIT_PER_HOUR`.
-pub const RATE_LIMIT_PER_HOUR: i64 = 20;
 /// TS `PENDING_EXPIRY_MS`.
 pub const PENDING_EXPIRY_MS: i64 = 60 * 60 * 1000;
 
@@ -127,12 +125,6 @@ pub const DUE_SCHEDULE_SQL: &str = "select id::text, trigger, (floor(extract(epo
 /// TS `enqueueRun` 의 자동화 행 읽기.
 pub const ENQUEUE_ROW_SQL: &str =
     "select enabled, debounce_sec from automation where id = $1::uuid and deleted_at is null";
-/// TS `enqueueRun` 의 시간당 회차 셈.
-pub const RECENT_RUNS_SQL: &str = "select count(*)::int as n from automation_run \
-     where automation_id = $1::uuid and created_at > now() - interval '1 hour'";
-/// TS `enqueueRun` 의 시간당 상한 일시정지.
-pub const RATE_LIMIT_SQL: &str = "update automation set enabled = false, paused_reason = 'rate_limited', next_at = null, updated_at = now() \
-     where id = $1::uuid";
 /// TS `enqueueRun` 의 INSERT(schedule 갈래 — 디바운스 없음이라 `not_before` null, 에이전트 칸 null).
 /// `returning` 은 TS `RUN_COLS` 대신 id 만(sweeper 는 회차 행을 쓰지 않는다).
 pub const INSERT_SCHEDULE_RUN_SQL: &str = "insert into automation_run (automation_id, event_key, trigger_kind, payload, not_before, \
@@ -503,7 +495,6 @@ async fn unsupported(
 #[derive(Debug, PartialEq, Eq)]
 pub enum Enqueued {
     Inactive,
-    RateLimited,
     Duplicate,
     Queued(String),
 }
@@ -595,18 +586,6 @@ pub async fn enqueue_schedule_tx(
         Some((true, _)) => {}
         _ => return Ok(Enqueued::Inactive),
     }
-    let n: i32 = sqlx::query_scalar(RECENT_RUNS_SQL)
-        .bind(automation_id)
-        .fetch_one(&mut *tx)
-        .await?;
-    if i64::from(n) >= RATE_LIMIT_PER_HOUR {
-        sqlx::query(RATE_LIMIT_SQL)
-            .bind(automation_id)
-            .execute(&mut *tx)
-            .await?;
-        end_automation_mandates_tx(tx, automation_id, "automation_off").await?;
-        return Ok(Enqueued::RateLimited);
-    }
     let id: Option<String> = sqlx::query_scalar(INSERT_SCHEDULE_RUN_SQL)
         .bind(automation_id)
         .bind(event_key)
@@ -664,13 +643,11 @@ pub async fn fire_one_schedule(
         SchedulePlan::Other => &empty,
     };
     let result = enqueue_schedule_tx(&mut tx, &id, &event_key, vars).await?;
-    if result != Enqueued::RateLimited {
-        sqlx::query(SET_NEXT_AT_SQL)
-            .bind(&id)
-            .bind(plan.next_at(now()))
-            .execute(&mut *tx)
-            .await?;
-    }
+    sqlx::query(SET_NEXT_AT_SQL)
+        .bind(&id)
+        .bind(plan.next_at(now()))
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(Fired::Done(result))
 }
@@ -812,8 +789,6 @@ mod tests {
             DUE_SQL,
             DUE_SCHEDULE_SQL,
             ENQUEUE_ROW_SQL,
-            RECENT_RUNS_SQL,
-            RATE_LIMIT_SQL,
             INSERT_SCHEDULE_RUN_SQL,
             SET_NEXT_AT_SQL,
             FINISH_SQL,

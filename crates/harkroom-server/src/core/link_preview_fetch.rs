@@ -477,7 +477,7 @@ pub(crate) async fn queue_fetch(pool: PgPool, url: String) {
     if let Err(e) = run.await {
         eprintln!(
             "front: link preview fetch failed: {}",
-            e.as_database_error().map_or("io", |_| "db")
+            crate::db_trace::kind(&e)
         );
     }
     if let Ok(mut s) = in_flight().lock() {

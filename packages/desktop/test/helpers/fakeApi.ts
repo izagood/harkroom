@@ -1,6 +1,6 @@
 import { vi } from 'vitest';
 import type {
-  InboxEntry, AccountView, AgentSessionView, AgentTeamRow, ChannelPrefRow, ChannelRow, HandleGroupRow, MeView, MessageRow, PinRow } from '@harkroom/shared';
+  InboxEntry, AccountView, AgentActivityView, AgentSessionView, AgentTeamRow, ChannelPrefRow, ChannelRow, HandleGroupRow, MeView, MessageRow, PinRow } from '@harkroom/shared';
 import { CAPABILITIES } from '@harkroom/shared';
 import type { ApiClient } from '../../src/lib/api';
 
@@ -107,6 +107,8 @@ export const sess = (overrides: Partial<AgentSessionView> = {}): AgentSessionVie
 export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
   const base = {
     baseUrl: 'http://x',
+    probeResponseTime: vi.fn(async () => 48),
+    onAccessChange: vi.fn(() => () => {}),
     setToken: vi.fn(),
     login: vi.fn(), bootstrap: vi.fn(),
     me: vi.fn(async () => acc('u1', 'admin')),
@@ -117,7 +119,22 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     renameExecCredential: vi.fn(async () => undefined),
     execKeyLinks: vi.fn(async () => []),
     createExecKeyCredential: vi.fn(async () => ({ id: 'new' })),
+    enterAgentExecKey: vi.fn(async () => ({ id: 'new-key' })),
+    replaceAgentExecKey: vi.fn(async () => ({ id: 'k1' })),
+    // 한곳에서 다루는 키 — 기본은 「길이 없는 서버」다.
+    execKeys: vi.fn(async () => null),
+    execKeyImpactOfProvider: vi.fn(async () => []),
+    execKeyImpactOfKey: vi.fn(async () => []),
+    enterExecKey: vi.fn(async () => ({ id: 'new-key', agents: [] })),
+    giveExecKey: vi.fn(async (_id: string, agentId: string) => ({ agentId, already: false, newHarness: null, grantsSuspended: 0 })),
+    replaceExecKey: vi.fn(async () => ({ id: 'k1' })),
+    deleteExecKey: vi.fn(async () => undefined),
     agentExecCredentials: vi.fn(async () => { throw new Error('no exec credentials'); }),
+    // 줄 상태(AG1) — 기본은 「길이 없는 서버」다.
+    agentExecLines: vi.fn(async () => null),
+    // 단계(X7) — 기본은 「단계 고르기가 꺼진 서버」다(단계 칸 없음).
+    agentExecCredentialTierGroups: vi.fn(async () => null),
+    setAgentExecCredentialTierGroups: vi.fn(async () => undefined),
     allowAgentExecCredential: vi.fn(async () => undefined),
     disallowAgentExecCredential: vi.fn(async () => undefined),
     setAgentExecCredentialDefault: vi.fn(async () => undefined),
@@ -155,7 +172,6 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     threadAgentModels: vi.fn(async () => []),
     setThreadAgentModel: vi.fn(async () => null),
     agentModelOptions: vi.fn(async () => ({ harness: 'claude-code' as const, model: null, effort: null })),
-    setAgentPickableModels: vi.fn(async (_id: string, models: unknown) => ({ models, outside: 0, cleared: 0 })),
     updateAgentDefaults: vi.fn(async () => ({ harness: 'claude-code', model: null, effort: null })),
     agentMemory: vi.fn(async () => []),
     deleteAgentMemory: vi.fn(async () => undefined),
@@ -199,6 +215,9 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     search: vi.fn(async () => ({ messages: [], hasMore: false })),
     // #215: 링크 미리보기 카드. 베이스가 덮어야 "부르지 않았다" 를 단언할 수 있고, 본문에
     // URL 이 있는 다른 테스트가 없는 표면을 부르지 않는다.
+    // 앱 안 링크 칩(P2) — 기본은 옛 서버(404): 본문은 지금처럼 맨 링크다. 칩을 보는 시험이 덮어쓴다.
+    messagePreviews: vi.fn(async () => { throw Object.assign(new Error('not found'), { status: 404 }); }),
+    attachmentMeta: vi.fn(async () => { throw Object.assign(new Error('not found'), { status: 404 }); }),
     getLinkPreview: vi.fn(async () => { throw Object.assign(new Error('not found'), { status: 404 }); }),
     // #232: 채널 파일 색인. 베이스가 덮어야 "부르지 않았다" 를 단언할 수 있다.
     channelFiles: vi.fn(async () => ({ files: [], hasMore: false })),
@@ -225,6 +244,7 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     savedMessages: vi.fn(async (_state: 'open' | 'done') => []),
     savedSummary: vi.fn(async () => ({ openCount: 0, messageIds: [] as string[] })),
     inboxTodayOpen: vi.fn(async () => ({ items: [], truncated: false, counts: { running: 0, waiting: 0 }, seenAt: null })),
+    inboxTodaySeen: vi.fn(async () => undefined),
     saveMessage: vi.fn(),
     updateSavedMessage: vi.fn(),
     unsaveMessage: vi.fn(async () => undefined),
@@ -253,6 +273,7 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     // "못 물어봤다"(error) 화면 위에서 돌지 않고, "세션을 묻지 않았다" 도 단언할 수 있다.
     // 기본은 **진행 중인 턴이 없는** 상태다 — 세션이 있는 화면은 각 테스트가 덮어쓴다.
     agentSessions: vi.fn(async (): Promise<AgentSessionView[]> => []),
+    visibleTurns: vi.fn(async (): Promise<AgentActivityView[]> => []),
     // 쓰기 차례는 응답이 아니라 attach 뒤 `writer` 프레임이 알린다(스펙 §5-2 결정 2) —
     // 베이스에서는 아무 프레임도 안 오므로 읽기 전용이다. 쓰기를 열려면 테스트가 가짜
     // 소켓으로 `{type:'writer', writer:true}` 를 직접 흘려야 한다.
@@ -282,12 +303,14 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     renameSection: vi.fn(async (_oldName: string, _newName: string | null) => ({ prefs: [] })),
     ...overrides,
   };
+  // 접속 주소는 따로 정하지 않으면 열쇠와 같다(`ApiClient.accessUrl`).
+  if (!('accessUrl' in base)) Object.defineProperty(base, 'accessUrl', { get: () => base.baseUrl });
   return base as unknown as ApiClient;
 }
 
 export function fakeWsFactory() {
   const callbacks: { current: import('../../src/lib/ws').WsCallbacks | null } = { current: null };
-  const makeWs = ((_url: string, _getTicket: import('../../src/lib/ws').TicketProvider, cb: import('../../src/lib/ws').WsCallbacks) => {
+  const makeWs = ((_url: () => string, _getTicket: import('../../src/lib/ws').TicketProvider, cb: import('../../src/lib/ws').WsCallbacks) => {
     callbacks.current = cb;
     return { close: vi.fn(), send: vi.fn() };
   }) as typeof import('../../src/lib/ws').connectWs;

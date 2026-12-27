@@ -128,6 +128,22 @@ export async function retryOperatorLinkNow(community?: string | null): Promise<b
   }
 }
 
+/**
+ * 읽기 전용 gate 창의 [다시 연결] — 이 머신 오퍼레이터가 붙어 있는 러너들의 announce(caps 포함)를 서버에 다시 낸다.
+ * 서버가 러너의 입력 능력을 잃었을 때(started 와 announce 순서 경쟁, #2961) 그것을 되살린다. 표면이 없거나(웹·다른
+ * 기기의 오퍼레이터) 실패하면 false — 화면은 그래도 다시 붙어 보고 결과로 판정한다.
+ */
+export async function resyncOperatorRelay(community?: string | null): Promise<boolean> {
+  const invoke = internals()?.invoke;
+  if (!invoke) return false;
+  try {
+    const out = await invoke('operator_relay_resync', withCommunity(community ? { community } : undefined)) as { resynced?: unknown } | null;
+    return out?.resynced === true;
+  } catch {
+    return false;
+  }
+}
+
 /** 상태 바뀜을 듣는다. 표면이 없으면 아무것도 안 하는 해제 함수. */
 export async function listenOperatorLink(cb: (link: ServerLinkState) => void): Promise<() => void> {
   const api = internals();

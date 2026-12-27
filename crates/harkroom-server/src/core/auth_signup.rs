@@ -11,7 +11,7 @@
 //!   - `/claim`: 본문 검증(+`claimToken`) → 트랜잭션: 토큰 `for update`(없거나 썼으면 404 `invalid_claim`) → 사람
 //!     계정 있으면 409 → 같은 이름 집합이면 400 `handle_taken` → 해시 → 계정 + 채널 + 토큰 소진 → 커밋 뒤 감사(`via:claim`) → 201.
 //!   - `/auth/register`: 본문 검증(+`inviteToken`) → 트랜잭션: 초대 `for update`(쓴·취소·만료면 400 `invalid_invite`) →
-//!     집합 이름이면 400 `handle_taken` → 해시 → 계정(일반) INSERT + 초대 소진 → 커밋 뒤 감사 `account.created {via:invite}` → 201.
+//!     집합 이름이면 400 `handle_taken` → 해시 → 계정(일반) INSERT(이미 쓰는 이름이면 400 `handle_taken`·`login_id_taken`) + 초대 소진 → 커밋 뒤 감사 `account.created {via:invite}` → 201.
 //! - 세션·쿠키는 없다(TS 도 `{id}` 만 준다). 이벤트도 없다(TS `createChannel` 은 이벤트를 내지 않는다).
 use crate::directory::{internal, json_err};
 use crate::rate_limit::{self, RateLimiter};
@@ -32,6 +32,9 @@ const PASSWORD_MAX: usize = 128;
 pub const DEFAULT_CHANNEL_NAME: &str = "general";
 /// services/reservedHandles.ts `DELETED_HANDLE_PREFIX`.
 const DELETED_HANDLE_PREFIX: &str = "deleted-";
+/// `account` 의 유일 제약 이름 — 마이그레이션 001(`handle`)·033(`lower(login_id)`, 사람만).
+const ACCOUNT_HANDLE_UNIQUE: &str = "account_handle_key";
+const ACCOUNT_LOGIN_ID_UNIQUE: &str = "account_login_id_unique";
 
 /// 쓰기 풀에 있어야 하는 칸 권한 — homelab GRANT 와 같아야 한다.
 /// `grant select (id, kind), insert (handle, login_id, display_name, kind, is_admin, role, password_hash) on account`,
@@ -161,6 +164,30 @@ fn handle_taken() -> Response {
         "handle_taken",
         "a group with this handle already exists",
     )
+}
+
+/// 계정 INSERT 가 이미 쓰는 이름에 걸렸으면 어느 칸인지 알리는 거절, 아니면 `None`(= 500).
+/// 미리 읽어 보지 않고 DB 의 유일 제약으로 판정한다 — 같은 이름으로 동시에 가입해도 같은 답이고, 읽기 권한도 늘지 않는다.
+/// 둘 다 겹치면 DB 가 먼저 본 칸 하나만 알린다.
+fn name_taken(e: &sqlx::Error) -> Option<Response> {
+    let d = e.as_database_error()?;
+    if d.code().as_deref() != Some("23505") {
+        return None;
+    }
+    match d.constraint()? {
+        ACCOUNT_HANDLE_UNIQUE => Some(json_err(
+            StatusCode::BAD_REQUEST,
+            "handle_taken",
+            "this handle is already taken",
+        )),
+        // `lower(login_id)` 색인이라 대소문자만 달라도 걸린다.
+        ACCOUNT_LOGIN_ID_UNIQUE => Some(json_err(
+            StatusCode::BAD_REQUEST,
+            "login_id_taken",
+            "this login id is already taken",
+        )),
+        _ => None,
+    }
 }
 
 /// onRequest 훅(`signup:{ip}`) → 본문 읽기. 막히면 응답을 돌려준다.
@@ -410,7 +437,9 @@ pub async fn register(State(st): State<Arc<AuthSignupState>>, req: Request) -> R
         .bind(&c.display_name)
         .bind(&pw)
         .fetch_one(&mut *tx)
-        .await?;
+        .await
+        // 초대는 위에서 이미 확인했다 — 유효한 초대가 있는 사람에게만 겹친 칸을 알린다. 거절되면 초대는 안 쓴 채로 남는다.
+        .map_err(|e| name_taken(&e).map_or(Rejected::Db(e), Rejected::Resp))?;
         sqlx::query("update invite set used_by = $1::uuid where token_hash = $2")
             .bind(&account_id)
             .bind(&inv)

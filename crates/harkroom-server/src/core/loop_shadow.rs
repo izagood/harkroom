@@ -199,10 +199,7 @@ pub async fn after_judged(agent_id: &str, lease_id: &str, j: &Judged) {
     let Some(pool) = POOL.get() else { return };
     match observe(pool, agent_id, lease_id, j).await {
         Ok(evs) => evs.into_iter().for_each(measure::record),
-        Err(e) => eprintln!(
-            "loop shadow: skipped ({})",
-            e.as_database_error().map_or("io", |_| "db")
-        ),
+        Err(e) => eprintln!("loop shadow: skipped ({})", crate::db_trace::kind(&e)),
     }
 }
 

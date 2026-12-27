@@ -150,13 +150,13 @@ pub async fn put_role(
             if let Err(e) = emit_event(&mut conn, &ev).await {
                 eprintln!(
                     "front: role.changed event failed: {}",
-                    e.as_database_error().map_or("io", |_| "db")
+                    crate::db_trace::kind(&e)
                 );
             }
         }
         Err(e) => eprintln!(
             "front: role.changed event failed: {}",
-            e.as_database_error().map_or("io", |_| "db")
+            crate::db_trace::kind(&e)
         ),
     }
     json_ok(json!({ "role": role }).to_string())

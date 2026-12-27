@@ -45,8 +45,8 @@ async fn line(
     .await
     .unwrap();
     sqlx::query(
-        "insert into wake(account_id, message_id, reason, wire_id, state) \
-         values ($1::uuid, $2::uuid, $3, nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
+        "insert into wake(origin, account_id, message_id, reason, wire_id, state) \
+         values ('human_post', $1::uuid, $2::uuid, $3, nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
     )
     .bind(agent)
     .bind(&m)
@@ -433,8 +433,8 @@ async fn press_route_end_to_end() {
 /// 누름 줄 + 같은 줄에 깨움 행을 더 단다(조건 12 순서 시험용).
 async fn extra_inbox(admin: &PgPool, agent: &str, msg: &str, reason: &str) {
     sqlx::query(
-        "insert into wake(account_id, message_id, reason, wire_id, state) \
-         values ($1::uuid, $2::uuid, $3, nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
+        "insert into wake(origin, account_id, message_id, reason, wire_id, state) \
+         values ('human_post', $1::uuid, $2::uuid, $3, nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
     )
     .bind(agent)
     .bind(msg)
@@ -578,9 +578,6 @@ async fn ui_action_lease_cannot_write_or_merge() {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return;
     };
-    // 머지 이른 판정은 위임 스위치를 알아야 Rust 가 답한다(모르면 통째로 TS). 이 파일에서 이 값을 읽는 것은 이 시험뿐이다.
-    // SAFETY: 이 시험 바이너리에서 이 변수를 읽고 쓰는 곳은 여기와 그 뒤의 라우트뿐이다.
-    unsafe { std::env::set_var("HARKROOM_MANDATE_ENFORCE", "off") };
     let admin = PgPool::connect(&url).await.unwrap();
     let t = format!("uk{}", std::process::id());
     let (owner, agent, op, op_token, ch) = rig(&admin, &t).await;

@@ -101,9 +101,7 @@ fn initialize(p: &Value) -> Result<String, ()> {
 
 /// `tools/list` 의 `result` 글자 — TS `mcpToolsListResult` 가 지은 SDK 글자 그대로를 `golden/mcp_tools_list.json` 으로 받는다
 /// (`packages/server/test/rustMcpToolsListGolden.test.ts` 가 TS 와 같은지 본다). 조건부 등록은 `delegation.close` 하나라
-/// `HARKROOM_DELEGATION_V2`(앞단 env)로 고른다 — 값이 없으면 TS 기본값(꺼짐 — `delegationV2Enabled`)의 목록을 싣는다.
-/// 모른다고 TS 로 넘기지 않는다(글 쓰기의 `msg_post::delegation_v2_on` 과 같은 규칙). `tools/call` 의 `registered` 는
-/// 그대로 값이 있을 때만 Rust 가 답한다(`route::switch_answer`).
+/// 위임 v2 가 언제나 켬이라 운영은 `Some(true)` 목록을 싣는다(옛 스위치 `HARKROOM_DELEGATION_V2` 는 걷었다). 인자는 골든 대조 시험용.
 pub fn tools_list(delegation_v2: Option<bool>) -> Option<&'static str> {
     static G: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
     let g = G.get_or_init(|| {

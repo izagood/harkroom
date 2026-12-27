@@ -1,7 +1,7 @@
 // A3-2 — 끊긴 동안의 스레드 패널(designer 시안 ②④⑥). 패널이 「받아 둔 것만 그리고 있다」는 것을
 // **말하는지** 잰다: 말하지 않으면 못 받은 답글이 「없는 것」·「끝남」으로 읽힌다(design.md §4).
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { act, render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { setController, type Controller } from '../src/state/controller';
 import { ThreadPanel } from '../src/components/ThreadPanel';
@@ -76,27 +76,21 @@ describe('끊긴 동안의 스레드 패널 (A3-2)', () => {
     useAppStore.getState().set({ threadFetch: { rootId: 'other', reason: 'noResponse' } });
     render(<ThreadPanel />);
     expect(screen.queryByTestId('thread-no-response')).toBeNull();
-    // 붙어 있으면 머리 배지 대신 진행 띠가 선다(R2).
-    expect(screen.queryByTestId('thread-state')).toBeNull();
-    expect(screen.getByTestId('thread-progress')).toBeTruthy();
+    expect(screen.getByTestId('thread-state').getAttribute('data-state')).toBe('done');
   });
 
   /** designer s1 — 경계 줄이 「이 아래는 모른다」고 하는 동안 배지가 「끝남」이면 서로 반대 말을 한다. */
-  it('끊김 + 받아 둔 답글 + done → 「모름」, 다시 붙으면 배지 대신 진행 띠', () => {
+  it('끊김 + 받아 둔 답글 + done → 「모름」, 다시 붙으면 「끝남」으로 돌아온다', () => {
     fakeController();
     const { rerender } = render(<ThreadPanel />);
-    expect(screen.queryByTestId('thread-state')).toBeNull();
-    expect(screen.getByTestId('thread-progress-idle')).toBeTruthy();
+    expect(screen.getByTestId('thread-state').getAttribute('data-state')).toBe('done');
     useAppStore.getState().set({ connected: false, link: 'offline', offlineSince: Date.parse('2026-10-12T10:00:00Z') });
     rerender(<ThreadPanel />);
     expect(screen.getByTestId('thread-held-boundary')).toBeTruthy();
     expect(screen.getByTestId('thread-state').getAttribute('data-state')).toBe('unknown');
-    // 끊긴 동안에는 띠를 세우지 않는다 — 못 본 줄이 있는데 「진행 중인 일 없음」이라 말하면 거짓이다.
-    expect(screen.queryByTestId('thread-progress')).toBeNull();
     useAppStore.getState().set({ connected: true, link: 'online', offlineSince: null });
     rerender(<ThreadPanel />);
-    expect(screen.queryByTestId('thread-state')).toBeNull();
-    expect(screen.getByTestId('thread-progress-idle')).toBeTruthy();
+    expect(screen.getByTestId('thread-state').getAttribute('data-state')).toBe('done');
   });
 
   /** designer n1·n5 — ⑥ 은 원인(서버가 응답하지 않는다)을 말하고, 받아 둔 답글이 있으면 못 받은 것은 「새」 답글이다. */
@@ -112,5 +106,28 @@ describe('끊긴 동안의 스레드 패널 (A3-2)', () => {
     const empty = screen.getByTestId('thread-no-response').textContent ?? '';
     expect(empty).toMatch(/Couldn't load replies/);
     expect(empty).not.toMatch(/new replies/);
+  });
+
+  it('받는 중이면 뼈대를 세우고 「답글 없음」이라 하지 않는다. 오래 안 오면 접는다', () => {
+    vi.useFakeTimers();
+    try {
+      fakeController();
+      useAppStore.getState().set({ messages: { c1: [root] }, threadFetch: null });
+      render(<ThreadPanel />);
+      expect(screen.getByTestId('thread-loading')).toBeTruthy();
+      expect(screen.queryByTestId('thread-empty')).toBeNull();
+      expect(screen.queryByTestId('thread-state')).toBeNull();
+      act(() => { vi.advanceTimersByTime(10_000); });
+      expect(screen.queryByTestId('thread-loading')).toBeNull();
+      expect(screen.getByTestId('thread-empty')).toBeTruthy();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('답글이 정말 없으면 바로 빈 화면이다', () => {
+    fakeController();
+    useAppStore.getState().set({ messages: { c1: [{ ...root, replyCount: 0 }] }, threadFetch: null });
+    render(<ThreadPanel />);
+    expect(screen.queryByTestId('thread-loading')).toBeNull();
+    expect(screen.getByTestId('thread-empty').textContent).toContain('No replies yet');
   });
 });

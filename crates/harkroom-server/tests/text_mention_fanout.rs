@@ -43,6 +43,9 @@ async fn fan(
             channel_id: channel,
             author_id: author,
             message_id: &msg,
+            stamp: &harkroom_server::core::wake_origin::Stamp::unknown(
+                harkroom_server::core::wake_origin::WakeOrigin::HumanPost,
+            ),
         },
         candidates,
         &mut notified,

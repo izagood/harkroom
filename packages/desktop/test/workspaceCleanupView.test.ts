@@ -60,14 +60,19 @@ describe('dueTodayIf · nextSweepAt · formatBytes', () => {
     expect(dueTodayIf(l, 5, NOW)).toBe(1);
     expect(dueTodayIf(l, 1, NOW)).toBe(2);
   });
+  it('올리지 않은 작업이 있어 지우지 못한 것은 세지 않는다 — 턴이 도는 중이라 미룬 것은 센다', () => {
+    const at = { listedAt: '2026-10-01T00:00:00Z', state: 'blocked' as const };
+    expect(dueTodayIf(ledger([item({ path: '/a', ...at, blockReason: 'unpushed' })]), 5, NOW)).toBe(0);
+    expect(dueTodayIf(ledger([item({ path: '/a', ...at, blockReason: 'turn-running' })]), 5, NOW)).toBe(1);
+  });
   it('다음 정리는 마지막 회차 + 1시간', () => {
     expect(nextSweepAt(ledger([]))!.toISOString()).toBe('2026-10-06T07:30:00.000Z');
     expect(nextSweepAt({ ...ledger([]), lastSweepAt: null })).toBeNull();
   });
   it('크기', () => {
     expect(formatBytes(null)).toBe('—');
-    expect(formatBytes(312 * 1024 ** 2)).toBe('312 MB');
-    expect(formatBytes(1.5 * 1024 ** 3)).toBe('1.5 GB');
+    expect(formatBytes(312 * 1024 ** 2)).toBe('312\u00a0MB');
+    expect(formatBytes(1.5 * 1024 ** 3)).toBe('1.5\u00a0GB');
   });
 });
 

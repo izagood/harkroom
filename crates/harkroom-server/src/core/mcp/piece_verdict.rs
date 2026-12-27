@@ -4,7 +4,7 @@
 //!   조각을 찾아 그 함수를 부른다.
 //! - 조각은 `workId`(조각 작업 id) 나 `delegationId`(`agent.call` 이 돌려준 값) 가운데 **하나**로 가리킨다. `delegationId` 는
 //!   내가 넘긴 위임일 때만 풀리고, 그 위임이 낳은 조각이 여럿이면 `piece_ambiguous` 로 답한다(그때는 `workId`).
-//! - 스위치 둘(`HARKROOM_SELF_SPLIT`·`HARKROOM_PIECE_VERDICT`)이 켜져 있고 쓰기 풀에 권한이 있을 때만 `main.rs` 가
+//! - 스위치(`HARKROOM_PIECE_VERDICT`)가 켜져 있고 쓰기 풀에 권한이 있을 때만 `main.rs` 가
 //!   [`crate::core::piece_verdict::enable`] 로 연다. 아니면 늘 `piece_verdict_disabled` 다 — DB 를 읽지 않는다.
 //! - 남의 조각은 없는 조각과 같은 코드로 답한다(조각 id 가 있는지 알려 주지 않는다).
 use super::tools::{err, opt_uuid};

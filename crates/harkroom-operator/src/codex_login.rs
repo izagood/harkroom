@@ -13,7 +13,6 @@
 use crate::codex_accounts::under_no_symlink;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
-use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -106,13 +105,10 @@ fn new_login_id() -> Result<String, String> {
     ))
 }
 
-fn signal(child: &Child, sig: i32) {
-    if let Ok(pid) = i32::try_from(child.id()) {
-        // SAFETY: 아직 거두지 않은 내 자식의 pid 다(표 잠금 안에서 `settled` 를 본 뒤에만 부른다).
-        unsafe {
-            libc::kill(pid, sig);
-        }
-    }
+/// 아직 거두지 않은 내 자식만 부른다(표 잠금 안에서 `settled` 를 본 뒤). 유닉스 TERM/KILL, Windows 는 둘 다
+/// 손잡이로 `TerminateProcess` — `harkroom_os::proctree::stop_child`.
+fn signal(child: &Child, force: bool) {
+    harkroom_os::proctree::stop_child(child, force);
 }
 
 impl CodexLogins {
@@ -159,17 +155,19 @@ impl CodexLogins {
     pub fn start(&self, account: &str) -> Result<String, String> {
         // TS 는 `under`(글자 판정)다. 여기는 계정 칸이 심링크면 거절한다(만들고 자식에게 넘길 자리라 좁힌다).
         let codex_home = under_no_symlink(&self.inner.root, account)?;
+        self.start_at(account, codex_home)
+    }
+
+    /// 부른 쪽이 고른(이미 뿌리 안·심링크 아님을 확인한) 계정 디렉터리로 로그인을 띄운다 — 풀 단위 요청(H11b)이 쓴다.
+    /// `account` 는 표시·중복 판정용 이름이다.
+    pub fn start_at(&self, account: &str, codex_home: PathBuf) -> Result<String, String> {
         let mut table = self.table();
         if let Some(live) = table.values().find(|l| !l.settled) {
             // 콜백 포트가 하나다 — 계정이 달라도 둘을 동시에 띄우면 뒤의 것이 포트를 못 잡는다.
             return Err(format!("codex 로그인이 이미 진행 중이다: {}", live.account));
         }
         {
-            use std::os::unix::fs::DirBuilderExt;
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&codex_home)
+            harkroom_os::privfs::create_dir_all_private(&codex_home)
                 .map_err(|e| format!("계정 디렉터리를 만들지 못했다: {e}"))?;
         }
         let login_id = new_login_id()?;
@@ -283,7 +281,7 @@ impl CodexLogins {
             let Some(l) = table.get(id).filter(|l| !l.settled) else {
                 return;
             };
-            signal(&l.child, libc::SIGTERM);
+            signal(&l.child, false);
         }
         let me = self.clone();
         let id = id.to_string();
@@ -292,7 +290,7 @@ impl CodexLogins {
             std::thread::sleep(grace);
             let table = me.table();
             if let Some(l) = table.get(&id).filter(|l| !l.settled) {
-                signal(&l.child, libc::SIGKILL);
+                signal(&l.child, true);
             }
         });
     }
@@ -304,8 +302,8 @@ impl CodexLogins {
             if l.settled {
                 continue;
             }
-            signal(&l.child, libc::SIGTERM);
-            signal(&l.child, libc::SIGKILL);
+            signal(&l.child, false);
+            signal(&l.child, true);
             let _ = l.child.wait();
             l.settled = true;
         }

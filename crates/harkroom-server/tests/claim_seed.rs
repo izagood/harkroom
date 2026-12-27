@@ -7,7 +7,7 @@ use sqlx::PgPool;
 use std::process::Command;
 
 fn front() -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_harkroom-server-rs"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_harkroom-server"));
     for k in [
         "CLAIM_TOKEN_HASH",
         "HARKROOM_RUST_MIGRATE",

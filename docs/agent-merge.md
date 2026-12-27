@@ -102,6 +102,13 @@ required checks 판정과 같다. 옛 실패가 새 초록을 막지 않고, 옛
 취소(CANCELLED)된 실행은 최신으로 고르지 않는다(전부 취소면 초록 아님). 시각을 모르는 실행(대기 중이면 시각이 없다)이 끼었거나
 최신이 동률이면 그 실행들이 모두 초록이어야 초록이다. `CLEAN` 판정과 `UNSTABLE` 의 필수 체크 판정 둘 다 이 규칙을 쓴다.
 
+## 더한 허락을 뺀 뒤
+
+권한 카드의 [이 일의 스레드에 더하기]로 준 허락을 에이전트 주인이 [허락 빼기]로 빼면 **다음 머지 판정부터** 그 허락을 쓰지 않는다.
+
+- 이미 서버 판정을 지난 머지와 **머지 큐에 들어간 PR** 은 멈추지 않는다. 큐에서 빼려면 GitHub 에서 뺀다.
+- 그 카드가 더한 허락 하나만 빠진다. 같은 저장소에 다른 허락(다른 카드의 줄, 설정에서 준 상시 허락)이 있으면 다음 머지도 통과한다.
+
 ## merge queue
 
 ### 체크가 하나도 없는 PR — PR CI 가 없는 저장소
@@ -244,6 +251,22 @@ GitHub 의 `mergeStateStatus: UNSTABLE` 은 「초록이 아닌 체크가 있지
   읽기 역할에 `thread_plan`(`root_id`·`doc`·`auto_until`·`auto_at`·`auto_range`) SELECT, 쓰기 역할에 그 다섯 칸과
   `thread_plan.auto_mandate` SELECT · `mandate_line`(`id`·`via`·`scope`·`limits`·`revoked_at`) SELECT ·
   `mandate_line.revoked_at` UPDATE. 위임장 줄 쓰기 칸(있는 위임장에 줄을 더하는 승인이 이미 쓰는 것)도 있어야 한다.
+
+## push 래퍼 (`harkroom-operator push <owner/name> <branch>`)
+
+턴 셸의 **지금 폴더**(git 저장소)에서 로컬 브랜치 하나를 origin 의 같은 이름으로 올린다(`-u`). 명령에 작업 폴더·자격 파일
+경로가 없으므로 허용 규칙 `Bash(<operator> push:*)` 하나로 끝난다(러너가 auto 멘션 턴에 머지 래퍼와 함께 얹는다).
+
+- **저장소 범위 = 머지 줄(`merge.byScope`)** — 자격은 `git.credential`(머지와 같은 줄·같은 gh 계정)에서만 받는다. 줄이 없으면 `no_gh_user`.
+- **자격은 래퍼가 쥔다** — 토큰은 자식 git 의 env 로만 넘긴다. 앞서 쌓인 자격 도우미는 비운다.
+- **저장소 설정·훅 격리** — 작업 폴더의 저장소 설정은 허용 목록 안의 키만 받는다(밖이면 `unsafe_repo_config`, 걸린 키는 `error.keys`).
+  이때 저장소 설정은 고치지 않는다 — 일반 복제를 새로 받아 커밋을 그대로(`git fetch` 로) 가져온 뒤 거기서 다시 올린다.
+- **부분·sparse 복제에서도 올린다** — 빠진 객체를 스스로 더 받지 않고 접속은 https 만 쓴다. 복제한 뒤 원격이 앞서가 필요한 객체가
+  모자라면 `fetch_origin_first` — `git fetch origin` 뒤 같은 명령을 다시 부른다.
+- origin 주소는 엄격하게 읽는다. 그 저장소가 아니면 `origin_mismatch`, 로컬 브랜치가 없으면 `no_local_branch`.
+- `main`·`master`·원격 기본 브랜치는 `protected_branch`. 기본 브랜치를 못 읽으면 `no_default_branch`(올리지 않는다).
+- force 는 없다 — 인자는 둘뿐이고 refspec 에 `+` 를 붙이지 않는다. 되감긴 브랜치는 `rejected_non_fast_forward`.
+- 출력은 JSON 한 줄(`pushed`·`exit`·`head`·`error.code`).
 
 ## 한계
 

@@ -144,7 +144,8 @@ export function buildCleanupModel(ledger: CleanupLedger, now: Date, live: Cleanu
 export function dueTodayIf(ledger: CleanupLedger, graceDays: number, now: Date): number {
   const keys = new Set<string>();
   for (const i of ledger.items) {
-    if ((i.state !== 'listed' && i.state !== 'blocked') || !i.listedAt) continue;
+    // 올리지 않은 작업이 있어 지우지 못한 것은 날수를 줄여도 지워지지 않는다.
+    if ((i.state !== 'listed' && i.state !== 'blocked') || (i.state === 'blocked' && isWarn(i.blockReason)) || !i.listedAt) continue;
     const d = new Date(Date.parse(i.listedAt) + graceDays * 86_400_000);
     if (d.getTime() <= now.getTime() || sameDay(d, now)) keys.add(i.thread ? threadKeyOf(i.thread) : `path:${i.path}`);
   }
@@ -156,10 +157,11 @@ export function nextSweepAt(ledger: CleanupLedger): Date | null {
   return ledger.lastSweepAt ? new Date(Date.parse(ledger.lastSweepAt) + 60 * 60_000) : null;
 }
 
+/** 숫자와 단위 사이는 줄바꿈 없는 빈칸이다 — 좁은 칸에서 단위만 다음 줄로 내려가지 않게. */
 export function formatBytes(n: number | null): string {
   if (n === null) return '—';
-  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`;
-  if (n >= 1024 ** 2) return `${Math.round(n / 1024 ** 2)} MB`;
-  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
-  return `${n} B`;
+  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)}\u00a0GB`;
+  if (n >= 1024 ** 2) return `${Math.round(n / 1024 ** 2)}\u00a0MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)}\u00a0KB`;
+  return `${n}\u00a0B`;
 }

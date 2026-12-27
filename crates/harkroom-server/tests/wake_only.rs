@@ -7,6 +7,7 @@ use harkroom_server::core::wake_only::{
     self, INBOX_SHAPE, NOTIFIED_ORDER_SQL, WAKE_ONLY_READ_PRIVILEGES, WAKE_ONLY_WRITE_PRIVILEGES,
     alone,
 };
+use harkroom_server::core::wake_origin::{Stamp, WakeOrigin};
 use harkroom_server::core::wake_write::{write_alone, write_now};
 use sqlx::PgPool;
 
@@ -55,7 +56,14 @@ async fn called(admin: &PgPool, who: &str, msg: &str, reason: &str) -> i64 {
     .fetch_one(&mut *tx)
     .await
     .unwrap();
-    write_now(&mut tx, msg, &[who.to_owned()]).await.unwrap();
+    write_now(
+        &mut tx,
+        msg,
+        &[who.to_owned()],
+        &Stamp::unknown(WakeOrigin::HumanReply),
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     id
 }
@@ -114,10 +122,18 @@ async fn poll_lease_and_read_come_from_wake_rows() {
         .unwrap();
     // inbox 줄 없이 쓴 깨움 행(단독 쓰기)도 같이 내준다.
     let mut tx = admin.begin().await.unwrap();
-    let lone = write_alone(&mut tx, &a, &m2, "thread_reply", None, true)
-        .await
-        .unwrap()
-        .expect("agent row");
+    let lone = write_alone(
+        &mut tx,
+        &a,
+        &m2,
+        "thread_reply",
+        None,
+        true,
+        &Stamp::unknown(WakeOrigin::HumanReply),
+    )
+    .await
+    .unwrap()
+    .expect("agent row");
     tx.commit().await.unwrap();
     // 다른 에이전트의 부름.
     let ib = called(&admin, &b, &m1, "mention").await;

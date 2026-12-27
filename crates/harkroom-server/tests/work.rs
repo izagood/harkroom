@@ -219,6 +219,174 @@ async fn work_rows_events_and_tree() {
         Tree::Forbidden
     ));
 
+    // V9a — 작업별 비용. 턴 끝 판정 사건의 임대 id 로 토큰 줄을 잇고, 임대 하나에 한 줄만 센다.
+    let lease_a = "11111111-1111-4111-8111-111111111111";
+    let lease_b = "22222222-2222-4222-8222-222222222222";
+    for l in [lease_a, lease_b, lease_a] {
+        // 같은 임대의 사건이 두 번 적혀도 한 번만 센다.
+        append_event(
+            &w,
+            &root,
+            "turn.judged",
+            Some(&agent),
+            &json!({ "leaseId": l }),
+        )
+        .await
+        .unwrap();
+    }
+    let token_line = "insert into measure_event (kind, account_id, thread_root_id, value, detail) \
+                      values ('turn.tokens', $1::uuid, $2::uuid, 0, $3::jsonb)";
+    for (thread, detail) in [
+        // 임대 a 의 첫 줄 — 센다.
+        (
+            Some(&root_msg),
+            json!({ "turnLeaseId": lease_a, "input": 100, "output": 20, "cacheRead": 1000, "cacheWrite": 8, "durationMs": 1200 }),
+        ),
+        // 임대 b — 수가 아닌 칸은 0 으로.
+        (
+            Some(&root_msg),
+            json!({ "turnLeaseId": lease_b, "input": 10, "output": "x", "durationMs": 300 }),
+        ),
+        // 스레드 꼬리표가 없는 줄(임대가 그 계정 것이 아니었다) — 세지 않는다.
+        (None, json!({ "turnLeaseId": lease_b, "input": 999_999 })),
+        // 이 스레드의 어느 작업과도 이어지지 않은 임대 — 세지 않는다.
+        (
+            Some(&root_msg),
+            json!({ "turnLeaseId": "33333333-3333-4333-8333-333333333333", "input": 999_999 }),
+        ),
+    ] {
+        sqlx::query(token_line)
+            .bind(&agent)
+            .bind(thread)
+            .bind(detail.to_string())
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+    // 임대 a 의 둘째 줄(나중에 적힘) — 세지 않는다.
+    sqlx::query(
+        "insert into measure_event (kind, account_id, thread_root_id, value, detail, created_at) \
+         values ('turn.tokens', $1::uuid, $2::uuid, 0, $3::jsonb, now() + interval '1 second')",
+    )
+    .bind(&agent)
+    .bind(&root_msg)
+    .bind(json!({ "turnLeaseId": lease_a, "input": 999_999 }).to_string())
+    .execute(&admin)
+    .await
+    .unwrap();
+    use harkroom_server::core::work_cost;
+    let read = || async {
+        let costs = harkroom_server::core::work::costs(&admin, &root_msg)
+            .await
+            .unwrap();
+        assert_eq!(costs.len(), 1);
+        let c = costs[&root];
+        (
+            c.turns,
+            c.input,
+            c.output,
+            c.cache_read,
+            c.cache_write,
+            c.duration_ms,
+        )
+    };
+    // 합계 표는 아직 비어 있다 — 읽기는 원본 표를 훑지 않는다.
+    assert!(
+        harkroom_server::core::work::costs(&admin, &root_msg)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // 따라잡기(첫 기동의 되채움)가 옛 줄을 합계에 더한다. 쓰기 역할 권한만으로 돈다.
+    let c = work_cost::catch_up(&w).await.unwrap();
+    assert_eq!((c.judged, c.settled), (2, 2));
+    assert_eq!(read().await, (2, 110, 20, 1000, 8, 1500));
+    // 되풀이해도 두 번 더해지지 않는다.
+    let c = work_cost::catch_up(&w).await.unwrap();
+    assert_eq!((c.judged, c.tokens, c.settled), (0, 0, 0));
+    assert_eq!(read().await, (2, 110, 20, 1000, 8, 1500));
+
+    // 쓰는 때 합산 — 토큰 줄이 먼저 오고 판정이 뒤에 온다. 둘 다 와야 더해지고, 같은 줄이 다시 와도 한 번만 센다.
+    let lease_c = "44444444-4444-4444-8444-444444444444";
+    let line =
+        |lease: &str, thread: Option<&String>, input: i64| harkroom_server::core::measure::Event {
+            kind: harkroom_server::core::measure::KIND_TURN_TOKENS,
+            account_id: Some(agent.clone()),
+            thread_root_id: thread.cloned(),
+            detail: Some(json!({ "turnLeaseId": lease, "input": input, "durationMs": 50 })),
+            ..Default::default()
+        };
+    assert!(
+        !work_cost::tokens_with(&w, &line(lease_c, Some(&root_msg), 7))
+            .await
+            .unwrap()
+    );
+    assert_eq!(read().await, (2, 110, 20, 1000, 8, 1500));
+    let ev = append_event(
+        &w,
+        &root,
+        "turn.judged",
+        Some(&agent),
+        &json!({ "leaseId": lease_c }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        work_cost::judged_with(&w, lease_c, &root, ev)
+            .await
+            .unwrap()
+    );
+    assert_eq!(read().await, (3, 117, 20, 1000, 8, 1550));
+    assert!(
+        !work_cost::judged_with(&w, lease_c, &root, ev)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !work_cost::tokens_with(&w, &line(lease_c, Some(&root_msg), 999_999))
+            .await
+            .unwrap()
+    );
+    // 판정이 먼저 오고 토큰 줄이 뒤에 온다.
+    let lease_d = "55555555-5555-4555-8555-555555555555";
+    assert!(
+        !work_cost::judged_with(&w, lease_d, &root, ev + 1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        work_cost::tokens_with(&w, &line(lease_d, Some(&root_msg), 3))
+            .await
+            .unwrap()
+    );
+    // 스레드 꼬리표가 없는 줄·다른 스레드의 줄은 세지 않는다.
+    let lease_e = "66666666-6666-4666-8666-666666666666";
+    let elsewhere = "77777777-7777-4777-8777-777777777777".to_string();
+    assert!(
+        !work_cost::judged_with(&w, lease_e, &root, ev + 2)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !work_cost::tokens_with(&w, &line(lease_e, None, 999_999))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !work_cost::tokens_with(&w, &line(lease_e, Some(&elsewhere), 999_999))
+            .await
+            .unwrap()
+    );
+    assert_eq!(read().await, (4, 120, 20, 1000, 8, 1600));
+    // 따라잡기가 쓰는 때 적은 줄을 다시 더하지 않는다.
+    assert_eq!(work_cost::catch_up(&w).await.unwrap().settled, 0);
+    assert_eq!(read().await, (4, 120, 20, 1000, 8, 1600));
+    sqlx::query("delete from measure_event where kind = 'turn.tokens' and account_id = $1::uuid")
+        .bind(&agent)
+        .execute(&admin)
+        .await
+        .unwrap();
+
     // 채널을 지우면 작업·사건도 같이 지워진다(FK cascade). `channel_member`·`message` 는 cascade 가 아니라 먼저 지운다
     // (운영의 채널 삭제와 같은 순서) — 글을 지울 때 `work.thread_root_id` cascade 로 작업·사건이 따라 지워진다.
     for sql in [
@@ -233,6 +401,13 @@ async fn work_rows_events_and_tree() {
         .await
         .unwrap();
     assert_eq!(left, 0);
+    for sql in [
+        "select count(*) from work_cost",
+        "select count(*) from work_cost_turn where work_id is not null",
+    ] {
+        let left: i64 = sqlx::query_scalar(sql).fetch_one(&admin).await.unwrap();
+        assert_eq!(left, 0, "{sql}");
+    }
     let left: i64 = sqlx::query_scalar("select count(*) from work_event")
         .fetch_one(&admin)
         .await

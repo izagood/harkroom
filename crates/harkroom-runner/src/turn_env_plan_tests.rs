@@ -1,5 +1,8 @@
 //! 정본 `mentionTurn.ts` 1607~1687·1755~1787 의 순서·코드를 붙잡는다.
 use super::*;
+use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const MODEL: &str = "gpt-5.1";
@@ -41,6 +44,7 @@ fn pre<'a>(f: &'a Fx, h: AgentHarness, lane: bool, model: Option<&'a str>) -> La
         state_dir: &f.state,
         home: &f.home,
         turn_pi_home: None,
+        sandbox_missing: false,
     }
 }
 
@@ -272,6 +276,7 @@ fn markers_follow_tui_and_hooks() {
     assert!(!TurnMarker::GateSignal.wanted(AgentHarness::ClaudeCode, false, p, false));
 }
 
+#[cfg(unix)]
 #[test]
 fn marker_file_lives_in_private_state_dir() {
     let state = tmp("state");
@@ -293,6 +298,7 @@ fn marker_file_lives_in_private_state_dir() {
     assert_eq!(mode, 0o700);
 }
 
+#[cfg(unix)]
 #[test]
 fn marker_file_refuses_open_or_linked_dir() {
     let state = tmp("state-open");
@@ -309,4 +315,16 @@ fn marker_file_refuses_open_or_linked_dir() {
         turn_marker_file(&state, TurnMarker::GateSignal, "k", &mut id),
         None
     );
+}
+
+/// B1 — 격리 도구가 없는 기기의 claude lane 턴은 키를 받기 전에 `sandbox_missing` 으로 멈춘다. lane 이 아니면 보지 않는다.
+#[test]
+fn preflight_refuses_lane_without_sandbox() {
+    let f = fx();
+    let mut p = pre(&f, AgentHarness::ClaudeCode, true, None);
+    assert_eq!(code(lane_preflight(&p)), None);
+    p.sandbox_missing = true;
+    assert_eq!(code(lane_preflight(&p)), Some("sandbox_missing"));
+    p.provider_lane = false;
+    assert_eq!(code(lane_preflight(&p)), None);
 }

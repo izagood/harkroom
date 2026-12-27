@@ -143,7 +143,7 @@ describe('FailureCard — 계정 관문', () => {
     const card = screen.getByTestId('failure-card');
     expect(card.getAttribute('data-gate')).toBe('true');
     expect(card.className).toContain('border-state-turn');
-    expect(card.className).not.toContain('border-state-stuck');
+    expect(card.className).not.toContain('border-dashed border-danger');
     expect(card.textContent).toContain('선택을 기다립니다');
     expect(card.textContent).not.toContain('끝내지 못했다');
     const line = screen.getByTestId('gate-card-line');
@@ -160,7 +160,7 @@ describe('FailureCard — 계정 관문', () => {
   });
   it('관문이 아닌 실패는 그대로 빨간 실패 카드다', () => {
     render(<MessageItem message={failMsg(failMeta({ retryable: true, what: 'x' }))} />);
-    expect(screen.getByTestId('failure-card').className).toContain('border-state-stuck');
+    expect(screen.getByTestId('failure-card').className).toContain('border-dashed border-danger');
   });
 });
 
@@ -195,7 +195,7 @@ describe('FailureCard — 폴더 신뢰·늦은 시작·풀림', () => {
     const card = screen.getByTestId('failure-card');
     expect(card.getAttribute('data-gate')).toBeNull();
     expect(card.className).toContain('border-border');
-    expect(card.className).not.toContain('border-state-stuck');
+    expect(card.className).not.toContain('border-dashed border-danger');
     expect(card.textContent).toContain('시작이 늦어집니다');
     expect(screen.getByTestId('slow-start-line').textContent).toContain('1분 넘게');
     expect(card.textContent).not.toContain('러너 문구');
@@ -205,6 +205,14 @@ describe('FailureCard — 폴더 신뢰·늦은 시작·풀림', () => {
     const chip = screen.getByTestId('terminal-chip-secondary');
     expect(chip.className).toContain('border-border');
     expect(chip.className).not.toContain('bg-surface-raised');
+  });
+  it('사람이 멈춤: 회색 조용한 카드에 「멈춤」과 [다시 부르기]만 — 실패 문구·터미널이 없다', () => {
+    render(<MessageItem message={failMsg(failMeta({ retryable: true, code: 'canceled', what: '러너 문구', reason: '러너 까닭' }))} />);
+    const card = screen.getByTestId('failure-card');
+    expect(card.className).not.toContain('border-danger');
+    expect(card.textContent).toContain('멈춤');
+    expect(card.textContent).not.toContain('러너');
+    expect(within(card).getAllByRole('button').map((b) => b.getAttribute('data-testid'))).toEqual(['failure-retry']);
   });
   it('작성자 에이전트의 ✅ 면 한 줄로 접고 버튼을 다 숨긴다', () => {
     const cases: [string, string][] = [
@@ -232,7 +240,7 @@ describe('FailureCard — 폴더 신뢰·늦은 시작·풀림', () => {
   it('관문이 아닌 실패는 ✅ 가 있어도 접지 않는다', () => {
     const m = { ...failMsg(failMeta({ retryable: true })), reactions: [{ emoji: '✅', accountIds: [FORGE] }] };
     render(<MessageItem message={m} />);
-    expect(screen.getByTestId('failure-card').className).toContain('border-state-stuck');
+    expect(screen.getByTestId('failure-card').className).toContain('border-dashed border-danger');
   });
 });
 

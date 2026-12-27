@@ -27,7 +27,7 @@ use crate::mention_call::{BaseInputs, BundleParts, CallInputs};
 use crate::mention_clients::{AgentClients, AgentLink};
 use crate::mention_hooks::LeaseBook;
 use crate::mention_inputs::{MentionReads, SystemContext, report_promise};
-use crate::mention_ledger::thread_key;
+use crate::mention_ledger::{thread_key, work_turn_key};
 use crate::mention_parts::{MentionParts, SystemInputs, no_mount};
 use crate::mention_target::{MentionTarget, TargetWake};
 use crate::mention_turn_parts::{SilentCaller, silent_turn_caller};
@@ -78,6 +78,8 @@ pub struct MakerConfig {
     pub pi: Option<crate::pi_prep::PiPrep>,
     /// omp 러너 전용 홈(o2, 정본 `ompHome`) — main.rs 가 기동 때 정한다. 없으면 omp 턴은 준비에서 안 뜬다.
     pub omp: Option<crate::omp_prep::OmpPrep>,
+    /// 에이전트별 codex 쓰기 폴더를 실제 경로로 확인하는 관문(홈·에이전트 데이터 폴더) — 기본값이면 홈을 몰라 모든 쓰기 폴더를 버린다.
+    pub writable_guard: crate::turn_preset::WritableRootGuard,
 }
 
 /// 배치마다 갱신하는 이름 표 — 이름은 바뀔 수 있어 멘션을 지을 때 꺼낸 **사본**을 쓴다.
@@ -100,9 +102,16 @@ pub struct RunnerMaker<L: AgentLink> {
     mcp_config: String,
     clients: Arc<AgentClients<L>>,
     store: Arc<SessionStore>,
+    /// 턴마다 정한 작업 폴더 — 작업 폴더 지문([`Self::mark_resolver`])이 읽는다.
+    folders: Arc<crate::workspace::TurnFolders>,
     memory: MemoryCache,
     /// 계정 축(L3c-3b). 없으면 기본 로그인 하나(`[None]`) — API 키 lane 러너는 L3c-3d 가 채운다.
     accounts: Option<Arc<crate::account_lane::AccountLaneHub>>,
+    /// codex 계정 축(C1b). codex 풀 설정이 없으면 빈 축(`[None]`)이라 codex 턴은 지금 길(`active.json` 계정)로 돈다.
+    pool_accounts: std::collections::HashMap<
+        harkroom_accounts::AccountHarness,
+        Arc<crate::account_lane::AccountLaneHub>,
+    >,
     /// API 키 연결(lane, 정본 `createProviderLane`) — lane 러너만 있다(L3c-3d2).
     provider_lane: Option<Arc<crate::provider_lane::ProviderLane>>,
     names: RwLock<Names>,
@@ -171,7 +180,9 @@ impl<L: AgentLink> RunnerMaker<L> {
         Self {
             mcp_config: cfg.mcp_config_path.to_string_lossy().into_owned(),
             store: Arc::new(SessionStore::new(cfg.state_dir.join("sessions.json"))),
+            folders: Arc::default(),
             accounts: None,
+            pool_accounts: std::collections::HashMap::new(),
             provider_lane: None,
             memory: MemoryCache::new(&cfg.state_dir),
             names: RwLock::new(Names::default()),
@@ -193,9 +204,45 @@ impl<L: AgentLink> RunnerMaker<L> {
         Arc::clone(&self.store)
     }
 
+    /// N2 — 「턴 키 → 지문을 뜰 범위」. 폴더는 그 턴의 부품을 지을 때 정한 것이고(임대는 그 뒤에 받는다), 거기에 그 스레드의 턴이
+    /// 만든 worktree 목록 파일을 더한다. 이 프로세스가 그 턴의 부품을 지은 적이 없으면 폴더가 비고, 지문은 「모름」이 된다.
+    pub fn mark_resolver(&self) -> crate::workdir_mark::Resolver {
+        let folders = Arc::clone(&self.folders);
+        let state = self.cfg.state_dir.clone();
+        let home = self.cfg.home.to_string_lossy().into_owned();
+        Box::new(move |k| crate::workdir_mark::Scope {
+            base: folders.get(k).into_iter().collect(),
+            store: Some(crate::workdir_mark::store_file(&state, k)),
+            home: home.clone(),
+        })
+    }
+
     /// 계정 축을 붙인다(기동 때 한 번, `Arc` 로 감싸기 전).
     pub fn set_accounts(&mut self, hub: crate::account_lane::AccountLaneHub) {
         self.accounts = Some(Arc::new(hub));
+    }
+
+    /// claude 밖 하네스 하나의 계정 축을 붙인다(C1b codex → H11c-2 B1 하네스별, 기동 때 한 번). 같은 하네스를 다시 주면 덮는다.
+    pub fn set_pool_accounts(
+        &mut self,
+        harness: harkroom_accounts::AccountHarness,
+        hub: crate::account_lane::AccountLaneHub,
+    ) {
+        self.pool_accounts.insert(harness, Arc::new(hub));
+    }
+
+    /// 그 하네스의 계정 축(C1b → H11c-2 B1·B2) — claude 면 claude 축, 자기 축으로 풀을 돌리는 하네스([`crate::adapter::own_pool_axis`])면
+    /// 그 하네스의 축, 그 밖(축 없는 하네스)은 `None`. 자기 축이 붙지 않았으면(lane 러너·기동 때 못 읽음) `None` — 부르는 쪽은 기본 축(`[None]`)으로 돈다.
+    pub fn hub_for(
+        &self,
+        harness: AgentHarness,
+    ) -> Option<&Arc<crate::account_lane::AccountLaneHub>> {
+        match crate::adapter::axis_of(harness) {
+            crate::adapter::AxisOf::Own(own) => self.pool_accounts.get(&own),
+            crate::adapter::AxisOf::Claude => self.accounts.as_ref(),
+            // H11c-2 B2 — 축 없는 하네스는 claude 축을 빌리지 않는다(security s146: claude 계정 표식·세션 회전).
+            crate::adapter::AxisOf::None => None,
+        }
     }
 
     /// lane 을 붙인다(기동 때 한 번, lane 러너만).
@@ -319,7 +366,11 @@ where
         let c = &self.cfg;
         let harness = harness_of(&reads.def);
         let n = self.names();
-        let key = thread_key(&target.channel_id, Some(&target.thread_root_id));
+        // P2a C — 턴 키(작업이 있으면 `채널/뿌리#작업`): 세션·작업 폴더·지시문 파일이 작업마다 나뉜다.
+        let key = work_turn_key(
+            &thread_key(&target.channel_id, Some(&target.thread_root_id)),
+            target.work_id.as_deref(),
+        );
         let anchor = Some(target.thread_root_id.clone());
         let caller = nudge_caller(silent_turn_caller(
             n.agent_ids.as_ref(),
@@ -402,6 +453,13 @@ where
         .unwrap_or_else(|e| panic!("작업 폴더를 짓지 못했다: {e}"))
         .to_string_lossy()
         .into_owned();
+        // N2 — 턴이 실제로 돌 폴더를 적어 둔다. 세션 기록이 있으면 준비(`prepare_turn`)가 그 기록의 폴더를 쓴다 — 같은 차례로 고른다.
+        self.folders.note(
+            &key,
+            self.store
+                .get(&key)
+                .map_or_else(|| PathBuf::from(&workspace), |r| r.workspace_dir.into()),
+        );
         // opencode·kilo 차례 끝 조회(정본 `probeOpencodeTurnState`) — 그 스레드 작업 폴더에서, 허용 목록 env 로 묻는다(#2147).
         watch.opencode = crate::turn_probe_make::opencode_query(
             harness,
@@ -414,6 +472,11 @@ where
         watch.workspace_dir = Some(std::path::PathBuf::from(&workspace));
         // 계정 축이 볼 모델 — 하네스에 넘기는 값과 같은 것(스레드 지정 → 정의).
         let lane_model = reads.turn_model.model.clone();
+        // H6 — 이 부품을 지은 모델·effort. 임대가 다른 값을 실었으면 문지기가 다시 짓게 한다(`MentionDeps::harness_gate`).
+        let built_model = crate::mention_deps::BuiltModel {
+            model: reads.turn_model.model.clone(),
+            effort: reads.turn_model.effort.clone(),
+        };
         let argv = owned_argv(
             &key,
             harness,
@@ -437,6 +500,9 @@ where
         // 마운트한 비밀을 꼬리·통지·기록에서 가릴 바늘 자리(정본 `secretNeedles(cause)`) — 임대는 부품을 지은 뒤 받으므로 시도
         // 준비 때 묻는다.
         let lease_cause = target.mention_id.clone();
+        // 서버가 맥락을 가르는 턴에만 싣는다. 정리 회차는 시킨 사람이 없다.
+        let read_cause = (target.context_asker.is_some() && target.bg_round.is_none())
+            .then(|| target.mention_id.clone());
         let (gate_channel, gate_anchor) = (
             target.channel_id.clone(),
             Some(target.thread_root_id.clone()),
@@ -445,8 +511,7 @@ where
         let record_dir = c.pty_record_dir.clone();
         // 칩이 보는 계정 축(정본 `liveLane.snapshot()`) — 멘션마다 지금 값.
         let lane_snapshot = self
-            .accounts
-            .as_ref()
+            .hub_for(harness)
             .map(|h| h.snapshot())
             .unwrap_or_default();
         // 이 턴에 Claude in Chrome 을 여는가(정본 `chromeTurnFor(def, deps.chromeHost)`) — 소유자가 켰고 이 머신이 열 수 있을 때만.
@@ -454,6 +519,10 @@ where
             .def
             .get("chromeEnabled")
             .and_then(serde_json::Value::as_bool);
+        // 에이전트별 codex 샌드박스 열 칸(네트워크 허용·추가 쓰기 폴더) — 칸이 없으면 기본(지금 그대로).
+        // 쓰기 폴더는 이 기기의 실제 경로로 한 번 더 확인한다(루트·홈·에이전트 데이터 폴더와 겹치면 버림).
+        let codex_sandbox = crate::turn_preset::CodexSandbox::from_def(&reads.def)
+            .confined(&c.writable_guard, &|l| eprintln!("{l}"));
         let build_parts = Box::new(move |b: BundleParts<'a, L>| {
             let perm = if system.read_only {
                 MentionPermission::Readonly
@@ -465,6 +534,7 @@ where
             base.mcp_config_path = &self.mcp_config;
             base.command_hook = system.permissions.as_ref().is_some_and(|p| p.command_hook);
             base.chrome = chrome_turn_for(chrome_enabled, Some(perm), Some(c.chrome_host));
+            base.codex_sandbox = codex_sandbox.clone();
             let mut p = MentionParts::with_parts(
                 b.io,
                 &self.store,
@@ -573,11 +643,25 @@ where
                 mcp.record_recall(keys, turn_id).map_err(|e| e.to_string())
             }));
             // 스레드 메모·계획판 읽기(정본 `readThreadNote`·`readThreadPlan`) — 이 에이전트 묶음으로만.
+            // 원인 글을 싣는다 — 서버가 시킨 사람별로 가를 때 이 턴이 누구 쪽인지 그 글에서 정한다.
+            let causes: [Option<String>; 3] = std::array::from_fn(|_| read_cause.clone());
+            let [note_cause, plan_cause, context_cause] = causes;
             p.read_note = Some(Box::new(move |root| {
-                mcp.read_thread_note(root).map_err(|e| e.to_string())
+                mcp.read_thread_note(root, note_cause.as_deref())
+                    .map_err(|e| e.to_string())
             }));
             p.read_plan = Some(Box::new(move |root| {
-                mcp.read_thread_plan(root).map_err(|e| e.to_string())
+                mcp.read_thread_plan(root, plan_cause.as_deref())
+                    .map_err(|e| e.to_string())
+            }));
+            // 서버 턴 맥락 문서(s20 TC12b) — 메모·계획판 전문의 글자를 서버에서 받는다. 실패하면 위 읽기로 로컬 조립.
+            p.read_context = Some(Box::new(move |root| {
+                mcp.read_turn_context(root, context_cause.as_deref())
+                    .map_err(|e| e.to_string())
+            }));
+            // 사람 말 층의 로컬 조립 읽기(s31 TC3) — 서버 문서에 그 층이 없을 때만 쓴다.
+            p.read_messages = Some(Box::new(move |args| {
+                mcp.read_messages(args.clone()).map_err(|e| e.to_string())
             }));
             // 승인된 스킬(정본 `syncSkills(..., { dropToolGrants: Boolean(deps.providerEnv) })`) — lane 턴은 도구를 여는
             // frontmatter 를 가진 스킬을 깔지 않는다.
@@ -595,6 +679,11 @@ where
                     .map_err(|e| e.message)
             }));
             p.drop_tool_grants = lane_on;
+            // 부른 스킬 보고(정본 `recordSkillUse`) — 이 에이전트 묶음으로.
+            let usage_rest = clients.rest();
+            p.record_skill_use = Some(Box::new(move |slugs| {
+                usage_rest.record_skill_use(slugs).map_err(|e| e.message)
+            }));
             // lane 판 경고 한 줄(정본 `deps.harkroom.progress`) — 이 에이전트 묶음으로.
             let progress_mcp = clients.mcp();
             p.post_progress = Some(Box::new(move |channel, body, anchor| {
@@ -611,17 +700,18 @@ where
             key,
             // 계정 축(L3c-3b): 스레드별 고르기 → 지운 계정 거르기. 축이 없는 러너(API 키 lane)는 기본 로그인 하나.
             // 모델은 스레드 지정 → 정의 순으로 푼 이 턴의 모델이다 — 풀 순서·풀 안 계정 판정이 그 모델의 주간 창도 본다.
-            lane: match self.accounts.as_ref() {
+            lane: match self.hub_for(harness) {
                 Some(hub) => {
                     let hub = Arc::clone(hub);
-                    // 턴 칸 답에 실려 온 풀(CR5)은 그 턴만의 강제 풀이다 — 계정 풀이 claude 것인 하네스에서만 읽는다.
+                    // 턴 칸 답에 실려 온 풀(CR5)은 그 턴만의 강제 풀이다 — 그 하네스의 계정 축으로 풀 수 있을 때만 읽는다
+                    // (claude, C2 부터 codex). 정해진 풀을 못 풀면(없는 풀·빈 계정 폴더) `lane_for_turn` 이 빈 축 → 턴 실패다 —
+                    // 기동 축·`active.json` 기본 로그인으로 넘어가지 않는다(security C1b 후속 ①).
                     let clients = Arc::clone(&self.clients);
-                    let claude_pools = crate::adapter::account_pool_harness(harness)
-                        == Some(harkroom_accounts::AccountHarness::Claude);
+                    let turn_pools = crate::adapter::turn_pool_capable(harness);
                     Box::new(move |k: &str, _a: &str| {
                         let pool = clients.rest().slot_pool(k);
                         // 풀을 턴마다 고를 수 없는 하네스에 풀이 정해져 왔다 — 기동 때 계정으로 대신 돌리지 않고 턴을 실패로 닫는다.
-                        if pool.is_some() && !claude_pools {
+                        if pool.is_some() && !turn_pools {
                             return turn_pool_unsupported();
                         }
                         hub.lane_for_turn(k, lane_model.as_deref(), pool.as_deref())
@@ -646,6 +736,7 @@ where
             build_parts,
             base: BaseInputs {
                 harness,
+                built_model: Some(built_model),
                 can_register_turn_keys: c.can_register_turn_keys,
                 state_dir: &c.state_dir,
                 mcp_config_path: &c.mcp_config_path,
@@ -670,6 +761,8 @@ where
                 agent_account_id: self.cfg.me_id.clone(),
                 channel_id: target.channel_id.clone(),
                 thread_root_id: Some(target.thread_root_id.clone()),
+                work_id: target.work_id.clone(),
+                cause_message_id: Some(target.mention_id.clone()),
                 harness: harness.as_str().to_string(),
                 mode: None,
                 // 첫 값일 뿐이다 — 계획(`TurnCommandOptions.stdin_file`)은 시도마다 지어지므로, 띄우기 직전에 그 시도의

@@ -130,6 +130,15 @@ fn build_plan<L: AgentLink + Send + Sync + 'static>(
     if harness_of(&def) != AgentHarness::ClaudeCode {
         return Err("하네스가 그 사이 바뀌었다".into());
     }
+    // H0 D2 — 정리 회차(bg)는 claude 전용이라 기본 하네스·정의 모델로 돈다(임대가 없어 서버 모델을 받지 않는다). bg 칸은
+    // 스레드가 없어 서버가 줄 하네스를 싣지 않지만, 다른 하네스의 풀이 실려 오면 claude 계정으로 대신 돌리지 않는다(H4).
+    if clients
+        .rest()
+        .slot_harness(crate::bg_executor::BG_SLOT_KEY)
+        .is_some_and(|h| h != AgentHarness::ClaudeCode)
+    {
+        return Err("정리 회차 칸에 다른 하네스의 풀이 실려 왔다".into());
+    }
     // 턴 칸 답에 풀이 실려 왔으면(CR5) 그 풀의 계정으로만 돈다 — 풀지 못하면 이 회차는 실패다.
     let claude_dir: Option<PathBuf> =
         match clients.rest().slot_pool(crate::bg_executor::BG_SLOT_KEY) {

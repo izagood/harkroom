@@ -19,6 +19,9 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
 
+/// 발급 답의 정리 회차 표지 칸(R2b).
+pub const BG_ROUND_FIELD: &str = "bgRound";
+
 pub struct LeaseState {
     pub write: PgPool,
     pub trust: Arc<TrustProxy>,
@@ -124,6 +127,80 @@ fn not_found() -> Response {
     json_err(StatusCode::NOT_FOUND, "not_found", "no such live lease")
 }
 
+/// 다른 오퍼레이터에게 다시 주기로 끝난 임대의 늘리기 답(V10b) — 오퍼레이터·러너가 이 글자로 「밀려남」을 가른다(V10c).
+pub const SUPERSEDED_CODE: &str = "lease_superseded";
+
+/// `lease_used` 답의 칸 — 앞 임대가 다른 오퍼레이터에서 살아 있다(V10c). 러너 `rest.rs` 가 같은 글자로 읽는다.
+pub const HELD_ELSEWHERE_FIELD: &str = "heldElsewhere";
+
+/// 잡은 줄 거절(C3) 답의 칸 — 거절 까닭(`other_live`·`not_held`·`no_work`). 코드는 `lease_used` 그대로다: 그 코드를 모르는 러너는
+/// 409 를 「거절 → 비밀 없이 돈다」로 읽으므로 새 코드를 쓰면 턴이 떠 버린다. 옛 러너는 이 칸을 버린다.
+pub const NO_CLAIM_FIELD: &str = "noClaim";
+
+/// 잡은 줄 거절 답의 몸(순수). 다른 기기가 그 줄을 쥐고 있으면 `heldElsewhere` 도 싣는다 — 러너는 실패 글 없이 물러나 기다리고,
+/// 그 기기가 턴을 끝내면 읽음이 서서 이 부름을 더 받지 않는다. 그 밖의 까닭은 보통의 `lease_used` 미룸 길(상한 뒤 실패 글)이다.
+pub fn no_claim_body(refused: &super::claim_basis::Refused) -> Value {
+    let mut v = json!({ "error": {
+        "code": "lease_used",
+        "message": "this device does not hold the work line for this thread; the turn does not start here",
+    } });
+    v[NO_CLAIM_FIELD] = json!(refused.reason);
+    if refused.other_live {
+        v[HELD_ELSEWHERE_FIELD] = json!(true);
+    }
+    v
+}
+
+/// 단계 기다림의 오류 코드 — 러너 `rest.rs` 가 같은 글자로 읽는다.
+pub const TIER_WAIT_CODE: &str = "credential_tier_wait";
+
+/// 단계 기다림 답의 칸 — 러너는 8분 상한 없이 길게 기다린다(`HARKROOM_TIER_WAIT_QUIET`). 러너 `rest.rs` 가 같은 글자로 읽는다.
+pub const QUIET_WAIT_FIELD: &str = "quietWait";
+
+/// 단계 기다림 답 한 번의 측정 줄 종류 — `detail.outcome`: `quiet`(칸을 실어 답함) · `capped`(칸 없이 답함 = 옛 길).
+/// `ref_id` 는 원인 글, `value` 는 기다리는 단계. (에이전트, 원인 글, 갈래)마다 1분에 한 번.
+pub const KIND_TIER_WAIT_ANSWER: &str = "lease.tier_wait";
+
+/// 스위치 글자 → 조용한 기다림인가(순수).
+pub fn parse_quiet_wait(v: &str) -> bool {
+    v == "on"
+}
+
+/// 단계 기다림 답의 몸(순수) — `quiet` 일 때만 칸을 더한다. 옛 러너는 모르는 칸을 버린다.
+pub fn tier_wait_body(t_star: i16, quiet: bool) -> Value {
+    let mut v = json!({ "error": {
+        "code": TIER_WAIT_CODE,
+        "message": format!("credential tier {t_star} is busy on this device; the turn waits"),
+    } });
+    if quiet {
+        v[QUIET_WAIT_FIELD] = json!(true);
+    }
+    v
+}
+
+/// 단계 기다림 답 한 줄(순수). `trial` 이면 시험 표지를 붙인다.
+pub fn tier_wait_event(
+    agent_id: &str,
+    cause_message_id: &str,
+    t_star: i16,
+    quiet: bool,
+    trial: bool,
+) -> super::measure::Event {
+    let mut detail = json!({ "outcome": if quiet { "quiet" } else { "capped" } });
+    if trial {
+        detail[super::switch_trial::TRIAL_MARK] = json!(true);
+    }
+    super::measure::Event {
+        kind: KIND_TIER_WAIT_ANSWER,
+        account_id: Some(agent_id.to_owned()),
+        channel_id: None,
+        thread_root_id: None,
+        ref_id: Some(cause_message_id.to_owned()),
+        value: Some(i64::from(t_star)),
+        detail: Some(detail),
+    }
+}
+
 /// `POST /agent/turn-leases`.
 pub async fn issue(
     State(st): State<Arc<LeaseState>>,
@@ -181,11 +258,57 @@ pub async fn issue(
                 ),
             )
             .await;
-            json_err(
-                StatusCode::CONFLICT,
-                "lease_used",
-                "this mention has already had a lease; a lease is issued once per mention",
-            )
+            let mut v = json!({ "error": {
+                "code": "lease_used",
+                "message": "this mention has already had a lease; a lease is issued once per mention",
+            } });
+            // V10c — 다른 기기가 지금 이 부름의 턴을 돌리고 있다. 러너는 실패 글 없이 물러나 기다린다(옛 러너는 이 칸을 모른다).
+            if lease::held_elsewhere(&st.write, &agent_id, &operator_id, &cause).await {
+                v[HELD_ELSEWHERE_FIELD] = json!(true);
+                lease::note_handover(&agent_id, None, &cause, "held", None);
+            }
+            let mut r = ok_json(&v);
+            *r.status_mut() = StatusCode::CONFLICT;
+            r
+        }
+        // X4a·security C2 — 단계 기다림: 임대 없음 → 러너는 턴을 시작하지 않고 미뤘다 다시 묻는다(`lease_used` 와 같은 미룸).
+        // `HARKROOM_TIER_WAIT_QUIET=on`(시험 범위는 이 에이전트)이면 `quietWait` 를 실어 러너가 8분 실패 글 없이 길게 기다리게 한다.
+        Issue::TierWait { t_star } => {
+            let sw =
+                super::switches::read_traced(&super::switches::TIER_WAIT_QUIET, Some(&agent_id));
+            let quiet = parse_quiet_wait(sw.value);
+            if super::measure::due(
+                format!("lease.tier_wait:{quiet}:{agent_id}:{cause}"),
+                super::measure::V10_NOTE_EVERY,
+            ) {
+                super::measure::record(tier_wait_event(&agent_id, &cause, t_star, quiet, sw.trial));
+            }
+            let mut r = ok_json(&tier_wait_body(t_star, quiet));
+            *r.status_mut() = StatusCode::CONFLICT;
+            r
+        }
+        // C3 — 잡은 줄 문지기의 거절: 임대 없음. 러너가 아는 `lease_used` 미룸으로 답한다(턴은 시작되지 않는다).
+        Issue::NoClaim {
+            channel_id,
+            thread_root_id,
+            refused,
+        } => {
+            if super::measure::due(
+                format!("lease.claim_basis.refused:{agent_id}:{cause}"),
+                super::measure::V10_NOTE_EVERY,
+            ) {
+                super::measure::record(super::claim_basis::refused_event(
+                    &agent_id,
+                    &operator_id,
+                    &channel_id,
+                    &thread_root_id,
+                    &cause,
+                    &refused,
+                ));
+            }
+            let mut r = ok_json(&no_claim_body(&refused));
+            *r.status_mut() = StatusCode::CONFLICT;
+            r
         }
         Issue::NotInvoked => json_err(
             StatusCode::FORBIDDEN,
@@ -193,6 +316,16 @@ pub async fn issue(
             "this agent was not recently invoked by that message",
         ),
         Issue::Ok(i) => {
+            // V10d 측정 — 다른 기기에게 넘겨 준 임대.
+            if let Some(r) = i.reissue.as_ref().filter(|r| r.via == "device_handover") {
+                lease::note_handover(
+                    &agent_id,
+                    Some((&i.channel_id, &i.thread_root_id)),
+                    &cause,
+                    "handed",
+                    Some(r.since_last_beat_sec),
+                );
+            }
             // 발급 줄 — 토큰·해시 없음.
             let entry = match &i.reissue {
                 Some(r) => audit(
@@ -224,6 +357,18 @@ pub async fn issue(
                 cause_message_id: cause.clone(),
                 work: passed_work,
             });
+            // C1 — 잡은 줄 그림자. 임대는 이미 나갔다 — 요청 밖에서 읽고 기록만 한다(꺼져 있으면 아무것도 안 한다).
+            super::claim_basis::turn_issued(
+                &st.write,
+                super::claim_basis::Turn {
+                    lease_id: i.lease_id.clone(),
+                    agent_id: agent_id.clone(),
+                    operator_id: operator_id.clone(),
+                    channel_id: i.channel_id.clone(),
+                    thread_root_id: i.thread_root_id.clone(),
+                    reissue: i.reissue.is_some(),
+                },
+            );
             // KB2 — 뿌리 나무의 턴 수 판정 그림자. 기록만 한다(꺼져 있으면 아무것도 안 한다) — 임대·답은 그대로다.
             super::root_budget::turn_started(super::root_budget::Turn {
                 lease_id: &i.lease_id,
@@ -233,35 +378,91 @@ pub async fn issue(
                 cause_message_id: &cause,
                 reissue: i.reissue.is_some(),
             });
-            // R2b — 넘김이 `on` 이면 이 임대에 턴이 쓸 풀·로컬 자격 줄을 적고, 넘긴 줄이면 스레드에 한 줄 남긴다(요청 밖).
-            super::cred_failover::turn_started(super::cred_failover::Turn {
+            // TC0b — 이 턴이 돌 하네스를 임대마다 한 줄(측정만). 러너가 실은 칸이 없거나 틀리면 줄이 없다 — 발급·답은 그대로다.
+            super::measure::turn_harness(
+                &agent_id,
+                &i.lease_id,
+                &i.channel_id,
+                &i.thread_root_id,
+                v.as_ref().and_then(|v| v.get("harness")),
+                i.reissue.is_some(),
+            );
+            // X3a — 발급 tx 가 고른 자격: 빈 칸이면 그 길을 세고, 단계·선호가 바뀌었으면 스레드에 한 줄 남긴다(요청 밖).
+            let turn = super::lease_pick::Turn {
                 lease_id: &i.lease_id,
                 agent_id: &agent_id,
                 operator_id: &operator_id,
                 channel_id: &i.channel_id,
                 thread_root_id: &i.thread_root_id,
-            });
+            };
+            // X5b — 하네스 집합 고르기가 고른 하네스(`on` ∧ 권한일 때만). 러너(X5c)가 이 하네스로 명령을 짓는다.
+            let harness = super::lease_pick::lease_harness(i.pick.as_deref()).map(str::to_owned);
+            match i.pick.clone() {
+                Some(p) => super::lease_pick::after_commit(&turn, *p),
+                None => super::lease_pick::lease_pick_off(&agent_id, &i.lease_id),
+            }
             let mut lease = json!({
                 "id": i.lease_id, "token": i.token, "channelId": i.channel_id,
                 "threadRootId": i.thread_root_id, "expiresAt": i.expires_at,
             });
             // FX1a — 목적 루프가 이 임대의 턴 끝을 맡으면(루프 `on` + 이 임대의 러너 표지) 알린다 — 러너가 담당 쪽 대리 실패를
             // 건너뛴다. 아니면 칸을 싣지 않는다(답 모양 그대로).
+            if let Some(h) = harness {
+                lease["harness"] = json!(h);
+            }
+            // H3(H0 D5) — 그 턴 하네스에 맞는 모델·effort. 없거나 읽기 실패면 칸을 싣지 않는다(답 모양 그대로).
+            // 러너가 이 값으로 짓는 것은 H6 몫이다.
+            if let Some(m) = super::lease_model::for_lease(&st.write, &i.lease_id).await {
+                if let Some(model) = m.model {
+                    lease["model"] = json!(model);
+                }
+                if let Some(effort) = m.effort {
+                    lease["effort"] = json!(effort);
+                }
+            }
             if recorded && super::objective_loop::covers(super::objective_loop::switch(), &caps) {
                 lease[super::objective_loop::LEASE_FIELD] = json!(true);
+            }
+            // R2b — 정리 회차 임대면(판정은 `bg_round_lease`, 임대 행 하나로만) 표지를 싣는다. 러너가 오퍼레이터에 옮기고,
+            // 오퍼레이터는 서버를 거치지 않는 도구(git 자격 등)까지 먼저 거절한다. 보통 임대는 칸을 싣지 않는다(답 모양 그대로).
+            // 판정을 못 읽으면 표지를 싣는다 — 오퍼레이터 쪽 자격 도구만 닫히고 턴은 그대로 돈다(닫는 쪽).
+            let bg_round = match super::lease_read::is_bg_round(&st.write, &i.lease_id).await {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!(
+                        "[turnLease] bg_round_lease 판정 실패 lease={} — 회차 표지를 싣는다: {e}",
+                        i.lease_id
+                    );
+                    true
+                }
+            };
+            if bg_round {
+                lease[BG_ROUND_FIELD] = json!(true);
+            }
+            // N2 — 스위치가 `mark`·`on` 일 때만 러너에게 작업 폴더 지문을 바란다고 알린다. 꺼져 있으면 칸이 없고 러너는 뜨지 않는다.
+            if super::workdir_note::marks_for(&agent_id) {
+                lease[super::workdir_note::LEASE_FIELD] = json!(true);
             }
             no_store(ok_json(&json!({ "lease": lease })))
         }
     }
 }
 
-/// `/end`·`/renew` 공통 — 거르기와 (lease id, token).
+/// `/end`·`/renew` 공통 — 거르기와 (lease id, token, 작업 폴더가 달라졌는가). 셋째 칸(N2)은 끝내기만 읽는다 — 없거나 참·거짓이
+/// 아니면 `None`(모름)이고 거절하지 않는다(옛 오퍼레이터는 싣지 않는다).
 #[allow(clippy::result_large_err)] // 거절이 곧 axum 응답이다(CI clippy).
-async fn lease_and_token(id: &str, req: Request) -> Result<(String, String), Response> {
+async fn lease_and_token(
+    id: &str,
+    req: Request,
+) -> Result<(String, String, Option<bool>), Response> {
     let (parts, body) = req.into_parts();
     let (_, v) = read_body(&parts.headers, body).await?;
     match (is_uuid(id), v.as_ref().and_then(parse_token)) {
-        (true, Some(t)) => Ok((id.to_string(), t)),
+        (true, Some(t)) => Ok((
+            id.to_string(),
+            t,
+            v.as_ref().and_then(super::workdir_note::parse),
+        )),
         _ => Err(bad_request("leaseId and token are required")),
     }
 }
@@ -277,14 +478,20 @@ pub async fn end(
         Ok(w) => w,
         Err(r) => return r,
     };
-    let (id, token) = match lease_and_token(&id, req).await {
+    let (id, token, workdir) = match lease_and_token(&id, req).await {
         Ok(x) => x,
         Err(r) => return r,
     };
     match lease::end(&st.write, &id, &token, &agent_id).await {
         Ok(true) => {
+            // N2 — 작업 폴더가 달라졌는가를 적어 둔다(토큰이 맞아 끝난 임대만). 아래 판정과 목적 루프가 읽고 지운다.
+            if let Some(changed) = workdir {
+                super::workdir_note::put(&id, changed);
+            }
             // 턴 끝 판정(그림자) — 요청 밖에서 기록만 한다. 응답은 그대로다.
             super::turn_end_judge::turn_ended(&id, &agent_id);
+            // X4b — 풀린 자격 줄을 가진 기기에 반납 알림(단계 `on` 일 때만, 요청 밖).
+            super::release_nudge::lease_ended(&id);
             StatusCode::NO_CONTENT.into_response()
         }
         Ok(false) => not_found(),
@@ -303,13 +510,26 @@ pub async fn renew(
         Ok(w) => w,
         Err(r) => return r,
     };
-    let (id, token) = match lease_and_token(&id, req).await {
+    let (id, token, _) = match lease_and_token(&id, req).await {
         Ok(x) => x,
         Err(r) => return r,
     };
     match lease::renew(&st.write, &id, &token, &agent_id, &operator_id).await {
         Ok(Some(at)) => no_store(ok_json(&json!({ "expiresAt": at }))),
-        Ok(None) => no_store(not_found()),
+        Ok(None) => {
+            // V10b — 다른 오퍼레이터에게 넘어가 끝난 임대면 코드로 알린다(상태는 그대로 404). 확인이 실패하면 예전 답이다.
+            match lease::superseded(&st.write, &id, &token, &agent_id, &operator_id).await {
+                Ok(true) => {
+                    lease::note_handover(&agent_id, None, &id, "told", None);
+                    no_store(json_err(
+                        StatusCode::NOT_FOUND,
+                        SUPERSEDED_CODE,
+                        "this lease was reissued to another operator",
+                    ))
+                }
+                _ => no_store(not_found()),
+            }
+        }
         Err(e) => internal(e),
     }
 }
@@ -344,7 +564,69 @@ pub fn routes(
 
 #[cfg(test)]
 mod tests {
+    /// 조용한 기다림 칸은 스위치가 `on` 일 때만 실린다 — 꺼져 있으면 답은 옛 모양 그대로다.
+    #[test]
+    fn tier_wait_body_carries_the_quiet_field_only_when_on() {
+        assert!(!super::parse_quiet_wait("off") && super::parse_quiet_wait("on"));
+        assert_eq!(super::super::switches::TIER_WAIT_QUIET.default, "off");
+        let off = super::tier_wait_body(2, false);
+        assert_eq!(off["error"]["code"], super::TIER_WAIT_CODE);
+        assert!(off.get(super::QUIET_WAIT_FIELD).is_none());
+        assert_eq!(
+            off["error"]["message"],
+            "credential tier 2 is busy on this device; the turn waits"
+        );
+        let on = super::tier_wait_body(2, true);
+        assert_eq!(on[super::QUIET_WAIT_FIELD], serde_json::json!(true));
+        assert_eq!(on["error"], off["error"]);
+    }
+
+    #[test]
+    fn tier_wait_event_marks_branch_and_trial() {
+        let e = super::tier_wait_event("a", "m", 3, true, true);
+        assert_eq!((e.kind, e.value), ("lease.tier_wait", Some(3)));
+        assert_eq!(e.ref_id.as_deref(), Some("m"));
+        let d = e.detail.unwrap();
+        assert_eq!(d["outcome"], "quiet");
+        assert_eq!(
+            d[super::super::switch_trial::TRIAL_MARK],
+            serde_json::json!(true)
+        );
+        let d = super::tier_wait_event("a", "m", 3, false, false)
+            .detail
+            .unwrap();
+        assert_eq!(d["outcome"], "capped");
+        assert!(d.get(super::super::switch_trial::TRIAL_MARK).is_none());
+    }
+
     use super::*;
+
+    /// C3 — 잡은 줄 거절은 러너가 아는 `lease_used` 로 나간다. 다른 기기가 쥔 경우에만 「물러나 기다림」 칸이 붙는다.
+    #[test]
+    fn no_claim_answers_as_lease_used_and_marks_held_elsewhere_only_for_other_live() {
+        use crate::core::claim_basis::Refused;
+        let other = Refused {
+            reason: "other_live",
+            other_live: true,
+            pool: None,
+            trial: false,
+        };
+        let v = no_claim_body(&other);
+        assert_eq!(v["error"]["code"], "lease_used");
+        assert_eq!(v[NO_CLAIM_FIELD], "other_live");
+        assert_eq!(v[HELD_ELSEWHERE_FIELD], true);
+        for reason in ["not_held", "no_work"] {
+            let v = no_claim_body(&Refused {
+                reason,
+                other_live: false,
+                pool: Some(true),
+                trial: false,
+            });
+            assert_eq!(v["error"]["code"], "lease_used");
+            assert_eq!(v[NO_CLAIM_FIELD], reason);
+            assert!(v.get(HELD_ELSEWHERE_FIELD).is_none());
+        }
+    }
 
     const U: &str = "0b9e8f2a-1c3d-4e5f-8a9b-0c1d2e3f4a5b";
 

@@ -13,6 +13,9 @@
 //!   모르면 죽지 않는다([`Summary::held_untimed`] 로 센다).
 //! - 미처분([`Disposition::Undisposed`]) — 위 어느 것도 없다. 꼴은 [`Shape`].
 //!
+//! 닫힌 계획(EC8 — 문서의 `closed` 칸이 객체, [`plan_closed`])은 끝나지 않은 단계가 모두 닫힘([`Disposition::Closed`])이다 —
+//! 사람이 「끝」이라 한 일의 남은 단계를 관리자에게 다시 묻지 않는다. 위 어느 줄보다 앞이다(끝 다음).
+//!
 //! 근거로 **안 치는 것**: 단계가 안 적힌 위임 · 관리자의 턴과 예약 · `waiting` 선언 · 단계에 안 단 카드 · 그 담당의 다른 단계에
 //! 걸린 신호.
 //! 사람이 맡은 단계는 열린 카드가 달려 있어야 기다림이다(없으면 미처분 — 관리자가 카드를 세우거나 보류한다).
@@ -65,6 +68,13 @@ pub enum Disposition {
         untimed: bool,
     },
     Undisposed(Shape),
+    /// 계획이 닫혔다(EC8) — 끝나지 않은 단계도 처분 대상에서 빠진다.
+    Closed,
+}
+
+/// 계획이 닫혔나(EC8) — 문서의 `closed` 칸이 객체다(`{ sourceMessageId, by, closedBy, at }`). 다시 열면 칸이 없다.
+pub fn plan_closed(doc: &Value) -> bool {
+    doc.get("closed").is_some_and(Value::is_object)
 }
 
 /// 한 스레드의 살아 있는 사실 — 계정·카드 id 는 소문자.
@@ -186,6 +196,9 @@ fn dispose_step(doc: &Value, step: &Value, manager: Option<&str>, f: &Facts) -> 
     if state == "done" {
         return Disposition::Done;
     }
+    if plan_closed(doc) {
+        return Disposition::Closed;
+    }
     let id = step["id"].as_str().unwrap_or("");
     let who = step_assignee(doc, step);
     // 움직임.
@@ -273,6 +286,8 @@ pub struct Summary {
     pub held: usize,
     /// `held` 가운데 다시 볼 시각도 적은 때도 없는 것.
     pub held_untimed: usize,
+    /// 닫힌 계획(EC8)의 끝나지 않은 단계 수.
+    pub closed: usize,
     /// 미처분 단계 — (단계 id, 꼴), 문서 순서, `cap` 개까지.
     pub undisposed: Vec<(String, Shape)>,
     /// 미처분 전체 수(`cap` 과 무관).
@@ -296,6 +311,7 @@ pub fn summarize(all: &[(String, Disposition)], cap: usize) -> Summary {
     for (id, d) in all {
         match d {
             Disposition::Done => {}
+            Disposition::Closed => out.closed += 1,
             Disposition::Moving => out.moving += 1,
             Disposition::Waiting => out.waiting += 1,
             Disposition::Held { untimed } => {
@@ -358,6 +374,33 @@ mod tests {
             .find(|(i, _)| i == id)
             .map(|(_, d)| d)
             .unwrap()
+    }
+
+    #[test]
+    fn closed_plan_takes_open_steps_out_of_disposal() {
+        let f = facts();
+        let mut d = doc(json!([
+            { "id": "s1", "title": "a", "state": "pending", "assigneeId": BOT },
+            { "id": "s2", "title": "b", "state": "active", "assigneeId": BOT },
+            { "id": "s3", "title": "c", "state": "done", "assigneeId": BOT },
+            { "id": "s4", "title": "d", "state": "pending" }
+        ]));
+        assert_eq!(of(&d, &f, "s1"), Disposition::Undisposed(Shape::Startable));
+        assert!(!plan_closed(&d));
+        d["closed"] = json!({ "sourceMessageId": CARD, "by": HUMAN, "closedBy": MGR, "at": "2026-12-08T04:00:00.000Z" });
+        assert!(plan_closed(&d));
+        assert_eq!(of(&d, &f, "s1"), Disposition::Closed);
+        assert_eq!(of(&d, &f, "s2"), Disposition::Closed);
+        assert_eq!(of(&d, &f, "s3"), Disposition::Done);
+        assert_eq!(of(&d, &f, "s4"), Disposition::Closed);
+        assert!(details(&d, &f).is_empty());
+        let sum = summarize(&dispose(&d, &f), 10);
+        assert_eq!((sum.closed, sum.undisposed_total), (3, 0));
+        assert_eq!(recall(&d, &f, sum.undisposed_total, false), Recall::Nothing);
+        // 닫힘 칸이 객체가 아니면 닫힌 것이 아니다.
+        d["closed"] = Value::Null;
+        assert!(!plan_closed(&d));
+        assert_eq!(of(&d, &f, "s4"), Disposition::Undisposed(Shape::NoAssignee));
     }
 
     #[test]

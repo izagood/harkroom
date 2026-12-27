@@ -19,13 +19,32 @@
    "claudePoolRemove",
    "claudeAccountMove",
    "claudeAccountOpenTerminal",
-   "codexAccountsList",
-   "codexAccountLoginStart",
    "codexAccountLoginCancel",
-   "codexAccountRemove",
-   "codexAccountActivate",
    "claudeAccountsProviderUsage",
    "codexAccountsProviderUsage",
+   "codexPoolsList",
+   "codexPoolsConfigure",
+   "codexPoolLoginStart",
+   "codexPoolMove",
+   "codexPoolAccountRemove",
+   "codexPoolRemove",
+   "harnessPoolsList",
+   "harnessPoolsConfigure",
+   "harnessPoolLoginStart",
+   "harnessPoolLoginCancel",
+   "harnessPoolMove",
+   "harnessPoolAccountRemove",
+   "harnessPoolRemove",
+   "accountsHarnesses",
+   "accountsList",
+   "accountsConfigure",
+   "accountsLoginStart",
+   "accountsLoginSubmit",
+   "accountsLoginCancel",
+   "accountsMove",
+   "accountsRemove",
+   "accountsPoolRemove",
+   "accountsUsage",
    "operatorAgentsList",
    "operatorAgentSet",
    "operatorAgentRemove",
@@ -51,7 +70,9 @@
    "terminalInput",
    "terminalResize",
    "serverLinkGet",
-   "serverLinkRetryNow"
+   "serverLinkRetryNow",
+   "relayResync",
+   "operatorShutdown"
   ],
   "eventNames": [
    "runnerExit",
@@ -59,7 +80,8 @@
    "codexLoginOutput",
    "terminalOutput",
    "terminalEnded",
-   "serverLinkState"
+   "serverLinkState",
+   "localAccess"
   ],
   "daemonErrorCodes": [
    "line-too-long",
@@ -109,6 +131,9 @@
    "wrong_channel",
    "credential_blocked",
    "key_cap",
+   "sandbox_missing",
+   "relay_unavailable",
+   "device_key_owner_only",
    "unknown"
   ]
  },
@@ -246,6 +271,11 @@
    {
     "type": "secret.leaseEnded",
     "cause": "00000000-aaaa-4bbb-8ccc-000000000001"
+   },
+   {
+    "type": "secret.leaseEnded",
+    "cause": "00000000-aaaa-4bbb-8ccc-000000000001",
+    "workdirChanged": true
    },
    {
     "type": "secret.leaseHeartbeat",
@@ -526,6 +556,12 @@
     "message": "busy"
    },
    {
+    "type": "session.cancel.ack",
+    "runnerId": "r-00000000-0000-4000-8000-000000000002",
+    "sessionId": "ses-1",
+    "reached": true
+   },
+   {
     "type": "attention.required",
     "runnerId": "r-00000000-0000-4000-8000-000000000002",
     "sessionId": "ses-1",
@@ -730,6 +766,10 @@
     "requestId": "q6",
     "works": [],
     "error": "work_pull_disabled"
+   },
+   {
+    "type": "work.nudge",
+    "agentId": "00000000-aaaa-4bbb-8ccc-000000000001"
    }
   ]
  },
@@ -824,6 +864,14 @@
      "lastUpMs": 1699999000000,
      "attempts": 3,
      "nextRetryAtMs": 1700000030000
+    }
+   },
+   {
+    "type": "event",
+    "event": "localAccess",
+    "payload": {
+     "baseUrl": "https://one.example.com",
+     "up": true
     }
    }
   ]

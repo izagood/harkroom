@@ -197,7 +197,7 @@ pub async fn upload(
 ) -> Response {
     let (mut parts, body) = req.into_parts();
     // TS `LIMITED_ROUTES` onRequest 훅 — 인증·본문·TS 로 넘기기보다 먼저 센다.
-    let ip = crate::trust_proxy::request_ip(&parts, &st.trust).unwrap_or_default();
+    let ip = crate::trust_proxy::rate_key(&parts, &st.trust);
     let verdict = st
         .limiter
         .hit(&format!("upload:{ip}"), crate::rate_limit::UPLOAD);

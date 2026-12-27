@@ -4,6 +4,7 @@ import {
   PERMISSION_CARD_OPTION,
   readAskBundleMeta,
   readAskMeta,
+  readLoopStall,
   type MessageRow,
 } from '@harkroom/shared';
 import {
@@ -17,6 +18,13 @@ import {
   type A2uiPressValues,
 } from '@harkroom/shared/a2ui';
 import { getController } from '../state/controller';
+import { askHoldable } from '../lib/askHold';
+import { HoldLine } from './HoldLine';
+import { LoopStallGoal, LoopStallWhy } from './LoopStallNote';
+import { stallChoiceText } from '../lib/stallChoice';
+import type { Translate } from '../i18n';
+import { optionLimits, standingLabel } from '../lib/mandateLabels';
+import { isMergeCard, mergeExpiryText, mergeOptionText, mergeReasonText } from '../lib/mergeCardText';
 import { myPressOf } from '../lib/cardPressLine';
 import { isSendEnter } from '../lib/enterSend';
 import { useActiveStore } from '../state/communities';
@@ -55,6 +63,7 @@ import {
   type A2uiDataCtx,
   type DataModel,
 } from './A2uiV10';
+import { useWindowView, type WindowView } from '../state/windowView';
 
 /**
  * 카드 B(R5, 플래그 `cardUiB` 뒤) — 한 틀(`CardFrame`) 안에 A2UI 트리를 층(tier)으로 그린다.
@@ -82,13 +91,18 @@ export interface PressDeps {
   getMergeAccounts(agentId: string): Promise<{ report?: { logins?: string[] | null } | null }>;
 }
 
-export function defaultPressDeps(): PressDeps {
+/**
+ * `view` 는 카드가 놓인 창이다. 「원래 카드 열기」(open_bundle_source)는 **누른 창만** 움직인다 —
+ * 예전에는 메인 `controller.openMessage` 를 불러 새 창에서 눌러도 메인이 그 글로 옮겨 갔다(2026-12-09 소유자 신고).
+ * 없으면 메인이다(지금까지와 같다).
+ */
+export function defaultPressDeps(view?: Pick<WindowView, 'openMessage'>): PressDeps {
   const c = getController();
   return {
     uiAction: (id, body) => c.api.uiAction(id, body),
     answerAsk: (id, opt, ch) => c.answerAsk(id, opt, ch),
     answerAskText: (id, text, ch) => c.answerAskText(id, text, ch),
-    openMessage: (id) => c.openMessage(id),
+    openMessage: (id) => (view ? view.openMessage(id) : c.openMessage(id)),
     // 계획판 「시작」은 계획판이 스스로 미리보기·확인을 거친다 — 카드는 그 길(`startPlanAsk`)만 연다.
     planStart: async (m) => { c.startPlanAsk(m.threadRootId ?? m.id, String(m.meta.planStepId ?? '')); },
     grantFromMergeDenial: (a, d) => c.grantFromMergeDenial(a, d),
@@ -137,14 +151,13 @@ function permissionOptionFor(grant: 'approve' | 'decline' | 'reapprove', meta: R
  * 결정 버튼의 이름 — [승인]은 실제로 답할 선택지 이름을 쓴다(옛 줄 카드 `MandateLineBody` 와 같은 키).
  * 같은 「승인」이 위임장 줄(7일)과 이번 한 번으로 갈리던 것을 화면에서 드러낸다.
  */
-export function grantLabelKey(grant: A2uiGrantKind, meta: Record<string, unknown>): string {
+export function grantLabel(grant: A2uiGrantKind, meta: Record<string, unknown>, t: Translate): string {
   // [다시 승인]도 같은 standing 선택지를 답한다 — 서버는 만료 카드에만 싣고 [승인]과 한 카드에 같이 오지 않는다(card_ui.rs).
   if (grant === 'approve' || grant === 'reapprove') {
     const opt = permissionOptionFor(grant, meta);
-    if (opt === PERMISSION_CARD_OPTION.approveMandate) return 'mandateCard.approveMandate';
-    if (opt === PERMISSION_CARD_OPTION.approveNewMandate) return 'mandateCard.approveNew';
+    if (opt === PERMISSION_CARD_OPTION.approveMandate || opt === PERMISSION_CARD_OPTION.approveNewMandate) return standingLabel(opt, optionLimits(meta, opt), false, t);
   }
-  return `cardUi.grant.${grant}`;
+  return t(`cardUi.grant.${grant}`);
 }
 
 /**
@@ -661,6 +674,12 @@ function triggerLabel(node: A2uiComponent, fallback: string): string {
 function CardText({ node }: { node: A2uiComponent }) {
   const data = useContext(A2uiData);
   const locale = useLocale();
+  const t = useT();
+  const card = useContext(CardCtx);
+  // 머지 카드의 이유 글(서버 층) — 서버가 쓴 틀만 앱 언어로 바꾼다. 에이전트 그림의 글은 건드리지 않는다.
+  if (typeof node.text === 'string' && card?.origin === 'server_grant' && isMergeCard(card.message.meta)) {
+    return <A2uiText node={{ ...node, text: mergeReasonText(node.text, card.message.meta, t) }} />;
+  }
   if (typeof node.text === 'string' || node.text === undefined) return <A2uiText node={node} />;
   return <A2uiText node={{ ...node, text: resolveText(data, node.text, locale) ?? '' }} />;
 }
@@ -682,6 +701,7 @@ function PressButton({ node }: { node: A2uiComponent }) {
  */
 function LinkButton({ node }: { node: A2uiComponent }) {
   const t = useT();
+  const view = useWindowView();
   const ctx = useCard();
   const h = linkButtonHref(node);
   const label = String(node.label ?? '');
@@ -689,7 +709,7 @@ function LinkButton({ node }: { node: A2uiComponent }) {
   return (
     <div data-a2ui="LinkButton">
       <button type="button" data-testid="card-link-button" className={btnClass(ctx.origin)}
-        onClick={() => { void openA2uiLink(h, (href) => t('chat.openLinkFailed', { href })); }}>
+        onClick={() => { void openA2uiLink(h, (href) => t('chat.openLinkFailed', { href }), view); }}>
         {label} <span aria-hidden="true">↗</span>
       </button>
       {h.kind === 'https' && (
@@ -727,6 +747,24 @@ function ServerButton({ node }: { node: A2uiComponent }) {
   );
 }
 
+/**
+ * ② 선택 카드의 선택지 이름·설명 — meta 의 선택지 수가 트리와 같을 때만 위치로 잇는다(어긋나면 서버 트리 그대로 그린다).
+ * 멈춤 카드는 `stall` 이 주는 앱 문구가 먼저다. 이름이 `null` 이면 트리의 이름을 쓴다.
+ */
+export function choiceTexts(
+  meta: Record<string, unknown>,
+  count: number,
+  stall: (id: string) => { label: string; hint: string | null } | null,
+): { label: string | null; hint: string | null }[] | null {
+  const ask = readAskMeta(meta);
+  if (!ask || ask.options.length !== count) return null;
+  const out = ask.options.map((o) => {
+    const s = stall(o.id);
+    return { label: s?.label ?? null, hint: s?.hint ?? (typeof o.hint === 'string' && o.hint.trim() ? o.hint : null) };
+  });
+  return out.some((x) => x.label !== null || x.hint !== null) ? out : null;
+}
+
 function CardChoice({ node }: { node: A2uiComponent }) {
   const t = useT();
   if (useContext(InModalTrigger)) return <A2uiModalOpenLabel label={triggerLabel(node, t('message.a2ui.modal.open'))} />;
@@ -749,6 +787,9 @@ function PressChoice({ node }: { node: A2uiComponent }) {
   if (ctx.folded || ctx.settled) return null;
   // 서버 층은 meta 의 답, 아니면 방금 누른 것이 고름(designer Q4-b).
   const on = ctx.answeredIndex ?? picked;
+  // 선택지 설명 — 서버 트리의 선택지는 이름과 위치뿐이라, ② 선택 카드는 같은 글 meta 의 같은 위치 선택지에서 읽는다(Q0 ②).
+  // 하나를 고르면 바로 보내지므로 누르기 전에 보여야 한다. 멈춤 카드는 이름·설명 모두 선택지 id 로 앱 사전에서 찾는다(옛 AskCard 와 같다).
+  const texts = ctx.origin === 'server_choice' ? choiceTexts(ctx.message.meta, node.options?.length ?? 0, (id) => stallChoiceText(ctx.message.meta, id, t)) : null;
   // 선택지 A안(#1·#2) — 테두리 하나로 묶은 목록, 줄 사이 1px 선, 왼쪽 정렬, 줄 높이 36, 그린 원 18.
   return (
     <div data-a2ui="ChoicePicker">
@@ -768,7 +809,10 @@ function PressChoice({ node }: { node: A2uiComponent }) {
                     className={`grid size-[18px] shrink-0 place-items-center rounded-full border-[1.5px] ${sel ? 'border-accent' : 'border-fg-subtle'} ${muted ? 'opacity-50' : ''}`}>
                     {sel && <span className="size-2 rounded-full bg-accent" />}
                   </span>}
-              <span className="min-w-0 break-words">{o.label}</span>
+              <span className="min-w-0 break-words">
+                {texts?.[i]?.label ?? o.label}
+                {texts?.[i]?.hint && <span data-testid="card-choice-option-hint" className="ml-2 text-meta font-normal text-fg-muted">{texts[i]!.hint}</span>}
+              </span>
             </button>
           );
         })}
@@ -836,6 +880,8 @@ type ScopeField = (typeof SCOPE_FIELDS)[number];
 
 export function ScopeList({ node }: { node: A2uiComponent }) {
   const t = useT();
+  const locale = useLocale();
+  const merge = isMergeCard(useContext(CardCtx)?.message.meta);
   const rows = Array.isArray(node.rows) ? (node.rows as unknown[]) : [];
   return (
     <dl data-a2ui="ScopeList" data-testid="card-scope" className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-meta">
@@ -843,10 +889,11 @@ export function ScopeList({ node }: { node: A2uiComponent }) {
         const row = r as { field?: unknown; value?: unknown };
         const field = typeof row.field === 'string' && (SCOPE_FIELDS as readonly string[]).includes(row.field) ? (row.field as ScopeField) : null;
         if (!field) return null;
+        const value = String(row.value ?? '');
         return (
           <div key={i} className="contents">
             <dt className="text-fg-subtle">{t(`cardUi.scope.${field}`)}</dt>
-            <dd className="break-all font-mono text-fg">{String(row.value ?? '')}</dd>
+            <dd className="break-all font-mono text-fg">{merge && field === 'expires' ? mergeExpiryText(value, locale) : value}</dd>
           </div>
         );
       })}
@@ -877,7 +924,7 @@ export function GrantButton({ node }: { node: A2uiComponent }) {
         className={`${btnClass(ctx.origin, !primary)}${chosen ? ' disabled:opacity-100' : ''}`}
         onClick={() => press(node)}>
         {chosen && <span aria-hidden="true" className="mr-1 text-success">✓</span>}
-        {t(grantLabelKey(node.grant, ctx.message.meta) as Parameters<typeof t>[0])}
+        {grantLabel(node.grant, ctx.message.meta, t)}
         {/* n5: ✓ 는 그림뿐이라 화면 읽기에는 「고름」을 글로 붙인다. */}
         {chosen && <span data-testid="card-grant-chosen-sr" className="sr-only"> ({t('cardUi.grantChosen')})</span>}
       </button>
@@ -941,13 +988,17 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   const mandateDown = mandateDownFor !== null && mandateDownFor === message.meta;
   // 글로 답해 닫힌(`replied`) ② 카드를 「그래도 고르기」로 다시 펼쳤다 — 옛 AskCard 의 `pickAnyway` 와 같다(소유자 지적 2026-12-02).
   const [pickAnyway, setPickAnyway] = useState(false);
+  // 보류를 보내는 동안 선택지·보내기도 같이 막는다(시안 v1 ②).
+  const [holding, setHolding] = useState(false);
+  const meIsHuman = useActiveStore((s) => s.me?.kind === 'human');
   // ① 그림 — 같은 스레드의 내 누름 줄(선택지 A안 #5). 문자열로 골라 다른 글이 올 때마다 다시 그리지 않는다.
   const pressKey = useActiveStore((s) => {
     if (origin !== 'agent') return null;
     const p = myPressOf(s.messages[message.channelId], message, s.me?.id);
     return p ? `${p.at}\u0000${p.label}` : null;
   });
-  const usedDeps = useMemo(() => deps ?? defaultPressDeps(), [deps]);
+  const view = useWindowView();
+  const usedDeps = useMemo(() => deps ?? defaultPressDeps(view), [deps, view]);
   // v10 데이터 모델 — 이 보는 사람의 그림 안에만 산다. 처음 값은 셋째 메시지 updateDataModel.
   const [data, setData] = useState<DataModel>(() => (origin === 'agent' ? initialDataModel(ui) : {}));
   const dataCtx = useMemo<A2uiDataCtx | null>(
@@ -972,9 +1023,9 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   const ask = origin === 'agent' ? null : readAskMeta(message.meta);
   const answered = ask?.answeredWith != null;
   const closed = ask?.closedAt != null;
-  // 다시 열 수 있는 것은 **글로 답해 닫힌 ② 선택 카드**뿐이다 — 서버가 이 사유로 닫힌 카드의 늦은 답만 받는다
+  // 다시 열 수 있는 것은 **글로 답해 닫혔거나(`replied`) 보류한(`held`) ② 선택 카드**뿐이다 — 서버가 이 두 사유로 닫힌 카드의 늦은 답만 받는다
   // (ask.rs `answer_ask_row`). 답한 카드·대체·만료·답하지 않기는 그대로 잠근다. 차례 강조(`mine`)는 주지 않는다: 차례는 이미 넘어갔다.
-  const canReopen = origin === 'server_choice' && !!ask && !answered && closed && ask.closedReason === 'replied' && askIsForMe(ask.to, myId);
+  const canReopen = origin === 'server_choice' && !!ask && !answered && closed && (ask.closedReason === 'replied' || ask.closedReason === 'held') && askIsForMe(ask.to, myId);
   const settled = answered || (closed && !(canReopen && pickAnyway));
   const answeredIndex = answered && ask ? ask.options.findIndex((o) => o.id === ask.answeredWith) : -1;
   const ctx: Ctx = {
@@ -1008,15 +1059,26 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
     )
     : null;
   const status = ask && (answered || closed)
-    ? <><CardStatus ask={ask} myId={myId} nameOf={(id) => nameOf(accounts, id)} />{reopen}</>
+    ? <><CardStatus ask={ask} meta={message.meta} myId={myId} nameOf={(id) => nameOf(accounts, id)} />{reopen}</>
     : pressed ? <PressedStatus label={pressed.label} at={pressed.at} who={myId ? nameOf(accounts, myId) : ''} /> : undefined;
-  const foot = origin === 'agent' && !pressed && pressFail ? <PressError kind={pressFail} /> : undefined;
+  // 「지금은 안 고름(보류)」 줄 — 열린 ② 카드의 맨 끝, 내가 고를 사람일 때만. 「그래도 고르기」로 편 카드에는 다시 서지 않는다(이미 닫힌 카드다).
+  const canHold = mine && meIsHuman && !!ask && askHoldable(message, ask.to);
+  const foot = origin === 'agent' && !pressed && pressFail
+    ? <PressError kind={pressFail} />
+    : canHold
+      ? <HoldLine messageId={message.id} channelId={message.channelId} onBusy={setHolding} className="-mx-3.5 -mb-3 mt-3 px-3.5 pb-2 pt-1.5" />
+      : undefined;
   return (
     <CardCtx.Provider value={ctx}>
       <A2uiData.Provider value={dataCtx}>
       <A2uiAuthor.Provider value={message.authorId}>
       <CardFrame origin={origin} size={origin === 'agent' ? surfaceSizeOf(ui) : undefined} mine={mine} status={status} foot={foot} noCaption={origin === 'agent' && !pressable} agentName={nameOf(accounts, message.authorId)} ownerName={ownerId ? nameOf(accounts, ownerId) : undefined} agentText={agentIds.length > 0 ? agentIds.map((id) => <Node key={id} id={id} />) : undefined}>
-        {!bodyGone && <Node id={A2UI_ROOT_ID} />}
+        {/* 멈춤 카드(`meta.loopStall`) — 까닭 한 줄과 목적 글 링크. 서버 트리에는 없는 줄이라 같은 글의 meta·본문에서 그린다(옛 AskCard 와 같은 줄). */}
+        {origin === 'server_choice' && ask?.closedReason !== 'superseded' && <LoopStallWhy message={message} className="mb-1.5" />}
+        {origin === 'server_choice' && <LoopStallGoal message={message} className="mb-1.5" />}
+        {!bodyGone && (holding
+          ? <div data-testid="card-holding" aria-busy="true" className="pointer-events-none opacity-60"><Node id={A2UI_ROOT_ID} /></div>
+          : <Node id={A2UI_ROOT_ID} />)}
       </CardFrame>
       </A2uiAuthor.Provider>
       </A2uiData.Provider>
@@ -1075,7 +1137,7 @@ function grantAnsweredKey(id: string | undefined): 'cardUi.status.grantedOnce' |
 }
 
 /** 「✓ {label} {time}」(남이 답했으면 · 누가) 또는 닫힌 줄 — 같은 글의 ask meta 에서만(새 요청 없음). */
-function CardStatus({ ask, myId, nameOf: name }: { ask: AskState; myId: string | null; nameOf(id: string): string }) {
+function CardStatus({ ask, meta, myId, nameOf: name }: { ask: AskState; meta: Record<string, unknown>; myId: string | null; nameOf(id: string): string }) {
   const t = useT();
   const locale = useLocale();
   const timeOf = (iso: string | undefined) => {
@@ -1084,7 +1146,9 @@ function CardStatus({ ask, myId, nameOf: name }: { ask: AskState; myId: string |
     return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
   };
   if (ask.answeredWith != null) {
-    const opt = ask.options.find((o) => o.id === ask.answeredWith)?.label;
+    // 멈춤 카드는 고른 선택지 이름도 앱 사전에서 찾는다(선택지 목록과 같은 글자).
+    const mergeName = isMergeCard(meta) ? mergeOptionText(ask.answeredWith, meta, t) : null;
+    const opt = stallChoiceText(meta, ask.answeredWith, t)?.label ?? (mergeName ?? undefined) ?? ask.options.find((o) => o.id === ask.answeredWith)?.label;
     // 글 「승인」은 이번 한 번(`approve_once`)으로 닫힌다 — ask 선택지에 없으니 grant 이름표로 무엇을 허락했는지 적는다(시안 v1 ⑤).
     const granted = opt === undefined ? grantAnsweredKey(ask.answeredWith) : null;
     if (granted) {
@@ -1111,6 +1175,16 @@ function CardStatus({ ask, myId, nameOf: name }: { ask: AskState; myId: string |
     );
   }
   const by = ask.closedBy && ask.closedBy !== myId ? name(ask.closedBy) : null;
+  // 보류 — 닫힘과 다른 끝이다: 카드는 남고 고를 사람은 나중에 고를 수 있다. 남이 보류했으면 누가 했는지를 말한다.
+  if (ask.closedReason === 'held') {
+    const tail = [by ? t('cardUi.status.heldBy', { name: by }) : '', askIsForMe(ask.to, myId) ? t('cardUi.status.heldWhy') : ''].filter(Boolean).join(' · ');
+    return (
+      <p role="status" data-testid="card-status" data-state="held" className="mt-2 first:mt-0 flex flex-wrap items-baseline gap-x-1.5 text-meta text-fg-muted">
+        <span className="font-medium text-fg">{t('cardUi.status.held', { time: timeOf(ask.closedAt) }).trim()}</span>
+        {tail && <span data-testid="card-status-tail">· {tail}</span>}
+      </p>
+    );
+  }
   return (
     <p role="status" data-testid="card-status" data-state="closed" className="mt-2 first:mt-0 text-meta text-fg-muted">
       {t('cardUi.status.closed', { time: timeOf(ask.closedAt) })}

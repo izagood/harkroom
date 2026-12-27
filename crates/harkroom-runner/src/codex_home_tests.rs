@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 fn tmp(name: &str) -> PathBuf {
@@ -105,6 +106,7 @@ fn auth_source_falls_back_to_system() {
     let _ = fs::remove_dir_all(&d);
 }
 
+#[cfg(unix)]
 #[test]
 fn ensure_home_links_only_when_login_exists() {
     let d = tmp("ensure");
@@ -217,6 +219,7 @@ fn two_accounts(name: &str) -> (PathBuf, PathBuf, Env) {
     (d, base, e)
 }
 
+#[cfg(unix)]
 #[test]
 fn account_homes_are_separate_and_never_repointed() {
     let (d, base, e) = two_accounts("acct-two");
@@ -304,6 +307,7 @@ fn refreshed_file(
     (src, auth)
 }
 
+#[cfg(unix)]
 #[test]
 fn refreshed_regular_file_is_written_back_to_its_own_account() {
     let (d, base, e) = two_accounts("acct-writeback");
@@ -506,4 +510,60 @@ fn system_home_keeps_legacy_rules_and_never_follows_accounts() {
     sync_codex_system_auth(&base, &e).unwrap();
     assert!(fs::symlink_metadata(&auth).is_err());
     let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn pool_account_homes_link_the_pool_account_and_share_sessions() {
+    let (d, base, _e) = two_accounts("pool-acct");
+    let pool_acc = d.join("codex-pools/team/p1");
+    fs::create_dir_all(&pool_acc).unwrap();
+    fs::write(pool_acc.join("auth.json"), "{}").unwrap();
+    let (h, fix) = ensure_codex_pool_account_home(&base, "team", "p1", &pool_acc).unwrap();
+    assert_eq!(fix, AuthFileFix::None);
+    assert_eq!(h, d.join("state/codex-pool-homes/team/p1"));
+    assert_eq!(
+        fs::read_link(h.join("auth.json")).unwrap(),
+        pool_acc.join("auth.json")
+    );
+    // 평평한 계정 홈 자리와 겹치지 않는다.
+    assert!(!d.join("state/codex-homes/p1").exists());
+    assert_eq!(
+        fs::read_link(codex_sessions_dir(&h)).unwrap(),
+        codex_sessions_dir(&base)
+    );
+    // 같은 계정을 다시 맞춰도 링크는 그대로다.
+    let (h2, fix2) = ensure_codex_pool_account_home(&base, "team", "p1", &pool_acc).unwrap();
+    assert_eq!((h2, fix2), (h.clone(), AuthFileFix::None));
+    for (pool, acc) in [("..", "p1"), ("team", "../x"), ("a/b", "p1"), ("team", "")] {
+        assert!(
+            matches!(
+                ensure_codex_pool_account_home(&base, pool, acc, &pool_acc),
+                Err(CodexHomeError::InvalidAccountName)
+            ),
+            "{pool}/{acc}"
+        );
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// H11a — 오퍼레이터가 옛 꼴을 `default` 풀로 옮긴 뒤에도 활성 계정을 찾는다.
+#[test]
+fn auth_source_finds_active_in_default_pool_after_migration() {
+    let d = tmp("src-default");
+    let acc = d.join("acc");
+    let e = env(&[
+        ("HOME", "/h"),
+        ("CODEX_HOME", "/sys"),
+        ("HARKROOM_CODEX_ACCOUNTS_DIR", acc.to_str().unwrap()),
+    ]);
+    fs::create_dir_all(acc.join("default")).unwrap();
+    fs::write(acc.join("active.json"), r#"{"active":"work"}"#).unwrap();
+    login(&acc.join("default").join("work"));
+    assert_eq!(
+        codex_auth_source(&e),
+        AuthSource {
+            home: acc.join("default").join("work"),
+            account: Some("work".into()),
+        }
+    );
 }

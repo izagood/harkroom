@@ -125,9 +125,20 @@ pub fn live_kinds(
     channel: &str,
     operator: &str,
 ) -> (bool, bool) {
+    live_kinds_in(grants, channel, operator, false)
+}
+
+/// `live_kinds` — `any_channel` 이면 `judge_grants_in` 과 같은 완화 집합(채널 거르개만 푼다, R2 C2). 안 그러면 MO4 가 켜졌을 때
+/// 채널 밖 grant 만 있는 정리 회차가 `wrong_operator` 로 막힌다.
+pub fn live_kinds_in(
+    grants: &[(Option<String>, Option<String>, bool)],
+    channel: &str,
+    operator: &str,
+    any_channel: bool,
+) -> (bool, bool) {
     let live = grants
         .iter()
-        .filter(|g| g.0.as_deref().is_none_or(|c| c == channel) && !g.2);
+        .filter(|g| (any_channel || g.0.as_deref().is_none_or(|c| c == channel)) && !g.2);
     let (mut bound, mut unbound) = (false, false);
     for g in live {
         match g.1.as_deref() {

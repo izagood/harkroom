@@ -1,6 +1,6 @@
 //! 턴을 시작한 때의 시계(정본 `mentionTurn.ts` 의 `now: new Date()` + `turnClockLine` 의 시스템 시간대) — 턴 프롬프트의
 //! 「지금 시각」 줄 재료. TS 는 `Intl` 로 시간대 이름과 오프셋을 얻는다. 이 crate 에는 tz 데이터가 없어 이름은 `TZ` →
-//! `/etc/localtime` 링크 대상에서, 그 순간의 오프셋은 libc `localtime_r` 의 `tm_gmtoff` 에서 얻는다.
+//! `/etc/localtime` 링크 대상에서, 그 순간의 오프셋은 OS 층(`harkroom_os::clock`)에서 얻는다.
 
 use crate::prompt_turn::TurnClock;
 
@@ -10,16 +10,18 @@ pub fn turn_clock_now() -> TurnClock {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
         .unwrap_or(0);
+    let utc_offset_minutes = utc_offset_minutes(now_ms.div_euclid(1000));
+    let name = zone_name(
+        std::env::var("TZ").ok().as_deref(),
+        std::fs::read_link("/etc/localtime")
+            .ok()
+            .as_deref()
+            .and_then(std::path::Path::to_str),
+    );
     TurnClock {
         now_ms,
-        time_zone: zone_name(
-            std::env::var("TZ").ok().as_deref(),
-            std::fs::read_link("/etc/localtime")
-                .ok()
-                .as_deref()
-                .and_then(std::path::Path::to_str),
-        ),
-        utc_offset_minutes: utc_offset_minutes(now_ms.div_euclid(1000)),
+        time_zone: zone_label(name, utc_offset_minutes),
+        utc_offset_minutes,
     }
 }
 
@@ -47,16 +49,19 @@ fn looks_iana(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c))
 }
 
-/// 그 순간의 UTC 오프셋(분) — `localtime_r` 의 `tm_gmtoff`. 실패하면 0.
+/// 그 순간의 UTC 오프셋(분) — OS 층(`harkroom_os::clock`)에서 얻는다(유닉스 `tm_gmtoff`, Windows 시스템 시간대). 실패하면 0.
 pub fn utc_offset_minutes(unix_secs: i64) -> i32 {
-    let t: libc::time_t = unix_secs as libc::time_t;
-    // SAFETY: `tm` 은 0 으로 채운 지역 값이고 `localtime_r` 은 그 자리에만 쓴다(스레드 안전 판).
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    let r = unsafe { libc::localtime_r(&t, &mut tm) };
-    if r.is_null() {
-        return 0;
+    harkroom_os::clock::utc_offset_minutes(unix_secs)
+}
+
+/// 줄에 실을 시간대 이름. IANA 이름을 못 찾았는데(`UTC` 로 떨어짐) 오프셋이 0 이 아니면 `UTC` 라고 쓰지 않는다 —
+/// `(UTC, UTC+09:00)` 처럼 서로 어긋나는 줄이 된다. Windows 는 `/etc/localtime` 이 없어 `TZ` 가 없으면 늘 이 길이다.
+pub fn zone_label(name: String, utc_offset_minutes: i32) -> String {
+    if name == "UTC" && utc_offset_minutes != 0 {
+        "local".to_string()
+    } else {
+        name
     }
-    i32::try_from(tm.tm_gmtoff / 60).unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -78,6 +83,13 @@ mod tests {
         assert_eq!(zone_name(None, None), "UTC");
         assert_eq!(zone_name(Some("/etc/x"), Some("/nowhere")), "UTC");
         assert_eq!(zone_name(Some("../../x"), None), "UTC");
+    }
+
+    #[test]
+    fn zone_label_hides_utc_name_when_offset_is_not_zero() {
+        assert_eq!(zone_label("UTC".into(), 0), "UTC");
+        assert_eq!(zone_label("UTC".into(), 540), "local");
+        assert_eq!(zone_label("Asia/Seoul".into(), 540), "Asia/Seoul");
     }
 
     #[test]

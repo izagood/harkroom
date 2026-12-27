@@ -65,7 +65,7 @@ export function getFdaSurface(): FdaSurface {
 
 /**
  * 안내 창을 **이 기기에서 이미 띄웠는가**. 소유자 결정 #1·#2: 첫 실행 또는 로그인 뒤 권한이 없을 때 **한 번만**
- * 띄우고, 어떻게 닫았든 다시 묻지 않는다. 다시 여는 길은 설정 › 이 머신의 오퍼레이터 한 곳이다.
+ * 띄우고, 어떻게 닫았든 다시 묻지 않는다. 다시 여는 길은 설정 › 실행 기기 한 곳이다.
  */
 const PROMPTED_KEY = 'harkroom.fdaPrompted';
 

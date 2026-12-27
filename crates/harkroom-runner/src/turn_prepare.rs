@@ -70,6 +70,16 @@ pub(crate) fn in_thread(m: &Value, channel_id: &str, root: &str) -> bool {
             || (s("threadRootId").is_none() && s("id") == Some(root)))
 }
 
+/// TC1 스위치 — `HARKROOM_QUIET_RECENT_WINDOW=1` 이면 최근 창에서 소음 줄을 뺀다(기본 끔 = 예전 그대로).
+pub(crate) fn quiet_recent_window() -> bool {
+    std::env::var("HARKROOM_QUIET_RECENT_WINDOW").is_ok_and(|v| v == "1")
+}
+
+/// TC3b 스위치 — `HARKROOM_LANE_RECENT_WINDOW=0` 이 아니면 최근 창을 칸별 자리(사람 칸·내 결말 먼저)로 채운다.
+pub(crate) fn lane_recent_window() -> bool {
+    std::env::var("HARKROOM_LANE_RECENT_WINDOW").map_or(true, |v| v != "0")
+}
+
 /// 정본 준비 구간.
 pub fn prepare_turn(
     io: &mut impl PrepareIo,
@@ -83,6 +93,7 @@ pub fn prepare_turn(
             fresh_record(i.new_workspace_dir.to_string(), i.harness, i.axis, new_id)
         }
     };
+    let rec = crate::turn_prep::separate_asker(rec, t.context_asker.as_deref(), i.axis, new_id);
     let session = choose_turn_session(rec, t.scheduled_wake(), new_id);
     let cursor = session.rec.last_fed_seq;
     let (oldest, latest) = io
@@ -110,7 +121,7 @@ pub fn prepare_turn(
         .cloned()
         .collect();
     let fed = fill_asked_rows(merged, inbox_mention, &bundled, cursor);
-    let prompt = build_turn_prompt(&TurnPromptInput {
+    let mut prompt = build_turn_prompt(&TurnPromptInput {
         messages: &fed.thread,
         last_fed_seq: i64::try_from(cursor).unwrap_or(i64::MAX),
         me_id: i.me_id,
@@ -138,7 +149,13 @@ pub fn prepare_turn(
         mention_id: Some(&t.mention_id),
         gap_after_seq: gap_after_seq.and_then(|v| i64::try_from(v).ok()),
         after_cancel_by: session.rec.canceled_by.as_deref(),
+        quiet_window: quiet_recent_window(),
+        lane_slots: lane_recent_window(),
     });
+    // 정리 회차는 스레드 글이 아니라 회차 일감이 프롬프트다(지금 bg 프롬프트 + 끝은 회차 스레드의 보고).
+    if let Some(job) = t.bg_round.as_ref() {
+        prompt.prompt = crate::bg_executor::bg_round_prompt(job, &t.channel_id, &t.thread_root_id);
+    }
     Ok(Prepared {
         session,
         fed,

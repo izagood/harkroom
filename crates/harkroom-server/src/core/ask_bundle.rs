@@ -239,6 +239,12 @@ async fn answer_root(
             "already_answered",
             "this choice is already answered",
         ),
+        // 답하기 길에는 나오지 않는다(보류는 닫기 길의 판정이다).
+        Outcome::HoldRefused => ItemResult::Refused(
+            StatusCode::CONFLICT,
+            "hold_not_allowed",
+            "this card cannot be put on hold",
+        ),
         Outcome::Row(row) => {
             let message: Value =
                 serde_json::from_str(&row).map_err(|e| sqlx::Error::Decode(e.into()))?;

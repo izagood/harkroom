@@ -1,6 +1,7 @@
 import type { AgentBackground, AgentCleanup, BackgroundChange, CleanupSchedule, RevertResult } from '../lib/memoryCleanupSettings';
-import type { AccountStatus, AvatarSourceMeta, AddTeamToChannelResult, AgentModelOptions, AgentPickableModel, AgentPickableSaved, AgentModelPick, AgentView, ThreadAgentModelView, ThreadPlanView, AgentTeamMemberRow, AgentTeamRow, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, MessageRow, NotifyLevel, SavedMessageRow, WsServerEvent, WorkspaceSkillView } from '@harkroom/shared';
-import { endSession } from '../lib/sessionEnd';
+import type { DmView, AccountStatus, AvatarSourceMeta, AddTeamToChannelResult, AgentModelOptions, AgentModelPick, AgentView, ThreadAgentModelView, ThreadPlanView, AgentTeamMemberRow, AgentTeamRow, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, MessageRow, NotifyLevel, SavedMessageRow, WsServerEvent, WorkspaceSkillView } from '@harkroom/shared';
+import { endSession, sessionNumber } from '../lib/sessionEnd';
+import type { HoldFailure } from '../lib/askHold';
 import { clearPlanOpenKeys } from '../lib/threadPlan';
 import { swapAskMention, type PlanAsk } from '../lib/planRef';
 import { planAskRecipient } from '@harkroom/shared';
@@ -11,12 +12,13 @@ import { ApiClient, ApiError, type AvatarSourceRef, type BundleAcceptResult, typ
 import type { AvatarSave } from '../lib/avatarCrop';
 export type { BundleAcceptResult } from '../lib/api';
 import { addRange, coversSeq, type SeqRange } from '../lib/seqCoverage';
+import { followLocalAccess } from '../lib/localAccess';
 import { connectWs, type WsDownReason, type WsHandle } from '../lib/ws';
 import { sessionStore } from '../lib/session';
 import { getFileSaver, type SaveTarget } from '../lib/fileSaver';
 import { isSaveBusy, UNKNOWN_TOTAL_STEP, type AttachmentSaveState } from '../lib/attachmentSaveProgress';
 import { markBoot } from '../lib/bootTimings';
-import { lastChannelScope, lastChannelStorage, operatorAutoRegisteredStorage } from '../lib/prefs';
+import { forgetPlaces, lastChannelScope, lastChannelStorage, operatorAutoRegisteredStorage, recentPlacesStorage } from '../lib/prefs';
 import { silentNotifier, type NotificationTarget, type Notifier } from '../lib/notify';
 import { anyAppWindowFocused } from '../lib/appWindows';
 import { bodyRecipients, displayBody } from '../lib/mention';
@@ -35,6 +37,8 @@ import { detectLocale, isLocale, translator, type MessageKey, type Translate } f
 import { errorText } from '../lib/errorText';
 import { notifyThreadTurnsChanged } from '../lib/threadTurns';
 import { keepUiState, readUiCheckEvent } from '../lib/uiChecklist';
+import { noteThreadRoot, refreshThreadRoots } from '../lib/agentTurns';
+import { clearRefPreviewsForSession, evictRefPreview, retryFailedRefPreviews } from '../lib/refPreviewCache';
 
 /**
  * 오퍼레이터 기동·자동 등록이 실패했을 때 다시 해 보는 간격(ms). 첫 값은 짧게 — 앱 재시작 직후 서버의 몇 초짜리
@@ -133,6 +137,9 @@ export interface CreateLaneResult {
   reason: string | null;
 }
 
+/** 소켓이 열릴 때 DM 목록을 못 받았으면 이만큼 뒤에 한 번 더 받는다. */
+const DMS_RETRY_MS = 5_000;
+
 export class Controller {
 
   /**
@@ -150,6 +157,7 @@ export class Controller {
     return translator(isLocale(pref) ? pref : detectLocale());
   }
   private ws: WsHandle | null = null;
+  private unfollowDirectRoute: (() => void) | null = null;
   private unreadFetchSeq = 0;
   /** 저장 토스트의 표(`saveToast.id`). 같은 파일을 다시 저장해도 타이머가 다시 돈다. */
   private saveToastSeq = 0;
@@ -178,6 +186,10 @@ export class Controller {
    */
   /** 소켓이 열릴 때(`reconcile`) 첫 페이지를 기다리던 채널. 첫 페이지를 넣은 뒤 증분을 한 번 받는다. */
   private reconcileAfterFirstPage = new Set<string>();
+  /** `refreshDms` 가 보낸 차례와 마지막으로 반영한 차례. */
+  private dmsSent = 0;
+  private dmsLanded = 0;
+  private dmsRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private prefetchedPages = new Map<string, Promise<MessagePage | null>>();
   /**
    * 채널마다 **받아 온 seq 구간**(`lib/seqCoverage`). `loadedChannels` 가 "한 번이라도 열었는가"라면
@@ -536,16 +548,16 @@ export class Controller {
     const resumeChannelId = this.lastChannelScope ? lastChannelStorage.load(this.lastChannelScope) : null;
     if (resumeChannelId) this.prefetchPage(resumeChannelId);
     markBoot('start:request');
-    const [me, { accounts, groups, teams }, channels, dms, leases, unread, reads] = await Promise.all([
+    const [me, { accounts, groups, teams }, channels, dmList, leases, unread, reads] = await Promise.all([
       this.api.me(), this.api.accounts(), this.api.channels(),
-      this.api.dms(), this.api.leases(), this.api.inboxUnread(), this.api.reads(),
+      this.fetchDms().then((r) => r.next), this.api.leases(), this.api.inboxUnread(), this.api.reads(),
     ]);
     // React StrictMode 정리나 재로그인이 위 요청 도중 stop() 할 수 있다. 그 뒤 계속하면
     // 폐기된 컨트롤러가 WS와 러너를 다시 만들며 세션 하나가 둘로 갈라진다.
     if (this.stopped) return;
     markBoot('start:done');
     store.set({
-      me, channels, dms, leases, unread,
+      me, channels, ...dmList, leases, unread,
       accounts: Object.fromEntries(accounts.map((a) => [a.id, a])),
       groups,
       // 옛 서버는 `teams` 를 안 싣는다. **그것을 빈 배열로 바꾸지 않는다** — 팀이
@@ -575,7 +587,7 @@ export class Controller {
     // 앱을 열자마자 쌓여 있던 미읽음이 한꺼번에 터지면 알림이 소음이 된다.
     for (const e of unread) this.announced.add(e.id);
     // 장기 토큰은 ApiClient 가 헤더로만 쓴다 — WS URL 에는 단기 티켓만 실린다.
-    this.ws = this.makeWs(this.api.baseUrl, () => {
+    this.ws = this.makeWs(() => this.api.accessUrl, () => {
       const ticket = earlyTicket;
       earlyTicket = null;
       return ticket ?? this.api.wsTicket();
@@ -583,7 +595,8 @@ export class Controller {
       onEvent: (e) => this.handleEvent(e),
       onOpen: () => {
         markBoot('ws:open');
-        this.store.getState().set({ connected: true });
+        // 끊긴 사이의 `operator.changed` 는 오지 않는다 — 다시 붙으면 기기 켜짐을 읽는 화면들이 목록을 다시 읽게 한다.
+        this.store.getState().set({ connected: true, ...(this.everConnected ? { operatorsRevision: this.store.getState().operatorsRevision + 1 } : {}) });
         this.onLinkUp();
         // 서버 버전은 **소켓이 열릴 때마다** 다시 묻는다(#693). 주기 갱신이 아닌 이유:
         // 이 값은 서버 프로세스가 다시 뜰 때만 바뀌고, 그때 소켓은 **반드시 끊겼다가
@@ -600,6 +613,9 @@ export class Controller {
       // 4401 은 티켓 미스일 수도 있다 — 지우기 전에 REST 로 다시 묻는다(ws.ts `credentialStillValid`).
       credentialStillValid: () => this.api.me().then(() => true, (err) => !isCredentialRejection(err)),
     });
+
+    // 이 기계의 오퍼레이터가 서버와 직접 이어지면 그 길로 옮겨 가고, 끊기면 https 로 돌아온다.
+    this.swallow(this.followDirectRoute());
 
     // **daemon 은 여기서 세운다** — 러너를 띄울지 정하기 **전에**(`#431` 2단계 A).
     //
@@ -628,7 +644,7 @@ export class Controller {
     // 위에서 미리 띄운 응답이 오는 대로 찬다. 그 사이 사람이 다른 채널을 눌렀으면 열지 않는다.
     // 목록에 없는 채널(나갔거나 지워졌다)이면 기억을 지우고 받아 둔 것도 버린다.
     if (resumeChannelId) {
-      const known = channels.some((c) => c.id === resumeChannelId) || dms.some((d) => d.id === resumeChannelId);
+      const known = channels.some((c) => c.id === resumeChannelId) || dmList.dms.some((d) => d.id === resumeChannelId);
       if (known && !this.store.getState().activeChannelId) {
         this.swallow(this.openChannel(resumeChannelId));
       } else {
@@ -760,6 +776,32 @@ export class Controller {
   /** 자동 이어 받기가 도는 채널. 같은 채널에서 둘이 겹쳐 같은 구간을 묻지 않게. */
   private autoFilling = new Set<string>();
 
+  /**
+   * 점프(`openMessage`)가 도는 채널마다, 그 점프가 대상을 강조한 **뒤에** 돌릴 뒤채움·자동 이어 받기(S3).
+   * 점프 중에 뒤채움(`before`)이 around 창과 같은 때 나가면 대상 창보다 먼저 목록을 흔든다 — 사람이 기다리는
+   * 것은 대상 자리다. 키가 없으면 곧바로 돈다(`afterJump`).
+   */
+  private jumpFills = new Map<string, Array<() => void>>();
+  /** `openChannel` 이 불릴 때마다 오른다 — 점프가 기다리는 사이 사람이 다른 곳으로 갔는지 가린다(`openMessage`). */
+  private navGen = 0;
+
+  /** 그 채널에서 점프가 돌고 있으면 `fn` 을 점프 끝으로 미루고, 아니면 곧바로 부른다. */
+  private afterJump(channelId: string, fn: () => void): void {
+    const queue = this.jumpFills.get(channelId);
+    if (queue) queue.push(fn);
+    else fn();
+  }
+
+  /** 점프를 시작한다 — 돌려준 함수를 강조 뒤에(실패해도) 부르면 미뤄 둔 일을 돌린다. */
+  private beginJump(channelId: string): () => void {
+    const queue: Array<() => void> = [];
+    this.jumpFills.set(channelId, queue);
+    return () => {
+      if (this.jumpFills.get(channelId) === queue) this.jumpFills.delete(channelId);
+      for (const fn of queue) fn();
+    };
+  }
+
   /** 본문에 서는 줄 수 — `ChannelPane` 이 본문에 그리는 것과 같은 기준(최상위·채널에도 올린 답글). */
   private feedRowCount(channelId: string): number {
     return (this.store.getState().messages[channelId] ?? []).filter((m) => !m.threadRootId || m.alsoInChannel).length;
@@ -824,8 +866,31 @@ export class Controller {
     if (this.lastChannelScope) lastChannelStorage.save(this.lastChannelScope, channelId);
   }
 
+  /** 최근 간 곳(⌘K 빈칸)에 적는다 — id 만. 뒤로·앞으로 이동은 새로 간 것이 아니라 적지 않는다. */
+  private rememberPlace(channelId: string, threadRootId?: string): void {
+    // 로그아웃이 목록을 지운 뒤 늦게 끝난 `openThread` 가 다시 적지 않게 한다.
+    if (this.stopped || !this.lastChannelScope) return;
+    recentPlacesStorage.push(this.lastChannelScope, threadRootId ? { c: channelId, t: threadRootId } : { c: channelId });
+  }
+
+  /** 「다시 연결」 — 다음 재시도를 기다리지 않고 지금 붙는다. 이미 붙었거나 붙는 중이면 아무 일도 없다. */
+  reconnectNow(): void { this.ws?.reconnect?.(); }
+
+  private async followDirectRoute(): Promise<void> {
+    const off = await followLocalAccess(this.api.baseUrl, (url) => {
+      if (this.stopped) return;
+      try { this.api.setLocalAccess(url); } catch { this.api.setLocalAccess(null); }
+      this.ws?.reroute?.();
+    });
+    if (this.stopped) off();
+    else this.unfollowDirectRoute = off;
+  }
+
   stop(): void {
     this.stopped = true;
+    this.unfollowDirectRoute?.();
+    this.unfollowDirectRoute = null;
+    this.api.setLocalAccess?.(null);
     // 이 세션이 받아 둔 그림·링크 카드를 비운다(#1286 security n1, `lib/sessionEnd.ts`).
     endSession(this);
     this.runnerLauncher.dispose();
@@ -836,6 +901,7 @@ export class Controller {
     this.clearOfflineTimer();
     if (this.unreadRefetchTimer) { clearTimeout(this.unreadRefetchTimer); this.unreadRefetchTimer = null; }
     if (this.leasesRefetchTimer) { clearTimeout(this.leasesRefetchTimer); this.leasesRefetchTimer = null; }
+    this.clearDmsRetry();
   }
 
   /** 꼬리 디바운스: 신호가 올 때마다 예약을 미루고, 마지막 신호 뒤 `EVENT_REFETCH_DEBOUNCE_MS` 에 한 번 부른다. */
@@ -876,8 +942,15 @@ export class Controller {
 
   /** 내 계정(`/auth/me`)을 다시 읽는다 — 역할·`capabilities` 가 바뀐 뒤(`grant.changed`). */
   private async refreshMe(): Promise<void> {
+    // 응답을 **기다리기 전에** 링크 미리보기를 비운다(s10 r1). 권한이 바뀌었다는 신호 자체가 「지금 캐시가 본 범위가
+    // 낡았다」는 뜻이다 — 응답 뒤에 비우면 그 왕복 동안 앞 권한(또는 앞 계정)으로 받은 발췌가 칩·팝오버에 남는다.
+    // 보고 있는 칩은 비워지면 다시 묻는다(드문 신호라 왕복 하나는 싸다).
+    clearRefPreviewsForSession();
     const me = await this.api.me();
     if (this.stopped) return;
+    const prevId = this.store.getState().me?.id ?? null;
+    // 같은 세션에서 계정이 바뀌었다 — 기다리는 사이 앞 계정으로 다시 채워졌을 수 있어 한 번 더 비운다(#3102 security r1).
+    if (prevId !== null && prevId !== me.id) clearRefPreviewsForSession();
     this.store.getState().set({ me });
   }
 
@@ -954,6 +1027,8 @@ export class Controller {
     // 이 세션의 첫 연결이면 끊긴 사이가 없다 — 방금 받은 첫 페이지를 다시 묻지 않는다(`reconcile`).
     const again = this.everConnected;
     this.everConnected = true;
+    // 다시 붙었다 — 끊긴 사이 「불러오지 못함」이 된 링크 칩을 다시 묻는다(n1).
+    if (again) retryFailedRefPreviews();
     if (!shown) { this.swallow(this.reconcile(again)); return; }
     this.runResync();
   }
@@ -1022,8 +1097,10 @@ export class Controller {
     clearPlanOpenKeys();
     // 마지막 채널도 키체인과 같은 수명이다 — 계정이 떠난 뒤 *어디를 보고 있었나*만 남을 이유가 없다.
     // 한 계정만 떠나면 그 scope 만, 전체 로그아웃(`sessionStore.clear()`)이면 통째로 지운다.
-    if (accountId) { if (this.lastChannelScope) lastChannelStorage.remove(this.lastChannelScope); }
-    else if (accountId === undefined) lastChannelStorage.clear();
+    // 최근 간 곳도 같다.
+    if (accountId) {
+      forgetPlaces(this.lastChannelScope);
+    } else if (accountId === undefined) { lastChannelStorage.clear(); recentPlacesStorage.clear(); }
     this.store.getState().reset();
   }
 
@@ -1056,6 +1133,10 @@ export class Controller {
         // 같은 id 로 덮어쓰면 upsert 가 제자리 교체한다. 이 이벤트에는 `uiState` 가 없어 앞 행의 ✓ 상태를 지킨다.
         const prev = (store.messages[e.message.channelId] ?? []).find((m) => m.id === e.message.id);
         store.upsertMessages(e.message.channelId, [keepUiState(prev, e.message)]);
+        if (e.message.deletedAt && this.dropDmHead(e.message.id)) this.swallow(this.refreshDms());
+        evictRefPreview(e.message.id);
+        noteThreadRoot(sessionNumber(this), e.message.id, e.message);
+        if (store.savedIds.includes(e.message.id)) store.set({ savedEdit: e.message });
         break;
       }
       case 'message.deleted': {
@@ -1071,6 +1152,12 @@ export class Controller {
          */
         const gone = (store.messages[e.channelId] ?? []).find((m) => m.id === e.messageId);
         store.removeMessage(e.channelId, e.messageId);
+        // 저장 화면은 글의 사본을 따로 들고 있다 — 이 신호를 받아 본문을 치운다.
+        store.set({ goneMessageIds: [...store.goneMessageIds.slice(-199), e.messageId] });
+        // 그 앞의 글은 서버가 안다 — 받아 둔 줄로 짐작하지 않고 다시 묻는다.
+        if (this.dropDmHead(e.messageId)) this.swallow(this.refreshDms());
+        evictRefPreview(e.messageId);
+        noteThreadRoot(sessionNumber(this), e.messageId, null);
         if (gone?.threadRootId) {
           store.bumpThreadCounts(e.channelId, gone.threadRootId, -1, countsAsReply(gone.kind));
         }
@@ -1089,6 +1176,10 @@ export class Controller {
         }
         break;
       }
+      case 'thread.title.changed':
+        // 스레드 제목(마이그 250) — 루트가 아직 없으면(안 받은 채널) 무시한다. 다음 목록 읽기가 싣는다.
+        store.applyThreadTitle(e.channelId, e.rootId, e.title);
+        break;
       case 'thread.status':
         // 상태 리액션(D안) — 서버가 바뀐 순간에만 보낸다. 루트가 아직 없으면(안 받은 채널) 무시한다.
         store.applyThreadStatus(e.channelId, e.rootId, e.statusReaction);
@@ -1235,6 +1326,7 @@ export class Controller {
         // 채널을 목록에서 제거한다. 보고 있던 채널이면 선택을 비우고 안내를 보인다.
         {
           const wasActive = store.activeChannelId === e.channelId;
+          refreshThreadRoots(sessionNumber(this), e.channelId);
           store.set({
             channels: store.channels.filter((c) => c.id !== e.channelId),
             // 받아 둔 줄도 버린다(security n5) — 남기면 인박스·링크로 지워진 채널의 본문이 다시 선다.
@@ -1318,8 +1410,66 @@ export class Controller {
     store.set({ reads: { ...store.reads, [channelId]: { ...cur, unread: cur.unread + 1 } } });
   }
 
+  /**
+   * `GET /dms` 와 그것을 보낸 차례. 응답이 오는 사이 지워진 글은 빼고 준다 — 스냅숏은 지우기 전 것일 수 있다.
+   * 뺀 글이 있으면 `emptied` 다.
+   */
+  private async fetchDms(): Promise<{ next: Pick<AppState, 'dms' | 'dmsAsOf'>; emptied: boolean }> {
+    const dmsAsOf = this.store.getState().liveMark();
+    const dms = await this.api.dms();
+    const { goneMessageIds, messages } = this.store.getState();
+    const gone = (dm: DmView, id: string) => goneMessageIds.includes(id)
+      || messages[dm.id]?.some((m) => m.id === id && m.deletedAt);
+    const stale = new Set(dms.filter((dm) => dm.lastMessage && gone(dm, dm.lastMessage.id)));
+    return { next: { dmsAsOf, dms: dms.map((dm) => (stale.has(dm) ? { ...dm, lastMessage: null } : dm)) }, emptied: stale.size > 0 };
+  }
+
+  /** DM 목록을 다시 받는다. 나중에 보낸 것이 먼저 닿았으면 늦게 온 옛 응답은 버린다. */
+  private async refreshDms(again = true): Promise<void> {
+    const n = ++this.dmsSent;
+    const { next, emptied } = await this.fetchDms();
+    if (this.stopped || n < this.dmsLanded) return;
+    this.dmsLanded = n;
+    this.clearDmsRetry();
+    this.store.getState().set(next);
+    // 마지막 글이 빠져 빈 줄이 생겼으면 그 앞의 글을 한 번 더 묻는다. 뒤에 보낸 것이 있으면 그것이 가져온다.
+    if (emptied && again && n === this.dmsSent) await this.refreshDms(false);
+  }
+
+  private clearDmsRetry(): void {
+    if (this.dmsRetryTimer) { clearTimeout(this.dmsRetryTimer); this.dmsRetryTimer = null; }
+  }
+
+  /** 소켓이 열릴 때의 목록 받기. 실패하면 있던 목록을 두고 잠시 뒤 **한 번만** 더 받는다 — 옛 글이 오래 남지 않게. */
+  private async refreshDmsOnOpen(): Promise<void> {
+    this.clearDmsRetry();
+    try {
+      await this.refreshDms();
+    } catch {
+      if (this.stopped) return;
+      this.clearDmsRetry();
+      this.dmsRetryTimer = setTimeout(() => {
+        this.dmsRetryTimer = null;
+        this.swallow(this.refreshDms());
+      }, DMS_RETRY_MS);
+    }
+  }
+
+  /** 지운 글이 DM 목록의 마지막 글이면 곧바로 치운다. 그 글이 있었으면 `true`. */
+  private dropDmHead(messageId: string): boolean {
+    const { dms, set } = this.store.getState();
+    if (!dms.some((d) => d.lastMessage?.id === messageId)) return false;
+    set({ dms: dms.map((d) => (d.lastMessage?.id === messageId ? { ...d, lastMessage: null } : d)) });
+    return true;
+  }
+
   private async reconcile(reconnected: boolean): Promise<void> {
+    if (reconnected) refreshThreadRoots(sessionNumber(this));
     const { activeChannelId, messages } = this.store.getState();
+    // 끊긴 사이 DM 에 온·고친·지운 글은 소켓으로 오지 않는다 — DM 목록의 마지막 글을 다시 받는다. 아래의 다른
+    // 맞추기가 실패해도 받도록 먼저 보낸다. 첫 연결에서도 받는다 — 기동 묶음의 목록을 받은 뒤 소켓이 열리기 전에
+    // 지운 글은 신호가 오지 않는다.
+    const dms = this.refreshDmsOnOpen();
     // 첫 페이지가 아직 오지 않은 채널은 건너뛴다 — 그 응답이 최신 창을 덮는다. 여기서 since=0 으로
     // 따로 받으면 기동 직후(복원 채널의 미리 받기보다 소켓이 먼저 열릴 때) 같은 채널에 200행 요청이
     // 하나 더 나가 느린 경로에서 대역을 나눠 쓴다(#1223 S2).
@@ -1349,6 +1499,7 @@ export class Controller {
       : null;
     await this.refreshUnread();
     this.store.getState().set({ leases: await this.api.leases() });
+    await dms;
     await thread;
   }
 
@@ -1612,12 +1763,18 @@ export class Controller {
       delegation_done: 'got results in',
       delegation_followup: 'got an update in',
       delegation_update: 'got an update in',
+      // 부름 재설계의 새 이름 — 옛 이름과 같은 말(서버가 새 이름을 쓰기 전에 먼저 받는다).
+      call_received: 'handed you work in',
+      call_done: 'got results in',
+      call_followup: 'got an update in',
+      call_update: 'got an update in',
     };
     const wanted: Record<InboxEntry['reason'], boolean> = {
       mention: prefs.mention, thread_reply: prefs.threadReply, dm: prefs.dm,
       wake: false, ask_answered: false, ask_closed: false, team_mention: false,
       team_delegated: false, delegation_done: false, delegation_followup: false,
       delegation_update: false,
+      call_received: false, call_done: false, call_followup: false, call_update: false,
     };
 
     for (const e of unread) {
@@ -1695,6 +1852,7 @@ export class Controller {
    */
   async openChannel(channelId: string, opts: { reveal?: boolean } = {}): Promise<void> {
     const store = this.store.getState();
+    this.navGen++;
     // 채널·스레드 열림은 이력에 추가한다. 뒤로/앞으로 이동은 pushHistory 를 안 부른다.
     store.pushHistory({ channelId, threadRootId: null });
     // 다른 곳으로 움직이면 이전 링크 강조는 뜻을 잃는다 — 남겨 두면 엉뚱한 메시지가 계속 빛난다.
@@ -1704,10 +1862,12 @@ export class Controller {
     // 자리 요구는 **활성 채널과 같은 `set` 에 실어** 즉시 전한다 — 아래 조회를 기다린 뒤에
     // 올리면 사람은 누른 뒤 한 박자 동안 여전히 옛 화면을 본다.
     store.set({
-      activeChannelId: channelId, threadRootId: null, highlightedMessageId: null,
+      activeChannelId: channelId, threadRootId: null, ...this.mainHighlightCleared(),
       ...(opts.reveal === false ? {} : { channelRevealSeq: store.channelRevealSeq + 1 }),
     });
     this.rememberChannel(channelId);
+    // `reveal: false` 는 스레드로 가는 길에 채널을 옮긴 것이다 — 간 곳은 그 스레드 하나로 적힌다.
+    if (opts.reveal !== false) this.rememberPlace(channelId);
     // 투영된 system 메시지는 사용자가 그 채널을 보고 있지 않아도 WS로 들어와 maxSeq를 올린다.
     // 그 상태에서 증분 조회를 하면 backlog 전체가 건너뛰어져 채널이 거의 비어 보인다 —
     // 그래서 처음 여는 채널은 히스토리를 통째로 받는다(since=0 → 서버가 최신 N개를 준다).
@@ -1725,7 +1885,8 @@ export class Controller {
       await this.pullSinceOpened(channelId, since);
       this.settleReadPosition(channelId);
       // 다시 열 때 이전 받기가 실패해 있었거나 본문이 비었으면 뒤채움을 다시 돌린다(`autoFillOlder`).
-      this.swallow(this.autoFillOlder(channelId, { retryFailed: true }));
+      // 점프 중이면 대상 강조 뒤로 미룬다(`afterJump`).
+      this.afterJump(channelId, () => this.swallow(this.autoFillOlder(channelId, { retryFailed: true })));
       return;
     }
     const page = await this.firstPage(channelId);
@@ -1746,7 +1907,7 @@ export class Controller {
       });
     }
     markBoot('messages:applied');
-    if (since === 0) this.startBackfill(channelId, page);
+    if (since === 0) this.afterJump(channelId, () => this.startBackfill(channelId, page));
     await this.catchUpAfterFirstPage(channelId);
     // 응답을 기다리는 사이 사람이 다른 채널로 갔으면 읽음 처리하지 않는다 — 한 줄도 못 본 채널을
     // 읽었다고 적게 된다. 기동 때 복원한 채널이 늦게 도착하는 경우가 가장 흔하다. 돌아오면
@@ -1887,6 +2048,7 @@ export class Controller {
       else { try { await opening; } catch { /* 아래가 가른다 */ } }
     }
     this.store.getState().pushHistory({ channelId, threadRootId: rootId });
+    this.rememberPlace(channelId, rootId);
     this.store.getState().set({ threadRootId: rootId, threadFetch: null });
     let page;
     try {
@@ -1906,7 +2068,7 @@ export class Controller {
       if (transport && (held.length > 0 || rootHeld)) {
         this.markThreadUnfetched(rootId);
         if (opts.focusMessageId && held.some((m) => m.id === opts.focusMessageId)) {
-          this.store.getState().set({ highlightedMessageId: opts.focusMessageId });
+          this.store.getState().set({ highlightedMessageId: opts.focusMessageId, highlightIn: null });
         }
         return;
       }
@@ -1945,7 +2107,7 @@ export class Controller {
       this.store.getState().pushNotice(this.t()('notice.threadGone'));
       return;
     }
-    if (opts.focusMessageId) this.store.getState().set({ highlightedMessageId: opts.focusMessageId });
+    if (opts.focusMessageId) this.store.getState().set({ highlightedMessageId: opts.focusMessageId, highlightIn: null });
   }
 
   /**
@@ -1987,7 +2149,7 @@ export class Controller {
       }
     }
     if (firstFailure) {
-      this.store.getState().pushNotice(`Could not stop that turn — ${firstFailure}`);
+      this.store.getState().pushNotice(this.t()('notice.stopWorkFailed', { reason: firstFailure }));
     }
     return firstFailure === null;
   }
@@ -2000,10 +2162,13 @@ export class Controller {
    * 넷 중 서로를 기다릴 이유가 있는 것은 "대상이 어디 사는가"(메시지 조회) 하나뿐이다:
    *  - 대상이 **이미 스토어에 있으면** 메시지 조회를 건너뛴다(채널 열기의 증분이 최신화한다).
    *  - 스레드 조회는 채널·뿌리·seq 만 알면 되므로 채널 열기와 **동시에** 띄운다.
-   *  - around 창은 채널이 **이미 불러온 채널일 때만** 미리 띄운다. 그 채널의 열기는 증분
-   *    (새 것만)이라 옛 대상이 거기 실려 올 수 없고, 창이 꼭 필요하다는 것을 미리 안다.
-   *    처음 여는 채널은 최신 페이지에 대상이 있을 수 있어 지금까지처럼 **본 뒤에** 묻는다 —
-   *    쓸데없는 왕복을 만들지 않는다는 규율(`searchJump.test.ts`)을 지킨다.
+   *  - around 창도 대상이 이미 받아 온 구간(`coverage`)에 없으면 채널 열기와 **동시에** 띄운다(S3,
+   *    2026-12-04). 예전에는 이미 불러온 채널일 때만 그랬고, 처음 여는 채널은 첫 페이지를 본 뒤에
+   *    물어 링크 이동 하나가 왕복 셋을 차례로 기다렸다. 첫 페이지에 대상이 실려 오면 창 하나가
+   *    헛걸음이 되지만, 사람이 기다리는 왕복 하나를 줄이는 쪽을 택했다.
+   *  - 병합 순서는 응답이 오는 순서와 상관없이 늘 **첫 페이지 → 창**이다(창은 채널 열기를 기다린 뒤 넣는다).
+   *  - 기다리는 사이 사람이 다른 채널로 갔으면(`navGen`) 창·스레드·강조를 버린다.
+   *  - 뒤채움·자동 이어 받기는 강조 **뒤로** 미룬다(`afterJump`) — 대상 창과 경쟁하지 않게.
    */
   async openMessage(messageId: string, known?: MessageRow): Promise<void> {
     let target: MessageRow;
@@ -2040,7 +2205,7 @@ export class Controller {
      * `alsoInChannel` 답글은 채널에도 줄이 있으므로 지금처럼 받는다.
      */
     const wantsChannelWindow = !target.threadRootId || target.alsoInChannel;
-    const earlyAround = wantsChannelWindow && !covered() && this.loadedChannels.has(target.channelId)
+    const earlyAround = wantsChannelWindow && !covered()
       ? this.messagesPage(target.channelId, { around: target.seq })
       : null;
     const earlyThread = target.threadRootId
@@ -2050,7 +2215,29 @@ export class Controller {
     // 여는 동안 거절된 promise 가 처리되지 않은 거절로 떠오른다.
     earlyAround?.catch(() => undefined);
     earlyThread?.catch(() => undefined);
-    await this.openChannel(target.channelId, { reveal: !target.threadRootId });
+    const finishJump = this.beginJump(target.channelId);
+    try {
+      await this.jumpInto(target, wantsChannelWindow, covered, earlyAround, earlyThread);
+    } finally {
+      finishJump();
+    }
+  }
+
+  /** `openMessage` 의 채널 열기 이후 — 점프의 뒤채움 미루기(`beginJump`) 안에서 돈다. */
+  private async jumpInto(
+    target: MessageRow,
+    wantsChannelWindow: boolean,
+    covered: () => boolean,
+    earlyAround: Promise<MessagePage> | null,
+    earlyThread: Promise<MessagePage> | null,
+  ): Promise<void> {
+    const opening = this.openChannel(target.channelId, { reveal: !target.threadRootId });
+    // `openChannel` 은 동기 구간에서 `navGen` 을 올린다 — 그 값이 이 점프의 세대다.
+    const gen = this.navGen;
+    const stillHere = (): boolean =>
+      this.navGen === gen && this.store.getState().activeChannelId === target.channelId;
+    await opening;
+    if (!stillHere()) return;
     /**
      * 옛 메시지는 `openChannel` 이 불러온 **최신 페이지에 없다** — 강조할 DOM 이 없으니
      * 강조도 스크롤도 일어나지 않는다(검색 결과를 눌러도 아무 일이 없던 이유다). 그래서
@@ -2065,6 +2252,7 @@ export class Controller {
     if (wantsChannelWindow && !covered()) {
       try {
         const page = await (earlyAround ?? this.messagesPage(target.channelId, { around: target.seq }));
+        if (!stillHere()) return;
         this.store.getState().upsertMessages(target.channelId, page.messages, page.asOf);
         // 창이 말한 구간을 적는다 — 같은 자리로 다시 점프하면 창을 또 받지 않는다. 비어 왔으면
         // (지워진 자리) 그 seq 하나만 적어 둔다.
@@ -2081,32 +2269,83 @@ export class Controller {
     // 답글은 스레드 패널까지 연다 — 스레드 밖에서 보면 무엇에 대한 답인지 잃는다.
     // 대상의 seq 를 함께 준다: 스레드도 최신 페이지만 뜨므로, 주지 않으면 옛 답글은
     // 채널 쪽 창을 받아 놓고도 스레드 패널에는 없다(강조가 걸릴 DOM 이 그쪽이다).
+    if (!stillHere()) return;
     if (target.threadRootId) {
       // 채널을 **명시한다**: 여기서 활성 채널을 다시 읽으면 이 왕복 도중에 사람이 채널을
       // 옮긴 경우 엉뚱한 채널에 그 뿌리를 세운다(위 `openThread` 주석의 사고와 같은 모양).
       await this.openThread(target.threadRootId, {
         channelId: target.channelId, aroundSeq: target.seq, prefetched: earlyThread ?? undefined,
       });
+      if (!stillHere()) return;
     }
     // 강조는 openChannel 이 지운 **뒤에** 건다. 순서가 뒤바뀌면 방금 건 강조를 스스로 지운다.
-    this.store.getState().set({ highlightedMessageId: target.id });
+    this.store.getState().set({ highlightedMessageId: target.id, highlightIn: null });
   }
 
   /**
    * 그 스레드가 새 창에 열려 있을 때 글로 간다(계획판 창). 메인의 자리를 옮기지 않고 그 글이 실리게 한 뒤 강조만 건다.
    * 이 스레드의 글이 아니거나 물을 수 없으면 `false` — 부르는 쪽이 메인 창의 `openMessage` 로 넘긴다.
    */
-  async highlightInThreadWindow(channelId: string, rootId: string, messageId: string): Promise<boolean> {
+  async highlightInThreadWindow(windowKey: string, channelId: string, rootId: string, messageId: string): Promise<boolean> {
     try {
       const target = this.findCachedMessage(messageId) ?? await this.api.message(messageId);
       if (target.channelId !== channelId || (target.threadRootId ?? target.id) !== rootId) return false;
       const page = await this.messagesPage(channelId, { thread: rootId, around: target.seq });
       this.store.getState().upsertMessages(channelId, page.messages, page.asOf);
-      this.store.getState().set({ highlightedMessageId: target.id });
+      this.store.getState().set({ highlightedMessageId: target.id, highlightIn: windowKey });
       return true;
     } catch {
       return false;
     }
+  }
+
+  /** 메인의 이동이 지우는 강조 — 새 창의 강조(`highlightIn`)는 그 창 몫이라 건드리지 않는다. */
+  private mainHighlightCleared(): { highlightedMessageId?: null } {
+    return this.store.getState().highlightIn === null ? { highlightedMessageId: null } : {};
+  }
+
+  /**
+   * 링크가 가리키는 글을 찾는다(새 창의 링크, `state/windowView` 의 `openMessage`). 메인의 자리는 옮기지 않는다.
+   * 못 찾으면 `openMessage` 와 같은 사유로 사람에게 알리고 `null`.
+   */
+  async resolveMessage(messageId: string): Promise<MessageRow | null> {
+    const cached = this.findCachedMessage(messageId);
+    if (cached) return cached;
+    try {
+      return await this.api.message(messageId);
+    } catch (e) {
+      const status = e instanceof ApiError ? e.status : 0;
+      this.store.getState().pushNotice(
+        status === 404
+          ? this.t()('notice.messageGone')
+          : status === 403
+            ? this.t()('notice.messageForbidden')
+            : this.t()('notice.openMessageFailed'),
+      );
+      return null;
+    }
+  }
+
+  /**
+   * 새 창 안에서 그 글로 간다 — 글이 실리게 받고 **그 창의** 강조를 건다(`highlightIn`). 메인의 채널·스레드는 그대로다.
+   * `thread` 를 주면 그 스레드 쪽(답글 창), 아니면 채널 쪽 창을 받는다. 이미 받은 구간이면 왕복하지 않는다.
+   */
+  async jumpInWindow(windowKey: string, target: MessageRow, where: 'channel' | 'thread'): Promise<void> {
+    try {
+      if (where === 'thread') {
+        const rootId = target.threadRootId ?? target.id;
+        const page = await this.messagesPage(target.channelId, { thread: rootId, around: target.seq });
+        this.store.getState().upsertMessages(target.channelId, page.messages, page.asOf);
+      } else if (!this.covers(target.channelId, target.seq)) {
+        const page = await this.messagesPage(target.channelId, { around: target.seq });
+        this.store.getState().upsertMessages(target.channelId, page.messages, page.asOf);
+        const seqs = page.messages.map((m) => m.seq);
+        this.addCoverage(target.channelId, Math.min(target.seq, ...seqs), Math.max(target.seq, ...seqs));
+      }
+    } catch {
+      // 창을 못 받아도 강조는 건다 — 이미 실린 줄이면 그대로 간다(메인 `jumpInto` 와 같다).
+    }
+    this.store.getState().set({ highlightedMessageId: target.id, highlightIn: windowKey });
   }
 
   /** 스토어 어느 채널에든 실려 있는 그 메시지. 없으면 `null` — 서버에 물어야 한다. */
@@ -2227,7 +2466,7 @@ export class Controller {
 
   closeThread(): void {
     // 스레드를 닫으면 강조도 해제 — 스레드로 도달해 확인하고 닫는 것이 가장 흔한 경로다(#397).
-    this.store.getState().set({ threadRootId: null, highlightedMessageId: null });
+    this.store.getState().set({ threadRootId: null, ...this.mainHighlightCleared() });
   }
 
   /**
@@ -2442,6 +2681,23 @@ export class Controller {
   }
 
   /**
+   * **지금은 안 고른다(보류)**(s406). 닫기와 같은 문에 까닭 `held` 를 실어 보낸다. 낙관적 갱신을 하지 않는다 —
+   * 화면은 돌아온 글의 `closedReason` 으로만 그린다(옛 서버는 「답하지 않기」로 닫아 돌려준다). 거절은 줄이 말하도록 돌려준다.
+   */
+  async holdAsk(messageId: string, channelId: string): Promise<HoldFailure | null> {
+    try {
+      const m = await this.api.closeAsk(channelId, messageId, 'held');
+      this.store.getState().upsertMessages(channelId, [m]);
+      return null;
+    } catch (e) {
+      // 그 사이 답이 왔거나 닫혔다 — 서버가 참이다. 카드를 다시 받아 맞춘다.
+      await this.resyncAfterConflict(e, messageId);
+      if (!(e instanceof ApiError) || e.status !== 409) return 'network';
+      return e.code === 'hold_not_allowed' ? 'not_allowed' : 'rejected';
+    }
+  }
+
+  /**
    * 입력 중임을 알린다. 소켓으로 보내는 유일한 방향이다(그 외는 서버 → 클라이언트 단방향).
    * 소켓이 없으면 조용히 넘긴다 — 입력 중 표시는 없어도 대화가 되는 기능이다.
    */
@@ -2466,12 +2722,15 @@ export class Controller {
    * 미리보기를 연다(④). 오른쪽 패널에 서고, 토큰은 패널이 열 때마다 받는다(`issuePreview`).
    * 같은 첨부를 다시 누르면 그대로 둔다 — 닫는 것은 패널의 ✕·Esc 다.
    */
-  openArtifactPreview(attachment: AttachmentRow, from: 'channel' | 'thread' = 'channel'): void {
-    this.store.getState().set({ artifactPreview: attachment, artifactPreviewFrom: from });
+  openArtifactPreview(attachment: AttachmentRow, from: 'channel' | 'thread' = 'channel', opts?: { expanded?: boolean }): void {
+    const s = this.store.getState();
+    s.set(opts?.expanded
+      ? { artifactPreview: attachment, artifactPreviewFrom: from, artifactPreviewExpandSeq: s.artifactPreviewExpandSeq + 1 }
+      : { artifactPreview: attachment, artifactPreviewFrom: from, artifactPreviewExpandSeq: 0 });
   }
 
   closeArtifactPreview(): void {
-    this.store.getState().set({ artifactPreview: null, artifactPreviewFrom: null });
+    this.store.getState().set({ artifactPreview: null, artifactPreviewFrom: null, artifactPreviewExpandSeq: 0 });
   }
 
   /** 서명 경로를 받아 프레임에 넣을 절대 URL 과 함께 준다. 실패는 호출부(패널)가 상태로 말한다. */
@@ -2787,6 +3046,8 @@ export class Controller {
     const { activeChannelId, threadRootId } = this.store.getState();
     if (!activeChannelId) return;
     const tombstone = await this.api.deleteMessage(activeChannelId, messageId);
+    // 삭제 신호보다 이 응답이 먼저 오면 신호 쪽은 치울 것이 없다 — 앞의 글은 여기서 다시 묻는다.
+    if (this.dropDmHead(messageId)) this.swallow(this.refreshDms());
     /**
      * 답글이 남은 스레드 머리를 지우면 서버가 **자리표시자 행**을 돌려준다. 그것을 목록에서
      * 빼면 살아 있는 답글로 들어갈 문이 함께 사라진다 — 신고된 결함의 반대 방향이다.
@@ -2948,7 +3209,7 @@ export class Controller {
   updateAgent(
     id: string,
     patch: Partial<import('@harkroom/shared').AgentConfig>
-      & { handle?: string; displayName?: string; mcpServers?: string[]; trustSiblings?: boolean },
+      & { handle?: string; displayName?: string; mcpServers?: string[]; trustSiblings?: boolean; sharedInstructions?: boolean; sharedInstructionsRevision?: number },
   ): Promise<import('@harkroom/shared').AgentView> {
     return this.api.updateAgent(id, patch);
   }
@@ -2959,6 +3220,10 @@ export class Controller {
   }
 
   /** #129: 러너 종료 요청. 실패를 삼키지 않는다 — 요청이 갔는지 화면이 말해야 한다. */
+  listAgentStates(connections = false) { return this.api.listAgentStates(connections); }
+  getAgentActivity(agentId: string) { return this.api.getAgentActivity(agentId); }
+  clearExpiredToolGrants(accountId: string) { return this.api.clearExpiredToolGrants(accountId); }
+
   requestAgentStop(agentId: string): Promise<import('@harkroom/shared').AgentView> {
     return this.api.requestAgentStop(agentId);
   }
@@ -3028,6 +3293,30 @@ export class Controller {
     patch: Partial<import('@harkroom/shared').AgentDefaults>,
   ): Promise<import('@harkroom/shared').AgentDefaults> {
     return this.api.updateAgentDefaults(patch);
+  }
+
+  /** 공통 지시문. 실패를 삼키지 않는다 — 409 에 함께 온 지금 판·새 미리보기를 화면이 읽는다. */
+  sharedInstructions(): ReturnType<ApiClient['sharedInstructions']> { return this.api.sharedInstructions(); }
+  sharedInstructionsRevisions(...a: Parameters<ApiClient['sharedInstructionsRevisions']>): ReturnType<ApiClient['sharedInstructionsRevisions']> {
+    return this.api.sharedInstructionsRevisions(...a);
+  }
+  sharedInstructionsRevision(revision: number): ReturnType<ApiClient['sharedInstructionsRevision']> {
+    return this.api.sharedInstructionsRevision(revision);
+  }
+  sharedInstructionsReceivers(): ReturnType<ApiClient['sharedInstructionsReceivers']> { return this.api.sharedInstructionsReceivers(); }
+  previewSharedInstructions(...a: Parameters<ApiClient['previewSharedInstructions']>): ReturnType<ApiClient['previewSharedInstructions']> {
+    return this.api.previewSharedInstructions(...a);
+  }
+  saveSharedInstructions(...a: Parameters<ApiClient['saveSharedInstructions']>): ReturnType<ApiClient['saveSharedInstructions']> {
+    return this.api.saveSharedInstructions(...a);
+  }
+  revertSharedInstructions(...a: Parameters<ApiClient['revertSharedInstructions']>): ReturnType<ApiClient['revertSharedInstructions']> {
+    return this.api.revertSharedInstructions(...a);
+  }
+  setSharedInstructionsReceivers(
+    ...a: Parameters<ApiClient['setSharedInstructionsReceivers']>
+  ): ReturnType<ApiClient['setSharedInstructionsReceivers']> {
+    return this.api.setSharedInstructionsReceivers(...a);
   }
 
   /** 투영 설정. admin 전용이라 실패를 삼키지 않는다 — 화면이 실패를 그려야 한다. */
@@ -3218,8 +3507,8 @@ export class Controller {
   agentModelOptions(agentId: string): Promise<AgentModelOptions> {
     return this.api.agentModelOptions(agentId);
   }
-  setAgentPickableModels(agentId: string, models: AgentPickableModel[], clearOutside = false): Promise<AgentPickableSaved> {
-    return this.api.setAgentPickableModels(agentId, models, clearOutside);
+  agentHarnesses(agentId: string): Promise<string[]> {
+    return this.api.agentHarnesses(agentId);
   }
 
   /** 스레드 계획판을 받아 둔다(P4). 실패는 던진다 — 삼킬지는 부르는 쪽이 정한다. */
@@ -3336,8 +3625,9 @@ export class Controller {
    */
   async setThreadAgentModel(
     channelId: string, rootId: string, agentId: string, model: string | null, effort: string | null,
+    harness?: string | null,
   ): Promise<void> {
-    const row = await this.api.setThreadAgentModel(channelId, rootId, agentId, model, effort);
+    const row = await this.api.setThreadAgentModel(channelId, rootId, agentId, model, effort, harness);
     this.applyThreadAgentModel(rootId, agentId, row);
   }
 
@@ -3446,14 +3736,14 @@ export class Controller {
    */
   async sendDm(accountId: string, body: string): Promise<string> {
     const dm = await this.api.createDm([accountId]);
-    this.store.getState().set({ dms: await this.api.dms() });
+    await this.refreshDms();
     await this.send(body, [], dm.id);
     return dm.id;
   }
 
   async startDm(accountId: string): Promise<void> {
     const dm = await this.api.createDm([accountId]);
-    this.store.getState().set({ dms: await this.api.dms() });
+    await this.refreshDms();
     await this.openChannel(dm.id);
   }
 
@@ -3721,7 +4011,8 @@ export class Controller {
     const store = this.store.getState();
     // 뒤로·앞으로 이동도 채널을 새로 여는 것이다 — 접힘 기본값이 여기서 갈리면
     // 같은 채널이 어떻게 도착했는지에 따라 다르게 보인다(#217).
-    store.set({ activeChannelId: channelId, threadRootId: null, highlightedMessageId: null });
+    this.navGen++;
+    store.set({ activeChannelId: channelId, threadRootId: null, ...this.mainHighlightCleared() });
     this.rememberChannel(channelId);
     const since = this.loadedChannels.has(channelId)
       ? Math.max(0, ...(store.messages[channelId] ?? []).map((m) => m.seq))
@@ -3859,8 +4150,13 @@ export class Controller {
   approveDelegation(grantId: string): Promise<void> { return this.api.approveDelegation(grantId); }
   getMergeAccounts(agentId: string, operatorId?: string) { return this.api.getMergeAccounts(agentId, operatorId); }
   listAllowedOperators(agentId: string) { return this.api.listAllowedOperators(agentId); }
-  addAllowedOperator(agentId: string, operatorId: string) { return this.api.addAllowedOperator(agentId, operatorId); }
+  addAllowedOperator(agentId: string, operatorId: string, credentialId?: string) { return this.api.addAllowedOperator(agentId, operatorId, credentialId); }
   removeAllowedOperator(agentId: string, operatorId: string) { return this.api.removeAllowedOperator(agentId, operatorId); }
+  ownerApproval(messageId: string) { return this.api.ownerApproval(messageId); }
+  /** 소유자 확인 카드의 허락 — 거절 까닭을 돌려준다(null 이면 됐다). */
+  approveOwnerApproval(messageId: string, channelId: string, digest: string) {
+    return this.sendAskAnswer(messageId, channelId, () => this.api.approveOwnerApproval(messageId, digest));
+  }
   approvePermissionOnce(agentId: string, requestId: string, body: { ghUser?: string; relaxChecks: boolean; number: number; headSha: string; failedChecks?: string[] }) {
     return this.api.approvePermissionOnce(agentId, requestId, body);
   }
@@ -3901,7 +4197,7 @@ export class Controller {
   /** 사이드바 배지(open 개수)와 `⋯` 메뉴 문구(담겼는가)를 한 왕복으로 갱신한다. */
   async loadSavedSummary(): Promise<{ openCount: number; messageIds: string[] }> {
     const summary = await this.api.savedSummary();
-    this.store.getState().set({ savedCount: summary.openCount, savedIds: summary.messageIds });
+    this.store.getState().set({ savedCount: summary.openCount ?? 0, savedIds: summary.messageIds ?? [] });
     return summary;
   }
 
@@ -4002,9 +4298,9 @@ export class Controller {
     return this.api.getSkill(slug);
   }
 
-  /** 스킬 승인(#311). admin 전용. */
-  approveSkill(slug: string): Promise<WorkspaceSkillView> {
-    return this.api.approveSkill(slug);
+  /** 스킬 승인(#311). admin 전용. `body` 는 사람이 화면에서 본 본문이다. */
+  approveSkill(slug: string, body: string): Promise<WorkspaceSkillView> {
+    return this.api.approveSkill(slug, body);
   }
 
   /** 스킬 비활성화/거부(#311). admin 전용. */
@@ -4148,6 +4444,19 @@ export function isCredentialRejection(err: unknown): boolean {
 /** 복원 재시도 간격. 마지막 값에서 멈춰 그 간격으로 계속 시도한다. */
 const RESTORE_RETRY_MS: readonly number[] = [2_000, 5_000, 15_000, 30_000, 60_000];
 
+/** 복원 재시도를 기다리는 커뮤니티의 「지금 시도」(엔트리 id 별). 붙거나 그만두면 빠진다. */
+const waitingRestores = new Map<string, () => void>();
+
+/**
+ * 끊긴 커뮤니티의 「다시 연결」(커뮤니티 메뉴). 기동 복원이 다음 차례를 기다리는 중이면 그것을 지금 돌리고,
+ * 세션이 있으면 소켓을 지금 다시 건다. 어느 쪽이든 원래 있던 재시도를 앞당길 뿐이라 두 번 붙지 않는다.
+ */
+export function reconnectCommunity(id: string): void {
+  const now = waitingRestores.get(id);
+  if (now) { now(); return; }
+  useCommunityRegistry.getState().entries.find((e) => e.id === id)?.controller?.reconnectNow();
+}
+
 export interface RestoreHandle {
   /** 복원을 그만둔다 — 재시도 타이머를 끄고, 붙은 컨트롤러를 끝내고, 엔트리를 뺀다. */
   cancel(): void;
@@ -4205,6 +4514,7 @@ export function restoreCommunitySession(opts: {
 
   const attempt = async (n: number): Promise<void> => {
     timer = null;
+    waitingRestores.delete(entry.id);
     if (!alive()) return;
     const controller = new Controller(
       opts.makeApi ? opts.makeApi() : new ApiClient(opts.baseUrl, opts.token),
@@ -4227,10 +4537,15 @@ export function restoreCommunitySession(opts: {
       useCommunityRegistry.getState().attachController(entry.id, null);
       if (isCredentialRejection(err)) {
         drop();
+        forgetPlaces(lastChannelScope(opts.baseUrl, opts.accountId));
         opts.onCredentialRejected(opts.accountId);
         return;
       }
       timer = setTimeout(() => { void attempt(n + 1); }, delays[Math.min(n, delays.length - 1)]);
+      waitingRestores.set(entry.id, () => {
+        if (timer) clearTimeout(timer);
+        void attempt(n + 1);
+      });
     }
   };
 
@@ -4240,6 +4555,7 @@ export function restoreCommunitySession(opts: {
       cancelled = true;
       if (timer) clearTimeout(timer);
       timer = null;
+      waitingRestores.delete(entry.id);
       current?.stop();
       current = null;
       drop();
@@ -4332,8 +4648,7 @@ export async function removeCommunity(id: string): Promise<{ empty: boolean }> {
   entry.controller?.stop();
   if (entry.accountId) await sessionStore.remove(entry.accountId);
   // 키체인에서 뺀 커뮤니티의 마지막 채널 기억도 지운다 — 같은 수명이다(`clearLocal`).
-  const scope = lastChannelScope(entry.baseUrl, entry.accountId);
-  if (scope) lastChannelStorage.remove(scope);
+  forgetPlaces(lastChannelScope(entry.baseUrl, entry.accountId));
   if (registry.entries.length > 1) {
     useCommunityRegistry.getState().remove(id);
     return { empty: false };

@@ -665,3 +665,62 @@ fn grew_since_ignores_lines_before_turn_start_offset() {
         0
     );
 }
+
+fn call(ts: &str, name: &str, input: serde_json::Value) -> serde_json::Value {
+    json!({"type": "assistant", "timestamp": ts, "message": {"role": "assistant", "content": [
+        {"type": "text", "text": "t"},
+        {"type": "tool_use", "id": "x", "name": name, "input": input},
+    ]}})
+}
+
+/// 이 턴의 `Skill` 호출만, 부른 차례로 중복 없이 — 앞 턴·곁가지·사람 줄·다른 도구·빈 이름은 세지 않는다.
+#[test]
+fn skill_uses_of_this_turn_only() {
+    let t = TempDir::new();
+    let at = "2026-10-09T11:00:00Z";
+    let mut side = call(at, "Skill", json!({"skill": "from-sidechain"}));
+    side["isSidechain"] = json!(true);
+    let mut quoted = call(at, "Skill", json!({"skill": "assistant"}));
+    quoted["type"] = json!("user");
+    let lines: Vec<String> = [
+        call(
+            "2026-10-09T10:00:00Z",
+            "Skill",
+            json!({"skill": "old-turn"}),
+        ),
+        call(at, "Skill", json!({"skill": "deploy"})),
+        call(at, "Bash", json!({"skill": "Skill"})),
+        call(at, "Skill", json!({"skill": "pr-recipe", "args": "x"})),
+        call(at, "Skill", json!({"skill": "deploy"})),
+        call(at, "Skill", json!({"skill": " "})),
+        call(at, "Skill", json!({"nope": 1})),
+        side,
+        quoted,
+    ]
+    .iter()
+    .map(ToString::to_string)
+    .collect();
+    write_session(&t.0, "s1", &lines);
+    let since = ms("2026-10-09T10:30:00Z").unwrap();
+    assert_eq!(
+        read_skill_uses(C, Some("s1"), dirs(&t.0), since),
+        ["deploy", "pr-recipe"]
+    );
+    // 셀 수 없는 하네스·세션 미상·파일 없음은 빈 목록
+    assert!(read_skill_uses(AgentHarness::Codex, Some("s1"), dirs(&t.0), since).is_empty());
+    assert!(read_skill_uses(C, None, dirs(&t.0), since).is_empty());
+    assert!(read_skill_uses(C, Some("s9"), dirs(&t.0), since).is_empty());
+}
+
+/// 턴 첫머리에 부른 스킬은 뒤 기록이 꼬리 창(256KB)보다 길어져도 센다.
+#[test]
+fn skill_use_before_long_record_is_counted() {
+    let t = TempDir::new();
+    let at = "2026-10-09T11:00:00Z";
+    let long = call(at, "Bash", json!({"command": "x".repeat(320 * 1024)})).to_string();
+    let first = call(at, "Skill", json!({"skill": "deploy"})).to_string();
+    write_session(&t.0, "s1", &[first, long]);
+    let tail = read_transcript_tail("s1", dirs(&t.0)).unwrap();
+    assert!(!tail.contains("deploy"), "꼬리 창에는 그 호출이 없다");
+    assert_eq!(read_skill_uses(C, Some("s1"), dirs(&t.0), 0), ["deploy"]);
+}

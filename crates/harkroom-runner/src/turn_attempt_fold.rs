@@ -86,6 +86,7 @@ fn blind_failure(mut e: AttemptError) -> AttemptError {
 
 /// 보고처 약속(깨움 턴만) — 가림 목록을 뺀 몫.
 pub struct PromiseInputs<'a> {
+    pub kind: crate::turn_report::PromiseKind,
     pub report_to: &'a WakeReportTo,
     pub base_seq: i64,
     pub scheduled_turn_id: Option<&'a str>,
@@ -140,6 +141,7 @@ pub fn run_after_turn<'a, L: RunnerLink>(
         (Some(p), Some(anchor)) => report_promise_runner(
             client,
             ReportPromise {
+                kind: p.kind,
                 me_id: i.me_id,
                 report_to: p.report_to,
                 base_seq: p.base_seq,

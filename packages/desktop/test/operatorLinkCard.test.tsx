@@ -1,15 +1,13 @@
 /**
  * 안 A(#2576) 끊김 카드 — 클릭이 필요한 두 장면을 시험으로 잰다(실물 번들에서는 화면 자동 조작을 쓰지 않았다).
- * ① 설정 › 에이전트 격자의 빨간 칩 → 접어 둔 카드가 다시 펴지고 초점을 받는다.
+ * ① 에이전트 목록의 [자세히](`AgentPanelList`) → 접어 둔 카드가 다시 펴지고 초점을 받는다.
  * ② [지금 다시 시도] 누른 뒤 — 「다시 시도하는 중…」은 거절이 곧바로 와도 최소 1.5초 남는다(designer 실물 지적).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, act, waitFor } from '@testing-library/react';
-import type { AgentView } from '@harkroom/shared';
 import type { ServerLinkState } from '@harkroom/shared/daemonProtocol';
 import { usePrefsStore } from '../src/state/prefsStore';
-import { useOperatorLinkStore } from '../src/state/operatorLinkStore';
-import { AgentGrid } from '../src/components/settings/AgentGrid';
+import { focusOperatorLinkCard, useOperatorLinkStore } from '../src/state/operatorLinkStore';
 
 const retryNow = vi.fn<(c?: string | null) => Promise<boolean>>();
 vi.mock('../src/lib/operatorLink', async (orig) => ({
@@ -92,30 +90,13 @@ describe('[지금 다시 시도] 누른 뒤', () => {
   });
 });
 
-describe('설정 › 에이전트 격자의 빨간 칩 → 카드', () => {
-  const agent: AgentView = {
-    id: 'id-alpha', handle: 'alpha', displayName: 'alpha', kind: 'agent', isAdmin: false, role: 'member', assignment: null,
-    invokeScope: 'community', credentialScope: 'none', invokers: [], delegates: [], mcpServers: [], instructions: '',
-    harness: 'claude-code', model: null, effort: null, workingDir: null, mentionPermission: 'auto', ownerAccountId: null,
-    disabled: false, deleted: false, runnerVersion: null, stopRequestedAt: null, stopAckedAt: null, lastTurnAt: null,
-    status: 'available', statusText: null, avatarAttachmentId: null,
-  } as AgentView;
-
-  it('[나중에]로 접은 카드가 칩을 누르면 다시 펴지고 초점을 받는다', async () => {
+describe('에이전트 목록의 [자세히] → 카드', () => {
+  it('[나중에]로 접은 카드가 목록에서 부르면 다시 펴지고 초점을 받는다', async () => {
     useOperatorLinkStore.setState({ phase: 'long', localAgentIds: ['id-alpha'] });
-    render(
-      <>
-        <Card v={view(down(15), ['id-alpha'])} />
-        <AgentGrid agents={[agent]} selectedId={null} runnerStates={{}} online={[]} connected
-          onPick={vi.fn()} onCreate={vi.fn()} canCreate />
-      </>,
-    );
+    render(<Card v={view(down(15), ['id-alpha'])} />);
     fireEvent.click(screen.getByTestId('op-link-later'));
     expect(screen.queryByTestId('op-link-long')).toBeNull();
-    const chip = screen.getByTestId('agent-link-alpha');
-    expect(chip.tagName).toBe('BUTTON');
-    expect(chip.textContent).toBe('멈춤 · 연결 끊김');
-    fireEvent.click(chip);
+    act(() => focusOperatorLinkCard());
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('op-link-long')));
   });
 });

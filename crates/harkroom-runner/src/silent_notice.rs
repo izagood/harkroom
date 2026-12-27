@@ -14,6 +14,9 @@ use crate::turn_notice::{
 
 /// 정본 `SILENT_ACK_EMOJI` — 턴이 덧붙일 말 없이 끝났다는 표시.
 pub const SILENT_ACK_EMOJI: &str = "✅";
+/// 넘겨받은 일(`Delegated`)을 글 없이 끝낸 턴의 표시 — ✅ 는 「완료」로 읽혀 위임자가 결과를 기다리지 않는다(2026-12-10).
+/// 그 일은 아직 열려 있고 서버 목적 루프가 다시 부른다는 뜻으로 ⏳ 를 단다.
+pub const SILENT_PENDING_EMOJI: &str = "⏳";
 
 /// 정본 `AGENT_CALL_NO_ANSWER` — 에이전트가 부른 턴이 화면으로 끝났는데 옮길 답이 없을 때의 줄.
 pub const AGENT_CALL_NO_ANSWER: &str = "(답을 남기지 못하고 끝났습니다 — 화면에도 옮길 답이 없었습니다. 다시 부를지는 사람이 정합니다.)";
@@ -247,9 +250,15 @@ pub fn silent_turn_notice(i: &SilentTurnInput<'_>) -> SilentTurnNotice {
         // 끝내도 된다」고 하므로 빈 결과는 실패가 아니다. 스레드에 줄을 남기지 않고 ✅ 와 러너 로그(끝말)로만 남긴다.
         // 담당 쪽(`Delegated`)도 같다(D3) — 러너는 넘겨받은 일을 대신 실패로 닫지 않는다. 말없이 끝난 담당은 서버의 목적 루프가
         // 다시 부르고, 멈추면 서버가 위임자에게 알린다. 러너가 실패 줄을 올리면 그 글이 위임을 닫아 루프가 닿지 못한다.
-        NudgeCaller::Wake | NudgeCaller::DelegationOutcome | NudgeCaller::Delegated => {
+        NudgeCaller::Wake | NudgeCaller::DelegationOutcome => {
             return SilentTurnNotice::React {
                 emoji: SILENT_ACK_EMOJI,
+            };
+        }
+        // 넘겨받은 일은 열린 채 남는다 — ✅(완료로 오독) 대신 ⏳.
+        NudgeCaller::Delegated => {
+            return SilentTurnNotice::React {
+                emoji: SILENT_PENDING_EMOJI,
             };
         }
         NudgeCaller::Agent => {

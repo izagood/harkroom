@@ -9,14 +9,17 @@ library;
 
 import 'package:flutter/material.dart';
 
+import '../api/agent_meta.dart' show LoopStall;
 import '../api/api_client.dart';
 import '../api/api_error.dart';
 import '../api/ask.dart';
+import '../api/merge_card_text.dart';
 import '../api/models.dart';
 import '../api/permission_card.dart' show permOptApproveMandate, permOptApproveNewMandate, permOptApproveOnce, permOptApproveTurn;
 import '../i18n/i18n.dart';
 import '../screens/message_link.dart' show openMessageLink;
 import '../state/app_scope.dart';
+import '../ui/ask_hold_row.dart';
 import '../ui/tokens.dart';
 import 'a2ui_check.dart';
 import 'a2ui_row_layout.dart';
@@ -24,6 +27,7 @@ import 'a2ui_v10.dart';
 import 'a2ui_v9.dart';
 import 'a2ui_view.dart';
 import 'card_press.dart';
+import 'stall_choice.dart';
 
 const _serverOrigins = ['server_choice', 'server_grant'];
 
@@ -225,9 +229,15 @@ class _CardUiViewState extends State<CardUiView> {
   /// 답했거나 닫힌 물음 — 버튼을 모두 끈다(Q4 designer d). [build] 가 매번 다시 정한다.
   bool _closed = false;
 
-  /// 글로 답해 닫힌(`replied`) ② 선택 카드를 「그래도 고르기」로 다시 펼쳤다 — 옛 AskCard `_pickAnyway` 와 같다.
-  /// 서버는 이 사유로 닫힌 카드의 늦은 답만 받는다(ask.rs `answer_ask_row`). 화면에만 있는 값이라 다시 그리면(새 글 등) 유지된다.
+  /// 글로 답해 닫혔거나(`replied`) 보류한(`held`) ② 선택 카드를 「그래도 고르기」로 다시 펼쳤다 — 옛 AskCard `_pickAnyway` 와 같다.
+  /// 서버는 이 두 사유로 닫힌 카드의 늦은 답만 받는다(ask.rs `answer_ask_row`). 화면에만 있는 값이라 다시 그리면(새 글 등) 유지된다.
   bool _pickAnyway = false;
+
+  /// 보류(「지금은 안 고름」)를 보내는 중 — 보류 줄이 「보류하는 중…」이 되고 선택지·Reply 도 꺼진다([_busy] 와 같이 선다).
+  bool _holding = false;
+
+  /// 보류가 거절됐거나(409) 못 보냈다 — 보류 줄 아래 한 줄. 다시 누르면 지운다.
+  AskHoldNote? _holdNote;
 
   /// 이 글 meta 의 물음이 답해졌을 때 고른 선택지 id.
   String? _chose;
@@ -284,6 +294,7 @@ class _CardUiViewState extends State<CardUiView> {
       _pendingIndex = index;
       _failed = false;
       _rejectCode = null;
+      _holdNote = null;
     });
     try {
       final ok = await f();
@@ -318,6 +329,40 @@ class _CardUiViewState extends State<CardUiView> {
         setState(() {
           _busy = false;
           _pendingIndex = null;
+        });
+      }
+    }
+  }
+
+  /// 보류 줄 누름 — `ask-close` 에 `reason: held`. 확인 창은 없다.
+  ///
+  /// **「보류함」은 여기서 그리지 않는다.** 앱 상태가 서버가 돌려준 글로 그 자리를 덮고, [build] 가 그 글의
+  /// `ask.closedReason` 으로 그린다 — 200 이어도 그 글이 보류가 아니면(그 사이 답 등) 그 글대로 선다.
+  Future<void> _hold() async {
+    if (_busy) return;
+    final app = context.getInheritedWidgetOfExactType<AppScope>()?.notifier;
+    final m = widget.message;
+    setState(() {
+      _busy = true;
+      _holding = true;
+      _holdNote = null;
+      _failed = false;
+      _rejectCode = null;
+    });
+    try {
+      // 앱의 api 를 쓸 때만 앱 상태 길로(응답 글을 그 자리에서 반영). 시험이 api 를 넣으면 그 api 로 바로.
+      if (widget.api == null && app != null) {
+        await app.holdAsk(m.channelId, m.id);
+      } else {
+        await widget.api!.closeAsk(m.channelId, m.id, reason: 'held');
+      }
+    } catch (e) {
+      if (mounted) setState(() => _holdNote = askHoldNoteOf(e));
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _holding = false;
         });
       }
     }
@@ -367,9 +412,17 @@ class _CardUiViewState extends State<CardUiView> {
     // 「사람 아무나」도 사람인 나에게는 내 차례다(옛 ask_card·데스크톱 askIsForMe 와 같다, designer Q4 B2).
     final to = ask?.to;
     final forMe = meId != null && (to is AskAnyHuman || (to is AskAccount && to.accountId == meId));
-    // 글로 답해 닫힌 ② 카드만 다시 열 수 있다 — 답한 카드·대체·만료·답하지 않기는 그대로 잠근다(서버도 받지 않는다).
-    final canReopen = widget.origin == 'server_choice' && ask != null && ask.isReplied && forMe;
+    // 글로 답해 닫혔거나 보류한 ② 카드만 다시 열 수 있다 — 답한 카드·대체·만료·답하지 않기는 그대로 잠근다(서버도 받지 않는다).
+    final canReopen = widget.origin == 'server_choice' && ask != null && ask.takesLateAnswer && forMe;
     final reopened = canReopen && _pickAnyway;
+    // 보류 줄 — 열린 ② 카드에서 내가 답할 사람이고 서버가 보류를 받는 카드일 때만(권한·머지 거절·멈춤·특정 계정 앞 카드는 아니다).
+    // 묶음 결정 줄에 끼운 카드에도 없다. 다시 펼친 보류 카드는 열린 카드가 아니라 줄이 다시 서지 않는다.
+    final canHold = widget.origin == 'server_choice' &&
+        ask != null &&
+        ask.isOpen &&
+        forMe &&
+        widget.answerOption == null &&
+        askHoldable(widget.message.meta);
     // ③ 권한 카드 — 선택지 답 없이 다른 길(글 승인·이번 한 번 머지 등)로 결정된 요청도 닫힌 카드다.
     // 서버는 그 요청에 다시 답을 받지 않는다 — 버튼을 열어 두면 누를 때마다 거절 토스트만 남는다.
     _closed = (ask != null && !ask.isOpen && !reopened) || pressLabel != null || permissionDecided(widget.message.meta);
@@ -386,7 +439,11 @@ class _CardUiViewState extends State<CardUiView> {
           ? (ask.answeredText ?? chose)
           : chose == permOptApproveTurn
               ? t.cardGrantApproveTurn
-              : ask.options.where((o) => o.id == chose).map((o) => o.label).firstOrNull ?? chose;
+              // 멈춤 카드는 고른 선택지 이름도 앱 사전에서 찾는다(선택지 목록과 같은 글자).
+              : stallChoiceText(t, LoopStall.read(widget.message.meta), chose)?.label ??
+                  (isMergeCard(widget.message.meta) ? mergeOptionLabel(chose, t) : null) ??
+                  ask.options.where((o) => o.id == chose).map((o) => o.label).firstOrNull ??
+                  chose;
       final time = _hm(_answeredAt(widget.message));
       final by = ask.answeredBy;
       // 글 「승인」은 이번 한 번(`approve_once`)으로 닫힌다 — ask 선택지에 없으니 무엇을 허락했는지·누가·글로를 적는다(시안 v1 ⑤).
@@ -400,6 +457,12 @@ class _CardUiViewState extends State<CardUiView> {
               if (tail && _answeredVia(widget.message) == 'chat') t.cardViaChat(time).trim() else if (time.isNotEmpty) time,
             ].join(' · ')
           : (by != null && by != meId ? t.cardAnsweredBy(label, time, nameOf(by)) : t.cardAnswered(label, time)).replaceAll('  ', ' ').trim();
+    } else if (ask != null && ask.isHeld && pressLabel == null) {
+      // 보류한 카드 — 서버가 적은 `closedReason: held` 로만 선다. 답할 사람에게는 늦게 고를 수 있다고, 남에게는 누가 보류했는지.
+      final at = ask.closedAt == null ? null : DateTime.tryParse(ask.closedAt!);
+      final head = t.askHeld(_hm(at)).trim();
+      final by = ask.closedBy;
+      status = forMe ? '$head · ${t.askHeldWhy}' : (by == null ? head : '$head · ${t.askHeldBy(nameOf(by))}');
     } else if (ask != null && !ask.isOpen && pressLabel == null) {
       status = t.askClosed;
     } else if (pressLabel == null && permissionDecided(widget.message.meta)) {
@@ -517,6 +580,16 @@ class _CardUiViewState extends State<CardUiView> {
               ],
             ),
           ),
+          // 카드 맨 끝 — 폭 전체 점선 아래 보류 줄(시안 B). 거절·실패 한 줄은 카드가 그 사이 닫혔어도 남는다.
+          if (canHold || _holdNote != null)
+            AskHoldRow(
+              id: widget.message.id,
+              showRow: canHold,
+              holding: _holding,
+              onTap: _busy ? null : _hold,
+              note: _holdNote,
+              accent: myTurn,
+            ),
         ],
       )),
     );
@@ -751,10 +824,12 @@ class _CardUiViewState extends State<CardUiView> {
         if (c['spans'] is List) return KeyedSubtree(key: Key('card-text-$id'), child: A2uiText(c: c));
         // 평문 — 마크다운·자동 링크를 지나지 않는다(B9). agent- 글도 서버 글도 같은 Text 다.
         final variant = c['variant'];
+        final text = a2uiTextOf(c['text'] as Object, _dm);
         return Text(
           // v10 — `{path}`·표시 함수는 이 그림의 데이터 모델로 푼 평문(링크·마크다운 없음).
           // 글자가 없는 Text(검사를 건너 들어온 틀린 트리)는 예외 — [_safeNode] 가 점선 상자로 바꾼다.
-          a2uiTextOf(c['text'] as Object, _dm),
+          // 머지 카드의 이유 글(서버 층)은 서버가 쓴 틀만 앱 언어로 바꾼다.
+          grant && isMergeCard(widget.message.meta) ? mergeReasonText(text, widget.message.meta, t) : text,
           key: Key('card-text-$id'),
           style: TextStyle(
             color: variant == 'caption' ? k.fgMuted : k.fg,
@@ -892,6 +967,18 @@ class _CardUiViewState extends State<CardUiView> {
         // 선택지 A안(#1·#2·#3) — 테두리 하나로 묶은 목록, 줄 사이 1px 선, 왼쪽 정렬, 줄 높이 44, 그린 원 18.
         // 고른 것은 같은 글 meta 의 답으로 안다. ② 선택 카드는 힌트 한 줄을 그대로 둔다(① 그림은 꼬리가 대신한다).
         final pickLabel = c['label'];
+        // 선택지 설명 — 서버 트리의 선택지는 이름과 위치뿐이라, ② 선택 카드는 같은 글 meta 의 같은 위치 선택지에서 읽는다
+        // (데스크톱 `choiceTexts`). 수가 어긋나면 서버 트리 그대로 그린다. 멈춤 카드는 이름·설명 모두 선택지 id 로 앱 사전에서 찾는다.
+        final metaOpts = widget.origin == 'server_choice' ? AskMeta.read(widget.message.meta)?.options : null;
+        final aligned = metaOpts != null && metaOpts.length == opts.length ? metaOpts : null;
+        final stall = aligned == null ? null : LoopStall.read(widget.message.meta);
+        String labelAt(int i) =>
+            (aligned == null ? null : stallChoiceText(t, stall, aligned[i].id)?.label) ?? opts[i]['label'] as String;
+        String? hintAt(int i) {
+          if (aligned == null) return null;
+          final h = stallChoiceText(t, stall, aligned[i].id)?.hint ?? aligned[i].hint;
+          return h == null || h.trim().isEmpty ? null : h;
+        }
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -919,14 +1006,16 @@ class _CardUiViewState extends State<CardUiView> {
                   for (var i = 0; i < opts.length; i++)
                     _ChoiceRow(
                       key: Key('card-choice-$id-$i'),
-                      label: opts[i]['label'] as String,
+                      label: labelAt(i),
+                      hint: hintAt(i),
+                      hintKey: Key('card-choice-option-hint-$id-$i'),
                       first: i == 0,
                       on: (_chose != null && router.askOptionIdAt(i) == _chose) || _pendingIndex == i,
                       pending: _busy && _pendingIndex == i,
                       muted: _busy && _pendingIndex != i,
                       onTap: _busy || _closed
                           ? null
-                          : () => _run(() => router.press(c, index: i), doneLabel: opts[i]['label'] as String, index: i),
+                          : () => _run(() => router.press(c, index: i), doneLabel: labelAt(i), index: i),
                     ),
                 ],
               ),
@@ -938,7 +1027,7 @@ class _CardUiViewState extends State<CardUiView> {
           key: Key('card-textfield-$id'),
           label: c['label'] as String,
           placeholder: c['placeholder'] as String?,
-          send: _closed ? null : (text) => _run(() => router.press(c, text: text)),
+          send: _closed || _busy ? null : (text) => _run(() => router.press(c, text: text)),
         );
       case 'BundleRow':
         final item = c['item'] as int;
@@ -957,7 +1046,7 @@ class _CardUiViewState extends State<CardUiView> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             for (final r in (c['rows'] as List).cast<Map>())
-              Text('${t.cardScopeField(r['field'] as String)}: ${r['value']}', style: TextStyle(color: k.fg)),
+              Text('${t.cardScopeField(r['field'] as String)}: ${r['field'] == 'expires' && isMergeCard(widget.message.meta) ? mergeExpiryText('${r['value']}', t) : r['value']}', style: TextStyle(color: k.fg)),
           ],
         );
       case 'GrantButton':
@@ -1020,6 +1109,8 @@ class _ChoiceRow extends StatelessWidget {
   const _ChoiceRow({
     super.key,
     required this.label,
+    this.hint,
+    this.hintKey,
     required this.first,
     required this.on,
     required this.pending,
@@ -1028,6 +1119,10 @@ class _ChoiceRow extends StatelessWidget {
   });
 
   final String label;
+
+  /// 고르기 전에 읽는 한 줄 — 누르면 바로 보내지므로 이름 아래에 늘 보인다. 없으면 그리지 않는다.
+  final String? hint;
+  final Key? hintKey;
   final bool first;
   final bool on;
   final bool pending;
@@ -1075,9 +1170,20 @@ class _ChoiceRow extends StatelessWidget {
                 mark,
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Text(
-                    label,
-                    style: TextStyle(color: muted ? k.fgMuted : k.fg, fontWeight: on ? FontWeight.w500 : null),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        label,
+                        style: TextStyle(color: muted ? k.fgMuted : k.fg, fontWeight: on ? FontWeight.w500 : null),
+                      ),
+                      if (hint != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(hint!, key: hintKey, style: TextStyle(fontSize: 12, color: k.fgMuted)),
+                        ),
+                    ],
                   ),
                 ),
               ],

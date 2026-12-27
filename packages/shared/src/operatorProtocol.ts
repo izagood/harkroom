@@ -41,6 +41,8 @@ export interface AgentDefinition {
   mcpServers: string[];
   /** MO5 — 배정 없이 허용 표로만 이 기기에 온 정의(추가 기기)면 true. 러너를 상주시키지 않고 깨움 때만 빌린다. */
   runnerPool?: boolean;
+  /** 이 기기의 주인이 이 에이전트의 실행 줄에 넣은 계정 풀 가운데 이 기기에 있는 것. 오퍼레이터가 로컬 설정 없이 받을지 스스로 다시 잰다. */
+  linePools?: { harness: string; name: string }[];
 }
 
 export type OperatorToServerFrame =
@@ -125,6 +127,8 @@ export type OperatorToServerFrame =
   | { type: 'pty.replay'; runnerId: string; sessionId: string; bytes: string }
   | { type: 'interactive.opened'; runnerId: string; requestId: string; sessionId: string; created: boolean }
   | { type: 'interactive.error'; runnerId: string; requestId: string; message: string }
+  /** 러너가 `session.cancel` 을 받았는지(F1). `reached` = 러너가 그 세션의 도는 프로세스에 종료 신호를 보냈다. */
+  | { type: 'session.cancel.ack'; runnerId: string; sessionId: string; reached: boolean }
   | { type: 'attention.required'; runnerId: string; sessionId: string; screen: string;
       claudePoolRank?: number; claudeAccountRank?: number | null; accountLabel?: string }
   /** 로컬 직결 입력의 바이트 수(R1) — 러너가 아니라 오퍼레이터의 로컬 터미널 허브가 낸다. 내용은 없다. */
@@ -182,20 +186,25 @@ export type ServerToOperatorFrame =
   | {
       type: 'work.pulled'; requestId: string; error?: string;
       works: { workId: string; agentId: string; channelId: string; threadRootId: string; rootId: string; attempts: number; leaseExpiresAt: string }[];
-    };
+    }
+  /**
+   * 반납 알림(X4b) — 그 에이전트의 자격 줄 하나가 풀렸다. 에이전트 id 만 싣는다. 받은 쪽은 곧 `work.pull` 을 묻는다(잡을지는 서버가 다시 판정).
+   * hello 에 `workNudge: true` 를 실은 오퍼레이터에게만 간다.
+   */
+  | { type: 'work.nudge'; agentId: string };
 
 const OPERATOR_TYPES = new Set<OperatorToServerFrame['type']>([
   'hello', 'capabilities', 'runner.started', 'runner.exited', 'runner.parked', 'runner.announce', 'session.started', 'session.updated', 'session.ended',
-  'pty.output', 'pty.replay', 'interactive.opened', 'interactive.error', 'attention.required', 'status', 'upgrade.progress',
+  'pty.output', 'pty.replay', 'interactive.opened', 'interactive.error', 'session.cancel.ack', 'attention.required', 'status', 'upgrade.progress',
   'local.input', 'gh.report', 'gh.lines.result', 'wake.ack', 'work.claim', 'work.renew', 'work.release', 'work.pull', 'account.pools',
 ]);
 const SERVER_TYPES = new Set<ServerToOperatorFrame['type']>([
   'assign', 'unassign', 'assign.synced', 'agent.restart', 'runner.kill', 'pty.replay.request', 'pty.input', 'pty.resize', 'viewer.count', 'session.cancel', 'interactive.open',
-  'local.writer', 'local.view', 'gh.lines.set', 'wake', 'work.claimed', 'work.renewed', 'work.pulled',
+  'local.writer', 'local.view', 'gh.lines.set', 'wake', 'work.claimed', 'work.renewed', 'work.pulled', 'work.nudge',
 ]);
 
 /** `hello` 와 배정 넷(`assign`·`unassign`·`assign.synced`·`agent.restart`)만 러너 밖의 말이다 — 나머지는 전부 `runnerId` 가 있어야 한다. */
-const NO_RUNNER_ID = new Set<string>(['hello', 'runner.parked', 'capabilities', 'status', 'upgrade.progress', 'gh.report', 'gh.lines.result', 'gh.lines.set', 'wake', 'wake.ack', 'work.claim', 'work.renew', 'work.release', 'work.pull', 'work.claimed', 'work.renewed', 'work.pulled', 'account.pools', 'assign', 'unassign', 'assign.synced', 'agent.restart']);
+const NO_RUNNER_ID = new Set<string>(['hello', 'runner.parked', 'capabilities', 'status', 'upgrade.progress', 'gh.report', 'gh.lines.result', 'gh.lines.set', 'wake', 'wake.ack', 'work.claim', 'work.renew', 'work.release', 'work.pull', 'work.claimed', 'work.renewed', 'work.pulled', 'work.nudge', 'account.pools', 'assign', 'unassign', 'assign.synced', 'agent.restart']);
 
 function parse(raw: string, known: Set<string>): Record<string, unknown> | null {
   let value: unknown;

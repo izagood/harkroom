@@ -71,39 +71,41 @@ describe('누가 누구에게', () => {
     setServer('0.4.113');
     const { unmount } = render(<InviteSettings />);
     await waitFor(() => expect(screen.getByTestId('members-list')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('member-toggle-m1'));
     expect(screen.queryByTestId('reset-code-open-m1')).toBeNull();
     unmount();
     setServer('0.4.122');
     render(<InviteSettings />);
+    fireEvent.click(screen.getByTestId('member-toggle-m1'));
     expect(await screen.findByTestId('reset-code-open-m1')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('member-toggle-o1'));
     expect(screen.queryByTestId('reset-code-open-o1')).toBeNull();
+    fireEvent.click(screen.getByTestId('member-toggle-a1'));
     expect(screen.queryByTestId('reset-code-open-a1')).toBeNull();
   });
 });
 
-describe('멤버와 초대의 로그인 ID(관리자만)', () => {
-  it('관리자·새 서버면 줄마다 로그인 ID 를 보인다', async () => {
+describe('멤버와 그룹의 로그인 ID(관리자만)', () => {
+  it('관리자·새 서버면 펼친 줄에 로그인 ID 를 보인다', async () => {
     const c = setup({ loginIds: vi.fn(async () => ({ m1: 'member-login-1' })) });
     useActiveStore.getState().set({ me: admin, accounts: { a1: admin, m1: member } });
     setServer('0.4.184');
     render(<InviteSettings />);
+    fireEvent.click(screen.getByTestId('member-toggle-m1'));
     expect((await screen.findByTestId('member-login-id-m1')).textContent).toContain('member-login-1');
     expect(c.loginIds).toHaveBeenCalled();
   });
 
-  it('긴 로그인 ID 는 @handle 뒤에서 잘리고 title 로 전체를 보인다(designer s1·n1) — 사람이 늘면 다시 읽는다(n2)', async () => {
+  it('긴 로그인 ID 도 자르지 않고 줄을 바꿔 다 보인다 — 사람이 늘면 다시 읽는다(n2)', async () => {
     const long = 'l'.repeat(64);
     const c = setup({ loginIds: vi.fn(async () => ({ m1: long })) });
     useActiveStore.getState().set({ me: admin, accounts: { a1: admin, m1: member } });
     setServer('0.4.184');
     render(<InviteSettings />);
+    fireEvent.click(screen.getByTestId('member-toggle-m1'));
     const value = await screen.findByTestId('member-login-id-value-m1');
-    expect(value.className).toContain('truncate');
-    expect(value.getAttribute('title')).toBe(long);
-    // 줄 끝 동작 칸이 아니라 @handle 뒤에 있다.
-    const row = screen.getByTestId('directory-row-m1');
-    const handle = within(row).getByText('@minji');
-    expect(handle.compareDocumentPosition(value) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(value.textContent).toBe(long);
+    expect(value.parentElement!.className).toContain('overflow-wrap:anywhere');
     const calls = c.loginIds.mock.calls.length;
     act(() => { useActiveStore.getState().set({ accounts: { a1: admin, m1: member, m2: member2 } }); });
     await waitFor(() => expect(c.loginIds.mock.calls.length).toBeGreaterThan(calls));
@@ -129,6 +131,7 @@ describe('멤버와 초대의 로그인 ID(관리자만)', () => {
     setServer('0.4.184');
     render(<InviteSettings />);
     await waitFor(() => expect(screen.getByTestId('members-list')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('member-toggle-m1'));
     expect(screen.queryByTestId('member-login-id-m1')).toBeNull();
   });
 });
@@ -196,6 +199,7 @@ describe('발급 창', () => {
     useActiveStore.getState().set({ me: owner, accounts: { o1: owner, m1: member } });
     setServer('0.4.122');
     render(<InviteSettings />);
+    fireEvent.click(screen.getByTestId('member-toggle-m1'));
     return screen.findByRole('button', { name: 'minji의 비밀번호 재설정 코드' });
   });
 
@@ -246,7 +250,7 @@ describe('발급 창', () => {
 });
 
 describe('로그인 화면', () => {
-  it('새 비밀번호를 정하는 자리(초대 가입)는 상한을 넘으면 문구로 막는다 — 로그인은 보지 않는다', () => {
+  it('새 비밀번호를 정하는 자리(첫 관리자)는 상한을 넘으면 문구로 막는다 — 로그인은 보지 않는다', () => {
     render(<ConnectScreen onConnected={vi.fn()} />);
     const pw = screen.getByTestId('connect-password') as HTMLInputElement;
     expect(pw.hasAttribute('maxlength')).toBe(false);
@@ -254,9 +258,9 @@ describe('로그인 화면', () => {
     fireEvent.change(pw, { target: { value: long } });
     // 로그인: 정해 둔 것을 대는 자리라 문구가 없다.
     expect(screen.queryByTestId('connect-password-too-long')).toBeNull();
-    fireEvent.click(screen.getByText('초대 토큰으로 이 커뮤니티에 들어가기'));
+    fireEvent.click(screen.getByText('처음 쓰는 서버 — 관리자 계정 만들기'));
     expect(screen.getByTestId('connect-password-too-long').textContent).toBe(`비밀번호는 ${PASSWORD_MAX_LENGTH}자를 넘을 수 없다.`);
-    expect((screen.getByRole('button', { name: '초대로 들어가기' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: '계정 만들기' }) as HTMLButtonElement).disabled).toBe(true);
     // 상한 안으로 줄이면 문구가 사라진다.
     fireEvent.change(screen.getByTestId('connect-password'), { target: { value: 'z'.repeat(PASSWORD_MAX_LENGTH) } });
     expect(screen.queryByTestId('connect-password-too-long')).toBeNull();

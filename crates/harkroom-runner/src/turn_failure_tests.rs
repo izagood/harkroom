@@ -9,6 +9,7 @@ fn facts<'a>(end: &'a EndState, tail: &'a str) -> FailFacts<'a> {
             exit_code: 143,
             timed_out: false,
             tail,
+            injected: true,
         },
         end,
         canceled_by: None,
@@ -39,6 +40,7 @@ fn reclaimed_after_speaking_or_finishing_is_success() {
         exit_code: 143,
         timed_out: false,
         tail: "",
+        injected: true,
     };
     assert!(ended_by_reclaim(&end));
     assert!(!turn_failed(&exit, &end));
@@ -60,6 +62,7 @@ fn reclaim_with_silence_stall_or_api_error_stays_failure() {
         exit_code: 0,
         timed_out: false,
         tail: "",
+        injected: true,
     };
     for end in [
         EndState {
@@ -91,12 +94,14 @@ fn clean_exit_is_not_failure() {
         exit_code: 0,
         timed_out: false,
         tail: "",
+        injected: true,
     };
     assert!(!turn_failed(&exit, &end));
     let exit = ExitFacts {
         exit_code: 0,
         timed_out: true,
         tail: "",
+        injected: true,
     };
     assert!(turn_failed(&exit, &end));
 }
@@ -363,4 +368,37 @@ fn marks_shown_api_error_is_masked() {
     let f = facts(&end, "");
     let m = failure_marks(&f, &stall_in(""), None, None, PAT, &[]);
     assert_eq!(m.harness_api_error_shown.as_deref(), Some(MASKED_API_ERROR));
+}
+
+/// B2 — 프롬프트를 넣기 전에 exit≠0 으로 끝난 하네스만 가린 출력 끝 줄을 문장에 싣는다. 넣은 뒤·시간 초과는 지금처럼 안 싣는다.
+#[test]
+fn early_exit_before_prompt_shows_masked_output() {
+    let end = EndState::default();
+    let secret = "lanekey-0123456789abcdefghijklmnopqrstuvwxyz".to_owned();
+    let tail = format!(
+        "env {secret}\r\nClaude Code could not start: bubblewrap is required for subprocess env scrubbing\r\n"
+    );
+    let mut f = facts(&end, &tail);
+    f.exit.exit_code = 1;
+    f.exit.injected = false;
+    let got = pick_failure(&f, PAT, std::slice::from_ref(&secret)).message();
+    assert!(
+        got.starts_with("harness 종료 1 — 프롬프트를 받기 전에 끝났다. 마지막 출력: "),
+        "{got}"
+    );
+    assert!(got.contains("bubblewrap is required"), "{got}");
+    assert!(
+        !got.contains(&secret) && got.contains("env (가림)"),
+        "{got}"
+    );
+    // 프롬프트를 넣은 뒤에 끝났으면 꼬리에 사람 글 에코가 섞일 수 있다 — 싣지 않는다.
+    f.exit.injected = true;
+    assert_eq!(pick_failure(&f, PAT, &[]).message(), "harness 종료 1");
+    // 시간 초과로 거둔 것은 스스로 끝난 것이 아니다.
+    f.exit.injected = false;
+    f.exit.timed_out = true;
+    assert_eq!(
+        pick_failure(&f, PAT, &[]).message(),
+        "harness 종료 1 (timeout)"
+    );
 }

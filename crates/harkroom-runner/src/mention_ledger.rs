@@ -10,13 +10,16 @@ use serde_json::Value;
 
 use crate::mention_scheduler::{
     BLOCKED_NOTICED_MAX, BUNDLE_MAX_ENTRIES, BUNDLE_MAX_FAILURES, DONE_UNREAD_MAX_MS,
-    GATE_REQUEUE_MAX, GATE_WAIT_MAX_MS, LEASE_RETRY_MS, LEASE_WAIT_MAX_MS, RECENTLY_DONE_MS,
-    backoff_for, is_plain_mention,
+    GATE_REQUEUE_MAX, GATE_WAIT_MAX_MS, HELD_ELSEWHERE_RETRY_MS, LEASE_RETRY_MS, LEASE_WAIT_MAX_MS,
+    ORPHAN_WAIT_MS, RECENTLY_DONE_MS, TIER_WAIT_MAX_MS, TIER_WAIT_RETRY_MS, backoff_for,
+    is_plain_mention,
 };
 use crate::poll_loop::BatchContext;
 
 /// 한 번에 묶어 싣는 본문 글자 수 상한(정본 `BUNDLE_MAX_CHARS = DELTA_MAX_CHARS / 2`, `prompt.ts` 60,000).
 pub const BUNDLE_MAX_CHARS: usize = 30_000;
+/// H6 — 임대와 맞추려 바로 다시 짓는 상한(항목별). 다시 지은 부품은 임대 값으로 지어지므로 보통 한 번이면 맞는다.
+pub const REBUILD_FAST_MAX: u32 = 2;
 
 /// 정본 `mentionAnchor` — 스레드 안이면 그 루트, 채널 최상위면 그 멘션 자신.
 pub fn mention_anchor(mention: &Value) -> &str {
@@ -30,6 +33,39 @@ pub fn mention_anchor(mention: &Value) -> &str {
 /// 정본 `SessionStore.threadKey`.
 pub fn thread_key(channel_id: &str, thread_root_id: Option<&str>) -> String {
     format!("{channel_id}/{}", thread_root_id.unwrap_or("_root"))
+}
+
+/// 턴 키를 스레드 키와 작업으로 가르는 구분자. `/` 가 아니어야 한다 — 열쇠를 `/` 로 자르는 곳(오퍼레이터
+/// `thread_of_key` 의 `rsplit_once('/')` 등)이 작업까지 뿌리로 읽는다.
+pub const WORK_SEP: char = '#';
+
+/// 턴 키(P2a C) — 작업이 있으면 `채널/뿌리#작업`, 없으면 스레드 키 그대로다(스위치가 꺼져 있으면 늘 없음 →
+/// 지금 키와 한 글자도 다르지 않다). 세션·작업 폴더·턴 칸·임대가 이 키로 작업마다 나뉜다.
+pub fn work_turn_key(thread_key: &str, work: Option<&str>) -> String {
+    match work.filter(|w| !w.is_empty()) {
+        Some(w) => format!("{thread_key}{WORK_SEP}{w}"),
+        None => thread_key.to_string(),
+    }
+}
+
+/// 턴 키 → 스레드 키(`#작업` 을 뗀다). 스레드 단위로 보는 곳(사람 제어·스레드 모델·고정 계정·표지)이 쓴다.
+pub fn thread_of_turn_key(key: &str) -> &str {
+    key.split_once(WORK_SEP).map_or(key, |(t, _)| t)
+}
+
+/// 두 턴 키가 한 러너 안에서 함께 설 수 없는가(P2a C). 같은 키이거나, 같은 스레드에서 한쪽이 스레드 전체(`''`)면 부딪친다 —
+/// **`''` 와 작업을 섞어 쥐지 않는다.** 같은 스레드의 서로 다른 작업끼리는 부딪치지 않는다.
+pub fn turn_keys_clash(a: &str, b: &str) -> bool {
+    a == b
+        || (thread_of_turn_key(a) == thread_of_turn_key(b)
+            && (work_of_turn_key(a).is_none() || work_of_turn_key(b).is_none()))
+}
+
+/// 턴 키의 작업. 작업 없는 키(`''`, 스레드 전체)면 `None`.
+pub fn work_of_turn_key(key: &str) -> Option<&str> {
+    key.split_once(WORK_SEP)
+        .map(|(_, w)| w)
+        .filter(|w| !w.is_empty())
 }
 
 /// 멘션 줄 하나의 스레드 키(앵커 기준).
@@ -92,6 +128,10 @@ pub struct Ledger {
     gate_waits: HashMap<i64, GateWait>,
     gate_requeues: HashMap<i64, GateRequeue>,
     lease_waits: HashMap<i64, u64>,
+    /// 자격 단계 기다림이 시작된 때(항목별) — `lease_waits` 와 따로 센다(상한이 다르다).
+    tier_waits: HashMap<i64, u64>,
+    /// H6 — 임대와 맞추려 바로 다시 지은 횟수(항목별). 상한을 넘으면 `lease_wait` 의 느린 길로 간다.
+    rebuilds: HashMap<i64, u32>,
     in_flight_entries: HashSet<i64>,
     in_flight_threads: HashSet<String>,
     blocked_noticed: HashSet<i64>,
@@ -100,6 +140,8 @@ pub struct Ledger {
     done_unread: Vec<(i64, u64)>,
     recently_done: HashMap<i64, u64>,
     bundles: HashMap<i64, Vec<i64>>,
+    /// H12-B″ — 한도 표지 뒤 다시 띄우기를 이미 한 항목(항목당 1회). 결말([`Self::settle`])에서 지운다.
+    quota_requeues: HashSet<i64>,
 }
 
 impl Ledger {
@@ -194,6 +236,13 @@ impl Ledger {
     /// 이 프로세스 안에서 그 스레드에 턴을 띄우기로 이미 정했는가(정본 `inFlightThreads`). 레지스트리 판정은 호출자가 더한다.
     pub fn thread_in_flight(&self, key: &str) -> bool {
         self.in_flight_threads.contains(key)
+    }
+
+    /// P2a C — `key` 와 부딪치는 턴이 도는가([`turn_keys_clash`]). 작업 키가 없으면 [`Self::thread_in_flight`] 와 같다.
+    pub fn turn_in_flight(&self, key: &str) -> bool {
+        self.in_flight_threads
+            .iter()
+            .any(|k| turn_keys_clash(k, key))
     }
 
     /// 앞 턴 대기 통지를 이 entry 에 처음 하는가(entry 당 1회). 상한을 넘으면 오래된 것부터 잊는다.
@@ -325,6 +374,10 @@ impl Ledger {
             if let Some(h) = heaviest {
                 self.gate_requeues.insert(lead, h);
             }
+            // 한도 다시 띄우기를 쓴 구성원이 있으면 대표가 물려받는다 — 묶음으로 1회 상한을 비껴가지 않게.
+            if group.iter().any(|id| self.quota_requeues.remove(id)) {
+                self.quota_requeues.insert(lead);
+            }
         }
         for &id in group {
             self.in_flight_entries.insert(id);
@@ -385,6 +438,19 @@ impl Ledger {
     pub fn settle(&mut self, lead: i64) {
         self.attempts.remove(&lead);
         self.gate_requeues.remove(&lead);
+        self.rebuilds.remove(&lead);
+        self.quota_requeues.remove(&lead);
+    }
+
+    /// H12-B″ — 사용량 한도로 끝났고 서버가 그 임대 줄에 표지를 적었다. 이 항목에서 처음이면 시도를 세지 않고 바로 다시 띄울 수
+    /// 있게 두고 `true`(호출자는 임대를 놓고 읽음 처리하지 않는다 — 서버가 표지를 보고 새 임대·새 자격을 준다). 이미 한 번 했으면
+    /// `false`(호출자가 지금처럼 실패로 알린다).
+    pub fn quota_requeue(&mut self, lead: i64, tried: u32) -> bool {
+        if !self.quota_requeues.insert(lead) {
+            return false;
+        }
+        self.uncount(lead, tried);
+        true
     }
 
     /// 턴 임대가 아직 정해지지 않았다(409 `lease_used`·무응답). 상한 안이면 `true` — 조용히 미뤘다 다시 묻는다(시도로 세지 않는다).
@@ -407,9 +473,104 @@ impl Ledger {
         false
     }
 
+    /// 다른 기기가 지금 이 부름을 돌리고 있다(V10c) — 시도로 세지 않고 [`HELD_ELSEWHERE_RETRY_MS`] 뒤에 다시 묻는다. 상한 시계
+    /// ([`Self::lease_wait`])는 돌리지 않고 지운다: 8분은 「아무도 안 돌리는데 임대를 못 받음」의 상한이지 남의 턴 길이가 아니다.
+    /// 이 기다림의 끝은 그 임대의 수명이다 — 서버는 박동이 끊기거나 끝난 임대를 「돌리고 있다」고 답하지 않는다.
+    pub fn held_elsewhere(&mut self, lead: i64, tried: u32, now: u64) {
+        self.lease_waits.remove(&lead);
+        // 남의 턴 길이를 단계 기다림 상한([`TIER_WAIT_MAX_MS`])에 얹지 않는다 — 그 뒤 다시 단계를 기다리면 새로 센다.
+        self.tier_waits.remove(&lead);
+        let noticed = self.attempts.get(&lead).is_some_and(|a| a.noticed);
+        self.attempts.insert(
+            lead,
+            Attempt {
+                tried: tried.saturating_sub(1),
+                not_before: now + HELD_ELSEWHERE_RETRY_MS,
+                noticed,
+            },
+        );
+    }
+
+    /// 이 기기에서 못 쓰는 자격 단계를 기다린다 — 시도로 세지 않고 [`TIER_WAIT_RETRY_MS`] 뒤에 다시 묻는다. 8분 시계
+    /// ([`Self::lease_wait`])는 돌리지 않고 지운다. 첫 기다림부터 [`TIER_WAIT_MAX_MS`] 를 넘으면 `false`(호출자가 까닭을 적어 알린다).
+    pub fn tier_wait(&mut self, lead: i64, tried: u32, now: u64) -> bool {
+        self.lease_waits.remove(&lead);
+        let since = self.tier_waits.get(&lead).copied().unwrap_or(now);
+        if now.saturating_sub(since) >= TIER_WAIT_MAX_MS {
+            self.tier_waits.remove(&lead);
+            return false;
+        }
+        self.tier_waits.insert(lead, since);
+        let noticed = self.attempts.get(&lead).is_some_and(|a| a.noticed);
+        self.attempts.insert(
+            lead,
+            Attempt {
+                tried: tried.saturating_sub(1),
+                not_before: now + TIER_WAIT_RETRY_MS,
+                noticed,
+            },
+        );
+        true
+    }
+
+    /// X5c·H6 — 임대의 하네스·모델과 지은 부품이 어긋나 다시 짓는다. 앞 [`REBUILD_FAST_MAX`] 번은 **바로** 다시 띄울 수 있게 두고
+    /// (다시 지은 부품은 임대 값으로 지어지므로 보통 한 번이면 맞는다 — 매 턴 15초를 물지 않는다), 그 뒤로는 [`Self::lease_wait`]
+    /// 처럼 미룬다. 시간 상한(`LEASE_WAIT_MAX_MS`)은 첫 어긋남부터 같이 센다 — 넘으면 `false`(호출자가 실패로 알린다).
+    pub fn rebuild_wait(&mut self, lead: i64, tried: u32, now: u64) -> bool {
+        let since = self.lease_waits.get(&lead).copied().unwrap_or(now);
+        if now.saturating_sub(since) >= LEASE_WAIT_MAX_MS {
+            self.lease_waits.remove(&lead);
+            self.rebuilds.remove(&lead);
+            return false;
+        }
+        let n = self.rebuilds.entry(lead).or_insert(0);
+        if *n >= REBUILD_FAST_MAX {
+            return self.lease_wait(lead, tried, now);
+        }
+        *n += 1;
+        self.lease_waits.insert(lead, since);
+        let noticed = self.attempts.get(&lead).is_some_and(|a| a.noticed);
+        self.attempts.insert(
+            lead,
+            Attempt {
+                tried: tried.saturating_sub(1),
+                not_before: now,
+                noticed,
+            },
+        );
+        true
+    }
+
     /// 임대가 정해졌다(받았든 상한을 넘겼든) — 대기 표에서 지운다.
     pub fn lease_settled(&mut self, lead: i64) {
         self.lease_waits.remove(&lead);
+        self.tier_waits.remove(&lead);
+        self.rebuilds.remove(&lead);
+    }
+
+    /// 빈 폴(서버에 이 에이전트의 안 읽은 항목이 없다)에서만 부른다 — 다시 물을 시각이 [`ORPHAN_WAIT_MS`] 넘게 지났는데 도는
+    /// 턴이 없는 기다림 줄은 다른 기기가 그 항목을 끝내 폴이 더 주지 않는 것이다. 걷지 않으면 [`Self::quiet`] 가 계속 거짓이라
+    /// 「작업 하나」 러너가 끝나지 않는다. 걷은 수를 돌려준다. 항목이 아직 안 읽힌 채면 폴이 비지 않아 이 자리에 오지 않는다.
+    ///
+    /// `held_at_poll` 은 그 폴을 **시작할 때** 도는 턴이 쥐고 있던 항목이다. 서버는 그 항목을 뺀 채 답하므로, 폴이 떠 있는
+    /// 동안 턴이 끝나 「다시 띄우기」로 정해진 항목은 안 읽힌 채인데도 빈 답이 올 수 있다. 그 줄(`not_before` 0)을 걷으면
+    /// 다시 띄우는 횟수 상한([`GATE_REQUEUE_MAX`]·한도 1회)이 0으로 돌아가므로 걷지 않는다 — 정말 남은 줄이면 다음 빈 폴이 걷는다.
+    pub fn sweep_orphans(&mut self, now: u64, held_at_poll: &[i64]) -> usize {
+        let gone: Vec<i64> = self
+            .attempts
+            .iter()
+            .filter(|(id, a)| {
+                !self.in_flight_entries.contains(id)
+                    && !held_at_poll.contains(id)
+                    && now.saturating_sub(a.not_before) >= ORPHAN_WAIT_MS
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &gone {
+            self.settle(*id);
+            self.lease_settled(*id);
+        }
+        gone.len()
     }
 
     /// 실패가 아닌 접힘(스레드 임대 잃음) — 이번 시도를 세지 않고 바로 다시 띄울 수 있게 둔다.
@@ -507,6 +668,8 @@ impl Ledger {
             && self.gate_waits.is_empty()
             && self.gate_requeues.is_empty()
             && self.lease_waits.is_empty()
+            && self.tier_waits.is_empty()
+            && self.rebuilds.is_empty()
             && self.in_flight_entries.is_empty()
             && self.in_flight_threads.is_empty()
             && self.done_unread.is_empty()

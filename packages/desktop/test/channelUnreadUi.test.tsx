@@ -18,7 +18,7 @@ const fakeController = () => {
 };
 
 const sidebar = () => render(
-  <Sidebar panel="home" onOpenChannelDirectory={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />,
+  <Sidebar panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />,
 );
 
 /** `c1` 은 메시지가 있고 `c2` 는 없다 — 항목이 붙는 조건이 그것이다. */
@@ -53,7 +53,7 @@ describe('채널 미읽음으로 표시 UI (#154)', () => {
     const c = fakeController();
     sidebar();
 
-    fireEvent.click(within(openMenuFor('general')).getByText('미읽음으로 표시'));
+    fireEvent.click(within(openMenuFor('general')).getByText('안 읽음으로 표시'));
 
     // 마지막 메시지 seq 다 — 결과가 미읽음 1 이어야 하므로 최댓값이지 개수가 아니다.
     expect(c.markChannelUnread).toHaveBeenCalledWith('c1', 7);
@@ -65,7 +65,7 @@ describe('채널 미읽음으로 표시 UI (#154)', () => {
     fakeController();
     sidebar();
 
-    expect(within(openMenuFor('empty')).queryByText('미읽음으로 표시')).toBeNull();
+    expect(within(openMenuFor('empty')).queryByText('안 읽음으로 표시')).toBeNull();
   });
 });
 

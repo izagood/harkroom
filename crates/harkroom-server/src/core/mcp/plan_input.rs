@@ -19,14 +19,36 @@ mod outer {
     pub const BLOCKED: usize = 600;
     pub const BLOCKED_REASON: usize = 600;
     pub const HOLD: usize = 600;
+    pub const HANDOFF: usize = 1200;
+    pub const RESULT: usize = 320;
     /// 그룹·단계 수 — ×2 가 아니라 `plan_graph::limits` 와 같은 값이다(넘는 문서는 읽어 들이지도 않는다).
     pub const GROUPS: usize = crate::core::plan_graph::limits::GROUPS;
     pub const STEPS: usize = crate::core::plan_graph::limits::STEPS;
     pub const DEPENDS_ON: usize = 16;
-    pub const LINKS: usize = 20;
 }
 
 const STATES: &[&str] = &["pending", "active", "blocked", "done"];
+
+/// 단계 결과 칸(EC4)의 종류 — 끝(`done`)·뺌(`dropped`).
+const RESULT_KINDS: &[&str] = &["done", "dropped"];
+
+/// `result` 칸(EC4) — 키 없음 `Some(None)`, `null` `Some(Some(Null))`, `{kind, text}` `Some(Some(객체))`, 그 밖은 `None`(거절).
+/// `at` 은 받지 않는다 — 서버가 찍는다(`plan_graph::settle_results`).
+fn opt_result(v: Option<&Value>) -> Option<Option<Value>> {
+    match v {
+        None => Some(None),
+        Some(Value::Null) => Some(Some(Value::Null)),
+        Some(Value::Object(o)) => {
+            let kind = o
+                .get("kind")?
+                .as_str()
+                .filter(|k| RESULT_KINDS.contains(k))?;
+            let t = text(o.get("text")?, outer::RESULT)?;
+            Some(Some(serde_json::json!({ "kind": kind, "text": t })))
+        }
+        _ => None,
+    }
+}
 
 /// JS `Number.MAX_SAFE_INTEGER`.
 const MAX_SAFE: u64 = (1 << 53) - 1;
@@ -147,11 +169,7 @@ fn link(v: &Value) -> Option<Value> {
 }
 
 fn links(v: &Value) -> Option<Vec<Value>> {
-    let a = v.as_array()?;
-    if a.len() > outer::LINKS {
-        return None;
-    }
-    a.iter().map(link).collect()
+    v.as_array()?.iter().map(link).collect()
 }
 
 /// `put` 이 `Some(Some(v))` 일 때만 칸을 넣는다.
@@ -224,6 +242,16 @@ fn step(v: &Value) -> Option<Value> {
     // `heldAt` 은 받지 않는다 — 서버가 찍는다(`plan_graph::settle_holds`).
     put(&mut m, "hold", opt_text(o.get("hold"), outer::HOLD)?);
     put(&mut m, "reviewAt", opt_when(o.get("reviewAt"))?);
+    // `handoffBy`·`handoffAt` 은 받지 않는다 — 서버가 찍는다(`plan_graph::settle_handoffs`). 키가 없으면 앞 판 인계를 잇는다.
+    put(
+        &mut m,
+        "handoff",
+        opt_text(o.get("handoff"), outer::HANDOFF)?,
+    );
+    // 키가 없으면 앞 판 결과를 잇는다(`plan_graph::settle_results`). `null` 은 지움.
+    if let Some(r) = opt_result(o.get("result"))? {
+        m.insert("result".into(), r);
+    }
     Some(Value::Object(m))
 }
 
@@ -392,9 +420,12 @@ const ITEM_KEYS: &[&str] = &[
     "blockedReason",
     "hold",
     "reviewAt",
+    "handoff",
+    "result",
     "managerId",
     "capacity",
     "ifRev",
+    "closed",
 ];
 
 /// `auto` 칸이 있는 `thread.plan.item` 인자. 칸이 없거나 zod 가 거절할 꼴이면 `None`(거절 글은 TS 가 쓴다).
@@ -418,10 +449,47 @@ pub fn parse_auto(args: &Value) -> Option<AutoItem> {
     Some(AutoItem { root, auto, alone })
 }
 
-/// `thread.plan.item` 인자(zod `planItemShape`). `auto` 칸이 있으면 `None` — 그 꼴은 [`parse_auto`] 몫이다.
+/// `closed` 칸이 있는 `thread.plan.item` 인자(EC8 계획 닫기).
+#[derive(Debug, PartialEq, Eq)]
+pub struct CloseItem {
+    pub root: String,
+    /// `Some(근거 사람 글 id)` = 닫기, `None`(`closed: null`) = 다시 열기.
+    pub source: Option<String>,
+    /// `type: "plan"` 말고 다른 칸이 없다(`auto` 포함).
+    pub alone: bool,
+}
+
+/// `closed` 칸이 있는 `thread.plan.item` 인자. 칸이 없거나 zod 가 거절할 꼴이면 `None`.
+pub fn parse_closed(args: &Value) -> Option<CloseItem> {
+    let o = args.as_object()?;
+    let source = match o.get("closed")? {
+        Value::Null => None,
+        Value::Object(c) => Some(
+            c.get("sourceMessageId")?
+                .as_str()
+                .filter(|s| is_zod_uuid(s))?
+                .to_owned(),
+        ),
+        _ => return None,
+    };
+    let root = o.get("threadRootId")?.as_str().filter(|s| is_zod_uuid(s))?;
+    let type_plan = o.get("type").and_then(Value::as_str) == Some("plan");
+    let others = o
+        .keys()
+        .filter(|k| k.as_str() == "auto" || ITEM_KEYS.contains(&k.as_str()))
+        .filter(|k| !["type", "closed"].contains(&k.as_str()))
+        .count();
+    Some(CloseItem {
+        root: root.to_owned(),
+        source,
+        alone: type_plan && others == 0,
+    })
+}
+
+/// `thread.plan.item` 인자(zod `planItemShape`). `auto`·`closed` 칸이 있으면 `None` — 그 꼴은 [`parse_auto`]·[`parse_closed`] 몫이다.
 pub fn parse_item(args: &Value) -> Option<(String, ItemPatch)> {
     let o = args.as_object()?;
-    if o.contains_key("auto") {
+    if o.contains_key("auto") || o.contains_key("closed") {
         return None;
     }
     parse_patch(o)
@@ -480,6 +548,8 @@ fn parse_patch(o: &Map<String, Value>) -> Option<(String, ItemPatch)> {
     };
     p.hold = opt_s(opt_text(o.get("hold"), outer::HOLD)?);
     p.review_at = opt_s(opt_when(o.get("reviewAt"))?);
+    p.handoff = opt_s(opt_text(o.get("handoff"), outer::HANDOFF)?);
+    p.result = opt_result(o.get("result"))?.map(|r| (!r.is_null()).then_some(r));
     p.manager_id = opt_uuid_s(o.get("managerId"))?;
     if let Some(v) = o.get("capacity") {
         p.capacity = Some(capacity(v, true)?);

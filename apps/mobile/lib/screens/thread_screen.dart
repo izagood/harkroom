@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 
 import '../api/models.dart';
 import '../api/thread_plan.dart';
+import '../api/thread_title.dart';
 import '../i18n/i18n.dart';
+import '../mention/render.dart';
 import '../mention/sticky.dart';
 import '../state/app_scope.dart';
 import '../state/app_state.dart';
@@ -14,15 +16,19 @@ import '../ui/status_bar_scroll.dart';
 import '../ui/tokens.dart';
 import 'agent_exchange.dart';
 import 'agent_model.dart';
+import 'thread_results_screen.dart';
 import 'agent_rows.dart';
 import 'composer_attachments.dart';
 import 'feed_pin.dart';
+import 'lane_log.dart';
 import 'mention_button.dart';
 import 'message_feed.dart';
 import 'message_list_screen.dart';
 import 'message_tile.dart';
+import 'requested_turns.dart';
 import 'search_screen.dart';
 import 'thread_plan_sheet.dart';
+import 'thread_title_sheet.dart';
 import 'attachments.dart';
 
 /// 스레드 하나. 루트를 맨 위에 두고 그 아래 답글이 붙는다.
@@ -101,6 +107,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
     _community = app.activeKey;
     _composer.text = app.draftFor(widget.rootId);
     _composer.addListener(_keepDraft);
+    // 「대화 / 전체」 기억(CL-6b)을 한 번 읽는다 — 못 읽으면 「대화」로 그린다.
+    unawaited(app.loadLaneView());
     if (widget.askStepId != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _startAsk(widget.askStepId!);
@@ -332,6 +340,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// 이 화면에서 펼친 주고받기(구간 첫 행 id). 화면을 떠나면 다시 접힌다 — 데스크톱도 펼침을 기억하지 않는다.
   final Set<String> _openExchanges = {};
 
+  /// 지난 빌드의 「전체」 — 「전체」→「대화」로 바뀐 그 빌드에서만 손으로 편 띠를 접는다.
+  bool _lastViewAll = false;
+
   /// 이 화면에서 펼친 지난 줄 묶음(첫 행 id). 찾은 줄이 그 안에 있으면 펼친 채로 연다.
   final Set<String> _openPastRuns = {};
 
@@ -355,17 +366,32 @@ class _ThreadScreenState extends State<ThreadScreen> {
 
   /// 접힌 주고받기. 찾기·링크로 온 줄([ThreadScreen.highlightId])이 그 안에 있으면 **펼쳐서** 연다 —
   /// 접힌 줄 뒤에 숨은 것을 가리키면 사람은 엉뚱한 자리에 떨어진다.
-  List<Widget> _exchangeRows(BuildContext context, FeedExchange item) {
+  ///
+  /// 머리 「전체」([AppState.laneViewAll])면 모든 띠가 펼쳐 선다. 작업 로그 칸 띠(`lane`)는 펼치면 **한 줄 목록**
+  /// ([LaneLogList])이고, 줄을 누르면 그 자리에서 본문이 열린다. 옛 주고받기는 지금처럼 글이 통째로 선다.
+  List<Widget> _exchangeRows(BuildContext context, FeedExchange item, {required bool viewAll}) {
     final hit = widget.highlightId != null && item.slot.rows.any((m) => m.id == widget.highlightId);
-    final open = hit || _openExchanges.contains(item.key);
+    final open = viewAll || hit || _openExchanges.contains(item.key);
     void toggle() => setState(() {
           if (!_openExchanges.remove(item.key)) _openExchanges.add(item.key);
         });
     final header = KeyedSubtree(
       key: feedItemKey(item),
-      child: ExchangeRow(exchange: item.slot, open: open, onToggle: hit ? () {} : toggle),
+      child: ExchangeRow(exchange: item.slot, open: open, onToggle: hit ? () {} : toggle, viewAll: viewAll),
     );
     if (!open) return [header];
+    if (item.slot.lane) {
+      return [
+        header,
+        LaneLogList(
+          key: ValueKey('${feedItemKey(item).value}:lane'),
+          items: item.items,
+          viewAll: viewAll,
+          highlightId: widget.highlightId,
+          buildItem: (it) => _replyRow(context, it),
+        ),
+      ];
+    }
     final k = context.tokens;
     return [
       header,
@@ -380,8 +406,48 @@ class _ThreadScreenState extends State<ThreadScreen> {
     ];
   }
 
-  Widget _mark(String? id, Widget child) =>
-      id != null && id == widget.highlightId ? HitFlash(key: _hitKey, child: child) : child;
+  Widget _mark(String? id, Widget child) {
+    final footer = id == null ? null : _resultFooter(id);
+    final body = footer == null
+        ? child
+        : Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [child, footer]);
+    return id != null && id == widget.highlightId ? HitFlash(key: _hitKey, child: body) : body;
+  }
+
+  /// s127 ④⑤ — 이번 빌드의 미리보기 버전 표지와 사람이 답한 미리보기(고른 라벨).
+  Map<String, VersionTag> _versionTags = const {};
+  Map<String, ({String? label})> _answered = const {};
+
+  /// 결과 아래 작은 줄 — 「v3 · 버전 3개」 · 「✓답함 · 고른 선택지」. 둘 다 없으면 `null`.
+  Widget? _resultFooter(String id) {
+    final tag = _versionTags[id];
+    final answer = _answered[id];
+    if (tag == null && answer == null) return null;
+    return Padding(
+      key: Key('result-footer-$id'),
+      padding: const EdgeInsets.fromLTRB(HarkroomSize.gutter + HarkroomSize.avatar + 10, 0, HarkroomSize.gutter, 4),
+      // 한 줄 말줄임(n4) · 버전 표지는 흐린 색, 답한 부분만 강조색(n5).
+      child: ResultFooterText(tag: tag, answer: answer),
+    );
+  }
+
+  /// s132 E — 결과물 화면을 연다. 「자리로」로 돌아오면 그 글로 굴려 강조한 스레드로 바꿔 선다
+  /// (링크 점프와 같은 길: [ThreadScreen.highlightId]·[ThreadScreen.highlightSeq] — 접힌 띠도 펼친다).
+  Future<void> _openResults() async {
+    final navigator = Navigator.of(context);
+    final row = await navigator.push<MessageRow>(MaterialPageRoute(
+      builder: (_) => ThreadResultsScreen(channelId: widget.channelId, rootId: widget.rootId),
+    ));
+    if (row == null || !mounted) return;
+    unawaited(navigator.pushReplacement(MaterialPageRoute<void>(
+      builder: (_) => ThreadScreen(
+        channelId: widget.channelId,
+        rootId: widget.rootId,
+        highlightId: row.id,
+        highlightSeq: row.seq,
+      ),
+    )));
+  }
 
   /// 찾은 줄로 굴린다. 목록은 화면 밖 줄을 짓지 않으므로(지연 빌드) 아직 없으면 위로(reverse 라 끝 쪽으로)
   /// 한 화면씩 밀며 찾는다 — 찾거나 끝에 닿으면 멈춘다.
@@ -442,7 +508,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
     // 채널 화면에서 들어온 답글은 **말풍선이 되는 것만** 그린다(`progress`·`wake` 제외) —
     // 채널에서와 같은 기준이어야 같은 스레드가 두 화면에서 달라 보이지 않는다.
     // 원글은 상태층이 `threadRoots` 로 갈라 둔다 — `threads` 에는 답글만 있다.
-    final allThreadRows = app.threads[widget.rootId] ?? const <MessageRow>[];
+    final receivedRows = app.threads[widget.rootId] ?? const <MessageRow>[];
+    // s127 — 작업 로그 칸(`lane == 'work'`) 글도 채팅 제자리에 흘려 회색 띠로 접는다(시트로 빼지 않는다).
+    final allThreadRows = receivedRows;
     // 내가 누른 에이전트 그림의 누름 줄은 그 카드가 이 스레드에 보이면 감춘다(카드 안 ✓ 가 대신한다, 선택지 A안 #6).
     final threadRows = hideMyPressLinesUnderCards(
       allThreadRows,
@@ -453,11 +521,19 @@ class _ThreadScreenState extends State<ThreadScreen> {
     // 에이전트끼리의 주고받기를 **데스크톱과 같은 판정으로** 접는다(`agent_exchange.dart`). 판정은 원글까지
     // 넣어 돌린다 — 데스크톱 스레드 패널이 원글을 목록 첫 줄로 넣고 루트 id 를 주는 것과 같은 입력이어야
     // 같은 글이 접힌다. 원글 자체는 루트라 접히지 않고, 화면은 따로 그린다.
-    final folds = groupAgentExchanges(
+    // 결과물(미리보기·사람에게 온 카드·머지 줄·실패)은 판정이 띠를 앞뒤로 쪼갠다(s127).
+    // 같은 미리보기의 옛 버전은 띠로 옮기고 최신 카드에 버전 표지를 단다(s127 ④).
+    final versionFold = collapseArtifactVersions(groupAgentExchanges(
       groupProgress([?root, ...threadRows]),
       (id) => app.accounts[id]?.isAgent ?? false,
       rootId: widget.rootId,
-    );
+    ));
+    final folds = versionFold.slots;
+    _versionTags = versionFold.tags;
+    _answered = answeredResults([?root, ...threadRows], (id) {
+      final a = app.accounts[id];
+      return a != null && !a.isAgent;
+    });
     // **첫 답글 위에는 날짜 줄을 세우지 않는다** — 바로 위 「답글 n개」 줄과 구분선이 둘 연달아 서면
     // 위계가 흐려진다(designer #1040). 원글과 날짜가 다르면 그 날짜를 구분 줄 글자에 붙인다.
     final first = built.isEmpty ? null : built.first;
@@ -465,6 +541,13 @@ class _ThreadScreenState extends State<ThreadScreen> {
         ? [FeedMessage(first.message, continued: first.continued), ...built.skip(1)]
         : built;
     final allReplies = foldPastRuns(foldExchanges(unfolded, folds), DateTime.now().toUtc());
+    // 「대화」로 돌아오면 손으로 펼친 띠도 접는다 — 「대화」는 접힌 모습이라는 약속이다(데스크톱과 같다).
+    final viewAll = app.laneViewAll;
+    if (_lastViewAll && !viewAll) _openExchanges.clear();
+    _lastViewAll = viewAll;
+    // 옛/새 경계 줄(CL-6b): 표지 없는 옛 글 뒤 첫 칸 표지 글 앞에 한 번.
+    final boundaryId = laneBoundaryId([?root, ...threadRows]);
+    final hasFold = allReplies.any((it) => it is FeedExchange);
     final firstReplyAt = first is FeedMessage ? first.message.createdAt : null;
     final failed = app.failedSends[widget.rootId] ?? const <FailedSend>[];
     final load = app.threadLoad[widget.rootId];
@@ -510,6 +593,16 @@ class _ThreadScreenState extends State<ThreadScreen> {
     final countLabel = repliesCountLabel(t, replyCount);
     final dividerLabel = threadDividerLabel(t, replyCount, rootAt: root?.createdAt, firstReplyAt: firstReplyAt);
     final where = channelLabel(channel);
+    // 보이는 제목(시안 B): 사람 > 계획판 목표(받아 둔 판이 있을 때만) > 에이전트 > 첫 글 규칙 제목. 없으면 채널 이름.
+    final pickedText = root == null
+        ? null
+        : effectiveThreadTitle(
+            title: root.threadTitle,
+            planGoal: app.threadPlans[widget.rootId]?.goal,
+            // 서버 본문은 `<@계정id>` 토큰이다 — 사람이 읽는 본문(@이름)으로 바꿔야 앞 이름 걷기가 먹는다.
+            rootBody: displayBody(root, app.accounts,
+                unknownMention: t.mentionUnknown, unknownAccount: t.systemAccountUnknown, t: t),
+          ).text;
 
     // 위에서 아래로 놓을 줄들. 화면에는 **뒤집어서**(아래부터) 쌓는다 — 열면 최신 답글이 작성칸
     // 바로 위에 오고, 새 답글이 와도 맨 아래에 붙은 채로 따라간다(개정판 3.5). 짧은 스레드는
@@ -544,11 +637,13 @@ class _ThreadScreenState extends State<ThreadScreen> {
           ),
         )
       else
-        for (final item in replies)
+        for (final item in replies) ...[
+          if (boundaryId != null && laneLead(item).id == boundaryId) const LaneBoundaryRow(),
           if (item is FeedExchange)
-            ..._exchangeRows(context, item)
+            ..._exchangeRows(context, item, viewAll: viewAll)
           else
             _replyRow(context, item),
+        ],
       // 링크·찾기로 받은 창 **아래**가 비었다(최신 답글이 안 실렸다) — 스레드가 여기서 끝난 것처럼 보이지 않게
       // 띠를 세운다. 누르면 최신 페이지로 간다(designer n1, #1191 후속 d1).
       if (load == LoadState.loaded && app.threadTailMissing.contains(widget.rootId))
@@ -568,11 +663,13 @@ class _ThreadScreenState extends State<ThreadScreen> {
       if (newReplies.isEmpty) ...failed.map((item) => FailedSendRow(item: item)),
     ];
     final belowRows = <Widget>[
-      for (final item in newReplies)
+      for (final item in newReplies) ...[
+        if (boundaryId != null && laneLead(item).id == boundaryId) const LaneBoundaryRow(),
         if (item is FeedExchange)
-          ..._exchangeRows(context, item)
+          ..._exchangeRows(context, item, viewAll: viewAll)
         else
           _replyRow(context, item),
+      ],
       if (newReplies.isNotEmpty) ...failed.map((item) => FailedSendRow(item: item)),
     ];
 
@@ -584,12 +681,31 @@ class _ThreadScreenState extends State<ThreadScreen> {
       extendBodyBehindAppBar: true,
       // 개정판 3.5: 「스레드」 + 부제 「# task · 답글 n개」.
       appBar: GlassAppBar(bar: AppBar(
-        title: ScreenTitle(
-          title: t.threadTitle,
-          subtitle: where.isEmpty ? countLabel : '$where · $countLabel',
+        title: ThreadTitleHeader(
+          title: pickedText ?? (where.isEmpty ? t.threadTitle : where),
+          subtitle: pickedText == null || where.isEmpty ? countLabel : '$where · $countLabel',
+          // 보관된 채널의 제목은 서버가 고치기를 거절한다 — 연필도 누름도 두지 않는다.
+          onTap: root == null || (channel?.isArchived ?? false)
+              ? null
+              : () => openThreadTitleSheet(
+                    context,
+                    channelId: widget.channelId,
+                    rootId: widget.rootId,
+                    current: root?.threadTitle,
+                    shown: pickedText ?? '',
+                  ),
         ),
         // 머리 돋보기 → **이 스레드** 범위로 연다(데스크톱 ⌘F 와 같은 물음).
         actions: [
+          // 「대화 / 전체」(CL-6b) — 접힌 띠가 있는 스레드에서만 선다(없으면 바꿀 것이 없다).
+          if (hasFold || viewAll) const LaneViewSwitch(),
+          // 「결과물」(s132 E) — 시안·보고·PR·카드만 모아 보는 화면.
+          IconButton(
+            key: const Key('thread-results'),
+            tooltip: t.resultsOpen,
+            icon: const Icon(Icons.inventory_2_outlined),
+            onPressed: _openResults,
+          ),
           SearchButton(
             key: const Key('thread-search'),
             scope: SearchScope.thread,
@@ -652,6 +768,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
               ],
               ),
             ),
+            RequestedTurns(rootId: widget.rootId),
             // **스레드의 작성칸은 자기 키를 쓴다** — 채널에서 고른 사진이 답글에
             // 딸려 가지 않게.
             // 스레드 화면에도 `@` 후보 줄을 둔다 — 없던 동안 스레드 안에서는 모델을 고를 길이 없었다.

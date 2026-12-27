@@ -2,24 +2,27 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useActiveStore, useCommunityRegistry } from '../state/communities';
 import { getController } from '../state/controller';
-import { WindowViewProvider, useLocalPreview, type WindowView } from '../state/windowView';
-import { previewLayout } from '../lib/previewLayout';
+import { WindowViewProvider, useLocalPreview, useLocalTerminal, type WindowView } from '../state/windowView';
+import { previewLayout, terminalInThread } from '../lib/previewLayout';
 import {
-  closeAllAppWindows, closeAppWindow, closeAppWindowOnly, findAppWindow, markAppWindowGone, persistAppWindows, restoreAppWindows, setAppWindowPinned, setAppWindowScope, setAppWindowPaneWidth,
+  closeAllAppWindows, closeAppWindow, closeAppWindowOnly, findAppWindow, markAppWindowGone, restoreAppWindows, setAppWindowPinned, setAppWindowScope, setAppWindowPaneWidth,
   channelWindowPaneClamp, channelWindowPaneDefault, CHANNEL_WINDOW_MIN_CHANNEL, CHANNEL_WINDOW_MIN_THREAD, syncRootAttributes,
   useAppWindows, type AppWindowEntry,
 } from '../lib/appWindows';
-import { displayBody } from '../lib/mention';
+import { useThreadTitle } from '../lib/useThreadTitle';
 import { planTone, savePlanOpen } from '../lib/threadPlan';
 import { PlanBody, usePlanSync } from './PlanBody';
 import { ThreadPanel } from './ThreadPanel';
 import { ChannelPane } from './ChannelPane';
 import { ChannelSettingsSheet } from './ChannelSettingsSheet';
 import { ArtifactPanel } from './ArtifactPreview';
+import { TerminalPanel } from './TerminalPanel';
 import { useT } from '../i18n/useT';
 import { HostDocumentContext } from '../lib/hostDocument';
 import { paneStorage } from '../lib/prefs';
 import { isFileDrag } from '../lib/fileDrag';
+import { openInThreadWindow, openMessageInWindow, openThreadFromWindow } from '../lib/windowLinks';
+import { openWindow } from '../lib/windowActions';
 
 /**
  * 열린 새 창마다 **포털을 단다**(채널·스레드 새 창). 메인 창의 React 트리 안에 있으므로 스토어·
@@ -48,13 +51,7 @@ export function AppWindowsHost() {
   // 화면이 내려가면(로그아웃·세션 만료) 새 창을 모두 닫는다(security L1). 메인 트리가 없으면 창은 그릴 것도 없다.
   useEffect(() => () => closeAllAppWindows(), []);
 
-  // 창을 옮기는 것에는 이벤트가 없다 — 열린 창이 있는 동안 위치를 가끔 적어 둔다(복원 자리).
-  const any = entries.length > 0;
-  useEffect(() => {
-    if (!any) return;
-    const id = setInterval(persistAppWindows, 10_000);
-    return () => clearInterval(id);
-  }, [any]);
+  // 창 위치·크기는 여기서 적지 않는다 — Rust `window-state` 플러그인이 창 이동·크기·종료 때 라벨로 적는다.
 
   return <>{entries.map((e) => <AppWindowPortal key={e.key} entry={e} />)}</>;
 }
@@ -137,16 +134,26 @@ function ThreadWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; cha
   useReadWhenFocused(entry, channelId, rootId);
   // 이 창의 미리보기 — 창 안 카드를 누르면 **이 창에** 연다(메인 스토어가 아니라).
   const preview = useLocalPreview();
+  // 이 창의 터미널 — 창 안 「터미널」 칩·참여자 메뉴로 열면 **이 창에** 선다(미리보기와 같은 까닭, `WindowView.terminal`).
+  const terminal = useLocalTerminal();
 
-  const view = useMemo<WindowView>(() => ({
-    kind: 'thread',
-    channelId,
-    threadRootId: rootId,
-    preview,
-    // 스레드 창 안에서 다른 스레드로 가는 손짓(링크 등)은 메인 창이 받는다 — 이 창은 이 스레드 하나다.
-    openThread: (other, opts) => { void getController().openThread(other, { channelId, ...opts }); },
-    closeThread: () => closeAppWindow(entry.target),
-  }), [channelId, rootId, entry.target, preview]);
+  const view = useMemo<WindowView>(() => {
+    const v: WindowView = {
+      kind: 'thread',
+      windowKey: entry.key,
+      channelId,
+      threadRootId: rootId,
+      preview,
+      terminal,
+      // 스레드 창 안에서 다른 스레드로 가는 손짓은 그 스레드의 새 창이 받는다 — 이 창은 이 스레드 하나이고, 메인은 그대로다
+      // (2026-12-09 소유자 신고: 새 창에서 누른 것이 메인을 옮겼다).
+      openThread: (other, opts) => openThreadFromWindow(v, other, opts?.channelId ?? channelId),
+      closeThread: () => closeAppWindow(entry.target),
+      // 링크는 이 창이 받는다 — 이 스레드의 글이면 여기서, 아니면 그 글의 스레드 창(`lib/windowLinks`). 메인은 그대로다.
+      openMessage: (id) => openMessageInWindow(v, id),
+    };
+    return v;
+  }, [channelId, rootId, entry.key, entry.target, preview, terminal]);
 
   if (state !== 'ok') {
     return (
@@ -155,25 +162,11 @@ function ThreadWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; cha
       </div>
     );
   }
-  // 스레드 창(420)은 둘을 나란히 둘 폭이 없다 — 미리보기가 열린 동안 창을 덮고, × 로 닫으면 스레드로 돌아온다.
-  // 스레드는 **마운트한 채** 감춘다(designer 2026-12-03): 언마운트하면 스크롤 자리·키보드로 연 카드로의 포커스
-  // 복귀·「채널에도 올리기」 체크를 잃는다. `inert` 라 감춘 동안 포커스·키 입력을 받지 않는다(Esc 는 미리보기 몫).
-  const previewOpen = !!preview.attachment;
+  // 터미널·미리보기는 스레드 패널의 옆 칸이 그린다(`ThreadSide`) — 이 창은 좁아서 대개 대화를 덮고, ✕ 로 돌아온다.
   return (
     <WindowViewProvider value={view}>
-      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        <div
-          className={`flex min-h-0 min-w-0 flex-1 flex-col ${previewOpen ? 'invisible' : ''}`}
-          inert={previewOpen}
-          aria-hidden={previewOpen || undefined}
-          data-testid="thread-window-body"
-        >
-          <ThreadPanel />
-        </div>
-        {/* 패널도 늘 마운트한다 — 닫히는 순간의 포커스 정리(`ArtifactPanel` 의 opener 효과)가 돌아야 한다. */}
-        <div className={previewOpen ? 'absolute inset-0 flex' : 'hidden'}>
-          <ArtifactPanel fill />
-        </div>
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" data-testid="thread-window-body">
+        <ThreadPanel />
       </div>
     </WindowViewProvider>
   );
@@ -208,24 +201,22 @@ function PlanWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; chann
     entry.win.document.title = [t('plan.panel.title'), where, ...(short ? [short] : [])].join(' · ');
   }, [entry, t, where, goal]);
 
-  /** 글로 간다 — 그 스레드가 새 창에 열려 있으면 그 창, 아니면 메인 창을 앞으로 가져온다. 이 창은 닫지 않는다(Y5). */
+  /**
+   * 글로 간다 — 그 스레드가 새 창에 열려 있으면 그 창, 아니면 그 글의 **스레드 창**을 연다. 이 창은 닫지 않는다(Y5).
+   * 메인은 옮기지 않는다(2026-12-09 소유자 신고: 새 창에서 누른 것이 메인을 옮겼다 — 예전에는 메인을 앞으로 가져와 거기서 열었다).
+   */
   const openMessage = async (id: string) => {
     const threadWindow = findAppWindow({ kind: 'thread', channelId, rootId });
     if (threadWindow) {
       threadWindow.win.focus();
-      if (await getController().highlightInThreadWindow(channelId, rootId, id)) return;
+      if (await getController().highlightInThreadWindow(threadWindow.key, channelId, rootId, id)) return;
     }
-    window.focus();
-    await getController().openMessage(id);
+    const target = await getController().resolveMessage(id);
+    if (target) await openInThreadWindow(target);
   };
 
-  /** 묻는 작성칸은 그 스레드에 있다 — 스레드 창이 있으면 그 창, 아니면 메인 창에서 스레드를 연다. */
-  const toComposer = async () => {
-    const threadWindow = findAppWindow({ kind: 'thread', channelId, rootId });
-    if (threadWindow) { threadWindow.win.focus(); return; }
-    window.focus();
-    await getController().openThread(rootId, { channelId });
-  };
+  /** 묻는 작성칸은 그 스레드에 있다 — 그 스레드 창을 연다(있으면 앞으로). 메인은 그대로다. */
+  const toComposer = () => { openWindow({ kind: 'thread', channelId, rootId }); };
 
   if (state !== 'ok' || planGone || !plan) {
     const close = state === 'gone' || planGone;
@@ -248,7 +239,7 @@ function PlanWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; chann
   }
   return (
     <div data-testid="plan-window" className="flex min-h-0 flex-1 flex-col bg-surface-raised text-body">
-      <PlanBody plan={plan} onOpenMessage={(id) => { void openMessage(id).catch(() => {}); }} onAsked={() => { void toComposer().catch(() => {}); }} />
+      <PlanBody plan={plan} windowKey={entry.key} onOpenMessage={(id) => { void openMessage(id).catch(() => {}); }} onAsked={toComposer} />
     </div>
   );
 }
@@ -264,19 +255,18 @@ function useWindowWhere(channelId: string): string {
   });
 }
 
-/** 창 제목줄: 「#채널 · 루트 첫 줄」(판 3). DM 이면 상대 이름. 루트를 아직 모르면 채널만. */
+/**
+ * 창 제목줄: 「스레드 제목 — #채널」. **제목이 앞이다** — OS 창 메뉴·Mission Control 은 앞에서 자르므로
+ * 채널이 앞이면 같은 채널의 스레드 창들이 전부 「#task …」로 같아 보인다. 제목은 `useThreadTitle`
+ * (사람이 고친 제목 > 계획판 목표 > 에이전트가 단 제목 > 첫 글 규칙 제목). DM 이면 상대 이름. 루트를 아직 모르면 「어디」만.
+ */
 function useWindowTitle(entry: AppWindowEntry, channelId: string, rootId?: string): void {
   const where = useWindowWhere(channelId);
-  const first = useActiveStore((s) => {
-    if (!rootId) return '';
-    const root = (s.messages[channelId] ?? []).find((m) => m.id === rootId);
-    if (!root) return '';
-    const line = displayBody(root, s.accounts, s.groups, s.teams ?? []).split('\n')[0]?.trim() ?? '';
-    return line.length > 60 ? `${line.slice(0, 60)}…` : line;
-  });
+  // 사람 > 계획판 목표 > 에이전트 > 첫 글 규칙 — 스레드 머리와 같은 고르기(useThreadTitle).
+  const title = useThreadTitle(channelId, rootId, 60)?.text ?? '';
   useEffect(() => {
-    entry.win.document.title = first ? `${where} · ${first}` : where;
-  }, [entry, where, first]);
+    entry.win.document.title = title ? `${title} — ${where}` : where;
+  }, [entry, where, title]);
 }
 
 /**
@@ -378,30 +368,40 @@ function ChannelWindow({ entry, channelId }: { entry: AppWindowEntry; channelId:
 
   // 이 창의 미리보기 — 메인과 같은 규칙(`previewLayout`)으로 누른 칸 하나만 곁에 남긴다.
   const preview = useLocalPreview();
-  const { hideMain, hideThread, fillPreview } = previewLayout(preview.from, !!threadRootId);
+  const { hideThread, hideTerminal } = previewLayout(preview.from);
+  // 이 창의 터미널 — 메인처럼 스레드 곁 오른쪽 줄에 선다(`WindowView.terminal`).
+  const terminal = useLocalTerminal();
 
-  const view = useMemo<WindowView>(() => ({
-    kind: 'channel',
-    channelId,
-    threadRootId,
-    dividerSeq: divider,
-    pane,
-    preview,
-    openThread: (rootId, opts) => {
-      // 다른 채널의 스레드(링크·대기 줄)는 이 창의 패널이 그릴 수 없다 — 메인이 받는다.
-      if (opts?.channelId && opts.channelId !== channelId) { void getController().openThread(rootId, opts); return; }
-      setThreadRootId(rootId);
-      void getController().loadThreadForWindow(channelId, rootId).then((ok) => { if (!ok) setThreadRootId(null); }).catch(() => undefined);
-    },
-    closeThread: () => setThreadRootId(null),
-  }), [channelId, threadRootId, divider, pane, preview]);
+  const view = useMemo<WindowView>(() => {
+    const v: WindowView = {
+      kind: 'channel',
+      windowKey: entry.key,
+      channelId,
+      threadRootId,
+      dividerSeq: divider,
+      pane,
+      preview,
+      terminal,
+      openThread: (rootId, opts) => {
+        // 다른 채널의 스레드(대기 줄 등)는 이 창의 패널이 그릴 수 없다 — 그 스레드의 새 창이 받는다(메인은 그대로).
+        if (opts?.channelId && opts.channelId !== channelId) { openThreadFromWindow(v, rootId, opts.channelId); return; }
+        setThreadRootId(rootId);
+        void getController().loadThreadForWindow(channelId, rootId).then((ok) => { if (!ok) setThreadRootId(null); }).catch(() => undefined);
+      },
+      closeThread: () => setThreadRootId(null),
+      // 링크는 이 창이 받는다 — 이 채널의 글이면 여기서(답글이면 이 창의 스레드 패널), 아니면 그 글의 스레드 창.
+      openMessage: (id) => openMessageInWindow(v, id),
+    };
+    return v;
+  }, [entry.key, channelId, threadRootId, divider, pane, preview, terminal]);
 
   return (
     <WindowViewProvider value={view}>
       <div className="flex min-h-0 min-w-0 flex-1">
-        {!hideMain && <ChannelPane />}
+        <ChannelPane />
         {threadRootId && !hideThread && <ThreadPanel />}
-        <ArtifactPanel fill={fillPreview} />
+        {terminal.target && !hideTerminal && !terminalInThread(terminal.target, threadRootId) && <TerminalPanel />}
+        <ArtifactPanel place="channel" />
       </div>
       {/* 이 창에서 연 채널 설정 시트는 이 창에 뜬다(판 3 C2). 메인은 이 채널의 시트를 그리지 않는다. */}
       <ChannelSettingsSheet onlyFor={channelId} />

@@ -12,13 +12,16 @@ import '../i18n/i18n.dart';
 import 'markdown.dart';
 
 /// 본문 속 `@handle`. 앞에 handle 글자가 오면 부름이 아니다(`a@b.io`). 원본 `HANDLE_PATTERN` 과 같은 폭.
+/// 본문 속 맨 uuid(첨부 id 후보). 앞뒤에 id 글자가 붙으면 아니다.
+final _bareUuid = RegExp(r'(?<![0-9A-Za-z/-])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![0-9A-Za-z-])');
+
 final _mention = RegExp(r'(^|[^A-Za-z0-9_@-])@[A-Za-z0-9_-]{2,32}');
 
 /// 본문을 마크다운으로 그린다. 메시지 줄이 쓴다.
 ///
 /// 글자 크기·색은 토큰에서 온다(본문 15/1.5). 코드는 고정폭 + `surfaceSunken` 바탕, 인용은 왼쪽 선.
 class MarkdownBody extends StatefulWidget {
-  const MarkdownBody(this.source, {super.key, this.openLink, this.openMessage, this.planRefChip});
+  const MarkdownBody(this.source, {super.key, this.openLink, this.openMessage, this.planRefChip, this.messageRefChip, this.attachmentRefChip});
 
   final String source;
 
@@ -32,6 +35,13 @@ class MarkdownBody extends StatefulWidget {
 
   /// 계획 단계 칩을 그리는 길. 없으면 글자로만 남는다.
   final Widget Function(PlanRef ref)? planRefChip;
+
+  /// 맨 `harkroom://message/<id>` 링크를 칩으로 그리는 길. `null` 을 돌려주면(또는 길이 없으면) 지금처럼
+  /// 밑줄 링크로 남는다 — 옛 서버(미리보기 404)일 때.
+  final Widget? Function(String messageId, String text, VoidCallback onTap)? messageRefChip;
+
+  /// 본문 속 맨 uuid(첨부 id 일 수 있다)를 칩으로 그리는 길. 칩 쪽이 첨부가 아니면 글자로 둔다.
+  final Widget? Function(String id, String text)? attachmentRefChip;
 
   @override
   State<MarkdownBody> createState() => _MarkdownBodyState();
@@ -241,21 +251,35 @@ class _MarkdownBodyState extends State<MarkdownBody> {
           );
           // `@handle` 은 **칩**으로 — 사람을 부르는 말이 본문에 묻히면 "나를 불렀나"를 다시
           // 읽어야 한다(사양 3.3). 코드 안의 `@` 는 여기 오지 않는다(코드 조각은 따로다).
-          var last = 0;
-          for (final m in _mention.allMatches(text)) {
-            final at = m.start + m.group(1)!.length;
-            if (at > last) spans.add(TextSpan(text: text.substring(last, at), style: style));
-            spans.add(TextSpan(
-              text: text.substring(at, m.end),
-              style: style.copyWith(
-                color: k.link,
-                backgroundColor: k.accentSurface,
-                fontWeight: FontWeight.w600,
-              ),
-            ));
-            last = m.end;
+          void addText(String seg) {
+            var last = 0;
+            for (final m in _mention.allMatches(seg)) {
+              final at = m.start + m.group(1)!.length;
+              if (at > last) spans.add(TextSpan(text: seg.substring(last, at), style: style));
+              spans.add(TextSpan(
+                text: seg.substring(at, m.end),
+                style: style.copyWith(
+                  color: k.link,
+                  backgroundColor: k.accentSurface,
+                  fontWeight: FontWeight.w600,
+                ),
+              ));
+              last = m.end;
+            }
+            if (last < seg.length) spans.add(TextSpan(text: seg.substring(last), style: style));
           }
-          if (last < text.length) spans.add(TextSpan(text: text.substring(last), style: style));
+          final att = widget.attachmentRefChip;
+          var cut = 0;
+          if (att != null) {
+            for (final m in _bareUuid.allMatches(text)) {
+              final chip = att(m.group(0)!.toLowerCase(), m.group(0)!);
+              if (chip == null) continue;
+              if (m.start > cut) addText(text.substring(cut, m.start));
+              spans.add(WidgetSpan(alignment: PlaceholderAlignment.middle, child: DefaultTextStyle.merge(style: style, child: chip)));
+              cut = m.end;
+            }
+          }
+          if (cut < text.length) addText(cut == 0 ? text : text.substring(cut));
         case MdInlineCode(:final text):
           spans.add(TextSpan(
             text: text,
@@ -274,6 +298,15 @@ class _MarkdownBodyState extends State<MarkdownBody> {
           } else {
             spans.add(WidgetSpan(alignment: PlaceholderAlignment.middle, child: chip(ref)));
           }
+        case MdLink(:final text, :final messageId) when messageId != null &&
+              !piece.labelled &&
+              widget.openMessage != null &&
+              widget.messageRefChip != null &&
+              widget.messageRefChip!(messageId, text, () => unawaited(widget.openMessage!(messageId))) != null:
+          spans.add(WidgetSpan(
+            alignment: PlaceholderAlignment.middle,
+            child: widget.messageRefChip!(messageId, text, () => unawaited(widget.openMessage!(messageId)))!,
+          ));
         case MdLink(:final text, :final uri, :final messageId):
           final openable = uri != null || (messageId != null && widget.openMessage != null);
           if (!openable) {

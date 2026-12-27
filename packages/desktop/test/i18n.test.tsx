@@ -47,7 +47,6 @@ import { AgentsSettings } from '../src/components/settings/AgentsSettings';
 import { GallerySettings } from '../src/components/settings/GallerySettings';
 // 6번 묶음이 여는 화면 넷. **사전이 아니라 화면을 잰다** — 그 이유는 그 묶음 머리말에 있다.
 import { Profile } from '../src/components/Profile';
-import { AgentGrid } from '../src/components/settings/AgentGrid';
 import { Composer } from '../src/components/Composer';
 import { SkillsSettings } from '../src/components/settings/SkillsSettings';
 import { AgentDefaultsSettings } from '../src/components/settings/AgentDefaultsSettings';
@@ -75,7 +74,6 @@ import type { WriterDeniedReason } from '@harkroom/shared';
 import type { RunnerState, RunnerStatus } from '../src/lib/runnerLauncher';
 import type { ProjectionStatus } from '@harkroom/shared';
 import { PROJECTION_UNCONFIGURED_HEADLINE } from '@harkroom/shared';
-import { SidebarFind } from '../src/components/SidebarFind';
 import { StatusPicker } from '../src/components/StatusPicker';
 import { StatusMark } from '../src/components/Identity';
 import { SearchPalette } from '../src/components/SearchPalette';
@@ -190,11 +188,17 @@ describe('조사 — 한국어만의 규칙이 영어로 새지 않는다', () =
   });
 
   /**
-   * 영문·숫자로 끝나면 받침을 **모른다**. 원래 화면이 `forge 가` 로 띄고 있었고
+   * 영문으로 끝나면 받침을 **모른다**. 원래 화면이 `forge 가` 로 띄고 있었고
    * 회귀선이 그 모양을 잰다 — 띄어쓰기까지 그대로다.
    */
   it('영문 이름은 띄고 가 — 원래 화면 그대로다', () => {
     expect(interpolate('{who:이가}', { who: 'forge' })).toBe('forge 가');
+  });
+
+  it('숫자로 끝나는 이름은 읽는 소리로 가르고 붙여 쓴다', () => {
+    const all = '0123456789'.split('').map((d) => interpolate('{who:을를}', { who: `linux-${d}` }).replace('linux-', ''));
+    expect(all).toEqual(['0을', '1을', '2를', '3을', '4를', '5를', '6을', '7을', '8을', '9를']);
+    expect(interpolate('{version:은는}', { version: '0.5.999' })).toBe('0.5.999는');
   });
 
   it('인자가 없는 자리는 지우지 않고 남긴다 — 지우면 아무도 못 찾는다', () => {
@@ -311,7 +315,7 @@ describe('스레드 패널의 사슬 줄 — 어순이 언어를 따른다', () 
 // ---------------------------------------------------------------------------
 
 const sidebarProps = {
-  onOpenChannelDirectory: () => {},
+  onOpenSearch: () => {},
   // #629 가 더한 두 열기 훅. 이 파일은 문자열만 재지만 **필수 prop 이라 빠지면 타입이
   // 깨진다** — 실제로 #630(이 테스트)과 #629(prop 추가)가 각자 초록으로 머지된 뒤 main 에서
   // 처음 만나 깨졌다. 여는 동작은 이 테스트의 관심사가 아니므로 빈 함수로 둔다.
@@ -340,6 +344,12 @@ function openChannelMenu(): HTMLElement {
   return screen.getByRole('menu');
 }
 
+/** 열린 채널 메뉴의 알림 줄을 펼치고 세 수준의 이름을 읽는다. */
+function notifyLevels(): (string | null)[] {
+  fireEvent.click(screen.getByRole('menuitem', { name: /^(Notifications|알림)$/ }));
+  return screen.getAllByRole('menuitemradio').map((el) => el.getAttribute('aria-label'));
+}
+
 describe('사이드바 — 기본은 영어다', () => {
   beforeEach(seedSidebar);
 
@@ -356,10 +366,9 @@ describe('사이드바 — 기본은 영어다', () => {
     render(<Sidebar panel="home" {...sidebarProps} />);
     const items = [...openChannelMenu().querySelectorAll('[role="menuitem"]')]
       .map((el) => el.textContent);
-    // 기본값이 `mentions` 이므로 그 줄에만 `✓` 가 붙는다(`notifyLevelOf`).
-    expect(items).toContain('Notify: Everything');
-    expect(items).toContain('✓ Notify: Only mentions');
-    expect(items).toContain('Notify: Nothing');
+    // 접힌 줄은 지금 값(기본 `mentions`)을 말하고, 펼치면 셋이 선다.
+    expect(items).toContain('NotificationsOnly mentions›');
+    expect(notifyLevels()).toEqual(['Everything', 'Only mentions', 'Nothing']);
   });
 
   it('메뉴 항목이 영어로 뜬다', () => {
@@ -406,9 +415,8 @@ describe('사이드바 — 언어를 한국어로 바꾸면 한국어로 뜬다'
     render(<Sidebar panel="home" {...sidebarProps} />);
     const items = [...openChannelMenu().querySelectorAll('[role="menuitem"]')]
       .map((el) => el.textContent);
-    expect(items).toContain('알림: 전체');
-    expect(items).toContain('✓ 알림: 멘션만');
-    expect(items).toContain('알림: 없음');
+    expect(items).toContain('알림나를 부를 때만›');
+    expect(notifyLevels()).toEqual(['모든 글', '나를 부를 때만', '받지 않음']);
   });
 
   it('메뉴 항목이 한국어로 바뀐다', () => {
@@ -417,7 +425,7 @@ describe('사이드바 — 언어를 한국어로 바꾸면 한국어로 뜬다'
       .map((el) => el.textContent);
     expect(items).toContain('채널 설정…');
     expect(items).toContain('멤버 보기');
-    expect(items).toContain('채널명 복사');
+    expect(items).toContain('채널 이름 복사');
   });
 
   it('채널 이름 규칙 오류가 한국어로 바뀐다', () => {
@@ -556,7 +564,7 @@ async function sources(): Promise<[path: string, code: string][]> {
  * 예외 문구**가 걸린다 — 그것은 화면 문구가 아니라 로그이고, 언어가 굳어도 사람이 볼
  * 화면이 바뀌지 않는다. 거짓 양성이 섞이면 다음 사람이 이 축을 끄는 법을 배운다.
  *
- * `RunnerStatus::TONE`·`AgentGrid::PLACE` 는 **값이 색·레이아웃이라 자동으로 빠진다**
+ * `RunnerStatus::TONE` 은 **값이 색·레이아웃이라 자동으로 빠진다**
  * (한글이 주석에만 있고, 주석은 `sources()` 가 지운다). 허용 목록에 적을 필요가 없다.
  *
  * ## RED 로 확인한 것 (2026-09-22)
@@ -713,51 +721,26 @@ describe('에이전트 설정 — 기본은 영어다', () => {
     seedAgents([agentView()]);
     render(<AgentsSettings />);
     await screen.findByTestId('agent-card-forge');
-    expect(screen.getByRole('heading', { name: 'List' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Agents' })).toBeTruthy();
     expect(screen.getByRole('tablist', { name: 'Agents and teams' })).toBeTruthy();
-    expect(screen.getByText('Call one with @name in a channel. Click a card to open its settings.'))
-      .toBeTruthy();
+    expect(screen.getByLabelText('Find by name')).toBeTruthy();
   });
 
   it('상세의 세 묶음 제목이 영어로 뜬다', async () => {
     seedAgents([agentView()]);
     render(<AgentsSettings />);
     await openDetail();
-    for (const [tab, title] of [['profile', 'Profile'], ['run', 'Run'], ['permissions', 'Permissions']] as const) {
+    for (const [tab, title] of [['profile', 'Profile'], ['run', 'Model'], ['permissions', 'What it can do on its own']] as const) {
       fireEvent.click(screen.getByTestId(`agent-tab-${tab}`));
       expect(screen.getByRole('heading', { name: title }), title).toBeTruthy();
     }
   });
 
-  /**
-   * **`#493` 이 접은 한 쌍**(실행/중지)이 영어로도 한 쌍이다. `Resume` 이 아니라
-   * `Start` 인 근거는 `en.ts` 의 그 표에 있다 — 이 버튼은 멈춘 것을 잇는 것이 아니라
-   * 자동 기동 대상에 되넣는 것이다.
-   */
-  it('러너 실행·중지가 영어로 뜨고 세 상태가 접히지 않는다', async () => {
+  it('쉬게 하기와 그 설명이 영어로 뜬다', async () => {
     seedAgents([agentView()]);
     render(<AgentsSettings />);
     await openDetail();
-    expect(await screen.findByRole('button', { name: 'Stop the runner' })).toBeTruthy();
-    expect(screen.getByText('It is in the auto-start set — no stop has ever been asked for.'))
-      .toBeTruthy();
-  });
-
-  /**
-   * **긴 안내문의 굵은 마디가 영어로도 굵다.** 그 굵기는 꾸밈이 아니라 문단에서 건져야
-   * 할 사실을 가리킨다(`AgentsSettings.emphasize` 머리말) — 사전이 평문이 되면서
-   * `<strong>` 이 통째로 사라지는 것이 이 배선의 실패 모양이라, 그것을 여기서 잰다.
-   */
-  it('중지 안내의 굵은 마디가 영어로도 <strong> 이다', async () => {
-    seedAgents([agentView()]);
-    render(<AgentsSettings />);
-    await openDetail();
-    const note = (await screen.findByText(/does not cut the runner off now/)).closest('p')!;
-    const strongs = [...note.querySelectorAll('strong')].map((el) => el.textContent);
-    expect(strongs).toContain('Stop');
-    expect(strongs).toContain('Start');
-    // 굵기가 살아 있어도 **문장이 조각으로 흩어지면 안 된다** — 통째로 한 문단이다.
-    expect(note.textContent).toContain('it is not started here and now');
+    expect((await screen.findByRole('button', { name: 'Pause' })).title).toContain('Waits up to 10 minutes');
   });
 
   /**
@@ -804,7 +787,7 @@ describe('에이전트 설정 — 언어를 한국어로 바꾸면 한국어로 
     seedAgents([agentView()]);
     render(<AgentsSettings />);
     await screen.findByTestId('agent-card-forge');
-    expect(screen.getByRole('heading', { name: '목록' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '에이전트' })).toBeTruthy();
     expect(screen.getByRole('tablist', { name: '에이전트와 팀' })).toBeTruthy();
   });
 
@@ -812,28 +795,17 @@ describe('에이전트 설정 — 언어를 한국어로 바꾸면 한국어로 
     seedAgents([agentView()]);
     render(<AgentsSettings />);
     await openDetail();
-    for (const [tab, title] of [['profile', '프로필'], ['run', '실행'], ['permissions', '권한']] as const) {
+    for (const [tab, title] of [['profile', '프로필'], ['run', '모델'], ['permissions', '혼자 할 수 있는 일']] as const) {
       fireEvent.click(screen.getByTestId(`agent-tab-${tab}`));
       expect(screen.getByRole('heading', { name: title }), title).toBeTruthy();
     }
   });
 
-  it('러너 실행·중지가 한국어로 바뀐다', async () => {
+  it('쉬게 하기와 그 설명이 한국어로 바뀐다', async () => {
     seedAgents([agentView()]);
     render(<AgentsSettings />);
     await openDetail();
-    expect(await screen.findByRole('button', { name: '러너 중지' })).toBeTruthy();
-    expect(screen.getByText('자동 기동 대상이다 — 중지를 걸어 둔 적이 없다.')).toBeTruthy();
-  });
-
-  it('중지 안내의 굵은 마디가 한국어로도 <strong> 이다', async () => {
-    seedAgents([agentView()]);
-    render(<AgentsSettings />);
-    await openDetail();
-    const note = (await screen.findByText(/러너를 지금 끊지 않는다/)).closest('p')!;
-    const strongs = [...note.querySelectorAll('strong')].map((el) => el.textContent);
-    expect(strongs).toContain('중지');
-    expect(strongs).toContain('실행');
+    expect((await screen.findByRole('button', { name: '쉬게 하기' })).title).toContain('10분까지 기다리고');
   });
 
   it('이름 규칙 오류가 한국어로 바뀐다', async () => {
@@ -897,28 +869,6 @@ describe('에이전트 설정 — 시간 표기가 한 줄에서 만난다', () 
 });
 
 /**
- * **복수형이 이 화면에서도 실제로 갈린다.** 뒤처진 러너의 개수가 곧 사람이 갱신해야 할
- * 오퍼레이터의 범위다 — `1 runners` 가 뜨면 그 문장이 급조된 것으로 읽히고 사람은 숫자를
- * 다시 확인하지 않는다. (재기동 버튼은 사라졌다 — 스펙 2026-09-20 §2.)
- */
-describe('에이전트 설정 — 개수를 말하는 문장의 복수형', () => {
-  it('영어는 1대와 2대가 다른 낱말이다', () => {
-    const t = translator('en');
-    expect(t('agents.stale.here', { count: 1 })).toContain('1 runner on this machine is on an older bundle');
-    expect(t('agents.stale.here', { count: 2 })).toContain('2 runners on this machine are on an older bundle');
-    expect(t('agents.stale.unknownVersion', { count: 1 })).toContain('1 runner of unknown version');
-    expect(t('agents.stale.unknownVersion', { count: 3 })).toContain('3 runners of unknown version');
-  });
-
-  it('한국어는 수에 따라 명사가 안 바뀐다', () => {
-    const t = translator('ko');
-    expect(t('agents.stale.here', { count: 1 })).toContain('러너 1대');
-    expect(t('agents.stale.here', { count: 7 })).toContain('러너 7대');
-    expect(t('agents.stale.unknownVersion', { count: 7 })).toContain('러너 7대');
-  });
-});
-
-/**
  * **옮기면서 사실을 잃지 않았다.** 이 화면의 오류·안내는 *"무엇이 잘못됐고 어떻게
  * 고치는가"* 를 말한다 — 낱말이 아니라 **그 사실이 두 언어에 다 있는지**를 잰다.
  */
@@ -941,12 +891,19 @@ describe('에이전트 설정 — 옮기면서 사실을 잃지 않는다', () =
    * 옛 문구는 「새로 발급해야 한다」고 시켰는데, 발급은 닫혔고(410) 러너는 오퍼레이터로 접속한다.
    */
   it('비활성화 안내가 두 언어 모두 재발급을 시키지 않는다', () => {
-    for (const key of ['agents.disable.noteEnabled', 'agents.disable.warning'] as const) {
-      expect(en[key], key).toContain('does not need a PAT');
-      expect(en[key], key).not.toMatch(/mint/);
-      expect(ko[key], key).toContain('PAT 는 필요 없다');
+    for (const key of ['agents.disable.noteDisabled', 'agents.disable.warning'] as const) {
+      expect(en[key], key).toMatch(/do not need a new token|needs no new token/);
+      expect(ko[key], key).toMatch(/새 토큰은 필요 없다|새 토큰을 만들 필요는 없다/);
       expect(ko[key], key).not.toContain('발급');
     }
+  });
+
+  /** 사용 중지는 기다리지 않고 멈추고, 닫힌 일·예약·비밀 허락은 다시 켜도 돌아오지 않는다 — 누르기 전에 말한다. */
+  it('사용 중지 안내가 두 언어 모두 멈춤과 돌아오지 않는 것을 말한다', () => {
+    expect(ko['agents.disable.warning']).toContain('기다리지 않고 멈춘다');
+    expect(ko['agents.disable.warning']).toContain('돌아오지 않지만');
+    expect(en['agents.disable.warning']).toContain('stops without waiting');
+    expect(en['agents.disable.warning']).toContain('does not bring these back');
   });
 
   it('옛 토큰 확인창 제목이 영어 단수를 맞게 쓴다', () => {
@@ -967,26 +924,11 @@ describe('에이전트 설정 — 옮기면서 사실을 잃지 않는다', () =
   it('제품 고유어는 두 언어에서 같은 글자다', () => {
     const pairs: [keyof typeof en, string][] = [
       ['agents.run.defaultsNotAdmin', 'admin'],
-      ['agents.pat.heading', 'PAT'],
-      ['agents.runner.daemonScope', 'daemon'],
-      ['agents.permissions.ownerNone', 'attach'],
     ];
     for (const [key, word] of pairs) {
       expect(en[key], `en.${key}`).toContain(word);
       expect(ko[key], `ko.${key}`).toContain(word);
     }
-  });
-
-  /**
-   * **저장·전송용 값은 라벨에 그대로 선다.** `auto`/`readonly` 는 API·설정 파일에도
-   * 나오는 값이라, 라벨이 그 값을 앞에 세우는 것이 두 언어 모두의 규약이다
-   * (`sidebar.notify` 가 `all`/`mentions`/`none` 을 안 옮긴 것과 같다).
-   */
-  it('mentionPermission 값이 두 언어 모두 라벨 앞에 그대로 있다', () => {
-    expect(en['agents.permissions.mentionAuto'].startsWith('auto —')).toBe(true);
-    expect(ko['agents.permissions.mentionAuto'].startsWith('auto —')).toBe(true);
-    expect(en['agents.permissions.mentionReadonly'].startsWith('readonly —')).toBe(true);
-    expect(ko['agents.permissions.mentionReadonly'].startsWith('readonly —')).toBe(true);
   });
 });
 
@@ -1146,13 +1088,13 @@ describe('여덟 가지 말 — 카드가 두 언어로 말한다', () => {
   it('선택 카드가 영어로 뜨고, 한국어로 바꾸면 따라온다', () => {
     const row = seedRow();
     render(<MessageItem message={{ ...row, meta: askMeta({ kind: 'human' }) }} />);
-    expect(screen.getByTestId('ask-card').textContent).toContain('Pick one');
+    expect(screen.getByTestId('ask-card').textContent).toContain('Question');
 
     cleanup();
     speak('ko');
     const ko1 = seedRow();
     render(<MessageItem message={{ ...ko1, meta: askMeta({ kind: 'human' }) }} />);
-    expect(screen.getByTestId('ask-card').textContent).toContain('골라 줘');
+    expect(screen.getByTestId('ask-card').textContent).toContain('질문');
   });
 
   /**
@@ -1625,7 +1567,7 @@ describe('daemon 사실 — 판정이 두 언어로 말한다', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 6. 화면 셋이 두 언어로 뜬다 — `Profile` · `AgentGrid` · `Composer`
+// 6. 화면 둘이 두 언어로 뜬다 — `Profile` · `Composer`
 //
 // **화면을 열어서 잰다.** 위 1번 묶음이 이미 사전을 재고 있으므로 여기서 사전을 또 읽는
 // 것은 아무것도 더 지키지 않는다 — 사전이 갈려 있어도 **화면이 `t()` 를 안 지나면** 그
@@ -1662,20 +1604,6 @@ function seedProfile() {
     appVersion: '0.1.15',
   });
 }
-
-/** 격자 카드 하나. 정보 세 줄이 서려면 `place` 가 기본값(`settings`)이어야 한다. */
-const gridAgent = (): AgentView => ({
-  ...acc(AGENT, 'mine', 'agent'),
-  harness: 'claude-code',
-  model: null,
-  runnerVersion: null,
-  lastTurnAt: null,
-  instructions: '',
-  workingDir: null,
-  mentionPermission: 'auto',
-  stopRequestedAt: null,
-  stopAckedAt: null,
-} as unknown as AgentView);
 
 describe('프로필 — 두 언어로 뜬다', () => {
   beforeEach(() => { stubController(); seedProfile(); });
@@ -1715,74 +1643,6 @@ describe('프로필 — 두 언어로 뜬다', () => {
   });
 });
 
-describe('에이전트 격자 — 두 언어로 뜬다', () => {
-  const grid = () => (
-    <AgentGrid
-      agents={[gridAgent()]}
-      selectedId={null}
-      runnerStates={{}}
-      online={[]}
-      connected
-      onPick={() => {}}
-      onCreate={() => {}}
-      canCreate
-    />
-  );
-
-  it('검색줄과 카드 정보가 영어로 뜬다', () => {
-    render(grid());
-    expect(screen.getByLabelText('Search agents')).toBeTruthy();
-    expect(screen.getByTestId('agent-grid').textContent).toContain('Harness');
-    // 모델이 `null` 이면 **'모른다'가 아니라 '하네스가 고른다'** 다.
-    expect(screen.getByTestId('agent-grid').textContent).toContain('harness default');
-    // 버전을 모르는 러너는 **모른다고 적는다** — 칩을 안 그리면 "러너가 없다"와 같아진다.
-    expect(screen.getByTestId('agent-version-mine').textContent).toBe('Version unknown');
-  });
-
-  it('검색줄과 카드 정보가 한국어로 바뀐다', () => {
-    speak('ko');
-    render(grid());
-    expect(screen.getByLabelText('에이전트 검색')).toBeTruthy();
-    expect(screen.getByTestId('agent-grid').textContent).toContain('하네스');
-    expect(screen.getByTestId('agent-version-mine').textContent).toBe('버전 모름');
-  });
-
-  /**
-   * **못 찾은 것과 아무것도 없는 것은 다른 사실이다**(design.md §4). 그 구별이 언어를
-   * 건너 살아남는지 — 뼈대가 뜻을 옮겼지 낱말만 옮긴 것이 아님을 재는 축이다.
-   */
-  it('빈 목록과 못 찾은 것이 두 언어 모두 다른 문장이다', () => {
-    const empty = (
-      <AgentGrid
-        agents={[]}
-        selectedId={null}
-        runnerStates={{}}
-        online={[]}
-        connected
-        onPick={() => {}}
-        onCreate={() => {}}
-        canCreate
-      />
-    );
-    render(empty);
-    expect(screen.getByText('No agents yet')).toBeTruthy();
-    cleanup();
-
-    render(grid());
-    fireEvent.change(screen.getByTestId('agent-search'), { target: { value: 'zzz' } });
-    expect(screen.getByText(/No agent matches/)).toBeTruthy();
-    cleanup();
-
-    speak('ko');
-    render(empty);
-    expect(screen.getByText('아직 에이전트가 없다')).toBeTruthy();
-    cleanup();
-    render(grid());
-    fireEvent.change(screen.getByTestId('agent-search'), { target: { value: 'zzz' } });
-    expect(screen.getByText(/맞는 에이전트가 없다/)).toBeTruthy();
-  });
-});
-
 describe('작성창 — 두 언어로 뜬다', () => {
   beforeEach(() => {
     stubController();
@@ -1806,7 +1666,7 @@ describe('작성창 — 두 언어로 뜬다', () => {
   it('버튼 이름이 한국어로 바뀐다', () => {
     speak('ko');
     render(composer());
-    expect(screen.getByText('전송')).toBeTruthy();
+    expect(screen.getByText('보내기')).toBeTruthy();
     // ⌄ 는 전송처럼 본문이 있어야 열린다.
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hi' } });
     fireEvent.click(screen.getByLabelText('보내기 옵션'));
@@ -1822,7 +1682,7 @@ describe('작성창 — 두 언어로 뜬다', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hi' } });
     fireEvent.click(screen.getByLabelText('Send options'));
     fireEvent.click(screen.getByLabelText('Send later'));
-    expect(screen.getByText('Schedule this message')).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: 'Send later' })).toBeTruthy();
     expect(screen.getByLabelText('Send at')).toBeTruthy();
 
     cleanup();
@@ -1831,8 +1691,8 @@ describe('작성창 — 두 언어로 뜬다', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hi' } });
     fireEvent.click(screen.getByLabelText('보내기 옵션'));
     fireEvent.click(screen.getByLabelText('나중에 보내기'));
-    expect(screen.getByText('예약 발송')).toBeTruthy();
-    expect(screen.getByLabelText('예약 시각')).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: '나중에 보내기' })).toBeTruthy();
+    expect(screen.getByLabelText('보낼 때')).toBeTruthy();
   });
 });
 
@@ -1855,7 +1715,10 @@ describe('설정 화면 넷 — 언어를 바꾸면 따라온다', () => {
       accounts: { [ME]: acc(ME, 'me', 'human', true) },
     });
     setController({
-      listSkills: vi.fn(async () => []),
+      listSkills: vi.fn(async () => [{
+        slug: 'one', body: 'b', proposedBy: ME, proposedAt: '2026-10-01T00:00:00.000Z',
+        approvedBy: null, approvedAt: null, disabledAt: null,
+      }]),
       agentDefaults: vi.fn(async (): Promise<AgentDefaults> => (
         { harness: 'claude-code', model: null, effort: null }
       )),
@@ -1869,61 +1732,45 @@ describe('설정 화면 넷 — 언어를 바꾸면 따라온다', () => {
   it('스킬 세 칸의 이름이 언어를 따라온다 — 모듈 상수로 굳지 않는다', async () => {
     asAdmin();
     render(<SkillsSettings />);
-    await waitFor(() => expect(screen.getByText(/^Pending \(/)).toBeTruthy());
-    expect(screen.getByText(/^Approved \(/)).toBeTruthy();
-    expect(screen.getByText(/^Disabled \(/)).toBeTruthy();
+    await waitFor(() => expect(screen.getByText(/^Waiting for approval \d/)).toBeTruthy());
+    expect(screen.getByText(/^In use \d/)).toBeTruthy();
+    expect(screen.getByText(/^Off \d/)).toBeTruthy();
     // 굳은 상수가 남아 있으면 이 줄이 잡는다.
-    expect(screen.queryByText(/^대기 중 \(/)).toBeNull();
+    expect(screen.queryByText(/^승인 대기 \d/)).toBeNull();
 
     cleanup();
     speak('ko');
     asAdmin();
     render(<SkillsSettings />);
-    await waitFor(() => expect(screen.getByText(/^대기 중 \(/)).toBeTruthy());
-    expect(screen.queryByText(/^Pending \(/)).toBeNull();
+    await waitFor(() => expect(screen.getByText(/^승인 대기 \d/)).toBeTruthy());
+    expect(screen.queryByText(/^Waiting for approval \d/)).toBeNull();
   });
 
   /**
    * 확인 문구 셋도 `export` 상수였다. **회귀선 열한 곳이 그것을 import 해서 쓰므로**
    * 지우지 못하고 번역기를 인자로 받는 함수로 바꿨다(`lastTurnLabel` 의 선례).
    *
-   * 그 셋이 **각각 다른 일**을 말하는 것도 함께 잰다(#325): 거부에는 파일 이야기가
-   * 없고 비활성화에는 있다 — 없는 일을 경고하면 확인 문구를 아무도 안 읽는다.
+   * 그 셋이 **각각 다른 일**을 말하는 것도 함께 잰다(#325): 거부에는 지운다는 말이
+   * 없고 끄기에는 있다 — 없는 일을 경고하면 확인 문구를 아무도 안 읽는다.
    */
   it('확인 문구 셋이 두 언어 모두 각각 다른 일을 말한다', () => {
-    expect(en['skills.confirm.reject']).not.toContain('file');
-    expect(en['skills.confirm.disable']).toContain('file');
-    expect(ko['skills.confirm.reject']).not.toContain('파일');
-    expect(ko['skills.confirm.disable']).toContain('파일');
+    expect(en['skills.confirm.reject']).not.toContain('removes');
+    expect(en['skills.confirm.disable']).toContain('removes');
+    expect(ko['skills.confirm.reject']).not.toContain('지워진다');
+    expect(ko['skills.confirm.disable']).toContain('지워진다');
   });
 
   it('에이전트 기본값 화면이 언어를 따라온다', async () => {
     asAdmin();
     render(<AgentDefaultsSettings />);
-    await waitFor(() => expect(screen.getAllByLabelText('Default harness').length).toBeGreaterThan(0));
-    expect(screen.getAllByLabelText('Default model').length).toBeGreaterThan(0);
+    await waitFor(() => expect(screen.getAllByLabelText('Thinking effort').length).toBeGreaterThan(0));
+    expect(screen.getAllByLabelText(/^Model/).length).toBeGreaterThan(0);
 
     cleanup();
     speak('ko');
     asAdmin();
     render(<AgentDefaultsSettings />);
-    await waitFor(() => expect(screen.getAllByLabelText('기본 harness').length).toBeGreaterThan(0));
-  });
-
-  /**
-   * **`harness`·`model`·`effort` 는 두 언어 모두 그대로 선다.** API 필드 이름이자
-   * 설정 파일에 적히는 값이라, 화면이 다른 이름을 쓰면 사람이 둘을 못 잇는다
-   * (`sidebar.notify` 가 `all`/`mentions`/`none` 을 안 옮긴 것과 같은 규칙).
-   */
-  it('기본값 화면의 필드 이름은 두 언어 모두 안 옮긴다', () => {
-    for (const [key, word] of [
-      ['defaults.field.harness', 'harness'],
-      ['defaults.field.model', 'model'],
-      ['defaults.field.effort', 'effort'],
-    ] as [keyof typeof en, string][]) {
-      expect(en[key], `en.${key}`).toContain(word);
-      expect(ko[key], `ko.${key}`).toContain(word);
-    }
+    await waitFor(() => expect(screen.getAllByLabelText('생각 깊이').length).toBeGreaterThan(0));
   });
 
   /**
@@ -2014,27 +1861,6 @@ describe('러너 상태 이름 — 판정이 두 언어로 말한다', () => {
       // `null`(신호로 죽었다)도 정상 쪽이다 — 코드가 없으면 지어내지 않는다.
       expect(runnerStatusLabel(state({ status: 'stopped', exitCode: null }), t), locale).toBe(off);
     }
-  });
-
-  /**
-   * **사이드바가 이 값을 감싸서 쓴다**(`sidebar.runner.state`). 이 이전 전에는 틀만
-   * 언어를 따르고 안의 라벨은 한국어로 굳어 **한 줄에 두 언어가 섞였다** — 이 축이
-   * 그 자리를 화면에서 직접 잰다.
-   */
-  it('사이드바 DM 줄이 틀과 라벨을 같은 언어로 낸다', async () => {
-    const label = (locale: Locale): string => {
-      speak(locale);
-      const t = translator(locale);
-      return t('sidebar.runner.state', {
-        label: runnerStatusLabel(state({ status: 'adopted' }), t),
-      });
-    };
-    const koLine = label('ko');
-    const enLine = label('en');
-    expect(koLine).not.toBe(enLine);
-    // 섞이지 않는다: 영어 줄에 한국어 글자가 없고, 그 반대도 없다.
-    expect(enLine).not.toMatch(/[가-힣]/);
-    expect(koLine).toMatch(/[가-힣]/);
   });
 });
 
@@ -2171,7 +1997,7 @@ describe('투영 — 네 사정이 두 언어 모두 뭉개지지 않는다', ()
     useActiveStore.getState().set({ projectionStatusError: 'boom' });
     speak('en');
     render(<ProjectionBanner />);
-    expect(screen.getByTestId('strip-projection-unreadable').textContent).toContain('could not be read');
+    expect(screen.getByTestId('strip-projection-unreadable').textContent).toContain('could not be checked');
     cleanup();
 
     speak('ko');
@@ -2315,62 +2141,27 @@ describe('터미널 패널 — 두 언어로 뜬다', () => {
 // ---------------------------------------------------------------------------
 
 describe('굳은 모듈 상수 셋 — 언어를 바꾸면 화면이 따라온다', () => {
-  /**
-   * **`SidebarFind::KIND_LABEL` 이 굳어 있던 자리.** 한 글자를 치면 채널·사람·에이전트가
-   * 함께 걸리고 각 줄에 종류 꼬리표가 붙는다 — 그 셋이 언어를 따라오는지 본다.
-   *
-   * 사람·에이전트 둘이 **`sidebar.members.kind*` 를 그대로 쓰는지**도 여기서 잰다:
-   * 새 키를 만들었다면 그 값이 멤버 패널의 값과 갈릴 수 있고, 그러면 한 화면이 같은 말을
-   * 두 벌 들게 된다(그 영역 머리말이 안 만든 이유로 적은 것).
-   */
-  it('사이드바 찾기의 종류 꼬리표 셋이 언어를 따라온다 — 모듈 상수로 굳지 않는다', () => {
-    const seed = () => {
+  /** 찾기 창의 종류 꼬리표가 언어를 따라오는지 본다. 사람·에이전트는 멤버 패널과 같은 키(`sidebar.members.kind*`)다. */
+  it('찾기 창의 종류 꼬리표가 언어를 따라온다 — 모듈 상수로 굳지 않는다', () => {
+    const look = (): string => {
       useActiveStore.getState().set({
         me: acc(ME, 'me'),
-        accounts: {
-          [ME]: acc(ME, 'me'),
-          h1: acc('h1', 'zeta'),
-          a1: acc('a1', 'zebra', 'agent'),
-        },
+        accounts: { [ME]: acc(ME, 'me'), h1: acc('h1', 'zeta'), a1: acc('a1', 'zebra', 'agent') },
         channels: [chan('c1', 'zebra-deploy')],
       });
+      setController({ api: { search: vi.fn(async () => ({ messages: [], hasMore: false })) } } as unknown as Controller);
+      render(<SearchPalette open onClose={() => {}} onOpenChannelDirectory={() => {}} />);
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'ze' } });
+      return screen.getByRole('listbox').textContent ?? '';
     };
-
-    seed();
-    render(<SidebarFind onOpenChannelDirectory={() => {}} />);
-    fireEvent.change(screen.getByTestId('sidebar-find'), { target: { value: 'ze' } });
-    const rows = () => screen.getByTestId('sidebar-find-results').textContent ?? '';
-    expect(rows()).toContain('Channel');
-    expect(rows()).toContain('Person');
-    expect(rows()).toContain('Agent');
-    // 굳은 상수가 남아 있으면 이 줄이 잡는다.
-    expect(rows()).not.toContain('에이전트');
-
+    const english = look();
+    for (const word of ['Channels', 'Person', 'Agent']) expect(english).toContain(word);
+    expect(english).not.toContain('에이전트');
     cleanup();
     speak('ko');
-    seed();
-    render(<SidebarFind onOpenChannelDirectory={() => {}} />);
-    fireEvent.change(screen.getByTestId('sidebar-find'), { target: { value: 'ze' } });
-    expect(rows()).toContain('채널');
-    expect(rows()).toContain('사람');
-    expect(rows()).toContain('에이전트');
-    expect(rows()).not.toContain('Agent');
-  });
-
-  /**
-   * **`sidebar.members.kind*` 를 빌려 쓴 것이 실제로 같은 값인가.** 위 시험은 화면을
-   * 재고 이 줄은 **키를 재서** 두 자리가 갈라지지 않았음을 못 박는다 — 다음 사람이
-   * `sidebar.find.kindHuman` 을 새로 만들면 위 시험은 여전히 초록이고 이 줄만 빨개진다.
-   */
-  it('사람·에이전트 꼬리표는 멤버 패널과 같은 키다 — 한 화면이 같은 말을 두 벌 안 든다', () => {
-    for (const catalog of [en, ko]) {
-      expect(catalog['sidebar.members.kindHuman']).toBeDefined();
-      expect(catalog['sidebar.members.kindAgent']).toBeDefined();
-    }
-    // 채널만 이 덩어리의 것이다. 나머지 둘을 새로 만들었다면 그 키가 사전에 있을 것이고,
-    // `satisfies Catalog` 가 아니라 **여기서** 잡힌다.
-    expect(Object.keys(en).filter((k) => k.startsWith('sidebar.find.kind')))
-      .toEqual(['sidebar.find.kindChannel']);
+    const korean = look();
+    for (const word of ['채널', '사람', '에이전트']) expect(korean).toContain(word);
+    expect(korean).not.toContain('Agent');
   });
 
   /**
@@ -2486,12 +2277,12 @@ describe('채널 문서 — 409 가 두 언어 모두 세 사실을 다 말한�
    * 모른 채 저장을 다시 누른다.
    */
   it('무엇이 일어났나 · 어디를 보나 · 다시 누르면 무엇이 되나', () => {
-    const conflict = en['channel.doc.conflict'] as string;
+    const conflict = `${en['channel.doc.conflict']} ${en['channel.doc.conflictDetail']}`;
     expect(conflict).toMatch(/saved first/);
     expect(conflict).toMatch(/below/);
-    expect(conflict).toMatch(/over it/);
+    expect(conflict).toMatch(/replaces the server/);
 
-    const koConflict = ko['channel.doc.conflict'] as string;
+    const koConflict = `${ko['channel.doc.conflict']} ${ko['channel.doc.conflictDetail']}`;
     expect(koConflict).toMatch(/먼저 고쳤다/);
     expect(koConflict).toMatch(/아래/);
     expect(koConflict).toMatch(/덮어쓴다/);
@@ -2509,59 +2300,26 @@ describe('채널 문서 — 409 가 두 언어 모두 세 사실을 다 말한�
     // `yet` 이 진다 — 빠지면 '영영 없다'로 읽힌다.
     expect(en['channel.doc.noneYet']).toMatch(/yet/);
     expect(ko['channel.doc.noneYet']).toMatch(/아직/);
-    // 실패는 **화면이 지금 무엇을 모르는지**를 말한다(머리말의 `did not arrive`).
-    expect(en['channel.doc.loadFailed']).toMatch(/did not arrive/);
+    // 실패는 **화면이 지금 무엇을 모르는지**를 말한다.
+    expect(en['channel.doc.loadFailed']).toMatch(/did not load/);
   });
 });
 
 describe('빈 채널 안내 — 없는 동작을 권하지 않는다', () => {
-  /**
-   * **`답한다` 가 아니라 `inbox 로 들어간다`.** 답이 오는지는 러너가 떠 있는가에 달렸고
-   * 이 화면은 그것을 모른다(`ChannelEmptyState` 주석 · `#125`). 영어가 `it replies` 로
-   * 넘어가면 화면이 모르는 것을 단언하게 되므로 그 낱말을 못 박는다.
-   */
-  it('멘션 안내가 두 언어 모두 「답한다」고 말하지 않는다', () => {
-    expect(en['channel.empty.tipMention']).toMatch(/inbox/);
-    expect(en['channel.empty.tipMention']).not.toMatch(/repl(y|ies)/i);
-    expect(ko['channel.empty.tipMention']).toMatch(/inbox/);
-    expect(ko['channel.empty.tipMention']).not.toMatch(/답한다/);
-  });
-
-  /**
-   * **가리킨 메뉴 항목의 이름이 실제 메뉴의 글자와 같아야 한다.** 안내가 가리킨 자리를
-   * 사람이 메뉴에서 못 찾으면 그 안내는 없느니만 못하다 — 언어를 나누면 그 어긋남이
-   * 조용히 생기는 자리가 정확히 여기다.
-   */
-  it('topic 안내가 가리키는 메뉴 항목이 두 언어 모두 실제 메뉴의 글자다', () => {
-    expect(en['channel.empty.tipTopic']).toContain(en['sidebar.menu.edit'] as string);
-    expect(ko['channel.empty.tipTopic']).toContain(ko['sidebar.menu.edit'] as string);
+  // 답이 오는지는 그 에이전트의 기기가 켜져 있는가에 달렸고 이 화면은 그것을 모른다(#125).
+  it('두 언어 모두 에이전트가 「답한다」고 말하지 않는다', () => {
+    expect(en['channel.empty.writeOrCall']).not.toMatch(/repl(y|ies)|answer/i);
+    expect(ko['channel.empty.writeOrCall']).not.toMatch(/답한다/);
   });
 });
 
-describe('찾기 두 줄 — 같은 물음이 아니다', () => {
-  /**
-   * `SearchPalette`(⌘K)는 **메시지 본문**을 서버에 묻고, 사이드바 찾기 줄은 **이름**을
-   * 스토어에서 훑는다(그 파일의 표). 두 빈 결과가 같은 문장이면 사람은 ⌘K 가 채널도
-   * 찾아 준다고 읽는다 — 그 구별이 언어를 건너 살아남는지 잰다.
-   */
-  it('빈 결과 문장이 두 언어 모두 서로 다르다', () => {
+describe('찾기 창 하나', () => {
+  it('빈 결과가 무엇으로 찾았는지, 좁힌 범위가 어디인지를 두 언어 모두 말한다', () => {
     for (const catalog of [en, ko]) {
-      expect(catalog['search.palette.empty']).not.toEqual(catalog['sidebar.find.none']);
+      expect(catalog['search.palette.empty']).toContain('{query}');
+      expect(catalog['search.palette.scopeLabel']).toContain('{name}');
+      expect(catalog['search.palette.placeholderScoped']).toContain('{name}');
     }
-    // 팔레트는 **무엇을** 못 찾았는지 말한다 — 메시지만 뒤지기 때문이다.
-    expect(en['search.palette.empty']).toMatch(/message/i);
-    expect(ko['search.palette.empty']).toMatch(/메시지/);
-  });
-
-  /**
-   * **`이 채널` 을 안 버린다.** 좁히는 것이 사람의 명시적 선택이라는 규약(`#221`)이
-   * 그 한 마디에 걸려 있다 — 이름만 남기면 그것이 지금 보고 있는 곳이라는 사실이 사라진다.
-   */
-  it('좁힌 검색이 두 언어 모두 「지금 보는 채널」이라고 말한다', () => {
-    expect(en['search.palette.scopeLabel']).toMatch(/this channel/);
-    expect(en['search.palette.placeholderScoped']).toMatch(/this channel/);
-    expect(ko['search.palette.scopeLabel']).toMatch(/이 채널/);
-    expect(ko['search.palette.placeholderScoped']).toMatch(/이 채널/);
   });
 
   /** 팔레트가 실제로 두 언어로 뜨는지 — 사전만 보면 배선이 틀려도 초록이다. */
@@ -2575,18 +2333,18 @@ describe('찾기 두 줄 — 같은 물음이 아니다', () => {
       setController({
         api: { search: vi.fn(async () => ({ messages: [], hasMore: false })) },
       } as unknown as Controller);
-      render(<SearchPalette open onClose={() => {}} />);
+      render(<SearchPalette open onClose={() => {}} onOpenChannelDirectory={() => {}} initialScope="channel" />);
     };
 
     openPalette();
-    expect(screen.getByText('In this channel (general)')).toBeTruthy();
-    expect(screen.getByPlaceholderText('Search everything')).toBeTruthy();
+    expect(screen.getByText('In #general')).toBeTruthy();
+    expect(screen.getByPlaceholderText('Search in #general')).toBeTruthy();
 
     cleanup();
     speak('ko');
     openPalette();
-    expect(screen.getByText('이 채널 (general)')).toBeTruthy();
-    expect(screen.getByPlaceholderText('전체에서 찾기')).toBeTruthy();
+    expect(screen.getByText('#general 안에서')).toBeTruthy();
+    expect(screen.getByPlaceholderText('#general 안에서 찾기')).toBeTruthy();
   });
 });
 
@@ -2600,12 +2358,12 @@ describe('팀 상세 — 이름의 뜻을 두 언어가 다 말한다', () => {
     const e = en['agents.teams.nameNote'] as string;
     expect(e).toMatch(/namespace/);
     expect(e).toMatch(/every member/);
-    expect(e).toMatch(/Handle Groups/);
+    expect(e).toMatch(/Members & groups/);
 
     const k = ko['agents.teams.nameNote'] as string;
     expect(k).toMatch(/같은 이름 자리/);
     expect(k).toMatch(/전원이 깬다/);
-    expect(k).toMatch(/Handle Groups/);
+    expect(k).toMatch(/멤버와 그룹/);
   });
 
   /**
@@ -2719,14 +2477,14 @@ describe('레일 — 두 언어로 뜨고 칸 이름도 언어를 따른다', ()
   };
 
   /**
-   * **칸 이름 다섯이 고른 언어로 선다**(P3-i). 전에는 폭을 잰 값이라며 영어로 묶어 두어
+   * **칸 이름 넷이 고른 언어로 선다**(P3-i). 전에는 폭을 잰 값이라며 영어로 묶어 두어
    * 한국어 화면에도 `Home`·`Saved` 가 섰다. 폭은 언어마다 다시 쟀다 — 한국어에서 가장 긴
    * `에이전트` 가 한글 네 자(11px 에서 약 44px)라 54px 버튼 안에 든다(`Rail.tsx` 주석).
    */
-  it('칸 이름 다섯이 고른 언어로 선다', () => {
+  it('칸 이름 넷이 고른 언어로 선다', () => {
     const names = {
-      en: ['Home', 'DM', 'Agents', 'Saved', 'Collab'],
-      ko: ['홈', 'DM', '에이전트', '저장', '협업'],
+      en: ['Home', 'DM', 'Agents', 'Saved'],
+      ko: ['홈', 'DM', '에이전트', '저장'],
     } as const;
     for (const locale of ['en', 'ko'] as const) {
       cleanup();
@@ -2761,14 +2519,14 @@ describe('레일 — 두 언어로 뜨고 칸 이름도 언어를 따른다', ()
     seedBlocking();
     render(<Rail {...railProps} />);
     expect(screen.getByTestId('rail-home').getAttribute('aria-label'))
-      .toBe('Home — 2 waiting for you');
+      .toBe('Home — 2 unread mentions and DMs');
 
     cleanup();
     speak('ko');
     seedBlocking();
     render(<Rail {...railProps} />);
     expect(screen.getByTestId('rail-home').getAttribute('aria-label'))
-      .toBe('홈 — 나를 기다리는 것 2개');
+      .toBe('홈 — 안 읽은 멘션·DM 2개');
   });
 });
 

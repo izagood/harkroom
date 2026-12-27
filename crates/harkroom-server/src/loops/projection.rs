@@ -491,7 +491,7 @@ async fn run_once(
     rt.last_advanced_at = Some(now_ms());
     rt.last_log_index = next;
     if lease_changed {
-        let ev = json!({ "type": "lease.changed", "repo": repo });
+        let ev = json!({ "type": "lease.changed" });
         let sent = async {
             let mut conn = pool.acquire().await?;
             crate::write::emit_event(&mut conn, &ev).await
@@ -551,6 +551,8 @@ pub async fn cycle(pool: &PgPool, env_url: Option<&str>) -> Result<bool, sqlx::E
                 }
                 .await;
                 if let Err(e) = r {
+                    // `/projection/status` 는 고정 문구만 낸다 — 까닭은 여기서만 볼 수 있다.
+                    eprintln!("loop projection: repo read failed: {}", cut(e.clone()));
                     rt.connected = false;
                     had_failure = true;
                     last_repo_error = Some(cut(e));
@@ -561,7 +563,11 @@ pub async fn cycle(pool: &PgPool, env_url: Option<&str>) -> Result<bool, sqlx::E
             }
         }
         Err(e) => {
-            // listBoundRepos 자체 실패 — 사이클 전체 실패.
+            // listBoundRepos 자체 실패 — 사이클 전체 실패. 화면은 고정 문구만 받으므로 까닭은 여기 남긴다.
+            eprintln!(
+                "loop projection: channel list read failed: {}",
+                cut(e.to_string())
+            );
             rt.connected = false;
             had_failure = true;
             last_repo_error = Some(cut(e.to_string()));

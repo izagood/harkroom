@@ -152,7 +152,8 @@ void main() {
     final app = await _boot();
     addTearDown(app.dispose);
     await _open(tester, app, id: _root, seq: _rootSeq);
-    expect(find.textContaining('원글 줄 0'), findsOneWidget);
+    // 머리 제목도 원글에서 뽑은 규칙 제목이라 같은 글이 선다 — 피드 안만 센다.
+    expect(find.descendant(of: find.byKey(const Key('thread-feed')), matching: find.textContaining('원글 줄 0')), findsOneWidget);
     await _expectOnScreen(tester);
   });
 

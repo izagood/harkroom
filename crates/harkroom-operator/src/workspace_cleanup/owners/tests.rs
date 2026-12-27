@@ -352,6 +352,7 @@ fn owner_of_prefers_later_turn() {
     assert_eq!(f.owners.last_turn_at().len(), 2);
 }
 
+#[cfg(unix)]
 #[test]
 fn read_owners_rejects_bad_shapes_and_symlink() {
     let dir = tmpdir();
@@ -383,6 +384,7 @@ fn read_owners_rejects_bad_shapes_and_symlink() {
     assert!(read_owners(&dir.path().join("arr.json")).is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn write_owners_is_private_and_refuses_symlinked_dir() {
     use std::os::unix::fs::PermissionsExt;

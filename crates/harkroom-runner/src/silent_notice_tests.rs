@@ -119,7 +119,7 @@ fn delegated_only_reacts_and_human_falls_back_to_quote() {
     assert_eq!(
         silent_turn_notice(&i),
         SilentTurnNotice::React {
-            emoji: SILENT_ACK_EMOJI
+            emoji: SILENT_PENDING_EMOJI
         }
     );
     let i = input(NudgeCaller::Human, &none);

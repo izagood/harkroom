@@ -151,8 +151,9 @@ fn lane_key(line: &str) -> Option<&str> {
 }
 
 /// 정본 `withLaneSkillHeader` — frontmatter 가 없는 스킬에 `name`(slug)·`description`(본문 첫 줄, 200자)을 붙인다
-/// (security L2 n1). 이미 frontmatter 가 있으면 본문 그대로 돌려준다.
-pub fn with_lane_skill_header(slug: &str, body: &str) -> String {
+/// (security L2 n1). 정본은 API 키 연결 턴에만 붙였지만 여기서는 모든 턴에 붙인다 — codex 는 머리말이 없는 스킬을
+/// 목록에서 뺀다(codex-cli 0.154.0 실측). 이미 frontmatter 가 있으면 본문 그대로 돌려준다.
+pub fn with_skill_header(slug: &str, body: &str) -> String {
     let text = body.strip_prefix('\u{feff}').unwrap_or(body);
     if split_lines(strip_leading_blank_lines(text))
         .first()
@@ -185,10 +186,25 @@ fn strip_heading(l: &str) -> &str {
 fn rm_rf(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_dir() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
+        Ok(_) => remove_link_or_file(path),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     }
+}
+
+/// 파일·링크를 지운다(링크 너머는 건드리지 않는다). Windows 의 폴더 링크(`symlink_dir`)는 `remove_file` 이
+/// 「Access is denied」로 거절하므로 `remove_dir` 로 링크만 지운다.
+fn remove_link_or_file(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        if let Ok(m) = fs::symlink_metadata(path) {
+            if m.file_type().is_symlink_dir() {
+                return fs::remove_dir(path);
+            }
+        }
+    }
+    fs::remove_file(path)
 }
 
 /// 정본 `scrubWorkspaceSettings` — 턴을 띄우기 전에 작업 폴더의 Claude Code 설정 파일을 지운다(security R2).
@@ -201,7 +217,7 @@ pub fn scrub_workspace_settings(workspace_dir: &Path) -> Vec<PathBuf> {
     let dir = workspace_dir.join(".claude");
     match fs::symlink_metadata(&dir) {
         Ok(m) if m.file_type().is_symlink() => {
-            let _ = fs::remove_file(&dir);
+            let _ = remove_link_or_file(&dir);
             eprintln!(
                 "[mentionTurn] 작업 폴더의 .claude 가 링크였다 — 링크만 지웠다: {}",
                 dir.display()
@@ -236,7 +252,7 @@ pub fn scrub_workspace_settings(workspace_dir: &Path) -> Vec<PathBuf> {
 /// [`sync_skills`] 의 고름.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SyncSkillsOpts<'a> {
-    /// API 키 연결 턴(security, 2026-10-23): [`lane_safe_skill`] 을 지나는 스킬만 깔고 [`with_lane_skill_header`] 를 붙인다.
+    /// API 키 연결 턴(security, 2026-10-23): [`lane_safe_skill`] 을 지나는 스킬만 깐다.
     pub drop_tool_grants: bool,
     /// 내장 스킬. `None` 이면 [`builtin_skills`]. 시험이 바꿔 끼운다.
     pub builtins: Option<&'a [Skill]>,
@@ -347,11 +363,7 @@ where
     for skill in skills {
         let skill_path = skills_dir.join(&skill.slug);
         fs::create_dir_all(&skill_path).map_err(|e| e.to_string())?;
-        let body = if opts.drop_tool_grants {
-            with_lane_skill_header(&skill.slug, &skill.body)
-        } else {
-            skill.body.clone()
-        };
+        let body = with_skill_header(&skill.slug, &skill.body);
         fs::write(skill_path.join("SKILL.md"), body).map_err(|e| e.to_string())?;
         for dir in &harness_dirs {
             fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -371,7 +383,7 @@ fn remove_stale_links(
     let Ok(entries) = fs::read_dir(harness_dir) else {
         return Ok(());
     };
-    let prefix = skills_dir.to_string_lossy();
+    let prefix = without_verbatim(skills_dir);
     for e in entries.flatten() {
         let name = e.file_name();
         if wanted.contains(name.to_string_lossy().as_ref()) {
@@ -387,11 +399,27 @@ fn remove_stale_links(
         let Ok(target) = fs::read_link(&link_path) else {
             continue;
         };
-        if target.to_string_lossy().starts_with(prefix.as_ref()) {
+        if without_verbatim(&target).starts_with(prefix.as_str()) {
             rm_rf(&link_path)?;
         }
     }
     Ok(())
+}
+
+/// 앞머리 비교용 글자 — Windows 는 같은 자리를 `\\?\C:\…`(verbatim)와 `C:\…` 두 꼴로 돌려줄 수 있어(canonicalize·
+/// read_link) 그 접두를 떼고 견준다. 유닉스는 그대로다.
+fn without_verbatim(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    #[cfg(windows)]
+    {
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{rest}");
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return rest.to_owned();
+        }
+    }
+    s.into_owned()
 }
 
 /// 정본 `linkSkill` — 링크가 이미 올바르면 그대로 두고, 아니면(없거나·파일이거나·다른 곳을 가리키면) 다시 건다.
@@ -403,7 +431,11 @@ fn link_skill(target: &Path, link_path: &Path) -> io::Result<()> {
         }
         rm_rf(link_path)?;
     }
-    std::os::unix::fs::symlink(target, link_path)
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link_path);
+    // Windows 폴더 링크는 개발자 모드·관리자 권한이 없으면 실패한다 — 그때는 오류로 닫힌다(W4 실측에서 본다).
+    #[cfg(windows)]
+    return std::os::windows::fs::symlink_dir(target, link_path);
 }
 
 #[cfg(test)]

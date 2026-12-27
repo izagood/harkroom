@@ -8,8 +8,6 @@
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// 늘 들어가고 정의로 덮어쓸 수 없는 둘(TS `RESERVED_MCP_NAMES`).
@@ -109,16 +107,19 @@ pub fn without_missing_avcs(
     is_exec: &dyn Fn(&Path) -> bool,
 ) -> bool {
     let found = path.is_some_and(|p| {
-        p.split(':')
-            .filter(|d| !d.is_empty())
-            .any(|d| is_exec(&Path::new(d).join("avcs")))
+        let dirs = harkroom_os::exe::path_dirs(p);
+        if cfg!(windows) {
+            harkroom_os::exe::resolve_launch_win("avcs", &dirs).is_some()
+        } else {
+            dirs.iter().any(|d| is_exec(&d.join("avcs")))
+        }
     });
     !found && mcp_servers.shift_remove("avcs").is_some()
 }
 
 /// 실행 가능한 보통 파일인가(심링크는 따라간다).
 pub fn is_executable_file(p: &Path) -> bool {
-    fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    harkroom_os::exe::is_executable_file(p)
 }
 
 /// JS 참값(`if (def.oauth)`) — null·false·0·"" 가 아니면 참.
@@ -186,10 +187,7 @@ pub fn write_agent_mcp_config(
     {
         return Err(format!("agent id 가 파일 이름으로 맞지 않다: {agent_id:?}"));
     }
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
+    harkroom_os::privfs::create_dir_all_private(dir)
         .map_err(|e| format!("MCP 설정 폴더를 만들지 못했다: {e}"))?;
     match fs::symlink_metadata(dir) {
         Ok(m) if m.file_type().is_symlink() => {
@@ -202,7 +200,7 @@ pub fn write_agent_mcp_config(
         Err(e) => return Err(format!("MCP 설정 폴더를 보지 못했다: {e}")),
     }
     // 폴더가 이미 있었으면 `DirBuilder::mode` 는 권한을 건드리지 않는다 — 끝에서 0700 으로 다시 맞춘다(#1880 `ensure_dir` 과 같다).
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+    harkroom_os::privfs::set_dir_private(dir)
         .map_err(|e| format!("MCP 설정 폴더 권한을 맞추지 못했다: {e}"))?;
     let path = dir.join(format!("{agent_id}.json"));
     let text = serde_json::to_string_pretty(&json!({ "mcpServers": mcp_servers }))
@@ -212,19 +210,8 @@ pub fn write_agent_mcp_config(
         std::process::id(),
         crate::endpoint::random_hex(4).unwrap_or_default()
     ));
-    let res = (|| {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&tmp)?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-        fs::rename(&tmp, &path)
-    })();
-    if let Err(e) = res {
-        let _ = fs::remove_file(&tmp);
+    // 실패하면 tmp 는 `write_via_tmp` 가 지운다.
+    if let Err(e) = harkroom_os::privfs::write_via_tmp(&tmp, &path, text.as_bytes()) {
         return Err(format!("MCP 설정을 쓰지 못했다: {e}"));
     }
     Ok(path)
@@ -301,6 +288,7 @@ pub fn rewrite_mcp_config_tokens(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn defs(v: Value) -> Map<String, Value> {
@@ -334,6 +322,7 @@ mod tests {
         assert!(b.missing.is_empty());
     }
 
+    #[cfg(unix)]
     /// 리눅스 실측: avcs 가 PATH 에 없는 기기에서 avcs MCP 만 턴마다 연결에 실패했다. 없으면 빼고, harkroom 은 그대로 둔다.
     #[test]
     fn avcs_is_dropped_only_when_not_on_the_runner_path() {
@@ -438,6 +427,7 @@ mod tests {
         assert!(read_local_mcp_definitions(&reg, Some(&claude)).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_is_0600_in_0700_dir_and_refuses_bad_id_and_symlink_dir() {
         let base = tmp("write");
@@ -465,6 +455,7 @@ mod tests {
         assert_eq!(fs::read_dir(&real).unwrap().count(), 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn existing_loose_dir_is_tightened_to_0700() {
         let dir = tmp("loose").join("mcp");
@@ -496,6 +487,7 @@ mod tests {
         assert!(s.contains("remote"), "{s}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn rewrite_tokens_puts_new_bearer_only_where_name_and_url_match() {
         let base = tmp("rewrite");

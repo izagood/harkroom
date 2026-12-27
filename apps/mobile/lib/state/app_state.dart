@@ -13,6 +13,7 @@
 library;
 
 
+import 'dart:async' show StreamController;
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 
@@ -20,15 +21,19 @@ import '../api/api_client.dart';
 import '../api/api_error.dart';
 import '../api/ask.dart';
 import '../api/models.dart';
+import '../api/owner_ask.dart';
 import '../api/thread_plan.dart';
-import '../api/permission_card.dart' show DecideCheck;
+import '../api/thread_title.dart';
+import '../api/permission_card.dart' show CardWork, DecideCheck;
 import '../api/ws.dart';
 import '../api/ws_socket.dart';
 import '../mention/sticky.dart';
 import '../mention/usage.dart';
+import '../session/lane_view_store.dart';
 import '../session/plan_fold_store.dart';
 import '../session/recent_search_store.dart';
 import '../session/session_store.dart';
+import 'ref_preview_cache.dart';
 
 /// 앱이 지금 어느 단계에 있나. 화면 하나가 이것만 보고 무엇을 그릴지 정한다.
 enum AppPhase {
@@ -120,7 +125,9 @@ class AppState extends ChangeNotifier {
     this.otherRequestTimeout = const Duration(seconds: 10),
     RecentSearchStore? recentSearchStore,
     PlanFoldStore? planFoldStore,
+    LaneViewStore? laneViewStore,
   })  : _sessions = sessions,
+        _laneViewStore = laneViewStore ?? LaneViewStore.inMemory(),
         _recentStore = recentSearchStore ?? RecentSearchStore.inMemory(),
         _foldStore = planFoldStore ?? PlanFoldStore.inMemory(),
         _apiFactory = apiFactory ?? ((b, t) => ApiClient(baseUrl: b, token: t)),
@@ -129,6 +136,33 @@ class AppState extends ChangeNotifier {
   final SessionStore _sessions;
   final RecentSearchStore _recentStore;
   final PlanFoldStore _foldStore;
+  final LaneViewStore _laneViewStore;
+
+  /// 스레드 머리 「대화 / 전체」(CL-6b). 참이면 「전체」 — 접힌 작업 로그·주고받기 띠를 모두 펼쳐 그린다.
+  /// 지금 커뮤니티의 값이고, [loadLaneView] 가 처음 한 번 키체인에서 채운다(못 읽으면 「대화」).
+  bool get laneViewAll => _laneViewFor == (activeKey ?? '') && _laneViewAll;
+  bool _laneViewAll = false;
+  String? _laneViewFor;
+
+  Future<void> loadLaneView() async {
+    final key = activeKey ?? '';
+    if (_laneViewFor == key) return;
+    final all = await _laneViewStore.loadAll(key);
+    if ((activeKey ?? '') != key) return;
+    // 기다리는 사이 사람이 스위치를 눌렀으면 그 값이 이긴다(security n1) — 늦게 온 load 로 덮지 않는다.
+    if (_laneViewFor == key) return;
+    _laneViewAll = all;
+    _laneViewFor = key;
+    notifyListeners();
+  }
+
+  void setLaneViewAll(bool all) {
+    final key = activeKey ?? '';
+    _laneViewAll = all;
+    _laneViewFor = key;
+    notifyListeners();
+    unawaited(_laneViewStore.saveAll(key, all));
+  }
 
   /// 지금 커뮤니티의 계획판 접힘 기억(스레드 id → 그룹 id → 접힘). [loadPlanFolds] 가 처음 한 번 채운다.
   Map<String, Map<String, bool>>? _planFolds;
@@ -147,6 +181,11 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _dropPlanFolds(String key) async {
+    if (_laneViewFor == key) {
+      _laneViewFor = null;
+      _laneViewAll = false;
+    }
+    await _laneViewStore.delete(key);
     if (_foldsFor == key) {
       _planFolds = null;
       _foldsFor = null;
@@ -716,6 +755,25 @@ class AppState extends ChangeNotifier {
 
   ApiClient? get api => _api;
 
+  /// 본문 속 `harkroom://message/<id>` 칩의 미리보기. 세션(서버·로그인)마다 비운다([_resetSession]).
+  late final RefPreviewCache messagePreviews = RefPreviewCache((ids) {
+    final api = _api;
+    if (api == null) return Future.error(StateError('서버 주소가 없다'));
+    return api.messagePreviews(ids);
+  });
+
+  /// 미리보기 캐시를 채운 계정. 다른 계정으로 로그인하면 비운다([_signInWith]). 캐시를 비우는
+  /// [_resetSession] 이 함께 내린다 — `switchTo`·`boot` 로 들어간 계정은 여기 남지 않으므로, 표지만 남으면
+  /// 그 뒤 앞 계정으로 다시 로그인할 때 캐시를 안 비운다(security r2).
+  String? _previewsAccountId;
+
+  /// 본문 속 첨부 id 의 `📎 파일명` 칩 요약.
+  late final RefPreviewCache attachmentPreviews = RefPreviewCache((ids) {
+    final api = _api;
+    if (api == null) return Future.error(StateError('서버 주소가 없다'));
+    return api.attachmentsMeta(ids);
+  });
+
   /// 작성자 id 를 이름으로 푼다. **모르는 id 는 id 를 그대로 보여 준다** — 빈칸을 두면
   /// 말풍선에 작성자가 없어지고, 사람은 누가 말했는지 알 수 없다.
   String displayNameOf(String accountId) =>
@@ -752,6 +810,8 @@ class AppState extends ChangeNotifier {
   void setServer(String url) {
     baseUrl = url;
     _api = _apiFactory(url, null);
+    messagePreviews.clear();
+    attachmentPreviews.clear();
     phase = AppPhase.needsLogin;
     notifyListeners();
   }
@@ -808,6 +868,13 @@ class AppState extends ChangeNotifier {
     final api = _api!;
     api.token = token;
     final who = await api.me();
+    // 토큰이 끊겨 로그인 화면으로 온 길은 [_resetSession] 을 거치지 않는다 — 같은 서버에 **다른 계정**으로
+    // 들어오면 앞 계정이 보던 미리보기가 남는다(security r1). 계정이 바뀌면 비운다.
+    if (_previewsAccountId != who.id) {
+      messagePreviews.clear();
+      attachmentPreviews.clear();
+    }
+    _previewsAccountId = who.id;
 
     final c = await _remember(StoredCommunity(
       accountId: who.id,
@@ -1101,6 +1168,9 @@ class AppState extends ChangeNotifier {
     // 열 개면 다시 붙은 뒤 화면이 맞기까지 1.5~3초였다. 각 조회는 서로 다른 자리(채널·스레드·
     // reads)에 쓰므로 어느 것이 먼저 끝나도 결과가 같다. 동시 요청 수는 [catchUpConcurrency] 로 묶는다.
     _missedEvents = false;
+    // 끊긴 사이 못 받은 미리보기는 다시 묻는다(designer n3 — 한 번 실패하면 세션 내내 「불러오지 못함」이던 것).
+    messagePreviews.retryFailed();
+    attachmentPreviews.retryFailed();
     // 못 읽은 채널·스레드. 한 번 더 묻고, 그래도 안 되면 다음에 다시 붙을 때 읽게 표시를 남긴다 —
     // 소켓은 붙어 있어 그 뒤로는 아무도 이 틈을 메우지 않는다.
     final failed = <Future<void> Function()>[];
@@ -1232,11 +1302,13 @@ class AppState extends ChangeNotifier {
           if (prev?.uiState != null) row = row.withUiState(prev!.uiState);
         }
         _upsertMessage(row);
+        messagePreviews.evict(row.id);
       case 'message.deleted':
         final channelId = event['channelId'];
         final messageId = event['messageId'];
         if (channelId is! String || messageId is! String) return;
         _removeMessage(channelId, messageId);
+        messagePreviews.evict(messageId);
       case 'saved.changed':
         _applySavedChanged(event);
       case 'inbox.updated':
@@ -1272,12 +1344,22 @@ class AppState extends ChangeNotifier {
         final rootId = event['rootId'];
         if (channelId is! String || rootId is! String) return;
         _applyThreadStatus(channelId, rootId, ThreadStatusMark.fromJson(event['statusReaction']));
+      case 'thread.turns.changed':
+        // 값 없는 신호다. 그 스레드를 보고 있는 화면(「내가 시킨 일」 줄)만 다시 읽는다.
+        final rootId = event['rootId'];
+        if (rootId is String) _threadTurns.add(rootId);
       case 'thread.plan.changed':
         // 계획판. 칩은 이벤트 값 그대로(청중 기준). 판은 여기서 받지 않는다 — 루트 행 rev 가 바뀌면 띠가 받는다(데스크톱 R1).
         final channelId = event['channelId'];
         final rootId = event['rootId'];
         if (channelId is! String || rootId is! String) return;
         _applyThreadPlan(channelId, rootId, event['rev'], event['progress']);
+      case 'thread.title.changed':
+        // 스레드 제목(사람·에이전트 두 칸). null 이면 둘 다 비었다 — 자동 제목으로 돌아간다.
+        final channelId = event['channelId'];
+        final rootId = event['rootId'];
+        if (channelId is! String || rootId is! String) return;
+        _applyThreadTitle(channelId, rootId, ThreadTitle.fromJson(event['title']));
       case 'avatar.changed':
         // 다른 기기(데스크톱)에서 사진을 바꾸면 여기로 온다. 이것을 안 받으면 앱을 다시 켤 때까지 옛 사진(또는 글자)이다.
         final id = event['accountId'];
@@ -1398,7 +1480,37 @@ class AppState extends ChangeNotifier {
     final list = messages[root.channelId];
     if (list == null) return;
     final idx = list.indexWhere((m) => m.id == root.id);
-    if (idx >= 0) list[idx] = list[idx].withPlanProgress(root.planProgress);
+    if (idx >= 0) list[idx] = list[idx].withPlanProgress(root.planProgress).withThreadTitle(root.threadTitle);
+  }
+
+  /// 루트의 스레드 제목을 갈아 끼운다(`thread.title.changed`·고치기 응답). 모르는 루트는 버린다.
+  void _applyThreadTitle(String channelId, String rootId, ThreadTitle? title) {
+    _touch(rootId);
+    for (final list in [messages[channelId], ...threads.values]) {
+      if (list == null) continue;
+      final idx = list.indexWhere((m) => m.id == rootId);
+      if (idx >= 0) list[idx] = list[idx].withThreadTitle(title);
+    }
+    final root = threadRoots[rootId];
+    if (root != null && root.channelId == channelId) threadRoots[rootId] = root.withThreadTitle(title);
+    notifyListeners();
+  }
+
+  /// 사람이 스레드 제목을 정한다. 빈 글자면 비운다(자동 제목으로). 받은 값을 바로 싣는다 — 실패는 던진다.
+  /// 답을 기다리는 사이 커뮤니티가 바뀌었으면 버린다.
+  Future<void> setThreadTitle(String channelId, String rootId, String title) async {
+    final gen = _generation;
+    final next = await _api!.setThreadTitle(rootId, title);
+    if (gen != _generation) return;
+    _applyThreadTitle(channelId, rootId, next);
+  }
+
+  /// 사람이 정한 제목을 비워 자동 제목으로 돌아간다. 실패는 던진다.
+  Future<void> clearThreadTitle(String channelId, String rootId) async {
+    final gen = _generation;
+    final next = await _api!.clearThreadTitle(rootId);
+    if (gen != _generation) return;
+    _applyThreadTitle(channelId, rootId, next);
   }
 
   /// 앞 행의 계획 진행률을 지킨다 — `planProgress` 키가 없는 응답(실시간·POST·PATCH)은 「모른다」이지 「없다」가 아니다
@@ -1406,7 +1518,8 @@ class AppState extends ChangeNotifier {
   /// 키는 있는데 멈춤 수만 없는 응답(쓰기 응답)은 같은 판이면 앞 행의 수를 지킨다.
   MessageRow _keepPlan(MessageRow? prev, MessageRow next) {
     if (prev == null || !prev.planProgressKnown) return next;
-    if (!next.planProgressKnown) return next.withPlanProgress(prev.planProgress);
+    // 제목 칸도 같은 목록 행에만 실린다 — 칸 없음이 「모른다」인 행은 앞 행의 제목을 지킨다.
+    if (!next.planProgressKnown) return next.withPlanProgress(prev.planProgress).withThreadTitle(prev.threadTitle);
     final mark = next.planProgress;
     final kept = mark?.keepUndisposed(prev.planProgress);
     return identical(kept, mark) ? next : next.withPlanProgress(kept);
@@ -1651,6 +1764,29 @@ class AppState extends ChangeNotifier {
   final List<AgentActivity> agentActivity = [];
   final List<AgentWake> agentWakes = [];
   LoadState agentsLoad = LoadState.loading;
+
+  final _threadTurns = StreamController<String>.broadcast();
+
+  /// 도는 턴이 생기거나 사라진 스레드의 뿌리 id.
+  Stream<String> get threadTurnsChanged => _threadTurns.stream;
+
+  /// 볼 수 있는 채널에서 도는 턴 전부. 못 읽으면 null — 「없다」와 가른다.
+  Future<List<AgentActivity>?> visibleTurns() async {
+    final gen = _generation;
+    try {
+      final got = await _api?.agentActivity();
+      return gen == _generation ? got : null;
+    } on Object {
+      return null;
+    }
+  }
+
+  /// 내가 시킨 턴을 멈추게 한다. 실패는 그대로 던진다 — 까닭은 줄이 말한다.
+  Future<void> stopRequestedTurn(String sessionId) async {
+    final api = _api;
+    if (api == null) throw NetworkError('not connected');
+    await api.stopAgentSession(sessionId);
+  }
 
   /// 에이전트 탭을 채운다. 소켓이 알려 주지 않으므로 **탭을 열 때와 당겨 새로 고칠 때** 읽는다.
   Future<void> loadAgents() async {
@@ -2864,6 +3000,20 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
+  /// 보는 사람마다 다르고 일이 멈추면 바뀐다 — 받아 두지 않고 카드가 그때마다 묻는다.
+  Future<CardWork> cardWork(String agentId, String requestId) => _api!.cardWork(agentId, requestId);
+
+  Future<OwnerApprovalView> ownerApproval(String messageId) => _api!.ownerApproval(messageId);
+
+  /// 소유자 확인 카드의 허락. 거절된 까닭은 그대로 던진다 — 카드가 한 줄로 적는다.
+  Future<void> approveOwnerApproval(String messageId, String digest) async {
+    try {
+      _upsertMessage(await _api!.approveOwnerApproval(messageId, digest));
+    } on ApiError catch (e) {
+      if (!await _settleAsk(e, messageId)) rethrow;
+    }
+  }
+
   Future<void> answerAsk(String channelId, String messageId, String optionId) async {
     try {
       _upsertMessage(await _api!.answerAsk(channelId, messageId, optionId));
@@ -2881,12 +3031,26 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// 답하지 않기로 한다.
+  /// 답하지 않기로 한다 — 보류할 수 없는 카드(멈춤·특정 계정 앞 카드 등)에 남은 닫는 길이다.
   Future<void> closeAsk(String channelId, String messageId) async {
     try {
       _upsertMessage(await _api!.closeAsk(channelId, messageId));
     } on ApiError catch (e) {
       if (!await _settleAsk(e, messageId)) rethrow;
+    }
+  }
+
+  /// 카드를 **보류**한다(「지금은 안 고름」, `reason: held`). 돌아온 행으로 그 자리를 덮는다 — 화면은 그 행의
+  /// `ask.closedReason` 으로만 「보류함」을 그린다(200 이었다는 것만으로 그리지 않는다).
+  ///
+  /// 서버가 거절하면(409 — 보류할 수 없는 카드이거나 그 사이 답·닫힘) 그 한 줄을 다시 받아 맞추고 **오류는 그대로 던진다** —
+  /// 카드가 까닭 한 줄을 적는다.
+  Future<void> holdAsk(String channelId, String messageId) async {
+    try {
+      _upsertMessage(await _api!.closeAsk(channelId, messageId, reason: 'held'));
+    } on ApiError catch (e) {
+      await _settleAsk(e, messageId);
+      rethrow;
     }
   }
 
@@ -2925,10 +3089,15 @@ class AppState extends ChangeNotifier {
     return _bundleDecide = versionAtLeast(version, bundleDecideSince);
   }
 
-  /// 묶음 줄의 「답하지 않기」 — 원 카드의 그 버튼과 같은 문. 원본 채널 목록에 낱개 행을 넣지 않는다(묶음은 이벤트로 다시 읽는다).
+  /// 묶음 줄의 「답하지 않기」 — 보류할 수 없는 원본 카드에만 남는다. 원본 채널 목록에 낱개 행을 넣지 않는다(묶음은 이벤트로 다시 읽는다).
   Future<void> closeBundleRoot(String rootChannelId, String rootId) async {
     await _api!.closeAsk(rootChannelId, rootId);
   }
+
+  /// 묶음 줄의 「보류」 — 원 카드의 보류 줄과 같은 문(`reason: held`). 원본 채널 목록에 낱개 행을 넣지 않는다(묶음은 이벤트로
+  /// 다시 읽는다). 서버가 돌려준 원본 행을 그대로 낸다 — 줄은 그 행의 `ask.closedReason` 으로 그린다.
+  Future<MessageRow> holdBundleRoot(String rootChannelId, String rootId) =>
+      _api!.closeAsk(rootChannelId, rootId, reason: 'held');
 
   /// 묶음 카드의 한 줄에 답한다. 돌아온 묶음 행으로 덮으면 카드가 원본을 다시 읽는다.
   Future<void> answerBundleItem(String channelId, String bundleId, String rootId, String optionId) async {
@@ -3089,6 +3258,9 @@ class AppState extends ChangeNotifier {
   /// 한 커뮤니티 세션의 화면 상태를 비운다(로그아웃·전환이 함께 쓴다). 단계·주소는 부르는 쪽이 정한다.
   void _resetSession() {
     me = null;
+    messagePreviews.clear();
+    attachmentPreviews.clear();
+    _previewsAccountId = null;
     inbox.clear();
     _inboxReadAt.clear();
     threadPlans.clear();
@@ -3160,6 +3332,7 @@ class AppState extends ChangeNotifier {
   void dispose() {
     _ws?.close();
     _api?.close();
+    _threadTurns.close();
     super.dispose();
   }
 }

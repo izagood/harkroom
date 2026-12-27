@@ -121,6 +121,36 @@ fn other_generation_is_retired_not_adopted_and_unknown_version_skips_check() {
     assert_eq!(plan.rejected[0].1, Verdict::Dead);
 }
 
+/// 묶음(Linux tarball)이 스스로 판을 올린 뒤 다시 뜬 자리다 — 세대는 구운 판으로 견준다(`serve.rs` `runner_generation`).
+/// 앞 판이 띄운 러너도, 세대를 적지 않던 옛 묶음이 띄운 러너도 이어받지 않는다. 이어받으면 러너만 옛 코드로 남는다.
+#[test]
+fn bundle_upgrade_retires_runners_of_the_previous_and_of_unstamped_bundles() {
+    let p = fake(&[
+        (10, true, Some(100)),
+        (11, true, Some(101)),
+        (12, true, Some(102)),
+    ]);
+    let mut prev = entry("a", 10, 1, Some(100));
+    prev.spawned_by_app_version = Some("0.5.343".into());
+    let mut unstamped = entry("b", 11, 1, Some(101));
+    unstamped.spawned_by_app_version = None;
+    let mut same = entry("c", 12, 1, Some(102));
+    same.spawned_by_app_version = Some("0.5.344".into());
+    let plan = plan_adoption(&[prev, unstamped, same], &p, Some("0.5.344"));
+    assert_eq!(
+        plan.adopt.iter().map(|e| e.pid).collect::<Vec<_>>(),
+        vec![12],
+        "같은 판이 띄운 러너만 이어받는다(판이 안 바뀐 재기동은 러너를 건드리지 않는다)"
+    );
+    let stale: Vec<i32> = plan
+        .rejected
+        .iter()
+        .filter(|(_, v)| matches!(v, Verdict::StaleGeneration { .. }))
+        .map(|(e, _)| e.pid)
+        .collect();
+    assert_eq!(stale, vec![10, 11]);
+}
+
 #[test]
 fn retiring_rows_are_judged_but_never_adopted_and_do_not_compete() {
     let p = fake(&[
@@ -175,56 +205,6 @@ fn describe_never_carries_link_secret() {
         )
         .contains("(못 읽음)")
     );
-}
-
-#[test]
-fn lstart_parses_like_date_parse() {
-    assert_eq!(parse_lstart(""), None);
-    assert_eq!(parse_lstart("Wed Nov 11 17:30"), None);
-    assert_eq!(parse_lstart("Wed Foo 11 17:30:56 2026"), None);
-    let a = parse_lstart("Wed Nov 11 17:30:56 2026").unwrap();
-    let b = parse_lstart("Wed Nov 11 17:30:57 2026").unwrap();
-    assert_eq!(b - a, 1);
-    // node `Math.floor(Date.parse(t)/1000)` 를 TZ=Asia/Seoul 에서 잰 값과 같아야 한다(그 TZ 로 돌릴 때만 잰다).
-    if std::env::var("TZ").as_deref() == Ok("Asia/Seoul") {
-        assert_eq!(a, 1_794_385_856);
-        assert_eq!(
-            parse_lstart("Sun Nov  1 00:00:00 2026"),
-            Some(1_793_458_800)
-        );
-    }
-    // 한 자리 날짜도 받는다(`Nov  1` — 공백 둘).
-    assert!(parse_lstart("Sun Nov  1 00:00:00 2026").is_some());
-}
-
-#[test]
-fn proc_stat_start_time_survives_spaces_and_parens_in_comm() {
-    // 실제 줄 모양(칸 22 = 시작 틱). comm 에 공백·괄호가 들어도 마지막 `)` 뒤부터 센다.
-    let tail = "S 1 4242 4242 0 -1 4194304 100 0 0 0 5 3 0 0 20 0 1 0 987654 1000000 200 18446744073709551615 0 0";
-    for comm in ["(runner)", "(my runner)", "(a) b)", "(x (y))"] {
-        let line = format!("4242 {comm} {tail}");
-        assert_eq!(parse_proc_stat_start_ticks(&line), Some(987_654), "{comm}");
-    }
-    assert_eq!(parse_proc_stat_start_ticks(""), None);
-    assert_eq!(parse_proc_stat_start_ticks("4242 runner S 1"), None);
-    assert_eq!(parse_proc_stat_start_ticks("4242 (runner) S 1 2"), None);
-    // 시작 틱 자리가 숫자가 아니면 못 읽은 것이다.
-    let bad = format!("4242 (r) {}", tail.replace("987654", "x"));
-    assert_eq!(parse_proc_stat_start_ticks(&bad), None);
-
-    let sys = "cpu  1 2 3\nintr 5\nctxt 9\nbtime 1794385000\nprocesses 77\n";
-    assert_eq!(parse_proc_btime(sys), Some(1_794_385_000));
-    assert_eq!(parse_proc_btime("cpu 1 2\nbtimex 5\n"), None);
-    assert_eq!(parse_proc_btime("btime\n"), None);
-
-    let line = format!("4242 (runner) {tail}");
-    // 987654 틱 ÷ 100 = 9876초(초 아래 버림).
-    assert_eq!(proc_start_sec(&line, sys, 100), Some(1_794_385_000 + 9876));
-    // 1초 뒤에 뜬 프로세스는 다른 값이다 — pid 재사용을 가르는 축.
-    let later = line.replace("987654", "987754");
-    assert_eq!(proc_start_sec(&later, sys, 100), Some(1_794_385_000 + 9877));
-    assert_eq!(proc_start_sec(&line, sys, 0), None);
-    assert_eq!(proc_start_sec(&line, "cpu 1\n", 100), None);
 }
 
 #[test]
@@ -307,7 +287,10 @@ fn adopt_orphans_adopts_local_retires_stale_and_pairs_secret_with_incarnation() 
         Some("0.4.498"),
         &ports,
     );
-    assert_eq!(adopted, vec!["a1", "a4"]);
+    assert_eq!(
+        adopted,
+        vec!["채택: agent=a1 pid=10", "채택: agent=a4 pid=40"]
+    );
     let log = ports.log.into_inner().unwrap();
     assert_eq!(
         log,
@@ -349,7 +332,10 @@ fn adopt_orphans_prefers_fresh_ledger_over_legacy_for_same_pid() {
         Some("0.4.498"),
         &ports,
     );
-    assert_eq!(adopted, vec!["a1", "b1"]);
+    assert_eq!(
+        adopted,
+        vec!["채택: agent=a1 pid=10", "채택: agent=b1 pid=11"]
+    );
     assert!(lines.is_empty(), "{lines:?}");
     let log = ports.log.into_inner().unwrap();
     assert!(log.contains(&"expect inc-10 a1 s3cret-value".to_string()));

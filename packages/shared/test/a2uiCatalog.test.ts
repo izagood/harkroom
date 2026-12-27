@@ -243,7 +243,12 @@ describe('a2ui tiers — tier-cases.json (server-built trees)', () => {
       // binding) is refused by the structure check instead (bad_binding).
       const comps = (c.ui as HarkroomUiPayload)[1].updateComponents.components;
       const outside = comps.some((x) => !(A2UI_AGENT_COMPONENTS as readonly string[]).includes(x.component));
-      expect(judge(c.ui, 'agent'), c.name).toEqual({ valid: false, code: outside ? 'unsupported' : 'bad_binding' });
+      // An option label over the agent cap (40) is refused by the agent-tier schema rule before the structure check.
+      const longOption = c.name === 'choice-option-label-200';
+      expect(judge(c.ui, 'agent'), c.name).toEqual({
+        valid: false,
+        code: outside ? 'unsupported' : longOption ? 'schema' : 'bad_binding',
+      });
     }
   });
 

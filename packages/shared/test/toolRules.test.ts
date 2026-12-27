@@ -47,6 +47,20 @@ describe('validateToolRule — 받는 것', () => {
     expect(validateToolRule('Bash(git push -u origin corp-account/x:corp-account/x)')).toMatchObject({ ok: true });
   });
 
+  it('git 의 정상 규칙은 그대로 받는다', () => {
+    for (const rule of [
+      'Bash(git status)', 'Bash(git status:*)', 'Bash(git log:*)', 'Bash(git --no-pager log:*)', 'Bash(git --no-pager diff --stat)',
+      'Bash(git -C repo status:*)', 'Bash(git -C repo log --oneline:*)', 'Bash(git fetch origin main)', 'Bash(git stash list)',
+      'Bash(git subtree pull --prefix=x origin feat)', 'Bash(git checkout push-notice)',
+      'Bash(git show alias.ts)', 'Bash(git diff --output=alias.txt)', 'Bash(git --git-dir=x status:*)',
+    ]) expect(validateToolRule(rule)).toMatchObject({ ok: true, rule });
+    expect(validateToolRule('Bash(git push origin feature)')).toMatchObject({ ok: true, kind: 'bash_exact', warnings: ['mutates_remote'] });
+    expect(validateToolRule('Bash(git -C repo push origin feature)')).toMatchObject({ ok: true, kind: 'bash_exact' });
+    expect(validateToolRule('Bash(git --no-pager push -u origin feat/x:feat/x)')).toMatchObject({ ok: true, kind: 'bash_exact' });
+    expect(validateToolRule('Bash(git -C push push origin feat)')).toMatchObject({ ok: true, kind: 'bash_exact' });
+    expect(validateToolRule('Bash(git -c x=y status)')).toMatchObject({ ok: true, warnings: ['runs_arbitrary'] });
+  });
+
   it('gh 의 원격을 바꾸는 하위 명령은 mutates_remote 경고(security 낮은 후속)', () => {
     for (const r of ['Bash(gh workflow run deploy.yml)', 'Bash(gh release create v1)', 'Bash(gh repo edit o/r --visibility public)']) {
       const v = validateToolRule(r);
@@ -69,7 +83,9 @@ describe('validateToolRule — 받는 것', () => {
 
   it('gh 읽기(정확 규칙의 list·view·status·diff·checks, GET api)에는 mutates_remote 를 달지 않는다 · 접두·쓰기는 그대로', () => {
     for (const r of ['Bash(gh issue list -R cli/cli --limit 3)', 'Bash(gh issue view 1 -R cli/cli)', 'Bash(gh release view v1 -R o/r)',
-      'Bash(gh repo view o/r)', 'Bash(gh workflow list -R o/r)', 'Bash(gh api repos/o/r/pulls)', 'Bash(gh api repos/o/r/pulls --jq .)']) {
+      'Bash(gh repo view o/r)', 'Bash(gh workflow list -R o/r)', 'Bash(gh api repos/o/r/pulls)', 'Bash(gh api repos/o/r/pulls --jq .)',
+      'Bash(gh api -i repos/o/r/pulls)', 'Bash(gh api -q.files repos/o/r/pulls/1)', 'Bash(gh api -iq.files repos/o/r/pulls/1)',
+      'Bash(gh api -HX-Trace:1 repos/o/r/pulls)', 'Bash(gh api -pfoo repos/o/r/pulls)']) {
       const v = validateToolRule(r);
       expect(v.ok && v.warnings, r).toEqual(['uses_github_account']);
     }
@@ -123,6 +139,14 @@ describe('validateToolRule — 받는 것', () => {
     expect(has('Bash(docker compose --dry-run exec svc:*)', 'executes_in_workload')).toBe(true);
     expect(has('Bash(docker-compose --verbose exec svc:*)', 'executes_in_workload')).toBe(true);
     expect(has('Bash(docker --context compose compose exec:*)', 'executes_in_workload')).toBe(true);
+  });
+
+  it('kubectl expose·autoscale 도 원격 상태를 바꾼다 — 읽기에는 달지 않는다', () => {
+    for (const sub of ['expose deployment web --port 80', 'autoscale deployment web --max 5']) {
+      expect(validateExactCommand(`kubectl --kubeconfig /tmp/k --context ops ${sub}`), sub).toMatchObject({ ok: true, warnings: ['mutates_remote', 'reads_file'] });
+    }
+    expect(validateToolRule('Bash(kubectl --context ops expose:*)')).toMatchObject({ ok: true, warnings: ['mutates_remote'] });
+    expect(validateToolRule('Bash(kubectl --context ops get:*)')).toMatchObject({ ok: true, warnings: [] });
   });
 
   it('컨테이너 도구의 상태를 바꾸는 하위 명령에 원격 변경 경고를 단다', () => {
@@ -234,6 +258,57 @@ describe('validateToolRule — 거절', () => {
     ['Bash(gh repo sync:*)', 'merge_bypass'],
     ['Bash(gh repo sync izagood/harkroom --force)', 'merge_bypass'],
     ['Bash(gh -R o/r repo sync)', 'merge_bypass'],
+    // git 규칙의 꼴 — 접두는 하위 명령 자리를 고정한다
+    ['Bash(git -C repo:*)', 'too_broad'],
+    ['Bash(git --git-dir:*)', 'too_broad'],
+    ['Bash(git -C repo push:*)', 'merge_bypass'],
+    ['Bash(git -C repo push origin)', 'merge_bypass'],
+    ['Bash(nocorrect git status)', 'interpreter'],
+    ['Bash(coproc git status)', 'interpreter'],
+    ['Bash(- git status)', 'interpreter'],
+    ['Bash(noglob ls:*)', 'interpreter'],
+    ['Bash(git --no-pager push origin main)', 'merge_bypass'],
+    ['Bash(git -P push origin main)', 'merge_bypass'],
+    ['Bash(git --no-pager push:*)', 'merge_bypass'],
+    ['Bash(git --no-pager push origin)', 'merge_bypass'],
+    ['Bash(git --literal-pathspecs --no-pager push origin HEAD:main)', 'merge_bypass'],
+    ['Bash(git Push origin main)', 'merge_bypass'],
+    ['Bash(git send-pack origin feat)', 'merge_bypass'],
+    ['Bash(git send-pack:*)', 'merge_bypass'],
+    ['Bash(git http-push origin feat)', 'merge_bypass'],
+    ['Bash(git -c alias.p=push p origin main)', 'merge_bypass'],
+    ['Bash(git --config-env=alias.p=X p origin main)', 'merge_bypass'],
+    ['Bash(git --config-env alias.p=X p origin main)', 'merge_bypass'],
+    ['Bash(git config alias.p push)', 'merge_bypass'],
+    ['Bash(git subtree:*)', 'merge_bypass'],
+    ['Bash(git push origin feat:heads/main)', 'merge_bypass'],
+    ['Bash(git push origin feat:heads/x)', 'merge_bypass'],
+    ['Bash(git push origin feat:x/main)', 'merge_bypass'],
+    ['Bash(git push origin +feat:remotes/origin/master)', 'merge_bypass'],
+    ['Bash(git push -o x origin)', 'merge_bypass'],
+    ['Bash(git push -o x origin feat)', 'merge_bypass'],
+    ['Bash(git push --repo x origin)', 'merge_bypass'],
+    ['Bash(git push --push-option x origin)', 'merge_bypass'],
+    ['Bash(git push --receive-pack x origin feat)', 'merge_bypass'],
+    ['Bash(git push --receive-pack=x origin feat)', 'merge_bypass'],
+    ['Bash(git push --exec x origin feat)', 'merge_bypass'],
+    ['Bash(git -C push push origin)', 'merge_bypass'],
+    ['Bash(git --shallow-file push push origin)', 'merge_bypass'],
+    ['Bash(git-push origin main)', 'merge_bypass'],
+    ['Bash(git-send-pack origin feat)', 'merge_bypass'],
+    ['Bash(/usr/libexec/git-core/git-push origin main)', 'merge_bypass'],
+    ['Bash(git-push:*)', 'merge_bypass'],
+    ['Bash(git log --grep push)', 'merge_bypass'],
+    ['Bash(git stash push)', 'merge_bypass'],
+    ['Bash(git --no-pager:*)', 'too_broad'],
+    ['Bash(git -P:*)', 'too_broad'],
+    ['Bash(git -c x=y:*)', 'too_broad'],
+    ['Bash(git --shallow-file x:*)', 'too_broad'],
+    ['Bash(git --exec-path=x log:*)', 'too_broad'],
+    ['Bash(git --unknown log:*)', 'too_broad'],
+    ['Bash(noglob git push origin feat)', 'interpreter'],
+    ['Bash(xcrun git push origin main)', 'interpreter'],
+    ['Bash(xcrun git:*)', 'interpreter'],
   ])('%s → %s', (rule, code) => {
     expect(validateToolRule(rule)).toEqual({ ok: false, code });
   });

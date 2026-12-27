@@ -22,7 +22,6 @@ use harkroom_roots::{community_root_hash, community_root_key};
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 fn err(code: DaemonErrorCode, message: impl Into<String>) -> DaemonError {
@@ -130,23 +129,15 @@ impl LocalAgents {
     /// 이 커뮤니티의 오퍼레이터 토큰을 쓴다(TS `fileSecrets.setToken`: 디렉터리 0700, 파일 0600, 토큰 + 개행).
     /// 임시 파일에 쓰고 rename 한다 — 쓰다 끊겨도 반쪽 토큰이 남지 않는다.
     pub fn save_token(&self, token: &str) -> Result<(), DaemonError> {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.secrets_dir)
+        harkroom_os::privfs::create_dir_all_private(&self.secrets_dir)
             .map_err(|e| internal(format!("secrets 디렉터리를 만들지 못했다: {e}")))?;
         // 이미 있던 디렉터리도 0700 으로 맞춘다(TS mkdir 은 있던 것의 모드를 바꾸지 않지만, 토큰 자리는 좁은 쪽이 맞다).
-        let _ = fs::set_permissions(&self.secrets_dir, fs::Permissions::from_mode(0o700));
+        let _ = harkroom_os::privfs::set_dir_private(&self.secrets_dir);
         let file = self.token_file();
         let tmp = file.with_extension(format!("tmp-{}", std::process::id()));
         let res = (|| {
             let _ = fs::remove_file(&tmp);
-            let mut f = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&tmp)?;
+            let mut f = harkroom_os::privfs::create_new_private(&tmp)?;
             f.write_all(format!("{token}\n").as_bytes())?;
             f.sync_all()?;
             fs::rename(&tmp, &file)
@@ -336,11 +327,7 @@ impl LocalAgents {
             std::process::id()
         ));
         let res = (|| {
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&tmp)?;
+            let mut file = harkroom_os::privfs::create_new_private(&tmp)?;
             file.write_all(text.as_bytes())?;
             file.sync_all()?;
             fs::rename(&tmp, &self.config_path)
@@ -380,13 +367,64 @@ impl LocalAgents {
             if let Some(k) = runner_kind_of(agents.get(agent_id)) {
                 entry.insert("runner".into(), Value::String(k.as_str().into()));
             }
-            // runnerPool 도 이 길로 바뀌지 않는다(I1b) — 켜 둔 것을 옮겨 적는다.
-            if runner_pool_of(agents.get(agent_id)) {
-                entry.insert("runnerPool".into(), Value::Bool(true));
+            // runnerPool 도 이 길로 바뀌지 않는다(I1b) — 적어 둔 것(`true`·`false`)을 옮겨 적는다. `false` 는 풀 기본값을
+            // 켰을 때 「이 에이전트는 상주」라는 예외라, 지워지면 저장 한 번에 풀로 바뀐다.
+            if let Some(choice) = runner_pool_choice(agents.get(agent_id)) {
+                entry.insert("runnerPool".into(), Value::Bool(choice));
             }
             agents.insert(agent_id.to_string(), Value::Object(entry));
+            set_auto_off(config, &self.community, agent_id, false);
             Ok(true)
         })
+    }
+
+    /// 계정 풀을 보고 자동으로 받은 칸(`{"auto": true}`)을 넣는다. 이미 칸이 있거나 사람이 이 기기에서 끈 에이전트(`autoOff`)면
+    /// 아무것도 쓰지 않고 `false`.
+    pub fn auto_allow(&self, agent_id: &str) -> Result<bool, DaemonError> {
+        // 이미 있으면 잠금·쓰기 없이 끝낸다 — 배정이 올 때마다 부른다.
+        if self.agent_entry(agent_id).is_some() {
+            return Ok(false);
+        }
+        let mut put = false;
+        self.modify(&self.community, |config| {
+            if auto_off(config, &self.community, agent_id) {
+                return Ok(false);
+            }
+            let agents = agents_of(config, &self.community, true).expect("만들었다");
+            if agents.contains_key(agent_id) {
+                return Ok(false);
+            }
+            agents.insert(agent_id.to_string(), json!({ "auto": true }));
+            put = true;
+            Ok(true)
+        })?;
+        Ok(put)
+    }
+
+    /// 자동으로 받은 칸의 에이전트 id 들.
+    pub fn auto_agent_ids(&self) -> Vec<String> {
+        let mut ids = self.agent_ids();
+        ids.retain(|a| self.agent_entry(a).as_ref().is_some_and(is_auto));
+        ids
+    }
+
+    /// 자동으로 받은 칸이면 지운다. 사람이 고친 칸(`auto` 가 없다)은 그대로 둔다. 지웠으면 `true`.
+    pub fn auto_release(&self, agent_id: &str) -> Result<bool, DaemonError> {
+        if !self.agent_entry(agent_id).as_ref().is_some_and(is_auto) {
+            return Ok(false);
+        }
+        let mut gone = false;
+        self.modify(&self.community, |config| {
+            let Some(agents) = agents_of(config, &self.community, false) else {
+                return Ok(false);
+            };
+            gone = agents.get(agent_id).is_some_and(is_auto);
+            if gone {
+                agents.remove(agent_id);
+            }
+            Ok(gone)
+        })?;
+        Ok(gone)
     }
 
     /// `operatorAgentProviderLaneSet` — lane 칸만 넣고(`Some`) 뺀다(`None`). 다른 칸은 그대로 둔다.
@@ -402,6 +440,8 @@ impl LocalAgents {
                 Some(Value::Object(m)) => m.clone(),
                 _ => Map::new(),
             };
+            // 사람이 고친 칸이다 — 더는 자동으로 풀지 않는다.
+            entry.remove("auto");
             match lane {
                 Some(l) => {
                     entry.insert(
@@ -418,14 +458,66 @@ impl LocalAgents {
         })
     }
 
-    /// `operatorAgentRemove` — 없으면 아무것도 쓰지 않는다.
+    /// `operatorAgentRemove` — 없으면 아무것도 쓰지 않는다. 뺀 에이전트는 `autoOff` 에 적어 자동으로 다시 받지 않는다
+    /// (다시 넣으면 [`Self::set`] 이 지운다).
     pub fn remove(&self, raw_url: &str, agent_id: &str) -> Result<(), DaemonError> {
         self.modify(raw_url, |config| {
             let Some(agents) = agents_of(config, &self.community, false) else {
                 return Ok(false);
             };
-            Ok(agents.remove(agent_id).is_some())
+            if agents.remove(agent_id).is_none() {
+                return Ok(false);
+            }
+            set_auto_off(config, &self.community, agent_id, true);
+            Ok(true)
         })
+    }
+}
+
+/// 자동으로 받은 칸인가.
+pub fn is_auto(entry: &Value) -> bool {
+    entry.get("auto") == Some(&Value::Bool(true))
+}
+
+/// 이 커뮤니티 칸의 `autoOff`(사람이 이 기기에서 뺀 에이전트)에 있나.
+fn auto_off(config: &Map<String, Value>, community: &str, agent_id: &str) -> bool {
+    config
+        .get("communities")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(raw, _)| community_root_key(raw) == community)
+        .filter_map(|(_, s)| s.get("autoOff").and_then(Value::as_array))
+        .flatten()
+        .any(|v| v.as_str() == Some(agent_id))
+}
+
+/// `autoOff` 에 넣거나(`off`) 뺀다. 비면 칸째 지운다.
+fn set_auto_off(config: &mut Map<String, Value>, community: &str, agent_id: &str, off: bool) {
+    let Some(section) = config
+        .get_mut("communities")
+        .and_then(Value::as_object_mut)
+        .and_then(|c| {
+            c.iter_mut()
+                .find(|(k, _)| community_root_key(k) == community)
+        })
+        .and_then(|(_, v)| v.as_object_mut())
+    else {
+        return;
+    };
+    let mut ids: Vec<Value> = section
+        .get("autoOff")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    ids.retain(|v| v.as_str() != Some(agent_id));
+    if off {
+        ids.push(Value::String(agent_id.to_string()));
+    }
+    if ids.is_empty() {
+        section.remove("autoOff");
+    } else {
+        section.insert("autoOff".into(), Value::Array(ids));
     }
 }
 
@@ -517,6 +609,19 @@ pub fn runner_kind_of(entry: Option<&Value>) -> Option<RunnerKind> {
 /// 로컬 설정의 `runnerPool` 칸(I1b) — **정확히 `true`** 일 때만 켠다. 문자열 `"true"`·`1`·없음은 꺼짐이다(오타가 새 길을 켜지 않게).
 pub fn runner_pool_of(entry: Option<&Value>) -> bool {
     entry.and_then(|e| e.get("runnerPool")) == Some(&Value::Bool(true))
+}
+
+/// 로컬 설정의 `runnerPool` 칸에 **적힌 선택** — 정확히 `true`·`false` 일 때만 `Some` 이다. 없음·다른 꼴은 「안 적음」(`None`)이다.
+pub fn runner_pool_choice(entry: Option<&Value>) -> Option<bool> {
+    entry
+        .and_then(|e| e.get("runnerPool"))
+        .and_then(Value::as_bool)
+}
+
+/// 이 에이전트가 풀로 도는가. 적힌 선택이 있으면 그것이고, 안 적었으면 오퍼레이터의 풀 기본값(`switches.rs` `pool_default`)이다.
+/// 기본값이 꺼져 있으면 [`runner_pool_of`] 와 같다.
+pub fn runner_pool_with_default(entry: Option<&Value>, pool_default: bool) -> bool {
+    runner_pool_choice(entry).unwrap_or(pool_default)
 }
 
 /// TS `knownRunner` — 파일에 이미 적힌 `runner` 중 옮겨 적을 값(아는 두 값만).
@@ -788,6 +893,7 @@ mod tests {
         assert!(la.agent_ids().is_empty(), "깨진 설정은 빈 목록");
     }
 
+    #[cfg(unix)]
     #[test]
     fn set_creates_section_and_keeps_lane_and_other_fields() {
         let r = root();
@@ -836,6 +942,37 @@ mod tests {
             assert!(!runner_pool_of(Some(&v)), "{v}");
         }
         assert!(!runner_pool_of(None));
+    }
+
+    #[test]
+    fn pool_default_fills_only_what_is_not_written() {
+        // 꺼져 있으면 지금과 같다 — 정확히 true 만 풀.
+        // 켜면 안 적은 것(없음·다른 꼴)이 풀이 되고, 정확히 false 만 상주로 남는다.
+        for (v, off, on) in [
+            (json!({"runnerPool": true}), true, true),
+            (json!({"runnerPool": false}), false, false),
+            (json!({}), false, true),
+            (json!({"runnerPool": "false"}), false, true),
+            (json!({"runnerPool": null}), false, true),
+            (json!({"runnerPool": 0}), false, true),
+        ] {
+            assert_eq!(runner_pool_with_default(Some(&v), false), off, "{v}");
+            assert_eq!(
+                runner_pool_with_default(Some(&v), false),
+                runner_pool_of(Some(&v))
+            );
+            assert_eq!(runner_pool_with_default(Some(&v), true), on, "{v}");
+        }
+        assert!(!runner_pool_with_default(None, false));
+        assert!(runner_pool_with_default(None, true));
+        assert_eq!(
+            runner_pool_choice(Some(&json!({"runnerPool": false}))),
+            Some(false)
+        );
+        assert_eq!(
+            runner_pool_choice(Some(&json!({"runnerPool": "true"}))),
+            None
+        );
     }
 
     #[test]
@@ -918,18 +1055,21 @@ mod tests {
         assert_eq!(la.list().unwrap()["communities"][0]["registered"], true);
         la.remove(URL, "a1").unwrap();
         assert_eq!(read(&la)["communities"][URL]["agents"], json!({}));
-        // 손으로 켠 runnerPool 은 `set` 이 옮겨 적는다(정확히 true 일 때만).
-        for (was, kept) in [(json!(true), true), (json!("true"), false)] {
+        // 손으로 적은 runnerPool 은 `set` 이 옮겨 적는다(정확히 true·false 일 때만) — false 는 풀 기본값의 예외라 남아야 한다.
+        for (was, kept) in [
+            (json!(true), Some(true)),
+            (json!(false), Some(false)),
+            (json!("true"), None),
+        ] {
             let mut cfg = read(&la);
             cfg["communities"][URL]["agents"]["p1"] = json!({"runnerPool": was});
             fs::write(la.config_path(), cfg.to_string()).unwrap();
             la.set(URL, "p1", &AgentSetConfig::default()).unwrap();
             assert_eq!(
                 read(&la)["communities"][URL]["agents"]["p1"],
-                if kept {
-                    json!({"runnerPool": true})
-                } else {
-                    json!({})
+                match kept {
+                    Some(b) => json!({"runnerPool": b}),
+                    None => json!({}),
                 }
             );
         }

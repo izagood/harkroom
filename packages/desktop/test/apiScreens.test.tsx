@@ -71,6 +71,32 @@ describe('ConnectorsSection', () => {
     }));
   });
 
+  it('지우기가 실패하면 확인 띠를 열어 둔 채 까닭이 그 줄 안에 선다', async () => {
+    setup({ deleteConnector: vi.fn(async () => { throw new ApiError(500, 'internal', 'boom'); }) }, [conn(), conn({ id: 'c2', name: 'tail' })]);
+    render(<ConnectorsSection secrets={[secret]} enabled onChanged={async () => {}} />);
+    const row = await screen.findByTestId('connector-lab-api');
+    fireEvent.click(within(row).getByRole('button', { name: /지우기/ }));
+    fireEvent.click(screen.getByTestId('connector-delete-ok'));
+    const error = await screen.findByTestId('connectors-error');
+    expect(row.contains(error)).toBe(true);
+    expect(within(row).getByTestId('connector-delete-confirm')).toBeTruthy();
+  });
+
+  it('만들기가 실패하면 까닭이 입력 칸 안에 서고 적은 것이 남는다', async () => {
+    setup({ createConnector: vi.fn(async () => { throw new ApiError(409, 'name_taken', 'taken'); }) });
+    render(<ConnectorsSection secrets={[secret]} enabled onChanged={async () => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: '+ API 연결 만들기' }));
+    const form = screen.getByTestId('connector-form');
+    const [name, url] = within(form).getAllByRole('textbox');
+    fireEvent.change(name!, { target: { value: 'lab-api' } });
+    fireEvent.change(url!, { target: { value: 'https://api.example.internal' } });
+    fireEvent.change(within(form).getByLabelText('키'), { target: { value: 's1' } });
+    fireEvent.click(within(form).getByRole('button', { name: '만들기' }));
+    const error = await screen.findByTestId('connectors-error');
+    expect(screen.getByTestId('connector-form').contains(error)).toBe(true);
+    expect((name as HTMLInputElement).value).toBe('lab-api');
+  });
+
   it('권한이 있는 연결의 주소를 바꾸면 확인창을 거치고, 멈춘 수를 알린다', async () => {
     const c = setup({}, [conn({ grantCount: 2 })]);
     render(<ConnectorsSection secrets={[secret]} enabled onChanged={async () => {}} />);

@@ -146,6 +146,11 @@ fn timer_every_repeats_until_cancel_or_false() {
         *d.lock().unwrap() += 1;
         false
     });
+    // 바쁜 러너(windows CI)에서는 첫 실행이 늦다 — 돌 때까지 기다린 뒤, 더 돌지 않는지 본다.
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while *m.lock().unwrap() == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     std::thread::sleep(Duration::from_millis(60));
     assert_eq!(*m.lock().unwrap(), 1);
 }
@@ -442,4 +447,17 @@ fn without_new_code_falls_back_to_account_gate_for_startup_codes() {
         assert_eq!(old.code.as_deref(), Some("account_gate"));
         assert_eq!((old.what, old.mention_id), (new.what, new.mention_id));
     }
+}
+
+/// 「멈춤」 코드를 모르는 옛 서버에는 코드 없는 실패 글로 다시 보낸다 — 전과 같게 보인다.
+#[test]
+fn without_new_code_strips_the_canceled_code() {
+    let new = FailOpts {
+        retryable: true,
+        code: Some(crate::fail_text::CANCELED_CODE.into()),
+        mention_id: Some("m1".into()),
+        ..FailOpts::default()
+    };
+    let old = without_new_code(&new).expect("코드를 빼고 다시 보낸다");
+    assert_eq!((old.code, old.mention_id), (None, Some("m1".into())));
 }

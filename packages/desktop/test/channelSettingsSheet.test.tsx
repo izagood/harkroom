@@ -166,7 +166,7 @@ describe('채널 설정 시트 (UX ⑦b-1)', () => {
     const c = fake(); seed(false);
     render(<ChannelSettingsSheet />);
     fireEvent.click(screen.getByTestId('channel-sheet-tab-notify'));
-    fireEvent.click(screen.getByRole('radio', { name: '없음' }));
+    fireEvent.click(screen.getByRole('radio', { name: '받지 않음' }));
     expect(c.setChannelNotifyLevel).toHaveBeenCalledWith('c1', 'none');
   });
 });

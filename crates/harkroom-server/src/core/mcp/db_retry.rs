@@ -58,6 +58,13 @@ pub fn read_failed(tool: &str) -> String {
     super::tool_error(super::ts_down::CODE, super::ts_down::MESSAGE).to_string()
 }
 
+/// 입장 확인 앞부분(비밀 값 검사·회차 상태 읽기)이 다시 돌아도 DB 에 닿지 못했을 때 — 도구는 아직 부르지 않았다.
+/// 예전에는 이 자리가 `unsupported_call` 로 닫혔다(앞단 로그 `front: mcp tool unsupported`).
+pub fn pre_failed(tool: &str) -> String {
+    eprintln!("front: mcp tool db pre-admit failed tool={tool}");
+    super::tool_error(super::ts_down::CODE, super::ts_down::MESSAGE).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

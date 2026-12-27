@@ -28,7 +28,7 @@ describe('threadProgress', () => {
   it('아무 일도 없으면 빈 띠다', () => {
     const p = count([row({})]);
     expect(p).toEqual({
-      myTurn: 0, blocked: 0, running: 0, waiting: 0, waitingUnknown: false, doneToday: 0, lastDoneAt: null, lastReplyAt: TODAY,
+      myTurn: 0, blocked: 0, running: 0, waiting: 0, waitingUnknown: false, stopped: false, doneToday: 0, lastDoneAt: null, lastReplyAt: TODAY,
     });
     expect(isIdle(p)).toBe(true);
   });
@@ -75,6 +75,13 @@ describe('threadProgress', () => {
     expect(slow.blocked).toBe(0);
     expect(slow.myTurn).toBe(0);
     expect(slow.waiting).toBe(1);
+  });
+
+  it('사람이 멈춘 것은 막힘으로 세지 않고, 에이전트가 다시 움직이면 걷힌다', () => {
+    const p = count([failure({ code: 'canceled' })]);
+    expect([p.blocked, p.waiting, p.stopped]).toEqual([0, 0, true]);
+    expect(count([failure({ code: 'canceled' }), row({ kind: 'progress' })]).stopped).toBe(false);
+    expect(count([failure()]).stopped).toBe(false);
   });
 
   it('끝은 오늘 올라온 완료 보고만 센다', () => {

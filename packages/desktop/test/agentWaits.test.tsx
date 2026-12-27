@@ -16,7 +16,8 @@ import type { AgentWakeView } from '@harkroom/shared';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { setController, type Controller } from '../src/state/controller';
-import { AgentWaits } from '../src/components/AgentWaits';
+import { translator } from '../src/i18n';
+import { AgentWaits, wakeWhen } from '../src/components/AgentWaits';
 import { Workspace } from '../src/components/Workspace';
 import { acc, chan, fakeApi, msg } from './helpers/fakeApi';
 
@@ -33,13 +34,14 @@ const wake = (over: Partial<AgentWakeView> & { id: string }): AgentWakeView => (
   ...over,
 });
 
-const 대기 = (wakes: AgentWakeView[], onOpenThread = vi.fn(), variant: 'panel' | 'tower' = 'tower') => {
+const 대기 = (wakes: AgentWakeView[], over: { title?: string | null; place?: string | null } = {}) => {
+  const onOpenThread = vi.fn();
   render(
     <AgentWaits
-      variant={variant}
       snapshot={{ kind: 'known', wakes }}
-      handleOf={(id) => (id === AGENT ? 'murmur' : id)}
-      channelLabel={() => '#murmur'}
+      accounts={{ [AGENT]: acc(AGENT, 'murmur', 'agent') }}
+      titleOf={() => (over.title === undefined ? 'CI 확인' : over.title)}
+      placeOf={() => (over.place === undefined ? '#murmur' : over.place)}
       onOpenThread={onOpenThread}
       now={NOW}
     />,
@@ -60,7 +62,7 @@ const 판 = () => ({
 
 const 앱 = (over: Partial<Parameters<typeof fakeApi>[0]> = {}) => {
   const api = fakeApi({
-    agentSessions: vi.fn(async () => []),
+    visibleTurns: vi.fn(async () => []),
     agentWakes: vi.fn(async () => [wake({ id: 'w1' })]),
     message: vi.fn(async () => msg('t1', 'c1', 1, '스레드')),
     ...over,
@@ -84,31 +86,37 @@ const 앱 = (over: Partial<Parameters<typeof fakeApi>[0]> = {}) => {
 beforeEach(() => { usePrefsStore.getState().setLocale('ko'); useAppStore.getState().reset(); });
 afterEach(() => { cleanup(); usePrefsStore.getState().setLocale('system'); });
 
-describe('줄 하나가 말하는 것 — 누가 · 왜 · 언제', () => {
-  it('에이전트 · 사유 · 남은 시간이 한 줄에 선다', () => {
-    대기([wake({ id: 'w1' })]);
+describe('줄 하나가 말하는 것 — 누가 · 어느 스레드 · 언제', () => {
+  it('에이전트 · 스레드 제목 · 남은 시간이 한 줄에 서고, 누르면 그 스레드로 간다', () => {
+    const open = 대기([wake({ id: 'w1' })]);
+    expect(screen.getByTestId('agent-waits').textContent).toContain('기다리는 예약 1');
     const row = screen.getByTestId('agent-wait-w1');
-    expect(row.textContent).toContain('@murmur');
-    expect(row.textContent).toContain('PR #741 CI 결과 확인');
-    // **남은 시간**으로 적는다 — 사람이 재는 것은 시계가 아니라 기다림의 길이다.
-    expect(screen.getByTestId('agent-wait-when-w1').textContent).toContain('4');
-  });
-
-  it('누르면 예약이 돌아갈 자리로 이동한다', () => {
-    const onOpen = 대기([wake({ id: 'w1' })]);
+    expect(row.textContent).toContain('murmur');
+    expect(row.textContent).toContain('스레드: CI 확인');
+    expect(screen.getByTestId('agent-wait-when-w1').textContent).toBe('4분 뒤에 다시 본다');
     fireEvent.click(screen.getByTestId('agent-wait-open-w1'));
-    expect(onOpen).toHaveBeenCalledWith('t1');
+    expect(open).toHaveBeenCalledWith('t1');
   });
 
-  it('사유가 지워진 예약은 줄을 남기고 왜 빈지 적는다 — 시계는 살아 있어 깨움은 그대로 온다', () => {
-    대기([wake({ id: 'w1', reason: null })]);
+  it('제목이 없으면 채널을 말한다', () => {
+    대기([wake({ id: 'w1' })], { title: null });
+    expect(screen.getByTestId('agent-wait-w1').textContent).toContain('#murmur의 스레드');
+  });
+
+  it('볼 수 없는 채널이면 id 를 적지 않고 누를 수도 없다', () => {
+    대기([wake({ id: 'w1', channelId: 'c-secret' })], { title: null, place: null });
     const row = screen.getByTestId('agent-wait-w1');
-    expect(row.textContent).toContain('지워졌다');
+    expect(row.textContent).toContain('볼 수 없는 채널의 스레드');
+    expect(row.textContent).not.toContain('c-secret');
+    expect(within(row).queryByRole('button')).toBeNull();
   });
 
-  it('시각이 지난 예약에는 `0분 뒤` 대신 곧 온다고 적는다 — sweep 은 15초마다 돈다', () => {
-    대기([wake({ id: 'w1', wakeAt: '2026-09-09T23:59:00.000Z' })]);
-    expect(screen.getByTestId('agent-wait-when-w1').textContent).toBe('곧');
+  it('한 시간 넘게 남았으면 시각을, 오늘이 아니면 날짜도 적는다', () => {
+    const at = (ms: number) => wakeWhen(new Date(NOW + ms).toISOString(), NOW, 'ko', translator('ko'));
+    expect(at(30_000)).toBe('곧 다시 본다');
+    expect(at(-5_000)).toBe('곧 다시 본다');
+    expect(at(2 * 3_600_000)).toMatch(/^\D*\d+:\d{2}에 다시 본다$/);
+    expect(at(72 * 3_600_000)).toMatch(/월 \d+일 \D*\d+:\d{2}에 다시 본다$/);
   });
 
   it('예약이 없으면 아무것도 그리지 않는다', () => {
@@ -116,24 +124,9 @@ describe('줄 하나가 말하는 것 — 누가 · 왜 · 언제', () => {
     expect(screen.queryByTestId('agent-waits')).toBeNull();
   });
 
-  it('좁은 칸은 목록이 아니라 **수**를 낸다 — 관제탑과 한 화면에 서므로 두 벌이 되면 안 된다', () => {
-    대기([wake({ id: 'w1' }), wake({ id: 'w2' })], vi.fn(), 'panel');
-    expect(screen.getByTestId('agent-waits-count').textContent).toContain('2');
-    expect(screen.queryByTestId('agent-wait-w1')).toBeNull();
-  });
-
-  it('못 받았을 때는 0 이라고 말하지 않고 사유를 적는다', () => {
-    render(
-      <AgentWaits
-        variant="tower"
-        snapshot={{ kind: 'unknown', reason: 'fetch failed' }}
-        handleOf={() => 'murmur'}
-        channelLabel={() => '#murmur'}
-        onOpenThread={vi.fn()}
-        now={NOW}
-      />,
-    );
-    expect(screen.getByTestId('agent-waits-unknown').textContent).toContain('fetch failed');
+  it('못 받았을 때는 없다고 말하지 않는다', () => {
+    render(<AgentWaits snapshot={{ kind: 'unknown', reason: 'boom' }} accounts={{}} titleOf={() => null} placeOf={() => null} onOpenThread={vi.fn()} now={NOW} />);
+    expect(screen.getByTestId('agent-waits-unknown').textContent).toContain('예약을 불러오지 못했다');
   });
 });
 
@@ -154,11 +147,30 @@ describe('배선 — 도는 턴이 없어도, 몰라도 대기는 보인다', ()
   });
 
   it('세션 목록이 실패해도 대기는 그대로 온다 — 테이블에서 오는 사실이다', async () => {
-    앱({ agentSessions: vi.fn(async () => { throw new Error('relay down'); }) });
+    앱({ visibleTurns: vi.fn(async () => { throw new Error('relay down'); }) });
     fireEvent.click(screen.getByTestId('rail-agents'));
     const tower = await screen.findByTestId('agent-tower');
     await within(tower).findByTestId('agent-turns-unknown');
     expect(await within(tower).findByTestId('agent-wait-w1')).toBeTruthy();
+  });
+
+  it('서버가 준 제목을 쓰고, 볼 수 없는 채널의 예약은 그렇다고 적는다', async () => {
+    앱({
+      agentWakes: vi.fn(async () => [
+        wake({ id: 'w1', threadTitle: { agent: '서버가 준 제목', manual: null } }),
+        wake({ id: 'w2', channelId: 'c-secret', threadRootId: 't-secret', threadTitle: null }),
+      ]),
+      message: vi.fn(async () => { throw new Error('forbidden'); }),
+    });
+    fireEvent.click(screen.getByTestId('rail-agents'));
+    expect((await screen.findByTestId('agent-wait-w1')).textContent).toContain('서버가 준 제목');
+    expect(screen.getByTestId('agent-wait-w2').textContent).toContain('볼 수 없는 채널의 스레드');
+  });
+
+  it('제목 칸을 모르는 옛 서버면 첫 글로 이름을 만든다', async () => {
+    앱({ message: vi.fn(async () => msg('t-old', 'c1', 1, '백업 시각 정하기')), agentWakes: vi.fn(async () => [wake({ id: 'w1', threadRootId: 't-old' })]) });
+    fireEvent.click(screen.getByTestId('rail-agents'));
+    await waitFor(() => expect(screen.getByTestId('agent-wait-w1').textContent).toContain('백업 시각 정하기'));
   });
 
   it('예약도 세션처럼 한 번만 묻는다 — 칸과 관제탑이 같은 폴러를 쓴다', async () => {

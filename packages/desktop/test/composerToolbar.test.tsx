@@ -129,7 +129,7 @@ describe('⌄ 보내기 옵션', () => {
     place('나중에 보낼 말', 8);
     fireEvent.click(screen.getByTestId('composer-send-options'));
     fireEvent.click(screen.getByRole('menuitem', { name: '나중에 보내기' }));
-    expect(screen.getByLabelText('예약 시각')).toBeTruthy();
+    expect(screen.getByLabelText('보낼 때')).toBeTruthy();
   });
 
   it('채널이 없는 자리(단독 컴포저)에는 ⌄ 를 그리지 않는다', () => {

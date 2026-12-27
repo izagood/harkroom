@@ -2,19 +2,18 @@
 //! [`super::msg_post::answer_call`] 이 이 길로 보낸다. 옛 위임 도구(별칭)와 팀 명단 갈래(팀장이면 호출 게이트를 건너뛰던 길)는 걷혔다(U5) —
 //! 남을 부르는 의무는 전부 `agent.call` 의 멘션 판정([`crate::core::msg_post::Origin::call_obligation`])을 지난다.
 //!
-//! - 차례: 채널 가시성 → 계획판 칸(`bad_request`·`self_link`) → 자기 조각 판정(스위치 `HARKROOM_SELF_SPLIT`) → 호출 게이트(꺼진 계정만 막는다)
+//! - 차례: 채널 가시성 → 계획판 칸(`bad_request`·`self_link`) → 자기 조각 판정 → 호출 게이트(꺼진 계정만 막는다)
 //!   → 접속 확인 → 위임 글(`meta.kind = 'delegation'`) → 같은 tx 의 의무([`crate::core::delegate_write`]) → 이벤트.
 //! - 거절(`forbidden` · `self_delegation` · `not_invokable` · `self_piece_cap`)은 **아무것도 쓰지 않는다**.
-//! - **조각 수 상한**(F1c): 그 스레드에서 내가 나에게 세운 **열린** 조각 의무가 상한에 닿았으면 `self_piece_cap` 으로 거절한다. 조각이
-//!   닫히면 자리가 돌아온다(깊이·횟수는 세지 않는다). 스위치 `HARKROOM_SELF_PIECE_CAP` — 없으면 [`PIECE_CAP_DEFAULT`], `0`·`off` 면 상한
-//!   없음, 1..=[`PIECE_CAP_MAX`] 면 그 값, 잘못 적은 값은 기본값(상한을 조용히 끄지 않는다). 세기와 쓰기는 같은 트랜잭션이 아니다 —
-//!   같은 턴이 조각을 동시에 여럿 세우면 그 수만큼 넘을 수 있다(폭주를 막는 값이지 정확한 정원이 아니다). 못 세면 답하지 않는다.
+//! - **조각 수 상한**(F1c)은 **기본으로 없다**(고정 기본값 16 은 소유자 결정으로 지웠다). 소유자가 에이전트 설정 칸
+//!   (`agent_config.self_piece_cap`)이나 스위치 `HARKROOM_SELF_PIECE_CAP` 에 숫자를 적었을 때만, 그 스레드에서 내가 나에게 세운
+//!   **열린** 조각 의무가 그 값에 닿으면 `self_piece_cap` 으로 거절한다. 스위치는 비었거나 `0`·`off`·잘못 적은 값이면 상한 없음,
+//!   1..=[`PIECE_CAP_MAX`] 면 그 값이다. 세기와 쓰기는 같은 트랜잭션이 아니다 — 같은 턴이 조각을 동시에 여럿 세우면 그 수만큼 넘을 수 있다.
+//!   못 세면 답하지 않는다.
 //! - 조각은 `team_id` 를 적지 않고, 같은 스레드의 다른 의무를 대체하지 않는다([`crate::core::delegate_write`]).
-//! - 비지 않은 `agentModels` 는 접속 확인 뒤 [`super::msg_post::check_picks`], 글 tx 의 고르기, 커밋 뒤 시스템 줄·이벤트. 하네스 목록·고르기
-//!   쓰기 권한이 없으면 답하지 않는다.
 //! - 계획판 칸(`planRootId`·`planGroupId`)은 위임 글이 선 뒤 부모 계획의 그룹을 잇는다([`super::plan_write::link_plan_group`]). 결과·거절은
 //!   답의 `plan` 칸에만 싣는다(위임은 되돌리지 않는다). 계획 쓰기 권한이 없으면 글을 쓰기 전에 물러난다.
-//! - **답하지 않는 것**(`None` — fail-closed, 부른 쪽은 고정 오류를 받는다): `to` 가 나 하나가 아닌 요청 · 권한 없는 `agentModels`·계획판 칸 ·
+//! - **답하지 않는 것**(`None` — fail-closed, 부른 쪽은 고정 오류를 받는다): `to` 가 나 하나가 아닌 요청 · 권한 없는 계획판 칸 ·
 //!   틀린 꼴의 인자 · 자른 자리가 서로게이트 쌍을 가르는 모델 신고 · DB 오류.
 //! - 접속 확인은 DB `agent_presence`(`expires_at > now()`)를 읽는다.
 use super::tools::err;
@@ -39,9 +38,7 @@ pub(super) const DEADLINE_MAX: i64 = 6 * 60 * 60;
 /// TS `presence.online()` 의 DB 판 — 이 계정들 중 지금 접속한 것.
 pub(super) const ONLINE_SQL: &str = "select account_id::text from agent_presence where account_id = any($1::uuid[]) and expires_at > now()";
 
-/// 조각 수 상한의 기본값 — 폭주(스스로를 끝없이 쪼개기)만 막는 값이다.
-pub const PIECE_CAP_DEFAULT: i64 = 16;
-/// 받는 가장 큰 값.
+/// 스위치·설정 칸으로 받는 가장 큰 값. 기본값은 없다(상한 없음).
 pub const PIECE_CAP_MAX: i64 = 256;
 
 /// 그 스레드에서 `$2` 가 자기 자신에게 세운 **열린** 조각 의무 수 — `$1` 스레드 뿌리.
@@ -50,19 +47,32 @@ pub(crate) const OPEN_PIECES_SQL: &str = "select count(*)::int8 from team_delega
       where d.thread_root_id = $1::uuid and d.lead_account_id = $2::uuid \
         and i.delegate_account_id = d.lead_account_id and i.outcome is null";
 
+/// env 의 조각 수 상한(워크스페이스 기본값).
+pub fn env_piece_cap() -> Option<i64> {
+    piece_cap(crate::env_once::get(&crate::env_once::SELF_PIECE_CAP))
+}
+
+/// 그 에이전트의 조각 수 상한 — DB(`agent_config.self_piece_cap`, ⑤-a, 0 = 상한 없음) → env. 둘 다 없으면 상한 없음.
+pub fn piece_cap_for(agent: &str) -> Option<i64> {
+    let snap = crate::core::workspace_limits::snapshot();
+    let db = snap
+        .agents
+        .get(&agent.to_ascii_lowercase())
+        .and_then(|c| c.self_piece_cap);
+    crate::core::workspace_limits::agent_cap(db, env_piece_cap)
+}
+
 /// `HARKROOM_SELF_PIECE_CAP` 글자 → 상한(순수). `None` 이 「상한 없음」이다.
 pub(crate) fn piece_cap(raw: Option<&str>) -> Option<i64> {
     let v = raw.map(|v| v.trim().to_ascii_lowercase());
     match v.as_deref() {
-        None | Some("") => Some(PIECE_CAP_DEFAULT),
-        Some("0" | "off") => None,
         Some(s) if s.len() <= 3 && s.bytes().all(|b| b.is_ascii_digit()) => {
             match s.parse::<i64>() {
                 Ok(n) if (1..=PIECE_CAP_MAX).contains(&n) => Some(n),
-                _ => Some(PIECE_CAP_DEFAULT),
+                _ => None,
             }
         }
-        Some(_) => Some(PIECE_CAP_DEFAULT),
+        _ => None,
     }
 }
 
@@ -128,8 +138,6 @@ struct Args {
     body: String,
     /// 다듬은 모델 신고(빈 값이면 없음).
     model: Option<String>,
-    /// 비지 않은 `agentModels`(zod 꼴만 본 것). 빈 배열은 없는 것과 같다.
-    picks: Vec<super::msg_post::Pick>,
     /// 계획판 칸(P6-5) — TS 와 같은 차례(가시성 뒤, 자기 위임 앞)에서 거절하거나 위임 뒤에 잇는다.
     plan: PlanArg,
 }
@@ -176,11 +184,6 @@ fn parse(args: &Value) -> Option<Args> {
         (Some(r), Some(g)) => PlanArg::Link(r, g),
         _ => PlanArg::OnlyOne,
     };
-    // 빈 `agentModels` 는 TS 에서도 고를 것이 없다(`cleanPicks([])` → 고르기 없음) — 없는 것과 같다.
-    let picks = match o.get("agentModels") {
-        None => Vec::new(),
-        Some(v) => super::msg_post::parse_picks(v)?,
-    };
     let uuid = |k: &str| o.get(k)?.as_str().filter(|s| is_uuid(s)).map(str::to_owned);
     let channel = uuid("channelId")?;
     let root = uuid("threadRootId")?;
@@ -191,7 +194,7 @@ fn parse(args: &Value) -> Option<Args> {
     let Value::Array(a) = o.get("to")? else {
         return None;
     };
-    if a.is_empty() || a.len() > 8 {
+    if a.is_empty() {
         return None;
     }
     let mut to = Vec::with_capacity(a.len());
@@ -228,7 +231,6 @@ fn parse(args: &Value) -> Option<Args> {
         to,
         body,
         model,
-        picks,
         plan,
     })
 }
@@ -243,23 +245,16 @@ enum SelfSplit {
     No,
     /// 자기 조각 — `to` 가 나 하나뿐인 에이전트의 부름(스위치 켬).
     Piece,
-    /// 그 밖(스위치 꺼짐 · 남과 섞임 · 사람) — `self_delegation`.
+    /// 그 밖(남과 섞임 · 사람) — `self_delegation`.
     Refused,
 }
 
-/// `HARKROOM_SELF_SPLIT` — `on`·`1`·`true` 만 켬. 없거나 다른 값이면 꺼짐(예전 그대로 `self_delegation`).
-pub(crate) fn self_split_on(raw: Option<&str>) -> bool {
-    matches!(
-        raw.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
-        Some("on" | "1" | "true")
-    )
-}
-
-fn self_split_for(wanted: &[String], mine: &str, is_agent: bool, on: bool) -> SelfSplit {
+/// 자기 쪼개기는 언제나 켬(옛 스위치 `HARKROOM_SELF_SPLIT` 는 운영 3곳 모두 `on` 이라 걷었다).
+fn self_split_for(wanted: &[String], mine: &str, is_agent: bool) -> SelfSplit {
     if !wanted.iter().any(|w| w == mine) {
         return SelfSplit::No;
     }
-    if on && is_agent && wanted.len() == 1 {
+    if is_agent && wanted.len() == 1 {
         SelfSplit::Piece
     } else {
         SelfSplit::Refused
@@ -282,7 +277,6 @@ fn ts_err<E: std::fmt::Display>(branch: &'static str) -> impl FnOnce(E) {
 pub async fn answer(
     pool: &PgPool,
     st: Option<&PostState>,
-    picks_ok: bool,
     me: &Account,
     args: &Value,
     cause: Option<&str>,
@@ -292,10 +286,6 @@ pub async fn answer(
     let Some(a) = parse(args) else {
         return to_ts("parse");
     };
-    // 고르기는 하네스 목록·고르기 쓰기 권한이 다 있을 때만 — 아니면 아무것도 답하지 않는다.
-    if !a.picks.is_empty() && !picks_ok {
-        return to_ts("picks_not_allowed");
-    }
     match channel_visible(pool, &me.id, &a.channel).await {
         Ok(true) => {}
         Ok(false) => return Some(err("forbidden", "not a member of this dm channel")),
@@ -318,13 +308,8 @@ pub async fn answer(
     }
     let mine = me.handle.to_ascii_lowercase();
     let wanted: Vec<String> = a.to.iter().map(|h| h.to_ascii_lowercase()).collect();
-    // F1a 자기 쪼개기 — `to` 가 나 하나뿐이고 스위치가 켜졌을 때만 지난다. 위임 행·부름에 `team_id` 를 적지 않는다.
-    match self_split_for(
-        &wanted,
-        &mine,
-        me.kind == "agent",
-        self_split_on(crate::env_once::get(&crate::env_once::SELF_SPLIT)),
-    ) {
+    // F1a 자기 쪼개기 — `to` 가 나 하나뿐인 에이전트일 때만 지난다. 위임 행·부름에 `team_id` 를 적지 않는다.
+    match self_split_for(&wanted, &mine, me.kind == "agent") {
         SelfSplit::No => to_ts("not_self_piece"),
         SelfSplit::Refused => Some(err("self_delegation", "you cannot delegate to yourself")),
         SelfSplit::Piece => {
@@ -521,7 +506,7 @@ async fn write(
         )));
     }
     // 조각 수 상한(F1c) — 이 길에는 자기 조각만 온다. 열린 조각이 상한에 닿았으면 아무것도 쓰지 않고 거절한다.
-    if let Some(cap) = piece_cap(crate::env_once::get(&crate::env_once::SELF_PIECE_CAP)) {
+    if let Some(cap) = piece_cap_for(&me.id) {
         let open: i64 = sqlx::query_scalar(OPEN_PIECES_SQL)
             .bind(&a.root)
             .bind(&me.id)
@@ -539,21 +524,13 @@ async fn write(
             ));
         }
     }
-    // 모델 고르기 판정 — 접속 확인 뒤, 글 앞.
-    let Some(picked) = super::msg_post::check_picks(st, &a.picks).await else {
-        return to_ts("check_picks");
-    };
-    if let Some(refused) = picked {
-        return Some(refused);
-    }
-    let hook = (!a.picks.is_empty()).then(|| {
-        let picks = a.picks.iter().map(super::msg_post::to_model_pick).collect();
-        crate::core::agent_model_picks::AgentPicks::new(&a.channel, Some(&a.root), &me.id, picks)
-            .also_notify(&delegate_ids)
-    });
     let mut delegation = serde_json::Map::new();
     delegation.insert("to".into(), Value::from(delegated.clone()));
     delegation.insert("open".into(), Value::from(delegate_ids.clone()));
+    delegation.insert(
+        crate::core::turn_settle::ASSIGNED_KEY.into(),
+        Value::from(delegate_ids.clone()),
+    );
     delegation.insert("unreachable".into(), Value::from(unreachable.clone()));
     let mut meta = serde_json::Map::new();
     meta.insert("kind".into(), Value::from("delegation"));
@@ -578,6 +555,9 @@ async fn write(
         .ok()?
         .to_json();
     let origin = Origin {
+        wake_origin: None,
+        human_session: false,
+        lane_cause: None,
         ui: None,
         plan_auto_stamp: None,
         defer_inbox_events: false,
@@ -597,12 +577,15 @@ async fn write(
             close_on: delegate_write::CloseOn::Report,
             plan_step_id: None,
             paths: &[],
+            report_to: None,
+            // 글 tx 가 이 턴의 원인으로 정해 채운다([`crate::core::call_parent`]).
+            parent: None,
         }),
         system: false,
         progress: false,
         wake: false,
         no_mentions: false,
-        before_commit: hook.as_ref().map(|h| h as &dyn msg_post::BeforeCommit),
+        before_commit: None,
         // 자기 조각은 에이전트만 세운다 — 사람 작성자에게만 뜻이 있는 라우트 몫(카드 고르기·답글로 카드 닫기)은 끈다.
         service_call: false,
     };
@@ -637,23 +620,6 @@ async fn write(
         Outcome::Posted {
             row, delegation_id, ..
         } => {
-            // 지정 행은 게시 tx 에서 이미 커밋됐다 — 시스템 줄(`byKind: 'agent'`)·이벤트는 커밋 뒤.
-            if let Some((root, changes)) = hook.as_ref().and_then(|h| h.changes()) {
-                for (agent, axes) in &changes {
-                    if let Err(e) = crate::core::thread_model_set::announce_agent_pick(
-                        st,
-                        &a.channel,
-                        &root,
-                        &me.id,
-                        agent,
-                        axes.as_ref(),
-                    )
-                    .await
-                    {
-                        eprintln!("self piece: agent pick announce failed: {e}");
-                    }
-                }
-            }
             // 위임은 이미 섰다 — 계획 연결이 막혀도 위임을 되돌리지 않고 그 결과만 `plan` 칸에 싣는다.
             let mut plan_extra = String::new();
             if let PlanArg::Link(parent, group) = &a.plan {
@@ -732,26 +698,20 @@ mod tests {
     fn parse_like_zod() {
         let ok = json!({ "channelId": C, "threadRootId": R, "body": "해 줘", "to": ["Bot"], "deadlineSec": 600, "model": "m" });
         assert_eq!(parse(&ok).unwrap().to, vec!["Bot".to_owned()]);
-        let empty = json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "agentModels": [] });
-        assert!(parse(&empty).unwrap().picks.is_empty());
-        let picked = json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "agentModels": [{ "agentId": C, "model": "opus" }] });
-        assert_eq!(
-            parse(&picked).unwrap().picks,
-            vec![(C.to_owned(), Some("opus".to_owned()), None, None)]
-        );
+        // `to` 개수 상한은 없다 — 9명 이상도 받는다.
+        let many: Vec<String> = (0..20).map(|i| format!("a{i}")).collect();
+        let wide = json!({ "channelId": C, "threadRootId": R, "body": "x", "to": many });
+        assert_eq!(parse(&wide).unwrap().to.len(), 20);
         for bad in [
             json!({ "channelId": C, "body": "x", "to": ["a"] }),
             json!({ "channelId": C, "threadRootId": R, "body": "", "to": ["a"] }),
             json!({ "channelId": C, "threadRootId": R, "body": "x", "to": [] }),
             json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "deadlineSec": 59 }),
             json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "deadlineSec": 1.5 }),
-            json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "agentModels": [{ "agentId": "x" }] }),
-            json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "agentModels": null }),
             json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "planRootId": "x", "planGroupId": "g1" }),
             json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "planRootId": C, "planGroupId": "g0" }),
             json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "planRootId": C, "planGroupId": "g10000" }),
             json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "planRootId": null, "planGroupId": "g1" }),
-            json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a","a","a","a","a","a","a","a","a"] }),
         ] {
             assert_eq!(parse(&bad), None, "{bad}");
         }
@@ -782,52 +742,39 @@ mod tests {
     }
 
     #[test]
-    fn self_split_only_alone_agent_and_switched_on() {
+    fn self_split_only_alone_agent() {
         let w = |xs: &[&str]| xs.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
-        assert_eq!(self_split_for(&w(&["a"]), "me", true, true), SelfSplit::No);
+        assert_eq!(self_split_for(&w(&["a"]), "me", true), SelfSplit::No);
+        assert_eq!(self_split_for(&w(&["me"]), "me", true), SelfSplit::Piece);
+        // 남과 섞임 · 같은 이름 두 번 · 사람 — 전부 예전 거절.
         assert_eq!(
-            self_split_for(&w(&["me"]), "me", true, true),
-            SelfSplit::Piece
-        );
-        // 스위치 꺼짐 · 남과 섞임 · 같은 이름 두 번 · 사람 — 전부 예전 거절.
-        assert_eq!(
-            self_split_for(&w(&["me"]), "me", true, false),
+            self_split_for(&w(&["me", "a"]), "me", true),
             SelfSplit::Refused
         );
         assert_eq!(
-            self_split_for(&w(&["me", "a"]), "me", true, true),
+            self_split_for(&w(&["me", "me"]), "me", true),
             SelfSplit::Refused
         );
-        assert_eq!(
-            self_split_for(&w(&["me", "me"]), "me", true, true),
-            SelfSplit::Refused
-        );
-        assert_eq!(
-            self_split_for(&w(&["me"]), "me", false, true),
-            SelfSplit::Refused
-        );
-        for on in ["on", "1", "true", " ON "] {
-            assert!(self_split_on(Some(on)), "{on}");
-        }
-        for off in [None, Some(""), Some("off"), Some("0"), Some("shadow")] {
-            assert!(!self_split_on(off), "{off:?}");
-        }
+        assert_eq!(self_split_for(&w(&["me"]), "me", false), SelfSplit::Refused);
     }
 
     #[test]
-    fn piece_cap_reads_default_off_and_numbers() {
+    fn piece_cap_is_uncapped_by_default_and_reads_numbers() {
+        // 기본값은 없다 — 스위치가 비면 상한 없음(옛 기본 16 을 넘어도 막지 않는다).
         for unset in [None, Some(""), Some("  ")] {
-            assert_eq!(piece_cap(unset), Some(PIECE_CAP_DEFAULT), "{unset:?}");
+            assert_eq!(piece_cap(unset), None, "{unset:?}");
         }
+        assert!(!piece_cap_hit(16, piece_cap(None)));
+        assert!(!piece_cap_hit(10_000, piece_cap(None)));
         for off in ["0", "off", " OFF "] {
             assert_eq!(piece_cap(Some(off)), None, "{off}");
         }
         assert_eq!(piece_cap(Some("1")), Some(1));
         assert_eq!(piece_cap(Some(" 32 ")), Some(32));
         assert_eq!(piece_cap(Some("256")), Some(PIECE_CAP_MAX));
-        // 잘못 적은 값은 상한을 끄지 않는다 — 기본값이다.
+        // 잘못 적은 값은 기본과 같다 — 상한 없음.
         for bad in ["257", "9999", "-1", "on", "true", "1.5", "none"] {
-            assert_eq!(piece_cap(Some(bad)), Some(PIECE_CAP_DEFAULT), "{bad}");
+            assert_eq!(piece_cap(Some(bad)), None, "{bad}");
         }
     }
 

@@ -4,12 +4,13 @@ import { getController } from '../state/controller';
 import { unreadMentionCount } from '../state/unread';
 import { Identity, StatusMark } from './Identity';
 import { Menu } from './Menu';
-import { StatusPicker } from './StatusPicker';
+import { LABEL_KEY, StatusPicker } from './StatusPicker';
 import { CommunitySwitcher } from './CommunitySwitcher';
 import { TOP_BAR_BG, TOP_BAR_H, macTopBarMinHeight } from '../lib/platform';
-import { AgentsIcon, CollabIcon, DmIcon, HomeIcon, SavedIcon } from './RailIcons';
+import { AgentsIcon, DmIcon, HomeIcon, SavedIcon } from './RailIcons';
 import type { SectionId } from './settings/sections';
 import { useT } from '../i18n/useT';
+import { appChordYields } from '../lib/appChord';
 import type { MessageKey, Translate } from '../i18n';
 
 /**
@@ -17,7 +18,7 @@ import type { MessageKey, Translate } from '../i18n';
  * 칸으로 돌아왔는데, 줄을 누르면 오버레이가 닫혀 다음 것을 보려면 다시 열어야 했다. 이제
  * DM 칸처럼 사이드바에 목록(`SavedMessages`)이 서고 본문만 바뀐다.
  */
-export type RailPanel = 'home' | 'dm' | 'agents' | 'saved' | 'collab';
+export type RailPanel = 'home' | 'dm' | 'agents' | 'saved';
 
 /**
  * 레일 폭. **62px 에서 70px 로 넓혔다**(사용자 요청 1·3, 2026-09-08 — "제일 오른쪽 버튼이
@@ -77,16 +78,6 @@ const RAIL_CELLS: RailCell[] = [
   { panel: 'dm', label: 'rail.cell.dm', ariaLabel: 'rail.cell.dmName', Icon: DmIcon, testId: 'rail-dm' },
   { panel: 'agents', label: 'rail.cell.agents', ariaLabel: 'rail.cell.agentsName', Icon: AgentsIcon, testId: 'rail-agents' },
   { panel: 'saved', label: 'rail.cell.savedLabel', ariaLabel: 'rail.cell.savedName', Icon: SavedIcon, testId: 'rail-saved' },
-  /*
-    다섯째 칸(`docs/desktop-collab.html` 「협업 탭 — 레일의 다섯째 칸」). 이 칸이 avcshub 웹의
-    `/[org]/[repo]/proposals` 를 대신한다.
-
-    **끝에 붙인다.** 앞 넷의 자리를 밀면 숫자 단축키가 바뀌어, 손이 기억한 `⌘3` 이 다른 칸을
-    연다 — 새 칸 하나를 위해 쓰던 셋을 흔드는 값이 더 크다.
-
-    라벨은 사전이 진다(위 넷과 같다). 폭 54px 은 언어마다 다시 잰다 — `RailButton` 의 라벨 주석.
-  */
-  { panel: 'collab', label: 'rail.cell.collab', ariaLabel: 'rail.cell.collabName', Icon: CollabIcon, testId: 'rail-collab' },
 ];
 
 /**
@@ -170,14 +161,17 @@ export function Rail({ panel, onPanelChange, onOpenSettings, onManageCommunities
    * 닫는 쪽**이라야 메뉴 항목의 이름과 패널의 존재가 갈리지 않는다(`StatusPicker` 주석).
    */
   const [statusOpen, setStatusOpen] = useState(false);
+  // 메뉴 「상태 바꾸기」 오른쪽의 지금 값 — 적어 둔 문구가 먼저, 기본 상태(대화 가능)는 정한 것이 아니다.
+  const statusValue = me?.statusText
+    || (me && me.status !== 'available' ? t(LABEL_KEY[me.status]) : t('rail.me.statusUnset'));
 
   /**
    * 숫자 단축키(문서: "숫자 단축키가 레일 순서를 그대로 따른다"). `⌘1`~`⌘4` 다 —
    * `⌘1` 은 문서가 커뮤니티 스위처 그림에서 이미 쓴 표기이고, 이 앱의 다른 전역
    * 단축키(`⌘K`·`⌘[`·`⌘]`·`⌘\`·`⌘,`)와 같은 modifier 를 쓴다.
    *
-   * `Workspace`·`Sidebar` 의 전역 핸들러와 같은 규칙을 따른다: 입력 요소에 포커스가
-   * 있으면 가로채지 않는다. 숫자는 사람이 실제로 타이핑하는 글자다.
+   * `Workspace` 의 전역 핸들러와 같은 규칙을 따른다: **입력 중에도 먹는다**(`lib/appChord`). ⌘ 를 누른
+   * 숫자는 타이핑하는 글자가 아니고, 포커스는 대개 작성창에 있어서 거기서 안 들으면 키가 없는 것과 같다.
    */
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
@@ -186,8 +180,7 @@ export function Rail({ panel, onPanelChange, onOpenSettings, onManageCommunities
       const index = Number(e.key) - 1;
       const cell = RAIL_CELLS[index];
       if (!Number.isInteger(index) || !cell) return;
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      if (appChordYields(e)) return;
       e.preventDefault();
       onPanelChange(cell.panel);
     };
@@ -203,13 +196,12 @@ export function Rail({ panel, onPanelChange, onOpenSettings, onManageCommunities
    *
    * 위 숫자 단축키와 한 효과로 합치지 않는다: 두 단축키가 사는 이유가 다르고(하나는
    * 메뉴가 가르치는 약속, 하나는 레일 순서), 합치면 한쪽을 고칠 때 다른 쪽 조건을 읽어야
-   * 한다. 입력 요소 예외는 쉼표에서 특히 중요하다 — 사람이 실제로 타이핑하는 글자다.
+   * 한다. 입력 중에도 먹는 규칙은 숫자 단축키와 같다(`lib/appChord`).
    */
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
       if (!(e.metaKey || e.ctrlKey) || e.key !== ',') return;
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      if (appChordYields(e)) return;
       e.preventDefault();
       onOpenSettings();
     };
@@ -295,7 +287,7 @@ export function Rail({ panel, onPanelChange, onOpenSettings, onManageCommunities
         */}
         <div className="relative w-full px-1 pb-1">
           <Menu
-            className="left-0"
+            className="left-0 w-[272px]"
             header={<MeMenuHeader />}
             renderTrigger={(props) => (
               <button
@@ -320,9 +312,9 @@ export function Rail({ panel, onPanelChange, onOpenSettings, onManageCommunities
             )}
             items={[
               { label: t('rail.me.profile'), onSelect: () => onOpenSettings('profile') },
-              { label: t('rail.me.status'), onSelect: () => setStatusOpen(true) },
+              { label: t('rail.me.status'), value: statusValue, onSelect: () => setStatusOpen(true) },
               { label: t('rail.me.settings'), shortcut: '⌘,', onSelect: () => onOpenSettings() },
-              { label: t('rail.me.signOut'), onSelect: () => { getController().logout(); onLogout(); } },
+              { label: t('rail.me.signOut'), separatorBefore: true, onSelect: () => { getController().logout(); onLogout(); } },
             ]}
           />
           {/* 상태 고르기는 메뉴 항목이 **여는 것**이다. 레일 안에 두면 62px 에 눌려 입력칸이
@@ -397,7 +389,7 @@ function RailButton({ cell, active, badge, countInName, onClick, t }: {
   const name = badge > 0
     ? t('rail.cell.withCount', {
       name: ariaName,
-      count: t('rail.cell.blocking', { count: badge }),
+      count: t('rail.cell.unreadMentions', { count: badge }),
     })
     : countInName
       ? t('rail.cell.withCount', { name: ariaName, count: countInName })

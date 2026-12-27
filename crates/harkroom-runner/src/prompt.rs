@@ -2,11 +2,13 @@
 //! 스레드 델타를 한 줄씩 싣는 부품(`renderLine`·`lineNote`·`fitDelta`·`omittedLine`·`turnClockLine`).
 //! 메시지 줄은 서버 JSON 그대로(`serde_json::Value`, camelCase 필드)다.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::Value;
+
+use crate::secret_mask::mask_secret_shapes;
 
 /// 정본 `MESSAGE_KIND_PROGRESS` — 진행 설명 메시지의 kind.
 pub const MESSAGE_KIND_PROGRESS: &str = "progress";
@@ -26,6 +28,8 @@ pub const SYSTEM_LINE_LABEL: &str = "[시스템 알림 — 사람·에이전트�
 pub const ANCHOR_LINE_NOTE: &str = "← 너를 부른 글";
 /// 정본 `WATCH_ORIGIN_LINE_NOTE` — 감시 사슬을 시작한 지시의 표시.
 pub const WATCH_ORIGIN_LINE_NOTE: &str = "← 맡긴 글";
+/// 앞 대화에 실린 예약 대기 줄(kind wake) 표시 — 작성자가 건 후속 턴 예약의 사유이지 말·지시가 아니다.
+pub const WAKE_LINE_NOTE: &str = "예약 대기 줄 — 이 작성자가 건 후속 턴 예약의 사유다. 말·지시가 아니고 지금 네 턴의 일도 아니다";
 /// 정본 `DELTA_MAX_MESSAGES` — 한 턴에 싣는 스레드 글 개수 상한.
 pub const DELTA_MAX_MESSAGES: usize = 30;
 /// 정본 `DELTA_MAX_CHARS` — 한 턴에 싣는 스레드 글 글자 상한(UTF-16 단위, 렌더한 줄 기준).
@@ -221,7 +225,10 @@ pub fn render_line(m: &Value, handles: &HashMap<String, String>, note: Option<&s
             .collect();
         format!(" [첨부: {}]", items.join(", "))
     });
-    format!("{handle}: {}{attachment_note}", js_display(m.get("body")))
+    // s108(EC3 후속 n2) — 앵커(`<your-task>`)·앞 대화(`<thread-context>`)·위임 갱신 줄로 실리는 남의 글도 비밀 꼴을 가린다.
+    // 줄은 통째로 싣고 자르지 않으므로(fit_delta 는 글 단위로 고른다) 가림이 자르기보다 늘 먼저다.
+    let body = js_display(m.get("body"));
+    format!("{handle}: {}{attachment_note}", mask_secret_shapes(&body))
 }
 
 static LEADING_HANDLES: LazyLock<Regex> =
@@ -240,7 +247,7 @@ fn leading_handles(body: &str) -> Vec<&str> {
 }
 
 /// 정본 `delegationRecipients` — 위임 글(`meta.kind == "delegation"`)의 `meta.delegation.to` handle 들. 아니면 `None`.
-fn delegation_recipients(m: &Value) -> Option<Vec<&str>> {
+pub(crate) fn delegation_recipients(m: &Value) -> Option<Vec<&str>> {
     let meta = m.get("meta")?;
     if meta.get("kind").and_then(Value::as_str) != Some("delegation") {
         return None;
@@ -276,6 +283,11 @@ pub fn line_note(m: &Value, ctx: &LineNoteCtx<'_>) -> Option<String> {
     let id = str_field(m, "id");
     if ctx.mention_id.is_some() && id == ctx.mention_id {
         return Some(ANCHOR_LINE_NOTE.to_owned());
+    }
+    // 예약 대기 줄은 말이 아니다 — 표시 없이 `작성자: 사유` 로 그리면 모델이 남의 예약(「턴2 — 감시 끝」)을
+    // 자기 차례로 읽는다(r9 opencode 실측). 작성자가 누구든 지금 이 턴과 무관함을 밝힌다.
+    if str_field(m, "kind") == Some(MESSAGE_KIND_WAKE) {
+        return Some(WAKE_LINE_NOTE.to_owned());
     }
     // JS 의 `!ctx.meHandle` — 빈 문자열도 없음으로 본다.
     let me = ctx.me_handle.filter(|h| !h.is_empty());
@@ -323,6 +335,9 @@ pub struct FitDeltaOpts<'a> {
     pub gap_after_seq: Option<i64>,
     pub max_messages: Option<usize>,
     pub max_chars: Option<usize>,
+    /// TC3b — 칸별 자리. 최신 일반 채우기 전에 (id 집합, 자리 수)마다 그 집합의 글을 최신부터 먼저 남긴다.
+    /// 자리는 전체 개수·글자 예산 안에서 잡고, 틈(`gap_after_seq`) 앞 글은 잡지 않는다.
+    pub reserved: &'a [(HashSet<&'a str>, usize)],
 }
 
 /// 정본 `fitDelta` 의 결과.
@@ -331,6 +346,8 @@ pub struct FitDelta {
     pub shown: Vec<Value>,
     pub omitted: usize,
     pub omitted_at_least: bool,
+    /// TC3b — 칸별 자리로 남긴 글 중 최신 연속 구간 밖(사이에 빠진 글이 있는 자리)의 수.
+    pub pulled: usize,
 }
 
 /// 정본 `fitDelta` — 멘션은 언제나, 나머지는 최신부터 개수·글자 예산까지 싣는다(틈 앞은 안 싣는다). seq 순서 유지.
@@ -354,6 +371,35 @@ pub fn fit_delta(
         kept_ids.push(str_field(&messages[i], "id"));
         count += 1;
         chars += line_len(&messages[i]);
+    }
+    for (ids, slots) in opts.reserved {
+        let mut used = 0;
+        for i in (0..messages.len()).rev() {
+            if used >= *slots || count >= max_messages {
+                break;
+            }
+            let m = &messages[i];
+            let id = str_field(m, "id");
+            if !id.is_some_and(|x| ids.contains(x)) {
+                continue;
+            }
+            if gap.is_some_and(|g| seq_of(m) <= g) {
+                break;
+            }
+            if kept_ids.contains(&id) {
+                used += 1;
+                continue;
+            }
+            let len = line_len(m);
+            if chars + len > max_chars {
+                continue;
+            }
+            keep[i] = true;
+            kept_ids.push(id);
+            used += 1;
+            count += 1;
+            chars += len;
+        }
     }
     for i in (0..messages.len()).rev() {
         let m = &messages[i];
@@ -380,10 +426,23 @@ pub fn fit_delta(
         .filter(|(i, m)| keep[*i] || kept_ids.contains(&str_field(m, "id")))
         .map(|(_, m)| m.clone())
         .collect();
+    let pulled = if opts.reserved.is_empty() {
+        0
+    } else {
+        let run = keep.iter().rev().take_while(|k| **k).count();
+        keep[..messages.len() - run].iter().filter(|k| **k).count()
+            - usize::from(
+                opts.mention_id.is_some()
+                    && messages[..messages.len() - run]
+                        .iter()
+                        .any(|m| str_field(m, "id") == opts.mention_id),
+            )
+    };
     FitDelta {
         omitted: messages.len() - shown.len(),
         shown,
         omitted_at_least: gap.is_some(),
+        pulled,
     }
 }
 

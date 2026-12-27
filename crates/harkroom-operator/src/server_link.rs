@@ -422,8 +422,11 @@ mod tests {
             update_channel: None,
             wake_frames: None,
             work_claim: None,
+            work_nudge: None,
             pool_agents: None,
             account_pools: None,
+            account_pool_sizes: None,
+            pool_harnesses: None,
         }
     }
 

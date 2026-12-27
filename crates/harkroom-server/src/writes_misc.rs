@@ -45,7 +45,7 @@ macro_rules! db {
 const TTL_DEFAULT: i64 = 90;
 const TTL_MIN: f64 = 15.0;
 const TTL_MAX: f64 = 600.0;
-const CLAIM_BAD: &str = "channelId, threadRootId (uuid) and holder are required";
+const CLAIM_BAD: &str = "channelId, threadRootId (uuid) and holder are required; workId and causeMessageId, when given, must be uuids";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ClaimKey {
@@ -53,9 +53,24 @@ pub struct ClaimKey {
     pub root: String,
     pub holder: String,
     pub ttl: i64,
+    /// P2a 작업 칸 — 본문의 `workId`(uuid). 없거나 `null` 이면 `""`(옛 러너 = 스레드 하나에 임대 하나).
+    pub work: String,
+    /// P2a D2 — 본문의 `causeMessageId`(uuid, 그 턴을 띄운 글). 작업을 밝히지 않은 잡기에서 서버가 이것으로 작업을 정한다.
+    /// 없거나 `null` 이면 `""`.
+    pub cause: String,
 }
 
-/// zod `{ channelId: uuid, threadRootId: uuid, holder: string 1..100, ttlSec?: int 15..600 }`(`req.body ?? {}`).
+/// 선택 uuid 칸 — 없거나 `null` 이면 `""`, uuid 면 소문자, 그 밖이면 거절(`None`).
+fn opt_uuid(v: Option<&Value>) -> Option<String> {
+    match v {
+        None | Some(Value::Null) => Some(String::new()),
+        Some(Value::String(w)) if is_zod_uuid(w) => Some(w.to_ascii_lowercase()),
+        Some(_) => None,
+    }
+}
+
+/// zod `{ channelId: uuid, threadRootId: uuid, holder: string 1..100, ttlSec?: int 15..600, workId?: uuid | null,
+/// causeMessageId?: uuid | null }`(`req.body ?? {}`).
 pub fn parse_claim(body: &Body, with_ttl: bool) -> Option<ClaimKey> {
     let empty = Map::new();
     let o = match body {
@@ -78,11 +93,15 @@ pub fn parse_claim(body: &Body, with_ttl: bool) -> Option<ClaimKey> {
         }
         _ => TTL_DEFAULT,
     };
+    let work = opt_uuid(o.get("workId"))?;
+    let cause = opt_uuid(o.get("causeMessageId"))?;
     Some(ClaimKey {
         channel: channel.into(),
         root: root.into(),
         holder: holder.into(),
         ttl,
+        work,
+        cause,
     })
 }
 
@@ -106,17 +125,26 @@ async fn agent_claim_gate(
 /// (`thread_home::gate`, 스위치가 켜졌을 때만). `cache-control: no-store`.
 pub async fn claim(State(st): State<AppState>, req: Request) -> Response {
     let (body, me, operator) = tri!(agent_claim_gate(req).await);
-    let Some(k) = parse_claim(&body, true) else {
+    let Some(mut k) = parse_claim(&body, true) else {
         return json_err(StatusCode::BAD_REQUEST, "bad_request", CLAIM_BAD);
     };
     let pool = tri!(write_pool(&st));
     db!(sqlx::query("delete from agent_thread_claim where agent_id = $1::uuid and expires_at < now() - interval '1 hour'").bind(&me.id).execute(pool).await);
+    // P2a D2 — 작업을 밝히지 않고 원인 글을 준 잡기는 서버가 작업을 정한다(러너는 멘션 때 작업을 모른다). 못 정하면 작업 없는
+    // 잡기(스레드 전체)로 간다. 정한 작업은 응답 `workId` 로 돌려주고, 러너는 하트비트·놓기에 그 값을 싣는다.
+    if k.work.is_empty() && !k.cause.is_empty() {
+        let found =
+            db!(turn_cap::work_for_cause(pool, &me.id, &k.channel, &k.root, &k.cause).await);
+        k.work = found.unwrap_or_default();
+    }
     let want = turn_cap::Want {
         agent: &me.id,
         channel: &k.channel,
         root: &k.root,
         holder: &k.holder,
         ttl_secs: k.ttl as i32,
+        work: &k.work,
+        operator: operator.as_deref(),
     };
     let conflict = |body: Value| {
         let mut r = json_ok(body.to_string());
@@ -124,9 +152,15 @@ pub async fn claim(State(st): State<AppState>, req: Request) -> Response {
         r
     };
     // 최소 판 거절 — 잡기 전에 본다(이미 쥔 임대의 하트비트는 통과). 옛 러너는 409 를 「지금은 못 잡는다」로 읽고 다시 묻는다.
-    if let Some(refused) =
-        crate::core::thread_home::gate(&me.id, &k.channel, &k.root, &k.holder, operator.as_deref())
-            .await
+    if let Some(refused) = crate::core::thread_home::gate(
+        &me.id,
+        &k.channel,
+        &k.root,
+        &k.holder,
+        &k.work,
+        operator.as_deref(),
+    )
+    .await
     {
         let mut r = conflict(json!({
             "error": { "code": "operator_outdated", "message": "this operator is below the minimum version this server accepts; update it" },
@@ -138,17 +172,22 @@ pub async fn claim(State(st): State<AppState>, req: Request) -> Response {
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         return r;
     }
-    let mut r = match db!(turn_cap::claim(pool, want, turn_cap::cap_from_env()).await) {
+    let mut r = match db!(turn_cap::claim(pool, want, turn_cap::cap_for(want.agent)).await) {
         turn_cap::Outcome::Held(at) => {
             // 그림자: 스레드 집 규칙·최소 판을 요청 밖에서 잰다(응답은 그대로).
             crate::core::thread_home::note(&me.id, &k.channel, &k.root, operator.as_deref());
             // 그림자: 경로가 겹쳐 순서를 기다렸을 것인지 요청 밖에서 잰다(응답은 그대로).
             crate::core::path_wait::note(&me.id, &k.channel, &k.root);
-            json_ok(json!({ "claimed": true, "expiresAt": at }).to_string())
+            let work = (!k.work.is_empty()).then_some(k.work.as_str());
+            json_ok(json!({ "claimed": true, "expiresAt": at, "workId": work }).to_string())
         }
         turn_cap::Outcome::Taken(held) => conflict(json!({
-            "error": { "code": "thread_claimed", "message": "another runner of this agent holds this thread" },
+            "error": { "code": "thread_claimed", "message": "another runner of this agent holds this thread (or this work in it)" },
             "expiresAt": held,
+        })),
+        // 밝힌 작업이 그 에이전트·스레드의 열린 작업이 아니다(security ①). 러너는 409 를 「지금은 못 잡는다」로 읽는다.
+        turn_cap::Outcome::BadWork => conflict(json!({
+            "error": { "code": "bad_work", "message": "workId is not an open work item of this agent in this thread" },
         })),
         // 에이전트별 동시 턴 상한 — 러너는 409 를 「지금은 못 잡는다」로 읽고 다음 폴에 다시 묻는다(인박스가 대기열).
         turn_cap::Outcome::Capped { live, cap } => {
@@ -167,16 +206,18 @@ pub async fn claim(State(st): State<AppState>, req: Request) -> Response {
 
 /// `POST /agent/thread-claims/release` — 멱등(이미 없거나 남의 것이어도 204, 남의 임대는 지우지 않는다).
 pub async fn release(State(st): State<AppState>, req: Request) -> Response {
-    let (body, me, _) = tri!(agent_claim_gate(req).await);
+    let (body, me, operator) = tri!(agent_claim_gate(req).await);
     let Some(k) = parse_claim(&body, false) else {
         return json_err(StatusCode::BAD_REQUEST, "bad_request", CLAIM_BAD);
     };
     let pool = tri!(write_pool(&st));
-    db!(sqlx::query("delete from agent_thread_claim where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid and holder = $4")
+    db!(sqlx::query(turn_cap::RELEASE_SQL)
         .bind(&me.id)
         .bind(&k.channel)
         .bind(&k.root)
         .bind(&k.holder)
+        .bind(&k.work)
+        .bind(operator.as_deref())
         .execute(pool)
         .await);
     StatusCode::NO_CONTENT.into_response()
@@ -352,6 +393,30 @@ mod tests {
             Body::Json(json!({ "channelId": U, "threadRootId": U, "holder": "h", "ttlSec": 30 }));
         assert_eq!(parse_claim(&ok, true).unwrap().ttl, 30);
         assert_eq!(parse_claim(&ok, false).unwrap().ttl, TTL_DEFAULT);
+        // 옛 러너(workId 없음·null)는 빈 작업 칸 — 예전 열쇠 그대로.
+        assert_eq!(parse_claim(&ok, true).unwrap().work, "");
+        let null_work =
+            Body::Json(json!({ "channelId": U, "threadRootId": U, "holder": "h", "workId": null }));
+        assert_eq!(parse_claim(&null_work, true).unwrap().work, "");
+        let w = "abcdef01-0000-4000-8000-00000000000a";
+        let with_work = Body::Json(
+            json!({ "channelId": U, "threadRootId": U, "holder": "h", "workId": w.to_ascii_uppercase() }),
+        );
+        assert_eq!(parse_claim(&with_work, false).unwrap().work, w, "소문자로");
+        for bad in [json!(""), json!("w1"), json!(7)] {
+            for key in ["workId", "causeMessageId"] {
+                let mut o = json!({ "channelId": U, "threadRootId": U, "holder": "h" });
+                o[key] = bad.clone();
+                assert!(parse_claim(&Body::Json(o), true).is_none(), "{key} {bad}");
+            }
+        }
+        // 원인 글(옛 러너는 안 보낸다) — 없거나 null 이면 "", uuid 면 소문자.
+        assert_eq!(parse_claim(&ok, true).unwrap().cause, "");
+        let with_cause = Body::Json(
+            json!({ "channelId": U, "threadRootId": U, "holder": "h", "causeMessageId": w.to_ascii_uppercase() }),
+        );
+        let k = parse_claim(&with_cause, true).unwrap();
+        assert_eq!((k.cause.as_str(), k.work.as_str()), (w, ""));
         assert!(
             parse_claim(&Body::None, true).is_none(),
             "본문 없음은 빈 객체로 읽혀 400"

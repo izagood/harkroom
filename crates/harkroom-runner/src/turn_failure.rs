@@ -19,16 +19,19 @@
 use std::fmt;
 
 use crate::adapter::AgentHarness;
+use crate::harness_records::HarnessTurnError;
 use crate::mention_turn_parts::{StallScreen, StallSignal, stall_screen_of};
 use crate::thread_model::{TurnModel, uses_thread_model};
 use crate::turn_end::{EndState, MASKED_API_ERROR};
-use crate::turn_notice::{TurnFailure, quoted_line, stall_screen_line};
+use crate::turn_notice::{TurnFailure, early_exit_lines, quoted_line, stall_screen_line};
 
 /// 하네스가 끝난 모양(정본 `result`). `tail` 은 턴 열쇠를 이미 지운 꼬리(정본 3067행 `scrubText`).
 pub struct ExitFacts<'a> {
     pub exit_code: i32,
     pub timed_out: bool,
     pub tail: &'a str,
+    /// 프롬프트를 넣었다([`crate::pty_turn::TurnResult::injected`]). 넣기 전에 끝난 턴만 꼬리 끝 몇 줄을 실패 글에 싣는다.
+    pub injected: bool,
 }
 
 /// 실패 갈래가 보는 턴 사실(정본 `end` 중 이 갈래 몫과 `deps` 의 한도).
@@ -111,10 +114,16 @@ pub fn pick_failure(f: &FailFacts<'_>, pat: &str, secrets: &[String]) -> TurnFai
             ms: f.turn_timeout_ms,
         };
     }
+    // B2 — 프롬프트를 넣기 **전에** 스스로 끝난 하네스(시작 거부)만 출력 끝 몇 줄을 싣는다. 그 꼬리에는 주입한 사람 글의
+    // 에코가 있을 수 없다(설계 §3-4 의 걱정이 없다). 넣은 뒤·시간 초과·정상 종료는 지금처럼 싣지 않는다.
+    let early = (!f.exit.injected && !f.exit.timed_out && f.exit.exit_code != 0)
+        .then(|| early_exit_lines(f.exit.tail, pat, secrets))
+        .flatten();
     TurnFailure::Exited {
         code: f.exit.exit_code,
         timed_out: f.exit.timed_out,
         tail: f.exit.tail.to_owned(),
+        early,
     }
 }
 
@@ -129,6 +138,8 @@ pub struct FailureMarks {
     /// 같은 줄을 **보이는 글용으로 가린 것**(`quoted_line` — 통째 가림·조각 검사·토큰 가림; 가린 뒤 비면
     /// `MASKED_API_ERROR`). 스레드 모델 거절 실패 글은 이것만 싣는다(#2028 security 낮음).
     pub harness_api_error_shown: Option<String>,
+    /// 하네스가 자기 기록에 구조값으로 남긴 턴 오류(C1a, codex `codex_error_info`) — 한도·로그인 판정 재료.
+    pub harness_turn_error: Option<HarnessTurnError>,
     pub stalled_ms: Option<u64>,
     pub stalled_screen: Option<StallScreen>,
     /// 가린 화면의 오류 줄 한 줄(정본 `harnessStalledScreenLine`) — 보이는 글로만 쓴다.
@@ -149,6 +160,7 @@ impl fmt::Debug for FailureMarks {
                 "harness_api_error_shown_len",
                 &self.harness_api_error_shown.as_ref().map(String::len),
             )
+            .field("harness_turn_error", &self.harness_turn_error)
             .field("stalled_ms", &self.stalled_ms)
             .field("stalled_screen", &self.stalled_screen)
             .field("stalled_screen_line", &self.stalled_screen_line)
@@ -186,6 +198,7 @@ pub fn failure_marks(
             .api_error
             .clone()
             .or_else(|| recorded_after.map(str::to_owned)),
+        harness_turn_error: end.harness_turn_error.clone(),
         thread_model: uses_thread_model(turn_model)
             .then(|| turn_model.cloned())
             .flatten(),

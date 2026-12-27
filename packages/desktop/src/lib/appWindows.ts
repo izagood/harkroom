@@ -77,17 +77,20 @@ export interface AppWindowEntry {
   attachment?: AttachmentRow;
 }
 
-/** 열 때 줄 수 있는 것(재시작 복원). */
+/**
+ * 열 때 줄 수 있는 것(재시작 복원).
+ *
+ * **위치·크기는 여기 없다** — Rust 의 `window-state` 플러그인이 창 라벨(`win-<key>`)로 저장하고 되살린다
+ * (`src-tauri/src/app_windows.rs` `window_state_plugin`). 예전에는 웹 쪽 `screenX/screenY` 를 적었는데 WKWebView 에서
+ * 그 값이 늘 가짜(x=0, y=주 화면 높이)라 되살린 창이 모두 주 화면 왼쪽 아래에 겹쳐 떴다.
+ */
 export interface OpenOptions {
   communityId?: string | null;
-  bounds?: WindowBounds;
   pinned?: boolean;
   paneWidth?: number;
   /** 미리보기 창이 그릴 첨부. 없으면 미리보기 창을 열지 않는다(`blocked`). */
   attachment?: AttachmentRow;
 }
-
-export interface WindowBounds { x: number; y: number; width: number; height: number }
 
 interface AppWindowsState {
   /** 열린 순서대로. 사이드바 ⧉·재시작 복원이 이 목록을 본다. */
@@ -137,9 +140,9 @@ export function openAppWindow(target: AppWindowTarget, opts: OpenOptions = {}): 
   const live = prune();
   if (live.length >= MAX_APP_WINDOWS) return { kind: 'limit' };
   const key = appWindowKey(target);
-  const { width, height } = opts.bounds ?? APP_WINDOW_SIZE[target.kind];
-  const at = opts.bounds ? `,left=${Math.round(opts.bounds.x)},top=${Math.round(opts.bounds.y)}` : '';
-  const win = opener.open(`about:blank#hk-win=${key}`, `hk-${key}`, `width=${Math.round(width)},height=${Math.round(height)}${at}`);
+  // 처음 여는 창의 크기만 준다. 저장된 자리가 있으면 플러그인이 그 위치·크기로 옮긴다(창은 숨긴 채 만들어져 옮겨진 뒤 보인다).
+  const { width, height } = APP_WINDOW_SIZE[target.kind];
+  const win = opener.open(`about:blank#hk-win=${key}`, `hk-${key}`, `width=${width},height=${height}`);
   if (!win) return { kind: 'blocked' };
   const entry: AppWindowEntry = {
     key, target, win, pinned: false, communityId: opts.communityId ?? null,
@@ -156,7 +159,6 @@ export function openAppWindow(target: AppWindowTarget, opts: OpenOptions = {}): 
      */
     setTimeout(persistAppWindows, 500);
   });
-  win.addEventListener('resize', () => persistAppWindows());
   useAppWindows.setState({ entries: [...live, entry] });
   if (opts.pinned) void setAppWindowPinned(key, true);
   persistAppWindows();
@@ -286,12 +288,6 @@ export interface SavedAppWindow {
   communityId: string | null;
   pinned: boolean;
   paneWidth?: number;
-  bounds?: WindowBounds;
-}
-
-function boundsOf(win: Window): WindowBounds | undefined {
-  const { screenX: x, screenY: y, innerWidth: width, innerHeight: height } = win;
-  return width > 0 && height > 0 ? { x, y, width, height } : undefined;
 }
 
 /**
@@ -312,7 +308,7 @@ export function persistAppWindows(): void {
     // 계획판 창도 복원하지 않는다(소유자 결정 — 앱을 켜면 닫혀 있다).
     .filter((e) => !e.gone && e.communityId === scope && e.target.kind !== 'artifact' && e.target.kind !== 'plan')
     .map((e) => ({
-      target: e.target, communityId: e.communityId, pinned: e.pinned, bounds: boundsOf(e.win),
+      target: e.target, communityId: e.communityId, pinned: e.pinned,
       ...(e.paneWidth ? { paneWidth: e.paneWidth } : {}),
     }));
   const saved = [...others, ...mine];
@@ -337,6 +333,10 @@ export function loadSavedAppWindows(): SavedAppWindow[] {
        */
       return !!t && isSafeId(t.channelId)
         && (t.kind === 'channel' || (t.kind === 'thread' && isSafeId((t as { rootId?: unknown }).rootId)));
+    }).map((r) => {
+      // 옛 판이 적은 `bounds`(가짜 screenX/screenY)는 버린다 — 다음 저장 때 목록에서도 사라진다.
+      const { bounds: _legacy, ...rest } = r as SavedAppWindow & { bounds?: unknown };
+      return rest;
     });
   } catch {
     return [];
@@ -351,7 +351,7 @@ export function restoreAppWindows(communityId: string | null): number {
   let opened = 0;
   for (const s of loadSavedAppWindows().filter((w) => w.communityId === communityId).slice(0, MAX_APP_WINDOWS)) {
     const paneWidth = typeof s.paneWidth === 'number' && Number.isFinite(s.paneWidth) ? s.paneWidth : undefined;
-    const r = openAppWindow(s.target, { communityId, bounds: s.bounds, pinned: s.pinned, paneWidth });
+    const r = openAppWindow(s.target, { communityId, pinned: s.pinned, paneWidth });
     if (r.kind === 'opened') opened++;
   }
   return opened;

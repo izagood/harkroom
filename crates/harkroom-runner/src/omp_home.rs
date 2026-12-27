@@ -32,8 +32,9 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io::Read;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Component, Path, PathBuf};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -121,8 +122,10 @@ pub fn platform_key() -> String {
 
 /// 정본 `findOmpBinary` — PATH 에서 `omp` 정규 파일을 찾는다(앞의 것이 이긴다). 실제 경로로 돌려준다.
 pub fn find_omp_binary(path: Option<&str>) -> Option<PathBuf> {
-    for dir in path.unwrap_or("").split(':').filter(|s| !s.is_empty()) {
-        let candidate = Path::new(dir).join("omp");
+    // PATH 구분자는 OS 마다 다르다(유닉스 `:`, Windows `;`) — `split_paths` 가 가른다.
+    let name = if cfg!(windows) { "omp.exe" } else { "omp" };
+    for dir in std::env::split_paths(path.unwrap_or("")).filter(|d| !d.as_os_str().is_empty()) {
+        let candidate = dir.join(name);
         if fs::metadata(&candidate).is_ok_and(|m| m.is_file()) {
             return fs::canonicalize(&candidate).ok();
         }
@@ -140,6 +143,26 @@ pub fn omp_unverified_binary_notice() -> String {
 
 /// (장치·inode·크기·mtime 초·ns·ctime 초·ns).
 type FileKey = (u64, u64, u64, i64, i64, i64, i64);
+
+/// 해시 캐시 열쇠. 유닉스는 (장치·inode·크기·mtime·ctime). Windows std 는 안정판에서 파일 id·ctime 을 주지 않는다 —
+/// 크기·mtime 만으로는 같은 크기·같은 시각으로 바꿔치기한 바이너리를 놓치므로 캐시하지 않고 매번 해시한다(닫힌 쪽).
+#[cfg(unix)]
+fn file_key(m: &fs::Metadata) -> Option<FileKey> {
+    Some((
+        m.dev(),
+        m.ino(),
+        m.size(),
+        m.mtime(),
+        m.mtime_nsec(),
+        m.ctime(),
+        m.ctime_nsec(),
+    ))
+}
+
+#[cfg(not(unix))]
+fn file_key(_m: &fs::Metadata) -> Option<FileKey> {
+    None
+}
 
 static HASH_CACHE: LazyLock<Mutex<HashMap<FileKey, String>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -168,16 +191,8 @@ pub fn omp_binary_ok(binary: &Path, platform: &str) -> bool {
     if !m.is_file() {
         return false;
     }
-    let key = (
-        m.dev(),
-        m.ino(),
-        m.size(),
-        m.mtime(),
-        m.mtime_nsec(),
-        m.ctime(),
-        m.ctime_nsec(),
-    );
-    if let Some(got) = HASH_CACHE.lock().ok().and_then(|c| c.get(&key).cloned()) {
+    let key = file_key(&m);
+    if let Some(got) = key.and_then(|k| HASH_CACHE.lock().ok().and_then(|c| c.get(&k).cloned())) {
         return want.contains(&got.as_str());
     }
     let mut h = Sha256::new();
@@ -191,8 +206,8 @@ pub fn omp_binary_ok(binary: &Path, platform: &str) -> bool {
         }
     }
     let got = hex(&h.finalize());
-    if let Ok(mut c) = HASH_CACHE.lock() {
-        c.insert(key, got.clone());
+    if let (Some(k), Ok(mut c)) = (key, HASH_CACHE.lock()) {
+        c.insert(k, got.clone());
     }
     want.contains(&got.as_str())
 }
@@ -447,10 +462,11 @@ fn now_ms() -> u128 {
         .unwrap_or(0)
 }
 
-fn random_hex8() -> String {
+/// OS 난수 4바이트(hex 8자). 못 읽으면 `Err` — 예전처럼 0 으로 채운 고정 이름으로 넘어가지 않는다.
+fn random_hex8() -> std::io::Result<String> {
     let mut b = [0u8; 4];
-    let _ = fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b));
-    hex(&b)
+    harkroom_os::rand::fill(&mut b)?;
+    Ok(hex(&b))
 }
 
 fn list_names(dir: &Path) -> Vec<String> {
@@ -479,7 +495,8 @@ pub fn sweep_omp_thread_cwd(
         return Ok(Vec::new());
     }
     let stamp = iso_utc(now_ms_override.unwrap_or_else(now_ms)).replace([':', '.'], "-");
-    let dest = thread.leftovers.join(format!("{stamp}-{}", random_hex8()));
+    let suffix = random_hex8().map_err(io_err("leftovers 이름 난수", &thread.leftovers))?;
+    let dest = thread.leftovers.join(format!("{stamp}-{suffix}"));
     ensure_private_dir(&dest)?;
     ensure_private_dir(&thread.leftovers)?;
     if let Some(p) = thread.leftovers.parent() {
@@ -502,14 +519,17 @@ fn resolve_abs(p: &Path) -> PathBuf {
     } else {
         std::env::current_dir().unwrap_or_default().join(p)
     };
-    let mut out = PathBuf::from("/");
+    // 드라이브(Prefix)·루트를 지킨다 — Windows 에서 `C:\` 를 버리면 다른 자리를 본다. 유닉스는 예전과 같다.
+    let mut out = PathBuf::new();
     for c in joined.components() {
         match c {
-            Component::ParentDir => {
-                out.pop();
+            std::path::Component::ParentDir => {
+                if out.parent().is_some() {
+                    out.pop();
+                }
             }
-            Component::Normal(s) => out.push(s),
-            _ => {}
+            std::path::Component::CurDir => {}
+            other => out.push(other.as_os_str()),
         }
     }
     out
@@ -592,12 +612,7 @@ pub fn write_omp_session_header(
     });
     let res = (|| {
         use std::io::Write;
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&path)?;
+        let mut f = harkroom_os::privfs::create_new_private_nofollow(&path)?;
         f.write_all(format!("{header}\n").as_bytes())
     })();
     res.map_err(io_err("세션 헤더 쓰기", &path))?;

@@ -1,8 +1,6 @@
-//! 백그라운드 회차의 기억 쓰기(`core::mcp::bg_write`) — 상한 예약·되돌려주기·변경 기록을 실제 Postgres 로 본다.
+//! 백그라운드 회차의 기억 쓰기(`core::mcp::bg_write`) — 건수 세기·되돌려주기·변경 기록을 실제 Postgres 로 본다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
-use harkroom_server::core::mcp::bg_write::{
-    BG_WRITE_PRIVILEGES, BG_WRITE_SEQUENCES, MAX_WRITES, answer,
-};
+use harkroom_server::core::mcp::bg_write::{BG_WRITE_PRIVILEGES, BG_WRITE_SEQUENCES, answer};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -113,21 +111,26 @@ async fn bg_writes_are_counted_and_recorded() {
     let n: i64 = sqlx::query_scalar("select count(*) from agent_memory_revision where account_id = $1::uuid and run_id = $2::uuid")
         .bind(&me).bind(&job).fetch_one(&p).await.unwrap();
     assert_eq!(n, 1);
-    // 상한.
-    sqlx::query("update bg_job set writes = $2 where id = $1::uuid")
+    // 건수 상한은 없다 — 많이 쓴 회차도 계속 쓴다.
+    sqlx::query("update bg_job set writes = 1000 where id = $1::uuid")
         .bind(&job)
-        .bind(MAX_WRITES)
         .execute(&p)
         .await
         .unwrap();
     let r = call(&p, &w, &me, &job, "memory.set", set("mem/q/delta")).await;
-    assert_eq!(r["error"]["code"], "bg_write_limit");
+    assert_eq!(r["ok"], true, "{r}");
+    let n: i32 = sqlx::query_scalar("select writes from bg_job where id = $1::uuid")
+        .bind(&job)
+        .fetch_one(&p)
+        .await
+        .unwrap();
+    assert_eq!(n, 1001);
     // 닫힌 회차·남의 회차는 예약하지 못한다.
     sqlx::query("update bg_job set writes = 0, status = 'done' where id = $1::uuid")
         .bind(&job)
         .execute(&p)
         .await
         .unwrap();
-    let r = call(&p, &w, &me, &job, "memory.set", set("mem/q/delta")).await;
-    assert_eq!(r["error"]["code"], "bg_write_limit");
+    let r = call(&p, &w, &me, &job, "memory.set", set("mem/q/epsilon")).await;
+    assert_eq!(r["error"]["code"], "bg_job_not_running");
 }

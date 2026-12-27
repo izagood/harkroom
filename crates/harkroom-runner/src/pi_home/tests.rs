@@ -1,6 +1,8 @@
 //! 정본 `packages/agent/test/piHome.test.ts` 의 경우를 옮긴 것 + Rust 쪽에서 좁힌 자리.
 use super::*;
 use crate::adapter::{AgentHarness, adapter};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 struct Tmp(PathBuf);
 impl Drop for Tmp {
@@ -151,10 +153,12 @@ fn fixture(t: &Tmp) -> (PathBuf, PathBuf) {
     (t.0.join("runner-pi"), source)
 }
 
+#[cfg(unix)]
 fn mode(p: &Path) -> u32 {
     fs::metadata(p).unwrap().permissions().mode() & 0o777
 }
 
+#[cfg(unix)]
 #[test]
 fn links_login_inherits_only_provider_model_and_writes_our_mcp() {
     let t = tmpdir();
@@ -188,9 +192,10 @@ fn idempotent() {
     let (home, source) = fixture(&t);
     ensure_pi_home(&home, &bridge(), &source, false).unwrap();
     ensure_pi_home(&home, &bridge(), &source, false).unwrap();
+    // Windows 에서는 시험 뿌리가 `\\?\` 꼴로 정규화돼 있어 링크 글자와 다르다 — 가리키는 실체로 견준다.
     assert_eq!(
-        fs::read_link(home.join("auth.json")).unwrap(),
-        source.join("auth.json")
+        fs::canonicalize(fs::read_link(home.join("auth.json")).unwrap()).unwrap(),
+        fs::canonicalize(source.join("auth.json")).unwrap()
     );
 }
 
@@ -261,6 +266,7 @@ fn lane_inherits_nothing_and_only_unlinks() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn settings_slot_symlink_is_replaced_not_followed() {
     let t = tmpdir();
@@ -292,6 +298,7 @@ fn lane_login_present_rules() {
     assert!(pi_lane_login_present(&home));
 }
 
+#[cfg(unix)]
 #[test]
 fn list_tools_runs_with_given_env_only_and_parses() {
     let t = tmpdir();
@@ -316,6 +323,8 @@ fn list_tools_runs_with_given_env_only_and_parses() {
     assert_eq!(list_pi_mcp_tools(&script, &[], &env, &t.0), None);
 }
 
+// 유닉스 셸·PTY 를 띄우는 시험 — Windows 동작은 W7 실물 시험에서 본다.
+#[cfg(unix)]
 #[test]
 fn mcp_list_does_not_wait_for_grandchild_holding_stdout() {
     // 자식은 곧 끝나지만 손자(sleep)가 stdout 을 쥐고 남는다 — 그룹째 걷어서 금방 돌아와야 한다.
@@ -331,29 +340,6 @@ fn mcp_list_does_not_wait_for_grandchild_holding_stdout() {
     .unwrap();
     assert_eq!(out.trim(), "{}");
     assert!(started.elapsed() < Duration::from_secs(5));
-}
-
-#[test]
-fn exited_unreaped_surfaces_non_eintr_errors() {
-    // 내 자식이 아닌 번호(1번)는 ECHILD — 오류로 돌려주어 run_capped 가 걷기→회수 길로 가게 한다.
-    let e = exited_unreaped(1).unwrap_err();
-    assert_eq!(e.raw_os_error(), Some(libc::ECHILD));
-}
-
-#[test]
-fn exited_unreaped_sees_exit_without_reaping() {
-    let mut child = std::process::Command::new("/bin/sh")
-        .args(["-c", "exit 3"])
-        .spawn()
-        .unwrap();
-    let pid = child.id() as libc::pid_t;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !exited_unreaped(pid).unwrap() {
-        assert!(Instant::now() < deadline, "끝남을 못 봤다");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    // 회수하지 않았으므로 wait 가 종료 코드를 받는다.
-    assert_eq!(child.wait().unwrap().code(), Some(3));
 }
 
 /// security p2-2b ① — `mcp list` env 는 #2151 조건 2 꼴: 허용 목록 + 소켓·runnerId + **그 턴의 다리 열쇠** + 이 턴의 pi 홈.
@@ -404,7 +390,14 @@ fn mcp_list_env_is_allowlist_plus_socket_runner_bridge_and_pi_home() {
         env["PI_CODING_AGENT_DIR"], "/lane/threads/t",
         "사람 ~/.pi 가 아니라 턴 홈"
     );
-    assert_eq!(env["PATH"], "/usr/bin:/h/.pi/agent/bin");
+    assert_eq!(
+        env["PATH"],
+        format!(
+            "/usr/bin{}{}",
+            crate::turn_env::PATH_LIST_SEP,
+            Path::new("/h").join(".pi/agent/bin").display()
+        )
+    );
     let vals: Vec<&String> = env.values().collect();
     for bad in ["link-secret", "shell-key", "sk-x", "/k"] {
         assert!(!vals.iter().any(|v| v.as_str() == bad), "{bad}");

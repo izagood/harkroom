@@ -74,6 +74,10 @@ fn failed_or_ok(
         });
     }
     let failure = pick_failure(&facts, f.pat, f.secrets);
+    if let Some(early) = failure.early_output() {
+        // 러너 로그에도 같은 가린 줄을 남긴다(B2) — 실패 글만 보고는 기기에서 무엇이 났는지 대조할 수 없었다.
+        eprintln!("[mentionTurn] 하네스가 프롬프트를 받기 전에 끝났다 — 마지막 출력: {early}");
+    }
     let marks = failure_marks(
         &facts,
         &f.stall,
@@ -102,6 +106,7 @@ pub fn attempt_outcome(
                 exit_code: r.exit_code,
                 timed_out: r.timed_out,
                 tail: &r.tail,
+                injected: r.injected,
             },
             false,
             f,
@@ -114,6 +119,7 @@ pub fn attempt_outcome(
                 exit_code: 143,
                 timed_out: false,
                 tail: "",
+                injected: true,
             },
             true,
             f,

@@ -59,7 +59,7 @@ describe('워크스페이스', () => {
   it('admin 이 아니면 묻지 않고 그 사실을 말한다', () => {
     const c = fake();
     render(<WorkspaceMemoryCleanup isAdmin={false} />);
-    expect(screen.getByText('매일 기억 정리 시각은 워크스페이스 관리자만 바꿉니다.')).toBeTruthy();
+    expect(screen.getByText('매일 기억 정리는 소유자와 관리자만 보고 바꾼다.')).toBeTruthy();
     expect(c.memoryCleanupSchedule).not.toHaveBeenCalled();
   });
   it('스위치는 저장된 시각으로 바로, 잘못된 시간대는 저장 단추를 막는다', async () => {

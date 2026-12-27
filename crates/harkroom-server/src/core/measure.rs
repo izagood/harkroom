@@ -9,10 +9,19 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::OnceLock;
 
+/// 승인을 찾는 데 걸린 µs(`value`) — `detail.branch` 는 `hit`·`miss`. [`super::judge_shadow`].
+pub const KIND_JUDGE_MATCH: &str = "judge.match";
+/// 새 판정을 지금 답과 견준 한 건 — `value` 는 판정에 걸린 µs, `detail.branch` 는 `same`·`stricter`·`looser`·`uncompared`,
+/// `detail.reason` 은 연 승인의 종류나 닫은 까닭 코드. [`super::judge_shadow`].
+pub const KIND_JUDGE_SHADOW: &str = "judge.shadow";
 /// 멘션이 inbox 에 들어온 뒤 턴 임대가 나기까지 기다린 초(`value`). `turn_lease::issue`.
 pub const KIND_QUEUE_WAIT: &str = "queue.wait";
 /// 머지 권한 거절 한 건 — `detail.code`·`detail.branch`. `merge_checks` 의 거절 세 곳.
 pub const KIND_MERGE_DENIED: &str = "merge.denied";
+/// 위임 담당의 턴 끝 update 한 건(V3) — `ref_id` 는 위임 id, `detail.news` 는 `progress`(결과 글이 아닌 진행 소식)·`result`(늦은 보고 등
+/// 결과 글), `detail.woke` 는 그 줄로 위임자를 깨웠는가, `detail.noProgressWake` 는 그때의 스위치. 스위치가 꺼져 있어도 적힌다 —
+/// 켜기 전 값이다. `loops::delegation_deadline::flush_updates`.
+pub const KIND_DELEGATION_UPDATE: &str = "delegation.update";
 /// 위임 의무 하나가 닫힌 결말 — `detail.outcome`·`detail.reason`. 기한 스윕·위임자 닫기.
 pub const KIND_DELEGATION_OUTCOME: &str = "delegation.outcome";
 /// 에이전트 글이 `@핸들` 을 적었지만 깨우지 못한 호출 — `detail.reason`. `mention_calls::resolve`.
@@ -55,6 +64,304 @@ pub const KIND_TURN_JUDGE_LATE: &str = "turn.judge_late";
 pub const KIND_WAKE_CAUSE_MISMATCH: &str = "wake.cause_mismatch";
 /// 같은 대조에서 답이 같았던 묶음 — `value` 는 묶음 크기(`wake_cause::SAME_BATCH`). 불일치 0 을 볼 때의 분모다.
 pub const KIND_WAKE_CAUSE_SAME: &str = "wake.cause_same";
+/// 턴 하나가 돈 하네스(TC0b) — 턴 임대를 낼 때 한 줄. `ref_id`·`detail.turnLeaseId` 는 임대 id, `detail.harness` 는 러너가 임대
+/// 요청에 실은 하네스 이름, `detail.reissue` 는 다시 낸 임대인가. `value` 는 없다. 토큰을 못 읽은 턴(줄이 없는 [`KIND_TURN_TOKENS`])·
+/// 하네스가 돌기 전에 끝난 턴도 임대마다 하네스를 남긴다 — 옛 러너(칸 없음)는 줄을 남기지 않는다. [`turn_harness`].
+pub const KIND_TURN_HARNESS: &str = "turn.harness";
+
+/// 턴 임대의 자격 칸(`secret_turn_lease.credential_id`)이 **비게 되는 길**(X0, 자격 설계 최종판 §2 E1~E5) — 길마다 한 줄.
+/// `ref_id` 는 임대 id(모르면 없음), `detail.cause` 는 [`LeaseGap`] 코드, `detail.sub` 는 그 안의 갈래(코드뿐). 값·이름은 싣지 않는다.
+/// 답은 바꾸지 않는다 — 셈만 한다. E6(기동 답과 임대 값 불일치)은 [`KIND_STARTUP_PICK`] 과 임대를 이어 세어 낸다.
+pub const KIND_LEASE_CREDENTIAL_GAP: &str = "lease.credential_gap";
+/// 기동 답(`GET /agent/exec-combo/credential`)이 고른 줄(X0 · E6 재료). `ref_id` 는 줄 id(로컬·막힘은 없음),
+/// `detail.pick` 는 `local`·`line`·막힘 코드. 같은 (에이전트, 기기, 스레드)의 가까운 임대 `credential_id` 와 견줘 불일치를 센다.
+pub const KIND_STARTUP_PICK: &str = "startup.credential_pick";
+
+/// 다른 기기라서 거절한 턴 임대 요청(V10a) — 앞 임대가 아직 안 끝났고 묻는 오퍼레이터가 앞 임대의 오퍼레이터와 다르다.
+/// `value` 는 앞 임대의 마지막 박동 뒤 지난 초, `detail.stale` 은 그 박동이 다시 주기 문턱을 넘었는가(같은 기기였다면 다시 줬을 것),
+/// `detail.claimMoved` 는 스레드 임대가 넘어왔는가, `detail.total` 은 이 부름의 임대 수. `ref_id` 는 원인 글 id.
+/// 답은 바꾸지 않는다(`lease_used` 그대로). (에이전트, 원인 글)마다 1분에 한 번. `turn_lease::issue`.
+pub const KIND_LEASE_OTHER_DEVICE: &str = "lease.other_device";
+/// 턴 임대를 낼 때 그 에이전트의 살아 있는 임대 수(V10a, 방금 낸 것 포함) — `value` 는 임대 수, `detail.threads`·`detail.devices` 는
+/// 그 임대들이 걸친 스레드·오퍼레이터 수. `ref_id` 는 임대 id. `turn_lease::issue`(커밋 뒤, 요청 밖).
+pub const KIND_TURN_PARALLEL: &str = "turn.parallel";
+/// 단계 문지기가 「이 기기엔 없음·바쁨」(기다림)을 내서 건너뛴 잡기 후보(V10a) — `ref_id` 는 작업 id, `detail.operatorId` 는 묻는 기기.
+/// 후보는 판에 그대로 남는다. (기기, 작업)마다 1분에 한 번. `work_claim::claim_tiered`.
+pub const KIND_WORK_TIER_SKIP: &str = "work.tier_skip";
+
+/// 되풀이되는 사건을 간격에 한 번만 적게 하는 문지기 — `key` 가 `every` 안에 이미 지나갔으면 `false`.
+/// 프로세스 안 기억이다(재기동하면 비고, 서버가 여럿이면 서버마다 따로 센다) — 수치의 상한을 누를 뿐 정확한 셈이 아니다.
+pub fn due(key: String, every: std::time::Duration) -> bool {
+    due_at(key, every, std::time::Instant::now())
+}
+
+/// [`due`] 의 시각을 받는 판(시험용).
+pub fn due_at(key: String, every: std::time::Duration, now: std::time::Instant) -> bool {
+    static SEEN: OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>> =
+        OnceLock::new();
+    let mut seen = SEEN
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if seen.len() >= DUE_MAX_KEYS {
+        seen.retain(|_, at| now.saturating_duration_since(*at) < every);
+        if seen.len() >= DUE_MAX_KEYS {
+            seen.clear();
+        }
+    }
+    match seen.get(&key) {
+        Some(at) if now.saturating_duration_since(*at) < every => false,
+        _ => {
+            seen.insert(key, now);
+            true
+        }
+    }
+}
+
+/// [`due`] 가 기억하는 열쇠 수 상한 — 넘으면 지난 것을 걷고, 그래도 넘으면 비운다(그 간격에 한 줄 더 적힐 뿐이다).
+const DUE_MAX_KEYS: usize = 4096;
+/// 스레드 임대의 하트비트를 줄을 잡은 오퍼레이터가 아닌 쪽이 했다(security n1) — 같은 holder 글자를 다른 오퍼레이터가 댔다. 답은 그대로
+/// 200 이고 줄의 주인도 안 바뀐다([`super::turn_cap`]). holder 는 러너가 기동할 때 짓는 무작위 글자라 0 이어야 정상이다.
+/// `detail.rowOperatorId`·`detail.operatorId` 는 줄의 주인과 묻는 쪽, `ref_id` 는 없다. holder 는 싣지 않는다.
+/// (에이전트, 스레드, 묻는 쪽)마다 1분에 한 번.
+pub const KIND_CLAIM_OTHER_OPERATOR: &str = "claim.other_operator";
+/// 턴 임대의 기기 넘김(V10d, `HARKROOM_LEASE_HANDOVER`) 한 걸음 — `detail.outcome`: `held`(앞 기기의 박동이 살아 있어 기다리라고 답함,
+/// `ref_id` 는 원인 글) · `handed`(다른 기기에게 넘겨 줌, `ref_id` 는 원인 글, `value` 는 앞 기기의 마지막 박동 뒤 지난 초) ·
+/// `told`(밀려난 기기가 늘리기를 물어 「넘어갔다」고 답함, `ref_id` 는 옛 임대). `held`·`told` 는 같은 열쇠마다 1분에 한 번.
+pub const KIND_LEASE_HANDOVER: &str = "lease.handover";
+
+/// 시킨 사람(principal) 잇기 그림자 — 임대 하나에 한 줄. `detail.branch`(`same`·`ask`·`wake`·`loop`·`followup`·`call`) ·
+/// `detail.differs`(새 값이 지금 값과 다른가), `value` 는 다르면 1·같으면 0, `ref_id` 는 임대. 견주는 지금 값은
+/// 스위치와 무관하게 골든 문장의 값이다 — 새 값을 쓰기 시작한 뒤에도 같은 뜻으로 센다.
+pub const KIND_PRINCIPAL_SHADOW: &str = "principal.shadow";
+
+/// 시킨 사람 잇기 그림자 한 줄(순수).
+pub fn principal_shadow_event(
+    agent_id: &str,
+    place: (&str, &str),
+    lease_id: &str,
+    branch: &'static str,
+    differs: bool,
+) -> Event {
+    Event {
+        kind: KIND_PRINCIPAL_SHADOW,
+        account_id: Some(agent_id.to_owned()),
+        channel_id: Some(place.0.to_owned()),
+        thread_root_id: Some(place.1.to_owned()),
+        ref_id: Some(lease_id.to_owned()),
+        value: Some(i64::from(differs)),
+        detail: Some(json!({ "branch": branch, "differs": differs })),
+    }
+}
+
+/// 줄의 주인이 아닌 오퍼레이터의 하트비트 한 줄(순수).
+pub fn claim_other_operator_event(
+    agent_id: &str,
+    channel_id: &str,
+    thread_root_id: &str,
+    row_operator_id: &str,
+    operator_id: &str,
+) -> Event {
+    Event {
+        kind: KIND_CLAIM_OTHER_OPERATOR,
+        account_id: Some(agent_id.to_owned()),
+        channel_id: Some(channel_id.to_owned()),
+        thread_root_id: Some(thread_root_id.to_owned()),
+        ref_id: None,
+        value: Some(1),
+        detail: Some(json!({ "rowOperatorId": row_operator_id, "operatorId": operator_id })),
+    }
+}
+
+/// 기기 넘김 한 줄(순수). `place` 는 (채널, 스레드) — 모르면 없음. `trial` 이면 시험 표지를 붙인다.
+pub fn lease_handover_event(
+    agent_id: &str,
+    place: Option<(&str, &str)>,
+    ref_id: &str,
+    outcome: &'static str,
+    value: Option<i64>,
+    trial: bool,
+) -> Event {
+    let mut detail = json!({ "outcome": outcome });
+    if trial {
+        detail[super::switch_trial::TRIAL_MARK] = json!(true);
+    }
+    Event {
+        kind: KIND_LEASE_HANDOVER,
+        account_id: Some(agent_id.to_owned()),
+        channel_id: place.map(|p| p.0.to_owned()),
+        thread_root_id: place.map(|p| p.1.to_owned()),
+        ref_id: Some(ref_id.to_owned()),
+        value,
+        detail: Some(detail),
+    }
+}
+
+/// V10a 세 줄의 되풀이 간격.
+pub const V10_NOTE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// 다른 기기라 거절한 임대 요청 한 줄(순수).
+#[allow(clippy::too_many_arguments)]
+pub fn lease_other_device_event(
+    agent_id: &str,
+    channel_id: &str,
+    thread_root_id: &str,
+    cause_message_id: &str,
+    since_last_beat_sec: i64,
+    stale: bool,
+    claim_moved: bool,
+    total: i64,
+) -> Event {
+    Event {
+        kind: KIND_LEASE_OTHER_DEVICE,
+        account_id: Some(agent_id.to_owned()),
+        channel_id: Some(channel_id.to_owned()),
+        thread_root_id: Some(thread_root_id.to_owned()),
+        ref_id: Some(cause_message_id.to_owned()),
+        value: Some(since_last_beat_sec.max(0)),
+        detail: Some(json!({ "stale": stale, "claimMoved": claim_moved, "total": total })),
+    }
+}
+
+/// 건너뛴 잡기 후보 한 줄(순수).
+pub fn work_tier_skip_event(
+    operator_id: &str,
+    agent_id: &str,
+    channel_id: &str,
+    thread_root_id: &str,
+    work_id: &str,
+) -> Event {
+    Event {
+        kind: KIND_WORK_TIER_SKIP,
+        account_id: Some(agent_id.to_owned()),
+        channel_id: Some(channel_id.to_owned()),
+        thread_root_id: Some(thread_root_id.to_owned()),
+        ref_id: Some(work_id.to_owned()),
+        value: Some(1),
+        detail: Some(json!({ "operatorId": operator_id })),
+    }
+}
+
+/// 그 에이전트의 살아 있는 임대 — (임대 수, 스레드 수, 오퍼레이터 수). 읽는 칸은 발급 문장이 이미 읽는 칸뿐이다.
+pub const LIVE_LEASES_SQL: &str = "select count(*)::int8, count(distinct thread_root_id)::int8, count(distinct operator_id)::int8        from secret_turn_lease where agent_id = $1::uuid and ended_at is null and expires_at > now()";
+
+/// best-effort — 방금 낸 임대(`lease_id`)를 기준으로 [`KIND_TURN_PARALLEL`] 한 줄. 요청 밖에서 읽고 적는다. 실패는 삼킨다.
+pub fn turn_parallel(agent_id: &str, channel_id: &str, thread_root_id: &str, lease_id: &str) {
+    let Some(pool) = POOL.get() else { return };
+    let Ok(rt) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let pool = pool.clone();
+    let (agent, channel, thread, lease) = (
+        agent_id.to_owned(),
+        channel_id.to_owned(),
+        thread_root_id.to_owned(),
+        lease_id.to_owned(),
+    );
+    rt.spawn(async move {
+        let row: Result<(i64, i64, i64), _> = sqlx::query_as(LIVE_LEASES_SQL)
+            .bind(&agent)
+            .fetch_one(&pool)
+            .await;
+        let Ok((live, threads, devices)) = row else {
+            return;
+        };
+        record_with(
+            &pool,
+            turn_parallel_event(&agent, &channel, &thread, &lease, live, threads, devices),
+        )
+        .await;
+    });
+}
+
+/// [`turn_parallel`] 의 한 줄(순수).
+pub fn turn_parallel_event(
+    agent_id: &str,
+    channel_id: &str,
+    thread_root_id: &str,
+    lease_id: &str,
+    live: i64,
+    threads: i64,
+    devices: i64,
+) -> Event {
+    Event {
+        kind: KIND_TURN_PARALLEL,
+        account_id: Some(agent_id.to_owned()),
+        channel_id: Some(channel_id.to_owned()),
+        thread_root_id: Some(thread_root_id.to_owned()),
+        ref_id: Some(lease_id.to_owned()),
+        value: Some(live),
+        detail: Some(json!({ "threads": threads, "devices": devices })),
+    }
+}
+
+/// 자격 칸이 비는 길(X0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaseGap {
+    /// E1 — 한 번도 설정하지 않은 에이전트(로컬 id 없음).
+    Unset,
+    /// E2 — 넘김 스위치가 `on` 이 아닐 때 발급된 임대(발급 note 가 돌지 않음).
+    SwitchOff,
+    /// E3 — 키 줄이 턴 답에서 값 사슬을 지나지 못함(key_cap·거절·경합).
+    KeyNotRevealed,
+    /// E4 — 고르기가 거절(막힘).
+    Refused,
+    /// E5 — 비동기 note 가 못 돌았거나 실패·칸 권한 없음.
+    NoteFailed,
+}
+
+impl LeaseGap {
+    pub fn code(self) -> &'static str {
+        match self {
+            LeaseGap::Unset => "e1_unset",
+            LeaseGap::SwitchOff => "e2_switch_off",
+            LeaseGap::KeyNotRevealed => "e3_key_not_revealed",
+            LeaseGap::Refused => "e4_refused",
+            LeaseGap::NoteFailed => "e5_note_failed",
+        }
+    }
+}
+
+/// 자격 칸이 비는 길 한 줄(순수).
+pub fn lease_gap_event(
+    agent_id: &str,
+    lease_id: Option<&str>,
+    cause: LeaseGap,
+    sub: &'static str,
+) -> Event {
+    Event {
+        kind: KIND_LEASE_CREDENTIAL_GAP,
+        account_id: Some(agent_id.to_owned()),
+        ref_id: lease_id.map(str::to_owned),
+        value: Some(1),
+        detail: Some(json!({ "cause": cause.code(), "sub": sub })),
+        ..Event::default()
+    }
+}
+
+/// best-effort — [`lease_gap_event`] 를 적는다.
+pub fn lease_gap(agent_id: &str, lease_id: Option<&str>, cause: LeaseGap, sub: &'static str) {
+    record(lease_gap_event(agent_id, lease_id, cause, sub));
+}
+
+/// 기동 답 한 줄(순수). `credential_id` 는 고른 줄(로컬 id 없음·막힘이면 None), `pick` 은 `local`·`line`·막힘 코드.
+pub fn startup_pick_event(
+    agent_id: &str,
+    operator_id: &str,
+    thread_root_id: Option<&str>,
+    credential_id: Option<&str>,
+    pick: &str,
+) -> Event {
+    Event {
+        kind: KIND_STARTUP_PICK,
+        account_id: Some(agent_id.to_owned()),
+        thread_root_id: thread_root_id.map(str::to_owned),
+        ref_id: credential_id.map(str::to_owned),
+        value: None,
+        detail: Some(json!({ "pick": pick, "operatorId": operator_id })),
+        ..Event::default()
+    }
+}
 
 /// 기록이 쓰는 권한 — homelab GRANT 와 같아야 한다. 없으면 `main.rs` 가 기록을 켜지 않는다(나머지는 그대로 돈다).
 pub const MEASURE_PRIVILEGES: &[(&str, &str)] =
@@ -103,7 +410,7 @@ pub async fn record_with(pool: &PgPool, e: Event) {
         eprintln!(
             "front: measure record failed ({}): {}",
             e.kind,
-            err.as_database_error().map_or("io", |_| "db")
+            crate::db_trace::kind(&err)
         );
     }
 }
@@ -227,6 +534,58 @@ fn bounded(v: Option<&Value>, max: i64) -> Option<i64> {
     v.and_then(Value::as_i64).filter(|n| (0..=max).contains(n))
 }
 
+/// 러너가 보낸 하네스 이름 — 소문자·숫자·`-` 만, 1..=[`HARNESS_NAME_MAX_CHARS`] 바이트. 아니면 `None`(그 칸만 버린다).
+pub fn harness_name(v: Option<&Value>) -> Option<&str> {
+    v.and_then(Value::as_str).filter(|h| {
+        !h.is_empty()
+            && h.len() <= HARNESS_NAME_MAX_CHARS
+            && h.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
+}
+
+/// 턴 임대 하나의 하네스 줄([`KIND_TURN_HARNESS`]). 하네스 이름이 없거나 틀리면 줄을 만들지 않는다(`None`) — 발급은 막지 않는다.
+pub fn turn_harness_event(
+    agent: &str,
+    lease_id: &str,
+    channel_id: &str,
+    thread_root_id: &str,
+    harness: Option<&Value>,
+    reissue: bool,
+) -> Option<Event> {
+    let h = harness_name(harness)?;
+    Some(Event {
+        kind: KIND_TURN_HARNESS,
+        account_id: Some(agent.to_string()),
+        channel_id: Some(channel_id.to_string()),
+        thread_root_id: Some(thread_root_id.to_string()),
+        ref_id: Some(lease_id.to_string()),
+        value: None,
+        detail: Some(json!({ "harness": h, "turnLeaseId": lease_id, "reissue": reissue })),
+    })
+}
+
+/// [`turn_harness_event`] 을 요청 밖에서 적는다 — 기다리지 않는다(best-effort).
+pub fn turn_harness(
+    agent: &str,
+    lease_id: &str,
+    channel_id: &str,
+    thread_root_id: &str,
+    harness: Option<&Value>,
+    reissue: bool,
+) {
+    if let Some(e) = turn_harness_event(
+        agent,
+        lease_id,
+        channel_id,
+        thread_root_id,
+        harness,
+        reissue,
+    ) {
+        record(e);
+    }
+}
+
 /// 러너가 턴 끝 보고(`POST /agent/activity`)의 선택 칸 `tokens` 로 보낸 값 → [`KIND_TURN_TOKENS`] 한 줄.
 /// 거절하지 않는다: 음수·상한 넘는 수·수가 아닌 칸은 그 칸만 버리고, 모르는 칸은 무시한다. 토큰 수가 하나도
 /// 남지 않으면 줄을 만들지 않는다(`None`). `value` 는 남은 토큰 수의 합. 글·경로는 싣지 않는다 — 수와 이름만.
@@ -252,12 +611,7 @@ pub fn turn_tokens_event(account: &str, tokens: &Value) -> Option<Event> {
         detail.insert("durationMs".into(), json!(n));
     }
     // 하네스 이름은 소문자·숫자·`-` 만(아니면 버린다). 모델 id 는 하네스가 준 글자 그대로 — 제어 문자만 빼고 길이를 자른다.
-    if let Some(h) = t.get("harness").and_then(Value::as_str).filter(|h| {
-        !h.is_empty()
-            && h.len() <= HARNESS_NAME_MAX_CHARS
-            && h.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    }) {
+    if let Some(h) = harness_name(t.get("harness")) {
         detail.insert("harness".into(), json!(h));
     }
     if let Some(m) = t.get("model").and_then(Value::as_str) {
@@ -317,7 +671,7 @@ pub async fn tag_turn_tokens(pool: &PgPool, mut e: Event) -> Event {
         Err(err) => {
             eprintln!(
                 "front: measure lease tag skipped ({})",
-                err.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&err)
             );
             None
         }
@@ -351,7 +705,9 @@ pub fn turn_tokens(account: &str, body: Option<&Value>) {
     };
     rt.spawn(async move {
         let e = tag_turn_tokens(pool, e).await;
-        record_with(pool, e).await;
+        record_with(pool, e.clone()).await;
+        // V9a — 이 토큰 줄을 그 임대의 비용 장부에 적는다(켜져 있을 때만, 실패는 삼킨다).
+        super::work_cost::tokens(&e).await;
     });
 }
 
@@ -514,6 +870,39 @@ mod tests {
     }
 
     #[test]
+    fn turn_harness_keeps_valid_name_only() {
+        let e =
+            turn_harness_event("a1", "l1", "c1", "r1", Some(&json!("claude-code")), false).unwrap();
+        assert_eq!(e.kind, KIND_TURN_HARNESS);
+        assert_eq!(e.ref_id.as_deref(), Some("l1"));
+        assert_eq!(e.account_id.as_deref(), Some("a1"));
+        assert_eq!(e.channel_id.as_deref(), Some("c1"));
+        assert_eq!(e.thread_root_id.as_deref(), Some("r1"));
+        assert_eq!(e.value, None);
+        assert_eq!(
+            e.detail,
+            Some(json!({ "harness": "claude-code", "turnLeaseId": "l1", "reissue": false }))
+        );
+        let reissued =
+            turn_harness_event("a1", "l2", "c1", "r1", Some(&json!("codex")), true).unwrap();
+        assert_eq!(reissued.detail.unwrap()["reissue"], json!(true));
+        // 옛 러너(칸 없음)·틀린 이름은 줄이 없다.
+        for bad in [
+            None,
+            Some(json!("")),
+            Some(json!("Claude")),
+            Some(json!("a b")),
+            Some(json!("x".repeat(HARNESS_NAME_MAX_CHARS + 1))),
+            Some(json!(7)),
+        ] {
+            assert!(
+                turn_harness_event("a1", "l1", "c1", "r1", bad.as_ref(), false).is_none(),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
     fn turn_tokens_drops_bad_numbers_without_rejecting() {
         // 음수·상한 넘는 수·문자열·소수는 그 칸만 버린다. 캐시 칸이 없어도 된다.
         let e = turn_tokens_event(
@@ -607,6 +996,63 @@ mod tests {
     }
 
     #[test]
+    fn due_passes_once_per_interval_and_per_key() {
+        let every = std::time::Duration::from_secs(60);
+        let t0 = std::time::Instant::now();
+        assert!(due_at("v10-test:a".into(), every, t0));
+        assert!(!due_at(
+            "v10-test:a".into(),
+            every,
+            t0 + std::time::Duration::from_secs(59)
+        ));
+        assert!(due_at("v10-test:b".into(), every, t0));
+        assert!(due_at(
+            "v10-test:a".into(),
+            every,
+            t0 + std::time::Duration::from_secs(60)
+        ));
+    }
+
+    #[test]
+    fn v10a_events_carry_ids_and_counts_only() {
+        let e = lease_other_device_event("a", "c", "t", "m", -3, true, false, 1);
+        assert_eq!(e.kind, "lease.other_device");
+        assert_eq!(e.ref_id.as_deref(), Some("m"));
+        assert_eq!(e.value, Some(0));
+        assert_eq!(
+            e.detail,
+            Some(json!({ "stale": true, "claimMoved": false, "total": 1 }))
+        );
+        let e = turn_parallel_event("a", "c", "t", "l", 3, 2, 2);
+        assert_eq!((e.kind, e.value), ("turn.parallel", Some(3)));
+        assert_eq!(e.detail, Some(json!({ "threads": 2, "devices": 2 })));
+        let e = work_tier_skip_event("o", "a", "c", "t", "w");
+        assert_eq!((e.kind, e.ref_id.as_deref()), ("work.tier_skip", Some("w")));
+        assert_eq!(e.detail, Some(json!({ "operatorId": "o" })));
+        assert!(LIVE_LEASES_SQL.contains("ended_at is null and expires_at > now()"));
+    }
+
+    #[test]
+    fn v10d_events_mark_trial_only_when_the_value_came_from_a_trial() {
+        let e = lease_handover_event("a", Some(("c", "t")), "m", "handed", Some(400), true);
+        assert_eq!((e.kind, e.value), ("lease.handover", Some(400)));
+        assert_eq!(e.channel_id.as_deref(), Some("c"));
+        assert_eq!(
+            e.detail,
+            Some(json!({ "outcome": "handed", "trial": true }))
+        );
+        let e = lease_handover_event("a", None, "l", "told", None, false);
+        assert_eq!((e.channel_id, e.thread_root_id), (None, None));
+        assert_eq!(e.detail, Some(json!({ "outcome": "told" })));
+        let e = claim_other_operator_event("a", "c", "t", "o1", "o2");
+        assert_eq!(e.kind, "claim.other_operator");
+        assert_eq!(
+            e.detail,
+            Some(json!({ "rowOperatorId": "o1", "operatorId": "o2" }))
+        );
+    }
+
+    #[test]
     fn record_is_a_no_op_until_enabled() {
         // 켜지지 않았고 런타임도 없다 — 패닉 없이 돌아온다.
         record(Event {
@@ -673,5 +1119,39 @@ mod tests {
         }
         assert!(INSERT_SQL.starts_with("insert into measure_event"));
         assert!(SUMMARY_SQL.contains("from measure_event"));
+    }
+    #[test]
+    fn lease_gap_lines_carry_codes_and_ids_only() {
+        let e = lease_gap_event("a", Some("l"), LeaseGap::KeyNotRevealed, "key_cap");
+        assert_eq!(e.kind, KIND_LEASE_CREDENTIAL_GAP);
+        assert_eq!(e.ref_id.as_deref(), Some("l"));
+        assert_eq!(e.value, Some(1));
+        let d = e.detail.unwrap();
+        assert_eq!(d["cause"], "e3_key_not_revealed");
+        assert_eq!(d["sub"], "key_cap");
+        let codes: Vec<&str> = [
+            LeaseGap::Unset,
+            LeaseGap::SwitchOff,
+            LeaseGap::KeyNotRevealed,
+            LeaseGap::Refused,
+            LeaseGap::NoteFailed,
+        ]
+        .iter()
+        .map(|g| g.code())
+        .collect();
+        assert_eq!(
+            codes,
+            [
+                "e1_unset",
+                "e2_switch_off",
+                "e3_key_not_revealed",
+                "e4_refused",
+                "e5_note_failed"
+            ]
+        );
+        let s = startup_pick_event("a", "o", Some("r"), None, "local");
+        assert_eq!(s.kind, KIND_STARTUP_PICK);
+        assert!(s.ref_id.is_none());
+        assert_eq!(s.detail.unwrap()["pick"], "local");
     }
 }

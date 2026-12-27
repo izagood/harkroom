@@ -67,7 +67,7 @@ describe('첫 창 뒤채움 동안의 짧은 첫 화면', () => {
     expect(screen.queryByTestId('channel-empty-state')).toBeNull();
     expect(screen.queryByRole('button', { name: '이전 메시지 불러오기' })).toBeNull();
     await act(async () => { vi.advanceTimersByTime(450); });
-    expect(screen.getByTestId('channel-loading').textContent).toContain('메시지를 불러오는 중');
+    expect(screen.getByTestId('channel-loading').textContent).toContain('글을 불러오는 중');
     vi.useRealTimers();
 
     await act(async () => { back.resolve({ messages: Array.from({ length: 30 }, (_, i) => root(921 + i)), hasMore: true }); });

@@ -9,6 +9,8 @@ pub mod avcs_http;
 pub mod claim_seed;
 pub mod core;
 pub mod cors;
+pub mod db_trace;
+pub mod direct;
 pub mod directory;
 pub mod embed;
 pub mod embed_metrics;

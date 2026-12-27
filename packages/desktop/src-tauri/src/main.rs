@@ -12,6 +12,8 @@ mod app_windows;
 mod attachment_save;
 mod community_root;
 mod daemon_client;
+#[cfg(target_os = "macos")]
+mod local_door;
 mod external_link;
 mod fda_probe;
 mod login_item;
@@ -19,6 +21,8 @@ mod login_path;
 mod mcp_stdio_confirm;
 mod notification;
 mod pinch_zoom;
+mod scroll_sync;
+mod tray;
 mod concealed_clipboard;
 mod update_channel;
 
@@ -274,7 +278,10 @@ fn detached_command(program: &std::path::Path) -> std::process::Command {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
-        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        // 오퍼레이터·러너는 콘솔 프로그램이다. GUI 앱(콘솔 없음)이 그대로 띄우면 Windows 가 새 콘솔 창을 열어 사람 앞에
+        // 검은 창이 남는다 — 창 없이 띄운다. 출력은 어차피 로그 파일로 돌린다(`redirect_output_to_log`).
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
     }
 
     cmd
@@ -307,6 +314,9 @@ pub const CODEX_LOGIN_EVENT: &str = "harkroom://codex-login";
 /// 오퍼레이터 ↔ 서버 링크 상태(안 A). 오퍼레이터의 `serverLinkState` 이벤트를 그대로 올린다 — 까닭은 이미 낱말로
 /// 접혀 오고(원문 오류 없음), 어느 커뮤니티의 것인지는 몸의 `host` 로 화면이 가린다.
 pub const OPERATOR_LINK_EVENT: &str = "harkroom://operator-link";
+
+/// 앱 입구(직접 연결)의 주소가 서거나 거둬졌다 — `{ baseUrl, url | null }`. 주소에는 열쇠가 들어 있다.
+pub const LOCAL_ACCESS_EVENT: &str = "harkroom://local-access";
 
 /// 자식에게 넘길 `PATH` 를 웹뷰에 **알려 준다** — 만들어 주는 것이 아니다(`#513`).
 ///
@@ -390,9 +400,9 @@ fn app_version(app: tauri::AppHandle) -> String {
     app.package_info().version.to_string()
 }
 
-/// 이 앱 번들 안의 `harkroom-operator-rs` 전체 경로 — 설정 › Operators 의 등록 명령에 그대로 쓴다.
+/// 이 앱 번들 안의 `harkroom-operator` 전체 경로 — 설정 › Operators 의 등록 명령에 그대로 쓴다.
 ///
-/// 앱은 PATH 에 아무것도 깔지 않는다. 그래서 화면이 맨 이름(`harkroom-operator-rs register …`)을 보여 주면
+/// 앱은 PATH 에 아무것도 깔지 않는다. 그래서 화면이 맨 이름(`harkroom-operator register …`)을 보여 주면
 /// 첫 설치 맥에서 `command not found` 로 실패했다(10-27). 오퍼레이터를 띄울 때 쓰는 바로 그 경로
 /// (`sidecar_path`)를 준다 — 앱을 어디에 깔았든 붙여 넣으면 된다.
 ///
@@ -502,6 +512,12 @@ async fn operator_server_link_get(
     .await
 }
 
+/// 앱 입구의 지금 주소(없으면 null). 이미 들은 값만 답한다 — 오퍼레이터를 띄우지 않는다.
+#[tauri::command]
+fn operator_local_access(community: Option<String>) -> Option<String> {
+    daemon_client::local_access(community.as_deref()?)
+}
+
 /// [지금 다시 시도](안 A ③) — 오퍼레이터의 재접속 대기를 건너뛴다. `{retried}` 를 돌려준다.
 #[tauri::command]
 async fn operator_server_link_retry_now(
@@ -511,6 +527,20 @@ async fn operator_server_link_retry_now(
     on_daemon_pool(app, move |app, state| {
         let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
         conn.server_link_retry_now()
+    })
+    .await
+}
+
+/// 읽기 전용 gate 창의 [다시 연결] — 서버가 러너의 입력 능력(caps)을 모를 때 오퍼레이터가 announce 를 다시 낸다.
+/// 받는 값이 없다(웹뷰가 넘기는 것은 커뮤니티뿐). `{resynced}` 를 돌려준다.
+#[tauri::command]
+async fn operator_relay_resync(
+    app: tauri::AppHandle,
+    community: Option<String>,
+) -> Result<serde_json::Value, String> {
+    on_daemon_pool(app, move |app, state| {
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
+        conn.relay_resync()
     })
     .await
 }
@@ -652,66 +682,19 @@ async fn codex_accounts_provider_usage(
     .await
 }
 
+/// H11b — 하네스 공통 계정 요청 하나. 웹뷰가 넘기는 것은 동사(고정 목록)·하네스 이름·이름들의 표뿐이다 —
+/// 경로·프로그램은 없다. 동사·이름 문법은 `daemon_client::harness_account_request` 가 재고, 나머지는 데몬이 잰다.
 #[tauri::command]
-async fn codex_accounts_list(
+async fn harness_accounts_request(
     app: tauri::AppHandle,
+    verb: String,
+    harness: String,
+    payload: Option<serde_json::Value>,
     community: Option<String>,
 ) -> Result<serde_json::Value, String> {
     on_daemon_pool(app, move |app, state| {
         let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
-        conn.codex_accounts_list()
-    })
-    .await
-}
-
-#[tauri::command]
-async fn codex_account_login_start(
-    app: tauri::AppHandle,
-    account: String,
-    community: Option<String>,
-) -> Result<serde_json::Value, String> {
-    on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
-        conn.codex_account_login_start(&account)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn codex_account_login_cancel(
-    app: tauri::AppHandle,
-    login_id: String,
-    community: Option<String>,
-) -> Result<serde_json::Value, String> {
-    on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
-        conn.codex_account_login_cancel(&login_id)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn codex_account_remove(
-    app: tauri::AppHandle,
-    account: String,
-    community: Option<String>,
-) -> Result<serde_json::Value, String> {
-    on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
-        conn.codex_account_remove(&account)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn codex_account_activate(
-    app: tauri::AppHandle,
-    account: Option<String>,
-    community: Option<String>,
-) -> Result<serde_json::Value, String> {
-    on_daemon_pool(app, move |app, state| {
-        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
-        conn.codex_account_activate(account.as_deref())
+        conn.harness_accounts_request(&verb, &harness, payload)
     })
     .await
 }
@@ -1166,7 +1149,14 @@ fn reveal_saved_attachment(
 fn main() {
     // 전체 디스크 접근 확인용으로 띄워진 프로세스면 확인만 하고 끝난다(`fda_probe.rs`).
     fda_probe::exit_if_probe_child();
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // 맥이 아닌 OS: 앱을 한 번 더 실행하면 새로 띄우지 않고 기존 창을 앞으로(L1a-2, D2 시안 7번).
+    // 트레이를 못 띄운 환경에서 숨긴/최소화한 창을 다시 여는 마지막 길이기도 하다. 맨 처음 등록해야 한다(플러그인 문서).
+    // macOS 는 LaunchServices 가 이미 한 벌만 띄우고 Dock `Reopen` 이 창을 연다 — 바꾸지 않는다.
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| app_windows::show_main(app)));
+    builder
+        .manage(tray::TrayState::default())
         // 알림 표면. **발신은 `notification::notification_send` 가 한다** — 이 플러그인의
         // 데스크탑 구현은 클릭을 알려줄 수 없어서다(`src/notification.rs` 머리 주석).
         // 플러그인은 macOS 밖의 발신 경로로 남는다.
@@ -1187,6 +1177,8 @@ fn main() {
         .plugin(tauri_plugin_process::init())
         // 첨부 저장 창. Rust 의 `attachment_save::pick_with_dialog` 만 쓴다 — `dialog:*` 권한을 열지 않는다.
         .plugin(tauri_plugin_dialog::init())
+        // 메인·새 창의 위치·크기 저장과 복원(`app_windows::window_state_plugin`). 창 이동·크기·닫기·종료 때 적는다.
+        .plugin(app_windows::window_state_plugin())
         .manage(attachment_save::SavedFiles::default())
         // 채널(Stable/Ludicrous)을 고르는 확인·설치. 엔드포인트는 JS 가 못 바꿔서 Rust 명령이다(`update_channel.rs`).
         .manage(update_channel::PendingUpdate::default())
@@ -1197,6 +1189,9 @@ fn main() {
             // 메인 창은 설정이 아니라 여기서 세운다 — 채널·스레드 새 창 문(`app_windows`)을
             // 빌더에 걸어야 해서다.
             app_windows::build_main(app)?;
+            // 트레이 상주(맥이 아닌 OS 만, `tray.rs`). 실패해도 앱은 뜬다 — 그때 닫기는 최소화다.
+            #[cfg(not(target_os = "macos"))]
+            tray::install(app.handle());
             notification::install(app.handle());
             pinch_zoom::install(app.handle());
             update_channel::spawn_probe(app.handle());
@@ -1220,6 +1215,8 @@ fn main() {
             // 기동 확인(`scripts/launch-smoke.sh`)이 "setup 을 지났다"를 읽는 표지. 켜지 않으면 아무것도 안 한다.
             if std::env::var_os("HARKROOM_LAUNCH_SMOKE").is_some() {
                 eprintln!("harkroom-launch-smoke: login_item raw_status={:?}", login_item::raw_status());
+                #[cfg(target_os = "linux")]
+                eprintln!("harkroom-launch-smoke: {}", login_item::smoke_line());
                 eprintln!("harkroom-launch-smoke: setup done");
             }
             Ok(())
@@ -1231,6 +1228,24 @@ fn main() {
                 if app_windows::hides_on_close(window.label()) {
                     api.prevent_close();
                     let _ = window.hide();
+                } else if app_windows::is_main_off_mac(window.label()) {
+                    // 맥이 아닌 OS 의 메인 창(D2 시안): 트레이에 남기 · 트레이 없음이면 최소화 · 설정 「종료」면 종료 길.
+                    let app = window.app_handle();
+                    match tray::current_close_action(app) {
+                        tray::CloseAction::Hide => {
+                            api.prevent_close();
+                            let _ = window.hide();
+                            tray::first_close_notice(app);
+                        }
+                        tray::CloseAction::Minimize => {
+                            api.prevent_close();
+                            let _ = window.minimize();
+                        }
+                        tray::CloseAction::Quit => {
+                            api.prevent_close();
+                            tray::request_quit(app);
+                        }
+                    }
                 }
             }
         })
@@ -1255,12 +1270,16 @@ fn main() {
             update_channel::app_update_check,
             update_channel::app_update_install,
             concealed_clipboard::clipboard_write_concealed,
+            scroll_sync::scroll_sync_read,
+            scroll_sync::scroll_sync_log,
             pick_save_target,
             write_saved_attachment,
             reveal_saved_attachment,
             claude_accounts_list,
             operator_server_link_get,
+            operator_local_access,
             operator_server_link_retry_now,
+            operator_relay_resync,
             claude_accounts_configure,
             claude_account_login_start,
             claude_account_login_submit,
@@ -1271,11 +1290,7 @@ fn main() {
             claude_account_move,
             claude_accounts_provider_usage,
             codex_accounts_provider_usage,
-            codex_accounts_list,
-            codex_account_login_start,
-            codex_account_login_cancel,
-            codex_account_remove,
-            codex_account_activate,
+            harness_accounts_request,
             operator_register,
             operator_agents_list,
             operator_agent_set,
@@ -1293,6 +1308,11 @@ fn main() {
             workspace_cleanup_sweep,
             operator_mcp_auth,
             operator_agent_remove,
+            tray::tray_attach,
+            tray::tray_update,
+            tray::app_quit,
+            tray::tray_detach,
+            tray::tray_quit_ack,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Harkroom")

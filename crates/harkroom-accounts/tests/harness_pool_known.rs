@@ -80,18 +80,21 @@ fn roots_and_pools_files_come_from_fixed_names() {
             Ok(PathBuf::from("/r/pools.json"))
         );
     }
+    // 오퍼레이터 뿌리는 그 OS 의 절대 경로다(Windows 는 `C:\…`).
+    let op = std::env::temp_dir().join("op").join("c1");
+    let op_s = op.to_string_lossy().into_owned();
     let per = |k: &str| match k {
         "HARKROOM_OPERATOR_PER_COMMUNITY" => Some("1".to_string()),
-        "HARKROOM_OPERATOR_ROOT" => Some("/op/c1".to_string()),
+        "HARKROOM_OPERATOR_ROOT" => Some(op_s.clone()),
         _ => None,
     };
     assert_eq!(
         pools_file_path(AccountHarness::Claude, Path::new("/r"), per),
-        Ok(PathBuf::from("/op/c1/claude-pools.json"))
+        Ok(op.join("claude-pools.json"))
     );
     assert_eq!(
         pools_file_path(AccountHarness::Codex, Path::new("/r"), per),
-        Ok(PathBuf::from("/op/c1/codex-pools.json"))
+        Ok(op.join("codex-pools.json"))
     );
     let bad = |k: &str| (k == "HARKROOM_OPERATOR_PER_COMMUNITY").then(|| "1".to_string());
     for h in AccountHarness::ALL {
@@ -255,6 +258,10 @@ fn codex_per_community_files() {
     assert!(!named_pool_known(h, "team", get, &root));
     fs::write(op.join("codex-pools.json"), "{}").unwrap();
     assert!(named_pool_known(h, "team", get, &root));
+    // 풀이 `team` 하나뿐이라 기본 풀이 되고, `default` 디렉터리가 없으니 예약 이름은 그 풀로 풀린다(C1 ①②).
+    // 평평하게 남은 로그인 계정 `work` 는 풀로 세지 않는다.
+    assert!(named_pool_known(h, CODEX_DEFAULT_POOL, get, &root));
+    fs::create_dir_all(root.join("other/acct-b")).unwrap();
     assert!(!named_pool_known(h, CODEX_DEFAULT_POOL, get, &root));
     // 커뮤니티 뿌리가 틀리면 닫힌 쪽.
     let bad = |k: &str| match k {

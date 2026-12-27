@@ -1,3 +1,6 @@
+import 'dart:math';
+
+import '../api/ask.dart' show askTextOptionId;
 import '../api/models.dart';
 import '../mention/mention.dart';
 
@@ -34,9 +37,13 @@ class FoldProgress extends FoldSlot {
 
 /// 접힌 주고받기. [items] 는 말과 진행 묶음이 원래 순서로, [messages] 는 그중 말(예약 줄 포함)만.
 class FoldExchange extends FoldSlot {
-  const FoldExchange({required this.messages, required this.items});
+  const FoldExchange({required this.messages, required this.items, this.lane = false});
   final List<MessageRow> messages;
   final List<FoldSlot> items;
+
+  /// 서버 칸 표지(`lane == 'work'`)로 접은 작업 로그 구간인가(CL-6, 원본 `lane`). 참이면 접힌 줄이
+  /// 「작업 로그 N줄」 띠로 서고, 참여자는 [laneParticipants] 순서다.
+  final bool lane;
 
   /// 구간이 담은 행 전부(진행 포함) — 원본 `exchangeRows`.
   List<MessageRow> get rows => [
@@ -87,9 +94,14 @@ List<FoldSlot> groupAgentExchanges(
   var run = <FoldSlot>[];
   var turnOpen = false;
   final answered = <String>{};
+  // 지금 모으는 구간에 서버가 작업 로그 칸(`work`)으로 찍은 글이 있는가.
+  var laneRun = false;
 
   void flush({bool atEnd = false}) {
-    if (run.isEmpty) return;
+    if (run.isEmpty) {
+      laneRun = false;
+      return;
+    }
     final tail = <FoldSlot>[];
     if (atEnd) {
       while (run.isNotEmpty) {
@@ -101,13 +113,17 @@ List<FoldSlot> groupAgentExchanges(
     final messages = [for (final it in run) if (it is FoldMessage) it.message];
     final speech = messages.where(isExchangeSpeech).toList();
     final authors = {for (final m in speech) m.authorId};
-    if (authors.length >= 2 && speech.length >= 2) {
+    if (laneRun && messages.any((m) => m.lane == 'work')) {
+      // 칸 표지로 접는 구간 — 말 한 줄·혼잣말도 접는다(서버 판정이라 문턱이 없다).
+      out.add(FoldExchange(messages: messages, items: run, lane: true));
+    } else if (authors.length >= 2 && speech.length >= 2) {
       out.add(FoldExchange(messages: messages, items: run));
     } else {
       out.addAll(run);
     }
     out.addAll(tail);
     run = <FoldSlot>[];
+    laneRun = false;
   }
 
   for (final slot in slots) {
@@ -124,6 +140,32 @@ List<FoldSlot> groupAgentExchanges(
         turnOpen = true;
         answered.clear();
       }
+      out.add(slot);
+      continue;
+    }
+    // s127 — 결과는 언제나 채팅 칸에 선다(원본 `isResult` 분기). 띠가 그 자리에서 둘로 갈라진다.
+    // 칸 표지가 없는 옛 글은 예전 규칙 04 로 둔다 — 공유 계약 표(표지 없는 글뿐)의 「답한·닫힌 선택도 접힌다」를 지킨다.
+    if (m.lane != null && isAgent(m.authorId) && isBandResult(m)) {
+      flush();
+      answered.add(m.authorId);
+      out.add(slot);
+      continue;
+    }
+    // 서버 칸 표지가 있으면 그것을 따른다(CL-5·CL-6). 표지 없는 옛 글만 아래 규칙 04 로 간다.
+    if (m.lane == 'work' && isAgent(m.authorId)) {
+      // 표지 없는 옛 run 은 첫 표지 글에서 끊는다(원본 ⑥ nit n1).
+      if (!laneRun && run.any((it) => it is FoldMessage && it.message.lane == null)) flush();
+      if (_isDelegation(m.meta)) {
+        turnOpen = false;
+        answered.clear();
+      }
+      laneRun = true;
+      run.add(slot);
+      continue;
+    }
+    if (m.lane == 'human' && isAgent(m.authorId)) {
+      flush();
+      answered.add(m.authorId);
       out.add(slot);
       continue;
     }
@@ -199,6 +241,19 @@ final RegExp _mentionToken = RegExp(r'<@([0-9a-f-]{36})>');
 
 List<String> _mentionedIds(String body) =>
     {for (final m in _mentionToken.allMatches(body)) if (m[1] != null) m[1]!}.toList(growable: false);
+
+/// 원본 `laneParticipants` — 작업 로그 띠의 참여자. 말한 줄이 많은 순(같으면 처음 나온 순).
+List<String> laneParticipants(List<MessageRow> messages) {
+  final count = <String, int>{};
+  for (final m in messages) {
+    if (isExchangeSpeech(m)) count[m.authorId] = (count[m.authorId] ?? 0) + 1;
+  }
+  final first = exchangeParticipants(messages);
+  return [...first]..sort((a, b) {
+      final d = count[b]! - count[a]!;
+      return d != 0 ? d : first.indexOf(a) - first.indexOf(b);
+    });
+}
 
 /// 원본 `exchangeParticipants` — 말한 쪽만, 등장 순서대로.
 List<String> exchangeParticipants(List<MessageRow> messages) {
@@ -325,3 +380,215 @@ String _stripMarkdown(String line) => line
     .replaceAll(RegExp(r'(\*\*|__|~~|`)'), '')
     .replaceAllMapped(RegExp(r'(^|\s)[*_](\S)'), (m) => '${m[1]}${m[2]}')
     .replaceAllMapped(RegExp(r'(\S)[*_](?=\s|$)'), (m) => m[1]!);
+
+/// 원본 `laneBoundaryId`(lib/laneBoundary.ts) — 스레드의 **옛/새 경계 줄**이 설 자리: 표지 없는 옛 글 뒤에 오는
+/// 첫 칸 표지(`lane`) 글의 id. 옛 글만 있거나 처음부터 표지가 붙은 스레드는 `null` 이다.
+String? laneBoundaryId(Iterable<MessageRow> thread) {
+  var sawOld = false;
+  for (final m in thread) {
+    if (m.lane == null) {
+      sawOld = true;
+      continue;
+    }
+    return sawOld ? m.id : null;
+  }
+  return null;
+}
+
+/// 작업 로그 한 줄의 종류 — 원본 `laneRowKind`(components/LaneLogList.tsx).
+enum LaneRowKind { delegation, report, progress, wake, merge, system, post }
+
+LaneRowKind laneRowKind(MessageRow m) {
+  if (m.kind == MessageKind.progress) return LaneRowKind.progress;
+  if (m.kind == MessageKind.wake) return LaneRowKind.wake;
+  if (m.kind == MessageKind.system) {
+    // 머지 결과 줄은 서버가 `meta.i18n` 키(`system.merge.merged*`)를 싣는다 — 본문 글자로 짐작하지 않는다.
+    final tag = m.meta['i18n'];
+    final key = tag is Map ? tag['key'] : null;
+    return key is String && key.startsWith('system.merge.merged') ? LaneRowKind.merge : LaneRowKind.system;
+  }
+  if (_isDelegation(m.meta)) return LaneRowKind.delegation;
+  if (_reportChecks(m.meta) != null) return LaneRowKind.report;
+  return LaneRowKind.post;
+}
+
+/// 위임 글의 받는 쪽(원본 `readDelegationMeta(m.meta)?.to`) — 문자열만 남긴다.
+List<String> laneDelegationTo(MessageRow m) {
+  if (!_isDelegation(m.meta)) return const [];
+  final to = (m.meta['delegation']! as Map)['to']! as List;
+  return [for (final x in to) if (x is String) x];
+}
+
+/// 이 줄 수 이상인 구간은 띠에 기간·종류 수를 싣고, 펼치면 **1시간 묶음**으로 한 번 더 접는다(원본 `LANE_HOUR_GROUP_MIN`).
+const int laneHourGroupMin = 50;
+
+/// 한 시간 묶음이 이보다 길면 앞 [laneHourPage] 줄만 그리고 「N줄 더」를 둔다.
+const int laneHourPageMin = 40;
+const int laneHourPage = 20;
+
+/// 띠·묶음 머리에 세는 종류 — 사람이 신경 쓸 것만(진행·예약은 뺀다).
+const List<LaneRowKind> laneCountedKinds = [LaneRowKind.delegation, LaneRowKind.report, LaneRowKind.merge];
+
+/// 종류별 수(0인 종류는 뺀다) — 원본 `laneKindCounts`.
+List<(LaneRowKind, int)> laneKindCounts(Iterable<MessageRow> rows) {
+  final n = <LaneRowKind, int>{};
+  for (final m in rows) {
+    final k = laneRowKind(m);
+    n[k] = (n[k] ?? 0) + 1;
+  }
+  return [for (final k in laneCountedKinds) if ((n[k] ?? 0) > 0) (k, n[k]!)];
+}
+
+/// s127 — 머지 결과 줄인가(원본 `isMergeLine`) — `meta.merge` 또는 `system.merge.merged*` 키.
+bool isMergeLine(MessageRow m) => m.meta['merge'] != null || laneRowKind(m) == LaneRowKind.merge;
+
+/// 미리보기(아티팩트) 첨부의 버전 표지(원본 `artifactOf`) — 없으면 `null`.
+ArtifactRef? artifactOf(MessageRow m) {
+  for (final a in m.attachments) {
+    if (a.artifact != null) return a.artifact;
+  }
+  return null;
+}
+
+bool _isFailure(Map<String, Object?> meta) =>
+    meta['kind'] == 'failure' && meta['failure'] is Map && (meta['failure']! as Map)['retryable'] is bool;
+
+/// s127 — **결과**인가(원본 `isResult`): 미리보기 카드, 사람에게 온 선택 카드, 머지 줄, 실패. 띠에 접히지 않는다.
+bool isBandResult(MessageRow m) {
+  if (artifactOf(m) != null) return true;
+  if (_isFailure(m.meta)) return true;
+  if (isMergeLine(m)) return true;
+  final ask = _readAsk(m.meta);
+  return ask != null && (ask['to']! as Map)['kind'] == 'human';
+}
+
+/// 접힌 띠의 칩 — 띠 안에 든 미리보기·머지·카드 수(원본 `bandChips`).
+typedef BandChips = ({int previews, int merges, int cards});
+
+BandChips bandChips(Iterable<MessageRow> rows) {
+  var previews = 0, merges = 0, cards = 0;
+  for (final m in rows) {
+    if (artifactOf(m) != null) {
+      previews += 1;
+    } else if (isMergeLine(m)) {
+      merges += 1;
+    } else if (_readAsk(m.meta) != null) {
+      cards += 1;
+    }
+  }
+  return (previews: previews, merges: merges, cards: cards);
+}
+
+/// 같은 미리보기의 최신 카드에 붙는 표지 — 「v3 · 버전 3개」.
+typedef VersionTag = ({int version, int count});
+
+/// s127 ④ — 원본 `collapseArtifactVersions`. 같은 `artifactId` 의 옛 버전 카드는 띠로 옮기고(바로 앞 띠가
+/// 있으면 합친다), 최신 카드에 버전 표지를 단다. 버전은 그 카드 자체의 것(designer A n1), 개수는 이 스레드에 받은 것만.
+({List<FoldSlot> slots, Map<String, VersionTag> tags}) collapseArtifactVersions(List<FoldSlot> slots) {
+  final lastOf = <String, String>{};
+  final count = <String, int>{};
+  for (final s in slots) {
+    if (s is! FoldMessage) continue;
+    final a = artifactOf(s.message);
+    if (a == null) continue;
+    lastOf[a.artifactId] = s.message.id;
+    count[a.artifactId] = (count[a.artifactId] ?? 0) + 1;
+  }
+  final tags = <String, VersionTag>{};
+  final out = <FoldSlot>[];
+  void pushBand(FoldExchange band) {
+    final prev = out.isEmpty ? null : out.last;
+    if (prev is FoldExchange && prev.lane) {
+      out[out.length - 1] = FoldExchange(
+        messages: [...prev.messages, ...band.messages],
+        items: [...prev.items, ...band.items],
+        lane: true,
+      );
+    } else {
+      out.add(band);
+    }
+  }
+
+  for (final s in slots) {
+    if (s is FoldMessage) {
+      final a = artifactOf(s.message);
+      if (a != null && (count[a.artifactId] ?? 0) > 1) {
+        if (lastOf[a.artifactId] == s.message.id) {
+          tags[s.message.id] = (version: a.version, count: count[a.artifactId]!);
+          out.add(s);
+        } else {
+          pushBand(FoldExchange(messages: [s.message], items: [s], lane: true));
+        }
+        continue;
+      }
+    }
+    if (s is FoldExchange && s.lane) {
+      pushBand(s);
+      continue;
+    }
+    out.add(s);
+  }
+  return (slots: out, tags: tags);
+}
+
+final RegExp _messageLink = RegExp(r'harkroom://message/([0-9A-Za-z_-]+)');
+
+/// s127 ⑤ — 원본 `answeredResults`: 사람이 답한 선택 카드의 물음(본문·`prompt`)이 `harkroom://message/<id>` 로
+/// 가리킨 **미리보기 글**과 고른 선택지 라벨(글로 답했으면 `null`).
+///
+/// 답의 뜻은 판정하지 않는다(security #3021 막음 1) — 「거절」·글 답도 있으니 「승인됨」이 아니라 고른 라벨을 그대로
+/// 보인다. 답한 이(`answeredBy`)가 사람일 때만, 가리킨 글이 미리보기일 때만 붙는다(designer 1 — 「근거:」 링크로
+/// 가리킨 보고·판정 글에는 붙지 않는다). 같은 글을 여러 카드가 가리키면 나중 카드의 답이 선다.
+Map<String, ({String? label})> answeredResults(Iterable<MessageRow> rows, bool Function(String accountId) isHuman) {
+  final list = rows.toList();
+  final byId = {for (final r in list) r.id: r};
+  final out = <String, ({String? label})>{};
+  for (final m in list) {
+    final ask = _readAsk(m.meta);
+    if (ask == null) continue;
+    final chose = ask['answeredWith'];
+    final by = ask['answeredBy'];
+    if (chose is! String || by is! String || !isHuman(by)) continue;
+    String? label;
+    if (chose != askTextOptionId) {
+      // 모양이 어긋난 카드(선택지가 목록이 아니거나 라벨이 글이 아님)는 강제 형변환으로 죽지 않고 건너뛴다.
+      final options = ask['options'];
+      if (options is List) {
+        for (final o in options) {
+          if (o is Map && o['id'] == chose && o['label'] is String) label = o['label'] as String;
+        }
+      }
+    }
+    final prompt = ask['prompt'];
+    for (final text in [m.body, if (prompt is String) prompt]) {
+      for (final hit in _messageLink.allMatches(text)) {
+        final target = byId[hit[1]!];
+        if (target != null && artifactOf(target) != null) out[target.id] = (label: label);
+      }
+    }
+  }
+  return out;
+}
+
+/// 펼친 띠가 이보다 길면 앞뒤 3줄만 보이고 가운데를 「N줄 더」로 접는다(원본 `BAND_LONG_MIN`).
+const int bandLongMin = 21;
+const int _bandEdge = 3;
+
+/// 원본 `bandWindow` — 긴 띠에서 보일 `[start, end)` 구간들. 강조 대상이 있으면 그 앞뒤 3줄을 함께.
+List<(int, int)> bandWindow(int length, int? highlightIndex) {
+  if (length < bandLongMin) return [(0, length)];
+  final ranges = <(int, int)>[(0, _bandEdge), (length - _bandEdge, length)];
+  if (highlightIndex != null && highlightIndex >= 0) {
+    ranges.add((max(0, highlightIndex - _bandEdge), min(length, highlightIndex + _bandEdge + 1)));
+  }
+  ranges.sort((a, b) => a.$1 - b.$1);
+  final merged = <(int, int)>[];
+  for (final r in ranges) {
+    if (merged.isNotEmpty && r.$1 <= merged.last.$2) {
+      merged[merged.length - 1] = (merged.last.$1, max(merged.last.$2, r.$2));
+    } else {
+      merged.add(r);
+    }
+  }
+  return merged;
+}

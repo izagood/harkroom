@@ -57,6 +57,16 @@ Future<void> openMessageLink(BuildContext context, String messageId) async {
   await _openRow(context, navigator, row, highlight: true);
 }
 
+/// 그 스레드를 **처음부터** 연다(강조 없이) — 링크 미리보기 시트의 「스레드 열기」.
+Future<void> openMessageThread(BuildContext context, String channelId, String rootId) async {
+  if (!context.mounted) return;
+  final app = AppScope.read(context);
+  final navigator = Navigator.of(context);
+  await app.openChannel(channelId);
+  if (!context.mounted) return;
+  unawaited(openChannelScreen(context, channelId, navigator: navigator, (_) => ThreadScreen(channelId: channelId, rootId: rootId)));
+}
+
 /// 이미 손에 든 메시지로 간다(찾기 결과). [openMessageLink] 와 **같은 곳**으로 가되 메시지를
 /// 다시 묻지 않는다 — 찾기 결과가 그 행을 통째로 실어 왔다. 최상위 글이면 [AppState.threadRoots]
 /// 에 넣어 둔다: 채널에 아직 안 실린 옛 글이어도 스레드 화면이 루트를 바로 그린다

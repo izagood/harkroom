@@ -20,7 +20,7 @@ function fillCreateForm() {
   fireEvent.click(screen.getByRole('button', { name: /Create a hosted community/ }));
   fireEvent.change(screen.getByLabelText('Provisioning service URL'), { target: { value: GATE } });
   fireEvent.change(screen.getByLabelText('Community name'), { target: { value: 'mine' } });
-  fireEvent.change(screen.getByLabelText('Invite code'), { target: { value: 'hrg_ok' } });
+  fireEvent.change(screen.getByLabelText('Setup code'), { target: { value: 'hrg_ok' } });
   fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'me@example.com' } });
 }
 
@@ -93,7 +93,7 @@ describe('ConnectScreen — 호스팅 워크스페이스 만들기', () => {
    * 구분해 주면 유효한 코드를 찾는 탐색에 답이 된다. 화면이 그것을 되살리면 서버가 감춘
    * 것을 클라이언트가 흘리는 셈이다.
    */
-  it('초대 코드 거절은 한 가지 문구다', async () => {
+  it('만들기 코드 거절은 한 가지 문구다', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(
       JSON.stringify({ error: { code: 'invalid_invite', message: 'invite code is not usable' } }),
       { status: 403 },
@@ -102,10 +102,26 @@ describe('ConnectScreen — 호스팅 워크스페이스 만들기', () => {
     fillCreateForm();
     fireEvent.click(screen.getByRole('button', { name: 'Create community' }));
 
-    const shown = await screen.findByText(/invite code cannot be used/i);
+    const shown = await screen.findByText(/setup code cannot be used/i);
     expect(shown).toBeTruthy();
     // 왜 거절됐는지(없음/소진/만료)를 화면이 말하지 않는다.
     expect(document.body.textContent).not.toMatch(/expired|exhausted|already used/i);
+  });
+
+  it('https:// 없이 넣은 서비스 주소는 보내지 않고 그 칸에서 알려 준다', () => {
+    const fetched = vi.fn();
+    vi.stubGlobal('fetch', fetched);
+    render(<ConnectScreen onConnected={vi.fn()} />);
+    fillCreateForm();
+    const address = screen.getByDisplayValue(GATE);
+    fireEvent.change(address, { target: { value: 'gate.example.com' } });
+    fetched.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Create community' }));
+    expect(fetched).not.toHaveBeenCalled();
+    expect(screen.getByText(/Enter the full address, starting with https:\/\//)).toBeTruthy();
+    expect(document.activeElement).toBe(address);
+    fireEvent.change(address, { target: { value: GATE } });
+    expect(screen.queryByText(/Enter the full address, starting with https:\/\//)).toBeNull();
   });
 
   it('이름이 겹치면 다른 이름을 쓰라고 말한다', async () => {

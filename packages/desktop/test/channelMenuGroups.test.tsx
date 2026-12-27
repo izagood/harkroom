@@ -13,7 +13,7 @@ import { acc, chan, fakeApi } from './helpers/fakeApi';
  */
 const sidebar = () => render(
   <Sidebar panel="home"
-    onOpenChannelDirectory={vi.fn()} onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
+    onOpenSearch={vi.fn()} onOpenAgentConfig={() => {}} onOpenProfile={() => {}}
     collapsed={false} onToggleCollapse={vi.fn()} />,
 );
 
@@ -43,14 +43,31 @@ beforeEach(() => { usePrefsStore.getState().setLocale('ko'); setController(new C
 afterEach(() => { cleanup(); setController(null as unknown as Controller); usePrefsStore.getState().setLocale('system'); });
 
 describe('채널 우클릭 메뉴 묶음 (UX ⑦a)', () => {
+  it('키보드로 알림을 바꾼다 — → 펼치기, ↓ 옮기기, ← 접기, 메뉴는 그동안 열려 있다', () => {
+    seed(true);
+    sidebar();
+    fireEvent.contextMenu(screen.getByRole('button', { name: /general/ }));
+    const notify = screen.getByRole('menuitem', { name: '알림' });
+    notify.focus();
+    fireEvent.keyDown(notify, { key: 'ArrowRight' });
+    expect(notify.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+    expect(document.activeElement?.getAttribute('role')).toBe('menuitemradio');
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' });
+    expect(screen.queryByRole('menuitemradio')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: '알림' }));
+  });
+
   it('admin — 다섯 묶음이고, 숨기기·나가기가 맨 아래 묶음이다', () => {
     seed(true);
     sidebar();
     fireEvent.contextMenu(screen.getByRole('button', { name: /general/ }));
     const groups = menuGroups();
     expect(groups).toHaveLength(5);
-    // 알림 세 수준은 한 묶음에만 있다.
-    expect(groups[1]!.length).toBe(3);
+    // 알림은 한 줄이다 — 누르면 그 자리에서 세 수준이 펼쳐지고 메뉴는 닫히지 않는다.
+    expect(groups[1]!.length).toBe(1);
+    fireEvent.click(screen.getByRole('menuitem', { name: '알림' }));
+    expect(screen.getAllByRole('menuitemradio')).toHaveLength(3);
     // 되돌리기 어려운 항목은 복사·알림 사이에 섞이지 않는다 — 나가기는 마지막 묶음의 마지막이다.
     expect(groups[4]!.at(-1)).toMatch(/나가기/);
     expect(groups[4]!.some((l) => /숨기기/.test(l))).toBe(true);

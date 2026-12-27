@@ -40,9 +40,12 @@ afterEach(() => {
   usePrefsStore.getState().setLocale('system');
 });
 
-async function openCard() {
-  fireEvent.click(await screen.findByTestId('automation-toggle-details'));
-}
+/** 줄의 ⋯ 를 열어 그 항목을 돌려준다. */
+const menuItem = async (label: string) => {
+  fireEvent.click(await screen.findByTestId('automation-more'));
+  return screen.getByRole('menuitem', { name: new RegExp(`^${label}`) }) as HTMLButtonElement;
+};
+const clickRunNow = async () => { fireEvent.click(await menuItem(ko('automations.row.runNow'))); };
 
 describe('지금 한 번 돌리기 — 잠금과 결과 줄', () => {
   it('누르면 「보내는 중…」으로 잠기고, 회차가 글 올림이 되면 결과 줄과 「글 열기」가 선다', async () => {
@@ -52,23 +55,22 @@ describe('지금 한 번 돌리기 — 잠금과 결과 줄', () => {
     setController({ api: { listAutomations: vi.fn(async () => [base()]), runAutomation, getAutomation } } as unknown as Controller);
     const onOpenMessage = vi.fn();
     render(<AutomationsSettings onOpenMessage={onOpenMessage} />);
-    await openCard();
-    fireEvent.click(screen.getByText(ko('automations.row.runNow')));
+    await clickRunNow();
     await waitFor(() => expect(runAutomation).toHaveBeenCalledTimes(1));
-    const busyBtn = (await screen.findByText(ko('automations.row.running'))).closest('button')!;
-    expect(busyBtn.disabled).toBe(true);
-    expect(busyBtn.getAttribute('aria-busy')).toBe('true');
+    await screen.findByTestId('automation-run-result');
+    const busyBtn = await menuItem(ko('automations.row.running'));
+    expect(busyBtn.disabled || busyBtn.getAttribute('aria-disabled') === 'true').toBe(true);
     expect(screen.getByTestId('automation-run-result').getAttribute('data-phase')).toBe('pending');
 
     // 잠긴 동안 또 눌러도 두 번 가지 않는다
     fireEvent.click(busyBtn);
     expect(runAutomation).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(document, { key: 'Escape' });
 
     await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
     status = 'sent';
     await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
     await waitFor(() => expect(screen.getByTestId('automation-run-result').getAttribute('data-phase')).toBe('sent'));
-    expect(screen.getByText(ko('automations.row.runNow')).closest('button')!.disabled).toBe(false);
     fireEvent.click(screen.getByTestId('automation-run-open'));
     expect(onOpenMessage).toHaveBeenCalledWith('m7');
   });
@@ -77,8 +79,7 @@ describe('지금 한 번 돌리기 — 잠금과 결과 줄', () => {
     const getAutomation = vi.fn(async () => ({ automation: base(), runs: [run('failed', { error: 'forbidden' })] }));
     setController({ api: { listAutomations: vi.fn(async () => [base()]), runAutomation: vi.fn(async () => run('pending')), getAutomation } } as unknown as Controller);
     render(<AutomationsSettings />);
-    await openCard();
-    fireEvent.click(screen.getByText(ko('automations.row.runNow')));
+    await clickRunNow();
     await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
     const row = await screen.findByTestId('automation-run-result');
     await waitFor(() => expect(row.getAttribute('data-phase')).toBe('failed'));
@@ -93,8 +94,7 @@ describe('지금 한 번 돌리기 — 잠금과 결과 줄', () => {
     const getAutomation = vi.fn(async () => ({ automation: base(), runs: [run('failed', { error: 'expired' })] }));
     setController({ api: { listAutomations: vi.fn(async () => [base()]), runAutomation: vi.fn(async () => run('pending')), getAutomation } } as unknown as Controller);
     render(<AutomationsSettings />);
-    await openCard();
-    fireEvent.click(screen.getByText(ko('automations.row.runNow')));
+    await clickRunNow();
     await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
     const row = await screen.findByTestId('automation-run-result');
     await waitFor(() => expect(row.getAttribute('data-phase')).toBe('failed'));
@@ -106,8 +106,7 @@ describe('지금 한 번 돌리기 — 잠금과 결과 줄', () => {
     const getAutomation = vi.fn(async () => ({ automation: base(), runs: [run('pending')] }));
     setController({ api: { listAutomations: vi.fn(async () => [base()]), runAutomation: vi.fn(async () => run('pending')), getAutomation } } as unknown as Controller);
     render(<AutomationsSettings />);
-    await openCard();
-    fireEvent.click(screen.getByText(ko('automations.row.runNow')));
+    await clickRunNow();
     await act(async () => { await vi.advanceTimersByTimeAsync(32_000); });
     await waitFor(() => expect(screen.getByTestId('automation-run-result').getAttribute('data-phase')).toBe('slow'));
   });
@@ -116,8 +115,7 @@ describe('지금 한 번 돌리기 — 잠금과 결과 줄', () => {
     const runAutomation = vi.fn(async () => { throw new ApiError(429, 'rate_limited', 'too many'); });
     setController({ api: { listAutomations: vi.fn(async () => [base()]), runAutomation } } as unknown as Controller);
     render(<AutomationsSettings />);
-    await openCard();
-    fireEvent.click(screen.getByText(ko('automations.row.runNow')));
+    await clickRunNow();
     const row = await screen.findByTestId('automation-run-result');
     expect(row.textContent).toContain(ko('automations.err.rateLimited'));
   });
@@ -129,14 +127,13 @@ describe('지금 한 번 돌리기 — 확인', () => {
     const runAutomation = vi.fn(async () => run('pending'));
     setController({ api: { listAutomations: vi.fn(async () => [recent]), runAutomation, getAutomation: vi.fn(async () => ({ automation: recent, runs: [] })) } } as unknown as Controller);
     render(<AutomationsSettings />);
-    await openCard();
-    fireEvent.click(screen.getByText(ko('automations.row.runNow')));
+    await clickRunNow();
     const dlg = screen.getByTestId('automation-run-confirm');
     expect(dlg.textContent).toContain('4분 전');
     expect(runAutomation).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText(ko('automations.confirm.cancel')));
     expect(screen.queryByTestId('automation-run-confirm')).toBeNull();
-    fireEvent.click(screen.getByText(ko('automations.row.runNow')));
+    await clickRunNow();
     fireEvent.click(screen.getByText(ko('automations.confirm.again')));
     await waitFor(() => expect(runAutomation).toHaveBeenCalledTimes(1));
   });
@@ -147,11 +144,10 @@ describe('지금 한 번 돌리기 — 확인', () => {
     const getAutomation = vi.fn(async () => ({ automation: legacy, runs: [run('sent', { messageId: 'm7' })] }));
     setController({ api: { listAutomations: vi.fn(async () => [legacy]), runAutomation, getAutomation } } as unknown as Controller);
     render(<AutomationsSettings />);
-    await openCard();
-    fireEvent.click(screen.getByText(ko('automations.row.runNow')));
+    await clickRunNow();
     await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
     await waitFor(() => expect(screen.getByTestId('automation-run-result').getAttribute('data-phase')).toBe('sent'));
-    fireEvent.click(screen.getByText(ko('automations.row.runNow')));
+    await clickRunNow();
     expect(screen.getByTestId('automation-run-confirm')).toBeTruthy();
     expect(runAutomation).toHaveBeenCalledTimes(1);
   });
@@ -161,8 +157,7 @@ describe('지금 한 번 돌리기 — 확인', () => {
     const runAutomation = vi.fn(async () => run('pending'));
     setController({ api: { listAutomations: vi.fn(async () => [old]), runAutomation, getAutomation: vi.fn(async () => ({ automation: old, runs: [] })) } } as unknown as Controller);
     render(<AutomationsSettings />);
-    await openCard();
-    fireEvent.click(screen.getByText(ko('automations.row.runNow')));
+    await clickRunNow();
     await waitFor(() => expect(runAutomation).toHaveBeenCalledTimes(1));
     expect(screen.queryByTestId('automation-run-confirm')).toBeNull();
   });
@@ -172,9 +167,7 @@ describe('지금 한 번 돌리기 — 확인', () => {
     const runAutomation = vi.fn(async () => run('pending'));
     setController({ api: { listAutomations: vi.fn(async () => [gh]), runAutomation, getAutomation: vi.fn(async () => ({ automation: gh, runs: [] })) } } as unknown as Controller);
     render(<AutomationsSettings />);
-    await openCard();
-    expect(screen.queryByTestId('automation-manual-hint')).toBeNull();
-    fireEvent.click(screen.getByText(ko('automations.row.runNow')));
+    await clickRunNow();
     const dlg = screen.getByTestId('automation-run-confirm');
     expect(dlg.textContent).toContain('{{release.tag}}');
     expect(dlg.textContent).not.toContain('{{events}}');
@@ -191,8 +184,7 @@ describe('마지막 실행 줄 · 이력 표', () => {
     const onOpenMessage = vi.fn();
     const { unmount } = render(<AutomationsSettings onOpenMessage={onOpenMessage} />);
     const line = await screen.findByTestId('automation-last-run');
-    expect(line.textContent).toContain('수동');
-    expect(line.textContent).toContain('글 올림');
+    expect(line.textContent).toContain('에 올림');
     fireEvent.click(screen.getByTestId('automation-last-run-open'));
     expect(onOpenMessage).toHaveBeenCalledWith('m0');
     unmount();
@@ -210,10 +202,9 @@ describe('마지막 실행 줄 · 이력 표', () => {
     setController({ api: { listAutomations: vi.fn(async () => [base()]), getAutomation: vi.fn(async () => ({ automation: base(), runs })) } } as unknown as Controller);
     const onOpenMessage = vi.fn();
     render(<AutomationsSettings onOpenMessage={onOpenMessage} />);
-    await openCard();
-    fireEvent.click(screen.getByText(ko('automations.row.history')));
+    fireEvent.click(await menuItem(ko('automations.row.history')));
     const rows = await screen.findAllByTestId('automation-run-row');
-    expect(rows[0]!.textContent).toContain('글 올림');
+    expect(rows[0]!.textContent).toContain('올림');
     expect(rows[1]!.textContent).toContain('GitHub');
     expect(rows[1]!.textContent).toContain(ko('automations.err.channelArchived'));
     expect(rows[1]!.textContent).not.toMatch(/sent|failed|channel_archived/);

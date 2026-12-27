@@ -26,8 +26,16 @@ pub const RECENTLY_DONE_MS: u64 = 10 * 60 * 1000;
 pub const GATE_WAIT_MAX_MS: u64 = 2 * 60 * 60 * 1000;
 /// 턴 임대가 아직 정해지지 않은 멘션을 다시 묻는 간격.
 pub const LEASE_RETRY_MS: u64 = 15_000;
+/// 다른 기기가 지금 돌리는 부름을 다시 묻는 간격(V10c).
+pub const HELD_ELSEWHERE_RETRY_MS: u64 = 60_000;
+/// 이 기기에서 못 쓰는 자격 단계를 기다리는 부름을 다시 묻는 간격.
+pub const TIER_WAIT_RETRY_MS: u64 = 60_000;
+/// 그 기다림의 상한 — 넘으면 까닭을 적은 실패 글 하나로 알린다(영영 조용히 두지 않는다).
+pub const TIER_WAIT_MAX_MS: u64 = 2 * 60 * 60 * 1000;
 /// 임대를 다시 묻는 상한(서버 `LEASE_REISSUE_STALE_MS` 6분 + 폴·재시도 간격).
 pub const LEASE_WAIT_MAX_MS: u64 = 8 * 60_000;
+/// 빈 폴에서, 다시 물을 시각이 이만큼 지난 기다림 줄은 다른 기기가 끝낸 것으로 보고 걷는다([`crate::mention_ledger::Ledger::sweep_orphans`]).
+pub const ORPHAN_WAIT_MS: u64 = 5 * 60_000;
 /// 한 멘션을 관문 때문에 접어 다시 띄우는 횟수 상한(#1047 security F1 안전판).
 pub const GATE_REQUEUE_MAX: u32 = 5;
 
@@ -64,14 +72,20 @@ fn ask_meta(meta: Option<&Value>) -> Option<&serde_json::Map<String, Value>> {
 
 /// 정본 `askClosedNote` — 카드가 답 없이 닫혔을 때 턴에게 주는 사유.
 pub fn ask_closed_note(meta: Option<&Value>) -> &'static str {
-    let expired = ask_meta(meta)
+    let reason = ask_meta(meta)
         .and_then(|a| a.get("closedReason"))
-        .and_then(Value::as_str)
-        == Some("expired");
-    if expired {
-        "내가 낸 권한 요청이 승인 없이 시한을 넘겨 만료됐다 — 아직 그 권한이 필요하면 permission.request 로 다시 청하고, 필요 없으면 그것 없이 접어라"
-    } else {
-        "내가 낸 선택지에 사람이 답하지 않기로 했다 — 그 선택을 기다리지 말고, 지금 아는 것으로 접거나 다른 길을 골라라(같은 물음을 다시 내지 마라)"
+        .and_then(Value::as_str);
+    match reason {
+        Some("expired") => {
+            "내가 낸 권한 요청이 승인 없이 시한을 넘겨 만료됐다 — 아직 그 권한이 필요하면 permission.request 로 다시 청하고, 필요 없으면 그것 없이 접어라"
+        }
+        // 보류 — 「답하지 않기」와 달리 갈림길은 그대로 남아 있다. 사람이 그 카드에서 나중에 고르면 답으로 다시 깨어난다.
+        Some("held") => {
+            "내가 낸 선택지를 사람이 지금은 고르지 않기로 했다(보류) — 이 갈림길에 기대는 일은 시작하지 말고, 대신 정해서 진행하지도 마라. 같은 카드를 다시 세우지 마라(사람이 그 카드에서 나중에 고르면 답으로 다시 깨어난다). 카드에 계획 단계가 걸려 있으면 그 단계를 thread.plan.item 의 hold(까닭)와 reviewAt(7일 뒤)으로 보류로 적어라"
+        }
+        _ => {
+            "내가 낸 선택지에 사람이 답하지 않기로 했다 — 그 선택을 기다리지 말고, 지금 아는 것으로 접거나 다른 길을 골라라(같은 물음을 다시 내지 마라)"
+        }
     }
 }
 
@@ -265,9 +279,25 @@ pub fn is_plain_mention(entry: &Value, mention: &Value) -> bool {
     if !matches!(reason, "mention" | "thread_reply" | "dm") {
         return false;
     }
-    if ["team", "delegation", "delegatedBy", "viaEdit", "startedIn"]
-        .iter()
-        .any(|k| truthy(entry.get(*k)))
+    // `memoryWithheld` — 기억을 싣지 않을 부름은 다른 부름과 한 턴으로 묶지 않는다.
+    if [
+        "team",
+        "delegation",
+        "delegatedBy",
+        "viaEdit",
+        "startedIn",
+        "memoryWithheld",
+    ]
+    .iter()
+    .any(|k| truthy(entry.get(*k)))
+    {
+        return false;
+    }
+    // `contextAsker` — 소유자의 부름만 묶는다. 여러 사람의 부름을 한 턴에 섞으면 맥락을 가를 수 없다.
+    if entry
+        .get("contextAsker")
+        .and_then(Value::as_str)
+        .is_some_and(|a| a != "owner")
     {
         return false;
     }

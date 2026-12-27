@@ -158,8 +158,8 @@ async fn credential_failure_count_counts_only_unresolved_credential_lanes() {
 }
 
 /// 글의 칸 표지(`message.lane`, 마이그레이션 224)가 글 행에 그대로 실리는지 본다 — 목록 줄과 한 건 읽기 둘 다.
-/// 찍힌 글은 그 값, 안 찍힌 글은 `null` 이다(키는 늘 있다). 표지를 찍는 코드는 여기서 보지 않는다 — 칸을 직접 고친다.
-/// 이 파일에 둔 까닭: 같은 목록 문장을 같은 꼴로 읽고, 넣는 줄이 셋뿐이라 위 시험의 집계와 섞이지 않는다(채널이 다르다).
+/// 칸은 NOT NULL(마이그레이션 242)이라 언제나 `human`·`work` 가운데 하나다. 표지를 찍는 코드는 여기서 보지 않는다 — 칸을 직접 고친다.
+/// 이 파일에 둔 까닭: 같은 목록 문장을 같은 꼴로 읽고, 넣는 줄이 둘뿐이라 위 시험의 집계와 섞이지 않는다(채널이 다르다).
 #[tokio::test]
 async fn lane_rides_on_message_rows() {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
@@ -180,7 +180,7 @@ async fn lane_rides_on_message_rows() {
     )
     .await;
     let mut ids = Vec::new();
-    for lane in [Some("human"), Some("work"), None] {
+    for lane in ["human", "work"] {
         let id: String = sqlx::query_scalar(
             "insert into message(channel_id, author_id, body, kind) \
              values ($1::uuid, $2::uuid, 'x', 'user') returning id::text",
@@ -207,12 +207,9 @@ async fn lane_rides_on_message_rows() {
     .fetch_all(&db)
     .await
     .unwrap();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 2);
     for (id, lane) in &ids {
-        let want = match lane {
-            Some(l) => format!(r#""lane":"{l}""#),
-            None => r#""lane":null"#.to_string(),
-        };
+        let want = format!(r#""lane":"{lane}""#);
         let listed = rows
             .iter()
             .find(|r| r.contains(&format!(r#""id":"{id}""#)))

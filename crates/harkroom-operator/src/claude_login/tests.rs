@@ -85,6 +85,7 @@ fn submit_sends_first_line_only() {
     assert_eq!(first_line("abc"), "abc");
 }
 
+#[cfg(unix)]
 #[test]
 fn gates_keep_other_keys_and_skip_broken() {
     let mut m = Map::new();
@@ -198,6 +199,8 @@ fn start_rejects_reauth_of_missing_dup_slot_and_escape() {
     wait_done(&events);
 }
 
+// TERM 무시 자식은 유닉스 신호 시험이다 — Windows 는 TerminateProcess 하나뿐이라 유예 갈래가 없다.
+#[cfg(unix)]
 #[test]
 fn cancel_terms_then_kills_after_grace() {
     let (root, logins, events) = setup(

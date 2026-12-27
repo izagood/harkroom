@@ -871,6 +871,35 @@ mod tests {
         assert!(seen.len() > 50, "{}", seen.len());
     }
 
+    /// `message.fail` 의 `waitOnly` 는 등록된 불리언 칸이다 — 글자 `"true"` 는 처리기에 닿기 전에 거절된다
+    /// (처리기는 불리언 `true` 만 참으로 읽으므로, 조용히 거짓이 되는 대신 보낸 쪽이 꼴을 고치게 한다).
+    #[test]
+    fn message_fail_wait_only_is_a_boolean() {
+        let args = |v: Value| {
+            serde_json::json!({
+                "channelId": "00000000-0000-4000-8000-000000000001",
+                "body": "b",
+                "retryable": true,
+                "waitOnly": v
+            })
+        };
+        assert_eq!(
+            check("message.fail", &args(Value::Bool(true))),
+            Verdict::Pass
+        );
+        assert_eq!(
+            check("message.fail", &args(Value::Bool(false))),
+            Verdict::Pass
+        );
+        let Verdict::Reject(r) = check("message.fail", &args(Value::from("true"))) else {
+            panic!("글자는 거절이어야 한다")
+        };
+        assert!(
+            r.contains("Expected boolean, received string at waitOnly"),
+            "{r}"
+        );
+    }
+
     #[test]
     fn memory_set_empty_object_is_sdk_text() {
         let Verdict::Reject(r) = check("memory.set", &serde_json::json!({})) else {

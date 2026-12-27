@@ -31,6 +31,7 @@ import { A2uiChecklist, ChecklistHost, type ChecklistDeps } from './A2uiChecklis
 import { A2uiRowBox, InRowCell, rowIsEmpty, useInRowCell, type RowNodeLike } from './A2uiRow';
 import { A2uiImage } from './A2uiImage';
 import { A2uiAudio, A2uiAuthor, A2uiIcon, A2uiListBox, A2uiModalBox, A2uiTabsBox, A2uiVideo } from './A2uiV9';
+import { useWindowView, type WindowView } from '../state/windowView';
 
 /**
  * 메시지 `ui`(A2UI v1.0, harkroom 카탈로그 v1: Column·Text·Table·Stat, v4 링크: Text spans·표 링크 칸)를 본문 아래에 그린다.
@@ -646,17 +647,18 @@ function str(v: unknown): string {
  * https → OS 브라우저, `harkroom://message` → 앱 안 그 메시지, `harkroom://plan` → 계획 단계(없으면 그 스레드의 계획판).
  * 실패는 숨기지 않는다(본문 링크 `followLink` 와 같은 알림).
  */
-export async function openA2uiLink(h: A2uiHref, failText: (href: string) => string): Promise<void> {
+export async function openA2uiLink(h: A2uiHref, failText: (href: string) => string, view: WindowView): Promise<void> {
+  // 앱 안 목적지는 누른 창이 간다(`WindowView.openMessage`·`openPlanStep`) — 새 창의 링크가 메인을 옮기지 않는다.
   if (h.kind === 'message') {
-    await getController().openMessage(h.messageId);
+    await view.openMessage(h.messageId);
     return;
   }
   if (h.kind === 'plan') {
     if (h.stepId) {
-      await openPlanStep({ rootId: h.threadRootId, stepId: h.stepId, title: null });
+      await openPlanStep({ rootId: h.threadRootId, stepId: h.stepId, title: null }, view);
     } else {
       savePlanOpen(h.threadRootId, true);
-      await getController().openMessage(h.threadRootId);
+      await view.openMessage(h.threadRootId);
     }
     return;
   }
@@ -672,6 +674,7 @@ export async function openA2uiLink(h: A2uiHref, failText: (href: string) => stri
  *  host 는 `<bdi dir="ltr">` 로 감싼다 — 같은 문단의 방향 글자가 host 표시를 뒤집지 못하게(검사기 label_chars 의 겹 방어). */
 function A2uiLink({ text, href, stacked = false }: { text: string; href: unknown; stacked?: boolean }) {
   const t = useT();
+  const view = useWindowView();
   const h = parseA2uiHref(href);
   if (!h) return <span>{text}</span>;
   return (
@@ -682,7 +685,7 @@ function A2uiLink({ text, href, stacked = false }: { text: string; href: unknown
         className="cursor-pointer rounded-[2px] text-link underline underline-offset-2 hover:decoration-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         onClick={(e) => {
           e.preventDefault();
-          void openA2uiLink(h, (href) => t('chat.openLinkFailed', { href }));
+          void openA2uiLink(h, (href) => t('chat.openLinkFailed', { href }), view);
         }}
       >
         {text}

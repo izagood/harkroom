@@ -1,7 +1,7 @@
 //! MCP `inbox.poll` 의 빈 즉답 갈래(TS `mcpPlugin.ts` `inbox.poll`). Rust 는 **기다리지 않는 폴**(`timeoutMs` 없음·0)에
 //! 버전·임대가 없을 때 답한다. 줄이 없으면 — 그때 TS 는 `{entries:[],messages:[]}` 를 내고, 에이전트면
 //! `stopRequestedAt`(키는 늘 있다)을 덧붙인다. 줄이 있으면 `{entries,messages}`(본문 펼치기·시스템 줄 표시)에 에이전트면
-//! `memoryRev` — 위임 스위치(`HARKROOM_DELEGATION_V2`)가 없으면 TS. 그 밖은 모두 `None`(→ TS): (허브가 없을 때의) 긴 폴, (쓰기 풀이 없을 때의) `version` 기록·`lease`
+//! `memoryRev`(위임 v2 는 언제나 켬 — 옛 스위치는 걷었다). 그 밖은 모두 `None`(→ TS): (허브가 없을 때의) 긴 폴, (쓰기 풀이 없을 때의) `version` 기록·`lease`
 //! 임대(쓰기 — 쓰기 풀에 [`INBOX_LEASE_PRIVILEGES`] 가 있으면 [`answer_full`] 이 TS `leaseInboxEntries` 처럼 걸고 임대 걸린 줄을 빼고 읽는다),
 //! (쓰기 풀에 [`INBOX_POLL_WRITE_PRIVILEGES`] 가 없을 때의) 옛 러너 접기·아직 승인 안 된 종료 요청 — 있으면 [`answer_full`] 이 TS 처럼 쓴다(P6-1),
 //! zod 를 못 지나는 인자, DB 오류. 읽기만 한다 — 쓰기 권한(`*_PRIVILEGES`)이 필요 없다.
@@ -225,11 +225,8 @@ async fn fold_old_runner(
     version: Option<&str>,
     leased: bool,
 ) -> Option<()> {
-    // 접기는 v2 에서만 일어난다. 스위치를 모르면 줄이 있을 때 [`batch`] 가 TS 로 넘긴다 — 여기서는 건너뛴다.
-    let v2 =
-        crate::core::msg_post::delegation_v2(crate::env_once::get(&crate::env_once::DELEGATION_V2))
-            .unwrap_or(false);
-    if !folds_for(v2, args, version) {
+    // 위임 v2 는 언제나 켬(옛 스위치 `HARKROOM_DELEGATION_V2` 는 걷었다).
+    if !folds_for(true, args, version) {
         return Some(());
     }
     let rows = list_inbox(pool, &me.id, unread(me, leased), false)
@@ -584,10 +581,8 @@ async fn batch(
     version: Option<&str>,
     leased: bool,
 ) -> Option<String> {
-    // TS 는 스위치가 없으면 꺼짐으로 본다 — Rust 는 값이 없으면 모르니 TS 로(`msg_post::delegation_v2`).
-    let v2 = crate::core::msg_post::delegation_v2(crate::env_once::get(
-        &crate::env_once::DELEGATION_V2,
-    ))?;
+    // 위임 v2 는 언제나 켬(옛 스위치 `HARKROOM_DELEGATION_V2` 는 걷었다).
+    let v2 = true;
     // 위에서 `v2=false` 로 읽었으니, 켜졌으면 위임 요약이 붙은 줄로 다시 읽는다.
     let rows = if v2 {
         list_inbox(pool, &me.id, unread(me, leased), true)
@@ -622,6 +617,53 @@ async fn batch(
                 *e = to_followup(e)?;
             }
         }
+    }
+    // 시킨 사람·「남이 부른 적 있는 스레드」 — 실어 나르기만 한다. 못 읽으면 그 칸 없이 답한다(받는 쪽은 모름으로 읽는다).
+    if agent {
+        let roots: Vec<String> = rows.iter().map(|r| r.root.clone()).collect();
+        let assigned = crate::core::assign_principal::read(pool, &me.id, &ids, &roots).await;
+        // 소유자 아닌 사람이 시킨 부름이면 러너가 기억을 싣지 않게 한 칸을 더한다(스위치가 켜졌을 때만).
+        use crate::core::owner_memory;
+        let withhold = owner_memory::on(&me.id);
+        // 턴 맥락을 시킨 사람별로 가를 때 러너가 따를 한 칸(스위치가 켜졌을 때만).
+        use crate::core::turn_principal;
+        let split = turn_principal::on(&me.id);
+        let owner = if withhold || split {
+            owner_memory::owner(pool, &me.id).await
+        } else {
+            None
+        };
+        let doubtful = if withhold {
+            owner_memory::doubtful(pool, &me.id, &roots).await.ok()
+        } else {
+            None
+        };
+        entries = entries
+            .into_iter()
+            .zip(ids.iter().zip(&roots))
+            .map(|(e, (id, root))| {
+                let mut e = assigned.append(e, id, root);
+                if split {
+                    let v = turn_principal::wire(assigned.principal(id), owner.as_deref());
+                    e = crate::core::inbox_list::append_key(
+                        e,
+                        turn_principal::ASKER_FIELD,
+                        &Value::from(v).to_string(),
+                    );
+                }
+                if withhold
+                    && owner_memory::withheld(
+                        assigned.principal(id),
+                        doubtful.as_ref().map(|d| d.contains(root)),
+                        owner.as_deref(),
+                    )
+                {
+                    crate::core::inbox_list::append_key(e, owner_memory::WITHHELD_FIELD, "true")
+                } else {
+                    e
+                }
+            })
+            .collect();
     }
     let msgs: Vec<String> = sqlx::query_scalar::<_, String>(messages_sql())
         .bind(&ids)

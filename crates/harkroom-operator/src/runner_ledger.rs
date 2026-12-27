@@ -15,7 +15,6 @@
 use serde::Serialize;
 use serde_json::Value;
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -213,16 +212,9 @@ pub fn write_runner_ledger(app_data_dir: &Path, entries: &[RunnerLedgerEntry], l
     let result = (|| -> std::io::Result<()> {
         // 장부에 러너 링크 secret 이 들므로 새로 만드는 폴더는 0700(umask 에 맡기지 않는다, security #1894 낮음).
         // 이미 있는 폴더의 권한은 바꾸지 않는다 — TS 오퍼레이터와 같이 쓰는 폴더라 손대는 범위를 넓히지 않는다. 파일은 0600 이다.
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(app_data_dir.join("operator"))?;
+        harkroom_os::privfs::create_dir_all_private(&app_data_dir.join("operator"))?;
         let text = serde_json::to_string(&body).map_err(std::io::Error::other)?;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut f = harkroom_os::privfs::create_new_private(&tmp)?;
         f.write_all(text.as_bytes())?;
         drop(f);
         std::fs::rename(&tmp, &path)

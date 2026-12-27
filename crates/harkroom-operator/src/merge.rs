@@ -4,7 +4,6 @@
 use harkroom_proto::p1::{RUNNER_LINK_PROTOCOL_VERSION, RunnerLinkKind};
 use serde_json::{Map, Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 pub const MERGE_TOOL: &str = "repo.merge";
@@ -200,7 +199,7 @@ pub fn call_operator_tool_as(
     let started = std::time::Instant::now();
     let mut delay = Duration::from_millis(200);
     let mut sock = loop {
-        if let Ok(s) = UnixStream::connect(&link.socket_path) {
+        if let Ok(s) = harkroom_os::ipc::connect_operator(&link.socket_path) {
             break s;
         }
         if started.elapsed() + delay > LINK_DOWN_GRACE {

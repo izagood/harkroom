@@ -36,6 +36,8 @@ export interface ThreadProgress {
   waiting: number;
   /** 예약 목록을 못 읽었다 — `waiting` 은 모자랄 수 있다. 0 으로 말하지 않고 점선 칸 「기다림 모름」을 세운다. */
   waitingUnknown: boolean;
+  /** 마지막 턴을 사람이 멈췄고 그 뒤 에이전트가 움직이지 않았다 — 설 칸이 없을 때 「끝남」 대신 「멈춤」이다. */
+  stopped: boolean;
   /** 오늘(이 기기의 0시부터) 올라온 완료 보고. */
   doneToday: number;
   /** 마지막 완료 보고의 시각. 한 번도 없으면 `null`. 빈 띠의 「마지막 끝」 재료다. */
@@ -72,16 +74,20 @@ export function threadProgress(input: ThreadProgressInput): ThreadProgress {
   let gateMine = false;
   // 늦은 시작(`slow_start`)은 막힘이 아니라 기다림으로 센다(`threadState` 와 같다).
   let quiet = false;
+  let stoppedBy: string | null = null;
   const dayStart = startOfDay(now);
 
   for (const m of messages) {
     const fm = readFailureMeta(m.meta);
-    if (fm != null) {
+    // 사람이 멈춘 것(`canceled`)은 막힘이 아니라 「멈춤」이다 — 같은 규칙으로 켜고 끈다(서버 `thread_status_facts` 와 같다).
+    if (stoppedBy && moves(m, stoppedBy)) stoppedBy = null;
+    if (fm?.code === 'canceled') stoppedBy = m.authorId;
+    if (fm != null && fm.code !== 'canceled') {
       failed = true;
       failedBy = m.authorId;
       gateMine = (fm.code === 'account_gate' || fm.code === 'folder_trust') && myAccountId != null && fm.awaitingAccountId === myAccountId;
       quiet = fm.code === 'slow_start';
-    } else if (failed && (m.kind === 'progress' || m.kind === 'wake' || readReportMeta(m.meta) != null || m.authorId === failedBy)) {
+    } else if (failed && moves(m, failedBy)) {
       failed = false;
       failedBy = null;
       gateMine = false;
@@ -107,10 +113,16 @@ export function threadProgress(input: ThreadProgressInput): ThreadProgress {
         : (legacyRunning ? 1 : 0),
     waiting: otherAsks + (failed && quiet ? 1 : 0) + (wakes ?? 0) + (input.workWaiting ?? 0),
     waitingUnknown: wakes === null,
+    stopped: stoppedBy !== null,
     doneToday,
     lastDoneAt,
     lastReplyAt,
   };
+}
+
+/** 이 글이 `by` 의 실패·멈춤을 푸는가 — `threadState` 의 `resolvesFailure` 와 같은 규칙. */
+function moves(m: MessageRow, by: string | null): boolean {
+  return m.kind === 'progress' || m.kind === 'wake' || readReportMeta(m.meta) != null || m.authorId === by;
 }
 
 /** 띠에 설 칸이 하나도 없는가(「진행 중인 일 없음」 한 줄로 줄인다). 「모름」은 칸이다. */

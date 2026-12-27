@@ -64,6 +64,35 @@ afterEach(() => {
   usePrefsStore.getState().setLocale('system');
 });
 
+describe('DM 머리', () => {
+  const open = (memberIds: string[]) => {
+    fakeController();
+    useAppStore.getState().set({ channels: [], dms: [{ id: 'd1', memberIds, lastMessageAt: null }], activeChannelId: 'd1', messages: { d1: [] } });
+    render(<ChannelPane />);
+    return screen.getByTestId('dm-header-avatar');
+  };
+  it('상대의 아바타가 이름 앞에 서고 낭독기는 이름만 읽는다', () => {
+    const face = open(['u1', 'u2']);
+    expect(face.getAttribute('aria-hidden')).toBe('true');
+    expect(face.nextElementSibling?.textContent).toBe('bot');
+  });
+  it('혼자 쓰는 메모는 머리에 「나」라고 적는다', () => {
+    expect(open(['u1']).nextElementSibling?.textContent).toBe('나');
+  });
+  it('목록에 아직 없는 대화는 「나」라고 적지 않고 비워 둔다', () => {
+    fakeController();
+    useAppStore.getState().set({ channels: [], dms: [], activeChannelId: 'd9', messages: { d9: [] } });
+    render(<ChannelPane />);
+    expect(screen.getByTestId('dm-header-name').textContent).toBe('');
+    expect(screen.queryByTestId('dm-header-avatar')).toBeNull();
+  });
+  it('긴 이름은 줄고 전체 이름은 title 로 읽는다', () => {
+    const name = open(['u1', 'u2']).nextElementSibling!;
+    expect(name.className).toContain('truncate');
+    expect(name.getAttribute('title')).toBe('bot');
+  });
+});
+
 describe('ChannelPane', () => {
   /**
    * **문서·파일은 탭이다**(UX ① H1). 곁창이던 때는 채널 열이 좁을 때 곁창이 320px 을 먼저
@@ -74,17 +103,17 @@ describe('ChannelPane', () => {
   it('문서 탭은 대화를 내리지 않고 덮으며, 대화 탭으로 돌아오면 그대로다', async () => {
     fakeController();
     render(<ChannelPane />);
-    const composer = screen.getByPlaceholderText(/Message/);
+    const composer = screen.getByPlaceholderText(/글 쓰기$/);
     expect(screen.getByTestId('channel-view-messages').getAttribute('aria-selected')).toBe('true');
 
     fireEvent.click(screen.getByTestId('channel-view-doc'));
     expect(screen.getByTestId('channel-view-doc').getAttribute('aria-selected')).toBe('true');
     // 작성창은 **남아 있고**(같은 노드), 덮인 상자 안에 있다.
-    expect(screen.getByPlaceholderText(/Message/)).toBe(composer);
+    expect(screen.getByPlaceholderText(/글 쓰기$/)).toBe(composer);
     expect(composer.closest('[inert]')).not.toBeNull();
 
     fireEvent.click(screen.getByTestId('channel-view-messages'));
-    expect(screen.getByPlaceholderText(/Message/)).toBe(composer);
+    expect(screen.getByPlaceholderText(/글 쓰기$/)).toBe(composer);
     expect(composer.closest('[inert]')).toBeNull();
   });
 
@@ -276,13 +305,24 @@ describe('ChannelPane', () => {
       messages: { d1: [] },
     });
     render(<ChannelPane />);
-    expect(screen.getByPlaceholderText('Message bot')).toBeTruthy();
+    expect(screen.getByPlaceholderText('bot에게 메시지 보내기')).toBeTruthy();
+  });
+
+  it('혼자 쓰는 메모의 글 칸은 빈 이름 대신 「나에게 메모 남기기」다', () => {
+    fakeController();
+    useAppStore.getState().set({
+      dms: [{ id: 'd1', memberIds: ['u1'], lastMessageAt: null }],
+      activeChannelId: 'd1',
+      messages: { d1: [] },
+    });
+    render(<ChannelPane />);
+    expect(screen.getByPlaceholderText('나에게 메모 남기기')).toBeTruthy();
   });
 
   it('keeps the channel prefix on the composer for a standard channel', () => {
     fakeController();
     render(<ChannelPane />);
-    expect(screen.getByPlaceholderText('Message #general')).toBeTruthy();
+    expect(screen.getByPlaceholderText('#general에 글 쓰기')).toBeTruthy();
   });
 
   it('renders root messages only, resolves author handles', () => {
@@ -302,7 +342,7 @@ describe('ChannelPane', () => {
   it('sends on Enter and clears composer', () => {
     const c = fakeController();
     render(<ChannelPane />);
-    const box = screen.getByPlaceholderText('Message #general') as HTMLTextAreaElement;
+    const box = screen.getByPlaceholderText('#general에 글 쓰기') as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: 'hi there' } });
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(c.send).toHaveBeenCalledWith('hi there', [], 'c1');
@@ -334,7 +374,7 @@ describe('ChannelPane', () => {
   it('ignores whitespace-only input and keeps draft', () => {
     const c = fakeController();
     render(<ChannelPane />);
-    const box = screen.getByPlaceholderText('Message #general') as HTMLTextAreaElement;
+    const box = screen.getByPlaceholderText('#general에 글 쓰기') as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: '   ' } });
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(c.send).not.toHaveBeenCalled();
@@ -345,7 +385,7 @@ describe('ChannelPane', () => {
     const c = fakeController();
     c.send.mockRejectedValueOnce(new Error('send failed'));
     render(<ChannelPane />);
-    const box = screen.getByPlaceholderText('Message #general') as HTMLTextAreaElement;
+    const box = screen.getByPlaceholderText('#general에 글 쓰기') as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: 'hi there' } });
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(c.send).toHaveBeenCalledWith('hi there', [], 'c1');

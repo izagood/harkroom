@@ -1,5 +1,5 @@
 /**
- * 멤버와 초대 › **역할·권한 칸**(designer 시안 B). 화면은 서버 규칙(`grantRoutes.ts`)을 비추기만 한다 —
+ * 멤버와 그룹 › **역할·권한 칸**(designer 시안 B). 화면은 서버 규칙(`grantRoutes.ts`)을 비추기만 한다 —
  * 누가 무엇을 바꿀 수 있는지가 서버와 갈리면 누른 뒤 403 이 나고, 그건 「할 수 있다」는 거짓 신호다.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -59,26 +59,31 @@ describe('역할 바꾸기 규칙 — 서버와 같다', () => {
   });
 });
 
-describe('멤버와 초대 › 역할·권한 칸', () => {
-  it('줄마다 역할 칩이 서고, 줄을 누르면 그 사람의 칸이 열린다', async () => {
+describe('멤버와 그룹 › 역할·권한 칸', () => {
+  it('줄마다 역할 꼬리표가 서고, 펼치면 그 줄 아래에 그 사람의 칸이 열린다 — 하나만', async () => {
     fakeController();
     seed(owner);
     render(<InviteSettings />);
     const row = screen.getByTestId('directory-row-m1');
     expect(within(row).getByTestId('role-chip').getAttribute('data-role')).toBe('member');
-    fireEvent.click(row);
-    const side = await screen.findByTestId('member-access-side');
-    expect(side.textContent).toContain('@dev');
-    // 좁은 폭용 펼침도 같은 사람이다(container query 로 하나만 보인다).
-    expect(screen.getByTestId('member-access-inline').textContent).toContain('@dev');
+    const toggle = screen.getByTestId('member-toggle-m1');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(within(row).getByTestId('member-access')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('member-toggle-g1'));
+    expect(screen.getAllByTestId('member-access')).toHaveLength(1);
+    expect(within(row).queryByTestId('member-access')).toBeNull();
+    fireEvent.click(screen.getByTestId('member-toggle-g1'));
+    expect(screen.queryByTestId('member-access')).toBeNull();
   });
 
   it('owner 가 member 에게 「에이전트 만들기」를 켜면 전역 grant 를 준다', async () => {
     const c = fakeController();
     seed(owner);
     render(<InviteSettings />);
-    fireEvent.click(screen.getByTestId('directory-row-m1'));
-    const sw = await screen.findByTestId('member-access-side-cap-agent.create');
+    fireEvent.click(screen.getByTestId('member-toggle-m1'));
+    const sw = await screen.findByTestId('member-access-cap-agent.create');
     expect((sw as HTMLInputElement).checked).toBe(false);
     fireEvent.click(sw);
     await waitFor(() => expect(c.putGrant).toHaveBeenCalledWith('m1', { capability: 'agent.create', scope: '', expiresAt: null }));
@@ -90,13 +95,13 @@ describe('멤버와 초대 › 역할·권한 칸', () => {
     c.deleteGrant.mockRejectedValueOnce(new Error('boom'));
     seed(owner);
     render(<InviteSettings />);
-    fireEvent.click(screen.getByTestId('directory-row-m1'));
-    const sw = await screen.findByTestId('member-access-side-cap-agent.create');
+    fireEvent.click(screen.getByTestId('member-toggle-m1'));
+    const sw = await screen.findByTestId('member-access-cap-agent.create');
     await waitFor(() => expect((sw as HTMLInputElement).checked).toBe(true));
     fireEvent.click(sw);
     await waitFor(() => expect(c.deleteGrant).toHaveBeenCalledWith('m1', 'agent.create', ''));
     await waitFor(() => expect((sw as HTMLInputElement).checked).toBe(true));
-    expect(within(screen.getByTestId('member-access-side')).getByRole('alert').textContent).toContain('Couldn’t change it');
+    expect(within(screen.getByTestId('member-access')).getByRole('alert').textContent).toContain('Couldn’t change it');
   });
 
   it('만료가 지난 grant 는 꺼진 것으로 보인다 — 서버 판정과 같다', async () => {
@@ -106,21 +111,24 @@ describe('멤버와 초대 › 역할·권한 칸', () => {
     ]);
     seed(owner);
     render(<InviteSettings />);
-    fireEvent.click(screen.getByTestId('directory-row-m1'));
-    const team = await screen.findByTestId('member-access-side-cap-team.create');
+    fireEvent.click(screen.getByTestId('member-toggle-m1'));
+    const team = await screen.findByTestId('member-access-cap-team.create');
     await waitFor(() => expect((team as HTMLInputElement).checked).toBe(true));
-    expect((screen.getByTestId('member-access-side-cap-agent.create') as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByTestId('member-access-cap-agent.create') as HTMLInputElement).checked).toBe(false);
   });
 
-  it('admin 승격은 확인 창을 거친다 — 확인해야 PUT /role 이 나간다', async () => {
+  it('관리자 승격은 한 번 더 묻는다 — 확인해야 PUT /role 이 나간다', async () => {
     const c = fakeController();
     seed(owner);
     render(<InviteSettings />);
-    fireEvent.click(screen.getByTestId('directory-row-m1'));
-    fireEvent.click(await screen.findByTestId('member-access-side-role-admin'));
+    fireEvent.click(screen.getByTestId('member-toggle-m1'));
+    fireEvent.click(await screen.findByRole('radio', { name: /Admin/ }));
     expect(c.setRole).not.toHaveBeenCalled();
-    const dialog = await screen.findByRole('dialog');
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Make admin' }));
+    fireEvent.click(within(screen.getByTestId('member-promote')).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByTestId('member-promote')).toBeNull();
+    expect(c.setRole).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('radio', { name: /Admin/ }));
+    fireEvent.click(within(screen.getByTestId('member-promote')).getByRole('button', { name: 'Make admin' }));
     await waitFor(() => expect(c.setRole).toHaveBeenCalledWith('m1', 'admin'));
   });
 
@@ -128,47 +136,62 @@ describe('멤버와 초대 › 역할·권한 칸', () => {
     const c = fakeController();
     seed(admin);
     render(<InviteSettings />);
-    fireEvent.click(screen.getByTestId('directory-row-m1'));
-    fireEvent.click(await screen.findByTestId('member-access-side-role-guest'));
+    fireEvent.click(screen.getByTestId('member-toggle-m1'));
+    fireEvent.click(await screen.findByRole('radio', { name: /Guest/ }));
     await waitFor(() => expect(c.setRole).toHaveBeenCalledWith('m1', 'guest'));
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByTestId('member-promote')).toBeNull();
   });
 
-  it('admin 에게 admin 으로 올리는 칸은 잠기고, 그 까닭을 말한다', async () => {
+  it('관리자에게는 관리자로 올리는 칸이 없고, 그 까닭을 말한다', async () => {
     fakeController();
     seed(admin);
     render(<InviteSettings />);
-    fireEvent.click(screen.getByTestId('directory-row-m1'));
-    const radio = await screen.findByTestId('member-access-side-role-admin');
-    expect((radio as HTMLInputElement).disabled).toBe(true);
-    expect(screen.getByTestId('member-access-side').textContent).toContain('Only the owner can promote to admin');
+    fireEvent.click(screen.getByTestId('member-toggle-m1'));
+    await screen.findByTestId('member-access-cap-agent.create');
+    expect(screen.queryByRole('radio', { name: /Admin/ })).toBeNull();
+    expect(screen.getByTestId('member-access').textContent).toContain('Only the owner can promote to admin');
   });
 
-  it('member 는 남의 칸을 읽기만 하고, 남의 grant 는 묻지도 않는다(서버 403)', async () => {
-    const c = fakeController();
+  it('소유자의 역할은 아무도 못 바꾼다', () => {
+    fakeController();
+    seed(owner);
+    render(<InviteSettings />);
+    fireEvent.click(screen.getByTestId('member-toggle-o1'));
+    expect(screen.getByTestId('member-access').textContent).toContain('The owner’s role can’t be changed');
+    expect(within(screen.getByTestId('member-access')).queryByRole('radio')).toBeNull();
+  });
+
+  it('멤버는 남의 것을 읽기만 하고, 남의 grant 는 묻지도 않는다(서버 403)', async () => {
+    const c = fakeController([{ capability: 'agent.create', scope: '' }]);
     const other: AccountView = acc('m2', 'qa');
     seed(member);
     useActiveStore.getState().set({ accounts: { ...useActiveStore.getState().accounts, m2: other } });
     render(<InviteSettings />);
-    fireEvent.click(screen.getByTestId('directory-row-m2'));
-    const side = await screen.findByTestId('member-access-side');
-    expect((within(side).getByTestId('member-access-side-role-guest') as HTMLInputElement).disabled).toBe(true);
-    expect(screen.getByTestId('member-access-side-caps').textContent).toContain('Only admins can see other people’s permissions');
+    fireEvent.click(screen.getByTestId('member-toggle-m2'));
+    const panel = await screen.findByTestId('member-access');
+    // 바꿀 수 있는 것이 하나도 없으면 고르는 칸도 스위치도 없다 — 잠근 컨트롤을 늘어놓지 않는다.
+    expect(within(panel).queryByRole('radio')).toBeNull();
+    expect(panel.querySelector('input')).toBeNull();
+    expect(screen.getByTestId('member-access-caps').textContent).toContain('Only admins can see other people’s permissions');
     expect(c.listGrants).not.toHaveBeenCalled();
-    // 자기 것은 읽는다 — 스위치는 잠긴 채로.
-    fireEvent.click(screen.getByTestId('directory-row-m1'));
-    const sw = await screen.findByTestId('member-access-side-cap-agent.create');
-    expect((sw as HTMLInputElement).disabled).toBe(true);
+    // 자기 것은 글로 읽는다 — 스위치 없이.
+    fireEvent.click(screen.getByTestId('member-toggle-m1'));
+    expect((await screen.findByTestId('member-has-agent.create')).getAttribute('data-on')).toBe('true');
+    expect(screen.getByTestId('member-has-team.create').getAttribute('data-on')).toBe('false');
+    expect(screen.queryByTestId('member-access-cap-agent.create')).toBeNull();
     expect(c.listGrants).toHaveBeenCalledWith('m1');
   });
 
-  it('[← 초대] 로 돌아가면 초대 칸이 다시 선다', async () => {
-    fakeController();
-    seed(owner);
+  it('손님은 관리자·다른 멤버의 권한을 보지 못하고, 누구의 grant 도 묻지 않는다', () => {
+    const c = fakeController();
+    seed(guest);
     render(<InviteSettings />);
-    fireEvent.click(screen.getByTestId('directory-row-m1'));
-    const side = await screen.findByTestId('member-access-side');
-    fireEvent.click(within(side).getByRole('button', { name: '← Invite' }));
-    expect(screen.queryByTestId('member-access-side')).toBeNull();
+    for (const id of ['o1', 'a1', 'm1']) {
+      fireEvent.click(screen.getByTestId(`member-toggle-${id}`));
+      expect(screen.getByTestId('member-access-caps').textContent).toContain('Only admins can see');
+      expect(within(screen.getByTestId('member-access')).queryByRole('radio')).toBeNull();
+    }
+    expect(c.listGrants).not.toHaveBeenCalled();
+    expect(c.loginIds).not.toHaveBeenCalled();
   });
 });

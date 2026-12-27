@@ -29,6 +29,7 @@ pub mod adopt;
 pub mod agent_cli;
 pub mod api_cli;
 pub mod assignments;
+pub mod auto_update;
 pub mod bridge;
 pub mod callback_page;
 pub mod chrome_host;
@@ -40,8 +41,12 @@ pub mod codex_accounts;
 pub mod codex_code_mode;
 pub mod codex_hook;
 pub mod codex_login;
+pub mod codex_permission;
 pub mod community;
+pub mod connect_addr;
 pub mod device_capacity;
+pub mod direct_cli;
+pub mod direct_link;
 pub mod doctor;
 pub mod endpoint;
 pub mod file_lock;
@@ -65,14 +70,19 @@ pub mod mcp_config;
 pub mod mcp_oauth;
 pub mod mcp_token_push;
 pub mod merge;
+pub mod model_relay;
 pub mod op_token;
+pub mod open_files;
 pub mod pr_diff_id;
 pub mod pr_gate;
 pub mod pr_watch_poller;
 pub mod provider_lane_mount;
 pub mod provider_usage;
+pub mod push;
 pub mod register_cli;
 pub mod relay_mux;
+pub mod relay_rules;
+pub mod relay_usage;
 pub mod retiring;
 pub mod runner_ledger;
 pub mod runner_link;
@@ -87,6 +97,7 @@ pub mod status_beat;
 pub mod switches;
 pub mod tool_rules;
 pub mod turn_api;
+pub mod turn_bg_round;
 pub mod turn_command;
 pub mod turn_git_credential;
 pub mod turn_keys;
@@ -96,7 +107,9 @@ pub mod turn_peek;
 pub mod turn_pr_status;
 pub mod turn_review_record;
 pub mod turn_secrets;
+pub mod turn_slot_ledger;
 pub mod turn_slots;
+pub mod turn_tool_hide;
 pub mod turn_uploads;
 pub mod update;
 pub mod usage_meter;
@@ -108,9 +121,9 @@ pub mod ws_dialer;
 
 /// 시험 전용: 러너 시험의 fork 와, 소켓을 bind 했다 닫아 「잔해」를 만드는 시험이 겹치지 않게 한다.
 /// fork 와 exec 사이에 자식이 그 듣는 fd 를 잠깐 물려받으면 잔해가 「살아 있음」으로 보인다(로컬 1/9 재현).
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) static FORK_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn fork_guard() -> std::sync::MutexGuard<'static, ()> {
     FORK_GUARD.lock().unwrap_or_else(|p| p.into_inner())
 }

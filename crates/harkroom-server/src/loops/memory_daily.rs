@@ -5,7 +5,10 @@
 //! - 꺼져 있던 에이전트: 회차가 24시간 동안 대기한다. 그 사이 접속하면 한 번 집는다. 넘기면 닫히고 다음 날 것이 선다 — 쌓이지 않는다.
 //! - 건너뛰기: 정리 신호가 없고, 지난 정리 뒤 쓴(새로 만들거나 고친) 기억이 [`DAILY_WRITES`]개보다 적으면 넣지 않는다.
 //!   쓴 것이 하나라도 있고 지난 정리가 [`DAILY_STALE_DAYS`]일 넘었으면 넣는다 — 적게 쓰는 에이전트도 한 주에 한 번은 본다.
+//!   이 오래됨 조건은 살아 있는 기억(core 제외)이 [`DAILY_STALE_MIN_ITEMS`]개 이상일 때만 건다.
 //!   기준은 「끝난 정리」 뒤라 건너뛴 날의 쓰기는 다음 날로 쌓인다(잃지 않는다).
+//!   쓴 기억은 지금 살아 있는 것만 센다 — 보관하면 `updated_at` 이 보관 시각이 되므로, 한 번도 정리하지 않은 계정(기준
+//!   `-infinity`)에서는 예전에 만들고 바로 보관한 기억까지 쓰기로 셈해져 할 일 없는 회차가 떴다.
 //! - 다른 백그라운드(증류·구조 정리)의 전역 스위치·하루 상한은 보지 않는다.
 use sqlx::PgPool;
 use std::collections::HashSet;
@@ -30,6 +33,10 @@ pub const NEAR_PAIRS: i64 = 1;
 pub const DAILY_WRITES: i32 = 5;
 /// 쓴 것이 [`DAILY_WRITES`] 보다 적어도 지난 정리가 이만큼 지났으면 넣는다.
 pub const DAILY_STALE_DAYS: i32 = 7;
+/// [`DAILY_STALE_DAYS`] 조건은 살아 있는 기억(core·보관 제외)이 이만큼 이상인 에이전트에만 건다. 분석(12-05 회차):
+/// 기억이 몇 개뿐인 에이전트는 합치거나 줄일 거리가 없어 회차가 아무것도 안 고치고 끝났다. 그런 에이전트도
+/// [`DAILY_WRITES`] 개를 쓰거나 다른 신호(긴 기억·깨진 링크·비슷한 짝)가 있으면 그대로 뜬다.
+pub const DAILY_STALE_MIN_ITEMS: i32 = 4;
 const NAME_SIMILARITY: f64 = 0.6;
 
 pub const MEMORY_DAILY_PRIVILEGES: &[(&str, &str)] = &[
@@ -71,16 +78,19 @@ pub enum Similar {
     Names,
 }
 
-/// (계정, core 길이, 활성 수, journal 수, 긴 것 수, 요약 없는 것 수, 지난 정리 뒤 쓴 기억 수, 지난 정리가 오래됐나, slug 들).
-type Candidate = (String, i32, i32, i32, i32, i32, i32, bool, Vec<String>);
+/// (계정, core 길이, 활성 수, journal 수, 긴 것 수, 요약 없는 것 수, 지난 정리 뒤 쓴 기억 수, 지난 정리가 오래됐나, slug 들,
+/// core 뺀 활성 수).
+type Candidate = (String, i32, i32, i32, i32, i32, i32, bool, Vec<String>, i32);
 
 const CANDIDATES_SQL: &str = "select a.id::text, \
        coalesce((select char_length(value) from agent_memory where account_id = a.id and slug = 'core'), 0)::int, \
        m.active, m.journals, m.large, m.undescribed, \
-       (select count(*) from (select x.slug from agent_memory x where x.account_id = a.id and x.slug <> 'core' and x.updated_at > l.at \
-          union select r.slug from agent_memory_revision r where r.account_id = a.id and r.slug <> 'core' and r.replaced_at > l.at) w)::int as writes, \
+       (select count(*) from (select x.slug from agent_memory x where x.account_id = a.id and x.slug <> 'core' \
+            and x.archived_at is null and x.updated_at > l.at \
+          union select r.slug from agent_memory_revision r where r.account_id = a.id and r.slug <> 'core' and r.replaced_at > l.at \
+            and exists (select 1 from agent_memory y where y.account_id = a.id and y.slug = r.slug and y.archived_at is null)) w)::int as writes, \
        l.at < now() - make_interval(days => $3) as stale, \
-       m.slugs \
+       m.slugs, m.items \
      from account a \
      join agent_config ac on ac.account_id = a.id and ac.harness = $1 and ac.memory_cleanup_on \
      cross join lateral (select coalesce((select max(j.finished_at) from bg_job j \
@@ -90,7 +100,8 @@ const CANDIDATES_SQL: &str = "select a.id::text, \
             (count(*) filter (where kind = 'journal'))::int as journals, \
             (count(*) filter (where slug <> 'core' and kind <> 'journal' and char_length(value) > $2))::int as large, \
             (count(*) filter (where slug <> 'core' and kind <> 'journal' and coalesce(description, '') = ''))::int as undescribed, \
-            coalesce(array_agg(slug order by slug) filter (where slug <> 'core' and kind <> 'journal'), '{}') as slugs \
+            coalesce(array_agg(slug order by slug) filter (where slug <> 'core' and kind <> 'journal'), '{}') as slugs, \
+            (count(*) filter (where slug <> 'core'))::int as items \
           from agent_memory where account_id = a.id and archived_at is null) m \
      where a.kind = 'agent' and a.deleted_at is null and a.disabled_at is null and m.active > 0";
 
@@ -127,7 +138,7 @@ fn similar_pairs(slugs: &[String]) -> usize {
 
 /// 정리를 띄울 까닭 — 비면 그날은 띄우지 않는다.
 fn reasons(c: &Candidate, similar: &Similar) -> Vec<&'static str> {
-    let (_, core, active, journals, large, undescribed, writes, stale, slugs) = c;
+    let (_, core, active, journals, large, undescribed, writes, stale, slugs, items) = c;
     // 앞 세 신호는 옛 정리 생산자와 같은 판정.
     let mut r = super::bg_produce::cleanup_reasons(*core, *active, *journals, true);
     if *large > 0 {
@@ -144,7 +155,9 @@ fn reasons(c: &Candidate, similar: &Similar) -> Vec<&'static str> {
         r.push("similar_pairs");
     }
     // 다른 신호가 있으면 그것만으로 띄운다 — 「daily」 는 다른 까닭이 없을 때 쓴 기억이 쌓였는지만 본다.
-    if *writes >= DAILY_WRITES || (*writes > 0 && *stale) {
+    // 오래됨 조건은 기억이 적은 에이전트에 걸지 않는다 — 한 번도 정리하지 않은 계정은 늘 오래됨이고 쓴 기억이 전부라서,
+    // 공통 기억 하나가 여러 에이전트에 쓰이면 몇 개뿐인 에이전트까지 모두 뜬다.
+    if *writes >= DAILY_WRITES || (*writes > 0 && *stale && *items >= DAILY_STALE_MIN_ITEMS) {
         r.push("daily");
     }
     r
@@ -257,7 +270,18 @@ mod tests {
     }
 
     fn c(writes: i32, stale: bool) -> Candidate {
-        ("a".into(), 0, 1, 0, 0, 0, writes, stale, vec![])
+        (
+            "a".into(),
+            0,
+            1,
+            0,
+            0,
+            0,
+            writes,
+            stale,
+            vec![],
+            DAILY_STALE_MIN_ITEMS,
+        )
     }
 
     #[test]
@@ -269,6 +293,20 @@ mod tests {
         assert_eq!(reasons_n(&c(DAILY_WRITES, false)), ["daily"]);
         assert_eq!(reasons_n(&c(1, true)), ["daily"]);
         assert_eq!(DAILY_WRITES, 5);
+    }
+
+    /// 기억이 적은 에이전트는 오래됨만으로 뜨지 않는다 — 쓴 기억이 문턱에 닿거나 다른 신호가 있으면 뜬다.
+    #[test]
+    fn stale_skips_small_agents() {
+        let mut x = c(1, true);
+        x.9 = DAILY_STALE_MIN_ITEMS - 1;
+        assert!(reasons_n(&x).is_empty());
+        x.6 = DAILY_WRITES;
+        assert_eq!(reasons_n(&x), ["daily"]);
+        x.6 = 1;
+        x.4 = 1;
+        assert_eq!(reasons_n(&x), ["large_items"]);
+        assert_eq!(DAILY_STALE_MIN_ITEMS, 4);
     }
 
     /// 러너 정리 지시문의 「긴 기억」 문턱과 이 신호의 문턱이 같다 — 어긋나면 신호는 뜨는데 회차는 「한도 안」이라 둔다.

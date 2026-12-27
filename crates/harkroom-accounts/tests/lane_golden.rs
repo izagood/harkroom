@@ -1,6 +1,9 @@
 //! 정본(TS) 골든과 같은 답 — `golden/lane.json` 은 `packages/shared/test/claudeAccountLaneGolden.test.ts` 가
 //! TS `loadClaudeAccountLane`·`claudeAccountUse` 를 **실행해서** 쓴다. 여기서는 같은 입력으로 같은 디스크 모양을
 //! 임시 폴더에 만들고 Rust 판을 돌려, 표본 하나라도 한 칸이 다르면 실패한다.
+//! 디스크 모양을 심볼릭 링크로 만들므로 유닉스에서만 돈다(Windows 는 링크 만들기에 권한이 필요하다).
+#![cfg(unix)]
+
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::symlink;

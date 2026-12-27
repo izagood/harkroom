@@ -200,13 +200,8 @@ pub async fn answer(read: &PgPool, me: &Account, args: &Value) -> Option<String>
         // 거울도 TS 처럼 이어서 대신하기 검사를 한다.
     }
     let o = args.as_object()?;
+    // 대신할 카드 수에 상한은 없다(소유자 결정 2026-12-13 — 숫자로만 막는 상한을 없앤다). 카드마다 아래 검사를 지나야 한다.
     let olds = supersedes_list(o);
-    if olds.len() > ASK_SUPERSEDES_MAX {
-        return Some(err(
-            "supersedes_too_many",
-            "list at most 4 cards in supersedes",
-        ));
-    }
     let thread = o.get("threadRootId").and_then(Value::as_str);
     for old in olds {
         let row: Option<(Value, String, Option<String>, Option<String>)> =
@@ -270,9 +265,6 @@ fn mirror_message(code: &str) -> &'static str {
     }
 }
 
-/// TS `ASK_SUPERSEDES_MAX`.
-const ASK_SUPERSEDES_MAX: usize = 4;
-
 /// TS `checkAskSupersede` 의 옛 카드 읽기(읽기 풀의 `message` SELECT).
 const SUPERSEDE_SQL: &str = "select meta, channel_id::text, thread_root_id::text, author_id::text
        from message where id = $1::uuid and deleted_at is null";
@@ -331,7 +323,11 @@ fn supersede_refusal(
     let ask = meta.get("ask");
     let f = |k: &str| ask.and_then(|a| a.get(k));
     if present(f("answeredWith"))
-        || (present(f("closedAt")) && f("closedReason") != Some(&Value::from("replied")))
+        || (present(f("closedAt"))
+            && !matches!(
+                f("closedReason").and_then(Value::as_str),
+                Some("replied" | "held")
+            ))
     {
         return Some("supersedes_resolved");
     }
@@ -346,11 +342,10 @@ fn supersede_message(code: &str) -> &'static str {
         "supersedes_other_thread" => {
             "the new card must go in the same thread as the card it replaces"
         }
-        "supersedes_resolved" => "that card is already answered, declined, or replaced",
         "supersedes_permission_card" => {
             "a permission-request card ends only by the owner approving or denying it"
         }
-        _ => "list at most 4 cards in supersedes",
+        _ => "that card is already answered, declined, or replaced",
     }
 }
 
@@ -573,6 +568,12 @@ async fn neutral_mirror(read: &PgPool, root: &str, channel: &str) -> Option<Neut
             .ok()?;
         audience_sees_root(same, &ra, &ma)
     };
+    // 소유자 확인 카드는 원래 카드에서만 정한다 — 원본을 볼 수 있어도 거울은 안내와 링크뿐이다.
+    if crate::core::owner_ask::is_card(&meta) {
+        let mut m = neutral_mirror_render(root, &meta, handle.as_deref())?;
+        m.prompt = Some(crate::core::owner_ask::MIRROR_PROMPT.into());
+        return Some(m);
+    }
     if !sees {
         return neutral_mirror_render(root, &meta, handle.as_deref());
     }
@@ -751,6 +752,23 @@ fn full_mirror_render(
         &warnings,
         &files,
     )?;
+    // 단추가 셋인 명령 카드는 서버가 쓴 대상 줄·경고 줄을 원본 그대로 옮긴다 — 7일 경고가 거울 본문에도 서게.
+    let offer_lines = if kind == "command" && pr.get(crate::core::approval_line::META_KEY).is_some()
+    {
+        let of = |k: &str| pr.get(k).and_then(Value::as_str);
+        Some((of("bodyTargetLine")?, of("bodyWarningLine")))
+    } else {
+        None
+    };
+    let body = match offer_lines {
+        Some((t, w)) => format!(
+            "권한 요청 · {h}\n{t}{}{}\n이유: {}",
+            w.map_or(String::new(), |l| format!("\n{l}")),
+            crate::core::permission_command::files_block(&files),
+            crate::core::permission_card::one_line_reason(reason)
+        ),
+        None => body,
+    };
     let mut m = Map::new();
     m.insert("rootId".into(), Value::from(root));
     m.insert("neutral".into(), Value::Bool(false));
@@ -793,6 +811,21 @@ fn full_mirror_render(
     }
     if let Some(c) = chip {
         m.insert("mandate".into(), c);
+    }
+    // 시킨 사람과 7일 칸은 원본을 볼 수 있는 거울에만 — 7일 단추만 있고 경고가 없는 거울이 서지 않게 함께 옮긴다.
+    for k in [
+        crate::core::grant_key::ASKER_KEY,
+        crate::core::approval_line::META_KEY,
+    ] {
+        if let Some(v) = pr.get(k) {
+            m.insert(k.into(), v.clone());
+        }
+    }
+    if let Some((t, w)) = offer_lines {
+        m.insert("bodyTargetLine".into(), Value::from(t));
+        if let Some(w) = w {
+            m.insert("bodyWarningLine".into(), Value::from(w));
+        }
     }
     Some(NeutralMirror {
         body,
@@ -962,6 +995,8 @@ pub async fn answer_plain(
         return None;
     }
     let mut meta = plain_meta(o, audience)?;
+    // EC7 — 「결정 없음」 처분 id(칸 검증은 `route` 가 글 앞에서 했다).
+    super::disposal::put_meta(&mut meta, &super::disposal::parse(args).unwrap_or_default());
     if let Some(root) = o.get("mirrorOf").and_then(Value::as_str) {
         meta.get_mut("ask")?
             .as_object_mut()?
@@ -1278,6 +1313,21 @@ async fn open_denial_card(
             note = Some(pc::StandingNote::MandateEnded);
         }
     }
+    // 머지 판정이 일을 보면 오래 가는 선택지는 [이 일의 스레드에 더하기]뿐이다 — 더할 일이 없으면 [이번 한 번]만 남는다.
+    if !once.ci() {
+        use crate::core::card_work::{self, Offer};
+        match card_work::offer(&me.id, cause.filter(|_| operator)).await {
+            Offer::Off => {}
+            Offer::Add => {
+                card_work::mark(&mut meta);
+                note = None;
+            }
+            Offer::Closed => {
+                card_work::drop_standing(&mut meta);
+                note = None;
+            }
+        }
+    }
     pc::set_card_notes(&mut meta, once.ci(), note);
     let card_body = pc::merge_card_body(short, Some(&once), &format!("@{}", me.handle), &why);
     let mut sub = Map::new();
@@ -1379,6 +1429,7 @@ impl crate::core::msg_post::BeforeCommit for DenialRequestHook<'_> {
                     thread: self.thread,
                     denial: Some((self.denial, self.number)),
                     mandate: self.mandate,
+                    asker: None,
                     now: self.now,
                     expires: self.expires,
                 },
@@ -1432,19 +1483,23 @@ async fn supersede_ready(st: &crate::core::msg_post::PostState) -> Option<bool> 
     Some(missing.is_empty())
 }
 
-/// TS `supersedeAsk` 의 닫기 문장 그대로 — 열렸거나 글 답으로 닫힌 것만 `superseded` 로 닫는다.
+/// TS `supersedeAsk` 의 닫기 문장 — 열렸거나 글 답으로 닫힌 것만 `superseded` 로 닫는다. 글 답으로 닫힌 카드는 닫은 이를 덮기 전에 답한 이를
+/// `repliedBy` 에 남긴다(모르면 빈 글자).
 pub const SUPERSEDE_ASK_SQL: &str = "update message
         set meta = jsonb_set(
               jsonb_set(
                 jsonb_set(
-                  jsonb_set(meta::jsonb, '{ask,closedAt}', to_jsonb(coalesce(meta->'ask'->>'closedAt', now()::text))),
+                  jsonb_set(case when meta->'ask'->>'closedReason' = 'replied'
+                              then jsonb_set(meta::jsonb, '{ask,repliedBy}', to_jsonb(coalesce(meta->'ask'->>'closedBy', '')))
+                              else meta::jsonb end,
+                    '{ask,closedAt}', to_jsonb(coalesce(meta->'ask'->>'closedAt', now()::text))),
                   '{ask,closedBy}', to_jsonb($3::text)),
                 '{ask,closedReason}', to_jsonb('superseded'::text)),
               '{ask,supersededBy}', to_jsonb($2::text))
       where id = $1::uuid
         and deleted_at is null
         and meta->'ask'->>'answeredWith' is null
-        and (meta->'ask'->>'closedAt' is null or meta->'ask'->>'closedReason' = 'replied')
+        and (meta->'ask'->>'closedAt' is null or meta->'ask'->>'closedReason' in ('replied', 'held'))
         and not (meta ? 'permissionRequest')
       returning id::text";
 
@@ -1503,6 +1558,27 @@ mod tests {
         assert!(!denial_needs_push(None, &notified));
         assert!(DENIAL_CARD_PATCH_SQL.contains("'{permissionRequest,requestId}'"));
         assert!(DENIAL_CARD_PATCH_PRIVILEGES.contains(&("message.meta", "UPDATE")));
+    }
+
+    #[test]
+    fn asker_and_week_go_only_to_mirrors_that_see_the_root() {
+        let meta = json!({
+            "permissionRequest": { "kind": "command", "target": "npm test", "reason": "r", "warnings": ["runs_arbitrary"],
+                "line": { "cap": "command" }, "askerAccountId": C, "approval": { "week": true, "runsFileCode": true },
+                "bodyTargetLine": "정확히 이 명령 하나 `npm test`", "bodyWarningLine": "⚠ 7일" },
+            "ask": { "options": [{ "id": "approve_exact_7d", "label": "7" }] }
+        });
+        let r = full_mirror_render(C, &meta, Some("bot"), Some(C), None).unwrap();
+        assert_eq!(r.mirror["askerAccountId"], C);
+        assert_eq!(r.mirror["approval"]["runsFileCode"], true);
+        assert_eq!(r.mirror["bodyWarningLine"], "⚠ 7일");
+        assert_eq!(
+            r.body,
+            "권한 요청 · @bot\n정확히 이 명령 하나 `npm test`\n⚠ 7일\n이유: r"
+        );
+        let n = neutral_mirror_render(C, &meta, Some("bot")).unwrap();
+        assert_eq!(n.mirror, json!({ "rootId": C, "neutral": true }));
+        assert!(!n.body.contains(C) || n.body.matches(C).count() == 1);
     }
 
     #[test]
@@ -1838,6 +1914,19 @@ mod tests {
         assert!(DENIAL_AGENT_SQL.contains("owner_account_id"));
     }
 
+    /// `supersedes` 에 카드 수 상한이 없다 — 겹침만 빼고 적은 차례 그대로 모두 검사로 넘긴다.
+    #[test]
+    fn supersedes_list_has_no_count_cap() {
+        let ids: Vec<String> = (0..6)
+            .map(|i| format!("0b7f3f92-3fa6-494a-8ab3-76d0d2a6a1c{i}"))
+            .collect();
+        let mut raw = ids.clone();
+        raw.push(ids[0].clone());
+        let args = json!({ "supersedes": raw });
+        let got = supersedes_list(args.as_object().unwrap());
+        assert_eq!(got, ids.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+
     #[test]
     fn parse_like_zod() {
         assert!(parse(&ask(json!({}))).is_some());
@@ -1936,7 +2025,8 @@ mod tests {
             "'{ask,closedReason}', to_jsonb('superseded'::text)",
             "'{ask,supersededBy}', to_jsonb($2::text)",
             "coalesce(meta->'ask'->>'closedAt', now()::text)",
-            "meta->'ask'->>'closedReason' = 'replied'",
+            "'{ask,repliedBy}', to_jsonb(coalesce(meta->'ask'->>'closedBy', ''))",
+            "meta->'ask'->>'closedReason' in ('replied', 'held')",
             "not (meta ? 'permissionRequest')",
         ] {
             assert!(SUPERSEDE_ASK_SQL.contains(frag), "{frag}");
@@ -2008,6 +2098,18 @@ mod tests {
             r(
                 row(
                     card(json!({ "closedAt": "t", "closedReason": "replied" })),
+                    me,
+                    None
+                ),
+                Some(D)
+            ),
+            None
+        );
+        // 보류한 카드도 아직 고를 수 있는 카드라 새 카드로 대신할 수 있다.
+        assert_eq!(
+            r(
+                row(
+                    card(json!({ "closedAt": "t", "closedReason": "held" })),
                     me,
                     None
                 ),

@@ -28,9 +28,10 @@ Object? _encodeSlot(FoldSlot s) => switch (s) {
           'progress': [for (final m in messages) m.id],
           'endedAt': endedAt?.toUtc().toIso8601String(),
         },
-      FoldExchange(:final messages, :final items) => {
+      FoldExchange(:final messages, :final items, :final lane) => {
           'exchange': [for (final it in items) _encodeSlot(it)],
-          'participants': exchangeParticipants(messages),
+          if (lane) 'lane': true,
+          'participants': lane ? laneParticipants(messages) : exchangeParticipants(messages),
           'conclusion': switch (exchangeConclusion(messages)) {
             null => null,
             final c => {'source': c.source.name, 'text': c.text},

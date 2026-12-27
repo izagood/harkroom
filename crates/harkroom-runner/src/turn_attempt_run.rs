@@ -96,6 +96,8 @@ pub struct LanePre {
     pub turn_pi_home: Option<PathBuf>,
     /// omp 턴의 스레드 자리(`OmpPrep::prepare_thread`)를 지었는가. omp 가 아니면 `false`.
     pub omp_thread_ready: bool,
+    /// 이 기기에 lane 턴 격리 도구(linux bwrap)가 없다([`crate::lane_sandbox::lane_sandbox_missing`]).
+    pub sandbox_missing: bool,
 }
 
 /// [`AttemptParts::spawn`] 이 이 시도에서 받는 것.
@@ -325,6 +327,7 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
             state_dir: self.state_dir,
             home: &p.home,
             turn_pi_home: p.turn_pi_home.as_deref(),
+            sandbox_missing: p.sandbox_missing,
         })
         .map_err(|e| e.code().to_string())
     }
@@ -520,6 +523,14 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> TurnAttempt for PtyTurnAtte
         is_last_account: bool,
         delivered: &mut bool,
     ) -> Result<TurnOk, AttemptError> {
+        // 지금 안 쓰는 하네스(플래그가 꺼짐)는 열쇠·홈·비밀을 짓기 전에 닫는다. 정의·쓸 자격 줄 어디서 온 하네스든 여기를 지난다.
+        if !crate::adapter::harness_open(self.harness, self.runner_env) {
+            return Err(AttemptError {
+                message: crate::fail_text::harness_off_notice(self.harness.as_str()),
+                harness_off: Some(self.harness.as_str()),
+                ..AttemptError::default()
+            });
+        }
         let turn_id = (self.new_turn_id)();
         let live = Arc::new(LiveTurn::new(TurnLife::default()));
         self.parts.borrow_mut().bind_live(Some(Arc::clone(&live)));

@@ -11,9 +11,7 @@
 //! [`ProviderLaneError`] 코드(`workspace_protected`) 하나뿐이라 서버로 경로가 나갈 길이 없다.
 
 use std::collections::BTreeMap;
-use std::fs::{self, DirBuilder};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::adapter::{
@@ -45,10 +43,13 @@ pub struct LanePreflight<'a> {
     pub home: &'a Path,
     /// pi lane 턴의 스레드 홈(`ensure_pi_lane_thread`). pi 가 아니거나 lane 이 아니면 None.
     pub turn_pi_home: Option<&'a Path>,
+    /// 이 기기에 lane 턴 격리 도구(linux bwrap)가 없거나 격리를 믿을 수 없는 OS(Windows)다 — 부르는 쪽이 [`crate::lane_sandbox::lane_sandbox_missing`] 으로 잰다.
+    pub sandbox_missing: bool,
 }
 
 /// 정본 순서: ① `bad_model`(opencode·kilo·codex·pi lane 모델이 비었거나 문법 밖) ② `workspace_protected`(작업 폴더와 그 위 ~ 까지에
-/// 우리 것이 아닌 보호 이름) ③ `harness_login_present`(pi lane 홈에 로그인 — `models.json` 의 키를 이긴다). 셋 다 키를 받기 전이다.
+/// 우리 것이 아닌 보호 이름) ③ `harness_login_present`(pi lane 홈에 로그인 — `models.json` 의 키를 이긴다)
+/// ④ `sandbox_missing`(linux 에서 claude lane 턴의 격리 도구 bwrap 이 없다 — 띄우면 claude 가 시작을 거부한다, B1). 넷 다 키를 받기 전이다.
 pub fn lane_preflight(p: &LanePreflight<'_>) -> Result<(), ProviderLaneError> {
     if !p.provider_lane {
         return Ok(());
@@ -74,6 +75,24 @@ pub fn lane_preflight(p: &LanePreflight<'_>) -> Result<(), ProviderLaneError> {
     }
     if uses_pi_home(p.harness) && p.turn_pi_home.is_some_and(pi_lane_login_present) {
         return Err(ProviderLaneError::new("harness_login_present"));
+    }
+    if p.sandbox_missing {
+        if crate::lane_sandbox::lane_blocked_on_os(std::env::consts::OS) {
+            eprintln!(
+                "[mentionTurn] {}: API 키 연결 턴 — 이 OS 에서는 하위 프로세스 격리를 아직 확인하지 않아 띄우지 않는다 \
+                 (구독 계정 턴만 돈다)",
+                p.key
+            );
+        } else {
+            eprintln!(
+                "[mentionTurn] {}: API 키 연결 턴 — 이 기기에 bubblewrap(bwrap)이 없어 하위 프로세스를 격리할 수 없다. 띄우지 않는다 \
+                 (sudo apt-get install -y bubblewrap)",
+                p.key
+            );
+        }
+        return Err(ProviderLaneError::new(
+            crate::lane_sandbox::SANDBOX_MISSING_CODE,
+        ));
     }
     Ok(())
 }
@@ -202,21 +221,10 @@ impl TurnMarker {
     }
 }
 
+/// 이미 있던 폴더는 mode 가 먹지 않는다 — 링크·남의 것(턴 연결 nit ⑥)·열린 권한이면 쓰지 않는다(공용 `/tmp` 로 떨어지지 않게 한
+/// 까닭과 같다). 몸통은 `os::privfs::ensure_owned_private_dir`.
 fn ensure_private_dir(dir: &Path) -> io::Result<()> {
-    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    // 이미 있던 폴더는 mode 가 먹지 않는다 — 링크·남의 것·열린 권한이면 쓰지 않는다(공용 `/tmp` 로 떨어지지 않게 한 까닭과 같다).
-    let meta = fs::symlink_metadata(dir)?;
-    if !meta.is_dir() {
-        return Err(io::Error::other("not a directory"));
-    }
-    if meta.permissions().mode() & 0o077 != 0 {
-        return Err(io::Error::other("group/other access"));
-    }
-    // 남의 폴더면 쓰지 않는다(턴 연결 nit ⑥) — 권한이 닫혀 있어도 주인이 다르면 그 사람이 읽는다.
-    if meta.uid() != unsafe { libc::geteuid() } {
-        return Err(io::Error::other("not owned by this user"));
-    }
-    Ok(())
+    harkroom_os::privfs::ensure_owned_private_dir(dir)
 }
 
 /// 표식 파일 자리 `<state_dir>/<종류>/<새 id>`. 폴더를 못 만들면 None — 정본처럼 그 표식 없이 돈다(MCP 준비는 기다리지 않고,

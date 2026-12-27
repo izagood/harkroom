@@ -112,7 +112,7 @@ pub async fn check_mandate_core(pool: &sqlx::PgPool) -> bool {
         Err(e) => {
             eprintln!(
                 "front: permission mandate core off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             false
         }
@@ -131,7 +131,7 @@ pub async fn check_mandate_core(pool: &sqlx::PgPool) -> bool {
             Err(e) => {
                 eprintln!(
                     "front: permission new mandate core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    crate::db_trace::kind(&e)
                 );
                 false
             }
@@ -189,7 +189,7 @@ async fn expire_privileges_ok(pool: &sqlx::PgPool, which: &str) -> bool {
         Err(e) => {
             eprintln!(
                 "front: permission {which} expire core off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             false
         }
@@ -219,7 +219,7 @@ pub async fn approve_pool(pool: &sqlx::PgPool) -> Option<sqlx::PgPool> {
         Err(e) => {
             eprintln!(
                 "front: permission approve core off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             return None;
         }
@@ -233,7 +233,7 @@ pub async fn approve_pool(pool: &sqlx::PgPool) -> Option<sqlx::PgPool> {
         Err(e) => {
             eprintln!(
                 "front: permission approve core off — lock fn check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             None
         }
@@ -293,6 +293,7 @@ pub const BAD_DECISION_COMMAND_MANDATE: &str =
     "an exact-command request is approved once (or for an hour) — not for a mandate";
 pub const BAD_DECISION_TURN: &str =
     "only a tool request on a mandate thread can be approved for one turn";
+pub const BAD_DECISION_WEEK: &str = "7 days is only for an exact-command request";
 pub const BAD_DECISION_HOUR: &str = "once/hour is only for an exact-command request";
 pub const NOT_ONCE_MESSAGE: &str = "only a card raised from a merge refusal can approve one merge";
 
@@ -321,6 +322,8 @@ pub const NOT_GRANTABLE_MESSAGE: &str =
 
 /// TS `answerOptionId` 후보 — command: `[hour→approve_hour | approve_once, approve_once]`, tool: `[approve, approve_mandate, approve_new_mandate, approve, approve_once]`.
 const ANSWER_HOUR: &[&str] = &["approve_hour", "approve_once"];
+const ANSWER_COMMAND_TURN: &[&str] = &["approve_turn", "approve_once"];
+const ANSWER_WEEK: &[&str] = &[super::approval_line::OPTION_WEEK, "approve_once"];
 const ANSWER_ONCE: &[&str] = &["approve_once", "approve_once"];
 const ANSWER_TOOL: &[&str] = &[
     "approve",
@@ -377,41 +380,52 @@ pub(super) const READ_LOCKED_TARGET: &str = "select target, channel_id::text, th
 
 /// TS 와 같은 INSERT(`file_digests` 는 요청 줄에서 옮긴다). $5 single_use, $6 기한, $9 결정 시각.
 pub const INSERT_COMMAND_GRANT: &str = "insert into command_grant (agent_id, channel_id, thread_root_id, command, single_use, \
-     expires_at, granted_by, request_id, created_at, file_digests) \
-     select $1::uuid, $2::uuid, $3::uuid, $4, $5, $6::timestamptz, $7::uuid, $8::uuid, $9::timestamptz, r.file_digests \
+     expires_at, granted_by, request_id, created_at, file_digests, lease_id) \
+     select $1::uuid, $2::uuid, $3::uuid, $4, $5, $6::timestamptz, $7::uuid, $8::uuid, $9::timestamptz, r.file_digests, \
+     r.origin_lease_id \
      from permission_request r where r.id = $8::uuid returning id::text";
+
+fn insert_turn_grant_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| super::approval_line::insert_turn_grant(INSERT_COMMAND_GRANT))
+}
 
 /// TS 의 account_grant upsert — 소유자 승인(`byUser = false`)이라 늘 덮는다(`allow_agent_cause` 는 끈다).
 pub const UPSERT_TOOL_GRANT: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause) \
      values ($1::uuid, 'tool.allow', $2, $3::uuid, $4::timestamptz, false) \
-     on conflict (account_id, capability, scope) do update \
+     on conflict on constraint account_grant_pkey do update \
        set granted_by = excluded.granted_by, granted_at = now(), expires_at = excluded.expires_at, allow_agent_cause = false";
 
 /// merge 7일 승인의 account_grant upsert — capability 만 다르고 [`UPSERT_TOOL_GRANT`] 와 같다(소유자 승인이라 늘 덮는다).
 pub const UPSERT_MERGE_GRANT: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause) \
      values ($1::uuid, 'repo.merge', $2, $3::uuid, $4::timestamptz, false) \
-     on conflict (account_id, capability, scope) do update \
+     on conflict on constraint account_grant_pkey do update \
        set granted_by = excluded.granted_by, granted_at = now(), expires_at = excluded.expires_at, allow_agent_cause = false";
 
 /// P3 B4b — 소유자가 아닌 사람의 7일 승인 upsert(TS 와 같은 `where`): **살아 있는** grant 는 덮지 않는다(security 9 — 재승인으로
-/// 기한을 늘리거나 소유자의 grant 를 제 이름으로 바꾸지 않는다). 덮지 않았으면 줄이 돌아오지 않는다. $5 결정 시각.
+/// 기한을 늘리거나 소유자의 grant 를 제 이름으로 바꾸지 않는다). 시킨 사람별 줄([`super::grant_key`])이
+/// 남아 있을 수 있어 같은 규칙의 살아 있는 줄이 하나라도 있으면 쓰지 않는다. 덮지 않았으면 줄이 돌아오지 않는다. $5 결정 시각.
 pub const UPSERT_TOOL_GRANT_BY_USER: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause) \
-     values ($1::uuid, 'tool.allow', $2, $3::uuid, $4::timestamptz, false) \
-     on conflict (account_id, capability, scope) do update \
+     select $1::uuid, 'tool.allow', $2, $3::uuid, $4::timestamptz, false \
+      where not exists (select 1 from account_grant o where o.account_id = $1::uuid and o.capability = 'tool.allow' and o.scope = $2 \
+        and o.repo = '' and o.repo_path = '' \
+        and (o.expires_at is null or o.expires_at > $5::timestamptz)) \
+     on conflict on constraint account_grant_pkey do update \
        set granted_by = excluded.granted_by, granted_at = now(), expires_at = excluded.expires_at, allow_agent_cause = false \
        where account_grant.expires_at is not null and account_grant.expires_at <= $5::timestamptz \
      returning 1";
 /// [`UPSERT_TOOL_GRANT_BY_USER`] 의 merge 판(capability 만 다르다).
 pub const UPSERT_MERGE_GRANT_BY_USER: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause) \
      values ($1::uuid, 'repo.merge', $2, $3::uuid, $4::timestamptz, false) \
-     on conflict (account_id, capability, scope) do update \
+     on conflict on constraint account_grant_pkey do update \
        set granted_by = excluded.granted_by, granted_at = now(), expires_at = excluded.expires_at, allow_agent_cause = false \
        where account_grant.expires_at is not null and account_grant.expires_at <= $5::timestamptz \
      returning 1";
 /// 덮지 않은 grant 의 기한 — 카드·요청 줄·줄 기한에 그 값을 쓴다(TS 와 같음, 기한 없는 grant 면 새 기한을 그대로 둔다).
 pub const KEPT_GRANT_EXPIRES: &str = "select expires_at::text, \
      to_char(expires_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') \
-     from account_grant where account_id = $1::uuid and capability = $2 and scope = $3";
+     from account_grant where account_id = $1::uuid and capability = $2 and scope = $3 and repo = '' and repo_path = '' \
+     order by account_grant.expires_at desc nulls first limit 1";
 /// TS `decidePermissionRequest` 의 `agentOwner`(소유자가 아닌 사람이 위임장을 세울 때 그 주인).
 pub const AGENT_OWNER_SQL: &str =
     "select owner_account_id::text from agent_config where account_id = $1::uuid";
@@ -421,6 +435,8 @@ pub const NON_OWNER_APPROVE_PRIVILEGES: &[(&str, &str)] = &[
     ("account_grant.capability", "SELECT"),
     ("account_grant.scope", "SELECT"),
     ("account_grant.expires_at", "SELECT"),
+    ("account_grant.repo", "SELECT"),
+    ("account_grant.repo_path", "SELECT"),
     ("agent_config.owner_account_id", "SELECT"),
 ];
 /// P3 B4 — 소유자가 아닌 사람의 승인을 Rust 가 쓰는가. B4f(TS 대조 블록)와 함께 켰다 — 알림 칸이 없으면 [`non_owner_approve_on`] 이 거짓(TS).
@@ -457,7 +473,7 @@ pub fn line_via(args: ApproveArgs<'_>) -> &'static str {
 /// P3 B4e — 소유자가 아닌 사람의 승인이면 알림 거리(TS `asOwner === false && decision !== 'deny'`, 기한은 `approval ?? grant`).
 /// 요청 줄에 채널·스레드가 없으면(드문 옛 꼴) 알릴 스레드가 없어 만들지 않는다.
 #[allow(clippy::too_many_arguments)]
-fn owner_notice(
+pub(super) fn owner_notice(
     as_owner: bool,
     args: ApproveArgs<'_>,
     kind: &str,
@@ -494,6 +510,10 @@ pub async fn approve_write(
     if let Some(t) = super::card_state::terminal_refusal(&locked.status) {
         return Ok(refused(t.status, t.code, t.message));
     }
+    // 일에 더하는 카드 — 카드의 선택지와 다른 승인을 먼저 막는다. 켜지지 않았으면 아래 길은 그대로다.
+    if let Some(no) = super::card_work::mismatch(conn, locked, decision).await? {
+        return Ok(no);
+    }
     // MG3 — 범위 요청·범위 선택지는 제 갈래에서만 정한다(grant 없이 줄 하나, 소유자의 카드 버튼만).
     if locked.kind == "scope" || decision == Decision::ApproveScope {
         return super::decide_scope::write(conn, locked, args, decision, as_owner).await;
@@ -501,6 +521,9 @@ pub async fn approve_write(
     if locked.expired {
         // TS 는 이 자리에서 카드를 만료로 닫는다 — 그 일은 TS 가 한다(쓰기 전).
         return Ok(ApproveOutcome::HandToTs);
+    }
+    if decision == Decision::ApproveWork {
+        return super::card_work::write(conn, locked, args, as_owner).await;
     }
     // S5.4 — 머지 거절 카드의 [이번 한 번](rust_takes 가 거절 기록 있음·위임장 없음·카드 once 있음만 들인다).
     if decision == Decision::ApproveOnce && locked.kind == "merge" {
@@ -561,7 +584,13 @@ pub async fn approve_write(
         }
         _ => locked,
     };
+    // 명령 카드의 [이번 실행만]·[7일] — 켜져 있을 때만. 꺼지면 이미 선 카드의 그 단추도 쓰기 없이 409 다.
+    let by_line = locked.kind == "command" && super::approval_line::on(args.agent_id);
+    if decision == Decision::ApproveWeek && !by_line {
+        return Ok(refused(409, "bad_decision", BAD_DECISION_WEEK));
+    }
     if decision == Decision::ApproveTurn
+        && !by_line
         && (locked.kind != "tool"
             || locked.mandate_id.is_none()
             || locked.card_message_id.is_none())
@@ -580,7 +609,8 @@ pub async fn approve_write(
             .bind(args.request_id)
             .fetch_one(&mut *conn)
             .await?;
-    let turn = decision == Decision::ApproveTurn;
+    let turn = decision == Decision::ApproveTurn && !by_line;
+    let week = decision == Decision::ApproveWeek;
     // 14d — TS D1: 위임장 있는 merge `approve_mandate` 는 grant 를 쓰지 않는다(줄이 실패하면 결정 전체를 되돌린다).
     // P3 B3 — merge `approve_new_mandate` 도 같다(TS `writesStandingGrant`: merge 는 `approve` 만 grant). 위임장이 없으면 아래에서
     // 세우고, 못 세우면 409 로 끝나므로 여기를 지나 쓰는 길에는 언제나 위임장이 있다.
@@ -595,6 +625,16 @@ pub async fn approve_write(
         ("command", Decision::ApproveOnce | Decision::Approve) => {
             (COMMAND_GRANT_TTL, Some("once"), ANSWER_ONCE)
         }
+        ("command", Decision::ApproveTurn) => (
+            COMMAND_GRANT_TTL,
+            Some(super::approval_line::MODE_TURN),
+            ANSWER_COMMAND_TURN,
+        ),
+        ("command", Decision::ApproveWeek) => (
+            TOOL_GRANT_TTL,
+            Some(super::approval_line::MODE_WEEK),
+            ANSWER_WEEK,
+        ),
         ("tool", Decision::Approve) => (TOOL_GRANT_TTL, None, ANSWER_TOOL),
         // S5.4 12e — merge 7일 승인. 14d — 위임장이 있어도(TS `writesStandingGrant`: `approve` 는 grant + 그 위임장에 merge 줄).
         ("merge", Decision::Approve) => (TOOL_GRANT_TTL, None, ANSWER_TOOL),
@@ -735,24 +775,38 @@ pub async fn approve_write(
 
     let mut command_grant_id: Option<String> = None;
     let mut tool_scope: Option<String> = None;
-    if let Some(mode) = grant_mode {
+    // 7일은 카드를 세울 때와 같은 판정으로 다시 규칙을 짓는다.
+    let rule = if week {
+        match super::approval_line::week_rule(&target) {
+            Ok(r) => r,
+            Err(_) => return Ok(refused(409, "not_grantable", NOT_GRANTABLE_MESSAGE)),
+        }
+    } else {
+        target.clone()
+    };
+    if let Some(mode) = grant_mode.filter(|_| !week) {
         // 승인 시점에 다시 판정한다 — 저장 뒤 판정이 좁아졌으면 열지 않는다(TS 와 같은 조건: ok 이고 정규형이 원문과 같음).
         match validate_exact_command(&target) {
             ExactCommandVerdict::Ok { command, .. } if command == target => {}
+            _ if by_line && super::approval_line::approvable(&target) => {}
             _ => return Ok(refused(409, "not_grantable", NOT_GRANTABLE_MESSAGE)),
         }
-        let id: String = sqlx::query_scalar(INSERT_COMMAND_GRANT)
-            .bind(args.agent_id)
-            .bind(channel_id.as_deref())
-            .bind(thread_root_id.as_deref())
-            .bind(&target)
-            .bind(mode == "once")
-            .bind(expires.as_deref())
-            .bind(args.actor_id)
-            .bind(args.request_id)
-            .bind(&now)
-            .fetch_one(&mut *conn)
-            .await?;
+        let id: String = sqlx::query_scalar(if mode == super::approval_line::MODE_TURN {
+            insert_turn_grant_sql()
+        } else {
+            INSERT_COMMAND_GRANT
+        })
+        .bind(args.agent_id)
+        .bind(channel_id.as_deref())
+        .bind(thread_root_id.as_deref())
+        .bind(&target)
+        .bind(mode == "once")
+        .bind(expires.as_deref())
+        .bind(args.actor_id)
+        .bind(args.request_id)
+        .bind(&now)
+        .fetch_one(&mut *conn)
+        .await?;
         command_grant_id = Some(id);
     } else if locked.kind == "merge" && !line_only {
         // TS: capability `repo.merge`, scope 는 저장한 꼴(`repo:owner/name`) 그대로.
@@ -772,6 +826,7 @@ pub async fn approve_write(
             args,
             expires.as_deref(),
             &now,
+            None,
         )
         .await?
         {
@@ -784,23 +839,43 @@ pub async fn approve_write(
             // 채널 없는 tool 요청은 없다(요청 길이 채널을 요구) — 꼴이 다르면 TS.
             return Ok(ApproveOutcome::HandToTs);
         };
-        let scope = format!("tool:{ch}:{target}");
+        let scope = format!("tool:{ch}:{rule}");
+        // 시킨 사람별로 가를 때만 그 사람을 읽어 줄에 적는다(꺼져 있으면 새 칸을 건드리지 않는다).
+        let principal: Option<String> = if super::grant_key::on(args.agent_id) {
+            Some(
+                sqlx::query_scalar(super::grant_key::REQUEST_PRINCIPAL_SQL)
+                    .bind(args.request_id)
+                    .fetch_one(&mut *conn)
+                    .await?,
+            )
+        } else {
+            None
+        };
         if as_owner {
-            sqlx::query(UPSERT_TOOL_GRANT)
-                .bind(args.agent_id)
-                .bind(&scope)
-                .bind(args.actor_id)
-                .bind(expires.as_deref())
-                .execute(&mut *conn)
-                .await?;
+            let mut q = sqlx::query(match &principal {
+                Some(_) => super::grant_key::UPSERT_TOOL_GRANT,
+                None => UPSERT_TOOL_GRANT,
+            })
+            .bind(args.agent_id)
+            .bind(&scope)
+            .bind(args.actor_id)
+            .bind(expires.as_deref());
+            if let Some(p) = &principal {
+                q = q.bind(p);
+            }
+            q.execute(&mut *conn).await?;
         } else if let Some(kept) = upsert_grant_by_user(
             conn,
-            UPSERT_TOOL_GRANT_BY_USER,
+            match &principal {
+                Some(_) => super::grant_key::UPSERT_TOOL_GRANT_BY_USER,
+                None => UPSERT_TOOL_GRANT_BY_USER,
+            },
             "tool.allow",
             &scope,
             args,
             expires.as_deref(),
             &now,
+            principal.as_deref(),
         )
         .await?
         {
@@ -810,7 +885,11 @@ pub async fn approve_write(
     }
     // C1 — 위임장이 있으면 그 위임장에 줄 하나(TS `addLineFromRequest`, savepoint). [이번 턴만]은 줄이 승인의 전부라 실패하면
     // 결정 전체를 되돌린다(409 `mandate_line_failed`, 커밋하지 않음). 7일 승인·command(C3)는 grant 를 썼으므로 줄만 되돌리고 결정은 남긴다.
-    let line = match mandate_id.as_deref() {
+    // 명령 카드의 [이번 실행만]·[7일]은 grant 한 곳에만 적는다 — 위임장의 명령 줄은 1시간짜리라 뜻이 다르다.
+    let line = match mandate_id
+        .as_deref()
+        .filter(|_| !week && !(by_line && decision == Decision::ApproveTurn))
+    {
         Some(mandate_id) => {
             let out = add_line_from_request(
                 conn,
@@ -899,7 +978,7 @@ pub async fn approve_write(
     sqlx::query(APPROVE_AUDIT)
         .bind(args.actor_id)
         .bind(args.agent_id)
-        .bind(detail.to_string())
+        .bind(crate::direct::audit_detail(detail).to_string())
         .execute(&mut *conn)
         .await?;
     if let Some(made) = &created {
@@ -911,7 +990,7 @@ pub async fn approve_write(
         sqlx::query(MANDATE_CREATED_AUDIT)
             .bind(args.actor_id)
             .bind(&made.mandate_id)
-            .bind(detail.to_string())
+            .bind(crate::direct::audit_detail(detail).to_string())
             .execute(&mut *conn)
             .await?;
     }
@@ -921,7 +1000,7 @@ pub async fn approve_write(
             .bind(action)
             .bind(args.actor_id)
             .bind(args.agent_id)
-            .bind(detail.to_string())
+            .bind(crate::direct::audit_detail(detail).to_string())
             .execute(&mut *conn)
             .await?;
     }
@@ -933,7 +1012,7 @@ pub async fn approve_write(
         sqlx::query(GRANT_GIVEN_AUDIT)
             .bind(args.actor_id)
             .bind(args.agent_id)
-            .bind(given.to_string())
+            .bind(crate::direct::audit_detail(given).to_string())
             .execute(&mut *conn)
             .await?;
     }
@@ -967,6 +1046,7 @@ pub async fn approve_write(
 
 /// P3 B4b — 소유자가 아닌 사람의 7일 grant(TS `kept` 갈래). 살아 있는 grant 를 덮지 않았으면 그 grant 의 기한(`timestamptz` 글자,
 /// ISO)을 돌려준다 — 호출자가 카드·요청 줄·줄 기한에 쓴다. 기한 없는 grant 면 `None`(TS 와 같이 새 기한을 그대로 둔다).
+#[allow(clippy::too_many_arguments)]
 async fn upsert_grant_by_user(
     conn: &mut PgConnection,
     sql: &'static str,
@@ -975,24 +1055,32 @@ async fn upsert_grant_by_user(
     args: ApproveArgs<'_>,
     expires: Option<&str>,
     now: &str,
+    principal: Option<&str>,
 ) -> sqlx::Result<Option<(String, String)>> {
-    let wrote: Option<i32> = sqlx::query_scalar(sql)
+    let mut q = sqlx::query_scalar(sql)
         .bind(args.agent_id)
         .bind(scope)
         .bind(args.actor_id)
         .bind(expires)
-        .bind(now)
-        .fetch_optional(&mut *conn)
-        .await?;
+        .bind(now);
+    if let Some(p) = principal {
+        q = q.bind(p);
+    }
+    let wrote: Option<i32> = q.fetch_optional(&mut *conn).await?;
     if wrote.is_some() {
         return Ok(None);
     }
-    let kept: Option<(Option<String>, Option<String>)> = sqlx::query_as(KEPT_GRANT_EXPIRES)
-        .bind(args.agent_id)
-        .bind(capability)
-        .bind(scope)
-        .fetch_optional(&mut *conn)
-        .await?;
+    let mut q = sqlx::query_as(match principal {
+        Some(_) => super::grant_key::KEPT_GRANT_EXPIRES,
+        None => KEPT_GRANT_EXPIRES,
+    })
+    .bind(args.agent_id)
+    .bind(capability)
+    .bind(scope);
+    if let Some(p) = principal {
+        q = q.bind(p);
+    }
+    let kept: Option<(Option<String>, Option<String>)> = q.fetch_optional(&mut *conn).await?;
     Ok(match kept {
         Some((Some(e), Some(iso))) => Some((e, iso)),
         _ => None,
@@ -1180,7 +1268,7 @@ async fn merge_once_write(
     sqlx::query(m::MERGE_ONCE_AUDIT)
         .bind(args.actor_id)
         .bind(&scope)
-        .bind(once_detail.to_string())
+        .bind(crate::direct::audit_detail(once_detail).to_string())
         .execute(&mut *conn)
         .await?;
     let detail = audit_detail(&AuditDetail {
@@ -1199,7 +1287,7 @@ async fn merge_once_write(
     sqlx::query(APPROVE_AUDIT)
         .bind(args.actor_id)
         .bind(args.agent_id)
-        .bind(detail.to_string())
+        .bind(crate::direct::audit_detail(detail).to_string())
         .execute(&mut *conn)
         .await?;
     if let Some(l) = &line {
@@ -1208,7 +1296,7 @@ async fn merge_once_write(
             .bind(action)
             .bind(args.actor_id)
             .bind(args.agent_id)
-            .bind(detail.to_string())
+            .bind(crate::direct::audit_detail(detail).to_string())
             .execute(&mut *conn)
             .await?;
     }
@@ -1255,6 +1343,17 @@ async fn approve_attempt(
     }
     let v = may_decide_for_locked(&mut tx, &agent, args.actor_id, channel.as_deref()).await?;
     let locked = lock_request(&mut tx, args.request_id).await?;
+    // 소유자 확인 카드의 허락은 `owner_ask::approve` 하나뿐이다 — 버튼 답·묶음·거울·글 승인은 모두 여기서 멈춘다.
+    if locked
+        .as_ref()
+        .is_some_and(|l| super::owner_ask::is_kind(&l.kind))
+    {
+        return Ok(Some(refused(
+            409,
+            super::owner_ask::UPDATE_REQUIRED,
+            super::owner_ask::UPDATE_REQUIRED_MESSAGE,
+        )));
+    }
     let shape = Shape {
         option: args.option,
         kind: "",

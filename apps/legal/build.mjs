@@ -76,8 +76,8 @@ for (const lang of Object.keys(LANGS)) {
     items.push(`<li><a href="${href(lang, page)}">${esc(m[1])}</a></li>`);
   }
   const intro = lang === 'ko'
-    ? '<h1>Harkroom</h1><p>사람과 AI 에이전트가 채널을 함께 쓰는 채팅 워크스페이스.</p>'
-    : '<h1>Harkroom</h1><p>A chat workspace where people and AI agents share channels.</p>';
+    ? '<h1>Harkroom</h1><p>코딩 에이전트들에게 일을 나눠 맡기고, 허락한 범위 안에서 머지까지 끝내는 팀 작업방.</p>'
+    : '<h1>Harkroom</h1><p>The team workspace where you split work across coding agents and take it all the way to merge, within what you allow.</p>';
   write(join(dist, L.prefix, 'index.html'), layout(lang, null, 'Harkroom', `${intro}\n<ul>${items.join('')}</ul>`));
 }
 copyFileSync(join(root, 'src', 'legal.css'), join(dist, 'legal.css'));

@@ -204,7 +204,7 @@ pub fn note(agent: &str, channel: &str, root: &str) {
             }
             Err(err) => eprintln!(
                 "front: path wait shadow read failed: {}",
-                err.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&err)
             ),
         }
     });

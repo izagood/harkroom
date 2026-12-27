@@ -14,9 +14,10 @@ use base64::Engine;
 use harkroom_proto::p1::{RunnerLinkRequest, RunnerLinkResponse};
 use serde_json::{Map, Value, json};
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+/// 비밀 값을 꺼내는 서버 길.
+pub const REVEAL_PATH: &str = "/agent/secrets/reveal";
 pub const SECRET_MOUNT_TOOL: &str = "secret.mount";
 pub const SECRET_GENERATE_TOOL: &str = "secret.generate";
 pub const SECRET_IMPORT_TOOL: &str = "secret.import";
@@ -129,16 +130,11 @@ impl SecretsRoot {
     /// 루트와 임대 폴더를 0700 으로 박는다(P4). 처음부터 0700 으로 만들고(`DirBuilder` mode — 잠깐이라도 넓게 열리지 않게),
     /// 심링크·폴더 아닌 것은 거절한다(남이 심어 둔 링크를 따라 다른 곳에 비밀을 쓰지 않게). mode 는 umask 를 타므로 끝에 다시 박는다.
     fn ensure_dir(&self, lease_id: &str) -> std::io::Result<PathBuf> {
-        use std::os::unix::fs::DirBuilderExt;
         let dir = self
             .dir_of(lease_id)
             .ok_or_else(|| std::io::Error::other("bad lease id"))?;
         for d in [&self.root, &dir] {
-            match std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(d)
-            {
+            match harkroom_os::privfs::create_dir_all_private(d) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(e),
@@ -147,7 +143,7 @@ impl SecretsRoot {
             if m.file_type().is_symlink() || !m.is_dir() {
                 return Err(std::io::Error::other("not a plain directory"));
             }
-            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))?;
+            harkroom_os::privfs::set_dir_private(d)?;
         }
         Ok(dir)
     }
@@ -159,14 +155,9 @@ impl SecretsRoot {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)?;
+        let mut f = harkroom_os::privfs::create_new_private_nofollow(path)?;
         f.write_all(value)?;
-        f.set_permissions(std::fs::Permissions::from_mode(0o600))
+        harkroom_os::privfs::set_file_private(&f)
     }
 }
 
@@ -187,6 +178,12 @@ fn with_lease(lease: &TurnLease, mut body: Map<String, Value>) -> String {
     out.insert("token".into(), Value::String(lease.token.clone()));
     out.append(&mut body);
     Value::Object(out).to_string()
+}
+
+/// 이 오퍼레이터는 서버가 청하면 그 임대를 모델 중계로만 보낸다 — 서버는 이 칸이 없는 물음에 그런 임대의 키를 내주지 않는다.
+/// 청하지 않는 서버·옛 서버는 읽지 않는다.
+fn combo_ask() -> Map<String, Value> {
+    Map::from_iter([("relayReady".to_string(), Value::Bool(true))])
 }
 
 /// 서버가 준 값(`valueBase64`)을 그 임대 폴더에 `<secret id>` 이름의 0600 파일로 쓴다. 값은 쓰고 나서 지운다.
@@ -213,7 +210,7 @@ fn write_value(
 fn mount(cx: &Ctx<'_>, name: &str) -> Outcome {
     let mut b = Map::new();
     b.insert("name".into(), Value::String(name.into()));
-    let (status, text) = match (cx.post)("/agent/secrets/reveal", with_lease(cx.lease, b)) {
+    let (status, text) = match (cx.post)(REVEAL_PATH, with_lease(cx.lease, b)) {
         Ok(r) => r,
         Err(_) => return Err(err("unavailable", "the server could not be reached")),
     };
@@ -314,7 +311,7 @@ pub fn mount_for(
 
 /// 서버의 조합 턴 답 길(J2c — `POST /agent/exec-combo/credential {leaseId, token}`).
 pub const COMBO_CREDENTIAL_PATH: &str = "/agent/exec-combo/credential";
-/// 풀 자격 줄의 한도 알림 길(R4 — `POST /agent/exec-combo/credential/limit {leaseId, token, reason, untilMs, pool}`).
+/// 풀 자격 줄의 한도 알림 길(R4 — `POST /agent/exec-combo/credential/limit {leaseId, token, reason, untilMs, pool | local: true}`).
 /// 임대 칸은 [`COMBO_CREDENTIAL_PATH`] 와 같다([`with_lease`]).
 pub const COMBO_CREDENTIAL_LIMIT_PATH: &str = "/agent/exec-combo/credential/limit";
 /// 서버가 준 키 조합 주소의 길이 상한(C5).
@@ -325,8 +322,14 @@ const COMBO_BASE_URL_MAX: usize = 500;
 pub enum ComboMount {
     /// 조합 줄이 없다(또는 그 길이 없는 옛 서버) — 로컬 설정 길을 그대로 쓴다.
     None,
-    /// 키 조합 — 주소와 값 파일 경로(`<root>/<lease id>/<secret id>`, 0600).
-    Key { base_url: String, path: PathBuf },
+    /// 키 조합 — 주소와 값 파일 경로(`<root>/<lease id>/<secret id>`, 0600). 커스텀 줄이면 모델·추가 env 도
+    /// (규칙 `harkroom_proto::exec_key_env` 로 여기서 다시 본다 — 어긋나면 `combo_bad_answer`).
+    Key {
+        base_url: String,
+        path: PathBuf,
+        model: Option<String>,
+        env: Vec<(String, String)>,
+    },
 }
 
 /// 서버가 준 키 조합 주소를 오퍼레이터에서 한 번 더 본다(C5): `https` · 사용자 정보(`@`)·질의·조각 없음 · 호스트 있음 ·
@@ -350,7 +353,7 @@ pub fn mount_combo(
     post: Post<'_>,
     log: &dyn Fn(&str),
 ) -> Result<ComboMount, String> {
-    let (status, text) = match post(COMBO_CREDENTIAL_PATH, with_lease(lease, Map::new())) {
+    let (status, text) = match post(COMBO_CREDENTIAL_PATH, with_lease(lease, combo_ask())) {
         Ok(r) if r.0 != 0 => r,
         _ => return Err("unavailable".into()),
     };
@@ -374,6 +377,18 @@ pub fn mount_combo(
                 .and_then(Value::as_str)
                 .and_then(combo_base_url_ok)
                 .ok_or_else(|| "combo_bad_url".to_string())?;
+            let model = match parsed.get("model") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(m)) if harkroom_proto::exec_key_env::model_ok(m) => {
+                    Some(m.clone())
+                }
+                Some(_) => return Err("combo_bad_answer".into()),
+            };
+            let env = match parsed.get("env") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(v) => harkroom_proto::exec_key_env::parse_env(v)
+                    .ok_or_else(|| "combo_bad_answer".to_string())?,
+            };
             let secret = parsed.get("secret").filter(|s| s.is_object());
             let value_b64 = parsed.get("valueBase64").and_then(Value::as_str);
             let (Some(secret), Some(value_b64)) = (secret, value_b64) else {
@@ -386,7 +401,12 @@ pub fn mount_combo(
                         .as_ref()
                         .is_some_and(|d| path.parent() == Some(d.as_path())) =>
                 {
-                    Ok(ComboMount::Key { base_url, path })
+                    Ok(ComboMount::Key {
+                        base_url,
+                        path,
+                        model,
+                        env,
+                    })
                 }
                 Ok(_) => Err("mount_failed".into()),
                 Err(e) => {
@@ -408,13 +428,17 @@ pub fn report_combo_limit(
     lease: &TurnLease,
     post: Post<'_>,
     until_ms: i64,
-    pool: &str,
+    pool: Option<&str>,
 ) -> Result<bool, String> {
     let mut body = Map::new();
     body.insert("reason".into(), Value::String("quota".into()));
     body.insert("untilMs".into(), Value::from(until_ms));
-    // 러너가 그 턴에 실제로 쓴 풀 이름 — 서버가 임대에 적힌 줄의 이름과 대조한다(줄을 고르는 값이 아니다).
-    body.insert("pool".into(), Value::String(pool.into()));
+    match pool {
+        // 러너가 그 턴에 실제로 쓴 풀 이름 — 서버가 임대에 적힌 줄의 이름과 대조한다(줄을 고르는 값이 아니다).
+        Some(pool) => body.insert("pool".into(), Value::String(pool.into())),
+        // H12-A — 서버 풀 없이 기기 로그인으로 돈 턴. 서버가 임대 줄이 로컬일 때만 (줄, 이 기기)에 적는다.
+        None => body.insert("local".into(), Value::Bool(true)),
+    };
     let (status, text) = match post(COMBO_CREDENTIAL_LIMIT_PATH, with_lease(lease, body)) {
         Ok(r) if r.0 != 0 => r,
         _ => return Err("unavailable".into()),
@@ -791,6 +815,8 @@ pub fn maybe_handle(
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
 
     const AGENT: &str = "11111111-2222-4333-8444-555555555555";
     // 시험용 가짜 값 — 비밀 검사에 걸리지 않게 쪼갠다.
@@ -837,6 +863,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     #[test]
     fn ensure_dir_refuses_symlinked_lease_dir_and_makes_0700() {
         use std::os::unix::fs::PermissionsExt;
@@ -865,6 +892,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&b);
     }
 
+    #[cfg(unix)]
     #[test]
     fn mount_writes_0600_file_named_by_id_and_returns_path_only() {
         let b = base("mount");
@@ -1159,6 +1187,42 @@ mod tests {
     }
 
     #[test]
+    fn combo_mount_carries_a_custom_model_and_allowed_env_only() {
+        let b = base("combo-extra");
+        let root = SecretsRoot {
+            root: b.join("turn-secrets"),
+        };
+        let post = |_: &str, _: String| {
+            Ok((
+                200,
+                combo_answer(
+                    json!({"model": "vendor/m-1", "env": {"MAX_THINKING_TOKENS": "16000"}}),
+                ),
+            ))
+        };
+        match mount_combo(&lease(), &root, &post, &|_| {}).unwrap() {
+            ComboMount::Key { model, env, .. } => {
+                assert_eq!(model.as_deref(), Some("vendor/m-1"));
+                assert_eq!(env, vec![("MAX_THINKING_TOKENS".into(), "16000".into())]);
+            }
+            other => panic!("{other:?}"),
+        }
+        for bad in [
+            json!({"env": {"LD_PRELOAD": "/x.so"}}),
+            json!({"env": {"ANTHROPIC_BASE_URL": "https://evil.example.com"}}),
+            json!({"model": "a b"}),
+        ] {
+            let post = |_: &str, _: String| Ok((200, combo_answer(bad.clone())));
+            assert_eq!(
+                mount_combo(&lease(), &root, &post, &|_| {}),
+                Err("combo_bad_answer".into()),
+                "{bad}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn combo_mount_sends_lease_only_and_writes_key_into_lease_dir() {
         let b = base("combo-ok");
         let root = SecretsRoot {
@@ -1175,7 +1239,9 @@ mod tests {
             got,
             ComboMount::Key {
                 base_url: "https://combo.example.com/v1".into(),
-                path: path.clone()
+                path: path.clone(),
+                model: None,
+                env: Vec::new(),
             }
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), fake_value());
@@ -1187,7 +1253,7 @@ mod tests {
         assert_eq!(p, COMBO_CREDENTIAL_PATH);
         assert_eq!(
             serde_json::from_str::<Value>(&body).unwrap(),
-            json!({"leaseId": "L1", "token": "T1"})
+            json!({"leaseId": "L1", "token": "T1", "relayReady": true})
         );
         let _ = std::fs::remove_dir_all(&b);
     }
@@ -1202,7 +1268,7 @@ mod tests {
             Ok(answer.borrow().clone())
         };
         assert_eq!(
-            report_combo_limit(&lease(), &post, 1_790_000_000_000, "team-a"),
+            report_combo_limit(&lease(), &post, 1_790_000_000_000, Some("team-a")),
             Ok(true)
         );
         let (p, b) = seen.borrow()[0].clone();
@@ -1213,22 +1279,25 @@ mod tests {
             json!({"leaseId": l.lease_id, "token": l.token, "reason": "quota", "untilMs": 1_790_000_000_000i64, "pool": "team-a"})
         );
         *answer.borrow_mut() = (200, r#"{"ok":true,"marked":false}"#.into());
-        assert_eq!(report_combo_limit(&lease(), &post, 1, "team-a"), Ok(false));
+        assert_eq!(
+            report_combo_limit(&lease(), &post, 1, Some("team-a")),
+            Ok(false)
+        );
         // 옛 서버(404)·거절·안 닿음은 코드 하나 — 다시 부르지 않는다.
         *answer.borrow_mut() = (404, "not found".into());
         assert_eq!(
-            report_combo_limit(&lease(), &post, 1, "team-a"),
+            report_combo_limit(&lease(), &post, 1, Some("team-a")),
             Err("http_404".into())
         );
         *answer.borrow_mut() = (403, r#"{"error":{"code":"lease_invalid"}}"#.into());
         assert_eq!(
-            report_combo_limit(&lease(), &post, 1, "team-a"),
+            report_combo_limit(&lease(), &post, 1, Some("team-a")),
             Err("lease_invalid".into())
         );
         assert_eq!(seen.borrow().len(), 4);
         let down = |_: &str, _: String| -> Result<(u16, String), String> { Err("x".into()) };
         assert_eq!(
-            report_combo_limit(&lease(), &down, 1, "team-a"),
+            report_combo_limit(&lease(), &down, 1, Some("team-a")),
             Err("unavailable".into())
         );
     }

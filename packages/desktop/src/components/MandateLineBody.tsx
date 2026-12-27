@@ -4,14 +4,19 @@ import { getController } from '../state/controller';
 import { useState, type ReactNode } from 'react';
 import { useLocale, useT } from '../i18n/useT';
 import { ApiError } from '../lib/api';
+import { ActionButton } from './ui/ActionButton';
 import { ConfirmDialog } from './ConfirmDialog';
 import type { Translate } from '../i18n';
 import { messageLinkFromMeta } from '../lib/link';
+import { standingLabel, untilText } from '../lib/mandateLabels';
+import { isMergeCard, mergeBodyLine, mergeBodyText } from '../lib/mergeCardText';
 import { OnceCardRows, useOnceApproval } from './PermissionOncePanel';
 import { CardMessageLink } from './CardMessageLink';
 import { useDecideCheck } from './useDecideCheck';
+import type { CardWorkState } from './useCardWork';
 import type { DecideCheck } from '../lib/api';
 import type { SectionId } from './settings/sections';
+import { AskerRow, OPTION_WEEK, readApproval, WeekNotes } from './CommandApproval';
 
 /**
  * W4 「위임장에 줄 더하기」 카드의 몸(designer 시안 v1, i1). `AskCard` 가 선택지 목록 대신 이것을 그린다.
@@ -52,8 +57,14 @@ export function readCardSource(meta: Record<string, unknown> | undefined): CardS
  * 말한다. 옛 앱·줄 상자를 못 그리는 카드는 본문을 그대로 둔다(그래야 무엇을 허락하는지 읽힌다). 조건은 `AskCard` 가
  * `MandateLineBody` 의 `LineBox` 를 그리는 조건과 같다: `meta.ask` 가 있고, 중립 거울이 아니고, 줄이 있다.
  */
-export function bodyForLineCard(body: string, meta: Record<string, unknown> | undefined): string {
+export function bodyForLineCard(body: string, meta: Record<string, unknown> | undefined, t?: Translate): string {
   if (!meta || !meta.ask) return body;
+  const shown = withoutBoxLines(body, meta);
+  // 머지 카드의 서버 글은 앱 언어로 — 뺄 줄을 원문으로 찾은 **뒤에** 바꾼다.
+  return t && isMergeCard(meta) ? mergeBodyText(shown, meta, t) : shown;
+}
+
+function withoutBoxLines(body: string, meta: Record<string, unknown>): string {
   const src = readCardSource(meta);
   // 중립 거울의 본문은 「원래 카드에서 확인」 안내와 링크뿐이다 — 카드 몸이 말하고, 볼 수 있는 사람에게는 원본 내용이 선다.
   if (src?.mirror?.neutral) return '';
@@ -70,10 +81,10 @@ export function bodyForLineCard(body: string, meta: Record<string, unknown> | un
 }
 
 /** 원본 권한 카드 본문에서 카드 몸이 말하지 않는 줄(이유·실패 체크 등) — 다른 스레드에서 원본을 펼칠 때 쓴다. 평문이다. */
-export function cardContextText(root: MessageRow): string {
+export function cardContextText(root: MessageRow, t: Translate): string {
   const lines = bodyForLineCard(root.body, root.meta).split('\n').map((l) => l.trim()).filter(Boolean);
   if (lines[0]?.startsWith('권한 요청 ·')) lines.shift();
-  return lines.join('\n');
+  return (isMergeCard(root.meta) ? lines.map((l) => mergeBodyLine(l, root.meta, t)) : lines).join('\n');
 }
 
 /** 원본 권한 카드 → 다른 자리에서 그릴 재료. 줄이 없는 옛 카드는 null(옛 카드는 하루 안에 끝나고 원 스레드에서 정한다). */
@@ -119,22 +130,36 @@ const CAP_CLASS: Record<string, string> = {
   bypass: 'border-danger-border bg-danger-surface text-danger',
 };
 
-function untilText(ms: number, t: Translate): string {
-  return ms >= 86_400_000 ? t('mandateCard.limit.days', { n: String(Math.round(ms / 86_400_000)) }) : t('mandateCard.limit.hours', { n: String(Math.max(1, Math.round(ms / 3_600_000))) });
-}
-
-/** `omitPr` — 카드 안에 PR 줄(`OnceCardRows`)이 따로 서면 PR·head 칩은 같은 말이라 뺀다(g-n1). head 는 어디서나 7자(g-n2). */
-export function limitChips(l: PermissionCardLineLimits | undefined, t: Translate, omitPr = false): string[] {
+/** 어디까지 — 줄이 닿는 PR·커밋. `omitPr`: 카드 안에 PR 줄(`OnceCardRows`)이 따로 서면 같은 말이라 뺀다(g-n1). head 는 어디서나 7자(g-n2). */
+function scopeChips(l: PermissionCardLineLimits | undefined, t: Translate, omitPr: boolean): string[] {
   if (!l) return [];
   const out: string[] = [];
   if (l.pr != null && !omitPr) out.push(`PR #${l.pr}`);
   if (l.head && !omitPr) out.push(`head ${l.head.slice(0, 7)}`);
   if (l.ciOverride) out.push(t('mandateCard.limit.ci'));
-  if (l.uses != null) out.push(t('mandateCard.limit.uses', { n: String(l.uses) }));
-  if (l.untilMs != null) out.push(untilText(l.untilMs, t));
-  if (l.turn) out.push(t('mandateCard.limit.turn'));
   return out;
 }
+
+/** 언제까지 — 기간·횟수. 「이번 실행만」은 서버 상한(1시간)까지 글자로 말한다. */
+function untilChips(id: string, l: PermissionCardLineLimits | undefined, cap: string, t: Translate): string[] {
+  if (id === 'approve_turn' || l?.turn) return [t('mandateCard.turnUntil')];
+  if (!l) return [];
+  const out: string[] = [];
+  if (l.uses != null) out.push(t('mandateCard.limit.uses', { n: String(l.uses) }));
+  if (l.untilMs != null) {
+    const span = untilText(l.untilMs, t);
+    // 머지 허락은 위임장과 같이 끝나고, 명령·도구 허락은 위임장이 끝나도 남는다.
+    const key = id === WORK ? 'mandateCard.work.until' : !MANDATE_STANDING.includes(id) ? null : cap === 'merge' ? 'mandateCard.untilWithMandate' : cap === 'tool' ? 'mandateCard.untilPastMandate' : null;
+    out.push(key ? t(key, { span }) : span);
+  }
+  return out;
+}
+
+const WORK = 'approve_work';
+const STANDING = ['approve_mandate', 'approve_new_mandate', 'approve', WORK];
+const MANDATE_STANDING = ['approve_mandate', 'approve_new_mandate'];
+
+const CAP_LABEL = { tool: 'mandateCard.cap.tool', merge: 'mandateCard.cap.merge', command: 'mandateCard.cap.command', bypass: 'mandateCard.cap.bypass' } as const;
 
 export function MandateChip({ mandate }: { mandate: PermissionCardMandate | null }) {
   const t = useT();
@@ -151,20 +176,40 @@ export function MandateChip({ mandate }: { mandate: PermissionCardMandate | null
   );
 }
 
-export function LineBox({ line, show, omitPr = false, warnings = [] }: { line: PermissionCardLine; show: string[]; omitPr?: boolean; warnings?: readonly ToolRuleWarning[] }) {
+/** 무엇을·어디까지·언제까지. 버튼이 둘 이상이면 `names` 로 어느 버튼의 기한인지 같이 적는다. */
+export function LineBox({ line, show, names, omitPr = false, elsewhere = false, columns = 'grid-cols-[auto_minmax(0,1fr)]', warnings = [], notes }: { line: PermissionCardLine; show: string[]; names?: Readonly<Record<string, string>>; omitPr?: boolean; elsewhere?: boolean; columns?: string; warnings?: readonly ToolRuleWarning[]; notes?: ReactNode }) {
   const t = useT();
-  const chips = show.flatMap((id) => limitChips(line.limits[id as keyof PermissionCardLine['limits']], t, omitPr));
+  const limitsOf = (id: string) => line.limits[id as keyof PermissionCardLine['limits']];
+  // 버튼마다 닿는 데가 다르다 — 둘 이상이면 어느 버튼의 것인지 이름을 붙인다.
+  const where = show.flatMap((id) => {
+    const chips = scopeChips(limitsOf(id), t, omitPr);
+    if (line.cap === 'tool' && STANDING.includes(id)) chips.push(t(elsewhere ? 'mandateCard.scopeChannelElsewhere' : 'mandateCard.scopeChannel'));
+    const name = names?.[id];
+    return name && chips.length > 0 ? [`${name}: ${chips.join(' · ')}`] : chips;
+  });
+  const until = show.map((id) => ({ id, name: names?.[id], text: untilChips(id, limitsOf(id), line.cap, t).join(' · ') })).filter((x) => x.text);
+  const dt = 'text-fg-muted';
   return (
     <div className="mt-1 rounded-row border border-border bg-surface-raised px-2 py-1.5" data-testid="mandate-line" data-cap={line.cap}>
-      <div className="flex flex-wrap items-baseline gap-2">
-        <span className={`rounded-row border px-1.5 text-meta font-semibold ${CAP_CLASS[line.cap] ?? CAP_CLASS.tool}`} data-testid="mandate-line-cap">{line.cap}</span>
-        <span className="break-all font-mono text-meta text-fg" data-testid="mandate-line-scope">{line.scope}</span>
-      </div>
-      {chips.length > 0 && (
-        <ul className="mt-1 flex flex-wrap gap-1" data-testid="mandate-line-limits">
-          {[...new Set(chips)].map((c) => <li key={c} className="rounded-row bg-surface-sunken px-1.5 text-meta text-fg-muted">{c}</li>)}
-        </ul>
-      )}
+      <dl className={`grid ${columns} items-baseline gap-x-3 gap-y-1 text-meta`}>
+        <dt className={dt}>{t('mandateCard.row.what')}</dt>
+        <dd>
+          <span className={`rounded-row border px-1.5 font-semibold ${CAP_CLASS[line.cap] ?? CAP_CLASS.tool}`} data-testid="mandate-line-cap">{line.cap in CAP_LABEL ? t(CAP_LABEL[line.cap]) : line.cap}</span>
+        </dd>
+        <dt className={dt}>{t('mandateCard.row.scope')}</dt>
+        <dd className="flex flex-wrap items-baseline gap-1.5">
+          <span className="break-all font-mono text-fg" data-testid="mandate-line-scope">{line.scope}</span>
+          {where.map((c) => <span key={c} className="rounded-row bg-surface-sunken px-1.5 text-fg-muted" data-testid="mandate-line-where">{c}</span>)}
+        </dd>
+        {until.length > 0 && (
+          <>
+            <dt className={dt}>{t('mandateCard.row.until')}</dt>
+            <dd data-testid="mandate-line-limits" className="text-fg">
+              {until.map((x) => <div key={x.id} data-option={x.id}>{x.name && <b className="font-semibold">{x.name}: </b>}{x.text}</div>)}
+            </dd>
+          </>
+        )}
+      </dl>
       {/* H4(designer 시안 v1): 한계 칩 아래 점선 뒤, 「⚠ 머리 — 까닭」 문장 목록. 위험한 것부터, 색은 경고색 하나. */}
       {warnings.length > 0 && (
         <ul className="mt-1.5 border-t border-dashed border-border pt-1.5" data-testid="mandate-line-warnings">
@@ -176,19 +221,70 @@ export function LineBox({ line, show, omitPr = false, warnings = [] }: { line: P
           ))}
         </ul>
       )}
+      {notes}
     </div>
   );
 }
 
-const STANDING = ['approve_mandate', 'approve_new_mandate', 'approve'];
-const PRIMARY = 'rounded bg-accent px-2.5 py-1 text-body font-medium text-fg-on-strong';
-const SECONDARY = 'rounded border border-border bg-surface-raised px-2.5 py-1 text-body text-fg hover:bg-surface-hover';
+/** 월·일·시·분 — 7일짜리 허락이라 며칠 뒤에 봐도 언제인지 읽힌다. */
+export function monthDayTime(iso: string, locale: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleString(locale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+/** 어느 일에 더하나 — 볼 수 있는 사람에게만 이름과 링크. 볼 수 없으면 볼 수 없다는 말만 한다. `denyOnly` 면 [거절]만 남은 까닭과 다음 길을 적는다. */
+function WorkBox({ card, agent, ended, mine, denyOnly, canDecide }: { card: CardWorkState; agent: string; ended: boolean; mine: boolean; denyOnly: boolean; canDecide: boolean }) {
+  const t = useT();
+  const { state, work } = card;
+  const name = work?.name || t('mandateCard.work.unnamed');
+  const note = ended || !work?.visible || !work.why ? null : WORK_NOTE[work.why];
+  return (
+    <div className="mt-1 rounded-row border border-border bg-surface-raised px-2 py-1.5" data-testid="card-work" data-state={state} data-visible={work?.visible ?? undefined}>
+      <dl className={`grid ${WORK_COLUMNS} items-baseline gap-x-3 gap-y-1 text-meta`}>
+        <dt className="text-fg-muted">{t('mandateCard.work.row')}</dt>
+        <dd className="min-w-0 break-words text-fg" data-testid="card-work-name">
+          {state === 'loading' ? <span className="text-fg-muted" role="status">{t('mandateCard.work.loading')}</span>
+            : !work ? (
+              <span className="text-fg-muted">
+                {t('mandateCard.work.failed')}{' '}
+                <button type="button" data-testid="card-work-retry" onClick={card.retry} className="text-accent underline underline-offset-2">{t('common.retry')}</button>
+              </span>
+            )
+              : !work.visible ? <span className="text-fg-muted">{t(ended ? 'mandateCard.work.hiddenEnded' : 'mandateCard.work.hidden')}</span>
+                : messageLinkFromMeta(work.messageId)
+                  ? <CardMessageLink messageId={work.messageId} className="text-accent underline" testId="card-work-link">{name}</CardMessageLink>
+                  : name}
+        </dd>
+        {/* 더할 수 있는 사람과 더한 뒤에만 — 버튼 없는 사람에게는 [이번 한 번]의 범위로 읽힌다. */}
+        {(ended || work?.canAdd) && <>
+        <dt className="text-fg-muted">{t('mandateCard.work.applies')}</dt>
+        <dd className="min-w-0 break-keep break-words text-fg" data-testid="card-work-applies">
+          {!ended && <b className="font-semibold">{t('mandateCard.work.add')}: </b>}
+          {t(mine ? 'mandateCard.work.appliesMine' : 'mandateCard.work.appliesTheirs')}
+          <span className="block text-fg-muted">{t('mandateCard.work.appliesAgent', { agent })}</span>
+        </dd>
+        </>}
+      </dl>
+      {note && <p className="mt-1 text-meta text-fg-muted" data-testid="card-work-note" data-why={work?.why ?? undefined}>{t(note)}</p>}
+      {denyOnly && <p className="mt-1 text-meta text-fg" data-testid="card-work-deny-only">{t(work?.why === 'closed' ? 'mandateCard.work.denyOnlyClosed' : canDecide ? 'mandateCard.work.denyOnly' : 'mandateCard.work.denyOnlyRequester')}</p>}
+    </div>
+  );
+}
+
+const WORK_NOTE = {
+  closed: 'mandateCard.work.closed',
+  not_requester: 'mandateCard.work.notMine',
+  not_pending: 'mandateCard.work.notPending',
+  cannot_decide: 'mandateCard.errForbidden',
+} as const;
+/** 일 칸과 권한 칸의 값이 같은 자리에서 시작하게 하는 이름표 폭. */
+const WORK_COLUMNS = 'grid-cols-[4.5rem_minmax(0,1fr)]';
 
 /**
  * 줄 상자와 버튼. `canChoose` 는 `AskCard` 가 정한다(내 차례이고 열려 있음).
  * `onceByPanel` — 원본 머지 거절 카드라 [이번 한 번]은 계정을 실어 `approvePermissionOnce` 로 보낸다(선택지 답이 아니다).
  */
-export function MandateLineBody({ message, src, canChoose, optionIds, answeredWith, closedReason, supersededBy, onOpenSettings, headSaysResult = false, decideHere, decideTarget, contextText }: {
+export function MandateLineBody({ message, src, canChoose, optionIds, answeredWith, closedReason, supersededBy, onOpenSettings, headSaysResult = false, decideHere, mirrorRoot = null, decideTarget, contextText, cardWork = null, onWorkRevoked }: {
   message: MessageRow; src: CardSource; canChoose: boolean; optionIds: string[];
   answeredWith: string | null; closedReason: string | null; supersededBy: string | null;
   onOpenSettings?: (section?: SectionId, targetId?: string) => void;
@@ -200,10 +296,16 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
     once: (body: { ghUser?: string; relaxChecks: boolean; number: number; headSha: string; failedChecks?: string[] }) => Promise<{ approvalExpiresAt?: string }>;
     trailing?: ReactNode;
   };
+  /** 거울 — 이 사람이 읽은 원본(못 읽었으면 null). 내용을 펼치지 못하는 원본이면 원래 카드로 가는 링크를 그린다. */
+  mirrorRoot?: MessageRow | null;
   /** 거울 — 원본을 읽을 수 있으면 그 요청의 (에이전트, 채널). 받으면 소유자 아닌 결정권자에게도 버튼이 선다. */
   decideTarget?: { agentId: string; channelId: string } | null;
   /** 본문이 따로 서지 않는 자리(묶음 줄·중립 거울)에서 줄 상자 밑에 그릴 원본 본문. 평문이다. */
   contextText?: string;
+  /** 일에 더하는 **원본** 카드 — `AskCard` 가 물어 준다(머리와 몸이 같은 답을 본다). 거울·묶음 줄에는 없다. */
+  cardWork?: CardWorkState | null;
+  /** 일에 더한 허락을 이 화면에서 뺐다 — 머리도 같이 바뀌게 `AskCard` 에 시각을 알린다. */
+  onWorkRevoked?: (at: string) => void;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -217,6 +319,12 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
     : typeof src.mirror?.ownerAccountId === 'string' ? src.mirror.ownerAccountId
       : src.mandate?.ownerId ?? null;
   const mirrorHref = messageLinkFromMeta(src.mirror?.rootId);
+  // 원본을 읽을 수 있는 사람에게만 원래 카드로 가는 길을 준다 — 못 보는 사람에게는 눌러도 열리지 않는다.
+  const mirrorAgentId = mirrorRoot ? requestTargetOf(mirrorRoot)?.agentId ?? null : null;
+  const mirrorAgent = useActiveStore((s) => {
+    const a = mirrorAgentId ? s.accounts[mirrorAgentId] : undefined;
+    return a?.displayName || a?.handle || null;
+  }) ?? t('common.someone');
   const supersededHref = messageLinkFromMeta(supersededBy);
   const ownerHandle = useActiveStore((s) => (ownerOf ? s.accounts[ownerOf]?.handle ?? null : null));
   const onceByPanel = !!src.request && src.request.kind === 'merge' && !!src.request.once;
@@ -227,31 +335,60 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
   const reqChannelId = src.request && typeof src.request.channelId === 'string' ? src.request.channelId : message.channelId;
   const check = useDecideCheck(src.mirror ? decideTarget?.agentId ?? null : reqAgentId, src.mirror ? decideTarget?.channelId ?? null : reqChannelId);
   const [answerError, setAnswerError] = useState<string | null>(null);
+  // 일에 더하는 카드 — 원본 카드에서만 묻고 더한다. 거울·묶음 줄에는 어느 일인지도 더하기 버튼도 두지 않는다(원래 카드로 간다).
+  const forWork = optionIds.includes(WORK);
+  const workHere = forWork && !!src.request && !decideHere && !!cardWork;
+  const work = workHere ? cardWork.work : null;
+  const agentHandle = useActiveStore((s) => (reqAgentId ? s.accounts[reqAgentId]?.handle ?? null : null));
 
   if (src.mirror?.neutral) {
     return (
       <div className="px-3 pb-2 pt-1 text-meta" data-testid="mandate-mirror-neutral">
-        <p className="text-fg-muted">{t('mandateCard.mirrorNeutral')}</p>
+        {mirrorRoot && mirrorHref ? (
+          <>
+            <p className="font-semibold text-fg">{t('mandateCard.mirrorTitle', { agent: mirrorAgent })}</p>
+            {answeredWith == null && closedReason == null && <p className="mt-0.5 text-fg-muted">{t('mandateCard.mirrorDecide')}</p>}
+            <p className="mt-1"><CardMessageLink messageId={src.mirror.rootId} className="text-accent underline" testId="mandate-mirror-link">{t('mandateCard.openOriginalCard')}</CardMessageLink></p>
+          </>
+        ) : <p className="text-fg-muted">{t('mandateCard.mirrorNeutral')}</p>}
       </div>
     );
   }
   const line = src.line;
   const status = typeof src.request?.status === 'string' ? src.request.status : null;
   const onceAvailable = !!line?.limits.approve_once;
-  // t1(designer A안): 서버가 선택지를 실을 때만 [이번 턴만]을 그린다 — 흐린 버튼은 두지 않는다.
+  // t1(designer A안): 서버가 선택지를 실을 때만 [이번 실행만 허락]을 그린다 — 흐린 버튼은 두지 않는다.
   const turnAvailable = optionIds.includes('approve_turn');
-  const standing = optionIds.find((id) => STANDING.includes(id)) ?? null;
+  // 단추가 셋인 명령 카드(designer 시안 v2) — 좁은 것부터이고 [이번 한 번]이 주 단추다. 한도 칩은 한 단추의 것이라 두지 않는다.
+  const byLine = !!readApproval(src);
+  // 켜기 전에 선, 표지 없는 머지 카드 — 오래 가는 허락은 서버가 거절하므로 버튼도 두지 않는다.
+  const oldMergeCard = check?.mergeByWork === true && line?.cap === 'merge' && !forWork && !src.request?.work && answeredWith == null
+    && optionIds.some((id) => STANDING.includes(id));
+  const offered = oldMergeCard ? null : optionIds.find((id) => STANDING.includes(id)) ?? null;
+  // 어느 일인지 모르는 동안(받기 전·못 받음)에도 더하기 버튼의 자리는 잡아 둔다(잠근 채) — 답이 온 순간 [이번 한 번]이 있던 자리에
+  // 오래 가는 허락이 서면 잘못 누른다. [이번 한 번]은 받기 전에만 잠근다.
+  const locked = workHere && cardWork.state === 'loading' && answeredWith == null;
+  const standingLocked = workHere && cardWork.state !== 'ready' && answeredWith == null;
+  const standing = offered === WORK && !standingLocked && !(workHere && work?.canAdd) && answeredWith == null ? null : offered;
   // 소유자를 모르면 **소유자가 아니라고 본다** — 버튼 없이 읽기 전용(「소유자만」 줄)으로 그린다.
   const viewerIsOwner = !!ownerOf && !!me && me.id === ownerOf;
   // 버튼을 그릴 사람. 위임장 칩·줄 빼기·[계정 바꾸기]는 이 값이 아니라 소유자만이다.
   const canDecide = viewerIsOwner || check?.viewerCanDecide === true;
   const pending = answeredWith == null && closedReason == null && (status == null || status === 'pending') && !(onceByPanel && once.done);
   const ended = !pending;
-  // 끝난 카드는 고른 선택지의 한도만, 열린 카드는 주 버튼(없으면 한 번)의 한도를 보인다.
-  const shownLimits = ended
+  // 7일 이야기는 아직 고를 수 있거나 7일을 고른 카드에만 — 한 번·이번 실행·거절로 끝났으면 일어나지 않은 허락의 설명이다.
+  const tellWeek = canDecide && (pending || (canChoose && answeredWith == null) || answeredWith === OPTION_WEEK);
+  // 미리 청한 카드에는 [이번 한 번]이 없다 — 더할 수 없으면 [거절]만 남으므로 까닭과 다음 길을 적는다.
+  const denyOnly = pending && !!work && !work.canAdd && !onceAvailable && work.why !== 'not_pending' && work.why !== 'cannot_decide';
+  // 끝난 카드는 고른 선택지의 한도만, 열린 카드는 서 있는 허락 버튼마다의 한도를 보인다.
+  const shownLimits = byLine ? [] : ended
     ? [answeredWith ?? (status === 'approved_once' ? 'approve_once' : '')].filter(Boolean)
-    : standing ? [standing] : onceAvailable ? ['approve_once'] : [];
+    : [...(turnAvailable ? ['approve_turn'] : []), ...(standing ? [standing] : []), ...(onceAvailable ? ['approve_once'] : [])];
   const elsewhere = !!decideHere || !!src.mirror;
+  const standingName = standing ? standingLabel(standing, line?.limits[standing as keyof PermissionCardLine['limits']], elsewhere, t, line?.cap) : '';
+  const onceName = t(once.ci || line?.limits.approve_once?.ciOverride ? 'mandateCard.onceCi' : 'mandateCard.once');
+  const limitNames = !ended && [turnAvailable, !!standing, onceAvailable].filter(Boolean).length > 1
+    ? { approve_turn: t('mandateCard.turn'), approve_once: onceName, ...(standing ? { [standing]: standing === WORK ? t('mandateCard.work.add') : standingName } : {}) } : undefined;
   // 계정 고르기는 소유자만이다(서버도 소유자가 아니면 계정을 비운다). 소유자 아닌 결정권자에게는 누가 고르는지만 말한다.
   const canPickAccount = check ? check.asOwner : viewerIsOwner;
   const answer = (id: string) => {
@@ -265,7 +402,16 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
   // 줄 빼기(g1) — 카드가 자기 줄 id(`lineId`, 새 서버만 싣는다)를 가질 때만. 원본 카드에서 소유자에게만(거울에는 없다).
   const lineId = typeof src.request?.lineId === 'string' ? src.request.lineId : null;
   const revokedAt = revokedLocal ?? (typeof src.request?.lineRevokedAt === 'string' ? src.request.lineRevokedAt : null);
-  const canRevoke = !!lineId && !!src.mandate?.id && !src.mirror && !!me && me.id === ownerOf;
+  // 일에 더한 허락은 서버가 뺄 수 있다고 한 사람에게만. 카드에 위임장 id 가 없어 요청 id 로 뺀다.
+  const addedWork = answeredWith === WORK;
+  const requestId = typeof src.request?.requestId === 'string' ? src.request.requestId : null;
+  const canRevoke = addedWork
+    ? workHere && !!requestId && cardWork.work?.canRevoke === true
+    : !!lineId && !!src.mandate?.id && !src.mirror && !!me && me.id === ownerOf;
+  // 뺀 허락의 「어느 일」·「적용」·「언제까지」는 그리지 않는다 — 아직 살아 있는 허락으로 읽힌다.
+  const workRevoked = addedWork && !!revokedAt;
+  // 더했지만 주인이 아닌 사람 — 스스로 거둘 수 없다는 것을 알린다.
+  const ownerRemoves = addedWork && workHere && !!me && src.request?.decidedBy === me.id && !!ownerOf && me.id !== ownerOf;
   const revokedTime = (iso: string) => {
     const d = new Date(iso);
     return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
@@ -274,23 +420,28 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
   // 7일 승인이면 그 grant 의 기한이다(줄의 `limits.until` 과 같은 값). 명령 카드의 기한은 command_grant(한 번·한 시간)라 뺀다.
   // 설정에서 따로 거둔 뒤인지는 카드가 모른다 — 기한만 본다.
   const grantExpiresAt = typeof src.request?.grantExpiresAt === 'string' ? src.request.grantExpiresAt : null;
-  const grantLive = !!grantExpiresAt && src.request?.kind !== 'command' && status === 'granted'
+  // 일에 더한 허락과 위임장에 더한 머지는 7일 허락(account_grant)을 만들지 않는다 — 머지 카드의 기한은 그 줄의 것이다.
+  // 옛 답 `approve` 로 준 머지는 7일 허락이 따로 남는다.
+  const mergeLineOnly = src.request?.kind === 'merge' && !!answeredWith && MANDATE_STANDING.includes(answeredWith);
+  const grantLive = !addedWork && !mergeLineOnly && !!grantExpiresAt && src.request?.kind !== 'command' && status === 'granted'
     && !(answeredWith && !STANDING.includes(answeredWith)) && new Date(grantExpiresAt).getTime() > Date.now();
   const grantAgentId = typeof src.request?.agentId === 'string' ? src.request.agentId : null;
-  const grantDate = (iso: string) => {
-    const d = new Date(iso);
-    return Number.isNaN(d.getTime()) ? '' : d.toLocaleString(locale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-  };
+  const grantDate = (iso: string) => monthDayTime(iso, locale);
   const revoke = async () => {
-    if (!lineId || !src.mandate?.id) return;
+    const api = getController().api;
+    const mandateId = src.mandate?.id;
+    const send = addedWork ? (requestId ? () => api.revokeWorkLine(requestId) : null)
+      : lineId && mandateId ? () => api.revokeMandateLine(mandateId, lineId) : null;
+    if (!send) return;
     setRevokeBusy(true); setRevokeError(null);
     try {
-      const r = await getController().api.revokeMandateLine(src.mandate.id, lineId);
+      const r = await send();
       setRevokedLocal(r.revokedAt);
+      if (addedWork) onWorkRevoked?.(r.revokedAt);
       setConfirmingRevoke(false);
     } catch (err) {
-      if (err instanceof ApiError && err.code === 'already_revoked') { setRevokedLocal(new Date().toISOString()); setConfirmingRevoke(false); }
-      else setRevokeError(err instanceof ApiError && err.code === 'standing_line' ? t('mandateCard.revokeStanding') : t('mandateCard.revokeFailed'));
+      if (err instanceof ApiError && err.code === 'already_revoked') { const at = new Date().toISOString(); setRevokedLocal(at); if (addedWork) onWorkRevoked?.(at); setConfirmingRevoke(false); }
+      else setRevokeError(err instanceof ApiError && err.code === 'standing_line' ? t('mandateCard.revokeStanding') : t(addedWork ? 'mandateCard.work.revokeFailed' : 'mandateCard.revokeFailed'));
     } finally {
       setRevokeBusy(false);
     }
@@ -317,26 +468,27 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
       return <p className="text-fg" data-testid="mandate-ended" data-state="once">✓ {t('mandateCard.ended.once')}{used ? ` · gh ${used}` : ''}</p>;
     }
     if (status === 'obsolete') return null; // PermissionOncePanel 이 머지·닫힘 줄을 그린다.
-    // t1: 「이번 턴만」은 그 턴이 끝나면 저절로 빠진다 — [줄 빼기]를 두지 않는다.
+    // t1: 「이번 실행만 허락」은 그 턴이 끝나면 저절로 빠진다 — [줄 빼기]를 두지 않는다.
     if (answeredWith === 'approve_turn') return headSaysResult ? null : <p className="text-fg" data-testid="mandate-ended" data-state="turn">✓ {t('mandateCard.ended.turn')}</p>;
     if (status === 'granted' || (answeredWith && STANDING.includes(answeredWith))) {
       const mandateEnded = typeof (src.mandate as { endedAt?: unknown } | null)?.endedAt === 'string';
       return mandateEnded
         ? <p className="text-fg-subtle" data-testid="mandate-ended" data-state="mandate-ended">{t('mandateCard.ended.mandateEnded')}</p>
         : revokedAt
-          ? <p className="text-fg-subtle" data-testid="mandate-ended" data-state="revoked" data-grant-live={grantLive ? true : undefined}>
-              {t(grantLive ? 'mandateCard.ended.revokedGrantLive' : 'mandateCard.ended.revoked', { time: revokedTime(revokedAt) })}
+          ? workRevoked && headSaysResult ? null : <p className="text-fg-subtle" data-testid="mandate-ended" data-state="revoked" data-grant-live={grantLive ? true : undefined}>
+              {t(addedWork ? 'mandateCard.work.revoked' : grantLive ? 'mandateCard.ended.revokedGrantLive' : 'mandateCard.ended.revoked', { time: addedWork ? monthDayTime(revokedAt, locale) : revokedTime(revokedAt) })}
             </p>
           : (
-            headSaysResult && !canRevoke ? null : <p className="text-fg" data-testid="mandate-ended" data-state="added">
-              {!headSaysResult && <>✓ {t(elsewhere ? 'mandateCard.ended.addedElsewhere' : 'mandateCard.ended.added')}</>}
+            headSaysResult && !canRevoke && !ownerRemoves ? null : <p className="text-fg" data-testid="mandate-ended" data-state="added">
+              {!headSaysResult && <>✓ {t(answeredWith === WORK ? 'mandateCard.ended.addedWork' : elsewhere ? 'mandateCard.ended.addedElsewhere' : 'mandateCard.ended.added')}</>}
+              {ownerRemoves && <span className="text-fg-muted" data-testid="card-work-owner-removes">{t('mandateCard.work.ownerRemoves')}</span>}
               {canRevoke && (
                 <>
                   {' '}
-                  <button type="button" data-testid="mandate-line-revoke" aria-label={t('mandateCard.revokeAria')}
+                  <button type="button" data-testid="mandate-line-revoke" aria-label={t(addedWork ? 'mandateCard.work.revokeTitle' : 'mandateCard.revokeAria')}
                     onClick={() => { setRevokeError(null); setConfirmingRevoke(true); }}
                     className="rounded-sm px-1 py-0.5 text-meta text-fg-subtle underline underline-offset-2 hover:bg-surface-hover hover:text-fg-muted">
-                    {t('mandateCard.revoke')}
+                    {t(addedWork ? 'mandateCard.work.revoke' : 'mandateCard.revoke')}
                   </button>
                 </>
               )}
@@ -355,48 +507,60 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
         </p>
       )}
       {/* 칩은 소유자에게만 보인다(시안 「남이 볼 때」 — 다른 채널의 위임장이 드러나지 않게). */}
-      {viewerIsOwner && <MandateChip mandate={src.mandate} />}
-      {line && <LineBox line={line} show={shownLimits} omitPr={onceByPanel && !!once.d} warnings={cardWarnings(src)} />}
+      {viewerIsOwner && !(byLine && !src.mandate) && !forWork && !src.request?.work && <MandateChip mandate={src.mandate} />}
+      {/* 거울에서는 정할 수 있는 사람에게만 — 다른 채널에 시킨 사람을 드러내지 않게(designer 시안 v2). */}
+      {(!src.mirror || canDecide) && <AskerRow src={src} ownerId={ownerOf} />}
+      {workHere && !workRevoked && (pending || answeredWith === WORK) && <WorkBox card={cardWork} agent={agentHandle ?? t('common.someone')} ended={ended} denyOnly={denyOnly} canDecide={canDecide}
+        mine={ended ? !!me && src.request?.decidedBy === me.id : work?.canAdd === true} />}
+      {forWork && !workHere && pending && <p className="text-meta text-fg-muted" data-testid="card-work-elsewhere">{t('mandateCard.work.elsewhere')}</p>}
+      {pending && !!(src.request?.work as { closed?: unknown } | undefined)?.closed && <p className="text-meta text-fg-muted" data-testid="card-work-none">{t('mandateCard.work.none')}</p>}
+      {pending && oldMergeCard && <p className="text-meta text-fg-muted" data-testid="card-old-merge">{t(onceAvailable ? 'mandateCard.oldMerge' : 'mandateCard.oldMergeDenyOnly')}</p>}
+      {line && <LineBox line={line} show={workRevoked ? [] : shownLimits} names={limitNames} omitPr={onceByPanel && !!once.d} elsewhere={elsewhere} {...(workHere ? { columns: WORK_COLUMNS } : {})} warnings={cardWarnings(src)} notes={<WeekNotes src={src} deciding={tellWeek} joined={cardWarnings(src).length > 0} />} />}
       {contextText && <p className="mt-1.5 whitespace-pre-wrap break-words border-l-2 border-border pl-2 text-meta text-fg-muted" data-testid="mandate-context">{contextText}</p>}
       {onceByPanel && <OnceCardRows s={once} canAct={canChoose && canPickAccount && once.isOwner} />}
       {onceByPanel && pending && canChoose && canDecide && !canPickAccount && <p className="mt-1 text-meta text-fg-subtle" data-testid="merge-once-operator-picks">{t('mergeOnce.rowAccount')}: {t('mergeOnce.pick')}</p>}
-      {pending && !canDecide && (
+      {pending && !canDecide && !denyOnly && (
         <p className="mt-1 text-meta text-fg-subtle" data-testid="mandate-owner-only" data-scope={check?.decideScope ?? undefined}>{waitingText(check, ownerHandle, t)}</p>
       )}
       {pending && canChoose && canDecide && (
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          {standing && (
-            <button type="button" data-testid={`ask-option-${standing}`} onClick={() => answer(standing)}
-              className="rounded bg-accent px-2.5 py-1 text-body font-medium text-fg-on-strong">
-              {t(standing === 'approve_new_mandate'
-                ? (elsewhere ? 'mandateCard.approveNewElsewhere' : 'mandateCard.approveNew')
-                : (elsewhere ? 'mandateCard.approveMandateElsewhere' : 'mandateCard.approveMandate'))}
-            </button>
+        // 긴 버튼 이름(영어 「…in the original channel」)은 좁은 칸에서 카드 밖으로 넘치지 않고 두 줄로 접힌다.
+        <div className="mt-2 flex flex-wrap items-center gap-2 [&_.action-button]:h-auto [&_.action-button]:min-h-[32px] [&_.action-button]:max-w-full [&_.action-button]:shrink [&_.action-button]:whitespace-normal">
+          {/* 좁은 허락이 먼저다(시안 6판) — 이번 실행만이 있으면 그것이 주 버튼이고, 오래 가는 허락은 그 옆이다. */}
+          {byLine && onceAvailable && (
+            <ActionButton variant="primary" data-testid="ask-option-approve_once" onClick={() => answer('approve_once')}>
+              {t('mandateCard.once')}
+            </ActionButton>
           )}
           {turnAvailable && (
-            <button type="button" data-testid="ask-option-approve_turn" onClick={() => answer('approve_turn')}
-              title={t('mandateCard.turnTitle')} aria-label={`${t('mandateCard.turn')} — ${t('mandateCard.turnTitle')}`}
-              className={standing ? SECONDARY : PRIMARY}>
+            <ActionButton variant={byLine ? 'normal' : 'primary'} data-testid="ask-option-approve_turn" onClick={() => answer('approve_turn')}
+              title={t('mandateCard.turnTitle')} aria-label={`${t('mandateCard.turn')} — ${t('mandateCard.turnTitle')}`}>
               {t('mandateCard.turn')}
-            </button>
+            </ActionButton>
           )}
-          {onceAvailable && !onceByPanel && (
-            <button type="button" data-testid="ask-option-approve_once" onClick={() => answer('approve_once')}
-              className={standing ? SECONDARY : PRIMARY}>
+          {byLine && optionIds.includes(OPTION_WEEK) && (
+            <ActionButton variant="normal" data-testid={`ask-option-${OPTION_WEEK}`} onClick={() => answer(OPTION_WEEK)}>
+              {t('commandCard.week.button')}
+            </ActionButton>
+          )}
+          {standing && (
+            <ActionButton variant={turnAvailable ? 'normal' : 'primary'} data-testid={`ask-option-${standing}`} disabled={standingLocked} onClick={() => answer(standing)}>
+              {standingName}
+            </ActionButton>
+          )}
+          {onceAvailable && !onceByPanel && !byLine && (
+            <ActionButton variant={standing || turnAvailable ? 'normal' : 'primary'} data-testid="ask-option-approve_once" disabled={locked} onClick={() => answer('approve_once')}>
               {line?.limits.approve_once?.ciOverride ? t('mandateCard.onceCi') : t('mandateCard.once')}
-            </button>
+            </ActionButton>
           )}
           {onceByPanel && (
-            <button type="button" data-testid="ask-option-approve_once" data-once-panel disabled={once.busy} onClick={() => void once.submit()}
-              className={`${standing ? SECONDARY : PRIMARY} disabled:opacity-60`}>
+            <ActionButton variant={standing || turnAvailable ? 'normal' : 'primary'} data-testid="ask-option-approve_once" data-once-panel disabled={locked} busy={once.busy} onClick={() => void once.submit()}>
               {once.ci || line?.limits.approve_once?.ciOverride ? t('mandateCard.onceCi') : t('mandateCard.once')}
-            </button>
+            </ActionButton>
           )}
           {optionIds.includes('deny') && (
-            <button type="button" data-testid="ask-option-deny" aria-label={t('mandateCard.denyAria')} onClick={() => answer('deny')}
-              className="rounded-sm px-1 py-0.5 text-meta text-fg-subtle underline underline-offset-2 hover:bg-surface-hover hover:text-fg-muted">
+            <ActionButton variant="quiet" data-testid="ask-option-deny" aria-label={t('mandateCard.denyAria')} onClick={() => answer('deny')}>
               {t('mandateCard.deny')}
-            </button>
+            </ActionButton>
           )}
           {decideHere?.trailing && <span className="ml-auto">{decideHere.trailing}</span>}
         </div>
@@ -405,7 +569,7 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
       {endedLine && <div className="mt-1.5 text-meta">{endedLine}</div>}
       {confirmingRevoke && (
         <ConfirmDialog
-          title={t('mandateCard.revokeTitle')}
+          title={t(addedWork ? 'mandateCard.work.revokeTitle' : 'mandateCard.revokeTitle')}
           detail={grantLive && grantExpiresAt
             ? (
               <span data-testid="mandate-revoke-grant-live">
@@ -422,9 +586,9 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
                 )}
               </span>
             )
-            : t('mandateCard.revokeDetail')}
+            : t(addedWork ? 'mandateCard.work.revokeDetail' : 'mandateCard.revokeDetail')}
           detailKind="note"
-          confirmLabel={t('mandateCard.revokeConfirm')}
+          confirmLabel={t(addedWork ? 'mandateCard.work.revoke' : 'mandateCard.revokeConfirm')}
           cancelLabel={t('mandateCard.revokeCancel')}
           danger
           busy={revokeBusy}
@@ -467,6 +631,9 @@ function waitingText(check: DecideCheck | null, owner: string | null, t: Transla
 export function answerErrorText(err: { status: number; code: string; message: string }, t: Translate): string | null {
   if (err.code === 'already_answered' || err.code === 'already_decided' || err.code === 'superseded') return null;
   if (err.code === 'mandate_unavailable') return t('mandateCard.errMandateUnavailable');
+  if (err.code === 'old_card') return t('mandateCard.oldMergeRefused');
+  if (err.code === 'work_closed') return t('mandateCard.work.closed');
+  if (err.code === 'not_requester') return t('mandateCard.work.notMine');
   if (err.code === 'forbidden') return t('mandateCard.errForbidden');
   return t('mandateCard.errFailed', { reason: err.message || err.code });
 }

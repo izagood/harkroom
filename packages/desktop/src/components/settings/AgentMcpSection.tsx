@@ -321,7 +321,7 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
             return (
               <li key={row.name} className="flex flex-wrap items-center gap-2 text-meta" data-testid={`agent-mcp-row-${row.name}`}>
                 <label className="flex items-center gap-1 text-fg">
-                  <input type="checkbox" aria-label={row.name} checked={on} disabled={off} onChange={() => toggle(row.name, on)} />
+                  <input type="checkbox" className="app-check" aria-label={row.name} checked={on} disabled={off} onChange={() => toggle(row.name, on)} />
                   {row.name}
                 </label>
                 <span className="text-fg-subtle">{t(`mcpServers.kind.${row.credentialKind}`)}</span>

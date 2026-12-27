@@ -8,11 +8,11 @@ const read = (f: string) => readFileSync(join(SRC, f), 'utf8');
 
 describe('카드형 화면이 꼴을 쓴다', () => {
   it.each([
-    ['UpdatesSettings.tsx', 'layout="cards"', 'updates-columns'],
-    ['AgentDefaultsSettings.tsx', 'layout="form"', 'layout="form"'],
-    ['ThisOperatorSettings.tsx', 'layout="form"', 'layout="form"'],
-    ['ProviderAccountsSettings.tsx', 'layout="list"', 'provider-accounts-grid'],
-    ['HandleGroupsSettings.tsx', '@container/settings', 'group-detail-columns'],
+    ['UpdatesSettings.tsx', 'layout="narrow"', 'updates-new-version'],
+    ['AgentDefaultsSettings.tsx', 'layout="narrow"', 'default-model-open'],
+    ['ProviderAccountsSettings.tsx', 'layout="page"', 'ai-add'],
+    ['IntegrationsSettings.tsx', 'layout="page"', 'projection-row'],
+    ['WorkspaceSettings.tsx', 'layout="narrow"', 'workspace-icon-preview'],
   ])('%s', (file, layout, marker) => {
     const s = read(file);
     expect(s).toContain(layout);

@@ -436,6 +436,119 @@ trigram 색인)가 나오는지. 이 시간이 운영에서 쓰기가 멈추는 
 - 정리: 며칠 돌려 보고(검색 전후 수치까지 잰 뒤) 옛 DB 를 지운다(`dropdb <옛 DB>`). 그 전에 2절대로 새 DB 의 백업이 돌고
   있는지 본다. 최종 덤프·목록 파일(`before-ctype.dump`·`.toc`)은 운영 데이터이니 옛 DB 를 지울 때 같이 지운다.
 
+## 6-3. 직접 연결 입구 (iroh, 시험판)
+
+오퍼레이터가 https 옆의 두 번째 길로 서버에 바로 붙게 하는 입구다. **기본은 꺼짐**이고, `HARKROOM_DIRECT_RELAY_URL` 이 비면
+UDP 소켓도 열지 않는다.
+
+| 환경 변수 | 값 |
+|---|---|
+| `HARKROOM_DIRECT_RELAY_URL` | 서버와 기기가 처음 만나는 iroh 릴레이 주소(https). 제품 기본값은 없다 |
+| `HARKROOM_DIRECT_EXTRA_RELAY_URLS` | 더 쓸 릴레이 주소(쉼표로 나눈다, 위의 것과 합쳐 5개까지). 비워도 된다. 위 주소가 비면 이것도 보지 않는다 |
+| `HARKROOM_DIRECT_KEY_FILE` | 서버 비밀 키 파일 경로. 릴레이 주소가 있는데 이 파일이 없거나 틀리면 **기동을 거절한다** |
+
+- **키 파일**: 소문자 hex 64자(32바이트). `openssl rand -hex 32` 로 만든다. 다른 사용자가 읽을 수 있으면 거절한다(`0440`·`0400`).
+  쿠버네티스 Secret 볼륨이면 `defaultMode: 0440` 과 `fsGroup`(이미지 사용자 65532)을 준다.
+- **릴레이는 둘 이상 적는다**: 서버와 기기는 릴레이의 UDP 7842 에 물어 자기 바깥 주소를 알아낸다. 망에 따라 어떤 릴레이는 https 로는
+  붙어도 이 포트에 답하지 않는다. 그 릴레이 하나만 쓰면 바깥 주소를 몰라 직접 길이 서지 않는다. 하나라도 답하면 된다.
+  다만 답하지 않는 릴레이가 섞이면 첫 점검이 약 3초 걸리니(모두 답하면 1초 안쪽) 답하는 것들로 고른다. 답했는지는 아래 망 진단에 남는다.
+  어느 릴레이에 붙을지는 서버가 응답 시간을 재어 고르고, 오퍼레이터에게는 `relayUrl`(지금 붙은 것)과 `relayUrls`(전부)를 준다.
+  `relayUrl` 만 읽는 옛 오퍼레이터도 붙지만, 그 기기는 릴레이 하나로만 바깥 주소를 묻는다.
+- **네트워크**: 밖으로 나가는 TCP 443(릴레이)과 UDP 전부가 필요하다. 공유기 포트를 열거나 들어오는 규칙을 더할 필요는 없다.
+  UDP 가 막히면 직접 경로가 서지 않고, 서버는 30초 뒤 그 연결을 끊는다. 요청은 릴레이로 오가지 않는다.
+- **데이터베이스**: 쓰기 역할에 `operator_device_key`·`operator_device_challenge` 의 `select, insert, update, delete`.
+- **서버를 바꿔 띄울 때**: 새 서버와 옛 서버가 같은 키로 겹쳐도 된다. 이미 붙은 연결은 옛 서버에 남고, 새 연결은 나중에 릴레이에
+  붙은 서버로 간다. 옛 서버가 내려가면 그 연결만 끊긴다.
+- **키가 샜으면** 새 파일로 바꾸고 다시 띄운다. **급히 끄려면** 릴레이 주소를 비우고 다시 띄운다. https 길은 그대로다.
+- **기록**: 감사의 `operator.direct.connected`·`operator.direct.disconnected`(끊긴 까닭, 직접·릴레이로 오간 바이트). 이 길로 온 요청의
+  감사 줄에는 `via: "iroh"` 와 `deviceOperatorId` 가 붙는다. 승인·위임장처럼 `via` 를 이미 다른 뜻으로 쓰는 줄은 그 값을 두고
+  `connectionVia: "iroh"` 를 붙인다. 거절한 시도는 1분에 한 줄로 묶어 서버 로그에 남긴다.
+- **망 진단**: 두 감사 줄의 `net` 칸과 서버 로그의 `direct: net` 줄(알아낸 것이 바뀔 때만). 아래 표와 같은 꼴이고 IP 값은 싣지 않는다.
+
+- **침묵**: 직접 길에서 10초 동안 아무것도 못 받으면 서버가 먼저 닫는다(`silent`). iroh 는 15초에 그 길을 버리고 보내던 것을 릴레이로
+  다시 보내므로 그 전에 끊는다.
+
+### 6-3-0. 상주 오퍼레이터의 요청
+
+등록된 기기의 상주 오퍼레이터는 서버로 보내는 요청(러너의 MCP·API 호출, PR 감시 보고)을 직접 연결로 보낸다. 켜고 끄는 설정은 없다.
+서버에 붙는 WebSocket(`/operator`)은 https 그대로다.
+
+| 상황 | 하는 일 |
+|---|---|
+| 등록되지 않은 기기, 폐기된 기기, 서버의 릴레이 설정이 빔, 옛 서버 | https 로만 간다 |
+| 직접 길이 서 있음 | 새 요청을 직접 보낸다 |
+| 직접 길이 5초 조용함 | 새 요청은 https 로. 기다리던 읽기(GET·HEAD)는 https 로 다시 한다 |
+| 10초 조용함, 또는 릴레이만 남음 | 연결을 닫는다. 기다리던 쓰기는 오류로 돌려주고 **다시 보내지 않는다**(서버가 받았는지 모른다) |
+| 닫힌 뒤 | 5초부터 5분까지 늘려 가며 다시 찾는다. 이 기기의 주소가 바뀌면(망을 옮김) 바로 다시 찾는다 |
+
+- 서버를 먼저 올려야 켜진다: 오퍼레이터는 서버가 `direct.requests: true` 를 줄 때만 요청을 옮긴다.
+- 서버가 준 릴레이 주소는 오퍼레이터도 검사한다(https 만, 계정·쿼리·조각 없음). 하나라도 틀리면 쓰지 않는다.
+- 오퍼레이터 로그의 `직접 연결:` 줄에 붙은 때·끊긴 까닭이 남는다.
+
+### 6-3-1. 맥 앱의 요청과 첫 기기 등록
+
+맥 앱도 같은 직접 연결을 쓴다. 켜고 끄는 설정도, 어느 길인지 보여 주는 화면도 없다.
+
+- **길**: 앱이 `127.0.0.1` 의 임의 포트를 쥐고, 받은 요청을 오퍼레이터 소켓으로 넘긴다. 오퍼레이터가 검사한 뒤 직접 연결로 보낸다.
+  직접 길이 10초 이어지면 옮겨 가고, 끊기거나 오퍼레이터가 꺼지면 바로 https 로 돌아온다. 파일 올리기와 진행률을 그리는 내려받기는 늘 https 다.
+- **다시 보내기**: 보내지 않은 것이 확실하면 https 로 보낸다. 보낸 뒤 끊겼으면 읽기와, 서버가 중복을 거르는 글 보내기만 다시 보낸다.
+  나머지 쓰기는 오류로 보인다.
+- **첫 등록**: 앱이 띄운 오퍼레이터는 서버가 허락할 때(`autoRegister`) 한 번 스스로 등록한다. 서버는 직접 연결이 켜져 있고, 소유자가
+  owner·admin 이고, 기기 키를 둔 적이 없는 기기에만 허락한다. 감사 `operator.device_key.registered` 에 `auto: true` 가 남는다.
+- **알아둘 것**: owner·admin 의 맥은 묻지 않고 등록되고, 그 기기의 IP 가 릴레이 운영자에게 보인다. 원하지 않는 기기는 아래처럼 폐기한다.
+
+| 지운 방법 | 자동 등록 | 손으로 `direct register` |
+|---|---|---|
+| 사람이 서버에서 폐기(`DELETE /operators/{id}/device-key`, 키가 없어도 된다) | 안 됨 | 안 됨. 기기를 새로 등록하면(새 등록 코드) 다시 쓴다 |
+| 기기에서 `direct forget` | 안 됨 | 됨 |
+
+기기를 믿을 수 없으면 키가 아니라 오퍼레이터를 폐기한다. 키 폐기는 직접 연결만 끈다.
+
+### 6-3-A. 기기에서 재기 (`harkroom-operator direct`, 시험판)
+
+사람이 터미널에서 칠 때만 돈다. 상주 오퍼레이터와 같은 기기 키를 쓰므로, 그쪽이 붙어 있는 동안 재면 둘이 서로 릴레이 자리를 뺏어
+끊길 수 있다 — 잴 때는 앱을 끈다.
+
+```
+BIN=/Applications/Harkroom.app/Contents/MacOS/harkroom-operator
+"$BIN" direct register <서버 주소> && "$BIN" direct test <서버 주소> --minutes 10 | tee ~/Desktop/harkroom-direct.jsonl
+```
+
+| 명령 | 하는 일 |
+|---|---|
+| `register` | 기기 키를 만들어 서버에 등록한다. 사람이 서버에서 폐기한 기기는 거절된다 |
+| `status` | 이 기기가 등록됐는지, 서버가 직접 연결을 받는지 |
+| `test` | 정한 시간(기본 10분) 동안 직접 연결을 붙들고 5초마다 `/healthz` 를 직접 길과 https 로 하나씩 부른다. 끊기면 다시 붙는다 |
+| `forget` | 서버에서 키를 폐기하고 이 기기의 키 파일을 지운다 |
+
+- **집 밖 망에서 재기**: 휴대폰 핫스팟에 붙인 뒤 `test` 를 친다. 도중에 망을 바꾸면 끊긴 것과 다시 붙은 것이 줄로 남는다.
+- **출력**: 한 줄에 JSON 하나. 토큰·키·IP 는 싣지 않는다. 마지막 `summary` 줄이 요약이다.
+
+| 칸 | 뜻 |
+|---|---|
+| `directMs`·`httpsMs` | 두 길의 응답 시간. 못 받았으면 `directMs` 에 까닭이, `httpsMs` 에 `null` 이 온다 |
+| `cut` 의 `reason` | `left_direct_path`(릴레이만 남아 기기가 닫음)·`timed_out`(상대가 조용해짐)·`server_saw_relay`·`server_revoked`·`server_closed` 등 |
+| `cut` 의 `sinceLastReplyMs` | 마지막 답부터 끊김을 알아채기까지. 5초마다 재므로 실제보다 최대 5초쯤 길게 나온다 |
+| `longestDirectSeconds` | 끊기지 않고 이어진 가장 긴 시간 |
+| `relaySentBytes` | 이 기기가 릴레이로 보낸 바이트. 처음 만나는 악수가 들어가 연결마다 약 17KB 다. 새 요청은 직접 길이 서 있을 때만 보낸다 |
+
+`direct`·`connect_failed` 줄의 `net` 칸은 직접 길이 왜 섰는지·안 섰는지를 가른다(서버 쪽은 감사 줄의 `net`). IP 값은 없고 유무와 개수뿐이다.
+
+| 칸 | 뜻 |
+|---|---|
+| `checked` | 첫 망 점검이 끝났나. `false` 면 나머지는 아직 모르는 것이다 |
+| `publicV4`·`publicV6` | 자기 바깥 주소를 알아냈나 |
+| `v4PortVaries` | 상대마다 바깥 포트가 달라지나. `true` 면 직접 길이 서기 어려운 망이다. 릴레이 둘 이상이 답해야 알고, 모르면 `null` |
+| `relays[].udpV4`·`udpV6`·`https` | 그 릴레이가 한 번이라도 답했나. 앞의 둘이 UDP 7842 다. `false` 는 답을 못 본 것이다 — 다른 릴레이가 먼저 답해 물음을 거뒀을 수도 있다 |
+| `candidates` | 자기가 내놓은 주소 후보의 종류별 개수 |
+| `received` | (기기만) 서버가 알려 온 후보의 종류별 개수. 이번 연결에서 못 받았으면 `null` |
+
+- 이 기기에 듣는 TCP 포트를 열지 않는다. 직접 길이 죽고 릴레이만 남으면 15~20초 뒤 알아채고 연결을 닫는다.
+  **알아채기 전까지는** 이미 보낸 `/healthz` 와 그사이 새로 보낸 `/healthz` 가 릴레이로 나갈 수 있다. 토큰은 싣지 않고, 릴레이는
+  암호화된 것만 본다.
+- 직접 길이 여럿이면 iroh 가 하나로 정리하는 동안 고른 길이 잠깐 빈다. 이때는 최대 1초 기다리고 새 요청을 보내지 않는다. 직접 길이
+  다시 서면 그대로 잇고, 릴레이를 고르거나 1초가 넘으면 닫는다.
+
 ## 7. 관측 지점
 
 문제가 났을 때 먼저 볼 곳:
@@ -445,7 +558,8 @@ trigram 색인)가 나오는지. 이 시간이 운영에서 쓰기가 멈추는 
 | 요청 실패율·지연 | `GET /metrics` → `harkroom_http_requests_total{status=...}`, `harkroom_http_request_duration_seconds` |
 | 지금 몇 명이 붙어 있나 | `harkroom_ws_connections` |
 | **DB 풀이 찼나** | `harkroom_db_pool_waiting` — 0 보다 크게 머물면 풀 포화다(`harkroom_db_pool_total`·`_idle` 와 함께 본다). 이때 DB 를 거치는 요청과 `/readyz` 만 느려지고 `/healthz`·CPU·로그는 멀쩡하다. 풀은 최대 20개, 빈자리를 5초까지 기다린 뒤 실패한다(`db/pool.ts`) |
-| **투영이 멈췄나** | `harkroom_projection_cursor{repo=...}` — 값이 오르지 않으면 §3-B의 사일런트 스킵을 의심한다 |
+| **DB 가 막혔을 때 무엇이 막았나** | 서버 로그의 `db-trace:` 줄. ① `request failed` 의 `cause`(`pool_timeout` = 연결을 못 빌림, `db:<SQLSTATE>` = 쿼리 실패) ② `pool busy` 로 그때 연결을 쥔 작업 ③ `lock wait` 의 `by` 로 막은 작업과 잠금 ④ `slow sql`·`lock span` 으로 걸린 시간. DB 의 `pg_stat_activity.application_name` 에도 `<풀> <작업>`(예: `hk-write POST /mcp message.post`)이 있다. SQL 원문과 값은 남지 않는다 |
+| **투영이 멈췄나** | `harkroom_projection_cursor`(모든 저장소의 합) — 값이 오르지 않으면 §3-B의 사일런트 스킵을 의심한다 |
 | **에이전트가 답하지 않나** | `harkroom_agent_oldest_unread_seconds{handle=...}` — 값이 커지면 그 에이전트의 **러너 프로세스가 죽었을 가능성이 가장 크다**. 서버는 정상이고 다른 지표도 정상인 채로 사용자만 답을 못 받는 상태다(2026-09-01 실제 발생). **답할 의무가 있는 계정만 센다** — 사람과, 정의(`agent_config`)가 없는 에이전트 계정은 없다(아래 §7) |
 | avcs 연결 상태 | `GET /healthz` → `avcs.connected`. `avcs.configured` 가 `false` 면 끊긴 것이 아니라 주소를 정하지 않은 것이다 |
 | **지금 도는 서버가 무슨 코드인가** | `GET /healthz` → `version`·`commit`·`startedAt` (아래 §7-A) |
@@ -590,7 +704,7 @@ where a.kind = 'agent';
 
 감독(8-1) 대신 **오퍼레이터**에 맡기는 길이 있다. 오퍼레이터는 머신마다 하나 상주하며
 서버에 붙어 **배정**을 받는다 — 설정 › Operators 에서 등록 코드를 발급해 그 머신에서
-`harkroom-operator-rs register` 에 넣고, 설정 › 에이전트 상세에서 그 오퍼레이터를 배정하면
+`harkroom-operator register` 에 넣고, 설정 › 에이전트 상세에서 그 오퍼레이터를 배정하면
 러너가 뜬다. **앱은 러너를 띄우지 않는다.** 앞 판본(#250)의 *"앱이 내가 소유한 에이전트를
 띄운다"* 는 서버를 원격지로 옮기자 드러난 결함의 원인이었다 — 앱이 없으면 에이전트도 없었다.
 배정되지 않은 에이전트는 지금도 사람이 띄운다(그 명령은 아래 "손으로 띄우는 길" 이다).
@@ -607,7 +721,7 @@ where a.kind = 'agent';
 | 사람이 정하던 설정 | harkroom repository path · pnpm path | **없어졌다** — 물음 자체가 사라졌다 |
 
 사이드카는 앱 실행 파일과 **같은 디렉터리**에 놓인다(macOS `.app` 이면
-`Contents/MacOS/harkroom-runner-rs`). 그래서 앱도 daemon 도 러너를 `PATH` 에서 찾지 않고 자기
+`Contents/MacOS/harkroom-runner`). 그래서 앱도 daemon 도 러너를 `PATH` 에서 찾지 않고 자기
 옆에서 찾는다 — 저장소 경로를 지어내던 옛 문제가 통째로 사라진 이유다.
 
 daemon 을 앞에 세운 것은 `#430` 의 실측 때문이다: 앱이 러너의 부모이면 앱이 죽을 때 러너도
@@ -630,8 +744,8 @@ daemon 을 앞에 세운 것은 `#430` 의 실측 때문이다: 앱이 러너의
 적어 뒀다. 단계 4(스펙 2026-09-20 §5)에서 그 길이 닫혔다: **러너는 서버를 모른다.** 러너가
 받는 env 는 이 머신의 오퍼레이터 소켓과 자기 id·secret, 그리고 `harkroom-operator` 경로뿐이고,
 서버 URL 도 PAT 도 없다. 서버에 말하는 것은 오퍼레이터이며 인증은 오퍼레이터 토큰 +
-`X-Harkroom-Agent` 다(배정이 곧 인가). 사이드카(`/Applications/Harkroom.app/Contents/MacOS/harkroom-runner-rs`)
-는 그대로 배포되지만 그것을 실행하는 것은 사람이 아니라 옆에 놓인 `harkroom-operator-rs` 다. 앱 번들에는 Rust 러너만
+`X-Harkroom-Agent` 다(배정이 곧 인가). 사이드카(`/Applications/Harkroom.app/Contents/MacOS/harkroom-runner`)
+는 그대로 배포되지만 그것을 실행하는 것은 사람이 아니라 옆에 놓인 `harkroom-operator` 다. 앱 번들에는 Rust 러너만
 들어 있다(Node 러너 `harkroom-runner` 는 번들에서 빠졌다).
 
 배정되지 않은 에이전트는 **돌지 않는다** — 그것이 이제 정상 상태이고, 화면(에이전트 상세의
@@ -698,7 +812,7 @@ Rust 로 옮겨갔기 때문이다. `#250` 이 좁히기 시작한 경계가 여
 머신의 오퍼레이터에 넘기고, 오퍼레이터가 claim 해 곧바로 그 커뮤니티에 붙는다. 아래는 앱이 없는
 머신의 길이고, CLI `register` 도 **그 커뮤니티의** 오퍼레이터 소켓이 떠 있으면 그쪽에 시킨다(재시작 없음).
 
-오퍼레이터는 **커뮤니티 하나에 하나**다(`harkroom-operator-rs serve --base-url <주소>`). 옛 Node 판처럼 한
+오퍼레이터는 **커뮤니티 하나에 하나**다(`harkroom-operator serve --base-url <주소>`). 옛 Node 판처럼 한
 프로세스가 여러 커뮤니티를 맡는 길은 없다 — 커뮤니티가 둘이면 `serve` 도 둘 띄운다.
 각 오퍼레이터의 자리(뿌리)는 `~/.harkroom-agent/c/<sha256(주소) 앞 8자>/` 이고, 소켓·설정·토큰이 그 아래 있다.
 
@@ -707,13 +821,13 @@ Rust 로 옮겨갔기 때문이다. `#250` 이 좁히기 시작한 경계가 여
 # 2. 그 머신에서 코드를 토큰으로 바꾼다. 토큰은 <뿌리>/operator/secrets/ 에 0600 파일로 남고(키체인을 쓰지 않는다 —
 #    키체인 없는 Linux 도 같다), <뿌리>/operator/operator.json 에 그 서버의 자리가 생긴다.
 #    끝에 이 커뮤니티의 오퍼레이터를 띄울 serve 명령을 보여 준다.
-harkroom-operator-rs register https://<host> <코드> --name lab-mac
+harkroom-operator register https://<host> <코드> --name lab-mac
 # 3. 그 자리에 이 머신이 돌릴 에이전트를 적는다(키는 에이전트 계정 id). 앱이 있는 머신이면
 #    설정 › 에이전트 상세의 "이 머신" 절이 같은 파일에 같은 것을 쓴다 — 손으로는 앱 없는 머신에서만.
 #    { "communities": { "https://<host>": { "agents": { "<agentId>": { "workingDir": "~/dev/x" } } } } }
 # 4. 상주시킨다 — register 가 보여 준 명령 그대로. 같은 머신에 앱이 나중에 떠도 같은 소켓을 보고
-#    "이미 서비스 중"으로 물러난다. 러너는 오퍼레이터 옆의 harkroom-runner-rs 로 뜬다(없으면 배정을 받아도 못 띄운다).
-harkroom-operator-rs serve --base-url https://<host>
+#    "이미 서비스 중"으로 물러난다. 러너는 오퍼레이터 옆의 harkroom-runner 로 뜬다(없으면 배정을 받아도 못 띄운다).
+harkroom-operator serve --base-url https://<host>
 # 5. 설정 › 에이전트 상세에서 그 오퍼레이터를 배정한다. 러너가 뜬다.
 ```
 
@@ -727,9 +841,9 @@ register 가 보여 준 명령에 `--app-data <dir>` 이 붙어 있으면, 그 �
 `doctor`)에는 늘 같은 `--app-data` 를 붙인다.
 
 ```bash
-harkroom-operator-rs register https://<host> <코드> --name <둘째 이름> --app-data ~/.harkroom-op2
-harkroom-operator-rs agent add <agent-id> --base-url https://<host> --app-data ~/.harkroom-op2
-harkroom-operator-rs serve --base-url https://<host> --app-data ~/.harkroom-op2
+harkroom-operator register https://<host> <코드> --name <둘째 이름> --app-data ~/.harkroom-op2
+harkroom-operator agent add <agent-id> --base-url https://<host> --app-data ~/.harkroom-op2
+harkroom-operator serve --base-url https://<host> --app-data ~/.harkroom-op2
 ```
 
 - systemd 유닛 이름은 register 가 찍은 것을 쓴다. 커뮤니티 키(`<8자>`)의 env 파일을 첫째가 쓰고 있으면
@@ -795,7 +909,7 @@ PAT 절에서 폐기한다.
 
 감독할 대상은 **오퍼레이터**다 — 러너가 아니다(스펙 2026-09-20 §8). 앞 판본은 에이전트마다
 `dev.harkroom.agent.<handle>.plist` 하나씩 러너를 감독했고 그 plist 에 서버 URL 과 PAT 가 평문으로
-담겼다. 지금은 **커뮤니티마다 오퍼레이터 하나**(`harkroom-operator-rs serve --base-url <주소>`)이고 러너는 그
+담겼다. 지금은 **커뮤니티마다 오퍼레이터 하나**(`harkroom-operator serve --base-url <주소>`)이고 러너는 그
 오퍼레이터가 배정을 받아 띄우며, 죽으면 백오프 뒤 다시 띄운다. 감독 설정에는 서버 주소만 있고 비밀이
 없다 — 토큰은 그 커뮤니티 뿌리의 `operator/secrets/` 에 있다. 커뮤니티 키(`<8자>`)는 register 가 찍은 설정 경로의
 `c/<8자>` 다.
@@ -807,22 +921,42 @@ PAT 절에서 폐기한다.
 
 **Linux 는 설치 스크립트가 위 표의 앞 절반을 대신한다**(L1b). 릴리스의 `install.sh` 는 묶음을 https 로 받아
 `SHA256SUMS` 와 맞지 않으면 멈추고, sudo 없이 `~/.local/share/harkroom` 에 풀고 `~/.local/bin/harkroom-operator` 를 잇고,
-유닛 `~/.config/systemd/user/harkroom-operator@.service` 를 쓴다. **아무것도 켜지 않는다** — 남은 순서는 사람 몫이다:
+유닛 `~/.config/systemd/user/harkroom-operator@.service` 를 쓴다. 이어서 API 키 턴의 격리(linux claude 는 bubblewrap·socat 이
+있어야 뜬다)를 준비한다 — sudo 를 쓰는 단계는 이것뿐이고 돌리기 전에 `[sudo]` 줄로 찍는다: 없으면 `apt-get` 으로 `bubblewrap`·`socat`
+을 깔고(다른 배포판은 명령만 찍는다), `kernel.apparmor_restrict_unprivileged_userns=1` 이면서 `bwrap` 이 못 뜰 때만
+`/etc/apparmor.d/bwrap`(userns 허용)을 깐다 — bwrap 프로필이 이미 있으면 덮지 않고, AppArmor 가 없으면 건너뛴다. 끝에
+`bwrap --ro-bind / / true` 로 점검하고 실패하면 할 일을 찍는다. 어느 것도 설치를 멈추지 않으며, `--no-sandbox-deps` 는 sudo 단계를 빼고
+명령만 찍는다. 깐 AppArmor 프로필은 `--uninstall` 이 지우지 않는다(다른 프로그램도 bwrap 을 쓴다). **아무것도 켜지 않는다** — 남은 순서는 사람 몫이다:
 
 1. `harkroom-operator doctor` — 이 기기의 환경 점검을 먼저 본다.
 2. `harkroom-operator register <서버 주소> <등록 코드>` — 찍힌 설정 경로의 `c/<8자>` 가 커뮤니티 키다.
 3. `~/.config/harkroom/operator-<8자>.env` 에 `BASE_URL=<서버 주소>` (필요하면 `EXTRA_ARGS=`).
 4. `systemctl --user enable --now harkroom-operator@<8자>` 와 `loginctl enable-linger "$USER"`(로그아웃 뒤에도 돈다).
 
-판올림은 `install.sh` 를 다시 돌린 뒤 `systemctl --user restart 'harkroom-operator@*'` 다 — 상태(`~/.harkroom-agent`)와
-env 파일은 건드리지 않는다. 지울 때는 `sh install.sh --uninstall`(유닛·실행 파일·링크만 지우고 상태·env 는 남긴다).
+판올림은 **오퍼레이터가 스스로 한다**(묶음으로 깔고 systemd 아래에서 돌 때 기본 켬). `serve` 가 30분마다 릴리스의 서명된
+목록(`operator-manifest.json` + `.sig`)을 구운 공개키로 검증하고, 새 판이면 도는 턴이 없을 때(2시간 넘게 안 비면 그때)
+오퍼레이터와 러너를 함께 받아 크기·sha256 을 맞춘 뒤 바꾸고 끝난다 — 유닛의 `Restart=always` 가 새 판으로 띄운다. 이전
+바이너리는 옆에 `.prev` 로 남고, 새 판이 3번 뜨고도 10분을 못 버티면 `.prev` 로 되돌린 뒤 그 판을 건너뛴다. 로그는
+`자동 업데이트` 로 시작하는 줄이다. 공개키가 없는 빌드·앱 번들 안의 오퍼레이터(앱 업데이트가 맡는다)·개발 빌드에서는
+돌지 않는다. 끄려면 env 파일의 `EXTRA_ARGS` 에 `--no-auto-update` 를 더하거나 `HARKROOM_AUTO_UPDATE=off` 를 적는다.
+systemd 가 아닌 감독(다시 띄워 주는 것) 아래라면 `--auto-update` 로 켠다 — 감독이 없으면 새 판이 있다는 줄만 찍는다.
+오퍼레이터는 제 실행 파일이 있는 폴더(`<PREFIX>/bin`)에 쓸 수 있어야 스스로 바꾼다 — root 가 가진 PREFIX 에 깔고 다른
+사용자로 돌리면 확인 때마다 「바꾸지 못했다」 줄만 찍힌다(간격은 최대 6시간까지 늘어난다). 그런 설치는 자동 업데이트를
+끄고 손으로 올린다. 뜨는 횟수는 소켓 자리를 쥔 `serve` 만 센다 — 이미 도는 인스턴스 옆에서 `serve` 를 또 띄워도 되돌림에
+세지 않는다. 바꾸거나 되돌리면 `<PREFIX>/VERSION` 도 같은 판으로 고친다.
+단계는 서버에도 남는다 — 받기·검증·풀기·재기동을 그때그때 `upgrade.progress` 로 내고, 성공(`healthy`)은 **새 판으로 다시
+떠서 1분을 버틴 뒤** 서버에 붙어 있을 때 낸다(끊겨 있으면 붙은 뒤에). 되돌림(`rolled_back`)은 되돌린 이전 판이 다시 떠서
+낸다. 실패(`failed`)의 까닭은 정해 둔 짧은 낱말뿐이고 자세한 오류 글은 이 기기의 로그에만 남는다. 기기 설정 화면의
+업데이트 이력(최근 20줄)이 이것이다. 이 보고가 든 판끼리 바뀔 때부터 남는다(그 전 판에서 올라올 때는 줄이 없다).
+손으로 올릴 때는 `harkroom-operator update`(같은 검증) 또는 `install.sh` 를 다시 돌린 뒤
+`systemctl --user restart 'harkroom-operator@*'` 다 — 어느 길이든 상태(`~/.harkroom-agent`)와 env 파일은 건드리지 않는다. 지울 때는 `sh install.sh --uninstall`(유닛·실행 파일·링크만 지우고 상태·env 는 남긴다).
 체크섬은 받다가 깨진 파일을 막는다. 출처 증명은 아니다 — 공식 릴리스 주소에서 받는다. glibc 2.35 미만·musl 은 소스 빌드다.
 
 함정은 셋이고 전부 템플릿 주석에 있다:
 
 - **감독할 대상은 실행 파일 그 자체다.** `pnpm` 같은 중간 프로세스를 감독하면 오퍼레이터가
   죽어도 그 프로세스가 남아 감독이 재시작하지 않는 경우가 생긴다. 사이드카
-  (`/Applications/Harkroom.app/Contents/MacOS/harkroom-operator-rs`)를 그대로 적는다.
+  (`/Applications/Harkroom.app/Contents/MacOS/harkroom-operator`)를 그대로 적는다.
 - **`PATH` 를 명시한다.** launchd·systemd 는 로그인 셸의 PATH 를 물려받지 않는다. 오퍼레이터는
   러너에 로그인 셸의 PATH 를 따로 캐내 넘기지만, 러너가 부를 하네스 CLI(와 그것을 돌릴 `node` 등)가
   감독의 PATH 에서도 발견되게 적어 둔다(`#513`).

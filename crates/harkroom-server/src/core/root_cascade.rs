@@ -173,7 +173,7 @@ pub async fn shadow(conn: &mut PgConnection, mode: Mode, root: &str, actor: &str
         Ok(None) => {}
         Err(e) => eprintln!(
             "front: root cascade shadow skipped ({})",
-            e.as_database_error().map_or("io", |_| "db")
+            crate::db_trace::kind(&e)
         ),
     }
 }

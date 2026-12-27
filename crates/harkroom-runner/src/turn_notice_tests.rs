@@ -115,6 +115,7 @@ fn turn_failure_message_never_carries_tail() {
         code: 1,
         timed_out: true,
         tail: tail.clone(),
+        early: None,
     };
     assert_eq!(f.message(), "harness 종료 1 (timeout)");
     assert_eq!(f.to_string(), f.message());
@@ -357,4 +358,52 @@ fn denial_reason_mention_is_defused() {
     let outside_span = reason_line.split('`').next().unwrap();
     assert!(!outside_span.contains('@'), "{reason_line}");
     assert!(outside_span.contains("＠task_manager"), "{reason_line}");
+}
+
+/// B2 — 프롬프트 전에 끝난 하네스의 출력 끝 몇 줄: 이스케이프를 걷고, 러너 비밀·마운트한 비밀·토큰 꼴을 가리고, 끝 4줄만.
+#[test]
+fn early_exit_lines_masks_and_keeps_last_lines() {
+    let key = "lanekey-0123456789abcdefghijklmnopqrstuvwxyz";
+    let tail = format!(
+        "\x1b[2mboot 1\r\nboot 2\r\nusing token sk-ant-abcdefghijklmnop1234 and {key}\r\n\r\n\
+         runner runner-pat\r\n\x1b[31mClaude Code could not start: bubblewrap is required\x1b[0m\r\n"
+    );
+    let got = early_exit_lines(&tail, "runner-pat", &s(&[key])).unwrap();
+    assert_eq!(
+        got,
+        "boot 2 / using token (가림) and (가림) / runner (가림) / Claude Code could not start: bubblewrap is required"
+    );
+    assert!(!got.contains("boot 1"));
+    // 통째 가림 뒤에도 비밀 조각이 보이면 출력을 통째로 뺀다.
+    let split = format!("value {}\n{}", &key[..20], &key[20..]);
+    assert_eq!(
+        early_exit_lines(&split, "p", &s(&[key])).as_deref(),
+        Some(TAIL_WITHHELD)
+    );
+    assert_eq!(early_exit_lines("\x1b[0m\r\n  \r\n", "p", &[]), None);
+    // 길면 뒤를 남긴다.
+    let long = "x".repeat(EARLY_EXIT_MAX_CHARS + 50);
+    let got = early_exit_lines(&long, "p", &[]).unwrap();
+    assert!(got.starts_with('…') && got.chars().count() == EARLY_EXIT_MAX_CHARS + 1);
+}
+
+/// B2 — 문장에는 `early` 만 실린다(꼬리 원문은 여전히 안 실린다).
+#[test]
+fn exited_message_carries_only_early_lines() {
+    let f = TurnFailure::Exited {
+        code: 1,
+        timed_out: false,
+        tail: "raw tail with prompt echo".into(),
+        early: Some("could not start: bubblewrap is required".into()),
+    };
+    assert_eq!(
+        f.message(),
+        "harness 종료 1 — 프롬프트를 받기 전에 끝났다. 마지막 출력: could not start: bubblewrap is required"
+    );
+    assert!(!f.message().contains("prompt echo"));
+    assert_eq!(
+        f.early_output(),
+        Some("could not start: bubblewrap is required")
+    );
+    assert!(!format!("{f:?}").contains("bubblewrap"));
 }

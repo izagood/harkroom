@@ -17,12 +17,16 @@
 //! 루트는 `pi_prep` 이 기동·턴 직전에 맞춘다(p2). lane 스레드 홈은 `pi_lane`(p2-2a), 읽기 전용 목록 묻기는 턴 열쇠를 잠깐
 //! 맡겨 `pi_mcp_list_env` 로 묻는다(p2-2b, `turn_attempt_run::list_with_turn_keys`).
 
+use harkroom_os::privfs;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file as symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -259,24 +263,18 @@ pub(crate) fn run_capped_with(
     max_bytes: usize,
     timeout: Duration,
 ) -> io::Result<String> {
-    use std::os::unix::process::CommandExt as _;
     use std::sync::mpsc;
-    let mut child = Command::new(command)
-        .args(args)
-        .env_clear()
-        .envs(env.iter())
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()?;
-    let pgid = child.id() as libc::pid_t;
-    let kill_group = || {
-        // SAFETY: 우리가 띄운 자식이 우두머리인 그룹에만 신호를 보낸다.
-        unsafe { libc::killpg(pgid, libc::SIGKILL) };
-    };
-    let mut stdout = child.stdout.take().expect("piped");
+    let mut tree = harkroom_os::proctree::spawn_tree(
+        Command::new(command)
+            .args(args)
+            .env_clear()
+            .envs(env.iter())
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+    )?;
+    let mut stdout = tree.child_mut().stdout.take().expect("piped");
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut buf = Vec::new();
@@ -289,27 +287,27 @@ pub(crate) fn run_capped_with(
     // 끝났는지는 회수하지 않고(`WNOWAIT`) 본다 — 그룹을 걷기 전에 우두머리를 회수하면, 그 사이 같은 번호가 다른 그룹에
     // 다시 쓰여 엉뚱한 그룹에 신호가 갈 틈이 생긴다(security #1947 낮음). 그룹을 걷은 **뒤에** 회수한다.
     loop {
-        match exited_unreaped(pgid) {
+        match tree.exited_unreaped() {
             Ok(true) => break,
             Ok(false) => {}
             Err(e) => {
                 // 오류 길에서도 그룹을 걷고 회수한 뒤 돌아간다 — 손자·좀비를 남기지 않는다(security #1947 낮음).
-                kill_group();
-                let _ = child.wait();
+                tree.kill_tree();
+                let _ = tree.wait();
                 return Err(e);
             }
         }
         if Instant::now() >= deadline {
-            kill_group();
-            let _ = child.wait();
+            tree.kill_tree();
+            let _ = tree.wait();
             return Err(io::Error::new(io::ErrorKind::TimedOut, "시한을 넘었다"));
         }
         std::thread::sleep(Duration::from_millis(20));
     }
     // 자식은 끝났다(아직 회수 전이라 그룹 번호가 살아 있다). 남은 손자가 파이프를 쥐었을 수 있으니 그룹을 걷고 나서 회수하고,
     // 읽기 결과는 짧게만 기다린다.
-    kill_group();
-    let status = child.wait()?;
+    tree.kill_tree();
+    let status = tree.wait()?;
     let buf = match rx.recv_timeout(READER_GRACE) {
         Ok(r) => r?,
         Err(_) => {
@@ -326,33 +324,6 @@ pub(crate) fn run_capped_with(
         return Err(io::Error::other(format!("종료 코드 {status}")));
     }
     Ok(String::from_utf8_lossy(&buf).into_owned())
-}
-
-/// 자식이 끝났는가 — 회수하지 않는다(`waitid(P_PID, WEXITED|WNOHANG|WNOWAIT)`).
-pub(crate) fn exited_unreaped(pid: libc::pid_t) -> io::Result<bool> {
-    // SAFETY: siginfo 는 0 으로 채운 지역 값이고, waitid 는 그 주소에만 쓴다.
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    loop {
-        let r = unsafe {
-            libc::waitid(
-                libc::P_PID,
-                pid as libc::id_t,
-                &mut info,
-                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-            )
-        };
-        if r == 0 {
-            break;
-        }
-        let e = io::Error::last_os_error();
-        // 신호에 끊긴 것은 다시 본다.
-        if e.kind() != io::ErrorKind::Interrupted {
-            return Err(e);
-        }
-    }
-    // WNOHANG 이고 아직 안 끝났으면 si_pid 가 0 으로 남는다.
-    // SAFETY: 위에서 0 으로 채웠고 waitid 가 성공했다.
-    Ok(unsafe { info.si_pid() } != 0)
 }
 
 /// 자식이 끝난 뒤 읽기 스레드를 기다리는 상한.
@@ -421,12 +392,8 @@ pub(crate) fn io_err(
 }
 
 pub(crate) fn ensure_private_dir(dir: &Path) -> Result<(), PiHomeError> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .map_err(io_err("폴더 만들기", dir))?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(io_err("폴더 권한", dir))
+    privfs::create_dir_all_private(dir).map_err(io_err("폴더 만들기", dir))?;
+    privfs::set_dir_private(dir).map_err(io_err("폴더 권한", dir))
 }
 
 fn tmp_suffix() -> String {
@@ -441,22 +408,7 @@ fn tmp_suffix() -> String {
 /// 0600 임시 파일(`create_new`·`O_NOFOLLOW`) → rename. 그 자리의 링크는 링크째 바뀐다(대상을 덮지 않는다).
 pub(crate) fn write_private(path: &Path, body: &str) -> Result<(), PiHomeError> {
     let tmp = PathBuf::from(format!("{}{}", path.display(), tmp_suffix()));
-    let res = (|| {
-        use std::io::Write;
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&tmp)?;
-        f.write_all(body.as_bytes())?;
-        f.sync_all()?;
-        fs::rename(&tmp, path)
-    })();
-    if res.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    res.map_err(io_err("파일 쓰기", path))
+    privfs::write_via_tmp(&tmp, path, body.as_bytes()).map_err(io_err("파일 쓰기", path))
 }
 
 fn read_json_object(path: &Path) -> Map<String, Value> {
@@ -506,6 +458,18 @@ pub fn ensure_pi_home(
     source_dir: &Path,
     lane: bool,
 ) -> Result<PathBuf, PiHomeError> {
+    ensure_pi_home_with(pi_home, mcp_servers, source_dir, source_dir, lane)
+}
+
+/// [`ensure_pi_home`] 에서 로그인·제공자 링크(`auth.json`·`models.json`)를 설정(`settings.json`)과 **다른 폴더**에서 거는 꼴(H11c-2 B3).
+/// 풀 계정 홈은 설정은 사람 pi 상태 루트에서 `defaultProvider`·`defaultModel` 만 물려받고, 로그인은 **그 계정 폴더**에서만 링크한다.
+pub fn ensure_pi_home_with(
+    pi_home: &Path,
+    mcp_servers: &Map<String, Value>,
+    source_dir: &Path,
+    login_dir: &Path,
+    lane: bool,
+) -> Result<PathBuf, PiHomeError> {
     ensure_private_dir(pi_home)?;
     ensure_private_dir(&pi_sessions_dir(pi_home))?;
 
@@ -537,8 +501,15 @@ pub fn ensure_pi_home(
             }
             continue;
         }
-        let from = source_dir.join(file);
+        let from = login_dir.join(file);
         if fs::symlink_metadata(&from).is_err() {
+            // 원본이 사라졌다(로그아웃 등) — 전에 걸어 둔 **그 원본을 가리키는** 링크가 끊긴 채 남지 않게 뗀다(H11c-2 C nit).
+            // 다른 곳을 가리키는 링크·러너 전용 파일은 건드리지 않는다.
+            if let Ok(target) = fs::read_link(&to)
+                && resolve_from(pi_home, &target) == resolve_from(pi_home, &from)
+            {
+                fs::remove_file(&to).map_err(io_err("끊긴 링크 떼기", &to))?;
+            }
             continue;
         }
         match fs::symlink_metadata(&to) {

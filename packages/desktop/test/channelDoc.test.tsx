@@ -37,7 +37,7 @@ function mount(api: ReturnType<typeof fakeApi>) {
     channels: [chan('c1', 'general')],
     activeChannelId: 'c1',
   });
-  render(<ChannelDocPanel channelId="c1" onClose={() => {}} />);
+  render(<ChannelDocPanel channelId="c1" />);
 }
 
 beforeEach(() => {
@@ -76,7 +76,7 @@ describe('채널 문서 패널', () => {
     expect(alert.textContent).toContain('네트워크가 끊겼다');
     // 못 읽은 문서를 "없다"로 보여 주면 그 위에 저장해서 남의 문서를 지운다.
     expect(screen.queryByText('아직 문서가 없다')).toBeNull();
-    expect(screen.queryByText('편집')).toBeNull();
+    expect(screen.queryByText('고치기')).toBeNull();
   });
 
   it('8. 409 가 사람에게 보이고 편집 내용이 사라지지 않는다', async () => {
@@ -91,8 +91,8 @@ describe('채널 문서 패널', () => {
       updateChannelDoc,
     }));
 
-    fireEvent.click(await screen.findByText('편집'));
-    const textarea = screen.getByLabelText('문서 편집') as HTMLTextAreaElement;
+    fireEvent.click(await screen.findByText('고치기'));
+    const textarea = screen.getByLabelText('문서 고치기') as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: '내가 오래 쓴 편집' } });
     fireEvent.click(screen.getByText('저장'));
 
@@ -102,7 +102,7 @@ describe('채널 문서 패널', () => {
 
     // (ii) **내 편집이 그대로 있다.** 이것이 이 테스트의 핵심이다 — 여기서 편집칸을
     // 서버 본문으로 덮으면 조용한 손실의 방향만 바뀐다.
-    expect((screen.getByLabelText('문서 편집') as HTMLTextAreaElement).value)
+    expect((screen.getByLabelText('문서 고치기') as HTMLTextAreaElement).value)
       .toBe('내가 오래 쓴 편집');
 
     // (iii) 서버의 현재 내용도 함께 보인다 — 두 판을 보고 사람이 정한다.
@@ -113,11 +113,32 @@ describe('채널 문서 패널', () => {
     updateChannelDoc.mockImplementation(
       (async (channelId: string, body: string) => doc(body, '2026-09-02T00:00:01.000Z', 'u1')) as never,
     );
-    fireEvent.click(screen.getByText('저장'));
+    fireEvent.click(screen.getByText('내 글로 덮어쓰기'));
     await waitFor(() => expect(updateChannelDoc).toHaveBeenCalledTimes(2));
     expect(updateChannelDoc.mock.calls[1]).toEqual([
       'c1', '내가 오래 쓴 편집', new Date('2026-09-02T00:00:00.000Z').getTime(),
     ]);
+  });
+
+  it('충돌 뒤 덮어쓰기가 연결 문제로 실패해도 단추는 「내 글로 덮어쓰기」다', async () => {
+    const updateChannelDoc = vi.fn()
+      .mockRejectedValueOnce(new ApiError(409, 'doc_stale', 'x', { doc: doc('남이 먼저 고친 판', '2026-09-02T00:00:00.000Z') }))
+      .mockRejectedValueOnce(new Error('끊김'));
+    mount(fakeApi({ channelDoc: vi.fn(async () => doc('내가 읽은 판', '2026-09-01T00:00:00.000Z')), updateChannelDoc }));
+    fireEvent.click(await screen.findByText('고치기'));
+    fireEvent.click(screen.getByText('저장'));
+    fireEvent.click(await screen.findByText('내 글로 덮어쓰기'));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('끊김'));
+    expect(screen.getByText('내 글로 덮어쓰기')).toBeTruthy();
+    expect(screen.queryByText('다시 저장')).toBeNull();
+  });
+
+  it('못 읽었으면 [다시 시도] 로 다시 받는다', async () => {
+    const channelDoc = vi.fn().mockRejectedValueOnce(new Error('끊김')).mockResolvedValue(doc('다시 받은 문서', '2026-09-01T00:00:00.000Z'));
+    mount(fakeApi({ channelDoc }));
+    fireEvent.click(await screen.findByRole('button', { name: '다시 시도' }));
+    expect(await screen.findByText('다시 받은 문서')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('첫 저장은 기대값 null 로 보낸다 — 가짜 시각을 만들지 않는다', async () => {
@@ -125,8 +146,8 @@ describe('채널 문서 패널', () => {
       doc(body, '2026-09-02T00:00:00.000Z', 'u1'));
     mount(fakeApi({ channelDoc: vi.fn(async () => doc('', null, null)), updateChannelDoc }));
 
-    fireEvent.click(await screen.findByText('편집'));
-    fireEvent.change(screen.getByLabelText('문서 편집'), { target: { value: '첫 문서' } });
+    fireEvent.click(await screen.findByText('문서 쓰기'));
+    fireEvent.change(screen.getByLabelText('문서 고치기'), { target: { value: '첫 문서' } });
     fireEvent.click(screen.getByText('저장'));
 
     await waitFor(() => expect(updateChannelDoc).toHaveBeenCalled());
@@ -139,13 +160,13 @@ describe('채널 문서 패널', () => {
       updateChannelDoc: vi.fn(async () => { throw new ApiError(403, 'forbidden', '권한이 없다'); }),
     }));
 
-    fireEvent.click(await screen.findByText('편집'));
-    fireEvent.change(screen.getByLabelText('문서 편집'), { target: { value: '고친 것' } });
+    fireEvent.click(await screen.findByText('고치기'));
+    fireEvent.change(screen.getByLabelText('문서 고치기'), { target: { value: '고친 것' } });
     fireEvent.click(screen.getByText('저장'));
 
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('권한이 없다');
-    expect((screen.getByLabelText('문서 편집') as HTMLTextAreaElement).value).toBe('고친 것');
+    expect((screen.getByLabelText('문서 고치기') as HTMLTextAreaElement).value).toBe('고친 것');
   });
 });
 

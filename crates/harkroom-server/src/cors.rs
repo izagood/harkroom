@@ -235,6 +235,10 @@ mod tests {
     fn golden_values() {
         assert_eq!(values().methods, "GET, POST, PUT, PATCH, DELETE");
         assert!(values().exposed.contains("retry-after"));
+        // 앱의 조건부 읽기(`GET /inbox/today/open`) — 태그를 읽고(exposed) 되돌려 보낸다(allowed). 하나만 열면 앱이 태그를
+        // 읽고도 프리플라이트에서 막힌다.
+        assert!(values().exposed.contains("etag"));
+        assert!(values().allowed.contains("if-none-match"));
         assert_eq!(values().max_age, "600");
     }
 

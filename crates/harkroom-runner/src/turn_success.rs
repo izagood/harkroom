@@ -94,6 +94,8 @@ pub enum SilentPath {
     /// 발화도 새 예약도 없는데 TUI 하네스가 차례를 마치지 않고 혼자 꺼졌다(`quit_before_finishing`) — `quit_early_notice` 를
     /// 재시도 가능한 실패 줄로 남긴다(정본 2026-11-16).
     QuitEarly,
+    /// 사람이 [중단] 했고 답을 남기지 못했다 — 하네스가 종료 신호에 0 으로 끝나도 실패로 끝난 턴과 같은 「멈췄습니다」 글을 남긴다.
+    Stopped,
     /// 예약 시각에 깬 턴이 다시 예약만 걸고 끝났다 — 멘션(대기 줄)에 ✅.
     WakeAck,
     /// 카드 답으로 깬 턴이 다시 예약만 걸고 끝났다 — `silent_wake_notice` progress 한 줄.
@@ -122,6 +124,20 @@ impl AfterTurnPlan {
             self.silent = SilentPath::QuitEarly;
         }
         self
+    }
+
+    /// 사람이 멈춘 턴(`human`)이 답을 하나도 남기지 못했으면 「멈췄습니다」 글 하나만 남긴다 — 「답 없음」·혼자 꺼짐·감시 끊김·
+    /// 보고처 약속 줄은 에이전트가 할 일을 빠뜨렸다는 말이라 붙이지 않는다. 이미 답한 턴은 그대로다.
+    pub fn stopped_if(self, human: bool) -> Self {
+        if !human || self.post_count > 0 {
+            return self;
+        }
+        Self {
+            silent: SilentPath::Stopped,
+            post_count: 0,
+            check_report_promise: false,
+            watch_missed: false,
+        }
     }
 }
 

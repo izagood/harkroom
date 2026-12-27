@@ -2,6 +2,9 @@ import { readReportMeta, type MessageRow } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import { durationLabel } from '../lib/time';
 import { useLocale, useT } from '../i18n/useT';
+import { useState } from 'react';
+import { CARD_FRAME, CARD_KIND } from './ui/cardFrame';
+import { CheckGlyph } from './ui/glyphs';
 
 /**
  * 완료 보고 카드 — **이 스레드에서 가장 오래 남고 가장 많이 다시 읽히는 말**이다(규칙 03).
@@ -26,9 +29,14 @@ export function ReportCard({ message, inThread = false }: {
   // 소요 시간은 `lib/time.ts` 가, 세 구획의 머리는 사전이 낸다.
   const locale = useLocale();
   const t = useT();
+  const [more, setMore] = useState(false);
   const report = readReportMeta(message.meta);
   if (!report) return null;
 
+  const facts = [
+    report.files?.length ? t('speech.report.filesCount', { count: report.files.length }) : null,
+    report.durationMs != null ? t('speech.report.took', { time: durationLabel(report.durationMs, locale) }) : null,
+  ].filter((x): x is string => x !== null);
   const scope = inThread ? `thread:${message.threadRootId ?? message.id}` : message.channelId;
 
   /* 폭 상한을 여기서 다시 두지 않는다 — 부모(`MessageItem` 의 본문 열)가 이미 상한을 쥐고
@@ -37,20 +45,25 @@ export function ReportCard({ message, inThread = false }: {
   return (
     <div
       data-testid="report-card"
-      className="mt-1.5 rounded-card border border-border bg-surface-sunken px-3 py-2"
+      className={`mt-1.5 rounded-card px-3.5 py-2.5 ${CARD_FRAME.report}`}
     >
+      <p className={`${CARD_KIND} mb-1.5 text-fg`}><span className="text-state-active"><CheckGlyph size={14} /></span>{t('speech.report.title')}</p>
       <Section title={t('speech.report.checks')} testid="report-checks" items={report.checks} />
-      {/* 파일 경로만 고정폭이다 — 문장과 섞이면 줄이 흔들린다. */}
-      {report.files?.length ? (
-        <Section title={t('speech.report.files')} testid="report-files" items={report.files} mono />
-      ) : null}
       {report.remaining?.length ? (
         <Section title={t('speech.report.remaining')} testid="report-remaining" items={report.remaining} tone="text-warning" />
       ) : null}
 
-      {report.durationMs != null && (
-        <p className="mt-1.5 text-meta text-fg-subtle">{durationLabel(report.durationMs, locale)}</p>
-      )}
+      {/* 다시 볼 일이 드문 것(바뀐 파일·걸린 시간)은 접는다. 접힌 줄이 수와 시간을 먼저 말한다. */}
+      {facts.length > 0 && (report.files?.length ? (
+        <>
+          <button type="button" data-testid="report-more" aria-expanded={more} onClick={() => setMore((v) => !v)}
+            className="mt-1.5 flex items-center gap-1.5 rounded-row text-sub text-fg-muted hover:text-fg hover:underline">
+            <span aria-hidden="true">{more ? '⌄' : '›'}</span>{facts.join(' · ')}
+          </button>
+          {/* 파일 경로만 고정폭이다 — 문장과 섞이면 줄이 흔들린다. */}
+          {more && <Section title={t('speech.report.files')} testid="report-files" items={report.files} mono />}
+        </>
+      ) : <p className="mt-1.5 text-sub text-fg-muted">{facts.join(' · ')}</p>)}
 
       {/*
         다음 제안 칩 — 누르면 **작성창을 채운다**(보내지 않는다). 한 번의 확인을 남기는 것이

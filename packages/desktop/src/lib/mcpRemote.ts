@@ -32,16 +32,18 @@ export function remoteMcpState(op: OperatorView, name: string): RemoteMcpState {
 export function useOwnedOperators(): OperatorView[] | null {
   const meId = useActiveStore((s) => s.me?.id ?? null);
   const activeKey = useCommunityRegistry((r) => r.activeId);
+  const revision = useActiveStore((s) => s.operatorsRevision);
   const [ops, setOps] = useState<OperatorView[] | null>(null);
+  // 사람·커뮤니티가 바뀌면 비운다. 기기가 붙거나 끊긴 것(`operatorsRevision`)이면 있던 목록을 둔 채 다시 읽는다.
+  useEffect(() => { setOps(null); }, [meId, activeKey]);
   useEffect(() => {
     let live = true;
-    setOps(null);
     if (!meId) return;
     void Promise.resolve().then(() => getController().operators())
       .then((rows) => { if (live) setOps(rows.filter((o) => o.ownerAccountId === meId && !o.revokedAt)); })
-      .catch(() => { if (live) setOps(null); });
+      .catch(() => undefined);
     return () => { live = false; };
-  }, [meId, activeKey]);
+  }, [meId, activeKey, revision]);
   return ops;
 }
 

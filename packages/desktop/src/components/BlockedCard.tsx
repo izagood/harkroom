@@ -113,7 +113,7 @@ export function BlockedCard({ message, onOpenSettings }: { message: MessageRow; 
             <button type="button" className="rounded bg-accent px-2 py-1 font-medium text-fg-on-strong" onClick={() => onOpenSettings('secrets')}>{t('blocked.newValue')}</button>
           )}
           {code === 'no_connector' && onOpenSettings && (
-            <button type="button" className="rounded bg-accent px-2 py-1 font-medium text-fg-on-strong" onClick={() => onOpenSettings('secrets')}>{t('blocked.makeConnection')}</button>
+            <button type="button" className="rounded bg-accent px-2 py-1 font-medium text-fg-on-strong" onClick={() => onOpenSettings('integrations')}>{t('blocked.makeConnection')}</button>
           )}
           {onOpenSettings && (
             <button type="button" className="rounded border border-border px-2 py-1 text-fg-muted" onClick={() => onOpenSettings('agents', b.agentId)}>{t('blocked.openSettings')}</button>

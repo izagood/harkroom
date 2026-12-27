@@ -3,7 +3,7 @@
  * (`stickyBottom.test.ts` 와 같은 이유).
  */
 import { describe, it, expect } from 'vitest';
-import { pickAnchor, anchoredScrollTop, needsAnchorFix } from '../src/lib/scrollAnchor';
+import { pickAnchor, anchoredScrollTop, anchorShiftedScrollTop, needsAnchorFix } from '../src/lib/scrollAnchor';
 
 const rows = [{ top: 0 }, { top: 100 }, { top: 250 }, { top: 600 }];
 
@@ -43,5 +43,30 @@ describe('needsAnchorFix', () => {
   it('1px 미만은 건드리지 않는다', () => {
     expect(needsAnchorFix(100, 100.4)).toBe(false);
     expect(needsAnchorFix(100, 101)).toBe(true);
+  });
+});
+
+/**
+ * S2(증상 3, 관성 스크롤이 멈춘다): 기준 줄이 **움직인 만큼만** 고친다. 마지막 scroll 이벤트 뒤에
+ * 관성으로 바뀐 `scrollTop` 은 사람의 몫이라 되감지 않는다.
+ */
+describe('anchorShiftedScrollTop', () => {
+  it('줄 위치가 그대로면 scrollTop 이 스크롤로 바뀌었어도 쓰지 않는다', () => {
+    // 400 에서 적어 둔 뒤 관성으로 460 까지 굴렀다. 줄(400)은 그대로다 — 옛 방식은 400 으로 되감았다.
+    expect(anchorShiftedScrollTop({ top: 400, offset: 0 }, 400, 460)).toBeNull();
+  });
+
+  it('위에 줄이 끼어 offsetTop 이 +N 이면 scrollTop 에 N 을 더한다', () => {
+    // 굴러간 거리(460)는 그대로 두고 밀린 30 만 더한다.
+    expect(anchorShiftedScrollTop({ top: 400, offset: 0 }, 430, 460)).toBe(490);
+  });
+
+  it('위쪽이 줄면 그만큼 뺀다 — 음수로 내려가지 않는다', () => {
+    expect(anchorShiftedScrollTop({ top: 400, offset: 0 }, 380, 460)).toBe(440);
+    expect(anchorShiftedScrollTop({ top: 400, offset: 0 }, 100, 50)).toBe(0);
+  });
+
+  it('1px 미만의 움직임은 건드리지 않는다', () => {
+    expect(anchorShiftedScrollTop({ top: 400, offset: 0 }, 400.4, 460)).toBeNull();
   });
 });

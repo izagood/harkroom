@@ -6,6 +6,8 @@
 //! - **실패 문구(`message.fail`·재시도 통지)에는 화면을 싣지 않는다.** 정본은 `harness 종료 N: <tail>` 로 실었다. 그런데
 //!   TUI 는 주입한 프롬프트를 에코하므로 tail 에 사람 글이 섞이고, 그 문장은 자격증명 실패 판정의 재료이기도 했다(설계 §3-4).
 //!   tail 은 [`TurnFailure::Exited`] 의 따로 둔 칸으로만 넘긴다. `Display` 와 [`TurnFailure::message`] 에는 넣지 않는다.
+//!   예외 하나(B2): 프롬프트를 넣기 **전에** 하네스가 스스로 끝났으면 에코가 있을 수 없으므로, 가린 끝 몇 줄
+//!   ([`early_exit_lines`])을 문장에 싣는다 — 「harness 종료 1」만으로는 시작 거부의 까닭을 알 수 없었다.
 //! - **관문 통지([`gate_notice`])에는 화면이 없다.** 화면은 앱으로만 간다(`relay_session` 의 `attention.required`, 끝 2KB 상한).
 //! - 정지 통지에 싣는 줄 하나는 [`stall_screen_line`] 이 만든다. 가린 화면에서 고르고, 한 줄로 접은 뒤 다시 가린다.
 //!
@@ -158,6 +160,37 @@ pub fn harness_tail_notice(tail: &str, pat: &str, secrets: &[String]) -> Option<
     Some(match char_tail(text, TAIL_NOTICE_MAX_CHARS) {
         Some(rest) => format!("…{rest}"),
         None => text.to_owned(),
+    })
+}
+
+/// 프롬프트 전에 끝난 하네스 출력에서 싣는 줄 수(B2).
+pub const EARLY_EXIT_MAX_LINES: usize = 4;
+/// 그 줄들을 이은 글의 상한(글자).
+pub const EARLY_EXIT_MAX_CHARS: usize = 600;
+
+/// B2 — 프롬프트를 넣기 **전에** 끝난 하네스(시작 거부)의 출력 끝 몇 줄을 실패 글·러너 로그용으로 만든다.
+///
+/// 가림은 [`harness_tail_notice`] 와 같다(이스케이프·제어문자 걷기 → 러너 비밀 → 마운트한 비밀 통째 + 12자 조각이 보이면
+/// 통째로 뺌 → 토큰 꼴) 그리고 [`mask_tokens`](`sk-…`·`ghp_…` 같은 꼴)를 한 번 더 거친다. 빈 줄은 빼고 끝 줄부터
+/// [`EARLY_EXIT_MAX_LINES`] 줄을 ` / ` 로 이어 한 줄로 만든다. 남길 것이 없으면 `None`.
+pub fn early_exit_lines(tail: &str, pat: &str, secrets: &[String]) -> Option<String> {
+    let screen = harness_tail_notice(tail, pat, secrets)?;
+    if screen == TAIL_WITHHELD {
+        return Some(TAIL_WITHHELD.to_owned());
+    }
+    let lines: Vec<String> = screen
+        .split('\n')
+        .map(|l| WS.replace_all(l, " ").trim().to_owned())
+        .filter(|l| !l.is_empty() && l != "…")
+        .collect();
+    let start = lines.len().saturating_sub(EARLY_EXIT_MAX_LINES);
+    let joined = mask_tokens(&lines[start..].join(" / ")).replace('`', "'");
+    if joined.is_empty() {
+        return None;
+    }
+    Some(match char_tail(&joined, EARLY_EXIT_MAX_CHARS) {
+        Some(rest) => format!("…{rest}"),
+        None => joined,
     })
 }
 
@@ -533,6 +566,8 @@ pub enum TurnFailure {
         code: i32,
         timed_out: bool,
         tail: String,
+        /// 프롬프트를 넣기 전에 끝났을 때만 — 가린 출력 끝 몇 줄([`early_exit_lines`]). 문장에 싣는다(B2).
+        early: Option<String>,
     },
 }
 
@@ -554,11 +589,30 @@ impl TurnFailure {
             ),
             Self::Silenced { ms } => format!("harness 무발화 {ms}ms — 답 없이 시간 한도를 넘겼다"),
             Self::Exited {
-                code, timed_out, ..
-            } => format!(
-                "harness 종료 {code}{}",
-                if *timed_out { " (timeout)" } else { "" }
-            ),
+                code,
+                timed_out,
+                early,
+                ..
+            } => {
+                let head = format!(
+                    "harness 종료 {code}{}",
+                    if *timed_out { " (timeout)" } else { "" }
+                );
+                match early {
+                    Some(out) => {
+                        format!("{head} — 프롬프트를 받기 전에 끝났다. 마지막 출력: {out}")
+                    }
+                    None => head,
+                }
+            }
+        }
+    }
+
+    /// 프롬프트 전에 끝난 하네스의 가린 출력 끝 몇 줄(`Exited` 만, 없으면 `None`).
+    pub fn early_output(&self) -> Option<&str> {
+        match self {
+            Self::Exited { early, .. } => early.as_deref(),
+            _ => None,
         }
     }
 
@@ -585,11 +639,13 @@ impl fmt::Debug for TurnFailure {
                 code,
                 timed_out,
                 tail,
+                early,
             } => f
                 .debug_struct("Exited")
                 .field("code", code)
                 .field("timed_out", timed_out)
                 .field("tail_len", &tail.len())
+                .field("early_len", &early.as_ref().map(String::len))
                 .finish(),
             other => write!(f, "TurnFailure({})", other.message()),
         }

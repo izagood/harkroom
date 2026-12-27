@@ -151,9 +151,9 @@ describe('컴포넌트 갤러리 — 강조 카드는 하나뿐이다', () => {
     'a-codex': acc('a-codex', 'codex', 'agent'),
   };
 
-  /** 강조 배경(`bg-accent-surface`)을 입은 카드 수. 이 화면의 강조 예산이 곧 이 숫자다. */
+  /** 강조 테두리(`border-state-turn`)을 입은 카드 수. 이 화면의 강조 예산이 곧 이 숫자다. */
   const accentCards = (): number =>
-    document.querySelectorAll('[data-testid="ask-card"].bg-accent-surface').length;
+    document.querySelectorAll('[data-testid="ask-card"].border-state-turn').length;
 
   for (const [label, accounts] of [
     ['에이전트 없음', {}],
@@ -175,7 +175,7 @@ describe('컴포넌트 갤러리 — 강조 카드는 하나뿐이다', () => {
       const cards = screen.getAllByTestId('ask-card');
       expect(cards.map((c) => c.dataset.forMe)).toEqual(['true', 'false', 'true']);
       // 강조를 받는 유일한 카드는 **첫째**(나에게 왔고 아직 안 답한 것)다.
-      expect(cards[0]!.className).toContain('bg-accent-surface');
+      expect(cards[0]!.className).toContain('border-state-turn');
       // 남에게 간 것은 무채색이고 **누를 수 없다**(규칙 04) — 색만 맞고 눌리면 반쪽이다.
       expect(cards[1]!.className).toContain('bg-surface-agent');
       expect(cards[1]!.querySelectorAll('button:not([disabled])')).toHaveLength(0);

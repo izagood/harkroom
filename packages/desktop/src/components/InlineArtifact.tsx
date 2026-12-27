@@ -11,6 +11,9 @@ import { passPreview, type PreviewPass } from '../lib/previewAllowance';
 import { requestInlineSlot } from '../lib/inlineViewerSlots';
 import { viewOf } from '../lib/hostDocument';
 import { useT } from '../i18n/useT';
+import { useWindowPreview, type PreviewFrom } from '../state/windowView';
+import { findAppWindow } from '../lib/appWindows';
+import { noteArtifactOpener } from './ArtifactPreview';
 
 /**
  * 글 안 뷰어(V2) — `artifact.publish` 에 `display: "inline"` 으로 올린 HTML 을 **글 안에 바로** 그린다.
@@ -22,9 +25,13 @@ import { useT } from '../i18n/useT';
  * - 앱↔페이지 통로(postMessage 등)는 0 개다. 높이는 페이지가 아니라 에이전트가 준 힌트(120~720, 기본 360)로 정하고,
  *   넘치는 내용은 iframe 안에서 스크롤한다. 폭도 에이전트 힌트(160~1600)다 — 글 칸보다 넓으면 글 칸 폭으로 줄이고
  *   (`max-width: 100%`), 힌트가 없으면 지금처럼 `min(40rem, 칸 폭)` 이다(소유자 결정 2026-12-03 「높이·폭 둘 다」).
- * - 칸의 테두리와 머리줄(제목·판)은 **iframe 밖에서 앱이 그린다** — 페이지가 앱 화면을 흉내 내도 그 경계는
- *   가릴 수 없다. 「에이전트가 그린 HTML」 배지와 [크게 보기]는 두지 않는다(소유자 결정 2026-12-03 — 길고 전체로
- *   볼 것은 미리보기 카드로 준다). 프레임은 스크립트·폼·상위 이동이 없어 안의 버튼 흉내는 눌러도 아무것도 하지 않는다.
+ * - 칸의 테두리와 머리줄(제목·판·⤢)은 **iframe 밖에서 앱이 그린다** — 페이지가 앱 화면을 흉내 내도 그 경계는
+ *   가릴 수 없다. 「에이전트가 그린 HTML」 배지는 두지 않는다(소유자 결정 2026-12-03). 프레임은 스크립트·폼·상위 이동이
+ *   없어 안의 버튼 흉내는 눌러도 아무것도 하지 않는다.
+ * - 머리줄 ⤢ [크게 보기]는 같은 판을 미리보기 패널에 **창 전체(⤢)로** 연다 — 모바일 글 안 뷰어의 머리줄(전체 화면
+ *   미리보기)과 같은 길이다. 처음(2026-12-03)에는 「길고 전체로 볼 것은 카드로 준다」며 두지 않았는데, 글 안에 그린 도식도
+ *   크게 볼 길이 필요하다는 소유자 신고(2026-12-09)로 되살렸다. Esc 는 바로 닫는다(`ArtifactPreview` 의 openedLarge).
+ *   새 창 안의 뷰어는 그 창의 패널에 연다(창 전체는 메인 창에만 있다).
  * - 첫 `load` 다음의 `load` 는 페이지 스스로의 이동으로 보고 프레임을 내린다(`ArtifactPreview` 와 같은 규칙).
  *
  * ## 자원
@@ -54,8 +61,13 @@ type Phase =
   | { kind: 'navigated' }
   | { kind: 'error' };
 
-export function InlineArtifact({ attachment }: { attachment: AttachmentRow }) {
+export function InlineArtifact({ attachment, from = 'channel' }: {
+  attachment: AttachmentRow;
+  /** 이 뷰어가 놓인 칸 — 크게 볼 때 미리보기가 남길 칸(`ArtifactCard` 와 같다). */
+  from?: PreviewFrom;
+}) {
   const t = useT();
+  const preview = useWindowPreview();
   const ref = attachment.artifact!;
   const height = clampInlineHeight(ref.height);
   const width = clampInlineWidth(ref.width);
@@ -122,6 +134,20 @@ export function InlineArtifact({ attachment }: { attachment: AttachmentRow }) {
         <span className="shrink-0 text-meta text-fg-subtle" data-testid="inline-artifact-version">{ref.version > 1
           ? t('artifact.card.versionWithPrev', { version: ref.version, prev: ref.version - 1 })
           : t('artifact.card.version', { version: ref.version })}</span>
+        <button
+          type="button"
+          onClick={(e) => {
+            // 이 판을 이미 새 창으로 떼어 냈으면 그 창을 앞으로 — 카드(`ArtifactCard`)와 같은 규칙.
+            const popped = findAppWindow({ kind: 'artifact', channelId: '', attachmentId: attachment.id });
+            if (popped) { popped.win.focus(); return; }
+            noteArtifactOpener(e.currentTarget, e.detail === 0);
+            preview.open(attachment, from, { expanded: true });
+          }}
+          title={t('artifact.inline.expand', { title: ref.title })}
+          aria-label={t('artifact.inline.expand', { title: ref.title })}
+          data-testid="inline-artifact-expand"
+          className="-my-1 -mr-1.5 inline-flex h-7 min-w-7 shrink-0 items-center justify-center rounded-row text-body text-fg-muted hover:bg-surface-sunken hover:text-fg"
+        >⤢</button>
       </div>
       <div ref={boxRef} style={{ height }} className="relative bg-surface-sunken" data-testid="inline-artifact-box" data-height={height}>
         {phase.kind === 'ready' ? (

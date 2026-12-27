@@ -461,6 +461,205 @@ pub fn turn_end_from_codex_rollout(text: &str, since_ms: i64) -> Option<Recorded
     None
 }
 
+/// 하네스가 **자기 기록에 구조값으로** 남긴 이 턴의 오류(C1a). 문구가 아니라 하네스가 정한 이름으로 가른다(D2) —
+/// 화면·글 문구는 판마다 바뀌고, 주입한 사람 글이 섞일 수 있다.
+///
+/// `Debug` 는 손으로 짠다 — `message` 는 하네스가 낸 문장(키 조각이 섞일 수 있다)이라 길이만 찍는다.
+#[derive(Clone, PartialEq, Eq)]
+pub struct HarnessTurnError {
+    /// 이 오류를 낸 하네스 — 계정 축이 그 하네스 것일 때만 축이 이 오류로 계정을 넘긴다(`turn_policy`).
+    pub harness: AgentHarness,
+    pub kind: HarnessErrorKind,
+    /// 하네스의 오류 이름 그대로(codex `codex_error_info` — `usage_limit_exceeded`·`unauthorized`·`other` …). 로그용.
+    pub info: String,
+    /// 하네스가 적은 오류 문장(원문). **판정에 쓰지 않는다** — 실패 글로 나갈 때는 가림(`quoted_line`)을 거친다.
+    pub message: String,
+}
+
+impl std::fmt::Debug for HarnessTurnError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HarnessTurnError")
+            .field("harness", &self.harness)
+            .field("kind", &self.kind)
+            .field("info", &self.info)
+            .field("message_len", &self.message.len())
+            .finish()
+    }
+}
+
+/// 구조값 오류의 갈래.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HarnessErrorKind {
+    /// 사용량 한도. 풀리는 때(epoch ms)는 같은 턴의 한도 창에서 읽는다(D3) — 못 읽으면 `None`.
+    Quota { resets_at_ms: Option<i64> },
+    /// 로그인이 풀렸다(토큰 갱신 실패 등).
+    Credential,
+    /// 그 밖의 오류 — 턴은 실패로 닫되 계정을 넘기지 않는다.
+    Other,
+}
+
+/// codex `codex_error_info` → 갈래. 값은 문자열(`"usage_limit_exceeded"`)이거나 데이터가 붙은 객체
+/// (`{"http_connection_failed":{"http_status_code":502}}`)다 — 객체면 키 하나가 이름이다.
+fn codex_error_name(info: &Value) -> Option<String> {
+    match info {
+        Value::String(s) => Some(s.clone()),
+        Value::Object(o) if o.len() == 1 => o.keys().next().cloned(),
+        _ => None,
+    }
+}
+
+/// 실측(codex-cli 0.154.0): 한도 = `usage_limit_exceeded`(2026-07-31 rollout), 로그인 토큰 갱신 실패(401) = `unauthorized`
+/// (2026-12-08 가짜 토큰으로 일부러 냄). API 키가 틀린 401 은 `other` 로 적힌다 — 그것은 자격증명으로 가르지 않는다(D2).
+fn codex_error_kind(name: &str) -> HarnessErrorKind {
+    match name {
+        "usage_limit_exceeded" => HarnessErrorKind::Quota { resets_at_ms: None },
+        "unauthorized" => HarnessErrorKind::Credential,
+        _ => HarnessErrorKind::Other,
+    }
+}
+
+/// 이 턴(`since_ms` 뒤)의 `token_count.rate_limits` 중 **다 쓴 창**(`used_percent >= 100`)의 풀리는 때(epoch 초 → ms).
+/// 다 쓴 창이 여럿이면 가장 늦은 것 — 그때가 돼야 모두 풀린다. 다 쓴 창이 없으면 `None`.
+///
+/// 한도 턴의 마지막 `token_count` 는 창이 빈 다른 묶음(`limit_id: "premium"`, `primary: null`)일 수 있어(실측) 마지막 한 줄만
+/// 보지 않고 이 턴의 것을 모두 본다.
+fn codex_exhausted_resets_at_ms<'a>(recs: impl Iterator<Item = &'a Value>) -> Option<i64> {
+    let mut latest: Option<i64> = None;
+    for rec in recs {
+        let Some(limits) = rec.get("payload").and_then(|p| p.get("rate_limits")) else {
+            continue;
+        };
+        for w in ["primary", "secondary"] {
+            let Some(win) = limits.get(w).filter(|v| v.is_object()) else {
+                continue;
+            };
+            let used = win.get("used_percent").and_then(Value::as_f64);
+            let resets = win.get("resets_at").and_then(Value::as_f64);
+            let (Some(used), Some(resets)) = (used, resets) else {
+                continue;
+            };
+            if used < 100.0 || !resets.is_finite() || resets <= 0.0 {
+                continue;
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            let ms = (resets * 1000.0) as i64;
+            latest = Some(latest.map_or(ms, |l| l.max(ms)));
+        }
+    }
+    latest
+}
+
+/// codex rollout 꼬리에서 이 턴의 오류 — 마지막 차례 표지가 이 턴의 `task_complete` 이고 `error.codex_error_info` 가 있을 때만.
+/// 일하는 중(`task_started` 가 마지막)·중단(`turn_aborted`)·오류 없는 끝·앞 턴의 끝은 `None`.
+pub fn codex_turn_error_from_rollout(text: &str, since_ms: i64) -> Option<CodexTurnError> {
+    let recs: Vec<Value> = records_backward(text).collect();
+    let mut at_end = None;
+    for (i, rec) in recs.iter().enumerate() {
+        if rec.get("type").and_then(Value::as_str) != Some("event_msg") {
+            continue;
+        }
+        match rec
+            .get("payload")
+            .and_then(|p| p.get("type"))
+            .and_then(Value::as_str)
+        {
+            Some("task_complete") => {
+                at_end = Some(i);
+                break;
+            }
+            Some("task_started" | "turn_aborted") => return None,
+            _ => continue,
+        }
+    }
+    let i = at_end?;
+    let done = &recs[i];
+    if record_at(done).is_none_or(|at| at < since_ms) {
+        return None;
+    }
+    let error = done.get("payload")?.get("error")?;
+    if !error.is_object() {
+        return None;
+    }
+    // 오류는 있는데 이름이 없거나 모르는 꼴이면 그 밖의 오류다(실패로 닫되 계정은 넘기지 않는다).
+    let name = error
+        .get("codex_error_info")
+        .and_then(codex_error_name)
+        .unwrap_or_else(|| "unknown".to_string());
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let mut kind = codex_error_kind(&name);
+    if let HarnessErrorKind::Quota { resets_at_ms } = &mut kind {
+        // 오류 앞(뒤로 읽으니 i 뒤)에 적힌, 이 턴의 한도 창만 본다.
+        let turn = recs[i + 1..]
+            .iter()
+            .take_while(|r| record_at(r).is_some_and(|at| at >= since_ms))
+            .filter(|r| {
+                r.get("type").and_then(Value::as_str) == Some("event_msg")
+                    && r.get("payload")
+                        .and_then(|p| p.get("type"))
+                        .and_then(Value::as_str)
+                        == Some("token_count")
+            });
+        *resets_at_ms = codex_exhausted_resets_at_ms(turn);
+    }
+    Some(CodexTurnError {
+        kind,
+        info: name,
+        message,
+    })
+}
+
+/// [`codex_turn_error_from_rollout`] 의 결과 — 하네스 칸을 붙이기 전.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CodexTurnError {
+    pub kind: HarnessErrorKind,
+    pub info: String,
+    pub message: String,
+}
+
+impl CodexTurnError {
+    pub fn into_harness(self, harness: AgentHarness) -> HarnessTurnError {
+        HarnessTurnError {
+            harness,
+            kind: self.kind,
+            info: self.info,
+            message: self.message,
+        }
+    }
+}
+
+impl std::fmt::Debug for CodexTurnError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CodexTurnError")
+            .field("kind", &self.kind)
+            .field("info", &self.info)
+            .field("message_len", &self.message.len())
+            .finish()
+    }
+}
+
+/// 이 턴의 codex rollout 파일. 세션 id 를 모르면(첫 턴) 작업 폴더·턴 시각으로 찾는다 — [`read_harness_turn_end`] 와 같은 길.
+pub fn codex_turn_rollout(
+    sessions_dir: &Path,
+    session_id: Option<&str>,
+    cwd: &Path,
+    since_ms: i64,
+) -> Option<PathBuf> {
+    let id = match session_id {
+        Some(id) => id.to_string(),
+        None => find_codex_session_id(sessions_dir, cwd, since_ms)?,
+    };
+    codex_rollout_file_for(sessions_dir, &id)
+}
+
+/// rollout 파일 꼬리를 읽어 이 턴의 오류. 못 읽으면 `None`.
+pub fn read_codex_turn_error(rollout: &Path, since_ms: i64) -> Option<CodexTurnError> {
+    codex_turn_error_from_rollout(&read_tail(rollout)?, since_ms)
+}
+
 /// 정본 `turnEndFromOmpSession` — 도구 결과·사용자 입력이나 `toolUse` 로 끝난 assistant 면 일하는 중, 그 밖의 `stopReason` 이면 끝.
 pub fn turn_end_from_omp_session(text: &str, since_ms: i64) -> Option<RecordedTurnEnd> {
     for rec in records_backward(text) {
@@ -597,6 +796,136 @@ pub fn read_harness_turn_end(
             turn_end_from_codex_rollout(&read_tail(&file)?, opts.since_ms)
         }
     }
+}
+
+/// H11c-2 B3 — pi 세션 기록(`sessions/…/<id>.jsonl`)의 이 턴 마지막 assistant 메시지에 남은 오류를 갈래로(정본 없음, 12-10 실측
+/// pi 1.4.0, 가짜 자격). pi 는 실패한 응답도 `stopReason: "error"` + `errorMessage` 로 남긴다:
+/// - 죽은 API 키: `401 {"type":"error","error":{"type":"authentication_error",…}}` — 상태 숫자로 시작한다
+/// - 만료·회수된 OAuth: `OAuth refresh failed for <제공자>: … (401): …` (갱신 거절 400·403 도 같다. 숫자 없는 망 오류는 아니다)
+/// - 로그인이 아예 없음: `No API key found for <제공자>.` — 실측에서는 기록을 남기기 전에 끝났지만 남으면 같은 갈래다
+///   (오퍼레이터 흔적 `auth.json` 비지 않은 객체가 그 계정을 미리 뺀다)
+///
+/// 이 셋은 `Credential`, 그 밖은 `Other`(계정을 넘기지 않는다). 이 턴 앞 기록·오류 없는 끝·assistant 아닌 끝은 `None`.
+pub fn pi_turn_error_from_session(
+    harness: AgentHarness,
+    text: &str,
+    since_ms: i64,
+) -> Option<HarnessTurnError> {
+    for rec in records_backward(text) {
+        if rec.get("type").and_then(Value::as_str) != Some("message") {
+            continue;
+        }
+        if record_at(&rec).is_none_or(|at| at < since_ms) {
+            return None;
+        }
+        let msg = rec.get("message")?;
+        if msg.get("role").and_then(Value::as_str) != Some("assistant")
+            || msg.get("stopReason").and_then(Value::as_str) != Some("error")
+        {
+            return None;
+        }
+        let message = msg
+            .get("errorMessage")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let kind = if pi_credential_error(&message) {
+            HarnessErrorKind::Credential
+        } else {
+            HarnessErrorKind::Other
+        };
+        return Some(HarnessTurnError {
+            harness,
+            kind,
+            info: "error".to_string(),
+            message,
+        });
+    }
+    None
+}
+
+/// pi `errorMessage` 가 로그인 풀림인가 — 실측 문구 셋([`pi_turn_error_from_session`]). 사람 글이 섞일 수 없는 구조값 칸만 본다.
+fn pi_credential_error(message: &str) -> bool {
+    let m = message.trim_start();
+    m.starts_with("401 ")
+        || m.starts_with("No API key found for ")
+        || (m.starts_with("OAuth refresh failed for ")
+            && ["(400)", "(401)", "(403)"].iter().any(|c| m.contains(c)))
+}
+
+/// pi 의 이 턴 오류 — 이 시도 홈의 세션 기록에서만 읽는다(끝말 읽개와 같은 자리). 홈·세션 id 를 모르면 `None`.
+pub fn read_pi_turn_error(
+    harness: AgentHarness,
+    pi_home: &Path,
+    session_id: &str,
+    since_ms: i64,
+) -> Option<HarnessTurnError> {
+    let file = crate::pi_home::pi_session_file(pi_home, session_id)?;
+    pi_turn_error_from_session(harness, &read_tail(&file)?, since_ms)
+}
+
+/// H11c-2 B2 — opencode·kilo `export` 의 이 턴 마지막 assistant 메시지에 남은 오류를 갈래로(정본 없음, 12-10 실측
+/// opencode 1.19.4·kilo 7.8.17). 로그인이 죽은 계정(만료·회수된 자격)은 `info.error` 에
+/// `{"name":"APIError","data":{"message":"invalid x-api-key","statusCode":401,…}}` 를 남긴다 — 401 이면 `Credential`.
+/// `ProviderAuthError`(opencode 가 제공자 인증을 못 할 때 쓰는 이름)도 `Credential`. 그 밖의 이름은 `Other`(계정을 넘기지 않는다).
+/// 로그인이 아예 없는 계정은 제공자가 안 실려 메시지 자체가 없다(「Model not found」) — 오퍼레이터 흔적(`<app>/auth.json`)이
+/// 그 계정을 후보에서 뺀다. 이 턴 앞 메시지면 `None`(지난 턴 오류를 이 시도 사실로 집지 않는다).
+pub fn opencode_turn_error_from_export(
+    harness: AgentHarness,
+    json: &str,
+    since_ms: i64,
+) -> Option<HarnessTurnError> {
+    let last = opencode_last_message(json)?;
+    let info = last.get("info").filter(|i| i.is_object())?;
+    if info.get("role").and_then(Value::as_str) != Some("assistant") {
+        return None;
+    }
+    let created = info
+        .get("time")
+        .and_then(|t| t.get("created"))
+        .and_then(Value::as_f64)?;
+    if created < since_ms as f64 {
+        return None;
+    }
+    let err = info.get("error").filter(|e| e.is_object())?;
+    let name = err
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let data = err.get("data");
+    let status = data
+        .and_then(|d| d.get("statusCode"))
+        .and_then(Value::as_i64);
+    let message = data
+        .and_then(|d| d.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let kind = match (name.as_str(), status) {
+        ("ProviderAuthError", _) | ("APIError", Some(401)) => HarnessErrorKind::Credential,
+        _ => HarnessErrorKind::Other,
+    };
+    Some(HarnessTurnError {
+        harness,
+        kind,
+        info: name,
+        message,
+    })
+}
+
+/// opencode·kilo 의 이 턴 오류 — 세션을 모르면(첫 턴) 작업 폴더·이 턴 시각으로 찾는다(차례 끝 읽개와 같은 길).
+pub fn read_opencode_turn_error(
+    harness: AgentHarness,
+    call: OpencodeCall<'_>,
+    session_id: Option<&str>,
+    since_ms: i64,
+) -> Option<HarnessTurnError> {
+    let id = match session_id {
+        Some(id) => id.to_string(),
+        None => find_opencode_session_id(call, since_ms)?,
+    };
+    opencode_turn_error_from_export(harness, &opencode_export(call, &id)?, since_ms)
 }
 
 /// 정본 `readOpencodeTurnState` — 세션 id 를 모르면(첫 턴) 워크스페이스로 찾는다. 명령 실패·형식 불일치는 `None`(모른다).

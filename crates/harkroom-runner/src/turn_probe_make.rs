@@ -31,7 +31,9 @@ use crate::harness_errors::{
     MacPermissionWait, PermissionDenial, TranscriptDirs, read_last_assistant_text,
     session_transcript_mtime_ms,
 };
-use crate::harness_records::{HarnessLastSaidOpts, OpencodeCall, read_harness_last_said};
+use crate::harness_records::{
+    HarnessLastSaidOpts, HarnessTurnError, OpencodeCall, read_harness_last_said,
+};
 use crate::mcp::HarkroomMcpClient;
 use crate::mention_parts::LoopCtx;
 use crate::opencode_home::opencode_dirs;
@@ -63,6 +65,25 @@ pub struct OpencodeQuery {
 }
 
 impl OpencodeQuery {
+    /// 같은 조회를 다른 격리 홈(H11c-2 B2 — 풀 계정 홈)에 묻는다. env 의 XDG 세 자리만 그 홈으로 바꾼다 — 허용 목록 밖 값은
+    /// 처음부터 없다(#2147). 시도가 풀 계정 홈으로 돌면 차례 끝·끝말·인증 실패를 그 홈의 기록에서 읽어야 한다.
+    pub fn with_home(&self, opencode_home: &Path) -> OpencodeQuery {
+        let d = opencode_dirs(opencode_home);
+        let mut env = self.env.clone();
+        for (k, v) in [
+            ("XDG_CONFIG_HOME", &d.xdg_config_home),
+            ("XDG_DATA_HOME", &d.xdg_data_home),
+            ("XDG_STATE_HOME", &d.xdg_state_home),
+        ] {
+            env.insert(k.to_string(), v.to_string_lossy().into_owned());
+        }
+        OpencodeQuery {
+            command: self.command.clone(),
+            env,
+            cwd: self.cwd.clone(),
+        }
+    }
+
     pub fn call(&self) -> OpencodeCall<'_> {
         OpencodeCall {
             command: &self.command,
@@ -189,9 +210,67 @@ pub struct AttemptRecords {
     pub since_ms: i64,
     pub now: fn() -> i64,
     pub opencode: Option<Arc<OpencodeQuery>>,
+    /// codex 기록 자리(러너 codex 홈의 `sessions/`)와 작업 폴더 — 이 턴의 rollout 을 찾아 구조값 오류를 읽는다(C1a).
+    /// codex 가 아니거나 자리가 없으면 `None`.
+    pub codex_sessions_dir: Option<PathBuf>,
+    pub cwd: Option<PathBuf>,
+    /// 찾은 이 턴의 rollout — 한 번 찾으면 다시 디렉터리를 훑지 않는다(탐침은 몇 초마다 돈다).
+    pub codex_rollout: Option<PathBuf>,
+    /// **이 시도의** pi 홈(H11c-2 B3 — 풀 계정이면 그 계정 홈, 아니면 멘션의 pi 홈). pi 끝말·끝 선언·인증 실패를 그 `sessions/` 에서 읽는다.
+    pub pi_home: Option<PathBuf>,
 }
 
 impl AttemptRecords {
+    /// codex rollout 의 이 턴 오류(C1a). 파일은 처음 찾을 때만 훑는다.
+    fn codex_turn_error(&mut self) -> Option<HarnessTurnError> {
+        if crate::adapter::turn_end_record_of(self.harness)
+            != Some(crate::adapter::TurnEndRecord::CodexRollout)
+        {
+            return None;
+        }
+        if self.codex_rollout.is_none() {
+            self.codex_rollout = crate::harness_records::codex_turn_rollout(
+                self.codex_sessions_dir.as_deref()?,
+                self.session_id.as_deref(),
+                self.cwd.as_deref()?,
+                self.since_ms,
+            );
+        }
+        crate::harness_records::read_codex_turn_error(self.codex_rollout.as_deref()?, self.since_ms)
+            .map(|e| e.into_harness(self.harness))
+    }
+
+    /// opencode·kilo `export` 의 이 턴 오류(H11c-2 B2) — 계정 축이 그 하네스 것일 때만 묻는다(축이 없으면 표식을 세울 계정도
+    /// 없고, 탐침마다 `export` 를 한 번 더 부를 까닭도 없다).
+    fn opencode_turn_error(&mut self) -> Option<HarnessTurnError> {
+        if crate::adapter::xdg_app_for(self.harness).is_none()
+            || !crate::adapter::rotates_accounts(self.harness)
+        {
+            return None;
+        }
+        crate::harness_records::read_opencode_turn_error(
+            self.harness,
+            self.opencode.as_deref()?.call(),
+            self.session_id.as_deref(),
+            self.since_ms,
+        )
+    }
+
+    /// pi 세션 기록의 이 턴 오류(H11c-2 B3) — 계정 축이 pi 것일 때만 묻는다(축이 없으면 표식을 세울 계정도 없다).
+    fn pi_turn_error(&mut self) -> Option<HarnessTurnError> {
+        if !crate::adapter::uses_pi_home(self.harness)
+            || !crate::adapter::rotates_accounts(self.harness)
+        {
+            return None;
+        }
+        crate::harness_records::read_pi_turn_error(
+            self.harness,
+            self.pi_home.as_deref()?,
+            self.session_id.as_deref()?,
+            self.since_ms,
+        )
+    }
+
     fn dirs(&self) -> TranscriptDirs<'_> {
         TranscriptDirs {
             config_dir: self.config_dir.as_deref(),
@@ -233,6 +312,11 @@ impl ProbeRecords for AttemptRecords {
     }
     fn api_error(&mut self) -> Option<String> {
         self.view().api_error()
+    }
+    fn harness_turn_error(&mut self) -> Option<HarnessTurnError> {
+        self.codex_turn_error()
+            .or_else(|| self.opencode_turn_error())
+            .or_else(|| self.pi_turn_error())
     }
 }
 
@@ -309,8 +393,24 @@ fn records_of<L: RunnerLink>(c: &ProbeLoopConfig<'_, L>, ctx: &LoopCtx) -> Attem
         omp_home: c.omp_home.clone(),
         since_ms: ctx.turn_started_at_ms,
         now: c.clock,
-        opencode: c.opencode.clone(),
+        // H11c-2 B2 — 이 시도가 풀 계정 홈으로 돌면 조회도 그 홈에 묻는다(멘션의 기본 홈이 아니라).
+        opencode: match (c.opencode.as_ref(), ctx.opencode_home.as_deref()) {
+            (Some(q), Some(h)) => Some(Arc::new(q.with_home(h))),
+            (q, _) => q.cloned(),
+        },
+        codex_sessions_dir: c
+            .codex_home
+            .as_deref()
+            .map(crate::codex_home::codex_sessions_dir),
+        cwd: c.workspace_dir.clone(),
+        codex_rollout: None,
+        pi_home: attempt_pi_home(c, ctx),
     }
+}
+
+/// 이 시도의 pi 홈(H11c-2 B3) — 시도가 풀 계정 홈으로 돌면 그 홈, 아니면 멘션의 pi 홈(lane 이면 스레드 홈).
+fn attempt_pi_home<L: RunnerLink>(c: &ProbeLoopConfig<'_, L>, ctx: &LoopCtx) -> Option<PathBuf> {
+    ctx.pi_home.clone().or_else(|| c.pi_home.clone())
 }
 
 /// 짓개 실물. 돌려준 닫개는 받은 `Watch`·`NoticeSecrets`·`LoopCtx` 와 `c`(멘션 설정)만 쓴다.
@@ -341,7 +441,7 @@ pub fn probe_make<'a, L: RunnerLink + 'a>(
             let said_records = records_of(c, ctx);
             let (lane_said, codex_home) = (c.lane_tui, c.codex_home.clone());
             let said_cwd = c.workspace_dir.clone();
-            let said_pi_home = c.pi_home.clone();
+            let said_pi_home = attempt_pi_home(c, ctx);
             let (key, me, ch2, root2, start_seq, turn_id) = (
                 c.key.clone(),
                 c.me_id.clone(),
@@ -451,7 +551,7 @@ pub fn probe_make<'a, L: RunnerLink + 'a>(
                     let r = records_of(c, ctx);
                     let codex_home = c.codex_home.clone();
                     let cwd = c.workspace_dir.clone();
-                    let pi_home = c.pi_home.clone();
+                    let pi_home = attempt_pi_home(c, ctx);
                     Box::new(move || {
                         lane_harness_said(
                             r.harness,
@@ -466,7 +566,7 @@ pub fn probe_make<'a, L: RunnerLink + 'a>(
                 },
                 read_harness_done: {
                     let r = records_of(c, ctx);
-                    let pi_home = c.pi_home.clone();
+                    let pi_home = attempt_pi_home(c, ctx);
                     Box::new(move || {
                         crate::harness_records::read_harness_declared_done(
                             r.harness,
@@ -485,6 +585,7 @@ pub fn probe_make<'a, L: RunnerLink + 'a>(
                 rest,
             };
             let slot = c.slot.clone();
+            let gate_watch = Arc::clone(watch);
             LoopParts {
                 io,
                 probe: ProbeState {
@@ -494,8 +595,17 @@ pub fn probe_make<'a, L: RunnerLink + 'a>(
                 ended: Some(ctx.ended.clone()),
                 fence: Some(FenceCheck {
                     listening: Arc::new(AtomicBool::new(true)),
-                    // 임대 잃음 또는 러너 물러남(P2) — 둘 다 같은 거둠·SIGTERM 길이다. 물러남은 임대 잃음 표지를 세우지 않는다.
-                    lost: Box::new(move || slot.fenced_out() || slot.stopping()),
+                    // 임대 잃음 · 러너 물러남(P2) · 사람의 [중단] — 셋 다 같은 거둠·SIGTERM 길이다. 물러남·[중단] 은 임대 잃음
+                    // 표지를 세우지 않는다. [중단] 은 갈고리가 그 자리에서 먼저 거두고, 여기는 그 틈(손잡이를 잡기 전에 온 것)을 잇는다.
+                    // 물러나기(drain)에 들어간 러너의 턴이 이미 사람을 기다리고 있으면 여기서 물러남으로 접는다 — 그 관문에는
+                    // 아무도 답할 수 없다(앱 업데이트 고아 턴). 감시 자리 잠금은 값만 읽고 놓은 뒤 슬롯을 본다(차례 watch → slot).
+                    lost: Box::new(move || {
+                        let awaiting = crate::turn_watch::lock_watch(&gate_watch)
+                            .end
+                            .awaiting_human;
+                        slot.fold_if_draining(awaiting);
+                        slot.fenced_out() || slot.stopping() || slot.human_canceled()
+                    }),
                     on_lost: crate::turn_watch::fence_reclaim(),
                 }),
             }

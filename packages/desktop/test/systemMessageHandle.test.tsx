@@ -13,6 +13,7 @@ import { DEFAULT_PREFS } from '../src/lib/prefs';
 import { MessageItem } from '../src/components/MessageItem';
 import { ChannelPane } from '../src/components/ChannelPane';
 import { SavedMessages } from '../src/components/SavedMessages';
+import { SavedListProvider } from '../src/state/savedList';
 import { acc, accountsResult, chan, fakeApi, fakeWsFactory, msg, pin, scheduledApiStub } from './helpers/fakeApi';
 
 const TARGET_ID = '33333333-3333-4333-8333-333333333333';
@@ -166,7 +167,7 @@ describe('#329 시스템 메시지가 현재 handle 로 그려진다', () => {
     } as unknown as Controller);
     useAppStore.getState().set({ channels: [chan('c1', 'general')] });
 
-    render(<SavedMessages />);
+    render(<SavedListProvider active><SavedMessages /></SavedListProvider>);
 
     expect(await screen.findByText('targetuser님이 채널에 추가되었습니다.')).toBeTruthy();
     expect(screen.queryByText(new RegExp(SYSTEM_ACCOUNT_PLACEHOLDER.replace(/[{}]/g, '\\$&')))).toBeNull();

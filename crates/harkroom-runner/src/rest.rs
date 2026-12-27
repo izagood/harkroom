@@ -122,15 +122,11 @@ impl std::fmt::Debug for TurnKeys {
     }
 }
 
-/// 32바이트 난수 둘(hex 64자).
+/// 32바이트 OS 난수 둘(hex 64자).
 pub fn issue_turn_keys() -> TurnKeys {
+    // 턴 키는 비밀이다 — OS 난수를 못 얻으면 약한 키로 넘어가지 않고 멈춘다.
     fn hex32() -> String {
-        use std::io::Read;
-        let mut b = [0u8; 32];
-        std::fs::File::open("/dev/urandom")
-            .and_then(|mut f| f.read_exact(&mut b))
-            .expect("/dev/urandom");
-        b.iter().map(|x| format!("{x:02x}")).collect()
+        harkroom_os::rand::hex(32).expect("OS 난수")
     }
     TurnKeys {
         bridge: hex32(),
@@ -179,6 +175,20 @@ pub struct TurnLease {
     pub id: String,
     pub token: String,
     pub expires_at: String,
+    /// 서버가 이 임대를 정리 회차 임대로 판정했다(R2b, 발급 답의 `bgRound`). 오퍼레이터가 서버를 거치지 않는 도구(git 자격 등)를
+    /// 먼저 거절하는 데 쓴다. 옛 서버는 칸이 없어 거짓이다.
+    pub bg_round: bool,
+    /// N2 — 서버가 이 턴의 작업 폴더 지문을 바란다(발급 답의 `workdirMark`, 서버 스위치가 켜졌을 때만 온다). 칸이 없으면(옛 서버·
+    /// 스위치 꺼짐) 거짓이고 러너는 지문을 뜨지 않는다 — 작업 폴더에서 git 을 부르지 않는다.
+    pub workdir_mark: bool,
+    /// X5c — 서버가 (하네스, 자격)으로 고른 하네스(X5b `lease.harness`, `CRED_TIER` on ∧ 권한일 때만). 옛 서버·off 는 칸이
+    /// 없어 `None` 이고 러너는 정의 하네스로 돈다. 이 러너가 모르는 이름도 `None`(로그 한 줄) — 서버는 러너가 아는 하네스만 받는다.
+    pub harness: Option<crate::adapter::AgentHarness>,
+    /// H6(H0 D5) — 서버가 그 턴 하네스에 맞춰 고른 모델·effort(H3 `lease.model`·`lease.effort`: 키 줄 → 같은 하네스 스레드 고정 →
+    /// 하네스별 기본 → 기본 하네스면 에이전트 설정). 칸이 없으면(옛 서버·값 없음) `None` 이고 러너는 지금처럼 스레드 지정 → 정의로
+    /// 돈다. 모양이 틀린 값은 argv 로 가지 않게 `None`(로그 한 줄).
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 impl std::fmt::Debug for TurnLease {
@@ -187,9 +197,35 @@ impl std::fmt::Debug for TurnLease {
             .field("id", &self.id)
             .field("token", &"<redacted>")
             .field("expires_at", &self.expires_at)
+            .field("bg_round", &self.bg_round)
+            .field("workdir_mark", &self.workdir_mark)
+            .field("harness", &self.harness)
+            .field("model", &self.model)
+            .field("effort", &self.effort)
             .finish()
     }
 }
+
+/// H6 — 임대 답의 모델·effort 한 축. 이 값은 argv 로 가므로 스레드 지정과 같은 모양 검사를 한 겹 더 한다(`-` 시작은 다른
+/// 플래그가 된다). 틀리면 버리고 그 축은 지금 길(스레드 지정 → 정의)로 돈다.
+fn lease_axis(v: Option<String>, what: &str, cause: &str, log: &dyn Fn(&str)) -> Option<String> {
+    let v = v.filter(|s| !s.is_empty())?;
+    if crate::thread_model::safe_axis(Some(&v)) {
+        Some(v)
+    } else {
+        log(&format!(
+            "[secretLeases] 임대 {what} 값의 모양이 틀려 쓰지 않는다 cause={cause}"
+        ));
+        None
+    }
+}
+
+/// 서버 `turn_lease_routes::TIER_WAIT_CODE` 와 같은 글자.
+pub const TIER_WAIT_CODE: &str = "credential_tier_wait";
+/// 서버 `turn_lease_routes::HELD_ELSEWHERE_FIELD` 와 같은 글자.
+pub const HELD_ELSEWHERE_FIELD: &str = "heldElsewhere";
+/// 서버 `turn_lease_routes::QUIET_WAIT_FIELD` 와 같은 글자.
+pub const QUIET_WAIT_FIELD: &str = "quietWait";
 
 /// `issueTurnLease` 의 결말.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,6 +233,11 @@ pub enum LeaseOutcome {
     Lease(TurnLease),
     /// 409 `lease_used` — 앞 러너가 이미 받아 갔다. 호출부가 기다렸다 다시 묻는다.
     LeaseUsed,
+    /// 409 `lease_used` + `heldElsewhere`(V10c) — 다른 기기가 **지금** 이 부름의 턴을 돌리고 있다. 실패 없이 기다린다.
+    HeldElsewhere,
+    /// 409 `credential_tier_wait` + `quietWait` — 이 기기에서는 그 자격 단계를 못 쓴다. 판에서 다른 기기가 잡거나 줄이 풀릴
+    /// 때까지 실패 글 없이 길게 기다린다(8분 상한을 타지 않는다).
+    TierWait,
     /// 0·5xx — 임대가 생겼는지조차 모른다(거절이 아니다).
     Unreachable,
     /// 거절(403 not_invoked·404 보관소 꺼짐 등) — 비밀 없이 돈다.
@@ -240,6 +281,46 @@ pub enum ClaimOutcome {
     Outdated,
 }
 
+/// P2a C — 임대 본문에 더 싣는 작업 칸. 둘 다 `None` 이면 본문에 아무 칸도 더하지 않는다(스위치 꺼짐 = 옛 본문).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClaimScope<'a> {
+    /// 서버가 돌려준 작업 — 하트비트·놓기에 그대로 되싣는다. 러너가 지어내지 않는다.
+    pub work_id: Option<&'a str>,
+    /// 그 턴을 띄운 글 — 작업을 아직 모르는 첫 잡기에서 서버가 이것으로 작업을 정한다.
+    pub cause_message_id: Option<&'a str>,
+}
+
+impl ClaimScope<'_> {
+    fn put(&self, body: &mut Value) {
+        if let Some(w) = self.work_id.filter(|w| !w.is_empty()) {
+            body["workId"] = json!(w);
+        }
+        if let Some(c) = self.cause_message_id.filter(|c| !c.is_empty()) {
+            body["causeMessageId"] = json!(c);
+        }
+    }
+}
+
+/// 임대 200 본문의 `workId` — uuid 꼴이 아니거나(빈 값 포함) `null`·없으면 `None`(스레드 전체).
+/// 서버도 uuid 로 검사해 돌려주지만, 이 값이 세션 키·작업 폴더 해시에 들어가므로 한 겹 더 막는다.
+pub fn parse_claim_work(body: &str) -> Option<String> {
+    serde_json::from_str::<Value>(body)
+        .ok()?
+        .get("workId")?
+        .as_str()
+        .filter(|w| is_uuid_shape(w))
+        .map(str::to_owned)
+}
+
+fn is_uuid_shape(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 36
+        && b.iter().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => *c == b'-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
 /// 오퍼레이터가 판에서 잡아 쥔 줄(I2d) — 턴 임대 발급에 실어 서버가 그 줄에 턴을 적게 한다(기록).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlotWork {
@@ -270,6 +351,14 @@ fn parse_slot_pool(body: &str) -> Result<Option<String>, ()> {
         Some(Value::String(s)) if harkroom_accounts::is_account_name(s) => Ok(Some(s.clone())),
         Some(_) => Err(()),
     }
+}
+
+/// 턴 칸·터미널 풀 답(200) 본문의 `harness`(H4) — 오퍼레이터가 풀 이름과 같이 실은 그 줄의 하네스. 러너가 아는 하네스 글자만
+/// 받고, 없거나 모르는 글자면 `None` 이다(그 턴은 정의 하네스로 짓고 임대 하네스가 오면 그때 다시 짓는다 — 지금 그대로).
+fn parse_pick_harness(body: &str) -> Option<crate::adapter::AgentHarness> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    v.get("accountPool")?.as_str()?;
+    crate::adapter::AgentHarness::parse(v.get("harness")?.as_str()?)
 }
 
 /// 대화형 터미널 턴이 띄우기 전에 물은 그 스레드의 계정 풀(CR5, [`HarkroomRestClient::terminal_turn_pool`]).
@@ -386,6 +475,8 @@ pub struct HarkroomRestClient<L: RunnerLink> {
     slot_work: Mutex<BTreeMap<String, SlotWork>>,
     /// 턴 칸을 받을 때 오퍼레이터가 넘긴 그 턴의 계정 풀(스레드 키 → 풀 이름, CR5). 칸을 놓으면 지운다. 디스크·로그에 쓰지 않는다.
     slot_pool: Mutex<BTreeMap<String, String>>,
+    /// 그 풀과 같이 실려 온 줄 하네스(스레드 키 → 하네스, H4). 칸을 놓으면 지운다.
+    slot_harness: Mutex<BTreeMap<String, crate::adapter::AgentHarness>>,
 }
 
 impl<L: RunnerLink> HarkroomRestClient<L> {
@@ -395,6 +486,7 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
             open_turn_keys: Mutex::new(BTreeMap::new()),
             slot_work: Mutex::new(BTreeMap::new()),
             slot_pool: Mutex::new(BTreeMap::new()),
+            slot_harness: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -470,9 +562,15 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
         log: &dyn Fn(&str),
         claim_holder: Option<&str>,
         work: Option<&SlotWork>,
+        harness: Option<crate::adapter::AgentHarness>,
     ) -> LeaseOutcome {
         // LP1 — 이 러너의 프롬프트가 끝 선언을 가르친다는 표지. 모르는 옛 서버는 버린다.
         let mut body = json!({ "causeMessageId": cause_message_id, "caps": TURN_CAPS });
+        // TC0b — 이 턴이 돌 하네스(측정 `turn.harness`). 토큰을 못 읽은 턴·하네스가 돌기 전에 끝난 턴도 임대마다 남는다.
+        // 모르는 옛 서버는 버린다.
+        if let Some(h) = harness {
+            body["harness"] = json!(h.as_str());
+        }
         if let Some(h) = claim_holder.filter(|h| !h.is_empty()) {
             body["claimHolder"] = json!(h);
         }
@@ -482,20 +580,34 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
         }
         let res = self.forward("POST", "/agent/turn-leases", Some(&body));
         if res.status != 200 || res.body.is_empty() {
-            let code = serde_json::from_str::<Value>(&res.body)
-                .ok()
-                .and_then(|v| {
-                    v.pointer("/error/code")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                })
+            let answer = serde_json::from_str::<Value>(&res.body).unwrap_or_default();
+            let code = answer
+                .pointer("/error/code")
+                .and_then(Value::as_str)
+                .map(str::to_string)
                 .filter(|c| is_error_code(c))
                 .unwrap_or_else(|| "unknown".into());
             log(&format!(
                 "[secretLeases] 임대 발급 거절 cause={cause_message_id} status={} code={code}",
                 res.status
             ));
-            if res.status == 409 && code == "lease_used" {
+            // `credential_tier_wait`(서버 X4a·security C2): 단계 고르기가 기다림을 냈다 — 임대가 없다. 비밀 없이 돌면
+            // 「바쁘면 기다림」이 깨지므로 `lease_used` 와 같이 조용히 미뤘다 다시 묻는다(상한이면 시작하지 않고 실패로 알린다).
+            // 서버가 `quietWait` 를 참으로 실었으면(스위치가 켜진 서버) 8분 상한 대신 긴 기다림 길로 간다 — 칸이 없거나 참이
+            // 아니면 옛 길 그대로다.
+            if res.status == 409
+                && code == TIER_WAIT_CODE
+                && answer.get(QUIET_WAIT_FIELD) == Some(&Value::Bool(true))
+            {
+                return LeaseOutcome::TierWait;
+            }
+            if res.status == 409
+                && code == "lease_used"
+                && answer.get(HELD_ELSEWHERE_FIELD) == Some(&Value::Bool(true))
+            {
+                return LeaseOutcome::HeldElsewhere;
+            }
+            if res.status == 409 && (code == "lease_used" || code == TIER_WAIT_CODE) {
                 return LeaseOutcome::LeaseUsed;
             }
             return if res.status == 0 || res.status >= 500 {
@@ -515,11 +627,43 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
                 .map(str::to_string)
         };
         match (s("id"), s("token"), s("expiresAt")) {
-            (Some(id), Some(token), Some(expires_at)) => LeaseOutcome::Lease(TurnLease {
-                id,
-                token,
-                expires_at,
-            }),
+            (Some(id), Some(token), Some(expires_at)) => {
+                let raw_harness = s("harness");
+                let harness = raw_harness.as_deref().and_then(|h| {
+                    let parsed = crate::adapter::AgentHarness::parse(h);
+                    if parsed.is_none() {
+                        log(&format!(
+                            "[secretLeases] 임대 하네스를 모른다 cause={cause_message_id} — 정의 하네스로 돈다(모델·effort 도 버린다)"
+                        ));
+                    }
+                    parsed
+                });
+                // security n1(#3044) — 서버는 그 하네스에 맞춰 모델을 골랐다. 하네스 글자는 왔는데 모르는 이름이면 정의 하네스로
+                // 도니, 다른 하네스의 모델·effort 가 정의 하네스 argv 에 섞이지 않게 두 축도 버린다(칸이 없을 때는 그대로 읽는다).
+                let foreign = raw_harness.is_some() && harness.is_none();
+                LeaseOutcome::Lease(TurnLease {
+                    id,
+                    token,
+                    expires_at,
+                    bg_round: lease
+                        .as_ref()
+                        .and_then(|l| l.get("bgRound"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    workdir_mark: lease
+                        .as_ref()
+                        .and_then(|l| l.get("workdirMark"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    harness,
+                    model: (!foreign)
+                        .then(|| lease_axis(s("model"), "model", cause_message_id, log))
+                        .flatten(),
+                    effort: (!foreign)
+                        .then(|| lease_axis(s("effort"), "effort", cause_message_id, log))
+                        .flatten(),
+                })
+            }
             _ => LeaseOutcome::None,
         }
     }
@@ -613,13 +757,34 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
         holder: &str,
         ttl_sec: u64,
     ) -> Result<ClaimOutcome, HarkroomError> {
-        let body = json!({ "channelId": channel_id, "threadRootId": thread_root_id, "holder": holder, "ttlSec": ttl_sec });
+        self.claim_thread_scoped(
+            channel_id,
+            thread_root_id,
+            holder,
+            ttl_sec,
+            ClaimScope::default(),
+        )
+        .map(|(o, _)| o)
+    }
+
+    /// P2a C — 작업 칸 임대. `scope` 가 비면 본문이 [`Self::claim_thread`] 와 한 글자도 다르지 않다.
+    /// 200 이면 서버가 정한 작업(`workId`, 비었거나 `null` 이면 `None` = 스레드 전체)을 같이 돌려준다.
+    pub fn claim_thread_scoped(
+        &self,
+        channel_id: &str,
+        thread_root_id: &str,
+        holder: &str,
+        ttl_sec: u64,
+        scope: ClaimScope<'_>,
+    ) -> Result<(ClaimOutcome, Option<String>), HarkroomError> {
+        let mut body = json!({ "channelId": channel_id, "threadRootId": thread_root_id, "holder": holder, "ttlSec": ttl_sec });
+        scope.put(&mut body);
         let res = self.forward("POST", "/agent/thread-claims", Some(&body));
         match res.status {
-            200 => Ok(ClaimOutcome::Held),
-            409 if claim_refused_outdated(&res.body) => Ok(ClaimOutcome::Outdated),
-            409 => Ok(ClaimOutcome::Taken),
-            404 => Ok(ClaimOutcome::Unsupported),
+            200 => Ok((ClaimOutcome::Held, parse_claim_work(&res.body))),
+            409 if claim_refused_outdated(&res.body) => Ok((ClaimOutcome::Outdated, None)),
+            409 => Ok((ClaimOutcome::Taken, None)),
+            404 => Ok((ClaimOutcome::Unsupported, None)),
             0 => Err(HarkroomError::new(
                 format!("agent/thread-claims 실패: 0 ({})", res.body),
                 None,
@@ -638,8 +803,24 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
         thread_root_id: &str,
         holder: &str,
     ) -> Result<(), HarkroomError> {
-        let body =
+        self.release_thread_scoped(channel_id, thread_root_id, holder, None)
+    }
+
+    /// P2a C — 작업 칸 놓기. `work_id` 가 `None` 이면 본문이 [`Self::release_thread`] 와 같다.
+    pub fn release_thread_scoped(
+        &self,
+        channel_id: &str,
+        thread_root_id: &str,
+        holder: &str,
+        work_id: Option<&str>,
+    ) -> Result<(), HarkroomError> {
+        let mut body =
             json!({ "channelId": channel_id, "threadRootId": thread_root_id, "holder": holder });
+        ClaimScope {
+            work_id,
+            cause_message_id: None,
+        }
+        .put(&mut body);
         let res = self.forward("POST", "/agent/thread-claims/release", Some(&body));
         if !(200..300).contains(&res.status) && res.status != 404 {
             return Err(HarkroomError::new(
@@ -667,6 +848,17 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
                         return SlotOutcome::Refused("combo_bad_answer");
                     }
                 };
+                {
+                    let mut hs = self.slot_harness.lock().unwrap_or_else(|p| p.into_inner());
+                    match parse_pick_harness(&res.body).filter(|_| pool.is_some()) {
+                        Some(h) => {
+                            hs.insert(key.to_string(), h);
+                        }
+                        None => {
+                            hs.remove(key);
+                        }
+                    }
+                }
                 {
                     let mut pools = self.slot_pool.lock().unwrap_or_else(|p| p.into_inner());
                     match pool {
@@ -699,8 +891,21 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
 
     /// 대화형 터미널 턴의 계정 풀을 오퍼레이터에 묻는다(CR5) — 턴 칸과 같은 문지기를 지나지만 칸은 잡지 않는다.
     pub fn terminal_turn_pool(&self, key: &str) -> TerminalPool {
+        self.terminal_turn_pick(key).0
+    }
+
+    /// [`Self::terminal_turn_pool`] 에 그 풀 줄의 하네스(H4)를 같이 돌려준다 — 풀로 지나간 답에만 있다. 대화형 턴도 그 하네스로 뜬다.
+    pub fn terminal_turn_pick(
+        &self,
+        key: &str,
+    ) -> (TerminalPool, Option<crate::adapter::AgentHarness>) {
         let res = self.forward("POST", "/agent/turn-pool", Some(&json!({ "key": key })));
-        parse_terminal_pool(res.status, &res.body)
+        let pool = parse_terminal_pool(res.status, &res.body);
+        let harness = match &pool {
+            TerminalPool::Pool(_) if res.status == 200 => parse_pick_harness(&res.body),
+            _ => None,
+        };
+        (pool, harness)
     }
 
     /// 그 스레드 키의 턴 칸을 받을 때 넘겨받은 쥔 줄(I2d). 없으면 `None`.
@@ -721,8 +926,21 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
             .cloned()
     }
 
+    /// 그 스레드 키의 턴 칸에 풀과 같이 실려 온 줄 하네스(H4). 없으면 `None` — 그 턴은 정의 하네스(또는 임대 하네스)로 짓는다.
+    pub fn slot_harness(&self, key: &str) -> Option<crate::adapter::AgentHarness> {
+        self.slot_harness
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(key)
+            .copied()
+    }
+
     /// 실패는 삼킨다 — 러너가 죽으면 오퍼레이터가 링크 끊김으로 돌려받는다.
     pub fn release_turn_slot(&self, key: &str) {
+        self.slot_harness
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(key);
         self.slot_pool
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -751,12 +969,13 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
     /// 풀 한도 알림(R4) — 이 턴(`cause`)이 쓴 풀 `pool` 이 `until_ms`(epoch ms)까지 전부 한도임을 한 번 알린다. 다시 시도하지 않는다.
     /// `pool` 은 이 턴이 실제로 쓴 풀 이름([`Self::slot_pool`])이다 — 서버가 임대에 적힌 줄과 대조한다.
     /// 답은 그대로 돌려준다(`status == 0` 은 링크 끊김) — 부른 쪽이 로그 한 줄로 끝낸다.
-    pub fn report_pool_limit(&self, cause: &str, until_ms: i64, pool: &str) -> HttpReply {
-        self.forward(
-            "POST",
-            COMBO_CREDENTIAL_LIMIT_PATH,
-            Some(&json!({ "cause": cause, "untilMs": until_ms, "pool": pool })),
-        )
+    /// `pool` 이 없으면 로컬(기기 로그인으로 돈 턴, H12-A)로 알린다 — 몸은 `pool` 대신 `local: true`.
+    pub fn report_pool_limit(&self, cause: &str, until_ms: i64, pool: Option<&str>) -> HttpReply {
+        let body = match pool {
+            Some(pool) => json!({ "cause": cause, "untilMs": until_ms, "pool": pool }),
+            None => json!({ "cause": cause, "untilMs": until_ms, "local": true }),
+        };
+        self.forward("POST", COMBO_CREDENTIAL_LIMIT_PATH, Some(&body))
     }
 
     fn post_turn_keys(&self, turn: &OpenTurn) -> Result<(), TurnKeyRegisterError> {
@@ -999,6 +1218,65 @@ mod tests {
     }
 
     #[test]
+    fn tier_wait_defers_like_lease_used() {
+        let f = Fake::with(&[(409, r#"{"error":{"code":"credential_tier_wait"}}"#)]);
+        let c = HarkroomRestClient::new(&f);
+        let log = |_: &str| {};
+        assert_eq!(
+            c.issue_turn_lease("m1", &log, None, None, None),
+            LeaseOutcome::LeaseUsed,
+            "단계 기다림은 비밀 없이 돌지 않고 미룬다"
+        );
+    }
+
+    /// 긴 기다림은 `credential_tier_wait` 에 참이 붙었을 때만이다 — 칸이 없는 옛 서버·다른 코드·글자 "true" 는 옛 길.
+    #[test]
+    fn tier_wait_is_quiet_only_with_the_field_true() {
+        let f = Fake::with(&[
+            (
+                409,
+                r#"{"error":{"code":"credential_tier_wait"},"quietWait":true}"#,
+            ),
+            (
+                409,
+                r#"{"error":{"code":"credential_tier_wait"},"quietWait":"true"}"#,
+            ),
+            (409, r#"{"error":{"code":"lease_used"},"quietWait":true}"#),
+        ]);
+        let c = HarkroomRestClient::new(&f);
+        let log = |_: &str| {};
+        let ask = || c.issue_turn_lease("m1", &log, None, None, None);
+        assert_eq!(ask(), LeaseOutcome::TierWait);
+        assert_eq!(ask(), LeaseOutcome::LeaseUsed);
+        assert_eq!(ask(), LeaseOutcome::LeaseUsed);
+    }
+
+    /// V10c — 「다른 기기가 지금 돌린다」는 `lease_used` 에 참이 붙었을 때만이다.
+    #[test]
+    fn held_elsewhere_only_with_lease_used_and_true() {
+        let f = Fake::with(&[
+            (
+                409,
+                r#"{"error":{"code":"lease_used"},"heldElsewhere":true}"#,
+            ),
+            (
+                409,
+                r#"{"error":{"code":"lease_used"},"heldElsewhere":"true"}"#,
+            ),
+            (
+                409,
+                r#"{"error":{"code":"credential_tier_wait"},"heldElsewhere":true}"#,
+            ),
+        ]);
+        let c = HarkroomRestClient::new(&f);
+        let log = |_: &str| {};
+        let ask = || c.issue_turn_lease("m1", &log, None, None, None);
+        assert_eq!(ask(), LeaseOutcome::HeldElsewhere);
+        assert_eq!(ask(), LeaseOutcome::LeaseUsed);
+        assert_eq!(ask(), LeaseOutcome::LeaseUsed);
+    }
+
+    #[test]
     fn turn_lease_outcomes() {
         let f = Fake::with(&[
             (
@@ -1013,7 +1291,7 @@ mod tests {
         let c = HarkroomRestClient::new(&f);
         let lines = Mutex::new(Vec::<String>::new());
         let log = |l: &str| lines.lock().unwrap().push(l.to_string());
-        let LeaseOutcome::Lease(l) = c.issue_turn_lease("m1", &log, Some("h1"), None) else {
+        let LeaseOutcome::Lease(l) = c.issue_turn_lease("m1", &log, Some("h1"), None, None) else {
             panic!()
         };
         assert_eq!(l.token, "s3cr3t");
@@ -1023,7 +1301,7 @@ mod tests {
             Some(json!({"causeMessageId":"m1","caps":["objective"],"claimHolder":"h1"}))
         );
         assert_eq!(
-            c.issue_turn_lease("m1", &log, None, None),
+            c.issue_turn_lease("m1", &log, None, None, None),
             LeaseOutcome::LeaseUsed
         );
         assert_eq!(
@@ -1031,19 +1309,19 @@ mod tests {
             Some(json!({"causeMessageId":"m1","caps":["objective"]}))
         );
         assert_eq!(
-            c.issue_turn_lease("m1", &log, None, None),
+            c.issue_turn_lease("m1", &log, None, None, None),
             LeaseOutcome::Unreachable
         );
         assert_eq!(
-            c.issue_turn_lease("m1", &log, None, None),
+            c.issue_turn_lease("m1", &log, None, None, None),
             LeaseOutcome::None
         );
         assert_eq!(
-            c.issue_turn_lease("m1", &log, None, None),
+            c.issue_turn_lease("m1", &log, None, None, None),
             LeaseOutcome::None
         );
         assert_eq!(
-            c.issue_turn_lease("m1", &log, None, None),
+            c.issue_turn_lease("m1", &log, None, None, None),
             LeaseOutcome::Unreachable
         ); // 링크 없음
         let lines = lines.lock().unwrap();
@@ -1054,6 +1332,53 @@ mod tests {
                 "[secretLeases] 임대 발급 거절 cause=m1 status=503 code=unknown",
                 "[secretLeases] 임대 발급 거절 cause=m1 status=403 code=unknown",
                 "[secretLeases] 임대 발급 거절 cause=m1 status=0 code=unknown",
+            ]
+        );
+    }
+
+    /// H6: 임대 답의 model·effort 를 읽는다 · 없으면 None(옛 서버) · 모양이 틀리면(`-` 시작 등) 버리고 로그 한 줄(값은 싣지 않음).
+    #[test]
+    fn turn_lease_reads_model_and_effort() {
+        let f = Fake::with(&[
+            (
+                200,
+                r#"{"lease":{"id":"l1","token":"t","expiresAt":"e","harness":"codex","model":"gpt-5","effort":"high"}}"#,
+            ),
+            (200, r#"{"lease":{"id":"l2","token":"t","expiresAt":"e"}}"#),
+            (
+                200,
+                r#"{"lease":{"id":"l3","token":"t","expiresAt":"e","model":"--yolo","effort":""}}"#,
+            ),
+            (
+                200,
+                r#"{"lease":{"id":"l4","token":"t","expiresAt":"e","harness":"mystery","model":"gpt-5","effort":"high"}}"#,
+            ),
+        ]);
+        let c = HarkroomRestClient::new(&f);
+        let lines = Mutex::new(Vec::<String>::new());
+        let log = |l: &str| lines.lock().unwrap().push(l.to_string());
+        let get = |cause: &str| match c.issue_turn_lease(cause, &log, None, None, None) {
+            LeaseOutcome::Lease(l) => (l.harness, l.model, l.effort),
+            o => panic!("{o:?}"),
+        };
+        assert_eq!(
+            get("m1"),
+            (
+                Some(crate::adapter::AgentHarness::Codex),
+                Some("gpt-5".into()),
+                Some("high".into())
+            )
+        );
+        assert_eq!(get("m2"), (None, None, None));
+        assert_eq!(get("m3"), (None, None, None));
+        // security n1 — 모르는 하네스 글자면 정의 하네스로 돌고, 그 하네스에 맞춘 모델·effort 도 버린다.
+        assert_eq!(get("m4"), (None, None, None));
+        let lines = lines.lock().unwrap();
+        assert_eq!(
+            *lines,
+            vec![
+                "[secretLeases] 임대 model 값의 모양이 틀려 쓰지 않는다 cause=m3",
+                "[secretLeases] 임대 하네스를 모른다 cause=m4 — 정의 하네스로 돈다(모델·effort 도 버린다)",
             ]
         );
     }
@@ -1123,7 +1448,7 @@ mod tests {
         );
         // 쥔 줄이 없는 답 · 모양이 다른 답은 싣지 않는다.
         assert_eq!((c.slot_work("c/t2"), c.slot_work("c/t3")), (None, None));
-        c.issue_turn_lease("m1", &log, None, w.as_ref());
+        c.issue_turn_lease("m1", &log, None, w.as_ref(), None);
         assert_eq!(
             last(&f).2,
             Some(
@@ -1133,10 +1458,22 @@ mod tests {
         // 칸을 놓으면 잊는다 — 다음 턴이 옛 줄을 싣지 않는다.
         c.release_turn_slot("c/t1");
         assert_eq!(c.slot_work("c/t1"), None);
-        c.issue_turn_lease("m2", &log, None, c.slot_work("c/t1").as_ref());
+        c.issue_turn_lease("m2", &log, None, c.slot_work("c/t1").as_ref(), None);
         assert_eq!(
             last(&f).2,
             Some(json!({"causeMessageId":"m2","caps":["objective"]}))
+        );
+        // TC0b — 하네스를 알면 싣는다.
+        c.issue_turn_lease(
+            "m3",
+            &log,
+            None,
+            None,
+            Some(crate::adapter::AgentHarness::Codex),
+        );
+        assert_eq!(
+            last(&f).2,
+            Some(json!({"causeMessageId":"m3","caps":["objective"],"harness":"codex"}))
         );
     }
 
@@ -1217,6 +1554,57 @@ mod tests {
         assert_eq!(c.slot_pool("c/t1"), None);
     }
 
+    /// H4: 칸 답의 줄 하네스는 풀과 같이 왔을 때만, 러너가 아는 글자만 기억하고 칸을 놓으면 잊는다.
+    #[test]
+    fn slot_harness_comes_only_with_a_pool() {
+        let f = Fake::with(&[
+            (
+                200,
+                r#"{"max":4,"inUse":1,"accountPool":"cx","harness":"codex"}"#,
+            ),
+            (200, r#"{"max":4,"inUse":2,"harness":"codex"}"#),
+            (
+                200,
+                r#"{"max":4,"inUse":3,"accountPool":"cx","harness":"--yolo"}"#,
+            ),
+            (204, ""),
+        ]);
+        let c = HarkroomRestClient::new(&f);
+        assert_eq!(c.acquire_turn_slot("c/t1", None), SlotOutcome::Granted);
+        assert_eq!(c.acquire_turn_slot("c/t2", None), SlotOutcome::Granted);
+        assert_eq!(c.acquire_turn_slot("c/t3", None), SlotOutcome::Granted);
+        assert_eq!(
+            c.slot_harness("c/t1"),
+            Some(crate::adapter::AgentHarness::Codex)
+        );
+        assert_eq!(c.slot_harness("c/t2"), None, "풀 없이 온 하네스는 버린다");
+        assert_eq!(c.slot_harness("c/t3"), None, "모르는 글자는 버린다");
+        assert_eq!(c.slot_pool("c/t3").as_deref(), Some("cx"));
+        c.release_turn_slot("c/t1");
+        assert_eq!(c.slot_harness("c/t1"), None);
+    }
+
+    /// H4: 터미널 풀 답도 풀로 지나갔을 때만 줄 하네스를 낸다.
+    #[test]
+    fn terminal_pick_carries_the_pool_harness() {
+        let f = Fake::with(&[
+            (
+                200,
+                r#"{"kind":"pool","accountPool":"cx","harness":"codex"}"#,
+            ),
+            (200, r#"{"kind":"local","harness":"codex"}"#),
+        ]);
+        let c = HarkroomRestClient::new(&f);
+        assert_eq!(
+            c.terminal_turn_pick("c/t1"),
+            (
+                TerminalPool::Pool("cx".into()),
+                Some(crate::adapter::AgentHarness::Codex)
+            )
+        );
+        assert_eq!(c.terminal_turn_pick("c/t1"), (TerminalPool::Boot, None));
+    }
+
     /// 409 는 본문 코드가 정확히 `operator_outdated` 일 때만 판 거절이다 — 그 밖의 409 는 남이 쥠.
     #[test]
     fn thread_claim_409_splits_outdated_from_taken() {
@@ -1244,6 +1632,81 @@ mod tests {
                 ClaimOutcome::Taken,
                 ClaimOutcome::Held,
             ]
+        );
+    }
+
+    #[test]
+    fn thread_claim_scope_adds_fields_only_when_given() {
+        let f = Fake::with(&[
+            (200, r#"{"claimed":true,"expiresAt":"x"}"#),
+            (
+                200,
+                r#"{"claimed":true,"expiresAt":"x","workId":"0b1c2d3e-4f50-4a61-8b72-9c8d7e6f5a40"}"#,
+            ),
+            (200, r#"{"claimed":true,"expiresAt":"x","workId":null}"#),
+            (200, ""),
+            (200, ""),
+        ]);
+        let c = HarkroomRestClient::new(&f);
+        // 꺼짐(빈 scope) — 옛 본문 그대로.
+        assert_eq!(
+            c.claim_thread_scoped("c", "t", "h", 60, ClaimScope::default()),
+            Ok((ClaimOutcome::Held, None))
+        );
+        assert_eq!(
+            last(&f).2,
+            Some(json!({"channelId":"c","threadRootId":"t","holder":"h","ttlSec":60}))
+        );
+        let cause = ClaimScope {
+            work_id: None,
+            cause_message_id: Some("m1"),
+        };
+        assert_eq!(
+            c.claim_thread_scoped("c", "t", "h", 60, cause),
+            Ok((
+                ClaimOutcome::Held,
+                Some("0b1c2d3e-4f50-4a61-8b72-9c8d7e6f5a40".to_string())
+            ))
+        );
+        assert_eq!(
+            last(&f).2,
+            Some(
+                json!({"channelId":"c","threadRootId":"t","holder":"h","ttlSec":60,"causeMessageId":"m1"})
+            )
+        );
+        let work = ClaimScope {
+            work_id: Some("w1"),
+            cause_message_id: None,
+        };
+        assert_eq!(
+            c.claim_thread_scoped("c", "t", "h", 60, work),
+            Ok((ClaimOutcome::Held, None))
+        );
+        assert_eq!(
+            last(&f).2,
+            Some(
+                json!({"channelId":"c","threadRootId":"t","holder":"h","ttlSec":60,"workId":"w1"})
+            )
+        );
+        c.release_thread_scoped("c", "t", "h", None).unwrap();
+        assert_eq!(
+            last(&f).2,
+            Some(json!({"channelId":"c","threadRootId":"t","holder":"h"}))
+        );
+        c.release_thread_scoped("c", "t", "h", Some("w1")).unwrap();
+        assert_eq!(
+            last(&f).2,
+            Some(json!({"channelId":"c","threadRootId":"t","holder":"h","workId":"w1"}))
+        );
+        assert_eq!(parse_claim_work(r#"{"workId":""}"#), None);
+        assert_eq!(parse_claim_work(r#"{"workId":"w1"}"#), None);
+        assert_eq!(
+            parse_claim_work(r#"{"workId":"../0b1c2d3e-4f50-4a61-8b72-9c8d7e6f5a40"}"#),
+            None
+        );
+        assert_eq!(
+            parse_claim_work(r#"{"workId":"0b1c2d3e-4f50-4a61-8b72-9c8d7e6f5a40"}"#).as_deref(),
+            Some("0b1c2d3e-4f50-4a61-8b72-9c8d7e6f5a40")
         );
     }
 

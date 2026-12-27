@@ -6,6 +6,8 @@ export * from './memoryCleanup.js';
 export * from './operatorLabel.js';
 // 권한 카드 계약(W4b) — 위임장·줄 칸과 선택지 id.
 export * from './permissionCard.js';
+// 앱 안 링크(글·첨부) 미리보기 요약 계약.
+export * from './refPreview.js';
 
 /**
  * 사람이 **직접 고르는** 상태(#186). 소켓 연결에서 파생되는 presence 와 나란히 산다 —
@@ -83,7 +85,7 @@ export type AgentHarness = (typeof AGENT_HARNESSES)[number];
 /**
  * 지금 러너가 실제로 실행할 수 있는 harness. `AGENT_HARNESSES` 의 부분집합이다.
  * 둘이 다른 이유: 타입은 스키마·설정이 아는 이름 전체이고, 이쪽은 코드가 따라온 범위다.
- * UI 는 이 목록에 없는 것을 '지원 예정'으로 잠근다 — 없는 것을 있다고 표시하지 않는다
+ * UI 선택지는 이 목록에 없는 것을 싣지 않는다 — 없는 것을 있다고 표시하지 않는다
  * (design.md §4).
  *
  * **이 목록에 들어가는 기준은 하나다: 실물 CLI 로 첫 턴 + resume 왕복이 도는 것을 봤는가**
@@ -105,6 +107,12 @@ export type AgentHarness = (typeof AGENT_HARNESSES)[number];
  * gemini 는 `PRESETS.gemini === 'unsupported'` 로 구현 자체가 없다.
  */
 export const RUNNABLE_HARNESSES = ['claude-code', 'codex', 'opencode', 'kilo', 'pi', 'omp'] as const satisfies readonly AgentHarness[];
+
+/**
+ * 러너가 돌릴 줄은 알지만 **지금은 안 쓰는** 하네스. 서버·오퍼레이터의 `HARKROOM_EXTRA_HARNESSES=on` 이 없으면 고를 수 없고
+ * 러너도 띄우지 않는다(`crates/harkroom-accounts/src/extra.rs` 와 같은 목록). 서버가 켰는지는 `ServerVersion.extraHarnesses` 다.
+ */
+export const EXTRA_HARNESSES = ['opencode', 'kilo', 'pi', 'omp'] as const satisfies readonly AgentHarness[];
 
 /**
  * **이 하네스에 계정 풀 표면이 있는가.**
@@ -231,6 +239,11 @@ export interface AgentView extends AccountView, AgentConfig {
    */
   trustSiblings?: boolean;
   /**
+   * 공통 지시문을 받는가 — 켬·끔, 아직 아무도 고르지 않았으면 null(그때는 지금 판을 쓴 사람이 주인일 때만 받는다).
+   * `instructions` 에는 공통 글이 섞여 오지 않는다. 옛 서버는 싣지 않는다 — 화면은 없으면 스위치를 그리지 않는다.
+   */
+  sharedInstructions?: boolean | null;
+  /**
    * 소유자가 아닌 사용자도 권한·머지 카드를 정하나(151, 기본 true — 소유자 결정 2026-10-29). 정하는 사람은 그 채널에서 이 에이전트를
    * 부를 수 있는 사람이다(invoke_scope 표). false 면 소유자만 정한다. 옛 서버는 이 필드를 주지 않는다.
    */
@@ -247,8 +260,26 @@ export interface AgentView extends AccountView, AgentConfig {
    * claude 가 아닌 하네스는 무시한다. 옛 서버는 싣지 않는다 — 화면은 없으면 토글을 그리지 않는다.
    */
   chromeEnabled?: boolean;
+  /**
+   * codex 샌드박스 열 칸(마이그레이션 257, 기본 null = 지금 그대로). 켜져 있으면 러너가 codex 멘션 auto 턴에
+   * `sandbox_workspace_write.network_access`·`writable_roots` 를 덧붙인다. 읽기 전용 턴·codex 가 아닌 하네스는 무시한다.
+   * 쓰기 폴더는 절대 경로·16개·1024바이트까지이고 `.`·빈 조각은 받지 않는다. 옛 서버는 싣지 않는다(없음 = null).
+   * 주의: `networkAccess` 를 켜면 그 턴의 명령이 같은 OS 계정이 읽을 수 있는 파일(토큰 포함)을 밖으로 보낼 수 있다.
+   */
+  codexSandbox?: { networkAccess: boolean; writableRoots: string[] } | null;
   /** 이 에이전트에 붙는 MCP 서버 **이름**들 — `mcp_server` 레지스트리의 부분집합(스펙 §6). 정의는 오퍼레이터 머신에 있다. */
   mcpServers: string[];
+  /**
+   * 하네스 집합(migration 244 `agent_harness`) — 첫 칸이 기본 하네스(`harness`), 뒤가 더 돌릴 수 있는 하네스. 목록
+   * (`GET /accounts/agents`)에만 싣는다. 옛 서버·그 표를 못 읽는 서버는 싣지 않는다 — 없으면 `harness` 하나로 본다.
+   */
+  harnesses?: string[];
+  /**
+   * 지금 도는 러너가 뜬 기기(오퍼레이터)와 그 버전(migration 292), 최근에 본 것부터. 러너가 두 기기에서 함께 돌면 둘이고,
+   * 꺼져 있으면 마지막으로 돈 기기 하나다. 뒤처짐은 **같은 기기의** `OperatorView.version` 과만 견준다 — `assignment` 의 기기와
+   * 다를 수 있다. 목록(`GET /accounts/agents`)에만 싣는다. 옛 서버는 싣지 않는다 — 없으면 버전을 견줄 수 없다(모른다).
+   */
+  runnerDevices?: { operatorId: string; version: string }[];
 }
 
 /** MCP 레지스트리 한 줄(스펙 2026-09-20 §6). 이름과 자격증명 종류뿐이다 — 정의·토큰은 여기 없다. */
@@ -1098,6 +1129,32 @@ export interface ChannelFileRow extends AttachmentRow {
   createdAt: string;
 }
 
+/** s127 C — 스레드 결과 글의 갈래. 미리보기 > 질문 > 머지 > 보고 차례로 하나만 정한다. */
+export type ThreadResultKind = 'artifact' | 'ask' | 'merge' | 'report';
+
+/** 결과 글에 붙은 미리보기 버전 한 장 — 앱이 같은 `artifactId` 의 버전을 접는다. */
+export interface ThreadResultArtifact {
+  artifactId: string;
+  version: number;
+  latestVersion: number;
+  isLatest: boolean;
+}
+
+/** `GET /channels/:id/threads/:rootId/results` 의 한 줄 — 스레드 목록 행에 `result` 를 더한 것. */
+export type ThreadResultRow = MessageRow & {
+  result: { kind: ThreadResultKind; artifacts: ThreadResultArtifact[] };
+};
+
+/**
+ * `GET /channels/:id/threads/:rootId/results?before=<seq>&limit=<n>` 의 답(오름차순, 답글만).
+ * `limit` 기본 100·최대 500. `hasMore` 면 `nextBefore` 를 다음 `before` 로 넣어 끝까지 넘긴다.
+ */
+export interface ThreadResultsPage {
+  messages: ThreadResultRow[];
+  hasMore: boolean;
+  nextBefore: number | null;
+}
+
 /**
  * 미답 물음 한 마디 — **누가 누구를 기다리는가**(#488 A3-b).
  *
@@ -1284,6 +1341,17 @@ export interface MessageRow {
    * 화면은 키가 없는 갱신이 오면 앞서 받은 값을 지킨다.
    */
   planProgress?: ThreadPlanProgress | null;
+  /**
+   * 스레드 제목(마이그 250) — 루트에만. 에이전트가 처음 한 번 적은 제목(`agent`, 고정)과 사람이 고친 제목(`manual`).
+   * 보이는 제목은 「manual > 계획판 목표 > agent > 첫 글 규칙 제목」 순으로 화면이 고른다. **키가 없으면 모른다**
+   * (제목 없는 루트·답글 행·옛 서버) — 화면은 키가 없는 갱신이 오면 앞서 받은 값을 지킨다.
+   */
+  threadTitle?: ThreadTitle | null;
+  /**
+   * 작업 기록(답글 수에 안 드는 줄)의 처음·끝 시각. 채널 목록(`GET /channels/:id/messages`)의 머리 행에만, 기록이 있을 때만 실린다 —
+   * 웹소켓으로 오는 행에는 없으니 앱은 앞 값을 지킨다.
+   */
+  workLog?: { firstAt: string; lastAt: string };
   /** 스레드 답을 채널에도 함께 올린다(#231). threadRootId 가 없으면 이 값은 항상 false 다. */
   alsoInChannel: boolean;
   /**
@@ -1457,10 +1525,13 @@ export interface AskMeta {
      * - `expired` — 권한 요청 카드의 요청이 시한(24시간)을 넘겨 서버가 닫았다(2026-10-19). 결정은 더 받지 않는다 —
      *   에이전트가 다시 청해야 한다. 거울은 원본의 사유를 그대로 옮긴다.
      *
+     * - `held` — 사람이 「지금은 안 고름(보류)」을 눌렀다(2026-12-05). 물음은 닫히지만 카드는 남고, `replied` 처럼
+     *   늦게 골라도 받는다(「그래도 고르기」). 사람 앞 보통 선택 카드에서만 된다.
+     *
      * **모르는 값이 와도 닫힌 것은 닫힌 것이다**(`isAskOpen` 은 `closedAt` 만 본다) — 옛 화면은
      * 새 사유를 `declined` 문장으로 그릴 뿐 열린 카드로 되살리지 않는다.
      */
-    closedReason?: 'declined' | 'replied' | 'superseded' | 'expired';
+    closedReason?: 'declined' | 'replied' | 'superseded' | 'expired' | 'held';
     /** `closedReason: 'replied'` 일 때 카드를 닫은 사람 글의 id. 화면이 인용 한 줄을 여기서 찾는다. */
     replyMessageId?: string;
     /** `closedReason: 'superseded'` 일 때 이 카드를 대신한 새 카드의 id. */
@@ -1589,11 +1660,12 @@ export interface WakeMeta {
    * 이 판 전에 닫힌 줄에는 없다. 둘 다 없고 `wakeAt` 이 지났으면 화면은 닫혔는지 모른다.
    *
    * `delegationId`: 이 예약이 기다리는 위임(`team_delegation.id`, 2026-11-06). 그 위임의 결말이 나면 서버가 이 예약을 접는다.
+   * `callId` 는 그 새 이름이다(부름 재설계) — 둘 다 읽고, 읽을 때는 `callIdOf` 를 지난다.
    *
    * `loop`: 서버가 목적을 다시 알리려고 세운 줄의 회차(목적 루프, 2026-11-29). 서버만 쓴다. `round`/`max` 는 몇 번째 확인인지,
    * `changed` 는 지난 회차 뒤 바뀐 것이 있었는지, `workId` 는 그 목적의 작업이다. 읽을 때는 `readWakeLoop` 을 지난다.
    */
-  wake: { wakeAt: string; reason?: string; reportTo?: WakeReportTo; watch?: boolean; origin?: string; checkedAt?: string; firedAt?: string; canceledAt?: string; delegationId?: string; loop?: WakeLoop };
+  wake: { wakeAt: string; reason?: string; reportTo?: WakeReportTo; watch?: boolean; origin?: string; checkedAt?: string; firedAt?: string; canceledAt?: string; delegationId?: string; callId?: string; loop?: WakeLoop };
 }
 
 /** 목적 루프 대기 줄의 회차 칸(`meta.wake.loop`). */
@@ -1618,14 +1690,33 @@ export const LOOP_ROUND_MAX = 20;
  * 목적 확인 멈춤 카드의 표지(`meta.loopStall`). 서버만 싣는다.
  * `cap` 은 회차 상한(FX2c) 카드다 — 진전이 있었어도 사람의 새 글 없이 상한까지 불러 멈춘 것이라 「바뀐 것 없음」 문장을 쓰면 틀린다.
  */
-export interface LoopStall { workId: string; round: number; idle: number; cap?: true }
+export interface LoopStall {
+  workId: string; round: number; idle: number; cap?: true;
+  /** 멈춘 까닭(V7) — 서버 `objective_stall.rs` 의 `REASON_*`. 옛 카드·스위치가 꺼진 서버의 카드에는 없다. */
+  reason?: LoopStallReason;
+  /** 마지막으로 진전이 있던 때(ISO, V7). 서버가 못 읽었으면 없다. */
+  since?: string;
+  /** 그 일을 넘긴 쪽 계정(V7) — 넘겨받은 일의 까닭(`no_progress_told`)에만 실린다. */
+  leadId?: string;
+}
+
+/** 멈춤 카드의 까닭 — `no_progress`(뿌리 일: 진전 없음) · `no_progress_told`(넘겨받은 일: 넘긴 쪽에 알린 뒤에도 진전 없음). */
+export const LOOP_STALL_REASONS = ['no_progress', 'no_progress_told'] as const;
+export type LoopStallReason = (typeof LOOP_STALL_REASONS)[number];
 
 /** 멈춤 카드의 표지를 읽는다. 모양이 틀리면 `null` — 그때 화면은 서버 글자 그대로 그린다. */
 export function readLoopStall(meta: Record<string, unknown> | null | undefined): LoopStall | null {
   const s = meta?.loopStall as Partial<Record<keyof LoopStall, unknown>> | undefined;
   if (!s || typeof s !== 'object') return null;
   if (typeof s.workId !== 'string' || !loopCount(s.round) || !loopCount(s.idle)) return null;
-  return { workId: s.workId, round: s.round, idle: s.idle, ...((s as { cap?: unknown }).cap === true ? { cap: true as const } : {}) };
+  // 모르는 까닭·못 읽는 시각은 버린다 — 그때 카드는 까닭 줄 없이 전처럼 그려진다.
+  const reason = (LOOP_STALL_REASONS as readonly unknown[]).includes(s.reason) ? (s.reason as LoopStallReason) : undefined;
+  const since = typeof s.since === 'string' && Number.isFinite(Date.parse(s.since)) ? s.since : undefined;
+  return {
+    workId: s.workId, round: s.round, idle: s.idle, ...((s as { cap?: unknown }).cap === true ? { cap: true as const } : {}),
+    ...(reason ? { reason } : {}), ...(since ? { since } : {}),
+    ...(typeof s.leadId === 'string' && /^[0-9a-fA-F-]{36}$/.test(s.leadId) ? { leadId: s.leadId } : {}),
+  };
 }
 
 /** 대기 줄의 「확인함 · 새로 없음」 표시. 러너가 달고, 서버가 그 시각을 적고, 화면이 그린다 — 줄 주인이 단 것만 뜻이 있다. */
@@ -1645,7 +1736,7 @@ export function readWakeMeta(meta: Record<string, unknown> | null | undefined): 
 }
 
 /** 서버가 쓴 권한 카드 칸(`permissionRequest`·`permissionMirror`)이 있는 meta 인가. 에이전트는 이 칸을 쓸 수 없다. */
-function isPermissionCardMeta(meta: Record<string, unknown>): boolean {
+export function isPermissionCardMeta(meta: Record<string, unknown>): boolean {
   const pr = meta.permissionRequest;
   const mirror = meta.permissionMirror as { rootId?: unknown } | undefined;
   return (!!pr && typeof pr === 'object') || (!!mirror && typeof mirror === 'object' && typeof mirror.rootId === 'string');
@@ -1727,6 +1818,7 @@ export interface FailureMeta {
      *   한 번 답하면 그 턴이 이어진다 — `account_gate` 와 같은 결의 🙋(`awaitingAccountId` 의 차례)다. 계정 순번은 싣지 않는다.
      * - `slow_start`: 1분 넘게 입력 칸이 뜨지 않았지만 보이는 물음은 없다. **알림일 뿐** — 사람이 할 일이 없어
      *   🚨 가 아니라 ⏳ 다. 보통 기다리면 이어진다.
+     * - `canceled`: 사람이 그 턴을 멈췄다. 고장이 아니라 사람이 정한 끝이다 — 🚨 가 아니라 「멈춤」으로 센다.
      */
     code?: FailureCode;
     /** `provider_lane` 때만: 허용 목록의 까닭 코드(`PROVIDER_LANE_FAILURE_CODES`). 주소·비밀 이름·경로는 싣지 않는다. */
@@ -1755,7 +1847,7 @@ export interface FailureMeta {
 }
 
 /** `FailureMeta.failure.code` 의 값들. 서버 `message.fail` 입력이 이 목록으로 받는다. */
-export const FAILURE_CODES = ['thread_model_rejected', 'account_gate', 'provider_lane', 'inject_unconfirmed', 'folder_trust', 'slow_start'] as const;
+export const FAILURE_CODES = ['thread_model_rejected', 'account_gate', 'provider_lane', 'inject_unconfirmed', 'folder_trust', 'slow_start', 'canceled'] as const;
 export type FailureCode = (typeof FAILURE_CODES)[number];
 
 
@@ -1928,13 +2020,26 @@ export interface AgentModelOptions {
   effort: string | null;
   models?: HarnessModel[];
   /**
-   * 다른 에이전트가 이 에이전트를 부르며 고를 수 있는 (모델·effort)(087, 결정 3·9·11). 소유자가 켠다.
-   * 비면 못 고른다. 옛 서버(0.3.113 전)는 싣지 않는다.
+   * 다른 에이전트가 이 에이전트를 부르며 고를 수 있던 (모델·effort). 그 기능은 걷었다 — 지금 서버는 늘 빈 목록을 싣고
+   * 앱은 그리지 않는다. 옛 서버의 답에만 값이 있다.
    */
   pickable?: AgentPickableModel[];
+  /**
+   * H8b — 기본 하네스 밖 하네스(에이전트의 하네스 집합)마다 그 하네스로 돌 때의 기본 모델·effort 와 기기 목록. 스레드 칩 고르개가
+   * 하네스별로 묶어 보인다. 옛 서버·읽기 권한이 없으면 싣지 않는다(기본 하네스만).
+   */
+  harnesses?: AgentHarnessModelOption[];
 }
 
-/** 허용 목록 한 줄 — 서버 `agent_pickable_models` jsonb 의 모양 그대로. `efforts` 가 비면 effort 는 못 고른다. */
+/** `AgentModelOptions.harnesses` 한 줄. */
+export interface AgentHarnessModelOption {
+  harness: string;
+  model: string | null;
+  effort: string | null;
+  models?: HarnessModel[];
+}
+
+/** `AgentModelOptions.pickable` 한 줄 — 옛 서버의 답에만 있다. */
 export interface AgentPickableModel {
   model: string;
   efforts: string[];
@@ -2101,19 +2206,36 @@ export interface InboxTodayOpenItem {
   /** permission 의 이유 */
   reason?: string | null;
   /** ask 의 선택지. 옛 머지 거절 카드(`mergeDenial`)는 언제나 빈 배열이다 — 그 결정은 스레드의 카드에서 한다. */
-  options?: { id: string; label: string }[];
+  options?: { id: string; label: string; recommended?: true }[];
   /** ask 일 때만, 옛 머지 거절 카드면 true(아니면 칸이 없다). 권한 결정이라 목록에서 바로 답하지 않는다. */
   mergeDenial?: true;
   createdAt: string;
+  /** 목록 전체를 본 때(`seenAt`)보다 새롭고, 이 카드를 따로 본 적도 없다(`PUT /inbox/today/seen { cards: [messageId] }`). */
   isNew: boolean;
   /** UTC 달력 날짜 차(정수). 버전 태그가 UTC 날짜를 품어 날이 바뀌면 태그도 바뀐다. */
   ageDays: number;
   staleHint: 'thread_done' | 'newer_card' | null;
+  // 아래 칸은 옛 서버의 답에는 없다 — 없으면 「모름」이다.
+  /** 적어 둔 스레드 제목(목록 행의 `threadTitle` 과 같다). 적은 것이 없으면 칸이 없다. */
+  threadTitle?: { agent: string | null; manual: string | null };
+  /** 스레드 첫 글의 앞 120자. 제목이 없을 때 쓴다. 첫 글이 지워졌으면 칸이 없다. */
+  threadExcerpt?: string;
+  /** permission 일 때만 — 권한 카드 글의 `meta.permissionRequest`(붙은 파일의 미리 보기만 뺐다). 카드 글이 없으면 칸이 없다. */
+  permissionRequest?: Record<string, unknown>;
+  /** permission 일 때만 — 그 카드의 선택지. */
+  permissionOptions?: { id: string; label: string; recommended?: true }[];
+  /** blocked 가운데 실패 글일 때만. `code` 는 러너가 붙인 표지, `retryable` 은 다시 부르면 풀릴 수 있나. 적히지 않았으면 null. */
+  failure?: { code: string | null; retryable: boolean | null };
+  /** 실패 글일 때만 — 내가 지금 이 스레드에서 이 에이전트를 부를 수 있나. 까닭은 싣지 않는다. */
+  canInvoke?: boolean;
+  /** 실패 글일 때만 — 그 뒤 내가 이 에이전트를 불렀다가 호출 범위에 막힌 마지막 때. 막힌 적이 없으면 칸이 없다. */
+  callDeniedAt?: string;
 }
 export interface InboxTodayOpen {
   items: InboxTodayOpenItem[];
   truncated: boolean;
-  counts: { running: number; waiting: number };
+  /** 진행·대기 스레드 수. `?counts=0` 으로 물으면 null 이다(세지 않았다) — 옛 서버는 그 질의를 모르고 늘 싣는다. */
+  counts: { running: number; waiting: number } | null;
   seenAt: string | null;
 }
 /** `GET /inbox/today/done` 의 한 줄 — 끝난 것. `report` 는 inbox 의 보고·위임 결말, `thread_done` 은 내가 불린 스레드가 ✅ 가 된 것. */
@@ -2151,13 +2273,45 @@ export interface InboxThreadState {
 
 /** `InboxEntry.reason` 의 값들. 서버 마이그레이션 `inbox_reason_check` 와 같은 목록이다. */
 export type InboxReason = 'mention' | 'thread_reply' | 'dm' | 'wake' | 'ask_answered' | 'ask_closed'
-  | 'team_mention' | 'team_delegated' | 'delegation_done' | 'delegation_followup' | 'delegation_update';
+  | 'team_mention' | 'team_delegated' | 'delegation_done' | 'delegation_followup' | 'delegation_update'
+  | CallInboxReason;
+
+/**
+ * 부름 재설계(agent.call 하나로)의 새 사유 이름. 서버가 이 이름을 쓰기 전에 클라이언트가 **옛 이름과 같이** 받도록 먼저
+ * 넣는다 — 뜻은 옛 이름과 같다(`call_received`=`team_delegated` · `call_done`=`delegation_done` ·
+ * `call_update`=`delegation_update` · `call_followup`=`delegation_followup`).
+ */
+export type CallInboxReason = 'call_received' | 'call_done' | 'call_update' | 'call_followup';
+
+/** 새 부름 사유 → 옛 위임 사유. 화면·러너는 이것으로 접어 옛 갈래 하나로 다룬다. */
+export const CALL_REASON_LEGACY: Readonly<Record<CallInboxReason, InboxReason>> = {
+  call_received: 'team_delegated',
+  call_done: 'delegation_done',
+  call_update: 'delegation_update',
+  call_followup: 'delegation_followup',
+};
+
+/** 부름 id — 새 이름 `callId` 가 있으면 그것, 없으면 옛 `delegationId`, 그다음 `id`. 빈 문자열은 없는 것으로 본다. */
+export function callIdOf(x: { callId?: unknown; delegationId?: unknown; id?: unknown } | null | undefined): string | null {
+  if (!x) return null;
+  for (const v of [x.callId, x.delegationId, x.id]) {
+    if (typeof v === 'string' && v !== '') return v;
+  }
+  return null;
+}
+
+/** 사유를 옛 이름으로 접는다 — 새 부름 사유면 짝인 옛 사유, 그 밖은 그대로. */
+export function legacyInboxReason<R extends string>(reason: R): R | InboxReason {
+  return Object.prototype.hasOwnProperty.call(CALL_REASON_LEGACY, reason)
+    ? CALL_REASON_LEGACY[reason as unknown as CallInboxReason]
+    : reason;
+}
 
 /**
  * 러너가 `inbox.poll` 의 `inboxReasons` 로 알리는 **옵트인 사유**(위임 재설계 v1). 여기 든 사유는 옛 러너가 모르므로, 서버는
  * 폴이 이 값을 알리지 않은 러너에게는 그 사유 대신 `mention`(같은 글을 가리킨다)으로 준다. 서버 쪽 읽기는 P3 의 몫이다.
  */
-export const RUNNER_OPT_IN_INBOX_REASONS = ['delegation_update'] as const satisfies readonly InboxReason[];
+export const RUNNER_OPT_IN_INBOX_REASONS = ['delegation_update', 'call_update'] as const satisfies readonly InboxReason[];
 
 export interface InboxEntry {
   id: number;
@@ -2204,7 +2358,7 @@ export interface InboxEntry {
    *
    * `'delegation_update'` 는 **넘긴 일의 담당이 그 스레드에 글을 쓴 턴이 끝났다**(위임 재설계 v1, 164). 넘긴 쪽에게 간다.
    * 가리키는 글이 그 턴의 마지막 글이고, 넘긴 쪽의 턴은 그것을 할 일이 아니라 담당의 진행·결과로 읽는다. 스위치
-   * `HARKROOM_DELEGATION_V2` 가 켜진 서버만 만든다 — 그 전에는 어느 쪽도 이 값을 보지 않는다.
+   * 위임 v2 서버(지금은 언제나)만 만든다 — 그 전에는 어느 쪽도 이 값을 보지 않는다.
    */
   reason: InboxReason;
   /**
@@ -2286,7 +2440,7 @@ export interface InboxEntry {
   /**
    * 이 스레드에 걸린 **위임 요약**(위임 재설계 v1, 164). 사유와 상관없이 그 스레드에 열린(또는 결과가 온) 위임이 있으면 실린다 —
    * 러너는 멘션·깨움·사람 부름 어느 턴에서든 이것으로 위임 블록을 그린다. 담당이면 넘긴 쪽·처음 지시·상태·감시, 넘긴
-   * 쪽이면 담당별 상태·마지막 글·감시다. 스위치 `HARKROOM_DELEGATION_V2` 가 꺼진 서버·옛 서버는 싣지 않는다(지금처럼
+   * 쪽이면 담당별 상태·마지막 글·감시다. 위임 v2 이전의 옛 서버는 싣지 않는다(지금처럼
    * 위임받은 턴에만 `delegatedBy` 가 실린다).
    */
   delegations?: InboxDelegationSummary[];
@@ -2298,7 +2452,7 @@ export interface InboxEntry {
  */
 export type DelegationItemState = 'open' | 'reported' | 'failed' | 'closed' | 'done' | 'timeout' | 'canceled';
 
-/** `closed` 의 까닭(164). 위임자가 닫았다·같은 담당에게 새로 넘겼다·결과 뒤 6시간 활동 없음·최대 수명 24시간. */
+/** `closed` 의 까닭(164). 위임자가 닫았다·같은 담당에게 새로 넘겼다·결과 뒤 6시간 활동 없음·최대 수명 24시간(뒤 둘은 옛 자동 닫힘 — 걷어서 옛 행에만 남는다). */
 export type DelegationClosedReason = 'delegator_close' | 'superseded' | 'idle' | 'max_age';
 
 /** 위임이 어떻게 생겼나(164). `delegate` 는 도구로 넘긴 일(`agent.call` 의 의무 있는 부름), `mention` 은 에이전트가 에이전트를 맨 앞 멘션으로 부른 암묵 위임. */
@@ -2336,6 +2490,10 @@ export interface InboxDelegationItemSummary {
  */
 export interface InboxDelegationSummary {
   id: string;
+  /** 부름 id 의 새 이름(부름 재설계). 실리면 `id` 와 같은 값이다 — 옛 서버는 싣지 않는다. */
+  callId?: string;
+  /** 이 부름의 결말을 보고하기로 한 스레드(부름 재설계 P1). 같은 스레드면·옛 서버면 없다. */
+  reportTo?: WakeReportTo | null;
   /** 이 턴의 계정이 이 위임에서 어느 쪽인가. `delegate` 면 담당, `delegator` 면 넘긴 쪽. */
   role: 'delegate' | 'delegator';
   kind: DelegationKind;
@@ -2379,6 +2537,11 @@ export interface InboxCanceledWake {
  * 그때 올바른 종료는 사람에게 `message.fail(retryable: true)` 로 넘기는 것이다.
  */
 export interface InboxDelegationOutcome {
+  /** 부름 id(부름 재설계). 새 이름 `callId`, 옛 이름 `delegationId` — 둘 중 하나가 올 수 있다. */
+  callId?: string;
+  delegationId?: string;
+  /** 이 부름의 결말을 보고하기로 한 스레드(부름 재설계 P1). 없으면 이 스레드에 보고한다. */
+  reportTo?: WakeReportTo | null;
   /** 기한이 지나 닫힌 것이 하나라도 있는가 — 프롬프트의 첫 줄이 갈린다. */
   timedOut: boolean;
   /** 다시 넘길 수 있는 남은 라운드. */
@@ -2391,8 +2554,11 @@ export interface InboxDelegationOutcome {
      * `'canceled'` 는 **사람이 그 턴을 멈췄다**(마이그레이션 051). `'timeout'` 과 가르는
      * 이유는 팀장이 할 일이 정반대이기 때문이다: 무응답은 다시 넘기거나 직접 하는 것이
      * 맞지만, 취소는 **사람이 원하지 않았다**는 뜻이라 다시 시작하면 그 결정을 무른다.
+     *
+     * `'closed'` 는 **넘긴 쪽이 닫았다**(위임자 닫기·보고 「받음」·새 위임으로 대체). 기한과 무관하다 — `'timeout'` 으로 읽으면
+     * 이미 닫은 일을 「무응답」으로 다시 시키게 된다. `timedOut` 도 세우지 않는다.
      */
-    outcome: 'done' | 'failed' | 'timeout' | 'canceled';
+    outcome: 'done' | 'failed' | 'timeout' | 'canceled' | 'closed';
   }[];
 }
 
@@ -2436,6 +2602,8 @@ export interface DelegationMeta {
     unreachable: string[];
     /** 옛 위임 기한. 걷었다(N9f) — 새 위임 글에는 없고, 그 전 글에만 남아 있다. 읽지 않는다. */
     deadlineAt?: string;
+    /** 이 부름의 보고처(부름 재설계 P1). 옛 글·같은 스레드면 없다. */
+    reportTo?: WakeReportTo | null;
   };
 }
 
@@ -2548,6 +2716,11 @@ export interface DmView {
    * `routes/directoryRoutes.ts` 의 `GET /dms` 주석에 있다.
    */
   lastMessageAt: string | null;
+  /**
+   * `lastMessageAt` 의 그 글 — 앞부분(300자까지, 멘션 토큰 그대로)과 쓴 계정. `kind` 가 progress·wake 면 작업 기록 줄이다.
+   * 첨부만 있는 글은 `text` 가 빈 글자다. 말이 없으면 `null`, 옛 서버면 없다.
+   */
+  lastMessage?: { id: string; authorId: string; kind: string; text: string } | null;
 }
 
 /**
@@ -2783,14 +2956,14 @@ export interface LeaseRow {
 export interface ProjectionRuntime {
   /** 투영 URL 이 있어서 워커가 아예 만들어졌는가(`resolveProjectionUrl` 의 결과). */
   configured: boolean;
-  /** 마지막으로 폴링한 저장소. 조용한 저장소도 여기 남는다 — 폴링했다는 사실이므로. */
+  /** 마지막으로 폴링한 저장소. 지금 서버는 늘 `null` 을 준다(옛 서버만 이름을 준다). */
   repo: string | null;
   lastLogIndex: number;
   /** 마지막 폴링 시각(ms). **이것이 살아 있는가의 신호다.** */
   lastPolledAt: number | null;
   /** 커서가 마지막으로 전진한 시각(ms). 신호가 **아니다** — 아래 주석 참고. */
   lastAdvancedAt: number | null;
-  /** 마지막 실패 메시지(200자). 성공 폴링이 지운다. */
+  /** 마지막 폴링이 실패했으면 고정 문구(원문은 서버 로그). 성공 폴링이 지운다. */
   lastError: string | null;
 }
 
@@ -2926,6 +3099,8 @@ export interface ProjectionStatus extends ProjectionRuntime {
  *               재빌드(같은 릴리스 안의 커밋)에서는 **이것만이 달라진다.**
  */
 export interface ServerVersion {
+  /** 지금 안 쓰는 하네스(`EXTRA_HARNESSES`)를 고를 수 있는 서버인가. 옛 서버엔 없다 — 없으면 꺼짐으로 읽는다. */
+  extraHarnesses?: boolean;
   /**
    * 릴리스 버전(`X.Y.Z`). 정본은 `packages/desktop/src-tauri/tauri.conf.json` 이고
    * 서버 이미지는 그 파일을 그대로 실어 읽는다(`server/src/version.ts`).
@@ -2971,6 +3146,8 @@ export interface ScheduledMessageView {
   sentMessageId: string | null;
   failedReason: string | null;
   canceledAt: string | null;
+  /** 답글 예약이 걸린 스레드의 정해 둔 제목. 없으면 `null`, 옛 서버면 없다. */
+  threadTitle?: { agent: string | null; manual: string | null } | null;
 }
 
 /**
@@ -3108,7 +3285,8 @@ export type WsServerEvent =
   | { type: 'message.updated'; message: MessageRow; audience: 'all' | string[] }
   | { type: 'message.deleted'; channelId: string; messageId: string; audience: 'all' | string[] }
   | { type: 'inbox.updated'; accountId: string }
-  | { type: 'lease.changed'; repo: string }
+  /** 리스가 바뀌었다 — `/leases` 를 다시 읽으라는 신호다. 저장소는 싣지 않는다. */
+  | { type: 'lease.changed' }
   | { type: 'presence.changed'; accountId: string; online: boolean }
   | { type: 'presence.snapshot'; online: string[] }
   /**
@@ -3235,7 +3413,15 @@ export type WsServerEvent =
    * 없으면 「모른다」다(옛 서버·판정이 꺼진 서버).
    */
   | { type: 'thread.plan.changed'; channelId: string; rootId: string; rev: number | null;
-      progress: (import('./planGraph.js').PlanProgress & { undisposed?: number }) | null; audience: 'all' | string[] };
+      progress: (import('./planGraph.js').PlanProgress & { undisposed?: number }) | null; audience: 'all' | string[] }
+  /** 스레드 제목이 바뀌었다(마이그 250) — 에이전트가 처음 적었거나 사람이 고쳤거나 비웠다. 둘 다 없으면 `title` 이 null. */
+  | { type: 'thread.title.changed'; channelId: string; rootId: string; title: ThreadTitle | null; audience: 'all' | string[] };
+
+/** 스레드 제목 두 칸(마이그 250) — 에이전트가 한 번 적은 것과 사람이 고친 것. */
+export interface ThreadTitle {
+  agent: string | null;
+  manual: string | null;
+}
 
 /** 채널 목록 행에 싣는 계획 진행률 — 진행률에 판 번호를 붙여 열린 패널이 다시 읽을지 견준다. */
 export type ThreadPlanProgress = import('./planGraph.js').PlanProgress & {
@@ -3286,6 +3472,40 @@ export interface ThreadPlanView {
    * 키가 없다. 추정이 아니라 판정이라 화면은 실선으로 그린다.
    */
   undisposed?: Record<string, ThreadPlanUndisposed>;
+  /**
+   * 단계의 「멈춤?」·「한도 대기」 표시(V7, 서버 스위치 `HARKROOM_PLAN_HOLD_MARKS`). 실을 단계가 없거나 스위치가 꺼져 있으면 키가 없다.
+   * 보여 주기만 한다 — 화면은 [`readPlanHold`] 로 모양을 본 것만 그린다.
+   */
+  holds?: Record<string, ThreadPlanHold>;
+}
+
+/** 한도 대기의 갈래 — `key_cap`(API 키 하루 상한) · `quota`(구독 사용 한도). */
+export const PLAN_QUOTA_WAITS = ['key_cap', 'quota'] as const;
+export type PlanQuotaWait = (typeof PLAN_QUOTA_WAITS)[number];
+
+export interface ThreadPlanHold {
+  /** 그 단계로 넘긴 일에 진전 없는 회차가 서 있다. `since` 는 마지막 진전 시각, `cardId` 는 열린 멈춤 카드 글. */
+  stall?: { idle: number; since: string; cardId?: string };
+  /** 그 단계의 담당이 한도 대기 예약으로 기다린다. `wakeAt` 은 다시 도는 시각. */
+  quotaWait?: { wakeAt: string; wait: PlanQuotaWait };
+}
+
+/** 서버가 준 표시 하나를 읽는다 — 모양이 틀린 칸은 버리고, 남는 칸이 없으면 `null`. */
+export function readPlanHold(raw: unknown): ThreadPlanHold | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as { stall?: Record<string, unknown>; quotaWait?: Record<string, unknown> };
+  const out: ThreadPlanHold = {};
+  const st = r.stall;
+  if (st && typeof st === 'object' && typeof st.idle === 'number' && Number.isInteger(st.idle) && st.idle >= 1
+    && typeof st.since === 'string' && Number.isFinite(Date.parse(st.since))) {
+    out.stall = { idle: st.idle, since: st.since, ...(typeof st.cardId === 'string' && /^[0-9a-fA-F-]{36}$/.test(st.cardId) ? { cardId: st.cardId } : {}) };
+  }
+  const q = r.quotaWait;
+  if (q && typeof q === 'object' && typeof q.wakeAt === 'string' && Number.isFinite(Date.parse(q.wakeAt))
+    && (PLAN_QUOTA_WAITS as readonly unknown[]).includes(q.wait)) {
+    out.quotaWait = { wakeAt: q.wakeAt, wait: q.wait as PlanQuotaWait };
+  }
+  return out.stall || out.quotaWait ? out : null;
 }
 
 /** 미처분 꼴 — 서버 `Shape` 그대로. 모르는 꼴은 화면이 그리지 않는다. */
@@ -3526,6 +3746,8 @@ export interface AgentWakeView {
    * "기다리는 것이 없다"고 거짓말한다).
    */
   reason: string | null;
+  /** 그 스레드의 정해 둔 제목. 없거나 **보는 사람이 그 채널을 볼 수 없으면** `null`, 옛 서버면 없다. */
+  threadTitle?: { agent: string | null; manual: string | null } | null;
 }
 
 /**
@@ -3533,7 +3755,7 @@ export interface AgentWakeView {
  *
  * 공개 범위는 **그 채널을 볼 수 있는가** 하나다(소유자 결정 A, 2026-10-02): 메시지가 보이는 사람에게
  * 그 메시지를 쓰고 있는 턴을 감출 이유가 없고, 판정을 메시지와 같은 술어로 두면 "말은 보이는데
- * 턴은 안 보인다"는 어긋남이 없다. **`sessionId` 는 내 에이전트 줄(`owned`)에만 싣는다**(2026-10-29) — 그만두기를
+ * 턴은 안 보인다"는 어긋남이 없다. **`sessionId` 는 내 에이전트 줄(`owned`)과 내가 시켜서 멈출 수 있는 줄(`canStop`)에만 싣는다** — 그만두기를
  * 모바일에서도 누르려면 id 가 있어야 하고, 그 문의 인가는 여전히 소유자 판정(`checkOwnerOrAdmin`)이다.
  */
 export interface AgentActivityView {
@@ -3546,7 +3768,13 @@ export interface AgentActivityView {
   /** 내가 소유한(또는 admin 인) 에이전트인가 — 화면이 "내 에이전트" 를 가를 때 쓴다. */
   owned: boolean;
   /**
-   * 그만두기 문(`POST /agent-sessions/:id/cancel`)이 받는 세션 id(2026-10-29). **`owned` 일 때만** 실린다 — 남의
+   * 남의 에이전트에게 **내가 시킨** 턴이면 참(그 밖에는 칸이 없다). `owned` 와 함께 참이 되지 않는다. 옛 서버는 싣지 않는다.
+   */
+  requested?: true;
+  /** `requested` 일 때만 — 지금 내가 이 턴만 따로 멈출 수 있는가. 누를 때 서버가 다시 판정한다. */
+  canStop?: boolean;
+  /**
+   * 그만두기 문(`POST /agent-sessions/:id/cancel`)이 받는 세션 id(2026-10-29). **`owned` 이거나 `canStop` 일 때만** 실린다 — 그 밖의 남의
    * 에이전트 세션 id 는 attach·그만두기의 손잡이라 보이는 범위로 넓히지 않는다. 옛 서버는 싣지 않는다.
    */
   sessionId?: string;
@@ -4276,7 +4504,22 @@ export function installHint(binary: string | undefined | null): string | null {
 export type CollabProposalState =
   | 'needs_decision' | 'check_failed' | 'open' | 'accepted' | 'rejected' | 'unknown';
 
-export interface CollabEvidence { oid: string; summary: string; actorKeyId: string | null }
+/** 아래 `?` 칸은 더 새 서버만 준다 — 없으면 「모름」으로 읽는다. 시각은 avcs 기록에 낸 쪽이 적은 값이다. */
+export interface CollabEvidence {
+  oid: string; summary: string; actorKeyId: string | null;
+  /** `unit_test`·`lint`·`custom:…` 등. 모르는 값도 그대로 온다. */
+  kind?: string;
+  /** `pass`·`fail`·`partial`·`not_run`. 모르는 값도 그대로 온다. */
+  result?: string;
+  createdAt?: string | null;
+}
+
+export interface CollabFileChange {
+  path: string;
+  change: 'put' | 'edit' | 'delete' | 'rename';
+  /** 이름을 바꾼 작업의 옛 경로. */
+  fromPath: string | null;
+}
 
 export interface CollabOp {
   oid: string;
@@ -4286,6 +4529,10 @@ export interface CollabOp {
   blockedReason: string | null;
   effects?: { changesBehavior: boolean; breaksPublicApi: boolean };
   evidence: CollabEvidence[];
+  /** 정책 규칙이 막은 작업인가 — 사람이 거부한 것과 갈린다. 까닭은 `blockedReason`. */
+  blockedByRule?: boolean;
+  createdAt?: string | null;
+  files?: CollabFileChange[];
 }
 
 export interface CollabProposal {
@@ -4294,10 +4541,22 @@ export interface CollabProposal {
   ownerKeyId: string | null;
   lastLogIndex: number;
   ops: CollabOp[];
-  decisions: { oid: string; reason: string; decidedByKeyId: string | null }[];
+  decisions: {
+    oid: string; reason: string; decidedByKeyId: string | null;
+    decidedAt?: string | null; chosenOps?: string[]; rejectedOps?: string[];
+  }[];
   state: CollabProposalState;
-  conflicts: { id: string; key: string; reason: string }[];
+  conflicts: {
+    id: string; key: string; reason: string;
+    /** `concurrent_write`(규칙이 우열을 못 가림)·`needs_human`(규칙상, 또는 같은 줄이 겹쳐 사람이 정함). */
+    kind?: string;
+    /** 고를 후보 수. 1 이면 겹친 상대가 없다. */
+    optionCount?: number;
+  }[];
   effects: { changesBehavior: boolean; breaksPublicApi: boolean } | null;
+  createdAt?: string | null;
+  /** 작업 하나라도 규칙에 막혔는가. 이름을 고르는 순서는 `needs_decision` → 이 칸 → 나머지 `state`. */
+  blockedByRule?: boolean;
 }
 
 export interface CollabRepoView {
@@ -4312,8 +4571,13 @@ export interface CollabRepoView {
 }
 
 export interface CollabProposalsView {
-  /** 투영이 보고 있는 avcs 서버. `null` 이면 **설정되지 않은 것**이지 제안이 없는 것이 아니다. */
+  /**
+   * 투영이 보고 있는 avcs 서버. `null` 이면 **설정되지 않은 것**이지 제안이 없는 것이 아니다.
+   * 주소는 관리자만 받는다 — 그 밖의 계정에게는 빈 글자다. 연결 여부는 `configured` 로 본다.
+   */
   baseUrl: string | null;
+  /** avcs 서버가 설정돼 있는가. 이 칸이 없는 옛 서버는 `baseUrl !== null` 로 읽는다. */
+  configured?: boolean;
   repos: CollabRepoView[];
   /** avcs actor 키 → harkroom 계정 id. 모르는 키는 **없다**(그것이 외부 작업자다). */
   actors?: Record<string, string>;

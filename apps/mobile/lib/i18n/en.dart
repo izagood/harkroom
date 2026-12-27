@@ -157,13 +157,13 @@ class StringsEn implements Strings {
   String get modelDefault => 'Default';
 
   @override
-  String get modelThreadSet => 'this thread';
+  String get modelThreadSet => 'thread preference';
 
   @override
-  String get modelAgentSet => 'set by {handle}';
+  String get modelAgentSet => 'preferred by {handle}';
 
   @override
-  String get modelAgentSetUnknown => 'set by an agent';
+  String get modelAgentSetUnknown => 'preferred by an agent';
 
   @override
   String get modelAllDefault => 'Model · all default';
@@ -187,7 +187,7 @@ class StringsEn implements Strings {
   String get modelCostNote => 'Stronger models use weekly limits faster; switching mid-thread misses the cache once; a smaller model may not fit a long thread.';
 
   @override
-  String get modelNextTurn => 'Applies from the next turn.';
+  String get modelNextTurn => 'Preferred from the next turn. If that harness can\'t be used in the current tier, it runs on a usable one and leaves a ↪ line in the thread.';
 
   @override
   String get modelReset => 'Reset to default';
@@ -199,7 +199,7 @@ class StringsEn implements Strings {
   String get modelCustom => 'Model name';
 
   @override
-  String get modelStale => 'Not used — the agent\'s harness changed since this was set.';
+  String get modelStale => 'Not used — the agent\'s harness changed since this preference was set.';
 
   @override
   String get modelSheetTitleThread => "This thread's model for {handle}";
@@ -211,10 +211,10 @@ class StringsEn implements Strings {
   String get modelQuickLabel => "{handle} model";
 
   @override
-  String get modelClearThread => "Clear the thread's model";
+  String get modelClearThread => "Clear the thread's preference";
 
   @override
-  String get modelStaleDetail => "Harness changed to {harness} — this thread's model is not used.";
+  String get modelStaleDetail => "Harness changed to {harness} — this thread's preference is not used.";
 
   @override
   String get modelRepick => "Choose again";
@@ -229,13 +229,13 @@ class StringsEn implements Strings {
   String get modelSummaryDefaultCount => 'default {n}';
 
   @override
-  String get modelSummaryKinds => '{n} kinds specified';
+  String get modelSummaryKinds => '{n} kinds preferred';
 
   @override
-  String get modelSummarySheetHeader => 'Agents {total} · specified {set}';
+  String get modelSummarySheetHeader => 'Agents {total} · preferred {set}';
 
   @override
-  String get modelFilterSetOnly => 'Specified only {n}';
+  String get modelFilterSetOnly => 'Preferred only {n}';
 
   @override
   String get modelFilterAll => 'All {n}';
@@ -257,6 +257,15 @@ class StringsEn implements Strings {
 
   @override
   String get agentBadge => 'agent';
+
+  @override
+  String get automationChip => 'Automatic';
+
+  @override
+  String automationPillExpand(String name) => 'Show the body of the automation “$name”';
+
+  @override
+  String automationPillCollapse(String name) => 'Hide the body of the automation “$name”';
 
   @override
   String get askAnswered => 'Decided';
@@ -334,6 +343,10 @@ class StringsEn implements Strings {
 
   @override
   String get permAskAddLine => 'Add a line to the mandate?';
+  @override
+  String get permAskCommand => 'Permission request';
+  @override
+  String get permApproveThisRun => 'Allow this run only';
 
   @override
   String get permAskNewMandate => 'Start a mandate and add this line?';
@@ -380,11 +393,57 @@ class StringsEn implements Strings {
   @override
   String permResultTurn(String who) => '$who allowed it for this turn';
   @override
+  String permResultThisRun(String who) => '$who allowed it for this run only';
+  @override
+  String permResultWeek(String who) => '$who allowed this for 7 days';
+  @override
+  String get permApproveWeek => 'Allow this exact command for 7 days';
+  @override
+  String get permAskerYou => 'You';
+  @override
+  String get permAskerOwner => 'Owner';
+  @override
+  String get permAskerOther => 'Someone else';
+  @override
+  String get permAskerUnknown => 'Unknown';
+  @override
+  String get permAskerUnseen => 'Someone you can’t see';
+  @override
+  String get permUnreadHead => 'Couldn’t read the whole command';
+  @override
+  String get permUnreadWhy => 'approve as if it could change anything';
+  @override
+  String get permWeekHead => 'If you allow 7 days';
+  @override
+  String get permWeekRunsFileCode => 'This command runs code written in files. If the agent changes those files within 7 days, something else can run without a card. That includes merges, pushes, and deploys.';
+  @override
+  String get permWeekScopeAnyone => 'The 7-day approval works no matter who asked';
+  @override
+  String get permNoWeekHead => 'No 7-day option';
+  @override
+  String permWeekScopeAsker(String name) => 'The 7-day approval only works for tasks $name asked for';
+  @override
+  String permNoWeekWhy(String code) => switch (code) {
+        'asker_unknown' => 'it isn’t known who asked for this task',
+        'piped' => 'this line joins several commands',
+        'not_listed' => 'this command can download new code after you approve',
+        'reads_files' => 'approval is tied to the file’s current contents',
+        _ => 'some of what it does is unknown',
+      };
+  @override
   String get permApproveTurn => 'This turn only';
   @override
   String get permLimitTurn => 'Until this turn ends';
   @override
   String get permStateTurn => 'Allowed for this turn';
+  @override
+  String get permStateThisRun => 'Allowed for this run only';
+  @override
+  String get permStateWeek => 'Allowed for 7 days';
+  @override
+  String get permStateWeekEnded => '7-day allowance ended';
+  @override
+  String get permCapCommand => 'Run a command';
 
   @override
   String permResultOnce(String who) => '$who allowed it once';
@@ -441,12 +500,114 @@ class StringsEn implements Strings {
 
   @override
   String get permOpenOriginal => 'Open the original card';
+  @override
+  String permMirrorTitle(String agent) => 'Permission request · $agent';
+  @override
+  String get permMirrorDecide => 'Check the details and decide in the channel with the original card.';
+  @override
+  String get permOpenOriginalCard => 'Open original card';
 
   @override
   String get permMirrorOf => 'Mirror · deciding here decides the original';
 
   @override
   String permLimitUses(int n) => n == 1 ? 'once' : '$n uses';
+
+  @override
+  String get permWorkRow => 'Work';
+
+  @override
+  String get permWorkApplies => 'Applies to';
+
+  @override
+  String get permWorkUntilRow => 'Until';
+
+  @override
+  String permWorkUntil(String span) => "Up to $span. Ends with that thread's mandate";
+
+  @override
+  String get permWorkAppliesMine => 'Everything you asked for or will ask for in the thread where this work started, and all work under it';
+
+  @override
+  String get permWorkAppliesTheirs => 'Everything the requester asked for or will ask for in the thread where this work started, and all work under it';
+
+  @override
+  String permWorkAgent(String agent) => 'Only merges by $agent';
+
+  @override
+  String get permWorkAgentUnnamed => 'Only merges by the agent that raised this card';
+
+  @override
+  String get permWorkLoading => 'Checking which work this is';
+
+  @override
+  String get permWorkFailed => "Couldn't load which work this is.";
+
+  @override
+  String get permWorkUnnamed => 'Unnamed work';
+
+  @override
+  String get permWorkHidden => "This work is in a channel you can't see, so you can't add to it";
+
+  @override
+  String get permWorkHiddenEnded => "Work in a channel you can't see";
+
+  @override
+  String get permWorkAdd => "Add to this work's thread";
+
+  @override
+  String permWorkAddUpTo(String span) => "Add to this work's thread, up to $span";
+
+  @override
+  String get permWorkClosed => 'This work ended or was stopped, so nothing can be added. If the person who asked for it asks again in a new message, a new card can add to it';
+
+  @override
+  String get permWorkNotMine => 'Only the person who asked for this work can add to it';
+
+  @override
+  String get permWorkNotPending => 'This request has expired, so nothing can be added';
+
+  @override
+  String get permWorkNone => "Permission can't be added to the work this merge belongs to";
+
+  @override
+  String get permWorkElsewhere => 'Open the original card to see which work this adds to and decide there';
+
+  @override
+  String get permWorkDenyOnly => "You can't allow this here. The person who asked for this work decides, or once a merge is blocked, decide with [Just this once]";
+
+  @override
+  String get permWorkDenyOnlyRequester => "You can't allow this here. The person who asked for this work decides";
+
+  @override
+  String get permWorkDenyOnlyClosed => "You can't allow this here. Once a merge is blocked, you can also decide with [Just this once]";
+
+  @override
+  String get permWorkHead => 'Permission request';
+
+  @override
+  String get permStateAddedWork => "Added to this work's thread";
+
+  @override
+  String get permStateWorkRevoked => 'Permission added with this card removed';
+
+  @override
+  String get permWorkRemoveOnDesktop => 'Remove this permission in the desktop app';
+
+  @override
+  String get permWorkOwnerRemoves => "Only the agent's owner can remove it";
+
+  @override
+  String permResultAddedWork(String who) => "$who added this to this work's thread";
+
+  @override
+  String get permOldMerge => 'This card was raised before merge permission changed. Here you can only allow [Just this once]';
+
+  @override
+  String get permOldMergeDenyOnly => "This card was raised before merge permission changed, so you can't allow it here. Deny it, and decide on the new card when the agent asks again";
+
+  @override
+  String get permOldMergeRefused => "This card was raised before merge permission changed, so it can't give lasting permission. Decide on the new card when the agent asks again";
 
   @override
   String permLimitDays(int n) => '$n days';
@@ -471,6 +632,33 @@ class StringsEn implements Strings {
 
   @override
   String get askDecline => 'Don\u2019t answer this';
+
+  @override
+  String get askHold => 'Not now (hold)';
+
+  @override
+  String get askHoldWhy => 'The card stays \u2014 you can pick later';
+
+  @override
+  String get askHoldBusy => 'Holding\u2026';
+
+  @override
+  String askHeld(String time) => '\u23F8 On hold $time';
+
+  @override
+  String askHeldBy(String name) => 'held by $name';
+
+  @override
+  String get askHeldWhy => 'You can still pick';
+
+  @override
+  String get askHoldRejected => 'Couldn\u2019t hold \u2014 the card was answered or closed meanwhile';
+
+  @override
+  String get askHoldNotAllowed => 'This card can\u2019t be put on hold';
+
+  @override
+  String get bundleHold => 'Hold';
 
   @override
   String get askToYou => 'Waiting on you';
@@ -542,6 +730,8 @@ class StringsEn implements Strings {
 
   @override
   String get bundleSkipLink => 'Left out — decide this one here';
+  @override
+  String get bundleSkipInThread => 'Left out because you need to see the details — decide in the original thread';
 
   @override
   String get bundleSkipFailed => 'Couldn’t pick — try again';
@@ -551,6 +741,33 @@ class StringsEn implements Strings {
 
   @override
   String get threadTitle => 'Thread';
+
+  @override
+  String get threadTitleEditTooltip => 'Edit thread title';
+
+  @override
+  String get threadTitleSheetTitle => 'Thread title';
+
+  @override
+  String get threadTitleHelperAuto => 'Added automatically. Edit it to keep your own';
+
+  @override
+  String get threadTitleHelperManual => 'Clear it to go back to automatic';
+
+  @override
+  String get threadTitleHelperNone => 'Shown instead of the channel name';
+
+  @override
+  String get threadTitleSave => 'Save';
+
+  @override
+  String get threadTitleUseAuto => 'Use automatic';
+
+  @override
+  String get threadTitleCancel => 'Cancel';
+
+  @override
+  String get threadTitleSaveFailed => 'Couldn\'t save the title';
 
   @override
   String get threadReplyHint => 'Reply in thread';
@@ -610,6 +827,48 @@ class StringsEn implements Strings {
   String get agentsLoadFailed => "Couldn't load what agents are doing.";
   @override
   String get agentsMine => 'Mine';
+  @override
+  String get requestedTag => 'You asked';
+  @override
+  String get requestedMine => 'You asked for this';
+  @override
+  String get requestedWorking => 'Working';
+  @override
+  String get requestedMixed => 'Running together with someone else’s request, so it can’t be stopped separately right now';
+  @override
+  String get requestedStop => 'Stop';
+  @override
+  String get requestedKeep => 'Keep running';
+  @override
+  String get requestedConfirmMine => 'This stops only what you asked for in this thread, including its scheduled follow-ups.';
+  @override
+  String get requestedConfirmOthers => 'Work requested by the agent’s owner or anyone else keeps running. Work already handed to other agents may run to the end.';
+  @override
+  String get requestedStopping => 'Stopping…';
+  @override
+  String get requestedLate => 'Not stopped yet. The request was sent.';
+  @override
+  String get requestedStopAgain => 'Stop again';
+  @override
+  String get requestedStopped => 'Stopped. Work requested by others keeps running.';
+  @override
+  String get requestedEnded => 'It had already finished.';
+  @override
+  String get requestedOffline => 'Couldn’t stop it. The device running this agent is not connected.';
+  @override
+  String get requestedOutdated => 'The app on the device running this agent is too old to stop work. The owner needs to update it.';
+  @override
+  String get requestedDenied => 'You can’t stop this right now. The agent’s owner can.';
+  @override
+  String get requestedUnsent => 'Couldn’t send the stop request.';
+  @override
+  String get requestedRetry => 'Try again';
+  @override
+  String requestedMinutes(String n) => '$n min';
+  @override
+  String requestedMore(String n) => 'Show $n more';
+  @override
+  String requestedConfirmTitle(String name) => 'Stop what you asked @$name to do?';
   @override
   String get dmsEmpty => 'No direct messages yet.';
   @override
@@ -1266,7 +1525,90 @@ class StringsEn implements Strings {
   @override
   String exchangeCount(int n) => n == 1 ? '1 exchange' : '$n exchanges';
   @override
+  String laneWorkLog(int n) => n == 1 ? 'Work log · 1 line' : 'Work log · $n lines';
+  @override
+  String bandChipPreviews(int n) => '🎨 $n';
+  @override
+  String bandChipMerges(int n) => 'PR $n';
+  @override
+  String bandChipCards(int n) => 'card $n';
+  @override
+  String resultVersions(int version, int count) => 'v$version · $count versions';
+  @override
+  String get resultAnswered => '✓ answered';
+  @override
+  String resultAnsweredWith(String label) => '✓ answered · $label';
+  @override
+  String bandMore(int n) => '$n more';
+  @override
   String exchangeAttachments(int n) => n == 1 ? '1 attachment' : '$n attachments';
+  @override
+  String get exchangeLast => 'last {time}';
+  @override
+  String get resultsTitle => 'Results';
+  @override
+  String get resultsOpen => 'View results';
+  @override
+  String get resultsSearchHint => 'Search by name or text';
+  @override
+  String get resultsFilterAll => 'All';
+  @override
+  String get resultsFilterArtifact => 'Previews';
+  @override
+  String get resultsFilterReport => 'Reports';
+  @override
+  String get resultsFilterPr => 'PRs';
+  @override
+  String get resultsFilterCard => 'Cards';
+  @override
+  String get resultsLabelArtifact => 'Preview';
+  @override
+  String get resultsLabelReport => 'Report';
+  @override
+  String get resultsLabelPr => 'PR';
+  @override
+  String get resultsLabelCard => 'Card';
+  @override
+  String get resultsJump => 'Jump';
+  @override
+  String get resultsEmpty => 'No results yet';
+  @override
+  String get resultsNoMatch => 'No matching results';
+  @override
+  String get resultsLoadFailed => 'Couldn’t load results';
+  @override
+  String get laneViewLabel => 'View';
+  @override
+  String get laneViewChat => 'Chat';
+  @override
+  String get laneViewAll => 'All';
+  @override
+  String get laneKindDelegation => 'Handoff';
+  @override
+  String get laneKindReport => 'Report';
+  @override
+  String get laneKindProgress => 'Progress';
+  @override
+  String get laneKindWake => 'Scheduled';
+  @override
+  String get laneKindSystem => 'System';
+  @override
+  String get laneKindPost => 'Post';
+  @override
+  String get laneKindMerge => 'Merge';
+  @override
+  String get laneHour => '{hour}:00';
+  @override
+  String laneLines(int n) => n == 1 ? '1 line' : '$n lines';
+  @override
+  String laneMore(int n) => n == 1 ? '1 more line' : '$n more lines';
+  @override
+  String get lanePeriod => '{from}–{to} ({duration})';
+  @override
+  String get laneSystemAuthor => 'System';
+  @override
+  String get laneBoundary => 'Work logs fold separately from here · messages above have no lane tag';
+
 
   @override
   String get wakeStatusChecked => 'Checked {when} · nothing new';
@@ -1316,6 +1658,14 @@ class StringsEn implements Strings {
   String get loopStallClose => 'Close objective';
   @override
   String get loopStallCloseHint => "Closes this thread's work without waking the agent";
+  @override
+  String get loopStallRedirect => 'Change direction';
+  @override
+  String get loopStallRedirectHint => 'Keeps the work open — the agent asks you what to change';
+  @override
+  String get loopStallWrapUp => 'Stop this work';
+  @override
+  String get loopStallWrapUpHint => 'The agent closes this work with a failure report and tells whoever handed it off';
   @override
   String get pastRunSummary => 'Past checks {n} · {range}';
   @override
@@ -1389,6 +1739,8 @@ class StringsEn implements Strings {
   String get threadStatusStuck => 'Stuck';
   @override
   String get threadStatusDone => 'Done';
+  @override
+  String get threadStatusStopped => 'Stopped';
   @override
   String get threadStatusSomeone => 'An agent';
   @override
@@ -1568,6 +1920,46 @@ class StringsEn implements Strings {
 
   @override
   String get messageLinkFailed => 'Could not open that message. Check your connection and try again.';
+  @override
+  String get msgRefLocked => 'Message you can’t see';
+  @override
+  String get msgRefDeleted => 'Deleted message';
+  @override
+  String get msgRefMissing => 'Broken link';
+  @override
+  String get msgRefFailed => 'Message · couldn’t load';
+  @override
+  String get attRefFailed => 'Attachment · couldn’t load';
+  @override
+  String get msgRefAbove => '↑ above';
+  @override
+  String get msgRefSemantics => '{author}’s message: {excerpt}';
+  @override
+  String get msgRefOpen => 'Go to message';
+  @override
+  String get msgRefOpenThread => 'Open thread';
+  @override
+  String get msgRefCopyLink => 'Copy link';
+  @override
+  String get msgRefAgent => 'Agent';
+  @override
+  String get msgRefPerson => 'Person';
+  @override
+  String get msgRefThread => 'Thread';
+  @override
+  String get msgRefAttachments => '📎 {n} attachment(s)';
+  @override
+  String get msgRefLockedSub => 'A message in a channel you’re not in';
+  @override
+  String get msgRefLockedBody => 'Author, channel and content stay hidden. Ask someone in that channel, or get invited to it, to open it.';
+  @override
+  String get msgRefDeletedSub => 'This message was deleted, so its content isn’t shown';
+  @override
+  String get msgRefMissingSub => 'This message isn’t on this server — the link may be from another community';
+  @override
+  String get msgRefFailedSub => 'Couldn’t load it right now. It will retry when reconnected';
+  @override
+  String get msgRefHint => 'Open preview';
 
   @override
   String get linkConfirmOpen => 'Open';
@@ -1780,6 +2172,8 @@ class StringsEn implements Strings {
         'system.plan.autoOffManager': 'Auto-run off · turned off by the manager agent',
         'system.plan.autoOffDone': 'Auto-run finished · reached the end point',
         'system.plan.autoOffManagerChanged': 'Auto-run off · the manager agent changed',
+        'system.plan.closed': 'Plan closed · from {accountId}’s message · remaining steps leave disposal and reminders',
+        'system.plan.reopened': 'Plan reopened',
         'system.plan.autoOffSourceGone': 'Auto-run off · the source message was deleted',
         'system.plan.autoOffByGone': 'Auto-run off · the source author can no longer see this channel',
         'system.plan.autoOffMandate': 'Auto-run off · the delegation ended',
@@ -1826,8 +2220,14 @@ class StringsEn implements Strings {
         'system.permission.approvedByUser': '🔓 {actorId} approved a permission request from {agentId} (not the owner) · {kind} {target} · revoke it in Settings › Agents · {ownerId}',
         'system.operator.outdated': "⬆️ The operator on “{operatorName}” ({version}) is older than this server's minimum ({min}), so it can't take new turns — update the app on that device.",
         'system.operator.outdatedUnknown': "⬆️ The operator on “{operatorName}” didn't report a version, so it can't take new turns (minimum {min}) — update the app on that device.",
+        'system.sharedInstructions.saved': '{actorId} changed the shared instructions (revision {revision}) · your agents whose text changed: {agents} · secret grants suspended: {suspended} · read the text or stop receiving it in the desktop app: Settings › Agents › Shared instructions',
+        'system.sharedInstructions.receiveOff': '{actorId} turned off shared instructions for your agents ({agents}) · secret grants suspended: {suspended} · you can turn shared instructions back on in the desktop app: Settings › Agents › Shared instructions',
         'system.credFailover.quota': '{agentId}: “{from}” hit its usage limit → this turn runs on “{to}”',
         'system.credFailover.keyCap': '{agentId}: “{from}” hit its key budget cap → this turn runs on “{to}”',
+        'system.credRoute.prefMiss': '{agentId}: runs on “{to}” · {harness} instead of the preference ({pref}) — because {why}',
+        'system.credRoute.prefBack': '{agentId}: back on the preferred “{to}” · {harness}',
+        'system.credRoute.tierDown': '{agentId}: runs on Tier {toTier} · “{to}” instead of Tier {fromTier} — every Tier {fromTier} line {why}',
+        'system.credRoute.tierUp': '{agentId}: back on Tier {toTier} · “{to}”',
         'system.skill.proposed': 'Skill proposed: {slug} — waiting for approval.',
         'system.skill.proposedFlagged': 'Skill proposed: {slug} — waiting for approval.\n⚠️ It was flagged by the write check ({reason}). Check the body before approving.',
         'system.chatApproval.negated': '⚠️ Not approved: the message says no, wait or cancel, so nothing was decided.',
@@ -1862,6 +2262,17 @@ class StringsEn implements Strings {
         'system.runner.fenced': 'Another runner of {agentId} took over this thread and folded this turn — the thread lease expired while this runner was disconnected from the server. The runner that took over continues the rest.',
         'system.runner.controlled': '{handle} is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the harness in the terminal, or press End control in the Agents tab.',
         'system.runner.controlledByOwner': 'The owner is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the harness in the terminal, or press End control in the Agents tab.',
+      };
+
+  @override
+  Map<String, String> get credRouteWhy => const {
+        'miss.not_listed': 'the preferred credential is no longer listed',
+        'miss.no_harness': 'the preferred harness is not available',
+        'miss.limited': 'the preferred credential is out of quota or logged out',
+        'miss.not_here': "it can't be used on this device",
+        'miss.busy': 'the preferred credential is busy',
+        'reason.quota': 'is out of quota or logged out',
+        'reason.key_cap': 'hit its key budget cap',
       };
 
   @override
@@ -1967,6 +2378,42 @@ class StringsEn implements Strings {
   String get cardGrantedOnce => 'Allowed just this once';
 
   @override
+  String mergeCardRequest(String who) => 'Permission request · $who';
+
+  @override
+  String mergeCardReason(String reason) => 'Reason: $reason';
+
+  @override
+  String mergeCardFailedChecks(String names) => 'Failed checks: $names';
+
+  @override
+  String mergeCardCiTarget(String repo, String number, String head) => 'Ignore the CI failure and merge $repo PR #$number just this once · head $head';
+
+  @override
+  String mergeCardTarget(String repo) => 'Merge $repo';
+
+  @override
+  String mergeCardExpiry(DateTime at) {
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    final h = at.hour % 12 == 0 ? 12 : at.hour % 12;
+    return '${months[at.month - 1]} ${at.day}, $h:${at.minute.toString().padLeft(2, '0')} ${at.hour < 12 ? 'AM' : 'PM'}';
+  }
+
+  @override
+  String get mergeCardPrompt => 'Grant this permission?';
+
+  @override
+  String get mergeCardPromptCi => 'Ignore the CI failure and merge just this once?';
+
+  @override
+  String mergeCardBlocked(String code, String number) => switch (code) {
+        'cause_not_human' => 'Merging PR #$number was blocked because a person didn\'t start this turn (cause_not_human)',
+        'ci_not_green' => 'Merging PR #$number was blocked because CI isn\'t green (ci_not_green)',
+        'no_mandate_line' => 'Merging PR #$number was blocked because the mandate has no matching merge line (no_mandate_line)',
+        _ => 'Merging PR #$number was blocked because the agent doesn\'t have permission yet (not_granted)',
+      };
+
+  @override
   String cardViaChat(String time) => 'in chat $time';
 
   @override
@@ -1983,4 +2430,110 @@ class StringsEn implements Strings {
         'expires' => 'Expires',
         _ => field,
       };
+
+  @override
+  String ownerAskTitleSecret(String agent, String owner) => '$agent wants to read one of $owner\'s secrets';
+
+  @override
+  String ownerAskTitleApi(String agent) => '$agent wants to call an external API';
+
+  @override
+  String ownerAskOwnerTitleSecret(String agent) => '$agent wants to read the value of your secret';
+
+  @override
+  String ownerAskOwnerTitleApi(String agent) => '$agent wants to call an external API with your connection';
+
+  @override
+  String ownerAskWaiting(String owner) => 'Waiting for the owner $owner to decide';
+
+  @override
+  String get ownerAskAskedBy => 'Asked by';
+
+  @override
+  String get ownerAskSecret => 'Secret';
+
+  @override
+  String get ownerAskConnection => 'Connection';
+
+  @override
+  String get ownerAskAddress => 'Address';
+
+  @override
+  String get ownerAskLimit => 'Limit';
+
+  @override
+  String get ownerAskLimitOnce => 'Once, within 1 hour';
+
+  @override
+  String get ownerAskPrivateSecret => 'Only you can see the secret\'s name';
+
+  @override
+  String get ownerAskPrivateApi => 'Only you can see the connection and address';
+
+  @override
+  String get ownerAskLockedSecret => 'You can allow this after the secret\'s name is shown';
+
+  @override
+  String get ownerAskLockedApi => 'You can allow this after the connection and address are shown';
+
+  @override
+  String get ownerAskLoadFailedSecret => 'Couldn\'t load the secret\'s name';
+
+  @override
+  String get ownerAskLoadFailedApi => 'Couldn\'t load the connection and address';
+
+  @override
+  String get ownerAskWhyServer => 'The server didn\'t respond';
+
+  @override
+  String ownerAskWhyUnknown(String code) => 'Unknown reason ($code)';
+
+  @override
+  String get ownerAskChangedHands => 'You can no longer decide this card · the owner or access changed';
+
+  @override
+  String get ownerAskContentChanged => 'Not allowed. The details were reloaded, so check them and press again.';
+
+  @override
+  String ownerAskSendFailed(String why) => 'Not sent · $why';
+
+  @override
+  String get ownerAskWarnSecret => 'If you allow this, the task reads the value. That can\'t be undone.';
+
+  @override
+  String ownerAskHidden(int count) =>
+      '$count hidden ${count == 1 ? 'value' : 'values'} · only query field names are shown';
+
+  @override
+  String get ownerAskUnnamed => '(unnamed field)';
+
+  @override
+  String get ownerAskAllow => 'Allow just this once';
+
+  @override
+  String get ownerAskDeny => 'Deny';
+
+  @override
+  String ownerAskAllowed(String who, String time, String until) => 'Allowed just this once · $who · $time · can be used once until $until';
+
+  @override
+  String ownerAskAllowedUsed(String who, String time) => 'Allowed just this once · $who · $time';
+
+  @override
+  String ownerAskUsedSecret(String time) => 'value read at $time';
+
+  @override
+  String ownerAskUsedApi(String time) => 'called at $time · approval used up';
+
+  @override
+  String ownerAskDeniedSecret(String who, String time) => 'Denied · $who · $time · the value was not read';
+
+  @override
+  String ownerAskDeniedApi(String who, String time) => 'Denied · $who · $time · the API was not called';
+
+  @override
+  String get ownerAskExpired => 'Expired · closed without an answer · the agent has to ask again';
+
+  @override
+  String get ownerAskRanOut => 'The 1-hour approval ran out · never used · the agent has to ask again';
 }

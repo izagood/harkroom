@@ -294,7 +294,9 @@ pub async fn upgrade(
     // C6-2: 들어오는 프레임은 입력 중 알림(`{ type, channelId }`, 수백 바이트)뿐이다 — 64MiB 기본 대신 작게 막는다.
     ws.max_message_size(MAX_INBOUND_BYTES)
         .max_frame_size(MAX_INBOUND_BYTES)
-        .on_upgrade(move |socket| run(core, socket, origin, ticket))
+        .on_upgrade(crate::direct::carry_socket(move |socket| {
+            run(core, socket, origin, ticket)
+        }))
 }
 
 async fn close(mut socket: WebSocket, code: u16, reason: &'static str) {

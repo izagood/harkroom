@@ -1,4 +1,5 @@
-//! 목적 루프의 헛돎 멈춤(LP3) — 진전 없는 회차가 [`STALL_IDLE`] 번 이어지면 다시 부르기를 멈추고 사람에게 카드 한 장을 세운다.
+//! 목적 루프의 옛 헛돎 멈춤(LP3) 카드 — 진전 없는 회차 수로 멈추던 트리거는 걷었다(숫자 상한으로 폭주를 막지 않는다).
+//! 이미 선 멈춤 카드의 답·위임자 알림 길은 그대로 남는다.
 //!
 //! - 멈춤 판정은 루프([`super::objective_loop`])가 한다 — 여기는 카드의 꼴과, 그 카드에 답이 왔을 때 작업 행에 닿는 두 문장이다.
 //! - 카드는 담당 에이전트 이름으로 서는 사람 앞 선택 카드다(`meta.loopStall.workId` 표지). 열려 있는 동안에는 턴 끝 판정의
@@ -14,19 +15,26 @@
 //! - 턴이 서지 않은 위임([`notify_lead_no_turn`]): 담당의 턴이 한 번도 서지 않으면 턴 끝 판정을 지나지 않아 위 길에 닿지 않는다.
 //!   못 잡힌 위임 감시([`super::delegation_recall`])가 그런 위임을 찾으면 같은 알림 한 줄을 넣는다 — 같은 사건으로 가리므로
 //!   작업 하나에 알림은 여전히 한 번이다.
+//! - 사다리(V2, `HARKROOM_STALL_LADDER=on`): 위임자 알림은 작업 하나에 한 번이 아니라 **진전 없는 구간마다** 한 번이고
+//!   ([`notify_lead_streak`]), 그 뒤에도 그대로면 넘겨받은 일에도 사람 카드가 선다([`delegated_card_meta`]). 그 카드의 「그만두기」는
+//!   서버가 닫지 않고 담당을 깨운다 — 담당의 실패 보고로 닫혀야 넘긴 쪽이 결말을 받는다.
 //! - 두 문장 모두 카드 글에서 작성자·스레드를 읽어 **그 작성자가 담당인, 그 스레드의 작업**에만 닿는다 — 표지의 작업 id 만으로는
 //!   남의 작업을 건드리지 못한다.
 use serde_json::{Map, Value, json};
 use sqlx::PgConnection;
 
-/// 진전 없는 회차가 이만큼 이어지면 멈춘다.
-pub const STALL_IDLE: i32 = 3;
 /// 카드 글 meta 의 표지 칸.
 pub const META_KEY: &str = "loopStall";
 /// 선택지 — 계속.
 pub const OPTION_CONTINUE: &str = "continue";
 /// 선택지 — 목적 닫기.
 pub const OPTION_CLOSE: &str = "close";
+/// 선택지 — 넘겨받은 일 그만두기(V2). 서버가 닫지 않는다: 담당이 깨어나 실패 보고로 닫아야 넘긴 쪽이 결말을 받는다.
+pub const OPTION_WRAP_UP: &str = "wrap_up";
+/// 선택지 — 방향 바꿈(V2, `HARKROOM_STALL_REDIRECT=on` 인 에이전트의 새 카드에만 실린다). 일은 닫지 않는다: 회차 칸을 처음으로
+/// 돌리고 담당을 깨운다 — 깬 담당이 무엇을 바꿀지 사람에게 카드로 묻는다(카드 본문이 그렇게 일러 준다, [`redirect_tail`]).
+/// 사람이 카드에 글로 답했으면 그 글이 방향이다(글 답은 전부터 같은 길이다 — 회차를 돌리고 깨운다).
+pub const OPTION_REDIRECT: &str = "redirect";
 /// 멈출 때 남기는 작업 사건.
 pub const EVENT_STALLED: &str = "loop.stalled";
 /// 사람이 계속을 골랐을 때 남기는 작업 사건.
@@ -61,6 +69,34 @@ pub const LEAD_SQL: &str = "select d.lead_account_id::text, d.message_id::text \
         and not exists (select 1 from work_event e where e.work_id = w.id and e.kind = 'loop.lead_notified') \
         for update of w";
 
+/// 이번 구간의 위임자 알림(V2) — `$1` 작업, `$2` 담당. [`LEAD_SQL`] 에서 「작업 하나에 한 번」만 「**진전 없는 구간마다** 한 번」으로 바꾼
+/// 것이다. 구간은 마지막으로 진전이 있던 회차(`loop.recalled` 의 `idle = 0`, 없으면 작업이 선 때)부터다 — 진전이 생기면 다음 구간에
+/// 다시 알린다. 돌려주는 칸: 위임자, 위임 글, 앞 구간에 알린 적이 있는가.
+pub const LEAD_STREAK_SQL: &str = "select d.lead_account_id::text, d.message_id::text, \
+       exists (select 1 from work_event p where p.work_id = w.id and p.kind = 'loop.lead_notified') \
+       from work w join team_delegation d on d.id = w.delegation_id \
+       join team_delegation_item i on i.delegation_id = d.id and i.delegate_account_id = w.assignee_account_id \
+      where w.id = $1::uuid and w.assignee_account_id = $2::uuid and w.closed_at is null \
+        and i.outcome is null and i.delegate_account_id <> d.lead_account_id \
+        and not exists (select 1 from work_event e where e.work_id = w.id and e.kind = 'loop.lead_notified' \
+              and e.created_at >= coalesce((select max(r.created_at) from work_event r where r.work_id = w.id \
+                    and r.kind = 'loop.recalled' and r.payload->>'idle' = '0'), w.created_at)) \
+        for update of w";
+
+/// 사람 카드를 세워도 되는가(V2) — `$1` 작업. 첫 칸: 이번 구간에 위임자에게 이미 알렸거나 알릴 위임자가 없다(뿌리 작업·자기 조각·
+/// 이미 닫힌 의무). 둘째 칸: 이 작업의 멈춤 카드가 이미 열려 있다.
+pub const CARD_READY_SQL: &str = "select \
+       exists (select 1 from work_event e where e.work_id = w.id and e.kind = 'loop.lead_notified' \
+              and e.created_at >= coalesce((select max(r.created_at) from work_event r where r.work_id = w.id \
+                    and r.kind = 'loop.recalled' and r.payload->>'idle' = '0'), w.created_at)) \
+       or not exists (select 1 from team_delegation d join team_delegation_item i on i.delegation_id = d.id \
+              where d.id = w.delegation_id and i.delegate_account_id = w.assignee_account_id \
+                and i.outcome is null and i.delegate_account_id <> d.lead_account_id), \
+       exists (select 1 from message q where q.thread_root_id = w.thread_root_id and q.author_id = w.assignee_account_id \
+              and q.deleted_at is null and q.meta->'loopStall'->>'workId' = w.id::text \
+              and q.meta->'ask'->>'answeredWith' is null and q.meta->'ask'->>'closedAt' is null) \
+     from work w where w.id = $1::uuid";
+
 /// 멈춤에 더 드는 권한 — 루프 켬 권한 위에. 카드 푸시(`permission_card::LINK_PUSH_PRIVILEGES`)는 켤 때 함께 본다.
 /// 없으면 멈춤만 꺼지고 루프는 회차 상한까지 그대로 돈다.
 pub const STALL_PRIVILEGES: &[(&str, &str)] = &[
@@ -78,10 +114,10 @@ pub fn card_body(goal: &str, idle: i32) -> String {
     )
 }
 
-/// 회차 상한 카드 본문(FX2c) — 사람의 새 글 없이 `max` 번을 다시 불러 멈췄을 때. 진전이 있었어도 멈춘다 — 그래서 문장이 다르다.
-pub fn cap_card_body(goal: &str, max: i32) -> String {
+/// 회차 상한 카드 본문(FX2c, 옛 길) — 회차 상한은 걷었다. 옛 표지(`cap: true`)의 카드 꼴만 남는다.
+pub fn cap_card_body(goal: &str) -> String {
     format!(
-        "⏸ 사람의 새 글 없이 {max}번 다시 불러 서버가 다시 부르기를 멈췄다 — 목적: {goal} · \
+        "⏸ 사람의 새 글 없이 여러 번 다시 불러 서버가 다시 부르기를 멈췄다 — 목적: {goal} · \
          [계속]을 고르면 회차를 처음부터 다시 세어 부르고, [목적 닫기]를 고르면 이 목적을 닫는다"
     )
 }
@@ -117,6 +153,113 @@ pub fn card_meta(work_id: &str, round: i32, idle: i32) -> Map<String, Value> {
     meta
 }
 
+/// 넘겨받은 일의 카드 meta(V2) — [`card_meta`] 에서 「목적 닫기」를 「그만두기」로 바꾼 것. 목적 닫기([`CLOSE_SQL`])는 뿌리 작업만
+/// 닫으므로 넘겨받은 일의 카드에 실으면 눌러도 아무 일이 없다.
+pub fn delegated_card_meta(work_id: &str, round: i32, idle: i32) -> Map<String, Value> {
+    let mut meta = card_meta(work_id, round, idle);
+    meta["ask"]["options"] = json!([
+        { "id": OPTION_CONTINUE, "label": "계속" },
+        { "id": OPTION_WRAP_UP, "label": "그만두기", "hint": "담당이 실패 보고로 이 일을 닫고 넘긴 쪽에 알린다" },
+    ]);
+    meta
+}
+
+/// 넘겨받은 일의 카드 본문(V2) — 넘긴 쪽에 먼저 알렸다는 것과 두 선택지의 뜻.
+pub fn delegated_card_body(goal: &str, idle: i32) -> String {
+    format!(
+        "⏸ 넘겨받은 일에 진전 없는 회차가 {idle}번 이어졌고 넘긴 쪽에 알린 뒤에도 그대로라 서버가 다시 부르기를 멈췄다 — 목적: {goal} · \
+         [계속]을 고르면 다시 부르고, [그만두기]를 고르면 담당이 깨어나 실패 보고(message.fail)로 이 일을 닫는다"
+    )
+}
+
+/// 그 에이전트의 새 멈춤 카드에 「방향 바꿈」을 싣는가와 그 값의 출처(시험 범위 값인가) — `agent` 는 카드 작성자(담당)다.
+pub fn redirect_for(agent: &str) -> (bool, bool) {
+    let r = super::switches::read_traced(&super::switches::STALL_REDIRECT, Some(agent));
+    (r.value == "on", r.trial)
+}
+
+/// 카드 meta 에 「방향 바꿈」 선택지를 더한다(V2, 순수) — 「계속」 바로 뒤, 닫는 선택지 앞이다. 선택지가 없는 meta 는 그대로다.
+pub fn with_redirect(mut meta: Map<String, Value>) -> Map<String, Value> {
+    if let Some(options) = meta
+        .get_mut("ask")
+        .and_then(|a| a.get_mut("options"))
+        .and_then(Value::as_array_mut)
+    {
+        let at = options.len().min(1);
+        options.insert(
+            at,
+            json!({ "id": OPTION_REDIRECT, "label": "방향 바꿈",
+                    "hint": "일은 닫지 않는다 — 담당이 깨어나 무엇을 바꿀지 카드로 묻는다" }),
+        );
+    }
+    meta
+}
+
+/// 카드 본문에 붙는 「방향 바꿈」 안내(V2) — 깬 담당이 읽고 따르는 고정 문장이다.
+pub fn redirect_tail() -> &'static str {
+    "[방향 바꿈]을 고르면 일은 닫지 않고 담당이 깨어나 무엇을 바꿀지 사람에게 카드(message.ask)로 묻는다 — \
+     카드에 글로 답했으면 그 글이 방향이니 다시 묻지 않는다"
+}
+
+/// 멈춤 카드의 답 한 줄(측정, 순수) — 「방향 바꿈」을 골랐을 때만 남긴다. `agent` 는 카드 작성자(담당), `card` 는 카드 글.
+pub const KIND_STALL_ANSWER: &str = "objective.stall_answer";
+pub fn redirect_event(agent: &str, card: &str, trial: bool) -> super::measure::Event {
+    let mut detail = json!({ "by": OPTION_REDIRECT });
+    if trial {
+        detail[super::switch_trial::TRIAL_MARK] = json!(true);
+    }
+    super::measure::Event {
+        kind: KIND_STALL_ANSWER,
+        account_id: Some(agent.to_owned()),
+        channel_id: None,
+        thread_root_id: None,
+        ref_id: Some(card.to_owned()),
+        value: Some(1),
+        detail: Some(detail),
+    }
+}
+
+/// 멈춤의 까닭(V7) — 뿌리 작업: 진전 없는 회차가 간격 표 끝까지 이어졌다.
+pub const REASON_NO_PROGRESS: &str = "no_progress";
+/// 멈춤의 까닭(V7) — 넘겨받은 일: 넘긴 쪽에 알린 뒤에도 진전이 없다.
+pub const REASON_NO_PROGRESS_TOLD: &str = "no_progress_told";
+
+/// 까닭에 싣는 두 사실 — `$1` 작업. 돌려주는 칸: 마지막으로 진전이 있던 때(epoch ms — 진전 있는 다시 부름 `loop.recalled` 의
+/// `idle = 0`, 없으면 작업이 선 때. [`LEAD_STREAK_SQL`] 의 구간 시작과 같은 식), 그 작업을 넘긴 쪽(뿌리 작업이면 null).
+pub const WHY_SQL: &str = "select (extract(epoch from coalesce((select max(r.created_at) from work_event r \
+       where r.work_id = w.id and r.kind = 'loop.recalled' and r.payload->>'idle' = '0'), w.created_at)) * 1000)::int8, \
+       (select d.lead_account_id::text from team_delegation d where d.id = w.delegation_id) \
+     from work w where w.id = $1::uuid";
+
+/// 까닭 한 줄(V7, 순수) — 카드 본문 끝에 붙는다(에이전트도 읽는 고정 문장, 화면은 표지로 앱 언어를 고른다).
+pub fn reason_line(reason: &str) -> &'static str {
+    if reason == REASON_NO_PROGRESS_TOLD {
+        "까닭: 넘긴 쪽에 알린 뒤에도 이 일의 턴이 남긴 것(글·계획판·PR·작업 폴더)이 그대로다"
+    } else {
+        "까닭: 이 일의 턴이 남긴 것(글·계획판·PR·작업 폴더)이 그대로다"
+    }
+}
+
+/// 카드 표지에 까닭을 더한다(V7, 순수) — `reason` 과, 알면 마지막 진전 시각 `since`(ISO)·넘긴 쪽 계정 `leadId`(넘겨받은 일의
+/// 까닭에만 — 그 스레드의 위임 글에 이미 보이는 계정이다). 표지가 없는 meta 는 그대로 돌려준다.
+pub fn with_reason(
+    mut meta: Map<String, Value>,
+    reason: &str,
+    since: Option<&str>,
+    lead: Option<&str>,
+) -> Map<String, Value> {
+    if let Some(mark) = meta.get_mut(META_KEY).and_then(Value::as_object_mut) {
+        mark.insert("reason".into(), Value::from(reason));
+        if let Some(at) = since {
+            mark.insert("since".into(), Value::from(at));
+        }
+        if let Some(lead) = lead.filter(|_| reason == REASON_NO_PROGRESS_TOLD) {
+            mark.insert("leadId".into(), Value::from(lead));
+        }
+    }
+    meta
+}
+
 /// 목적 닫기 — `$1` 카드 글, `$2` 표지의 작업 id, `$3` 답한 사람. 카드 작성자가 담당인 그 스레드의 열린 **뿌리** 작업만 닿는다.
 /// 닫으면 상태 사건 한 줄(`by: stall_card`)을 남기고 닫은 작업 id 한 줄을 돌려준다(이미 닫혔으면 0줄 — 연쇄 셈은 그때 돌지 않는다).
 pub const CLOSE_SQL: &str = "with m as ( \
@@ -134,7 +277,7 @@ pub const CLOSE_SQL: &str = "with m as ( \
             jsonb_build_object('from', from_state, 'to', 'canceled', 'by', 'stall_card', 'cardId', $1::text) from u \
      returning work_id::text";
 
-/// 계속 — `$1` 카드 글, `$2` 표지의 작업 id, `$3` 답한 사람, `$4` 답의 갈래(`continue`·`text`). 카드 작성자가 담당인 그 스레드의
+/// 계속 — `$1` 카드 글, `$2` 표지의 작업 id, `$3` 답한 사람, `$4` 답의 갈래(`continue`·`redirect`·`wrap_up`·`text`). 카드 작성자가 담당인 그 스레드의
 /// 열린 작업의 회차 칸만 처음으로 돌린다(상태·닫힘은 건드리지 않는다).
 pub const RESUME_SQL: &str = "with m as ( \
        select author_id, coalesce(thread_root_id, id) as root from message where id = $1::uuid \
@@ -164,6 +307,52 @@ pub async fn notify_lead(
         work_id,
         agent_id,
         json!({ "cap": cap, "leaseId": lease_id }),
+    )
+    .await
+}
+
+/// 진전 없는 구간마다 한 번 위임자에게 알린다(V2) — [`notify_lead`] 와 같은 줄·같은 사건이고, 사건에 `streak: true`·`idle` 을 싣는다.
+/// 이번 구간에 이미 알렸거나(글 없이 끝난 첫 턴 알림 포함) 알릴 위임자가 없으면 `None`. 알렸으면 앞 구간에도 알린 적이 있는가.
+pub async fn notify_lead_streak(
+    pool: &sqlx::PgPool,
+    work_id: &str,
+    agent_id: &str,
+    lease_id: &str,
+    idle: i32,
+) -> sqlx::Result<Option<bool>> {
+    let mut tx = pool.begin().await?;
+    let row: Option<(String, String, bool)> = sqlx::query_as(LEAD_STREAK_SQL)
+        .bind(work_id)
+        .bind(agent_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some((lead, message, again)) = row else {
+        return Ok(None);
+    };
+    let extra = json!({ "streak": true, "idle": idle, "leaseId": lease_id });
+    send_notice(tx, work_id, lead, message, extra, true).await?;
+    Ok(Some(again))
+}
+
+/// 넘겨받은 일을 글 없이 끝낸 **첫** 턴에 위임자에게 알릴 것인가(순수, 2026-12-10). 위임 작업(뿌리가 아님)이고 이 턴이 아무
+/// 글도 남기지 않았을 때다. 헛돎 멈춤까지 기다리면 회차 간격(2·10·30분…)만큼 위임자가 모른다.
+/// 작업 하나에 한 번은 [`notify_lead`] 와 같은 사건([`EVENT_LEAD_NOTIFIED`])으로 가린다.
+pub fn silent_notice_due(root: bool, posted_any: bool) -> bool {
+    !root && !posted_any
+}
+
+/// [`silent_notice_due`] 가 참일 때 — [`notify_lead`] 와 같은 줄·같은 사건, 사건에 `silent: true`.
+pub async fn notify_lead_silent(
+    pool: &sqlx::PgPool,
+    work_id: &str,
+    agent_id: &str,
+    lease_id: &str,
+) -> sqlx::Result<bool> {
+    notify(
+        pool,
+        work_id,
+        agent_id,
+        json!({ "silent": true, "leaseId": lease_id }),
     )
     .await
 }
@@ -200,7 +389,6 @@ async fn notify(
     agent_id: &str,
     extra: Value,
 ) -> sqlx::Result<bool> {
-    use super::delegation_recall::{NOTICE_SQL, notice_exists_sql};
     let mut tx = pool.begin().await?;
     let row: Option<(String, String)> = sqlx::query_as(LEAD_SQL)
         .bind(work_id)
@@ -210,6 +398,20 @@ async fn notify(
     let Some((lead, message)) = row else {
         return Ok(false);
     };
+    send_notice(tx, work_id, lead, message, extra, false).await
+}
+
+/// 알린 사건 한 줄과(늘) 위임자 알림 줄을(같은 위임 글의 안 읽은 알림이 없을 때만) 넣고 커밋한다. 줄을 넣었으면 `true`.
+/// `fresh` 면 같은 위임 글로 **다시** 알리는 줄이다 — 이미 읽힌 앞 알림에 합치지 않고 새 깨움을 세운다([`super::wake_write::along_fresh`]).
+async fn send_notice(
+    mut tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    work_id: &str,
+    lead: String,
+    message: String,
+    extra: Value,
+    fresh: bool,
+) -> sqlx::Result<bool> {
+    use super::delegation_recall::{NOTICE_SQL, notice_exists_sql};
     let exists: bool = sqlx::query_scalar(notice_exists_sql())
         .bind(&lead)
         .bind(&message)
@@ -231,7 +433,12 @@ async fn notify(
             .bind(&message)
             .execute(&mut *tx)
             .await?;
-        super::wake_write::along_one(&mut tx, &message, &lead).await?;
+        let stamp = super::wake_origin::delegation_notice(&mut tx, &lead, &message).await;
+        if fresh {
+            super::wake_write::along_fresh(&mut tx, &message, &lead, &stamp).await?;
+        } else {
+            super::wake_write::along_one(&mut tx, &message, &lead, &stamp).await?;
+        }
         let out = super::wake_preempt::Preempted {
             woke: vec![lead],
             ..Default::default()
@@ -240,6 +447,42 @@ async fn notify(
     }
     tx.commit().await?;
     Ok(!exists)
+}
+
+/// 카드 `$1` 로 닫은 뿌리 작업 `$2` 의 (담당, 목적 글, 그 카드를 부른 턴의 임대).
+pub const CLOSED_GOAL_SQL: &str = "select m.author_id::text, w.source_message_id::text, \
+       (select e.payload->>'leaseId' from work_event e \
+         where e.work_id = w.id and e.kind = 'loop.stalled' and e.created_at <= m.created_at \
+         order by e.id desc limit 1) \
+     from message m join work w on w.id = $2::uuid and w.assignee_account_id = m.author_id \
+    where m.id = $1::uuid and w.source_message_id is not null";
+
+/// 닫은 목적의 권한용 일에 취소를 적는다([`super::wake_origin::cancel_goal`]). 저장점 안이라 못 읽거나 못 써도 닫기는 그대로 된다.
+async fn note_canceled(conn: &mut PgConnection, card_id: &str, work_id: &str, actor: &str) {
+    use sqlx::Connection;
+    if !super::wake_origin::ready() {
+        return;
+    }
+    let read = async {
+        let mut sp = conn.begin().await?;
+        let row: Option<(String, String, Option<String>)> = sqlx::query_as(CLOSED_GOAL_SQL)
+            .bind(card_id)
+            .bind(work_id)
+            .fetch_optional(&mut *sp)
+            .await?;
+        sp.commit().await?;
+        Ok::<_, sqlx::Error>(row)
+    };
+    match read.await {
+        Ok(Some((agent, source, lease))) => {
+            super::wake_origin::cancel_goal(conn, &agent, &source, lease.as_deref(), actor).await;
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!(
+            "wake origin: closed goal unknown ({})",
+            crate::db_trace::kind(&e)
+        ),
+    }
 }
 
 /// 멈춤 카드에 답이 적힌 뒤(같은 트랜잭션) 부른다. 돌려주는 값은 「담당을 깨울 것인가」 — 닫기면 `false`.
@@ -257,17 +500,19 @@ pub async fn on_answer(
             .bind(actor)
             .fetch_optional(&mut *conn)
             .await?;
-        // F1c-3 그림자 — 이번에 닫았을 때만, 연쇄였다면 무엇이 닫혔을지 센다(읽기만, 스위치 꺼짐이면 읽지도 않는다).
+        // 이번에 닫았을 때만 — 그 목적의 일에 취소를 적고, F1c-3 그림자로 연쇄였다면 무엇이 닫혔을지 센다(읽기만, 스위치 꺼짐이면 읽지도 않는다).
         if let Some(root) = closed {
+            note_canceled(conn, card_id, &root, actor).await;
             super::root_cascade::shadow(conn, super::root_cascade::mode(), &root, actor, card_id)
                 .await;
         }
         return Ok(false);
     }
-    let by = if option == OPTION_CONTINUE {
-        "continue"
-    } else {
-        "text"
+    let by = match option {
+        OPTION_CONTINUE => "continue",
+        OPTION_REDIRECT => "redirect",
+        OPTION_WRAP_UP => "wrap_up",
+        _ => "text",
     };
     sqlx::query(RESUME_SQL)
         .bind(card_id)
@@ -283,6 +528,51 @@ pub async fn on_answer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 첫 무발화 턴 알림은 위임 작업이고 글이 없을 때만 — 뿌리(사람이 맡긴 목적)·글을 남긴 턴은 알리지 않는다.
+    #[test]
+    fn silent_notice_only_for_delegated_work_without_posts() {
+        assert!(silent_notice_due(false, false));
+        assert!(!silent_notice_due(true, false));
+        assert!(!silent_notice_due(false, true));
+        assert!(!silent_notice_due(true, true));
+    }
+
+    /// V2 — 「방향 바꿈」은 「계속」 바로 뒤에 선다(뿌리·넘겨받은 일 둘 다). 닫는 선택지는 마지막 그대로다.
+    #[test]
+    fn redirect_sits_between_continue_and_the_closing_option() {
+        let ids = |m: &Map<String, Value>| -> Vec<String> {
+            m["ask"]["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|o| o["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let root = with_redirect(card_meta("w1", 3, 3));
+        assert_eq!(ids(&root), [OPTION_CONTINUE, OPTION_REDIRECT, OPTION_CLOSE]);
+        let handed = with_redirect(delegated_card_meta("w1", 3, 3));
+        assert_eq!(
+            ids(&handed),
+            [OPTION_CONTINUE, OPTION_REDIRECT, OPTION_WRAP_UP]
+        );
+        assert_eq!(root[META_KEY]["workId"], "w1");
+        // 선택지가 없는 meta 는 건드리지 않는다.
+        assert!(with_redirect(Map::new()).is_empty());
+        assert!(redirect_tail().contains("message.ask") && !redirect_tail().contains('\n'));
+        let e = redirect_event("a", "c", true);
+        assert_eq!(e.kind, KIND_STALL_ANSWER);
+        let d = e.detail.unwrap();
+        assert_eq!(d["by"], "redirect");
+        assert_eq!(d[crate::core::switch_trial::TRIAL_MARK], true);
+        assert!(
+            redirect_event("a", "c", false)
+                .detail
+                .unwrap()
+                .get(crate::core::switch_trial::TRIAL_MARK)
+                .is_none()
+        );
+    }
 
     #[test]
     fn card_is_a_plain_human_ask_with_the_mark() {
@@ -331,6 +621,39 @@ mod tests {
     }
 
     #[test]
+    fn reason_rides_on_the_mark_and_leaves_the_ask_alone() {
+        let plain = card_meta("w1", 4, 3);
+        let m = with_reason(
+            plain.clone(),
+            REASON_NO_PROGRESS,
+            Some("2026-01-01T00:00:00.000Z"),
+            Some("lead-1"),
+        );
+        // 뿌리 일의 까닭에는 넘긴 쪽이 없다.
+        assert!(m[META_KEY].get("leadId").is_none());
+        assert_eq!(m[META_KEY]["reason"], "no_progress");
+        assert_eq!(m[META_KEY]["since"], "2026-01-01T00:00:00.000Z");
+        assert_eq!(m[META_KEY]["workId"], "w1");
+        assert_eq!(m["ask"], plain["ask"]);
+        let m = with_reason(
+            delegated_card_meta("w1", 4, 3),
+            REASON_NO_PROGRESS_TOLD,
+            None,
+            Some("lead-1"),
+        );
+        assert_eq!(m[META_KEY]["leadId"], "lead-1");
+        assert_eq!(m[META_KEY]["reason"], "no_progress_told");
+        assert!(m[META_KEY].get("since").is_none());
+        // 표지가 없는 meta 는 건드리지 않는다.
+        assert!(with_reason(Map::new(), REASON_NO_PROGRESS, None, None).is_empty());
+        assert_ne!(
+            reason_line(REASON_NO_PROGRESS),
+            reason_line(REASON_NO_PROGRESS_TOLD)
+        );
+        assert!(WHY_SQL.contains("w.id = $1::uuid"));
+    }
+
+    #[test]
     fn cap_card_is_the_same_ask_with_a_cap_mark() {
         let plain = card_meta("w1", 20, 1);
         let cap = cap_card_meta("w1", 20, 1);
@@ -340,8 +663,13 @@ mod tests {
         assert_eq!(cap[META_KEY]["round"], 20);
         assert_eq!(cap[META_KEY]["cap"], true);
         assert!(plain[META_KEY].get("cap").is_none());
-        let body = cap_card_body("harkroom://message/x 「배포 확인」", 20);
-        assert!(body.contains("20번") && body.contains("harkroom://message/x"));
+        let body = cap_card_body("harkroom://message/x 「배포 확인」");
+        assert!(body.contains("여러 번") && body.contains("harkroom://message/x"));
+        assert!(
+            !body
+                .chars()
+                .any(|c| c.is_ascii_digit() && !"harkroom://message/x".contains(c))
+        );
         assert!(!body.contains("진전 없는") && !body.contains('@') && !body.contains('\n'));
     }
 

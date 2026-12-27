@@ -20,6 +20,8 @@ fn ctx(tag: &str, seq: i64, at: i64) -> LoopCtx {
         turn_started_at_ms: at,
         turn_start_seq: seq,
         claude_config_dir: None,
+        opencode_home: None,
+        pi_home: None,
         ended: Arc::new(AtomicBool::new(false)),
     }
 }
@@ -144,6 +146,8 @@ fn readers_use_the_attempts_account_folder() {
     let at = |dir: &std::path::Path| LoopCtx {
         session_id: Some("sess-x".into()),
         claude_config_dir: Some(dir.to_path_buf()),
+        opencode_home: None,
+        pi_home: None,
         ..ctx("a", 1, 0)
     };
     let _p1 = make(&Watch::default(), &notice("a1"), &at(&d1));
@@ -304,12 +308,28 @@ fn opencode_query_env_is_the_allow_list_plus_isolated_xdg() {
     }
     assert!(!env.values().any(|v| v.ends_with("-x")), "열쇠 값이 샜다");
     // 격리 홈 자리가 사람 XDG 를 덮는다.
-    assert_eq!(env["XDG_CONFIG_HOME"], "/oc/config");
-    assert_eq!(env["XDG_DATA_HOME"], "/oc/data");
-    assert_eq!(env["XDG_STATE_HOME"], "/oc/state");
+    assert_eq!(
+        env["XDG_CONFIG_HOME"],
+        Path::new("/oc").join("config").to_string_lossy()
+    );
+    assert_eq!(
+        env["XDG_DATA_HOME"],
+        Path::new("/oc").join("data").to_string_lossy()
+    );
+    assert_eq!(
+        env["XDG_STATE_HOME"],
+        Path::new("/oc").join("state").to_string_lossy()
+    );
     // 프로젝트 설정 끄기 스위치와 하네스 PATH(설치 관례 자리 덧붙임).
     assert_eq!(env["OPENCODE_DISABLE_PROJECT_CONFIG"], "1");
-    assert_eq!(env["PATH"], "/usr/bin:/bin:/h/.opencode/bin");
+    assert_eq!(
+        env["PATH"],
+        format!(
+            "/usr/bin:/bin{}{}",
+            crate::turn_env::PATH_LIST_SEP,
+            Path::new("/h").join(".opencode/bin").to_string_lossy()
+        )
+    );
     assert_eq!(env["LANG"], "C.UTF-8");
 }
 
@@ -327,6 +347,7 @@ fn opencode_query_only_for_xdg_harnesses_with_a_home() {
     assert_eq!(k.env["KILO_DISABLE_PROJECT_CONFIG"], "1");
 }
 
+#[cfg(unix)]
 /// 가짜 `opencode` — 작업 폴더에서 불렸을 때만 목록을 내고, 받은 env 이름을 파일에 적는다.
 fn fake_opencode(tmp: &Path, ws: &Path, started: i64) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -364,9 +385,14 @@ fn attempt_records(harness: AgentHarness, q: Option<OpencodeQuery>, since: i64) 
         since_ms: since,
         now: || 0,
         opencode: q.map(Arc::new),
+        codex_sessions_dir: None,
+        cwd: None,
+        codex_rollout: None,
+        pi_home: None,
     }
 }
 
+#[cfg(unix)]
 /// #2159 실물에서 Rust 러너 opencode lane 턴이 멈춘 자리 — 조회가 이어져 있으면 「끝났다」를 알아 재촉(`nudge_or_expire`)으로 간다.
 #[test]
 fn silent_opencode_turn_is_seen_ended_through_the_query() {
@@ -644,4 +670,59 @@ fn codex_said_finds_first_turn_rollout_by_workspace() {
         None
     );
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// s1(앱 업데이트 고아 턴): 물러나기 전부터 관문에서 사람을 기다리던 턴은 물러나기(`begin_drain`)가 서면 감시 루프의
+/// 거둠 확인이 열린다 — 관문이 아닌 턴은 열리지 않는다(끝까지 돈다).
+#[test]
+fn drain_opens_the_reclaim_check_only_for_a_turn_awaiting_a_human() {
+    use crate::turn_attempt_account::MentionSlots;
+    use crate::turn_attempt_live::LiveTurn;
+    let slots = MentionSlots::default();
+    let opened = slots.open("m1");
+    let slot = opened.slot();
+    let link = NoLink;
+    let client = HarkroomMcpClient::new(&link, "t");
+    let make = probe_make(config(&client, slot.clone()));
+    let watch = Watch::default();
+    let mut p = make(&watch, &notice("a"), &ctx("a", 1, 1));
+    let live = Arc::new(LiveTurn::default());
+    slot.bind(Some(live.clone()));
+    let f = p.fence.as_mut().unwrap();
+    slots.begin_drain();
+    assert!(!(f.lost)(), "관문이 아닌 턴은 물러나기에도 끝까지 돈다");
+    crate::turn_watch::lock_watch(&watch).end.awaiting_human = true;
+    assert!((f.lost)(), "사람을 기다리는 턴은 접는다");
+    assert!(slot.stopping());
+    assert!(!live.fenced_out());
+}
+
+/// 사람의 [중단] 도 감시 루프의 거둠 확인을 연다 — 임대 잃음·물러남과 같은 SIGTERM 길이다. `operator` 표지만으로는 열지 않는다.
+#[test]
+fn human_cancel_opens_the_reclaim_check() {
+    use crate::turn_attempt_account::MentionSlots;
+    use crate::turn_attempt_live::LiveTurn;
+    let slots = MentionSlots::default();
+    let opened = slots.open("m1");
+    let slot = opened.slot();
+    let link = NoLink;
+    let client = HarkroomMcpClient::new(&link, "t");
+    let make = probe_make(config(&client, slot.clone()));
+    let mut p = make(&Watch::default(), &notice("a"), &ctx("a", 1, 1));
+    let live = Arc::new(LiveTurn::default());
+    slot.bind(Some(live.clone()));
+    let f = p.fence.as_mut().unwrap();
+    assert!(!(f.lost)());
+    slot.cancel("operator");
+    assert!(!(f.lost)(), "operator 표지는 거둠을 열지 않는다");
+    let other = slots.open("m2");
+    let s2 = other.slot();
+    let make2 = probe_make(config(&client, s2.clone()));
+    let mut p2 = make2(&Watch::default(), &notice("b"), &ctx("b", 1, 1));
+    s2.bind(Some(Arc::new(LiveTurn::default())));
+    let f2 = p2.fence.as_mut().unwrap();
+    assert!(!(f2.lost)());
+    crate::turn_attempt_account::cancel_hook(&s2)("lead");
+    assert!((f2.lost)(), "사람의 [중단] 이 거둠을 연다");
+    assert!(!live.fenced_out());
 }

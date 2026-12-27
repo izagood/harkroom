@@ -118,7 +118,10 @@ fn pi_session_dir_pinned_and_lane_no_context_files() {
     o.session_id = Some("sid");
     o.pi_home = Some(Path::new("/pi"));
     let a = build(&o).unwrap().args;
-    assert_eq!(a[pos(&a, "--session-dir") + 1], "/pi/sessions");
+    assert_eq!(
+        a[pos(&a, "--session-dir") + 1],
+        Path::new("/pi").join("sessions").to_string_lossy()
+    );
     assert!(!a.iter().any(|x| x == "--no-context-files"));
     o.provider_env = Some(&lane);
     assert!(
@@ -147,7 +150,10 @@ fn omp_pins_dirs_and_refuses_cwd_inside_workspace() {
     o.workspace_dir = Some(Path::new("/ws"));
     let p = build(&o).unwrap();
     let a = &p.args;
-    assert_eq!(a[pos(a, "--config") + 1], "/omp/overlay.yml");
+    assert_eq!(
+        a[pos(a, "--config") + 1],
+        Path::new("/omp").join("overlay.yml").to_string_lossy()
+    );
     assert_eq!(a[pos(a, "--add-dir") + 1], "/ws");
     assert_eq!(p.cwd.as_deref(), Some(Path::new("/omp/cwd/t")));
     for cwd in ["/ws", "/ws/sub"] {
@@ -197,6 +203,43 @@ fn codex_exec_first_turn_and_home_required() {
     let lane = BTreeMap::new();
     o.provider_env = Some(&lane);
     assert_eq!(build(&o), Err(TurnCommandError::CodexLaneNoBaseUrl));
+}
+
+/// 에이전트별 codex 샌드박스 열 칸 — 기본은 argv 에 칸 키가 없고, 켠 에이전트는 `sandbox_mode` 뒤에 붙고, 읽기 전용 턴은 무시한다.
+#[test]
+fn codex_mention_carries_agent_sandbox_after_sandbox_mode() {
+    let mut o = TurnCommandOptions::new(Codex, TurnMode::Mention, Auto, "/op");
+    o.codex_home = Some(Path::new("/cx"));
+    let p = build(&o).unwrap();
+    assert!(
+        !p.args
+            .iter()
+            .any(|x| x.starts_with("sandbox_workspace_write."))
+    );
+    o.codex_sandbox = CodexSandbox {
+        network_access: true,
+        writable_roots: vec!["/srv/repo".into()],
+    };
+    let p = build(&o).unwrap();
+    let mode = pos(&p.args, "sandbox_mode=\"workspace-write\"");
+    let net = pos(&p.args, "sandbox_workspace_write.network_access=true");
+    let roots = pos(
+        &p.args,
+        "sandbox_workspace_write.writable_roots=[\"/srv/repo\"]",
+    );
+    assert!(mode < net && net < roots, "{:?}", p.args);
+    assert_eq!(p.args[net - 1], "-c");
+    assert_eq!(p.args[roots - 1], "-c");
+    let mut r = TurnCommandOptions::new(Codex, TurnMode::Mention, Readonly, "/op");
+    r.codex_home = Some(Path::new("/cx"));
+    r.codex_sandbox = o.codex_sandbox.clone();
+    let p = build(&r).unwrap();
+    assert!(p.args.iter().any(|x| x == "sandbox_mode=\"read-only\""));
+    assert!(
+        !p.args
+            .iter()
+            .any(|x| x.starts_with("sandbox_workspace_write."))
+    );
 }
 
 #[test]
@@ -340,6 +383,7 @@ fn gemini_is_unsupported_and_errors_carry_no_paths() {
     assert!(!msg.contains("secret"), "{msg}");
 }
 
+#[cfg(unix)]
 #[test]
 fn non_utf8_claude_config_dir_is_refused() {
     use std::os::unix::ffi::OsStrExt;

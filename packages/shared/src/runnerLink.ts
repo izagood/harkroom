@@ -248,8 +248,12 @@ export type ProviderLaneResultNotice = { type: 'providerLane.result'; ok: boolea
  * 브릿지 소켓으로 온 통지는 오퍼레이터가 버린다(`runnerLink.ts` 의 kind 분기) — relay 만 맡길 수 있다.
  */
 export type SecretLeaseNotice = { type: 'secret.lease'; cause: string; leaseId: string; token: string; expiresAt: string };
-/** 그 멘션의 일이 끝났다 — 오퍼레이터는 임대를 끝내고 턴 디렉터리를 지운다. */
-export type SecretLeaseEndedNotice = { type: 'secret.leaseEnded'; cause: string };
+/**
+ * 그 멘션의 일이 끝났다 — 오퍼레이터는 임대를 끝내고 턴 디렉터리를 지운다.
+ * `workdirChanged`(N2) 는 그 턴 동안 작업 폴더(커밋 head·고친 파일 목록)가 달라졌는가다 — 러너가 시작과 끝에 뜬 지문을 견준
+ * 한 칸이고 경로·내용은 싣지 않는다. 모르면 싣지 않는다. 오퍼레이터는 임대 끝내기 본문에 그대로 옮긴다.
+ */
+export type SecretLeaseEndedNotice = { type: 'secret.leaseEnded'; cause: string; workdirChanged?: boolean };
 /**
  * 그 멘션의 턴이 **아직 돈다**(C-1) — 오퍼레이터는 쥔 토큰으로 임대를 늘린다(`POST /agent/turn-leases/:id/renew`, 상한 발급 + 70분).
  * 러너가 턴 동안만 주기적으로 보낸다. 러너가 죽으면 끊기고 임대는 발급 수명(35분)대로 끝난다. 이 말을 모르는 옛 오퍼레이터는
@@ -315,7 +319,7 @@ export function isRunnerLinkNotice(value: unknown): value is RunnerLinkNotice {
   }
   const str = (v: unknown, max = 200) => typeof v === 'string' && v.length > 0 && v.length <= max;
   if (m.type === 'secret.lease') return str(m.cause) && str(m.leaseId) && str(m.token) && str(m.expiresAt);
-  if (m.type === 'secret.leaseEnded') return str(m.cause);
+  if (m.type === 'secret.leaseEnded') return str(m.cause) && (m.workdirChanged === undefined || typeof m.workdirChanged === 'boolean');
   if (m.type === 'secret.leaseHeartbeat') return str(m.cause);
   if (m.type === 'providerLane.mode') return typeof m.on === 'boolean';
   if (m.type === 'providerLane.turn') return typeof m.ok === 'boolean';

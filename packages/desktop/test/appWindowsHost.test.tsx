@@ -32,6 +32,12 @@ function fakeWin() {
   return win;
 }
 
+/** 메인 패널의 ⋯ 메뉴에서 새 창으로 떼어 낸다. */
+const popOut = () => {
+  fireEvent.click(screen.getAllByTestId('thread-menu')[0]!);
+  fireEvent.click(screen.getByRole('menuitem', { name: '스레드를 새 창으로 열기' }));
+};
+
 const fakeController = () => {
   const c = {
     reply: vi.fn(async () => undefined),
@@ -75,16 +81,18 @@ beforeEach(() => {
 afterEach(() => { cleanup(); usePrefsStore.getState().setLocale('system'); });
 
 describe('스레드 창', () => {
-  it('새 창 문서에 스레드를 그리고 제목줄은 「#채널 · 루트 첫 줄」이다', async () => {
+  it('새 창 문서에 스레드를 그리고 제목줄은 「규칙 제목 — #채널」이다', async () => {
     const c = fakeController();
     render(<AppWindowsHost />);
     act(() => { openAppWindow({ kind: 'thread', channelId: 'c1', rootId: 'm1' }); });
     const popup = wins[0]!.document;
     await waitFor(() => expect(within(popup.body).getByText('a reply')).toBeTruthy());
     expect(c.loadThreadForWindow).toHaveBeenCalledWith('c1', 'm1');
-    expect(popup.title).toBe('#room · root line');
+    expect(popup.title).toBe('root line — #room');
     // 스레드 창 안에는 ⧉ 가 없다 — 이미 창이다.
-    expect(within(popup.body).queryByTestId('thread-pop-out')).toBeNull();
+    act(() => { within(popup.body).getByTestId('thread-menu').click(); });
+    expect(popup.body.querySelector('[role="menu"]')).toBeTruthy();
+    expect(popup.body.querySelector('[role="menu"]')!.textContent).not.toContain('스레드를 새 창으로 열기');
   });
 
   it('스레드 창의 패널은 창 높이에 묶인다 — 세로 칸에서 내용 높이로 자라면 목록이 스크롤되지 않는다', async () => {
@@ -117,7 +125,7 @@ describe('스레드 창', () => {
     const c = fakeController();
     render(<><ThreadPanel /><AppWindowsHost /></>);
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '쓰다 만 답글' } });
-    fireEvent.click(screen.getByTestId('thread-pop-out'));
+    popOut();
     expect(c.closeThread).toHaveBeenCalled();
     const popup = wins[0]!.document;
     // createHTMLDocument 는 defaultView 가 없어 role 조회가 안 된다 — 요소를 직접 찾는다.
@@ -129,7 +137,7 @@ describe('스레드 창', () => {
     fakeController();
     render(<><ThreadPanel /><AppWindowsHost /></>);
     act(() => { openAppWindow({ kind: 'thread', channelId: 'c1', rootId: 'm1' }); });
-    fireEvent.click(screen.getAllByTestId('thread-pop-out')[0]!);
+    popOut();
     expect(wins).toHaveLength(1);
     expect(wins[0]!.focus).toHaveBeenCalled();
   });
@@ -147,7 +155,7 @@ describe('스레드 창', () => {
     fakeController();
     for (let i = 0; i < MAX_APP_WINDOWS; i++) openAppWindow({ kind: 'thread', channelId: 'c1', rootId: `r${i}` });
     render(<ThreadPanel />);
-    fireEvent.click(screen.getByTestId('thread-pop-out'));
+    popOut();
     expect(wins).toHaveLength(MAX_APP_WINDOWS);
     expect(useAppStore.getState().notices.at(-1)?.text ?? null).toContain('8개');
     expect(useAppStore.getState().threadRootId).toBe('m1');
@@ -199,31 +207,34 @@ describe('계획판 창', () => {
     return c;
   };
 
-  it('본문이 창을 채우고 제목은 「계획 · #채널 · 목표 첫 줄」, 손잡이·넓게·✕는 없다', async () => {
+  it('본문이 창을 채우고 제목은 「계획 · #채널 · 목표 첫 줄」, ⧉·✕는 없다', async () => {
     usePrefsStore.getState().setLocale('en');
     withPlan();
     await openPlan();
     const popup = wins[0]!.document;
     await waitFor(() => expect(popup.querySelector('[data-testid="plan-window"]')).toBeTruthy());
     expect(popup.title).toBe('Plan · #room · 0.5 묶음');
-    for (const id of ['plan-resize-corner', 'plan-size-toggle', 'plan-panel-close', 'plan-pop-out']) {
+    for (const id of ['thread-side-close', 'plan-pop-out']) {
       expect(popup.querySelector(`[data-testid="${id}"]`)).toBeNull();
     }
     expect(popup.querySelector('[data-testid="window-pin"]')).toBeTruthy();
     expect(popup.querySelector('[data-testid="window-back-to-main"]')!.textContent).toContain('⇲');
   });
 
-  it('글로 가면 메인 창을 앞으로 가져와 열고, 창은 닫지 않는다', async () => {
+  it('글로 가면 메인은 옮기지 않고 그 글의 스레드 창을 열며, 계획 창은 닫지 않는다(2026-12-09 소유자 신고)', async () => {
     withPlan();
     const c = await openPlan();
-    const focus = vi.spyOn(window, 'focus').mockImplementation(() => undefined);
+    const m2 = useAppStore.getState().messages.c1!.find((m) => m.id === 'm2')!;
+    const extra = { resolveMessage: vi.fn(async () => m2), jumpInWindow: vi.fn(async () => undefined) };
+    Object.assign(c, extra);
     const popup = wins[0]!.document;
     await waitFor(() => expect(popup.querySelector('[data-testid="plan-row"]')).toBeTruthy());
     act(() => { (popup.querySelector('[data-testid="plan-row"]') as HTMLElement).click(); });
-    await waitFor(() => expect(c.openMessage).toHaveBeenCalledWith('m2'));
-    expect(focus).toHaveBeenCalled();
+    await waitFor(() => expect(extra.jumpInWindow).toHaveBeenCalledWith('thread-m1', expect.objectContaining({ id: 'm2' }), 'thread'));
+    expect(useAppWindows.getState().entries.map((e) => e.key)).toContain('thread-m1');
+    expect(c.openMessage).not.toHaveBeenCalled();
+    expect(c.openThread).not.toHaveBeenCalled();
     expect(wins[0]!.closed).toBe(false);
-    focus.mockRestore();
   });
 
   it('그 스레드가 새 창에 열려 있으면 그 창을 앞으로 가져오고 메인은 옮기지 않는다', async () => {
@@ -233,7 +244,7 @@ describe('계획판 창', () => {
     const popup = wins[0]!.document;
     await waitFor(() => expect(popup.querySelector('[data-testid="plan-row"]')).toBeTruthy());
     act(() => { (popup.querySelector('[data-testid="plan-row"]') as HTMLElement).click(); });
-    await waitFor(() => expect(c.highlightInThreadWindow).toHaveBeenCalledWith('c1', 'm1', 'm2'));
+    await waitFor(() => expect(c.highlightInThreadWindow).toHaveBeenCalledWith('thread-m1', 'c1', 'm1', 'm2'));
     expect(wins[1]!.focus).toHaveBeenCalled();
     expect(c.openMessage).not.toHaveBeenCalled();
   });

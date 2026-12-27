@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -25,6 +26,12 @@ final calls = <String>[];
 /// `GET /agents/:id/decide-check` 가 돌려줄 값(채널 c1). null 이면 404 — 받기 전·옛 서버처럼 소유자만 꼴.
 Map<String, Object?>? decideCheck;
 
+/// `GET /messages/root1`(거울의 원본)이 돌려줄 meta. null 이면 404 — 원본을 볼 수 없는 사람.
+Map<String, Object?>? rootMeta;
+
+/// 「어느 일」 답. 던지면 502.
+Future<Map<String, Object?>> Function()? cardWork;
+
 MockClient _client() => MockClient((req) async {
       final path = req.url.path;
       if (req.method != 'GET') calls.add('${req.method} $path ${req.body}');
@@ -38,9 +45,23 @@ MockClient _client() => MockClient((req) async {
           ],
         });
       }
+      if (path == '/messages/root-owner') {
+        return _json({
+          'id': 'root-owner', 'seq': 1, 'channelId': 'c2', 'threadRootId': null, 'authorId': 'ag1', 'body': '', 'kind': 'user', 'createdAt': '2026-10-21T05:41:00Z',
+          'meta': permMeta(pr: {'kind': 'secret', 'agentId': 'owner-9', 'line': null, 'mandate': null, 'once': null, 'target': ''}),
+        });
+      }
       if (path == '/reads') return _json({'reads': <Object?>[]});
       if (path == '/agents/ag1/decide-check' && decideCheck != null && req.url.queryParameters['channelId'] == 'c1') {
         return _json(decideCheck!);
+      }
+      if (path == '/messages/root1' && rootMeta != null) return _json(_row(rootMeta!, 'root1'));
+      if (path == '/agents/ag1/permission-requests/r1/work' && cardWork != null) {
+        try {
+          return _json(await cardWork!());
+        } on StateError {
+          return _json({'error': {'code': 'bad_gateway', 'message': ''}}, 502);
+        }
       }
       if (path.startsWith('/inbox')) return _json({'entries': <Object?>[]});
       return _json({'error': {'code': 'not_found', 'message': path}}, 404);
@@ -106,7 +127,7 @@ Map<String, Object?> permMeta({
       'permissionMirror': ?mirror,
     };
 
-MessageRow msg(Map<String, Object?> meta, {String id = 'm1'}) => MessageRow.fromJson({
+Map<String, Object?> _row(Map<String, Object?> meta, String id) => {
       'id': id,
       'seq': 1,
       'channelId': 'c1',
@@ -116,7 +137,9 @@ MessageRow msg(Map<String, Object?> meta, {String id = 'm1'}) => MessageRow.from
       'kind': 'user',
       'meta': meta,
       'createdAt': '2026-10-21T05:41:00Z',
-    });
+    };
+
+MessageRow msg(Map<String, Object?> meta, {String id = 'm1'}) => MessageRow.fromJson(_row(meta, id));
 
 Widget wrap(AppState app, Widget child, {Brightness b = Brightness.light, String lang = 'ko'}) => MaterialApp(
       theme: harkroomTheme(b),
@@ -133,6 +156,7 @@ void main() {
   late AppState app;
   setUp(() async {
     calls.clear();
+    rootMeta = null;
     app = await _open();
   });
   tearDown(() => app.dispose());
@@ -149,6 +173,133 @@ void main() {
     final n = PermissionCardInfo.read(permMeta(mirror: {'rootId': 'root1', 'neutral': true}))!;
     expect(n.neutral, isTrue);
     expect(PermissionCardInfo.read(const {'kind': 'ask'}), isNull);
+  });
+
+  Map<String, Object?> commandMeta({required String? asker, bool week = true, String? noWeek, bool runs = true, Map<String, Object?> pr = const {}, Map<String, Object?> ask = const {}}) => permMeta(
+        ask: ask,
+        options: [
+          for (final o in ['approve_once', 'approve_turn', if (week) 'approve_exact_7d', 'deny']) {'id': o, 'label': o},
+        ],
+        pr: {
+          'kind': 'command', 'target': 'npm run build', 'mandate': null, 'once': null, 'askerAccountId': asker,
+          'approval': {'week': week, 'noWeek': noWeek, 'runsFileCode': runs, 'byPrincipal': true},
+          'line': {'cap': 'command', 'scope': 'npm run build', 'limits': {'approve_once': {'uses': 1}}},
+          ...pr,
+        },
+      );
+
+  testWidgets('명령 카드: 좁은 것부터 세 단추, 시킨 사람, 7일 경고 원문', (tester) async {
+    await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'owner-9'))));
+    double dy(String o) => tester.getTopLeft(find.byKey(Key('ask-option-m1-$o'))).dy;
+    expect(dy('approve_once') < dy('approve_turn') && dy('approve_turn') < dy('approve_exact_7d') && dy('approve_exact_7d') < dy('deny'), isTrue);
+    expect(tester.widget(find.byKey(const Key('ask-option-m1-approve_once'))), isA<FilledButton>());
+    expect(find.text('다른 사람'), findsOneWidget);
+    expect(find.textContaining('허락 요청'), findsOneWidget);
+    expect(find.text('이번 실행만 허락'), findsOneWidget);
+    expect(find.textContaining('머지·push·배포도 포함돼.', findRichText: true), findsOneWidget);
+    expect(find.textContaining('시킨 일에만 통한다', findRichText: true), findsOneWidget);
+  });
+
+  testWidgets('명령 카드: 7일 단추가 없으면 까닭, 시킨 사람을 모르면 모름', (tester) async {
+    await tester.pumpWidget(wrap(app, card(commandMeta(asker: null, week: false, noWeek: 'unread', runs: false))));
+    expect(find.byKey(const Key('ask-option-m1-approve_exact_7d')), findsNothing);
+    expect(find.text('모름'), findsOneWidget);
+    expect(find.textContaining('7일 허락 없음', findRichText: true), findsOneWidget);
+  });
+
+  testWidgets('명령 카드: 7일로 끝나면 기한을 말한다', (tester) async {
+    final until = DateTime.now().add(const Duration(days: 6));
+    await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', pr: {'status': 'granted', 'grantExpiresAt': until.toUtc().toIso8601String()}, ask: {'answeredWith': 'approve_exact_7d', 'answeredBy': 'me-1'}))));
+    expect(find.textContaining('까지 허락함'), findsOneWidget);
+    expect(find.textContaining('머지·push·배포도 포함돼.', findRichText: true), findsOneWidget);
+  });
+
+  testWidgets('명령 카드: 7일이 아닌 답으로 끝나면 7일 줄이 없고, 못 읽은 명령의 경고는 남는다', (tester) async {
+    for (final (chose, status) in const [('approve_once', 'approved_once'), ('approve_turn', 'granted'), ('deny', 'denied')]) {
+      final ask = {'answeredWith': chose, 'answeredBy': 'me-1'};
+      await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'owner-9', pr: {'status': status}, ask: ask))));
+      expect(find.byKey(const Key('perm-line')), findsOneWidget);
+      expect(find.textContaining('머지·push·배포도 포함돼.', findRichText: true), findsNothing, reason: chose);
+      expect(find.textContaining('시킨 일에만 통한다', findRichText: true), findsNothing, reason: chose);
+      await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'owner-9', week: false, noWeek: 'unread', runs: false, pr: {'status': status}, ask: ask))));
+      expect(find.textContaining('명령을 다 읽지 못했다', findRichText: true), findsOneWidget, reason: chose);
+      expect(find.textContaining('7일 허락 없음', findRichText: true), findsNothing, reason: chose);
+    }
+  });
+
+  testWidgets('명령 카드: 무엇을 칸은 사람 말로, 답한 사람을 몰라도 지난 7일 허락은 끝났다고 말한다', (tester) async {
+    Future<void> head(String until, String text, String cap, String lang) async {
+      await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', pr: {'status': 'granted', 'grantExpiresAt': until}, ask: {'answeredWith': 'approve_exact_7d', 'answeredBy': 'gone-1'})), lang: lang));
+      expect(tester.widget<Text>(find.byKey(const Key('ask-head-m1'))).data, text);
+      expect(find.descendant(of: find.byKey(const Key('perm-cap')), matching: find.text(cap)), findsOneWidget);
+    }
+
+    await head('2020-11-09T12:00:00.000Z', '7일 허락 끝남', '명령 실행', 'ko');
+    await head('2020-11-09T12:00:00.000Z', '7-day allowance ended', 'Run a command', 'en');
+    await head('2999-11-09T12:00:00.000Z', '7일 허락함', '명령 실행', 'ko');
+  });
+
+  testWidgets('명령 카드의 거울: 시킨 사람은 정할 수 있는 사람에게만', (tester) async {
+    Map<String, Object?> m(String owner) => permMeta(
+          options: [for (final o in ['approve_once', 'approve_turn', 'approve_exact_7d', 'deny']) {'id': o, 'label': o}],
+          mirror: {
+            'rootId': 'root1', 'neutral': false, 'kind': 'command', 'ownerAccountId': owner, 'askerAccountId': 'owner-9',
+            'approval': {'week': true, 'noWeek': null, 'runsFileCode': true, 'byPrincipal': true},
+            'line': {'cap': 'command', 'scope': 'npm run build', 'limits': <String, Object?>{}},
+          },
+        );
+    await tester.pumpWidget(wrap(app, card(m('me-1'))));
+    expect(find.byKey(const Key('perm-asker')), findsOneWidget);
+    expect(find.textContaining('머지·push·배포도 포함돼.', findRichText: true), findsOneWidget);
+    await tester.pumpWidget(wrap(app, card(m('someone'))));
+    await tester.pump();
+    expect(find.byKey(const Key('perm-asker')), findsNothing);
+  });
+
+  testWidgets('명령 카드의 거울: 7일로 끝나면 원본의 기한을 쓰고, 원본을 못 읽으면 끝났다고 말하지 않는다', (tester) async {
+    const opts = ['approve_once', 'approve_turn', 'approve_exact_7d', 'deny'];
+    const week = {'answeredWith': 'approve_exact_7d', 'answeredBy': 'me-1'};
+    Map<String, Object?> mirror(bool neutral) => permMeta(
+          ask: week,
+          options: [for (final o in opts) {'id': o, 'label': o}],
+          mirror: neutral
+              ? {'rootId': 'root1', 'neutral': true}
+              : {
+                  'rootId': 'root1', 'neutral': false, 'kind': 'command', 'ownerAccountId': 'me-1', 'askerAccountId': 'owner-9',
+                  'approval': {'week': true, 'noWeek': null, 'runsFileCode': true, 'byPrincipal': true},
+                  'line': {'cap': 'command', 'scope': 'npm run build', 'limits': <String, Object?>{}},
+                },
+        );
+    Future<String?> head(Map<String, Object?> meta, String id, {String lang = 'ko'}) async {
+      await tester.pumpWidget(wrap(app, card(meta, id: id), lang: lang));
+      await tester.pumpAndSettle();
+      return tester.widget<Text>(find.byKey(Key('ask-head-$id'))).data;
+    }
+
+    // 원본을 못 읽음(404).
+    expect(await head(mirror(false), 'x1'), '7일 허락함 · alice');
+    expect(await head(mirror(false), 'x1', lang: 'en'), 'alice allowed this for 7 days');
+    // 원본을 읽음 — 진짜 거울과, 원본 내용을 펼친 중립 거울.
+    rootMeta = commandMeta(asker: 'owner-9', pr: {'status': 'granted', 'grantExpiresAt': '2999-11-09T12:00:00.000Z'}, ask: week);
+    await tester.pumpWidget(const SizedBox());
+    expect(await head(mirror(false), 'x2'), '11/09까지 허락함 · alice');
+    await tester.pumpWidget(const SizedBox());
+    expect(await head(mirror(true), 'x3'), '11/09까지 허락함 · alice');
+    // 기한이 정말 지났을 때만 「끝남」.
+    rootMeta = commandMeta(asker: 'owner-9', pr: {'status': 'granted', 'grantExpiresAt': '2020-11-09T12:00:00.000Z'}, ask: week);
+    await tester.pumpWidget(const SizedBox());
+    expect(await head(mirror(false), 'x4'), '7일 허락 끝남 · alice');
+  });
+
+  testWidgets('명령 카드: [이번 실행만 허락]의 결과는 단추와 같은 말', (tester) async {
+    Future<void> head(Map<String, Object?> ask, String text, String lang) async {
+      await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', pr: {'status': 'granted'}, ask: ask)), lang: lang));
+      expect(tester.widget<Text>(find.byKey(const Key('ask-head-m1'))).data, text);
+    }
+
+    await head({'answeredWith': 'approve_turn', 'answeredBy': 'me-1'}, '이번 실행만 허락함 · alice', 'ko');
+    await head({'answeredWith': 'approve_turn', 'answeredBy': 'me-1'}, 'alice allowed it for this run only', 'en');
+    await head({'answeredWith': 'approve_turn'}, '이번 실행만 허락함', 'ko');
   });
 
   test('거울: 위임장이 없어도 서버가 채운 ownerAccountId 로 정할 사람을 안다', () {
@@ -332,6 +483,36 @@ void main() {
     expect(find.byKey(const Key('ask-option-m1-approve_mandate')), findsNothing);
   });
 
+  testWidgets('소유자 확인 카드의 중립 거울: 원본을 볼 수 있으면 안내와 「원래 카드 열기」, 단추는 없다', (tester) async {
+    await tester.pumpWidget(wrap(app, card(permMeta(mirror: {'rootId': 'root-owner', 'neutral': true}))));
+    await tester.pumpAndSettle();
+    expect(find.text('권한 요청 · bob'), findsOneWidget);
+    expect(find.text('원래 카드가 있는 채널에서 내용을 확인하고 정해 주세요.'), findsOneWidget);
+    expect(find.text('원래 카드 열기'), findsOneWidget);
+    expect(find.byKey(const Key('ask-option-m1-deny')), findsNothing);
+  });
+
+  testWidgets('끝난 중립 거울은 상태를 적고, 정하라는 안내는 없다', (tester) async {
+    const closed = '2026-10-21T05:41:00Z';
+    for (final (n, root, ask, want) in [
+      (1, 'root-owner', {'answeredWith': 'deny', 'answeredBy': 'me-1'}, '정해졌다'),
+      (2, 'root-owner', {'closedAt': closed, 'closedReason': 'expired'}, '만료됨 · 에이전트가 다시 청해야 한다'),
+      (3, 'root-owner', {'closedAt': closed, 'closedReason': 'superseded'}, '새 카드로 바뀜'),
+      (4, 'root-owner', {'closedAt': closed, 'closedReason': 'replied'}, '글로 답했다'),
+      (5, 'root1', {'answeredWith': 'deny', 'answeredBy': 'me-1'}, '정해졌다'),
+    ]) {
+      await tester.pumpWidget(wrap(app, card(permMeta(ask: ask, mirror: {'rootId': root, 'neutral': true}), id: 'e$n')));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(find.byKey(Key('perm-neutral-ended-e$n'))).data, want);
+      expect(find.byKey(Key('perm-neutral-decide-e$n')), findsNothing);
+      expect(find.byKey(Key('perm-open-original-e$n')), root == 'root-owner' ? findsOneWidget : findsNothing);
+    }
+    await tester.pumpWidget(wrap(app, card(permMeta(mirror: {'rootId': 'root-owner', 'neutral': true}), id: 'e9')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('perm-neutral-ended-e9')), findsNothing);
+    expect(find.byKey(const Key('perm-neutral-decide-e9')), findsOneWidget);
+  });
+
   testWidgets('영어', (tester) async {
     await tester.pumpWidget(wrap(app, card(permMeta()), lang: 'en'));
     expect(find.text('For this mandate'), findsOneWidget);
@@ -457,6 +638,135 @@ void main() {
       await tester.pump();
       expect(find.byKey(const Key('ask-option-m1-approve_mandate')), findsNothing);
       expect(find.byKey(const Key('perm-readonly-m1')), findsOneWidget);
+    });
+  });
+
+  group('일에 더하는 머지 카드', () {
+    tearDown(() {
+      cardWork = null;
+      decideCheck = null;
+    });
+    const add = Key('ask-option-m1-approve_work');
+    const once = Key('ask-option-m1-approve_once');
+    const deny = Key('ask-option-m1-deny');
+    const line = {
+      'cap': 'merge',
+      'scope': 'repo:acme/rebelro',
+      'limits': {
+        'approve_work': {'untilMs': 604800000},
+        'approve_once': {'uses': 1, 'pr': 404, 'head': '7b7dd25aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'},
+      },
+    };
+    const options = [
+      {'id': 'approve_work', 'label': 'x'},
+      {'id': 'deny', 'label': '거절'},
+    ];
+    Map<String, Object?> meta({Map<String, Object?> pr = const {}, Map<String, Object?> ask = const {}}) =>
+        permMeta(options: options, ask: ask, pr: {'mandate': null, 'work': <String, Object?>{}, 'line': line, ...pr});
+    Map<String, Object?> work([Map<String, Object?> o = const {}]) =>
+        {'visible': true, 'canAdd': true, 'why': null, 'name': '배포 정리', 'messageId': 'root-1', 'open': true, ...o};
+    const hidden = {'visible': false, 'canAdd': false, 'why': null, 'name': null, 'messageId': null, 'open': null};
+    bool enabled(WidgetTester tester, Key k) => tester.widget<ButtonStyleButton>(find.byKey(k)).onPressed != null;
+
+    testWidgets('답을 받기 전에는 허락이 잠기고, 받은 뒤 더하면 approve_work 를 보낸다', (tester) async {
+      final app = (await tester.runAsync(_open))!;
+      final answer = Completer<Map<String, Object?>>();
+      cardWork = () => answer.future;
+      await tester.pumpWidget(wrap(app, card(meta())));
+      expect(find.text('어느 일인지 확인하는 중'), findsOneWidget);
+      expect([enabled(tester, add), enabled(tester, once), enabled(tester, deny)], [false, false, true]);
+      final at = tester.getTopLeft(find.byKey(add)).dx;
+      answer.complete(work());
+      await tester.pumpAndSettle();
+      expect(find.text('배포 정리'), findsOneWidget);
+      expect(tester.getTopLeft(find.byKey(add)).dx, at);
+      expect(find.text('최대 7일. 그 스레드의 위임장이 끝나면 같이 끝난다'), findsOneWidget);
+      expect(find.textContaining('이 일이 시작된 스레드에서 내가 시켰거나'), findsOneWidget);
+      calls.clear();
+      await tester.tap(find.byKey(add));
+      await tester.pumpAndSettle();
+      expect(calls.single, contains('approve_work'));
+    });
+
+    testWidgets('못 받으면 더하기만 잠근 채 첫 자리에 두고 다시 묻는다', (tester) async {
+      final app = (await tester.runAsync(_open))!;
+      cardWork = () async => throw StateError('x');
+      await tester.pumpWidget(wrap(app, card(meta())));
+      await tester.pumpAndSettle();
+      expect([enabled(tester, add), enabled(tester, once)], [false, true]);
+      expect(tester.getTopLeft(find.byKey(add)).dy, lessThan(tester.getTopLeft(find.byKey(once)).dy));
+      cardWork = () async => work();
+      await tester.tap(find.byKey(const Key('perm-work-retry')));
+      await tester.pumpAndSettle();
+      expect([enabled(tester, add), enabled(tester, once)], [true, true]);
+    });
+
+    testWidgets('볼 수 없거나 시키지 않은 사람에게는 더하기가 없고 까닭을 적는다', (tester) async {
+      final app = (await tester.runAsync(_open))!;
+      for (final (answer, text) in [
+        (hidden, '볼 수 없는 채널의 일이라 더할 수 없다'),
+        (work({'canAdd': false, 'why': 'not_requester'}), '이 일을 시킨 사람만 더할 수 있다'),
+      ]) {
+        cardWork = () async => answer;
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpWidget(wrap(app, card(meta())));
+        await tester.pumpAndSettle();
+        expect(find.text(text), findsOneWidget);
+        expect(find.byKey(add), findsNothing);
+        expect(find.byKey(once), findsOneWidget);
+        expect(find.byKey(const Key('perm-work-applies')), findsNothing);
+      }
+      // [거절]만 남으면 다음 길을 적고 「네가 정할 수 있다」고 하지 않는다.
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(wrap(app, card(meta(pr: {'once': null}))));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('perm-work-deny-only')), findsOneWidget);
+      expect(find.text('허락 요청'), findsOneWidget);
+    });
+
+    testWidgets('끝난 카드와 뺀 카드', (tester) async {
+      final app = (await tester.runAsync(_open))!;
+      cardWork = () async => work({'canAdd': false, 'why': 'not_pending'});
+      final ask = {'answeredWith': 'approve_work', 'answeredBy': 'me-1'};
+      await tester.pumpWidget(wrap(app, card(meta(ask: ask, pr: {'status': 'granted', 'decidedBy': 'me-1'}))));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('이 일의 스레드에 더함 · '), findsOneWidget);
+      expect(find.byKey(const Key('perm-work-applies')), findsOneWidget);
+      const remove = Key('perm-work-remove-m1');
+      // 서버가 뺄 수 있다고 하지 않은 주인에게는 아무 말도 하지 않는다.
+      expect(find.byKey(remove), findsNothing);
+      for (final (answer, owner, text) in [
+        ({...hidden, 'canRevoke': true}, 'me-1', '허락 빼기는 데스크톱 앱에서 한다'),
+        (work({'canAdd': false, 'why': 'not_pending'}), 'other', '빼는 것은 에이전트 주인만 할 수 있다'),
+      ]) {
+        cardWork = () async => answer;
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpWidget(wrap(app, card(meta(ask: ask, pr: {'status': 'granted', 'decidedBy': 'me-1', 'ownerAccountId': owner}))));
+        await tester.pumpAndSettle();
+        expect(tester.widget<Text>(find.byKey(remove)).data, text);
+      }
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(wrap(app, card(meta(ask: ask, pr: {'status': 'granted', 'lineRevokedAt': '2026-12-26T00:00:00Z'}))));
+      await tester.pumpAndSettle();
+      expect(find.text('이 카드로 더한 허락을 뺐다'), findsOneWidget);
+      expect(find.byKey(remove), findsNothing);
+    });
+
+    testWidgets('켜기 전에 선 머지 카드에는 [이번 한 번]과 까닭만 남는다', (tester) async {
+      final app = (await tester.runAsync(_open))!;
+      final on = {'viewerCanDecide': true, 'asOwner': true, 'decideScope': 'owner', 'ownerAccountId': 'me-1'};
+      app.decideChecks['ag1:c1'] = DecideCheck.fromJson({...on, 'mergeByWork': true});
+      await tester.pumpWidget(wrap(app, card(permMeta(pr: {'channelId': 'c1'}))));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('ask-option-m1-approve_mandate')), findsNothing);
+      expect(find.byKey(once), findsOneWidget);
+      expect(find.byKey(const Key('perm-merge-note-m1')), findsOneWidget);
+      app.decideChecks['ag1:c1'] = DecideCheck.fromJson(on);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(wrap(app, card(permMeta(pr: {'channelId': 'c1'}))));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('ask-option-m1-approve_mandate')), findsOneWidget);
+      expect(find.byKey(const Key('perm-merge-note-m1')), findsNothing);
     });
   });
 }

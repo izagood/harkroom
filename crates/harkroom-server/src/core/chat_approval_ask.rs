@@ -75,7 +75,8 @@ const OWNS_PERMISSION_IN_THREAD_SQL: &str = "select exists(select 1 from permiss
        join message m on m.id = p.card_message_id and m.deleted_at is null \
        join agent_config c on c.account_id = p.agent_id \
       where m.channel_id = $1::uuid and (m.id = $2::uuid or m.thread_root_id = $2::uuid) and m.seq < $3 \
-        and c.owner_account_id = $4::uuid and p.status = 'pending' and p.expires_at > now())";
+        and c.owner_account_id = $4::uuid and p.status = 'pending' and p.expires_at > now() \
+        and p.kind not in ('secret', 'api'))";
 
 fn js_truthy(v: Option<&Value>) -> bool {
     match v {
@@ -350,7 +351,7 @@ pub async fn answer_from_message(
         Outcome::AlreadyAnswered => Some(Refusal::AskAnswered),
         // 답할 수 없는 카드(남에게 간 것·권한 카드 거울)는 조용히 둔다.
         Outcome::Forbidden | Outcome::NotFound => None,
-        Outcome::UnknownOption => Some(Refusal::Failed),
+        Outcome::UnknownOption | Outcome::HoldRefused => Some(Refusal::Failed),
     };
     if let Some(why) = why {
         let (b, m) = refuse_line(&msg.id, why);

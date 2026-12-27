@@ -1,6 +1,7 @@
 import { usePrefsStore } from '../../state/prefsStore';
 import { useT } from '../../i18n/useT';
-import { SettingsGroup, SettingsPage, Toggle } from './primitives';
+import { SettingsPage } from './primitives';
+import { SettingBox, SwitchRow } from './rows';
 
 /** Tauri v2 가 주입하는 표식. 브라우저 dev 모드에는 알림 플러그인 자체가 없다. */
 const hasNotificationSurface = (): boolean => '__TAURI_INTERNALS__' in window;
@@ -9,44 +10,32 @@ export function NotificationSettings() {
   const t = useT();
   const n = usePrefsStore((s) => s.notifications);
   const set = usePrefsStore((s) => s.setNotifications);
+  const off = !n.enabled;
 
   return (
-    <SettingsPage
-      section="notifications"
-      description={t('settings.desc.notifications')}
-    >
+    <SettingsPage section="notifications" description={t('settings.desc.notifications')} layout="narrow">
       {!hasNotificationSurface() && (
         <p data-testid="no-notification-surface"
-          className="mb-8 rounded-compose border border-warning-border bg-warning-surface px-4 py-3 text-warning">
+          className="mb-6 rounded-card border border-warning-border bg-warning-surface px-3.5 py-3 text-warning">
           {t('notifications.noSurface')}
         </p>
       )}
-
-      <SettingsGroup>
-        <Toggle
-          label={t('notifications.enabled')}
-          description={t('notifications.enabledNote')}
-          checked={n.enabled}
-          onChange={(v) => set({ enabled: v })}
-        />
-      </SettingsGroup>
-
-      <SettingsGroup title={t('notifications.group.about')}>
-        <Toggle label={t('notifications.mention')} description={t('notifications.mentionNote')}
-          checked={n.mention} disabled={!n.enabled} onChange={(v) => set({ mention: v })} />
-        <Toggle label={t('notifications.threadReply')} description={t('notifications.threadReplyNote')}
-          checked={n.threadReply} disabled={!n.enabled} onChange={(v) => set({ threadReply: v })} />
-        <Toggle label={t('notifications.dm')} description={t('notifications.dmNote')}
-          checked={n.dm} disabled={!n.enabled} onChange={(v) => set({ dm: v })} />
-      </SettingsGroup>
-
-      <SettingsGroup title={t('notifications.group.content')}>
-        <Toggle
-          label={t('notifications.preview')}
-          description={t('notifications.previewNote')}
-          checked={n.showPreview} disabled={!n.enabled} onChange={(v) => set({ showPreview: v })}
-        />
-      </SettingsGroup>
+      <SettingBox>
+        <SwitchRow label={t('notifications.enabled')} note={t('notifications.enabledNote')}
+          checked={n.enabled} onChange={(v) => set({ enabled: v })} />
+      </SettingBox>
+      <SettingBox title={t('notifications.group.about')} hint={t('notifications.perChannel')}>
+        <SwitchRow label={t('notifications.mention')} note={t('notifications.mentionNote')}
+          checked={n.mention} disabled={off} onChange={(v) => set({ mention: v })} />
+        <SwitchRow label={t('notifications.threadReply')} note={t('notifications.threadReplyNote')}
+          checked={n.threadReply} disabled={off} onChange={(v) => set({ threadReply: v })} />
+        <SwitchRow label={t('notifications.dm')} note={t('notifications.dmNote')}
+          checked={n.dm} disabled={off} onChange={(v) => set({ dm: v })} />
+      </SettingBox>
+      <SettingBox title={t('notifications.group.content')}>
+        <SwitchRow label={t('notifications.preview')} note={t('notifications.previewNote')}
+          checked={n.showPreview} disabled={off} onChange={(v) => set({ showPreview: v })} />
+      </SettingBox>
     </SettingsPage>
   );
 }

@@ -683,9 +683,6 @@ pub fn bodies_after(
         .collect()
 }
 
-/// TS `PLAN_LIMITS.links`.
-const LINKS_MAX: usize = 10;
-
 /// 마무리 쓰기(TS 두 번째 `writeThreadPlan`) — 글을 links 에 달고, 글이 실패한 단계는 그 사이 아무도 안 고쳤을 때만
 /// pending·원래 담당으로 되돌린다. `before` 는 경로를 정할 때 본 판.
 pub fn finish(
@@ -704,10 +701,7 @@ pub fn finish(
         for s in steps.iter_mut() {
             let id = sid(s).to_string();
             if let Some((_, mid)) = link_of.iter().find(|(x, _)| *x == id) {
-                let n = s["links"].as_array().map_or(0, Vec::len);
-                if n < LINKS_MAX
-                    && let Some(o) = s.as_object_mut()
-                {
+                if let Some(o) = s.as_object_mut() {
                     let mut links = o
                         .get("links")
                         .and_then(Value::as_array)
@@ -898,6 +892,15 @@ mod tests {
         let n = finish(Some((&act, 6)), 5, &link, &failed, &d).unwrap();
         assert_eq!(n["steps"][1]["state"], "active");
         assert_eq!(finish(None, 5, &link, &failed, &d).unwrap_err(), "no_plan");
+        // 링크가 이미 많이 달린 단계에도 시작 글을 단다(링크 수 상한 없음).
+        let mut full = act.clone();
+        full["steps"][0]["links"] = (1..=10)
+            .map(|i| serde_json::json!({"kind":"pr","repo":"o/r","number":i}))
+            .collect::<Vec<_>>()
+            .into();
+        let n = finish(Some((&full, 5)), 5, &link, &failed, &d).unwrap();
+        assert_eq!(n["steps"][0]["links"].as_array().unwrap().len(), 11);
+        assert_eq!(n["steps"][0]["links"][10]["id"], "m1");
     }
 
     #[test]

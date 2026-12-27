@@ -15,6 +15,7 @@ import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
 import { useLocale, useT } from '../../i18n/useT';
 import type { MessageKey } from '../../i18n/en';
+import { isRouteMissing } from '../../lib/threadTurns';
 import { ConfirmDialog } from '../ConfirmDialog';
 
 export const TOOL_CAP = 'tool.allow' as const;
@@ -170,6 +171,56 @@ export function ToolAllowList({ rows, canGrant, canRevoke, off, onRenew, onRevok
   );
 }
 
+const isExpired = (g: GrantRow, now: number) => g.expiresAt !== null && Date.parse(g.expiresAt) <= now;
+
+/** 살아 있는 허락만 펼쳐 둔다. 만료된 것은 더는 쓰이지 않는 기록이라 한 줄로 접고, 한 번에 지울 수 있다(시안 v7). */
+export function ToolAllowRows({ rows, kept, onClear, ...list }: Parameters<typeof ToolAllowList>[0] & {
+  /** 방금 지우기에서 만료된 지 하루가 안 돼 남긴 수 — 눌렀는데 줄이 남은 까닭을 말한다. */
+  kept: number;
+  onClear: () => void;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const now = Date.now();
+  const expired = rows.filter((g) => isExpired(g, now));
+  const live = rows.filter((g) => !isExpired(g, now));
+  const button = 'rounded-row border border-border px-2 py-0.5 text-meta text-fg hover:bg-surface-sunken disabled:opacity-50';
+  return (<>
+    {live.length > 0 && <ToolAllowList rows={live} {...list} />}
+    {expired.length > 0 && (
+      <div data-testid="tool-allow-expired" className="mt-2">
+        <div className="flex flex-wrap items-center gap-2 text-meta text-fg-muted">
+          <span className="min-w-0 flex-1">{t('toolAllow.expired', { count: expired.length })}</span>
+          <button type="button" className={button} aria-expanded={open} onClick={() => setOpen(!open)}>
+            {t(open ? 'toolAllow.expiredHide' : 'toolAllow.expiredShow')}
+          </button>
+          {list.canRevoke && (
+            <button type="button" className={button} disabled={list.off} onClick={onClear}>{t('toolAllow.expiredClear')}</button>
+          )}
+        </div>
+        {kept > 0 && <p role="status" className="mt-1 text-meta text-fg-muted" data-testid="tool-allow-expired-kept">{t('toolAllow.expiredKept', { count: kept })}</p>}
+        {open && <ToolAllowList rows={expired} {...list} />}
+      </div>
+    )}
+  </>);
+}
+
+/** 만료된 기록만 지운다. 한 번에 지우는 길이 없는 옛 서버에서는 목록을 다시 읽고,
+ * 이 기기의 시계가 조금 어긋나도 살아 있는 허락을 지우지 않게 만료된 지 하루가 넘은 줄만 하나씩 지운다. 돌려주는 값은 하루가 안 돼 남긴 줄 수다. */
+export async function clearExpiredToolAllows(agentId: string): Promise<number> {
+  try {
+    await getController().clearExpiredToolGrants(agentId);
+    return 0;
+  } catch (err) {
+    if (!isRouteMissing(err)) throw err;
+    const now = Date.now();
+    const expired = (await getController().listGrants(agentId)).filter((g) => g.capability === TOOL_CAP && isExpired(g, now));
+    const old = expired.filter((g) => isExpired(g, now - DAY));
+    for (const g of old) await getController().deleteGrant(agentId, TOOL_CAP, g.scope);
+    return expired.length - old.length;
+  }
+}
+
 /** 30일 다시 주기 — 같은 scope 에 PUT 하면 서버가 만료·준 사람을 새 값으로 바꾼다. */
 export function renewToolAllow(agentId: string, g: GrantRow): Promise<unknown> {
   return getController().putGrant(agentId, { capability: TOOL_CAP, scope: g.scope, expiresAt: new Date(Date.now() + 30 * DAY).toISOString() });
@@ -245,7 +296,7 @@ export function ToolAllowForm({ agent, off, run, onCancel }: {
                 const on = picked.includes(c.id);
                 return (
                   <button key={c.id} type="button" aria-pressed={on} disabled={off} data-testid={`tool-allow-chip-${c.id}`}
-                    className={`rounded-row border px-2 py-0.5 text-meta disabled:opacity-50 ${on ? 'border-accent bg-accent-surface text-accent-text' : 'border-border bg-surface text-fg hover:bg-surface-sunken'}`}
+                    className={`rounded-row border px-2 py-0.5 text-meta disabled:opacity-50 ${on ? 'border-state-active bg-state-active-surface font-semibold text-fg' : 'border-border bg-surface text-fg hover:bg-surface-sunken'}`}
                     onClick={() => setPicked(on ? picked.filter((x) => x !== c.id) : [...picked, c.id])}>
                     #{c.name ?? c.id.slice(0, 8)}
                   </button>
@@ -259,7 +310,7 @@ export function ToolAllowForm({ agent, off, run, onCancel }: {
         <span>{t('agents.grants.expiry')}</span>
         {expiryOpts.map((o) => (
           <label key={o.value} className={`flex items-center gap-1 ${o.disabled ? 'text-fg-subtle' : ''}`}>
-            <input type="radio" name={`tool-expiry-${agent.id}`} value={o.value} checked={effective === o.value} disabled={off || o.disabled}
+            <input type="radio" className="app-radio" name={`tool-expiry-${agent.id}`} value={o.value} checked={effective === o.value} disabled={off || o.disabled}
               onChange={() => setExpiry(o.value)} />
             {o.label}
           </label>
@@ -269,7 +320,7 @@ export function ToolAllowForm({ agent, off, run, onCancel }: {
       {effective === 'none' && <p className="mt-1 text-meta text-warning" data-testid="tool-allow-none-warning">{t('toolAllow.noneWarning')}</p>}
 
       <div className="mt-2 flex gap-2">
-        <button className="rounded-row border border-border bg-accent px-2 py-1 text-meta font-medium text-accent-fg disabled:opacity-50"
+        <button className="rounded-row border border-border bg-fg px-2 py-1 text-meta font-medium text-surface disabled:opacity-50"
           disabled={off || !ready} onClick={() => (effective === 'none' ? setConfirmNone(true) : void submit())}>
           {effective === 'none' ? t('toolAllow.confirmNoneButton') : t('agents.grants.confirmAdd')}
         </button>

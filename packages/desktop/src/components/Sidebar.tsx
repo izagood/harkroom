@@ -1,6 +1,7 @@
 import { useMemo, useState, useEffect, useRef, useCallback, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useActiveStore, useCommunityRegistry } from '../state/communities';
+import { isMentionOrDm } from '../state/unread';
 import type { AppState } from '../state/appStore';
 import { getController, type Controller } from '../state/controller';
 import { openChannelFrom, popOutChannel } from '../lib/windowActions';
@@ -11,36 +12,19 @@ import { ApiError } from '../lib/api';
 import { TOP_BAR_BG, TOP_BAR_H, macTopBarMinHeight, macTrafficLightInset } from '../lib/platform';
 import { LeasePanel } from './LeasePanel';
 import { Menu, type MenuItem } from './Menu';
-// `StatusPicker` 가 여기 있었다 — 계정 행과 함께 `Rail.tsx` 로 갔다.
-// `Identity` 가 **돌아왔다**: 합쳐진 DM 목록의 상태를 아바타가 말한다(`dmRow` 주석).
-// `StatusMark` 도 남는다 — presence 와 다른 사실이라 아바타가 대신할 수 없다.
-import { Identity, StatusMark } from './Identity';
 import { RAIL_W_PX, type RailPanel } from './Rail';
 // 찾기가 맨 위로 갔다(#488 A · 찾기가 맨 위로). 별도 파일인 이유: 이 줄은 **칸과 무관**한
 // 공용 껍데기에 사는 유일한 목록이라, 칸별 묶음을 그리는 이 파일의 본문과 섞을 것이 없다.
 import { SidebarFind } from './SidebarFind';
-// `RunnerStatusDot` 이 **앱에서 완전히 사라졌다**(`docs/desktop-rail.html` 3단계).
-// 2단계에서 DM 줄에서 빠지고 에이전트 칸에만 남아 있었는데, 3단계가 그 칸을 얼굴 그리드로
-// 바꾸면서 **마지막 호출자**가 없어졌다 — 그래서 컴포넌트 자체도 지웠다(`RunnerStatus.tsx`).
-// 이제 사이드바에서 러너 상태를 말하는 것은 **아바타 하나**다(`faceState`): B1 이 없애려던
-// "같은 사실이 화면마다 네 가지로 그려진다"가 사이드바 안에서는 이것으로 끝난다.
-// `runnerStatusLabel` 은 DM 줄이 쓴다 — 아바타에 실은 상태를 접근 이름으로도 내야 한다.
-import { runnerReason, runnerStatusLabel } from './RunnerStatus';
-import { useAuthWarningsStore, stoppedWarningFor } from '../state/authWarningsStore';
-import { focusOperatorLinkCard, linkPhaseFor, useOperatorLinkStore } from '../state/operatorLinkStore';
-import { requestClaudeReauth } from '../lib/claudeAccounts';
-import { AgentGrid } from './settings/AgentGrid';
-import { Collab } from './Collab';
+import { AgentPanelList } from './AgentPanelList';
+import { DmList } from './DmList';
 import { SavedMessages } from './SavedMessages';
-import { useMyTurn } from '../lib/myTurn';
-import { useCollabProposals, type CollabFilter } from '../lib/collabProposals';
+import { openOf, useMyTurn } from '../lib/myTurn';
 // 띄울 권한 판정은 `lib/` 하나가 낸다 — 설정 › 에이전트가 같은 판정을 쓴다.
 // 설정 문의 판정도 한 벌이다(`lib/agentConfigGate.ts`) — 프로필·본문 멘션이 같은 함수를
 // 쓴다. 세 곳이 같은 문을 여는데 술어가 세 벌이면 한쪽만 고친 날 문이 어긋난다.
 import { canSeeAgentConfig } from '../lib/agentConfigGate';
 import { hasCapability } from '../lib/capabilities';
-import { faceState, isFaceGreyed, type FaceState } from '../lib/faceState';
-import { anyPresenceView, PRESENCE_LABEL, type PresenceView } from '../lib/presenceView';
 import type { SectionId } from './settings/sections';
 import type {
   AccountView, AddTeamToChannelResult, AgentTeamRow, ChannelAutoMentionMode, ChannelPrefRow,
@@ -71,6 +55,11 @@ const NOTIFY_LEVEL_KEY: Record<NotifyLevel, MessageKey> = {
   all: 'sidebar.notify.all',
   mentions: 'sidebar.notify.mentions',
   none: 'sidebar.notify.none',
+};
+const NOTIFY_DETAIL_KEY: Record<NotifyLevel, MessageKey> = {
+  all: 'sidebar.notify.allDetail',
+  mentions: 'sidebar.notify.mentionsDetail',
+  none: 'sidebar.notify.noneDetail',
 };
 
 /**
@@ -156,21 +145,33 @@ const SectionChevron = ({ open }: { open: boolean }) => (
   </svg>
 );
 
-function UnreadBadge({ channelId, notifyLevel }: { channelId: string; notifyLevel: NotifyLevel }) {
-  const unread = useActiveStore((s) => s.unread);
-  const count = unread.filter((e) => e.channelId === channelId && !e.readAt).length;
-  if (notifyLevel === 'none' || !count) return null;
+/**
+ * 채널 줄·접힌 묶음 머리의 수(대화 쪽 11판): `@ N` 은 **나를 부른 것만**, 옆의 숫자는 안 읽은 글 전부다.
+ * 부른 것은 색이 아니라 `@` 글자가 말한다. 알림을 끈 채널의 부름은 세지 않는다(#229) — 재는 쪽(`countsOf`)이 뺀다.
+ */
+function UnreadCounts({ mentions, unread, name, testId }: { mentions: number; unread: number; name: string; testId: string }) {
+  const t = useT();
+  if (!mentions && !unread) return null;
   return (
-    <span data-testid={`unread-${channelId}`}
-      className="shrink-0 rounded-full bg-danger px-1.5 text-meta font-semibold text-fg-on-strong">
-      {count}
+    <span className="flex shrink-0 items-center gap-1.5">
+      {mentions > 0 && (
+        <span data-testid={`unread-${testId}`} role="img" aria-label={t('sidebar.channel.mentions', { count: mentions, name })}
+          className="rounded-full bg-accent px-1.5 text-meta font-semibold text-fg-on-strong">
+          @ {mentions}
+        </span>
+      )}
+      {unread > 0 && (
+        <span data-testid={`unread-count-${testId}`} role="img" aria-label={t('sidebar.channel.unread', { count: unread, name })}
+          className="text-meta font-medium text-fg-muted">
+          {unread}
+        </span>
+      )}
     </span>
   );
 }
 
 /*
- * 사이드바가 `messages` 에서 실제로 쓰는 것은 둘뿐이다 — DM 줄의 「마지막으로 들어온 말 시각」과
- * 채널 메뉴의 「마지막 seq」. 스토어 전체나 `messages` 통째를 구독하면 입력 중 표시·접속 상태·
+ * 이 파일이 `messages` 에서 실제로 쓰는 것은 채널 메뉴의 「마지막 seq」뿐이다(DM 줄은 `DmList`). 스토어 전체나 `messages` 통째를 구독하면 입력 중 표시·접속 상태·
  * 아무 채널의 메시지마다 사이드바 전체가 다시 그려진다. 그래서 **파생값만** 고르고 `useShallow`
  * 로 비교한다 — 값이 같으면 다시 그리지 않는다.
  */
@@ -189,19 +190,10 @@ function selectLastSeqByChannel(s: AppState): Record<string, number> {
   for (const id in s.messages) out[id] = lastSeqOf(s.messages[id]!);
   return out;
 }
-function selectDmLiveAt(s: AppState): Record<string, string | null> {
-  const out: Record<string, string | null> = {};
-  for (const dm of s.dms) {
-    // `upsertMessages` 가 `seq` 오름차순으로 정렬해 두므로 마지막 원소가 곧 가장 최근이다.
-    const loaded = s.messages[dm.id];
-    out[dm.id] = loaded?.length ? loaded[loaded.length - 1]!.createdAt : null;
-  }
-  return out;
-}
 
 export function Sidebar({
-  panel, onOpenChannelDirectory, onOpenAgentConfig, onOpenProfile,
-  onOpenProjectionSettings, onOpenClaudeReauth, collapsed, onToggleCollapse, footer,
+  panel, onOpenSearch, onOpenAgentConfig, onOpenProfile,
+  onOpenClaudeReauth, collapsed, onToggleCollapse, footer,
 }: {
   /**
    * 목록 **아래**, 흐름 안에 서는 칸(UX ③: 업데이트 알림). 목록은 그 위에서 스크롤하므로
@@ -225,14 +217,10 @@ export function Sidebar({
    * 메뉴에 적힌 단축키가 참이어야 한다는 규칙(#488 A1)이 그것을 요구한다.
    */
   /**
-   * 채널 디렉터리 모달을 연다(#180). **옵셔널이 아니다** — 여기서 기본값을 공급하면
-   * 배선을 잊은 화면에서도 버튼이 그려지고 눌러도 아무 일이 없다(design.md §4).
-   *
-   * **부르는 자리가 바뀌었다**(#488 A · 찾기가 맨 위로): `Channels` 라벨 옆 10px 돋보기가
-   * 아니라 맨 위 찾기 줄의 "모든 채널에서 찾기" 다. prop 은 그대로 남는다 — 디렉터리가
-   * 하는 일(보관 채널 · 생성순 · 아직 안 들어간 채널)은 찾기 줄이 못 한다.
+   * 찾기 창(`SearchPalette`)을 연다 — ⌘K 와 같은 창이다. **옵셔널이 아니다**: 배선을 잊은 화면에서도 줄이
+   * 그려지고 눌러도 아무 일이 없게 두지 않는다(design.md §4). 채널 디렉터리는 그 창 안에서 간다.
    */
-  onOpenChannelDirectory: () => void;
+  onOpenSearch: () => void;
   /**
    * 에이전트 칸에서 카드를 누르면 **그 에이전트의 설정**이 열린다(`onPick` 주석에 근거).
    *
@@ -245,12 +233,6 @@ export function Sidebar({
    * (design.md §4).
    */
   onOpenAgentConfig: (agentId: string) => void;
-  /**
-   * 협업 칸의 빈 상태가 **투영 설정 칸**으로 바로 가는 길(UX ②, H3). `onOpenAgentConfig` 와
-   * 같은 이유로 설정 전체가 아니라 그 칸 하나로 좁혔다. 옵셔널인 이유: 이 버튼이 없어도
-   * 칸은 제 말(서버가 없다)을 한다 — 배너(`ProjectionBanner`)의 설정 문과 같은 규약이다.
-   */
-  onOpenProjectionSettings?: () => void;
   /**
    * 로그인이 풀려 멈춘 에이전트 줄의 ⚠ 버튼이 여는 곳 — 설정 › Claude 계정(2026-10-15, ③-3). 위 둘과 같은 이유로
    * 설정 전체가 아니라 그 칸 하나로 좁혔다. 어느 계정의 다시 로그인 확인창을 열지는 버튼이 먼저 부탁해 둔다
@@ -274,7 +256,6 @@ export function Sidebar({
   const me = useActiveStore((s) => s.me);
   const accounts = useActiveStore((s) => s.accounts);
   const channels = useActiveStore((s) => s.channels);
-  const dms = useActiveStore((s) => s.dms);
   const online = useActiveStore((s) => s.online);
   const connected = useActiveStore((s) => s.connected);
   const activeChannelId = useActiveStore((s) => s.activeChannelId);
@@ -285,7 +266,6 @@ export function Sidebar({
   const runnerStates = useActiveStore((s) => s.runnerStates);
   const projectionStatus = useActiveStore((s) => s.projectionStatus);
   const lastSeqByChannel = useActiveStore(useShallow(selectLastSeqByChannel));
-  const dmLiveAt = useActiveStore(useShallow(selectDmLiveAt));
   // 「채널 만들기」 손잡이는 역할이 아니라 서버 `POST /channels` 와 같은 `channel.create` 능력으로 그린다
   // (#1613 의 에이전트·팀 만들기와 같다) — admin 만 보이면 그 능력을 받은 member 는 만들 길이 없다.
   const canCreateChannel = hasCapability(me, 'channel.create');
@@ -302,10 +282,6 @@ export function Sidebar({
   const t = useT();
   // 새 창으로 띄운 채널·DM(사이드바 ⧉ 표시). 장부가 바뀔 때만 다시 센다.
   const appWindowEntries = useAppWindows((st) => st.entries);
-  /** 터미널에서 사람을 기다리는 에이전트(2026-10-09 A안) — 카드를 접어도 그 줄에 ⌨ 가 남는다. */
-  const gates = useActiveStore((s) => s.gates);
-  const authWarnings = useAuthWarningsStore((s) => s.warnings);
-  const opLink = useOperatorLinkStore();
   const poppedChannels = useMemo(
     () => new Set(appWindowEntries.flatMap((e) => (e.target.kind === 'channel' ? [e.target.channelId] : []))),
     [appWindowEntries],
@@ -318,7 +294,6 @@ export function Sidebar({
    * 여백을 여기에 남겨 두면 **78px 이 두 번 든다** — #270 이 접힘 여부로 판정을 갈랐던
    * 이유가 정확히 그것이고, 이제 그 판정의 답이 늘 "레일"이 되었을 뿐이다.
    */
-  const [pickerOpen, setPickerOpen] = useState(false);
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
   const [newChannelName, setNewChannelName] = useState('');
   const [newChannelPrivate, setNewChannelPrivate] = useState(false);
@@ -467,96 +442,6 @@ export function Sidebar({
     }
   };
 
-  /**
-   * DM 한 목록 — **사람과 에이전트를 안 가르고 최근순으로 섞는다**(정본 문서
-   * `docs/desktop-rail.html` 2단계).
-   *
-   * 문서: *"DM 은 사람과 에이전트를 안 가른다. 한 목록에 최근순으로 섞이고 줄 모양이 같다 —
-   * 목록만 봐서는 누가 에이전트인지 알 수 없다."* 여기서 하는 일은 그 **최근순**이다.
-   * 줄 모양은 아래 `dmRow` 하나가 진다.
-   *
-   * ## 정렬 근거는 `lastMessageAt` 이고, 화면이 그것을 실시간으로 고친다
-   *
-   * 서버가 이미 `lastMessageAt desc` 로 준다(`routes/directoryRoutes.ts`). 그런데 그
-   * 응답은 **부트스트랩과 `startDm` 때만 온다**(`controller.ts`) — 그 사이에 들어오는
-   * `message.created` 는 `dms` 를 갱신하지 않는다. 서버 순서만 믿으면 지금 대화 중인 DM 이
-   * 목록에서 안 올라오고, 그것이 이 화면의 존재 이유를 정면으로 부순다.
-   *
-   * 그래서 **서버가 준 시각과 스토어에 실제로 들어온 마지막 메시지 시각 중 더 늦은 것**을
-   * 쓴다. 스토어 쪽만 보면 안 되는 이유: `messages[channelId]` 는 열어 본 채널과 소켓으로
-   * 받은 채널에만 있고, 한 번도 안 열어 본 DM 은 비어 있다 — 그것만 보면 오래된 DM 전부가
-   * '기록 없음'으로 같은 자리에 뭉친다. 두 사실 중 늦은 쪽이 곧 '내가 아는 가장 최근'이다.
-   *
-   * `deleted_at`(서버) 과 `removeMessage`(화면) 가 각각 지운 것을 빼므로, 지운 말로 DM 이
-   * 위로 올라오는 일은 두 경로 모두에서 막힌다.
-   *
-   * ## 말이 없는 DM(`null`)은 맨 아래다 — **위가 아니다**
-   *
-   * `null` 은 '모른다'가 아니라 여기서는 **'대화한 적 없다'** 는 확정된 사실이다(서버가
-   * 세어 봤고 0이었다). 최근순 목록에서 대화가 없는 것이 있는 것보다 최근일 수는 없다.
-   *
-   * 그 대신 **갓 만든 DM 은 실제로 위에 선다** — `startDm` 이 `openChannel` 로 이어져
-   * 그 DM 이 활성이 되기 때문이다. 자리가 아니라 활성 표시가 그것을 말한다.
-   *
-   * 시각이 같을 때는 `id` 로 가른다. 안 그러면 `sort` 가 같은 값들의 순서를 보장하지 않아
-   * 렌더마다 줄이 서로 자리를 바꾼다.
-   */
-  const dmPeers = useMemo(() =>
-    dms.map((dm) => {
-      const peers = dm.memberIds.filter((id) => id !== me?.id);
-      // 스토어에 들어와 있는 마지막 메시지. `upsertMessages` 가 `seq` 오름차순으로
-      // 정렬해 두므로 마지막 원소가 곧 가장 최근이다 — 여기서 다시 훑지 않는다.
-      const liveAt = dmLiveAt[dm.id] ?? null;
-      return {
-        id: dm.id,
-        label: peers.map((id) => accounts[id]?.handle ?? '…').join(', ') || t('sidebar.dm.justMe'),
-        // 둘 중 **늦은 것**. 문자열 비교로 충분하다 — 둘 다 서버가 낸 ISO 8601 UTC 라
-        // 사전순이 곧 시간순이다(`Date` 로 감싸면 파싱 비용만 늘고 결과는 같다).
-        lastAt: dm.lastMessageAt && liveAt
-          ? (liveAt > dm.lastMessageAt ? liveAt : dm.lastMessageAt)
-          : (liveAt ?? dm.lastMessageAt),
-        // `#443`: `some()` 하나로 갈리던 자리다. 소켓이 끊기면 `online` 은 마지막으로 들은
-        // 낡은 배열이라 `some` 이 그 위에서 `true` 를 내고 초록이 남았다 — 실측(2026-09-06)
-        // 에서 서버가 죽었는데 에이전트 여섯이 전부 초록이었던 자리가 여기다.
-        presence: anyPresenceView(peers, online, connected),
-        // 1:1 DM 에서만 상태를 그린다. 여러 사람이면 누구의 상태인지 표시가 답하지 못한다.
-        peer: peers.length === 1 ? accounts[peers[0]!] : undefined,
-        // #250: 이 앱이 띄운 러너의 상태. 1:1 에이전트 DM 에서만 뜻이 있다 — 사람에게는
-        // 러너가 없고, 여러 사람이면 누구의 러너인지 표시가 답하지 못한다.
-        agentId: peers.length === 1 && accounts[peers[0]!]?.kind === 'agent' ? peers[0]! : undefined,
-        // 배지를 그릴 때가 아니라 목록을 만들 때 구한다 — 렌더 순서에 기대면 배지가
-        // 알림 수준을 보지 못하는 자리에 놓이기 쉽다(#229 가 채널 쪽에서 그랬다).
-        notifyLevel: notifyLevelOf(channelPrefs[dm.id]),
-      };
-    }).sort((a, b) => {
-      if (a.lastAt !== b.lastAt) {
-        // 말이 없는 쪽(`null`)이 맨 아래. 위 주석의 이유다.
-        if (!a.lastAt) return 1;
-        if (!b.lastAt) return -1;
-        return a.lastAt < b.lastAt ? 1 : -1;
-      }
-      return a.id.localeCompare(b.id);
-    }), [dms, accounts, me, online, connected, channelPrefs, dmLiveAt, t]);
-
-  const others = Object.values(accounts).filter((a) => a.id !== me?.id);
-
-  /**
-   * 에이전트 칸이 세우는 얼굴들(`docs/desktop-rail.html` 3단계). **`useMemo` 인 이유**:
-   * `AgentGrid` 가 이 배열을 의존성으로 두고 가나다 정렬과 검색 필터를 기억한다
-   * (`useMemo([agents, query])`). 렌더마다 새 배열을 넘기면 그 기억이 매번 버려져
-   * 40개 격자에서 정렬이 렌더마다 다시 돈다 — 컴포넌트를 재사용하면서 그 안의 최적화를
-   * 호출부가 무효화하는 모양이다.
-   *
-   * **`dmAgentIds` 로 걸러내지 않는다** — 그것이 3단계가 없애는 비대칭이다(아래 주석).
-   */
-  const panelAgents = useMemo(
-    () => Object.values(accounts).filter((a) => a.kind === 'agent'),
-    [accounts],
-  );
-
-  /* 협업 칸도 같은 규칙이다 — 보고 있을 때만 묻는다(저장소마다 avcs 를 한 번씩 두드린다). */
-  const collab = useCollabProposals(panel === 'collab');
-  const [collabFilter, setCollabFilter] = useState<CollabFilter>('open');
 
   // "새 섹션…" 을 고른 채널과 입력 중인 이름(#157). `prompt()` 대신 인라인 입력이다.
   const [sectionEditFor, setSectionEditFor] = useState<string | null>(null);
@@ -638,17 +523,17 @@ export function Sidebar({
 
   // 「내 차례」 화면이 서 있으면 그 줄만 칠한다 — 채널 줄까지 칠하면 지금 무엇을 보는지 말하지 못한다.
   const myTurnActive = useActiveStore((s) => s.myTurnOpen) && panel !== 'agents';
+  const proposalsActive = useActiveStore((s) => s.proposalsOpen) && panel !== 'agents';
   const row = (active: boolean) =>
     `flex w-full items-center gap-1.5 rounded-row px-2 py-1 text-left hover:bg-surface-raised ${active ? 'bg-surface-raised' : ''}`;
 
   /**
-   * 목록에 하나 더하는 `+`(#488 A2). **네 자리가 같은 모양·같은 자리를 쓴다** — 여기 둘
-   * (`채널`·`DM`), 설정 › 에이전트의 `+` 카드(`AgentGrid.tsx`), 그리고 그 카드가 여는 폼.
+   * 목록에 하나 더하는 `+`(#488 A2). `채널`·`DM` 이 같은 모양·같은 자리를 쓴다.
    *
    * 문서의 진단: "`+` 가 다섯 모양". 실측으로도 셋이 서로 달랐다 — 채널은 목록 **끝**의
    * 본문 행, DM 은 섹션 **머리**의 작은 버튼, 에이전트는 nav 한복판의 본문 행이었다.
    *
-   * 규칙은 `AgentGrid` 가 이미 세워 둔 것을 그대로 쓴다: **목록의 첫 칸**이다. 끝에 두면
+   * 규칙: **목록의 첫 칸**이다. 끝에 두면
    * 항목이 늘어날수록 자리가 밀려 매번 찾아가야 하고, 검색·필터로 목록이 비면 사라진다.
    * 첫 칸이면 개수와 무관하게 자리가 고정된다.
    *
@@ -785,232 +670,6 @@ export function Sidebar({
       .sort((a, b) => (a.name ?? '').localeCompare(b.name ?? ''));
   }, [channels, channelPrefs]);
 
-  /**
-   * DM 한 줄 — **사람이든 에이전트든 같은 모양이다**(정본 문서 `docs/desktop-rail.html`
-   * 2단계: *"한 목록에 최근순으로 섞이고 줄 모양이 같다 — 목록만 봐서는 누가 에이전트인지
-   * 알 수 없다"*).
-   *
-   * ## 세 표시가 하나로 줄었다 — 그것이 이 작업의 요점이다
-   *
-   * 합치기 전 이 줄에는 상태 표시가 **셋**이었고 그중 하나는 에이전트에만 붙었다:
-   *
-   * | 표시 | 무엇을 말했나 | 누구에게 붙었나 |
-   * |---|---|---|
-   * | presence 점 | 소켓이 붙어 있나 | 모두 |
-   * | `StatusMark` | 사람이 선언한 상태 | 사람만 (`kind !== 'human'` 이면 `null`) |
-   * | `RunnerStatusDot` | 이 앱이 띄운 러너의 상태 | **에이전트만** |
-   *
-   * 즉 **줄만 봐도 누가 에이전트인지 알 수 있었다** — 네모난 점이 하나 더 붙은 줄이 곧
-   * 에이전트였다. 두 묶음을 합쳐 놓고 이 표시를 그대로 두면 목록이 갈려 있던 때와
-   * 똑같이 읽히고, 문서가 고치려던 것이 하나도 안 고쳐진다.
-   *
-   * 그래서 문서가 정한 대로 **상태를 아바타 하나에 싣는다**(2단계: *"상태 표현은 아바타
-   * 규칙을 그대로 쓴다(「나머지 여덟 곳」 B1)"*). 표시는 아바타 **한 칸**이고, 그 칸의
-   * 겉모습은 사람과 에이전트가 같다 — `Identity variant="avatar"` 가 이미 둘을 같은
-   * `h-5 w-5 rounded-full` 로 그린다(그 컴포넌트 주석: *"대화에서는 '이건 에이전트다'라고
-   * 말하지 않는다"*, design doc 2 · #455). 같은 규율이 목록까지 온 것이다.
-   *
-   * ## 판정을 복제하지 않는다 — `faceState` 를 부른다
-   *
-   * 세 얼굴 규칙(정상/멈춤/실패, 그리고 `#443` 이 더한 '모른다')은 `lib/faceState.ts` 에
-   * 있고 설정 › 에이전트의 격자가 쓰는 그 함수다. 여기서 `runnerStates` 를 다시 훑어
-   * 색을 고르면 같은 러너가 두 화면에서 다른 얼굴이 된다 — `#476` 이 그 모양이었다.
-   *
-   * 회색조 필터도 격자와 **같은 클래스**를 쓴다(`grayscale brightness-[1.7]
-   * contrast-[0.55]`). 격자 주석이 그 숫자의 이유를 적어 뒀다: `grayscale` 만으로는
-   * 어두운 색이 거의 검정이 되어 중간 회색과 달라진다.
-   *
-   * ## 사람에게는 presence 가 그 자리를 쓴다
-   *
-   * 사람에게는 러너가 없다. 그렇다고 사람의 아바타를 늘 또렷하게 두면 **표시가 에이전트에만
-   * 있는 상태로 되돌아간다** — 위 표의 세 번째 줄과 같은 결함이다. 그래서 같은 칸에서
-   * 사람은 `presenceView` 로 갈린다: 붙어 있으면 또렷, 없으면 흐릿, **모르면**
-   * (`connected === false`) 흐릿하되 그 이유를 `title` 이 말한다.
-   *
-   * 두 판정이 같은 값 집합(`ok`/`stopped`/`unknown`)으로 만나는 것은 우연이 아니라 같은
-   * 규약이다 — 이 저장소는 생존을 모르는 것을 '없다'로 쓰지 않는다(`threadState`·
-   * `waitChain`·`faceState`·`presenceView` 가 전부 그렇게 한다).
-   *
-   * ## 실패 사유는 여전히 글자로 남는다
-   *
-   * `#368` 이 세운 것이다: *"사유가 title 툴팁에만 있으면 사람은 그것을 찾지 못한다."*
-   * 격자도 실패에만 글자를 붙인다(*"예외에만 글자를 쓴다"*). 그 규칙을 그대로 쓴다 —
-   * 실패한 줄만 두 번째 줄을 얻고, 나머지는 한 줄이다. **줄 모양이 같아야 한다는 것과
-   * 어긋나지 않는다**: 이것은 종류(사람/에이전트)가 아니라 **예외 상태**가 얻는 글자이고,
-   * 실패는 어차피 드물다.
-   */
-  const dmRow = (dm: {
-    id: string; label: string; presence: PresenceView; peer: AccountView | undefined;
-    agentId: string | undefined; notifyLevel: NotifyLevel;
-  }) => {
-    // 이 줄의 아바타가 무엇을 말할 것인가. **에이전트면 `faceState`, 사람이면
-    // `presenceView`** — 값 집합이 겹치므로 아래 그리는 코드는 하나다.
-    //
-    // 에이전트 쪽에 presence 를 섞지 않는 이유: `faceState` 가 이미 `online` 과
-    // `connected` 를 그 안에서 본다(그 함수 주석의 "daemon 이 아는 것이 먼저다"). 여기서
-    // 한 번 더 곱하면 daemon 이 확인한 러너를 소켓 상태로 덮어써 `#430` 이 되돌아온다.
-    const face: FaceState = dm.agentId
-      ? faceState(dm.agentId, runnerStates, online, connected)
-      : (dm.presence === 'online' ? 'ok' : dm.presence === 'offline' ? 'stopped' : 'unknown');
-    const runner = dm.agentId ? runnerStates[dm.agentId] : undefined;
-    // 어떤 상태가 사유를 글자로 받는지는 `runnerReason` 하나가 정한다 — 이 표를 여기서
-    // 다시 적으면 상태가 하나 늘 때 이 줄만 조용히 낡는다(`#476` 이 그 모양이었다).
-    // `needs_reissue` 가 빠지는 이유도 그 함수 주석에 있다.
-    const reason = runnerReason(runner);
-    // 색은 스크린리더에 아무 말도 하지 않는다(`#443`). 아바타 한 칸에 상태를 실었으므로
-    // 그 칸이 글자로도 같은 말을 해야 한다 — 러너가 있으면 그쪽 문구가 더 구체적이다.
-    //
-    // **둘 다 이제 사전을 지난다.** 앞 판본의 이 주석은 두 값이 *"아직 한국어"* 라고
-    // 적었는데, 그 둘이 모듈 상수로 굳어 있던 것이 이 줄에서 언어가 갈리는 원인이었다
-    // (`sidebar.runner.state` 라는 **틀**만 영어가 되고 그 안의 라벨은 한국어로 남았다).
-    // 각각 함수와 키 표로 바뀌었고(`RunnerStatus.tsx`·`lib/presenceView.ts` 의 주석에
-    // 어느 쪽을 왜 골랐는지 있다), 이 자리는 여전히 **감싸는 틀**만 진다.
-    const stateLabel = runner
-      ? t('sidebar.runner.state', { label: runnerStatusLabel(runner, t) })
-      : t(PRESENCE_LABEL[dm.presence]);
-    const gate = dm.agentId ? gates.filter((g) => g.agentAccountId === dm.agentId).at(-1) : undefined;
-    const gateRoot = gate?.threadRootId;
-    /**
-     * **로그인이 풀려 멈췄다**(S2, 2026-10-15 ③-3). 이 맥 오퍼레이터의 러너 종료 사유와 계정 목록으로만 안다
-     * (`useAuthWarningsStore`) — 이 줄은 지금 커뮤니티의 DM 이라 다른 커뮤니티 에이전트는 여기 오지 않는다.
-     * 러너 상태(`runnerStates`)의 사유가 있으면 그쪽이 먼저다.
-     */
-    const loginStop = dm.agentId && !reason ? stoppedWarningFor(authWarnings, dm.agentId) : undefined;
-    /** 이 맥 오퍼레이터가 서버와 끊겨 멈췄다(안 A). 러너 사유·로그인 풀림이 있으면 그쪽이 먼저다. 온라인이면 안 붙인다. */
-    const linkStop = !reason && !loginStop && dm.presence !== 'online' ? linkPhaseFor(opLink, dm.agentId) : 'ok';
-    const rowButton = (
-      <button key={dm.id} className={`${row(dm.id === activeChannelId)} ${reason || loginStop || linkStop !== 'ok' ? 'flex-col items-start' : ''} ${gate || loginStop ? 'min-w-0 flex-1' : ''}`} data-channel-row={dm.id}
-        onClick={(e) => openChannelFrom(e, dm.id, () => void getController().openChannel(dm.id))}>
-        <span className="flex min-w-0 items-center gap-1.5">
-          {/*
-            **상태를 말하는 칸은 이것 하나다.** `data-face` 로 시험이 판정을 읽는다 —
-            격자의 카드가 같은 속성을 쓰므로(`agent-card-*`) 두 화면을 같은 이름으로
-            검사할 수 있고, 한쪽만 고치면 시험이 갈린다.
-          */}
-          <span
-            data-testid={`dm-face-${dm.id}`}
-            data-face={face}
-            title={stateLabel}
-            className={`shrink-0 ${face === 'failed' ? 'rounded-full ring-2 ring-state-stuck' : loginStop ? 'rounded-full ring-2 ring-warning' : ''}`}
-          >
-            {/* 회색조 숫자는 격자에서 그대로 가져온 것이다 — 이유는 그쪽 주석에 있다. */}
-            {/*
-              **`aria-hidden` 이다** — `#365` 가 세운 규율이다. `Identity` 는 접근 이름으로
-              `sr-only` 핸들을 낸다. 그것이 옳은 자리(거터·참여자 띠)에서는 이름이 옆에
-              없지만, 이 줄에서는 **바로 오른쪽에 같은 핸들이 글자로 서 있다** — 그대로
-              두면 스크린리더가 "bot bot" 을 읽는다. `#365` 가 메시지 한 줄에서 고친 것이
-              정확히 이 중복이다.
-              **상태는 사라지지 않는다**: 바깥 `span` 의 `title`(`stateLabel`)이 그 말을
-              하고, 그것은 색이 못 하는 일이라 반드시 글자로 남아야 한다(`#443`).
-            */}
-            <span aria-hidden="true" className={isFaceGreyed(face)
-              ? 'block grayscale brightness-[1.7] contrast-[0.55] opacity-90'
-              : 'block'}
-            >
-              {/*
-                `peer` 가 없는 자리(그룹 DM · 나 혼자인 DM)에도 `Identity` 를 세운다 —
-                `account` 가 `undefined` 면 그것이 "모른다"를 그리는 `?` 원이고(그 컴포넌트
-                주석), 칸을 아예 비우면 줄마다 왼쪽 정렬이 어긋난다.
-              */}
-              <Identity account={dm.peer} className="h-5 w-5" variant="avatar" />
-            </span>
-            {/*
-              **`title` 만으로는 부족하다.** 위 `span` 이 `aria-hidden` 이라 그 안의 접근
-              이름이 사라졌고, `title` 은 마우스를 올려 본 사람에게만 닿는다 — `#368` 이
-              사이드바에서 겪은 그 결함이다(*"사유가 사람이 안 보는 곳에만 있다"*).
-              그래서 같은 말을 `sr-only` 로도 낸다. 색은 스크린리더에 아무 말도 하지
-              않는다는 것이 `#443` 의 요지다.
-            */}
-            <span className="sr-only">{stateLabel}</span>
-          </span>
-          {/* 사람이 선언한 상태는 **남는다** — presence 와 다른 사실이다(#186): 앞은 기계가
-              파생한 "붙어 있나"이고 이것은 사람이 고른 "지금 말을 걸어도 되나"다. 아바타에
-              실은 것은 앞쪽뿐이라 이 표시를 지우면 사람이 적어 둔 말이 사라진다. */}
-          <StatusMark account={dm.peer} />
-          <span className="truncate">{dm.label}</span>
-          {/* 채널 행과 **같은 묶음**이다(위 주석) — DM 에는 미읽음 점이 없어 안이 하나뿐이지만,
-              미는 마진의 자리를 두 곳이 다르게 두면 다음에 무언가를 더할 때 또 갈린다. */}
-          <span className="ml-auto flex shrink-0 items-center gap-1">
-            {poppedChannels.has(dm.id) && (
-              <span data-testid={`channel-popped-${dm.id}`} className="text-meta text-fg-subtle" title={t('window.inWindow')} aria-label={t('window.inWindow')}>⧉</span>
-            )}
-            <UnreadBadge channelId={dm.id} notifyLevel={dm.notifyLevel} />
-          </span>
-        </span>
-        {reason && (
-          <span data-testid={`runner-reason-${dm.agentId}`}
-            className={`whitespace-normal text-left text-meta ${
-              runner?.status === 'needs_harness' || runner?.status === 'needs_login' ? 'text-warning' : 'text-danger'}`}>
-            {runner?.status === 'needs_harness' || runner?.status === 'needs_login'
-              ? reason
-              : t('sidebar.runner.launchFailed', { reason })}
-          </span>
-        )}
-        {linkStop !== 'ok' && (
-          <span data-testid={`runner-link-${dm.agentId}`}
-            title={linkStop === 'long' ? t('opLink.chip.longTitle') : undefined}
-            className={`whitespace-normal text-left text-meta ${linkStop === 'long' ? 'text-danger' : 'text-warning'}`}
-            onClick={linkStop === 'long' ? (e) => { e.stopPropagation(); focusOperatorLinkCard(); } : undefined}>
-            {linkStop === 'long' ? t('opLink.sidebar.long') : t('opLink.sidebar.retry')}
-          </span>
-        )}
-        {loginStop && (
-          // 사람 말이 먼저, 종료 코드는 툴팁에만(designer 시안 ④). 사유 이름만 쓰고 러너 로그 원문은 없다.
-          <span data-testid={`runner-login-${dm.agentId}`} title={t('authWarn.sidebar.title')}
-            className="whitespace-normal text-left text-meta text-warning">
-            {t('authWarn.sidebar.reason')}
-          </span>
-        )}
-      </button>
-    );
-    // 다시 로그인 문 — 관문 ⌨ 버튼과 같은 자리·같은 이유(카드를 [나중에]로 접은 뒤 돌아갈 문). 줄 버튼 **옆의 형제**다.
-    const reauthButton = loginStop && onOpenClaudeReauth ? (
-      <button
-        type="button"
-        data-testid={`login-reauth-${dm.agentId}`}
-        aria-label={t('authWarn.sidebar.reauthFor', { handle: dm.label })}
-        title={t('authWarn.reauth')}
-        className="mr-1 shrink-0 rounded-sm px-1 text-meta text-warning hover:bg-surface-hover"
-        onClick={() => {
-          if (loginStop.account && loginStop.pool !== null) requestClaudeReauth(loginStop.pool, loginStop.account);
-          onOpenClaudeReauth();
-        }}
-      >
-        ⚠
-      </button>
-    ) : null;
-    if ((!gate || !gateRoot) && !reauthButton) return rowButton;
-    if (!gate || !gateRoot) {
-      return (
-        <div key={dm.id} className="flex min-w-0 items-center gap-1">
-          {rowButton}
-          {reauthButton}
-        </div>
-      );
-    }
-    // 터미널에서 사람을 기다린다(2026-10-09 A안) — 카드를 [나중에]로 접은 뒤 돌아갈 문이다.
-    // 줄 버튼 **옆의 형제 버튼**이다: 버튼 안에 클릭 요소를 넣으면 키보드·스크린리더가 그것을
-    // 따로 집지 못한다. 관문이 풀리면(`gates` 에서 빠지면) 줄은 원래 모양으로 돌아간다.
-    return (
-      <div key={dm.id} className="flex min-w-0 items-center gap-1">
-        {rowButton}
-        <button
-          type="button"
-          data-testid={`gate-waiting-${dm.agentId}`}
-          aria-label={t('gate.openFor', { handle: gate.agentHandle })}
-          title={t('agentTurns.waitingTitle')}
-          className="mr-1 shrink-0 rounded-sm bg-accent-surface px-1 text-meta text-accent hover:brightness-95"
-          onClick={() => useActiveStore.getState().set({
-            terminalTarget: { agentAccountId: gate.agentAccountId, channelId: gate.channelId, threadRootId: gateRoot },
-          })}
-        >
-          {t('agentTurns.waiting')}
-        </button>
-        {reauthButton}
-      </div>
-    );
-  };
-
   /** 채널 만들기 입력 — CHANNELS 머리 아래와 섹션 머리 ＋(136) 두 자리가 같은 것을 쓴다. */
   const createChannelForm = () => (
                 <div className="mb-1 rounded-row border border-border bg-surface-raised p-1">
@@ -1059,19 +718,20 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
   /**
    * 섹션 하나(136) — 머리(▾/▸·이름·hover 때 ＋·⋯)와 그 안 채널. 시안 v1 흐름 ①④⑤⑥.
    *
-   * **접힌 섹션(D4)**: 나를 부른 말(인박스 배지)이 있는 채널과 지금 보는 채널은 접혀도 남는다 —
-   * 접는 것은 소음을 줄이려는 것이지 부른 말을 숨기려는 것이 아니다. 점만 있는(안 읽음만 있는)
-   * 채널은 숨기고, 그런 채널이 하나라도 숨었으면 머리에 점을 찍는다.
+   * **접힌 묶음**(대화 쪽 11판): 지금 보는 채널 한 줄만 남기고 숨기며, 머리가 숨은 채널의 수를 더해 말한다 —
+   * `@ N` 은 나를 부른 것, 옆의 수는 안 읽은 글이다. 부른 말은 숨은 채 사라지지 않고 머리에서 읽힌다.
    */
+  const countsOf = (id: string) => ({
+    mentions: notifyLevelOf(channelPrefs[id]) === 'none' ? 0
+      : inboxUnread.filter((e) => e.channelId === id && !e.readAt && isMentionOrDm(e)).length,
+    unread: reads[id]?.unread ?? 0,
+  });
   const sectionBlock = (group: (typeof groupedChannels)[number], index: number, rows: ChannelSectionRow[]) => {
     const sec = group.row!;
-    const mentions = (id: string) => inboxUnread.some((e) => e.channelId === id && !e.readAt);
-    const visible = sec.collapsed
-      ? group.channels.filter((i) => mentions(i.channel.id) || i.channel.id === activeChannelId)
-      : group.channels;
-    const hiddenUnread = sec.collapsed && group.channels.some(
-      (i) => !visible.includes(i) && (reads[i.channel.id]?.unread ?? 0) > 0,
-    );
+    const shown = sec.collapsed ? group.channels.filter((c) => c.channel.id === activeChannelId) : group.channels;
+    const total = group.channels.filter((c) => !shown.includes(c)).map((c) => countsOf(c.channel.id))
+      .reduce((sum, c) => ({ mentions: sum.mentions + c.mentions, unread: sum.unread + c.unread }), { mentions: 0, unread: 0 });
+    const loud = sec.collapsed && (total.mentions > 0 || total.unread > 0);
     const toggle = () => { void getController().setSectionCollapsed(sec.id, !sec.collapsed).catch(() => {}); };
     const startRename = () => { renameSubmitted.current = false; setSectionRenameFor(sec.id); setSectionRenameDraft(sec.name); };
     const submitRename = () => {
@@ -1140,20 +800,13 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
           data-testid={`section-toggle-${sec.id}`}
           aria-expanded={!sec.collapsed}
           title={sec.name}
-          className={`flex min-w-0 flex-1 items-center gap-1 py-1 text-left text-meta font-medium ${hiddenUnread ? 'text-fg' : 'text-fg-muted'}`}
+          className={`flex min-w-0 flex-1 items-center gap-1 py-1 text-left text-meta ${loud ? 'font-semibold text-fg' : 'font-medium text-fg-muted'}`}
           onClick={toggle}
           onDoubleClick={startRename}
         >
           <SectionChevron open={!sec.collapsed} />
           <span className="truncate">{sec.name}</span>
-          {hiddenUnread && (
-            <span
-              data-testid={`section-dot-${sec.id}`}
-              role="img"
-              aria-label={t('sidebar.section.unreadHidden')}
-              className="ml-1 h-1.5 w-1.5 shrink-0 rounded-full bg-fg-subtle"
-            />
-          )}
+          {sec.collapsed && <UnreadCounts {...total} name={sec.name} testId={`section-${sec.id}`} />}
         </button>
         <span className="hidden shrink-0 items-center gap-0.5 text-fg-subtle group-hover:flex group-focus-within:flex">
           {canCreateChannel && (
@@ -1209,7 +862,7 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
             className="px-6 py-0.5 text-meta text-fg-subtle"
           >{t('sidebar.section.empty')}</p>
         )}
-        {visible.map((item) => channelRow(item.channel))}
+        {shown.map((item) => channelRow(item.channel))}
       </div>
     );
   };
@@ -1282,6 +935,7 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
     const pref = channelPrefs[ch.id];
     const notifyLevel = notifyLevelOf(pref);
     const isStarred = !!pref?.starredAt;
+    const counts = countsOf(ch.id);
     if (deletingChannelId === ch.id) {
       return (
         <div key={ch.id} data-testid={`delete-${ch.id}`} className="mt-1 rounded-row border border-danger bg-surface-raised p-1">
@@ -1319,14 +973,15 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
       );
     }
     const ChannelButton = (
-      <button key={ch.id} className={row(ch.id === activeChannelId && !myTurnActive)} data-channel-row={ch.id}
+      <button key={ch.id} className={row(ch.id === activeChannelId && !myTurnActive && !proposalsActive)} data-channel-row={ch.id}
         onClick={(e) => openChannelFrom(e, ch.id, () => void getController().openChannel(ch.id))}>
         {/* private 채널은 '#' 대신 자물쇠다. 여기 이 표시가 없으면 사용자는 자기가 쓰는
             글이 전원에게 가는지 멤버에게만 가는지 화면 어디에서도 알 수 없다. */}
         {ch.visibility === 'private'
           ? <span className="text-fg-subtle" aria-label={t('sidebar.channel.private')} title={t('sidebar.channel.private')}>🔒</span>
           : <span className="text-fg-subtle">#</span>}
-        {ch.name}
+        <span className={`truncate ${counts.unread || counts.mentions ? 'font-semibold' : ''}`}>{ch.name}</span>
+        <UnreadCounts {...counts} name={ch.name ?? ''} testId={ch.id} />
         {ch.repo && <span className="rounded-sm bg-surface-raised px-1 text-meta text-fg-muted">{ch.repo}</span>}
         {/* 오른쪽 상태 묶음. `ml-auto` 는 **여기 한 번만** 있다 — 안의 둘이 각자 갖고
             있으면 남은 여백이 둘로 갈려 점이 줄 한가운데에 선다(`ChannelUnreadDot` 주석). */}
@@ -1335,8 +990,6 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
           {poppedChannels.has(ch.id) && (
             <span data-testid={`channel-popped-${ch.id}`} className="text-meta text-fg-subtle" title={t('window.inWindow')} aria-label={t('window.inWindow')}>⧉</span>
           )}
-          <ChannelUnreadDot channelId={ch.id} name={ch.name ?? ''} />
-          <UnreadBadge channelId={ch.id} notifyLevel={notifyLevel} />
         </span>
       </button>
     );
@@ -1375,7 +1028,7 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
       [
       // 맨 위는 「채널을 새 창으로 열기」(판 3 C1). 이미 띄웠으면 그 창을 앞으로 가져온다. 묶음을 새로
       // 만들지 않고 첫 묶음(이 채널을 내 목록에서 다루기)의 머리에 둔다 — 다섯 묶음 사양(UX ⑦a)을 지킨다.
-      { label: t('window.openChannel'), onSelect: () => { void popOutChannel(ch.id); } },
+      { label: t('sidebar.menu.openWindow'), shortcut: '⧉', onSelect: () => { void popOutChannel(ch.id); } },
       ...(lastSeq > 0 ? [{
         // 마지막 메시지부터 미읽음 — 결과는 미읽음 1, 즉 "이 채널 다시 보라"는 표시다.
         // 특정 메시지를 골라 그 지점부터 미읽음으로 만드는 것은 #179 다.
@@ -1428,17 +1081,18 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
       [
       // 음소거 토글 하나가 아니라 세 수준을 나란히 둔다(#224). 켬/끔 스위치와 수준을 같이
       // 두면 "음소거 껐는데 왜 아직 조용하지"가 생긴다 — 여기가 유일한 조작 자리다.
-      ...NOTIFY_LEVELS.map((level) => ({
-        // `✓ ` 는 **화면의 것이다** — 사전에 넣으면 켠 것과 안 켠 것이 각각 사전 항목이
-        // 되어 항목 수가 두 배가 된다(그리고 두 항목이 갈라진다).
-        label: t('sidebar.notify.item', {
-          check: notifyLevel === level ? '✓ ' : '',
-          level: t(NOTIFY_LEVEL_KEY[level]),
-        }),
-        onSelect: () => void getController().setChannelNotifyLevel(ch.id, level),
-        // 고르지 않은 줄에도 ✓ 폭의 빈 칸 — 세 줄의 글자 시작이 가지런하다(designer ⑦a).
-        checkable: notifyLevel !== level,
-      })),
+      // 줄은 하나고 지금 값을 말한다 — 누르면 그 자리에서 세 수준이 펼쳐진다(대화 쪽 11판).
+      {
+        label: t('sidebar.notify.title'),
+        value: t(NOTIFY_LEVEL_KEY[notifyLevel]),
+        onSelect: () => {},
+        options: NOTIFY_LEVELS.map((level) => ({
+          label: t(NOTIFY_LEVEL_KEY[level]),
+          detail: t(NOTIFY_DETAIL_KEY[level]),
+          checked: notifyLevel === level,
+          onSelect: () => void getController().setChannelNotifyLevel(ch.id, level),
+        })),
+      },
       ],
       [
       { label: t('sidebar.menu.members'), onSelect: () => void openMembers(ch.id) },
@@ -1581,12 +1235,18 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
               {...props}
               tabIndex={-1}
               onClick={() => { if (props['aria-expanded']) onClick(); }}
-              className="flex flex-1 items-center"
+              className={`flex min-w-0 flex-1 items-center rounded-row ${props['aria-expanded'] ? 'ring-1 ring-state-active' : ''}`}
             >
               {ChannelButton}
             </div>
           )}
           items={menuItems}
+          header={(
+            <div className="truncate text-meta font-semibold text-fg-muted">
+              {ch.visibility === 'private' ? '🔒' : '#'} {ch.name}{isArchived && ` · ${t('sidebar.menu.archivedNote')}`}
+            </div>
+          )}
+          className="w-[252px]"
           placement="bottom"
           openOnContextMenu
         />
@@ -1770,7 +1430,7 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
         왜 레일이 아니라 여기인지는 `SidebarFind.tsx` 주석에 있다(레일 문서가 다섯째 칸을
         막았고, 찾기는 애초에 칸이 아니다).
       */}
-      <SidebarFind onOpenChannelDirectory={onOpenChannelDirectory} />
+      <SidebarFind onOpen={onOpenSearch} />
       {/*
         `aria-label` 이 붙었다. 이 화면에는 이제 `nav` 가 둘이다(레일의 `주 목록`) — 이름
         없는 랜드마크가 섞여 있으면 스크린리더의 랜드마크 목록에 "navigation" 이 두 개
@@ -1809,6 +1469,16 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
           기다리는 것이라 수가 늘 보여야 한다. 0 이면 수를 그리지 않는다(0 배지는 소음이다).
         */}
         <MyTurnRow active={myTurnActive} rowClass={row} />
+        {/* 수를 달지 않는다 — 세려면 사이드바가 서 있는 내내 저장소마다 avcs 를 두드려야 한다. */}
+        <button
+          data-testid="sidebar-proposals"
+          aria-current={proposalsActive ? 'page' : undefined}
+          className={`${row(proposalsActive)} mb-1 ${proposalsActive ? 'font-semibold text-accent-text' : ''}`}
+          onClick={() => useActiveStore.getState().set({ proposalsOpen: true, myTurnOpen: false })}
+        >
+          <span aria-hidden="true" className="text-fg-subtle">⇄</span>
+          {t('collab.title')}
+        </button>
         {/*
           즐겨찾기가 **채널 위**에 선다(문서). 채널이 서른이면 매일 보는 셋과 반년째 안 본
           스물일곱이 같은 무게로 줄 서 있고, 이 묶음이 그것을 가른다 — 그 아래는 "가끔 뒤지는
@@ -2004,44 +1674,8 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
         )}
         </>
         )}
-        {/*
-          DM 한 목록 — **`DIRECT MESSAGES` 와 `AGENTS` 가 합쳐졌다**(정본 문서
-          `docs/desktop-rail.html` 2단계).
-
-          문서: *"DM 은 사람과 에이전트를 안 가른다. 한 목록에 최근순으로 섞이고 줄 모양이
-          같다 — 목록만 봐서는 누가 에이전트인지 알 수 없다. '사람끼리 일하듯'이 컨셉이면
-          대화 목록이 그것을 가장 먼저 보여주는 자리다."*
-
-          **머리글이 없어졌다.** `DIRECT MESSAGES` 라는 묶음 이름은 그 아래가 `AGENTS` 와
-          갈려 있을 때만 뜻이 있었다 — 묶음이 하나면 이름은 아무것도 구분하지 않고, 레일의
-          `DM` 칸이 이미 같은 말을 하고 있다. 같은 말을 두 번 하는 자리를 남기면 그것이
-          곧 문서가 없애려던 "두 묶음"의 흔적이다.
-
-          정렬은 `dmPeers` 가 하고(그 주석에 근거), 줄 모양은 `dmRow` 하나가 진다.
-        */}
-        {panel === 'dm' && (
-        <div>
-          {/*
-            DM 의 `+` 도 목록의 **첫 칸**이다(#488 A2). 예전에는 섹션 머리 오른쪽 끝의 작은
-            버튼이라 채널의 `+` 와 모양도 자리도 달랐다 — 같은 일을 하는 것이 목록마다 다르게
-            생기면 사람은 매번 새로 찾는다.
-          */}
-          {addRow(t('sidebar.dm.new'), () => setPickerOpen((v) => !v), 'add-dm')}
-          {pickerOpen ? (
-            <div className="mb-1 rounded-row border border-border bg-surface-raised p-1">
-              {others.map((a) => (
-                <button key={a.id} className={row(false)}
-                  onClick={() => { setPickerOpen(false); void getController().startDm(a.id); }}>
-                  {a.handle}
-                  <span className="text-meta text-fg-subtle">{a.kind}</span>
-                </button>
-              ))}
-            </div>
-          ) : (
-            dmPeers.map(dmRow)
-          )}
-        </div>
-        )}
+        {/* DM 칸 — 줄 모양·차례·새 대화 고르기는 `DmList` 가 진다. */}
+        {panel === 'dm' && <DmList onOpenClaudeReauth={onOpenClaudeReauth} />}
         {/*
           **얼굴 그리드** — 정본 문서 `docs/desktop-rail.html` 3단계.
 
@@ -2089,111 +1723,17 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
           시험이 두 칸을 구별할 수 있다.
         */}
         {/*
-          협업 칸(`docs/desktop-collab.html` 다섯째 칸). 내용은 `Collab.tsx` 에 있다 — 이
-          파일은 이미 충분히 길고, 새 칸을 여기서 펼치면 다음 칸도 여기로 온다.
-        */}
-        {/*
           북마크 칸(소유자, 2026-10-15 — 모달에서 옮겨 왔다). DM 칸과 같은 자리·같은 규칙이다:
           이 칸일 때만 그리므로 목록 조회도 칸을 열 때 돈다.
         */}
         {panel === 'saved' && <SavedMessages />}
-        {panel === 'collab' && (
-          <Collab
-            snapshot={collab}
-            filter={collabFilter}
-            onFilterChange={setCollabFilter}
-            /*
-              avcs actor 키 → harkroom 계정 → handle. 계정을 모르면 **키를 그대로** 보인다
-              (서버가 모르는 키를 `actors` 에 넣지 않는다 — 그것이 외부 작업자다).
-            */
-            handleOf={(accountId) => accounts[accountId]?.handle ?? accountId}
-            onOpenChannel={(channelId) => { void getController().openChannel(channelId); }}
-            onOpenProjectionSettings={onOpenProjectionSettings}
-          />
-        )}
         {/*
           **Agents 칸은 에이전트 목록만 세운다**(UX ⑨a, designer 사양). 여기 있던 "지금 도는 턴"·"기다리는 것"
           요약은 본문 관제탑(`AgentTower`)과 같은 목록이었다 — 이 칸이 열리면 관제탑이 늘 함께 보이므로 같은
           사실이 한 화면에 두 벌 섰다. 턴과 대기는 본문 한 곳에서 보고, 멈춘다.
         */}
         {panel === 'agents' && (
-          <AgentGrid
-            /*
-              **스토어의 계정 목록을 그대로 넘긴다.** `listAgents()` 를 여기서 다시 부르지
-              않는다 — 같은 에이전트 목록이 두 곳에 유지되기 시작하면 한쪽만 낡는다.
-              그 대가로 `instructions`(역할 설명)가 없어 검색이 이름만 훑는데, 그것은
-              `AgentGrid` 가 옵셔널로 받는다(`AgentCardSubject` 주석).
-
-              `disabled` 를 걸러내지 않는다: `AccountView.disabled` 주석이 *"디렉터리에서
-              빼지 않고 표시만 한다"* 고 정했고, 여기서 빼면 비활성 에이전트가 화면에서
-              통째로 사라져 되살릴 길이 설정뿐이 된다.
-            */
-            agents={panelAgents}
-            /*
-              **고른 것을 표시하지 않는다.** 설정에서 이 값은 "지금 상세를 열어 둔 카드"이고,
-              여기서 카드를 누르면 화면이 **설정으로 넘어가므로**(아래 `onPick`) 이 격자는
-              그 순간 언마운트된다 — 표시할 "열어 둔 카드"가 이 칸에는 남지 않는다.
-              활성 DM 을 여기에 대입하면 강조가 두 곳에서 같은 사실을 말한다 — DM 칸이
-              이미 활성 줄을 면으로 표시한다.
-            */
-            selectedId={null}
-            runnerStates={runnerStates}
-            online={online}
-            connected={connected}
-            /*
-              **카드를 누르면 그 에이전트의 설정이 열린다.**
-
-              전 판본은 `startDm` 이었고 근거로 *"옛 목록이 이미 `startDm` 이었다"* 와
-              문서의 *"인력"* 을 들었다. **그 근거가 뒤집혔다**(소유자, 2026-09-08):
-              *"이미 메시지를 보내는 건 DM 으로 보낼 수 있잖아."*
-
-              이 칸이 DM 을 열면 **같은 것으로 가는 길이 둘**이 된다 — 바로 위 DM 칸이
-              이미 대화 목록이고, 거기에 이 에이전트의 줄이 (없으면 `New` 로) 선다.
-              2단계 주석이 필터를 남길 때 쓴 그 문장이 여기에 되돌아온 것이고, 3단계가
-              그 문장을 비켜 간 근거는 *"두 칸이 답하는 물음이 다르다"* 였다:
-              DM 칸은 *"최근에 누구와 무슨 말을 했나"*, 이 칸은 *"우리 팀에 누가 있고 지금
-              일할 수 있나"*. **누르는 동작도 그 물음을 따라야** 두 칸이 진짜로 갈린다 —
-              인력을 누르는 것은 그 사람의 **자리를 보는 것**이다(하네스·모델·역할·러너).
-
-              레일을 한 번 더 누른 대가는 그대로 남는다: 이 칸은 설정 화면이 못 하는 일을
-              한다 — 격자에서 얼굴로 상태를 훑고, 멈춘 것은 ▶ 로 여기서 바로 켠다.
-            */
-            onPick={(a) => {
-              /*
-                **설정을 볼 수 없는 사람은 프로필로 보낸다.** 판정은 `canSeeAgentConfig`
-                하나가 갖고(그 주석에 근거), 그 문을 못 여는 사람에게 설정을 열면
-                `GET /accounts/agents` 가 403 을 내어 "목록을 받지 못했다"만 남는다 —
-                갈 수 있는데 할 수 있는 것이 없는 곳을 만들지 않는다(design.md §4).
-
-                프로필을 고른 것은 **본문 멘션의 선례와 같게** 두기 위해서다
-                (`MessageBody` 의 `target`): admin·소유자는 설정, 그 외는 프로필. 프로필에는
-                `DM 열기`가 서 있으므로 대화로 가는 길도 여기서 끊기지 않는다.
-              */
-              if (canSeeAgentConfig(a, me)) { onOpenAgentConfig(a.id); return; }
-              onOpenProfile(a.id);
-            }}
-            /*
-              **만들기 문을 이 칸에 두지 않는다.** A2 가 정한 것을 그대로 따른다:
-              *"설정으로 가는 `+ Add or edit agents` 는 nav 에서 사라진다(이동 사이에 설정이
-              끼어 있었다)."* 만들기는 설정의 일이고 그 문은 이미 `+ Create agent` 로 서
-              있다. 여기에 `+` 를 두면 A2 가 없앤 것 — 목록 사이에 낀 설정 진입점 — 이
-              모양만 카드로 바꿔 되돌아온다.
-
-              `onCreate` 는 `canCreate` 가 false 면 불릴 수 없지만 옵셔널이 아니다.
-              **눌러도 아무 일이 없는 함수를 넘기지 않는다**(design.md §4): 두 값이 갈리는
-              날 조용히 죽은 버튼이 생기는 대신 여기서 명시적으로 던진다.
-            */
-            // 던지는 말은 **화면 문자열이 아니다** — 개발자가 스택 트레이스에서 읽는 것이라
-            // 사전에 넣지 않는다(사전이 사람에게 보이지 않는 말을 지고 있게 된다).
-            onCreate={() => { throw new Error('사이드바에서는 에이전트를 만들지 않는다 — 설정의 일이다'); }}
-            canCreate={false}
-            /*
-              앞 판본은 여기 ▶(다시 띄우기)가 있었다. 러너를 띄우는 것은 오퍼레이터의 일이
-              됐으므로(스펙 2026-09-20 §2) 사이드바에서 켤 손잡이가 없다 — 멈춘 에이전트를
-              살리는 길은 설정의 배정이다.
-            */
-            place="sidebar"
-          />
+          <AgentPanelList onOpenAgentConfig={onOpenAgentConfig} onOpenProfile={onOpenProfile} onOpenClaudeReauth={onOpenClaudeReauth} />
         )}
         {/*
           **대기 사슬이 여기 있었다**(#488 A3-b). 인박스로 옮겼다 — 이 `nav` 는
@@ -2249,7 +1789,9 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
 function MyTurnRow({ active, rowClass }: { active: boolean; rowClass: (active: boolean) => string }) {
   const t = useT();
   const snapshot = useMyTurn(true);
-  const count = snapshot.kind === 'known' ? snapshot.open.items.length : 0;
+  // 한 번 못 받았다고 수를 지우지 않는다 — 기다리는 것이 없다는 뜻으로 읽힌다.
+  const open = openOf(snapshot);
+  const count = open?.items.length ?? 0;
   // 옛 서버(길 없음)면 줄을 그리지 않는다 — 눌러도 「불러오지 못했다」만 서는 줄은 죽은 문이다.
   if (snapshot.kind === 'absent') return null;
   return (
@@ -2257,17 +1799,17 @@ function MyTurnRow({ active, rowClass }: { active: boolean; rowClass: (active: b
       data-testid="sidebar-my-turn"
       aria-current={active ? 'page' : undefined}
       className={`${rowClass(active)} mb-1 ${active ? 'font-semibold text-accent-text' : ''}`}
-      onClick={() => useActiveStore.getState().set({ myTurnOpen: true })}
+      onClick={() => useActiveStore.getState().set({ myTurnOpen: true, proposalsOpen: false })}
     >
       <span aria-hidden="true" className="text-fg-subtle">◉</span>
       {t('myTurn.sidebar')}
       {count > 0 && (
         <span
           data-testid="sidebar-my-turn-count"
-          aria-label={t('myTurn.badgeAria', { count })}
+          aria-label={t(open?.truncated ? 'myTurn.badgeAriaMore' : 'myTurn.badgeAria', { count })}
           className="ml-auto shrink-0 rounded-full bg-accent px-1.5 text-meta font-semibold text-fg-on-strong"
         >
-          {count}
+          {count}{open?.truncated ? '+' : ''}
         </span>
       )}
     </button>

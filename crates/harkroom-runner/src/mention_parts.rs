@@ -142,6 +142,10 @@ pub struct LoopCtx {
     pub turn_start_seq: i64,
     /// **이 시도의** 계정 폴더(`AttemptAccount::config_dir`) — 기록 읽개는 이 폴더만 본다(#2039 와 같은 경계).
     pub claude_config_dir: Option<PathBuf>,
+    /// **이 시도의** opencode·kilo 격리 홈(H11c-2 B2 — 풀 계정이면 그 계정 홈). 기록 조회는 이 홈에 묻는다. 그 밖은 `None`.
+    pub opencode_home: Option<PathBuf>,
+    /// **이 시도의** pi 홈(H11c-2 B3 — 풀 계정이면 그 계정 홈). 풀 계정으로 돌지 않으면 `None`(탐침은 멘션의 pi 홈을 쓴다).
+    pub pi_home: Option<PathBuf>,
     /// **이 시도의** 「턴이 끝났다」 신호 — 시도마다 새로 짓는다. [`run_beside`] 가 PTY 턴이 끝날 때(정상·패닉 모두) 세운다.
     pub ended: Arc<AtomicBool>,
 }
@@ -275,6 +279,8 @@ pub struct AfterCtx {
     pub reclaimed: bool,
     /// 하네스 기록 꼬리가 이 턴의 `end_turn` 이었다(정본 `end.finished`).
     pub finished: bool,
+    /// 사람이 이 멘션을 [중단] 했다([`LiveSlot::human_canceled`]) — 하네스가 0 으로 끝나도 「멈췄습니다」로 닫는다.
+    pub human_canceled: bool,
 }
 /// 비밀 마운트 닫개.
 pub type MountFn<'a> = Box<dyn FnMut(&str) -> Result<(), SecretMountError> + 'a>;
@@ -332,6 +338,16 @@ impl crate::turn_gate::GateIo for HumanIo<'_> {
     }
 }
 
+/// 스레드 층 묶음 — 계획판 고정 · 메모 고정 · 계획판 상태 · 사람 말 · 부모 계획 · 작업 사실.
+type ThreadPins = (
+    crate::thread_plan_pin::ThreadPlanPlan,
+    crate::thread_note_pin::ThreadNotePlan,
+    crate::thread_plan_pin::ThreadPlanState,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+);
+
 /// `memory.search`(recall 모드) 닫개.
 pub type RecallSearchFn<'a> = Box<
     dyn Fn(&str, &crate::memory_pin::RecallOpts) -> Result<crate::memory_pin::RecallResult, String>
@@ -341,12 +357,20 @@ pub type RecallSearchFn<'a> = Box<
 pub type ReadNoteFn<'a> = Box<dyn Fn(&str) -> Result<Option<crate::mcp::ThreadNote>, String> + 'a>;
 /// `thread.plan` 읽기 닫개(스레드 루트 id) — 응답의 `plan` 그대로.
 pub type ReadPlanFn<'a> = Box<dyn Fn(&str) -> Result<Option<serde_json::Value>, String> + 'a>;
+/// `turn.context` 읽기 닫개(스레드 루트 id) — 서버 턴 맥락 문서의 층들.
+pub type ReadContextFn<'a> =
+    Box<dyn Fn(&str) -> Result<Vec<crate::mcp::TurnContextLayer>, String> + 'a>;
+/// `message.read` 닫개(인자 그대로 → 글 행들) — 사람 말 층(TC3)의 로컬 조립 읽기.
+pub type ReadMessagesFn<'a> =
+    Box<dyn Fn(&serde_json::Value) -> Result<Vec<serde_json::Value>, String> + 'a>;
 /// 승인된 스킬 목록 닫개(정본 `harkroom.listApprovedSkills`). 실패는 던진다 — 빈 목록으로 뭉개면 있는 스킬이 지워진다.
 pub type ListSkillsFn<'a> = Box<dyn Fn() -> Result<Vec<crate::skills_sync::Skill>, String> + 'a>;
 /// 진행 줄 닫개(`message.progress` — channel·body·anchor). lane 판 경고 한 줄에 쓴다.
 pub type PostProgressFn<'a> = Box<dyn Fn(&str, &str, Option<&str>) -> Result<(), String> + 'a>;
 /// `memory.recalled` 닫개(실은 키, 턴 id).
 pub type RecordRecallFn<'a> = Box<dyn Fn(&[String], &str) -> Result<(), String> + 'a>;
+/// `POST /skills/usage` 닫개(부른 스킬 이름들).
+pub type RecordSkillUseFn<'a> = Box<dyn Fn(&[String]) -> Result<(), String> + 'a>;
 
 /// 정본 `recallQuery` — 앞 턴이 먹인 뒤의 남(나 아님·진행 글 아님)의 새 말 끝 셋, 1000자. 깨움 턴은 찾지 않는다(빈 값).
 pub fn recall_query(
@@ -404,6 +428,9 @@ struct Current {
     extra_mcp: Vec<(String, crate::turn_files::McpServerEntry)>,
     /// 이 시도의 codex 프리셋이 avcs 를 싣는가 — 설정 파일을 따른다(`turn_files::codex_preset_avcs`).
     preset_avcs: bool,
+    /// 이 턴의 채널·스레드 id — codex 승인 요청 hook 이 카드를 세울 자리(`HARKROOM_TURN_CHANNEL`·`HARKROOM_TURN_THREAD`).
+    channel_id: String,
+    thread_root_id: String,
 }
 
 impl Current {
@@ -502,10 +529,17 @@ pub struct MentionParts<'a, P: PrepareIo, S: PtyTurnSink> {
     pub recall_search: Option<RecallSearchFn<'a>>,
     /// 정본 `harkroom.recordRecall`(`memory.recalled`) — 성공한 턴 뒤, 실제로 실은 recall 만. 실패는 로그만.
     pub record_recall: Option<RecordRecallFn<'a>>,
+    /// 정본 `harkroom.recordSkillUse` — 성공한 턴 뒤, 이 턴에 부른 스킬만. 실패는 로그만.
+    pub record_skill_use: Option<RecordSkillUseFn<'a>>,
     /// 정본 `harkroom.readThreadNote`(`thread.note`) — 없거나 실패하면 이번 턴은 메모를 싣지 않는다.
     pub read_note: Option<ReadNoteFn<'a>>,
     /// 정본 `harkroom.readThreadPlan`(`thread.plan`) — 없거나 실패하면 이번 턴은 계획판을 싣지 않는다.
     pub read_plan: Option<ReadPlanFn<'a>>,
+    /// s20 TC12b — 서버 `turn.context`. 메모·계획판을 **전문으로** 싣는 턴이면 그 글자를 이것에서 받는다(판 비교·바뀐 때만
+    /// 싣기는 위 두 읽기로 그대로). 없거나 실패하면 로컬 조립(옛 서버 대비).
+    pub read_context: Option<ReadContextFn<'a>>,
+    /// s31 TC3 — 사람 말 층의 로컬 조립 읽기(`message.read`). 서버 문서에 `human-words` 층이 없을 때만 쓴다. 없으면 로컬 조립을 하지 않는다.
+    pub read_messages: Option<ReadMessagesFn<'a>>,
     /// 정본 `syncSkills` 의 목록 읽기 — 있으면 띄우기 전에 스킬을 깔고 작업 폴더 설정을 걷는다(`scrubWorkspaceSettings`).
     /// 없으면 둘 다 하지 않는다(시험용).
     pub list_skills: Option<ListSkillsFn<'a>>,
@@ -533,9 +567,181 @@ pub struct MentionParts<'a, P: PrepareIo, S: PtyTurnSink> {
     last_ctx: Option<LoopCtx>,
     /// 이 시도의 신호 파일을 PTY 턴이 끝난 직후(지우기 전) 읽은 값(T4c).
     last_gate: Option<crate::mention_turn_parts::GateSignal>,
+    /// 멘션이 받은 codex 홈·준비 묶음(첫 시도 전 값, C1b) — 시도마다 풀 계정 홈으로 바꿀 때 바탕으로 쓴다.
+    codex_turn_base: Option<CodexTurnBase>,
+    /// 멘션이 받은 opencode·kilo 홈·준비 묶음(첫 시도 전 값, H11c-2 B2) — 시도마다 풀 계정 홈으로 바꿀 때 바탕으로 쓴다.
+    opencode_turn_base: Option<OpencodeTurnBase>,
+    /// 멘션이 받은 pi 홈·준비 묶음(첫 시도 전 값, H11c-2 B3) — 시도마다 풀 계정 홈으로 바꿀 때 바탕으로 쓴다.
+    pi_turn_base: Option<PiTurnBase>,
 }
 
+/// 풀 계정 홈을 못 맞춘 시도의 오류(H11c-2 C k1). 로그인 원본 검사 거절이면 그 시도를 띄우지 않고 **그 계정에 「로그인 풀림」
+/// 표지**를 세워 다음 계정으로 넘긴다(구조값 오류 `Credential` — 표식은 그 하네스 축의 그 계정 폴더에 선다, `turn_policy`).
+/// 그 밖의 준비 실패는 지금처럼 그 시도를 실패로 닫는다. 로그 문장엔 경로·이름이 없다([`crate::pool_login::PoolLoginError`]).
+pub(crate) fn pool_prep_failure(
+    harness: crate::adapter::AgentHarness,
+    e: &crate::pool_login::PoolPrepError,
+) -> AttemptError {
+    let mut err = AttemptError {
+        message: PREPARE_FAILED.to_string(),
+        ..AttemptError::default()
+    };
+    if let crate::pool_login::PoolPrepError::Login(_) = e {
+        err.marks.harness_turn_error = Some(crate::harness_records::HarnessTurnError {
+            harness,
+            kind: crate::harness_records::HarnessErrorKind::Credential,
+            info: "pool_login_rejected".to_string(),
+            message: String::new(),
+        });
+    }
+    err
+}
+
+type PiTurnBase = (Option<PathBuf>, Option<crate::pi_prep::PiPrep>);
+
+type OpencodeTurnBase = (Option<PathBuf>, Option<crate::opencode_prep::OpencodePrep>);
+
+type CodexTurnBase = (Option<PathBuf>, Option<crate::codex_prep::CodexTurn>);
+
 impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
+    /// codex 풀 계정 축(C1b) — 이 시도의 codex 홈을 그 시도의 계정 홈으로 묶는다. 계정 축이 codex 것인 하네스(`pooled`)에서
+    /// 풀 계정을 받았을 때만 바꾸고, 아니면 멘션이 받은 홈(첫 값) 그대로다. 풀 계정 홈을 못 맞추면 그 시도를 띄우지 않는다 —
+    /// 다른 계정·기본 로그인으로 대신 돌지 않는다. 풀·계정 이름은 로그에 싣지 않는다.
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn bind_codex_attempt(
+        &mut self,
+        account: Option<&ClaudeAccount>,
+    ) -> Result<(), AttemptError> {
+        if self.harness != crate::adapter::AgentHarness::Codex
+            || !crate::adapter::has_account_pool(self.harness).unwrap_or(false)
+        {
+            return Ok(());
+        }
+        let (home0, turn0) = self
+            .codex_turn_base
+            .get_or_insert_with(|| (self.codex_home.clone(), self.codex.clone()))
+            .clone();
+        let pooled = account.and_then(|a| Some((a.pool.as_deref()?, a)));
+        match (pooled, turn0.as_ref()) {
+            (Some((pool, a)), Some(cx)) => {
+                let t = cx
+                    .for_pool_account(pool, &a.name, &a.config_dir, &|l| eprintln!("{l}"))
+                    .map_err(|_| {
+                        eprintln!(
+                            "[mentionTurn] {}: codex 풀 계정 홈을 맞추지 못했다",
+                            self.key
+                        );
+                        AttemptError {
+                            message: PREPARE_FAILED.to_string(),
+                            ..AttemptError::default()
+                        }
+                    })?;
+                self.codex_home = Some(t.prep.home.clone());
+                self.codex = Some(t);
+            }
+            _ => {
+                self.codex_home = home0;
+                self.codex = turn0;
+            }
+        }
+        Ok(())
+    }
+
+    /// opencode·kilo 풀 계정 축(H11c-2 B2) — 이 시도의 홈을 그 시도의 계정 홈(`opencode-pool-homes/<풀>/<계정>`)으로 묶는다. 계정
+    /// 축이 그 하네스 것일 때([`crate::adapter::rotates_accounts`] — 등록부 `pool_turns` 까지 켜졌을 때) 풀 계정을 받았을 때만 바꾸고,
+    /// 아니면 멘션이 받은 홈 그대로다. 못 맞추면 그 시도를 띄우지 않는다 — 다른 계정·사람 로그인으로 대신 돌지 않는다.
+    /// 풀·계정 이름은 로그에 싣지 않는다.
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn bind_opencode_attempt(
+        &mut self,
+        account: Option<&ClaudeAccount>,
+    ) -> Result<(), AttemptError> {
+        if crate::adapter::xdg_app_for(self.harness).is_none()
+            || !crate::adapter::rotates_accounts(self.harness)
+        {
+            return Ok(());
+        }
+        let (home0, prep0) = self
+            .opencode_turn_base
+            .get_or_insert_with(|| (self.opencode_home.clone(), self.opencode.clone()))
+            .clone();
+        let pooled = account.and_then(|a| Some((a.pool.as_deref()?, a)));
+        match (pooled, prep0.as_ref()) {
+            (Some((pool, a)), Some(oc)) => {
+                let p = oc
+                    .for_pool_account(pool, &a.name, &a.config_dir)
+                    .map_err(|e| {
+                        eprintln!(
+                            "[mentionTurn] {}: opencode 풀 계정 홈을 맞추지 못했다: {e}",
+                            self.key
+                        );
+                        pool_prep_failure(self.harness, &e)
+                    })?;
+                self.opencode_home = Some(p.home.clone());
+                self.opencode = Some(p);
+            }
+            // 풀 계정을 받았는데 준비 묶음이 없다 — 사람 로그인 홈으로 대신 돌지 않는다.
+            (Some(_), None) => {
+                return Err(AttemptError {
+                    message: PREPARE_FAILED.to_string(),
+                    ..AttemptError::default()
+                });
+            }
+            (None, _) => {
+                self.opencode_home = home0;
+                self.opencode = prep0;
+            }
+        }
+        Ok(())
+    }
+
+    /// pi 풀 계정 축(H11c-2 B3) — 이 시도의 pi 홈을 그 시도의 계정 홈(`pi-pool-homes/<풀>/<계정>`)으로 묶는다. 계정 축이 pi 것일
+    /// 때([`crate::adapter::rotates_accounts`] — 등록부 `pool_turns` 까지 켜졌을 때) 풀 계정을 받았을 때만 바꾸고, 아니면 멘션이
+    /// 받은 홈 그대로다. 홈을 짓는 것(`ensure`)은 아래 준비가 한다(pi 턴 직전 몫). 못 맞추면 그 시도를 띄우지 않는다 — 다른
+    /// 계정·사람 로그인으로 대신 돌지 않는다. 풀·계정 이름은 로그에 싣지 않는다.
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn bind_pi_attempt(
+        &mut self,
+        account: Option<&ClaudeAccount>,
+    ) -> Result<(), AttemptError> {
+        if !crate::adapter::uses_pi_home(self.harness)
+            || !crate::adapter::rotates_accounts(self.harness)
+        {
+            return Ok(());
+        }
+        let (home0, prep0) = self
+            .pi_turn_base
+            .get_or_insert_with(|| (self.pi_home.clone(), self.pi.clone()))
+            .clone();
+        let pooled = account.and_then(|a| Some((a.pool.as_deref()?, a)));
+        let failed = || AttemptError {
+            message: PREPARE_FAILED.to_string(),
+            ..AttemptError::default()
+        };
+        match (pooled, prep0.as_ref()) {
+            (Some((pool, a)), Some(pi)) => {
+                let p = pi
+                    .for_pool_account(pool, &a.name, &a.config_dir)
+                    .map_err(|e| {
+                        eprintln!(
+                            "[mentionTurn] {}: pi 풀 계정 홈을 맞추지 못했다: {e}",
+                            self.key
+                        );
+                        pool_prep_failure(self.harness, &e)
+                    })?;
+                self.pi_home = Some(p.home.clone());
+                self.pi = Some(p);
+            }
+            // 풀 계정을 받았는데 준비 묶음이 없다 — 사람 로그인 홈으로 대신 돌지 않는다.
+            (Some(_), None) => return Err(failed()),
+            (None, _) => {
+                self.pi_home = home0;
+                self.pi = prep0;
+            }
+        }
+        Ok(())
+    }
+
     /// 빈 준비 자리로 만든다(나머지 칸은 부르는 쪽이 채운다).
     #[allow(clippy::too_many_arguments)]
     pub fn with_parts(
@@ -584,8 +790,11 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
             react_gate: None,
             recall_search: None,
             record_recall: None,
+            record_skill_use: None,
             read_note: None,
             read_plan: None,
+            read_context: None,
+            read_messages: None,
             list_skills: None,
             drop_tool_grants: false,
             post_progress: None,
@@ -600,6 +809,9 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
             cur: None,
             last_ctx: None,
             last_gate: None,
+            codex_turn_base: None,
+            opencode_turn_base: None,
+            pi_turn_base: None,
         }
     }
 
@@ -660,11 +872,7 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
         &self,
         prepared: &Prepared,
         target: &MentionTarget,
-    ) -> (
-        crate::thread_plan_pin::ThreadPlanPlan,
-        crate::thread_note_pin::ThreadNotePlan,
-        crate::thread_plan_pin::ThreadPlanState,
-    ) {
+    ) -> Result<ThreadPins, String> {
         use crate::thread_note_pin::ThreadNoteState;
         use crate::thread_plan_pin::ThreadPlanState;
         let s = &prepared.session;
@@ -708,24 +916,176 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
             _ => ThreadPlanState::Unavailable,
         };
         let sid = s.rec.session_id.as_deref();
-        (
-            crate::thread_plan_pin::plan_thread_plan(
-                &self.state_dir,
-                &self.key,
-                sid,
-                s.is_first_turn,
-                &self.me_id,
-                &plan,
-            ),
-            crate::thread_note_pin::plan_thread_note(
-                &self.state_dir,
-                &self.key,
-                sid,
-                s.is_first_turn,
-                &note,
-            ),
+        // 소유자 아닌 사람의 일이면 로컬 조립을 쓰지 않는다 — 「못 읽음」으로 두면 고정도 건드리지 않고, 아래에서 서버 층만 싣는다.
+        let required = target.context_required();
+        let (local_plan, local_note) = if required {
+            (&ThreadPlanState::Unavailable, &ThreadNoteState::Unavailable)
+        } else {
+            (&plan, &note)
+        };
+        let mut plan_pin = crate::thread_plan_pin::plan_thread_plan(
+            &self.state_dir,
+            &self.key,
+            sid,
+            s.is_first_turn,
+            &self.me_id,
+            local_plan,
+        );
+        let mut note_pin = crate::thread_note_pin::plan_thread_note(
+            &self.state_dir,
+            &self.key,
+            sid,
+            s.is_first_turn,
+            local_note,
+        );
+        // s20 TC12b — 전문으로 싣는 층은 서버 턴 맥락 문서의 글자로 바꾼다. 바뀐 판 알림·지워짐 알림은 서버 문서에 없어 로컬 그대로.
+        let full_note = match local_note {
+            ThreadNoteState::Note(n) => {
+                !note_pin.lines.is_empty()
+                    && note_pin.lines == crate::thread_note_pin::thread_note_lines(n, false)
+            }
+            _ => false,
+        };
+        let full_plan = match local_plan {
+            ThreadPlanState::Plan(p) => {
+                !plan_pin.lines.is_empty()
+                    && plan_pin.lines
+                        == crate::thread_plan_pin::thread_plan_lines(p, &self.me_id, false)
+            }
+            _ => false,
+        };
+        // 사람 말 층(s31 TC3)은 매 턴 싣는다(세션 안 씀, S0) — 그래서 서버 문서는 앵커가 있으면 늘 묻는다.
+        let served = match (anchor, self.read_context.as_ref()) {
+            (Some(a), Some(read)) => Some(read(a)),
+            _ => None,
+        };
+        if required {
+            let layers = match &served {
+                Some(Ok(layers)) => layers,
+                Some(Err(e)) => return Err(format!("서버 턴 맥락 문서를 못 받았다: {e}")),
+                None => return Err("서버 턴 맥락 문서를 물을 길이 없다".into()),
+            };
+            let lines = |name: &str| -> Vec<String> {
+                layers
+                    .iter()
+                    .find(|l| l.name == name)
+                    .map(|l| l.text.split('\n').map(str::to_owned).collect())
+                    .unwrap_or_default()
+            };
+            plan_pin.lines = lines("thread-plan");
+            note_pin.lines = lines("thread-note");
+        }
+        let mut human: Option<Vec<String>> = None;
+        if let Some(Ok(layers)) = &served
+            && let Some(l) = layers.iter().find(|l| l.name == "human-words")
+        {
+            human = Some(l.text.split('\n').map(str::to_owned).collect());
+        }
+        // s23 TC9 — 작업 사실 줄은 서버 층만 싣는다(로컬 조립 없음 — 옛 서버면 이 층이 없다).
+        let facts = match &served {
+            Some(Ok(layers)) => crate::mcp::work_facts_lines(layers),
+            _ => Vec::new(),
+        };
+        // s41 TC11 — 하위 스레드면 부모 계획의 연결 그룹 한 줄 + 앞뒤 인계 칸(서버 층만, 같은 채널 부모만).
+        let parent = match &served {
+            Some(Ok(layers)) => crate::mcp::parent_plan_lines(layers),
+            _ => Vec::new(),
+        };
+        // 서버가 가르는 턴이면 사람 말을 로컬로 조립하지 않는다 — 누구의 말인지 가르는 규칙은 서버에만 있다.
+        let split = target
+            .context_asker
+            .as_deref()
+            .is_some_and(|a| a != "unknown");
+        if let (None, false, Some(a), Some(read)) =
+            (&human, split, anchor, self.read_messages.as_ref())
+        {
+            human = self.local_human_words(a, &target.channel_id, read);
+        }
+        // s99 EC6 — 결정 장부 층은 서버 층만(로컬 조립 없음). 사람 말 층 바로 앞에 싣는다(같은 스레드 공통 층).
+        if let Some(Ok(layers)) = &served {
+            let decisions = crate::mcp::thread_decisions_lines(layers);
+            if !decisions.is_empty() {
+                let mut both = decisions;
+                if let Some(h) = human.take() {
+                    both.push(String::new());
+                    both.extend(h);
+                }
+                human = Some(both);
+            }
+            // 요지판 층도 서버 층만 — 사람 말 층 바로 뒤에 싣는다(같은 스레드 공통 층).
+            let board = crate::mcp::thread_facts_lines(layers);
+            if !board.is_empty() {
+                let mut both = human.take().unwrap_or_default();
+                if !both.is_empty() {
+                    both.push(String::new());
+                }
+                both.extend(board);
+                human = Some(both);
+            }
+        }
+        if let (true, Some(served)) = (full_note || full_plan, served) {
+            match served {
+                Ok(layers) => {
+                    let layer = |name: &str| {
+                        layers
+                            .iter()
+                            .find(|l| l.name == name)
+                            .map(|l| l.text.as_str())
+                    };
+                    if full_plan {
+                        take_server_layer(
+                            &mut plan_pin.lines,
+                            layer("thread-plan"),
+                            "계획판",
+                            &self.key,
+                        );
+                    }
+                    if full_note {
+                        take_server_layer(
+                            &mut note_pin.lines,
+                            layer("thread-note"),
+                            "메모",
+                            &self.key,
+                        );
+                    }
+                }
+                // 옛 서버(`unsupported_call`)·거절·모양 오류 — 지금 방식(로컬 조립)으로 싣는다. 오류 원문에 남의 글자는 없다(코드·메시지뿐).
+                Err(e) => eprintln!(
+                    "[mentionTurn] {}: 서버 턴 맥락 문서를 못 받았다 — 로컬 조립으로 싣는다: {e}",
+                    self.key
+                ),
+            }
+        }
+        Ok((
+            plan_pin,
+            note_pin,
             plan,
-        )
+            human.unwrap_or_default(),
+            parent,
+            facts,
+        ))
+    }
+
+    /// 사람 말 층의 로컬 조립(서버 문서에 그 층이 없을 때 — 옛 서버·거절, 또는 사람 말이 없는 스레드). 못 읽으면 싣지 않는다.
+    fn local_human_words(
+        &self,
+        root: &str,
+        channel_id: &str,
+        read: &ReadMessagesFn<'a>,
+    ) -> Option<Vec<String>> {
+        let [h, c] = crate::human_words_pin::read_filters(channel_id, root);
+        let rows = |base: &serde_json::Value| crate::human_words_pin::read_rows(base, &|a| read(a));
+        match (rows(&h), rows(&c)) {
+            (Ok(h), Ok(c)) => crate::human_words_pin::human_words_lines(&h, &c),
+            (Err(e), _) | (_, Err(e)) => {
+                // 오류 원문은 코드·메시지뿐이다(글 본문은 없다).
+                eprintln!(
+                    "[mentionTurn] {}: 사람 말 읽기 실패 — 이번 턴은 싣지 않는다: {e}",
+                    self.key
+                );
+                None
+            }
+        }
     }
 
     /// 부른 글이 가리키는 계획 단계를 펼친다(정본 `planRefLines`) — 이 스레드의 계획판은 이미 받은 판을, 다른 스레드는
@@ -775,6 +1135,18 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
         target: &MentionTarget,
     ) -> crate::memory_pin::MemoryPlan {
         let s = &prepared.session;
+        // 서버가 싣지 말라고 한 턴 — 기억을 못 읽은 턴과 같은 지시문으로 돈다(고정도 건드리지 않는다).
+        if target.memory_withheld {
+            return crate::memory_pin::plan_memory(
+                &self.state_dir,
+                &self.key,
+                s.rec.session_id.as_deref(),
+                s.is_first_turn,
+                &MemoryContext::Unavailable,
+                None,
+                s.fresh_wake,
+            );
+        }
         let query = recall_query(
             &prepared.fed.thread,
             s.rec.last_fed_seq,
@@ -879,6 +1251,9 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
         _turn_id: &str,
     ) -> Result<AttemptPrep, AttemptError> {
         let acc = AttemptAccount::of(account, is_last_account);
+        self.bind_codex_attempt(account)?;
+        self.bind_opencode_attempt(account)?;
+        self.bind_pi_attempt(account)?;
         // 디스크가 가득 차서 실패했으면 그렇게 적는다 — 실패한 그때 상태 폴더 자리의 여유를 잰다(`disk_full`).
         let disk_dir = self.state_dir.clone();
         let fail_with = move |storage_full: bool| AttemptError {
@@ -891,6 +1266,28 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
         };
         let fail = || fail_with(false);
         let mut new_id = crate::link::random_uuid;
+        let mut record = self.store.get(&self.key);
+        if let Some(r) = record.as_mut()
+            && crate::turn_prep::adopt_materialized_session(r, |h, id| {
+                // 판정할 길이 있는 하네스만(claude) — 대화형 턴 settle 과 같은 판정.
+                h == crate::adapter::AgentHarness::ClaudeCode
+                    && acc.config_dir.as_deref().is_some_and(|d| {
+                        crate::account_assign::shared::claude_session_file_exists(id, d)
+                    })
+            })
+        {
+            eprintln!(
+                "[mentionTurn] {}: 「첫 턴」 기록인데 세션 파일이 이미 있다 — 이어받기(-r)로 고친다",
+                self.key
+            );
+            if let Err(e) = self.store.put(&self.key, r.clone()) {
+                eprintln!(
+                    "[mentionTurn] {}: 세션 기록을 저장하지 못했다(이번 턴은 이어받는다): {}",
+                    self.key,
+                    e.kind()
+                );
+            }
+        }
         let prepared = prepare_turn(
             &mut self.io,
             PrepareInput {
@@ -900,7 +1297,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                     account: acc.name.as_deref(),
                     pool: acc.pool.as_deref(),
                 },
-                record: self.store.get(&self.key),
+                record,
                 new_workspace_dir: &self.new_workspace_dir,
                 me_id: &self.me_id,
                 handles: &self.handles,
@@ -915,11 +1312,15 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
         let memory = self.plan_memory_for(&prepared, target);
         // 스레드 계획판·메모(정본 `planThreadPlan`·`planThreadNote`) — 새 세션 전문, 이어받으면 바뀐 때만. 앞머리 차례는
         // 정본과 같다: 기억 → 계획판 → 메모.
-        let (plan_pin, note_pin, plan_state) = self.plan_thread_pins_for(&prepared, target);
+        let (plan_pin, note_pin, plan_state, human_lines, parent_lines, facts_lines) =
+            self.plan_thread_pins_for(&prepared, target).map_err(|e| {
+                eprintln!("[mentionTurn] {}: {e} — 띄우지 않는다", self.key);
+                fail()
+            })?;
         let plan_refs = self.plan_ref_lines_for(&prepared, target, &plan_state);
         // 하네스 파일 메모리 수확 알림(정본 U5 `planHarnessMemoryNotice`) — 그 자리를 아는 하네스만(claude). 깨움 세션은 싣지 않는다.
         let harness_notice = match crate::adapter::file_memory_dir_under_config(self.harness) {
-            Some(root) if !prepared.session.fresh_wake => {
+            Some(root) if !prepared.session.fresh_wake && !target.memory_withheld => {
                 let dir = crate::harness_memory::claude_memory_dir(
                     acc.config_dir.as_deref(),
                     &self.home,
@@ -936,22 +1337,21 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
         };
         let empty: Vec<String> = Vec::new();
         let notice_lines = harness_notice.as_ref().map_or(&empty, |n| &n.lines);
-        let mut head: Vec<String> = memory.turn_lines.clone();
-        // 앞머리 차례는 정본과 같다: 기억 → 계획판 → 계획 단계 펼치기 → 메모 → 하네스 메모리 알림.
-        for lines in [&plan_pin.lines, &plan_refs, &note_pin.lines, notice_lines] {
-            if !lines.is_empty() {
-                head.push(String::new());
-                head.extend(lines.iter().cloned());
-            }
-        }
-        if !head.is_empty() {
-            let head = head.join("\n");
-            prepared.prompt.prompt = format!(
-                "{}\n\n{}",
-                head.trim_start_matches('\n'),
-                prepared.prompt.prompt
-            );
-        }
+        // 앞머리 차례: 기억 → 사람 말(s31 TC3, 스레드 공통이라 먼저) → 계획판 → 부모 계획(s41 TC11) → 계획 단계 펼치기 → 메모 →
+        // 작업 사실 줄(s23 TC9, 이 턴의 나만 — 가장 자주 바뀐다) → 하네스 메모리 알림. 덤프(`prompt_dump`)도 같은 함수를 쓴다.
+        prepared.prompt.prompt = crate::prompt_dump::attach_head(
+            &memory.turn_lines,
+            &[
+                &human_lines,
+                &plan_pin.lines,
+                &parent_lines,
+                &plan_refs,
+                &note_pin.lines,
+                &facts_lines,
+                notice_lines,
+            ],
+            &prepared.prompt.prompt,
+        );
         // omp 는 저장소 밖 빈 폴더에서 뜬다(security B4) — 셸이 거기서 시작하므로 작업 폴더를 본문 맨 앞에 알린다(정본 1557~1560).
         if crate::adapter::uses_omp_home(self.harness) {
             let ws = &prepared.session.rec.workspace_dir;
@@ -1165,6 +1565,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             home: self.home.clone(),
             turn_pi_home: turn_pi_home.clone(),
             omp_thread_ready: omp_thread.is_some(),
+            sandbox_missing: crate::lane_sandbox::lane_sandbox_missing(self.harness),
         });
         self.prompt_file = Some(file.clone());
         self.cur = Some(Current {
@@ -1180,6 +1581,13 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             omp_thread,
             extra_mcp: self.turn_extra_mcp(),
             preset_avcs: self.turn_preset_avcs(),
+            channel_id: target.channel_id.clone(),
+            // 채널 최상위 글로 부른 턴은 그 글이 스레드 머리다.
+            thread_root_id: if target.thread_root_id.is_empty() {
+                target.mention_id.clone()
+            } else {
+                target.thread_root_id.clone()
+            },
         });
         Ok(AttemptPrep {
             key: self.key.clone(),
@@ -1261,6 +1669,18 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                 })?;
             Some((cx.clone(), spec))
         } else {
+            // codex 턴인데 규칙 준비를 부르지 않은 까닭을 남긴다 — 이 자리에서 빠지면 `[codexRules]` 줄이 없어 승인 hook 이
+            // 왜 꺼졌는지(`never`) 로그로 가릴 수 없었다(2026-12-10 한 기기 0.5.484 실측).
+            if self.harness == crate::adapter::AgentHarness::Codex {
+                eprintln!(
+                    "[mentionTurn] {}: codex 승인 명령 규칙을 준비하지 않는다(tui={} keys={} auto={} codexHome={}) — 승인 요청은 never",
+                    self.key,
+                    crate::adapter::uses_tui_for_mention(self.harness) == Ok(true),
+                    args.keys.is_some(),
+                    self.base.mention_permission == crate::adapter::MentionPermission::Auto,
+                    self.codex.is_some(),
+                );
+            }
             None
         };
         // pi API 키 연결 턴(p2-2, 정본 `mentionTurn.ts` 1678) — 그 스레드 홈의 `models.json` 에 주소와 키 파일 경로만 쓰고
@@ -1302,7 +1722,9 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
         }
         cmd.gate_file = markers.gate.as_deref();
         cmd.mcp_ready_file = markers.mcp_ready.as_deref();
-        cmd.codex_hook_spec = codex_rules.as_ref().and_then(|(_, s)| s.as_deref());
+        cmd.codex_hook_spec = codex_rules.as_ref().and_then(|(_, (s, _))| s.as_deref());
+        // 승인 요청 hook 신뢰를 확인한 턴만 codex 가 승인을 묻는다(on-request) — 그 물음은 hook 이 harkroom 카드로 넘긴다.
+        cmd.codex_approval_hook = codex_rules.as_ref().is_some_and(|(_, (_, a))| *a);
         // PTY 옵션은 **이 시도의 값으로** 채운다(정본 `mentionTurn.ts` 의 `deps.runTurn(plan, {...})`) — 기본값(`/`·주입 없음)으로
         // 하네스가 뜨는 길을 남기지 않는다. 작업 폴더가 비었거나 상대 경로면 띄우지 않는다.
         let mut opts = attempt_pty_options(
@@ -1336,6 +1758,19 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             turn_start_seq: i64::try_from(crate::turn_prep::turn_start_seq(&c.prepared.fed.thread))
                 .unwrap_or(i64::MAX),
             claude_config_dir: c.account.config_dir.clone(),
+            opencode_home: self.opencode_home.clone(),
+            pi_home: self
+                .pi_turn_base
+                .is_some()
+                .then(|| {
+                    turn_pi_home_for(
+                        self.harness,
+                        self.pi.as_ref(),
+                        self.pi_home.as_deref(),
+                        &self.key,
+                    )
+                })
+                .flatten(),
             ended: Arc::new(AtomicBool::new(false)),
         };
         self.last_ctx = Some(ctx.clone());
@@ -1413,7 +1848,17 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                 |line| eprintln!("[mentionTurn] {react_key}: {line}"),
             );
         };
+        let human_slot = self.slot.clone();
         let human = move |screen: &str, kind: crate::pty::AttentionKind| {
+            // 물러나는(drain) 러너의 관문에는 아무도 답할 수 없다 — 화면·중계가 이미 새 러너로 넘어갔다(앱 업데이트 고아 턴).
+            // 사람을 부르지 않고(통지·터미널 열기 없음) 물러나기 길로 접는다. 감시 루프가 다음 주기에 거둔다.
+            if human_slot.fold_if_draining(true) {
+                eprintln!(
+                    "[mentionTurn] {}: 물러나는 중에 관문이 떴다 — 사람을 부르지 않고 접는다(새 러너가 다시 띄운다)",
+                    human_ctx.mention_id
+                );
+                return;
+            }
             let mut w = human_watch.lock().unwrap_or_else(|e| e.into_inner());
             let mut io = HumanIo {
                 post: human_post,
@@ -1429,6 +1874,9 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                 &mut io,
             );
         };
+        // 사람의 [중단] 이 이 시도를 그 자리에서 거둘 수 있게 닫개를 슬롯에 적는다. 시도가 끝나면 비운다.
+        self.slot
+            .set_stop_now(Some(crate::turn_watch::stop_on_watch(&watch)));
         let out = run_beside(&watch, &args.notice, &ctx, self.watch_loop.as_ref(), || {
             // 띄운 PTY 손잡이를 슬롯에 적는다 — 물러날 때 유예가 지나면 그 프로세스 그룹에 SIGKILL 한다(P2). 시도가 끝나면 비운다.
             let mut pty_sink = SlotPtySink {
@@ -1469,6 +1917,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             }
         });
         self.slot.set_pty(None);
+        self.slot.set_stop_now(None);
         // 끝난 차례를 러너가 거둔 시도면 적어 둔다 — 턴 종료 줄이 exitCode 143 을 실패처럼 보이지 않게 가른다.
         if crate::turn_failure::ended_by_reclaim(&crate::turn_watch::lock_watch(&watch).end) {
             self.slot.note_reaped();
@@ -1540,6 +1989,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                 had_pty,
                 reclaimed,
                 finished,
+                human_canceled: self.slot.human_canceled(),
             },
         );
         // 성공한 턴만(턴 뒤 IO 까지 끝난 때) — 알린 기억을 저장하고(깨움 세션은 저장하지 않는다) 실은 recall 을 센다(정본
@@ -1561,6 +2011,29 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             {
                 eprintln!(
                     "[mentionTurn] {}: recall 집계 실패(턴은 계속한다) — {e}",
+                    self.key
+                );
+            }
+        }
+        // 이 턴에 부른 스킬을 서버에 남긴다(정본 `recordSkillUse`) — 설정 화면의 사용 횟수와 「안 쓰는 후보」의 재료다. 성공한
+        // 턴만 센다: 실패한 시도까지 세면 다시 돈 턴이 같은 스킬을 두 번 센다.
+        if res.is_ok()
+            && let Some(f) = &self.record_skill_use
+        {
+            let used = crate::harness_errors::read_skill_uses(
+                self.harness,
+                ctx.session_id.as_deref(),
+                crate::harness_errors::TranscriptDirs {
+                    config_dir: ctx.claude_config_dir.as_deref(),
+                    home: Some(self.home.as_path()),
+                },
+                ctx.turn_started_at_ms,
+            );
+            if !used.is_empty()
+                && let Err(e) = f(&used)
+            {
+                eprintln!(
+                    "[mentionTurn] {}: 스킬 사용 기록 실패(턴은 계속한다) — {e}",
                     self.key
                 );
             }
@@ -1756,6 +2229,21 @@ fn attempt_cmd<'s>(
     cmd.opencode_turn_config = homes.opencode_turn_config;
     cmd.extra_mcp_servers = &c.extra_mcp;
     cmd.preset_avcs = c.preset_avcs;
+    cmd.turn_channel = Some(c.channel_id.as_str()).filter(|s| !s.is_empty());
+    cmd.turn_thread = Some(c.thread_root_id.as_str()).filter(|s| !s.is_empty());
+    // 턴 도중 새 글 hook(PostToolUse, 정본 `mentionTurn.ts` `postToolSinceSeq: turnStartSeq`) — 지시문이 「hook 이 붙는다」고
+    // 적는 바로 그 판정(`new_posts_hook`)일 때만 이 시도가 먹인 스레드의 마지막 seq 부터 묻게 싣는다. 빠지면 지시문은 hook 을
+    // 약속하는데 argv 에는 없어 사람의 「멈춰」 글이 도는 턴에 닿지 않는다(Rust 러너 이전 때 빠졌던 줄).
+    if system
+        .permissions
+        .as_ref()
+        .is_some_and(|p| p.new_posts_hook)
+    {
+        cmd.post_tool_since_seq = Some(
+            i64::try_from(crate::turn_prep::turn_start_seq(&c.prepared.fed.thread))
+                .unwrap_or(i64::MAX),
+        );
+    }
     // omp: 러너 홈·스레드 자리·작업 폴더(조립이 cwd 가 작업 폴더 밖인지 본다). 스레드 자리가 없으면 조립에서 안 뜬다.
     if let Some(t) = c.omp_thread.as_ref() {
         cmd.omp_home = homes.omp;
@@ -1766,6 +2254,26 @@ fn attempt_cmd<'s>(
         cmd.workspace_dir = Some(Path::new(&c.prepared.session.rec.workspace_dir));
     }
     cmd
+}
+
+/// s20 TC12b — 로컬로 지은 층 전문(`lines`)을 서버 문서의 같은 층 글로 바꾼다. 서버 문서에 그 층이 없으면(읽기 사이에 지워짐 등)
+/// 로컬 그대로 둔다. 글자가 다르면 길이만 로그에 남긴다(남의 글자는 남기지 않는다) — 정본은 서버다.
+fn take_server_layer(lines: &mut Vec<String>, server: Option<&str>, what: &str, key: &str) {
+    let Some(text) = server else {
+        eprintln!(
+            "[mentionTurn] {key}: 서버 턴 맥락 문서에 {what} 층이 없다 — 로컬 조립으로 싣는다"
+        );
+        return;
+    };
+    let local = lines.join("\n");
+    if local != text {
+        eprintln!(
+            "[mentionTurn] {key}: {what} 층이 로컬 조립과 다르다(로컬 {}자·서버 {}자) — 서버 문서로 싣는다",
+            local.chars().count(),
+            text.chars().count()
+        );
+    }
+    *lines = text.split('\n').map(str::to_owned).collect();
 }
 
 #[cfg(test)]

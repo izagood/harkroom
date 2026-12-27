@@ -9,7 +9,7 @@
 #   3. DB 가 없어 건너뛴 것을 통과로 읽지 않는다 — 실행기가 건너뛴 표지를 실패로 바꾸고, 고른 시험이 0개면 nextest 가 실패한다.
 #
 # 시험 목록·GRANT 표는 `db-test-grants.sh`, 시험별 env 는 `.config/nextest.toml` 에 있다.
-# 쓰는 env: `PGADMIN_URL`(슈퍼유저 접속, `postgres://u:p@host:port/postgres` 꼴) · `SERVER_BIN`(harkroom-server-rs 바이너리) ·
+# 쓰는 env: `PGADMIN_URL`(슈퍼유저 접속, `postgres://u:p@host:port/postgres` 꼴) · `SERVER_BIN`(harkroom-server 바이너리) ·
 # `NEXTEST_ARGS`(선택, `cargo nextest run` 에 더 넘길 것 — 예: `--test-threads 4`). 인자로 시험 파일 이름을 주면 그것만 돈다.
 set -euo pipefail
 
@@ -23,15 +23,29 @@ base="${PGADMIN_URL%/*}"
 admin() { psql "$PGADMIN_URL" -v ON_ERROR_STOP=1 -qAt -c "$1"; }
 
 # 새 DB 시험 파일을 만들고 위 목록에 안 넣으면 CI 는 그 시험을 조용히 건너뛴 채 초록이 된다 — 여기서 막는다.
-# (주석이 아닌 줄에서 `HARKROOM_TEST_DATABASE_URL` 을 읽는 `tests/*.rs` 는 TESTS 나 NOT_LISTED 에 있어야 한다.)
+# (주석이 아닌 줄에서 `HARKROOM_TEST_DATABASE_URL` 을 읽는 `tests/*.rs` 는 TESTS 에 있어야 한다.)
+# `grep -q` 를 쓰지 않는다 — 먼저 끝나면 앞 grep 이 SIGPIPE 로 죽고, pipefail 이 그것을 「없다」로 읽는다.
+reads_test_db() { grep -v '^[[:space:]]*//' "$1" | grep 'HARKROOM_TEST_DATABASE_URL' >/dev/null; }
+crates="$(dirname "$here")"
 unlisted=()
 for f in "$here"/tests/*.rs; do
   n="$(basename "$f" .rs)"
-  grep -v '^[[:space:]]*//' "$f" | grep -q 'HARKROOM_TEST_DATABASE_URL' || continue
-  case " ${TESTS[*]} ${NOT_LISTED[*]} " in *" $n "*) ;; *) unlisted+=("$n") ;; esac
+  reads_test_db "$f" || continue
+  case " ${TESTS[*]} " in *" $n "*) ;; *) unlisted+=("$n") ;; esac
 done
 if [ "${#unlisted[@]}" -gt 0 ]; then
   echo "::error::DB 시험인데 scripts/db-test-grants.sh 의 TESTS 에 없다: ${unlisted[*]}"
+  exit 1
+fi
+# 위 목록이 못 보는 자리(이 crate 의 `src`·`tests/` 아래 폴더, 다른 crate 전부)에 DB 시험이 생겨도 같은 까닭으로 막는다. 아래에서 따로 도는
+# `harkroom-bus/tests/publish.rs` 만 뺀다.
+elsewhere=()
+while IFS= read -r f; do
+  case "$f" in "$here"/tests/*/*) ;; "$here"/tests/*.rs | */harkroom-bus/tests/publish.rs) continue ;; esac
+  if reads_test_db "$f"; then elsewhere+=("${f#"$crates"/}"); fi
+done < <(find "$crates" -name target -prune -o -name '*.rs' -print)
+if [ "${#elsewhere[@]}" -gt 0 ]; then
+  echo "::error::이 스크립트가 돌지 않는 자리에 DB 시험이 있다(여기서 돌게 더하라): ${elsewhere[*]}"
   exit 1
 fi
 

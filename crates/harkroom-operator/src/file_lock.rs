@@ -4,9 +4,8 @@
 //! - 잡기: `open(<lock>, O_CREAT|O_EXCL, 0600)` 에 `"<pid> <ms 시각> <무작위>\n"` 을 쓴다.
 //! - 버려진 잠금: 주인 pid 가 죽었거나(`kill(pid,0)` = ESRCH) 시각이 `stale` 을 넘김. 내용이 깨졌으면 mtime 으로 잰다.
 //! - 치우기·놓기: 옆 이름으로 rename 해 떼어 낸 뒤 내용이 기대와 같을 때만 지우고, 다르면 `link` 로 되돌린다.
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -32,17 +31,25 @@ impl Default for FileLockOptions {
     }
 }
 
+#[cfg(unix)]
 unsafe extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
 }
 
 /// TS `processAlive`: `kill(pid, 0)` 이 되거나 EPERM 이면 살아 있다.
+#[cfg(unix)]
 pub fn process_alive(pid: i32) -> bool {
     // SAFETY: 신호 0 은 아무것도 보내지 않고 대상의 존재·권한만 본다.
     if unsafe { kill(pid, 0) } == 0 {
         return true;
     }
     io::Error::last_os_error().kind() == io::ErrorKind::PermissionDenied
+}
+
+/// Windows 에는 `kill` 이 없다 — `OpenProcess`+종료 코드로 본다. 못 여는 것(접근 거부)은 EPERM 처럼 산 것으로 본다.
+#[cfg(windows)]
+pub fn process_alive(pid: i32) -> bool {
+    harkroom_os::proctree::process_alive(pid)
 }
 
 fn now_ms() -> u128 {
@@ -118,12 +125,7 @@ pub fn with_file_lock<T>(
 ) -> io::Result<T> {
     let deadline = std::time::Instant::now() + opts.timeout;
     let mine = loop {
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(lock)
-        {
+        match harkroom_os::privfs::create_new_private(lock) {
             Ok(mut file) => {
                 let mine = format!("{} {} {}\n", std::process::id(), now_ms(), unique_token());
                 file.write_all(mine.as_bytes())?;

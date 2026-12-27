@@ -41,7 +41,7 @@ impl Fake {
 
 impl RunnerLink for &Fake {
     fn request(&self, req: LinkRequest) -> RunnerLinkResponse {
-        let LinkRequest::Mcp { payload } = req else {
+        let LinkRequest::Mcp { payload, .. } = req else {
             panic!("http")
         };
         self.sent.lock().unwrap().push(payload.clone());
@@ -188,7 +188,7 @@ fn poll_inbox_args_and_shape() {
     c.poll_inbox(25_000, Some(&lease)).unwrap();
     assert_eq!(
         f.tool_calls()[0]["arguments"],
-        json!({"timeoutMs":25000,"version":"0.4.9","inboxReasons":["delegation_update"],
+        json!({"timeoutMs":25000,"version":"0.4.9","inboxReasons":["delegation_update","call_update"],
                "lease":{"runnerId":"r1","holding":[3]}})
     );
     assert!(c.poll_inbox(1, None).is_err());
@@ -223,7 +223,10 @@ fn fail_carries_only_present_fields() {
 
 #[test]
 fn fail_carries_wait_until_when_present() {
-    let f = Fake::with(vec![ok(json!({"message":{"seq":9}}))]);
+    let f = Fake::with(vec![
+        ok(json!({"message":{"seq":9}})),
+        ok(json!({"message":{"seq":10}})),
+    ]);
     let c = HarkroomMcpClient::new(&f, "v");
     let opts = FailOpts {
         retryable: true,
@@ -234,6 +237,18 @@ fn fail_carries_wait_until_when_present() {
     assert_eq!(
         f.tool_calls()[0]["arguments"],
         json!({"channelId":"c","body":"b","retryable":true,"waitUntil":"2026-09-28T19:00:00Z"})
+    );
+    // 「이유는 전부 한도」는 참일 때만 싣는다.
+    let opts = FailOpts {
+        retryable: true,
+        wait_until: Some("2026-09-28T19:00:00Z".into()),
+        wait_only: true,
+        ..Default::default()
+    };
+    c.fail("c", "b", None, &opts).unwrap();
+    assert_eq!(
+        f.tool_calls()[1]["arguments"],
+        json!({"channelId":"c","body":"b","retryable":true,"waitUntil":"2026-09-28T19:00:00Z","waitOnly":true})
     );
 }
 
@@ -297,16 +312,17 @@ fn note_plan_bg_shapes() {
     ]);
     let c = HarkroomMcpClient::new(&f, "v");
     assert_eq!(
-        c.read_thread_note("r").unwrap(),
+        c.read_thread_note("r", Some("c1")).unwrap(),
         Some(ThreadNote {
             body: "b".into(),
             updated_at: "t".into(),
-            flagged: Some("flagged".into())
+            flagged: Some("flagged".into()),
+            reference: false,
         })
     );
-    assert_eq!(c.read_thread_note("r").unwrap(), None);
-    assert_eq!(c.read_thread_plan("r").unwrap(), None);
-    assert!(c.read_thread_plan("r").is_err());
+    assert_eq!(c.read_thread_note("r", Some("c1")).unwrap(), None);
+    assert_eq!(c.read_thread_plan("r", Some("c1")).unwrap(), None);
+    assert!(c.read_thread_plan("r", Some("c1")).is_err());
     let j = c.claim_bg().unwrap().unwrap();
     assert_eq!((j.day.as_str(), j.input.clone()), ("", json!({})));
     assert_eq!(c.claim_bg().unwrap(), None);
@@ -323,7 +339,7 @@ struct ThreadServer {
 
 impl RunnerLink for &ThreadServer {
     fn request(&self, req: LinkRequest) -> RunnerLinkResponse {
-        let LinkRequest::Mcp { payload } = req else {
+        let LinkRequest::Mcp { payload, .. } = req else {
             panic!("http")
         };
         let id = payload.get("id").cloned();
@@ -438,4 +454,108 @@ fn fail_message_returns_posted_id_for_gate_resolved_mark() {
     );
     // id 가 없는 응답(옛 모양)은 seq 만 — 해소 표시는 달지 않는다.
     assert_eq!(c.fail_message("c", "b", None, &o).unwrap(), (10, None));
+}
+
+/// s20 TC12b — `turn.context` 답을 층별로 나눈다. `chars` 는 UTF-16 길이(그림 글자는 2), 층 사이는 빈 줄 하나.
+/// 길이·구분이 틀리거나 남는 글자가 있으면 `None`(부르는 쪽이 로컬 조립으로 떨어진다).
+#[test]
+fn turn_context_splits_layers_by_utf16_length() {
+    let note = "<thread-note>\n메모 😀 끝\n</thread-note>";
+    let plan = "<thread-plan>\n계획\n</thread-plan>";
+    let u = |t: &str| t.encode_utf16().count();
+    let v = json!({"doc": format!("{note}\n\n{plan}"), "layers": [
+        {"name": "thread-note", "chars": u(note)},
+        {"name": "thread-plan", "chars": u(plan)},
+    ]});
+    let got = split_turn_context(&v).unwrap();
+    assert_eq!(
+        got,
+        vec![
+            TurnContextLayer {
+                name: "thread-note".into(),
+                text: note.into()
+            },
+            TurnContextLayer {
+                name: "thread-plan".into(),
+                text: plan.into()
+            },
+        ]
+    );
+    // 층이 없으면 빈 목록.
+    assert_eq!(
+        split_turn_context(&json!({"doc": "", "layers": []})),
+        Some(vec![])
+    );
+    // 길이가 한 글자 모자람 → 구분이 어긋난다. 남는 글자. 그림 글자 반쪽에서 끊김. 모양 틀림.
+    let short = json!({"doc": format!("{note}\n\n{plan}"), "layers": [
+        {"name": "thread-note", "chars": u(note) - 1},
+        {"name": "thread-plan", "chars": u(plan)},
+    ]});
+    assert_eq!(split_turn_context(&short), None);
+    let extra =
+        json!({"doc": format!("{note}X"), "layers": [{"name": "thread-note", "chars": u(note)}]});
+    assert_eq!(split_turn_context(&extra), None);
+    let half = json!({"doc": "😀", "layers": [{"name": "a", "chars": 1}]});
+    assert_eq!(split_turn_context(&half), None);
+    assert_eq!(split_turn_context(&json!({"doc": "x"})), None);
+}
+
+/// 옛 서버의 거절(`unsupported_call`)은 오류로 올라온다 — 부르는 쪽이 로컬 조립으로 떨어질 근거.
+#[test]
+fn turn_context_call_and_old_server_refusal() {
+    let f = Fake::with(vec![
+        ok(
+            json!({"doc": "<thread-note>\nx\n</thread-note>", "layers": [{"name": "thread-note", "chars": 30}]}),
+        ),
+        ok(json!({"error": {"code": "unsupported_call", "message": "no"}})),
+    ]);
+    let c = HarkroomMcpClient::new(&f, "v");
+    let l = c.read_turn_context("r", Some("c1")).unwrap();
+    assert_eq!(l[0].name, "thread-note");
+    let e = c.read_turn_context("r", Some("c1")).unwrap_err();
+    assert!(e.message.contains("unsupported_call"), "{}", e.message);
+    let calls = f.tool_calls();
+    assert_eq!(calls[0]["name"], "turn.context");
+    assert_eq!(calls[0]["arguments"], json!({"threadRootId": "r"}));
+}
+
+/// s23 TC9 — 서버 `work-facts` 층을 글자 그대로 받는다(골든 `fixtures/turn-context-doc/work-facts.json` 의 서버 출력), 없으면 빈 목록.
+#[test]
+fn work_facts_layer_is_taken_verbatim() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../fixtures/turn-context-doc/work-facts.json"
+    ))
+    .unwrap();
+    let facts = cases.iter().find_map(|c| c["expected"].as_str()).unwrap();
+    let note = "<thread-note>\nx\n</thread-note>";
+    let u = |s: &str| s.encode_utf16().count();
+    let v = json!({"doc": format!("{note}\n\n{facts}"), "layers": [
+        {"name": "thread-note", "chars": u(note)}, {"name": "work-facts", "chars": u(facts)}]});
+    let layers = split_turn_context(&v).unwrap();
+    assert_eq!(work_facts_lines(&layers).join("\n"), facts);
+    assert!(work_facts_lines(&layers[..1]).is_empty());
+    let odd = vec![TurnContextLayer {
+        name: "work-facts".into(),
+        text: "<human-words>\nx".into(),
+    }];
+    assert!(work_facts_lines(&odd).is_empty());
+}
+
+/// s41 TC11 — 서버 `parent-plan` 층을 글자 그대로 받는다. 없거나 블록 꼴이 아니면 빈 목록(로컬 조립 없음).
+#[test]
+fn parent_plan_layer_is_taken_verbatim() {
+    let parent = "<parent-plan>\n부모 목표: x\n▶ g2 하위\n</parent-plan>";
+    let facts = "<work-facts>\ny\n</work-facts>";
+    let u = |s: &str| s.encode_utf16().count();
+    let v = json!({"doc": format!("{parent}\n\n{facts}"), "layers": [
+        {"name": "parent-plan", "chars": u(parent)}, {"name": "work-facts", "chars": u(facts)}]});
+    let layers = split_turn_context(&v).unwrap();
+    assert_eq!(parent_plan_lines(&layers).join("\n"), parent);
+    assert_eq!(work_facts_lines(&layers).join("\n"), facts);
+    assert!(parent_plan_lines(&layers[1..]).is_empty());
+    let odd = vec![TurnContextLayer {
+        name: "parent-plan".into(),
+        text: "<work-facts>\nx\n</work-facts>".into(),
+    }];
+    assert!(parent_plan_lines(&odd).is_empty());
 }

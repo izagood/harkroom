@@ -48,7 +48,7 @@ const REVOKE_SQL: &str = "update mandate_line set revoked_at = now() \
 const HAD_SQL: &str = "select 1 from mandate_line where id = $1::uuid and mandate_id = $2::uuid";
 
 /// TS 의 카드 표시 — 그 요청의 카드에 `lineRevokedAt`.
-const CARD_SQL: &str = "update message m set meta = jsonb_set(m.meta, '{permissionRequest}', (m.meta->'permissionRequest') || $2::jsonb) \
+pub const CARD_SQL: &str = "update message m set meta = jsonb_set(m.meta, '{permissionRequest}', (m.meta->'permissionRequest') || $2::jsonb) \
      from permission_request r \
      where r.id = $1::uuid and m.id = r.card_message_id and m.meta ? 'permissionRequest' \
      returning m.id::text";

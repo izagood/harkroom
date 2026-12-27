@@ -42,6 +42,8 @@ pub struct LocalAgent {
     pub runner: Option<crate::local_agents::RunnerKind>,
     /// 러너 풀(I1b, `runnerPool: true`) — 러너를 상주시키지 않고 깨움·훑기 때만 빌려 띄운다. 기본 꺼짐.
     pub pool: bool,
+    /// 사람이 넣은 칸이 아니라 계정 풀을 보고 자동으로 받은 칸이다(`local_agents::auto_allow`). 배정이 올 때마다 조건을 다시 잰다.
+    pub auto: bool,
 }
 
 /// 빈 훑기(훑어 띄운 러너가 턴을 하나도 잡지 않고 반납)가 `empty` 번 이어진 뒤의 훑기 간격 — 5→10→20→40→60분.
@@ -195,6 +197,10 @@ pub trait AssignmentDeps: Send + Sync {
     fn wake_turn(&self) -> bool {
         false
     }
+    /// 지금 안 쓰는 하네스(opencode·kilo·pi·omp)를 여는 플래그 — `wake_turn` 과 같은 때·자리에서 읽은 값. 기본은 꺼짐.
+    fn extra_harnesses(&self) -> bool {
+        false
+    }
     /// 러너 하나를 더 빌릴 턴 칸이 있는가(I1b). `idle_pool_runners` 는 떠 있지만 아직 턴을 안 잡았을 수 있는 풀 러너 id —
     /// 그것까지 쓴 칸으로 쳐야 몰린 깨움이 전부 빌리지 않는다. 기본은 있다(상한 없음).
     fn pool_room(&self, _idle_pool_runners: &[String]) -> bool {
@@ -207,6 +213,21 @@ pub trait AssignmentDeps: Send + Sync {
     }
     /// 이 오퍼레이터의 소유자 id. 모르면 None — personal 배정은 거절한다.
     fn operator_owner_id(&self) -> Option<String>;
+    /// 로컬 설정에 사람이 넣지 않은 에이전트를 계정 풀로 자동으로 받을까. `had` 는 앞서 자동으로 받아 둔 칸.
+    /// 받으면 그 로컬 칸, 아니면 `None`(거절). 기본은 받지 않는다.
+    fn auto_consent(
+        &self,
+        _definition: &AgentDefinition,
+        _had: Option<LocalAgent>,
+    ) -> Option<LocalAgent> {
+        None
+    }
+    /// 배정이 풀렸다 — 자동으로 받아 둔 칸이면 지운다(사람이 넣은 칸은 그대로).
+    fn auto_release(&self, _agent_id: &str) {}
+    /// 지금 자동으로 받아 둔 에이전트들(로컬 칸 기준).
+    fn auto_agents(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// 하네스 MCP 설정 파일을 쓴다. 정의가 없는 이름이 있으면 `Err(missing)`.
     fn mcp_config(&self, definition: &AgentDefinition) -> Result<String, Vec<String>>;
     fn schedule(&self, task: Task, ms: u64) -> Cancel;
@@ -323,6 +344,25 @@ impl AssignmentReconciler {
 
     fn st(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// [`AssignmentDeps::auto_consent`].
+    pub fn auto_consent(
+        &self,
+        definition: &AgentDefinition,
+        had: Option<LocalAgent>,
+    ) -> Option<LocalAgent> {
+        self.deps.auto_consent(definition, had)
+    }
+
+    /// [`AssignmentDeps::auto_release`].
+    pub fn auto_release(&self, agent_id: &str) {
+        self.deps.auto_release(agent_id);
+    }
+
+    /// [`AssignmentDeps::auto_agents`].
+    pub fn auto_agents(&self) -> Vec<String> {
+        self.deps.auto_agents()
     }
 
     /// 배정이 살아 있을 때만 다시 `on_assign` 하는 예약.
@@ -619,6 +659,10 @@ impl AssignmentReconciler {
         // 늘 명시한다(EE2) — 러너가 오퍼레이터 env 에 기대지 않고, 오퍼레이터가 읽은 값(env 또는 `operator.json`)과 같은 값으로 돈다.
         let wake = crate::switches::wake_turn_env_value(self.deps.wake_turn());
         put("HARKROOM_WAKE_TURN", wake);
+        put(
+            harkroom_accounts::EXTRA_HARNESSES_ENV,
+            crate::switches::extra_harnesses_env_value(self.deps.extra_harnesses()),
+        );
         env
     }
 
@@ -708,7 +752,11 @@ impl AssignmentReconciler {
                 return "none";
             };
             let (was, was_pool) = (lane_on(entry.local.as_ref()), pool_on(entry.local.as_ref()));
-            entry.local = local;
+            // 서버 풀 표지(MO5)는 로컬 설정이 바뀌어도 남는다 — 지우면 아무 에이전트의 칸 하나만 고쳐도 추가 기기 러너가 전부 다시 뜬다.
+            entry.local = local.map(|mut l| {
+                l.pool |= entry.definition.runner_pool;
+                l
+            });
             let (now_on, now_pool) = (lane_on(entry.local.as_ref()), pool_on(entry.local.as_ref()));
             if was == now_on && was_pool == now_pool {
                 return "updated";
@@ -834,11 +882,16 @@ impl AssignmentReconciler {
     /// 받지 않고, 암묵 풀로 대신 돌게 두지도 않는다). 하네스는 **배정된 에이전트 정의**의 서버 글자를 고정 표
     /// (`account_harness_of_server`)로만 옮긴다 — 표에 없는 하네스·배정 없는 에이전트는 거짓이다(받은 글자로 경로를 만들지 않는다).
     pub fn pool_known(&self, agent_id: &str, name: &str) -> bool {
-        let harness = self
-            .st()
-            .assigned
-            .get(agent_id)
-            .and_then(|e| harkroom_accounts::account_harness_of_server(&e.definition.harness));
+        self.pool_known_in(agent_id, None, name)
+    }
+
+    /// H4 — 하네스를 기동 답이 실은 **고른 줄의 하네스**(서버 글자)로 본다. 없으면 정의 하네스(지금 그대로). 어느 쪽이든 글자는
+    /// 고정 표로만 옮기고, 배정 없는 에이전트는 거짓이다 — 에이전트 하나가 claude·codex 풀을 섞어 쓸 때(H0) 정의 하네스가
+    /// claude 여도 codex 줄의 풀 이름을 codex 풀에서 찾는다.
+    pub fn pool_known_in(&self, agent_id: &str, harness: Option<&str>, name: &str) -> bool {
+        let harness = self.st().assigned.get(agent_id).and_then(|e| {
+            harkroom_accounts::account_harness_of_server(harness.unwrap_or(&e.definition.harness))
+        });
         harness.is_some_and(|h| self.deps.account_pool_known(h, name))
     }
 
@@ -1143,6 +1196,7 @@ mod tests {
         existing: Mutex<bool>,
         chrome: Mutex<bool>,
         wake: Mutex<bool>,
+        extra: Mutex<bool>,
         n: Mutex<u32>,
         owner_asked: Mutex<u32>,
         picks: Mutex<Vec<RunnerPick>>,
@@ -1260,6 +1314,9 @@ mod tests {
         fn wake_turn(&self) -> bool {
             *self.wake.lock().unwrap()
         }
+        fn extra_harnesses(&self) -> bool {
+            *self.extra.lock().unwrap()
+        }
         fn operator_owner_id(&self) -> Option<String> {
             *self.owner_asked.lock().unwrap() += 1;
             self.owner.lock().unwrap().clone()
@@ -1342,6 +1399,7 @@ mod tests {
             owner_account_id: owner.map(str::to_string),
             mcp_servers: vec![],
             runner_pool: false,
+            line_pools: vec![],
         }
     }
 
@@ -1562,6 +1620,7 @@ mod tests {
             provider_lane: None,
             runner: Default::default(),
             pool: false,
+            auto: false,
         };
         let out = r
             .on_assign(
@@ -1588,6 +1647,7 @@ mod tests {
             ("HARKROOM_PROVIDER_LANE", "0"),
             ("HARKROOM_RUNNER_ONE_JOB", "0"),
             ("HARKROOM_WAKE_TURN", "off"),
+            ("HARKROOM_EXTRA_HARNESSES", "off"),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -1630,6 +1690,18 @@ mod tests {
         r.on_assign("u", def(CredentialScope::Community, None), None)
             .unwrap();
         assert_eq!(f.spawns.lock().unwrap()[0].1["HARKROOM_WAKE_TURN"], "on");
+    }
+
+    #[test]
+    fn extra_harness_flag_is_passed_to_the_runner() {
+        let (f, r) = setup();
+        *f.extra.lock().unwrap() = true;
+        r.on_assign("u", def(CredentialScope::Community, None), None)
+            .unwrap();
+        assert_eq!(
+            f.spawns.lock().unwrap()[0].1["HARKROOM_EXTRA_HARNESSES"],
+            "on"
+        );
     }
 
     #[test]
@@ -2010,6 +2082,15 @@ mod tests {
         *f.known_pools.lock().unwrap() = both();
         assert!(r.pool_known("a1", "cx"));
         assert!(!r.pool_known("a1", "team"));
+        // H4 — 기동 답이 줄 하네스를 실으면 그 하네스의 풀로 본다(정의 하네스와 달라도). 표에 없는 글자·배정 없음은 거짓.
+        let (f, r) = assign("claude-code");
+        *f.known_pools.lock().unwrap() = both();
+        assert!(r.pool_known_in("a1", Some("codex"), "cx"));
+        assert!(!r.pool_known_in("a1", Some("codex"), "team"));
+        assert!(r.pool_known_in("a1", Some("claude-code"), "team"));
+        assert!(r.pool_known_in("a1", None, "team"));
+        assert!(!r.pool_known_in("a1", Some("../codex"), "cx"));
+        assert!(!r.pool_known_in("nobody", Some("codex"), "cx"));
         // 표에 없는 하네스 글자(계정 폴더 이름 꼴이어도)는 거짓.
         for h in ["claude", "pi", "new-harness", "../codex", ""] {
             let (f, r) = assign(h);

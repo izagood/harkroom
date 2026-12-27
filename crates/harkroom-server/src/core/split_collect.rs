@@ -2,7 +2,7 @@
 //! 넘긴 쪽을 깨우지 않고 **열린 조각이 0 이 되는 순간 한 번** 깨운다. 스위치 `HARKROOM_SPLIT_COLLECT`(기본 꺼짐).
 //!
 //! - 판정은 [`decide`] 하나다. 닫는 길(결과 글·기한·중단)은 모두 [`turn_settle::notify_if_settled`](super::turn_settle) 를 지나고
-//!   그 함수가 [`gate`] 를 부른다. 깨우지 않고 닫는 길(자동 닫힘 · 넘긴 쪽이 스스로 닫기)은 [`after_quiet_close`] 가 같은 판정을 지난다.
+//!   그 함수가 [`gate`] 를 부른다. 깨우지 않고 닫는 길(넘긴 쪽이 스스로 닫기 — 시간으로 닫던 자동 닫힘은 걷었다)은 [`after_quiet_close`] 가 같은 판정을 지난다.
 //!   새 위임이 앞 의무를 대체하는 길(`superseded`)은 자기 조각을 건드리지 않는다(F1a) — 지날 것이 없다.
 //! - 판정은 savepoint 안에서 돈다. 실패하면 그 부분만 되돌리고 옛 동작(바로 깨움)이 된다.
 //! - 보류한 조각은 그 위임 글 `meta.splitCollect.state = "held"` 로 적는다. 마지막 조각이 닫히면 보류한 조각과 함께
@@ -154,6 +154,8 @@ pub(crate) struct Gate {
     pub verdict: Verdict,
     pub lead: String,
     pub message: String,
+    /// 이 깨움에 모은 다른 조각의 위임 id(모을 때만).
+    pub collected: Vec<String>,
 }
 
 /// 닫힌 위임 하나를 판정하고 보류·모음 표지를 적는다. 자기 조각이 아니거나 스위치가 꺼졌으면 `None`(지금 동작 그대로).
@@ -231,6 +233,14 @@ async fn gate_in(
         .filter(|r| r.0 != delegation && r.2.is_some() && r.5 == "held")
         .count();
     let verdict = decide(true, true, open, held);
+    let collected = match verdict {
+        Verdict::Collect => rows
+            .iter()
+            .filter(|r| r.0 != delegation && r.2.is_some())
+            .map(|r| r.0.clone())
+            .collect(),
+        Verdict::Pass | Verdict::Hold => vec![],
+    };
     match verdict {
         Verdict::Pass => {}
         Verdict::Hold => {
@@ -272,10 +282,11 @@ async fn gate_in(
         verdict,
         lead,
         message,
+        collected,
     }))
 }
 
-/// 깨우지 않고 닫는 길(자동 닫힘)의 뒤처리 — 닫힌 위임이 마지막 자기 조각이었고 보류한 형제가 있으면 모아 깨운다.
+/// 깨우지 않고 닫는 길(넘긴 쪽이 스스로 닫기)의 뒤처리 — 닫힌 위임이 마지막 자기 조각이었고 보류한 형제가 있으면 모아 깨운다.
 /// 깨운 넘긴 쪽을 돌려준다. 보류한 형제가 없으면 그 길의 지금 동작(깨우지 않음) 그대로다.
 pub(crate) async fn after_quiet_close(
     conn: &mut sqlx::PgConnection,
@@ -307,7 +318,15 @@ pub(crate) async fn after_quiet_close(
                     .execute(&mut *conn)
                     .await?;
             } else {
-                super::wake_write::along_one(conn, &g.message, &g.lead).await?;
+                super::wake_write::along_one(
+                    conn,
+                    &g.message,
+                    &g.lead,
+                    &super::wake_origin::Stamp::unknown(
+                        super::wake_origin::WakeOrigin::DelegationDone,
+                    ),
+                )
+                .await?;
             }
             sqlx::query("release savepoint split_collect_wake")
                 .execute(&mut *conn)

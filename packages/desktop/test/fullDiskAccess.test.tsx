@@ -7,7 +7,7 @@ import { FullDiskAccessHost } from '../src/components/FullDiskAccessHost';
 import { fdaPromptStorage, setFdaSurface, shouldPrompt, type FdaStatus, type FdaSurface } from '../src/lib/fullDiskAccess';
 import { en } from '../src/i18n/en';
 import { ko } from '../src/i18n/ko';
-import { ThisOperatorSettings } from '../src/components/settings/ThisOperatorSettings';
+import { ThisDeviceRows } from '../src/components/settings/ThisDeviceRows';
 import { setController, type Controller } from '../src/state/controller';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { acc } from './helpers/fakeApi';
@@ -161,7 +161,7 @@ describe('설정 › 이 머신의 오퍼레이터 「macOS 권한」 줄', () =
 
   it('꺼짐이면 [켜는 법 보기]로 같은 안내 창을 다시 연다 — 다시 묻는 길은 여기 하나', async () => {
     setFdaSurface(fakeSurface('off'));
-    render(<ThisOperatorSettings />);
+    render(<ThisDeviceRows />);
     const row = await screen.findByTestId('fda-row');
     expect(row.dataset.state).toBe('off');
     fireEvent.click(screen.getByTestId('fda-how-to'));
@@ -170,18 +170,18 @@ describe('설정 › 이 머신의 오퍼레이터 「macOS 권한」 줄', () =
 
   it('켜짐·다시 시작 필요는 칩과 둘째 줄로 말하고, 지원하지 않는 곳은 묶음째 숨긴다', async () => {
     setFdaSurface(fakeSurface('on'));
-    const { unmount } = render(<ThisOperatorSettings />);
+    const { unmount } = render(<ThisDeviceRows />);
     expect((await screen.findByTestId('fda-row')).textContent).toContain(en['fda.row.on']);
     expect(screen.getByTestId('fda-turn-off')).toBeTruthy();
     unmount();
     const surface = fakeSurface('restart');
     setFdaSurface(surface);
-    const second = render(<ThisOperatorSettings />);
+    const second = render(<ThisDeviceRows />);
     fireEvent.click(await screen.findByTestId('fda-row-restart'));
     await waitFor(() => expect(surface.relaunch).toHaveBeenCalledTimes(1));
     second.unmount();
     setFdaSurface(fakeSurface('unsupported'));
-    render(<ThisOperatorSettings />);
+    render(<ThisDeviceRows />);
     await act(async () => {});
     expect(screen.queryByTestId('fda-row')).toBeNull();
   });

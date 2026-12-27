@@ -51,6 +51,22 @@ impl AgentHarness {
     }
 }
 
+/// 이 러너가 그 하네스를 띄워도 되는가 — 지금 안 쓰는 하네스(opencode·kilo·pi·omp)는 오퍼레이터가 넘긴
+/// `HARKROOM_EXTRA_HARNESSES=on` 일 때만 연다.
+pub fn harness_open(
+    harness: AgentHarness,
+    runner_env: &std::collections::BTreeMap<String, String>,
+) -> bool {
+    harkroom_accounts::harness_open(
+        harness.as_str(),
+        harkroom_accounts::extra_harnesses_enabled(
+            runner_env
+                .get(harkroom_accounts::EXTRA_HARNESSES_ENV)
+                .map(String::as_str),
+        ),
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionModel {
     Tui,
@@ -322,9 +338,11 @@ static CODEX: LazyLock<HarnessAdapter> = LazyLock::new(|| HarnessAdapter {
     last_said_record: Some(LastSaidRecord::CodexRollout),
     turn_end_record: Some(TurnEndRecord::CodexRollout),
     file_memory_dir_under_config: None,
+    // C1b — codex 도 계정 축을 돈다(풀 계정마다 격리 홈 `codex-pool-homes/<풀>/<계정>`). 풀 설정이 없으면 축은 `[None]` 이라
+    // 지금 길(`active.json` 계정 하나)과 같다.
     account: Some(AccountAxis {
         config_dir_env: &["CODEX_HOME"],
-        pooled: false,
+        pooled: true,
     }),
     xdg_app: None,
     readonly_tools: None,
@@ -366,9 +384,11 @@ fn opencode_like(
         last_said_record,
         turn_end_record: None,
         file_memory_dir_under_config: None,
+        // H11c-2 B2 — 계정 폴더(XDG 데이터 뿌리)마다 격리 홈(`opencode-pool-homes/<풀>/<계정>`)을 지어 시도마다 바꿔 끼운다.
+        // 실제로 풀을 돌리는 것은 등록부 `pool_turns` 까지 켜졌을 때다([`own_pool_axis`], C s144).
         account: Some(AccountAxis {
             config_dir_env: XDG_ENV,
-            pooled: false,
+            pooled: true,
         }),
         xdg_app: Some(xdg_app),
         readonly_tools: None,
@@ -437,9 +457,11 @@ static PI: LazyLock<HarnessAdapter> = LazyLock::new(|| HarnessAdapter {
     last_said_record: Some(LastSaidRecord::PiSession),
     turn_end_record: None,
     file_memory_dir_under_config: None,
+    // H11c-2 B3 — 계정 폴더(`PI_CODING_AGENT_DIR` 뿌리)마다 격리 홈(`pi-pool-homes/<풀>/<계정>`)을 지어 시도마다 바꿔 끼운다.
+    // 실제로 풀을 돌리는 것은 등록부 `pool_turns` 까지 켜졌을 때다([`own_pool_axis`], C s144).
     account: Some(AccountAxis {
         config_dir_env: &["PI_CODING_AGENT_DIR"],
-        pooled: false,
+        pooled: true,
     }),
     xdg_app: None,
     readonly_tools: Some(ReadonlyTools {
@@ -567,8 +589,70 @@ pub fn account_pool_harness(h: AgentHarness) -> Option<harkroom_accounts::Accoun
     harkroom_accounts::account_harness_of_server(h.as_str())
 }
 
+/// 세션 기록이 **계정 폴더 안에** 있는가 — claude 는 계정마다 기록 폴더가 따로라 계정을 바꾸면 세션을 이을 수 없다. codex 는
+/// 계정 홈들이 `sessions` 하나를 같이 쓰므로(C1b) 계정을 넘겨도 세션을 잇는다.
+///
+/// H11c-2 B2 — opencode·kilo 도 계정마다 홈이 따로고 세션(`opencode.db`)이 그 홈 안에 있다(사람 결정 ① 「계정별 세션」) — 계정이
+/// 바뀌면 새 세션이다. B3 — pi 도 같다(세션이 계정 홈의 `sessions/` 안).
+pub fn sessions_per_account(h: AgentHarness) -> bool {
+    use harkroom_accounts::AccountHarness as A;
+    matches!(
+        account_pool_harness(h),
+        Some(A::Claude | A::Opencode | A::Kilo | A::Pi)
+    )
+}
+
+/// 이 하네스의 턴이 어느 계정 축으로 도는가(H11c-2 B2) — [`crate::call_maker::CallMaker::hub_for`]·기록 고르기·실패 표식이
+/// 같은 판정을 쓴다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AxisOf {
+    /// claude 계정 축.
+    Claude,
+    /// 그 하네스 자기 축([`own_pool_axis`]).
+    Own(harkroom_accounts::AccountHarness),
+    /// 계정 축 없음 — 기본 축(`[None]`·lane 폴더)으로 돈다. claude 축을 빌리지 않는다: 빌리면 이 하네스의 인증 실패 문구가
+    /// claude 계정 폴더에 표식을 세우고(security s146), claude 계정 회전이 이 하네스의 세션을 끊는다.
+    None,
+}
+
+pub fn axis_of(h: AgentHarness) -> AxisOf {
+    match account_pool_harness(h) {
+        Some(harkroom_accounts::AccountHarness::Claude) => AxisOf::Claude,
+        _ => own_pool_axis(h).map_or(AxisOf::None, AxisOf::Own),
+    }
+}
+
+/// 이 하네스의 턴이 계정을 **실제로 돌리는가** — 계정 축(claude 또는 자기 축)이 있을 때만. 기록의 계정 칸·세션 버리기·계정 칩은
+/// 이것이 참일 때만 뜻이 있다(어댑터 `pooled` 만으로는 아니다 — 등록부 `pool_turns` 가 꺼진 하네스는 축이 없다).
+pub fn rotates_accounts(h: AgentHarness) -> bool {
+    axis_of(h) != AxisOf::None
+}
+
 pub fn has_account_pool(h: AgentHarness) -> Result<bool, Unsupported> {
     Ok(adapter_for(h)?.account.is_some_and(|a| a.pooled))
+}
+
+/// 이 하네스가 claude 밖의 **자기 계정 축**으로 풀 계정을 턴마다 바꿔 도는가(H11c-2 B1) — 그 축의 계정 묶음. 둘 다여야 한다:
+/// 등록부 줄이 `pool_turns`(hello `poolHarnesses` 에 싣는 줄 — 서버가 풀 자격을 정해 보내는 줄)이고, 어댑터가 계정 홈을 턴마다
+/// 바꿔 끼울 줄 안다(`pooled`, C1b). C(H11c-2) 부터 codex·opencode·kilo·pi — omp 는 둘 다 거짓이라 `None`(D 몫).
+/// [`crate::call_maker::CallMaker::hub_for`] 가 축을 고르는 조건과 [`turn_pool_capable`] 이 같은 이 함수를 쓴다.
+pub fn own_pool_axis(h: AgentHarness) -> Option<harkroom_accounts::AccountHarness> {
+    let ah = account_pool_harness(h)?;
+    (ah != harkroom_accounts::AccountHarness::Claude
+        && ah.spec().pool_turns
+        && has_account_pool(h).unwrap_or(false))
+    .then_some(ah)
+}
+
+/// 서버가 턴에 정해 준 풀(CR5)을 이 러너가 **그 하네스의 계정 축으로** 풀 수 있는가(C2). claude 는 언제나, 그 밖의 하네스는
+/// 자기 축이 있을 때([`own_pool_axis`] — 등록부 `pool_turns` ∧ 어댑터 `pooled`)만. 그 밖의 하네스에 풀이 정해져 오면 부르는
+/// 쪽이 턴을 실패로 닫는다(기동 계정·기본 로그인으로 대신 돌지 않는다).
+pub fn turn_pool_capable(h: AgentHarness) -> bool {
+    match account_pool_harness(h) {
+        Some(harkroom_accounts::AccountHarness::Claude) => true,
+        Some(_) => own_pool_axis(h).is_some(),
+        None => false,
+    }
 }
 
 pub fn discovers_session_id_after_turn(h: AgentHarness) -> Result<bool, Unsupported> {

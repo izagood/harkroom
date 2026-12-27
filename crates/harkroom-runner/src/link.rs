@@ -10,6 +10,7 @@
 //! - 거절 백오프와 일반 백오프는 따로 간다(1초에서 두 배씩, 60초 상한 — `policy.ts::nextBackoffMs`).
 //! - 못 붙는 장애는 장애당 한 줄만 외친다.
 
+use harkroom_os::ipc::Stream;
 use harkroom_proto::p1::{
     RUNNER_LINK_PROTOCOL_VERSION, RunnerHello, RunnerLinkKind, RunnerLinkNotice, RunnerLinkRequest,
     RunnerLinkResponse,
@@ -17,7 +18,6 @@ use harkroom_proto::p1::{
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,7 +28,16 @@ pub const RUNNER_LINK_MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 pub const LINK_DOWN_MESSAGE: &str = "오퍼레이터 링크가 없다 — 재접속 중이다";
 pub const LINK_REJECTED_GIVE_UP: u32 = 10;
 /// 이 러너가 다룰 줄 아는 개입 능력(`RUNNER_CAPS`). 세션 쪽(B3b)이 실제로 받는다.
-pub const RUNNER_CAPS: [&str; 4] = ["input", "interactive", "attention", "cancel"];
+/// `bg_round` — 정리 회차 글(inbox `bg_round`)을 보통 턴으로 돌 줄 안다(서버 생산자가 이 표지로 회차 길을 고른다, R4).
+/// `cancel_ack`: `session.cancel` 에 `session.cancel.ack{reached}` 로 답한다(F1). 없는 옛 러너는 서버가 「확인 불가」로 본다.
+pub const RUNNER_CAPS: [&str; 6] = [
+    "input",
+    "interactive",
+    "attention",
+    "cancel",
+    "bg_round",
+    "cancel_ack",
+];
 const BACKOFF_CEILING_MS: u64 = 60_000;
 
 pub fn next_backoff_ms(current: u64) -> u64 {
@@ -47,8 +56,12 @@ pub struct LinkOptions {
     /// 응답·거절·이관 통지가 아닌 서버 프레임(replay.request·input·resize·viewer.count·session.cancel·interactive.open).
     pub on_frame: Box<dyn Fn(Value) + Send + Sync>,
     pub on_handover_released: Hook,
+    /// 오퍼레이터가 「물러나라」(`runner.shutdown`)를 보냈다 — Windows 의 SIGTERM 자리(W3a-2). 폴을 멈추고 도는 턴은 마친다.
+    pub on_shutdown: Hook,
     /// 오퍼레이터가 넘긴 `wake` 프레임(E2b). 기본은 버린다.
     pub on_wake: Box<dyn Fn(Value) + Send + Sync>,
+    /// 오퍼레이터가 「이 턴 임대는 다른 기기가 넘겨받았다」([`LEASE_SUPERSEDED_FRAME`])를 보냈다(V10c). 기본은 버린다.
+    pub on_lease_superseded: Box<dyn Fn(Value) + Send + Sync>,
     pub on_link_open: Hook,
     /// 링크가 끊길 때(사유). B3b 가 뷰어 수를 0 으로 돌리는 자리다.
     pub on_link_down: Box<dyn Fn() + Send + Sync>,
@@ -65,7 +78,9 @@ impl LinkOptions {
             announce_sessions: Box::new(Vec::new),
             on_frame: Box::new(|_| {}),
             on_handover_released: Box::new(|| {}),
+            on_shutdown: Box::new(|| {}),
             on_wake: Box::new(|_| {}),
+            on_lease_superseded: Box::new(|_| {}),
             on_link_open: Box::new(|| {}),
             on_link_down: Box::new(|| {}),
             on_rejected_give_up: Box::new(|| {}),
@@ -73,6 +88,9 @@ impl LinkOptions {
         }
     }
 }
+
+/// 턴 임대를 다른 기기가 넘겨받았다는 통지(`cause`·`leaseId`) — 오퍼레이터 `bridge::LEASE_SUPERSEDED_FRAME` 과 같은 글자.
+pub const LEASE_SUPERSEDED_FRAME: &str = "lease.superseded";
 
 type Pending = std::sync::mpsc::Sender<RunnerLinkResponse>;
 
@@ -97,7 +115,7 @@ pub struct LinkClient {
     /// 보내는 쪽 잠금. 소켓에 쓰는 동안 쥔다 — 줄이 섞이지 않고 보낸 순서가 선 위 순서다.
     /// 오퍼레이터가 늦게 읽으면 여기서 오래 선다. 그래서 읽기 루프가 만지는 것(`state`)과 나눈다.
     /// 잠금 순서: `writer` → `state`. `state` 를 쥔 채 `writer` 를 잡지 않는다.
-    writer: Mutex<Option<UnixStream>>,
+    writer: Mutex<Option<Stream>>,
     /// 짧게만 쥔다(쓰기·콜백을 이 안에서 하지 않는다).
     state: Mutex<State>,
     /// 붙음·멈춤이 바뀔 때 깨운다(`when_connected`·재접속 대기).
@@ -108,6 +126,8 @@ pub struct LinkClient {
 pub enum LinkRequest {
     Mcp {
         payload: Value,
+        /// 이 요청이 도는 턴의 원인 글 — 서버가 시킨 사람을 정할 때 읽는다. 턴 밖의 요청이면 `None`.
+        cause: Option<String>,
     },
     Http {
         method: String,
@@ -140,13 +160,10 @@ fn resp_id(res: &RunnerLinkResponse) -> &str {
     }
 }
 
-/// 랜덤 UUID v4(`/dev/urandom`). 요청 id·세션 id 용 — 비밀이 아니라 충돌만 피하면 된다.
+/// 랜덤 UUID v4(OS 난수). 요청 id·세션 id 용 — 비밀이 아니라 충돌만 피하면 된다.
 pub fn random_uuid() -> String {
-    use std::io::Read;
     let mut b = [0u8; 16];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut b))
-        .expect("/dev/urandom");
+    harkroom_os::rand::fill(&mut b).expect("OS 난수");
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
@@ -246,7 +263,7 @@ impl LinkClient {
     }
 
     /// 한 줄을 쓴다(`writer` 잠금을 쥔 쪽이 부른다). 줄과 개행을 한 번의 `write_all` 로 낸다.
-    fn send_line(writer: &mut Option<UnixStream>, mut line: String) -> bool {
+    fn send_line(writer: &mut Option<Stream>, mut line: String) -> bool {
         let Some(w) = writer.as_mut() else {
             return false;
         };
@@ -269,12 +286,12 @@ impl LinkClient {
     pub fn request(&self, req: LinkRequest) -> RunnerLinkResponse {
         let id = random_uuid();
         let (kind, req) = match req {
-            LinkRequest::Mcp { payload } => (
+            LinkRequest::Mcp { payload, cause } => (
                 ReqKind::Mcp,
                 RunnerLinkRequest::McpRequest {
                     id: id.clone(),
                     payload,
-                    cause: None,
+                    cause,
                     cwd: None,
                     turn_id: None,
                     command_files: None,
@@ -329,7 +346,7 @@ impl LinkClient {
         self.send_poll_stopped(&mut w);
     }
 
-    fn send_poll_stopped(&self, writer: &mut Option<UnixStream>) {
+    fn send_poll_stopped(&self, writer: &mut Option<Stream>) {
         let Some((holding, done)) = self.state.lock().unwrap().poll_stopped.clone() else {
             return;
         };
@@ -351,18 +368,28 @@ impl LinkClient {
         });
     }
 
-    pub fn notify_secret_lease(&self, cause: &str, lease_id: &str, token: &str, expires_at: &str) {
+    pub fn notify_secret_lease(
+        &self,
+        cause: &str,
+        lease_id: &str,
+        token: &str,
+        expires_at: &str,
+        bg_round: bool,
+    ) {
         self.send_notice(&RunnerLinkNotice::SecretLease {
             cause: cause.into(),
             lease_id: lease_id.into(),
             token: token.into(),
             expires_at: expires_at.into(),
+            bg_round,
         });
     }
 
-    pub fn notify_secret_lease_ended(&self, cause: &str) {
+    /// `workdir_changed`(N2) — 그 턴 동안 작업 폴더가 달라졌는가. 모르면 `None`(칸을 싣지 않는다).
+    pub fn notify_secret_lease_ended(&self, cause: &str, workdir_changed: Option<bool>) {
         self.send_notice(&RunnerLinkNotice::SecretLeaseEnded {
             cause: cause.into(),
+            workdir_changed,
         });
     }
 
@@ -384,7 +411,7 @@ impl LinkClient {
         self.send_notice(&RunnerLinkNotice::ProviderLaneTurn { ok });
     }
 
-    fn on_open(&self, stream: UnixStream) -> bool {
+    fn on_open(&self, stream: Stream) -> bool {
         // 첫 줄들(hello → announce → pollStopped → providerLane.mode)이 다 나갈 때까지 `writer` 를 쥔다 —
         // 그 사이 다른 프레임이 끼지 못하고, `connected` 는 다 나간 뒤에야 참이 된다.
         let mut w = self.writer.lock().unwrap();
@@ -417,7 +444,7 @@ impl LinkClient {
     }
 
     /// 한 연결의 읽기 루프. 첫 줄이 `link.rejected` 였으면 true.
-    fn read_loop(&self, stream: UnixStream) -> bool {
+    fn read_loop(&self, stream: Stream) -> bool {
         let mut reader = BufReader::new(stream);
         let mut first = true;
         let mut rejected = false;
@@ -447,7 +474,9 @@ impl LinkClient {
                     }
                 }
                 "handover.released" => (self.opts.on_handover_released)(),
+                "runner.shutdown" => (self.opts.on_shutdown)(),
                 "wake" => (self.opts.on_wake)(v),
+                LEASE_SUPERSEDED_FRAME => (self.opts.on_lease_superseded)(v),
                 _ => (self.opts.on_frame)(v),
             }
         }
@@ -498,7 +527,7 @@ impl LinkClient {
             if self.state.lock().unwrap().stopped {
                 return;
             }
-            match UnixStream::connect(&self.opts.link.socket_path) {
+            match harkroom_os::ipc::connect_operator(&self.opts.link.socket_path) {
                 Err(e) => {
                     // 못 붙은 것(ENOENT 등)은 거절 셈을 그대로 둔다 — 오퍼레이터 교체 중의 소켓 없음은 거절도 수락도 아니다.
                     if !outage_reported {

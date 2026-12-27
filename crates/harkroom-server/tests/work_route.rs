@@ -241,3 +241,159 @@ async fn a_failed_routed_event_leaves_no_work_row() {
     assert_eq!(made[0].1, Decision::New);
     assert_eq!(counts(&admin, &msg).await, (1, 1));
 }
+
+/// P2a 쪼개기 — `shadow` 는 판정을 바꾸지 않고 사람이 새로 부른 맨글에만 `wouldBe: "new"` 를 적는다. `on` 은 그 글만 새 작업으로
+/// 보내고 `splitFrom` 을 적는다. 인용·카드 링크·버튼 누름·에이전트 글은 어느 모드든 예전처럼 열린 작업으로 간다.
+#[tokio::test]
+async fn split_shadow_marks_fresh_human_posts_and_on_moves_only_them() {
+    use harkroom_server::core::work_route::{Split, route_with_split};
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let w = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(u) => PgPool::connect(&u).await.unwrap(),
+        Err(_) => admin.clone(),
+    };
+    let human = id(&admin, "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text", &["split_rs_human"]).await;
+    let agent = id(&admin, "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text", &["split_rs_agent"]).await;
+    let ch = id(
+        &admin,
+        "insert into channel(name, kind, visibility, created_by) values ($1, 'standard', 'private', $2::uuid) returning id::text",
+        &["split-rs", &human],
+    )
+    .await;
+    let root = id(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind, meta) values ($1::uuid, $2::uuid, 'first ask', 'user', '{}') returning id::text",
+        &[&ch, &human],
+    )
+    .await;
+    const REPLY: &str = "insert into message(channel_id, author_id, body, kind, meta, thread_root_id) \
+         values ($1::uuid, $2::uuid, $3, 'user', $4::jsonb, $5::uuid) returning id::text";
+    let reply = |author: String, body: &'static str, meta: &'static str| {
+        let (admin, ch, root) = (admin.clone(), ch.clone(), root.clone());
+        async move { id(&admin, REPLY, &[&ch, &author, body, meta, &root]).await }
+    };
+    let agents = vec![agent.clone()];
+    let payload_of = |work: String, msg: String| {
+        let admin = admin.clone();
+        async move {
+            let p: String = sqlx::query_scalar(
+                "select payload::text from work_event where work_id = $1::uuid and kind = $2 and payload->>'messageId' = $3",
+            )
+            .bind(&work)
+            .bind(EVENT_ROUTED)
+            .bind(&msg)
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+            serde_json::from_str::<serde_json::Value>(&p).unwrap()
+        }
+    };
+
+    // 뿌리 — 열린 작업이 없어 새 작업(쪼개기와 무관).
+    let made = route_with_split(&w, &root, &agents, false, Split::Shadow)
+        .await
+        .unwrap();
+    assert_eq!(made[0].1, Decision::New);
+    let first = made[0].0.clone();
+    assert!(
+        payload_of(first.clone(), root.clone())
+            .await
+            .get("wouldBe")
+            .is_none()
+    );
+
+    // shadow: 사람 맨글 — 판정은 그대로, wouldBe 만.
+    let fresh = reply(human.clone(), "another thing please", "{}").await;
+    let made = route_with_split(&w, &fresh, &agents, false, Split::Shadow)
+        .await
+        .unwrap();
+    assert_eq!(
+        made,
+        vec![(first.clone(), Decision::Existing(first.clone()))]
+    );
+    assert_eq!(
+        payload_of(first.clone(), fresh.clone()).await,
+        serde_json::json!({ "messageId": fresh, "decision": "existing", "wouldBe": "new" })
+    );
+
+    // shadow: 쪼개기 후보가 아닌 글 — wouldBe 없음.
+    let not_fresh = [
+        reply(
+            human.clone(),
+            "see harkroom://message/00000000-0000-4000-8000-000000000001",
+            "{}",
+        )
+        .await,
+        reply(human.clone(), "> quoted line\nyes that", "{}").await,
+        reply(human.clone(), "pressed", r#"{"uiAction":{"value":"a"}}"#).await,
+        reply(agent.clone(), "agent note", "{}").await,
+    ];
+    for m in &not_fresh {
+        let made = route_with_split(&w, m, &agents, false, Split::Shadow)
+            .await
+            .unwrap();
+        assert_eq!(
+            made,
+            vec![(first.clone(), Decision::Existing(first.clone()))],
+            "{m}"
+        );
+        assert!(
+            payload_of(first.clone(), m.clone())
+                .await
+                .get("wouldBe")
+                .is_none(),
+            "{m}"
+        );
+    }
+    assert_eq!(counts(&admin, &root).await, (1, 6));
+
+    // off: 사람 맨글도 예전 그대로(표지 없음).
+    let off = reply(human.clone(), "plain again", "{}").await;
+    let made = route_with_split(&w, &off, &agents, false, Split::Off)
+        .await
+        .unwrap();
+    assert_eq!(
+        made,
+        vec![(first.clone(), Decision::Existing(first.clone()))]
+    );
+    assert!(
+        payload_of(first.clone(), off.clone())
+            .await
+            .get("wouldBe")
+            .is_none()
+    );
+
+    // on: 사람 맨글은 새 뿌리 작업, splitFrom 은 붙었을 작업.
+    let moved = reply(human.clone(), "a new job", "{}").await;
+    let made = route_with_split(&w, &moved, &agents, false, Split::On)
+        .await
+        .unwrap();
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].1, Decision::New);
+    let second = made[0].0.clone();
+    assert_ne!(second, first);
+    assert_eq!(
+        payload_of(second.clone(), moved.clone()).await,
+        serde_json::json!({ "messageId": moved, "decision": "new", "splitFrom": first })
+    );
+    // on: 인용 글은 열린 작업으로 간다(새 작업이 생기지 않는다).
+    let quoted = reply(human.clone(), "> a new job\nmore on that", "{}").await;
+    let made = route_with_split(&w, &quoted, &agents, false, Split::On)
+        .await
+        .unwrap();
+    assert_eq!(made.len(), 1);
+    assert!(matches!(made[0].1, Decision::Existing(_)));
+    assert_eq!(counts(&admin, &root).await, (2, 9));
+    // 되풀이해도 그대로.
+    assert!(
+        route_with_split(&w, &moved, &agents, false, Split::On)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(counts(&admin, &root).await, (2, 9));
+}

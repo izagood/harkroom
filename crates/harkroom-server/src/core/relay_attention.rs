@@ -98,7 +98,7 @@ pub fn attention_hook(read: PgPool, write: PgPool) -> AttentionHook {
             if let Err(e) = emit_attention(&read, &write, &a).await {
                 eprintln!(
                     "front: relay attention event failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    crate::db_trace::kind(&e)
                 );
             }
         });
@@ -118,7 +118,7 @@ pub fn online_hook(write: PgPool) -> OnlineHook {
             if let Err(e) = r.await {
                 eprintln!(
                     "front: relay presence event failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    crate::db_trace::kind(&e)
                 );
             }
         });

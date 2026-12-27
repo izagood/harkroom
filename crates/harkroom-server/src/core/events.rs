@@ -162,6 +162,7 @@ impl Hub {
 /// 듣는 연결은 **풀 밖의 전용 연결**이다(`listen_url` 로 따로 연다). 읽기 풀에서 빌리면 그 하나를 늘 쥐어, 작은 풀(앞단 읽기 풀)에서는
 /// 요청이 쓸 연결이 줄고 「연결을 쥔 채 같은 풀에 또 묻는」 길 하나로 요청이 시한까지 매달린다(C3a-2b 에서 드러남). 다시 읽기는 `pool` 로 한다.
 pub fn spawn_outbox_listener(pool: PgPool, listen_url: String, hub: Hub) {
+    let listen_url = crate::db_trace::named_url(&listen_url, "hk-listen");
     tokio::spawn(async move {
         loop {
             let mut listener = match sqlx::postgres::PgListener::connect(&listen_url).await {
@@ -169,7 +170,7 @@ pub fn spawn_outbox_listener(pool: PgPool, listen_url: String, hub: Hub) {
                 Err(e) => {
                     eprintln!(
                         "core: outbox listen connect failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        crate::db_trace::kind(&e)
                     );
                     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                     continue;
@@ -180,11 +181,19 @@ pub fn spawn_outbox_listener(pool: PgPool, listen_url: String, hub: Hub) {
                 continue;
             }
             eprintln!("core: listening on {EVENT_OUTBOX_CHANNEL}");
+            // SW2 — 스위치 표가 바뀌었다는 알림도 같은 연결로 듣는다(연결을 하나 더 쥐지 않는다). 못 들어도 30초마다 다시 읽는다.
+            let _ = listener.listen(super::switches::SWITCH_CHANNEL).await;
+            // 다시 붙은 사이에 놓친 알림이 있을 수 있다.
+            let _ = super::switches::reload(&pool).await;
             loop {
                 let n = match listener.recv().await {
                     Ok(n) => n,
                     Err(_) => break,
                 };
+                if n.channel() == super::switches::SWITCH_CHANNEL {
+                    let _ = super::switches::reload(&pool).await;
+                    continue;
+                }
                 let id = n.payload();
                 // TS 와 같은 꼴만(1~19자리 양수).
                 if id.is_empty()

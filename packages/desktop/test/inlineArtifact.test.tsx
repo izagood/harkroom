@@ -5,6 +5,7 @@ import { useActiveStore as useAppStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { Controller, setController } from '../src/state/controller';
 import { Attachments } from '../src/components/Attachments';
+import { ArtifactPanel } from '../src/components/ArtifactPreview';
 import { clampInlineHeight, clampInlineWidth } from '../src/components/InlineArtifact';
 import { INLINE_VIEWER_LIVE_MAX, inlineSlotState, requestInlineSlot, resetInlineSlots } from '../src/lib/inlineViewerSlots';
 import { PREVIEW_PASS_HOLD_MS, PreviewPassCancelled, passPreview, previewPassState, resetPreviewPasses } from '../src/lib/previewAllowance';
@@ -73,14 +74,57 @@ describe('inline viewer', () => {
     expect(frame.getAttribute('sandbox')).not.toContain('allow-scripts');
     expect(frame.getAttribute('src')).toBe('https://server.example.com/preview/p1');
     expect(frame.getAttribute('referrerpolicy')).toBe('no-referrer');
-    // 머리줄은 제목·판만 — 배지·[크게 보기]는 없다. 머리줄은 iframe 밖, 같은 상자 안에 앱이 그린다.
+    // 머리줄은 제목·판·⤢[크게 보기] — 배지는 없다. 머리줄은 iframe 밖, 같은 상자 안에 앱이 그린다.
     expect(screen.queryByTestId('inline-artifact-badge')).toBeNull();
     expect(screen.queryByTestId('inline-artifact-open')).toBeNull();
-    expect(screen.queryByRole('button')).toBeNull();
+    const expand = screen.getByRole('button');
+    expect(expand.getAttribute('data-testid')).toBe('inline-artifact-expand');
+    expect(frame.contains(expand)).toBe(false);
+    expect(expand.getAttribute('aria-label')).toBe('크게 보기 — 주간 도식');
     const version = screen.getByTestId('inline-artifact-version');
     expect(frame.contains(version)).toBe(false);
     expect(version.parentElement?.textContent).toContain('주간 도식');
     expect(screen.getByTestId('inline-artifact-box').getAttribute('data-height')).toBe('480');
+  });
+
+  // 소유자 신고 2026-12-09: 모바일 글 안 뷰어는 머리줄로 크게 보는데 데스크톱은 길이 없었다.
+  it('⤢ opens the same version in the preview, filling the window; Esc closes it at once', async () => {
+    const c = fakeController();
+    // 진짜 컨트롤러와 같은 모양 — 펼치기 요청이면 번호를 올리고, 보통 열기·닫기는 0 으로.
+    c.openArtifactPreview.mockImplementation(((a: AttachmentRow, from: 'channel' | 'thread', opts?: { expanded?: boolean }) => {
+      const s = useAppStore.getState();
+      s.set({ artifactPreview: a, artifactPreviewFrom: from, artifactPreviewExpandSeq: opts?.expanded ? s.artifactPreviewExpandSeq + 1 : 0 });
+    }) as never);
+    c.closeArtifactPreview.mockImplementation(() => useAppStore.getState().set({ artifactPreview: null, artifactPreviewExpandSeq: 0 }));
+    const att = page('p1');
+    render(<><Attachments attachments={[att]} from="thread" /><ArtifactPanel /></>);
+    fireEvent.click(screen.getByTestId('inline-artifact-expand'), { detail: 1 });
+    expect(c.openArtifactPreview).toHaveBeenCalledWith(att, 'thread', { expanded: true });
+    const panel = await screen.findByTestId('artifact-panel');
+    expect(panel.getAttribute('data-expanded')).toBe('true');
+    // 접을 패널이 없었다 — Esc 한 번에 닫혀 글 안 뷰어로 돌아간다.
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(c.closeArtifactPreview).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('artifact-panel')).toBeNull();
+  });
+
+  it('⤢ on a version already open in the side panel fills the window', async () => {
+    const c = fakeController();
+    c.openArtifactPreview.mockImplementation(((a: AttachmentRow, from: 'channel' | 'thread', opts?: { expanded?: boolean }) => {
+      const s = useAppStore.getState();
+      s.set({ artifactPreview: a, artifactPreviewFrom: from, artifactPreviewExpandSeq: opts?.expanded ? s.artifactPreviewExpandSeq + 1 : 0 });
+    }) as never);
+    const att = page('p1');
+    render(<><Attachments attachments={[att]} /><ArtifactPanel /></>);
+    act(() => { (c.openArtifactPreview as unknown as (a: AttachmentRow, f: 'channel') => void)(att, 'channel'); });
+    expect((await screen.findByTestId('artifact-panel')).getAttribute('data-expanded')).toBe('false');
+    fireEvent.click(screen.getByTestId('inline-artifact-expand'), { detail: 1 });
+    expect(screen.getByTestId('artifact-panel').getAttribute('data-expanded')).toBe('true');
+    // ⤡ 로 접은 뒤 다시 ⤢ 를 눌러도 펼친다(같은 판이라 `attachment` 는 그대로, 번호만 바뀐다).
+    fireEvent.click(screen.getByTestId('artifact-panel-expand'));
+    expect(screen.getByTestId('artifact-panel').getAttribute('data-expanded')).toBe('false');
+    fireEvent.click(screen.getByTestId('inline-artifact-expand'), { detail: 1 });
+    expect(screen.getByTestId('artifact-panel').getAttribute('data-expanded')).toBe('true');
   });
 
   it('keeps the cover card for ordinary previews', () => {

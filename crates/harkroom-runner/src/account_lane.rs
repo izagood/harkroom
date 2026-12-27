@@ -65,6 +65,8 @@ pub struct LaneSource {
     pub fixed: Option<CurrentLane>,
     /// 풀 env 의 새 이름과 옛 이름이 서로 다른 값이다 — 어느 풀인지 짐작하지 않고 `load` 가 이 글로 실패한다(풀 이름은 없다).
     pub pool_env_conflict: Option<String>,
+    /// 이 축이 어느 하네스의 계정 묶음인가(C1b). claude 가 기본 — codex 축은 [`LaneSource::codex_from_env`] 로만 만든다.
+    pub harness: harkroom_accounts::AccountHarness,
 }
 
 impl LaneSource {
@@ -84,7 +86,58 @@ impl LaneSource {
                 chain: None,
             }),
             pool_env_conflict: None,
+            harness: harkroom_accounts::AccountHarness::Claude,
         })
+    }
+
+    /// codex 계정 축(C1b) — 뿌리는 codex 계정 뿌리, 풀 설정은 codex 풀 파일이다. 풀 설정 파일이 없으면 축은 비고(`[None]`),
+    /// codex 턴은 지금 길(`active.json` 계정 하나의 홈)로 돈다. 강제 풀·순서 env 는 claude 것이라 읽지 않는다 — 그 턴의 풀은
+    /// 서버가 정하는 길(C2)이 따로 붙는다.
+    pub fn codex_from_env(env: &BTreeMap<String, String>, home: &Path, agent_id: &str) -> Self {
+        Self::harness_from_env(
+            harkroom_accounts::AccountHarness::Codex,
+            env,
+            home,
+            agent_id,
+        )
+    }
+
+    /// claude 밖에서 러너가 자기 계정 축을 세울 하네스들(H11c-2 B1) — 등록부 `pool_turns` 줄 가운데 claude 를 뺀 것.
+    /// C(H11c-2) 부터 codex·opencode·kilo·pi 다(omp 는 D 까지 `pool_turns` 거짓). lane 러너는 부르지 않는다.
+    pub fn pool_axis_sources(
+        env: &BTreeMap<String, String>,
+        home: &Path,
+        agent_id: &str,
+    ) -> Vec<Self> {
+        harkroom_accounts::AccountHarness::ALL
+            .into_iter()
+            .filter(|h| *h != harkroom_accounts::AccountHarness::Claude && h.spec().pool_turns)
+            .map(|h| Self::harness_from_env(h, env, home, agent_id))
+            .collect()
+    }
+
+    /// 등록부 하네스 하나의 계정 축(H11a) — claude 는 [`LaneSource::from_env`](강제 풀·순서 env 가 claude 것이다),
+    /// 나머지는 등록부의 계정 뿌리·풀 설정 파일만 읽는 축이다.
+    pub fn harness_from_env(
+        harness: harkroom_accounts::AccountHarness,
+        env: &BTreeMap<String, String>,
+        home: &Path,
+        agent_id: &str,
+    ) -> Self {
+        if harness == harkroom_accounts::AccountHarness::Claude {
+            return Self::from_env(env, home, agent_id);
+        }
+        let get = |k: &str| env.get(k).cloned();
+        LaneSource {
+            root: harkroom_accounts::accounts_root(harness, get, home),
+            agent_id: agent_id.to_string(),
+            forced_pool: None,
+            order: None,
+            env: env.clone(),
+            fixed: None,
+            pool_env_conflict: None,
+            harness,
+        }
     }
 
     pub fn from_env(env: &BTreeMap<String, String>, home: &Path, agent_id: &str) -> Self {
@@ -102,6 +155,7 @@ impl LaneSource {
             env: env.clone(),
             fixed: None,
             pool_env_conflict,
+            harness: harkroom_accounts::AccountHarness::Claude,
         }
     }
 
@@ -113,13 +167,17 @@ impl LaneSource {
         if let Some(conflict) = &self.pool_env_conflict {
             return Err(conflict.clone());
         }
-        let l = harkroom_accounts::load_claude_account_lane(
+        let mut l = harkroom_accounts::load_account_lane(
+            self.harness,
             &self.root,
             &self.agent_id,
             self.forced_pool.as_deref(),
             self.order.as_deref(),
             |k| self.env.get(k).cloned(),
         )?;
+        if self.harness == harkroom_accounts::AccountHarness::Codex {
+            drop_signed_out(self.harness, &mut l);
+        }
         let accounts: Vec<ClaudeAccount> = l.accounts.into_iter().map(account_of).collect();
         Ok(CurrentLane {
             pool: l.pool,
@@ -133,6 +191,41 @@ impl LaneSource {
                     .collect()
             }),
         })
+    }
+}
+
+/// 로그인 파일이 없는 계정을 후보에서 뺀다 — 한도로 넘어간 턴이 로그인 화면에서 멈추지 않게. 축을 읽을 때마다 디스크로 다시
+/// 판정하므로 로그인하면 다음 읽기에 돌아온다.
+///
+/// **하나도 안 남으면 거르지 않는다.** 빈 축은 `[None]`(활성 계정·시스템 기본 로그인)으로 풀려 풀 밖의 구독을 쓰게 된다 —
+/// 그대로 두면 지금처럼 로그인 화면에서 「사람 손이 필요하다」로 멈추고, 사람이 그 터미널에서 로그인할 수 있다.
+fn drop_signed_out(
+    harness: harkroom_accounts::AccountHarness,
+    l: &mut harkroom_accounts::ClaudeAccountLane,
+) {
+    let signed_in = |accounts: &[harkroom_accounts::ClaudeAccount]| -> Vec<_> {
+        accounts
+            .iter()
+            .filter(|a| harkroom_accounts::account_logged_in(harness, &a.config_dir))
+            .cloned()
+            .collect()
+    };
+    let Some(chain) = l.chain.as_mut() else {
+        let kept = signed_in(&l.accounts);
+        if !kept.is_empty() {
+            l.accounts = kept;
+        }
+        return;
+    };
+    let kept: Vec<_> = chain.iter().map(|p| signed_in(&p.accounts)).collect();
+    // 대표값은 계정이 남은 첫 풀이다(`load_account_lane` 과 같은 규칙).
+    let Some(head) = kept.iter().position(|k| !k.is_empty()) else {
+        return;
+    };
+    l.pool = Some(chain[head].pool.clone());
+    l.accounts = kept[head].clone();
+    for (p, k) in chain.iter_mut().zip(kept) {
+        p.accounts = k;
     }
 }
 
@@ -180,6 +273,7 @@ struct LiveState {
 
 /// lane 폴더를 0700 으로 만들고(없으면) **링크가 아닌 진짜 폴더이며 내 소유**인지 본다. 아니면 `Err` — 그 자리에 링크가 놓이면
 /// `CLAUDE_CONFIG_DIR` 가 링크 너머(예: 사람의 `~/.claude`)를 가리킬 수 있다(#2129 security 조건). 닫힌 쪽: 호출자는 띄우지 않는다.
+#[cfg(unix)]
 pub fn ensure_lane_dir(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     std::fs::DirBuilder::new()
@@ -196,6 +290,13 @@ pub fn ensure_lane_dir(dir: &Path) -> std::io::Result<()> {
         return bad("lane dir is not owned by this user");
     }
     Ok(())
+}
+
+/// Windows: 비공개 DACL 로 만들고(없으면) reparse point 아닌 폴더이며 소유자가 나이고 DACL 이 나·SYSTEM 에게만 열렸는지 본다.
+/// 닫힌 쪽은 유닉스와 같다 — 아니면 `Err`, 호출자는 띄우지 않는다.
+#[cfg(windows)]
+pub fn ensure_lane_dir(dir: &Path) -> std::io::Result<()> {
+    harkroom_os::privfs::ensure_owned_private_dir(dir)
 }
 
 /// 정본 `createLiveAccountLane` — 턴마다 다시 읽는 축.
@@ -392,7 +493,7 @@ impl AccountLaneHub {
 pub fn terminal_lane(
     pool: crate::rest::TerminalPool,
     hub: Option<&AccountLaneHub>,
-    claude_pools: bool,
+    turn_pools: bool,
     key: &str,
     model: Option<&str>,
     fallback: impl FnOnce() -> Lane,
@@ -402,7 +503,7 @@ pub fn terminal_lane(
         (TerminalPool::Refused(code), _) => Err(code),
         (TerminalPool::Boot, Some(hub)) => Ok(hub.lane_for(key, model)),
         (TerminalPool::Boot, None) => Ok(fallback()),
-        (TerminalPool::Pool(name), Some(hub)) if claude_pools => {
+        (TerminalPool::Pool(name), Some(hub)) if turn_pools => {
             let lane = hub.lane_for_turn(key, model, Some(&name));
             // lane 러너(`fixed`)는 풀을 보지 않고 제 폴더를 돌려준다 — 문지기가 그 모드에서 풀 조합을 막으므로 여기 오지 않는다.
             if lane

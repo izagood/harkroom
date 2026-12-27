@@ -11,6 +11,12 @@
 #   3. verifies the tarball's SHA-256 against SHA256SUMS (fails closed)
 #   4. installs under a user-owned prefix (no sudo), links the binaries into a bin dir
 #   5. writes the systemd *user* unit template (never enables or starts anything unless --enable is given)
+#   6. prepares the sandbox Claude Code needs for API key turns on Linux — the only steps that use sudo, each
+#      printed with [sudo] before it runs (skip them with --no-sandbox-deps):
+#        - installs bubblewrap and socat if missing (apt-get; other package managers get the command to run)
+#        - only when kernel.apparmor_restrict_unprivileged_userns=1 and bwrap cannot start: adds an AppArmor
+#          profile that lets bwrap create its user namespace (an existing profile is never overwritten)
+#      then runs `bwrap --ro-bind / / true` and says what to do if it fails. None of this stops the install.
 #
 # It never touches operator state (~/.harkroom-agent, ~/.config/harkroom/*.env) — re-running upgrades in place.
 #
@@ -30,6 +36,8 @@ PREFIX="${HARKROOM_PREFIX:-}"
 BIN_DIR="${HARKROOM_BIN_DIR:-}"
 FROM_DIR="${HARKROOM_INSTALL_FROM_DIR:-}"
 ENABLE_KEY=""
+SANDBOX_DEPS=1
+case "${HARKROOM_SANDBOX_DEPS:-}" in off|0|no|false) SANDBOX_DEPS=0 ;; esac
 UNINSTALL=0
 NO_UNIT=0
 TMP=""
@@ -48,6 +56,8 @@ Usage: sh install.sh [options]
   --bin-dir <dir>     where to link the commands (default: ~/.local/bin; env HARKROOM_BIN_DIR)
   --from-dir <dir>    use a tarball + SHA256SUMS already in <dir> instead of downloading (offline install)
   --no-unit           do not write the systemd user unit
+  --no-sandbox-deps   do not install bubblewrap/socat or add the AppArmor profile (no sudo at all; the
+                      sandbox check still runs; env HARKROOM_SANDBOX_DEPS=off)
   --enable <key>      also `systemctl --user enable --now harkroom-operator@<key>` (needs its env file first)
   --uninstall         remove the binaries, links and unit (keeps operator state and env files)
   -h, --help          this text
@@ -69,6 +79,7 @@ while [ "$#" -gt 0 ]; do
     --enable) need_arg "$@"; ENABLE_KEY="$2"; shift 2 ;;
     --enable=*) ENABLE_KEY="${1#*=}"; shift ;;
     --no-unit) NO_UNIT=1; shift ;;
+    --no-sandbox-deps) SANDBOX_DEPS=0; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; die "unknown option: $1" ;;
@@ -206,12 +217,144 @@ check_archive() { # check_archive <tarball> <top dir>
   if tar -tvzf "$1" | grep -q '^[lh]'; then die "the archive contains links — refusing to unpack"; fi
 }
 
+# --- sandbox for API key turns ------------------------------------------------------------------------------
+# Claude Code on Linux isolates the subprocesses of an API key turn (CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1) with
+# bubblewrap and needs socat next to it; without bwrap the turn dies at start. On Ubuntu 23.10+ the kernel keeps
+# unprivileged user namespaces behind AppArmor (kernel.apparmor_restrict_unprivileged_userns=1), so bwrap fails
+# with "setting up uid map: Permission denied" until a profile allows it. Nothing here stops the install.
+
+AA_DIR="${HARKROOM_INSTALL_TEST_APPARMOR_D:-/etc/apparmor.d}"
+AA_SYS="${HARKROOM_INSTALL_TEST_APPARMOR_SYS:-/sys/kernel/security/apparmor}"
+USERNS_SYSCTL="${HARKROOM_INSTALL_TEST_USERNS_SYSCTL:-/proc/sys/kernel/apparmor_restrict_unprivileged_userns}"
+AA_MARK="# Written by the Harkroom operator installer (install.sh)."
+SANDBOX_HINTS=""
+
+hint() { SANDBOX_HINTS="${SANDBOX_HINTS}    $*
+"; }
+
+is_root() { [ "${HARKROOM_INSTALL_TEST_UID:-$(id -u)}" -eq 0 ]; }
+
+# May this script run the root steps itself? Not with --no-sandbox-deps, and not without root or sudo — then
+# it only prints the commands.
+may_root() { [ "$SANDBOX_DEPS" -eq 1 ] && { is_root || have sudo; }; }
+
+# Runs one command as root, printing it first.
+as_root() {
+  say "  [sudo] $*"
+  if is_root; then "$@"; else sudo "$@"; fi
+}
+
+bwrap_ok() { have bwrap && bwrap --ro-bind / / true >/dev/null 2>&1; }
+
+userns_restricted() { [ -r "$USERNS_SYSCTL" ] && [ "$(cat "$USERNS_SYSCTL" 2>/dev/null)" = 1 ]; }
+
+sandbox_packages() {
+  missing=""
+  have bwrap || missing="bubblewrap"
+  have socat || missing="${missing:+$missing }socat"
+  [ -n "$missing" ] || return 0
+  if have apt-get && may_root; then
+    say "installing $missing (needs sudo)"
+    # shellcheck disable=SC2086 # $missing is a list of package names
+    as_root apt-get install -y $missing \
+      || { as_root apt-get update && as_root apt-get install -y $missing; } \
+      || { warn "could not install $missing"; hint "sudo apt-get update && sudo apt-get install -y $missing"; }
+  elif have apt-get; then hint "sudo apt-get install -y $missing"
+  elif have dnf; then hint "sudo dnf install -y $missing"
+  elif have zypper; then hint "sudo zypper install -y $missing"
+  elif have pacman; then hint "sudo pacman -S --needed $missing"
+  else hint "install $missing with this system's package manager"
+  fi
+}
+
+apparmor_profile() { # apparmor_profile <bwrap path>
+  cat <<EOF
+$AA_MARK
+# Lets bubblewrap create the user namespace it needs when the kernel restricts unprivileged user
+# namespaces (kernel.apparmor_restrict_unprivileged_userns=1). Remove this file and run
+# apparmor_parser -R on it to undo.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap $1 flags=(unconfined) {
+  userns,
+
+  include if exists <local/bwrap>
+}
+EOF
+}
+
+sandbox_apparmor() {
+  have bwrap || return 0
+  bwrap_ok && return 0
+  userns_restricted || return 0
+  if [ ! -d "$AA_SYS" ] || ! have apparmor_parser; then
+    hint "unprivileged user namespaces are restricted but AppArmor tools are missing — ask your administrator to allow bwrap"
+    return 0
+  fi
+  bw="$(readlink -f "$(command -v bwrap)" 2>/dev/null || true)"
+  case "$bw" in /*) ;; *) hint "could not resolve the bwrap path for an AppArmor profile"; return 0 ;; esac
+  case "$bw" in *[!A-Za-z0-9/._+-]*) hint "bwrap lives at an unusual path ($bw) — add an AppArmor profile for it by hand"; return 0 ;; esac
+  prof="$AA_DIR/bwrap"
+  if [ -e "$prof" ]; then
+    say "AppArmor profile $prof already exists — leaving it as it is"
+    hint "bwrap still fails with the profile at $prof — check that it allows userns for $bw"
+    return 0
+  fi
+  other="$(grep -lsF "$bw" "$AA_DIR"/* 2>/dev/null | head -n 1 || true)"
+  if [ -n "$other" ]; then
+    say "an AppArmor profile for $bw already exists ($other) — leaving it as it is"
+    hint "bwrap still fails with the profile at $other — check that it allows userns for $bw"
+    return 0
+  fi
+  if [ ! -e "$AA_DIR/abi/4.0" ]; then
+    hint "this AppArmor has no abi/4.0 (needed for the userns rule) — ask your administrator to allow bwrap"
+    return 0
+  fi
+  apparmor_profile "$bw" > "$TMP/bwrap.apparmor"
+  if ! may_root; then
+    hint "save these lines as $prof, then run: sudo apparmor_parser -r $prof"
+    while IFS= read -r line; do hint "  $line"; done < "$TMP/bwrap.apparmor"
+    return 0
+  fi
+  say "adding AppArmor profile $prof so bwrap may create user namespaces (needs sudo)"
+  if as_root install -m 0644 "$TMP/bwrap.apparmor" "$prof" && as_root apparmor_parser -r "$prof"; then
+    return 0
+  fi
+  warn "could not add the AppArmor profile"
+  hint "save these lines as $prof, then run: sudo apparmor_parser -r $prof"
+  while IFS= read -r line; do hint "  $line"; done < "$TMP/bwrap.apparmor"
+}
+
+prepare_sandbox() {
+  say ""
+  say "Sandbox for API key turns (Claude Code on Linux needs bubblewrap and socat)"
+  sandbox_packages
+  sandbox_apparmor
+  if bwrap_ok; then
+    say "sandbox check ok: bwrap --ro-bind / / true"
+  else
+    warn "sandbox check failed: bwrap --ro-bind / / true — API key turns of Claude Code will not start on this machine"
+    if ! have bwrap; then :
+    elif userns_restricted; then
+      [ -n "$SANDBOX_HINTS" ] || hint "allow bwrap to create user namespaces (AppArmor profile for bwrap)"
+    else
+      hint "run bwrap --ro-bind / / true to see the error"
+    fi
+  fi
+  have socat || warn "socat is missing — Claude Code's sandbox needs it next to bwrap"
+  if [ -n "$SANDBOX_HINTS" ]; then
+    say "To fix (the install itself is done; other turns are not affected):"
+    printf '%s' "$SANDBOX_HINTS"
+  fi
+}
+
 # --- install ----------------------------------------------------------------------------------------------
 
 install_unit() { # install_unit <template>
   [ "$NO_UNIT" -eq 0 ] || return 0
   mkdir -p "$UNIT_DIR" "$ENV_DIR"
-  sed -e "s|@BIN@|$PREFIX/bin/harkroom-operator-rs|g" -e "s|@RUNNER@|$PREFIX/bin/harkroom-runner-rs|g" \
+  sed -e "s|@BIN@|$PREFIX/bin/harkroom-operator|g" -e "s|@RUNNER@|$PREFIX/bin/harkroom-runner|g" \
     "$1" > "$UNIT_DIR/$UNIT_NAME.tmp.$$"
   mv -f "$UNIT_DIR/$UNIT_NAME.tmp.$$" "$UNIT_DIR/$UNIT_NAME"
   say "systemd user unit: $UNIT_DIR/$UNIT_NAME"
@@ -253,12 +396,12 @@ do_install() {
   mkdir "$TMP/x"
   tar -xzf "$TMP/$asset" -C "$TMP/x" --no-same-owner
   src="$TMP/x/$top"
-  for b in harkroom-operator-rs harkroom-runner-rs; do
+  for b in harkroom-operator harkroom-runner; do
     [ -f "$src/bin/$b" ] || die "the archive is missing bin/$b"
   done
 
   mkdir -p "$PREFIX/bin" "$PREFIX/share" "$BIN_DIR"
-  for b in harkroom-operator-rs harkroom-runner-rs; do
+  for b in harkroom-operator harkroom-runner; do
     # Copy next to the target and rename over it: a running operator keeps its old file, the next start
     # gets the new one.
     cp "$src/bin/$b" "$PREFIX/bin/.$b.new.$$"
@@ -266,7 +409,7 @@ do_install() {
     mv -f "$PREFIX/bin/.$b.new.$$" "$PREFIX/bin/$b"
   done
   # The runner stays next to the operator (the operator looks for it there); only the operator is linked.
-  ln -sfn "$PREFIX/bin/harkroom-operator-rs" "$BIN_DIR/harkroom-operator"
+  ln -sfn "$PREFIX/bin/harkroom-operator" "$BIN_DIR/harkroom-operator"
   for f in "operator@.service.template" LICENSE README.md; do
     [ ! -f "$src/share/$f" ] || cp "$src/share/$f" "$PREFIX/share/$f"
   done
@@ -275,9 +418,14 @@ do_install() {
 
   if [ -f "$src/share/operator@.service.template" ]; then
     install_unit "$src/share/operator@.service.template"
+    # Before v0.5.358 the binaries were named harkroom-operator-rs / harkroom-runner-rs. The unit now points at the
+    # new names, so the old files are only leftovers (a running operator keeps its open file until it restarts).
+    [ "$NO_UNIT" -ne 0 ] || rm -f "$PREFIX/bin/harkroom-operator-rs" "$PREFIX/bin/harkroom-runner-rs"
   elif [ "$NO_UNIT" -eq 0 ]; then
     warn "the archive has no systemd unit template — no unit was written"
   fi
+
+  prepare_sandbox
 
   if [ -n "$ENABLE_KEY" ]; then
     [ -f "$ENV_DIR/operator-$ENABLE_KEY.env" ] \
@@ -320,7 +468,11 @@ Next steps
      That group can read the whole machine's journal (other users' and services' logs).
      On a machine shared with other people, use only the sudo line above.
 
-After an upgrade, restart running instances:  systemctl --user restart 'harkroom-operator@*'
+Updates: an operator running under systemd keeps itself up to date — it checks the signed release
+manifest every 30 minutes, waits until no turn is running, swaps the operator and the runner, and
+lets systemd start the new version. To turn that off add --no-auto-update to EXTRA_ARGS (or set
+HARKROOM_AUTO_UPDATE=off). To update by hand, run this script again and restart the instances:
+  systemctl --user restart 'harkroom-operator@*'
 Uninstall:  sh install.sh --uninstall
 EOF
 }
@@ -336,14 +488,20 @@ do_uninstall() {
   if have systemctl; then systemctl --user daemon-reload >/dev/null 2>&1 || true; fi
   # Only remove the link if it points at this prefix.
   if [ -L "$BIN_DIR/harkroom-operator" ] \
-    && [ "$(readlink "$BIN_DIR/harkroom-operator")" = "$PREFIX/bin/harkroom-operator-rs" ]; then
+    && [ "$(readlink "$BIN_DIR/harkroom-operator")" = "$PREFIX/bin/harkroom-operator" ]; then
     rm -f "$BIN_DIR/harkroom-operator"
   fi
+  rm -f "$PREFIX/bin/harkroom-operator" "$PREFIX/bin/harkroom-runner"
+  # Names from before v0.5.358.
   rm -f "$PREFIX/bin/harkroom-operator-rs" "$PREFIX/bin/harkroom-runner-rs"
   for f in "share/operator@.service.template" share/LICENSE share/README.md VERSION; do rm -f "$PREFIX/$f"; done
   for d in "$PREFIX/bin" "$PREFIX/share" "$PREFIX"; do rmdir "$d" 2>/dev/null || true; done
   say "removed the harkroom operator from $PREFIX"
   say "kept: operator state (~/.harkroom-agent) and env files ($ENV_DIR) — delete them yourself if you no longer need them"
+  if grep -qsF "$AA_MARK" "$AA_DIR/bwrap"; then
+    say "kept: the AppArmor profile $AA_DIR/bwrap (other programs may use bwrap) — to remove it:"
+    say "  sudo apparmor_parser -R $AA_DIR/bwrap && sudo rm $AA_DIR/bwrap"
+  fi
 }
 
 if [ "$UNINSTALL" -eq 1 ]; then do_uninstall; else do_install; fi

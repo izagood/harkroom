@@ -1,0 +1,244 @@
+//! 사용 중지·지우기·다시 켜기의 뒷일 — `PATCH /accounts/agents/{id}` 의 `disabled` 나 `DELETE` 가 커밋된 **뒤에** 부른다.
+//! 쉬게 하기(`operator_stop`)와 같은 신호 길을 쓰되 도는 턴을 기다리지 않고 거둔다. 정의를 미는 순서는 [`push`] 한 곳에 있다.
+//!
+//! 끄거나 지울 때([`withdraw`]) — 커밋·감사와 한 일로 띄워([`detached`]) 요청이 끊겨도 끝까지 돈다:
+//! 1. 도는 세션마다 멈춤 신호를 보내고, 그 에이전트가 도는 기기 전부(배정 기기 ∪ 허용 줄이 있는 기기)에 `unassign{drain:false}` 를
+//!    보낸다. 꺼진 계정의 요청은 거절되므로(`auth.rs`) 돌던 턴을 마저 끝낼 수 없다 — 그래서 `drain` 이 아니다.
+//!    붙어 있지 않은 기기는 다음 hello 때 같은 프레임을 받는다(`operator_assign::resync`). 지우면 배정·허용 줄이 없어지므로
+//!    지우는 쪽이 그 기기들을 넘겨 주고, hello 때는 기기가 스스로 알린 에이전트로 가린다.
+//! 2. 살아 있는 턴 임대를 끝낸다 — 턴이 쥔 열쇠(비밀·머지)가 만료까지 남지 않게.
+//! 3. 일이 걸린 스레드마다 사람의 [중단] 과 같은 정리([`super::turn_settle`])를 한다: 넘겨받은 일은 `canceled` 로 닫혀 넘긴 쪽이
+//!    알고, 이 에이전트가 넘긴 일과 예약도 닫힌다.
+//! 4. 아직 안 읽은 부름을 닫는다.
+//!
+//! 켤 때([`enabled`]): 꺼져 있던 사이 쌓인 부름을 닫고, 쉬게 해 둔 에이전트가 아니면 정의를 다시 민다. 그래서 다시 켠 에이전트는
+//! **새 부름부터** 받는다. 쉬게 하기 표지(`stop_requested_at`)는 어느 쪽도 건드리지 않는다 — 쉬던 에이전트는 켜도 쉰다.
+//!
+//! 어느 것도 던지지 않는다: 켜고 끄는 일은 이미 커밋됐다. 못 한 것은 종류만 로그에 남긴다.
+use super::device_allow::with_line_pools;
+use super::operator_assign::{DEFINITION_SQL, held_back, mark_pool};
+use super::operator_hub::OperatorHub;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+/// 이 에이전트의 일이 걸린 스레드 — 살아 있는 턴 · 넘겨받은 일 · 넘긴 일 · 예약.
+pub const THREADS_SQL: &str = "select distinct x.root::text from ( \
+       select l.thread_root_id as root from secret_turn_lease l where l.agent_id = $1::uuid and l.ended_at is null \
+       union all \
+       select d.thread_root_id from team_delegation_item i join team_delegation d on d.id = i.delegation_id \
+        where i.delegate_account_id = $1::uuid and i.outcome is null \
+       union all \
+       select d.thread_root_id from team_delegation d where d.lead_account_id = $1::uuid and d.notified_at is null \
+       union all \
+       select coalesce(m.thread_root_id, m.id) from agent_wake w join message m on m.id = w.message_id \
+        where w.account_id = $1::uuid and w.fired_at is null and w.canceled_at is null \
+     ) x where x.root is not null";
+
+pub const END_LEASES_SQL: &str =
+    "update secret_turn_lease set ended_at = now() where agent_id = $1::uuid and ended_at is null";
+
+/// 안 읽은 부름 닫기 — 깨움 행과 inbox 줄 둘 다(어느 쪽이 정본이든 같은 결과).
+pub const CLOSE_WAKES_SQL: &str = "update wake set state = 'done', closed_at = now() \
+      where account_id = $1::uuid and state in ('pending', 'delivered')";
+pub const CLOSE_INBOX_SQL: &str =
+    "update inbox set read_at = now() where account_id = $1::uuid and read_at is null";
+
+fn log(what: &str, e: &sqlx::Error) {
+    eprintln!(
+        "core: agent disable {what} failed: {}",
+        crate::db_trace::kind(e)
+    );
+}
+
+pub fn unassign_frame(agent: &str) -> Value {
+    json!({ "type": "unassign", "agentId": agent, "drain": false })
+}
+
+/// 거둘 기기 — 배정 기기와 허용 줄이 있는 기기 전부(유효한지는 보지 않는다. 거두기는 넓어도 해가 없다).
+async fn devices(pool: &PgPool, agent: &str) -> Vec<String> {
+    let mut out = super::gate_shadow::devices_for(pool, agent)
+        .await
+        .unwrap_or_else(|e| {
+            log("device read", &e);
+            vec![]
+        });
+    match super::gate_shadow::allowed_devices(agent).await {
+        Ok(more) => {
+            for d in more {
+                if !out.contains(&d) {
+                    out.push(d);
+                }
+            }
+        }
+        Err(e) => log("allowed-device read", &e),
+    }
+    out
+}
+
+async fn close_calls(write: &PgPool, agent: &str) {
+    for sql in [CLOSE_WAKES_SQL, CLOSE_INBOX_SQL] {
+        if let Err(e) = sqlx::query(sql).bind(agent).execute(write).await {
+            log("call close", &e);
+        }
+    }
+}
+
+/// 이 중 꺼진(지운 것도 꺼진 것이다) 에이전트.
+const OFF_AMONG_SQL: &str = "select id::text from account \
+      where id = any($1::uuid[]) and kind = 'agent' and disabled_at is not null order by id";
+
+pub(super) async fn off_among(pool: &PgPool, ids: &[String]) -> sqlx::Result<Vec<String>> {
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    sqlx::query_scalar(OFF_AMONG_SQL)
+        .bind(ids)
+        .fetch_all(pool)
+        .await
+}
+
+/// 정의를 보낸 **뒤에** 부른다 — 그 사이 꺼졌으면 같은 기기들에서 거두고 `true`. 이보다 늦게 꺼지면 끄는 쪽의 신호가 뒤에 간다.
+pub(super) async fn withdraw_if_off(
+    pool: &PgPool,
+    hub: &OperatorHub,
+    agent: &str,
+    devices: &[String],
+) -> bool {
+    match off_among(pool, &[agent.to_owned()]).await {
+        Ok(off) if off.is_empty() => false,
+        Ok(_) => {
+            for op in devices {
+                hub.send(op, &unassign_frame(agent));
+            }
+            true
+        }
+        Err(e) => {
+            log("state re-read", &e);
+            false
+        }
+    }
+}
+
+/// 정의 밀기 — 쉬거나 꺼진 에이전트면 밀지 않고, 지금 정의를 읽어 보낸 뒤 [`withdraw_if_off`] 로 한 번 더 본다.
+/// `devices` 의 맨 앞이 배정 기기다. 나머지는 허용으로만 받은 기기라 풀 표지를 단다.
+pub(super) async fn push(
+    pool: &PgPool,
+    hub: &OperatorHub,
+    agent: &str,
+    devices: &[String],
+) -> sqlx::Result<()> {
+    let targets: Vec<(&String, bool)> = devices
+        .iter()
+        .enumerate()
+        .map(|(i, d)| (d, i > 0))
+        .collect();
+    push_targets(pool, hub, agent, &targets).await
+}
+
+/// [`push`] 와 같되 허용으로만 받은 기기 하나에(풀 표지).
+pub(super) async fn push_extra(
+    pool: &PgPool,
+    hub: &OperatorHub,
+    agent: &str,
+    operator: &str,
+) -> sqlx::Result<()> {
+    push_targets(pool, hub, agent, &[(&operator.to_owned(), true)]).await
+}
+
+async fn push_targets(
+    pool: &PgPool,
+    hub: &OperatorHub,
+    agent: &str,
+    targets: &[(&String, bool)],
+) -> sqlx::Result<()> {
+    if targets.is_empty() || held_back(pool, agent).await? {
+        return Ok(());
+    }
+    let def: Option<String> = sqlx::query_scalar(DEFINITION_SQL)
+        .bind(agent)
+        .fetch_optional(pool)
+        .await?;
+    let Some(def) = def.and_then(|d| serde_json::from_str::<Value>(&d).ok()) else {
+        return Ok(());
+    };
+    for (op, extra) in targets {
+        let def = with_line_pools(mark_pool(def.clone(), *extra), agent, op).await;
+        hub.send(
+            op,
+            &json!({ "type": "assign", "agentId": agent, "definition": def }),
+        );
+    }
+    let devices: Vec<String> = targets.iter().map(|(d, _)| (*d).clone()).collect();
+    withdraw_if_off(pool, hub, agent, &devices).await;
+    Ok(())
+}
+
+/// 커밋과 그 뒷일을 한 일로 따로 띄워 기다린다 — 요청이 끊겨 이 기다림이 버려져도 시작한 일은 끝까지 간다. 일이 죽었으면 `None`.
+pub(super) async fn detached<T: Send + 'static>(
+    job: impl Future<Output = T> + Send + 'static,
+) -> Option<T> {
+    // DB 로그의 작업 이름과 직접 연결의 상대(감사에 남는 기기)는 태스크를 넘지 않는다 — 지금 것을 들고 간다.
+    let job = crate::direct::carry(job);
+    match tokio::spawn(crate::db_trace::scope(crate::db_trace::work_name(), job)).await {
+        Ok(v) => Some(v),
+        Err(_) => {
+            eprintln!("core: agent disable task failed");
+            None
+        }
+    }
+}
+
+/// 끄거나 지운 뒤. `by` 는 그 사람의 handle(멈춤 신호에 실린다), `known` 은 부르는 쪽이 이미 아는 기기다.
+/// 요청 안에서는 커밋부터 [`detached`] 로 감싸 부른다.
+pub async fn withdraw(write: &PgPool, agent: &str, by: &str, known: Vec<String>) {
+    if let Some(relay) = super::relay::process_relay() {
+        for s in relay.list_sessions(Some(&[agent.to_owned()])) {
+            if let Some(sid) = s.get("sessionId").and_then(Value::as_str) {
+                relay.cancel_session(sid, by);
+            }
+        }
+    }
+    if let Some(hub) = super::operator_hub::process_hub() {
+        let mut to = devices(write, agent).await;
+        for d in known {
+            if !to.contains(&d) {
+                to.push(d);
+            }
+        }
+        for op in to {
+            hub.send(&op, &unassign_frame(agent));
+        }
+    }
+    let threads: Vec<String> = sqlx::query_scalar(THREADS_SQL)
+        .bind(agent)
+        .fetch_all(write)
+        .await
+        .unwrap_or_else(|e| {
+            log("thread read", &e);
+            vec![]
+        });
+    if let Err(e) = sqlx::query(END_LEASES_SQL).bind(agent).execute(write).await {
+        log("lease end", &e);
+    }
+    for t in &threads {
+        super::turn_settle::settle_canceled_turn(write, t, agent, "").await;
+    }
+    close_calls(write, agent).await;
+}
+
+/// 켠 뒤.
+pub async fn enabled(write: &PgPool, agent: &str) {
+    close_calls(write, agent).await;
+    let Some(hub) = super::operator_hub::process_hub() else {
+        return;
+    };
+    // 못 읽으면 밀지 않는다 — 다음 hello 가 다시 판정한다.
+    match super::gate_shadow::devices_for(write, agent).await {
+        Ok(devices) => {
+            if let Err(e) = push(write, &hub, agent, &devices).await {
+                log("definition push", &e);
+            }
+        }
+        Err(e) => log("device read", &e),
+    }
+}

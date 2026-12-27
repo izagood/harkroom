@@ -559,6 +559,211 @@ async fn hold_is_stamped_kept_and_cleared_by_item_writes() {
     println!("thread_plan: 보류 칸 — 적은 때 찍기·잇기·풀기");
 }
 
+/// TC8 — 단계 인계 칸. `thread.plan.item` 으로 적으면 쓴 이·때를 서버가 찍고, 통째 쓰기(`thread.plan`)가 칸을 빼면 앞 판 인계를
+/// 잇고, `message.report` 의 `planStepId` + 「남은 것」은 그 단계를 done 으로 바꾸며 인계 칸을 보고한 에이전트 이름으로 덮는다.
+#[tokio::test]
+async fn handoff_is_stamped_carried_and_filled_by_report() {
+    use harkroom_server::core::mcp::msg_post::answer_report;
+    use harkroom_server::core::mcp::plan_write::{answer_item, answer_set};
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let fx = fixture(&admin, "handoff").await;
+    let me = agent_account(&fx.manager, "tp_m_handoff");
+    let mate_id = one(
+        &admin,
+        "insert into account(handle, display_name, kind) values ('tp_mate_handoff', 'tp_mate_handoff', 'agent') returning id::text",
+        &[],
+    )
+    .await;
+    sqlx::query("insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)")
+        .bind(&fx.ch)
+        .bind(&mate_id)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let mate = agent_account(&mate_id, "tp_mate_handoff");
+    let root = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'plan', 'user') returning id::text",
+        &[&fx.ch, &fx.human],
+    )
+    .await;
+    sqlx::query("insert into thread_plan (root_id, channel_id, doc, updated_by) values ($1::uuid, $2::uuid, $3::jsonb, $4::uuid)")
+        .bind(&root)
+        .bind(&fx.ch)
+        .bind(
+            json!({ "goal": "g", "managerId": fx.manager, "groups": [], "steps": [
+                { "id": "s1", "title": "a", "state": "active", "assigneeId": mate_id, "links": [], "dependsOn": [] },
+                { "id": "s2", "title": "b", "state": "pending", "links": [], "dependsOn": ["s1"] },
+            ] })
+            .to_string(),
+        )
+        .bind(&fx.manager)
+        .execute(&admin)
+        .await
+        .unwrap();
+
+    // ⓪ TC13 — 인계를 쓰려면 ifRev 가 필수다. 첫 거절이 지금 rev·지금 인계(없으면 null)를 알려 준다.
+    let refused = answer_item(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "id": "s2", "handoff": "head abc · 다음 CI" }),
+    )
+    .await
+    .expect("rust 가 답한다");
+    let text: Value = serde_json::from_str(&refused).unwrap();
+    let inner: Value = serde_json::from_str(text["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(inner["error"]["code"], "rev_required", "{refused}");
+    assert_eq!(inner["error"]["id"], "s2");
+    assert_eq!(inner["error"]["handoff"], Value::Null);
+    let rev = inner["error"]["rev"].as_i64().expect("rev");
+    assert_eq!(rev, plan_row(&admin, &root).await.0, "지금 rev 를 싣는다");
+    assert!(
+        plan_row(&admin, &root).await.2["steps"][1]
+            .get("handoff")
+            .is_none(),
+        "거절은 쓰지 않는다"
+    );
+
+    // ① 단계 고치기로 적는다 — 꾸민 handoffBy·handoffAt 은 버리고 서버가 찍는다.
+    let out = answer_item(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({
+            "threadRootId": root, "id": "s2", "handoff": "head abc · 다음 CI",
+            "handoffBy": mate_id, "handoffAt": "1999-01-01T00:00:00Z", "ifRev": rev,
+        }),
+    )
+    .await
+    .expect("rust 가 답한다");
+    assert!(out.contains(r#"\"ok\":true"#), "인계 적기: {out}");
+    let (_, _, doc) = plan_row(&admin, &root).await;
+    let s2 = &doc["steps"][1];
+    assert_eq!(s2["handoff"], "head abc · 다음 CI");
+    assert_eq!(s2["handoffBy"], fx.manager.as_str());
+    let at = s2["handoffAt"]
+        .as_str()
+        .expect("handoffAt 을 찍는다")
+        .to_string();
+    assert!(at.starts_with("20"));
+
+    // ② 통째 쓰기가 handoff 키를 빼면 앞 판 인계를 잇는다(쓴 이·때도 그대로).
+    let mut full = doc.clone();
+    for st in full["steps"].as_array_mut().unwrap() {
+        let o = st.as_object_mut().unwrap();
+        for k in ["handoff", "handoffBy", "handoffAt"] {
+            o.remove(k);
+        }
+    }
+    full["goal"] = json!("g2");
+    // 판 대조(`ifUpdatedAt`)가 필요하다 — 첫 거절이 지금 판의 updatedAt 을 알려 준다.
+    let refused = answer_set(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "plan": full }),
+    )
+    .await
+    .expect("rust 가 답한다");
+    let text: Value = serde_json::from_str(&refused).unwrap();
+    let inner: Value = serde_json::from_str(text["content"][0]["text"].as_str().unwrap()).unwrap();
+    let guard = inner["error"]["updatedAt"]
+        .as_str()
+        .expect("guard_required 의 updatedAt")
+        .to_string();
+    let out = answer_set(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "plan": full, "ifUpdatedAt": guard }),
+    )
+    .await
+    .expect("rust 가 답한다");
+    assert!(out.contains(r#"\"ok\":true"#), "통째 쓰기: {out}");
+    let (_, _, doc) = plan_row(&admin, &root).await;
+    assert_eq!(doc["goal"], "g2");
+    assert_eq!(doc["steps"][1]["handoff"], "head abc · 다음 CI");
+    assert_eq!(doc["steps"][1]["handoffBy"], fx.manager.as_str());
+    assert_eq!(doc["steps"][1]["handoffAt"], at.as_str());
+
+    // ③ 보고의 「남은 것」 → 그 단계 done + 인계 칸(보고한 에이전트가 쓴 이).
+    let st = PostState {
+        read: admin.clone(),
+        write: admin.clone(),
+        implicit_ok: true,
+    };
+    let args = json!({
+        "channelId": fx.ch, "threadRootId": root, "body": "끝", "checks": ["시험"],
+        "remaining": ["서버 판올림 필요", "s30 대조"], "planStepId": "s1",
+    });
+    let out = answer_report(&st, &mate, &args, None, None, false)
+        .await
+        .expect("reported");
+    assert!(!out.contains("\"isError\":true"), "{out}");
+    let (_, _, doc) = plan_row(&admin, &root).await;
+    let s1 = &doc["steps"][0];
+    assert_eq!(s1["state"], "done");
+    assert_eq!(s1["handoff"], "· 서버 판올림 필요\n· s30 대조");
+    assert_eq!(s1["handoffBy"], mate_id.as_str());
+
+    // ④ 「남은 것」 없는 보고는 있던 인계를 건드리지 않는다.
+    let args = json!({
+        "channelId": fx.ch, "threadRootId": root, "body": "끝2", "checks": ["시험"], "planStepId": "s2",
+    });
+    answer_report(&st, &mate, &args, None, None, false)
+        .await
+        .expect("reported");
+    let (_, _, doc) = plan_row(&admin, &root).await;
+    assert_eq!(doc["steps"][1]["state"], "done");
+    assert_eq!(doc["steps"][1]["handoff"], "head abc · 다음 CI");
+    assert_eq!(doc["steps"][1]["handoffBy"], fx.manager.as_str());
+
+    // ⑤′ 낡은 판으로 덮으려 하면 rev_conflict — 지금 rev 와 그 단계의 지금 인계를 같이 준다.
+    let (rev, _, _) = plan_row(&admin, &root).await;
+    let refused = answer_item(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "id": "s1", "handoff": "덮기", "ifRev": rev - 1 }),
+    )
+    .await
+    .expect("rust 가 답한다");
+    let text: Value = serde_json::from_str(&refused).unwrap();
+    let inner: Value = serde_json::from_str(text["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(inner["error"]["code"], "rev_conflict", "{refused}");
+    assert_eq!(inner["error"]["rev"], rev);
+    assert_eq!(inner["error"]["handoff"], "· 서버 판올림 필요\n· s30 대조");
+
+    // ⑤ null 로 지우면 세 칸이 다 사라진다(지우기도 ifRev 대조).
+    let out = answer_item(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "id": "s1", "handoff": null, "ifRev": rev }),
+    )
+    .await
+    .expect("rust 가 답한다");
+    assert!(out.contains(r#"\"ok\":true"#), "인계 지우기: {out}");
+    let (_, _, doc) = plan_row(&admin, &root).await;
+    let o = doc["steps"][0].as_object().unwrap();
+    assert!(
+        !o.contains_key("handoff") && !o.contains_key("handoffBy") && !o.contains_key("handoffAt"),
+        "{o:?}"
+    );
+    println!("thread_plan: 인계 칸 — 찍기·잇기·보고 연동·지우기");
+}
+
 /// 마이그레이션 211 — 요약 칸(`digest`)으로 센 진행률·파생 상태가 문서로 센 것과 같고, 요약에는 판정이 읽는 칸만 있다.
 /// 문서를 고치면 DB 가 요약을 다시 만든다(생성 칸). 꼴이 어긋난 문서(null·배열 아님)도 쓰기를 막지 않는다.
 #[tokio::test]
@@ -907,4 +1112,787 @@ async fn capacity_is_written_and_seats_are_read() {
         (Some(2), Some("plan"))
     );
     println!("thread_plan: 담당 용량 — 적기·지우기와 자리·줄·긴 사슬 읽기, 오퍼레이터 기본값");
+}
+
+/// TC12a `turn.context` — 부른 에이전트 자신의 메모만 실리고(같은 스레드의 남의 메모는 빠진다), 볼 수 없는 스레드는 거절된다.
+#[tokio::test]
+async fn turn_context_reads_only_own_note_and_refuses_unreadable_thread() {
+    use harkroom_server::core::mcp::turn_context::answer;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let fx = fixture(&admin, "tctx").await;
+    let other = one(
+        &admin,
+        "insert into account(handle, display_name, kind) values ('tp_o_tctx', 'tp_o_tctx', 'agent') returning id::text",
+        &[],
+    )
+    .await;
+    sqlx::query("insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)")
+        .bind(&fx.ch)
+        .bind(&other)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let root = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'root', 'user') returning id::text",
+        &[&fx.ch, &fx.human],
+    )
+    .await;
+    for (who, body) in [(&fx.manager, "MINE-NOTE"), (&other, "OTHER-AGENT-NOTE")] {
+        sqlx::query("insert into thread_note (account_id, thread_root_id, body) values ($1::uuid, $2::uuid, $3)")
+            .bind(who)
+            .bind(&root)
+            .bind(body)
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+    // TC3 사람 말 층 — 사람 답글은 실리고, 에이전트 답글은 안 실린다.
+    for (who, body) in [(&fx.human, "HUMAN-SAYS"), (&other, "AGENT-SAYS")] {
+        sqlx::query("insert into message(channel_id, author_id, body, kind, thread_root_id) values ($1::uuid, $2::uuid, $3, 'user', $4::uuid)")
+            .bind(&fx.ch)
+            .bind(who)
+            .bind(body)
+            .bind(&root)
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+    // TC10 메모 낡음 — 메모 뒤 내 글·진행 줄은 세지 않는다(남의 kind user 글 둘만).
+    for (who, kind) in [(&fx.manager, "user"), (&other, "progress")] {
+        sqlx::query("insert into message(channel_id, author_id, body, kind, thread_root_id) values ($1::uuid, $2::uuid, 'NOT-COUNTED', $3, $4::uuid)")
+            .bind(&fx.ch)
+            .bind(who)
+            .bind(kind)
+            .bind(&root)
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+    let me = agent_account(&fx.manager, "tp_m_tctx");
+    let out = answer(&admin, &admin, &me, &json!({ "threadRootId": root }), None)
+        .await
+        .unwrap();
+    let outer: Value = serde_json::from_str(&out).unwrap();
+    let inner: Value = serde_json::from_str(outer["content"][0]["text"].as_str().unwrap()).unwrap();
+    let doc = inner["doc"].as_str().unwrap();
+    assert!(doc.contains("다른 이의 새 글 2개가 올라왔다"), "{doc}");
+    assert!(!doc.contains("계획판이 바뀌었다"), "{doc}");
+    assert!(doc.contains("MINE-NOTE"), "{doc}");
+    assert!(!doc.contains("OTHER-AGENT-NOTE"), "{doc}");
+    // 사람 말 층에는 사람 글만 — 에이전트 답글은 EC9 최근 창 층에만 실린다.
+    let human = &doc[..doc.find("</human-words>").unwrap()];
+    assert!(human.contains("HUMAN-SAYS"), "{doc}");
+    assert!(!human.contains("AGENT-SAYS"), "{doc}");
+    assert_eq!(inner["layers"][0]["name"], "human-words");
+    assert_eq!(inner["layers"][1]["name"], "thread-note");
+
+    // 멤버가 아닌 비공개 채널의 스레드 — 문서 없이 거절.
+    let hidden_ch = one(
+        &admin,
+        "insert into channel(name, kind, visibility) values ('thread-plan-rs-tctx-hidden', 'standard', 'private') returning id::text",
+        &[],
+    )
+    .await;
+    let hidden_root = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'secret root', 'user') returning id::text",
+        &[&hidden_ch, &fx.human],
+    )
+    .await;
+    sqlx::query("insert into thread_note (account_id, thread_root_id, body) values ($1::uuid, $2::uuid, 'HIDDEN-NOTE')")
+        .bind(&fx.manager)
+        .bind(&hidden_root)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let refused = answer(
+        &admin,
+        &admin,
+        &me,
+        &json!({ "threadRootId": hidden_root }),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(refused.contains("forbidden"), "{refused}");
+    assert!(!refused.contains("HIDDEN-NOTE"));
+    assert!(!refused.contains("\\\"doc\\\""));
+}
+
+/// s55 — `turn.context` 를 처리 함수가 아니라 `POST /mcp` 갈림([`route::handle`])으로 부른다. 갈림 목록(`TOOLS`·`writes::SERVED`)에서
+/// 빠지면 TS(내려감)로 떨어져 `unsupported_call` 이 된다 — 운영에서 그랬다. 입장 확인은 Rust 가 끝까지 한다(presence·비밀 값 검사 있음).
+#[tokio::test]
+async fn turn_context_is_answered_through_mcp_route() {
+    use axum::body::Body;
+    use axum::extract::{ConnectInfo, State};
+    use harkroom_server::core::mcp::route::{McpState, handle};
+    use http_body_util::BodyExt;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let fx = fixture(&admin, "tcrt").await;
+    let root = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'root', 'user') returning id::text",
+        &[&fx.ch, &fx.human],
+    )
+    .await;
+    sqlx::query("insert into thread_note (account_id, thread_root_id, body) values ($1::uuid, $2::uuid, 'ROUTE-NOTE')")
+        .bind(&fx.manager)
+        .bind(&root)
+        .execute(&admin)
+        .await
+        .unwrap();
+
+    let writes = harkroom_server::core::mcp::writes::McpWrites {
+        note: Some(admin.clone()),
+        plan_read: true,
+        leak: Some(std::sync::Arc::new(
+            harkroom_server::core::leak_guard::LeakGuard::load(admin.clone())
+                .await
+                .unwrap(),
+        )),
+        ..Default::default()
+    };
+    writes
+        .presence
+        .set(harkroom_server::core::relay_live::PresenceMark::new(
+            admin.clone(),
+            None,
+            std::sync::Arc::new(|_, _| {}),
+        ))
+        .ok()
+        .unwrap();
+    let state = McpState {
+        pool: admin.clone(),
+        writes,
+    };
+    let call = |args: Value| {
+        let rpc = json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"turn.context","arguments":args}});
+        let mut req = axum::http::Request::post("/mcp")
+            .header("accept", "application/json, text/event-stream")
+            .header("content-type", "application/json")
+            .body(Body::from(rpc.to_string()))
+            .unwrap();
+        req.extensions_mut().insert(harkroom_server::auth::Auth {
+            account: Some(agent_account(&fx.manager, "tp_m_tcrt")),
+            ..Default::default()
+        });
+        let state = state.clone();
+        async move {
+            let res = handle(
+                State(state),
+                ConnectInfo("127.0.0.1:9".parse().unwrap()),
+                req,
+            )
+            .await;
+            let status = res.status();
+            let bytes = res.into_body().collect().await.unwrap().to_bytes();
+            (status, String::from_utf8_lossy(&bytes).into_owned())
+        }
+    };
+
+    let (s, body) = call(json!({ "threadRootId": root })).await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{body}");
+    assert!(!body.contains("unsupported_call"), "{body}");
+    assert!(body.contains("ROUTE-NOTE"), "{body}");
+    assert!(body.contains("thread-note"), "{body}");
+    assert!(body.contains("\"id\":5"), "{body}");
+
+    // 인자 오류도 같은 갈림에서 SDK 꼴로 답한다(TS 로 떨어지지 않는다).
+    let (_, bad) = call(json!({ "threadRootId": "not-a-uuid" })).await;
+    assert!(!bad.contains("unsupported_call"), "{bad}");
+    assert!(
+        bad.contains("-32602") || bad.contains("Invalid uuid"),
+        "{bad}"
+    );
+}
+
+/// TC13 — `thread.note` 쓰기·지우기는 `ifUpdatedAt` 이 필수다. 없으면 `if_updated_at_required`, 낡았으면 `conflict` 이고 둘 다
+/// 지금 `updatedAt`·`body` 를 싣는다. 읽기는 인자 없이 된다.
+#[tokio::test]
+async fn note_write_requires_guard() {
+    use harkroom_server::core::mcp::note::answer;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let fx = fixture(&admin, "note_cas").await;
+    let me = agent_account(&fx.manager, "tp_m_note_cas");
+    let root = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'note', 'user') returning id::text",
+        &[&fx.ch, &fx.human],
+    )
+    .await;
+    let call = |args: Value| {
+        let (admin, me) = (admin.clone(), me.clone());
+        async move {
+            let out = answer(
+                &admin,
+                &admin,
+                &me,
+                &args,
+                None,
+                &harkroom_server::core::turn_principal::Side::Off,
+            )
+            .await
+            .expect("rust 가 답한다");
+            let v: Value = serde_json::from_str(&out).unwrap();
+            serde_json::from_str::<Value>(v["content"][0]["text"].as_str().unwrap()).unwrap()
+        }
+    };
+    let stored = || {
+        let admin = admin.clone();
+        let (me, root) = (fx.manager.clone(), root.clone());
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "select body from thread_note where account_id = $1::uuid and thread_root_id = $2::uuid",
+            )
+            .bind(me)
+            .bind(root)
+            .fetch_optional(&admin)
+            .await
+            .unwrap()
+        }
+    };
+
+    // ① 메모가 없을 때 대조 없이 쓰면 거절 — updatedAt·body 는 null.
+    let r = call(json!({ "threadRootId": root, "body": "첫 메모" })).await;
+    assert_eq!(r["error"]["code"], "if_updated_at_required", "{r}");
+    assert_eq!(r["error"]["updatedAt"], Value::Null);
+    assert_eq!(r["error"]["body"], Value::Null);
+    assert_eq!(stored().await, None, "거절은 쓰지 않는다");
+
+    // ② null 로 새로 쓴다.
+    let r = call(json!({ "threadRootId": root, "body": "첫 메모", "ifUpdatedAt": null })).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let v1 = r["updatedAt"].as_str().unwrap().to_string();
+
+    // ③ 읽기는 대조 없이 된다.
+    let r = call(json!({ "threadRootId": root })).await;
+    assert_eq!(r["note"]["body"], "첫 메모");
+
+    // ④ 있는 메모를 대조 없이 덮으려 하면 거절 — 지금 판·본문을 준다.
+    let r = call(json!({ "threadRootId": root, "body": "덮기" })).await;
+    assert_eq!(r["error"]["code"], "if_updated_at_required", "{r}");
+    assert_eq!(r["error"]["updatedAt"], v1.as_str());
+    assert_eq!(r["error"]["body"], "첫 메모");
+
+    // ⑤ 다른 턴이 그 사이 고쳤다 → 낡은 판으로 쓰면 conflict + 지금 본문.
+    let r = call(json!({ "threadRootId": root, "body": "다른 턴", "ifUpdatedAt": v1 })).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let v2 = r["updatedAt"].as_str().unwrap().to_string();
+    let r = call(json!({ "threadRootId": root, "body": "낡은 덮기", "ifUpdatedAt": v1 })).await;
+    assert_eq!(r["error"]["code"], "conflict", "{r}");
+    assert_eq!(r["error"]["updatedAt"], v2.as_str());
+    assert_eq!(r["error"]["body"], "다른 턴");
+    assert_eq!(stored().await.as_deref(), Some("다른 턴"));
+
+    // ⑥ 지우기도 대조가 필수다.
+    let r = call(json!({ "threadRootId": root, "body": null })).await;
+    assert_eq!(r["error"]["code"], "if_updated_at_required", "{r}");
+    assert_eq!(stored().await.as_deref(), Some("다른 턴"));
+    let r = call(json!({ "threadRootId": root, "body": null, "ifUpdatedAt": v2 })).await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(stored().await, None);
+}
+
+/// TC9 작업 사실 줄 — 부른 에이전트 자신의 예약·열린 카드·넘긴 일·다른 스레드에서 도는 턴만 실리고, 남의 것은 빠진다.
+#[tokio::test]
+async fn turn_context_work_facts_are_my_own() {
+    use harkroom_server::core::mcp::turn_context::answer;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let fx = fixture(&admin, "tfact").await;
+    let other = one(
+        &admin,
+        "insert into account(handle, display_name, kind) values ('tp_o_tfact', 'tp_o_tfact', 'agent') returning id::text",
+        &[],
+    )
+    .await;
+    sqlx::query("insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)")
+        .bind(&fx.ch)
+        .bind(&other)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let root = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'root', 'user') returning id::text",
+        &[&fx.ch, &fx.human],
+    )
+    .await;
+    let elsewhere = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'other root', 'user') returning id::text",
+        &[&fx.ch, &fx.human],
+    )
+    .await;
+    // 열린 카드: 내 것 하나, 닫힌 내 것 하나, 남의 것 하나.
+    let mut cards = Vec::new();
+    for (who, meta) in [
+        (
+            &fx.manager,
+            json!({"kind": "ask", "ask": {"prompt": "MY-OPEN-CARD"}}),
+        ),
+        (
+            &fx.manager,
+            json!({"kind": "ask", "ask": {"prompt": "MY-CLOSED-CARD", "closedAt": "2026-12-01T00:00:00Z"}}),
+        ),
+        (
+            &other,
+            json!({"kind": "ask", "ask": {"prompt": "OTHER-CARD"}}),
+        ),
+    ] {
+        cards.push(one(
+            &admin,
+            "insert into message(channel_id, author_id, body, kind, thread_root_id, meta) values ($1::uuid, $2::uuid, 'card', 'user', $3::uuid, $4::jsonb) returning id::text",
+            &[&fx.ch, who, &root, &meta.to_string()],
+        )
+        .await);
+    }
+    // 예약: 내 것(이 스레드), 남의 것.
+    let mut wakes = Vec::new();
+    for who in [&fx.manager, &other] {
+        let m = one(
+            &admin,
+            "insert into message(channel_id, author_id, body, kind, thread_root_id) values ($1::uuid, $2::uuid, 'wake', 'wake', $3::uuid) returning id::text",
+            &[&fx.ch, who, &root],
+        )
+        .await;
+        sqlx::query("insert into agent_wake (account_id, channel_id, message_id, wake_at) values ($1::uuid, $2::uuid, $3::uuid, now() + interval '1 hour')")
+            .bind(who)
+            .bind(&fx.ch)
+            .bind(&m)
+            .execute(&admin)
+            .await
+            .unwrap();
+        wakes.push(m);
+    }
+    // 넘긴 일: 나 → other, 열림.
+    let deleg_msg = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind, thread_root_id) values ($1::uuid, $2::uuid, 'deleg', 'user', $3::uuid) returning id::text",
+        &[&fx.ch, &fx.manager, &root],
+    )
+    .await;
+    let d = one(
+        &admin,
+        "insert into team_delegation (message_id, lead_account_id, channel_id, thread_root_id, deadline_at, plan_step_id) values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, now() + interval '1 day', 's7') returning id::text",
+        &[&deleg_msg, &fx.manager, &fx.ch, &root],
+    )
+    .await;
+    sqlx::query("insert into team_delegation_item (delegation_id, delegate_account_id) values ($1::uuid, $2::uuid)")
+        .bind(&d)
+        .bind(&other)
+        .execute(&admin)
+        .await
+        .unwrap();
+    // 도는 턴: 내 다른 스레드, 남의 것.
+    for (who, r) in [
+        (&fx.manager, &elsewhere),
+        (&other, &elsewhere),
+        (&fx.manager, &root),
+    ] {
+        sqlx::query("insert into agent_thread_claim (agent_id, channel_id, thread_root_id, holder, expires_at) values ($1::uuid, $2::uuid, $3::uuid, 'h', now() + interval '10 minutes')")
+            .bind(who)
+            .bind(&fx.ch)
+            .bind(r)
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+    let me = agent_account(&fx.manager, "tp_m_tfact");
+    let out = answer(&admin, &admin, &me, &json!({ "threadRootId": root }), None)
+        .await
+        .unwrap();
+    let outer: Value = serde_json::from_str(&out).unwrap();
+    let inner: Value = serde_json::from_str(outer["content"][0]["text"].as_str().unwrap()).unwrap();
+    let doc = inner["doc"].as_str().unwrap();
+    let names: Vec<&str> = inner["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.last(), Some(&"work-facts"), "{doc}");
+    let facts = &doc[doc.find("<work-facts>").unwrap()..];
+    assert!(
+        facts.contains(&format!("열린 내 카드 harkroom://message/{}", cards[0])),
+        "{facts}"
+    );
+    assert!(
+        !facts.contains("MY-CLOSED-CARD") && !facts.contains("OTHER-CARD"),
+        "{facts}"
+    );
+    assert!(
+        facts.contains(&format!("걸어 둔 예약 harkroom://message/{}", wakes[0])),
+        "{facts}"
+    );
+    assert!(!facts.contains(&wakes[1]), "{facts}");
+    assert!(
+        facts.contains(&format!(
+            "넘긴 일 harkroom://message/{deleg_msg} (단계 s7) · 담당 {other} 진행 중"
+        )),
+        "{facts}"
+    );
+    assert!(
+        facts.contains(&format!(
+            "지금 도는 내 다른 턴 · 스레드 harkroom://message/{elsewhere}"
+        )),
+        "{facts}"
+    );
+    // 머리말에도 같은 낱말이 있으니 줄 머리("- ")로 센다 — 이 스레드의 내 턴은 빠져야 한다.
+    assert_eq!(
+        facts.matches("- 지금 도는 내 다른 턴").count(),
+        1,
+        "{facts}"
+    );
+}
+
+/// s41 TC11 `turn.context` — 하위 스레드 턴에 **같은 채널** 부모 계획의 연결 그룹 한 줄 + 앞뒤 인계 칸이 실린다. 볼 수 있어도
+/// 다른 채널의 부모는 싣지 않는다(대리 노출 막기).
+#[tokio::test]
+async fn turn_context_parent_plan_same_channel_only() {
+    use harkroom_server::core::mcp::turn_context::answer;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let fx = fixture(&admin, "tcpar").await;
+    let child = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'child', 'user') returning id::text",
+        &[&fx.ch, &fx.human],
+    )
+    .await;
+    let parent = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'parent', 'user') returning id::text",
+        &[&fx.ch, &fx.human],
+    )
+    .await;
+    // 부른 에이전트도 멤버인 다른 채널 — 볼 수 있어도 싣지 않는다.
+    let other_ch = one(
+        &admin,
+        "insert into channel(name, kind, visibility) values ('thread-plan-rs-tcpar-other', 'standard', 'private') returning id::text",
+        &[],
+    )
+    .await;
+    sqlx::query("insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)")
+        .bind(&other_ch)
+        .bind(&fx.manager)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let far = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'far parent', 'user') returning id::text",
+        &[&other_ch, &fx.human],
+    )
+    .await;
+    let near_doc = json!({
+        "goal": "NEAR-GOAL",
+        "groups": [{ "id": "g1", "title": "하위 묶음", "linkedRootId": child, "dependsOn": ["s1"] }],
+        "steps": [
+            { "id": "s1", "title": "앞", "state": "done", "dependsOn": [], "handoff": "NEAR-HANDOFF" },
+            { "id": "s2", "title": "딴 단계", "state": "active", "dependsOn": [], "handoff": "UNRELATED-HANDOFF" },
+        ],
+    });
+    let far_doc = json!({
+        "goal": "FAR-GOAL",
+        "groups": [{ "id": "g1", "title": "멀리", "linkedRootId": child, "dependsOn": [] }],
+        "steps": [],
+    });
+    for (root, ch, doc) in [(&parent, &fx.ch, &near_doc), (&far, &other_ch, &far_doc)] {
+        sqlx::query("insert into thread_plan (root_id, channel_id, doc, updated_by) values ($1::uuid, $2::uuid, $3::jsonb, $4::uuid)")
+            .bind(root)
+            .bind(ch)
+            .bind(doc)
+            .bind(&fx.manager)
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query(
+            "insert into thread_plan_link (parent_root, child_root) values ($1::uuid, $2::uuid)",
+        )
+        .bind(root)
+        .bind(&child)
+        .execute(&admin)
+        .await
+        .unwrap();
+    }
+    let me = agent_account(&fx.manager, "tp_m_tcpar");
+    let out = answer(&admin, &admin, &me, &json!({ "threadRootId": child }), None)
+        .await
+        .unwrap();
+    let outer: Value = serde_json::from_str(&out).unwrap();
+    let inner: Value = serde_json::from_str(outer["content"][0]["text"].as_str().unwrap()).unwrap();
+    let doc = inner["doc"].as_str().unwrap();
+    let names: Vec<&str> = inner["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|l| l["name"].as_str())
+        .collect();
+    assert!(names.contains(&"parent-plan"), "{names:?}");
+    assert!(doc.contains("NEAR-GOAL"), "{doc}");
+    assert!(doc.contains("NEAR-HANDOFF"), "{doc}");
+    assert!(!doc.contains("UNRELATED-HANDOFF"), "{doc}");
+    assert!(!doc.contains("FAR-GOAL"), "{doc}");
+
+    // 부모 스레드 자신의 턴에는 부모 층이 없다.
+    let out = answer(
+        &admin,
+        &admin,
+        &me,
+        &json!({ "threadRootId": parent }),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(!out.contains("parent-plan"), "{out}");
+}
+
+/// N1 — 원인 글을 실은 계획판 쓰기는 **내용이 바뀐 단계마다** 고침 기록(마이그레이션 258) 한 줄을 남긴다(계정·원인 글·새 판 번호).
+/// 원인 글 없는 쓰기와 안 바뀐 단계는 줄이 없다.
+#[tokio::test]
+async fn caused_writes_log_the_steps_they_changed() {
+    use harkroom_server::core::mcp::plan_write::{answer_item, answer_item_caused, set_step_edits};
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    set_step_edits(true);
+    let fx = fixture(&admin, "edit").await;
+    let me = agent_account(&fx.manager, "tp_m_edit");
+    let root = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'plan', 'user') returning id::text",
+        &[&fx.ch, &fx.human],
+    )
+    .await;
+    sqlx::query("insert into thread_plan (root_id, channel_id, doc, updated_by) values ($1::uuid, $2::uuid, $3::jsonb, $4::uuid)")
+        .bind(&root)
+        .bind(&fx.ch)
+        .bind(big_plan(&fx.manager, 3).to_string())
+        .bind(&fx.manager)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let rows = || async {
+        sqlx::query_as::<_, (String, String, String, i64)>(
+            "select step_id, account_id::text, cause_message_id::text, rev from thread_plan_step_edit \
+              where root_id = $1::uuid order by rev, step_id",
+        )
+        .bind(&root)
+        .fetch_all(&admin)
+        .await
+        .unwrap()
+    };
+    // 원인 글 없는 쓰기 — 줄 없음.
+    let out = answer_item(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "id": "s1", "title": "no cause" }),
+    )
+    .await
+    .unwrap();
+    assert!(out.contains(r#"\"ok\":true"#), "{out}");
+    assert!(rows().await.is_empty());
+    // 원인 글을 실은 쓰기 — 고친 단계(s2) 한 줄만.
+    let out = answer_item_caused(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "id": "s2", "title": "caused" }),
+        Some(&root),
+    )
+    .await
+    .unwrap();
+    assert!(out.contains(r#"\"ok\":true"#), "{out}");
+    let (rev, _, _) = plan_row(&admin, &root).await;
+    assert_eq!(
+        rows().await,
+        vec![("s2".to_owned(), fx.manager.clone(), root.clone(), rev)]
+    );
+}
+
+/// V7 — 계획판 읽기의 단계 표시(`holds`): 그 단계로 넘긴 일에 진전 없는 회차가 서 있으면 `stall`(회차 수·마지막 진전 시각·열린 멈춤 카드),
+/// 담당이 한도 대기 예약으로 기다리면 `quotaWait`(다시 도는 시각·갈래). 끝난 단계·다른 스레드의 일·닫힌 작업·쏜 예약은 싣지 않고,
+/// 스위치가 닿지 않는 계정의 표시는 빠진다.
+#[tokio::test]
+async fn hold_marks_are_read_from_live_work_and_quota_wakes() {
+    use harkroom_server::core::thread_plan_read::hold_marks;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let fx = fixture(&admin, "hold").await;
+    let worker = one(
+        &admin,
+        "insert into account(handle, display_name, kind) values ('tp_w_hold', 'tp_w_hold', 'agent') returning id::text",
+        &[],
+    )
+    .await;
+    let msg =
+        |body: &'static str, kind: &'static str, root: Option<String>, meta: Value, who: String| {
+            let admin = admin.clone();
+            let ch = fx.ch.clone();
+            async move {
+                sqlx::query_scalar::<_, String>(
+                    "insert into message(channel_id, author_id, body, kind, thread_root_id, meta) \
+                 values ($1::uuid, $2::uuid, $3, $4, $5::uuid, $6::jsonb) returning id::text",
+                )
+                .bind(&ch)
+                .bind(&who)
+                .bind(body)
+                .bind(kind)
+                .bind(&root)
+                .bind(meta.to_string())
+                .fetch_one(&admin)
+                .await
+                .unwrap()
+            }
+        };
+    let root = msg("plan", "user", None, json!({}), fx.human.clone()).await;
+    let other_root = msg("other", "user", None, json!({}), fx.human.clone()).await;
+    let step = |id: &str, who: &str, state: &str| json!({ "id": id, "title": id, "state": state, "assigneeId": who, "links": [], "dependsOn": [] });
+    let doc = json!({ "goal": "g", "managerId": fx.manager, "groups": [], "steps": [
+        step("s1", &worker, "active"),
+        step("s2", &worker, "done"),
+        step("s3", &fx.manager, "active"),
+    ] });
+    // 단계가 적힌 위임과 그 위임으로 선 작업 — (스레드, 단계, 진전 없는 회차, 닫혔나).
+    let mut works = Vec::new();
+    for (thread, step_id, idle, closed) in [
+        (&root, "s1", 2, false),
+        (&root, "s2", 3, false),
+        (&root, "s1", 5, true),
+        (&other_root, "s1", 4, false),
+    ] {
+        let dm = msg(
+            "deleg",
+            "user",
+            Some(thread.clone()),
+            json!({}),
+            fx.manager.clone(),
+        )
+        .await;
+        let d: String = sqlx::query_scalar(
+            "insert into team_delegation (message_id, lead_account_id, channel_id, thread_root_id, deadline_at, plan_step_id) \
+             values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, now() + interval '1 day', $5) returning id::text",
+        )
+        .bind(&dm)
+        .bind(&fx.manager)
+        .bind(&fx.ch)
+        .bind(thread)
+        .bind(step_id)
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        sqlx::query("insert into team_delegation_item (delegation_id, delegate_account_id) values ($1::uuid, $2::uuid)")
+            .bind(&d)
+            .bind(&worker)
+            .execute(&admin)
+            .await
+            .unwrap();
+        let w: String = sqlx::query_scalar(
+            "with n as (select gen_random_uuid() as id) \
+             insert into work(id, root_id, channel_id, thread_root_id, assignee_account_id, delegation_id, loop_idle, closed_at) \
+             select n.id, n.id, $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::int, case when $6 then now() end from n returning id::text",
+        )
+        .bind(&fx.ch)
+        .bind(thread)
+        .bind(&worker)
+        .bind(&d)
+        .bind(idle)
+        .bind(closed)
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        works.push(w);
+    }
+    // s1 의 열린 작업에 열린 멈춤 카드 한 장.
+    let card = msg(
+        "card",
+        "user",
+        Some(root.clone()),
+        json!({ "kind": "ask", "ask": { "options": [], "to": { "kind": "human" } }, "loopStall": { "workId": works[0], "round": 3, "idle": 2 } }),
+        worker.clone(),
+    )
+    .await;
+    // 한도 대기 예약 — 관리자(이 스레드, 걸림) · 작업자(이 스레드, 이미 쏨).
+    for (who, fired) in [(&fx.manager, false), (&worker, true)] {
+        let m = msg(
+            "wait",
+            "wake",
+            Some(root.clone()),
+            json!({ "kind": "wake", "wake": { "quotaWait": "key_cap" } }),
+            who.clone(),
+        )
+        .await;
+        sqlx::query(
+            "insert into agent_wake (account_id, channel_id, message_id, wake_at, fired_at) \
+             values ($1::uuid, $2::uuid, $3::uuid, now() + interval '1 hour', case when $4 then now() end)",
+        )
+        .bind(who)
+        .bind(&fx.ch)
+        .bind(&m)
+        .bind(fired)
+        .execute(&admin)
+        .await
+        .unwrap();
+    }
+
+    fn all(_: Option<&str>) -> (bool, bool) {
+        (true, false)
+    }
+    fn none(_: Option<&str>) -> (bool, bool) {
+        (false, false)
+    }
+    let v: Value =
+        serde_json::from_str(&hold_marks(&admin, &root, &doc, all).await.expect("marks")).unwrap();
+    // s1: 열린 작업(회차 2)만 — 닫힌 작업(5)·다른 스레드(4)는 세지 않는다. 열린 카드가 실린다.
+    assert_eq!(v["s1"]["stall"]["idle"], 2, "{v}");
+    assert_eq!(v["s1"]["stall"]["cardId"], card.as_str(), "{v}");
+    assert!(
+        v["s1"]["stall"]["since"]
+            .as_str()
+            .is_some_and(|s| s.ends_with('Z')),
+        "{v}"
+    );
+    // 작업자의 예약은 이미 쏴서 한도 대기가 없다.
+    assert!(v["s1"].get("quotaWait").is_none(), "{v}");
+    // 끝난 단계는 싣지 않는다.
+    assert!(v.get("s2").is_none(), "{v}");
+    // 관리자가 담당인 active 단계에 한도 대기.
+    assert_eq!(v["s3"]["quotaWait"]["wait"], "key_cap", "{v}");
+    assert!(
+        v["s3"]["quotaWait"]["wakeAt"]
+            .as_str()
+            .is_some_and(|s| s.ends_with('Z')),
+        "{v}"
+    );
+    assert!(v["s3"].get("stall").is_none(), "{v}");
+    // 스위치가 닿지 않으면 아무것도 싣지 않는다.
+    assert_eq!(hold_marks(&admin, &root, &doc, none).await, None);
 }

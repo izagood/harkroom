@@ -32,7 +32,9 @@ const CARD_KEYS: [&str; 6] = [
     "blocked",
 ];
 const SURFACE: &str = "card";
-const OPTION_LABEL_MAX: usize = 40;
+/// 선택지 라벨 상한 = 스키마 `choiceOptionLabel` = message.ask 입구 상한(200). 입구가 받은 글을 그대로 보인다 —
+/// 40 으로 자르면 말줄임 없이 뒤가 사라졌다. 자르기는 입구 밖 옛 행을 위한 방어로만 남긴다.
+const OPTION_LABEL_MAX: usize = a2ui_check::CHOICE_OPTION_LABEL_MAX;
 const SCOPE_VALUE_MAX: usize = 200;
 const REPLY_LABEL: &str = "Reply";
 
@@ -222,6 +224,17 @@ fn grant_tree(meta: &Value) -> Option<Value> {
     let mut grants: Vec<&str> = Vec::new();
     let mut account = false;
     if let Some(pr) = meta.get("permissionRequest").filter(|v| v.is_object()) {
+        // 단추가 셋인 명령 카드는 이 그림이 시킨 사람·7일 경고·[이번 한 번]을 말하지 못한다 — 앱의 카드가 그린다.
+        if pr
+            .get(super::approval_line::META_KEY)
+            .is_some_and(Value::is_object)
+        {
+            return None;
+        }
+        // 일에 더하는 카드는 보는 사람마다 다르다(어느 일인지, 버튼이 있는지) — 투영하지 않고 앱의 카드가 그린다.
+        if pr.get("work").is_some() {
+            return None;
+        }
         if let Some(r) = pr
             .get("reason")
             .and_then(Value::as_str)
@@ -290,6 +303,14 @@ fn grant_tree(meta: &Value) -> Option<Value> {
 
 /// 서버 투영(Q1). `origin` 이 서버 층일 때만 트리를 짓고, 서버 층 검사를 지나야 돌려준다(B6).
 pub fn project_card_ui(meta: &Value, origin: Option<&str>) -> Option<Value> {
+    // 소유자 확인 카드는 앱이 소유자에게만 내용을 따로 받아 그린다 — 허락 버튼이 있는 공용 트리를 싣지 않는다.
+    if meta
+        .pointer("/permissionRequest/kind")
+        .and_then(Value::as_str)
+        .is_some_and(super::owner_ask::is_kind)
+    {
+        return None;
+    }
     let (tree, usage) = match origin? {
         ORIGIN_SERVER_CHOICE => {
             let t = if meta.get("kind").and_then(Value::as_str) == Some("askBundle") {

@@ -135,7 +135,8 @@ export function projectionBanner(input: {
       text: known
         ? t('projection.banner.stalled', args)
         : t('projection.banner.stalledUnknownSince'),
-      detail: status.lastError,
+      // 서버는 까닭 대신 늘 같은 영어 문구만 준다(원문은 서버 로그에) — 붙여도 새로 알려 주는 것이 없다.
+      detail: null,
       strip: true,
       listNote: known
         ? t('projection.list.stalled', args)

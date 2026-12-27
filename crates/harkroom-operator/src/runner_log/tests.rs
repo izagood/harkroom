@@ -1,6 +1,7 @@
 //! TS `test/runnerLog.test.ts`·shared `test/runnerExitReason.test.ts` 의 판정 대조.
 use super::*;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 fn tmp() -> PathBuf {
@@ -30,6 +31,7 @@ fn file_name_blocks_path_injection_and_caps_length() {
     assert_eq!(runner_log_file_name(id), format!("runner-{id}.log"));
 }
 
+#[cfg(unix)]
 #[test]
 fn opens_append_0600_under_operator_dir() {
     let d = tmp();
@@ -156,6 +158,7 @@ fn marker_lines_match_shared_ts() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn new_operator_dir_is_0700_and_symlinked_dir_is_refused() {
     let d = tmp();
@@ -174,6 +177,7 @@ fn new_operator_dir_is_0700_and_symlinked_dir_is_refused() {
     assert!(!elsewhere.join("runner-a1.log").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn symlinked_log_is_not_followed_for_open_rotate_or_tail() {
     let d = tmp();
@@ -193,6 +197,7 @@ fn symlinked_log_is_not_followed_for_open_rotate_or_tail() {
     assert!(read_runner_log_tail(&path, 5).is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn fifo_or_dir_at_log_path_is_refused_without_blocking() {
     let d = tmp();

@@ -1,5 +1,7 @@
 use super::*;
 use crate::opencode_home::OPENCODE_APP;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 
 struct Root(PathBuf);
 impl Drop for Root {
@@ -44,10 +46,12 @@ fn read(p: &Path) -> Value {
     serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap()
 }
 
+#[cfg(unix)]
 fn mode(p: &Path) -> u32 {
     fs::metadata(p).unwrap().permissions().mode() & 0o777
 }
 
+#[cfg(unix)]
 /// 사람 설정에서는 provider·model 만 오고, MCP 는 오퍼레이터 표뿐이다(사람 개인 MCP 가 턴에 붙지 않는다). 로그인은 링크로 빌린다.
 #[test]
 fn non_lane_inherits_only_provider_and_model_and_links_login() {
@@ -62,6 +66,7 @@ fn non_lane_inherits_only_provider_and_model_and_links_login() {
         user_config_dir: &cfg,
         user_data_dir: &data,
         provider_lane: None,
+        strip_provider_secrets: false,
     };
     ensure_opencode_home(&o).unwrap();
     let file = opencode_config_file(&home, &OPENCODE_APP);
@@ -91,6 +96,9 @@ fn non_lane_inherits_only_provider_and_model_and_links_login() {
 }
 
 /// 로그인 링크가 엉뚱한 곳을 가리키면 실패한다. 러너 전용 로그인(일반 파일)은 보존한다.
+// Windows: 시험이 만든 파일의 상속 DACL 을 privfs 가 거절한다 — Windows lane 턴은 막혀 있고(소유자 결정, 2026-12-10),
+// 링크·DACL 동작은 W4 실측에서 본다.
+#[cfg(unix)]
 #[test]
 fn unexpected_auth_link_fails_and_own_login_is_kept() {
     let r = root("auth");
@@ -107,6 +115,7 @@ fn unexpected_auth_link_fails_and_own_login_is_kept() {
         user_config_dir: &cfg,
         user_data_dir: &data,
         provider_lane: None,
+        strip_provider_secrets: false,
     };
     assert!(matches!(
         ensure_opencode_home(&o),
@@ -119,6 +128,9 @@ fn unexpected_auth_link_fails_and_own_login_is_kept() {
 }
 
 /// lane 러너: 사람 provider·로그인을 물리지 않는다(남은 링크는 뗀다). lane 블록·채널 칸을 쓰고 잠금 파일을 남기지 않는다.
+// Windows: 시험이 만든 파일의 상속 DACL 을 privfs 가 거절한다 — Windows lane 턴은 막혀 있고(소유자 결정, 2026-12-10),
+// 링크·DACL 동작은 W4 실측에서 본다.
+#[cfg(unix)]
 #[test]
 fn lane_uses_no_person_config_or_login() {
     let r = root("lane");
@@ -141,6 +153,7 @@ fn lane_uses_no_person_config_or_login() {
             skills_dir: None,
             channel: Some((ch_id, &allows)),
         }),
+        strip_provider_secrets: false,
     })
     .unwrap();
     let c = read(&opencode_config_file(&home, &OPENCODE_APP));
@@ -177,6 +190,7 @@ fn symlinked_home_is_refused() {
         user_config_dir: &cfg,
         user_data_dir: &data,
         provider_lane: None,
+        strip_provider_secrets: false,
     });
     assert!(matches!(e, Err(EnsureError::Io(_))));
     assert_eq!(
@@ -211,6 +225,9 @@ fn config_lock_takes_dead_owner_and_times_out_on_live() {
 }
 
 /// security o1 조건 2: lane 러너의 data 폴더에 링크가 아닌 로그인 파일이 있으면 떼지 않고 거절한다(파일은 그대로 둔다).
+// Windows: 시험이 만든 파일의 상속 DACL 을 privfs 가 거절한다 — Windows lane 턴은 막혀 있고(소유자 결정, 2026-12-10),
+// 링크·DACL 동작은 W4 실측에서 본다.
+#[cfg(unix)]
 #[test]
 fn lane_refuses_plain_login_file() {
     let r = root("lanefile");
@@ -227,6 +244,7 @@ fn lane_refuses_plain_login_file() {
         user_config_dir: &cfg,
         user_data_dir: &data,
         provider_lane: Some(LaneHome::default()),
+        strip_provider_secrets: false,
     });
     assert!(matches!(e, Err(EnsureError::LaneLoginPresent)));
     assert_eq!(

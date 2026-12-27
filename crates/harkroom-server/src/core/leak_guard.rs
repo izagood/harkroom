@@ -90,6 +90,15 @@ impl LeakGuard {
         })
     }
 
+    /// 키링 없는 가드(시험용) — 풀만 쥔다.
+    #[cfg(test)]
+    pub(crate) fn without_keyring(pool: PgPool) -> Self {
+        Self {
+            pool,
+            keyring: None,
+        }
+    }
+
     pub fn is_on(&self) -> bool {
         self.keyring.is_some()
     }

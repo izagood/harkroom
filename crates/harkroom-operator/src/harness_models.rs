@@ -133,7 +133,10 @@ pub type Exec<'a> = dyn Fn(&str, &[&str], &str) -> Option<String> + 'a;
 /// 기본 실행기 — `PATH` 만 바꿔 부르고, `timeout` 을 넘기면 죽인다. stdout 은 따로 읽는다(카탈로그가
 /// 파이프 버퍼보다 커도 막히지 않게).
 pub fn system_exec(bin: &str, args: &[&str], path: &str, timeout: Duration) -> Option<String> {
-    let mut child = Command::new(bin)
+    // Windows 는 러너와 같은 규칙으로 푼다 — npm `.cmd` shim 이면 `node.exe <스크립트>` 를 띄운다(cmd.exe 를 거치지 않는다).
+    let launch = harkroom_os::exe::resolve_launch(bin, Some(path))?;
+    let mut child = Command::new(&launch.program)
+        .args(&launch.args)
         .args(args)
         .env("PATH", path)
         .stdin(Stdio::null())
@@ -175,7 +178,7 @@ pub fn harness_path(harness: &str, login_path: Option<&str>, home: &Path) -> Str
     if let Some(rel) = fallback_bin_dir(harness) {
         parts.push(home.join(rel).to_string_lossy().into_owned());
     }
-    parts.join(":")
+    parts.join(if cfg!(windows) { ";" } else { ":" })
 }
 
 /// TS `listHarnessModels` — 그 하네스의 모델 목록, 모르면 `None`.

@@ -72,9 +72,12 @@ concurrency:
   group: image-${{ inputs.release_tag || github.ref }}
   cancel-in-progress: false
 
-# 이미지는 Rust 서버(`harkroom-server-rs`) 하나다. TS 서버 이미지(`harkroom-server`)는 TS 백엔드를 지우면서
-# 더 굽지 않는다 — 레지스트리에 남은 마지막 판(0.5.1)이 비상 되돌리기용이다.
+# 이미지는 Rust 서버(`harkroom-server`) 하나다. 예전 TS 서버도 같은 이름이었다 — 그 마지막 판(0.5.1)은
+# 판 태그로 레지스트리에 남는다(`:latest`·`:main` 은 이제 Rust 서버를 가리킨다).
 # 이미지 이름은 아래 두 잡의 matrix `image` 에서 정한다.
+#
+# 옛 이름 `harkroom-server-rs` 로는 더 이상 밀지 않는다 — 배포 매니페스트가 0.5.360 에서 새 이름으로 다 옮겨 갔다.
+# 그 이름으로 이미 민 이미지는 레지스트리에 그대로 남는다.
 
 jobs:
   # ## 왜 아키텍처마다 **다른 러너**인가
@@ -93,7 +96,7 @@ jobs:
       fail-fast: false
       matrix:
         image:
-          - name: harkroom-server-rs
+          - name: harkroom-server
             dockerfile: crates/harkroom-server/Dockerfile
         arch:
           - platform: linux/amd64
@@ -161,7 +164,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [harkroom-server-rs]
+        image: [harkroom-server]
     env:
       IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
     steps:
@@ -174,7 +177,7 @@ jobs:
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           path: /tmp/digests
-          # `digests-harkroom-server-*` 는 `-rs-` 것까지 잡으므로 아키텍처를 끝까지 적는다.
+          # 다른 이미지가 같은 머리로 시작해도 섞이지 않게 아키텍처를 끝까지 적는다.
           pattern: digests-${{ matrix.image }}-{amd64,arm64}
           merge-multiple: true
 

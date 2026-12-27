@@ -52,6 +52,8 @@ pub const ACCOUNT_GRANT_REVOKE_PRIVILEGES: &[(&str, &str)] = &[
 pub struct AccountGrantRevokeState {
     pub write: PgPool,
     pub trust: Arc<TrustProxy>,
+    /// 만료된 허락 지우기([`super::account_grants_expired`])의 권한까지 있나.
+    pub clear_expired: bool,
 }
 
 fn plain_ascii(s: &str) -> bool {
@@ -150,6 +152,7 @@ pub async fn revoke(
     }
     let r = async {
         let mut tx = st.write.begin().await?;
+        super::use_grant_revoke::drop_api_grant_of(&mut tx, &id, &cap, &scope).await?;
         let n = sqlx::query(
             "delete from account_grant where account_id = $1::uuid and capability = $2 and scope = $3",
         )
@@ -200,13 +203,13 @@ pub async fn revoke(
             if let Err(e) = emit_event(&mut conn, &ev).await {
                 eprintln!(
                     "front: grant.revoked event failed: {}",
-                    e.as_database_error().map_or("io", |_| "db")
+                    crate::db_trace::kind(&e)
                 );
             }
         }
         Err(e) => eprintln!(
             "front: grant.revoked event failed: {}",
-            e.as_database_error().map_or("io", |_| "db")
+            crate::db_trace::kind(&e)
         ),
     }
     StatusCode::NO_CONTENT.into_response()
@@ -218,8 +221,15 @@ pub fn routes(
     cors: Arc<crate::cors::Cors>,
 ) -> crate::route_table::Routes<()> {
     use crate::route_table::Table;
-    let t = Table::<Arc<AccountGrantRevokeState>>::new()
-        .delete("/accounts/{id}/grants/{capability}", revoke)
+    let mut t = Table::<Arc<AccountGrantRevokeState>>::new()
+        .delete("/accounts/{id}/grants/{capability}", revoke);
+    if st.clear_expired {
+        t = t.delete(
+            "/accounts/{id}/expired-grants",
+            super::account_grants_expired::clear,
+        );
+    }
+    let t = t
         .map(|r| {
             r.route_layer(axum::middleware::from_fn_with_state(
                 auth,

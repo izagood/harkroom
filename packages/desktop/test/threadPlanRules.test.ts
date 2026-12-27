@@ -5,7 +5,6 @@ import { derivePlan, planProgress } from '@harkroom/shared/planGraph';
 import rules from './fixtures/planRules.json';
 import {
   groupFacts, nextCycleIndex, planButtonKind, planFlow, planFlowVisible, planLists, planPills, planReadyStepIds, planStepOrder, stepFirstLinks, stepGoTargets, stepKind, stepStartState, stepWaiters, stepWhy,
-  clampPlanSize, planCanWiden, widePlanSize,
 } from '../src/lib/threadPlan';
 
 describe.each(rules.cases)('$name', (c) => {
@@ -75,21 +74,3 @@ describe('칩 차례', () => {
   });
 });
 
-describe('패널 크기', () => {
-  const box = { w: 1000, h: 800 };
-  it('최소·최대 안으로 줄인다', () => {
-    expect(clampPlanSize({ w: 100, h: 100 }, box)).toEqual({ w: 360, h: 320 });
-    expect(clampPlanSize({ w: 5000, h: 5000 }, box)).toEqual({ w: 968, h: 728 });
-    expect(clampPlanSize({ w: 500, h: 500 }, box)).toEqual({ w: 500, h: 500 });
-  });
-  it('좁은 칸에서도 최소는 지킨다', () => {
-    expect(clampPlanSize({ w: 500, h: 500 }, { w: 300, h: 300 })).toEqual({ w: 360, h: 320 });
-  });
-  it('넓게 = 칸 폭 60% × 최대 높이', () => {
-    expect(widePlanSize(box)).toEqual({ w: 600, h: 728 });
-    // 작은 새 창: 넓게가 기본보다 작아지지 않고, 커질 것이 없으면 그렇다고 말한다.
-    expect(widePlanSize({ w: 420, h: 589 })).toEqual({ w: 388, h: 517 });
-    expect(planCanWiden({ w: 420, h: 589 })).toBe(false);
-    expect(planCanWiden(box)).toBe(true);
-  });
-});

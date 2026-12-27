@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-use crate::adapter::{AgentHarness, has_account_pool};
+use crate::adapter::AgentHarness;
 use crate::session_store::SessionRecord;
 
 /// 이 턴의 계정 축(배정기가 고른 claude 계정과 그 풀).
@@ -19,6 +19,8 @@ pub struct AccountAxis<'a> {
 
 /// [`reconcile_record`] 의 결과.
 #[derive(Clone, Debug, PartialEq, Eq)]
+// 턴마다 한 번 만들고 바로 푸는 값이라 상자에 넣지 않는다.
+#[allow(clippy::large_enum_variant)]
 pub enum RecordChoice {
     /// 이 기록으로 턴을 돈다(옛 기록 그대로·풀만 채움·대화만 버리고 작업 폴더 재사용).
     Use(SessionRecord),
@@ -30,8 +32,10 @@ fn preassigns(harness: AgentHarness) -> bool {
     crate::turn_preset::preassigns_session_id(harness).unwrap_or(false)
 }
 
+/// 계정 축이 실제로 도는 하네스인가(H11c-2 B2) — 어댑터 `pooled` 만 켜지고 등록부 `pool_turns` 가 꺼진 하네스(opencode·kilo, C 전)는
+/// 축이 없다. 그 하네스의 옛 기록에 남은 claude 계정 이름으로 세션을 버리지 않는다.
 fn pooled(harness: AgentHarness) -> bool {
-    has_account_pool(harness).unwrap_or(false)
+    crate::adapter::rotates_accounts(harness)
 }
 
 /// 새 기록. claude 처럼 id 를 미리 정하는 하네스면 `new_id()` 로 받는다.
@@ -51,7 +55,32 @@ pub fn fresh_record(
         claude_pool: Some(axis.pool.map(str::to_string)),
         unseen_own_after_seq: None,
         canceled_by: None,
+        parked: Default::default(),
+        asker: None,
     }
+}
+
+/// 시킨 사람이 바뀌면 앞 대화를 잇지 않는다 — 세션에는 앞사람 일의 메모·기억이 들어 있다. 작업 폴더는 재사용한다.
+/// `asker` 가 없으면(서버가 가르지 않는다) 기록을 그대로 둔다. 같은 사람이어도 표지 없는 옛 세션은 누구 것인지 몰라 버린다.
+pub fn separate_asker(
+    rec: SessionRecord,
+    asker: Option<&str>,
+    axis: AccountAxis<'_>,
+    new_id: &mut dyn FnMut() -> String,
+) -> SessionRecord {
+    let Some(asker) = asker else {
+        return rec;
+    };
+    if rec.asker.as_deref() == Some(asker) {
+        return rec;
+    }
+    let mut rec = if rec.turns_run == 0 && rec.last_fed_seq == 0 {
+        rec
+    } else {
+        fresh_record(rec.workspace_dir, rec.harness, axis, new_id)
+    };
+    rec.asker = Some(asker.to_owned());
+    rec
 }
 
 /// 정본의 기록 고르기. **계정 축은 계정 풀이 있는 하네스에만 뜻이 있다** — opencode 처럼 풀이 없는
@@ -66,16 +95,30 @@ pub fn reconcile_record(
     let Some(mut rec) = rec else {
         return RecordChoice::NeedWorkspace;
     };
+    // H0 D6′ — 하네스가 바뀌면 **늘 새 세션**이다(돌아와도 옛 하네스의 parked 세션을 잇지 않는다). 맥락은 세션이 아니라
+    // 매 턴 서버가 싣는 층(S0, `turn.context`)과 최신 글 페이지가 준다 — 세션은 버려도 되는 캐시다. parked 칸은 비운다
+    // (이을 일이 없으니 낡은 세션 id 를 들고 다니지 않는다). 작업 폴더는 재사용한다. 같은 하네스 연속 턴의 resume 은 그대로.
+    if rec.harness != harness {
+        return RecordChoice::Use(fresh_record(rec.workspace_dir, harness, axis, new_id));
+    }
     let pool_axis = pooled(harness);
+    // codex(C1b)는 계정 홈들이 세션 폴더 하나를 같이 쓴다 — 계정이 바뀌어도 대화를 잇고, 기록의 계정·풀만 이 턴 것으로 옮긴다.
+    if pool_axis && !crate::adapter::sessions_per_account(harness) {
+        rec.claude_account = axis.account.map(str::to_string);
+        rec.claude_pool = Some(axis.pool.map(str::to_string));
+        return RecordChoice::Use(rec);
+    }
     let account_changed = pool_axis
         && (rec.claude_account.as_deref() != axis.account
             || rec
                 .claude_pool
                 .as_ref()
                 .is_some_and(|p| p.as_deref() != axis.pool));
-    if rec.harness != harness || account_changed {
-        // 대화 기억(세션 id·커서)만 버리고 작업 폴더는 재사용한다 — 산출물은 하네스와 무관하다.
-        return RecordChoice::Use(fresh_record(rec.workspace_dir, harness, axis, new_id));
+    if account_changed {
+        // 대화 기억(세션 id·커서)만 버리고 작업 폴더는 재사용한다 — 산출물은 하네스와 무관하다. 다른 하네스 칸은 남긴다.
+        let mut f = fresh_record(rec.workspace_dir, harness, axis, new_id);
+        f.parked = rec.parked;
+        return RecordChoice::Use(f);
     }
     // 풀을 적기 전의 옛 레코드는 이 턴의 풀로 채운다(security n2) — 이어 가는 세션은 이 풀의 디렉터리에 있다.
     if rec.claude_pool.is_none() && pool_axis {
@@ -185,6 +228,30 @@ pub fn fill_asked_rows(
 /// id 없이 resume 으로 조립하면 그 스레드가 재시도 한도까지 영원히 실패한다.
 pub fn resumable(rec: &SessionRecord) -> bool {
     !(rec.turns_run == 0 || rec.session_id.is_none())
+}
+
+/// 「첫 턴」으로 남은 기록인데 그 세션 파일이 이미 디스크에 있으면 이어받기로 고친다(`turns_run` 0 → 1).
+/// 고쳤으면 `true` — 부른 쪽이 기록을 저장한다.
+///
+/// 그대로 두면 `--session-id <같은 id>` 로 새 세션을 만들려다 하네스가 `Session ID … is already in use` 로
+/// 3초 만에 끝나고, 그 충돌은 재시도하지 않으므로 스레드가 같은 실패를 되풀이한다. 그런 기록은 대화형 턴이 세션을
+/// 띄우고 사람이 말하기 전에 끝나 `turns_run` 0 으로 저장한 뒤, 멘션 턴이 그 id 로 세션 파일을 만들었지만 멘션 턴은
+/// 세션 기록을 저장하지 않아서 생긴다. `exists` 는 그 하네스의 세션 파일이 있는가를 답한다(판정할 길이 없으면 `false`).
+pub fn adopt_materialized_session(
+    rec: &mut SessionRecord,
+    exists: impl FnOnce(AgentHarness, &str) -> bool,
+) -> bool {
+    if rec.turns_run != 0 {
+        return false;
+    }
+    let Some(id) = rec.session_id.as_deref() else {
+        return false;
+    };
+    if !exists(rec.harness, id) {
+        return false;
+    }
+    rec.turns_run = 1;
+    true
 }
 
 /// 이 턴의 세션 고르기 결과.

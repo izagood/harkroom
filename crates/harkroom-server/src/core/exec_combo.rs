@@ -51,6 +51,11 @@ pub fn can_manage(account: &Account, auth: &Auth) -> bool {
 pub enum ComboError {
     /// 권한 없음 — 사람이 아니거나, 관리자가 아니거나, 그 에이전트·비밀의 소유자가 아니다. 대상이 없는 것과 구분하지 않는다.
     Forbidden,
+    /// 내 에이전트에 내 계정 풀을 넣으려는데, 그 풀이 그 에이전트가 일하는 기기에 없다. 에이전트와 풀이 **둘 다 부른 사람 것일 때만**
+    /// 쓴다 — 하나라도 아니면 `Forbidden` 이다(풀이 있다는 것도, 어느 기기에 있는지도 알려 주지 않는다).
+    PoolNotOnDevice,
+    /// 내 에이전트에 내가 넣은 키를 넣으려는데 부여를 세울 수 없다(기기 판정이 꺼졌거나 이 서버가 그 권한을 갖추지 못함). 줄도 넣지 않는다.
+    DeviceGateOff,
     /// 입력이 틀렸다(칸 이름).
     Invalid(&'static str),
     NotFound,

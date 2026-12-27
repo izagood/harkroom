@@ -64,6 +64,7 @@ fn fold_outcome_masks_with_mounted_secrets() {
         exit_code: 1,
         timed_out: false,
         tail: String::new(),
+        injected: true,
     }));
     let e = fold_outcome(ran, &s, &live, &end, inputs(Some(&tm))).unwrap_err();
     assert!(!e.message.contains(SECRET) && !e.message.contains(PAT));
@@ -87,6 +88,7 @@ fn fold_outcome_ok_passes_stop_time() {
             exit_code: 0,
             timed_out: false,
             tail: String::new(),
+            injected: true,
         })),
         &s,
         &LiveTurn::default(),
@@ -108,7 +110,7 @@ struct Link {
 
 impl RunnerLink for &Link {
     fn request(&self, req: LinkRequest) -> RunnerLinkResponse {
-        let LinkRequest::Mcp { payload } = req else {
+        let LinkRequest::Mcp { payload, .. } = req else {
             panic!("http")
         };
         let id = payload.get("id").cloned();
@@ -180,6 +182,7 @@ fn run_after_turn_masks_with_mounted_secrets() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[cfg(unix)]
 /// T3a(security 막음 1): 임대 폴더를 못 읽으면(권한 0000) 무엇을 가릴지 모른다 — 실패 글에서 화면·API 오류 인용을 뺀다.
 #[test]
 fn fold_outcome_drops_quotes_when_lease_unreadable() {
@@ -198,6 +201,7 @@ fn fold_outcome_drops_quotes_when_lease_unreadable() {
         exit_code: 1,
         timed_out: false,
         tail: format!("screen {SECRET}"),
+        injected: true,
     }));
     let e = fold_outcome(ran, &s, &live, &end, inputs(None)).unwrap_err();
     assert_eq!(e.message, BLIND_FAILURE);

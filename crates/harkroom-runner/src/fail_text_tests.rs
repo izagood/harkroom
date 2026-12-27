@@ -14,8 +14,11 @@ fn fail(
 
 #[test]
 fn fixed_notices_match_canon() {
-    assert_eq!(fail_body_text(&FailBody::GaveUp), FAILURE_NOTICE);
     assert_eq!(fail_body_text(&FailBody::LeaseLost), LEASE_LOST_NOTICE);
+    // 중단 통지에는 누른 사람의 이름을 싣지 않는다(본문의 `@이름` 은 그 사람을 다시 부른다).
+    let canceled = fail_body_text(&FailBody::Canceled);
+    assert!(canceled.contains("중단") && canceled.contains("다시 시도하지 않습니다"));
+    assert!(!canceled.contains('@'));
     assert_eq!(
         fail_body_text(&FailBody::SessionConflict),
         "(하네스 세션 상태가 어긋나 답할 수 없었습니다 — 운영자가 러너 로그를 확인해야 합니다)"
@@ -75,17 +78,17 @@ fn thread_model_rejected_joins_value_and_folds_reason() {
 }
 
 #[test]
-fn retry_notice_uses_max_attempts() {
+fn retry_notice_counts_without_cap() {
     assert_eq!(
         fail_body_text(&FailBody::Retry {
             tried: 1,
             reason: Some("harness 정지".into())
         }),
-        "(답하지 못하고 끝나 다시 시도합니다 — 1/3회째, 원인: harness 정지)"
+        "(답하지 못하고 끝나 다시 시도합니다 — 1회째, 원인: harness 정지)"
     );
     assert_eq!(
-        retry_notice(2, 3, None),
-        "(답하지 못하고 끝나 다시 시도합니다 — 2/3회째)"
+        retry_notice(2, None),
+        "(답하지 못하고 끝나 다시 시도합니다 — 2회째)"
     );
 }
 
@@ -144,4 +147,67 @@ fn account_trail_appends_kinds_and_gate_hint() {
     assert!(reason.starts_with("계정 1: 설정 확인 화면"), "{reason}");
     let no_gate = with_account_trail("x", &trail[1..]);
     assert!(!no_gate.contains("설정 확인 화면에 선 계정은"));
+}
+
+/// B1 — 격리 도구가 없는 실패는 키·주소가 아니라 기기 설치를 말한다. 코드는 허용 목록 안이라 `unknown` 으로 접히지 않는다.
+#[test]
+fn sandbox_missing_notice_points_to_install_not_settings() {
+    let n = provider_lane_notice("sandbox_missing");
+    assert!(n.contains("bubblewrap") && n.contains("sudo apt-get install -y bubblewrap"));
+    assert!(!n.contains("API 주소"));
+    assert!(!provider_lane_recallable("sandbox_missing"));
+    assert_eq!(
+        crate::provider_lane::ProviderLaneError::new("sandbox_missing").code(),
+        "sandbox_missing"
+    );
+}
+
+/// 중계를 쓸 수 없는 실패는 자기 문장이 있고, 코드가 `unknown` 으로 접히지 않는다.
+#[test]
+fn relay_unavailable_notice_has_its_own_text() {
+    let n = provider_lane_notice("relay_unavailable");
+    assert!(n.contains("모델 중계") && n.contains("오퍼레이터"));
+    assert_eq!(
+        crate::provider_lane::ProviderLaneError::new("relay_unavailable").code(),
+        "relay_unavailable"
+    );
+}
+
+/// 기기 로컬 키를 쓰지 않은 실패는 누가 불러야 하는지 말하고, 코드가 `unknown` 으로 접히지 않는다.
+#[test]
+fn device_key_owner_only_notice_says_who_can_call() {
+    let n = provider_lane_notice("device_key_owner_only");
+    assert!(n.contains("이 기기에만 설정된 API 키") && n.contains("소유자"));
+    assert!(!provider_lane_recallable("device_key_owner_only"));
+    assert_eq!(
+        crate::provider_lane::ProviderLaneError::new("device_key_owner_only").code(),
+        "device_key_owner_only"
+    );
+}
+
+/// 작업 폴더 보호 실패는 키·주소가 아니라 폴더의 이름을 치우라고 말한다. 경로·폴더 이름은 싣지 않는다(코드만).
+#[test]
+fn workspace_protected_notice_points_to_folder_not_settings() {
+    let n = provider_lane_notice("workspace_protected");
+    assert!(
+        n.contains("작업 폴더") && n.contains("키 설정은 고칠 것이 없습니다"),
+        "{n}"
+    );
+    assert!(n.contains("까닭: workspace_protected"), "{n}");
+    assert!(!n.contains("API 주소"), "{n}");
+    assert!(!provider_lane_recallable("workspace_protected"));
+    let e = crate::provider_lane::ProviderLaneError::new("workspace_protected");
+    assert_eq!(e.code(), "workspace_protected");
+    let shown = e.to_string();
+    assert!(
+        shown.contains("키 설정은 고칠 것이 없다") && !shown.contains("API 주소"),
+        "{shown}"
+    );
+    // 다른 코드는 지금처럼 키·주소 확인을 말한다.
+    assert!(provider_lane_notice("bad_value").contains("API 주소"));
+    assert!(
+        crate::provider_lane::ProviderLaneError::new("bad_value")
+            .to_string()
+            .contains("API 주소")
+    );
 }

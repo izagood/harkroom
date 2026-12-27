@@ -1,4 +1,4 @@
-//! `harkroom-operator-rs doctor [--json] [--base-url <url>] [--home <dir>] [--app-data <dir>]`
+//! `harkroom-operator doctor [--json] [--base-url <url>] [--home <dir>] [--app-data <dir>]`
 //! — 이 기기에서 오퍼레이터가 기대는 것들이 있는지 본다. **읽기만 한다**(파일·소켓·설정을 만들거나 고치지 않는다).
 //!
 //! 화면 없는 기기(리눅스 서버)에 오퍼레이터를 놓을 때, 배정을 받고 나서야 「러너가 안 뜬다」로 알게 되는 것들을
@@ -13,13 +13,13 @@
 //! | gh | 고정 자리 셋(`default_gh_path`) | 머지 래퍼·`pr.status` |
 //! | avcs | 로그인 PATH 의 `avcs` | 턴에 싣는 avcs MCP(없으면 그 MCP 만 뺀다) |
 //! | 하네스 | 설치·로그인(`detect_harnesses`) | 턴 실행 |
-//! | 러너 | 이 실행 파일 옆의 `harkroom-runner-rs` | 배정된 에이전트 띄우기 |
+//! | 러너 | 이 실행 파일 옆의 `harkroom-runner` | 배정된 에이전트 띄우기 |
 //! | 용량 | 메모리·디스크로 잰 동시 턴 상한 | `turn_slots` |
 //! | 뿌리 | (`--base-url` 을 줬을 때만) 그 커뮤니티의 뿌리·등록 여부 | `serve`·`register` |
 //!
 //! 판정은 셋이다: `ok` · `warn`(없어도 뜨지만 일부 기능이 빠진다) · `fail`(이대로면 턴을 못 돌린다).
 //! 종료 코드: `fail` 이 없으면 0, 하나라도 있으면 1, 인자가 틀리면 2.
-use crate::harnesses::{HARNESS_BINARIES, detect_harnesses};
+use crate::harnesses::{HARNESS_BINARIES, detect_harnesses, only_open};
 use crate::serve::RUST_RUNNER_NAME;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -109,6 +109,7 @@ pub struct Facts {
 }
 
 /// journald 가 journal 파일을 두는 자리(영속 → 휘발).
+#[cfg(target_os = "linux")]
 const JOURNAL_DIRS: [&str; 2] = ["/var/log/journal", "/run/log/journal"];
 
 /// `<dir>/<machine-id>/user-<uid>.journal` 이 하나라도 있는가. 없으면 이 사용자의 유닛 로그는 시스템 journal 에만 있어
@@ -150,7 +151,7 @@ pub fn judge(f: &Facts) -> Vec<Check> {
         Some(p) => check(
             "로그인 PATH",
             Level::Ok,
-            format!("{shell} — {}곳", p.split(':').filter(|d| !d.is_empty()).count()),
+            format!("{shell} — {}곳", harkroom_os::exe::path_dirs(p).len()),
         ),
         None => check(
             "로그인 PATH",
@@ -202,7 +203,12 @@ pub fn judge(f: &Facts) -> Vec<Check> {
             Level::Fail,
             format!(
                 "설치된 하네스가 없다({}) — 턴을 돌릴 프로그램이 없다",
-                HARNESS_BINARIES.map(|(_, bin)| bin).join(" · ")
+                HARNESS_BINARIES
+                    .iter()
+                    .filter(|(h, _)| f.harnesses.iter().any(|x| x.name == *h))
+                    .map(|(_, bin)| *bin)
+                    .collect::<Vec<_>>()
+                    .join(" · ")
             ),
         )
     } else {
@@ -334,7 +340,8 @@ pub struct DoctorArgs {
     pub app_data: Option<String>,
 }
 
-pub const USAGE: &str = "usage: harkroom-operator-rs doctor [--json] [--base-url <url>] [--home <dir>] [--app-data <dir>]";
+pub const USAGE: &str =
+    "usage: harkroom-operator doctor [--json] [--base-url <url>] [--home <dir>] [--app-data <dir>]";
 
 pub fn parse_doctor_args(argv: &[String]) -> Result<DoctorArgs, String> {
     let mut a = DoctorArgs::default();
@@ -359,15 +366,18 @@ pub fn parse_doctor_args(argv: &[String]) -> Result<DoctorArgs, String> {
 }
 
 fn executable(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    harkroom_os::exe::is_executable_file(p)
 }
 
-/// PATH 에서 실행 가능한 `bin` 의 첫 자리.
+/// PATH 에서 실행 가능한 `bin` 의 첫 자리. Windows 는 `<bin>.exe`(·npm shim)를 띄우는 규칙으로 찾는다.
 pub fn find_on_path(path: &str, bin: &str, is_exec: &dyn Fn(&Path) -> bool) -> Option<String> {
-    path.split(':')
-        .filter(|d| !d.is_empty())
-        .map(|d| Path::new(d).join(bin))
+    let dirs = harkroom_os::exe::path_dirs(path);
+    if cfg!(windows) {
+        return harkroom_os::exe::resolve_launch_win(bin, &dirs)
+            .map(|l| l.program.to_string_lossy().into_owned());
+    }
+    dirs.iter()
+        .map(|d| d.join(bin))
         .find(|p| is_exec(p))
         .map(|p| p.to_string_lossy().into_owned())
 }
@@ -377,14 +387,13 @@ fn gather(args: &DoctorArgs, env: &dyn Fn(&str) -> Option<String>, home: &str) -
     let shell = env("SHELL").filter(|s| !s.is_empty());
     let login_path = crate::hello::read_login_path(shell.as_deref(), LOGIN_PATH_TIMEOUT);
     let home_path = Path::new(home);
-    let harnesses = detect_harnesses(login_path.as_deref(), env, home_path, &|p| p.exists())
-        .into_iter()
-        .map(|(name, v)| HarnessFact {
-            name,
-            installed: v["installed"].as_bool().unwrap_or(false),
-            logged_in: v["loggedIn"].as_bool().unwrap_or(false),
-        })
-        .collect();
+    let detected = detect_harnesses(
+        login_path.as_deref(),
+        env,
+        home_path,
+        &|p| p.exists(),
+        &|p| std::fs::read(p).ok(),
+    );
     let gh_fixed = GH_CANDIDATES
         .into_iter()
         .find(|p| executable(Path::new(p)))
@@ -395,7 +404,7 @@ fn gather(args: &DoctorArgs, env: &dyn Fn(&str) -> Option<String>, home: &str) -
             .and_then(|p| find_on_path(p, bin, &executable))
     };
     let runner = std::env::current_exe().ok().and_then(|exe| {
-        let p: PathBuf = exe.parent()?.join(RUST_RUNNER_NAME);
+        let p: PathBuf = crate::serve::runner_beside(exe.parent()?);
         let ok = executable(&p);
         Some((p.to_string_lossy().into_owned(), ok))
     });
@@ -418,6 +427,27 @@ fn gather(args: &DoctorArgs, env: &dyn Fn(&str) -> Option<String>, home: &str) -
         });
         RootFact { root, registered }
     });
+    // 안 쓰는 하네스는 `serve` 와 같은 규칙(env → 이 커뮤니티의 `operator.json`)으로 뺀다.
+    let config = args
+        .base_url
+        .as_deref()
+        .zip(root.as_ref().and_then(|r| r.root.as_ref().ok()))
+        .and_then(|(url, root)| {
+            crate::local_agents::LocalAgents::new(root, url)
+                .read_config()
+                .ok()
+        });
+    let extra_on = crate::switches::Switches::read(env, config.as_ref())
+        .extra_harnesses
+        .on;
+    let harnesses = only_open(detected, extra_on)
+        .into_iter()
+        .map(|(name, v)| HarnessFact {
+            name,
+            installed: v["installed"].as_bool().unwrap_or(false),
+            logged_in: v["loggedIn"].as_bool().unwrap_or(false),
+        })
+        .collect();
     // 디스크는 턴이 쓰는 자리(뿌리) → 홈 순으로 잰다 — `turn_slots` 와 같은 차례.
     let root_path = root
         .as_ref()
@@ -448,12 +478,21 @@ fn gather(args: &DoctorArgs, env: &dyn Fn(&str) -> Option<String>, home: &str) -
         capacity: crate::device_capacity::describe(&decision, &cap, 0),
         memory_readable: cap.mem_total.is_some(),
         root,
-        user_journal: cfg!(target_os = "linux").then(|| {
-            // SAFETY: 인자도 실패도 없는 호출이다.
-            let uid = unsafe { libc::getuid() };
-            user_journal_present(&JOURNAL_DIRS.map(Path::new), uid)
-        }),
+        user_journal: user_journal_here(),
     }
+}
+
+/// 리눅스에서만 사용자 저널을 본다(다른 OS 는 `None`).
+#[cfg(target_os = "linux")]
+fn user_journal_here() -> Option<bool> {
+    // SAFETY: 인자도 실패도 없는 호출이다.
+    let uid = unsafe { libc::getuid() };
+    Some(user_journal_present(&JOURNAL_DIRS.map(Path::new), uid))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn user_journal_here() -> Option<bool> {
+    None
 }
 
 /// `doctor` 진입점. (stdout 글, stderr 글, 종료 코드).
@@ -515,7 +554,7 @@ mod tests {
                     logged_in: true,
                 },
             ],
-            runner: Some(("/opt/harkroom/harkroom-runner-rs".into(), true)),
+            runner: Some(("/opt/harkroom/harkroom-runner".into(), true)),
             capacity: "동시 턴 상한: 8".into(),
             memory_readable: true,
             root: None,
@@ -570,6 +609,8 @@ mod tests {
             .level
     }
 
+    // 로그인 셸(/bin/bash)·실행 비트를 가정한 기기 그림 — 유닉스 시험.
+    #[cfg(unix)]
     #[test]
     fn healthy_device_is_all_ok_in_fixed_order() {
         let c = judge(&healthy());
@@ -639,7 +680,7 @@ mod tests {
             }),
             ("하네스", |f| f.harnesses.clear()),
             ("러너", |f| {
-                f.runner = Some(("/x/harkroom-runner-rs".into(), false))
+                f.runner = Some(("/x/harkroom-runner".into(), false))
             }),
             ("러너", |f| f.runner = None),
         ];
@@ -740,6 +781,8 @@ mod tests {
         assert_eq!(code, 2);
     }
 
+    // Windows 는 `resolve_launch_win`(harkroom-os 시험)이 실제 파일로 찾는다 — 이 가짜 is_exec 갈래는 유닉스만.
+    #[cfg(unix)]
     #[test]
     fn find_on_path_takes_first_executable_and_skips_empty_dirs() {
         let exec = |p: &Path| p == Path::new("/b/git") || p == Path::new("/c/git");

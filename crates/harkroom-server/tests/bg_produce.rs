@@ -123,7 +123,7 @@ async fn bg_produce_like_ts() {
     let a = agent(&admin, "bgp_a", true).await;
     let root = done_thread_with_note(&admin, &a).await;
     let tick = tick_in_window(&w).await;
-    let first = produce_distill(&w, &tick, true, 50).await.unwrap();
+    let first = produce_distill(&w, &tick, true, None).await.unwrap();
     assert_eq!(first.queued, 1, "{first:?}");
     let rows = jobs(&admin, &a).await;
     assert_eq!(
@@ -138,7 +138,7 @@ async fn bg_produce_like_ts() {
     // 재기동·주인 교체 — 새 프로세스의 생산자는 첫 tick 에 바로 돈다. 같은 날 두 번째 생산은 `exists` 로 돌아가고 줄 수는 같다.
     let mut fresh = Producer::default();
     assert!(fresh.due(&tick));
-    let second = produce_distill(&w, &tick, true, 50).await.unwrap();
+    let second = produce_distill(&w, &tick, true, None).await.unwrap();
     assert_eq!(second.queued, 0, "{second:?}");
     assert_eq!(second.refused.get("exists"), Some(&1), "{second:?}");
     assert_eq!(jobs(&admin, &a).await, rows);
@@ -149,12 +149,15 @@ async fn bg_produce_like_ts() {
     let mut late = tick.clone();
     late.kst_hour = 7;
     assert_eq!(
-        produce_distill(&w, &late, true, 50).await.unwrap().queued,
+        produce_distill(&w, &late, true, None).await.unwrap().queued,
         0
     );
     // 스위치 꺼짐도 넣지 않는다.
     assert_eq!(
-        produce_distill(&w, &tick, false, 50).await.unwrap().queued,
+        produce_distill(&w, &tick, false, None)
+            .await
+            .unwrap()
+            .queued,
         0
     );
     assert!(jobs(&admin, &b).await.is_empty());
@@ -166,13 +169,13 @@ async fn bg_produce_like_ts() {
         .await
         .unwrap();
     assert_eq!(
-        enqueue(&w, &b, "cleanup", &json!({}), &tick.day, used)
+        enqueue(&w, &b, "cleanup", &json!({}), &tick.day, Some(used))
             .await
             .unwrap(),
         Enqueue::Refused("daily_cap")
     );
     assert!(matches!(
-        enqueue(&w, &b, "cleanup", &json!({}), &tick.day, used + 1)
+        enqueue(&w, &b, "cleanup", &json!({}), &tick.day, Some(used + 1))
             .await
             .unwrap(),
         Enqueue::Queued(_)
@@ -189,7 +192,7 @@ async fn bg_produce_like_ts() {
     .await
     .unwrap();
     assert_eq!(
-        enqueue(&w, &c, "organize", &json!({}), &tick.day, 1000)
+        enqueue(&w, &c, "organize", &json!({}), &tick.day, None)
             .await
             .unwrap(),
         Enqueue::Refused("paused")
@@ -203,7 +206,7 @@ async fn bg_produce_like_ts() {
     .await
     .unwrap();
     assert!(matches!(
-        enqueue(&w, &c, "organize", &json!({}), &tick.day, 1000)
+        enqueue(&w, &c, "organize", &json!({}), &tick.day, None)
             .await
             .unwrap(),
         Enqueue::Queued(_)
@@ -212,7 +215,7 @@ async fn bg_produce_like_ts() {
     // 토글 — agent_config 줄이 없거나 bg_enabled 가 꺼져 있으면 agent_off.
     let d = agent(&admin, "bgp_d", false).await;
     assert_eq!(
-        enqueue(&w, &d, "cleanup", &json!({}), &tick.day, 1000)
+        enqueue(&w, &d, "cleanup", &json!({}), &tick.day, None)
             .await
             .unwrap(),
         Enqueue::Refused("agent_off")
@@ -223,7 +226,7 @@ async fn bg_produce_like_ts() {
         .await
         .unwrap();
     assert_eq!(
-        enqueue(&w, &d, "cleanup", &json!({}), &tick.day, 1000)
+        enqueue(&w, &d, "cleanup", &json!({}), &tick.day, None)
             .await
             .unwrap(),
         Enqueue::Refused("agent_off")
@@ -240,11 +243,11 @@ async fn bg_produce_like_ts() {
     .await
     .unwrap();
     assert_eq!(
-        produce_cleanup(&w, &tick, true, 1000).await.unwrap().queued,
+        produce_cleanup(&w, &tick, true, None).await.unwrap().queued,
         1
     );
     assert_eq!(
-        produce_organize(&w, &tick, true, 1000)
+        produce_organize(&w, &tick, true, None)
             .await
             .unwrap()
             .queued,
@@ -269,11 +272,11 @@ async fn bg_produce_like_ts() {
     );
     // 창 밖·스위치 꺼짐이면 질의도 넣기도 없다.
     assert_eq!(
-        produce_cleanup(&w, &late, true, 1000).await.unwrap().queued,
+        produce_cleanup(&w, &late, true, None).await.unwrap().queued,
         0
     );
     assert_eq!(
-        produce_organize(&w, &tick, false, 1000)
+        produce_organize(&w, &tick, false, None)
             .await
             .unwrap()
             .queued,

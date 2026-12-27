@@ -54,9 +54,6 @@ class FakeWebglAddon {
 }
 
 vi.mock('@xterm/addon-webgl', () => ({ WebglAddon: FakeWebglAddon }));
-vi.mock('@xterm/xterm/css/xterm.css', () => ({ default: '' }));
-vi.mock('@fontsource/nanum-gothic-coding/korean-400.css', () => ({ default: '' }));
-vi.mock('@fontsource/nanum-gothic-coding/korean-700.css', () => ({ default: '' }));
 vi.mock('@xterm/xterm', () => ({
   Terminal: class {
     // #369: `options` 를 진짜 xterm 처럼 **생성자 인자에서 그대로 들고 있는다.** 이것이
@@ -173,6 +170,7 @@ afterEach(() => {
 
 describe('#335 sink 는 컨테이너를 실제로 재서 그 크기를 알린다', () => {
   it('붙자마자 한 번 잰다 — 이것이 러너의 spawn 기본값(120x40)을 소유자의 실제 폭으로 덮어쓰는 자리다', async () => {
+    webglUnavailable = true; // 첫 맞춤만 본다 — 렌더러를 얹은 뒤의 다시 맞춤은 아래 webgl 시험이 본다.
     const el = host(640, 480);
     const reported: [number, number][] = [];
     const sink = getTerminalSinkFactory()(el, { onResize: (c, r) => reported.push([c, r]) });
@@ -220,6 +218,53 @@ describe('#335 sink 는 컨테이너를 실제로 재서 그 크기를 알린다
     expect(reported).toEqual([[80, 30]]);
   });
 
+  it('새 창 안의 칸은 그 창의 관찰자로 잰다 — 메인 창의 관찰자는 새 창의 칸이 바뀌어도 울리지 않는다', async () => {
+    // jsdom 의 iframe 이 자기 `Window` 를 가진 다른 문서다(뗀 창의 흉내).
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const view = frame.contentWindow as Window & { ResizeObserver?: unknown };
+    let fireInHost: (() => void) | null = null;
+    view.ResizeObserver = class {
+      constructor(private readonly cb: () => void) {}
+      observe(): void { fireInHost = () => this.cb(); }
+      disconnect(): void { fireInHost = null; }
+      unobserve(): void { /* 쓰지 않는다 */ }
+    };
+    const el = host(640, 480);
+    view.document.body.appendChild(el);
+    const reported: [number, number][] = [];
+    const sink = getTerminalSinkFactory()(el, { onResize: (c, r) => reported.push([c, r]) });
+    await settle();
+
+    expect(observing).toBe(false);
+    expect(fireInHost).not.toBeNull();
+    setHostSize(el, 640, 800);
+    fireInHost!();
+    expect(reported).toEqual([[80, 30], [80, 50]]);
+    sink.dispose();
+    expect(fireInHost).toBeNull();
+  });
+
+  it('새 창 안의 칸은 그 창의 글꼴이 올라온 뒤에 잰다 — 메인 문서의 글꼴만 기다리면 대신 쓴 글꼴 폭으로 잰다', async () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const doc = frame.contentDocument!;
+    let loaded: () => void = () => {};
+    const ready = new Promise<void>((r) => { loaded = r; });
+    Object.defineProperty(doc, 'fonts', { value: { load: () => ready }, configurable: true });
+    const el = host(640, 480);
+    doc.body.appendChild(el);
+    const reported: [number, number][] = [];
+    const sink = getTerminalSinkFactory()(el, { onResize: (c, r) => reported.push([c, r]) });
+    await settle();
+    expect(reported).toEqual([]);
+
+    loaded();
+    await settle();
+    expect(reported).toEqual([[80, 30]]);
+    sink.dispose();
+  });
+
   it('아직 잴 수 없으면 아무것도 안 알린다 — 0 으로 계산한 1x1 을 PTY 에 보내지 않는다', async () => {
     // 레이아웃 전(또는 패널이 접힌 상태)이다. 여기서 크기를 보내면 러너의 PTY 가 1칸이
     // 되고, 하네스는 그 폭으로 화면을 다시 그린다.
@@ -239,6 +284,7 @@ describe('#335 sink 는 컨테이너를 실제로 재서 그 크기를 알린다
   });
 
   it('admin 처럼 onResize 를 안 넘기면 크기를 아무 데도 안 보낸다 — xterm 만 맞춘다', async () => {
+    webglUnavailable = true; // 첫 맞춤만 본다 — 렌더러를 얹은 뒤의 다시 맞춤은 아래 webgl 시험이 본다.
     const el = host(640, 480);
     // 읽기 전용 패널이 넘기는 것과 같은 모양이다(TerminalPanel.tsx: writable 이 아니면
     // 옵션 자체를 안 넘긴다). 자기 화면은 맞되, 남의 PTY 는 안 건드린다.
@@ -437,6 +483,7 @@ describe('칸 높이는 xterm 과 같은 식으로 잰다(배율 ≠ 100%)', () 
 
 describe('그려진 화면이 호스트를 넘으면 줄여서 알린다(안전망)', () => {
   it('넘친 만큼 줄·열을 줄여 다시 resize 하고, 줄인 크기를 PTY 로 보낸다', async () => {
+    webglUnavailable = true; // 첫 맞춤만 본다 — 렌더러를 얹은 뒤의 다시 맞춤은 아래 webgl 시험이 본다.
     // 렌더러가 잰 것보다 큰 칸으로 그린다(17×9 — 높이 1, 폭 1 씩 크다).
     drawCell = { w: 9, h: 17 };
     const el = host(640, 480);
@@ -454,6 +501,7 @@ describe('그려진 화면이 호스트를 넘으면 줄여서 알린다(안전�
   });
 
   it('넘치지 않으면 손대지 않는다', async () => {
+    webglUnavailable = true; // 첫 맞춤만 본다 — 렌더러를 얹은 뒤의 다시 맞춤은 아래 webgl 시험이 본다.
     drawCell = { w: CELL_W, h: CELL_H };
     const el = host(640, 480);
     const reported: [number, number][] = [];

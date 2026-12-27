@@ -1,6 +1,6 @@
 // daemon 사이드카 빌드 경로의 회귀선(#431 2단계-a).
 //
-// 여기서 재는 것은 **배포 형태**뿐이다. P2 이후 앱과 함께 나가는 오퍼레이터는 Rust(`harkroom-operator-rs`)
+// 여기서 재는 것은 **배포 형태**뿐이다. P2 이후 앱과 함께 나가는 오퍼레이터는 Rust(`harkroom-operator`)
 // 하나이고, 옛 Node 오퍼레이터(P3 에서 지움)는 번들에 없다.
 //
 // 2단계-b 에서 **daemon 이 상주 프로세스가 됐다.** 그래서 실행 회귀선이 종료를 기다리던
@@ -39,14 +39,10 @@ describe('tauri.conf.json — daemon 이 externalBin 에 있다 (#431 2단계-a)
    * `tauri build` 가 daemon 을 번들에 넣지 않고, 그 사실은 배포된 앱이 daemon 을
    * 못 찾을 때 처음 드러난다.
    */
-  it('externalBin 이 Rust 오퍼레이터·Rust 러너만 싣는다 — Node 오퍼레이터·Node 러너는 싣지 않는다', () => {
-    const externalBin = readTauriConf().bundle?.externalBin;
-    expect(externalBin).not.toContain('binaries/harkroom-runner');
-    // P2: 오퍼레이터는 Rust 하나다. 옛 Node 오퍼레이터(`binaries/harkroom-operator`)는 싣지 않는다 — 되돌리는 스위치도 없다.
-    expect(externalBin).toContain('binaries/harkroom-operator-rs');
-    expect(externalBin).not.toContain('binaries/harkroom-operator');
-    // Rust 러너가 실린다 — 띄우는 것은 앱이 아니라 오퍼레이터다(자기 옆에서 찾는다).
-    expect(externalBin).toContain('binaries/harkroom-runner-rs');
+  it('externalBin 이 오퍼레이터·러너 둘만 싣는다 — Node 오퍼레이터·Node 러너는 싣지 않는다', () => {
+    // 옛 Node 오퍼레이터·러너는 지금 Rust 것과 이름이 같았다(`binaries/harkroom-operator`·`binaries/harkroom-runner`) —
+    // 이름이 아니라 「정확히 이 둘」로 잰다. 옛 `-rs` 이름이 되살아나도 여기서 걸린다.
+    expect(readTauriConf().bundle?.externalBin).toEqual(['binaries/harkroom-operator', 'binaries/harkroom-runner']);
   });
 
   /**
@@ -63,14 +59,15 @@ describe('오퍼레이터 사이드카 산출물', () => {
    * P2 — `build:sidecar` 는 옛 Node 오퍼레이터를 더 내지 않는다. 산출물 디렉터리는 빌드마다 통째로 비워지므로
    * (`build-sidecars.mjs`) 여기 `harkroom-operator-<triple>` 이 있으면 누군가 그 빌드를 되살린 것이다.
    */
-  it('Node 오퍼레이터·Node 러너 산출물이 없다', () => {
-    const operator = findSidecar('harkroom-operator-rs');
+  it('Node 오퍼레이터·Node 러너·옛 이름 산출물이 없다', () => {
+    const operator = findSidecar('harkroom-operator');
     if (!operator) {
       console.warn(`건너뜀: 사이드카가 ${BINARIES_DIR} 에 없다 — ${SKIP_HINT}`);
       return;
     }
+    // 남는 것은 `harkroom-{operator,runner}-<triple>` 둘뿐이다 — node 러너가 싣던 `node_modules` 나 옛 `-rs` 이름이 있으면 되살린 것이다.
     const node = readdirSync(BINARIES_DIR).filter(
-      (f) => /^harkroom-operator-(?!rs-)/.test(f) || /^harkroom-runner-(?!rs-)/.test(f) || f === 'node_modules',
+      (f) => f === 'node_modules' || /^harkroom-(operator|runner)-rs-/.test(f) || /\.(c?js|mjs)$/.test(f),
     );
     expect(node).toEqual([]);
   });
@@ -79,13 +76,13 @@ describe('오퍼레이터 사이드카 산출물', () => {
    * Rust 러너와 Rust 오퍼레이터가 **함께** 같은 triple 로 나온다. 갈리면 `tauri build --target` 이 다른 아키텍처를 싣는다.
    */
   it('Rust 러너와 Rust 오퍼레이터가 같은 triple 로 함께 나온다', () => {
-    const runner = findSidecar('harkroom-runner-rs');
-    const operator = findSidecar('harkroom-operator-rs');
+    const runner = findSidecar('harkroom-runner');
+    const operator = findSidecar('harkroom-operator');
     if (!runner || !operator) {
       console.warn(`건너뜀: 사이드카가 ${BINARIES_DIR} 에 없다 — ${SKIP_HINT}`);
       return;
     }
-    const triple = (p: string) => path.basename(p).replace(/^harkroom-(runner-rs|operator-rs)-/, '');
+    const triple = (p: string) => path.basename(p).replace(/^harkroom-(runner|operator)-/, '');
     expect(triple(operator)).toBe(triple(runner));
   });
 });

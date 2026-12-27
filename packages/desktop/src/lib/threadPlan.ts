@@ -2,8 +2,8 @@
  * 스레드 계획판(P4·P5) 화면 판정 — 순수 함수만. 파생 상태는 서버가 준 `derived` 를 그대로 쓴다
  * (architect D-c: 앱에서 `derivePlan` 을 다시 돌리지 않는다 — 권한으로 거른 연결 맵은 서버만 안다).
  */
-import { PLAN_UNDISPOSED_SHAPES } from '@harkroom/shared';
-import type { PlanDerivedState, PlanDoc, PlanGroup, PlanProgress, PlanStep, ThreadPlanView } from '@harkroom/shared';
+import { PLAN_UNDISPOSED_SHAPES, readPlanHold } from '@harkroom/shared';
+import type { PlanDerivedState, PlanDoc, PlanGroup, PlanProgress, PlanStep, ThreadPlanHold, ThreadPlanView } from '@harkroom/shared';
 
 /** 칩·띠의 색. 막힘만 빨강(D2) — 나머지는 진행 중/끝남 무채색 결이다. */
 export type PlanTone = 'blocked' | 'done' | 'active' | 'empty';
@@ -111,6 +111,22 @@ export function planUndisposedIds(plan: ThreadPlanView, me: string | null): stri
     .map((s) => s.id);
 }
 
+/**
+ * 단계의 「멈춤?」·「한도 대기」 표시(V7) — 서버가 준 `holds` 가운데 모양이 맞고 아직 끝나지 않은 단계의 것만.
+ * 서버도 끝난 단계를 빼지만, 화면이 든 판이 더 새로울 수 있어 여기서도 한 번 더 뺀다. 표시가 없으면 빈 맵.
+ */
+export function planHolds(plan: ThreadPlanView, me: string | null): Map<string, ThreadPlanHold> {
+  const out = new Map<string, ThreadPlanHold>();
+  const marks = plan.holds;
+  if (!marks) return out;
+  for (const s of planStepOrder(plan.doc)) {
+    if (!Object.hasOwn(marks, s.id) || stepKind(plan, s, me) === 'done') continue;
+    const hold = readPlanHold(marks[s.id]);
+    if (hold) out.set(s.id, hold);
+  }
+  return out;
+}
+
 /** 「7시간」·「1일」 — 조용한 길이를 가장 큰 단위 하나로. 1시간이 안 되면 분. */
 export function quietSpanLabel(sinceMs: number, now: number, locale: string): string {
   const mins = Math.max(0, Math.floor((now - sinceMs) / 60_000));
@@ -189,47 +205,6 @@ export function planReadyStepIds(plan: ThreadPlanView, me: string | null): strin
 /** 시작 응답에 알릴 것이 없는가 — 있으면 확인 상자를 닫지 않고 보인다(글 실패·그 사이 남이 시작·못 알림). */
 export function planStartClean(res: { skipped: unknown[]; failed: unknown[]; notNotified: unknown[] }): boolean {
   return res.skipped.length === 0 && res.failed.length === 0 && res.notNotified.length === 0;
-}
-
-/** 패널 크기(R15). 전역 하나만 기억한다 — 크기는 창에 대한 취향이지 스레드의 성질이 아니다. */
-export const PLAN_PANEL_DEFAULT = { w: 440, h: 600 };
-export const PLAN_PANEL_MIN = { w: 360, h: 320 };
-const SIZE_KEY = 'harkroom.threadPlan.size';
-export function clampPlanSize(size: { w: number; h: number }, box: { w: number; h: number }): { w: number; h: number } {
-  const maxW = Math.max(PLAN_PANEL_MIN.w, box.w - 32);
-  const maxH = Math.max(PLAN_PANEL_MIN.h, box.h - 72);
-  return {
-    w: Math.min(maxW, Math.max(PLAN_PANEL_MIN.w, Math.round(size.w))),
-    h: Math.min(maxH, Math.max(PLAN_PANEL_MIN.h, Math.round(size.h))),
-  };
-}
-/** 「⤢ 넓게」 = 칸 폭 60%(기본 폭보다 좁아지지는 않는다) × 최대 높이. */
-export function widePlanSize(box: { w: number; h: number }): { w: number; h: number } {
-  return clampPlanSize({ w: Math.max(box.w * 0.6, PLAN_PANEL_DEFAULT.w), h: box.h }, box);
-}
-/** 이 칸에서 「넓게」가 기본보다 실제로 커지는가 — 작은 새 창에서는 기본이 이미 칸을 다 채운다. */
-export function planCanWiden(box: { w: number; h: number }): boolean {
-  const wide = widePlanSize(box);
-  const base = clampPlanSize(PLAN_PANEL_DEFAULT, box);
-  return wide.w > base.w || wide.h > base.h;
-}
-/**
- * 크기는 메인 창과 새 창을 따로 기억한다 — 작은 새 창에서 맞춘 크기가 메인 창의 패널을 줄이지 않게.
- * 새 창끼리는 하나를 같이 쓴다(스레드 창은 크기가 비슷하다).
- */
-export type PlanSizeScope = 'main' | 'window';
-const sizeKey = (scope: PlanSizeScope) => (scope === 'main' ? SIZE_KEY : `${SIZE_KEY}.window`);
-export function loadPlanSize(scope: PlanSizeScope = 'main'): { w: number; h: number } | null {
-  try {
-    const v = JSON.parse(localStorage.getItem(sizeKey(scope)) ?? 'null') as { w?: unknown; h?: unknown } | null;
-    return v && typeof v.w === 'number' && typeof v.h === 'number' ? { w: v.w, h: v.h } : null;
-  } catch { return null; }
-}
-export function savePlanSize(size: { w: number; h: number } | null, scope: PlanSizeScope = 'main'): void {
-  try {
-    if (size) localStorage.setItem(sizeKey(scope), JSON.stringify(size));
-    else localStorage.removeItem(sizeKey(scope));
-  } catch { /* 저장 못 해도 이번 화면은 그 크기로 돈다 */ }
 }
 
 /** 그룹 머리의 표지·수. 막힘이 먼저고, 내 단계가 있으면 내 차례, 그 밖은 서버 파생 상태다. */

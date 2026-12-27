@@ -61,12 +61,27 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(unix)]
     fn storage_full_kinds() {
         assert!(is_storage_full(&io::Error::from_raw_os_error(libc::ENOSPC)));
         assert!(is_storage_full(&io::Error::from_raw_os_error(libc::EDQUOT)));
         assert!(!is_storage_full(&io::Error::from_raw_os_error(
             libc::EACCES
         )));
+    }
+
+    /// Windows 는 raw 오류가 Win32 코드다 — ERROR_HANDLE_DISK_FULL(39)·ERROR_DISK_FULL(112)·
+    /// ERROR_DISK_QUOTA_EXCEEDED(1295) 가 자리 없음, ERROR_ACCESS_DENIED(5) 는 아니다.
+    #[test]
+    #[cfg(windows)]
+    fn storage_full_kinds() {
+        for code in [39, 112, 1295] {
+            assert!(
+                is_storage_full(&io::Error::from_raw_os_error(code)),
+                "{code}"
+            );
+        }
+        assert!(!is_storage_full(&io::Error::from_raw_os_error(5)));
     }
 
     #[test]

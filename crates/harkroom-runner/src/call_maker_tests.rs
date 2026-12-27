@@ -20,11 +20,14 @@ use crate::turn_attempt_account::LiveSlot;
 /// 에이전트 링크 — 받은 요청을 적는다(HTTP 경로·MCP 도구 이름).
 struct Link {
     seen: Mutex<Vec<String>>,
+    /// 정의의 `workingDir`(없으면 칸이 `null`).
+    working_dir: Mutex<Option<String>>,
 }
 
 fn link() -> &'static Link {
     Box::leak(Box::new(Link {
         seen: Mutex::default(),
+        working_dir: Mutex::default(),
     }))
 }
 
@@ -51,7 +54,8 @@ impl RunnerLink for &'static Link {
                 self.seen.lock().unwrap().push(path.clone());
                 let body = match path.as_str() {
                     "/agent/config" => {
-                        json!({"instructions": "지시", "stopRequestedAt": null, "harness": "claude-code"})
+                        json!({"instructions": "지시", "stopRequestedAt": null, "harness": "claude-code",
+                            "workingDir": *self.working_dir.lock().unwrap()})
                     }
                     // 두 스레드의 머지 승인 — 지시문에는 그 멘션 스레드 것만.
                     "/agent/merge-grants" => json!({"repos": [], "approvals": [
@@ -66,7 +70,7 @@ impl RunnerLink for &'static Link {
                     body: body.to_string(),
                 }
             }
-            LinkRequest::Mcp { payload } => {
+            LinkRequest::Mcp { payload, .. } => {
                 let id = payload.get("id").cloned();
                 let messages = match (payload["method"].as_str().unwrap(), id) {
                     ("notifications/initialized", None) => vec![],
@@ -99,7 +103,7 @@ impl LeaseNotice for Link {
 }
 impl LeaseHandoff for Link {
     fn heartbeat(&self, _c: &str) {}
-    fn lease(&self, _c: &str, _l: &str, _t: &str, _e: &str) {}
+    fn lease(&self, _c: &str, _l: &str, _t: &str, _e: &str, _bg: bool) {}
     fn lease_ended(&self, _c: &str) {}
 }
 impl AgentLink for &'static Link {
@@ -147,6 +151,7 @@ fn cfg(tag: &str) -> (MakerConfig, Root) {
         opencode: None,
         pi: None,
         omp: None,
+        writable_guard: Default::default(),
     };
     (c, Root(root))
 }
@@ -177,6 +182,12 @@ fn target(n: u8, wake: Option<TargetWake>, author: &str) -> MentionTarget {
         delegations: vec![],
         delegated_by: None,
         edited_mention: None,
+        bg_round: None,
+        work_id: None,
+        principal_account_id: None,
+        thread_called_by_others: None,
+        memory_withheld: false,
+        context_asker: None,
     }
 }
 
@@ -448,6 +459,140 @@ fn each_thread_gets_its_own_workspace_dir() {
     }
 }
 
+fn git_init(dir: &std::path::Path) {
+    let ok = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["init", "-q"])
+        .status()
+        .expect("git")
+        .success();
+    assert!(ok, "git init");
+}
+
+/// avcs 가 PATH 에 없는 기기 — 정의에 `workingDir` 가 있어도 멘션이 지어지고, 두 스레드가 그 저장소의 코드를 따로 받는다.
+/// PATH 를 비운 자식 프로세스에서 돈다(이 프로세스의 env 를 바꾸면 나란히 도는 시험이 흔들린다).
+#[cfg(unix)]
+#[test]
+fn working_dir_without_avcs_still_builds_the_turn() {
+    const CHILD: &str = "HK_TEST_NO_AVCS_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let bin = std::env::temp_dir().join(format!("hk-noavcs-bin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&bin);
+        std::fs::create_dir_all(&bin).unwrap();
+        // git 만 있는 PATH.
+        let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|d| d.join("git"))
+            .find(|p| p.is_file())
+            .expect("git");
+        std::os::unix::fs::symlink(git, bin.join("git")).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "working_dir_without_avcs_still_builds_the_turn",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("PATH", &bin)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&bin);
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{text}");
+        assert!(text.contains("1 passed"), "자식이 이 시험을 돌았다: {text}");
+        return;
+    }
+    let (m, l, root) = maker("noavcs");
+    let repo = root.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_init(&repo);
+    std::fs::write(repo.join("a.txt"), "code").unwrap();
+    for args in [
+        &["add", "."][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-qm",
+            "c",
+        ],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    *l.working_dir.lock().unwrap() = Some(repo.to_string_lossy().into_owned());
+    let w1 = PathBuf::from(workspace_of(&m, &target(1, None, "h")));
+    let w2 = PathBuf::from(workspace_of(&m, &target(2, None, "h")));
+    for w in [&w1, &w2] {
+        assert_eq!(std::fs::read_to_string(w.join("a.txt")).unwrap(), "code");
+    }
+    assert!(w1 != w2 && w1 != repo && w2 != repo, "스레드마다 따로");
+}
+
+/// N2 — 보통 멘션 턴은 세션 기록을 쓰지 않는다. 그래도 지문은 그 턴의 작업 폴더에서 떠져 칸(`Some`)이 실린다.
+#[test]
+fn the_work_folder_mark_needs_no_session_record() {
+    let (m, _l, _root) = maker("mark");
+    let resolve = m.mark_resolver();
+    let mut with_work = target(1, None, "h");
+    with_work.work_id = Some("w1".into());
+    for (t, key) in [(target(1, None, "h"), "c1/t1"), (with_work, "c1/t1#w1")] {
+        assert!(resolve(key).base.is_empty(), "부품을 짓기 전 — 모름");
+        let ws = PathBuf::from(workspace_of(&m, &t));
+        assert!(m.store.get(key).is_none(), "세션 기록이 없다");
+        assert_eq!(resolve(key).base, vec![ws.clone()]);
+        let quiet = resolve(key).start();
+        assert_eq!(quiet.finish(&[]), Some(false), "그대로면 false 가 실린다");
+        let busy = resolve(key).start();
+        git_init(&ws);
+        assert_eq!(busy.finish(&[]), Some(true), "달라지면 true 가 실린다");
+    }
+    assert!(
+        resolve("c2/t2").base.is_empty(),
+        "다른 스레드는 그대로 모름"
+    );
+}
+
+/// N2 — 세션 기록이 있으면 턴은 그 기록의 폴더에서 돈다(`prepare_turn`). 지문도 같은 폴더를 본다.
+#[test]
+fn the_work_folder_mark_follows_the_session_record_when_there_is_one() {
+    let (m, _l, root) = maker("markrec");
+    let old = root.0.join("ws/old-folder");
+    std::fs::create_dir_all(&old).unwrap();
+    m.store
+        .put(
+            "c1/t1",
+            crate::session_store::SessionRecord {
+                workspace_dir: old.to_string_lossy().into_owned(),
+                session_id: None,
+                harness: AgentHarness::ClaudeCode,
+                last_fed_seq: 0,
+                turns_run: 0,
+                claude_account: None,
+                claude_pool: None,
+                unseen_own_after_seq: None,
+                canceled_by: None,
+                parked: Default::default(),
+                asker: None,
+            },
+        )
+        .unwrap();
+    workspace_of(&m, &target(1, None, "h"));
+    assert_eq!(m.mark_resolver()("c1/t1").base, vec![old]);
+}
+
 fn argv_system() -> SystemInputs {
     SystemInputs {
         handle: "agent".into(),
@@ -650,6 +795,7 @@ fn opencode_home_reaches_turn_parts() {
         user_xdg_data: None,
         user_home: root.0.join("home"),
         skills_dir: None,
+        pool_account: false,
     });
     assert_eq!(parts_home(&m), (Some(home), true));
 }
@@ -703,4 +849,125 @@ fn chrome_opens_only_when_definition_and_host_both_allow() {
             plan.args
         );
     }
+}
+
+/// P2a C 꺼짐 골든 — 작업 id 가 없으면(스위치 꺼짐: admit 이 `work_id` 를 채우지 않는다) 턴 키·감시 키·작업 폴더가
+/// 옛 `채널/뿌리` 그대로다. 작업 id 가 있을 때만 `#작업` 이 붙고 폴더가 따로 난다.
+#[test]
+fn work_key_off_keeps_old_turn_key_and_workspace() {
+    let (m, _l, _root) = maker("wkoff");
+    let off = target(1, None, "h");
+    let b = build(&m, &off, "turn-1");
+    assert_eq!(b.key, "c1/t1", "꺼짐: 턴 키는 옛 키");
+    assert_eq!(b.watch.0, "c1/t1", "꺼짐: 감시 키도 옛 키");
+    assert_eq!(b.after.0, "c1/t1", "꺼짐: 뒷정리 키도 옛 키");
+    assert_eq!(b.parts.0, "c1/t1", "꺼짐: 세션 키도 옛 키");
+    let w_off = workspace_of(&m, &off);
+    let w_empty = workspace_of(
+        &m,
+        &MentionTarget {
+            work_id: Some(String::new()),
+            ..target(1, None, "h")
+        },
+    );
+    assert_eq!(w_off, w_empty, "빈 작업 id 는 없는 것과 같다");
+
+    let on = MentionTarget {
+        work_id: Some("w1".into()),
+        ..target(1, None, "h")
+    };
+    let b_on = build(&m, &on, "turn-2");
+    assert_eq!(b_on.key, "c1/t1#w1");
+    assert_eq!(b_on.parts.0, "c1/t1#w1");
+    assert_ne!(workspace_of(&m, &on), w_off, "작업 턴은 폴더가 따로");
+}
+
+/// 빈 계정 뿌리로 그 하네스의 계정 축을 하나 세운다(계정 없음 — 축만 본다).
+fn empty_hub(
+    root: &std::path::Path,
+    h: harkroom_accounts::AccountHarness,
+) -> crate::account_lane::AccountLaneHub {
+    let env = std::collections::BTreeMap::from([(
+        h.accounts_dir_env().to_string(),
+        root.join(h.as_str()).to_string_lossy().into_owned(),
+    )]);
+    let source = crate::account_lane::LaneSource::harness_from_env(
+        h,
+        &env,
+        std::path::Path::new("/nonexistent-home"),
+        "00000000-0000-4000-8000-000000000001",
+    );
+    let store = Arc::new(crate::session_store::SessionStore::new(
+        root.join(format!("{}-sessions.json", h.as_str())),
+    ));
+    crate::account_lane::AccountLaneHub::start(source, store, Arc::new(|_l: &str| {})).unwrap()
+}
+
+/// H11c-2 C nit (security s146 「끝까지」) — claude 축이 붙은 러너에서도 opencode·kilo·pi 는 **자기 축이 붙지 않았으면 `None`**
+/// 이다(claude 축으로 떨어지지 않는다 — 인증 실패 표식이 claude 계정 폴더에 서지 않고, claude 계정 회전이 그 세션을 끊지 않는다).
+/// 자기 축을 붙이면 그 축이고, omp(꺼짐)는 붙여도 `None` 이다.
+#[test]
+fn hub_for_never_falls_back_to_claude_hub() {
+    use crate::adapter::AgentHarness as H;
+    use harkroom_accounts::AccountHarness as A;
+    let (mut m, _l, root) = maker("hubfor");
+    m.set_accounts(empty_hub(&root.0, A::Claude));
+    let claude = Arc::clone(m.hub_for(H::ClaudeCode).expect("claude 축"));
+    for h in [H::Opencode, H::Kilo, H::Pi, H::Omp] {
+        assert!(m.hub_for(h).is_none(), "{h:?}: 자기 축 없음 → None");
+    }
+    for (h, ah) in [
+        (H::Opencode, A::Opencode),
+        (H::Kilo, A::Kilo),
+        (H::Pi, A::Pi),
+        (H::Omp, A::Omp),
+    ] {
+        m.set_pool_accounts(ah, empty_hub(&root.0, ah));
+        match h {
+            H::Omp => assert!(m.hub_for(h).is_none(), "omp 는 꺼져 있다(D s148)"),
+            _ => {
+                let got = m.hub_for(h).expect("자기 축");
+                assert!(!Arc::ptr_eq(got, &claude), "{h:?}: claude 축이 아니다");
+            }
+        }
+    }
+    // 같은 계정 축(opencode·kilo 는 하네스가 달라도 각자 축)이 서로 섞이지 않는다.
+    assert!(!Arc::ptr_eq(
+        m.hub_for(H::Opencode).unwrap(),
+        m.hub_for(H::Kilo).unwrap()
+    ));
+}
+
+/// 부른 스킬 보고가 이 에이전트 묶음의 `/skills/usage` 로 이어져 있다 — 닫개가 비면 사용 기록이 조용히 사라진다.
+#[test]
+fn skill_use_report_is_wired_to_the_makers_bundle() {
+    let (m, l, _root) = maker("skilluse");
+    let t = target(1, None, "h");
+    let clients = m.clients();
+    let book = LeaseBook::default();
+    let reads = read_mention(&clients, &t).unwrap();
+    let ctx = <RunnerMaker<_> as CallMaker<_, Sink>>::system_context(&m, &t, &reads);
+    let system = system_inputs(&reads, &t, ctx);
+    let i: CallInputs<'_, _, Sink> = m.call_inputs(&clients, &book, &t, reads, system);
+    let parts = (i.build_parts)(bundle(&m));
+    let report = parts.record_skill_use.as_ref().expect("보고 닫개");
+    report(&["deploy".to_string()]).unwrap();
+    assert_eq!(l.saw("/skills/usage"), 1);
+}
+
+/// 세션 정보의 `causeMessageId` 는 이 멘션의 글 id 다 — 턴 임대를 청할 때 내는 값(`acquire_lease(target.mention_id)`)과 같아야
+/// 서버가 세션과 임대를 잇는다.
+#[test]
+fn the_session_carries_the_mention_id_the_lease_is_asked_with() {
+    let (mut m, _link, _root) = maker("cause");
+    let relay = crate::relay_session::RelaySessions::new(None, Box::new(|_| {}));
+    m.set_relay(Arc::clone(&relay));
+    let t = target(1, None, "u1");
+    let slot = crate::turn_attempt_account::LiveSlot::default();
+    let _h =
+        <RunnerMaker<_> as CallMaker<_, Sink>>::open_relay(&m, &slot, &t, AgentHarness::ClaudeCode)
+            .unwrap();
+    let info = relay.announce().remove(0);
+    assert_eq!(info["causeMessageId"], t.mention_id.as_str());
+    assert_eq!(info["mode"], "mention");
 }

@@ -1008,14 +1008,14 @@ pub async fn patch(
                     if let Err(e) = emit_event(&mut conn, &ev).await {
                         eprintln!(
                             "front: connector.updated event failed: {}",
-                            e.as_database_error().map_or("io", |_| "db")
+                            crate::db_trace::kind(&e)
                         );
                     }
                 }
             }
             Err(e) => eprintln!(
                 "front: connector.updated event failed: {}",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             ),
         }
     }

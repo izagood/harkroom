@@ -11,7 +11,7 @@ struct Operator {
 }
 impl LeaseHandoff for Operator {
     fn heartbeat(&self, _cause: &str) {}
-    fn lease(&self, cause: &str, lease_id: &str, token: &str, _expires_at: &str) {
+    fn lease(&self, cause: &str, lease_id: &str, token: &str, _expires_at: &str, _bg: bool) {
         self.leased
             .borrow_mut()
             .push((cause.into(), lease_id.into(), token.into()));
@@ -53,6 +53,11 @@ fn lease_goes_to_operator_and_release_ends_that_cause_once() {
             id: "lease-1".into(),
             token: "tok-secret-value".into(),
             expires_at: "x".into(),
+            bg_round: false,
+            workdir_mark: false,
+            harness: None,
+            model: None,
+            effort: None,
         },
     );
     assert_eq!(
@@ -90,6 +95,11 @@ fn lease() -> TurnLease {
         id: "l".into(),
         token: "t".into(),
         expires_at: "x".into(),
+        bg_round: false,
+        workdir_mark: false,
+        harness: None,
+        model: None,
+        effort: None,
     }
 }
 
@@ -116,6 +126,33 @@ fn normal_drop_keeps_lease_in_book_for_next_call() {
     drop(h);
     assert_eq!(*op.ended.borrow(), vec!["men-2".to_string()]);
     assert!(book.is_empty());
+}
+
+/// H6: 받은 임대의 하네스·모델·effort 를 장부가 쥐고, 다음 준비(`pick`)·문지기(`prior_pick`)가 같은 값을 본다. 없는 멘션은 빈 값.
+#[test]
+fn book_keeps_lease_pick_for_next_prepare() {
+    let op = Operator::default();
+    let book = LeaseBook::default();
+    let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1);
+    h.lease_issued(
+        "men-9",
+        TurnLease {
+            harness: Some(crate::adapter::AgentHarness::Codex),
+            model: Some("gpt-5".into()),
+            effort: Some("high".into()),
+            ..lease()
+        },
+    );
+    let want = crate::mention_hooks::LeasePick {
+        harness: Some(crate::adapter::AgentHarness::Codex),
+        model: Some("gpt-5".into()),
+        effort: Some("high".into()),
+    };
+    assert_eq!(book.pick("men-9"), want);
+    assert_eq!(h.prior_pick("men-9"), want);
+    assert_eq!(book.harness("men-9"), want.harness);
+    assert_eq!(book.pick("other"), Default::default());
+    h.release_lease();
 }
 
 /// 패닉 풀림 중 떨어지면 한 번 놓는다(장부에서도 지운다).
@@ -154,6 +191,11 @@ fn lease_of(id: &str) -> TurnLease {
         id: id.into(),
         token: "tok".into(),
         expires_at: "x".into(),
+        bg_round: false,
+        workdir_mark: false,
+        harness: None,
+        model: None,
+        effort: None,
     }
 }
 
@@ -230,7 +272,7 @@ struct CheckingOperator {
 }
 impl LeaseHandoff for CheckingOperator {
     fn heartbeat(&self, _cause: &str) {}
-    fn lease(&self, _c: &str, _l: &str, _t: &str, _e: &str) {}
+    fn lease(&self, _c: &str, _l: &str, _t: &str, _e: &str, _bg: bool) {}
     fn lease_ended(&self, _cause: &str) {
         let body = std::fs::read_to_string(&self.transcript).unwrap();
         *self.masked_at_end.borrow_mut() = Some(!body.contains(&self.secret));
@@ -329,4 +371,122 @@ fn lease_dir_only_for_held_cause_with_safe_id() {
         book.release(c);
     }
     bare.release("m1");
+}
+
+/// N2 — 끝 알림에 작업 폴더 변화를 받는 오퍼레이터.
+#[derive(Default)]
+struct MarkedOperator {
+    ended: RefCell<Vec<(String, Option<bool>)>>,
+}
+impl LeaseHandoff for MarkedOperator {
+    fn heartbeat(&self, _cause: &str) {}
+    fn lease(&self, _c: &str, _l: &str, _t: &str, _e: &str, _bg: bool) {}
+    fn lease_ended(&self, cause: &str) {
+        self.ended.borrow_mut().push((cause.into(), None));
+    }
+    fn lease_ended_marked(&self, cause: &str, workdir_changed: Option<bool>) {
+        self.ended
+            .borrow_mut()
+            .push((cause.into(), workdir_changed));
+    }
+}
+
+fn plain_dir(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!(
+        "hk-hooks-workdir-{name}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(&d).expect("tmp dir");
+    d
+}
+
+#[test]
+fn end_notice_carries_whether_the_work_folder_changed() {
+    let op = MarkedOperator::default();
+    let book = LeaseBook::default();
+    let d = plain_dir("mark");
+    let scope = crate::workdir_mark::Scope {
+        base: vec![d.clone()],
+        store: None,
+        home: "/nonexistent-home".into(),
+    };
+
+    // 달라지지 않은 턴 → false.
+    let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1);
+    h.lease_issued("men-1", lease_of("lease-1"));
+    book.set_workdir("men-1", Some(scope.clone().start()));
+    h.release_lease();
+
+    // 그 턴 동안 폴더가 저장소가 됐다 → true.
+    let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1);
+    h.lease_issued("men-2", lease_of("lease-2"));
+    book.set_workdir("men-2", Some(scope.start()));
+    let ok = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&d)
+        .args(["init", "-q"])
+        .status()
+        .expect("git")
+        .success();
+    assert!(ok);
+    h.release_lease();
+
+    // 지문을 뜨지 않은 턴(범위가 안 걸림) → 칸 없음.
+    let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1);
+    h.lease_issued("men-3", lease_of("lease-3"));
+    h.release_lease();
+
+    assert_eq!(
+        *op.ended.borrow(),
+        vec![
+            ("men-1".to_string(), Some(false)),
+            ("men-2".to_string(), Some(true)),
+            ("men-3".to_string(), None),
+        ]
+    );
+}
+
+#[test]
+fn work_folder_mark_is_kept_only_for_a_held_lease() {
+    let book = LeaseBook::default();
+    let op = MarkedOperator::default();
+    let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1);
+    h.lease_declined("men-1");
+    let scope = crate::workdir_mark::Scope::default();
+    book.set_workdir("men-1", Some(scope.start()));
+    assert_eq!(book.release_marked("men-1"), (false, None));
+    assert_eq!(book.release_marked("nobody"), (false, None));
+}
+
+#[test]
+fn the_work_folder_is_marked_only_when_the_lease_asks_for_it() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    // 이 시험만 범위를 건다 — 다른 시험의 임대는 지문을 바라지 않아 여기 닿지 않는다.
+    crate::workdir_mark::install(Box::new(|_| {
+        ASKED.fetch_add(1, Ordering::SeqCst);
+        crate::workdir_mark::Scope::default()
+    }));
+    let op = MarkedOperator::default();
+    let book = LeaseBook::default();
+
+    // 서버 스위치 꺼짐(임대 답에 칸 없음) — 범위를 묻지도, 지문을 뜨지도 않는다.
+    let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1).with_thread("c/t");
+    h.lease_issued("off-1", lease_of("lease-off"));
+    assert_eq!(ASKED.load(Ordering::SeqCst), 0);
+    h.release_lease();
+
+    let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1).with_thread("c/t");
+    h.lease_issued(
+        "on-1",
+        TurnLease {
+            workdir_mark: true,
+            ..lease_of("lease-on")
+        },
+    );
+    assert_eq!(ASKED.load(Ordering::SeqCst), 1);
+    h.release_lease();
 }

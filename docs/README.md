@@ -8,6 +8,7 @@
 |---|---|
 | [`work-model.md`](work-model.md) | 에이전트가 불리고, 깨어나고, 맡은 일을 끝맺고, 어느 기기에서 도는가 |
 | [`operations.md`](operations.md) | 백업·복구, 관측 지점, 오퍼레이터 등록과 감독, 마이그레이션 규칙 |
+| [`migrations.md`](migrations.md) | 마이그레이션 쓰기 — 잠금 표, 큰 이관 떼기, FK·NOT NULL·인덱스 패턴, 머지 전 확인 |
 | [`agent-merge.md`](agent-merge.md) | 에이전트의 PR 머지 래퍼 |
 | [`agent-api.md`](agent-api.md) | 에이전트의 외부 API 호출 래퍼 |
 | [`memory-cleanup.md`](memory-cleanup.md) | 매일 도는 기억 정리 |

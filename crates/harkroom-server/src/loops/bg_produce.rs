@@ -21,7 +21,6 @@ pub const DISTILL_MAX_THREADS: i64 = 10;
 pub const BG_HARNESS: &str = "claude-code";
 /// TS `DISTILL_PRODUCE_INTERVAL_MS`(초).
 pub const PRODUCE_INTERVAL_SECS: f64 = 60.0 * 60.0;
-const DEFAULT_DAILY_MAX: i64 = 50;
 /// TS `MEMORY_CORE_WARN_CHARS`(shared) — core 가 이 글자 수 이상이면 정리 신호.
 pub const MEMORY_CORE_WARN_CHARS: i32 = 2600;
 /// TS `MEMORY_ITEMS_WARN_COUNT`(shared) — 살아 있는 항목이 이 수 이상이면 정리 신호.
@@ -47,14 +46,13 @@ pub const BG_PRODUCE_PRIVILEGES: &[(&str, &str)] = &[
     ("bg_job.input", "INSERT"),
 ];
 
-/// TS `backgroundDailyMax` — JS `Number(v)` 가 0 이상 정수일 때 그 값, 아니면 50. 비어 있으면(빈 글자·공백) JS 처럼 0.
-pub fn daily_max(v: Option<&str>) -> i64 {
-    let Some(raw) = v else {
-        return DEFAULT_DAILY_MAX;
-    };
+/// TS `backgroundDailyMax` — JS `Number(v)` 가 0 이상 정수일 때 그 값. 비어 있으면(빈 글자·공백) JS 처럼 0(끔).
+/// 없거나 읽을 수 없으면 `None` — 하루 상한이 없다(기본 상한은 두지 않는다).
+pub fn daily_max(v: Option<&str>) -> Option<i64> {
+    let raw = v?;
     let t = raw.trim();
     if t.is_empty() {
-        return 0;
+        return Some(0);
     }
     let lower = t.to_ascii_lowercase();
     let n: Option<f64> = if let Some(h) = lower.strip_prefix("0x") {
@@ -69,8 +67,10 @@ pub fn daily_max(v: Option<&str>) -> i64 {
         t.parse::<f64>().ok()
     };
     match n {
-        Some(x) if x.is_finite() && x.fract() == 0.0 && x >= 0.0 => x.min(i64::MAX as f64) as i64,
-        _ => DEFAULT_DAILY_MAX,
+        Some(x) if x.is_finite() && x.fract() == 0.0 && x >= 0.0 => {
+            Some(x.min(i64::MAX as f64) as i64)
+        }
+        _ => None,
     }
 }
 
@@ -132,7 +132,7 @@ pub async fn enqueue(
     kind: &str,
     input: &Value,
     day: &str,
-    daily_max: i64,
+    daily_max: Option<i64>,
 ) -> Result<Enqueue, sqlx::Error> {
     let recent: Vec<String> = sqlx::query_scalar(frag("bg_paused"))
         .bind(account_id)
@@ -199,12 +199,44 @@ impl Produced {
     }
 }
 
+/// 증류 후보 문장. `owner_only` 면 소유자 아닌 사람에게 불린 적이 있는 스레드를 후보에서 뺀다 — 묶음 상한 앞에서 거른다.
+fn distill_sql(owner_only: bool) -> String {
+    let base = frag("bg_distill_candidates");
+    if !owner_only {
+        return base.to_owned();
+    }
+    let from = "where s.status = 'done' and";
+    assert_eq!(base.matches(from).count(), 1);
+    let others = crate::core::assign_principal::others_expr(
+        "p.account_id",
+        "p.root_id",
+        "ac.owner_account_id",
+    );
+    base.replacen(
+        from,
+        &format!("where not {others} and s.status = 'done' and"),
+        1,
+    )
+}
+
 /// TS `produceDistillJobs` — done 으로 24시간 넘게 머문 스레드를 에이전트마다 오래된 순 10개 묶어 하루 1회 넣는다. 창이 끝났으면 넣지 않는다.
 pub async fn produce_distill(
     pool: &PgPool,
     tick: &Tick,
     enabled: bool,
-    daily_max: i64,
+    daily_max: Option<i64>,
+) -> Result<Produced, sqlx::Error> {
+    let owner_only = crate::core::switches::read(&crate::core::switches::OWNER_MEMORY) == "on";
+    produce_distill_with(pool, tick, enabled, daily_max, owner_only).await
+}
+
+/// [`produce_distill`] 의 본체 — `owner_only` 는 [`distill_sql`].
+pub async fn produce_distill_with(
+    pool: &PgPool,
+    tick: &Tick,
+    enabled: bool,
+    daily_max: Option<i64>,
+    owner_only: bool,
 ) -> Result<Produced, sqlx::Error> {
     let mut out = Produced::default();
     if !enabled || tick.kst_hour >= BG_WINDOW_END_KST {
@@ -212,7 +244,7 @@ pub async fn produce_distill(
     }
     let rows: Vec<(String, Vec<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select t.account_id::text, t.threads::text[] from ({}) t",
-        frag("bg_distill_candidates")
+        distill_sql(owner_only)
     )))
     .bind(&tick.done_cutoff)
     .bind(DISTILL_MAX_THREADS)
@@ -262,7 +294,7 @@ pub async fn produce_cleanup(
     pool: &PgPool,
     tick: &Tick,
     enabled: bool,
-    daily_max: i64,
+    daily_max: Option<i64>,
 ) -> Result<Produced, sqlx::Error> {
     let mut out = Produced::default();
     if !enabled || tick.kst_hour >= BG_WINDOW_END_KST {
@@ -306,7 +338,7 @@ pub async fn produce_organize(
     pool: &PgPool,
     tick: &Tick,
     enabled: bool,
-    daily_max: i64,
+    daily_max: Option<i64>,
 ) -> Result<Produced, sqlx::Error> {
     let mut out = Produced::default();
     if !enabled || tick.kst_hour >= BG_WINDOW_END_KST {
@@ -343,7 +375,7 @@ pub async fn produce_all(
     pool: &PgPool,
     tick: &Tick,
     enabled: bool,
-    daily_max: i64,
+    daily_max: Option<i64>,
 ) -> Result<(), sqlx::Error> {
     let d = produce_distill(pool, tick, enabled, daily_max).await?;
     log_produced("distill", &d);
@@ -363,12 +395,7 @@ fn log_produced(name: &str, p: &Produced) {
 
 /// 1분마다 문지기(이름 `bg.produce`) 아래서 — DB 시각을 읽고 1시간이 지났으면 생산한다. 스위치가 꺼져 있으면 아무것도 안 한다.
 /// `gate` 는 문지기(잠금) 연결 전용 풀, `pool` 은 생산 풀이다.
-pub fn spawn(
-    gate: PgPool,
-    pool: PgPool,
-    enabled: bool,
-    daily_max: i64,
-) -> tokio::task::JoinHandle<()> {
+pub fn spawn(gate: PgPool, pool: PgPool, enabled: bool) -> tokio::task::JoinHandle<()> {
     use super::{GateResult, run_gated};
     tokio::spawn(async move {
         let mut producer = Producer::default();
@@ -384,6 +411,8 @@ pub fn spawn(
                 if !producer.due(&tick) {
                     return Ok(());
                 }
+                // 하루 합은 회차마다 읽는다 — 관리자가 바꾼 값(⑤-a)이 재시작 없이 든다.
+                let daily_max = crate::core::workspace_limits::background_daily_max_now();
                 produce_all(&pool, &tick, enabled, daily_max).await
             })
             .await
@@ -421,23 +450,23 @@ mod tests {
 
     #[test]
     fn daily_max_like_js_number() {
-        assert_eq!(daily_max(None), 50);
+        assert_eq!(daily_max(None), None);
         for (v, want) in [
-            ("", 0),
-            ("  ", 0),
-            ("0", 0),
-            ("-0", 0),
-            ("7", 7),
-            (" 7 ", 7),
-            ("+7", 7),
-            ("7.", 7),
-            ("1e2", 100),
-            ("0x10", 16),
-            ("7.5", 50),
-            ("-1", 50),
-            ("abc", 50),
-            ("Infinity", 50),
-            ("NaN", 50),
+            ("", Some(0)),
+            ("  ", Some(0)),
+            ("0", Some(0)),
+            ("-0", Some(0)),
+            ("7", Some(7)),
+            (" 7 ", Some(7)),
+            ("+7", Some(7)),
+            ("7.", Some(7)),
+            ("1e2", Some(100)),
+            ("0x10", Some(16)),
+            ("7.5", None),
+            ("-1", None),
+            ("abc", None),
+            ("Infinity", None),
+            ("NaN", None),
         ] {
             assert_eq!(daily_max(Some(v)), want, "{v:?}");
         }

@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 use serde_json::{Value, json};
@@ -70,6 +71,7 @@ fn opts<'a>(memory: &'a MemoryContext) -> SystemPromptOpts<'a> {
     }
 }
 
+#[cfg(unix)]
 /// security: 지시문 파일은 정본 조립(골든 대조된 `build_system_prompt`) 그대로 — 지시문·가이드는 정해진 칸, 경계 표지 유지 ·
 /// 0600 · 그 자리의 링크는 링크째 바뀌고 대상은 안 덮인다.
 #[test]
@@ -120,6 +122,8 @@ fn attempt_command_sets_only_attempt_fields() {
         claude_pool: Some(None),
         unseen_own_after_seq: None,
         canceled_by: None,
+        parked: Default::default(),
+        asker: None,
     };
     let session = TurnSession {
         rec: rec.clone(),
@@ -162,6 +166,8 @@ fn account_folder_is_applied_last() {
         claude_pool: Some(None),
         unseen_own_after_seq: None,
         canceled_by: None,
+        parked: Default::default(),
+        asker: None,
     };
     let session = TurnSession {
         rec: rec.clone(),

@@ -11,6 +11,7 @@ use crate::auth::Account;
 use crate::core::msg_react::{
     AddOutcome, MAX_REACTIONS_PER_ACTOR, add_reaction, is_emoji, remove_reaction,
 };
+use crate::core::turn_principal;
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -67,10 +68,20 @@ pub const SERVED: &[&str] = &[
     "objective.set",
     // PX5 — 조각 판정. 조각 찾기는 읽기 풀, 판정 한 줄은 `piece_verdict::enable` 로 받은 풀로 쓴다(꺼져 있으면 거절만).
     "piece.verdict",
+    // TC12a — 턴 맥락 문서(읽기 전용). 메모 풀([`McpWrites::note`])과 계획판 읽기([`McpWrites::plan_read`])가 둘 다 있을 때만 답한다.
+    "turn.context",
+    // EC5 — 결정 장부. 읽기는 읽기 풀, 쓰기(`add`)는 [`McpWrites::decision`] 이 있을 때만(없으면 `unavailable`).
+    "thread.decision",
+    // 스레드 제목 — 한 번 적기. 쓰기는 [`McpWrites::title`] 이 있을 때만(없으면 `unavailable`).
+    "thread.title",
+    // C7b — 스레드 이어 가기. 쓰기는 [`McpWrites::continuation`] 이 있을 때만(없으면 `unavailable`).
+    "thread.continue",
+    // SW3 — 스위치 시험 열기. 쓰기는 [`McpWrites::switch_trial`] 이 있을 때만(장치가 꺼져 있으면 `trial_off`, 권한이 없으면 `unavailable`).
+    "switch.trial",
 ];
 
 /// TS 가 조건부로 싣는 도구 — `/mcp/admit` 이 `registered: true` 라고 답했을 때만 Rust 가 답한다([`super::route::serve`]).
-/// `delegation.close` 는 TS env `HARKROOM_DELEGATION_V2` 가 켜졌을 때만 실린다. 앞단은 그 env 를 읽지 않는다.
+/// `delegation.close` 는 위임 v2 가 언제나 켬이라 늘 실린다(옛 스위치 `HARKROOM_DELEGATION_V2` 는 걷었다).
 pub const NEEDS_REGISTERED: &[&str] = &["delegation.close"];
 
 /// `delegation.close` 의 쓰기 권한(표, 권한) — 고치는 칸(UPDATE)과, update 의 where·set 식·returning 이 읽는 칸(SELECT)만(security W6).
@@ -138,6 +149,16 @@ pub struct McpWrites {
     pub grant: Option<PgPool>,
     /// `thread.note`(B2-1) — `note::THREAD_NOTE_PRIVILEGES`.
     pub note: Option<PgPool>,
+    /// `thread.decision`(EC5) 쓰기 — `thread_decision::THREAD_DECISION_PRIVILEGES`.
+    pub decision: Option<PgPool>,
+    /// 요지판(`message.report` 의 `facts` 칸) 쓰기 — `thread_fact::THREAD_FACT_PRIVILEGES`.
+    pub fact: Option<PgPool>,
+    /// `thread.title` 쓰기 — `thread_title::THREAD_TITLE_PRIVILEGES`.
+    pub title: Option<PgPool>,
+    /// `thread.continue` 쓰기 — `thread_chain::THREAD_CONTINUATION_PRIVILEGES`.
+    pub continuation: Option<PgPool>,
+    /// `switch.trial`(SW3) 쓰기 — `switch_trial::SWITCH_TRIAL_PRIVILEGES` + 글 경로, 장치 스위치가 켜져 있을 때만.
+    pub switch_trial: Option<PgPool>,
     /// `thread.plan` 읽기(S5.4 A4a) — 읽기 풀에 `thread_plan_read::THREAD_PLAN_READ_PRIVILEGES` 가 다 있을 때만 참. 쓰기 풀은 쓰지 않는다.
     pub plan_read: bool,
     /// `thread.plan` 쓰기·`thread.plan.item`(S5.4 A4b2) — `plan_read` 에 더해 `plan_write::PLAN_WRITE_PRIVILEGES`.
@@ -154,6 +175,8 @@ pub struct McpWrites {
     pub automation_run: Option<PgPool>,
     /// `inbox.poll` 의 `version` 기록 — `inbox_poll::RUNNER_VERSION_PRIVILEGES`. 없으면 `version` 이 온 폴은 TS.
     pub runner_version: Option<PgPool>,
+    /// `inbox.poll` 의 `version` 을 기기마다 적기 — `runner_device::RUNNER_DEVICE_PRIVILEGES`. 없으면 그 기록만 없다.
+    pub runner_device: Option<PgPool>,
     /// `inbox.poll` 의 `lease` 임대 — `inbox_poll::INBOX_LEASE_PRIVILEGES`. 없으면 `lease` 가 온 폴은 TS.
     pub inbox_lease: Option<PgPool>,
     /// `inbox.poll` 의 옛 러너 접기·종료 요청 수령(P6-1) — `inbox_poll::INBOX_POLL_WRITE_PRIVILEGES`. 없으면 그 둘은 TS.
@@ -177,9 +200,6 @@ pub struct McpWrites {
     pub artifact: Option<std::sync::Arc<super::artifact_publish::ArtifactWrite>>,
     /// `skill.propose`(S5.4 MCP 3) — `post` 에 더해 `skill_propose::SKILL_PROPOSE_PRIVILEGES`.
     pub skill: Option<std::sync::Arc<crate::core::msg_post::PostState>>,
-    /// `message.post` 의 비지 않은 `agentModels`(S5.4 lane c) — `post` 에 더해 `agent_model_picks::AGENT_MODEL_PICKS_PRIVILEGES`.
-    /// 없으면 거절 앞머리만 Rust, 고르기 쓰기는 TS.
-    pub agent_picks: Option<std::sync::Arc<crate::core::msg_post::PostState>>,
     /// AC5 안전판 — 릴레이가 Rust 오퍼레이터 코어와 함께 옮겨졌다. 그 동안 TS 의 릴레이 허브는 비어 있어 `turn.cancel` 이
     /// 아무 턴도 못 찾고 성공처럼 답하므로, Rust 가 `operator_core_moved` 로 거절한다([`super::route::TURN_CANCEL`]).
     pub relay_moved: bool,
@@ -194,9 +214,6 @@ pub struct McpWrites {
     /// 릴레이 줄이 `McpWrites` 뒤에 서므로 그때 채운다. 비어 있으면 입장 확인은 TS `/mcp/admit` 이 한다(그쪽이 mark 한다).
     pub presence:
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<crate::core::relay_live::PresenceMark>>>,
-    /// P2 — 입장 확인 답의 조건부 칸(TS `toolRegisteredNow`·`backgroundEnabled`)을 Rust env 로 정한다. env 가 없으면 `None` 이고 그 도구는
-    /// TS `/mcp/admit` 에 묻는다(앞단과 TS 의 env 가 갈릴 수 있으니 값이 있을 때만 믿는다).
-    pub switches: super::route::AdmitSwitches,
 }
 
 /// JS `Number.MAX_SAFE_INTEGER` — 이 밖의 수는 TS 에서 값이 뭉개진다. Rust 는 같은 결과를 낼 수 없으니 TS 로 넘긴다.
@@ -270,16 +287,7 @@ pub async fn answer(
             .duration_since(std::time::UNIX_EPOCH)
             .ok()?
             .as_millis() as i64;
-        return Some(
-            super::bg_claim::claim(
-                read,
-                write,
-                &me.id,
-                now_ms,
-                writes.switches.background == Some(true),
-            )
-            .await,
-        );
+        return Some(super::bg_claim::claim(read, write, &me.id, now_ms, true).await);
     }
     if tool == "message.askBundle" {
         let Some(write) = writes.bundle.as_ref() else {
@@ -299,7 +307,42 @@ pub async fn answer(
         let Some(w) = writes.note.as_ref() else {
             return Some(None);
         };
-        return Some(super::note::answer(read, w, me, args).await);
+        let Ok(side) = turn_principal::side(read, &me.id, cause).await else {
+            return Some(Some(super::db_retry::unavailable("thread.note")));
+        };
+        return Some(super::note::answer(read, w, me, args, cause, &side).await);
+    }
+    // TC12a — 턴 맥락 문서(읽기 전용). 메모·계획판 읽기를 부른 계정 그대로 다시 쓴다 — 둘 다 Rust 가 답할 때만.
+    if tool == "turn.context" {
+        let Some(w) = writes.note.as_ref().filter(|_| writes.plan_read) else {
+            return Some(None);
+        };
+        return Some(super::turn_context::answer(read, w, me, args, cause).await);
+    }
+    // EC5 — 결정 장부. 단계 범위를 보려고 계획판 읽기 권한이 있을 때만.
+    if tool == "thread.decision" {
+        if !writes.plan_read {
+            return Some(None);
+        }
+        let Ok(side) = turn_principal::side(read, &me.id, cause).await else {
+            return Some(Some(super::db_retry::unavailable("thread.decision")));
+        };
+        return Some(
+            super::thread_decision::answer(read, writes.decision.as_ref(), me, args, &side).await,
+        );
+    }
+    if tool == "thread.title" {
+        return Some(super::thread_title::answer(read, writes.title.as_ref(), me, args).await);
+    }
+    if tool == "switch.trial" {
+        return Some(
+            super::switch_trial::answer(read, writes.switch_trial.as_ref(), me, args, cause).await,
+        );
+    }
+    if tool == "thread.continue" {
+        return Some(
+            super::thread_chain::answer(read, writes.continuation.as_ref(), me, args).await,
+        );
     }
     if tool == "thread.plan" {
         if !writes.plan_read {
@@ -310,11 +353,25 @@ pub async fn answer(
                 return Some(None);
             };
             return Some(
-                super::plan_write::answer_set(read, w, writes.plan_auto_off.as_deref(), me, args)
-                    .await,
+                super::plan_write::answer_set_caused(
+                    read,
+                    w,
+                    writes.plan_auto_off.as_deref(),
+                    me,
+                    args,
+                    cause,
+                )
+                .await,
             );
         }
         return Some(super::plan_read::answer(read, me, args).await);
+    }
+    if tool == "thread.plan.item" && args.get("closed").is_some() {
+        // EC8 계획 닫기 — 자동 진행 켜기와 같은 쓰기·글 올리기 권한을 쓴다(새 칸·새 권한 없음).
+        let Some(post) = writes.plan_auto.as_deref().filter(|_| writes.plan_read) else {
+            return Some(None);
+        };
+        return Some(super::plan_close::answer(read, post, me, args).await);
     }
     if tool == "thread.plan.item" && args.get("auto").is_some() {
         let Some(post) = writes.plan_auto.as_deref().filter(|_| writes.plan_read) else {
@@ -327,8 +384,15 @@ pub async fn answer(
             return Some(None);
         };
         return Some(
-            super::plan_write::answer_item(read, w, writes.plan_auto_off.as_deref(), me, args)
-                .await,
+            super::plan_write::answer_item_caused(
+                read,
+                w,
+                writes.plan_auto_off.as_deref(),
+                me,
+                args,
+                cause,
+            )
+            .await,
         );
     }
     if tool == "objective.set" {
@@ -387,7 +451,7 @@ pub async fn answer(
         let Some(write) = writes.pr_watch.as_ref() else {
             return Some(None);
         };
-        return Some(super::pr_watch::answer(write, me, args).await);
+        return Some(super::pr_watch::answer(write, me, args, cause).await);
     }
     if tool == "workitem.upsert" {
         return Some(super::workitem::upsert(me, args));
@@ -645,8 +709,11 @@ mod tests {
         for n in SERVED {
             let s = super::super::find(n).expect(n);
             // `thread.note`·`thread.plan` 은 인자에 따라 읽기·쓰기가 갈리는 도구(Access 표의 ReadSide)다.
-            let want = if *n == "thread.note" || *n == "thread.plan" {
+            // `turn.context` 는 읽기만 하지만 메모 풀(쓰기 묶음)을 다시 쓰므로 이 목록에 있다.
+            let want = if *n == "thread.note" || *n == "thread.plan" || *n == "thread.decision" {
                 super::super::Access::ReadSide
+            } else if *n == "turn.context" {
+                super::super::Access::Read
             } else {
                 super::super::Access::Write
             };

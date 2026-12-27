@@ -7,6 +7,8 @@
 //!   - 고치기: `channel.manage`(경로의 채널). 이름·공개 범위가 오면 고치기 **전** 의 이름·공개 범위를 읽는다(감사 from,
 //!     비공개화 판정). 이름 겹침(23505)은 409 `channel_name_taken`, 0 행(없음·DM)은 404. 커밋 뒤 public→private 이면
 //!     목록을 잃은 계정에게 `channel.deleted`, 그다음 `channel.updated`. 감사는 TS 와 같은 갈래·차례.
+//! - **저장소 연결(`repo`)은 관리자(사람)만** 넣고 바꾸고 푼다. 그 밖의 계정이 다른 값을 보내면 403 `repo_link_admin_only`,
+//!   지금 값과 같은 값을 함께 보내면 그 칸만 손대지 않는다(다른 칸은 그대로 고쳐진다).
 //! - 지우기(`DELETE /channels/{id}`)는 `channel_delete.rs`(첨부 저장소가 있을 때만), `GET /channels/{id}/delete-info` 는
 //!   `channels.rs` 에 있다.
 //! - 문장은 TS 정본을 골든(`create_channel`·`update_channel`·`channel_name_visibility`·`add_channel_member`)으로 받는다.
@@ -58,6 +60,24 @@ fn name_ok(s: &str) -> bool {
 /// zod `string().max(n)` — UTF-16 길이.
 fn max16(s: &str, n: usize) -> bool {
     s.encode_utf16().count() <= n
+}
+
+/// 채널에 저장소를 연결할 수 있는 계정 — 사람인 관리자.
+fn may_link_repo(me: &Account) -> bool {
+    me.kind == "human" && me.is_admin
+}
+
+/// 저장소 값이 같은가 — 빈 글자와 없음은 같다.
+fn same_repo(a: Option<&str>, b: Option<&str>) -> bool {
+    a.unwrap_or("") == b.unwrap_or("")
+}
+
+fn repo_link_denied() -> Response {
+    json_err(
+        StatusCode::FORBIDDEN,
+        "repo_link_admin_only",
+        "only an admin can change the repository linked to a channel",
+    )
 }
 
 #[derive(Clone)]
@@ -241,9 +261,15 @@ pub async fn create(State(st): State<Arc<CreateUpdateState>>, req: Request) -> R
         Ok(m) => m,
         Err(r) => return r,
     };
-    let Some(input) = parse_create(&body) else {
+    let Some(mut input) = parse_create(&body) else {
         return bad("body");
     };
+    if !may_link_repo(&me) {
+        if !same_repo(input.repo.as_deref(), None) {
+            return repo_link_denied();
+        }
+        input.repo = None;
+    }
     let visibility = input.visibility.unwrap_or("public");
     let topic = input.topic.unwrap_or_default();
     let mut tx = match st.write.begin().await {
@@ -336,9 +362,31 @@ pub async fn update(
     if !is_uuid(&id) {
         return bad("params");
     }
-    let Some(patch) = parse_patch(&body) else {
+    let Some(mut patch) = parse_patch(&body) else {
         return bad("body");
     };
+    if let Some(next) = &patch.repo
+        && !may_link_repo(&me)
+    {
+        let now: Option<Option<String>> = match sqlx::query_scalar(
+            "select repo from channel where id = $1::uuid and kind = 'standard'",
+        )
+        .bind(&id)
+        .fetch_optional(&st.write)
+        .await
+        {
+            Ok(v) => v,
+            Err(e) => return internal(e),
+        };
+        // 채널이 없으면 아래 고치기가 404 로 답한다.
+        if let Some(now) = now
+            && !same_repo(now.as_deref(), next.as_deref())
+        {
+            return repo_link_denied();
+        }
+        // 같은 값이면 쓰지 않는다 — 그 사이 관리자가 바꾼 값을 되돌리지 않게.
+        patch.repo = None;
+    }
     // 고치기 전의 이름·공개 범위 — 이름이나 공개 범위가 왔을 때만 읽는다(TS 와 같다).
     let old: Option<(String, String)> = if patch.visibility.is_some() || patch.name.is_some() {
         match sqlx::query_as(frag("channel_name_visibility"))

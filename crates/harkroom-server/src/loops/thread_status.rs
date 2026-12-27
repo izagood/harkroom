@@ -34,6 +34,9 @@ pub const THREAD_STATUS_PRIVILEGES: &[(&str, &str)] = &[
     ("channel", "SELECT"),
     ("channel_member", "SELECT"),
     ("agent_wake", "SELECT"),
+    // 이 스레드를 보고처로 둔 열린 위임(`open_report_delegation`) — 위임 표 둘을 읽는다.
+    ("team_delegation", "SELECT"),
+    ("team_delegation_item", "SELECT"),
     ("inbox", "SELECT"),
     ("agent_presence", "SELECT"),
     ("message_reaction", "SELECT"),
@@ -60,7 +63,20 @@ pub fn status_emoji(status: &str) -> Option<&'static str> {
     })
 }
 
-const STATUS_EMOJIS: [&str; 6] = ["👀", "💬", "⏳", "🙋", "🚨", "✅"];
+/// 사람이 멈춘 스레드의 `done` 사유 — 화면은 이 값으로 「멈춤」을 그린다(shared `THREAD_STATUS_STOPPED`).
+/// 새 상태 값을 두지 않는 까닭: 모르는 상태를 받은 옛 앱은 낱말을 못 찾는다. 사유는 `done` 에서 옛 앱이 읽지 않는다.
+pub const STOPPED_REASON: &str = "stopped";
+const STOPPED_EMOJI: &str = "⏹️";
+
+/// 판정의 이모지 — 멈춘 스레드만 ✅ 대신 ⏹️ 다.
+fn decision_emoji(d: &Decision) -> Option<&'static str> {
+    if d.status == "done" && d.reason.as_deref() == Some(STOPPED_REASON) {
+        return Some(STOPPED_EMOJI);
+    }
+    status_emoji(d.status)
+}
+
+const STATUS_EMOJIS: [&str; 7] = ["👀", "💬", "⏳", "🙋", "🚨", "✅", STOPPED_EMOJI];
 
 struct Sql {
     facts: String,
@@ -83,7 +99,7 @@ fn sql() -> &'static Sql {
         // 사실 칸은 json — sqlx 에 json 기능이 없어 글자로 받는다(값은 TS 가 받는 JSON 과 같은 글자다).
         let facts = format!(
             "select human_ask::text, failure::text, denied_mention::text, agent_wait::text, open_wake::text, \
-                    open_report_wake::text, pending_mention::text, last::text, agent_involved, channel_id::text \
+                    open_report_wake::text, open_report_delegation::text, pending_mention::text, last::text, agent_involved, channel_id::text \
                from ({}) f",
             crate::core::wake_only::alone(
                 &g("thread_status_facts"),
@@ -118,6 +134,8 @@ pub struct Facts {
     pub agent_wait: Option<Value>,
     pub open_wake: Option<Value>,
     pub open_report_wake: Option<Value>,
+    /// 이 스레드를 보고처(`report_to_root_id`)로 둔 아직 안 끝난 위임 — 위임 글은 다른 스레드에 있다.
+    pub open_report_delegation: Option<Value>,
     pub pending_mention: Option<Value>,
     pub last: Option<Value>,
     pub agent_involved: bool,
@@ -156,7 +174,16 @@ pub fn decide(f: &Facts, live: Option<&HashSet<String>>) -> Option<Decision> {
         .failure
         .as_ref()
         .filter(|x| x.get("slow").and_then(Value::as_bool) == Some(true));
-    if let Some(x) = f.failure.as_ref().filter(|_| slow.is_none()) {
+    // 사람이 멈춘 턴(`canceled`)도 막힘이 아니다 — 열린 것이 없을 때 「멈춤」으로 끝난다(맨 아래).
+    let stopped = f
+        .failure
+        .as_ref()
+        .filter(|x| x.get("stopped").and_then(Value::as_bool) == Some(true));
+    if let Some(x) = f
+        .failure
+        .as_ref()
+        .filter(|_| slow.is_none() && stopped.is_none())
+    {
         let gate = x.get("gate").and_then(Value::as_bool) == Some(true);
         return d(
             if gate { "my-turn" } else { "stuck" },
@@ -188,10 +215,15 @@ pub fn decide(f: &Facts, live: Option<&HashSet<String>>) -> Option<Decision> {
         && !live.contains(p)
         && f.open_wake.is_none()
         && f.agent_wait.is_none()
+        && f.open_report_delegation.is_none()
     {
         return d("stuck", Some(p.clone()), None);
     }
     if let Some(w) = &f.agent_wait {
+        return d("waiting", s(w, "waiterId"), s(w, "blockedById"));
+    }
+    // 다른 스레드로 넘기고 보고처만 여기로 둔 일 — 이 스레드 안의 위임과 같은 모양(위임자·담당)이다.
+    if let Some(w) = &f.open_report_delegation {
         return d("waiting", s(w, "waiterId"), s(w, "blockedById"));
     }
     if let Some(w) = &f.open_wake {
@@ -208,6 +240,9 @@ pub fn decide(f: &Facts, live: Option<&HashSet<String>>) -> Option<Decision> {
     }
     if let Some(m) = &f.pending_mention {
         return d("received", s(m, "agentId"), None);
+    }
+    if let Some(x) = stopped {
+        return d("done", s(x, "accountId"), Some(STOPPED_REASON.to_owned()));
     }
     let last_agent = f.last.as_ref().and_then(|l| {
         (l.get("authorIsAgent").and_then(Value::as_bool) == Some(true))
@@ -231,6 +266,7 @@ type FactsRow = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
     Option<bool>,
     Option<String>,
 );
@@ -245,7 +281,7 @@ pub async fn read_facts(
         .fetch_optional(&mut *conn)
         .await?;
     let Some(r) = r else { return Ok(None) };
-    let Some(channel) = r.9 else { return Ok(None) };
+    let Some(channel) = r.10 else { return Ok(None) };
     Ok(Some((
         channel,
         Facts {
@@ -255,9 +291,10 @@ pub async fn read_facts(
             agent_wait: parse_json(r.3),
             open_wake: parse_json(r.4),
             open_report_wake: parse_json(r.5),
-            pending_mention: parse_json(r.6),
-            last: parse_json(r.7),
-            agent_involved: r.8 == Some(true),
+            open_report_delegation: parse_json(r.6),
+            pending_mention: parse_json(r.7),
+            last: parse_json(r.8),
+            agent_involved: r.9 == Some(true),
         },
     )))
 }
@@ -282,7 +319,7 @@ pub async fn refresh(pool: &PgPool, root: &str) -> sqlx::Result<Option<Option<Va
     let decision = decide(&facts, Some(&live));
 
     // syncStatusReaction
-    let emoji = decision.as_ref().and_then(|x| status_emoji(x.status));
+    let emoji = decision.as_ref().and_then(decision_emoji);
     let account = decision.as_ref().and_then(|x| x.account_id.clone());
     let changed: Vec<(String, String, String)> = sqlx::query_as(sql().sync.as_str())
         .bind(root)
@@ -329,7 +366,7 @@ pub async fn refresh(pool: &PgPool, root: &str) -> sqlx::Result<Option<Option<Va
             }
         }
         Some(dec) => {
-            let emoji = status_emoji(dec.status).unwrap_or_default();
+            let emoji = decision_emoji(dec).unwrap_or_default();
             let updated: Option<(String,)> = sqlx::query_as(sql().upsert.as_str())
                 .bind(root)
                 .bind(dec.status)
@@ -367,6 +404,9 @@ pub async fn refresh(pool: &PgPool, root: &str) -> sqlx::Result<Option<Option<Va
 #[derive(Debug, PartialEq, Eq)]
 pub enum Trigger {
     Root(String),
+    /// 글이 선 스레드 + 그 위임 글의 보고처 스레드(`meta.delegation.reportTo.threadRootId`) — 위임이 생기거나 닫히면
+    /// (`sync_open` 이 `meta.delegation.open` 을 고쳐 `message.updated` 를 낸다) 보고처도 다시 판정해야 ⏳ 가 켜지고 풀린다.
+    Roots(Vec<String>),
     Presence(String),
     None,
 }
@@ -381,7 +421,15 @@ pub fn trigger_of(e: &Value) -> Trigger {
                 .and_then(|m| m.get("threadRootId"))
                 .and_then(Value::as_str)
                 .or_else(|| m.and_then(|m| m.get("id")).and_then(Value::as_str));
-            root.map_or(Trigger::None, |r| Trigger::Root(r.to_owned()))
+            let report_to = m
+                .filter(|m| m.pointer("/meta/kind").and_then(Value::as_str) == Some("delegation"))
+                .and_then(|m| m.pointer("/meta/delegation/reportTo/threadRootId"))
+                .and_then(Value::as_str);
+            match (root, report_to) {
+                (Some(r), Some(t)) if t != r => Trigger::Roots(vec![r.to_owned(), t.to_owned()]),
+                (Some(r), _) => Trigger::Root(r.to_owned()),
+                (None, _) => Trigger::None,
+            }
         }
         "thread.reportWakes.changed" => str_of("rootId").map_or(Trigger::None, Trigger::Root),
         "reaction.removed" => match (str_of("emoji"), str_of("messageId")) {
@@ -436,6 +484,12 @@ pub fn spawn(
                 ev = events.recv() => match ev {
                     Ok(e) => match trigger_of(&e) {
                         Trigger::Root(r) => pending.schedule(r, Instant::now()),
+                        Trigger::Roots(rs) => {
+                            let now = Instant::now();
+                            for r in rs {
+                                pending.schedule(r, now);
+                            }
+                        }
                         Trigger::Presence(acc) => {
                             match sqlx::query_scalar::<_, String>(sql().presence_roots.as_str())
                                 .bind(&acc)
@@ -586,6 +640,120 @@ mod tests {
         assert_eq!(decide(&g, None).unwrap().status, "stuck");
     }
 
+    /// 사람이 멈춘 턴(`canceled`)은 🚨 도 ✅ 도 아니다 — 열린 것이 없으면 「멈춤」(⏹️), 있으면 그 기다림이 앞선다.
+    #[test]
+    fn stopped_by_human_is_stopped_not_stuck() {
+        let mut f = Facts {
+            agent_involved: true,
+            last: agent_last("user", "f"),
+            failure: Some(
+                json!({"accountId": "f", "what": "멈춤", "gate": false, "slow": false, "stopped": true}),
+            ),
+            ..Facts::default()
+        };
+        let x = decide(&f, Some(&HashSet::new())).unwrap();
+        assert_eq!(
+            (x.status, x.account_id.as_deref(), x.reason.as_deref()),
+            ("done", Some("f"), Some(STOPPED_REASON))
+        );
+        assert_eq!(decision_emoji(&x), Some("⏹️"));
+        f.open_wake = Some(json!({"accountId": "w", "wakeAt": "t"}));
+        assert_eq!(decide(&f, None).unwrap().status, "waiting");
+        f.open_wake = None;
+        f.pending_mention = Some(json!({"agentId": "a"}));
+        assert_eq!(decide(&f, None).unwrap().status, "received");
+        // 보통의 끝남은 그대로 ✅.
+        let done = Facts {
+            agent_involved: true,
+            last: agent_last("user", "f"),
+            ..Facts::default()
+        };
+        assert_eq!(decision_emoji(&decide(&done, None).unwrap()), Some("✅"));
+    }
+
+    /// 다른 스레드로 넘기고 보고처만 여기로 둔 열린 위임 → ⏳(위임자·담당). 이 스레드 안의 위임·물음이 먼저고,
+    /// 죽은 진행이 있어도 🚨 가 아니다(기다리는 중이다). 없으면 지금과 같다(✅).
+    #[test]
+    fn open_report_delegation_waits() {
+        let mut f = Facts {
+            agent_involved: true,
+            last: agent_last("user", "lead"),
+            ..Facts::default()
+        };
+        assert_eq!(decide(&f, None).unwrap().status, "done");
+        f.open_report_delegation = Some(json!({"waiterId": "lead", "blockedById": "worker"}));
+        assert_eq!(
+            decide(&f, None).unwrap(),
+            Decision {
+                status: "waiting",
+                account_id: Some("lead".into()),
+                reason: Some("worker".into())
+            }
+        );
+        // 열린 깨움·보고처 깨움보다 앞선다.
+        f.open_wake = Some(json!({"accountId": "w", "wakeAt": "t"}));
+        f.open_report_wake = Some(json!({"accountId": "r", "wakeAt": "t2"}));
+        assert_eq!(
+            decide(&f, None).unwrap().account_id.as_deref(),
+            Some("lead")
+        );
+        f.open_wake = None;
+        f.open_report_wake = None;
+        // 마지막 말이 죽은 에이전트의 진행이어도 기다림이다.
+        f.last = agent_last("progress", "lead");
+        let x = decide(&f, Some(&HashSet::new())).unwrap();
+        assert_eq!(
+            (x.status, x.account_id.as_deref()),
+            ("waiting", Some("lead"))
+        );
+        // 이 스레드 안의 위임이 먼저다.
+        f.agent_wait = Some(json!({"waiterId": "in", "blockedById": "b"}));
+        assert_eq!(decide(&f, None).unwrap().account_id.as_deref(), Some("in"));
+        // 사람 물음은 그대로 이긴다.
+        f.human_ask = Some(json!({"askerId": "h", "prompt": "q"}));
+        assert_eq!(decide(&f, None).unwrap().status, "my-turn");
+    }
+
+    /// 위임 글이 생기거나 열린 목록이 바뀌면(`message.created`·`message.updated`) 보고처 스레드도 다시 판정한다.
+    #[test]
+    fn delegation_triggers_report_root() {
+        let deleg = |ty: &str, report: Value| {
+            json!({"type": ty, "message": {"id": "d", "threadRootId": "x",
+                "meta": {"kind": "delegation", "delegation": {"open": [], "reportTo": report}}}})
+        };
+        for ty in ["message.created", "message.updated"] {
+            assert_eq!(
+                trigger_of(&deleg(ty, json!({"channelId": "c", "threadRootId": "r"}))),
+                Trigger::Roots(vec!["x".into(), "r".into()])
+            );
+        }
+        // 보고처가 같은 스레드면 한 번만.
+        assert_eq!(
+            trigger_of(&deleg(
+                "message.updated",
+                json!({"channelId": "c", "threadRootId": "x"})
+            )),
+            Trigger::Root("x".into())
+        );
+        // 보고처가 없거나 모양이 틀리면 지금과 같다.
+        assert_eq!(
+            trigger_of(&deleg("message.updated", Value::Null)),
+            Trigger::Root("x".into())
+        );
+        assert_eq!(
+            trigger_of(&deleg("message.updated", json!({"threadRootId": 1}))),
+            Trigger::Root("x".into())
+        );
+        // 위임 글이 아닌 글의 meta 는 보지 않는다.
+        assert_eq!(
+            trigger_of(
+                &json!({"type": "message.created", "message": {"id": "m", "threadRootId": "x",
+                "meta": {"kind": "report", "delegation": {"reportTo": {"threadRootId": "r"}}}}})
+            ),
+            Trigger::Root("x".into())
+        );
+    }
+
     #[test]
     fn done_owner_is_last_agent_only() {
         let f = Facts {
@@ -655,6 +823,7 @@ mod tests {
     fn golden_sql_present() {
         let s = sql();
         assert!(s.facts.contains("human_ask"));
+        assert!(s.facts.contains("open_report_delegation"));
         assert!(s.upsert.contains("insert into thread_status"));
         assert!(s.sync.contains("message_reaction"));
     }

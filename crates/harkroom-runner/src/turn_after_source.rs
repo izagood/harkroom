@@ -78,7 +78,8 @@ fn after_data(c: &AfterConfig, a: &AfterCtx, rows: &[Value]) -> AfterData {
             a.reclaimed,
             a.finished,
             a.screen_ended,
-        )),
+        ))
+        .stopped_if(a.human_canceled),
         inputs: OwnedAfterInputs {
             key: c.key.clone(),
             me_id: c.me_id.clone(),

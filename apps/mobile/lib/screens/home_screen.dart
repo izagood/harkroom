@@ -318,7 +318,8 @@ class FloatingSearchButton extends StatelessWidget {
 /// 에이전트 탭(개정판 3.7, S7) — **읽기 전용**. 지금 도는 턴 · 스스로 걸어 둔 예약 · 에이전트 전체.
 ///
 /// 보이는 범위는 서버가 정한다: **그 채널을 볼 수 있으면 본다**(`?scope=visible`, 결정 A). 줄을 누르면
-/// 그 스레드로 간다. 터미널 붙기·그만두기 버튼은 **두지 않는다** — 그것은 소유자 문이고 데스크탑에 있다.
+/// 그 스레드로 간다. 터미널 붙기·그만두기 버튼은 **두지 않는다** — 줄에 스레드 제목이 없어 다른 일을 멈추기 쉽다. 내가 시킨 줄에는
+/// 「내가 시킴」만 붙이고, 멈추기는 그 스레드의 작성칸 위([RequestedTurns])에 있다.
 class AgentsScreen extends StatelessWidget {
   const AgentsScreen({super.key});
 
@@ -396,6 +397,7 @@ class AgentsScreen extends StatelessWidget {
                     channelName(x.channelId),
                     if (x.startedAt != null) runningLabel(now.difference(x.startedAt!), t),
                     if (x.owned) t.agentsMine,
+                    if (x.requested) t.requestedTag,
                   ].where((e) => e.isNotEmpty).join(' · '),
                   style: TextStyle(color: k.fgMuted),
                 ),

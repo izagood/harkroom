@@ -7,7 +7,7 @@
 //!   닫기 조건(`answeredWith`·`closedAt` 없음, 권한·머지 거절 카드 아님)은 같은 `update … where` 한 문장이라 경합 결과는 같다.
 //! - 쓰기를 시작한 뒤의 오류는 [`Resolved::Failed`] — 부르는 쪽이 고정 `internal` 로 답한다(security W1, TS 로 넘기지 않는다).
 use super::ask::{To, js_trim, read_ask_row};
-use super::ask_sync::{announce_updated, sync_ask_mirrors, wake_asker};
+use super::ask_sync::{AskWake, announce_updated, sync_ask_mirrors, wake_asker};
 use super::msg_read::message_by_id;
 use serde_json::Value;
 use sqlx::{Acquire, PgPool};
@@ -222,7 +222,7 @@ pub async fn resolve(
         };
         announce_updated(&mut tx, root_id).await?;
         // 원 스레드에는 사람 글이 없으니 thread_reply 로 깨지 않는다 — 여기서 깨운다.
-        wake_asker(&mut tx, LABEL, asker.as_deref(), &reply_author, root_id, "ask_closed").await;
+        wake_asker(&mut tx, LABEL, asker.as_deref(), &reply_author, root_id, AskWake::Closed).await;
         sync_ask_mirrors(&mut tx, LABEL, root_id).await?;
         tx.commit().await?;
         Ok(Some(()))

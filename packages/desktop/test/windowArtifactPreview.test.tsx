@@ -8,6 +8,7 @@ import { AppWindowsHost } from '../src/components/AppWindowsHost';
 import { openAppWindow, resetAppWindowsForTest, setWindowOpener } from '../src/lib/appWindows';
 import { acc, chan, msg, scheduledApiStub } from './helpers/fakeApi';
 import { undoSendStorage } from '../src/lib/prefs';
+import { stubPaneWidth } from './helpers/paneWidth';
 
 /**
  * 새 창(채널·스레드) 안 시안 카드는 **그 창에** 연다 — 메인 창 패널(스토어 `artifactPreview`)로 가지 않는다
@@ -73,7 +74,7 @@ beforeEach(() => {
     },
   });
 });
-afterEach(() => { cleanup(); usePrefsStore.getState().setLocale('system'); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); cleanup(); usePrefsStore.getState().setLocale('system'); });
 
 const click = (el: Element) => act(() => { el.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
 
@@ -99,6 +100,7 @@ describe('새 창 안의 시안 카드', () => {
 
   it('스레드 창: 미리보기가 창을 채우고, 닫으면 스레드로 돌아온다', async () => {
     const c = fakeController();
+    stubPaneWidth(420);
     render(<AppWindowsHost />);
     act(() => { openAppWindow({ kind: 'thread', channelId: 'c2', rootId: 's1' }); });
     const popup = wins[0]!.document.body;
@@ -107,12 +109,12 @@ describe('새 창 안의 시안 카드', () => {
     await waitFor(() => expect(within(popup).getByTestId('artifact-panel')).toBeTruthy());
     // 스레드는 마운트한 채 감춘다(스크롤·포커스 복귀·로컬 상태를 지키려고) — 같은 DOM 노드가 돌아온다.
     const pane = within(popup).getByTestId('thread-pane');
-    const body = within(popup).getByTestId('thread-window-body');
+    const body = within(popup).getByTestId('thread-body');
     expect(body.hasAttribute('inert')).toBe(true);
     expect(body.getAttribute('aria-hidden')).toBe('true');
     expect(c.openArtifactPreview).not.toHaveBeenCalled();
     expect(useAppStore.getState().artifactPreview).toBeNull();
-    click(within(popup).getByTestId('artifact-panel-close'));
+    click(within(popup).getByTestId('thread-side-close'));
     await waitFor(() => expect(within(popup).queryByTestId('artifact-panel')).toBeNull());
     expect(within(popup).getByTestId('thread-pane')).toBe(pane);
     expect(body.hasAttribute('inert')).toBe(false);

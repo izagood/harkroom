@@ -54,7 +54,8 @@ impl PtyInput for PtyControls {
 }
 
 type ViewerHook = Arc<dyn Fn(i64) + Send + Sync>;
-type CancelHook = Arc<dyn Fn(&str) + Send + Sync>;
+/// [중단] 갈고리 — 답은 「도는 프로세스에 종료 신호를 보냈다」(확인응답 `reached`).
+type CancelHook = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// 정본 `OpenSessionInput`.
 #[derive(Default)]
@@ -62,6 +63,12 @@ pub struct OpenSessionInput {
     pub agent_account_id: String,
     pub channel_id: String,
     pub thread_root_id: Option<String>,
+    /// P2a C — 서버가 정한 작업 id(켜진 에이전트의 작업 턴만). 있으면 세션 정보에 `workId` 로 실려 [중단] 뒤 settle 이
+    /// 그 작업 범위로만 정리한다. `None`·빈 값이면 싣지 않는다(옛 세션 정보와 같다).
+    pub work_id: Option<String>,
+    /// 이 턴을 띄운 글 — 턴 임대를 청할 때 내는 id 와 같은 값이다. 있으면 `causeMessageId` 로 실려 서버가 세션과 임대를 잇는다.
+    /// `None`·빈 값이면 싣지 않는다(사람이 연 터미널).
+    pub cause_message_id: Option<String>,
     pub harness: String,
     /// `None` 은 멘션 턴(`'mention'`).
     pub mode: Option<String>,
@@ -295,7 +302,9 @@ impl RelaySessions {
             .filter_map(|l| l.on_cancel.clone())
             .collect();
         for h in hooks {
-            guarded(|| h("operator"));
+            guarded(|| {
+                h("operator");
+            });
         }
     }
 
@@ -377,16 +386,34 @@ impl RelaySessions {
                 else {
                     return;
                 };
-                // 없는 세션은 조용히 버린다 — 누르는 사이에 턴이 스스로 끝났다.
+                // 없는 세션은 끊지 않는다 — 누르는 사이에 턴이 스스로 끝났거나 낡은 세션 id 다. 어느 쪽이든 로그를 남기고
+                // `reached: false` 로 답해, 서버가 「보냈다」를 「끊었다」로 읽지 않게 한다(F1 확인응답).
+                // `reached: true` 는 갈고리가 도는 프로세스에 **종료 신호를 보냈을 때만**이다 — 세션은 있는데 프로세스가 아직
+                // 없으면(띄우기 전·시도 사이) 표지만 서고 `false` 다(그 턴은 띄우는 관문에서 접히고, 끝은 세션 끝으로 알린다).
                 let hook = self
                     .sessions
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .get(sid)
                     .and_then(|l| l.on_cancel.clone());
+                let known = hook.is_some();
+                let mut reached = false;
                 if let Some(h) = hook {
-                    guarded(|| h(by));
+                    guarded(|| reached = h(by));
                 }
+                (self.log)(&format!(
+                    "[relay] session.cancel 받음 세션 {sid} (by {by}) — {}",
+                    if reached {
+                        "도는 턴에 종료 신호를 보냄"
+                    } else if known {
+                        "도는 프로세스가 없어 표지만 세움"
+                    } else {
+                        "모르는 세션이라 버림"
+                    }
+                ));
+                self.send(
+                    &json!({"type": "session.cancel.ack", "sessionId": sid, "reached": reached}),
+                );
             }
             "interactive.open" => {
                 let Some(request_id) = frame.get("requestId").and_then(Value::as_str) else {
@@ -448,6 +475,12 @@ impl RelaySessions {
         info.insert("agentAccountId".into(), json!(input.agent_account_id));
         info.insert("channelId".into(), json!(input.channel_id));
         info.insert("threadRootId".into(), json!(input.thread_root_id));
+        if let Some(w) = input.work_id.as_deref().filter(|w| !w.is_empty()) {
+            info.insert("workId".into(), json!(w));
+        }
+        if let Some(c) = input.cause_message_id.as_deref().filter(|c| !c.is_empty()) {
+            info.insert("causeMessageId".into(), json!(c));
+        }
         info.insert("harness".into(), json!(input.harness));
         // 러너 시계다 — 세션이 언제 열렸는지는 러너만 안다(재접속 announce 에서 값이 바뀌지 않게).
         info.insert("startedAt".into(), json!(iso_now()));
@@ -478,6 +511,17 @@ impl RelaySessions {
                     on_cancel: input.on_cancel,
                 },
             );
+        {
+            let mode = info.get("mode").and_then(Value::as_str).unwrap_or("?");
+            let thread = info
+                .get("threadRootId")
+                .and_then(Value::as_str)
+                .unwrap_or("-");
+            // relay 세션 id 를 턴 시작에 남긴다 — 서버의 session.cancel 이 어느 턴을 가리켰는지 로컬 로그로 대조하려고(F1).
+            (self.log)(&format!(
+                "[relay] 세션 시작 {session_id} ({mode}, 스레드 {thread})"
+            ));
+        }
         self.send(&json!({"type": "session.started", "session": info}));
         SessionHandle {
             session_id,

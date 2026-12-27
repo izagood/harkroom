@@ -2,6 +2,7 @@
 use super::*;
 use crate::pi_home::ensure_pi_home;
 use serde_json::Map;
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -22,6 +23,7 @@ fn tmpdir() -> Tmp {
     fs::create_dir_all(&d).unwrap();
     Tmp(fs::canonicalize(&d).unwrap())
 }
+#[cfg(unix)]
 fn mode(p: &Path) -> u32 {
     fs::metadata(p).unwrap().permissions().mode() & 0o777
 }
@@ -53,6 +55,7 @@ fn thread_home_is_sha256_prefix_and_stable() {
     assert_eq!(thread_hash("스레드").len(), 24);
 }
 
+#[cfg(unix)]
 #[test]
 fn ensure_thread_copies_root_settings_and_mcp_as_600() {
     let t = tmpdir();
@@ -84,6 +87,7 @@ fn ensure_thread_copies_root_settings_and_mcp_as_600() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn ensure_thread_unlinks_login_links_and_keeps_human_files() {
     let t = tmpdir();
@@ -209,6 +213,7 @@ fn key_path_and_model_names_reject_shell_chars() {
     assert!(!e.to_string().contains("secret"));
 }
 
+#[cfg(unix)]
 #[test]
 fn write_models_600_and_replaces_link_without_touching_target() {
     let t = tmpdir();

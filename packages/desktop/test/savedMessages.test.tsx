@@ -1,9 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor, within, act } from '@testing-library/react';
-import type { SavedMessageRow } from '@harkroom/shared';
+import type { AttachmentRow, SavedMessageRow } from '@harkroom/shared';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { Controller, setController, type Controller as ControllerType } from '../src/state/controller';
 import { SavedMessages } from '../src/components/SavedMessages';
+import { SavedReader } from '../src/components/SavedReader';
+import { SavedListProvider } from '../src/state/savedList';
+import { savedPreview } from '../src/lib/savedText';
 import { MessageItem } from '../src/components/MessageItem';
 import { Rail } from '../src/components/Rail';
 import { Workspace } from '../src/components/Workspace';
@@ -44,6 +47,12 @@ const entry = (
   message: msg(messageId, 'c1', 3, `body of ${messageId}`, 'u2'),
   ...extra,
 });
+
+const openThread = vi.fn();
+/** 목록과 읽기 칸을 앱에서처럼 한 목록으로 묶어 띄운다. */
+const renderSaved = () => render(
+  <SavedListProvider active><SavedMessages /><SavedReader onOpenThread={openThread} /></SavedListProvider>,
+);
 
 const fakeController = (over: Record<string, unknown> = {}) => {
   const c = {
@@ -86,7 +95,7 @@ describe('담아 둔 메시지 — 패널 (#219)', () => {
       loadSavedMessages: vi.fn(async (state: 'open' | 'done') =>
         state === 'open' ? [entry('m1', 'open')] : []),
     });
-    render(<SavedMessages />);
+    renderSaved();
 
     await waitFor(() => expect(screen.getByTestId('saved-entry-m1')).toBeTruthy());
     expect(c.loadSavedMessages).toHaveBeenCalledWith('open');
@@ -102,7 +111,7 @@ describe('담아 둔 메시지 — 패널 (#219)', () => {
         (tab === state ? [entry('m1', state)] : [])),
       updateSavedMessageState: vi.fn(async (_id: string, next: 'open' | 'done') => { state = next; }),
     });
-    render(<SavedMessages />);
+    renderSaved();
     await waitFor(() => expect(screen.getByTestId('saved-entry-m1')).toBeTruthy());
 
     fireEvent.click(screen.getByTestId('saved-toggle-m1'));
@@ -111,7 +120,7 @@ describe('담아 둔 메시지 — 패널 (#219)', () => {
     // '할 것' 탭에서 빠진다 — 재조회가 없으면 여기서 실패한다.
     await waitFor(() => expect(screen.queryByTestId('saved-entry-m1')).toBeNull());
     // '완료' 탭으로 옮기면 그 자리에 있다.
-    fireEvent.click(screen.getByText('완료'));
+    fireEvent.click(screen.getByTestId('saved-tab-done'));
     await waitFor(() => expect(screen.getByTestId('saved-entry-m1')).toBeTruthy());
   });
 
@@ -123,7 +132,7 @@ describe('담아 둔 메시지 — 패널 (#219)', () => {
         (tab === 'open' ? [entry('m1', 'open'), entry('m2', 'open')] : [])),
       updateSavedMessageState: vi.fn(() => new Promise<void>((r) => { release = r; })),
     });
-    render(<SavedMessages />);
+    renderSaved();
     await waitFor(() => expect(screen.getByTestId('saved-entry-m1')).toBeTruthy());
     expect(c.loadSavedMessages).toHaveBeenCalledTimes(1);
 
@@ -147,7 +156,7 @@ describe('담아 둔 메시지 — 패널 (#219)', () => {
       updateSavedMessageState: vi.fn((id: string) =>
         new Promise<void>((ok, fail) => { holds.set(id, { ok: () => ok(), fail }); })),
     });
-    render(<SavedMessages />);
+    renderSaved();
     await waitFor(() => expect(screen.getByTestId('saved-entry-m2')).toBeTruthy());
 
     // 연달아 둘을 누른다 — 둘 다 요청이 나가고 서로를 기다리지 않는다.
@@ -159,7 +168,7 @@ describe('담아 둔 메시지 — 패널 (#219)', () => {
 
     holds.get('m2')!.fail(new Error('boom'));
     await waitFor(() => expect(screen.getByTestId('saved-entry-m2')).toBeTruthy());
-    expect(screen.getByTestId('saved-move-failed')).toBeTruthy();
+    expect(screen.getByTestId('saved-move-failed-m2')).toBeTruthy();
     // 원래 자리(m1 다음)로 돌아온다.
     const ids = screen.getAllByTestId(/^saved-entry-/).map((el) => el.getAttribute('data-testid'));
     expect(ids).toEqual(['saved-entry-m1', 'saved-entry-m2']);
@@ -176,15 +185,15 @@ describe('담아 둔 메시지 — 패널 (#219)', () => {
       loadSavedMessages: vi.fn(async (tab: 'open' | 'done') => (tab === 'open' ? [entry('m1', 'open')] : [])),
       updateSavedMessageState: vi.fn(() => new Promise<void>(() => undefined)),
     });
-    render(<SavedMessages />);
+    renderSaved();
     await waitFor(() => expect(screen.getByTestId('saved-entry-m1')).toBeTruthy());
     fireEvent.click(screen.getByTestId('saved-toggle-m1'));
-    fireEvent.click(screen.getByText('완료'));
+    fireEvent.click(screen.getByTestId('saved-tab-done'));
     await waitFor(() => expect(c.loadSavedMessages).toHaveBeenCalledWith('done'));
     await waitFor(() => expect(screen.getByTestId('saved-entry-m1')).toBeTruthy());
-    expect(screen.getByTestId('saved-toggle-m1').textContent).toBe('↺');
+    expect(screen.getByTestId('saved-toggle-m1').getAttribute('aria-label')).toBe('할 일로 되돌리기');
     // 다시 할 것 탭으로 가도 서버 목록의 낡은 행이 되살아나지 않는다.
-    fireEvent.click(screen.getByText('할 것'));
+    fireEvent.click(screen.getByTestId('saved-tab-open'));
     await waitFor(() => expect(screen.getByTestId('saved-empty')).toBeTruthy());
   });
 
@@ -198,10 +207,10 @@ describe('담아 둔 메시지 — 패널 (#219)', () => {
         : new Promise<SavedMessageRow[]>((r) => { releaseDone = r; }))),
       updateSavedMessageState: vi.fn(() => new Promise<void>((r) => { releasePut = r; })),
     });
-    render(<SavedMessages />);
+    renderSaved();
     await waitFor(() => expect(screen.getByTestId('saved-entry-m1')).toBeTruthy());
     fireEvent.click(screen.getByTestId('saved-toggle-m1'));
-    fireEvent.click(screen.getByText('완료'));
+    fireEvent.click(screen.getByTestId('saved-tab-done'));
     await act(async () => { releasePut(); await Promise.resolve(); });
     await act(async () => { releaseDone([]); await Promise.resolve(); });
     await waitFor(() => expect(screen.getByTestId('saved-entry-m1')).toBeTruthy());
@@ -214,7 +223,7 @@ describe('담아 둔 메시지 — 패널 (#219)', () => {
       updateSavedMessageState: vi.fn(() => new Promise<void>(() => undefined)),
     });
     try {
-      render(<SavedMessages />);
+      renderSaved();
       await waitFor(() => expect(screen.getByTestId('saved-entry-m1')).toBeTruthy());
       fireEvent.click(screen.getByTestId('saved-toggle-m1'));
 
@@ -223,7 +232,7 @@ describe('담아 둔 메시지 — 패널 (#219)', () => {
       const bc = { loadSavedMessages: vi.fn(async () => [] as SavedMessageRow[]), loadSavedSummary: vi.fn(async () => ({ openCount: 0, messageIds: [] as string[] })) };
       reg.attachController(b.id, bc as unknown as ControllerType);
       act(() => useCommunityRegistry.getState().setActive(b.id));
-      fireEvent.click(screen.getByText('완료'));
+      fireEvent.click(screen.getByTestId('saved-tab-done'));
       await waitFor(() => expect(bc.loadSavedMessages).toHaveBeenCalledWith('done'));
       await waitFor(() => expect(screen.getByTestId('saved-empty')).toBeTruthy());
       expect(screen.queryByTestId('saved-entry-m1')).toBeNull();
@@ -233,38 +242,52 @@ describe('담아 둔 메시지 — 패널 (#219)', () => {
     }
   });
 
-  it('4. 삭제된 메시지는 "삭제된 메시지" 로 남고 누를 수 없다', async () => {
+  it('4. 지워진 글은 자리가 남고, 고르면 까닭과 [저장 풀기]만 선다', async () => {
     const c = fakeController({
       loadSavedMessages: vi.fn(async () => [entry('m1', 'open', { deleted: true, message: null })]),
     });
-    render(<SavedMessages />);
+    renderSaved();
 
     const row = await screen.findByTestId('saved-entry-m1');
-    expect(row.textContent).toContain('삭제된 메시지');
-    // 갈 곳이 없으므로 버튼이 아니다 — 눌러도 아무 일이 없는 버튼은 거짓 신호다.
-    expect(row.tagName).not.toBe('BUTTON');
+    expect(row.textContent).toContain('지워진 글');
+    expect(row.textContent).toContain('9월 1일에 저장');
+    // 끝냄으로 옮길 내용이 없다 — 읽기 칸에서 저장을 푼다.
+    expect(screen.queryByTestId('saved-toggle-m1')).toBeNull();
     fireEvent.click(row);
-    expect(c.openMessage).not.toHaveBeenCalled();
-    // 그래도 완료로 표시할 수는 있어야 한다 — 담아 둔 사실은 내 기록이다.
-    expect(screen.getByTestId('saved-toggle-m1')).toBeTruthy();
+    expect(screen.getByTestId('saved-reader-gone').textContent).toContain('이 글은 지워졌다');
+    expect(screen.queryByTestId('saved-reader-open')).toBeNull();
+    fireEvent.click(screen.getByTestId('saved-reader-unsave'));
+    expect(c.unsaveMessage).toHaveBeenCalledWith('m1');
   });
 
-  it('4b. 볼 수 없게 된 채널의 메시지(deleted=false, message=null)는 "삭제"가 아니라 "볼 수 없음"이다', async () => {
+  it('4b. 볼 수 없는 글은 "지워짐"이 아니고, 채널 이름을 어디에도 적지 않는다', async () => {
+    // 채널 목록에 이름이 아직 남아 있는 때다(c1 = general).
     fakeController({
       loadSavedMessages: vi.fn(async () => [entry('m1', 'open', { deleted: false, message: null })]),
     });
-    render(<SavedMessages />);
+    const { container } = renderSaved();
     const row = await screen.findByTestId('saved-entry-m1');
-    expect(row.textContent).toContain('이 채널을 볼 수 없어 내용을 보여 줄 수 없다');
-    expect(row.textContent).not.toContain('삭제된 메시지');
-    expect(screen.getByTestId('saved-toggle-m1')).toBeTruthy();
+    expect(row.textContent).toContain('볼 수 없는 채널');
+    expect(row.textContent).toContain('볼 수 없는 글');
+    expect(container.textContent).not.toContain('지워진 글');
+    expect(screen.getByTestId('saved-reader-gone').textContent).toContain('이 글을 볼 수 없다');
+    expect(container.innerHTML).not.toContain('general');
+  });
+
+  it('4c. 목록에 없는 채널은 id 를 대신 적지 않는다', async () => {
+    fakeController({
+      loadSavedMessages: vi.fn(async () => [entry('m1', 'open', { channelId: 'secret-channel-id', deleted: true, message: null })]),
+    });
+    const { container } = renderSaved();
+    await screen.findByTestId('saved-entry-m1');
+    expect(container.innerHTML).not.toContain('secret-channel-id');
   });
 
   it('조회 실패를 "없다" 로 그리지 않는다', async () => {
     fakeController({
       loadSavedMessages: vi.fn(async () => { throw new Error('boom'); }),
     });
-    render(<SavedMessages />);
+    renderSaved();
 
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('불러오지 못했다');
@@ -290,7 +313,7 @@ describe('담아 둔 메시지 — 툴바와 사이드바 (#219)', () => {
     // 칸은 하나다 — 상태는 이름과 `aria-pressed` 가 말한다(두 칸을 나란히 두면 어느 것이
     // 지금 상태인지 화면이 말하지 않는다).
     const btn = screen.getByTestId('toolbar-save');
-    expect(btn.getAttribute('aria-label')).toBe('담은 것 빼기');
+    expect(btn.getAttribute('aria-label')).toBe('저장 풀기');
     expect(btn.getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(btn);
     expect(c.unsaveMessage).toHaveBeenCalledWith('m9');
@@ -303,7 +326,7 @@ describe('담아 둔 메시지 — 툴바와 사이드바 (#219)', () => {
     useAppStore.getState().set({ savedIds: ['m9'], savedCount: 0 });
     render(<MessageItem message={msg('m9', 'c1', 5, 'later', 'u2')} />);
 
-    expect(screen.getByTestId('toolbar-save').getAttribute('aria-label')).toBe('담은 것 빼기');
+    expect(screen.getByTestId('toolbar-save').getAttribute('aria-label')).toBe('저장 풀기');
   });
 
   /**
@@ -425,7 +448,7 @@ describe('담아 둔 메시지 — 툴바와 사이드바 (#219)', () => {
 
     // savedIds 는 4개(완료 포함)지만 개수는 open 3 이다.
     const cell = screen.getByTestId('rail-saved');
-    expect(cell.getAttribute('aria-label')).toContain('담아 둔 메시지 3개');
+    expect(cell.getAttribute('aria-label')).toContain('저장한 글 3개');
     // 강조색 배지는 그리지 않는다 — 나를 막는 것이 아니다.
     expect(screen.queryByTestId('rail-saved-badge')).toBeNull();
   });
@@ -439,7 +462,7 @@ describe('담아 둔 메시지 — 툴바와 사이드바 (#219)', () => {
         onOpenSettings={vi.fn()} onManageCommunities={vi.fn()} onLogout={vi.fn()}
       />,
     );
-    expect(screen.getByTestId('rail-saved').getAttribute('aria-label')).not.toContain('담아 둔');
+    expect(screen.getByTestId('rail-saved').getAttribute('aria-label')).not.toContain('저장한 글 ');
   });
 });
 
@@ -478,7 +501,7 @@ describe('담아 둔 메시지 — Workspace 배선 (#219)', () => {
       savedSummary: vi.fn(async () => { throw new Error('summary down'); }),
     });
     setController(new Controller(api));
-    render(<SavedMessages />);
+    renderSaved();
     await waitFor(() => expect(screen.getByTestId('saved-entry-m1')).toBeTruthy());
 
     fireEvent.click(screen.getByTestId('saved-toggle-m1'));
@@ -486,7 +509,7 @@ describe('담아 둔 메시지 — Workspace 배선 (#219)', () => {
     await waitFor(() => expect(api.savedSummary).toHaveBeenCalled());
     await new Promise((r) => setTimeout(r, 0));
     expect(screen.queryByTestId('saved-entry-m1')).toBeNull();
-    expect(screen.queryByTestId('saved-move-failed')).toBeNull();
+    expect(screen.queryByTestId('saved-move-failed-m1')).toBeNull();
   });
 
   it('툴바에서 담으면 사이드바 배지가 갱신되고 패널이 그 행을 그린다', async () => {
@@ -494,7 +517,7 @@ describe('담아 둔 메시지 — Workspace 배선 (#219)', () => {
     render(<Workspace onLogout={vi.fn()} onOpenSettings={vi.fn()} />);
 
     // 담기 전에는 개수를 말하지 않는다.
-    expect(screen.getByTestId('rail-saved').getAttribute('aria-label')).not.toContain('담아 둔');
+    expect(screen.getByTestId('rail-saved').getAttribute('aria-label')).not.toContain('저장한 글 ');
 
     fireEvent.click(screen.getByTestId('toolbar-save'));
 
@@ -502,56 +525,78 @@ describe('담아 둔 메시지 — Workspace 배선 (#219)', () => {
     await waitFor(() => expect(api.saveMessage).toHaveBeenCalledWith('m9'));
     await waitFor(() => expect(
       screen.getByTestId('rail-saved').getAttribute('aria-label'),
-    ).toContain('담아 둔 메시지 1개'));
+    ).toContain('저장한 글 1개'));
 
     // 레일의 북마크 칸을 누르면 **사이드바 칸**이 그 목록을 세우고 그 행이 있다 — 모달이 아니다.
     fireEvent.click(screen.getByTestId('rail-saved'));
-    const panel = await screen.findByRole('region', { name: '저장된 메시지' });
+    const panel = await screen.findByRole('region', { name: '저장한 글' });
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(panel.closest('aside')).toBeTruthy();
     await waitFor(() => expect(within(panel).getByTestId('saved-entry-m9')).toBeTruthy());
   });
 
-  it('줄을 누르면 본문이 그 메시지로 가고 목록은 사이드바에 남는다', async () => {
+  it('줄을 누르면 옆에서 바로 읽고, [스레드에서 열기]를 눌러야 그 글이 있는 곳으로 간다', async () => {
     const { c } = realController();
     const openMessage = vi.spyOn(c, 'openMessage').mockResolvedValue(undefined);
     render(<Workspace onLogout={vi.fn()} onOpenSettings={vi.fn()} />);
-
     fireEvent.click(screen.getByTestId('toolbar-save'));
-    await waitFor(() => expect(
-      screen.getByTestId('rail-saved').getAttribute('aria-label'),
-    ).toContain('담아 둔 메시지 1개'));
+    await waitFor(() => expect(screen.getByTestId('rail-saved').getAttribute('aria-label')).toContain('저장한 글 1개'));
     fireEvent.click(screen.getByTestId('rail-saved'));
-    const row = await screen.findByTestId('saved-entry-m9');
+    fireEvent.click(await screen.findByTestId('saved-entry-m9'));
 
-    fireEvent.click(row);
-    expect(openMessage).toHaveBeenCalledWith('m9');
-    // 닫히지 않는다 — 다음 것을 보려고 다시 열 필요가 없다. 누른 줄이 고른 줄로 선다.
-    expect(screen.getByRole('region', { name: '저장된 메시지' })).toBeTruthy();
+    expect(openMessage).not.toHaveBeenCalled();
     expect(screen.getByTestId('saved-entry-m9').getAttribute('aria-current')).toBe('true');
+    expect(within(screen.getByTestId('saved-reader')).getByText('body of m9')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('saved-reader-open'));
+    expect(openMessage).toHaveBeenCalledWith('m9');
+    // 읽기 칸이 본문을 쥔 채면 채널이 가려진다.
+    expect(screen.queryByTestId('saved-reader')).toBeNull();
+  });
+
+  it('스레드에서 연 미리보기가 떠 있어도 저장 칸으로 가면 읽기 칸이 선다', async () => {
+    const { c } = realController();
+    vi.spyOn(c, 'issuePreview').mockImplementation(() => new Promise(() => undefined));
+    useAppStore.getState().set({ threadRootId: 'm9' });
+    render(<Workspace onLogout={vi.fn()} onOpenSettings={vi.fn()} />);
+    act(() => c.openArtifactPreview({ id: 'a1', filename: 'draft.html', mime: 'text/html', size: 10, meta: {} } as unknown as AttachmentRow, 'thread'));
+    expect(useAppStore.getState().artifactPreview).not.toBeNull();
+
+    fireEvent.click(screen.getByTestId('rail-saved'));
+    expect(await screen.findByTestId('saved-reader')).toBeTruthy();
+    expect(useAppStore.getState().artifactPreview).toBeNull();
+  });
+
+  it('저장 칸에 있을 때 채널로 가면 읽기 칸이 자리를 내준다', async () => {
+    realController();
+    render(<Workspace onLogout={vi.fn()} onOpenSettings={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('rail-saved'));
+    await screen.findByTestId('saved-reader');
+    act(() => useAppStore.getState().set({ channelRevealSeq: useAppStore.getState().channelRevealSeq + 1 }));
+    expect(screen.queryByTestId('saved-reader')).toBeNull();
   });
 
   it('사이드바가 접혀 있으면 북마크 칸이 펴서 목록을 보인다', async () => {
     realController();
     sidebarStorage.saveCollapsed(true);
     render(<Workspace onLogout={vi.fn()} onOpenSettings={vi.fn()} />);
-    expect(screen.queryByRole('region', { name: '저장된 메시지' })).toBeNull();
+    expect(screen.queryByRole('region', { name: '저장한 글' })).toBeNull();
 
     fireEvent.click(screen.getByTestId('rail-saved'));
-    expect(await screen.findByRole('region', { name: '저장된 메시지' })).toBeTruthy();
+    expect(await screen.findByRole('region', { name: '저장한 글' })).toBeTruthy();
     sidebarStorage.saveCollapsed(false);
   });
 
   // 10-15 버그: 칸을 연 채 툴바에서 담으면 목록이 그대로였다 — 칸은 탭·커뮤니티가 바뀔 때만 읽었다.
   it('칸을 열어 둔 채 담으면 "할 것" 맨 위에 바로 생긴다 — "불러오는 중" 깜빡임 없이', async () => {
-    const { api } = realController();
+    const { c, api } = realController();
     render(<Workspace onLogout={vi.fn()} onOpenSettings={vi.fn()} />);
     fireEvent.click(screen.getByTestId('rail-saved'));
-    const panel = await screen.findByRole('region', { name: '저장된 메시지' });
+    const panel = await screen.findByRole('region', { name: '저장한 글' });
     await within(panel).findByTestId('saved-empty');
     const readsBefore = (api.savedMessages as ReturnType<typeof vi.fn>).mock.calls.length;
 
-    fireEvent.click(screen.getByTestId('toolbar-save'));
+    act(() => { void c.saveMessage('m9', msg('m9', 'c1', 5, 'read me later', 'u2')); });
     await waitFor(() => expect(within(panel).getByTestId('saved-entry-m9')).toBeTruthy());
     expect(within(panel).queryByText('불러오는 중…')).toBeNull();
     // 뒤에서 그 탭을 조용히 다시 받는다 — 다른 기기 변경도 같은 길로 맞는다.
@@ -560,31 +605,31 @@ describe('담아 둔 메시지 — Workspace 배선 (#219)', () => {
   });
 
   it('왕복을 기다리지 않는다 — 다시 읽기가 끝나기 전에 담은 줄이 먼저 선다', async () => {
-    const { api } = realController();
+    const { c, api } = realController();
     render(<Workspace onLogout={vi.fn()} onOpenSettings={vi.fn()} />);
     fireEvent.click(screen.getByTestId('rail-saved'));
-    const panel = await screen.findByRole('region', { name: '저장된 메시지' });
+    const panel = await screen.findByRole('region', { name: '저장한 글' });
     await within(panel).findByTestId('saved-empty');
     // 이제부터의 목록 읽기는 답하지 않는다.
     (api.savedMessages as ReturnType<typeof vi.fn>).mockImplementation(() => new Promise(() => undefined));
 
-    fireEvent.click(screen.getByTestId('toolbar-save'));
+    act(() => { void c.saveMessage('m9', msg('m9', 'c1', 5, 'read me later', 'u2')); });
     await waitFor(() => expect(within(panel).getByTestId('saved-entry-m9')).toBeTruthy());
     expect(within(panel).queryByTestId('saved-empty')).toBeNull();
   });
 
   it('칸을 열어 둔 채 해제하면 그 줄이 바로 빠진다', async () => {
-    const { api } = realController();
+    const { c, api } = realController();
     render(<Workspace onLogout={vi.fn()} onOpenSettings={vi.fn()} />);
     fireEvent.click(screen.getByTestId('toolbar-save'));
-    await waitFor(() => expect(screen.getByTestId('toolbar-save').getAttribute('aria-label')).toBe('담은 것 빼기'));
+    await waitFor(() => expect(screen.getByTestId('toolbar-save').getAttribute('aria-label')).toBe('저장 풀기'));
     fireEvent.click(screen.getByTestId('rail-saved'));
-    const panel = await screen.findByRole('region', { name: '저장된 메시지' });
+    const panel = await screen.findByRole('region', { name: '저장한 글' });
     await within(panel).findByTestId('saved-entry-m9');
     (api.unsaveMessage as ReturnType<typeof vi.fn>).mockImplementation(async () => undefined);
     (api.savedMessages as ReturnType<typeof vi.fn>).mockImplementation(() => new Promise(() => undefined));
 
-    fireEvent.click(screen.getByTestId('toolbar-save'));
+    act(() => { void c.unsaveMessage('m9'); });
     await waitFor(() => expect(within(panel).queryByTestId('saved-entry-m9')).toBeNull());
   });
 
@@ -592,7 +637,7 @@ describe('담아 둔 메시지 — Workspace 배선 (#219)', () => {
     const { c, api } = realController();
     render(<Workspace onLogout={vi.fn()} onOpenSettings={vi.fn()} />);
     fireEvent.click(screen.getByTestId('rail-saved'));
-    const panel = await screen.findByRole('region', { name: '저장된 메시지' });
+    const panel = await screen.findByRole('region', { name: '저장한 글' });
     await within(panel).findByTestId('saved-empty');
     (api.savedMessages as ReturnType<typeof vi.fn>).mockImplementation(async (state: 'open' | 'done') =>
       (state === 'open' ? [entry('m7', 'open')] : []));
@@ -609,7 +654,7 @@ describe('담아 둔 메시지 — Workspace 배선 (#219)', () => {
       (state === 'open' ? [entry('m7', 'open')] : []));
     render(<Workspace onLogout={vi.fn()} onOpenSettings={vi.fn()} />);
     fireEvent.click(screen.getByTestId('rail-saved'));
-    const panel = await screen.findByRole('region', { name: '저장된 메시지' });
+    const panel = await screen.findByRole('region', { name: '저장한 글' });
     await within(panel).findByTestId('saved-entry-m7');
     (api.savedMessages as ReturnType<typeof vi.fn>).mockImplementation(() => new Promise(() => undefined));
 
@@ -626,8 +671,156 @@ describe('담아 둔 메시지 — Workspace 배선 (#219)', () => {
     fireEvent.click(screen.getByTestId('toolbar-save'));
     await waitFor(() => expect(
       screen.getByTestId('rail-saved').getAttribute('aria-label'),
-    ).toContain('담아 둔 메시지 1개'));
+    ).toContain('저장한 글 1개'));
 
-    expect(screen.getByTestId('toolbar-save').getAttribute('aria-label')).toBe('담은 것 빼기');
+    expect(screen.getByTestId('toolbar-save').getAttribute('aria-label')).toBe('저장 풀기');
+  });
+});
+
+/** 읽는 중에 볼 수 없게 된 글 — 서버 답을 기다리지 않고 치운다. 다시 읽기는 일부러 답하지 않게 둔다. */
+describe('저장한 글 — 읽는 중에 사라지면 바로 치운다', () => {
+  const SECRET = 'body of m1';
+  const live = async (rows = [entry('m1', 'open'), entry('m2', 'open', { channelId: 'c2' })]) => {
+    const api = fakeApi({
+      savedMessages: vi.fn(async (state: 'open' | 'done') => (state === 'open' ? rows : [])),
+      savedSummary: vi.fn(async () => ({ openCount: rows.length, messageIds: rows.map((r) => r.messageId) })),
+    });
+    const c = new Controller(api);
+    setController(c);
+    useAppStore.getState().set({ channels: [chan('c1', 'general'), chan('c2', 'other')], connected: true });
+    const view = renderSaved();
+    await within(screen.getByTestId('saved-reader')).findByText(SECRET);
+    const reads = api.savedMessages as ReturnType<typeof vi.fn>;
+    reads.mockImplementation(() => new Promise(() => undefined));
+    const emit = (e: unknown): void => act(() => { (c as unknown as { handleEvent: (e: unknown) => void }).handleEvent(e); });
+    return { ...view, api, reads, emit };
+  };
+
+  it('지워지면 본문과 쓴 사람이 두 칸에서 함께 사라진다', async () => {
+    const { container, emit, reads } = await live();
+    const before = reads.mock.calls.length;
+    emit({ type: 'message.deleted', channelId: 'c1', messageId: 'm1' });
+    expect(container.innerHTML).not.toContain(SECRET);
+    expect(screen.getByTestId('saved-reader-gone').textContent).toContain('이 글은 지워졌다');
+    expect(screen.getByTestId('saved-reader').textContent).not.toContain('someone');
+    expect(reads.mock.calls.length).toBe(before + 1);
+  });
+
+  it('받는 중에 지워지거나 고쳐지면 늦게 온 옛 답이 옛 본문을 세우지 않는다', async () => {
+    const answers: ((rows: SavedMessageRow[]) => void)[] = [];
+    const api = fakeApi({
+      savedMessages: vi.fn(() => new Promise<SavedMessageRow[]>((r) => { answers.push(r); })),
+      savedSummary: vi.fn(async () => ({ openCount: 2, messageIds: ['m1', 'm2'] })),
+    });
+    const c = new Controller(api);
+    setController(c);
+    const { container } = renderSaved();
+    await waitFor(() => expect(answers).toHaveLength(1));
+
+    // 고침: 받는 중이던 답은 버리고 다시 받는다.
+    act(() => useAppStore.getState().set({ savedEdit: msg('m2', 'c1', 3, 'new text', 'u2') }));
+    expect(answers).toHaveLength(2);
+    await act(async () => { answers[0]!([entry('m2', 'open')]); await Promise.resolve(); });
+    expect(container.innerHTML).not.toContain('body of m2');
+
+    // 삭제: 이미 아는 삭제를 온 답에 겹친다.
+    act(() => useAppStore.getState().set({ goneMessageIds: ['m1'] }));
+    await act(async () => { answers.at(-1)!([entry('m1', 'open')]); await Promise.resolve(); });
+    await screen.findByTestId('saved-entry-m1');
+    expect(container.innerHTML).not.toContain(SECRET);
+    expect(screen.getByTestId('saved-reader-gone').textContent).toContain('이 글은 지워졌다');
+  });
+
+  it('채널에서 빠지면 본문·쓴 사람·채널 이름이 사라지고 다른 채널의 글은 남는다', async () => {
+    const { container, emit } = await live();
+    emit({ type: 'channel.deleted', channelId: 'c1' });
+    expect(container.innerHTML).not.toContain(SECRET);
+    expect(container.innerHTML).not.toContain('general');
+    expect(screen.getByTestId('saved-reader-gone').textContent).toContain('이 글을 볼 수 없다');
+    expect(screen.getByTestId('saved-entry-m2').textContent).toContain('body of m2');
+  });
+
+  it('지워지기 전에 떠난 읽기가 늦게 와도 본문이 되살아나지 않는다', async () => {
+    const { container, emit, reads } = await live();
+    let late!: (rows: SavedMessageRow[]) => void;
+    reads.mockImplementationOnce(() => new Promise((r) => { late = r; }));
+    emit({ type: 'saved.changed', messageId: 'm2', state: 'open', accountId: 'u1' });
+    emit({ type: 'message.deleted', channelId: 'c1', messageId: 'm1' });
+    await act(async () => { late([entry('m1', 'open')]); await Promise.resolve(); });
+    expect(container.innerHTML).not.toContain(SECRET);
+  });
+
+  it('옮기는 중에 지워진 글은 옮기기가 실패해도 본문 없이 돌아온다', async () => {
+    const { container, emit, api } = await live();
+    let fail!: (e: Error) => void;
+    (api.updateSavedMessage as ReturnType<typeof vi.fn>).mockImplementation(() => new Promise((_ok, no) => { fail = no; }));
+    fireEvent.click(screen.getByTestId('saved-toggle-m1'));
+    emit({ type: 'message.deleted', channelId: 'c1', messageId: 'm1' });
+    await act(async () => { fail(new Error('boom')); await Promise.resolve(); });
+    expect((await screen.findByTestId('saved-entry-m1')).textContent).toContain('지워진 글');
+    expect(container.innerHTML).not.toContain(SECRET);
+  });
+
+  it('고쳐진 글은 새 글로 바뀌고, 다시 이어지면 목록을 새로 받는다', async () => {
+    const { container, emit, reads } = await live();
+    await waitFor(() => expect(useAppStore.getState().savedIds).toContain('m1'));
+    emit({ type: 'message.updated', message: msg('m1', 'c1', 3, 'fixed text', 'u2') });
+    expect(container.innerHTML).not.toContain(SECRET);
+    expect(screen.getByTestId('saved-reader').textContent).toContain('fixed text');
+    const before = reads.mock.calls.length;
+    act(() => useAppStore.getState().set({ connected: false }));
+    act(() => useAppStore.getState().set({ connected: true }));
+    expect(reads.mock.calls.length).toBe(before + 1);
+  });
+});
+
+describe('저장한 글 — 읽기 칸', () => {
+  const three = () => vi.fn(async (tab: 'open' | 'done') => (tab === 'open' ? ['m1', 'm2', 'm3'].map((id) => entry(id, 'open')) : []));
+
+  it('끝냄으로 옮기면 같은 자리의 다음 글이 서고, 두 번 누름의 둘째는 그 글을 건드리지 않는다', async () => {
+    const c = fakeController({ loadSavedMessages: three() });
+    renderSaved();
+    fireEvent.click(await screen.findByTestId('saved-entry-m2'));
+    fireEvent.click(screen.getByTestId('saved-reader-toggle'), { detail: 1 });
+    fireEvent.click(screen.getByTestId('saved-reader-toggle'), { detail: 2 });
+    expect(c.updateSavedMessageState).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('saved-reader').textContent).toContain('body of m3');
+  });
+
+  it('되돌려진 줄에서 다시 시도할 수 있다', async () => {
+    const update = vi.fn().mockRejectedValueOnce(new Error('boom')).mockResolvedValue(undefined);
+    fakeController({ loadSavedMessages: three(), updateSavedMessageState: update });
+    renderSaved();
+    fireEvent.click(await screen.findByTestId('saved-toggle-m1'));
+    const note = await screen.findByTestId('saved-move-failed-m1');
+    expect(note.textContent).toContain('「끝낸 것」으로 옮기지 못해 되돌렸다');
+    fireEvent.click(within(note).getByRole('button'));
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId('saved-entry-m1')).toBeNull();
+  });
+
+  it('저장을 풀지 못하면 글을 두고 까닭을 말한다', async () => {
+    fakeController({ loadSavedMessages: three(), unsaveMessage: vi.fn(async () => { throw new Error('boom'); }) });
+    renderSaved();
+    fireEvent.click(await screen.findByTestId('saved-reader-unsave'));
+    expect((await screen.findByRole('alert')).textContent).toContain('저장을 풀지 못했다 — boom');
+    expect(screen.getByTestId('saved-entry-m1')).toBeTruthy();
+  });
+
+  it('저장한 것이 하나도 없으면 탭 대신 모으는 법을 말한다', async () => {
+    fakeController();
+    renderSaved();
+    await waitFor(() => expect(screen.getByTestId('saved-empty').textContent).toContain('저장한 글이 없다'));
+    expect(screen.queryByTestId('saved-tab-done')).toBeNull();
+    expect(screen.getByTestId('saved-reader-empty').textContent).toBe('고른 글이 없다');
+  });
+});
+
+describe('저장 목록의 미리보기', () => {
+  it('맨 앞의 부름·주소·마크다운 기호를 걷는다', () => {
+    expect(savedPreview('@writer harkroom://message/abc **재료 검색** [표](https://example.com/a) 봐 줘')).toBe('↗ 재료 검색 표 봐 줘');
+    expect(savedPreview('# 제목\n\n| 화면 | 전 |\n|---|---|\n| 목록 | 1초 |')).toBe('제목 화면 전 목록 1초');
+    // 부르기만 한 글은 빈 줄이 되지 않는다.
+    expect(savedPreview('@writer')).toBe('@writer');
   });
 });

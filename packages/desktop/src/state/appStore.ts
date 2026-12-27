@@ -2,7 +2,7 @@ import type { PlanAsk } from '../lib/planRef';
 import { create } from 'zustand';
 import type { AttachmentSaveState } from '../lib/attachmentSaveProgress';
 import { draftsStorage, stickyMentionsStorage } from '../lib/prefs';
-import type { AccountStatus, AccountView, AgentTeamRow, AttachmentRow, ChannelAutoMentionRow, ThreadAgentModelView, ChannelDoc, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, DmView, HandleGroupRow, InboxEntry, LeaseRow, MessageRow, PinRow, ProjectionStatus, SavedMessageRow, ServerVersion, ThreadStatusReaction, ThreadPlanProgress, ThreadPlanView } from '@harkroom/shared';
+import type { AccountStatus, AccountView, AgentTeamRow, AttachmentRow, ChannelAutoMentionRow, ThreadAgentModelView, ChannelDoc, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, DmView, HandleGroupRow, InboxEntry, LeaseRow, MessageRow, PinRow, ProjectionStatus, SavedMessageRow, ServerVersion, ThreadStatusReaction, ThreadPlanProgress, ThreadPlanView, ThreadTitle } from '@harkroom/shared';
 import type { ObservedRunner, RunnerState } from '../lib/runnerLauncher';
 import type { NotifiedSummary } from '../lib/notified';
 import { withUiCheck, type UiCheckEvent } from '../lib/uiChecklist';
@@ -105,6 +105,8 @@ export interface AppState {
   teams: AgentTeamRow[] | null;
   channels: ChannelRow[];
   dms: DmView[];
+  /** `dms` 를 받은 `GET /dms` 를 보내기 직전의 `liveMark()`. 이 뒤에 실시간으로 온 글만 `dms` 의 마지막 글을 이긴다. */
+  dmsAsOf: number;
   activeChannelId: string | null;
   threadRootId: string | null;
   messages: Record<string, MessageRow[]>;
@@ -162,12 +164,20 @@ export interface AppState {
    * 채널로 가는 이동(`channelRevealSeq`)이 나면 `Workspace` 가 내려놓는다. 영속하지 않는다.
    */
   myTurnOpen: boolean;
+  /** 「변경 제안」 화면이 본문을 빌렸나. 규칙은 `myTurnOpen` 과 같고, 둘이 함께 켜지지 않는다. */
+  proposalsOpen: boolean;
   artifactPreview: AttachmentRow | null;
   /**
    * 그 카드를 **어느 칸에서** 눌렀나(designer 수정 1). 미리보기가 열린 동안 내용 칸은 둘 — 누른 칸 + 미리보기 —
    * 이고 나머지(채널·스레드·터미널)는 접었다가 닫으면 그대로 돌아온다(`Workspace.tsx`).
    */
   artifactPreviewFrom: 'channel' | 'thread' | null;
+  /**
+   * 「창 전체로 열기」 요청 번호. 글 안 뷰어의 [크게 보기]가 올리고, 보통 열기(카드)·닫기는 0 으로 되돌린다.
+   * 0 보다 크면 패널은 창 전체(⤢)로 서고 Esc 는 패널로 접지 않고 바로 닫는다(연 적 없는 패널로 돌아가지 않게).
+   * 같은 판을 다시 눌러도 다시 펼쳐지도록 불 값이 아니라 늘어나는 번호다.
+   */
+  artifactPreviewExpandSeq: number;
   /** 시트를 어느 탭으로 여는가. `leave` 는 멤버 탭에서 나가기 절차를 바로 시작한다(메뉴의 "나가기"). null = 정보. */
   channelSheetTab: 'info' | 'members' | 'notify' | 'agents' | 'leave' | null;
   leases: LeaseRow[];
@@ -273,6 +283,13 @@ export interface AppState {
    */
   savedChange: { seq: number; messageId: string; state: 'open' | 'done' | null; row?: SavedMessageRow } | null;
   /**
+   * 이 세션에서 지워졌다고 들은 글 id(최근 것만). 저장 화면은 글의 사본을 들고 있어 채널 줄을 빼는
+   * 것만으로는 본문이 남는다 — 이 목록을 보고 바로 치운다. 한 묶음에 여럿이 와도 잃지 않게 목록이다.
+   */
+  goneMessageIds: string[];
+  /** 저장해 둔 글이 고쳐졌다 — 저장 화면이 들고 있는 사본을 새 글로 바꾼다. */
+  savedEdit: MessageRow | null;
+  /**
    * 채널별 멤버 목록. channelId → members. **키가 없는 것과 빈 배열은 다르다** —
    * 없으면 "아직 안 받았다", 빈 배열이면 "정말 아무도 없다"다. 조회 실패를 빈 배열로
    * 채우면 그 구분이 사라져 나가기 경고가 조용히 꺼진다.
@@ -296,7 +313,7 @@ export interface AppState {
   /** 단계에 대해 묻는 중인 스레드 — 작성칸 위 띠가 그린다. 뿌리 id 가 키다. */
   planAsks: Record<string, PlanAsk>;
   /** 계획판이 그 단계로 갈 차례다. 패널·창이 받아 스크롤하고 비운다. */
-  planFocus: { rootId: string; stepId: string; at: number } | null;
+  planFocus: { rootId: string; stepId: string; at: number; window?: string | null } | null;
   /**
    * 스코프별 초안. 키는 scopeKey (channelId 또는 thread:<rootId>).
    * 설정과 달리 사용자가 쓴 문장 전체이므로 로그아웃 시 반드시 삭제한다.
@@ -352,6 +369,11 @@ export interface AppState {
    */
   gates: GateItem[];
   /**
+   * 터미널을 열어 카드에서 내린 관문(읽기 전용 gate 창, C안). 카드는 내려도 「사람 손을 기다린다」는 사실은
+   * `agent.attention.cleared` 까지 남는다 — 터미널 패널이 붉은 배너·「입력 기다림」 배지를 그 사실로 판정한다.
+   */
+  openedGates: GateItem[];
+  /**
    * **조용한 실패로 끝난 집합 호출**(정본 문서: 집합 호출의 결과). messageId → 말할 한 줄.
    *
    * 왜 `MessageRow` 가 아니라 여기인가: 이 사실은 서버에서 **헤더로** 오고
@@ -401,6 +423,13 @@ export interface AppState {
    * 다음 이동 때 갈아탄다(`openChannel` 이 지우고 `openMessage` 가 다시 건다).
    */
   highlightedMessageId: string | null;
+  /**
+   * 강조가 **어느 창의 것인가**(2026-12-09 소유자 신고: 새 창에서 링크를 누르면 메인도 같이 움직였다).
+   * `null` 은 메인 창, 문자열은 새 창의 키(`lib/appWindows` 의 `appWindowKey`)다. 화면은 자기 창 몫만 읽는다
+   * (`state/windowView` 의 `useHighlightedId`) — 같은 스레드를 메인과 새 창이 함께 띄워도 누른 창만 그 줄로 간다.
+   * 강조를 거는 곳이 이 값을 같이 적지 않으면 메인이다(지금까지와 같다).
+   */
+  highlightIn: string | null;
   /**
    * **본문 자리를 채널에게 돌려 달라는 요구**를 센 수(2026-09-16).
    *
@@ -507,6 +536,11 @@ export interface AppState {
   /** 지금까지의 실시간 갱신 차례. 페이지 조회를 보내기 **직전**에 읽어 `upsertMessages` 의 `asOf` 로 준다. */
   liveMark(): number;
   /**
+   * 그 행의 **본문**이 마지막으로 실시간으로 온 차례(없으면 0). 리액션·제목처럼 본문을 싣지 않는 갱신은 세지
+   * 않는다 — 끊긴 사이 고쳐진 옛 본문에 리액션만 붙어도 새 글로 보이면 안 된다.
+   */
+  liveBodyAt(messageId: string): number;
+  /**
    * 스레드 루트의 두 집계를 함께 움직인다(2026-09-09). 예전 이름은 `incrementReplyCount`
    * 였고 **더하기만** 있었다 — 답글을 지워도 그 수가 줄지 않아, 다시 받아오기 전까지
    * 채널이 없는 답글을 셌다.
@@ -523,6 +557,8 @@ export interface AppState {
   applyThreadStatus(channelId: string, rootId: string, statusReaction: ThreadStatusReaction | null): void;
   /** `thread.plan.changed`(P1) — 루트 행의 칩 값만 바꾼다(architect D-b). 패널 판은 rev 를 보고 따로 다시 받는다. */
   applyThreadPlanProgress(channelId: string, rootId: string, planProgress: ThreadPlanProgress | null): void;
+  /** `thread.title.changed`(마이그 250)·고치기 응답 — 루트 행의 제목 칸을 갈아 끼운다. `null` 은 「제목 없음」. */
+  applyThreadTitle(channelId: string, rootId: string, threadTitle: ThreadTitle | null): void;
   removeMessage(channelId: string, messageId: string): void;
   /**
    * **페이지가 말한 범위에서 그 페이지에 없는 줄을 뺀다** — 끊긴 사이 지워진 줄이다(삭제 이벤트는 끊긴 소켓과
@@ -576,15 +612,15 @@ export interface AppState {
 export const NO_TEAMS: AgentTeamRow[] = [];
 
 const initial = {
-  me: null, accounts: {}, groups: [], teams: null, channels: [], dms: [], activeChannelId: null, threadRootId: null,
+  me: null, accounts: {}, groups: [], teams: null, channels: [], dms: [], dmsAsOf: 0, activeChannelId: null, threadRootId: null,
   messages: {}, typing: {}, hasMore: {}, firstPageLoading: {}, backfilling: {}, olderFailed: {}, unread: [], reads: {}, dividerSeq: {},
-  online: [], terminalTarget: null, channelSheetId: null, myTurnOpen: false, artifactPreview: null, artifactPreviewFrom: null, channelSheetTab: null, leases: [], connected: false, link: 'online' as AppState['link'], offlineSince: null, threadFetch: null as AppState['threadFetch'], serverVersion: null, workspaceIconUrl: null,
+  online: [], terminalTarget: null, channelSheetId: null, myTurnOpen: false, proposalsOpen: false, artifactPreview: null, artifactPreviewFrom: null, artifactPreviewExpandSeq: 0, channelSheetTab: null, leases: [], connected: false, link: 'online' as AppState['link'], offlineSince: null, threadFetch: null as AppState['threadFetch'], serverVersion: null, workspaceIconUrl: null,
   projectionStatus: null, projectionStatusError: null,
   channelPrefs: {}, channelSections: null, pins: {}, channelDocs: {}, channelMembers: {}, channelAutoMentions: {}, threadAgentModels: {}, threadPlans: {}, threadPlanDenied: {}, planAsks: {}, planFocus: null, drafts: {}, stickyMentions: {}, uploads: {},
-  history: [], historyIndex: -1, notices: [], attachmentSaving: {}, saveToast: null, gates: [], notifiedGaps: {}, projectionBannerDismissed: null, serverCompatBannerDismissed: null, operatorStartupIssue: null, operatorStartupBannerDismissed: null,
+  history: [], historyIndex: -1, notices: [], attachmentSaving: {}, saveToast: null, gates: [], openedGates: [], notifiedGaps: {}, projectionBannerDismissed: null, serverCompatBannerDismissed: null, operatorStartupIssue: null, operatorStartupBannerDismissed: null,
   ownSendIds: {}, sendsInFlight: {},
-  highlightedMessageId: null, channelRevealSeq: 0,
-  runnerStates: {}, daemonRunners: {}, appVersion: null, savedIds: [], savedCount: 0, savedChange: null,
+  highlightedMessageId: null, highlightIn: null, channelRevealSeq: 0,
+  runnerStates: {}, daemonRunners: {}, appVersion: null, savedIds: [], savedCount: 0, savedChange: null, goneMessageIds: [] as string[], savedEdit: null,
   linkPreviewReadyAt: {}, skillsRevision: 0, operatorsRevision: 0,
 };
 
@@ -619,6 +655,14 @@ export function keepThreadFacts(prev: MessageRow | undefined, next: MessageRow):
   if (next.planProgress === undefined && prev.planProgress !== undefined) {
     out = { ...out, planProgress: prev.planProgress };
   }
+  // 스레드 제목(마이그 250): 키 없는 갱신은 「모른다」 — 앞 값을 지킨다. 서버는 제목 있는 루트에만 키를 싣는다.
+  if (next.threadTitle === undefined && prev.threadTitle !== undefined) {
+    out = { ...out, threadTitle: prev.threadTitle };
+  }
+  // 작업 기록의 처음·끝 시각: 채널 목록 응답에만 실린다. 웹소켓·단건 행에는 키가 없으니 앞 값을 지킨다.
+  if (next.workLog === undefined && prev.workLog !== undefined) {
+    out = { ...out, workLog: prev.workLog };
+  }
   return out;
 }
 
@@ -640,6 +684,7 @@ export function createAppStore() {
   let liveSeq = 0;
   const liveTouched = new Map<string, number>();
   const touch = (id: string) => { liveTouched.set(id, ++liveSeq); };
+  const liveBody = new Map<string, number>();
   return create<AppState>((set, get) => ({
     ...initial,
     set: (partial) => {
@@ -647,7 +692,12 @@ export function createAppStore() {
       if (target) {
         const gates = get().gates.filter((g) => !(g.agentAccountId === target.agentAccountId
           && g.channelId === target.channelId && g.threadRootId === target.threadRootId));
-        if (gates.length !== get().gates.length) { set({ ...partial, gates }); return; }
+        if (gates.length !== get().gates.length) {
+          const opened = get().gates.filter((g) => !gates.includes(g));
+          const openedGates = [...get().openedGates.filter((g) => !opened.some((o) => o.sessionId === g.sessionId)), ...opened];
+          set({ ...partial, gates, openedGates });
+          return;
+        }
       }
       set(partial);
     },
@@ -660,15 +710,19 @@ export function createAppStore() {
     raiseGate: (gate) => set({
       gates: [...get().gates.filter((g) => g.sessionId !== gate.sessionId), { ...gate, dismissed: false }],
     }),
-    clearGate: (sessionId) => set({ gates: get().gates.filter((g) => g.sessionId !== sessionId) }),
+    clearGate: (sessionId) => set({
+      gates: get().gates.filter((g) => g.sessionId !== sessionId),
+      openedGates: get().openedGates.filter((g) => g.sessionId !== sessionId),
+    }),
     dismissGate: (sessionId) => set({
       gates: get().gates.map((g) => (g.sessionId === sessionId ? { ...g, dismissed: true } : g)),
     }),
     liveMark: () => liveSeq,
+    liveBodyAt: (id) => liveBody.get(id) ?? 0,
     upsertMessages: (channelId, rows, asOf) => {
       const byId = new Map((get().messages[channelId] ?? []).map((m) => [m.id, m]));
       for (const r of rows) {
-        if (asOf === undefined) touch(r.id);
+        if (asOf === undefined) { touch(r.id); liveBody.set(r.id, liveSeq); }
         // 페이지를 보낸 뒤에 실시간으로 바뀐(또는 지워진) 행은 그 페이지로 덮지 않는다 — 그 뒤의 변화는 이벤트로
         // 온다. 실시간 행에 비어 오는 스레드 재료(`keepThreadFacts`)만 페이지 것으로 채운다.
         else if ((liveTouched.get(r.id) ?? 0) > asOf) {
@@ -712,6 +766,13 @@ export function createAppStore() {
           ? { ...planProgress, undisposed: prev.undisposed }
           : planProgress;
       const next = rows.map((m) => (m.id === rootId ? { ...m, planProgress: keepUndisposed(m.planProgress) } : m));
+      set({ messages: { ...get().messages, [channelId]: next } });
+    },
+    applyThreadTitle: (channelId, rootId, threadTitle) => {
+      const rows = get().messages[channelId];
+      if (!rows || !rows.some((m) => m.id === rootId)) return;
+      touch(rootId);
+      const next = rows.map((m) => (m.id === rootId ? { ...m, threadTitle } : m));
       set({ messages: { ...get().messages, [channelId]: next } });
     },
     applyThreadStatus: (channelId, rootId, statusReaction) => {

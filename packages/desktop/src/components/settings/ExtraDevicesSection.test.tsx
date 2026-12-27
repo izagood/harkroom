@@ -7,10 +7,10 @@ import { ApiError, type AllowedOperatorsView } from '../../lib/api';
 import { usePrefsStore } from '../../state/prefsStore';
 
 /**
- * MO6 — 「추가로 돌릴 기기」. 지키는 것:
+ * MO6 — 「도는 기기」(옛 「추가로 돌릴 기기」). 지키는 것:
  * 1) 꺼짐·shadow·옛 서버·404 에서는 **아무것도 그리지 않는다** — 그래야 「어디서 돌리나」 절이 지금과 글자 하나까지 같다.
  * 2) 켬일 때 재시작은 API 와 1:1(전부=쿼리 없음, 하나=operatorId), 409 `not_allowed_device` 는 안내 + 목록 다시 읽기.
- * 3) 더하기 거절 3종은 각자의 문장, 남의 기기는 「소유자 아님」, 2대 이상이면 모델 교집합 힌트.
+ * 3) 더하기 거절 3종은 각자의 문장, 남의 기기는 「책임자 아님」, 2대 이상이면 모델 교집합 힌트.
  */
 beforeEach(() => { usePrefsStore.getState().setLocale('ko'); });
 afterEach(() => { cleanup(); setController(null); usePrefsStore.getState().setLocale('system'); });
@@ -84,8 +84,8 @@ describe('on — device list', () => {
     expect(rows[0]!.textContent).toContain('mac-a');
     expect(rows[0]!.textContent).toContain('기본');
     expect(rows[2]!.textContent).toContain('끊김');
-    expect(rows[2]!.textContent).toContain('소유자 아님');
-    expect(rows[1]!.textContent).not.toContain('소유자 아님');
+    expect(rows[2]!.textContent).toContain('책임자 아님');
+    expect(rows[1]!.textContent).not.toContain('책임자 아님');
     expect(screen.getByTestId('agent-extra-devices-model-hint').textContent).toBe('3대 모두 쓸 수 있는 모델·effort만 고를 수 있다.');
   });
 
@@ -135,7 +135,7 @@ describe('on — device list', () => {
   });
 
   for (const [code, text] of [
-    ['personal_on_foreign_operator', '더하지 못했다: 개인 자격증명을 쥔 에이전트는 소유자 자신의 기기에서만 돈다.'],
+    ['personal_on_foreign_operator', '더하지 못했다: 개인 자격증명을 쥔 에이전트는 책임자 자신의 기기에서만 돈다.'],
     ['no_credential_on_operator', '더하지 못했다: 그 기기에서 쓸 수 있는 실행 자격이 없다.'],
     ['not_assigned', '더하지 못했다: 먼저 기본 기기를 정하라.'],
   ] as const) {
@@ -167,5 +167,173 @@ describe('on — device list', () => {
     expect(box.textContent).not.toContain('someone');
     expect(box.textContent).toContain('그 기기 주인만 바꿀 수 있다');
     expect(box.querySelector('select, input')).toBeNull();
+  });
+});
+
+describe('RT6 — add a device together with a line (AG4)', () => {
+  const view: AllowedOperatorsView = { allowed: [row(A)], mode: 'on' };
+  const CRED = '11111111-1111-4111-8111-111111111111';
+  function mountWith(extra: Record<string, unknown>, props: Record<string, unknown>) {
+    const listAllowedOperators = vi.fn(async () => view);
+    setController({ listAllowedOperators, ...extra } as unknown as Controller);
+    render(<ExtraDevicesSection agentId="ag" assignedOperatorId={A} operators={OPS} isAdmin myId={ME} {...props} />);
+  }
+  async function pickB() {
+    fireEvent.click(await screen.findByText('＋ 기기 더하기'));
+    fireEvent.change(screen.getByLabelText('기기 고르기…'), { target: { value: B } });
+    fireEvent.click(screen.getByText('더하기'));
+  }
+
+  it('no_credential_on_operator asks for a line instead of refusing, then sends device + line in one request', async () => {
+    const addAllowedOperator = vi.fn()
+      .mockRejectedValueOnce(new ApiError(409, 'no_credential_on_operator', 'no credential'))
+      .mockResolvedValueOnce(undefined);
+    const onChanged = vi.fn();
+    const lineChoices = vi.fn(() => [{ id: CRED, name: '기기 로그인 · 로컬', kind: 'local' }]);
+    mountWith({ addAllowedOperator }, { lineChoices, onChanged });
+    await pickB();
+    const box = await screen.findByTestId('agent-extra-devices-need-line');
+    expect(box.textContent).toContain('linux-b');
+    expect(screen.queryByTestId('agent-extra-devices-notice')).toBeNull();
+    expect(addAllowedOperator).toHaveBeenLastCalledWith('ag', B);
+    // 줄을 고르기 전에는 더하기가 잠긴다.
+    expect((screen.getByText('더하기') as HTMLButtonElement).disabled).toBe(true);
+    // 잠긴 버튼에서 포커스가 본문으로 빠지지 않는다 — 첫 줄로 옮기고, 안내는 화면 읽기에 알린다.
+    expect(document.activeElement).toBe(screen.getByLabelText('기기 로그인 · 로컬'));
+    expect(box.querySelector('[role="status"]')?.textContent).toContain('linux-b');
+    fireEvent.click(screen.getByLabelText('기기 로그인 · 로컬'));
+    fireEvent.click(screen.getByText('더하기'));
+    await waitFor(() => expect(addAllowedOperator).toHaveBeenLastCalledWith('ag', B, CRED));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('agent-extra-devices-need-line')).toBeNull();
+  });
+
+  it('with nothing to pick the refusal sentence stays', async () => {
+    const addAllowedOperator = vi.fn().mockRejectedValue(new ApiError(409, 'no_credential_on_operator', 'no credential'));
+    mountWith({ addAllowedOperator }, { lineChoices: () => [] });
+    await pickB();
+    expect((await screen.findByTestId('agent-extra-devices-notice')).textContent).toContain('실행 자격이 없다');
+    expect(screen.queryByTestId('agent-extra-devices-need-line')).toBeNull();
+  });
+
+  it('a refusal of the device + line request is shown, not looped back into the picker', async () => {
+    const addAllowedOperator = vi.fn()
+      .mockRejectedValueOnce(new ApiError(409, 'no_credential_on_operator', 'no credential'))
+      .mockRejectedValueOnce(new ApiError(409, 'no_credential_on_operator', 'no credential'));
+    mountWith({ addAllowedOperator }, { lineChoices: () => [{ id: CRED, name: 'key-1 · API 키', kind: 'key' }] });
+    await pickB();
+    fireEvent.click(await screen.findByLabelText('key-1 · API 키'));
+    fireEvent.click(screen.getByText('더하기'));
+    expect((await screen.findByTestId('agent-extra-devices-notice')).textContent).toContain('실행 자격이 없다');
+    expect(addAllowedOperator).toHaveBeenCalledTimes(2);
+  });
+
+  it('a line the account may not add gets its own sentence (credential_not_allowed)', async () => {
+    const addAllowedOperator = vi.fn()
+      .mockRejectedValueOnce(new ApiError(409, 'no_credential_on_operator', 'no credential'))
+      .mockRejectedValueOnce(new ApiError(403, 'credential_not_allowed', 'that credential cannot be added'));
+    mountWith({ addAllowedOperator }, { lineChoices: () => [{ id: CRED, name: 'work · 풀', kind: 'pool' }] });
+    await pickB();
+    fireEvent.click(await screen.findByLabelText('work · 풀'));
+    fireEvent.click(screen.getByText('더하기'));
+    const notice = await screen.findByTestId('agent-extra-devices-notice');
+    expect(notice.textContent).toContain('그 줄의 주인만');
+    expect(notice.textContent).not.toContain('that credential');
+  });
+
+  it('a device already known to have no usable line shows the picker without a refused request first', async () => {
+    const addAllowedOperator = vi.fn(async () => undefined);
+    mountWith({ addAllowedOperator }, {
+      lineChoices: () => [{ id: CRED, name: '기기 로그인 · 로컬', kind: 'local' }],
+      lineless: (id: string) => id === B,
+    });
+    fireEvent.click(await screen.findByText('＋ 기기 더하기'));
+    fireEvent.change(screen.getByLabelText('기기 고르기…'), { target: { value: B } });
+    expect((await screen.findByTestId('agent-extra-devices-need-line')).textContent).toContain('linux-b에서 쓸 수 없다');
+    expect(addAllowedOperator).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText('기기 로그인 · 로컬'));
+    fireEvent.click(screen.getByText('더하기'));
+    await waitFor(() => expect(addAllowedOperator).toHaveBeenCalledWith('ag', B, CRED));
+    // 다른 기기를 고르면 줄 고르기는 걷힌다.
+  });
+
+  it('「+ API 키 더하기」 opens the key form and reopens [더하기] (design B3)', async () => {
+    const addAllowedOperator = vi.fn()
+      .mockRejectedValueOnce(new ApiError(409, 'no_credential_on_operator', 'no credential'))
+      .mockResolvedValueOnce(undefined);
+    const onAddKey = vi.fn();
+    // 고를 줄이 하나도 없어도 키를 넣을 수 있으면 거절 문구가 아니라 줄 고르기다.
+    mountWith({ addAllowedOperator }, { lineChoices: () => [], onAddKey });
+    await pickB();
+    fireEvent.click(await screen.findByTestId('agent-extra-devices-add-key'));
+    expect(onAddKey).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('agent-extra-devices-need-line')).toBeNull();
+    expect((screen.getByText('더하기') as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByText('더하기'));
+    await waitFor(() => expect(addAllowedOperator).toHaveBeenLastCalledWith('ag', B));
+  });
+
+  it('removing a device tells the list to reload (its pool lines go with it)', async () => {
+    const removeAllowedOperator = vi.fn(async () => undefined);
+    const onChanged = vi.fn();
+    const listAllowedOperators = vi.fn(async () => ({ allowed: [row(A), row(B)], mode: 'on' as const }));
+    setController({ listAllowedOperators, removeAllowedOperator } as unknown as Controller);
+    render(<ExtraDevicesSection agentId="ag" assignedOperatorId={A} operators={OPS} isAdmin myId={ME} onChanged={onChanged} />);
+    fireEvent.click(await screen.findByLabelText('linux-b 메뉴'));
+    fireEvent.click(screen.getByText('목록에서 빼기'));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    expect(removeAllowedOperator).toHaveBeenCalledWith('ag', B);
+  });
+
+  it('does not show what a new thread would use, only a warning when nothing works on a device (P4)', async () => {
+    const listAllowedOperators = vi.fn(async () => ({ allowed: [row(A), row(B)], mode: 'on' as const }));
+    setController({ listAllowedOperators } as unknown as Controller);
+    render(<ExtraDevicesSection agentId="ag" assignedOperatorId={A} operators={OPS} isAdmin myId={ME}
+      noLine={(id) => id === B} />);
+    const marks = await screen.findAllByTestId('agent-extra-device-no-line');
+    expect(marks.map((m) => m.textContent)).toEqual(['이 기기에서 쓸 줄 없음']);
+    expect(marks.map((m) => m.getAttribute('title'))).toEqual(['이 기기에서 쓸 줄 없음']);
+    expect(screen.queryByText(/새 스레드:/)).toBeNull();
+    expect(screen.getByText('도는 기기')).toBeTruthy();
+  });
+
+  it('a device that refused to start is not counted as running, and says why', async () => {
+    const listAllowedOperators = vi.fn(async () => ({ allowed: [row(A), row(B)], mode: 'on' as const }));
+    setController({ listAllowedOperators } as unknown as Controller);
+    render(<ExtraDevicesSection agentId="ag" assignedOperatorId={A} operators={OPS} isAdmin myId={ME}
+      runnerOf={(id) => (id === B ? { state: 'refused', reason: 'local_consent_missing' } : { state: 'running', missingMcp: ['jira'] })} />);
+    expect((await screen.findByTestId('agent-extra-devices-count')).textContent).toBe('1대에서 돈다 (1대 켜짐)');
+    expect(screen.getByTestId('agent-extra-device-refused').textContent).toBe('✕ 시작 거절');
+    expect(screen.getByTestId('agent-extra-device-refused').getAttribute('title')).toBe('local_consent_missing');
+    expect(screen.getByTestId('agent-extra-device-refused-why').textContent).toContain('로컬 설정');
+    expect(screen.getByTestId('agent-extra-device-missing-mcp').textContent).toBe('이 기기에 정의가 없는 MCP를 빼고 돈다 — jira');
+    // 고를 수 있는 모델은 거절한 기기까지 견준 것이라 대수를 줄이지 않고 그렇다고 적는다.
+    expect(screen.getByTestId('agent-extra-devices-model-hint').textContent).toBe('기기 2대(시작을 거절한 기기 포함)가 모두 쓸 수 있는 모델·effort만 고를 수 있다.');
+  });
+
+  it('the default device is offline and the other one refused — nothing runs', async () => {
+    const listAllowedOperators = vi.fn(async () => ({ allowed: [row(A), row(B)], mode: 'on' as const }));
+    setController({ listAllowedOperators } as unknown as Controller);
+    render(<ExtraDevicesSection agentId="ag" assignedOperatorId={A} operators={[op(A, 'mac-a', false), op(B, 'mac-b', true)]} isAdmin myId={ME}
+      runnerOf={(id) => (id === B ? { state: 'refused', reason: 'local_consent_missing' } : { state: 'offline' })} />);
+    expect((await screen.findByTestId('agent-extra-devices-count')).textContent).toBe('0대에서 돈다 (0대 켜짐)');
+  });
+
+  it('a device whose runner state is unknown is still counted', async () => {
+    const listAllowedOperators = vi.fn(async () => ({ allowed: [row(A), row(B)], mode: 'on' as const }));
+    setController({ listAllowedOperators } as unknown as Controller);
+    render(<ExtraDevicesSection agentId="ag" assignedOperatorId={A} operators={OPS} isAdmin myId={ME}
+      runnerOf={(id) => (id === B ? { state: 'unknown' } : undefined)} />);
+    expect((await screen.findByTestId('agent-extra-devices-count')).textContent).toBe('2대에서 돈다 (2대 켜짐)');
+  });
+
+  it('keeps only the chip when a pool row above already says why', async () => {
+    const listAllowedOperators = vi.fn(async () => ({ allowed: [row(A), row(B)], mode: 'on' as const }));
+    setController({ listAllowedOperators } as unknown as Controller);
+    render(<ExtraDevicesSection agentId="ag" assignedOperatorId={A} operators={OPS} isAdmin myId={ME} whyShownAbove={() => true}
+      runnerOf={(id) => (id === B ? { state: 'refused', reason: 'local_consent_missing' } : { state: 'running', missingMcp: ['jira'] })} />);
+    expect((await screen.findByTestId('agent-extra-device-refused')).textContent).toBe('✕ 시작 거절');
+    expect(screen.queryByTestId('agent-extra-device-refused-why')).toBeNull();
+    expect(screen.queryByTestId('agent-extra-device-missing-mcp')).toBeNull();
   });
 });

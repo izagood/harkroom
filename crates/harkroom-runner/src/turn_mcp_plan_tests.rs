@@ -489,6 +489,7 @@ fn pi_readonly_falls_back_to_builtins_when_discovery_fails_or_empty() {
     assert_eq!(other, "read,grep,find,ls", "다른 서버 도구는 열지 않는다");
 }
 
+#[cfg(unix)]
 /// 턴 연결 nit ⑦·정본 `rm(turnMcpConfig)`: 이 턴이 만든 설정(다리 열쇠가 든 턴 MCP 설정·opencode 턴 설정)은 턴 끝에
 /// 지운다 — 기본 설정·링크는 건드리지 않는다.
 #[test]

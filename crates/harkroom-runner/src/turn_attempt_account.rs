@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::account_assign::{ClaudeAccount, ClaudePoolLane};
@@ -97,15 +98,18 @@ pub fn account_ranks(
 /// [중단] 은 멘션 단위로도 남는다: 시도 **사이**(앞 시도 놓기 ~ 다음 시도 걸기)에 온 [중단] 도 버리지 않고 적어 두었다가,
 /// 다음 시도를 걸 때 그 시도의 `LiveTurn` 에 먼저 싣는다 → 그 시도의 띄우기 관문(`spawn_gate`)이 막는다.
 /// 펜스 잃음은 시도 단위다(멘션 단위 펜스는 장부의 임대 판정이 따로 본다).
+///
+/// 둘째 칸은 러너의 물러나기 표지(drain)다 — [`MentionSlots`] 가 연 슬롯은 모두 같은 표지를 나눠 쥔다.
 #[derive(Clone, Default)]
-pub struct LiveSlot(Arc<Mutex<SlotState>>);
+pub struct LiveSlot(Arc<Mutex<SlotState>>, Arc<AtomicBool>);
 
 #[derive(Default)]
 struct SlotState {
     live: Option<Arc<LiveTurn>>,
     /// 이 멘션에서 처음 [중단] 한 사람.
     canceled_by: Option<String>,
-    /// 이 멘션의 **스레드** 임대(러너 사이 잠금, `thread_claims`)를 잃었다 — 한 번 서면 내려가지 않는다. 턴 임대 잃음
+    /// 이 멘션의 **스레드** 임대(러너 사이 잠금, `thread_claims`)를 잃었거나, 다른 기기가 이 턴을 넘겨받았다(V10c) — 한 번 서면
+    /// 내려가지 않는다. 턴 임대 잃음
     /// ([`LiveSlot::fence_lost`])은 그 시도만의 것이라 다음 시도가 새 임대로 돌지만, 스레드 임대는 멘션 전체의 것이다.
     claim_lost: bool,
     /// 러너가 물러나는 중이다 — **러너 자신의 물러나기 길(`MentionSlots::stop_all`) 하나만** 세운다(서버 사건·스레드 글로 서는 길
@@ -113,12 +117,22 @@ struct SlotState {
     stopping: bool,
     /// 지금 도는 시도의 PTY 손잡이 — 물러날 때 유예가 지나면 그 프로세스 그룹에 SIGKILL 한다. 시도가 끝나면 비운다.
     pty: Option<crate::pty_turn::PtyControls>,
+    /// 지금 도는 시도를 그 자리에서 거두는 닫개([`crate::turn_watch::stop_on_watch`]) — 사람의 [중단] 이 부른다. 시도가 끝나면 비운다.
+    stop_now: Option<StopNow>,
 }
+
+/// 도는 시도에 종료 신호를 보낸다. 보냈으면 `true`.
+pub type StopNow = Arc<dyn Fn() -> bool + Send + Sync>;
 
 impl LiveSlot {
     /// 띄운 시도의 PTY 손잡이를 적는다(없애면 `None`).
     pub fn set_pty(&self, pty: Option<crate::pty_turn::PtyControls>) {
         self.lock().pty = pty;
+    }
+
+    /// 지금 도는 시도를 거두는 닫개를 적는다(없애면 `None`).
+    pub fn set_stop_now(&self, stop: Option<StopNow>) {
+        self.lock().stop_now = stop;
     }
 
     /// 물러남 표지(멘션 단위)를 세우고 `operator` 로 [중단] 한다 — 다음 시도도 막히고, 사람 [중단] 통지는 나가지 않는다.
@@ -132,8 +146,27 @@ impl LiveSlot {
         self.lock().stopping
     }
 
-    fn pty_pid(&self) -> Option<u32> {
-        self.lock().pty.as_ref().map(|c| c.pid())
+    /// 러너가 물러나기(drain)에 들어갔는가 — [`MentionSlots::begin_drain`] 이 세운다. 도는 턴은 끝까지 두지만,
+    /// 사람을 기다리는 턴은 [`Self::fold_if_draining`] 이 접는다.
+    pub fn draining(&self) -> bool {
+        self.1.load(Ordering::SeqCst)
+    }
+
+    /// 물러나는 러너의 턴이 사람을 기다린다(관문) — 사람을 부르지 않고 물러나기 길([`Self::stop_for_shutdown`])로 접는다.
+    /// 물러나는 러너의 화면·중계는 이미 새 러너로 넘어가 아무도 답할 수 없다(앱 업데이트 고아 턴). 접은 멘션은 읽음 처리하지
+    /// 않으므로 이관 보류가 풀리면 새 러너가 다시 띄운다. 접었으면(이미 접혀 있었어도) `true`.
+    pub fn fold_if_draining(&self, awaiting_human: bool) -> bool {
+        if !awaiting_human || !self.draining() {
+            return false;
+        }
+        if !self.stopping() {
+            self.stop_for_shutdown();
+        }
+        true
+    }
+
+    fn pty(&self) -> Option<crate::pty_turn::PtyControls> {
+        self.lock().pty.clone()
     }
     fn lock(&self) -> MutexGuard<'_, SlotState> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
@@ -150,6 +183,7 @@ impl LiveSlot {
         }
         if live.is_none() {
             st.pty = None;
+            st.stop_now = None;
         }
         st.live = live;
     }
@@ -175,6 +209,11 @@ impl LiveSlot {
         }
     }
 
+    /// 이 멘션 전체를 다른 러너에게 내줬는가([`Self::claim_lost`]) — 시도가 끝나 걸린 것이 없어도 남는다.
+    pub fn handed_over(&self) -> bool {
+        self.lock().claim_lost
+    }
+
     /// 사람이 [중단] 했다 — 멘션 단위로 남기고(처음 사람이 남는다), 지금 걸린 시도가 있으면 그 시도에도. 돌던 시도에
     /// 닿았으면 `true`, 시도 사이였으면 `false`(그래도 다음 시도는 막힌다).
     pub fn cancel(&self, by: &str) -> bool {
@@ -183,6 +222,24 @@ impl LiveSlot {
             st.canceled_by = Some(by.to_string());
         }
         st.live.as_ref().map(|l| l.cancel(by)).is_some()
+    }
+
+    /// [`Self::cancel`] 에 더해, **사람**의 [중단] 이면 도는 시도에 바로 종료 신호를 보낸다(SIGTERM, 유예 뒤 SIGKILL).
+    /// 신호를 실제로 보냈을 때만 `true` — 시도 사이·띄우기 전이면 `false`(표지는 남아 다음 시도·띄운 순간이 막힌다).
+    /// `operator`(러너의 물러나기·고아 회수)는 표지만 세운다 — 그 길의 종료는 물러나기 차례가 따로 한다.
+    pub fn cancel_and_stop(&self, by: &str) -> bool {
+        self.cancel(by);
+        if crate::mention_turn_parts::human_cancel_of(Some(by)).is_none() {
+            return false;
+        }
+        // 닫개는 감시 자리를 잠근다 — 슬롯 잠금을 놓은 뒤 부른다(차례 watch → slot 과 겹쳐 쥐지 않는다).
+        let stop = self.lock().stop_now.clone();
+        stop.is_some_and(|s| s())
+    }
+
+    /// 사람이 이 멘션을 [중단] 했는가(`operator` 는 아니다) — 감시 루프의 멈춤 확인이 본다.
+    pub fn human_canceled(&self) -> bool {
+        crate::mention_turn_parts::human_cancel_of(self.lock().canceled_by.as_deref()).is_some()
     }
 
     /// 이 멘션에서 [중단] 한 사람.
@@ -221,6 +278,8 @@ impl LiveSlot {
 #[derive(Clone, Default)]
 pub struct MentionSlots {
     map: Arc<Mutex<HashMap<String, LiveSlot>>>,
+    /// 러너 물러나기 표지 — 열린 슬롯·앞으로 열 슬롯이 모두 나눠 쥔다([`Self::begin_drain`]).
+    draining: Arc<AtomicBool>,
     /// 슬롯이 열리기 **전에** 임대를 잃은 멘션 — 열 때 펜스 표지를 함께 세운다(틈 없음).
     pending_fence: Arc<Mutex<std::collections::HashSet<String>>>,
 }
@@ -268,7 +327,7 @@ impl MentionSlots {
     ///
     /// 열기 전에 임대를 잃었으면([`Self::fence_lost_or_hold`]) 지도에 넣기 **전에** 표지를 세운다.
     pub fn open(&self, mention_id: &str) -> MentionSlot {
-        let slot = LiveSlot::default();
+        let slot = LiveSlot(Arc::default(), Arc::clone(&self.draining));
         {
             let mut pending = self.pending();
             if pending.remove(mention_id) {
@@ -306,6 +365,31 @@ impl MentionSlots {
         self.get(mention_id).is_some_and(|s| s.fence_lost())
     }
 
+    /// 다른 기기가 그 멘션의 턴을 넘겨받았다(V10c) — 열린 멘션이면 멘션 단위로 접는다. 열리지 않은 멘션이면 버린다(`false`):
+    /// 기억해 두면 다음에 새 임대로 도는 같은 멘션을 접게 된다.
+    pub fn handed_over(&self, mention_id: &str) -> bool {
+        self.get(mention_id).map(|s| s.claim_lost()).is_some()
+    }
+
+    /// 오퍼레이터의 「넘겨받음」 통지(`cause`·`leaseId`) — **지금 쥔 임대**의 것일 때만 접는다. 늦게 온 옛 임대의 통지가 새 임대로
+    /// 도는 턴을 접지 않게.
+    pub fn on_superseded(
+        &self,
+        frame: &serde_json::Value,
+        held: impl Fn(&str) -> Option<String>,
+    ) -> bool {
+        let s = |k: &str| {
+            frame
+                .get(k)
+                .and_then(serde_json::Value::as_str)
+                .filter(|v| !v.is_empty())
+        };
+        let (Some(cause), Some(lease)) = (s("cause"), s("leaseId")) else {
+            return false;
+        };
+        held(cause).as_deref() == Some(lease) && self.handed_over(cause)
+    }
+
     /// 러너 물러나기 — 열린 슬롯 모두에 물러남 표지를 세운다(감시 루프가 SIGTERM 길을 탄다). 세운 수를 돌려준다.
     /// **`main.rs` 의 물러나기 차례만 부른다**(security P2-1) — 스케줄러 사건·서버 응답으로 부르는 길이 없다.
     pub fn stop_all(&self) -> usize {
@@ -316,13 +400,20 @@ impl MentionSlots {
         open.len()
     }
 
+    /// 러너가 물러나기에 들어갔다 — 도는 턴은 끝까지 두되, 사람을 기다리는(관문) 턴은 접게 한다
+    /// ([`LiveSlot::fold_if_draining`]). **`main.rs` 의 물러나기 차례(종료 신호를 본 뒤)만 부른다**(security P2-1 과 같은 결).
+    pub fn begin_drain(&self) {
+        self.draining.store(true, Ordering::SeqCst);
+    }
+
     /// 물러나기 유예가 지난 뒤 — 아직 PTY 가 있는 슬롯마다 그 **프로세스 그룹**에 SIGKILL 한다(러너 자신의 그룹이면 안 보낸다).
+    /// Windows 는 그 턴의 Job 을 끝낸다 — PTY 손잡이를 쥔 채 끝내고 pid 로 다시 열지 않는다(security #3091 W3b 조건).
     /// 보낸 수를 돌려준다.
     pub fn kill_all(&self) -> usize {
         let open: Vec<LiveSlot> = self.lock().values().cloned().collect();
         open.iter()
-            .filter_map(LiveSlot::pty_pid)
-            .filter(|pid| kill_process_group(*pid) == KillGroup::Sent)
+            .filter_map(LiveSlot::pty)
+            .filter(|c| c.kill_group())
             .count()
     }
 
@@ -333,11 +424,11 @@ impl MentionSlots {
 
 /// relay 세션의 [중단] 갈고리(`OpenSessionInput::on_cancel`)로 넘길 닫개 — 슬롯을 **직접** 쥔다. 멘션 id 로 다시 찾지
 /// 않으므로 id 가 어긋나 [중단] 이 조용히 버려질 길이 없다.
-pub fn cancel_hook(slot: &LiveSlot) -> Arc<dyn Fn(&str) + Send + Sync> {
+///
+/// 답은 「도는 프로세스에 종료 신호를 보냈다」다([`LiveSlot::cancel_and_stop`]) — 확인응답의 `reached` 로 나간다.
+pub fn cancel_hook(slot: &LiveSlot) -> Arc<dyn Fn(&str) -> bool + Send + Sync> {
     let slot = slot.clone();
-    Arc::new(move |by: &str| {
-        slot.cancel(by);
-    })
+    Arc::new(move |by: &str| slot.cancel_and_stop(by))
 }
 
 /// 열린 멘션 하나의 슬롯 — `run_one` 한 번 동안 쥔다. 떨어지면 지도에서 뺀다(그사이 같은 id 로 새로 열렸으면 그것은 둔다).
@@ -373,35 +464,4 @@ mod tests;
 /// 물러나기로 접은 턴의 [중단] 주체 — 사람이 아니라 통지가 나가지 않는다(정본 `humanCancelOf` 가 거른다).
 pub const SHUTDOWN_CANCELED_BY: &str = "operator";
 
-/// 프로세스 그룹 SIGKILL 결과.
-#[derive(Debug, PartialEq, Eq)]
-pub enum KillGroup {
-    Sent,
-    /// pid·pgid 가 0·1·음수거나 그룹을 못 읽었다.
-    Invalid,
-    /// 러너 자신의 그룹이다 — 보내면 러너·오퍼레이터가 같이 죽는다.
-    OwnGroup,
-}
-
-/// PTY 자식의 프로세스 그룹에만 SIGKILL(security P2-2). 그룹이 러너 자신의 것과 같으면 보내지 않는다.
-pub fn kill_process_group(pid: u32) -> KillGroup {
-    let Ok(pid) = i32::try_from(pid) else {
-        return KillGroup::Invalid;
-    };
-    if pid <= 1 {
-        return KillGroup::Invalid;
-    }
-    // SAFETY: 읽기 전용 시스템 호출 — 인자는 위에서 거른 양의 pid.
-    let pgid = unsafe { libc::getpgid(pid) };
-    if pgid <= 1 {
-        return KillGroup::Invalid;
-    }
-    // SAFETY: 인자 없는 읽기 호출.
-    if pgid == unsafe { libc::getpgrp() } {
-        eprintln!("[shutdown] PTY 자식의 그룹이 러너 자신의 것과 같다 — SIGKILL 을 보내지 않는다");
-        return KillGroup::OwnGroup;
-    }
-    // SAFETY: 위에서 1 보다 크고 러너 그룹이 아님을 확인한 그룹에만 보낸다.
-    unsafe { libc::killpg(pgid, libc::SIGKILL) };
-    KillGroup::Sent
-}
+pub use harkroom_os::proctree::{KillGroup, kill_process_group};

@@ -22,6 +22,7 @@ use crate::core::plan_graph::{
     ItemPatch, PlanError, apply_plan_item, diff_derived, plan_seq, plan_texts, validate_plan,
 };
 use crate::core::plan_seats;
+use crate::core::turn_principal::{self, Side};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use std::collections::HashMap;
@@ -37,6 +38,35 @@ pub const PLAN_WRITE_PRIVILEGES: &[(&str, &str)] = &[
     ("thread_plan_link", "DELETE"),
     ("event_outbox", "INSERT"),
 ];
+/// 단계 고침 기록(N1, 마이그레이션 258 `thread_plan_step_edit`)에 드는 권한 — **따로 본다**. 없으면 계획 쓰기는 그대로 되고 기록만
+/// 남기지 않는다(`main.rs` 가 [`set_step_edits`] 로 켠다). 계획 쓰기를 이 권한에 묶으면 GRANT 가 늦을 때 쓰기 전체가 TS 로 물러난다.
+pub const PLAN_STEP_EDIT_PRIVILEGES: &[(&str, &str)] = &[("thread_plan_step_edit", "INSERT")];
+static STEP_EDITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 단계 고침 기록을 켠다 — 쓰기 풀에 [`PLAN_STEP_EDIT_PRIVILEGES`] 가 있을 때만 부른다.
+pub fn set_step_edits(on: bool) {
+    STEP_EDITS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+fn step_edits_on() -> bool {
+    STEP_EDITS.load(std::sync::atomic::Ordering::Relaxed)
+}
+/// 이 쓰기가 고친 단계 한 줄씩 — `$1` 루트, `$2` 단계 id 들, `$3` 고친 계정, `$4` 그 턴의 원인 글, `$5` 새 판 번호.
+pub const STEP_EDIT_SQL: &str = "insert into thread_plan_step_edit (root_id, step_id, account_id, cause_message_id, rev) \
+     select $1::uuid, s, $3::uuid, $4::uuid, $5 from unnest($2::text[]) s";
+
+/// 앞 판과 견줘 내용이 달라졌거나 새로 생긴 단계의 id(지운 단계는 없다). 앞 판이 없으면 새 판의 단계 전부.
+pub(crate) fn edited_steps(before: Option<&Value>, doc: &Value) -> Vec<String> {
+    let steps = |d: &Value| d["steps"].as_array().cloned().unwrap_or_default();
+    let old = before.map(steps).unwrap_or_default();
+    steps(doc)
+        .iter()
+        .filter_map(|st| {
+            let id = st["id"].as_str()?;
+            let same = old.iter().any(|o| o["id"].as_str() == Some(id) && o == st);
+            (!same).then(|| id.to_owned())
+        })
+        .collect()
+}
+
 /// 시퀀스 권한 — `event_outbox.id` 는 bigserial.
 pub const PLAN_WRITE_SEQUENCE_PRIVILEGES: &[(&str, &str)] = &[("event_outbox_id_seq", "USAGE")];
 
@@ -61,6 +91,10 @@ const MESSAGES: &[(&str, &str)] = &[
         "그 사이 계획이 바뀌었다(ifRev 불일치) — 다시 읽고 고쳐라",
     ),
     (
+        "rev_required",
+        "인계 칸(handoff)을 쓰거나 지울 때는 ifRev 가 필수다 — 같이 온 rev·handoff 가 지금 값이다. 남이 쓴 인계면 합쳐서 그 rev 로 다시 써라",
+    ),
+    (
         "no_plan",
         "아직 계획이 없다 — thread.plan 으로 먼저 세워라(ifUpdatedAt: null)",
     ),
@@ -79,7 +113,7 @@ const MESSAGES: &[(&str, &str)] = &[
     ("unknown_item", "그런 단계·그룹이 없다"),
     (
         "field_not_for_type",
-        "그 종류에 없는 칸이다(state·groupId·links·blockedReason·hold·reviewAt 은 단계만, linkedRootId 는 그룹만, capacity 는 type: 'plan' 만)",
+        "그 종류에 없는 칸이다(state·groupId·links·blockedReason·hold·reviewAt·handoff 는 단계만, linkedRootId 는 그룹만, capacity 는 type: 'plan' 만)",
     ),
     ("title_required", "새 단계·그룹에는 title 이 필요하다"),
     (
@@ -107,6 +141,10 @@ const MESSAGES: &[(&str, &str)] = &[
     (
         "invalid_id",
         "id 꼴이 틀렸다(그룹 g1~g9999, 단계 s1~s9999). 번호가 9999 에 닿아 더 더할 수 없으면 thread.plan 으로 읽은 뒤 지우고(plan: null) 새 번호로 다시 세우면 풀린다",
+    ),
+    (
+        "other_asker",
+        "이 턴을 시킨 사람의 일이 아닌 곳에서 쓴 인계 칸이라 바꾸거나 지울 수 없다",
     ),
 ];
 
@@ -349,8 +387,14 @@ enum Build {
     Custom(StartBuild),
     /// TS `linkPlanGroup` 의 build — 부모 계획의 그룹을 위임 스레드에 잇는다(`agent.call` 의 `planGroupId`, P6-5).
     LinkGroup { group: String, child: String },
-    /// TS `completePlanStep` 의 build — 그 단계를 done 으로(`message.report` 의 `planStepId`).
-    CompleteStep { step: String },
+    /// TS `completePlanStep` 의 build — 그 단계를 done 으로(`message.report` 의 `planStepId`). `handoff` 가 있으면(보고의
+    /// 「남은 것」, TC8) 그 단계의 인계 칸도 같은 판에서 덮는다.
+    CompleteStep {
+        step: String,
+        handoff: Option<String>,
+        /// 단계 결과 글(EC4) — report 의 `result`, 비면 본문 첫 줄. 종류는 늘 끝(`done`).
+        result: Option<String>,
+    },
     /// HD4′ — 그 단계가 걸린 위임이 섰을 때 `pending` 단계를 `active` 로(`agent.call`, [`activate_plan_step`]).
     ActivateStep { step: String },
 }
@@ -393,9 +437,46 @@ fn build_activate_step(now: Option<(&Value, i64)>, step: &str) -> Result<Value, 
         .map_err(|e| Refusal::plan(&e))
 }
 
+/// TC13 — `thread.plan.item` 이 인계 칸(`handoff`, 지우기 `null` 포함)을 건드리면 판 대조(`ifRev`)가 필수다. 인계는 덮어쓰기라
+/// 대조 없이 쓰면 다른 턴이 그 사이 적은 인계를 모르고 지운다. 거절에는 지금 `rev` 와 그 단계의 지금 `handoff`(없으면 `null`)를
+/// 같이 실어 다시 읽지 않고 합칠 수 있게 한다. 판이 없으면 여기서 막지 않는다(`apply_plan_item` 의 `no_plan`). 인계를 건드리지
+/// 않는 고치기와 서버 안 갈래(`message.report` 의 「남은 것」 등 — `Build::CompleteStep`)는 그대로다.
+fn handoff_guard(now: Option<(&Value, i64)>, p: &ItemPatch) -> Result<(), Refusal> {
+    let (Some(_), Some((doc, rev))) = (&p.handoff, now) else {
+        return Ok(());
+    };
+    let code = match p.if_rev {
+        None => "rev_required",
+        Some(want) if want != rev => "rev_conflict",
+        Some(_) => return Ok(()),
+    };
+    let cur = p.id.as_deref().and_then(|id| {
+        doc.get("steps").and_then(Value::as_array).and_then(|a| {
+            a.iter()
+                .find(|s| s.get("id").and_then(Value::as_str) == Some(id))
+        })
+    });
+    let handoff = cur
+        .and_then(|s| s.get("handoff"))
+        .filter(|h| h.is_string())
+        .cloned()
+        .unwrap_or(Value::Null);
+    let mut fields = format!("\"code\":{},\"rev\":{rev}", q(code));
+    if let Some(id) = p.id.as_deref() {
+        fields.push_str(&format!(",\"id\":{}", q(id)));
+    }
+    fields.push_str(&format!(",\"handoff\":{handoff}"));
+    Err(Refusal { code, fields })
+}
+
 /// TS `completePlanStep` 의 build. 판이 없으면 `no_plan`, 단계가 없으면 `unknown_item`, 이미 done 이면 `unchanged`.
 /// 나머지 판정은 `applyPlanItem({ type: 'step', id, state: 'done' })` 이다.
-fn build_complete_step(now: Option<(&Value, i64)>, step: &str) -> Result<Value, Refusal> {
+fn build_complete_step(
+    now: Option<(&Value, i64)>,
+    step: &str,
+    handoff: Option<String>,
+    result: Option<String>,
+) -> Result<Value, Refusal> {
     let Some((doc, rev)) = now else {
         return Err(Refusal::plain("no_plan"));
     };
@@ -413,6 +494,8 @@ fn build_complete_step(now: Option<(&Value, i64)>, step: &str) -> Result<Value, 
         type_: Some("step".to_owned()),
         id: Some(step.to_owned()),
         state: Some("done".to_owned()),
+        handoff: handoff.map(Some),
+        result: result.map(|t| Some(json!({ "kind": "done", "text": t }))),
         ..ItemPatch::default()
     };
     apply_plan_item(Some((doc, rev)), &patch)
@@ -620,6 +703,20 @@ fn now_iso() -> String {
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// 이 턴이 바꿀 수 없는 인계 칸을 바꾸거나 지운 단계 id(첫 것).
+fn closed_handoff(
+    before: Option<&Value>,
+    after: &Value,
+    side: &Side,
+    unmarked: bool,
+) -> Option<String> {
+    crate::core::plan_graph::changed_handoffs(before?, after)
+        .into_iter()
+        .find(|(_, mark)| !side.may_edit_handoff(mark.as_deref(), unmarked))
+        .map(|(id, _)| id)
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn write_plan(
     write: &PgPool,
     me: &str,
@@ -627,6 +724,9 @@ async fn write_plan(
     channel: &str,
     build: Build,
     clear_auto: bool,
+    cause: Option<&str>,
+    side: &Side,
+    unmarked: bool,
 ) -> sqlx::Result<Outcome> {
     let mut tx = write.begin().await?;
     let cur: Option<(String, i64, String, Option<String>, bool)> = sqlx::query_as(LOCK_SQL)
@@ -644,9 +744,11 @@ async fn write_plan(
         Build::Set { doc, guard } => {
             build_set(now.as_ref(), doc, guard).map(|d| (d, String::new()))
         }
-        Build::Item(p) => apply_plan_item(now.as_ref().map(|n| (&n.doc, n.rev)), &p)
-            .map(|(d, id)| (Some(d), id))
-            .map_err(|e| Refusal::plan(&e)),
+        Build::Item(p) => handoff_guard(now.as_ref().map(|n| (&n.doc, n.rev)), &p).and_then(|()| {
+            apply_plan_item(now.as_ref().map(|n| (&n.doc, n.rev)), &p)
+                .map(|(d, id)| (Some(d), id))
+                .map_err(|e| Refusal::plan(&e))
+        }),
         Build::Custom(f) => f(now.as_ref().map(|n| (&n.doc, n.rev)))
             .map(|d| (Some(d), String::new()))
             .map_err(Refusal::plain),
@@ -654,10 +756,24 @@ async fn write_plan(
             build_link_group(now.as_ref().map(|n| (&n.doc, n.rev)), &group, &child)
                 .map(|d| (Some(d), String::new()))
         }
-        Build::CompleteStep { step } => {
-            build_complete_step(now.as_ref().map(|n| (&n.doc, n.rev)), &step)
-                .map(|d| (Some(d), String::new()))
-        }
+        Build::CompleteStep {
+            step,
+            handoff,
+            result,
+        } => build_complete_step(
+            now.as_ref().map(|n| (&n.doc, n.rev)),
+            &step,
+            // 보고는 이미 섰다 — 바꿀 수 없는 인계 칸이면 덮지 않고 단계만 끝낸다.
+            handoff.filter(|_| {
+                now.as_ref().is_none_or(|n| {
+                    crate::core::plan_graph::handoff_open(&n.doc, &step, |m| {
+                        side.may_edit_handoff(m, unmarked)
+                    })
+                })
+            }),
+            result,
+        )
+        .map(|d| (Some(d), String::new())),
         Build::ActivateStep { step } => {
             build_activate_step(now.as_ref().map(|n| (&n.doc, n.rev)), &step)
                 .map(|d| (Some(d), String::new()))
@@ -670,6 +786,10 @@ async fn write_plan(
             return refuse(r);
         }
         Ok((None, _)) => {
+            if let Some(id) = closed_handoff(before, &Value::Null, side, unmarked) {
+                tx.rollback().await?;
+                return refuse(Refusal::id(turn_principal::CODE, &id));
+            }
             sqlx::query("delete from thread_plan where root_id = $1::uuid")
                 .bind(root)
                 .execute(&mut *tx)
@@ -687,7 +807,18 @@ async fn write_plan(
         o.insert("seq".into(), json!({ "s": s, "g": g }));
     }
     // 보류 칸(HD1′) — 적은 때는 서버가 찍고, 근거가 사라진 칸은 지운다.
-    crate::core::plan_graph::settle_holds(before, &mut doc, &now_iso());
+    let stamp = now_iso();
+    crate::core::plan_graph::settle_holds(before, &mut doc, &stamp);
+    // 인계 칸(TC8) — 쓴 이·적은 때는 서버가 찍고, 통째 쓰기가 칸을 주지 않으면 앞 판 인계를 잇는다.
+    crate::core::plan_graph::settle_handoffs(before, &mut doc, me, &stamp);
+    // 그 인계를 쓴 턴의 시킨 사람 표지 — 글이 바뀐 때만 새로 찍는다. 다른 사람 일의 인계를 바꾸거나 지우는 판은 거절한다.
+    crate::core::plan_graph::settle_handoff_marks(before, &mut doc, side.label().as_deref());
+    if let Some(id) = closed_handoff(before, &doc, side, unmarked) {
+        tx.rollback().await?;
+        return refuse(Refusal::id(turn_principal::CODE, &id));
+    }
+    // 단계 결과 칸(EC4) — 적은 때는 서버가 찍고, 통째 쓰기가 칸을 주지 않으면 앞 판 결과를 잇는다.
+    crate::core::plan_graph::settle_results(before, &mut doc, &stamp);
     let (manager, prev_manager) = settle_manager(&mut doc, before, me);
     // 담당 용량도 관리자 칸처럼 — 통째 쓰기가 칸을 주지 않으면 앞 판 값을 잇는다(비우려면 빈 객체를 준다).
     if let (Some(o), Some(cap)) = (
@@ -695,6 +826,14 @@ async fn write_plan(
         before.map(|b| &b["capacity"]).filter(|c| c.is_object()),
     ) {
         o.entry("capacity").or_insert_with(|| cap.clone());
+    }
+    // 닫힘 칸(EC8)은 `thread.plan.item` 의 `closed` 갈래(사람 글 근거)로만 바뀐다 — 다른 쓰기는 앞 판 값을 그대로 잇고, 입력에 섞여
+    // 들어온 값은 버린다(근거 없이 닫거나 다시 여는 길을 막는다).
+    if let Some(o) = doc.as_object_mut() {
+        o.remove("closed");
+        if let Some(c) = before.map(|b| &b["closed"]).filter(|c| c.is_object()) {
+            o.insert("closed".into(), c.clone());
+        }
     }
     let auto_off =
         if now.is_some() && manager != prev_manager && now.as_ref().is_some_and(|n| n.auto_on) {
@@ -764,6 +903,21 @@ async fn write_plan(
         .bind(me)
         .fetch_one(&mut *tx)
         .await?;
+    super::thread_decision::mark_steps_closed(&mut tx, root, before, &doc, side).await?;
+    // 단계 고침 기록(N1) — 이 턴(원인 글)이 고친 단계만. 원인 글이 없는 쓰기(사람 세션·서버 훅)는 어느 일에도 이을 수 없어 적지 않는다.
+    if let Some(c) = cause.filter(|c| step_edits_on() && crate::lists::is_zod_uuid(c)) {
+        let edited = edited_steps(before, &doc);
+        if !edited.is_empty() {
+            sqlx::query(STEP_EDIT_SQL)
+                .bind(root)
+                .bind(&edited)
+                .bind(me)
+                .bind(c)
+                .bind(rev)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
     // 역참조는 doc 에서 다시 만든다 — 정본은 doc 하나다.
     sqlx::query("delete from thread_plan_link where parent_root = $1::uuid")
         .bind(root)
@@ -990,6 +1144,7 @@ pub(super) async fn gate(
     Some(Ok(channel))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
     read: &PgPool,
     write: &PgPool,
@@ -998,6 +1153,7 @@ async fn run(
     root: &str,
     build: Build,
     item_removed: Option<bool>,
+    cause: Option<&str>,
 ) -> Option<String> {
     if me.kind != "agent" {
         return Some(err("agents_only", AGENTS_ONLY));
@@ -1006,8 +1162,26 @@ async fn run(
         Ok(c) => c,
         Err(t) => return Some(t),
     };
+    let Ok(side) = turn_principal::side(read, &me.id, cause).await else {
+        return Some(internal());
+    };
+    let Ok(unmarked) = turn_principal::unmarked_open(read, &me.id, root, &side).await else {
+        return Some(internal());
+    };
     Some(
-        match write_plan(write, &me.id, root, &channel, build, post.is_some()).await {
+        match write_plan(
+            write,
+            &me.id,
+            root,
+            &channel,
+            build,
+            post.is_some(),
+            cause,
+            &side,
+            unmarked,
+        )
+        .await
+        {
             Err(_) => internal(),
             Ok(Outcome::ToTs) => return None,
             Ok(Outcome::Written {
@@ -1075,6 +1249,18 @@ pub async fn answer_set(
     me: &Account,
     args: &Value,
 ) -> Option<String> {
+    answer_set_caused(read, write, post, me, args, None).await
+}
+
+/// [`answer_set`] 에 그 턴의 원인 글(`cause`, 오퍼레이터가 실은 헤더)을 더한 것 — 고친 단계를 그 턴에 잇는다(N1).
+pub async fn answer_set_caused(
+    read: &PgPool,
+    write: &PgPool,
+    post: Option<&crate::core::msg_post::PostState>,
+    me: &Account,
+    args: &Value,
+    cause: Option<&str>,
+) -> Option<String> {
     let PlanSet { root, doc, guard } = parse_plan_set(args)?;
     run(
         read,
@@ -1084,6 +1270,7 @@ pub async fn answer_set(
         &root,
         Build::Set { doc, guard },
         None,
+        cause,
     )
     .await
 }
@@ -1096,6 +1283,18 @@ pub async fn answer_item(
     me: &Account,
     args: &Value,
 ) -> Option<String> {
+    answer_item_caused(read, write, post, me, args, None).await
+}
+
+/// [`answer_item`] 에 그 턴의 원인 글을 더한 것(N1, [`answer_set_caused`] 와 같다).
+pub async fn answer_item_caused(
+    read: &PgPool,
+    write: &PgPool,
+    post: Option<&crate::core::msg_post::PostState>,
+    me: &Account,
+    args: &Value,
+    cause: Option<&str>,
+) -> Option<String> {
     let (root, patch) = parse_item(args)?;
     let removed = patch.remove == Some(true);
     run(
@@ -1106,6 +1305,7 @@ pub async fn answer_item(
         &root,
         Build::Item(Box::new(patch)),
         Some(removed),
+        cause,
     )
     .await
 }
@@ -1146,6 +1346,9 @@ pub(crate) async fn write_manager(
             channel,
             Build::Item(Box::new(patch)),
             clear_auto,
+            None,
+            &Side::Off,
+            true,
         )
         .await?
         {
@@ -1170,7 +1373,19 @@ pub(crate) async fn write_custom(
     f: StartBuild,
 ) -> sqlx::Result<(ManagerWrite, Option<i64>)> {
     Ok(
-        match write_plan(write, me, root, channel, Build::Custom(f), false).await? {
+        match write_plan(
+            write,
+            me,
+            root,
+            channel,
+            Build::Custom(f),
+            false,
+            None,
+            &Side::Off,
+            true,
+        )
+        .await?
+        {
             Outcome::Refused(r) => (
                 ManagerWrite::Refused {
                     code: r.code,
@@ -1212,6 +1427,9 @@ pub(crate) async fn link_plan_card(
         channel,
         Build::Item(Box::new(patch)),
         false,
+        None,
+        &Side::Off,
+        true,
     )
     .await?;
     Ok(plan_hook_out(match out {
@@ -1225,17 +1443,24 @@ pub(crate) async fn link_plan_card(
 
 /// TS `completePlanStep` + `planHookOut` — `message.report` 의 `planStepId`. 보고가 선 **뒤** 그 단계를 done 으로 바꾸고
 /// 도구 답의 `plan` 칸(JSON 글자)을 돌려준다. 루트·가시성은 부른 쪽이 봤다(그 스레드에 방금 보고를 세웠다).
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn complete_plan_step(
     write: &PgPool,
     me: &str,
     root: &str,
     channel: &str,
     step: &str,
+    handoff: Option<String>,
+    result: Option<String>,
+    side: &Side,
+    unmarked: bool,
 ) -> sqlx::Result<String> {
     let build = Build::CompleteStep {
         step: step.to_owned(),
+        handoff,
+        result,
     };
-    let out = write_plan(write, me, root, channel, build, false).await?;
+    let out = write_plan(write, me, root, channel, build, false, None, side, unmarked).await?;
     Ok(plan_hook_out(match out {
         Outcome::Refused(r) => Err(r),
         Outcome::Written { rev, .. } => Ok(rev),
@@ -1258,7 +1483,19 @@ pub(crate) async fn activate_plan_step(
         step: step.to_owned(),
     };
     Ok(
-        match write_plan(write, me, root, channel, build, false).await? {
+        match write_plan(
+            write,
+            me,
+            root,
+            channel,
+            build,
+            false,
+            None,
+            &Side::Off,
+            true,
+        )
+        .await?
+        {
             Outcome::Written { rev, .. } => Some(rev),
             Outcome::Refused(r) => {
                 if r.code != "unchanged" {
@@ -1298,7 +1535,18 @@ pub(crate) async fn link_plan_group(
         group: group.to_owned(),
         child: child.to_owned(),
     };
-    let out = write_plan(write, me, parent, &channel, build, false).await?;
+    let out = write_plan(
+        write,
+        me,
+        parent,
+        &channel,
+        build,
+        false,
+        None,
+        &Side::Off,
+        true,
+    )
+    .await?;
     Ok(plan_hook_out(match out {
         Outcome::Refused(r) => Err(r),
         Outcome::Written { rev, .. } => Ok(rev),

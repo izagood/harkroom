@@ -29,6 +29,7 @@
 
 import { createEchoLatencyTracker, type EchoLatencyStats } from './terminalLatency';
 import { getExternalOpener } from './openExternal';
+import { viewOf } from './hostDocument';
 
 export interface TerminalSink {
   /** PTY raw 바이트. 디코드는 xterm 의 상태 기계가 한다. */
@@ -49,6 +50,12 @@ export interface TerminalSink {
    * 리셋된다. 옵셔널: 가짜 sink(테스트)는 구현하지 않아도 된다.
    */
   setReadOnly?(readOnly: boolean): void;
+  /**
+   * 커서를 **숨기거나 되살린다**(읽기 전용 gate 창, C안). 입력이 러너에 닿지 않는데 커서가 남아 있으면 화면 속
+   * 선택지가 눌릴 것처럼 보인다. TUI 의 커서 모드(DECTCEM)는 건드리지 않고 색만 투명하게 한다 — 풀리면 TUI 가
+   * 정한 그대로 돌아온다. 옵셔널: 가짜 sink(테스트)는 구현하지 않아도 된다.
+   */
+  setCursorHidden?(hidden: boolean): void;
   /**
    * **남이 정한 PTY 크기로 그린다**(2026-10-12, 터미널 T2). 폭을 못 정하는 창이 자기 패널로
    * 접으면 PTY(폭의 주인 폭)와 줄 폭이 달라 줄이 꺾이고 상태 줄이 섞인다. `null` 이면 지금처럼
@@ -131,6 +138,8 @@ export interface TerminalDiagnostics {
  * 작게 남는다. 정수로 올리는 이유: 글리프가 device px 격자에 맞아야 흐리지 않다.
  */
 const FONT_SIZE = 13;
+/** 커서를 투명하게 그리는 테마 조각(`setCursorHidden`). 나머지 색은 xterm 기본값 그대로다. */
+const HIDDEN_CURSOR_THEME = { cursor: 'transparent', cursorAccent: 'transparent' };
 /**
  * 남의 크기로 그릴 때(`follow`) 줄여도 되는 하한(designer, 2026-10-12). 이보다 작으면 못 읽으므로
  * 여기서 멈추고 나머지는 가로 스크롤로 넘긴다. CSS transform 으로 줄이지 않는 이유: webgl 그림이 흐려진다.
@@ -528,7 +537,7 @@ const xtermSink: TerminalSinkFactory = (el, opts) => {
   let term: {
     write(data: Uint8Array): void;
     resize(cols: number, rows: number): void;
-    options: { disableStdin?: boolean; fontSize?: number };
+    options: { disableStdin?: boolean; fontSize?: number; theme?: { cursor?: string; cursorAccent?: string } };
     dispose(): void;
   } | null = null;
   /** 읽기 전용 휠 해제(`attachReadOnlyWheel`). */
@@ -538,6 +547,8 @@ const xtermSink: TerminalSinkFactory = (el, opts) => {
    */
   let webgl: LoadedAddon | null = null;
   let disposed = false;
+  /** 커서를 숨긴 채인가(`setCursorHidden`) — xterm 이 늦게 떠도 그 값으로 연다. */
+  let cursorHidden = false;
   let observer: ResizeObserver | null = null;
   /**
    * 지금 이 창이 못 치는 상태인가. xterm 쪽 문은 `options.disableStdin` 이지만, 조합 경로는
@@ -658,32 +669,22 @@ const xtermSink: TerminalSinkFactory = (el, opts) => {
   };
 
   void (async () => {
-    // 스타일시트를 함께 받는다 — 없으면 xterm 이 셀 크기를 계산하지 못해 화면이 겹친다.
-    // 동적 import 안에 두는 이유는 모듈과 같다: 가짜 sink 를 쓰는 테스트가 이것을 로드하지
-    // 않게 한다(jsdom 은 CSS 를 파싱하지 않지만, Vite 의 CSS 처리 경로 자체를 태우지 않는다).
-    // 두 스타일시트를 함께 받는다(한 번 기다린다).
-    const fontCss = Promise.all([
-      import('@fontsource/nanum-gothic-coding/korean-400.css'),
-      // 굵은 글씨도 받는다 — 없으면 브라우저가 400 을 흉내 내 굵게 그리는데 webgl 에서는 굵기가 안 보였다(캡처).
-      import('@fontsource/nanum-gothic-coding/korean-700.css'),
-    ]);
-    await import('@xterm/xterm/css/xterm.css');
-    // 한글 칸 폭을 맞추는 글꼴(위 `FONT_FAMILY`). `korean-400.css` 는 unicode-range 가 없는 **통짜 한 파일**
+    // 스타일시트(`xterm.css`·글꼴)는 여기서 받지 않는다 — `main.tsx` 가 앱 시작 때 싣는다. 여기서 늦게 받으면
+    // 메인 문서에만 붙어, 그 전에 뗀 새 창의 터미널이 깨진다.
+    // 한글 칸 폭을 맞추는 글꼴(위 `FONT_FAMILY`)의 `korean-400.css` 는 unicode-range 가 없는 **통짜 한 파일**
     // (woff2 ~520KB, 영문 포함)이다 — `400.css` 의 조각(93개)을 쓰면 처음 보는 음절의 조각이 늦게 오고,
     // 그 사이 webgl 아틀라스가 대신 쓴 글꼴의 글리프를 캐시해 버린다.
-    await fontCss;
     const { Terminal } = await import('@xterm/xterm');
     // **글꼴이 실제로 올라온 뒤에** 연다 — xterm 과 `measureCell` 은 연 순간의 글꼴로 셀을 잰다.
     // 늦게 오면 대신 쓴 글꼴 폭으로 칸이 정해져 줄 폭이 어긋난다. 못 받으면(오프라인 웹뷰 등) 그냥 연다.
-    // `document.fonts` 가 없는 곳(jsdom)에서는 기다리지 않는다.
-    if (document.fonts) {
-      try {
-        await Promise.all([
-          document.fonts.load(`${FONT_SIZE}px "${TERMINAL_FONT}"`, '가A'),
-          document.fonts.load(`bold ${FONT_SIZE}px "${TERMINAL_FONT}"`, '가A'),
-        ]);
-      } catch { /* 대신 쓴 글꼴로 연다 */ }
-    }
+    // `fonts` 가 없는 곳(jsdom)에서는 기다리지 않는다. 글꼴은 **문서마다** 따로 올라온다: 칸의 폭은 칸이 놓인 창의
+    // 문서로 재고 높이는 메인의 `OffscreenCanvas` 로 재므로, 새 창이면 둘 다 기다린다.
+    try {
+      await Promise.all([...new Set([document, el.ownerDocument])].flatMap((doc) => (doc.fonts ? [
+        doc.fonts.load(`${FONT_SIZE}px "${TERMINAL_FONT}"`, '가A'),
+        doc.fonts.load(`bold ${FONT_SIZE}px "${TERMINAL_FONT}"`, '가A'),
+      ] : [])));
+    } catch { /* 대신 쓴 글꼴로 연다 */ }
     if (disposed) return;
     const t = new Terminal({
       // 스크롤백은 러너의 ring buffer(256KB)가 재생하는 만큼이면 충분하다 — 여기서 더
@@ -707,6 +708,7 @@ const xtermSink: TerminalSinkFactory = (el, opts) => {
       // 키를 눌러도 아무것도 그려지지 않으므로, 화면이 "여기는 읽기 전용이다"를 스스로
       // 말한다. 이유는 패널이 글로 따로 적는다(TerminalPanel.tsx).
       disableStdin: !opts?.onInput,
+      ...(cursorHidden ? { theme: HIDDEN_CURSOR_THEME } : {}),
     });
     t.open(el);
     if (opts?.onInput) t.onData(sendInput);
@@ -744,8 +746,10 @@ const xtermSink: TerminalSinkFactory = (el, opts) => {
     applyFit();
     // jsdom 에는 `ResizeObserver` 가 없다. 없다고 터미널 자체를 못 띄우면 안 되므로,
     // 첫 맞춤만 하고 관찰은 건너뛴다.
-    if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(() => applyFit());
+    // 관찰자는 **칸이 놓인 창**의 것을 쓴다(`viewOf`) — 메인 창의 관찰자는 새 창 안의 칸이 바뀌어도 울리지 않는다.
+    const Observer = (viewOf(el.ownerDocument) as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
+    if (Observer) {
+      observer = new Observer(() => applyFit());
       observer.observe(el);
     }
     // **바이트를 먼저 흘리고 그다음에 렌더러를 올린다.** 어느 렌더러가 그리는지는 화면의
@@ -785,6 +789,10 @@ const xtermSink: TerminalSinkFactory = (el, opts) => {
       // 아직 xterm 이 안 떴으면 생성자의 `disableStdin` 이 이미 옳은 값을 잡고 있다
       // (`onInput` 이 없으면 처음부터 꺼진다) — 뜬 뒤의 차례 변동만 여기서 반영한다.
       if (term) term.options.disableStdin = next;
+    },
+    setCursorHidden(hidden) {
+      cursorHidden = hidden;
+      if (term) term.options.theme = hidden ? HIDDEN_CURSOR_THEME : {};
     },
     follow(size) {
       const same = size && followSize && size.cols === followSize.cols && size.rows === followSize.rows;

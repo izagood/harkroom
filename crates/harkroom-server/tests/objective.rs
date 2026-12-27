@@ -69,7 +69,7 @@ async fn done_is_refused_while_something_is_open_and_set_leaves_one_event() {
         .unwrap();
     let work = made[0].0.clone();
     assert!(
-        refusal(&w, &root, &agent, Objective::Done)
+        refusal(&w, &root, &agent, Objective::Done, None)
             .await
             .unwrap()
             .is_none()
@@ -121,13 +121,13 @@ async fn done_is_refused_while_something_is_open_and_set_leaves_one_event() {
     .expect("child work");
     let o = open_under(&w, &root, &agent).await.unwrap();
     assert!(o.child_work && !o.sub_delegation && o.plan_steps == 0);
-    let text = refusal(&w, &root, &agent, Objective::Done)
+    let text = refusal(&w, &root, &agent, Objective::Done, None)
         .await
         .unwrap()
         .expect("refused");
     assert!(text.contains("objective_open"));
     assert!(
-        refusal(&w, &root, &agent, Objective::Waiting)
+        refusal(&w, &root, &agent, Objective::Waiting, None)
             .await
             .unwrap()
             .is_none()
@@ -217,7 +217,7 @@ async fn done_is_refused_while_something_is_open_and_set_leaves_one_event() {
         .await
         .unwrap();
     assert_eq!(open_under(&w, &root, &agent).await.unwrap().plan_steps, 2);
-    let text = refusal(&w, &root, &agent, Objective::Done)
+    let text = refusal(&w, &root, &agent, Objective::Done, None)
         .await
         .unwrap()
         .expect("refused");

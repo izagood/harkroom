@@ -443,7 +443,9 @@ pub fn claude_project_roots_under(root: &Path) -> Vec<PathBuf> {
 
 // ── 알리기 ───────────────────────────────────────────────────────────────────
 
+/// 세션 키 → (채널, 스레드 뿌리). 턴 키(`…#작업`)면 작업을 뗀다 — 알림은 스레드로 간다.
 fn ref_of(key: &str) -> Option<(String, String)> {
+    let key = crate::mention_ledger::thread_of_turn_key(key);
     let (c, t) = key.split_once('/')?;
     (!c.is_empty() && !t.is_empty() && !t.contains('/')).then(|| (c.to_string(), t.to_string()))
 }
@@ -753,15 +755,7 @@ fn now_ms() -> u128 {
 }
 
 fn write_private(path: &Path, body: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    f.write_all(body.as_bytes())
+    harkroom_os::privfs::write_truncate(path, body.as_bytes())
 }
 
 fn enqueue(job: Job) {

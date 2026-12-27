@@ -10,6 +10,7 @@ import '../time.dart';
 import '../ui/tokens.dart';
 import '../mention/render.dart';
 import 'agent_exchange.dart';
+import 'lane_log.dart' show laneCountsText, lanePeriodText;
 import 'message_feed.dart';
 
 /// 살아 있는 줄의 상대 시각이 멈추지 않게 1분마다 다시 그린다. 끝난 줄은 값이 바뀌지 않으므로 쓰지 않는다.
@@ -80,7 +81,7 @@ class ProgressRow extends StatelessWidget {
       status = '${t.agentWorked} · ${tookLabel(endedAt.difference(run.first.createdAt), t)}';
     }
     final style = TextStyle(fontSize: 12, height: 1.35, color: ended ? k.fgSubtle : k.fgMuted);
-    // 개정판 3.3: 본문 열(아바타 뒤)에 맞춘 회색 한 줄 「◌ designer 작업 중 · 2분째 — 문구」.
+    // 개정판 3.3: 본문 열(아바타 뒤)에 맞춘 회색 한 줄 「◌ designer 일하는 중 · 2분째 — 문구」.
     // 가장 최근 줄이면 목록이 아래부터 쌓이므로 작성칸 바로 위에 선다(따로 고정하지 않는다 —
     // 뒤에 말이 오면 그 말 위, 일이 일어난 순서 자리에 남는다).
     return Padding(
@@ -416,6 +417,25 @@ class FailureCard extends StatelessWidget {
     final t = context.t;
     final theme = Theme.of(context);
 
+    // 사람이 멈춘 것은 고장이 아니다 — 회색 카드에 「멈춤」 한 줄. 까닭은 바로 위 본문이 말한다(데스크톱과 같다).
+    if (failure.stopped) {
+      return Card(
+        key: Key('failure-${message.id}'),
+        margin: EdgeInsets.zero,
+        color: theme.colorScheme.surfaceContainerHighest,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            children: [
+              Icon(Icons.stop_circle_outlined, size: 16, color: theme.colorScheme.onSurfaceVariant),
+              const SizedBox(width: 6),
+              Text(t.threadStatusStopped, style: theme.textTheme.labelMedium),
+            ],
+          ),
+        ),
+      );
+    }
+
     return Card(
       key: Key('failure-${message.id}'),
       margin: EdgeInsets.zero,
@@ -487,11 +507,20 @@ class _Section extends StatelessWidget {
 /// 마지막 말 한 줄) → 횟수. **줄 전체가 손잡이다**(데스크톱과 같다 — 「펼치기」 글자를 두지 않는다).
 /// 펼친 상태에서는 머리 줄 「forge ↔ codex · 접기」가 되고, 펼친 줄들은 부르는 쪽이 아래에 세운다.
 class ExchangeRow extends StatelessWidget {
-  const ExchangeRow({super.key, required this.exchange, required this.open, required this.onToggle});
+  const ExchangeRow({
+    super.key,
+    required this.exchange,
+    required this.open,
+    required this.onToggle,
+    this.viewAll = false,
+  });
 
   final FoldExchange exchange;
   final bool open;
   final VoidCallback onToggle;
+
+  /// 머리 「전체」 보기(CL-6b) — 펼친 채로 서고, 접기는 머리 스위치 몫이라 이 줄은 누를 수 없는 머리말이다.
+  final bool viewAll;
 
   @override
   Widget build(BuildContext context) {
@@ -499,12 +528,38 @@ class ExchangeRow extends StatelessWidget {
     final app = context.app;
     final k = context.tokens;
     final messages = exchange.messages;
-    final names = exchangeParticipants(messages).map(app.displayNameOf).join(' ↔ ');
+    final lane = exchange.lane;
+    // 칸 접힘(CL-6)은 데스크톱 띠와 같다: 「작업 로그 N줄 · 참여자(말 많은 순, 쉼표)」, 횟수는 싣지 않는다.
+    final names = lane
+        ? laneParticipants(messages).map(app.displayNameOf).join(', ')
+        : exchangeParticipants(messages).map(app.displayNameOf).join(' ↔ ');
     final speech = messages.where(isExchangeSpeech).length;
+    final lines = exchange.items.length;
+    final leads = [
+      for (final it in exchange.items)
+        switch (it) {
+          FoldMessage(:final message) => message,
+          FoldProgress(messages: final ms) => ms.first,
+          FoldExchange(:final rows) => rows.first,
+        },
+    ];
+    // 긴 작업 로그 구간(≥ 50줄)은 참여자·마지막 말 대신 기간과 종류별 수(designer n2, 데스크톱 D2).
+    // 접혔을 때도 펼쳤을 때도 같은 글이다 — 펼쳐 훑는 동안 전체 규모가 머리에 남게.
+    final longSummary = lane && lines >= laneHourGroupMin && leads.isNotEmpty
+        ? '${lanePeriodText(t, leads.first.createdAt, messages.isEmpty ? leads.last.createdAt : messages.last.createdAt)}'
+            '${laneCountsText(t, leads)}'
+        : null;
+    // 시각은 **마지막 말**의 것이다(뒤에 붙은 예약 줄이 「마지막」을 끌고 가지 않게, 데스크톱과 같다).
+    final lastSpeech = messages.lastWhere(isExchangeSpeech, orElse: () => messages.last);
 
     final List<InlineSpan> rest;
     if (open) {
-      rest = [TextSpan(text: ' · ${t.exchangeCollapse}', style: TextStyle(color: k.fgSubtle))];
+      rest = [
+        if (longSummary != null) TextSpan(text: ' · $longSummary', style: TextStyle(color: k.fgMuted)),
+        if (!viewAll) TextSpan(text: ' · ${t.exchangeCollapse}', style: TextStyle(color: k.fgSubtle)),
+      ];
+    } else if (longSummary != null) {
+      rest = [TextSpan(text: ' · $longSummary', style: TextStyle(color: k.fgMuted))];
     } else {
       final conclusion = exchangeConclusion(messages);
       final last = conclusion == null
@@ -533,7 +588,7 @@ class ExchangeRow extends StatelessWidget {
       expanded: open,
       child: InkWell(
         key: Key('exchange-${exchange.rows.first.id}'),
-        onTap: onToggle,
+        onTap: viewAll ? null : onToggle,
         child: Padding(
           // 본문 열(아바타 뒤)에 맞춘다 — 진행 줄(`ProgressRow`)과 같은 들여쓰기.
           padding: const EdgeInsets.fromLTRB(
@@ -555,7 +610,15 @@ class ExchangeRow extends StatelessWidget {
                   TextSpan(
                     style: base,
                     children: [
-                      TextSpan(text: names, style: const TextStyle(fontWeight: FontWeight.w600)),
+                      // 구분점은 **뒤가 아니라 앞에** 붙인다(designer B 2) — 긴 띠(요약이 ` · ` 로 시작)에서
+                      // 칩 뒤 구분점과 겹쳐 두 번 찍히거나 라벨과 칩이 붙지 않게.
+                      if (lane)
+                        TextSpan(text: t.laneWorkLog(lines), style: const TextStyle(fontWeight: FontWeight.w600)),
+                      if (lane && !open)
+                        for (final chip in _bandChipTexts(t, exchange.rows))
+                          TextSpan(text: ' · $chip', style: TextStyle(color: k.fgMuted)),
+                      if (longSummary == null)
+                        TextSpan(text: '${lane ? ' · ' : ''}$names', style: TextStyle(fontWeight: lane ? null : FontWeight.w600)),
                       ...rest,
                     ],
                   ),
@@ -566,7 +629,7 @@ class ExchangeRow extends StatelessWidget {
               ),
               // 횟수는 **말줄임 밖** 줄 끝에 따로 선다(designer d1) — 미리보기와 한 글에 두면 마지막 말이 길 때
               // 말줄임이 횟수까지 잘랐다. 데스크톱 접힌 줄의 `truncate` + `shrink-0` 과 같은 꼴이다.
-              if (!open)
+              if (!open && !lane)
                 Text(
                   ' · ${t.exchangeCount(speech)}',
                   key: Key('exchange-count-${exchange.rows.first.id}'),
@@ -574,11 +637,31 @@ class ExchangeRow extends StatelessWidget {
                   maxLines: 1,
                   softWrap: false,
                 ),
-              Icon(open ? Icons.expand_less : Icons.expand_more, size: 16, color: k.fgSubtle),
+              // 칸 띠는 횟수 대신 **마지막 시각**을 줄 끝에 흐리게(designer n1) — 「지금 도는지 오래된 건지」.
+              // 긴 구간은 기간이 이미 끝 시각을 말하므로 싣지 않는다(데스크톱과 같다).
+              if (!open && lane && longSummary == null)
+                Text(
+                  ' · ${t.exchangeLast.replaceFirst('{time}', dayOrClockLabel(lastSpeech.createdAt, DateTime.now()))}',
+                  key: Key('exchange-last-${exchange.rows.first.id}'),
+                  style: base.copyWith(color: k.fgSubtle),
+                  maxLines: 1,
+                  softWrap: false,
+                ),
+              if (!viewAll) Icon(open ? Icons.expand_less : Icons.expand_more, size: 16, color: k.fgSubtle),
             ],
           ),
         ),
       ),
     );
   }
+}
+
+/// s127 — 접힌 작업 로그 띠의 칩 글(0인 것은 뺀다).
+List<String> _bandChipTexts(Strings t, Iterable<MessageRow> rows) {
+  final c = bandChips(rows);
+  return [
+    if (c.previews > 0) t.bandChipPreviews(c.previews),
+    if (c.merges > 0) t.bandChipMerges(c.merges),
+    if (c.cards > 0) t.bandChipCards(c.cards),
+  ];
 }

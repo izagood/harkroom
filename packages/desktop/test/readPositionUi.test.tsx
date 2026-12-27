@@ -76,7 +76,7 @@ describe('채널 미읽음 배지', () => {
   it('shows the unread count on a channel that has one', () => {
     useAppStore.getState().set({ reads: { c2: { lastReadSeq: 0, unread: 3 } } });
 
-    render(<Sidebar panel="home" onOpenChannelDirectory={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={() => {}} />);
+    render(<Sidebar panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={() => {}} />);
 
     expect(screen.getByLabelText('3 unread in other')).toBeTruthy();
   });
@@ -87,20 +87,21 @@ describe('채널 미읽음 배지', () => {
    * 점이 줄 한가운데에 떴다. 클래스 문자열을 재는 이유가 여기 있다 — 이 결함은 "무엇이
    * 보이는가"가 아니라 "누가 마진을 갖는가"라서, 렌더 결과만 보면 회귀가 조용히 지나간다.
    */
-  it('keeps the dot and the badge in one right-aligned group', () => {
+  it('shows the mention badge and the unread count together, right after the name', () => {
     useAppStore.getState().set({
       reads: { c2: { lastReadSeq: 0, unread: 3 } },
       unread: [{ id: 1, messageId: 'm1', reason: 'mention', readAt: null, channelId: 'c2',
         authorId: 'u2', body: 'hi', meta: {}, createdAt: '2024-01-01T00:00:00.000Z', threadRootId: null }],
     });
 
-    render(<Sidebar panel="home" onOpenChannelDirectory={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={() => {}} />);
+    render(<Sidebar panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={() => {}} />);
 
     const dot = screen.getByLabelText('3 unread in other');
     const badge = screen.getByTestId('unread-c2');
-    // 같은 부모 안에 나란히 있고, 미는 마진은 그 부모 하나만 갖는다.
+    // 부른 것은 `@` 로, 안 읽은 글은 숫자로 — 색을 못 가려도 둘이 갈린다.
+    expect(badge.textContent).toBe('@ 1');
+    expect(dot.textContent).toBe('3');
     expect(dot.parentElement).toBe(badge.parentElement);
-    expect(dot.parentElement?.className).toContain('ml-auto');
     expect(dot.className).not.toContain('ml-auto');
     expect(badge.className).not.toContain('ml-auto');
   });
@@ -108,7 +109,7 @@ describe('채널 미읽음 배지', () => {
   it('shows no badge at zero', () => {
     useAppStore.getState().set({ reads: { c2: { lastReadSeq: 5, unread: 0 } } });
 
-    render(<Sidebar panel="home" onOpenChannelDirectory={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={() => {}} />);
+    render(<Sidebar panel="home" onOpenSearch={() => {}} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={() => {}} />);
 
     expect(screen.queryByLabelText(/unread in other/)).toBeNull();
   });

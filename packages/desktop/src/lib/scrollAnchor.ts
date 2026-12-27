@@ -77,6 +77,28 @@ export function anchoredScrollTop(anchor: ScrollAnchor, currentTop: number): num
 }
 
 /**
+ * 붙잡아 둔 줄이 **움직인 만큼만** 옮긴 `scrollTop` 을 낸다. 옮길 것이 없으면 `null` 이다.
+ *
+ * 왜 절대값이 아니라 변화량인가(S2, 증상 3 — 관성 스크롤이 중간에 멈춘다): 기준은 마지막 scroll
+ * 이벤트 때 적어 둔다. 그 뒤 커밋까지 관성 스크롤은 이벤트 없이도 `scrollTop` 을 계속 옮기는데,
+ * 예전처럼 "그 줄이 그때 그 자리에 오는 `scrollTop`"을 절대값으로 되쓰면 **사람이 굴린 거리**를
+ * 되감아 관성이 끊겼다. 그 줄의 위치(`offsetTop`)가 그대로면 내용은 자라지 않은 것이고, 바뀐
+ * `scrollTop` 은 전부 사람의 몫이다 — 그래서 줄이 움직인 Δ 만 더한다. 위에 N px 이 끼면 +N 이다.
+ *
+ * 1px 미만의 Δ 는 건드리지 않는다(`needsAnchorFix` 와 같은 이유). 음수로 내려가지 않는다
+ * (`anchoredScrollTop` 과 같은 이유).
+ */
+export function anchorShiftedScrollTop(
+  anchor: ScrollAnchor,
+  currentTop: number,
+  scrollTop: number,
+): number | null {
+  const delta = currentTop - anchor.top;
+  if (!needsAnchorFix(0, delta)) return null;
+  return Math.max(0, scrollTop + delta);
+}
+
+/**
  * 되돌릴 만큼 어긋났는가. 1px 미만은 건드리지 않는다 — `scrollTop` 은 소수이고 확대 배율에
  * 따라 늘 미세하게 어긋나는데, 그때마다 쓰면 스크롤 이벤트를 끝없이 낳는다.
  */

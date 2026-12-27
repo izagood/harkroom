@@ -155,38 +155,188 @@ fn force_with_account_remeasures_only_that_account() {
     assert_eq!(log.lock().unwrap().len(), 3);
 }
 
-#[test]
-fn codex_snapshot_system_first_then_accounts() {
-    let base = std::env::temp_dir().join(format!("hk-usage-meter-{}", std::process::id()));
+/// 임시 뿌리에 codex 계정을 세운다 — `(풀/계정, 로그인됨)`.
+fn codex_root(name: &str, accounts: &[(&str, bool)]) -> PathBuf {
+    let base = std::env::temp_dir().join(format!("hk-usage-codex-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let root = base.join("accounts");
-    std::fs::create_dir_all(root.join("work")).unwrap();
-    std::fs::create_dir_all(root.join("home")).unwrap();
+    std::fs::create_dir_all(&base).unwrap();
+    for (path, signed_in) in accounts {
+        let dir = base.join("accounts").join(path);
+        std::fs::create_dir_all(&dir).unwrap();
+        if *signed_in {
+            std::fs::write(dir.join("auth.json"), "{}").unwrap();
+        }
+    }
+    base
+}
+
+/// 진짜 codex 처럼 `CODEX_HOME` 으로 받은 폴더에 `skills/`·`tmp/` 를 만드는 측정기. 받은 폴더를 적는다.
+fn littering_meters(log: Arc<Mutex<Vec<PathBuf>>>) -> UsageMeters {
+    UsageMeters::with(
+        UsageCache::new(120_000.0, || 1000.0),
+        UsageCache::new(120_000.0, || 1000.0),
+        Arc::new(|_: &Path, at| ok(at)),
+        Arc::new(move |home: &Path, at| {
+            for d in ["skills", "tmp"] {
+                std::fs::create_dir_all(home.join(d)).unwrap();
+            }
+            log.lock().unwrap().push(home.to_path_buf());
+            ok(at)
+        }),
+        Arc::new(|| 1000.0),
+    )
+}
+
+/// 뿌리에서 읽어 잰다 — 돌려주는 것은 `(풀, 계정, 오류)` 줄과 codex 를 띄운 폴더(뿌리 기준, 사전순).
+type Row = (Option<String>, String, Option<String>);
+fn run_codex(base: &Path, req: &UsageRequest) -> (Vec<Row>, Vec<String>) {
     let log = Arc::new(Mutex::new(vec![]));
-    let m = meters(log.clone());
-    let sys = base.join("sys");
-    let snap = m.codex_snapshot(&sys, &root, &UsageRequest::default());
-    let accts = snap["accounts"].as_array().unwrap();
-    assert_eq!(accts[0]["account"], json!(""));
-    assert!(accts.iter().all(|a| a.get("pool").is_none()));
-    let mut rest: Vec<&str> = accts[1..]
+    let m = littering_meters(log.clone());
+    let root = base.join("accounts");
+    let layout = crate::claude_accounts::read_layout(&root, &root.join("pools.json"));
+    let snap = m.codex_snapshot(&base.join("sys"), &layout, req);
+    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+    let rows = snap["accounts"]
+        .as_array()
+        .unwrap()
         .iter()
-        .map(|a| a["account"].as_str().unwrap())
+        .map(|a| {
+            (
+                text(a, "pool"),
+                text(a, "account").unwrap(),
+                text(a, "error"),
+            )
+        })
         .collect();
-    rest.sort();
-    assert_eq!(rest, ["home", "work"]);
-    log.lock().unwrap().clear();
-    // force + account '' = 시스템 기본만.
-    m.codex_snapshot(
-        &sys,
-        &root,
-        &UsageRequest {
-            force: true,
-            account: Some(String::new()),
-            ..Default::default()
-        },
+    let mut homes: Vec<String> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            let rel = p.strip_prefix(base).unwrap().to_string_lossy();
+            rel.replace('\\', "/")
+        })
+        .collect();
+    homes.sort();
+    (rows, homes)
+}
+
+fn row(pool: &str, account: &str, error: Option<&str>) -> Row {
+    (Some(pool.into()), account.into(), error.map(Into::into))
+}
+
+fn system_row() -> Row {
+    (None, String::new(), None)
+}
+
+#[test]
+fn codex_snapshot_measures_accounts_inside_pools_and_leaves_the_pool_dir_clean() {
+    let base = codex_root(
+        "pools",
+        &[
+            ("default/a", true),
+            ("default/new", false),
+            ("team/a", true),
+        ],
     );
-    assert_eq!(*log.lock().unwrap(), [sys.display().to_string()]);
+    let root = base.join("accounts");
+    std::fs::write(root.join("pools.json"), r#"{"defaultPool":"default"}"#).unwrap();
+    // 두 번 돌린다 — 첫 조회가 남긴 것이 다음 조회의 계정이 되지 않는다.
+    for _ in 0..2 {
+        let (rows, homes) = run_codex(&base, &UsageRequest::default());
+        assert_eq!(
+            rows,
+            [
+                system_row(),
+                row("default", "a", None),
+                row("default", "new", Some("no-credentials")),
+                row("team", "a", None),
+            ]
+        );
+        assert_eq!(homes, ["accounts/default/a", "accounts/team/a", "sys"]);
+    }
+    assert_eq!(crate::claude_accounts::subdirs(&root), ["default", "team"]);
+    assert_eq!(
+        crate::claude_accounts::subdirs(&root.join("default")),
+        ["a", "new"]
+    );
+    assert_eq!(crate::claude_accounts::subdirs(&root.join("team")), ["a"]);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// 풀 설정 파일이 없는 뿌리(옛 꼴·풀 설정을 아직 안 쓴 커뮤니티) — 평평한 계정은 재고, 풀 모양 폴더에서는 띄우지 않는다.
+#[test]
+fn codex_snapshot_without_a_pools_file_never_runs_in_a_pool_dir() {
+    let base = codex_root(
+        "flat",
+        &[("old", true), ("signed/a", true), ("fresh/new", false)],
+    );
+    let root = base.join("accounts");
+    let (rows, homes) = run_codex(&base, &UsageRequest::default());
+    assert_eq!(homes, ["accounts/old", "sys"]);
+    assert_eq!(
+        rows,
+        [
+            system_row(),
+            row("", "fresh", Some("no-credentials")),
+            row("", "old", None),
+        ]
+    );
+    assert_eq!(crate::claude_accounts::subdirs(&root.join("signed")), ["a"]);
+    assert_eq!(
+        crate::claude_accounts::subdirs(&root.join("fresh")),
+        ["new"]
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// 풀 설정이 있는데 뿌리에 평평한 옛 계정이 남은 기기 — 풀 밖 계정은 재지 않고(claude 와 같다) 풀 안은 그대로 잰다.
+#[test]
+fn codex_snapshot_with_a_leftover_flat_account_measures_only_pooled_accounts() {
+    let base = codex_root("stray", &[("old", true), ("default/a", true)]);
+    std::fs::write(
+        base.join("accounts/pools.json"),
+        r#"{"defaultPool":"default"}"#,
+    )
+    .unwrap();
+    let (rows, homes) = run_codex(&base, &UsageRequest::default());
+    assert_eq!(rows, [system_row(), row("default", "a", None)]);
+    assert_eq!(homes, ["accounts/default/a", "sys"]);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn codex_force_picks_by_account_and_pool() {
+    let base = codex_root(
+        "force",
+        &[("default/a", true), ("default/b", true), ("team/a", true)],
+    );
+    let root = base.join("accounts");
+    std::fs::write(root.join("pools.json"), "{}").unwrap();
+    let log = Arc::new(Mutex::new(vec![]));
+    let m = littering_meters(log.clone());
+    let layout = crate::claude_accounts::read_layout(&root, &root.join("pools.json"));
+    let sys = base.join("sys");
+    let ask = |pool: Option<&str>, account: &str| {
+        log.lock().unwrap().clear();
+        let req = UsageRequest {
+            force: true,
+            pool: pool.map(Into::into),
+            account: Some(account.into()),
+        };
+        m.codex_snapshot(&sys, &layout, &req);
+        let mut v = log.lock().unwrap().clone();
+        v.sort();
+        v
+    };
+    m.codex_snapshot(&sys, &layout, &UsageRequest::default());
+    assert_eq!(ask(None, ""), std::slice::from_ref(&sys));
+    assert_eq!(ask(Some("team"), "a"), [root.join("team/a")]);
+    // 풀을 안 싣는 앱 — 이름이 같은 계정을 다 잰다.
+    assert_eq!(
+        ask(None, "a"),
+        [root.join("default/a"), root.join("team/a")]
+    );
     let _ = std::fs::remove_dir_all(&base);
 }
 

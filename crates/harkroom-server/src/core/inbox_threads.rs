@@ -32,10 +32,13 @@ fn sql() -> &'static Sql {
     S.get_or_init(|| {
         let v: Value = serde_json::from_str(include_str!("../../golden/sql_fragments.json"))
             .expect("golden/sql_fragments.json");
+        // CL-4 — 답글 수를 사람 칸만 센다(마이그레이션 239).
         let frag = |k: &str| {
-            v[k].as_str()
-                .unwrap_or_else(|| panic!("golden fragment {k}"))
-                .to_string()
+            super::chat_lane::reply_count_sql(
+                v[k].as_str()
+                    .unwrap_or_else(|| panic!("golden fragment {k}"))
+                    .to_string(),
+            )
         };
         Sql {
             heads: wrap(&frag("inbox_thread_heads")),

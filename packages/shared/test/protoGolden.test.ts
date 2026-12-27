@@ -10,13 +10,14 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   EVENT_NAMES, MAX_LINE_BYTES, REQUEST_TYPES,
-  type DaemonError, type DaemonErrorCode, type DaemonEventMessage, type DaemonRequest, type DaemonResponse, type HelloMessage, type HelloResult, type ServerLinkState,
+  type DaemonError, type DaemonErrorCode, type DaemonEventMessage, type DaemonRequest, type DaemonResponse, type HelloMessage, type HelloResult, type LocalAccessEvent, type ServerLinkState,
 } from '../src/daemonProtocol.js';
 import { DAEMON_PROTOCOL_VERSION, daemonEndpointPaths } from '../src/daemonEndpoint.js';
 import type { OperatorToServerFrame, ServerToOperatorFrame } from '../src/operatorProtocol.js';
 import {
   COMMUNITY_ROOT_HASH_FALLBACK_LENGTH, COMMUNITY_ROOT_HASH_LENGTH, OPERATOR_ROOTS_INDEX_FILE, SOCKET_PATH_LIMIT_BYTES,
   communityRootHash, communityRootKey, resolveCommunityRoot, type OperatorRootsIndex,
+  PIPE_NAME_HEAD, PIPE_NAMESPACE, PIPE_SUFFIX_HEX_LENGTH, pipeNamePrefix, pipeFullName, parsePipeNameFile,
 } from '../src/operatorRoots.js';
 import { PROVIDER_LANE_FAILURE_CODES } from '../src/providerLane.js';
 import {
@@ -59,6 +60,7 @@ const p1Notice = [
   { type: 'mcp.authRejected', servers: ['example'], turnStartedAtMs: 1_700_000_000_000 },
   { type: 'secret.lease', cause: ID, leaseId: 'lease-1', token: 'example-token', expiresAt: '2026-01-01T00:00:00.000Z' },
   { type: 'secret.leaseEnded', cause: ID },
+  { type: 'secret.leaseEnded', cause: ID, workdirChanged: true },
   { type: 'secret.leaseHeartbeat', cause: ID },
   { type: 'providerLane.result', ok: true },
   { type: 'providerLane.result', ok: false, code: 'lane_unset' },
@@ -106,6 +108,7 @@ const p2OperatorToServer = [
   { type: 'pty.replay', runnerId: RUNNER, sessionId: 'ses-1', bytes: '' },
   { type: 'interactive.opened', runnerId: RUNNER, requestId: 'i1', sessionId: 'ses-1', created: true },
   { type: 'interactive.error', runnerId: RUNNER, requestId: 'i1', message: 'busy' },
+  { type: 'session.cancel.ack', runnerId: RUNNER, sessionId: 'ses-1', reached: true },
   { type: 'attention.required', runnerId: RUNNER, sessionId: 'ses-1', screen: 'Do you want to proceed?', claudePoolRank: 2, claudeAccountRank: 1 },
   { type: 'attention.required', runnerId: RUNNER, sessionId: 'ses-2', screen: 'Do you want to proceed?', claudeAccountRank: null },
   { type: 'local.input', runnerId: RUNNER, sessionId: 'ses-1', gen: 3, bytes: 12 },
@@ -141,6 +144,7 @@ const p2ServerToOperator = [
   { type: 'work.renewed', requestId: 'q4', workIds: [], error: 'work_claim_disabled' },
   { type: 'work.pulled', requestId: 'q5', works: [{ workId: ID, agentId: ID, channelId: ID, threadRootId: ID, rootId: ID, attempts: 1, leaseExpiresAt: '2026-01-01T00:00:00.000Z' }] },
   { type: 'work.pulled', requestId: 'q6', works: [], error: 'work_pull_disabled' },
+  { type: 'work.nudge', agentId: ID },
 ] satisfies ServerToOperatorFrame[];
 
 // ── P3 앱(Tauri) ↔ 오퍼레이터 소켓 — 봉투. 요청별 payload 타입은 S2 앞 PR 에서 Rust 로 옮긴다. ─────────────
@@ -172,6 +176,7 @@ const p3Event = [
     type: 'event', event: 'serverLinkState',
     payload: { state: 'down', reason: 'dns', closeCode: null, host: 'one.example.com', downSinceMs: 1_700_000_000_000, lastUpMs: 1_699_999_000_000, attempts: 3, nextRetryAtMs: 1_700_000_030_000 } satisfies ServerLinkState,
   },
+  { type: 'event', event: 'localAccess', payload: { baseUrl: 'https://one.example.com', up: true } satisfies LocalAccessEvent },
 ] satisfies DaemonEventMessage[];
 
 // ── P4 `harkroom-operator merge` 한 줄 출력(operator `main.ts::mergeMain` + `turnMerge.ts`). 에이전트 지시문·허용 규칙이 이 키에 기댄다. ──
@@ -232,6 +237,26 @@ function buildRoots() {
     endpoint: daemonEndpointPaths(`${HOME}/.harkroom-agent/c/abcd1234`),
     resolve: cases.map((c) => ({ ...c, result: resolveCommunityRoot(c.home, c.baseUrl, c.index) })),
     indexSample: index,
+    pipe: buildPipe(),
+  };
+}
+
+// Windows named pipe 이름 규칙(§2.1) — SID 는 꾸민 값이다.
+const SIDS: readonly [string, string] = ['S-1-5-21-1000000000-2000000000-3000000000-1001', 'S-1-5-21-1000000000-2000000000-3000000000-1002'];
+function buildPipe() {
+  const prefix = pipeNamePrefix(SIDS[0], BASES[0]!);
+  const good = `${PIPE_NAMESPACE}${prefix}-0123456789abcdef`;
+  const files = [
+    good, `${good}\n`, `${good}\r\n`, `${good}\n\n`, ` ${good}`,
+    `${PIPE_NAMESPACE}${prefix}-0123456789ABCDEF`, `${PIPE_NAMESPACE}${prefix}-0123456789abcde`, `${PIPE_NAMESPACE}${prefix}-0123456789abcdef0`,
+    `${PIPE_NAMESPACE}${pipeNamePrefix(SIDS[1], BASES[0]!)}-0123456789abcdef`, `${PIPE_NAMESPACE}${pipeNamePrefix(SIDS[0], BASES[3]!)}-0123456789abcdef`,
+    `${prefix}-0123456789abcdef`, '',
+  ];
+  return {
+    constants: { head: PIPE_NAME_HEAD, namespace: PIPE_NAMESPACE, suffixHexLength: PIPE_SUFFIX_HEX_LENGTH },
+    prefixes: SIDS.flatMap((sid) => BASES.map((b) => ({ sid, baseUrl: b, prefix: pipeNamePrefix(sid, b) }))),
+    fullNames: ['0123456789abcdef', 'fedcba9876543210', '0123456789ABCDEF', 'xyz', ''].map((suffix) => ({ prefix, suffix, name: pipeFullName(prefix, suffix) })),
+    nameFiles: files.map((contents) => ({ prefix, contents, name: parsePipeNameFile(contents, prefix) })),
   };
 }
 

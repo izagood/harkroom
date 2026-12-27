@@ -17,8 +17,11 @@ pub const SHORT_QUESTION_MAX_CHARS: usize = 200;
 pub const DELEGATION_MAX_AGE_SEC: i32 = 24 * 60 * 60;
 
 /// 이 갈래가 [`super::msg_post::MESSAGE_POST_PRIVILEGES`] 위에 더 쓰는 권한. 빠지면 (위임 v2 가 켜졌을 때) 부름이 든 에이전트 글은 맡지 않는다.
-pub const IMPLICIT_DELEGATION_PRIVILEGES: &[(&str, &str)] =
-    &[("delegation_implicit_log", "INSERT")];
+/// `SELECT` 는 판정 읽기(`implicit_verdict`)와 [`super::agent_reply_wake::CALLED_SQL`] 가 쓴다.
+pub const IMPLICIT_DELEGATION_PRIVILEGES: &[(&str, &str)] = &[
+    ("delegation_implicit_log", "INSERT"),
+    ("delegation_implicit_log", "SELECT"),
+];
 
 /// 기록의 `mode` 칸 — 판정만 적는다는 뜻. 옛 줄(`on`)과 구분된다.
 const LOG_MODE: &str = "shadow";

@@ -1,7 +1,8 @@
 //! 턴이 끝난 뒤 「어디에 말했나」를 본다(정본 `mentionTurn.ts::reportPromiseCheck`·`offAnchorEvidence`, `prompt.ts::offAnchorPosts`·
 //! `offAnchorNotice`·`reportMissedNotice`).
 //!
-//! - **보고처 약속**: 깨움 턴이 `turn.wake` 의 `reportTo` 로 약속한 스레드에 아무 말 없이 끝났으면 그 스레드에 실패 카드를 남긴다.
+//! - **보고처 약속**: 깨움 턴이 `turn.wake` 의 `reportTo` 로 약속한 스레드에, 또는 보고처가 있는 부름의 결말로 깬 턴이 그 보고처에
+//!   아무 말 없이 끝났으면 그 스레드에 실패 카드를 남긴다.
 //!   진행 설명(progress)도 보고로 센다 — 기다리는 사람에게는 「봤다」는 신호다. 깨움 줄만 세지 않는다.
 //! - **앵커 밖 발화**: 앵커에는 말이 없는데 같은 채널의 다른 스레드에 이 턴의 글이 있으면 그 링크 문장을 침묵 통지에 싣는다.
 //!
@@ -106,17 +107,22 @@ pub fn off_anchor_notice(posts: &[&Value]) -> Option<String> {
 /// (앵커와 보고처의 채널이 다를 때 — 비공개 앵커의 사유가 공개 보고처로 옮겨 적히지 않게, #1208 security n2).
 /// 사유는 에이전트가 예약에 쓴 자유 글이라 [`one_line`](PAT·마운트한 비밀·토큰 가림, 한 줄·길이)을 거치고 `@` 를 전각 `＠` 로
 /// 바꿔 멘션 꼴을 깬다(#2005 security 낮음, #1993 과 같은 규칙). 정본 `reportMissedNotice` 도 같이 고쳤다.
+/// 부름 결말(`Call`)에는 사유가 없다 — 자유 글이 없으니 `reason` 은 무시한다.
 pub fn report_missed_notice(
+    kind: PromiseKind,
     reason: Option<&str>,
     anchor: &str,
     pat: &str,
     secrets: &[String],
 ) -> String {
-    let head = match reason {
-        None => {
+    let head = match (kind, reason) {
+        (PromiseKind::Call, _) => {
+            "이 스레드에 결과를 보고하기로 한 부름이 닫혀 그 결말로 깨어났지만 여기에 아무 말 없이 끝났다.".to_string()
+        }
+        (PromiseKind::Wake, None) => {
             "이 스레드에 보고하기로 한 예약이 깨어났지만 여기에 아무 말 없이 끝났다.".to_string()
         }
-        Some(r) => format!(
+        (PromiseKind::Wake, Some(r)) => format!(
             "이 스레드에 보고하기로 한 예약이 깨어났지만 여기에 아무 말 없이 끝났다 — 사유: {}",
             one_line(r, pat, NOTICE_LINE_MAX_CHARS, secrets).replace('@', "＠")
         ),
@@ -234,8 +240,27 @@ pub fn own_report_since(
     Ok(OwnReport::TooBusy)
 }
 
+/// 보고처 약속의 갈래 — 무엇이 그 보고처를 약속했나.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromiseKind {
+    /// `turn.wake` 의 `reportTo` 로 건 예약이 깨어났다.
+    Wake,
+    /// 내가 넘긴 부름(`agent.call`)이 닫혀 결말로 깼고, 그 부름에 보고처(`reportTo`)가 있다(부름 재설계 P3).
+    Call,
+}
+
+impl PromiseKind {
+    fn missed_what(self) -> &'static str {
+        match self {
+            PromiseKind::Wake => "약속한 스레드에 보고하지 않고 깨움 턴이 끝났다",
+            PromiseKind::Call => "부름의 보고처에 보고하지 않고 결말 턴이 끝났다",
+        }
+    }
+}
+
 /// 보고처 약속 확인의 입력.
 pub struct ReportPromise<'a> {
+    pub kind: PromiseKind,
     pub me_id: &'a str,
     pub report_to: &'a WakeReportTo,
     /// 예약 시점의 보고처 seq 기준선.
@@ -274,15 +299,22 @@ pub fn report_promise_check(
         "[mentionTurn] 깨움 턴이 보고처 {} 에 말하지 않고 끝났다 — 거기에 경고를 남긴다",
         p.report_to.thread_root_id
     );
+    // 보고처에는 평범한 `message.fail`(에이전트 자격)로만 쓴다 — 서버가 글 쓰기 관문(채널 멤버·가시성)을 그대로 본다.
     let same_channel = p.report_to.channel_id == p.anchor_channel_id;
-    let notice = report_missed_notice(same_channel.then_some(p.reason), p.anchor, p.pat, p.secrets);
+    let notice = report_missed_notice(
+        p.kind,
+        same_channel.then_some(p.reason),
+        p.anchor,
+        p.pat,
+        p.secrets,
+    );
     io.fail(
         &p.report_to.channel_id,
         &notice,
         &p.report_to.thread_root_id,
         &FailOpts {
             retryable: false,
-            what: Some("약속한 스레드에 보고하지 않고 깨움 턴이 끝났다".to_string()),
+            what: Some(p.kind.missed_what().to_string()),
             ..FailOpts::default()
         },
     )?;

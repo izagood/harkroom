@@ -118,6 +118,9 @@ pub const RUNNER_GATE_FILE_ENV: &str = "HARKROOM_GATE_FILE";
 /// 브릿지가 첫 `tools/list` 답을 쓴 뒤 만드는 표식 파일(정본 `RUNNER_MCP_READY_FILE_ENV`, 오퍼레이터 `mcp_bridge::ENV_READY_FILE`).
 pub const RUNNER_MCP_READY_FILE_ENV: &str = "HARKROOM_MCP_READY_FILE";
 pub const CODEX_HOOK_SPEC_ENV: &str = "HARKROOM_CODEX_HOOK";
+/// 이 턴의 채널·스레드 id(`codex_rules::TURN_CHANNEL_ENV`·`TURN_THREAD_ENV`, 오퍼레이터 `codex_permission` 과 같은 값).
+pub const RUNNER_TURN_CHANNEL_ENV: &str = crate::codex_rules::TURN_CHANNEL_ENV;
+pub const RUNNER_TURN_THREAD_ENV: &str = crate::codex_rules::TURN_THREAD_ENV;
 pub const RUNNER_TURN_KEY_SHELL_ENV: &str = "HARKROOM_TURN_GRANT";
 pub const RUNNER_TURN_KEY_BRIDGE_ENV: &str = "HARKROOM_TURN_BRIDGE_KEY";
 pub const RUNNER_LINK_SECRET_ENV: &str = "HARKROOM_RUNNER_SECRET";
@@ -145,6 +148,37 @@ pub fn provider_lane_argv_only_keys(h: AgentHarness) -> &'static [&'static str] 
         Omp => &["HARKROOM_OMP_LANE_BASE_URL", "HARKROOM_OMP_LANE_KEY_FILE"],
         Pi => &["HARKROOM_PI_LANE_BASE_URL", "HARKROOM_PI_LANE_KEY_FILE"],
         _ => &[],
+    }
+}
+
+/// 그 lane 턴의 모델 주소가 이 기기 안(`127.0.0.1`·`localhost`)이라는 표지. `provider_lane` 이 싣고 [`child_env`] 가 읽은 뒤
+/// 버린다 — 하네스 env 에는 넣지 않는다(주소가 턴 파일에만 있는 하네스도 같은 표지로 안다).
+pub const LANE_LOCAL_ENV: &str = "HARKROOM_LANE_LOCAL";
+/// 이 기기 안 주소로 직접 붙게 하는 이름들.
+const LOCAL_HOSTS: [&str; 2] = ["127.0.0.1", "localhost"];
+
+/// 이 기기 안 주소([`LOCAL_HOSTS`])를 `NO_PROXY`·`no_proxy` 에 더한다. 있던 값은 지킨다 — 한쪽 이름에만 값이 있으면 다른
+/// 쪽도 그 값에서 잇는다(하네스마다 먼저 읽는 이름이 달라 한쪽만 새로 생기면 있던 값이 가려진다).
+fn add_local_no_proxy(env: &mut BTreeMap<String, String>) {
+    const NAMES: [&str; 2] = ["NO_PROXY", "no_proxy"];
+    let had = NAMES.map(|n| env.get(n).filter(|v| !v.trim().is_empty()).cloned());
+    for (i, name) in NAMES.into_iter().enumerate() {
+        let mut v = had[i]
+            .clone()
+            .or_else(|| had[1 - i].clone())
+            .unwrap_or_default();
+        // `*` 하나면 이미 전부다(뒤에 덧붙이면 그 뜻을 잃는 구현이 있다).
+        if v.trim() != "*" {
+            for host in LOCAL_HOSTS {
+                if !v.split(',').any(|e| e.trim().eq_ignore_ascii_case(host)) {
+                    if !v.is_empty() {
+                        v.push(',');
+                    }
+                    v.push_str(host);
+                }
+            }
+        }
+        env.insert(name.to_owned(), v);
     }
 }
 
@@ -191,6 +225,9 @@ pub fn harness_fallback_bin_dirs(h: AgentHarness) -> &'static [&'static str] {
 }
 
 /// 정본 `harnessPath` — 주어진 PATH **뒤에** 설치 관례 자리를 붙인다(사람이 둔 것이 이긴다).
+/// PATH 목록 구분자 — 유닉스 `:`, Windows `;`.
+pub const PATH_LIST_SEP: &str = if cfg!(windows) { ";" } else { ":" };
+
 pub fn harness_path(h: AgentHarness, base_path: Option<&str>, home: &Path) -> String {
     let fallback: Vec<String> = harness_fallback_bin_dirs(h)
         .iter()
@@ -204,7 +241,7 @@ pub fn harness_path(h: AgentHarness, base_path: Option<&str>, home: &Path) -> St
         parts.push(p.to_owned());
     }
     parts.extend(fallback);
-    parts.join(":")
+    parts.join(PATH_LIST_SEP)
 }
 
 /// 정본 `laneGhConfigDir` — API 키 연결 opencode 턴에 `gh` 승인 규칙이 있을 때만 gh 설정 자리.
@@ -279,6 +316,9 @@ pub struct ChildEnvInput<'a> {
     /// 이 턴의 MCP 준비 표식 자리(T4c) — 있으면 `HARKROOM_MCP_READY_FILE` 로 싣는다.
     pub mcp_ready_file: Option<&'a Path>,
     pub codex_hook_spec: Option<&'a str>,
+    /// 이 턴의 채널·스레드 id — codex 승인 요청 hook 이 읽는다(hook 입력에 없다).
+    pub turn_channel: Option<&'a str>,
+    pub turn_thread: Option<&'a str>,
     /// 오퍼레이터 실행 파일 — 있으면 턴 셸의 git 이 `https://github.com` 자격을 그 `git-credential` 명령에 묻게 한다
     /// ([`add_git_credential_env`]). 턴 열쇠가 있는 턴에만, API 키 연결(lane) 턴이 아닐 때만 얹는다.
     pub git_credential_bin: Option<&'a str>,
@@ -313,6 +353,8 @@ impl<'a> ChildEnvInput<'a> {
             gate_file: None,
             mcp_ready_file: None,
             codex_hook_spec: None,
+            turn_channel: None,
+            turn_thread: None,
             git_credential_bin: None,
         }
     }
@@ -403,8 +445,12 @@ pub fn child_env(
     if let Some(lane) = input.provider_env {
         env.retain(|k, _| lane_env_allowed(k));
         let allowed = provider_lane_keys(h).unwrap_or(&[]);
-        for (k, v) in lane {
-            if !allowed.contains(&k.as_str()) {
+        for (k, v) in lane.iter().filter(|(k, _)| *k != LANE_LOCAL_ENV) {
+            // 커스텀 키 줄의 모델·추가 env 는 공용 규칙(`harkroom_proto::exec_key_env`)을 지난 이름만 — claude-code 만 싣는다.
+            let custom = h == AgentHarness::ClaudeCode
+                && harkroom_proto::exec_key_env::env_name_ok(k)
+                && harkroom_proto::exec_key_env::env_value_ok(v);
+            if !allowed.contains(&k.as_str()) && !custom {
                 return Err(ChildEnvError::LaneKeyNotAllowed {
                     harness: h,
                     key: k.clone(),
@@ -417,6 +463,9 @@ pub fn child_env(
         }
         for (k, v) in provider_lane_fixed_env(h) {
             env.insert((*k).to_owned(), (*v).to_owned());
+        }
+        if lane.contains_key(LANE_LOCAL_ENV) {
+            add_local_no_proxy(&mut env);
         }
     }
     if let Some(p) = input.codex_home {
@@ -473,6 +522,15 @@ pub fn child_env(
     if let Some(spec) = input.codex_hook_spec {
         env.insert(CODEX_HOOK_SPEC_ENV.into(), spec.into());
     }
+    // 채널·스레드는 늘 덮는다(없으면 빈 값) — 부모 env 에 남은 옛 값이 다른 턴의 카드 자리로 흐르지 않게.
+    env.insert(
+        RUNNER_TURN_CHANNEL_ENV.into(),
+        input.turn_channel.unwrap_or("").into(),
+    );
+    env.insert(
+        RUNNER_TURN_THREAD_ENV.into(),
+        input.turn_thread.unwrap_or("").into(),
+    );
     if let Some(keys) = input.turn_keys {
         env.remove(RUNNER_LINK_SECRET_ENV);
         env.insert(RUNNER_TURN_KEY_SHELL_ENV.into(), keys.shell.clone());

@@ -9,7 +9,9 @@
 //!   흔적 한 줄. 통지 실패 사유는 로그로만(글로 가지 않는다).
 
 use crate::account_assign::ClaudeAccount;
-use crate::account_failover::{AccountFailure, FailureOf, Mark, pool_limit_until_ms};
+use crate::account_failover::{
+    AccountFailure, AccountFailureKind, FailureOf, Mark, pool_limit_until_ms,
+};
 use crate::account_marks;
 use crate::fail_text::{account_trail_reason, fail_body_text, with_account_trail};
 use crate::mcp::{FailOpts, HarkroomMcpClient};
@@ -32,19 +34,36 @@ pub trait MentionIo {
     ) -> Result<(), String>;
     fn mark_read(&mut self, ids: &[i64]) -> Result<(), String>;
     fn issue_lease(&mut self, cause: &str) -> LeaseOutcome;
+    /// X5c — 이 멘션의 부품을 지은 하네스. 임대가 다른 하네스를 실었으면 다시 지어야 한다. 모르면 `None`(대조 안 함).
+    fn built_harness(&self) -> Option<crate::adapter::AgentHarness> {
+        None
+    }
+    /// H6 — 이 멘션의 부품을 지은 모델·effort(argv 에 실린 값, 없으면 하네스 기본). 임대가 다른 값을 실었으면 다시 지어야 한다.
+    /// 모르면 `None`(대조 안 함).
+    fn built_model(&self) -> Option<BuiltModel> {
+        None
+    }
     /// 이 턴의 계정 풀을 서버가 골랐으면 그 이름(턴 칸 답에 풀이 실려 왔다, CR5). 기본은 없다.
     fn server_pool(&mut self) -> Option<String> {
         None
     }
-    /// 풀 한도 알림(R4) — 한 번 보내고 다시 시도하지 않는다. `pool` 은 이 턴이 실제로 쓴 풀 이름이다. `Ok(marked)` 또는 접힌 코드.
+    /// 풀 한도 알림(R4) — 한 번 보내고 다시 시도하지 않는다. `pool` 은 이 턴이 실제로 쓴 풀 이름이고, `None` 이면 서버 풀
+    /// 없이 기기 로그인으로 돈 턴이다(H12-A — 서버가 임대 줄이 로컬일 때만 (줄, 기기)에 적는다). `Ok(marked)` 또는 접힌 코드.
     fn report_pool_limit(
         &mut self,
         _cause: &str,
         _until_ms: i64,
-        _pool: &str,
+        _pool: Option<&str>,
     ) -> Result<bool, String> {
         Err("unsupported".into())
     }
+}
+
+/// H6 — 부품을 지은 모델·effort(`TurnModel` 의 두 축).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BuiltModel {
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 /// 실물 — MCP(실패 통지·읽음)와 REST(턴 임대).
@@ -54,7 +73,19 @@ pub struct LinkIo<'a, L: RunnerLink> {
     pub claim_holder: Option<&'a str>,
     /// 이 턴의 스레드 키 — 턴 칸을 받을 때 넘겨받은 쥔 줄을 임대 발급에 싣는다(I2d). 없으면 싣지 않는다.
     pub thread_key: Option<&'a str>,
+    /// 이 멘션이 돌 하네스 — 임대 발급에 싣는다(TC0b, 측정 `turn.harness`). 없으면 싣지 않는다.
+    pub harness: Option<crate::adapter::AgentHarness>,
+    /// H6 — 이 멘션의 부품을 지은 모델·effort. 없으면 모델 대조를 하지 않는다.
+    pub built_model: Option<BuiltModel>,
     pub log: &'a dyn Fn(&str),
+}
+
+impl<'a, L: RunnerLink> LinkIo<'a, L> {
+    /// H6 — 부품을 지은 모델·effort 를 싣는다(임대 모델 대조).
+    pub fn with_built_model(mut self, m: Option<BuiltModel>) -> Self {
+        self.built_model = m;
+        self
+    }
 }
 
 impl<L: RunnerLink> MentionIo for LinkIo<'_, L> {
@@ -66,7 +97,7 @@ impl<L: RunnerLink> MentionIo for LinkIo<'_, L> {
         opts: &FailOpts,
     ) -> Result<(), String> {
         self.mcp
-            .fail(channel_id, body, anchor, opts)
+            .fail_or_plain(channel_id, body, anchor, opts)
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
@@ -79,11 +110,22 @@ impl<L: RunnerLink> MentionIo for LinkIo<'_, L> {
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
+    fn built_harness(&self) -> Option<crate::adapter::AgentHarness> {
+        self.harness
+    }
+    fn built_model(&self) -> Option<BuiltModel> {
+        self.built_model.clone()
+    }
     fn issue_lease(&mut self, cause: &str) -> LeaseOutcome {
         crate::call_timing::timed("POST /agent/turn-leases", || {
             let work = self.thread_key.and_then(|k| self.rest.slot_work(k));
-            self.rest
-                .issue_turn_lease(cause, self.log, self.claim_holder, work.as_ref())
+            self.rest.issue_turn_lease(
+                cause,
+                self.log,
+                self.claim_holder,
+                work.as_ref(),
+                self.harness,
+            )
         })
     }
     fn server_pool(&mut self) -> Option<String> {
@@ -93,7 +135,7 @@ impl<L: RunnerLink> MentionIo for LinkIo<'_, L> {
         &mut self,
         cause: &str,
         until_ms: i64,
-        pool: &str,
+        pool: Option<&str>,
     ) -> Result<bool, String> {
         // 본문은 로그·오류에 싣지 않는다 — 상태만 접는다.
         let res = self.rest.report_pool_limit(cause, until_ms, pool);
@@ -116,6 +158,17 @@ pub trait MentionHooks {
     /// 이 멘션에 이미 받은 답(재시도·계정 전환 — 정본 `held.get(cause)`). 있으면 다시 발급을 청하지 않는다.
     fn prior_lease(&mut self, _cause: &str) -> Option<LeaseState> {
         None
+    }
+    /// X5c — 이 멘션의 받은 임대가 실은 하네스(없으면 `None`).
+    fn prior_harness(&self, _cause: &str) -> Option<crate::adapter::AgentHarness> {
+        None
+    }
+    /// H6 — 이 멘션의 받은 임대가 실은 하네스·모델·effort. 기본은 하네스만(`prior_harness`).
+    fn prior_pick(&self, cause: &str) -> crate::mention_hooks::LeasePick {
+        crate::mention_hooks::LeasePick {
+            harness: self.prior_harness(cause),
+            ..Default::default()
+        }
     }
     /// 서버가 임대를 주지 않았다 — 적어 두고 재시도마다 다시 묻지 않는다.
     fn lease_declined(&mut self, _cause: &str) {}
@@ -184,6 +237,17 @@ impl<I: MentionIo, H: MentionHooks> SettleDeps for MentionDeps<'_, I, H> {
                 FailBody::Quota { wait_until, .. } => wait_until.clone(),
                 _ => None,
             },
+            // 계정별 이유에 한도가 아닌 것이 하나라도 있으면 그 본문을 사람이 봐야 한다.
+            wait_only: matches!(
+                &notice.body,
+                FailBody::Quota {
+                    wait_until: Some(_),
+                    ..
+                }
+            ) && self
+                .trail
+                .iter()
+                .all(|f| f.kind == AccountFailureKind::Quota),
             ..FailOpts::default()
         };
         self.io
@@ -209,20 +273,71 @@ impl<I: MentionIo, H: MentionHooks> SettleDeps for MentionDeps<'_, I, H> {
     }
 }
 
+impl<I: MentionIo, H: MentionHooks> MentionDeps<'_, I, H> {
+    /// X5c·H6 — 임대가 실은 하네스·모델·effort 가 부품을 지은 것과 다르면 [`LeaseState::Rebuild`]: 임대는 장부에 쥔 채로
+    /// 이번 시도를 접고, 다음 준비가 임대 값으로 다시 짓는다(`mention_body::lease_pick_onto`). 같거나 어느 한쪽을 모르면
+    /// `None`(지금 그대로 돈다). 다른 하네스로 지은 명령에 그 하네스용 자격을 싣지 않는다 — 어긋난 채로는 돌리지 않는다.
+    /// 모델·effort 는 임대가 값을 실었을 때만 본다(칸이 없으면 지금 길 — 스레드 지정 → 정의). 하네스가 다르면 모델은 보지 않는다
+    /// (다시 지을 때 어차피 바뀐다).
+    fn harness_gate(
+        &mut self,
+        mention_id: &str,
+        pick: &crate::mention_hooks::LeasePick,
+    ) -> Option<LeaseState> {
+        if let (Some(h), Some(built)) = (pick.harness, self.io.built_harness())
+            && h != built
+        {
+            self.hooks.log(&format!(
+                "임대 하네스 {}가 지은 하네스 {}와 달라 {}의 부품을 다시 짓는다",
+                h.as_str(),
+                built.as_str(),
+                mention_id
+            ));
+            return Some(LeaseState::Rebuild);
+        }
+        let built = self.io.built_model()?;
+        let off =
+            |leased: &Option<String>, built: &Option<String>| leased.is_some() && leased != built;
+        if off(&pick.model, &built.model) || off(&pick.effort, &built.effort) {
+            // 값은 로그에 싣는다 — 모델 이름은 비밀이 아니고, 왜 다시 짓는지 운영에서 봐야 한다.
+            self.hooks.log(&format!(
+                "임대 모델 {}·{}가 지은 {}·{}와 달라 {}의 부품을 다시 짓는다",
+                pick.model.as_deref().unwrap_or("-"),
+                pick.effort.as_deref().unwrap_or("-"),
+                built.model.as_deref().unwrap_or("-"),
+                built.effort.as_deref().unwrap_or("-"),
+                mention_id
+            ));
+            return Some(LeaseState::Rebuild);
+        }
+        None
+    }
+}
+
 impl<I: MentionIo, H: MentionHooks> RunDeps<AttemptError> for MentionDeps<'_, I, H> {
     fn lane(&mut self, thread_key: &str, anchor: &str) -> Vec<Option<ClaudeAccount>> {
         (self.lane)(thread_key, anchor)
     }
     fn acquire_lease(&mut self, mention_id: &str) -> LeaseState {
         if let Some(prior) = self.hooks.prior_lease(mention_id) {
+            if prior == LeaseState::Ready {
+                let pick = self.hooks.prior_pick(mention_id);
+                if let Some(state) = self.harness_gate(mention_id, &pick) {
+                    return state;
+                }
+            }
             return prior;
         }
         match self.io.issue_lease(mention_id) {
             LeaseOutcome::Lease(l) => {
+                let pick = crate::mention_hooks::LeasePick::of(&l);
                 self.hooks.lease_issued(mention_id, l);
-                LeaseState::Ready
+                self.harness_gate(mention_id, &pick)
+                    .unwrap_or(LeaseState::Ready)
             }
             LeaseOutcome::LeaseUsed => LeaseState::LeaseUsed,
+            LeaseOutcome::HeldElsewhere => LeaseState::HeldElsewhere,
+            LeaseOutcome::TierWait => LeaseState::TierWait,
             LeaseOutcome::Unreachable => LeaseState::Unreachable,
             LeaseOutcome::None => {
                 self.hooks.lease_declined(mention_id);
@@ -258,26 +373,51 @@ impl<I: MentionIo, H: MentionHooks> RunDeps<AttemptError> for MentionDeps<'_, I,
         trail: &[AccountFailure],
         last: Option<&FailureOf>,
         mention_id: &str,
-    ) {
-        // 풀 이름은 이 턴이 실제로 쓴 것이다 — 서버가 임대에 적힌 줄의 이름과 대조한다.
-        let Some(pool) = self.io.server_pool() else {
-            return;
-        };
+    ) -> bool {
+        // 풀 이름은 이 턴이 실제로 쓴 것이다 — 서버가 임대에 적힌 줄의 이름과 대조한다. 서버 풀이 없으면(기기 로그인으로
+        // 돈 턴) 로컬로 알린다(H12-A) — 서버가 임대 줄이 로컬일 때만 (줄, 이 기기)에 표지를 적어, 다음 고르기가 같은 단계의
+        // 다른 줄로 간다. 임대·자격이 없는 턴이면 서버가 적지 않는다(marked=false).
+        let pool = self.io.server_pool();
         let Some(until_ms) = pool_limit_until_ms(
             true,
             trail,
             last,
             self.hooks.now() as f64,
-            &harkroom_accounts::reset_time::parse_claude_reset,
+            &harkroom_accounts::reset_time::parse_reset,
         ) else {
-            return;
+            // 전부 한도였는데 풀림 시각을 못 읽었으면 알리지 않는다 — 그 사실을 한 줄 남긴다(조용히 빠지면 원인이 안 보인다).
+            let all_quota = last.is_some_and(|f| f.kind == AccountFailureKind::Quota)
+                && trail.iter().all(|f| f.kind == AccountFailureKind::Quota);
+            if all_quota {
+                let texts: Vec<&str> = trail
+                    .iter()
+                    .filter_map(|f| f.resets_at.as_deref())
+                    .chain(last.and_then(|f| f.resets_at.as_deref()))
+                    .collect();
+                self.hooks.log(&format!(
+                    "  {mention_id} 풀림 시각 못 읽음: {texts:?} — 한도를 서버에 알리지 않는다"
+                ));
+            }
+            return false;
         };
-        // 최선 노력 — 한 번 보내고 로그 한 줄. 실패(옛 서버·임대 없음·안 닿음)는 이 턴의 결말을 바꾸지 않는다.
-        let line = match self.io.report_pool_limit(mention_id, until_ms, &pool) {
-            Ok(marked) => format!("  {mention_id} 풀 한도를 서버에 알렸다 (marked={marked})"),
-            Err(code) => format!("  {mention_id} 풀 한도를 알리지 못했다 — {code}"),
+        // 최선 노력 — 한 번 보내고 로그 한 줄. 실패(옛 서버·임대 없음·안 닿음)는 `false` 라 이 턴의 결말을 바꾸지 않는다.
+        // 적혔으면(`marked`) 결말이 실패 글 대신 1회 다시 띄우기가 된다(H12-B″ — 서버가 그 표지를 보고 새 임대를 준다).
+        let what = if pool.is_some() { "풀" } else { "로컬" };
+        let (line, marked) = match self
+            .io
+            .report_pool_limit(mention_id, until_ms, pool.as_deref())
+        {
+            Ok(marked) => (
+                format!("  {mention_id} {what} 한도를 서버에 알렸다 (marked={marked})"),
+                marked,
+            ),
+            Err(code) => (
+                format!("  {mention_id} {what} 한도를 알리지 못했다 — {code}"),
+                false,
+            ),
         };
         self.hooks.log(&line);
+        marked
     }
     fn before_fail(&mut self, err: &AttemptError, _mention_id: &str) {
         if err.executable_missing {

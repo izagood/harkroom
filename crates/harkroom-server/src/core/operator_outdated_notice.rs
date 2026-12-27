@@ -181,7 +181,7 @@ pub fn notify(agent: &str, operator: &str, refused: &Refused) {
         if let Err(e) = send(post, &agent, &operator, &refused).await {
             eprintln!(
                 "front: operator outdated notice failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
         }
     });

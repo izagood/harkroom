@@ -2,8 +2,9 @@
 //! `isEligibleDelegate`·`mayInvokeTeam`·`passesScope`)와 `replyGrants.ts::hasReplyGrant` 를 함수 하나씩 그대로 옮긴다.
 //!
 //! - 문장은 TS 정본 그대로 — `golden/sql_fragments.json` 의 `invoke_*` 키(`rustSqlFragments.test.ts` 가 바이트로 대조).
-//! - 판정 순서도 TS 와 같다: 꺼진 에이전트 거절 → `community` 통과 → 부름 길이 `mention`·`team` 이 아니면 거절 → 범위(owner·list·channel)
-//!   → `owner` 범위의 대리 호출자(073, 명단 기준) → 회신권(084, `mention` 이고 스레드가 있을 때만).
+//! - 판정 순서: 꺼진 에이전트 거절 → 부름 길이 `mention`·`team` 이 아니면 `community` 만 통과 → 관계 함수(`agent_use_relation`,
+//!   [`super::use_relation`]): 부른 계정이 꺼졌으면 거절, 소유자(범위가 명단·채널이면 거기 있을 때만)·대리·허용이면 통과
+//!   → 회신권(084, `mention` 이고 스레드가 있을 때만). 팀 자체의 범위([`may_invoke_team`])는 함수가 다루지 않는다.
 //! - 모든 조회는 받은 연결 하나로 한다(트랜잭션 안에서도 쓸 수 있게 — 판정·inbox 쓰기를 한 트랜잭션에 묶는 C3a-3b-2·3c 가 부른다).
 //!   아직 어느 라우트에도 붙지 않는다.
 use serde_json::Value;
@@ -221,22 +222,16 @@ pub async fn has_reply_grant(
     .await
 }
 
-/// TS `mayInvoke`.
-pub async fn may_invoke(
+/// 소유자인데 범위가 명단·채널이면 거기 있을 때만 부른다. 함수는 범위와 상관없이 소유자로 답하므로 여기서 본다.
+async fn owner_in_scope(
     conn: &mut PgConnection,
     facts: &AgentFacts,
     ctx: &Ctx<'_>,
 ) -> Result<bool, sqlx::Error> {
-    if facts.off {
-        return Ok(false);
-    }
-    if facts.invoke_scope == "community" {
+    if !matches!(facts.invoke_scope.as_str(), "list" | "channel") {
         return Ok(true);
     }
-    if ctx.via != Via::Mention && ctx.via != Via::Team {
-        return Ok(false);
-    }
-    if passes_scope(
+    passes_scope(
         conn,
         &facts.invoke_scope,
         facts.owner_account_id.as_deref(),
@@ -245,20 +240,28 @@ pub async fn may_invoke(
         sql().agent_invoker.as_str(),
         &facts.agent_id,
     )
-    .await?
-    {
-        return Ok(true);
+    .await
+}
+
+/// 이 부름을 받아도 되나. 직접 적은 부름(`mention`)과 팀 부름은 관계 함수([`super::use_relation`])에 묻고, 나머지 길은
+/// `community` 만 통과한다.
+pub async fn may_invoke(
+    conn: &mut PgConnection,
+    facts: &AgentFacts,
+    ctx: &Ctx<'_>,
+) -> Result<bool, sqlx::Error> {
+    if facts.off {
+        return Ok(false);
     }
-    if facts.invoke_scope == "owner"
-        && is_eligible_delegate(
-            conn,
-            &facts.agent_id,
-            facts.owner_account_id.as_deref(),
-            ctx.caller_id,
-            true,
-        )
-        .await?
-    {
+    if ctx.via != Via::Mention && ctx.via != Via::Team {
+        return Ok(facts.invoke_scope == "community");
+    }
+    let channel = Some(ctx.channel_id).filter(|c| !c.is_empty());
+    let r = super::use_relation::relation(conn, &facts.agent_id, ctx.caller_id, channel).await?;
+    if r.off() {
+        return Ok(false);
+    }
+    if r.allows() && (r.relation != "owner" || owner_in_scope(conn, facts, ctx).await?) {
         return Ok(true);
     }
     match (ctx.via, ctx.reply_grant_thread_id) {

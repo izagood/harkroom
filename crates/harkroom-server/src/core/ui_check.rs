@@ -350,7 +350,13 @@ impl BeforeCommit for Notify {
             .bind(line_id)
             .execute(&mut **tx)
             .await?;
-            super::wake_write::along_one(tx, line_id, &self.agent).await?;
+            super::wake_write::along_one(
+                tx,
+                line_id,
+                &self.agent,
+                &super::wake_origin::Stamp::unknown(super::wake_origin::WakeOrigin::UiAction),
+            )
+            .await?;
             crate::write::emit_event(
                 tx,
                 &json!({ "type": "inbox.updated", "accountId": self.agent }),
@@ -548,14 +554,6 @@ async fn notify_once(
         .fetch_one(write)
         .await?;
     if already {
-        return Ok(());
-    }
-    // 누름 연쇄 상한을 같이 센다 — 누름·알림으로 깬 턴이 그린 목록이 또 깨우는 고리.
-    let chain: i64 = sqlx::query_scalar(super::ui_action::CHAIN_SQL)
-        .bind(id)
-        .fetch_one(&st.pool)
-        .await?;
-    if chain >= super::ui_action::CHAIN_MAX {
         return Ok(());
     }
     let total = list.items.len();

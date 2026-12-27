@@ -2,11 +2,16 @@
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
 use harkroom_server::core::mcp::bg_claim::claim;
 use harkroom_server::loops::memory_daily::{
-    DAILY_WRITES, MEMORY_DAILY_PRIVILEGES, SPREAD_SECS, produce, produce_for,
+    DAILY_STALE_MIN_ITEMS, DAILY_WRITES, MEMORY_DAILY_PRIVILEGES, SPREAD_SECS, produce, produce_for,
 };
 use sqlx::PgPool;
 
 async fn agent(p: &PgPool, handle: &str, harness: &str, on: bool) -> String {
+    agent_with(p, handle, harness, on, DAILY_STALE_MIN_ITEMS).await
+}
+
+/// 기억 `items` 개(첫째가 `mem/a/b`)를 가진 에이전트.
+async fn agent_with(p: &PgPool, handle: &str, harness: &str, on: bool, items: i32) -> String {
     let id: String = sqlx::query_scalar(
         "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text",
     )
@@ -24,11 +29,19 @@ async fn agent(p: &PgPool, handle: &str, harness: &str, on: bool) -> String {
     .execute(p)
     .await
     .unwrap();
-    sqlx::query("insert into agent_memory (account_id, slug, value, description, kind) values ($1::uuid, 'mem/a/b', 'v', 'd', 'topic')")
-        .bind(&id)
-        .execute(p)
-        .await
-        .unwrap();
+    for i in 0..items {
+        let slug = if i == 0 {
+            "mem/a/b".to_owned()
+        } else {
+            format!("mem/a/b{i}")
+        };
+        sqlx::query("insert into agent_memory (account_id, slug, value, description, kind) values ($1::uuid, $2, 'v', 'd', 'topic')")
+            .bind(&id)
+            .bind(slug)
+            .execute(p)
+            .await
+            .unwrap();
+    }
     id
 }
 
@@ -59,6 +72,32 @@ async fn daily_cleanup_runs_once_and_skips_idle() {
     let on = agent(&p, "md_on", "claude-code", true).await;
     let off = agent(&p, "md_off", "claude-code", false).await;
     let codex = agent(&p, "md_codex", "codex", true).await;
+    // 한 번도 정리하지 않았어도 기억이 몇 개뿐이면 오래됨만으로는 넣지 않는다.
+    let small = agent_with(
+        &p,
+        "md_small",
+        "claude-code",
+        true,
+        DAILY_STALE_MIN_ITEMS - 1,
+    )
+    .await;
+    // 보관한 기억은 쓴 기억으로 세지 않는다 — 한 번도 정리하지 않은 계정이 core 하나와 보관한 것만 가졌으면 넣지 않는다.
+    let archived = agent_with(&p, "md_archived", "claude-code", true, 0).await;
+    for i in 0..10 {
+        sqlx::query("insert into agent_memory (account_id, slug, value, description, kind, archived_at) values ($1::uuid, $2, 'v', 'd', 'topic', now())")
+            .bind(&archived)
+            .bind(format!("mem/t/r{i}"))
+            .execute(&p)
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "insert into agent_memory (account_id, slug, value) values ($1::uuid, 'core', 'c')",
+    )
+    .bind(&archived)
+    .execute(&p)
+    .await
+    .unwrap();
     let now: f64 = sqlx::query_scalar("select extract(epoch from now())::float8")
         .fetch_one(&p)
         .await
@@ -70,9 +109,11 @@ async fn daily_cleanup_runs_once_and_skips_idle() {
         (
             jobs(&p, &on).await,
             jobs(&p, &off).await,
-            jobs(&p, &codex).await
+            jobs(&p, &codex).await,
+            jobs(&p, &small).await,
+            jobs(&p, &archived).await
         ),
-        (1, 0, 0)
+        (1, 0, 0, 0, 0)
     );
     // 흩기 — 시각부터 SPREAD 안.
     let late: f64 = sqlx::query_scalar(
@@ -121,7 +162,7 @@ async fn daily_cleanup_runs_once_and_skips_idle() {
     assert_eq!(produce_for(&w, d2, now).await.unwrap(), 0);
     // 한 기억을 여러 번 고쳐도 하나로 센다(판 기록 + 지금 행). core 는 세지 않는다.
     for _ in 0..3 {
-        sqlx::query("update agent_memory set updated_at = now() + interval '1 second' where account_id = $1::uuid")
+        sqlx::query("update agent_memory set updated_at = now() + interval '1 second' where account_id = $1::uuid and slug = 'mem/a/b'")
             .bind(&on)
             .execute(&p)
             .await

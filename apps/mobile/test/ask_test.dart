@@ -85,6 +85,39 @@ void main() {
     });
   });
 
+  group('보류(지금은 안 고름)', () {
+    Map<String, Object?> card(Map<String, Object?> ask, [Map<String, Object?> top = const {}]) =>
+        {..._meta({'options': _twoOptions, 'to': {'kind': 'human'}, ...ask}), ...top};
+
+    test('서버가 held 로 닫은 카드만 보류다 — 열려 있지 않고 늦은 답을 받는다', () {
+      final a = AskMeta.read(card({'closedAt': 't', 'closedBy': 'h', 'closedReason': 'held'}))!;
+      expect(a.isHeld, isTrue);
+      expect(a.isOpen, isFalse);
+      expect(a.isReplied, isFalse);
+      expect(a.takesLateAnswer, isTrue);
+    });
+
+    test('까닭이 없거나 다르면 보류가 아니다 — 답이 선 카드도 아니다', () {
+      expect(AskMeta.read(card({}))!.isHeld, isFalse);
+      expect(AskMeta.read(card({'closedAt': 't'}))!.isHeld, isFalse);
+      expect(AskMeta.read(card({'closedAt': 't', 'closedReason': 'declined'}))!.isHeld, isFalse);
+      expect(AskMeta.read(card({'closedAt': 't', 'closedReason': 'declined'}))!.takesLateAnswer, isFalse);
+      expect(AskMeta.read(card({'closedReason': 'held'}))!.isHeld, isFalse);
+      final answered = AskMeta.read(card({'closedAt': 't', 'closedReason': 'held', 'answeredWith': 'a'}))!;
+      expect(answered.isHeld, isFalse);
+      expect(answered.takesLateAnswer, isFalse);
+    });
+
+    test('보류할 수 있는 카드 — 사람 아무나 앞 보통 선택 카드뿐(서버 may_hold 와 같다)', () {
+      expect(askHoldable(card({})), isTrue);
+      for (final k in ['permissionRequest', 'permissionMirror', 'mergeDenial', 'chainBackstop', 'loopStall']) {
+        expect(askHoldable(card({}, {k: <String, Object?>{}})), isFalse, reason: k);
+      }
+      expect(askHoldable(card({'to': {'kind': 'account', 'accountId': 'acc-1'}})), isFalse);
+      expect(askHoldable(_meta({'options': _twoOptions})), isFalse);
+    });
+  });
+
   test('본문에 물음이 있으면 prompt 가 없다 — 같은 말을 두 번 그리지 않는다', () {
     final m = AskMeta.read(_meta({'options': _twoOptions, 'to': {'kind': 'human'}}));
     expect(m!.prompt, isNull);
@@ -188,6 +221,14 @@ void main() {
     test('새 질문·답 없이 닫힘', () {
       expect(bundleRowState(b, root({'closedAt': 't', 'closedReason': 'superseded'})), isA<BundleRowSuperseded>());
       expect(bundleRowState(b, root({'closedAt': 't'})), isA<BundleRowDeclined>());
+      expect(bundleRowState(b, root({'closedAt': 't', 'closedReason': 'declined'})), isA<BundleRowDeclined>());
+    });
+
+    test('보류한 줄은 따로 선다 — 선택지를 들고 있고, 답이 서면 고른 줄이다', () {
+      final h = bundleRowState(b, root({'closedAt': '2026-12-05T09:07:00Z', 'closedBy': 'h', 'closedReason': 'held'})) as BundleRowHeld;
+      expect(h.ask.closedAt, '2026-12-05T09:07:00Z');
+      expect(h.ask.options.length, 2);
+      expect(bundleRowState(b, root({'closedAt': 't', 'closedReason': 'held', 'answeredWith': 'a'})), isA<BundleRowAnswered>());
     });
 
     // 스레드 65f3b26e(designer s1): 만료로 닫힌 권한 줄을 「답 없이 닫힘」으로 말하지 않는다.

@@ -18,9 +18,15 @@
 //!   줄을 서고(넘으면 버리고 센다), 한 건은 [`ROUTE_TIMEOUT`] 안에 못 끝내면 놓는다 — 느린 DB 뒤에 일이 끝없이 쌓이지 않는다.
 //! - (글, 에이전트)마다 한 번 — 같은 글로 두 번 돌아도 작업·사건이 늘지 않는다. (스레드, 에이전트) 자문 잠금 아래에서
 //!   「이 글의 사건이 이미 있는가」를 먼저 본다.
-//! - 스위치 `HARKROOM_WORK_ROUTE`(`off` | `shadow`(기본) | `on`) — [`switch_from_env`]. `on` 이면 글이 이미 열린 작업으로 갈 때
+//! - 언제나 켬(옛 스위치 `HARKROOM_WORK_ROUTE` 는 운영 3곳 모두 `on` 이라 걷었다). `work` 고치기 권한이 있으면 글이 이미 열린 작업으로 갈 때
 //!   그 작업의 `updated_at` 을 지금으로 고친다([`TOUCH_SQL`]) — 작업 행이 「마지막으로 글이 온 때」를 갖고, 옛 뿌리 정리
 //!   (`turn_end_judge::sweep`)가 그 시각으로 나이를 잰다. 상태는 여기서 바꾸지 않는다.
+//! - **P2a 쪼개기**(스위치 [`SPLIT_ENV`], 기본 꺼짐): 같은 스레드라도 사람이 새로 부른 맨글([`HEAD_SQL`] 의 `fresh` — 사람이 쓴
+//!   보통 글이고, 메시지 링크(인용·카드 가리킴)·`>` 인용 줄·그림 버튼 누름이 없다)은 열린 작업에 붙이지 않고 새 뿌리 작업으로 보낸다.
+//!   위임 글·알리기 부름은 위처럼 건너뛰고, 에이전트 글·카드 답·인용은 예전대로 열린 작업으로 간다.
+//!   - `shadow`: 판정은 그대로(`existing`) 두고, 사건 payload 에 `wouldBe: "new"` 만 더 적는다 — 켜기 전에 「같은 일인데
+//!     작업이 둘로 갈렸을」 경우를 잰다.
+//!   - `on`: 새 뿌리 작업으로 보내고 payload 에 `splitFrom`(붙었을 열린 작업 id)을 적는다.
 use super::msg_post::Outcome;
 use super::work::{self, NewWork};
 use serde_json::{Value, json};
@@ -49,8 +55,6 @@ pub const CALL_EXPECT_NONE: &str = "none";
 
 /// 글이 작업으로 갔을 때 남기는 사건 종류.
 pub const EVENT_ROUTED: &str = "message.routed";
-/// 스위치 환경 변수.
-pub const SWITCH_ENV: &str = "HARKROOM_WORK_ROUTE";
 /// 기다리는 라우팅 수 상한(도는 것 포함) — 라우팅은 하나씩 돌고([`GATE`]) 나머지는 여기까지만 줄을 선다.
 pub const QUEUE_MAX: usize = 256;
 /// 라우팅 한 건(글 하나)의 시간 상한 — 넘으면 그 건을 놓고 다음 건으로 간다. 잠금 트랜잭션은 떨어지며 되돌려진다.
@@ -58,10 +62,18 @@ pub const ROUTE_TIMEOUT: Duration = Duration::from_secs(30);
 /// 버린 라우팅을 측정·로그에 적는 간격.
 const DROP_NOTE_EVERY: Duration = Duration::from_secs(60);
 
-/// 글 한 줄 — 채널, 스레드 뿌리(뿌리 글은 자기 자신), 작성자, `meta.kind`, `meta.callExpect`.
-const HEAD_SQL: &str = "select channel_id::text, coalesce(thread_root_id, id)::text, author_id::text, \
-            coalesce(meta->>'kind', ''), coalesce(meta->>'callExpect', '') \
-       from message where id = $1::uuid";
+/// 글 한 줄 — 채널, 스레드 뿌리(뿌리 글은 자기 자신), 작성자, `meta.kind`, `meta.callExpect`, 그리고 `fresh`(사람이 새로 부른
+/// 맨글인가 — 쪼개기 후보). 본문은 판정에만 쓰고 가져오지 않는다.
+/// `fresh` = 글쓴이가 사람 · 보통 글(`kind = 'user'`, `meta.kind` 없음) · 그림 버튼 누름(`uiAction`·`uiCheck`) 아님 ·
+/// 자동화 글(`meta.automation` — 승인한 사람 이름으로 나가지만 사람이 새로 부른 글이 아니다) 아님 ·
+/// 메시지 링크(`harkroom://message/` — 인용·카드 가리킴) 없음 · `>` 로 시작하는 인용 줄 없음.
+const HEAD_SQL: &str = "select m.channel_id::text, coalesce(m.thread_root_id, m.id)::text, m.author_id::text, \
+            coalesce(m.meta->>'kind', ''), coalesce(m.meta->>'callExpect', ''), \
+            coalesce(a.kind = 'human' and m.kind = 'user' and coalesce(m.meta->>'kind', '') = '' \
+              and not coalesce(m.meta ?| array['uiAction', 'uiCheck', 'automation'], false) \
+              and strpos(m.body, 'harkroom://message/') = 0 \
+              and m.body !~ '(^|\n)[ \t]*>', false) \
+       from message m left join account a on a.id = m.author_id where m.id = $1::uuid";
 
 /// 받은 계정 가운데 에이전트만(id 순 — 되풀이해도 같은 순서).
 const AGENTS_SQL: &str =
@@ -71,7 +83,7 @@ const AGENTS_SQL: &str =
 pub(crate) const LOCK_SQL: &str = "select pg_advisory_xact_lock(hashtextextended('work_route:' || $1::text || ':' || $2::text, 0))";
 
 /// 이 글의 라우팅 사건이 그 에이전트의 작업에 이미 있는가.
-const ROUTED_SQL: &str = "select exists(select 1 from work_event e join work w on w.id = e.work_id \
+pub(crate) const ROUTED_SQL: &str = "select exists(select 1 from work_event e join work w on w.id = e.work_id \
           where w.thread_root_id = $1::uuid and w.assignee_account_id = $2::uuid \
             and e.kind = $3 and e.payload->>'messageId' = $4)";
 
@@ -97,6 +109,71 @@ static PENDING: AtomicUsize = AtomicUsize::new(0);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static DROP_NOTED: Mutex<Option<Instant>> = Mutex::new(None);
 
+/// 쪼개기 스위치 — `off`(기본)·`shadow`·`on`.
+pub const SPLIT_ENV: &str = "HARKROOM_WORK_ROUTE_SPLIT";
+
+/// 쪼개기 모드.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Split {
+    /// 예전 그대로 — 열린 작업이 있으면 거기로.
+    #[default]
+    Off,
+    /// 판정은 그대로, 「새 작업이었을 것」만 사건에 적는다.
+    Shadow,
+    /// 사람이 새로 부른 맨글은 새 뿌리 작업으로.
+    On,
+}
+
+impl Split {
+    fn as_u8(self) -> u8 {
+        match self {
+            Split::Off => 0,
+            Split::Shadow => 1,
+            Split::On => 2,
+        }
+    }
+    fn from_u8(v: u8) -> Split {
+        match v {
+            1 => Split::Shadow,
+            2 => Split::On,
+            _ => Split::Off,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Split::Off => "off",
+            Split::Shadow => "shadow",
+            Split::On => "on",
+        }
+    }
+}
+
+/// 스위치 값 → 모드(순수). 모르는 값·빈 값은 `off`.
+pub fn parse_split(raw: Option<&str>) -> Split {
+    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("shadow") => Split::Shadow,
+        Some("on") => Split::On,
+        _ => Split::Off,
+    }
+}
+
+/// 환경 변수 [`SPLIT_ENV`] 를 읽는다.
+pub fn split_from_env() -> Split {
+    parse_split(std::env::var(SPLIT_ENV).ok().as_deref())
+}
+
+static SPLIT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// 쪼개기 모드를 정한다(기동 때 한 번).
+pub fn set_split(mode: Split) {
+    SPLIT.store(mode.as_u8(), Ordering::Relaxed);
+}
+
+/// 지금 쪼개기 모드(기동 때 [`set_split`] 로 정한 값).
+pub fn split() -> Split {
+    Split::from_u8(SPLIT.load(Ordering::Relaxed))
+}
+
 /// 라우팅을 켠다(프로세스에 한 번). 두 번째 부름은 무시한다. `on` 이면 열린 작업의 `updated_at` 도 고친다.
 pub fn enable(pool: PgPool, on: bool) {
     if POOL.set(pool).is_ok() {
@@ -104,26 +181,14 @@ pub fn enable(pool: PgPool, on: bool) {
     }
 }
 
-/// 스위치 값.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Switch {
-    Off,
-    Shadow,
-    On,
+/// 라우팅이 켜졌는가 — 작업 표 권한이 확인돼 [`enable`] 이 불렸다.
+pub fn enabled() -> bool {
+    POOL.get().is_some()
 }
 
-/// 스위치 글자를 읽는다 — 없거나 모르는 값이면 `Shadow`(기본). 앞뒤 공백·대소문자는 가리지 않는다.
-pub fn parse_switch(raw: Option<&str>) -> Switch {
-    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("off") => Switch::Off,
-        Some("on") => Switch::On,
-        _ => Switch::Shadow,
-    }
-}
-
-/// 환경 변수 [`SWITCH_ENV`] 에서 읽는다.
-pub fn switch_from_env() -> Switch {
-    parse_switch(std::env::var(SWITCH_ENV).ok().as_deref())
+/// 알리기 부름 글인가(순수) — 위임 글이 아니고 `meta.callExpect = 'none'`. 얇은 작업 행([`super::light_work`])이 이 글에만 선다.
+pub fn notify_call(meta_kind: &str, call_expect: &str) -> bool {
+    meta_kind != "delegation" && call_expect == CALL_EXPECT_NONE
 }
 
 /// 라우팅 판정.
@@ -164,8 +229,39 @@ pub fn payload(message_id: &str, decision: &Decision) -> Value {
     json!({ "messageId": message_id, "decision": decision.as_str() })
 }
 
+/// 쪼개기 판정(순수) — 열린 작업이 있고 `fresh` 인 글일 때만 모드를 본다.
+/// 돌려주는 것: (판정, 붙었을 열린 작업 id — 쪼개기가 걸렸을 때만).
+pub fn decide_split(
+    open_work: Option<String>,
+    fresh: bool,
+    split: Split,
+) -> (Decision, Option<String>) {
+    match open_work {
+        Some(id) if fresh && split == Split::On => (Decision::New, Some(id)),
+        Some(id) if fresh && split == Split::Shadow => (Decision::Existing(id.clone()), Some(id)),
+        open => (decide(open), None),
+    }
+}
+
+/// 쪼개기가 걸린 글의 payload — `shadow` 면 `wouldBe: "new"`, `on` 이면 `splitFrom`(붙었을 열린 작업 id).
+/// 걸리지 않았으면 [`payload`] 그대로다.
+pub fn payload_split(
+    message_id: &str,
+    decision: &Decision,
+    split_from: Option<&str>,
+    split: Split,
+) -> Value {
+    let mut p = payload(message_id, decision);
+    match (split_from, split) {
+        (Some(_), Split::Shadow) => p["wouldBe"] = json!("new"),
+        (Some(from), Split::On) => p["splitFrom"] = json!(from),
+        _ => {}
+    }
+    p
+}
+
 fn kind_of(e: &sqlx::Error) -> &'static str {
-    e.as_database_error().map_or("io", |_| "db")
+    crate::db_trace::kind(e)
 }
 
 /// 줄 선 라우팅 하나 — 떨어질 때 수를 돌려놓는다.
@@ -249,7 +345,13 @@ pub(crate) fn after_post(out: &Result<Outcome, sqlx::Error>) {
     rt.spawn(async move {
         let _queued = queued;
         let on = TOUCH.load(Ordering::Relaxed);
-        match gated(ROUTE_TIMEOUT, route_with_mode(pool, &id, &notified, on)).await {
+        let split = Split::from_u8(SPLIT.load(Ordering::Relaxed));
+        match gated(
+            ROUTE_TIMEOUT,
+            route_with_split(pool, &id, &notified, on, split),
+        )
+        .await
+        {
             Some(Ok(_)) => {}
             Some(Err(e)) => eprintln!("work route: message.routed skipped ({})", kind_of(&e)),
             None => eprintln!("work route: message.routed skipped (timeout)"),
@@ -274,18 +376,38 @@ pub async fn route_with_mode(
     notified: &[String],
     on: bool,
 ) -> sqlx::Result<Vec<(String, Decision)>> {
+    route_with_split(pool, message_id, notified, on, Split::Off).await
+}
+
+/// [`route_with_mode`] + 쪼개기 모드([`Split`]).
+pub async fn route_with_split(
+    pool: &PgPool,
+    message_id: &str,
+    notified: &[String],
+    on: bool,
+    split: Split,
+) -> sqlx::Result<Vec<(String, Decision)>> {
     let mut made = Vec::new();
     if notified.is_empty() {
         return Ok(made);
     }
-    let head: Option<(String, String, String, String, String)> = sqlx::query_as(HEAD_SQL)
+    let head: Option<(String, String, String, String, String, bool)> = sqlx::query_as(HEAD_SQL)
         .bind(message_id)
         .fetch_optional(pool)
         .await?;
-    let Some((channel, thread, author, meta_kind, call_expect)) = head else {
+    let Some((channel, thread, author, meta_kind, call_expect, fresh)) = head else {
         return Ok(made);
     };
     if !routes(&meta_kind, &call_expect) {
+        // s58 — 알리기 부름은 라우팅하지 않는다. 스위치(`HARKROOM_LIGHT_WORK`)가 켜진 에이전트에게만, 열린 작업이 없을 때
+        // 얇은 뿌리 작업 한 줄을 세운다. 이 함수가 돌려주는 목록(보통 라우팅)에는 넣지 않는다.
+        if notify_call(&meta_kind, &call_expect) {
+            let agents: Vec<String> = sqlx::query_scalar(AGENTS_SQL)
+                .bind(notified)
+                .fetch_all(pool)
+                .await?;
+            super::light_work::call_posted(pool, message_id, &agents).await?;
+        }
         return Ok(made);
     }
     let agents: Vec<String> = sqlx::query_scalar(AGENTS_SQL)
@@ -317,7 +439,7 @@ pub async fn route_with_mode(
             .bind(agent)
             .fetch_optional(&mut *lock)
             .await?;
-        let decision = decide(open);
+        let (decision, split_from) = decide_split(open, fresh, split);
         let work_id = match &decision {
             Decision::Existing(id) => {
                 if on {
@@ -343,7 +465,7 @@ pub async fn route_with_mode(
                 }
             }
         };
-        let p = payload(message_id, &decision);
+        let p = payload_split(message_id, &decision, split_from.as_deref(), split);
         work::append_event_on(&mut lock, &work_id, EVENT_ROUTED, Some(&author), &p).await?;
         lock.commit().await?;
         made.push((work_id, decision));
@@ -356,27 +478,93 @@ mod tests {
     use super::*;
 
     #[test]
-    fn switch_parses_with_shadow_default() {
-        for (raw, want) in [
-            (None, Switch::Shadow),
-            (Some(""), Switch::Shadow),
-            (Some("shadow"), Switch::Shadow),
-            (Some("off"), Switch::Off),
-            (Some(" OFF "), Switch::Off),
-            (Some("on"), Switch::On),
-            (Some(" On "), Switch::On),
-            (Some("0"), Switch::Shadow),
-        ] {
-            assert_eq!(parse_switch(raw), want, "{raw:?}");
-        }
-    }
-
-    #[test]
     fn decide_prefers_the_open_work() {
         assert_eq!(decide(None), Decision::New);
         assert_eq!(decide(Some("w1".into())), Decision::Existing("w1".into()));
         assert_eq!(Decision::New.as_str(), "new");
         assert_eq!(Decision::Existing("w1".into()).as_str(), "existing");
+    }
+
+    #[test]
+    fn split_switch_defaults_off() {
+        assert_eq!(parse_split(None), Split::Off);
+        for v in ["", "off", "1", "true", "yes", "shadowy"] {
+            assert_eq!(parse_split(Some(v)), Split::Off, "{v}");
+        }
+        assert_eq!(parse_split(Some(" Shadow ")), Split::Shadow);
+        assert_eq!(parse_split(Some("ON")), Split::On);
+        for m in [Split::Off, Split::Shadow, Split::On] {
+            assert_eq!(Split::from_u8(m.as_u8()), m);
+        }
+        assert_eq!(Split::default(), Split::Off);
+    }
+
+    #[test]
+    fn split_only_moves_fresh_human_posts_and_only_when_on() {
+        let w = || Some("w1".to_string());
+        // 꺼짐 — fresh 여도 예전 그대로.
+        assert_eq!(
+            decide_split(w(), true, Split::Off),
+            (Decision::Existing("w1".into()), None)
+        );
+        // 그림자 — 판정은 그대로, 붙었을 작업만 돌려준다.
+        assert_eq!(
+            decide_split(w(), true, Split::Shadow),
+            (Decision::Existing("w1".into()), Some("w1".into()))
+        );
+        // 켬 — 새 작업.
+        assert_eq!(
+            decide_split(w(), true, Split::On),
+            (Decision::New, Some("w1".into()))
+        );
+        // fresh 가 아니면(인용·카드 답·에이전트 글) 어느 모드든 예전 그대로.
+        for m in [Split::Off, Split::Shadow, Split::On] {
+            assert_eq!(
+                decide_split(w(), false, m),
+                (Decision::Existing("w1".into()), None)
+            );
+            assert_eq!(decide_split(None, true, m), (Decision::New, None));
+        }
+    }
+
+    #[test]
+    fn split_payload_marks_would_be_or_split_from() {
+        let ex = Decision::Existing("w1".into());
+        assert_eq!(
+            payload_split("m1", &ex, None, Split::Shadow),
+            payload("m1", &ex)
+        );
+        assert_eq!(
+            payload_split("m1", &ex, Some("w1"), Split::Shadow),
+            json!({ "messageId": "m1", "decision": "existing", "wouldBe": "new" })
+        );
+        assert_eq!(
+            payload_split("m1", &Decision::New, Some("w1"), Split::On),
+            json!({ "messageId": "m1", "decision": "new", "splitFrom": "w1" })
+        );
+        assert_eq!(
+            payload_split("m1", &ex, Some("w1"), Split::Off),
+            payload("m1", &ex)
+        );
+    }
+
+    #[test]
+    fn head_reads_freshness_without_selecting_the_body() {
+        for s in [
+            "a.kind = 'human'",
+            "m.kind = 'user'",
+            "'uiAction'",
+            "'uiCheck'",
+            "'automation'",
+            "harkroom://message/",
+            "left join account",
+        ] {
+            assert!(HEAD_SQL.contains(s), "{s}");
+        }
+        // 본문은 판정 식 안에서만 쓴다 — 고른 칸으로 나가지 않는다.
+        let cols = HEAD_SQL.split(" from message").next().unwrap();
+        assert!(!cols.contains(", m.body,"));
+        assert!(!cols.trim_end().ends_with("m.body"));
     }
 
     #[test]
@@ -398,6 +586,12 @@ mod tests {
             assert!(routes("", e), "{e}");
         }
         assert!(!routes("delegation", "report"));
+        // 얇은 작업 행이 서는 글은 알리기 부름뿐이다 — 위임 글은 아니다.
+        assert!(notify_call("", CALL_EXPECT_NONE));
+        assert!(notify_call("report", CALL_EXPECT_NONE));
+        assert!(!notify_call("delegation", CALL_EXPECT_NONE));
+        assert!(!notify_call("", "report"));
+        assert!(!notify_call("", ""));
     }
 
     #[test]

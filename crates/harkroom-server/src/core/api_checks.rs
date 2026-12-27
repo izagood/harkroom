@@ -452,12 +452,19 @@ async fn deny_card(
     target: &str,
     detail: Value,
     code: &str,
+    hide: bool,
 ) -> sqlx::Result<Option<Response>> {
     use super::api_blocked_card as bc;
     use super::msg_post::{Origin, Outcome, PostBody, channel_is_dm, post_in_tx};
     let w = &st.write;
     let Some(cpath) = bc::card_path(path) else {
         return Ok(None);
+    };
+    // 소유자 아닌 사람이 시킨 일이면 스레드에 연결 이름·경로를 남기지 않는다(감사에는 남는다).
+    let (connector_id, cpath) = if hide {
+        (None, None)
+    } else {
+        (connector_id, cpath)
     };
     let (Some(channel), Some(root)) =
         (lease.channel_id.as_deref(), lease.thread_root_id.as_deref())
@@ -498,7 +505,11 @@ async fn deny_card(
     let handle = who.as_ref().map_or("agent", |w| w.0.as_str());
     let owner = who.as_ref().and_then(|w| w.1.as_deref());
     let request = bc::card_request(method, cpath.as_deref());
-    let name = bc::card_connector_name(connector_id, connector_name);
+    let name = if hide {
+        Some("API".to_owned())
+    } else {
+        bc::card_connector_name(connector_id, connector_name)
+    };
     let blocked = bc::card_meta(&bc::NewMeta {
         key: &key,
         agent,
@@ -575,6 +586,8 @@ async fn checks_body(
     use super::mcp::grant_delegate as gd;
     let g = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or_default();
     let (method, path) = (g("method"), g("path"));
+    let work = super::owner_ask::work_of(pool, agent, &lease.id).await?;
+    let hide = work.hides();
     let Some(c): Option<ConnRow> = sqlx::query_as(CONN_SQL)
         .bind(g("connector"))
         .fetch_optional(pool)
@@ -595,6 +608,7 @@ async fn checks_body(
             &target,
             d,
             "no_connector",
+            hide,
         )
         .await
         .or(Ok(None));
@@ -616,6 +630,7 @@ async fn checks_body(
             target_ref,
             d,
             code,
+            hide,
         )
         .await
         .or(Ok(None)) // 카드 쓰기 오류는 tx 가 되돌린다 — 아무것도 남기기 전이니 TS 에 맡긴다(TS 는 카드 오류를 삼킨다).
@@ -710,8 +725,38 @@ async fn checks_body(
     if method != "GET" && write_human && !by_human {
         return carded("cause_not_human").await;
     }
+    // 소유자 확인 — 위 검사를 모두 지난 호출만 묻는다. 승인을 쓰는 일은 값을 연 뒤 접근 기록과 한 tx 다.
+    use super::owner_ask as oa;
+    let asking = match &work {
+        oa::Work::Open => None,
+        oa::Work::Unknown => {
+            oa::passed_unknown();
+            None
+        }
+        oa::Work::Blocked => {
+            let (code, d) = denied(oa::ASKER_UNKNOWN);
+            return Ok(Some(deny(pool, agent, &target, d, code).await));
+        }
+        // 물을 사람은 에이전트의 소유자다 — 연결이 그 사람의 것이 아니면 물을 수 없다.
+        oa::Work::Others(a) if method != "GET" || c.1.as_deref() != Some(a.owner.as_str()) => {
+            let (code, d) = denied(oa::WRITE_CLOSED);
+            return Ok(Some(deny(pool, agent, &target, d, code).await));
+        }
+        oa::Work::Others(a) => Some((a, oa::Want::api(cid, method, &format!("{}{wire}", c.3)))),
+    };
     let value = match (c.4.as_str(), secret) {
-        ("none", _) => None,
+        ("none", _) => {
+            if let Some((a, w)) = &asking {
+                let mut tx = pool.begin().await?;
+                if !oa::take(&mut tx, a, w).await? {
+                    tx.rollback().await?;
+                    let (code, d) = denied(oa::raise(card, a, w).await?);
+                    return Ok(Some(deny(pool, agent, &target, d, code).await));
+                }
+                tx.commit().await?;
+            }
+            None
+        }
         // TS `if (!keyring) return deny('no_secret')` — 비밀 행을 읽기 전이니 거절 줄은 없다.
         (_, Some(SecretKey::Off { .. })) => {
             return no_secret_denial(carded("no_secret").await?, secret);
@@ -721,12 +766,29 @@ async fn checks_body(
                 return Ok(None); // 위에서 이미 막았다.
             };
             match open_secret(
-                pool, sec, sid, &c.2, agent, operator, lease, method, path, now,
+                pool,
+                sec,
+                sid,
+                &c.2,
+                agent,
+                operator,
+                lease,
+                method,
+                path,
+                now,
+                asking.as_ref().map(|(a, w)| (*a, w)),
             )
             .await?
             {
                 Opened::Value(v) => Some(v),
                 Opened::Fallback => return Ok(None),
+                Opened::NotApproved => {
+                    let Some((a, w)) = &asking else {
+                        return Ok(None);
+                    };
+                    let (code, d) = denied(oa::raise(card, a, w).await?);
+                    return Ok(Some(deny(pool, agent, &target, d, code).await));
+                }
                 Opened::Denied(code, row) => {
                     // TS: 거절 줄(`secret_access_log` denied) → `api.call.denied` 감사(+ 카드 코드면 막힘 카드).
                     // 카드 코드는 카드가 선 뒤에만 줄을 쓴다 — 카드가 TS 로 넘어가면 TS 가 줄을 쓴다(두 줄 방지).
@@ -837,6 +899,8 @@ const ACCESS_LOG_SQL: &str = "insert into secret_access_log (secret_id, secret_n
 enum Opened {
     Value(zeroize::Zeroizing<String>),
     Fallback,
+    /// 소유자의 승인이 없다 — 값은 버렸다.
+    NotApproved,
     Denied(&'static str, Option<(String, String)>),
 }
 
@@ -894,6 +958,7 @@ async fn open_secret(
     method: &str,
     path: &str,
     now: &str,
+    asking: Option<(&super::owner_ask::Asked, &super::owner_ask::Want)>,
 ) -> sqlx::Result<Opened> {
     use crate::secrets::keyring::{SecretAad, SecretKind};
     use base64::Engine as _;
@@ -936,6 +1001,12 @@ async fn open_secret(
         return Ok(Opened::Denied("unreadable", Some((sid, name))));
     };
     drop(sealed);
+    let mut tx = pool.begin().await?;
+    if let Some((a, w)) = asking
+        && !super::owner_ask::take(&mut tx, a, w).await?
+    {
+        return Ok(Opened::NotApproved);
+    }
     sqlx::query(ACCESS_LOG_SQL)
         .bind(&sid)
         .bind(&name)
@@ -947,8 +1018,9 @@ async fn open_secret(
         .bind(lease.thread_root_id.as_deref())
         .bind(format!("api:{connector_name} {method} {reason_path}"))
         .bind(now)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(Opened::Value(zeroize::Zeroizing::new(
         base64::engine::general_purpose::STANDARD.encode(value.as_bytes()),
     )))

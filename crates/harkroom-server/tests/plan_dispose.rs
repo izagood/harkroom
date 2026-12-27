@@ -3,7 +3,7 @@
 //! 그것을 싣는지 본다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 use harkroom_server::loops::plan_dispose::{
     DisposeState, KIND_PLAN_DISPOSE, PLAN_DISPOSE_PRIVILEGES, PLAN_DISPOSE_ROOT_PRIVILEGES,
-    WAKE_GATE_PRIVILEGES, sweep, take_wakes,
+    STALL_CARDS_SQL, WAKE_GATE_PRIVILEGES, sweep, take_wakes,
 };
 use harkroom_server::loops::plan_progress::PLAN_PROGRESS_PRIVILEGES;
 use serde_json::{Value, json};
@@ -637,4 +637,63 @@ async fn dispose_snapshot_is_written_and_shown() {
     assert_eq!(read(snap).await["steps"], json!({}));
     assert!(view(true).await.get("undisposed").is_none());
     assert_eq!(listed(true).await["undisposed"], 0);
+}
+
+/// 멈춤 카드 조회는 스레드의 글을 다 읽지 않는다 — 카드만 든 부분 색인(271)을 짚고, 열린 카드가 있는 스레드만 낸다.
+#[tokio::test]
+async fn stall_card_lookup_reads_only_the_cards() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let agent = one(
+        &admin,
+        "insert into account(handle, display_name, kind) values ('pd_stall', 'x', 'agent') returning id::text",
+        &[],
+    )
+    .await;
+    let ch = one(
+        &admin,
+        "insert into channel(name, kind) values ('pd-stall', 'standard') returning id::text",
+        &[],
+    )
+    .await;
+    let post = "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'x', 'user') returning id::text";
+    let reply = "insert into message(channel_id, author_id, body, kind, thread_root_id, meta) \
+         values ($1::uuid, $2::uuid, 'x', 'user', $3::uuid, $4::jsonb) returning id::text";
+    let mut roots = vec![];
+    // 열린 카드 · 답한 카드 · 닫힌 카드 · 멈춤 카드가 아닌 카드.
+    for meta in [
+        r#"{"ask": {}, "loopStall": {"workId": "w"}}"#,
+        r#"{"ask": {"answeredWith": "continue"}, "loopStall": {"workId": "w"}}"#,
+        r#"{"ask": {"closedAt": "2026-01-01"}, "loopStall": {"workId": "w"}}"#,
+        r#"{"ask": {}}"#,
+    ] {
+        let root = one(&admin, post, &[&ch, &agent]).await;
+        one(&admin, reply, &[&ch, &agent, &root, meta]).await;
+        run(
+            &admin,
+            "insert into message(channel_id, author_id, body, kind, thread_root_id) \
+             select $1::uuid, $2::uuid, 'x', 'user', $3::uuid from generate_series(1, 200)",
+            &[&ch, &agent, &root],
+        )
+        .await;
+        roots.push(root);
+    }
+    run(&admin, "analyze message", &[]).await;
+    let found: Vec<String> = sqlx::query_scalar(STALL_CARDS_SQL)
+        .bind(&roots)
+        .fetch_all(&admin)
+        .await
+        .unwrap();
+    assert_eq!(found, roots[..1]);
+    let explain = format!("explain {STALL_CARDS_SQL}");
+    let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(explain))
+        .bind(&roots)
+        .fetch_all(&admin)
+        .await
+        .unwrap();
+    let plan = plan.join("\n");
+    assert!(plan.contains("message_loop_stall_idx"), "{plan}");
 }

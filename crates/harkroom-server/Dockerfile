@@ -1,4 +1,4 @@
-# Rust 앞단(`harkroom-server-rs`, S5.1) 이미지. 빌드 컨텍스트는 저장소 루트다 — `build.rs` 가 TS 서버의
+# Rust 서버(`harkroom-server`) 이미지. 빌드 컨텍스트는 저장소 루트다 — `build.rs` 가 TS 서버의
 # 마이그레이션 파일 이름(`crates/harkroom-server/migrations/*.sql`)을 바이너리에 굽기 때문이다.
 #
 # 두 스테이지: `build` 에서 `cargo build --locked --release` 하고, 배포 이미지에는 바이너리 하나만 넘긴다.
@@ -24,8 +24,8 @@ COPY crates/harkroom-server/migrations crates/harkroom-server/migrations
 COPY packages/desktop/src-tauri/tauri.conf.json packages/desktop/src-tauri/tauri.conf.json
 COPY crates/harkroom-server crates/harkroom-server
 RUN cd crates/harkroom-server \
- && cargo build --locked --release --bin harkroom-server-rs \
- && cp target/release/harkroom-server-rs /harkroom-server-rs
+ && cargo build --locked --release --bin harkroom-server \
+ && cp target/release/harkroom-server /harkroom-server
 # 첨부 저장소 자리(`ATTACHMENT_ROOT` 를 여기로 주면 쓴다). 런타임에는 셸이 없어 여기서 만들어 넘긴다 — 빈 볼륨을
 # 이 경로에 걸면 docker 가 이 소유(65532)를 물려준다. 안 쓰면 빈 폴더 하나일 뿐이다.
 RUN mkdir -p /attachments
@@ -34,7 +34,7 @@ RUN mkdir -p /attachments
 # 2) runtime — 실제로 배포되는 이미지
 # ─────────────────────────────────────────────────────────────────────────────
 FROM gcr.io/distroless/cc-debian13:nonroot AS runtime
-COPY --from=build /harkroom-server-rs /usr/local/bin/harkroom-server-rs
+COPY --from=build /harkroom-server /usr/local/bin/harkroom-server
 COPY --from=build --chown=65532:65532 /attachments /var/lib/harkroom/attachments
 
 # env: `DATABASE_URL`(없으면 기동하지 않는다) · `PORT`(기본 3500). `UPSTREAM_URL` 은 읽지 않는다(TS 서버를 지웠다, 11-21).
@@ -47,4 +47,4 @@ USER 65532:65532
 ARG HARKROOM_COMMIT=""
 ENV HARKROOM_COMMIT=$HARKROOM_COMMIT
 
-ENTRYPOINT ["/usr/local/bin/harkroom-server-rs"]
+ENTRYPOINT ["/usr/local/bin/harkroom-server"]

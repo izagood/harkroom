@@ -30,6 +30,14 @@ macro_rules! db {
     };
 }
 
+fn disabled_first() -> Response {
+    json_err(
+        StatusCode::CONFLICT,
+        "disabled",
+        "사용 중지된 에이전트다 — 먼저 다시 켠다",
+    )
+}
+
 /// `POST /accounts/agents/{id}/restart` — 배정은 그대로 두고 새 정의(`assign`)를 먼저 민 뒤 `agent.restart` 를 보낸다.
 pub async fn restart(
     State(core): State<Arc<OperatorCore>>,
@@ -49,18 +57,21 @@ pub async fn restart(
     if !is_zod_uuid(&agent_id) {
         return json_err(StatusCode::BAD_REQUEST, "invalid_request", "id: invalid");
     }
-    // TS `getAgent` 와 같은 대상: 지우지 않은 에이전트 계정. (handle, 멈춤 요청 여부)
-    let row: Option<(String, bool)> = db!(sqlx::query_as(
-        "select a.handle, c.stop_requested_at is not null \
+    // TS `getAgent` 와 같은 대상: 지우지 않은 에이전트 계정. (handle, 멈춤 요청 여부, 사용 중지 여부)
+    let row: Option<(String, bool, bool)> = db!(sqlx::query_as(
+        "select a.handle, c.stop_requested_at is not null, a.disabled_at is not null \
            from account a left join agent_config c on c.account_id = a.id \
           where a.id = $1::uuid and a.kind = 'agent' and a.deleted_at is null"
     )
     .bind(&agent_id)
     .fetch_optional(&core.pool)
     .await);
-    let Some((handle, stopped)) = row else {
+    let Some((handle, stopped, disabled)) = row else {
         return json_err(StatusCode::NOT_FOUND, "not_found", "no such agent");
     };
+    if disabled {
+        return disabled_first();
+    }
     if stopped {
         return json_err(
             StatusCode::CONFLICT,
@@ -106,20 +117,33 @@ pub async fn restart(
     let mut sent_to: Vec<String> = Vec::new();
     for (i, op) in &targets {
         let pushed = match &definition {
-            Some(def) => core.hub.send(
-                op,
-                &json!({ "type": "assign", "agentId": agent_id,
-                         "definition": super::operator_assign::mark_pool(def.clone(), *i > 0) }),
-            ),
+            Some(def) => {
+                let def = super::operator_assign::mark_pool(def.clone(), *i > 0);
+                let def = super::device_allow::with_line_pools(def, &agent_id, op).await;
+                core.hub.send(
+                    op,
+                    &json!({ "type": "assign", "agentId": agent_id, "definition": def }),
+                )
+            }
             None => true,
         };
+        core.hub.note_restart(op, &agent_id);
         if pushed
             && core
                 .hub
                 .send(op, &json!({ "type": "agent.restart", "agentId": agent_id }))
         {
             sent_to.push(op.clone());
+        } else {
+            core.hub.forget_restart(op, &agent_id);
         }
+    }
+    // 보내는 사이 꺼졌으면 거두고, 꺼진 에이전트와 같은 답을 준다.
+    if super::agent_disable::withdraw_if_off(&core.pool, &core.hub, &agent_id, &sent_to).await {
+        for op in &sent_to {
+            core.hub.forget_restart(op, &agent_id);
+        }
+        return disabled_first();
     }
     let Some(op) = sent_to.first().cloned() else {
         return json_err(

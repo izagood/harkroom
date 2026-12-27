@@ -2,13 +2,14 @@ import { BlockedCard } from './BlockedCard';
 import { SecretNoticeAction } from './SecretNoticeAction';
 import { MergeDenialPanel } from './MergeDenialPanel';
 import { PermissionOncePanel } from './PermissionOncePanel';
+import { OwnerAskCard, readOwnerAsk } from './OwnerAskCard';
 import { readCardSource } from './MandateLineBody';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { UNKNOWN_ACCOUNT_LABEL, countsAsReply, isAskOpen, messagePermalink, readAskMeta, readModelMeta, type MessageRow } from '@harkroom/shared';
 import { readAutomationMeta } from '../lib/automation';
 import { useActiveStore } from '../state/communities';
 import { getController } from '../state/controller';
-import { useWindowView } from '../state/windowView';
+import { useIsHighlighted, useWindowView } from '../state/windowView';
 import { openThreadFrom, openWindow } from '../lib/windowActions';
 import { useHostView } from '../lib/hostDocument';
 import { copyText } from '../lib/clipboard';
@@ -16,11 +17,13 @@ import { AskCard } from './AskCard';
 import { AskBundleCard } from './AskBundleCard';
 import { ThreadStateBadge } from './ThreadStateBadge';
 import { PlanChip } from './PlanChip';
+import { WorkLogFold } from './WorkLogFold';
 import { threadStateFromFacts, isBlocking, threadStateLabel } from '../lib/threadState';
 import { waitChainFromLinks, chainEnds } from '../lib/waitChain';
 import { FailureCard } from './FailureCard';
 import { ReportCard } from './ReportCard';
 import { MessageBody } from './MessageBody';
+import { AutomationPill } from './AutomationPill';
 import { serverCardUi } from './CardUi';
 import { A2uiView } from './A2uiView';
 import { Reactions } from './Reactions';
@@ -43,7 +46,7 @@ import { stampLabel } from '../lib/day';
 import type { SectionId } from './settings/sections';
 import { useT, useLocale } from '../i18n/useT';
 import { systemText, chainBackstopText, loopStallText, planStallText } from '../lib/systemText';
-import { planReadyTitles, systemLineShape, systemLineTarget, systemRecordIcon } from '../lib/systemLine';
+import { planReadyTitles, systemLineShape, systemLineTarget, systemRecordIcon, systemRecordTone } from '../lib/systemLine';
 import { isPressLine } from '../lib/cardPressLine';
 
 /**
@@ -171,7 +174,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
   const liveToolbar = () => { if (!toolbarLive) setToolbarLive(true); };
   // 링크로 방금 온 메시지인가. **스토어의 화면 상태**를 보고 그린다 — 이 사실을 message 에
   // 넣으면 서버에서 온 데이터와 지금 화면의 사정이 한 값에 섞인다(#178).
-  const highlighted = useActiveStore((s) => s.highlightedMessageId === message.id);
+  // 이 창의 강조만 본다(`highlightIn`) — 같은 글을 띄운 다른 창의 점프에 끌려가지 않는다.
+  const highlighted = useIsHighlighted(message.id);
   const rowRef = useRef<HTMLDivElement>(null);
 
   // 강조만 하고 화면 밖에 두면 긴 채널에서는 아무 일도 안 일어난 것과 같다.
@@ -189,7 +193,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
     const timeout = setTimeout(() => {
       const store = useActiveStore.getState();
       if (store.highlightedMessageId === message.id) {
-        store.set({ highlightedMessageId: null });
+        store.set({ highlightedMessageId: null, highlightIn: null });
       }
     }, 5000);
     return () => clearTimeout(timeout);
@@ -198,6 +202,9 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
   const isSystem = message.kind === 'system';
   /** 시스템 줄의 두 겹(C안) — `record` 는 이름줄 없는 한 줄, `response` 는 「Harkroom · 시스템」 + 대상 칩. */
   const systemShape = systemLineShape(message);
+  /** 자격 길 줄의 색 — ⤵(단계 넘어감)만 경고색이고, ↪↩(선호)·⤴(돌아옴)은 다른 기록 줄처럼 흐린 글자다(designer s61). */
+  const recordTone = systemShape === 'record' ? systemRecordTone(message) : null;
+  const recordToneText = recordTone === 'tier' ? 'text-warning' : null;
   /**
    * 그릴 본문(#329). 시스템 메시지는 본문에 이름이 없고 자리표시자만 있으므로,
    * `displayBody` 가 `meta.accountId` 로 지금의 handle 을 찾아 채운다 — 본문을 보여 주는
@@ -208,7 +215,9 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    * 그린다. 거기에 대상의 이름을 넣으면 admin 이 내보낸 메시지가 내보내진 사람의 말처럼
    * 보이고, 한 줄 안에서 이름과 아바타가 서로 다른 사람을 가리킨다.
    */
-  const shownBody = bodyForLineCard(displayBody(message, accounts, groups, teams), message.meta);
+  const ownerAsk = readOwnerAsk(message.meta);
+  // 소유자 확인 카드는 카드가 다 말한다 — 서버가 옛 앱과 알림에 쓴 본문은 그리지 않는다.
+  const shownBody = ownerAsk ? '' : bodyForLineCard(displayBody(message, accounts, groups, teams), message.meta, t);
   /**
    * 번역 표지가 있는 시스템 줄(i18n P5 ②)은 **글로만** 그린다 — 마크다운·링크·멘션 렌더(`MessageBody`)를
    * 지나지 않는다(security C4). 인자에는 경로·저장소 이름처럼 바깥에서 온 글자가 들어간다.
@@ -338,7 +347,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    * **무언가 달렸는가** — 요약 줄과 툴바 진입점을 가르는 판정. `hasReplies` 와 갈라진
    * 이유(2026-09-09): `replyCount` 가 접힌 진행(`ProgressRow`)·대기 줄(`WakeRow`)을 더는
    * 세지 않으므로, 진행만 있는 스레드에서 그 값은 `0` 이다. 그 하나로 요약 줄을 가르면
-   * **도는 스레드의 `작업 중` 배지가 통째로 사라진다** — 이 줄이 배지를 얹고 있는 유일한
+   * **도는 스레드의 `일하는 중` 배지가 통째로 사라진다** — 이 줄이 배지를 얹고 있는 유일한
    * 자리이고, 열어 보지 않은 스레드가 도는지 끝났는지는 오직 그 배지가 답한다.
    *
    * 그래서 판정을 둘로 가른다: **자리가 서는가**(이것)와 **글자를 그리는가**(`hasReplies`).
@@ -656,9 +665,9 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
           이름줄로 가고, 여기는 얼굴을 눌러 여는 마우스 길이다. */}
       {systemShape ? (
         /* 시스템 줄의 거터는 **누구의 얼굴도 아니다**(C안). 기록 줄은 작은 아이콘, 응답 줄은 점선 ⚙ 타일. */
-        <div data-testid="author-gutter" data-system={systemShape} aria-hidden="true"
+        <div data-testid="author-gutter" data-system={systemShape} data-tone={recordTone ?? undefined} aria-hidden="true"
           className={systemShape === 'record'
-            ? 'flex w-8 shrink-0 justify-center text-meta text-fg-subtle'
+            ? `flex w-8 shrink-0 justify-center text-meta ${recordToneText ?? 'text-fg-subtle'}`
             : 'flex h-8 w-8 shrink-0 items-center justify-center rounded-avatar border border-dashed border-border-strong bg-surface-sunken text-fg-muted'}
         >{systemShape === 'record' ? systemRecordIcon(message) : '⚙'}</div>
       ) : authorOpen ? (
@@ -786,7 +795,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
               남에게 간 것은 무채색이다. 지금은 선택 요청만 수신자를 싣지만 배지 자체는
               되물음·실패도 쓸 것이므로 `AskCard` 밖(이름줄)에 둔다. */}
           <AudienceBadge message={message} />
-          {/* #141: 진행 중인 터미널 진입점. 소유자·admin 이 아니면 렌더 자체가 없다
+          {/* #141: 진행 중인 터미널 진입점. 소유자가 아니면 렌더 자체가 없다
               (TerminalChip 이 판정한다) — 이름줄에 두는 이유는 소유자 배지와 같다:
               32px 거터에 넣으면 넘친다(#277). */}
           {!isSystem && <AuthorTerminal id={message.authorId} message={message} />}
@@ -865,7 +874,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
             )}
             {systemShape === 'record'
               /* 기록 줄(C안) — 이름줄 없이 작은 한 줄, 시각은 끝에. 보조기술에는 「시스템 알림」 이 먼저 간다(c2). */
-              ? <p className="whitespace-pre-wrap break-words text-meta text-fg-muted" data-testid="system-record-line">
+              ? <p className={`whitespace-pre-wrap break-words text-meta ${recordToneText ?? 'text-fg-muted'}`} data-testid="system-record-line" data-tone={recordTone ?? undefined}>
                   <span className="sr-only">{t('message.system.srLabel')}: </span>
                   {avcsType && <span className="mr-1.5 rounded-sm bg-warning-surface-strong px-1 text-warning">{avcsType}</span>}
                   {planReady.length
@@ -896,7 +905,13 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
                 </p>
               : systemLine !== null
               ? <p className="whitespace-pre-wrap break-words" data-testid="system-i18n-line">{systemLine}</p>
-              : shownBody.trim() && <MessageBody body={shownBody} messageId={message.id} refIds={mentionRefs} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />}
+              : automation && shownBody.trim()
+              /* 자동화 글(시안 v2) — 본문을 「⚡ 이름 ›」 알약으로 접는다. 누르면 같은 본문이 그 자리에 펼쳐진다.
+                 본문이 비면 알약을 그리지 않는다(펼쳐도 빈 상자뿐 — 모바일 body.isNotEmpty 와 같은 조건). */
+              ? <AutomationPill name={automation.name}>
+                  <MessageBody body={shownBody} messageId={message.id} createdAt={message.createdAt} refIds={mentionRefs} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
+                </AutomationPill>
+              : shownBody.trim() && <MessageBody body={shownBody} messageId={message.id} createdAt={message.createdAt} refIds={mentionRefs} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />}
             {/* 선언형 그림(A2UI 카탈로그 v1) — 본문 → 그림 → 첨부 → 리액션 순. 시스템 줄에는 그리지 않는다. */}
             {/* 에이전트 그림은 언제나 A2uiView 입구 하나(agent 층) — 플래그 분기 없음(카드 통합 P1). */}
             {!isSystem && <A2uiView tier="agent" message={message} />}
@@ -908,7 +923,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
             {!serverCard && message.meta.mergeDenial !== undefined && <MergeDenialPanel message={message} onOpenSettings={onOpenSettings} />}
             {/* 머지 거절에서 온 권한 카드의 [이번 한 번 머지](스레드 1b75d7a0) — 줄 없는 옛 카드만. 줄 카드는 AskCard 안에서 한 카드로 그린다(g5). */}
             {!serverCard && message.meta.permissionRequest !== undefined && !readCardSource(message.meta) && <PermissionOncePanel message={message} />}
-            {!serverCard && <AskCard message={message} onOpenSettings={onOpenSettings} />}
+            {ownerAsk && <OwnerAskCard message={message} ask={ownerAsk} />}
+            {!serverCard && !ownerAsk && <AskCard message={message} onOpenSettings={onOpenSettings} />}
             {/* 묶음 카드(선택 카드 P1) — 여러 에이전트의 사람 앞 카드를 줄로 모은 것. 형식을 못 알아보면 그리지 않는다. */}
             {!serverCard && <AskBundleCard message={message} />}
             {/* 실패도 본문 바로 아래다 — 고치는 경로가 말 옆에 있어야 한다(규칙 05). */}
@@ -1120,8 +1136,21 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
                     {t('message.summary.replies', { count: message.replyCount ?? 0 })}
                   </span>
                 )}
+                {/* 스레드 제목(시안 7, 「답글 N개 · 제목 · 시각」). 저장된 제목(사람 > 에이전트)만 — 규칙 제목은 바로 위 본문
+                    첫 줄이라 겹치고, 계획판 목표는 목록 행에 없다. */}
+                {hasReplies && (message.threadTitle?.manual || message.threadTitle?.agent) && (
+                  <span data-testid="reply-summary-title" className="min-w-0 max-w-[24rem] truncate text-fg-muted">
+                    {message.threadTitle.manual || message.threadTitle.agent}
+                  </span>
+                )}
                 {lastReplyTime && <span className="text-fg-subtle">{lastReplyTime}</span>}
               </button>
+            )}
+            {/* 작업 기록(시안 11판) — 스레드를 열지 않고 그 자리에서 본다. 기록이 있는 머리 글에만 선다:
+                서버가 시각을 줬거나, 답글 수에 안 드는 줄이 있을 때. */}
+            {!inThread && !message.threadRootId
+              && (message.workLog || (message.activityCount ?? 0) > (message.replyCount ?? 0)) && (
+              <WorkLogFold message={message} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
             )}
             {/* #396: 답글이 없을 때는 본문 아래에 버튼을 두지 않는다 — 답글이 달린 뒤의
                 답글 요약(위 블록)과 같은 자리에 서서 "아직 아무 일도 없는 메시지"가

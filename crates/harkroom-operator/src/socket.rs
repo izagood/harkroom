@@ -12,14 +12,16 @@
 //! 접속마다 스레드 하나다. 앱 하나가 붙는 로컬 소켓이라 async 런타임을 들이지 않는다(의존이 늘지 않는다).
 use crate::claude_accounts::{self, ClaudeAccounts};
 use crate::claude_login::{self, ClaudeLogins};
-use crate::codex_accounts::{self, CodexAccounts};
+use crate::codex_accounts::CodexAccounts;
 use crate::codex_login::{self, CodexLogins};
+use crate::direct_link::local_entry::Entry;
 use crate::local_agents::{self, LocalAgents};
 use crate::local_mcp::{self, LocalMcp};
 use crate::local_merge::{self, LocalMerge};
 use crate::local_terminal::LocalTerminalHub;
 use crate::runner_link::RunnerLinkServer;
 use crate::runners::{RunnerLaunch, RunnerTable, SpawnOutcome};
+use harkroom_os::ipc::{Listener, Stream};
 use harkroom_proto::p3::{
     DAEMON_PROTOCOL_VERSION, DaemonError, DaemonErrorCode, DaemonIdentity, EVENT_NAMES,
     MAX_LINE_BYTES, REQUEST_TYPES,
@@ -28,7 +30,6 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::Shutdown;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -281,7 +282,7 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-type Writer = Arc<Mutex<UnixStream>>;
+type Writer = Arc<Mutex<Stream>>;
 /// 사용률 요청 열쇠 → 그 결과를 기다리는 (요청 id, 접속 writer)들.
 type UsageWaiters = HashMap<String, Vec<(String, Writer)>>;
 
@@ -298,6 +299,8 @@ pub struct ServerState {
     pub runners: Arc<RunnerTable>,
     /// 인증된 접속의 쓰는 쪽 — 이벤트가 여기로 흐른다.
     authed: Mutex<HashMap<u64, Writer>>,
+    /// 앱 입구와 `localAccess` 의 마지막 몸. 새로 붙은 앱에도 준다. 쓰는 동안 쥐어 순서가 뒤집히지 않게 한다.
+    local_access: Mutex<Option<(Arc<Entry>, Value)>>,
     next_conn: AtomicU64,
     /// 로컬 설정의 에이전트 항목(A5a). 뿌리를 잡은 뒤 채운다 — 없으면 `operatorAgent*` 는 거절된다.
     local_agents: OnceLock<LocalAgents>,
@@ -313,6 +316,12 @@ pub struct ServerState {
     codex_accounts: OnceLock<CodexAccounts>,
     /// codex 로그인(s21c3c-2). 계정이 배선될 때 같이 선다.
     codex_logins: OnceLock<CodexLogins>,
+    /// codex 계정 풀(H11b) — claude 와 같은 풀 포트를 codex 뿌리에 씌운 것. 없으면 `codexPool*` 요청은 거절된다.
+    codex_pools: OnceLock<ClaudeAccounts>,
+    /// 등록부의 나머지 하네스 풀(H11c — opencode·kilo·pi·omp). 같은 풀 포트를 그 하네스 뿌리에 씌운 것. 없으면 `harnessPool*` 은 거절된다.
+    harness_pools: OnceLock<Vec<(harkroom_accounts::AccountHarness, ClaudeAccounts)>>,
+    /// 지금 안 쓰는 하네스(opencode·kilo·pi·omp)를 여는 플래그. 꺼져 있으면 `accountsHarnesses` 가 그 줄을 내지 않는다.
+    extra_harnesses: std::sync::atomic::AtomicBool,
     /// 공급자 사용률 측정기(s21c3d-3). 없으면 `*ProviderUsage` 요청은 거절된다. 폴러와 캐시를 함께 쓴다.
     usage_meters: OnceLock<crate::usage_meter::UsageMeters>,
     /// 지금 도는 사용률 요청(종류+payload) → 그 결과를 기다리는 (요청 id, 접속 writer)들. 같은 요청이 이미 돌면 스레드를 새로 띄우지 않고
@@ -332,6 +341,8 @@ pub struct ServerState {
     link_control: OnceLock<LinkControl>,
     /// `operatorRegister` 가 claim 에 쓰는 HTTP. 시험은 가짜를 넣는다 — 없으면 ureq.
     register_transport: OnceLock<Arc<dyn crate::forward::Transport>>,
+    /// `operatorShutdown` 요청을 받으면 부르는 자리(W2a-3). `serve` 가 건다 — 없으면 그 요청은 배선 안 됨으로 답한다.
+    shutdown_hook: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// 서버 링크 제어(s9). `is_up` = 링크가 이미 떠 있는가(토큰을 쥐고 붙어 있거나 다시 붙는 중), `attach` = 없으면 지금 띄운다,
@@ -344,6 +355,9 @@ pub struct LinkControl {
     pub link_state: Box<dyn Fn() -> Option<Value> + Send + Sync>,
     /// 재접속 대기를 건너뛴다(`serverLinkRetryNow`) — 깨웠으면 true(붙어 있거나 링크가 없으면 false).
     pub retry_now: Box<dyn Fn() -> bool + Send + Sync>,
+    /// 붙어 있는 러너들의 announce(세션·caps)를 서버에 다시 낸다(`relayResync`, 앱의 읽기 전용 gate 창 [다시 연결]).
+    /// 링크가 없으면 false.
+    pub resync_runners: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl ServerState {
@@ -355,10 +369,7 @@ impl ServerState {
                 launch,
                 Arc::new(move |exit| {
                     if let Some(st) = me.upgrade() {
-                        eprintln!(
-                            "러너 종료: agent={} code={:?} signal={:?}",
-                            exit.agent_id, exit.code, exit.signal
-                        );
+                        eprintln!("{}", exit.log_line());
                         st.broadcast_event("runnerExit", exit.to_json());
                         // 서버 링크(배정 조정기·`runner.exited`)에도 알린다(TS run.ts onExit 의 communities 고리).
                         if let Some(hook) = st.on_runner_exit.get() {
@@ -373,6 +384,7 @@ impl ServerState {
                 token_set: Mutex::new((None, 0)),
                 runners,
                 authed: Mutex::new(HashMap::new()),
+                local_access: Mutex::new(None),
                 next_conn: AtomicU64::new(1),
                 local_agents: OnceLock::new(),
                 local_merge: OnceLock::new(),
@@ -383,6 +395,9 @@ impl ServerState {
                 usage_meters: OnceLock::new(),
                 usage_inflight: Arc::new(Mutex::new(HashMap::new())),
                 codex_logins: OnceLock::new(),
+                codex_pools: OnceLock::new(),
+                harness_pools: OnceLock::new(),
+                extra_harnesses: std::sync::atomic::AtomicBool::new(false),
                 on_agents_changed: OnceLock::new(),
                 runner_link: OnceLock::new(),
                 workspace_cleanup: OnceLock::new(),
@@ -390,6 +405,7 @@ impl ServerState {
                 local_terminal: OnceLock::new(),
                 link_control: OnceLock::new(),
                 register_transport: OnceLock::new(),
+                shutdown_hook: OnceLock::new(),
             }
         })
     }
@@ -432,6 +448,13 @@ impl ServerState {
         let _ = self.runner_link.set(link);
     }
 
+    /// `operatorShutdown` 요청의 끝을 배선한다(한 번만). `serve` 가 건다 — 부르면 accept 를 멈추고 오퍼레이터를 내린다.
+    /// Windows 에는 SIGTERM 이 없어 앱이 오퍼레이터를 내리는 길이 이 요청이다(설계 §7 #7). 유닉스에서도 같은 요청이
+    /// 되지만 지금 앱은 그대로 SIGTERM 을 쓴다.
+    pub fn set_shutdown_hook(&self, hook: Box<dyn Fn() + Send + Sync>) {
+        let _ = self.shutdown_hook.set(hook);
+    }
+
     /// 등록 뒤 링크 제어를 배선한다(한 번만). `serve` 가 건다.
     pub fn set_link_control(&self, ctl: LinkControl) {
         let _ = self.link_control.set(ctl);
@@ -472,42 +495,19 @@ impl ServerState {
         ty: &str,
         payload: Option<&Value>,
     ) -> Result<Value, DaemonError> {
-        use crate::workspace_cleanup::payload::{read_act_payload, read_settings_payload};
-        let port = self.workspace_cleanup.get().ok_or_else(|| {
+        let port = self.workspace_cleanup_port()?;
+        run_workspace_cleanup(&port, ty, payload)
+    }
+
+    fn workspace_cleanup_port(
+        &self,
+    ) -> Result<Arc<crate::workspace_cleanup::service::WorkspaceCleanup>, DaemonError> {
+        self.workspace_cleanup.get().cloned().ok_or_else(|| {
             err(
                 DaemonErrorCode::NoSuchRunner,
                 "이 daemon 에는 작업 폴더 정리가 배선되지 않았다",
             )
-        })?;
-        let bad = |m: String| err(DaemonErrorCode::BadPayload, m);
-        match ty {
-            "workspaceCleanupGet" => Ok(port.get()),
-            "workspaceCleanupSweep" => {
-                port.sweep().map_err(bad)?;
-                Ok(port.get())
-            }
-            "workspaceCleanupSettingsSet" => {
-                let p = read_settings_payload(payload).map_err(bad)?;
-                let v = port.set_settings(&p).map_err(bad)?;
-                let s = &v["settings"];
-                eprintln!(
-                    "작업 폴더 정리 설정: {} · {}일",
-                    if s["enabled"].as_bool() == Some(true) {
-                        "켬"
-                    } else {
-                        "끔"
-                    },
-                    s["graceDays"]
-                );
-                Ok(v)
-            }
-            _ => {
-                let (path, action, by) = read_act_payload(payload).map_err(bad)?;
-                let v = port.act(&path, action, &by).map_err(bad)?;
-                eprintln!("작업 폴더 정리: {action:?} {path}");
-                Ok(v)
-            }
-        }
+        })
     }
 
     /// 머지 gh 계정 설정을 배선한다(한 번만).
@@ -585,8 +585,14 @@ impl ServerState {
                 let port = self.codex()?;
                 let meters = self.usage_meters()?.clone();
                 let req = crate::usage_meter::read_usage_request(payload).map_err(bad)?;
-                let (sys, root) = (port.system_home().to_path_buf(), port.root().to_path_buf());
-                Ok(Box::new(move || meters.codex_snapshot(&sys, &root, &req)))
+                // 계정 자리는 화면의 목록과 같은 풀 포트에서 읽는다 — 뿌리 바로 아래 폴더는 계정이 아니라 풀이다.
+                let pools = self.codex_pools()?;
+                let sys = port.system_home().to_path_buf();
+                let (root, path) = (pools.root().to_path_buf(), pools.pools_path().to_path_buf());
+                Ok(Box::new(move || {
+                    let layout = claude_accounts::read_layout(&root, &path);
+                    meters.codex_snapshot(&sys, &layout, &req)
+                }))
             }
             other => Err(err(
                 DaemonErrorCode::Internal,
@@ -635,6 +641,65 @@ impl ServerState {
     /// codex 계정을 배선한다(한 번만).
     pub fn set_codex_accounts(&self, accounts: CodexAccounts) {
         let _ = self.codex_accounts.set(accounts);
+    }
+
+    /// codex 계정 풀을 배선한다(한 번만, H11b).
+    pub fn set_codex_pools(&self, pools: ClaudeAccounts) {
+        let _ = self.codex_pools.set(pools);
+    }
+
+    /// 지금 안 쓰는 하네스를 여는 플래그를 적는다(기동 때 한 번).
+    pub fn set_extra_harnesses(&self, on: bool) {
+        self.extra_harnesses.store(on, Ordering::Relaxed);
+    }
+
+    /// 지금 안 쓰는 하네스가 열려 있는가.
+    pub fn extra_harnesses(&self) -> bool {
+        self.extra_harnesses.load(Ordering::Relaxed)
+    }
+
+    /// 등록부의 나머지 하네스 풀을 배선한다(한 번만, H11c).
+    pub fn set_harness_pools(
+        &self,
+        pools: Vec<(harkroom_accounts::AccountHarness, ClaudeAccounts)>,
+    ) {
+        let _ = self.harness_pools.set(pools);
+    }
+
+    /// payload `harness`(등록부 저장 이름)의 풀 포트 — claude·codex 는 여기로 오지 않는다(각자 길이 있다).
+    fn harness_pools(
+        &self,
+        payload: Option<&Value>,
+    ) -> Result<(harkroom_accounts::AccountHarness, &ClaudeAccounts), DaemonError> {
+        let h = payload
+            .and_then(|p| p.get("harness"))
+            .and_then(Value::as_str)
+            .and_then(harkroom_accounts::AccountHarness::parse)
+            .ok_or_else(|| {
+                err(
+                    DaemonErrorCode::BadPayload,
+                    "harness 가 없거나 등록부에 없다",
+                )
+            })?;
+        self.harness_pools
+            .get()
+            .and_then(|v| v.iter().find(|(x, _)| *x == h))
+            .map(|(x, p)| (*x, p))
+            .ok_or_else(|| {
+                err(
+                    DaemonErrorCode::NoSuchRunner,
+                    format!("이 daemon 에는 {} 계정 풀이 배선되지 않았다", h.as_str()),
+                )
+            })
+    }
+
+    fn codex_pools(&self) -> Result<&ClaudeAccounts, DaemonError> {
+        self.codex_pools.get().ok_or_else(|| {
+            err(
+                DaemonErrorCode::NoSuchRunner,
+                "이 daemon 에는 codex 계정 풀이 배선되지 않았다",
+            )
+        })
     }
 
     /// codex 로그인을 배선한다(한 번만). 로그인 출력은 인증된 앱 접속에만 `codexLoginOutput` 으로 흘린다.
@@ -746,6 +811,36 @@ impl ServerState {
         }
     }
 
+    /// 앱 입구(직접 연결)를 쓸 수 있는지 알린다.
+    pub(crate) fn set_local_access(&self, base_url: &str, entry: &Arc<Entry>, up: bool) {
+        let mut now = self.local_access.lock().unwrap_or_else(|p| p.into_inner());
+        let body = json!({ "baseUrl": base_url, "up": up });
+        *now = Some((Arc::clone(entry), body.clone()));
+        self.broadcast_event("localAccess", body);
+    }
+
+    /// 인증된 접속을 명단에 올리고 앱 입구의 지금 값을 준다.
+    fn admit(&self, conn_id: u64, writer: &Writer) {
+        let now = self.local_access.lock().unwrap_or_else(|p| p.into_inner());
+        self.authed().insert(conn_id, Arc::clone(writer));
+        if let Some((_, body)) = &*now {
+            let ev = json!({ "type": "event", "event": "localAccess", "payload": body });
+            let _ = write_value(writer, &ev);
+        }
+    }
+
+    /// 앱이 웹뷰에서 받은 접속 하나를 넘기는 hello(`role: "local"`). 토큰이 맞으면 입구를 돌려준다.
+    #[cfg(unix)]
+    fn local_door(&self, hello: &Value) -> Option<(Arc<Entry>, String, String)> {
+        let text = |k: &str| hello.get(k).and_then(Value::as_str).map(str::to_owned);
+        let mut as_app = hello.clone();
+        as_app["role"] = json!("app");
+        check_hello(&as_app, &self.token()).ok()?;
+        let now = self.local_access.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = Arc::clone(&now.as_ref()?.0);
+        Some((entry, text("host")?, text("key")?))
+    }
+
     /// `terminal*` 요청(TS `server.ts::handleTerminal`). 거절은 오류가 아니라 `{ok:false, reason}` 이다 —
     /// 앱은 `not-viewer`·`not-writer` 면 서버 경유로, `no-such-session` 이면 이 머신 것이 아니라고 읽는다.
     fn handle_terminal(
@@ -815,6 +910,35 @@ impl ServerState {
     pub fn dispatch(&self, ty: &str, payload: Option<&Value>) -> Result<Value, DaemonError> {
         match ty {
             "ping" => Ok(json!({ "nowMs": now_ms() })),
+            // H11a — 등록부의 하네스 목록(고정 글자뿐 — 경로·env 이름은 싣지 않는다).
+            "accountsHarnesses" => Ok(json!({
+                "harnesses": harkroom_accounts::HARNESS_REGISTRY
+                    .iter()
+                    .filter(|r| harkroom_accounts::harness_open(r.runner_id, self.extra_harnesses()))
+                    .map(harkroom_accounts::HarnessSpec::to_json)
+                    .collect::<Vec<_>>(),
+            })),
+            t if t.starts_with("accounts") && account_request_alias(t, payload).is_none() => {
+                if account_request_alias_any(t) {
+                    Err(err(
+                        DaemonErrorCode::BadPayload,
+                        "harness 가 없거나 그 하네스에 없는 요청이다",
+                    ))
+                } else {
+                    Err(err(
+                        DaemonErrorCode::Internal,
+                        format!("이 오퍼레이터(Rust)에는 아직 없는 요청이다: {t}"),
+                    ))
+                }
+            }
+            // 직접 부른 dispatch(시험·내부)도 접속 길과 같은 이름으로 옮긴다.
+            t if account_request_alias(t, payload).is_some() => {
+                let to = account_request_alias(t, payload).unwrap_or_default();
+                if is_slow_request(to) {
+                    return Ok(self.usage_job(to, payload)?());
+                }
+                self.dispatch(to, payload)
+            }
             "listRunners" => Ok(json!({ "runners": self.runners.list_runners() })),
             "spawnRunner" => {
                 let (agent_id, env) = read_spawn_params(payload)?;
@@ -929,6 +1053,16 @@ impl ServerState {
                     .map(|c| (c.retry_now)())
                     .unwrap_or(false);
                 Ok(json!({ "retried": retried }))
+            }
+            // 서버가 러너의 입력 능력(caps)을 모를 때(읽기 전용 gate 창) 앱이 부른다 — 받은 값은 없다.
+            "relayResync" => {
+                let resynced = self
+                    .link_control
+                    .get()
+                    .map(|c| (c.resync_runners)())
+                    .unwrap_or(false);
+                eprintln!("러너 announce 다시 내기(앱 요청): {resynced}");
+                Ok(json!({ "resynced": resynced }))
             }
             "operatorAgentRemove" => {
                 let local = self.local()?;
@@ -1103,44 +1237,113 @@ impl ServerState {
             "claudeAccountsProviderUsage" | "codexAccountsProviderUsage" => {
                 Ok(self.usage_job(ty, payload)?())
             }
-            // ── codex 계정(s21c3c) — 로그에는 계정 이름만 적는다(이메일은 사람의 로컬 사실이다).
-            "codexAccountsList" => Ok(self.codex()?.list()),
-            "codexAccountLoginStart" => {
-                let port = self.codex_logins()?;
-                let account = codex_accounts::read_account_ref(payload).map_err(bad)?;
-                let login_id = port.start(&account).map_err(bad)?;
-                // URL 은 로그에 적지 않는다 — 계정 이름만.
-                eprintln!("codex 계정 로그인 시작: {account}");
-                Ok(json!({ "loginId": login_id }))
-            }
+            // ── codex 로그인 취소(s21c3c) — `accountsLoginCancel{codex}` 의 몸통. 옛 `codexAccount*` 목록·시작·지우기·활성은 H11d 에서 걷었다.
             "codexAccountLoginCancel" => {
                 let port = self.codex_logins()?;
                 let login_id = codex_login::read_login_ref(payload).map_err(bad)?;
                 port.cancel(&login_id);
                 Ok(json!({}))
             }
-            "codexAccountRemove" => {
-                let port = self.codex()?;
-                let account = codex_accounts::read_account_ref(payload).map_err(bad)?;
-                port.remove_account(&account).map_err(bad)?;
+            // ── codex 계정 풀(H11b) — claude 풀과 같은 꼴(`<뿌리>/<풀>/<계정>/` + 풀 설정). 화면은 `accounts*{harness:codex}` 로 온다.
+            "codexPoolsList" => Ok(self.codex_pools()?.list()),
+            "codexPoolsConfigure" => {
+                let port = self.codex_pools()?;
+                let cfg = claude_accounts::read_configure_payload(payload).map_err(bad)?;
+                port.configure(&cfg).map_err(bad)?;
+                eprintln!(
+                    "codex 계정 설정 갱신: 기본 풀={}",
+                    cfg["defaultPool"].as_str().unwrap_or("(없음)")
+                );
+                Ok(json!({}))
+            }
+            "codexPoolLoginStart" => {
+                let pools = self.codex_pools()?;
+                let logins = self.codex_logins()?;
+                let (pool, account) = claude_accounts::read_account_ref(payload).map_err(bad)?;
+                let dir = claude_accounts::under_no_symlink(pools.root(), &[&pool, &account])
+                    .map_err(bad)?;
+                let login_id = logins.start_at(&account, dir).map_err(bad)?;
+                eprintln!("codex 계정 로그인 시작: {pool}/{account}");
+                Ok(json!({ "loginId": login_id }))
+            }
+            "codexPoolAccountRemove" => {
+                let port = self.codex_pools()?;
+                let (pool, account) = claude_accounts::read_account_ref(payload).map_err(bad)?;
+                port.remove_account(&pool, &account).map_err(bad)?;
                 if let (Some(m), Ok(dir)) = (
                     self.usage_meters.get(),
-                    codex_accounts::under(port.root(), &account),
+                    claude_accounts::under(port.root(), &[&pool, &account]),
                 ) {
                     m.codex_cache.forget(&dir.to_string_lossy());
                 }
-                eprintln!("codex 계정 삭제: {account}");
+                eprintln!("codex 계정 삭제: {pool}/{account}");
                 Ok(json!({}))
             }
-            "codexAccountActivate" => {
-                let port = self.codex()?;
-                let account = codex_accounts::read_activate(payload).map_err(bad)?;
-                port.activate(account.as_deref()).map_err(bad)?;
-                eprintln!(
-                    "codex 활성 계정: {}",
-                    account.as_deref().unwrap_or("(시스템 기본)")
-                );
+            "codexPoolRemove" => {
+                let port = self.codex_pools()?;
+                let pool = claude_accounts::read_pool_ref(payload).map_err(bad)?;
+                port.remove_pool(&pool).map_err(bad)?;
+                eprintln!("codex 풀 삭제: {pool}");
                 Ok(json!({}))
+            }
+            // ── 등록부의 나머지 하네스 풀(H11c) — codex 풀과 같은 포트, 하네스는 payload `harness` 로 고른다.
+            "harnessPoolsList" => Ok(self.harness_pools(payload)?.1.list()),
+            "harnessPoolsConfigure" => {
+                let (h, port) = self.harness_pools(payload)?;
+                let cfg = claude_accounts::read_configure_payload(payload).map_err(bad)?;
+                port.configure(&cfg).map_err(bad)?;
+                eprintln!("{} 계정 설정 갱신", h.as_str());
+                Ok(json!({}))
+            }
+            "harnessPoolLoginStart" => {
+                let (h, port) = self.harness_pools(payload)?;
+                let (pool, account) = claude_accounts::read_account_ref(payload).map_err(bad)?;
+                crate::claude_terminal::open_login_terminal(
+                    port.root(),
+                    &pool,
+                    &account,
+                    h,
+                    &crate::claude_terminal::os_open_in_terminal,
+                )
+                .map_err(bad)?;
+                eprintln!("{} 계정 로그인 터미널 열기: {pool}/{account}", h.as_str());
+                // 로그인은 사람이 터미널에서 끝낸다 — 따라갈 진행이 없으니 취소할 것도 없는 표지 id 다.
+                Ok(json!({ "loginId": format!("terminal-{pool}-{account}") }))
+            }
+            // 터미널 로그인은 데몬이 붙든 프로세스가 없다 — 취소는 할 일이 없다(창은 사람이 닫는다).
+            "harnessPoolLoginCancel" => {
+                self.harness_pools(payload)?;
+                Ok(json!({}))
+            }
+            "harnessPoolAccountRemove" => {
+                let (h, port) = self.harness_pools(payload)?;
+                let (pool, account) = claude_accounts::read_account_ref(payload).map_err(bad)?;
+                port.remove_account(&pool, &account).map_err(bad)?;
+                eprintln!("{} 계정 삭제: {pool}/{account}", h.as_str());
+                Ok(json!({}))
+            }
+            "harnessPoolRemove" => {
+                let (h, port) = self.harness_pools(payload)?;
+                let pool = claude_accounts::read_pool_ref(payload).map_err(bad)?;
+                port.remove_pool(&pool).map_err(bad)?;
+                eprintln!("{} 풀 삭제: {pool}", h.as_str());
+                Ok(json!({}))
+            }
+            "harnessPoolMove" => {
+                let (h, port) = self.harness_pools(payload)?;
+                let (account, to_pool) =
+                    claude_accounts::read_account_move(payload).map_err(bad)?;
+                let result = port.move_account(&account, &to_pool).map_err(bad)?;
+                eprintln!("{} 계정 이전: {account} → {to_pool}/{account}", h.as_str());
+                Ok(result)
+            }
+            "codexPoolMove" => {
+                let port = self.codex_pools()?;
+                let (account, to_pool) =
+                    claude_accounts::read_account_move(payload).map_err(bad)?;
+                let result = port.move_account(&account, &to_pool).map_err(bad)?;
+                eprintln!("codex 계정 이전: {account} → {to_pool}/{account}");
+                Ok(result)
             }
             other => Err(err(
                 DaemonErrorCode::Internal,
@@ -1200,12 +1403,12 @@ pub fn read_kill_params(payload: Option<&Value>) -> Result<(String, Option<Strin
 }
 
 /// 접속 하나를 끝까지 서비스한다. `hello` 전에는 아무 요청도 받지 않고, 거절이면 사유 한 줄을 보내고 끊는다.
-pub fn serve_connection(state: &ServerState, stream: UnixStream) {
+pub fn serve_connection(state: &ServerState, stream: Stream) {
     serve_connection_in(state, stream, None);
 }
 
 /// `slot` 은 인증 전 자리다. 러너로 인증되면 링크가 러너 몫 자리를 잡은 뒤 놓는다(10:56 A안).
-fn serve_connection_in(state: &ServerState, mut stream: UnixStream, slot: Option<Slot>) {
+fn serve_connection_in(state: &ServerState, mut stream: Stream, slot: Option<Slot>) {
     // 쓰기 시간 제한은 소켓 옵션(SO_SNDTIMEO)이라 복제한 fd 에도 같이 걸린다. 못 걸면 받지 않는다.
     if stream.set_write_timeout(Some(WRITE_TIMEOUT)).is_err() {
         return;
@@ -1257,6 +1460,19 @@ fn serve_connection_in(state: &ServerState, mut stream: UnixStream, slot: Option
                 link.serve(stream, v, rest, buffered, move || drop(slot));
                 return;
             }
+            // 앱이 웹뷰의 요청 하나를 넘긴다. 답 뒤로는 날바이트다(앱은 답을 받은 뒤에 보낸다).
+            #[cfg(unix)]
+            if !authenticated
+                && let Decoded::Ok(v) = &line
+                && v.get("role").and_then(Value::as_str) == Some("local")
+            {
+                let door = state.local_door(v);
+                let _ = write_value(&writer, &json!({ "type": "hello", "ok": door.is_some() }));
+                if let Some((entry, here, key)) = door {
+                    entry.serve(stream, &here, &key);
+                }
+                return;
+            }
             let reply = match line {
                 Decoded::Err(e) => {
                     let drop = e.code == DaemonErrorCode::LineTooLong;
@@ -1274,7 +1490,7 @@ fn serve_connection_in(state: &ServerState, mut stream: UnixStream, slot: Option
                         if write_value(&writer, &ok).is_err() {
                             return;
                         }
-                        state.authed().insert(conn_id, Arc::clone(&writer));
+                        state.admit(conn_id, &writer);
                         continue;
                     }
                     Err(e) => {
@@ -1286,7 +1502,13 @@ fn serve_connection_in(state: &ServerState, mut stream: UnixStream, slot: Option
                         return;
                     }
                 },
-                Decoded::Ok(v) => match parse_request(&v) {
+                Decoded::Ok(v) => match parse_request(&v).map(|(id, ty, payload)| {
+                    // H11a — 하네스 공통 요청은 여기서 하네스별 요청 이름으로 옮긴다(느린 요청 판정도 옮긴 이름으로).
+                    let ty = account_request_alias(&ty, payload.as_ref())
+                        .map(str::to_string)
+                        .unwrap_or(ty);
+                    (id, ty, payload)
+                }) {
                     Err(e) => error_response(read_id(&v), &e),
                     // 사용률 요청은 처음 재거나 `force` 면 CLI 를 기다린다(45초까지) — 이 접속의 다른 요청을 막지 않게 따로 돈다
                     // (TS 는 await 사이에 다른 요청을 받는다). 답은 같은 writer 로 id 를 달아 쓴다.
@@ -1297,6 +1519,39 @@ fn serve_connection_in(state: &ServerState, mut stream: UnixStream, slot: Option
                                 let key = usage_key(&ty, payload.as_ref());
                                 state.run_usage(key, id, Arc::clone(&writer), job);
                                 continue;
+                            }
+                        }
+                    }
+                    // 작업 폴더 정리는 회차(워크트리 수백 개를 git 으로 훑는다)와 잠금을 나눠 쓴다 — 이 접속의 다른 요청
+                    // (계정 목록·ping)이 그 뒤에 줄 서지 않게 따로 돈다. 답은 같은 writer 로 id 를 달아 쓴다.
+                    Ok((id, ty, payload)) if is_cleanup_request(&ty) => {
+                        match state.workspace_cleanup_port() {
+                            Err(e) => error_response(Some(id), &e),
+                            Ok(port) => {
+                                spawn_cleanup(port, id, ty, payload, Arc::clone(&writer));
+                                continue;
+                            }
+                        }
+                    }
+                    // `operatorShutdown` — 앱(app role, 토큰 인증)만 여기까지 온다. 러너 role 접속은 hello 에서 링크로 넘어가
+                    // 이 분기를 지나지 않는다(설계 §2.3: 러너·남이 오퍼레이터를 내리지 못하게). 답을 **먼저** 쓰고 나서
+                    // 내린다 — 내리는 쪽이 프로세스를 끝내므로 거꾸로면 앱이 답을 못 받는다.
+                    Ok((id, ty, _)) if ty == "operatorShutdown" => {
+                        match state.shutdown_hook.get() {
+                            None => error_response(
+                                Some(id),
+                                &err(
+                                    DaemonErrorCode::Internal,
+                                    "이 오퍼레이터에는 종료가 배선되지 않았다",
+                                ),
+                            ),
+                            Some(hook) => {
+                                let _ = write_value(
+                                    &writer,
+                                    &json!({ "id": id, "ok": true, "payload": {} }),
+                                );
+                                hook();
+                                return;
                             }
                         }
                     }
@@ -1369,6 +1624,136 @@ impl ServerState {
     }
 }
 
+/// `workspaceCleanup*` 네 요청. 실패는 모두 `bad-payload` 다(TS 의 catch 와 같다).
+fn run_workspace_cleanup(
+    port: &crate::workspace_cleanup::service::WorkspaceCleanup,
+    ty: &str,
+    payload: Option<&Value>,
+) -> Result<Value, DaemonError> {
+    use crate::workspace_cleanup::payload::{read_act_payload, read_settings_payload};
+    let bad = |m: String| err(DaemonErrorCode::BadPayload, m);
+    match ty {
+        "workspaceCleanupGet" => Ok(port.get()),
+        "workspaceCleanupSweep" => {
+            port.sweep().map_err(bad)?;
+            Ok(port.get())
+        }
+        "workspaceCleanupSettingsSet" => {
+            let p = read_settings_payload(payload).map_err(bad)?;
+            let v = port.set_settings(&p).map_err(bad)?;
+            let s = &v["settings"];
+            eprintln!(
+                "작업 폴더 정리 설정: {} · {}일",
+                if s["enabled"].as_bool() == Some(true) {
+                    "켬"
+                } else {
+                    "끔"
+                },
+                s["graceDays"]
+            );
+            Ok(v)
+        }
+        _ => {
+            let (path, action, by) = read_act_payload(payload).map_err(bad)?;
+            let v = port.act(&path, action, &by).map_err(bad)?;
+            eprintln!("작업 폴더 정리: {action:?} {path}");
+            Ok(v)
+        }
+    }
+}
+
+/// 접속 스레드 밖에서 처리할 작업 폴더 정리 요청. 회차·사람의 손은 정리 잠금을 기다린다.
+fn is_cleanup_request(ty: &str) -> bool {
+    matches!(
+        ty,
+        "workspaceCleanupGet"
+            | "workspaceCleanupSweep"
+            | "workspaceCleanupSettingsSet"
+            | "workspaceCleanupAct"
+    )
+}
+
+/// 정리 요청 하나를 따로 돌려 같은 writer 로 답한다. 패닉해도 답은 한다 — 안 하면 앱이 시한까지 기다린다.
+fn spawn_cleanup(
+    port: Arc<crate::workspace_cleanup::service::WorkspaceCleanup>,
+    id: String,
+    ty: String,
+    payload: Option<Value>,
+    writer: Writer,
+) {
+    std::thread::spawn(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_workspace_cleanup(&port, &ty, payload.as_ref())
+        }));
+        let reply = match result {
+            Ok(Ok(p)) => json!({ "id": id, "ok": true, "payload": p }),
+            Ok(Err(e)) => error_response(Some(id), &e),
+            Err(_) => error_response(
+                Some(id),
+                &err(DaemonErrorCode::Internal, "작업 폴더 정리가 패닉했다"),
+            ),
+        };
+        let _ = write_value(&writer, &reply);
+    });
+}
+
+/// H11a 하네스 공통 계정 요청 동사(`accounts<동사>` + payload `harness`).
+const ACCOUNT_VERBS: &[&str] = &[
+    "List",
+    "Configure",
+    "LoginStart",
+    "LoginSubmit",
+    "LoginCancel",
+    "Move",
+    "Remove",
+    "PoolRemove",
+    "Usage",
+];
+
+fn account_request_alias_any(ty: &str) -> bool {
+    ty.strip_prefix("accounts")
+        .is_some_and(|v| ACCOUNT_VERBS.contains(&v))
+}
+
+/// H11a — 하네스 공통 계정 요청(`accounts<동사>` + payload `harness` = 등록부 저장 이름)을 지금의 하네스별 요청 이름으로
+/// 옮긴다. 하네스별 `claude*`·`codexPool*` 요청이 몸통이고(옛 `codexAccount*` 화면 요청은 H11d 에서 걷었다),
+/// 그 하네스에 없는 동사·등록부에 없는 하네스는 `None` 이다.
+pub fn account_request_alias(ty: &str, payload: Option<&Value>) -> Option<&'static str> {
+    use harkroom_accounts::AccountHarness::{Claude, Codex, Kilo, Omp, Opencode, Pi};
+    let verb = ty.strip_prefix("accounts")?;
+    let harness = payload?.get("harness")?.as_str()?;
+    let harness = harkroom_accounts::AccountHarness::parse(harness)?;
+    Some(match (harness, verb) {
+        (Claude, "List") => "claudeAccountsList",
+        (Claude, "Configure") => "claudeAccountsConfigure",
+        (Claude, "LoginStart") => "claudeAccountLoginStart",
+        (Claude, "LoginSubmit") => "claudeAccountLoginSubmit",
+        (Claude, "LoginCancel") => "claudeAccountLoginCancel",
+        (Claude, "Move") => "claudeAccountMove",
+        (Claude, "Remove") => "claudeAccountRemove",
+        (Claude, "PoolRemove") => "claudePoolRemove",
+        (Claude, "Usage") => "claudeAccountsProviderUsage",
+        // H11b — codex 도 풀 단위(claude 와 같은 꼴). 옛 `codexAccount*` 화면 요청은 H11d 에서 걷었다.
+        (Codex, "List") => "codexPoolsList",
+        (Codex, "Configure") => "codexPoolsConfigure",
+        (Codex, "LoginStart") => "codexPoolLoginStart",
+        (Codex, "LoginCancel") => "codexAccountLoginCancel",
+        (Codex, "Move") => "codexPoolMove",
+        (Codex, "Remove") => "codexPoolAccountRemove",
+        (Codex, "PoolRemove") => "codexPoolRemove",
+        (Codex, "Usage") => "codexAccountsProviderUsage",
+        // H11c — 등록부의 나머지(터미널 로그인·사용량 모름). 사용량(`Usage`)·코드 붙여넣기는 없다.
+        (Opencode | Kilo | Pi | Omp, "List") => "harnessPoolsList",
+        (Opencode | Kilo | Pi | Omp, "Configure") => "harnessPoolsConfigure",
+        (Opencode | Kilo | Pi | Omp, "LoginStart") => "harnessPoolLoginStart",
+        (Opencode | Kilo | Pi | Omp, "LoginCancel") => "harnessPoolLoginCancel",
+        (Opencode | Kilo | Pi | Omp, "Move") => "harnessPoolMove",
+        (Opencode | Kilo | Pi | Omp, "Remove") => "harnessPoolAccountRemove",
+        (Opencode | Kilo | Pi | Omp, "PoolRemove") => "harnessPoolRemove",
+        _ => return None,
+    })
+}
+
 /// 접속 스레드 밖에서 처리할 요청 — 공급자 사용률(s21c3d-3).
 fn is_slow_request(ty: &str) -> bool {
     matches!(
@@ -1437,12 +1822,12 @@ fn take_slot(active: &Arc<AtomicUsize>, limit: usize) -> Option<Slot> {
     }
 }
 
-pub fn accept_loop(state: Arc<ServerState>, listener: UnixListener) {
+pub fn accept_loop(state: Arc<ServerState>, listener: Listener) {
     accept_loop_with_limit(state, listener, MAX_CONNECTIONS);
 }
 
 /// 상한을 넘은 연결은 사유 한 줄을 보내고 곧바로 닫는다 — 스레드를 띄우지 않는다.
-pub fn accept_loop_with_limit(state: Arc<ServerState>, listener: UnixListener, limit: usize) {
+pub fn accept_loop_with_limit(state: Arc<ServerState>, listener: Listener, limit: usize) {
     let active = Arc::new(AtomicUsize::new(0));
     for conn in listener.incoming() {
         let Ok(mut stream) = conn else { continue };
@@ -1468,6 +1853,175 @@ pub fn accept_loop_with_limit(state: Arc<ServerState>, listener: UnixListener, l
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod cleanup_off_thread {
+        use super::*;
+        use std::io::{BufRead, BufReader};
+
+        /// 정리 회차가 잠금을 쥔 동안에도 같은 접속의 다른 요청(ping)과 정리 조회가 바로 답한다.
+        #[test]
+        fn cleanup_requests_do_not_block_the_connection() {
+            let root = std::env::temp_dir().join(format!("hk-cl-sock-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            let (svc, started, release) =
+                crate::workspace_cleanup::service::tests::blocking_sweep_service(&root);
+            let st = ServerState::new(
+                DaemonIdentity {
+                    pid: 1,
+                    started_at_ms: 0,
+                    launch_nonce: String::new(),
+                    entry_path: String::new(),
+                    app_version: String::new(),
+                },
+                None,
+            );
+            st.set_token("app-token".into());
+            st.set_workspace_cleanup(Arc::new(svc));
+            let (mut c, theirs) = Stream::pair().unwrap();
+            {
+                let st = Arc::clone(&st);
+                std::thread::spawn(move || serve_connection(&st, theirs));
+            }
+            c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let mut read = || {
+                let mut line = String::new();
+                r.read_line(&mut line).expect("시한 안에 답이 와야 한다");
+                serde_json::from_str::<Value>(&line).unwrap()
+            };
+            c.write_all(
+                b"{\"type\":\"hello\",\"version\":1,\"token\":\"app-token\",\"role\":\"app\"}\n",
+            )
+            .unwrap();
+            assert_eq!(read()["ok"], json!(true));
+            c.write_all(b"{\"id\":\"s\",\"type\":\"workspaceCleanupSweep\"}\n")
+                .unwrap();
+            started.recv_timeout(Duration::from_secs(5)).unwrap();
+            let t0 = Instant::now();
+            c.write_all(b"{\"id\":\"g\",\"type\":\"workspaceCleanupGet\"}\n")
+                .unwrap();
+            c.write_all(b"{\"id\":\"p\",\"type\":\"ping\"}\n").unwrap();
+            let mut got: HashMap<String, Value> = HashMap::new();
+            for _ in 0..2 {
+                let v = read();
+                got.insert(v["id"].as_str().unwrap().to_string(), v);
+            }
+            assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
+            assert_eq!(got["g"]["ok"], json!(true));
+            assert_eq!(got["g"]["payload"]["running"], json!(true));
+            assert_eq!(got["p"]["ok"], json!(true));
+            release.send(()).unwrap();
+            let v = read();
+            assert_eq!(v["id"], json!("s"));
+            assert_eq!(v["ok"], json!(true));
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    mod shutdown_request {
+        use super::*;
+        use std::io::{BufRead, BufReader};
+        use std::sync::mpsc;
+
+        fn state() -> Arc<ServerState> {
+            let st = ServerState::new(
+                DaemonIdentity {
+                    pid: 1,
+                    started_at_ms: 0,
+                    launch_nonce: String::new(),
+                    entry_path: String::new(),
+                    app_version: String::new(),
+                },
+                None,
+            );
+            st.set_token("app-token".into());
+            st
+        }
+
+        fn open(st: &Arc<ServerState>) -> (Stream, BufReader<Stream>) {
+            let (c, theirs) = Stream::pair().unwrap();
+            let st2 = Arc::clone(st);
+            std::thread::spawn(move || serve_connection(&st2, theirs));
+            c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let r = BufReader::new(c.try_clone().unwrap());
+            (c, r)
+        }
+
+        fn read(r: &mut BufReader<Stream>) -> Option<Value> {
+            let mut line = String::new();
+            match r.read_line(&mut line) {
+                Ok(0) | Err(_) => None,
+                Ok(_) => Some(serde_json::from_str(&line).unwrap()),
+            }
+        }
+
+        /// 앱(토큰 인증)이 보낸 `shutdown` 은 답을 먼저 받고, 그 뒤에 종료 자리가 불리며 접속이 닫힌다.
+        #[test]
+        fn app_shutdown_replies_then_fires_hook() {
+            let st = state();
+            let (tx, rx) = mpsc::channel::<()>();
+            let tx = Mutex::new(tx);
+            st.set_shutdown_hook(Box::new(move || {
+                let _ = tx.lock().unwrap().send(());
+            }));
+            let (mut c, mut r) = open(&st);
+            c.write_all(
+                b"{\"type\":\"hello\",\"version\":1,\"token\":\"app-token\",\"role\":\"app\"}\n",
+            )
+            .unwrap();
+            assert_eq!(read(&mut r).unwrap()["ok"], json!(true));
+            c.write_all(b"{\"id\":\"x\",\"type\":\"operatorShutdown\"}\n")
+                .unwrap();
+            let v = read(&mut r).unwrap();
+            assert_eq!(v["id"], json!("x"));
+            assert_eq!(v["ok"], json!(true));
+            rx.recv_timeout(Duration::from_secs(5))
+                .expect("종료 자리가 불려야 한다");
+            assert!(read(&mut r).is_none(), "답 뒤에는 접속이 닫힌다");
+        }
+
+        /// 인증 전(hello 없이)·토큰이 틀린 접속의 `shutdown` 은 종료 자리를 부르지 않는다.
+        #[test]
+        fn unauthenticated_shutdown_never_fires() {
+            let st = state();
+            let (tx, rx) = mpsc::channel::<()>();
+            let tx = Mutex::new(tx);
+            st.set_shutdown_hook(Box::new(move || {
+                let _ = tx.lock().unwrap().send(());
+            }));
+            let (mut c, mut r) = open(&st);
+            c.write_all(b"{\"id\":\"x\",\"type\":\"operatorShutdown\"}\n")
+                .unwrap();
+            let v = read(&mut r).unwrap();
+            assert_eq!(v["ok"], json!(false));
+            let (mut c2, mut r2) = open(&st);
+            c2.write_all(
+                b"{\"type\":\"hello\",\"version\":1,\"token\":\"nope\",\"role\":\"app\"}\n",
+            )
+            .unwrap();
+            assert_eq!(read(&mut r2).unwrap()["ok"], json!(false));
+            let _ = c2.write_all(b"{\"id\":\"y\",\"type\":\"operatorShutdown\"}\n");
+            assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        }
+
+        /// 배선이 없으면(serve 밖) 오류로 답하고 접속은 산다.
+        #[test]
+        fn unwired_shutdown_is_an_error() {
+            let st = state();
+            let (mut c, mut r) = open(&st);
+            c.write_all(
+                b"{\"type\":\"hello\",\"version\":1,\"token\":\"app-token\",\"role\":\"app\"}\n",
+            )
+            .unwrap();
+            assert_eq!(read(&mut r).unwrap()["ok"], json!(true));
+            c.write_all(b"{\"id\":\"x\",\"type\":\"operatorShutdown\"}\n")
+                .unwrap();
+            assert_eq!(read(&mut r).unwrap()["ok"], json!(false));
+            c.write_all(b"{\"id\":\"p\",\"type\":\"ping\"}\n").unwrap();
+            assert_eq!(read(&mut r).unwrap()["ok"], json!(true));
+        }
+    }
 
     mod runner_hello {
         use super::*;
@@ -1501,8 +2055,8 @@ mod tests {
             st
         }
 
-        fn serve(st: &Arc<ServerState>) -> UnixStream {
-            let (ours, theirs) = UnixStream::pair().unwrap();
+        fn serve(st: &Arc<ServerState>) -> Stream {
+            let (ours, theirs) = Stream::pair().unwrap();
             let st = Arc::clone(st);
             std::thread::spawn(move || serve_connection(&st, theirs));
             ours.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -1626,12 +2180,12 @@ mod tests {
         }
 
         struct App {
-            w: UnixStream,
-            r: BufReader<UnixStream>,
+            w: Stream,
+            r: BufReader<Stream>,
         }
         impl App {
             fn open(st: &Arc<ServerState>) -> Self {
-                let (ours, theirs) = UnixStream::pair().unwrap();
+                let (ours, theirs) = Stream::pair().unwrap();
                 let st = Arc::clone(st);
                 std::thread::spawn(move || serve_connection(&st, theirs));
                 ours.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -1791,7 +2345,6 @@ mod tests {
     #[test]
     fn same_usage_request_is_coalesced_and_panic_still_answers_all() {
         use std::io::{BufRead, BufReader};
-        use std::os::unix::net::UnixStream;
         use std::sync::atomic::{AtomicUsize, Ordering};
         let state = ServerState::new(
             DaemonIdentity {
@@ -1804,7 +2357,7 @@ mod tests {
             None,
         );
         let pair = || {
-            let (a, b) = UnixStream::pair().unwrap();
+            let (a, b) = Stream::pair().unwrap();
             (Arc::new(Mutex::new(a)) as Writer, BufReader::new(b))
         };
         let (w1, mut r1) = pair();
@@ -1833,7 +2386,7 @@ mod tests {
             Box::new(|| panic!("두 번째 측정은 돌지 않아야 한다")),
         );
         go_tx.send(()).unwrap();
-        let read = |r: &mut BufReader<UnixStream>| {
+        let read = |r: &mut BufReader<Stream>| {
             let mut l = String::new();
             r.read_line(&mut l).unwrap();
             serde_json::from_str::<Value>(&l).unwrap()
@@ -1891,7 +2444,7 @@ mod tests {
             None,
         );
         // 읽지 않는 상대. 시험은 짧은 제한으로 본다(실제 값은 `WRITE_TIMEOUT`).
-        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let (ours, _theirs) = Stream::pair().unwrap();
         ours.set_write_timeout(Some(Duration::from_millis(200)))
             .unwrap();
         state.authed().insert(7, Arc::new(Mutex::new(ours)));
@@ -2008,6 +2561,7 @@ mod tests {
         let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let attached = Arc::new(AtomicUsize::new(0));
         let renewed = Arc::new(AtomicUsize::new(0));
+        let resynced = Arc::new(AtomicUsize::new(0));
         state.set_link_control(LinkControl {
             is_up: {
                 let up = up.clone();
@@ -2022,6 +2576,13 @@ mod tests {
             },
             link_state: Box::new(|| None),
             retry_now: Box::new(|| false),
+            resync_runners: {
+                let resynced = resynced.clone();
+                Box::new(move || {
+                    resynced.fetch_add(1, Ordering::SeqCst);
+                    true
+                })
+            },
             renew: {
                 let renewed = renewed.clone();
                 Box::new(move || {
@@ -2041,6 +2602,10 @@ mod tests {
         assert_eq!(claim.0.load(Ordering::SeqCst), 2);
         assert_eq!(attached.load(Ordering::SeqCst), 1, "링크는 하나다");
         assert_eq!(renewed.load(Ordering::SeqCst), 1);
+        // 앱의 [다시 연결](읽기 전용 gate 창) — 링크 손잡이의 resync 로 간다. 인자는 받지 않는다.
+        let out = state.dispatch("relayResync", None).unwrap();
+        assert_eq!(out["resynced"], true);
+        assert_eq!(resynced.load(Ordering::SeqCst), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2177,5 +2742,138 @@ mod tests {
             parse_request(&json!({"id":"1","type":"ping"})).unwrap().1,
             "ping"
         );
+    }
+}
+
+#[cfg(test)]
+mod account_alias_tests {
+    use super::*;
+
+    #[test]
+    fn generic_account_requests_map_to_legacy_names_by_registry_harness() {
+        let p = |h: &str| json!({ "harness": h, "account": "a" });
+        assert_eq!(
+            account_request_alias("accountsList", Some(&p("codex"))),
+            Some("codexPoolsList")
+        );
+        assert_eq!(
+            account_request_alias("accountsUsage", Some(&p("claude"))),
+            Some("claudeAccountsProviderUsage")
+        );
+        assert!(is_slow_request(
+            account_request_alias("accountsUsage", Some(&p("codex"))).unwrap()
+        ));
+        // 러너 id·모르는 하네스·하네스 없음·그 하네스에 없는 동사는 옮기지 않는다.
+        assert_eq!(
+            account_request_alias("accountsList", Some(&p("claude-code"))),
+            None
+        );
+        assert_eq!(
+            account_request_alias("accountsList", Some(&p("gemini"))),
+            None
+        );
+        assert_eq!(
+            account_request_alias("accountsList", Some(&json!({}))),
+            None
+        );
+        assert_eq!(account_request_alias("accountsList", None), None);
+        assert_eq!(
+            account_request_alias("accountsMove", Some(&p("codex"))),
+            Some("codexPoolMove")
+        );
+        assert_eq!(
+            account_request_alias("accountsLoginSubmit", Some(&p("codex"))),
+            None,
+            "codex 는 코드 붙여넣기 로그인이 아니다"
+        );
+        assert!(account_request_alias_any("accountsMove"));
+        assert!(!account_request_alias_any("accountsHarnesses"));
+        // 모든 등록부 하네스가 목록·로그인을 갖는다. 사용량은 계측이 있는 하네스만(K4 — 없으면 화면이 「모름」).
+        for r in harkroom_accounts::HARNESS_REGISTRY {
+            assert_eq!(
+                account_request_alias("accountsUsage", Some(&p(r.id))).is_some(),
+                r.usage != harkroom_accounts::UsageKind::Unknown,
+                "{} accountsUsage",
+                r.id
+            );
+            for v in [
+                "accountsList",
+                "accountsConfigure",
+                "accountsMove",
+                "accountsPoolRemove",
+                "accountsRemove",
+                "accountsLoginStart",
+                "accountsLoginCancel",
+            ] {
+                assert!(
+                    account_request_alias(v, Some(&p(r.id))).is_some(),
+                    "{} {v}",
+                    r.id
+                );
+            }
+        }
+    }
+
+    /// H11b 고침 — 소켓 입구(`parse_request`)는 옮기기 **전** 이름으로 잰다. 그래서 공통 요청 이름(`accounts*`)과
+    /// 옮겨 갈 하네스별 이름이 둘 다 `REQUEST_TYPES` 에 있어야 한다(없으면 v0.5.463 처럼 `unknown-request`).
+    #[test]
+    fn every_account_request_name_and_alias_target_is_a_request_type() {
+        let mut generic: Vec<String> = ACCOUNT_VERBS
+            .iter()
+            .map(|v| format!("accounts{v}"))
+            .collect();
+        generic.push("accountsHarnesses".into());
+        for ty in &generic {
+            assert!(
+                REQUEST_TYPES.contains(&ty.as_str()),
+                "REQUEST_TYPES 에 {ty} 가 없다"
+            );
+            assert!(
+                parse_request(&json!({"id":"1","type":ty,"payload":{"harness":"codex"}})).is_ok(),
+                "{ty}"
+            );
+        }
+        for r in harkroom_accounts::HARNESS_REGISTRY {
+            let p = json!({ "harness": r.id });
+            for v in ACCOUNT_VERBS {
+                if let Some(to) = account_request_alias(&format!("accounts{v}"), Some(&p)) {
+                    assert!(
+                        REQUEST_TYPES.contains(&to),
+                        "{} accounts{v} → {to} 가 REQUEST_TYPES 에 없다",
+                        r.id
+                    );
+                }
+            }
+        }
+    }
+
+    /// H11d — 옛 「활성 계정 하나」 codex 화면 요청은 걷었다. 입구에서 `unknown-request` 로 거절되고, 어떤 공통
+    /// 요청도 그 이름으로 옮겨 가지 않는다(옮겨 가면 입구는 지나도 몸통이 없다).
+    #[test]
+    fn legacy_codex_account_requests_are_gone() {
+        const GONE: [&str; 4] = [
+            "codexAccountsList",
+            "codexAccountLoginStart",
+            "codexAccountRemove",
+            "codexAccountActivate",
+        ];
+        for ty in GONE {
+            assert!(!REQUEST_TYPES.contains(&ty), "{ty}");
+            assert_eq!(
+                parse_request(&json!({"id":"1","type":ty,"payload":{"account":"a"}}))
+                    .unwrap_err()
+                    .code,
+                DaemonErrorCode::UnknownRequest,
+                "{ty}"
+            );
+        }
+        for r in harkroom_accounts::HARNESS_REGISTRY {
+            let p = json!({ "harness": r.id });
+            for v in ACCOUNT_VERBS {
+                if let Some(to) = account_request_alias(&format!("accounts{v}"), Some(&p)) {
+                    assert!(!GONE.contains(&to), "{} accounts{v} → {to}", r.id);
+                }
+            }
+        }
     }
 }

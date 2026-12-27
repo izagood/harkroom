@@ -1,7 +1,7 @@
 //! I2d 턴 ↔ 작업 잇기 — 턴 임대가 서는 자리와 턴 끝 판정 자리에서 두 가지를 한다.
 //!
 //! 1. **잡은 줄에 턴 적기**(기록): 러너가 임대를 받으며 넘긴 `(작업, 횟수)` 의 `work_claim.turn_id` 에 그 임대 id 를 적는다
-//!    ([`super::work_claim::note_lease_with`]). 잡기 스위치(`HARKROOM_WORK_CLAIM`)가 켜져 있을 때만.
+//!    ([`super::work_claim::note_lease_with`]). 잡기 권한이 있을 때만.
 //! 2. **뿌리 작업의 `running`·`waiting`**(스위치 `HARKROOM_WORK_RUN`, `on`·`1`·`true` 만 켬, 기본 꺼짐):
 //!    - 임대가 서면 그 턴이 맡은 뿌리 작업을 `open`·`waiting` → `running` 으로([`START_SQL`]).
 //!    - 턴 끝 판정이 그 뿌리를 **닫지 않았으면** `running` → `waiting` 으로([`WAIT_SQL`]) — 그 스레드에서 그 에이전트의 다른 턴이
@@ -16,6 +16,7 @@
 //!   행일 수 있다. 넘긴 것으로 `running` 을 세우면 판정이 보는 행과 어긋나 그 뿌리가 `running` 으로 남는다. 둘이 다르면
 //!   측정 한 줄([`super::measure::KIND_WORK_CLAIM_MISMATCH`])만 남긴다.
 //! - **이 상태를 권한·순서·머지 판정의 근거로 읽는 코드를 두지 않는다.** 누가 무엇을 할 수 있는지는 허용 표와 각 길의 문지기가 정한다.
+//!   잡은 줄(`work_claim`)도 권한의 근거가 아니다 — 턴 임대의 기기 넘김(V10b)이 좁히는 조건으로만 읽는다([`super::work_claim`] 머리말).
 //! - 요청 밖(`tokio::spawn`)에서 돈다 — 임대 발급의 답을 늦추지 않고, 실패는 로그 한 줄(오류 갈래만)로 삼킨다.
 use super::work_claim::{self, Held};
 use sqlx::PgPool;
@@ -93,7 +94,7 @@ pub fn running_on() -> bool {
 }
 
 fn kind_of(e: &sqlx::Error) -> &'static str {
-    e.as_database_error().map_or("io", |_| "db")
+    crate::db_trace::kind(e)
 }
 
 /// 방금 선 임대 하나.

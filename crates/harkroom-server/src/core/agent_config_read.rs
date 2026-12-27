@@ -85,6 +85,11 @@ pub async fn config(
             Err(e) => return internal(e),
         }
     }
+    // 공통 지시문은 **이 답에만** 합친다. 못 읽으면 500 — 규칙이 빠진 채 턴이 시작되지 않게 한다.
+    let view = match super::shared_instructions_apply::deliver(&st.write, &me.id, view).await {
+        Ok(v) => v,
+        Err(e) => return internal(e),
+    };
     (
         [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
         view,

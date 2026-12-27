@@ -239,6 +239,8 @@ fn outcome_label(outcome: &str) -> Option<&'static str> {
         "failed" => "실패 — 그 일은 아직 남아 있다",
         "timeout" => "무응답 — 기한이 지났다(살아 있는지 알 수 없다)",
         "canceled" => "취소 — **사람이 멈췄다**",
+        // 넘긴 쪽(이 턴의 에이전트)이 닫았다 — 보고를 받고 닫았거나 새 위임으로 바꿨다. 기한과 무관하다.
+        "closed" => "닫힘 — 네가 이미 닫았다(보고를 받았거나 새 위임으로 바꿨다)",
         _ => return None,
     })
 }
@@ -262,8 +264,15 @@ pub fn delegation_section(outcome: &Value) -> Vec<String> {
     let unresolved = piece_unresolved
         || items.iter().any(|i| {
             let o = outcome_of(i);
-            o != "done" && o != "canceled"
+            o != "done" && o != "canceled" && o != "closed"
         });
+    // 넘긴 쪽이 이미 닫은 것 — 이 결말 깨움이 늦게 읽혔다(닫은 뒤에 차례가 왔다).
+    let closed: Vec<String> = items
+        .iter()
+        .filter(|i| outcome_of(i) == "closed")
+        .map(|i| format!("@{}", str_of(i, "handle")))
+        .collect();
+    let all_closed = !items.is_empty() && closed.len() == items.len();
     let canceled: Vec<String> = items
         .iter()
         .filter(|i| outcome_of(i) == "canceled")
@@ -315,6 +324,14 @@ pub fn delegation_section(outcome: &Value) -> Vec<String> {
         out.push("멈췄는지 모르겠으면 최종 답에서 사람에게 확인해라.".into());
         out.push(String::new());
     }
+    if !closed.is_empty() {
+        out.push(format!(
+            "{} 의 일은 **네가 이미 닫은 것**이다 — 무응답이 아니다. 이 알림은 닫은 뒤에 늦게 온 것일 수",
+            closed.join(" · ")
+        ));
+        out.push("있으니, 같은 일을 다시 시키지 마라.".into());
+        out.push(String::new());
+    }
     if unresolved {
         out.push("끝나지 않은 것이 있다. **셋 중 하나를 골라라**:".into());
         out.push(
@@ -322,6 +339,12 @@ pub fn delegation_section(outcome: &Value) -> Vec<String> {
                 .into(),
         );
         out.push("사람에게 넘긴다(무엇이 막혔는지 적어서).".into());
+        out.push(String::new());
+    } else if all_closed {
+        out.push(
+            "앞 턴이 이 결말을 이미 다뤘으면(아래 대화에 네 답이 있다) 같은 답을 다시 쓰지 않는다."
+                .into(),
+        );
         out.push(String::new());
     } else {
         out.push(
@@ -396,17 +419,44 @@ pub fn started_in_lines(r: &Value) -> Vec<String> {
     ]
 }
 
-/// 깨어난 턴에게 다른 스레드에 한 보고 약속을 적는다. `r` 은 `WakeReportTo`.
+/// 보고처 약속 줄의 주어 — 무엇이 그 보고처를 약속했나.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReportSubject {
+    /// `turn.wake` 의 `reportTo` 로 건 예약.
+    Wake,
+    /// 보고처(`reportTo`)가 있는 내 부름(`agent.call`)의 결말(부름 재설계 P3).
+    Call,
+}
+
+/// 깨어난 턴에게 다른 스레드에 한 보고 약속을 적는다(예약). `r` 은 `WakeReportTo`.
 pub fn report_to_lines(r: &Value, already_reported: Option<&str>) -> Vec<String> {
+    report_to_lines_for(ReportSubject::Wake, r, already_reported)
+}
+
+/// [`report_to_lines`] 의 주어를 고르는 판. 부름 결말이면 본보고는 보고처, 이 스레드(작업 스레드)에는 한 줄이다.
+pub fn report_to_lines_for(
+    subject: ReportSubject,
+    r: &Value,
+    already_reported: Option<&str>,
+) -> Vec<String> {
     let root = str_of(r, "threadRootId");
-    let mut out = vec![
-        format!(
-            "(이 예약은 결과를 **다른 스레드에 보고하기로 약속했다** — channelId: {} · threadRootId: {root}",
-            str_of(r, "channelId")
-        ),
-        format!(" (harkroom://message/{root}). 이 스레드 답과 별도로 그 스레드에도 message.post 로 결과를 남겨라."),
-        " 그 스레드에 다른 턴의 보고가 이미 있으면 글 없이 끝내도 된다. 없는데 아무 말 없이 끝나면 러너가 그 스레드에 \"보고 없이 끝났다\" 를 남긴다.)".into(),
-    ];
+    let channel = str_of(r, "channelId");
+    let mut out = match subject {
+        ReportSubject::Wake => vec![
+            format!(
+                "(이 예약은 결과를 **다른 스레드에 보고하기로 약속했다** — channelId: {channel} · threadRootId: {root}"
+            ),
+            format!(" (harkroom://message/{root}). 이 스레드 답과 별도로 그 스레드에도 message.post 로 결과를 남겨라."),
+            " 그 스레드에 다른 턴의 보고가 이미 있으면 글 없이 끝내도 된다. 없는데 아무 말 없이 끝나면 러너가 그 스레드에 \"보고 없이 끝났다\" 를 남긴다.)".into(),
+        ],
+        ReportSubject::Call => vec![
+            format!(
+                "(이 부름은 결과를 **다른 스레드에 보고하기로 했다** — channelId: {channel} · threadRootId: {root}"
+            ),
+            format!(" (harkroom://message/{root}). 결말을 정리한 본보고는 그 스레드에 그 threadRootId 를 넣어 올리고, 이 스레드에는 한 줄만 남겨라."),
+            " 그 스레드에 아무 말 없이 끝나면 러너가 그 스레드에 \"보고 없이 끝났다\" 를 남긴다.)".into(),
+        ],
+    };
     if let Some(id) = already_reported.filter(|s| !s.is_empty()) {
         out.push(format!("(이미 보고됨: harkroom://message/{id} — 예약 뒤 다른 턴이 그 스레드에 쓴 네 글이다. 읽어 보고 더 보고할 것이 없으면 글 없이 끝낸다.)"));
     }

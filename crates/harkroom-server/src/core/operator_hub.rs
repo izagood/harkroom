@@ -10,7 +10,7 @@ use super::work_frame_cap::{self, Verdict, WorkFrameCap};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, mpsc};
 
 /// 소켓으로 내보낼 것. WS 루프(`operator.rs`)가 받아 쓴다.
@@ -37,6 +37,7 @@ const OPERATOR_TYPES: &[&str] = &[
     "pty.replay",
     "interactive.opened",
     "interactive.error",
+    "session.cancel.ack",
     "attention.required",
     "status",
     "upgrade.progress",
@@ -69,6 +70,7 @@ const SERVER_TYPES: &[&str] = &[
     "work.claimed",
     "work.renewed",
     "work.pulled",
+    "work.nudge",
 ];
 const NO_RUNNER_ID: &[&str] = &[
     "hello",
@@ -88,6 +90,7 @@ const NO_RUNNER_ID: &[&str] = &[
     "work.renewed",
     "work.pull",
     "work.pulled",
+    "work.nudge",
     "account.pools",
     "assign",
     "unassign",
@@ -146,6 +149,10 @@ fn parse(raw: &str, known: &[&str]) -> Option<Map<String, Value>> {
     if ty == "work.release" && !frame.get("workId").is_some_and(Value::is_string) {
         return None;
     }
+    // 반납 알림(X4b)은 에이전트 id 하나뿐이다.
+    if ty == "work.nudge" && !frame.get("agentId").is_some_and(Value::is_string) {
+        return None;
+    }
     // 버전이 틀린 모양이면 hello 를 버리지 않고 버전만 뗀다(TS 와 같음).
     if ty == "hello" && frame.get("version").is_some_and(|v| !is_version_string(v)) {
         frame.remove("version");
@@ -171,6 +178,11 @@ pub fn parse_server_frame(raw: &str) -> Option<Map<String, Value>> {
     parse(raw, SERVER_TYPES)
 }
 
+/// 반납 알림 프레임(X4b) — 에이전트 id 만(자격 이름·줄 id·스레드를 싣지 않는다).
+pub fn nudge_frame(agent_id: &str) -> Value {
+    json!({"type": "work.nudge", "agentId": agent_id})
+}
+
 /// TS `isMachineDigest` — sha256 hex 64자(소문자).
 pub fn is_machine_digest(v: &Value) -> bool {
     matches!(v, Value::String(s) if s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
@@ -180,6 +192,13 @@ pub fn is_machine_digest(v: &Value) -> bool {
 
 const MAX_CREDENTIALS: usize = 64;
 const MAX_STATUS_AGENTS: usize = 256;
+/// 거절 까닭 글자 상한.
+const MAX_REASON: usize = 512;
+/// `missingMcp` 이름 수·글자 상한.
+const MAX_MISSING_MCP: usize = 32;
+const MAX_MCP_NAME: usize = 64;
+/// 한 기기가 알린 에이전트를 한 번에 보는 상한 — 떠 있는 것부터 센다.
+const MAX_ANNOUNCED: usize = 4096;
 pub const MAX_STATUS_MCP: usize = 64;
 const JS_MAX_SAFE: f64 = 9_007_199_254_740_991.0;
 
@@ -577,6 +596,8 @@ struct LiveOperator {
     capabilities: Option<Value>,
     /// hello 에 `wakeFrames: true` 가 있었는가(E2a) — 없으면 `wake` 프레임을 보내지 않는다. 새 연결은 hello 전까지 false.
     wake_frames: bool,
+    /// hello 에 `workNudge: true` 가 있었는가(X4b) — 없으면 `work.nudge` 를 보내지 않는다. 새 연결은 hello 전까지 false.
+    work_nudge: bool,
     /// 이 연결이 「깨움으로 러너를 빌려 띄운다」고 알린 풀 에이전트(hello 의 `poolAgents` · `runner.parked`). 연결이 바뀌면 비운다.
     /// 알림일 뿐이다 — 그 에이전트가 이 오퍼레이터에 배정됐는지는 읽는 쪽이 `agent_assignment` 로 따로 본다.
     pool_agents: HashSet<String>,
@@ -593,11 +614,86 @@ struct LiveOperator {
 #[derive(Default)]
 struct State {
     live: HashMap<String, LiveOperator>,
-    refusals: HashMap<String, (String, String)>,
+    /// (오퍼레이터, 에이전트) → 그 기기가 시작을 거절한 까닭·시각. 한 기기의 거절이 다른 기기 것을 덮거나 지우지 않는다.
+    refusals: HashMap<(String, String), (String, String)>,
+    /// (오퍼레이터, 에이전트) → 그 기기에 정의가 없어 **빼고 띄운** MCP 이름들(`runner.started` 의 `missingMcp`). 보이기만 한다.
+    missing_mcp: HashMap<(String, String), Vec<String>>,
     /// `work.*` 프레임 상한 장부 — **오퍼레이터 id** 로 쥔다(다시 붙어도 이어진다). 쉬는 장부는 연결이 바뀔 때 치운다.
     work_caps: HashMap<String, WorkFrameCap>,
     /// 잡기 일꾼의 줄([`OperatorHub::work_frames`]) — `work.*` 만 다닌다. 일꾼이 없으면 `work.*` 는 버린다.
     work_tx: Option<mpsc::Sender<(String, Frame)>>,
+    /// 다시 시작을 보냈고 앞 러너가 아직 물러나지 않은 것 — (오퍼레이터, 에이전트) → 그때 돌던 러너들.
+    /// 보이기만 한다(권한·배달 판정에 쓰지 않는다). 서버가 다시 뜨면 잊는다.
+    restarts: HashMap<(String, String), PendingRestart>,
+}
+
+/// `runner.started` 의 `missingMcp`(순수) — 이름만, 상한 안의 것만. 없거나 틀린 꼴이면 빈 목록(옛 오퍼레이터).
+fn missing_names(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|n| short_text(Some(n), MAX_MCP_NAME))
+        .take(MAX_MISSING_MCP)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// [`runner_view`] 의 재료.
+struct RunnerFacts<'a> {
+    online: bool,
+    running: bool,
+    /// 부르면 러너를 띄우는 풀 에이전트로 알렸다.
+    pool: bool,
+    refusal: Option<&'a (String, String)>,
+    missing_mcp: &'a [String],
+}
+
+/// 기기 하나에서 러너의 모습(순수) — `{ state, reason?, at?, missingMcp? }`.
+/// `state`: `offline`(기기가 안 붙음) · `running`(러너가 떠 있음) · `refused`(시작을 거절함, `reason`·`at`) ·
+/// `ready`(러너는 내려가 있고 부르면 뜸) · `unknown`(붙어 있으나 아무 말이 없다 — hello 전이거나, 거절을 알리지 않는 옛 오퍼레이터).
+fn runner_view(f: &RunnerFacts) -> Value {
+    let state = if !f.online {
+        "offline"
+    } else if f.running {
+        "running"
+    } else if f.refusal.is_some() {
+        "refused"
+    } else if f.pool {
+        "ready"
+    } else {
+        "unknown"
+    };
+    let mut v = json!({ "state": state });
+    if let ("refused", Some((reason, at))) = (state, f.refusal) {
+        v["reason"] = json!(reason);
+        v["at"] = json!(at);
+    }
+    if matches!(state, "running" | "ready") && !f.missing_mcp.is_empty() {
+        v["missingMcp"] = json!(f.missing_mcp);
+    }
+    v
+}
+
+struct PendingRestart {
+    at: String,
+    since: Instant,
+    runners: HashSet<String>,
+}
+
+/// 다시 시작을 기다리는 표시를 이만큼 지나면 버린다. 오퍼레이터는 하던 일을 10분까지 기다린다 — 그보다 넉넉히.
+const RESTART_WAIT: Duration = Duration::from_secs(15 * 60);
+
+/// 허브가 아는 「그 기기에서 그 에이전트」의 지금 모습(보이는 값).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentOnDevice {
+    /// 기기가 붙어 있다.
+    pub online: bool,
+    /// 붙은 뒤 첫 hello 를 받았다 — 아니면 러너 목록을 아직 모른다.
+    pub reported: bool,
+    /// 떠 있는 러너 수.
+    pub runners: usize,
+    /// 다시 시작을 기다리기 시작한 시각(ISO).
+    pub restart_requested_at: Option<String>,
 }
 
 /// 허브 — 프로세스에 하나. 복제는 같은 허브를 가리킨다.
@@ -608,6 +704,7 @@ pub struct OperatorHub {
     closes: broadcast::Sender<String>,
     link: Arc<Mutex<Option<mpsc::UnboundedSender<LinkEvent>>>>,
     caps: Arc<Mutex<Weak<CapPending>>>,
+    born: Instant,
 }
 
 /// 능력 스냅숏 피드(`operator_capability` 표 쓰기). 허브 잠금 **안에서** 내므로 같은 오퍼레이터의 「앞 연결 끊김 → 새 연결 hello」
@@ -684,6 +781,7 @@ impl OperatorHub {
             closes: broadcast::channel(256).0,
             link: Arc::default(),
             caps: Arc::default(),
+            born: Instant::now(),
         }
     }
 
@@ -747,6 +845,7 @@ impl OperatorHub {
                     tx,
                     capabilities: None,
                     wake_frames: false,
+                    work_nudge: false,
                     pool_agents: HashSet::new(),
                     runners: HashMap::new(),
                     status: None,
@@ -786,6 +885,8 @@ impl OperatorHub {
                 .is_some_and(|e| e.conn == reg.conn)
             {
                 s.live.remove(&reg.operator_id);
+                // 끊긴 기기는 「거절」이 아니라 「꺼짐」이다. 빠진 MCP 는 러너가 살아 다시 붙을 수 있어 hello 때 가린다.
+                s.refusals.retain(|(op, _), _| *op != reg.operator_id);
                 self.cap_event(&reg.operator_id, None);
                 true
             } else {
@@ -818,8 +919,10 @@ impl OperatorHub {
             let State {
                 live,
                 refusals,
+                missing_mcp,
                 work_caps,
                 work_tx,
+                restarts,
             } = &mut *s;
             let entry = live.get_mut(id).filter(|e| e.conn == reg.conn)?;
             let kind = frame.get("type").and_then(Value::as_str).unwrap_or("");
@@ -875,6 +978,7 @@ impl OperatorHub {
                     self.cap_event(id, entry.capabilities.as_ref());
                     // 정확히 `true` 일 때만 — 다른 값·없음은 「못 받는다」.
                     entry.wake_frames = frame.get("wakeFrames") == Some(&Value::Bool(true));
+                    entry.work_nudge = frame.get("workNudge") == Some(&Value::Bool(true));
                     entry.pool_agents = frame
                         .get("poolAgents")
                         .and_then(Value::as_array)
@@ -885,6 +989,8 @@ impl OperatorHub {
                         .map(str::to_owned)
                         .collect();
                     entry.runners.clear();
+                    // 새 연결은 배정을 다시 받고 거절도 다시 알린다 — 앞 연결의 거절은 잊는다.
+                    refusals.retain(|(op, _), _| op != id);
                     for r in frame
                         .get("runners")
                         .and_then(Value::as_array)
@@ -896,9 +1002,15 @@ impl OperatorHub {
                             r.get("agentId").and_then(Value::as_str),
                         ) {
                             entry.runners.insert(rid.to_owned(), aid.to_owned());
-                            refusals.remove(aid);
                         }
                     }
+                    // 이어진 러너는 `runner.started` 를 다시 내지 않는다 — 그 러너의 빠진 MCP 는 남기고 나머지만 잊는다.
+                    missing_mcp
+                        .retain(|(op, a), _| op != id || entry.runners.values().any(|x| x == a));
+                    // 다시 붙은 기기 — 앞 러너가 목록에 없으면 이미 물러난 것이다.
+                    restarts.retain(|(op, _), p| {
+                        op != id || p.runners.iter().any(|r| entry.runners.contains_key(r))
+                    });
                     if entry.hello_at.is_none() {
                         let now = Instant::now();
                         entry.hello_at = Some(now);
@@ -933,7 +1045,14 @@ impl OperatorHub {
                         frame.get("agentId").and_then(Value::as_str),
                     ) {
                         entry.runners.insert(rid.to_owned(), aid.to_owned());
-                        refusals.remove(aid);
+                        let key = (id.clone(), aid.to_owned());
+                        refusals.remove(&key);
+                        let names = missing_names(frame.get("missingMcp"));
+                        if names.is_empty() {
+                            missing_mcp.remove(&key);
+                        } else {
+                            missing_mcp.insert(key, names);
+                        }
                     }
                 }
                 "runner.parked" => {
@@ -941,11 +1060,18 @@ impl OperatorHub {
                         && entry.pool_agents.len() < MAX_STATUS_AGENTS
                     {
                         entry.pool_agents.insert(aid.to_owned());
+                        refusals.remove(&(id.clone(), aid.to_owned()));
                     }
                 }
                 "runner.exited" => {
                     if let Some(rid) = frame.get("runnerId").and_then(Value::as_str) {
                         entry.runners.remove(rid);
+                        restarts.retain(|(op, _), p| {
+                            if op == id {
+                                p.runners.remove(rid);
+                            }
+                            !p.runners.is_empty()
+                        });
                     }
                     // TS: `frame.reason && frame.agentId` — 빈 문자열은 거짓이다.
                     if let (Some(reason), Some(aid)) = (
@@ -958,7 +1084,10 @@ impl OperatorHub {
                             .and_then(Value::as_str)
                             .filter(|s| !s.is_empty()),
                     ) {
-                        refusals.insert(aid.to_owned(), (reason.to_owned(), now_iso()));
+                        refusals.insert(
+                            (id.clone(), aid.to_owned()),
+                            (reason.chars().take(MAX_REASON).collect(), now_iso()),
+                        );
                     }
                 }
                 _ => {}
@@ -1016,6 +1145,25 @@ impl OperatorHub {
         }
     }
 
+    /// `work.nudge` 를 받겠다고 hello 에 밝힌(`workNudge: true`) 붙어 있는 오퍼레이터(X4b).
+    pub fn nudge_capable_ids(&self) -> Vec<String> {
+        self.lock()
+            .live
+            .iter()
+            .filter(|(_, e)| e.work_nudge)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// 반납 알림 하나를 보낸다(X4b) — hello 에 `workNudge: true` 를 밝힌 연결에만. 프레임은 에이전트 id 뿐이다. 아니면 false.
+    pub fn send_nudge(&self, operator_id: &str, agent_id: &str) -> bool {
+        let frame = nudge_frame(agent_id);
+        match self.lock().live.get(operator_id) {
+            Some(e) if e.work_nudge => e.tx.send(OpOut::Text(frame.to_string())).is_ok(),
+            _ => false,
+        }
+    }
+
     /// 이 오퍼레이터가 붙어 있고, `wake` 프레임을 받으며, 그 에이전트를 풀 에이전트로 알렸는가 — 그러면 러너가 내려가 있어도
     /// 깨움이 러너를 띄운다. 배정 여부는 보지 않는다(부르는 쪽이 `agent_assignment` 에서 읽은 오퍼레이터를 넘긴다).
     pub fn wakes_pool_agent(&self, operator_id: &str, agent_id: &str) -> bool {
@@ -1029,12 +1177,108 @@ impl OperatorHub {
         self.lock().live.contains_key(operator_id)
     }
 
-    /// `{ reason, at }` 또는 None.
-    pub fn refusal_of(&self, agent_id: &str) -> Option<Value> {
+    /// 이 허브(= 서버 프로세스)가 선 지 얼마나 됐나. 갓 뜬 서버는 기기가 다시 붙기 전이라 「꺼짐」이라고 말하면 안 된다.
+    pub fn uptime(&self) -> Duration {
+        self.born.elapsed()
+    }
+
+    /// 다시 시작을 보냈다고 적는다. 떠 있는 러너가 없으면 기다릴 것이 없으니 적지 않는다. **보내기 전에** 부른다 —
+    /// 뒤에 부르면 새 러너를 앞 러너로 셀 수 있다. 못 보냈으면 [`forget_restart`](Self::forget_restart).
+    pub fn note_restart(&self, operator_id: &str, agent_id: &str) {
+        let mut s = self.lock();
+        let runners: HashSet<String> = s
+            .live
+            .get(operator_id)
+            .into_iter()
+            .flat_map(|e| e.runners.iter())
+            .filter(|(_, a)| *a == agent_id)
+            .map(|(r, _)| r.clone())
+            .collect();
+        s.restarts.retain(|_, p| p.since.elapsed() < RESTART_WAIT);
+        if runners.is_empty() {
+            return;
+        }
+        s.restarts.insert(
+            (operator_id.to_owned(), agent_id.to_owned()),
+            PendingRestart {
+                at: now_iso(),
+                since: Instant::now(),
+                runners,
+            },
+        );
+    }
+
+    pub fn forget_restart(&self, operator_id: &str, agent_id: &str) {
+        self.lock()
+            .restarts
+            .remove(&(operator_id.to_owned(), agent_id.to_owned()));
+    }
+
+    /// 그 기기에서 그 에이전트가 지금 어떤 모습인가.
+    pub fn agent_on(&self, operator_id: &str, agent_id: &str) -> AgentOnDevice {
+        let s = self.lock();
+        let Some(e) = s.live.get(operator_id) else {
+            return AgentOnDevice::default();
+        };
+        AgentOnDevice {
+            online: true,
+            reported: e.hello_at.is_some(),
+            runners: e.runners.values().filter(|a| *a == agent_id).count(),
+            restart_requested_at: s
+                .restarts
+                .get(&(operator_id.to_owned(), agent_id.to_owned()))
+                .filter(|p| p.since.elapsed() < RESTART_WAIT)
+                .map(|p| p.at.clone()),
+        }
+    }
+
+    /// 그 기기가 그 에이전트의 시작을 거절한 까닭 — `{ reason, at }` 또는 None. `operator_id` 가 없으면(배정 없음) None.
+    pub fn refusal_of(&self, operator_id: Option<&str>, agent_id: &str) -> Option<Value> {
         self.lock()
             .refusals
-            .get(agent_id)
+            .get(&(operator_id?.to_owned(), agent_id.to_owned()))
             .map(|(reason, at)| json!({ "reason": reason, "at": at }))
+    }
+
+    /// 그 기기에서 그 에이전트의 러너가 어떤가(화면용 — 권한·배달 판정에 쓰지 않는다). 모양은 [`runner_view`].
+    pub fn runner_on(&self, operator_id: &str, agent_id: &str) -> Value {
+        let s = self.lock();
+        let key = (operator_id.to_owned(), agent_id.to_owned());
+        let e = s.live.get(operator_id);
+        runner_view(&RunnerFacts {
+            online: e.is_some(),
+            running: e.is_some_and(|e| e.runners.values().any(|a| a == agent_id)),
+            pool: e.is_some_and(|e| e.pool_agents.contains(agent_id)),
+            refusal: s.refusals.get(&key),
+            missing_mcp: s.missing_mcp.get(&key).map_or(&[], Vec::as_slice),
+        })
+    }
+
+    /// 그 기기가 이번 연결에서 스스로 알린 에이전트(uuid 꼴만) — 떠 있는 러너·풀 에이전트·로컬 설정. 권한 근거가 아니다.
+    pub fn announced_agents(&self, operator_id: &str) -> Vec<String> {
+        let s = self.lock();
+        let Some(e) = s.live.get(operator_id) else {
+            return vec![];
+        };
+        let local = e
+            .capabilities
+            .as_ref()
+            .and_then(|c| c.get("agentIds"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str);
+        let mut seen = HashSet::new();
+        e.runners
+            .values()
+            .chain(&e.pool_agents)
+            .map(String::as_str)
+            .chain(local)
+            .filter(|a| super::channels::is_uuid(a))
+            .map(str::to_ascii_lowercase)
+            .filter(|a| seen.insert(a.clone()))
+            .take(MAX_ANNOUNCED)
+            .collect()
     }
 
     pub fn capabilities(&self, operator_id: &str) -> Option<Value> {
@@ -1167,6 +1411,36 @@ mod tests {
         let (tx, _rx2) = mpsc::unbounded_channel();
         let _reg2 = hub.add_operator("op", tx);
         assert!(!hub.send_wake("op", &wake));
+    }
+
+    /// X4b — 반납 알림은 `workNudge: true` 를 밝힌 연결에만, 에이전트 id 하나만 싣고 간다.
+    #[test]
+    fn nudge_goes_only_to_operators_that_announced_it_and_carries_only_the_agent_id() {
+        let f = nudge_frame("a1");
+        assert_eq!(f, json!({"type": "work.nudge", "agentId": "a1"}));
+        assert!(parse_server_frame(&f.to_string()).is_some());
+        assert!(parse_server_frame(r#"{"type":"work.nudge"}"#).is_none());
+        let hello = |extra: &str| {
+            format!(
+                r#"{{"type":"hello","protocol":1,"capabilities":{{}},"runners":[],"sessions":[]{extra}}}"#
+            )
+        };
+        for extra in ["", r#","workNudge":"true""#, r#","wakeFrames":true"#] {
+            let (hub, reg, mut rx) = hub_with("op");
+            assert!(!hub.send_nudge("op", "a1"), "hello 전");
+            hub.on_operator_message(&reg, &hello(extra));
+            assert!(!hub.send_nudge("op", "a1"));
+            assert!(hub.nudge_capable_ids().is_empty());
+            assert!(rx.try_recv().is_err());
+        }
+        let (hub, reg, mut rx) = hub_with("op");
+        hub.on_operator_message(&reg, &hello(r#","workNudge":true"#));
+        assert_eq!(hub.nudge_capable_ids(), ["op"]);
+        assert!(hub.send_nudge("op", "a1"));
+        assert_eq!(rx.try_recv().unwrap(), OpOut::Text(f.to_string()));
+        let (tx, _rx2) = mpsc::unbounded_channel();
+        let _reg2 = hub.add_operator("op", tx);
+        assert!(!hub.send_nudge("op", "a1"), "다시 붙으면 hello 전까지 꺼짐");
     }
 
     #[test]
@@ -1398,14 +1672,14 @@ mod tests {
             r#"{"type":"runner.exited","runnerId":"r0","code":null,"reason":"mcp_server_missing:x","agentId":"a1"}"#,
         );
         assert_eq!(
-            hub.refusal_of("a1").unwrap()["reason"],
+            hub.refusal_of(Some("op1"), "a1").unwrap()["reason"],
             "mcp_server_missing:x"
         );
         hub.on_operator_message(
             &reg,
             r#"{"type":"hello","protocol":1,"capabilities":{"harnesses":["claude"]},"runners":[{"agentId":"a1","runnerId":"r1","pid":1}],"sessions":[]}"#,
         );
-        assert!(hub.refusal_of("a1").is_none());
+        assert!(hub.refusal_of(Some("op1"), "a1").is_none());
         assert_eq!(hub.runner_of("a1"), Some(("op1".into(), "r1".into())));
         assert_eq!(hub.capabilities("op1").unwrap()["harnesses"][0], "claude");
         hub.on_operator_message(
@@ -1444,6 +1718,96 @@ mod tests {
                 "status",
                 "runner.exited"
             ]
+        );
+    }
+
+    #[test]
+    fn refusals_and_missing_mcp_are_kept_per_device() {
+        let (hub, one, _rx1) = hub_with("op1");
+        let (tx, _rx2) = mpsc::unbounded_channel();
+        let two = hub.add_operator("op2", tx);
+        let refuse = |why: &str| {
+            format!(
+                r#"{{"type":"runner.exited","runnerId":"n","code":null,"reason":"{why}","agentId":"a1"}}"#
+            )
+        };
+        hub.on_operator_message(&one, &refuse("personal_on_foreign_operator"));
+        hub.on_operator_message(&two, &refuse("local_consent_missing"));
+        // 뒤 기기의 거절이 앞 기기 것을 덮지 않는다.
+        assert_eq!(
+            hub.runner_on("op1", "a1")["reason"],
+            "personal_on_foreign_operator"
+        );
+        assert_eq!(
+            hub.runner_on("op2", "a1")["reason"],
+            "local_consent_missing"
+        );
+        assert!(hub.refusal_of(None, "a1").is_none());
+        // 한 기기에서 떠도 다른 기기의 거절은 남는다.
+        hub.on_operator_message(
+            &one,
+            r#"{"type":"runner.started","runnerId":"r1","agentId":"a1","missingMcp":["jira","",7,"slack"]}"#,
+        );
+        assert_eq!(
+            hub.runner_on("op1", "a1"),
+            json!({ "state": "running", "missingMcp": ["jira", "slack"] })
+        );
+        assert_eq!(hub.runner_on("op2", "a1")["state"], "refused");
+        // 다시 붙으면 거절은 잊고, 이어진 러너의 빠진 MCP 는 남는다.
+        let hello = r#"{"type":"hello","protocol":1,"capabilities":{},"runners":[{"agentId":"a1","runnerId":"r1","pid":1}],"sessions":[]}"#;
+        hub.on_operator_message(&one, hello);
+        assert_eq!(
+            hub.runner_on("op1", "a1")["missingMcp"],
+            json!(["jira", "slack"])
+        );
+        hub.detach(&two);
+        assert_eq!(hub.runner_on("op2", "a1"), json!({ "state": "offline" }));
+        assert!(hub.refusal_of(Some("op2"), "a1").is_none());
+        // 다 갖추고 다시 뜨면 지워진다.
+        hub.on_operator_message(
+            &one,
+            r#"{"type":"runner.started","runnerId":"r2","agentId":"a1"}"#,
+        );
+        assert_eq!(hub.runner_on("op1", "a1"), json!({ "state": "running" }));
+    }
+
+    #[test]
+    fn missing_names_are_bounded() {
+        let long = "x".repeat(MAX_MCP_NAME + 1);
+        let mut names: Vec<String> = (0..40).map(|i| format!("m{i}")).collect();
+        names.insert(0, long);
+        let got = missing_names(Some(&json!(names)));
+        assert_eq!(got.len(), MAX_MISSING_MCP);
+        assert_eq!(got[0], "m0");
+        assert!(missing_names(Some(&json!("jira"))).is_empty());
+        assert!(missing_names(None).is_empty());
+    }
+
+    #[test]
+    fn runner_view_names_each_state() {
+        let r = ("why".to_owned(), "t".to_owned());
+        let view = |online, running, pool, refused: bool| {
+            runner_view(&RunnerFacts {
+                online,
+                running,
+                pool,
+                refusal: refused.then_some(&r),
+                missing_mcp: &[],
+            })
+        };
+        assert_eq!(
+            view(false, false, false, true),
+            json!({ "state": "offline" })
+        );
+        assert_eq!(view(true, true, true, true), json!({ "state": "running" }));
+        assert_eq!(
+            view(true, false, true, true),
+            json!({ "state": "refused", "reason": "why", "at": "t" })
+        );
+        assert_eq!(view(true, false, true, false), json!({ "state": "ready" }));
+        assert_eq!(
+            view(true, false, false, false),
+            json!({ "state": "unknown" })
         );
     }
 
@@ -1662,5 +2026,29 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(200));
         let _ = hub2.add_operator("other", mpsc::unbounded_channel().0);
         assert!(!hub2.lock().work_caps.contains_key("calm"));
+    }
+
+    #[test]
+    fn restart_wait_ends_when_the_old_runner_leaves() {
+        let hub = OperatorHub::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let reg = hub.add_operator("op", tx);
+        let send = |v: serde_json::Value| hub.on_operator_message(&reg, &v.to_string());
+        assert!(!hub.agent_on("op", "ag").reported);
+        send(serde_json::json!({ "type": "hello", "version": "0.0.0", "runners": [] }));
+        // 러너가 없으면 기다릴 것이 없다.
+        hub.note_restart("op", "ag");
+        assert_eq!(hub.agent_on("op", "ag").restart_requested_at, None);
+        send(serde_json::json!({ "type": "runner.started", "runnerId": "r1", "agentId": "ag" }));
+        assert_eq!(hub.agent_on("op", "ag").runners, 1);
+        hub.note_restart("op", "ag");
+        assert!(hub.agent_on("op", "ag").restart_requested_at.is_some());
+        // 새 러너가 먼저 떠도 앞 러너가 남아 있으면 아직 기다린다.
+        send(serde_json::json!({ "type": "runner.started", "runnerId": "r2", "agentId": "ag" }));
+        assert!(hub.agent_on("op", "ag").restart_requested_at.is_some());
+        send(serde_json::json!({ "type": "runner.exited", "runnerId": "r1", "code": 0 }));
+        assert_eq!(hub.agent_on("op", "ag").restart_requested_at, None);
+        assert_eq!(hub.agent_on("op", "ag").runners, 1);
+        assert!(!hub.agent_on("nope", "ag").online);
     }
 }

@@ -29,10 +29,11 @@ fn sql() -> &'static Sql {
             // timestamptz 칸(`expiresAt`)만 toISOString 꼴로. `limits`(jsonb)는 값 그대로 — 키 순서는 jsonb 출력이다.
             mine: rows(f("list_delegations_mine"), &["expiresAt"]),
             given: rows(f("list_delegations_given"), &["expiresAt"]),
-            // 겉 정렬은 안쪽 문장과 같은 `order by scope` 다(같은 DB·같은 정렬 규칙).
+            // 겉 정렬은 안쪽 문장과 같은 `order by scope` 다(같은 DB·같은 정렬 규칙). 같은 규칙이 시킨 사람별로 여러 줄이면 하나로
+            // 보인다 — 지금 통하는 줄이 먼저, 그다음 기한이 긴 줄.
             rules: format!(
-                "select t.scope, to_char(t.\"expiresAt\" at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), t.\"mayDecide\" \
-                   from ({}) t order by t.scope",
+                "select distinct on (t.scope) t.scope, to_char(t.\"expiresAt\" at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), t.\"mayDecide\" \
+                   from ({}) t order by t.scope, t.\"mayDecide\" desc, t.\"expiresAt\" desc nulls first",
                 f("list_tool_rules")
             ),
         }
@@ -70,6 +71,17 @@ pub(super) async fn answer(
     tool: &str,
     args: &Value,
 ) -> Option<String> {
+    answer_for(pool, me, tool, args, &[]).await
+}
+
+/// [`answer`] — `askers` 가 있으면 그들이 못 보는 채널의 규칙도 개수로만 센다.
+pub(crate) async fn answer_for(
+    pool: &PgPool,
+    me: &Account,
+    tool: &str,
+    args: &Value,
+    askers: &[String],
+) -> Option<String> {
     // `inputSchema: {}` — 빈 모양이라도 스키마가 있으면 SDK 는 `arguments` 가 객체여야 받는다(없으면 검증 오류 → TS).
     if tool != "grant.list" || !args.is_object() {
         return None;
@@ -93,7 +105,10 @@ pub(super) async fn answer(
         if !visible.contains_key(channel) {
             let v = crate::core::channels::visible(pool, &me.id, channel)
                 .await
-                .ok()?;
+                .ok()?
+                && crate::core::principal_read::all_see(pool, askers, channel)
+                    .await
+                    .ok()?;
             visible.insert(channel.to_owned(), v);
         }
         if !visible[channel] {

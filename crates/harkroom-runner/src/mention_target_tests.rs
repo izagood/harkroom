@@ -113,6 +113,50 @@ fn reason_free_fields_ride_any_reason() {
     assert_eq!(t.bundled_rows, b);
 }
 
+/// 시킨 사람·「남이 부른 적 있는 스레드」 — 받은 값 그대로 든다. 칸이 없거나(옛 서버) `null` 이거나 꼴이 다르면 「모름」이다.
+#[test]
+fn principal_and_thread_callers_are_kept_and_missing_means_unknown() {
+    let t = |e: Value| {
+        let t = build_mention_target(&e, &mention(), "r", &[]);
+        (t.principal_account_id, t.thread_called_by_others)
+    };
+    assert_eq!(
+        t(json!({ "reason": "wake", "principalAccountId": "u1", "threadCalledByOthers": true })),
+        (Some("u1".into()), Some(true))
+    );
+    assert_eq!(
+        t(
+            json!({ "reason": "mention", "principalAccountId": null, "threadCalledByOthers": false })
+        ),
+        (None, Some(false))
+    );
+    assert_eq!(t(json!({ "reason": "mention" })), (None, None));
+    assert_eq!(
+        t(json!({ "reason": "mention", "principalAccountId": 3, "threadCalledByOthers": "yes" })),
+        (None, None)
+    );
+    // 두 칸은 묶기 판정에 닿지 않는다 — 칸이 있어도 보통 멘션이다.
+    let m = json!({ "id": "m", "kind": "user" });
+    for e in [
+        json!({ "reason": "mention" }),
+        json!({ "reason": "mention", "principalAccountId": "u1", "threadCalledByOthers": true }),
+    ] {
+        assert!(crate::mention_scheduler::is_plain_mention(&e, &m));
+    }
+}
+
+/// 기억을 싣지 말라는 칸은 참일 때만 든다. 그런 부름은 다른 부름과 묶지 않는다.
+#[test]
+fn memory_withheld_is_only_true_and_never_bundled() {
+    let t = |e: Value| build_mention_target(&e, &mention(), "r", &[]).memory_withheld;
+    assert!(t(json!({ "reason": "mention", "memoryWithheld": true })));
+    assert!(!t(json!({ "reason": "mention" })));
+    assert!(!t(json!({ "reason": "mention", "memoryWithheld": "yes" })));
+    let m = json!({ "id": "m", "kind": "user" });
+    let e = json!({ "reason": "mention", "memoryWithheld": true });
+    assert!(!crate::mention_scheduler::is_plain_mention(&e, &m));
+}
+
 /// R5 — 누름 줄(`ui_action`)은 깨움 칸에 `<ui-action>` 데이터로만 실린다. 라벨의 `<`·`>` 는 JSON escape 로 칸 경계를 못 깬다.
 #[test]
 fn ui_action_reason_carries_click_as_data() {
@@ -204,4 +248,136 @@ fn ui_action_wake_carries_input_values() {
         "meta": { "uiAction": { "messageId": "p1", "componentId": "ok", "label": "ok", "value": "ok" } } });
     let v: Value = serde_json::from_str(&ui_action_wake(&old).unwrap().data).unwrap();
     assert!(v.get("values").is_none());
+}
+
+#[test]
+fn call_reason_names_fold_into_legacy_branches() {
+    // 부름 재설계 P2 — 새 사유 이름이 옛 이름과 같은 칸을 싣는다.
+    let d = build_mention_target(
+        &json!({ "reason": "call_done", "delegation": {"o":1} }),
+        &mention(),
+        "r",
+        &[],
+    );
+    assert_eq!(d.delegation, Some(json!({"o":1})));
+    let b = build_mention_target(
+        &json!({ "reason": "call_received", "delegatedBy": {"by":1} }),
+        &mention(),
+        "r",
+        &[],
+    );
+    assert_eq!(b.delegated_by, Some(json!({"by":1})));
+    let f = build_mention_target(&json!({ "reason": "call_followup" }), &mention(), "r", &[]);
+    assert_eq!(f.delegation_followup, Some(mention()));
+    let u = build_mention_target(&json!({ "reason": "call_update" }), &mention(), "r", &[]);
+    assert_eq!(u.delegation_update, Some(mention()));
+    assert_eq!(super::legacy_reason("mention"), "mention");
+}
+
+#[test]
+fn call_summary_reads_new_and_old_names() {
+    use super::{call_id_of, call_report_to_of};
+    assert_eq!(
+        call_id_of(&json!({"callId": "c", "delegationId": "d"})),
+        Some("c")
+    );
+    assert_eq!(call_id_of(&json!({"delegationId": "d"})), Some("d"));
+    assert_eq!(call_id_of(&json!({"id": "i"})), Some("i"));
+    assert_eq!(call_id_of(&json!({})), None);
+    assert_eq!(
+        call_report_to_of(&json!({"reportTo": {"channelId": "c", "threadRootId": "t"}})),
+        Some(("c", "t"))
+    );
+    assert_eq!(
+        call_report_to_of(&json!({"reportTo": {"channelId": "c"}})),
+        None
+    );
+    assert_eq!(call_report_to_of(&json!({"reportTo": null})), None);
+}
+
+/// 부름 재설계 P3 — 결말(옛·새 이름) 항목의 보고처를 읽고, 앵커와 같은 스레드면 버린다.
+#[test]
+fn call_report_to_reads_outcome_and_skips_own_anchor() {
+    for reason in ["delegation_done", "call_done"] {
+        let entry = json!({ "reason": reason, "delegation": {"callId": "d", "reportTo": {"channelId": "ct", "threadRootId": "rt"}} });
+        let t = build_mention_target(&entry, &json!({"id": "m", "channelId": "c"}), "anc", &[]);
+        let r = t.call_report_to().unwrap();
+        assert_eq!(
+            (r.channel_id.as_str(), r.thread_root_id.as_str()),
+            ("ct", "rt"),
+            "{reason}"
+        );
+        let t = build_mention_target(&entry, &json!({"id": "m", "channelId": "c"}), "rt", &[]);
+        assert_eq!(t.call_report_to(), None, "앵커가 보고처면 없다");
+    }
+    let wake = json!({ "reason": "wake", "delegation": {"reportTo": {"channelId": "ct", "threadRootId": "rt"}} });
+    let t = build_mention_target(&wake, &json!({"id": "m"}), "anc", &[]);
+    assert_eq!(
+        t.call_report_to(),
+        None,
+        "결말 사유가 아니면 요약을 싣지 않는다"
+    );
+}
+
+#[test]
+fn bg_round_reads_the_round_from_meta() {
+    let m = json!({ "id": "m1", "channelId": "c1", "body": "회차", "seq": 9,
+        "meta": { "bgRound": { "jobId": "j1", "kind": "cleanup", "day": "2026-12-06", "input": { "reasons": ["writes"] } } } });
+    let t = build_mention_target(&json!({ "id": 1, "reason": "bg_round" }), &m, "m1", &[]);
+    let job = t.bg_round.expect("round");
+    assert_eq!(
+        (job.id.as_str(), job.kind.as_str(), job.day.as_str()),
+        ("j1", "cleanup", "2026-12-06")
+    );
+    assert_eq!(job.input.get("reasons"), Some(&json!(["writes"])));
+    // 사유가 다르면 meta 가 있어도 회차가 아니다 — 사람 글에 꾸민 meta 로 회차 지시문을 끌어오지 못한다.
+    assert!(
+        build_mention_target(&json!({ "id": 1, "reason": "mention" }), &m, "m1", &[])
+            .bg_round
+            .is_none()
+    );
+    // 회차 id·종류가 없으면 회차를 못 읽은 것 — admit 이 띄우지 않는다(보통 턴으로 새지 않게).
+    let bad =
+        json!({ "id": "m1", "channelId": "c1", "meta": { "bgRound": { "kind": "cleanup" } } });
+    let round = json!({ "id": 1, "reason": "bg_round" });
+    assert!(is_broken_bg_round(&round, &bad));
+    assert!(is_broken_bg_round(
+        &round,
+        &json!({ "id": "m1", "channelId": "c1" })
+    ));
+    assert!(!is_broken_bg_round(&round, &m));
+    // 다른 사유는 회차 판정과 무관하다.
+    assert!(!is_broken_bg_round(
+        &json!({ "id": 1, "reason": "mention" }),
+        &bad
+    ));
+}
+
+/// 시킨 사람 칸 — 없거나 소유자·모름이면 서버 문서를 요구하지 않는다. 소유자의 부름만 묶는다.
+#[test]
+fn context_asker_requires_the_server_document_for_others() {
+    let t = |v: Value| {
+        build_mention_target(
+            &json!({ "reason": "mention", "contextAsker": v }),
+            &mention(),
+            "r",
+            &[],
+        )
+    };
+    for (v, required, bundled) in [
+        (Value::Null, false, true),
+        (json!("owner"), false, true),
+        (json!("unknown"), false, false),
+        (json!("unread"), true, false),
+        (json!("u-2"), true, false),
+    ] {
+        assert_eq!(t(v.clone()).context_required(), required, "{v}");
+        let e = json!({ "reason": "mention", "contextAsker": v });
+        let m = json!({ "id": "m", "kind": "user" });
+        assert_eq!(
+            crate::mention_scheduler::is_plain_mention(&e, &m),
+            bundled,
+            "{e}"
+        );
+    }
 }

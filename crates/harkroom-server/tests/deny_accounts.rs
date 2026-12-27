@@ -66,6 +66,7 @@ async fn app(pool: &PgPool) -> String {
             patch_write: None,
             patch_rename: false,
             patch_disable: false,
+            patch_codex_sandbox: false,
             trust: trust.clone(),
         },
         auth(),

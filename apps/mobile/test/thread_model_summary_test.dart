@@ -68,8 +68,8 @@ void main() {
     await tester.tap(find.byKey(const Key('thread-models-summary')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('thread-models-sheet')), findsOneWidget);
-    expect(find.text('에이전트 38 · 지정 3'), findsOneWidget);
-    expect(find.text('지정만 3'), findsOneWidget);
+    expect(find.text('에이전트 38 · 선호 3'), findsOneWidget);
+    expect(find.text('선호만 3'), findsOneWidget);
     expect(find.text('전체 38'), findsOneWidget);
     // 기본은 지정만 — 지정된 셋만, 원래 순서대로.
     expect(find.byKey(const Key('thread-models-sheet-chip-bota5')), findsOneWidget);
@@ -95,11 +95,11 @@ void main() {
       _row('a2', 'sonnet', null),
       _row('a3', null, 'xhigh'),
     ]);
-    expect(_label(tester), 'Model 4 kinds specified 4 · default 6');
+    expect(_label(tester), 'Model 4 kinds preferred 4 · default 6');
     await tester.tap(find.byKey(const Key('thread-models-summary')));
     await tester.pumpAndSettle();
-    expect(find.text('Agents 10 · specified 4'), findsOneWidget);
-    expect(find.text('Specified only 4'), findsOneWidget);
+    expect(find.text('Agents 10 · preferred 4'), findsOneWidget);
+    expect(find.text('Preferred only 4'), findsOneWidget);
   });
 
   testWidgets('지정만에서 기본으로 되돌린 줄은 시트를 닫을 때까지 남는다', (tester) async {
@@ -114,14 +114,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('thread-models-row-bota5')), findsOneWidget);
     expect(find.byKey(const Key('thread-models-row-bota0')), findsNothing);
-    expect(find.text('에이전트 38 · 지정 0'), findsOneWidget);
+    expect(find.text('에이전트 38 · 선호 0'), findsOneWidget);
   });
 
   testWidgets('지정이 없으면 시트는 전체로 열린다', (tester) async {
     await _pump(tester, agents: 4, rows: const []);
     await tester.tap(find.byKey(const Key('thread-models-summary')));
     await tester.pumpAndSettle();
-    expect(find.text('지정만 0'), findsOneWidget);
+    expect(find.text('선호만 0'), findsOneWidget);
     expect(find.byKey(const Key('thread-models-sheet-chip-bota3')), findsOneWidget);
   });
 

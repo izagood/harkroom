@@ -9,10 +9,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::*;
 use serde_json::json;
 
-struct Claim(Arc<AtomicUsize>);
+struct Claim(Arc<AtomicUsize>, Option<String>);
 impl ThreadClaimHandle for Claim {
     fn release(&self) {
         self.0.fetch_add(1, Ordering::SeqCst);
+    }
+    fn work(&self) -> Option<&str> {
+        self.1.as_deref()
     }
 }
 
@@ -46,10 +49,20 @@ struct Fake {
     refusals: Vec<(String, String)>,
     refusal_fails: bool,
     slot_releases: Vec<String>,
+    /// 자리를 물을 때 실은 `keepFree`(물은 순서대로).
+    keep_free: Vec<Option<u32>>,
     started: Vec<String>,
     read: Vec<Vec<i64>>,
     read_fails: bool,
     launches: Rc<RefCell<Vec<Launched>>>,
+    /// P2a C 스위치.
+    work_key: bool,
+    /// 임대에 실은 글 → 서버가 정한 작업(없으면 스레드 전체).
+    work_by_cause: HashMap<String, String>,
+    /// 임대에 실은 글(물은 순서대로).
+    claim_causes: Vec<Option<String>>,
+    /// 띄운 턴의 턴 키.
+    launch_keys: Vec<String>,
 }
 
 /// (대표 id, 시도, 묶인 수, 임대 쥠, 자리 쥠)
@@ -107,24 +120,35 @@ impl AdmitDeps for Fake {
         }
         Ok(())
     }
-    fn hold_claims(&mut self, wants: &[(String, String)]) -> Vec<ClaimHold> {
+    fn hold_claims(&mut self, wants: &[ClaimWant]) -> Vec<ClaimHold> {
         self.claim_batches
-            .push(wants.iter().map(|(_, a)| a.clone()).collect());
-        let holds = wants.iter().map(|(c, a)| self.hold_claim(c, a)).collect();
+            .push(wants.iter().map(|w| w.anchor.clone()).collect());
+        let holds = wants
+            .iter()
+            .map(|w| self.hold_claim(&w.channel, &w.anchor, w.cause.as_deref()))
+            .collect();
         let late = std::mem::take(&mut self.busy_after_batch);
         self.busy.extend(late);
         holds
     }
-    fn hold_claim(&mut self, _: &str, anchor: &str) -> ClaimHold {
+    fn hold_claim(&mut self, _: &str, anchor: &str, cause: Option<&str>) -> ClaimHold {
         self.claim_asked.push(anchor.into());
+        self.claim_causes.push(cause.map(str::to_owned));
+        let work = cause.and_then(|c| self.work_by_cause.get(c).cloned());
         match self.claim_by_root.get(anchor).copied().or(self.claims) {
             None => ClaimHold::NotConfigured,
             Some(ClaimMode::Busy) => ClaimHold::Busy,
-            Some(ClaimMode::Grant) => ClaimHold::Held(Box::new(Claim(self.claim_releases.clone()))),
+            Some(ClaimMode::Grant) => {
+                ClaimHold::Held(Box::new(Claim(self.claim_releases.clone(), work)))
+            }
         }
     }
-    fn acquire_slot(&mut self, _: &str) -> Option<SlotOutcome> {
+    fn work_key_on(&self) -> bool {
+        self.work_key
+    }
+    fn acquire_slot(&mut self, _: &str, keep_free: Option<u32>) -> Option<SlotOutcome> {
         self.slot_asked += 1;
+        self.keep_free.push(keep_free);
         self.slot
     }
     fn release_slot(&mut self, key: &str) {
@@ -142,6 +166,7 @@ impl AdmitDeps for Fake {
         }
     }
     fn launch(&mut self, l: Launch) {
+        self.launch_keys.push(l.thread_key.clone());
         self.launches.borrow_mut().push((
             l.lead_id(),
             l.tried,
@@ -211,6 +236,29 @@ fn orphan_is_marked_read_and_failure_surfaces() {
         admit(&mut l, &mut f, &b, &human_ctx()),
         Err("timeout".into())
     );
+}
+
+#[test]
+fn bg_round_entry_without_a_round_is_marked_read_not_launched() {
+    let mut l = Ledger::default();
+    let mut f = Fake::default();
+    // 사유 bg_round 인데 meta.bgRound 가 없다 — 보통 멘션 턴으로 뜨면 안 된다.
+    let bad = json!({ "id": 3, "messageId": "m1", "reason": "bg_round" });
+    let b = batch(vec![bad], vec![msg("m1", "a1", "r")]);
+    let out = admit(&mut l, &mut f, &b, &human_ctx()).unwrap();
+    assert_eq!(out.started, 0);
+    assert!(f.launches.borrow().is_empty());
+    assert!(f.reserved.is_empty());
+    assert_eq!(f.read, vec![vec![3]]);
+    // 회차가 있으면 띄운다.
+    let mut good = msg("m2", "a1", "r2");
+    good["meta"] = json!({ "bgRound": { "jobId": "j1", "kind": "cleanup" } });
+    let b = batch(
+        vec![json!({ "id": 4, "messageId": "m2", "reason": "bg_round" })],
+        vec![good],
+    );
+    let out = admit(&mut l, &mut f, &b, &human_ctx()).unwrap();
+    assert_eq!(out.started, 1);
 }
 
 #[test]
@@ -326,7 +374,7 @@ fn release_holds_frees_claim_slot_once() {
         anchor: "r".into(),
         thread_key: "c/r".into(),
         tried: 1,
-        claim: Some(Box::new(Claim(releases.clone()))),
+        claim: Some(Box::new(Claim(releases.clone(), None))),
         slot_held: true,
         reservation: None,
     };
@@ -657,4 +705,207 @@ fn refused_slot_stays_closed_when_notice_and_mark_read_fail() {
     assert_eq!((f.slot_asked, f.refusals.len()), (1, 1));
     assert_eq!(f.read.last(), Some(&vec![1]));
     assert!(f.launches.borrow().is_empty());
+}
+
+#[test]
+fn only_turns_people_called_may_take_the_last_slot() {
+    let ctx = human_ctx();
+    let human = msg("m1", "u1", "r");
+    let mention = ent(1, "m1");
+    assert_eq!(slot_keep_free(&mention, &human, &ctx), None);
+    // 사람 글이라도 답글·DM 사유는 같다.
+    let dm = json!({ "id": 1, "messageId": "m1", "reason": "dm" });
+    assert_eq!(slot_keep_free(&dm, &human, &ctx), None);
+    // 에이전트가 부른 턴·예약·위임 결말은 마지막 칸을 남긴다.
+    let agent = msg("m2", "a1", "r");
+    assert_eq!(slot_keep_free(&mention, &agent, &ctx), Some(1));
+    let wake = json!({ "id": 2, "messageId": "m2", "reason": "wake" });
+    assert_eq!(slot_keep_free(&wake, &agent, &ctx), Some(1));
+    let followup = json!({ "id": 2, "messageId": "m2", "reason": "delegation_followup" });
+    assert_eq!(slot_keep_free(&followup, &agent, &ctx), Some(1));
+    // 자동화가 사람 이름으로 낸 글·사람 계정의 시스템 줄은 사람 턴이 아니다.
+    let mut automation = msg("m3", "u1", "r");
+    automation["meta"] = json!({ "automation": { "id": "x" } });
+    assert_eq!(slot_keep_free(&mention, &automation, &ctx), Some(1));
+    let mut system = msg("m4", "u1", "r");
+    system["kind"] = json!("system");
+    assert_eq!(slot_keep_free(&mention, &system, &ctx), Some(1));
+    // 정리 회차는 사람 글에 붙어도 남긴다.
+    let bg = json!({ "id": 5, "messageId": "m1", "reason": "bg_round" });
+    assert_eq!(slot_keep_free(&bg, &human, &ctx), Some(1));
+}
+
+#[test]
+fn a_card_a_person_answered_counts_as_a_person_calling() {
+    let ctx = human_ctx();
+    let answered = json!({ "id": 1, "messageId": "k1", "reason": "ask_answered" });
+    let mut card = msg("k1", "a1", "r");
+    card["meta"] = json!({ "ask": { "answeredBy": "u1", "answeredWith": "a" } });
+    assert_eq!(slot_keep_free(&answered, &card, &ctx), None);
+    card["meta"] = json!({ "ask": { "answeredBy": "a1", "answeredWith": "a" } });
+    assert_eq!(slot_keep_free(&answered, &card, &ctx), Some(1));
+    card["meta"] = json!({ "ask": { "closedReason": "superseded" } });
+    assert_eq!(slot_keep_free(&answered, &card, &ctx), Some(1));
+}
+
+#[test]
+fn unknown_roster_does_not_hold_back_a_slot() {
+    let agent = msg("m2", "a1", "r");
+    assert_eq!(
+        slot_keep_free(&ent(1, "m2"), &agent, &BatchContext::default()),
+        None
+    );
+}
+
+#[test]
+fn admit_asks_for_the_slot_with_the_reservation_of_its_cause() {
+    let mut l = Ledger::default();
+    let mut f = Fake {
+        now: 1_000,
+        slot: Some(SlotOutcome::Granted),
+        ..Fake::default()
+    };
+    let b = batch(
+        vec![ent(1, "m1"), ent(2, "m2")],
+        vec![msg("m1", "u1", "r1"), msg("m2", "a1", "r2")],
+    );
+    admit(&mut l, &mut f, &b, &human_ctx()).unwrap();
+    assert_eq!(f.keep_free, vec![None, Some(1)]);
+}
+
+// ── P2a C 턴 키(작업) ──
+
+fn work_fake() -> Fake {
+    Fake {
+        now: 1_000,
+        claims: Some(ClaimMode::Grant),
+        work_key: true,
+        ..Fake::default()
+    }
+}
+
+#[test]
+fn work_key_off_sends_no_cause_and_keeps_thread_keys() {
+    // 꺼짐 골든: 임대에 글을 싣지 않고, 턴 키·예약·자리·장부 열쇠가 모두 스레드 키다.
+    let mut l = Ledger::default();
+    let mut f = Fake {
+        now: 1_000,
+        claims: Some(ClaimMode::Grant),
+        ..Fake::default()
+    };
+    f.work_by_cause.insert("m1".into(), "w1".into());
+    let b = batch(vec![ent(1, "m1")], vec![msg("m1", "u1", "r")]);
+    admit(&mut l, &mut f, &b, &human_ctx()).unwrap();
+    assert_eq!(f.claim_causes, vec![None]);
+    assert_eq!(f.launch_keys, vec!["c/r"]);
+    assert_eq!(f.reserved, vec!["c/r"]);
+    assert!(l.thread_in_flight("c/r"));
+}
+
+#[test]
+fn work_key_on_keys_the_turn_by_the_server_work() {
+    let mut l = Ledger::default();
+    let mut f = work_fake();
+    f.work_by_cause.insert("m1".into(), "w1".into());
+    let b = batch(vec![ent(1, "m1")], vec![msg("m1", "u1", "r")]);
+    admit(&mut l, &mut f, &b, &human_ctx()).unwrap();
+    assert_eq!(f.claim_causes, vec![Some("m1".to_string())]);
+    assert_eq!(f.launch_keys, vec!["c/r#w1"]);
+    assert_eq!(f.reserved, vec!["c/r#w1"]);
+    assert_eq!(f.started, vec!["c/r#w1"]);
+    assert!(l.thread_in_flight("c/r#w1"));
+    assert!(!l.thread_in_flight("c/r"));
+}
+
+#[test]
+fn work_key_on_unrouted_falls_back_to_the_thread_key() {
+    // 서버가 작업을 못 정했다(라우팅 전) — 스레드 전체 열쇠로 지금처럼 돈다.
+    let mut l = Ledger::default();
+    let mut f = work_fake();
+    let b = batch(vec![ent(1, "m1")], vec![msg("m1", "u1", "r")]);
+    admit(&mut l, &mut f, &b, &human_ctx()).unwrap();
+    assert_eq!(f.launch_keys, vec!["c/r"]);
+}
+
+#[test]
+fn work_key_on_two_works_in_one_thread_run_side_by_side() {
+    let mut l = Ledger::default();
+    let mut f = work_fake();
+    f.work_by_cause.insert("m1".into(), "w1".into());
+    f.work_by_cause.insert("m2".into(), "w2".into());
+    // 다른 사람 둘(묶이지 않게) — 묶음은 작업 턴에서 어차피 끈다.
+    let b = batch(
+        vec![ent(1, "m1"), ent(2, "m2")],
+        vec![msg("m1", "u1", "r"), msg("m2", "u1", "r")],
+    );
+    let out = admit(&mut l, &mut f, &b, &human_ctx()).unwrap();
+    assert_eq!(out.started, 2);
+    assert_eq!(f.launch_keys, vec!["c/r#w1", "c/r#w2"]);
+    // 작업 턴은 묶지 않는다.
+    assert!(f.launches.borrow().iter().all(|l| l.2 == 0));
+    // 새 배치의 다른 작업 글은 도는 w1·w2 와 섞이지 않고 뜬다.
+    f.work_by_cause.insert("m3".into(), "w3".into());
+    let b = batch(vec![ent(3, "m3")], vec![msg("m3", "u1", "r")]);
+    assert_eq!(admit(&mut l, &mut f, &b, &human_ctx()).unwrap().started, 1);
+    assert_eq!(f.launch_keys.last().unwrap(), "c/r#w3");
+}
+
+#[test]
+fn work_key_on_same_work_or_thread_wide_waits_for_the_running_turn() {
+    let mut l = Ledger::default();
+    let mut f = work_fake();
+    f.work_by_cause.insert("m1".into(), "w1".into());
+    let b = batch(vec![ent(1, "m1")], vec![msg("m1", "u1", "r")]);
+    admit(&mut l, &mut f, &b, &human_ctx()).unwrap();
+    let releases = f.claim_releases.load(Ordering::SeqCst);
+    // 같은 작업 — 막히고 잡은 임대는 놓는다.
+    f.work_by_cause.insert("m2".into(), "w1".into());
+    let b = batch(vec![ent(2, "m2")], vec![msg("m2", "u1", "r")]);
+    let out = admit(&mut l, &mut f, &b, &human_ctx()).unwrap();
+    assert_eq!((out.started, out.blocked), (0, 1));
+    assert_eq!(f.claim_releases.load(Ordering::SeqCst), releases + 1);
+    // 작업을 못 정한 글(스레드 전체) — 작업 턴이 도는 동안 섞지 않는다.
+    let b = batch(vec![ent(3, "m3")], vec![msg("m3", "u1", "r")]);
+    let out = admit(&mut l, &mut f, &b, &human_ctx()).unwrap();
+    assert_eq!((out.started, out.blocked), (0, 1));
+    assert_eq!(f.launch_keys, vec!["c/r#w1"]);
+}
+
+#[test]
+fn work_key_on_controlled_thread_defers_every_work() {
+    // 사람이 스레드를 쥐었으면(인터랙티브) 어떤 작업도 기다린다 — 조종 판정은 스레드 키로 한다.
+    let mut l = Ledger::default();
+    let mut f = work_fake();
+    f.work_by_cause.insert("m1".into(), "w1".into());
+    f.controlled.insert("c/r".into(), Some("jb".into()));
+    f.defer_result = Some(DeferResult {
+        should_notify: false,
+        pending: 1,
+        held_ms: 0,
+        warned: false,
+    });
+    let b = batch(vec![ent(1, "m1")], vec![msg("m1", "u1", "r")]);
+    let out = admit(&mut l, &mut f, &b, &human_ctx()).unwrap();
+    assert_eq!(out.deferred, 1);
+    assert!(f.claim_causes.is_empty());
+    assert!(f.launch_keys.is_empty());
+}
+
+#[test]
+fn work_key_on_prefetch_carries_each_cause() {
+    let mut l = Ledger::default();
+    let mut f = work_fake();
+    f.work_by_cause.insert("m1".into(), "w1".into());
+    f.work_by_cause.insert("m2".into(), "w2".into());
+    let b = batch(
+        vec![ent(1, "m1"), ent(2, "m2")],
+        vec![msg("m1", "u1", "r1"), msg("m2", "u1", "r2")],
+    );
+    admit(&mut l, &mut f, &b, &human_ctx()).unwrap();
+    assert_eq!(f.claim_batches.len(), 1);
+    assert_eq!(
+        f.claim_causes,
+        vec![Some("m1".to_string()), Some("m2".to_string())]
+    );
+    assert_eq!(f.launch_keys, vec!["c/r1#w1", "c/r2#w2"]);
 }

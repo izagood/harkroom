@@ -142,7 +142,7 @@ fn bad_request(msg: &str) -> Response {
 fn not_found() -> Response {
     json_err(StatusCode::NOT_FOUND, "not_found", "그런 오퍼레이터가 없다")
 }
-fn json_text(body: String) -> Response {
+pub(super) fn json_text(body: String) -> Response {
     (
         [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
         body,
@@ -345,6 +345,7 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
     core.events.emit(json!({ "type": "operator.changed", "operatorId": new_id, "audience": [owner], "codeId": code_id }));
     if let Some((old, moved)) = &replaced {
         core.changed_all(old);
+        super::operator_device_key::announce(&core, old).await;
         for agent in moved {
             core.events.emit(
                 json!({ "type": "agent_assignment.changed", "agentId": agent, "audience": "all" }),
@@ -632,6 +633,8 @@ pub async fn revoke(
     .await;
     core.hub.disconnect(&id, 4401, "operator revoked");
     core.changed_all(&id);
+    // 다른 서버 프로세스에 붙은 연결도 곧바로 끊기게 outbox 로도 낸다.
+    super::operator_device_key::announce(&core, &id).await;
     StatusCode::NO_CONTENT.into_response()
 }
 

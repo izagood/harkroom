@@ -1,12 +1,11 @@
 // 스레드 × 에이전트 모델 지정(서버 079, alice 승인 결정 1~13) — 데스크톱 화면 회귀선.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
-import type { AgentPickableModel, ThreadAgentModelView } from '@harkroom/shared';
+import type { ThreadAgentModelView } from '@harkroom/shared';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { Composer } from '../src/components/Composer';
-import { ThreadModelCollapsed, ThreadModelRow, threadAgentIds } from '../src/components/ThreadModelRow';
-import { AgentPickableSection } from '../src/components/settings/AgentPickableSection';
+import { ThreadModelRow, threadAgentIds } from '../src/components/ThreadModelRow';
 import { Controller, setController } from '../src/state/controller';
 import { acc, fakeApi } from './helpers/fakeApi';
 import { undoSendStorage } from '../src/lib/prefs';
@@ -122,9 +121,9 @@ describe('작성창 "부를 상대" 모델 칩 (결정 1·C·12·13)', () => {
     typeInto('@fizz 이어서');
     const chip = screen.getByTestId('model-chip-fizz');
     expect(chip.getAttribute('data-inherited')).toBe('true');
-    expect(chip.textContent).toContain('스레드 지정');
+    expect(chip.textContent).toContain('스레드 선호');
     fireEvent.click(chip);
-    await waitFor(() => expect(screen.getByTestId('model-reset').textContent).toBe('스레드 지정 풀기'));
+    await waitFor(() => expect(screen.getByTestId('model-reset').textContent).toBe('스레드 선호 풀기'));
     fireEvent.click(screen.getByTestId('model-reset'));
     await waitFor(() => expect(screen.getByTestId('model-chip-fizz').textContent).toContain('기본'));
     fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
@@ -152,13 +151,9 @@ describe('작성창 "부를 상대" 모델 칩 (결정 1·C·12·13)', () => {
 describe('스레드 머리 모델 줄 (결정 1·A·9·10)', () => {
   const thread = [{ id: 'r1', authorId: 'u1', body: `<@${A1}> 해 줘`, threadRootId: null } as never];
 
-  it('지정이 없으면 줄 대신 `모델 · 모두 기본` 칩 하나로 접히고, 누르면 열린다', () => {
+  it('지정이 없으면 줄이 없고, 「상세」를 열면(expanded) 기본값을 보인다', () => {
     useAppStore.getState().set({ threadAgentModels: { r1: [] } });
-    const { rerender } = render(<>
-      <ThreadModelCollapsed rootId="r1" expanded={false} onToggle={() => {}} />
-      <ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded={false} />
-    </>);
-    expect(screen.getByTestId('thread-models-collapsed').textContent).toBe('모델 · 모두 기본');
+    const { rerender } = render(<ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded={false} />);
     expect(screen.queryByTestId('thread-models')).toBeNull();
     rerender(<ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded />);
     expect(screen.getByTestId('model-chip-fizz').textContent).toContain('기본');
@@ -167,13 +162,9 @@ describe('스레드 머리 모델 줄 (결정 1·A·9·10)', () => {
   it('모델 지정이 없어도 자격이 고정됐으면 접지 않고 줄을 세워 고정을 보인다(s213)', async () => {
     useAppStore.getState().set({ threadAgentModels: { r1: [] } });
     const pinned = [{ agentId: A1, credentialId: 'k1', name: 'team key' }] as never;
-    render(<>
-      <ThreadModelCollapsed rootId="r1" expanded={false} onToggle={() => {}} credentialPinned />
-      <ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded={false} credentials={pinned} />
-    </>);
-    expect(screen.queryByTestId('thread-models-collapsed')).toBeNull();
+    render(<ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded={false} credentials={pinned} />);
     expect(screen.getByTestId('thread-models')).toBeTruthy();
-    expect(screen.getByTestId(`thread-credential-chip-${A1}`).textContent).toContain('고정됨');
+    expect(screen.getByTestId(`thread-credential-chip-${A1}`).textContent).toContain('선호');
   });
 
   it('지정이 있으면 줄이 서고, 적용하면 그 스레드의 지정을 바꾼다(다음 턴부터)', async () => {
@@ -183,21 +174,21 @@ describe('스레드 머리 모델 줄 (결정 1·A·9·10)', () => {
     fireEvent.click(screen.getByTestId('model-chip-fizz'));
     await waitFor(() => expect(screen.getByTestId('model-picker').textContent).toContain('다음 턴부터'));
     fireEvent.click(screen.getByTestId('model-reset'));
-    await waitFor(() => expect(api.setThreadAgentModel).toHaveBeenCalledWith('c1', 'r1', A1, null, null));
+    await waitFor(() => expect(api.setThreadAgentModel).toHaveBeenCalledWith('c1', 'r1', A1, null, null, undefined));
   });
 
   it('에이전트가 정한 지정은 꼬리가 `@lead 지정` 이다(087 결정 7) — 사람 지정은 `스레드 지정`', () => {
     useAppStore.getState().set({ threadAgentModels: { r1: [row({ setBy: 'a2', setByKind: 'agent' })] } });
     const { rerender } = render(<ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded={false} />);
-    expect(screen.getByTestId('model-chip-agent-set').textContent).toBe('@lead 지정');
+    expect(screen.getByTestId('model-chip-agent-set').textContent).toBe('@lead 선호');
     // 정한 계정을 모르면 사람 지정으로 떨어뜨리지 않는다.
     useAppStore.getState().set({ threadAgentModels: { r1: [row({ setBy: null, setByKind: 'agent' })] } });
     rerender(<ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded={false} />);
-    expect(screen.getByTestId('model-chip-agent-set').textContent).toBe('에이전트 지정');
+    expect(screen.getByTestId('model-chip-agent-set').textContent).toBe('에이전트 선호');
     useAppStore.getState().set({ threadAgentModels: { r1: [row()] } });
     rerender(<ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded={false} />);
     expect(screen.queryByTestId('model-chip-agent-set')).toBeNull();
-    expect(screen.getByTestId('model-chip-fizz').textContent).toContain('스레드 지정');
+    expect(screen.getByTestId('model-chip-fizz').textContent).toContain('스레드 선호');
   });
 
   it('하네스가 바뀐 지정은 취소선과 안내로 남는다 — 지우지 않는다', () => {
@@ -211,68 +202,74 @@ describe('스레드 머리 모델 줄 (결정 1·A·9·10)', () => {
     expect(note.textContent).toContain('codex');
     expect(screen.getByTestId('model-trigger-fizz').textContent).toBe('다시 고르기');
   });
-});
 
-describe('설정 › 에이전트: 다른 에이전트가 고를 수 있는 모델 (087 결정 3·9·11)', () => {
-  const agent = { id: A1, handle: 'fizz', ownerAccountId: 'u1' } as never;
-  const withOptions = (pickable: Array<{ model: string; efforts: string[] }>) => {
-    vi.mocked(api.agentModelOptions).mockImplementation(async () => ({
-      harness: 'claude-code' as const, model: 'sonnet', effort: 'medium', pickable,
-      models: [{ id: 'opus', efforts: ['low', 'high', 'xhigh'] }, { id: 'sonnet', efforts: ['low', 'high'] }],
-    }));
-  };
-
-  it('줄은 (모델·effort 묶음)이고, 서버 jsonb 와 같은 모양으로 저장한다', async () => {
-    withOptions([{ model: 'opus', efforts: ['high'] }]);
-    render(<AgentPickableSection agent={agent} />);
-    await waitFor(() => expect(screen.getByTestId('pickable-row-opus')).toBeTruthy());
-    // 하네스가 밝힌 effort 만 고를 칸으로 선다.
-    expect(screen.getByLabelText('opus 에 effort xhigh 허용')).toBeTruthy();
-    fireEvent.click(screen.getByLabelText('opus 에 effort low 허용'));
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'sonnet' } });
-    fireEvent.click(screen.getByTestId('pickable-add'));
-    // 새 줄은 effort 없이 시작한다(비싼 effort 는 손으로 켠다).
-    expect(screen.getByTestId('pickable-row-sonnet').textContent).toContain('effort 는 못 고른다');
-    fireEvent.click(screen.getByTestId('pickable-save'));
-    // 하네스 순서(낮은 것부터)를 지킨다 — 누른 순서가 아니다.
-    await waitFor(() => expect(api.setAgentPickableModels).toHaveBeenCalledWith(
-      A1, [{ model: 'opus', efforts: ['low', 'high'] }, { model: 'sonnet', efforts: [] }], false));
+  it('낡은 지정의 본 칩을 열어 적용하면 옛 하네스를 싣지 않는다 — 기본 하네스로 다시 정한다(#3048 designer #1)', async () => {
+    // 옛 하네스 claude-code 로 정했는데 기본 하네스가 codex 로 바뀌었고, claude-code 는 집합에도 없다.
+    useAppStore.getState().set({ threadAgentModels: { r1: [row({ stale: true, currentHarness: 'codex' })] } });
+    render(<ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded={false} />);
+    fireEvent.click(screen.getByTestId('model-chip-fizz'));
+    await waitFor(() => expect(api.agentModelOptions).toHaveBeenCalled());
+    fireEvent.change(screen.getByTestId('effort-select'), { target: { value: 'high' } });
+    fireEvent.click(screen.getByTestId('model-apply'));
+    await waitFor(() => expect(api.setThreadAgentModel).toHaveBeenCalled());
+    const call = vi.mocked(api.setThreadAgentModel).mock.calls[0]!;
+    expect(call.slice(0, 5)).toEqual(['c1', 'r1', A1, 'opus', 'high']);
+    expect(call[5] ?? undefined).toBeUndefined();
   });
 
-  it('좁힌 뒤 목록 밖 에이전트 지정이 남으면 풀지 묻고, [풀기]는 clearOutside 로 다시 저장한다', async () => {
-    withOptions([{ model: 'opus', efforts: ['high'] }, { model: 'sonnet', efforts: [] }]);
-    vi.mocked(api.setAgentPickableModels)
-      .mockImplementationOnce(async (_id: string, models: AgentPickableModel[]) => ({ models, outside: 2, cleared: 0 }))
-      .mockImplementationOnce(async (_id: string, models: AgentPickableModel[]) => ({ models, outside: 0, cleared: 2 }));
-    render(<AgentPickableSection agent={agent} />);
-    await waitFor(() => expect(screen.getByTestId('pickable-row-sonnet')).toBeTruthy());
-    fireEvent.click(screen.getByLabelText('sonnet 빼기'));
-    fireEvent.click(screen.getByTestId('pickable-save'));
-    const ask = await screen.findByTestId('pickable-outside');
-    expect(ask.textContent).toContain('2곳');
-    expect(ask.textContent).toContain('사람이 정한 지정은 건드리지 않는다');
-    fireEvent.click(screen.getByTestId('pickable-clear'));
-    await waitFor(() => expect(api.setAgentPickableModels).toHaveBeenLastCalledWith(A1, [{ model: 'opus', efforts: ['high'] }], true));
-    expect((await screen.findByTestId('pickable-cleared')).textContent).toContain('2곳');
-    expect(screen.queryByTestId('pickable-outside')).toBeNull();
+  it('집합 밖 하네스 지정(stale 아님)을 기본 하네스로 되돌리면 그 하네스의 모델·effort 도 비운다 (designer #3048 n3)', async () => {
+    vi.mocked(api.agentModelOptions).mockResolvedValue({
+      harness: 'claude-code', model: 'sonnet', effort: 'medium',
+      models: [{ id: 'opus', efforts: ['low', 'high'] }],
+    } as never);
+    useAppStore.getState().set({ threadAgentModels: { r1: [row({ harness: 'codex', model: 'gpt-5', effort: 'high' })] } });
+    render(<ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded={false} />);
+    fireEvent.click(screen.getByTestId('model-chip-fizz'));
+    await waitFor(() => expect(api.agentModelOptions).toHaveBeenCalled());
+    // 답을 받아 되돌린 뒤 적용 — 옛 하네스의 gpt-5·high 가 기본 하네스로 실리지 않는다.
+    await waitFor(() => expect(screen.queryByTestId('model-harness-group')).toBeNull());
+    await new Promise((r) => setTimeout(r, 0));
+    fireEvent.click(screen.getByTestId('model-apply'));
+    await waitFor(() => expect(api.setThreadAgentModel).toHaveBeenCalled());
+    const call = vi.mocked(api.setThreadAgentModel).mock.calls[0]!;
+    expect(call[3]).not.toBe('gpt-5');
+    expect(call[4]).not.toBe('high');
+    expect(call[5] ?? undefined).toBeUndefined();
   });
 
-  it('[그대로 둔다]는 아무것도 보내지 않고 물음만 닫는다', async () => {
-    withOptions([{ model: 'opus', efforts: [] }]);
-    vi.mocked(api.setAgentPickableModels).mockImplementationOnce(async (_id: string, models: AgentPickableModel[]) => ({ models, outside: 1, cleared: 0 }));
-    render(<AgentPickableSection agent={agent} />);
-    await waitFor(() => expect(screen.getByTestId('pickable-row-opus')).toBeTruthy());
-    fireEvent.click(screen.getByLabelText('opus 빼기'));
-    fireEvent.click(screen.getByTestId('pickable-save'));
-    fireEvent.click(await screen.findByTestId('pickable-keep'));
-    expect(screen.queryByTestId('pickable-outside')).toBeNull();
-    expect(api.setAgentPickableModels).toHaveBeenCalledTimes(1);
+  it('집합 안 하네스 지정은 그 하네스로 열리고, 하네스 고르기가 기본값 줄보다 위에 한 이름으로 선다', async () => {
+    vi.mocked(api.agentModelOptions).mockResolvedValue({
+      harness: 'claude-code', model: 'sonnet', effort: 'medium',
+      models: [{ id: 'opus', efforts: ['low', 'high', 'xhigh'] }],
+      harnesses: [{ harness: 'codex', model: 'gpt-5', effort: 'high', models: [{ id: 'gpt-5', efforts: ['low', 'high'] }] }],
+    } as never);
+    useAppStore.getState().set({ threadAgentModels: { r1: [row({ harness: 'codex', model: 'gpt-5', effort: null })] } });
+    render(<ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded={false} />);
+    fireEvent.click(screen.getByTestId('model-chip-fizz'));
+    const group = await screen.findByTestId('model-harness-group');
+    expect(screen.getByTestId('model-harness-codex').getAttribute('aria-checked')).toBe('true');
+    // n1 — 하네스 고르기가 「에이전트 기본값」 줄보다 먼저 · n2 — 이름은 legend 하나뿐이다.
+    const fallback = screen.getByTestId('model-agent-default');
+    expect(group.compareDocumentPosition(fallback) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(fallback.textContent).toContain('gpt-5');
+    expect(group.querySelector('[role="radiogroup"]')?.getAttribute('aria-label')).toBeNull();
+    fireEvent.click(screen.getByTestId('model-apply'));
+    await waitFor(() => expect(api.setThreadAgentModel).toHaveBeenCalledWith('c1', 'r1', A1, 'gpt-5', null, 'codex'));
   });
 
-  it('못 읽으면 빈 목록으로 그리지 않는다 — 저장 단추도 없다', async () => {
-    vi.mocked(api.agentModelOptions).mockImplementation(async () => { throw new Error('offline'); });
-    render(<AgentPickableSection agent={agent} />);
-    expect((await screen.findByRole('alert')).textContent).toContain('불러오지 못했다');
-    expect(screen.queryByTestId('pickable-save')).toBeNull();
-  });
+  it.each([[null, false, false], ['kilo', false, true], [null, true, true]] as const)(
+    '꺼 둔 하네스는 고르기에 없고, 이미 고른 스레드·켠 서버에서는 보인다 (고름=%s 켬=%s)', async (picked, extraHarnesses, shown) => {
+      const g = (harness: string) => ({ harness, model: null, effort: null, models: [] });
+      vi.mocked(api.agentModelOptions).mockResolvedValue({
+        harness: 'claude-code', model: 'sonnet', effort: null, models: [], harnesses: [g('codex'), g('kilo')],
+      } as never);
+      useAppStore.getState().set({
+        serverVersion: { version: null, commit: null, startedAt: '', extraHarnesses },
+        threadAgentModels: { r1: [row({ harness: picked ?? 'codex', model: null, effort: 'high' })] },
+      });
+      render(<ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded={false} />);
+      fireEvent.click(screen.getByTestId('model-chip-fizz'));
+      await screen.findByTestId('model-harness-codex');
+      expect(screen.queryByTestId('model-harness-kilo') !== null).toBe(shown);
+    });
 });

@@ -35,9 +35,9 @@ export type UpdateStatus =
   /**
    * `message` 는 플러그인이 준 원문이다 — 우리가 해석하지 않는다. `reason` 은 **우리가 아는**
    * 실패에만 붙는다 — 그때 화면은 원문 대신 사전의 말을 쓴다(`message` 는 영어 원문으로 남아 로그·
-   * 사전이 없는 자리를 위해 둔다).
+   * 사전이 없는 자리를 위해 둔다). `during` 은 무엇을 하다 실패했는지다 — 확인과 설치는 사람이 할 다음 일이 다르다.
    */
-  | { kind: 'failed'; message: string; reason?: 'notRestarted' };
+  | { kind: 'failed'; during: 'check' | 'install'; message: string; reason?: 'notRestarted' };
 
 /**
  * 업데이트 표면이 있는 빌드인가. `NotificationSettings.tsx` 의 판정과 같은 형태다.
@@ -164,7 +164,7 @@ export function checkForUpdate(): Promise<void> {
       const message = describeError(err);
       // 이미 새 버전을 알고 있으면 그 답을 지키고 실패는 곁에 적는다(`recheckFailure` 의 주석).
       if (snap.status.kind === 'available') publish({ recheckFailure: { message, at: Date.now() } });
-      else publish({ status: { kind: 'failed', message }, recheckFailure: null });
+      else publish({ status: { kind: 'failed', during: 'check', message }, recheckFailure: null });
     } finally {
       if (u === owner && gen === generation) { inflight = null; publish({ checking: false }); }
     }
@@ -195,7 +195,7 @@ async function installUpdate(version: string): Promise<void> {
   // 설치는 **지금 화면이 보여 주는 답**의 채널·판이다. 답이 없으면(채널을 막 바꿨다) 설치할 것이 없다.
   const channel = snap.answeredChannel;
   if (!channel) {
-    publish({ status: { kind: 'failed', message: 'nothing to install — check for updates first' } });
+    publish({ status: { kind: 'failed', during: 'install', message: 'nothing to install — check for updates first' } });
     return;
   }
   installing = true;
@@ -205,10 +205,10 @@ async function installUpdate(version: string): Promise<void> {
     // 성공하면 앱이 다시 뜨므로 여기로 돌아오지 않는다. 돌아왔다면 재시작이 일어나지
     // 않은 것이고, 그것은 사람이 알아야 할 이상 상태다 — 조용히 넘기지 않는다.
     installing = false;
-    publish({ status: { kind: 'failed', message: 'the app did not restart after installing', reason: 'notRestarted' } });
+    publish({ status: { kind: 'failed', during: 'install', message: 'the app did not restart after installing', reason: 'notRestarted' } });
   } catch (err) {
     installing = false;
-    publish({ status: { kind: 'failed', message: describeError(err) } });
+    publish({ status: { kind: 'failed', during: 'install', message: describeError(err) } });
   }
 }
 

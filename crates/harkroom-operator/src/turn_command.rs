@@ -17,8 +17,197 @@ use harkroom_proto::p1::{RunnerLinkKind, RunnerLinkRequest, RunnerLinkResponse};
 use serde_json::{Map, Value, json};
 
 pub const COMMAND_CHECK_TOOL: &str = "command.check";
+/// codex PermissionRequest hook 이 자기가 세운 카드의 답을 묻는 도구 — 오퍼레이터가 그 턴 임대로 서버 `STATE_PATH` 에 묻는다.
+pub const COMMAND_STATE_TOOL: &str = "command.state";
 pub const MATCH_PATH: &str = "/agent/command-grants/match";
-const HOOK_ONLY_BODY: &str = "the hook link only answers command.check";
+pub const STATE_PATH: &str = "/agent/command-requests/state";
+const HOOK_ONLY_BODY: &str =
+    "the hook link only answers command.check, command.state and permission.request(kind=command)";
+
+/// hook 링크가 부를 수 있는 것: `command.check`·`command.state`·`permission.request`(kind=command 만).
+fn hook_allowed(name: Option<&str>, args: Option<&Map<String, Value>>) -> bool {
+    match name {
+        Some(COMMAND_CHECK_TOOL) | Some(COMMAND_STATE_TOOL) => true,
+        Some("permission.request") => {
+            args.and_then(|a| a.get("kind")).and_then(Value::as_str) == Some("command")
+        }
+        _ => false,
+    }
+}
+
+/// `command.state` — 그 턴 임대로 `{leaseId, token, requestId}` 를 서버에 묻고 `{state}` 만 돌려준다. 어느 단계든 실패면 `unknown`.
+/// hook 이 준 명령의 파일을 물을 때마다 여기서 다시 재서 `command`·`files` 로 싣는다. 못 재면 두 칸을 빼고 묻는다 — 서버는 두 칸이 없으면
+/// 허락된 승인을 쓰지 않는다(`changed`).
+fn state(
+    args: &Map<String, Value>,
+    agent_id: &str,
+    lease: Option<&TurnLease>,
+    post: MatchPost<'_>,
+    log: &dyn Fn(&str),
+) -> Value {
+    let unknown = json!({"state": "unknown"});
+    let Some(req) = args
+        .get("requestId")
+        .and_then(Value::as_str)
+        .filter(|r| !r.is_empty() && r.len() <= 64)
+    else {
+        return unknown;
+    };
+    let Some(lease) = lease.filter(|l| l.agent_id == agent_id) else {
+        return unknown;
+    };
+    let mut body = json!({"leaseId": lease.lease_id, "token": lease.token, "requestId": req});
+    if let Some(ExactCommandVerdict::Ok { command, files, .. }) = args
+        .get("command")
+        .and_then(Value::as_str)
+        .map(validate_exact_command)
+        && let Ok(digests) = measure_command_files(&files, false)
+    {
+        body["command"] = json!(command);
+        body["files"] = digests
+            .iter()
+            .map(|d| json!({"path": d.path, "sha256": d.sha256}))
+            .collect();
+    }
+    let (status, text) = match post(agent_id, STATE_PATH, body.to_string()) {
+        Ok(r) => r,
+        Err(e) => {
+            log(&format!("command.state: 상태 읽기 실패 — {e}"));
+            return unknown;
+        }
+    };
+    if status != 200 {
+        return unknown;
+    }
+    let r: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    match r.get("state").and_then(Value::as_str) {
+        Some(
+            s @ ("pending" | "granted" | "used" | "changed" | "denied" | "expired" | "unknown"),
+        ) => {
+            json!({"state": s})
+        }
+        _ => unknown,
+    }
+}
+
+/// hook 링크의 `permission.request` 인자에 `bindTurn: true` 를 넣는다(hook_allowed 가 kind=command 만 들인다).
+fn bind_turn(req: RunnerLinkRequest) -> RunnerLinkRequest {
+    match req {
+        RunnerLinkRequest::McpRequest {
+            id,
+            mut payload,
+            cause,
+            cwd,
+            turn_id,
+            command_files,
+        } => {
+            if let Some(a) = payload
+                .get_mut("params")
+                .and_then(|p| p.get_mut("arguments"))
+                .and_then(Value::as_object_mut)
+            {
+                a.insert("bindTurn".into(), Value::Bool(true));
+            }
+            RunnerLinkRequest::McpRequest {
+                id,
+                payload,
+                cause,
+                cwd,
+                turn_id,
+                command_files,
+            }
+        }
+        other => other,
+    }
+}
+
+/// 명령이 실행할 코드가 적힌 파일(`Makefile`·`package.json`)을 이 연결의 작업 폴더에서 잰다. 서버는 표시에만 쓴다 — 못 재면 빈 목록이고
+/// 요청은 그대로 간다. 파일 자리를 바꾸는 옵션이 있으면 어느 파일인지 모르니 재지 않는다.
+fn noted_files(command: &str, cwd: Option<&str>) -> Vec<Value> {
+    use harkroom_proto::command_line::read_line;
+    use harkroom_proto::readonly_command::Os;
+    const MOVES: &[&str] = &[
+        "-C",
+        "-f",
+        "-w",
+        "-F",
+        "-r",
+        "--directory",
+        "--file",
+        "--makefile",
+        "--prefix",
+        "--dir",
+        "--cwd",
+        "--filter",
+        "--workspace",
+        "--recursive",
+    ];
+    let Some(dir) = cwd.map(std::path::Path::new).filter(|d| d.is_absolute()) else {
+        return vec![];
+    };
+    let os = if cfg!(target_os = "macos") {
+        Os::Mac
+    } else {
+        Os::Linux
+    };
+    let Some(line) = read_line(command, os) else {
+        return vec![];
+    };
+    let words: Vec<&str> = line
+        .segments
+        .first()
+        .map(|s| s.split_ascii_whitespace().collect())
+        .unwrap_or_default();
+    let names: &[&str] = match words.first().copied() {
+        Some("make") => &["GNUmakefile", "makefile", "Makefile"],
+        Some("npm" | "pnpm" | "yarn") => &["package.json"],
+        _ => return vec![],
+    };
+    if words[1..]
+        .iter()
+        .any(|w| MOVES.iter().any(|m| w.starts_with(m)))
+    {
+        return vec![];
+    }
+    let Some(path) = names
+        .iter()
+        .find_map(|n| std::fs::canonicalize(dir.join(n)).ok())
+        .and_then(|p| p.to_str().map(str::to_owned))
+    else {
+        return vec![];
+    };
+    let arg = harkroom_proto::tool_rules::CommandFileArg {
+        path,
+        flag: String::new(),
+        secret: true,
+    };
+    measure_command_files(&[arg], false)
+        .unwrap_or_default()
+        .iter()
+        .map(|d| json!({"path": d.path, "sha256": d.sha256}))
+        .collect()
+}
+
+/// `permission.request`(kind=command) 인자의 `notedFiles` 를 **이 프로세스가 잰 값으로** 덮는다 — 부른 쪽이 적은 값은 언제나 지운다.
+fn put_noted_files(mut req: RunnerLinkRequest) -> RunnerLinkRequest {
+    if let RunnerLinkRequest::McpRequest { payload, cwd, .. } = &mut req
+        && let Some(a) = payload
+            .get_mut("params")
+            .and_then(|p| p.get_mut("arguments"))
+            .and_then(Value::as_object_mut)
+    {
+        a.remove("notedFiles");
+        let noted = a
+            .get("command")
+            .and_then(Value::as_str)
+            .map(|c| noted_files(c, cwd.as_deref()))
+            .unwrap_or_default();
+        if !noted.is_empty() {
+            a.insert("notedFiles".into(), Value::Array(noted));
+        }
+    }
+    req
+}
 
 /// 처리 결과 — 바로 답하거나, (파일 해시를 실어) 서버로 넘기거나, 다음 처리기로.
 #[derive(Debug)]
@@ -28,8 +217,8 @@ pub enum CommandStep {
     Pass(RunnerLinkRequest),
 }
 
-/// `POST MATCH_PATH` — 에이전트 자격의 오퍼레이터 자체 요청. `(status, body)` 또는 닿지 못함.
-pub type MatchPost<'a> = &'a dyn Fn(&str, String) -> Result<(u16, String), String>;
+/// `POST <path>`(`MATCH_PATH`·`STATE_PATH`) — 에이전트 자격의 오퍼레이터 자체 요청 `(agent, path, body)`. `(status, body)` 또는 닿지 못함.
+pub type MatchPost<'a> = &'a dyn Fn(&str, &str, String) -> Result<(u16, String), String>;
 
 fn tool_reply(id: &str, rpc: Value, value: &Value, is_error: bool) -> RunnerLinkResponse {
     let mut m = tool_result(rpc, value);
@@ -87,7 +276,7 @@ fn check(
             body["toolUseId"] = json!(cut);
         }
     }
-    let (status, text) = match post(agent_id, body.to_string()) {
+    let (status, text) = match post(agent_id, MATCH_PATH, body.to_string()) {
         Ok(r) => r,
         Err(e) => {
             log(&format!("command.check: match 실패 — {e}"));
@@ -119,7 +308,15 @@ pub fn maybe_handle(
             .map(str::to_string),
         _ => None,
     };
-    if kind == RunnerLinkKind::Hook && name.as_deref() != Some(COMMAND_CHECK_TOOL) {
+    let hook_args = match &req {
+        RunnerLinkRequest::McpRequest { payload, .. } => payload
+            .get("params")
+            .and_then(|p| p.get("arguments"))
+            .and_then(Value::as_object)
+            .cloned(),
+        _ => None,
+    };
+    if kind == RunnerLinkKind::Hook && !hook_allowed(name.as_deref(), hook_args.as_ref()) {
         return CommandStep::Reply(match req {
             RunnerLinkRequest::McpRequest { id, .. } => RunnerLinkResponse::McpError {
                 id,
@@ -133,6 +330,12 @@ pub fn maybe_handle(
             },
         });
     }
+    // hook 링크가 세우는 카드는 그 턴 임대에 묶는다(서버 `bindTurn`) — 승인이 첫 상태 읽기보다 먼저 와도 grant 가 스레드 범위로 새지 않게.
+    let req = if kind == RunnerLinkKind::Hook && name.as_deref() == Some("permission.request") {
+        bind_turn(req)
+    } else {
+        req
+    };
     let RunnerLinkRequest::McpRequest { id, payload, .. } = &req else {
         return CommandStep::Pass(req);
     };
@@ -157,16 +360,26 @@ pub fn maybe_handle(
         return CommandStep::Reply(tool_reply(id, rpc, &v, false));
     }
 
+    if name == COMMAND_STATE_TOOL {
+        // command.check 와 같은 까닭으로 hook 소켓에서만 — 상태 읽기가 허락된 1회 grant 를 쓰므로 모델이 MCP 로 먼저 쓰지 못하게.
+        if kind != RunnerLinkKind::Hook {
+            let v = json!({"state": "unknown", "error": {"code": "hook_only", "message": "command.state is answered only on the hook link"}});
+            return CommandStep::Reply(tool_reply(id, rpc, &v, true));
+        }
+        let v = state(&args, agent_id, lease, post, log);
+        return CommandStep::Reply(tool_reply(id, rpc, &v, false));
+    }
+
     if name == "permission.request"
         && args.get("kind").and_then(Value::as_str) == Some("command")
         && let Some(cmd) = args.get("command").and_then(Value::as_str)
     {
         // 판정에 걸리는 명령·파일 없는 명령은 서버가 정확한 거절 코드로 답한다 — 재지 않고 그대로 넘긴다(헤더 없음).
         let ExactCommandVerdict::Ok { files, .. } = validate_exact_command(cmd) else {
-            return CommandStep::Forward(req);
+            return CommandStep::Forward(put_noted_files(req));
         };
         if files.is_empty() {
-            return CommandStep::Forward(req);
+            return CommandStep::Forward(put_noted_files(req));
         }
         let digests = match measure_command_files(&files, true) {
             Ok(d) => d,
@@ -175,6 +388,8 @@ pub fn maybe_handle(
                 return CommandStep::Reply(tool_reply(id, rpc, &v, true));
             }
         };
+        // 서버로 가는 `notedFiles` 는 이 프로세스가 잰 것뿐이다.
+        let req = put_noted_files(req);
         let encoded = STANDARD.encode(serde_json::to_vec(&digests).unwrap_or_default());
         let RunnerLinkRequest::McpRequest {
             id,
@@ -219,6 +434,43 @@ mod tests {
         std::fs::canonicalize(d).unwrap()
     }
 
+    #[test]
+    fn noted_files_are_measured_here_and_only_where_the_file_is_certain() {
+        let d = tmp();
+        let dir = d.to_str().unwrap();
+        std::fs::write(d.join("Makefile"), "test:\n\ttrue\n").unwrap();
+        std::fs::write(d.join("package.json"), "{}").unwrap();
+        for c in ["make test", "npm run build", "make test | tail -5"] {
+            let v = noted_files(c, Some(dir));
+            assert_eq!(v.len(), 1, "{c}");
+            assert!(v[0]["path"].as_str().unwrap().starts_with(dir), "{c}");
+            assert_eq!(v[0]["sha256"].as_str().unwrap().len(), 64);
+        }
+        for c in [
+            "make -C /w test",
+            "make -f/w/M test",
+            "npm --prefix=/w run build",
+            "cd /w && make test",
+            "cargo test",
+        ] {
+            assert!(noted_files(c, Some(dir)).is_empty(), "{c}");
+        }
+        assert!(noted_files("make test", None).is_empty());
+        assert!(noted_files("make test", Some("rel")).is_empty());
+        // 부른 쪽이 적은 값은 남지 않는다.
+        let req = call(
+            "permission.request",
+            json!({"kind": "command", "command": "cargo test", "notedFiles": [{"path": "/x"}]}),
+            "c",
+            None,
+        );
+        let RunnerLinkRequest::McpRequest { payload, .. } = put_noted_files(req) else {
+            panic!()
+        };
+        assert!(payload["params"]["arguments"].get("notedFiles").is_none());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
     fn call(name: &str, args: Value, cause: &str, files: Option<&str>) -> RunnerLinkRequest {
         RunnerLinkRequest::McpRequest {
             id: "r1".into(),
@@ -245,10 +497,13 @@ mod tests {
         }
     }
 
-    fn no_post(_: &str, _: String) -> Result<(u16, String), String> {
+    fn no_post(_: &str, _: &str, _: String) -> Result<(u16, String), String> {
         panic!("서버에 묻지 않아야 한다")
     }
 
+    // 명령 파일은 `/` 절대 경로만 받는다(proto `is_clean_absolute_path`) — Windows 경로는 `relative_path` 로 거절돼
+    // 해시 없이 서버로 가고 서버가 같은 판정으로 거절한다(닫힌 쪽). Windows 는 아래 `windows_command_file_paths_fail_closed`.
+    #[cfg(unix)]
     #[test]
     fn link_command_files_are_stripped_and_only_measured_digests_go_out() {
         let d = tmp();
@@ -350,6 +605,9 @@ mod tests {
         }
     }
 
+    // 명령 파일은 `/` 절대 경로만 받는다(proto `is_clean_absolute_path`) — Windows 경로는 `relative_path` 로 거절돼
+    // 해시 없이 서버로 가고 서버가 같은 판정으로 거절한다(닫힌 쪽). Windows 는 아래 `windows_command_file_paths_fail_closed`.
+    #[cfg(unix)]
     #[test]
     fn command_check_uses_held_lease_measured_hash_and_cwd_and_returns_only_allow() {
         let d = tmp();
@@ -358,7 +616,8 @@ mod tests {
         let k = k.to_str().unwrap();
         let cmd = format!("kubectl --kubeconfig {k} --context rc get pods");
         let bodies = RefCell::new(Vec::<(String, Value)>::new());
-        let post = |agent: &str, b: String| {
+        let post = |agent: &str, p: &str, b: String| {
+            assert_eq!(p, MATCH_PATH);
             bodies
                 .borrow_mut()
                 .push((agent.to_string(), serde_json::from_str(&b).unwrap()));
@@ -467,7 +726,7 @@ mod tests {
             Ok((200, json!({"allow": true, "grantId": 3}).to_string())),
         ];
         for c in cases {
-            let post = |_: &str, _: String| c.clone();
+            let post = |_: &str, _: &str, _: String| c.clone();
             let r = maybe_handle(
                 call(COMMAND_CHECK_TOOL, json!({"command": cmd}), "c", None),
                 RunnerLinkKind::Hook,
@@ -480,6 +739,9 @@ mod tests {
         }
     }
 
+    // 명령 파일은 `/` 절대 경로만 받는다(proto `is_clean_absolute_path`) — Windows 경로는 `relative_path` 로 거절돼
+    // 해시 없이 서버로 가고 서버가 같은 판정으로 거절한다(닫힌 쪽). Windows 는 아래 `windows_command_file_paths_fail_closed`.
+    #[cfg(unix)]
     #[test]
     fn tool_use_id_is_cut_at_200_utf16_units_without_splitting_pairs() {
         let d = tmp();
@@ -490,7 +752,7 @@ mod tests {
             k.to_str().unwrap()
         );
         let got = RefCell::new(String::new());
-        let post = |_: &str, b: String| {
+        let post = |_: &str, _: &str, b: String| {
             let v: Value = serde_json::from_str(&b).unwrap();
             *got.borrow_mut() = v["toolUseId"].as_str().unwrap().to_string();
             Ok((200, "{}".into()))
@@ -510,5 +772,224 @@ mod tests {
             &|_| {},
         );
         assert_eq!(*got.borrow(), "a".repeat(199));
+    }
+
+    #[test]
+    fn hook_link_allows_state_and_command_requests_only() {
+        let hook = |name: &str, args: Value| {
+            maybe_handle(
+                call(name, args, "c", None),
+                RunnerLinkKind::Hook,
+                "agent-1",
+                None,
+                &no_post,
+                &|_| {},
+            )
+        };
+        // kind=command 가 아닌 permission.request·다른 도구는 hook 링크에서 403.
+        for (n, a) in [
+            (
+                "permission.request",
+                json!({"kind": "tool", "rule": "Bash(ls:*)"}),
+            ),
+            ("permission.request", json!({})),
+            ("message.post", json!({})),
+        ] {
+            assert!(
+                matches!(
+                    hook(n, a),
+                    CommandStep::Reply(RunnerLinkResponse::McpError { status: 403, .. })
+                ),
+                "{n}"
+            );
+        }
+        // kind=command 는 서버로 넘기되 bindTurn:true 를 싣는다(모델이 false 를 실어도 덮는다).
+        match hook(
+            "permission.request",
+            json!({"kind": "command", "command": "kubectl get pods", "reason": "r", "bindTurn": false}),
+        ) {
+            CommandStep::Forward(RunnerLinkRequest::McpRequest { payload, cause, .. }) => {
+                assert_eq!(payload["params"]["arguments"]["bindTurn"], json!(true));
+                assert_eq!(cause.as_deref(), Some("c"));
+            }
+            other => panic!("{other:?}"),
+        }
+        // 브릿지(모델) 링크의 permission.request 에는 넣지 않는다.
+        match maybe_handle(
+            call(
+                "permission.request",
+                json!({"kind": "command", "command": "kubectl get pods"}),
+                "c",
+                None,
+            ),
+            RunnerLinkKind::Bridge,
+            "agent-1",
+            None,
+            &no_post,
+            &|_| {},
+        ) {
+            CommandStep::Forward(RunnerLinkRequest::McpRequest { payload, .. }) => {
+                assert!(payload["params"]["arguments"].get("bindTurn").is_none());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn command_state_is_hook_only_and_returns_only_the_state_word() {
+        let l = lease();
+        let bodies = RefCell::new(Vec::<(String, String, Value)>::new());
+        let answer = RefCell::new(
+            json!({"state": "granted", "grantId": "g1", "decidedBy": "x"}).to_string(),
+        );
+        let post = |agent: &str, p: &str, b: String| {
+            bodies.borrow_mut().push((
+                agent.to_string(),
+                p.to_string(),
+                serde_json::from_str(&b).unwrap(),
+            ));
+            Ok((200, answer.borrow().clone()))
+        };
+        let run = |args: Value, kind: RunnerLinkKind, lease: Option<&TurnLease>| {
+            text(&maybe_handle(
+                call(COMMAND_STATE_TOOL, args, "c", None),
+                kind,
+                "agent-1",
+                lease,
+                &post,
+                &|_| {},
+            ))
+        };
+        let t = run(
+            json!({"requestId": "R1", "leaseId": "FORGED"}),
+            RunnerLinkKind::Hook,
+            Some(&l),
+        );
+        assert!(t.contains(r#"{\"state\":\"granted\"}"#), "{t}");
+        assert!(!t.contains("g1") && !t.contains("decidedBy"), "{t}");
+        let b = bodies.borrow()[0].clone();
+        assert_eq!((b.0.as_str(), b.1.as_str()), ("agent-1", STATE_PATH));
+        assert_eq!(
+            b.2,
+            json!({"leaseId": "L1", "token": "T1", "requestId": "R1"})
+        );
+        *answer.borrow_mut() = json!({"state": "changed"}).to_string();
+        let t = run(json!({"requestId": "R1"}), RunnerLinkKind::Hook, Some(&l));
+        assert!(t.contains(r#"{\"state\":\"changed\"}"#), "{t}");
+        // 브릿지에서는 hook_only, 서버로 안 나간다.
+        let n = bodies.borrow().len();
+        assert!(
+            run(json!({"requestId": "R1"}), RunnerLinkKind::Bridge, Some(&l)).contains("hook_only")
+        );
+        // 임대 없음·requestId 없음·모르는 낱말 → unknown(서버로 안 나가거나 낱말을 거른다).
+        assert!(
+            run(json!({"requestId": "R1"}), RunnerLinkKind::Hook, None).contains(r#"\"unknown\""#)
+        );
+        assert!(run(json!({}), RunnerLinkKind::Hook, Some(&l)).contains(r#"\"unknown\""#));
+        assert_eq!(bodies.borrow().len(), n);
+        *answer.borrow_mut() = json!({"state": "allow-everything"}).to_string();
+        assert!(
+            run(json!({"requestId": "R1"}), RunnerLinkKind::Hook, Some(&l))
+                .contains(r#"\"unknown\""#)
+        );
+    }
+
+    // 명령 파일은 `/` 절대 경로만 잰다 — Windows 에서는 못 재고 두 칸이 빠진다(닫힌 쪽).
+    #[cfg(unix)]
+    #[test]
+    fn command_state_measures_the_command_files_on_every_ask() {
+        let l = lease();
+        let bodies = RefCell::new(Vec::<Value>::new());
+        let post = |_: &str, _: &str, b: String| {
+            bodies.borrow_mut().push(serde_json::from_str(&b).unwrap());
+            Ok((200, json!({"state": "pending"}).to_string()))
+        };
+        let run = |args: Value| {
+            maybe_handle(
+                call(COMMAND_STATE_TOOL, args, "c", None),
+                RunnerLinkKind::Hook,
+                "agent-1",
+                Some(&l),
+                &post,
+                &|_| {},
+            )
+        };
+        // 명령을 주면 물을 때마다 파일을 다시 잰다. 부른 쪽이 적은 `files` 는 쓰지 않는다. 못 재면 두 칸이 빠진다.
+        let d = tmp();
+        let f = d.join("k");
+        let cmd = format!("kubectl --kubeconfig {} --context rc get pods", f.display());
+        let mut seen = Vec::new();
+        for text in ["one", "two"] {
+            std::fs::write(&f, text).unwrap();
+            run(
+                json!({"requestId": "R1", "command": cmd, "files": [{"path": "/x", "sha256": "0"}]}),
+            );
+            let b = bodies.borrow().last().unwrap().clone();
+            assert_eq!(b["command"], json!(cmd));
+            assert_eq!(b["files"].as_array().unwrap().len(), 1);
+            assert_eq!(b["files"][0]["path"], json!(f.to_str().unwrap()));
+            seen.push(b["files"][0]["sha256"].clone());
+        }
+        assert_ne!(seen[0], seen[1]);
+        std::fs::remove_dir_all(&d).unwrap();
+        run(json!({"requestId": "R1", "command": cmd}));
+        let b = bodies.borrow().last().unwrap().clone();
+        assert!(b.get("command").is_none() && b.get("files").is_none());
+    }
+
+    /// Windows 경로(드라이브·`\\?\` verbatim·`C:/`)의 명령 파일은 판정에서 거절된다 — 확인은 서버에 묻지 않고 막고,
+    /// 요청은 해시 없이 넘겨 서버가 같은 판정(`relative_path`)으로 거절한다. Windows 명령 파일 승인은 아직 없다(닫힌 쪽).
+    #[test]
+    fn windows_command_file_paths_fail_closed() {
+        for k in [r"C:\Users\x\k", r"\\?\C:\Users\x\k", "C:/Users/x/k"] {
+            let cmd = format!("kubectl --kubeconfig {k} --context rc get pods");
+            assert!(
+                !matches!(validate_exact_command(&cmd), ExactCommandVerdict::Ok { .. }),
+                "{cmd}"
+            );
+            let posted = RefCell::new(0);
+            let post = |_: &str, _: &str, _: String| {
+                *posted.borrow_mut() += 1;
+                Ok((200, json!({"allow": true, "grantId": "g1"}).to_string()))
+            };
+            let l = lease();
+            let res = maybe_handle(
+                call(COMMAND_CHECK_TOOL, json!({"command": cmd}), "cause-1", None),
+                RunnerLinkKind::Hook,
+                "agent-1",
+                Some(&l),
+                &post,
+                &|_| {},
+            );
+            assert!(
+                text(&res).contains(r#"{\"allow\":false}"#),
+                "{}",
+                text(&res)
+            );
+            assert_eq!(*posted.borrow(), 0);
+            let res = maybe_handle(
+                call(
+                    "permission.request",
+                    json!({"kind": "command", "command": cmd}),
+                    "cause-1",
+                    None,
+                ),
+                RunnerLinkKind::Bridge,
+                "agent-1",
+                None,
+                &no_post,
+                &|_| {},
+            );
+            assert!(
+                matches!(
+                    &res,
+                    CommandStep::Forward(RunnerLinkRequest::McpRequest {
+                        command_files: None,
+                        ..
+                    })
+                ),
+                "{res:?}"
+            );
+        }
     }
 }

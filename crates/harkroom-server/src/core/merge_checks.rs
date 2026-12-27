@@ -8,7 +8,7 @@
 //! 위임장 없는 끝난·만료 임대의 `lease_invalid`(그림자 포함)는 이른 거절 풀로 Rust 가 답한다. 12차: 카드 풀이 있으면 grant 는 있는데 사람 턴이 아닌 갈래(사슬 `causeChainRoot` — 통과면 `viaChain` 허락, 끊기면 `cause_not_human` 카드)도 Rust.
 //! P6-8 기준으로 판정 본체(1회 승인 소모·위임 판정·사슬·`merge_denial` 카드·그림자 감사)는 위 풀이 다 있으면 Rust 가 답한다.
 //! 아직 TS 로 넘기는 것은 다음뿐이다(넘기는 쪽은 임대를 읽기만 하고 쓰지 않는다):
-//! - 위임 스위치 env(`HARKROOM_MANDATE_ENFORCE`)를 모를 때, 또는 위 권한 풀(카드·승인·위임·enforce)이 모자랄 때.
+//! - 위 권한 풀(카드·승인·위임·enforce)이 모자랄 때.
 //! - 1회 승인 행이 보였다가 쓰기 풀 peek 에서 사라진 경합(TS 가 다시 판정한다).
 //! - 방어용 갈래: 임대 `channel_id`·`thread_root_id`, grant `granted_by` 가 null 인 행. 셋 다 스키마가 `not null` 이라
 //!   (086 `secret_turn_lease`, 055 `account_grant`) 실제로는 닿지 않는다 — sqlx 가 `Option` 으로 읽어서 남은 꼴이다.
@@ -816,9 +816,7 @@ async fn report_failed(
     let g = |k: &str| o.get(k).and_then(Value::as_str).map(str::to_owned);
     // `queued` 는 위임 v2 스위치가 켜졌을 때 감시(TS `autoWatchOnQueued`)를 건다 — 스위치를 모르거나 감시 풀이 없으면 TS 로.
     let queued_watch = if g("result").as_deref() == Some("queued") {
-        let v2 =
-            super::msg_post::delegation_v2(crate::env_once::get(&crate::env_once::DELEGATION_V2));
-        match queued_watch_pool(v2, watch) {
+        match queued_watch_pool(Some(true), watch) {
             Ok(p) => p,
             Err(()) => return Ok(Report::ToTs),
         }
@@ -1081,6 +1079,7 @@ async fn report_failed(
             &head_sha,
             &channel,
             &thread_root,
+            Some(&lease_id),
         )
         .await;
         // 감시가 안 걸렸으면 까닭을 감사 줄로 남긴다 — 머지돼도 아무도 깨우지 않는 큐 넣기를 뒤에서 찾을 수 있게.
@@ -1753,7 +1752,7 @@ pub fn shadow_detail_enforced(
 }
 
 /// 어느 쪽(Rust/TS)이 이 임대의 판정을 답하나. 스위치가 켜졌으면 `enforce_ok`(위임·카드·소모 권한), 꺼졌으면 위임장이 있을 때만 `mandate_ok`.
-/// 스위치를 **모르면**(`None` — 앞단에 `HARKROOM_MANDATE_ENFORCE` 가 없다) 언제나 TS 다: TS 가 어느 판정을 켰는지 알 수 없다.
+/// 운영은 언제나 `Some(true)` 다(옛 스위치 `HARKROOM_MANDATE_ENFORCE` 는 걷었다). `None`·`Some(false)` 는 시험이 옛 갈래를 볼 때만 준다.
 pub fn rust_answers(
     enforced: Option<bool>,
     has_mandate: bool,
@@ -1955,53 +1954,24 @@ async fn record_shadow(
             gh_user: a.gh_user.map(str::to_string),
         }
     });
-    if super::lease_read::mandate_enforced_env() == Some(true) {
-        let origin = shadow_origin(pool, lease)
-            .await
-            .unwrap_or(("unknown", false, false));
-        crate::write::record_audit(
-            pool,
-            crate::write::AuditEntry {
-                action: "mandate.shadow",
-                actor_id: Some(agent),
-                actor_handle: None,
-                target: Some(scope),
-                ip: None,
-                detail: shadow_detail_enforced(
-                    chain_verdict,
-                    via_approval,
-                    lease.mandate_id.as_deref(),
-                    used_line,
-                    agent,
-                    scope,
-                    &lease.id,
-                    origin,
-                ),
-            },
-        )
-        .await;
-        return;
-    }
-    let line = if lease.mandate_id.is_some() {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as i64);
-        let action = merge_action(o);
-        match super::mandate_line_match::find_line(
-            pool,
-            lease.mandate_id.as_deref(),
-            agent,
-            &action,
-            now_ms,
-        )
-        .await
-        {
-            Ok(l) => l,
-            Err(_) => return,
+    // 일에 묶은 위임장으로 본 판정과도 견준다 — 같은 꼴(요청 밖, 읽기만, 판정은 그대로).
+    super::auth_work_shadow::merge_shadow(|| {
+        let a = merge_action(o);
+        super::auth_work_shadow::MergeFacts {
+            agent: agent.to_string(),
+            channel: lease.channel_id.clone(),
+            thread: lease.thread_root_id.clone(),
+            lease: lease.id.clone(),
+            verdict: chain_verdict.to_string(),
+            approval: via_approval.is_some(),
+            used_line: used_line.map(|l| l.id.clone()),
+            repo: a.repo.to_string(),
+            pr: a.pr,
+            head: a.head.map(str::to_string),
+            gh_user: a.gh_user.map(str::to_string),
         }
-    } else {
-        None
-    };
+    });
+    // 위임장 강제는 언제나 켬(옛 스위치 `HARKROOM_MANDATE_ENFORCE` 는 걷었다) — 강제 판정의 그림자 기록만 남긴다.
     let origin = shadow_origin(pool, lease)
         .await
         .unwrap_or(("unknown", false, false));
@@ -2013,10 +1983,11 @@ async fn record_shadow(
             actor_handle: None,
             target: Some(scope),
             ip: None,
-            detail: shadow_detail(
+            detail: shadow_detail_enforced(
                 chain_verdict,
+                via_approval,
                 lease.mandate_id.as_deref(),
-                line.as_ref(),
+                used_line,
                 agent,
                 scope,
                 &lease.id,
@@ -2183,8 +2154,9 @@ async fn checks_allow(
     now: &str,
 ) -> sqlx::Result<Option<Response>> {
     let g = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or_default();
-    let switch = super::lease_read::mandate_enforced_env();
-    let enforced = switch == Some(true);
+    // 위임장 강제는 언제나 켬(옛 스위치 `HARKROOM_MANDATE_ENFORCE` 는 걷었다).
+    let switch = Some(true);
+    let enforced = true;
     if !rust_answers(switch, lease.mandate_id.is_some(), mandate, enforce && card) {
         return Ok(None);
     }
@@ -2537,7 +2509,19 @@ async fn checks_early(
     let g = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or_default();
     let now = super::merge_approval_peek::db_now(pool).await?;
     let lease = super::lease_read::read_lease(pool, g("leaseId"), g("token"), &now).await?;
-    let Some(code) = early_denial(lease.as_ref(), agent, operator, g("repo")) else {
+    // R2 C3 — 정리 회차 임대로는 머지를 열지 않는다(카드로도 풀지 않는다: denialId 없이 닫는다).
+    let bg_round = match lease.as_ref() {
+        Some(l) if l.agent_id == agent && l.operator_id.as_deref() == Some(operator) => {
+            super::lease_read::is_bg_round(pool, &l.id).await?
+        }
+        _ => false,
+    };
+    let early = if bg_round {
+        Some("bg_round_not_allowed")
+    } else {
+        early_denial(lease.as_ref(), agent, operator, g("repo"))
+    };
+    let Some(code) = early else {
         return match lease.as_ref() {
             Some(l) if allow && !l.expired && !l.ended => {
                 checks_allow(
@@ -2600,7 +2584,7 @@ pub async fn decide_with_all_pools(
         true,
         true,
         true,
-        super::lease_read::mandate_enforced_env(),
+        Some(true),
         None,
         agent,
         operator,
@@ -2637,7 +2621,7 @@ pub async fn checks_route(
             st.card.is_some(),
             st.mandate,
             st.enforce,
-            super::lease_read::mandate_enforced_env(),
+            Some(true),
             st.approve.as_ref(),
             &me.id,
             op,
@@ -2743,7 +2727,7 @@ mod tests {
         }
     }
 
-    /// 앞단에 `HARKROOM_MANDATE_ENFORCE` 가 없으면(스위치 모름) 판정은 DB 를 건드리기 전에 TS 로 넘어간다 — 닿지 않는 풀을 줘도
+    /// 스위치 인자가 `None` 이면(시험용 seam) 판정은 DB 를 건드리기 전에 TS 로 넘어간다 — 닿지 않는 풀을 줘도
     /// 오류가 아니라 `None`(→ TS)이다. 값이 있으면 임대를 읽으러 가서 이 풀에서는 오류가 난다.
     #[tokio::test]
     async fn unset_mandate_switch_leaves_merge_checks_to_ts() {

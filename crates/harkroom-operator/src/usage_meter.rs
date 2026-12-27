@@ -173,23 +173,41 @@ impl UsageMeters {
         json!({ "measuredAtMs": crate::provider_usage::ms_value(at), "accounts": accounts })
     }
 
-    /// TS `codexAccounts.providerUsage(req)` — 시스템 기본 로그인(`''`) 먼저, 그다음 계정 폴더.
-    pub fn codex_snapshot(&self, system_home: &Path, root: &Path, req: &UsageRequest) -> Value {
+    /// 시스템 기본 로그인(`''`) 먼저, 그다음 풀 구조의 계정마다(`pool` 을 싣는다 — 화면이 (풀, 계정)으로 찾는다).
+    ///
+    /// **로그인 파일이 없는 폴더에서는 codex 를 띄우지 않는다.** codex 는 `CODEX_HOME` 으로 받은 폴더에 `skills/`·`tmp/` 를
+    /// 만든다 — 풀 폴더를 계정으로 잘못 보고 띄우면 그 둘이 풀의 계정으로 잡히고 러너가 그리로 넘어간다. 풀 설정 파일이
+    /// 없는 옛 꼴에서는 로그인한 계정이 없는 풀 폴더와 계정 폴더가 이름만으로 갈리지 않아, 이 판정이 마지막 막이다.
+    pub fn codex_snapshot(&self, system_home: &Path, layout: &Layout, req: &UsageRequest) -> Value {
         let at = (self.now)();
-        let mut homes = vec![(String::new(), system_home.to_path_buf())];
-        homes.extend(
-            crate::codex_accounts::subdirs(root)
-                .into_iter()
-                .map(|n| (n.clone(), root.join(n))),
-        );
-        let measured = in_batches(&homes, |(account, home)| {
-            let forced = req.force && req.account.as_ref().is_none_or(|a| a == account);
+        let mut homes = vec![(None, String::new(), system_home.to_path_buf())];
+        homes.extend(layout.pools.iter().flat_map(|(pool, accounts)| {
+            accounts
+                .iter()
+                .map(move |a| (Some(pool.clone()), a.name.clone(), a.dir.clone()))
+        }));
+        let measured = in_batches(&homes, |(pool, account, home)| {
+            if pool.is_some()
+                && !harkroom_accounts::account_logged_in(
+                    harkroom_accounts::AccountHarness::Codex,
+                    home,
+                )
+            {
+                return Measured::failed(at, "no-credentials");
+            }
+            // 풀을 안 싣는 앱이 있다 — 그때는 이름이 같은 계정을 풀마다 다 새로 잰다.
+            let forced = req.force
+                && req.account.as_ref().is_none_or(|a| a == account)
+                && req
+                    .pool
+                    .as_ref()
+                    .is_none_or(|p| p == pool.as_deref().unwrap_or_default());
             self.measure_codex(home, at, mode(forced))
         });
         let accounts = homes
             .iter()
             .zip(measured)
-            .map(|((account, _), m)| entry(account, None, &m))
+            .map(|((pool, account, _), m)| entry(account, pool.as_deref(), &m))
             .collect::<Vec<_>>();
         json!({ "measuredAtMs": crate::provider_usage::ms_value(at), "accounts": accounts })
     }

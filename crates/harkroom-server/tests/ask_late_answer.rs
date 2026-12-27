@@ -1,7 +1,7 @@
-//! 닫힌 선택 카드에 늦게 온 답(`core::ask`)을 실제 Postgres 로 본다 — 「글로 답해 닫힌」(`replied`) 카드만 늦은 답을 받고
+//! 닫힌 선택 카드에 늦게 온 답(`core::ask`)을 실제 Postgres 로 본다 — 「글로 답해 닫힌」(`replied`)·「보류한」(`held`) 카드만 늦은 답을 받고
 //! (화면의 「그래도 고르기」), 그 밖의 닫힘(답하지 않기 `declined`·대체 `superseded`·만료 `expired`·사유 없는 옛 닫힘)은
 //! 답을 적지 않고 물어본 쪽도 깨우지 않는다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
-use harkroom_server::core::ask::answer_with_option;
+use harkroom_server::core::ask::{answer_with_option, hold_card};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -96,6 +96,11 @@ async fn only_a_card_closed_by_a_reply_takes_a_late_answer() {
             true,
         ),
         (
+            "held",
+            json!({ "closedAt": "2026-01-01T00:00:00Z", "closedBy": human, "closedReason": "held" }),
+            true,
+        ),
+        (
             "declined",
             json!({ "closedAt": "2026-01-01T00:00:00Z", "closedBy": human, "closedReason": "declined" }),
             false,
@@ -134,4 +139,55 @@ async fn only_a_card_closed_by_a_reply_takes_a_late_answer() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // 보류로 닫기 — 사람만, 사람 앞 보통 카드에만. 닫히면 물어본 쪽이 한 번 깨고, 그 뒤 늦은 답도 받는다.
+    let reason = |id: String| {
+        let admin = admin.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "select meta->'ask'->>'closedReason' from message where id = $1::uuid",
+            )
+            .bind(id)
+            .fetch_one(&admin)
+            .await
+            .unwrap()
+        }
+    };
+    let mut conn = admin.acquire().await.unwrap();
+    let id = card(&admin, &ch, &agent, json!({})).await;
+    assert!(!hold_card(&admin, &mut conn, &id, &agent).await.unwrap());
+    assert_eq!(reason(id.clone()).await, None);
+    assert!(hold_card(&admin, &mut conn, &id, &human).await.unwrap());
+    assert_eq!(reason(id.clone()).await.as_deref(), Some("held"));
+    assert_eq!(wakes(&admin, &agent, &id).await, 1);
+    // 이미 보류한 카드를 다시 보류하면 닫기 길이 늘 그렇듯 지금 글을 그대로 돌려준다 — 다시 쓰지도 다시 깨우지도 않는다.
+    assert!(hold_card(&admin, &mut conn, &id, &human).await.unwrap());
+    assert_eq!(reason(id.clone()).await.as_deref(), Some("held"));
+    assert_eq!(wakes(&admin, &agent, &id).await, 1);
+    assert!(
+        answer_with_option(&admin, &mut conn, &id, &human, "b")
+            .await
+            .unwrap()
+    );
+    assert_eq!(answered_with(&admin, &id).await.as_deref(), Some("b"));
+
+    // 에이전트 앞 카드는 보류할 수 없다.
+    let to_agent = card(
+        &admin,
+        &ch,
+        &agent,
+        json!({ "to": { "kind": "account", "accountId": agent } }),
+    )
+    .await;
+    assert!(
+        !hold_card(&admin, &mut conn, &to_agent, &human)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !hold_card(&admin, &mut conn, &to_agent, &agent)
+            .await
+            .unwrap()
+    );
+    assert_eq!(reason(to_agent).await, None);
 }

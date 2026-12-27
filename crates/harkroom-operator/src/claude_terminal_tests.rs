@@ -1,7 +1,12 @@
 //! TS 옛 Node 오퍼레이터(P3 에서 지움)의 `test/claudeAccountTerminal.test.ts` 의 openTerminal·terminalScript 칸 이식.
+// 유닉스 전용 시험만 쓰는 도우미가 Windows 에서 안 쓰인다고 경고하지 않게.
+#![cfg_attr(windows, allow(dead_code))]
 use super::*;
+#[cfg(unix)]
 use crate::claude_accounts::ClaudeAccounts;
 use std::cell::RefCell;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 fn tmpdir(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!(
@@ -19,6 +24,7 @@ fn cwd_of(script: &str) -> String {
     line["cd '".len()..line.rfind("' || exit 1").unwrap()].to_string()
 }
 
+#[cfg(unix)]
 #[test]
 fn writes_and_opens_the_account_script_with_a_fresh_trusted_workdir() {
     let root = tmpdir("open");

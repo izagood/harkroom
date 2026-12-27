@@ -22,7 +22,7 @@ const lines = () => screen.getAllByTestId('system-record-line').map((el) => el.t
 beforeEach(() => {
   usePrefsStore.getState().setLocale('ko');
   setController({
-    api: { threadTurns: vi.fn(async () => []), agentWakes: vi.fn(async () => []), threadWork: vi.fn(async () => []) },
+    api: { threadTurns: vi.fn(async () => []), agentWakes: vi.fn(async () => []), threadWork: vi.fn(async () => []), threadWorkAll: vi.fn(async () => []) },
     openMessage: vi.fn(async () => undefined),
     reply: vi.fn(async () => undefined), closeThread: vi.fn(), openThread: vi.fn(), retryThread: vi.fn(async () => undefined),
   } as unknown as Controller);

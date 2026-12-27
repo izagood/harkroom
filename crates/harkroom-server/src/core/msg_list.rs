@@ -36,6 +36,23 @@ struct Sql {
     /// `message.read` 의 `turnId` 갈래 — 스레드·채널 since 문장에 「내가 그 턴에 쓴 글」 조건만 더한 것([`turn_scoped`]).
     thread_since_turn: String,
     since_turn: String,
+    /// `message.read` 의 거르기 갈래(TC2+CL-7) — since 문장에 [`FILTER_COND`] 만 더한 것([`filter_scoped`]).
+    thread_since_filtered: String,
+    since_filtered: String,
+    /// CL-9 N4 — 스레드 두 피드(`lane=human` 채팅 · `lane=work` 작업 로그). 스레드 갈래 넷과 hasMore 에 칸 조건만 더한 것([`lane_scoped`]).
+    lane_human: LaneSql,
+    lane_work: LaneSql,
+}
+
+/// 한 피드(칸)의 스레드 갈래 — [`Sql`] 의 `thread_*`·`has_older_thread` 와 같은 자리·같은 bind.
+struct LaneSql {
+    thread_around: String,
+    thread_before: String,
+    thread_since: String,
+    thread_latest: String,
+    has_older_thread: String,
+    /// 작업 로그 글이 어느 일(위임·계획 단계)의 글인지 — [`WORK_OF_SQL`]. 채팅 피드는 쓰지 않는다.
+    work_of: bool,
 }
 
 /// 갈래 문장을 감싼다 — 행마다 (본문 json, id, seq, 머리인가). 갈래는 모두 seq 오름차순으로 끝나므로 겉 `order by` 가 같은 순서다.
@@ -61,10 +78,13 @@ fn sql() -> &'static Sql {
     S.get_or_init(|| {
         let v: Value = serde_json::from_str(include_str!("../../golden/sql_fragments.json"))
             .expect("golden/sql_fragments.json");
+        // CL-4 — 답글 수를 사람 칸만 센다(마이그레이션 239).
         let frag = |k: &str| {
-            v[k].as_str()
-                .unwrap_or_else(|| panic!("golden fragment {k}"))
-                .to_string()
+            super::chat_lane::reply_count_sql(
+                v[k].as_str()
+                    .unwrap_or_else(|| panic!("golden fragment {k}"))
+                    .to_string(),
+            )
         };
         Sql {
             thread_around: wrap(&frag("list_messages_threadAround")),
@@ -106,8 +126,155 @@ fn sql() -> &'static Sql {
                 "$4",
                 "$5",
             )),
+            thread_since_filtered: wrap(&filter_scoped(
+                &frag("list_messages_threadSince"),
+                "m.seq > $3 and",
+                "$5",
+            )),
+            since_filtered: wrap(&filter_scoped(
+                &frag("list_messages_since"),
+                "m.seq > $2 and",
+                "$4",
+            )),
+            lane_human: lane_sql(&frag, FeedLane::Chat),
+            lane_work: lane_sql(&frag, FeedLane::Work),
         }
     })
+}
+
+/// CL-9 N4 — 스레드 목록의 피드 칸(`lane=`). 채팅(`human`)·작업 로그(`work`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedLane {
+    /// 사람 채팅 줄기. 칸이 비어 있는 글(N2 이관 전 옛 글·TS 로 넘어간 글)도 여기 — 규칙 4 「못 정하면 채팅」(숨기지 않는 쪽).
+    Chat,
+    /// 작업 로그 줄기 — `lane = 'work'` 로 찍힌 글만. 글마다 어느 일의 것인지(`work`) 붙는다.
+    Work,
+}
+
+impl FeedLane {
+    /// 답글(머리 아님)에 거는 조건 — 머리 글은 두 피드 모두에 늘 실린다(스레드 집계·계획 진행률이 머리에 붙는다).
+    fn cond(self, col: &str) -> String {
+        match self {
+            FeedLane::Chat => format!("coalesce({col}, 'human') = 'human' and"),
+            FeedLane::Work => format!("{col} = 'work' and"),
+        }
+    }
+}
+
+/// 스레드 갈래에 피드 칸 조건을 더한다 — 답글을 고르는 기준 조건(`anchor`) 바로 뒤. 기준 조건이 없으면 골든 문장이 바뀐 것이니
+/// 시작할 때 터뜨린다(조용히 칸 조건 없는 문장을 쓰지 않는다).
+fn lane_scoped(branch: &str, anchor: &str, cond: &str) -> String {
+    assert!(
+        branch.contains(anchor),
+        "lane_scoped: 기준 조건 `{anchor}` 이 없다"
+    );
+    branch.replace(anchor, &format!("{anchor} {cond}"))
+}
+
+fn lane_sql(frag: &dyn Fn(&str) -> String, lane: FeedLane) -> LaneSql {
+    const REPLIES: &str = "m.channel_id = $1::uuid and m.thread_root_id = $2::uuid and";
+    let m = lane.cond("m.lane");
+    LaneSql {
+        thread_around: wrap(&lane_scoped(
+            &frag("list_messages_threadAround"),
+            REPLIES,
+            &m,
+        )),
+        thread_before: wrap(&lane_scoped(
+            &frag("list_messages_threadBefore"),
+            REPLIES,
+            &m,
+        )),
+        thread_since: wrap(&lane_scoped(
+            &frag("list_messages_threadSince"),
+            REPLIES,
+            &m,
+        )),
+        thread_latest: wrap(&lane_scoped(
+            &frag("list_messages_threadLatest"),
+            REPLIES,
+            &m,
+        )),
+        has_older_thread: lane_scoped(
+            &frag("has_older_thread"),
+            "thread_root_id = $2::uuid and",
+            &lane.cond("lane"),
+        ),
+        work_of: lane == FeedLane::Work,
+    }
+}
+
+/// 작업 로그 글 → 어느 일의 글인가(CL-9 N5). `$1` 스레드 머리, `$2` 글 id 들. 글에 적힌 `message.work_id`(240)를 그대로 읽는다 —
+/// 추론하지 않는다. 그 일이 위임이 낳은 작업이면 위임 id·계획 단계를 같이 준다. `work_id` 가 빈 글(240 전 옛 글 — N2 이관이 채운다,
+/// 쓴 이에게 열린 작업이 없던 글)은 행이 없고 `work` 는 null 이다.
+pub const WORK_OF_SQL: &str = "select m.id::text, w.id::text, w.delegation_id::text, d.plan_step_id \
+     from message m join work w on w.id = m.work_id \
+     left join team_delegation d on d.id = w.delegation_id \
+     where m.id = any($2::uuid[]) and m.thread_root_id = $1::uuid and w.thread_root_id = $1::uuid";
+
+/// 행 본문(JSON 객체 글자)에 키 하나를 붙인다. 이미 그 키가 있으면 값을 바꾼다 — 키가 둘이 되지 않는다.
+/// 없으면 끝 `}` 앞에 이어 붙여 다른 키의 차례를 그대로 둔다.
+pub(crate) fn put_key(body: &mut String, key: &str, value: &Value) {
+    let has = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v.as_object().map(|o| o.contains_key(key)));
+    match has {
+        Some(false) => {
+            if let Some(stripped) = body.strip_suffix('}') {
+                let empty = stripped.trim_end().ends_with('{');
+                let mut b = String::with_capacity(body.len() + key.len() + 64);
+                b.push_str(stripped);
+                if !empty {
+                    b.push(',');
+                }
+                b.push_str(&Value::from(key).to_string());
+                b.push(':');
+                b.push_str(&value.to_string());
+                b.push('}');
+                *body = b;
+            }
+        }
+        Some(true) => {
+            if let Ok(Value::Object(mut o)) = serde_json::from_str::<Value>(body) {
+                o.insert(key.to_owned(), value.clone());
+                *body = Value::Object(o).to_string();
+            }
+        }
+        // 객체가 아니면 건드리지 않는다.
+        None => {}
+    }
+}
+
+/// 작업 로그 행마다 `work: {id, delegationId, planStepId}` 를 붙인다(일에 안 붙은 글은 `work: null`). 머리 행은 건드리지 않는다.
+async fn attach_work_of(pool: &PgPool, root: &str, rows: &mut [Row]) -> Result<(), sqlx::Error> {
+    let ids: Vec<String> = rows
+        .iter()
+        .filter(|r| !r.is_root && r.thread_root_id.is_some())
+        .map(|r| r.id.clone())
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let got: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(WORK_OF_SQL)
+        .bind(root)
+        .bind(&ids)
+        .fetch_all(pool)
+        .await?;
+    let by: HashMap<String, (String, Option<String>, Option<String>)> =
+        got.into_iter().map(|(m, w, d, s)| (m, (w, d, s))).collect();
+    for r in rows.iter_mut() {
+        if r.is_root || r.thread_root_id.is_none() {
+            continue;
+        }
+        let work = match by.get(&r.id) {
+            Some((w, d, step)) => {
+                serde_json::json!({"id": w, "delegationId": d, "planStepId": step})
+            }
+            None => Value::Null,
+        };
+        put_key(&mut r.body, "work", &work);
+    }
+    Ok(())
 }
 
 /// since 갈래 문장에 「작성자 = 나, `meta.turnId` = 그 턴」 조건을 더한다 — 러너가 턴 뒤·턴 도중에 「이 턴이 무엇을 올렸나」를 물을 때
@@ -121,6 +288,88 @@ fn turn_scoped(branch: &str, anchor: &str, author: &str, turn: &str) -> String {
     branch.replace(
         anchor,
         &format!("{anchor} m.author_id = {author}::uuid and m.meta->>'turnId' = {turn} and"),
+    )
+}
+
+/// `message.read` 의 선택 거르기(TC2+CL-7). 모든 칸이 비면 거르기가 아니다([`ListFilter::is_empty`]) — 옛 문장 그대로 읽는다.
+/// 칸끼리는 「그리고」, 한 칸 안의 목록은 「또는」이다.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ListFilter {
+    /// 작성자 계정 종류(`account.kind`: `human`·`agent`). kind `system` 줄의 작성자는 그 줄을 일으킨 계정이라 같이 걸린다 —
+    /// 사람이 쓴 글만 원하면 `kinds: ["user"]` 를 함께 준다.
+    pub author_kind: Option<String>,
+    /// 글 kind(`user`·`system`·`progress`·`wake`).
+    pub kinds: Option<Vec<String>>,
+    /// `meta.kind`(보고 `report`·위임 `delegation`·카드 `ask`·목적 다시 알림 `wake` …). meta.kind 가 없는 글은 걸리지 않는다.
+    pub meta_kinds: Option<Vec<String>>,
+    /// 뺄 `meta.kind` — meta.kind 가 없는 글은 남는다. 서버의 목적 다시 알림 줄은 글 kind 가 `user` 이고 meta.kind 가 `wake` 다.
+    pub exclude_meta_kinds: Option<Vec<String>>,
+    /// 칸 표지(`human`·`work`). 표지 없는 글(옛 글·표지를 안 찍는 입구·스위치 꺼짐)은 `unset` 을 적을 때만 걸린다.
+    pub lanes: Option<Vec<String>>,
+    /// 계획 단계 id — (스레드, 단계)에 묶인 글: 그 단계에 이은 글·카드(`links`), 그 단계로 넘긴 위임 글, 그 위임을 닫은 글.
+    /// 단계 id 는 스레드마다 따로라 스레드 머리(`threadRootId`)와 함께만 쓴다.
+    pub plan_step: Option<String>,
+}
+
+impl ListFilter {
+    pub fn is_empty(&self) -> bool {
+        *self == ListFilter::default()
+    }
+
+    /// 문장에 묶는 jsonb 한 덩이 — 빈 칸은 키를 싣지 않는다(문장은 키가 없으면 그 조건을 건너뛴다). `root` 는 단계 조건의 스레드.
+    fn to_param(&self, root: Option<&str>) -> Value {
+        let mut o = Map::new();
+        let mut put = |k: &str, v: Option<Value>| {
+            if let Some(v) = v {
+                o.insert(k.to_owned(), v);
+            }
+        };
+        put("authorKind", self.author_kind.clone().map(Value::from));
+        put("kinds", self.kinds.clone().map(Value::from));
+        put("metaKinds", self.meta_kinds.clone().map(Value::from));
+        put(
+            "excludeMetaKinds",
+            self.exclude_meta_kinds.clone().map(Value::from),
+        );
+        put("lanes", self.lanes.clone().map(Value::from));
+        put("planStepId", self.plan_step.clone().map(Value::from));
+        put("root", root.map(Value::from));
+        Value::Object(o)
+    }
+}
+
+/// 거르기 조건 — `{p}` 는 [`ListFilter::to_param`] 을 묶은 자리. 키가 없는 칸은 참이다. 단계 조건은 스레드 머리(`root`)가 있어야 걸린다
+/// (없으면 거짓 — 도구가 먼저 거절한다).
+const FILTER_COND: &str = "({p}::jsonb->>'authorKind' is null or exists (\
+  select 1 from account fa where fa.id = m.author_id and fa.kind = {p}::jsonb->>'authorKind')) and \
+({p}::jsonb->'kinds' is null or m.kind in (select jsonb_array_elements_text({p}::jsonb->'kinds'))) and \
+({p}::jsonb->'metaKinds' is null or m.meta->>'kind' in (select jsonb_array_elements_text({p}::jsonb->'metaKinds'))) and \
+({p}::jsonb->'excludeMetaKinds' is null or coalesce(m.meta->>'kind', '') not in (\
+  select jsonb_array_elements_text({p}::jsonb->'excludeMetaKinds'))) and \
+({p}::jsonb->'lanes' is null or coalesce(m.lane, 'unset') in (select jsonb_array_elements_text({p}::jsonb->'lanes'))) and \
+({p}::jsonb->>'planStepId' is null or m.id in (\
+  select d.message_id from team_delegation d \
+   where d.thread_root_id = ({p}::jsonb->>'root')::uuid and d.plan_step_id = {p}::jsonb->>'planStepId' \
+  union all \
+  select i.closed_by_message_id from team_delegation d join team_delegation_item i on i.delegation_id = d.id \
+   where d.thread_root_id = ({p}::jsonb->>'root')::uuid and d.plan_step_id = {p}::jsonb->>'planStepId' \
+     and i.closed_by_message_id is not null \
+  union all \
+  select (l->>coalesce(case l->>'kind' when 'card' then 'messageId' when 'message' then 'id' end, '-'))::uuid \
+    from thread_plan tp, jsonb_array_elements(tp.doc->'steps') st, jsonb_array_elements(coalesce(st->'links', '[]'::jsonb)) l \
+   where tp.root_id = ({p}::jsonb->>'root')::uuid and st->>'id' = {p}::jsonb->>'planStepId' \
+     and l->>'kind' in ('card', 'message'))) and";
+
+/// since 갈래 문장에 거르기 조건([`FILTER_COND`])을 더한다 — [`turn_scoped`] 와 같은 자리(기준 조건 바로 뒤). 기준 조건이 없으면 골든
+/// 문장이 바뀐 것이니 시작할 때 터뜨린다.
+fn filter_scoped(branch: &str, anchor: &str, param: &str) -> String {
+    assert!(
+        branch.contains(anchor),
+        "filter_scoped: 기준 조건 `{anchor}` 이 없다"
+    );
+    branch.replace(
+        anchor,
+        &format!("{anchor} {}", FILTER_COND.replace("{p}", param)),
     )
 }
 
@@ -193,6 +442,8 @@ struct Query {
     limit: Option<i64>,
     thread: Option<String>,
     feed: bool,
+    /// CL-9 N4 — 스레드 피드 칸(`lane=human|work`). 스레드(`thread=`)와만 쓴다.
+    lane: Option<FeedLane>,
 }
 
 /// TS 의 zod 쿼리 검사와 같은 판정. 모르는 키는 버린다(zod strip). 같은 키가 둘 이상이면 배열이라 zod 가 거절한다.
@@ -234,7 +485,16 @@ fn parse_query(raw: Option<&str>) -> Result<Query, &'static str> {
             Some("1") => true,
             Some(_) => return Err("feed: must be 1"),
         },
+        lane: match one("lane")? {
+            None => None,
+            Some("human") => Some(FeedLane::Chat),
+            Some("work") => Some(FeedLane::Work),
+            Some(_) => return Err("lane: must be human or work"),
+        },
     };
+    if q.lane.is_some() && q.thread.is_none() {
+        return Err("lane goes with thread (the two feeds are per thread)");
+    }
     if [q.before, q.since, q.around].iter().flatten().count() > 1 {
         return Err("before, since and around are different directions — send one");
     }
@@ -688,7 +948,119 @@ async fn attach_plan_progress(
             r.body.push('}');
         }
     }
+    attach_thread_title(conn, rows, &roots).await
+}
+
+/// 스레드 제목(마이그 250) — 제목이 적힌 머리 행에만 `threadTitle: { agent, manual }` 을 단다(없으면 키가 없다 → 앱은 규칙 제목).
+/// 계획판 목표는 여기 싣지 않는다 — 앱이 계획판을 읽은 자리에서 끼운다.
+async fn attach_thread_title(
+    conn: &mut sqlx::PgConnection,
+    rows: &mut [Row],
+    roots: &[String],
+) -> Result<(), sqlx::Error> {
+    let got: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "select thread_root_id::text, agent_title, manual_title from thread_title \
+         where thread_root_id = any($1::uuid[]) and (agent_title is not null or manual_title is not null)",
+    )
+    .bind(roots)
+    .fetch_all(&mut *conn)
+    .await?;
+    if got.is_empty() {
+        return Ok(());
+    }
+    let titles: HashMap<String, Value> = got
+        .into_iter()
+        .map(|(id, agent, manual)| {
+            (
+                id,
+                super::thread_title::TitleRow { agent, manual }.to_json(),
+            )
+        })
+        .collect();
+    for r in rows.iter_mut().filter(|r| r.is_root) {
+        if let Some(t) = titles.get(&r.id)
+            && r.body.ends_with('}')
+        {
+            r.body.pop();
+            r.body.push_str(",\"threadTitle\":");
+            r.body.push_str(&t.to_string());
+            r.body.push('}');
+        }
+    }
     Ok(())
+}
+
+/// 글 하나(`GET /messages/{id}`)에 목록과 같은 `threadTitle` 을 단다 — 제목은 머리 글에만 있으므로 답글·제목 없는 글은 그대로다.
+pub(crate) async fn attach_title_of(
+    pool: &PgPool,
+    id: &str,
+    body: &mut String,
+) -> Result<(), sqlx::Error> {
+    let got: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "select agent_title, manual_title from thread_title where thread_root_id = $1::uuid \
+         and (agent_title is not null or manual_title is not null)",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    if let Some((agent, manual)) = got {
+        let t = super::thread_title::TitleRow { agent, manual }.to_json();
+        put_key(body, "threadTitle", &t);
+    }
+    Ok(())
+}
+
+/// 작업 기록 줄 — 답글 수(`thread_stat.human_reply_count`)가 **세지 않는** 줄이다(마이그 239 의 여집합: 진행·깨움 줄과 작업 로그 칸).
+/// 뿌리마다 `(thread_root_id, seq)` 색인의 양 끝에서 첫 줄만 짚는다 — 스레드를 통째로 읽지 않는다.
+const WORK_LOG_SQL: &str = "select r.id::text, f.at, l.at from unnest($1::uuid[]) r(id) \
+     cross join lateral (select to_char(m.created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') as at from message m \
+       where m.thread_root_id = r.id and m.deleted_at is null \
+         and (m.kind in ('progress', 'wake') or coalesce(m.lane, 'human') = 'work') order by m.seq limit 1) f \
+     cross join lateral (select to_char(m.created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') as at from message m \
+       where m.thread_root_id = r.id and m.deleted_at is null \
+         and (m.kind in ('progress', 'wake') or coalesce(m.lane, 'human') = 'work') order by m.seq desc limit 1) l";
+
+/// 채널 목록의 머리 행에 `workLog: { firstAt, lastAt }` — 작업 기록의 처음·끝 시각. 기록이 있는 머리에만 단다
+/// (활동 수 > 답글 수). 그 밖의 머리는 묻지도 않는다.
+async fn attach_work_log(pool: &PgPool, rows: &mut [Row]) -> Result<(), sqlx::Error> {
+    let ids: Vec<String> = rows
+        .iter()
+        .filter(|r| r.is_root)
+        .filter(|r| {
+            serde_json::from_str::<Value>(&r.body).is_ok_and(|v| {
+                v["activityCount"].as_i64().unwrap_or(0) > v["replyCount"].as_i64().unwrap_or(0)
+            })
+        })
+        .map(|r| r.id.clone())
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let got: HashMap<String, (String, String)> =
+        sqlx::query_as::<_, (String, String, String)>(WORK_LOG_SQL)
+            .bind(&ids)
+            .fetch_all(pool)
+            .await?
+            .into_iter()
+            .map(|(id, first, last)| (id, (first, last)))
+            .collect();
+    for r in rows.iter_mut() {
+        if let Some((first, last)) = got.get(&r.id) {
+            put_key(
+                &mut r.body,
+                "workLog",
+                &serde_json::json!({ "firstAt": first, "lastAt": last }),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 채널 최신 쪽을 REST 가 주는 모양 그대로(작업 기록 시각까지) — DB 시험이 쓴다. 가시성은 부른 쪽이 본다.
+pub async fn latest_rest_rows(pool: &PgPool, channel: &str) -> Result<Vec<String>, sqlx::Error> {
+    let mut rows = fetch_rows(pool, channel, &Query::default()).await?;
+    attach_work_log(pool, &mut rows).await?;
+    Ok(rows.into_iter().map(|r| r.body).collect())
 }
 
 /// TS `readListRow` — 목록에 보이는 모양 그대로 한 행(자리표시자 포함, 머리면 `planProgress` 까지). 목록에서 사라졌으면 None.
@@ -763,34 +1135,48 @@ async fn fetch_rows_with(
     let base = |text: &'static str| {
         sqlx::query_as::<_, (String, String, i64, Option<String>, bool)>(text).bind(id)
     };
+    let lane = q.lane.map(|l| match l {
+        FeedLane::Chat => &s.lane_human,
+        FeedLane::Work => &s.lane_work,
+    });
+    let (t_around, t_before, t_since, t_latest) = match lane {
+        Some(l) => (
+            &l.thread_around,
+            &l.thread_before,
+            &l.thread_since,
+            &l.thread_latest,
+        ),
+        None => (
+            &s.thread_around,
+            &s.thread_before,
+            &s.thread_since,
+            &s.thread_latest,
+        ),
+    };
     let fetched = if let Some(t) = q.thread.as_deref() {
         if let Some(a) = q.around {
-            base(&s.thread_around)
+            base(t_around)
                 .bind(t)
                 .bind(a)
                 .bind(half)
                 .fetch_all(pool)
                 .await
         } else if let Some(b) = q.before {
-            base(&s.thread_before)
+            base(t_before)
                 .bind(t)
                 .bind(b)
                 .bind(limit)
                 .fetch_all(pool)
                 .await
         } else if let Some(n) = q.since.filter(|n| *n > 0) {
-            base(&s.thread_since)
+            base(t_since)
                 .bind(t)
                 .bind(n)
                 .bind(limit)
                 .fetch_all(pool)
                 .await
         } else {
-            base(&s.thread_latest)
-                .bind(t)
-                .bind(limit)
-                .fetch_all(pool)
-                .await
+            base(t_latest).bind(t).bind(limit).fetch_all(pool).await
         }
     } else if let Some(a) = q.around {
         base(&s.around).bind(a).bind(half).fetch_all(pool).await
@@ -822,6 +1208,12 @@ async fn fetch_rows_with(
     {
         let mut conn = pool.acquire().await?;
         attach_plan_progress(&mut conn, &mut rows, with_undisposed).await?;
+    }
+    // CL-9 N4·N5 — 작업 로그 피드는 글마다 어느 일의 글인지 붙인다(`message.work_id`).
+    if let (Some(l), Some(t)) = (lane, q.thread.as_deref())
+        && l.work_of
+    {
+        attach_work_of(pool, t, &mut rows).await?;
     }
     // R5 카드 B(Q1): 모든 행에 출처 도장·서버 투영을 붙인다 — 읽을 때만, 저장하지 않는다.
     for r in rows.iter_mut() {
@@ -855,21 +1247,44 @@ pub async fn latest_rows_with(
 
 /// MCP `message.read` — TS `listMessages(pool, channelId, { since, limit, threadRootId })` 의 행 JSON 글자들(가시성은 부른 쪽이 본다).
 /// `turn` 이 있으면 (나, 턴 id) — 그 턴이 이 채널(스레드)에 쓴 글만 since 뒤로 읽는다([`turn_scoped`]).
-pub(crate) async fn rows_for_mcp(
+pub async fn rows_for_mcp(
     pool: &PgPool,
     channel: &str,
     since: Option<i64>,
     limit: Option<i64>,
     thread: Option<String>,
     turn: Option<(&str, &str)>,
+    filter: &ListFilter,
 ) -> Result<Vec<String>, sqlx::Error> {
     if let Some((me, turn_id)) = turn {
         return turn_rows(pool, channel, since, limit, thread.as_deref(), me, turn_id).await;
+    }
+    if !filter.is_empty() {
+        return filtered_rows(pool, channel, since, limit, thread.as_deref(), filter).await;
     }
     let q = Query {
         since,
         limit,
         thread,
+        ..Query::default()
+    };
+    Ok(fetch_rows(pool, channel, &q)
+        .await?
+        .into_iter()
+        .map(|r| r.body)
+        .collect())
+}
+
+/// CL-9 N4 — 스레드 한 피드의 최신 쪽 행 JSON 글자들(REST `?thread=&lane=` 과 같은 길, 가시성은 부른 쪽이 본다). DB 시험이 쓴다.
+pub async fn thread_feed_rows(
+    pool: &PgPool,
+    channel: &str,
+    thread: &str,
+    lane: FeedLane,
+) -> Result<Vec<String>, sqlx::Error> {
+    let q = Query {
+        thread: Some(thread.to_string()),
+        lane: Some(lane),
         ..Query::default()
     };
     Ok(fetch_rows(pool, channel, &q)
@@ -919,6 +1334,45 @@ async fn turn_rows(
     Ok(rows.into_iter().map(|r| r.0).collect())
 }
 
+/// [`rows_for_mcp`] 의 거르기 갈래 — 옛 since 갈래(지운 머리 처리·쪽 크기 기본 200·상한 500)를 그대로 따르고 조건만 더한다.
+/// 진행률·카드 투영은 붙이지 않는다([`turn_rows`] 와 같다).
+async fn filtered_rows(
+    pool: &PgPool,
+    channel: &str,
+    since: Option<i64>,
+    limit: Option<i64>,
+    thread: Option<&str>,
+    filter: &ListFilter,
+) -> Result<Vec<String>, sqlx::Error> {
+    let s = sql();
+    let since = since.unwrap_or(0);
+    let limit = limit.unwrap_or(200).min(500);
+    let param = filter.to_param(thread);
+    let q = |text: &'static str| {
+        sqlx::query_as::<_, (String, String, i64, Option<String>, bool)>(text).bind(channel)
+    };
+    let rows = match thread {
+        Some(t) => {
+            q(&s.thread_since_filtered)
+                .bind(t)
+                .bind(since)
+                .bind(limit)
+                .bind(&param)
+                .fetch_all(pool)
+                .await?
+        }
+        None => {
+            q(&s.since_filtered)
+                .bind(since)
+                .bind(limit)
+                .bind(&param)
+                .fetch_all(pool)
+                .await?
+        }
+    };
+    Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
 pub async fn list_messages(
     State(pool): State<Arc<PgPool>>,
     RequireAccount(me, _): RequireAccount,
@@ -955,10 +1409,16 @@ pub async fn list_messages(
         );
     }
 
-    let rows = match fetch_rows(pool, &id, &q).await {
+    let mut rows = match fetch_rows(pool, &id, &q).await {
         Ok(r) => r,
         Err(e) => return internal(e),
     };
+    // 채널 본문 줄에만 — 스레드 창은 기록을 직접 그리고, MCP 읽기는 이 칸을 쓰지 않는다.
+    if q.thread.is_none()
+        && let Err(e) = attach_work_log(pool, &mut rows).await
+    {
+        return internal(e);
+    }
 
     // hasMore — 스레드는 그 스레드 답글로만(since·around 면 false), 채널은 첫 행 seq 로(피드면 본문에 설 줄로).
     let has_more = if let Some(t) = q.thread.as_deref() {
@@ -966,7 +1426,12 @@ pub async fn list_messages(
         let oldest = rows.iter().find(|r| r.thread_root_id.as_deref() == Some(t));
         match oldest {
             Some(r) if q.since.is_none() && q.around.is_none() => {
-                exists(pool, &s.has_older_thread, (id.as_str(), Some(t), r.seq)).await
+                let text = match q.lane {
+                    Some(FeedLane::Chat) => &s.lane_human.has_older_thread,
+                    Some(FeedLane::Work) => &s.lane_work.has_older_thread,
+                    None => &s.has_older_thread,
+                };
+                exists(pool, text, (id.as_str(), Some(t), r.seq)).await
             }
             _ => Ok(false),
         }
@@ -1050,6 +1515,47 @@ mod tests {
         );
     }
 
+    /// 거르기 갈래는 since 갈래에 [`FILTER_COND`] 만 더한 것이다 — 스레드 문장은 머리·답 두 곳, 채널 문장은 한 곳.
+    #[test]
+    fn filter_scoped_since_adds_only_the_condition() {
+        let s = sql();
+        let cond = |p: &str| FILTER_COND.replace("{p}", p);
+        assert_eq!(s.thread_since_filtered.matches(&cond("$5")).count(), 2);
+        assert_eq!(s.since_filtered.matches(&cond("$4")).count(), 1);
+        assert_eq!(
+            s.thread_since_filtered
+                .replace(&format!(" {}", cond("$5")), ""),
+            s.thread_since
+        );
+        assert_eq!(
+            s.since_filtered.replace(&format!(" {}", cond("$4")), ""),
+            s.since
+        );
+    }
+
+    #[test]
+    fn list_filter_param_skips_empty_fields() {
+        assert!(ListFilter::default().is_empty());
+        let f = ListFilter {
+            author_kind: Some("human".into()),
+            lanes: Some(vec!["human".into(), "unset".into()]),
+            ..ListFilter::default()
+        };
+        assert!(!f.is_empty());
+        assert_eq!(
+            f.to_param(None),
+            json!({"authorKind": "human", "lanes": ["human", "unset"]})
+        );
+        let step = ListFilter {
+            plan_step: Some("s24".into()),
+            ..ListFilter::default()
+        };
+        assert_eq!(
+            step.to_param(Some("r")),
+            json!({"planStepId": "s24", "root": "r"})
+        );
+    }
+
     #[test]
     fn golden_sql_loads() {
         let s = sql();
@@ -1100,6 +1606,68 @@ mod tests {
         assert!(parse_query(Some("feed=1&before=3")).unwrap().feed);
         assert!(parse_query(Some("thread=nope")).is_err());
         assert_eq!(parse_query(Some("x=1&limit=3")).unwrap().limit, Some(3));
+        let t = "thread=0f8fad5b-d9cb-469f-a165-70867728950e";
+        assert_eq!(
+            parse_query(Some(&format!("{t}&lane=human"))).unwrap().lane,
+            Some(FeedLane::Chat)
+        );
+        assert_eq!(
+            parse_query(Some(&format!("{t}&lane=work&before=9")))
+                .unwrap()
+                .lane,
+            Some(FeedLane::Work)
+        );
+        assert!(parse_query(Some(&format!("{t}&lane=unset"))).is_err());
+        assert!(parse_query(Some("lane=human")).is_err());
+    }
+
+    /// 두 피드 문장은 옛 스레드 갈래에 답글 칸 조건만 더한 것이다 — 갈래마다 답글을 고르는 자리 수만큼(머리는 그대로).
+    #[test]
+    fn lane_feeds_add_only_the_reply_condition() {
+        let s = sql();
+        for (l, cond) in [
+            (&s.lane_human, "coalesce(m.lane, 'human') = 'human' and"),
+            (&s.lane_work, "m.lane = 'work' and"),
+        ] {
+            for (old, new) in [
+                (&s.thread_around, &l.thread_around),
+                (&s.thread_before, &l.thread_before),
+                (&s.thread_since, &l.thread_since),
+                (&s.thread_latest, &l.thread_latest),
+            ] {
+                let n = new.matches(cond).count();
+                assert!(n >= 1, "칸 조건이 없다");
+                assert_eq!(new.replace(&format!(" {cond}"), ""), *old);
+            }
+        }
+        assert!(
+            s.lane_human
+                .has_older_thread
+                .contains("coalesce(lane, 'human') = 'human' and")
+        );
+        assert!(s.lane_work.has_older_thread.contains("lane = 'work' and"));
+        assert!(s.lane_work.work_of && !s.lane_human.work_of);
+    }
+
+    #[test]
+    fn put_key_never_duplicates_a_key() {
+        let w = serde_json::json!({"id": "w1"});
+        // 없으면 끝에 이어 붙여 다른 키의 차례를 둔다.
+        let mut b = r#"{"id":"m1","body":"x"}"#.to_string();
+        put_key(&mut b, "work", &w);
+        assert_eq!(b, r#"{"id":"m1","body":"x","work":{"id":"w1"}}"#);
+        // 이미 있으면 바꾼다 — 키가 둘이 되지 않는다.
+        put_key(&mut b, "work", &Value::Null);
+        let v: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(v["work"], Value::Null);
+        assert_eq!(b.matches("\"work\"").count(), 1, "{b}");
+        // 빈 객체·객체가 아닌 본문.
+        let mut e = "{}".to_string();
+        put_key(&mut e, "work", &Value::Null);
+        assert_eq!(e, r#"{"work":null}"#);
+        let mut a = "[1]".to_string();
+        put_key(&mut a, "work", &Value::Null);
+        assert_eq!(a, "[1]");
     }
 
     fn step(id: &str, group: Option<&str>, state: &str, deps: &[&str]) -> Value {

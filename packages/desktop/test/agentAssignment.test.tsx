@@ -7,7 +7,7 @@
  * 여기서 재지 않는다.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, within, act } from '@testing-library/react';
 import type { AgentView, OperatorView } from '@harkroom/shared';
 import { AgentsSettings } from '../src/components/settings/AgentsSettings';
 import { setController, type Controller } from '../src/state/controller';
@@ -33,6 +33,8 @@ const op = (id: string, name: string): OperatorView => ({
   id, name, ownerAccountId: ME_ID, createdAt: '2026-09-21T00:00:00Z', lastSeenAt: null, revokedAt: null, online: true, version: null,
 });
 
+const unread = async () => { throw new Error('unread'); };
+
 function setup(a: AgentView, operators: OperatorView[]) {
   const assigned = { agentId: AGENT_ID, operatorId: 'op-1', assignedBy: ME_ID, assignedAt: '2026-09-21T00:00:00Z' };
   const c = {
@@ -43,6 +45,8 @@ function setup(a: AgentView, operators: OperatorView[]) {
     operators: vi.fn(async () => operators),
     assignAgent: vi.fn(async () => assigned),
     unassignAgent: vi.fn(async () => undefined),
+    // 「모델과 연결」 칸이 따로 읽는 것 — 여기서 재지 않으니 못 읽은 것으로 둔다.
+    api: { execCredentials: unread, agentExecCredentials: unread, operators: unread, agentExecLines: unread, agentExecCredentialTierGroups: unread },
   };
   setController(c as unknown as Controller);
   return c;
@@ -60,11 +64,29 @@ describe('에이전트 배정', () => {
     const c = setup(agent(), [op('op-1', 'alice-mbp'), op('op-2', 'gpu-box')]);
     render(<AgentsSettings />);
     (await screen.findByRole('button', { name: /alpha/ })).click();
-    const select = await screen.findByLabelText('오퍼레이터 배정');
+    const select = await screen.findByLabelText('돌릴 기기');
     fireEvent.change(select, { target: { value: 'op-1' } });
     await waitFor(() => expect(c.assignAgent).toHaveBeenCalledWith(AGENT_ID, 'op-1'));
     // 응답의 배정이 화면에 선다 — 목록을 다시 읽지 않아도.
     await waitFor(() => expect(screen.getByTestId('agent-assignment-current').textContent).toContain('alice-mbp'));
+  });
+
+  it('상세를 연 때 끊겨 있던 기기가 다시 붙으면 「끊김」 문구가 걷힌다, 다시 읽지 못하면 있던 값을 둔다', async () => {
+    const a = agent({ assignment: { agentId: AGENT_ID, operatorId: 'op-2', assignedBy: ME_ID, assignedAt: '2026-09-21T00:00:00Z' } });
+    const c = setup(a, [{ ...op('op-2', 'gpu-box'), online: false }]);
+    const signal = () => act(async () => { useActiveStore.getState().set({ operatorsRevision: useActiveStore.getState().operatorsRevision + 1 }); });
+    render(<AgentsSettings />);
+    (await screen.findByRole('button', { name: /alpha/ })).click();
+    fireEvent.click(await screen.findByTestId('agent-tab-run'));
+    const line = () => screen.getByTestId('agent-assignment-current').textContent;
+    await waitFor(() => expect(line()).toContain('새 일을 시작하지 못한다'));
+    c.operators.mockRejectedValueOnce(new Error('offline'));
+    await signal();
+    expect(line()).toContain('새 일을 시작하지 못한다');
+    c.operators.mockResolvedValue([op('op-2', 'gpu-box')]);
+    await signal();
+    await waitFor(() => expect(line()).not.toContain('끊겨'));
+    expect(line()).toContain('gpu-box');
   });
 
   it('배정이 있으면 어느 오퍼레이터인지 보이고, 해제는 unassignAgent 에 닿는다', async () => {
@@ -74,16 +96,16 @@ describe('에이전트 배정', () => {
     (await screen.findByRole('button', { name: /alpha/ })).click();
     fireEvent.click(await screen.findByTestId('agent-tab-run'));
     await waitFor(() => expect(screen.getByTestId('agent-assignment-current').textContent).toContain('gpu-box'));
-    fireEvent.click(screen.getByRole('button', { name: '배정 해제' }));
+    fireEvent.click(screen.getByRole('button', { name: '배정 풀기' }));
     await waitFor(() => expect(c.unassignAgent).toHaveBeenCalledWith(AGENT_ID));
   });
 
-  it('등록된 오퍼레이터가 없으면 고르개 대신 Operators 로 가라고 말한다', async () => {
+  it('등록된 기기가 없으면 고르개 대신 등록하는 메뉴를 말한다', async () => {
     setup(agent(), []);
     render(<AgentsSettings />);
     (await screen.findByRole('button', { name: /alpha/ })).click();
-    await screen.findByText(/등록된 오퍼레이터가 없다/);
-    expect(screen.queryByLabelText('오퍼레이터 배정')).toBeNull();
+    await screen.findByText(/등록된 기기가 없다\. 먼저 설정의 「실행 기기」에서/);
+    expect(screen.queryByLabelText('돌릴 기기')).toBeNull();
   });
 
   it('서버가 not_capable 로 거절하면 문장 아래 칸에 그 기기에서 칠 등록 명령(agent add)을 따로 보이고 복사한다', async () => {
@@ -94,12 +116,12 @@ describe('에이전트 배정', () => {
     Object.defineProperty(window.navigator, 'clipboard', { value: { writeText }, configurable: true });
     render(<AgentsSettings />);
     (await screen.findByRole('button', { name: /alpha/ })).click();
-    fireEvent.change(await screen.findByLabelText('오퍼레이터 배정'), { target: { value: 'op-1' } });
+    fireEvent.change(await screen.findByLabelText('돌릴 기기'), { target: { value: 'op-1' } });
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('로컬 설정에 이 에이전트가 없어 거절했다');
     // 명령은 문장에 섞지 않는다 — 따로 선 칸에 한 덩어리로 있어야 그대로 복사된다.
     expect(alert.textContent).not.toContain('--base-url');
-    const command = `harkroom-operator-rs agent add ${AGENT_ID} --base-url https://chat.example.com`;
+    const command = `harkroom-operator agent add ${AGENT_ID} --base-url https://chat.example.com`;
     const box = screen.getByTestId('error-command');
     expect(box.querySelector('code')?.textContent).toBe(command);
     fireEvent.click(within(box).getByRole('button', { name: '복사' }));
@@ -112,7 +134,7 @@ describe('에이전트 배정', () => {
     c.assignAgent.mockRejectedValue(new ApiError(409, 'not_capable', 'nope'));
     render(<AgentsSettings />);
     (await screen.findByRole('button', { name: /alpha/ })).click();
-    fireEvent.change(await screen.findByLabelText('오퍼레이터 배정'), { target: { value: 'op-1' } });
+    fireEvent.change(await screen.findByLabelText('돌릴 기기'), { target: { value: 'op-1' } });
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('로컬 설정에 이 에이전트가 없어 거절했다');
     expect(screen.queryByTestId('error-command')).toBeNull();

@@ -106,6 +106,35 @@ export function stampLabel(iso: string, locale: Locale, now: Date = new Date()):
   ).format(d);
 }
 
+/** `stampLabel` 과 같되 올해면 연도를 뺀다 — 시각이 둘 서는 좁은 자리(채널의 작업 기록 단추)용. */
+export function stampNoYearLabel(iso: string, locale: Locale, now: Date = new Date()): string {
+  const d = new Date(iso);
+  if (d.getFullYear() !== now.getFullYear() || keyOf(d) === keyOf(now)) return stampLabel(iso, locale, now);
+  return new Intl.DateTimeFormat(locale, { month: 'numeric', day: 'numeric', ...TIME_PARTS }).format(d);
+}
+
+/**
+ * 시각만(`오후 11:26`). 작업 로그 한 줄 목록처럼 **줄마다 도장이 서는 자리**는 날짜를 줄마다
+ * 되풀이하면 칸 폭을 먹으므로 시각만 쓰고, 날짜는 부르는 자리가 날이 바뀌는 줄에만 붙인다.
+ */
+export function timeLabel(iso: string, locale: Locale): string {
+  return new Intl.DateTimeFormat(locale, TIME_PARTS).format(new Date(iso));
+}
+
+/**
+ * 목록 안 **날짜 구분 줄**의 이름표(`12. 7. (월)`, 올해가 아니면 `2025. 12. 7. (일)`). 「여기서 날이
+ * 바뀐다」를 말하는 자리라 그날이 오늘이어도 날짜를 낸다 — `stampLabel` 은 오늘이면 시각만 내서
+ * 어제 밤 → 오늘 새벽 경계가 보이지 않았다. 시각은 싣지 않는다(줄마다 `timeLabel` 이 있다).
+ */
+export function dayDividerLabel(iso: string, locale: Locale, now: Date = new Date()): string {
+  const d = new Date(iso);
+  const sameYear = d.getFullYear() === now.getFullYear();
+  return new Intl.DateTimeFormat(locale, {
+    ...(sameYear ? {} : { year: 'numeric' as const }),
+    month: 'numeric', day: 'numeric', weekday: 'short',
+  }).format(d);
+}
+
 /**
  * 좁은 자리(사이드바의 저장한 메시지 줄)에 서는 **짧은 도장**. 오늘이면 시각만, 올해면
  * 월·일만, 그 전이면 연·월·일이다(`오후 11:26` / `10. 14.` / `2025. 10. 14.`).
@@ -122,4 +151,38 @@ export function shortStampLabel(iso: string, locale: Locale, now: Date = new Dat
     locale,
     sameYear ? { month: 'numeric', day: 'numeric' } : { year: 'numeric', month: 'numeric', day: 'numeric' },
   ).format(d);
+}
+
+/**
+ * 목록 줄에 서는 **말로 읽는 날짜** — 오늘은 시각, 올해는 `12월 19일`, 그 밖은 해까지(`2025년 12월 19일`).
+ * 폭이 `shortStampLabel` 보다 조금 넓은 자리에 쓴다. 정확한 도장은 `title` 의 `stampLabel` 이 진다.
+ */
+export function monthDayLabel(iso: string, locale: Locale, now: Date = new Date()): string {
+  const d = new Date(iso);
+  if (keyOf(d) === keyOf(now)) return new Intl.DateTimeFormat(locale, TIME_PARTS).format(d);
+  return new Intl.DateTimeFormat(locale, {
+    month: 'short', day: 'numeric', ...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' as const }),
+  }).format(d);
+}
+
+/**
+ * 기간 이름표 `{from}–{to}` 의 두 시각(작업 로그 띠, 시안 s350 ④).
+ * - 앞뒤가 같은 오전·오후면 **뒤쪽의 오전·오후를 뺀다**(`오전 12:10–02:16`) — 같은 말이 두 번 서면
+ *   읽는 사람이 둘을 견주게 된다(designer #2954 n3). 12시간제가 아닌 언어는 그대로다.
+ * - 24시간을 넘는 구간이면 **앞쪽에 날짜를 붙인다**(`stampLabel`) — `01:00–03:00 (26시간)` 은 어느 날
+ *   01:00 인지 말하지 않는다(n4).
+ */
+export function timeRangeLabels(fromIso: string, toIso: string, locale: Locale, now: Date = new Date()): { from: string; to: string } {
+  const a = new Date(fromIso);
+  const b = new Date(toIso);
+  const fmt = new Intl.DateTimeFormat(locale, TIME_PARTS);
+  const from = b.getTime() - a.getTime() > 24 * 60 * 60_000 ? stampLabel(fromIso, locale, now) : fmt.format(a);
+  const pa = fmt.formatToParts(a);
+  const pb = fmt.formatToParts(b);
+  const period = (ps: Intl.DateTimeFormatPart[]): string | undefined => ps.find((p) => p.type === 'dayPeriod')?.value;
+  const same = period(pa) !== undefined && period(pa) === period(pb) && localDayKey(fromIso) === localDayKey(toIso);
+  const to = same
+    ? pb.filter((p) => p.type !== 'dayPeriod').map((p) => p.value).join('').trim()
+    : fmt.format(b);
+  return { from, to };
 }

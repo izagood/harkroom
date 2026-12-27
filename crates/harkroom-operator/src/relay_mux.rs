@@ -100,6 +100,11 @@ pub fn wrap_runner_frame(runner_id: &str, f: &Value) -> Option<OperatorToServerF
             request_id: s(f, "requestId")?,
             message: s(f, "message")?,
         },
+        "session.cancel.ack" => OperatorToServerFrame::SessionCancelAck {
+            runner_id,
+            session_id: s(f, "sessionId")?,
+            reached: f.get("reached")?.as_bool()?,
+        },
         "attention.required" => OperatorToServerFrame::AttentionRequired {
             runner_id,
             session_id: s(f, "sessionId")?,
@@ -232,6 +237,11 @@ impl RelayMux {
         }
     }
 
+    /// 오퍼레이터 자신의 통지를 그 러너에게(서버 프레임이 아니다 — 터미널 프레임 판정을 거치지 않는다). 러너가 없으면 false.
+    pub fn notify_runner(&self, runner_id: &str, frame: &Value) -> bool {
+        self.deps.send_to_runner(runner_id, frame)
+    }
+
     /// 오퍼레이터가 announce 에 덧붙일 능력(TS `extraCaps`). 로컬 터미널 허브가 있을 때 `local-terminal`.
     pub fn with_extra_caps(mut self, caps: &[&str]) -> Self {
         self.extra_caps = caps.iter().map(|c| c.to_string()).collect();
@@ -332,6 +342,17 @@ impl RelayMux {
         let Some(wrapped) = wrap_runner_frame(runner_id, &frame) else {
             return;
         };
+        if let OperatorToServerFrame::SessionCancelAck {
+            session_id,
+            reached,
+            ..
+        } = &wrapped
+        {
+            // F1: cancel 의 돌아오는 홉 — 러너가 닿았다/못 닿았다를 서버로 넘긴다.
+            self.deps.log(&format!(
+                "session.cancel.ack 러너 {runner_id} → 서버로 넘김: 세션 {session_id} reached={reached}"
+            ));
+        }
         self.track(runner_id, &frame);
         self.deps.send_to_server(&wrapped);
     }
@@ -360,6 +381,14 @@ impl RelayMux {
                 });
             return true;
         }
+        let cancel_sid =
+            (inner["type"] == "session.cancel").then(|| s(&inner, "sessionId").unwrap_or_default());
+        if let Some(sid) = &cancel_sid {
+            // F1: cancel 의 가는 홉 — 서버에게서 받은 것을 남긴다(러너가 없으면 아래 「버린 서버 프레임」 줄이 뒤따른다).
+            self.deps.log(&format!(
+                "session.cancel 서버에게서 받음: 러너 {runner_id} 세션 {sid}"
+            ));
+        }
         if !self.deps.is_linked(&runner_id) {
             // 큐에 담지 않는다 — 입력은 안 보이는 화면에 친 것이고, 재생 요청은 뷰어가 다시 붙으며 다시 온다.
             self.deps.log(&format!(
@@ -368,7 +397,14 @@ impl RelayMux {
             ));
             return false;
         }
-        self.deps.send_to_runner(&runner_id, &inner)
+        let sent = self.deps.send_to_runner(&runner_id, &inner);
+        if let Some(sid) = cancel_sid {
+            self.deps.log(&format!(
+                "session.cancel 러너 {runner_id} 로 {}: 세션 {sid}",
+                if sent { "넘김" } else { "못 넘김" }
+            ));
+        }
+        sent
     }
 
     /// 서버 (재)접속 뒤 — 붙어 있는 러너들의 세션 목록을 다시 낸다.
@@ -385,6 +421,26 @@ impl RelayMux {
         for f in frames {
             self.deps.send_to_server(&f);
         }
+    }
+
+    /// `runner.started` 를 서버에 낸 **직후** 부른다 — 그 러너의 마지막 announce(세션·caps)를 한 번 더 낸다.
+    ///
+    /// 러너 링크(첫 announce)와 spawn 반환(`runner.started`)은 다른 스레드라 서버 채널에 들어가는 순서가 보장되지 않는다.
+    /// 서버는 `runner.started` 전에 온 러너 프레임을 버리므로, announce 가 앞질렀으면 서버의 그 러너 caps 가 빈 채로 남아
+    /// 모든 터미널이 읽기 전용(`runner-outdated`)으로 열렸다. announce 가 아직 안 왔으면 보낼 것이 없다 — 그때는 그 announce 가
+    /// started 뒤에 간다(`track` 이 `send` 보다 먼저라, 앞질러 간 announce 는 여기서 반드시 보인다).
+    /// 잠근 채 보낸다(보내기는 큐에 넣을 뿐이다) — 그 사이 끝난 세션을 낡은 목록으로 되살리지 않게.
+    pub fn reannounce(&self, runner_id: &str) -> bool {
+        let known = lock(&self.known);
+        let Some(e) = known.get(runner_id) else {
+            return false;
+        };
+        self.deps
+            .send_to_server(&OperatorToServerFrame::RunnerAnnounce {
+                runner_id: runner_id.to_string(),
+                sessions: e.sessions.iter().map(|(_, s)| s.clone()).collect(),
+                caps: e.caps.clone(),
+            })
     }
 
     /// 러너가 죽었다 — 그 목록을 잊는다.
@@ -445,6 +501,42 @@ mod tests {
 
     fn sess(id: &str) -> Value {
         json!({"sessionId": id, "agentId": "a1"})
+    }
+
+    /// F1: cancel 의 가는 홉(서버 → 러너)과 돌아오는 홉(러너 ack → 서버)이 둘 다 로그 줄로 남고, ack 는 서버로 넘어간다.
+    /// 러너가 없으면 「버린 서버 프레임」 줄이 남는다 — 그래야 다음 사건에서 어느 홉에서 사라졌는지 로컬 로그로 가른다.
+    #[test]
+    fn session_cancel_hops_are_logged_and_ack_is_forwarded() {
+        let (f, m) = mux();
+        let cancel = |r: &str| ServerToOperatorFrame::SessionCancel {
+            runner_id: r.into(),
+            session_id: "s9".into(),
+            by_handle: "lead".into(),
+        };
+        assert!(m.on_server_frame(&cancel("r1")));
+        assert!(!m.on_server_frame(&cancel("r-gone")));
+        m.on_runner_frame(
+            "r1",
+            json!({"type":"session.cancel.ack","sessionId":"s9","reached":true}),
+        );
+        // 꼴이 틀린 ack(reached 없음)는 넘기지 않는다.
+        m.on_runner_frame("r1", json!({"type":"session.cancel.ack","sessionId":"s9"}));
+        assert_eq!(
+            lock(&f.to_server).clone(),
+            vec![
+                json!({"type":"session.cancel.ack","runnerId":"r1","sessionId":"s9","reached":true})
+            ]
+        );
+        let logs = lock(&f.logs).clone();
+        let has = |a: &str, b: &str| logs.iter().any(|l| l.contains(a) && l.contains(b));
+        assert!(has("session.cancel 서버에게서 받음", "r1"), "{logs:?}");
+        assert!(has("session.cancel 러너 r1 로 넘김", "s9"), "{logs:?}");
+        assert!(has("session.cancel 서버에게서 받음", "r-gone"), "{logs:?}");
+        assert!(
+            has("버린 서버 프레임: session.cancel", "r-gone"),
+            "{logs:?}"
+        );
+        assert!(has("session.cancel.ack", "reached=true"), "{logs:?}");
     }
 
     #[test]
@@ -600,6 +692,43 @@ mod tests {
         assert_eq!(
             lock(&f.to_server)[0],
             json!({"type":"interactive.error","runnerId":"r1","requestId":"q1","message":"막힘"})
+        );
+    }
+
+    #[test]
+    fn reannounce_after_started_restores_caps_when_announce_raced_ahead() {
+        // 순서가 뒤집힌 경우: 러너 링크의 첫 announce 가 runner.started 보다 먼저 서버 채널에 들어갔다(서버는 그것을 버린다).
+        let (f, m) = mux();
+        m.on_runner_frame(
+            "r1",
+            json!({"type":"announce","sessions":[sess("s1")],"caps":["input"]}),
+        );
+        m.on_runner_frame("r1", json!({"type":"session.started","session":sess("s2")}));
+        lock(&f.to_server).clear();
+        // runner.started 를 낸 직후 — 마지막 announce 가 caps 째로 다시 나가야 한다.
+        assert!(m.reannounce("r1"));
+        let sent = lock(&f.to_server).clone();
+        assert_eq!(
+            sent,
+            vec![
+                json!({"type":"runner.announce","runnerId":"r1","sessions":[sess("s1"),sess("s2")],"caps":["input"]})
+            ]
+        );
+    }
+
+    #[test]
+    fn reannounce_before_first_announce_sends_nothing() {
+        // 바른 순서: runner.started 가 먼저 — announce 는 아직 안 왔고, 오면 그대로 started 뒤에 간다.
+        let (f, m) = mux();
+        assert!(!m.reannounce("r1"));
+        assert!(lock(&f.to_server).is_empty());
+        m.on_runner_frame(
+            "r1",
+            json!({"type":"announce","sessions":[],"caps":["input"]}),
+        );
+        assert_eq!(
+            lock(&f.to_server).clone(),
+            vec![json!({"type":"runner.announce","runnerId":"r1","sessions":[],"caps":["input"]})]
         );
     }
 

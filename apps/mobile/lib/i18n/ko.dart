@@ -156,13 +156,13 @@ class StringsKo implements Strings {
   String get modelDefault => '기본';
 
   @override
-  String get modelThreadSet => '스레드 지정';
+  String get modelThreadSet => '스레드 선호';
 
   @override
-  String get modelAgentSet => '{handle} 지정';
+  String get modelAgentSet => '{handle} 선호';
 
   @override
-  String get modelAgentSetUnknown => '에이전트 지정';
+  String get modelAgentSetUnknown => '에이전트 선호';
 
   @override
   String get modelAllDefault => '모델 · 모두 기본';
@@ -186,7 +186,7 @@ class StringsKo implements Strings {
   String get modelCostNote => '고급 모델은 주간 한도를 빨리 쓴다. 도중에 바꾸면 캐시가 한 번 빗나가고, 작은 모델은 긴 스레드를 다 못 담을 수 있다.';
 
   @override
-  String get modelNextTurn => '다음 턴부터 적용된다.';
+  String get modelNextTurn => '다음 턴부터 선호한다. 그 하네스를 지금 단계에서 쓸 수 없으면 쓸 수 있는 하네스로 돌고 스레드에 ↪ 줄이 남는다.';
 
   @override
   String get modelReset => '기본으로 되돌리기';
@@ -198,7 +198,7 @@ class StringsKo implements Strings {
   String get modelCustom => '모델 이름';
 
   @override
-  String get modelStale => '쓰지 않음 — 지정한 뒤 에이전트의 하네스가 바뀌었다.';
+  String get modelStale => '쓰지 않음 — 선호를 정한 뒤 에이전트의 하네스가 바뀌었다.';
 
   @override
   String get modelSheetTitleThread => "이 스레드의 {handle} 모델";
@@ -210,10 +210,10 @@ class StringsKo implements Strings {
   String get modelQuickLabel => "{handle} 모델";
 
   @override
-  String get modelClearThread => "스레드 지정 풀기";
+  String get modelClearThread => "스레드 선호 풀기";
 
   @override
-  String get modelStaleDetail => "하네스가 {harness} 로 바뀌어 이 지정을 쓰지 않는다.";
+  String get modelStaleDetail => "하네스가 {harness} 로 바뀌어 이 선호를 쓰지 않는다.";
 
   @override
   String get modelRepick => "다시 고르기";
@@ -228,13 +228,13 @@ class StringsKo implements Strings {
   String get modelSummaryDefaultCount => '기본 {n}';
 
   @override
-  String get modelSummaryKinds => '지정 {n}종';
+  String get modelSummaryKinds => '선호 {n}종';
 
   @override
-  String get modelSummarySheetHeader => '에이전트 {total} · 지정 {set}';
+  String get modelSummarySheetHeader => '에이전트 {total} · 선호 {set}';
 
   @override
-  String get modelFilterSetOnly => '지정만 {n}';
+  String get modelFilterSetOnly => '선호만 {n}';
 
   @override
   String get modelFilterAll => '전체 {n}';
@@ -256,6 +256,15 @@ class StringsKo implements Strings {
 
   @override
   String get agentBadge => '에이전트';
+
+  @override
+  String get automationChip => '자동';
+
+  @override
+  String automationPillExpand(String name) => '자동화 ‹$name› 본문 펼치기';
+
+  @override
+  String automationPillCollapse(String name) => '자동화 ‹$name› 본문 접기';
 
   @override
   String get askAnswered => '정해졌다';
@@ -338,6 +347,10 @@ class StringsKo implements Strings {
 
   @override
   String get permAskAddLine => '위임장에 줄을 더할까?';
+  @override
+  String get permAskCommand => '허락 요청';
+  @override
+  String get permApproveThisRun => '이번 실행만 허락';
 
   @override
   String get permAskNewMandate => '위임장을 만들고 줄을 더할까?';
@@ -384,11 +397,57 @@ class StringsKo implements Strings {
   @override
   String permResultTurn(String who) => '이번 턴만 허락함 · $who';
   @override
+  String permResultThisRun(String who) => '이번 실행만 허락함 · $who';
+  @override
+  String permResultWeek(String who) => '7일 허락함 · $who';
+  @override
+  String get permApproveWeek => '이 명령만 7일 허락';
+  @override
+  String get permAskerYou => '나';
+  @override
+  String get permAskerOwner => '소유자';
+  @override
+  String get permAskerOther => '다른 사람';
+  @override
+  String get permAskerUnknown => '모름';
+  @override
+  String get permAskerUnseen => '이름을 볼 수 없는 사람';
+  @override
+  String get permUnreadHead => '명령을 다 읽지 못했다';
+  @override
+  String get permUnreadWhy => '무엇이든 바꿀 수 있다고 보고 승인한다';
+  @override
+  String get permWeekHead => '7일 허락하면';
+  @override
+  String get permWeekRunsFileCode => '이 명령은 파일에 적힌 코드를 실행해. 7일 안에 에이전트가 그 파일을 바꾸면 카드 없이 다른 일이 실행될 수 있어. 머지·push·배포도 포함돼.';
+  @override
+  String get permWeekScopeAnyone => '7일 허락은 누가 시킨 일이든 통한다';
+  @override
+  String get permNoWeekHead => '7일 허락 없음';
+  @override
+  String permWeekScopeAsker(String name) => '7일 허락은 ${_iga(name)} 시킨 일에만 통한다';
+  @override
+  String permNoWeekWhy(String code) => switch (code) {
+        'asker_unknown' => '누가 시킨 일인지 알 수 없다',
+        'piped' => '여러 명령을 이은 줄이다',
+        'not_listed' => '승인 뒤에 새 코드를 받아 올 수 있는 명령이다',
+        'reads_files' => '승인이 파일의 지금 내용에 묶인다',
+        _ => '무엇이 들었는지 다 알 수 없다',
+      };
+  @override
   String get permApproveTurn => '이번 턴만';
   @override
   String get permLimitTurn => '이 턴 끝까지';
   @override
   String get permStateTurn => '이번 턴만 허락함';
+  @override
+  String get permStateThisRun => '이번 실행만 허락함';
+  @override
+  String get permStateWeek => '7일 허락함';
+  @override
+  String get permStateWeekEnded => '7일 허락 끝남';
+  @override
+  String get permCapCommand => '명령 실행';
 
   @override
   String permResultOnce(String who) => '이번 한 번 허락함 · $who';
@@ -445,12 +504,114 @@ class StringsKo implements Strings {
 
   @override
   String get permOpenOriginal => '원본 카드 열기';
+  @override
+  String permMirrorTitle(String agent) => '권한 요청 · $agent';
+  @override
+  String get permMirrorDecide => '원래 카드가 있는 채널에서 내용을 확인하고 정해 주세요.';
+  @override
+  String get permOpenOriginalCard => '원래 카드 열기';
 
   @override
   String get permMirrorOf => '거울 · 여기서 정해도 원본이 정해진다';
 
   @override
   String permLimitUses(int n) => '$n회';
+
+  @override
+  String get permWorkRow => '어느 일';
+
+  @override
+  String get permWorkApplies => '적용';
+
+  @override
+  String get permWorkUntilRow => '언제까지';
+
+  @override
+  String permWorkUntil(String span) => '최대 $span. 그 스레드의 위임장이 끝나면 같이 끝난다';
+
+  @override
+  String get permWorkAppliesMine => '이 일이 시작된 스레드에서 내가 시켰거나 시킬 일과 그 아래 전체';
+
+  @override
+  String get permWorkAppliesTheirs => '이 일이 시작된 스레드에서 시킨 사람이 시켰거나 시킬 일과 그 아래 전체';
+
+  @override
+  String permWorkAgent(String agent) => '$agent 에이전트가 하는 머지만';
+
+  @override
+  String get permWorkAgentUnnamed => '이 카드를 세운 에이전트가 하는 머지만';
+
+  @override
+  String get permWorkLoading => '어느 일인지 확인하는 중';
+
+  @override
+  String get permWorkFailed => '어느 일인지 불러오지 못했다.';
+
+  @override
+  String get permWorkUnnamed => '이름 없는 일';
+
+  @override
+  String get permWorkHidden => '볼 수 없는 채널의 일이라 더할 수 없다';
+
+  @override
+  String get permWorkHiddenEnded => '볼 수 없는 채널의 일';
+
+  @override
+  String get permWorkAdd => '이 일의 스레드에 더하기';
+
+  @override
+  String permWorkAddUpTo(String span) => '이 일의 스레드에 더하기 · 최대 $span';
+
+  @override
+  String get permWorkClosed => '이 일은 끝났거나 멈춰서 더할 수 없다. 시킨 사람이 새 글로 다시 시키면 새 카드에서 더할 수 있다';
+
+  @override
+  String get permWorkNotMine => '이 일을 시킨 사람만 더할 수 있다';
+
+  @override
+  String get permWorkNotPending => '이 요청은 시한이 지나 더할 수 없다';
+
+  @override
+  String get permWorkNone => '이 머지가 속한 일에는 허락을 더할 수 없다';
+
+  @override
+  String get permWorkElsewhere => '어느 일에 더하는지는 원래 카드에서 보고 정한다';
+
+  @override
+  String get permWorkDenyOnly => '여기서는 허락할 수 없다. 이 일을 시킨 사람이 정하거나, 머지가 막힌 뒤 [이번 한 번]으로 정한다';
+
+  @override
+  String get permWorkDenyOnlyRequester => '여기서는 허락할 수 없다. 이 일을 시킨 사람이 정한다';
+
+  @override
+  String get permWorkDenyOnlyClosed => '여기서는 허락할 수 없다. 머지가 막힌 뒤 [이번 한 번]으로 정할 수도 있다';
+
+  @override
+  String get permWorkHead => '허락 요청';
+
+  @override
+  String get permStateAddedWork => '이 일의 스레드에 더함';
+
+  @override
+  String get permStateWorkRevoked => '이 카드로 더한 허락을 뺐다';
+
+  @override
+  String get permWorkRemoveOnDesktop => '허락 빼기는 데스크톱 앱에서 한다';
+
+  @override
+  String get permWorkOwnerRemoves => '빼는 것은 에이전트 주인만 할 수 있다';
+
+  @override
+  String permResultAddedWork(String who) => '이 일의 스레드에 더함 · $who';
+
+  @override
+  String get permOldMerge => '머지 허락 방식이 바뀌기 전에 선 카드다. 여기서는 [이번 한 번]만 허락할 수 있다';
+
+  @override
+  String get permOldMergeDenyOnly => '머지 허락 방식이 바뀌기 전에 선 카드라 여기서는 허락할 수 없다. 거절한 뒤 에이전트가 다시 청하면 새 카드에서 정한다';
+
+  @override
+  String get permOldMergeRefused => '머지 허락 방식이 바뀌기 전에 선 카드라 오래 가는 허락은 줄 수 없다. 에이전트가 새로 청한 카드에서 정한다';
 
   @override
   String permLimitDays(int n) => '$n일';
@@ -475,6 +636,33 @@ class StringsKo implements Strings {
 
   @override
   String get askDecline => '답하지 않기';
+
+  @override
+  String get askHold => '지금은 안 고름(보류)';
+
+  @override
+  String get askHoldWhy => '카드는 남고 나중에 고를 수 있다';
+
+  @override
+  String get askHoldBusy => '보류하는 중…';
+
+  @override
+  String askHeld(String time) => '⏸ 보류함 $time';
+
+  @override
+  String askHeldBy(String name) => '$name 님이 보류함';
+
+  @override
+  String get askHeldWhy => '나중에 고를 수 있다';
+
+  @override
+  String get askHoldRejected => '보류하지 못했다 — 그 사이 답이 왔거나 카드가 닫혔다';
+
+  @override
+  String get askHoldNotAllowed => '이 카드는 보류할 수 없다';
+
+  @override
+  String get bundleHold => '보류';
 
   @override
   String get askToYou => '내 차례';
@@ -546,6 +734,8 @@ class StringsKo implements Strings {
 
   @override
   String get bundleSkipLink => '직접 정하는 카드라 일괄에서 뺐다 — 이 줄에서 골라 줘';
+  @override
+  String get bundleSkipInThread => '내용을 보고 정해야 해서 일괄에서 뺐다 — 원 스레드에서 정해 줘';
 
   @override
   String get bundleSkipFailed => '고르지 못했다 — 다시 시도해 줘';
@@ -555,6 +745,33 @@ class StringsKo implements Strings {
 
   @override
   String get threadTitle => '스레드';
+
+  @override
+  String get threadTitleEditTooltip => '스레드 제목 고치기';
+
+  @override
+  String get threadTitleSheetTitle => '스레드 제목';
+
+  @override
+  String get threadTitleHelperAuto => '자동으로 붙은 제목이에요. 고치면 고정돼요';
+
+  @override
+  String get threadTitleHelperManual => '비우면 자동 제목으로 돌아가요';
+
+  @override
+  String get threadTitleHelperNone => '제목을 정하면 채널 이름 대신 보여요';
+
+  @override
+  String get threadTitleSave => '저장';
+
+  @override
+  String get threadTitleUseAuto => '자동으로';
+
+  @override
+  String get threadTitleCancel => '취소';
+
+  @override
+  String get threadTitleSaveFailed => '제목을 저장하지 못했어요';
 
   @override
   String get threadReplyHint => '스레드에 답글';
@@ -614,6 +831,48 @@ class StringsKo implements Strings {
   String get agentsLoadFailed => '에이전트 상태를 읽지 못했다.';
   @override
   String get agentsMine => '내 것';
+  @override
+  String get requestedTag => '내가 시킴';
+  @override
+  String get requestedMine => '내가 시킨 일';
+  @override
+  String get requestedWorking => '일하는 중';
+  @override
+  String get requestedMixed => '다른 사람이 시킨 일과 함께 돌고 있어 지금은 따로 멈출 수 없다';
+  @override
+  String get requestedStop => '멈추기';
+  @override
+  String get requestedKeep => '그대로 두기';
+  @override
+  String get requestedConfirmMine => '이 스레드에서 내가 시킨 일만 멈춘다. 내가 시켜서 걸린 예약도 함께 멈춘다.';
+  @override
+  String get requestedConfirmOthers => '에이전트 소유자나 다른 사람이 시킨 일은 계속된다. 다른 에이전트에게 이미 넘긴 일은 끝까지 돌 수 있다.';
+  @override
+  String get requestedStopping => '멈추는 중…';
+  @override
+  String get requestedLate => '아직 멈추지 않았다. 멈추라는 말은 전했다.';
+  @override
+  String get requestedStopAgain => '다시 멈추기';
+  @override
+  String get requestedStopped => '멈췄다. 다른 사람이 시킨 일은 계속된다.';
+  @override
+  String get requestedEnded => '멈추기 전에 이미 끝났다.';
+  @override
+  String get requestedOffline => '에이전트가 도는 기기가 연결돼 있지 않아 멈추지 못했다.';
+  @override
+  String get requestedOutdated => '에이전트가 도는 기기의 앱이 옛 판이라 멈출 수 없다. 소유자가 앱을 업데이트해야 한다.';
+  @override
+  String get requestedDenied => '지금은 이 일을 멈출 수 없다. 에이전트 소유자는 멈출 수 있다.';
+  @override
+  String get requestedUnsent => '멈추라는 말을 전하지 못했다.';
+  @override
+  String get requestedRetry => '다시 시도';
+  @override
+  String requestedMinutes(String n) => '$n분째';
+  @override
+  String requestedMore(String n) => '$n개 더 보기';
+  @override
+  String requestedConfirmTitle(String name) => '@$name에게 시킨 일을 멈출까?';
   @override
   String get dmsEmpty => '아직 DM 이 없다.';
   @override
@@ -1257,7 +1516,7 @@ class StringsKo implements Strings {
   String get timeSoon => '곧';
 
   @override
-  String get agentWorking => '작업 중';
+  String get agentWorking => '일하는 중';
   @override
   String get exchangeDecided => '정했다';
   @override
@@ -1267,7 +1526,90 @@ class StringsKo implements Strings {
   @override
   String exchangeCount(int n) => '$n번 주고받음';
   @override
+  String laneWorkLog(int n) => '작업 로그 $n줄';
+  @override
+  String bandChipPreviews(int n) => '🎨 $n';
+  @override
+  String bandChipMerges(int n) => 'PR $n';
+  @override
+  String bandChipCards(int n) => '카드 $n';
+  @override
+  String resultVersions(int version, int count) => 'v$version · 버전 $count개';
+  @override
+  String get resultAnswered => '✓답함';
+  @override
+  String resultAnsweredWith(String label) => '✓답함 · $label';
+  @override
+  String bandMore(int n) => '$n줄 더 보기';
+  @override
   String exchangeAttachments(int n) => '첨부 $n개';
+  @override
+  String get exchangeLast => '마지막 {time}';
+  @override
+  String get resultsTitle => '결과물';
+  @override
+  String get resultsOpen => '결과물 보기';
+  @override
+  String get resultsSearchHint => '이름·본문으로 찾기';
+  @override
+  String get resultsFilterAll => '전체';
+  @override
+  String get resultsFilterArtifact => '시안';
+  @override
+  String get resultsFilterReport => '보고';
+  @override
+  String get resultsFilterPr => 'PR';
+  @override
+  String get resultsFilterCard => '카드';
+  @override
+  String get resultsLabelArtifact => '시안';
+  @override
+  String get resultsLabelReport => '보고';
+  @override
+  String get resultsLabelPr => 'PR';
+  @override
+  String get resultsLabelCard => '카드';
+  @override
+  String get resultsJump => '자리로';
+  @override
+  String get resultsEmpty => '아직 결과물이 없다';
+  @override
+  String get resultsNoMatch => '맞는 결과물이 없다';
+  @override
+  String get resultsLoadFailed => '결과물을 불러오지 못했다';
+  @override
+  String get laneViewLabel => '보기';
+  @override
+  String get laneViewChat => '대화';
+  @override
+  String get laneViewAll => '전체';
+  @override
+  String get laneKindDelegation => '위임';
+  @override
+  String get laneKindReport => '보고';
+  @override
+  String get laneKindProgress => '진행';
+  @override
+  String get laneKindWake => '예약';
+  @override
+  String get laneKindSystem => '시스템';
+  @override
+  String get laneKindPost => '글';
+  @override
+  String get laneKindMerge => '머지';
+  @override
+  String get laneHour => '{hour}시';
+  @override
+  String laneLines(int n) => '$n줄';
+  @override
+  String laneMore(int n) => '$n줄 더';
+  @override
+  String get lanePeriod => '{from}–{to} ({duration})';
+  @override
+  String get laneSystemAuthor => '시스템';
+  @override
+  String get laneBoundary => '여기부터 작업 로그를 따로 접는다 · 위는 표지 없는 옛 글';
+
 
   @override
   String get wakeStatusChecked => '{when} 확인 · 새로 없음';
@@ -1316,6 +1658,14 @@ class StringsKo implements Strings {
   String get loopStallClose => '목적 닫기';
   @override
   String get loopStallCloseHint => '담당을 깨우지 않고 이 스레드의 작업을 닫습니다';
+  @override
+  String get loopStallRedirect => '방향 바꿈';
+  @override
+  String get loopStallRedirectHint => '일은 닫지 않습니다. 담당이 무엇을 바꿀지 카드로 묻습니다';
+  @override
+  String get loopStallWrapUp => '그만두기';
+  @override
+  String get loopStallWrapUpHint => '담당이 실패 보고로 이 일을 닫고 넘긴 쪽에 알립니다';
   @override
   String get pastRunSummary => '지난 예약·확인 {n}줄 · {range}';
   @override
@@ -1380,7 +1730,7 @@ class StringsKo implements Strings {
   @override
   String get threadStatusReceived => '받음';
   @override
-  String get threadStatusRunning => '작업 중';
+  String get threadStatusRunning => '일하는 중';
   @override
   String get threadStatusWaiting => '기다림';
   @override
@@ -1389,6 +1739,8 @@ class StringsKo implements Strings {
   String get threadStatusStuck => '막힘';
   @override
   String get threadStatusDone => '완료';
+  @override
+  String get threadStatusStopped => '멈춤';
   @override
   String get threadStatusSomeone => '에이전트';
   @override
@@ -1568,6 +1920,46 @@ class StringsKo implements Strings {
 
   @override
   String get messageLinkFailed => '메시지를 열지 못했다. 연결을 확인하고 다시 시도해라.';
+  @override
+  String get msgRefLocked => '볼 수 없는 글';
+  @override
+  String get msgRefDeleted => '지워진 글';
+  @override
+  String get msgRefMissing => '깨진 링크';
+  @override
+  String get msgRefFailed => '글 · 불러오지 못함';
+  @override
+  String get attRefFailed => '첨부 · 불러오지 못함';
+  @override
+  String get msgRefAbove => '↑ 위 글';
+  @override
+  String get msgRefSemantics => '{author}의 글: {excerpt}';
+  @override
+  String get msgRefOpen => '원문으로 이동';
+  @override
+  String get msgRefOpenThread => '스레드 열기';
+  @override
+  String get msgRefCopyLink => '링크 복사';
+  @override
+  String get msgRefAgent => '에이전트';
+  @override
+  String get msgRefPerson => '사람';
+  @override
+  String get msgRefThread => '스레드';
+  @override
+  String get msgRefAttachments => '📎 첨부 {n}개';
+  @override
+  String get msgRefLockedSub => '내가 들어가지 않은 채널의 글';
+  @override
+  String get msgRefLockedBody => '작성자·채널·내용은 보여 주지 않는다. 그 채널에 들어가 있는 사람에게 물어보거나 채널 초대를 받으면 열린다.';
+  @override
+  String get msgRefDeletedSub => '지운 글이라 내용은 보여 주지 않는다';
+  @override
+  String get msgRefMissingSub => '이 서버에 없는 글이다 — 다른 커뮤니티의 링크일 수 있다';
+  @override
+  String get msgRefFailedSub => '지금 불러오지 못했다. 연결되면 다시 묻는다';
+  @override
+  String get msgRefHint => '미리보기 열기';
 
   @override
   String get linkConfirmOpen => '열기';
@@ -1780,6 +2172,8 @@ class StringsKo implements Strings {
         'system.plan.autoOffManager': '자동 진행 꺼짐 · 관리 에이전트가 껐다',
         'system.plan.autoOffDone': '자동 진행 끝 · 끝점에 닿았다',
         'system.plan.autoOffManagerChanged': '자동 진행 꺼짐 · 관리 에이전트가 바뀌었다',
+        'system.plan.closed': '계획 닫힘 · {accountId} 글 기준 · 남은 단계는 처분·다시 알림에서 빠진다',
+        'system.plan.reopened': '계획 다시 열림',
         'system.plan.autoOffSourceGone': '자동 진행 꺼짐 · 근거 글이 지워졌다',
         'system.plan.autoOffByGone': '자동 진행 꺼짐 · 근거 글을 쓴 사람이 이 채널을 볼 수 없다',
         'system.plan.autoOffMandate': '자동 진행 꺼짐 · 위임이 끝났다',
@@ -1826,8 +2220,14 @@ class StringsKo implements Strings {
         'system.permission.approvedByUser': '🔓 {actorId} 가 {agentId} 의 권한 요청을 승인했다(소유자 아님) · {kind} {target} · 설정 › 에이전트에서 거둘 수 있다 · {ownerId}',
         'system.operator.outdated': '⬆️ 기기 「{operatorName}」의 오퍼레이터({version})가 이 서버의 최소 판({min})보다 낮아 새 턴을 맡지 못한다 — 그 기기에서 앱을 업데이트하면 다시 맡는다.',
         'system.operator.outdatedUnknown': '⬆️ 기기 「{operatorName}」의 오퍼레이터가 판을 알리지 않아 새 턴을 맡지 못한다(최소 판 {min}) — 그 기기에서 앱을 업데이트하면 다시 맡는다.',
+        'system.sharedInstructions.saved': '{actorId} 가 공통 지시문을 바꿨다({revision}판) · 실리는 글이 달라진 내 에이전트 {agents}명 · 멈춘 비밀 허락 {suspended}개 · 데스크톱 앱의 설정 › 에이전트 › 공통 지시문에서 글을 읽고 받기를 끌 수 있다',
+        'system.sharedInstructions.receiveOff': '{actorId} 가 내 에이전트 {agents}명의 공통 지시문 받기를 껐다 · 멈춘 비밀 허락 {suspended}개 · 받기는 데스크톱 앱의 설정 › 에이전트 › 공통 지시문에서 다시 켤 수 있다',
         'system.credFailover.quota': '{agentId}: 「{from}」 사용 한도 도달 → 이 턴은 「{to}」(으)로 실행',
         'system.credFailover.keyCap': '{agentId}: 「{from}」 키 예산 상한 도달 → 이 턴은 「{to}」(으)로 실행',
+        'system.credRoute.prefMiss': '{agentId}: 선호({pref}) 대신 「{to}」 · {harness}(으)로 돎 — 까닭: {why}',
+        'system.credRoute.prefBack': '{agentId}: 선호한 「{to}」 · {harness}(으)로 돌아옴',
+        'system.credRoute.tierDown': '{agentId}: {fromTier}단계 대신 {toTier}단계 · 「{to}」(으)로 돎 — 까닭: {fromTier}단계 모두 {why}',
+        'system.credRoute.tierUp': '{agentId}: 다시 {toTier}단계 · 「{to}」(으)로 돎',
         'system.skill.proposed': '스킬이 제안됐다: {slug} — 승인을 기다린다.',
         'system.skill.proposedFlagged': '스킬이 제안됐다: {slug} — 승인을 기다린다.\n⚠️ 쓰기 검사에 걸렸다({reason}). 승인 전에 본문을 확인해라.',
         'system.chatApproval.negated': '⚠️ 승인 안 됨: 부정·보류하는 말이 있어 아무것도 정하지 않았다.',
@@ -1862,6 +2262,17 @@ class StringsKo implements Strings {
         'system.runner.fenced': '{agentId}의 다른 러너가 이 스레드를 넘겨받아 이 턴을 접었다 — 러너가 서버와 끊긴 사이 스레드 임대가 만료됐다. 남은 일은 넘겨받은 쪽이 잇는다.',
         'system.runner.controlled': '지금 {handle} 님이 {agentId} 에이전트를 직접 조종 중이다 — 이 멘션은 대기 {pending}건째다. 조종이 끝나면 처리한다: 터미널에서 하네스를 종료하거나 Agents 탭에서 「조종 끝내기」.',
         'system.runner.controlledByOwner': '지금 소유자가 {agentId} 에이전트를 직접 조종 중이다 — 이 멘션은 대기 {pending}건째다. 조종이 끝나면 처리한다: 터미널에서 하네스를 종료하거나 Agents 탭에서 「조종 끝내기」.',
+      };
+
+  @override
+  Map<String, String> get credRouteWhy => const {
+        'miss.not_listed': '선호한 자격이 목록에 없음',
+        'miss.no_harness': '선호한 하네스를 쓸 수 없음',
+        'miss.limited': '선호한 자격이 한도 소진·로그인 끊김',
+        'miss.not_here': '이 기기에서 쓸 수 없음',
+        'miss.busy': '선호한 자격이 바쁨',
+        'reason.quota': '사용 한도 소진·로그인 끊김',
+        'reason.key_cap': '키 예산 상한 도달',
       };
 
   @override
@@ -1967,6 +2378,41 @@ class StringsKo implements Strings {
   String get cardGrantedOnce => '이번 한 번 허락함';
 
   @override
+  String mergeCardRequest(String who) => '권한 요청 · $who';
+
+  @override
+  String mergeCardReason(String reason) => '이유: $reason';
+
+  @override
+  String mergeCardFailedChecks(String names) => '실패한 체크: $names';
+
+  @override
+  String mergeCardCiTarget(String repo, String number, String head) => 'CI 실패 무시하고 이번 한 번 머지 $repo PR #$number · head $head';
+
+  @override
+  String mergeCardTarget(String repo) => '머지 $repo';
+
+  @override
+  String mergeCardExpiry(DateTime at) {
+    final h = at.hour % 12 == 0 ? 12 : at.hour % 12;
+    return '${at.month}월 ${at.day}일 ${at.hour < 12 ? '오전' : '오후'} $h:${at.minute.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  String get mergeCardPrompt => '권한을 줄까?';
+
+  @override
+  String get mergeCardPromptCi => 'CI 실패를 무시하고 이번 한 번 머지할까?';
+
+  @override
+  String mergeCardBlocked(String code, String number) => switch (code) {
+        'cause_not_human' => 'PR #$number 머지가 사람이 띄운 턴이 아니라서(cause_not_human) 막혔다',
+        'ci_not_green' => 'PR #$number 머지가 CI 가 초록이 아니라서(ci_not_green) 막혔다',
+        'no_mandate_line' => 'PR #$number 머지가 위임장에 맞는 머지 줄이 없어서(no_mandate_line) 막혔다',
+        _ => 'PR #$number 머지가 권한 없음(not_granted)으로 막혔다',
+      };
+
+  @override
   String cardViaChat(String time) => '글로 $time';
 
   @override
@@ -1983,4 +2429,116 @@ class StringsKo implements Strings {
         'expires' => '기한',
         _ => field,
       };
+
+  @override
+  String ownerAskTitleSecret(String agent, String owner) => '${_iga(agent)} $owner의 비밀 하나를 읽으려 한다';
+
+  @override
+  String ownerAskTitleApi(String agent) => '${_iga(agent)} 외부 API를 부르려 한다';
+
+  @override
+  String ownerAskOwnerTitleSecret(String agent) => '${_iga(agent)} 네 비밀 값을 읽으려 한다';
+
+  @override
+  String ownerAskOwnerTitleApi(String agent) => '${_iga(agent)} 네 연결로 외부 API를 부르려 한다';
+
+  @override
+  String ownerAskWaiting(String owner) => '소유자 $owner의 결정을 기다린다';
+
+  @override
+  String get ownerAskAskedBy => '시킨 사람';
+
+  @override
+  String get ownerAskSecret => '비밀';
+
+  @override
+  String get ownerAskConnection => '연결';
+
+  @override
+  String get ownerAskAddress => '주소';
+
+  @override
+  String get ownerAskLimit => '범위';
+
+  @override
+  String get ownerAskLimitOnce => '1시간 안에 한 번';
+
+  @override
+  String get ownerAskPrivateSecret => '비밀 이름은 너에게만 보인다';
+
+  @override
+  String get ownerAskPrivateApi => '연결과 주소는 너에게만 보인다';
+
+  @override
+  String get ownerAskLockedSecret => '비밀 이름이 보이면 허락할 수 있다';
+
+  @override
+  String get ownerAskLockedApi => '연결과 주소가 보이면 허락할 수 있다';
+
+  @override
+  String get ownerAskLoadFailedSecret => '비밀 이름을 불러오지 못했다';
+
+  @override
+  String get ownerAskLoadFailedApi => '연결과 주소를 불러오지 못했다';
+
+  @override
+  String get ownerAskWhyServer => '서버가 답하지 않았다';
+
+  @override
+  String ownerAskWhyUnknown(String code) => '까닭을 알 수 없다 ($code)';
+
+  @override
+  String get ownerAskChangedHands => '이제 이 카드를 정할 수 없다 · 소유자나 권한이 바뀌었다';
+
+  @override
+  String get ownerAskContentChanged => '허락하지 않았다. 내용을 다시 불러왔으니 확인하고 다시 누른다.';
+
+  @override
+  String ownerAskSendFailed(String why) => '보내지 못했다 · $why';
+
+  @override
+  String get ownerAskWarnSecret => '허락하면 이 일이 값을 읽고, 읽은 값은 되돌릴 수 없다';
+
+  @override
+  String ownerAskHidden(int count) => '가린 값이 있음 · $count개 · 질의는 칸 이름만 보인다';
+
+  @override
+  String get ownerAskUnnamed => '(이름 없는 칸)';
+
+  @override
+  String get ownerAskAllow => '이번 한 번 허락';
+
+  @override
+  String get ownerAskDeny => '거절';
+
+  @override
+  String ownerAskAllowed(String who, String time, String until) => '이번 한 번 허락함 · $who · $time · $until까지 한 번 쓸 수 있다';
+
+  @override
+  String ownerAskAllowedUsed(String who, String time) => '이번 한 번 허락함 · $who · $time';
+
+  @override
+  String ownerAskUsedSecret(String time) => '$time에 값을 읽었다';
+
+  @override
+  String ownerAskUsedApi(String time) => '$time에 불렀다 · 허락 끝';
+
+  @override
+  String ownerAskDeniedSecret(String who, String time) => '거절함 · $who · $time · 값을 열지 않았다';
+
+  @override
+  String ownerAskDeniedApi(String who, String time) => '거절함 · $who · $time · 외부 API를 부르지 않았다';
+
+  @override
+  String get ownerAskExpired => '만료됨 · 답이 없어 닫혔다 · 에이전트가 다시 청해야 한다';
+
+  @override
+  String get ownerAskRanOut => '허락한 1시간이 지남 · 쓰지 않고 끝났다 · 에이전트가 다시 청해야 한다';
+}
+
+/// 이름 + 주격 조사 — 받침 있는 한글이면 「이」, 아니면(영문·숫자 포함) 「가」.
+String _iga(String name) {
+  final last = name.isEmpty ? 0 : name.runes.last;
+  final closed = last >= 0xAC00 && last <= 0xD7A3 && (last - 0xAC00) % 28 != 0;
+  return '$name${closed ? '이' : '가'}';
 }

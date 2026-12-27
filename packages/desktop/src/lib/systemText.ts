@@ -38,6 +38,12 @@ export function systemText(
       args[name] = clean(v);
     }
   }
+  if (parsed.key.startsWith('system.credRoute.')) {
+    // 자격 길 줄(P2) — 서버는 agentId 만 인자로 싣는다. 나머지는 meta.credRoute 에서 검사해 끼우고, 틀리면 본문으로 물러난다.
+    const extra = credRouteArgs(message, t);
+    if (!extra) return null;
+    Object.assign(args, extra);
+  }
   if (typeof args.code === 'string') {
     const why = `blocked.why.${args.code}`;
     if (Object.hasOwn(en, why)) args.code = t(why as MessageKey);
@@ -155,4 +161,91 @@ export function systemTextNow(
   const locale = isLocale(pref) ? pref : detectLocale();
   const t = translator(locale);
   return systemText(message, accounts, t) ?? planStallText(message, accounts, t, locale);
+}
+
+export type CredRoute = 'pref_miss' | 'pref_back' | 'tier_down' | 'tier_up';
+const CRED_ROUTE_KEY: Record<CredRoute, string> = {
+  pref_miss: 'system.credRoute.prefMiss',
+  pref_back: 'system.credRoute.prefBack',
+  tier_down: 'system.credRoute.tierDown',
+  tier_up: 'system.credRoute.tierUp',
+};
+/** 자격 길 줄 문장이 meta.credRoute 에서 더 받는 자리표시자(키 표의 agentId 밖) — 사전 일치 시험이 이 표를 함께 본다. */
+export const CRED_ROUTE_META_ARGS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  'system.credRoute.prefMiss': ['pref', 'to', 'harness', 'why'],
+  'system.credRoute.prefBack': ['to', 'harness'],
+  'system.credRoute.tierDown': ['fromTier', 'toTier', 'to', 'why'],
+  'system.credRoute.tierUp': ['toTier', 'to'],
+});
+const CRED_ROUTE_MISS = ['not_listed', 'no_harness', 'limited', 'not_here', 'busy'] as const;
+const CRED_ROUTE_REASON = ['quota', 'key_cap'] as const;
+/** 서버 `plain_label` 은 UTF-16 80 단위로 자른다 — 하네스 이름은 그대로 오므로 여기서도 같은 상한을 둔다(넘으면 버림). */
+const CRED_ROUTE_TEXT_MAX = 200;
+
+/**
+ * 자격 길 줄의 갈래(`meta.credRoute.route`) — 키(`meta.i18n.key`)와 갈래가 같을 때만. 서버가 만든 `kind: 'system'` 줄만 본다.
+ * 아이콘·색(`systemLine`)과 문장이 같은 판정을 쓴다.
+ */
+export function credRouteOf(message: Pick<MessageRow, 'kind' | 'meta'>): CredRoute | null {
+  if (message.kind !== 'system') return null;
+  const meta = (message.meta ?? {}) as Record<string, unknown>;
+  const r = meta.credRoute as Record<string, unknown> | undefined;
+  if (!r || typeof r !== 'object' || r.kind !== 'cred.route' || typeof r.route !== 'string') return null;
+  if (!Object.hasOwn(CRED_ROUTE_KEY, r.route)) return null;
+  const route = r.route as CredRoute;
+  return parseSystemI18n(meta.i18n)?.key === CRED_ROUTE_KEY[route] ? route : null;
+}
+
+function routeText(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const s = clean(v).trim();
+  return s && s.length <= CRED_ROUTE_TEXT_MAX ? s : null;
+}
+
+function routeTier(v: unknown): number | null {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 32767 ? v : null;
+}
+
+/**
+ * 자격 길 줄의 문장 재료를 `meta.credRoute` 에서 꺼낸다(security C3·C4 와 같은 규칙: 모양·길이 검사, 제어·방향 문자 지움,
+ * 까닭은 사전에 있는 갈래만). 하나라도 틀리면 `null` — 반쯤 그리지 않고 본문으로 물러난다.
+ */
+export function credRouteArgs(message: Pick<MessageRow, 'kind' | 'meta'>, t: Translate): Record<string, string | number> | null {
+  const route = credRouteOf(message);
+  if (!route) return null;
+  const r = (message.meta as Record<string, unknown>).credRoute as Record<string, unknown>;
+  const to = r.to && typeof r.to === 'object' ? r.to as Record<string, unknown> : null;
+  const toName = routeText(to?.name);
+  if (!toName) return null;
+  switch (route) {
+    case 'pref_miss': {
+      const harness = routeText(to?.harness);
+      const pref = r.pref && typeof r.pref === 'object' ? r.pref as Record<string, unknown> : null;
+      if (!harness || !pref || typeof r.miss !== 'string' || !(CRED_ROUTE_MISS as readonly string[]).includes(r.miss)) return null;
+      const parts: string[] = [];
+      for (const v of [pref.name, pref.harness]) {
+        if (v === null || v === undefined) continue;
+        const one = routeText(v);
+        if (!one) return null;
+        parts.push(one);
+      }
+      if (!parts.length) return null;
+      return { pref: parts.join(' · '), to: toName, harness, why: t(`credRoute.miss.${r.miss}` as MessageKey) };
+    }
+    case 'pref_back': {
+      const harness = routeText(to?.harness);
+      return harness ? { to: toName, harness } : null;
+    }
+    case 'tier_down': {
+      const fromTier = routeTier(r.fromTier);
+      const toTier = routeTier(r.toTier);
+      if (fromTier === null || toTier === null || typeof r.reason !== 'string'
+        || !(CRED_ROUTE_REASON as readonly string[]).includes(r.reason)) return null;
+      return { fromTier, toTier, to: toName, why: t(`credRoute.reason.${r.reason}` as MessageKey) };
+    }
+    case 'tier_up': {
+      const toTier = routeTier(r.toTier);
+      return toTier === null ? null : { toTier, to: toName };
+    }
+  }
 }

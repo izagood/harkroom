@@ -1,4 +1,4 @@
-import { THREAD_STATUS_EMOJI, type MessageRow, type ThreadStatusReaction } from '@harkroom/shared';
+import { isStoppedStatus, threadStatusEmoji, type MessageRow, type ThreadStatusReaction } from '@harkroom/shared';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useActiveStore } from '../state/communities';
@@ -247,7 +247,7 @@ export function Reactions({ message }: { message: MessageRow }) {
  */
 export function isStatusChip(r: MessageRow['reactions'][number], status: ThreadStatusReaction | null): boolean {
   if (!status?.accountId) return false;
-  return r.emoji === THREAD_STATUS_EMOJI[status.status] && r.accountIds.includes(status.accountId);
+  return r.emoji === threadStatusEmoji(status) && r.accountIds.includes(status.accountId);
 }
 
 /**
@@ -258,7 +258,7 @@ export function withStatusReaction(
   reactions: MessageRow['reactions'], status: ThreadStatusReaction | null,
 ): MessageRow['reactions'] {
   if (!status?.accountId || reactions.some((r) => isStatusChip(r, status))) return reactions;
-  const emoji = THREAD_STATUS_EMOJI[status.status];
+  const emoji = threadStatusEmoji(status);
   const same = reactions.find((r) => r.emoji === emoji);
   if (same) return reactions.map((r) => (r === same ? { emoji, accountIds: [status.accountId!, ...r.accountIds] } : r));
   return [{ emoji, accountIds: [status.accountId] }, ...reactions];
@@ -291,7 +291,7 @@ export function statusSentence(
     return a ? (a.displayName || a.handle) : null;
   };
   const who = nameOf(s.accountId) ?? t('threadStatus.someone');
-  const parts: string[] = [t(STATUS_LABEL[s.status])];
+  const parts: string[] = [t(isStoppedStatus(s) ? 'threadStatus.label.stopped' : STATUS_LABEL[s.status])];
   switch (s.status) {
     case 'my-turn':
       parts.push(t('threadStatus.tip.myTurn', { who }));

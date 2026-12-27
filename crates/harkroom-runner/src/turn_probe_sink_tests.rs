@@ -16,7 +16,7 @@ struct Link {
 
 impl RunnerLink for &Link {
     fn request(&self, req: LinkRequest) -> RunnerLinkResponse {
-        let LinkRequest::Mcp { payload } = req else {
+        let LinkRequest::Mcp { payload, .. } = req else {
             panic!("http")
         };
         let id = payload.get("id").cloned();

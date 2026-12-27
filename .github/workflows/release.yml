@@ -70,6 +70,12 @@
 # **`.p12`·`.p8` 을 저장소에 두지 마라.** 시크릿에만 있고, 러너에서는 임시 파일로 풀린 뒤
 # `if: always()` 로 지워진다.
 #
+# **따로 하나 더: `HARKROOM_UPDATE_SIGNING_KEY`** — Linux 오퍼레이터 업데이트 목록의 서명 키다(암호 없는 OpenSSH
+# ed25519 개인키 파일 전문). 위 여섯 개의 한 벌에 들지 않는다: 없어도 릴리즈는 나가고 `linux-operator-manifest`
+# 잡만 빨갛게 실패한다(그 판은 `update` 로 올 수 없다). 공개 반쪽은 `ops/update-pubkey` 에 있고 오퍼레이터에 구워진다.
+# **키를 바꾸면 `ops/update-pubkey` 도 같은 PR 에서 바꿔야 하고**(안 맞으면 서명 도구가 거절한다), 옛 공개키를
+# 구운 오퍼레이터는 새 서명을 검증하지 못하므로 그 기기들은 `install.sh` 로 한 번 손수 올려야 한다.
+#
 # ## 왜 태그 푸시가 아니라 한 워크플로 안에서 다 하는가
 #
 # `GITHUB_TOKEN` 으로 푸시한 태그는 **다른 워크플로를 트리거하지 않는다**(GitHub 의 재귀
@@ -389,7 +395,7 @@ jobs:
 
       # ## 사이드카가 `tauri build` 보다 **반드시 앞이다** (`#441`)
       #
-      # `tauri.conf.json` 의 `externalBin` 이 `binaries/harkroom-operator-rs`·`binaries/harkroom-runner-rs`
+      # `tauri.conf.json` 의 `externalBin` 이 `binaries/harkroom-operator`·`binaries/harkroom-runner`
       # 둘 다 요구한다. 없으면 번들 단계가 `resource path … doesn't exist` 로 죽는다.
       # `#441` 이 "사람이 기억해야 한다"고 지적한 자리이고, 실제로 사람이 손으로 돌려 왔다.
       # `ci.yml` 이 PR 경로에서 이 순서를 못박았고, **릴리즈 경로에서도 같아야 한다** —
@@ -680,9 +686,159 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # **버전 없는 이름의 사본도 같이 올린다** — `Harkroom_aarch64.dmg`.
+          # 소개 페이지(harkroom.com)의 받기 버튼이 `releases/latest/download/Harkroom_aarch64.dmg`
+          # 고정 주소로 걸려 있다. GitHub 은 그 주소를 latest 릴리즈의 같은 이름 자산으로 보내므로,
+          # 판이 바뀌어도 페이지를 고치지 않고 누르면 바로 최신 `.dmg` 가 받아진다. 버전이 든 원래
+          # 이름(`Harkroom_<판>_aarch64.dmg`)은 그대로 둔다 — 지난 링크·릴리즈 노트가 그 이름을 쓴다.
+          # 서명·공증·staple 이 끝난 `$DMG` 를 복사하므로 두 파일은 바이트까지 같다.
+          arch="$(echo "${{ matrix.triple }}" | cut -d- -f1)"
+          dmg_latest="$RUNNER_TEMP/Harkroom_${arch}.dmg"
+          cp "$DMG" "$dmg_latest"
           # `--clobber` 로 덮어쓴다 — 같은 태그로 재시도할 때 "이미 있다"로 실패하지 않는다.
           gh release upload "${{ needs.prepare.outputs.tag }}" \
-            "$DMG" "$UPDATER_TARBALL" "$UPDATER_SIG" --clobber
+            "$DMG" "$dmg_latest" "$UPDATER_TARBALL" "$UPDATER_SIG" --clobber
+
+  # ## Linux 데스크톱 앱 (Ubuntu 24.04 x86_64) — AppImage·deb 와 AppImage 의 updater 서명
+  #
+  # **macOS 길에 걸리지 않는다.** 이 잡이 실패해도 `finalize` 는 `.dmg` 를 그대로 공개하고,
+  # `latest.json` 에서 `linux-x86_64` 항목만 빠진다(이미 깔린 Linux 앱은 이 판을 못 볼 뿐 고장 나지 않는다).
+  # 런은 빨갛게 남는다.
+  #
+  # 러너는 `ubuntu-24.04` 로 고정한다 — 1차 지원 바닥이 24.04 이고(22.04 는 대상 밖), AppImage 가 요구하는
+  # glibc·webkit 바닥이 빌드 러너를 따른다. `ci.yml` 의 `linux-desktop-build` 와 같은 러너·같은 의존이다.
+  #
+  # **자동 갱신은 AppImage 만이다.** `latest.json` 의 `linux-x86_64` 는 AppImage 를 가리킨다. deb 은
+  # updater 서명을 올리지 않고 `linux-x86_64-deb` 키도 만들지 않는다 — deb 갱신은 사람이 새 deb 을 받아 깐다
+  # (`dpkg -i` 는 root 가 필요하다).
+  #
+  # 서명 키는 `.dmg` 쪽과 **같은 minisign 키 한 벌**이다 — 공개키는 `tauri.conf.json` 의
+  # `plugins.updater.pubkey` 하나뿐이고 플랫폼마다 따로 두지 않는다.
+  linux-desktop:
+    name: Linux 데스크톱 앱을 만든다 (x86_64)
+    needs: prepare
+    if: needs.prepare.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # `build` 와 같은 이유로 태그를 받는다.
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6
+        with:
+          version: 11
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      # 의존 목록은 `ci.yml` 의 `linux-desktop-build` 와 같다(xvfb 는 아래 기동 확인용).
+      - name: Linux 빌드 의존을 깐다
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev \
+            libssl-dev libdbus-1-dev pkg-config patchelf file xvfb
+
+      # 캐시 키를 `build` 와 같은 꼴로 잡는다(restore-keys 없음 — `ci.yml` 같은 자리 주석).
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            packages/desktop/src-tauri/target
+            crates/harkroom-operator/target
+            crates/harkroom-runner/target
+          key: release-cargo-linux-x86_64-${{ hashFiles('packages/desktop/src-tauri/Cargo.lock', 'crates/harkroom-operator/Cargo.lock', 'crates/harkroom-runner/Cargo.lock') }}
+
+      - run: pnpm install --frozen-lockfile
+
+      # 사이드카가 `tauri build` 보다 앞인 이유는 `build` 의 같은 단계 주석(#441).
+      - name: 사이드카를 먼저 만든다 (#441)
+        # 러너가 x86_64 라 host triple 그대로다(`ci.yml` 의 `linux-desktop-build` 와 같다).
+        run: pnpm --filter @harkroom/desktop build:sidecar
+
+      # `createUpdaterArtifacts: true`(tauri.conf.json) 라 번들러가 AppImage 를 만든 자리에서 바로 서명한다 —
+      # 개인키가 없으면 여기서 죽는다(`build` 의 「앱을 빌드한다」 주석과 같은 사정).
+      - name: 앱을 빌드한다
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm --filter @harkroom/desktop tauri build --verbose
+
+      - name: 산출물을 찾고 판·서명을 확인한다
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          b=packages/desktop/src-tauri/target/release/bundle
+          appimage="$b/appimage/Harkroom_${VERSION}_amd64.AppImage"
+          deb="$b/deb/Harkroom_${VERSION}_amd64.deb"
+          for f in "$appimage" "$deb" "$appimage.sig"; do
+            if [ ! -s "$f" ]; then
+              echo "::error::산출물이 없다: $f"
+              find "$b" -maxdepth 2 -type f
+              exit 1
+            fi
+          done
+          # deb 의 판이 태그와 같은가 — 다르면 사람이 받은 deb 과 latest.json 의 판이 갈린다.
+          deb_version=$(dpkg-deb -f "$deb" Version)
+          if [ "$deb_version" != "$VERSION" ]; then
+            echo "::error::deb 판($deb_version)이 태그 판($VERSION)과 다르다"; exit 1
+          fi
+          {
+            echo "APPIMAGE=$appimage"
+            echo "DEB=$deb"
+            echo "BUNDLE_DIR=$b"
+          } >> "$GITHUB_ENV"
+
+      # PR 의 `linux-desktop-build` 와 같은 확인을 서명된 산출물에 한 번 더 한다 — deb 을 푼 실행 파일 기동,
+      # 빈 24.04 컨테이너에 deb 설치·AppImage 기동(스크립트 머리 주석).
+      - name: 앱을 띄워 기동을 확인한다
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/deb-root" && dpkg-deb -x "$DEB" "$RUNNER_TEMP/deb-root"
+          xvfb-run -a packages/desktop/scripts/launch-smoke.sh "$RUNNER_TEMP/deb-root/usr/bin/harkroom-desktop" 10
+
+      - name: 빈 Ubuntu 24.04 에 설치해 띄운다 (deb·AppImage)
+        run: >
+          packages/desktop/scripts/linux-install-smoke.sh
+          "$BUNDLE_DIR"
+          packages/desktop/scripts/launch-smoke.sh
+
+      - name: draft 릴리즈에 올린다
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # 버전 없는 이름의 사본도 올린다 — 소개 페이지 받기 버튼이 `releases/latest/download/` 고정 주소로
+          # 걸 자리다(`build` 의 `Harkroom_aarch64.dmg` 와 같은 이유). 업데이터 서명은 버전 든 AppImage 에만 둔다.
+          appimage_latest="$RUNNER_TEMP/Harkroom_amd64.AppImage"
+          deb_latest="$RUNNER_TEMP/Harkroom_amd64.deb"
+          cp "$APPIMAGE" "$appimage_latest"
+          cp "$DEB" "$deb_latest"
+          gh release upload "${{ needs.prepare.outputs.tag }}" \
+            "$APPIMAGE" "$APPIMAGE.sig" "$DEB" "$appimage_latest" "$deb_latest" \
+            --repo "$GITHUB_REPOSITORY" --clobber
+          # 올린 바로 그 네 파일의 체크섬을 남긴다 — `linux-operator-publish` 가 릴리즈의 `SHA256SUMS` 한 장에
+          # 합친다(사람이 `sha256sum -c --ignore-missing SHA256SUMS` 로 받은 파일만 확인한다. README).
+          # `.sig` 는 넣지 않는다 — 업데이터가 공개키로 검증하는 파일이라 체크섬이 보태는 것이 없다.
+          mkdir -p "$RUNNER_TEMP/sums"
+          for f in "$APPIMAGE" "$DEB" "$appimage_latest" "$deb_latest"; do
+            (cd "$(dirname "$f")" && sha256sum "$(basename "$f")")
+          done > "$RUNNER_TEMP/sums/linux-desktop.sha256"
+          cat "$RUNNER_TEMP/sums/linux-desktop.sha256"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: linux-desktop-sums
+          path: ${{ runner.temp }}/sums/linux-desktop.sha256
+          if-no-files-found: error
+          retention-days: 3
 
   # Linux 헤드리스 오퍼레이터 묶음 (L1b) — `harkroom-operator-<판>-linux-<arch>.tar.gz` 와 그 체크섬, 설치 스크립트.
   #
@@ -695,7 +851,11 @@ jobs:
   #
   # 판 굽기: 오퍼레이터의 `serve` 는 `--app-version` 이 없으면 `HARKROOM_BUILD_VERSION`(컴파일 때 env)을 쓴다.
   # `--version` 은 그 판과 `HARKROOM_BUILD_COMMIT`(커밋)을 찍는다.
-  # 서명(minisign)과 자가 갱신은 다음 PR(M1)이다 — 지금 `SHA256SUMS` 는 같은 릴리즈의 무결성만 보증한다.
+  #
+  # 자가 갱신(M1): 오퍼레이터의 `update` 는 `operator-manifest.json` 과 그 서명(`.sig`)을 받아, 빌드에 구운
+  # 공개키(`HARKROOM_UPDATE_PUBKEY` ← `ops/update-pubkey`)로 검증한 뒤 목록에 적힌 제 플랫폼 바이너리로 바꾼다.
+  # 그래서 이 잡은 묶음과 함께 **낱 바이너리**(`harkroom-operator-linux-<arch>`·`harkroom-runner-linux-<arch>`)도 내놓고, 목록·서명은
+  # 아래 `linux-operator-manifest` 가 만든다. `SHA256SUMS` 는 지금처럼 `install.sh` 의 무결성 확인용이다.
   linux-operator:
     name: Linux 오퍼레이터 묶음을 만든다 (${{ matrix.arch }})
     needs: prepare
@@ -730,6 +890,9 @@ jobs:
           # `--version` 이 찍는 커밋(체크아웃한 태그의 커밋).
           HARKROOM_BUILD_COMMIT="$(git rev-parse HEAD)"
           export HARKROOM_BUILD_COMMIT
+          # 업데이트 목록 서명을 검증할 공개키 — 없으면 `update` 는 네트워크에 나가기 전에 거절한다.
+          HARKROOM_UPDATE_PUBKEY="$(tr -d '[:space:]' < ops/update-pubkey)"
+          export HARKROOM_UPDATE_PUBKEY
           rustup target add "$TRIPLE"
           for crate in harkroom-operator harkroom-runner; do
             (cd "crates/$crate" && cargo build --release --locked --target "$TRIPLE")
@@ -746,18 +909,25 @@ jobs:
           top="harkroom-operator-${version}-linux-${ARCH}"
           stage="$RUNNER_TEMP/stage/$top"
           mkdir -p "$stage/bin" "$stage/share" "$RUNNER_TEMP/out"
-          install -m 755 "crates/harkroom-operator/target/$TRIPLE/release/harkroom-operator-rs" "$stage/bin/"
-          install -m 755 "crates/harkroom-runner/target/$TRIPLE/release/harkroom-runner-rs" "$stage/bin/"
+          install -m 755 "crates/harkroom-operator/target/$TRIPLE/release/harkroom-operator" "$stage/bin/"
+          install -m 755 "crates/harkroom-runner/target/$TRIPLE/release/harkroom-runner" "$stage/bin/"
           install -m 644 "ops/operator@.service.template" LICENSE "$stage/share/"
           printf '%s\n' "$version" > "$stage/VERSION"
           # 구운 것이 이 러너에서 실제로 뜨는지 — 모르는 명령은 exit 2 로 끝난다(링크가 깨졌으면 127).
-          code=0; "$stage/bin/harkroom-operator-rs" __smoke__ >/dev/null 2>&1 || code=$?
+          code=0; "$stage/bin/harkroom-operator" __smoke__ >/dev/null 2>&1 || code=$?
           test "$code" -eq 2 || { echo "::error::오퍼레이터가 뜨지 않는다 (exit $code)"; exit 1; }
+          # 공개키가 정말 구워졌는가 — 빠지면 이 판은 원격으로 올릴 수 없는 판이 된다.
+          grep -qaF -- "$(tr -d '[:space:]' < ops/update-pubkey)" "$stage/bin/harkroom-operator" \
+            || { echo "::error::오퍼레이터에 업데이트 공개키가 구워지지 않았다"; exit 1; }
           echo "glibc 바닥: $(ldd --version | head -1)"
           # 소유자·시각을 고정해 같은 입력이면 같은 묶음이 나오게 한다.
           tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git log -1 --format=%ct)" \
             -czf "$RUNNER_TEMP/out/$top.tar.gz" -C "$RUNNER_TEMP/stage" "$top"
           (cd "$RUNNER_TEMP/out" && sha256sum "$top.tar.gz" > "$top.tar.gz.sha256")
+          # `update` 가 받는 낱 바이너리 — 묶음 안의 것과 같은 바이트다.
+          install -m 755 "$stage/bin/harkroom-operator" "$RUNNER_TEMP/out/harkroom-operator-linux-${ARCH}"
+          # 러너도 낱 바이너리로 — 오퍼레이터는 옆의 러너를 같은 걸음에 바꾼다(목록에 러너가 없으면 거절한다).
+          install -m 755 "$stage/bin/harkroom-runner" "$RUNNER_TEMP/out/harkroom-runner-linux-${ARCH}"
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
@@ -766,11 +936,95 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # 업데이트 목록(`operator-manifest.json`)을 만들고 서명한다 (M1).
+  #
+  # **서명 키(`HARKROOM_UPDATE_SIGNING_KEY`)는 이 잡의 서명 스텝 하나만 받는다.** 이 잡은 읽기 권한뿐이고
+  # (릴리즈에 쓰지 못한다) 굽지도 않는다 — 키를 보는 코드는 `ops/operator-manifest.py`(파이썬 표준 라이브러리 +
+  # 러너의 openssl, 내려받는 의존 없음)뿐이다. 키는 암호 없는 OpenSSH ed25519 개인키 파일 꼴이고, 서명은
+  # `ssh-keygen -Y sign`(SSHSIG)이 아니라 목록 바이트에 대한 raw ed25519 서명(base64)이다.
+  # 도구는 키의 공개 반쪽이 `ops/update-pubkey`(오퍼레이터에 구운 그 키)와 다르면 서명하지 않는다 — 키를 잘못
+  # 넣었거나 바꿨는데 공개키를 안 고친 릴리스가 「아무도 검증 못 하는 서명」을 달고 나가지 않게 한다.
+  # `set -x` 를 쓰지 마라. 키를 인자·파일로 넘기지 마라.
+  #
+  # 키가 없거나 틀리면 이 잡이 빨갛게 실패하고, 묶음(`linux-operator-publish`)은 목록 없이 그대로 올라간다 —
+  # 그 판의 오퍼레이터는 `install.sh` 로는 깔리고, `update` 로는 올 수 없다(목록이 없어 받기에서 끝난다).
+  linux-operator-manifest:
+    name: 오퍼레이터 업데이트 목록을 만들고 서명한다
+    needs: [prepare, linux-operator]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # 서명 키는 저장소 비밀이 아니라 이 environment 의 비밀이다. environment 는 배포 브랜치를 `main` 만
+    # 허용으로 묶어 둔다 — 다른 브랜치의 워크플로는 이 키를 받지 못한다. 키를 저장소 비밀로 옮기지 마라.
+    environment: operator-signing
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          persist-credentials: false
+          sparse-checkout: ops
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          pattern: linux-operator-*
+          path: ${{ runner.temp }}/out
+          merge-multiple: true
+
+      - name: 목록을 만든다
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/manifest"
+          python3 ops/operator-manifest.py build --version "${TAG#v}" \
+            --out "$RUNNER_TEMP/manifest/operator-manifest.json" \
+            "$RUNNER_TEMP/out/harkroom-operator-linux-x86_64" \
+            "$RUNNER_TEMP/out/harkroom-operator-linux-aarch64" \
+            "$RUNNER_TEMP/out/harkroom-runner-linux-x86_64" \
+            "$RUNNER_TEMP/out/harkroom-runner-linux-aarch64"
+          cat "$RUNNER_TEMP/manifest/operator-manifest.json"
+
+      - name: 목록에 서명한다
+        env:
+          HARKROOM_UPDATE_SIGNING_KEY: ${{ secrets.HARKROOM_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          # 여러 줄 비밀은 줄마다 가린다(러너가 통째로만 가리는 경우에 대비). 도구는 키를 찍지 않는다.
+          while IFS= read -r line; do
+            if [ -n "$line" ]; then echo "::add-mask::$line"; fi
+          done <<< "$HARKROOM_UPDATE_SIGNING_KEY"
+          python3 ops/operator-manifest.py sign --pubkey-file ops/update-pubkey \
+            --manifest "$RUNNER_TEMP/manifest/operator-manifest.json" \
+            --out "$RUNNER_TEMP/manifest/operator-manifest.json.sig"
+
+      # 키 없이, 저장소의 공개키만으로 다시 본다 — 서명이 구운 키로 검증되고, 목록이 올릴 바이너리와 맞는지.
+      - name: 공개키로 서명과 바이너리를 검증한다
+        run: |
+          set -euo pipefail
+          python3 ops/operator-manifest.py verify --pubkey-file ops/update-pubkey \
+            --manifest "$RUNNER_TEMP/manifest/operator-manifest.json" \
+            --sig "$RUNNER_TEMP/manifest/operator-manifest.json.sig" \
+            --dir "$RUNNER_TEMP/out"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: operator-manifest
+          path: ${{ runner.temp }}/manifest/
+          if-no-files-found: error
+          retention-days: 3
+
   # 두 아키텍처의 체크섬을 `SHA256SUMS` 한 장으로 모아, 묶음·`install.sh` 와 함께 릴리즈에 올린다.
-  # 쓰기 권한(`contents: write`)은 이 잡만 가진다 — 굽는 잡은 읽기뿐이다.
+  # 쓰기 권한(`contents: write`)은 이 잡만 가진다 — 굽는 잡은 읽기뿐이고, 이 잡은 서명 키를 받지 않는다.
+  # 서명 잡이 실패해도 묶음은 올린다(`if`) — 그때는 낱 바이너리·목록·서명만 빠진다.
+  #
+  # Linux 데스크톱 앱(AppImage·deb)의 체크섬도 같은 `SHA256SUMS` 에 붙인다. 한 장을 두 잡이 따로 올리면
+  # 늦게 올린 쪽이 앞 것을 덮으므로, 이 잡이 `linux-desktop` 을 기다려 합친다. 결과에는 묶이지 않는다 —
+  # `linux-desktop` 이 실패하면 오퍼레이터 두 줄만 올린다(그 판에는 Linux 앱 자산도 없다).
   linux-operator-publish:
     name: Linux 오퍼레이터 묶음을 릴리즈에 올린다
-    needs: [prepare, linux-operator]
+    needs: [prepare, linux-operator, linux-operator-manifest, linux-desktop]
+    if: ${{ !cancelled() && needs.linux-operator.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -787,10 +1041,24 @@ jobs:
           path: ${{ runner.temp }}/out
           merge-multiple: true
 
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        if: needs.linux-operator-manifest.result == 'success'
+        with:
+          name: operator-manifest
+          path: ${{ runner.temp }}/out
+
+      # 받는 자리를 `out` 밖에 둔다 — 아래 `install.sh --from-dir` 가 `out` 을 통째로 본다.
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        if: needs.linux-desktop.result == 'success'
+        with:
+          name: linux-desktop-sums
+          path: ${{ runner.temp }}/desktop-sums
+
       - name: 체크섬을 모으고 설치 스크립트를 시험한 뒤 올린다
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          DESKTOP_RESULT: ${{ needs.linux-desktop.result }}
         run: |
           set -euo pipefail
           version="${TAG#v}"
@@ -799,26 +1067,65 @@ jobs:
           rm -f ./*.tar.gz.sha256
           sha256sum -c SHA256SUMS
           test "$(wc -l < SHA256SUMS)" -eq 2 || { echo "::error::묶음이 두 개가 아니다"; cat SHA256SUMS; exit 1; }
+          # 데스크톱 앱 네 줄을 붙인다. 파일은 여기 없으니(`linux-desktop` 이 이미 올렸다) 이름만 확인한다 —
+          # 판 든 AppImage·deb 과 버전 없는 사본 둘. 줄 모양이 다르면 올리지 않는다.
+          if [ "$DESKTOP_RESULT" = "success" ]; then
+            d="$RUNNER_TEMP/desktop-sums/linux-desktop.sha256"
+            for name in "Harkroom_${version}_amd64.AppImage" "Harkroom_${version}_amd64.deb" \
+                        "Harkroom_amd64.AppImage" "Harkroom_amd64.deb"; do
+              grep -Eq "^[0-9a-f]{64}  ${name//./\\.}\$" "$d" \
+                || { echo "::error::데스크톱 체크섬에 $name 줄이 없다"; cat "$d"; exit 1; }
+            done
+            test "$(wc -l < "$d")" -eq 4 || { echo "::error::데스크톱 체크섬이 네 줄이 아니다"; cat "$d"; exit 1; }
+            cat "$d" >> SHA256SUMS
+          else
+            echo "::warning::linux-desktop 결과가 $DESKTOP_RESULT — SHA256SUMS 에 데스크톱 앱 줄 없이 올린다"
+          fi
+          cat SHA256SUMS
           # 올릴 바로 그 묶음을, 올릴 바로 그 스크립트로 한 번 깔아 본다(네트워크 없이, 임시 HOME 에).
           home="$(mktemp -d)"
           HOME="$home" XDG_DATA_HOME='' XDG_CONFIG_HOME='' sh "$GITHUB_WORKSPACE/ops/install.sh" \
             --version "$version" --from-dir "$PWD" --no-unit
-          test -x "$home/.local/share/harkroom/bin/harkroom-operator-rs"
+          test -x "$home/.local/share/harkroom/bin/harkroom-operator"
           cp "$GITHUB_WORKSPACE/ops/install.sh" install.sh
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
             "harkroom-operator-${version}-linux-x86_64.tar.gz" \
             "harkroom-operator-${version}-linux-aarch64.tar.gz" \
             SHA256SUMS install.sh
 
+      # 올리기 직전에 한 번 더 본다 — 받은 목록·서명이 저장소의 공개키로 검증되고 올릴 바이너리와 맞아야 한다.
+      # 바이너리를 먼저 올리고 목록·서명을 뒤에 올린다(목록이 가리키는 파일이 먼저 있어야 한다).
+      - name: 업데이트 목록·서명·바이너리를 올린다
+        if: needs.linux-operator-manifest.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/out"
+          python3 "$GITHUB_WORKSPACE/ops/operator-manifest.py" verify \
+            --pubkey-file "$GITHUB_WORKSPACE/ops/update-pubkey" \
+            --manifest operator-manifest.json --sig operator-manifest.json.sig --dir "$PWD"
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+            harkroom-operator-linux-x86_64 harkroom-operator-linux-aarch64 \
+            harkroom-runner-linux-x86_64 harkroom-runner-linux-aarch64
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+            operator-manifest.json operator-manifest.json.sig
+
   finalize:
     name: 산출물을 검증하고 공개한다
-    needs: [prepare, build]
+    # `linux-desktop` 을 기다리되 **그 결과에 묶이지 않는다** — macOS `build` 가 초록이면 공개한다.
+    # Linux 가 실패하면 `latest.json` 에서 `linux-x86_64` 만 빠지고 Linux 자산은 검증 목록에 넣지 않는다.
+    # `!cancelled()` 가 없으면 `linux-desktop` 실패가 이 잡을 건너뛰게 만든다(암묵 `success()`).
+    needs: [prepare, build, linux-desktop]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: 검증 후 공개
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          LINUX_RESULT: ${{ needs.linux-desktop.result }}
         run: |
           set -euo pipefail
           version="${TAG#v}"
@@ -862,10 +1169,38 @@ jobs:
             "repos/$GITHUB_REPOSITORY/releases/assets/$sig_asset_id")
 
           notes_url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$tarball"
+          platforms=$(jq -n --arg sig "$signature" --arg url "$notes_url" \
+            '{"darwin-aarch64": {signature: $sig, url: $url}}')
+
+          # ### `linux-x86_64` — AppImage 만(자동 갱신). `linux-desktop` 이 초록일 때만 붙인다.
+          #
+          # 업데이터는 `{os}-{arch}-{installer}` → `{os}-{arch}` 순으로 찾는다(tauri-plugin-updater
+          # `get_urls`). `linux-x86_64-appimage`·`-deb` 는 만들지 않는다 — AppImage 는 `linux-x86_64` 로
+          # 찾아지고, deb 은 수동 갱신이라 키를 두지 않는다.
+          linux_appimage="Harkroom_${version}_amd64.AppImage"
+          linux_ok=false
+          if [ "$LINUX_RESULT" = "success" ]; then
+            linux_sig_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" \
+              --jq ".assets[] | select(.name == \"$linux_appimage.sig\") | .id")
+            if [ -z "$linux_sig_id" ]; then
+              echo "::error::linux-desktop 은 초록인데 AppImage 서명이 없다: $linux_appimage.sig"
+              exit 1
+            fi
+            linux_sig=$(gh api -H "Accept: application/octet-stream" \
+              "repos/$GITHUB_REPOSITORY/releases/assets/$linux_sig_id")
+            linux_url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$linux_appimage"
+            platforms=$(jq --arg sig "$linux_sig" --arg url "$linux_url" \
+              '. + {"linux-x86_64": {signature: $sig, url: $url}}' <<< "$platforms")
+            linux_ok=true
+          else
+            echo "::warning::linux-desktop 결과가 $LINUX_RESULT — 이 판은 Linux 앱 없이 공개한다(latest.json 에 linux-x86_64 없음)"
+          fi
+
           jq -n --arg v "$version" --arg d "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-                --arg sig "$signature" --arg url "$notes_url" \
-            '{version: $v, pub_date: $d, platforms: {"darwin-aarch64": {signature: $sig, url: $url}}}' \
+                --argjson p "$platforms" \
+            '{version: $v, pub_date: $d, platforms: $p}' \
             > "$RUNNER_TEMP/latest.json"
+          cat "$RUNNER_TEMP/latest.json" | jq '.platforms | keys'
           # **`--repo` 가 반드시 있어야 한다.** 이 잡에는 checkout 이 없어 git 저장소가
           # 없고, 그러면 `gh release` 는 리모트를 추론하다 `fatal: not a git repository`
           # 로 죽는다(실측 2026-09-06, v0.1.1). 위 `gh api` 들이 `$GITHUB_REPOSITORY` 를
@@ -883,10 +1218,23 @@ jobs:
           # 사람은 앱이 고장 났다고 생각하지 릴리즈에 파일이 빠졌다고 생각하지 않는다.
           expected=(
             "Harkroom_${version}_aarch64.dmg"
+            # 소개 페이지의 받기 버튼이 가리키는 버전 없는 사본(위 `build` 의 올리기 단계).
+            # 빠진 채 latest 가 되면 그 버튼이 404 가 된다.
+            "Harkroom_aarch64.dmg"
             "$tarball"
             "$tarball.sig"
             "latest.json"
           )
+          # Linux 는 `linux-desktop` 이 초록일 때만 요구한다(위 `finalize` 머리 주석).
+          if [ "$linux_ok" = true ]; then
+            expected+=(
+              "$linux_appimage"
+              "$linux_appimage.sig"
+              "Harkroom_${version}_amd64.deb"
+              "Harkroom_amd64.AppImage"
+              "Harkroom_amd64.deb"
+            )
+          fi
           for asset in "${expected[@]}"; do
             if ! grep -Fxq "$asset" <<< "$assets"; then
               echo "::error::필수 자산이 없다: $asset"
@@ -905,6 +1253,8 @@ jobs:
           Harkroom 데스크톱 설치 파일이다.
 
           - macOS (Apple Silicon · M1 이상): `_aarch64.dmg` 를 받아라.
+          - Ubuntu 24.04 (x86_64): `_amd64.AppImage`(앱 안에서 자동 갱신) 또는 `_amd64.deb`(새 판은 deb 을 다시 받아 설치).
+            목록에 없으면 이 판에는 Linux 앱이 없는 것이다.
 
           서명·공증된 빌드다 — 받아서 바로 열 수 있다.
 

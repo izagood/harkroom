@@ -1,4 +1,4 @@
-//! `harkroom-runner-rs` — Rust 러너 기동(L3d-3b-2). 설정을 읽고 오퍼레이터 링크에 붙은 뒤 인박스 폴 루프를 돈다.
+//! `harkroom-runner` — Rust 러너 기동(L3d-3b-2). 설정을 읽고 오퍼레이터 링크에 붙은 뒤 인박스 폴 루프를 돈다.
 //!
 //! **기본 러너는 node 다.** 이 실행 파일은 오퍼레이터가 에이전트별로 `runner: "rust"` 를 준 에이전트에만 띄운다(B4-5 스위치,
 //! C6 뒤). 이 파일이 들어와도 그 스위치가 켜지기 전에는 아무 에이전트도 이것으로 돌지 않는다.
@@ -64,6 +64,7 @@ fn exit_with(plan: ExitPlan) -> ! {
 /// 시그널 표지 — 처리기는 표지만 세우고, 지키는 스레드가 폴 루프를 멈춘다(처리기 안에서 잠금을 잡지 않는다).
 static STOP_SIGNAL: AtomicBool = AtomicBool::new(false);
 
+#[cfg(unix)]
 extern "C" fn on_signal(_sig: libc::c_int) {
     STOP_SIGNAL.store(true, Ordering::SeqCst);
 }
@@ -100,9 +101,14 @@ impl Scheduler for NamingScheduler {
     fn idle(&self) -> bool {
         self.inner.idle()
     }
+    fn sweep_orphans(&self, held_at_poll: &[i64]) {
+        self.inner.sweep_orphans(held_at_poll);
+    }
 }
 
 fn main() {
+    // Windows: HOME 이 없으면 USERPROFILE 로(스레드를 띄우기 전에). 유닉스는 그대로.
+    harkroom_os::home::fill_home_from_profile();
     // 판만 묻는 호출 — 설정(오퍼레이터가 심는 env)을 읽기 전에 답한다. 로그 머리 없이 stdout 한 줄.
     if std::env::args()
         .nth(1)
@@ -119,6 +125,18 @@ fn main() {
         );
         return;
     }
+    // s121 P3 — 프롬프트 덤프: 조립만 하고 하네스는 띄우지 않는다. 링크·설정 env 를 읽기 전에 답한다(오프라인).
+    if std::env::args().nth(1).as_deref() == Some("dump-prompt") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        match harkroom_runner::prompt_dump::run_cli(&args) {
+            Ok(line) => println!("{line}"),
+            Err(e) => {
+                ::std::eprintln!("{e}");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
     let env = process_env();
     let config = match load_config(&env) {
         Ok(c) => c,
@@ -131,6 +149,11 @@ fn main() {
     let provider_lane = env.get("HARKROOM_PROVIDER_LANE").map(String::as_str) == Some("1");
     let mut opts = LinkOptions::new(config.operator_link.clone());
     opts.provider_lane = Some(provider_lane);
+    // 오퍼레이터의 「물러나라」(Windows 의 SIGTERM 자리) — 시그널과 같은 표지를 세운다. 유닉스 오퍼레이터는 보내지 않는다.
+    opts.on_shutdown = Box::new(|| {
+        eprintln!("[main] 오퍼레이터가 물러나라고 했다(runner.shutdown)");
+        STOP_SIGNAL.store(true, Ordering::SeqCst);
+    });
     // 깨움 신호(E2b, 스위치 `HARKROOM_WAKE_TURN=on`) — 꺼져 있으면 프레임은 그림자다. 폴 루프가 선 뒤 `bind` 한다.
     let wake_signal = Arc::new(harkroom_runner::wake_signal::WakeSignal::new(
         harkroom_runner::wake_signal::wake_turn_enabled(
@@ -144,6 +167,18 @@ fn main() {
             let note = sig.on_frame(&f);
             if sig.enabled() {
                 eprintln!("[wake] 깨움 프레임: {note:?}");
+            }
+        });
+    }
+    // 다른 기기가 턴을 넘겨받았다는 통지(V10c) — 멘션 자리·임대 장부가 선 뒤 채운다. 그 전에는 도는 턴이 없다.
+    let superseded_cell: Arc<std::sync::OnceLock<(MentionSlots, Arc<LeaseBook>)>> = Arc::default();
+    {
+        let cell = Arc::clone(&superseded_cell);
+        opts.on_lease_superseded = Box::new(move |f| {
+            if let Some((slots, book)) = cell.get()
+                && slots.on_superseded(&f, |cause| book.lease_id(cause))
+            {
+                eprintln!("[main] 다른 기기가 이 턴을 넘겨받았다 — 접는다");
             }
         });
     }
@@ -207,6 +242,16 @@ fn main() {
     if swept > 0 {
         eprintln!("[main] 지난 실행이 남긴 지시문 파일 {swept}개를 지웠다");
     }
+    // P2a C 턴 키 스위치(기본 꺼짐) — 기동 때 한 번 읽는다.
+    let work_key_on = harkroom_runner::work_key::work_key_enabled(
+        &me_id,
+        &agent_state,
+        env.get(harkroom_runner::work_key::WORK_KEY_ENV)
+            .map(String::as_str),
+    );
+    if work_key_on {
+        eprintln!("[workKey] 켜짐 — 턴 키를 작업마다 나눈다");
+    }
     // 스레드 임대 holder — 이 러너 프로세스 하나(같은 에이전트 러너 둘을 가른다).
     let claim_holder = format!(
         "{}-{}-{started_at_ms}",
@@ -225,6 +270,16 @@ fn main() {
         },
     );
     let report_link = Arc::clone(&link);
+    // claude 밖 하네스의 계정 축(C1b codex → H11c-2 B1 등록부 `pool_turns` 줄마다) — lane 러너는 계정 풀을 쓰지 않으므로 만들지 않는다.
+    let pool_lane_sources = if provider_lane {
+        Vec::new()
+    } else {
+        harkroom_runner::account_lane::LaneSource::pool_axis_sources(
+            &maker_cfg.runner_env,
+            &maker_cfg.home,
+            &me_id,
+        )
+    };
     let lane_source = harkroom_runner::account_lane::LaneSource::from_env(
         &maker_cfg.runner_env,
         &maker_cfg.home,
@@ -344,6 +399,7 @@ fn main() {
             user_xdg_data: env.get("XDG_DATA_HOME").cloned(),
             user_home: maker.config().home.clone(),
             skills_dir: Some(harkroom_runner::skills_sync::runner_skills_dir(&state_dir)),
+            pool_account: false,
         };
         if let Err(e) = opencode.boot() {
             eprintln!("opencode 홈을 마련하지 못했다 — 뜨지 않는다: {e}");
@@ -368,6 +424,7 @@ fn main() {
             lane: provider_lane,
             mcp_config_path: maker.config().mcp_config_path.clone(),
             source_dir: harkroom_runner::pi_home::source_pi_dir(&env),
+            login_dir: None,
         };
         if let Err(e) = pi.ensure() {
             eprintln!("pi 홈을 마련하지 못했다 — 뜨지 않는다: {e}");
@@ -411,6 +468,24 @@ fn main() {
         Err(e) => {
             eprintln!("claude 계정 축을 정하지 못했다 — 뜨지 않는다: {e}");
             std::process::exit(1);
+        }
+    }
+    // claude 밖 하네스마다 계정 축(C1b → B1). 못 읽어도 러너는 뜬다 — 그 하네스 턴은 빈 축(`[None]`)으로 지금 길(codex 는
+    // `active.json` 계정)을 탄다. 오류 글에는 경로·풀 이름이 있을 수 있다 — 싣지 않는다.
+    for src in pool_lane_sources {
+        let harness = src.harness;
+        let id = harness.as_str();
+        match harkroom_runner::account_lane::AccountLaneHub::start(
+            src,
+            maker.store(),
+            Arc::new(|l: &str| eprintln!("{l}")),
+        ) {
+            Ok(hub) => {
+                let n = hub.snapshot().lane.iter().flatten().count();
+                eprintln!("{id} 풀 계정 {n}개");
+                maker.set_pool_accounts(harness, hub);
+            }
+            Err(_) => eprintln!("{id} 계정 축을 정하지 못했다 — {id} 턴은 활성 계정 하나로 돈다"),
         }
     }
     maker.set_relay(Arc::clone(&relay));
@@ -463,6 +538,7 @@ fn main() {
     let book = Arc::new(LeaseBook::with_life(
         clients.lease_life(turn_secrets_dir(&env)),
     ));
+    let _ = superseded_cell.set((slots.clone(), Arc::clone(&book)));
     let (tx, rx) = std::sync::mpsc::channel();
     let body = Arc::new(BodyShared {
         ledger: Arc::clone(&ledger),
@@ -476,10 +552,9 @@ fn main() {
         slots.clone(),
         body_fn::<_, RunnerSink, _>(Arc::clone(&body)),
     ));
-    let claims = Arc::new(ThreadClaims::new(
-        Arc::clone(&clients),
-        claim_holder.clone(),
-    ));
+    let claims = Arc::new(
+        ThreadClaims::new(Arc::clone(&clients), claim_holder.clone()).with_work_key(work_key_on),
+    );
     let running = Arc::new(Running::default());
     let shutdown_slots = slots.clone();
     let admit = link_admit_fn(
@@ -515,7 +590,8 @@ fn main() {
     });
     let sched = NamingScheduler {
         inner: RunnerScheduler::new(ledger, admit, launcher, Arc::clone(&running))
-            .with_drain_limit(drain_limit),
+            .with_drain_limit(drain_limit)
+            .with_clock(now_ms),
         maker: Arc::clone(&maker),
         poll: Arc::clone(&poll),
     };
@@ -548,11 +624,21 @@ fn main() {
 
     // SIGTERM·SIGINT → 폴 멈춤(도는 턴은 끝까지).
     // SAFETY: 처리기는 원자 표지 하나만 세운다(비동기 시그널 안전).
+    #[cfg(unix)]
     unsafe {
         libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
         libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
     }
+    // Windows: 콘솔 Ctrl-C·Ctrl-Break·창 닫기 → 같은 표지. 오퍼레이터가 보내는 길은 링크의 `runner.shutdown` 이다.
+    // 창 닫기는 처리기가 돌아간 뒤 OS 가 몇 초 안에 프로세스를 끝낸다 — 도는 턴을 마칠 시간은 없다(턴 자식은 Job 이 거둔다, W3b).
+    #[cfg(windows)]
+    if let Err(e) = harkroom_os::proctree::on_console_interrupt(Box::new(|| {
+        STOP_SIGNAL.store(true, Ordering::SeqCst);
+    })) {
+        eprintln!("콘솔 종료 신호 처리를 걸지 못했다: {e}");
+    }
     let watch_poll = Arc::clone(&poll);
+    let drain_slots = shutdown_slots.clone();
     let _ = std::thread::Builder::new()
         .name("signal-watch".into())
         .spawn(move || {
@@ -560,11 +646,13 @@ fn main() {
                 std::thread::sleep(Duration::from_millis(200));
             }
             eprintln!("[main] 종료 시그널 — 폴을 멈추고 도는 턴을 마친 뒤 물러난다");
+            // 도는 턴은 끝까지 두지만, 사람을 기다리는(관문) 턴은 접는다 — 새 러너가 화면·중계를 가져가 아무도 답할 수 없다.
+            drain_slots.begin_drain();
             watch_poll.stop();
         });
 
     println!(
-        "harkroom-runner-rs: 오퍼레이터 {} (runner {}) — 인박스 폴을 시작한다",
+        "harkroom-runner: 오퍼레이터 {} (runner {}) — 인박스 폴을 시작한다",
         config.operator_link.socket_path, config.operator_link.runner_id
     );
     let src = BundlePoll::new(
@@ -671,6 +759,8 @@ fn install_cleanup_report(maker: &RunnerMaker<Link>, clients: &Arc<AgentClients<
     let store = maker.store();
     let (send_c, ws_store, del_store) =
         (Arc::clone(clients), Arc::clone(&store), Arc::clone(&store));
+    // N2 — 작업 폴더 지문의 범위: 그 턴이 실제로 쓰는 작업 폴더 + 그 스레드의 턴이 만든 worktree(상태 폴더의 목록 파일).
+    harkroom_runner::workdir_mark::install(maker.mark_resolver());
     let (del_root, del_base) = (accounts_root.clone(), base.clone());
     let reporter = cr::CleanupReporter::new(cr::CleanupDeps {
         send: Box::new(move |r| send_c.rest().report_cleanup(r)),

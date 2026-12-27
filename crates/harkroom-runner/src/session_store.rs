@@ -47,6 +47,81 @@ pub struct SessionRecord {
     /// 앞 턴을 사람이 멈췄다 — 누른 사람의 handle. 다음 턴이 답하면 지운다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canceled_by: Option<String>,
+    /// X5c — 이 스레드에서 **다른 하네스**가 쓰던 세션(하네스 이름 → 세션). 서버가 턴마다 하네스를 고르면(임대
+    /// `lease.harness`) 한 스레드가 하네스를 오간다 — 바뀔 때마다 버리면 돌아올 때 그 하네스가 맥락을 잃는다. 작업 폴더는
+    /// 하나라 레코드 밖 칸(작업 폴더·경계·중단 표식)은 함께 쓰고, 대화 기억(세션 id·커서·횟수·계정)만 하네스마다 둔다.
+    /// 옛 레코드·TS 러너는 칸이 없어 빈 표다(그러면 지금처럼 하네스가 바뀔 때 새로 시작한다).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parked: BTreeMap<String, ParkedSession>,
+    /// 이 세션이 누구의 일로 돌았나(서버 `contextAsker`). 다른 사람의 일이 오면 앞 대화를 잇지 않는다. 옛 레코드·가르지 않는 서버는 `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asker: Option<String>,
+}
+
+/// [`SessionRecord::parked`] 의 한 칸 — 하네스 하나의 대화 기억.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParkedSession {
+    pub session_id: Option<String>,
+    pub last_fed_seq: u64,
+    pub turns_run: u64,
+    #[serde(default)]
+    pub claude_account: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub claude_pool: Option<Option<String>>,
+}
+
+impl SessionRecord {
+    /// X5c — 이 레코드를 하네스 `to` 로 옮긴다. 지금 하네스의 대화 기억은 `parked` 에 넣고, `to` 가 쓰던 것이 있으면 꺼내
+    /// 잇는다. 없으면 `fresh` 가 지은 새 세션이다. 같은 하네스면 그대로. 작업 폴더·경계·중단 표식은 스레드 것이라 그대로 둔다.
+    pub fn switch_harness(
+        mut self,
+        to: AgentHarness,
+        fresh: impl FnOnce() -> Option<String>,
+    ) -> SessionRecord {
+        if self.harness == to {
+            return self;
+        }
+        let mut parked = std::mem::take(&mut self.parked);
+        // 한 번도 돌지 않은 세션은 넣지 않는다 — 돌아와서 이을 것이 없다.
+        if self.turns_run > 0 || self.last_fed_seq > 0 {
+            parked.insert(
+                self.harness.as_str().to_string(),
+                ParkedSession {
+                    session_id: self.session_id.take(),
+                    last_fed_seq: self.last_fed_seq,
+                    turns_run: self.turns_run,
+                    claude_account: self.claude_account.take(),
+                    claude_pool: self.claude_pool.take(),
+                },
+            );
+        }
+        let back = parked.remove(to.as_str());
+        let (session_id, last_fed_seq, turns_run, claude_account, claude_pool) = match back {
+            Some(p) => (
+                p.session_id,
+                p.last_fed_seq,
+                p.turns_run,
+                p.claude_account,
+                p.claude_pool,
+            ),
+            None => (fresh(), 0, 0, None, None),
+        };
+        SessionRecord {
+            session_id,
+            harness: to,
+            last_fed_seq,
+            turns_run,
+            claude_account,
+            claude_pool,
+            parked,
+            ..self
+        }
+    }
 }
 
 fn double_option<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
@@ -187,14 +262,8 @@ impl SessionStore {
 /// 읽는다. 링크·일반 파일이 아닌 것은 「못 읽음」으로 다룬다(빈 상태로 시작 — 원본은 건드리지 않는다).
 fn read_nofollow(path: &Path) -> std::io::Result<String> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    let f = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    if !f.metadata()?.is_file() {
-        return Err(std::io::Error::other("일반 파일이 아니다"));
-    }
+    // 링크·FIFO·일반 파일이 아닌 것은 `open_read_nofollow` 가 오류로 돌려준다(Windows 는 reparse point 거절).
+    let f = harkroom_os::privfs::open_read_nofollow(path)?;
     let mut s = String::new();
     { f }.read_to_string(&mut s)?;
     Ok(s)
@@ -202,7 +271,6 @@ fn read_nofollow(path: &Path) -> std::io::Result<String> {
 
 /// 유일한 tmp 이름에 0o600 으로 다 쓴 뒤 rename — 쓰는 도중 죽어도 기존 파일은 온전하다.
 fn flush(file: &Path, sessions: &BTreeMap<String, SessionRecord>) -> std::io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir)?;
     }
@@ -216,12 +284,7 @@ fn flush(file: &Path, sessions: &BTreeMap<String, SessionRecord>) -> std::io::Re
     let body = serde_json::to_string_pretty(&Value::Object(map)).map_err(std::io::Error::other)?;
     let tmp = PathBuf::from(format!("{}.{}.tmp", file.display(), random_uuid()));
     let res = (|| {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&tmp)?;
+        let mut f = harkroom_os::privfs::create_new_private_nofollow(&tmp)?;
         f.write_all(body.as_bytes())?;
         f.sync_all()?;
         fs::rename(&tmp, file)

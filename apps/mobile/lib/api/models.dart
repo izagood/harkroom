@@ -12,6 +12,7 @@
 library;
 
 import 'thread_plan.dart';
+import 'thread_title.dart';
 
 /// `null` 도 아니고 문자열도 아닌 것이 올 수 있다 — JSON 은 무엇이든 담는다.
 String _str(Object? v, [String fallback = '']) => v is String ? v : fallback;
@@ -185,6 +186,9 @@ class ThreadStatusMark {
   final String? accountId;
   final String? reason;
 
+  /// 사람이 멈춘 스레드 — `done` 에 사유 `stopped` 로 온다(shared `THREAD_STATUS_STOPPED`).
+  bool get stopped => status == 'done' && reason == 'stopped';
+
   /// 이 리액션 칸이 서버가 단 상태 칸인가 — 상태 이모지이고 주인 에이전트가 들어 있다.
   bool marks(ReactionRow r) =>
       accountId != null && r.emoji == emoji && r.accountIds.contains(accountId);
@@ -336,13 +340,24 @@ class MessageRow {
     this.status,
     this.planProgress,
     this.planProgressKnown = false,
+    this.threadTitle,
     this.ui,
     this.uiOrigin,
     this.cardUi,
     this.uiState,
+    this.lane,
+    this.work,
   });
 
   final String id;
+
+  /// 서버가 찍은 칸 표지(CL-2′) — `'human'`(사람 칸)·`'work'`(작업 로그 칸). 표지 없는 옛 글과
+  /// 모르는 값은 `null` 이다 — 그때는 규칙 04 추측으로 접는다(데스크톱 `lane` 과 같다).
+  final String? lane;
+
+  /// CL-9 N4 — 작업 로그 피드(`?thread=&lane=work`)가 글마다 싣는 「어느 일의 글인지」(`{id, delegationId, planStepId}`).
+  /// 그 피드에서 받은 글에만 있다 — 실시간 글·채팅 피드 글은 `null`. (s127 이후 모바일은 쓰지 않는다.)
+  final Map<String, Object?>? work;
 
   /// 채널 안에서 **단조 증가**한다. 목록을 이어 붙일 때의 커서이고, 같은 메시지가 두 번
   /// 와도 이것으로 가려낸다(재연결 직후에 실제로 그런 일이 생긴다).
@@ -400,6 +415,10 @@ class MessageRow {
   /// 키가 있고 null 이면 「계획 없음」이라 지운다(데스크톱 `keepThreadFacts` 와 같은 규칙).
   final bool planProgressKnown;
 
+  /// 스레드 제목 두 칸(루트에만, 마이그 250). 목록 행([planProgressKnown] 이 참인 행)에서 null 이면 「제목 없음」,
+  /// 그 밖의 행(실시간·쓰기 응답)에서 null 이면 「모른다」다 — 앞 값은 상태층이 지킨다.
+  final ThreadTitle? threadTitle;
+
   /// 스레드 답글인데 **채널에도 보이라고** 올린 것(#231). 채널 화면은 루트와 이것만 그린다.
   final bool alsoInChannel;
 
@@ -429,10 +448,13 @@ class MessageRow {
         status: status,
         planProgress: planProgress,
         planProgressKnown: planProgressKnown,
+        threadTitle: threadTitle,
         ui: ui,
         uiOrigin: uiOrigin,
         cardUi: cardUi,
         uiState: uiState,
+        lane: lane,
+        work: work,
       );
 
   /// 스레드 상태를 바꾼 사본(`thread.status` 이벤트).
@@ -456,10 +478,13 @@ class MessageRow {
         status: next,
         planProgress: planProgress,
         planProgressKnown: planProgressKnown,
+        threadTitle: threadTitle,
         ui: ui,
         uiOrigin: uiOrigin,
         cardUi: cardUi,
         uiState: uiState,
+        lane: lane,
+        work: work,
       );
 
   /// 계획판 진행률을 갈아 끼운 사본(`thread.plan.changed`·앞 값 지키기).
@@ -483,10 +508,43 @@ class MessageRow {
         status: status,
         planProgress: next,
         planProgressKnown: known,
+        threadTitle: threadTitle,
         ui: ui,
         uiOrigin: uiOrigin,
         cardUi: cardUi,
         uiState: uiState,
+        lane: lane,
+        work: work,
+      );
+
+  /// 스레드 제목을 갈아 끼운 사본(`thread.title.changed`·앞 값 지키기).
+  MessageRow withThreadTitle(ThreadTitle? next) => MessageRow(
+        id: id,
+        seq: seq,
+        channelId: channelId,
+        threadRootId: threadRootId,
+        authorId: authorId,
+        body: body,
+        kind: kind,
+        meta: meta,
+        createdAt: createdAt,
+        editedAt: editedAt,
+        reactions: reactions,
+        attachments: attachments,
+        replyCount: replyCount,
+        alsoInChannel: alsoInChannel,
+        participantIds: participantIds,
+        lastReplyAt: lastReplyAt,
+        status: status,
+        planProgress: planProgress,
+        planProgressKnown: planProgressKnown,
+        threadTitle: next,
+        ui: ui,
+        uiOrigin: uiOrigin,
+        cardUi: cardUi,
+        uiState: uiState,
+        lane: lane,
+        work: work,
       );
 
   bool get isThreadRoot => threadRootId == null;
@@ -532,10 +590,13 @@ class MessageRow {
       status: status,
       planProgress: planProgress,
       planProgressKnown: planProgressKnown,
+      threadTitle: threadTitle,
       ui: ui,
       uiOrigin: uiOrigin,
       cardUi: cardUi,
       uiState: next,
+      lane: lane,
+      work: work,
     );
   }
 
@@ -585,10 +646,13 @@ class MessageRow {
       status: status,
       planProgress: planProgress,
       planProgressKnown: planProgressKnown,
+      threadTitle: threadTitle,
       ui: ui,
         uiOrigin: uiOrigin,
         cardUi: cardUi,
         uiState: uiState,
+        lane: lane,
+        work: work,
     );
   }
 
@@ -627,6 +691,9 @@ class MessageRow {
         status: ThreadStatusMark.fromJson(j['statusReaction']),
         planProgress: PlanProgressMark.fromJson(j['planProgress']),
         planProgressKnown: j.containsKey('planProgress'),
+        threadTitle: ThreadTitle.fromJson(j['threadTitle']),
+        lane: const ['human', 'work'].contains(j['lane']) ? j['lane']! as String : null,
+        work: j['work'] is Map ? Map<String, Object?>.from(j['work']! as Map) : null,
         ui: j['ui'] is List ? List<Object?>.unmodifiable(j['ui']! as List) : null,
         uiOrigin: const ['agent', 'server_choice', 'server_grant'].contains(j['uiOrigin']) ? j['uiOrigin']! as String : null,
         cardUi: j['cardUi'] is List ? List<Object?>.unmodifiable(j['cardUi']! as List) : null,
@@ -766,6 +833,11 @@ enum InboxReason {
         'team_delegated' => InboxReason.teamDelegated,
         'delegation_done' => InboxReason.delegationDone,
         'delegation_followup' => InboxReason.delegationDone,
+        // 부름 재설계의 새 이름 — 옛 이름과 같은 값(서버가 새 이름을 쓰기 전에 먼저 받는다).
+        // `call_update` 는 옛 `delegation_update` 처럼 모르는 사유(unknown)로 둔다.
+        'call_received' => InboxReason.teamDelegated,
+        'call_done' => InboxReason.delegationDone,
+        'call_followup' => InboxReason.delegationDone,
         _ => InboxReason.unknown,
       };
 }
@@ -949,7 +1021,7 @@ class AgentModelOptions {
   }
 }
 
-/// 에이전트가 지금 도는 턴 하나(`GET /agent-sessions?scope=visible`, S7). 읽기 전용이라 세션 id 를 받지 않는다.
+/// 에이전트가 지금 도는 턴 하나(`GET /agent-sessions?scope=visible`, S7). 세션 id 는 **내가 시켜서 멈출 수 있는 줄**에서만 읽는다.
 ///
 /// **옛 서버**(scope 를 모르는 0.3.153 이하)는 소유자·admin 목록을 옛 모양으로 준다 — `owned` 가 없으면
 /// 그 목록은 원래 내 것만이므로 참으로 읽는다.
@@ -961,6 +1033,9 @@ class AgentActivity {
     required this.harness,
     required this.startedAt,
     required this.owned,
+    this.requested = false,
+    this.canStop = false,
+    this.sessionId,
   });
 
   final String agentAccountId;
@@ -970,6 +1045,13 @@ class AgentActivity {
   final DateTime? startedAt;
   final bool owned;
 
+  /// 남의 에이전트에게 내가 시킨 턴인가. 옛 서버는 싣지 않는다(거짓).
+  final bool requested;
+
+  /// 지금 내가 이 턴만 따로 멈출 수 있는가 — 서버 판정. 누를 때 서버가 다시 본다.
+  final bool canStop;
+  final String? sessionId;
+
   static AgentActivity fromJson(Map<String, Object?> j) => AgentActivity(
         agentAccountId: _str(j['agentAccountId']),
         channelId: _str(j['channelId']),
@@ -977,6 +1059,9 @@ class AgentActivity {
         harness: _str(j['harness']),
         startedAt: j['startedAt'] is String ? DateTime.tryParse(j['startedAt'] as String) : null,
         owned: j['owned'] is bool ? j['owned'] as bool : true,
+        requested: j['requested'] == true,
+        canStop: j['canStop'] == true,
+        sessionId: j['canStop'] == true && j['sessionId'] is String ? j['sessionId'] as String : null,
       );
 }
 

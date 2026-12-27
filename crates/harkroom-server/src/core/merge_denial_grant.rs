@@ -80,7 +80,7 @@ const USE_SQL: &str = "update merge_denial set used_at = $2::timestamptz, used_b
 
 const GRANT_SQL: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause) \
        values ($1::uuid, 'repo.merge', $2, $3::uuid, $4::timestamptz, false) \
-       on conflict (account_id, capability, scope) do update \
+       on conflict on constraint account_grant_pkey do update \
          set granted_by = excluded.granted_by, granted_at = now(), expires_at = excluded.expires_at, allow_agent_cause = false";
 
 const CARD_SQL: &str = "update message set meta = jsonb_set(meta, '{mergeDenial,granted}', $2::jsonb) \

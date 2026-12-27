@@ -1,5 +1,5 @@
 // 스레드 머리 — 에이전트가 많을 때 접기(시안 v1 안 B, 2026-12-04 승인).
-// 4명 이상이면 모델·자격 칩 줄 대신 요약 칩 한 줄 + 에이전트 표 패널, 아바타는 앞 8개(좁으면 5개) + `+N`.
+// 4명 이상이면 모델·자격 칩 줄 대신 요약 칩 한 줄 + 에이전트 표 패널, 아바타는 앞 5개(좁으면 5개) + `+N`.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup, within, act } from '@testing-library/react';
 import type { ThreadAgentModelView } from '@harkroom/shared';
@@ -43,7 +43,7 @@ describe('ThreadModelRow — 4명 이상이면 요약 칩 한 줄', () => {
     const creds = agents.slice(0, 14).map((a) => credRow(a, 'local'));
     render(<ThreadModelRow channelId="c1" rootId="r1" thread={threadOf(agents)} expanded={false} credentials={creds} />);
     const sum = screen.getByTestId('thread-models-summary');
-    expect(sum.textContent).toBe('모델 opus·high 2 · 기본 36 · 자격 local 고정 14 · 기본 24▾');
+    expect(sum.textContent).toBe('모델 opus·high 2 · 기본 36 · 자격 local 선호 14 · 기본 24▾');
     expect(screen.queryByTestId('thread-credential-chip-a0')).toBeNull();
     expect(screen.queryByTestId('thread-agents-panel')).toBeNull();
   });
@@ -52,7 +52,7 @@ describe('ThreadModelRow — 4명 이상이면 요약 칩 한 줄', () => {
     const agents = ids(6);
     seed(agents, [modelRow('a0', 'opus', null), modelRow('a1', 'sonnet', null), modelRow('a2', 'haiku', null), modelRow('a3', 'opus', 'high')]);
     render(<ThreadModelRow channelId="c1" rootId="r1" thread={threadOf(agents)} expanded={false} credentials={[]} />);
-    expect(screen.getByTestId('thread-models-summary').textContent).toBe('모델 지정 4종 4 · 기본 2 · 자격 모두 기본▾');
+    expect(screen.getByTestId('thread-models-summary').textContent).toBe('모델 선호 4종 4 · 기본 2 · 자격 모두 기본▾');
   });
 
   it('누르면 표 패널 — 지정·고정 먼저, [지정만]이 기본이고 [전체]·검색으로 거른다', () => {
@@ -66,7 +66,7 @@ describe('ThreadModelRow — 4명 이상이면 요약 칩 한 줄', () => {
     rerender(<ThreadModelRow channelId="c1" rootId="r1" thread={threadOf(agents)} expanded={false}
       credentials={[credRow('a4', 'local')]} panelOpen onPanelOpenChange={onOpen} />);
     const panel = screen.getByTestId('thread-agents-panel');
-    expect(panel.getAttribute('aria-label')).toBe('에이전트 5 · 지정·고정 2');
+    expect(panel.getAttribute('aria-label')).toBe('에이전트 5 · 선호 2');
     const rowsShown = () => within(panel).queryAllByTestId(/^thread-agents-row-/).map((e) => e.getAttribute('data-testid'));
     expect(rowsShown()).toEqual(['thread-agents-row-agent-a3', 'thread-agents-row-agent-a4']);
     fireEvent.click(screen.getByTestId('thread-agents-filter-all'));
@@ -87,9 +87,9 @@ describe('ThreadModelRow — 4명 이상이면 요약 칩 한 줄', () => {
     expect(chip.textContent).not.toContain('@agent-a3');
     // 「스레드 지정」 꼬리도 뺀다 — 지정 행 이름이 먼저 잘리지 않게(designer F#1). 누가 정했는지는 title 로.
     expect(chip.textContent).toBe('opus▾');
-    expect(chip.getAttribute('title')).toBe('스레드 지정');
+    expect(chip.getAttribute('title')).toBe('스레드 선호');
     // 칩에서 뺀 꼬리는 스크린리더 이름 끝에 남긴다(designer F 접근성 메모).
-    expect(chip.getAttribute('aria-label')).toMatch(/ · 스레드 지정$/);
+    expect(chip.getAttribute('aria-label')).toMatch(/ · 스레드 선호$/);
     expect(within(panel).getByTestId('thread-credential-chip-a4').textContent).not.toContain('@agent-a4');
     fireEvent.click(chip);
     const picker = within(panel).getByTestId('model-picker');
@@ -147,18 +147,18 @@ describe('ThreadModelRow — 4명 이상이면 요약 칩 한 줄', () => {
   });
 });
 
-describe('ThreadParticipants — 아바타 앞 8개 + `+N`', () => {
-  it('38명이면 8개만 그리고 +30(좁으면 +33), 누르면 패널을 연다', () => {
+describe('ThreadParticipants — 아바타 앞 5개 + `+N`', () => {
+  it('38명이면 5개만 그리고 +33(좁으면 +35), 누르면 패널을 연다', () => {
     const agents = ids(38);
     seed(agents);
     const onMore = vi.fn();
     render(<ThreadParticipants messages={threadOf(agents)} live={null} onMore={onMore} />);
     const avatars = screen.getAllByTestId(/^participant-/);
-    expect(avatars).toHaveLength(8);
-    // 6~8번째는 좁은 패널(<560px)에서 숨는다.
-    expect(avatars.filter((a) => a.className.includes('@max-[560px]:hidden'))).toHaveLength(3);
-    expect(screen.getByTestId('participants-more-wide').textContent).toBe('+30');
-    expect(screen.getByTestId('participants-more-narrow').textContent).toBe('+33');
+    expect(avatars).toHaveLength(5);
+    // 4~5번째는 좁은 패널(<820px)에서 숨는다.
+    expect(avatars.filter((a) => a.className.includes('@max-[820px]:hidden'))).toHaveLength(2);
+    expect(screen.getByTestId('participants-more-wide').textContent).toBe('+33');
+    expect(screen.getByTestId('participants-more-narrow').textContent).toBe('+35');
     fireEvent.click(screen.getByTestId('participants-more'));
     expect(onMore).toHaveBeenCalled();
   });
@@ -168,8 +168,8 @@ describe('ThreadParticipants — 아바타 앞 8개 + `+N`', () => {
     render(<ThreadParticipants messages={threadOf(agents)} live={new Set(['a9'])} />);
     expect(screen.getAllByTestId(/^participant-/)[0]!.getAttribute('data-testid')).toBe('participant-agent-a9');
   });
-  it('5명 이하면 +N 이 없다', () => {
-    const agents = ids(5);
+  it('3명 이하면 +N 이 없다', () => {
+    const agents = ids(3);
     seed(agents);
     render(<ThreadParticipants messages={threadOf(agents)} live={null} />);
     expect(screen.queryByTestId('participants-more')).toBeNull();

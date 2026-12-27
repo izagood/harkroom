@@ -17,7 +17,7 @@ struct Link {
 
 impl RunnerLink for &Link {
     fn request(&self, req: LinkRequest) -> RunnerLinkResponse {
-        let LinkRequest::Mcp { payload } = req else {
+        let LinkRequest::Mcp { payload, .. } = req else {
             panic!("http")
         };
         let id = payload.get("id").cloned();
@@ -45,7 +45,7 @@ fn prepare_link_and_watch_share_one_client() {
     let clients = AgentClients::new(&link, "t");
     let log = |_l: &str| {};
     let prep = clients.prepare_io();
-    let deps = clients.link_io(None, None, &log);
+    let deps = clients.link_io(None, None, None, &log);
     assert!(
         std::ptr::eq(prep.client, clients.mcp()),
         "준비 = 묶음의 MCP 손님"
@@ -67,7 +67,7 @@ fn another_agents_link_is_never_used() {
     let _b = AgentClients::new(&other, "t");
     let log = |_l: &str| {};
     a.prepare_io().thread_pages("c", "root", 0).unwrap();
-    let mut deps = a.link_io(None, None, &log);
+    let mut deps = a.link_io(None, None, None, &log);
     crate::mention_deps::MentionIo::mark_read(&mut deps, &[1]).unwrap();
     assert_eq!(*mine.tool_calls.lock().unwrap(), 2, "내 링크로만 갔다");
     assert_eq!(
@@ -102,7 +102,7 @@ fn call_site_clients_are_all_the_bundle() {
         &env,
         "",
     );
-    let deps = clients.link_io(None, None, &log);
+    let deps = clients.link_io(None, None, None, &log);
     let book = crate::mention_hooks::LeaseBook::default();
     let hooks =
         crate::mention_hooks::LinkHooks::new(*clients.link(), &book, NoSched, "k".into(), || 1);
@@ -195,7 +195,7 @@ fn heartbeat_goes_over_the_bundle_link_only() {
         fn lease_ended(&self, _c: &str) {}
     }
     impl crate::mention_hooks::LeaseHandoff for Op {
-        fn lease(&self, _c: &str, _l: &str, _t: &str, _e: &str) {}
+        fn lease(&self, _c: &str, _l: &str, _t: &str, _e: &str, _bg: bool) {}
         fn lease_ended(&self, _c: &str) {}
         fn heartbeat(&self, _c: &str) {
             self.beats.fetch_add(1, Ordering::SeqCst);

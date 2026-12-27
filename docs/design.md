@@ -138,9 +138,9 @@ compose 밖에서 따로 띄우고 `AVCS_BASE_URL` 로 가리킨다(§0, §5):
 
 ```
 harkroom/
-  crates/harkroom-server    # 서버(Rust, 실행 파일 harkroom-server-rs): REST + WS + MCP + avcs lease 투영
-  crates/harkroom-runner    # 멘션 러너(Rust, 실행 파일 harkroom-runner-rs): PTY 안에서 harness CLI 를 돌린다
-  crates/harkroom-operator  # 러너 프로세스의 소유자(Rust, 실행 파일 harkroom-operator-rs) (기계마다 하나; 서버에 붙어 배정을 받고, 앱과는 unix 소켓)
+  crates/harkroom-server    # 서버(Rust, 실행 파일 harkroom-server): REST + WS + MCP + avcs lease 투영
+  crates/harkroom-runner    # 멘션 러너(Rust, 실행 파일 harkroom-runner): PTY 안에서 harness CLI 를 돌린다
+  crates/harkroom-operator  # 러너 프로세스의 소유자(Rust, 실행 파일 harkroom-operator) (기계마다 하나; 서버에 붙어 배정을 받고, 앱과는 unix 소켓)
   packages/desktop    # Tauri 2 + React
   packages/shared     # 프로토콜 타입·스키마 (server/desktop/agent/operator 공유)
 ```

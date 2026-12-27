@@ -11,9 +11,10 @@
 //!   새 위임도 위임 쪽이 새 뿌리를 세워 그 밑에 하위 작업을 둔다. 한 스레드에 뿌리가 차례로 여럿 생긴다 — 뿌리 하나는 「한 번의
 //!   부름에서 끝맺음까지」다. 작업을 못 찾은 판정(`work=none`)은 닫을 것이 없고, 사건도 작업 행도 만들지 않는다.
 //! - 임대·위임·예약은 고치지 않는다. 쓰는 것은 `work_event` 줄, 측정 줄, 그리고 `on` 일 때 `work` 의 상태 칸뿐이다.
+//!   (판정 뒤에 이어 도는 [`super::report_ack`] 는 따로다 — 스위치가 켜지면 자기 쓰기 풀로 보고된 위임 의무를 닫는다.)
 //! - 사실은 「그 에이전트 × 그 스레드 × 임대가 선 뒤」 창으로 읽는다 — 턴마다 가르는 열쇠가 글에 없어, 같은 스레드에서 같은
 //!   에이전트의 턴이 겹치면 서로의 글을 같이 본다(근삿값). 겹쳤는지는 판정마다 적는다(`overlap`) — 오판 비율의 윗값이다.
-//! - 취소는 감사 줄(`agent.turn.canceled`)로 읽는다. 스레드가 적힌 줄은 그 스레드의 턴만 취소로 읽고, 스레드가 없는 옛 줄은
+//! - 취소는 감사 줄(`agent.turn.canceled`)로 읽는다. 시킨 본인이 멈춘 줄(`via` = `requester`)은 그 사람이 시킨 턴에만 읽는다. 스레드가 적힌 줄은 그 스레드의 턴만 취소로 읽고, 스레드가 없는 옛 줄은
 //!   채널까지만 가른다. 감사 줄이 임대 끝보다 늦게 적힐 수 있어 판정을 [`SETTLE_DELAY`] 만큼 늦춘다. 새 부름이 밀어낸 턴은 적힌 곳이 없다.
 //! - 임대가 끝내기 없이 만료되거나 다시 주기로 접힌 턴은 이 자리를 지나지 않는다(판정 없음) — 늦은 판정([`late_sweep`])이 켜져 있으면
 //!   그것이 줍고, 아니면 그렇게 남은 뿌리는 [`sweep`] 이 접는다.
@@ -25,8 +26,8 @@
 //!   태운다. 뿌리만이 아니라 맡은 작업 전부가 대상이다. 판정하면 그 임대의 판정 사건이 남아 다시 줍지 않는다(다시 불러 새 턴이 서면
 //!   마지막 임대가 바뀐다). 스위치 [`LATE_SWITCH_ENV`](`off`(기본) | `shadow` | `on`) — `shadow` 는 「주웠을 것」을 측정 한 줄로만 남긴다.
 //!   읽는 칸은 판정이 이미 읽는 것뿐이다(임대의 여섯 칸·작업·작업 사건). 사실은 판정하는 때에 읽는다 — 임대가 끝난 직후가 아니다.
-//! - 켬: 위임 그림자와 같은 스위치(`HARKROOM_TURN_END_JUDGE`, `off` 가 아니면)이고 [`TURN_JUDGE_PRIVILEGES`] 가 다 있을 때.
-//!   `on` 이고 [`TURN_CLOSE_PRIVILEGES`] 까지 있으면 닫는다. 없으면 `shadow` 로 돈다.
+//! - 켬: 언제나(옛 스위치 `HARKROOM_TURN_END_JUDGE` 는 걷었다) — [`TURN_JUDGE_PRIVILEGES`] 가 다 있을 때.
+//!   [`TURN_CLOSE_PRIVILEGES`] 까지 있으면 닫는다. 없으면 `shadow` 로 돈다.
 //! - 옛 뿌리 정리 [`sweep`]: `on` 일 때 기동 때와 그 뒤 [`SWEEP_EVERY`] 마다, [`SWEEP_AGE`] 넘게 고쳐지지 않았고 움직임이 없는
 //!   (살아 있는 임대·열린 카드·예약·열린 하위 위임·안 끝난 하위 작업이 하나도 없는) 뿌리를 `canceled` 로 접고 `root.swept` 사건을 남긴다.
 //!   기다리는 뿌리는 접지 않는다(FX2c): 열린 PR 감시가 붙은 뿌리는 뺀다(PR 감시 표를 읽을 수 있을 때 — [`sweep`]), 마지막 턴이
@@ -133,16 +134,19 @@ macro_rules! pending_wake {
     };
 }
 
-/// 자기가 넘긴 열린 위임 — 자기 조각(담당 = 위임자)은 하위 위임이 아니다.
+/// 자기가 넘긴 열린 위임 — 자기 조각(담당 = 위임자)은 하위 위임이 아니다. 그 스레드에서 넘긴 것뿐 아니라 결과를 그 스레드로
+/// 돌려주기로 한 부름(보고처 `report_to_root_id`, P4)도 센다 — 다른 스레드에서 넘겼어도 보고처 쪽 목적은 그 부름을 기다리는 중이다.
 macro_rules! open_sub_delegation {
     ($agent:literal, $thread:literal) => {
         concat!(
             "exists (select 1 from team_delegation sd join team_delegation_item si on si.delegation_id = sd.id \
               where sd.lead_account_id = ",
             $agent,
-            " and sd.thread_root_id = ",
+            " and (sd.thread_root_id = ",
             $thread,
-            " and si.outcome is null and si.delegate_account_id <> sd.lead_account_id)"
+            " or sd.report_to_root_id = ",
+            $thread,
+            ") and si.outcome is null and si.delegate_account_id <> sd.lead_account_id)"
         )
     };
 }
@@ -152,7 +156,7 @@ macro_rules! facts_sql {
     ($end:literal, $cond:literal) => {
         concat!(
             "with l as ( \
-       select id, agent_id, channel_id, thread_root_id, cause_message_id, created_at, ",
+       select id, agent_id, channel_id, thread_root_id, cause_message_id, created_at, principal_account_id, ",
             $end,
             " from secret_turn_lease where id = $1::uuid and agent_id = $2::uuid and ",
             $cond,
@@ -163,7 +167,9 @@ macro_rules! facts_sql {
      ) \
      select l.channel_id::text, l.thread_root_id::text, l.cause_message_id::text, \
        exists (select 1 from mine where meta->>'kind' = 'report'), \
-       exists (select 1 from mine where meta->>'kind' = 'failure'), ",
+       (exists (select 1 from mine where meta->>'kind' = 'failure') \
+         or exists (select 1 from message q where q.author_id = l.agent_id and q.thread_root_id = l.thread_root_id \
+                      and q.created_at >= l.created_at and q.deleted_at is null and q.meta->'wake' ? 'quotaWait')), ",
     open_ask!("l.agent_id", "l.thread_root_id"),
     ", ",
     pending_wake!("l.agent_id", "l.thread_root_id"),
@@ -172,7 +178,8 @@ macro_rules! facts_sql {
     ", exists (select 1 from mine), \
        exists (select 1 from audit_log a where a.action = 'agent.turn.canceled' and a.target = l.agent_id::text \
                  and a.at >= l.created_at and a.detail->>'channelId' = l.channel_id::text \
-                 and coalesce(a.detail->>'threadRootId', l.thread_root_id::text) = l.thread_root_id::text), \
+                 and coalesce(a.detail->>'threadRootId', l.thread_root_id::text) = l.thread_root_id::text \
+                 and (a.detail->>'via' is distinct from 'requester' or a.actor_id = l.principal_account_id)), \
        exists (select 1 from secret_turn_lease o where o.agent_id = l.agent_id and o.thread_root_id = l.thread_root_id \
                  and o.id <> l.id and o.created_at < l.ended_at and coalesce(o.ended_at, o.expires_at) > l.created_at) \
      from l"
@@ -183,6 +190,10 @@ macro_rules! facts_sql {
 /// 끝난 임대 하나의 사실 — `$1` 임대, `$2` 에이전트. 임대가 없거나 남의 것이거나 아직 안 끝났으면 0줄.
 /// 돌려주는 칸: 채널·스레드·원인 글, [`Facts`] 의 일곱 칸(보고·실패·열린 카드·예약·하위 위임·글·취소), 그리고 겹친 턴이 있었는가
 /// (같은 에이전트·같은 스레드의 다른 임대가 이 임대의 창과 겹친다).
+/// 「실패」 칸은 실패 글뿐 아니라 **이 턴이 세운 한도 대기 줄**(`meta.wake.quotaWait`)도 센다 — 「대기 줄만」
+/// ([`super::switches::QUOTA_WAIT_LINE_ONLY`])이 켜지면 실패 글 없이 그 줄만 서는데, 그 턴도 한도로 끝난 턴이다. 이 칸을 읽는
+/// 자리(한도 대기 판정 [`verdict_for`] · 목적 루프의 `quota` 갈래 · 보고 「받음」 [`super::report_ack::eligible`])가 실패 글이
+/// 섰을 때와 같은 길을 간다.
 pub const FACTS_SQL: &str = facts_sql!("ended_at", "ended_at is not null");
 
 /// [`FACTS_SQL`] 의 늦은 판정 판(FX2b) — 끝내기 없이 만료된 임대도 읽는다. 그 임대의 끝은 만료 시각으로 친다.
@@ -307,23 +318,82 @@ pub const OPEN_ROOTS_SQL: &str = concat!(
 
 /// 그 작업(`w`)으로 라우팅됐는데 담당이 아직 안 읽은 글이 있는가 — 닫기([`CLOSE_CHECK_SQL`])와 옛 뿌리 정리([`SWEEP_SQL`])가 같이 쓴다.
 /// `join inbox i on` 은 돌릴 때 [`super::wake_only::alone`] 이 깨움 행을 읽게 바꾼다(문장마다 정확히 한 번 나와야 한다).
+/// `$extra` 는 줄을 더 거르는 조건이다(없으면 빈 글자) — 선언 도구는 선언하는 턴을 부른 글을 뺀다([`WAIT_BASIS_SQL`]).
 macro_rules! routed_unread {
-    () => {
-        "exists (select 1 from work_event e join inbox i on i.message_id::text = e.payload->>'messageId' \
+    ($extra:literal) => {
+        concat!(
+            "exists (select 1 from work_event e join inbox i on i.message_id::text = e.payload->>'messageId' \
                 where e.work_id = w.id and e.kind = 'message.routed' \
-                  and i.account_id = w.assignee_account_id and i.read_at is null)"
+                  and i.account_id = w.assignee_account_id and i.read_at is null",
+            $extra,
+            ")"
+        )
     };
+}
+
+/// 그 스레드에서 그 에이전트의 살아 있는 임대(도는 턴)가 있는가 — 닫기([`CLOSE_CHECK_SQL`])·목적 루프의 근거
+/// (`loop_shadow::HOLDS_SQL`)·선언 도구([`WAIT_BASIS_SQL`])가 같은 조건으로 본다. `$extra` 는 줄을 더 거르는 조건이다.
+macro_rules! live_lease {
+    ($agent:literal, $thread:literal, $extra:literal) => {
+        concat!(
+            "exists (select 1 from secret_turn_lease tl \
+                where tl.agent_id = ",
+            $agent,
+            " and tl.thread_root_id = ",
+            $thread,
+            " and tl.ended_at is null and tl.expires_at > now()",
+            $extra,
+            ")"
+        )
+    };
+}
+
+/// 기다릴 근거(V1) — `$1` 스레드, `$2` 에이전트, `$3` 선언하는 턴을 부른 글(오퍼레이터가 지은 헤더, 없으면 null). 한 줄, 일곱 칸:
+/// 열린 카드 · 걸린 예약 · 넘긴 열린 위임 · 내 열린 작업 아래 안 끝난 작업 · 열린 PR 감시 · 그 스레드에서 도는 내 다른 턴 ·
+/// 내 열린 작업으로 라우팅됐는데 아직 안 읽힌 글. 앞 셋은 턴 끝 판정([`FACTS_SQL`])과, 그다음 둘은 목적 루프의 근거
+/// (`loop_shadow::HOLDS_SQL`)와, 뒤 둘은 닫기 전 확인([`CLOSE_CHECK_SQL`] — 목적 루프의 `live_turn`·`pending_message`)과 같은
+/// 조각이다 — 선언 도구가 받는 근거와 루프가 쉬는 근거가 갈리지 않게 여기서 같은 조각으로 짓는다.
+/// - **사람의 답을 기다리는 근거는 열린 카드뿐이다.** 글로 물은 것은 근거가 아니다(서버는 그 글이 물음인지 모른다).
+/// - 뒤 둘은 선언하는 턴 자신을 뺀다: 그 턴의 임대(원인 글이 `$3`)와 그 턴을 부른 글(`$3`)은 「다른 턴」·「안 읽힌 글」이 아니다.
+///   `$3` 이 없으면(오퍼레이터를 거치지 않은 선언 — 임대도 깨움도 없다) 빼지 않는다.
+/// - `join inbox i on` 은 돌릴 때 깨움 행을 읽게 바뀐다([`wait_basis_sql`]).
+pub const WAIT_BASIS_SQL: &str = concat!(
+    "select ",
+    open_ask!("$2::uuid", "$1::uuid"),
+    ", ",
+    pending_wake!("$2::uuid", "$1::uuid"),
+    ", ",
+    open_sub_delegation!("$2::uuid", "$1::uuid"),
+    ", exists (select 1 from work w join work c on (c.parent_id = w.id or c.root_id = w.id) and c.id <> w.id \
+                where w.thread_root_id = $1::uuid and w.assignee_account_id = $2::uuid \
+                  and w.closed_at is null and c.closed_at is null), \
+       exists (select 1 from pr_watch_subscriber s join pr_watch pw on pw.id = s.watch_id \
+                where pw.state = 'open' and s.account_id = $2::uuid and s.thread_root_id = $1::uuid), ",
+    live_lease!(
+        "$2::uuid",
+        "$1::uuid",
+        " and ($3::text is null or tl.cause_message_id::text is distinct from lower($3::text))"
+    ),
+    ", exists (select 1 from work w where w.thread_root_id = $1::uuid and w.assignee_account_id = $2::uuid \
+                 and w.closed_at is null and ",
+    routed_unread!(" and ($3::text is null or i.message_id::text <> lower($3::text))"),
+    ")"
+);
+
+/// [`WAIT_BASIS_SQL`] 의 돌릴 문장 — 닫기 전 문장([`close_check_sql`])처럼 에이전트의 안 읽힌 글을 깨움 행에서 본다.
+pub fn wait_basis_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| super::wake_only::alone(WAIT_BASIS_SQL, "join inbox i on", " i on", 1))
 }
 
 /// 닫기 전에 보는 것 — `$1` 작업, `$2` 에이전트. 뿌리이고 그 에이전트가 맡은 작업일 때만 한 줄(그 행을 잠근다).
 /// 돌려주는 칸: 지금 상태, 닫혔는가, 아래에 안 끝난 작업이 있는가, 살아 있는 임대가 있는가, 라우팅됐는데 안 읽힌 글이 있는가.
 pub const CLOSE_CHECK_SQL: &str = concat!(
     "select w.state, w.closed_at is not null, \
-       exists (select 1 from work c where c.root_id = w.id and c.id <> w.id and c.closed_at is null), \
-       exists (select 1 from secret_turn_lease tl \
-                where tl.agent_id = w.assignee_account_id and tl.thread_root_id = w.thread_root_id \
-                  and tl.ended_at is null and tl.expires_at > now()), ",
-    routed_unread!(),
+       exists (select 1 from work c where c.root_id = w.id and c.id <> w.id and c.closed_at is null), ",
+    live_lease!("w.assignee_account_id", "w.thread_root_id", ""),
+    ", ",
+    routed_unread!(""),
     " from work w \
     where w.id = $1::uuid and w.assignee_account_id = $2::uuid and w.parent_id is null and w.delegation_id is null \
       for update of w"
@@ -362,7 +432,7 @@ macro_rules! sweep_sql {
               select e.payload->>'declared' = 'waiting' from work_event e \
                where e.work_id = w.id and e.kind = 'turn.judged' order by e.id desc limit 1), false) as waiting) j \
         cross join lateral (select ",
-            routed_unread!(),
+            routed_unread!(""),
             " as unread) u \
         where w.parent_id is null and w.delegation_id is null and w.closed_at is null \
           and w.updated_at < now() - make_interval(secs => case when j.waiting or u.unread then $3::int else $1::int end) \
@@ -527,7 +597,8 @@ fn mode() -> Mode {
 /// 닫았을 것 — 무엇 때문에(`by`), 어느 상태로(`state`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Close {
-    /// `report` | `fail` | `canceled` | `answered` | `declared`(목적 루프가 켜졌을 때의 `done` 선언).
+    /// `report` | `fail` | `canceled` | `answered` | `declared`(목적 루프가 켜졌을 때의 `done` 선언) |
+    /// `light`(얇은 작업 행이 기다릴 것 없이 끝났다 — [`super::light_work`]).
     pub by: &'static str,
     /// `work.state` 의 끝난 값.
     pub state: &'static str,
@@ -550,6 +621,16 @@ pub fn would_close(f: Facts, v: Verdict) -> Option<Close> {
         Verdict::Settled => close("canceled", "canceled"),
         Verdict::Silent if f.posted_any => close("answered", "done"),
         _ => None,
+    }
+}
+
+/// 사실 → 판정(순수)에 한도 대기(V2)를 더한 것. 실패 글을 냈어도 그 스레드에 한도 대기 예약이 걸려 있으면(`quota_waits`) 매듭이
+/// 아니라 기다림([`Verdict::WaitingOnWake`])이다 — 닫으면 풀리는 때에 깬 턴이 이어 갈 작업이 없다. 보고·취소는 그대로 매듭이다.
+pub fn verdict_for(f: Facts, quota_waits: bool) -> Verdict {
+    if quota_waits && f.posted_fail && !f.posted_report && !f.turn_canceled {
+        Verdict::WaitingOnWake
+    } else {
+        judge(f)
     }
 }
 
@@ -610,7 +691,7 @@ pub fn payload(lease_id: &str, j: &Judged) -> Value {
 }
 
 fn kind_of(e: &sqlx::Error) -> &'static str {
-    e.as_database_error().map_or("io", |_| "db")
+    crate::db_trace::kind(e)
 }
 
 /// 줄 선 판정 하나 — 떨어질 때 수를 돌려놓는다.
@@ -676,15 +757,32 @@ pub fn turn_ended(lease_id: &str, agent_id: &str) {
     });
 }
 
+/// 판정이 끝나면(어느 갈래로든) 그 임대의 작업 폴더 칸을 지운다(N2).
+struct WorkdirNote(String);
+
+impl Drop for WorkdirNote {
+    fn drop(&mut self) {
+        super::workdir_note::take(&self.0);
+    }
+}
+
 /// 판정 한 건과 그 뒷일 — [`GATE`] 를 쥔 채 부른다. `late` 는 늦은 판정이 주운 까닭(보통의 턴 끝이면 `None`).
 async fn follow(pool: &PgPool, lease: String, agent: String, late: Option<&'static str>) {
     let looping = super::objective_loop::switch();
-    match judge_late(pool, &lease, &agent, mode(), looping, late).await {
+    let judged = judge_late(pool, &lease, &agent, mode(), looping, late).await;
+    // N2 — 끝내기에 실려 온 「작업 폴더가 달라졌는가」. 목적 루프가 아래에서 읽는다([`super::workdir_note::get`]). 판정을 못 했어도
+    // 여기서 지운다.
+    let workdir = super::workdir_note::get(&lease);
+    let _noted = WorkdirNote(lease.clone());
+    match judged {
         Ok(Some(j)) => {
             // LP2 — 목적 루프: 기다릴 근거가 없으면 목적을 다시 넣어 다시 부른다(스위치 `HARKROOM_OBJECTIVE_LOOP`, 기본 꺼짐).
             super::objective_loop::after_judged(&agent, &lease, &j).await;
             // LP0 — 「루프였다면」 무엇을 했을지와 보통 글만으로 닫힌 수를 측정에 적는다(기록만).
             super::loop_shadow::after_judged(&agent, &lease, &j).await;
+            // V5 — 이 턴이 받은 보고(턴이 서기 전에 `reported` 가 된 의무)를 「받음」으로 닫는다(스위치 `HARKROOM_REPORT_ACK`, 기본
+            // 꺼짐 — 꺼져 있으면 닫혔을 건수만 측정에 적는다). 늦은 판정·취소·실패로 끝난 턴은 건드리지 않는다.
+            super::report_ack::after_judged(pool, &agent, &lease, &j, late).await;
             super::measure::record(super::measure::Event {
                 kind: super::measure::KIND_TURN_JUDGED,
                 account_id: Some(agent),
@@ -701,6 +799,7 @@ async fn follow(pool: &PgPool, lease: String, agent: String, late: Option<&'stat
                     "closed": j.closed,
                     "closeSkipped": j.skip.map(Skip::as_str),
                     "late": late,
+                    "workdir": workdir,
                 })),
             })
         }
@@ -992,7 +1091,16 @@ pub async fn judge_late(
         posted_any: posted,
         turn_canceled: canceled,
     };
-    let verdict = judge(facts);
+    // V2 — 한도에 닿아 예약으로 기다리는 실패는 끝이 아니라 기다림이다. 사다리 스위치가 켜진 에이전트만 읽는다.
+    let quota_waits = fail
+        && wake
+        && super::objective_loop::ladder_for(agent_id).0
+        && sqlx::query_scalar::<_, bool>(super::quota_wait::PENDING_SQL)
+            .bind(agent_id)
+            .bind(&thread)
+            .fetch_one(pool)
+            .await?;
+    let verdict = verdict_for(facts, quota_waits);
     let found: Option<(String, bool, String)> = sqlx::query_as(WORK_SQL)
         .bind(&thread)
         .bind(agent_id)
@@ -1012,6 +1120,18 @@ pub async fn judge_late(
             declared,
         ),
         _ => None,
+    };
+    // s58 — 얇은 작업 행(`light_work`)은 목적을 받은 일이 아니다: 기다릴 것 없이 끝난 턴이면 글·끝 선언이 없어도 닫는다.
+    let light = match &target {
+        Some(t) if close.is_none() && t.root && super::light_work::closes(verdict, declared) => {
+            super::light_work::still_light(pool, &t.work_id).await?
+        }
+        _ => false,
+    };
+    let close = if light {
+        Some(super::light_work::CLOSE)
+    } else {
+        close
     };
     let skip = match (mode, &target, close) {
         (Mode::On, Some(t), Some(c)) => {
@@ -1046,7 +1166,10 @@ pub async fn judge_late(
         if let Some(case) = late {
             p["late"] = Value::from(case);
         }
-        work::append_event(pool, &t.work_id, EVENT_TURN_JUDGED, Some(agent_id), &p).await?;
+        let event_id =
+            work::append_event(pool, &t.work_id, EVENT_TURN_JUDGED, Some(agent_id), &p).await?;
+        // V9a — 이 임대를 그 작업의 비용 장부에 잇는다(켜져 있을 때만, 실패는 삼킨다).
+        super::work_cost::judged(lease_id, &t.work_id, event_id).await;
         // I2d — 닫지 않은 뿌리가 `running` 이면 `waiting` 으로(스위치 `HARKROOM_WORK_RUN`). 닫는 길과는 따로다.
         if t.root && !judged.closed && super::work_run::running_on() {
             super::work_run::turn_waits(
@@ -1112,6 +1235,31 @@ pub async fn open_roots(pool: &PgPool) -> sqlx::Result<(i64, i64, i64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// V1 — 선언 도구의 근거는 닫기·목적 루프와 같은 조각이고, 선언하는 턴 자신(그 임대·그 턴을 부른 글)은 뺀다.
+    #[test]
+    fn the_wait_basis_reads_the_same_pieces_as_the_close_check_and_the_loop() {
+        let live = live_lease!("w.assignee_account_id", "w.thread_root_id", "");
+        assert!(CLOSE_CHECK_SQL.contains(live));
+        assert!(crate::core::loop_shadow::HOLDS_SQL.contains(live));
+        assert!(WAIT_BASIS_SQL.contains(
+            "tl.agent_id = $2::uuid and tl.thread_root_id = $1::uuid and tl.ended_at is null and tl.expires_at > now() \
+             and ($3::text is null or tl.cause_message_id::text is distinct from lower($3::text))"
+        ));
+        // 안 읽힌 글 — 닫기와 같은 줄에 「이 턴을 부른 글은 뺀다」만 더한다.
+        let unread = routed_unread!("");
+        let head = &unread[..unread.len() - 1];
+        assert!(WAIT_BASIS_SQL.contains(head) && CLOSE_CHECK_SQL.contains(head));
+        assert!(WAIT_BASIS_SQL.contains("i.message_id::text <> lower($3::text)"));
+        // 사람의 답을 기다리는 근거는 카드 한 가지다 — 글의 선언 칸(`meta.objective`)은 읽지 않는다.
+        assert_eq!(WAIT_BASIS_SQL.matches("q.meta ? 'ask'").count(), 1);
+        assert!(!WAIT_BASIS_SQL.contains("objective"));
+        // 돌릴 문장은 깨움 행을 읽는다(낱말이 정확히 한 번).
+        assert_eq!(WAIT_BASIS_SQL.matches("join inbox i on").count(), 1);
+        assert!(wait_basis_sql().contains(crate::core::wake_only::INBOX_SHAPE));
+        let low = WAIT_BASIS_SQL.to_lowercase();
+        assert!(!low.contains("update ") && !low.contains("insert "));
+    }
 
     #[test]
     fn close_check_reads_agent_rows_from_wakes() {
@@ -1382,7 +1530,9 @@ mod tests {
                 "make_interval(secs => case when j.waiting or u.unread then $3::int else $1::int end)"
             ));
             // 안 읽힌 글 확인은 닫기와 같은 글자다 — 돌릴 때 깨움 행을 읽게 바뀐다(낱말이 정확히 한 번).
-            assert!(sql.contains(routed_unread!()) && CLOSE_CHECK_SQL.contains(routed_unread!()));
+            assert!(
+                sql.contains(routed_unread!("")) && CLOSE_CHECK_SQL.contains(routed_unread!(""))
+            );
             assert_eq!(sql.matches("join inbox i on").count(), 1);
             assert!(sql.contains(
                 "e.work_id = w.id and e.kind = 'turn.judged' order by e.id desc limit 1"
@@ -1428,6 +1578,12 @@ mod tests {
             "coalesce(a.detail->>'threadRootId', l.thread_root_id::text) = l.thread_root_id::text"
         ));
         assert!(FACTS_SQL.contains("o.id <> l.id and o.created_at < l.ended_at"));
+        // P4 — 이 스레드로 보고하기로 한 다른 스레드의 부름도 열린 하위 위임으로 센다(두 판 모두).
+        for sql in [FACTS_SQL, LATE_FACTS_SQL] {
+            assert!(sql.contains(
+                "(sd.thread_root_id = l.thread_root_id or sd.report_to_root_id = l.thread_root_id)"
+            ));
+        }
     }
 
     /// 줄은 [`QUEUE_MAX`] 까지다 — 넘으면 서지 못하고, 떨어지면 자리가 돌아온다.

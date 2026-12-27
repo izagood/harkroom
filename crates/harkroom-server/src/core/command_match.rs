@@ -9,11 +9,12 @@
 //!   같아야 연다)이다. Rust 가 판정을 따로 하지 않는다.
 //! - 명령 판정은 TS 골든으로 고정한 `harkroom_proto::tool_rules::validate_exact_command`. 파일 자리 경로 집합이 오퍼레이터가 잰
 //!   것과 같아야 하고(크기·겹침·밖의 경로), 해시는 TS `canonicalDigests` 와 같은 꼴(경로 UTF-16 순, `{path, sha256}`)로 비교한다.
-//! - 감사는 grant 쓰기와 **같은 tx** 다. TS 는 커밋 뒤 따로 쓰고 실패를 삼키지만, 여기서는 감사가 실패하면 grant 도 쓰지 않는다
+//! - 감사는 grant 쓰기와 **같은 tx** 다. 승인을 쓴 임대(`leaseId`)도 적는다(넘겨받은 승인은 승인 줄의 임대와 다르다). TS 는 커밋 뒤 따로 쓰고 실패를 삼키지만, 여기서는 감사가 실패하면 grant 도 쓰지 않는다
 //!   (`internal`) — 덜 여는 쪽이다.
 //! - 오퍼레이터를 거친 에이전트만(사람·에이전트 PAT 는 403). 403·400 은 DB 를 읽기 전에 낸다. `cache-control: no-store` 는
 //!   200(`lease_invalid` 포함)에만 붙는다 — TS 가 zod 뒤에 헤더를 단다.
 use super::grant_reads::{ok_no_store, through_operator};
+use super::judge_shadow::{Hit, Seen};
 use super::msg_read::is_uuid;
 use crate::auth::{Account, Auth, RequireAccount};
 use crate::directory::{internal, json_err};
@@ -26,8 +27,9 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Instant;
 
-const FORBIDDEN: &str = "only an agent through its operator can do this";
+pub(crate) const FORBIDDEN: &str = "only an agent through its operator can do this";
 const BAD: &str = "leaseId, token and command are required";
 
 /// 쓰기 풀에 있어야 하는 권한 — grant 의 세 칸 UPDATE 와 감사 INSERT. 하나라도 없으면 라우트를 붙이지 않는다(TS 가 받음).
@@ -35,6 +37,7 @@ pub const MATCH_PRIVILEGES: &[(&str, &str)] = &[
     ("command_grant.use_count", "UPDATE"),
     ("command_grant.used_at", "UPDATE"),
     ("command_grant.bound_cwd", "UPDATE"),
+    ("command_grant.lease_id", "SELECT"),
     ("audit_log", "INSERT"),
 ];
 
@@ -49,6 +52,8 @@ fn frag(k: &str) -> &'static str {
 struct Sql {
     lease: String,
     update: String,
+    /// [`super::approval_line`] 이 켜졌을 때 — 이번 실행 승인을 카드의 답으로 깨어난 턴에도 맞춘다.
+    update_turn: String,
 }
 
 fn sql() -> &'static Sql {
@@ -64,16 +69,25 @@ fn sql() -> &'static Sql {
             "with t as ({}) select t.id::text, t.\"singleUse\" from t",
             frag("grant_match_command")
         ),
+        update_turn: format!(
+            "with t as ({}) select t.id::text, t.\"singleUse\" from t",
+            super::approval_line::with_turn_grants(frag("grant_match_command"))
+        ),
     })
 }
 
+/// 임대 읽기 문장(`command_request_state` 와 같이 쓴다).
+pub(crate) fn lease_sql() -> &'static str {
+    sql().lease.as_str()
+}
+
 /// TS `sha256(token)`.
-fn sha256_hex(s: &str) -> String {
+pub(crate) fn sha256_hex(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
 }
 
 /// zod `.string().min(a).max(b)` — 길이는 UTF-16 코드 단위.
-fn str_len_ok(v: &Value, min: usize, max: usize) -> Option<&str> {
+pub(crate) fn str_len_ok(v: &Value, min: usize, max: usize) -> Option<&str> {
     let s = v.as_str()?;
     let n = s.encode_utf16().count();
     (min..=max).contains(&n).then_some(s)
@@ -101,6 +115,28 @@ fn is_hex64(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// 잰 파일 목록(16개까지) — 하나라도 꼴이 틀리면 전체가 실패다.
+pub(crate) fn parse_files(v: &Value) -> Option<Vec<FileDigest>> {
+    let a = v.as_array()?;
+    if a.len() > 16 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(a.len());
+    for f in a {
+        let f = f.as_object()?;
+        let path = str_len_ok(f.get("path")?, 1, 1024)?;
+        let sha = f.get("sha256")?.as_str()?;
+        if !is_hex64(sha) {
+            return None;
+        }
+        out.push(FileDigest {
+            path: path.to_owned(),
+            sha256: sha.to_owned(),
+        });
+    }
+    Some(out)
+}
+
 /// zod `matchBody.safeParse(req.body ?? {})`. 객체가 아니면(없는 본문·문자열·배열 포함) 실패. `optional()` 은 키가 없을 때만이고
 /// JSON `null` 은 실패다(zod 와 같다).
 pub fn parse_body(body: Option<&Value>) -> Option<MatchBody> {
@@ -121,26 +157,7 @@ pub fn parse_body(body: Option<&Value>) -> Option<MatchBody> {
     };
     let files = match o.get("files") {
         None => vec![],
-        Some(v) => {
-            let a = v.as_array()?;
-            if a.len() > 16 {
-                return None;
-            }
-            let mut out = Vec::with_capacity(a.len());
-            for f in a {
-                let f = f.as_object()?;
-                let path = str_len_ok(f.get("path")?, 1, 1024)?;
-                let sha = f.get("sha256")?.as_str()?;
-                if !is_hex64(sha) {
-                    return None;
-                }
-                out.push(FileDigest {
-                    path: path.to_owned(),
-                    sha256: sha.to_owned(),
-                });
-            }
-            out
-        }
+        Some(v) => parse_files(v)?,
     };
     let cwd = match o.get("cwd") {
         None => None,
@@ -185,7 +202,7 @@ pub struct MatchState {
     pub write: PgPool,
 }
 
-type LeaseRow = (
+pub(crate) type LeaseRow = (
     String,
     Option<String>,
     Option<String>,
@@ -194,7 +211,7 @@ type LeaseRow = (
     bool,
 );
 
-async fn db_now(pool: &PgPool) -> sqlx::Result<String> {
+pub(crate) async fn db_now(pool: &PgPool) -> sqlx::Result<String> {
     sqlx::query_scalar(
         "select to_char(date_trunc('milliseconds', clock_timestamp()) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')",
     )
@@ -202,7 +219,8 @@ async fn db_now(pool: &PgPool) -> sqlx::Result<String> {
     .await
 }
 
-/// TS `matchCommandGrant` — `{ allow: true, grantId, singleUse }` 또는 `{ allow: false }`.
+/// TS `matchCommandGrant` — `{ allow: true, grantId, singleUse }` 또는 `{ allow: false }`. 둘째 값은 그 답이 본 것이다
+/// ([`super::judge_shadow`] 가 답을 정한 뒤 견주는 데만 쓴다).
 async fn match_grant(
     st: &MatchState,
     agent: &str,
@@ -210,41 +228,67 @@ async fn match_grant(
     thread: Option<&str>,
     b: &MatchBody,
     now: &str,
-) -> sqlx::Result<Value> {
+) -> sqlx::Result<(Value, Seen)> {
     let ExactCommandVerdict::Ok { command, files, .. } = validate_exact_command(&b.command) else {
-        return Ok(json!({ "allow": false }));
+        return Ok((json!({ "allow": false }), Seen::Skipped("command_shape")));
     };
     let want: Vec<String> = files.into_iter().map(|f| f.path).collect();
     if !files_match(&want, &b.files) {
-        return Ok(json!({ "allow": false }));
+        return Ok((json!({ "allow": false }), Seen::Skipped("file_list")));
     }
+    let started = Instant::now();
     let digests = canonical_digests(&b.files).to_string();
     let cwd = bound_cwd(b.cwd.as_deref());
+    // 기기를 넘겨받은 임대면 앞 기기의 임대에 묶인 1회 승인도 본다. 나머지 판정(기한·지문·준 사람)은 문장 그대로다.
+    let handed = super::lease_handed::handed_from(&st.read, &b.lease_id).await;
     let mut tx = st.write.begin().await?;
-    let hit: Option<(String, bool)> = sqlx::query_as(sql().update.as_str())
-        .bind(agent)
-        .bind(channel)
-        .bind(thread)
-        .bind(&command)
-        .bind(now)
-        .bind(&digests)
-        .bind(cwd)
-        .fetch_optional(&mut *tx)
-        .await?;
+    let hit: Option<(String, bool)> = sqlx::query_as(if super::approval_line::on(agent) {
+        sql().update_turn.as_str()
+    } else {
+        sql().update.as_str()
+    })
+    .bind(agent)
+    .bind(channel)
+    .bind(thread)
+    .bind(&command)
+    .bind(now)
+    .bind(&digests)
+    .bind(cwd)
+    .bind(&b.lease_id)
+    .bind(&handed)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let took = started.elapsed();
     let Some((grant_id, single_use)) = hit else {
-        return Ok(json!({ "allow": false }));
+        let seen = Seen::Looked {
+            command,
+            hit: None,
+            took,
+        };
+        return Ok((json!({ "allow": false }), seen));
     };
     let detail = json!({
         "grantId": grant_id, "singleUse": single_use, "channelId": channel, "threadRootId": thread,
-        "commandSha256": sha256_hex(&command), "toolUseId": b.tool_use_id,
+        "commandSha256": sha256_hex(&command), "toolUseId": b.tool_use_id, "leaseId": b.lease_id,
     });
     sqlx::query(MATCH_AUDIT)
         .bind(agent)
-        .bind(detail.to_string())
+        .bind(crate::direct::audit_detail(detail).to_string())
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(json!({ "allow": true, "grantId": grant_id, "singleUse": single_use }))
+    let seen = Seen::Looked {
+        command,
+        hit: Some(Hit {
+            single_use,
+            has_files: !want.is_empty(),
+        }),
+        took,
+    };
+    Ok((
+        json!({ "allow": true, "grantId": grant_id, "singleUse": single_use }),
+        seen,
+    ))
 }
 
 async fn run(st: &MatchState, me: &Account, auth: &Auth, b: &MatchBody) -> sqlx::Result<Value> {
@@ -266,7 +310,10 @@ async fn run(st: &MatchState, me: &Account, auth: &Auth, b: &MatchBody) -> sqlx:
         return Ok(json!({ "allow": false, "reason": "lease_invalid" }));
     };
     // 채널·스레드가 빈 임대는 TS 처럼 null 을 그대로 묶는다 — 같음 비교가 어떤 줄에도 맞지 않아 `{ allow: false }` 다.
-    match_grant(st, &me.id, channel.as_deref(), thread.as_deref(), b, &now).await
+    let (channel, thread) = (channel.as_deref(), thread.as_deref());
+    let (answer, seen) = match_grant(st, &me.id, channel, thread, b, &now).await?;
+    super::judge_shadow::note(&me.id, channel, thread, seen);
+    Ok(answer)
 }
 
 /// `POST /agent/command-grants/match`.

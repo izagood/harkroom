@@ -9,14 +9,16 @@
   "allowedHeaders": [
     "content-type",
     "authorization",
-    "idempotency-key"
+    "idempotency-key",
+    "if-none-match"
   ],
   "exposedHeaders": [
     "x-harkroom-notified",
     "x-harkroom-notified-count",
     "x-harkroom-mention-edit-skipped",
     "x-harkroom-avatar-source",
-    "retry-after"
+    "retry-after",
+    "etag"
   ],
   "maxAge": 600
 }

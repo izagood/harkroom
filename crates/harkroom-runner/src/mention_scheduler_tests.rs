@@ -40,6 +40,21 @@ fn ask_closed_note_distinguishes_expiry() {
     let m = json!({"ask": {"closedReason": "expired"}});
     assert!(ask_closed_note(Some(&m)).contains("permission.request"));
     assert!(ask_closed_note(None).contains("답하지 않기로"));
+    // 사유 없는 옛 닫힘·「답하지 않기」는 그대로다.
+    let d = json!({"ask": {"closedReason": "declined"}});
+    assert_eq!(ask_closed_note(Some(&d)), ask_closed_note(None));
+}
+
+#[test]
+fn ask_closed_note_reads_hold_as_wait_not_decline() {
+    let m = json!({"ask": {"closedReason": "held"}});
+    let note = ask_closed_note(Some(&m));
+    assert!(note.contains("보류"));
+    assert!(note.contains("다시 세우지 마라"));
+    assert!(note.contains("reviewAt"));
+    // 「다른 길을 골라라」는 보류의 뜻이 아니다.
+    assert!(!note.contains("다른 길을 골라라"));
+    assert!(!note.contains("답하지 않기로"));
 }
 
 #[test]

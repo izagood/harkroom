@@ -1,5 +1,5 @@
 import { memo, useLayoutEffect, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import { elementScroll, useVirtualizer } from '@tanstack/react-virtual';
 import { useActiveStore } from '../state/communities';
 import { MessageItem } from './MessageItem';
 import { ProgressRow } from './ProgressRow';
@@ -10,7 +10,9 @@ import type { SectionId } from './settings/sections';
 import type { Locale } from '../i18n';
 import { markFirstMessagePaint } from '../lib/bootTimings';
 import { useT } from '../i18n/useT';
+import { noteScrollWrite } from '../lib/scrollResync';
 import { topRowShift, type HeldTopRow } from '../lib/holdTopRow';
+import { useHighlightedId } from '../state/windowView';
 
 /**
  * 채널 대화 줄들 — **화면에 보이는 줄과 그 앞뒤 버퍼만 마운트한다**(대화 불러오기 성능,
@@ -184,6 +186,11 @@ function VirtualRows({ slots, scrollRef, dividerBeforeId, locale, hasMore, skele
     scrollMargin: margin,
     // 첫 계산부터 바닥 쪽 줄을 고른다 — 위의 layout 효과와 같은 이유다.
     initialOffset: () => Number.MAX_SAFE_INTEGER,
+    // 높이 보정·번호 점프는 창이 스스로 쓴다 — 굴리는 중이었으면 멈춘 뒤 맞춰야 하므로 적어 둔다(`lib/scrollResync.ts`).
+    scrollToFn: (offset, options, instance) => {
+      elementScroll(offset, options, instance);
+      noteScrollWrite(instance.scrollElement, 'virtualizer');
+    },
   });
 
   /**
@@ -194,7 +201,7 @@ function VirtualRows({ slots, scrollRef, dividerBeforeId, locale, hasMore, skele
    * 한 강조에 한 번만 옮긴다(`jumpedRef`). 과거가 앞에 붙어 번호가 바뀔 때마다 다시 옮기면
    * 사람이 그 뒤로 굴린 자리를 빼앗는다.
    */
-  const highlightedId = useActiveStore((s) => s.highlightedMessageId);
+  const highlightedId = useHighlightedId();
   const highlightIndex = useMemo(() => {
     const i = highlightedId ? slots.findIndex((s) => slotHas(s, highlightedId)) : -1;
     return i < 0 ? -1 : i + skeleton;
@@ -253,7 +260,10 @@ function VirtualRows({ slots, scrollRef, dividerBeforeId, locale, hasMore, skele
     box.querySelectorAll<HTMLElement>('[data-index]').forEach((node) => {
       virtualizer.resizeItem(Number(node.dataset.index), virtualizer.options.measureElement(node, undefined, virtualizer));
     });
-    if (virtualizer.scrollOffset !== null) el.scrollTop = virtualizer.scrollOffset;
+    if (virtualizer.scrollOffset !== null) {
+      el.scrollTop = virtualizer.scrollOffset;
+      noteScrollWrite(el, 'holdTopRow');
+    }
   });
 
   const items = virtualizer.getVirtualItems();
@@ -338,7 +348,7 @@ const SlotRow = memo(function SlotRow({ slot, newDay, divider, locale, index, me
       )}
       {slot.kind === 'progress' ? <ProgressRow messages={slot.messages} endedAt={slot.endedAt} />
         : slot.kind === 'exchange'
-          ? <AgentExchange messages={slot.messages} items={slot.items} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
+          ? <AgentExchange messages={slot.messages} items={slot.items} lane={slot.lane} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
           : <MessageItem message={m} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />}
     </div>
   );

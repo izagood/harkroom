@@ -113,14 +113,7 @@ pub fn mark_account_gates(config_dir: &Path) -> Result<bool, String> {
     };
     let text = serde_json::to_string_pretty(&Value::Object(next)).map_err(|e| e.to_string())?;
     // 0600 — 이 파일에는 MCP 설정과 사용 통계가 함께 산다. TS 와 같은 제자리 쓰기(writeFile)다.
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&path)
-        .map_err(|e| e.to_string())?;
+    let mut f = harkroom_os::privfs::open_truncate_private(&path).map_err(|e| e.to_string())?;
     f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
     Ok(true)
 }
@@ -186,13 +179,10 @@ fn new_login_id() -> String {
     )
 }
 
-fn signal(child: &Child, sig: i32) {
-    if let Ok(pid) = i32::try_from(child.id()) {
-        // SAFETY: 아직 거두지 않은 내 자식의 pid 다(표 잠금 안에서 `settled` 를 본 뒤에만 부른다).
-        unsafe {
-            libc::kill(pid, sig);
-        }
-    }
+/// 아직 거두지 않은 내 자식만 부른다(표 잠금 안에서 `settled` 를 본 뒤). 유닉스 TERM/KILL, Windows 는 둘 다
+/// 손잡이로 `TerminateProcess` — `harkroom_os::proctree::stop_child`.
+fn signal(child: &Child, force: bool) {
+    harkroom_os::proctree::stop_child(child, force);
 }
 
 impl ClaudeLogins {
@@ -260,11 +250,7 @@ impl ClaudeLogins {
         // 이 로그인이 디렉터리를 만드는가 — 실패 때 치우는 것은 이 로그인이 만든 것뿐이다.
         let created = fs::symlink_metadata(&config_dir).is_err();
         {
-            use std::os::unix::fs::DirBuilderExt;
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&config_dir)
+            harkroom_os::privfs::create_dir_all_private(&config_dir)
                 .map_err(|e| format!("계정 디렉터리를 만들지 못했다: {e}"))?;
         }
         let mut child = match (self.inner.spawn)(&config_dir) {
@@ -414,7 +400,7 @@ impl ClaudeLogins {
             let Some(l) = table.get(id).filter(|l| !l.settled) else {
                 return;
             };
-            signal(&l.child, libc::SIGTERM);
+            signal(&l.child, false);
         }
         let me = self.clone();
         let id = id.to_string();
@@ -423,7 +409,7 @@ impl ClaudeLogins {
             std::thread::sleep(grace);
             let table = me.table();
             if let Some(l) = table.get(&id).filter(|l| !l.settled) {
-                signal(&l.child, libc::SIGKILL);
+                signal(&l.child, true);
             }
         });
     }
@@ -435,8 +421,8 @@ impl ClaudeLogins {
             if l.settled {
                 continue;
             }
-            signal(&l.child, libc::SIGTERM);
-            signal(&l.child, libc::SIGKILL);
+            signal(&l.child, false);
+            signal(&l.child, true);
             let _ = l.child.wait();
             l.settled = true;
         }

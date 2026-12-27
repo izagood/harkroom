@@ -145,6 +145,51 @@ fn delegation_section_unresolved_rounds_and_canceled() {
 }
 
 #[test]
+fn delegation_section_closed_is_not_a_timeout() {
+    // 넘긴 쪽이 닫은 것만 — 무응답도 미해결도 아니고, 취합 답을 다시 쓰라고 하지도 않는다.
+    let out = delegation_section(
+        &json!({"timedOut": false, "items": [{"handle": "bob", "outcome": "closed"}]}),
+    );
+    assert_eq!(out[0], "(넘긴 일이 모두 끝났다 — 결말은 아래와 같다)");
+    assert_eq!(
+        out[2],
+        "- @bob — 닫힘 — 네가 이미 닫았다(보고를 받았거나 새 위임으로 바꿨다)"
+    );
+    assert!(!out.iter().any(|l| l.contains("무응답 —")));
+    assert!(!out.iter().any(|l| l.contains("기한이 지났다")));
+    assert!(!out.iter().any(|l| l.contains("셋 중 하나")));
+    assert!(!out.iter().any(|l| l.contains("최종 답 하나")));
+    assert!(
+        out.iter()
+            .any(|l| l.starts_with("@bob 의 일은 **네가 이미 닫은 것**이다"))
+    );
+    assert!(out.iter().any(|l| l.contains("같은 답을 다시 쓰지 않는다")));
+
+    // 끝남과 섞이면 취합 답은 그대로 쓴다.
+    let out = delegation_section(&json!({"timedOut": false, "items": [
+        {"handle": "amy", "outcome": "done"},
+        {"handle": "bob", "outcome": "closed"},
+    ]}));
+    assert!(
+        out.iter()
+            .any(|l| l.starts_with("@bob 의 일은 **네가 이미 닫은 것**이다"))
+    );
+    assert!(
+        out.iter()
+            .any(|l| l.starts_with("이제 **네가 취합해서 최종 답 하나**"))
+    );
+    assert!(!out.iter().any(|l| l.contains("셋 중 하나")));
+
+    // 실패와 섞이면 미해결 안내는 남는다(닫힌 것 때문이 아니라 실패 때문).
+    let out = delegation_section(&json!({"timedOut": false, "items": [
+        {"handle": "bob", "outcome": "closed"},
+        {"handle": "cat", "outcome": "failed"},
+    ]}));
+    assert!(out.iter().any(|l| l.contains("셋 중 하나")));
+    assert!(out.iter().any(|l| l.starts_with("@bob 의 일은")));
+}
+
+#[test]
 fn handed_section_team_and_solo() {
     let out = handed_section(
         &json!({"leadHandle": "lead", "teamName": "dev", "deadlineAt": "2026-01-01T00:10:00Z"}),
@@ -247,4 +292,21 @@ fn delegation_section_carries_split_collect_table() {
         &json!({"timedOut": false, "items": [{"handle": "me", "outcome": "done"}]}),
     );
     assert!(!plain.iter().any(|l| l.contains("자기 쪼개기")));
+}
+
+#[test]
+fn report_to_lines_for_call_says_main_report_goes_there() {
+    let r = json!({"channelId": "c1", "threadRootId": "t1"});
+    let out = report_to_lines_for(ReportSubject::Call, &r, None);
+    assert_eq!(out.len(), 3);
+    assert!(out[0].starts_with(
+        "(이 부름은 결과를 **다른 스레드에 보고하기로 했다** — channelId: c1 · threadRootId: t1"
+    ));
+    assert!(out[1].contains("harkroom://message/t1"));
+    assert!(out[1].ends_with("이 스레드에는 한 줄만 남겨라."));
+    assert_eq!(
+        report_to_lines_for(ReportSubject::Wake, &r, Some("m5")),
+        report_to_lines(&r, Some("m5")),
+        "예약 갈래는 옛 줄 그대로"
+    );
 }

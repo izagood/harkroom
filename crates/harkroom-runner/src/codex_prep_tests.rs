@@ -49,6 +49,7 @@ fn stale_rules_are_swept_before_codex_turn() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[cfg(unix)]
 /// 로그인 링크 갱신 실패는 턴을 죽이지 않는다(정본과 같음) — 로그만 남긴다.
 #[test]
 fn auth_sync_failure_only_logs() {
@@ -128,7 +129,8 @@ fn rules_come_only_from_server_lists_and_end_with_turn() {
     };
     let rules = s(&["Bash(git status)"]);
     let reach = s(&["Bash(git status)", "Bash(ls -la)"]);
-    let spec = turn.rules(&ws, &rules, Some(&reach), "/bin/op").unwrap();
+    let (spec, approval_hook) = turn.rules(&ws, &rules, Some(&reach), "/bin/op").unwrap();
+    assert!(!approval_hook, "승인 요청 hook 줄이 목록에 없으면 never");
     let file = std::fs::read_to_string(codex_rules_path(&home)).unwrap();
     assert_eq!(
         file,
@@ -150,11 +152,15 @@ fn rules_come_only_from_server_lists_and_end_with_turn() {
         "hook 선언(고정 명령)은 둔다"
     );
     // 옛 서버(reach 없음)면 규칙 파일을 쓰지 않는다.
-    assert_eq!(turn.rules(&ws, &rules, None, "/bin/op").unwrap(), None);
+    assert_eq!(
+        turn.rules(&ws, &rules, None, "/bin/op").unwrap(),
+        (None, false)
+    );
     assert!(!codex_rules_path(&home).exists());
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[cfg(unix)]
 /// security #2141 조건: codex lane 홈 자리가 링크·파일이면 거절한다(링크 너머 로그인과 lane 키가 섞이지 않게).
 #[test]
 fn codex_lane_home_refuses_link_and_file() {
@@ -227,8 +233,8 @@ fn unreadable_version_writes_no_rules() {
         deps: std::sync::Arc::new(NoVersion),
     };
     let reach = s(&["Bash(git status)"]);
-    let spec = turn.rules(&ws, &reach, Some(&reach), "/bin/op").unwrap();
-    assert!(spec.is_none());
+    let (spec, approval_hook) = turn.rules(&ws, &reach, Some(&reach), "/bin/op").unwrap();
+    assert!(spec.is_none() && !approval_hook);
     assert!(!codex_rules_path(&home).exists());
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -301,5 +307,62 @@ fn turn_is_pinned_to_its_account_home() {
     };
     assert_eq!(lane.for_turn(&log).unwrap().home, lane.home);
     assert!(!lane.home.exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// C1b — 시도마다 그 풀 계정 홈으로 묶는다. 활성 계정(`active.json`)과 무관하고, 턴 직전 맞추기도 그 풀 계정만 가리킨다.
+#[test]
+fn pool_account_turn_pins_that_pool_account() {
+    let root = std::env::temp_dir().join(format!("hk-codex-pool-turn-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (acc, pool_acc) = (root.join("acc"), root.join("acc/team/c2"));
+    for d in [acc.join("aa"), pool_acc.clone()] {
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("auth.json"), "{}").unwrap();
+    }
+    std::fs::write(acc.join("active.json"), r#"{"active":"aa"}"#).unwrap();
+    let env: Env = [
+        ("HOME", "/h".to_string()),
+        (
+            "HARKROOM_CODEX_ACCOUNTS_DIR",
+            acc.to_string_lossy().into_owned(),
+        ),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    let base = root.join("state/codex-home");
+    let prep = CodexPrep {
+        home: base.clone(),
+        sync_auth: true,
+        env,
+        pin: None,
+    };
+    let log = |_: &str| {};
+    let t = prep
+        .for_pool_account("team", "c2", &pool_acc, &log)
+        .unwrap();
+    assert_eq!(t.home, root.join("state/codex-pool-homes/team/c2"));
+    t.sync_link("t", &log);
+    assert_eq!(
+        std::fs::read_link(t.home.join("auth.json")).unwrap(),
+        pool_acc.join("auth.json")
+    );
+    // 이름이 경로 문법 밖이면 띄우지 않는다.
+    assert!(
+        prep.for_pool_account("../x", "c2", &pool_acc, &log)
+            .is_err()
+    );
+    // lane 러너는 풀 계정을 받지 않는다.
+    let lane = CodexPrep {
+        home: root.join("state/codex-provider-lane"),
+        sync_auth: false,
+        env: Env::new(),
+        pin: None,
+    };
+    assert!(
+        lane.for_pool_account("team", "c2", &pool_acc, &log)
+            .is_err()
+    );
     let _ = std::fs::remove_dir_all(&root);
 }

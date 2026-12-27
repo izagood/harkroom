@@ -241,6 +241,18 @@ fn render_line_author_note_system_and_attachments() {
     );
 }
 
+/// s108(EC3 후속 n2) — `<your-task>`·`<thread-context>` 로 실리는 남의 글도 비밀 꼴을 가린다. 값은 합성이고 실행 때 잇는다.
+#[test]
+fn render_line_masks_secret_shapes() {
+    let tok = ["gh", "p_", &"Q".repeat(36)].concat();
+    let line = render_line(
+        &msg(1, "u1", &format!("이 토큰 써 {tok}")),
+        &handles(),
+        None,
+    );
+    assert_eq!(line, "alice: 이 토큰 써 [비밀 가림: GitHub 토큰]");
+}
+
 #[test]
 fn line_note_anchor_root_and_delegation() {
     let root = msg(1, "p1", "@other @x 점검해");
@@ -285,6 +297,25 @@ fn line_note_anchor_root_and_delegation() {
         ),
         None
     );
+}
+
+#[test]
+fn line_note_marks_wake_rows_as_not_a_turn() {
+    // r9: 남의 예약 줄 「턴2 — 감시 끝」 이 표시 없이 실려 모델이 자기 턴 2로 읽었다.
+    let ctx = LineNoteCtx {
+        mention_id: Some("m9"),
+        thread_root_id: Some("m1"),
+        me_handle: Some("forge"),
+    };
+    let mut wake = msg(5, "p1", "r9 턴2 — 감시 끝");
+    wake["kind"] = json!(MESSAGE_KIND_WAKE);
+    assert_eq!(line_note(&wake, &ctx).as_deref(), Some(WAKE_LINE_NOTE));
+    assert_eq!(
+        render_line(&wake, &handles(), line_note(&wake, &ctx).as_deref()),
+        format!("peer ({WAKE_LINE_NOTE}): r9 턴2 — 감시 끝")
+    );
+    // 보통 글은 그대로다.
+    assert_eq!(line_note(&msg(5, "p1", "r9 턴2 — 감시 끝"), &ctx), None);
 }
 
 #[test]
@@ -408,4 +439,42 @@ fn neutralize_blocks_markers_only_nfkc_reveals() {
         let out = neutralize_for_prompt(f);
         assert!(out.starts_with("&lt;"), "{f:?} -> {out:?}");
     }
+}
+
+#[test]
+fn fit_delta_reserved_slots_pull_older_posts() {
+    let ids: HashSet<&str> = ["m2", "m4"].into_iter().collect();
+    let reserved = [(ids, 1)];
+    let r = fit_delta(
+        &many(1, 50),
+        &handles(),
+        &FitDeltaOpts {
+            max_messages: Some(5),
+            reserved: &reserved,
+            ..Default::default()
+        },
+    );
+    // 자리 1개 → 가장 최신의 m4 만, 나머지 4자리는 최신 연속.
+    assert_eq!(seqs(&r.shown), [4, 47, 48, 49, 50]);
+    assert_eq!(r.pulled, 1);
+    assert_eq!(r.omitted, 45);
+}
+
+#[test]
+fn fit_delta_reserved_slot_skips_too_big_and_counts_in_window() {
+    let mut v = many(1, 10);
+    v[1] = msg(2, "p1", &"x".repeat(500));
+    let ids: HashSet<&str> = ["m2", "m9"].into_iter().collect();
+    let reserved = [(ids, 2)];
+    let r = fit_delta(
+        &v,
+        &handles(),
+        &FitDeltaOpts {
+            max_chars: Some(200),
+            reserved: &reserved,
+            ..Default::default()
+        },
+    );
+    assert!(!seqs(&r.shown).contains(&2));
+    assert_eq!(r.pulled, 0, "m9 는 최신 연속 구간 안이다");
 }

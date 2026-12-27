@@ -20,7 +20,11 @@
 
 pub use serde_json::Value;
 
+pub mod command_line;
+pub mod direct_net;
+pub mod exec_key_env;
 pub mod log_line;
+pub mod readonly_command;
 pub mod tool_rules;
 pub mod version_line;
 
@@ -177,9 +181,17 @@ pub mod p1 {
             lease_id: String,
             token: String,
             expires_at: String,
+            /// 서버가 정리 회차 임대로 판정했다(R2b). 옛 러너는 싣지 않는다 — 없으면 거짓.
+            #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+            bg_round: bool,
         },
-        #[serde(rename = "secret.leaseEnded")]
-        SecretLeaseEnded { cause: String },
+        #[serde(rename = "secret.leaseEnded", rename_all = "camelCase")]
+        SecretLeaseEnded {
+            cause: String,
+            /// N2 — 그 턴 동안 작업 폴더(커밋 head·고친 파일 목록)가 달라졌는가. 옛 러너·모름이면 싣지 않는다.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            workdir_changed: Option<bool>,
+        },
         #[serde(rename = "secret.leaseHeartbeat")]
         SecretLeaseHeartbeat { cause: String },
         /// `code` 는 `PROVIDER_LANE_FAILURE_CODES` 중 하나다(목록은 골든 `constants` 와 같은지 시험이 본다).
@@ -235,6 +247,17 @@ pub mod p2 {
     use super::Value;
     use serde::{Deserialize, Serialize};
 
+    /// 풀 하나의 크기(X2) — 계정 수와 로그인 흔적이 있는 계정 수. 이름·경로는 없다.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AccountPoolSize {
+        pub accounts: u32,
+        pub usable: u32,
+    }
+
+    /// 하네스 → 풀 이름 → 크기(X2).
+    pub type AccountPoolSizes =
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, AccountPoolSize>>;
+
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]
     pub struct RunnerAnnounce {
@@ -270,6 +293,18 @@ pub mod p2 {
         /// 옛 서버는 안 실으므로 기본 `false`, 옛 오퍼레이터는 모르는 칸이라 버린다.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pub runner_pool: bool,
+        /// 이 기기의 주인이 이 에이전트의 실행 줄에 넣은 **계정 풀**(하네스·이름) 가운데 이 기기에 있는 것. 오퍼레이터는 로컬 설정에
+        /// 없는 에이전트를 이것과 자기가 아는 것(기기 주인·이 기기의 풀)으로 다시 재서 자동으로 받는다 — 서버 말만으로는 받지 않는다.
+        /// 옛 서버는 안 실으므로 기본 빈 목록(= 자동으로 받지 않음), 옛 오퍼레이터는 모르는 칸이라 버린다.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub line_pools: Vec<LinePool>,
+    }
+
+    /// 계정 풀 하나 — 서버 하네스 이름과 풀 이름만.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct LinePool {
+        pub harness: String,
+        pub name: String,
     }
 
     /// `protocol: 1` 만 받는 표지.
@@ -351,6 +386,9 @@ pub mod p2 {
             /// 잡기 프레임(`work.claim`·`work.renew`·`work.release`)을 보낼 줄 안다(I2b). 서버는 이 칸으로 무엇도 판정하지 않는다 — 알림일 뿐이다.
             #[serde(default, rename = "workClaim", skip_serializing_if = "Option::is_none")]
             work_claim: Option<bool>,
+            /// `work.nudge` 프레임을 받을 줄 안다(X4b). 싣지 않으면 서버는 그 프레임을 보내지 않는다 — 옛 오퍼레이터는 싣지 않는다.
+            #[serde(default, rename = "workNudge", skip_serializing_if = "Option::is_none")]
+            work_nudge: Option<bool>,
             /// 이 오퍼레이터가 깨움으로 러너를 빌려 띄우는 풀 에이전트들(`runnerPool: true`). 서버는 이 에이전트를 러너가 내려가
             /// 있어도 부를 수 있는 대상으로 본다. 비었으면 싣지 않는다 — 옛 서버는 모르는 칸을 버린다.
             #[serde(
@@ -367,6 +405,23 @@ pub mod p2 {
                 skip_serializing_if = "Option::is_none"
             )]
             account_pools: Option<std::collections::BTreeMap<String, Vec<String>>>,
+            /// 풀마다의 크기(X2) — 하네스 → 풀 이름 → 계정 수·로그인 흔적 있는 계정 수. 이름은 `accountPools` 에 있는 것만 싣는다.
+            /// 서버는 이 수를 그대로 믿지 않고 자른다. 옛 오퍼레이터는 싣지 않고, 옛 서버는 모르는 칸을 버린다.
+            #[serde(
+                default,
+                rename = "accountPoolSizes",
+                skip_serializing_if = "Option::is_none"
+            )]
+            account_pool_sizes: Option<AccountPoolSizes>,
+            /// 이 기기의 러너가 **턴마다 풀 계정을 바꿔 가며** 돌릴 줄 아는 하네스(서버 하네스 이름, C1b). 서버는 여기 든 하네스의
+            /// 풀 줄만 이 기기에 「있음」으로 친다(C2) — 옛 러너는 codex 풀을 받아도 `active.json` 계정 하나로만 돈다.
+            /// 옛 오퍼레이터는 싣지 않고(= claude-code 만), 옛 서버는 모르는 칸을 버린다.
+            #[serde(
+                default,
+                rename = "poolHarnesses",
+                skip_serializing_if = "Option::is_none"
+            )]
+            pool_harnesses: Option<Vec<String>>,
         },
         #[serde(rename = "runner.started", rename_all = "camelCase")]
         RunnerStarted { agent_id: String, runner_id: String },
@@ -468,6 +523,9 @@ pub mod p2 {
         #[serde(rename = "account.pools", rename_all = "camelCase")]
         AccountPools {
             account_pools: std::collections::BTreeMap<String, Vec<String>>,
+            /// hello 의 `accountPoolSizes` 와 같다(X2). 옛 오퍼레이터는 싣지 않는다.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            account_pool_sizes: Option<AccountPoolSizes>,
         },
         /// 쥔 임대를 묶어서 민다(I2b). `held` 의 횟수는 잡을 때 받은 값 그대로다. 답은 `work.renewed`.
         #[serde(rename = "work.renew", rename_all = "camelCase")]
@@ -526,6 +584,13 @@ pub mod p2 {
             request_id: String,
             message: String,
         },
+        /// 러너가 `session.cancel` 을 받았는지(F1). `reached` = 러너가 그 세션의 도는 프로세스에 종료 신호를 보냈다.
+        #[serde(rename = "session.cancel.ack", rename_all = "camelCase")]
+        SessionCancelAck {
+            runner_id: String,
+            session_id: String,
+            reached: bool,
+        },
         #[serde(rename = "attention.required", rename_all = "camelCase")]
         AttentionRequired {
             runner_id: String,
@@ -552,7 +617,7 @@ pub mod p2 {
     }
 
     /// 정본의 `OPERATOR_TYPES`.
-    pub const OPERATOR_TO_SERVER_TYPES: [&str; 25] = [
+    pub const OPERATOR_TO_SERVER_TYPES: [&str; 26] = [
         "hello",
         "capabilities",
         "runner.started",
@@ -566,6 +631,7 @@ pub mod p2 {
         "pty.replay",
         "interactive.opened",
         "interactive.error",
+        "session.cancel.ack",
         "attention.required",
         "status",
         "upgrade.progress",
@@ -691,6 +757,11 @@ pub mod p2 {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             error: Option<String>,
         },
+        /// 반납 알림(X4b) — 그 에이전트의 자격 줄 하나가 풀렸다(임대가 끝났다). **에이전트 id 만** 싣는다(자격 이름·줄 id 없음).
+        /// 받은 쪽은 pull 주기를 기다리지 않고 곧 `work.pull` 을 묻는다 — 잡을지는 서버가 그때 다시 판정한다(알림일 뿐이다).
+        /// hello 에 `workNudge: true` 를 실은 오퍼레이터에게만 간다.
+        #[serde(rename = "work.nudge", rename_all = "camelCase")]
+        WorkNudge { agent_id: String },
         /// `work.renew` 의 답(I2b) — 실제로 갱신된 작업 id(빠진 것은 잃은 줄)와 적용된 임대 길이.
         #[serde(rename = "work.renewed", rename_all = "camelCase")]
         WorkRenewed {
@@ -704,7 +775,7 @@ pub mod p2 {
     }
 
     /// 정본의 `SERVER_TYPES`.
-    pub const SERVER_TO_OPERATOR_TYPES: [&str; 18] = [
+    pub const SERVER_TO_OPERATOR_TYPES: [&str; 19] = [
         "assign",
         "unassign",
         "assign.synced",
@@ -723,6 +794,7 @@ pub mod p2 {
         "work.claimed",
         "work.renewed",
         "work.pulled",
+        "work.nudge",
     ];
 }
 
@@ -833,13 +905,14 @@ pub mod p3 {
         pub payload: Value,
     }
 
-    pub const EVENT_NAMES: [&str; 6] = [
+    pub const EVENT_NAMES: [&str; 7] = [
         "runnerExit",
         "claudeLoginOutput",
         "codexLoginOutput",
         "terminalOutput",
         "terminalEnded",
         "serverLinkState",
+        "localAccess",
     ];
 
     /// 정본 `REQUEST_TYPES` 의 순서 그대로(목록 파일은 골든에서 옮겼고, 같은지 시험이 본다).
@@ -935,6 +1008,7 @@ mod tests {
                 ("codex".to_string(), vec![]),
             ]
             .into(),
+            account_pool_sizes: None,
         };
         let v = serde_json::to_value(&f).unwrap();
         assert_eq!(
@@ -946,5 +1020,44 @@ mod tests {
             f
         );
         assert!(OPERATOR_TO_SERVER_TYPES.contains(&"account.pools"));
+    }
+
+    #[test]
+    fn account_pool_sizes_ride_along_and_are_optional() {
+        use super::p2::AccountPoolSize;
+        let sizes: super::p2::AccountPoolSizes = [(
+            "claude-code".to_string(),
+            [(
+                "team".to_string(),
+                AccountPoolSize {
+                    accounts: 3,
+                    usable: 2,
+                },
+            )]
+            .into(),
+        )]
+        .into();
+        let f = OperatorToServerFrame::AccountPools {
+            account_pools: [("claude-code".to_string(), vec!["team".to_string()])].into(),
+            account_pool_sizes: Some(sizes),
+        };
+        let v = serde_json::to_value(&f).unwrap();
+        assert_eq!(
+            v["accountPoolSizes"],
+            json!({"claude-code": {"team": {"accounts": 3, "usable": 2}}})
+        );
+        assert_eq!(
+            serde_json::from_value::<OperatorToServerFrame>(v).unwrap(),
+            f
+        );
+        // 옛 오퍼레이터의 프레임(크기 없음)도 그대로 읽힌다.
+        let old = json!({"type": "account.pools", "accountPools": {"codex": []}});
+        assert!(matches!(
+            serde_json::from_value::<OperatorToServerFrame>(old).unwrap(),
+            OperatorToServerFrame::AccountPools {
+                account_pool_sizes: None,
+                ..
+            }
+        ));
     }
 }

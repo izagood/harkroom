@@ -197,15 +197,11 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
     claude_account_open_terminal: ['account: String', 'community: Option<String>', 'pool: String'],
     claude_pool_remove: ['community: Option<String>', 'pool: String'],
     claude_account_move: ['account: String', 'community: Option<String>', 'to_pool: String'],
-    // codex 계정(2026-09-28): 이름·로그인 id 뿐이다.
-    codex_accounts_list: ['community: Option<String>'],
     // 한도 사용률(2026-09-28): 이름과 새로고침 여부(2026-10-09)뿐이다. CLI·토큰은 데몬이 다룬다.
     claude_accounts_provider_usage: ['account: Option<String>', 'community: Option<String>', 'force: Option<bool>', 'pool: Option<String>'],
     codex_accounts_provider_usage: ['account: Option<String>', 'community: Option<String>', 'force: Option<bool>'],
-    codex_account_login_start: ['account: String', 'community: Option<String>'],
-    codex_account_login_cancel: ['community: Option<String>', 'login_id: String'],
-    codex_account_remove: ['account: String', 'community: Option<String>'],
-    codex_account_activate: ['account: Option<String>', 'community: Option<String>'],
+    // H11b(2026-12-09): 하네스 공통 계정 요청 — 동사(고정 목록)·하네스 이름·이름들의 표뿐이다.
+    harness_accounts_request: ['community: Option<String>', 'harness: String', 'payload: Option<serde_json::Value>', 'verb: String'],
   };
 
   for (const [fn, expected] of Object.entries(계정명령파라미터)) {
@@ -274,7 +270,7 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
     // 1. 프로그램은 `sidecar_path(OPERATOR_SIDECAR_NAME)` 이 고정한다 — 상수다.
     expect(spawnDaemon).toContain('crate::sidecar_path(OPERATOR_SIDECAR_NAME)?');
     // 2. 그 이름은 리터럴이다.
-    expect(daemonRs).toContain('pub const OPERATOR_SIDECAR_NAME: &str = "harkroom-operator-rs"');
+    expect(daemonRs).toContain('pub const OPERATOR_SIDECAR_NAME: &str = "harkroom-operator"');
     // 3. **`spawn_daemon` 의 파라미터에 웹뷰가 닿는 값이 없다** — `AppHandle` 과
     //    Rust 가 만든 `EndpointPaths` 뿐이다. 문자열 경로를 받는 자리가 생기면 여기서 멈춘다.
     const sig = daemonRs.match(/fn spawn_daemon\(([\s\S]*?)\)\s*->/);
@@ -302,7 +298,9 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
 
   it('토큰은 파일에서 읽는다 — 웹뷰가 값을 넘기지 않는다', () => {
     // 토큰이 파라미터로 들어오는 순간 인증이 무의미해진다(자기가 아는 값을 넘기면 된다).
-    expect(daemonRs).toContain('std::fs::read_to_string(&paths.token)');
+    // 유닉스는 그대로 파일을 읽고, Windows 는 연 핸들에서 소유자·DACL 을 확인하고 읽는다(`read_token` 두 판) — 어느 쪽이든 경로는 Rust 가 정한 `paths.token` 이다.
+    expect(daemonRs).toContain('read_token(&paths.token)');
+    expect(daemonRs).toMatch(/#\[cfg\(unix\)\]\s*fn read_token\(path: &Path\)[^{]*\{\s*std::fs::read_to_string\(path\)/);
     const connect = daemonRs.match(/fn connect\(([\s\S]*?)\)\s*->/);
     expect(splitParams(connect![1]!)).toEqual(['paths: &EndpointPaths']);
   });
@@ -331,9 +329,9 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
   });
 
   it('사이드카 이름이 고정 리터럴이다', () => {
-    expect(daemonRs).toContain('pub const OPERATOR_SIDECAR_NAME: &str = "harkroom-operator-rs"');
+    expect(daemonRs).toContain('pub const OPERATOR_SIDECAR_NAME: &str = "harkroom-operator"');
     // 옛 Node 이름은 회수(G2)용으로만 남는다 — 번들에 싣지 않는다(`daemonSidecar.test.ts`).
-    expect(daemonRs).toContain('pub const LEGACY_NODE_OPERATOR_SIDECAR_NAME: &str = "harkroom-operator"');
+    expect(daemonRs).toContain('pub const LEGACY_OPERATOR_SIDECAR_NAME: &str = "harkroom-operator-rs"');
     // Node 러너는 번들에 없다 — 앱은 러너 프로그램을 오퍼레이터에 넘기지 않는다(오퍼레이터가 자기 옆의 Rust 러너를 찾는다).
     expect(mainRs).not.toContain('RUNNER_SIDECAR_NAME');
     expect(daemonRs).not.toContain('RUNNER_SIDECAR_FOR_OPERATOR');
@@ -688,9 +686,9 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
           'claude_account_login_cancel', 'claude_account_login_start',
           'claude_account_login_submit', 'claude_account_move', 'claude_account_open_terminal',
           'claude_account_remove', 'claude_accounts_configure', 'claude_accounts_provider_usage', 'claude_pool_remove',
-          'codex_account_activate', 'codex_account_login_cancel', 'codex_account_login_start',
-          'codex_account_remove', 'codex_accounts_provider_usage',
+          'codex_accounts_provider_usage',
           'daemon_kill_runner', 'daemon_spawn_runner',
+          'harness_accounts_request',
           'login_item_set',
           'operator_agent_provider_lane_set', 'operator_agent_remove', 'operator_agent_set', 'operator_mcp_auth', 'operator_mcp_remove', 'operator_mcp_set', 'operator_mcp_set_stdio', 'operator_merge_check', 'operator_merge_set', 'operator_register',
           'pick_save_target', 'reveal_saved_attachment',

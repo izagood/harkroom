@@ -99,6 +99,16 @@ fn maker_config_wires_the_allow_list_and_agent_dirs() {
     );
     assert_eq!(m.pat, "link-secret-value", "가림 바늘");
     assert!(!m.chrome_host, "env 가 없으면 Chrome 은 닫힘");
+    // codex 쓰기 폴더 관문: 사람 홈 + 에이전트 데이터 폴더(상태 뿌리·codex 계정 로그인·사람 codex 홈·기본 데이터 폴더).
+    assert_eq!(m.writable_guard.home, PathBuf::from("/home/u"));
+    for d in [
+        PathBuf::from(&cfg.state_dir),
+        PathBuf::from("/home/u/.harkroom-agent/codex-accounts"),
+        PathBuf::from("/home/u/.codex"),
+        PathBuf::from("/home/u/.harkroom-agent"),
+    ] {
+        assert!(m.writable_guard.data_dirs.contains(&d), "{d:?}");
+    }
     let mut cfg_on = cfg.clone();
     cfg_on.chrome_host = true;
     let on = maker_config(

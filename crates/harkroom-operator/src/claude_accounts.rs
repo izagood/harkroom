@@ -9,7 +9,6 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 
 use indexmap::IndexMap;
@@ -245,7 +244,8 @@ pub fn subdirs(dir: &Path) -> Vec<String> {
 
 /// 계정이었던 디렉터리인가 — 관측 가능한 표식은 이 두 파일뿐이다.
 pub fn looks_like_account(dir: &Path) -> bool {
-    [".credentials.json", ".claude.json"]
+    // claude(`.credentials.json`·`.claude.json`) + codex(`auth.json`) — 같은 풀 구조를 하네스 공통으로 쓴다(H11b).
+    [".credentials.json", ".claude.json", "auth.json"]
         .iter()
         .any(|f| fs::metadata(dir.join(f)).is_ok())
 }
@@ -278,11 +278,7 @@ pub fn write_pools_config(path: &Path, cfg: &PoolsConfig) -> std::io::Result<()>
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     text.push('\n');
     let res = (|| {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut f = harkroom_os::privfs::create_new_private(&tmp)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
         fs::rename(&tmp, path)
@@ -571,6 +567,10 @@ fn at_ms_json(at: f64) -> Value {
 
 type StatusFn = Box<dyn Fn(&Path) -> bool + Send + Sync>;
 type DeleteFn = Box<dyn Fn(&Path) + Send + Sync>;
+/// 하네스마다 다른 계정 상태 읽기(H11b) — claude 밖의 하네스가 같은 풀 포트를 쓸 때 끼운다.
+pub type AccountStatusFn = Box<dyn Fn(&Path) -> Value + Send + Sync>;
+/// 풀 설정을 처음 쓸 때 예약 풀 `default` 로 먼저 세울 계정 이름(C1) — `harkroom_accounts::legacy_default_pool_seed`.
+pub type FirstWriteSeedFn = Box<dyn Fn() -> Option<String> + Send + Sync>;
 
 /// 계정 구조 포트(TS `ClaudeAccountsPort` 의 list·configure·removeAccount·removePool·move·reconcileOrder).
 pub struct ClaudeAccounts {
@@ -579,6 +579,10 @@ pub struct ClaudeAccounts {
     has_keychain: StatusFn,
     delete_keychain: DeleteFn,
     now_ms: fn() -> f64,
+    /// 있으면 claude 디스크 판정 대신 이것으로 상태를 읽는다(H11b codex 풀).
+    status_of: Option<AccountStatusFn>,
+    /// 있으면 풀 설정 파일이 **없을 때** `configure` 가 이 계정으로 `default` 풀을 먼저 세운다(C1, codex).
+    first_write_seed: Option<FirstWriteSeedFn>,
 }
 
 fn wall_ms() -> f64 {
@@ -617,7 +621,28 @@ impl ClaudeAccounts {
             has_keychain,
             delete_keychain,
             now_ms,
+            status_of: None,
+            first_write_seed: None,
         }
+    }
+
+    /// claude 밖 하네스의 같은 풀 구조(`<뿌리>/<풀>/<계정>/` + 풀 설정) — 상태 읽기만 하네스 것을 끼운다. Keychain 은 없다.
+    pub fn pooled(root: PathBuf, pools_path: PathBuf, status: AccountStatusFn) -> Self {
+        let mut me = Self::with(
+            root,
+            pools_path,
+            Box::new(|_| false),
+            Box::new(|_| {}),
+            wall_ms,
+        );
+        me.status_of = Some(status);
+        me
+    }
+
+    /// 첫 풀 설정 쓰기 때 `default` 풀로 먼저 세울 계정을 고르는 함수를 끼운다(C1).
+    pub fn with_first_write_seed(mut self, seed: FirstWriteSeedFn) -> Self {
+        self.first_write_seed = Some(seed);
+        self
     }
 
     pub fn root(&self) -> &Path {
@@ -629,6 +654,9 @@ impl ClaudeAccounts {
     }
 
     fn status(&self, dir: &Path) -> Value {
+        if let Some(f) = &self.status_of {
+            return f(dir);
+        }
         account_status_from_disk(dir, &*self.has_keychain)
     }
 
@@ -723,10 +751,45 @@ impl ClaudeAccounts {
             }
         }
         mkdir_700(&self.root).map_err(|e| e.to_string())?;
+        self.seed_default_pool(&mut norm)?;
         for name in pools_to_create(&norm) {
             mkdir_700(&under(&self.root, &[&name])?).map_err(|e| e.to_string())?;
         }
         write_pools_config(&self.pools_path, &norm).map_err(|e| e.to_string())
+    }
+
+    /// C1 — 풀 설정 파일이 아직 없고 대신 풀리던 계정이 있으면, 이번 쓰기 전에 그 계정을 `default/<계정>` 으로 옮기고
+    /// `order.default` 맨 앞에 넣는다. 그래야 파일이 생겨 대신 풀기가 끝나도 서버의 `default` 풀 자격이 그대로 풀린다.
+    /// 옮기기(`rename`)가 먼저, 풀 설정 쓰기가 확정점이다 — 그 사이에 죽어도 대신 풀기가 `default/<계정>` 을 본다.
+    /// `default` 자리가 디렉터리가 아니거나 그 자체가 계정이면 세우지 않는다(손대지 않고 지금처럼 쓴다).
+    fn seed_default_pool(&self, norm: &mut PoolsConfig) -> Result<(), String> {
+        const POOL: &str = harkroom_accounts::CODEX_DEFAULT_POOL;
+        let Some(seed) = &self.first_write_seed else {
+            return Ok(());
+        };
+        if fs::symlink_metadata(&self.pools_path).is_ok() {
+            return Ok(());
+        }
+        let Some(account) = seed() else {
+            return Ok(());
+        };
+        let pool_dir = under(&self.root, &[POOL])?;
+        match fs::symlink_metadata(&pool_dir) {
+            Ok(m) if !m.is_dir() || looks_like_account(&pool_dir) => return Ok(()),
+            _ => {}
+        }
+        let from = under(&self.root, &[&account])?;
+        let to = under(&self.root, &[POOL, &account])?;
+        mkdir_700(&pool_dir).map_err(|e| e.to_string())?;
+        let flat = fs::symlink_metadata(&from).is_ok_and(|m| m.is_dir());
+        if flat && fs::symlink_metadata(&to).is_err() {
+            fs::rename(&from, &to).map_err(|e| e.to_string())?;
+        }
+        let list = norm.order.entry(POOL.to_string()).or_default();
+        if !list.contains(&account) {
+            list.insert(0, account);
+        }
+        Ok(())
     }
 
     pub fn remove_account(&self, pool: &str, account: &str) -> Result<(), String> {
@@ -811,8 +874,7 @@ impl ClaudeAccounts {
 }
 
 fn mkdir_700(p: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(p)
+    harkroom_os::privfs::create_dir_all_private(p)
 }
 
 /// TS `readPoolsConfigPayload` — 모양만 잰다. 이름 문법은 `configure` 가 다시 잰다(떨어지면 던지게).

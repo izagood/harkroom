@@ -68,11 +68,29 @@ fn quote(s: &str) -> String {
 }
 
 /// DB 오류 → TS 의 오류 처리기와 같은 500 꼴. 원문은 싣지 않는다(앞단 `auth::layer` 와 같은 원칙).
+/// 잠금을 정해진 시간 안에 못 잡았나(55P03 lock_not_available).
+pub(crate) fn is_lock_timeout(e: &sqlx::Error) -> bool {
+    e.as_database_error().and_then(|d| d.code()).as_deref() == Some("55P03")
+}
+
+/// DB 오류의 답 — 잠금을 못 잡은 것이면 503 `busy`(`retry-after`), 그 밖은 500.
 pub(crate) fn internal(e: sqlx::Error) -> Response {
     eprintln!(
         "front: directory query failed: {}",
-        e.as_database_error().map_or("io", |_| "db")
+        crate::db_trace::kind(&e)
     );
+    if is_lock_timeout(&e) {
+        let mut r = json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "busy",
+            "another change is in progress; try again shortly",
+        );
+        r.headers_mut().insert(
+            header::RETRY_AFTER,
+            axum::http::HeaderValue::from_static("2"),
+        );
+        return r;
+    }
     json_err(
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal",
@@ -129,22 +147,35 @@ pub async fn accounts(State(pool): State<PgPool>, _: RequireAccount) -> Response
     }
 }
 
-const DMS: &str = concat!(
-    "select json_build_object('dms', coalesce(json_agg(",
-    "json_build_object('id', x.id, 'memberIds', x.member_ids, 'lastMessageAt', x.last_text) ",
-    "order by x.last_text desc nulls last, x.created_at desc), '[]'::json))::text ",
-    "from (select c.id, c.created_at, ",
-    "array_agg(m.account_id order by m.account_id) as member_ids, ",
-    // TS 는 `max(created_at)::text`(세션 시간대의 PG 글자꼴)를 그대로 내고, `order by "lastMessageAt"` 도 그 **글자** 순이다 — 같게 한다.
-    "(select max(msg.created_at)::text from message msg where msg.channel_id = c.id and msg.deleted_at is null) as last_text ",
-    "from channel c join channel_member m on m.channel_id = c.id ",
-    "where c.kind = 'dm' and exists (select 1 from channel_member me where me.channel_id = c.id and me.account_id = $1::uuid) ",
-    "group by c.id) x"
-);
+/// DM 목록에 싣는 마지막 글 앞부분의 글자 상한.
+const DM_PREVIEW_MAX: usize = 300;
+
+/// 마지막 글은 채널마다 `(channel_id, seq)` 색인의 맨 뒤 한 줄만 짚는다 — 시각(`lastMessageAt`)과 앞부분이 **같은 글**에서 나온다.
+/// 전에는 `max(created_at)` 이 DM 의 글을 전부 읽었다(글이 쌓일수록 느려진다).
+fn dms_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        format!(
+            "select json_build_object('dms', coalesce(json_agg(\
+             json_build_object('id', x.id, 'memberIds', x.member_ids, 'lastMessageAt', l.at_text, 'lastMessage', l.msg) \
+             order by l.at_text desc nulls last, x.created_at desc), '[]'::json))::text \
+             from (select c.id, c.created_at, array_agg(cm.account_id order by cm.account_id) as member_ids \
+               from channel c join channel_member cm on cm.channel_id = c.id \
+               where c.kind = 'dm' and exists (select 1 from channel_member me where me.channel_id = c.id and me.account_id = $1::uuid) \
+               group by c.id) x \
+             left join lateral (\
+               select m.created_at::text as at_text, json_build_object('id', m.id, 'authorId', m.author_id, 'kind', m.kind, \
+                 'text', left({body}, {DM_PREVIEW_MAX})) as msg \
+               from message m where m.channel_id = x.id and m.deleted_at is null order by m.seq desc limit 1) l on true",
+            // 시스템 글의 자리표시자까지 푼 본문 — 다른 목록과 같은 조각.
+            body = crate::core::channels::frag("display_body_m"),
+        )
+    })
+}
 
 /// `GET /dms` — 내가 든 DM, 마지막 말 시각 최근순.
 pub async fn dms(State(pool): State<PgPool>, RequireAccount(me, _): RequireAccount) -> Response {
-    match one_json(&pool, DMS, Some(&me.id)).await {
+    match one_json(&pool, dms_sql(), Some(&me.id)).await {
         Ok(b) => json_ok(b),
         Err(r) => r,
     }
@@ -299,19 +330,35 @@ pub async fn audit(
 
 const LEASES: &str = concat!(
     "select json_build_object('leases', coalesce((select json_agg(x order by x.repo, x.path) from (",
-    "select repo, path, actor_key_id as \"actorKeyId\", ",
-    iso!("expires_at"),
-    " as \"expiresAt\" from active_lease where expires_at > now() and avcs_base_url = $1) x), '[]'::json))::text"
+    "select l.repo, l.path, l.actor_key_id as \"actorKeyId\", ",
+    iso!("l.expires_at"),
+    " as \"expiresAt\" from active_lease l where l.expires_at > now() and l.avcs_base_url = $2 ",
+    "and exists (select 1 from channel c where c.repo = l.repo and c.kind = 'standard' and "
 );
 
+/// 부른 계정(`$1`)이 볼 수 있는 채널에 연결된 저장소의 리스만 — 술어는 글 읽기와 같은 골든이다.
+fn leases_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        format!(
+            "{LEASES}{})) x), '[]'::json))::text",
+            crate::core::channels::frag("channel_visible_c_p1uuid")
+        )
+    })
+}
+
 /// `GET /leases` 가 읽는 칸 — 읽기 풀 GRANT 와 같아야 한다.
-pub const LEASES_PRIVILEGES: &[(&str, &str)] =
-    &[("projection_config", "SELECT"), ("active_lease", "SELECT")];
+pub const LEASES_PRIVILEGES: &[(&str, &str)] = &[
+    ("projection_config", "SELECT"),
+    ("active_lease", "SELECT"),
+    ("channel", "SELECT"),
+    ("channel_member", "SELECT"),
+];
 
 /// `GET /leases` — 투영이 지금 보는 avcs 서버(TS `projection.currentUrl()`)의 살아 있는 리스.
 /// 그 URL 은 투영 루프와 같은 규칙(`projection_config` → env `AVCS_BASE_URL`, [`resolve_url`](crate::loops::projection::resolve_url))으로
 /// 사이클마다 다시 푼다 — Rust 루프는 캐시가 없으니 그것이 곧 「워커가 쓰는 URL」이다. 없으면 빈 목록(TS 와 같다).
-pub async fn leases(State(pool): State<PgPool>, _: RequireAccount) -> Response {
+pub async fn leases(State(pool): State<PgPool>, RequireAccount(me, _): RequireAccount) -> Response {
     let app: Option<String> =
         match sqlx::query_scalar("select avcs_base_url from projection_config where id = true")
             .fetch_optional(&pool)
@@ -324,9 +371,14 @@ pub async fn leases(State(pool): State<PgPool>, _: RequireAccount) -> Response {
     let Some(url) = crate::loops::projection::resolve_url(env, app.as_deref()) else {
         return json_ok(r#"{"leases":[]}"#.to_owned());
     };
-    match one_json(&pool, LEASES, Some(&url)).await {
+    match sqlx::query_scalar::<_, String>(leases_sql())
+        .bind(&me.id)
+        .bind(&url)
+        .fetch_one(&pool)
+        .await
+    {
         Ok(b) => json_ok(b),
-        Err(r) => r,
+        Err(e) => internal(e),
     }
 }
 
@@ -346,11 +398,15 @@ pub fn projection_state(r: &crate::loops::projection::Runtime, now_ms: i64) -> &
     }
 }
 
+/// `GET /projection/status` 가 싣는 오류 문구.
+pub const PROJECTION_ERROR: &str = "avcs read failed (see server log)";
+
 /// `GET /projection/status` 가 읽는 칸.
 pub const PROJECTION_STATUS_PRIVILEGES: &[(&str, &str)] = &[("projection_status", "SELECT")];
 
 /// `GET /projection/status` — Rust 투영 루프가 사이클마다 쓰는 `projection_status` 한 줄을 읽는다. 줄이 없으면 TS
-/// `DISABLED_PROJECTION_STATUS`. TS 응답은 워커 상태를 펼친 것이라 `connected` 도 실린다 — 같게 싣는다.
+/// `DISABLED_PROJECTION_STATUS`. 저장소 이름(`repo`)은 늘 `null`, 오류는 고정 문구다 — 원문은 서버 로그에 있다.
+/// TS 응답은 워커 상태를 펼친 것이라 `connected` 도 실린다 — 같게 싣는다.
 pub async fn projection_status(State(pool): State<PgPool>, _: RequireAccount) -> Response {
     let rt = match crate::loops::projection::read_status(&pool).await {
         Ok(Some((_, r))) => r,
@@ -363,11 +419,11 @@ pub async fn projection_status(State(pool): State<PgPool>, _: RequireAccount) ->
     let body = serde_json::json!({
         "configured": rt.configured,
         "connected": rt.connected,
-        "repo": rt.repo,
+        "repo": null,
         "lastLogIndex": rt.last_log_index,
         "lastPolledAt": rt.last_polled_at,
         "lastAdvancedAt": rt.last_advanced_at,
-        "lastError": rt.last_error,
+        "lastError": rt.last_error.as_deref().filter(|e| !e.is_empty()).map(|_| PROJECTION_ERROR),
         "state": projection_state(&rt, now),
     });
     json_ok(body.to_string())

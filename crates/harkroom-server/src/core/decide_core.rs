@@ -508,8 +508,12 @@ pub enum Decision {
     ApproveOnce,
     ApproveHour,
     ApproveTurn,
+    /// 명령 카드의 [이 명령만 7일 허락](`approval_line`).
+    ApproveWeek,
     /// MG3 — 범위 카드의 [이 범위 안 머지 허락]. 범위 요청(kind `scope`)에서만 승인이다.
     ApproveScope,
+    /// [이 일의 스레드에 더하기] — 카드를 세운 일의 뿌리 위임장에 머지 줄 하나([`super::card_work`]).
+    ApproveWork,
     Deny,
 }
 
@@ -522,7 +526,9 @@ pub fn option_decision(option: &str) -> Option<Decision> {
         "approve_once" => Decision::ApproveOnce,
         "approve_hour" => Decision::ApproveHour,
         "approve_turn" => Decision::ApproveTurn,
+        super::approval_line::OPTION_WEEK => Decision::ApproveWeek,
         "approve_scope" => Decision::ApproveScope,
+        super::card_work::OPTION => Decision::ApproveWork,
         "deny" => Decision::Deny,
         _ => return None,
     })
@@ -557,7 +563,12 @@ pub fn rust_takes(s: Shape<'_>) -> Option<Decision> {
     let d = option_decision(s.option)?;
     // MG3 — 범위 요청(kind `scope`)과 범위 선택지는 꼴이 어긋나도 전부 Rust 가 받는다: 승인 쓰기의 범위 갈래
     // ([`super::decide_scope::write`])가 줄을 쓰거나 쓰기 없이 거절한다. 다른 길로 넘기지 않는다(허용 방식).
-    if s.kind == "scope" || d == Decision::ApproveScope {
+    // 소유자 확인 카드(`secret`·`api`)도 전부 Rust 가 받는다 — 거절은 쓰고, 허락은 승인 입구가 쓰기 없이 돌려보낸다(`owner_ask`).
+    // [이 일의 스레드에 더하기]도 모두 Rust 가 받는다 — 머지 요청이 아니면 승인 쓰기가 쓰기 없이 거절한다.
+    if s.kind == "scope"
+        || matches!(d, Decision::ApproveScope | Decision::ApproveWork)
+        || super::owner_ask::is_kind(s.kind)
+    {
         return Some(d);
     }
     // S5.4 — `once` 는 머지 거절 카드의 [이번 한 번](거절 기록 있음, 15d 부터 위임장이 있어도)에만 쓰기로 이어진다.
@@ -609,6 +620,8 @@ pub fn rust_takes(s: Shape<'_>) -> Option<Decision> {
         // 0-1 ⑥ — merge 카드의 [이번 턴만]·[1시간]도 TS 는 쓰기 없이 409 `bad_decision` 이다(거절 기록·위임장이 있어도 — 두 거절은
         // 종류만 본다). 승인 쓰기([`super::decide_approve::approve_write`])의 같은 차례 거절이 그대로 답한다.
         (Decision::ApproveTurn | Decision::ApproveHour, "merge") => true,
+        // 명령 카드의 7일 — 스위치가 꺼졌거나 명령 카드가 아니면 쓰기 없이 409 다.
+        (Decision::ApproveWeek, "command" | "tool" | "merge") => !s.has_denial,
         _ => false,
     };
     ok.then_some(d)
@@ -863,7 +876,7 @@ pub async fn deny_pool(pool: &sqlx::PgPool) -> Option<sqlx::PgPool> {
         Err(e) => {
             eprintln!(
                 "front: permission deny core off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             return None;
         }
@@ -877,7 +890,7 @@ pub async fn deny_pool(pool: &sqlx::PgPool) -> Option<sqlx::PgPool> {
         Err(e) => {
             eprintln!(
                 "front: permission deny core off — lock fn check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             None
         }
@@ -999,7 +1012,7 @@ pub async fn deny_write(
     sqlx::query(DENY_AUDIT)
         .bind(args.actor_id)
         .bind(args.agent_id)
-        .bind(detail.to_string())
+        .bind(crate::direct::audit_detail(detail).to_string())
         .execute(&mut *conn)
         .await?;
     Ok(DenyOutcome::Denied {
@@ -1067,6 +1080,10 @@ async fn deny_attempt(
     let Some(locked) = locked else {
         return Ok(Some(not_found()));
     };
+    // 소유자 확인 카드는 결정권을 나눠 받은 사람도 거절하지 못한다.
+    if super::owner_ask::is_kind(&locked.kind) && !as_owner {
+        return Ok(Some(refused(403, "forbidden", FORBIDDEN_MESSAGE)));
+    }
     // S5.4 12e — 만료면 TS 처럼 tx 를 버리고 그 요청만 만료로 닫은 뒤 409(거절 풀에 만료 칸이 다 있을 때만, 아니면 TS).
     if locked.status == "pending" && locked.expired && super::decide_approve::deny_expire_core_on()
     {

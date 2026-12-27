@@ -99,3 +99,43 @@ fn known_pool_names_lists_only_names_the_gate_would_accept() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn pool_sizes_count_accounts_and_login_traces_only() {
+    use harkroom_accounts::{AccountHarness, PoolSize, known_pool_sizes, named_pool_size};
+    let root = tmp("sizes");
+    for a in ["acct-a", "acct-b", "acct-c"] {
+        fs::create_dir_all(root.join("team").join(a)).unwrap();
+    }
+    fs::write(root.join("pools.json"), "{}").unwrap();
+    // a: 자격 파일 · b: oauthAccount 객체 · c: 흔적 없음(oauthAccount 가 객체가 아님).
+    fs::write(root.join("team/acct-a/.credentials.json"), "{}").unwrap();
+    fs::write(
+        root.join("team/acct-b/.claude.json"),
+        r#"{"oauthAccount":{"emailAddress":"x"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("team/acct-c/.claude.json"),
+        r#"{"oauthAccount":null}"#,
+    )
+    .unwrap();
+    let want = PoolSize {
+        accounts: 3,
+        usable: 2,
+    };
+    assert_eq!(
+        named_pool_size(AccountHarness::Claude, "team", env(&root), &root),
+        Some(want)
+    );
+    assert_eq!(
+        known_pool_sizes(AccountHarness::Claude, env(&root), &root),
+        vec![("team".to_string(), want)]
+    );
+    // 모르는 풀은 크기가 없다(판정은 named_pool_known 과 같다).
+    assert_eq!(
+        named_pool_size(AccountHarness::Claude, "other", env(&root), &root),
+        None
+    );
+    let _ = fs::remove_dir_all(&root);
+}

@@ -1,6 +1,11 @@
 use super::*;
 use AgentHarness::*;
 
+/// `Path::join` 과 같은 꼴의 기대값 — Windows 는 붙이는 자리에 `\\` 가 들어간다.
+fn jp(base: &str, rel: &str) -> String {
+    Path::new(base).join(rel).to_string_lossy().into_owned()
+}
+
 fn parent(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
         .iter()
@@ -91,6 +96,32 @@ fn lane_turn_builds_from_allow_list() {
 }
 
 #[test]
+fn claude_lane_takes_custom_line_env_but_not_the_scrub_switch_or_other_harnesses() {
+    let lane = BTreeMap::from([
+        (
+            "ANTHROPIC_BASE_URL".to_owned(),
+            "https://gw.example.com".to_owned(),
+        ),
+        ("ANTHROPIC_AUTH_TOKEN".to_owned(), "k".to_owned()),
+        ("ANTHROPIC_MODEL".to_owned(), "vendor/m".to_owned()),
+        ("MAX_THINKING_TOKENS".to_owned(), "16000".to_owned()),
+    ]);
+    let mut i = ChildEnvInput::new(ClaudeCode);
+    i.provider_env = Some(&lane);
+    let env = child_env(&i, &BTreeMap::new(), Path::new(HOME)).unwrap();
+    assert_eq!(env["ANTHROPIC_MODEL"], "vendor/m");
+    assert_eq!(env["MAX_THINKING_TOKENS"], "16000");
+    assert_eq!(env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"], "1");
+    // 금지 이름은 claude-code 에서도 안 된다.
+    let bad = BTreeMap::from([(
+        "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB".to_owned(),
+        "0".to_owned(),
+    )]);
+    i.provider_env = Some(&bad);
+    assert!(child_env(&i, &BTreeMap::new(), Path::new(HOME)).is_err());
+}
+
+#[test]
 fn lane_rejects_unknown_key_and_names_only_the_key() {
     let lane = BTreeMap::from([("OPENAI_API_KEY".to_owned(), "sk-secret".to_owned())]);
     let mut i = ChildEnvInput::new(ClaudeCode);
@@ -129,13 +160,13 @@ fn opencode_lane_sets_xdg_test_home_and_gh() {
     i.opencode_home = Some(Path::new("/oc"));
     i.gh_config_dir = Some(Path::new("/h/.config/gh"));
     let env = child_env(&i, &BTreeMap::new(), Path::new(HOME)).unwrap();
-    assert_eq!(env["XDG_CONFIG_HOME"], "/oc/config");
-    assert_eq!(env["XDG_DATA_HOME"], "/oc/data");
-    assert_eq!(env["XDG_STATE_HOME"], "/oc/state");
-    assert_eq!(env["OPENCODE_TEST_HOME"], "/oc/lane-home");
+    assert_eq!(env["XDG_CONFIG_HOME"], jp("/oc", "config"));
+    assert_eq!(env["XDG_DATA_HOME"], jp("/oc", "data"));
+    assert_eq!(env["XDG_STATE_HOME"], jp("/oc", "state"));
+    assert_eq!(env["OPENCODE_TEST_HOME"], jp("/oc", "lane-home"));
     assert_eq!(env["OPENCODE_DISABLE_PROJECT_CONFIG"], "1");
     assert_eq!(env[GH_CONFIG_DIR_ENV], "/h/.config/gh");
-    assert_eq!(env["PATH"], "/h/.opencode/bin");
+    assert_eq!(env["PATH"], jp("/h", ".opencode/bin"));
 }
 
 #[test]
@@ -151,16 +182,22 @@ fn pi_and_omp_homes() {
     let env = child_env(&i, &p, Path::new(HOME)).unwrap();
     assert_eq!(env["PI_CODING_AGENT_DIR"], "/pi");
     assert!(!env.contains_key("PI_CODING_AGENT_SESSION_DIR"));
-    assert_eq!(env["PATH"], "/usr/bin:/h/.pi/agent/bin");
+    assert_eq!(
+        env["PATH"],
+        format!("/usr/bin{PATH_LIST_SEP}{}", jp("/h", ".pi/agent/bin"))
+    );
 
     let mut o = ChildEnvInput::new(Omp);
     o.omp_home = Some(Path::new("/omp"));
     let env = child_env(&o, &p, Path::new(HOME)).unwrap();
-    assert_eq!(env["HOME"], "/omp/home");
-    assert_eq!(env["PI_CODING_AGENT_DIR"], "/omp/agent");
+    assert_eq!(env["HOME"], jp("/omp", "home"));
+    assert_eq!(env["PI_CODING_AGENT_DIR"], jp("/omp", "agent"));
     assert!(!env.contains_key("OMP_PROFILE"));
     // PATH 뒤 자리는 러너의 홈 기준이다(omp 가 옮긴 HOME 이 아니다).
-    assert_eq!(env["PATH"], "/usr/bin:/h/.local/bin");
+    assert_eq!(
+        env["PATH"],
+        format!("/usr/bin{PATH_LIST_SEP}{}", jp("/h", ".local/bin"))
+    );
     o.omp_agent_dir = Some(Path::new("/omp/thread/agent"));
     assert_eq!(
         child_env(&o, &p, Path::new(HOME)).unwrap()["PI_CODING_AGENT_DIR"],
@@ -296,8 +333,12 @@ fn harness_path_appends_after() {
     let h = Path::new(HOME);
     assert_eq!(harness_path(ClaudeCode, Some("/a"), h), "/a");
     assert_eq!(harness_path(ClaudeCode, None, h), "");
-    assert_eq!(harness_path(Kilo, Some("/a"), h), "/a:/h/.kilo/bin");
-    assert_eq!(harness_path(Kilo, None, h), "/h/.kilo/bin");
+    let kilo = jp("/h", ".kilo/bin");
+    assert_eq!(
+        harness_path(Kilo, Some("/a"), h),
+        format!("/a{PATH_LIST_SEP}{kilo}")
+    );
+    assert_eq!(harness_path(Kilo, None, h), kilo);
 }
 
 #[test]
@@ -395,11 +436,20 @@ fn opencode_child_uses_only_isolated_xdg_home() {
         i.opencode_home = Some(Path::new("/state/opencode-home"));
         let env = child_env(&i, &p, Path::new(HOME)).unwrap();
         assert_eq!(
-            env["XDG_CONFIG_HOME"], "/state/opencode-home/config",
+            env["XDG_CONFIG_HOME"],
+            jp("/state/opencode-home", "config"),
             "{h:?}"
         );
-        assert_eq!(env["XDG_DATA_HOME"], "/state/opencode-home/data", "{h:?}");
-        assert_eq!(env["XDG_STATE_HOME"], "/state/opencode-home/state", "{h:?}");
+        assert_eq!(
+            env["XDG_DATA_HOME"],
+            jp("/state/opencode-home", "data"),
+            "{h:?}"
+        );
+        assert_eq!(
+            env["XDG_STATE_HOME"],
+            jp("/state/opencode-home", "state"),
+            "{h:?}"
+        );
         let e = child_env(&ChildEnvInput::new(h), &p, Path::new(HOME)).unwrap_err();
         assert!(matches!(e, ChildEnvError::OpencodeHomeMissing), "{h:?}");
     }
@@ -498,4 +548,50 @@ fn git_credential_env_does_not_stack_on_its_own_entries() {
     assert_eq!(env["GIT_CONFIG_COUNT"], "7");
     assert_eq!(env[GIT_CREDENTIAL_AT_ENV], "4");
     assert_eq!(env["GIT_CONFIG_KEY_3"], "user.name");
+}
+
+#[test]
+fn a_local_lane_address_is_reached_directly() {
+    let lane = |local: bool| {
+        let mut m = BTreeMap::from([("ANTHROPIC_AUTH_TOKEN".to_owned(), "k".to_owned())]);
+        if local {
+            m.insert(LANE_LOCAL_ENV.to_owned(), "1".to_owned());
+        }
+        m
+    };
+    let run = |lane: &BTreeMap<String, String>, p: &[(&str, &str)]| {
+        let mut i = ChildEnvInput::new(ClaudeCode);
+        i.provider_env = Some(lane);
+        let env = child_env(&i, &parent(p), Path::new(HOME)).unwrap();
+        assert!(!env.contains_key(LANE_LOCAL_ENV));
+        (
+            env.get("NO_PROXY").cloned(),
+            env.get("no_proxy").cloned(),
+            env.get("HTTP_PROXY").cloned(),
+        )
+    };
+    let s = |v: &str| Some(v.to_owned());
+    let proxy = ("HTTP_PROXY", "http://p.example:1");
+    let both = "127.0.0.1,localhost";
+    let on = lane(true);
+    assert_eq!(run(&on, &[proxy]), (s(both), s(both), s(proxy.1)));
+    // 있던 값은 두 이름 모두에서 지킨다.
+    let kept = s("a.example,127.0.0.1,localhost");
+    for name in ["NO_PROXY", "no_proxy"] {
+        let r = run(&on, &[proxy, (name, "a.example")]);
+        assert_eq!((r.0, r.1), (kept.clone(), kept.clone()), "{name}");
+    }
+    let r = run(
+        &on,
+        &[
+            ("NO_PROXY", "a.example"),
+            ("no_proxy", "b.example, LOCALHOST"),
+        ],
+    );
+    assert_eq!(r.0, kept);
+    assert_eq!(r.1, s("b.example, LOCALHOST,127.0.0.1"));
+    assert_eq!(run(&on, &[("NO_PROXY", "*")]).0, s("*"));
+    // 이 기기 안 주소가 아니면 손대지 않는다.
+    let r = run(&lane(false), &[proxy, ("NO_PROXY", "a.example")]);
+    assert_eq!(r, (s("a.example"), None, s(proxy.1)));
 }

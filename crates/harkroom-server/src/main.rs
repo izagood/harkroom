@@ -1,4 +1,4 @@
-//! `harkroom-server-rs` — env: `DATABASE_URL` · `PORT`(기본 3500) ·
+//! `harkroom-server` — env: `DATABASE_URL` · `PORT`(기본 3500) ·
 //! `CORS_ORIGINS`(TS 와 같은 허용 출처, 비면 요청 출처를 돌려줌 — `cors.rs`) · `TRUST_PROXY`(감사 `ip` 규칙, TS 와 같은 꼴 — `trust_proxy.rs`) ·
 //! `DATABASE_WRITE_URL`(쓰기 역할, P3 — 없거나 권한이 모자라면 쓰는 줄을 켜지 않고 그 요청은 닫힌 답(404·`unsupported_call`)이 된다, `write.rs` 참고) ·
 //! `HARKROOM_RUST_MIGRATE`(`1` 이면 기동 때 마이그레이션을 Rust 가 돌림, `only` 면 돌리고 서버로 뜨지 않고 끝남(성공 0·실패 1,
@@ -7,7 +7,7 @@
 //! `HARKROOM_METRICS_TOKEN`(`/metrics` 하나에만 통하는 스크레이프용 Bearer 토큰 — 비면 꺼짐, 계정 토큰은 그대로 통한다, `auth.rs`).
 //! `CLAIM_TOKEN_HASH`(호스팅 워크스페이스의 클레임 토큰 sha256 hex — 기동 때 `claim_token` 에 심는다, 틀린 형식이면 기동하지 않는다,
 //! `claim_seed.rs`).
-use harkroom_server::{claim_seed, migrate, routes, schema, write};
+use harkroom_server::{claim_seed, db_trace, migrate, routes, schema, write};
 use std::net::SocketAddr;
 
 #[tokio::main]
@@ -23,6 +23,15 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    // 직접 연결 입구 — 중계 주소가 있는데 키 파일이 틀리면 아무것도 하기 전에 거절한다.
+    let direct_cfg = match harkroom_server::direct::Config::from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("front: refusing to start - {e}");
+            std::process::exit(1);
+        }
+    };
+    let mut direct_parts = None;
     // 마이그레이션을 이 프로세스가 돌렸으면 그 DDL 역할로 바로 심는다(`only` Job 도 여기서 심고 끝난다). 아니면 쓰기 풀을 연 뒤 심는다.
     let mut claim_seeded = false;
     match migrate::config(|n| std::env::var(n).ok()) {
@@ -50,8 +59,9 @@ async fn main() {
                 }
             }
             Err(e) => {
-                eprintln!("front: refusing to start — {e}");
-                std::process::exit(1);
+                // 3 = 직전 시도가 끊긴 파일이라 멈춤(사람이 `HARKROOM_MIGRATE_RETRY` 로 다시) · 143 = SIGTERM — `migrate.rs`.
+                eprintln!("front: refusing to start — {}", e.message);
+                std::process::exit(e.exit_code);
             }
         },
         Err(e) => {
@@ -69,13 +79,16 @@ async fn main() {
 
     // 읽기 풀 — [`request_pool_options`]. outbox 리스너는 이 풀 밖의 전용 연결이다(`core::events::spawn_outbox_listener`).
     // 파드당 최대 연결은 [`request_pool_options`] 의 표를 본다(역할이 둘이라 한도도 역할마다 따로다).
-    let pool = request_pool_options(READ_POOL_CONNECTIONS)
-        .connect(&db)
+    db_trace::install();
+    let pool = db_trace::with_work(request_pool_options(READ_POOL_CONNECTIONS), "hk-read")
+        .connect_with(db_trace::options(&db, "hk-read").expect("database url"))
         .await
         .expect("database");
     let applied = schema::applied_migrations(&pool)
         .await
         .expect("schema_migrations");
+    // SW2 — 스위치 표의 사본. 읽기 풀로 한 번 읽고 30초마다 다시 읽는다(표·권한이 없으면 env 만으로 돈다).
+    harkroom_server::core::switches::spawn_refresh(pool.clone()).await;
     let check = schema::compare(schema::KNOWN_MIGRATIONS, &applied);
     if !check.unknown.is_empty() {
         eprintln!(
@@ -92,6 +105,18 @@ async fn main() {
         std::process::exit(1);
     }
     let write = open_write_pool().await;
+    check_relation_read(&pool).await;
+    // 잠금 대기·풀 고갈 감시 — 풀 밖의 전용 연결(쓰기 역할 하나, 그 역할이 읽기 연결의 상태를 못 보면 읽기 역할로 하나 더). 풀이 바닥난 때에도 적으려고 따로 쥔다.
+    if let (Some(w), Ok(url)) = (&write, std::env::var("DATABASE_WRITE_URL")) {
+        tokio::spawn(db_trace::watch(
+            url,
+            Some(db.clone()),
+            vec![
+                ("read_pool_full", pool.clone()),
+                ("write_pool_full", w.clone()),
+            ],
+        ));
+    }
     require_wake(&pool, write.as_ref()).await;
     if let (Some(hash), false) = (&claim, claim_seeded) {
         seed_claim_with_write_pool(write.as_ref(), hash).await;
@@ -155,13 +180,37 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: operator core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 None
             }
         },
         _ => None,
     };
+    // 신호 E — 아래로 전하는 멈춤(`cancel_down`)의 권한. 빠지면 스위치가 켜져 있어도 그 길만 닫는다(사람의 멈춤 자체는 그대로).
+    if let Some(w) = &state.write {
+        let missing = match write::missing_in(
+            w,
+            harkroom_server::core::cancel_down::CANCEL_DOWN_PRIVILEGES,
+            &[],
+        )
+        .await
+        {
+            Ok(m) if m.is_empty() => false,
+            Ok(m) => {
+                eprintln!("front: cancel-down off — missing privileges {m:?}");
+                true
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: cancel-down off — privilege check failed ({})",
+                    db_trace::kind(&e)
+                );
+                true
+            }
+        };
+        harkroom_server::core::cancel_down::set_missing(missing);
+    }
     // C4b ④-a — MCP `inbox.read`. 쓰기 풀에 읽음 시각 칸 권한이 있을 때만 — 아니면 TS 에 남는다.
     let inbox_write = match &state.write {
         Some(w) => {
@@ -181,7 +230,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp inbox.read core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -208,7 +257,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp pr.watch core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -235,7 +284,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp automation.propose core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -265,7 +314,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp automation.run core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -292,7 +341,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp grant.delegate core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -319,7 +368,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp bg.claim core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -340,7 +389,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp background memory writes off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -367,7 +416,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp bg.complete core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -395,7 +444,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp grant write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -422,7 +471,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: reaction core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -444,7 +493,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: section write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -466,7 +515,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: channel pref write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -494,7 +543,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: account self core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -522,7 +571,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: account handle core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -544,7 +593,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: automations write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -566,7 +615,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: automation create core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -588,7 +637,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: automation approve core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -615,7 +664,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: automation run-now core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -639,7 +688,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: automation ingress issue core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -671,7 +720,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: automation hooks core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -692,7 +741,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: automation delete core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -715,7 +764,30 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mandate line revoke core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    // 일에 더한 허락 빼기(`DELETE /permission-requests/{request}/line`). 권한이 모자라면 이 길만 닫고 기동은 막지 않는다 —
+    // 카드도 빼기를 권하지 않는다.
+    let work_line_revoke = match &state.write {
+        Some(w) => {
+            use harkroom_server::core::{perm_card as pc, work_line_revoke as k};
+            let need = [k::WORK_LINE_REVOKE_PRIVILEGES, pc::PERM_CARD_PRIVILEGES].concat();
+            match write::missing_in(w, &need, pc::PERM_CARD_SEQUENCE_PRIVILEGES).await {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: work line revoke core off — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: work line revoke core off — privilege check failed ({})",
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -738,7 +810,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: automation patch core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -761,7 +833,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mandate end core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -784,7 +856,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: exec combo off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -810,7 +882,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: exec credential off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -831,7 +903,209 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: exec credential rename off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
+                    );
+                    false
+                }
+            }
+        }
+        None => false,
+    };
+    // K1 — 키 넣기 한 동작(`POST /exec/agents/{agentId}/keys`). 권한·키링이 다 있을 때만. 없어도 나머지 자격 길은 돈다.
+    let exec_key_enter = match &exec_credential {
+        Some(w) => {
+            use harkroom_server::core::exec_key_enter as k;
+            match write::missing_in(w, &k::privileges(), &[]).await {
+                Ok(m) if m.is_empty() => {
+                    match k::load_state(w.clone(), state.trust.clone()).await {
+                        Ok(Some(st)) => Some(st),
+                        Ok(None) => {
+                            eprintln!("front: exec key enter off — secret store has no usable key");
+                            None
+                        }
+                        Err(e) => {
+                            eprintln!("front: exec key enter off — {e}");
+                            None
+                        }
+                    }
+                }
+                Ok(m) => {
+                    eprintln!("front: exec key enter off — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: exec key enter off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    );
+                    None
+                }
+            }
+        }
+        None => None,
+    };
+    // AG2 — 새 에이전트에 「기기 로그인」 줄 + 「설정함」 표지를 만들 때 같이 넣는다. 자격 줄 권한이 다 있을 때만.
+    if exec_credential.is_some() {
+        harkroom_server::core::exec_credential::enable_create_seed();
+    }
+    // K2 — 「키 넣기」 줄을 목록에서 빼면 그 키(비밀)도 같이 지운다. 권한이 없으면 빼기는 옛 동작(목록에서만)이다.
+    if let Some(w) = &exec_credential {
+        use harkroom_server::core::exec_key_remove as k;
+        match write::missing_in(w, k::KEY_REMOVE_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => {
+                k::enable();
+                // K2c — 에이전트를 지울 때도 같이 지운다. 권한이 더 필요하다 — 없으면 이것만 꺼진다.
+                match write::missing_in(w, k::AGENT_DROP_PRIVILEGES, &[]).await {
+                    Ok(m) if m.is_empty() => k::enable_agent_drop(),
+                    Ok(m) => eprintln!("front: exec key agent drop off — missing privileges {m:?}"),
+                    Err(e) => eprintln!(
+                        "front: exec key agent drop off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    ),
+                }
+            }
+            Ok(m) => eprintln!("front: exec key remove off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: exec key remove off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
+    // K2b — 키 바꾸기(`PUT /exec/agents/{agentId}/keys/{credentialId}/value`). 권한·키링이 다 있을 때만. 없으면 이 길만 안 붙는다.
+    let exec_key_replace = match &exec_credential {
+        Some(w) => {
+            use harkroom_server::core::exec_key_replace as k;
+            match write::missing_in(w, &k::privileges(), &[]).await {
+                Ok(m) if m.is_empty() => {
+                    match harkroom_server::core::exec_key_enter::load_state(
+                        w.clone(),
+                        state.trust.clone(),
+                    )
+                    .await
+                    {
+                        Ok(Some(st)) => Some(st),
+                        Ok(None) => {
+                            eprintln!(
+                                "front: exec key replace off — secret store has no usable key"
+                            );
+                            None
+                        }
+                        Err(e) => {
+                            eprintln!("front: exec key replace off — {e}");
+                            None
+                        }
+                    }
+                }
+                Ok(m) => {
+                    eprintln!("front: exec key replace off — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: exec key replace off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    );
+                    None
+                }
+            }
+        }
+        None => None,
+    };
+    // 키를 한곳에서 넣고 다루기(`/exec/keys*`). 권한·키링이 다 있을 때만 — 없으면 이 길만 안 붙는다(404).
+    let exec_key_central = match &exec_credential {
+        Some(w) => {
+            use harkroom_server::core::exec_key_central as k;
+            match write::missing_in(w, &k::privileges(), &[]).await {
+                Ok(m) if m.is_empty() => {
+                    match harkroom_server::core::exec_key_enter::load_state(
+                        w.clone(),
+                        state.trust.clone(),
+                    )
+                    .await
+                    {
+                        Ok(Some(st)) => {
+                            k::enable();
+                            Some(st)
+                        }
+                        Ok(None) => {
+                            eprintln!(
+                                "front: exec key central off — secret store has no usable key"
+                            );
+                            None
+                        }
+                        Err(e) => {
+                            eprintln!("front: exec key central off — {e}");
+                            None
+                        }
+                    }
+                }
+                Ok(m) => {
+                    eprintln!("front: exec key central off — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: exec key central off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    );
+                    None
+                }
+            }
+        }
+        None => None,
+    };
+    // 비밀 목록의 `connections` 칸 — 읽기 풀이 연결 표를 읽을 수 있을 때만. 없으면 그 칸만 빠진다.
+    {
+        use harkroom_server::core::exec_key_central as k;
+        match write::missing_in(&state.pool, k::CONNECTIONS_READ_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => k::enable_connections(),
+            Ok(m) => eprintln!("front: secret connections off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: secret connections off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
+    // K3 — 「키 넣기」 비밀의 지킴(이름으로 못 꺼냄·넣는 사람 좁히기·주인이 고칠 때 정지 안 함). 권한이 없으면 셋 다 옛 동작이다.
+    if let Some(w) = &state.write {
+        use harkroom_server::core::exec_key_guard as k;
+        match write::missing_in(w, k::GUARD_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => k::enable(),
+            Ok(m) => eprintln!("front: exec key guard off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: exec key guard off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
+    // AG1 — 줄 상태 읽기(`GET /exec/agents/{agentId}/lines`). 읽기 권한이 다 있을 때만. 없어도 나머지 자격 길은 돈다.
+    let exec_line_status = match &exec_credential {
+        Some(w) => {
+            use harkroom_server::core::exec_line_status as k;
+            match write::missing_in(w, k::LINE_STATUS_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => {
+                    // AG4 — 기기 더하기 판정·기기+줄 한 tx 는 실행 자격 길과 줄 상태 읽기가 다 될 때만(스위치는 device_allow 가 본다).
+                    harkroom_server::core::device_allow::enable_lines();
+                    // R5c — 줄 상태 답의 한도 표지. 표지 표를 읽는 권한이 없으면 표지만 빠진다(줄 상태는 그대로).
+                    match write::missing_in(w, k::LINE_LIMIT_PRIVILEGES, &[]).await {
+                        Ok(m) if m.is_empty() => k::enable_limits(),
+                        Ok(m) => {
+                            eprintln!("front: exec line limit marks off — missing privileges {m:?}")
+                        }
+                        Err(_) => {
+                            eprintln!("front: exec line limit marks off — privilege check failed")
+                        }
+                    }
+                    true
+                }
+                Ok(m) => {
+                    eprintln!("front: exec line status off — missing privileges {m:?}");
+                    false
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: exec line status off — privilege check failed ({})",
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -853,7 +1127,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: connectors write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -875,7 +1149,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: connectors upsert core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -897,7 +1171,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: invites write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -919,13 +1193,43 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: agent config core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
             }
         }
         _ => None,
+    };
+    // 공통 지시문(`/shared-instructions`). 잠금: 쓰기 풀에 그 권한이 다 있을 때만 — 없으면 이 길만 꺼진다.
+    let shared_instructions_write = match &state.write {
+        Some(w) => {
+            use harkroom_server::core::shared_instructions as k;
+            use harkroom_server::core::shared_instructions_apply as ap;
+            let need = [k::SHARED_INSTRUCTIONS_PRIVILEGES, ap::APPLY_PRIVILEGES].concat();
+            match write::missing_in(w, &need, &[]).await {
+                Ok(m) if m.is_empty() => {
+                    // 싣기와 저장을 같이 켠다 — 저장된 글이 허락 처리 없이 실리는 서버가 없게.
+                    ap::enable_delivery();
+                    k::enable_writes();
+                    Some(w.clone())
+                }
+                Ok(m) => {
+                    eprintln!("front: shared instructions off — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: shared instructions off — privilege check failed ({})",
+                        e.as_database_error().map_or("io", |_| "db")
+                    );
+                    // 권한이 없는 것이 아니라 모르는 것이다 — 싣기는 켜 둔다. 못 읽으면 규칙 없이 도는 대신 턴이 시작되지 않는다.
+                    ap::enable_delivery();
+                    None
+                }
+            }
+        }
+        None => None,
     };
     // S5.4 AC4 — keys PUT·agent/activity. 잠금: 쓰기 풀에 그 칸 권한이 다 있을 때만.
     let keys_activity_write = match &state.write {
@@ -941,7 +1245,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: keys/activity core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -963,7 +1267,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: auth light core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -986,7 +1290,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: secret grant give core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1017,7 +1321,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: secret writes core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1048,7 +1352,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: secret reveal core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1077,7 +1381,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: agent secret create core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1110,15 +1414,17 @@ async fn main() {
                                 Err(e) => {
                                     eprintln!(
                                         "front: agent exec credential resolve off — privilege check failed ({})",
-                                        e.as_database_error().map_or("io", |_| "db")
+                                        db_trace::kind(&e)
                                     );
                                     false
                                 }
                             };
                         if credential {
-                            // 자격 고르기(`agent.call` 의 credentialId)·자격 목록(modelOptions)·사람 길이 이 풀로 판정한다.
+                            // 자격 목록·사람 길이 이 풀로 판정한다.
                             xc::enable(w.clone());
-                            enable_cred_failover(w).await;
+                            enable_lease_pick(w).await;
+                            enable_cred_tier(w).await;
+                            enable_run_resolve(w).await;
                         }
                         Some(st.with_credential(credential))
                     }
@@ -1135,7 +1441,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: agent secret reveal core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1159,7 +1465,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: agent secret create/rotate core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -1180,7 +1486,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: secrets read core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1201,11 +1507,62 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: settings rest core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
         }
+    };
+    // env 정리 ⑤-a — 워크스페이스·에이전트 한도를 DB 에서 읽는다(DB → env → 기본). 읽기 칸 권한이 없으면 env 로 머문다.
+    // 첫 읽기는 라우터를 짜기 전에 끝낸다(검토 게이트 경고 줄 등이 DB 값을 본다). 그 뒤 1분마다 새로 읽는다.
+    let workspace_limits_on = {
+        use harkroom_server::core::workspace_limits as wl;
+        match write::missing_in(&state.pool, wl::WORKSPACE_LIMITS_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => {
+                if let Err(e) = wl::refresh(&state.pool).await {
+                    eprintln!(
+                        "front: workspace limits — first read failed ({}), env until the next read",
+                        db_trace::kind(&e)
+                    );
+                }
+                wl::spawn_refresh(state.pool.clone());
+                eprintln!("front: workspace limits from db on");
+                true
+            }
+            Ok(m) => {
+                eprintln!(
+                    "front: workspace limits from db off — missing privileges {m:?} (env only)"
+                );
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: workspace limits from db off — privilege check failed ({}) (env only)",
+                    db_trace::kind(&e)
+                );
+                false
+            }
+        }
+    };
+    let workspace_limits_write = match (&state.write, workspace_limits_on) {
+        (Some(w), true) => {
+            use harkroom_server::core::workspace_limits as wl;
+            match write::missing_in(w, wl::WORKSPACE_LIMITS_WRITE_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: workspace limits write off — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: workspace limits write off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
     };
     // `PUT /settings/projection` — 읽기 줄이 섰고 쓰기 풀에 그 칸 권한이 있을 때만(아니면 TS).
     let settings_projection_write = match (&state.write, settings_rest_on) {
@@ -1221,7 +1578,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: settings projection write off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1229,6 +1586,17 @@ async fn main() {
         }
         _ => None,
     };
+    // H8b — 하네스 집합(`agent_harness`)을 읽을 수 있으면 스레드 지정의 `stale` 을 집합 기준으로, model-options 에 하네스별 목록을.
+    // 없어도 기동은 거절하지 않는다(옛 판정으로 남는다) — 판올림 GRANT 전 서버가 그대로 돈다.
+    {
+        use harkroom_server::core::thread_models_read as tm;
+        use std::sync::atomic::Ordering;
+        let set = matches!(write::missing_in(&state.pool, tm::HARNESS_SET_PRIVILEGES, &[]).await, Ok(m) if m.is_empty());
+        let models = matches!(write::missing_in(&state.pool, tm::HARNESS_MODEL_READ_PRIVILEGES, &[]).await, Ok(m) if m.is_empty());
+        tm::READ_HARNESS_SET.store(set, Ordering::Relaxed);
+        tm::READ_HARNESS_MODELS.store(models, Ordering::Relaxed);
+        eprintln!("front: thread models harness set read={set} models={models}");
+    }
     // S5.4 TM1 — 스레드 모델 지정 읽기(`GET /channels/{id}/threads/{rootId}/agent-models`). 읽기 풀만 쓴다.
     // 잠금: 읽기 역할에 그 표들의 SELECT 가 다 있을 때만 — 아니면 TS 에 남는다.
     let thread_models_read = {
@@ -1243,7 +1611,27 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: thread models read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
+                );
+                false
+            }
+        }
+    };
+    // s127 C — 스레드 결과 읽기(`GET /channels/{id}/threads/{rootId}/results`). 읽기 풀만 쓴다.
+    // 잠금: 읽기 역할에 그 표들의 SELECT 가 다 있을 때만.
+    let thread_results_read = {
+        use harkroom_server::core::thread_results_read as tr;
+        match write::missing_in(&state.pool, tr::THREAD_RESULTS_READ_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("front: thread results read core off — missing privileges {m:?}");
+                refuse_missing_grants(&m);
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: thread results read core off — privilege check failed ({})",
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -1262,7 +1650,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: channel files core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -1281,7 +1669,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: thread plan read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -1301,12 +1689,24 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: work read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
         }
     };
+    // V9a — 작업 나무 읽기의 비용 칸(스위치 `HARKROOM_WORK_COST`). 읽기 풀에 합계 표(`work_cost`) SELECT 가 있을 때만 — 없어도 읽기 줄은 그대로 붙는다.
+    if work_read_on {
+        use harkroom_server::core::work as wk;
+        match write::missing_in(&state.pool, wk::WORK_COST_READ_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => wk::enable_cost(),
+            Ok(m) => eprintln!("front: work cost off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: work cost off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // S5.4 RD1 — `GET /invites`·`GET /connectors`. 잠금: 읽기 풀에 그 SELECT 가 다 있을 때만. 리스·에이전트 목록은 언제나 TS(`/agent/config` 는 `agent_config_read.rs`).
     let misc_reads_on = {
         use harkroom_server::core::misc_reads as m;
@@ -1320,7 +1720,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: misc reads core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -1340,7 +1740,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: pins/scheduled write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1362,7 +1762,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: dm open core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1387,7 +1787,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: channel create/update core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1422,7 +1822,7 @@ async fn main() {
                 (Err(e), _) => {
                     eprintln!(
                         "front: channel delete core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1456,7 +1856,7 @@ async fn main() {
             (Err(e), _) => {
                 eprintln!(
                     "front: attachment download core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 None
             }
@@ -1488,7 +1888,7 @@ async fn main() {
             (Err(e), _) => {
                 eprintln!(
                     "front: avatar read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 None
             }
@@ -1512,7 +1912,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: workspace icon core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 None
             }
@@ -1541,7 +1941,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: avatar write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1583,7 +1983,7 @@ async fn main() {
                 (Err(e), _, _) => {
                     eprintln!(
                         "front: attachment upload core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1628,7 +2028,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: leak guard off (agent uploads and mcp admit closed) — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1651,7 +2051,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: channel team add core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1673,7 +2073,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: auto-mention/doc write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1711,7 +2111,7 @@ async fn main() {
                 (Err(e), _, _) | (_, Err(e), _) => {
                     eprintln!(
                         "front: attachment preview core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1733,7 +2133,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: channel read write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1741,10 +2141,9 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 — `GET /agent/pr-watches/due`. 만료 UPDATE(`expireWatches`)를 하므로 쓰기 풀에 [`PR_WATCH_DUE_PRIVILEGES`] 가 다 있고,
-    // `HARKROOM_DELEGATION_V2` 값이 있을 때만(없으면 TS 와 스위치 판정이 갈릴 수 있어 TS 에 남긴다).
+    // S5.4 — `GET /agent/pr-watches/due`. 만료 UPDATE(`expireWatches`)를 하므로 쓰기 풀에 [`PR_WATCH_DUE_PRIVILEGES`] 가 다 있을 때만.
     let pr_watch_due_write = match &state.write {
-        Some(w) if std::env::var("HARKROOM_DELEGATION_V2").is_ok_and(|v| !v.trim().is_empty()) => {
+        Some(w) => {
             use harkroom_server::core::pr_watch_due as t;
             match write::missing_in(w, t::PR_WATCH_DUE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -1756,7 +2155,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: pr-watches due core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1777,7 +2176,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: merge approval peek core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -1797,7 +2196,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: grant decide core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1823,7 +2222,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: review verdicts off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1845,7 +2244,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: pr status checks core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1867,7 +2266,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: merge denial grant core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1889,7 +2288,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: merge results gate off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1898,28 +2297,10 @@ async fn main() {
         _ => None,
     };
     // S5.4 — `POST /agent/merge-checks` 의 이른 거절(`lease_invalid`·`bad_repo` + `repo.merge.denied` 감사). 쓰기 풀에 [`MERGE_CHECKS_DENY_PRIVILEGES`] 가 다 있을 때만.
-    // 위임 스위치(`HARKROOM_MANDATE_ENFORCE`)가 앞단에 없으면 TS 가 어느 판정을 켰는지 모른다 — 아래 권한이 다 있어도 머지 판정은
-    // 요청마다 통째로 TS 로 넘어간다(`merge_checks::checks_early`). `on`/`off` 가 명시됐을 때만 Rust 가 답한다.
-    if harkroom_server::core::lease_read::mandate_enforced_env().is_none() {
-        eprintln!("front: merge checks to TS — HARKROOM_MANDATE_ENFORCE unset");
-    }
-    // 같은 꼴의 스위치들 — 값이 없으면 알린다. `HARKROOM_PRINCIPAL_INVOKE` 는 여기 없다: 값이 없으면 TS 기본값(켬)으로 Rust 가 답하고
-    // 이 스위치 때문에 TS 로 넘어가는 요청이 없다.
+    // 위임장 강제(옛 스위치 `HARKROOM_MANDATE_ENFORCE`)·위임 v2·백그라운드는 언제나 켬이라 여기서 알릴 스위치가 없다.
     {
-        let unset = |k: &str| std::env::var(k).map_or(true, |v| v.trim().is_empty());
-        // v2 값이 없을 때는 그 스위치 자체를 알린다(인박스가 그것 때문에 TS 로 간다. 글 쓰기는 v0 으로 맡는다).
-        if harkroom_server::loops::delegation_deadline::v2_switch(
-            std::env::var("HARKROOM_DELEGATION_V2").ok().as_deref(),
-        )
-        .is_none()
-        {
-            eprintln!("front: delegation inbox to TS — HARKROOM_DELEGATION_V2 unset")
-        }
         if std::env::var("ATTACHMENT_MAX_BYTES").is_err() {
             eprintln!("front: attachment upload to TS — ATTACHMENT_MAX_BYTES unset");
-        }
-        if unset("HARKROOM_BACKGROUND_ENABLED") {
-            eprintln!("front: background list to TS — HARKROOM_BACKGROUND_ENABLED unset");
         }
         if matches!(
             harkroom_server::core::invite_mail::load_mail_config(|k| std::env::var(k).ok()),
@@ -1941,7 +2322,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: merge checks deny off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1963,7 +2344,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: merge checks allow off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -1985,7 +2366,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: merge checks card off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2008,7 +2389,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: merge checks mandate shadow off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -2031,7 +2412,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: merge checks mandate enforce off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -2053,7 +2434,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: api checks deny off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2075,7 +2456,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: api checks allow off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -2097,7 +2478,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: api checks card bump off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -2138,7 +2519,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: api checks secret off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2160,7 +2541,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: merge closed core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2180,7 +2561,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: link preview read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -2199,7 +2580,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: collab read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -2218,7 +2599,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: agent wakes read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -2236,7 +2617,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: thread turns read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -2256,7 +2637,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: agent grants read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -2275,7 +2656,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: agent memory read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -2295,7 +2676,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: auth password core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2319,7 +2700,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: account reset code issue core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2341,7 +2722,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: agent invokers core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2363,7 +2744,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: account role core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2385,7 +2766,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: account grant give core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2407,7 +2788,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: account grant revoke core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2431,7 +2812,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: account reset code revoke core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2454,7 +2835,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: account delete core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2476,7 +2857,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: agent delete core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2501,7 +2882,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: agent patch core write off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 None
             }
@@ -2549,6 +2930,27 @@ async fn main() {
         },
         None => false,
     };
+    // 에이전트 PATCH 의 `codexSandbox`(migration 257). 칸 권한이 없으면 그 칸을 담은 PATCH 만 503.
+    let agent_patch_codex_sandbox = match &agent_patch_write {
+        Some(w) => match write::missing_in(
+            w,
+            harkroom_server::core::agent_create::AGENT_CODEX_SANDBOX_PRIVILEGES,
+            &[],
+        )
+        .await
+        {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("front: agent codexSandbox write off — missing privileges {m:?}");
+                false
+            }
+            Err(e) => {
+                eprintln!("front: agent codexSandbox write off — privilege check failed ({e})");
+                false
+            }
+        },
+        None => false,
+    };
     // S5.4 — 에이전트 만들기 성공 길. 쓰기 풀에 그 권한이 다 있을 때만 — 아니면 판정만 Rust, 생성은 TS.
     let agent_create_write = match &state.write {
         Some(w) => match write::missing_in(
@@ -2566,7 +2968,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: agent create core write off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 None
             }
@@ -2586,7 +2988,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: agent memory audit read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -2606,7 +3008,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: account login ids core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2614,22 +3016,21 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 — 고를 수 있는 모델 목록 쓰기(`PUT /accounts/agents/{id}/pickable-models`, `clearOutside: true` 는 글 코어가 없을 때만 TS 로).
-    // 잠금: 쓰기 풀에 그 칸 권한이 다 있을 때만.
-    let pickable_models_write = match &state.write {
+    // X5a — 에이전트 하네스 집합 읽기(`GET /accounts/agents/{id}/harnesses`, migration 244 — H9 로 PUT 걷음). 쓰기 풀에 그 권한이 다 있을 때만.
+    let agent_harness_write = match &state.write {
         Some(w) => {
-            use harkroom_server::core::pickable_models as a;
-            match write::missing_in(w, a::PICKABLE_MODELS_PRIVILEGES, &[]).await {
+            use harkroom_server::core::agent_harness as a;
+            match write::missing_in(w, a::AGENT_HARNESS_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
                 Ok(m) => {
-                    eprintln!("front: pickable models core off — missing privileges {m:?}");
+                    eprintln!("front: agent harness set core off — missing privileges {m:?}");
                     refuse_missing_grants(&m);
                     None
                 }
                 Err(e) => {
                     eprintln!(
-                        "front: pickable models core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        "front: agent harness set core off — privilege check failed ({})",
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2651,7 +3052,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: step-up end core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2674,7 +3075,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: auth login core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2697,7 +3098,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: auth signup core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2720,7 +3121,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: password reset core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2742,7 +3143,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: step-up open core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2763,7 +3164,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: account grants read core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -2792,7 +3193,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: saved messages core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2820,7 +3221,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: ask bundle add core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2842,7 +3243,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp delegation.close off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2850,6 +3251,11 @@ async fn main() {
         }
         _ => None,
     };
+    // V5 — 보고 「받음」 닫힘(`core::report_ack`)은 `delegation.close` 와 같은 칸을 쓴다. 그 권한이 다 있을 때만 닫는 풀을 준다 —
+    // 없으면 스위치가 켜져 있어도 닫지 않고 측정만 남긴다.
+    if let Some(w) = &mcp_deleg_write {
+        harkroom_server::core::report_ack::enable(w.clone());
+    }
     // S5.4 — MCP `inbox.poll` 의 `version` 기록(TS `recordRunnerVersion`). 쓰기 풀에 `RUNNER_VERSION_PRIVILEGES` 가 다 있을 때만 — 아니면 TS.
     let runner_version_write = match &state.write {
         Some(w) => {
@@ -2869,7 +3275,29 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp inbox.poll version off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    // 기기마다의 러너 버전(migration 292) — 쓰기 풀에 `RUNNER_DEVICE_PRIVILEGES` 가 다 있을 때만. 없으면 화면이 「버전 모름」이다.
+    let runner_device_write = match &state.write {
+        Some(w) => {
+            use harkroom_server::core::runner_device as a;
+            match write::missing_in(w, a::RUNNER_DEVICE_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: runner device versions off — missing privileges {m:?}");
+                    refuse_missing_grants(&m);
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: runner device versions off — privilege check failed ({})",
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2896,7 +3324,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp inbox.poll lease off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2923,7 +3351,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp inbox.poll fold/stop-ack off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2951,7 +3379,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp memory writes off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2973,7 +3401,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp memory body writes off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -2996,7 +3424,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: agent memory write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3018,7 +3446,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: memory cleanup settings off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -3038,7 +3466,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: background revert to TS — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -3052,7 +3480,31 @@ async fn main() {
         Some(w) => {
             use harkroom_server::core::mcp::note as n;
             match write::missing_in(w, n::THREAD_NOTE_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) if m.is_empty() => {
+                    // P2a D1 — 작업 메모(마이그 250 표). 권한이 없으면 작업 범위만 꺼지고 메모는 스레드 단위로 돈다.
+                    match write::missing_in(w, n::WORK_NOTE_PRIVILEGES, &[]).await {
+                        Ok(wm) if wm.is_empty() => n::enable_work_note(),
+                        Ok(wm) => eprintln!(
+                            "front: work-scoped thread note off — missing privileges {wm:?}"
+                        ),
+                        Err(_) => {
+                            eprintln!("front: work-scoped thread note off — privilege check failed")
+                        }
+                    }
+                    // 시킨 사람별 메모(마이그 289 표). 권한이 없으면 그 턴들의 메모만 닫힌다.
+                    match write::missing_in(w, n::TURN_NOTE_PRIVILEGES, &[]).await {
+                        Ok(tm) if tm.is_empty() => n::enable_turn_note(),
+                        Ok(tm) => {
+                            eprintln!(
+                                "front: per-asker thread note off — missing privileges {tm:?}"
+                            )
+                        }
+                        Err(_) => {
+                            eprintln!("front: per-asker thread note off — privilege check failed")
+                        }
+                    }
+                    Some(w.clone())
+                }
                 Ok(m) => {
                     eprintln!("front: thread note core off — missing privileges {m:?}");
                     refuse_missing_grants(&m);
@@ -3061,7 +3513,122 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: thread note core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    // EC5 — MCP `thread.decision` 쓰기. 잠금: 쓰기 풀에 `THREAD_DECISION_PRIVILEGES` 가 다 있을 때만(없으면 읽기만 된다).
+    let decision_write = match &state.write {
+        Some(w) => {
+            use harkroom_server::core::mcp::thread_decision as d;
+            match write::missing_in(w, d::THREAD_DECISION_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: thread decision writes off — missing privileges {m:?}");
+                    refuse_missing_grants(&m);
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: thread decision writes off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    // 요지판 — `message.report` 의 `facts` 칸 쓰기. 잠금: 쓰기 풀에 `THREAD_FACT_PRIVILEGES` 가 다 있을 때만(없으면 그 줄만 `unavailable`).
+    let fact_write = match &state.write {
+        Some(w) => {
+            use harkroom_server::core::mcp::thread_fact as f;
+            match write::missing_in(w, f::THREAD_FACT_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: thread fact writes off — missing privileges {m:?}");
+                    refuse_missing_grants(&m);
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: thread fact writes off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    // C7b — MCP `thread.continue`(스레드 이어 가기). 잠금: 쓰기 풀에 `THREAD_CONTINUATION_PRIVILEGES` 가 다 있을 때만(없으면 `unavailable`).
+    let continuation_write = match &state.write {
+        Some(w) => {
+            use harkroom_server::core::mcp::thread_chain as tc;
+            match write::missing_in(w, tc::THREAD_CONTINUATION_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: thread continuation writes off — missing privileges {m:?}");
+                    refuse_missing_grants(&m);
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: thread continuation writes off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    // C8 — 사람의 이음 풀기(`DELETE /threads/{rootId}/continuation`). **선택 권한**: 없으면 풀기만 `unavailable`(기동은 막지 않는다).
+    let continuation_unlink = match (&state.write, &continuation_write) {
+        (Some(w), Some(_)) => {
+            use harkroom_server::core::thread_continuation as tcn;
+            match write::missing_in(w, tcn::THREAD_CONTINUATION_UNLINK_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: thread continuation unlink off — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: thread continuation unlink off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    // 스레드 자동 제목 2단계 — MCP `thread.title`·사람 `PUT/DELETE /threads/{rootId}/title`. 잠금: 쓰기 풀에 `THREAD_TITLE_PRIVILEGES` 가 다 있을 때만.
+    let title_write = match &state.write {
+        Some(w) => {
+            use harkroom_server::core::thread_title as tt;
+            match write::missing_in(
+                w,
+                tt::THREAD_TITLE_PRIVILEGES,
+                tt::THREAD_TITLE_SEQUENCE_PRIVILEGES,
+            )
+            .await
+            {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: thread title writes off — missing privileges {m:?}");
+                    refuse_missing_grants(&m);
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: thread title writes off — privilege check failed ({})",
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3090,7 +3657,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: thread plan write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3098,6 +3665,21 @@ async fn main() {
         }
         _ => None,
     };
+    // N1 — 단계 고침 기록. 권한이 따로라 없으면 기록만 끈다(계획 쓰기는 그대로).
+    if let Some(w) = &plan_write {
+        use harkroom_server::core::mcp::plan_write as p;
+        match write::missing_in(w, p::PLAN_STEP_EDIT_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => p::set_step_edits(true),
+            Ok(m) => {
+                eprintln!("front: plan step edit log off — missing privileges {m:?}");
+                refuse_missing_grants(&m);
+            }
+            Err(e) => eprintln!(
+                "front: plan step edit log off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     let ask_write = match &state.write {
         Some(w) => {
             use harkroom_server::core::ask as a;
@@ -3111,7 +3693,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: ask card core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3201,7 +3783,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: command grant match core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3229,7 +3811,7 @@ async fn main() {
                 Err(err) => {
                     eprintln!(
                         "front: message post core off — privilege check failed ({})",
-                        err.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&err)
                     );
                     None
                 }
@@ -3255,7 +3837,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: implicit delegation core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -3280,7 +3862,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: mcp message.post core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -3302,7 +3884,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: channel members core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3324,7 +3906,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: thread model clear core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3365,7 +3947,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: permission non-owner approve core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3390,37 +3972,100 @@ async fn main() {
             Ok(m) => eprintln!("front: operator outdated notice off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: operator outdated notice off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
+    // 공통 지시문이 남의 에이전트에 실리는 글을 바꿨을 때 그 주인에게 DM 한 줄 — 글 경로·DM 칸이 다 있을 때만.
+    if let Some(w) = &post_write {
+        use harkroom_server::core::{decide_owner_notice as on, shared_instructions_apply as ap};
+        match write::missing_in(w, on::OWNER_NOTICE_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => {
+                ap::enable_notices(harkroom_server::core::msg_post::PostState {
+                    read: state.pool.clone(),
+                    write: w.clone(),
+                    implicit_ok,
+                })
+            }
+            Ok(m) => eprintln!("front: shared instructions notice off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: shared instructions notice off — privilege check failed ({})",
                 e.as_database_error().map_or("io", |_| "db")
             ),
         }
     }
-    // 실행 자격 넘김의 스레드 줄(넘긴 턴마다 한 줄) — 넘김이 `on` 이고 글 경로·이름 읽기 칸이 있을 때만.
-    // 없으면 넘김은 줄 없이 돈다(그때마다 로그 한 줄) — 켜기 전에 이 줄이 「on」 으로 찍히는지 본다.
+    // SW3 — 스위치 시험(`switch.trial` + 판정 루프). 장치 스위치(`HARKROOM_SWITCH_TRIAL=on`, 기본 꺼짐)가 켜져 있고 글 경로와
+    // 시험 장치의 권한이 다 있을 때만. 없으면 도구는 거절만 하고 루프는 뜨지 않는다 — 스위치 읽기는 그대로다.
+    let switch_trial_write = {
+        use harkroom_server::core::switch_trial as trial;
+        let dev = trial::device();
+        match (&post_write, dev.on) {
+            (_, false) => None,
+            (None, true) => {
+                eprintln!("front: switch trial off — no message post path");
+                None
+            }
+            (Some(w), true) => {
+                match write::missing_in(w, trial::SWITCH_TRIAL_PRIVILEGES, &[]).await {
+                    Ok(m) if m.is_empty() => {
+                        eprintln!(
+                            "front: switch trial on ({} trial accounts, {} openers, {} specs)",
+                            dev.accounts.len(),
+                            dev.openers.len(),
+                            trial::SPECS.len()
+                        );
+                        harkroom_server::loops::switch_trial::spawn(
+                            w.clone(),
+                            std::sync::Arc::new(harkroom_server::core::msg_post::PostState {
+                                read: state.pool.clone(),
+                                write: w.clone(),
+                                implicit_ok,
+                            }),
+                        );
+                        Some(w.clone())
+                    }
+                    Ok(m) => {
+                        eprintln!("front: switch trial off — missing privileges {m:?}");
+                        None
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "front: switch trial off — privilege check failed ({})",
+                            db_trace::kind(&e)
+                        );
+                        None
+                    }
+                }
+            }
+        }
+    };
+    // 자격 시스템 줄(단계·선호가 바뀜, 키 상한으로 같은 턴에 다른 키로 바뀜) — 단계 고르기가 `on` 이고 글 경로·이름 읽기 칸이 있을 때만.
+    // 없으면 줄 없이 돈다(그때마다 로그 한 줄) — 켜기 전에 이 줄이 「on」 으로 찍히는지 본다.
     {
-        use harkroom_server::core::cred_failover as cf;
-        if cf::mode() == Some(cf::Mode::On) {
+        use harkroom_server::core::{cred_line as cl, cred_tier as ct};
+        if ct::mode() == Some(ct::Mode::On) {
             let missing = match &post_write {
-                Some(w) => write::missing_in(w, cf::LINE_PRIVILEGES, &[])
+                Some(w) => write::missing_in(w, cl::LINE_PRIVILEGES, &[])
                     .await
                     .map(|m| (m, Some(w))),
                 None => Ok((Vec::new(), None)),
             };
             match missing {
                 Ok((m, Some(w))) if m.is_empty() => {
-                    cf::enable_line(harkroom_server::core::msg_post::PostState {
+                    cl::enable_line(harkroom_server::core::msg_post::PostState {
                         read: state.pool.clone(),
                         write: w.clone(),
                         implicit_ok,
                     });
-                    eprintln!("front: credential failover line on");
+                    eprintln!("front: credential line on");
                 }
                 Ok((_, None)) => {
-                    eprintln!("front: credential failover line off — no post path")
+                    eprintln!("front: credential line off — no post path")
                 }
                 Ok((m, _)) => {
-                    eprintln!("front: credential failover line off — missing privileges {m:?}")
+                    eprintln!("front: credential line off — missing privileges {m:?}")
                 }
-                Err(_) => eprintln!("front: credential failover line off — privilege check failed"),
+                Err(_) => eprintln!("front: credential line off — privilege check failed"),
             }
         }
     }
@@ -3447,7 +4092,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: merge results write off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3473,7 +4118,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: merge checks approval off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3495,7 +4140,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: api results core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3503,10 +4148,9 @@ async fn main() {
         }
         None => None,
     };
-    // S5.4 — `POST /agent/pr-watches/{id}/status`. 글 올리기 코어(시스템 줄)와 [`PR_WATCH_STATUS_PRIVILEGES`] 가 다 있고
-    // `HARKROOM_DELEGATION_V2` 값이 있을 때만(due 와 같은 이유).
+    // S5.4 — `POST /agent/pr-watches/{id}/status`. 글 올리기 코어(시스템 줄)와 [`PR_WATCH_STATUS_PRIVILEGES`] 가 다 있을 때만.
     let pr_watch_status_write = match &post_write {
-        Some(w) if std::env::var("HARKROOM_DELEGATION_V2").is_ok_and(|v| !v.trim().is_empty()) => {
+        Some(w) => {
             use harkroom_server::core::pr_watch_status as c;
             match write::missing_in(w, c::PR_WATCH_STATUS_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -3518,7 +4162,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: pr-watch status core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3540,7 +4184,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: thread plan auto-off core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3564,7 +4208,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp thread.plan.item auto core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -3592,7 +4236,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp obligation write core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -3607,7 +4251,168 @@ async fn main() {
             Ok(m) => eprintln!("front: delegation paths off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: delegation paths off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
+    // CL-9 N1 — 글의 칸(224)은 INSERT 에 언제나 실린다. 글 쓰기 풀에 그 칸의 INSERT 권한이 없으면 글 쓰기가 실패하므로 크게 적고
+    // 지표(`harkroom_chat_lane_blocked`)를 세운다 — `HARKROOM_REQUIRE_GRANTS=1` 이면 기동 거절.
+    if let Some(w) = &post_write {
+        use harkroom_server::core::chat_lane;
+        let missing = match write::missing_in(w, chat_lane::LANE_WRITE_PRIVILEGES, &[]).await {
+            Ok(m) => Some(m),
+            Err(e) => {
+                eprintln!(
+                    "front: chat lane privilege check failed ({})",
+                    db_trace::kind(&e)
+                );
+                None
+            }
+        };
+        let (blocked, line) = chat_lane::boot_report(missing.as_deref());
+        chat_lane::set_blocked(blocked);
+        if let Some(line) = line {
+            eprintln!("{line}");
+        }
+        if let (true, Some(m)) = (blocked, &missing) {
+            refuse_missing_grants(m);
+        }
+    }
+    // CL-9 N5 — 글을 일에 붙인다(240). 글 쓰기 풀에 `message.work_id` 쓰기 권한이 없으면 꺼진 채(지금 동작) 둔다.
+    if let Some(w) = &post_write {
+        use harkroom_server::core::message_work;
+        match write::missing_in(w, message_work::WORK_ID_WRITE_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => {
+                message_work::enable_write();
+                eprintln!("front: message work_id on");
+            }
+            Ok(m) => eprintln!("front: message work_id off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: message work_id off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
+    // P1 — `agent.call` 의 보고처는 위임 행에 보고처 칸(231)이 있을 때만 적는다. 없으면 자동 결정은 건너뛰고 `reportTo` 를 준 부름만 거절된다.
+    if let (true, Some(w)) = (mcp_delegate_ok, &post_write) {
+        use harkroom_server::core::call_report_to;
+        match write::missing_in(w, call_report_to::REPORT_TO_WRITE_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => call_report_to::enable_write(),
+            Ok(m) => eprintln!("front: call reportTo off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: call reportTo off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
+    // W1 — 깨움 행·임대에 위임 id 를 찍는다(253). 칸·권한이 없으면 꺼진 채 찍지 않는다(읽는 곳은 아직 없다).
+    if let Some(w) = &post_write {
+        use harkroom_server::core::delegation_thread;
+        match write::missing_in(w, delegation_thread::STAMP_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => delegation_thread::enable(),
+            Ok(m) => eprintln!("front: delegation thread stamp off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: delegation thread stamp off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
+    // 시킨 사람 잇기 — 임대·에이전트 글의 옆 칸에 새 값을 적는다(265·276). 칸·권한이 없으면 꺼진 채 적지 않고, 스위치
+    // `HARKROOM_PRINCIPAL_ASK`·`HARKROOM_PRINCIPAL_WAKE` 를 켜도 지금 값 그대로다.
+    if let Some(w) = &post_write {
+        use harkroom_server::core::principal_shadow;
+        match write::missing_in(w, principal_shadow::SHADOW_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => {
+                principal_shadow::enable();
+                // PR 감시 구독 칸(277)은 따로 본다 — 없으면 감시 줄에만 적지 않는다.
+                match write::missing_in(w, principal_shadow::WATCH_PRIVILEGES, &[]).await {
+                    Ok(m) if m.is_empty() => principal_shadow::enable_watch(),
+                    Ok(m) => {
+                        eprintln!(
+                            "front: principal shadow (pr watch) off — missing privileges {m:?}"
+                        )
+                    }
+                    Err(e) => eprintln!(
+                        "front: principal shadow (pr watch) off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    ),
+                }
+            }
+            Ok(m) => eprintln!("front: principal shadow off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: principal shadow off — privilege check failed ({})",
                 e.as_database_error().map_or("io", |_| "db")
+            ),
+        }
+    }
+    // 소유자 확인(`HARKROOM_OWNER_ASK`)이 쓰는 권한 — 모자라면 켰을 때 카드를 세우거나 읽지 못하므로 미리 적는다.
+    if let Some(w) = &post_write {
+        match harkroom_server::core::owner_ask::missing(w, &state.pool).await {
+            Ok(m) if m.is_empty() => {}
+            Ok(m) => eprintln!("front: owner approval not ready — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: owner approval not ready — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
+    // 권한용 일 잇기(280) — 깨움·예약·임대에 정확히 아는 일을 적는다(읽는 판정 없음). 권한이 없으면 출처만 적고 일은 비운다.
+    if let Some(w) = &post_write {
+        use harkroom_server::core::wake_origin;
+        match write::missing_in(w, wake_origin::AUTH_WORK_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => {
+                wake_origin::enable();
+                // 한도 대기의 일 비우기(283)·취소 적기(285) — 없으면 그 쓰기만 빠진다.
+                match write::missing_in(w, wake_origin::MARK_WORK_PRIVILEGES, &[]).await {
+                    Ok(m) if m.is_empty() => {}
+                    Ok(m) => {
+                        eprintln!("front: wake work link (marks) off — missing privileges {m:?}")
+                    }
+                    Err(e) => eprintln!(
+                        "front: wake work link (marks) unknown — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    ),
+                }
+                // PR 감시의 갈래(283)는 따로 본다 — 없으면 감시로 깬 턴의 일만 비운다.
+                match write::missing_in(w, wake_origin::WATCH_WORK_PRIVILEGES, &[]).await {
+                    Ok(m) if m.is_empty() => wake_origin::enable_watch(),
+                    Ok(m) => {
+                        eprintln!("front: wake work link (pr watch) off — missing privileges {m:?}")
+                    }
+                    Err(e) => eprintln!(
+                        "front: wake work link (pr watch) off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    ),
+                }
+            }
+            Ok(m) => eprintln!("front: wake work link off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: wake work link off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
+    // W2·V8 — 찍힌 위임 id 를 읽는다(스위치 `HARKROOM_DELEGATION_THREAD`: `shadow` 견주기만 · `on` update 자리만 씀). 권한이 없으면 꺼진다.
+    if let Some(w) = &post_write {
+        use harkroom_server::core::delegation_shadow;
+        match write::missing_in(w, delegation_shadow::READ_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => delegation_shadow::enable(),
+            Ok(m) => eprintln!("front: delegation thread shadow off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: delegation thread shadow off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
+    // F1c-pw2 — `agent.call` 의 부모 위임은 위임 행에 부모 칸(232)이 있을 때만 적는다. 없으면 비운 채 지금처럼 돈다.
+    if let (true, Some(w)) = (mcp_delegate_ok, &post_write) {
+        use harkroom_server::core::call_parent;
+        match write::missing_in(w, call_parent::PARENT_WRITE_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => call_parent::enable_write(),
+            Ok(m) => eprintln!("front: call parent off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: call parent off — privilege check failed ({})",
+                db_trace::kind(&e)
             ),
         }
     }
@@ -3630,7 +4435,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp turn.wake core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -3662,7 +4467,7 @@ async fn main() {
                     Err(e) => {
                         eprintln!(
                             "front: mcp artifact.publish core off — privilege check failed ({})",
-                            e.as_database_error().map_or("io", |_| "db")
+                            db_trace::kind(&e)
                         );
                         false
                     }
@@ -3721,33 +4526,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: mcp skill.propose core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
-                    );
-                    false
-                }
-            },
-            None => false,
-        };
-    // S5.4 lane c — MCP `message.post` 의 비지 않은 `agentModels`. 글 쓰기 풀에 고르기 행 칸이 다 있을 때만 — 아니면 TS.
-    let mcp_picks_ok = mcp_post_ok
-        && match &post_write {
-            Some(w) => match write::missing_in(
-                w,
-                harkroom_server::core::agent_model_picks::AGENT_MODEL_PICKS_PRIVILEGES,
-                &[],
-            )
-            .await
-            {
-                Ok(m) if m.is_empty() => true,
-                Ok(m) => {
-                    eprintln!("front: mcp agentModels core off — missing privileges {m:?}");
-                    refuse_missing_grants(&m);
-                    false
-                }
-                Err(e) => {
-                    eprintln!(
-                        "front: mcp agentModels core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     false
                 }
@@ -3774,7 +4553,7 @@ async fn main() {
                 Err(err) => {
                     eprintln!(
                         "front: message edit core off — privilege check failed ({})",
-                        err.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&err)
                     );
                     None
                 }
@@ -3801,7 +4580,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: message delete core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3823,7 +4602,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: inbox read core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3845,7 +4624,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: turn lease core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3853,6 +4632,18 @@ async fn main() {
         }
         _ => None,
     };
+    // V10b — 턴 임대의 기기 넘김(스위치 `HARKROOM_LEASE_HANDOVER`, 기본 꺼짐). 발급 길이 잡은 줄·스레드 임대를 읽을 수 있을 때만 연다.
+    if let Some(w) = &lease_write {
+        use harkroom_server::core::turn_lease as l;
+        match write::missing_in(w, l::LEASE_HANDOVER_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => l::enable_handover(),
+            Ok(m) => eprintln!("front: lease handover off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: lease handover off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // C6a-2 — 스레드 처리 상태(`PUT /inbox/threads/{rootId}`). 쓰기 풀에 그 권한이 다 있을 때만 — 아니면 TS 에 남는다.
     let inbox_thread_write = match &state.write {
         Some(w) => {
@@ -3873,7 +4664,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: inbox thread core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3887,6 +4678,12 @@ async fn main() {
     let thread_model_set = match (&post_write, operator_on) {
         (Some(w), true) => {
             use harkroom_server::core::thread_model_set as c;
+            {
+                use harkroom_server::core::thread_models_read as tm;
+                let set = matches!(write::missing_in(w, tm::HARNESS_SET_PRIVILEGES, &[]).await, Ok(m) if m.is_empty());
+                tm::WRITE_HARNESS_SET.store(set, std::sync::atomic::Ordering::Relaxed);
+                eprintln!("front: thread model set harness set write={set}");
+            }
             match write::missing_in(w, c::THREAD_MODEL_SET_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
                 Ok(m) => {
@@ -3897,7 +4694,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: thread model set core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3923,7 +4720,7 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: thread credential routes off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
+                        db_trace::kind(&e)
                     );
                     None
                 }
@@ -3944,7 +4741,7 @@ async fn main() {
             Err(e) => {
                 eprintln!(
                     "front: agent model-options core off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 false
             }
@@ -3973,7 +4770,7 @@ async fn main() {
                         Err(e) => {
                             eprintln!(
                                 "front: thread turns signal off — privilege check failed ({})",
-                                e.as_database_error().map_or("io", |_| "db")
+                                db_trace::kind(&e)
                             );
                             false
                         }
@@ -3986,10 +4783,7 @@ async fn main() {
         {
             Ok(l) => Some(l),
             Err(e) => {
-                eprintln!(
-                    "front: relay session copy off ({})",
-                    e.as_database_error().map_or("io", |_| "db")
-                );
+                eprintln!("front: relay session copy off ({})", db_trace::kind(&e));
                 None
             }
         },
@@ -4023,6 +4817,15 @@ async fn main() {
         core_routes.router = core_routes.router.merge(reads.router);
         core_routes.http.extend(reads.http);
         core_routes.sockets.extend(reads.sockets);
+        // 링크 미리보기 요약(`POST /messages/previews`·`POST /attachments/meta`). 읽기 풀만 쓴다.
+        let previews = harkroom_server::core::ref_previews::routes(
+            state.pool.clone(),
+            auth.clone(),
+            state.cors.clone(),
+        );
+        core_routes.router = core_routes.router.merge(previews.router);
+        core_routes.http.extend(previews.http);
+        core_routes.sockets.extend(previews.sockets);
         // C1e-1 — 채널 읽기(GET 9줄). 읽기 풀만 쓴다.
         let channels = harkroom_server::core::channels::routes(
             state.pool.clone(),
@@ -4084,6 +4887,16 @@ async fn main() {
             core_routes.router = core_routes.router.merge(cf.router);
             core_routes.http.extend(cf.http);
             core_routes.sockets.extend(cf.sockets);
+        }
+        if thread_results_read {
+            let tr = harkroom_server::core::thread_results_read::routes(
+                state.pool.clone(),
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(tr.router);
+            core_routes.http.extend(tr.http);
+            core_routes.sockets.extend(tr.sockets);
         }
         if thread_models_read {
             let tm = harkroom_server::core::thread_models_read::routes(
@@ -4172,7 +4985,7 @@ async fn main() {
                     rv::GATES_ENV
                 );
             }
-            let r = rv::routes(w, gates, auth.clone(), state.cors.clone());
+            let r = rv::routes(w, auth.clone(), state.cors.clone());
             core_routes.router = core_routes.router.merge(r.router);
             core_routes.http.extend(r.http);
             core_routes.sockets.extend(r.sockets);
@@ -4269,6 +5082,25 @@ async fn main() {
             core_routes.router = core_routes.router.merge(m.router);
             core_routes.http.extend(m.http);
             core_routes.sockets.extend(m.sockets);
+        }
+        // codex PermissionRequest hook — 자기가 세운 정확한 명령 카드의 답 읽기(`POST /agent/command-requests/state`).
+        // 쓰기 풀에 `STATE_PRIVILEGES` 가 다 있을 때만(fail-closed). 처음 묻는 임대가 요청을 차지한다(그 턴만, mig 252).
+        if let Some(w) = &state.write {
+            use harkroom_server::core::command_request_state as crs;
+            match write::missing_in(w, crs::STATE_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => {
+                    let st = crs::StateState {
+                        read: state.pool.clone(),
+                        write: w.clone(),
+                    };
+                    let r = crs::routes(st, auth.clone(), state.cors.clone());
+                    core_routes.router = core_routes.router.merge(r.router);
+                    core_routes.http.extend(r.http);
+                    core_routes.sockets.extend(r.sockets);
+                }
+                Ok(m) => eprintln!("front: command request state off — missing privileges {m:?}"),
+                Err(e) => eprintln!("front: command request state off — {e}"),
+            }
         }
         // C1b-1b — 채널·스레드 목록(`GET /channels/{id}/messages`). 같은 경로의 `POST` 는 fallback 으로 TS.
         let lists = harkroom_server::core::msg_list::routes(
@@ -4447,6 +5279,16 @@ async fn main() {
             core_routes.http.extend(ml.http);
             core_routes.sockets.extend(ml.sockets);
         }
+        if let Some(write) = work_line_revoke {
+            let wl = harkroom_server::core::work_line_revoke::routes(
+                write,
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(wl.router);
+            core_routes.http.extend(wl.http);
+            core_routes.sockets.extend(wl.sockets);
+        }
         // S5.4 AT6 — 자동화 고치기. 권한이 다 있을 때만 — 아니면 TS 에 남는다.
         if let Some(write) = automation_patch {
             let ap = harkroom_server::core::automation_patch::routes(
@@ -4499,6 +5341,37 @@ async fn main() {
                 auth.clone(),
                 state.cors.clone(),
                 exec_credential_rename,
+                exec_line_status,
+            );
+            core_routes.router = core_routes.router.merge(xc.router);
+            core_routes.http.extend(xc.http);
+            core_routes.sockets.extend(xc.sockets);
+        }
+        // K1 — 키 넣기 한 동작. 권한·키링이 다 있을 때만.
+        if let Some(st) = exec_key_enter {
+            let xc =
+                harkroom_server::core::exec_key_enter::routes(st, auth.clone(), state.cors.clone());
+            core_routes.router = core_routes.router.merge(xc.router);
+            core_routes.http.extend(xc.http);
+            core_routes.sockets.extend(xc.sockets);
+        }
+        // 키를 한곳에서 넣고 다루기. 권한·키링이 다 있을 때만.
+        if let Some(st) = exec_key_central {
+            let xc = harkroom_server::core::exec_key_central::routes(
+                st,
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(xc.router);
+            core_routes.http.extend(xc.http);
+            core_routes.sockets.extend(xc.sockets);
+        }
+        // K2b — 키 바꾸기. 권한·키링이 다 있을 때만.
+        if let Some(st) = exec_key_replace {
+            let xc = harkroom_server::core::exec_key_replace::routes(
+                st,
+                auth.clone(),
+                state.cors.clone(),
             );
             core_routes.router = core_routes.router.merge(xc.router);
             core_routes.http.extend(xc.http);
@@ -4576,6 +5449,20 @@ async fn main() {
             core_routes.http.extend(ac.http);
             core_routes.sockets.extend(ac.sockets);
         }
+        // 공통 지시문 6줄. 권한이 다 있을 때만. 받기·미리보기까지 9줄.
+        if let Some(write) = shared_instructions_write {
+            let si = harkroom_server::core::shared_instructions::routes(
+                harkroom_server::core::shared_instructions::SharedInstructionsState {
+                    write,
+                    trust: state.trust.clone(),
+                },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(si.router);
+            core_routes.http.extend(si.http);
+            core_routes.sockets.extend(si.sockets);
+        }
         // S5.4 AC4 — keys PUT·agent/activity 2줄. 권한이 다 있을 때만 — 아니면 TS 에 남는다.
         if let Some(write) = keys_activity_write {
             let ka = harkroom_server::core::account_keys_activity::routes(
@@ -4633,6 +5520,14 @@ async fn main() {
             core_routes.sockets.extend(sr.sockets);
         }
         if let Some(st) = agent_secret_reveal {
+            let st = match &post_write {
+                Some(w) => st.with_post(harkroom_server::core::msg_post::PostState {
+                    read: state.pool.clone(),
+                    write: w.clone(),
+                    implicit_ok,
+                }),
+                None => st,
+            };
             let ar = harkroom_server::core::agent_secret_reveal::routes(
                 st,
                 auth.clone(),
@@ -4691,6 +5586,21 @@ async fn main() {
             core_routes.router = core_routes.router.merge(sr.router);
             core_routes.http.extend(sr.http);
             core_routes.sockets.extend(sr.sockets);
+        }
+        // env 정리 ⑤-a — 한도 설정 읽기(+ 쓰기 권한이 있으면 저장) 줄. 읽기 칸 권한이 있을 때만.
+        if workspace_limits_on {
+            let wl = harkroom_server::core::workspace_limits::routes(
+                harkroom_server::core::workspace_limits::LimitsState {
+                    read: state.pool.clone(),
+                    write: workspace_limits_write.clone(),
+                    trust: state.trust.clone(),
+                },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(wl.router);
+            core_routes.http.extend(wl.http);
+            core_routes.sockets.extend(wl.sockets);
         }
         // S5.4 TP1 — 계획판 읽기 1줄. 권한이 있을 때만 — 아니면 TS 에 남는다(시작·관리자·자동 끄기·MCP 쓰기는 언제나 TS).
         if thread_plan_read_on {
@@ -4911,6 +5821,31 @@ async fn main() {
             core_routes.router = core_routes.router.merge(pa.router);
             core_routes.http.extend(pa.http);
             core_routes.sockets.extend(pa.sockets);
+        }
+        // C8 — 스레드 이어 가기 사람 길(읽기·잇기·풀기). 잇기 쓰기 권한이 있을 때만.
+        if let Some(write) = continuation_write.clone() {
+            let cr = harkroom_server::core::thread_continuation::routes(
+                harkroom_server::core::thread_continuation::ContinuationState {
+                    write,
+                    unlink: continuation_unlink.clone(),
+                },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(cr.router);
+            core_routes.http.extend(cr.http);
+            core_routes.sockets.extend(cr.sockets);
+        }
+        // 스레드 제목 — 사람이 고치기·비우기. 쓰기 권한이 있을 때만(없으면 라우트가 없다 → 앱은 연필을 숨기지 않고 실패를 알린다).
+        if let Some(write) = title_write.clone() {
+            let tr = harkroom_server::core::thread_title::routes(
+                harkroom_server::core::thread_title::TitleState { write },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(tr.router);
+            core_routes.http.extend(tr.http);
+            core_routes.sockets.extend(tr.sockets);
         }
         // S5.4 TP4 — 계획 관리 에이전트 바꾸기. MCP 계획 쓰기(같은 쓰기 경로·같은 권한)가 켜졌을 때만 — 아니면 TS 에 남는다.
         if let Some(write) = plan_write.clone() {
@@ -5167,8 +6102,21 @@ async fn main() {
         }
         // S5.4 — grant 거두기 1줄. 권한이 있을 때만 — 아니면 TS 에 남는다.
         if let Some(write) = account_grant_revoke_write {
+            let need = harkroom_server::core::account_grants_expired::EXPIRED_GRANTS_PRIVILEGES;
+            let clear_expired = match write::missing_in(&write, need, &[]).await {
+                Ok(m) if m.is_empty() => true,
+                Ok(m) => {
+                    eprintln!("front: expired grants clear off — missing privileges {m:?}");
+                    false
+                }
+                Err(_) => {
+                    eprintln!("front: expired grants clear off — privilege check failed");
+                    false
+                }
+            };
             let gr = harkroom_server::core::account_grant_revoke::routes(
                 harkroom_server::core::account_grant_revoke::AccountGrantRevokeState {
+                    clear_expired,
                     write,
                     trust: state.trust.clone(),
                 },
@@ -5189,6 +6137,7 @@ async fn main() {
                     patch_write: agent_patch_write.clone(),
                     patch_rename: agent_patch_rename,
                     patch_disable: agent_patch_disable,
+                    patch_codex_sandbox: agent_patch_codex_sandbox,
                     trust: state.trust.clone(),
                 },
                 auth.clone(),
@@ -5256,27 +6205,19 @@ async fn main() {
             core_routes.http.extend(ad.http);
             core_routes.sockets.extend(ad.sockets);
         }
-        // S5.4 — 고를 수 있는 모델 목록 쓰기 1줄. 권한이 있을 때만 — 아니면 TS 에 남는다.
-        if let Some(write) = pickable_models_write {
-            let pm = harkroom_server::core::pickable_models::routes(
-                harkroom_server::core::pickable_models::PickableModelsState {
+        // X5a — 하네스 집합 설정 2줄. 권한이 있을 때만 — 없으면 404(앱은 절을 그리지 않는다).
+        if let Some(write) = agent_harness_write {
+            let ah = harkroom_server::core::agent_harness::routes(
+                harkroom_server::core::agent_harness::AgentHarnessState {
                     write,
-                    // `clearOutside: true` 는 글 올리기 코어·풀기 권한이 다 있을 때만 Rust — 아니면 그 갈래만 TS.
-                    clear: thread_model_clear.clone().map(|w| {
-                        harkroom_server::core::msg_post::PostState {
-                            read: state.pool.clone(),
-                            write: w,
-                            implicit_ok,
-                        }
-                    }),
                     trust: state.trust.clone(),
                 },
                 auth.clone(),
                 state.cors.clone(),
             );
-            core_routes.router = core_routes.router.merge(pm.router);
-            core_routes.http.extend(pm.http);
-            core_routes.sockets.extend(pm.sockets);
+            core_routes.router = core_routes.router.merge(ah.router);
+            core_routes.http.extend(ah.http);
+            core_routes.sockets.extend(ah.sockets);
         }
         // S5.4 — 보관소 잠그기 1줄. 권한이 있을 때만 — 아니면 TS 에 남는다(열기 POST 는 `step_up_open`).
         if let Some(write) = step_up_end_write {
@@ -5370,9 +6311,6 @@ async fn main() {
                 state.pool.clone(),
                 auth.clone(),
                 state.cors.clone(),
-                harkroom_server::core::agent_memory_read::background_switch_known(
-                    std::env::var("HARKROOM_BACKGROUND_ENABLED").ok().as_deref(),
-                ),
             );
             core_routes.router = core_routes.router.merge(am.router);
             core_routes.http.extend(am.http);
@@ -5565,6 +6503,11 @@ async fn main() {
                 delegation: mcp_deleg_write,
                 grant: grant_write,
                 note: note_write,
+                decision: decision_write,
+                fact: fact_write,
+                title: title_write.clone(),
+                continuation: continuation_write,
+                switch_trial: switch_trial_write,
                 plan_read: thread_plan_read_on,
                 plan_write,
                 plan_auto_off: plan_manager_post.clone().map(std::sync::Arc::new),
@@ -5576,6 +6519,7 @@ async fn main() {
                 automation: automation_write,
                 automation_run: automation_run_write,
                 runner_version: runner_version_write,
+                runner_device: runner_device_write,
                 inbox_lease: inbox_lease_write,
                 inbox_poll_write,
                 inbox_hub: Some(core.hub.clone()),
@@ -5585,7 +6529,6 @@ async fn main() {
                 delegate: mcp_post.clone().filter(|_| mcp_delegate_ok),
                 wake: mcp_post.clone().filter(|_| mcp_wake_ok),
                 skill: mcp_post.clone().filter(|_| mcp_skill_ok),
-                agent_picks: mcp_post.clone().filter(|_| mcp_picks_ok),
                 artifact: mcp_post
                     .clone()
                     .filter(|_| mcp_artifact_ok)
@@ -5606,7 +6549,6 @@ async fn main() {
                 relay: relay_cell.clone(),
                 leak: leak_guard_any,
                 presence: presence_cell.clone(),
-                switches: harkroom_server::core::mcp::route::AdmitSwitches::from_env(),
             },
             auth.clone(),
             state.cors.clone(),
@@ -5627,6 +6569,7 @@ async fn main() {
                 op_hub.clone(),
                 harkroom_server::core::operator::OpTiming::from_env(),
             );
+            direct_parts = Some((state.pool.clone(), write.clone(), core.hub.clone()));
             let op = harkroom_server::core::operator::routes(
                 operators,
                 auth.clone(),
@@ -5667,6 +6610,7 @@ async fn main() {
                     state.pool.clone(),
                     write.clone(),
                 )));
+                relay::set_process_relay(hub.clone());
                 let presence = relay_live::PresenceMark::new(
                     write.clone(),
                     Some(relay_attention::online_hook(write.clone())),
@@ -5755,12 +6699,55 @@ async fn main() {
         }
         harkroom_server::core::review_verdict::Mode::Off => {}
     }
+    // s245 한도 대기 스위치(`HARKROOM_QUOTA_WAIT`, 기본 꺼짐) — 꺼져 있어도 한 줄(운영에서 방식을 로그로 확인한다).
+    eprintln!(
+        "front: quota wait {}",
+        harkroom_server::core::quota_wait::switch_for(None)
+            .0
+            .label()
+    );
+    // 오퍼레이터 직접 연결 입구 — 중계 주소가 있고 오퍼레이터 표면이 이 프로세스에 섰을 때만.
+    let entrance = match (direct_cfg, direct_parts) {
+        (Some(cfg), Some((pool, write, hub))) => {
+            use harkroom_server::direct;
+            match direct::start(
+                cfg,
+                app.clone(),
+                pool,
+                write,
+                hub.subscribe(),
+                direct::Timing::default(),
+            )
+            .await
+            {
+                Ok(e) => {
+                    direct::set_process_info(e.info.clone());
+                    eprintln!("front: direct entrance on");
+                    Some(e)
+                }
+                Err(e) => {
+                    eprintln!("front: refusing to start - {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        (Some(_), None) => {
+            eprintln!("front: direct entrance off - operator routes are not on this server");
+            None
+        }
+        (None, _) => None,
+    };
     eprintln!("front: listening on :{port}");
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown())
+    .with_graceful_shutdown(async move {
+        shutdown().await;
+        if let Some(e) = entrance {
+            e.close().await;
+        }
+    })
     .await
     .expect("serve");
 }
@@ -5801,7 +6788,7 @@ async fn seed_claim_with_write_pool(write: Option<&sqlx::PgPool>, hash: &str) {
         Err(e) => {
             eprintln!(
                 "front: claim token NOT seeded — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                db_trace::kind(&e)
             );
         }
     }
@@ -5821,30 +6808,41 @@ fn require_grants(v: Option<&str>) -> bool {
     matches!(v, Some("1" | "true"))
 }
 
-/// `DATABASE_WRITE_URL` 이 있으면 쓰기 풀([`WRITE_POOL_CONNECTIONS`])을 연다. 연결이 안 되거나 [`write::REQUIRED_PRIVILEGES`] 중 빠진 것이 있으면
+/// `DATABASE_WRITE_URL` 이 있으면 쓰기 풀([`WRITE_POOL_CONNECTIONS`])을 연다. 연결이 안 되거나 [`write::REQUIRED_PRIVILEGES`]·관계 함수의 권한 중 빠진 것이 있으면
 /// 쓰는 줄을 켜지 않는다(`None`) — 반쯤 되는 쓰기보다 TS 로 넘기는 편이 안전하다. 읽는 줄은 그대로 뜬다.
 async fn open_write_pool() -> Option<sqlx::PgPool> {
     let url = std::env::var("DATABASE_WRITE_URL")
         .ok()
         .filter(|u| !u.is_empty())?;
     // 인증 기록은 이 풀을 기다리지 않는다(`auth::record` 가 응답 뒤로 돌린다). P4a, security 가용성 권고.
-    let pool = match request_pool_options(WRITE_POOL_CONNECTIONS)
-        .connect(&url)
-        .await
+    let opts = db_trace::options(&url, "hk-write");
+    let pool = match async {
+        db_trace::with_work(request_pool_options(WRITE_POOL_CONNECTIONS), "hk-write")
+            .connect_with(opts?)
+            .await
+    }
+    .await
     {
         Ok(p) => p,
         Err(e) => {
             eprintln!(
                 "front: write pool off — connect failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                db_trace::kind(&e)
             );
             return None;
         }
     };
-    match write::missing_privileges(&pool).await {
+    // 호출 게이트가 관계 함수로 판정한다(`core/use_relation.rs`) — 함수나 읽기 권한이 없으면 부름이 모두 오류가 되므로 여기서 같이 본다.
+    let missing = async {
+        let mut m = write::missing_privileges(&pool).await?;
+        m.extend(harkroom_server::core::use_relation::missing(&pool).await?);
+        Ok::<_, sqlx::Error>(m)
+    };
+    match missing.await {
         Ok(m) if m.is_empty() => {
             eprintln!("front: write pool on");
             enable_measure(&pool).await;
+            enable_work_cost(&pool).await;
             enable_work_shadow(&pool).await;
             enable_turn_end_judge(&pool).await;
             enable_work_run(&pool).await;
@@ -5854,10 +6852,13 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             enable_secret_device(&pool).await;
             enable_thread_home(&pool).await;
             enable_gate_shadow(&pool).await;
+            check_grant_key(&pool).await;
             enable_work_route(&pool).await;
             enable_objective(&pool).await;
             enable_piece_verdict(&pool).await;
             enable_ledger_mandate(&pool).await;
+            enable_auth_work_shadow(&pool).await;
+            check_use_grant_revoke(&pool).await;
             Some(pool)
         }
         Ok(m) => {
@@ -5868,10 +6869,70 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
         Err(e) => {
             eprintln!(
                 "front: write pool off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                db_trace::kind(&e)
             );
             None
         }
+    }
+}
+
+/// 관계 함수를 읽기 풀에서도 부를 수 있나 — 그림 단추·체크와 `agent.call` 의 앞 판정은 읽기 역할로 호출 게이트를 부른다.
+/// 쓰기 풀의 확인([`open_write_pool`])은 쓰기 역할만 본다.
+async fn check_relation_read(pool: &sqlx::PgPool) {
+    match harkroom_server::core::use_relation::missing(pool).await {
+        Ok(m) if m.is_empty() => eprintln!("front: relation read on"),
+        Ok(m) => {
+            eprintln!("front: relation read — read role is missing privileges {m:?}");
+            refuse_missing_grants(&m);
+        }
+        Err(e) => eprintln!(
+            "front: relation read — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
+    }
+}
+
+/// 사용 허용 정리(`core/use_grant_revoke.rs`)의 권한을 기록한다. 모자라도 라우트는 그대로 뜬다 — 고칠 줄이 있는 요청만 오류로 되돌아간다.
+/// 허용 쓰기(`core/use_grant_write.rs`)는 정리 권한까지 다 있을 때만 켠다.
+async fn check_use_grant_revoke(pool: &sqlx::PgPool) {
+    use harkroom_server::core::use_grant_revoke::USE_GRANT_REVOKE_PRIVILEGES;
+    use harkroom_server::core::use_grant_write;
+    match use_grant_write::missing(pool).await {
+        Ok(m) if m.is_empty() => {
+            use_grant_write::enable();
+            eprintln!("front: use grant write on");
+        }
+        Ok(m) => eprintln!("front: use grant write off — missing {m:?}"),
+        Err(e) => eprintln!(
+            "front: use grant write off — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
+    }
+    match write::missing_in(pool, USE_GRANT_REVOKE_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => eprintln!("front: use grant revoke on"),
+        Ok(m) => eprintln!("front: use grant revoke — missing privileges {m:?}"),
+        Err(e) => eprintln!(
+            "front: use grant revoke — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
+    }
+}
+
+/// V9a — 작업별 비용을 쓰는 때 합산한다(`work_cost_turn`·`work_cost`). 권한이 모자라면 켜지 않는다(합산만 빠지고 나머지는 그대로).
+/// 켜지면 배경에서 한 번 따라잡는다 — 첫 기동의 옛 줄 되채움과, 꺼져 있던 동안 빠진 줄.
+async fn enable_work_cost(pool: &sqlx::PgPool) {
+    use harkroom_server::core::work_cost;
+    match write::missing_in(pool, work_cost::WORK_COST_WRITE_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: work cost write on");
+            work_cost::enable(pool.clone());
+            work_cost::catch_up_in_background();
+        }
+        Ok(m) => eprintln!("front: work cost write off — missing privileges {m:?}"),
+        Err(e) => eprintln!(
+            "front: work cost write off — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
     }
 }
 
@@ -5896,10 +6957,6 @@ async fn enable_measure(pool: &sqlx::PgPool) {
 /// D1 그림자 — 위임마다 하위 작업 행(`work`). 권한이 모자라면 켜지 않는다(기록만 빠지고 나머지는 그대로).
 async fn enable_work_shadow(pool: &sqlx::PgPool) {
     use harkroom_server::core::work_shadow;
-    if work_shadow::switch_from_env() == work_shadow::Switch::Off {
-        eprintln!("front: work shadow off — switch");
-        return;
-    }
     match write::missing_in(
         pool,
         work_shadow::WORK_SHADOW_PRIVILEGES,
@@ -5914,7 +6971,7 @@ async fn enable_work_shadow(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: work shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: work shadow off — privilege check failed ({})",
-            e.as_database_error().map_or("io", |_| "db")
+            db_trace::kind(&e)
         ),
     }
 }
@@ -5934,32 +6991,35 @@ async fn enable_path_wait(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: path wait shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: path wait shadow off — privilege check failed ({})",
-            e.as_database_error().map_or("io", |_| "db")
+            db_trace::kind(&e)
         ),
     }
 }
 
 /// DQ1 그림자 — 같은 담당을 다시 불러 앞 의무가 대체될 때 「열린 의무였나·턴이 돌고 있었나」를 기록만 한다
-/// (`core/delegation_queue.rs`). 스위치가 꺼져 있거나 권한이 모자라면 켜지 않는다 — 위임은 그대로 선다.
+/// (`core/delegation_queue.rs`). 권한이 모자라면 기록하지 않는다 — 위임은 그대로 선다. 스위치(등록부 `HARKROOM_DELEGATION_QUEUE`)는
+/// 부름마다 읽는다(스위치 표로 실행 중에 바뀔 수 있어 기동 때 가르지 않는다).
 async fn enable_delegation_queue(pool: &sqlx::PgPool) {
     use harkroom_server::core::delegation_queue;
-    if !delegation_queue::switch_from_env() {
-        return;
-    }
     match write::missing_in(pool, delegation_queue::DELEGATION_QUEUE_PRIVILEGES, &[]).await {
         Ok(m) if m.is_empty() => {
-            eprintln!("front: delegation queue shadow on (records only)");
+            eprintln!(
+                "front: delegation queue record ready (switch now: {})",
+                harkroom_server::core::switches::read(
+                    &harkroom_server::core::switches::DELEGATION_QUEUE
+                )
+            );
             delegation_queue::enable(pool.clone());
         }
         Ok(m) => eprintln!("front: delegation queue shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: delegation queue shadow off — privilege check failed ({})",
-            e.as_database_error().map_or("io", |_| "db")
+            db_trace::kind(&e)
         ),
     }
 }
 
-/// I2d 턴 ↔ 작업 잇기 — 임대가 설 때 잡은 줄에 턴을 적고(잡기 스위치 `HARKROOM_WORK_CLAIM`), 뿌리 작업을 `running`·`waiting` 으로
+/// I2d 턴 ↔ 작업 잇기 — 임대가 설 때 잡은 줄에 턴을 적고(잡기 권한이 있을 때), 뿌리 작업을 `running`·`waiting` 으로
 /// 옮긴다(스위치 `HARKROOM_WORK_RUN`, 기본 꺼짐). 권한이 모자란 쪽은 켜지 않는다(나머지는 그대로 돈다).
 async fn enable_work_run(pool: &sqlx::PgPool) {
     use harkroom_server::core::{work, work_claim, work_run};
@@ -5974,11 +7034,10 @@ async fn enable_work_run(pool: &sqlx::PgPool) {
             false
         }
     };
-    let note = work_claim::switch_from_env()
-        && has(
-            write::missing_in(pool, work_claim::WORK_CLAIM_PRIVILEGES, &[]).await,
-            "work claim turn note",
-        );
+    let note = has(
+        write::missing_in(pool, work_claim::WORK_CLAIM_PRIVILEGES, &[]).await,
+        "work claim turn note",
+    );
     let run = work_run::switch_from_env()
         && has(
             write::missing_in(
@@ -6061,7 +7120,7 @@ async fn enable_objective_loop(pool: &sqlx::PgPool) {
             }
         }
     }
-    // LP3 헛돎 멈춤 — `on` 이고 멈춤 권한(작업 닫기·사건·카드 푸시·카드 답)이 있을 때만. 없으면 회차 상한까지 그대로 돈다.
+    // LP3 헛돎 멈춤 — `on` 이고 멈춤 권한(작업 닫기·사건·카드 푸시·카드 답)이 있을 때만. (회차 수·진전 없는 회차 수로 멈추는 트리거는 걷었다 — 옛 카드의 답 길만 쓴다.)
     let mut stall = false;
     if post.is_some() {
         let needed = [
@@ -6129,7 +7188,7 @@ async fn enable_objective_loop(pool: &sqlx::PgPool) {
 }
 
 /// 턴이 서지 않은 위임 감시 — 읽기 권한이 다 있을 때만 켠다. 턴 끝 판정이 켜진 뒤에 부른다. 알림은 목적 루프의 위임자 알림이
-/// 켜져 있을 때만 나간다(`objective_loop::lead_notice_pool`). 기한 루프(`HARKROOM_DELEGATION_V2` 가 있을 때 뜬다)가 돈다.
+/// 켜져 있을 때만 나간다(`objective_loop::lead_notice_pool`). 기한 루프가 돈다.
 async fn enable_no_turn_sweep(pool: &sqlx::PgPool) {
     use harkroom_server::core::delegation_recall as dr;
     let needed = [dr::RECALL_PRIVILEGES, dr::UNJUDGED_PRIVILEGES].concat();
@@ -6160,36 +7219,105 @@ async fn enable_root_budget(pool: &sqlx::PgPool) {
     }
 }
 
-/// 실행 자격 넘김 — 스위치(`HARKROOM_CRED_FAILOVER`, 기본 off)가 켜져 있고 한도 표지 표의 권한이 다 있을 때만.
-/// `shadow` 는 넘겼을 판정만 적고, `on` 은 한도인 줄을 건너뛰어 허용 목록의 다음 줄로 답한다.
-async fn enable_cred_failover(pool: &sqlx::PgPool) {
-    use harkroom_server::core::cred_failover as cf;
-    let Some(mode) = cf::mode_from_env() else {
+/// AG3 — 고르기 새 규칙 그림자. 스위치(`HARKROOM_RUN_RESOLVE=shadow`, 기본 off)가 켜져 있고 줄 상태 읽기 권한이 다 있을 때만.
+/// 견준 결과를 적기만 한다 — 자격 고르기의 답은 바뀌지 않는다.
+async fn enable_run_resolve(pool: &sqlx::PgPool) {
+    use harkroom_server::core::{exec_line_status, run_resolve};
+    if !run_resolve::switch_from_env() {
+        return;
+    }
+    match write::missing_in(pool, exec_line_status::LINE_STATUS_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: run resolve on (shadow)");
+            run_resolve::enable();
+        }
+        Ok(m) => eprintln!("front: run resolve off — missing privileges {m:?}"),
+        Err(_) => eprintln!("front: run resolve off — privilege check failed"),
+    }
+}
+
+/// 한도 표지 적기(키 하루 상한 · 구독 한도 알림) — 단계 고르기가 `on` 일 때만 부른다. 권한이 없으면 표지만 안 적고 고르기는 그대로 돈다.
+async fn enable_cred_limit(pool: &sqlx::PgPool) {
+    use harkroom_server::core::cred_limit as cl;
+    match write::missing_in(pool, cl::LIMIT_MARK_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: credential limit marks on");
+            cl::enable_marks();
+        }
+        Ok(m) => {
+            eprintln!("front: credential limit marks off — missing privileges {m:?}");
+            return;
+        }
+        Err(_) => {
+            eprintln!("front: credential limit marks off — privilege check failed");
+            return;
+        }
+    }
+    // 구독 한도 알림(`POST /agent/exec-combo/credential/limit`)은 임대에 적힌 자격 줄을 읽는다 — 그 권한이 없으면 알림만 적지 않는다.
+    match write::missing_in(pool, cl::LIMIT_REPORT_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => cl::enable_limit_report(),
+        Ok(m) => eprintln!("front: credential limit report off — missing privileges {m:?}"),
+        Err(_) => eprintln!("front: credential limit report off — privilege check failed"),
+    }
+}
+
+/// X3a(D10) — 임대 발급 때 자격을 한 번 골라 임대에 적는다. 자격 고르기가 켜졌고 임대 자격 칸을 읽고 적을 권한이 있을 때만.
+/// 단계 고르기 스위치와 따로다 — 꺼져 있으면 발급은 그대로고 턴 답이 예전처럼 고른다.
+async fn enable_lease_pick(pool: &sqlx::PgPool) {
+    use harkroom_server::core::lease_pick as lp;
+    match write::missing_in(pool, lp::LEASE_PICK_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: lease credential pick on");
+            lp::enable_lease_pick();
+        }
+        Ok(m) => eprintln!("front: lease credential pick off — missing privileges {m:?}"),
+        Err(_) => eprintln!("front: lease credential pick off — privilege check failed"),
+    }
+}
+
+/// X3 — 단계 거름·점수로 자격 고르기. 스위치(`HARKROOM_CRED_TIER`, 기본 off)가 켜져 있고 발급 때 고르기가 켜졌고 읽기 권한이
+/// 다 있을 때만. `shadow` 는 고른 답을 적기만, `on` 은 임대 발급 때 이 고르기로 답한다.
+async fn enable_cred_tier(pool: &sqlx::PgPool) {
+    use harkroom_server::core::{cred_tier as ct, lease_pick as lp};
+    let Some(mode) = ct::mode_from_env() else {
         return;
     };
-    match write::missing_in(pool, cf::CRED_FAILOVER_PRIVILEGES, &[]).await {
+    if !lp::lease_pick_enabled() {
+        eprintln!("front: credential tier off — lease credential pick is off");
+        return;
+    }
+    match write::missing_in(pool, ct::CRED_TIER_PRIVILEGES, &[]).await {
         Ok(m) if m.is_empty() => {
             eprintln!(
-                "front: credential failover on ({})",
-                if mode == cf::Mode::On { "on" } else { "shadow" }
+                "front: credential tier on ({})",
+                if mode == ct::Mode::On { "on" } else { "shadow" }
             );
-            cf::enable(mode);
-            // 풀·로컬 방식 턴은 턴 답을 묻지 않는다 — 임대 발급 때 받은 줄과 넘김 줄을 남긴다(`on` 만).
-            if mode == cf::Mode::On {
-                cf::enable_lease_note(pool.clone());
+            ct::enable(mode);
+            if mode == ct::Mode::On {
+                enable_cred_limit(pool).await;
             }
-            // 구독 한도 알림(`POST /agent/exec-combo/credential/limit`)은 임대에 적힌 자격 줄을 읽는다 — 그 권한이 없으면
-            // 넘김은 그대로 두고 알림만 적지 않는다.
-            match write::missing_in(pool, cf::LIMIT_REPORT_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => cf::enable_limit_report(),
-                Ok(m) => eprintln!("front: credential limit report off — missing privileges {m:?}"),
+            // N3 — 「바쁨」 규칙(임대 수 ≥ 풀의 계정 수면 기다림)을 걷었는지 한 줄(기동 때의 값이다 — 스위치 표로 뒤에 바뀔 수 있다).
+            eprintln!(
+                "front: credential busy rule {} ({})",
+                if ct::no_busy() { "dropped" } else { "kept" },
+                ct::NO_BUSY_ENV
+            );
+            // X5b — 하네스 집합으로 고르기(`on` 일 때만 쓰인다). 권한이 없으면 첫 하네스 하나로 고른다(지금 그대로) — 기동은 막지 않는다.
+            match write::missing_in(pool, ct::HARNESS_PICK_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => {
+                    eprintln!("front: credential harness set pick on");
+                    ct::enable_harness_pick();
+                }
+                Ok(m) => {
+                    eprintln!("front: credential harness set pick off — missing privileges {m:?}")
+                }
                 Err(_) => {
-                    eprintln!("front: credential limit report off — privilege check failed")
+                    eprintln!("front: credential harness set pick off — privilege check failed")
                 }
             }
         }
-        Ok(m) => eprintln!("front: credential failover off — missing privileges {m:?}"),
-        Err(_) => eprintln!("front: credential failover off — privilege check failed"),
+        Ok(m) => eprintln!("front: credential tier off — missing privileges {m:?}"),
+        Err(_) => eprintln!("front: credential tier off — privilege check failed"),
     }
 }
 
@@ -6229,6 +7357,17 @@ async fn enable_key_budget(pool: &sqlx::PgPool) {
                     "unset"
                 }
             );
+            // 중계가 센 값(290)은 표 권한이 있을 때만 합에 넣는다 — 없다고 상한 판정이 꺼지지 않게 따로 본다.
+            use harkroom_server::core::relay_usage::RELAY_USAGE_PRIVILEGES;
+            match write::missing_in(pool, RELAY_USAGE_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => key_budget::enable_relay_sum(),
+                Ok(m) => {
+                    eprintln!("front: key budget without relay usage — missing privileges {m:?}")
+                }
+                Err(_) => {
+                    eprintln!("front: key budget without relay usage — privilege check failed")
+                }
+            }
             key_budget::enable(pool.clone(), mode);
         }
         Ok(m) => eprintln!("front: key budget off — missing privileges {m:?}"),
@@ -6249,17 +7388,12 @@ async fn enable_loop_shadow(pool: &sqlx::PgPool) {
     }
 }
 
-/// I2c 턴 끝 판정 — 임대가 끝날 때 판정을 작업 사건으로 적는다. 위임 그림자와 같은 스위치이고, 권한이 모자라면 켜지 않는다
-/// (기록만 빠지고 나머지는 그대로). 스위치가 `on` 이고 닫기 권한까지 있으면 판정대로 뿌리 작업을 닫고 옛 뿌리를 정리한다 —
+/// I2c 턴 끝 판정 — 임대가 끝날 때 판정을 작업 사건으로 적는다. 언제나 켬(옛 스위치 `HARKROOM_TURN_END_JUDGE` 는 걷었다)이고, 권한이 모자라면 켜지 않는다
+/// (기록만 빠지고 나머지는 그대로). 닫기 권한까지 있으면 판정대로 뿌리 작업을 닫고 옛 뿌리를 정리한다 —
 /// 닫기 권한이 없으면 `shadow` 로 돈다. 켤 때 닫히지 않은 옛 뿌리 작업을 세어 한 줄 남긴다.
 async fn enable_turn_end_judge(pool: &sqlx::PgPool) {
-    use harkroom_server::core::{turn_end_judge, work_shadow};
-    let switch = work_shadow::switch_from_env();
-    if switch == work_shadow::Switch::Off {
-        eprintln!("front: turn end judge off — switch");
-        return;
-    }
-    let db = |e: &sqlx::Error| e.as_database_error().map_or("io", |_| "db");
+    use harkroom_server::core::turn_end_judge;
+    let db = |e: &sqlx::Error| db_trace::kind(e);
     match write::missing_in(
         pool,
         turn_end_judge::TURN_JUDGE_PRIVILEGES,
@@ -6269,17 +7403,15 @@ async fn enable_turn_end_judge(pool: &sqlx::PgPool) {
     {
         Ok(m) if m.is_empty() => {
             let mut mode = turn_end_judge::Mode::Shadow;
-            if switch == work_shadow::Switch::On {
-                match write::missing_in(pool, turn_end_judge::TURN_CLOSE_PRIVILEGES, &[]).await {
-                    Ok(m) if m.is_empty() => mode = turn_end_judge::Mode::On,
-                    Ok(m) => eprintln!(
-                        "front: turn end judge stays shadow — missing close privileges {m:?}"
-                    ),
-                    Err(e) => eprintln!(
-                        "front: turn end judge stays shadow — privilege check failed ({})",
-                        db(&e)
-                    ),
+            match write::missing_in(pool, turn_end_judge::TURN_CLOSE_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => mode = turn_end_judge::Mode::On,
+                Ok(m) => {
+                    eprintln!("front: turn end judge stays shadow — missing close privileges {m:?}")
                 }
+                Err(e) => eprintln!(
+                    "front: turn end judge stays shadow — privilege check failed ({})",
+                    db(&e)
+                ),
             }
             let on = mode == turn_end_judge::Mode::On;
             eprintln!(
@@ -6368,7 +7500,19 @@ async fn enable_device_allow(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: device allow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: device allow off — privilege check failed ({})",
-            e.as_database_error().map_or("io", |_| "db")
+            db_trace::kind(&e)
+        ),
+    }
+}
+
+/// 7일 도구 허가를 시킨 사람별로 가를 수 있는가(`core/grant_key.rs`) — 기본 키와 칸 권한. 모자라면 스위치를 켜도 가르지 않는다.
+async fn check_grant_key(pool: &sqlx::PgPool) {
+    match harkroom_server::core::grant_key::check(pool).await {
+        Ok(m) if m.is_empty() => eprintln!("front: grant key ready"),
+        Ok(m) => eprintln!("front: grant key off — missing {m:?}"),
+        Err(e) => eprintln!(
+            "front: grant key off — check failed ({})",
+            db_trace::kind(&e)
         ),
     }
 }
@@ -6398,7 +7542,7 @@ async fn enable_gate_shadow(pool: &sqlx::PgPool) {
                     Err(e) => {
                         eprintln!(
                             "front: !!! device gate ON refused — privilege check failed ({}); staying shadow",
-                            e.as_database_error().map_or("io", |_| "db")
+                            db_trace::kind(&e)
                         );
                         false
                     }
@@ -6427,7 +7571,7 @@ async fn enable_gate_shadow(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: gate shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: gate shadow off — privilege check failed ({})",
-            e.as_database_error().map_or("io", |_| "db")
+            db_trace::kind(&e)
         ),
     }
 }
@@ -6453,7 +7597,7 @@ async fn enable_secret_device(pool: &sqlx::PgPool) {
         Err(e) => {
             eprintln!(
                 "front: !!! secret device check OFF — privilege check failed ({}) (asked {want:?})",
-                e.as_database_error().map_or("io", |_| "db")
+                db_trace::kind(&e)
             );
             false
         }
@@ -6503,32 +7647,46 @@ async fn enable_thread_home(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: thread home shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: thread home shadow off — privilege check failed ({})",
-            e.as_database_error().map_or("io", |_| "db")
+            db_trace::kind(&e)
         ),
     }
 }
 
-/// G1 원장 위임장 그림자(`shadow`·`on`)와 실제 판정 갈래(`on` 만). `HARKROOM_LEDGER_MANDATE` 가 둘 다 아니거나 권한이 모자라면 켜지 않는다 — 머지 판정은 그대로 돈다.
+/// G1 원장 위임장 기록과 실제 판정 갈래 — 언제나 켬(옛 스위치 `HARKROOM_LEDGER_MANDATE` 는 걷었다). 권한이 모자라면 켜지 않는다 — 머지 판정은 그대로 돈다.
 async fn enable_ledger_mandate(pool: &sqlx::PgPool) {
     use harkroom_server::core::{ledger_mandate, mandate_line_match};
-    if ledger_mandate::switch_from_env() == ledger_mandate::Switch::Off {
-        return;
-    }
     let mut need = ledger_mandate::LEDGER_MANDATE_PRIVILEGES.to_vec();
     need.extend_from_slice(mandate_line_match::MERGE_CHECKS_MANDATE_PRIVILEGES);
     match write::missing_in(pool, &need, &[]).await {
         Ok(m) if m.is_empty() => {
             eprintln!("front: ledger mandate shadow on");
             ledger_mandate::enable(pool.clone());
-            if ledger_mandate::switch_from_env() == ledger_mandate::Switch::On {
-                eprintln!("front: ledger mandate judge on");
-                ledger_mandate::enable_judge();
-            }
+            eprintln!("front: ledger mandate judge on");
+            ledger_mandate::enable_judge();
         }
         Ok(m) => eprintln!("front: ledger mandate shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: ledger mandate shadow off — privilege check failed ({})",
-            e.as_database_error().map_or("io", |_| "db")
+            db_trace::kind(&e)
+        ),
+    }
+}
+
+/// 일에 묶은 위임장으로 본 머지 판정의 기록 — 읽기만 하고 판정은 그대로다. 권한이 모자라면 기록하지 않는다.
+async fn enable_auth_work_shadow(pool: &sqlx::PgPool) {
+    use harkroom_server::core::{auth_work_shadow, mandate_line_match, wake_origin};
+    let mut need = auth_work_shadow::SHADOW_PRIVILEGES.to_vec();
+    need.extend_from_slice(mandate_line_match::MERGE_CHECKS_MANDATE_PRIVILEGES);
+    need.extend_from_slice(wake_origin::AUTH_WORK_PRIVILEGES);
+    match write::missing_in(pool, &need, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: auth work merge shadow on");
+            auth_work_shadow::enable(pool.clone());
+        }
+        Ok(m) => eprintln!("front: auth work merge shadow off — missing privileges {m:?}"),
+        Err(e) => eprintln!(
+            "front: auth work merge shadow off — privilege check failed ({})",
+            db_trace::kind(&e)
         ),
     }
 }
@@ -6565,7 +7723,7 @@ async fn require_wake(read: &sqlx::PgPool, write: Option<&sqlx::PgPool>) {
             Err(e) => {
                 eprintln!(
                     "front: refusing to start — wake privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
+                    db_trace::kind(&e)
                 );
                 std::process::exit(1);
             }
@@ -6573,7 +7731,7 @@ async fn require_wake(read: &sqlx::PgPool, write: Option<&sqlx::PgPool>) {
     }
 }
 
-/// PX5 조각 판정 — MCP `piece.verdict` 가 판정 한 줄을 쓸 풀. 스위치 둘(`HARKROOM_SELF_SPLIT`·`HARKROOM_PIECE_VERDICT`)이 켜져 있을 때만
+/// PX5 조각 판정 — MCP `piece.verdict` 가 판정 한 줄을 쓸 풀. 스위치(`HARKROOM_PIECE_VERDICT`)가 켜져 있을 때만
 /// 권한을 대조하고, 모자라면 켜지 않는다(그 도구는 `piece_verdict_disabled` 로 답한다). 꺼져 있으면 권한도 보지 않는다.
 async fn enable_piece_verdict(pool: &sqlx::PgPool) {
     use harkroom_server::core::piece_verdict as pv;
@@ -6607,34 +7765,31 @@ async fn enable_objective(pool: &sqlx::PgPool) {
     }
 }
 
-/// B2 글 → 작업 라우팅. `HARKROOM_WORK_ROUTE=off` 거나 권한이 모자라면 켜지 않는다 — 기록만 빠지고 글 올리기는 그대로 돈다.
-/// `on` 이고 `work` 고치기 권한이 있으면 글이 간 열린 작업의 시각도 고친다. 없으면 `shadow` 로 돈다.
+/// B2 글 → 작업 라우팅(언제나 켬 — 옛 스위치 `HARKROOM_WORK_ROUTE` 는 걷었다). 권한이 모자라면 켜지 않는다 — 기록만 빠지고
+/// 글 올리기는 그대로 돈다. `work` 고치기 권한이 있으면 글이 간 열린 작업의 시각도 고친다. 없으면 `shadow` 로 돈다.
 async fn enable_work_route(pool: &sqlx::PgPool) {
     use harkroom_server::core::{work, work_route};
-    let switch = work_route::switch_from_env();
-    if switch == work_route::Switch::Off {
-        eprintln!("front: work route off — switch");
-        return;
-    }
-    let db = |e: &sqlx::Error| e.as_database_error().map_or("io", |_| "db");
+    let db = |e: &sqlx::Error| db_trace::kind(e);
     let seq = work::WORK_SEQUENCE_PRIVILEGES;
     match write::missing_in(pool, work_route::WORK_ROUTE_PRIVILEGES, seq).await {
         Ok(m) if m.is_empty() => {
             let mut on = false;
-            if switch == work_route::Switch::On {
-                match write::missing_in(pool, work_route::WORK_ROUTE_ON_PRIVILEGES, &[]).await {
-                    Ok(m) if m.is_empty() => on = true,
-                    Ok(m) => eprintln!("front: work route stays shadow — missing privileges {m:?}"),
-                    Err(e) => eprintln!(
-                        "front: work route stays shadow — privilege check failed ({})",
-                        db(&e)
-                    ),
-                }
+            match write::missing_in(pool, work_route::WORK_ROUTE_ON_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => on = true,
+                Ok(m) => eprintln!("front: work route stays shadow — missing privileges {m:?}"),
+                Err(e) => eprintln!(
+                    "front: work route stays shadow — privilege check failed ({})",
+                    db(&e)
+                ),
             }
+            // P2a 쪼개기 — `HARKROOM_WORK_ROUTE_SPLIT`(기본 off). 꺼져 있으면 예전과 같다.
+            let split = work_route::split_from_env();
             eprintln!(
-                "front: work route on ({})",
-                if on { "on" } else { "shadow" }
+                "front: work route on ({}, split {})",
+                if on { "on" } else { "shadow" },
+                split.as_str()
             );
+            work_route::set_split(split);
             work_route::enable(pool.clone(), on);
         }
         Ok(m) => eprintln!("front: work route off — missing privileges {m:?}"),
@@ -6672,7 +7827,7 @@ async fn enable_memory_hybrid(
     embedder: Option<&std::sync::Arc<harkroom_server::embed::Embedder>>,
 ) {
     use harkroom_server::core::mem_hybrid as mh;
-    let db = |e: &sqlx::Error| e.as_database_error().map_or("io", |_| "db");
+    let db = |e: &sqlx::Error| db_trace::kind(e);
     if !mh::switch_on(std::env::var(mh::SWITCH_ENV).ok().as_deref()) {
         eprintln!("front: memory hybrid off ({} not on)", mh::SWITCH_ENV);
         return;
@@ -6818,10 +7973,14 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
     // 풀 둘 — 문지기(잠금) 연결 전용 `gate` 와 sweep 이 쓰는 `pool`. 잠금 연결을 쥔 채 같은 풀에서 sweep 연결을 빌리면 루프가 겹칠 때
     // 풀이 바닥나 sweep 이 acquire 시한에 걸린다. gate 는 루프 수만큼(한 루프는 tick 하나에 잠금 연결 하나), pool 은 sweep 몫(wake 는
     // 한 건 트랜잭션 + 커밋 뒤 이벤트 = 2).
-    let open = |max: u32| loop_pool_options(max).connect(&url);
+    let open = async |max: u32, name: &'static str| {
+        db_trace::with_work(loop_pool_options(max), name)
+            .connect_with(db_trace::options(&url, name)?)
+            .await
+    };
     let (gate, pool) = match (
-        open(LOOP_GATE_CONNECTIONS).await,
-        open(LOOP_SWEEP_CONNECTIONS).await,
+        open(LOOP_GATE_CONNECTIONS, "hk-gate").await,
+        open(LOOP_SWEEP_CONNECTIONS, "hk-sweep").await,
     ) {
         (Ok(g), Ok(p)) => (g, p),
         _ => {
@@ -6942,25 +8101,20 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
         Ok(m) => eprintln!("front: loop permission.expire off — missing privileges {m:?}"),
         Err(e) => eprintln!("front: loop permission.expire off — privilege check failed: {e}"),
     }
-    // S5.4 L1 — 위임 기한 스윕. 스위치(`HARKROOM_DELEGATION_V2`) 값을 모르면 v0/v1 을 못 고르므로 띄우지 않는다(TS 에 남는다).
-    match delegation_deadline::v2_switch(std::env::var("HARKROOM_DELEGATION_V2").ok().as_deref()) {
-        None => eprintln!("front: loop delegation.deadline off — HARKROOM_DELEGATION_V2 unset"),
-        Some(v2) => match write::missing_in(
-            &pool,
-            delegation_deadline::DELEGATION_DEADLINE_PRIVILEGES,
-            delegation_deadline::DELEGATION_DEADLINE_SEQUENCE_PRIVILEGES,
-        )
-        .await
-        {
-            Ok(m) if m.is_empty() => {
-                eprintln!("front: loop delegation.deadline on (v2={v2})");
-                delegation_deadline::spawn(gate.clone(), pool.clone(), v2);
-            }
-            Ok(m) => eprintln!("front: loop delegation.deadline off — missing privileges {m:?}"),
-            Err(e) => {
-                eprintln!("front: loop delegation.deadline off — privilege check failed: {e}")
-            }
-        },
+    // S5.4 L1 — 위임 기한 스윕. 위임 v2 는 언제나 켬(옛 스위치 `HARKROOM_DELEGATION_V2` 는 걷었다).
+    match write::missing_in(
+        &pool,
+        delegation_deadline::DELEGATION_DEADLINE_PRIVILEGES,
+        delegation_deadline::DELEGATION_DEADLINE_SEQUENCE_PRIVILEGES,
+    )
+    .await
+    {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: loop delegation.deadline on");
+            delegation_deadline::spawn(gate.clone(), pool.clone(), true);
+        }
+        Ok(m) => eprintln!("front: loop delegation.deadline off — missing privileges {m:?}"),
+        Err(e) => eprintln!("front: loop delegation.deadline off — privilege check failed: {e}"),
     }
     // C5c-4 — event_outbox 정리(보존 5분이 지난 줄, 1분마다). 문지기 이름 `outbox.prune`.
     match write::missing_in(&pool, outbox_prune::OUTBOX_PRUNE_PRIVILEGES, &[]).await {
@@ -7020,9 +8174,8 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
         Ok(m) => eprintln!("front: loop automation off — missing privileges {m:?}"),
         Err(e) => eprintln!("front: loop automation off — privilege check failed: {e}"),
     }
-    // C5c-3a — 백그라운드 회차 닫기. 스위치는 TS 와 같은 env.
-    let bg_on =
-        bg::background_enabled(std::env::var("HARKROOM_BACKGROUND_ENABLED").ok().as_deref());
+    // C5c-3a — 백그라운드 회차 닫기. 서버 쪽 백그라운드는 언제나 켬(옛 스위치 `HARKROOM_BACKGROUND_ENABLED` 는 걷었다).
+    let bg_on = true;
     match write::missing_in(&pool, bg::BG_PRIVILEGES, &[]).await {
         Ok(m) if m.is_empty() => {
             eprintln!("front: loop bg on");
@@ -7149,13 +8302,8 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
     // C5c-3b-2 — 백그라운드 회차 생산(distill → cleanup → organize, 1시간에 한 번). 문지기 이름 `bg.produce` — 주인이 rust 일 때만 돈다.
     match write::missing_in(&pool, bg_produce::BG_PRODUCE_PRIVILEGES, &[]).await {
         Ok(m) if m.is_empty() => {
-            let max = bg_produce::daily_max(
-                std::env::var("HARKROOM_BACKGROUND_DAILY_MAX")
-                    .ok()
-                    .as_deref(),
-            );
             eprintln!("front: loop bg.produce on (enabled={bg_on})");
-            bg_produce::spawn(gate, pool, bg_on, max);
+            bg_produce::spawn(gate, pool, bg_on);
         }
         Ok(m) => eprintln!("front: loop bg.produce off — missing privileges {m:?}"),
         Err(e) => eprintln!("front: loop bg.produce off — privilege check failed: {e}"),
@@ -7232,10 +8380,10 @@ const WRITE_POOL_CONNECTIONS: u32 = 4;
 ///
 /// | 역할 | 몫 | 파드 1 | 파드 2 |
 /// |---|---|---|---|
-/// | 읽기(`DATABASE_URL`) | 읽기 풀 4 + core outbox 리스너 1 | 5 | 10 |
-/// | 쓰기(`DATABASE_WRITE_URL`) | 쓰기 풀 4 + 루프 문지기 16 + sweep 3 + 루프 outbox 리스너 1 | 24 | 48 |
-// 파드 2 대에서도 읽기 역할 한도(운영 12) 안 — 읽기 풀 + core 리스너 1. 늘리면 컴파일이 멈춘다.
-const _: () = assert!(2 * (READ_POOL_CONNECTIONS + 1) <= 12);
+/// | 읽기(`DATABASE_URL`) | 읽기 풀 4 + core outbox 리스너 1 + 감시(`db_trace::watch`) 1 | 6 | 12 |
+/// | 쓰기(`DATABASE_WRITE_URL`) | 쓰기 풀 4 + 루프 문지기 17 + sweep 3 + 루프 outbox 리스너 1 + 감시(`db_trace::watch`) 1 | 26 | 52 |
+// 파드 2 대에서도 12 까지 — 읽기 풀 + core 리스너 1 + 감시 1. 읽기 역할 한도(운영 14)에 2 를 남긴다. 늘리면 컴파일이 멈춘다.
+const _: () = assert!(2 * (READ_POOL_CONNECTIONS + 2) <= 12);
 // 검색은 읽기 풀의 일부만 쥔다 — 남은 자리로 인증 확인·목록 읽기가 돈다(검색 지연이 로그인 확인까지 막은 12-04 사건).
 const _: () = assert!(
     (harkroom_server::core::mcp::search::SEARCH_CONCURRENCY as u32) < READ_POOL_CONNECTIONS

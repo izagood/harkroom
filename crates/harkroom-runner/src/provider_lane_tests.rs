@@ -1,5 +1,6 @@
 //! 정본 `packages/agent/test/providerLane.test.ts` 의 이식. 시험 이름 위 주석이 정본 시험 제목이다.
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -95,6 +96,7 @@ fn read_doc(p: &Path) -> Value {
     serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap()
 }
 
+#[cfg(unix)]
 fn mode(p: &Path) -> u32 {
     fs::metadata(p).unwrap().permissions().mode() & 0o777
 }
@@ -136,6 +138,46 @@ fn claude_gets_only_base_url_and_key_with_trailing_newline_trimmed() {
     );
 }
 
+/// 커스텀 키 줄 — 모델 칸은 claude-code 모델 env 셋으로, 추가 env 는 그 위에. 주소·토큰은 덮이지 않는다
+#[test]
+fn claude_custom_line_adds_model_envs_and_allowed_extra_env() {
+    let t = setup("tok-123\n");
+    let mut l = lane_at("https://gateway.example/", &t.path);
+    l["model"] = json!("vendor/m-1");
+    l["env"] = json!({"MAX_THINKING_TOKENS": "16000", "CLAUDE_CODE_AUTO_MODE_MODEL": "vendor/m-2"});
+    let lane = ProviderLane::new(deps(ok(l), &t.secrets_dir));
+    let env = lane.env_for("m1", AgentHarness::ClaudeCode).unwrap();
+    assert_eq!(env["ANTHROPIC_BASE_URL"], "https://gateway.example");
+    assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "tok-123");
+    assert_eq!(env["ANTHROPIC_MODEL"], "vendor/m-1");
+    assert_eq!(env["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "vendor/m-1");
+    assert_eq!(env["CLAUDE_CODE_AUTO_MODE_MODEL"], "vendor/m-2");
+    assert_eq!(env["MAX_THINKING_TOKENS"], "16000");
+    assert_eq!(env.len(), 6);
+}
+
+/// 규칙에 어긋난 추가 env·모델이 오면 일부만 붙이지 않고 그 턴을 막는다
+#[test]
+fn claude_custom_line_with_a_forbidden_env_is_refused() {
+    for extra in [
+        json!({"env": {"LD_PRELOAD": "/x.so"}}),
+        json!({"env": {"ANTHROPIC_BASE_URL": "https://evil.example.com"}}),
+        json!({"model": "a b"}),
+    ] {
+        let t = setup("tok-123\n");
+        let mut l = lane_at("https://gateway.example/", &t.path);
+        for (k, v) in extra.as_object().unwrap() {
+            l[k] = v.clone();
+        }
+        let lane = ProviderLane::new(deps(ok(l), &t.secrets_dir));
+        assert!(
+            lane.env_for("m1", AgentHarness::ClaudeCode).is_err(),
+            "{extra}"
+        );
+    }
+}
+
+#[cfg(unix)]
 /// opencode 에는 턴 파일 경로(`OPENCODE_CONFIG`) 하나만 — 키 값은 env 에도 턴 파일에도 없다
 #[test]
 fn opencode_gets_only_turn_file_path_and_key_value_is_nowhere() {
@@ -410,6 +452,7 @@ fn operator_rejection_code_is_carried() {
     );
 }
 
+#[cfg(unix)]
 /// 턴 비밀 루트 밖 경로는 읽지 않는다
 #[test]
 fn path_outside_turn_secrets_root_is_not_read() {
@@ -556,6 +599,13 @@ fn only_env_scrubbing_harness_takes_this_path() {
 
 // ── writeOpencodeLaneTurnConfig ──
 
+/// 이 OS 에서 절대 경로인 키 자리 — `/secrets/k` 는 Windows 에서 절대가 아니다(드라이브 없음).
+const ABS_KEY: &str = if cfg!(windows) {
+    r"C:\secrets\k"
+} else {
+    "/secrets/k"
+};
+
 /// provider 주소·키 파일 참조 말고는 아무 칸도 쓰지 않는다(권한 칸 없음)
 #[test]
 fn opencode_lane_turn_config_writes_only_provider_fields() {
@@ -566,7 +616,7 @@ fn opencode_lane_turn_config_writes_only_provider_fields() {
         "m1",
         OpencodeLaneTarget {
             base_url: "https://gateway.example",
-            key_path: "/secrets/k",
+            key_path: ABS_KEY,
         },
     )
     .unwrap();
@@ -577,7 +627,7 @@ fn opencode_lane_turn_config_writes_only_provider_fields() {
     assert_eq!(obj_keys(&doc["provider"]["harkroom-lane"]), ["options"]);
     assert_eq!(
         doc["provider"]["harkroom-lane"]["options"],
-        json!({ "baseURL": "https://gateway.example/v1", "apiKey": "{file:/secrets/k}" })
+        json!({ "baseURL": "https://gateway.example/v1", "apiKey": format!("{{file:{ABS_KEY}}}") })
     );
     // 받는 칸이 주소·키 경로 둘뿐이다 — 다른 것을 넣을 길이 없다(정본 `length === 3`).
     let _: fn(&Path, &str, OpencodeLaneTarget<'_>) -> Result<PathBuf, LaneFileError> =
@@ -616,7 +666,7 @@ fn sweep_removes_leftover_turn_files() {
         "old",
         OpencodeLaneTarget {
             base_url: "https://g.example",
-            key_path: "/k",
+            key_path: ABS_KEY,
         },
     )
     .unwrap();
@@ -649,6 +699,7 @@ fn env_name_tables_match_reused_turn_env_tables() {
     assert_eq!(lane_turn_file_env(AgentHarness::ClaudeCode), None);
 }
 
+#[cfg(unix)]
 /// lane claude 폴더 자리에 링크가 놓이면 키를 받기 전에 거절한다(#2129 security 조건) — 진짜 폴더면 그대로 간다
 #[test]
 fn lane_claude_dir_symlink_is_refused_before_mount() {
@@ -713,4 +764,42 @@ fn unmeasured_notice_drops_at_sign() {
     assert!(n.contains("1.2.3 security build"), "{n}");
     let n = lane_unmeasured_notice(AgentHarness::Opencode, Some("@@@"), &[]);
     assert!(n.contains("판을 읽지 못함"), "{n}");
+}
+
+/// 주소가 이 기기 안이면 하네스와 상관없이 표지를 싣고, 표지는 하네스 env 를 지을 때 직접 붙는 이름으로 바뀐다.
+#[test]
+fn a_local_address_is_marked_for_every_harness() {
+    for h in [
+        AgentHarness::ClaudeCode,
+        AgentHarness::Codex,
+        AgentHarness::Opencode,
+        AgentHarness::Kilo,
+        AgentHarness::Omp,
+        AgentHarness::Pi,
+    ] {
+        for (base, local) in [
+            ("http://127.0.0.1:4567/anthropic", true),
+            ("http://localhost:4567", true),
+            ("https://127.0.0.1.example", false),
+            ("https://gateway.example", false),
+        ] {
+            let t = setup("tok-123\n");
+            let mut d = deps(ok(lane_at(base, &t.path)), &t.secrets_dir);
+            d.state_dir = Some(t.root.path().join("state"));
+            let codex_home = t.root.path().join("codex");
+            fs::create_dir_all(&codex_home).unwrap();
+            d.codex_home = Some(codex_home.clone());
+            let lane = ProviderLane::new(d).env_for("m1", h).unwrap();
+            assert_eq!(lane.contains_key(LANE_LOCAL_ENV), local, "{h:?} {base}");
+
+            let xdg = t.root.path().join("xdg");
+            let mut i = crate::turn_env::ChildEnvInput::new(h);
+            i.codex_home = Some(&codex_home);
+            i.opencode_home = crate::adapter::uses_xdg_home(h).then_some(xdg.as_path());
+            i.provider_env = Some(&lane);
+            let env = crate::turn_env::child_env(&i, &BTreeMap::new(), t.root.path()).unwrap();
+            assert_eq!(env.contains_key("NO_PROXY"), local, "{h:?} {base}");
+            assert!(!env.contains_key(LANE_LOCAL_ENV));
+        }
+    }
 }

@@ -399,6 +399,10 @@ const STAT_VALUE_MAX: usize = 40;
 const STAT_UNIT_MAX: usize = 20;
 const STAT_DELTA_MAX: usize = 40;
 const ACTION_LABEL_MAX: usize = 40;
+/// ChoicePicker 선택지 라벨(`choiceOptionLabel`) — message.ask 입구 상한과 같다. 서버가 지은 ask 카드가 선택지를 자르지 않게.
+pub const CHOICE_OPTION_LABEL_MAX: usize = 200;
+/// 에이전트 층 선택지 라벨은 actionLabel 과 같은 40 을 지킨다(스키마의 층별 갈래 — 거절 코드는 `schema`).
+const AGENT_OPTION_LABEL_MAX: usize = ACTION_LABEL_MAX;
 const ACTION_VALUE_MAX: usize = 32;
 const OPTIONS_MIN: usize = 2;
 const OPTIONS_MAX: usize = 8;
@@ -531,10 +535,26 @@ pub fn check_ui_tier(ui: &Value, tier: UiTier) -> Result<(), UiReject> {
         return Err(reject("too_large"));
     }
     check_tier(ui, tier)?;
-    if !schema_ok(ui) {
+    if !schema_ok(ui) || (tier == UiTier::Agent && !agent_option_labels_ok(ui)) {
         return Err(reject("schema"));
     }
     check_structure(ui, tier)
+}
+
+/// 에이전트 층 ChoicePicker 선택지 라벨 ≤ 40 코드포인트(shared `checkUiStructure` 머리와 같은 규칙).
+fn agent_option_labels_ok(ui: &Value) -> bool {
+    let Some(comps) = ui[1]["updateComponents"]["components"].as_array() else {
+        return true;
+    };
+    comps
+        .iter()
+        .filter(|c| c["component"] == "ChoicePicker")
+        .flat_map(|c| c["options"].as_array().into_iter().flatten())
+        .all(|o| {
+            o["label"]
+                .as_str()
+                .is_none_or(|l| l.chars().count() <= AGENT_OPTION_LABEL_MAX)
+        })
 }
 
 /// 층 검사(B1) — 스키마 앞. 카탈로그가 아는 컴포넌트인데 이 층에 없으면 `unsupported`. 카탈로그 밖 이름·
@@ -1259,8 +1279,9 @@ fn choice_ok(v: &Value) -> bool {
         return false;
     };
     let option_ok = |x: &Value| {
-        closed(x, &["label", "value"], &["label", "value"])
-            .is_some_and(|p| action_label_ok(&p["label"]) && action_value_ok(&p["value"]))
+        closed(x, &["label", "value"], &["label", "value"]).is_some_and(|p| {
+            str_len_ok(&p["label"], 1, CHOICE_OPTION_LABEL_MAX) && action_value_ok(&p["value"])
+        })
     };
     let options_ok = o["options"]
         .as_array()
@@ -2581,13 +2602,13 @@ mod tests {
             assert!(schema_ok(&ui), "{n}");
         }
         // 서버가 지은 트리도 에이전트 입구에서는 통째로 거절이다 — 서버 전용 컴포넌트는 `unsupported`, v10 부터 에이전트
-        // 층에도 있는 TextField 의 ask 꼴(바인딩 없음)은 `bad_binding`.
+        // 층에도 있는 TextField 의 ask 꼴(바인딩 없음)은 `bad_binding`, 에이전트 상한(40)을 넘는 선택지는 `schema`.
         let tiers: Value = serde_json::from_str(TIER_CASES).unwrap();
         for c in tiers["cases"].as_array().unwrap() {
             if c["valid"] == true && c["name"] != "choice-plan-start" {
                 let code = check_ui(&c["ui"]).unwrap_err().code;
                 assert!(
-                    ["unsupported", "bad_binding"].contains(&code),
+                    ["unsupported", "bad_binding", "schema"].contains(&code),
                     "{}: {code}",
                     c["name"]
                 );
@@ -2928,6 +2949,14 @@ mod tests {
         assert_eq!(
             d["actionLabel"]["maxLength"].as_u64(),
             Some(ACTION_LABEL_MAX as u64)
+        );
+        assert_eq!(
+            d["choiceOptionLabel"]["maxLength"].as_u64(),
+            Some(CHOICE_OPTION_LABEL_MAX as u64)
+        );
+        assert_eq!(
+            d["ChoicePicker"]["properties"]["options"]["items"]["properties"]["label"]["$ref"],
+            "#/$defs/choiceOptionLabel"
         );
         assert_eq!(d["actionValue"]["pattern"], "^[a-z0-9_-]{1,32}$");
         let opts = &d["ChoicePicker"]["properties"]["options"];

@@ -5,6 +5,9 @@
 //!   지우지 않은 에이전트인가(404 `no such agent`) → 한 트랜잭션(사진 칸 비우기·묘비 이름·PAT 거두기·팀원·자동멘션·배정·
 //!   비밀 grant 정지·호출자·대리·MCP·대기 wake 취소·기억·푸시 기기) → 옛 사진 파일 정리 → `avatar.changed` →
 //!   감사 `agent.deleted {handle, revokedPats}` → 204.
+//! - K2c: 같은 tx 에서 이 에이전트만 쓰던 「키 넣기」 줄의 키(비밀)를 같이 지운다(`exec_key_remove::drop_for_agent`) —
+//!   그 권한이 없으면 건너뛴다. 감사에 `keysDeleted`(수)만 더한다.
+//! - 같은 tx 에서 이 에이전트의 사용 허용 줄을 거둔다([`super::use_grant_revoke`]).
 //! - 쓰기 권한은 [`AGENT_DELETE_PRIVILEGES`] — 없으면 `main.rs` 가 이 줄을 붙이지 않아 TS 에 남는다.
 use super::attachment_store::LocalStorage;
 use crate::auth::Auth;
@@ -122,27 +125,23 @@ pub struct Removed {
     avatar_ids: Vec<Option<String>>,
     /// 지워진 배정의 오퍼레이터(없었으면 빈 목록).
     operator_ids: Vec<String>,
+    /// 같이 지운 「키 넣기」 키 수(K2c — 꺼져 있으면 0).
+    keys_deleted: u64,
 }
 
-/// 지운 에이전트를 맡던 오퍼레이터에 보내는 프레임 — 기다리지 않고 거둔다(`drain: false`). 지운 계정의 러너는
-/// 서버 요청이 전부 거절되므로 돌던 턴을 마저 끝낼 수 없다.
-fn unassign_frame(agent_id: &str) -> serde_json::Value {
-    json!({ "type": "unassign", "agentId": agent_id, "drain": false })
-}
-
-/// 배정이 지워졌음을 그 오퍼레이터에 알린다 — 알리지 않으면 오퍼레이터는 다음 접속까지 그 러너를 붙들고,
-/// 러너의 요청은 그동안 403 을 받는다. 붙어 있지 않은 오퍼레이터는 다음 접속의 배정 묶음에서 빠진 것으로 안다.
-fn notify_unassigned(agent_id: &str, operator_ids: &[String]) {
-    let Some(hub) = super::operator_hub::process_hub() else {
-        return;
-    };
-    for op in operator_ids {
-        hub.send(op, &unassign_frame(agent_id));
+impl Removed {
+    /// 같이 지운 「키 넣기」 키 수.
+    pub fn keys_deleted(&self) -> u64 {
+        self.keys_deleted
     }
 }
 
 /// `deleteAgentAccount` — 없거나 이미 지웠으면 `None`.
-async fn delete_agent_account(pool: &PgPool, id: &str) -> Result<Option<Removed>, sqlx::Error> {
+async fn delete_agent_account(
+    pool: &PgPool,
+    id: &str,
+    by_id: Option<&str>,
+) -> Result<Option<Removed>, sqlx::Error> {
     let handle: Option<String> = sqlx::query_scalar(
         "select handle from account where id = $1::uuid and kind = 'agent' and deleted_at is null",
     )
@@ -153,6 +152,9 @@ async fn delete_agent_account(pool: &PgPool, id: &str) -> Result<Option<Removed>
         return Ok(None);
     };
     let mut tx = pool.begin().await?;
+    super::use_grant_revoke::lock(&mut tx).await?;
+    // K2c — 목록 잠금은 계정 행 잠금보다 먼저 잡는다(넣기와 같은 순서). 꺼져 있으면 아무것도 안 한다.
+    super::exec_key_remove::lock_agent(&mut tx, id).await?;
     let pics: Option<(Option<String>, Option<String>)> = sqlx::query_as(
         "select avatar_attachment_id::text, avatar_source_attachment_id::text from account \
           where id = $1::uuid for update",
@@ -197,23 +199,34 @@ async fn delete_agent_account(pool: &PgPool, id: &str) -> Result<Option<Removed>
     ] {
         sqlx::query(sql).bind(id).execute(&mut *tx).await?;
     }
+    super::use_grant_revoke::revoke_agent(&mut tx, id, by_id).await?;
+    // K2c — 이 에이전트만 쓰던 「키 넣기」 줄은 키(비밀)까지 같이 지운다. 다른 목록이 쓰는 줄은 남는다.
+    let keys_deleted = super::exec_key_remove::drop_for_agent(&mut tx, id).await?;
     tx.commit().await?;
-    // H1 허용 표(기록만) — 지워진 배정을 따라 맞춘다.
-    super::device_allow::sync(Some(id));
     let (a, s) = pics.unwrap_or((None, None));
     Ok(Some(Removed {
         handle,
         revoked_pats,
         avatar_ids: vec![a, s],
         operator_ids,
+        keys_deleted,
     }))
 }
 
-/// 에이전트를 지우고, 그 에이전트를 맡던 오퍼레이터에 배정이 풀렸음을 알린다. 없거나 이미 지웠으면 `None`.
-pub async fn remove_agent(pool: &PgPool, id: &str) -> Result<Option<Removed>, sqlx::Error> {
-    let removed = delete_agent_account(pool, id).await?;
+/// 에이전트를 지우고 사용 중지와 같은 길로 거둔다([`super::agent_disable::withdraw`]) — `by` 는 지운 사람의 handle,
+/// `by_id` 는 그 계정 id(거둔 사용 허용 줄에 적는다).
+/// 없거나 이미 지웠으면 `None`.
+pub async fn remove_agent(
+    pool: &PgPool,
+    id: &str,
+    by: &str,
+    by_id: Option<&str>,
+) -> Result<Option<Removed>, sqlx::Error> {
+    let removed = delete_agent_account(pool, id, by_id).await?;
     if let Some(r) = &removed {
-        notify_unassigned(id, &r.operator_ids);
+        // 허용 줄이 있는 기기까지 거두므로, 허용 표 맞추기(그 줄들을 지운다)는 그 뒤다.
+        super::agent_disable::withdraw(pool, id, by, r.operator_ids.clone()).await;
+        super::device_allow::sync(Some(id));
     }
     Ok(removed)
 }
@@ -242,10 +255,30 @@ pub async fn delete_agent(
             "params: invalid",
         );
     }
-    let removed = match remove_agent(&st.write, &id).await {
-        Ok(Some(r)) => r,
-        Ok(None) => return json_err(StatusCode::NOT_FOUND, "not_found", "no such agent"),
-        Err(e) => return internal(e),
+    let ip = crate::writes_settings::ip_of(&parts, &st.trust);
+    // 지우기부터 감사까지 한 일이다 — 요청이 끊겨도 끝까지 간다.
+    let job = async move { delete_and_record(&st, &id, &actor, ip).await };
+    match super::agent_disable::detached(job).await {
+        Some(Ok(true)) => StatusCode::NO_CONTENT.into_response(),
+        Some(Ok(false)) => json_err(StatusCode::NOT_FOUND, "not_found", "no such agent"),
+        Some(Err(e)) => internal(e),
+        None => json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "internal error",
+        ),
+    }
+}
+
+/// 지우고, 거두고, 옛 사진을 정리하고, 감사를 남긴다. 없거나 이미 지웠으면 `false`.
+async fn delete_and_record(
+    st: &AgentDeleteState,
+    id: &str,
+    actor: &crate::auth::Account,
+    ip: Option<String>,
+) -> Result<bool, sqlx::Error> {
+    let Some(removed) = remove_agent(&st.write, id, &actor.handle, Some(&actor.id)).await? else {
+        return Ok(false);
     };
     super::avatar_write::release_files(&st.write, &st.storage, removed.avatar_ids).await;
     let ev = json!({ "type": "avatar.changed", "accountId": id, "avatarAttachmentId": null });
@@ -254,29 +287,32 @@ pub async fn delete_agent(
             if let Err(e) = emit_event(&mut conn, &ev).await {
                 eprintln!(
                     "front: avatar.changed event failed: {}",
-                    e.as_database_error().map_or("io", |_| "db")
+                    crate::db_trace::kind(&e)
                 );
             }
         }
         Err(e) => eprintln!(
             "front: avatar.changed event failed: {}",
-            e.as_database_error().map_or("io", |_| "db")
+            crate::db_trace::kind(&e)
         ),
     }
-    let ip = crate::writes_settings::ip_of(&parts, &st.trust);
     record_audit(
         &st.write,
         AuditEntry {
             action: "agent.deleted",
             actor_id: Some(&actor.id),
             actor_handle: Some(&actor.handle),
-            target: Some(&id),
+            target: Some(id),
             ip: ip.as_deref(),
-            detail: json!({ "handle": removed.handle, "revokedPats": removed.revoked_pats }),
+            detail: json!({
+                "handle": removed.handle,
+                "revokedPats": removed.revoked_pats,
+                "keysDeleted": removed.keys_deleted,
+            }),
         },
     )
     .await;
-    StatusCode::NO_CONTENT.into_response()
+    Ok(true)
 }
 
 pub fn routes(
@@ -323,7 +359,7 @@ mod tests {
     // 지운 에이전트의 러너는 기다리지 않고 거둔다 — 프레임은 오퍼레이터가 아는 `unassign` 꼴이어야 한다.
     #[test]
     fn unassign_frame_is_a_known_server_frame_without_drain() {
-        let f = unassign_frame("00000000-0000-4000-8000-000000000001");
+        let f = crate::core::agent_disable::unassign_frame("00000000-0000-4000-8000-000000000001");
         assert_eq!(f["type"], "unassign");
         assert_eq!(f["drain"], false);
         assert!(crate::core::operator_hub::parse_server_frame(&f.to_string()).is_some());

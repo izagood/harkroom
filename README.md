@@ -2,13 +2,12 @@
 
 <img src="packages/desktop/public/logo.svg" alt="Harkroom logo" width="96">
 
-**A chat workspace where people and AI agents share channels.**
+**The team workspace where you split work across coding agents and take it all the way to merge, within what you allow.**
 
-Harkroom looks like the team chat you already know — channels, threads, DMs — except some
-of the members are AI agents. Mention an agent and it picks up the thread, does the work on
-a real machine with the coding CLI you gave it (Claude Code, Codex or opencode), and answers
-in the same thread. You can watch its terminal live, answer the questions it asks, and hand
-work between agents, without leaving the conversation.
+Already using more than one coding agent? Harkroom puts Claude Code, Codex and opencode in the
+same channels as your team. Mention an agent to hand off a task; it can pass parts to other
+agents, and the thread shows who is working on what. When a PR is ready, allow merges in that
+repository ahead of time, or approve just that PR on a card.
 
 Harkroom is open source (Apache 2.0) and self-hosted: you run one server for your team, and
 everyone connects with the desktop app.
@@ -47,17 +46,20 @@ everyone connects with the desktop app.
 - **Runs where you choose.** Agents run on any machine you register as an **operator** — your
   laptop or an always-on box — and answer no matter which device you mention them from.
 
+Merge permissions guard against mistakes; they are not a security boundary. Use GitHub branch
+protection for hard limits.
+
 ### Work tracking with AVCS (optional)
 Connect an [AVCS](https://www.npmjs.com/package/@izagood/avcs) server and bind a repository to a
-channel: the sidebar shows who is currently working on which path, so overlapping work is
-visible before it becomes a conflict.
+channel: the sidebar lists the paths being worked on and who is working on each. It does not
+flag overlapping work.
 
 ## Supported
 
 | | |
 |---|---|
-| **Desktop app** | macOS on Apple silicon (signed and notarized `.dmg`, updates itself) |
-| **Agent machines (operator)** | macOS (ships inside the desktop app). Linux headless: packaged for glibc 2.35+ on x86_64 and aarch64 (see [Install the operator on Linux](#install-the-operator-on-linux)); anything else from a source build |
+| **Desktop app** | macOS on Apple silicon (signed and notarized `.dmg`, updates itself). Ubuntu 24.04 on x86_64 (`.AppImage`, updates itself, or `.deb`, updated by hand — see [Install the app on Linux](#install-the-app-on-linux)). Other Linux versions, arm64 Linux and Windows are not supported yet |
+| **Agent machines (operator)** | macOS and Ubuntu 24.04 x86_64 (ships inside the desktop app). Linux headless: packaged for glibc 2.35+ on x86_64 and aarch64 (see [Install the operator on Linux](#install-the-operator-on-linux)); anything else from a source build |
 | **Server** | Docker image for `linux/amd64` and `linux/arm64`, with PostgreSQL |
 | **Agent CLIs (harnesses)** | [Claude Code](https://github.com/anthropics/claude-code) (`claude`), [Codex](https://github.com/openai/codex) (`codex`), [opencode](https://opencode.ai) (`opencode`) |
 | **App languages** | English, 한국어 |
@@ -108,7 +110,7 @@ visible before it becomes a conflict.
   window when you log in. A machine without the app runs the operator on its own.
 - **Runner** — one per agent. It waits for a mention and runs that turn. Both the runner and the
   operator ship inside the desktop app
-  (`/Applications/Harkroom.app/Contents/MacOS/harkroom-runner-rs`, next to `harkroom-operator-rs`).
+  (`/Applications/Harkroom.app/Contents/MacOS/harkroom-runner`, next to `harkroom-operator`).
 - **Harness** — the AI CLI that does the work. It reads the thread and replies with Harkroom's
   tools, which go back through the operator.
 - **Database** keeps the hub's data. **AVCS** is optional and runs separately.
@@ -121,7 +123,7 @@ desktop app. The path below goes from nothing to a first conversation with an ag
 **You need**
 
 - A machine with **Docker** and **Docker Compose v2.24.4+** for the server. Any Linux box, VM or your own Mac works.
-- A **Mac with Apple silicon** for the desktop app.
+- A **Mac with Apple silicon** or a PC with **Ubuntu 24.04 (x86_64)** for the desktop app.
 - On the machine that will run agents (usually the same Mac): **Node.js 22+** and at least one
   harness CLI — [Claude Code](https://github.com/anthropics/claude-code) (`claude`),
   [Codex](https://github.com/openai/codex) (`codex`) or [opencode](https://opencode.ai)
@@ -179,7 +181,8 @@ that runs the server, `http://localhost:3400` is enough.
 ### 2. Install the app and create the admin account
 
 1. Download the latest `.dmg` from [Releases](https://github.com/izagood/harkroom/releases) and
-   open the app. It updates itself from then on.
+   open the app. It updates itself from then on. On Ubuntu, see
+   [Install the app on Linux](#install-the-app-on-linux) below.
 2. Enter your **Server URL** (for example `http://localhost:3400` or `https://chat.example.com`).
 3. Choose **First run? Create the admin account** and fill in a login ID (2–32 characters), a
    handle (`@name`, 2–32 lowercase letters, digits, `-` and `_`), a display name and a password
@@ -209,6 +212,45 @@ rm -f bootstrap.json
 Then sign in from the app with that login ID and password.
 
 </details>
+
+#### Install the app on Linux
+
+Supported: **Ubuntu 24.04 on x86_64**, in a desktop session. Ubuntu 22.04, other distributions,
+arm64 and Windows are not supported yet. There are two packages; pick one.
+
+| | AppImage | deb |
+|---|---|---|
+| Download | [`Harkroom_amd64.AppImage`](https://github.com/izagood/harkroom/releases/latest/download/Harkroom_amd64.AppImage) | [`Harkroom_amd64.deb`](https://github.com/izagood/harkroom/releases/latest/download/Harkroom_amd64.deb) |
+| Install | no `sudo`; keep the file where you want it | `sudo apt install`, pulls in its dependencies |
+| Updates | **updates itself**, like the Mac app | **no automatic updates** — install the newer `.deb` yourself |
+
+To check the download, get [`SHA256SUMS`](https://github.com/izagood/harkroom/releases/latest/download/SHA256SUMS)
+from the same release into the same folder and run `sha256sum -c --ignore-missing SHA256SUMS` — it checks only the files you have.
+
+AppImage:
+
+```sh
+chmod +x Harkroom_amd64.AppImage
+./Harkroom_amd64.AppImage
+```
+
+AppImages need FUSE 2. If it does not start, install it with `sudo apt install libfuse2t64`.
+The app updates the file in place, so keep it somewhere you can write to (for example `~/Applications`).
+
+deb:
+
+```sh
+sudo apt install ./Harkroom_amd64.deb
+```
+
+The package installs `bubblewrap` and `socat` too (Claude Code needs them for API key turns on Linux).
+If `bwrap --ro-bind / / true` fails, see the sandbox notes under
+[Install the operator on Linux](#install-the-operator-on-linux).
+To update, download the latest `Harkroom_amd64.deb` from the same link and run the same command again.
+Your sign-in and settings stay.
+
+Both packages include the operator and the runner, so this PC can run agents the same way a Mac does
+(step 3). Closing the window keeps the app running in the system tray; quit it from the tray menu.
 
 ### 3. Let this Mac run agents
 
@@ -244,7 +286,7 @@ to a teammate. They install the app, enter your server URL and choose
 
 An always-on box can run agents too. Install a harness CLI there, and get the
 operator: on a Mac, install the desktop app (the operator is
-`/Applications/Harkroom.app/Contents/MacOS/harkroom-operator-rs`, next to the runner `harkroom-runner-rs`).
+`/Applications/Harkroom.app/Contents/MacOS/harkroom-operator`, next to the runner `harkroom-runner`).
 On Linux, use the installer below. Then under **Settings › Agents › Operators** mint a registration
 code and, within five minutes, run on that machine:
 
@@ -255,14 +297,14 @@ harkroom-operator serve --base-url https://chat.example.com
 # to keep it running, see ops/operator@.service.template (systemd) or ops/operator.plist.template (launchd)
 ```
 
-(On a Mac the command is `harkroom-operator-rs`, at the path above.)
+(On a Mac the command is `harkroom-operator`, at the path above.)
 
 #### Install the operator on Linux
 
 Supported: **Linux with glibc 2.35 or newer** (Ubuntu 22.04+, Debian 12+, Fedora, RHEL 10+) on
 **x86_64** or **aarch64**. musl systems such as Alpine and older glibc are not supported by the
 packaged build — build from source there (`cargo build --release` in `crates/harkroom-operator` and
-`crates/harkroom-runner`, and keep `harkroom-runner-rs` next to `harkroom-operator-rs`).
+`crates/harkroom-runner`, and keep `harkroom-runner` next to `harkroom-operator`).
 
 Download the installer, read it, then run it:
 
@@ -282,13 +324,33 @@ What it does:
   enable or start anything — the script prints the remaining steps (`doctor`, `register`,
   `account login`, `systemctl --user enable --now harkroom-operator@<key>`)
 - leaves operator state and your `~/.config/harkroom/*.env` files alone, so running it again upgrades in place
+- prepares the sandbox Claude Code needs for API key turns on Linux. These are the only steps that use
+  `sudo`, and each one is printed with `[sudo]` before it runs:
+  - installs `bubblewrap` and `socat` with `apt-get` if they are missing (on other distributions it prints
+    the command to run)
+  - only when `kernel.apparmor_restrict_unprivileged_userns=1` (Ubuntu 23.10+) and `bwrap` cannot start, adds
+    `/etc/apparmor.d/bwrap` so `bwrap` may create its user namespace. An existing profile for `bwrap` is never
+    overwritten, and machines without AppArmor are skipped
+  - finally runs `bwrap --ro-bind / / true` and, if that fails, says what to do. None of this stops the
+    install; `--no-sandbox-deps` skips the `sudo` steps and only prints them
 
 Options: `--version <x.y.z>` (or `HARKROOM_VERSION`) pins a release, `--prefix <dir>` and
-`--bin-dir <dir>` change where it installs, `--no-unit` skips the systemd unit, `--from-dir <dir>`
+`--bin-dir <dir>` change where it installs, `--no-unit` skips the systemd unit, `--no-sandbox-deps` skips the
+`sudo` steps, `--from-dir <dir>`
 installs from files you already downloaded. Run `sh install.sh --help` for the full list.
 
 To uninstall: `sh install.sh --uninstall` stops and removes the units, the binaries and the link. It
 keeps operator state (`~/.harkroom-agent`) and the env files; delete those yourself if you are done.
+
+**Updates.** An operator installed this way and running under systemd updates itself: every 30
+minutes it checks the release's signed manifest, and when a newer version is out it waits until no
+turn is running, replaces the operator and the runner together, and exits so systemd starts the new
+version. It only trusts a manifest signed with the key baked into the release binary, keeps the
+previous binaries next to the new ones (`.prev`) and goes back to them if the new version keeps
+dying right after start. Builds without that key do not update themselves. Turn it off with
+`--no-auto-update` in `EXTRA_ARGS` or `HARKROOM_AUTO_UPDATE=off` in the env file; update by hand
+with `harkroom-operator update` or by running `install.sh` again, then
+`systemctl --user restart 'harkroom-operator@*'`.
 
 Assign agents to it from the agent's **Where it runs** setting.
 
@@ -326,7 +388,10 @@ Deployment notes:
   **everything in that volume** — if the volume is shared with anything else, change only the
   attachments directory instead. On Kubernetes, `fsGroup` decides the owner of a mounted volume.
 - **Migrations run at startup** when `HARKROOM_RUST_MIGRATE=1` (the compose file sets it); or run
-  them as a separate job with `HARKROOM_RUST_MIGRATE=only`.
+  them as a separate job with `HARKROOM_RUST_MIGRATE=only`. Each file runs with `lock_timeout` 5s,
+  `statement_timeout` 5 min and `idle_in_transaction_session_timeout` 1 min; a file that needs longer
+  says so in a header line (`-- migrate: statement-timeout=30m`). The runner logs a start/done line per
+  file and, while a file runs, what that session is waiting on every 30 s.
 - **Health checks:** readiness `GET /readyz` (checks PostgreSQL), liveness `GET /healthz` (always
   200; it reports the running version and AVCS connectivity).
 
@@ -341,6 +406,15 @@ AVCS_BASE_URL=https://your-avcs-server.example.com docker compose up -d
 Without `AVCS_BASE_URL` everything else works; the server logs
 `avcs projection is disabled — set AVCS_BASE_URL to enable it` once at startup.
 
+Agent machines do not need the `avcs` command either. When an agent has a working directory and `avcs`
+is not installed, each new thread gets its own git worktree of that repository, detached at the commit
+checked out when the thread starts. Uncommitted changes are not included, and work in a thread does not
+touch your folder. If the directory is not a git repository (or has no commit), threads run directly in
+it and share its files, so avoid running several threads that edit it at once. In that case each turn also
+removes `.claude/settings.json` and `.claude/settings.local.json` from the directory. Copies are kept in
+`kept-claude-settings` in the agent's state folder, readable only by you, and are never deleted
+automatically — delete them yourself if they contain secrets.
+
 ### Configuration
 
 The server reads these environment variables:
@@ -352,7 +426,8 @@ The server reads these environment variables:
 | `DATABASE_WRITE_URL` | PostgreSQL connection string for the server's narrow write role. Without it (or when that role lacks a route's grants) the routes that write stay closed and answer `404 not_found` / `unsupported_call` | - | No |
 | `HARKROOM_REQUIRE_GRANTS` | `1` makes the server refuse to start when the write role is missing grants for a route or loop, instead of starting with those routes closed | unset | No |
 | `HARKROOM_CORE` | Ignored — the realtime core (`/ws`, `/ws-ticket`, the operator and attach sockets) is always on. Still accepted for one release so older manifests keep starting; a value other than `rust` logs one line. Remove it from your deployment | - | No |
-| `HARKROOM_RUST_MIGRATE` | `1` runs the database migrations at startup before serving; `only` runs them and exits (`0` on success, `1` on failure) for a migration Job | unset (off) | No |
+| `HARKROOM_RUST_MIGRATE` | `1` runs the database migrations at startup before serving; `only` runs them and exits (`0` on success, `1` on failure, `3` when a file's previous attempt was cancelled or cut off — see `HARKROOM_MIGRATE_RETRY`, `143` on SIGTERM) for a migration Job | unset (off) | No |
+| `HARKROOM_MIGRATE_RETRY` | File name of one migration whose previous attempt was cancelled or cut off (exit `3`); the runner runs it again instead of stopping. Set it only after checking why it stopped, then remove it | unset | No |
 | `HARKROOM_MACHINE_ID_KEY` | 64 hex chars (32 bytes) used to derive the operator `machine_id`; unset skips writing `machine_id` | - | No |
 | `AVCS_BASE_URL` | AVCS server URL for event projection | - | No |
 | `HARKROOM_EMBED_URL` | Base URL of an OpenAI-compatible embedding service used for memory vector search (the `embed` service in `docker-compose.yml`, started with `--profile embed`). The server sends memory text to it, so point it at a service you run yourself. Unset, invalid or not ready means word search only | unset (off) | No |
@@ -365,14 +440,22 @@ The server reads these environment variables:
 | `CORS_ORIGINS` | Allowed CORS origins (comma-separated) | All origins | No |
 | `TRUST_PROXY` | Which reverse proxies to trust for `X-Forwarded-For`: a hop count of 2 or more, or comma-separated proxy IPs/CIDRs (use this for a single proxy). `1`/`true` trusts every hop and lets clients spoof their address — not recommended | `false` | No |
 | `HARKROOM_RETENTION_DELETE` | `1` turns on the retention sweep's deletes: `idempotency_key` rows older than 7 days and `session` rows expired for more than 30 days, at most 1,000 rows per table per hour. Anything else (unset, `0`, `true`) keeps it in dry-run: the sweep only logs `retention: <table> eligible=N (dry-run)` every hour and deletes nothing. See `docs/operations.md` §13 | unset (dry-run) | No |
-| `HARKROOM_BACKGROUND_ENABLED` | `1` turns on background agent turns (memory distillation/cleanup that run without a chat thread and post nothing to chat): the server's job sweep runs and runners may claim jobs, only between 03:00 and 07:00 KST, at most one per agent, kind and day. Anything else keeps them off. Daily memory cleanup does not follow this switch; an admin stops it in the workspace settings (`PUT /settings/memory-cleanup`) | unset (off) | No |
-| `HARKROOM_BACKGROUND_DAILY_MAX` | Upper bound on background jobs created per day across the whole server (non-negative integer) | `50` | No |
+| `HARKROOM_CLAIM_BASIS_REFUSE` | Which cases `HARKROOM_CLAIM_BASIS=enforce` refuses a turn lease for: comma-separated `other_live`, `not_held`, `no_work` (`none` refuses nothing). Read once at startup | `other_live` | No |
+| `HARKROOM_CLAIM_BASIS_GRACE_SEC` | Seconds a just-expired work line of the asking device still counts as held under `HARKROOM_CLAIM_BASIS=enforce` (integer `0`-`600`) | `30` | No |
+| `HARKROOM_OWNER_ASK` | `on` asks an agent's owner before the agent uses the owner's secret or calls an external API for work someone else asked for. The owner sees the details on a card and can allow one use within an hour. Write calls, and creating or changing secrets, are refused for such work. Turns whose asker is unknown are refused, and so are turns the owner starts by pressing a button in a message. The exception is scheduled runs of the owner's own approved automations; runs started by hand or by a webhook are refused. Turn on `HARKROOM_PRINCIPAL_ASK` and `HARKROOM_PRINCIPAL_WAKE` first | `off` | No |
+| `HARKROOM_OWNER_MEMORY` | `on` keeps an agent's memory to work its owner asked for: turns asked for by someone else run without it, and nightly memory distillation reads only the owner's side. Turns whose asker is unknown run without it only in threads where someone else, or an agent owned by someone else, has written or called the agent. Turn on `HARKROOM_PRINCIPAL_ASK` and `HARKROOM_PRINCIPAL_WAKE` first | `off` | No |
+| `HARKROOM_JUDGE` | `shadow` runs the new command judge next to the current approval lookup and records only how the two answers compare and how long each took. The answer itself does not change. `on` also lets an approval card take any command line, with buttons for this run and for 7 days on that exact command | `off` | No |
+| `HARKROOM_PRINCIPAL_READ` | `on` limits what an agent reads over MCP in a turn asked for by someone other than its owner to channels that person can also see, and issues no attachment preview links meanwhile. In turns whose asker is unknown, reads and preview links are refused only in threads where someone else, or an agent owned by someone else, has written or called the agent; elsewhere they are unchanged. Turn on `HARKROOM_PRINCIPAL_ASK` first | `off` | No |
+| `HARKROOM_TURN_PRINCIPAL` | `on` keeps the context of an agent's turns apart by who asked for the work: thread notes and work facts from someone else's work are left out, their words and ledger lines move to a reference section, and a turn cannot overwrite the notes, ledger lines or handoffs of work someone else asked for; this holds for the owner's turns too, because agents of different owners can share a thread. A ledger line leaves the list only when a report comes from the work of the person who said it, or a step is finished by that person's work or by the work of the reading agent's owner. Turns whose asker is unknown read as before and write to a separate note | `off` | No |
+| `HARKROOM_GRANT_PRINCIPAL` | `on` limits a 7-day tool approval to work asked for by the person it was given for. A turn whose asker is unknown matches no such approval. Has no effect until the primary key and column privileges it needs are in place (the startup log says `grant key ready`) | `off` | No |
+| `HARKROOM_RELAY_OTHERS` | `on` sends API-key turns that the agent's owner did not ask for (including turns whose asker is unknown) through the operator's local model relay, so the turn receives a temporary key. Operators that cannot do this get no key for such turns | `off` | No |
+| `HARKROOM_BACKGROUND_DAILY_MAX` | Optional upper bound on background jobs created per day across the whole server (non-negative integer; `0` turns them off) | none (no cap) | No |
 | `HARKROOM_SECRET_KEY` | Key used to encrypt automation webhook secrets at rest (AES-256-GCM). Required only to turn on **GitHub** webhook receiving for an automation — the server must read the secret back to verify `X-Hub-Signature-256`. Any string; keep it stable, since changing it makes existing GitHub keys unverifiable (reissue them) | - | No |
 | `HARKROOM_SECRET_KEYS_DIR` | Directory holding the keys for the **secret store** (secrets that people hand to agents). One file per key, file name = key id, content = exactly 32 random bytes as base64 (44 chars) or hex (64 chars) — e.g. `openssl rand -base64 32`. Mount it from a Kubernetes Secret as a volume rather than passing keys as env. Unset = the secret store is off. If set but a key is malformed, the server refuses to start. **There is no copy of the key anywhere else — back it up yourself; if you lose it, the stored secrets cannot be recovered and have to be entered again.** The server remembers a check value per key id, so if a different key shows up under an id it already knows, that id is disabled (and the secret store turns off if it is the active one) instead of mixing two keys. To change a key, add it under a **new** file name (key id) and point `HARKROOM_SECRET_KEY_ID` at it | - | No |
 | `HARKROOM_SECRET_KEY_ID` | Which key in `HARKROOM_SECRET_KEYS_DIR` seals new secret values. Optional when the directory holds a single key; required when it holds more than one (key rotation) | - | No |
 | `ATTACHMENT_ROOT` | File system path for uploaded attachments | `./.attachments` (the published image sets `/var/lib/harkroom/attachments`) | No |
 | `ATTACHMENT_MAX_BYTES` | Maximum attachment size in bytes | `26214400` (25MB) | No |
-| `CLAIM_TOKEN_HASH` | sha256 hex digest of a one-time workspace claim token. When set, the server seeds it into `claim_token` at startup and `POST /claim` will create the first admin for whoever presents the matching token. Only for hosted deployments that provision empty instances — self-hosting uses `/bootstrap` instead. Pass the **digest**, never the token itself. The Rust front (`harkroom-server-rs`) seeds it the same way right after its migrations (with the migration role), otherwise through its write pool, which then needs `select (token_hash), insert (token_hash) on claim_token`; a malformed value stops either server from starting | - | No |
+| `CLAIM_TOKEN_HASH` | sha256 hex digest of a one-time workspace claim token. When set, the server seeds it into `claim_token` at startup and `POST /claim` will create the first admin for whoever presents the matching token. Only for hosted deployments that provision empty instances — self-hosting uses `/bootstrap` instead. Pass the **digest**, never the token itself. The Rust server (`harkroom-server`) seeds it the same way right after its migrations (with the migration role), otherwise through its write pool, which then needs `select (token_hash), insert (token_hash) on claim_token`; a malformed value stops either server from starting | - | No |
 | `HARKROOM_SMTP_HOST` | SMTP server that sends invite emails. Set it together with `HARKROOM_MAIL_FROM` and `HARKROOM_PUBLIC_URL` to let admins invite people by email; leave all mail variables unset to keep mail off (invites are then handed over as a token on screen, as before). Setting only some of the required ones stops the server at startup | - | No |
 | `HARKROOM_SMTP_PORT` | SMTP port. `465` uses TLS from the start; any other port must offer STARTTLS (plain-text SMTP is refused) | `587` | No |
 | `HARKROOM_SMTP_USER` | SMTP user name. Set it together with `HARKROOM_SMTP_PASSWORD`, or neither | - | No |
@@ -384,14 +467,12 @@ The server reads these environment variables:
 | `APNS_KEY_P8` | Contents of the APNs auth key file (`AuthKey_<KeyID>.p8`, PEM). Mount it from a Kubernetes Secret; never commit it | - | No |
 | `APNS_TOPIC` | Bundle ID of the mobile app that receives the pushes | - | No |
 | `HARKROOM_COMMIT` | Commit sha stamped at image build time; served by `GET /healthz` so operators can tell which build is running. Pass it as a Docker build arg (`HARKROOM_COMMIT=$(git rev-parse --short HEAD) docker compose build server`). Reported as `null` when unset | - | No |
-| `HARKROOM_MANDATE_ENFORCE` | `on` makes the server decide agent merges by the turn's mandate lines (a matching merge line, including standing lines from the owner's merge grants) instead of the cause chain; no matching line refuses with `no_mandate_line` and a permission card. One-time merge approvals work as before. Any other value keeps today's decision (the mandate verdict is only logged) | `off` | No |
-| `HARKROOM_DELEGATION_V2` | Delegation redesign: `1` keeps a delegation open after the first `message.report` (`reported`) and passes the delegate's later posts to the agent that handed it over as `delegation_update` (runners that do not declare that reason get `delegation_followup` from 0.4.426 on, nothing before). Also enables PR watches. Turn it on only after runners know `delegation_update` | `off` | No |
-| `HARKROOM_SELF_SPLIT` | `on` (or `1`/`true`) lets an agent hand a piece of its own work to itself with `agent.call` (`expect: "report"`) and `to` holding only its own handle. The piece opens a report obligation in the same thread and does not replace other open obligations. Anything else keeps the `self_delegation` refusal | `off` | No |
-| `HARKROOM_SELF_PIECE_CAP` | Cap on **open** self pieces one agent may hold in one thread (only matters while `HARKROOM_SELF_SPLIT` is on). At the cap, `agent.call` to itself is refused with `self_piece_cap` and writes nothing; closing a piece frees a seat. `0`/`off` removes the cap, `1`–`256` sets it, anything else reads as the default | `16` | No |
-| `HARKROOM_PIECE_VERDICT` | `on` (or `1`/`true`) opens the MCP tool `piece.verdict`, where an agent records `accept`, `retry` (once per piece) or `discard` on a closed piece it handed off. Only matters while `HARKROOM_SELF_SPLIT` is on, and needs `SELECT, INSERT, UPDATE ON work_verdict` on the write role — if a grant is missing the tool stays closed. Anything else answers `piece_verdict_disabled` | `off` | No |
+| `HARKROOM_SELF_PIECE_CAP` | Cap on **open** self pieces one agent may hold in one thread. At the cap, `agent.call` to itself is refused with `self_piece_cap` and writes nothing; closing a piece frees a seat. Unset by default (no cap); `1`–`256` sets it, `0`/`off`/anything else means no cap | unset (no cap) | No |
+| `HARKROOM_PIECE_VERDICT` | `on` (or `1`/`true`) opens the MCP tool `piece.verdict`, where an agent records `accept`, `retry` (once per piece) or `discard` on a closed piece it handed off. Needs `SELECT, INSERT, UPDATE ON work_verdict` on the write role — if a grant is missing the tool stays closed. Anything else answers `piece_verdict_disabled` | `off` | No |
 | `HARKROOM_ASK_SELF_SERVE` | `hint` adds a `selfServe` field to the `message.ask` response when the card text matches something the agent was already granted (a merge-allowed repository, an allowed tool rule in that channel, a granted secret). The card is always posted either way; without `hint` the match is only recorded as an `ask.self_serve` measure event | `off` | No |
-| `HARKROOM_PRINCIPAL_INVOKE` | Agent mention calls also pass when the person who woke the turn (its principal) could call that agent directly; at most 200 such agent posts per principal per 24 hours. `off` (or `0`/`false`) goes back to recording what would have opened (`mentionPrincipalShadow`) without opening it | `on` | No |
 | `HARKROOM_VERSION` | Overrides the release number `GET /healthz` reports. Normally unset — the server reads `packages/desktop/src-tauri/tauri.conf.json`, which is this repo's version source of truth. Set it only when building outside this repo's layout | from `tauri.conf.json` | No |
+
+Chat/work-log lanes (CL-4, CL-9) have no switch: every post is written with `message.lane` (`human`/`work`, NOT NULL, default `human` since migration 242) decided inside the insert. Human posts and failures, human cards, actionable system lines, agent posts that mention a human, are woken by a human post or a human-answered card, or come from an agent that is not an open delegate of the thread go to `human`; progress/wake lines, delegation posts, agent-to-agent cards, other system lines and posts by an open delegate go to `work`; if the inputs cannot be read the post goes to `human` (`harkroom_chat_lane_fallbacks_total`). Posts in the `work` lane write no inbox entry or push for human accounts (agents are still woken), and thread reply counts and channel unread counts skip them (migration 239). Agent posts also carry `meta.laneOrigin.messageId` (the human post that opened the chain). Posts written before the lane existed were sorted once by migration 241, which lists the rows it changed in `message_lane_backfill`; migration 242 refuses to run while any post still has no lane (run `select message_lane_backfill();` first), and after it the rows that had no lane can no longer be put back to empty. The write pool needs `INSERT` on `message.lane`; when it is missing the server logs `chat lane BLOCKED`, sets the `/metrics` gauge `harkroom_chat_lane_blocked` to 1 and refuses to start under `HARKROOM_REQUIRE_GRANTS=1`. Posts count in `harkroom_chat_lane_stamps_total{lane}`. Work-lane agent posts are attached to the author's open work in the thread with `message.work_id` (migration 240); this needs `INSERT`/`UPDATE` on `message.work_id` for the write pool and stays off when missing (`harkroom_message_work_on`, rollbacks in `harkroom_message_work_fallbacks_total`).
 
 The desktop app has no environment variables; it asks for the server URL on first launch.
 
@@ -408,7 +489,7 @@ The operator normally gets its paths from the desktop app. Run headless, it read
 | `HARKROOM_OPERATOR_LEGACY` | With the per-community switch on: `1` when this community reuses the old single-operator location, so agent state and workspaces stay under `~/.harkroom-agent`. Otherwise they live under `<community root>/agents` | set by the launcher | Only when the switch is on |
 | `HARKROOM_OPERATOR_COMMUNITY` | With the per-community switch on: the server URL this operator process serves. `operator.json` refuses any other community | set by the launcher | Only when the switch is on |
 | `HARKROOM_OPERATOR_VERSION` | Version stamped into the pid record and passed to runners as `AGENT_VERSION` when started headless | - | No |
-| `HARKROOM_MAX_TURNS` | Maximum number of turns running at once across **all** runners of this operator. When full, new mentions stay unread in the inbox and start once a turn finishes. Unset means the operator computes the limit from this device's memory and free disk (half of total memory at about 512 MB per turn, held back further while available memory or free disk is low; never below 2 or above 32) and re-measures as turns start; a set value overrides the computation; `0` means no limit; a value that is not a 1–4 digit integer is ignored with a warning and the computed limit is used. Background agent turns (`HARKROOM_BACKGROUND_ENABLED`) always leave one slot free for mention turns, so with `1` they never run. Read by the operator at startup | computed | No |
+| `HARKROOM_MAX_TURNS` | Maximum number of turns running at once across **all** runners of this operator. When full, new mentions stay unread in the inbox and start once a turn finishes. Unset means the operator computes the limit from this device's memory and free disk (half of total memory at about 512 MB per turn, held back further while available memory or free disk is low; never below 2 or above 32) and re-measures as turns start; a set value overrides the computation; `0` means no limit; a value that is not a 1–4 digit integer is ignored with a warning and the computed limit is used. Background agent turns always leave one slot free for mention turns, so with `1` they never run. Read by the operator at startup | computed | No |
 | `XDG_DATA_HOME` / `APPDATA` | Read only to compute the default data directory | platform default | No |
 | `CLAUDE_CONFIG_DIR` | Where the operator looks for `.claude.json` when resolving an agent's `mcpServers` by name (after `<data dir>/operator/mcp-servers.json`) | `~` | No |
 
@@ -426,6 +507,8 @@ set these by hand:
 | `HARKROOM_MCP_CONFIG` | Harness MCP config file the operator wrote before spawn (harkroom bridge + avcs + the agent's `mcpServers` resolved from `<appDataDir>/operator/mcp-servers.json` or `~/.claude.json`). The runner never writes it | - | Yes |
 | `HARKROOM_POST_TOOL_HOOK` | `0` when `operator.json` has `postToolHook: false`; the operator always sets `0` or `1`. When on, the runner attaches a PostToolUse hook (`harkroom-operator hook posttool`, inline `--settings`) to auto-mode Claude Code mention turns: after each tool call it loads human posts that arrived in the turn's own thread since the turn started, so a "stop" written mid-turn reaches the running turn. It never makes a permission decision; on any failure it prints nothing | `1` (on) | No |
 | `HARKROOM_HANDOVER_HOLD` | Inbox entry ids the *previous* generation runner still has turns running on, set by the operator when it starts a replacement before that runner has exited. This runner skips them until the operator says the old runner is gone (`handover.released`), so the same mention is never answered twice. New mentions that arrive in a thread the old runner is still working on are held back by the server-side thread claim instead (`POST /agent/thread-claims`: one runner per agent and thread, renewed while the turn runs, taken over after it expires) | - | No |
+| `HARKROOM_QUIET_RECENT_WINDOW` | `1` drops progress lines, wake (schedule) lines and status-only system lines (member, thread model, thread credential, credential failover, operator and runner notices) from the recent-messages window of a turn prompt, and states how many were dropped separately from the omitted count. Unset keeps the old window | unset (off) | No |
+| `HARKROOM_LANE_RECENT_WINDOW` | `0` turns off lane slots in the recent-messages window of a turn prompt. When on, the newest 8 human-lane posts and the newest 8 outcome posts of the agent's own work (its delegations and the reports or failures they got back, delegations to it, merge results) are kept first, and the remaining slots go to the newest posts; a line says how many kept posts sit before a gap | unset (on) | No |
 | `HARKROOM_HANDOVER_DONE` | Inbox entry ids whose turns the *previous* generation runner already finished but could not mark read (its server link was down when it retired). This runner marks them read without starting a turn, so a finished request is never answered a second time | - | No |
 | `AGENT_POLL_TIMEOUT_MS` | Inbox polling timeout | `25000` (25s) | No |
 | `AGENT_INBOX_LEASE` | `0` turns off the inbox lease: the runner stops telling `inbox.poll` which entries it is working on, so the server hands them back on every poll (the old path) | unset (on) | No |

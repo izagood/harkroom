@@ -153,3 +153,19 @@ export const TOP_BAR_H = 'h-9';
  * 셋 중 사이드바와 같은 색이 되어, 색으로 기둥을 가르는 판(요청 5)과 서로 싸운다.
  */
 export const TOP_BAR_BG = 'bg-surface-raised';
+
+/** 데스크톱 OS 갈래(L1a). 판정은 `isMacOS` 와 같이 웹뷰 값만 보고, 모르면 `other` 다(던지지 않는다). */
+export type DesktopOs = 'mac' | 'windows' | 'linux' | 'other';
+
+export function desktopOs(): DesktopOs {
+  try {
+    if (isMacOS()) return 'mac';
+    if (typeof navigator === 'undefined') return 'other';
+    const hay = `${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`;
+    if (/Win/.test(hay)) return 'windows';
+    if (/Linux|X11/.test(hay) && !/Android/.test(hay)) return 'linux';
+    return 'other';
+  } catch {
+    return 'other';
+  }
+}

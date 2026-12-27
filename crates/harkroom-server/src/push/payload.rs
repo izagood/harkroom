@@ -112,7 +112,8 @@ pub fn classify_push(i: &ClassifyInput<'_>) -> PushKind {
     if i.reason == PushReason::Ask || i.meta_kind == Some("ask") {
         return PushKind::Ask;
     }
-    if i.meta_kind == Some("failure") {
+    // 사람이 멈춘 턴의 글(`canceled`)은 실패 알림이 아니다 — 아래 보통 답과 같은 종류로 간다.
+    if i.meta_kind == Some("failure") && i.failure_code != Some("canceled") {
         // 주입 미확인(`inject_unconfirmed`)은 답할 질문이 없는 "터미널 확인" 이라 긴급이 아닌 `check` 다.
         return match i.failure_code {
             Some("account_gate" | "folder_trust") => PushKind::Gate,

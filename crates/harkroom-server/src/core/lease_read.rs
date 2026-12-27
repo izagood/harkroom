@@ -1,29 +1,11 @@
 //! 턴 임대(`secret_turn_lease`) 읽기 — 여러 라우트가 같이 쓴다.
 //!
 //! - [`read_lease`]: TS `mergeGrants.readLease`(정본 `READ_LEASE_SQL` 을 `golden/sql_fragments.json` 의 `grant_read_lease` 로 읽는다).
-//!   머지 판정(`checkMerge`)의 성공 길이 쓸 [`LeaseRow`]·[`LeaseRow::cause_by_human`]·[`mandate_enforced`] 를 함께 둔다.
+//!   머지 판정(`checkMerge`)의 성공 길이 쓸 [`LeaseRow`]·[`LeaseRow::cause_by_human`]를 함께 둔다(위임장 강제는 언제나 켬 — 옛 스위치 `HARKROOM_MANDATE_ENFORCE` 는 걷었다).
 //! - [`read_create_lease`]: TS `readCreateLease`(에이전트 비밀 만들기·회전, `agent_secret_create.rs`).
 use super::agent_secret_create::LeaseCause;
 use super::merge_approval_peek::sha256_hex;
 use sqlx::PgPool;
-
-/// TS `mandateEnforced` — `HARKROOM_MANDATE_ENFORCE` 를 다듬고 소문자로 바꿔 `on` 일 때만 켠다. 부를 때마다 읽는다.
-pub fn mandate_enforced(v: Option<&str>) -> bool {
-    v.unwrap_or("").trim().to_lowercase() == "on"
-}
-
-/// 앞단이 아는 위임 스위치 — 값이 **없으면(비었으면) 모른다**(`None`). TS 는 없으면 꺼짐이지만, 앞단의 env 는 TS 서버의 env 와
-/// 따로 실리므로 없다는 것만으로 TS 가 꺼져 있다고 볼 수 없다. 모르면 머지 판정을 통째로 TS 에 넘긴다(`HARKROOM_DELEGATION_V2`
-/// 와 같은 꼴). 값이 있으면 [`mandate_enforced`] 그대로(`on` 만 켜짐, 그 밖의 값은 꺼짐).
-pub fn mandate_switch(v: Option<&str>) -> Option<bool> {
-    let v = v?;
-    (!v.trim().is_empty()).then(|| mandate_enforced(Some(v)))
-}
-
-/// [`mandate_switch`] 를 지금 환경에서. env 는 프로세스에서 한 번 읽는다(`env_once`).
-pub fn mandate_enforced_env() -> Option<bool> {
-    mandate_switch(crate::env_once::get(&crate::env_once::MANDATE_ENFORCE))
-}
 
 /// TS `LeaseRow`.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -45,6 +27,8 @@ pub struct LeaseRow {
     /// 이 턴의 원인이 그림 버튼 누름 줄(R5)이다 — principal 이 생긴 길(`principalVia = 'ui_action'`). 서버가 만든 줄의 meta 에서
     /// 읽으므로 에이전트가 꾸밀 수 없다. 머지·권한·비밀 쓰기는 이것이 참이면 `ui_action_not_authority` 로 거절한다(조건 2′, Q2 v1).
     pub cause_ui_action: bool,
+    /// 이 턴을 시킨 사람 — 발급 때 적은 지금 값. `None` 은 「모름」이다(소유자로 읽지 않는다). 아직 읽는 판정이 없다.
+    pub principal_account_id: Option<String>,
 }
 
 impl LeaseRow {
@@ -86,7 +70,7 @@ fn read_lease_sql() -> &'static str {
             "select t.id::text, t.\"agentId\"::text, t.\"operatorId\"::text, t.\"channelId\"::text, \
              t.\"threadRootId\"::text, t.expired, t.ended, t.\"causeMessageId\"::text, t.\"mandateId\"::text, \
              t.\"causeKind\", t.\"causeAskAuthorId\"::text, t.\"askAnsweredBy\", t.\"askAnswererKind\", \
-             t.\"askAnswererOwnsAgent\", t.\"causeUiAction\" from ({}) t",
+             t.\"askAnswererOwnsAgent\", t.\"causeUiAction\", t.\"principalAccountId\"::text from ({}) t",
             crate::core::channels::frag("grant_read_lease")
         )
     })
@@ -125,7 +109,20 @@ pub async fn read_lease(
         ask_answerer_kind: r.try_get(12)?,
         ask_answerer_owns_agent: r.try_get(13)?,
         cause_ui_action: r.try_get(14)?,
+        principal_account_id: r.try_get(15)?,
     }))
+}
+
+/// 정리 회차 임대인가(R2, security s22 C1·C3) — 판정은 서버 함수 `bg_round_lease`(마이그 234)가 **임대 행 하나로만** 한다:
+/// 원인 글 = 열린 회차의 `bg_job.message_id`, 같은 에이전트, 그 에이전트 system 채널의 kind system 뿌리, 임대 채널 = 그 채널.
+/// 회차 임대로는 머지·pr.status·review.record·비밀 만들기를 열지 않는다(부르는 쪽이 거절한다).
+pub async fn is_bg_round(pool: &PgPool, lease_id: &str) -> sqlx::Result<bool> {
+    // 부르는 쪽은 임대 행을 읽은 뒤에만 부른다 — id 는 이미 uuid 다.
+    let v: Option<bool> = sqlx::query_scalar("select bg_round_lease($1::uuid)")
+        .bind(lease_id)
+        .fetch_one(pool)
+        .await?;
+    Ok(v == Some(true))
 }
 
 /// TS `readCreateLease` — `$3` 은 TS 가 넘기는 `now`(밀리초 ISO).
@@ -143,7 +140,8 @@ const READ_CREATE_LEASE_SQL: &str = "select l.id::text, l.agent_id::text, l.oper
             case when m.meta ? 'ask' and m.meta->'ask'->>'mirrorOf' is null and m.meta->'ask'->>'answeredVia' is null \
                  then m.author_id::text end as cause_ask_author_id, \
             m.meta->'ask'->>'answeredBy' as ask_answered_by, ans.kind as ask_answerer_kind, \
-            coalesce(m.meta ?| array['uiAction', 'uiCheck'], false) as cause_ui_action \
+            coalesce(m.meta ?| array['uiAction', 'uiCheck'], false) as cause_ui_action, \
+            l.principal_account_id::text as principal_account_id \
        from secret_turn_lease l \
        left join agent_config c on c.account_id = l.agent_id \
        left join account o on o.id = c.owner_account_id \
@@ -172,6 +170,8 @@ pub struct CreateLease {
     pub ask_answerer_kind: Option<String>,
     /// 원인이 그림 버튼 누름 줄(R5)이다 — [`LeaseRow::cause_ui_action`] 과 같다.
     pub cause_ui_action: bool,
+    /// 이 턴을 시킨 사람 — [`LeaseRow::principal_account_id`] 와 같다.
+    pub principal_account_id: Option<String>,
 }
 
 impl CreateLease {
@@ -221,34 +221,13 @@ pub async fn read_create_lease(
         ask_answered_by: r.try_get(13)?,
         ask_answerer_kind: r.try_get(14)?,
         cause_ui_action: r.try_get(15)?,
+        principal_account_id: r.try_get(16)?,
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn mandate_enforced_like_ts() {
-        assert!(mandate_enforced(Some("on")));
-        assert!(mandate_enforced(Some(" ON \n")));
-        assert!(!mandate_enforced(Some("1")));
-        assert!(!mandate_enforced(Some("true")));
-        assert!(!mandate_enforced(Some("")));
-        assert!(!mandate_enforced(None));
-    }
-
-    #[test]
-    fn mandate_switch_unset_is_unknown() {
-        // 없거나 빈 값은 모름 — 꺼짐이 아니다. 값이 있으면 TS 와 같은 낱말 판정.
-        assert_eq!(mandate_switch(None), None);
-        assert_eq!(mandate_switch(Some("")), None);
-        assert_eq!(mandate_switch(Some("  \n")), None);
-        assert_eq!(mandate_switch(Some("on")), Some(true));
-        assert_eq!(mandate_switch(Some(" ON ")), Some(true));
-        assert_eq!(mandate_switch(Some("off")), Some(false));
-        assert_eq!(mandate_switch(Some("1")), Some(false));
-    }
 
     #[test]
     fn cause_by_human_on_lease_like_ts() {

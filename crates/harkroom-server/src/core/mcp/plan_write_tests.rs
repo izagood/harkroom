@@ -325,28 +325,38 @@ fn link_group_follows_link_plan_group() {
 #[test]
 fn complete_step_follows_complete_plan_step() {
     // TS `completePlanStep` — 판이 없으면 no_plan.
-    assert_eq!(build_complete_step(None, "s1").unwrap_err().code, "no_plan");
+    assert_eq!(
+        build_complete_step(None, "s1", None, None)
+            .unwrap_err()
+            .code,
+        "no_plan"
+    );
     let doc = json!({ "goal": "x", "groups": [], "steps": [
         { "id": "s1", "title": "a", "state": "active" },
         { "id": "s2", "title": "b", "state": "done" },
         { "id": "s3", "title": "c", "state": "blocked", "blockedReason": "기다림" },
     ] });
     // 없는 단계 → unknown_item(id 칸).
-    let e = build_complete_step(Some((&doc, 7)), "s9").unwrap_err();
+    let e = build_complete_step(Some((&doc, 7)), "s9", None, None).unwrap_err();
     assert_eq!(e.fields, r#""code":"unknown_item","id":"s9""#);
     // 이미 done → unchanged — 성공으로 접힌다(rev 를 올리지 않는다).
-    let e = build_complete_step(Some((&doc, 7)), "s2").unwrap_err();
+    let e = build_complete_step(Some((&doc, 7)), "s2", None, None).unwrap_err();
     assert_eq!(e.code, "unchanged");
     assert_eq!(plan_hook_out(Err(e)), r#"{"ok":true,"unchanged":true}"#);
     // 그 단계만 done 으로 — 다른 단계는 그대로.
-    let out = build_complete_step(Some((&doc, 7)), "s1").unwrap();
+    let out = build_complete_step(Some((&doc, 7)), "s1", None, None).unwrap();
     let steps = out["steps"].as_array().unwrap();
     assert_eq!(steps[0]["state"], json!("done"));
     assert_eq!(steps[1]["state"], json!("done"));
     assert_eq!(steps[2]["state"], json!("blocked"));
     // 막힌 단계도 done 으로 닫힌다(applyPlanItem 과 같은 판정).
-    let out = build_complete_step(Some((&doc, 7)), "s3").unwrap();
+    let out = build_complete_step(Some((&doc, 7)), "s3", None, None).unwrap();
     assert_eq!(out["steps"][2]["state"], json!("done"));
+    // TC8 — 보고의 「남은 것」으로 지은 인계 글은 같은 판에서 그 단계의 handoff 칸에 들어간다(쓴 이·때는 저장 앞 settle 몫).
+    let out = build_complete_step(Some((&doc, 7)), "s1", Some("· 판올림".into()), None).unwrap();
+    assert_eq!(out["steps"][0]["state"], json!("done"));
+    assert_eq!(out["steps"][0]["handoff"], json!("· 판올림"));
+    assert!(out["steps"][2].get("handoff").is_none());
 }
 
 #[test]
@@ -446,4 +456,59 @@ fn event_progress_adds_undisposed_only_when_read() {
         (shown["done"].clone(), shown["total"].clone()),
         (json!(1), json!(5))
     );
+}
+
+/// TC13 — 인계 칸을 건드리는 `thread.plan.item` 은 `ifRev` 가 필수다. 거절은 지금 rev·그 단계의 지금 인계를 싣는다.
+#[test]
+fn handoff_write_requires_rev() {
+    let doc = json!({ "goal": "g", "groups": [], "steps": [
+        { "id": "s1", "title": "a", "state": "active", "handoff": "앞 턴 인계" },
+        { "id": "s2", "title": "b", "state": "pending" },
+    ] });
+    let patch = |id: &str, h: Option<&str>, rev: Option<i64>| ItemPatch {
+        id: Some(id.into()),
+        handoff: Some(h.map(str::to_owned)),
+        if_rev: rev,
+        ..ItemPatch::default()
+    };
+    let now = Some((&doc, 7));
+    // 없음 → rev_required + 지금 값.
+    let e = handoff_guard(now, &patch("s1", Some("새 인계"), None)).unwrap_err();
+    assert_eq!(e.code, "rev_required");
+    assert_eq!(
+        e.fields,
+        r#""code":"rev_required","rev":7,"id":"s1","handoff":"앞 턴 인계""#
+    );
+    // 지우기(null)도 대조한다. 인계 없는 단계는 handoff: null.
+    let e = handoff_guard(now, &patch("s2", None, None)).unwrap_err();
+    assert_eq!(
+        e.fields,
+        r#""code":"rev_required","rev":7,"id":"s2","handoff":null"#
+    );
+    // 다른 판 → rev_conflict + 지금 값.
+    let e = handoff_guard(now, &patch("s1", Some("x"), Some(6))).unwrap_err();
+    assert_eq!(
+        e.fields,
+        r#""code":"rev_conflict","rev":7,"id":"s1","handoff":"앞 턴 인계""#
+    );
+    // 같은 판 → 통과.
+    assert!(handoff_guard(now, &patch("s1", Some("x"), Some(7))).is_ok());
+    // 인계를 안 건드리면 ifRev 없이도 그대로.
+    let plain = ItemPatch {
+        id: Some("s1".into()),
+        state: Some("done".into()),
+        ..ItemPatch::default()
+    };
+    assert!(handoff_guard(now, &plain).is_ok());
+    // 판이 없으면 여기서 막지 않는다(no_plan 은 apply_plan_item 몫).
+    assert!(handoff_guard(None, &patch("s1", Some("x"), None)).is_ok());
+    // 거절 글은 메시지를 잇는다.
+    let t = body(
+        &handoff_guard(now, &patch("s1", Some("x"), None))
+            .unwrap_err()
+            .text(),
+    );
+    assert_eq!(t["error"]["code"], "rev_required");
+    assert_eq!(t["error"]["rev"], 7);
+    assert!(t["error"]["message"].as_str().unwrap().contains("ifRev"));
 }

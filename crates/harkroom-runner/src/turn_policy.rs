@@ -9,11 +9,14 @@
 
 use crate::account_failover::{AccountFailureClass, AccountFailureKind, AttemptEnd, FailureOf};
 use crate::fail_text::provider_lane_recallable;
+use crate::harness_records::HarnessErrorKind;
 use crate::mention_run::TurnError;
 use crate::mention_settle::TurnEnd;
 use crate::turn_failure::FailureMarks;
 
-/// 정본 `quotaFromText` — `You've hit your session|usage|<모델> limit … resets <시각>`. 시각은 줄 끝·ESC 에서 멈춘다.
+/// 정본 `quotaFromText` — `You've hit your session|usage|<모델> limit … resets <시각>`. 시각은 줄 끝·ESC·뒤꼬리 구분자
+/// (`·`·`•`)에서 멈춘다 — claude 가 `resets 3pm (Asia/Seoul) · out of usage credits` 처럼 시각 뒤에 덧붙이는 말을
+/// 시각에 섞으면 풀림 시각 파서가 못 읽어 한도 알림(표지·B″ 다시 줄 세우기)이 통째로 빠진다(2026-12-09 실측).
 ///
 /// 모델별 한도(`You've hit your Fable limit`)도 한도 소진이다 — 이것을 놓치면 그 턴은 「그 밖의 실패」로 닫혀 축의 다음
 /// 계정(다른 풀)으로 넘어가지 않고 같은 계정으로 되풀이 실패한다.
@@ -26,7 +29,7 @@ pub fn quota_from_text(text: &str) -> Option<Option<String>> {
         let rest = &text[i + "resets".len()..];
         let rest = rest.strip_prefix(|c: char| c.is_whitespace())?;
         let rest = rest.trim_start();
-        let end = rest.find(['\n', '\u{1b}']).unwrap_or(rest.len());
+        let end = rest.find(['\n', '\u{1b}', '·', '•']).unwrap_or(rest.len());
         let t = rest[..end].trim();
         (!t.is_empty()).then(|| t.to_string())
     });
@@ -39,9 +42,29 @@ static HIT_YOUR_LIMIT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::
     regex::Regex::new(r"(?i)hit\s*your\s*(?:[a-z0-9.\-]+\s+){0,3}limit").expect("quota pattern")
 });
 
-/// 정본 `isQuotaExhausted` — 하네스 기록의 API 오류 줄만 본다.
+/// 정본 `isQuotaExhausted` — 하네스 기록만 본다. 구조값 오류(C1a, codex)가 먼저이고, 풀리는 때는 RFC 3339(UTC) 글자로
+/// 낸다(`reset_time::parse_reset` 이 읽는다). 그다음 API 오류 줄(claude).
 pub fn quota_exhausted(marks: &FailureMarks) -> Option<Option<String>> {
+    if let Some(e) = &marks.harness_turn_error {
+        return match e.kind {
+            HarnessErrorKind::Quota { resets_at_ms } => Some(resets_at_ms.and_then(|ms| {
+                #[allow(clippy::cast_precision_loss)]
+                harkroom_accounts::reset_time::rfc3339_utc(ms as f64)
+            })),
+            _ => None,
+        };
+    }
     marks.harness_api_error.as_deref().and_then(quota_from_text)
+}
+
+/// 구조값 오류를 낸 하네스가 **계정 축을 가진 하네스인가**(C1a). C1b 부터 codex 도 제 계정 축(codex 풀 계정, 하네스별 허브)을
+/// 돌므로 한도·로그인 풀림으로 그 축을 넘기고, 표식은 그 시도의 codex 계정 폴더에 선다(키 = (하네스, 계정), D7).
+/// 계정 축이 없는 하네스의 오류는 축을 넘기지도 표식을 세우지도 않는다 — 턴은 한도·실패로만 닫힌다.
+fn axis_owns(marks: &FailureMarks) -> bool {
+    marks
+        .harness_turn_error
+        .as_ref()
+        .is_none_or(|e| crate::adapter::has_account_pool(e.harness).unwrap_or(false))
 }
 
 /// 정본 `HARNESS_CREDENTIAL_PATTERNS` — 공백을 **전부** 지운 뒤 맞춘다(화면 폭 랩과 무관하게).
@@ -56,6 +79,9 @@ const HARNESS_CREDENTIAL_PATTERNS: [&str; 6] = [
 
 /// 정본 `isCredentialFailure` 의 하네스 갈래 — 하네스 기록의 API 오류 줄만 본다.
 pub fn harness_credential(marks: &FailureMarks) -> bool {
+    if let Some(e) = &marks.harness_turn_error {
+        return e.kind == HarnessErrorKind::Credential;
+    }
     let Some(s) = marks.harness_api_error.as_deref() else {
         return false;
     };
@@ -114,6 +140,8 @@ pub struct AttemptError {
     pub lane_code: Option<String>,
     /// 하네스 실행 파일이 없다(정본 `ExecutableNotFoundError`) — 턴 실패가 아니라 러너가 물러날 일(`before_fail` 이 본다).
     pub executable_missing: bool,
+    /// 지금 안 쓰는 하네스라 띄우지 않았다(플래그가 꺼짐) — 그 하네스 이름.
+    pub harness_off: Option<&'static str>,
 }
 
 impl std::fmt::Debug for AttemptError {
@@ -125,6 +153,7 @@ impl std::fmt::Debug for AttemptError {
             .field("not_delivered", &self.not_delivered)
             .field("lane_code", &self.lane_code)
             .field("executable_missing", &self.executable_missing)
+            .field("harness_off", &self.harness_off)
             .finish()
     }
 }
@@ -132,7 +161,8 @@ impl std::fmt::Debug for AttemptError {
 impl AccountFailureClass for AttemptError {
     /// 정본 `accountFailureOf` — 한도 → 프롬프트 미전달(관문·시한) → 하네스 자격증명.
     fn account_failure(&self) -> Option<FailureOf> {
-        if let Some(resets_at) = quota_exhausted(&self.marks) {
+        let owns = axis_owns(&self.marks);
+        if owns && let Some(resets_at) = quota_exhausted(&self.marks) {
             return Some(FailureOf {
                 kind: AccountFailureKind::Quota,
                 resets_at,
@@ -147,7 +177,7 @@ impl AccountFailureClass for AttemptError {
                 resets_at: None,
             });
         }
-        harness_credential(&self.marks).then_some(FailureOf {
+        (owns && harness_credential(&self.marks)).then_some(FailureOf {
             kind: AccountFailureKind::Credential,
             resets_at: None,
         })
@@ -159,14 +189,14 @@ impl TurnError for AttemptError {
         if self.not_delivered == Some(NotDelivered::Waiting) {
             return AttemptEnd::Waiting;
         }
-        if harness_credential(&self.marks) {
+        if axis_owns(&self.marks) && harness_credential(&self.marks) {
             return AttemptEnd::Credential;
         }
         AttemptEnd::OtherErr
     }
 
     fn harness_api_error(&self) -> bool {
-        self.marks.harness_api_error.is_some()
+        self.marks.harness_api_error.is_some() || self.marks.harness_turn_error.is_some()
     }
 
     /// 계정 관문으로 접힌 턴은 [`AttemptError`] 가 아니라 따로 온다(정본 `AccountGateRequeueError`).
@@ -176,10 +206,15 @@ impl TurnError for AttemptError {
 
     /// 정본 `catch` 순서: 한도 → 세션 충돌 → API 키 연결 → 스레드 모델 거절 → 정지 → 그 밖.
     fn into_turn_end(self) -> TurnEnd {
+        // 하네스를 띄우지도 않았으니 다른 판정 재료가 없다.
+        if let Some(harness) = self.harness_off {
+            return TurnEnd::HarnessOff { harness };
+        }
         if let Some(resets_at) = quota_exhausted(&self.marks) {
             return TurnEnd::Quota {
                 resets_at,
                 api_line: self.marks.harness_api_error.clone(),
+                marked: false,
             };
         }
         if session_id_conflict(&self.tail) {

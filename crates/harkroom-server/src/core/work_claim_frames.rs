@@ -10,7 +10,7 @@
 //! - 좁히기(`agents`·`threadRootId`)는 후보를 줄이기만 한다. 자격은 잡는 문장이 판정한다.
 //! - **이 처리기는 `work.state` 를 바꾸지 않고, `work_claim` 을 권한·순서 판정에 읽지 않는다.** 잡은 줄은 기록이다
 //!   ([`super::work_claim`] 머리말).
-//! - 스위치(`HARKROOM_WORK_CLAIM`)가 꺼져 있거나 쓰기 역할에 권한([`WORK_CLAIM_PRIVILEGES`])이 없으면 DB 에 닿지 않고
+//! - 쓰기 역할에 권한([`WORK_CLAIM_PRIVILEGES`])이 없으면 DB 에 닿지 않고
 //!   `work_claim_disabled` 로 답한다 — 오퍼레이터는 그 답을 보고 지금 길(깨움으로 러너를 빌림)로 물러난다.
 //!   이 프레임을 모르는 옛 서버는 프레임을 버리므로 답이 없다(오퍼레이터가 기한으로 안다).
 //! - 프레임은 온 순서대로 하나씩 처리한다. 구독이 밀려 프레임을 놓치면 답이 없다 — 잡기·갱신은 오퍼레이터가 기한으로 알고,
@@ -301,23 +301,22 @@ pub async fn handle_with(
     }
 }
 
-/// 일꾼을 띄운다. 스위치가 꺼져 있으면 권한도 묻지 않고, 모든 잡기·갱신에 `work_claim_disabled` 로 답한다.
+/// 일꾼을 띄운다. 쓰기 권한이 모자라면 모든 잡기·갱신에 `work_claim_disabled` 로 답한다.
 pub fn spawn(write: PgPool, hub: OperatorHub) {
     // 줄은 여기서 연다 — 아래 준비(권한 확인)가 도는 사이 온 프레임도 줄에서 기다린다.
     let mut frames = hub.work_frames();
     tokio::spawn(async move {
-        let on = work_claim::switch_from_env()
-            && match crate::write::missing_in(&write, WORK_CLAIM_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => true,
-                Ok(m) => {
-                    eprintln!("core: work claim off (missing {})", m.join(", "));
-                    false
-                }
-                Err(_) => {
-                    eprintln!("core: work claim off (privilege check failed)");
-                    false
-                }
-            };
+        let on = match crate::write::missing_in(&write, WORK_CLAIM_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("core: work claim off (missing {})", m.join(", "));
+                false
+            }
+            Err(_) => {
+                eprintln!("core: work claim off (privilege check failed)");
+                false
+            }
+        };
         // I2d — 좁히지 않은 잡기는 잡기가 켜져 있고, pull 스위치가 켜져 있고, 안 읽힌 글을 읽을 권한이 있을 때만.
         let pull = on
             && work_claim::pull_switch_from_env()
@@ -570,12 +569,14 @@ mod tests {
         assert!(refused_frame(&release, BUSY).is_none());
     }
 
-    /// 일꾼이 처리한 만큼 동시 수가 내려간다 — 상한보다 많이 보내도 나눠 보내면 전부 답을 받는다(DB 에는 닿지 않는다: 스위치 꺼짐).
+    /// 일꾼이 처리한 만큼 동시 수가 내려간다 — 상한보다 많이 보내도 나눠 보내면 전부 답을 받는다(DB 에는 닿지 않는다: 권한 확인 실패로 꺼짐).
     #[tokio::test]
     async fn the_worker_gives_back_what_it_handled() {
         use super::super::operator_hub::OpOut;
         use super::super::work_frame_cap::PENDING_MAX;
+        // 닿지 않는 DB — 권한 확인이 곧 실패해 일꾼은 꺼진 채(`work_claim_disabled`)로 돈다.
         let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(200))
             .connect_lazy("postgres://nobody@127.0.0.1:1/none")
             .unwrap();
         let hub = OperatorHub::new();
@@ -609,7 +610,9 @@ mod tests {
     #[tokio::test]
     async fn a_flood_of_other_frames_does_not_cost_another_operator_its_claim() {
         use super::super::operator_hub::OpOut;
+        // 닿지 않는 DB — 권한 확인이 곧 실패해 일꾼은 꺼진 채(`work_claim_disabled`)로 돈다.
         let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(200))
             .connect_lazy("postgres://nobody@127.0.0.1:1/none")
             .unwrap();
         let hub = OperatorHub::new();

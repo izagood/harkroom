@@ -1,15 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
-import { ASK_TEXT_MAX_CHARS, ASK_TEXT_OPTION_ID, askTakesText, readAskMeta, readLoopStall, type AskAudience, type MessageRow, type PermissionMirrorMeta } from '@harkroom/shared';
+import { ASK_TEXT_MAX_CHARS, ASK_TEXT_OPTION_ID, askTakesText, isPermissionCardMeta, readAskMeta, readLoopStall, type AskAudience, type MessageRow, type PermissionMirrorMeta } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import { selectAccountNames } from '../lib/accountNames';
 import { getController } from '../state/controller';
-import { useT } from '../i18n/useT';
+import { useLocale, useT } from '../i18n/useT';
 import type { Translate } from '../i18n';
-import { cardContextText, MandateLineBody, readCardSource, requestTargetOf, type CardSource } from './MandateLineBody';
+import { isMergeCard, mergePromptText } from '../lib/mergeCardText';
+import { OPTION_WEEK, readApproval } from './CommandApproval';
+import { cardContextText, MandateLineBody, monthDayTime, readCardSource, requestTargetOf, type CardSource } from './MandateLineBody';
 import { messageLinkFromMeta } from '../lib/link';
 import { CardMessageLink } from './CardMessageLink';
+import { LoopStallGoal, LoopStallWhy } from './LoopStallNote';
+import { stallChoiceText } from '../lib/stallChoice';
 import { useDecideCheck } from './useDecideCheck';
+import { useCardWork } from './useCardWork';
+import { CARD_FRAME, CARD_KIND } from './ui/cardFrame';
+import { LockGlyph, QuestionGlyph } from './ui/glyphs';
 import { serverCardClose } from '../lib/cardClose';
+import { askHoldable } from '../lib/askHold';
+import { HoldLine } from './HoldLine';
 import { isSendEnter } from '../lib/enterSend';
 import type { SectionId } from './settings/sections';
 
@@ -42,16 +51,12 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
   const stall = readLoopStall(message.meta);
   const loopStall = stall !== null;
   // 회차 상한 카드의 [계속]은 회차를 0 으로 돌린다 — 그 뜻을 이름에 적는다.
-  const stallLabel = (o: { id: string }): string | null =>
-    loopStall && o.id === 'continue' && stall?.cap ? t('ask.loopStall.capContinue')
-      : loopStall && (o.id === 'continue' || o.id === 'close') ? t(`ask.loopStall.${o.id}` as const) : null;
-  const stallHint = (o: { id: string }): string | null => (loopStall && o.id === 'close' ? t('ask.loopStall.closeHint') : null);
-  // 본문을 앱 언어로 덮으면 서버 본문의 목적 글 링크가 사라진다 — 첫 `harkroom://message/<id>` 만 앱 안 링크로 되살린다(LP4 n4).
-  // id 꼴은 `CardMessageLink`(→ `messageLinkFromMeta`)가 다시 본다.
-  const stallGoalId = loopStall ? /harkroom:\/\/message\/([0-9a-fA-F-]{36})/.exec(message.body ?? '')?.[1] ?? null : null;
+  const stallLabel = (o: { id: string }): string | null => stallChoiceText(message.meta, o.id, t)?.label ?? null;
+  const stallHint = (o: { id: string }): string | null => stallChoiceText(message.meta, o.id, t)?.hint ?? null;
   const myId = useActiveStore((s) => s.me?.id ?? null);
   // 이름 쪽만 구독한다 — 상태·아바타 이벤트에 행마다 다시 그려지지 않도록(`lib/accountNames`).
   const accounts = useActiveStore(selectAccountNames);
+  const locale = useLocale();
   const ask = readAskMeta(message.meta);
   // 카드를 닫은 사람 글(A′). 같은 채널 목록에서 찾는다 — 못 찾으면 인용 줄만 빠진다.
   // **같은 스레드의 지워지지 않은 글만** 인용한다: id 가 다른 스레드를 가리키거나 그 글이
@@ -65,6 +70,9 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
     return (hit.threadRootId ?? hit.id) === root ? hit.body : null;
   });
   const [pickAnyway, setPickAnyway] = useState(false);
+  // 보류를 보내는 동안 선택지도 같이 막는다(s406).
+  const [holding, setHolding] = useState(false);
+  const meIsHuman = useActiveStore((s) => s.me?.kind === 'human');
   // 거울이면 보는 사람 권한으로 원본을 읽는다 — 못 보면 null(서버가 403). 결정권 판정과 중립 거울의 내용에 쓴다.
   const rawMirrorRootId = (message.meta?.permissionMirror as PermissionMirrorMeta | undefined)?.rootId ?? null;
   // uuid 꼴이 아닌 값은 묻지 않는다(`messageLinkFromMeta` 가 링크를 그리지 않는 것과 같다).
@@ -77,6 +85,13 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
     mirrorRootId ? mirrorTarget?.agentId ?? null : typeof reqMeta?.agentId === 'string' ? reqMeta.agentId : null,
     mirrorRootId ? mirrorTarget?.channelId ?? null : typeof reqMeta?.channelId === 'string' ? reqMeta.channelId : message.channelId,
   );
+  // 일에 더하는 원본 카드 — 거울에는 `permissionRequest` 가 없어 묻지 않는다.
+  const workReq = message.meta?.permissionRequest as { requestId?: unknown } | undefined;
+  const forWork = !!ask?.options.some((o) => o.id === 'approve_work');
+  const askWork = forWork && !!workReq && !mirrorRootId;
+  /** 방금 이 화면에서 뺀 시각 — 카드가 새로 오기 전에도 머리가 「뺐다」로 바뀐다. */
+  const [workRevokedHere, setWorkRevokedHere] = useState<string | null>(null);
+  const cardWork = useCardWork(askWork && typeof reqMeta?.agentId === 'string' ? reqMeta.agentId : null, askWork && typeof workReq?.requestId === 'string' ? workReq.requestId : null, message.meta);
   if (!ask) return null;
   // W4: 위임장 줄 카드(또는 권한 카드 거울)는 선택지 목록 대신 줄 상자와 버튼을 그린다.
   const lined = revealNeutralMirror(readCardSource(message.meta), mirrorRoot);
@@ -91,9 +106,13 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
   const lineHeadOwnerId = typeof lined?.request?.ownerAccountId === 'string' ? lined.request.ownerAccountId : lined?.mandate?.ownerId ?? null;
   const lineHead = lined?.line && !ciOnce
     ? (() => {
+      // 단추가 셋인 명령 카드는 위임장에 줄을 더하지 않는다.
+      if (readApproval(lined)) return t('speech.ask.permission');
       // r5(designer s1): 소유자 이름을 모르면 「· {owner} 차례」 꼬리 없이(모바일과 같다).
       // designer 시안 v2 ②: 서버 값이 있으면 보는 사람마다 — 정할 수 있으면 「· 네가 정할 수 있다」, 없으면 꼬리 없음.
       // 받기 전·옛 서버는 전처럼 「· {owner} 차례」(소유자면 버튼이 이미 서 있다).
+      // 여기서 허락할 길이 하나도 없으면(더할 수 없고 [이번 한 번]도 없음) 누구 차례라고도, 네가 정할 수 있다고도 하지 않는다.
+      if (forWork && !lined.line?.limits.approve_once && cardWork.work?.canAdd !== true) return t('mandateCard.headNew');
       if (decide) {
         const mine = decide.viewerCanDecide || (!!lineHeadOwnerId && lineHeadOwnerId === myId);
         if (lined.mandate) return mine ? t('mandateCard.headCanDecide') : t('mandateCard.headNoOwner');
@@ -133,9 +152,13 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
    * 없다. 나에게 온 것이 아니면 읽히되 누를 수 없다(옵션에 `disabled` 가 붙는다).
    * 닫힌 물음도 같다 — 그만두기로 한 것을 되돌리는 것은 새 물음이다.
    */
-  const canChoose = !answered && !closed && forMe;
+  const canChoose = !answered && !closed && forMe && !holding;
+  /** 사람이 「지금은 안 고름(보류)」으로 닫았다(s406). `replied` 처럼 늦게 골라도 서버가 받는다. */
+  const held = !answered && closed && closedReason === 'held';
   // 늦게 고르기 — 펼친 뒤에만 누를 수 있다. 강조(내 차례)는 주지 않는다: 차례는 이미 넘어갔다.
-  const canPickLate = replied && forMe && pickAnyway;
+  const canPickLate = (replied || held) && forMe && pickAnyway;
+  // 보류 줄은 사람 앞 보통 카드에만 선다(서버 `may_hold`) — 그 밖의 카드(특정 계정 앞·멈춤 카드)는 옛 「답하지 않기」가 남는다.
+  const canHold = !answered && !closed && forMe && meIsHuman && askHoldable(message, ask.to);
 
   const chosen = answered ? ask.options.find((o) => o.id === ask.answeredWith) : undefined;
   // 선택지 대신 이 카드에 직접 쓴 답. 평문이다 — 마크다운·멘션으로 해석하지 않는다.
@@ -164,7 +187,15 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
     ? (standing?.key ?? elsewhereResult(lineResultKey(ask.answeredWith ?? null), !!lined.mirror))
     : null;
   const standingDate = standing?.date ?? '';
-  const resultHead = resultKey ? t(resultKey, { who: answeredByName ?? t('common.someone'), date: standingDate }) : null;
+  // 일에 더한 허락을 뺐으면 머리가 그것을 말한다 — 「더함」으로 남으면 허락이 살아 있는 것으로 읽힌다(모바일과 같다).
+  const metaRevokedAt = (message.meta?.permissionRequest as { lineRevokedAt?: unknown } | undefined)?.lineRevokedAt;
+  const workRevokedAt = ask.answeredWith === 'approve_work' ? (typeof metaRevokedAt === 'string' ? metaRevokedAt : workRevokedHere) : null;
+  const resultHead = resultKey && workRevokedAt ? t('mandateCard.work.revoked', { time: monthDayTime(workRevokedAt, locale) }) : resultKey ? t(resultKey, { who: answeredByName ?? t('common.someone'), date: standingDate }) : null;
+
+  const permission = isPermissionCardMeta(message.meta ?? {});
+  const head = resultHead ?? (lineHead && !answered && !closed ? lineHead
+    : permission && canChoose ? t('speech.ask.permission')
+      : headline(ask.to, myId, accounts, answered, closed, t, closedReason));
 
   /* 폭 상한을 여기서 다시 두지 않는다 — 부모(`MessageItem` 의 본문 열)가 이미 상한을 쥐고
      있고, 여기 `max-w-prose`(65ch)를 남기면 열을 넓혀도 이 카드만 옛 폭에 남아 한 화면에
@@ -176,18 +207,23 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
       data-answered={answered}
       data-closed={closed}
       data-closed-reason={closed && !answered ? (closedReason ?? 'declined') : undefined}
-      className={`mt-1.5 rounded-card border ${
+      data-kind={permission ? 'permission' : 'question'}
+      className={`mt-1.5 rounded-card ${
         // 강조는 **답을 기다리는 내 차례**에만 간다. 답이 끝난 카드는 기록이므로 강조를
         // 거둔다 — 안 그러면 끝난 스레드가 계속 나를 부른다.
-        canChoose ? 'border-state-turn bg-accent-surface' : 'border-border-agent bg-surface-agent'
+        canChoose ? CARD_FRAME[permission ? 'permission' : 'question'] : 'border border-border-agent bg-surface-agent'
       }`}
     >
-      <div className="flex items-baseline gap-2 px-3 pt-2">
+      <div className="flex flex-wrap items-baseline gap-x-2 px-3 pt-2">
         <span
-          className={`text-meta font-semibold ${canChoose ? 'text-state-turn' : 'text-fg-agent'}`}
+          className={canChoose ? `${CARD_KIND} max-w-full ${permission ? 'text-state-active' : 'text-state-turn'}` : 'text-meta font-semibold text-fg-agent'}
         >
-          {resultHead ?? (lineHead && !answered && !closed ? lineHead : headline(ask.to, myId, accounts, answered, closed, t, closedReason))}
+          {canChoose && (permission ? <LockGlyph /> : <QuestionGlyph size={14} />)}
+          {head}
         </span>
+        {canChoose && (
+          <span className="min-w-0 text-sub text-fg-muted">· {t(permission ? 'speech.ask.permissionHint' : 'speech.ask.pickHint')}</span>
+        )}
         {answered && answeredByName && !resultHead && (
           <span className="text-meta text-fg-subtle">{t(written ? 'speech.ask.writtenBy' : 'speech.ask.answeredBy', { name: answeredByName })}</span>
         )}
@@ -201,17 +237,16 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
           </span>
         )}
         {expired && <span className="text-meta text-fg-subtle">{t('speech.ask.expiredHint')}</span>}
-        {!answered && closed && !replied && !superseded && !expired && closedByName && (
+        {held && closedByName && <span className="text-meta text-fg-subtle" data-testid="ask-held-by">{t('cardUi.status.heldBy', { name: closedByName })}</span>}
+        {!answered && closed && !replied && !held && !superseded && !expired && closedByName && (
           <span className="text-meta text-fg-subtle">{t('speech.ask.declinedBy', { name: closedByName })}</span>
         )}
         {replied && closedByName && <span className="text-meta text-fg-subtle">{closedByName}</span>}
       </div>
-      {ask.prompt && !superseded && !lineHead && <p className="px-3 pt-1 text-body text-fg-muted">{backstop ? t('ask.chainBackstop.prompt') : loopStall ? t('ask.loopStall.prompt') : ask.prompt}</p>}
-      {stallGoalId && (
-        <p className="px-3 pt-0.5 text-meta">
-          <CardMessageLink messageId={stallGoalId} testId="ask-loop-stall-goal" className="text-fg-muted underline decoration-dotted underline-offset-2">{t('ask.loopStall.goal')}</CardMessageLink>
-        </p>
-      )}
+      {/* V7 — 멈춘 까닭 한 줄. 고르기 전에 읽히게 물음 위에 둔다. 회차 상한 카드는 머리가 이미 까닭이라 싣지 않는다. */}
+      {!superseded && <LoopStallWhy message={message} className="mx-3 mt-1" />}
+      {ask.prompt && !superseded && !lineHead && <p className="px-3 pt-1 text-body text-fg-muted">{backstop ? t('ask.chainBackstop.prompt') : loopStall ? t('ask.loopStall.prompt') : isMergeCard(message.meta) ? mergePromptText(ask.prompt, t) : ask.prompt}</p>}
+      <LoopStallGoal message={message} className="px-3 pt-0.5" />
       {replied && replyBody && (
         <p
           data-testid="ask-reply-quote"
@@ -224,10 +259,10 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
       {lined && (
         <MandateLineBody message={message} src={lined} canChoose={canChoose} optionIds={ask.options.map((o) => o.id)}
           answeredWith={ask.answeredWith ?? null} closedReason={closed && !answered ? (closedReason ?? 'declined') : null}
-          supersededBy={ask.supersededBy ?? null} onOpenSettings={onOpenSettings} headSaysResult={resultHead != null}
-          decideTarget={mirrorTarget} {...(neutralRevealed && mirrorRoot ? { contextText: cardContextText(mirrorRoot) } : {})} />
+          supersededBy={ask.supersededBy ?? null} onOpenSettings={onOpenSettings} headSaysResult={resultHead != null} onWorkRevoked={setWorkRevokedHere}
+          mirrorRoot={mirrorRoot} decideTarget={mirrorTarget} cardWork={askWork ? cardWork : null} {...(neutralRevealed && mirrorRoot ? { contextText: cardContextText(mirrorRoot, t) } : {})} />
       )}
-      {!lined && replied && !pickAnyway && forMe && (
+      {!lined && (replied || held) && !pickAnyway && forMe && (
         <div className="px-2 pb-2 pt-1">
           <button
             type="button"
@@ -289,7 +324,10 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
         **선택지와 같은 무게로 그리지 않는다** — 이것은 여섯째 선택지가 아니라 이 물음을
         끝내는 다른 종류의 행동이다. 그래서 카드 바닥에 한 줄로, 밑줄만 두고 앉는다.
       */}
-      {canChoose && !lined && (
+      {canHold && !lined && (
+        <HoldLine messageId={message.id} channelId={message.channelId} onBusy={setHolding} className="mt-1 px-3 pb-2 pt-1.5" />
+      )}
+      {canChoose && !canHold && !lined && (
         <div className="px-2 pb-2">
           <button
             type="button"
@@ -427,13 +465,14 @@ export function grantedWithoutLine(request: Record<string, unknown> | null | und
 }
 
 function isStandingAnswer(id: string | null): boolean {
-  return id === 'approve_new_mandate' || id === 'approve_mandate' || id === 'approve';
+  return id === 'approve_new_mandate' || id === 'approve_mandate' || id === 'approve' || id === 'approve_work';
 }
 
 /** r5: 줄 카드에서 고른 선택지 → 결과 머리 키. 모르는 선택지면 null(옛 머리). */
-export function lineResultKey(id: string | null): 'mandateCard.result.denied' | 'mandateCard.result.added' | 'mandateCard.result.once' | 'mandateCard.result.newAdded' | 'mandateCard.result.turn' | null {
+export function lineResultKey(id: string | null): 'mandateCard.result.denied' | 'mandateCard.result.added' | 'mandateCard.result.once' | 'mandateCard.result.newAdded' | 'mandateCard.result.turn' | 'mandateCard.result.addedWork' | null {
   if (id === 'deny') return 'mandateCard.result.denied';
   if (id === 'approve_turn') return 'mandateCard.result.turn';
+  if (id === 'approve_work') return 'mandateCard.result.addedWork';
   if (id === 'approve_new_mandate') return 'mandateCard.result.newAdded';
   if (id === 'approve_mandate' || id === 'approve') return 'mandateCard.result.added';
   if (id === 'approve_once' || id === 'approve_hour') return 'mandateCard.result.once';
@@ -445,7 +484,9 @@ export function lineResultKey(id: string | null): 'mandateCard.result.denied' | 
  * 허락한 범위를 실제보다 좁게 말한다(#1713 designer nit 1: 기한으로 쓴다, 지났으면 「7일 허락 끝남」).
  */
 export function standingResultOf(request: Record<string, unknown> | null | undefined, answeredWith: string | null): { key: 'mandateCard.result.standingUntil' | 'mandateCard.result.standingEnded'; date: string } | null {
-  if (!grantedWithoutLine(request) || !isStandingAnswer(answeredWith)) return null;
+  // 명령 카드의 7일은 답이 말한다 — 같은 카드의 다른 답은 1회·이번 실행이라 기한을 7일로 읽지 않는다.
+  const week = answeredWith === OPTION_WEEK && request?.status === 'granted' && typeof request.grantExpiresAt === 'string';
+  if (!week && (!grantedWithoutLine(request) || !isStandingAnswer(answeredWith))) return null;
   const until = new Date(String(request!.grantExpiresAt));
   return { key: until.getTime() > Date.now() ? 'mandateCard.result.standingUntil' : 'mandateCard.result.standingEnded', date: mmdd(until) };
 }
@@ -474,12 +515,13 @@ function headline(
   answered: boolean,
   closed: boolean,
   t: Translate,
-  closedReason?: 'declined' | 'replied' | 'superseded' | 'expired',
+  closedReason?: 'declined' | 'replied' | 'superseded' | 'expired' | 'held',
 ): string {
   if (answered) return t('speech.ask.decided');
   if (closed && closedReason === 'replied') return t('speech.ask.replied');
   if (closed && closedReason === 'superseded') return t('speech.ask.superseded');
   if (closed && closedReason === 'expired') return t('speech.ask.expired');
+  if (closed && closedReason === 'held') return `⏸ ${t('speech.ask.held')}`;
   // 답 없이 닫힌 물음. `decided` 를 쓸 수 없다 — 정해진 것이 없다.
   if (closed) return t('speech.ask.declined');
   if (isForMe(to, myId)) return t('speech.ask.pickOne');

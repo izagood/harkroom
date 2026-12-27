@@ -6,17 +6,17 @@
   띄우고 죽으면 다시 띄운다.
 
   자리 채우기:
-    @BIN@        Rust 오퍼레이터 실행 파일   예) /Applications/Harkroom.app/Contents/MacOS/harkroom-operator-rs
-    @RUNNER@     러너 실행 파일(절대 경로, 선택) 예) /Applications/Harkroom.app/Contents/MacOS/harkroom-runner-rs
-                 — 그 경로에 파일이 없으면 오퍼레이터는 @BIN@ 옆의 harkroom-runner-rs 를 띄운다. 이 줄(runner-command 인자와 값)은 빼도 된다.
+    @BIN@        Rust 오퍼레이터 실행 파일   예) /Applications/Harkroom.app/Contents/MacOS/harkroom-operator
+    @RUNNER@     러너 실행 파일(절대 경로, 선택) 예) /Applications/Harkroom.app/Contents/MacOS/harkroom-runner
+                 — 그 경로에 파일이 없으면 오퍼레이터는 @BIN@ 옆의 harkroom-runner 를 띄운다. 이 줄(runner-command 인자와 값)은 빼도 된다.
     @BASE_URL@   커뮤니티 주소               예) https://team.example.com
     @KEY@        커뮤니티 키(라벨용 이름)     — register 가 찍은 설정 경로의 `c/<8자>` 를 쓴다
     @USER@       로그인 사용자 이름
 
   쓰는 법:
     @BIN@ register https://<host> <코드>      # 먼저 등록한다 — 끝에 이 커뮤니티의 serve 명령을 보여 준다
-    sed -e 's|@BIN@|/Applications/Harkroom.app/Contents/MacOS/harkroom-operator-rs|g' \
-        -e 's|@RUNNER@|/Applications/Harkroom.app/Contents/MacOS/harkroom-runner-rs|g' \
+    sed -e 's|@BIN@|/Applications/Harkroom.app/Contents/MacOS/harkroom-operator|g' \
+        -e 's|@RUNNER@|/Applications/Harkroom.app/Contents/MacOS/harkroom-runner|g' \
         -e 's|@BASE_URL@|https://<host>|g' -e 's|@KEY@|<8자>|g' -e "s|@USER@|$(whoami)|g" \
         ops/operator.plist.template > ~/Library/LaunchAgents/dev.harkroom.operator.<8자>.plist
     launchctl load ~/Library/LaunchAgents/dev.harkroom.operator.<8자>.plist

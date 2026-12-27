@@ -109,7 +109,8 @@ pub async fn preempt(
                 .bind(&id)
                 .execute(&mut *conn)
                 .await?;
-            super::wake_write::along_one(conn, &wake_msg, &account).await?;
+            let stamp = super::wake_origin::reservation(conn, &id, &wake_msg).await?;
+            super::wake_write::along_one(conn, &wake_msg, &account, &stamp).await?;
             sqlx::query(s.fire.as_str())
                 .bind(&id)
                 .execute(&mut *conn)

@@ -24,9 +24,14 @@
 //!
 //! **아직 옮기지 않은 것**: 회수 중 세대(retiring·이관 보류 `HARKROOM_HANDOVER_HOLD/DONE`) — s21c-2c-2b.
 use crate::runner_ledger::{RunnerLedgerEntry, RunnerLedgerWriter};
+#[cfg(unix)]
+use harkroom_os::proctree::leftover::{Descendants, LEFTOVER_TERM_GRACE, ProcTable};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -88,7 +93,7 @@ impl std::fmt::Debug for RunnerRecord {
 pub struct LedgerBinding {
     pub writer: RunnerLedgerWriter,
     pub nonce: String,
-    /// `--app-version`. 없으면 장부에 세대를 적지 않는다(TS 와 같다 — 다음 오퍼레이터는 낡은 세대로 본다).
+    /// 이 오퍼레이터의 판(`--app-version`, 묶음은 구운 판). 없으면 장부에 세대를 적지 않는다 — 판을 아는 다음 오퍼레이터는 낡은 세대로 본다.
     pub app_version: Option<String>,
 }
 
@@ -116,6 +121,8 @@ impl LedgerBinding {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunnerExit {
     pub agent_id: String,
+    /// 기기 기록(`log_line`)에만 쓴다 — 앱·서버로 가는 `to_json` 에는 싣지 않는다.
+    pub pid: i32,
     pub incarnation_id: String,
     pub code: Option<i32>,
     pub signal: Option<String>,
@@ -133,6 +140,19 @@ impl RunnerExit {
             "tailLines": self.tail_lines,
         })
     }
+
+    /// 오퍼레이터 기록에 남기는 종료 한 줄. 러너 로그 꼬리는 넣지 않는다(글 내용이 섞일 수 있다).
+    pub fn log_line(&self) -> String {
+        format!(
+            "러너 종료: agent={} pid={} code={:?} signal={:?}",
+            self.agent_id, self.pid, self.code, self.signal
+        )
+    }
+}
+
+/// 강제 종료를 실제로 보냈을 때 기록에 남기는 한 줄.
+fn force_kill_line(agent_id: &str, pid: i32) -> String {
+    format!("강제 종료: agent={agent_id} pid={pid} — 유예가 지나도 살아 있어 SIGKILL 을 보냈다")
 }
 
 #[derive(Debug, PartialEq)]
@@ -167,6 +187,8 @@ pub struct RunnerTable {
     retiring: Mutex<crate::retiring::RetiringSet>,
     /// 이관 보류를 풀라고 지금 세대 러너에게 알리는 자리(TS `releaseHandover` → `handover.released`). 없으면 러너의 시한이 백스톱.
     release_handover: OnceLock<ReleaseHandover>,
+    /// 러너에게 물러나라고 청하는 자리 — Windows 에서만 쓴다(SIGTERM 자리, W3a-2). 유닉스는 SIGTERM 을 보낸다.
+    request_shutdown: OnceLock<RequestShutdown>,
     on_exit: ExitSink,
     /// 장부. 배선 전(시험·토큰 없는 기동)에는 비어 있고 아무것도 쓰지 않는다.
     ledger: OnceLock<LedgerBinding>,
@@ -174,7 +196,25 @@ pub struct RunnerTable {
     boot_probe: BootProbe,
     /// 러너 로그 뿌리(appDataDir). 배선 전에는 출력을 버린다(TS `logs === null`).
     log_dir: OnceLock<std::path::PathBuf>,
+    /// 러너마다 그 아래에서 도는 프로세스(하네스·명령) — 러너가 먼저 죽으면 남은 것을 걷는다. Windows 는 턴 Job 이 걷는다.
+    #[cfg(unix)]
+    below: Mutex<HashMap<i32, Below>>,
 }
+
+/// 러너 하나의 아래와, 러너가 사라진 뒤 지난 주기 수.
+#[cfg(unix)]
+struct Below {
+    tree: Descendants,
+    gone_ticks: u32,
+}
+
+/// 러너가 사라졌는데 종료 처리가 가져가지 않은 줄(죽은 채택 러너 자리에 새 러너가 선 경우)을 이 주기 뒤에 걷는다.
+#[cfg(unix)]
+const BELOW_ORPHAN_TICKS: u32 = 5;
+
+/// 러너가 죽은 뒤 하네스가 스스로 정리할 틈.
+#[cfg(unix)]
+const BELOW_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// TS `tailOf` — 경로가 없으면 빈 배열. 못 읽어도 빈 배열(던지면 종료 통지가 통째로 안 나간다).
 fn tail_of(path: Option<&std::path::Path>) -> Vec<String> {
@@ -191,15 +231,42 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// `kill(pid, sig)` 가 보내졌는가. ESRCH·EPERM 모두 "못 보냈다"다(TS `nodeRunnerHost.kill` 과 같은 판정 —
-/// 표에 있는 pid 에 EPERM 이 나면 그 pid 는 이미 남의 것으로 재사용된 것이다). pid ≤ 0 은 그룹·전체 대상이라 막는다.
-pub fn signal_sent(pid: i32, sig: i32) -> bool {
-    if pid <= 0 {
-        return false;
+#[cfg(unix)]
+pub use harkroom_os::proctree::signal_sent;
+
+/// 그 pid 가 살아 있는가 — 유닉스 `kill(pid, 0)`, Windows `OpenProcess`+종료 코드(W3a-2). 신원 대조는 하지 않는다 —
+/// 채택한 러너는 부르는 쪽이 커널 시작 시각을 따로 맞춘다.
+pub fn pid_alive(pid: i32) -> bool {
+    #[cfg(unix)]
+    {
+        signal_sent(pid, 0)
     }
-    // SAFETY: kill(2) 는 메모리를 건드리지 않는다. pid > 0 이라 한 프로세스만 대상이다.
-    unsafe { libc::kill(pid, sig) == 0 }
+    #[cfg(windows)]
+    {
+        harkroom_os::proctree::process_alive(pid)
+    }
 }
+
+/// 러너를 강제로 끝낸다 — 유닉스 SIGKILL, Windows `TerminateProcess`(종료 코드 137). 보냈으면 `true`.
+/// 채택한 러너의 신원 대조는 부르는 쪽이 **직전에** 한다(`force_kill`).
+pub fn pid_kill(pid: i32) -> bool {
+    #[cfg(unix)]
+    {
+        signal_sent(pid, libc::SIGKILL)
+    }
+    #[cfg(windows)]
+    {
+        harkroom_os::proctree::terminate_process(pid)
+    }
+}
+
+/// Windows 에서 새 러너를 콘솔의 새 프로세스 그룹에 둔다(`CREATE_NEW_PROCESS_GROUP`) — 유닉스 `process_group(0)` 자리다.
+/// 오퍼레이터 콘솔의 Ctrl-C 가 러너에 번지지 않는다. 러너를 멈추는 길은 신호가 아니라 링크의 `runner.shutdown` 이다.
+#[cfg(windows)]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+/// 러너 링크로 `runner.shutdown` 을 보낸다(runner id = 세대 id). 보냈으면 `true`.
+pub type RequestShutdown = Box<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// RFC 4122 v4 UUID(TS `randomUUID`). `/dev/urandom` 에서 16바이트.
 pub fn new_incarnation_id() -> std::io::Result<String> {
@@ -220,6 +287,7 @@ pub fn new_incarnation_id() -> std::io::Result<String> {
     ))
 }
 
+#[cfg(unix)]
 fn signal_name(sig: i32) -> String {
     match sig {
         libc::SIGTERM => "SIGTERM",
@@ -262,6 +330,7 @@ pub const COORDINATOR_OWNED_ENV: &[&str] = &[
     "HARKROOM_HANDOVER_DONE",
     // 오퍼레이터가 뜰 때 읽은 값(env 또는 `operator.json`)을 늘 명시해 넘긴다(EE2, `switches.rs`).
     "HARKROOM_WAKE_TURN",
+    harkroom_accounts::EXTRA_HARNESSES_ENV,
 ];
 
 /// 러너 명령을 세운다 — 오퍼레이터 env 를 물려받되(`withUserEnv`) 조정기 몫 이름은 먼저 걷고, 요청 env 를 얹는다.
@@ -280,8 +349,11 @@ fn runner_command(
         cmd.env_remove(k);
     }
     cmd.envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .stdin(Stdio::null())
-        .process_group(0);
+        .stdin(Stdio::null());
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
     // 같은 열린 파일을 둘이 나눠 쓴다(TS `['ignore', logFd, logFd]`). 복제 실패는 버린다 — 로그는 기동 조건이 아니다.
     match log.map(|f| (f.try_clone(), f.try_clone())) {
         Some((Ok(out), Ok(err))) => cmd.stdout(out).stderr(err),
@@ -306,11 +378,114 @@ impl RunnerTable {
             by_agent: Mutex::new(HashMap::new()),
             retiring: Mutex::new(crate::retiring::RetiringSet::new()),
             release_handover: OnceLock::new(),
+            request_shutdown: OnceLock::new(),
             on_exit,
             ledger: OnceLock::new(),
             boot_probe: crate::adopt::ps_boot_time_sec,
             log_dir: OnceLock::new(),
+            #[cfg(unix)]
+            below: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// 러너마다 그 아래 프로세스를 다시 적는다(2초 주기, `serve.rs`). 러너가 죽은 뒤에는 누구 것인지 알 길이 없어 미리 적는다 —
+    /// 마지막 주기 뒤에 뜬 명령은, 적어 둔 부모가 살아 있을 때만 따라간다.
+    #[cfg(unix)]
+    pub fn note_below(&self) {
+        // 채택·회수 중 러너는 내 자식이 아니다 — 처음 적을 때 시작 시각까지 맞춘다(뒤로는 적어 둔 시작 시각이 지킨다).
+        let mut roots: Vec<(i32, Option<Option<i64>>)> = self
+            .table()
+            .values()
+            .map(|r| (r.pid, r.adopted.then_some(r.boot_time_sec)))
+            .collect();
+        roots.extend(
+            self.retiring_set()
+                .boot_times()
+                .into_iter()
+                .map(|(pid, boot)| (pid, Some(boot))),
+        );
+        let known: Vec<i32> = self.below().keys().copied().collect();
+        if roots.is_empty() && known.is_empty() {
+            return;
+        }
+        roots.retain(|(pid, check)| {
+            !known.contains(pid) && check.is_none_or(|boot| self.same_boot(*pid, boot))
+        });
+        let table = ProcTable::read();
+        let mut orphaned = Vec::new();
+        {
+            // 잠금 순서는 표 → 회수 중 → 아래다. 표를 쥔 채 넣어, 그사이 끝나 버린 러너의 줄이 되살아나지 않게 한다.
+            let listed = self.table();
+            let retiring = self.retiring_set().boot_times();
+            let mut below = self.below();
+            roots.retain(|(pid, _)| {
+                retiring.contains_key(pid) || listed.values().any(|r| r.pid == *pid)
+            });
+            for (pid, b) in below.iter_mut() {
+                b.tree.refresh(&table);
+                if b.tree.root_alive(&table) {
+                    b.gone_ticks = 0;
+                } else {
+                    b.gone_ticks += 1;
+                    if b.gone_ticks >= BELOW_ORPHAN_TICKS {
+                        orphaned.push(*pid);
+                    }
+                }
+            }
+            for (pid, _) in roots {
+                if let Some(tree) = Descendants::of(pid, &table) {
+                    below.entry(pid).or_insert(Below {
+                        tree,
+                        gone_ticks: 0,
+                    });
+                }
+            }
+        }
+        for pid in orphaned {
+            self.sweep_below(pid);
+        }
+    }
+
+    #[cfg(unix)]
+    fn below(&self) -> std::sync::MutexGuard<'_, HashMap<i32, Below>> {
+        self.below.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// 끝난 러너가 남긴 하위 프로세스를 걷는다 — 막히므로 따로 스레드에서.
+    ///
+    /// 러너가 **아직 살아 있으면 아무것도 하지 않고** 적어 둔 것도 둔다. 시작 시각을 한 번 못 읽은 것만으로도 러너는 표에서
+    /// 빠지는데(`forget_reused`·`finish_reaped`), 그때 걷으면 남은 턴을 끝내는 중인 러너의 일이 끊긴다. 그런 러너가 정말 끝나면
+    /// [`Self::note_below`] 가 [`BELOW_ORPHAN_TICKS`] 뒤에 걷는다.
+    #[cfg(unix)]
+    fn sweep_below(&self, pid: i32) {
+        let now = ProcTable::read();
+        let mut b = {
+            let mut below = self.below();
+            match below.get(&pid) {
+                Some(b) if !b.tree.root_alive(&now) => {}
+                _ => return,
+            }
+            let Some(b) = below.remove(&pid) else { return };
+            b
+        };
+        std::thread::spawn(move || {
+            // 러너가 죽으면 PTY 가 닫혀 하네스가 스스로 정리한다(claude·pi·omp) — 그 틈을 준 뒤 남은 것만 끈다.
+            b.tree.extend(&ProcTable::read());
+            std::thread::sleep(BELOW_SETTLE);
+            let line = b
+                .tree
+                .sweep(LEFTOVER_TERM_GRACE)
+                .log_line(&format!("러너가 끝난 뒤 pid={pid}"));
+            if let Some(l) = line {
+                eprintln!("{l}");
+            }
+        });
+    }
+
+    /// 스스로 끝낸 러너(코드 0) — 하네스는 러너가 이미 걷었다. 적어 둔 것만 버린다.
+    #[cfg(unix)]
+    fn forget_below(&self, pid: i32) {
+        self.below().remove(&pid);
     }
 
     /// 러너 로그를 건다(appDataDir). 한 번만.
@@ -352,6 +527,27 @@ impl RunnerTable {
         }
     }
 
+    /// 러너 링크로 물러나라고 청하는 자리를 건다(Windows 의 SIGTERM 자리, 한 번만). 유닉스에서는 걸어도 쓰지 않는다.
+    pub fn set_request_shutdown(&self, f: RequestShutdown) {
+        if self.request_shutdown.set(f).is_err() {
+            eprintln!("러너 물러나기 요청이 이미 배선돼 있다 — 두 번째 배선을 버린다");
+        }
+    }
+
+    /// Windows: 러너 링크로 `runner.shutdown` 을 보낸다. 링크는 그 러너 자신의 인증된 세션이라 pid 재사용과 무관하다.
+    /// 링크가 없으면(아직 안 붙음·끊김) 보내지 못한다 — 그때는 유예 뒤 강제 종료(`force_kill`)가 백스톱이다.
+    /// **표 잠금 밖에서** 부른다(링크 쓰기가 막혀도 표를 쥐고 있지 않게).
+    #[cfg(windows)]
+    fn ask_runner_to_stop(&self, runner_id: &str) -> bool {
+        let sent = self.request_shutdown.get().is_some_and(|f| f(runner_id));
+        if !sent {
+            eprintln!(
+                "러너 물러나기 요청을 못 보냈다: runner={runner_id} — 링크가 없다. 유예 뒤 강제 종료가 백스톱이다"
+            );
+        }
+        sent
+    }
+
     /// 그 pid 가 장부가 아는 바로 그 프로세스인가 — 커널 시작 시각을 `ps` 로 다시 읽어 맞춘다. 모르면 **다르다**.
     /// 채택 러너의 신호(`kill_runner_if`)와 회수 중 세대의 생사·신호가 같은 판정을 쓴다(security #1898·#1906).
     fn same_boot(&self, pid: i32, expected: Option<i64>) -> bool {
@@ -370,7 +566,7 @@ impl RunnerTable {
         let measured = boots
             .into_iter()
             .map(|(pid, boot)| {
-                let alive = signal_sent(pid, 0) && self.same_boot(pid, boot);
+                let alive = pid_alive(pid) && self.same_boot(pid, boot);
                 (pid, (boot, alive))
             })
             .collect();
@@ -403,8 +599,14 @@ impl RunnerTable {
                 }),
             },
         );
+        #[cfg(unix)]
         let sent = signal_sent(entry.pid, libc::SIGTERM);
         self.save_locked(&table);
+        #[cfg(windows)]
+        let sent = {
+            drop(table);
+            self.ask_runner_to_stop(&entry.incarnation_id)
+        };
         sent
     }
 
@@ -445,11 +647,13 @@ impl RunnerTable {
             self.save_locked(&table);
             table
                 .values()
-                .filter(|r| signal_sent(r.pid, 0))
+                .filter(|r| pid_alive(r.pid))
                 .map(|r| (r.agent_id.clone(), r.incarnation_id.clone()))
                 .collect()
         };
         for r in reaped {
+            #[cfg(unix)]
+            self.sweep_below(r.pid);
             // 앞 러너가 완전히 물러났다 — 보류를 푸는 유일한 정상 경로다(러너 쪽 시한은 백스톱).
             if r.release_handover
                 && let (Some(now), Some(f)) =
@@ -461,6 +665,7 @@ impl RunnerTable {
             if let Some(id) = r.incarnation_id {
                 (self.on_exit)(RunnerExit {
                     agent_id: r.agent_id,
+                    pid: r.pid,
                     incarnation_id: id,
                     code: None,
                     signal: None,
@@ -519,7 +724,7 @@ impl RunnerTable {
         let probe = self.probe_retiring();
         let mut table = self.table();
         if let Some(existing) = table.get(agent_id)
-            && signal_sent(existing.pid, 0)
+            && pid_alive(existing.pid)
         {
             return Ok(SpawnOutcome::Existing(existing.clone()));
         }
@@ -600,6 +805,7 @@ impl RunnerTable {
         self.save_locked(&table);
         drop(table);
 
+        let pid = record.pid;
         // 종료를 지켜보는 스레드. wait 가 자식을 거두므로 좀비가 남지 않는다.
         let me = Arc::clone(self);
         let agent = agent_id.to_string();
@@ -616,12 +822,23 @@ impl RunnerTable {
                 }
             }
             let (code, signal) = match status {
+                #[cfg(unix)]
                 Ok(s) => (s.code(), s.signal().map(signal_name)),
+                // Windows 에는 시그널이 없다 — 강제 종료는 종료 코드 137 로 보인다.
+                #[cfg(windows)]
+                Ok(s) => (s.code(), None),
                 Err(_) => (None, None),
             };
+            #[cfg(unix)]
+            if code == Some(0) {
+                me.forget_below(pid);
+            } else {
+                me.sweep_below(pid);
+            }
             // 꼬리를 **읽고 나서** 알린다 — 코드만 실린 통지가 먼저 가면 앱이 그 순간 사유를 단정한다(TS #473).
             (me.on_exit)(RunnerExit {
                 agent_id: agent,
+                pid,
                 incarnation_id,
                 code,
                 signal,
@@ -668,8 +885,18 @@ impl RunnerTable {
         if record.term_sent_at_ms.is_none() {
             record.term_sent_at_ms = Some(now_ms());
         }
-        signal_sent(record.pid, libc::SIGTERM);
-        Some(record.clone())
+        #[cfg(unix)]
+        {
+            signal_sent(record.pid, libc::SIGTERM);
+            Some(record.clone())
+        }
+        #[cfg(windows)]
+        {
+            let out = record.clone();
+            drop(table);
+            self.ask_runner_to_stop(&out.incarnation_id);
+            Some(out)
+        }
     }
 
     /// SIGKILL — 배정 해제의 유예가 끝났을 때(TS `deps.signal(agentId, 'SIGKILL')`). 보냈으면 `true`.
@@ -685,7 +912,38 @@ impl RunnerTable {
             self.forget_reused(agent_id, &inc);
             return false;
         }
-        signal_sent(record.pid, libc::SIGKILL)
+        let pid = record.pid;
+        // Windows 채택 러너: 위 대조와 끝내기 사이에 pid 로 다시 열지 않는다 — 연 손잡이로 시작 시각을 한 번 더 맞추고
+        // 그 손잡이로 끝낸다(security #3092 nit 1). 내 자식은 waiter 가 `Child` 를 쥔 채 표 잠금 안에서만 기록을 빼므로
+        // 기록이 보이는 동안 번호가 재사용되지 않는다.
+        #[cfg(windows)]
+        let sent = if record.adopted {
+            record
+                .boot_time_sec
+                .is_some_and(|b| harkroom_os::proctree::terminate_process_if_started(pid, b))
+        } else {
+            pid_kill(pid)
+        };
+        // 유닉스: 끄기 직전의 아래를 적는다 — 러너가 죽으면 종료 처리가 이것으로 남은 명령을 걷는다.
+        #[cfg(unix)]
+        let sent = {
+            if let Some(tree) = Descendants::of(pid, &ProcTable::read()) {
+                self.below().insert(
+                    pid,
+                    Below {
+                        tree,
+                        gone_ticks: 0,
+                    },
+                );
+            }
+            pid_kill(pid)
+        };
+        // 신호는 표 잠금 안에서 보내고, 기록은 잠금을 놓은 뒤 쓴다.
+        drop(table);
+        if sent {
+            eprintln!("{}", force_kill_line(agent_id, pid));
+        }
+        sent
     }
 
     /// 채택한 러너가 아직 그 프로세스인가 — 신호 **직전**에 커널 시작 시각을 `ps` 로 다시 읽어 장부 값과 맞춘다.
@@ -718,8 +976,11 @@ impl RunnerTable {
                 "채택 러너의 커널 시작 시각이 장부와 다르거나 읽히지 않는다 — 신호를 보내지 않고 표에서 뺀다: agent={} pid={}",
                 r.agent_id, r.pid
             );
+            #[cfg(unix)]
+            self.sweep_below(r.pid);
             (self.on_exit)(RunnerExit {
                 agent_id: r.agent_id,
+                pid: r.pid,
                 incarnation_id: r.incarnation_id,
                 code: None,
                 signal: None,
@@ -740,7 +1001,7 @@ impl RunnerTable {
                     "pid": r.pid,
                     "incarnationId": r.incarnation_id,
                     "startedAtMs": r.started_at_ms,
-                    "alive": signal_sent(r.pid, 0),
+                    "alive": pid_alive(r.pid),
                     "termSentAtMs": r.term_sent_at_ms,
                     "adopted": r.adopted,
                 });
@@ -758,23 +1019,19 @@ impl RunnerTable {
 
     /// 오퍼레이터 옆 Rust 러너가 실행할 수 있는 일반 파일로 있는가(B4-5c, TS `rustRunnerPresent`). 링크를 따라가지 않는다.
     pub fn rust_runner_present(&self) -> bool {
-        use std::os::unix::fs::PermissionsExt;
         let Some(path) = self.launch.as_ref().and_then(|l| l.rust_command.as_deref()) else {
             return false;
         };
-        std::fs::symlink_metadata(path)
-            .is_ok_and(|m| m.file_type().is_file() && m.permissions().mode() & 0o111 != 0)
+        runnable_regular_file(path)
     }
 
     /// node 러너 프로그램(`--runner-command`)이 실행할 수 있는 일반 파일로 있는가. 앱 번들은 node 러너를 싣지 않는다 —
     /// 프로그램이 없는데 node 로 고르면 띄우는 족족 죽는다. 링크를 따라가지 않는다([`Self::rust_runner_present`] 와 같은 잣대).
     pub fn node_runner_present(&self) -> bool {
-        use std::os::unix::fs::PermissionsExt;
         let Some(path) = self.launch.as_ref().and_then(|l| l.command.as_deref()) else {
             return false;
         };
-        std::fs::symlink_metadata(path)
-            .is_ok_and(|m| m.file_type().is_file() && m.permissions().mode() & 0o111 != 0)
+        runnable_regular_file(path)
     }
 
     /// 표의 기록 사본, 시작 순 — hello announce 가 쓴다.
@@ -798,7 +1055,7 @@ impl RunnerTable {
     pub fn adopt_runner(&self, entry: &RunnerLedgerEntry) -> Option<RunnerRecord> {
         let mut table = self.table();
         if let Some(existing) = table.get(&entry.agent_id)
-            && signal_sent(existing.pid, 0)
+            && pid_alive(existing.pid)
         {
             return None;
         }
@@ -836,7 +1093,7 @@ impl RunnerTable {
             let mut table = self.table();
             let dead: Vec<String> = table
                 .values()
-                .filter(|r| r.adopted && !signal_sent(r.pid, 0))
+                .filter(|r| r.adopted && !pid_alive(r.pid))
                 .map(|r| r.agent_id.clone())
                 .collect();
             for agent in dead {
@@ -850,9 +1107,12 @@ impl RunnerTable {
             table.values().any(|r| r.adopted)
         };
         for r in gone {
+            #[cfg(unix)]
+            self.sweep_below(r.pid);
             (self.on_exit)(RunnerExit {
                 tail_lines: tail_of(r.log_path.as_deref()),
                 agent_id: r.agent_id,
+                pid: r.pid,
                 incarnation_id: r.incarnation_id,
                 code: None,
                 signal: None,
@@ -888,7 +1148,25 @@ impl RetiringProbe {
     }
 }
 
-#[cfg(test)]
+/// 링크가 아닌 일반 파일이고 실행할 수 있는가. 유닉스는 실행 비트를 본다. Windows 에는 실행 비트가 없어 일반 파일이면 된다
+/// (실행 파일인지는 띄울 때 OS 가 가른다).
+fn runnable_regular_file(path: &str) -> bool {
+    let Ok(m) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        m.file_type().is_file() && m.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(windows)]
+    {
+        m.file_type().is_file()
+    }
+}
+
+// 시험은 유닉스 프로세스(sh·시그널·mode)를 띄운다 — Windows 실측은 W7.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::sync::mpsc;
@@ -1061,11 +1339,11 @@ mod tests {
         let with = RunnerLaunch {
             command: Some("/app/harkroom-runner".into()),
             args: vec![],
-            rust_command: Some("/app/harkroom-runner-rs".into()),
+            rust_command: Some("/app/harkroom-runner".into()),
         };
         assert_eq!(
             program_for(&with, RunnerKind::Rust),
-            Some("/app/harkroom-runner-rs")
+            Some("/app/harkroom-runner")
         );
         assert_eq!(
             program_for(&with, RunnerKind::Node),
@@ -1086,7 +1364,7 @@ mod tests {
         };
         assert_eq!(
             program_for(&rust_only, RunnerKind::Rust),
-            Some("/app/harkroom-runner-rs")
+            Some("/app/harkroom-runner")
         );
         assert_eq!(program_for(&rust_only, RunnerKind::Node), None);
     }
@@ -1150,7 +1428,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("op-rs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("harkroom-runner-rs");
+        let file = dir.join("harkroom-runner");
         let at = |p: &std::path::Path| {
             RunnerTable::new(
                 Some(RunnerLaunch {
@@ -1251,12 +1529,15 @@ mod tests {
             by_agent: Mutex::new(HashMap::new()),
             retiring: Mutex::new(crate::retiring::RetiringSet::new()),
             release_handover: OnceLock::new(),
+            request_shutdown: OnceLock::new(),
             on_exit: Arc::new(move |e| {
                 let _ = tx.lock().unwrap().send(e);
             }),
             ledger: OnceLock::new(),
             boot_probe: probe,
             log_dir: OnceLock::new(),
+            #[cfg(unix)]
+            below: Mutex::new(HashMap::new()),
         });
         let snaps: Snapshots = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&snaps);
@@ -1756,6 +2037,25 @@ mod tests {
         child.wait().unwrap();
     }
 
+    /// 기록 줄에는 pid·신호 이름이 남고 러너 로그 꼬리는 남지 않는다. 앱·서버로 가는 칸은 그대로다.
+    #[test]
+    fn log_lines_carry_pid_and_signal_but_not_the_tail() {
+        let e = RunnerExit {
+            agent_id: "a1".into(),
+            pid: 4242,
+            incarnation_id: "inc-1".into(),
+            code: None,
+            signal: Some("SIGKILL".into()),
+            tail_lines: vec!["tail-text".into()],
+        };
+        assert_eq!(
+            e.log_line(),
+            "러너 종료: agent=a1 pid=4242 code=None signal=Some(\"SIGKILL\")"
+        );
+        assert!(e.to_json().get("pid").is_none());
+        assert!(force_kill_line("a1", 4242).starts_with("강제 종료: agent=a1 pid=4242 "));
+    }
+
     #[test]
     fn own_child_is_signalled_without_boot_recheck() {
         // 내 자식은 wait 로 죽음을 아니 pid 재사용 틈이 없다 — 대조 없이(못 읽어도) 보낸다.
@@ -1765,6 +2065,7 @@ mod tests {
         let e = rx.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!(e.incarnation_id, r.incarnation_id);
         assert_eq!(e.signal.as_deref(), Some("SIGKILL"));
+        assert_eq!(e.pid, r.pid);
     }
 
     #[test]
@@ -1821,5 +2122,111 @@ mod tests {
         );
         assert!(!signal_sent(0, 0));
         assert!(!signal_sent(-1, 0));
+    }
+
+    /// 러너 꼴 — 다른 그룹에서 명령을 돌리고 그 번호를 파일에 적는다.
+    fn runner_with_command(tail: &str) -> (Arc<RunnerTable>, mpsc::Receiver<RunnerExit>, i32, i32) {
+        let f = std::env::temp_dir().join(format!("hk-below-{}", new_incarnation_id().unwrap()));
+        let (t, rx) = table(&format!(
+            "set -m; /bin/sleep 62 & echo $! > \"$HK_F.t\"; mv \"$HK_F.t\" \"$HK_F\"; {tail}"
+        ));
+        let r = spawn(&t, &[("HK_F".into(), f.to_string_lossy().into_owned())]);
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while !f.exists() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let cmd: i32 = std::fs::read_to_string(&f).unwrap().trim().parse().unwrap();
+        let _ = std::fs::remove_file(&f);
+        (t, rx, r.record().pid, cmd)
+    }
+
+    fn gone_within(pid: i32, limit: Duration) -> bool {
+        let until = std::time::Instant::now() + limit;
+        while std::time::Instant::now() < until {
+            if !pid_alive(pid) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    /// [사용 중지] 유예 뒤 강제 종료 — 러너가 돌리던 명령까지 끝난다(주기가 한 번도 안 돌았어도).
+    #[test]
+    fn force_kill_takes_commands_along() {
+        let (t, rx, _, cmd) = runner_with_command("wait");
+        assert!(pid_alive(cmd));
+        assert!(t.force_kill("a1"));
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(gone_within(cmd, Duration::from_secs(5)));
+    }
+
+    /// 러너가 밖에서 강제로 죽었다 — 앞 주기에 적어 둔 것으로 걷는다.
+    #[test]
+    fn runner_killed_outside_leaves_no_commands() {
+        let (t, rx, pid, cmd) = runner_with_command("wait");
+        t.note_below();
+        signal_sent(pid, libc::SIGKILL);
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(gone_within(cmd, Duration::from_secs(5)));
+        assert!(t.below().is_empty());
+    }
+
+    /// 회수 중 러너의 시작 시각을 한 번 못 읽어 표에서 빠져도, 살아 있는 그 러너의 명령은 끄지 않는다(security #3306).
+    /// 그 러너가 정말 끝나면 뒤 주기가 걷는다.
+    #[test]
+    fn unreadable_boot_time_never_sweeps_a_live_runner() {
+        use std::io::BufRead;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static BLIND: AtomicBool = AtomicBool::new(false);
+        let (t, _rx, _s) = ledgered("sleep 30", |_| (!BLIND.load(Ordering::SeqCst)).then_some(7));
+        let mut old = {
+            let _g = crate::fork_guard();
+            Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    "trap '' TERM; set -m; /bin/sleep 63 >/dev/null & echo $!; while :; do wait; done",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let mut line = String::new();
+        std::io::BufReader::new(old.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let cmd: i32 = line.trim().parse().unwrap();
+        let pid = old.id() as i32;
+        assert!(t.retire(&orphan("a1", pid)));
+        t.note_below();
+        assert!(t.below().contains_key(&pid));
+        BLIND.store(true, Ordering::SeqCst);
+        t.poll_adopted();
+        assert!(t.retiring_set().is_empty(), "표에서는 빠졌다");
+        assert!(pid_alive(pid));
+        assert!(
+            !gone_within(cmd, Duration::from_secs(3)),
+            "살아 있는 러너의 명령은 둔다"
+        );
+        old.kill().unwrap();
+        old.wait().unwrap();
+        for _ in 0..BELOW_ORPHAN_TICKS {
+            t.note_below();
+        }
+        assert!(gone_within(cmd, Duration::from_secs(5)));
+        assert!(t.below().is_empty());
+    }
+
+    /// 스스로 끝낸 러너(코드 0)가 남긴 것은 건드리지 않는다.
+    #[test]
+    fn clean_exit_leaves_background_commands() {
+        let (t, rx, _, cmd) = runner_with_command("/bin/sleep 1; exit 0");
+        t.note_below();
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(!gone_within(cmd, Duration::from_secs(2)));
+        assert!(t.below().is_empty());
+        signal_sent(cmd, libc::SIGKILL);
     }
 }

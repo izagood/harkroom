@@ -98,6 +98,40 @@ describe('읽던 자리 붙잡기', () => {
     await waitFor(() => expect(list.scrollTop).toBe(430));
   });
 
+  /**
+   * S2(증상 3): 마지막 scroll 이벤트 뒤 관성 스크롤이 이벤트 없이 `scrollTop` 을 옮긴 채로 커밋이 와도
+   * 되감지 않는다. 옛 방식은 이벤트 때의 자리(400)를 절대값으로 되써 관성을 끊었다.
+   */
+  it('줄이 그대로면 커밋이 와도 관성으로 굴러간 자리를 되감지 않는다', async () => {
+    render(<ChannelPane />);
+    const list = screen.getByTestId('channel-scroll');
+    sizeBox(list);
+    placeRows([0, 400, 800, 1200]);
+    lookUp(list, 400);
+
+    // 이벤트 없이 관성으로 460 까지 굴렀다. 줄 위치는 그대로다.
+    (list as unknown as { scrollTop: number }).scrollTop = 460;
+    act(() => { useAppStore.getState().bumpThreadCounts('c1', 'm3', 1, true); });
+
+    await waitFor(() => expect(screen.getByTestId('channel-jump-to-bottom')).toBeTruthy());
+    expect(list.scrollTop).toBe(460);
+  });
+
+  it('관성으로 굴러가는 중에 위가 자라면 밀린 만큼만 더한다', async () => {
+    render(<ChannelPane />);
+    const list = screen.getByTestId('channel-scroll');
+    sizeBox(list);
+    const place = placeRows([0, 400, 800, 1200]);
+    lookUp(list, 400);
+
+    (list as unknown as { scrollTop: number }).scrollTop = 460;
+    place([0, 430, 830, 1230]);
+    (list as unknown as { scrollHeight: number }).scrollHeight = 2030;
+    act(() => { useAppStore.getState().bumpThreadCounts('c1', 'm1', 1, true); });
+
+    await waitFor(() => expect(list.scrollTop).toBe(490));
+  });
+
   it('붙잡은 줄이 사라지면 아무것도 하지 않는다', async () => {
     render(<ChannelPane />);
     const list = screen.getByTestId('channel-scroll');

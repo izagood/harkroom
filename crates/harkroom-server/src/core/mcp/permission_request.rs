@@ -83,6 +83,11 @@ const INTERPRETERS: &[&str] = &[
     "chronic",
     "doppler",
     "op",
+    "noglob",
+    "nocorrect",
+    "coproc",
+    "-",
+    "xcrun",
 ];
 /// shared `INTERPRETER_VERSIONED` 의 머리(소문자 — 판정 앞에 머리를 소문자로 바꾼다).
 const INTERPRETER_VERSIONED: &[&str] = &[
@@ -224,6 +229,9 @@ fn rule_message(code: &str) -> &'static str {
         }
         "unsupported_flag" => {
             "helm --post-renderer/--repo/--plugins are not granted as an exact command"
+        }
+        "use_command" => {
+            "this command is not granted as a tool rule — request kind \"command\" with the exact command line instead"
         }
         "chart_not_pinned" => {
             "helm install/upgrade/template need `<release> oci://<chart>` right after the subcommand and --version"
@@ -409,7 +417,13 @@ pub async fn answer(read: &PgPool, me: &Account, args: &Value) -> Option<String>
                 )),
             }
         }
-        Kind::Tool => tool_refusal(a.rule?).map(|c| err(c, rule_message(c))),
+        Kind::Tool => tool_refusal(a.rule?)
+            .or_else(|| {
+                (crate::core::approval_line::on(&me.id)
+                    && !crate::core::approval_line::tool_rule_ok(a.rule?.trim()))
+                .then_some("use_command")
+            })
+            .map(|c| err(c, rule_message(c))),
         Kind::Merge => repo_refusal(a.repo?).map(|c| match c {
             "org_wide" => err(
                 c,
@@ -426,16 +440,29 @@ pub async fn answer(read: &PgPool, me: &Account, args: &Value) -> Option<String>
 const OWNER_SQL: &str = "select c.owner_account_id::text from account a join agent_config c on c.account_id = a.id \
      where a.id = $1::uuid and a.kind = 'agent'";
 
-/// TS `openPermissionRequest` 의 「이미 있는 grant」.
+/// TS `openPermissionRequest` 의 「이미 있는 grant」 — 위치가 적힌 줄은 뺀다(머지 줄에는 위치가 없다).
 pub(crate) const LIVE_GRANT_SQL: &str = "select (extract(epoch from expires_at) * 1000)::bigint from account_grant \
      where account_id = $1::uuid and capability = $2 and scope = $3 and (expires_at is null or expires_at > $4::timestamptz) \
-     limit 1";
+     and repo = '' and repo_path = '' \
+     order by account_grant.expires_at desc nulls first limit 1";
+
+/// [`LIVE_GRANT_SQL`] 의 시킨 사람 판($5) — 모르면(null) 맞는 줄이 없다.
+fn live_grant_of_principal_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| crate::core::grant_key::matching(LIVE_GRANT_SQL, 5))
+}
 
 /// TS `openPermissionRequest` 의 「이미 기다리는 요청」(거절에서 오지 않은 요청 — `denial` 이 null).
-pub(crate) const PENDING_SQL: &str = "select id::text, card_message_id::text from permission_request \
+pub const PENDING_SQL: &str = "select id::text, card_message_id::text from permission_request \
      where agent_id = $1::uuid and kind = $2 and target = $3 and thread_root_id = $4::uuid and channel_id = $5::uuid \
        and status = 'pending' and expires_at > $6::timestamptz \
      order by created_at desc limit 1";
+
+/// [`PENDING_SQL`] 의 시킨 사람 판($7).
+fn pending_of_principal_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| crate::core::grant_key::pending_of_principal(PENDING_SQL, 7))
+}
 
 /// TS `closeSupersededCards` 의 옛 요청 읽기.
 pub(crate) const SUPERSEDED_OLD_SQL: &str = "select id::text, status, card_message_id::text from permission_request \
@@ -548,7 +575,7 @@ fn clip(s: &str) -> String {
 }
 
 /// TS `mandateChipName` 의 순수 부분.
-fn chip_name(title: Option<&str>, body: Option<&str>) -> Option<String> {
+pub(crate) fn chip_name(title: Option<&str>, body: Option<&str>) -> Option<String> {
     use crate::core::permission_card::{js_space, one_line_reason};
     if let Some(t) = title.filter(|t| !t.trim_matches(js_space).is_empty()) {
         return Some(clip(&one_line_reason(t)));
@@ -606,6 +633,8 @@ pub(crate) const ACCEPT_READ_PRIVILEGES: &[(&str, &str)] = &[
     ("account_grant.capability", "SELECT"),
     ("account_grant.scope", "SELECT"),
     ("account_grant.expires_at", "SELECT"),
+    ("account_grant.repo", "SELECT"),
+    ("account_grant.repo_path", "SELECT"),
     ("permission_request.id", "SELECT"),
     ("permission_request.agent_id", "SELECT"),
     ("permission_request.kind", "SELECT"),
@@ -681,12 +710,62 @@ fn accepted_target(a: &Args<'_>) -> Result<Option<Target>, &'static str> {
 /// TS `openCommandRequest` 의 「이미 있는 grant」 — 같은 스레드의 같은 명령, 쓰지 않은 1회짜리이거나 기한 안의 1시간짜리.
 const COMMAND_LIVE_SQL: &str = "select (extract(epoch from expires_at) * 1000)::bigint from command_grant \
      where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid and command = $4 \
-       and expires_at > $5::timestamptz and (not single_use or used_at is null) \
+       and expires_at > $5::timestamptz and (not single_use or used_at is null) and lease_id is null \
      order by expires_at desc limit 1";
 
 /// TS `openCommandRequest` 의 `file_digests` 적기.
 const COMMAND_DIGESTS_SQL: &str =
     "update permission_request set file_digests = $2::jsonb where id = $1::uuid";
+
+/// 기다리는 요청(`$1`)이 같은 파일(`$2`)로 세운 것인가.
+const SAME_DIGESTS_SQL: &str =
+    "select file_digests = $2::jsonb from permission_request where id = $1::uuid";
+
+/// 같은 명령을 다른 파일로 청해 기다리는 옛 요청을 새 요청(`$1`)이 대체한다. 승인이 먼저 커밋됐으면 `pending` 이 아니라 잡히지 않는다.
+const SUPERSEDE_CHANGED_SQL: &str = "update permission_request o \
+        set superseded_by = n.id, status = 'superseded', decided_at = coalesce(o.decided_at, $3::timestamptz) \
+       from permission_request n \
+      where n.id = $1::uuid and o.id <> n.id and o.kind = 'command' and n.kind = 'command' \
+        and o.agent_id = n.agent_id and o.target = n.target and o.channel_id = n.channel_id \
+        and o.thread_root_id = n.thread_root_id and o.superseded_by is null and o.status = 'pending' \
+        and o.file_digests is distinct from $2::jsonb";
+
+/// [`SUPERSEDE_CHANGED_SQL`]. `by_asker` 면 다른 사람이 시킨 옛 요청은 대체하지 않는다 — 새 줄에 시킨 사람을 적은 뒤에 부른다.
+pub fn supersede_changed_sql(by_asker: bool) -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if !by_asker {
+        return SUPERSEDE_CHANGED_SQL;
+    }
+    S.get_or_init(|| {
+        format!(
+            "{SUPERSEDE_CHANGED_SQL} and o.principal_account_id is not distinct from n.principal_account_id"
+        )
+    })
+}
+
+/// codex PermissionRequest hook 이 세운 카드(`bindTurn: true`, 오퍼레이터를 거친 부름만)를 **같은 tx 에서** 그 원인의 살아 있는
+/// 턴 임대에 묶는다(mig 252 `origin_lease_id`). 부른 오퍼레이터의 임대만이다. 첫 상태 읽기보다 승인이 먼저 커밋돼도 grant 가 스레드 범위로 생기지 않는다
+/// (#3113 security 지적 「차지 창」). 임대를 못 찾으면 칸은 비고 상태 읽기의 차지(CLAIM)가 보조로 남는다. 모델이 MCP 로
+/// `bindTurn` 을 실어도 자기 카드를 자기 턴으로 좁힐 뿐이다.
+const BIND_TURN_SQL: &str = "update permission_request set origin_lease_id = \
+       (select l.id from secret_turn_lease l \
+         where l.agent_id = $2::uuid and l.cause_message_id = $3::uuid and l.ended_at is null and l.expires_at > $4::timestamptz \
+           and l.operator_id = $5::uuid \
+         order by l.created_at desc limit 1) \
+     where id = $1::uuid and origin_lease_id is null";
+
+/// `bindTurn` 에 더 쓰는 칸.
+const BIND_TURN_PRIVILEGES: &[(&str, &str)] = &[
+    ("permission_request.origin_lease_id", "SELECT"),
+    ("permission_request.origin_lease_id", "UPDATE"),
+    ("secret_turn_lease.id", "SELECT"),
+    ("secret_turn_lease.agent_id", "SELECT"),
+    ("secret_turn_lease.operator_id", "SELECT"),
+    ("secret_turn_lease.cause_message_id", "SELECT"),
+    ("secret_turn_lease.ended_at", "SELECT"),
+    ("secret_turn_lease.expires_at", "SELECT"),
+    ("secret_turn_lease.created_at", "SELECT"),
+];
 
 /// kind=command 에 더 읽는 칸.
 const COMMAND_READ_PRIVILEGES: &[(&str, &str)] = &[
@@ -697,11 +776,13 @@ const COMMAND_READ_PRIVILEGES: &[(&str, &str)] = &[
     ("command_grant.expires_at", "SELECT"),
     ("command_grant.single_use", "SELECT"),
     ("command_grant.used_at", "SELECT"),
+    ("command_grant.lease_id", "SELECT"),
 ];
 
 /// kind=command 에 더 쓰는 칸.
 const COMMAND_WRITE_PRIVILEGES: &[(&str, &str)] = &[
     ("permission_request.id", "SELECT"),
+    ("permission_request.file_digests", "SELECT"),
     ("permission_request.file_digests", "UPDATE"),
 ];
 
@@ -715,6 +796,7 @@ type AcceptedCommand = (
 fn accepted_command(
     command: &str,
     header: &crate::core::permission_command::Header,
+    any_line: bool,
 ) -> Result<Option<AcceptedCommand>, String> {
     use crate::core::permission_command::{Header, files_refusal_message, match_files};
     use harkroom_proto::tool_rules::{ExactCommandVerdict, validate_exact_command};
@@ -722,6 +804,24 @@ fn accepted_command(
         return Ok(None);
     }
     let (cmd, warnings, want) = match validate_exact_command(command) {
+        // 켜져 있으면 셸 문자가 든 줄·kubectl 밖의 명령도 원문 그대로 받는다. 래퍼로만 하는 일은 카드 없이 닫힌다.
+        ExactCommandVerdict::Refused(c) if any_line && c != "dangerous_flag" => {
+            use harkroom_proto::command_line::Longest;
+            let line = command.trim();
+            if crate::core::approval_line::longest(line) == Longest::WrapperOnly {
+                return Err(err(
+                    "wrapper_only",
+                    "merging and pushing go through the harkroom-operator wrapper — no approval card opens them. If the line does other things too, take the push or merge out, run it with the wrapper, and request the rest",
+                ));
+            }
+            if !crate::core::approval_line::approvable(line) {
+                return Err(err(
+                    "bad_chars",
+                    "command must be one line without control characters",
+                ));
+            }
+            return Ok(Some((line.to_owned(), Vec::new(), Vec::new())));
+        }
         ExactCommandVerdict::Refused(c) => {
             let m = rule_message(c);
             if m == rule_message("") {
@@ -825,12 +925,13 @@ pub async fn accept(
     st: Option<&crate::core::msg_post::PostState>,
     me: &Account,
     args: &Value,
-    (cause, turn, operator): (Option<&str>, Option<&str>, bool),
+    (cause, turn, operator_id): (Option<&str>, Option<&str>, Option<&str>),
     command_files: &crate::core::permission_command::Header,
 ) -> Option<String> {
     use crate::core::msg_post::{iso_ms, now_ms};
     use crate::core::permission_card as pc;
     use crate::core::permission_command as pcmd;
+    let operator = operator_id.is_some();
     let a = parse(args)?;
     let st = st?;
     if me.kind != "agent" {
@@ -850,7 +951,11 @@ pub async fn accept(
     let (target, cap, scope, warnings) = if let Some(r) = &scope_ready {
         (r.scope.clone(), "", String::new(), Vec::new())
     } else if a.kind == Kind::Command {
-        match accepted_command(a.command?, command_files) {
+        match accepted_command(
+            a.command?,
+            command_files,
+            crate::core::approval_line::on(&me.id),
+        ) {
             Ok(Some((cmd, w, f))) => {
                 files = Some(f);
                 (cmd, "command", String::new(), w)
@@ -880,6 +985,16 @@ pub async fn accept(
     if files.is_some() {
         privs.extend_from_slice(COMMAND_WRITE_PRIVILEGES);
     }
+    // 묶기는 kind=command·오퍼레이터를 거친 원인 있는 부름만. 칸이 없으면 이 도구를 끈다(fail-closed — hook 은 deny 한다).
+    let bind_turn = match cause {
+        Some(c)
+            if files.is_some() && operator && args.get("bindTurn") == Some(&Value::Bool(true)) =>
+        {
+            privs.extend_from_slice(BIND_TURN_PRIVILEGES);
+            Some(c)
+        }
+        _ => None,
+    };
     privs.extend_from_slice(pc::LINK_PUSH_PRIVILEGES);
     privs.extend_from_slice(super::message_ask::DENIAL_CARD_PATCH_PRIVILEGES);
     // P6-2b: 대체될 옛 카드가 있는지는 tx 안에서야 알므로 닫기 칸도 미리 본다.
@@ -911,6 +1026,22 @@ pub async fn accept(
         None => None,
     };
     let thread = args.get("threadRootId")?.as_str()?;
+    // 허가를 시킨 사람별로 가르는가 — 켜져 있으면 그 사람의 줄만 「이미 허가됨」이고(7일 도구 허가), 기다리는 요청도 그 사람의 것만
+    // 보며, 새 요청과 카드에 그 사람을 적는다.
+    let by_principal =
+        matches!(a.kind, Kind::Tool | Kind::Command) && crate::core::grant_key::on(&me.id);
+    let principal: Option<String> = if by_principal {
+        crate::core::grant_key::turn_principal(
+            read,
+            &me.id,
+            cause.filter(|_| operator),
+            operator_id,
+        )
+        .await
+        .ok()?
+    } else {
+        None
+    };
     let live: Option<Option<i64>> = if scope_ready.is_some() {
         None
     } else if files.is_some() {
@@ -924,14 +1055,46 @@ pub async fn accept(
             .await
             .ok()?
     } else {
-        sqlx::query_scalar(LIVE_GRANT_SQL)
-            .bind(&me.id)
-            .bind(cap)
-            .bind(&scope)
-            .bind(&now_iso)
-            .fetch_optional(read)
-            .await
-            .ok()?
+        let mut q = sqlx::query_scalar(if by_principal {
+            live_grant_of_principal_sql()
+        } else {
+            LIVE_GRANT_SQL
+        })
+        .bind(&me.id)
+        .bind(cap)
+        .bind(&scope)
+        .bind(&now_iso);
+        if by_principal {
+            q = q.bind(principal.as_deref());
+        }
+        q.fetch_optional(read).await.ok()?
+    };
+    // 기기를 넘겨받은 턴이면 앞 기기의 임대에 묶인 1회 승인도 이미 있는 것으로 답한다(쓰는 것은 `match` 가 한다).
+    let digests = files.as_deref().map(pcmd::canonical_digests_json);
+    let handed = match (bind_turn, operator_id) {
+        (Some(c), Some(op)) if live.is_none() => {
+            crate::core::lease_handed::of_turn(read, &me.id, c, op).await
+        }
+        _ => None,
+    };
+    let handed = handed.as_ref().zip(digests.as_deref());
+    let handed_once = || async {
+        let (h, d) = handed?;
+        crate::core::lease_handed::live_once(
+            read,
+            h,
+            &me.id,
+            a.channel_id,
+            thread,
+            &target,
+            &now_iso,
+            d,
+        )
+        .await
+    };
+    let live = match live {
+        None => handed_once().await.map(Some),
+        l => l,
     };
     if let Some(exp) = live {
         let exp = exp.map(iso_ms);
@@ -947,91 +1110,165 @@ pub async fn accept(
         Kind::Command => "command",
         Kind::Scope => "scope",
     };
-    let pending: Option<(String, Option<String>)> = sqlx::query_as(PENDING_SQL)
-        .bind(&me.id)
-        .bind(kind)
-        .bind(&target)
-        .bind(thread)
-        .bind(a.channel_id)
-        .bind(&now_iso)
-        .fetch_optional(read)
-        .await
-        .ok()?;
+    let mut q = sqlx::query_as(if by_principal {
+        pending_of_principal_sql()
+    } else {
+        PENDING_SQL
+    })
+    .bind(&me.id)
+    .bind(kind)
+    .bind(&target)
+    .bind(thread)
+    .bind(a.channel_id)
+    .bind(&now_iso);
+    if by_principal {
+        q = q.bind(principal.as_deref());
+    }
+    let pending: Option<(String, Option<String>)> = q.fetch_optional(read).await.ok()?;
+    // 기다리는 카드의 파일이 지금 잰 것과 다르면 그 카드를 가리키지 않고 새로 묻는다(옛 카드는 새 카드가 대체한다). 견주지 못하면 있던
+    // 카드를 가리킨다 — 승인을 쓸 때 다시 견준다.
+    let pending = match (pending, digests.as_deref()) {
+        (Some((id, card)), Some(d)) => {
+            let same: Result<Option<bool>, _> = sqlx::query_scalar(SAME_DIGESTS_SQL)
+                .bind(&id)
+                .bind(d)
+                .fetch_optional(read)
+                .await;
+            (!matches!(same, Ok(Some(false)))).then_some((id, card))
+        }
+        (p, _) => p,
+    };
     if let Some((id, card)) = pending {
+        // 앞 기기가 세운 카드면 이 턴으로 옮겨 묶는다. 그 사이 승인됐으면 옮겨지지 않으니 승인을 한 번 더 본다.
+        if let Some((h, d)) = handed
+            && !crate::core::lease_handed::adopt(read, &st.write, h, &id, d).await
+            && let Some(exp) = handed_once().await
+        {
+            return Some(super::respond::text_result(
+                &command_already_granted_result(Some(&iso_ms(exp))),
+            ));
+        }
         return Some(super::respond::text_result(&existing_result(
             &id,
             card.as_deref(),
         )));
+    }
+    // 머지 판정이 일을 보면 이 카드도 일에 더한다. 더할 일이 없으면 세우지 않는다 — 눌러도 열리지 않는 카드가 된다.
+    let work = if a.kind == Kind::Merge {
+        crate::core::card_work::offer(&me.id, cause.filter(|_| operator)).await
+    } else {
+        crate::core::card_work::Offer::Off
+    };
+    if work == crate::core::card_work::Offer::Closed {
+        return Some(err("work_not_open", crate::core::card_work::NOT_REACHABLE));
     }
     let reason = args.get("reason")?.as_str()?;
     let chip = match mandate.as_deref() {
         Some(m) => Some((m, card_mandate_meta(read, m, a.channel_id).await?)),
         None => None,
     };
-    let (card_body, meta) = match (&scope_ready, &files) {
-        (Some(r), _) => {
-            use super::permission_scope as ps;
-            let pr_meta = ps::request_meta(
-                &me.id,
-                owner.as_deref(),
-                r,
-                thread,
-                reason,
-                &now_iso,
-                &expires_iso,
-            );
-            let body = ps::card_body(&format!("@{}", me.handle), r, reason);
-            (body, ps::card_meta(pr_meta))
-        }
-        (None, Some(f)) => {
-            let pr_meta = command_request_meta(
-                &me.id,
-                owner.as_deref(),
-                &target,
-                a.channel_id,
-                thread,
-                &warnings,
-                f,
-                reason,
-                &now_iso,
-                &expires_iso,
-                chip,
-            );
-            let body = pcmd::card_body(
-                &format!("@{}", me.handle),
-                &target,
-                &warnings,
-                f,
-                pr_meta["reason"].as_str()?,
-            );
-            let mut m = pc::merge_card_meta(pr_meta, false);
-            if let Some(Value::Object(ask)) = m.get_mut("ask") {
-                ask.insert("options".into(), pcmd::card_options());
+    let (card_body, meta) = 'card: {
+        match (&scope_ready, &files) {
+            (Some(r), _) => {
+                use super::permission_scope as ps;
+                let pr_meta = ps::request_meta(
+                    &me.id,
+                    owner.as_deref(),
+                    r,
+                    thread,
+                    reason,
+                    &now_iso,
+                    &expires_iso,
+                );
+                let body = ps::card_body(&format!("@{}", me.handle), r, reason);
+                (body, ps::card_meta(pr_meta))
             }
-            (body, m)
-        }
-        (None, None) => {
-            let pr_meta = pc::plain_request_meta(
-                kind,
-                &me.id,
-                owner.as_deref(),
-                &target,
-                a.channel_id,
-                &warnings,
-                reason,
-                &now_iso,
-                &expires_iso,
-                chip,
-            );
-            let shown = pr_meta["target"].as_str()?.to_owned();
-            let body = pc::plain_card_body(
-                kind,
-                &shown,
-                &warnings,
-                &format!("@{}", me.handle),
-                pr_meta["reason"].as_str()?,
-            );
-            (body, pc::plain_card_meta(pr_meta))
+            (None, Some(f)) => {
+                let mut pr_meta = command_request_meta(
+                    &me.id,
+                    owner.as_deref(),
+                    &target,
+                    a.channel_id,
+                    thread,
+                    &warnings,
+                    f,
+                    reason,
+                    &now_iso,
+                    &expires_iso,
+                    chip,
+                );
+                if by_principal {
+                    pr_meta[crate::core::grant_key::ASKER_KEY] = Value::from(principal.clone());
+                }
+                if crate::core::approval_line::on(&me.id) {
+                    let offer = crate::core::approval_line::offer(
+                        &target,
+                        by_principal,
+                        principal.is_some(),
+                    );
+                    pr_meta[crate::core::approval_line::META_KEY] = offer.meta();
+                    pr_meta["line"]["limits"] = offer.limits();
+                    let body = pcmd::offer_card_body(
+                        &format!("@{}", me.handle),
+                        &target,
+                        &warnings,
+                        f,
+                        &offer,
+                        pr_meta["reason"].as_str()?,
+                    );
+                    pr_meta["bodyTargetLine"] = Value::from(body.target_line);
+                    if let Some(l) = body.warning_line {
+                        pr_meta["bodyWarningLine"] = Value::from(l);
+                    }
+                    let mut m = pc::merge_card_meta(pr_meta, false);
+                    if let Some(Value::Object(ask)) = m.get_mut("ask") {
+                        ask.insert("options".into(), offer.options());
+                    }
+                    break 'card (body.body, m);
+                }
+                let body = pcmd::card_body(
+                    &format!("@{}", me.handle),
+                    &target,
+                    &warnings,
+                    f,
+                    pr_meta["reason"].as_str()?,
+                );
+                let mut m = pc::merge_card_meta(pr_meta, false);
+                if let Some(Value::Object(ask)) = m.get_mut("ask") {
+                    ask.insert("options".into(), pcmd::card_options());
+                }
+                (body, m)
+            }
+            (None, None) => {
+                let mut pr_meta = pc::plain_request_meta(
+                    kind,
+                    &me.id,
+                    owner.as_deref(),
+                    &target,
+                    a.channel_id,
+                    &warnings,
+                    reason,
+                    &now_iso,
+                    &expires_iso,
+                    chip,
+                );
+                if by_principal {
+                    pr_meta[crate::core::grant_key::ASKER_KEY] = Value::from(principal.clone());
+                }
+                let shown = pr_meta["target"].as_str()?.to_owned();
+                let body = pc::plain_card_body(
+                    kind,
+                    &shown,
+                    &warnings,
+                    &format!("@{}", me.handle),
+                    pr_meta["reason"].as_str()?,
+                );
+                let mut m = pc::plain_card_meta(pr_meta);
+                if work == crate::core::card_work::Offer::Add {
+                    crate::core::card_work::mark(&mut m);
+                }
+                (body, m)
+            }
         }
     };
     let mut sub = serde_json::Map::new();
@@ -1041,6 +1278,24 @@ pub async fn accept(
     if let Some(m) = args.get("model") {
         sub.insert("model".into(), m.clone());
     }
+    // 표시에만 쓰는 파일 해시 — 오퍼레이터가 잰 값만, 쓸 칸이 있을 때만 적는다. 못 적어도 카드는 선다.
+    let noted = match crate::core::approval_line::noted(args) {
+        Some(v)
+            if operator
+                && files.is_some()
+                && crate::core::approval_line::on(&me.id)
+                && crate::write::missing_in(
+                    &st.write,
+                    crate::core::approval_line::NOTED_PRIVILEGES,
+                    &[],
+                )
+                .await
+                .is_ok_and(|m| m.is_empty()) =>
+        {
+            Some(v.to_string())
+        }
+        _ => None,
+    };
     let hook = RequestHook {
         req: pc::NewRequest {
             kind,
@@ -1052,11 +1307,19 @@ pub async fn accept(
             thread,
             denial: None,
             mandate: mandate.as_deref(),
+            asker: by_principal.then_some(principal.as_deref()),
             now: &now_iso,
             expires: &expires_iso,
         },
         owner: owner.as_deref(),
-        file_digests: files.as_deref().map(pcmd::canonical_digests_json),
+        file_digests: digests.clone(),
+        noted,
+        bind_turn: bind_turn
+            .zip(operator_id)
+            .map(|(c, op)| (me.id.as_str(), c, now_iso.as_str(), op)),
+        principal_of: cause
+            .filter(|_| by_principal && operator)
+            .map(|c| (me.id.as_str(), c, operator_id)),
         request_id: std::sync::OnceLock::new(),
         closes_old: std::sync::OnceLock::new(),
     };
@@ -1093,6 +1356,13 @@ struct RequestHook<'a> {
     owner: Option<&'a str>,
     /// kind=command 면 요청 줄 `file_digests` 에 둘 꼴(TS `canonicalDigests`, 파일이 없어도 `[]`).
     file_digests: Option<String>,
+    /// 표시에만 쓰는 파일 해시([`crate::core::approval_line::NOTED_SQL`]).
+    noted: Option<String>,
+    /// `(에이전트, 원인 글, 지금, 오퍼레이터)` — 있으면 같은 tx 에서 요청을 그 턴 임대에 묶는다([`BIND_TURN_SQL`]).
+    bind_turn: Option<(&'a str, &'a str, &'a str, &'a str)>,
+    /// `(에이전트, 원인 글, 오퍼레이터)` — 도구 허가를 시킨 사람별로 가를 때만. 그 턴의 임대에서 시킨 사람을 읽어 요청 줄에 적는다
+    /// ([`crate::core::grant_key::STAMP_REQUEST_SQL`]).
+    principal_of: Option<(&'a str, &'a str, Option<&'a str>)>,
     request_id: std::sync::OnceLock<String>,
     /// 이 tx 에서 대체한 옛 요청에 카드가 붙어 있었나 — 커밋 뒤 [`close_superseded_cards`] 를 부를지.
     closes_old: std::sync::OnceLock<bool>,
@@ -1113,6 +1383,40 @@ impl crate::core::msg_post::BeforeCommit for RequestHook<'_> {
                 sqlx::query(COMMAND_DIGESTS_SQL)
                     .bind(&request_id)
                     .bind(d)
+                    .execute(&mut **tx)
+                    .await?;
+            }
+            if let Some(d) = &self.noted {
+                sqlx::query(crate::core::approval_line::NOTED_SQL)
+                    .bind(&request_id)
+                    .bind(d)
+                    .execute(&mut **tx)
+                    .await?;
+            }
+            if let Some((agent, cause, now, operator)) = self.bind_turn {
+                sqlx::query(BIND_TURN_SQL)
+                    .bind(&request_id)
+                    .bind(agent)
+                    .bind(cause)
+                    .bind(now)
+                    .bind(operator)
+                    .execute(&mut **tx)
+                    .await?;
+            }
+            if let Some((agent, cause, operator)) = self.principal_of {
+                sqlx::query(crate::core::grant_key::STAMP_REQUEST_SQL)
+                    .bind(&request_id)
+                    .bind(agent)
+                    .bind(cause)
+                    .bind(operator)
+                    .execute(&mut **tx)
+                    .await?;
+            }
+            if let Some(d) = &self.file_digests {
+                sqlx::query(supersede_changed_sql(self.req.asker.is_some()))
+                    .bind(&request_id)
+                    .bind(d)
+                    .bind(self.req.now)
                     .execute(&mut **tx)
                     .await?;
             }
@@ -1146,6 +1450,27 @@ impl crate::core::msg_post::BeforeCommit for RequestHook<'_> {
 
 #[cfg(test)]
 mod tests {
+
+    /// 묶기는 그 에이전트·그 원인의 살아 있는 임대 하나로만, 비어 있는 요청에만 쓴다(덮어쓰지 않는다).
+    #[test]
+    fn bind_turn_sql_is_scoped_to_live_lease_of_agent_and_cause() {
+        let q = BIND_TURN_SQL;
+        for w in [
+            "l.agent_id = $2::uuid",
+            "l.cause_message_id = $3::uuid",
+            "l.ended_at is null",
+            "l.expires_at > $4::timestamptz",
+            "l.operator_id = $5::uuid",
+            "where id = $1::uuid and origin_lease_id is null",
+        ] {
+            assert!(q.contains(w), "{w}");
+        }
+        for (col, _) in BIND_TURN_PRIVILEGES {
+            let c = col.rsplit('.').next().unwrap();
+            assert!(q.contains(c), "{col}");
+        }
+    }
+
     use super::*;
     use serde_json::json;
 
@@ -1157,7 +1482,7 @@ mod tests {
         const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let kc = "kubectl --kubeconfig /k/c --context x get pods";
         // --kubeconfig 는 파일을 읽는다 — 잰 것이 없으면 files_unmeasured, 다른 경로면 files_mismatch(TS matchFileDigests).
-        let e = accepted_command(kc, &Header::Absent).unwrap_err();
+        let e = accepted_command(kc, &Header::Absent, false).unwrap_err();
         assert!(e.contains("files_unmeasured"), "{e}");
         let other = Header::Digests(vec![Digest {
             path: "/k/x".into(),
@@ -1166,7 +1491,7 @@ mod tests {
             preview: Some("p".into()),
         }]);
         assert!(
-            accepted_command(kc, &other)
+            accepted_command(kc, &other, false)
                 .unwrap_err()
                 .contains("files_mismatch")
         );
@@ -1176,18 +1501,31 @@ mod tests {
             size: 1,
             preview: Some("p".into()),
         }]);
-        let (cmd, _, f) = accepted_command(kc, &same).unwrap().unwrap();
+        let (cmd, _, f) = accepted_command(kc, &same, false).unwrap().unwrap();
         assert_eq!(cmd, kc);
         assert_eq!(f.len(), 1);
         // 정확한 명령 거절은 shared 글자 그대로.
         assert!(
-            accepted_command("ls -l", &Header::Absent)
+            accepted_command("ls -l", &Header::Absent, false)
                 .unwrap_err()
                 .contains("unsupported_head")
         );
         // ASCII 밖·엄격 해독이 못 읽은 헤더는 TS.
-        assert_eq!(accepted_command("kubectl get ü", &Header::Absent), Ok(None));
-        assert_eq!(accepted_command(kc, &Header::ToTs), Ok(None));
+        assert_eq!(
+            accepted_command("kubectl get ü", &Header::Absent, false),
+            Ok(None)
+        );
+        assert_eq!(accepted_command(kc, &Header::ToTs, false), Ok(None));
+        // 켜져 있으면 셸 문자가 든 줄도 원문 그대로 받고, 래퍼로만 하는 일은 카드 없이 닫는다.
+        let line = "make test | tail -5; echo (a) > b";
+        let (cmd, _, f) = accepted_command(line, &Header::Absent, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!((cmd.as_str(), f.len()), (line, 0));
+        for c in ["git push origin x", "gh pr merge 1"] {
+            assert!(accepted_command(c, &Header::Absent, true).is_err(), "{c}");
+        }
+        assert!(accepted_command("x --dangerously-y", &Header::Absent, true).is_err());
     }
 
     #[test]

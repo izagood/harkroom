@@ -9,8 +9,11 @@ import 'api_error.dart';
 import 'content_type.dart';
 import 'ask.dart';
 import 'models.dart';
+import 'owner_ask.dart';
 import 'thread_plan.dart';
-import 'permission_card.dart' show DecideCheck;
+import 'thread_title.dart';
+import 'thread_results.dart';
+import 'permission_card.dart' show CardWork, DecideCheck;
 
 /// 서버 REST 클라이언트. 데스크탑 `api.ts` 의 **같은 규약**을 따른다:
 /// `Authorization: Bearer <token>`, JSON 본문, `{ error: { code, message } }` 오류 봉투.
@@ -90,6 +93,16 @@ class ApiClient {
   List<Map<String, Object?>> _list(Object? v) => v is List
       ? v.whereType<Map>().map((e) => Map<String, Object?>.from(e)).toList(growable: false)
       : const [];
+
+  // ── 앱 안 링크 미리보기 ─────────────────────────────────────────────────
+
+  /// 글 링크 미리보기(`POST /messages/previews`, id ≤ 50). 옛 서버는 404 — [ApiError] 로 던진다.
+  Future<List<Map<String, Object?>>> messagePreviews(List<String> ids) async =>
+      _list(_obj(await _send('POST', '/messages/previews', body: {'ids': ids}))['previews']);
+
+  /// 첨부 요약(`POST /attachments/meta`, id ≤ 50). 옛 서버는 404.
+  Future<List<Map<String, Object?>>> attachmentsMeta(List<String> ids) async =>
+      _list(_obj(await _send('POST', '/attachments/meta', body: {'ids': ids}))['attachments']);
 
   // ── 인증 ──────────────────────────────────────────────────────────────
 
@@ -243,6 +256,11 @@ class ApiClient {
           .map(AgentActivity.fromJson)
           .toList(growable: false);
 
+  /// 내가 시킨 턴 하나를 멈추게 한다. 202 는 접수일 뿐이고, 끝은 목록에서 사라지는 것으로 안다.
+  Future<void> stopAgentSession(String sessionId) async {
+    await _send('POST', '/agent-sessions/${Uri.encodeComponent(sessionId)}/cancel');
+  }
+
   /// 앞으로 올 에이전트 깨움들(같은 범위).
   Future<List<AgentWake>> agentWakes() async =>
       _list(_obj(await _send('GET', '/agent-wakes?scope=visible'))['wakes'])
@@ -292,6 +310,7 @@ class ApiClient {
   /// 검색·링크 점프와 같은 인자). `before`·`since` 와는 서로 다른 방향이라 함께 주지 않는다.
   /// [feed] 를 켜면 **본문에 서는 줄만**(최상위·채널에도 올린 답글) 온다 — 줄마다 스레드 집계(답글 수 등)를
   /// 달고 오고 `hasMore` 도 본문 줄 기준이다. 서버는 `before` 와만 받고 한 번에 100 줄까지 준다.
+  /// [lane] 은 [thread] 와 함께일 때만 싣는다(CL-9 N4 두 피드).
   Future<MessagePage> messages(
     String channelId, {
     int? before,
@@ -300,6 +319,7 @@ class ApiClient {
     int? limit,
     String? thread,
     bool feed = false,
+    String? lane,
   }) async {
     assert(!feed || (before != null && thread == null), 'feed 는 채널 before 페이지에만 붙는다');
     final q = <String, String>{
@@ -309,6 +329,8 @@ class ApiClient {
       if (around != null) 'around': '$around',
       if (limit != null) 'limit': '$limit',
       'thread': ?thread,
+      // CL-9 N4 — 스레드 두 피드(`human` 채팅 · `work` 작업 로그). 스레드와만 쓴다(서버가 거절한다).
+      if (lane != null && thread != null) 'lane': lane,
     };
     final qs = q.isEmpty ? '' : '?${Uri(queryParameters: q).query}';
     return MessagePage.fromJson(_obj(await _send('GET', '/channels/$channelId/messages$qs')));
@@ -401,6 +423,25 @@ class ApiClient {
   Future<ThreadPlanView?> setPlanManager(String rootId, String? managerId) async {
     final res = _obj(await _send('PUT', '/threads/$rootId/plan/manager', body: {'managerId': managerId}));
     return ThreadPlanView.fromJson(res['plan']);
+  }
+
+  /// 스레드 제목을 사람이 정한다(빈 글자 = 비우기). 사람 세션만. 바뀐 뒤의 두 칸을 돌려준다(둘 다 없으면 null).
+  Future<ThreadTitle?> setThreadTitle(String rootId, String title) async =>
+      ThreadTitle.fromJson(_obj(await _send('PUT', '/threads/$rootId/title', body: {'title': title}))['title']);
+
+  /// 사람이 정한 제목을 비운다 — 자동 제목으로 돌아간다.
+  Future<ThreadTitle?> clearThreadTitle(String rootId) async =>
+      ThreadTitle.fromJson(_obj(await _send('DELETE', '/threads/$rootId/title'))['title']);
+
+  /// s132 E — 스레드 결과물(시안·보고·PR·카드) 한 페이지. 서버 v0.5.429 부터.
+  /// [before] 는 역방향 커서(앞 페이지의 `nextBefore`).
+  Future<ThreadResultsPage> threadResults(String channelId, String rootId, {int? before, int? limit}) async {
+    final q = <String, String>{
+      if (before != null) 'before': '$before',
+      if (limit != null) 'limit': '$limit',
+    };
+    final qs = q.isEmpty ? '' : '?${Uri(queryParameters: q).query}';
+    return ThreadResultsPage.fromJson(_obj(await _send('GET', '/channels/$channelId/threads/$rootId/results$qs')));
   }
 
   /// 스레드 × 에이전트 모델 지정(서버 079).
@@ -625,6 +666,18 @@ class ApiClient {
   Future<DecideCheck> decideCheck(String agentId, String channelId) async =>
       DecideCheck.fromJson(_obj(await _send('GET', '/agents/$agentId/decide-check?channelId=${Uri.encodeQueryComponent(channelId)}')));
 
+  /// 이 머지 카드가 어느 일에 더하는지(서버 0.5.641~). 서버가 표지를 단 카드에서만 묻는다.
+  Future<CardWork> cardWork(String agentId, String requestId) async =>
+      CardWork.fromJson(_obj(await _send('GET', '/agents/$agentId/permission-requests/$requestId/work')));
+
+  /// 소유자 확인 카드의 내용 — 소유자의 사람 세션에만 온다. 저장하지 않는다.
+  Future<OwnerApprovalView> ownerApproval(String messageId) async =>
+      OwnerApprovalView.fromJson(_obj(await _send('GET', '/owner-approvals/$messageId')));
+
+  /// 이번 한 번 허락. [digest] 는 화면에 보인 내용의 것이다 — 그 사이 바뀌었으면 409 `content_changed`.
+  Future<MessageRow> approveOwnerApproval(String messageId, String digest) async =>
+      MessageRow.fromJson(_obj(await _send('POST', '/owner-approvals/$messageId/approve', body: {'digest': digest})));
+
   Future<MessageRow> answerAsk(String channelId, String messageId, String optionId) async {
     final res = await _send(
       'POST',
@@ -648,11 +701,14 @@ class ApiClient {
   ///
   /// 고르기만 있으면 그 작업을 그만두기로 한 사람에게 남는 수단이 **메시지를 지우는
   /// 것**뿐이고, 지우면 무엇을 물었는지까지 사라진다. 물음이 닫히는 길을 하나 더 둔다.
-  Future<MessageRow> closeAsk(String channelId, String messageId) async {
+  ///
+  /// [reason] 이 `held` 면 **보류**(「지금은 안 고름」)다 — 카드는 남고 늦은 답을 받는다. 없으면 옛 「답하지 않기」(`declined`).
+  /// 돌아온 행의 `ask.closedReason` 이 서버가 실제로 적은 까닭이다 — 화면은 그것으로만 그린다.
+  Future<MessageRow> closeAsk(String channelId, String messageId, {String? reason}) async {
     final res = await _send(
       'POST',
       '/channels/$channelId/messages/$messageId/ask-close',
-      body: const <String, Object?>{},
+      body: <String, Object?>{'reason': ?reason},
     );
     return MessageRow.fromJson(_obj(res));
   }

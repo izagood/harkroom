@@ -21,7 +21,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io;
-use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
@@ -42,7 +41,8 @@ use shared::{
 
 pub use crate::opencode_home::LANE_REPLY_INSTRUCTIONS as CODEX_LANE_DEVELOPER_INSTRUCTIONS;
 pub use crate::turn_env::{
-    lane_test_home_env, provider_lane_argv_only_keys, provider_lane_fixed_env, provider_lane_keys,
+    LANE_LOCAL_ENV, lane_test_home_env, provider_lane_argv_only_keys, provider_lane_fixed_env,
+    provider_lane_keys,
 };
 pub use crate::turn_files::{
     CODEX_LANE_BASE_URL_ENV, CODEX_LANE_KEY_ENV, CODEX_LANE_PROVIDER, codex_lane_args,
@@ -192,6 +192,13 @@ impl ProviderLaneError {
 
 impl fmt::Display for ProviderLaneError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.code == crate::fail_text::WORKSPACE_PROTECTED_CODE {
+            return write!(
+                f,
+                "작업 폴더에 지시를 바꾸는 이름이 있어 멈췄다({}) — 키 설정은 고칠 것이 없다",
+                self.code
+            );
+        }
         write!(
             f,
             "API 키 연결을 준비하지 못했다({}) — 데스크톱의 에이전트 설정에서 API 주소·키를 확인하라",
@@ -302,11 +309,7 @@ fn has_brace_or_newline(s: &str) -> bool {
 
 /// `mkdir(dir, { recursive: true, mode: 0o700 })` — 새로 만드는 폴더만 0700(이미 있으면 그대로).
 fn mkdir_private(dir: &Path) -> Result<(), LaneFileError> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .map_err(io_err(dir))
+    harkroom_os::privfs::create_dir_all_private(dir).map_err(io_err(dir))
 }
 
 fn write_atomic(path: &Path, body: &str) -> Result<(), LaneFileError> {
@@ -346,7 +349,7 @@ pub fn write_opencode_lane_turn_config(
     if has_brace_or_newline(lane.base_url) {
         return Err(ProviderLaneError::new("bad_base_url").into());
     }
-    if !lane.key_path.starts_with('/') || has_brace_or_newline(lane.key_path) {
+    if !Path::new(lane.key_path).is_absolute() || has_brace_or_newline(lane.key_path) {
         return Err(ProviderLaneError::new("bad_path").into());
     }
     if !name_ok(name) {
@@ -735,6 +738,19 @@ impl ProviderLane {
         else {
             return fail("bad_base_url");
         };
+        // 커스텀 키 줄의 모델·추가 env(있을 때만) — 오퍼레이터가 본 규칙을 여기서 한 번 더 본다. 어긋나면 일부만 붙이지 않고 막는다.
+        let model = match lane.get("model") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(m)) if harkroom_proto::exec_key_env::model_ok(m) => Some(m.clone()),
+            Some(_) => return fail("bad_value"),
+        };
+        let extra_env = match lane.get("env") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(v) => match harkroom_proto::exec_key_env::parse_env(v) {
+                Some(e) => e,
+                None => return fail("bad_value"),
+            },
+        };
         // 값 파일은 오퍼레이터의 턴 비밀 루트 아래에만 있어야 한다.
         let path = lane.get("path").and_then(Value::as_str).unwrap_or("");
         let real = if path.is_empty() {
@@ -764,8 +780,16 @@ impl ProviderLane {
         if value.is_empty() || value.contains(['\r', '\n', '\0']) {
             return fail("bad_value");
         }
+        let local = is_local_base(&base_url);
+        // 이 기기 안 주소면 표지를 함께 싣는다(하네스 env 를 짓는 `child_env` 가 읽고 버린다).
+        let marked = |mut env: BTreeMap<String, String>| {
+            if local {
+                env.insert(LANE_LOCAL_ENV.to_owned(), "1".to_owned());
+            }
+            env
+        };
         let pair = |a: &str, av: String, b: &str, bv: String| {
-            BTreeMap::from([(a.to_owned(), av), (b.to_owned(), bv)])
+            marked(BTreeMap::from([(a.to_owned(), av), (b.to_owned(), bv)]))
         };
         if uses_codex_key {
             return Ok(pair(
@@ -812,18 +836,48 @@ impl ProviderLane {
                     key_path: &real_str,
                 },
             )?;
-            return Ok(BTreeMap::from([(
+            return Ok(marked(BTreeMap::from([(
                 name_env.to_owned(),
                 file.to_string_lossy().into_owned(),
-            )]));
+            )])));
         }
-        Ok(pair(
+        let env = pair(
             "ANTHROPIC_BASE_URL",
             base_url,
             "ANTHROPIC_AUTH_TOKEN",
             value.to_owned(),
-        ))
+        );
+        Ok(with_custom(env, model.as_deref(), &extra_env))
     }
+}
+
+/// 정규화한 주소([`normalize_provider_base_url`])가 이 기기 안을 가리키는가.
+fn is_local_base(base_url: &str) -> bool {
+    let Some(rest) = base_url.strip_prefix("http://") else {
+        return false;
+    };
+    let host = rest.split(['/', ':']).next().unwrap_or("");
+    matches!(host, "127.0.0.1" | "localhost")
+}
+
+/// claude-code 커스텀 키 줄: 모델 칸은 손으로 띄울 때와 같은 env 셋으로, 추가 env 는 그다음에(같은 이름이면 추가 env 가 이긴다).
+/// 주소·토큰은 공용 규칙의 금지 목록이라 덮이지 않는다. 다른 하네스는 이 PR 범위 밖이라 붙이지 않는다.
+pub fn with_custom(
+    mut env: BTreeMap<String, String>,
+    model: Option<&str>,
+    extra: &[(String, String)],
+) -> BTreeMap<String, String> {
+    if let Some(m) = model {
+        for k in harkroom_proto::exec_key_env::CLAUDE_CODE_MODEL_ENVS {
+            env.insert((*k).to_owned(), m.to_owned());
+        }
+    }
+    for (k, v) in extra {
+        if harkroom_proto::exec_key_env::env_name_ok(k) {
+            env.insert(k.clone(), v.clone());
+        }
+    }
+    env
 }
 
 #[cfg(test)]

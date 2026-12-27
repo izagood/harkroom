@@ -1,72 +1,121 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import type { AccountView } from '@harkroom/shared';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
 import { useT } from '../../i18n/useT';
-import { AccountRow } from '../AccountRow';
-import { hasCapability } from '../../lib/capabilities';
-import { SettingsColumns, SettingsGrid, SettingsGroup, SettingsPage } from './primitives';
-import { MemberAccessPanel } from './MemberAccessPanel';
 import { errorText } from '../../lib/errorText';
+import { hasCapability } from '../../lib/capabilities';
+import { presenceView, PRESENCE_LABEL } from '../../lib/presenceView';
+import { initialOf } from '../CommunitySwitcher';
+import { StatusMark } from '../Identity';
 import { canIssueResetCode, loginIdsSupported, ResetCodeButton, resetSupported } from '../PasswordReset';
-import { InviteMailPanel, inviteMailSupported, TokenInvite } from './InviteMail';
+import { SettingsPage } from './primitives';
+import { Chevron, ChoiceSeg, LoadError, Mark, SettingBox, SettingRow, Skeleton, Tag } from './rows';
+import { HandleGroupsPanel } from './HandleGroupsSettings';
+import { InviteMailPanel, inviteMailSupported, TokenInvite, useInviteTodo } from './InviteMail';
+import { MemberAccessPanel, ROLE_NAME } from './MemberAccessPanel';
+import type { MembersTab } from './sections';
 
 /**
- * 설정 › 워크스페이스 › **멤버와 초대**(UX ⑥b-5, designer 사양 ⑥: "Invite + Directory 의 사람 목록").
+ * 설정 › 커뮤니티 › **멤버와 그룹**(설정 10판). 사람 목록 · 초대 · 사람 묶음, 세 화면을 탭 세 개로 모았다.
  *
- * 전에는 초대 토큰만 있었고, 이 커뮤니티에 **누가 이미 있는지**는 Directory 오버레이를 따로 열어야
- * 보였다 — 사람을 부르기 전에 볼 것과 부르는 버튼이 다른 화면에 있었다.
+ * - 멤버 목록은 **모두가 본다.** `GET /accounts` 는 `requireAccount` 라 새로 드러나는 것이 없다. 에이전트는 여기 안
+ *   그린다 — 「에이전트」가 그 자리다.
+ * - 초대 탭은 누구에게나 있지만, `member.invite` 가 없으면 **왜 못 하는지 한 줄만** 선다. 보낸 초대 목록도 묻지
+ *   않는다 — 받는 사람 주소가 거기 있다. 판정은 서버(`requireCap('member.invite')`)가 한다.
+ * - 그룹 탭은 목록까지 모두가 보고, 명단과 고치기는 관리자만이다.
  *
- * - 멤버 목록은 **모두가 본다.** `GET /accounts` 는 `requireAccount` 이고 Directory 도 모두에게 열려
- *   있으므로 새로 드러나는 것이 없다. 줄은 `AccountRow` 를 그대로 쓴다(비활성·낡은 presence 규칙이
- *   한 곳에 산다).
- * - 초대 토큰 발급은 **admin 만** 한다. 전에는 admin 이 아니면 페이지 전체가 닫혔는데, 이제는
- *   초대 묶음만 그 사실을 말하고 목록은 그대로 보인다(워크스페이스 묶음의 "읽기 전용", ⑥b-1).
- * - 에이전트는 여기 안 그린다 — 에이전트 › 목록이 그 자리다.
- * - **줄을 누르면 곁 칸이 그 사람의 역할·권한 칸이 된다**(designer 시안 B, 스레드 d5e5c5d4). 줄마다 역할 칩이 선다.
- *   좁은 폭(설정 본문 900 미만)에서는 곁 칸이 목록 아래로 내려가 멀리 떨어지므로, 그때는 **누른 줄 바로 아래**에
- *   펼친다. 두 자리를 다 그리고 container query 로 하나만 보인다 — 폭을 JS 로 재면 그 경계가 `SettingsColumns` 와 갈린다.
+ * 탭을 옮기면 앞 탭은 사라진다 — 초대 탭에서 만든 초대 코드도 그때 화면에서 없어진다.
  *
- * `SectionId` 는 `'invite'` 그대로 둔다. 바깥 배선(`onOpenSettings('invite')`)과 저장된 위치가 그 값을
- * 들고 있고, 사람이 읽는 것은 id 가 아니라 `settings.nav.invite` 의 이름이다.
+ * `SectionId` 는 `'invite'` 그대로 둔다. 바깥 배선과 저장된 위치가 그 값을 들고 있고, 사람이 읽는 것은 id 가
+ * 아니라 `settings.nav.invite` 의 이름이다.
  */
-export function InviteSettings() {
+export function InviteSettings({ initialTab = 'people' }: { initialTab?: MembersTab } = {}) {
   const t = useT();
   const me = useActiveStore((s) => s.me);
   const accounts = useActiveStore((s) => s.accounts);
-  // 재설정 코드(#1409)는 서버 판과 capability 둘 다로 연다 — 옛 서버엔 버튼이 없다(하한을 올리지 않는다).
+  const groups = useActiveStore((s) => s.groups);
   const serverVersion = useActiveStore((s) => s.serverVersion?.version ?? null);
-  const resetOn = resetSupported(serverVersion);
-  /**
-   * 사람들의 로그인 ID — 재설정 코드를 발급할 수 있는 관리자에게만(소유자 A안, 10-23). handle 과 다른 사람이 있어
-   * (10-22 다른 사용자) 「이 사람 로그인 ID 가 뭐지」를 여기서 답한다. 서버가 권한으로 거르고, 화면은 그 권한이 있을 때만 부른다.
-   * 못 받으면(옛 서버 404·실패) 줄을 그리지 않을 뿐이다.
-   */
-  const loginIdsOn = hasCapability(me, 'member.reset_password') && loginIdsSupported(serverVersion);
-  const [loginIds, setLoginIds] = useState<Record<string, string>>({});
-  // 초대 메일·보낸 초대 목록(서버 0.4.280~). 옛 서버는 지금 흐름(토큰 한 번 보이기)만 — 하한을 올리지 않는다.
+  const [tab, setTab] = useState<MembersTab>(initialTab);
+  const canInvite = hasCapability(me, 'member.invite');
+  // 초대 메일·보낸 초대 목록(서버 0.4.280~). 옛 서버는 코드 한 번 보이기만 — 하한을 올리지 않는다.
   const mailUi = inviteMailSupported(serverVersion);
-  // Directory 와 같은 세 갈래 — 둘이면 "아직 안 왔다" 가 "아무도 없다" 로 보인다.
+  const [todo, setTodo] = useInviteTodo(canInvite && mailUi);
+
+  // 둘로 가르면 "아직 안 왔다" 가 "아무도 없다" 로 보인다 — 그래서 세 갈래다.
   const [load, setLoad] = useState<{ kind: 'loading' } | { kind: 'ready' } | { kind: 'error'; message: string }>({ kind: 'loading' });
   const [attempt, setAttempt] = useState(0);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-
   useEffect(() => {
     let alive = true;
     setLoad({ kind: 'loading' });
-    // force: 5초 스로틀에 걸린 호출은 묻지도 않고 resolve 된다(Directory 의 같은 자리).
+    // force: 5초 스로틀에 걸린 호출은 묻지도 않고 resolve 된다.
     getController().refreshAccounts({ force: true }).then(
       () => { if (alive) setLoad({ kind: 'ready' }); },
       (err: unknown) => { if (alive) setLoad({ kind: 'error', message: errorText(err, t) }); },
     );
     return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attempt]);
 
   const people = useMemo(
     () => Object.values(accounts).filter((a) => a.kind === 'human').sort((a, b) => a.handle.localeCompare(b.handle)),
     [accounts],
   );
+  // 수는 **아는 때만** 단다 — 비어 있는데 아직 못 읽었으면 0 은 "아무도 없다" 로 읽힌다.
+  const peopleLabel = people.length === 0 && load.kind !== 'ready' ? t('members.tab.people') : `${t('members.tab.people')} ${people.length}`;
 
-  // 목록을 다시 읽을 때(다시 시도)·사람이 늘거나 줄 때 함께 다시 읽는다(designer #1490 n2 — 연 채로 새 사람이 가입하면).
+  return (
+    <SettingsPage section="invite" description={t('members.note')} layout="page">
+      <div className="mb-5">
+        <ChoiceSeg<MembersTab>
+          label={t('settings.nav.invite')}
+          value={tab}
+          options={[
+            { value: 'people', label: peopleLabel },
+            { value: 'invites', label: todo > 0 ? `${t('members.tab.invites')} · ! ${t('members.tab.todo', { n: todo })}` : t('members.tab.invites') },
+            { value: 'groups', label: `${t('members.tab.groups')} ${groups.length}` },
+          ]}
+          onChange={setTab}
+        />
+      </div>
+      {tab === 'people' && (
+        <>
+          {/* 실패는 목록 위에 남긴다 — 실패를 빈 목록으로 삼키면 "아무도 없다" 로 읽힌다. */}
+          {load.kind === 'error' && (
+            <LoadError title={t('members.list.failed')} note={`${load.message} · ${t('members.list.failedNote')}`} onRetry={() => setAttempt((n) => n + 1)} />
+          )}
+          {people.length === 0
+            ? load.kind === 'loading' ? <Skeleton label={t('common.loading')} /> : load.kind === 'ready' && <p className="text-fg-muted">{t('members.list.empty')}</p>
+            : <PeoplePanel people={people} attempt={attempt} onInvite={canInvite ? () => setTab('invites') : undefined} />}
+        </>
+      )}
+      {tab === 'invites' && (canInvite
+        ? mailUi ? <InviteMailPanel onTodo={setTodo} /> : <div data-testid="members-invite"><p className="mb-3 break-keep text-fg-muted">{t('invite.note')}</p><TokenInvite primary /></div>
+        : (
+          <div data-testid="members-invite">
+            {me?.role === 'guest'
+              ? <SettingBox><SettingRow label={t('invite.guest')} note={t('invite.guestNote')} /></SettingBox>
+              : <p className="break-keep text-fg-muted">{t('invite.notAdmin')}</p>}
+          </div>
+        ))}
+      {tab === 'groups' && <HandleGroupsPanel />}
+    </SettingsPage>
+  );
+}
+
+function PeoplePanel({ people, attempt, onInvite }: { people: AccountView[]; attempt: number; onInvite?: () => void }) {
+  const t = useT();
+  const me = useActiveStore((s) => s.me);
+  const serverVersion = useActiveStore((s) => s.serverVersion?.version ?? null);
+  /**
+   * 사람들의 로그인 ID — 재설정 코드를 발급할 수 있는 관리자에게만(소유자 A안, 10-23). 부르는 이름과 다른 사람이
+   * 있어 「이 사람 로그인 ID 가 뭐지」를 여기서 답한다. 서버가 권한으로 거르고, 화면은 그 권한이 있을 때만 부른다.
+   * 못 받으면(옛 서버 404·실패) 그리지 않을 뿐이다.
+   */
+  const loginIdsOn = hasCapability(me, 'member.reset_password') && loginIdsSupported(serverVersion);
+  const [loginIds, setLoginIds] = useState<Record<string, string>>({});
+  const [openId, setOpenId] = useState<string | null>(null);
+  // 사람이 늘거나 줄 때 함께 다시 읽는다 — 연 채로 새 사람이 가입하면 그 사람 것이 비어 있었다.
   const peopleKey = useMemo(() => people.map((a) => a.id).join(','), [people]);
   useEffect(() => {
     if (!loginIdsOn) { setLoginIds({}); return; }
@@ -75,91 +124,75 @@ export function InviteSettings() {
     return () => { alive = false; };
   }, [loginIdsOn, attempt, me?.id, peopleKey]);
 
-  // 고른 사람이 목록에서 사라지면(지워짐·다른 커뮤니티로 바뀜) 칸도 접는다.
-  const selected = selectedId ? people.find((a) => a.id === selectedId) ?? null : null;
-  const panel = (where: 'side' | 'inline') => selected && (
-    <MemberAccessPanel key={`${where}-${selected.id}`} person={selected} me={me} onBack={() => setSelectedId(null)} testId={`member-access-${where}`} />
-  );
-
+  const alone = people.length === 1 && people[0]!.id === me?.id;
   return (
-    <SettingsPage section="invite" description={t('members.note')} layout="list">
-      {/* 사람 격자가 주 칸, 초대 발급이 곁 칸(시안 v1 「멤버와 초대」). 900 미만에서는 사람 → 초대 순으로 쌓인다. */}
-      <SettingsColumns
-        testId="members-columns"
-        main={(
-          <>
-            {/* 숫자는 **아는 때만** 단다 — 처음 열 때 store 가 비어 있으면 "멤버 (0)" 이 "불러오는 중" 과
-                함께 섰다가 바뀐다. 0 은 "아무도 없다" 로 읽힌다(designer #1034). 실패하고 비었을 때도 같다. */}
-            <SettingsGroup title={people.length === 0 && load.kind !== 'ready'
-              ? t('members.list.heading')
-              : t('members.list.title', { count: String(people.length) })}>
-              <div className="px-2 py-2" data-testid="members-list">
-                {/* 실패는 목록 위에 남긴다 — 실패를 빈 목록으로 삼키면 "아무도 없다" 로 읽힌다. */}
-                {load.kind === 'error' && (
-                  <div role="alert" className="mb-2 rounded-row border border-danger-border bg-danger-surface p-2 text-danger">
-                    {t('common.accountListFailed', { reason: load.message })}
-                    <button
-                      onClick={() => setAttempt((n) => n + 1)}
-                      className="ml-2 rounded-row bg-danger px-2 py-0.5 text-fg-on-strong hover:bg-danger-hover"
-                    >
-                      {t('common.retry')}
-                    </button>
-                  </div>
-                )}
-                {people.length === 0
-                  ? <p className="px-2 py-1 text-fg-subtle">{load.kind === 'loading' ? t('common.loading') : t('members.list.empty')}</p>
-                  : <SettingsGrid as="ul" className="gap-y-0">{people.map((a) => <Fragment key={a.id}><AccountRow account={a} showKind={false}
-                    roleChip
-                    selected={a.id === selectedId}
-                    onSelect={() => setSelectedId((cur) => (cur === a.id ? null : a.id))}
-                    // 로그인 ID 는 「누구인가」라 @handle 바로 뒤에 둔다 — 둘이 다른 것을 한눈에 견준다(designer #1490 n1).
-                    // 최대 64자라 좁은 칸에서는 잘리고 title 로 전체를 보인다(s1). 오른쪽 끝에는 버튼만.
-                    detail={loginIds[a.id] ? (
-                      <span className="flex min-w-0 items-baseline gap-1 text-meta text-fg-subtle" data-testid={`member-login-id-${a.id}`}>
-                        <span aria-hidden>·</span>
-                        <span className="shrink-0">{t('members.loginId')}</span>
-                        <code className="min-w-0 max-w-[10rem] truncate font-mono" title={loginIds[a.id]} data-testid={`member-login-id-value-${a.id}`}>{loginIds[a.id]}</code>
-                      </span>
-                    ) : null}
-                    actions={resetOn && canIssueResetCode(me, a) ? <ResetCodeButton account={a} /> : null} />
-                    {a.id === selectedId && (
-                      <li className="my-1 rounded-compose border border-border bg-surface-raised @min-[900px]/settings:hidden">{panel('inline')}</li>
-                    )}</Fragment>)}</SettingsGrid>}
-              </div>
-            </SettingsGroup>
-          </>
-        )}
-        side={(
-          <>
-            {selected && (
-              <div className="hidden @min-[900px]/settings:block">
-                <SettingsGroup>{panel('side')}</SettingsGroup>
-              </div>
-            )}
-            <div className={selected ? '@min-[900px]/settings:hidden' : ''}>
-            {/* 서버 `POST /invites` 는 `requireCap('member.invite')` 다 — admin 이 아니어도 그 능력을 받았으면 발급한다(UX ⑦b-2).
-                능력이 없으면 「보낸 초대」 목록도 그리지 않는다 — 받는 사람 주소가 보인다(시안 c5). */}
-            {hasCapability(me, 'member.invite') && mailUi
-              ? <InviteMailPanel lead={<p className="mb-3 text-fg-subtle">{t('members.panel.pickHint')}</p>} />
-              : (
-                <SettingsGroup title={t('members.invite.title')}>
-                  <div className="px-4 py-3" data-testid="members-invite">
-                    {!hasCapability(me, 'member.invite') ? (
-                      <p className="text-fg-subtle">{t('invite.notAdmin')}</p>
-                    ) : (
-                      <>
-                        <p className="mb-1 text-fg-subtle">{t('members.panel.pickHint')}</p>
-                        <p className="mb-3 text-fg-subtle">{t('invite.note')}</p>
-                        <TokenInvite primary />
-                      </>
-                    )}
-                  </div>
-                </SettingsGroup>
-              )}
+    <SettingBox hint={alone
+      ? <>{t('members.alone')} {onInvite && <button type="button" className="font-medium text-fg underline" onClick={onInvite}>{t('members.aloneInvite')}</button>}</>
+      : t(me?.isAdmin ? 'members.hint.admin' : 'members.hint.member')}
+    >
+      <ul data-testid="members-list" className="divide-y divide-border">
+        {people.map((a) => (
+          <PersonRow key={a.id} person={a} me={me} loginId={loginIds[a.id]} canReset={resetSupported(serverVersion) && canIssueResetCode(me, a)}
+            open={openId === a.id} onToggle={() => setOpenId((cur) => (cur === a.id ? null : a.id))} />
+        ))}
+      </ul>
+    </SettingBox>
+  );
+}
+
+function PersonRow({ person: a, me, loginId, canReset, open, onToggle }: {
+  person: AccountView; me: AccountView | null; loginId?: string; canReset: boolean; open: boolean; onToggle(): void;
+}) {
+  const t = useT();
+  const online = useActiveStore((s) => s.online);
+  // 소켓이 끊기면 `online` 은 낡는다 — `connected` 로 「모른다」를 가른다(#443).
+  const connected = useActiveStore((s) => s.connected);
+  const presence = presenceView(a.id, online, connected);
+  const name = a.displayName || a.handle;
+  const panelId = `member-panel-${a.id}`;
+  return (
+    <li data-testid={`directory-row-${a.id}`} className={a.disabled ? 'opacity-60' : ''}>
+      <div className="flex items-start gap-x-2.5 px-3.5 py-3">
+        <span className="mt-1.5 flex"><Chevron testId={`member-toggle-${a.id}`} open={open} controls={panelId} label={t(open ? 'devices.collapse' : 'devices.expand', { name })} onToggle={onToggle} /></span>
+        <span aria-hidden="true" className="flex size-9 shrink-0 items-center justify-center rounded-card bg-surface-hover font-semibold text-fg">{initialOf(name)}</span>
+        <div className="flex min-h-9 min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1.5">
+          <div className="min-w-0 flex-[1_1_200px] break-keep [overflow-wrap:anywhere]">
+            <div className="flex flex-wrap items-center gap-x-2 font-medium text-fg">
+              <span>{name}</span>
+              {a.id === me?.id && <Tag tone="now">{t('members.me')}</Tag>}
+              <StatusMark account={a} />
+              {a.disabled && <Tag>{t('common.disabled')}</Tag>}
             </div>
-          </>
-        )}
-      />
-    </SettingsPage>
+            <div className="text-meta text-fg-muted">@{a.handle}{a.statusText && ` · ${a.statusText}`}</div>
+          </div>
+          {/* 옛 서버는 역할을 안 준다 — 지어내지 않는다. 역할과 접속은 좁아져도 한 덩이로 내려간다. */}
+          <span className="flex items-center gap-2.5">
+          {a.role && <span data-testid="role-chip" data-role={a.role}><Tag>{t(ROLE_NAME[a.role])}</Tag></span>}
+          <span data-testid={`directory-presence-${a.id}`} data-online={presence} className="min-w-20 text-right">
+            {presence === 'online' ? <Mark kind="ok">{t('members.online')}</Mark>
+              : <span className="text-meta text-fg-muted"><span aria-hidden>– </span>{presence === 'offline' ? t('members.offline') : t(PRESENCE_LABEL.unknown)}</span>}
+          </span>
+          </span>
+        </div>
+      </div>
+      {open && (
+        <div id={panelId} className="border-t border-border bg-surface-sunken px-3.5 py-3 sm:pl-12">
+          <MemberAccessPanel person={a} me={me} />
+          {(canReset || loginId) && (
+            <div className="mt-4">
+              <h4 className="mb-1 text-meta font-semibold text-fg-muted">{t('members.login')}</h4>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                {loginId && (
+                  <span data-testid={`member-login-id-${a.id}`} className="min-w-0 text-fg [overflow-wrap:anywhere]">
+                    {t('members.loginId')} <b data-testid={`member-login-id-value-${a.id}`}>{loginId}</b>
+                  </span>
+                )}
+                {canReset && <ResetCodeButton account={a} />}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </li>
   );
 }

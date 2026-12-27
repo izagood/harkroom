@@ -27,6 +27,7 @@ let answerBundleItem: ReturnType<typeof vi.fn>;
 let decideCheck: ReturnType<typeof vi.fn>;
 let apiAnswerBundleItem: ReturnType<typeof vi.fn>;
 let closeAsk: ReturnType<typeof vi.fn>;
+let holdAsk: ReturnType<typeof vi.fn>;
 let acceptRecommendedBundle: ReturnType<typeof vi.fn>;
 let openMessage: ReturnType<typeof vi.fn>;
 
@@ -38,6 +39,7 @@ beforeEach(() => {
   apiAnswerBundleItem = vi.fn(async () => bundleMessage([]));
   closeAsk = vi.fn(async () => root('r1'));
   answerBundleItem = vi.fn().mockResolvedValue(null);
+  holdAsk = vi.fn().mockResolvedValue(null);
   acceptRecommendedBundle = vi.fn().mockResolvedValue([]);
   openMessage = vi.fn().mockResolvedValue(undefined);
   setController({
@@ -45,7 +47,7 @@ beforeEach(() => {
       message: vi.fn(async (id: string) => { const r = roots[id]; if (!r || r instanceof Error) throw r ?? new Error('404'); return r; }),
       decideCheck, answerBundleItem: apiAnswerBundleItem, closeAsk,
     },
-    answerBundleItem, acceptRecommendedBundle, openMessage,
+    answerBundleItem, acceptRecommendedBundle, openMessage, holdAsk,
     getMergeAccounts: vi.fn(async () => ({ report: null })),
   } as unknown as Controller);
   useAppStore.getState().set({
@@ -92,7 +94,7 @@ describe('AskBundleCard', () => {
     expect(screen.getByTestId('mandate-context').textContent).toBe('이유: 로그를 봐야 한다');
     expect(screen.queryByTestId('ask-bundle-accept')).toBeNull();
     const main = await screen.findByTestId('ask-option-approve_new_mandate');
-    expect(main.textContent).toBe('원 스레드로 위임장 만들고 더하기');
+    expect(main.textContent).toBe('원 스레드에 위임장 만들고 최대 7일 허락');
     // 결정권은 묶음 채널이 아니라 요청 채널로 묻는다(R3).
     expect(decideCheck).toHaveBeenCalledWith(SEC, 'c-work');
     fireEvent.click(main);
@@ -206,11 +208,37 @@ describe('AskBundleCard', () => {
     expect(screen.getByTestId('ask-bundle-row-r1').dataset.state).toBe('answered');
   });
 
-  it('보통 줄의 「답하지 않기」는 원본을 닫는다', async () => {
+  // s406: 사람 앞 보통 줄은 「답하지 않기」 자리가 「보류」다 — 원 카드와 같은 문(`held`)으로 닫는다.
+  it('보통 줄의 「보류」는 원본을 보류로 닫는다', async () => {
     roots = { r1: root('r1') };
     render(<MessageItem message={bundleMessage([item('r1')])} />);
+    const b = await screen.findByTestId('ask-bundle-decline-r1');
+    expect(b.textContent).toBe('보류');
+    expect(b.getAttribute('title')).toBe('카드는 남고 나중에 고를 수 있다');
+    fireEvent.click(b);
+    await waitFor(() => expect(holdAsk).toHaveBeenCalledWith('r1', 'c-work'));
+    expect(closeAsk).not.toHaveBeenCalled();
+  });
+
+  it('보류가 거절되면 그 줄이 까닭을 말한다', async () => {
+    roots = { r1: root('r1') };
+    holdAsk.mockResolvedValue('rejected');
+    render(<MessageItem message={bundleMessage([item('r1')])} />);
     fireEvent.click(await screen.findByTestId('ask-bundle-decline-r1'));
-    await waitFor(() => expect(closeAsk).toHaveBeenCalledWith('c-work', 'r1'));
+    expect((await screen.findByTestId('ask-bundle-error-r1')).textContent).toContain('보류하지 못했다');
+  });
+
+  it('보류한 줄은 「보류함」으로 남고, 그래도 고르기로 펴면 고를 수 있다 — 추천대로 셈에서 빠진다', async () => {
+    roots = { r1: root('r1', { closedAt: '2026-12-05T12:58:00Z', closedBy: ME, closedReason: 'held' }) };
+    render(<MessageItem message={bundleMessage([item('r1')])} />);
+    await waitFor(() => expect(screen.getByTestId('ask-bundle-row-r1').dataset.state).toBe('held'));
+    expect(screen.getByTestId('ask-bundle-held-r1').textContent).toContain('⏸ 보류함');
+    expect(screen.queryByTestId('ask-bundle-option-r1-a')).toBeNull();
+    fireEvent.click(screen.getByTestId('ask-bundle-pick-anyway-r1'));
+    // 편 뒤에는 보류·답하지 않기 줄이 다시 서지 않는다.
+    expect(screen.queryByTestId('ask-bundle-decline-r1')).toBeNull();
+    fireEvent.click(screen.getByTestId('ask-bundle-option-r1-a'));
+    await waitFor(() => expect(answerBundleItem).toHaveBeenCalledWith('m-bundle', 'c-task', 'r1', 'a'));
   });
 
   it('옛 서버·줄 없는 카드의 권한 줄은 원 스레드로 가는 링크로만 선다', async () => {
@@ -299,6 +327,18 @@ describe('AskBundleCard', () => {
     expect(screen.getByTestId('ask-bundle-skip-r1').textContent).toContain('되돌릴 수 없는 결정');
     // 언제나 빠지는 둘(되돌릴 수 없음·링크)은 n 에서 뺀다. 추천이 없던 줄은 원본에 추천이 생기면 다시 셀 수 있어 남긴다.
     expect(screen.getByTestId('ask-bundle-accept').textContent).toBe('남은 1개 추천대로');
+  });
+
+  it('소유자 확인 카드의 줄은 단추 없이 원 스레드 링크뿐이고, 빠진 까닭도 원 스레드를 가리킨다', async () => {
+    newServer();
+    roots = { r1: root('r1'), r2: permRoot('r2', { kind: 'secret', line: undefined, bodyTargetLine: undefined }) };
+    acceptRecommendedBundle.mockResolvedValue([{ rootId: 'r1', outcome: 'answered' }, { rootId: 'r2', outcome: 'skipped_link' }]);
+    render(<MessageItem message={bundleMessage([item('r1'), item('r2')])} />);
+    await waitFor(() => expect(screen.getByTestId('ask-bundle-row-r2').dataset.state).toBe('link'));
+    expect(screen.getByTestId('ask-bundle-link-r2').textContent).toBe('원 스레드에서 정하기 →');
+    expect(screen.queryByTestId('ask-bundle-decide-r2')).toBeNull();
+    await pressAcceptAndWait();
+    await waitFor(() => expect(screen.getByTestId('ask-bundle-skip-r2').textContent).toBe('내용을 보고 정해야 해서 일괄에서 뺐다 — 원 스레드에서 정해 줘'));
   });
 
   it('다시 눌러도 같은 줄만 남으면 버튼이 숨는다(designer s1)', async () => {

@@ -8,6 +8,7 @@
 //!
 //! 긴 폴(`inbox.poll` 이 서버에서 머무는 것)은 끊기지 않는다 — 상류 클라이언트(`proxy::Upstream`)와 앞단 서버 어디에도 요청 시간
 //! 제한이 없다(TS 쪽 제한이 그대로 정본).
+use crate::core::turn_principal::{self, Side};
 use crate::proxy;
 use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, State};
@@ -72,6 +73,15 @@ const AGENT_ONLY: &str = r#"{"error":{"code":"agent_only","message":"MCP surface
 const TOO_LARGE: &str =
     r#"{"error":{"code":"fst_err_ctp_body_too_large","message":"Request body is too large"}}"#;
 
+/// 라우트가 시킨 사람을 정해 넘기는 도구. `thread.plan*`·`thread.note`·`turn.context` 는 제 답에서 정한다.
+const SPLIT_TOOLS: &[&str] = &[
+    "message.post",
+    "message.report",
+    "message.ask",
+    "thread.decision",
+    "thread.note.list",
+];
+
 fn json(status: StatusCode, body: &'static str) -> Response<Body> {
     let mut r = Response::new(Body::from(body));
     *r.status_mut() = status;
@@ -94,6 +104,7 @@ pub async fn handle(
         .cloned()
         .unwrap_or_default();
     let has_operator = auth.operator.is_some();
+    let operator_id = auth.operator.as_ref().map(|o| o.id.clone());
     let me = match auth.account {
         Some(a) if a.kind == "agent" => a,
         Some(_) => return json(StatusCode::FORBIDDEN, AGENT_ONLY),
@@ -117,11 +128,26 @@ pub async fn handle(
     let runner = super::bg_claim::runner(has_operator, &parts.headers);
     // P6-2c: 오퍼레이터가 잰 「정확한 명령」 파일 해시(TS `req.operator ? parseCommandFilesHeader(...) : null`).
     let command_files = command_files_header(has_operator, &parts.headers);
+    // 회차 글(R1 — 정리 회차를 보통 턴으로): cause 가 그 에이전트 회차의 뿌리 글이면 이 요청은 회차다 — `bg:<id>` 헤더와 같은 문지기
+    // (허용 목록·쓰기 상한·run_id)를 탄다. 찾지 못했으면(DB 오류) 보통 턴으로 열지 않고 닫는다.
+    let round_job = match (has_operator, cause.as_deref()) {
+        (true, Some(c)) if !bg_cause(&parts.headers) => {
+            match round_job_of(&pool, &me.id, c).await {
+                Ok(j) => j,
+                Err(_) => return json(StatusCode::SERVICE_UNAVAILABLE, ROUND_LOOKUP_FAILED),
+            }
+        }
+        _ => None,
+    };
+    let round_root = round_job.as_ref().and(cause.clone());
     let bg_job = (has_operator && bg_cause(&parts.headers))
         .then(|| bg_job_id(&parts.headers))
-        .flatten();
+        .flatten()
+        .or_else(|| round_job.clone());
+    let round_cause_header = round_job.as_ref().map(|j| format!("bg:{j}"));
     let tools = |tool: &'static str, args: serde_json::Value| -> AnswerFut {
         let bg_job = bg_job.clone();
+        let operator_id = operator_id.clone();
         let (pool, me, cause, turn, writes, command_files) = (
             pool.clone(),
             me.clone(),
@@ -131,6 +157,84 @@ pub async fn handle(
             command_files.clone(),
         );
         Box::pin(async move {
+            // 소유자 쪽 기억 지키기 — 어느 답보다 먼저 본다. 회차는 시킨 사람이 없으니 입력 스레드 읽기만 가린다.
+            if crate::core::owner_memory::on(&me.id) {
+                use crate::core::owner_memory::{refuse, refuse_round_read};
+                let refused = if bg_job.is_some() {
+                    refuse_round_read(&pool, &me.id, tool, &args).await
+                } else {
+                    refuse(&pool, &me.id, cause.as_deref(), tool).await
+                };
+                if refused.is_some() {
+                    return refused;
+                }
+            }
+            // 턴 맥락을 시킨 사람별로 — 이 턴이 누구 쪽인지 서버가 정한다. 못 읽으면 닫는다(꺼졌으면 읽지 않는다).
+            let side = if SPLIT_TOOLS.contains(&tool) {
+                match turn_principal::side(&pool, &me.id, cause.as_deref()).await {
+                    Ok(s) => s,
+                    Err(_) => return Some(super::db_retry::unavailable(tool)),
+                }
+            } else {
+                Side::Off
+            };
+            let mut args = args;
+            if matches!(side, Side::Others(_) | Side::Unknown(_))
+                && let Some(ids) = args.get("noDecision").and_then(serde_json::Value::as_array)
+            {
+                // 다른 사람 말은 이 턴이 처분하지 못한다 — 그 id 만 뺀다. 꼴이 틀린 값은 아래 검사가 거절하게 둔다.
+                let ids: Vec<String> = ids
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect();
+                if ids.iter().all(|i| crate::core::channels::is_uuid(i)) {
+                    match turn_principal::own_words(&pool, &side, ids).await {
+                        Ok(own) => args["noDecision"] = serde_json::json!(own),
+                        Err(_) => return Some(super::db_retry::unavailable(tool)),
+                    }
+                }
+            }
+            // 읽기 범위 — 남이 시킨 턴은 그 사람도 보는 곳만 읽는다. 회차는 시킨 사람이 없다.
+            if bg_job.is_none() && crate::core::principal_read::on(&me.id) {
+                use crate::core::principal_read::{before, narrowed};
+                let askers =
+                    match before(&pool, &me.id, cause.as_deref(), runner, tool, &args).await {
+                        Ok(a) => a,
+                        Err(refused) => return Some(refused),
+                    };
+                if !askers.is_empty()
+                    && let Some(r) =
+                        narrowed(&pool, &writes, &me, tool, &args, &askers, &side).await
+                {
+                    return r;
+                }
+            }
+            if tool == "thread.note.list" && matches!(side, Side::Others(_)) {
+                return super::reads2::thread_note_list(&pool, &me, &args, &[], &side).await;
+            }
+            // 백그라운드 회차의 기억 쓰기 — 상한 예약·변경 기록을 감싼다. 다른 답보다 먼저 본다(회차 글 cause 는 uuid 라 보통 쓰기 길이 먼저 집을 수 있다). 권한이 없으면 답하지 않는다(감싸기 없이 쓰지 않는다).
+            if let Some(job) = bg_job
+                .as_deref()
+                .filter(|_| super::bg_write::is_write(tool))
+            {
+                let (mem, body, bg) = (
+                    writes.memory.as_ref()?,
+                    writes.memory_body.as_ref()?,
+                    writes.bg_write.as_ref()?,
+                );
+                return super::bg_write::answer(
+                    &pool,
+                    mem,
+                    body,
+                    bg,
+                    &me,
+                    job,
+                    turn.as_deref(),
+                    tool,
+                    &args,
+                )
+                .await;
+            }
             if tool == "turn.cancel" {
                 if !writes.relay_moved {
                     return None;
@@ -147,11 +251,8 @@ pub async fn handle(
                 return super::turn_cancel::answer(&pool, rc, &me, &args).await;
             }
             if tool == "agent.modelOptions" {
-                // 하네스 목록이 TS 허브(메모리)에 있는 동안은 TS 가 답한다.
-                if !writes.relay_moved {
-                    return None;
-                }
-                return super::model_options::answer(&pool, &me, &args).await;
+                // 고르기 기능은 걷었다 — 목록(`tools/list`)에는 없고, 옛 지시문을 쓰는 러너의 부름에만 빈 목록으로 답한다.
+                return Some(super::model_options::retired_answer());
             }
             if tool == "permission.request" {
                 // 거절 앞머리는 읽기 풀로, 받아들여지는 tool·merge 요청(P6-2a)은 글 올리기 풀로 카드까지.
@@ -163,11 +264,33 @@ pub async fn handle(
                     writes.post.as_deref(),
                     &me,
                     &args,
-                    (cause.as_deref(), turn.as_deref(), has_operator),
+                    (cause.as_deref(), turn.as_deref(), operator_id.as_deref()),
                     &command_files,
                 )
                 .await;
             }
+            // EC7 — 답 도구의 처분 칸(decisions·noDecision). 틀린 꼴이면 글을 올리지 않고 거절한다([`super::disposal::parse`]).
+            let disposal = if matches!(tool, "message.post" | "message.report" | "message.ask") {
+                match super::disposal::parse(&args) {
+                    Ok(d) => d,
+                    Err(refused) => return Some(refused),
+                }
+            } else {
+                super::disposal::Disposal::default()
+            };
+            // 요지판 — 완료 보고의 `facts` 칸. 틀린 꼴이면 글을 올리지 않고 거절한다([`super::thread_fact::parse`]).
+            let facts = if tool == "message.report" {
+                match super::thread_fact::parse(&args) {
+                    Ok(f) => f,
+                    Err(refused) => return Some(refused),
+                }
+            } else {
+                Vec::new()
+            };
+            let disposal_root = args
+                .get("threadRootId")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
             if tool == "message.ask" {
                 // 거절 앞머리·스레드의 열린 카드 검사는 읽기 풀로, 다 지난 평범한 카드는 글 올리기 풀로([`super::message_ask::answer_plain`]).
                 if let Some(r) = super::message_ask::answer(&pool, &me, &args).await {
@@ -183,6 +306,17 @@ pub async fn handle(
                     has_operator,
                 )
                 .await?;
+                // EC7 — 카드가 선 뒤 장부 줄 쓰기·처분 안 된 사람 말 힌트.
+                let r = super::disposal::after(
+                    &pool,
+                    writes.decision.as_ref(),
+                    &me,
+                    disposal_root.as_deref(),
+                    &disposal,
+                    &side,
+                    r,
+                )
+                .await;
                 // Q1 그림자 — 카드가 선 뒤에 「이미 받은 것으로 할 수 있는 일인가」를 대조해 기록한다. 카드는 막지 않는다.
                 return Some(
                     crate::core::self_serve::after_ask(
@@ -209,38 +343,17 @@ pub async fn handle(
             ) {
                 let st = writes.post.as_ref()?;
                 let (c, t) = (cause.as_deref(), turn.as_deref());
-                return match tool {
+                let mut args = args;
+                let dropped_picks = matches!(tool, "message.post" | "agent.call")
+                    && super::msg_post::drop_agent_picks(&mut args);
+                let r = match tool {
                     "message.post" => {
-                        // 비지 않은 모델 고르기는 거절 갈래만 Rust(하네스 목록이 스냅숏에 있을 때), 통과하면 TS.
-                        if args
-                            .get("agentModels")
-                            .and_then(serde_json::Value::as_array)
-                            .is_some_and(|a| !a.is_empty())
-                        {
-                            if !writes.relay_moved {
-                                return None;
-                            }
-                            // 고르기 쓰기 권한(`AGENT_MODEL_PICKS_PRIVILEGES`)이 있으면 글과 같은 tx 에서 Rust 가 다 맡는다.
-                            if let Some(ps) = writes.agent_picks.as_ref() {
-                                return super::msg_post::answer_picks(
-                                    ps,
-                                    &me,
-                                    &args,
-                                    c,
-                                    t,
-                                    has_operator,
-                                )
-                                .await;
-                            }
-                            return super::msg_post::picks_refusal(st, &me, &args).await;
-                        }
                         super::msg_post::answer(st, &me, &args, c, t, has_operator).await
                     }
                     // C1 — 대상을 `to` 인자로 받는 부름. 글 쓰기 풀(`message.post` 와 같은 권한)로 답한다.
                     "agent.call" => {
-                        // U1 — 의무 있는 부름(`expect`)은 의무 쓰기 권한이 있을 때만, 모델 고르기는 하네스 목록·고르기 권한이 있을 때만.
+                        // U1 — 의무 있는 부름(`expect`)은 의무 쓰기 권한이 있을 때만.
                         let obligations = writes.delegate.is_some();
-                        let picks_ok = writes.relay_moved && writes.agent_picks.is_some();
                         super::msg_post::answer_call(
                             st,
                             &me,
@@ -249,7 +362,6 @@ pub async fn handle(
                             t,
                             has_operator,
                             obligations,
-                            picks_ok,
                         )
                         .await
                     }
@@ -263,7 +375,38 @@ pub async fn handle(
                         super::msg_post::answer_fail(st, &me, &args, c, t, has_operator).await
                     }
                     _ => super::msg_post::answer_report(st, &me, &args, c, t, has_operator).await,
+                }?;
+                let r = if dropped_picks {
+                    super::msg_post::note_dropped_picks(r)
+                } else {
+                    r
                 };
+                // EC7 — 글이 선 뒤 장부 줄 쓰기·처분 안 된 사람 말 힌트(post·report 만).
+                if !matches!(tool, "message.post" | "message.report") {
+                    return Some(r);
+                }
+                // 요지판 — 보고 글이 선 뒤 그 글을 출처로 줄마다 쓴다(거절 답이면 아무것도 안 쓴다).
+                let r = super::thread_fact::after(
+                    writes.fact.as_ref(),
+                    &me,
+                    disposal_root.as_deref(),
+                    &facts,
+                    &side,
+                    r,
+                )
+                .await;
+                return Some(
+                    super::disposal::after(
+                        &pool,
+                        writes.decision.as_ref(),
+                        &me,
+                        disposal_root.as_deref(),
+                        &disposal,
+                        &side,
+                        r,
+                    )
+                    .await,
+                );
             }
             if tool == "message.askBundle"
                 && args.get("bundleId").is_none()
@@ -297,34 +440,22 @@ pub async fn handle(
             {
                 return r;
             }
+            let c = write_cause(tool, has_operator, cause.as_deref());
             if let Some(r) =
-                super::writes::answer(&pool, &writes, &me, tool, &args, runner, cause.as_deref())
-                    .await
+                super::writes::answer(&pool, &writes, &me, tool, &args, runner, c).await
             {
-                return r;
-            }
-            // 백그라운드 회차의 기억 쓰기 — 상한 예약·변경 기록을 감싼다. 권한이 없으면 답하지 않는다(감싸기 없이 쓰지 않는다).
-            if let Some(job) = bg_job
-                .as_deref()
-                .filter(|_| super::bg_write::is_write(tool))
-            {
-                let (mem, body, bg) = (
-                    writes.memory.as_ref()?,
-                    writes.memory_body.as_ref()?,
-                    writes.bg_write.as_ref()?,
-                );
-                return super::bg_write::answer(
-                    &pool,
-                    mem,
-                    body,
-                    bg,
-                    &me,
-                    job,
-                    turn.as_deref(),
+                // 어느 기기의 러너가 이 버전으로 도는지 — 러너의 폴만(턴이 부른 폴은 제 버전을 모른다). 화면의 뒤처짐 판정이 읽는다.
+                if let ("inbox.poll", true, true, Some(w), Some(op), Some(v)) = (
                     tool,
-                    &args,
-                )
-                .await;
+                    runner,
+                    r.is_some(),
+                    writes.runner_device.as_ref(),
+                    operator_id.as_deref(),
+                    args.get("version").and_then(serde_json::Value::as_str),
+                ) {
+                    crate::core::runner_device::note(w, &me.id, op, v).await;
+                }
+                return r;
             }
             // 회차의 정리 임대는 회차 시한까지만.
             let args = if bg_job.is_some() && tool == "memory.lease" {
@@ -365,15 +496,17 @@ pub async fn handle(
         leak: writes.leak.as_deref(),
         agent_id: &me.id,
         operator_id: auth.operator.as_ref().map(|o| o.id.as_str()),
-        bg_cause: has_operator && bg_cause(&parts.headers),
+        bg_cause: has_operator && (bg_cause(&parts.headers) || round_job.is_some()),
         bg_pool: writes.bg_complete.as_ref(),
         bg_write: writes.bg_write.is_some(),
-        cause_header: parts
-            .headers
-            .get("x-harkroom-cause")
-            .and_then(|v| v.to_str().ok()),
+        cause_header: round_cause_header.as_deref().or_else(|| {
+            parts
+                .headers
+                .get("x-harkroom-cause")
+                .and_then(|v| v.to_str().ok())
+        }),
+        round_root: round_root.as_deref(),
         presence: writes.presence.get(),
-        switches: writes.switches,
         read_pool: Some(&pool),
     };
     if let Some(r) = lifecycle_reply(&parts.headers, &bytes, &pre) {
@@ -454,8 +587,8 @@ fn lifecycle_reply(
         return None;
     }
     let v = serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
-    // 도구 목록은 TS 가 지은 스냅숏 — 앞단에 `HARKROOM_DELEGATION_V2` 가 없으면 TS 기본값(꺼짐)의 목록을 싣는다.
-    let tools_list = super::lifecycle::tools_list(pre.switches.delegation_v2);
+    // 도구 목록은 TS 가 지은 스냅숏 — 위임 v2 는 언제나 켬이라 `delegation.close` 가 든 목록을 싣는다.
+    let tools_list = super::lifecycle::tools_list(Some(true));
     let reply = super::lifecycle::answer(&v, tools_list)?;
     presence.mark(pre.agent_id);
     Some(match reply {
@@ -490,6 +623,29 @@ pub fn bg_cause(headers: &axum::http::HeaderMap) -> bool {
         return false;
     };
     v.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("bg:")) && is_uuid(&v[3..])
+}
+
+/// 원인 글로 시킨 사람이나 그 턴의 일을 옮겨 적는 도구 — 오퍼레이터를 거친 요청의 헤더만 받는다.
+const OPERATOR_CAUSE_TOOLS: &[&str] = &["pr.watch", "switch.trial"];
+
+/// [`super::writes::answer`] 에 넘기는 원인 글.
+fn write_cause<'a>(tool: &str, has_operator: bool, cause: Option<&'a str>) -> Option<&'a str> {
+    cause.filter(|_| has_operator || !OPERATOR_CAUSE_TOOLS.contains(&tool))
+}
+
+const ROUND_LOOKUP_FAILED: &str = r#"{"error":{"code":"bg_round_lookup_failed","message":"could not tell whether this turn is a background round"}}"#;
+
+/// cause 글이 이 에이전트 회차의 뿌리 글이면 그 회차 id(마이그 233 `bg_round_job`, SECURITY DEFINER — bg_job 칸 GRANT 가 늘지 않는다).
+pub async fn round_job_of(
+    pool: &sqlx::PgPool,
+    agent: &str,
+    cause: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, Option<String>>("select bg_round_job($1::uuid, $2::uuid)::text")
+        .bind(agent)
+        .bind(cause)
+        .fetch_one(pool)
+        .await
 }
 
 /// [`bg_cause`] 가 참인 헤더의 회차 id(소문자).
@@ -536,43 +692,14 @@ pub struct Pre<'a> {
     pub bg_pool: Option<&'a sqlx::PgPool>,
     /// 회차의 기억 쓰기를 Rust 가 답하는가([`super::bg_write`]).
     pub bg_write: bool,
-    /// cause 헤더 글자(`bg_cause` 가 참일 때 `bg:<uuid>`).
+    /// 회차 글 cause 로 온 회차면 그 뿌리 글 id — 그 스레드에 한해 `message.report` 를 연다(D3: 보고 글이 회차를 닫는다).
+    pub round_root: Option<&'a str>,
+    /// cause 헤더 글자(`bg_cause` 가 참일 때 `bg:<uuid>`). 회차 글 cause 면 서버가 지은 `bg:<회차 id>`.
     pub cause_header: Option<&'a str>,
     /// P2 — 있으면 입장 확인을 Rust 가 끝까지 한다([`local_admit`]). 없으면 TS `/mcp/admit`.
     pub presence: Option<&'a std::sync::Arc<crate::core::relay_live::PresenceMark>>,
-    pub switches: AdmitSwitches,
     /// 있으면 [`super::db_retry::COVERED`] 도구가 답하지 못했을 때 풀을 보고 다시 부른다([`super::db_retry`]). 없으면 곧바로 TS.
     pub read_pool: Option<&'a sqlx::PgPool>,
-}
-
-/// TS `/mcp/admit` 답의 조건부 칸을 정하는 env 두 개 — 값이 있을 때만 `Some`(TS 와 같은 판정). 없으면 그 도구는 TS 에 묻는다.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct AdmitSwitches {
-    /// TS `delegationV2Enabled` — `HARKROOM_DELEGATION_V2` 를 다듬어 소문자로 `1`·`on`·`true`.
-    pub delegation_v2: Option<bool>,
-    /// TS `backgroundEnabled` — `HARKROOM_BACKGROUND_ENABLED === '1'`.
-    pub background: Option<bool>,
-}
-
-impl AdmitSwitches {
-    /// env 값(없거나 비었으면 `None`)에서. TS 와 같은 글자 판정.
-    pub fn from_values(delegation_v2: Option<&str>, background: Option<&str>) -> Self {
-        fn set(v: Option<&str>) -> Option<&str> {
-            v.filter(|v| !v.trim().is_empty())
-        }
-        Self {
-            delegation_v2: set(delegation_v2)
-                .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true")),
-            background: set(background).map(|v| v == "1"),
-        }
-    }
-
-    pub fn from_env() -> Self {
-        Self::from_values(
-            crate::env_once::get(&crate::env_once::DELEGATION_V2),
-            crate::env_once::get(&crate::env_once::BACKGROUND_ENABLED),
-        )
-    }
 }
 
 /// P2 — TS `/mcp/admit` 의 끝부분(`bgEnabled`·`registered`)을 Rust 가 답한다. 앞부분(leakGuard·회차)은 [`pre_admit`] 이 이미 했다.
@@ -591,15 +718,14 @@ fn local_admit(
     if admit_refused(tool, pre, headers) {
         return None;
     }
-    switch_answer(pre.switches, tool)
+    switch_answer(tool)
 }
 
 /// TS `/mcp/admit` 의 마지막 두 줄과 같은 답 — `bg.claim` 은 `bgEnabled` 만, 나머지는 `registered`(`toolRegisteredNow`).
-fn switch_answer(sw: AdmitSwitches, tool: &str) -> Option<super::respond::Admit> {
+fn switch_answer(tool: &str) -> Option<super::respond::Admit> {
     let (bg_enabled, registered) = match tool {
-        // 매일 기억 정리는 전역 스위치와 상관없이 집힌다 — 스위치는 `bg_claim::claim` 이 회차마다 본다.
+        // 매일 기억 정리는 언제나 집힌다.
         "bg.claim" => (true, None),
-        "delegation.close" => (false, Some(sw.delegation_v2?)),
         _ => (false, Some(true)),
     };
     Some(super::respond::Admit::Yes {
@@ -618,11 +744,8 @@ impl Pre<'static> {
         bg_pool: None,
         bg_write: false,
         cause_header: None,
+        round_root: None,
         presence: None,
-        switches: AdmitSwitches {
-            delegation_v2: None,
-            background: None,
-        },
         read_pool: None,
     };
 }
@@ -644,21 +767,57 @@ fn admit_refused(tool: &str, pre: &Pre<'_>, headers: &axum::http::HeaderMap) -> 
     !runner_complete
 }
 
-/// 앞부분 판정 — `Some(답)` 이면 그 거절을 도구 답으로 싣는다. `Err(())` 은 확인을 못 했다(→ TS).
+/// [`pre_admit`] 이 확인을 끝내지 못한 까닭.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreErr {
+    /// Rust 가 판정할 수 없는 꼴(키링 없는 가드에 비밀이 걸린 에이전트) — 예전처럼 넘긴다(→ `unsupported_call`).
+    Defer,
+    /// 아직 아무것도 쓰기 전에 DB 를 읽지 못했다(풀 타임아웃 등) — 쉬었다가 다시 볼 수 있다.
+    DbRead,
+    /// 쓰기(유출 기록) 도중 DB 오류 — 다시 돌면 기록이 겹칠 수 있어 다시 돌지 않는다.
+    DbWrite,
+}
+
+/// [`pre_admit`] 이 [`PreErr::DbRead`] 로 끝날 때 쉬는 시간(밀리초) — [`super::db_retry::GAPS_MS`] 와 같다.
+const PRE_DB_GAPS_MS: [u64; 2] = super::db_retry::GAPS_MS;
+
+/// [`pre_admit`] 을 부르고, DB 읽기가 실패하면 [`PRE_DB_GAPS_MS`] 만큼 쉬며 다시 본다. 끝내 DB 에 닿지 못하면 `Err(DbRead|DbWrite)`.
+async fn pre_admit_retry(
+    pre: &Pre<'_>,
+    headers: &axum::http::HeaderMap,
+    tool: &str,
+    args: &serde_json::Value,
+) -> Result<Option<String>, PreErr> {
+    let mut gaps = PRE_DB_GAPS_MS.iter();
+    loop {
+        match pre_admit(pre, headers, tool, args).await {
+            Err(PreErr::DbRead) => match gaps.next() {
+                Some(ms) => tokio::time::sleep(std::time::Duration::from_millis(*ms)).await,
+                None => return Err(PreErr::DbRead),
+            },
+            other => return other,
+        }
+    }
+}
+
+/// 앞부분 판정 — `Some(답)` 이면 그 거절을 도구 답으로 싣는다. `Err` 은 확인을 못 했다 — [`PreErr`] 로 까닭을 가른다.
+/// DB 오류를 `Defer` 로 돌려주면 「인자를 고쳐라」는 `unsupported_call` 이 되므로(r9 실측: 쓰기 풀 고갈 때 몰려 났다) 반드시 `Db*` 로 돌려준다.
 async fn pre_admit(
     pre: &Pre<'_>,
     headers: &axum::http::HeaderMap,
     tool: &str,
     args: &serde_json::Value,
-) -> Result<Option<String>, ()> {
+) -> Result<Option<String>, PreErr> {
     if admit_refused(tool, pre, headers) {
         return Ok(None);
     }
     // 키링이 없는 가드: 이 에이전트에게 걸린 비밀이 없으면 검사할 것이 없다(TS 가드도 찾지 못한다). 있으면 키링이 있는 쪽(TS)에 묻는다.
     if let Some(g) = pre.leak.filter(|g| !g.is_on())
-        && g.has_needles(pre.agent_id).await.map_err(|_| ())?
+        && g.has_needles(pre.agent_id)
+            .await
+            .map_err(|_| PreErr::DbRead)?
     {
-        return Err(());
+        return Err(PreErr::Defer);
     }
     if let Some(g) = pre.leak.filter(|g| g.is_on()) {
         // TS 는 `arguments ?? {}` 를 본다 — null 이면 글이 없다.
@@ -666,7 +825,7 @@ async fn pre_admit(
         let hits = g
             .find_in_texts(pre.agent_id, &texts)
             .await
-            .map_err(|_| ())?;
+            .map_err(|_| PreErr::DbRead)?;
         if !hits.is_empty() {
             let who = crate::core::leak_guard::LeakActor {
                 agent_id: pre.agent_id,
@@ -676,7 +835,7 @@ async fn pre_admit(
             };
             g.record(&who, &hits, &format!("mcp:{tool}"))
                 .await
-                .map_err(|_| ())?;
+                .map_err(|_| PreErr::DbWrite)?;
             let err = serde_json::json!({ "error": {
                 "code": crate::core::leak_guard::SECRET_IN_BODY_CODE,
                 "message": crate::core::leak_guard::SECRET_IN_BODY_MESSAGE,
@@ -684,7 +843,16 @@ async fn pre_admit(
             return Ok(Some(err.to_string()));
         }
     }
-    if pre.bg_cause && !BG_ALLOWED_TOOLS.contains(&tool) {
+    if pre.bg_cause && tool == "message.report" {
+        let root = args.get("threadRootId").and_then(serde_json::Value::as_str);
+        if pre.round_root.is_none() || root != pre.round_root {
+            let err = serde_json::json!({ "error": {
+                "code": "bg_report_not_round_thread",
+                "message": "회차 보고는 그 회차 스레드에만 쓸 수 있다",
+            }});
+            return Ok(Some(err.to_string()));
+        }
+    } else if pre.bg_cause && !BG_ALLOWED_TOOLS.contains(&tool) {
         let err = serde_json::json!({ "error": {
             "code": "bg_tool_not_allowed",
             "message": format!("백그라운드 회차에서는 {tool} 을 쓸 수 없다"),
@@ -699,7 +867,7 @@ async fn pre_admit(
             .bind(&job_id)
             .fetch_optional(pool)
             .await
-            .map_err(|_| ())?;
+            .map_err(|_| PreErr::DbRead)?;
         return Ok(bg_gate_rest(pre.agent_id, row, tool, args).map(|e| e.to_string()));
     }
     Ok(None)
@@ -800,7 +968,11 @@ pub async fn serve_pre(
         .cloned()
         .unwrap_or(serde_json::Value::Null);
     // 앞부분(leakGuard·회차 허용 목록)은 Rust 가 한다. 거절이면 TS 에 묻지 않고 답한다(TS 가 다시 기록하지 않게).
-    match pre_admit(pre, headers, name, &args).await {
+    // DB 에 닿지 못한 것은 「다시 불러라」(`temporarily_unavailable`)로 답한다 — 넘기면 「인자를 고쳐라」(`unsupported_call`)가 된다.
+    if let Some(spec) = super::find(name) {
+        crate::db_trace::set_tool(spec.name);
+    }
+    match pre_admit_retry(pre, headers, name, &args).await {
         Ok(Some(text)) => {
             return Some(super::respond::sse(
                 &id,
@@ -808,7 +980,10 @@ pub async fn serve_pre(
             ));
         }
         Ok(None) => {}
-        Err(()) => return None,
+        Err(PreErr::DbRead | PreErr::DbWrite) => {
+            return Some(super::respond::sse(&id, &super::db_retry::pre_failed(name)));
+        }
+        Err(PreErr::Defer) => return None,
     }
     let admitted = match local_admit(pre, headers, name) {
         Some(a) => {
@@ -891,9 +1066,6 @@ fn zod_reply(v: &serde_json::Value, pre: &Pre<'_>) -> Option<Response<Body>> {
     }
     let id = super::respond::id_text(v.get("id")?)?;
     let name = v.pointer("/params/name")?.as_str()?;
-    if name == "delegation.close" && pre.switches.delegation_v2 != Some(true) {
-        return None;
-    }
     let super::zod_gate::Verdict::Reject(text) =
         super::zod_gate::check(name, v.pointer("/params/arguments")?)
     else {
@@ -968,6 +1140,19 @@ mod tests {
         assert!(!is_invalid_params(&super::super::respond::text_result(
             "MCP error -32602: x"
         )));
+    }
+
+    /// 원인 글을 옮겨 적는 도구는 오퍼레이터를 거친 요청의 것만 받고, 나머지 쓰기 도구는 그대로다.
+    #[test]
+    fn write_cause_is_operator_only_for_carrying_tools() {
+        let c = Some("00000000-0000-4000-8000-000000000001");
+        for tool in ["pr.watch", "switch.trial"] {
+            assert_eq!(write_cause(tool, false, c), None, "{tool}");
+            assert_eq!(write_cause(tool, true, c), c, "{tool}");
+            assert_eq!(write_cause(tool, true, None), None, "{tool}");
+        }
+        assert_eq!(write_cause("thread.note", false, c), c);
+        assert_eq!(write_cause("thread.note", true, c), c);
     }
 
     /// 넘김 로그는 인자 키 이름만 — 값은 싣지 않는다.
@@ -1150,8 +1335,8 @@ mod tests {
             bg_pool: None,
             bg_write: false,
             cause_header: None,
+            round_root: None,
             presence: None,
-            switches: AdmitSwitches::default(),
             read_pool: None,
         };
         let none = axum::http::HeaderMap::new();
@@ -1162,58 +1347,161 @@ mod tests {
         assert!(!admit_refused("message.read", &pre(true, true), &none));
     }
 
-    #[test]
-    fn admit_switches_mirror_ts() {
-        // TS delegationV2Enabled: trim·소문자 → 1·on·true. backgroundEnabled: 정확히 '1'.
-        let s = AdmitSwitches::from_values(Some(" ON "), Some("1"));
-        assert_eq!((s.delegation_v2, s.background), (Some(true), Some(true)));
-        let s = AdmitSwitches::from_values(Some("0"), Some("true"));
-        assert_eq!((s.delegation_v2, s.background), (Some(false), Some(false)));
-        let s = AdmitSwitches::from_values(None, Some("  "));
-        assert_eq!((s.delegation_v2, s.background), (None, None));
+    #[tokio::test]
+    async fn round_report_only_in_round_thread() {
+        let pre = |root: Option<&'static str>| Pre {
+            leak: None,
+            agent_id: "a",
+            operator_id: Some("o"),
+            bg_cause: true,
+            bg_pool: None,
+            bg_write: false,
+            cause_header: Some("bg:00000000-0000-4000-8000-000000000001"),
+            round_root: root,
+            presence: None,
+            read_pool: None,
+        };
+        let h = axum::http::HeaderMap::new();
+        let root = "00000000-0000-4000-8000-0000000000aa";
+        let code = |r: Option<String>| {
+            r.and_then(|s| {
+                serde_json::from_str::<serde_json::Value>(&s).ok()?["error"]["code"]
+                    .as_str()
+                    .map(str::to_owned)
+            })
+        };
+        // 회차 스레드의 보고는 통과한다.
+        let ok = pre_admit(
+            &pre(Some(root)),
+            &h,
+            "message.report",
+            &serde_json::json!({ "threadRootId": root }),
+        )
+        .await;
+        assert_eq!(ok.map(code), Ok(None));
+        // 다른 스레드·스레드 없음·옛 `bg:` 회차(뿌리 글 없음)는 막는다.
+        for (p, args) in [
+            (
+                pre(Some(root)),
+                serde_json::json!({ "threadRootId": "00000000-0000-4000-8000-0000000000bb" }),
+            ),
+            (pre(Some(root)), serde_json::json!({})),
+            (pre(None), serde_json::json!({ "threadRootId": root })),
+        ] {
+            let r = pre_admit(&p, &h, "message.report", &args).await;
+            assert_eq!(r.map(code), Ok(Some("bg_report_not_round_thread".into())));
+        }
+        // 그 밖의 쓰기 도구는 회차 글 cause 여도 지금처럼 막는다.
+        let r = pre_admit(
+            &pre(Some(root)),
+            &h,
+            "message.post",
+            &serde_json::json!({ "threadRootId": root }),
+        )
+        .await;
+        assert_eq!(r.map(code), Ok(Some("bg_tool_not_allowed".into())));
     }
 
     #[test]
     fn switch_answer_mirrors_ts_admit_tail() {
         use super::super::respond::Admit;
-        let on = AdmitSwitches {
-            delegation_v2: Some(true),
-            background: Some(false),
-        };
         assert_eq!(
-            switch_answer(on, "bg.claim"),
+            switch_answer("bg.claim"),
             Some(Admit::Yes {
                 bg_enabled: true,
                 registered: None
             })
         );
-        assert_eq!(
-            switch_answer(on, "delegation.close"),
-            Some(Admit::Yes {
-                bg_enabled: false,
-                registered: Some(true)
-            })
+        for tool in ["delegation.close", "message.read"] {
+            assert_eq!(
+                switch_answer(tool),
+                Some(Admit::Yes {
+                    bg_enabled: false,
+                    registered: Some(true)
+                })
+            );
+        }
+    }
+
+    fn dead_pool() -> sqlx::PgPool {
+        sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(100))
+            .connect_lazy("postgres://nobody@127.0.0.1:1/none")
+            .unwrap()
+    }
+
+    /// 비밀 값 검사의 DB 읽기가 실패하면 「넘김」(→ `unsupported_call`)이 아니라 DB 읽기 실패다(r9: 쓰기 풀 고갈 때 몰림).
+    #[tokio::test]
+    async fn pre_admit_db_error_is_not_defer() {
+        let g = crate::core::leak_guard::LeakGuard::without_keyring(dead_pool());
+        let pre = Pre {
+            leak: Some(&g),
+            agent_id: "00000000-0000-0000-0000-000000000001",
+            ..Pre::NONE
+        };
+        let r = pre_admit(
+            &pre,
+            &axum::http::HeaderMap::new(),
+            "inbox.poll",
+            &serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(r, Err(PreErr::DbRead));
+    }
+
+    /// 앞부분이 DB 에 끝내 닿지 못하면 도구를 부르지 않고 `temporarily_unavailable` 로 답한다 — 넘기지 않는다.
+    #[tokio::test]
+    async fn serve_pre_answers_temporarily_unavailable_on_pre_admit_db_error() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let g = crate::core::leak_guard::LeakGuard::without_keyring(dead_pool());
+        let pre = Pre {
+            leak: Some(&g),
+            agent_id: "00000000-0000-0000-0000-000000000001",
+            ..Pre::NONE
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = calls.clone();
+        let answer = move |_: &'static str, _: serde_json::Value| -> AnswerFut {
+            c.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Some("{\"ok\":true}".to_owned()) })
+        };
+        let mut h = axum::http::HeaderMap::new();
+        h.insert(
+            axum::http::header::ACCEPT,
+            "application/json, text/event-stream".parse().unwrap(),
         );
-        assert_eq!(
-            switch_answer(on, "message.read"),
-            Some(Admit::Yes {
-                bg_enabled: false,
-                registered: Some(true)
-            })
+        h.insert(
+            axum::http::header::CONTENT_TYPE,
+            "application/json".parse().unwrap(),
         );
-        // env 가 없으면 그 도구는 TS 에 묻는다.
-        let unset = AdmitSwitches::default();
-        assert!(switch_answer(unset, "bg.claim").is_some());
-        assert_eq!(switch_answer(unset, "delegation.close"), None);
-        assert!(switch_answer(unset, "memory.get").is_some());
+        let body = br#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"channel.list","arguments":{}}}"#;
+        let ci = axum::extract::ConnectInfo("127.0.0.1:1".parse().unwrap());
+        let t = tokio::time::Instant::now();
+        let res = serve_pre(ci, &h, body, &["channel.list"], &answer, &pre)
+            .await
+            .expect("DB 실패는 넘기지 않고 답한다");
+        let text = String::from_utf8(
+            axum::body::to_bytes(res.into_body(), 1 << 20)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(text.contains("temporarily_unavailable"), "{text}");
+        assert!(!text.contains("unsupported_call"), "{text}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "도구는 부르지 않는다");
+        // 쉬는 시간(250+750ms)만큼 다시 봤다.
+        assert!(
+            t.elapsed() >= std::time::Duration::from_millis(1000),
+            "{:?}",
+            t.elapsed()
+        );
     }
 
     #[test]
     fn local_admit_needs_presence_and_leak_guard() {
-        let pre = Pre {
-            switches: AdmitSwitches::from_values(Some("1"), Some("1")),
-            ..Pre::NONE
-        };
+        let pre = Pre::NONE;
         // presence·비밀 값 검사가 없으면 TS 에 묻는다(TS 가 mark 하고 TS 키링으로 검사한다).
         assert!(local_admit(&pre, &axum::http::HeaderMap::new(), "message.read").is_none());
     }

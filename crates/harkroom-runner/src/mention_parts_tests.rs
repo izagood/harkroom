@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 use serde_json::{Value, json};
@@ -118,6 +119,7 @@ fn acct(name: &str, dir: &str) -> ClaudeAccount {
     }
 }
 
+#[cfg(unix)]
 /// 준비 → 명령: 이 시도 계정의 폴더가 마지막에 얹힌다(기본의 남은 폴더가 아니라) · 지시문 파일 0600 · 기록 찾기도 그 폴더 ·
 /// 프롬프트에 스레드 글은 있고 계정 폴더는 없다.
 #[test]
@@ -193,6 +195,7 @@ fn outcome_live_and_ranks() {
             exit_code: 0,
             timed_out: false,
             tail: String::new(),
+            injected: true,
         })),
         &s,
         &live,
@@ -258,6 +261,7 @@ fn watch_is_fresh_per_attempt() {
             exit_code: 0,
             timed_out: false,
             tail: String::new(),
+            injected: true,
         })),
         &s,
         &LiveTurn::default(),
@@ -682,6 +686,52 @@ fn prepare_pins_memory_and_recall_into_prompt() {
     assert!(sys.contains("CORE_MEMORY_TEXT"), "지시문에 core");
 }
 
+/// 서버가 싣지 말라고 한 부름 — 목록·core·recall·하네스 메모리 알림이 모두 없고, recall 은 묻지도 않는다.
+#[test]
+fn prepare_leaves_memory_out_when_withheld() {
+    use crate::memory_cache::MemoryRead;
+    let w = world("withheld");
+    let asked = std::cell::Cell::new(0);
+    let store = SessionStore::new(w.root.join("sessions.json"));
+    let stale = PathBuf::from("/x");
+    let mut p = parts(&w, &store, &stale, false);
+    p.system.memory = MemoryContext::Read(MemoryRead {
+        core: Some("CORE_MEMORY_TEXT".into()),
+        slugs: vec!["mem/deploy".into()],
+        ..MemoryRead::default()
+    });
+    p.recall_search = Some(Box::new(|_, _| {
+        asked.set(asked.get() + 1);
+        Err("unused".into())
+    }));
+    let mem = crate::harness_memory::claude_memory_dir(None, &p.home, "/ws/new", "projects");
+    std::fs::create_dir_all(&mem).unwrap();
+    std::fs::write(
+        mem.join("HARNESS_NOTE_FILE.md"),
+        "---\ndescription: d\n---\nbody",
+    )
+    .unwrap();
+    let mut t = target();
+    t.memory_withheld = true;
+    p.prepare(&t, None, true, "t-1").unwrap();
+    let file = crate::turn_files::system_prompt_path(&p.state_dir, &p.key);
+    let all = format!(
+        "{}{}",
+        p.prompt().unwrap(),
+        std::fs::read_to_string(file).unwrap()
+    );
+    for gone in [
+        "CORE_MEMORY_TEXT",
+        "mem/deploy",
+        "<memory>",
+        "HARNESS_NOTE_FILE",
+    ] {
+        assert!(!all.contains(gone), "{gone}");
+    }
+    assert!(all.contains("THREAD_BODY_TEXT"));
+    assert_eq!(asked.get(), 0);
+}
+
 /// T4d: TUI 턴은 주입 확인을 건다(정본 `confirmDelivery`, 15초) — exec 턴은 주입 자체가 없다.
 #[test]
 fn attempt_pty_options_ask_delivery_confirmation() {
@@ -735,6 +785,7 @@ fn prepare_pins_thread_plan_and_note_with_reference_preface() {
             body: "NOTE_BODY_TEXT".into(),
             updated_at: "2026-11-14T00:00:00Z".into(),
             flagged: None,
+            reference: false,
         }))
     }));
     p.read_plan = Some(Box::new(|root| {
@@ -768,6 +819,75 @@ fn prepare_pins_thread_plan_and_note_with_reference_preface() {
     let prompt = p.prompt().unwrap();
     assert!(!prompt.contains("NOTE_BODY_TEXT"));
     assert!(prompt.contains("THREAD_BODY_TEXT"));
+}
+
+/// s20 TC12b: 전문으로 싣는 메모·계획판은 서버 턴 맥락 문서(`turn.context`)의 글자를 싣는다 — 차례는 그대로(계획판 → 메모).
+/// 서버가 못 주면(옛 서버 `unsupported_call`) 지금처럼 로컬로 지어 싣는다. 이어받은 세션의 「바뀌지 않음」(빈 줄)에는 부르지 않는다.
+#[test]
+fn prepare_takes_full_layers_from_server_turn_context() {
+    let w = world("tctx");
+    let store = SessionStore::new(w.root.join("sessions.json"));
+    let stale = PathBuf::from("/x");
+    let asked = std::cell::RefCell::new(Vec::<String>::new());
+    let mut p = parts(&w, &store, &stale, false);
+    p.read_note = Some(Box::new(|_| {
+        Ok(Some(crate::mcp::ThreadNote {
+            body: "NOTE_BODY_TEXT".into(),
+            updated_at: "2026-11-14T00:00:00Z".into(),
+            flagged: None,
+            reference: false,
+        }))
+    }));
+    p.read_plan = Some(Box::new(|_| Ok(Some(plan_value()))));
+    p.read_context = Some(Box::new(|root| {
+        asked.borrow_mut().push(root.to_string());
+        // 서버 문서 차례(메모 → 계획판)와 상관없이 러너 차례로 놓인다.
+        Ok(vec![
+            crate::mcp::TurnContextLayer {
+                name: "thread-note".into(),
+                text: "<thread-note>\nSERVER_NOTE_TEXT\n</thread-note>".into(),
+            },
+            crate::mcp::TurnContextLayer {
+                name: "thread-plan".into(),
+                text: "<thread-plan>\nSERVER_PLAN_TEXT\n</thread-plan>".into(),
+            },
+        ])
+    }));
+    p.prepare(&target(), None, true, "t-1").unwrap();
+    let prompt = p.prompt().unwrap().to_owned();
+    assert!(
+        !prompt.contains("NOTE_BODY_TEXT") && !prompt.contains("PLAN_GOAL_TEXT"),
+        "{prompt}"
+    );
+    let plan_at = prompt.find("SERVER_PLAN_TEXT").expect("서버 계획판 층");
+    let note_at = prompt.find("SERVER_NOTE_TEXT").expect("서버 메모 층");
+    assert!(plan_at < note_at, "계획판 → 메모 차례");
+    assert!(note_at < prompt.find("THREAD_BODY_TEXT").unwrap());
+    assert_eq!(asked.borrow().as_slice(), &["root".to_string()]);
+
+    // 서버 문서에 메모 층만 있으면 계획판은 로컬 조립.
+    p.read_context = Some(Box::new(|_| {
+        Ok(vec![crate::mcp::TurnContextLayer {
+            name: "thread-note".into(),
+            text: "<thread-note>\nSERVER_NOTE_TEXT\n</thread-note>".into(),
+        }])
+    }));
+    p.prepare(&target(), None, true, "t-2").unwrap();
+    let prompt = p.prompt().unwrap().to_owned();
+    assert!(
+        prompt.contains("SERVER_NOTE_TEXT") && prompt.contains("PLAN_GOAL_TEXT"),
+        "{prompt}"
+    );
+
+    // 옛 서버 — 지금 방식(로컬 조립)으로 떨어진다.
+    p.read_context = Some(Box::new(|_| Err("turn.context: unsupported_call".into())));
+    p.prepare(&target(), None, true, "t-3").unwrap();
+    let prompt = p.prompt().unwrap().to_owned();
+    assert!(
+        prompt.contains("NOTE_BODY_TEXT") && prompt.contains("PLAN_GOAL_TEXT"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("SERVER_"), "{prompt}");
 }
 
 /// T4e: TUI 턴은 사람을 부를 수 있게 띄운다(정본 `onAttention`) — 준비 대기·주입 확인이 실패 대신 사람을 부른다.
@@ -808,6 +928,7 @@ fn prepare_expands_plan_refs_and_harness_memory_notice() {
             body: "NOTE_BODY_TEXT".into(),
             updated_at: "2026-11-14T00:00:00Z".into(),
             flagged: None,
+            reference: false,
         }))
     }));
     p.read_plan = Some(Box::new(move |root| {
@@ -884,10 +1005,9 @@ fn prepare_syncs_skills_and_drops_tool_grants_on_lane() {
         };
         assert_eq!(link("tool-skill").exists(), !lane, "lane={lane}");
         let plain = std::fs::read_to_string(link("plain-skill")).unwrap();
-        assert_eq!(
+        assert!(
             plain.starts_with("---\nname: plain-skill\n"),
-            lane,
-            "lane 턴만 이름 머리를 붙인다: {plain}"
+            "모든 턴에 이름 머리를 붙인다(lane={lane}): {plain}"
         );
         assert!(
             !ws.join(".claude").join("settings.json").exists(),
@@ -1099,6 +1219,7 @@ fn pi_lane_prepare_builds_thread_home_and_carries_it() {
             lane,
             mcp_config_path: mcp,
             source_dir: person,
+            login_dir: None,
         });
         let prep = p.prepare(&target(), None, true, "t-1").unwrap();
         let thread = crate::pi_lane::pi_lane_thread_home(&root, &p.key);
@@ -1124,6 +1245,7 @@ fn pi_lane_prepare_builds_thread_home_and_carries_it() {
     }
 }
 
+#[cfg(unix)]
 /// p2-2: pi lane 턴의 띄우기 직전 — 스레드 홈의 `models.json` 에 주소와 키 **파일 경로**만 쓰고 모델은 `harkroom-lane/<id>`.
 /// 홈·주소·모델이 없거나 주소가 틀리면 띄우지 않는다. pi 가 아니거나 lane env 가 없으면 아무것도 쓰지 않는다.
 #[test]
@@ -1187,6 +1309,7 @@ fn pi_lane_turn_model_writes_models_json_or_refuses() {
     let _ = std::fs::remove_dir_all(&w.root);
 }
 
+#[cfg(unix)]
 /// o2: omp 턴의 띄우기 직전 — 스레드 agentDir 의 `models.yml` 에 주소와 키 **파일 경로**만 쓰고 모델은 `harkroom-lane/<id>`.
 /// omp 는 lane 으로만 돌아 lane env 가 비어도 닫힌다(`lane_unset`). 스레드 자리가 없으면 `lane_setup`. omp 가 아니면 아무것도 안 한다.
 #[test]
@@ -1265,6 +1388,7 @@ fn turn_pi_home_is_thread_home_on_lane_runner() {
         lane,
         mcp_config_path: PathBuf::from("/state/mcp.json"),
         source_dir: PathBuf::from("/h/.pi/agent"),
+        login_dir: None,
     };
     let lane = prep(true);
     assert_eq!(
@@ -1285,4 +1409,155 @@ fn turn_pi_home_is_thread_home_on_lane_runner() {
         turn_pi_home_for(AgentHarness::ClaudeCode, Some(&plain), None, "c/t"),
         None
     );
+}
+
+/// F6 회귀: 지시문이 「턴 도중 새 글 hook 이 붙는다」(`new_posts_hook`)고 적는 claude 턴이면, 조립된 argv 의 `--settings` 에
+/// PostToolUse hook(`hook posttool --since <먹인 마지막 seq>`)이 **실제로** 실린다. Rust 러너 이전 때 `attempt_cmd` 가 이 칸을
+/// 채우지 않아 3주 넘게 어느 턴에도 hook 이 없었다 — 부품(`settings_args`)만 보는 시험은 그것을 놓쳤다.
+/// 지시문이 hook 을 약속하지 않는 턴(`new_posts_hook: false`)에는 싣지 않는다.
+#[test]
+fn attempt_command_attaches_post_tool_hook_when_prompt_promises_it() {
+    let w = world("posthook");
+    let store = SessionStore::new(w.root.join("sessions.json"));
+    let stale = PathBuf::from("/acct/STALE_BASE");
+    for promised in [true, false] {
+        let mut p = parts(&w, &store, &stale, false);
+        p.system.permissions = Some(PermissionInputs {
+            new_posts_hook: promised,
+            ..Default::default()
+        });
+        p.prepare(&target(), None, true, "t-1").unwrap();
+        let cmd = p.command_for("t-1").unwrap();
+        let want_seq = i64::try_from(crate::turn_prep::turn_start_seq(
+            &p.cur.as_ref().unwrap().prepared.fed.thread,
+        ))
+        .unwrap();
+        assert_eq!(
+            cmd.post_tool_since_seq,
+            promised.then_some(want_seq),
+            "promised={promised}"
+        );
+        let argv =
+            crate::turn_command::build_turn_command(&cmd, &BTreeMap::new(), Path::new("/home"))
+                .unwrap()
+                .args;
+        let settings = argv
+            .iter()
+            .position(|a| a == "--settings")
+            .and_then(|i| argv.get(i + 1))
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            settings.contains("PostToolUse"),
+            promised,
+            "promised={promised} settings={settings}"
+        );
+        if promised {
+            assert!(
+                settings.contains(&format!("hook posttool --since {want_seq}")),
+                "{settings}"
+            );
+        }
+    }
+}
+
+/// H11c-2 C k1 — 풀 계정 로그인 원본 검사 거절은 그 시도를 띄우지 않고 **그 하네스 축의 그 계정**에 「로그인 풀림」 표지를 세워
+/// 다음 계정으로 넘긴다(Credential). 그 밖의 준비 실패(이름 문법 등)는 표지 없이 그 시도만 닫는다.
+#[test]
+fn pool_login_rejection_marks_the_account_as_credential() {
+    use crate::account_failover::{AccountFailureClass, AccountFailureKind, AttemptEnd};
+    use crate::mention_run::TurnError;
+    use crate::pool_login::{PoolLoginError, PoolPrepError};
+    for h in [AgentHarness::Opencode, AgentHarness::Kilo, AgentHarness::Pi] {
+        let e = pool_prep_failure(h, &PoolPrepError::Login(PoolLoginError::LoginIsLink));
+        assert_eq!(e.message, PREPARE_FAILED);
+        assert_eq!(e.attempt_end(), AttemptEnd::Credential, "{h:?}");
+        assert_eq!(
+            e.account_failure().map(|f| f.kind),
+            Some(AccountFailureKind::Credential),
+            "{h:?}"
+        );
+        let other = pool_prep_failure(h, &PoolPrepError::Other("x".into()));
+        assert_eq!(other.attempt_end(), AttemptEnd::OtherErr, "{h:?}");
+        assert!(other.account_failure().is_none(), "{h:?}");
+    }
+}
+
+/// 성공한 턴 뒤에 이 턴의 스킬 호출을 이 시도의 계정 폴더 기록에서 읽어 보고한다. 보고 실패는 턴을 실패로 만들지 않고,
+/// 턴 뒤 IO 가 실패했거나 부른 스킬이 없으면 보고하지 않는다.
+#[test]
+fn after_reports_skill_uses_of_a_successful_turn() {
+    use std::sync::Mutex;
+    let w = world("skilluse");
+    let store = SessionStore::new(w.root.join("s.json"));
+    let stale = w.root.join("stale");
+    let acct_dir = w.root.join("acct");
+    let proj = acct_dir.join("projects").join("-p");
+    std::fs::create_dir_all(&proj).unwrap();
+    let line = json!({"type": "assistant", "timestamp": "2026-10-09T11:00:00Z", "message": {"content": [
+        {"type": "tool_use", "id": "x", "name": "Skill", "input": {"skill": "deploy"}}]}});
+    std::fs::write(proj.join("s1.jsonl"), line.to_string()).unwrap();
+    std::fs::write(proj.join("s2.jsonl"), "{}").unwrap();
+    let seen: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+    let run = |session: &str, after_ok: bool, report_ok: bool| {
+        let mut p = parts(&w, &store, &stale, false);
+        p.after = Box::new(move |_, _| if after_ok { Ok(()) } else { Err("x".into()) });
+        let s = Arc::clone(&seen);
+        p.record_skill_use = Some(Box::new(move |slugs| {
+            s.lock().unwrap().push(slugs.to_vec());
+            if report_ok { Ok(()) } else { Err("503".into()) }
+        }));
+        p.last_ctx = Some(LoopCtx {
+            session_id: Some(session.into()),
+            claude_config_dir: Some(acct_dir.clone()),
+            ..LoopCtx::default()
+        });
+        let res = p.after(&TurnSecrets::build("pat", &[], None));
+        (res.is_ok(), std::mem::take(&mut *seen.lock().unwrap()))
+    };
+    let deploy = vec![vec!["deploy".to_string()]];
+    assert_eq!(run("s1", true, true), (true, deploy.clone()));
+    assert_eq!(run("s1", true, false), (true, deploy), "보고 실패");
+    assert_eq!(run("s1", false, true), (false, vec![]), "실패한 턴");
+    assert_eq!(run("s2", true, true), (true, vec![]), "부른 스킬 없음");
+}
+
+/// 소유자 아닌 사람의 일은 서버가 가른 문서만 싣는다 — 로컬로 읽은 메모·사람 말은 쓰지 않고, 문서를 못 받으면 띄우지 않는다.
+#[test]
+fn prepare_for_another_asker_uses_only_the_server_document() {
+    let w = world("asker");
+    let store = SessionStore::new(w.root.join("sessions.json"));
+    let stale = PathBuf::from("/x");
+    let mut p = parts(&w, &store, &stale, false);
+    p.read_note = Some(Box::new(|_| {
+        Ok(Some(crate::mcp::ThreadNote {
+            body: "NOTE_BODY_TEXT".into(),
+            updated_at: "2026-11-14T00:00:00Z".into(),
+            flagged: None,
+            reference: false,
+        }))
+    }));
+    p.read_plan = Some(Box::new(|_| Ok(Some(plan_value()))));
+    p.read_messages = Some(Box::new(|_| panic!("로컬 조립을 하면 안 된다")));
+    p.read_context = Some(Box::new(|_| {
+        Ok(vec![crate::mcp::TurnContextLayer {
+            name: "thread-plan".into(),
+            text: "<thread-plan>\nSERVER_PLAN_TEXT\n</thread-plan>".into(),
+        }])
+    }));
+    let mut t = target();
+    t.context_asker = Some("u-2".into());
+    p.prepare(&t, None, true, "t-1").unwrap();
+    let prompt = p.prompt().unwrap().to_owned();
+    assert!(prompt.contains("SERVER_PLAN_TEXT"), "{prompt}");
+    assert!(
+        !prompt.contains("NOTE_BODY_TEXT") && !prompt.contains("PLAN_GOAL_TEXT"),
+        "{prompt}"
+    );
+    p.read_context = Some(Box::new(|_| Err("turn.context: unavailable".into())));
+    assert!(p.prepare(&t, None, true, "t-2").is_err());
+    // 소유자의 턴은 문서를 못 받아도 뜨지만, 사람 말은 로컬로 조립하지 않는다.
+    t.context_asker = Some("owner".into());
+    p.prepare(&t, None, true, "t-3").unwrap();
+    assert!(p.prompt().unwrap().contains("NOTE_BODY_TEXT"));
 }

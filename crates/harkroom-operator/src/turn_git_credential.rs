@@ -5,7 +5,7 @@
 //! 전역을 바꾸면 같은 기기에서 동시에 도는 다른 턴의 계정도 같이 바뀐다.
 //!
 //! 흐름: 러너가 턴 env 에 git 자격 도우미 설정을 얹는다(`harkroom-runner` `turn_env::add_git_credential_env`) →
-//! git 이 `harkroom-operator-rs git-credential get` 을 부른다(`git_credential_cli`) → 그 명령이 턴 열쇠로 이 손잡이를 부른다 →
+//! git 이 `harkroom-operator git-credential get` 을 부른다(`git_credential_cli`) → 그 명령이 턴 열쇠로 이 손잡이를 부른다 →
 //! ① 셸 열쇠 연결(`wrapper`)만 ② 턴 임대 ③ `github.com` 의 `owner/name` ④ 머지와 같은 `GhTokens::token_for`.
 //!
 //! 지키는 것:

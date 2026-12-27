@@ -73,7 +73,7 @@ pub async fn check_scope_core(pool: &sqlx::PgPool) -> bool {
         Err(e) => {
             eprintln!(
                 "front: merge scope approve off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
+                crate::db_trace::kind(&e)
             );
             false
         }
@@ -290,7 +290,7 @@ pub async fn write_with(
         sqlx::query(REVOKE_AUDIT)
             .bind(args.actor_id)
             .bind(format!("mandate_line:{id}"))
-            .bind(detail.to_string())
+            .bind(crate::direct::audit_detail(detail).to_string())
             .execute(&mut *conn)
             .await?;
     }
@@ -330,7 +330,7 @@ pub async fn write_with(
     sqlx::query(APPROVE_AUDIT)
         .bind(args.actor_id)
         .bind(args.agent_id)
-        .bind(detail.to_string())
+        .bind(crate::direct::audit_detail(detail).to_string())
         .execute(&mut *conn)
         .await?;
     let (action, detail) = line.audit(args.request_id);
@@ -338,7 +338,7 @@ pub async fn write_with(
         .bind(action)
         .bind(args.actor_id)
         .bind(args.agent_id)
-        .bind(detail.to_string())
+        .bind(crate::direct::audit_detail(detail).to_string())
         .execute(&mut *conn)
         .await?;
     Ok(ApproveOutcome::Granted {

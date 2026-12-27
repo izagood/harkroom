@@ -103,7 +103,8 @@ export function threadWorkItems(input: ThreadWorkInput): DrawerItem[] {
   for (const m of messages) {
     if (m.kind === 'progress') lastProgress.set(m.authorId, m);
     const fm = readFailureMeta(m.meta);
-    if (fm != null) {
+    // 사람이 멈춘 것(`canceled`)은 사람이 볼 막힘이 아니라 줄을 세우지 않는다 — 같은 에이전트의 앞 실패는 푼다(아래).
+    if (fm != null && fm.code !== 'canceled') {
       failure = m;
       gateMine = (fm.code === 'account_gate' || fm.code === 'folder_trust') && myAccountId != null && fm.awaitingAccountId === myAccountId;
     } else if (failure && (m.kind === 'progress' || m.kind === 'wake' || readReportMeta(m.meta) != null || m.authorId === failure.authorId)) {
@@ -148,9 +149,11 @@ export function threadWorkItems(input: ThreadWorkInput): DrawerItem[] {
     items.push({ key: 'turns-unknown', group: 'running', actorId: null, title: null, detail: { kind: 'turnUnknown' }, at: null, messageId: null });
   } else {
     turns.forEach((turn, i) => {
-      // 「무엇을」은 턴이 말하지 않는다 — 그 에이전트의 안 끝난 작업 행, 없으면 마지막 진행 글 첫 줄에서 잇는다.
+      // 「무엇을」은 턴이 말하지 않는다 — 그 에이전트의 안 끝난 작업 행, 없으면 이번 턴의 마지막 진행 글 첫 줄에서 잇는다.
       const row = work.find((w) => w.assigneeId === turn.agentAccountId && (w.state === 'running' || w.state === 'open'));
-      const progress = lastProgress.get(turn.agentAccountId);
+      // **이번 턴이 시작된 뒤의** 진행 글만 쓴다. 앞 턴의 것을 쓰면 새 일에 옛 일의 제목이 붙는다. 시작 시각을 모르면 가를 수 없어 비운다.
+      const last = lastProgress.get(turn.agentAccountId);
+      const progress = last && turn.startedAt !== null && Date.parse(last.createdAt) >= Date.parse(turn.startedAt) ? last : undefined;
       items.push({
         key: `turn:${turn.agentAccountId}:${i}`,
         group: 'running',
@@ -185,11 +188,6 @@ export function threadWorkItems(input: ThreadWorkInput): DrawerItem[] {
     .sort((a, b) => rank(a.item.group) - rank(b.item.group)
       || (a.item.group === 'doneToday' ? b.i - a.i : a.i - b.i))
     .map((x) => x.item);
-}
-
-/** 내 차례 칸을 누르면 갈 글 — 가장 오래 기다린 내 카드(또는 내 앞의 관문 실패). 없으면 `null`. */
-export function firstMyTurnMessageId(items: readonly DrawerItem[]): string | null {
-  return items.find((i) => i.group === 'myTurn' && i.messageId != null)?.messageId ?? null;
 }
 
 function firstLine(text: string | null | undefined): string | null {

@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 
 // 토큰 모양 리터럴은 조립한다(gitleaks).
@@ -68,6 +69,7 @@ fn encode_uri_component_matches_js() {
     assert_eq!(encode_uri_component("가"), "%EA%B0%80");
 }
 
+#[cfg(unix)]
 #[test]
 fn file_rewritten_keeping_mode_symlink_untouched() {
     let v = value();
@@ -122,6 +124,7 @@ fn non_utf8_file_still_masked_other_bytes_kept() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn t1_session_dir_tool_results_and_subagents_masked_symlinks_and_depth_skipped() {
     let v = value();
@@ -221,6 +224,7 @@ fn needles_longest_first() {
     assert!(n.windows(2).all(|w| w[0].len() >= w[1].len()));
 }
 
+#[cfg(unix)]
 /// #2010 security 낮음: 디렉터리를 돌다 가운데 파일이 실패해도 멈추지 않고 뒤 파일을 가린다. 실패는 경로로 알리고 센다.
 #[test]
 fn middle_failure_does_not_stop_later_files() {

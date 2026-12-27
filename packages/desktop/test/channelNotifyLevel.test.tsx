@@ -289,7 +289,7 @@ describe('채널 알림 수준 — 미읽음 배지', () => {
       openChannel: vi.fn(), startDm: vi.fn(), logout: vi.fn(),
       setChannelNotifyLevel: vi.fn(), toggleChannelStar: vi.fn(),
     } as unknown as Controller);
-    render(<Sidebar panel="home" onOpenChannelDirectory={vi.fn()} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
+    render(<Sidebar panel="home" onOpenSearch={vi.fn()} onOpenAgentConfig={() => {}} onOpenProfile={() => {}} collapsed={false} onToggleCollapse={vi.fn()} />);
   };
 
   beforeEach(() => {
@@ -318,8 +318,8 @@ describe('채널 알림 수준 — 미읽음 배지', () => {
   it("배지는 'none' 에서만 꺼진다", () => {
     renderSidebar();
     expect(screen.queryByTestId('unread-c1')).toBeNull();
-    expect(screen.getByTestId('unread-c2').textContent).toBe('1');
-    expect(screen.getByTestId('unread-c3').textContent).toBe('1');
+    expect(screen.getByTestId('unread-c2').textContent).toBe('@ 1');
+    expect(screen.getByTestId('unread-c3').textContent).toBe('@ 1');
   });
 
   // 끄는 것은 알림과 배지이지 채널이 아니다.

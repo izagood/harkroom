@@ -47,6 +47,23 @@ fn classify_matches_ts() {
     }
 }
 
+/// 사람이 멈춘 턴의 글은 실패 알림이 아니다 — 보통 답과 같은 종류로 간다(긴급이 아니다).
+#[test]
+fn stopped_by_human_is_not_a_fail_push() {
+    let of = |reason, mine_thread| {
+        classify_push(&ClassifyInput {
+            reason,
+            author_is_agent: true,
+            meta_kind: Some("failure"),
+            failure_code: Some("canceled"),
+            mine_thread,
+        })
+    };
+    assert_eq!(of(PushReason::ThreadReply, true), PushKind::AgentReply);
+    assert_eq!(of(PushReason::Dm, false), PushKind::Dm);
+    assert!(!is_urgent(PushKind::AgentReply));
+}
+
 /// 주입 미확인 실패는 `check` — 긴급이 아니라 집중 모드를 뚫지 않고, 글마다 따로 남는다.
 #[test]
 fn inject_unconfirmed_is_non_urgent_check() {

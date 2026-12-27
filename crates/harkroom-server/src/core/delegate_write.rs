@@ -33,6 +33,10 @@ pub(crate) struct Plan<'a> {
     pub(crate) plan_step_id: Option<&'a str>,
     /// 이 위임이 건드릴 경로(정규화를 지난 것, [`super::delegation_paths`]) — 안 적었으면 빈 목록.
     pub(crate) paths: &'a [String],
+    /// 결과를 돌려줄 다른 스레드(채널, 스레드 머리) — [`super::call_report_to`] 가 정한 것. 없으면 칸을 비운다.
+    pub(crate) report_to: Option<(&'a str, &'a str)>,
+    /// 이 부름이 어느 의무를 하다가 선 것인지(부모 위임 id) — [`super::call_parent`] 가 정한 것. 모르면 칸을 비운다.
+    pub(crate) parent: Option<&'a str>,
 }
 
 /// `agent.call` 의 의무 있는 부름(U1) — 담당은 글 tx 안의 멘션 판정이 정한다([`super::msg_post::Origin::call_obligation`]).
@@ -51,6 +55,8 @@ pub(crate) struct CallObligation<'a> {
     pub(crate) expect_omitted: bool,
     /// `paths` 인자 — 부르는 쪽이 이미 정규화했다. 안 적었으면 빈 목록.
     pub(crate) paths: &'a [String],
+    /// `reportTo` 인자 (채널, 스레드 머리) — 부르는 쪽이 이미 검사했고 앵커와 다르다. 없으면 서버가 원인으로 정한다.
+    pub(crate) report_to: Option<(String, String)>,
 }
 
 /// `agent.call` 의 의무가 걸리는 계획 단계. 순서: ① 인자(`planStepId`)가 그 계획에 있는 단계면 그것 → ② 담당마다
@@ -154,8 +160,46 @@ pub(crate) async fn insert_row(
     plan_step_id: Option<&str>,
     close_on: CloseOn,
     paths: &[String],
+    report_to: Option<(&str, &str)>,
+    parent: Option<&str>,
 ) -> Result<String, sqlx::Error> {
     let s = sql();
+    // 부모를 아는 부름만 새 칸(232)을 이름으로 부른다 — 칸이 없는 DB 에서는 부르는 쪽이 부모를 비워 온다.
+    if let Some(p) = parent.filter(|_| super::call_parent::write_ready()) {
+        let rt = report_to.filter(|_| super::call_report_to::write_ready());
+        return sqlx::query_scalar(super::call_parent::INSERT_WITH_PARENT_SQL)
+            .bind(message_id)
+            .bind(team_id)
+            .bind(lead_id)
+            .bind(channel_id)
+            .bind(thread_root_id)
+            .bind(kind)
+            .bind(plan_step_id)
+            .bind(close_on.as_str())
+            .bind(paths)
+            .bind(rt.map(|(c, _)| c))
+            .bind(rt.map(|(_, r)| r))
+            .bind(p)
+            .fetch_one(&mut *conn)
+            .await;
+    }
+    // 보고처가 있는 부름만 새 칸(231)을 이름으로 부른다 — 칸이 없는 DB 에서는 부르는 쪽이 보고처를 비워 온다.
+    if let Some((rc, rt)) = report_to.filter(|_| super::call_report_to::write_ready()) {
+        return sqlx::query_scalar(super::call_report_to::INSERT_WITH_REPORT_TO_SQL)
+            .bind(message_id)
+            .bind(team_id)
+            .bind(lead_id)
+            .bind(channel_id)
+            .bind(thread_root_id)
+            .bind(kind)
+            .bind(plan_step_id)
+            .bind(close_on.as_str())
+            .bind(paths)
+            .bind(rc)
+            .bind(rt)
+            .fetch_one(&mut *conn)
+            .await;
+    }
     // 경로를 적은 위임만 새 칸(212)을 이름으로 부른다 — 안 적은 위임은 아래 옛 문장 그대로라 칸이 없는 DB 에서도 돈다.
     if !paths.is_empty() {
         return sqlx::query_scalar(super::delegation_paths::INSERT_WITH_PATHS_SQL)
@@ -193,6 +237,7 @@ pub(crate) async fn insert_row(
 }
 
 /// 의무 하나와 담당별 항목·부름을 만든다(`kind = 'delegate'`, `team_id` 는 비운다). `v2` 는 위임 스위치(알 때만 이 갈래가 돈다). 돌려주는 것은 위임 id.
+/// `turn_work` 는 이 위임을 건 턴의 권한용 일([`super::wake_origin::turn_work`]) — 모르면 `None`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn create(
     conn: &mut PgConnection,
@@ -202,6 +247,7 @@ pub(crate) async fn create(
     thread_root_id: &str,
     lead_id: &str,
     plan: &Plan<'_>,
+    turn_work: Option<&str>,
 ) -> Result<String, sqlx::Error> {
     let s = sql();
     let id = insert_row(
@@ -215,26 +261,33 @@ pub(crate) async fn create(
         plan.plan_step_id,
         plan.close_on,
         plan.paths,
+        plan.report_to,
+        plan.parent,
     )
     .await?;
     for d in plan.delegate_ids {
         // TS `supersedePrevious` — v1 에서 같은 스레드·같은 담당의 앞 의무(열린·보고된)는 대체된다. 깨우지 않는다.
         // U1: **같은 넘긴 쪽**이 세운 앞 의무만 대체한다 — 남이 그 담당에게 넘긴 의무는 내 새 부름으로 닫히지 않는다.
         // F1a 자기 조각(담당 = 위임자)은 대체하지 않는다 — 내가 위에서 받은 의무와 앞서 세운 자기 조각이 열린 채 남는다.
+        // r1: 이미 보고된(`reported`) 앞 의무는 대체하지 않는다(결말을 덮지 않는다) — 열린 의무만.
+        // F3′: 스위치가 `on` 이면 같은 계획 단계(둘 다 단계 없음 포함)의 앞 의무만 대체한다. 단계가 다르면 둘 다 열린 채 둔다.
         if v2 && d != lead_id {
             // DQ1 그림자 — 대체되기 직전의 앞 의무(열림·보고됨, 턴이 돌고 있었나)를 다른 연결로 읽어 둔다. 꺼져 있으면 읽지 않는다.
-            let peeked = super::delegation_queue::peek(thread_root_id, d, lead_id).await;
+            let queue = super::delegation_queue::mode_for(d);
+            let peeked = super::delegation_queue::peek(queue, thread_root_id, d, lead_id).await;
             let closed: Vec<String> = sqlx::query_scalar(s.supersede.as_str())
                 .bind(thread_root_id)
                 .bind(d)
                 .bind(&id)
                 .bind(lead_id)
+                .bind(queue.same_step)
+                .bind(plan.plan_step_id)
                 .fetch_all(&mut *conn)
                 .await?;
             // A1 측정 — 위임 결말(새 위임이 앞 의무를 대체). 기록만.
             super::measure::delegation_outcomes(&closed, "closed", Some("superseded"));
             // DQ1 그림자 — 실제로 대체된 앞 의무마다 한 줄. 기록만.
-            super::delegation_queue::note(&peeked, &closed, d, thread_root_id);
+            super::delegation_queue::note(queue, &peeked, &closed, d, thread_root_id);
             // D1 그림자 — 대체된 앞 의무의 하위 작업을 접는다. 이 tx 밖(다른 연결)에서 돈다. 기록만.
             super::work_shadow::delegation_closed(&closed, Some(d), "closed", Some("superseded"));
             if !closed.is_empty() {
@@ -266,8 +319,12 @@ pub(crate) async fn create(
                 .execute(&mut *conn)
                 .await?;
         }
+        // 권한용 하위 일(282, 적기만) — 넘긴 턴의 일 아래. 모르면 비운다.
+        let stamp = super::wake_origin::delegated(conn, &id, d, turn_work).await;
         // 넣었든 바꿔 적었든 깨움 행을 맞춘다(없으면 넣고, 사유가 바뀌었으면 고친다).
-        super::wake_write::along_one(conn, message_id, d).await?;
+        super::wake_write::along_one(conn, message_id, d, &stamp).await?;
+        // W1 — 이 깨움을 낳은 위임 id 를 깨움 행에 찍는다(찍기만, 읽는 곳은 W2).
+        super::delegation_thread::stamp_wake(conn, message_id, d, &id).await;
     }
     Ok(id)
 }
@@ -340,6 +397,14 @@ mod tests {
         assert!(s.insert.starts_with("insert into team_delegation"));
         assert!(s.supersede.contains("closed_reason = 'superseded'"));
         assert!(s.supersede.contains("d.lead_account_id = $4::uuid"));
+        // r1: 열린 의무만 대체한다(보고된 결말은 덮지 않는다).
+        assert!(s.supersede.contains("i.outcome is null\n"));
+        assert!(!s.supersede.contains("'reported'"));
+        // F3′: 켜져 있으면 같은 단계만.
+        assert!(
+            s.supersede
+                .contains("(not $5::boolean or d.plan_step_id is not distinct from $6::text)")
+        );
         assert!(s.insert_close_on.contains("close_on, deadline_at)"));
         assert!(s.insert_close_on.contains("$8, now()"));
         // N9f 1단계: 판단에는 안 쓰지만 옛 판이 not null 로 읽으므로 아무 값으로 계속 적는다(바인드 없음).

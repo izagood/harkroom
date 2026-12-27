@@ -1,4 +1,4 @@
-//! `harkroom-operator-rs serve --base-url <url> [--home <dir>] [--app-data <dir>] [--runner-command <절대 경로>]`
+//! `harkroom-operator serve --base-url <url> [--home <dir>] [--app-data <dir>] [--runner-command <절대 경로>]`
 //! `[--app-version <x.y.z>] [--launch-nonce <값>]`
 //! — 커뮤니티 하나의 오퍼레이터 소켓을 연다(S2 A2·A3b).
 //!
@@ -30,11 +30,23 @@ fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 }
 
 /// 성공하면 돌아오지 않는다(듣기 고리). 돌아오면 (stdout 한 줄, 종료 코드).
-/// 이 실행 파일과 같은 폴더의 `harkroom-runner-rs`(앱 번들의 `Contents/MacOS/`). 실행 파일 위치를 모르면 없다.
+/// 이 실행 파일과 같은 폴더의 러너(앱 번들의 `Contents/MacOS/`, [`runner_beside`]). 실행 파일 위치를 모르면 없다.
 fn rust_runner_beside_self() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
-    Some(dir.join(RUST_RUNNER_NAME).to_string_lossy().into_owned())
+    Some(runner_beside(dir).to_string_lossy().into_owned())
+}
+
+/// `dir` 옆의 러너 자리. 지금 이름([`RUST_RUNNER_NAME`])이 있으면 그것, 없고 옛 이름([`LEGACY_RUNNER_NAME`])이 있으면 옛 이름,
+/// 둘 다 없으면 지금 이름이다. 옛 이름은 `-rs` 시절에 깔고 `update` 로 판만 올린 헤드리스 설치 자리다 — `update` 는 있던
+/// 파일 이름을 그대로 두고 내용만 바꾸므로, 새 판 오퍼레이터가 지금 이름만 찾으면 그 자리에서 러너를 못 띄운다.
+pub fn runner_beside(dir: &std::path::Path) -> std::path::PathBuf {
+    let now = dir.join(RUST_RUNNER_NAME);
+    if now.exists() {
+        return now;
+    }
+    let old = dir.join(LEGACY_RUNNER_NAME);
+    if old.exists() { old } else { now }
 }
 
 /// 러너를 띄울 고정값을 기동 인자에서 세운다. `--runner-command`(node 러너 프로그램)는 **없어도 된다** — 앱 번들은 node 러너를
@@ -60,8 +72,10 @@ fn runner_launch(
     }
 }
 
-/// Rust 러너 사이드카 이름 — `tauri.conf.json` `externalBin` 의 `binaries/harkroom-runner-rs` 와 같다.
-pub const RUST_RUNNER_NAME: &str = "harkroom-runner-rs";
+/// Rust 러너 사이드카 이름 — `tauri.conf.json` `externalBin` 의 `binaries/harkroom-runner` 와 같다.
+pub const RUST_RUNNER_NAME: &str = "harkroom-runner";
+/// 옛 러너 이름(~v0.5.357, TS 판과 갈리려고 `-rs` 를 달던 때). 찾기만 한다([`runner_beside`]).
+pub const LEGACY_RUNNER_NAME: &str = "harkroom-runner-rs";
 
 /// 같은 커뮤니티의 소켓을 **살아 있는 다른 오퍼레이터가 쥐고 있어** 물러났다는 종료 코드.
 ///
@@ -117,13 +131,42 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             .unwrap_or(option_env!("HARKROOM_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")))
             .to_string(),
     };
+    // 관리자(승격)로 뜨면 만드는 폴더·파일·pipe 의 소유자가 Administrators 가 되어 소유자 확인이 어긋난다 — 자리를
+    // 잡기 전에 거부한다(설계 §5.1). 못 재면 닫힌 쪽(거부)이다.
+    #[cfg(windows)]
+    if !matches!(harkroom_os::privfs::is_elevated(), Ok(false)) {
+        return (
+            json!({"ok": false, "error": "관리자 권한(승격)으로는 오퍼레이터를 띄우지 않는다 — 일반 사용자로 다시 실행"})
+                .to_string(),
+            1,
+        );
+    }
+    let auto_update = crate::auto_update::mode_for(args, flag(args, "--launch-nonce").is_some());
     let state = ServerState::new(identity.clone(), launch);
     match claim(&root, &identity) {
         Ok(ClaimOutcome::Claimed {
             listener,
             paths,
             token,
+            connect_addr,
+            // 자리(Windows 는 lock 파일 핸들)는 이 갈래가 끝날 때(= accept_loop 가 끝날 때)까지 쥔다.
+            guard: _claim_guard,
         }) => {
+            // 모델 중계(R1a) — 자리를 쥔 오퍼레이터만, 환경 값으로 켠 때만 포트를 연다. 기본은 서버가 청할 때만이고 그 전에는 아무것도 열지 않는다.
+            // 그 앞에서 열린 파일 한도를 올린다(내리지는 않는다).
+            crate::open_files::raise_and_log();
+            crate::model_relay::start_process_if_enabled();
+            // 자동 업데이트(묶음) — 방금 바꾼 판이 뜨자마자 죽기를 되풀이하면 일을 시작하기 전에 이전 판으로 되돌리고 끝낸다.
+            // 자리를 쥔 뒤에만 센다: 이미 도는 오퍼레이터 옆에서 뜬 `serve`(occupied 로 곧 끝난다)는 「시작」이 아니고,
+            // 업데이트 상태 파일도 바이너리도 건드리지 않는다. 되돌렸으면 자리를 놓고(듣는 소켓을 닫는다) 끝낸다 —
+            // 남은 소켓 이름은 다음에 뜨는 프로세스가 잔해로 치운다.
+            #[cfg(unix)]
+            if crate::auto_update::rolled_back_on_start(auto_update, &root, &|line| {
+                eprintln!("{line}")
+            }) {
+                drop(listener);
+                return (String::new(), 1);
+            }
             state.set_token(token);
             // 러너 장부(s21c-2b-2) — 자리는 `<appDataDir>/operator/runners-v1.json`. Rust 의 appDataDir 은 커뮤니티 뿌리다
             // (TS `appDataDirFromSocket` = 소켓 두 단계 위 = 같은 폴더). 소켓을 쥔 뒤에 건다 — writer 는 이 오퍼레이터 하나다.
@@ -133,11 +176,24 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
                     Box::new(|line: &str| eprintln!("{line}")),
                 ),
                 nonce: identity.launch_nonce.clone(),
-                app_version: flag(args, "--app-version").map(str::to_string),
+                // 러너 세대 — 띄운 쪽이 준 판, 없으면(묶음) 구운 판. 아래 고아 채택이 같은 값으로 견준다.
+                app_version: runner_generation(flag(args, "--app-version")),
             });
             // 러너 로그(s21c-2c-2a) — `<appDataDir>/operator/runner-<agentId>.log`. 장부와 같은 뿌리다.
             state.runners.set_log_dir(std::path::PathBuf::from(&root));
             state.set_local_agents(LocalAgents::new(&root, base_url));
+            // 지금 안 쓰는 하네스를 여는 플래그 — 앱이 읽는 하네스 목록과 계정 풀 배선이 본다. 서버 링크도 같은 규칙으로 읽는다.
+            state.set_extra_harnesses(
+                crate::switches::Switches::read(
+                    |k| std::env::var(k).ok(),
+                    LocalAgents::new(&root, base_url)
+                        .read_config()
+                        .ok()
+                        .as_ref(),
+                )
+                .extra_harnesses
+                .on,
+            );
             state.set_local_mcp(LocalMcp::new(
                 &root,
                 Some(claude_config_path(
@@ -192,8 +248,51 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             // 그때 `codex*` 요청은 TS 와 같은 `no-such-runner` 로 거절된다.
             let codex_root =
                 crate::codex_accounts::codex_accounts_root(|k| std::env::var(k).ok(), &home);
+            // H11a — 옛 평평한 codex 계정을 `default` 풀로 옮긴다(여러 번 불러도 같다). 이름·경로는 로그에 싣지 않는다.
+            match harkroom_accounts::migrate_legacy_layout(
+                harkroom_accounts::AccountHarness::Codex,
+                |k| std::env::var(k).ok(),
+                std::path::Path::new(&home),
+            ) {
+                Ok(harkroom_accounts::MigrateOutcome::Migrated { accounts }) => {
+                    eprintln!("codex 계정 {accounts}개를 default 풀로 옮겼다")
+                }
+                Ok(_) => {}
+                Err(e) => eprintln!("codex 계정을 default 풀로 옮기지 못했다(옛 꼴로 둔다): {e}"),
+            }
             match crate::codex_accounts::active_file_path(&codex_root, |k| std::env::var(k).ok()) {
                 Ok(active_path) => {
+                    // H11b — 화면의 풀 단위 요청(`accounts*{harness:codex}`)은 진짜 뿌리 위 풀 포트로 간다.
+                    match harkroom_accounts::pools_file_path(
+                        harkroom_accounts::AccountHarness::Codex,
+                        &codex_root,
+                        |k| std::env::var(k).ok(),
+                    ) {
+                        Ok(pools_path) => state.set_codex_pools(
+                            crate::claude_accounts::ClaudeAccounts::pooled(
+                                codex_root.clone(),
+                                pools_path,
+                                Box::new(crate::codex_accounts::status_from_disk),
+                            )
+                            .with_first_write_seed({
+                                let home = home.clone();
+                                Box::new(move || {
+                                    harkroom_accounts::legacy_default_pool_seed(
+                                        harkroom_accounts::AccountHarness::Codex,
+                                        |k| std::env::var(k).ok(),
+                                        std::path::Path::new(&home),
+                                    )
+                                })
+                            }),
+                        ),
+                        Err(e) => eprintln!("codex 계정 풀을 배선하지 않는다: {e}"),
+                    }
+                    // 옮긴 뒤면 옛 codex 요청(목록·로그인·삭제)은 `default` 풀 폴더를 다룬다. `active.json` 은 뿌리에 그대로 둔다.
+                    let codex_root = harkroom_accounts::legacy_store_dir(
+                        harkroom_accounts::AccountHarness::Codex,
+                        &codex_root,
+                        |k| std::env::var(k).ok(),
+                    );
                     state.set_codex_logins(crate::codex_login::CodexLogins::new(
                         codex_root.clone(),
                         Box::new(crate::codex_login::os_spawn_login),
@@ -208,6 +307,53 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
                 }
                 Err(e) => eprintln!("codex 계정을 배선하지 않는다: {e}"),
             }
+            // H11c — 등록부의 나머지 하네스(opencode·kilo·pi·omp) 풀. 옛 꼴이 없으니 옮기기도 없다. 자리를 못 정하면 그 하네스만 뺀다.
+            let extra_on = state.extra_harnesses();
+            state.set_harness_pools(
+                harkroom_accounts::AccountHarness::ALL
+                    .into_iter()
+                    .filter(|h| harkroom_accounts::harness_open(h.spec().runner_id, extra_on))
+                    .filter(|h| {
+                        !matches!(
+                            h,
+                            harkroom_accounts::AccountHarness::Claude
+                                | harkroom_accounts::AccountHarness::Codex
+                        )
+                    })
+                    .filter_map(|h| {
+                        let get = |k: &str| std::env::var(k).ok();
+                        let root =
+                            harkroom_accounts::accounts_root(h, get, std::path::Path::new(&home));
+                        match harkroom_accounts::pools_file_path(h, &root, get) {
+                            Ok(pools_path) => Some((
+                                h,
+                                crate::claude_accounts::ClaudeAccounts::pooled(
+                                    root,
+                                    pools_path,
+                                    Box::new(move |dir| {
+                                        let logged_in =
+                                            harkroom_accounts::account_logged_in(h, dir);
+                                        // 흔적을 파일로 못 보는 하네스(omp)는 폴더만 있어도 로그인으로 센다(서버 판정 그대로).
+                                        // 화면이 「로그인됨」이라 말하지 않게 「모름」 표지를 같이 싣는다(designer #3122 ①).
+                                        if matches!(
+                                            h.spec().logged_in,
+                                            harkroom_accounts::LoggedInMarker::Unknown
+                                        ) {
+                                            json!({ "loggedIn": logged_in, "marker": "unknown" })
+                                        } else {
+                                            json!({ "loggedIn": logged_in })
+                                        }
+                                    }),
+                                ),
+                            )),
+                            Err(e) => {
+                                eprintln!("{} 계정 풀을 배선하지 않는다: {e}", h.as_str());
+                                None
+                            }
+                        }
+                    })
+                    .collect(),
+            );
             // 공급자 사용률(s21c3d-3) — 화면 요청과 폴러가 claude 캐시 하나를 함께 쓴다(TS `measureUsage`).
             let meters = crate::usage_meter::UsageMeters::system();
             let poller = start_usage_poller(&meters, &home);
@@ -239,8 +385,16 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
                 // 앱만 `--launch-nonce` 를 준다(daemon_client.rs) — Claude in Chrome 판정의 첫 조건(s9 G6, TS run.ts appLaunched).
                 let app_launched = flag(args, "--launch-nonce").is_some();
                 // 기기 표지(H1) — 띄운 쪽이 채널을 알려 줄 때만 hello 에 싣는다.
-                let update_channel = flag(args, "--update-channel").map(str::to_string);
-                let socket_path = paths.socket_path.clone();
+                // 스스로 판을 올리는 묶음은 띄운 쪽이 없어도 제 채널을 싣는다.
+                let update_channel =
+                    flag(args, "--update-channel")
+                        .map(str::to_string)
+                        .or_else(|| {
+                            (auto_update == crate::auto_update::Mode::On)
+                                .then(|| crate::auto_update::CHANNEL.to_string())
+                        });
+                // 러너·하네스가 붙을 주소 — Windows 는 소켓 경로가 아니라 커뮤니티 뿌리다(접속마다 이름 파일을 다시 읽는다).
+                let socket_path = connect_addr.clone();
                 move || {
                     let Some(state) = weak.upgrade() else { return };
                     let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -297,12 +451,67 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
                         slot.as_ref().map(|h| h.link.retry_now()).unwrap_or(false)
                     })
                 },
+                // 앱의 [다시 연결](읽기 전용 gate 창) — 서버가 러너 caps 를 잃었을 때 announce 를 다시 낸다.
+                // 서버의 announce 처리는 덮어쓰기라 몇 번 불러도 같다. 링크가 없으면(등록 전) false.
+                resync_runners: {
+                    let slot = std::sync::Arc::clone(&link_slot);
+                    Box::new(move || {
+                        let slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+                        slot.as_ref().map(|h| h.mux.resync()).is_some()
+                    })
+                },
             });
             println!(
                 "{}",
                 json!({"ok": true, "listening": paths.socket_path, "root": root, "pid": identity.pid})
             );
-            accept_loop(state, listener);
+            // 턴 칸 표를 기동 때 만든다 — 계산하는 상한이면 기기 공용 장부에 내 줄이 바로 선다(S3). 첫 턴을 기다리면
+            // 그 사이 다른 오퍼레이터가 이 오퍼레이터를 모르고 잰다.
+            drop(crate::turn_slots::TurnSlots::process());
+            // 소켓을 쥔 뒤에 띄운다 — 자리를 못 잡은 프로세스(occupied)는 바이너리를 건드리지 않는다.
+            #[cfg(unix)]
+            crate::auto_update::spawn(
+                auto_update,
+                &root,
+                Box::new(|| {
+                    crate::turn_slots::TurnSlots::process()
+                        .lock()
+                        .map(|s| s.in_use())
+                        .unwrap_or(0)
+                }),
+                Box::new(|line| eprintln!("{line}")),
+                // 업데이트 단계(`upgrade.progress`)를 내는 길 — 링크가 없거나(등록 전) 끊겨 있으면 false 고, 루프가 쌓아 둔다.
+                {
+                    let slot = std::sync::Arc::clone(&link_slot);
+                    Box::new(move |frame| {
+                        slot.lock()
+                            .ok()
+                            .and_then(|s| s.as_ref().map(|h| h.link.send(frame)))
+                            .unwrap_or(false)
+                    })
+                },
+            );
+            // 종료 길(W2a-3): accept 는 막혀 있는 호출이라 따로 돌리고, 이 갈래는 `shutdown` 요청(또는 accept 가 끝남)을
+            // 기다린다. 받으면 진행 중인 로그인 자식을 거두고 돌아간다 — main 이 `process::exit` 로 남은 스레드(막힌
+            // accept 포함)를 같이 끝낸다. 자리(lock 핸들)는 프로세스와 함께 놓인다.
+            let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+            {
+                let tx = std::sync::Mutex::new(stop_tx.clone());
+                state.set_shutdown_hook(Box::new(move || {
+                    let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
+                }));
+            }
+            {
+                let st = std::sync::Arc::clone(&state);
+                std::thread::spawn(move || {
+                    accept_loop(st, listener);
+                    let _ = stop_tx.send(());
+                });
+            }
+            let _ = stop_rx.recv();
+            eprintln!("오퍼레이터를 내린다 — 진행 중인 로그인을 거둔다");
+            state.shutdown_logins();
+            state.shutdown_codex_logins();
             if let Some(p) = &poller {
                 p.stop();
             }
@@ -425,6 +634,13 @@ fn start_usage_poller(
     }
 }
 
+/// 러너 세대(장부의 `spawnedByAppVersion`·고아 채택의 판 대조)에 쓰는 이 오퍼레이터의 판 — hello 에 싣는 판과 같다.
+/// 띄운 쪽이 준 판(`--app-version`, 데스크톱 앱)이 먼저고, 없으면 릴리스가 구운 판(묶음)이다. 묶음은 스스로 판을 올리는데,
+/// 세대를 견주지 않으면 다시 뜰 때마다 앞 판이 띄운 러너를 그대로 이어받아 러너만 옛 코드로 남는다.
+fn runner_generation(app_version: Option<&str>) -> Option<String> {
+    crate::hello::shown_version(app_version, option_env!("HARKROOM_BUILD_VERSION"))
+}
+
 #[allow(clippy::too_many_arguments)] // 링크 하나를 세우는 재료 — 묶음 구조체를 만들 만큼 부르는 곳이 많지 않다(한 곳).
 pub fn spawn_server_link(
     state: std::sync::Arc<ServerState>,
@@ -440,7 +656,8 @@ pub fn spawn_server_link(
     use crate::harnesses::detect_harnesses;
     use crate::hello::{announce_of, capabilities, read_login_path};
     // 서버에 알리는 판(hello·러너 `AGENT_VERSION`). 묶음은 `--app-version` 없이 뜨므로 구운 판으로 물러선다.
-    // 러너 세대 판정(adopt·장부)은 띄운 쪽이 준 `version` 그대로 둔다 — 묶음에서는 전처럼 하지 않는다.
+    // 러너 세대 판정(adopt·장부)도 같은 값으로 한다(`runner_generation`) — 묶음이 판을 올리면 앞 판이 띄운 러너를
+    // 이어받지 않고 회수한 뒤 새 판으로 다시 띄운다. 구운 판도 없는 개발 빌드만 세대 판정을 하지 않는다.
     let shown_version =
         crate::hello::shown_version(version.as_deref(), option_env!("HARKROOM_BUILD_VERSION"));
     use crate::server_link::{ServerLink, ServerLinkOptions, SystemClock};
@@ -471,6 +688,7 @@ pub fn spawn_server_link(
         local.read_config().ok().as_ref(),
     );
     eprintln!("{}", switches.log_line());
+    let extra_on = switches.extra_harnesses.on;
     // 머지·`pr.status` 가 쓸 몫(caps 클로저가 local·home 을 가져가기 전에 떼어 둔다).
     let merge_cfg = local.clone();
     // 배정 조정기가 쓸 몫(s21c-1b-2b) — 같은 이유로 먼저 떼어 둔다.
@@ -506,7 +724,9 @@ pub fn spawn_server_link(
                 &|k| std::env::var(k).ok(),
                 Path::new(&home),
                 &|p| p.exists(),
+                &|p| std::fs::read(p).ok(),
             );
+            let harnesses = crate::harnesses::only_open(harnesses, extra_on);
             let models = caps_models.read().map(|m| m.clone()).unwrap_or_default();
             capabilities(
                 &local.agent_ids(),
@@ -526,7 +746,9 @@ pub fn spawn_server_link(
                 &|k| std::env::var(k).ok(),
                 Path::new(&models_home),
                 &|p| p.exists(),
+                &|p| std::fs::read(p).ok(),
             );
+            let detected = crate::harnesses::only_open(detected, extra_on);
             let measured = crate::harness_models::measure(
                 &detected,
                 models_login_path.as_deref(),
@@ -596,9 +818,33 @@ pub fn spawn_server_link(
         h
     };
     // 러너 링크·다중화기·서버 전달(s21b-2). 러너 요청은 이 커뮤니티의 오퍼레이터 토큰으로 서버에 넘긴다.
+    // 서버 요청이 가는 길 — 직접 길(iroh)이 있으면 그리로, 없으면 https. 등록하지 않은 기기는 https 뿐이다.
+    let to_server: std::sync::Arc<dyn crate::forward::Transport> = {
+        let https: std::sync::Arc<dyn crate::forward::Transport> =
+            std::sync::Arc::new(crate::forward::UreqTransport::default());
+        let direct = crate::direct_link::DirectLink::start(crate::direct_link::Settings {
+            base_url: base_url.clone(),
+            root: root.to_path_buf(),
+            token: token.clone(),
+            https: https.clone(),
+            // 앱이 띄운 맥 오퍼레이터만 앱 입구를 연다.
+            announce: (app_launched && cfg!(target_os = "macos")).then(|| {
+                use crate::direct_link::local_entry::Entry;
+                let (weak, base) = (std::sync::Arc::downgrade(&state), base_url.clone());
+                std::sync::Arc::new(move |entry: &std::sync::Arc<Entry>, up: bool| {
+                    if let Some(st) = weak.upgrade() {
+                        st.set_local_access(&base, entry, up);
+                    }
+                }) as crate::direct_link::local_entry::Announce
+            }),
+        });
+        std::sync::Arc::new(crate::direct_link::DirectTransport::new(
+            direct, https, &base_url,
+        ))
+    };
     let bridge = crate::bridge::build_bridge(
         std::sync::Arc::new(link.clone()),
-        std::sync::Arc::new(crate::forward::UreqTransport::default()),
+        to_server.clone(),
         base_url.clone(),
         token.clone(),
         crate::turn_keys::TurnKeyLedger::process(),
@@ -651,17 +897,25 @@ pub fn spawn_server_link(
                     eprintln!("이관 보류 풀기: agent={agent} runner={runner}");
                 }
             }));
+        // Windows 에는 SIGTERM 이 없다 — 러너 회수의 「물러나라」를 그 러너 자신의 링크로 보낸다(W3a-2). 유닉스는 쓰지 않는다.
+        let link = std::sync::Arc::clone(&bridge.runner_link);
+        state.runners.set_request_shutdown(Box::new(move |runner| {
+            link.send(runner, &serde_json::json!({ "type": "runner.shutdown" }))
+        }));
     }
     // 로컬 터미널 허브(s21c-4) — 서버의 `local.view`·`local.writer` 를 여기서 걸러 넣는다.
     let local_hub = std::sync::Arc::clone(&bridge.hub);
     let local_link = std::sync::Arc::clone(&bridge.runner_link);
     let mux = bridge.mux;
+    // 앱의 [다시 연결](읽기 전용 gate 창)이 `relayResync` 로 부른다 — 링크 손잡이가 쥔다.
+    let handle_mux = std::sync::Arc::clone(&mux);
     // 배정 조정기(s21c-1b-2b, TS communities.ts runnerDeps·community.ts onFrame).
     let frames = {
         use crate::assignments::{AssignmentOptions, AssignmentReconciler};
         use crate::community::{AssignmentFrames, SystemDeps};
         let mcp = state.local_mcp();
         let started_link = link.clone();
+        let started_mux = std::sync::Arc::clone(&mux);
         let oauth = mcp.map_or_else(
             || {
                 std::sync::Arc::new(crate::mcp_oauth::McpOAuth::new(
@@ -675,13 +929,16 @@ pub fn spawn_server_link(
             runners: std::sync::Arc::clone(&state.runners),
             link: std::sync::Arc::clone(&bridge.runner_link),
             local: assign_cfg.clone(),
+            pool_default: switches.pool_default.on,
             wake_turn: switches.wake_turn.on,
+            extra_harnesses: switches.extra_harnesses.on,
             mcp_registry: operator_dir.join("mcp-servers.json"),
             claude_config: mcp.and_then(|m| m.claude_config_path().map(Path::to_path_buf)),
             oauth,
             mcp_dir: operator_dir.join("mcp"),
+            // 셸 글(hook 명령·허용 규칙·지시문)에 들어간다 — Windows 드라이브 경로는 `/` 로(Git Bash 가 `\` 를 푼다).
             operator_bin: std::env::current_exe()
-                .map(|p| p.to_string_lossy().into_owned())
+                .map(|p| harkroom_os::exe::shell_path(&p.to_string_lossy()))
                 .unwrap_or_default(),
             // 러너 env 의 PATH 와 같은 규칙(`assignments`): 로그인 PATH 가 있으면 그것, 없으면 물려받는 이 프로세스의 PATH.
             harness_path: assign_login_path
@@ -694,6 +951,8 @@ pub fn spawn_server_link(
                     agent_id: agent_id.to_string(),
                     runner_id: runner_id.to_string(),
                 });
+                // 러너 링크의 첫 announce 가 started 를 앞질렀으면 서버가 버렸다 — caps 째로 한 번 더 낸다(relay_mux::reannounce).
+                started_mux.reannounce(runner_id);
             }),
             combo_boot: std::sync::Arc::clone(&bridge.combo_boot),
             app_launched,
@@ -717,7 +976,7 @@ pub fn spawn_server_link(
     crate::pr_watch_poller::PrWatchPoller {
         pr: merge_handlers.pr_status.clone(),
         http: crate::pr_watch_poller::agent_http(
-            std::sync::Arc::new(crate::forward::UreqTransport::default()),
+            to_server.clone(),
             base_url.clone(),
             token.clone(),
         ),
@@ -733,9 +992,11 @@ pub fn spawn_server_link(
     .start();
     let local_of = {
         let cfg = assign_cfg;
+        // 풀 기본값은 뜰 때 한 번 읽은 값이다 — 설정 변경 알림으로 로컬 칸을 다시 읽어도 이 값은 그대로다.
+        let pool_default = switches.pool_default.on;
         std::sync::Arc::new(move |agent_id: &str| {
             cfg.agent_entry(agent_id)
-                .map(|e| crate::community::local_agent_of(&e))
+                .map(|e| crate::community::local_agent_of(&e, pool_default))
         })
     };
     {
@@ -761,8 +1022,8 @@ pub fn spawn_server_link(
             ) -> bool {
                 self.frames.combo_gate(runner_id, agent_id, want)
             }
-            fn pool_known(&self, agent_id: &str, name: &str) -> bool {
-                self.frames.pool_known(agent_id, name)
+            fn pool_known(&self, agent_id: &str, harness: Option<&str>, name: &str) -> bool {
+                self.frames.pool_known_in(agent_id, harness, name)
             }
             fn note_mode(&self, runner_id: &str, on: bool) {
                 self.frames.note_runner_lane(runner_id, on);
@@ -854,7 +1115,7 @@ pub fn spawn_server_link(
             read_runner_ledger(&runner_ledger_path(root)),
             read_runner_ledger(&legacy_runner_ledger_path(root)),
             &crate::adopt::PsProbe,
-            version.as_deref(),
+            shown_version.as_deref(),
             &Ports {
                 local: &assign_cfg_adopt,
                 runners: &state.runners,
@@ -867,8 +1128,19 @@ pub fn spawn_server_link(
             adopted.len(),
             rejected.len()
         );
-        for line in &rejected {
+        for line in adopted.iter().chain(&rejected) {
             eprintln!("  {line}");
+        }
+        // 러너가 먼저 죽었을 때 걷을 하위 프로세스를 적는다 — 러너가 있는 동안 계속(없으면 아무것도 읽지 않는다).
+        #[cfg(unix)]
+        {
+            let below_runners = std::sync::Arc::clone(&state.runners);
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(2));
+                    below_runners.note_below();
+                }
+            });
         }
         let poll_runners = std::sync::Arc::clone(&state.runners);
         std::thread::spawn(move || {
@@ -953,7 +1225,7 @@ pub fn spawn_server_link(
     let assign_gen = hello_gen.clone();
     let hello_frames = std::sync::Arc::clone(&frames);
     // 이 연결에서 마지막으로 올린 계정 풀 이름(CR4) — hello 가 새로 채우고(다시 붙으면 갈아 끼운다), 아래 일꾼이 바뀐 것만 다시 올린다.
-    let pools_sent: std::sync::Arc<std::sync::Mutex<Option<crate::hello::AccountPools>>> =
+    let pools_sent: std::sync::Arc<std::sync::Mutex<Option<crate::hello::PoolReport>>> =
         std::sync::Arc::default();
     {
         let (sent, pools_link, home) = (
@@ -969,8 +1241,11 @@ pub fn spawn_server_link(
                     if !pools_link.connected() {
                         continue;
                     }
-                    let now =
-                        crate::hello::account_pools(&|k| std::env::var(k).ok(), Path::new(&home));
+                    let now = crate::hello::pool_report(
+                        &|k| std::env::var(k).ok(),
+                        Path::new(&home),
+                        extra_on,
+                    );
                     let f = {
                         let mut last = sent.lock().unwrap_or_else(|p| p.into_inner());
                         crate::hello::pools_rereport(&mut last, now)
@@ -999,15 +1274,26 @@ pub fn spawn_server_link(
         if let OperatorToServerFrame::Hello {
             pool_agents,
             account_pools,
+            account_pool_sizes,
+            pool_harnesses,
             ..
         } = &mut hello
         {
+            *pool_harnesses = Some(
+                crate::hello::pool_turn_harnesses(extra_on)
+                    .map(str::to_string)
+                    .collect(),
+            );
             *pool_agents = Some(hello_frames.pool_agents()).filter(|v| !v.is_empty());
-            // 계정 풀 이름만(CR4) — 서버가 「쓸 자격」의 구독 풀 줄로 세운다. 값은 로그에 적지 않는다.
-            let pools =
-                crate::hello::account_pools(&|k| std::env::var(k).ok(), Path::new(&pools_home));
-            *hello_pools_sent.lock().unwrap_or_else(|p| p.into_inner()) = Some(pools.clone());
-            *account_pools = Some(pools);
+            // 계정 풀 이름(CR4)과 풀마다의 계정 수(X2) — 서버가 「쓸 자격」의 구독 풀 줄과 있음 줄로 세운다. 값은 로그에 적지 않는다.
+            let report = crate::hello::pool_report(
+                &|k| std::env::var(k).ok(),
+                Path::new(&pools_home),
+                extra_on,
+            );
+            *hello_pools_sent.lock().unwrap_or_else(|p| p.into_inner()) = Some(report.clone());
+            *account_pools = Some(report.0);
+            *account_pool_sizes = Some(report.1);
         }
         hello
     });
@@ -1070,7 +1356,8 @@ pub fn spawn_server_link(
                         let (in_use, max) = {
                             let slots = crate::turn_slots::TurnSlots::process();
                             let s = slots.lock().unwrap_or_else(|p| p.into_inner());
-                            (s.in_use(), s.max())
+                            // 상한이 기기 합계면 도는 수도 기기 합계로 — 남의 턴 몫까지 잡지 않게(S3).
+                            (s.device_in_use(), s.max())
                         };
                         let agents = tick_frames.pool_agents();
                         let f = lock_claims(&claims).pull(max, in_use, agents, now_ms());
@@ -1105,7 +1392,7 @@ pub fn spawn_server_link(
                 let (in_use, max) = {
                     let slots = crate::turn_slots::TurnSlots::process();
                     let s = slots.lock().unwrap_or_else(|p| p.into_inner());
-                    (s.in_use(), s.max())
+                    (s.device_in_use(), s.max())
                 };
                 let runner = wake_runners.current_incarnation(agent_id);
                 let now = now_ms();
@@ -1138,6 +1425,12 @@ pub fn spawn_server_link(
                     let _ = wake_link.send(&f);
                 }
             }
+            return;
+        }
+        // X4b — 반납 알림: 그 에이전트의 자격 줄이 풀렸다. 풀 에이전트면 pull 주기를 기다리지 않고 곧 묻는다(잡을지는 서버가 다시 판정).
+        if let harkroom_proto::p2::ServerToOperatorFrame::WorkNudge { agent_id } = &frame {
+            let pool = frames.is_pool(agent_id);
+            lock_claims(&frame_claims).on_nudge(pool, now_ms());
             return;
         }
         // I2b — 잡기·갱신의 답. 장부에만 적는다.
@@ -1251,8 +1544,9 @@ pub fn spawn_server_link(
                 let _ = std::thread::Builder::new()
                     .name("adopted-reap".into())
                     .spawn(move || {
+                        // 자동으로 받은 것은 배정 작업 스레드가 칸과 함께 거둔다(`Job::ReleaseAuto`) — 두 번 신호하지 않는다.
                         crate::community::reap_unassigned_adopted(&|| f.synced_keep(), &t, &|a| {
-                            l(a).is_some()
+                            l(a).is_some_and(|l| !l.auto)
                         });
                     });
             }
@@ -1311,16 +1605,16 @@ pub fn spawn_server_link(
         lock_claims(&open_claims).on_open();
         // 소유자는 붙을 때마다 새로 읽는다(TS selfOwner) — 그 사이 온 personal assign 은 답을 기다린다.
         owner.begin();
-        let (owner, u, t) = (
+        let (owner, u, t, tr) = (
             std::sync::Arc::clone(&owner),
             self_url.clone(),
             self_token.get(),
+            to_server.clone(),
         );
         let _ = std::thread::Builder::new()
             .name("operators-self".into())
             .spawn(move || {
-                let tr = crate::forward::UreqTransport::default();
-                owner.set(crate::community::read_self(&tr, &u, &t));
+                owner.set(crate::community::read_self(tr.as_ref(), &u, &t));
             });
         // 재접속 사이에 놓친 세션 목록을 다시 낸다(TS community.ts onOpen).
         mux.resync();
@@ -1350,6 +1644,7 @@ pub fn spawn_server_link(
         link: handle_link,
         token: handle_token,
         state: handle_link_state,
+        mux: handle_mux,
     })
 }
 
@@ -1361,6 +1656,8 @@ pub struct LinkHandle {
     pub token: crate::op_token::SharedToken,
     /// 링크 상태(안 A) — `serverLinkGet` 이 읽는다.
     pub state: std::sync::Arc<crate::link_state::LinkState>,
+    /// 러너 announce 장부 — `relayResync` 가 붙어 있는 러너들의 announce(caps 포함)를 다시 낸다.
+    pub mux: std::sync::Arc<crate::relay_mux::RelayMux>,
 }
 
 impl LinkHandle {
@@ -1374,16 +1671,30 @@ impl LinkHandle {
 
 #[cfg(test)]
 mod runner_launch_tests {
-    use super::runner_launch;
+    use super::{LEGACY_RUNNER_NAME, RUST_RUNNER_NAME, runner_beside, runner_launch};
+
+    /// 옆자리 러너: 지금 이름 > 옛 `-rs` 이름 > (둘 다 없으면) 지금 이름. 옛 이름만 있는 자리는 `update` 로 판만 올린 헤드리스 설치다.
+    #[test]
+    fn runner_beside_prefers_current_name_then_legacy() {
+        let dir = std::env::temp_dir().join(format!("op-beside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(runner_beside(&dir), dir.join(RUST_RUNNER_NAME));
+        std::fs::write(dir.join(LEGACY_RUNNER_NAME), "").unwrap();
+        assert_eq!(runner_beside(&dir), dir.join(LEGACY_RUNNER_NAME));
+        std::fs::write(dir.join(RUST_RUNNER_NAME), "").unwrap();
+        assert_eq!(runner_beside(&dir), dir.join(RUST_RUNNER_NAME));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// 앱 번들 꼴: `--runner-command` 없이도 옆의 Rust 러너만으로 러너를 띄울 수 있다. 둘 다 없으면 못 띄운다.
     #[test]
     fn rust_runner_alone_is_enough_to_launch() {
-        let l = runner_launch(None, Some("/app/harkroom-runner-rs".into()))
+        let l = runner_launch(None, Some("/app/harkroom-runner".into()))
             .unwrap()
             .unwrap();
         assert_eq!(l.command, None);
-        assert_eq!(l.rust_command.as_deref(), Some("/app/harkroom-runner-rs"));
+        assert_eq!(l.rust_command.as_deref(), Some("/app/harkroom-runner"));
         assert!(runner_launch(None, None).unwrap().is_none());
     }
 

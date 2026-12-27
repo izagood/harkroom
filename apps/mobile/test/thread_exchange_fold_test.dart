@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/api/api_client.dart';
+import 'package:harkroom/api/models.dart';
 import 'package:harkroom/i18n/i18n.dart';
+import 'package:harkroom/screens/agent_exchange.dart';
 import 'package:harkroom/screens/thread_screen.dart';
 import 'package:harkroom/session/session_store.dart';
 import 'package:harkroom/state/app_scope.dart';
@@ -24,6 +26,9 @@ const _shortLast = '다시 돌렸다 전부 통과';
 
 /// 구간의 마지막 말(r4). 긴 말에서도 횟수가 보이는지 볼 때 바꾼다.
 var _lastBody = _shortLast;
+
+/// 글 id → 서버 칸 표지(CL-6). 비면 표지 없는 옛 글이다(규칙 04).
+var _lanes = <String, String>{};
 
 List<(String, String, String)> get _rows => [
       ('root', 'forge', '원글: 테스트 돌려 줘'),
@@ -65,6 +70,7 @@ MockClient _client() => MockClient((req) async {
                 'authorId': author,
                 'body': body,
                 'kind': 'user',
+                if (_lanes[id] != null) 'lane': _lanes[id],
                 'replyCount': id == 'root' ? _rows.length - 1 : null,
                 'createdAt': DateTime.utc(2026, 10, 13, 9).add(Duration(minutes: seq)).toIso8601String(),
               },
@@ -122,7 +128,8 @@ void main() {
     for (final hidden in ['돌리는 중이다', '실패 둘 고쳤다']) {
       expect(find.textContaining(hidden), findsNothing, reason: hidden);
     }
-    expect(find.textContaining('원글: 테스트 돌려 줘'), findsOneWidget);
+    // 머리 제목도 원글에서 뽑은 규칙 제목이라 같은 글이 선다 — 피드 안만 센다.
+    expect(find.descendant(of: find.byKey(const Key('thread-feed')), matching: find.textContaining('원글: 테스트 돌려 줘')), findsOneWidget);
     expect(find.textContaining('사람 말: 고마워'), findsOneWidget);
   });
 
@@ -165,5 +172,109 @@ void main() {
     await tester.tap(_fold);
     await tester.pump();
     expect(find.textContaining('실패 둘 고쳤다'), findsOneWidget);
+  });
+
+  testWidgets('칸 표지가 work 인 글은 채팅 제자리에서 작업 로그 띠로 접힌다(s127)', (tester) async {
+    _lanes = {'r2': 'work', 'r3': 'work', 'r4': 'work', 'r5': 'human'};
+    addTearDown(() => _lanes = {});
+    await _open(tester);
+    expect(find.byKey(const Key('exchange-r2')), findsOneWidget);
+    expect(find.textContaining('실패 둘 고쳤다'), findsNothing);
+    expect(find.textContaining('사람 말: 고마워'), findsOneWidget);
+    expect(find.byKey(const Key('thread-work-log')), findsNothing);
+  });
+
+  testWidgets('human 칸 에이전트 글은 work 띠를 둘로 끊고 펼쳐 선다(CL-6 · s127)', (tester) async {
+    _lanes = {'r2': 'work', 'r3': 'human', 'r4': 'work'};
+    addTearDown(() => _lanes = {});
+    await _open(tester);
+    expect(find.textContaining('실패 둘 고쳤다'), findsOneWidget);
+    expect(find.byKey(const Key('exchange-r2')), findsOneWidget);
+    expect(find.byKey(const Key('exchange-r4')), findsOneWidget);
+  });
+
+  test('결과는 띠를 쪼개고, 같은 미리보기 옛 버전은 앞 띠로 옮기며 최신에 버전 표지가 붙는다(s127 ②④)', () {
+    MessageRow m(String id, {Map<String, Object?>? meta, String body = '', Map<String, Object?>? artifact}) =>
+        MessageRow.fromJson({
+          'id': id, 'seq': 1, 'channelId': 'c1', 'threadRootId': 'root', 'authorId': 'codex', 'body': body.isEmpty ? id : body,
+          'kind': 'user', 'lane': 'work', 'meta': ?meta,
+          'createdAt': DateTime.utc(2026, 12, 1).toIso8601String(),
+          if (artifact != null)
+            'attachments': [
+              {'id': 'f-$id', 'filename': 'p.html', 'contentType': 'text/html', 'sizeBytes': 1, 'artifact': artifact},
+            ],
+        });
+    final rows = [
+      m('a'),
+      m('v1', artifact: {'artifactId': 'art', 'version': 1}),
+      m('b'),
+      m('fail', meta: {'kind': 'failure', 'failure': {'retryable': true}}),
+      m('v2', artifact: {'artifactId': 'art', 'version': 2, 'latestVersion': 3}),
+      m('c'),
+    ];
+    final folded = collapseArtifactVersions(groupAgentExchanges(groupProgress(rows), {'codex'}.contains));
+    String enc(FoldSlot s) => switch (s) {
+          FoldMessage(:final message) => message.id,
+          FoldExchange(:final messages) => '[${messages.map((x) => x.id).join(',')}]',
+          FoldProgress() => 'p',
+        };
+    expect(folded.slots.map(enc), ['[a,v1,b]', 'fail', 'v2', '[c]']);
+    expect(folded.tags, {'v2': (version: 2, count: 2)});
+    expect(bandChips((folded.slots.first as FoldExchange).rows), (previews: 1, merges: 0, cards: 0));
+    expect(stringsFor('ko').resultVersions(3, 2), 'v3 · 버전 2개');
+    expect(stringsFor('en').resultVersions(3, 2), 'v3 · 2 versions');
+  });
+
+  test('answeredResults — 사람이 답한 카드가 링크로 가리킨 미리보기에 고른 라벨만(s127 ⑤)', () {
+    MessageRow row(String id, String body, {Map<String, Object?>? meta, bool preview = false}) => MessageRow.fromJson({
+          'id': id, 'seq': 1, 'channelId': 'c1', 'threadRootId': 'root', 'authorId': 'codex', 'body': body,
+          'kind': 'user', 'createdAt': DateTime.utc(2026, 12, 1).toIso8601String(), 'meta': ?meta,
+          if (preview)
+            'attachments': [
+              {'id': 'f-$id', 'filename': 'p.html', 'contentType': 'text/html', 'sizeBytes': 1,
+                'artifact': {'artifactId': 'art-$id', 'version': 1}},
+            ],
+        });
+    MessageRow ask(String id, String body, {String? answered, String by = 'me', String? prompt}) => row(id, body, meta: {
+          'kind': 'ask',
+          'ask': {
+            'options': [
+              {'id': 'go', 'label': '이대로 가'},
+              {'id': 'no', 'label': '거절'},
+            ],
+            'to': {'kind': 'human'},
+            'answeredWith': ?answered,
+            'answeredBy': answered == null ? null : by,
+            'prompt': ?prompt,
+          },
+        });
+    final out = answeredResults([
+      row('p1', '시안', preview: true),
+      row('p2', '시안2', preview: true),
+      row('p3', '시안3', preview: true),
+      row('p4', '시안4', preview: true),
+      row('rep', '보고'),
+      ask('q1', '이거 괜찮아? harkroom://message/p1', answered: 'go'),
+      ask('q2', '본문', answered: 'no', prompt: 'harkroom://message/p2 봐 줘'),
+      ask('q3', '아직 harkroom://message/p3'),
+      ask('q4', 'harkroom://message/p4', answered: '__text__'),
+      ask('q5', '근거: harkroom://message/rep', answered: 'go'),
+      ask('q6', 'harkroom://message/p3', answered: 'go', by: 'codex'),
+    ], (id) => id == 'me');
+    expect(out, {'p1': (label: '이대로 가'), 'p2': (label: '거절'), 'p4': (label: null)});
+    expect(stringsFor('ko').resultAnsweredWith('거절'), '✓답함 · 거절');
+    expect(stringsFor('en').resultAnswered, '✓ answered');
+  });
+
+  test('bandWindow — 21줄부터 앞 3 · 뒤 3, 찾은 줄 ±3 을 합친다(s127 ⑥)', () {
+    expect(bandWindow(20, null), [(0, 20)]);
+    expect(bandWindow(30, null), [(0, 3), (27, 30)]);
+    expect(bandWindow(30, 15), [(0, 3), (12, 19), (27, 30)]);
+    expect(bandWindow(30, 4), [(0, 8), (27, 30)]);
+  });
+
+  testWidgets('작업 로그 띠 문구 — en', (tester) async {
+    expect(stringsFor('en').laneWorkLog(1), 'Work log · 1 line');
+    expect(stringsFor('en').laneWorkLog(4), 'Work log · 4 lines');
   });
 }

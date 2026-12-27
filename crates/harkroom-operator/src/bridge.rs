@@ -5,6 +5,7 @@
 //! 러너 링크를 `OnceLock<Weak<_>>` 로 늦게 받는다 — 강한 참조 고리를 만들지 않는다.
 use crate::forward::{ForwardTarget, Transport, forward, strip_link_only_fields};
 use crate::local_terminal::{LocalTerminalDeps, LocalTerminalHub};
+use crate::model_relay::RelayMode;
 use crate::provider_lane_mount::{GateLog, LanePorts};
 use crate::relay_mux::{RelayMux, RelayMuxDeps};
 use crate::runner_link::{RunnerLinkHandler, RunnerLinkServer};
@@ -131,6 +132,8 @@ pub struct LinkHandler {
     work_claims: Arc<OnceLock<WorkClaimsHandle>>,
     /// lane 막기 로그(러너당 한 번).
     lane_gate_log: GateLog,
+    /// 모델 중계(R1a)의 상태 — 기본은 꺼짐.
+    relay: RelayMode,
 }
 
 /// (agent id, **링크 세션의 인증된** runner id, holding, done).
@@ -201,15 +204,44 @@ struct LeaseIo {
     base_url: String,
     token: crate::op_token::SharedToken,
     leases: Arc<Mutex<TurnLeases>>,
+    /// 밀려난 턴을 접으라고 러너에게 알리는 길(V10c).
+    mux: Arc<RelayMux>,
+}
+
+/// 서버 `turn_lease_routes::SUPERSEDED_CODE` 와 같은 글자 — 그 임대는 다른 오퍼레이터에게 다시 주기로 끝났다.
+const LEASE_SUPERSEDED_CODE: &str = "lease_superseded";
+/// 러너에 보내는 통지 종류(V10c) — 러너 `link::LEASE_SUPERSEDED_FRAME` 과 같은 글자. 옛 러너는 모르는 프레임이라 버린다.
+const LEASE_SUPERSEDED_FRAME: &str = "lease.superseded";
+
+/// 늘리기 거절이 「밀려남」인가(순수) — 404 이고 코드가 그 글자일 때만. 만료·옛 서버의 404 는 아니다.
+fn lease_superseded(status: u16, body: &str) -> bool {
+    status == 404
+        && serde_json::from_str::<Value>(body)
+            .ok()
+            .and_then(|v| {
+                v.pointer("/error/code")
+                    .and_then(Value::as_str)
+                    .map(|c| c == LEASE_SUPERSEDED_CODE)
+            })
+            .unwrap_or(false)
 }
 
 impl LinkHandler {
     fn drop_secret_dirs(&self, lease_ids: &[String]) {
+        // 임시 열쇠부터 죽인다(R1a) — 중계가 꺼져 있으면 아무 일도 없다.
+        self.relay.revoke_leases(lease_ids);
         if let Some(root) = &self.secrets {
             for id in lease_ids {
                 root.drop_lease(id);
             }
         }
+    }
+
+    /// 그 임대가 아직 장부에 살아 있는가.
+    fn lease_alive(&self, runner_id: &str, agent_id: &str, cause: &str, lease_id: &str) -> bool {
+        lock(&self.leases)
+            .lookup_for(runner_id, agent_id, Some(cause))
+            .is_some_and(|l| l.lease_id == lease_id)
     }
 
     fn clone_for_io(&self) -> LeaseIo {
@@ -218,6 +250,7 @@ impl LinkHandler {
             base_url: self.base_url.clone(),
             token: self.token.clone(),
             leases: Arc::clone(&self.leases),
+            mux: Arc::clone(&self.mux),
         }
     }
 }
@@ -304,7 +337,21 @@ impl LeaseIo {
         let Ok(r) = res else { return };
         // 404 = 옛 서버거나 끝났거나 만료 — 늘리지 않는다. 서버가 판정의 정본이다.
         if r.status != 200 {
-            if r.status != 404 {
+            // V10c — 다른 기기가 이 턴을 넘겨받았다. 러너가 옛 턴을 접게 한다(임대 id 와 원인만 싣는다 — 토큰은 싣지 않는다).
+            // 못 닿았으면 다음 박동이 다시 묻는다.
+            if lease_superseded(r.status, &r.body) {
+                let sent = self.mux.notify_runner(
+                    runner_id,
+                    &serde_json::json!({
+                        "type": LEASE_SUPERSEDED_FRAME, "cause": cause, "leaseId": c.lease_id,
+                    }),
+                );
+                eprintln!(
+                    "turn-leases: 임대 {} 는 다른 기기가 넘겨받았다 — 러너에 접으라고 {}",
+                    c.lease_id,
+                    if sent { "알렸다" } else { "못 알렸다" }
+                );
+            } else if r.status != 404 {
                 eprintln!("turn-leases: 임대 {} 늘리기 응답 {}", c.lease_id, r.status);
             }
             return;
@@ -351,6 +398,15 @@ impl LinkHandler {
         agent_id: &str,
         thread: Option<&str>,
     ) -> Result<crate::assignments::ComboWant, String> {
+        self.combo_pick(agent_id, thread).map(|(w, _)| w)
+    }
+
+    /// [`Self::combo_kind`] 에 고른 줄의 하네스(H4, 계정 풀 하네스 글자만)를 같이 돌려준다 — 문지기가 그 하네스의 풀로 본다.
+    pub(crate) fn combo_pick(
+        &self,
+        agent_id: &str,
+        thread: Option<&str>,
+    ) -> Result<(crate::assignments::ComboWant, Option<String>), String> {
         let mut url = format!(
             "{}{}",
             self.base_url.trim_end_matches('/'),
@@ -374,7 +430,10 @@ impl LinkHandler {
             .transport
             .send("GET", &url, &headers, None)
             .map_err(|_| "unavailable".to_string())?;
-        crate::provider_lane_mount::parse_combo_kind(r.status, &r.body)
+        Ok((
+            crate::provider_lane_mount::parse_combo_kind(r.status, &r.body)?,
+            crate::provider_lane_mount::parse_combo_harness(r.status, &r.body),
+        ))
     }
 
     /// 에이전트 자격으로 이 커뮤니티 서버에 JSON POST(오퍼레이터 자체 요청 — `command.check` 의 match).
@@ -455,19 +514,27 @@ impl RunnerLinkHandler for LinkHandler {
         let cause = s("cause").to_string();
         let (c, renew) = match s("type") {
             "secret.lease" => {
-                let dropped = lock(&self.leases).note(
+                // R2b — 서버가 발급 답에 실은 정리 회차 표지(러너가 옮김). 없으면 거짓.
+                let bg_round = notice
+                    .get("bgRound")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let dropped = lock(&self.leases).note_with(
                     runner_id,
                     agent_id,
                     &cause,
                     s("leaseId"),
                     s("token"),
                     s("expiresAt"),
+                    bg_round,
                 );
                 self.drop_secret_dirs(&dropped);
                 return;
             }
             "secret.leaseEnded" => {
-                let c = lock(&self.leases).ended(runner_id, &cause);
+                // N2 — 러너가 실은 「작업 폴더가 달라졌는가」(참·거짓 글자 그대로일 때만)를 끝내기 본문에 옮긴다.
+                let workdir = notice.get("workdirChanged").and_then(Value::as_bool);
+                let c = lock(&self.leases).ended_marked(runner_id, &cause, workdir);
                 // 값부터 지운다 — 끝내기 응답이 실패해도 임대는 서버에서 35분에 스스로 만료된다(TS `drop`).
                 if let Some(c) = &c {
                     self.drop_secret_dirs(std::slice::from_ref(&c.lease_id));
@@ -516,7 +583,24 @@ impl RunnerLinkHandler for LinkHandler {
             RunnerLinkRequest::McpRequest { cause, .. } => cause.clone(),
             _ => None,
         };
-        let lease = lock(&self.leases).lookup_for(runner_id, agent_id, cause.as_deref());
+        let (lease, bg_round) = {
+            let l = lock(&self.leases);
+            (
+                l.lookup_for(runner_id, agent_id, cause.as_deref()),
+                l.bg_round_for(runner_id, agent_id, cause.as_deref()),
+            )
+        };
+        // R2b — 정리 회차 임대면 자격·쓰기 도구(git.credential·비밀·머지·pr.status·review.record·api.call)를 여기서 먼저
+        // 거절한다. git.credential 은 서버를 거치지 않으므로 이 겹이 그 길의 경계다.
+        if let Some(r) = crate::turn_bg_round::maybe_refuse(&req, bg_round, &|l| eprintln!("{l}")) {
+            return Some(r);
+        }
+        // R3 — 턴 브릿지(하네스의 MCP)에서는 `inbox.poll` 을 감춘다: 불러도 여기서 거절하고, 도구 목록 답에서도 뺀다.
+        // 러너 코어의 폴은 relay 링크라 걸리지 않는다. 거절은 relay 밖의 모든 링크(bridge·hook·wrapper)에 건다.
+        if let Some(r) = crate::turn_tool_hide::maybe_refuse(&req, kind, &|l| eprintln!("{l}")) {
+            return Some(r);
+        }
+        let strip_list = crate::turn_tool_hide::is_bridge_list(&req, kind);
         let get = |a: &str, p: &str| self.server_get(a, p);
         if let Some(r) = self.peek.maybe_handle(
             runner_id,
@@ -530,8 +614,7 @@ impl RunnerLinkHandler for LinkHandler {
             return Some(r);
         }
         // 「정확한 명령」(TS turnCommand) — hook 소켓 가드·`command.check`·`permission.request`(kind=command) 파일 재기.
-        let post =
-            |a: &str, body: String| self.server_post(a, crate::turn_command::MATCH_PATH, body);
+        let post = |a: &str, p: &str, body: String| self.server_post(a, p, body);
         let req = match crate::turn_command::maybe_handle(
             req,
             kind,
@@ -546,18 +629,22 @@ impl RunnerLinkHandler for LinkHandler {
         };
         // lane 턴 자리 막기(TS run.ts 순서: turnCommand → laneTurnGate → turnSlots, security ⓒ·67974 a).
         let lane = self.lane.get().map(Arc::as_ref);
-        let (account_pool, key_combo) = match crate::provider_lane_mount::gate_step(
+        let (account_pool, key_combo, pick_harness) = match crate::provider_lane_mount::gate_step(
             runner_id,
             agent_id,
             &req,
             kind,
             lane,
-            &|thread| self.combo_kind(agent_id, thread),
+            &|thread| self.combo_pick(agent_id, thread),
             &self.lane_gate_log,
             &|l| eprintln!("{l}"),
         ) {
             crate::provider_lane_mount::Gate::Block(r) => return Some(r),
-            crate::provider_lane_mount::Gate::Pass { account_pool, key } => (account_pool, key),
+            crate::provider_lane_mount::Gate::Pass {
+                account_pool,
+                key,
+                harness,
+            } => (account_pool, key, harness),
         };
         // 대화형 터미널 턴의 풀 물음(CR5) — 문지기를 지난 답만 돌려준다. 칸은 세지 않는다.
         if let Some(r) = crate::provider_lane_mount::turn_pool_reply(
@@ -565,6 +652,7 @@ impl RunnerLinkHandler for LinkHandler {
             kind,
             account_pool.as_deref(),
             key_combo,
+            pick_harness.as_deref(),
         ) {
             return Some(r);
         }
@@ -572,7 +660,11 @@ impl RunnerLinkHandler for LinkHandler {
         let slot_answer = lock(&self.slots).maybe_handle(runner_id, &req, kind);
         if let Some(r) = slot_answer {
             // 풀 조합으로 지나온 턴이면 그 풀 이름을 칸 답(200)에 싣는다(CR5) — 러너는 이 턴에 그 풀을 쓴다.
-            let r = crate::provider_lane_mount::with_account_pool(r, account_pool.as_deref());
+            let r = crate::provider_lane_mount::with_turn_pick(
+                r,
+                account_pool.as_deref(),
+                pick_harness.as_deref(),
+            );
             return Some(match self.work_claims.get() {
                 Some(claims) => crate::work_claims::on_slot_answer(claims, agent_id, &req, r),
                 None => r,
@@ -580,12 +672,40 @@ impl RunnerLinkHandler for LinkHandler {
         }
         // lane 마운트(TS run.ts 순서: turnSlots → providerLaneMount → turnSecrets). 설정은 부를 때마다 operator.json 에서 읽는다.
         let lane_of = || lane.and_then(|p| p.lane_of(agent_id));
+        let swapped = std::cell::Cell::new(false);
+        // 값을 임시 열쇠로 바꾼 중계 — 주소도 이것의 것으로 바꾼다.
+        let through = std::cell::RefCell::new(None);
+        // 조합 물음이 고른 (임대, 중계 상태) — 뒤의 로컬 설정 줄은 다시 읽지 않고 이것을 따른다.
+        let chosen = std::cell::RefCell::new(None::<(String, RelayMode)>);
         let lane_mount = |cause: &str, name: &str| -> Result<std::path::PathBuf, String> {
             let lease = lock(&self.leases).lookup_for(runner_id, agent_id, Some(cause));
             let (Some(lease), Some(root)) = (lease, self.secrets.as_ref()) else {
                 return Err("no_lease".into());
             };
-            let post = |p: &str, body: String| self.server_post(agent_id, p, body);
+            // 켰는데 못 띄웠으면 값을 청하지 않고 닫는다.
+            let mode = match chosen.borrow().as_ref() {
+                Some((id, _)) if *id != lease.lease_id => return Err("no_lease".into()),
+                Some((_, mode)) => mode.clone(),
+                None => self.relay.for_lease(Some(&lease.lease_id)),
+            };
+            if matches!(mode, RelayMode::Failed) {
+                return Err("relay_unavailable".into());
+            }
+            let alive = || self.lease_alive(runner_id, agent_id, cause, &lease.lease_id);
+            // 중계가 켜졌으면(R1a) 서버가 준 진짜 값은 중계의 메모리로 가고, 임대 폴더에는 임시 열쇠가 쓰인다.
+            let post = |p: &str, body: String| {
+                let r = self.server_post(agent_id, p, body)?;
+                let up = |_: &Value| lane_of().map(|l| l.base_url);
+                *through.borrow_mut() = mode.relay().cloned();
+                Ok(crate::model_relay::relay_answer(
+                    &mode,
+                    &swapped,
+                    &lease.lease_id,
+                    r,
+                    &up,
+                    &alive,
+                ))
+            };
             crate::turn_secrets::mount_for(&lease, root, &post, &|l| eprintln!("{l}"), name)
         };
         // 그 턴의 실행 조합(J2c 「나」) — 임대만 서버에 보낸다. 주소·비밀은 서버가 임대의 스레드에서 고른다.
@@ -594,29 +714,62 @@ impl RunnerLinkHandler for LinkHandler {
             let (Some(lease), Some(root)) = (lease, self.secrets.as_ref()) else {
                 return Err("no_lease".into());
             };
-            let post = |p: &str, body: String| self.server_post(agent_id, p, body);
+            let alive = || self.lease_alive(runner_id, agent_id, cause, &lease.lease_id);
+            let post = |p: &str, body: String| {
+                let r = self.server_post(agent_id, p, body)?;
+                let up = |v: &Value| {
+                    v.get("baseUrl")
+                        .and_then(Value::as_str)
+                        .and_then(crate::turn_secrets::combo_base_url_ok)
+                };
+                // 서버가 「이 임대는 중계로만」이라 했으면 여기서 적는다 — 이 답의 값부터, 뒤의 로컬 설정 줄까지 그 상태로 간다.
+                let (asked, mode) = self.relay.for_answer(&lease.lease_id, r.0, &r.1);
+                if asked && !alive() {
+                    *chosen.borrow_mut() = Some((lease.lease_id.clone(), RelayMode::Failed));
+                    self.relay
+                        .revoke_leases(std::slice::from_ref(&lease.lease_id));
+                    return Ok((409, crate::model_relay::LEASE_GONE_BODY.to_string()));
+                }
+                *chosen.borrow_mut() = Some((lease.lease_id.clone(), mode.clone()));
+                *through.borrow_mut() = mode.relay().cloned();
+                Ok(crate::model_relay::relay_answer(
+                    &mode,
+                    &swapped,
+                    &lease.lease_id,
+                    r,
+                    &up,
+                    &alive,
+                ))
+            };
             crate::turn_secrets::mount_combo(&lease, root, &post, &|l| eprintln!("{l}"))
         };
-        if let Some(r) = crate::provider_lane_mount::mount(
+        // 값이 임시 열쇠로 바뀐 턴만 주소도 중계 주소로 바꾼다. 꺼져 있으면 `mount` 와 같은 답이다.
+        let rebase = |u: &str| match through.borrow().as_ref().filter(|_| swapped.get()) {
+            Some(r) => r.local_base(u).unwrap_or_else(|| u.to_string()),
+            None => u.to_string(),
+        };
+        if let Some(r) = crate::provider_lane_mount::mount_rebased(
             agent_id,
             &req,
             kind,
             &combo_mount,
             &lane_of,
             &lane_mount,
+            &rebase,
             &|l| eprintln!("{l}"),
         ) {
             return Some(r);
         }
         // 풀 한도 알림(R4) — 그 턴 임대로 서버에 한 번 알린다. 최선 노력이라 실패는 로그 한 줄과 코드 답뿐이다.
-        let limit_report = |cause: &str, until_ms: i64, pool: &str| -> Result<bool, String> {
-            let Some(lease) = lock(&self.leases).lookup_for(runner_id, agent_id, Some(cause))
-            else {
-                return Err("no_lease".into());
+        let limit_report =
+            |cause: &str, until_ms: i64, pool: Option<&str>| -> Result<bool, String> {
+                let Some(lease) = lock(&self.leases).lookup_for(runner_id, agent_id, Some(cause))
+                else {
+                    return Err("no_lease".into());
+                };
+                let post = |p: &str, body: String| self.server_post(agent_id, p, body);
+                crate::turn_secrets::report_combo_limit(&lease, &post, until_ms, pool)
             };
-            let post = |p: &str, body: String| self.server_post(agent_id, p, body);
-            crate::turn_secrets::report_combo_limit(&lease, &post, until_ms, pool)
-        };
         if let Some(r) =
             crate::provider_lane_mount::limit_report(agent_id, &req, kind, &limit_report, &|l| {
                 eprintln!("{l}")
@@ -625,7 +778,22 @@ impl RunnerLinkHandler for LinkHandler {
             return Some(r);
         }
         // 비밀 도구(TS turnSecrets — run.ts 순서: turnSlots → providerLaneMount → turnSecrets). 값은 임대 폴더로만 나간다.
-        let secret_post = |p: &str, body: String| self.server_post(agent_id, p, body);
+        // 중계가 켜졌으면 줄에 쓰는 비밀은 이 길로 꺼내지 않는다.
+        let secret_post = |p: &str, body: String| {
+            let lease_id = lease.as_ref().map(|l| l.lease_id.as_str());
+            let mode = self.relay.for_lease(lease_id);
+            let lane_name = (!mode.is_off())
+                .then(|| lane_of().map(|l| l.secret_name))
+                .flatten();
+            crate::model_relay::guarded_reveal(
+                &mode,
+                lease_id,
+                lane_name.as_deref(),
+                p,
+                body,
+                &|p, body| self.server_post(agent_id, p, body),
+            )
+        };
         if let Some(r) = crate::turn_secrets::maybe_handle(
             &req,
             lease.as_ref(),
@@ -711,7 +879,12 @@ impl RunnerLinkHandler for LinkHandler {
         ) {
             return Some(r);
         }
-        Some(self.forward_to_server(agent_id, req, kind))
+        let resp = self.forward_to_server(agent_id, req, kind);
+        Some(if strip_list {
+            crate::turn_tool_hide::strip_list(resp)
+        } else {
+            resp
+        })
     }
 
     fn on_close(&self, runner_id: &str) {
@@ -822,8 +995,10 @@ pub const LEASE_SWEEP_EVERY: std::time::Duration = std::time::Duration::from_sec
 pub fn sweep_expired_secrets(
     leases: &Mutex<TurnLeases>,
     root: &crate::turn_secrets::SecretsRoot,
+    relay: &RelayMode,
 ) -> usize {
     let gone = lock(leases).sweep_expired();
+    relay.revoke_leases(&gone);
     for id in &gone {
         root.drop_lease(id);
     }
@@ -833,6 +1008,7 @@ pub fn sweep_expired_secrets(
 fn spawn_lease_sweeper(
     leases: Weak<Mutex<TurnLeases>>,
     root: crate::turn_secrets::SecretsRoot,
+    relay: RelayMode,
     every: std::time::Duration,
 ) {
     let _ = std::thread::Builder::new()
@@ -841,7 +1017,7 @@ fn spawn_lease_sweeper(
             loop {
                 std::thread::sleep(every);
                 let Some(l) = leases.upgrade() else { return };
-                let n = sweep_expired_secrets(&l, &root);
+                let n = sweep_expired_secrets(&l, &root, &relay);
                 if n > 0 {
                     eprintln!("turn-secrets: 만료 임대 {n}개의 마운트 폴더를 지웠다");
                 }
@@ -878,8 +1054,14 @@ pub fn build_bridge(
     let lane: Arc<OnceLock<Arc<dyn LanePorts>>> = Arc::new(OnceLock::new());
     let work_claims: Arc<OnceLock<WorkClaimsHandle>> = Arc::new(OnceLock::new());
     let leases = Arc::new(Mutex::new(TurnLeases::system()));
+    let relay = crate::model_relay::process();
     if let Some(root) = secrets.clone() {
-        spawn_lease_sweeper(Arc::downgrade(&leases), root, LEASE_SWEEP_EVERY);
+        spawn_lease_sweeper(
+            Arc::downgrade(&leases),
+            root,
+            relay.clone(),
+            LEASE_SWEEP_EVERY,
+        );
     }
     let handler = Arc::new(LinkHandler {
         mux: Arc::clone(&mux),
@@ -898,6 +1080,7 @@ pub fn build_bridge(
         lane: Arc::clone(&lane),
         work_claims: Arc::clone(&work_claims),
         lane_gate_log: GateLog::default(),
+        relay,
     });
     // 약한 참조로 쥔다 — 조정기(deps)가 브릿지를 붙들어 고리를 만들지 않게.
     let boot_handler = Arc::downgrade(&handler);
@@ -1080,6 +1263,7 @@ mod tests {
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
+            relay: RelayMode::Off,
         };
         h.on_frame(
             "r1",
@@ -1116,6 +1300,7 @@ mod tests {
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
+            relay: RelayMode::Off,
         };
         let call = |name: &str| -> RunnerLinkRequest {
             serde_json::from_value(json!({"type":"mcp.request","id":"q","cause":"c1",
@@ -1177,6 +1362,7 @@ mod tests {
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
+            relay: RelayMode::Off,
         };
         let req: RunnerLinkRequest = serde_json::from_value(json!({
             "type":"mcp.request","id":"q1","payload":{"jsonrpc":"2.0","id":1,"method":"x"}
@@ -1205,6 +1391,8 @@ mod tests {
         );
     }
 
+    // 뒤쪽 command.check 는 `/` 경로 파일을 잰다 — Windows 경로는 판정에서 거절된다(turn_command 의 windows 시험).
+    #[cfg(unix)]
     #[test]
     fn forged_command_files_are_stripped_and_command_check_goes_to_match_with_lease() {
         let (_srv, tr, b) = bridge();
@@ -1225,6 +1413,7 @@ mod tests {
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
+            relay: RelayMode::Off,
         };
         // 링크가 미리 채운 commandFiles 는 서버 머리에 실리지 않는다(사전 2).
         let req: RunnerLinkRequest = serde_json::from_value(json!({
@@ -1317,6 +1506,7 @@ mod tests {
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
+            relay: RelayMode::Off,
         };
         let keys = json!({"turnId":"t1","keys":{"bridge":"a".repeat(64),"shell":"b".repeat(64)}});
         assert_eq!(
@@ -1425,6 +1615,7 @@ mod tests {
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
+            relay: RelayMode::Off,
         };
         // 본문에 다른 runnerId 를 실어도 세션 id(r1)로 간다.
         h.on_notice(
@@ -1461,6 +1652,7 @@ mod tests {
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
+            relay: RelayMode::Off,
         };
         h.on_notice(
             "r1",
@@ -1495,7 +1687,157 @@ mod tests {
         assert_eq!(calls.len(), 2);
     }
 
+    /// V10c — 「밀려남」 답만 러너를 접게 한다. 만료·옛 서버의 404, 다른 상태, 깨진 본문은 아니다.
+    #[test]
+    fn only_the_superseded_answer_folds_the_runner() {
+        let b = r#"{"error":{"code":"lease_superseded","message":"m"}}"#;
+        assert!(lease_superseded(404, b));
+        assert!(!lease_superseded(409, b) && !lease_superseded(200, b));
+        assert!(!lease_superseded(
+            404,
+            r#"{"error":{"code":"lease_not_found"}}"#
+        ));
+        assert!(!lease_superseded(404, "lease_superseded") && !lease_superseded(404, ""));
+    }
+
+    /// V10c — 늘리기가 「밀려남」이면 그 러너에게만, 임대 id·원인만 실은 통지가 간다(토큰 없음).
+    #[test]
+    fn superseded_renew_notifies_that_runner_without_the_token() {
+        struct Gone;
+        impl Transport for Gone {
+            fn send(
+                &self,
+                _m: &str,
+                _u: &str,
+                _h: &[(String, String)],
+                _b: Option<Vec<u8>>,
+            ) -> Result<HttpReply, String> {
+                Ok(HttpReply {
+                    status: 404,
+                    content_type: "application/json".into(),
+                    body: r#"{"error":{"code":"lease_superseded","message":"m"}}"#.into(),
+                })
+            }
+        }
+        #[derive(Default)]
+        struct Sent(Arc<Mutex<Vec<(String, Value)>>>);
+        impl RelayMuxDeps for Sent {
+            fn send_to_runner(&self, r: &str, f: &Value) -> bool {
+                self.0.lock().unwrap().push((r.into(), f.clone()));
+                true
+            }
+            fn is_linked(&self, _r: &str) -> bool {
+                true
+            }
+            fn send_to_server(&self, _f: &OperatorToServerFrame) -> bool {
+                true
+            }
+            fn log(&self, _l: &str) {}
+        }
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let leases = Arc::new(Mutex::new(TurnLeases::new(|| 0)));
+        lock(&leases).note("r1", "a1", "c1", "L1", "tk", "2026-11-11T02:00:00.000Z");
+        let hb = lock(&leases).heartbeat("r1", "c1").unwrap();
+        LeaseIo {
+            transport: Arc::new(Gone),
+            base_url: "https://h.example".into(),
+            token: "op".into(),
+            leases,
+            mux: Arc::new(RelayMux::new(Box::new(Sent(Arc::clone(&sent))))),
+        }
+        .run_lease_call("r1", "c1", &hb, true);
+        assert_eq!(
+            sent.lock().unwrap().clone(),
+            vec![(
+                "r1".to_string(),
+                json!({"type":"lease.superseded","cause":"c1","leaseId":"L1"})
+            )]
+        );
+    }
+
+    /// R2b — 정리 회차 임대(`bgRound`)면 git.credential·비밀·머지 도구를 서버로 내보내기 전에 거절한다. 보통 임대는 그대로.
+    #[test]
+    fn bg_round_lease_refuses_operator_tools_before_server() {
+        let tr = Arc::new(FakeTransport::default());
+        let (_srv, _tr0, b) = bridge();
+        let h = LinkHandler {
+            mux: Arc::clone(&b.mux),
+            hub: Arc::clone(&b.hub),
+            transport: tr.clone(),
+            base_url: "https://h.example/".into(),
+            token: "op".into(),
+            turn_keys: Arc::new(Mutex::new(TurnKeyLedger::new(|| 0, |_| {}))),
+            slots: Arc::new(Mutex::new(TurnSlots::new(None, || 0, |_| {}))),
+            leases: Arc::new(Mutex::new(TurnLeases::new(|| 0))),
+            secrets: None,
+            peek: Arc::new(TurnPeek::new(|| 0)),
+            merge: None,
+            poll_stopped: Arc::new(OnceLock::new()),
+            cleanup_owners: Arc::new(OnceLock::new()),
+            lane: lane_in_sync(),
+            work_claims: Arc::new(OnceLock::new()),
+            lane_gate_log: GateLog::default(),
+            relay: RelayMode::Off,
+        };
+        let tool = |cause: &str, name: &str| RunnerLinkRequest::McpRequest {
+            id: "q1".into(),
+            payload: json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                "params": {"name": name, "arguments": {"host": "github.com", "path": "o/r"}}}),
+            cause: Some(cause.into()),
+            cwd: None,
+            turn_id: None,
+            command_files: None,
+        };
+        let code_of = |r: Option<RunnerLinkResponse>| -> String {
+            let Some(RunnerLinkResponse::McpResponse { messages, .. }) = r else {
+                panic!("{r:?}");
+            };
+            let t = messages[0]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap();
+            let v: Value = serde_json::from_str(t).unwrap();
+            v["error"]["code"].as_str().unwrap_or("").to_string()
+        };
+        h.on_notice(
+            "r1",
+            "a1",
+            json!({"type":"secret.lease","cause":"round","leaseId":"L1","token":"tk","expiresAt":"2099-01-01T00:00:00.000Z","bgRound":true}),
+        );
+        h.on_notice(
+            "r1",
+            "a1",
+            json!({"type":"secret.lease","cause":"plain","leaseId":"L2","token":"tk","expiresAt":"2099-01-01T00:00:00.000Z"}),
+        );
+        let wrapper = RunnerLinkKind::Wrapper;
+        for name in [
+            "git.credential",
+            "secret.mount",
+            "repo.merge",
+            "pr.status",
+            "review.record",
+        ] {
+            assert_eq!(
+                code_of(h.on_request("r1", "a1", tool("round", name), wrapper)),
+                crate::turn_bg_round::CODE,
+                "{name}"
+            );
+        }
+        // 다른 에이전트가 같은 부름 열쇠를 써도 그 임대의 표지를 빌리지 않는다(임대가 없어 각 도구의 답).
+        assert_ne!(
+            code_of(h.on_request("r1", "a2", tool("round", "git.credential"), wrapper)),
+            crate::turn_bg_round::CODE
+        );
+        // 보통 임대 — 이 오퍼레이터엔 머지 손잡이가 없으니 git.credential 은 원래 답(`unavailable`).
+        assert_eq!(
+            code_of(h.on_request("r1", "a1", tool("plain", "git.credential"), wrapper)),
+            "unavailable"
+        );
+        // 회차 거절은 서버로 나가지 않는다.
+        assert!(tr.0.lock().unwrap().is_empty());
+    }
+
     /// 비밀 꺼내기(`/agent/secrets/reveal`)에 값을 주는 가짜 서버.
+    #[cfg_attr(windows, allow(dead_code))]
     #[derive(Default)]
     struct RevealTransport(Mutex<Vec<String>>);
     impl Transport for RevealTransport {
@@ -1527,6 +1869,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(windows, allow(dead_code))]
     struct TestLane {
         mismatch: std::sync::atomic::AtomicBool,
         noted: Mutex<Vec<(String, bool)>>,
@@ -1546,6 +1889,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     /// op-lane: 사슬 순서(막기 → 자리 → 마운트)·값은 임대 폴더 0600 파일로만·턴 끝에 폴더째 지움(security 67974 a·c).
     #[test]
     fn lane_gate_and_mount_run_locally_and_turn_end_drops_the_key_file() {
@@ -1577,6 +1921,7 @@ mod tests {
             lane: cell,
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
+            relay: RelayMode::Off,
         };
         let relay = RunnerLinkKind::Relay;
         // 러너가 알린 모드는 조정기로 간다.
@@ -1675,7 +2020,7 @@ mod tests {
         fn combo_gate(&self, _: &str, _: &str, want: &crate::assignments::ComboWant) -> bool {
             *want == crate::assignments::ComboWant::Key
         }
-        fn pool_known(&self, _: &str, name: &str) -> bool {
+        fn pool_known(&self, _: &str, _: Option<&str>, name: &str) -> bool {
             name == "team"
         }
         fn note_mode(&self, _: &str, _: bool) {}
@@ -1711,6 +2056,7 @@ mod tests {
             lane: cell,
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
+            relay: RelayMode::Off,
         };
         let relay = RunnerLinkKind::Relay;
         let ask = |path: &str| {
@@ -1866,6 +2212,7 @@ mod tests {
             lane: cell,
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
+            relay: RelayMode::Off,
         };
         let relay = RunnerLinkKind::Relay;
         let take = fwd("/agent/turn-slots", json!({"key": format!("ch/{THREAD}")}));
@@ -1973,6 +2320,7 @@ mod tests {
             lane: Arc::new(OnceLock::new()),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
+            relay: RelayMode::Off,
         };
         let relay = RunnerLinkKind::Relay;
         let take = fwd("/agent/turn-slots", json!({"key":"k1"}));
@@ -2005,7 +2353,7 @@ mod tests {
         lock(&leases).note("r1", "a1", "c2", "L-live", "T", "2099-01-01T00:00:00.000Z");
         assert!(lock(&leases).len() == 2);
         clock.store(1_800_000_000_000, std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(sweep_expired_secrets(&leases, &root), 1);
+        assert_eq!(sweep_expired_secrets(&leases, &root, &RelayMode::Off), 1);
         assert!(
             !dir.join("L-old").exists(),
             "만료 임대의 마운트 폴더는 지운다"
@@ -2136,3 +2484,7 @@ mod tests {
         assert!(srv.0.lock().unwrap().is_empty());
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "bridge_relay_tests.rs"]
+mod relay_tests;

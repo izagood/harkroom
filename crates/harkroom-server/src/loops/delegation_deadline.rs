@@ -1,16 +1,17 @@
-//! 위임 기한 스윕(S5.4 L1) — TS `services/delegations.ts` 의 `sweepV2` 와 그것이 부르는 `autoCloseDelegations`·
-//! `flushDelegationUpdates`·`markSettledQuietly` 를 옮긴다. 문지기 이름 `delegation.deadline`.
+//! 위임 기한 스윕(S5.4 L1) — TS `services/delegations.ts` 의 `sweepV2` 와 그것이 부르는 `flushDelegationUpdates` 를 옮긴다
+//! (`autoCloseDelegations`·`markSettledQuietly` 는 자동 닫힘과 함께 걷었다). 문지기 이름 `delegation.deadline`.
 //!
 //! - **옛 침묵 기한은 없다(D3).** 기한(`deadline_at`)이 지난 위임을 훑어 밀거나·위임자에게 멈춤을 알리거나(v1)·무응답으로 닫던(v0)
 //!   갈래(TS `expireOne`)를 걷었다. 말없이 끝난 담당은 목적 루프(`core::objective_loop`)가 다시 부르고, 멈추면 위임자에게
 //!   알린다(`core::objective_stall::notify_lead`). 판정을 놓친 턴 끝은 아래 늦은 판정이 줍는다. `deadline_at` 칸은 남아 있지만
 //!   이 루프는 읽지 않는다.
-//! - 15초마다: 못 잡힌 위임 감시(스위치) → 닫힘 훅을 놓친 하위 작업 맞춤 → 늦은 판정(스위치).
-//! - v1(`HARKROOM_DELEGATION_V2` 켜짐)이면 이어서 `sweepV2`: 자동 닫힘(idle·max_age) + 턴 끝 update 를 한 트랜잭션으로.
+//! - 15초마다: 못 잡힌 위임 감시(스위치) → 닫힘 훅을 놓친 하위 작업 맞춤 → 늦은 판정(스위치) → 닫힌 부름의 보고처 목적 다시 부르기
+//!   (P4, 목적 루프 `on`).
+//! - v1(언제나 — 옛 스위치 `HARKROOM_DELEGATION_V2` 는 걷었다)이면 이어서 `sweepV2`: 턴 끝 update 를 한 트랜잭션으로. 시간으로 닫던
+//!   자동 닫힘(idle 6시간·max_age 24시간)은 걷었다 — 의무는 보고·실패·중단·위임자 닫기·대체로만 닫힌다.
 //! - 신호(`inbox.updated`·`thread.reportWakes.changed`·대기 줄 `message.updated`)는 같은 트랜잭션의 outbox 로 — 커밋 뒤에만 나간다
 //!   ([`announce`]). TS 는 커밋 뒤에 직접 친다. 순서는 같다.
-//! - **스위치를 모르면 띄우지 않는다.** `HARKROOM_DELEGATION_V2` 가 없으면(`None`) v0/v1 을 고를 수 없으므로 `main.rs` 가 이 루프를
-//!   띄우지 않는다(TS 에 남는다 — `msg_post.rs` 의 위임 갈래와 같은 선택). 권한 표가 모자라도 띄우지 않는다.
+//! - 권한 표가 모자라면 `main.rs` 가 띄우지 않는다.
 use super::{GateResult, run_gated};
 use crate::core::turn_settle::fold_wakes_for_delegation;
 use crate::core::wake_preempt::{Preempted, announce};
@@ -21,14 +22,8 @@ use std::time::Duration;
 pub const DELEGATION_SWEEP_INTERVAL: Duration = Duration::from_secs(15);
 /// TS `DELEGATION_SWEEP_BATCH`.
 pub const DELEGATION_SWEEP_BATCH: i64 = 20;
-/// TS `DELEGATION_IDLE_SEC`.
-pub const DELEGATION_IDLE_SEC: i32 = 6 * 60 * 60;
-/// TS `DELEGATION_MAX_AGE_SEC`.
-pub const DELEGATION_MAX_AGE_SEC: i32 = 24 * 60 * 60;
 /// TS `DELEGATION_UPDATE_QUIET_SEC`.
 pub const DELEGATION_UPDATE_QUIET_SEC: i32 = 60;
-/// TS `DELEGATION_UPDATE_LIMIT`.
-pub const DELEGATION_UPDATE_LIMIT: i32 = 40;
 
 /// 이 루프가 쓰는 권한 — homelab GRANT 와 같아야 한다. 없으면 `main.rs` 가 루프를 띄우지 않는다(TS 에 남는다).
 pub const DELEGATION_DEADLINE_PRIVILEGES: &[(&str, &str)] = &[
@@ -56,66 +51,76 @@ pub const DELEGATION_DEADLINE_PRIVILEGES: &[(&str, &str)] = &[
 pub const DELEGATION_DEADLINE_SEQUENCE_PRIVILEGES: &[(&str, &str)] =
     &[("event_outbox_id_seq", "USAGE")];
 
-/// TS `MARK_SETTLED_QUIETLY_SQL`.
-const MARK_SETTLED_QUIETLY_SQL: &str = "update team_delegation d set notified_at = now() \
-     where d.id = any($1::uuid[]) and d.notified_at is null \
-       and not exists (select 1 from team_delegation_item i where i.delegation_id = d.id and i.outcome is null)";
+/// V3 — 진행 소식 깨움을 걷는 스위치의 이름(`HARKROOM_NO_PROGRESS_WAKE`, 기본 꺼짐).
+pub const NO_PROGRESS_WAKE_ENV: &str = crate::core::switches::NO_PROGRESS_WAKE.key;
 
-/// TS `autoCloseDelegations` — 보고 뒤 idle, 만든 지 max_age 면 `closed`. 깨우지 않는다. 닫은 의무 수.
-pub async fn auto_close(conn: &mut sqlx::PgConnection) -> Result<u64, sqlx::Error> {
-    Ok(auto_close_ids(conn).await?.0)
+/// 스위치 글자 → 걷는가(순수). `on` 만 켬이다.
+pub fn parse_no_progress_wake(raw: Option<&str>) -> bool {
+    raw.is_some_and(|v| v.trim().eq_ignore_ascii_case("on"))
 }
 
-/// [`auto_close`] 의 몸통 — 닫은 의무 수와 그 위임 id 들(F1b 가 마지막 자기 조각인지 본다).
-async fn auto_close_ids(conn: &mut sqlx::PgConnection) -> Result<(u64, Vec<String>), sqlx::Error> {
-    let idle: Vec<String> = sqlx::query_scalar(
-        "update team_delegation_item \
-            set outcome = 'closed', closed_reason = 'idle', update_pending_message_id = null, update_pending_at = null \
-          where outcome = 'reported' and coalesce(last_activity_at, closed_at) < now() - make_interval(secs => $1) \
-          returning delegation_id::text",
-    )
-    .bind(DELEGATION_IDLE_SEC)
-    .fetch_all(&mut *conn)
-    .await?;
-    let aged: Vec<String> = sqlx::query_scalar(
-        "update team_delegation_item i \
-            set outcome = 'closed', closed_reason = 'max_age', closed_at = coalesce(i.closed_at, now()), \
-                update_pending_message_id = null, update_pending_at = null \
-           from team_delegation d \
-          where d.id = i.delegation_id and (i.outcome is null or i.outcome = 'reported') \
-            and d.created_at < now() - make_interval(secs => $1) \
-          returning i.delegation_id::text",
-    )
-    .bind(DELEGATION_MAX_AGE_SEC)
-    .fetch_all(&mut *conn)
-    .await?;
-    // A1 측정 — 위임 결말(자동 닫힘). 기록만. 롤백되면 한 번 더 적힐 수 있다(근삿값).
-    crate::core::measure::delegation_outcomes(&idle, "closed", Some("idle"));
-    crate::core::measure::delegation_outcomes(&aged, "closed", Some("max_age"));
-    // D1 그림자 — 자동으로 닫힌 의무의 하위 작업(이미 끝난 작업은 그대로). 이 tx 밖(다른 연결)에서 돈다. 기록만.
-    crate::core::work_shadow::delegation_closed(&idle, None, "closed", Some("idle"));
-    crate::core::work_shadow::delegation_closed(&aged, None, "closed", Some("max_age"));
-    let n = (idle.len() + aged.len()) as u64;
-    let ids: Vec<String> = idle.into_iter().chain(aged).collect();
-    if !ids.is_empty() {
-        sqlx::query(MARK_SETTLED_QUIETLY_SQL)
-            .bind(&ids)
-            .execute(&mut *conn)
-            .await?;
-        // 나이로 닫힌 미결 담당을 위임 글의 열린 목록에서 뺀다(idle 은 이미 보고한 담당이라 목록이 그대로다).
-        crate::core::turn_settle::sync_open_announce(conn, &ids).await?;
+/// 그 위임자에게 유효한 스위치와, 그 값이 시험 범위 줄에서 왔는가(`switches::read_traced`). 이 스위치가 바꾸는 것은 위임자의 깨움이라
+/// 주체는 위임자다 — `lead` 는 위임 행(`team_delegation.lead_account_id`)에서 읽은 값만 준다.
+pub fn no_progress_wake_for(lead: &str) -> (bool, bool) {
+    let r =
+        crate::core::switches::read_traced(&crate::core::switches::NO_PROGRESS_WAKE, Some(lead));
+    (parse_no_progress_wake(Some(r.value)), r.trial)
+}
+
+/// update 로 실린 글이 「진행 소식」인가(순수) — 결과 글(`message.report`·`message.fail`, `meta.kind` 가 `report`·`failure`)이 아닌 것 전부.
+/// 결과 글은 결말이다(보고된 의무에 온 다음 보고·닫힌 위임에 늦게 온 보고) — 스위치와 상관없이 위임자를 깨운다.
+/// 물음은 이 길로 오지 않는다: `expect: "reply"` 의 첫 답은 의무를 닫으며 깨우고, 카드·`agent.call` 은 제 inbox 줄로 깨운다.
+pub fn is_progress_news(meta_kind: Option<&str>) -> bool {
+    !matches!(meta_kind, Some("report" | "failure"))
+}
+
+/// update 한 건의 측정 줄(순수) — 글 본문·핸들은 싣지 않는다. 스위치 값이 시험 범위 줄에서 왔을 때만(`trial`) 시험 표지를 붙인다.
+pub fn update_event(
+    delegation: &str,
+    lead: &str,
+    root: &str,
+    progress: bool,
+    woke: bool,
+    (no_progress_wake, trial): (bool, bool),
+) -> crate::core::measure::Event {
+    let mut detail = serde_json::json!({
+        "news": if progress { "progress" } else { "result" },
+        "woke": woke,
+        "noProgressWake": no_progress_wake,
+    });
+    if trial {
+        detail[crate::core::switch_trial::TRIAL_MARK] = serde_json::json!(true);
     }
-    Ok((n, ids))
+    crate::core::measure::Event {
+        kind: crate::core::measure::KIND_DELEGATION_UPDATE,
+        account_id: Some(lead.to_owned()),
+        thread_root_id: Some(root.to_owned()),
+        ref_id: Some(delegation.to_owned()),
+        detail: Some(detail),
+        ..Default::default()
+    }
 }
 
 /// TS `flushDelegationUpdates` — 턴이 끝난 담당의 대기 중 update 를 위임자 inbox 로. 깨운 위임자는 `out.woke` 에.
+/// 스위치 [`NO_PROGRESS_WAKE_ENV`] 가 켜져 있으면 진행 소식은 깨우지 않는다([`flush_updates_with`]).
 pub async fn flush_updates(
     conn: &mut sqlx::PgConnection,
     out: &mut Preempted,
 ) -> Result<(), sqlx::Error> {
-    let due: Vec<(String, String, String, String, String, i32)> = sqlx::query_as(
+    flush_updates_with(conn, out, no_progress_wake_for).await
+}
+
+/// [`flush_updates`] 의 몸 — 스위치는 줄마다 그 위임자로 읽는다(`switch` 는 위임자 → (켬, 시험 값인가)). 켜져 있으면 진행 소식([`is_progress_news`])은 대기 표시만 비우고 위임자의 inbox·깨움·
+/// update 횟수를 건드리지 않는다(V3). 그 글은 스레드에 그대로 있고 의무의 `last_activity_at` 도 글 쓸 때 이미 찍혔다 — 위임자는 다음에
+/// 깨어날 때 작업 사실 줄에서 본다. 거짓이면 옛 동작 그대로다. 어느 쪽이든 측정 줄 하나를 남긴다.
+pub async fn flush_updates_with(
+    conn: &mut sqlx::PgConnection,
+    out: &mut Preempted,
+    switch: impl Fn(&str) -> (bool, bool),
+) -> Result<(), sqlx::Error> {
+    let due: Vec<(String, String, String, String, String)> = sqlx::query_as(
         "select i.delegation_id::text, i.delegate_account_id::text, i.update_pending_message_id::text, \
-                d.lead_account_id::text, d.thread_root_id::text, i.update_count \
+                d.lead_account_id::text, d.thread_root_id::text \
            from team_delegation_item i \
            join team_delegation d on d.id = i.delegation_id \
           where i.update_pending_message_id is not null \
@@ -134,7 +139,7 @@ pub async fn flush_updates(
     .bind(DELEGATION_SWEEP_BATCH)
     .fetch_all(&mut *conn)
     .await?;
-    for (delegation, delegate, message, lead, root, count) in due {
+    for (delegation, delegate, message, lead, root) in due {
         sqlx::query(
             "update team_delegation_item set update_pending_message_id = null, update_pending_at = null \
               where delegation_id = $1::uuid and delegate_account_id = $2::uuid",
@@ -143,17 +148,29 @@ pub async fn flush_updates(
         .bind(&delegate)
         .execute(&mut *conn)
         .await?;
-        if count >= DELEGATION_UPDATE_LIMIT {
-            sqlx::query(
-                "update message set meta = coalesce(meta, '{}'::jsonb) || jsonb_build_object('delegationUpdateSkipped', 'limit') \
-                  where id = $1::uuid",
-            )
-            .bind(&message)
-            .execute(&mut *conn)
-            .await?;
+        // V3 — 결과 글이 아니면 진행 소식이다. 글이 지워졌으면(줄 없음) 옛 동작대로 둔다.
+        let meta_kind: Option<Option<String>> =
+            sqlx::query_scalar("select meta->>'kind' from message where id = $1::uuid")
+                .bind(&message)
+                .fetch_optional(&mut *conn)
+                .await?;
+        let progress = meta_kind
+            .as_ref()
+            .is_some_and(|k| is_progress_news(k.as_deref()));
+        let (no_progress_wake, trial) = switch(&lead);
+        let skip = no_progress_wake && progress;
+        crate::core::measure::record(update_event(
+            &delegation,
+            &lead,
+            &root,
+            progress,
+            !skip,
+            (no_progress_wake, trial),
+        ));
+        if skip {
             continue;
         }
-        // 읽지 않은 update 는 (위임자, 위임) 당 하나.
+        // 읽지 않은 update 는 (위임자, 위임) 당 하나 — 의무 하나의 update 횟수 상한은 두지 않는다(갈음이 묶음을 맡는다).
         let dropped: Vec<i64> = sqlx::query_scalar(
             "delete from inbox x using message m \
               where x.account_id = $1::uuid and x.reason = 'delegation_update' and x.read_at is null \
@@ -194,7 +211,17 @@ pub async fn flush_updates(
             .await?;
         }
         // 넣었든 바꿔 적었든 깨움 행을 맞춘다.
-        crate::core::wake_write::along_one(conn, &message, &lead).await?;
+        let stamp = crate::core::wake_origin::delegation_news(
+            conn,
+            &lead,
+            &delegation,
+            &delegate,
+            &message,
+        )
+        .await;
+        crate::core::wake_write::along_one(conn, &message, &lead, &stamp).await?;
+        // W1 — update 로 위임자를 깨운 행에 그 위임 id 를 찍는다(찍기만).
+        crate::core::delegation_thread::stamp_wake(conn, &message, &lead, &delegation).await;
         sqlx::query(
             "update team_delegation_item set update_count = update_count + 1 \
               where delegation_id = $1::uuid and delegate_account_id = $2::uuid",
@@ -209,14 +236,12 @@ pub async fn flush_updates(
     Ok(())
 }
 
-/// TS `sweepV2` — 자동 닫힘과 턴 끝 update 를 한 트랜잭션으로.
+/// TS `sweepV2` — 턴 끝 update 를 한 트랜잭션으로. 시간으로 의무를 닫던 자동 닫힘(보고 뒤 6시간 idle·만든 지 24시간 max_age)은
+/// 걷었다 — 의무는 담당의 보고·실패·중단, 위임자의 닫기, 같은 담당에게 새로 넘김(superseded)으로만 닫힌다. 옛 행의 `idle`·`max_age`
+/// 까닭은 그대로 읽힌다.
 async fn sweep_v2(pool: &PgPool) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let (_, closed) = auto_close_ids(&mut tx).await?;
     let mut out = Preempted::default();
-    // F1b — 자동 닫힘이 마지막 자기 조각을 닫았으면 보류해 둔 형제와 함께 한 번 깨운다. 스위치가 꺼져 있으면 아무것도 하지 않는다.
-    out.woke
-        .extend(crate::core::split_collect::after_quiet_close(&mut tx, &closed).await?);
     flush_updates(&mut tx, &mut out).await?;
     // TS 는 깨운 위임자를 `new Set` 으로 한 번씩만 친다.
     let mut seen = std::collections::HashSet::new();
@@ -234,18 +259,16 @@ pub async fn sweep(pool: &PgPool, v2: bool) -> Result<(), sqlx::Error> {
     // FX2b — 판정을 놓친 턴 끝을 늦게 판정한다(60초에 한 번, 스위치 `HARKROOM_LATE_JUDGE` 가 꺼져 있으면 아무것도 하지 않는다).
     // 맞춤 뒤에 돈다 — 방금 뒤늦게 닫힌 아래 작업의 윗 작업을 다음 훑기에서 줍는다. 실패는 그 안에서 삼킨다.
     crate::core::turn_end_judge::late_sweep().await;
+    // P4 — 닫힌 부름의 보고처 목적을 다시 부른다(닫힌 지 3분이 지나도록 위임자가 보고처에 쓰지 않았을 때 한 번).
+    // 목적 루프가 `on` 이 아니면 아무것도 하지 않는다.
+    crate::core::objective_loop::sweep_report_to().await;
     if v2 {
         sweep_v2(pool).await?;
     }
     Ok(())
 }
 
-/// `HARKROOM_DELEGATION_V2` 를 읽는다 — 값이 없으면 `None`(루프를 띄우지 않는다). 낱말은 TS 와 같다.
-pub fn v2_switch(raw: Option<&str>) -> Option<bool> {
-    crate::core::msg_post::delegation_v2(raw)
-}
-
-/// 15초마다 문지기 아래서 sweep. `v2` 는 기동 때 읽은 `HARKROOM_DELEGATION_V2`(값이 있을 때만 띄운다).
+/// 15초마다 문지기 아래서 sweep. `v2` 는 언제나 참이다(`main.rs`) — 시험이 v0 길을 볼 때만 거짓을 준다.
 pub fn spawn(gate: PgPool, pool: PgPool, v2: bool) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut every = tokio::time::interval(DELEGATION_SWEEP_INTERVAL);
@@ -259,4 +282,55 @@ pub fn spawn(gate: PgPool, pool: PgPool, v2: bool) -> tokio::task::JoinHandle<()
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_on_drops_the_progress_wake() {
+        for raw in [
+            None,
+            Some(""),
+            Some("off"),
+            Some("1"),
+            Some("true"),
+            Some("shadow"),
+        ] {
+            assert!(!parse_no_progress_wake(raw), "{raw:?}");
+        }
+        for raw in [Some("on"), Some(" ON\n")] {
+            assert!(parse_no_progress_wake(raw), "{raw:?}");
+        }
+        assert_eq!(NO_PROGRESS_WAKE_ENV, "HARKROOM_NO_PROGRESS_WAKE");
+    }
+
+    #[test]
+    fn result_posts_are_not_progress_news() {
+        assert!(!is_progress_news(Some("report")));
+        assert!(!is_progress_news(Some("failure")));
+        assert!(is_progress_news(None));
+        assert!(is_progress_news(Some("ask")));
+        assert!(is_progress_news(Some("delegation")));
+        assert!(is_progress_news(Some("")));
+    }
+
+    #[test]
+    fn the_update_event_carries_ids_and_branches_only() {
+        let e = update_event("d", "l", "r", true, false, (true, false));
+        assert_eq!(e.kind, "delegation.update");
+        assert_eq!(e.ref_id.as_deref(), Some("d"));
+        assert_eq!(e.account_id.as_deref(), Some("l"));
+        assert_eq!(e.thread_root_id.as_deref(), Some("r"));
+        assert_eq!(
+            e.detail,
+            Some(serde_json::json!({ "news": "progress", "woke": false, "noProgressWake": true }))
+        );
+        let e = update_event("d", "l", "r", false, true, (false, false));
+        assert_eq!(e.detail.unwrap()["news"], "result");
+        // 시험 값이 적용된 줄에만 표지가 붙는다.
+        let e = update_event("d", "l", "r", true, false, (true, true));
+        assert_eq!(e.detail.unwrap()["trial"], true);
+    }
 }

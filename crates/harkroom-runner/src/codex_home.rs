@@ -9,7 +9,11 @@
 use std::fmt;
 use std::fs;
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+// Windows 파일 링크는 개발자 모드·관리자 권한이 없으면 실패한다 — 그때는 오류로 닫힌다(W4 실측에서 본다).
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file as symlink;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -24,6 +28,33 @@ pub fn is_account_name(s: &str) -> bool {
 }
 
 /// node `path.resolve(p)` — 상대 경로는 현재 디렉터리에 붙인다.
+#[cfg(windows)]
+fn resolve(p: &str) -> String {
+    // Windows 절대 경로(`C:\…`)를 유닉스 규칙으로 풀면 `/<cwd>/C:\…` 로 망가진다 — 오퍼레이터
+    // `codex_accounts::normalize` 와 같은 꼴(성분 단위로 `.`·`..` 만 접기)로 맞춘다.
+    use std::path::Component;
+    let p = Path::new(p);
+    // 드라이브 없는 `\\x`·`/x` 도 뿌리가 있으면 그대로 둔다(현재 디렉터리를 붙이지 않는다).
+    let joined = if p.is_absolute() || p.has_root() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(p)
+    };
+    let mut out = PathBuf::new();
+    for c in joined.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out.to_string_lossy().into_owned()
+}
+
+/// node `path.resolve(p)` — 상대 경로는 현재 디렉터리에 붙인다.
+#[cfg(not(windows))]
 fn resolve(p: &str) -> String {
     if p.starts_with('/') {
         return resolve_abs(p);
@@ -106,14 +137,20 @@ pub fn codex_auth_source(env: &Env) -> AuthSource {
     let Some(active) = active else {
         return system;
     };
-    let home = root.join(&active);
-    if fs::symlink_metadata(home.join("auth.json")).is_ok() {
-        AuthSource {
+    // H11a — 오퍼레이터가 옛 평평한 꼴을 `default` 풀로 옮겼으면 활성 계정은 `default/<active>` 에 있다(옮기는 중이면 둘 중 하나).
+    let found = [
+        root.join(&active),
+        root.join(harkroom_accounts::CODEX_DEFAULT_POOL)
+            .join(&active),
+    ]
+    .into_iter()
+    .find(|h| fs::symlink_metadata(h.join("auth.json")).is_ok());
+    match found {
+        Some(home) => AuthSource {
             home,
             account: Some(active),
-        }
-    } else {
-        system
+        },
+        None => system,
     }
 }
 
@@ -194,11 +231,8 @@ pub fn ensure_codex_home(
     source_home: &Path,
     known: &KnownHomes,
 ) -> Result<PathBuf, CodexHomeError> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(codex_home)?;
-    fs::set_permissions(codex_home, fs::Permissions::from_mode(0o700))?;
+    harkroom_os::privfs::create_dir_all_private(codex_home)?;
+    harkroom_os::privfs::set_dir_private(codex_home)?;
 
     let source_auth = source_home.join("auth.json");
     let target_auth = codex_home.join("auth.json");
@@ -308,8 +342,6 @@ fn auth_account_id(bytes: &[u8]) -> Option<String> {
 /// 쓰기는 원본 폴더의 임시 파일(0600) + rename 으로 원자적이다 — 도는 codex 가 반쯤 쓰인 로그인을 읽지 않는다.
 fn write_back_auth(file: &Path, source: &Path) -> bool {
     use std::io::{Read, Write};
-    use std::os::unix::fs::OpenOptionsExt;
-
     let Ok(src_meta) = fs::symlink_metadata(source) else {
         return false;
     };
@@ -317,11 +349,7 @@ fn write_back_auth(file: &Path, source: &Path) -> bool {
         return false;
     }
     // 링크를 따라가지 않고 연다 — 그새 링크로 바뀌었으면(다른 턴이 먼저 고쳤으면) 할 일이 없다.
-    let Ok(mut f) = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(file)
-    else {
+    let Ok(mut f) = harkroom_os::privfs::open_read_nofollow(file) else {
         return false;
     };
     let Ok(meta) = f.metadata() else {
@@ -351,11 +379,7 @@ fn write_back_auth(file: &Path, source: &Path) -> bool {
         _ => return false,
     }
     let tmp = PathBuf::from(format!("{}.tmp-{}", source.to_string_lossy(), tmp_suffix()));
-    let wrote = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
+    let wrote = harkroom_os::privfs::create_new_private(&tmp)
         .and_then(|mut t| {
             t.write_all(&bytes)?;
             t.sync_all()
@@ -369,17 +393,14 @@ fn write_back_auth(file: &Path, source: &Path) -> bool {
 
 /// 링크가 아닌 0700 폴더를 만든다(이미 있으면 권한만 맞춘다). 링크·폴더 아님이면 거절한다.
 fn private_dir(dir: &Path) -> io::Result<()> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
+    harkroom_os::privfs::create_dir_all_private(dir)?;
     if !fs::symlink_metadata(dir)?.file_type().is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "codex 홈 자리가 폴더가 아니다",
         ));
     }
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+    harkroom_os::privfs::set_dir_private(dir)
 }
 
 /// 계정마다의 격리 홈 뿌리 — 계정 없는 홈(`<state>/codex-home`)의 형제 `codex-homes`.
@@ -407,12 +428,47 @@ pub fn ensure_codex_account_home(
         return Err(CodexHomeError::InvalidAccountName);
     }
     let home = codex_account_homes_root(base_home).join(account);
-    private_dir(&home)?;
     let source_auth = codex_accounts_root(env).join(account).join("auth.json");
+    ensure_linked_home(base_home, home, &source_auth)
+}
+
+/// 풀 계정 홈의 뿌리(C1b) — 계정 없는 홈의 형제 `codex-pool-homes`. 평평한 계정 홈(`codex-homes`)과 이름이 겹치지 않게 따로 둔다.
+pub fn codex_pool_homes_root(base_home: &Path) -> PathBuf {
+    base_home
+        .parent()
+        .unwrap_or(Path::new("/"))
+        .join("codex-pool-homes")
+}
+
+/// 풀 계정 하나의 격리 홈(`codex-pool-homes/<풀>/<계정>`, C1b) — [`ensure_codex_account_home`] 과 같은 규칙인데 로그인 원본이
+/// 계정 축이 준 **그 풀 계정 폴더의 `auth.json`** 이다(`active.json` 을 읽지 않는다). 시도마다 계정이 바뀌어도 그 시도의 홈은
+/// 그 계정 로그인만 가리킨다. `sessions` 는 계정 없는 홈의 것을 같이 쓴다 — 계정을 넘겨도 스레드 세션이 이어진다.
+/// 풀·계정 이름은 경로 칸이 된다 — 계정 이름 문법 밖이면 `InvalidAccountName`(턴을 띄우지 않는다).
+pub fn ensure_codex_pool_account_home(
+    base_home: &Path,
+    pool: &str,
+    account: &str,
+    account_dir: &Path,
+) -> Result<(PathBuf, AuthFileFix), CodexHomeError> {
+    if !is_account_name(account) || !is_account_name(pool) {
+        return Err(CodexHomeError::InvalidAccountName);
+    }
+    let home = codex_pool_homes_root(base_home).join(pool).join(account);
+    private_dir(home.parent().unwrap_or(Path::new("/")))?;
+    ensure_linked_home(base_home, home, &account_dir.join("auth.json"))
+}
+
+/// 계정 홈 하나를 맞춘다 — `auth.json` 링크는 `source_auth` 만, `sessions` 는 계정 없는 홈의 것을 가리킨다.
+fn ensure_linked_home(
+    base_home: &Path,
+    home: PathBuf,
+    source_auth: &Path,
+) -> Result<(PathBuf, AuthFileFix), CodexHomeError> {
+    private_dir(&home)?;
     let link = home.join("auth.json");
     let wrote_back = fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_file())
-        && write_back_auth(&link, &source_auth);
-    let fix = match (point_link(&link, &source_auth)?, wrote_back) {
+        && write_back_auth(&link, source_auth);
+    let fix = match (point_link(&link, source_auth)?, wrote_back) {
         (true, true) => AuthFileFix::WroteBack,
         (true, false) => AuthFileFix::Discarded,
         (false, _) => AuthFileFix::None,

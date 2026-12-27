@@ -205,6 +205,7 @@ impl AttemptParts for Parts {
             exit_code: code,
             timed_out: false,
             tail: String::new(),
+            injected: true,
         })
     }
 
@@ -334,6 +335,7 @@ fn parts(w: &World, log: &Log, secrets: bool, exits: Vec<i32>) -> Parts {
             workspace_dir: w.ws.clone(),
             home: w.home.clone(),
             turn_pi_home: None,
+            sandbox_missing: false,
         }),
         readonly_query: false,
         queried_bridge: Vec::new(),
@@ -874,7 +876,9 @@ fn pi_omp_lane_without_thread_home_refuses_before_keys() {
         ("lanepihome", AgentHarness::Pi, true),
         ("laneompready", AgentHarness::Omp, true),
     ] {
-        let w = world(tag);
+        let mut w = world(tag);
+        // 켠 길 — 플래그가 켜지면 pi·omp 도 전과 같이 준비까지 간다.
+        w.env.insert("HARKROOM_EXTRA_HARNESSES".into(), "on".into());
         let log: Log = Log::default();
         let link = link_of(Arc::clone(&log));
         let client = HarkroomRestClient::new(&link);
@@ -928,6 +932,42 @@ fn pi_omp_lane_without_thread_home_refuses_before_keys() {
             "{tag}"
         );
         assert!(a.parts.borrow().lane_envs.is_empty(), "{tag}");
+    }
+}
+
+/// 지금 안 쓰는 하네스는 플래그가 없으면 준비·열쇠·비밀 전에 닫힌다 — 다른 하네스로 바꿔 돌리지 않는다.
+#[test]
+fn closed_harness_is_refused_before_anything_is_prepared() {
+    for h in [
+        AgentHarness::Opencode,
+        AgentHarness::Kilo,
+        AgentHarness::Pi,
+        AgentHarness::Omp,
+    ] {
+        let w = world(&format!("off-{}", h.as_str()));
+        let log: Log = Log::default();
+        let link = link_of(Arc::clone(&log));
+        let client = HarkroomRestClient::new(&link);
+        let notice = Notice {
+            log: Arc::clone(&log),
+            lease: w.lease.clone(),
+        };
+        let p = parts(&w, &log, false, vec![0]);
+        let mut a = attempt(&w, &client, &notice, true, p);
+        a.harness = h;
+        let mut d = false;
+        let Err(err) = a.run(&target(), None, true, &mut d) else {
+            panic!("{}: 꺼진 하네스인데 돌았다", h.as_str());
+        };
+        assert_eq!(err.harness_off, Some(h.as_str()));
+        assert!(!d);
+        assert!(log.lock().unwrap().is_empty(), "{:?}", log.lock().unwrap());
+        assert_eq!(
+            crate::mention_run::TurnError::into_turn_end(err),
+            crate::mention_settle::TurnEnd::HarnessOff {
+                harness: h.as_str()
+            }
+        );
     }
 }
 
@@ -1212,4 +1252,34 @@ fn list_with_turn_keys_ends_even_on_panic() {
     }));
     assert!(r.is_err());
     assert!(ended.get());
+}
+
+/// B1 — linux 에서 격리 도구(bwrap)가 없으면 키를 받지 않고, 계획·띄우기 없이 `sandbox_missing` 으로 접는다.
+#[test]
+fn lane_without_bwrap_refuses_before_keys() {
+    let w = world("lanebwrap");
+    let log: Log = Log::default();
+    let link = link_of(Arc::clone(&log));
+    let client = HarkroomRestClient::new(&link);
+    let notice = Notice {
+        log: Arc::clone(&log),
+        lease: w.lease.clone(),
+    };
+    let lane = FakeLane(Arc::clone(&log));
+    let mut p = parts(&w, &log, false, vec![0]);
+    p.lane_pre.as_mut().unwrap().sandbox_missing = true;
+    let mut a = attempt(&w, &client, &notice, true, p).with_lane(&lane);
+    let mut d = false;
+    assert!(a.run(&target(), None, true, &mut d).is_err());
+    assert_eq!(
+        *log.lock().unwrap(),
+        [
+            "bind".to_string(),
+            "prepare t-1 -".into(),
+            "outcome".into(),
+            "setup_failed sandbox_missing".into(),
+            "unbind".into(),
+        ]
+    );
+    assert!(a.parts.borrow().lane_envs.is_empty());
 }

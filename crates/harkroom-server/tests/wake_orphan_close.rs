@@ -26,8 +26,8 @@ async fn wake(
     at: i32,
 ) -> String {
     sqlx::query_scalar(
-        "insert into wake (account_id, message_id, reason, inbox_id, state, created_at, closed_at) \
-         select $1::uuid, $2::uuid, 'mention', $3, $4, t.at, \
+        "insert into wake (origin, account_id, message_id, reason, inbox_id, state, created_at, closed_at) \
+         select 'human_post', $1::uuid, $2::uuid, 'mention', $3, $4, t.at, \
                 case when $4 in ('done', 'canceled') then t.at + interval '1 minute' end \
            from (select $5::timestamptz + make_interval(secs => $6) as at) t \
          returning id::text",

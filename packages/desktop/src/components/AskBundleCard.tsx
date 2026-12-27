@@ -4,11 +4,13 @@ import { useActiveStore } from '../state/communities';
 import { selectAccountNames, type AccountNames } from '../lib/accountNames';
 import { getController, type BundleAcceptResult } from '../state/controller';
 import { quoteLine } from './AskCard';
-import { useT } from '../i18n/useT';
+import { useLocale, useT } from '../i18n/useT';
+import { askHoldable } from '../lib/askHold';
 import type { Translate } from '../i18n';
 import { answerErrorText, cardContextText, MandateLineBody, readRootSource, type CardSource } from './MandateLineBody';
 import { elsewhereResult, lineResultKey, standingResultOf } from './AskCard';
 import { serverCardClose } from '../lib/cardClose';
+import { useWindowView } from '../state/windowView';
 
 /**
  * **묶음 카드**(선택 카드 P1, 2026-10-10, 스레드 596146cc). 관리 에이전트가 여러 에이전트의 사람 앞 카드를 한 장에
@@ -105,9 +107,20 @@ function BundleCardBody({ message, items }: { message: MessageRow; items: AskBun
     setPicking(null);
     if (err) setRowError(rootId, answerErrorText(err, t));
   };
-  /** 답하지 않기 — 원 카드의 그 버튼과 같은 문. 묶음은 서버의 `message.updated` 로 다시 읽는다. */
+  /**
+   * 줄을 답 없이 닫는다 — 원 카드의 그 줄과 같은 문. 보류할 수 있는 카드(사람 앞 보통 카드)는 「보류」(`held`)로,
+   * 그 밖은 옛 「답하지 않기」로 닫는다. 묶음은 서버의 `message.updated` 로 다시 읽고, 줄은 원본의 `closedReason` 으로 그린다.
+   */
   const decline = async (root: MessageRow) => {
     setRowError(root.id, null);
+    const ask = readAskMeta(root.meta);
+    if (ask && askHoldable(root, ask.to)) {
+      const fail = await getController().holdAsk(root.id, root.channelId);
+      if (fail && alive.current) {
+        setRowError(root.id, t(fail === 'not_allowed' ? 'cardUi.holdNotAllowed' : fail === 'rejected' ? 'cardUi.holdRejected' : 'speech.bundle.pickFailed'));
+      }
+      return;
+    }
     try {
       await getController().api.closeAsk(root.channelId, root.id);
     } catch {
@@ -177,7 +190,9 @@ type RowState =
   | { kind: 'replied'; root: MessageRow; note: string | null; noteBy: string | null; by: string | null }
   | { kind: 'superseded' }
   | { kind: 'expired' }
-  | { kind: 'declined' };
+  | { kind: 'declined' }
+  /** 사람이 보류했다(s406) — 줄은 남고 「그래도 고르기」로 다시 고를 수 있다. */
+  | { kind: 'held'; root: MessageRow; at: string | null };
 
 function rowState(item: AskBundleItem, root: MessageRow | 'unavailable' | undefined, decideHere: boolean): RowState {
   // 표지(`link`)는 옛 서버에서만 뜻이 있다 — 새 서버의 권한 줄은 원본을 읽고 나서 정한다.
@@ -202,6 +217,7 @@ function rowState(item: AskBundleItem, root: MessageRow | 'unavailable' | undefi
   if (ask.closedReason === 'superseded') return { kind: 'superseded' };
   // 권한 요청 시한이 지나 서버가 닫았다(스레드 65f3b26e) — 「답 없이 닫힘」으로 말하면 없던 결정을 읽힌다.
   if (ask.closedReason === 'expired') return { kind: 'expired' };
+  if (ask.closedReason === 'held' && ask.closedAt != null) return { kind: 'held', root, at: ask.closedAt };
   if (ask.closedAt != null) return { kind: 'declined' };
   return { kind: 'open', root };
 }
@@ -226,8 +242,20 @@ function BundleRow({ item, state, accounts, t, canPick, canDecide, collapsed, on
   bundle: MessageRow; error: string | null; result?: BundleAcceptResult;
 }) {
   const asker = nameOf(accounts, item.askerId, t);
-  const goOriginal = () => { void getController().openMessage(item.rootId); };
+  // 누른 창만 움직인다 — 새 창이면 그 창(또는 원래 카드의 스레드 창), 메인이면 메인(2026-12-09 소유자 신고).
+  const view = useWindowView();
+  const goOriginal = () => { void view.openMessage(item.rootId).catch(() => {}); };
   const settled = state.kind !== 'open' && state.kind !== 'link' && state.kind !== 'loading' && state.kind !== 'decide';
+  const locale = useLocale();
+  // 보류한 줄을 「그래도 고르기」로 다시 폈다 — 원 카드의 그것과 같다. 보류 줄은 다시 서지 않는다.
+  const [pickAnyway, setPickAnyway] = useState(false);
+  const pickRoot = state.kind === 'open' || (state.kind === 'held' && pickAnyway) ? state.root : null;
+  const holdable = pickRoot != null && state.kind === 'open' && askHoldable(pickRoot, readAskMeta(pickRoot.meta)!.to);
+  const heldTime = (() => {
+    if (state.kind !== 'held' || !state.at) return '';
+    const d = new Date(state.at);
+    return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+  })();
   return (
     <li data-testid={`ask-bundle-row-${item.rootId}`} data-state={state.kind} className="px-2 py-1.5">
       <div className="flex items-baseline gap-2">
@@ -249,9 +277,23 @@ function BundleRow({ item, state, accounts, t, canPick, canDecide, collapsed, on
         )}
       </div>
 
-      {state.kind === 'open' && (
+      {state.kind === 'held' && !pickAnyway && (
+        <div className="mt-0.5 flex flex-wrap items-baseline gap-x-1.5">
+          <span data-testid={`ask-bundle-held-${item.rootId}`} className="text-meta text-fg-muted">{t('cardUi.status.held', { time: heldTime ? `· ${heldTime}` : '' }).trim()}</span>
+          {canDecide && (
+            <button
+              type="button" data-testid={`ask-bundle-pick-anyway-${item.rootId}`}
+              className="rounded-sm px-1 text-meta text-fg-subtle underline decoration-dotted underline-offset-2 hover:text-fg-muted"
+              onClick={() => setPickAnyway(true)}
+            >
+              {t('speech.ask.pickAnyway', { n: readAskMeta(state.root.meta)!.options.length })}
+            </button>
+          )}
+        </div>
+      )}
+      {pickRoot && (
         <div className="mt-1 flex flex-wrap gap-1">
-          {readAskMeta(state.root.meta)!.options.map((o) => (
+          {readAskMeta(pickRoot.meta)!.options.map((o) => (
             <button
               key={o.id} type="button" disabled={!canPick}
               data-testid={`ask-bundle-option-${item.rootId}-${o.id}`}
@@ -263,13 +305,16 @@ function BundleRow({ item, state, accounts, t, canPick, canDecide, collapsed, on
               {o.recommended && <span className="ml-1 text-fg-subtle">· {t('speech.bundle.recommended')}</span>}
             </button>
           ))}
-          <button
-            type="button" data-testid={`ask-bundle-decline-${item.rootId}`} disabled={!canPick}
-            className="rounded-sm px-1 text-meta text-fg-subtle underline underline-offset-2 hover:text-fg-muted disabled:opacity-60"
-            onClick={() => onDecline(state.root)}
-          >
-            {t('speech.ask.decline')}
-          </button>
+          {state.kind === 'open' && (
+            <button
+              type="button" data-testid={`ask-bundle-decline-${item.rootId}`} data-hold={holdable ? 'true' : undefined} disabled={!canPick}
+              title={holdable ? t('cardUi.holdWhy') : undefined}
+              className={`rounded-sm px-1 text-meta text-fg-subtle underline underline-offset-2 hover:text-fg-muted disabled:opacity-60 ${holdable ? 'decoration-dotted' : ''}`}
+              onClick={() => onDecline(pickRoot)}
+            >
+              {holdable ? t('speech.bundle.hold') : t('speech.ask.decline')}
+            </button>
+          )}
           <button
             type="button" data-testid={`ask-bundle-reply-${item.rootId}`}
             className="ml-auto rounded-sm px-1 text-meta text-fg-subtle underline decoration-dotted underline-offset-2 hover:text-fg-muted"
@@ -284,7 +329,7 @@ function BundleRow({ item, state, accounts, t, canPick, canDecide, collapsed, on
           <MandateLineBody
             message={state.root} src={state.src} canChoose={canDecide}
             optionIds={readAskMeta(state.root.meta)!.options.map((o) => o.id)} answeredWith={null} closedReason={null} supersededBy={null}
-            contextText={cardContextText(state.root)}
+            contextText={cardContextText(state.root, t)}
             decideHere={{
               answer: (optionId) => getController().answerBundleItem(bundle.id, bundle.channelId, item.rootId, optionId),
               once: async (body) => { await getController().api.answerBundleItem(bundle.channelId, bundle.id, item.rootId, 'approve_once', body); return {}; },
@@ -322,7 +367,8 @@ function BundleRow({ item, state, accounts, t, canPick, canDecide, collapsed, on
       {error && <p role="alert" data-testid={`ask-bundle-error-${item.rootId}`} className="mt-0.5 text-meta text-danger">{error}</p>}
       {result && result.outcome !== 'answered' && result.outcome !== 'resolved' && (
         <p data-testid={`ask-bundle-skip-${item.rootId}`} data-outcome={result.outcome} className="mt-0.5 text-meta text-fg-muted">
-          {t(`speech.bundle.skip.${result.outcome}`)}
+          {/* 이 줄에 단추가 없으면(원 스레드 링크뿐) 「이 줄에서 골라 줘」라고 하지 않는다. */}
+          {t(result.outcome === 'skipped_link' && state.kind === 'link' ? 'speech.bundle.skip.inThread' : `speech.bundle.skip.${result.outcome}`)}
         </p>
       )}
     </li>

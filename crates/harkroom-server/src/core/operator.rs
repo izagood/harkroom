@@ -128,6 +128,8 @@ impl OperatorCore {
         );
         // CR4 — hello 의 계정 풀 이름을 실행 자격 줄로 세운다. 권한이 없으면 조용히 꺼진다.
         super::operator_pools::spawn(core.write.clone(), core.hub.clone());
+        // C4 — hello·capabilities 의 「깔린 하네스」마다 기기 로그인 줄을 세운다. 권한이 없으면 조용히 꺼진다.
+        super::operator_logins::spawn(core.write.clone(), core.hub.clone());
         super::operator_assign::spawn_resync(core.clone());
         // E2a — 깨움 전달(그림자). 권한이 없으면 조용히 꺼진다.
         super::wake_deliver::spawn(
@@ -135,6 +137,8 @@ impl OperatorCore {
             core.hub.clone(),
             super::wake_deliver::WAKE_DELIVER_INTERVAL,
         );
+        // X4b — 반납 알림. 권한이 없으면 띄우지 않는다(보내는 것은 단계 고르기가 `on` 일 때만).
+        super::release_nudge::spawn(core.write.clone(), core.hub.clone());
         // I2b — 잡기 프레임. 스위치가 꺼져 있으면 `work_claim_disabled` 로만 답한다.
         super::work_claim_frames::spawn(core.write.clone(), core.hub.clone());
         super::operator_frames::spawn(
@@ -297,7 +301,9 @@ pub async fn upgrade(
     ws: WebSocketUpgrade,
 ) -> Response {
     let hash = auth.credential_hash.unwrap_or_default();
-    ws.on_upgrade(move |socket| run(core, socket, op.id, hash))
+    ws.on_upgrade(crate::direct::carry_socket(move |socket| {
+        run(core, socket, op.id, hash)
+    }))
 }
 
 async fn run(core: Arc<OperatorCore>, socket: WebSocket, operator_id: String, token_hash: String) {
@@ -391,6 +397,7 @@ pub fn routes(
     auth: crate::auth::AuthPools,
     cors: Arc<crate::cors::Cors>,
 ) -> crate::route_table::Routes<()> {
+    use super::operator_device_key as device_key;
     use super::operator_rest as rest;
     use crate::route_table::Table;
     let auth_layer = || axum::middleware::from_fn_with_state(auth.clone(), crate::auth::layer);
@@ -399,6 +406,14 @@ pub fn routes(
         .post("/operators/register-codes", rest::register_code)
         .post("/operators/claim", rest::claim)
         .get("/operators/self", rest::self_view)
+        .post(
+            "/operators/self/device-key/challenge",
+            device_key::challenge,
+        )
+        .get("/operators/self/device-key", device_key::show)
+        .put("/operators/self/device-key", device_key::register)
+        .delete("/operators/self/device-key", device_key::remove_self)
+        .delete("/operators/{id}/device-key", device_key::remove_by_id)
         .get("/operators/{id}/capabilities", rest::capabilities)
         .get("/operators/{id}/upgrades", rest::upgrades)
         .patch("/operators/{id}", rest::rename)
@@ -412,6 +427,11 @@ pub fn routes(
             super::operator_assign::delete_assignment,
         )
         .get("/accounts/agents", super::operator_stop::list_agents)
+        .get("/accounts/agent-states", super::agent_activity::states)
+        .get(
+            "/accounts/agents/{id}/activity",
+            super::agent_activity::activity,
+        )
         .post("/accounts/agents/{id}/stop", super::operator_stop::stop)
         .post(
             "/accounts/agents/{id}/stop/undo",

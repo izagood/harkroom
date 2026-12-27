@@ -1255,6 +1255,99 @@
       ]
     },
     {
+      "name": "choice-option-label-40",
+      "note": "agent tier: option label at the 40 code point cap",
+      "valid": true,
+      "actions": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "p"
+                ]
+              },
+              {
+                "id": "p",
+                "component": "ChoicePicker",
+                "options": [
+                  {
+                    "label": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                    "value": "a"
+                  },
+                  {
+                    "label": "Plan B",
+                    "value": "b"
+                  }
+                ],
+                "label": "Which plan?",
+                "allowedClickers": "requester"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "choice-option-label-41",
+      "note": "agent tier keeps the 40 code point cap on option labels (choiceOptionLabel is 200 only for server_choice)",
+      "valid": false,
+      "code": "schema",
+      "actions": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "p"
+                ]
+              },
+              {
+                "id": "p",
+                "component": "ChoicePicker",
+                "options": [
+                  {
+                    "label": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                    "value": "a"
+                  },
+                  {
+                    "label": "Plan B",
+                    "value": "b"
+                  }
+                ],
+                "label": "Which plan?",
+                "allowedClickers": "requester"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
       "name": "button-label-40",
       "note": "v2: label at the 40 code point cap (Korean)",
       "valid": true,

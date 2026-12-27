@@ -1,4 +1,4 @@
-//! `harkroom-operator-rs register <baseUrl> <code> [--name <이름>] [--home <dir>] [--app-data <dir>]` — 사람이 터미널에서
+//! `harkroom-operator register <baseUrl> <code> [--name <이름>] [--home <dir>] [--app-data <dir>]` — 사람이 터미널에서
 //! 등록 코드(설정 › Operators 가 발급, 5분·1회)를 이 머신의 오퍼레이터 등록으로 바꾼다(P1a, Node 오퍼레이터 걷기 앞 단계).
 //!
 //! 정본은 TS 옛 Node 오퍼레이터(P3 에서 지움)의 `src/cli.ts`(`parseCliArgs` 의 `register`·`register`·`registerViaRunningOperator`)와
@@ -22,6 +22,7 @@ use crate::forward::Transport;
 use crate::index::{parse_index, read_roots_index, roots_index_path};
 use crate::local_agents::LocalAgents;
 use crate::local_register::{RegisterInput, claim_transport, register};
+use harkroom_os::ipc::Stream;
 use harkroom_roots::{
     COMMUNITY_ROOT_HASH_FALLBACK_LENGTH, COMMUNITY_ROOT_HASH_LENGTH, CommunityRootResolution,
     DAEMON_PROTOCOL_VERSION, OperatorRootsIndex, SOCKET_PATH_LIMIT_BYTES, community_root_hash,
@@ -30,14 +31,13 @@ use harkroom_roots::{
 };
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
 /// TS `APP_IDENTIFIER` — Tauri `identifier` 와 같다.
 pub const APP_IDENTIFIER: &str = "app.harkroom.desktop";
 
-pub const USAGE: &str = "사용법: harkroom-operator-rs register <baseUrl> <code> [--name <이름>] [--home <dir>] [--app-data <dir>]";
+pub const USAGE: &str = "사용법: harkroom-operator register <baseUrl> <code> [--name <이름>] [--home <dir>] [--app-data <dir>]";
 
 /// 도는 오퍼레이터 답을 기다리는 시한. 그쪽이 claim(30초)을 하므로 그보다 넉넉히 둔다.
 pub const LIVE_TIMEOUT: Duration = Duration::from_secs(45);
@@ -127,6 +127,12 @@ pub fn default_app_data(env: &dyn Fn(&str) -> Option<String>, home: &str) -> Str
     let home = Path::new(home);
     let dir = if cfg!(target_os = "macos") {
         home.join("Library").join("Application Support")
+    } else if cfg!(windows) {
+        // Tauri `app_data_dir` 는 Windows 에서 Roaming AppData(`%APPDATA%`) 아래다.
+        env("APPDATA")
+            .filter(|d| !d.is_empty())
+            .map(Into::into)
+            .unwrap_or_else(|| home.join("AppData").join("Roaming"))
     } else {
         env("XDG_DATA_HOME")
             .filter(|d| !d.is_empty())
@@ -217,21 +223,11 @@ pub fn ensure_instance_root(app_data: &str, base_url: &str) -> Result<String, St
 
 /// 색인을 옆 파일에 쓰고 바꿔 끼운다(반쯤 쓰인 색인은 `serve` 가 거절한다). 폴더를 새로 만들면 0700 이다.
 fn write_index(app_data: &str, path: &str, doc: &Value) -> Result<(), String> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let fail = |e: std::io::Error| format!("오퍼레이터 색인을 못 썼다({e}): {path}");
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(app_data)
-        .map_err(fail)?;
+    harkroom_os::privfs::create_dir_all_private(std::path::Path::new(app_data)).map_err(fail)?;
     let tmp = format!("{path}.{}.tmp", std::process::id());
     let body = serde_json::to_string_pretty(doc).map_err(|e| format!("{e}"))? + "\n";
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)
+    let written = harkroom_os::privfs::open_truncate_private(std::path::Path::new(&tmp))
         .and_then(|mut f| f.write_all(body.as_bytes()))
         .and_then(|()| std::fs::rename(&tmp, path));
     written.map_err(|e| {
@@ -249,10 +245,25 @@ pub fn register_via_running_operator(
     timeout: Duration,
 ) -> Result<Option<Value>, String> {
     let paths = daemon_endpoint_paths(root);
+    #[cfg(unix)]
     let Ok(token) = std::fs::read_to_string(&paths.token_path) else {
         return Ok(None);
     };
-    let Ok(sock) = UnixStream::connect(&paths.socket_path) else {
+    // Windows 는 토큰을 내 소유·비공개 DACL·보통 파일일 때만 읽는다(`account_cli` 와 같은 확인). 아니면 도는 오퍼레이터가
+    // 없는 것으로 치고 파일 길로 간다.
+    #[cfg(windows)]
+    let Ok(Some(token)) = crate::account_cli::read_socket_token(&paths.token_path) else {
+        return Ok(None);
+    };
+    // account CLI 와 같은 확인 — 엔드포인트 폴더가 내 소유의 닫힌 폴더가 아니면 「도는 오퍼레이터 없음」으로 파일 길로 간다.
+    #[cfg(windows)]
+    if crate::account_cli::check_endpoint_dir(&paths.dir).is_err() {
+        return Ok(None);
+    }
+    let Ok(addr) = crate::connect_addr::connect_address(root, &paths) else {
+        return Ok(None);
+    };
+    let Ok(sock) = Stream::connect(&addr) else {
         return Ok(None);
     };
     let _ = sock.set_read_timeout(Some(timeout));
@@ -490,7 +501,7 @@ pub fn success_lines(r: &Registered, serve_cmd: &str, standing: &Standing) -> St
     let runner_note = if serve_cmd.contains(" --runner-command ") {
         ""
     } else {
-        "\n러너는 이 실행 파일 옆의 harkroom-runner-rs 로 뜬다(그 파일이 없으면 배정이 와도 러너를 못 띄운다)."
+        "\n러너는 이 실행 파일 옆의 harkroom-runner 로 뜬다(그 파일이 없으면 배정이 와도 러너를 못 띄운다)."
     };
     let tail = "그다음 설정 › 에이전트 상세에서 이 오퍼레이터를 배정하면 러너가 뜬다.";
     match standing {
@@ -512,7 +523,7 @@ pub fn success_lines(r: &Registered, serve_cmd: &str, standing: &Standing) -> St
 /// 이 실행 파일과 그 옆의 러너 사이드카(있을 때만).
 fn self_and_runner() -> (String, Option<String>) {
     let Ok(exe) = std::env::current_exe() else {
-        return ("harkroom-operator-rs".to_string(), None);
+        return ("harkroom-operator".to_string(), None);
     };
     let runner = exe
         .parent()
@@ -584,7 +595,8 @@ pub fn register_main(
 mod tests {
     use super::*;
     use crate::forward::HttpReply;
-    use std::os::unix::net::UnixListener;
+    #[cfg(unix)]
+    use harkroom_os::ipc::Listener;
     use std::sync::Mutex;
 
     const URL: &str = "http://c.example.com";
@@ -691,10 +703,19 @@ mod tests {
         let none = |_: &str| None;
         let want = if cfg!(target_os = "macos") {
             "/h/Library/Application Support/app.harkroom.desktop"
+        } else if cfg!(windows) {
+            "/h\\AppData\\Roaming\\app.harkroom.desktop"
         } else {
             "/h/.local/share/app.harkroom.desktop"
         };
         assert_eq!(default_app_data(&none, "/h"), want);
+        if cfg!(windows) {
+            let roaming = |k: &str| (k == "APPDATA").then(|| r"C:\U\AppData\Roaming".to_string());
+            assert_eq!(
+                default_app_data(&roaming, "/h"),
+                r"C:\U\AppData\Roaming\app.harkroom.desktop"
+            );
+        }
     }
 
     #[test]
@@ -758,13 +779,19 @@ mod tests {
         );
         assert_eq!(cmd, format!("/b/op serve --base-url {URL}"));
         let lines = success_lines(&r, &cmd, &Standing::App);
-        assert!(lines.starts_with(&format!(
-            "등록됐다: mac (op-1) @ {URL} — 설정: {}/operator/operator.json",
-            r.root
-        )));
+        assert!(
+            lines.starts_with(&format!(
+                "등록됐다: mac (op-1) @ {URL} — 설정: {}",
+                Path::new(&r.root)
+                    .join("operator")
+                    .join("operator.json")
+                    .display()
+            )),
+            "{lines}"
+        );
         // 도는 오퍼레이터가 없었다 — `run` 이 아니라 이 커뮤니티의 `serve` 명령을 보인다(P1b 안 A).
         assert!(lines.contains(&format!("\n  /b/op serve --base-url {URL}\n")));
-        assert!(lines.contains("옆의 harkroom-runner-rs 로 뜬다"));
+        assert!(lines.contains("옆의 harkroom-runner 로 뜬다"));
         assert!(!lines.contains(" run"));
         // 저장소 안 틀 파일 경로를 가리키지 않는다 — 설치된 기기에는 그 파일이 없다.
         assert!(!lines.contains("template"));
@@ -833,7 +860,7 @@ mod tests {
         let app_data = "/Users/a/Library/Application Support/dev.harkroom.app";
         assert_eq!(
             serve_command(
-                "/Apps/My Apps/Harkroom.app/Contents/MacOS/harkroom-operator-rs",
+                "/Apps/My Apps/Harkroom.app/Contents/MacOS/harkroom-operator",
                 Some("/Apps/My Apps/Harkroom.app/Contents/MacOS/harkroom-runner"),
                 URL,
                 app_data,
@@ -841,7 +868,7 @@ mod tests {
                 app_data
             ),
             format!(
-                "'/Apps/My Apps/Harkroom.app/Contents/MacOS/harkroom-operator-rs' serve --base-url {URL} \
+                "'/Apps/My Apps/Harkroom.app/Contents/MacOS/harkroom-operator' serve --base-url {URL} \
                  --app-data '/Users/a/Library/Application Support/dev.harkroom.app' \
                  --runner-command '/Apps/My Apps/Harkroom.app/Contents/MacOS/harkroom-runner'"
             )
@@ -911,6 +938,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     /// 가짜 도는 오퍼레이터 — 받은 줄을 돌려주고 `replies` 를 차례로 쓴다.
     fn fake_operator(
         root: &str,
@@ -920,7 +948,7 @@ mod tests {
         let paths = daemon_endpoint_paths(root);
         std::fs::create_dir_all(&paths.dir).unwrap();
         std::fs::write(&paths.token_path, format!("{token}\n")).unwrap();
-        let listener = UnixListener::bind(&paths.socket_path).unwrap();
+        let listener = Listener::bind(&paths.socket_path).unwrap();
         std::thread::spawn(move || {
             let (sock, _) = listener.accept().unwrap();
             let mut w = sock.try_clone().unwrap();
@@ -938,6 +966,7 @@ mod tests {
         })
     }
 
+    #[cfg(unix)]
     #[test]
     fn running_operator_claims_and_no_file_is_written() {
         let d = Dir::new();
@@ -948,7 +977,7 @@ mod tests {
         let paths = daemon_endpoint_paths(&root);
         std::fs::create_dir_all(&paths.dir).unwrap();
         std::fs::write(&paths.token_path, "sock-tok\n").unwrap();
-        let listener = UnixListener::bind(&paths.socket_path).unwrap();
+        let listener = Listener::bind(&paths.socket_path).unwrap();
         let reply = payload.clone();
         let h = std::thread::spawn(move || {
             let (sock, _) = listener.accept().unwrap();
@@ -1007,6 +1036,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn hello_refused_falls_back_to_file() {
         let d = Dir::new();
@@ -1033,6 +1063,7 @@ mod tests {
         srv.join().unwrap();
     }
 
+    #[cfg(unix)]
     /// 도는 오퍼레이터가 요청을 거절하면 그 사유로 끝낸다 — 1회용 코드를 파일 길에서 다시 쓰지 않는다.
     #[test]
     fn running_operator_refusal_is_final() {
@@ -1064,6 +1095,7 @@ mod tests {
         srv.join().unwrap();
     }
 
+    #[cfg(unix)]
     /// s337 — 한 기기에 같은 커뮤니티의 오퍼레이터 둘. 둘째는 `--app-data` 로 준 폴더 안에 뿌리를 잡고, 첫째의 토큰·설정을 건드리지 않는다.
     #[test]
     fn a_second_instance_registers_beside_the_first() {

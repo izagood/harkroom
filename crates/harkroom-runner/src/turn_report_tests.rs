@@ -63,6 +63,7 @@ fn report_to(channel: &str) -> WakeReportTo {
 
 fn promise<'a>(r: &'a WakeReportTo) -> ReportPromise<'a> {
     ReportPromise {
+        kind: PromiseKind::Wake,
         me_id: "me",
         report_to: r,
         base_seq: 10,
@@ -120,12 +121,12 @@ fn off_anchor_notice_links_each_thread_once() {
 
 #[test]
 fn report_missed_notice_drops_reason_when_null() {
-    let with = report_missed_notice(Some("사유X"), "anc", "", &[]);
+    let with = report_missed_notice(PromiseKind::Wake, Some("사유X"), "anc", "", &[]);
     assert!(with.contains("사유: 사유X"));
     assert!(
         with.ends_with("그 턴은 harkroom://message/anc 스레드에서 돌았다. 결과는 그쪽을 본다.")
     );
-    let without = report_missed_notice(None, "anc", "", &[]);
+    let without = report_missed_notice(PromiseKind::Wake, None, "anc", "", &[]);
     assert!(!without.contains("사유"));
     assert!(
         without.starts_with(
@@ -234,6 +235,7 @@ fn report_missed_reason_is_masked_and_mentions_defused() {
     let secret = "MOUNTEDsecretVALUE0123456789".to_string();
     let pat = "hrkp_runnerpat_abcdefghijklmnop";
     let n = report_missed_notice(
+        PromiseKind::Wake,
         Some(&format!(
             "@task_manager 에게 알릴 것 {pat} {secret}\n둘째 줄"
         )),
@@ -246,4 +248,47 @@ fn report_missed_reason_is_masked_and_mentions_defused() {
     assert!(reason_line.contains("＠task_manager"), "{reason_line}");
     assert!(!n.contains(pat) && !n.contains(&secret), "{n}");
     assert_eq!(n.lines().count(), 2, "사유는 한 줄로");
+}
+
+/// 부름 재설계 P3 — 부름 결말 약속은 사유 없이 「부름」 문구로, 같은 채널이어도 사유를 싣지 않는다.
+#[test]
+fn call_promise_missing_report_uses_call_wording() {
+    let r = report_to("c1");
+    let mut io = FakeIo::default();
+    let p = ReportPromise {
+        kind: PromiseKind::Call,
+        scheduled_turn_id: None,
+        reason: "",
+        ..promise(&r)
+    };
+    assert_eq!(
+        report_promise_check(&mut io, &p).unwrap(),
+        OwnReport::Missing
+    );
+    let (c, body, root, opts) = &io.fails[0];
+    assert_eq!((c.as_str(), root.as_str()), ("c1", "rt"));
+    assert!(
+        body.starts_with("이 스레드에 결과를 보고하기로 한 부름이 닫혀 그 결말로 깨어났지만 여기에 아무 말 없이 끝났다.\n"),
+        "{body}"
+    );
+    assert!(!body.contains("예약") && !body.contains("사유"), "{body}");
+    assert_eq!(
+        opts.what.as_deref(),
+        Some("부름의 보고처에 보고하지 않고 결말 턴이 끝났다")
+    );
+    // 기준선(결말 글 seq) 뒤의 내 글이 있으면 보고로 친다.
+    let mut io = FakeIo {
+        thread: vec![row("rep", "me", 11, "text", Some("rt"), Some("t-now"))],
+        ..FakeIo::default()
+    };
+    assert_eq!(
+        report_promise_check(&mut io, &p).unwrap(),
+        OwnReport::Found("rep".into())
+    );
+    assert!(io.fails.is_empty());
+    assert_eq!(
+        report_missed_notice(PromiseKind::Call, Some("무시"), "anc", "", &[]),
+        report_missed_notice(PromiseKind::Call, None, "anc", "", &[]),
+        "부름 갈래는 사유를 싣지 않는다"
+    );
 }

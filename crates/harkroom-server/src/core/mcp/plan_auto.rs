@@ -168,6 +168,10 @@ async fn set(
     if !manager_is(&doc, agent) {
         return Ok(Err("not_manager"));
     }
+    // 닫힌 계획(EC8)은 자동 진행으로 다시 돌리지 않는다 — 먼저 다시 연다(`closed: null`).
+    if crate::core::plan_dispose::plan_closed(&doc) {
+        return Ok(Err("plan_closed"));
+    }
     if !has_node(&doc, until) {
         return Ok(Err("unknown_until"));
     }

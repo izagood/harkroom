@@ -160,7 +160,8 @@ fn viewer_count_cancel_and_link_down() {
     let h = l.open_session(OpenSessionInput {
         on_viewer_count: Some(Arc::new(move |n| v.lock().unwrap().push(n))),
         on_cancel: Some(Arc::new(move |by: &str| {
-            c.lock().unwrap().push(by.to_string())
+            c.lock().unwrap().push(by.to_string());
+            true
         })),
         ..input()
     });
@@ -180,6 +181,79 @@ fn viewer_count_cancel_and_link_down() {
     assert_eq!(
         &*cancels.lock().unwrap(),
         &["jb".to_string(), "operator".to_string()]
+    );
+}
+
+/// F1: `session.cancel` 은 갈고리가 종료 신호를 보냈으면 `reached: true`, 모르는 세션·보낼 프로세스가 없는 세션이면 `reached: false` 로 답한다.
+/// 받은 것과 세션 시작(relay 세션 id)은 로그 줄로 남는다 — 「서버가 보냈다」와 「러너가 받았다」를 로컬 로그로 가르려고.
+#[test]
+fn session_cancel_acks_and_logs() {
+    let logs = Arc::new(Mutex::new(Vec::<String>::new()));
+    let lg = logs.clone();
+    let l = RelaySessions::new(
+        None,
+        Box::new(move |line: &str| lg.lock().unwrap().push(line.to_string())),
+    );
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let s = sent.clone();
+    l.set_sink(Arc::new(move |f: &Value| s.lock().unwrap().push(f.clone())));
+    let cancels = Arc::new(Mutex::new(Vec::<String>::new()));
+    let c = cancels.clone();
+    let h = l.open_session(OpenSessionInput {
+        on_cancel: Some(Arc::new(move |by: &str| {
+            c.lock().unwrap().push(by.to_string());
+            true
+        })),
+        ..input()
+    });
+    // 세션은 열려 있지만 도는 프로세스가 없는 턴(띄우기 전·시도 사이) — 갈고리가 「못 보냈다」로 답한다.
+    let idle = l.open_session(OpenSessionInput {
+        on_cancel: Some(Arc::new(|_| false)),
+        ..input()
+    });
+    let idle_sid = idle.session_id().to_string();
+    let sid = h.session_id().to_string();
+    l.on_frame(json!({"type": "session.cancel", "sessionId": sid, "byHandle": "lead"}));
+    l.on_frame(json!({"type": "session.cancel", "sessionId": "gone", "byHandle": "lead"}));
+    l.on_frame(json!({"type": "session.cancel", "sessionId": idle_sid, "byHandle": "lead"}));
+    assert_eq!(&*cancels.lock().unwrap(), &["lead".to_string()]);
+    let acks: Vec<Value> = sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|f| f["type"] == "session.cancel.ack")
+        .cloned()
+        .collect();
+    assert_eq!(
+        acks,
+        vec![
+            json!({"type": "session.cancel.ack", "sessionId": sid, "reached": true}),
+            json!({"type": "session.cancel.ack", "sessionId": "gone", "reached": false}),
+            json!({"type": "session.cancel.ack", "sessionId": idle_sid, "reached": false}),
+        ]
+    );
+    let logs = logs.lock().unwrap();
+    assert!(
+        logs.iter()
+            .any(|x| x.contains("세션 시작") && x.contains(&sid)),
+        "{logs:?}"
+    );
+    assert!(
+        logs.iter().any(|x| x.contains("session.cancel 받음")
+            && x.contains(&sid)
+            && x.contains("종료 신호를 보냄")),
+        "{logs:?}"
+    );
+    assert!(
+        logs.iter().any(|x| x.contains("session.cancel 받음")
+            && x.contains(&idle_sid)
+            && x.contains("표지만")),
+        "{logs:?}"
+    );
+    assert!(
+        logs.iter()
+            .any(|x| x.contains("session.cancel 받음") && x.contains("gone") && x.contains("버림")),
+        "{logs:?}"
     );
 }
 
@@ -288,7 +362,8 @@ fn wire_give_up_cancels_sessions_then_calls_previous_hook() {
     let o1 = order.clone();
     let _h = l.open_session(OpenSessionInput {
         on_cancel: Some(Arc::new(move |by: &str| {
-            o1.lock().unwrap().push(format!("cancel:{by}"))
+            o1.lock().unwrap().push(format!("cancel:{by}"));
+            true
         })),
         on_viewer_count: Some(Arc::new({
             let o = order.clone();
@@ -403,4 +478,59 @@ fn accepts_input_restated_from_plan_only_on_change() {
         types(&sent),
         ["session.started", "session.started", "session.ended"]
     );
+}
+
+/// P2a C — 작업 턴은 세션 정보에 `workId` 를 싣는다([중단] 뒤 서버 settle 이 그 작업 범위로만 정리한다).
+/// 작업이 없거나 빈 값이면 칸 자체가 없다(꺼짐 = 옛 세션 정보와 같다). 재알림(restate)도 같은 정보를 쓴다.
+#[test]
+fn session_info_carries_work_id_only_for_work_turns() {
+    let (l, sent) = ledger(None);
+    let _a = l.open_session(OpenSessionInput {
+        work_id: Some("w1".into()),
+        ..input()
+    });
+    let _b = l.open_session(input());
+    let _c = l.open_session(OpenSessionInput {
+        work_id: Some(String::new()),
+        ..input()
+    });
+    let frames = sent.lock().unwrap().clone();
+    assert_eq!(frames[0]["session"]["workId"], "w1");
+    for f in &frames[1..3] {
+        assert!(!f["session"].as_object().unwrap().contains_key("workId"));
+    }
+    let announced = l.announce();
+    let with_work: Vec<_> = announced
+        .iter()
+        .filter(|s| s.get("workId").is_some())
+        .collect();
+    assert_eq!(with_work.len(), 1);
+    assert_eq!(with_work[0]["workId"], "w1");
+}
+
+/// 멘션 턴은 띄운 글의 id 를 `causeMessageId` 로 싣는다(서버가 세션과 턴 임대를 잇는 값). 재접속 알림에도 같은 값이 남고,
+/// 없거나 빈 값이면 칸 자체가 없다.
+#[test]
+fn session_info_carries_the_cause_message_only_when_given() {
+    let (l, sent) = ledger(None);
+    let _a = l.open_session(OpenSessionInput {
+        cause_message_id: Some("m1".into()),
+        ..input()
+    });
+    let _b = l.open_session(input());
+    let _c = l.open_session(OpenSessionInput {
+        cause_message_id: Some(String::new()),
+        ..input()
+    });
+    let frames = sent.lock().unwrap().clone();
+    assert_eq!(frames[0]["session"]["causeMessageId"], "m1");
+    for f in &frames[1..3] {
+        assert!(f["session"].get("causeMessageId").is_none());
+    }
+    let announced = l.announce();
+    let with: Vec<_> = announced
+        .iter()
+        .filter_map(|s| s.get("causeMessageId"))
+        .collect();
+    assert_eq!(with, ["m1"]);
 }

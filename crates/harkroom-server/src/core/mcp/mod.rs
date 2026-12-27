@@ -18,6 +18,7 @@ pub mod bg_complete;
 pub mod bg_write;
 pub mod db_retry;
 pub mod delegate_gate;
+pub mod disposal;
 pub mod grant_delegate;
 pub mod grant_writes;
 pub mod image_downscale;
@@ -37,6 +38,7 @@ pub mod permission_request;
 pub mod permission_scope;
 pub mod piece_verdict;
 pub mod plan_auto;
+pub mod plan_close;
 pub mod plan_input;
 pub mod plan_read;
 pub mod plan_write;
@@ -48,9 +50,15 @@ pub mod respond;
 pub mod route;
 pub mod search;
 pub mod skill_propose;
+pub mod switch_trial;
+pub mod thread_chain;
+pub mod thread_decision;
+pub mod thread_fact;
+pub mod thread_title;
 pub mod tools;
 pub mod ts_down;
 pub mod turn_cancel;
+pub mod turn_context;
 pub mod turn_wake;
 pub mod workitem;
 pub mod writes;
@@ -92,6 +100,7 @@ use Access::{Operator as O, Read as R, ReadSide as S, Write as W};
 pub const TOOLS: &[ToolSpec] = &[
     t("workspace.guide", R, true),
     t("account.me", R, true),
+    // 걷은 도구 — `tools/list` 에는 없다. 옛 러너의 부름에만 빈 목록으로 답한다.
     t("agent.modelOptions", R, false),
     t("account.list", R, true),
     t("channel.list", R, true),
@@ -159,6 +168,14 @@ pub const TOOLS: &[ToolSpec] = &[
     t("objective.set", W, false),
     // PX5 — 리더의 조각 판정(수락·재시도·버림). 스위치가 꺼져 있으면 `piece_verdict_disabled` 로만 답한다.
     t("piece.verdict", W, false),
+    t("turn.context", R, false),
+    // EC5 — 스레드 공용 결정 장부(쓰기·뒤집기·읽기).
+    t("thread.decision", S, false),
+    // 스레드 자동 제목 2단계 — 첫 답 에이전트가 제목 한 줄을 한 번 적는다.
+    t("thread.title", W, false),
+    // C7b — 스레드 이어 가기: 이 스레드의 앞 스레드를 한 번 적는다.
+    t("thread.continue", W, false),
+    t("switch.trial", W, false),
 ];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {
@@ -230,6 +247,30 @@ mod tests {
             dispatch(&json!([call("channel.list")]), &["channel.list"]),
             Dispatch::Ts
         );
+    }
+
+    /// `tools/list`(골든 — TS 가 등록한 도구 전부)에 실린 도구는 모두 Rust 가 갈라 답한다. TS 가 내려간 뒤로 갈림
+    /// (`TOOLS` 표 + 각 `SERVED` 목록)에서 빠진 도구는 보이기만 하고 늘 `unsupported_call` 이 된다(TC12a `turn.context` 가 그랬다).
+    #[test]
+    fn every_listed_tool_is_served() {
+        let g: Value = serde_json::from_str(include_str!("../../../golden/mcp_tools_list.json"))
+            .expect("golden/mcp_tools_list.json");
+        let all = route::served(true, true);
+        let mut checked = 0;
+        for (_, list) in g.as_object().unwrap() {
+            let Some(text) = list.as_str() else { continue };
+            let v: Value = serde_json::from_str(text).unwrap();
+            for t in v["tools"].as_array().unwrap() {
+                let name = t["name"].as_str().unwrap();
+                checked += 1;
+                assert!(find(name).is_some(), "{name}: TOOLS 표에 없다");
+                assert!(
+                    all.contains(&name) || route::TURN_CANCEL.contains(&name),
+                    "{name}: 어느 SERVED 목록에도 없다"
+                );
+            }
+        }
+        assert!(checked > 0);
     }
 
     #[test]

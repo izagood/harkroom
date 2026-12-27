@@ -1,16 +1,13 @@
 //! 백그라운드 회차의 기억 쓰기(`memory.set`·`memory.archive`·`memory.merge`) — 옛 TS `mcpPlugin` 의 회차 감싸기를 옮긴다.
 //! 회차 상태(running·같은 계정)와 허용 도구는 [`super::route`] 의 앞부분이 이미 봤다. 여기서는:
 //! - core 쓰기·지우기를 거절한다(보관을 쓴다).
-//! - 회차당 쓰기 [`MAX_WRITES`] 건을 원자적으로 예약한다. 실패한 쓰기는 예약을 돌려준다.
+//! - 쓰기 건수를 원자적으로 센다(running 회차만, 건수 상한은 없다). 실패한 쓰기는 센 것을 돌려준다.
 //! - 바뀐 것을 `bg_job_change` 에 남긴다(에이전트 기억 화면의 기록·「이 회차 되돌리기」의 재료).
 use super::mem_body::Origin;
 use super::tools::err;
 use crate::auth::Account;
 use serde_json::Value;
 use sqlx::PgPool;
-
-/// TS `BG_MAX_WRITES`.
-pub const MAX_WRITES: i32 = 20;
 
 /// 이 몫이 기억 쓰기 권한 위에 더 쓰는 것.
 pub const BG_WRITE_PRIVILEGES: &[(&str, &str)] = &[
@@ -25,14 +22,13 @@ pub fn is_write(tool: &str) -> bool {
     matches!(tool, "memory.set" | "memory.archive" | "memory.merge")
 }
 
-const RESERVE_SQL: &str = "update bg_job set writes = writes + $3 \
-     where id = $1::uuid and account_id = $4::uuid and status = 'running' and writes + $3 <= $2";
+const RESERVE_SQL: &str = "update bg_job set writes = writes + $2 \
+     where id = $1::uuid and account_id = $3::uuid and status = 'running'";
 
-/// 쓰기 n 건을 한 번에 예약한다 — running 이 아니거나 상한을 넘으면 거짓이고 아무것도 안 센다.
+/// 쓰기 n 건을 한 번에 센다 — running 이 아니면 거짓이고 아무것도 안 센다.
 pub async fn reserve(pool: &PgPool, me: &str, job: &str, n: i32) -> Result<bool, sqlx::Error> {
     Ok(sqlx::query(RESERVE_SQL)
         .bind(job)
-        .bind(MAX_WRITES)
         .bind(n)
         .bind(me)
         .execute(pool)
@@ -177,10 +173,8 @@ pub async fn answer(
     };
     if !reserve(bg, &me.id, job, cost).await.ok()? {
         return Some(err(
-            "bg_write_limit",
-            &format!(
-                "이 회차의 기억 쓰기 상한({MAX_WRITES})에 닿았다 — 남은 것은 다음 회차에 맡기고 끝내라"
-            ),
+            "bg_job_not_running",
+            "이 회차는 이미 끝났다 — 더 쓰지 말고 끝내라",
         ));
     }
     let origin = Origin {

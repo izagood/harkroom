@@ -1,4 +1,5 @@
 use super::*;
+use std::fs;
 use std::sync::mpsc;
 use std::time::Instant;
 
@@ -73,6 +74,7 @@ fn url_needs_openai_prefix_and_terminator() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn success_emits_url_once_then_done_and_signed_in() {
     let root = tmpdir("ok");
@@ -151,6 +153,8 @@ fn only_one_login_at_a_time_even_across_accounts() {
     next(&rx);
 }
 
+// TERM 무시 자식은 유닉스 신호 시험이다 — Windows 는 TerminateProcess 하나뿐이라 유예 갈래가 없다.
+#[cfg(unix)]
 #[test]
 fn cancel_kills_term_ignoring_child_after_grace() {
     let root = tmpdir("kill");
@@ -180,6 +184,7 @@ fn shutdown_reaps_live_logins() {
     assert_eq!(l.live(), 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn rejects_bad_name_and_symlink_slot() {
     let root = tmpdir("bad");

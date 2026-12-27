@@ -50,6 +50,17 @@ export interface PlanStep {
   reviewAt?: string | null;
   /** 보류를 적은 때(ISO) — 서버가 찍는다. 입력으로는 받지 않는다. */
   heldAt?: string | null;
+  /** 인계 칸 — 그 단계를 이어 잡는 누구든 읽는 짧은 글(head·다음 할 일). report 의 「남은 것」이 채운다. */
+  handoff?: string | null;
+  /** 인계를 쓴 계정 id — 서버가 찍는다. 입력으로는 받지 않는다. */
+  handoffBy?: string | null;
+  /** 인계를 적은 때(ISO) — 서버가 찍는다. 입력으로는 받지 않는다. */
+  handoffAt?: string | null;
+  /**
+   * 단계 결과 칸(EC4) — 끝난(`done`)·뺀(`dropped`) 단계의 한 줄(160자). `message.report(planStepId)` 가 채우고(비면 본문 첫 줄),
+   * `at` 은 서버가 찍는다. 옛 서버는 싣지 않는다. 진행률은 아직 `state` 만 센다 — 뺀 단계도 done 으로 센다(화면 EC11 에서 정한다).
+   */
+  result?: PlanStepResult | null;
 }
 
 export interface PlanDoc {
@@ -80,13 +91,14 @@ export const PLAN_LIMITS = {
   groups: 200,
   steps: 1000,
   dependsOn: 8,
-  links: 10,
   goal: 200,
   title: 120,
   next: 300,
   blocked: 300,
   blockedReason: 300,
   hold: 300,
+  /** 단계 인계 칸(`handoff`). */
+  handoff: 600,
   /** 담당 용량(`capacity`)에 적을 수 있는 담당 수. */
   capacity: 50,
 } as const;
@@ -150,12 +162,14 @@ export function validatePlan(doc: PlanDoc): PlanValidation {
     }
   }
   for (const s of doc.steps) {
-    if (s.links.length > L.links) return fail({ code: 'limit_exceeded', what: 'links', limit: L.links, id: s.id });
     if (len(s.blockedReason) > L.blockedReason) {
       return fail({ code: 'limit_exceeded', what: 'blockedReason', limit: L.blockedReason, id: s.id });
     }
     if (len(s.hold) > L.hold) {
       return fail({ code: 'limit_exceeded', what: 'hold', limit: L.hold, id: s.id });
+    }
+    if (len(s.handoff) > L.handoff) {
+      return fail({ code: 'limit_exceeded', what: 'handoff', limit: L.handoff, id: s.id });
     }
   }
 
@@ -224,6 +238,12 @@ function findCycle(doc: PlanDoc): string[] | null {
 }
 
 // ── 파생 상태 ────────────────────────────────────────────────────────────────
+
+export interface PlanStepResult {
+  kind: 'done' | 'dropped';
+  text: string;
+  at?: string;
+}
 
 export interface PlanProgress {
   done: number;

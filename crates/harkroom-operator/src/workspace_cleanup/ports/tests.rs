@@ -1,4 +1,6 @@
 //! 진짜 git 으로 지우기 직전 검사(security c5 조건 1~3)를 본다.
+//! 유닉스만 — 지우기 판정이 `/` 경로만 받아(safe_target) Windows 에서는 후보가 생기지 않는다.
+#![cfg(unix)]
 use super::*;
 use crate::local_merge::{Exec, ExecResult};
 use crate::workspace_cleanup::{CleanupPr, PrState, ThreadRef};
@@ -136,6 +138,7 @@ fn check_blocks_dirty_unpushed_running() {
     assert_eq!(p.check(&it2, &HashSet::new()), Some(BlockReason::Unpushed));
 }
 
+#[cfg(unix)]
 #[test]
 fn remove_refuses_unregistered_symlink_main_and_protected() {
     let t = tmpdir();
@@ -189,6 +192,7 @@ fn remove_refuses_dirty_worktree_without_force() {
     assert!(Path::new(&wt).join("a").exists());
 }
 
+#[cfg(unix)]
 /// 부르면 `marker` 를 만드는 실행 파일 — 저장소 설정에 넣어 그것이 도는지 본다.
 fn trap(root: &Path, name: &str) -> (String, PathBuf) {
     let marker = root.join(format!("{name}.ran"));
@@ -203,6 +207,7 @@ fn trap(root: &Path, name: &str) -> (String, PathBuf) {
     (script.to_str().unwrap().to_string(), marker)
 }
 
+#[cfg(unix)]
 #[test]
 fn check_does_not_run_commands_from_repo_or_global_config() {
     let t = tmpdir();
@@ -232,6 +237,7 @@ fn check_does_not_run_commands_from_repo_or_global_config() {
     assert!(!marker.exists(), "저장소/전역 설정의 명령이 돌았다");
 }
 
+#[cfg(unix)]
 #[test]
 fn filter_config_blocks_check_and_keeps_deps() {
     let t = tmpdir();
@@ -281,6 +287,7 @@ fn remove_deps_goes_through_removal_guard() {
     assert!(!Path::new(&wt).join("node_modules").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn last_activity_does_not_call_signature_program() {
     let t = tmpdir();
@@ -314,6 +321,7 @@ fn last_activity_does_not_call_signature_program() {
     assert!(!marker.exists(), "서명 검사 프로그램이 돌았다");
 }
 
+#[cfg(unix)]
 #[test]
 fn check_does_not_enter_submodules() {
     let t = tmpdir();

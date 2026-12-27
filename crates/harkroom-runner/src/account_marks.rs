@@ -12,7 +12,6 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::account_assign::shared::{CLAUDE_ATTENTION_FILE, CLAUDE_AUTH_FILE};
@@ -24,12 +23,7 @@ fn write_marker(config_dir: &Path, file: &str, kind: &str, at_ms: u64) -> io::Re
     let body = serde_json::json!({ "kind": kind, "atMs": at_ms }).to_string();
     let res = (|| {
         use std::io::Write;
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&tmp)?;
+        let mut f = harkroom_os::privfs::create_new_private_nofollow(&tmp)?;
         f.write_all(body.as_bytes())?;
         f.sync_all()?;
         fs::rename(&tmp, &path)

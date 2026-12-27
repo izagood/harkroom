@@ -10,7 +10,7 @@
 use serde_json::Value;
 
 use crate::mention_scheduler::{
-    AskAnsweredWake, WakeTarget, ask_answered_wake, ask_closed_note, wake_target,
+    AskAnsweredWake, WakeReportTo, WakeTarget, ask_answered_wake, ask_closed_note, wake_target,
 };
 
 /// 델타 대신 실리는 깨움 사유(정본 `MentionTarget['wake']` — 세 사유가 같은 자리를 쓴다).
@@ -109,12 +109,81 @@ pub struct MentionTarget {
     pub delegated_by: Option<Value>,
     /// 수정으로 생긴 부름 — 고친 뒤의 본문을 델타와 무관하게 싣는다.
     pub edited_mention: Option<Value>,
+    /// 정리 회차 글(inbox `bg_round`)이면 그 회차 — 글의 `meta.bgRound`(서버 마이그 233). 이 턴은 지시문·프롬프트·권한을
+    /// 회차 것으로 갈아 끼운다([`crate::bg_executor::bg_round_prompt`]).
+    pub bg_round: Option<crate::bg_executor::BgJob>,
+    /// P2a C — 서버가 이 턴에 정한 작업(턴 키 `채널/뿌리#작업` 의 작업). 꺼짐·못 정함이면 `None`(스레드 전체).
+    pub work_id: Option<String>,
+    /// 이 부름을 시킨 사람(대표 줄의 `principalAccountId`). `None` 은 「모름」 — 소유자로 읽지 않는다. 아직 읽는 판정이 없다.
+    pub principal_account_id: Option<String>,
+    /// 이 스레드가 소유자 아닌 사람에게 불린 적이 있는가(`threadCalledByOthers`). `None` 은 「모름」(칸을 모르는 옛 서버 포함).
+    pub thread_called_by_others: Option<bool>,
+    /// 서버가 이 턴에 기억을 싣지 말라고 했다(`memoryWithheld`). 칸이 없으면 싣는다. 판정은 서버가 한다.
+    pub memory_withheld: bool,
+    /// 턴 맥락을 시킨 사람별로 가를 때 이 턴이 누구 쪽인가(`contextAsker` — `owner`·`unknown`·계정 id·`unread`). 칸이 없으면
+    /// 예전 그대로다. 판정은 서버가 한다.
+    pub context_asker: Option<String>,
 }
 
 impl MentionTarget {
+    /// 서버가 가른 문서만 실어야 하는 턴인가 — 소유자 아닌 사람의 일이면 로컬 조립을 쓰지 않고, 서버 문서를 못 받으면 띄우지 않는다.
+    pub fn context_required(&self) -> bool {
+        self.context_asker
+            .as_deref()
+            .is_some_and(|a| a != "owner" && a != "unknown")
+    }
+}
+
+/// 정리 회차 글의 inbox 사유.
+pub const BG_ROUND_REASON: &str = "bg_round";
+
+/// 사유는 `bg_round` 인데 글에서 회차를 읽지 못한다(서버 결함·판 어긋남) — 이 entry 는 **턴으로 띄우지 않는다**.
+/// 띄우면 회차 지시문·읽기 전용 대신 에이전트 지시문·정의 권한의 보통 턴(사람 없는 턴)이 된다. admit 이 읽음 처리만 한다.
+pub fn is_broken_bg_round(entry: &Value, mention: &Value) -> bool {
+    str_of(entry, "reason") == BG_ROUND_REASON && bg_round_of(mention).is_none()
+}
+
+/// 회차 글의 `meta.bgRound` → 회차. 꼴이 다르면(회차 id·종류 없음) 없음 — 그 entry 는 admit 이 띄우지 않는다
+/// ([`is_broken_bg_round`]).
+pub fn bg_round_of(mention: &Value) -> Option<crate::bg_executor::BgJob> {
+    let r = mention.get("meta")?.get("bgRound")?;
+    Some(crate::bg_executor::BgJob {
+        id: r.get("jobId")?.as_str()?.to_string(),
+        kind: r.get("kind")?.as_str()?.to_string(),
+        day: r
+            .get("day")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        input: r
+            .get("input")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default(),
+    })
+}
+
+impl MentionTarget {
+    /// P2a C — 턴 키에 붙은 작업을 싣는다(작업 없는 키면 그대로 `None`).
+    #[must_use]
+    pub fn with_turn_key(mut self, turn_key: &str) -> Self {
+        self.work_id = crate::mention_ledger::work_of_turn_key(turn_key).map(str::to_owned);
+        self
+    }
+
     /// `scheduledWake` — 예약 깨움일 때만 참(선택 답은 앞 대화가 필요하다).
     pub fn scheduled_wake(&self) -> bool {
         matches!(self.wake, Some(TargetWake::Scheduled(_)))
+    }
+
+    /// 부름 결말(`delegation_done`·`call_done`)로 깬 턴의 보고처 — 결말 요약의 `reportTo` 가 있고 그 스레드가 **이 앵커와 다를
+    /// 때만**(같은 스레드면 이 턴의 답이 곧 보고다). 부름 재설계 P3 의 안전줄·「보고하기로 했다」 줄이 읽는다.
+    pub fn call_report_to(&self) -> Option<WakeReportTo> {
+        let (channel_id, thread_root_id) = call_report_to_of(self.delegation.as_ref()?)?;
+        (thread_root_id != self.thread_root_id).then(|| WakeReportTo {
+            channel_id: channel_id.to_string(),
+            thread_root_id: thread_root_id.to_string(),
+        })
     }
 }
 
@@ -137,7 +206,7 @@ pub fn build_mention_target(
     anchor: &str,
     bundled: &[Value],
 ) -> MentionTarget {
-    let reason = str_of(entry, "reason");
+    let reason = legacy_reason(str_of(entry, "reason"));
     let meta = mention.get("meta").filter(|m| !m.is_null());
     let wake = match reason {
         "wake" => Some(TargetWake::Scheduled(wake_target(mention))),
@@ -176,7 +245,60 @@ pub fn build_mention_target(
             .and_then(Value::as_bool)
             .unwrap_or(false)
             .then(|| mention.clone()),
+        bg_round: (reason == BG_ROUND_REASON)
+            .then(|| bg_round_of(mention))
+            .flatten(),
+        work_id: None,
+        principal_account_id: entry
+            .get("principalAccountId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        thread_called_by_others: entry.get("threadCalledByOthers").and_then(Value::as_bool),
+        memory_withheld: entry.get("memoryWithheld").and_then(Value::as_bool) == Some(true),
+        context_asker: entry
+            .get("contextAsker")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
     }
+}
+
+/// 부름 재설계(agent.call 하나로)의 새 inbox 사유를 옛 이름으로 접는다 — 서버가 새 이름을 쓰기 전에 러너가 둘 다 받게(P2).
+/// `call_received`=`team_delegated` · `call_done`=`delegation_done` · `call_update`=`delegation_update` ·
+/// `call_followup`=`delegation_followup`. 그 밖의 사유는 그대로.
+pub fn legacy_reason(reason: &str) -> &str {
+    match reason {
+        "call_received" => "team_delegated",
+        "call_done" => "delegation_done",
+        "call_update" => "delegation_update",
+        "call_followup" => "delegation_followup",
+        other => other,
+    }
+}
+
+/// 부름 결말 요약(`InboxDelegationSummary`)의 부름 id — 새 이름 `callId` 가 있으면 그것, 없으면 옛 `delegationId`·`id`.
+pub fn call_id_of(summary: &Value) -> Option<&str> {
+    ["callId", "delegationId", "id"].iter().find_map(|k| {
+        summary
+            .get(*k)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    })
+}
+
+/// 부름 결말 요약의 보고처(`reportTo: {channelId, threadRootId}`) — 둘 다 있어야 `Some`. 쓰임은 [`MentionTarget::call_report_to`].
+pub fn call_report_to_of(summary: &Value) -> Option<(&str, &str)> {
+    let r = summary.get("reportTo")?;
+    let ch = r
+        .get("channelId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?;
+    let root = r
+        .get("threadRootId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?;
+    Some((ch, root))
 }
 
 #[cfg(test)]

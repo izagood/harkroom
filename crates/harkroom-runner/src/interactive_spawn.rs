@@ -253,6 +253,15 @@ fn session_materialized(
     }
 }
 
+/// H4 — 대화형 턴의 하네스: 터미널 풀 답이 실은 줄 하네스가 있으면 그것, 없으면 정의 하네스. 둘째 값은 정의와 달라졌는가
+/// (그러면 정의·스레드 모델을 버린다).
+pub fn terminal_harness(def: AgentHarness, pick: Option<AgentHarness>) -> (AgentHarness, bool) {
+    match pick {
+        Some(h) if h != def => (h, true),
+        _ => (def, false),
+    }
+}
+
 impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
     /// 새 터미널 턴을 띄운다(정본 `spawn`). 이미 도는 턴이 있으면 거기 붙는다(`created: false`).
     pub fn interactive_open(
@@ -276,11 +285,18 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
             .rest()
             .definition()
             .map_err(|e| format!("에이전트 정의를 읽지 못했다: {}", e.message))?;
-        let harness = def
+        let def_harness = def
             .get("harness")
             .and_then(Value::as_str)
             .and_then(AgentHarness::parse)
             .ok_or_else(|| "에이전트 정의의 하네스를 쓸 수 없다".to_string())?;
+        // 터미널 턴은 턴 칸을 잡지 않는다 — 그 스레드에 정해진 풀을 오퍼레이터에 따로 묻는다(CR5). H4 — 풀로 지나가면 그 줄의
+        // 하네스도 같이 온다: 멘션 턴과 같이 그 하네스로 뜬다(에이전트 하나 · 하네스 여럿). 없으면 정의 하네스(지금 그대로).
+        let (terminal_pool, pick_harness) = self.clients.rest().terminal_turn_pick(&key);
+        let (harness, switched) = terminal_harness(def_harness, pick_harness);
+        if !crate::adapter::harness_open(harness, &c.runner_env) {
+            return Err(crate::fail_text::harness_off_notice(harness.as_str()));
+        }
         let new_session_id = || -> Result<Option<String>, String> {
             Ok(preassigns_session_id(harness)
                 .map_err(|_| "이 하네스는 터미널 열기를 지원하지 않는다".to_string())?
@@ -288,17 +304,17 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
         };
         let rec = match self.store.get(&key) {
             // 하네스가 바뀌었으면 세션 기억만 버리고 작업 폴더는 재사용한다(멘션 턴과 같은 판단).
-            Some(r) if r.harness != harness => SessionRecord {
-                workspace_dir: r.workspace_dir,
-                session_id: new_session_id()?,
-                harness,
-                last_fed_seq: 0,
-                turns_run: 0,
-                claude_account: None,
-                claude_pool: None,
-                unseen_own_after_seq: None,
-                canceled_by: None,
-            },
+            // X5c — 앞 하네스의 세션은 그 하네스 칸에 넣어 두고, 이 하네스가 쓰던 세션이 있으면 잇는다.
+            Some(r) if r.harness != harness => {
+                let fresh = new_session_id()?;
+                let resumed = r.parked.contains_key(harness.as_str());
+                let mut n = r.switch_harness(harness, || fresh);
+                if !resumed {
+                    n.unseen_own_after_seq = None;
+                    n.canceled_by = None;
+                }
+                n
+            }
             Some(r) => r,
             None => {
                 let ws = crate::workspace::resolve_workspace_dir(
@@ -319,6 +335,8 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
                     claude_pool: None,
                     unseen_own_after_seq: None,
                     canceled_by: None,
+                    parked: Default::default(),
+                    asker: None,
                 }
             }
         };
@@ -326,22 +344,27 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
 
         // 사람이 연 터미널 턴도 스레드 지정 모델을 따른다(결정 7).
         let rest = self.clients.rest();
-        let turn_model = crate::thread_model::resolve_turn_model(
+        let mut turn_model = crate::thread_model::resolve_turn_model(
             Some(|r: &str| rest.thread_model(r)),
             def.get("model").and_then(Value::as_str),
             def.get("effort").and_then(Value::as_str),
             crate::thread_model::root_from_thread_key(&key),
             &mut |l| eprintln!("[interactive] {l}"),
         );
+        // 정의와 다른 하네스로 뜨면 스레드·정의 모델은 그 하네스 것이 아니다 — 그 하네스 기본으로 뜬다(멘션 턴의
+        // `lease_harness_onto` 와 같다. 대화형은 임대가 없어 서버 모델을 받지 않는다).
+        if switched {
+            turn_model.model = None;
+            turn_model.effort = None;
+        }
         // 계정 축도 이 모델로 고른다(모델별 주간 창).
         // 이 세션을 만든 계정을 따른다. 기록 계정이 지금 lane 에 없으면 lane 첫 계정(옛 동작).
         // 터미널 턴은 턴 칸을 잡지 않는다 — 그 스레드에 정해진 풀을 오퍼레이터에 따로 묻는다(CR5). 정해진 풀이 있으면 그 풀로만,
         // 못 풀거나 거절이면 띄우지 않는다(기동 축·기본 로그인으로 대신 돌지 않는다).
         let lane = crate::account_lane::terminal_lane(
-            self.clients.rest().terminal_turn_pool(&key),
-            self.accounts.as_deref(),
-            crate::adapter::account_pool_harness(harness)
-                == Some(harkroom_accounts::AccountHarness::Claude),
+            terminal_pool,
+            self.hub_for(harness).map(|h| h.as_ref()),
+            crate::adapter::turn_pool_capable(harness),
             &key,
             turn_model.model.as_deref(),
             || crate::account_lane::fallback_lane(&c.runner_env, &c.state_dir),
@@ -372,7 +395,21 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
             })
             .unwrap_or(MentionPermission::Auto);
         // codex 턴은 그 턴의 계정 홈으로 돈다(security S5, 멘션 턴과 같다). 못 정하면 홈을 비워 띄우지 않는다.
+        // C1b — 계정 축이 codex 풀 계정을 골랐으면 그 계정 홈(`codex-pool-homes/<풀>/<계정>`)으로만 돈다. 못 맞추면 띄우지 않는다.
+        let pool_account = account
+            .as_ref()
+            .filter(|_| {
+                harness == AgentHarness::Codex
+                    && crate::adapter::has_account_pool(harness).unwrap_or(false)
+            })
+            .and_then(|a| Some((a.pool.clone()?, a)));
         let codex_turn = match c.codex.as_ref() {
+            Some(cx) if harness == AgentHarness::Codex && pool_account.is_some() => {
+                let (pool, a) = pool_account.expect("위 갈래에서 본 값");
+                cx.for_pool_account(&pool, &a.name, &a.config_dir, &|l| eprintln!("{l}"))
+                    .map_err(|_| eprintln!("[interactive] codex 풀 계정 홈을 맞추지 못했다"))
+                    .ok()
+            }
             Some(cx) if harness == AgentHarness::Codex => cx
                 .for_turn(&|l| eprintln!("{l}"))
                 .map_err(|e| eprintln!("[interactive] codex 계정 홈을 맞추지 못했다: {e}"))
@@ -380,8 +417,55 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
             other => other.cloned(),
         };
         let codex_home = codex_turn.as_ref().map(|x| x.home.clone());
-        let opencode_home = c.opencode.as_ref().map(|x| x.home.clone());
-        let pi_home = c.pi.as_ref().map(|x| x.home.clone());
+        // H11c-2 B2 — opencode·kilo 도 계정 축이 그 하네스 것이고 풀 계정을 골랐으면 그 계정 홈(`opencode-pool-homes/<풀>/<계정>`)
+        // 으로만 돈다(멘션 턴의 `bind_opencode_attempt` 와 같다). 못 맞추면 띄우지 않는다 — 사람 로그인 홈으로 대신 돌지 않는다.
+        let opencode_home = match (
+            crate::adapter::xdg_app_for(harness),
+            account
+                .as_ref()
+                .filter(|_| crate::adapter::rotates_accounts(harness))
+                .and_then(|a| Some((a.pool.clone()?, a))),
+        ) {
+            (Some(app), Some((pool, a))) => {
+                let p = c
+                    .opencode
+                    .as_ref()
+                    .ok_or_else(|| "opencode 홈이 없다".to_string())?
+                    .for_pool_account(&pool, &a.name, &a.config_dir)
+                    .map_err(|e| e.to_string())
+                    .and_then(|p| p.before_turn(&app, None, None).map(|()| p))
+                    .map_err(|_| {
+                        eprintln!("[interactive] opencode 풀 계정 홈을 맞추지 못했다");
+                        "opencode 풀 계정 홈을 맞추지 못했다".to_string()
+                    })?;
+                Some(p.home)
+            }
+            _ => c.opencode.as_ref().map(|x| x.home.clone()),
+        };
+        // H11c-2 B3 — pi 도 계정 축이 pi 것이고 풀 계정을 골랐으면 그 계정 홈(`pi-pool-homes/<풀>/<계정>`)으로만 돈다(멘션 턴의
+        // `bind_pi_attempt` 와 같다). 홈은 여기서 지금 MCP 표로 짓는다. 못 맞추면 띄우지 않는다 — 사람 로그인 홈으로 대신 돌지 않는다.
+        let pi_home = match account
+            .as_ref()
+            .filter(|_| {
+                crate::adapter::uses_pi_home(harness) && crate::adapter::rotates_accounts(harness)
+            })
+            .and_then(|a| Some((a.pool.clone()?, a)))
+        {
+            Some((pool, a)) => {
+                let p =
+                    c.pi.as_ref()
+                        .ok_or_else(|| "pi 홈이 없다".to_string())?
+                        .for_pool_account(&pool, &a.name, &a.config_dir)
+                        .map_err(|e| e.to_string())
+                        .and_then(|p| p.ensure().map(|_| p))
+                        .map_err(|_| {
+                            eprintln!("[interactive] pi 풀 계정 홈을 맞추지 못했다");
+                            "pi 풀 계정 홈을 맞추지 못했다".to_string()
+                        })?;
+                Some(p.home)
+            }
+            None => c.pi.as_ref().map(|x| x.home.clone()),
+        };
         // codex 는 MCP 설정 파일을 못 받는다 — harkroom·avcs 밖 항목을 턴마다 다시 읽어 `-c` 로 싣는다(정본 `readTurnMcp`).
         let extra_mcp = extra_mcp_for(harness, Path::new(&self.mcp_config), &|l| eprintln!("{l}"));
         let plan = {
@@ -412,10 +496,9 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
         let accepts_input = crate::pty::accepts_pty_input(plan.stdin_file.as_deref());
 
         // 계정 칩 — 풀 표면이 있는 하네스에만, 이름 없이 순번만(계정 칩 A, #1039). 기록 계정을 따르면 그 계정의 풀로 센다.
-        let ranks = if crate::adapter::has_account_pool(harness).unwrap_or(false) {
+        let ranks = if crate::adapter::rotates_accounts(harness) {
             let snap = self
-                .accounts
-                .as_ref()
+                .hub_for(harness)
                 .map(|h| h.snapshot())
                 .unwrap_or_default();
             crate::turn_attempt_account::account_ranks(&snap, account.as_ref())
@@ -440,6 +523,9 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
                         agent_account_id: c.me_id.clone(),
                         channel_id: req.channel_id.clone(),
                         thread_root_id: Some(req.thread_root_id.clone()),
+                        // 인터랙티브 터미널은 스레드 단위다 — 작업을 밝히지 않는다(settle 은 옛 동작).
+                        work_id: None,
+                        cause_message_id: None,
                         harness: harness.as_str().to_string(),
                         mode: Some("interactive".into()),
                         accepts_input,
@@ -452,7 +538,9 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
                         on_cancel: Some(Arc::new(move |by: &str| {
                             eprintln!("[interactive] 사람이 조종을 끝냈다 — PTY 를 회수한다");
                             let acts = lock(&lc).life.cancel(by);
+                            let sent = acts.contains(&crate::interactive_life::Act::Terminate);
                             apply(&lc, acts);
+                            sent
                         })),
                     });
                     let id = h.session_id().to_string();
@@ -696,6 +784,15 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
 #[cfg(test)]
 mod roster_tests {
     use super::*;
+
+    /// H4: 터미널 풀 답의 줄 하네스가 있으면 그 하네스로 뜨고, 정의와 다르면 모델을 버리라고 알린다.
+    #[test]
+    fn terminal_harness_follows_the_pool_line() {
+        use AgentHarness::{ClaudeCode, Codex};
+        assert_eq!(terminal_harness(ClaudeCode, Some(Codex)), (Codex, true));
+        assert_eq!(terminal_harness(ClaudeCode, None), (ClaudeCode, false));
+        assert_eq!(terminal_harness(Codex, Some(Codex)), (Codex, false));
+    }
 
     #[test]
     fn end_line_marks_only_runner_reclaimed_sigterm() {

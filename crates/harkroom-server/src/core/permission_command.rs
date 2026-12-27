@@ -256,6 +256,45 @@ pub fn card_line(command: &str) -> Value {
         "limits": { "approve_once": { "untilMs": COMMAND_GRANT_TTL_MS, "uses": 1 } } })
 }
 
+/// 새 단추가 있는 명령 카드의 본문과, 줄 상자를 그리는 앱이 본문에서 뺄 두 줄(대상 · 경고).
+pub struct OfferBody {
+    pub body: String,
+    pub target_line: String,
+    pub warning_line: Option<String>,
+}
+
+/// 명령에 백틱이 있어도 한 덩이로 보이게 감싼다.
+pub fn offer_card_body(
+    agent_handle: &str,
+    command: &str,
+    warnings: &[&str],
+    files: &[MatchedFile],
+    offer: &crate::core::approval_line::Offer,
+    reason: &str,
+) -> OfferBody {
+    let heads = crate::core::permission_card::body_warning_line(warnings);
+    let warning_line = match (heads, offer.body_warning()) {
+        (Some(h), Some(w)) => Some(format!("{h} · {}", w.trim_start_matches("⚠ "))),
+        (h, w) => h.or(w),
+    };
+    let run = command.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(run + 1);
+    let pad = if run > 0 { " " } else { "" };
+    let target_line = format!("정확히 이 명령 하나 {fence}{pad}{command}{pad}{fence}");
+    let warn = warning_line
+        .as_ref()
+        .map_or(String::new(), |l| format!("\n{l}"));
+    OfferBody {
+        body: format!(
+            "권한 요청 · {agent_handle}\n{target_line}{warn}{}\n이유: {}",
+            files_block(files),
+            crate::core::permission_card::one_line_reason(reason)
+        ),
+        target_line,
+        warning_line,
+    }
+}
+
 /// TS `permissionCardOptions('command')`.
 pub fn card_options() -> Value {
     json!([{ "id": "approve_once", "label": "이번 한 번" }, { "id": "deny", "label": "거절" }])
@@ -272,6 +311,23 @@ mod tests {
             .into_bytes()
     }
     const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn offer_body_lines_can_be_lifted_out() {
+        let offer = crate::core::approval_line::offer("npm run build", false, false);
+        let b = offer_card_body("@a", "npm run build", &["runs_arbitrary"], &[], &offer, "r");
+        let lines: Vec<&str> = b.body.split('\n').collect();
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert_eq!(lines[1], b.target_line);
+        assert_eq!(Some(lines[2]), b.warning_line.as_deref());
+        assert_eq!(lines[2].matches('⚠').count(), 1);
+        let b = offer_card_body("@a", "echo `x`", &[], &[], &offer, "r");
+        assert!(
+            b.target_line.ends_with("`` echo `x` ``"),
+            "{}",
+            b.target_line
+        );
+    }
 
     #[test]
     fn header_shapes() {

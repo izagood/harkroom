@@ -339,6 +339,17 @@ pub async fn issue(
             "params: invalid uuid",
         );
     }
+    match super::principal_read::refuse_preview(&st.read, &me).await {
+        Ok(false) => {}
+        Ok(true) => {
+            return json_err(
+                StatusCode::FORBIDDEN,
+                super::principal_read::CODE,
+                "no preview while this agent works for someone other than its owner",
+            );
+        }
+        Err(e) => return internal(e),
+    }
     let att = match resolve_for(&st.read, &id, &me.id).await {
         Ok(Ok(a)) => a,
         Ok(Err(Denial::NotFound)) => {

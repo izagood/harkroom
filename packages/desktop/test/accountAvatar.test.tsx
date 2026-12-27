@@ -321,11 +321,11 @@ describe('#159 프로필 화면의 쓰기 경로', () => {
     await waitFor(() => expect(c.setAvatar).toHaveBeenCalledWith(expect.objectContaining({ source: { kind: 'file', file: file }, cropped: expect.any(Blob) }), expect.any(Function)));
   });
 
-  it('읽기 전용 안내가 사진은 바꿀 수 있다고 말한다', () => {
-    // 문구가 "아무것도 못 바꾼다"로 남으면, 바로 위에 있는 Upload 버튼과 어긋난다.
+  it('못 바꾼다는 말은 표시 이름 줄에만 있다', () => {
+    // 화면 전체에 대한 말로 남으면 사진·불리는 이름의 버튼과 어긋난다.
     fakeController();
     useAppStore.getState().set({ me: acc('u1', 'me') });
     render(<ProfileSettings onSignOut={() => {}} />);
-    expect(screen.getByTestId('profile-readonly-note').textContent).toMatch(/프로필 사진/);
+    expect(screen.getAllByText(/바꿀 수 없다/)).toHaveLength(1);
   });
 });

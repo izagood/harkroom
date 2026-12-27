@@ -69,6 +69,17 @@ async fn rows(pool: &PgPool, root: &str) -> Vec<Row> {
     .unwrap()
 }
 
+/// 위임 글의 `meta.delegation` — DB 에 지금 적힌 그대로.
+async fn deleg_meta(pool: &PgPool, message_id: &str) -> Value {
+    let text: String =
+        sqlx::query_scalar("select (meta->'delegation')::text from message where id = $1::uuid")
+            .bind(message_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
 /// 도구 결과(`content[0].text`)의 안쪽 JSON.
 fn inner(result: &str) -> Value {
     let v: Value = serde_json::from_str(result).unwrap();
@@ -81,10 +92,6 @@ async fn expect_makes_obligations_only_for_gate_passed_targets() {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return;
     };
-    // 스위치는 처음 읽힐 때 한 번만 읽힌다 — 이 바이너리의 시험은 이것 하나다.
-    unsafe {
-        std::env::set_var("HARKROOM_DELEGATION_V2", "on");
-    }
     let pool = PgPool::connect(&url).await.unwrap();
     let st = PostState {
         read: pool.clone(),
@@ -122,7 +129,7 @@ async fn expect_makes_obligations_only_for_gate_passed_targets() {
             .extend(extra.as_object().unwrap().clone());
         let (st, who) = (&st, who.clone());
         async move {
-            answer_call(st, &who, &args, None, None, false, true, false)
+            answer_call(st, &who, &args, None, None, false, true)
                 .await
                 .expect("answered")
         }
@@ -146,7 +153,6 @@ async fn expect_makes_obligations_only_for_gate_passed_targets() {
         None,
         false,
         true,
-        false,
     )
     .await
     .expect("answered");
@@ -160,7 +166,6 @@ async fn expect_makes_obligations_only_for_gate_passed_targets() {
         None,
         false,
         true,
-        false,
     )
     .await
     .expect("answered");
@@ -233,6 +238,13 @@ async fn expect_makes_obligations_only_for_gate_passed_targets() {
         json!([mate.id]),
         "{asked}"
     );
+    // 세울 때 담당 칸(`assigned`)도 같은 담당으로 선다 — 닫힌 뒤에도 남는 칸이다(아래).
+    assert_eq!(
+        v["message"]["meta"]["delegation"]["assigned"],
+        json!([mate.id]),
+        "{asked}"
+    );
+    let asked_id = v["message"]["id"].as_str().unwrap().to_owned();
     let r = rows(&pool, &root).await;
     assert_eq!(r.len(), 1, "{r:?}");
     assert_eq!(
@@ -263,10 +275,16 @@ async fn expect_makes_obligations_only_for_gate_passed_targets() {
     say(&mate, "답").await;
     let r = rows(&pool, &root).await;
     assert_eq!(r[0].4.as_deref(), Some("reported"), "{r:?}");
+    // 담당의 답으로 닫히면 열린 목록은 비지만 담당 칸은 남는다. 나머지 칸도 세운 그대로다(닫는 길은 `open` 만 고친다).
+    assert_eq!(
+        deleg_meta(&pool, &asked_id).await,
+        json!({ "to": ["ce-mate"], "open": [], "assigned": [mate.id], "unreachable": ["ce-away"], "closeOn": "reply" }),
+    );
 
     // 일 넘기기(`report`) — 보통 답글로는 닫히지 않는다.
     let handed = call(&me, json!({ "to": ["@ce-mate"], "expect": "report" })).await;
     assert_eq!(inner(&handed)["expect"], "report", "{handed}");
+    let handed_id = inner(&handed)["message"]["id"].as_str().unwrap().to_owned();
     say(&mate, "하는 중").await;
     let r = rows(&pool, &root).await;
     assert_eq!(r.len(), 2, "{r:?}");
@@ -284,6 +302,11 @@ async fn expect_makes_obligations_only_for_gate_passed_targets() {
     assert_eq!(r.len(), 4, "{r:?}");
     assert_eq!(r[1].4.as_deref(), Some("closed"), "{r:?}");
     assert_eq!(r[2].4, None, "{r:?}");
+    // 새 위임으로 대체된 앞 글 — 열린 목록은 비고 담당 칸은 남는다(도는 턴은 이 칸으로 「나에게 건 위임이었나」를 안다).
+    assert_eq!(
+        deleg_meta(&pool, &handed_id).await,
+        json!({ "to": ["ce-mate"], "open": [], "assigned": [mate.id], "unreachable": [], "closeOn": "report" }),
+    );
     assert_eq!((r[3].1.as_str(), &r[3].4), (me.id.as_str(), &None));
 
     // 의무 없는 부름(`expect: "none"`)은 의무도 위임 글도 아니다.
@@ -370,7 +393,7 @@ async fn expect_makes_obligations_only_for_gate_passed_targets() {
             .extend(extra.as_object().unwrap().clone());
         let (st, who) = (&st, me.clone());
         async move {
-            answer_call(st, &who, &args, None, None, false, true, false)
+            answer_call(st, &who, &args, None, None, false, true)
                 .await
                 .expect("answered")
         }

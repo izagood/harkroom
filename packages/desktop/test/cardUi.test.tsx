@@ -151,6 +151,48 @@ describe('server tiers', () => {
     expect(d2.planStart).toHaveBeenCalledTimes(1);
   });
 
+  // 실제 멈춤 카드는 서버가 `cardUi` 를 실어 새 틀로 그려진다 — 까닭·목적 글 링크·선택지 설명이 그 틀에서도 보여야 한다.
+  it('loop-stall card in the server frame shows the why line, the goal link and the option hint', () => {
+    const goal = '33333333-3333-4333-8333-333333333333';
+    const stallMeta = {
+      kind: 'ask',
+      ask: { prompt: 'p', to: { kind: 'human' }, options: [{ id: 'continue', label: 'Continue' }, { id: 'wrap_up', label: 'Wrap up', hint: 'The assignee closes this with a failure report' }] },
+      loopStall: { workId: 'w1', round: 3, idle: 3, reason: 'no_progress_told', since: '2026-01-01T00:00:00Z' },
+    };
+    const stallTree = tree([
+      { id: 'root', component: 'Column', children: ['choice'] },
+      { id: 'choice', component: 'ChoicePicker', options: [{ label: 'Continue', value: '0' }, { label: 'Wrap up', value: '1' }] },
+    ]);
+    const m = msg({ meta: stallMeta, body: `stalled — harkroom://message/${goal}`, uiOrigin: 'server_choice', cardUi: stallTree } as Partial<MessageRow>);
+    expect(serverCardUi(m)).not.toBeNull();
+    const { unmount } = render(<CardUi ui={stallTree} origin="server_choice" message={m} deps={deps()} fallback={null} />);
+    expect(screen.getByTestId('ask-loop-stall-why').getAttribute('data-reason')).toBe('no_progress_told');
+    expect(screen.getByTestId('ask-loop-stall-goal').getAttribute('href')).toBe(`harkroom://message/${goal}`);
+    const hints = screen.getAllByTestId('card-choice-option-hint');
+    expect(hints).toHaveLength(1);
+    // 멈춤 카드의 이름·설명은 선택지 id 로 앱 사전에서 찾는다 — 서버 글자(한국어 고정)가 아니다.
+    expect(screen.getAllByTestId('card-choice')[0]!.textContent).toBe('Continue — re-check');
+    expect(screen.getAllByTestId('card-choice')[1]!.textContent).toContain('Stop this work');
+    expect(screen.getAllByTestId('card-choice')[1]!.textContent).toContain('closes this work with a failure report');
+    unmount();
+    // [방향 바꿈] — 서버 이름·설명이 한국어여도 앱 언어로 보이고, 모르는 id 는 서버 글자 그대로다.
+    const redirectMeta = { ...stallMeta, ask: { ...stallMeta.ask, options: [{ id: 'redirect', label: '방향 바꿈', hint: '일은 닫지 않는다' }, { id: 'later', label: '서버 글자' }] } };
+    const r1 = render(<CardUi ui={stallTree} origin="server_choice" message={msg({ meta: redirectMeta })} deps={deps()} fallback={null} />);
+    expect(screen.getAllByTestId('card-choice')[0]!.textContent).toBe('Change directionKeeps the work open — the agent asks you what to change');
+    expect(screen.getAllByTestId('card-choice')[1]!.textContent).toBe('Wrap up');
+    r1.unmount();
+    // 뿌리 작업 카드의 [목적 닫기]는 서버 설명이 없다 — 앱 문구로 채운다. 보통 선택 카드에는 멈춤 줄이 없다.
+    const rootMeta = { ...stallMeta, ask: { ...stallMeta.ask, options: [{ id: 'continue', label: 'Continue' }, { id: 'close', label: 'Close' }] }, loopStall: { workId: 'w1', round: 3, idle: 3, reason: 'no_progress' } };
+    const r2 = render(<CardUi ui={stallTree} origin="server_choice" message={msg({ meta: rootMeta })} deps={deps()} fallback={null} />);
+    expect(screen.getByTestId('ask-loop-stall-why').getAttribute('data-reason')).toBe('no_progress');
+    expect(screen.getAllByTestId('card-choice-option-hint')).toHaveLength(1);
+    expect(screen.queryByTestId('ask-loop-stall-goal')).toBeNull();
+    r2.unmount();
+    render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: askMeta })} deps={deps()} fallback={null} />);
+    expect(screen.queryByTestId('ask-loop-stall-why')).toBeNull();
+    expect(screen.queryByTestId('card-choice-option-hint')).toBeNull();
+  });
+
   it('ask tree router sends option id from meta, not the tree value', async () => {
     const d = deps();
     const m = msg({ meta: askMeta });
@@ -279,7 +321,7 @@ describe('Q4', () => {
     render(<CardUi ui={grantTree} origin="server_grant" message={m} deps={d} fallback={null} />);
     const btns = screen.getAllByTestId('card-grant');
     expect(btns.map((b) => b.dataset.grant)).toEqual(['approve', 'approve_turn', 'decline']);
-    expect(btns[1]!.textContent).toBe('This turn only');
+    expect(btns[1]!.textContent).toBe('Allow this run only');
     // one horizontal row
     expect(screen.getAllByTestId('card-grant-row')).toHaveLength(1);
     await act(async () => { fireEvent.click(btns[1]!); });
@@ -500,7 +542,7 @@ describe('안 B — 결정 버튼 이름·주 버튼·거절 까닭(designer 시
   it('위임장 없음: [승인] 은 「위임장 만들고 더하기」 이름, 주 버튼 하나, 거절은 맨 끝', () => {
     render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_new_mandate', 'deny']) })} deps={deps()} fallback={null} />);
     expect(shown()).toEqual([
-      ['approve', 'Start a mandate on this thread and add', true],
+      ['approve', 'Start a mandate and allow', true],
       ['approve_once', 'Merge just this once', false],
       ['decline', 'Decline', false],
     ]);
@@ -508,7 +550,7 @@ describe('안 B — 결정 버튼 이름·주 버튼·거절 까닭(designer 시
 
   it('위임장 살아 있음: 「이 위임장 동안」 이 주 버튼', () => {
     render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_mandate', 'deny']) })} deps={deps()} fallback={null} />);
-    expect(shown()[0]).toEqual(['approve', 'For this mandate', true]);
+    expect(shown()[0]).toEqual(['approve', 'Allow for this mandate', true]);
     expect(shown().filter((r) => r[2])).toHaveLength(1);
   });
 
@@ -558,7 +600,7 @@ describe('안 B — 결정 버튼 이름·주 버튼·거절 까닭(designer 시
     const { rerender } = render(<CardUi ui={full} origin="server_grant" message={m} deps={d} fallback={null} />);
     await act(async () => { fireEvent.click(screen.getAllByTestId('card-grant')[0]!); });
     expect(shown()).toEqual([
-      ['approve', 'Start a mandate on this thread and add', false],
+      ['approve', 'Start a mandate and allow', false],
       ['approve_once', 'Merge just this once', true],
       ['decline', 'Decline', false],
     ]);
@@ -567,7 +609,7 @@ describe('안 B — 결정 버튼 이름·주 버튼·거절 까닭(designer 시
     expect(shown()[1]).toEqual(['approve_once', 'Merge just this once', true]);
     // 카드 meta 가 다시 오면(새 객체) 처음 상태로
     rerender(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_new_mandate', 'deny']) })} deps={d} fallback={null} />);
-    expect(shown()[0]).toEqual(['approve', 'Start a mandate on this thread and add', true]);
+    expect(shown()[0]).toEqual(['approve', 'Start a mandate and allow', true]);
     expect(shown().filter((r) => r[2])).toHaveLength(1);
   });
 
@@ -576,7 +618,7 @@ describe('안 B — 결정 버튼 이름·주 버튼·거절 까닭(designer 시
     (d.answerAsk as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ status: 409, code: 'mandate_line_failed' } as never);
     render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_mandate', 'deny']) })} deps={d} fallback={null} />);
     await act(async () => { fireEvent.click(screen.getAllByTestId('card-grant')[0]!); });
-    expect(shown()[0]).toEqual(['approve', 'For this mandate', true]);
+    expect(shown()[0]).toEqual(['approve', 'Allow for this mandate', true]);
   });
 
   it('n2: 닫힌 카드에서 고른 버튼에 ✓ — 글 승인(approve_once)·standing 답', () => {
@@ -603,7 +645,7 @@ describe('안 B — 결정 버튼 이름·주 버튼·거절 까닭(designer 시
     const hints = () => screen.queryAllByTestId('card-grant-hint').map((p) => p.textContent);
     render(<CardUi ui={full} origin="server_grant" message={msg({ meta: withNotes({ chatApproves: 'approve_once', standingNote: 'mandate_ended' }) })} deps={deps()} fallback={null} />);
     expect(hints()).toEqual([
-      "This thread's mandate has ended — [Start a mandate on this thread and add] starts a new one",
+      "This thread's mandate has ended — allowing for a period starts a new one",
       'Replying "approve" in this thread = [Merge just this once]',
     ]);
     // 결정 줄 아래 전체 폭
@@ -661,7 +703,7 @@ describe('안 B — 결정 버튼 이름·주 버튼·거절 까닭(designer 시
       { id: 're', component: 'GrantButton', grant: 'reapprove' },
     ]);
     render(<CardUi ui={re} origin="server_grant" message={msg({ meta: mergeMeta(['approve_mandate', 'deny']) })} deps={deps()} fallback={null} />);
-    expect(shown()).toEqual([['reapprove', 'For this mandate', true]]);
+    expect(shown()).toEqual([['reapprove', 'Allow for this mandate', true]]);
     cleanup();
     // 옛 `approve` 선택지뿐이면 일반 이름 그대로
     render(<CardUi ui={re} origin="server_grant" message={msg({ meta: mergeMeta(['approve', 'deny']) })} deps={deps()} fallback={null} />);

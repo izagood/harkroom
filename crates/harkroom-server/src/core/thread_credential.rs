@@ -16,9 +16,9 @@
 //! - 답·시스템 줄에 싣는 것은 자격 줄의 id·이름·종류뿐이다. 주소·비밀·풀 이름·기기는 읽지도 싣지도 않는다.
 //! - 판정 순서: 인증(401) → 경로 id(400 `invalid_request`) → 사람만(403 `human_only`) → 본문(400 `bad_request`) → 채널 문
 //!   (403 `forbidden`·`channel_archived`) → 뿌리 글(404 `not_a_root`) → 에이전트(404 `not_found`·400 `not_an_agent`) →
-//!   허용 목록(403 `credential_not_allowed`) → 쓰기 + 시스템 줄(**한 트랜잭션** — 줄을 못 올리면 지정도 안 바뀐다) →
+//!   허용 목록(403 `credential_not_allowed`) → 1단계 밖 자격은 에이전트 주인만(403 `credential_tier_owner_only`, X3b) → 쓰기 + 시스템 줄(**한 트랜잭션** — 줄을 못 올리면 지정도 안 바뀐다) →
 //!   감사 `thread.agent_credential.set` → 200 `{ row }`. 같은 줄을 다시 고른 것은 쓰기만 한다(줄·감사 없음).
-use super::agent_exec_credential::PICK_ALLOWED_SQL;
+use super::agent_exec_credential::pick_allowed_sql;
 use super::audience::audience_for;
 use super::msg_post::{
     BeforeCommit, BeforeCommitFuture, Origin, Outcome, PostBody, PostState, channel_is_dm,
@@ -53,8 +53,24 @@ pub const THREAD_CREDENTIAL_PRIVILEGES: &[(&str, &str)] = &[
     ("account.deleted_at", "SELECT"),
     ("agent_config.account_id", "SELECT"),
     ("agent_config.harness", "SELECT"),
+    // X3b — 1단계 밖 자격은 에이전트 주인만([`TIER_OWNER_SQL`]).
+    ("agent_config.owner_account_id", "SELECT"),
     ("audit_log", "INSERT"),
 ];
+
+/// X3b(자격 설계 최종판 §3 X3 줄) — 고른 자격이 그 에이전트 허용 줄의 **1단계 밖**(가장 앞 tier 보다 뒤)인지와
+/// 에이전트 주인(`agent_config.owner_account_id` — 허용 줄 `added_by` 와 같은 주인 칸, `cred_tier` 의 allowed 판정이 쓰는 칸).
+/// 줄이 없으면 행 없음(앞의 [`super::agent_exec_credential::PICK_ALLOWED_SQL`] 이 이미 403 으로 막았다). `$1` 에이전트 · `$2` 자격 줄.
+pub const TIER_OWNER_SQL: &str = "select x.tier > (select min(y.tier) from agent_exec_credential y where y.agent_id = x.agent_id), \
+              g.owner_account_id::text \
+         from agent_exec_credential x left join agent_config g on g.account_id = x.agent_id \
+        where x.agent_id = $1::uuid and x.credential_id = $2::uuid";
+
+/// 1단계 밖 자격을 고를 수 있는가 — 1단계 안이면 누구든(채널에 쓸 수 있는 사람), 밖이면 에이전트 주인만.
+/// 주인 칸이 비었으면(옛 에이전트) 1단계 밖은 아무도 못 고른다(닫힌 쪽으로).
+pub fn tier_pick_allowed(outside_first: bool, owner: Option<&str>, me: &str) -> bool {
+    !outside_first || owner == Some(me)
+}
 
 const BODY_LIMIT: usize = 16 * 1024;
 /// 시스템 줄에서 행위자 자리(`thread_model_set` 과 같다).
@@ -114,35 +130,73 @@ pub const PINS_SQL: &str = "select coalesce(json_agg(json_build_object(\
                             where cm_vis.channel_id = c.id and cm_vis.account_id = $2::uuid)) \
          order by t.set_at desc limit 200) x";
 /// 그 에이전트에게 고를 수 있는 줄 — 소유자가 허용했고 지금 하네스로 쓸 수 있는 것. 고르는 데 드는 칸만 읽는다.
-pub const OPTIONS_SQL: &str = "select c.id::text, c.name, c.kind, x.is_default \
+/// 단일 하네스 판(하네스 고르기 꺼짐) — 모든 줄을 기본 하네스(`agent_config.harness`)로 본다([`PICK_ALLOWED_SQL`] 과 같은 판정).
+/// 다섯째 칸은 그 줄이 도는 하네스(이 판에서는 늘 기본 하네스).
+///
+/// [`PICK_ALLOWED_SQL`]: super::agent_exec_credential::PICK_ALLOWED_SQL
+pub const OPTIONS_SQL: &str = "select c.id::text, c.name, c.kind, x.is_default, \
+            coalesce((select g.harness from agent_config g where g.account_id = x.agent_id), 'claude-code') \
        from agent_exec_credential x join exec_credential c on c.id = x.credential_id \
       where x.agent_id = $1::uuid \
         and (cardinality(c.harnesses) = 0 \
              or coalesce((select g.harness from agent_config g where g.account_id = x.agent_id), 'claude-code') = any (c.harnesses)) \
       order by x.is_default desc, c.name";
+
+/// H12-D — [`OPTIONS_SQL`] 의 **줄 하네스** 판(`CRED_TIER=on` ∧ 하네스 고르기 권한). 줄 하네스 = `coalesce(x.harness, 기본)`,
+/// 그 하네스가 자격의 `harnesses` 안이고 에이전트 하네스 집합(`agent_harness`, 비면 기본) 안인 줄만 — `agent.call` picks 의
+/// 판정([`super::agent_exec_credential::pick_allowed_line_sql`])과 같은 식이라, 목록에 보인 id 는 picks 를 지난다.
+pub fn options_line_sql() -> &'static str {
+    use super::agent_exec_credential::{line_harness_expr, line_in_set_expr};
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        let lh = line_harness_expr("x.credential_id");
+        format!(
+            "select c.id::text, c.name, c.kind, x.is_default, {lh} \
+               from agent_exec_credential x join exec_credential c on c.id = x.credential_id \
+              where x.agent_id = $1::uuid \
+                and (cardinality(c.harnesses) = 0 or {lh} = any (c.harnesses)) \
+                and {} \
+              order by x.is_default desc, c.name",
+            line_in_set_expr("x.credential_id")
+        )
+    })
+}
+
+/// 지금 쓸 목록 문장 — 하네스 고르기가 켜졌으면 줄 하네스 판(고르기 판정 [`super::agent_exec_credential::pick_allowed_sql`] 과 같은 스위치).
+pub fn options_sql() -> &'static str {
+    if super::cred_tier::multi_of(
+        super::cred_tier::mode(),
+        super::cred_tier::harness_pick_enabled(),
+    ) {
+        options_line_sql()
+    } else {
+        OPTIONS_SQL
+    }
+}
 const NAME_SQL: &str = "select name from exec_credential where id = $1::uuid";
 const HANDLE_SQL: &str = "select handle from account where id = $1::uuid";
 
-/// 고를 수 있는 줄 하나 — (id, 이름, 종류, 기본인가).
-pub type CredentialOption = (String, String, String, bool);
+/// 고를 수 있는 줄 하나 — (id, 이름, 종류, 기본인가, 그 줄이 도는 하네스).
+pub type CredentialOption = (String, String, String, bool, String);
 
 pub async fn options(pool: &sqlx::PgPool, agent_id: &str) -> sqlx::Result<Vec<CredentialOption>> {
-    sqlx::query_as(OPTIONS_SQL)
+    sqlx::query_as(options_sql())
         .bind(agent_id)
         .fetch_all(pool)
         .await
 }
 
-/// `[{"id","name","kind","isDefault"}]`.
+/// `[{"id","name","kind","isDefault","harness"}]`.
 pub fn options_text(opts: &[CredentialOption]) -> String {
     let items: Vec<String> = opts
         .iter()
-        .map(|(id, name, kind, is_default)| {
+        .map(|(id, name, kind, is_default, harness)| {
             format!(
-                "{{\"id\":{},\"name\":{},\"kind\":{},\"isDefault\":{is_default}}}",
+                "{{\"id\":{},\"name\":{},\"kind\":{},\"isDefault\":{is_default},\"harness\":{}}}",
                 Value::from(id.as_str()),
                 Value::from(name.as_str()),
                 Value::from(kind.as_str()),
+                Value::from(harness.as_str()),
             )
         })
         .collect();
@@ -404,7 +458,7 @@ pub async fn set(
         Some(_) => {}
     }
     // 허용 목록에 없는 것과 지금 하네스로 못 쓰는 것을 구분해 알려 주지 않는다(남의 자격 줄이 있는지 새지 않게).
-    match sqlx::query_scalar::<_, bool>(PICK_ALLOWED_SQL)
+    match sqlx::query_scalar::<_, bool>(pick_allowed_sql())
         .bind(&agent)
         .bind(&credential)
         .fetch_optional(w)
@@ -412,6 +466,30 @@ pub async fn set(
     {
         Ok(Some(true)) => {}
         Ok(_) => {
+            return json_err(
+                StatusCode::FORBIDDEN,
+                "credential_not_allowed",
+                "그 에이전트의 소유자가 허용한 자격이 아니거나 지금 하네스로 쓸 수 없다",
+            );
+        }
+        Err(e) => return internal(e),
+    }
+    // X3b — 1단계 밖(긴급용 뒤 단계) 자격을 스레드에 고정하는 것은 에이전트 주인만. 남이 싼/비싼 풀을 마음대로 못 쓰게.
+    match sqlx::query_as::<_, (bool, Option<String>)>(TIER_OWNER_SQL)
+        .bind(&agent)
+        .bind(&credential)
+        .fetch_optional(w)
+        .await
+    {
+        Ok(Some((outside, owner))) if tier_pick_allowed(outside, owner.as_deref(), &me.id) => {}
+        Ok(Some(_)) => {
+            return json_err(
+                StatusCode::FORBIDDEN,
+                "credential_tier_owner_only",
+                "1단계 밖 자격은 그 에이전트의 주인만 스레드에 정한다",
+            );
+        }
+        Ok(None) => {
             return json_err(
                 StatusCode::FORBIDDEN,
                 "credential_not_allowed",
@@ -721,14 +799,35 @@ mod tests {
     }
 
     #[test]
+    fn outside_first_tier_is_owner_only() {
+        assert!(tier_pick_allowed(false, None, "me"));
+        assert!(tier_pick_allowed(false, Some("other"), "me"));
+        assert!(tier_pick_allowed(true, Some("me"), "me"));
+        assert!(!tier_pick_allowed(true, Some("other"), "me"));
+        assert!(!tier_pick_allowed(true, None, "me"));
+        assert!(
+            TIER_OWNER_SQL.contains("min(y.tier)") && TIER_OWNER_SQL.contains("g.owner_account_id")
+        );
+    }
+
+    #[test]
     fn sql_reads_only_pick_fields_and_only_this_module_updates() {
         // 고르는 데 드는 칸만 — 주소·비밀·풀 이름·기기는 읽지 않는다.
-        for q in [ROW_SQL, LIST_SQL, OPTIONS_SQL] {
+        for q in [ROW_SQL, LIST_SQL, OPTIONS_SQL, options_line_sql()] {
             for col in ["base_url", "secret", "pool_name", "operator_id", "key_link"] {
                 assert!(!q.contains(col), "{col} in {q}");
             }
         }
         assert!(OPTIONS_SQL.contains("x.agent_id = $1::uuid"));
+        // H12-D — 줄 하네스 판은 줄 하네스(비면 기본)와 하네스 집합으로 거른다 — 기본 하네스 하나로 거르지 않는다.
+        let line = options_line_sql();
+        assert!(line.contains("x.agent_id = $1::uuid"));
+        assert!(line.contains("lx.harness") && line.contains("agent_harness"));
+        assert!(line.contains("lx.credential_id = x.credential_id"));
+        assert!(
+            !line.contains("$2"),
+            "목록 문장은 인자 하나(에이전트)만 받는다"
+        );
         assert!(UPSERT_SQL.contains("'human'") && UPSERT_SQL.contains("do update"));
         assert_eq!(
             THREAD_CREDENTIAL_PRIVILEGES
@@ -740,11 +839,23 @@ mod tests {
         );
         assert_eq!(
             options_text(&[
-                (A.into(), "a \"b\"".into(), "key".into(), true),
-                (B.into(), "local".into(), "local".into(), false),
+                (
+                    A.into(),
+                    "a \"b\"".into(),
+                    "key".into(),
+                    true,
+                    "claude-code".into()
+                ),
+                (
+                    B.into(),
+                    "codex pool".into(),
+                    "pool".into(),
+                    false,
+                    "codex".into()
+                ),
             ]),
             format!(
-                "[{{\"id\":\"{A}\",\"name\":\"a \\\"b\\\"\",\"kind\":\"key\",\"isDefault\":true}},{{\"id\":\"{B}\",\"name\":\"local\",\"kind\":\"local\",\"isDefault\":false}}]"
+                "[{{\"id\":\"{A}\",\"name\":\"a \\\"b\\\"\",\"kind\":\"key\",\"isDefault\":true,\"harness\":\"claude-code\"}},{{\"id\":\"{B}\",\"name\":\"codex pool\",\"kind\":\"pool\",\"isDefault\":false,\"harness\":\"codex\"}}]"
             )
         );
     }

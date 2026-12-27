@@ -400,6 +400,8 @@ fn summary_hides_state_dir_and_home_paths() {
     );
 }
 
+// 유닉스 셸·PTY 를 띄우는 시험 — Windows 동작은 W7 실물 시험에서 본다.
+#[cfg(unix)]
 #[test]
 fn default_spawn_clears_env() {
     let dir = state_dir();
@@ -414,6 +416,7 @@ fn default_spawn_clears_env() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
 #[test]
 fn default_spawn_kill_takes_down_the_whole_group() {
     let dir = state_dir();
@@ -443,6 +446,7 @@ fn default_spawn_kill_takes_down_the_whole_group() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
 #[test]
 fn default_spawn_normal_exit_also_takes_down_the_group() {
     // security #1961 낮음: 자식이 정상으로 끝나도 stdout 을 쥔 손자가 남지 않고, 읽기가 끝나야 한다.
