@@ -77,6 +77,74 @@ pub struct Decision {
     pub bound: Bound,
 }
 
+/// 새 턴이 기다리는 이유 — 박동의 `waitReasons` 낱말이다. 싣는 순서도 이 순서다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WaitReason {
+    Memory,
+    Disk,
+    /// 자원은 남았지만 전체 메모리로 정한 천장까지 돌고 있다.
+    Ceiling,
+    /// 이유를 모른다.
+    Other,
+}
+
+impl WaitReason {
+    pub fn word(self) -> &'static str {
+        match self {
+            WaitReason::Memory => "memory",
+            WaitReason::Disk => "disk",
+            WaitReason::Ceiling => "ceiling",
+            WaitReason::Other => "other",
+        }
+    }
+}
+
+fn ceiling(cap: &Capacity) -> (u32, Bound) {
+    match cap.mem_total {
+        Some(t) => (turns(t / MEM_SHARE_DIV, TURN_MEM_BYTES), Bound::MemTotal),
+        None => (FALLBACK_TURNS, Bound::Unknown),
+    }
+}
+
+/// 가용 메모리로 더 띄울 수 있는 수. 못 읽었으면 `None`.
+fn mem_room(cap: &Capacity) -> Option<u32> {
+    let reserve = cap
+        .mem_total
+        .map_or(MEM_RESERVE_FALLBACK, |t| t / MEM_RESERVE_DIV);
+    cap.mem_available
+        .map(|a| turns(a.saturating_sub(reserve), TURN_MEM_BYTES))
+}
+
+/// 디스크 여유로 더 띄울 수 있는 수. 못 읽었으면 `None`.
+fn disk_room(cap: &Capacity) -> Option<u32> {
+    cap.disk_free
+        .map(|f| turns(f.saturating_sub(DISK_RESERVE_BYTES), TURN_DISK_BYTES))
+}
+
+/// `cap` 으로 정한 상한 `limit` 을 누른 것들. 천장까지 갔으면 천장, 아니면 여유가 가장 적은 자원이다(같으면 둘 다).
+pub fn wait_reasons(cap: &Capacity, limit: u32) -> Vec<WaitReason> {
+    let (top, bound) = ceiling(cap);
+    if limit >= top.max(MIN_TURNS) {
+        // 전체 메모리를 못 읽은 기기의 천장은 메모리로 정한 것이 아니다.
+        return vec![match bound {
+            Bound::MemTotal => WaitReason::Ceiling,
+            _ => WaitReason::Other,
+        }];
+    }
+    let rooms = [
+        (WaitReason::Memory, mem_room(cap)),
+        (WaitReason::Disk, disk_room(cap)),
+    ];
+    let Some(least) = rooms.iter().filter_map(|(_, n)| *n).min() else {
+        return vec![WaitReason::Other];
+    };
+    rooms
+        .into_iter()
+        .filter(|(_, n)| *n == Some(least))
+        .map(|(r, _)| r)
+        .collect()
+}
+
 fn turns(bytes: u64, per_turn: u64) -> u32 {
     u32::try_from(bytes / per_turn).unwrap_or(u32::MAX)
 }
@@ -84,24 +152,15 @@ fn turns(bytes: u64, per_turn: u64) -> u32 {
 /// 지금 도는 턴이 `in_use` 개일 때의 상한.
 pub fn decide(cap: &Capacity, in_use: usize) -> Decision {
     let in_use = u32::try_from(in_use).unwrap_or(u32::MAX);
-    let (mut limit, mut bound) = match cap.mem_total {
-        Some(t) => (turns(t / MEM_SHARE_DIV, TURN_MEM_BYTES), Bound::MemTotal),
-        None => (FALLBACK_TURNS, Bound::Unknown),
-    };
-    if let Some(avail) = cap.mem_available {
-        let reserve = cap
-            .mem_total
-            .map_or(MEM_RESERVE_FALLBACK, |t| t / MEM_RESERVE_DIV);
-        let n = in_use.saturating_add(turns(avail.saturating_sub(reserve), TURN_MEM_BYTES));
+    let (mut limit, mut bound) = ceiling(cap);
+    if let Some(room) = mem_room(cap) {
+        let n = in_use.saturating_add(room);
         if n < limit {
             (limit, bound) = (n, Bound::MemAvailable);
         }
     }
-    if let Some(free) = cap.disk_free {
-        let n = in_use.saturating_add(turns(
-            free.saturating_sub(DISK_RESERVE_BYTES),
-            TURN_DISK_BYTES,
-        ));
+    if let Some(room) = disk_room(cap) {
+        let n = in_use.saturating_add(room);
         if n < limit {
             (limit, bound) = (n, Bound::DiskFree);
         }
@@ -278,6 +337,23 @@ mod tests {
         assert_eq!((d.limit, d.bound), (3, Bound::DiskFree));
         let d = decide(&cap(16, 16, 2), 0);
         assert_eq!((d.limit, d.bound), (MIN_TURNS, Bound::Floor));
+    }
+
+    #[test]
+    fn wait_reasons_name_what_held_the_limit() {
+        use WaitReason::{Ceiling, Disk, Memory, Other};
+        let why = |c: Capacity, in_use: usize| wait_reasons(&c, decide(&c, in_use).limit);
+        assert_eq!(why(cap(16, 16, 500), 16), [Ceiling]);
+        assert_eq!(why(cap(16, 1, 500), 5), [Memory]);
+        assert_eq!(why(cap(16, 16, 2), 5), [Disk]);
+        assert_eq!(why(cap(16, 1, 2), 5), [Memory, Disk]);
+        // 하한에서 멈춘 것도 그 자원 때문이다.
+        assert_eq!(why(cap(16, 1, 500), 0), [Memory]);
+        // 작은 기기의 천장은 하한과 같다.
+        assert_eq!(why(cap(1, 1, 500), 2), [Ceiling]);
+        // 못 읽은 기기는 모른다고 한다.
+        assert_eq!(why(Capacity::default(), 4), [Other]);
+        assert_eq!(wait_reasons(&Capacity::default(), 2), [Other]);
     }
 
     #[test]

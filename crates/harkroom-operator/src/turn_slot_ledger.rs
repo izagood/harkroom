@@ -44,7 +44,7 @@ pub struct Row {
     /// 마지막으로 잰 시각(ms)과 그때 기기 합계로 정한 상한. 잰 적 없으면 `None`.
     pub probed_at: Option<u64>,
     pub limit: Option<u32>,
-    /// 그때 잰 값(바이트) — 판정에는 쓰지 않고, 사람이 장부를 열어 볼 때의 근거다.
+    /// 그때 잰 값(바이트) — 판정에는 쓰지 않는다. 사람이 장부를 열어 볼 때와 기다리는 이유를 말할 때의 근거다.
     pub cap: Capacity,
 }
 
@@ -143,13 +143,13 @@ impl Others {
             .fold(0usize, |a, r| a.saturating_add(r.held))
     }
 
-    /// 남이 가장 최근에 잰 상한 — `(잰 시각, 상한)`. `now` 보다 뒤 시각(미래)의 줄은 믿지 않는다.
-    pub fn newest_probe(&self, now: u64) -> Option<(u64, u32)> {
+    /// 남이 가장 최근에 잰 상한 — `(잰 시각, 상한, 잰 값)`. `now` 보다 뒤 시각(미래)의 줄은 믿지 않는다.
+    pub fn newest_probe(&self, now: u64) -> Option<(u64, u32, Capacity)> {
         self.rows
             .iter()
-            .filter_map(|r| r.probed_at.zip(r.limit))
-            .filter(|(at, _)| *at <= now)
-            .max_by_key(|(at, _)| *at)
+            .filter_map(|r| Some((r.probed_at?, r.limit?, r.cap)))
+            .filter(|(at, ..)| *at <= now)
+            .max_by_key(|(at, ..)| *at)
     }
 }
 

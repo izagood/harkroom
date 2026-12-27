@@ -4,13 +4,15 @@
 //! - `turns.running`(필수)·`turns.max`(상한 없음 = null)
 //! - `platform`: 서버가 받는 낱말(`darwin`·`linux`·`win32`)로 옮긴다. 그 밖의 OS 는 싣지 않는다.
 //! - `memory`·`disk`: `{ totalBytes, freeBytes }`. 못 읽었거나 여유가 전체보다 크면 그 칸만 뗀다(서버도 그렇게 버린다).
+//! - `waitReasons`: 자리를 못 받은 턴이 있을 때 그 이유([`WaitReason`]). 없으면 **빈 목록**을 싣는다 — 칸이 아예 없으면
+//!   서버는 「옛 판이라 모른다」로 읽는다.
 //!
 //! 디스크는 턴이 쓰는 자리(오퍼레이터 데이터 디렉터리)가 놓인 디스크다 — 없으면 홈. 디스크가 가득 차면 러너가 턴을 준비하지
 //! 못하는데, 이 값이 서버에 있어야 「집을 러너 없음」 글이 그 까닭을 적을 수 있다.
 //!
 //! 주기는 [`BEAT_EVERY`]. 끊겨 있으면 보내지 않는다(`send` 의 false 는 실패가 아니다) — 다시 붙으면 다음 박동이 싣는다.
 
-use crate::device_capacity::{Capacity, disk_usage, measure};
+use crate::device_capacity::{Capacity, WaitReason, disk_usage, measure};
 use crate::server_link::ServerLink;
 use crate::turn_slots::TurnSlots;
 use harkroom_proto::p2::OperatorToServerFrame;
@@ -45,6 +47,7 @@ pub fn build(
     max: Option<u32>,
     cap: &Capacity,
     disk: Option<(u64, u64)>,
+    waits: Option<&[WaitReason]>,
 ) -> Value {
     let mut out = Map::new();
     out.insert("startedAt".into(), json!(started_at));
@@ -57,6 +60,10 @@ pub fn build(
     }
     if let Some(d) = bytes(disk.map(|d| d.0), disk.map(|d| d.1)) {
         out.insert("disk".into(), d);
+    }
+    if let Some(w) = waits {
+        let words: Vec<&str> = w.iter().map(|r| r.word()).collect();
+        out.insert("waitReasons".into(), json!(words));
     }
     Value::Object(out)
 }
@@ -80,15 +87,23 @@ fn now_ms() -> u64 {
 
 /// 한 번 재서 본문을 만든다.
 pub fn measure_now(started_at: &str, slots: &Mutex<TurnSlots>, home: Option<&Path>) -> Value {
-    let (running, max) = match slots.lock() {
-        Ok(s) => (s.in_use(), s.max()),
-        Err(_) => (0, None),
+    let (running, max, waits) = match slots.lock() {
+        Ok(s) => (s.in_use(), s.max(), Some(s.wait_reasons())),
+        Err(_) => (0, None, None),
     };
     let paths = disk_paths(home);
     let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
     let cap = measure(&refs);
     let disk = refs.iter().find_map(|p| disk_usage(p));
-    build(started_at, std::env::consts::OS, running, max, &cap, disk)
+    build(
+        started_at,
+        std::env::consts::OS,
+        running,
+        max,
+        &cap,
+        disk,
+        waits.as_deref(),
+    )
 }
 
 /// 박동 스레드. 프로세스가 사는 동안 돈다.
@@ -127,7 +142,9 @@ mod tests {
             Some(8),
             &cap(Some(100), Some(40)),
             Some((1000, 250)),
+            Some(&[WaitReason::Memory, WaitReason::Ceiling]),
         );
+        assert_eq!(v["waitReasons"], json!(["memory", "ceiling"]));
         assert_eq!(v["startedAt"], "2026-01-01T00:00:00.000Z");
         assert_eq!(v["platform"], "darwin");
         assert_eq!(v["turns"], json!({ "running": 3, "max": 8 }));
@@ -137,12 +154,20 @@ mod tests {
 
     #[test]
     fn unread_or_inconsistent_values_drop_only_that_field() {
-        let v = build("t", "plan9", 0, None, &cap(Some(10), None), Some((5, 9)));
+        let v = build(
+            "t",
+            "plan9",
+            0,
+            None,
+            &cap(Some(10), None),
+            Some((5, 9)),
+            None,
+        );
         assert_eq!(v["turns"], json!({ "running": 0, "max": null }));
-        for k in ["platform", "memory", "disk"] {
+        for k in ["platform", "memory", "disk", "waitReasons"] {
             assert!(v.get(k).is_none(), "{k}");
         }
-        let v = build("t", "linux", 0, None, &cap(None, None), None);
+        let v = build("t", "linux", 0, None, &cap(None, None), None, None);
         assert_eq!(v["platform"], "linux");
         assert!(v.get("disk").is_none());
     }
@@ -156,10 +181,23 @@ mod tests {
             Some(2),
             &cap(Some(2), Some(1)),
             Some((2, 1)),
+            Some(&[]),
         );
+        // 기다림이 없어도 빈 목록을 싣는다.
+        assert_eq!(v["waitReasons"], json!([]));
         let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["disk", "memory", "platform", "startedAt", "turns"]);
+        assert_eq!(
+            keys,
+            [
+                "disk",
+                "memory",
+                "platform",
+                "startedAt",
+                "turns",
+                "waitReasons"
+            ]
+        );
     }
 
     #[test]
@@ -168,6 +206,7 @@ mod tests {
         let slots = Mutex::new(TurnSlots::new(Some(4), || 0, |_| {}));
         let v = measure_now("t", &slots, Some(&dir));
         assert_eq!(v["turns"], json!({ "running": 0, "max": 4 }));
+        assert_eq!(v["waitReasons"], json!([]));
         #[cfg(unix)]
         {
             let d = &v["disk"];
