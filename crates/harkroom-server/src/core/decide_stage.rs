@@ -10,7 +10,7 @@
 //! - **시킨 사람**은 그 카드를 세운 일의 뿌리를 시킨 사람이다([`CARD_ASKER_SQL`]). 모르면 소유자만 정한다. 단계는
 //!   `agent_use_relation`(275)이 그 카드의 채널에서 답한 값이다. 옛 범위로 부르는 사람은 1단계다.
 //! - 시킨 사람이 누른 승인은 **그 사람이 시킨 일에만** 통한다. 쓸 때 준 사람이 소유자가 아니면 지금 임대의 시킨 사람과 같은지 본다.
-//!   그 사람에게 묶을 칸이 없는 허가(7일 머지, 시킨 사람별로 가르지 않는 7일 도구)는 소유자가 준 것만 통한다.
+//!   그 사람에게 묶을 칸이 없는 허가(시킨 사람별로 가르지 않는 7일 도구·머지)는 소유자가 준 것만 통한다.
 //! - 거절은 [이번 한 번]과 같은 단계다.
 //! - 끄면 옛 판정([`super::merge_checks::may_decide_sql`] 과 그 골든)이 글자까지 그대로 돈다. 켜도 [`check`] 가 통과하지 않았으면 꺼진
 //!   것과 같다(기동 로그 `decide stage off`).
@@ -158,7 +158,7 @@ pub enum Use {
     Cause,
     /// 시킨 사람에 묶이지 않은 허가 — 소유자가 준 것만.
     OwnerOnly,
-    /// `account_grant.principal_id` 에 묶인 7일 도구 허가 — 준 사람이 곧 그 시킨 사람일 때만.
+    /// `account_grant.principal_id` 에 묶인 7일 도구·머지 허가 — 준 사람이 곧 그 시킨 사람일 때만.
     Principal,
     /// 명령 승인을 쓰기 — `$8` 은 지금 임대.
     Command,
@@ -369,6 +369,7 @@ mod tests {
             ("grant_tool_reach", Use::OwnerOnly),
             ("grant_tool_reach", Use::Principal),
             ("repo_grant_for", Use::OwnerOnly),
+            ("repo_grant_for", Use::Principal),
             ("grant_command_grants", Use::CommandList),
             ("grant_read_lease", Use::Cause),
             ("grant_match_command", Use::Command),
