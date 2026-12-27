@@ -252,7 +252,7 @@ export class ApiClient {
   }
 
   /**
-   * 지금 쓰는 길로 `/healthz` 를 한 번 부르고 답을 다 받기까지 걸린 ms 를 낸다. 답이 없거나 실패 답이면 던진다.
+   * 지금 쓰는 길로 `/healthz` 를 한 번 부르고 답을 다 받기까지 걸린 ms 를 낸다. 답이 없거나 실패 답이면 던진다(실패 답은 `ApiError`).
    *
    * `req` 를 쓰지 않는다 — 토큰을 실으면 브라우저 엔진이 사전 확인 요청을 하나 더 보내 시간이 는다.
    * 앱 입구가 못 보내면 다른 읽기처럼 https 로 다시 간다. 그때 값은 두 길에 쓴 시간을 합친 것이고, 그것이 읽기가 실제로 겪는
@@ -268,7 +268,7 @@ export class ApiClient {
       const startedAt = performance.now();
       const res = await this.fetchVia('/healthz', { cache: 'no-store', signal: abort.signal }, true);
       await res.arrayBuffer();
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) throw new ApiError(res.status, 'probe_failed', `HTTP ${res.status}`);
       return performance.now() - startedAt;
     } finally {
       clearTimeout(timer);

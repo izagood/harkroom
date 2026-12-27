@@ -3720,6 +3720,7 @@ export const ko = {
   'community.manage.signedOutNote': '다시 시도해도 붙지 않는다. 다시 로그인하면 이어진다.',
   'community.manage.responseTime': '응답 시간 {ms}ms',
   'community.manage.responseTimeMeasuring': '응답 시간 재는 중…',
+  'community.manage.responseTimeFailed': '응답 시간 · 재지 못했다',
   'community.manage.responseTimeUnreachable': '응답 시간 · 서버에 닿지 않아 재지 못했다',
   'community.manage.relogin': '다시 로그인',
   'community.manage.more': '{label} 더 보기',
