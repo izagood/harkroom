@@ -2693,6 +2693,47 @@ async fn adding_starts_a_mandate_on_the_root_thread() {
     assert_eq!(x.judged(&x.bot, &l).await.0, None);
 }
 
+/// 남(B)이 연 스레드에서 A 가 제 에이전트에게 시킨 일 — A 가 워크스페이스 관리자면 카드로 그 스레드에 위임장을 세우고, 아니면 버튼이 없다.
+#[tokio::test]
+async fn adding_on_anothers_thread_takes_an_admin() {
+    let Some(x) = world().await else { return };
+    x.switch_on().await;
+    let head = x.say(&x.b, None, "hello").await;
+    let (m, _, l) = x.started(&x.a, Some(&head)).await;
+    assert_eq!(x.count("select count(*) from mandate").await, 0);
+    let (card, req) = x.refused_card(&x.bot, &x.ch, &head, &m, &l).await;
+    assert_eq!(options(&x.meta(&card).await), ["deny"], "member");
+    assert_ne!(
+        x.press(&x.bot, &req, &x.a.0.id, "approve_work").await,
+        "granted"
+    );
+    assert_eq!(x.count("select count(*) from mandate").await, 0);
+
+    x.run(
+        "update account set role = 'admin', is_admin = true where id = $1::uuid",
+        &[&x.a.0.id],
+    )
+    .await;
+    x.run(
+        "update permission_request set status = 'denied' where id = $1::uuid",
+        &[&req],
+    )
+    .await;
+    let (card, req) = x.refused_card(&x.bot, &x.ch, &head, &m, &l).await;
+    assert_eq!(options(&x.meta(&card).await), ["approve_work", "deny"]);
+    assert_eq!(
+        x.press(&x.bot, &req, &x.a.0.id, "approve_work").await,
+        "granted"
+    );
+    let (at, owner): (String, String) =
+        sqlx::query_as("select root_message_id::text, owner_account_id::text from mandate")
+            .fetch_one(&x.pool)
+            .await
+            .unwrap();
+    assert_eq!((at, owner), (head, x.a.0.id.clone()));
+    assert_eq!(x.judged(&x.bot, &l).await.0, None);
+}
+
 /// 켜기 전에 선 카드에는 표지가 없다 — 켠 뒤에는 오래 가는 승인이 모두 막히고 아무것도 쓰지 않는다.
 #[tokio::test]
 async fn an_older_card_takes_no_standing_approval_once_on() {
