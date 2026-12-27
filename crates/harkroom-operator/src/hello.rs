@@ -413,7 +413,7 @@ mod tests {
         } = &mut hello
         {
             *account_pools = Some(pools);
-            *account_pool_sizes = Some(sizes);
+            *account_pool_sizes = Some(Box::new(sizes));
         }
         let v = serde_json::to_value(hello).unwrap();
         assert_eq!(v["accountPools"]["claude-code"], json!(["team"]));

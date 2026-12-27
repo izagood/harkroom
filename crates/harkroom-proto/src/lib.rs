@@ -407,12 +407,13 @@ pub mod p2 {
             account_pools: Option<std::collections::BTreeMap<String, Vec<String>>>,
             /// 풀마다의 크기(X2) — 하네스 → 풀 이름 → 계정 수·로그인 흔적 있는 계정 수. 이름은 `accountPools` 에 있는 것만 싣는다.
             /// 서버는 이 수를 그대로 믿지 않고 자른다. 옛 오퍼레이터는 싣지 않고, 옛 서버는 모르는 칸을 버린다.
+            /// `Box` 는 이 프레임만 커지지 않게 하려는 것이고 JSON 모양은 같다.
             #[serde(
                 default,
                 rename = "accountPoolSizes",
                 skip_serializing_if = "Option::is_none"
             )]
-            account_pool_sizes: Option<AccountPoolSizes>,
+            account_pool_sizes: Option<Box<AccountPoolSizes>>,
             /// `accountPools` 를 **끝까지 읽은** 하네스(서버 하네스 이름). 여기 든 하네스에서만 「목록에 없음」이 「이 기기에 없음」이다.
             /// 못 읽었거나 상한에서 잘린 하네스는 싣지 않는다 — 빠진 이름은 모르는 것이다. 옛 오퍼레이터는 칸 자체를 싣지 않는다.
             #[serde(
