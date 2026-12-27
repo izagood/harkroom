@@ -1512,7 +1512,7 @@ class StringsKo implements Strings {
   String get timeSoon => '곧';
 
   @override
-  String get agentWorking => '작업 중';
+  String get agentWorking => '일하는 중';
   @override
   String get exchangeDecided => '정했다';
   @override
@@ -1726,7 +1726,7 @@ class StringsKo implements Strings {
   @override
   String get threadStatusReceived => '받음';
   @override
-  String get threadStatusRunning => '작업 중';
+  String get threadStatusRunning => '일하는 중';
   @override
   String get threadStatusWaiting => '기다림';
   @override
