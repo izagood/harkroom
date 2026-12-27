@@ -490,11 +490,11 @@ export function McpServersSection() {
                   const lit = flash === row.name && flashOp === cell.key;
                   return collapsed ? <div key={cell.key}>{body}</div> : (
                     <div key={cell.key} data-testid={`mcp-cell-${row.name}-${cell.key}`} data-flash={lit ? 'true' : undefined}
-                      className={`grid grid-cols-1 gap-2 rounded-row border px-2.5 py-2 md:grid-cols-[8.5rem_1fr] ${cell.local ? 'border-border' : 'border-dashed border-border'} ${lit ? 'bg-accent-surface' : cell.local ? 'bg-surface' : 'bg-transparent'}`}>
+                      className={`grid grid-cols-1 gap-2 rounded-row border px-2.5 py-2 min-[900px]:grid-cols-[8.5rem_1fr] ${cell.local ? 'border-border' : 'border-dashed border-border'} ${lit ? 'bg-accent-surface' : cell.local ? 'bg-surface' : 'bg-transparent'}`}>
                       <span className="flex min-w-0 flex-col text-meta font-semibold text-fg">
-                        <span className="truncate" title={cell.label}>
-                          {cell.label}
-                          {!cell.local && <span className="ml-1 rounded-row border border-border px-1 font-normal text-fg-subtle">{t('agents.mcp.where.remoteTag')}</span>}
+                        <span className="flex min-w-0 items-center gap-1">
+                          <span className="truncate" title={cell.label}>{cell.label}</span>
+                          {!cell.local && <span className="shrink-0 rounded-row border border-border px-1 font-normal text-fg-subtle">{t('agents.mcp.where.remoteTag')}</span>}
                         </span>
                         {cell.agents && (
                           <span className="font-normal text-fg-subtle" title={cell.agents.join(', ')} data-testid={`mcp-cell-agents-${row.name}`}>

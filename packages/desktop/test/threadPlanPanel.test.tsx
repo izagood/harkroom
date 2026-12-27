@@ -526,6 +526,9 @@ describe('계획판 새 창으로 띄우기', () => {
     expect(screen.queryByTestId('plan-panel')).toBeNull();
     expect(loadPlanOpen('r1')).toBe(false);
     expect(screen.getByTestId('plan-button-popped').textContent).toContain('Open in a separate window');
+    // 좁으면 글자는 숨는다 — 온전한 말은 도움말에 남는다.
+    expect(screen.getByTestId('plan-button-popped').className).toContain('@max-[900px]:hidden');
+    expect(button().title).toBe('Open in a separate window');
     fireEvent.click(button());
     expect(win.focus).toHaveBeenCalled();
     expect(screen.queryByTestId('plan-panel')).toBeNull();

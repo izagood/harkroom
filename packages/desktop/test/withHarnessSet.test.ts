@@ -18,5 +18,8 @@ describe('withHarnessSet — 한 줄 답으로 갈 때 하네스 집합 지키�
     expect(withHarnessSet(prev, agent('alpha', { harness: 'codex' })).harnesses).toBeUndefined();
     // 답에 칸이 있으면 그것이 이긴다.
     expect(withHarnessSet(prev, agent('alpha', { harnesses: ['claude-code'] })).harnesses).toEqual(['claude-code']);
+    // 러너가 뜬 기기도 한 줄 답에는 없다 — 하네스가 바뀌어도 들고 간다.
+    const ran = agent('alpha', { runnerVersion: '0.5.2', runnerDevices: [{ operatorId: 'op-1', version: '0.5.2' }] });
+    expect(withHarnessSet(ran, agent('alpha', { harness: 'codex' })).runnerDevices).toEqual(ran.runnerDevices);
   });
 });

@@ -234,7 +234,7 @@ describe('W4 mandate line card', () => {
   it('merge card with both buttons: each limit is listed under its own button name, no channel scope', () => {
     render(<AskCard message={card({ mirror: { rootId: ROOT, neutral: false, kind: 'merge', line: LINE, mandate: MANDATE } })} />);
     const until = screen.getByTestId('mandate-line-limits').textContent;
-    expect(until).toContain('원 스레드에서 최대 7일 허락: 최대 7일. 위임장이 끝나면 같이 끝난다');
+    expect(until).toContain('최대 7일 허락: 위임장이 끝나면 같이 끝난다');
     expect(until).toContain('이번 한 번: 1회');
     expect(screen.getAllByTestId('mandate-line-where').map((e) => e.textContent)).toEqual(['이번 한 번: PR #404 · head 7b7dd25']);
   });

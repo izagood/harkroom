@@ -866,13 +866,14 @@ function LoginPanel({ login, waitsForBrowser, testId, onSubmit, onClose, onRetry
 }) {
   const t = useT();
   const root = useRef<HTMLElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   // 누른 단추는 아래쪽 연결에 있고 이 칸은 화면 위에 선다 — 보이게 옮긴다.
   useEffect(() => { root.current?.scrollIntoView?.({ block: 'nearest' }); }, []);
   const failed = login.done && login.error !== null;
   const title = login.reauth ? t('claudeAccounts.login.reauthTitle', { label: login.reauth.label }) : t('claudeAccounts.pool.addAccountTo', { pool: login.pool });
   return (
     <section ref={root} aria-label={title} data-testid={`${testId}-login`} className="mb-6 break-keep rounded-card border border-border bg-surface-raised px-3.5 py-3">
-      <h3 className="mb-2 font-semibold text-fg">{title}</h3>
+      <h3 ref={heading} tabIndex={-1} className="mb-2 font-semibold text-fg outline-none">{title}</h3>
       {failed ? <p role="alert"><Mark kind="attention">{t('aiConn.loginFailed')}</Mark></p>
         : login.done ? <p role="status"><Mark kind="ok">{t('aiConn.loginDone')}</Mark></p>
         : login.url ? (
@@ -899,7 +900,11 @@ function LoginPanel({ login, waitsForBrowser, testId, onSubmit, onClose, onRetry
       {login.loginId !== null && (
         <div className="mt-3 flex justify-end gap-2">
           <Button onClick={() => void onClose()}>{t(login.done ? 'devices.close' : 'claudeAccounts.cancel')}</Button>
-          {failed && <Button variant="solid" onClick={() => void onRetry()}>{t('common.retry')}</Button>}
+          {failed && <Button variant="solid" onClick={() => {
+            // 누른 단추가 곧 사라진다 — 포커스를 잃지 않게 이 칸의 제목으로 옮긴다.
+            heading.current?.focus();
+            void onRetry();
+          }}>{t('common.retry')}</Button>}
         </div>
       )}
     </section>

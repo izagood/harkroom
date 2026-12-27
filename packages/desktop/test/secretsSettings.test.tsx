@@ -599,6 +599,12 @@ describe('정지된 부여 다시 허락', () => {
       await waitFor(() => expect(c.deleteSecret).toHaveBeenCalledWith('id-exec-key-1'));
     });
 
+    it('쓰는 에이전트를 읽는 동안 「없음」이라고 하지 않는다', async () => {
+      setup({ api: api(null), listSecretGrants: vi.fn(() => new Promise(() => {})) }, [entered()]);
+      render(<SecretsSettings />);
+      expect((await screen.findByTestId('secret-users-exec-key-1')).textContent).toBe('쓰는 에이전트를 읽는 중…');
+    });
+
     it('키 목록을 못 읽어도 비밀 목록은 선다', async () => {
       setup({ api: { execKeys: vi.fn(async () => { throw new Error('down'); }) }, listSecretGrants: vi.fn(async () => { throw new Error('down'); }) }, [entered(), secret('api-token')]);
       render(<SecretsSettings />);
@@ -785,6 +791,29 @@ describe('넣기·바꾸기의 결과', () => {
     await waitFor(() => expect((within(screen.getByTestId('secret-replace')).getByLabelText('값') as HTMLInputElement).disabled).toBe(false));
     send();
     expect((await screen.findByTestId('secrets-toast')).textContent).toBe('api-token 값을 바꿨다');
+  });
+
+  it('누른 것이 사라져도 키보드 포커스가 남는다 — 바꾸기·만료·지우기·다시 시도', async () => {
+    const listSecrets = vi.fn().mockRejectedValueOnce(new Error('down')).mockResolvedValue({ enabled: true, secrets: [secret('api-token')] });
+    setup({ listSecrets });
+    render(<SecretsSettings />);
+    fireEvent.click(within(await screen.findByTestId('secrets-load-error')).getByRole('button', { name: '다시 시도' }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('secrets')));
+    const more = () => screen.getByTestId('secret-more-api-token');
+    await menu('api-token', '값 바꾸기');
+    const value = within(screen.getByTestId('secret-replace')).getByLabelText('값');
+    expect(document.activeElement).toBe(value);
+    fireEvent.change(value, { target: { value: 'next' } });
+    fireEvent.click(within(screen.getByTestId('secret-replace')).getByRole('button', { name: '바꾸기' }));
+    await waitFor(() => expect(document.activeElement).toBe(more()));
+    await menu('api-token', '만료 바꾸기');
+    expect(screen.getByTestId('secret-expiry-form').contains(document.activeElement)).toBe(true);
+    fireEvent.click(within(screen.getByTestId('secret-expiry-form')).getByRole('button', { name: '취소' }));
+    expect(document.activeElement).toBe(more());
+    listSecrets.mockResolvedValue({ enabled: true, secrets: [] });
+    await menu('api-token', '지우기…');
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '지우기' }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('secrets')));
   });
 
   it('표시 이름이 겹치는 에이전트는 @handle 로 갈라 적는다', async () => {

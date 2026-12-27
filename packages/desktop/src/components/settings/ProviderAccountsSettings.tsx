@@ -22,6 +22,7 @@ import { useActiveStore } from '../../state/communities';
 import { getController } from '../../state/controller';
 import { Menu } from '../Menu';
 import { HarnessAccountsSection, type AccountsPage, type AccountsSummary } from './ClaudeAccountsSettings';
+import { useNames } from './accountNames';
 import { AddKeyPanel, KeyLines, useExecKeys, type KeyAdded } from './ConnectionKeys';
 import { CopyButton } from './DevicesSettings';
 import { OpenCodeAccountsCard } from './ProviderInfoCards';
@@ -170,13 +171,13 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
 
 function Added({ done, onOpenAgent }: { done: KeyAdded; onOpenAgent?: (agentId: string) => void }) {
   const t = useT();
-  const name = useActiveStore((s) => (done.agentId ? s.accounts[done.agentId]?.displayName || s.accounts[done.agentId]?.handle : undefined));
+  const nameOf = useNames();
   return (
     <p role="status" data-testid="ai-key-added" className="mb-4 flex flex-wrap items-center gap-2">
       <Mark kind="ok">{done.agents > 0 ? t('aiKeys.added.given', { name: done.title, count: done.agents }) : t('aiKeys.added.only', { name: done.title })}</Mark>
       {done.suspended > 0 && <Mark kind="attention">{t('aiKeys.added.stopped', { count: done.suspended })}</Mark>}
       {done.agentId && onOpenAgent && (
-        <button type="button" className="rounded-row text-meta text-link hover:underline" onClick={() => onOpenAgent(`${done.agentId}#run`)}>{t('aiKeys.added.open', { name: name ?? '' })}</button>
+        <button type="button" className="rounded-row text-meta text-link hover:underline" onClick={() => onOpenAgent(`${done.agentId}#run`)}>{t('aiKeys.added.open', { name: nameOf(done.agentId) })}</button>
       )}
     </p>
   );
