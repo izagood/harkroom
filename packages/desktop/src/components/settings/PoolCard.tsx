@@ -56,10 +56,10 @@ export function CredentialKindBadge({ kind }: { kind: CredentialKind }) {
   );
 }
 
-export function HarnessChip({ harness }: { harness: string }) {
+export function HarnessChip({ harness, label }: { harness: string; label?: string }) {
   return (
     <span data-testid="harness-chip" className="whitespace-nowrap rounded-row border border-border px-1.5 text-meta text-fg">
-      {harnessName(harness)}
+      {label ?? harnessName(harness)}
     </span>
   );
 }
@@ -81,6 +81,8 @@ export interface PoolCardProps {
   kind?: CredentialKind;
   /** `null` = 하네스 하나로 정할 수 없는 줄(여럿을 덮는 API 키) — 칩을 그리지 않는다. */
   harness: string | null;
+  /** 칩의 글자. 없으면 하네스 이름이다(에이전트 설정은 「Claude」 같은 서비스 이름을 준다). */
+  service?: string;
   /** 풀 이름 — 카드 제목. */
   name: string;
   /** 기본 풀인가(이름 옆 「기본 풀」). */
@@ -117,7 +119,7 @@ export interface PoolCardProps {
 }
 
 export function PoolCard({
-  kind = 'pool', harness, name, isDefault = false, devices, thisDeviceId, notedAbove, accounts, usageKnown, usageLoading = false,
+  kind = 'pool', harness, service, name, isDefault = false, devices, thisDeviceId, notedAbove, accounts, usageKnown, usageLoading = false,
   collapsed = false, nowMs, nameExtra, actions, notes, explainThisDevice, deviceExtra, children, accountsKnown = true,
 }: PoolCardProps) {
   const t = useT();
@@ -133,8 +135,8 @@ export function PoolCard({
     >
       <div data-testid="pool-card-head" className="flex flex-wrap items-center gap-2 px-3 pt-2.5 pb-2">
         <CredentialKindBadge kind={kind} />
-        {harness !== null && <HarnessChip harness={harness} />}
-        <span data-testid="pool-card-name" className="min-w-0 truncate text-body font-semibold text-fg">{name}</span>
+        {harness !== null && <HarnessChip harness={harness} label={service} />}
+        <span data-testid="pool-card-name" className="min-w-0 text-body font-semibold text-fg [overflow-wrap:anywhere]">{name}</span>
         {nameExtra}
         {isDefault && <span className="text-meta text-fg-subtle">{t('poolCard.default')}</span>}
         {accountsKnown && (

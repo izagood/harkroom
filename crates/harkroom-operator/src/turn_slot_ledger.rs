@@ -44,7 +44,7 @@ pub struct Row {
     /// 마지막으로 잰 시각(ms)과 그때 기기 합계로 정한 상한. 잰 적 없으면 `None`.
     pub probed_at: Option<u64>,
     pub limit: Option<u32>,
-    /// 그때 잰 값(바이트) — 판정에는 쓰지 않고, 사람이 장부를 열어 볼 때의 근거다.
+    /// 그때 잰 값(바이트) — 판정에는 쓰지 않는다. 사람이 장부를 열어 볼 때와 기다리는 이유를 말할 때의 근거다.
     pub cap: Capacity,
 }
 
@@ -143,13 +143,13 @@ impl Others {
             .fold(0usize, |a, r| a.saturating_add(r.held))
     }
 
-    /// 남이 가장 최근에 잰 상한 — `(잰 시각, 상한)`. `now` 보다 뒤 시각(미래)의 줄은 믿지 않는다.
-    pub fn newest_probe(&self, now: u64) -> Option<(u64, u32)> {
+    /// 남이 가장 최근에 잰 상한 — `(잰 시각, 상한, 잰 값)`. `now` 보다 뒤 시각(미래)의 줄은 믿지 않는다.
+    pub fn newest_probe(&self, now: u64) -> Option<(u64, u32, Capacity)> {
         self.rows
             .iter()
-            .filter_map(|r| r.probed_at.zip(r.limit))
-            .filter(|(at, _)| *at <= now)
-            .max_by_key(|(at, _)| *at)
+            .filter_map(|r| Some((r.probed_at?, r.limit?, r.cap)))
+            .filter(|(at, ..)| *at <= now)
+            .max_by_key(|(at, ..)| *at)
     }
 }
 
@@ -161,6 +161,14 @@ impl Ledger {
             alive: alive_pid,
             lock: lock_options(),
         }
+    }
+
+    /// 살아 있는 다른 오퍼레이터의 줄 — 읽기만 한다(잠그지 않는다. 쓰기가 rename 이라 반쯤 쓴 파일은 보이지 않는다).
+    pub fn others(&self) -> Vec<Row> {
+        read_rows(&self.path)
+            .into_iter()
+            .filter(|r| r.pid != self.pid && (self.alive)(r.pid))
+            .collect()
     }
 
     /// 잠그고 → 죽은 pid 줄을 치우고 → 남의 줄을 `f` 에 보인다. `f` 가 돌려준 내 줄을 써 넣는다(`None` 이면 내 줄을 지운다).
@@ -251,6 +259,8 @@ mod tests {
         );
         assert_eq!(rows[0].limit, Some(7));
         assert_eq!(rows[0].cap.mem_available, Some(42));
+        // 읽기만 하는 길도 내 줄과 죽은 줄을 뺀다.
+        assert_eq!(a.others(), [row(200, 3)]);
         // 내 줄을 지우면 남의 줄만 남는다.
         a.update(|_| (None, ())).unwrap();
         assert_eq!(read_rows(&path), [row(200, 3)]);
@@ -286,8 +296,8 @@ mod tests {
             rows: vec![r1, r2, r3],
         };
         // 미래 시각의 줄은 믿지 않는다.
-        assert_eq!(o.newest_probe(20), Some((20, 6)));
-        assert_eq!(o.newest_probe(15), Some((10, 4)));
+        assert_eq!(o.newest_probe(20), Some((20, 6, Capacity::default())));
+        assert_eq!(o.newest_probe(15), Some((10, 4, Capacity::default())));
         let d = dir("broken");
         let path = d.join(LEDGER_FILE);
         fs::write(&path, "{not json").unwrap();

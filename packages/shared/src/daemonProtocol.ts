@@ -1209,6 +1209,8 @@ export interface CodexLoginEvent {
   done?: boolean;
   status?: CodexAuthStatus;
   error?: string;
+  /** 실패로 끝났을 때 하네스의 종료 코드(신호로 죽었으면 null). 옛 오퍼레이터는 싣지 않는다 — 그때는 `error` 를 그대로 보인다. */
+  exitCode?: number | null;
 }
 
 // ── 공급자 API 사용률(2026-09-28) ────────────────────────────────────────────────

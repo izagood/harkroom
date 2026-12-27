@@ -12,7 +12,7 @@ import { StateChip, type ChipState } from './ui/StateChip';
 /** 이 폭까지는 좁은 머리다 — 「상세」가 ⋯ 메뉴로 들어가고 칩이 짧은 낱말을 쓴다. 제목·상태·계획·⋯·✕ 는 어느 폭에서나 남는다. */
 export const NARROW_HEAD_MAX = 700;
 /** 이 폭까지는 칩에서 이름을 뺀다 — 이름이 길면 제목이 거의 사라진다. */
-export const CHIP_NAME_HIDDEN_MAX = 760;
+export const CHIP_NAME_HIDDEN_MAX = 820;
 
 export const CHIP_LABEL: Record<ChipState, MessageKey> = {
   sent: 'thread.chip.sent',
@@ -36,7 +36,7 @@ const VIEWS: readonly { view: LaneView; label: MessageKey; detail: MessageKey }[
 
 /**
  * 스레드 머리 한 줄(시안 6판) — 제목 · 상태 · 어디의 스레드인지 · 얼굴 · 상세 · 계획 · ⋯ · ✕.
- * 폭이 줄면 덜 급한 것부터 빠진다: ≤820 채널·글 수 → ≤700 칩의 이름, 「상세」는 메뉴 안으로 → ≤600 얼굴.
+ * 폭이 줄면 덜 급한 것부터 빠진다: ≤820 채널·글 수와 칩의 이름 → ≤700 「상세」는 메뉴 안으로 → ≤600 얼굴.
  */
 export function ThreadHeader({ title, chip, place, faces, detail, detailInMenu, plan, menu, onClose }: {
   title: ReactNode;

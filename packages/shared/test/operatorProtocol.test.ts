@@ -111,6 +111,17 @@ describe('박동(status) — 원격 호스트 관리 P2a', () => {
     });
   });
 
+  it('기다리는 이유는 정해진 순서로 한 번씩, 모르는 낱말은 other 로 남긴다. 없음(모름)과 빈 목록(안 기다림)을 가른다', () => {
+    const wait = (waitReasons: unknown) => parseOperatorStatus({ turns: { running: 1 }, waitReasons });
+    expect(wait(['disk', 'cpu', 'cpu'])?.waitReasons).toEqual(['cpu', 'disk']);
+    expect(wait(['other', 'ceiling', 'memory'])?.waitReasons).toEqual(['memory', 'ceiling', 'other']);
+    expect(wait(['gpu', 'cpu', '/home/x', 3, null])?.waitReasons).toEqual(['cpu', 'other']);
+    expect(wait([])?.waitReasons).toEqual([]);
+    // 앞 64개만 본다.
+    expect(wait([...Array(63).fill('cpu'), 'memory', 'disk'])?.waitReasons).toEqual(['cpu', 'memory']);
+    for (const v of [undefined, null, 'cpu', { cpu: true }]) expect(wait(v)).not.toHaveProperty('waitReasons');
+  });
+
   it('turns.running 이 없거나 틀리면 박동 전체를 버린다. 상한 0 은 상한 없음', () => {
     expect(parseOperatorStatus({ turns: {} })).toBeNull();
     expect(parseOperatorStatus({ turns: { running: -1 } })).toBeNull();

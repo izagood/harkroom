@@ -66,7 +66,7 @@ describe('AgentExecCredentials', () => {
     expect(screen.getByTestId('exec-credentials-tab-local').getAttribute('aria-selected')).toBe('true');
     expect(screen.getByTestId('exec-credentials-group-key').hidden).toBe(true);
     expect(screen.getByTestId('exec-credentials-group-local').hidden).toBe(false);
-    expect(screen.getByTestId('exec-credentials-device-group-assigned').textContent).toContain('배정 기기');
+    expect(screen.getByTestId('exec-credentials-device-group-assigned').textContent).toContain('돌릴 기기');
     fireEvent.click(screen.getByTestId('exec-credentials-tab-key'));
     // P3 — 하네스가 안 맞는 줄은 기본으로 숨고 「1개 숨김 — 보이기」로 연다.
     expect(screen.getByTestId('exec-credential-router key').hidden).toBe(true);
@@ -75,10 +75,10 @@ describe('AgentExecCredentials', () => {
     expect(toggle.textContent).toBe('1개 숨김 — 보이기');
     fireEvent.click(toggle);
     expect(screen.getByTestId('exec-credential-router key').hidden).toBe(false);
-    expect(screen.getByTestId('exec-credentials-hidden-key').textContent).toBe('하네스가 다른 1개 숨기기');
+    expect(screen.getByTestId('exec-credentials-hidden-key').textContent).toBe('쓸 수 없는 1개 숨기기');
     // 하네스가 안 맞는 줄은 흐리게 + 까닭, 더하지 못한다.
     expect(screen.getByTestId('exec-credential-router key').getAttribute('data-dim')).toBe('true');
-    expect(screen.getByTestId('exec-credential-reason-router key').textContent).toContain('claude-code');
+    expect(screen.getByTestId('exec-credential-reason-router key').textContent).toContain('Claude Code');
     expect((screen.getByTestId('exec-credential-add-router key') as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByTestId('exec-credential-add-team key'));
     await waitFor(() => expect(api.allowAgentExecCredential).toHaveBeenCalledWith('a1', 'team key'));
@@ -146,7 +146,7 @@ describe('AgentExecCredentials', () => {
     render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit runsOnOperatorId="op-1" />);
     await screen.findAllByTestId('pool-card');
     expect(names('login a')).toEqual(['○mac-a이 기기', '●linux-b']);
-    expect(card('login a').getAllByTestId('device-chip-why').map((x) => x.textContent)).toEqual(['mac-a: ✕ 다른 기기의 연결이다']);
+    expect(card('login a').getAllByTestId('device-chip-why').map((x) => x.textContent)).toEqual(['mac-a: 다른 기기의 연결이다']);
     expect(names('team key')).toEqual(['✓mac-a· 에이전트 도는 중이 기기']);
   });
 
@@ -175,7 +175,7 @@ describe('AgentExecCredentials', () => {
     const chips = [...card.querySelectorAll('[data-testid="device-chip"]')];
     expect(chips.map((c) => c.getAttribute('data-state'))).toEqual(['present', 'loggedOut']);
     expect(chips[1]!.getAttribute('data-this-device')).toBe('true');
-    expect(card.querySelector('[data-testid="device-chip-why"]')!.textContent).toBe('linux-b: ✕ 풀은 있지만 로그인된 계정이 없다');
+    expect(card.querySelector('[data-testid="device-chip-why"]')!.textContent).toBe('linux-b: ✕ 연결은 있지만 로그인된 계정이 없다');
     // 옛 ✓/✕ 줄은 서지 않는다.
     expect(screen.queryByTestId('exec-credential-devices-pool a')).toBeNull();
     expect(card.textContent).toContain('쓸 수 있음');
@@ -577,11 +577,11 @@ describe('AgentExecCredentials', () => {
       expect(screen.queryByTestId('exec-credentials-order')).toBeNull();
       const tiers = Array.from(box.querySelectorAll('[data-testid^="exec-tier-"][role="group"]'));
       expect(tiers.map((el) => el.getAttribute('aria-label'))).toEqual(['1단계', '2단계']);
-      expect(screen.getByTestId('exec-tier-count-1').textContent).toBe('2줄');
+      expect(screen.getByTestId('exec-tier-count-1').textContent).toBe('연결 2개');
       expect(screen.getByTestId('exec-tier-1').querySelector('[data-testid="exec-credential-k1"]')).toBeTruthy();
       expect(screen.getByTestId('exec-tier-2').querySelector('[data-testid="exec-credential-local-1"]')).toBeTruthy();
       // 단계 설명이 목록 설명을 대신한다 — 「1번이 기본」은 단계 그룹에서 맞지 않는 말이다.
-      expect(screen.getByText(/다음 단계는 앞 단계 줄이 모두/)).toBeTruthy();
+      expect(screen.getByText(/다음 단계는 앞 단계 연결이 모두/)).toBeTruthy();
       expect(screen.queryByText(/1번이 기본이다/)).toBeNull();
       expect(screen.queryByText('지금 씀')).toBeNull();
       // 그룹 안 순서는 없다 — 줄 번호·↑↓ 대신 「옮기기」다.
@@ -693,7 +693,7 @@ describe('AgentExecCredentials', () => {
       expect(screen.getByTestId('exec-credential-p1').getAttribute('draggable')).toBeNull();
     });
 
-    it('옛 로컬 줄: 기기 로그인 줄(C4)이 보이면 「옛 로컬」 표지를 달고, 기기 로그인 줄은 제 이름·하네스로 그린다', async () => {
+    it('옛 로컬 줄: 기기 로그인 줄(C4)이 보이면 「예전 방식」 표지를 달고, 기기 로그인 줄은 제 이름·하네스로 그린다', async () => {
       const LOGIN = cred('login-1', 'local', { name: 'codex login a1b2c3', harnesses: ['codex'] });
       const api = fakeApi({
         execCredentials: vi.fn(async () => [K1, LOCAL, LOGIN]),
@@ -702,9 +702,9 @@ describe('AgentExecCredentials', () => {
       setController(new Controller(api));
       render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit />);
       const legacy = await screen.findAllByTestId('exec-credential-legacy-local-1');
-      expect(legacy[0]!.textContent).toBe('옛 로컬');
+      expect(legacy[0]!.textContent).toBe('예전 방식');
       expect(screen.getByTestId('exec-credential-login-1').textContent).toContain('codex login a1b2c3');
-      expect(screen.getByTestId('exec-credential-device-login-login-1').textContent).toBe('codex 기기 로그인');
+      expect(screen.getByTestId('exec-credential-device-login-login-1').textContent).toBe('ChatGPT 기기 로그인');
       expect(screen.queryByTestId('exec-credential-legacy-login-1')).toBeNull();
       cleanup();
       // 기기 로그인 줄이 없으면 「옛」 이라 부를 까닭이 없다.
@@ -784,6 +784,18 @@ describe('AgentExecCredentials 풀 줄 이름 바꾸기(N14e)', () => {
     fireEvent.change(input, { target: { value: '  회사 풀 ' } });
     fireEvent.keyDown(input, { key: 'Enter' });
     await waitFor(() => expect(api.renameExecCredential).toHaveBeenCalledWith('p1', '회사 풀'));
+  });
+
+  it('화면이 지은 이름이면 빈칸으로 연다 — 가려지던 풀 이름이 모두에게 보이는 이름에 섞이지 않는다', async () => {
+    setup();
+    fireEvent.click(await screen.findByTestId('exec-credential-rename-p1'));
+    const input = screen.getByTestId('exec-credential-rename-input-p1') as HTMLInputElement;
+    expect(input.value).toBe('');
+    expect(input.placeholder).not.toBe('');
+    cleanup();
+    setup({ execCredentials: vi.fn(async () => [{ ...POOL, name: '회사 구독' }, LOCAL]) });
+    fireEvent.click(await screen.findByTestId('exec-credential-rename-p1'));
+    expect((screen.getByTestId('exec-credential-rename-input-p1') as HTMLInputElement).value).toBe('회사 구독');
   });
 
   it('Esc·빈 값은 요청 없이 닫는다', async () => {

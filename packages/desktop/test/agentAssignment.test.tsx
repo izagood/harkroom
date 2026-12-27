@@ -118,7 +118,7 @@ describe('에이전트 배정', () => {
     (await screen.findByRole('button', { name: /alpha/ })).click();
     fireEvent.change(await screen.findByLabelText('돌릴 기기'), { target: { value: 'op-1' } });
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toContain('로컬 설정에 이 에이전트가 없어 거절했다');
+    expect(alert.textContent).toContain('하크룸 설정에 이 에이전트가 없어 거절했다');
     // 명령은 문장에 섞지 않는다 — 따로 선 칸에 한 덩어리로 있어야 그대로 복사된다.
     expect(alert.textContent).not.toContain('--base-url');
     const command = `harkroom-operator agent add ${AGENT_ID} --base-url https://chat.example.com`;
@@ -136,7 +136,7 @@ describe('에이전트 배정', () => {
     (await screen.findByRole('button', { name: /alpha/ })).click();
     fireEvent.change(await screen.findByLabelText('돌릴 기기'), { target: { value: 'op-1' } });
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toContain('로컬 설정에 이 에이전트가 없어 거절했다');
+    expect(alert.textContent).toContain('하크룸 설정에 이 에이전트가 없어 거절했다');
     expect(screen.queryByTestId('error-command')).toBeNull();
     expect(document.body.textContent).not.toContain('<url>');
   });

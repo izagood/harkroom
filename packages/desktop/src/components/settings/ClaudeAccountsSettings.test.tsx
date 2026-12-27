@@ -330,6 +330,18 @@ describe('계정 추가', () => {
     expect(calls.filter((c) => c.cmd === 'claude_account_login_start')[1]!.args?.pool).toBe('work');
     expect(screen.getByTestId('claude-login').textContent).not.toContain('Couldn’t sign in');
   });
+
+  it.each([[3, 'Sign-in didn’t finish (exit code 3). Try again.'], [null, 'Sign-in didn’t finish. Try again.']])(
+    '종료 코드(%s)가 오면 까닭을 화면의 말로 쓴다', async (exitCode, said) => {
+      stubTauri();
+      render(<ClaudeAccountsSettings />);
+      await screen.findByText('work');
+      fireEvent.click(screen.getByRole('button', { name: /add account to work/i }));
+      await waitFor(() => expect(calls.some((c) => c.cmd === 'claude_account_login_start')).toBe(true));
+      emitLogin({ loginId: 'lid-1', done: true, status: { loggedIn: false }, error: '로그인이 끝나지 않았다 (종료 코드 3)', exitCode });
+      expect(await screen.findByText(said)).toBeTruthy();
+      expect(screen.getByTestId('claude-login').textContent).not.toContain('종료 코드');
+    });
 });
 
 describe('다시 로그인', () => {

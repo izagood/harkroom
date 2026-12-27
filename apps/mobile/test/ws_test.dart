@@ -99,28 +99,78 @@ void main() {
       expect(downs, isNotEmpty);
     });
 
-    test('서버가 4401 로 끊으면 재연결하지 않는다', () async {
+    test('붙어 있던 소켓이 4401 로 닫히고 새 티켓도 401 이면 credential 로 포기한다', () async {
       final downs = <WsDownReason>[];
       final conn = FakeConnection();
+      var tickets = 0;
       var connectCalls = 0;
       final client = WsClient(
         baseUrl: 'https://h.example.com',
-        getTicket: () async => 't',
+        getTicket: () async => ++tickets == 1 ? 't' : throw _StatusError(401),
         connect: (_) async {
           connectCalls++;
           return conn;
         },
         onDown: downs.add,
-        sleep: (_) async {},
+        sleep: (_) => fail('기다리지 않고 확인한다'),
       );
 
       final run = client.start();
       await Future<void>.delayed(Duration.zero);
+      conn.push('{"type":"presence.snapshot","online":[]}');
       await conn.serverClosed(wsCloseCredential);
       await run;
 
-      expect(downs, [WsDownReason.credential]);
+      expect(downs, [WsDownReason.network, WsDownReason.credential]);
       expect(connectCalls, 1);
+    });
+
+    test('만료된 티켓의 4401 은 포기하지 않고 새 티켓으로 바로 다시 붙는다', () async {
+      final downs = <WsDownReason>[];
+      final used = <String>[];
+      final conns = [FakeConnection(), FakeConnection()];
+      var tickets = 0;
+      final client = WsClient(
+        baseUrl: 'https://h.example.com',
+        getTicket: () async => 't${++tickets}',
+        connect: (url) async {
+          used.add(url.queryParameters['ticket']!);
+          return conns[used.length - 1];
+        },
+        onDown: downs.add,
+        sleep: (_) => fail('기다리지 않는다'),
+      );
+
+      final run = client.start();
+      await Future<void>.delayed(Duration.zero);
+      await conns.first.serverClosed(wsCloseCredential);
+      await pumpEventQueue();
+
+      expect(used, ['t1', 't2']);
+      expect(client.isOpen, isTrue);
+      expect(downs, [WsDownReason.network]);
+      await client.close();
+      await run;
+    });
+
+    test('새 티켓도 계속 4401 이면 기다림을 늘린다', () async {
+      final waits = <int>[];
+      late WsClient client;
+      client = WsClient(
+        baseUrl: 'https://h.example.com',
+        getTicket: () async => 't',
+        connect: (_) async {
+          final c = FakeConnection();
+          scheduleMicrotask(() => c.serverClosed(wsCloseCredential));
+          return c;
+        },
+        sleep: (d) async {
+          waits.add(d.inSeconds);
+          if (waits.length == 4) await client.close();
+        },
+      );
+      await client.start();
+      expect(waits, [1, 2, 4, 8]);
     });
 
     test('서버가 4403 으로 끊으면 origin 으로 포기한다', () async {

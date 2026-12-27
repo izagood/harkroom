@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'connect/connect_screen.dart';
+import 'direct/direct_link.dart';
 import 'i18n/i18n.dart';
 import 'push/push_coordinator.dart';
 import 'push/push_gate.dart';
@@ -26,7 +27,7 @@ void main() => runApp(bootApp());
 /// 빌드는 아무 오류도 없이 흰 화면에 멈춘다(TestFlight 281). 시험은 [sessions] 를 바꿔 끼운다.
 HarkroomApp bootApp({SessionStore? sessions}) {
   WidgetsFlutterBinding.ensureInitialized();
-  final state = AppState(sessions: sessions ?? SessionStore.keychain(), recentSearchStore: RecentSearchStore.keychain(), planFoldStore: PlanFoldStore.keychain(), laneViewStore: LaneViewStore.keychain());
+  final state = AppState(sessions: sessions ?? SessionStore.keychain(), recentSearchStore: RecentSearchStore.keychain(), planFoldStore: PlanFoldStore.keychain(), laneViewStore: LaneViewStore.keychain(), direct: DirectSetup.forApp());
   return HarkroomApp(state: state, push: PushCoordinator(state, MethodChannelPush()));
 }
 
@@ -64,7 +65,11 @@ class _HarkroomAppState extends State<HarkroomApp> {
     widget.state.boot();
     // 반투명 머리를 걷을지(designer g1) — 켤 때 한 번, 설정 앱에서 돌아올 때마다 다시.
     unawaited(ReduceTransparency.refresh());
-    _life = AppLifecycleListener(onResume: () => unawaited(ReduceTransparency.refresh()));
+    _life = AppLifecycleListener(
+      onResume: () => unawaited(ReduceTransparency.refresh()),
+      onHide: widget.state.onHidden,
+      onShow: widget.state.onShown,
+    );
   }
 
   late final AppLifecycleListener _life;

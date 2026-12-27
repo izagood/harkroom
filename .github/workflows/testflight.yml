@@ -54,6 +54,10 @@ on:
     # 태그 push 에는 paths 가 걸리지 않는다(태그는 늘 돈다). 아래는 main push 에만 걸린다.
     paths:
       - 'apps/mobile/**'
+      - 'crates/harkroom-phone/**'
+      - 'crates/harkroom-direct/**'
+      - '!crates/harkroom-direct/src/testkit.rs'
+      - '!crates/harkroom-direct/src/*_tests.rs'
       - '!apps/mobile/**/*.md'
       - '!apps/mobile/test/**'
       - '!apps/mobile/integration_test/**'
@@ -75,7 +79,29 @@ env:
   XCODE_VERSION: '27.1'
 
 jobs:
+  # 앱 안 직접 연결 라이브러리(`crates/harkroom-phone`). **비밀값이 없는 이 job 에서만 Rust 를 빌드하고** 결과물만 넘긴다 —
+  # 서명 재료가 있는 자리에서 외부 크레이트의 빌드 스크립트가 돌지 않게. `mobile.yml` 에도 같은 job 이 있다.
+  direct-lib:
+    runs-on: xcode-27
+    if: github.repository == 'izagood/harkroom'
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup target add aarch64-apple-ios
+      - run: ./tool/build-direct.sh
+        working-directory: apps/mobile
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: direct-lib
+          path: apps/mobile/native/
+          if-no-files-found: error
+          # 올리는 job 은 사람의 승인을 기다린다. 승인이 늦어도 받을 수 있게 넉넉히 둔다.
+          retention-days: 14
+
   upload:
+    needs: direct-lib
     name: build & upload
     runs-on: xcode-27
     # 포크의 main 에 push 해도 돌지 않게 한다(secret 이 없어 어차피 실패하지만, 빨간 실행을 남기지 않는다).
@@ -142,6 +168,11 @@ jobs:
           # **이 job 은 캐시를 쓰지 않는다** — 서명된 빌드에 남이 만든 캐시(pub 패키지)가 섞이면
           # 그 코드가 우리 인증서로 서명된다.
           cache: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: direct-lib
+          path: apps/mobile/native/
 
       # 서명 자료를 **이 실행만의 임시 키체인**에 넣는다. 끝나면(실패해도) 지운다.
       - name: install signing material

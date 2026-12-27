@@ -190,6 +190,12 @@ pub fn is_machine_digest(v: &Value) -> bool {
 
 // ---- 박동(TS `parseOperatorStatus`) ----
 
+/// 박동의 `waitReasons`(새 턴이 기다리는 이유)가 받는 낱말 — 싣는 순서도 이 순서다. 정본은 shared `OperatorWaitReason`.
+const WAIT_REASONS: [&str; 5] = ["cpu", "memory", "disk", "ceiling", WAIT_OTHER];
+/// 이 판이 모르는 이유.
+const WAIT_OTHER: &str = "other";
+/// 앞에서 이만큼만 본다 — 낱말은 다섯이라 넘치는 목록은 정상이 아니다.
+const MAX_WAIT_REASONS: usize = 64;
 const MAX_CREDENTIALS: usize = 64;
 const MAX_STATUS_AGENTS: usize = 256;
 /// 거절 까닭 글자 상한.
@@ -293,6 +299,23 @@ pub fn parse_operator_status(value: &Value) -> Option<Value> {
     }
     if let Some(disk) = bytes(v.get("disk")) {
         out.insert("disk".into(), Value::Object(disk));
+    }
+    if let Some(sent) = v.get("waitReasons").and_then(Value::as_array) {
+        // 모르는 낱말은 버리지 않고 `other` 로 바꾼다 — 버려서 빈 목록이 되면 「기다리지 않는다」로 읽힌다.
+        let sent: HashSet<&str> = sent
+            .iter()
+            .take(MAX_WAIT_REASONS)
+            .map(|s| {
+                s.as_str()
+                    .filter(|s| WAIT_REASONS.contains(s))
+                    .unwrap_or(WAIT_OTHER)
+            })
+            .collect();
+        let reasons: Vec<&str> = WAIT_REASONS
+            .into_iter()
+            .filter(|r| sent.contains(r))
+            .collect();
+        out.insert("waitReasons".into(), json!(reasons));
     }
     if let Some(list) = v.get("runners").and_then(Value::as_array) {
         let runners: Vec<Value> = list
@@ -1566,6 +1589,37 @@ mod tests {
         assert!(parse_operator_status(&json!({ "turns": { "running": -1 } })).is_none());
         assert!(parse_operator_status(&json!({ "turns": { "running": 1.5 } })).is_none());
         assert!(parse_operator_status(&json!({})).is_none());
+    }
+
+    #[test]
+    fn wait_reasons_keep_order_and_turn_unknown_words_into_other() {
+        let wait = |w: Value| {
+            parse_operator_status(&json!({ "turns": { "running": 1 }, "waitReasons": w }))
+                .unwrap()
+                .get("waitReasons")
+                .cloned()
+        };
+        assert_eq!(
+            wait(json!(["disk", "cpu", "cpu"])),
+            Some(json!(["cpu", "disk"]))
+        );
+        assert_eq!(
+            wait(json!(["other", "ceiling", "memory"])),
+            Some(json!(["memory", "ceiling", "other"]))
+        );
+        assert_eq!(
+            wait(json!(["gpu", "cpu", "/home/x", 3, null])),
+            Some(json!(["cpu", "other"]))
+        );
+        // 앞 64개만 본다.
+        let mut long = vec!["cpu"; 63];
+        long.extend(["memory", "disk"]);
+        assert_eq!(wait(json!(long)), Some(json!(["cpu", "memory"])));
+        // 빈 목록 = 안 기다림, 칸 없음 = 모름.
+        assert_eq!(wait(json!([])), Some(json!([])));
+        for bad in [json!(null), json!("cpu"), json!({ "cpu": true })] {
+            assert_eq!(wait(bad), None);
+        }
     }
 
     #[test]

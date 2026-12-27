@@ -295,10 +295,12 @@ export type OperatorToRunnerNotice = { type: 'handover.released' };
  * 오퍼레이터가 이 러너의 hello 를 **거절했다**(모르는 runnerId 이거나 secret 이 다르다). 소켓을 끊기 직전에
  * 한 줄 보낸다 — 러너가 「끊겼다(곧 다시 붙는다)」와 「받아 주지 않는다」를 가를 수 있게.
  *
+ * `too_many_sockets` 는 자격은 맞지만 소켓 상한에 걸린 것이다 — 요청을 읽기 전에 거절하므로 다시 보내도 된다.
+ *
  * 비밀도 runnerId 도 싣지 않는다: 거절된 쪽은 아직 누구인지 확인되지 않은 상대다. 이 말을 모르는 옛 러너는
  * 모르는 프레임으로 버린다(릴레이 switch 의 `default`) — 지금 동작 그대로 다시 붙는다.
  */
-export type RunnerLinkRejectedNotice = { type: 'link.rejected'; reason: 'unknown_runner' };
+export type RunnerLinkRejectedNotice = { type: 'link.rejected'; reason: 'unknown_runner' | 'too_many_sockets' };
 
 export function isRunnerLinkRejected(value: unknown): value is RunnerLinkRejectedNotice {
   return typeof value === 'object' && value !== null

@@ -71,11 +71,15 @@ export function AgentScopeSection({ agent, agents = [], disabled, onUpdated, onO
     그리지 않는다 — 보이면 "여기 없는 에이전트는 못 부른다"로 읽힌다. 옛 서버는 필드를 주지 않고
     (undefined) PATCH 의 모르는 키를 조용히 버리므로, 그때는 스위치를 그리지 않고 명단만 그린다.
   */
-  // 명단에 넣은 뒤 책임자나 범위가 바뀐 에이전트는 서버가 거절한다 — 요약에서는 지금 부를 수 있는 것만 센다. 모르는 계정은 둔다.
-  const callable = delegates.filter((id) => {
+  // 명단에 넣은 뒤 책임자나 범위가 바뀌었거나 사용 중지된 에이전트는 서버가 거절한다 — 요약에서는 지금 부를 수 있는 것만 센다. 모르는 계정은 둔다.
+  const cannotCall = (id: string): 'agents.scope.cannot.off' | 'agents.scope.cannot.owner' | 'agents.scope.cannot.scope' | null => {
     const a = agents.find((x) => x.id === id);
-    return !a || (a.invokeScope === 'owner' && agent.ownerAccountId != null && a.ownerAccountId === agent.ownerAccountId);
-  });
+    if (!a) return null;
+    if (a.disabled) return 'agents.scope.cannot.off';
+    if (agent.ownerAccountId == null || a.ownerAccountId !== agent.ownerAccountId) return 'agents.scope.cannot.owner';
+    return a.invokeScope === 'owner' ? null : 'agents.scope.cannot.scope';
+  };
+  const callable = delegates.filter((id) => cannotCall(id) === null);
   const trustKnown = agent.trustSiblings !== undefined;
   const showDelegates = agent.trustSiblings !== true;
 
@@ -201,9 +205,10 @@ export function AgentScopeSection({ agent, agents = [], disabled, onUpdated, onO
           <p className="mt-1 text-meta text-fg-subtle">{t('agents.scope.delegatesNote')}</p>
           {delegates.length === 0 && <p className="mt-1 text-meta text-fg-subtle">{t('agents.scope.delegatesNone')}</p>}
           <ul className="mt-1 flex flex-wrap gap-2">
-            {delegates.map((id) => (
-              <li key={id} className="flex items-center gap-1 rounded-row border border-border px-2 py-0.5 text-meta text-fg">
-                @{accounts[id]?.handle ?? id}
+            {delegates.map((id) => { const why = cannotCall(id); return (
+              <li key={id} data-testid={`agent-delegate-${id}`} data-callable={why === null}
+                className={`flex min-w-0 items-center gap-1 rounded-row border px-2 py-0.5 text-meta [overflow-wrap:anywhere] ${why ? 'border-dashed border-border-strong bg-surface-sunken text-fg-muted' : 'border-border text-fg'}`}>
+                <span className="min-w-0">@{accounts[id]?.handle ?? id}{why && ` · ${t('agents.scope.cannot', { why: t(why) })}`}</span>
                 <button
                   className="text-fg-subtle hover:text-danger"
                   aria-label={t('agents.scope.removeDelegate', { handle: accounts[id]?.handle ?? id })}
@@ -211,7 +216,7 @@ export function AgentScopeSection({ agent, agents = [], disabled, onUpdated, onO
                   onClick={() => void run(() => getController().removeDelegate(agent.id, id))}
                 >×</button>
               </li>
-            ))}
+            ); })}
           </ul>
           <div className="mt-2 flex items-center gap-2">
             <select

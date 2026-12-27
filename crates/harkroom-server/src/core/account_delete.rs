@@ -360,6 +360,7 @@ pub async fn delete_me(State(st): State<Arc<AccountDeleteState>>, req: Request) 
         Err(e) => return internal(e),
     };
     st.limiter.reset(&key);
+    super::session_device_key::announce(&st.write).await;
     // 폐기한 오퍼레이터의 소켓을 끊는다 — 오퍼레이터 소켓은 붙을 때만 인증한다(`DELETE /operators/{id}` 와 같다).
     if !revoked.is_empty() {
         for operator_id in &revoked {

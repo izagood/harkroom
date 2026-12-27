@@ -40,19 +40,18 @@ class ApiClient {
 
   /// 한 번의 왕복. 실패의 **두 갈래를 갈라서** 던진다 — 서버가 답했으면 [ApiError],
   /// 닿지도 못했으면 [NetworkError]. 부르는 쪽이 "기다리면 낫는가"를 판정할 수 있어야 한다.
-  Future<Object?> _send(String method, String path, {Object? body, Map<String, String>? headers}) async {
-    final req = http.Request(method, Uri.parse('$baseUrl$path'))
+  Future<Object?> _send(String method, String path, {Object? body, Map<String, String>? headers, Future<void>? abort}) async {
+    final req = http.AbortableRequest(method, Uri.parse('$baseUrl$path'), abortTrigger: abort)
       ..headers.addAll(_headers(json: body != null));
     if (headers != null) req.headers.addAll(headers);
     if (body != null) req.body = jsonEncode(body);
 
-    late final http.StreamedResponse streamed;
+    late final http.Response res;
     try {
-      streamed = await _http.send(req);
+      res = await http.Response.fromStream(await _http.send(req));
     } on Object catch (e) {
       throw NetworkError(e);
     }
-    final res = await http.Response.fromStream(streamed);
 
     // 204 는 본문이 없다. `jsonDecode('')` 는 던지므로 먼저 걸러야 한다.
     if (res.statusCode == 204 || res.bodyBytes.isEmpty) {
@@ -122,6 +121,24 @@ class ApiClient {
   /// 이 토큰의 서버 세션을 끊는다(서버는 이 토큰만 지운다 — 다른 기기는 그대로다).
   Future<void> logout() async {
     await _send('POST', '/auth/logout');
+  }
+
+  // ── 직접 연결의 기기 키(`crates/harkroom-server/src/core/session_device_key.rs`) ──
+
+  /// 이 세션의 키와, 서버가 받아 줄 때만 붙는 데 필요한 값. 답을 그대로 네이티브 쪽에 넘긴다. 옛 서버는 404.
+  Future<Map<String, Object?>> deviceKey() async => _obj(await _send('GET', '/auth/device-key'));
+
+  /// 서명할 1회용 값.
+  Future<({String accountId, String nonce})> deviceKeyChallenge() async {
+    final v = _obj(await _send('POST', '/auth/device-key/challenge'));
+    final (account, nonce) = (v['accountId'], v['nonce']);
+    if (account is! String || nonce is! String) throw const FormatException('challenge');
+    return (accountId: account, nonce: nonce);
+  }
+
+  Future<void> registerDeviceKey({required String publicKey, required String nonce, required String signature}) async {
+    await _send('PUT', '/auth/device-key',
+        body: {'publicKey': publicKey, 'nonce': nonce, 'signature': signature});
   }
 
   /// 이 기기의 APNs 토큰을 지금 세션에 묶는다(서버 0.3.144~, `PUT /push/devices`). 다시 불러도 한 행이다.
@@ -195,10 +212,13 @@ class ApiClient {
   /// [NetworkError] 다. 연결을 이어 쓰는 시간을 재야 하므로 재는 동안 이 클라이언트 하나를 계속 쓴다.
   Future<int> probeResponseTime() async {
     final took = Stopwatch()..start();
+    // 시한이 지나면 요청도 거둔다 — 기다리기만 그만두면 답 없는 서버에 30초마다 하나씩 쌓인다.
+    final giveUp = Completer<void>();
+    final timer = Timer(const Duration(seconds: 5), giveUp.complete);
     try {
-      await _send('GET', '/healthz').timeout(const Duration(seconds: 5));
-    } on TimeoutException catch (e) {
-      throw NetworkError(e);
+      await _send('GET', '/healthz', abort: giveUp.future);
+    } finally {
+      timer.cancel();
     }
     return took.elapsedMilliseconds;
   }
