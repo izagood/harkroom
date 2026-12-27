@@ -515,7 +515,17 @@ fn check_git(words: &[&str], prefix: bool) -> Option<&'static str> {
 }
 
 /// 접두 규칙에 `runs_arbitrary` 경고를 다는 git 하위 명령.
-const GIT_PREFIX_WARN: &[&str] = &["rebase", "fetch", "ls-remote", "clone", "grep", "difftool"];
+const GIT_PREFIX_WARN: &[&str] = &[
+    "rebase",
+    "fetch",
+    "ls-remote",
+    "clone",
+    "grep",
+    "difftool",
+    "pull",
+    "archive",
+    "fetch-pack",
+];
 
 /// 경고를 다는 git 규칙 — `GIT_PREFIX_WARN` 의 접두 규칙이거나 exec 옵션이 있는 `git rebase` 정확 규칙.
 fn git_runs_other(words: &[&str], prefix: bool) -> bool {
