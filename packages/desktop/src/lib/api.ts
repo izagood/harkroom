@@ -1,3 +1,4 @@
+import type { OperatorKnownState } from './autoRegisterOperator';
 import type { AgentBackground, AgentCleanup, BackgroundChange, CleanupSchedule, RevertResult } from './memoryCleanupSettings';
 import type { DeviceRunner } from './deviceRunner';
 import type { AgentActivityView as VisibleTurn } from '@harkroom/shared';
@@ -252,7 +253,7 @@ export class ApiClient {
   }
 
   /**
-   * 지금 쓰는 길로 `/healthz` 를 한 번 부르고 답을 다 받기까지 걸린 ms 를 낸다. 답이 없거나 실패 답이면 던진다.
+   * 지금 쓰는 길로 `/healthz` 를 한 번 부르고 답을 다 받기까지 걸린 ms 를 낸다. 답이 없거나 실패 답이면 던진다(실패 답은 `ApiError`).
    *
    * `req` 를 쓰지 않는다 — 토큰을 실으면 브라우저 엔진이 사전 확인 요청을 하나 더 보내 시간이 는다.
    * 앱 입구가 못 보내면 다른 읽기처럼 https 로 다시 간다. 그때 값은 두 길에 쓴 시간을 합친 것이고, 그것이 읽기가 실제로 겪는
@@ -268,7 +269,7 @@ export class ApiClient {
       const startedAt = performance.now();
       const res = await this.fetchVia('/healthz', { cache: 'no-store', signal: abort.signal }, true);
       await res.arrayBuffer();
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) throw new ApiError(res.status, 'probe_failed', `HTTP ${res.status}`);
       return performance.now() - startedAt;
     } finally {
       clearTimeout(timer);
@@ -1195,6 +1196,16 @@ export class ApiClient {
   /** 내가 볼 수 있는 오퍼레이터. `operator.manage` 가 있으면 전부, 아니면 내 것만(서버가 가른다). */
   async operators(): Promise<OperatorView[]> {
     return (await this.req<{ operators: OperatorView[] }>('GET', '/operators')).operators;
+  }
+
+  /**
+   * 그 오퍼레이터를 서버가 아는가 — 목록은 폐기한 것을 빼므로 「폐기됨」과 「모름」을 가르려면 따로 묻는다.
+   * 옛 서버는 `checked` 를 싣지 않는다 → `null`(판단할 수 없음).
+   */
+  async operatorState(id: string): Promise<OperatorKnownState | null> {
+    const { checked } = await this.req<{ checked?: { id: string; state: OperatorKnownState } }>(
+      'GET', `/operators?check=${encodeURIComponent(id)}`);
+    return checked?.id === id ? checked.state : null;
   }
 
   /** 1회용 등록 코드(`hkreg_`). 5분 안에 그 머신의 `harkroom-operator register` 에 넣는다. */

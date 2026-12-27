@@ -35,6 +35,13 @@ class _Server {
   bool messagesFail = false;
   bool postFails = false;
   final posted = <String>[];
+
+  /// 글은 받아 두고 답만 잃는다 — 앱은 갔는지 모른다.
+  bool loseReply = false;
+
+  /// 온 요청의 `idempotency-key`. 같은 값이면 진짜 서버처럼 먼저 만든 글을 돌려준다.
+  final keys = <String?>[];
+  final _stored = <String, Map<String, Object?>>{};
   final sinceAsked = <String?>[];
   List<Map<String, Object?>> channelMessages = [_msg('m1', 1)];
 
@@ -66,8 +73,13 @@ class _Server {
         if (path.endsWith('/messages') && req.method == 'POST') {
           if (postFails) return _json({'error': {'code': 'boom', 'message': 'x'}}, 500);
           final body = (jsonDecode(req.body) as Map)['body'] as String;
-          posted.add(body);
-          return _json({..._msg('p${posted.length}', 100 + posted.length, body: body), 'authorId': 'me-1'});
+          final key = req.headers['idempotency-key'];
+          keys.add(key);
+          final row = _stored[key] ?? {..._msg('p${posted.length + 1}', 101 + posted.length, body: body), 'authorId': 'me-1'};
+          if (!_stored.containsKey(key)) posted.add(body);
+          if (key != null) _stored[key] = row;
+          if (loseReply) throw http.ClientException('답을 받기 전에 끊겼다');
+          return _json(row);
         }
         if (path == '/ws-ticket') return _json({'ticket': 'tk'});
         return _json({'error': {'code': 'not_found', 'message': path}}, 404);
@@ -189,6 +201,36 @@ void main() {
       await app.resend(failed);
       expect(app.failedSends['c1'], isNull);
       expect(app.messages['c1']!.last.body, '@forge 이거 해 줘');
+    });
+
+    test('서버가 받았는데 답만 잃은 글은 다시 보내도 하나다', () async {
+      final server = _Server()..loseReply = true;
+      final app = _app(server);
+      addTearDown(app.dispose);
+      await app.boot();
+      await app.openChannel('c1');
+
+      await app.send('c1', '한 번만');
+      server.loseReply = false;
+      await app.resend(app.failedSends['c1']!.single);
+
+      expect(server.posted, ['한 번만']);
+      expect(server.keys, hasLength(2));
+      expect(server.keys.first, matches(RegExp(r'^[0-9a-f]{32}$')));
+      expect(server.keys.toSet(), hasLength(1));
+      expect(app.failedSends['c1'], isNull);
+      expect(app.messages['c1']!.where((m) => m.body == '한 번만'), hasLength(1));
+    });
+
+    test('같은 말을 두 번 쓰면 둘 다 간다 — 열쇠는 글마다 다르다', () async {
+      final server = _Server();
+      final app = _app(server);
+      addTearDown(app.dispose);
+      await app.boot();
+      await app.send('c1', '네');
+      await app.send('c1', '네');
+      expect(server.posted, ['네', '네']);
+      expect(server.keys.toSet(), hasLength(2));
     });
 
     test('버리면 그 줄만 사라진다', () async {

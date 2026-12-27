@@ -878,14 +878,18 @@ async fn report_failed(
             super::channels::frag("repo_grant_for")
         )
     });
-    let grant_by: Option<Option<String>> = sqlx::query_scalar(grant_sql)
-        .bind(agent)
-        .bind(vec![scope.clone(), format!("repo:{owner}/*")])
-        .bind(&scope)
-        .bind(None::<String>)
-        .bind("repo.merge")
-        .fetch_optional(w)
-        .await?;
+    let grant_by: Option<Option<String>> = sqlx::query_scalar(super::decide_stage::pick(
+        agent,
+        grant_sql,
+        super::decide_stage::Use::OwnerOnly,
+    ))
+    .bind(agent)
+    .bind(vec![scope.clone(), format!("repo:{owner}/*")])
+    .bind(&scope)
+    .bind(None::<String>)
+    .bind("repo.merge")
+    .fetch_optional(w)
+    .await?;
     let used: Option<(String, String, bool, Vec<String>)> = sqlx::query_as(USED_APPROVAL_SQL)
         .bind(&lease_id)
         .bind(&scope)
@@ -2129,13 +2133,17 @@ async fn cause_chain_root(
     if chain_followup(pool, agent, cause).await? {
         return Ok(None);
     }
-    let r: Option<(String, Vec<String>)> = sqlx::query_as(cause_chain_sql())
-        .bind(agent)
-        .bind(cause)
-        .bind(now)
-        .bind(CAUSE_CHAIN_MAX_HOPS)
-        .fetch_optional(pool)
-        .await?;
+    let r: Option<(String, Vec<String>)> = sqlx::query_as(super::decide_stage::pick(
+        agent,
+        cause_chain_sql(),
+        super::decide_stage::Use::Cause,
+    ))
+    .bind(agent)
+    .bind(cause)
+    .bind(now)
+    .bind(CAUSE_CHAIN_MAX_HOPS)
+    .fetch_optional(pool)
+    .await?;
     Ok(r)
 }
 
@@ -2169,7 +2177,33 @@ async fn checks_allow(
         return Ok(None);
     };
     let by_human = lease.cause_by_human();
-    let approval: bool = sqlx::query_scalar(APPROVAL_EXISTS_SQL)
+    let staged = super::decide_stage::on(agent);
+    let mut find = sqlx::query_scalar(if staged {
+        super::decide_stage::approval_sql(APPROVAL_EXISTS_SQL)
+    } else {
+        APPROVAL_EXISTS_SQL
+    })
+    .bind(agent)
+    .bind(&scope)
+    .bind(number)
+    .bind(g("headSha"))
+    .bind(channel)
+    .bind(root)
+    .bind(now)
+    .bind(by_human);
+    if staged {
+        find = find.bind(&lease.id);
+    }
+    let approval: bool = find.fetch_one(pool).await?;
+    if approval {
+        let Some(st) = approve else {
+            return Ok(None);
+        };
+        let mut find = sqlx::query_as(if staged {
+            super::decide_stage::approval_sql(APPROVAL_PEEK_SQL)
+        } else {
+            APPROVAL_PEEK_SQL
+        })
         .bind(agent)
         .bind(&scope)
         .bind(number)
@@ -2177,24 +2211,11 @@ async fn checks_allow(
         .bind(channel)
         .bind(root)
         .bind(now)
-        .bind(by_human)
-        .fetch_one(pool)
-        .await?;
-    if approval {
-        let Some(st) = approve else {
-            return Ok(None);
-        };
-        let row: Option<ApprovalRow> = sqlx::query_as(APPROVAL_PEEK_SQL)
-            .bind(agent)
-            .bind(&scope)
-            .bind(number)
-            .bind(g("headSha"))
-            .bind(channel)
-            .bind(root)
-            .bind(now)
-            .bind(by_human)
-            .fetch_optional(&st.write)
-            .await?;
+        .bind(by_human);
+        if staged {
+            find = find.bind(&lease.id);
+        }
+        let row: Option<ApprovalRow> = find.fetch_optional(&st.write).await?;
         let Some(row) = row else {
             return Ok(None);
         };
@@ -2222,14 +2243,18 @@ async fn checks_allow(
         .split_once('/')
         .map_or("", |(o, _)| o);
     type GrantRow = (Option<String>, String, Option<String>, Option<bool>);
-    let grant: Option<GrantRow> = sqlx::query_as(grant_sql)
-        .bind(agent)
-        .bind(vec![scope.clone(), format!("repo:{owner}/*")])
-        .bind(&scope)
-        .bind(channel)
-        .bind("repo.merge")
-        .fetch_optional(pool)
-        .await?;
+    let grant: Option<GrantRow> = sqlx::query_as(super::decide_stage::pick(
+        agent,
+        grant_sql,
+        super::decide_stage::Use::OwnerOnly,
+    ))
+    .bind(agent)
+    .bind(vec![scope.clone(), format!("repo:{owner}/*")])
+    .bind(&scope)
+    .bind(channel)
+    .bind("repo.merge")
+    .fetch_optional(pool)
+    .await?;
     let no_grant = grant.is_none();
     let Some((Some(granted_by), grant_scope, granted_at, allow_agent)) = grant else {
         if card && no_grant {

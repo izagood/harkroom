@@ -218,11 +218,16 @@ function checkGit(words: readonly string[], prefix: boolean): ToolRuleRefusal | 
   return lower.indexOf('push', at + 1) >= 0 ? 'merge_bypass' : null;
 }
 
-/** `git rebase` 의 접두 규칙이거나 `--exec` 가 있는 정확 규칙. */
-function gitRebaseExec(words: readonly string[], prefix: boolean): boolean {
+/** 접두 규칙에 `runs_arbitrary` 경고를 다는 git 하위 명령. */
+const GIT_PREFIX_WARN = new Set(['rebase', 'fetch', 'ls-remote', 'clone', 'grep', 'difftool', 'pull', 'archive', 'fetch-pack']);
+
+/** 경고를 다는 git 규칙 — `GIT_PREFIX_WARN` 의 접두 규칙이거나 exec 옵션이 있는 `git rebase` 정확 규칙. */
+function gitRunsOther(words: readonly string[], prefix: boolean): boolean {
   const at = gitSubcommandAt(words);
-  return at >= 0 && words[at]!.toLowerCase() === 'rebase'
-    && (prefix || words.slice(at + 1).some((w) => w.startsWith('-x') || w.startsWith('--ex')));
+  if (at < 0) return false;
+  const sub = words[at]!.toLowerCase();
+  if (prefix) return GIT_PREFIX_WARN.has(sub);
+  return sub === 'rebase' && words.slice(at + 1).some((w) => w.startsWith('--ex') || /^-(?!-).*x/.test(w));
 }
 
 /** 경고(n5): 인자로 임의 명령을 돌릴 수 있는 도구 — 받되 카드에 띠를 단다. */
@@ -406,7 +411,7 @@ export function validateToolRule(input: string): ToolRuleVerdict {
   const unpinned = prefix && risky && (sub === null || nestedUnpinned);
   if (unpinned || nestedExec || (risky ? anyIn(EXEC_SUBCOMMANDS[head]) : hits(EXEC_SUBCOMMANDS, head, sub))) warnings.push('executes_in_workload');
   if (unpinned || nestedMutate || (head === 'gh' ? ghMutates(words, prefix) : risky ? anyIn(MUTATE_SUBCOMMANDS[head]) : hits(MUTATE_SUBCOMMANDS, head, sub))) warnings.push('mutates_remote');
-  if (runsArbitrary(head, sub, words) || (head === 'git' && gitRebaseExec(words, prefix))) warnings.push('runs_arbitrary');
+  if (runsArbitrary(head, sub, words) || (head === 'git' && gitRunsOther(words, prefix))) warnings.push('runs_arbitrary');
   if (prefix && words.length < 3) warnings.push('short_prefix');
   if (head === 'gh') warnings.push('uses_github_account');
   const normalized = `Bash(${words.join(' ')}${prefix ? ':*' : ''})`;

@@ -159,12 +159,16 @@ pub(crate) async fn db_now(pool: &PgPool) -> sqlx::Result<String> {
 
 async fn peek(pool: &PgPool, agent: &str, operator: &str, b: &PeekBody) -> sqlx::Result<Value> {
     let now = db_now(pool).await?;
-    let lease: Option<LeaseRow> = sqlx::query_as(lease_sql())
-        .bind(&b.lease_id)
-        .bind(sha256_hex(&b.token))
-        .bind(&now)
-        .fetch_optional(pool)
-        .await?;
+    let lease: Option<LeaseRow> = sqlx::query_as(super::decide_stage::pick(
+        agent,
+        lease_sql(),
+        super::decide_stage::Use::Cause,
+    ))
+    .bind(&b.lease_id)
+    .bind(sha256_hex(&b.token))
+    .bind(&now)
+    .fetch_optional(pool)
+    .await?;
     let Some((a, o, channel, thread, expired, ended, kind, author, by, by_kind, owns)) = lease
     else {
         return Ok(json!({ "approval": null }));
@@ -183,17 +187,24 @@ async fn peek(pool: &PgPool, agent: &str, operator: &str, b: &PeekBody) -> sqlx:
         by_kind.as_deref(),
         owns == Some(true),
     );
-    let row: Option<(String, Option<String>, bool)> = sqlx::query_as(PEEK_SQL)
-        .bind(agent)
-        .bind(&scope)
-        .bind(b.number)
-        .bind(&b.head_sha)
-        .bind(channel.as_deref())
-        .bind(thread.as_deref())
-        .bind(&now)
-        .bind(human)
-        .fetch_optional(pool)
-        .await?;
+    let staged = super::decide_stage::on(agent);
+    let mut find = sqlx::query_as(if staged {
+        super::decide_stage::approval_sql(PEEK_SQL)
+    } else {
+        PEEK_SQL
+    })
+    .bind(agent)
+    .bind(&scope)
+    .bind(b.number)
+    .bind(&b.head_sha)
+    .bind(channel.as_deref())
+    .bind(thread.as_deref())
+    .bind(&now)
+    .bind(human);
+    if staged {
+        find = find.bind(&b.lease_id);
+    }
+    let row: Option<(String, Option<String>, bool)> = find.fetch_optional(pool).await?;
     Ok(match row {
         Some((id, gh_user, relax)) => {
             json!({ "approval": { "id": id, "ghUser": gh_user, "relaxChecks": relax } })

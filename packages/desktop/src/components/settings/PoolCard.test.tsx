@@ -37,7 +37,7 @@ describe('DeviceChip — 네 상태', () => {
     expect(chips[1]!.className).toContain('border-dashed');
     expect(chips[1]!.textContent).toBe('○laptop-b');
     expect(chips[2]!.textContent).toContain('Logged out');
-    expect(chips[3]!.textContent).toContain('Error');
+    expect(chips[3]!.textContent).toContain('Unavailable');
     // 상태는 aria 로도 말한다 — 색·모양만으로 가르지 않는다.
     expect(chips[1]!.getAttribute('aria-label')).toBe('laptop-b — Not present');
   });
@@ -57,8 +57,8 @@ describe('DeviceChip — 네 상태', () => {
     render(<DeviceChipRow devices={DEVICES} />);
     const lines = screen.getAllByTestId('device-chip-why').map((l) => l.textContent);
     expect(lines).toEqual([
-      'linux-c: Pool is present but no account is signed in',
-      'mac-d: The device was revoked or cannot run this agent',
+      'linux-c: ✕ Pool is present but no account is signed in',
+      'mac-d: ✕ The device was revoked or cannot run this agent',
     ]);
   });
 
@@ -78,7 +78,7 @@ describe('CredentialKindBadge', () => {
   it('종류 셋이 서로 다른 글자·색으로 갈린다', () => {
     render(<div>{(['pool', 'key', 'local'] as const).map((k) => <CredentialKindBadge key={k} kind={k} />)}</div>);
     const badges = screen.getAllByTestId('cred-kind-badge');
-    expect(badges.map((b) => b.textContent)).toEqual(['▦Subscription', '⚿API key', '▭Device login']);
+    expect(badges.map((b) => b.textContent)).toEqual(['▦Subscription pool', '⚿API key', '▭Device login']);
     expect(new Set(badges.map((b) => b.className)).size).toBe(3);
   });
 });
@@ -148,7 +148,7 @@ describe('DeviceChipRow — 그 기기의 러너 상태', () => {
     render(<DeviceChipRow devices={on({ state: 'refused', reason: 'local_consent_missing', at: '2026-01-01T00:00:00Z' })} />);
     expect(screen.getByTestId('device-chip').textContent).toBe('✕mac-a· Refused to start');
     const why = screen.getByTestId('device-chip-refused');
-    expect(why.textContent).toContain("mac-a: Not in this device's local config");
+    expect(why.textContent).toContain("mac-a: ✕ Not in this device's local config");
     expect(why.textContent).not.toContain('local_consent_missing');
     expect(why.getAttribute('title')).toBe('local_consent_missing');
   });

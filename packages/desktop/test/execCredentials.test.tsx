@@ -1,6 +1,6 @@
 // CR7 「쓸 자격」 — 에이전트 실행 탭의 자격 칸, 스레드 자격 칩, 시스템 줄.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
 import type { MessageRow } from '@harkroom/shared';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { Controller, setController } from '../src/state/controller';
@@ -100,6 +100,49 @@ describe('AgentExecCredentials', () => {
     expect(screen.getByTestId('exec-run-band').textContent).toBe('일할 기기가 정해지지 않았다');
   });
 
+  it('API 키·기기 로그인 줄도 같은 카드와 기기 칩이고, 연결이 있는 기기만 세운다', async () => {
+    const key = cred('team key', 'key', { position: 0 });
+    const login = cred('login a', 'local', { operatorId: 'op-2', harnesses: ['claude-code'], position: 1 });
+    const dead = cred('old key', 'key', { position: 2 });
+    const pool = cred('work', 'pool', { operatorId: 'op-1', position: 3 });
+    const on = (operatorId: string) => ({ operatorId, usable: true, state: 'present' as const });
+    const off = (operatorId: string, why: string, state: 'absent' | 'error') => ({ operatorId, usable: false, why, state });
+    const line = (id: string, kind: string, position: number, devices: ExecLinesView['lines'][number]['devices']) => ({ id, kind, position, isDefault: position === 0, humanPins: 0, devices });
+    const api = fakeApi({
+      execCredentials: vi.fn(async () => [key, login, dead, pool]),
+      agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [key, login, dead, pool] })),
+      operators: vi.fn(async () => [
+        { id: 'op-1', name: 'mac-a', label: null, ownerAccountId: 'u1', online: true },
+        { id: 'op-2', name: 'linux-b', label: null, ownerAccountId: 'u1', online: true },
+      ] as unknown as OperatorView[]),
+      agentExecLines: vi.fn(async (): Promise<ExecLinesView> => ({
+        configured: true, harness: 'claude-code', deviceGate: false, limits: true,
+        lines: [
+          line('team key', 'key', 0, [on('op-1'), off('op-2', 'grant_other_device', 'error')]),
+          line('login a', 'local', 1, [off('op-1', 'other_device', 'absent'), on('op-2')]),
+          line('work', 'pool', 3, [on('op-1'), on('op-2')]),
+          line('old key', 'key', 2, [off('op-1', 'not_granted', 'error'), off('op-2', 'not_granted', 'error')]),
+        ],
+        devices: [{ operatorId: 'op-1', assigned: true, usable: true, newThread: {}, runner: { state: 'running', missingMcp: ['jira'] } }],
+      })),
+    });
+    setController(new Controller(api));
+    render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit />);
+    await screen.findAllByTestId('pool-card');
+    const card = (id: string) => within(screen.getByTestId(`exec-credential-${id}`));
+    const names = (id: string) => card(id).getAllByTestId('device-chip').map((c) => c.textContent);
+    expect(card('team key').getByTestId('cred-kind-badge').getAttribute('data-kind')).toBe('key');
+    expect(names('team key')).toEqual(['✓mac-a· 도는 중']);
+    // 빠진 MCP 는 그 기기가 처음 나오는 줄에만 적는다.
+    expect(card('team key').getByTestId('device-chip-missing-mcp').textContent).toContain('jira');
+    expect(card('work').queryByTestId('device-chip-missing-mcp')).toBeNull();
+    expect(card('login a').getByTestId('cred-kind-badge').getAttribute('data-kind')).toBe('local');
+    expect(names('login a')).toEqual(['●linux-b']);
+    // 까닭이 같으면 한 줄로 묶고, 카드 밖에서 되풀이하지 않는다.
+    expect(card('old key').getAllByTestId('device-chip-why').map((x) => x.textContent)).toEqual(['mac-a, linux-b: ✕ 키가 이 에이전트에게 주어지지 않았다']);
+    expect(screen.queryByTestId('exec-credential-why-old key')).toBeNull();
+  });
+
   it('P3 — 기기 상태를 싣는 서버면 풀 줄을 접힌 풀 카드로 그리고, 「이 기기」는 에이전트가 도는 기기, 로그아웃 까닭은 한 줄로 보인다', async () => {
     const pool = cred('pool a', 'pool', { operatorId: 'op-1', position: 0, presenceDevices: 1 });
     const api = fakeApi({
@@ -125,7 +168,7 @@ describe('AgentExecCredentials', () => {
     const chips = [...card.querySelectorAll('[data-testid="device-chip"]')];
     expect(chips.map((c) => c.getAttribute('data-state'))).toEqual(['present', 'loggedOut']);
     expect(chips[1]!.getAttribute('data-this-device')).toBe('true');
-    expect(card.querySelector('[data-testid="device-chip-why"]')!.textContent).toBe('linux-b: 풀은 있지만 로그인된 계정이 없다');
+    expect(card.querySelector('[data-testid="device-chip-why"]')!.textContent).toBe('linux-b: ✕ 풀은 있지만 로그인된 계정이 없다');
     // 옛 ✓/✕ 줄은 서지 않는다.
     expect(screen.queryByTestId('exec-credential-devices-pool a')).toBeNull();
     expect(card.textContent).toContain('쓸 수 있음');

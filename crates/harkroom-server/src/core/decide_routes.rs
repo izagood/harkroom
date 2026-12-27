@@ -373,6 +373,7 @@ async fn card_refusal_of(
         &agent_id,
         &me.id,
         channel.flatten().as_deref(),
+        super::decide_stage::Need::stage(super::decide_stage::ONCE),
     )
     .await?;
     Ok(Some(if v.ok.is_none() {
@@ -918,6 +919,7 @@ pub async fn bundle_line(
         &agent_id,
         &me.id,
         channel.flatten().as_deref(),
+        super::decide_stage::Need::stage(super::decide_stage::ONCE),
     )
     .await?;
     Ok(if v.ok.is_none() {

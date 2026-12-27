@@ -43,7 +43,7 @@ import { AddExecKeyForm, ReplaceExecKeyForm, harnessName } from './ExecKeyForms'
 import { clock } from './AgentPoolChain';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { CredentialKindBadge, KIND_STRIPE, PoolCard } from './PoolCard';
-import type { PoolDevice } from './DeviceChip';
+import { deviceWhyKey, hasRunnerNote, type PoolDevice } from './DeviceChip';
 import { Menu } from '../Menu';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
@@ -244,6 +244,16 @@ async function readKeyLines(rows: readonly ExecCredentialRow[]): Promise<Loaded[
   return out;
 }
 
+/**
+ * 카드에 칩으로 세울 기기 — 이 연결이 있는 기기만(시안 v1). 연결이 없거나 키를 다른 기기에만 준 곳은 뺀다.
+ * 하나도 안 남으면 그대로 둔다: 빈 칸으로 두면 왜 못 쓰는지 읽을 수 없다.
+ */
+export function connectedDevices(devices: PoolDevice[] | null): PoolDevice[] | null {
+  if (!devices) return null;
+  const on = devices.filter((d) => d.state !== 'absent' && d.reason !== 'grant_other_device');
+  return on.length > 0 ? on : devices;
+}
+
 /** 실행 줄 목록 안에 서는 「도는 기기」 칸(RT6)에 넘길 것 — 배정·오퍼레이터 목록은 부모가 이미 들고 있다. */
 export interface ExecDevicesProps {
   assignedOperatorId: string | null;
@@ -335,7 +345,7 @@ const LOOK = {
   rest: { glyph: '–', text: 'text-fg-muted', mark: 'rounded-sm bg-border-strong text-fg' },
   unknown: { glyph: '?', text: 'text-fg-muted', mark: 'rounded-full border border-dashed border-fg-muted text-fg-muted' },
   warn: { glyph: '!', text: 'text-warning', mark: 'rounded-full border border-warning-border text-warning' },
-  bad: { glyph: '✕', text: 'text-danger', mark: 'text-danger' },
+  bad: { glyph: '✕', text: 'text-warning', mark: 'text-warning' },
   over: { glyph: '↓', text: 'text-link', mark: 'rounded-full bg-link text-fg-on-strong' },
 } as const;
 
@@ -584,25 +594,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
 
   const kindLabel = (k: Kind) => (k === 'key' ? t('execCred.kind.key') : k === 'pool' ? t('execCred.kind.pool') : t('execCred.kind.local'));
   /** 서버의 까닭 코드 → 문구. 모르는 코드(새 서버가 더한 것)는 뭉뚱그려 적는다 — 코드를 그대로 보이지 않는다. */
-  const whyText = (why: string | undefined): string => {
-    switch (why) {
-      case 'device_unusable': return t('execCred.why.deviceUnusable');
-      case 'harness_mismatch': return t('execCred.why.harnessMismatch');
-      case 'harness_not_installed': return t('execCred.why.harnessNotInstalled');
-      case 'other_device': return t('execCred.why.otherDevice');
-      case 'not_owner_added': return t('execCred.why.notOwnerAdded');
-      case 'no_key': return t('execCred.why.noKey');
-      case 'secret_expired': return t('execCred.why.secretExpired');
-      case 'owner_inactive': return t('execCred.why.ownerInactive');
-      case 'no_value': return t('execCred.why.noValue');
-      case 'not_own_agent': return t('execCred.why.notOwnAgent');
-      case 'not_granted': return t('execCred.why.notGranted');
-      case 'grant_other_device': return t('execCred.why.grantOtherDevice');
-      case 'grant_suspended': return t('execCred.why.grantSuspended');
-      case 'device_not_allowed': return t('execCred.why.deviceNotAllowed');
-      default: return t('execCred.why.other');
-    }
-  };
+  const whyText = (why: string | undefined): string => t(deviceWhyKey(why));
 
   return (
     <section data-testid="exec-credentials" className="space-y-2">
@@ -810,6 +802,15 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         const linkBtn = 'min-h-7 px-1.5 text-meta text-link hover:underline';
         const canDrag = canEdit && !!groups && !busy;
 
+        const cardDevicesOf = (row: ExecCredentialRow) => connectedDevices(poolDevicesOf(data.lines?.get(row.id), data.opNames, noName, data.deviceRunners));
+        // 거절 까닭·빠진 MCP 는 그 기기가 처음 나오는 줄에만 적는다(시안 v1).
+        const notedAbove = new Map<string, ReadonlySet<string>>();
+        const noted = new Set<string>();
+        for (const r of ordered) {
+          notedAbove.set(r.id, new Set(noted));
+          for (const d of cardDevicesOf(r) ?? []) if (hasRunnerNote(d)) noted.add(d.operatorId);
+        }
+
         /** 줄 하나. `n` = 단계 없는 목록의 번호(1부터), 단계 그룹이면 null(그룹 안 순서는 뜻이 없다). */
         const rowItem = (row: ExecCredentialRow, n: number | null, tierIdx: number | null) => {
           const i = n === null ? -1 : n - 1;
@@ -850,18 +851,25 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
           )} />;
           const inUseTag = using?.kind === 'over' && using.only === row.id
             ? <span data-testid={`exec-credential-in-use-${row.id}`} className={inUse}>{t('execCred.using.row')}</span> : null;
-          // P3 — 풀 줄은 기기 상태를 싣는 서버면 공용 풀 카드(접힘)로 그린다. 「이 기기」 = 에이전트가 도는 기기.
-          const poolDevices = row.kind === 'pool' ? poolDevicesOf(status, data.opNames, noName, data.deviceRunners) : null;
+          // 기기 상태를 싣는 서버면 세 종류의 줄을 모두 같은 카드·기기 칩으로 그린다(시안 v1). 「이 기기」 = 에이전트가 도는 기기.
+          const cardDevices = cardDevicesOf(row);
+          // 못 쓰는 까닭을 기기 칩 아래 줄이 이미 말하면 되풀이하지 않는다.
+          const chipSaysWhy = !!cardDevices?.some((d) => d.state === 'loggedOut' || d.state === 'error');
+          const legacyTag = isLegacyLocal(row) && hasDeviceLogins
+            ? <span data-testid={`exec-credential-legacy-${row.id}`} title={t('execCred.legacyLocal.hint')} className={tag}>{t('execCred.legacyLocal')}</span> : null;
           /** 줄 아래 늘 보이는 줄들 — 하네스 불일치·못 쓰는 까닭·고정 스레드 수. 풀 카드로 그려도 접힘과 상관없이 남는다. */
           const extraLines = (
             <>
+              {cardDevices && (isLegacyLocal(row) || !row.usable || (row.kind === 'key' && !rowHarness(row))) && (
+                <div data-testid={`exec-credential-meta-${row.id}`} className="flex flex-wrap gap-x-2 text-meta text-fg-muted [overflow-wrap:anywhere]">{meta(row)}</div>
+              )}
               {!fits && (
                 <div data-testid={`exec-credential-reason-${row.id}`} className="text-meta text-fg-muted">
                   {t('execCred.harnessMismatch', { harness })}
                 </div>
               )}
               {/* 어느 기기에서도 못 쓰는 줄은 까닭을 줄로 적는다 — 칩의 title 만으로는 왜 막혔는지 읽히지 않는다. */}
-              {showWhy && (
+              {showWhy && !chipSaysWhy && (
                 <div data-testid={`exec-credential-why-${row.id}`} className={`text-meta ${state === 'notInstalled' ? 'text-warning' : 'text-danger'}`}>
                   {whyText(offWhy)}
                 </div>
@@ -922,17 +930,18 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
           return (
             <li key={row.id} ref={fresh ? freshRef : undefined} data-testid={`exec-credential-${row.id}`} data-fresh={fresh ? 'true' : undefined}
               draggable={canDrag || undefined} onDragStart={canDrag ? onDragStart : undefined}
-              className={poolDevices
+              className={cardDevices
                 ? `flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row ${fresh ? 'ring-2 ring-accent' : ''}`
                 : `flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row border px-3 py-2 ${fresh ? 'ring-2 ring-accent ' : ''}${state === 'unusable' && (!row.usable || allOff) ? 'border-danger-border bg-danger-surface' : 'border-border bg-surface-raised'}`}>
               {n !== null
                 ? <span aria-hidden className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border text-meta font-semibold text-fg-muted">{n}</span>
                 // 저장하는 동안(busy)에도 손잡이 자리는 둔다 — 지우면 줄 글자가 왼쪽으로 밀린다. 흐리게만 한다.
                 : canEdit && !!groups && <span aria-hidden className={`mt-0.5 shrink-0 select-none text-meta text-fg-subtle ${canDrag ? 'cursor-grab' : 'opacity-30'}`}>⋮⋮</span>}
-              {poolDevices ? (
+              {cardDevices ? (
                 <div className="min-w-0 flex-1 basis-64 space-y-1">
-                  <PoolCard harness={rowHarness(row) ?? harness} name={name} devices={poolDevices} thisDeviceId={runsOnOperatorId}
-                    accounts={[]} accountsKnown={false} usageKnown={false} collapsed nowMs={now} nameExtra={inUseTag}
+                  <PoolCard kind={row.kind} harness={rowHarness(row) ?? (row.kind === 'key' ? null : harness)} name={name} devices={cardDevices} thisDeviceId={runsOnOperatorId} notedAbove={notedAbove.get(row.id)}
+                    accounts={[]} accountsKnown={false} usageKnown={false} collapsed nowMs={now}
+                    nameExtra={<>{legacyTag}{inUseTag}</>}
                     // 상태와 버튼은 한 묶음이다 — 이름이 길면 갈라지지 않고 함께 아랫줄로 내려간다.
                     actions={<div data-testid={`exec-credential-actions-${row.id}`} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">{canRenamePool(row, data.myOperators) && <PoolRowName row={row} shown={name} onSaved={load} pencilOnly />}{stateBadge}{rowActions}</div>} />
                   {extraLines}
@@ -944,9 +953,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                     ? <PoolRowName row={row} shown={name} onSaved={load} />
                     : name}
                   <span className={tag}>{kindLabel(row.kind)}</span>
-                  {isLegacyLocal(row) && hasDeviceLogins && (
-                    <span data-testid={`exec-credential-legacy-${row.id}`} title={t('execCred.legacyLocal.hint')} className={tag}>{t('execCred.legacyLocal')}</span>
-                  )}
+                  {legacyTag}
                   {inUseTag}
                   {stateBadge}
                 </div>
@@ -972,7 +979,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 {extraLines}
               </div>
               )}
-              {!poolDevices && rowActions}
+              {!cardDevices && rowActions}
               {isLegacyLocal(row) && localExtra && <div className="min-w-0 basis-full">{localExtra}</div>}
               {replacing === row.id && (
                 <ReplaceExecKeyForm agentId={agentId} credentialId={row.id} lineNumber={ordered.indexOf(row) + 1}
