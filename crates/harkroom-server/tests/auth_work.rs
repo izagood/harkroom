@@ -3725,3 +3725,322 @@ async fn answering_a_card_below_an_automation_does_not_open_merges() {
         }
     }
 }
+
+/// 턴에 싣는 위임장 도구 줄을 일로 찾을 때(`core::tool_work_judge`) 도우미 — `GET /agent/tool-allows` 의 답을 본다.
+const RULE: &str = "Bash(git status:*)";
+
+impl World {
+    /// 원인 글 `cause` 로 도는 `who` 의 턴에 싣는 규칙.
+    async fn rules(&self, who: &Account, cause: &str) -> Vec<String> {
+        self.rules_in(who, cause, &self.ch).await
+    }
+
+    async fn rules_in(&self, who: &Account, cause: &str, ch: &str) -> Vec<String> {
+        use harkroom_server::auth::{Auth, Operator, RequireAccount};
+        let auth = Auth {
+            account: Some(who.clone()),
+            operator: Some(Operator {
+                id: self.operator.clone(),
+                owner_account_id: self.a.0.id.clone(),
+                name: "aw".into(),
+            }),
+            ..Default::default()
+        };
+        let r = harkroom_server::core::grant_reads::tool_allows(
+            axum::extract::State(std::sync::Arc::new(self.pool.clone())),
+            RequireAccount(who.clone(), auth),
+            axum::extract::RawQuery(Some(format!("channelId={ch}&cause={cause}"))),
+        )
+        .await;
+        assert_eq!(r.status().as_u16(), 200);
+        let b = http_body_util::BodyExt::collect(r.into_body())
+            .await
+            .unwrap()
+            .to_bytes();
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["rules"], v["reach"]);
+        serde_json::from_value(v["rules"].clone()).unwrap()
+    }
+
+    /// `head` 의 살아 있는 위임장에 A 가 더한 도구 줄. `only` 가 비면 에이전트를 적지 않는다.
+    async fn tool_line(&self, head: &str, limits: &str, only: &str) -> String {
+        sqlx::query_scalar(
+            "insert into mandate_line(mandate_id, cap, scope, limits, granted_by, via, agent_ids) \
+             select id, 'tool', $5, $2::jsonb, $3::uuid, 'button', case when $4 <> '' then array[$4::uuid] end \
+               from mandate where root_message_id = $1::uuid and ended_at is null returning id::text",
+        )
+        .bind(head)
+        .bind(limits)
+        .bind(&self.a.0.id)
+        .bind(only)
+        .bind(RULE)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// 자동화 회차 글 — 스레드에는 A 의 위임장이 서 있고, `handle` 이 깬다.
+    async fn automation_post(&self, handle: &str) -> String {
+        let post = self.say(&self.a, None, &format!("@{handle} run")).await;
+        self.run(
+            "update message set meta = jsonb_build_object('automation', jsonb_build_object('id', gen_random_uuid()::text)) where id = $1::uuid",
+            &[&post],
+        )
+        .await;
+        self.run(
+            "update wake set auth_work_id = null, origin = 'automation' where message_id = $1::uuid",
+            &[&post],
+        )
+        .await;
+        post
+    }
+
+    /// 임대 `lease` 에 `head` 스레드의 위임장을 적는다 — 임대의 위임장이 답에 영향을 주지 않는지 볼 때.
+    async fn pin(&self, lease: &str, head: &str) {
+        self.run(
+            "update secret_turn_lease set mandate_id = (select id from mandate where root_message_id = $2::uuid and ended_at is null) where id = $1::uuid",
+            &[lease, head],
+        )
+        .await;
+    }
+}
+
+/// 켜기 전에는 임대의 위임장을 그대로 본다 — 일이 비어도, 멈춰도 답이 같다.
+#[tokio::test]
+async fn tool_lines_are_unchanged_until_they_are_judged_by_work() {
+    let Some(x) = world().await else { return };
+    let (head, root, l) = x.started(&x.a, None).await;
+    x.tool_line(&head, "{}", "").await;
+    assert_eq!(x.rules(&x.bot, &head).await, [RULE]);
+    x.run(
+        "update auth_work set canceled_at = now(), canceled_by_account_id = $2::uuid, canceled_via = 'turn_stop' where id = $1::uuid",
+        &[&root, &x.a.0.id],
+    )
+    .await;
+    assert_eq!(x.rules(&x.bot, &head).await, [RULE]);
+    x.run(
+        "update secret_turn_lease set auth_work_id = null where id = $1::uuid",
+        &[&l],
+    )
+    .await;
+    assert_eq!(x.rules(&x.bot, &head).await, [RULE]);
+}
+
+/// 같은 채널에서 넘겨받은 에이전트도 뿌리 위임장의 줄을 싣는다. 에이전트가 적힌 줄은 그 에이전트만, 다른 채널로 넘긴 일에는 싣지 않는다.
+/// 줄을 빼거나 위임장이 끝나거나 일이 멈추면 빠진다.
+#[tokio::test]
+async fn tool_lines_follow_the_root_of_the_work() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    let second = x.agent_named("aw-second").await;
+    for how in ["line", "mandate", "work"] {
+        let (head, root, l) = x.started(&x.a, None).await;
+        let line = x.tool_line(&head, "{}", "").await;
+        // 넘겨받은 턴의 임대에 위임장이 없어도 뿌리에서 찾는다.
+        let side = x.say(&x.a, None, "another thread").await;
+        let given = x
+            .call(&x.bot, Some(&head), &x.ch, &side, "aw-second", "report")
+            .await;
+        let l2 = x.lease_of(&second, &given).await;
+        x.run(
+            "update secret_turn_lease set mandate_id = null where id = $1::uuid",
+            &[&l2],
+        )
+        .await;
+        assert_eq!(x.rules(&x.bot, &head).await, [RULE], "{how}");
+        assert_eq!(x.rules(&second, &given).await, [RULE], "{how}");
+        match how {
+            "line" => x.run("update mandate_line set revoked_at = now() where id = $1::uuid", &[&line]).await,
+            "mandate" => x.run("update mandate set ended_at = now(), end_reason = 'owner' where root_message_id = $1::uuid", &[&head]).await,
+            _ => x.run("update auth_work set canceled_at = now(), canceled_by_account_id = $2::uuid, canceled_via = 'turn_stop' where id = $1::uuid", &[&root, &x.a.0.id]).await,
+        }
+        assert!(x.rules(&x.bot, &head).await.is_empty(), "{how}");
+        assert!(x.rules(&second, &given).await.is_empty(), "{how}");
+        x.end(&l2).await;
+        x.end(&l).await;
+    }
+
+    let (head, _, _) = x.started(&x.a, None).await;
+    x.tool_line(&head, "{}", &x.bot.id).await;
+    let given = x
+        .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "report")
+        .await;
+    let l2 = x.lease_of(&second, &given).await;
+    assert_eq!(x.rules(&x.bot, &head).await, [RULE]);
+    assert!(x.rules(&second, &given).await.is_empty());
+    x.end(&l2).await;
+
+    x.tool_line(&head, "{}", "").await;
+    let far: String = sqlx::query_scalar(
+        "insert into channel(name, kind, visibility, created_by) values ('aw-far', 'standard', 'public', $1::uuid) returning id::text",
+    )
+    .bind(&x.a.0.id)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    let far_head: String = sqlx::query_scalar(
+        "insert into message(channel_id, author_id, body, kind, meta) values ($1::uuid, $2::uuid, 'x', 'user', '{}') returning id::text",
+    )
+    .bind(&far)
+    .bind(&x.a.0.id)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    let given = x
+        .call(&x.bot, Some(&head), &far, &far_head, "aw-second", "report")
+        .await;
+    let l2 = x.lease_of(&second, &given).await;
+    // 일은 뿌리에 닿지만(머지는 열린다) 도구 줄은 채널을 넘지 않는다.
+    let (_, seen) = x.judged(&second, &l2).await;
+    assert!(seen.mandate.is_some());
+    assert!(x.rules_in(&second, &given, &far).await.is_empty());
+    // 턴의 채널이 아닌 채널로 물어도 없다.
+    assert!(x.rules(&second, &given).await.is_empty());
+}
+
+/// 판정이 닫으면 임대의 위임장에 맞는 줄이 있어도 싣지 않는다 — 빈 일, 모르는 출처, 다른 사람의 글, 끝난 임대. 한 번짜리·턴 하나짜리 줄의
+/// 조건은 그대로다.
+#[tokio::test]
+async fn closed_tool_lines_have_no_other_way() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    let (head, _, l) = x.started(&x.a, None).await;
+    x.tool_line(&head, r#"{"uses":1}"#, "").await;
+    x.tool_line(
+        &head,
+        r#"{"turnCause":"00000000-0000-4000-8000-000000000000"}"#,
+        "",
+    )
+    .await;
+    x.tool_line(&head, r#"{"until":"2020-01-01T00:00:00.000Z"}"#, "")
+        .await;
+    assert!(x.rules(&x.bot, &head).await.is_empty());
+    let this = format!(r#"{{"turnCause":"{head}"}}"#);
+    x.tool_line(&head, &this, "").await;
+    assert_eq!(x.rules(&x.bot, &head).await, [RULE]);
+    x.tool_line(&head, "{}", "").await;
+
+    x.run(
+        "update wake set auth_work_id = null, origin = 'unrecorded' where message_id = $1::uuid",
+        &[&head],
+    )
+    .await;
+    assert!(x.rules(&x.bot, &head).await.is_empty());
+    x.run(
+        "update wake set origin = 'human_post' where message_id = $1::uuid",
+        &[&head],
+    )
+    .await;
+    assert_eq!(x.rules(&x.bot, &head).await, [RULE]);
+    x.run(
+        "update secret_turn_lease set auth_work_id = null where id = $1::uuid",
+        &[&l],
+    )
+    .await;
+    x.pin(&l, &head).await;
+    assert!(x.rules(&x.bot, &head).await.is_empty());
+    x.end(&l).await;
+
+    let (theirs, _, l) = x.started(&x.b, Some(&head)).await;
+    x.pin(&l, &head).await;
+    assert!(x.rules(&x.bot, &theirs).await.is_empty());
+    x.end(&l).await;
+
+    let (mine, _, l) = x.started(&x.a, Some(&head)).await;
+    assert_eq!(x.rules(&x.bot, &mine).await, [RULE]);
+    x.end(&l).await;
+    assert!(x.rules(&x.bot, &mine).await.is_empty());
+}
+
+/// 자동화 글로 깬 턴, 그 턴이 넘긴 일, 그 보고로 다시 깬 턴은 임대에 적힌 위임장의 줄을 싣지 않는다. 스레드의 위임장을 맡긴 사람의
+/// 답글은 싣고, 그 줄은 다음 회차의 스레드에 닿지 않는다.
+#[tokio::test]
+async fn automation_turns_carry_no_tool_lines_but_the_owners_reply_does() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    let second = x.agent_named("aw-second").await;
+    let post = x.automation_post("aw-bot").await;
+    x.tool_line(&post, "{}", "").await;
+    let l = x.lease(&post).await;
+    x.pin(&l, &post).await;
+    assert!(x.rules(&x.bot, &post).await.is_empty());
+
+    let given = x
+        .call(&x.bot, Some(&post), &x.ch, &post, "aw-second", "report")
+        .await;
+    x.end(&l).await;
+    let l2 = x.lease_of(&second, &given).await;
+    x.pin(&l2, &post).await;
+    assert!(x.rules(&second, &given).await.is_empty());
+    x.report(&second, &given, &x.ch, &post).await;
+    x.end(&l2).await;
+    // 결말은 넘긴 글로 온다.
+    let l = x.lease(&given).await;
+    x.pin(&l, &post).await;
+    assert!(x.rules(&x.bot, &given).await.is_empty());
+    x.end(&l).await;
+
+    let (reply, _, l) = x.started(&x.a, Some(&post)).await;
+    assert_eq!(x.rules(&x.bot, &reply).await, [RULE]);
+    x.end(&l).await;
+    let (reply, _, l) = x.started(&x.b, Some(&post)).await;
+    assert!(x.rules(&x.bot, &reply).await.is_empty());
+    x.end(&l).await;
+
+    let next = x.automation_post("aw-bot").await;
+    let l = x.lease(&next).await;
+    x.pin(&l, &post).await;
+    assert!(x.rules(&x.bot, &next).await.is_empty());
+    x.end(&l).await;
+    let (reply, _, _) = x.started(&x.a, Some(&next)).await;
+    assert!(x.rules(&x.bot, &reply).await.is_empty());
+}
+
+/// 켜면 7일 도구 허가의 「시킨 사람」도 턴의 일에서 읽는다 — 임대에 다른 사람이 적혀 있어도 그렇고, 일이 없으면 모름이다. 요청 줄에 적는
+/// 값도 같다.
+#[tokio::test]
+async fn the_asker_of_tool_grants_comes_from_the_work() {
+    use harkroom_server::core::grant_key::{stamp_request_sql, turn_principal};
+    let Some(x) = world().await else { return };
+    let (head, _, l) = x.started(&x.a, None).await;
+    x.run(
+        "update secret_turn_lease set principal_account_id = $2::uuid where id = $1::uuid",
+        &[&l, &x.b.0.id],
+    )
+    .await;
+    let asker = async || {
+        let read = turn_principal(&x.pool, &x.bot.id, Some(&head), Some(&x.operator))
+            .await
+            .unwrap();
+        let req: String = sqlx::query_scalar(
+            "insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, expires_at) \
+             values ($1::uuid, 'tool', 'Bash(git log:*)', 'r', $2::uuid, gen_random_uuid(), now() + interval '1 hour') returning id::text",
+        )
+        .bind(&x.bot.id)
+        .bind(&x.ch)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+        x.run(stamp_request_sql(), &[&req, &x.bot.id, &head, &x.operator])
+            .await;
+        let wrote: Option<String> = sqlx::query_scalar(
+            "with gone as (delete from permission_request where id = $1::uuid returning principal_account_id) \
+             select principal_account_id::text from gone",
+        )
+        .bind(&req)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+        assert_eq!(read, wrote);
+        read
+    };
+    assert_eq!(asker().await.as_ref(), Some(&x.b.0.id));
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    assert_eq!(asker().await.as_ref(), Some(&x.a.0.id));
+    x.run(
+        "update secret_turn_lease set auth_work_id = null where id = $1::uuid",
+        &[&l],
+    )
+    .await;
+    assert_eq!(asker().await, None);
+}
