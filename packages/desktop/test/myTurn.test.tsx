@@ -238,7 +238,8 @@ describe('내 차례 — 5초 뒤 보내기', () => {
     expect(vi.mocked(api.answerAsk).mock.calls).toEqual([['c1', `ask-${n}`, 'a']]);
   });
 
-  it('메인 창 닫기 요청에도 허락을 취소한다 — 앱은 숨기만 하고 화면은 살아 있다', async () => {
+  // 웹뷰에 오는 Tauri 창 신호를 흉내 낸다.
+  const withTauri = async (body: (emit: (event: string, payload: unknown) => void, queueSend: typeof import('../src/lib/myTurnSend').queueSend) => Promise<void>) => {
     vi.resetModules();
     const heard = new Map<string, (e: unknown) => void>();
     const cbs: ((e: unknown) => void)[] = [];
@@ -252,16 +253,39 @@ describe('내 차례 — 5초 뒤 보내기', () => {
       },
     });
     try {
-      const { queueSend } = await import('../src/lib/myTurnSend');
-      const permit = vi.fn(async () => ({ ok: true }) as const), deny = vi.fn(async () => ({ ok: true }) as const);
-      queueSend('close', 'p', { act: 'permit', label: 'x', run: permit });
-      queueSend('close', 'd', { act: 'deny', label: 'x', run: deny });
-      heard.get('tauri://close-requested')!({ payload: null });
-      await pass(7_000);
-      expect(permit).not.toHaveBeenCalled();
-      expect(deny).toHaveBeenCalledTimes(1);
+      await body((event, payload) => heard.get(event)!({ payload }), (await import('../src/lib/myTurnSend')).queueSend);
     } finally { vi.unstubAllGlobals(); }
-  });
+  };
+  const ok = () => vi.fn(async () => ({ ok: true }) as const);
+
+  it('메인 창 닫기 요청에도 허락을 취소한다 — 앱은 숨기만 하고 화면은 살아 있다', () => withTauri(async (emit, queueSend) => {
+    const permit = ok(), deny = ok();
+    queueSend('close', 'p', { act: 'permit', label: 'x', run: permit });
+    queueSend('close', 'd', { act: 'deny', label: 'x', run: deny });
+    emit('tauri://close-requested', null);
+    await pass(7_000);
+    expect(permit).not.toHaveBeenCalled();
+    expect(deny).toHaveBeenCalledTimes(1);
+  }));
+
+  it('윈도우에서 최소화하면(크기 0×0) 허락만 취소하고 답은 그대로 센다', () => withTauri(async (emit, queueSend) => {
+    const permit = ok(), deny = ok();
+    queueSend('min', 'p', { act: 'permit', label: 'x', run: permit });
+    queueSend('min', 'd', { act: 'deny', label: 'x', run: deny });
+    emit('tauri://resize', { width: 0, height: 0 });
+    expect(deny).not.toHaveBeenCalled();
+    await pass(7_000);
+    expect(permit).not.toHaveBeenCalled();
+    expect(deny).toHaveBeenCalledTimes(1);
+  }));
+
+  it('창 크기만 바꾸면 허락은 그대로 간다', () => withTauri(async (emit, queueSend) => {
+    const permit = ok();
+    queueSend('size', 'p', { act: 'permit', label: 'x', run: permit });
+    emit('tauri://resize', { width: 900, height: 700 });
+    await pass(7_000);
+    expect(permit).toHaveBeenCalledTimes(1);
+  }));
 
   it('기다리는 사이 카드가 낡으면 허락을 취소하고, 목록에서 빠졌으면 끝났다고 한다', async () => {
     const card = tool(), other = perm('command', { files: [] }, ['approve_once', 'deny'], { messageId: `cmd-${n}`, permissionRequestId: `pc-${n}` });

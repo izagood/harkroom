@@ -2962,6 +2962,8 @@ export const ko = {
   'aiConn.loadFailedNote': "에이전트는 앞서 정해진 연결로 그대로 일한다.",
   'aiConn.loginDone': "로그인했다. 다음 턴부터 쓴다.",
   'aiConn.loginFailed': "로그인하지 못했다",
+  'aiConn.loginUnfinished': "로그인이 끝나지 않았다. 다시 시도해라.",
+  'aiConn.loginUnfinishedCode': "로그인이 끝나지 않았다(종료 코드 {code}). 다시 시도해라.",
   'aiConn.deviceNeedsLogin': "{name} (로그인 필요)",
   'aiConn.needsLogin': "로그인 필요",
   'aiConn.openLinkOnly': "이 링크를 열어 로그인한다.",

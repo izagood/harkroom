@@ -194,6 +194,8 @@ pub fn is_machine_digest(v: &Value) -> bool {
 const WAIT_REASONS: [&str; 5] = ["cpu", "memory", "disk", "ceiling", WAIT_OTHER];
 /// 이 판이 모르는 이유.
 const WAIT_OTHER: &str = "other";
+/// 앞에서 이만큼만 본다 — 낱말은 다섯이라 넘치는 목록은 정상이 아니다.
+const MAX_WAIT_REASONS: usize = 64;
 const MAX_CREDENTIALS: usize = 64;
 const MAX_STATUS_AGENTS: usize = 256;
 /// 거절 까닭 글자 상한.
@@ -302,6 +304,7 @@ pub fn parse_operator_status(value: &Value) -> Option<Value> {
         // 모르는 낱말은 버리지 않고 `other` 로 바꾼다 — 버려서 빈 목록이 되면 「기다리지 않는다」로 읽힌다.
         let sent: HashSet<&str> = sent
             .iter()
+            .take(MAX_WAIT_REASONS)
             .map(|s| {
                 s.as_str()
                     .filter(|s| WAIT_REASONS.contains(s))
@@ -1608,6 +1611,10 @@ mod tests {
             wait(json!(["gpu", "cpu", "/home/x", 3, null])),
             Some(json!(["cpu", "other"]))
         );
+        // 앞 64개만 본다.
+        let mut long = vec!["cpu"; 63];
+        long.extend(["memory", "disk"]);
+        assert_eq!(wait(json!(long)), Some(json!(["cpu", "memory"])));
         // 빈 목록 = 안 기다림, 칸 없음 = 모름.
         assert_eq!(wait(json!([])), Some(json!([])));
         for bad in [json!(null), json!("cpu"), json!({ "cpu": true })] {
