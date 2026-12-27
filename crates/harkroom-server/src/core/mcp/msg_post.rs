@@ -770,7 +770,7 @@ fn zod_rank(v: &Value) -> bool {
 }
 
 /// TS `FailureMeta` 의 `failure` — `{ retryable, what?, reason?, code?, awaitingAccountId?, claudePoolRank?, claudeAccountRank?, laneCode? }`.
-/// `keep_code` 는 TS `keepCode`(`thread_model_rejected` 는 살아 있는 스레드 모델 지정이 있을 때만, 다른 표지는 늘 참).
+/// `keep_code` 는 TS `keepCode`(`thread_model_rejected` 는 살아 있는 스레드 모델 지정이 있을 때만, `canceled` 는 서버의 멈춤 기록이 있을 때만, 다른 표지는 늘 참).
 /// 차례 주인·순번은 `account_gate` 에만, `laneCode` 는 `provider_lane` 에만 붙는다.
 fn failure_meta(f: &FailArgs, keep_code: bool, awaiting: Option<&str>) -> Map<String, Value> {
     let mut failure = Map::new();
@@ -829,6 +829,20 @@ pub async fn answer_fail(
                 .await
                 .ok()?
                 .is_some_and(|stale| !stale),
+        },
+        // 서버가 아는 멈춤과 맞을 때만 「멈춤」이다. 없으면 표지만 떼고 보통 실패로 세운다 — 글은 거절하지 않는다.
+        Some("canceled") => match &f.args.post.thread_root {
+            None => false,
+            Some(root) => {
+                crate::core::stop_record::stopped(
+                    &st.write,
+                    &me.id,
+                    &f.args.channel,
+                    root,
+                    f.mention_id.as_deref().or(cause),
+                )
+                .await
+            }
         },
         _ => true,
     };

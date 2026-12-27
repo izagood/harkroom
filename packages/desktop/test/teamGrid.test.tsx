@@ -274,13 +274,12 @@ describe('팀 카드 — 비활성 팀원은 예외 줄이다', () => {
  * > *"44px 얼굴 다섯에 각각 손잡이를 달면 어느 것을 눌렀는지 알 수 없다. 팀 카드는 카드
  * > 전체가 상세로 가는 문이고, 팀원을 켜고 끄는 일은 에이전트 묶음에서 한다."*
  *
- * `AgentGrid` 의 `▶`·`■`·`↻` 가 이 격자로 **새지 않는 것**을 잠근다. 그 격자는 셋을
- * 얼굴 위에 겹쳐 얹으므로, 얼굴이 다섯인 카드에서 같은 일을 하면 손잡이가 다섯 겹이 된다.
+ * `▶`·`■`·`↻` 손잡이가 이 격자에 **서지 않는 것**을 잠근다. 얼굴이 다섯인 카드에서 같은 일을 하면 손잡이가 다섯 겹이 된다.
  */
 describe('팀 카드 — 얼굴에 손잡이가 없다', () => {
   /**
-   * 되돌려 RED: `TeamFaces` 의 얼굴 `<span>` 을 `<button>` 으로 바꾸거나 `AgentGrid` 의
-   * 글리프 블록을 옮겨 오면 빨개진다.
+   * 되돌려 RED: `TeamFaces` 의 얼굴 `<span>` 을 `<button>` 으로 바꾸거나 글리프를
+   * 얹으면 빨개진다.
    */
   it('얼굴이 눌리는 것이 아니다 — 카드 전체가 문이다', () => {
     const onPick = vi.fn();
@@ -292,8 +291,7 @@ describe('팀 카드 — 얼굴에 손잡이가 없다', () => {
 
     // 얼굴 묶음 안에 `button` 이 하나도 없다.
     expect(screen.getByTestId('team-faces-ops').querySelectorAll('button').length).toBe(0);
-    // `AgentGrid` 가 쓰는 손잡이의 testid 가 이 격자에 없다 — 이름을 그대로 재서
-    // 그 격자의 블록을 복사해 오는 것을 잡는다.
+    // 켜고 끄는 손잡이의 testid 가 이 격자에 없다.
     expect(screen.queryByTestId('agent-relaunch-sleepy')).toBeNull();
     expect(screen.queryByTestId('agent-stop-sleepy')).toBeNull();
     expect(screen.queryByTestId('team-relaunch-sleepy')).toBeNull();
@@ -375,49 +373,7 @@ describe('팀 카드 — 이름 아래 한 줄', () => {
   });
 });
 
-/**
- * ## 틀이 에이전트 카드와 **같다** (문서: *"에이전트 카드와 같은 틀"*)
- *
- * 별개 컴포넌트로 둔 대가가 이것이다 — `AgentGrid` 의 `PLACE.settings` 표가 바뀌면 이
- * 파일도 따라 고쳐야 한다(`TeamGrid` 머리 주석이 그 대가를 적어 뒀다). **두 값을 함께
- * 재서** 어긋남을 잡는다: 소스에서 그 표의 값을 읽어 이 격자의 값과 맞춰 본다.
- *
- * 되돌려 RED: `TeamGrid` 의 `FRAME.grid` 를 다른 트랙 폭으로 바꾸면 빨개진다. `AgentGrid`
- * 쪽 표를 바꿔도 빨개지고 — 그것이 이 시험의 값이다: 한쪽만 고치면 두 격자가 어긋난다.
- */
-describe('팀 카드 — 틀이 에이전트 카드와 같다', () => {
-  const src = (p: string) => readFileSync(join(import.meta.dirname, '..', 'src', p), 'utf8');
-
-  it('트랙 · 카드 폭 · 상자 · 격자 바닥이 PLACE.settings 와 같은 값이다', () => {
-    const agentSrc = src('components/settings/AgentGrid.tsx');
-    const teamSrc = src('components/settings/TeamGrid.tsx');
-
-    // `PLACE.settings` 의 네 칸을 소스에서 뽑는다.
-    const settings = agentSrc.slice(agentSrc.indexOf('  settings: {'), agentSrc.indexOf('  sidebar: {'));
-    const pick = (key: string, from: string): string => {
-      const m = new RegExp(`${key}: '([^']*)'`).exec(from);
-      expect(m, `${key} 를 소스에서 못 찾았다`).toBeTruthy();
-      return m![1]!;
-    };
-
-    // `grid`·`card`·`gridBg`·`createBox` 는 **문자열이 같아야** 한다.
-    for (const key of ['grid', 'card', 'gridBg', 'createBox']) {
-      expect(pick(key, teamSrc), `${key} 가 두 격자에서 갈렸다`).toBe(pick(key, settings));
-    }
-
-    /*
-      `box` 는 **선 색만 갈린다.** 에이전트 카드는 그 칸에 색을 두지 않고 호출부가 붙이는데
-      (실패한 카드가 그 칸만 갈아 끼운다), 팀 카드에는 실패 분기가 없으므로 `border-border`
-      를 여기서 박는다. 나머지(면·모서리·여백)는 같아야 한다.
-    */
-    const teamBox = pick('box', teamSrc);
-    for (const part of ['rounded-card', 'bg-surface-raised', 'p-3']) {
-      expect(pick('box', settings)).toContain(part);
-      expect(teamBox).toContain(part);
-    }
-    expect(teamBox).toContain('border-border');
-  });
-
+describe('팀 카드 — 얼굴 묶음의 크기', () => {
   /**
    * **얼굴이 88px 자리의 절반이다.** 44px 이 문서의 값이고(*"44px 얼굴 넷까지"*), 그것이
    * 에이전트 카드의 얼굴(88px)의 정확히 절반인 것이 두 카드가 나란히 서는 근거다.

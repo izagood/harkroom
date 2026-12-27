@@ -238,11 +238,14 @@ export function groupTurnsByThread<T extends GroupableTurn>(turns: readonly T[])
  *
  * 캐시는 **모듈 단위**다: 목록은 5초마다 새로 오지만 스레드 루트의 첫 줄은 거의 바뀌지 않는다.
  * 고침·삭제 이벤트가 오면 그 줄만 바꾸고(`noteThreadRoot`), 세션이 끝나면 그 세션이 받은 것을 뺀다.
+ * 열쇠는 **세션 번호 + 글 id** 다 — 화면은 자기 세션이 받은 것만 읽는다. 글 id 만 쓰면 연결이 끊긴 다른
+ * 세션이 받아 둔 옛 제목이 보인다.
  * 못 받은 id 도 기억한다 — 권한이 없거나
  * 지워진 메시지를 5초마다 다시 묻지 않기 위해서다.
  */
 const roots = new Map<string, { row: MessageRow | null; session: number; stale?: boolean }>();
-/** 묻는 중인 id → 그 요청의 표. 답이 왔을 때 표가 바뀌었으면(그 사이 고침·삭제·세션 끝) 버린다. */
+const rootKey = (session: number, id: string): string => `${session}:${id}`;
+/** 묻는 중인 열쇠 → 그 요청의 표. 답이 왔을 때 표가 바뀌었으면(그 사이 고침·삭제·세션 끝) 버린다. */
 const rootsInFlight = new Map<string, { session: number }>();
 const rootListeners = new Set<() => void>();
 let rootsVersion = 0;
@@ -260,20 +263,18 @@ function subscribeRoots(fn: () => void): () => void {
 }
 
 onSessionEnd((n) => {
-  for (const [id, entry] of [...roots]) if (entry.session === n) roots.delete(id);
-  for (const [id, ticket] of [...rootsInFlight]) if (ticket.session === n) rootsInFlight.delete(id);
+  for (const [at, entry] of [...roots]) if (entry.session === n) roots.delete(at);
+  for (const [at, ticket] of [...rootsInFlight]) if (ticket.session === n) rootsInFlight.delete(at);
   rootsChanged();
 });
 
 /**
  * 실시간으로 고쳐졌거나(`row`) 지워진(`null`) 글 — **그 이벤트를 받은 세션이** 받아 두었거나 묻는 중인 것만 바꾼다.
- * 글 id 만 보면 다른 커뮤니티 서버가 같은 id 로 보낸 이벤트가 이쪽 제목을 바꾼다.
  */
 export function noteThreadRoot(session: number, id: string, row: MessageRow | null): void {
-  const asking = rootsInFlight.get(id)?.session === session;
-  if (!asking && roots.get(id)?.session !== session) return;
-  if (asking) rootsInFlight.delete(id);
-  roots.set(id, { row, session });
+  const at = rootKey(session, id);
+  if (!rootsInFlight.delete(at) && !roots.has(at)) return;
+  roots.set(at, { row, session });
   rootsChanged();
 }
 
@@ -283,12 +284,12 @@ export function noteThreadRoot(session: number, id: string, row: MessageRow | nu
  * - 채널에서 빠짐: 그 채널의 글은 곧바로 버린다. 묻는 중이던 답은 빠지기 전의 것일 수 있어 함께 버린다.
  */
 export function refreshThreadRoots(session: number, leftChannelId?: string): void {
-  for (const [id, entry] of [...roots]) {
+  for (const [at, entry] of [...roots]) {
     if (entry.session !== session) continue;
-    if (!leftChannelId) roots.set(id, { ...entry, stale: true });
-    else if (entry.row?.channelId === leftChannelId) roots.delete(id);
+    if (!leftChannelId) roots.set(at, { ...entry, stale: true });
+    else if (entry.row?.channelId === leftChannelId) roots.delete(at);
   }
-  for (const [id, ticket] of [...rootsInFlight]) if (ticket.session === session) rootsInFlight.delete(id);
+  for (const [at, ticket] of [...rootsInFlight]) if (ticket.session === session) rootsInFlight.delete(at);
   rootsEpoch += 1;
   rootsChanged();
 }
@@ -299,29 +300,34 @@ export function useThreadRoots(rootIds: readonly (string | null)[]): Map<string,
   const key = [...new Set(rootIds.filter((id): id is string => !!id))].sort().join(',');
   useSyncExternalStore(subscribeRoots, () => rootsVersion);
   const epoch = rootsEpoch;
+  const controller = useCommunityRegistry((s) => s.entries.find((e) => e.id === s.activeId)?.controller ?? null);
+  const session = controller && sessionNumber(controller);
   useEffect(() => {
+    if (!controller || session === null) return;
     const ids = key ? key.split(',') : [];
-    const missing = ids.filter((id) => (roots.get(id)?.stale ?? !roots.has(id)) && !rootsInFlight.has(id));
+    const missing = ids.filter((id) => {
+      const at = rootKey(session, id);
+      return (roots.get(at)?.stale ?? !roots.has(at)) && !rootsInFlight.has(at);
+    });
     if (!missing.length) return;
-    const controller = getController();
-    const session = sessionNumber(controller);
     void Promise.all(missing.map(async (id) => {
+      const at = rootKey(session, id);
       const ticket = { session };
-      rootsInFlight.set(id, ticket);
+      rootsInFlight.set(at, ticket);
       let row: MessageRow | null = null;
       try { row = await controller.api.message(id); } catch (err) {
         // 못 받은 것도 `null` 로 적는다. 다만 다시 묻다가 전송만 실패했으면 앞 글을 둔다.
-        if (!(err instanceof ApiError) || err.status >= 500) row = roots.get(id)?.row ?? null;
+        if (!(err instanceof ApiError) || err.status >= 500) row = roots.get(at)?.row ?? null;
       }
-      if (rootsInFlight.get(id) !== ticket) return;
-      rootsInFlight.delete(id);
-      roots.set(id, { row, session });
+      if (rootsInFlight.get(at) !== ticket) return;
+      rootsInFlight.delete(at);
+      roots.set(at, { row, session });
     })).then(rootsChanged);
-  }, [key, epoch]);
+  }, [key, epoch, controller, session]);
 
   const known = new Map<string, MessageRow>();
   for (const id of key ? key.split(',') : []) {
-    const row = roots.get(id)?.row;
+    const row = session === null ? null : roots.get(rootKey(session, id))?.row;
     if (row) known.set(id, row);
   }
   return known;

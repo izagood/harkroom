@@ -74,3 +74,16 @@ it('묻는 중에 다른 세션의 이벤트가 와도 기다리던 답을 버�
   answer(row('내 글'));
   await waitFor(() => expect(result.current).toBe('내 글'));
 });
+
+it('다른 세션이 받아 둔 글은 보이지 않고, 자기 세션으로 새로 묻는다', async () => {
+  const { result } = await open();
+  const theirs = vi.fn().mockResolvedValue(row('이 세션의 글'));
+  const second = { api: { message: theirs } } as unknown as Controller;
+  act(() => setController(second));
+  expect(result.current).toBeUndefined();
+  await waitFor(() => expect(result.current).toBe('이 세션의 글'));
+  expect(theirs).toHaveBeenCalledTimes(1);
+  act(() => noteThreadRoot(sessionNumber(controller), 'r1', null));
+  expect(result.current).toBe('이 세션의 글');
+  endSession(second);
+});

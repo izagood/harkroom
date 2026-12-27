@@ -351,6 +351,22 @@ mod tests {
         assert!(!chain.contains("invoke_scope"));
     }
 
+    /// 위치가 적힌 줄을 빼는 조건과 단계 판정은 함께 걸린다 — 바꿔 끼워도 앞의 조건이 남는다.
+    #[test]
+    fn the_swap_keeps_the_place_condition() {
+        use super::super::grant_key::{anywhere, matching};
+        for (k, n) in [("grant_tool_allows", 5), ("grant_tool_reach", 3)] {
+            for (sql, how) in [
+                (anywhere(frag(k)), Use::OwnerOnly),
+                (matching(frag(k), n), Use::Principal),
+            ] {
+                let s = swap(&sql, how);
+                assert!(s.contains("repo = '' and repo_path = ''"), "{k}");
+                assert_eq!(s.matches("agent_use_relation(").count(), 1, "{k}");
+            }
+        }
+    }
+
     #[test]
     fn the_shared_lock_uses_the_same_key() {
         assert_eq!(

@@ -64,6 +64,35 @@ afterEach(() => {
   usePrefsStore.getState().setLocale('system');
 });
 
+describe('DM 머리', () => {
+  const open = (memberIds: string[]) => {
+    fakeController();
+    useAppStore.getState().set({ channels: [], dms: [{ id: 'd1', memberIds, lastMessageAt: null }], activeChannelId: 'd1', messages: { d1: [] } });
+    render(<ChannelPane />);
+    return screen.getByTestId('dm-header-avatar');
+  };
+  it('상대의 아바타가 이름 앞에 서고 낭독기는 이름만 읽는다', () => {
+    const face = open(['u1', 'u2']);
+    expect(face.getAttribute('aria-hidden')).toBe('true');
+    expect(face.nextElementSibling?.textContent).toBe('bot');
+  });
+  it('혼자 쓰는 메모는 머리에 「나」라고 적는다', () => {
+    expect(open(['u1']).nextElementSibling?.textContent).toBe('나');
+  });
+  it('목록에 아직 없는 대화는 「나」라고 적지 않고 비워 둔다', () => {
+    fakeController();
+    useAppStore.getState().set({ channels: [], dms: [], activeChannelId: 'd9', messages: { d9: [] } });
+    render(<ChannelPane />);
+    expect(screen.getByTestId('dm-header-name').textContent).toBe('');
+    expect(screen.queryByTestId('dm-header-avatar')).toBeNull();
+  });
+  it('긴 이름은 줄고 전체 이름은 title 로 읽는다', () => {
+    const name = open(['u1', 'u2']).nextElementSibling!;
+    expect(name.className).toContain('truncate');
+    expect(name.getAttribute('title')).toBe('bot');
+  });
+});
+
 describe('ChannelPane', () => {
   /**
    * **문서·파일은 탭이다**(UX ① H1). 곁창이던 때는 채널 열이 좁을 때 곁창이 320px 을 먼저
@@ -277,6 +306,17 @@ describe('ChannelPane', () => {
     });
     render(<ChannelPane />);
     expect(screen.getByPlaceholderText('bot에게 메시지 보내기')).toBeTruthy();
+  });
+
+  it('혼자 쓰는 메모의 글 칸은 빈 이름 대신 「나에게 메모 남기기」다', () => {
+    fakeController();
+    useAppStore.getState().set({
+      dms: [{ id: 'd1', memberIds: ['u1'], lastMessageAt: null }],
+      activeChannelId: 'd1',
+      messages: { d1: [] },
+    });
+    render(<ChannelPane />);
+    expect(screen.getByPlaceholderText('나에게 메모 남기기')).toBeTruthy();
   });
 
   it('keeps the channel prefix on the composer for a standard channel', () => {

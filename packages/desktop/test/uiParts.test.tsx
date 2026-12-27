@@ -39,6 +39,10 @@ describe('상태 표시', () => {
   });
 
   it('긴 이름은 칸 안에서 글자만 줄고, 긴 제목 옆에서는 줄지 않는다', () => {
+    const short = render(<StateChip state="waiting" label="기다리는 중" hint="planner 답 기다림" />);
+    expect(short.getByTestId('state-chip').textContent).toBe('기다리는 중');
+    expect(short.getByTestId('state-chip').getAttribute('title')).toBe('planner 답 기다림');
+    short.unmount();
     const label = '아주긴이름의에이전트-example-operator 답 기다림';
     render(<StateChip state="waiting" label={label} />);
     const chip = screen.getByTestId('state-chip');

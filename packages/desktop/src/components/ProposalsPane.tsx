@@ -85,6 +85,9 @@ function Pane({ session, onOpenConnection }: { session: Controller | null; onOpe
   /** 겹친 상대에서 건너온 제안 — 누른 단추가 사라지므로 새 제목이 포커스를 받는다. */
   const [jumpedTo, setJumpedTo] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
+  const root = useRef<HTMLElement>(null);
+  /** [다시 시도]를 눌렀고 아직 포커스를 옮기지 않았다. */
+  const retried = useRef(false);
 
   const view = snapshot.kind === 'known' ? snapshot.view : null;
   const repos = view?.repos ?? [];
@@ -94,11 +97,20 @@ function Pane({ session, onOpenConnection }: { session: Controller | null; onOpe
   const proposal = repo && repo.proposals.find((p) => p.intentOid === picked.oid);
   const checked = snapshot.kind === 'known' ? t('collab.checkedAt', { time: timeLabel(snapshot.checkedAt, locale) }) : null;
 
+  const failed = snapshot.kind === 'unknown' || (snapshot.kind === 'known' && !!snapshot.failed);
   const retry = async () => {
+    retried.current = true;
     setRetrying(true);
     await refresh();
     setRetrying(false);
   };
+  // 성공하면 누른 버튼이 사라진다 — 갈 곳을 잃은 포커스를 화면(또는 제안)의 제목으로 옮긴다. 그사이 딴 데로 갔으면 두고 본다.
+  useEffect(() => {
+    if (!retried.current || retrying) return;
+    retried.current = false;
+    const doc = root.current?.ownerDocument;
+    if (!failed && doc && (!doc.activeElement || doc.activeElement === doc.body)) root.current?.querySelector('h1')?.focus();
+  }, [retrying, failed]);
   const retryButton = <ActionButton size="sm" busy={retrying} onClick={() => void retry()}>{t('collab.retry')}</ActionButton>;
 
   let body: ReactNode;
@@ -156,22 +168,23 @@ function Pane({ session, onOpenConnection }: { session: Controller | null; onOpe
 
   const inDetail = !!proposal && connected;
   return (
-    <main data-testid="proposals-pane" className="flex min-w-0 flex-1 flex-col bg-surface">
+    <main ref={root} data-testid="proposals-pane" className="flex min-w-0 flex-1 flex-col bg-surface">
       <header className="flex min-h-[47px] items-center gap-2 border-b border-border px-5 py-2">
         {inDetail
-          ? <button type="button" autoFocus data-testid="collab-back" className={LINK} onClick={() => { setReturnTo(picked!.oid); setJumpedTo(null); setPicked(null); }}>‹ {t('collab.title')}</button>
-          : <h1 className="text-name font-semibold">{t('collab.title')}</h1>}
-        {inDetail && <span className="ml-auto shrink-0 text-meta text-fg-muted">{checked}</span>}
+          ? <button type="button" autoFocus data-testid="collab-back" className={`${LINK} shrink-0`} onClick={() => { setReturnTo(picked!.oid); setJumpedTo(null); setPicked(null); }}>‹ {t('collab.title')}</button>
+          : <h1 tabIndex={-1} className="shrink-0 text-name font-semibold outline-none">{t('collab.title')}</h1>}
+        {/* 새로 받지 못했다는 말은 머리에 둔다 — 읽던 내용을 밀지 않고, 내려 읽는 중에도 보인다. */}
+        {snapshot.kind === 'known' && snapshot.failed ? (
+          <div role="status" data-testid="collab-stale" title={snapshot.failed} className="-my-1 ml-auto flex min-w-0 items-center gap-2 text-meta">
+            <span className="shrink-0 text-warning"><WarnGlyph /></span>
+            <span className="min-w-0 break-keep leading-tight">{t('collab.stale', { time: timeLabel(snapshot.checkedAt, locale) })}</span>
+            {retryButton}
+          </div>
+        ) : inDetail && <span className="ml-auto shrink-0 text-meta text-fg-muted">{checked}</span>}
       </header>
       {/* 화면이 바뀌면 맨 위에서 시작한다 — 목록의 스크롤 자리를 물려받으면 제목이 가려진 채 열린다. */}
       <div key={inDetail ? picked!.oid : 'list'} className="min-h-0 flex-1 overflow-y-auto px-5 py-3.5">
         <div className="max-w-[960px]">
-          {snapshot.kind === 'known' && snapshot.failed && (
-            <div role="status" data-testid="collab-stale" title={snapshot.failed} className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-row bg-warning-surface px-3 py-1.5 text-sub">
-              <span className="flex min-w-0 items-center gap-1.5 break-keep"><span className="shrink-0 text-warning"><WarnGlyph /></span>{t('collab.stale', { time: timeLabel(snapshot.checkedAt, locale) })}</span>
-              {retryButton}
-            </div>
-          )}
           {body}
         </div>
       </div>

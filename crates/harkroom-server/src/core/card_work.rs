@@ -400,14 +400,17 @@ pub async fn write(
     sqlx::query(APPROVE_AUDIT)
         .bind(args.actor_id)
         .bind(args.agent_id)
-        .bind(detail.to_string())
+        .bind(crate::direct::audit_detail(detail).to_string())
         .execute(&mut *conn)
         .await?;
     if let Some(made) = &created {
         sqlx::query(MANDATE_CREATED_AUDIT)
             .bind(args.actor_id)
             .bind(&made.mandate_id)
-            .bind(made.audit_detail(&place.channel, &place.thread).to_string())
+            .bind(
+                crate::direct::audit_detail(made.audit_detail(&place.channel, &place.thread))
+                    .to_string(),
+            )
             .execute(&mut *conn)
             .await?;
     }
@@ -416,7 +419,7 @@ pub async fn write(
         .bind(action)
         .bind(args.actor_id)
         .bind(args.agent_id)
-        .bind(detail.to_string())
+        .bind(crate::direct::audit_detail(detail).to_string())
         .execute(&mut *conn)
         .await?;
     Ok(ApproveOutcome::Granted {

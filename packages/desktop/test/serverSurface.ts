@@ -15,7 +15,8 @@ export function extractServerSurface(src: string): string[] {
   const call = /\b(?:req|reqWithHeaders)(?:<[^()]*?>)?\(\s*'([A-Z]+)'\s*,\s*(['`])([^'`]*)\2/g;
   for (const m of src.matchAll(call)) out.add(`${m[1]} ${norm(m[3]!)}`);
   // 바이트를 받는 자리는 fetch 를 바로 쓴다(메서드는 GET). `${path}` 만 받는 req 본체는 뺀다.
-  const raw = /fetch\(`\$\{this\.accessUrl\}(\/[^`]*)`/g;
+  // 길을 고르는 `fetchVia` 와 늘 https 인 `baseUrl` 둘 다 센다.
+  const raw = /(?:fetch\(`\$\{this\.baseUrl\}|fetchVia\(`)(\/[^`]*)`/g;
   for (const m of src.matchAll(raw)) out.add(`GET ${norm(m[1]!)}`);
   return [...out].sort();
 }

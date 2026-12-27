@@ -28,7 +28,7 @@ import { Overlay } from './Overlay';
  * 확인창이 스스로 무너뜨리는 셈이다. Esc·바깥 클릭도 취소다(`Overlay` 가 맡는다).
  */
 export function ConfirmDialog({
-  title, detail, detailKind = 'preview', confirmLabel, cancelLabel = 'Cancel', danger = false, busy = false, error = null, onConfirm, onCancel,
+  title, detail, detailKind = 'preview', confirmLabel, cancelLabel = 'Cancel', danger = false, solid = false, busy = false, error = null, onConfirm, onCancel,
   extraLabel, onExtra,
 }: {
   /** 무엇을 묻는지. `role="dialog"` 의 접근성 이름으로도 쓰인다. */
@@ -45,6 +45,8 @@ export function ConfirmDialog({
   cancelLabel?: string;
   /** 되돌릴 수 없는 조작인가. 확인 버튼의 색만 바꾼다 — 배치는 같다. */
   danger?: boolean;
+  /** 확인 버튼을 검정으로 — 설정 10판으로 옮긴 화면의 주 버튼 색이다. */
+  solid?: boolean;
   /**
    * 확인한 조작이 도는 중인가. 도는 동안은 두 버튼을 막고 Esc·바깥 클릭도 무시한다 —
    * 확인을 연타하면 같은 삭제가 두 번 가고, 도중에 창이 닫히면 실패를 말할 자리가 없다.
@@ -117,7 +119,8 @@ export function ConfirmDialog({
             aria-busy={busy || undefined}
             className={`${danger
               ? 'rounded-row border border-danger-border bg-danger-surface px-3 py-1 font-medium text-danger hover:bg-danger-surface-strong'
-              : 'rounded-row bg-accent px-3 py-1 font-medium text-fg-on-strong hover:bg-accent-hover'} disabled:opacity-50`}
+              : solid ? 'rounded-row border border-fg bg-fg px-3 py-1 font-medium text-surface hover:opacity-90'
+                : 'rounded-row bg-accent px-3 py-1 font-medium text-fg-on-strong hover:bg-accent-hover'} disabled:opacity-50`}
             onClick={onConfirm}
           >
             {confirmLabel}

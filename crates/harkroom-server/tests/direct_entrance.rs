@@ -128,6 +128,35 @@ async fn server_with(db: &Env, n: u8, name: &'static str, relay: &str, timing: T
     server_on(db, n, name, relay, None, timing).await
 }
 
+/// 앱이 부르는 에이전트 라우트.
+fn agent_routes(db: &Env) -> axum::Router {
+    use harkroom_server::core::{agent_create, agent_delete};
+    let auth = || AuthPools {
+        read: db.pool.clone(),
+        write: Some(db.pool.clone()),
+    };
+    let cors = Arc::new(harkroom_server::cors::Cors::from_env_value(None));
+    let trust = Arc::new(harkroom_server::trust_proxy::parse(None).unwrap());
+    let create = agent_create::AgentCreateState {
+        pool: db.pool.clone(),
+        write: Some(db.pool.clone()),
+        patch_write: Some(db.pool.clone()),
+        patch_rename: false,
+        patch_disable: true,
+        patch_codex_sandbox: false,
+        trust: trust.clone(),
+    };
+    let delete = agent_delete::AgentDeleteState {
+        write: db.pool.clone(),
+        storage: harkroom_server::core::attachment_store::LocalStorage::new(std::env::temp_dir())
+            .unwrap(),
+        trust,
+    };
+    agent_create::routes(create, auth(), cors.clone())
+        .router
+        .merge(agent_delete::routes(delete, auth(), cors).router)
+}
+
 async fn server_on(
     db: &Env,
     n: u8,
@@ -155,7 +184,8 @@ async fn server_on(
         },
         Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
     )
-    .route("/which", axum::routing::get(move || async move { name }));
+    .route("/which", axum::routing::get(move || async move { name }))
+    .merge(agent_routes(db));
     let path = std::env::temp_dir().join(format!("hk-direct-it-{}-{n}-{name}", std::process::id()));
     std::fs::write(&path, hex::encode([n; 32])).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
@@ -210,6 +240,27 @@ async fn connect(ep: &Endpoint, s: &Server) -> Connection {
 }
 
 async fn request(c: &Connection, token: &str, method: &str, path: &str) -> (u16, String) {
+    try_request(c, token, method, path).await.unwrap()
+}
+
+/// 요청은 보냈으나 응답을 다 받기 전에 연결이 끊기면 `Err`.
+async fn try_request(
+    c: &Connection,
+    token: &str,
+    method: &str,
+    path: &str,
+) -> hyper::Result<(u16, String)> {
+    request_as(c, &format!("hkop_{token}"), method, path, "").await
+}
+
+/// 토큰을 그대로 싣고, `body` 가 있으면 JSON 으로 보낸다.
+async fn request_as(
+    c: &Connection,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: &'static str,
+) -> hyper::Result<(u16, String)> {
     let (send, recv) = c.open_bi().await.unwrap();
     let io = hyper_util::rt::TokioIo::new(tokio::io::join(recv, send));
     let (mut tx, conn) = hyper::client::conn::http1::handshake(io).await.unwrap();
@@ -218,17 +269,17 @@ async fn request(c: &Connection, token: &str, method: &str, path: &str) -> (u16,
         .method(method)
         .uri(path)
         .header("host", "x")
-        .header("authorization", format!("Bearer hkop_{token}"))
+        .header("authorization", format!("Bearer {token}"))
         .header("x-forwarded-for", "203.0.113.9")
-        .body(Body::empty())
+        .header("content-type", "application/json")
+        .body(Body::from(body))
         .unwrap();
     let r = tokio::time::timeout(Duration::from_secs(10), tx.send_request(req))
         .await
-        .unwrap()
-        .unwrap();
+        .unwrap()?;
     let status = r.status().as_u16();
-    let b = r.into_body().collect().await.unwrap().to_bytes();
-    (status, String::from_utf8_lossy(&b).into_owned())
+    let b = r.into_body().collect().await?.to_bytes();
+    Ok((status, String::from_utf8_lossy(&b).into_owned()))
 }
 
 async fn closed_with(c: &Connection, code: u32) {
@@ -290,8 +341,10 @@ async fn registered_device_reaches_the_same_router_and_revoke_cuts_every_server(
     }
 
     // 한쪽 서버에, 직접 연결로 폐기를 보낸다 — 두 서버의 연결이 모두 끊긴다.
-    let (s, _) = request(&ca, "de-boss", "DELETE", "/operators/self/device-key").await;
-    assert_eq!(s, 204);
+    // 폐기는 응답을 기다려 주지 않고 끊는다 — 끊기가 응답보다 먼저 닿을 수 있다. 폐기가 됐는지는 아래의 닫기 코드와 감사가 본다.
+    if let Ok((s, _)) = try_request(&ca, "de-boss", "DELETE", "/operators/self/device-key").await {
+        assert_eq!(s, 204);
+    }
     closed_with(&ca, CLOSE_REVOKED).await;
     closed_with(&cb, CLOSE_REVOKED).await;
 
@@ -466,18 +519,49 @@ async fn role_drop_event_cuts_without_the_periodic_recheck() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn server_cuts_when_only_the_relay_is_left() {
-    let Some(db) = env().await else {
-        return;
-    };
-    let (_, op) = seed(&db.pool, "de-relay").await;
-    let key = SecretKey::from_bytes(&[45; 32]);
-    allow(&db.pool, &op, &key).await;
-    let (_relay, url) = relay().await;
-    // 경로의 유휴 한계만 줄인다(기본 15초) — 다리가 끊긴 것을 서버가 알아채는 시간이다.
+    // 경로의 유휴 한계만 줄인다(기본 15초) — 침묵을 재는 것보다 먼저 길이 버려진다.
     let timing = Timing {
-        path: Some((Duration::from_secs(4), Duration::from_secs(1))),
+        path: (Duration::from_secs(4), Duration::from_secs(1)),
         ..every(NEVER)
     };
+    cut_after_the_wire_dies(
+        "de-relay",
+        45,
+        timing,
+        Some(CLOSE_RELAYED),
+        "left_direct_path",
+    )
+    .await;
+}
+
+/// 길이 버려지기 전에 침묵을 보고 닫는다 — 보내던 답이 중계로 다시 나갈 틈이 없다.
+#[tokio::test(flavor = "multi_thread")]
+async fn server_cuts_a_silent_direct_path_before_it_is_abandoned() {
+    let timing = Timing {
+        cut_after: Duration::from_secs(5),
+        ..every(NEVER)
+    };
+    let took = cut_after_the_wire_dies("de-silent", 90, timing, None, "silent").await;
+    // iroh 가 길을 버리고 중계로 다시 보내는 것은 15초부터다.
+    assert!(took < Duration::from_secs(10), "{took:?}");
+}
+
+/// 다리를 끊고 서버가 `why` 로 닫을 때까지 걸린 시간. `code` 는 기기가 들어야 할 닫음 번호다 —
+/// 죽은 직접 길로 나간 닫음은 기기에 닿지 않으므로, 그때는 비우고 서버 쪽만 본다.
+async fn cut_after_the_wire_dies(
+    name: &str,
+    seed_key: u8,
+    timing: Timing,
+    code: Option<u32>,
+    why: &str,
+) -> Duration {
+    let Some(db) = env().await else {
+        return Duration::ZERO;
+    };
+    let (_, op) = seed(&db.pool, name).await;
+    let key = SecretKey::from_bytes(&[seed_key; 32]);
+    allow(&db.pool, &op, &key).await;
+    let (_relay, url) = relay().await;
     let s = server_with(&db, 5, "one", &url, timing).await;
     online(&s).await;
     let port = s
@@ -500,29 +584,27 @@ async fn server_cuts_when_only_the_relay_is_left() {
     let c = dial(&ep, via(&s, &url).with_ip_addr(at)).await;
     until_direct(&c).await;
     assert_eq!(direct::direct_addr(&c), Some(at), "다리를 거치지 않았다");
-    assert_eq!(which(&c, "de-relay").await, "one");
+    assert_eq!(which(&c, name).await, "one");
 
     let cut = std::time::Instant::now();
     bridge.abort();
-    let e = tokio::time::timeout(Duration::from_secs(40), c.closed())
-        .await
-        .expect("중계만 남았는데 끊기지 않았다");
-    eprintln!("cut after {:?}", cut.elapsed());
-    match e {
-        ConnectionError::ApplicationClosed(a) => assert_eq!(a.error_code, CLOSE_RELAYED.into()),
-        e => panic!("다른 까닭으로 끊겼다: {e:?}"),
-    }
     let mut left = vec![];
-    for _ in 0..150 {
-        left = audit(&db.pool, &op, "operator.direct.disconnected").await;
-        if !left.is_empty() {
-            break;
-        }
+    while left.is_empty() && cut.elapsed() < Duration::from_secs(40) {
         tokio::time::sleep(Duration::from_millis(100)).await;
+        left = audit(&db.pool, &op, "operator.direct.disconnected").await;
     }
-    eprintln!("{}", left[0].2);
-    assert_eq!(left[0].2["reason"], "left_direct_path");
+    let took = cut.elapsed();
+    assert!(!left.is_empty(), "중계만 남았는데 끊기지 않았다");
+    eprintln!("cut after {took:?} {}", left[0].2);
+    assert_eq!(left[0].2["reason"], why);
     assert!(left[0].2["relayBytes"].as_u64().unwrap() > 0);
+    if let Some(code) = code {
+        match tokio::time::timeout(Duration::from_secs(5), c.closed()).await {
+            Ok(ConnectionError::ApplicationClosed(a)) => assert_eq!(a.error_code, code.into()),
+            e => panic!("다른 까닭으로 끊겼다: {e:?}"),
+        }
+    }
+    took
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -650,7 +732,7 @@ async fn a_new_server_with_the_same_key_takes_new_connections_only() {
     let timing = Timing {
         idle,
         keep_alive: Duration::from_secs(1),
-        path: Some((idle, Duration::from_secs(1))),
+        path: (idle, Duration::from_secs(1)),
         ..every(NEVER)
     };
     let old = server_with(&db, 7, "old", &url, timing.clone()).await;
@@ -722,4 +804,61 @@ async fn moving_between_direct_paths_keeps_the_connection() {
     }
     let cut: Vec<String> = all.join_all().await.into_iter().flatten().collect();
     assert!(cut.is_empty(), "끊긴 연결 {}개: {cut:?}", cut.len());
+}
+
+/// 에이전트 끄기·켜기·삭제는 요청과 떨어진 task 에서 돈다 — 거기서 적는 감사에도 기기가 남아야 한다.
+#[tokio::test(flavor = "multi_thread")]
+async fn detached_agent_changes_keep_the_device_in_the_audit() {
+    let Some(db) = env().await else {
+        return;
+    };
+    let (owner, op) = seed(&db.pool, "de-agent").await;
+    sqlx::query("insert into session(token_hash, account_id, expires_at) values ($1, $2::uuid, now() + interval '1 day')")
+        .bind(hash_token("de-agent-sess"))
+        .bind(&owner)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let agent: String = sqlx::query_scalar(
+        "insert into account(handle, display_name, kind) values ('de-bot', 'de-bot', 'agent') returning id::text",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+    )
+    .bind(&agent)
+    .bind(&owner)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let key = SecretKey::from_bytes(&[47; 32]);
+    allow(&db.pool, &op, &key).await;
+    let s = server(&db, 7, NEVER).await;
+    let ep = device(&key).await;
+    let c = connect(&ep, &s).await;
+    let path = format!("/accounts/agents/{agent}");
+    for (method, body) in [
+        ("PATCH", r#"{"disabled":true}"#),
+        ("PATCH", r#"{"disabled":false}"#),
+        ("DELETE", ""),
+    ] {
+        let (code, text) = request_as(&c, "de-agent-sess", method, &path, body)
+            .await
+            .unwrap();
+        assert!((200..300).contains(&code), "{method} {body}: {code} {text}");
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "select action, detail::text from audit_log where target = $1 or detail->>'agentId' = $1 order by id",
+    )
+    .bind(&agent)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert!(rows.len() >= 3, "{rows:?}");
+    for (action, detail) in &rows {
+        let d: Value = serde_json::from_str(detail).unwrap();
+        assert_eq!(d["deviceOperatorId"], op.as_str(), "{action} {detail}");
+    }
 }

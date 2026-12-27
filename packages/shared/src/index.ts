@@ -274,6 +274,12 @@ export interface AgentView extends AccountView, AgentConfig {
    * (`GET /accounts/agents`)에만 싣는다. 옛 서버·그 표를 못 읽는 서버는 싣지 않는다 — 없으면 `harness` 하나로 본다.
    */
   harnesses?: string[];
+  /**
+   * 지금 도는 러너가 뜬 기기(오퍼레이터)와 그 버전(migration 292), 최근에 본 것부터. 러너가 두 기기에서 함께 돌면 둘이고,
+   * 꺼져 있으면 마지막으로 돈 기기 하나다. 뒤처짐은 **같은 기기의** `OperatorView.version` 과만 견준다 — `assignment` 의 기기와
+   * 다를 수 있다. 목록(`GET /accounts/agents`)에만 싣는다. 옛 서버는 싣지 않는다 — 없으면 버전을 견줄 수 없다(모른다).
+   */
+  runnerDevices?: { operatorId: string; version: string }[];
 }
 
 /** MCP 레지스트리 한 줄(스펙 2026-09-20 §6). 이름과 자격증명 종류뿐이다 — 정의·토큰은 여기 없다. */

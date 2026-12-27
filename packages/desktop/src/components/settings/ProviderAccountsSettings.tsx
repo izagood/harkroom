@@ -26,7 +26,7 @@ import { AddKeyPanel, KeyLines, useExecKeys, type KeyAdded } from './ConnectionK
 import { CopyButton } from './DevicesSettings';
 import { OpenCodeAccountsCard } from './ProviderInfoCards';
 import { Button, SettingsPage } from './primitives';
-import { ConfirmBand, EmptyBox, LoadError, Mark, RowNote, SettingRow, Skeleton, Tag } from './rows';
+import { ConfirmBand, EmptyBox, LoadError, Mark, RowActions, RowNote, SettingRow, Skeleton, Tag } from './rows';
 import { serviceName } from './serviceName';
 import { UsageRefreshControl } from './ProviderUsageBars';
 import { deviceNames, usePoolDevices, type PoolDeviceIndex } from './usePoolDevices';
@@ -35,7 +35,7 @@ import { deviceNames, usePoolDevices, type PoolDeviceIndex } from './usePoolDevi
 const REMOTE_LOGIN_HARNESS = 'claude-code';
 const KEYS = 'key';
 
-type Panel = { kind: 'login' } | { kind: 'key' } | { kind: 'device'; pool?: string } | null;
+type Panel = { kind: 'login' } | { kind: 'key'; central: boolean } | { kind: 'device'; pool?: string } | null;
 
 export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agentId: string) => void } = {}) {
   const t = useT();
@@ -93,7 +93,7 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
   const canKeys = keys.kind === 'ready' || keys.kind === 'old';
   const items = [
     ...(local ? [{ label: t('aiConn.add.login'), detail: t('aiConn.add.loginNote'), onSelect: () => open({ kind: 'login' }) }] : []),
-    ...(canKeys ? [{ label: t('aiConn.add.key'), detail: t('aiConn.add.keyNote'), onSelect: () => open({ kind: 'key' }) }] : []),
+    ...(canKeys ? [{ label: t('aiConn.add.key'), detail: t('aiConn.add.keyNote'), onSelect: () => open({ kind: 'key', central: keys.kind === 'ready' }) }] : []),
     { label: t('aiConn.add.device'), detail: t('aiConn.add.deviceNote'), onSelect: () => open({ kind: 'device' }) },
   ];
 
@@ -121,8 +121,11 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
         <LoginChooser harnesses={harnesses} sums={sums} onClose={() => setPanel(null)}
           onStart={(harness, pool, create) => { setRequest((cur) => ({ harness, pool, create, n: (cur?.n ?? 0) + 1 })); setFilter(null); setPanel(null); }} />
       )}
-      {panel?.kind === 'key' && canKeys && (
-        <AddKeyPanel central={keys.kind === 'ready'} onClose={() => setPanel(null)} onAdded={(done) => { setPanel(null); setAdded(done); void reloadKeys(); }} />
+      {/* 넣던 중 목록 읽기가 실패해도 칸은 남긴다 — 저장됐는지 모른다는 말이 여기 서 있다. */}
+      {panel?.kind === 'key' && (canKeys || keys.kind === 'error') && (
+        <AddKeyPanel central={panel.central} onClose={() => setPanel(null)} onUnsure={() => void reloadKeys()}
+          // 거르던 중이면 풀어 새 키가 보이게 한다.
+          onAdded={(done) => { setPanel(null); setAdded(done); setFilter(null); void reloadKeys(); }} />
       )}
       {panel?.kind === 'device' && <OtherDevicePanel key={panel.pool ?? ''} pool={panel.pool} onClose={() => setPanel(null)} />}
       {added && <Added done={added} onOpenAgent={onOpenAgent} />}
@@ -307,9 +310,11 @@ function RemotePool({ row, devices, onLogin }: { row: ExecCredentialRow; devices
             {error && <RowNote>{error}</RowNote>}
           </div>
         ) : undefined}>
-        {needsLogin && <Mark kind="attention">{t('aiConn.needsLogin')}</Mark>}
-        {row.harnesses.includes(REMOTE_LOGIN_HARNESS) && <Button variant={needsLogin ? 'solid' : 'secondary'} ariaLabel={`${name} — ${t('aiConn.add.device')}`} onClick={onLogin}>{t('aiConn.add.device')}</Button>}
-        <Button variant="danger" ariaLabel={t('devices.lines.removeAction', { name })} onClick={() => { setError(null); setAsking(true); }}>{t('aiConn.removeLine')}</Button>
+        <RowActions>
+          {needsLogin && <Mark kind="attention">{t('aiConn.needsLogin')}</Mark>}
+          {row.harnesses.includes(REMOTE_LOGIN_HARNESS) && <Button variant={needsLogin ? 'solid' : 'secondary'} ariaLabel={`${name} — ${t('aiConn.add.device')}`} onClick={onLogin}>{t('aiConn.add.device')}</Button>}
+          <Button variant="danger" ariaLabel={t('devices.lines.removeAction', { name })} onClick={() => { setError(null); setAsking(true); }}>{t('aiConn.removeLine')}</Button>
+        </RowActions>
       </SettingRow>
     </div>
   );

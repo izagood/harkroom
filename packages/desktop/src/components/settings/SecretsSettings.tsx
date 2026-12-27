@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { AccountView } from '@harkroom/shared';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
@@ -125,17 +125,24 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
     };
   }, [lock]);
 
-  /** 「AI 연결」의 키 줄 — 이름과 쓰는 에이전트를 그 화면과 똑같이 적으려고 읽는다. 못 읽거나 그 길이 없는 서버면 빈 목록. */
+  /** 「AI 연결」의 키 줄 — 이름과 쓰는 에이전트를 그 화면과 똑같이 적으려고 읽는다. 못 읽었거나 그 길이 없는 서버면 빈 목록. */
   const [keyRows, setKeyRows] = useState<ExecKeyRow[]>([]);
+  /** 키 목록을 읽다 실패했다(그 길이 없는 옛 서버와 가른다). 그동안 내 키는 지우지 못한다 — 비밀만 지워지고 연결 줄이 남는다. */
+  const [keysFailed, setKeysFailed] = useState(false);
   const seq = useRef(0);
   const load = useCallback(async () => {
     const mine = ++seq.current;
     try {
       const next = await getController().listSecrets();
-      const keys = next.secrets.some((s) => s.execEntered === true)
-        ? await Promise.resolve().then(() => getController().api.execKeys()).catch(() => null) : null;
+      let keys: ExecKeyRow[] | null = null;
+      let failed = false;
+      if (next.secrets.some((s) => s.execEntered === true)) {
+        // 403 은 키를 둘 수 없는 사람이다 — 다시 읽어도 같으니 실패로 세지 않는다.
+        try { keys = await getController().api.execKeys(); } catch (e) { failed = !(e instanceof ApiError && e.status === 403); }
+      }
       if (mine !== seq.current) return;
       setKeyRows(keys ?? []);
+      setKeysFailed(failed);
       setState(next);
     } catch { if (mine === seq.current) setState('error'); }
   }, []);
@@ -177,17 +184,17 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
     return () => clearTimeout(timer);
   }, [flash]);
 
-  /** 키 줄에서 못 찾은 키(옛 서버·남의 키)를 쓰는 에이전트 — 부여에서 읽는다. 곁들임이라 읽지 못하면 비워 둔다. */
+  /** 키 줄에서 못 찾은 키(옛 서버·남의 키)를 쓰는 에이전트 — 부여에서 읽는다. 못 읽은 것은 null — 「없다」고 적지 않는다. */
   const nameOf = useNames();
-  const [holders, setHolders] = useState<Record<string, string[]>>({});
+  const [holders, setHolders] = useState<Record<string, string[] | null>>({});
   const strayIds = typeof state === 'object'
     ? state.secrets.filter((s) => s.execEntered === true && !keyRows.some((k) => k.secretId === s.id)).map((s) => s.id).join(',') : '';
   useEffect(() => {
     if (!strayIds) { setHolders({}); return; }
     let live = true;
     const ids = strayIds.split(',');
-    void Promise.all(ids.map((id) => Promise.resolve().then(() => getController().listSecretGrants(id)).catch(() => []))).then((found) => {
-      if (live) setHolders(Object.fromEntries(ids.map((id, i) => [id, found[i]!.map((g) => g.agentId)])));
+    void Promise.all(ids.map((id) => Promise.resolve().then(() => getController().listSecretGrants(id)).then((g) => g.map((x) => x.agentId), () => null))).then((found) => {
+      if (live) setHolders(Object.fromEntries(ids.map((id, i) => [id, found[i]!])));
     });
     return () => { live = false; };
   }, [strayIds]);
@@ -220,10 +227,10 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
 
   const titles = keyTitles(keyRows, t);
   /** 「AI 연결」의 키 한 줄에 적을 것. 그 화면의 목록에서 찾으면 이름까지 같게 적는다. */
-  const keyInfo = (s: SecretView): { title: string; here: boolean; users: string[] } => {
+  const keyInfo = (s: SecretView): { title: string; here: boolean; users: string[]; known: boolean } => {
     const i = keyRows.findIndex((k) => k.secretId === s.id);
-    const ids = i >= 0 ? keyRows[i]!.agentIds : holders[s.id] ?? [];
-    return { title: i >= 0 ? titles[i]! : s.name, here: i >= 0, users: ids.map(nameOf).sort((a, b) => a.localeCompare(b)) };
+    const ids = i >= 0 ? keyRows[i]!.agentIds : holders[s.id];
+    return { title: i >= 0 ? titles[i]! : s.name, here: i >= 0, known: ids !== null,  users: (ids ?? []).map(nameOf).sort((a, b) => a.localeCompare(b)) };
   };
   const q = query.trim().toLowerCase();
   const hit = (...text: (string | null)[]) => !q || text.some((x) => x?.toLowerCase().includes(q));
@@ -250,8 +257,12 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
       t('secrets.deleteDetail'),
     ].filter(Boolean).join(' ');
   };
+  /** 연결 줄을 찾지 못한 채로는 내 키를 지우지 않는다. */
+  const keyLocked = (s: SecretView): boolean => keysFailed && s.execEntered === true && s.ownerAccountId === me?.id;
   const rowRef = (id: string) => (el: HTMLElement | null) => { if (el) rowRefs.current.set(id, el); else rowRefs.current.delete(id); };
   const errorOf = (id: string) => (error?.id === id ? <RowNote testId="secrets-error">{error.text}</RowNote> : null);
+  /** 넣기 창에 적은 것이 있나 — 있으면 바깥을 눌러도 닫지 않는다(Esc·[취소]는 닫는다). */
+  const addDirty = useRef(false);
   const openAdd = () => { setError(null); setAdding(true); };
   const locked = unlock.until === null;
 
@@ -338,13 +349,13 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
             )}
             {shown === 'replace' && (
               <ReplaceForm secret={s} busy={busy} onCancel={() => setPanel(null)}
-                onSubmit={async (body) => { if (await run(s.id, async () => { await getController().replaceSecretValue(s.id, body); })) setPanel(null); }} />
+                onSubmit={async (body) => { if (await run(s.id, async () => { await getController().replaceSecretValue(s.id, body); })) { setPanel(null); setToast(t('secrets.replaced', { name: s.name })); } }} />
             )}
             {shown === 'expiry' && (
               <ExpiryForm secret={s} busy={busy} onCancel={() => setPanel(null)}
                 onSubmit={async (expiresAt) => { if (await run(s.id, async () => { await getController().patchSecret(s.id, { expiresAt }); })) setPanel(null); }} />
             )}
-            {errorOf(s.id)}
+            {error?.id === s.id && <RowNote testId="secrets-error">{error.text}{shown === 'replace' && ` ${t('secrets.valueCleared')}`}</RowNote>}
             {isOpen && (
               <div>
                 {conns.length > 0 && <p className="mb-2 break-keep text-meta text-fg-muted" data-testid="secret-connections">{t('secrets.connections', { names: conns.join(', ') })}</p>}
@@ -365,19 +376,19 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
   };
 
   const keyRow = (s: SecretView): ReactNode => {
-    const { title, here, users } = keyInfo(s);
+    const { title, here, users, known } = keyInfo(s);
     const mine = s.ownerAccountId === me?.id;
     const agentId = holders[s.id]?.[0];
     return (
       <div key={s.id} ref={rowRef(s.id)} data-flash={flash === s.id || undefined} className={flash === s.id ? 'bg-state-active-surface' : ''}>
         <SettingRow testId={`secret-${s.name}`} label={title} below={errorOf(s.id) ?? undefined}
-          note={<><span data-testid={`secret-users-${s.name}`}>{users.length > 0 ? t('aiKeys.usedBy', { names: users.join(', ') }) : t('aiKeys.unused')}</span>
+          note={<><span data-testid={`secret-users-${s.name}`}>{users.length > 0 ? t('aiKeys.usedBy', { names: users.join(', ') }) : t(known ? 'aiKeys.unused' : 'secrets.keyUsersUnknown')}</span>
             {!mine && <> · {t('secrets.keyOwner', { name: nameOf(s.ownerAccountId) })}</>}</>}>
           {here && onOpenSection && <Button ariaLabel={`${title} — ${t('secrets.openConnections')}`} onClick={() => onOpenSection('claude-accounts')}>{t('secrets.openConnections')}</Button>}
           {/* 한곳에서 다루는 길이 없는 서버 — 그 키는 에이전트 설정에서 고친다. */}
           {!here && mine && agentId && onOpenAgent && <Button ariaLabel={`${title} — ${t('secrets.openAgentSettings')}`} onClick={() => onOpenAgent(`${agentId}#run`)}>{t('secrets.openAgentSettings')}</Button>}
           <Button ariaLabel={`${title} — ${t('secrets.access')}`} onClick={() => setLogOf({ id: s.id, title })}>{t('secrets.access')}</Button>
-          <Button variant="danger" disabled={busy} ariaLabel={t('secrets.deleteLineAria', { name: title })} onClick={() => setDeleting(s)}>{t('secrets.delete')}</Button>
+          <Button variant="danger" disabled={busy || keyLocked(s)} ariaLabel={t('secrets.deleteLineAria', { name: title })} onClick={() => setDeleting(s)}>{t('secrets.delete')}</Button>
         </SettingRow>
       </div>
     );
@@ -389,7 +400,7 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
       action={enabled && secrets.length > 0 ? <Button variant="solid" onClick={openAdd} disabled={busy}>{t('secrets.add')}</Button> : undefined}>
       {helpOn && <SecretsHelp />}
       {state === 'loading' && <Skeleton label={t('secrets.loading')} rows={4} />}
-      {state === 'error' && <LoadError testId="secrets-load-error" title={t('secrets.listFailed')} note={t('secrets.listFailedNote')} onRetry={() => { setState('loading'); void load(); }} />}
+      {state === 'error' && <LoadError testId="secrets-load-error" title={t('secrets.listFailed')} note={added ? t('secrets.addedListFailed') : t('secrets.listFailedNote')} onRetry={() => { setState('loading'); void load(); }} />}
       {typeof state === 'object' && !state.enabled && (
         <p className="mb-4 break-keep rounded-card border border-border bg-surface-sunken px-3.5 py-3 text-fg" data-testid="secrets-disabled"><Mark kind="attention">{t('secrets.disabled')}</Mark></p>
       )}
@@ -433,6 +444,7 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
             <section className="mb-6" aria-labelledby={keysHead} data-testid="secret-keys">
               <h3 id={keysHead} className="text-body font-semibold text-fg">{t('secrets.keysHeading')} <span className="font-normal text-fg-muted">{shownKeys.length}</span></h3>
               <p className="mb-2 mt-0.5 break-keep text-meta text-fg-muted">{t('secrets.keysNote')}</p>
+              {keysFailed && <LoadError testId="secret-keys-error" title={t('aiKeys.loadFailed')} note={t('secrets.keysFailedNote')} onRetry={() => void load()} />}
               <div className="divide-y divide-border rounded-card border border-border bg-surface-raised">{shownKeys.map(keyRow)}</div>
             </section>
           )}
@@ -440,10 +452,10 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
       )}
 
       {adding && (
-        <Overlay label={t('secrets.addTitle')} onClose={() => { if (!busy) setAdding(false); }} align="center" className="w-[min(560px,calc(100vw-32px))]">
+        <Overlay label={t('secrets.addTitle')} onClose={() => { if (!busy) setAdding(false); }} onOutside={() => { if (!busy && !addDirty.current) setAdding(false); }} align="center" className="w-[min(560px,calc(100vw-32px))]">
           <div className="max-h-[calc(100vh-64px)] overflow-y-auto p-5">
             <h2 className="mb-4 text-title font-semibold text-fg">{t('secrets.addTitle')}</h2>
-            <CreateForm busy={busy} error={error?.id === null ? error.text : null} onCancel={() => setAdding(false)}
+            <CreateForm busy={busy} dirty={addDirty} error={error?.id === null ? error.text : null} onCancel={() => setAdding(false)}
               onSubmit={async (body) => { let id = ''; if (await run(null, async () => { id = (await getController().createSecret(body)).id; })) { setAdding(false); setAdded(id); } }} />
           </div>
         </Overlay>
@@ -494,6 +506,7 @@ export function SecretsSettings({ targetId, onOpenAgent, onOpenSection }: { targ
             // 「AI 연결」의 키는 그 화면의 지우기와 같은 길로 — 비밀만 지우면 값 없는 연결 줄이 남는다.
             const key = keyRows.find((k) => k.secretId === s.id);
             setDeleting(null);
+            if (keyLocked(s)) return;
             if (panel?.id === s.id) setPanel(null);
             if (open === s.id) setOpen(null);
             void run(s.id, () => (key ? getController().api.deleteExecKey(key.id) : getController().deleteSecret(s.id)));
@@ -563,7 +576,15 @@ function useExplain() {
 
 function useNames(): (id: string) => string {
   const accounts = useActiveStore((s) => s.accounts);
-  return (id) => accounts[id]?.displayName || accounts[id]?.handle || id.slice(0, 8);
+  const shown = (a: AccountView) => a.displayName || a.handle;
+  const count = new Map<string, number>();
+  for (const a of Object.values(accounts)) count.set(shown(a), (count.get(shown(a)) ?? 0) + 1);
+  return (id) => {
+    const a = accounts[id];
+    if (!a) return id.slice(0, 8);
+    // 표시 이름은 겹칠 수 있다 — 비밀을 줄 상대와 기록에서 누구인지 갈려야 한다.
+    return count.get(shown(a))! > 1 ? `${shown(a)} (@${a.handle})` : shown(a);
+  };
 }
 
 /** 값 칸 — 텍스트는 가린 입력, 파일은 고르기. 상위가 받는 것은 서버 몸체 그대로다. */
@@ -599,7 +620,7 @@ function ValueInput({ kind, value, onValue, onFile, disabled }: {
 
 type CreateBody = Parameters<ReturnType<typeof getController>['createSecret']>[0];
 
-function CreateForm({ busy, error, onSubmit, onCancel }: { busy: boolean; error: string | null; onSubmit(b: CreateBody): Promise<void>; onCancel(): void }) {
+function CreateForm({ busy, dirty, error, onSubmit, onCancel }: { busy: boolean; dirty: RefObject<boolean>; error: string | null; onSubmit(b: CreateBody): Promise<void>; onCancel(): void }) {
   const t = useT();
   const [name, setName] = useState('');
   const [kind, setKind] = useState<'text' | 'file'>('text');
@@ -608,6 +629,8 @@ function CreateForm({ busy, error, onSubmit, onCancel }: { busy: boolean; error:
   const [description, setDescription] = useState('');
   const [expiry, setExpiry] = useState<Expiry>('90d');
   const [date, setDate] = useState('');
+
+  useEffect(() => { dirty.current = name !== '' || value !== '' || file !== null || description !== ''; return () => { dirty.current = false; }; }, [dirty, name, value, file, description]);
 
   const nameBad = name !== '' && !NAME_RE.test(name);
   const tooBig = kind === 'file' ? (file?.size ?? 0) > MAX_BYTES : new TextEncoder().encode(value).length > MAX_BYTES;
@@ -1029,7 +1052,7 @@ function ReapproveDialog({ secret, grant, again, error, busy, nameOf, channelNam
       </div>
       <p className="rounded-row bg-surface-sunken px-2.5 py-2 text-fg-muted">{t('secrets.reapproveNote')}</p>
       {onOpenAgent && (
-        <button type="button" className="self-start text-accent hover:underline" data-testid="secret-reapprove-open-agent"
+        <button type="button" className="self-start text-link hover:underline" data-testid="secret-reapprove-open-agent"
           onClick={() => { onCancel(); onOpenAgent(grant.agentId); }}>{t('secrets.openAgentSettings')} ↗</button>
       )}
     </div>
@@ -1041,6 +1064,7 @@ function ReapproveDialog({ secret, grant, again, error, busy, nameOf, channelNam
       detailKind="note"
       confirmLabel={t('secrets.reapprove')}
       cancelLabel={t('secrets.cancel')}
+      solid
       busy={busy}
       error={error}
       onCancel={onCancel}

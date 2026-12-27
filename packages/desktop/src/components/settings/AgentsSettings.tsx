@@ -55,9 +55,7 @@ import { fallbackState, lastActivityAt, withDisabled, type AgentFix, type AgentS
 import { AgentMoreActions } from './AgentMoreActions';
 import { AgentFixBand, AgentHaltBand, AgentRecentThreads, AgentStateText, useDisableStopsWork, usePolled, useAgentStates } from './AgentStateView';
 import { canSeeAgentConfig } from '../../lib/agentConfigGate';
-// 팀 묶음(`docs/desktop-agent-cards.html` 4단계). 카드가 `AgentGrid` 를 재사용하지 않은
-// 근거는 `TeamGrid` 머리 주석에 있다 — 요지는 `AgentGridPlace` 가 못 박은 것이다:
-// *"그 이상으로 늘릴 축이 아니다 — 늘어나기 시작하면 카드가 다시 두 벌이 된다."*
+// 팀 묶음(`docs/desktop-agent-cards.html` 4단계).
 import { TeamGrid } from './TeamGrid';
 import { TeamDetail } from './TeamDetail';
 // 띄울 권한 판정은 `lib/` 하나가 낸다 — 레일의 에이전트 칸이 같은 판정을 쓴다
@@ -122,11 +120,14 @@ const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 /**
  * E — 목록의 한 줄을 PATCH·멈추기 답으로 갈아 끼울 때 하네스 집합(`harnesses`)을 잃지 않게 한다. 그 칸은 목록
  * (`GET /accounts/agents`)에만 실리고 한 줄 답에는 없다 — 그대로 갈면 카드 칩이 다음 목록 받기까지 한 칸으로 줄어든다.
+ * 러너가 뜬 기기(`runnerDevices`)도 같은 까닭으로 들고 간다(없으면 버전 칩이 잠깐 「버전 모름」이 된다).
  * 기본 하네스가 바뀌었으면 집합도 바뀌었으니(244 트리거) 옛 집합을 들고 가지 않는다.
  */
 export function withHarnessSet(prev: AgentView, updated: AgentView): AgentView {
-  if (updated.harnesses !== undefined || prev.harnesses === undefined || prev.harness !== updated.harness) return updated;
-  return { ...updated, harnesses: prev.harnesses };
+  const next = updated.runnerDevices === undefined && prev.runnerDevices !== undefined
+    ? { ...updated, runnerDevices: prev.runnerDevices } : updated;
+  if (updated.harnesses !== undefined || prev.harnesses === undefined || prev.harness !== updated.harness) return next;
+  return { ...next, harnesses: prev.harnesses };
 }
 
 export function emphasize(template: string, strong: Record<string, string>): React.ReactNode[] {
@@ -148,10 +149,7 @@ export function emphasize(template: string, strong: Record<string, string>): Rea
  * "마지막 활동: N분 전"(`#176`). **접두만 붙이는 껍데기다** — 계산과 규율(`null` 을
  * '없음'으로 말하는 것, 미래 시각을 '방금'으로 뭉개는 것)은 `lib/lastTurn.ts` 에 있다.
  *
- * 왜 나눴나: `docs/desktop-agent-cards.pdf` 2쪽이 이 값을 **카드에도** 올렸는데, 카드는
- * `활동` 라벨을 왼쪽 칸에 이미 세워 두므로 접두가 붙으면 `활동  마지막 활동: 11분 전` 이
- * 된다. 그리고 `AgentGrid` 는 이 파일에서 함수를 가져올 수 없다 — 이 파일이 그것을
- * import 하므로 순환이 된다. 그 두 이유가 `lib/lastTurn.ts` 주석에 적혀 있다.
+ * 왜 나눴나: 라벨을 따로 세우는 목록(`AgentList`)은 접두 없는 값이 필요하다.
  *
  * **이름과 반환값은 그대로 남긴다.** 읽는 곳이 셋이고(상세 · `Profile` · 회귀선
  * `agentActivity.test.tsx`) 그 문구는 `#176` 이 정한 것이다 — 계산을 옮기면서 문구까지
@@ -601,7 +599,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
    */
   const daemonRunners = useActiveStore((s) => s.daemonRunners);
   /**
-   * 뒤처진 러너를 세는 기준 — 에이전트마다 **배정된 오퍼레이터의 버전**(`runnerVersions.ts` 머리말).
+   * 뒤처진 러너를 세는 기준 — 에이전트마다 **러너를 띄운 오퍼레이터의 버전**(`runnerVersions.ts` 머리말).
    * 보는 앱의 버전이 아니다: 그것을 기준으로 삼으면 어느 데스크탑에서 보느냐에 따라 판정이 갈린다.
    */
   const operatorVersions = useOperatorVersions();

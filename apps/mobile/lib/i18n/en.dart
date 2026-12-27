@@ -440,6 +440,10 @@ class StringsEn implements Strings {
   String get permStateThisRun => 'Allowed for this run only';
   @override
   String get permStateWeek => 'Allowed for 7 days';
+  @override
+  String get permStateWeekEnded => '7-day allowance ended';
+  @override
+  String get permCapCommand => 'Run a command';
 
   @override
   String permResultOnce(String who) => '$who allowed it once';

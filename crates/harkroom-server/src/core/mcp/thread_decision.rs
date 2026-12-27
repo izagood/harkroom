@@ -530,10 +530,10 @@ fn step_closed(doc: Option<&Value>, step: &str) -> bool {
     }
 }
 
-/// 단계를 끝내거나 뺀 턴의 표지 — 소유자의 일이면 비운다(예전처럼 줄이 빠진다).
+/// 단계를 끝내거나 뺀 턴의 표지 — 소유자의 일이어도 계정 id 를 적는다(읽는 에이전트의 소유자는 다를 수 있다). 빈 칸은 옛 줄뿐이다.
 fn closed_by(side: &Side) -> Option<String> {
     match side {
-        Side::Off | Side::Owner(_) => None,
+        Side::Off => None,
         _ => side
             .label()
             .filter(|l| !l.is_empty())
@@ -731,7 +731,7 @@ pub(super) async fn write(
         if old.iter().any(|(_, _, not_newer)| *not_newer) {
             return Ok(Err("supersede_not_newer"));
         }
-        if matches!(side, Side::Others(_) | Side::Unknown(_)) {
+        if !matches!(side, Side::Off) {
             let speakers: Vec<(Option<String>, bool)> = sqlx::query_as(OLD_SPEAKERS_SQL)
                 .bind(root)
                 .bind(&add.supersedes)
@@ -828,7 +828,7 @@ pub struct Row {
     pub answered: bool,
     /// 시킨 사람을 모르는 턴이 올린 줄의 표지.
     pub asker_side: Option<String>,
-    /// 소유자가 아닌 쪽의 일에서 그 단계를 끝냈으면 그 표지. 가르지 않는 읽기에서는 비운다.
+    /// 읽는 에이전트의 소유자가 아닌 쪽의 일에서 그 단계를 끝냈으면 그 표지([`read_rows`] 가 견준다). 가르지 않는 읽기에서는 비운다.
     pub step_closed_by: Option<String>,
 }
 
@@ -930,11 +930,16 @@ pub fn render(
     })
 }
 
-/// `split` 이면 답이 섰는지·단계가 끝났는지를 그 줄의 말한 이가 시킨 일로만 센다.
-async fn read_rows(read: &PgPool, root: &str, split: bool) -> sqlx::Result<Vec<Row>> {
+/// `split` 이면 답이 섰는지는 그 줄의 말한 이가 시킨 일로만, 단계가 끝났는지는 말한 이나 읽는 에이전트 `me` 의 소유자의 일로만 센다.
+async fn read_rows(read: &PgPool, me: &str, root: &str, split: bool) -> sqlx::Result<Vec<Row>> {
     use sqlx::Row as _;
     // 칸이 튜플 상한(16)을 넘어 자리 번호로 읽는다 — 순서는 [`LIST_SQL`] 의 select 와 같다.
     let rows = sqlx::query(LIST_SQL).bind(root).fetch_all(read).await?;
+    let owner = if split {
+        turn_principal::owner_of(read, me).await?
+    } else {
+        None
+    };
     rows.iter()
         .map(|r| {
             Ok(Row {
@@ -956,7 +961,9 @@ async fn read_rows(read: &PgPool, root: &str, split: bool) -> sqlx::Result<Vec<R
                 until: r.try_get(16)?,
                 answered: r.try_get(if split { 19 } else { 17 })?,
                 asker_side: r.try_get(18)?,
-                step_closed_by: r.try_get::<Option<String>, _>(20)?.filter(|_| split),
+                step_closed_by: r
+                    .try_get::<Option<String>, _>(20)?
+                    .filter(|b| split && owner.as_ref() != Some(b)),
             })
         })
         .collect()
@@ -1097,7 +1104,7 @@ async fn read_one(
     side: &Side,
 ) -> Option<Value> {
     let split = turn_principal::shared(read, me_id, root, side).await.ok()?;
-    let rows = read_rows(read, root, split).await.ok()?;
+    let rows = read_rows(read, me_id, root, split).await.ok()?;
     let doc = plan_doc(read, root).await.ok()?;
     let mut seen: std::collections::HashMap<String, bool> = Default::default();
     for r in &rows {

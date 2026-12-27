@@ -228,6 +228,18 @@ enum TurnOf {
     Principal(Option<String>),
 }
 
+/// `grant_tool_allows`·`grant_tool_reach` 의 가르지 않는 판 — 위치가 적힌 줄은 뺀다.
+fn any_sql() -> &'static (String, String) {
+    static S: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        use super::grant_key::anywhere;
+        (
+            anywhere(frag("grant_tool_allows")),
+            anywhere(frag("grant_tool_reach")),
+        )
+    })
+}
+
 /// `grant_tool_allows`·`grant_tool_reach` 의 시킨 사람 판.
 fn principal_sql() -> &'static (String, String) {
     static S: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
@@ -250,7 +262,7 @@ async fn tool_allows_for(
 ) -> sqlx::Result<Vec<String>> {
     let prefix = format!("tool:{channel}:");
     let mut q = sqlx::query_as(match turn {
-        TurnOf::Any => pick(agent, frag("grant_tool_allows"), Use::OwnerOnly),
+        TurnOf::Any => pick(agent, any_sql().0.as_str(), Use::OwnerOnly),
         TurnOf::Principal(_) => pick(agent, principal_sql().0.as_str(), Use::Principal),
     })
     .bind(agent)
@@ -278,7 +290,7 @@ async fn tool_reach_for(
     turn: &TurnOf,
 ) -> sqlx::Result<Vec<String>> {
     let mut q = sqlx::query_as(match turn {
-        TurnOf::Any => pick(agent, frag("grant_tool_reach"), Use::OwnerOnly),
+        TurnOf::Any => pick(agent, any_sql().1.as_str(), Use::OwnerOnly),
         TurnOf::Principal(_) => pick(agent, principal_sql().1.as_str(), Use::Principal),
     })
     .bind(agent)
