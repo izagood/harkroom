@@ -111,8 +111,9 @@ export function UnlockDialog({ thenName, onDone, onCancel }: {
         <p className="mt-1 text-meta text-fg-muted">{t('secrets.unlockBody')}</p>
         {thenName && <p className="mt-1 text-meta text-fg-muted">{t('secrets.unlockThen', { name: thenName })}</p>}
         <form onSubmit={(e) => { e.preventDefault(); void submit(); }} className="mt-3">
-          <input ref={input} type="password" autoComplete="current-password" value={password} disabled={limited}
-            onChange={(e) => setPassword(e.target.value)} aria-label={t('secrets.unlockPassword')} aria-invalid={error?.kind === 'wrong' || undefined}
+          <label htmlFor="secrets-unlock-password" className="mb-1 block font-medium text-fg">{t('secrets.unlockPassword')}</label>
+          <input id="secrets-unlock-password" ref={input} type="password" autoComplete="current-password" value={password} disabled={limited}
+            onChange={(e) => setPassword(e.target.value)} aria-invalid={error?.kind === 'wrong' || undefined}
             data-testid="secrets-unlock-password"
             className={`w-full min-h-9 rounded-row border bg-field px-2.5 py-1.5 text-body text-fg ${error?.kind === 'wrong' ? 'border-danger' : 'border-border-strong'}`} />
           {error && (

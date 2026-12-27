@@ -453,6 +453,10 @@ class StringsKo implements Strings {
   String get permStateThisRun => '이번 실행만 허락함';
   @override
   String get permStateWeek => '7일 허락함';
+  @override
+  String get permStateWeekEnded => '7일 허락 끝남';
+  @override
+  String get permCapCommand => '명령 실행';
 
   @override
   String permResultOnce(String who) => '이번 한 번 허락함 · $who';
@@ -1521,7 +1525,7 @@ class StringsKo implements Strings {
   String get timeSoon => '곧';
 
   @override
-  String get agentWorking => '작업 중';
+  String get agentWorking => '일하는 중';
   @override
   String get exchangeDecided => '정했다';
   @override
@@ -1735,7 +1739,7 @@ class StringsKo implements Strings {
   @override
   String get threadStatusReceived => '받음';
   @override
-  String get threadStatusRunning => '작업 중';
+  String get threadStatusRunning => '일하는 중';
   @override
   String get threadStatusWaiting => '기다림';
   @override

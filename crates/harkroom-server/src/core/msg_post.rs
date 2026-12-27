@@ -1940,6 +1940,7 @@ async fn thread_reply(
             return Ok(deleted);
         }
     }
+    let stamp = stamp.back_to(conn, &owner, author, root).await;
     mention_fanout::insert_inbox_many(
         conn,
         &[owner],
@@ -1947,7 +1948,7 @@ async fn thread_reply(
         "thread_reply",
         notified,
         None,
-        stamp,
+        &stamp,
     )
     .await?;
     Ok(deleted)

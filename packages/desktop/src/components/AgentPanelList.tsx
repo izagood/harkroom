@@ -11,7 +11,7 @@ import type { AccountView } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import { stoppedWarningFor, useAuthWarningsStore } from '../state/authWarningsStore';
 import { focusOperatorLinkCard, linkPhaseFor, useOperatorLinkStore } from '../state/operatorLinkStore';
-import { AGENT_BUCKETS, bucketOf, fallbackState, isBlocked, orderedFixes, type AgentBucket, type AgentStateView } from '../lib/agentStates';
+import { AGENT_BUCKETS, bucketOf, fallbackState, isBlocked, orderedFixes, withDisabled, type AgentBucket, type AgentStateView } from '../lib/agentStates';
 import { canSeeAgentConfig } from '../lib/agentConfigGate';
 import { requestClaudeReauth } from '../lib/claudeAccounts';
 import { useLocale, useT } from '../i18n/useT';
@@ -122,8 +122,11 @@ export function AgentPanelList({ onOpenAgentConfig, onOpenProfile, onOpenClaudeR
   };
 
   const rowOf = (a: AccountView): Row => {
-    const state: AgentStateView = polled.value?.get(a.id)
-      ?? fallbackState({ id: a.id, disabled: a.disabled, stopRequestedAt: null, stopAckedAt: null }, presenceKnown ? online.includes(a.id) : null);
+    const served = polled.value?.get(a.id);
+    const guess = fallbackState({ id: a.id, disabled: a.disabled, stopRequestedAt: null, stopAckedAt: null }, presenceKnown ? online.includes(a.id) : null);
+    // 못 읽었는데 사용 중지만 보고 「쉬는 중」이라고 하지 않는다 — 도는 일이 남았을 수 있다. 읽는 길이 없는 옛 서버에서만 그렇게 본다.
+    const unread = a.disabled && polled.failed && !polled.off;
+    const state: AgentStateView = withDisabled(served ?? (unread ? { ...guess, state: 'unknown', reason: presenceKnown ? null : 'disconnected' } : guess), a.disabled, disableStops);
     const bucket = bucketOf(state);
     const stop = bucket === 'resting' ? null : localStop(a);
     if (stop) return { account: a, bucket: 'fix', mark: '✗', tone: 'text-danger', ...stop, blocked: true };

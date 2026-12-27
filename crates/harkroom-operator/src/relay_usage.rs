@@ -1,12 +1,13 @@
 //! 중계가 세는 사용량 — 지나가는 응답에서 읽는 셈([`UsageScan`])과, (임대, 비밀)마다 하나인 장부([`Ledger`]).
 //!
 //! - 네 칸(입력·출력·캐시 읽기·캐시 쓰기)은 서로 겹치지 않는다. OpenAI 꼴의 입력에는 캐시분이 들어 있어 빼서 맞춘다.
-//! - 끝까지 못 받았거나 사용량이 없는 답은 주고받은 글자 수로 어림한다 — 적게보다 많게.
+//! - 끝까지 못 받았거나 사용량이 없는 답은 주고받은 글자 수와 걸린 시간으로 어림한다 — 적게보다 많게.
 //! - 장부의 줄은 열쇠보다 오래 산다. 받는 쪽이 [`Ledger::settled`] 로 받았다고 할 때까지 남는다(이 프로세스의 메모리에만).
 use crate::model_relay::lock;
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// 한 줄(또는 한 덩이 답)에서 들고 보는 글자 상한. 넘으면 길이만 센다.
 const LINE_MAX: usize = 1024 * 1024;
@@ -14,6 +15,8 @@ const LINE_MAX: usize = 1024 * 1024;
 const BYTES_PER_TOKEN: u64 = 2;
 /// 어림할 때 본문에 담긴 그림 하나의 토큰 상한(그림 값은 글자 수를 따라가지 않는다).
 const IMAGE_TOKENS_MAX: u64 = 10_000;
+/// 어림할 때 걸린 시간 1초에 적어도 이만큼 냈다고 보는 출력 토큰. 모든 모델에 하나 — 더 빠른 모델을 쓰게 되면 다시 정한다.
+const OUTPUT_PER_SEC: u64 = 300;
 /// 장부의 줄 수 상한. 넘으면 끝난 임대의 가장 오래된 줄부터 버린다.
 const ROWS_MAX: usize = 10_000;
 
@@ -196,15 +199,25 @@ impl UsageScan {
         };
     }
 
-    /// 요청 하나의 셈. `clean` 은 위쪽이 답을 제대로 끝냈나, `input` 은 [`guess_input`] 의 값이다.
-    pub fn finish(mut self, clean: bool, input: u64) -> Usage {
+    /// 여러 조각으로 흘러오는 답인가 — 한 덩이 JSON 이면 거짓, 아직 모르면 `None`.
+    pub fn streams(&self) -> Option<bool> {
+        self.whole.map(|w| !w)
+    }
+
+    /// 요청 하나의 셈. `clean` 은 위쪽이 답을 제대로 끝냈나, `input` 은 [`guess_input`] 의 값, `took` 은 위쪽에 보내기
+    /// 직전부터 읽기를 그만둔 때까지다.
+    pub fn finish(mut self, clean: bool, input: u64, took: Duration) -> Usage {
         self.take_line();
         let mut u = self.seen;
         if self.last && (clean || self.ended) {
             return u;
         }
         u.estimated = 1;
-        u.output_tokens = u.output_tokens.max(self.guess);
+        let by_time = u64::try_from(took.as_millis())
+            .unwrap_or(u64::MAX)
+            .saturating_mul(OUTPUT_PER_SEC)
+            / 1000;
+        u.output_tokens = u.output_tokens.max(self.guess).max(by_time);
         if u.input_tokens == 0 && u.cache_read_tokens == 0 && u.cache_write_tokens == 0 {
             u.input_tokens = input;
         }

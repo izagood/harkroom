@@ -1073,7 +1073,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                     type="button"
                     disabled={busy}
                     data-testid="exec-credentials-run-local"
-                    className="rounded-row bg-accent px-3 py-1 text-meta font-medium text-fg-on-strong hover:bg-accent-hover disabled:opacity-50"
+                    className="rounded-row bg-fg px-3 py-1 text-meta font-medium text-surface hover:opacity-90 disabled:opacity-50"
                     onClick={() => void run({ op: 'add', id: null, done: (d) => d.allowed.some((r) => r.id === local.id && r.isDefault === true) }, async (api) => {
                       await api.allowAgentExecCredential(agentId, local.id);
                       await api.setAgentExecCredentialDefault(agentId, local.id);

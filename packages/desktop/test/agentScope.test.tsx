@@ -58,7 +58,20 @@ describe('AgentScopeSection', () => {
     render(<AgentScopeSection agent={agent({ invokeScope: 'list', credentialScope: 'community', invokers: ['u-2'], delegates: ['a-9'] })} onUpdated={vi.fn()} />);
     expect(screen.getByTestId('agent-scope-details').hasAttribute('open')).toBe(true);
     expect(screen.getByTestId('agent-scope-summary').textContent)
-      .toBe('아래 명단의 사람만 · 커뮤니티 공용 계정 · 명단 1명 · 대리 호출자 1');
+      .toBe('아래 명단의 사람만 · 커뮤니티 공용 계정 · 명단 1명');
+  });
+
+  it('책임자만 부르는 에이전트는 부를 수 있는 에이전트를 한 줄로 말한다', () => {
+    setup();
+    const line = (over: Partial<AgentView>) => {
+      cleanup();
+      render(<AgentScopeSection agent={agent(over)} onUpdated={vi.fn()} />);
+      return screen.queryByTestId('agent-scope-agents')?.textContent ?? null;
+    };
+    expect(line({ invokeScope: 'owner', trustSiblings: true })).toBe('부를 수 있는 에이전트: 책임자만 부를 수 있는 내 에이전트 모두');
+    expect(line({ invokeScope: 'owner', trustSiblings: false, delegates: ['agent-1'] })).toBe('부를 수 있는 에이전트: @alpha');
+    expect(line({ invokeScope: 'owner', trustSiblings: false })).toBe('부를 수 있는 에이전트: 없음');
+    expect(line({ invokeScope: 'community' })).toBeNull();
   });
 
   it('MCP 가 붙어 있으면 요약에 그 수가 붙는다 — 접힌 채로도 보인다', () => {

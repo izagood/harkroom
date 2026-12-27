@@ -1193,6 +1193,8 @@ async fn a_card_someone_else_answered_does_not_open_anything() {
     for answer in [
         json!({"closedAt": "2026-01-01T00:00:00Z", "closedReason": "replied", "closedBy": e.other}),
         json!({"answeredWith": "a", "answeredBy": e.other}),
+        // 답한 이를 남기기 전에 새 카드로 대체된 카드.
+        json!({"closedAt": "2026-01-01T00:00:00Z", "closedReason": "superseded", "closedBy": e.agent, "replyMessageId": e.other}),
     ] {
         let t = e.root().await;
         let mine = e.turn(&t, &e.owner, "user", "{}", "mention").await;
@@ -1369,8 +1371,37 @@ async fn a_mirror_of_the_owner_card_shows_no_details() {
             e.meta(&mirror).await["permissionMirror"],
             json!({"rootId": card, "neutral": true})
         );
-        for hidden in [CONN, "example.com", "/v1/invoices", "s3cr3t"] {
+        for hidden in [
+            CONN,
+            "example.com",
+            "/v1/invoices",
+            "s3cr3t",
+            "민호",
+            "Alice",
+        ] {
             assert!(!row.contains(hidden), "{hidden}: {row}");
         }
+        assert_eq!(
+            e.meta(&mirror).await["ask"]["prompt"],
+            owner_ask::MIRROR_PROMPT
+        );
+    }
+    // 묶음 카드의 줄 — 같은 채널이면 원본의 물음, 다른 채널이면 거울과 같은 고정 글.
+    let asked = e.meta(&card).await["ask"]["prompt"].clone();
+    assert!(asked.as_str().unwrap().contains("민호"));
+    for (channel, want) in [
+        (&e.channel, asked),
+        (&elsewhere, json!(owner_ask::MIRROR_PROMPT)),
+    ] {
+        use harkroom_server::core::ask_bundle_add::{parse_args, prepare_new};
+        let args = json!({"channelId": channel, "threadRootId": e.thread, "body": "b", "items": [{"mirrorOf": card}]});
+        let Ok(items) = prepare_new(&e.pool, &e.agent, &parse_args(&args).unwrap())
+            .await
+            .unwrap()
+        else {
+            panic!("bundle refused")
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["prompt"], want);
     }
 }

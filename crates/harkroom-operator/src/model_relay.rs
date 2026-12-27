@@ -54,6 +54,10 @@ const IO_TIMEOUT: Duration = Duration::from_secs(60);
 /// 거절한 뒤 남은 요청 글을 읽어 버리는 시간 — 받는 쪽이 거절 답을 읽을 수 있게.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// 받는 쪽이 먼저 끊은 한 덩이 답을 마저 읽는 한도 — 시간과 크기. 이미 만들어진 답이라 `usage` 를 보려고 읽는다.
+const FINISH_TIMEOUT: Duration = Duration::from_secs(30);
+const FINISH_MAX: usize = 32 * 1024 * 1024;
+
 /// 요청 하나를 받는 시간 한도(읽기 한 번이 아니라 **전체**).
 #[derive(Debug, Clone, Copy)]
 struct Limits {
@@ -602,12 +606,14 @@ impl ModelRelay {
         } else {
             &self.direct
         };
+        let began = Instant::now();
         let res = match b.body(body).map(|r| agent.run(r)) {
             Ok(Ok(res)) => res,
             failed => {
                 // 보낸 뒤에 끊겼으면 위쪽은 받았을 수 있다.
                 if counts && matches!(&failed, Ok(Err(e)) if !never_sent(e)) {
-                    entry.usage.add(UsageScan::default().finish(false, sent));
+                    let u = UsageScan::default().finish(false, sent, began.elapsed());
+                    entry.usage.add(u);
                 }
                 // 위쪽 오류 글에는 주소가 섞일 수 있다 — 싣지 않는다.
                 let _ = reply(conn, 502, "relay_upstream_unreachable");
@@ -625,18 +631,31 @@ impl ModelRelay {
         head.push_str("transfer-encoding: chunked\r\nconnection: close\r\n\r\n");
         // 거절된 요청(2xx 아님)은 세지 않는다.
         let counts = counts && (200..300).contains(&status);
-        if conn.write_all(head.as_bytes()).is_err() {
-            if counts {
-                entry.usage.add(UsageScan::default().finish(false, sent));
-            }
-            return;
-        }
+        let sse = res
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
         // 스트리밍은 받은 조각 그대로 넘긴다. 사용량은 지나가는 줄에서 읽는다.
         let mut scan = UsageScan::default();
         let mut reader = res.into_body().into_reader();
         let mut buf = [0u8; 16 * 1024];
+        // 받는 쪽에 더 보낼 수 없게 된 때부터의 한도(때, 남은 글자). 흘러오는 답은 거기서 그만 읽고, 한 덩이 답은 이 안에서 마저 읽는다.
+        let mut gone: Option<(Instant, usize)> = None;
+        let left = || Some((Instant::now() + FINISH_TIMEOUT, FINISH_MAX));
+        if conn.write_all(head.as_bytes()).is_err() {
+            gone = left();
+        }
         // 끝 조각은 위쪽이 제대로 끝났을 때만 보낸다 — 그 밖에는 그대로 끊어 받는 쪽이 잘린 응답으로 보게 한다.
         let complete = loop {
+            if let Some((until, room)) = gone
+                && (!counts
+                    || scan.streams().unwrap_or(sse)
+                    || room == 0
+                    || Instant::now() >= until)
+            {
+                break false;
+            }
             let n = match reader.read(&mut buf) {
                 Ok(0) => break true,
                 Ok(n) => n,
@@ -644,8 +663,14 @@ impl ModelRelay {
                 Err(_) => break false,
             };
             scan.feed(&buf[..n]);
+            if let Some((_, room)) = gone.as_mut() {
+                *room = room.saturating_sub(n);
+                continue;
+            }
             if entry.dead.load(Ordering::SeqCst) {
-                break false;
+                let _ = conn.shutdown(Shutdown::Both);
+                gone = left();
+                continue;
             }
             let ok = conn
                 .write_all(format!("{n:x}\r\n").as_bytes())
@@ -653,14 +678,15 @@ impl ModelRelay {
                 .and_then(|()| conn.write_all(b"\r\n"))
                 .and_then(|()| conn.flush());
             if ok.is_err() {
-                break false;
+                gone = left();
             }
         };
-        if complete {
+        let took = began.elapsed();
+        if complete && gone.is_none() {
             let _ = conn.write_all(b"0\r\n\r\n");
         }
         if counts {
-            entry.usage.add(scan.finish(complete, sent));
+            entry.usage.add(scan.finish(complete, sent, took));
         }
     }
 }

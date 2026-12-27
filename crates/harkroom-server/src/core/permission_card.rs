@@ -408,10 +408,10 @@ pub fn request_audit_detail(
     channel: &str,
     thread: &str,
 ) -> String {
-    json!({
+    crate::direct::audit_detail(json!({
         "requestId": id, "kind": kind, "target": target, "warnings": warnings,
         "channelId": channel, "threadRootId": thread,
-    })
+    }))
     .to_string()
 }
 

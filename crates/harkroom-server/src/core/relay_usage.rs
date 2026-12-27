@@ -7,7 +7,8 @@
 //!   임대가 끝난 뒤에 온다.
 //!   앞날까지의 합을 뺀 만큼을 오늘(KST) 줄에 적고 칸마다 큰 값만 남긴다 — 다시 보내도 두 번 더해지지 않는다.
 //!   오퍼레이터는 0 부터 세기 시작할 때마다 새 셈 번호(`counterId`)를 붙인다. 번호가 다른 값은 서로 덮지 않고 다 더해진다.
-//! - 답 `{"received": [참·거짓, …]}` 는 보낸 줄과 같은 순서다. 거짓은 서버가 내준 적 없는 줄이라 다시 보내도 같다.
+//!   (임대, 비밀) 하나에 받는 셈 번호는 [`COUNTERS_MAX`] 개까지다. 이미 센 줄의 자격 줄은 바꾸지 않는다.
+//! - 답 `{"received": [참·거짓, …]}` 는 보낸 줄과 같은 순서다. 거짓은 서버가 내준 적 없거나 셈 번호가 넘친 줄이라 다시 보내도 같다.
 //! - 러너 코어 소켓의 전달 목록(오퍼레이터 `forward::REST_ALLOW`)에는 없다 — 오퍼레이터가 직접 부른다.
 //! - 하루 합에 넣는 것은 [`super::key_budget`] 이 한다. **비용 상한이지 보안 경계가 아니다** — 값은 오퍼레이터가 센 것이다.
 use super::agent_combo_credential::through_operator_json;
@@ -26,6 +27,9 @@ pub const PATH: &str = "/agent/model-relay/usage";
 pub const ROWS_MAX: usize = 200;
 /// 칸 하나로 적는 가장 큰 값 — 더 크면 이 값으로 적는다(가중 합이 넘치지 않게).
 pub const COUNT_MAX: i64 = 100_000_000_000;
+
+/// (임대, 비밀) 하나가 쓸 수 있는 셈 번호 수.
+pub const COUNTERS_MAX: i64 = 100;
 
 /// 이 표를 쓰고 읽는 데 드는 권한.
 pub const RELAY_USAGE_PRIVILEGES: &[(&str, &str)] = &[
@@ -72,8 +76,8 @@ const LOCK_SQL: &str =
     "select pg_advisory_xact_lock(hashtextextended('relay-usage:' || $1 || ':' || $2, 0))";
 
 /// 누적값 하나를 오늘 줄에 적는다. `$1` 임대 · `$2` 비밀 · `$3` 에이전트 · `$4` 오퍼레이터 · `$5`~`$10` [`FIELDS`] ·
-/// `$11` 셈 번호.
-/// 내준 줄이 없거나 임대가 그 에이전트·오퍼레이터의 것이 아니면 0줄.
+/// `$11` 셈 번호 · `$12` [`COUNTERS_MAX`].
+/// 내준 줄이 없거나 임대가 그 에이전트·오퍼레이터의 것이 아니면, 또는 새 번호인데 자리가 없으면 0줄.
 const REPORT_SQL: &str = "with today as (select (now() at time zone 'Asia/Seoul')::date as day), \
      own as (select r.* from model_relay_usage r join secret_turn_lease l on l.id = r.lease_id \
               where r.lease_id = $1::uuid and r.secret_id = $2::uuid \
@@ -90,7 +94,10 @@ const REPORT_SQL: &str = "with today as (select (now() at time zone 'Asia/Seoul'
             greatest($8 - p.output, 0), greatest($9 - p.cache_read, 0), greatest($10 - p.cache_write, 0), \
             case when $5 > 0 then now() end \
        from today t, past p where exists (select 1 from own) \
-     on conflict (lease_id, secret_id, counter_id, day) do update set credential_id = excluded.credential_id, \
+        and (exists (select 1 from own where counter_id = $11::uuid) \
+             or (select count(distinct counter_id) from own \
+                  where counter_id <> '00000000-0000-0000-0000-000000000000') < $12::int8) \
+     on conflict (lease_id, secret_id, counter_id, day) do update set \
        requests = greatest(u.requests, excluded.requests), estimated = greatest(u.estimated, excluded.estimated), \
        input = greatest(u.input, excluded.input), output = greatest(u.output, excluded.output), \
        cache_read = greatest(u.cache_read, excluded.cache_read), \
@@ -160,6 +167,7 @@ pub async fn report(
     }
     let done = q
         .bind(&row.counter_id)
+        .bind(COUNTERS_MAX)
         .execute(&mut *tx)
         .await?
         .rows_affected();

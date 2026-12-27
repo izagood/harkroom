@@ -220,7 +220,7 @@ export function usePolled<T>(ask: (() => Promise<T>) | null, everyMs = AGENT_STA
  * 목록이 쓰는 상태 요약(에이전트 id → 상태). 내가 설정을 볼 수 있는 에이전트 것만 온다.
  * AI 연결까지 보는 조회는 에이전트마다 한 번씩 읽는다. 목록을 열 때만 청하고, 그 답은 다시 열 때까지 이어 쓴다.
  */
-export function useAgentStates(enabled: boolean): { value: Map<string, AgentStateView> | null; failed: boolean } {
+export function useAgentStates(enabled: boolean): { value: Map<string, AgentStateView> | null; off: boolean; failed: boolean } {
   const ask = useMemo(() => {
     if (!enabled) return null;
     let noConnection: Map<string, AgentFix> | null = null;

@@ -708,7 +708,7 @@ pub async fn issue_gated(
         let r = sqlx::query(super::mandate_card_thread::MANDATE_CREATED_AUDIT)
             .bind(&m.delegator_id)
             .bind(&m.mandate_id)
-            .bind(m.audit_detail().to_string())
+            .bind(crate::direct::audit_detail(m.audit_detail()).to_string())
             .execute(pool)
             .await;
         if let Err(e) = r {

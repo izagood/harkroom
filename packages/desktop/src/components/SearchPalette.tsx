@@ -440,7 +440,7 @@ function OpenPalette({ onClose, initialScope = 'all', onOpenChannelDirectory }: 
             placeholder={scope === 'thread' && activeThreadRootId
               ? t('search.palette.placeholderThread')
               : scope === 'channel' && activeChannelId
-                ? t('search.palette.placeholderScoped', { name: activeName })
+                ? t('search.palette.placeholderScoped', { name: clipName(activeName) })
                 : t('search.palette.placeholderAll')}
             aria-label={t('search.palette.input')}
             className="min-w-0 flex-1 bg-transparent text-name text-fg placeholder-fg-subtle"
@@ -544,6 +544,12 @@ function OpenPalette({ onClose, initialScope = 'all', onOpenChannelDirectory }: 
       </div>
     </div>
   );
+}
+
+/** 안내 글자에 넣을 이름. WebKit 은 포커스된 칸의 안내를 말줄임하지 않고 글자 중간에서 끊는다 — 미리 줄인다. */
+function clipName(name: string): string {
+  const chars = Array.from(name);
+  return chars.length > 14 ? `${chars.slice(0, 13).join('')}…` : name;
 }
 
 function nameOf(account: { displayName?: string | null; handle: string } | undefined): string | null {

@@ -85,12 +85,52 @@ export function fallbackState(
   return online ? view('ready') : view('offline', 'device_offline');
 }
 
+/**
+ * 서버의 답이 없을 때 보일 상태. null 이면 아직 묻는 중이라 말할 것이 없다.
+ *
+ * 접속만으로는 「부를 수 있음」을, 사용 중지만으로는 「쉬는 중」을 확정하지 못한다(도는 일이 남았을 수 있다). 전에 본 상태가
+ * 있으면 그것을 두고, 없으면 묻는 동안은 비우고 못 읽었으면 「확인 안 됨」이다. 상태를 읽는 길이 없는 옛 서버만 짐작한다.
+ */
+export function assumedState(
+  agent: Parameters<typeof fallbackState>[0],
+  online: boolean | null,
+  { last, asking, routeMissing }: { last: AgentStateView | undefined; asking: boolean; routeMissing: boolean },
+): AgentStateView | null {
+  const guess = fallbackState(agent, online);
+  if (routeMissing) return guess;
+  const unsure = guess.state === 'ready' || (guess.state === 'resting' && guess.reason === 'disabled');
+  if (online === null) return unsure ? { ...guess, state: 'unknown', reason: 'disconnected' } : guess;
+  // 그 사이 다시 일하게 했으면 전에 본 「쉬는 중」은 틀린 말이다.
+  const stale = last?.state === 'resting' && !agent.disabled && !agent.stopRequestedAt;
+  if (last && !stale) return last;
+  if (!unsure) return guess;
+  return asking ? null : { ...guess, state: 'unknown', reason: null };
+}
+
 /** 사용 중지가 하던 일을 기다리지 않고 멈추기 시작한 서버 릴리스(#3274). */
 export const DISABLE_STOPS_SINCE = '0.5.600';
 
 /** 이보다 낮거나 판을 모르는 서버에서는 사용 중지해도 하던 일이 이어질 수 있다 — 「멈춘다」고 말하지 않는다. */
 export function disableStopsWork(version: string | null | undefined): boolean {
   return !!version && (compareRelease(version, DISABLE_STOPS_SINCE) ?? -1) >= 0;
+}
+
+/**
+ * 쉬게 한 뒤 사용 중지하면 서버는 쉬게 하기의 까닭으로 답한다. 사용 중지가 일을 멈추는 서버에서는 마치기를
+ * 기다리지 않으므로, 멈추는 중이면 사용 중지로 읽는다.
+ */
+export function withDisabled(s: AgentStateView, disabled: boolean, disableStops: boolean): AgentStateView {
+  return disabled && disableStops && s.state === 'stopping' && s.reason !== 'disabled' ? { ...s, reason: 'disabled' } : s;
+}
+
+/**
+ * 마지막 활동 시각. 목록의 `lastTurnAt` 은 화면을 열 때 한 번 읽은 값이라, 되풀이해 읽는 「최근 일한 스레드」가
+ * 더 늦으면 그것을 쓴다 — 한 화면의 두 곳이 다른 시각을 말하지 않게.
+ */
+export function lastActivityAt(lastTurnAt: string | null, activity: Pick<AgentActivityView, 'recentThreads'> | null): string | null {
+  const recent = activity?.recentThreads[0]?.lastAt ?? null;
+  if (recent === null || Number.isNaN(Date.parse(recent))) return lastTurnAt;
+  return lastTurnAt !== null && Date.parse(lastTurnAt) >= Date.parse(recent) ? lastTurnAt : recent;
 }
 
 /** 시작한 지 몇 분째인가. 시계가 어긋나도 0 아래로 가지 않는다. */

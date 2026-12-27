@@ -1,5 +1,5 @@
 import { memo, useLayoutEffect, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import { elementScroll, useVirtualizer } from '@tanstack/react-virtual';
 import { useActiveStore } from '../state/communities';
 import { MessageItem } from './MessageItem';
 import { ProgressRow } from './ProgressRow';
@@ -10,6 +10,7 @@ import type { SectionId } from './settings/sections';
 import type { Locale } from '../i18n';
 import { markFirstMessagePaint } from '../lib/bootTimings';
 import { useT } from '../i18n/useT';
+import { noteScrollWrite } from '../lib/scrollResync';
 import { topRowShift, type HeldTopRow } from '../lib/holdTopRow';
 import { useHighlightedId } from '../state/windowView';
 
@@ -185,6 +186,11 @@ function VirtualRows({ slots, scrollRef, dividerBeforeId, locale, hasMore, skele
     scrollMargin: margin,
     // 첫 계산부터 바닥 쪽 줄을 고른다 — 위의 layout 효과와 같은 이유다.
     initialOffset: () => Number.MAX_SAFE_INTEGER,
+    // 높이 보정·번호 점프는 창이 스스로 쓴다 — 굴리는 중이었으면 멈춘 뒤 맞춰야 하므로 적어 둔다(`lib/scrollResync.ts`).
+    scrollToFn: (offset, options, instance) => {
+      elementScroll(offset, options, instance);
+      noteScrollWrite(instance.scrollElement, 'virtualizer');
+    },
   });
 
   /**
@@ -254,7 +260,10 @@ function VirtualRows({ slots, scrollRef, dividerBeforeId, locale, hasMore, skele
     box.querySelectorAll<HTMLElement>('[data-index]').forEach((node) => {
       virtualizer.resizeItem(Number(node.dataset.index), virtualizer.options.measureElement(node, undefined, virtualizer));
     });
-    if (virtualizer.scrollOffset !== null) el.scrollTop = virtualizer.scrollOffset;
+    if (virtualizer.scrollOffset !== null) {
+      el.scrollTop = virtualizer.scrollOffset;
+      noteScrollWrite(el, 'holdTopRow');
+    }
   });
 
   const items = virtualizer.getVirtualItems();

@@ -35,6 +35,8 @@ base64 = "=0.23.1"
 tungstenite = { version = "=0.28.0", default-features = false, features = ["handshake"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 webpki-roots = "=1.0.11"
+# 직접 연결로 온 답의 머리를 읽는다 — ureq·tungstenite 가 이미 쓰는 판.
+httparse = "=1.10.1"
 # `direct` 명령(iroh 시험판) — 이 명령 안에서만 런타임을 띄운다. 서버(`harkroom-server`)와 같은 판·같은 기능: 공유기 포트 열기 없음.
 # `unstable-net-report` 는 바깥 주소를 알아냈는지 읽는 데만 쓴다(판이 못 박혀 있어 모르는 새 바뀌지 않는다).
 iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring", "unstable-net-report"] }
