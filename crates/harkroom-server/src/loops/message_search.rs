@@ -12,7 +12,8 @@ use sqlx::{PgPool, Postgres, Transaction};
 use std::time::{Duration, Instant};
 
 pub const WORKER_ENV: &str = "HARKROOM_MESSAGE_SEARCH_WORKER";
-/// 손 도구 — `copy`(옛 글 복사) · `drain`(대기줄 비우기) · `status`. 하고 나면 서버로 뜨지 않고 끝난다.
+/// 손 도구 — `copy`(옛 글 복사) · `drain`(대기줄 비우기) · `status` · `compare`(두 검색 견주기) · `check`(원본과 대조).
+/// 하고 나면 서버로 뜨지 않고 끝난다.
 pub const TOOL_ENV: &str = "HARKROOM_MESSAGE_SEARCH_TOOL";
 pub const COPY_BATCH_ENV: &str = "HARKROOM_MESSAGE_SEARCH_COPY_BATCH";
 pub const COPY_PAUSE_ENV: &str = "HARKROOM_MESSAGE_SEARCH_COPY_PAUSE_MS";
@@ -300,6 +301,20 @@ pub enum Tool {
     Copy,
     Drain,
     Status,
+    /// 옛 검색과 새 검색의 결과를 견준다([`crate::core::search_table::compare`]).
+    Compare,
+    /// 원본과 검색 표를 대조한다([`crate::core::search_table::check`]).
+    Check,
+}
+
+impl Tool {
+    /// 이 도구가 붙는 DB 주소의 환경 변수. 견주기와 대조는 검색과 같은 **읽기 역할**로 돈다 — 권한이 모자라면 여기서 드러난다.
+    pub fn url_env(self) -> &'static str {
+        match self {
+            Tool::Compare | Tool::Check => "DATABASE_URL",
+            Tool::Copy | Tool::Drain | Tool::Status => "DATABASE_WRITE_URL",
+        }
+    }
 }
 
 /// `Ok(None)` 이면 도구를 돌리지 않는다. 모르는 값은 거절한다(오타로 서버가 뜨지 않게).
@@ -309,7 +324,11 @@ pub fn tool(v: Option<&str>) -> Result<Option<Tool>, String> {
         Some("copy") => Ok(Some(Tool::Copy)),
         Some("drain") => Ok(Some(Tool::Drain)),
         Some("status") => Ok(Some(Tool::Status)),
-        Some(_) => Err(format!("{TOOL_ENV} must be copy, drain or status")),
+        Some("compare") => Ok(Some(Tool::Compare)),
+        Some("check") => Ok(Some(Tool::Check)),
+        Some(_) => Err(format!(
+            "{TOOL_ENV} must be copy, drain, status, compare or check"
+        )),
     }
 }
 
@@ -340,6 +359,20 @@ pub async fn run_tool(
         .connect(url)
         .await
         .map_err(failed)?;
+    match tool {
+        Tool::Compare => {
+            use crate::core::search_table::{COMPARE_CASES, COMPARE_ENV, compare_tool};
+            let cases = setting(
+                COMPARE_ENV,
+                env(COMPARE_ENV).as_deref(),
+                COMPARE_CASES,
+                10_000,
+            )?;
+            return compare_tool(&pool, cases.unsigned_abs() as usize, pause).await;
+        }
+        Tool::Check => return crate::core::search_table::check_tool(&pool).await,
+        Tool::Copy | Tool::Drain | Tool::Status => {}
+    }
     let missing = crate::write::missing_in(&pool, &[PRIVILEGES, COPY_PRIVILEGES].concat(), &[])
         .await
         .map_err(failed)?;
@@ -393,6 +426,7 @@ pub async fn run_tool(
             let (waiting, skipped, oldest) = backlog(&pool).await.map_err(failed)?;
             eprintln!("message search queue: waiting={waiting} oldest={oldest}s skipped={skipped}");
         }
+        Tool::Compare | Tool::Check => unreachable!("returned above"),
     }
     Ok(())
 }
@@ -415,6 +449,10 @@ mod tests {
         assert_eq!(tool(Some("copy")), Ok(Some(Tool::Copy)));
         assert_eq!(tool(Some("drain")), Ok(Some(Tool::Drain)));
         assert_eq!(tool(Some("status")), Ok(Some(Tool::Status)));
+        assert_eq!(tool(Some("compare")), Ok(Some(Tool::Compare)));
+        assert_eq!(tool(Some("check")), Ok(Some(Tool::Check)));
+        assert_eq!(Tool::Compare.url_env(), "DATABASE_URL");
+        assert_eq!(Tool::Copy.url_env(), "DATABASE_WRITE_URL");
         assert!(tool(Some("cpoy")).is_err());
         assert_eq!(setting("X", None, 200, 10), Ok(200));
         assert_eq!(setting("X", Some("5"), 200, 10), Ok(5));

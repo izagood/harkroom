@@ -322,6 +322,7 @@ TESTS=(
   outbox_prune
   memory_embed
   message_search
+  message_search_read
   memory_redup
   push_loop
   work_shadow
