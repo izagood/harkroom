@@ -1,0 +1,516 @@
+//! 파일의 코드를 실행하는 명령(`make`·`npm run` 등)의 7일 허가를 저장소와 그 안의 위치에 묶는다. **아직 꺼져 있다** — [`on`] 하나가
+//! 이 파일의 모든 동작을 여닫고, 켜는 길은 뒤 판에서 붙는다.
+//!
+//! 켜면:
+//! - 위치는 오퍼레이터가 [`PLACE_HEADER`] 로 보낸 것만 쓴다([`from_headers`]). 도구 인자는 보지 않는다.
+//! - 위치가 있어야 하는 허가([`need`])인데 위치가 없거나 명령이 다른 폴더를 가리키면 7일을 내놓지 않는다([`check`]). 저장할 때도 요청 줄에
+//!   적힌 위치로 같은 판정을 다시 한다([`for_grant`]) — 재지 못한 것을 빈 값으로 저장하지 않는다.
+//! - 위치가 적힌 허가는 `account_grant` 한 곳에만 적는다. 위임장의 줄에는 위치 칸이 없다.
+//! - 위치가 적힌 줄은 [`super::grant_key`] 의 읽기에 맞지 않는다. 위치로 찾는 읽기는 뒤 판에서 붙는다.
+use super::approval_line::{self, NoWeek};
+use harkroom_proto::command_line::Longest;
+use serde_json::{Value, json};
+use sqlx::PgConnection;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// 오퍼레이터가 잰 위치 — base64 로 싼 `{"repo": "owner/name" | "", "path": "…"}`.
+pub const PLACE_HEADER: &str = "x-harkroom-command-place";
+/// 카드 meta `permissionRequest` 의 칸 — [`Place::meta`].
+pub const META_KEY: &str = "place";
+/// 위치의 길이 한도(바이트) — `account_grant` 의 check 와 같다.
+pub const PATH_MAX: usize = 1024;
+
+static ON: AtomicBool = AtomicBool::new(false);
+
+/// 이 에이전트의 7일 허가를 위치에 묶는가. 명령 판정([`approval_line::on`])이 꺼져 있으면 묶을 규칙을 가릴 수 없어 꺼진 것과 같다.
+pub fn on(agent: &str) -> bool {
+    ON.load(Ordering::Relaxed) && approval_line::on(agent)
+}
+
+/// 시험에서만 부른다 — 서버에는 켜는 길이 없다.
+#[doc(hidden)]
+pub fn set_for_test(v: bool) {
+    ON.store(v, Ordering::Relaxed);
+}
+
+/// 저장소와 그 안의 위치. 저장소가 아니면 `repo` 는 비고 `path` 가 절대 경로다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    repo: String,
+    path: String,
+}
+
+/// 화면의 글자를 속일 수 있는 문자 — 제어 문자, 글자 방향을 바꾸는 문자, 폭 없는 문자, 줄 나눔 문자.
+fn hides(c: char) -> bool {
+    c.is_control()
+        || matches!(c as u32,
+            0xad | 0x61c | 0x180e | 0x200b..=0x200f | 0x2028..=0x202e | 0x2060..=0x206f | 0xfeff | 0xfff9..=0xfffb | 0xe0000..=0xe007f)
+}
+
+impl Place {
+    /// 꼴이 하나라도 틀리면 없는 것이다.
+    pub fn new(repo: &str, path: &str) -> Option<Place> {
+        if path.is_empty() || path.len() > PATH_MAX || path.chars().any(hides) {
+            return None;
+        }
+        let clean = |p: &str| p.split('/').all(|s| !matches!(s, "" | "." | ".."));
+        let repo = if repo.is_empty() {
+            let rest = path.strip_prefix('/')?;
+            if !rest.is_empty() && !clean(rest) {
+                return None;
+            }
+            String::new()
+        } else {
+            if path != "." && !clean(path) {
+                return None;
+            }
+            let scope = super::merge_approval_peek::repo_scope(repo)?;
+            scope.strip_prefix("repo:")?.to_owned()
+        };
+        Some(Place {
+            repo,
+            path: path.to_owned(),
+        })
+    }
+
+    pub fn repo(&self) -> &str {
+        &self.repo
+    }
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+    pub fn meta(&self) -> Value {
+        json!({ "repo": self.repo, "path": self.path })
+    }
+}
+
+/// 요청에 실린 위치. 오퍼레이터를 거치지 않았거나, 헤더가 둘 이상이거나, 꼴이 틀리면 없다.
+pub fn from_headers(has_operator: bool, headers: &axum::http::HeaderMap) -> Option<Place> {
+    use base64::Engine;
+    let mut all = headers.get_all(PLACE_HEADER).iter();
+    let (Some(raw), None, true) = (all.next(), all.next(), has_operator) else {
+        return None;
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(raw.as_bytes())
+        .ok()?;
+    let v: Value = serde_json::from_slice(&bytes).ok()?;
+    Place::new(v.get("repo")?.as_str()?, v.get("path")?.as_str()?)
+}
+
+/// 이 규칙의 7일 허가에 위치가 있어야 하는가.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Need {
+    /// 어느 폴더에서나 같은 일이다.
+    No,
+    /// 있는 곳의 파일을 실행한다.
+    Place,
+    /// 7일을 둘 수 없는 규칙이다.
+    Never,
+}
+
+/// `rule` 은 정규 도구 규칙(`Bash(…)` 등).
+pub fn need(rule: &str) -> Need {
+    if !approval_line::tool_rule_ok(rule) {
+        return Need::Never;
+    }
+    let body = rule.strip_prefix("Bash(").and_then(|r| r.strip_suffix(')'));
+    match body {
+        Some(b) if approval_line::longest(b) == Longest::SevenDaysExact => Need::Place,
+        _ => Need::No,
+    }
+}
+
+/// 이 규칙에 7일을 둘 수 있는가 — 되면 묶을 위치(묶지 않는 규칙이면 `None`).
+pub fn check(rule: &str, place: Option<&Place>) -> Result<Option<Place>, NoWeek> {
+    match need(rule) {
+        Need::No => Ok(None),
+        Need::Never => Err(NoWeek::NotListed),
+        Need::Place if moves_folder(rule_body(rule)) => Err(NoWeek::MovesFolder),
+        Need::Place => place.cloned().map(Some).ok_or(NoWeek::PlaceUnknown),
+    }
+}
+
+fn rule_body(rule: &str) -> &str {
+    rule.strip_prefix("Bash(")
+        .and_then(|r| r.strip_suffix(')'))
+        .unwrap_or(rule)
+}
+
+/// 프로그램마다 (폴더나 읽을 파일을 바꾸는 짧은 옵션, 값을 받는 다른 짧은 옵션, 그런 긴 옵션).
+type Moves = (&'static str, &'static str, &'static [&'static str]);
+
+fn moves_of(prog: &str) -> Moves {
+    match prog {
+        "make" => (
+            "CfI",
+            "EWjlo",
+            &["--directory", "--file", "--makefile", "--include-dir"],
+        ),
+        "just" => (
+            "fdgE",
+            "",
+            &[
+                "--justfile",
+                "--working-directory",
+                "--global-justfile",
+                "--dotenv-path",
+            ],
+        ),
+        "npm" | "pnpm" | "yarn" => (
+            "C",
+            "",
+            &[
+                "--prefix",
+                "--dir",
+                "--cwd",
+                "--userconfig",
+                "--globalconfig",
+            ],
+        ),
+        "cargo" => ("C", "FZjp", &["--manifest-path", "--config"]),
+        "gradle" => (
+            "pbcIg",
+            "DPx",
+            &[
+                "--project-dir",
+                "--build-file",
+                "--settings-file",
+                "--init-script",
+                "--include-build",
+                "--gradle-user-home",
+            ],
+        ),
+        _ => ("", "", &[]),
+    }
+}
+
+/// 한 줄기 `-` 로 긴 이름을 쓰는 프로그램의 옵션.
+const GO_MOVES: &[&str] = &[
+    "C", "modfile", "overlay", "exec", "toolexec", "pkgdir", "vettool",
+];
+const MVN_MOVES: &[&str] = &[
+    "f",
+    "file",
+    "s",
+    "settings",
+    "gs",
+    "global-settings",
+    "t",
+    "toolchains",
+    "gt",
+    "global-toolchains",
+];
+/// `-f` 로 시작하지만 파일을 받지 않는 mvn 옵션.
+const MVN_FLAGS: &[&str] = &["ff", "fn", "fae", "fail-fast", "fail-never", "fail-at-end"];
+
+/// 명령이 지금 폴더가 아닌 곳의 코드를 실행할 수 있는가. 넓게 잡는다 — 틀려도 7일이 빠질 뿐이다.
+pub fn moves_folder(command: &str) -> bool {
+    let mut words = command.split_ascii_whitespace();
+    let prog = words.next().unwrap_or("").to_lowercase();
+    let (short, valued, long) = moves_of(&prog);
+    words.any(|w| {
+        // 위로 가는 경로와 절대 경로. go 의 `./...` 는 아래로만 간다.
+        if w.replace("...", "").contains("..")
+            || w.split(['=', ':', ',']).any(|v| v.starts_with(['/', '~']))
+        {
+            return true;
+        }
+        if !w.starts_with('-') {
+            // `just 폴더/일` 은 그 폴더의 justfile 을 쓴다.
+            return prog == "just" && w.contains('/');
+        }
+        let name = w.split('=').next().unwrap_or(w);
+        match prog.as_str() {
+            "go" => GO_MOVES.contains(&name.trim_start_matches('-')),
+            "mvn" => {
+                let n = name.trim_start_matches('-');
+                MVN_MOVES.contains(&n) || (n.starts_with('f') && !MVN_FLAGS.contains(&n))
+            }
+            _ if name.starts_with("--") => {
+                // 긴 옵션은 줄여 써도 통하는 프로그램이 있다.
+                let n = name.to_lowercase();
+                n.len() > 2 && long.iter().any(|l| l.starts_with(&n))
+            }
+            _ => name[1..]
+                .chars()
+                .take_while(|c| !valued.contains(*c))
+                .any(|c| short.contains(c)),
+        }
+    })
+}
+
+/// 요청에 더 쓰는 쓰기 풀 칸.
+pub const REQUEST_PRIVILEGES: &[(&str, &str)] = &[
+    ("permission_request.repo", "SELECT"),
+    ("permission_request.repo_path", "SELECT"),
+    ("permission_request.repo", "UPDATE"),
+    ("permission_request.repo_path", "UPDATE"),
+];
+
+/// 요청 줄($1)에 위치를 적는다. 카드 글과 같은 tx 다.
+pub const STAMP_SQL: &str =
+    "update permission_request set repo = $2, repo_path = $3 where id = $1::uuid";
+
+/// 「이미 기다리는 요청」 읽기를 같은 위치의 요청으로 좁힌다 — 다른 폴더에서 청한 카드를 가리키지 않는다. `n`·`n + 1` 이 저장소와 위치다.
+pub fn pending_of_place(sql: &str, n: u8) -> String {
+    let tail = " order by created_at desc limit 1";
+    let m = n + 1;
+    let out = sql.replacen(
+        tail,
+        &format!(
+            " and repo is not distinct from ${n}::text and repo_path is not distinct from ${m}::text{tail}"
+        ),
+        1,
+    );
+    assert_ne!(out, sql, "기다리는 요청 읽기 문장의 꼴이 바뀌었다");
+    out
+}
+
+const REQUEST_PLACE_SQL: &str =
+    "select repo, repo_path from permission_request where id = $1::uuid";
+
+/// 승인할 때 — 요청 줄에 적힌 위치로 [`check`] 를 다시 한다.
+pub async fn for_grant(
+    conn: &mut PgConnection,
+    request: &str,
+    rule: &str,
+) -> sqlx::Result<Result<Option<Place>, NoWeek>> {
+    let (repo, path): (Option<String>, Option<String>) = sqlx::query_as(REQUEST_PLACE_SQL)
+        .bind(request)
+        .fetch_one(conn)
+        .await?;
+    let place = repo.zip(path).and_then(|(r, p)| Place::new(&r, &p));
+    Ok(check(rule, place.as_ref()))
+}
+
+/// 위치가 적힌 7일 도구 허가. $5 시킨 사람(가르지 않으면 표지 값) · $6 저장소 · $7 위치.
+pub const UPSERT: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause, principal_id, repo, repo_path) \
+     values ($1::uuid, 'tool.allow', $2, $3::uuid, $4::timestamptz, false, $5::uuid, $6, $7) \
+     on conflict on constraint account_grant_pkey do update \
+       set granted_by = excluded.granted_by, granted_at = now(), expires_at = excluded.expires_at, allow_agent_cause = false \
+     returning 1";
+
+/// 소유자가 아닌 사람의 것($8 결정 시각) — 같은 위치에 살아 있는 줄이 있으면 덮지 않는다. 시킨 사람을 가르지 않을 때는 누구의 줄이든 본다.
+pub const UPSERT_BY_USER: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause, principal_id, repo, repo_path) \
+     select $1::uuid, 'tool.allow', $2, $3::uuid, $4::timestamptz, false, $5::uuid, $6, $7 \
+      where not exists (select 1 from account_grant o where o.account_id = $1::uuid and o.capability = 'tool.allow' and o.scope = $2 \
+        and o.repo = $6 and o.repo_path = $7 \
+        and ($5::uuid = '00000000-0000-0000-0000-000000000000' or o.principal_id = $5::uuid) \
+        and (o.expires_at is null or o.expires_at > $8::timestamptz)) \
+     on conflict on constraint account_grant_pkey do update \
+       set granted_by = excluded.granted_by, granted_at = now(), expires_at = excluded.expires_at, allow_agent_cause = false \
+       where account_grant.expires_at is not null and account_grant.expires_at <= $8::timestamptz \
+     returning 1";
+
+/// 덮지 않은 줄의 기한. $3 시킨 사람 · $4 저장소 · $5 위치.
+const KEPT_EXPIRES: &str = "select expires_at::text, \
+     to_char(expires_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') \
+     from account_grant where account_id = $1::uuid and capability = 'tool.allow' and scope = $2 \
+       and ($3::uuid = '00000000-0000-0000-0000-000000000000' or principal_id = $3::uuid) and repo = $4 and repo_path = $5 \
+     order by account_grant.expires_at desc nulls first limit 1";
+
+/// 허가 줄 하나.
+#[derive(Debug, Clone, Copy)]
+pub struct Row<'a> {
+    pub agent: &'a str,
+    pub scope: &'a str,
+    pub actor: &'a str,
+    pub as_owner: bool,
+    /// 시킨 사람별로 가르지 않으면 `None`.
+    pub principal: Option<&'a str>,
+    pub expires: Option<&'a str>,
+    pub now: &'a str,
+}
+
+/// 위치가 적힌 줄을 쓴다. 살아 있는 줄을 덮지 않았으면 그 줄의 기한(`timestamptz` 글자, ISO)을 돌려준다.
+pub async fn write(
+    conn: &mut PgConnection,
+    r: Row<'_>,
+    p: &Place,
+) -> sqlx::Result<Option<(String, String)>> {
+    let principal = r.principal.unwrap_or(super::grant_key::UNSET);
+    let mut q = sqlx::query_scalar::<_, i32>(if r.as_owner { UPSERT } else { UPSERT_BY_USER })
+        .bind(r.agent)
+        .bind(r.scope)
+        .bind(r.actor)
+        .bind(r.expires)
+        .bind(principal)
+        .bind(&p.repo)
+        .bind(&p.path);
+    if !r.as_owner {
+        q = q.bind(r.now);
+    }
+    if q.fetch_optional(&mut *conn).await?.is_some() {
+        return Ok(None);
+    }
+    let kept: Option<(Option<String>, Option<String>)> = sqlx::query_as(KEPT_EXPIRES)
+        .bind(r.agent)
+        .bind(r.scope)
+        .bind(principal)
+        .bind(&p.repo)
+        .bind(&p.path)
+        .fetch_optional(&mut *conn)
+        .await?;
+    Ok(kept.and_then(|(e, iso)| e.zip(iso)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::{HeaderMap, HeaderValue};
+    use base64::Engine;
+
+    fn header(v: &Value) -> HeaderValue {
+        let b = base64::engine::general_purpose::STANDARD.encode(v.to_string());
+        HeaderValue::from_str(&b).unwrap()
+    }
+
+    #[test]
+    fn off_unless_a_test_turns_it_on() {
+        assert!(!on("a"));
+    }
+
+    #[test]
+    fn place_shapes() {
+        let p = Place::new("Acme/App", "crates/x").unwrap();
+        assert_eq!((p.repo(), p.path()), ("acme/app", "crates/x"));
+        assert!(Place::new("acme/app", ".").is_some());
+        assert!(Place::new("", "/w/한글").is_some());
+        assert!(Place::new("", "/").is_some());
+        for (r, p) in [
+            ("", ""),
+            ("acme/app", ""),
+            ("", "w"),
+            ("acme/app", "/w"),
+            ("acme/app", "../x"),
+            ("acme/app", "a//b"),
+            ("acme/app", "./a"),
+            ("", "/w/../x"),
+            ("", "/w/"),
+            ("acme", "."),
+            ("https://t@h/acme/app", "."),
+            ("", "/w\n/x"),
+            ("", "/w\u{202e}x"),
+            ("", "/w\u{200b}x"),
+        ] {
+            assert_eq!(Place::new(r, p), None, "{r:?} {p:?}");
+        }
+        // 한도는 글자 수가 아니라 바이트다.
+        let long = |n: usize| format!("/{}", "x".repeat(n - 1));
+        assert!(Place::new("", &long(PATH_MAX)).is_some());
+        assert_eq!(Place::new("", &long(PATH_MAX + 1)), None);
+        assert_eq!(Place::new("", &format!("/{}", "가".repeat(342))), None);
+    }
+
+    #[test]
+    fn only_the_operators_single_header_counts() {
+        let v = json!({ "repo": "acme/app", "path": "." });
+        let mut h = HeaderMap::new();
+        assert_eq!(from_headers(true, &h), None);
+        h.insert(PLACE_HEADER, header(&v));
+        assert_eq!(from_headers(true, &h), Place::new("acme/app", "."));
+        assert_eq!(from_headers(false, &h), None);
+        h.append(PLACE_HEADER, header(&v));
+        assert_eq!(from_headers(true, &h), None);
+        for bad in [
+            HeaderValue::from_static("%%"),
+            header(&json!([])),
+            header(&json!({ "path": "/w" })),
+            header(&json!({ "repo": null, "path": "/w" })),
+        ] {
+            h.insert(PLACE_HEADER, bad);
+            assert_eq!(from_headers(true, &h), None);
+        }
+    }
+
+    #[test]
+    fn which_rules_need_a_place() {
+        for (r, want) in [
+            ("Bash(make test)", Need::Place),
+            ("Bash(npm run build)", Need::Place),
+            ("Bash(cargo test -p x)", Need::Place),
+            ("Bash(make test:*)", Need::Never),
+            ("Bash(./x.sh:*)", Need::Never),
+            ("Bash(git status:*)", Need::No),
+            ("Bash(kubectl get pods)", Need::No),
+            ("mcp__a__b", Need::No),
+        ] {
+            assert_eq!(need(r), want, "{r}");
+        }
+    }
+
+    #[test]
+    fn week_needs_a_known_place() {
+        let p = Place::new("acme/app", ".");
+        assert_eq!(check("Bash(make test)", p.as_ref()), Ok(p.clone()));
+        assert_eq!(check("Bash(make test)", None), Err(NoWeek::PlaceUnknown));
+        assert_eq!(
+            check("Bash(make -C x test)", p.as_ref()),
+            Err(NoWeek::MovesFolder)
+        );
+        assert_eq!(check("Bash(git status:*)", p.as_ref()), Ok(None));
+        assert_eq!(check("Bash(git status:*)", None), Ok(None));
+    }
+
+    #[test]
+    fn folder_moving_commands() {
+        for c in [
+            "make -C sub test",
+            "make -Csub test",
+            "make -kC sub test",
+            "make --directory=sub test",
+            "make --dir sub test",
+            "make -f M test",
+            "make test OUT=../x",
+            "make -f /w/M test",
+            "just -f x build",
+            "just sub/build",
+            "just --working-directory x build",
+            "npm run test --prefix sub",
+            "npm run test --pref=sub",
+            "npm test -C sub",
+            "pnpm test --dir sub",
+            "yarn run test --cwd sub",
+            "cargo test --manifest-path sub/Cargo.toml",
+            "cargo build --config x.toml",
+            "gradle -p sub build",
+            "gradle -ip sub build",
+            "gradle --project-dir=sub build",
+            "gradle -I x.gradle build",
+            "mvn -f sub test",
+            "mvn -fsub test",
+            "mvn --file=sub test",
+            "go run ../x",
+            "go run /w/x",
+            "go test -C=sub ./...",
+            "go test -modfile=x.mod ./...",
+            "go test ./.../../x",
+        ] {
+            assert!(moves_folder(c), "{c}");
+        }
+        for c in [
+            "make test",
+            "make -j4 -k test CC=clang",
+            "just build",
+            "npm run build",
+            "pnpm test",
+            "cargo test -p x --locked",
+            "cargo run -- sub/x",
+            "go test ./...",
+            "go run ./cmd/x",
+            "go test -run TestC ./pkg",
+            "gradle build -Pprofile=x",
+            "mvn -fae -Dx=y test",
+        ] {
+            assert!(!moves_folder(c), "{c}");
+        }
+    }
+
+    #[test]
+    fn pending_is_split_by_place() {
+        let q = pending_of_place(super::super::mcp::permission_request::PENDING_SQL, 7);
+        assert!(q.contains("repo is not distinct from $7::text"));
+        assert!(q.contains("repo_path is not distinct from $8::text order by"));
+    }
+}

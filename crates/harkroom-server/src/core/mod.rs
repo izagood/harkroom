@@ -140,6 +140,7 @@ pub mod extra_harness;
 pub mod gate_shadow;
 pub mod grant_decide;
 pub mod grant_key;
+pub mod grant_place;
 pub mod grant_reads;
 pub mod hard_to_undo;
 pub mod implicit_delegation;
