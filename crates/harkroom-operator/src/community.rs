@@ -319,6 +319,12 @@ impl AssignmentDeps for SystemDeps {
             .map(|e| local_agent_of(&e, self.pool_default))
     }
 
+    fn local_entry(&self, agent_id: &str) -> Option<LocalAgent> {
+        self.local
+            .agent_entry(agent_id)
+            .map(|e| local_agent_of(&e, self.pool_default))
+    }
+
     fn auto_agents(&self) -> Vec<String> {
         self.local.auto_agent_ids()
     }
@@ -456,6 +462,8 @@ enum Job {
     /// 끝 칸은 [`Live`] 의 번호 — 처리할 때 이 배정이 아직 유효한지 견준다.
     Assign(Box<AgentDefinition>, Option<LocalAgent>, u64),
     Unassign(String, bool),
+    /// 이 기기의 설정이나 계정 풀이 바뀌었다 — 그것에 달린 배정을 다시 잰다([`Worker::recheck`]).
+    Recheck,
     /// 배정 묶음에 없는 자동 칸 — 러너를 내린 뒤 칸을 지운다(칸을 먼저 지우면 이어받은 러너를 거둘 길이 없다).
     ReleaseAuto(String),
     Restart(String),
@@ -485,6 +493,126 @@ impl Live {
     /// 그 번호의 배정이 아직 유효한가 — 풀렸거나 더 새 배정이 왔으면 false.
     fn is(&self, agent_id: &str, seq: u64) -> bool {
         self.seqs.get(agent_id) == Some(&seq)
+    }
+}
+
+/// 작업 스레드가 쥔 것.
+struct Worker {
+    rec: Arc<AssignmentReconciler>,
+    live: Arc<Mutex<Live>>,
+    assigned: Arc<Mutex<HashSet<String>>>,
+    owners: Arc<Mutex<HashMap<String, Option<String>>>>,
+    synced: Arc<Mutex<SyncedState>>,
+    base_url: String,
+    send: SendFrame,
+    new_id: Box<dyn Fn() -> String + Send>,
+    /// 받을지가 이 기기의 설정·계정 풀에 달린 배정의 마지막 정의 — 로컬 동의가 없어 거절한 것과 자동으로 받은 것.
+    /// 버리면 사람이 나중에 허용하거나 풀을 넣어도, 서버가 정의를 다시 보낼 때([다시 시작]·재접속)까지 뜨지 않는다.
+    /// 번호는 그 정의가 온 `Assign` 의 것 — 다시 잴 때도 아직 유효한지 견준다.
+    pending: HashMap<String, (AgentDefinition, u64)>,
+}
+
+impl Worker {
+    /// 양쪽 동의(스펙 §3)에서 이 기기 몫 — 사람이 넣은 칸이면 그것, 아니면 자동으로 받을지 잰다.
+    fn consent(&self, def: &AgentDefinition, local: Option<LocalAgent>) -> Option<LocalAgent> {
+        match local {
+            Some(l) if !l.auto => Some(l),
+            l => self.rec.auto_consent(def, l),
+        }
+    }
+
+    fn refused(&self, agent_id: String, reason: String) {
+        // 거절은 조용히 안 뜨는 것이 아니다 — 서버가 사유를 본다. runnerId 는 이 통지만을 위한 새 값.
+        lock(&self.assigned).remove(&agent_id);
+        lock(&self.owners).remove(&agent_id);
+        (self.send)(OperatorToServerFrame::RunnerExited {
+            runner_id: (self.new_id)(),
+            code: None,
+            reason: Some(reason),
+            agent_id: Some(agent_id),
+        });
+    }
+
+    fn assign(&mut self, def: AgentDefinition, local: Option<LocalAgent>, seq: u64) {
+        // 큐에서 기다리는 사이 풀렸거나 더 새 배정이 왔다 — 뒤처리는 그 프레임의 몫이다.
+        if !lock(&self.live).is(&def.agent_id, seq) {
+            return;
+        }
+        let local = self.consent(&def, local);
+        self.apply(def, local, seq);
+    }
+
+    /// 받을지 잰 답(`local`)대로 띄우거나 거절한다.
+    fn apply(&mut self, def: AgentDefinition, local: Option<LocalAgent>, seq: u64) {
+        let agent_id = def.agent_id.clone();
+        if local.as_ref().is_some_and(|l| !l.auto) {
+            self.pending.remove(&agent_id);
+        } else {
+            self.pending.insert(agent_id.clone(), (def.clone(), seq));
+        }
+        // 이 기기가 받지 않으면 서버가 무엇을 내려도 띄우지 않는다.
+        let Some(mut local) = local else {
+            eprintln!("배정을 거절한다: agent={agent_id} — 이 머신의 로컬 설정에 없다");
+            // 받았던 조건이 사라졌다 — 도는 러너가 있으면 턴을 마치고 내려간다. 배정 집합에 있었는지는
+            // 보지 않는다: 다시 뜬 오퍼레이터는 집합이 비었어도 앞 오퍼레이터의 러너를 이어받아 있다.
+            self.rec.on_unassign(&self.base_url, &agent_id, true);
+            self.refused(agent_id, LOCAL_CONSENT_MISSING.into());
+            return;
+        };
+        // MO5: 허용 표로만 온 추가 기기는 풀로 돈다(서버 표지) — 로컬에서 켠 풀은 그대로 둔다(켜기만, 끄지 않는다).
+        if def.runner_pool {
+            local.pool = true;
+        }
+        // 받을지 재는 동안(기기 주인을 기다릴 수 있다) 바뀌었을 수 있어, 넣기 직전에 잠금을 쥔 채 다시 본다.
+        let now = {
+            let live = lock(&self.live);
+            let now = live.seqs.get(&agent_id).copied();
+            if now == Some(seq) {
+                lock(&self.assigned).insert(agent_id.clone());
+                lock(&self.owners).insert(agent_id.clone(), def.owner_account_id.clone());
+            }
+            now
+        };
+        if now != Some(seq) {
+            // 풀렸으면 방금 적은 자동 칸을 묶음 처리 쪽이 못 봤을 수 있다 — 여기서 거둔다.
+            // 더 새 배정이 와 있으면 건드리지 않는다: 그 처리가 다시 잰다.
+            if now.is_none() {
+                self.pending.remove(&agent_id);
+                if local.auto {
+                    self.rec.on_unassign(&self.base_url, &agent_id, true);
+                    self.rec.auto_release(&agent_id);
+                }
+            }
+            return;
+        }
+        match self.rec.on_assign(&self.base_url, def, Some(local)) {
+            Ok(AssignOutcome::Refused(reason)) => self.refused(agent_id, reason),
+            Ok(_) => {}
+            Err(e) => eprintln!("배정 처리 실패: {e}"),
+        }
+    }
+
+    /// 쥔 정의마다 받을지 다시 재고, **답이 뒤집힌 것만** 처리한다(거절 통지를 되풀이하거나 반납된 러너를 깨우지 않게).
+    /// 이번 연결에서 서버가 준 배정 묶음에 있는 것만 본다 — 끊긴 사이 풀린 배정을 옛 정의로 띄우지 않는다. 묶음을 아직
+    /// 못 받았으면 아무것도 하지 않는다: 묶음 끝(`assign.synced`)이 다시 부른다.
+    fn recheck(&mut self) {
+        let Some(keep) = lock(&self.synced).keep.clone() else {
+            return;
+        };
+        self.pending.retain(|a, _| keep.contains(a));
+        let defs: Vec<(AgentDefinition, u64)> = self.pending.values().cloned().collect();
+        for (def, seq) in defs {
+            // 그 사이 풀렸거나 더 새 배정이 왔다 — 그 프레임의 처리에 맡긴다.
+            if !lock(&self.live).is(&def.agent_id, seq) {
+                continue;
+            }
+            let had = lock(&self.assigned).contains(&def.agent_id);
+            let local = self.rec.local_entry(&def.agent_id);
+            let local = self.consent(&def, local);
+            if local.is_some() != had {
+                self.apply(def, local, seq);
+            }
+        }
     }
 }
 
@@ -573,101 +701,43 @@ impl AssignmentFrames {
         new_id: Box<dyn Fn() -> String + Send>,
     ) -> Arc<Self> {
         let (tx, rx) = channel::<Job>();
-        let assigned = Arc::new(Mutex::new(HashSet::new()));
-        let worker_rec = Arc::clone(&reconciler);
-        let worker_set = Arc::clone(&assigned);
         let live = Arc::new(Mutex::new(Live::default()));
-        let worker_live = Arc::clone(&live);
+        let assigned = Arc::new(Mutex::new(HashSet::new()));
         let owners = Arc::new(Mutex::new(std::collections::HashMap::new()));
-        let worker_owners = Arc::clone(&owners);
         let synced = Arc::new(Mutex::new(SyncedState::default()));
-        let worker_synced = Arc::clone(&synced);
+        let mut worker = Worker {
+            rec: Arc::clone(&reconciler),
+            live: Arc::clone(&live),
+            assigned: Arc::clone(&assigned),
+            owners: Arc::clone(&owners),
+            synced: Arc::clone(&synced),
+            base_url,
+            send,
+            new_id,
+            pending: HashMap::new(),
+        };
         let _ = std::thread::Builder::new()
             .name("assignments".into())
             .spawn(move || {
                 for job in rx {
                     match job {
-                        Job::Assign(def, local, seq) => {
-                            let agent_id = def.agent_id.clone();
-                            // 큐에서 기다리는 사이 풀렸거나 더 새 배정이 왔다 — 뒤처리는 그 프레임의 몫이다.
-                            if !lock(&worker_live).is(&agent_id, seq) {
-                                continue;
-                            }
-                            let local = match local {
-                                Some(l) if !l.auto => Some(l),
-                                l => worker_rec.auto_consent(&def, l),
-                            };
-                            // 양쪽 동의(스펙 §3): 이 기기가 받지 않으면 서버가 무엇을 내려도 띄우지 않는다.
-                            let Some(mut local) = local else {
-                                eprintln!(
-                                    "배정을 거절한다: agent={agent_id} — 이 머신의 로컬 설정에 없다"
-                                );
-                                lock(&worker_set).remove(&agent_id);
-                                lock(&worker_owners).remove(&agent_id);
-                                // 받았던 조건이 사라졌다 — 도는 러너가 있으면 턴을 마치고 내려간다. 배정 집합에 있었는지는
-                                // 보지 않는다: 다시 뜬 오퍼레이터는 집합이 비었어도 앞 오퍼레이터의 러너를 이어받아 있다.
-                                worker_rec.on_unassign(&base_url, &agent_id, true);
-                                send(OperatorToServerFrame::RunnerExited {
-                                    runner_id: new_id(),
-                                    code: None,
-                                    reason: Some(LOCAL_CONSENT_MISSING.into()),
-                                    agent_id: Some(agent_id),
-                                });
-                                continue;
-                            };
-                            // MO5: 허용 표로만 온 추가 기기는 풀로 돈다(서버 표지) — 로컬에서 켠 풀은 그대로 둔다(켜기만, 끄지 않는다).
-                            if def.runner_pool {
-                                local.pool = true;
-                            }
-                            // 위에서 재는 동안(기기 주인을 기다릴 수 있다) 바뀌었을 수 있어, 넣기 직전에 잠금을 쥔 채 다시 본다.
-                            let now = {
-                                let live = lock(&worker_live);
-                                let now = live.seqs.get(&agent_id).copied();
-                                if now == Some(seq) {
-                                    lock(&worker_set).insert(agent_id.clone());
-                                    lock(&worker_owners)
-                                        .insert(agent_id.clone(), def.owner_account_id.clone());
-                                }
-                                now
-                            };
-                            if now != Some(seq) {
-                                // 풀렸으면 방금 적은 자동 칸을 묶음 처리 쪽이 못 봤을 수 있다 — 여기서 거둔다.
-                                // 더 새 배정이 와 있으면 건드리지 않는다: 그 처리가 다시 잰다.
-                                if now.is_none() && local.auto {
-                                    worker_rec.on_unassign(&base_url, &agent_id, true);
-                                    worker_rec.auto_release(&agent_id);
-                                }
-                                continue;
-                            }
-                            match worker_rec.on_assign(&base_url, *def, Some(local)) {
-                                Ok(AssignOutcome::Refused(reason)) => {
-                                    // 거절은 조용히 안 뜨는 것이 아니다 — 서버가 사유를 본다. runnerId 는 이 통지만을 위한 새 값.
-                                    lock(&worker_set).remove(&agent_id);
-                                    lock(&worker_owners).remove(&agent_id);
-                                    send(OperatorToServerFrame::RunnerExited {
-                                        runner_id: new_id(),
-                                        code: None,
-                                        reason: Some(reason),
-                                        agent_id: Some(agent_id),
-                                    });
-                                }
-                                Ok(_) => {}
-                                Err(e) => eprintln!("배정 처리 실패: {e}"),
-                            }
-                        }
+                        Job::Assign(def, local, seq) => worker.assign(*def, local, seq),
+                        Job::Recheck => worker.recheck(),
                         Job::Unassign(agent_id, drain) => {
-                            worker_rec.on_unassign(&base_url, &agent_id, drain);
-                            worker_rec.auto_release(&agent_id);
+                            worker.pending.remove(&agent_id);
+                            worker.rec.on_unassign(&worker.base_url, &agent_id, drain);
+                            worker.rec.auto_release(&agent_id);
                         }
                         Job::ReleaseAuto(agent_id) => {
                             // 그 사이 배정이 왔거나 연결이 바뀌었으면 두고, 다음 묶음에서 다시 본다.
                             let unassigned = matches!(
-                                &lock(&worker_synced).keep,
+                                &lock(&worker.synced).keep,
                                 Some(k) if !k.contains(&agent_id)
                             );
                             if unassigned {
-                                worker_rec.on_unassign(&base_url, &agent_id, true);
-                                worker_rec.auto_release(&agent_id);
+                                worker.pending.remove(&agent_id);
+                                worker.rec.on_unassign(&worker.base_url, &agent_id, true);
+                                worker.rec.auto_release(&agent_id);
                             }
                         }
                         Job::Flush(done) => {
@@ -675,7 +745,7 @@ impl AssignmentFrames {
                         }
                         Job::Wake(agent_id) => {
                             use crate::assignments::PoolWake;
-                            match worker_rec.on_wake(&agent_id) {
+                            match worker.rec.on_wake(&agent_id) {
                                 PoolWake::Borrowed => {
                                     eprintln!(
                                         "러너 풀: 깨움으로 러너를 빌려 띄웠다: agent={agent_id}"
@@ -689,7 +759,7 @@ impl AssignmentFrames {
                             }
                         }
                         Job::Restart(agent_id) => {
-                            if !worker_rec.restart(&agent_id) {
+                            if !worker.rec.restart(&agent_id) {
                                 eprintln!("재시작 무시: agent={agent_id} — 배정·러너가 없다");
                             }
                         }
@@ -813,6 +883,8 @@ impl AssignmentFrames {
                         gone.len()
                     );
                 }
+                // 묶음을 받는 사이 바뀐 설정·풀은 건너뛰었다 — 지금 값으로 한 번 잰다.
+                self.recheck();
                 true
             }
             _ => false,
@@ -855,6 +927,12 @@ impl AssignmentFrames {
         for id in ids {
             self.reconciler.set_local(&id, local(&id));
         }
+        self.recheck();
+    }
+
+    /// 이 기기의 설정이나 계정 풀이 바뀌었다 — 거절했던 배정과 자동으로 받은 배정을 작업 스레드가 다시 잰다.
+    pub fn recheck(&self) {
+        self.push(Job::Recheck);
     }
 
     /// TS `ownAgentAttached` — 받아들인 배정 중 하나라도 주인이 `me` 와 같은가. 배정이 없거나 `me` 가 없으면 false.

@@ -189,6 +189,19 @@ pub fn multi_sql(base: &'static str) -> &'static str {
     leak_cached(1, base, multi_text)
 }
 
+/// 이 에이전트(`$1`)를 잡을 자격이 있는([`entitled!`]) 살아 있는 기기 가운데 `$2` 가 아닌 것. `$3` 은 살아 있음의 나이(초).
+/// 스레드 임대의 양보([`super::cred_tier::yields_claim`])가 여러 기기 판([`multi_sql`])으로만 쓴다.
+pub const OTHER_DEVICES_SQL: &str = concat!(
+    "select o.id::text from agent_operator_allow al \
+       join operator o on o.id = al.operator_id \
+       join account a on a.id = al.agent_id \
+       left join agent_config cfg on cfg.account_id = al.agent_id \
+      where al.agent_id = $1::uuid and al.operator_id <> $2::uuid \
+        and o.last_seen_at > now() - make_interval(secs => $3::int) and ",
+    entitled!(),
+    " order by o.last_seen_at desc limit 16"
+);
+
 /// 여러 기기 잡기(X4a-2) 켬 — 단계 고르기가 `on` 이고(`HARKROOM_CRED_TIER`) 문지기가 허용 표로 판정할 때(`HARKROOM_MULTI_DEVICE=on`,
 /// MO2b)만. 앞것만 켜지면 배정 아닌 기기가 잡아도 그 러너가 인증(`NotAssigned`)에서 막혀 잡기만 돌고, 뒤것만 켜지면 단계 문지기
 /// (`T_o = T*`)가 없어 아무 기기나 잡는다 — 그래서 둘 다일 때만 연다. 꺼짐이면 지금 그대로 배정 기기만 잡는다.

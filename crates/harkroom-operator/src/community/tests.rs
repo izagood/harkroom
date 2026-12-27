@@ -16,6 +16,8 @@ struct Fake {
     released: Mutex<Vec<String>>,
     alive_at_release: Mutex<Vec<bool>>,
     auto_ids: Mutex<Vec<String>>,
+    /// 지금 이 기기의 로컬 칸(모든 에이전트에 같은 답).
+    entry: Mutex<Option<LocalAgent>>,
     /// 작업 스레드를 세워 둘 자리 — 시험이 프레임 순서를 정한다.
     mcp_gate: Mutex<Option<Gate>>,
     consent_gate: Mutex<Option<Gate>>,
@@ -93,6 +95,9 @@ impl AssignmentDeps for Fake {
         lock(&self.released).push(agent_id.into());
         lock(&self.alive_at_release).push(*lock(&self.alive));
         lock(&self.auto_ids).retain(|a| a != agent_id);
+    }
+    fn local_entry(&self, _agent_id: &str) -> Option<LocalAgent> {
+        lock(&self.entry).clone()
     }
     fn auto_agents(&self) -> Vec<String> {
         lock(&self.auto_ids).clone()
@@ -716,6 +721,102 @@ fn auto_entry_is_written_once_and_a_person_removing_it_sticks() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+fn synced(ids: &[&str]) -> ServerToOperatorFrame {
+    ServerToOperatorFrame::AssignSynced {
+        agent_ids: ids.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+/// 거절한 배정은 정의를 쥐고 있다가, 사람이 이 기기에서 허용하면 서버가 다시 보내지 않아도 띄운다.
+#[test]
+fn a_refused_assign_runs_once_a_person_allows_it_here() {
+    let (f, frames, sent) = setup();
+    let none = |_: &str| None;
+    frames.on_frame(&assign(def("a1", CredentialScope::Community, None)), &none);
+    frames.on_frame(&synced(&["a1"]), &none);
+    assert!(frames.flush(WAIT));
+    assert_eq!(lock(&sent).len(), 1, "거절은 한 번만 알린다");
+    // 상관없는 설정이 바뀌어도 거절을 되풀이해 알리지 않는다.
+    frames.set_locals(&none);
+    assert!(frames.flush(WAIT));
+    assert_eq!(lock(&sent).len(), 1);
+    assert!(lock(&f.spawns).is_empty());
+
+    *lock(&f.entry) = Some(LocalAgent::default());
+    frames.set_locals(&|_: &str| Some(LocalAgent::default()));
+    assert!(frames.flush(WAIT));
+    assert_eq!(lock(&f.spawns).len(), 1);
+    assert!(frames.is_assigned("a1"));
+    // 더 바뀐 것이 없으면 다시 띄우지 않는다.
+    frames.recheck();
+    assert!(frames.flush(WAIT));
+    assert_eq!(lock(&f.spawns).len(), 1);
+}
+
+/// 이 기기에 풀이 생기면 받고 없어지면 턴을 마치고 내려간다 — 둘 다 서버 프레임 없이.
+#[test]
+fn a_pool_appearing_or_leaving_here_changes_the_answer() {
+    let (f, frames, sent) = setup();
+    let none = |_: &str| None;
+    frames.on_frame(&assign(def("a1", CredentialScope::Community, None)), &none);
+    frames.on_frame(&synced(&["a1"]), &none);
+    assert!(frames.flush(WAIT));
+    let auto = LocalAgent {
+        auto: true,
+        ..Default::default()
+    };
+    *lock(&f.auto) = Some(auto.clone());
+    *lock(&f.entry) = Some(auto);
+    frames.recheck();
+    assert!(frames.flush(WAIT));
+    assert_eq!(lock(&f.spawns).len(), 1);
+    assert!(frames.is_assigned("a1"));
+
+    lock(&sent).clear();
+    *lock(&f.auto) = None;
+    frames.recheck();
+    assert!(frames.flush(WAIT));
+    assert!(!frames.is_assigned("a1"));
+    assert!(!*lock(&f.alive), "러너에 SIGTERM");
+    assert!(matches!(
+        &lock(&sent)[..],
+        [OperatorToServerFrame::RunnerExited { reason: Some(r), .. }] if r == LOCAL_CONSENT_MISSING
+    ));
+}
+
+/// 끊긴 사이에는 옛 정의로 띄우지 않고, 다시 붙어 받은 묶음에 없으면 버린다.
+#[test]
+fn a_kept_definition_is_not_used_offline_or_after_it_was_unassigned() {
+    let (f, frames, _sent) = setup();
+    let none = |_: &str| None;
+    for id in ["a1", "a2"] {
+        frames.on_frame(&assign(def(id, CredentialScope::Community, None)), &none);
+    }
+    frames.on_frame(&synced(&["a1", "a2"]), &none);
+    assert!(frames.flush(WAIT));
+    frames.reset_synced();
+    *lock(&f.entry) = Some(LocalAgent::default());
+    frames.recheck();
+    assert!(frames.flush(WAIT));
+    assert!(lock(&f.spawns).is_empty(), "끊긴 동안");
+    // 다시 붙었다 — a2 만 남았고, 묶음 끝이 스스로 다시 잰다.
+    frames.on_frame(&synced(&["a2"]), &none);
+    assert!(frames.flush(WAIT));
+    let spawned: Vec<String> = lock(&f.spawns).iter().map(|(a, _)| a.clone()).collect();
+    assert_eq!(spawned, ["a2"]);
+    // 서버가 거둔 것도 버린다.
+    frames.on_frame(
+        &ServerToOperatorFrame::Unassign {
+            agent_id: "a1".into(),
+            drain: false,
+        },
+        &none,
+    );
+    frames.recheck();
+    assert!(frames.flush(WAIT));
+    assert_eq!(lock(&f.spawns).len(), 1);
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Ended {
     Unassign,
@@ -889,4 +990,55 @@ fn a_newer_assign_while_weighing_does_not_stop_the_runner() {
     assert!(frames.is_assigned("gone"));
     assert_eq!(spawns_of(&f, "gone"), 1);
     assert!(lock(&sent).is_empty());
+}
+
+/// 설정·풀이 바뀌어 다시 재는 동안 끝난 배정 — 쥐고 있던 정의로 되살리지 않고, 그 사이 적은 자동 칸도 거둔다.
+#[test]
+fn assignment_ended_while_being_rechecked_is_not_applied() {
+    for how in [Ended::Unassign, Ended::Synced] {
+        let case = format!("{how:?}");
+        let (f, frames, sent) = setup();
+        let none = |_: &str| None;
+        frames.on_frame(&assign(gone_def()), &none);
+        frames.on_frame(&synced(&["first", "gone"]), &none);
+        assert!(frames.flush(WAIT));
+        assert_eq!(lock(&sent).len(), 1, "{case}: 아직 받을 수 없다");
+        lock(&sent).clear();
+
+        *lock(&f.auto) = auto_agent();
+        let (g, at, go) = gate();
+        *lock(&f.consent_gate) = Some(g);
+        frames.recheck();
+        at.recv_timeout(WAIT).expect("다시 재는 중");
+        end_gone(&frames, how, &none);
+        go.send(()).unwrap();
+        assert!(frames.flush(WAIT));
+        assert_ended_then_reassign(&f, &frames, &none, &case);
+        assert!(lock(&sent).is_empty(), "{case}");
+    }
+}
+
+/// 다시 재기가 큐에서 기다리는 동안 풀린 배정 — 받을지 묻지도 않는다.
+#[test]
+fn recheck_skips_an_assignment_ended_while_queued() {
+    let (f, frames, _sent) = setup();
+    let local = |a: &str| (a == "first").then(LocalAgent::default);
+    frames.on_frame(&assign(gone_def()), &local);
+    frames.on_frame(&synced(&["first", "gone"]), &local);
+    assert!(frames.flush(WAIT));
+    lock(&f.consents).clear();
+    *lock(&f.auto) = auto_agent();
+    let (g, at, go) = gate();
+    *lock(&f.mcp_gate) = Some(g);
+    frames.on_frame(
+        &assign(def("first", CredentialScope::Community, None)),
+        &local,
+    );
+    at.recv_timeout(WAIT).expect("앞 일을 처리하는 중");
+    frames.recheck();
+    end_gone(&frames, Ended::Unassign, &local);
+    go.send(()).unwrap();
+    assert!(frames.flush(WAIT));
+    assert!(lock(&f.consents).is_empty(), "받을지 묻지도 않는다");
+    assert_ended_then_reassign(&f, &frames, &local, "recheck");
 }

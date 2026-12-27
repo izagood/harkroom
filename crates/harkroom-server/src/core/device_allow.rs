@@ -140,6 +140,11 @@ pub async fn with_line_pools(mut def: Value, agent: &str, operator: &str) -> Val
     def
 }
 
+/// `linePools` 를 달 수 있나([`with_line_pools`]) — 아니면 풀이 바뀌어도 정의가 그대로라 다시 보낼 까닭이 없다.
+pub fn line_pools_ready() -> bool {
+    POOL.get().is_some() && LINES.get().is_some()
+}
+
 /// AG4 가 켜졌나 — 더하기·빼기가 켜져 있고([`manage_on`]) 줄 상태 읽기가 될 때.
 pub fn lines_on() -> bool {
     manage_on() && LINES.get().is_some()
@@ -751,6 +756,10 @@ pub async fn add_route(
     if matches!(out, Ok(Ok(_))) {
         // 더한 기기가 이미 붙어 있으면 정의를 바로 보낸다 — 안 보내면 다음에 다시 붙을 때까지 그 기기는 이 에이전트를 모른다.
         push_to(pool, &operator, &agent).await;
+        // 같이 넣은 줄이 풀이면 이미 돌던 기기의 풀 목록도 바뀐다.
+        if let Some(cred) = credential.as_deref() {
+            super::exec_credential_push::line_changed(pool, &agent, cred);
+        }
     }
     manage_answer(out.map(|r| r.map(|_| ())))
 }
