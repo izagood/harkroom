@@ -1135,8 +1135,12 @@ grant select, insert, update on message_search_copy to <쓰기 역할>;
 ### 14-2. 옛 글 복사
 
 한가한 때 `HARKROOM_MESSAGE_SEARCH_TOOL=copy` 로 Job 을 돌린다. 묶음 크기는 `HARKROOM_MESSAGE_SEARCH_COPY_BATCH`(기본 50건),
-묶음 사이의 쉼은 `HARKROOM_MESSAGE_SEARCH_COPY_PAUSE_MS`(기본 200)로 바꾼다. 묶음마다 `scanned=<본 글> copied=<넣은 글>` 을 남긴다.
-멈춰도 진행 위치가 DB 에 남아, 같은 Job 을 다시 돌리면 이어서 한다. 500 이나 글 쓰기 지연이 늘면 Job 을 멈춘다.
+묶음 사이의 가장 짧은 쉼은 `HARKROOM_MESSAGE_SEARCH_COPY_PAUSE_MS`(기본 200)로 바꾼다. 묶음이 그보다 오래 걸리면 걸린 만큼 쉰다.
+묶음마다 `scanned=<본 글> copied=<넣은 글> ms=<걸린 시간>` 을 남긴다.
+
+**멈출 기준**: `ms` 가 3000 을 넘거나 500 이 직전 10분보다 늘면 Job 을 멈춘다. 진행 위치가 DB 에 남아, 같은 Job 을 다시 돌리면 이어서 한다.
+글 쓰기 멈춤이 겹치면 `message` 의 옛 검색 색인 정리 때문인지 먼저 가린 뒤 이어 간다. 디스크가 느릴 때(평균 응답 30ms 이상)의 안전은
+시험하지 못했으니 지켜보며 돌린다.
 
 이어서 `HARKROOM_MESSAGE_SEARCH_TOOL=drain` 으로 그동안 쌓인 대기줄을 비운다. 색인이 없을 때 하면 훨씬 싸다.
 
@@ -1161,7 +1165,9 @@ select c.relname, i.indisvalid from pg_index i join pg_class c on c.oid = i.inde
  where i.indrelid = 'message_search'::regclass;
 ```
 
-`f` 인 색인은 `drop index concurrently <이름>;` 으로 지우고 다시 만든다.
+`f` 인 색인은 `drop index concurrently <이름>;` 으로 지우고 다시 만든다. 첫 색인이 `t` 인 것을 본 뒤 둘째를 만든다.
+
+**멈출 기준**: 500 이 직전 10분보다 늘거나 3초 넘는 글 쓰기가 1분 이어지면 만들기를 취소하고, 남은 색인을 위 문장으로 지운다.
 
 ### 14-4. 작업 켜기와 확인
 

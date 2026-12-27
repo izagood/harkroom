@@ -350,12 +350,18 @@ pub async fn run_tool(
     }
     match tool {
         Tool::Copy => {
+            let mut started = Instant::now();
             while let Some(c) = copy_batch(&pool, batch).await.map_err(failed)? {
+                let took = started.elapsed();
                 eprintln!(
-                    "message search copy: scanned={} copied={}",
-                    c.scanned, c.copied
+                    "message search copy: scanned={} copied={} ms={}",
+                    c.scanned,
+                    c.copied,
+                    took.as_millis()
                 );
-                tokio::time::sleep(pause).await;
+                // 걸린 만큼은 쉰다 — 디스크가 느려지면 복사도 함께 느려진다.
+                tokio::time::sleep(took.max(pause)).await;
+                started = Instant::now();
             }
             eprintln!("message search copy: finished");
         }
