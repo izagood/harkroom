@@ -163,7 +163,7 @@ pub enum Verdict {
     WouldStopForeign,
     /// 로그인이 모두 풀려 쉰다(다시 로그인하면 돌아온다).
     WouldRest,
-    /// 주인이 넣지 않은 키·옛 로그인 줄뿐이라 멈춘다 — 지금은 그 줄로 돌 수 있다.
+    /// 주인이 넣지 않은 키·옛 로그인 줄이 있고 다른 근거가 없어 멈춘다 — 지금은 그 줄로 돌 수 있다.
     WouldStopNotOwner,
     /// 근거가 없어 멈춘다.
     WouldStop,
@@ -275,7 +275,11 @@ pub fn event(p: &Pair, v: Verdict) -> super::measure::Event {
         kind: KIND,
         account_id: Some(p.agent.clone()),
         ref_id: Some(p.device.clone()),
-        detail: Some(json!({ "branch": v.as_str(), "undecided": p.undecided })),
+        detail: Some(json!({
+            "branch": v.as_str(),
+            "undecided": p.undecided,
+            "skipped": p.skipped,
+        })),
         ..Default::default()
     }
 }
@@ -379,6 +383,19 @@ mod tests {
             ..stop
         };
         assert_eq!(verdict(&skipped), Verdict::WouldStopNotOwner);
+    }
+
+    #[test]
+    fn a_note_keeps_the_reasons_its_branch_hides() {
+        let p = Pair {
+            undecided: true,
+            skipped: true,
+            ..pair("d", true, false)
+        };
+        assert_eq!(
+            event(&p, verdict(&p)).detail,
+            Some(json!({ "branch": "unknown", "undecided": true, "skipped": true }))
+        );
     }
 
     #[test]
