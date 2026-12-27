@@ -543,6 +543,8 @@ class StringsKo implements Strings {
   @override
   String get permDecideChanged => '네가 정할 수 있는 범위가 바뀌었다';
   @override
+  String get permDecideNotAccepted => '서버가 이 선택을 받지 않았다';
+  @override
   String get permDecideMaybeChanged => '네가 정할 수 있는 범위가 바뀌었을 수 있다';
   @override
   String get cardCaptionGrantOnce => '권한을 연다 · 너는 이번 한 번까지';

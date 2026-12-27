@@ -44,11 +44,15 @@ export function cannotDecideText(card: DecideScopeCard, owner: string | null, t:
 /** 누름이 거절된 뒤. `unread` 는 다시 읽지도 못한 것, `named` 는 누가 정하는지까지 말한 문구다. */
 export interface Refused { text: string; unread: boolean; named: boolean }
 
-/** `before`·`now` 는 누르기 전과 다시 읽은 값. `left` 는 허락할 길이 남았나. */
-export function refusedText(before: DecideScopeCard | null, now: DecideScopeCard, owner: string | null, left: boolean, t: Translate): Refused {
+/** `before`·`now` 는 누르기 전과 다시 읽은 값. `approvals` 는 이 카드에 실린 허락 선택지(거절 말고)다. */
+export function refusedText(before: DecideScopeCard | null, now: DecideScopeCard, owner: string | null, approvals: readonly string[], t: Translate): Refused {
   const line = (why: string, named: boolean): Refused => ({ text: t('cardDecide.refused', { why }), unread: false, named });
   const decides = ownerDecides(owner, t);
-  // 단계가 그대로면 「바뀌었다」고 하지 않는다 — 다른 까닭으로 거절된 것이다.
+  const left = approvals.some((o) => now.options.includes(o));
+  // 이 카드에서 누를 수 있는 것이 그대로면 「바뀌었다」고 하지 않는다 — 다른 까닭으로 거절된 것이다.
+  if ([...approvals, 'deny'].every((o) => (!before || before.options.includes(o)) === now.options.includes(o))) {
+    return line(t('cardDecide.notAccepted'), false);
+  }
   if (before && before.stage !== now.stage && now.why === 'stage') {
     if (now.upTo === 'none') {
       return line(`${now.stage === null ? t('cardDecide.ended') : t('cardDecide.moved', { n: String(now.stage) })}. ${decides}`, true);

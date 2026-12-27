@@ -3045,6 +3045,9 @@ class AppState extends ChangeNotifier {
   final Map<String, int> _decideAsked = {};
   final Map<String, DateTime> _decideAt = {};
 
+  /// 누름이 거절돼 앞 답이 틀린 것이 된 카드 — 새 답을 받을 때까지 앞 답을 믿지 않는다.
+  final Set<String> _decideDoubt = {};
+
   static String _decideKey(String agentId, String channelId, String? requestId) =>
       requestId == null ? '$agentId:$channelId' : '$agentId:$channelId:$requestId';
 
@@ -3067,12 +3070,14 @@ class AppState extends ChangeNotifier {
   }
 
   /// 다시 묻고 그 답을 준다. 못 받으면 null. 늦게 온 옛 답은 버린다.
-  Future<DecideCheck?> recheckDecide(String agentId, String channelId, {String? requestId}) async {
+  /// 뒤에서 다시 묻다(앱으로 돌아옴·카드 바뀜) 실패하면 앞 답을 그대로 둔다 — 판정은 누를 때 서버가 한다. [doubt] 는 누름이 거절된 뒤다.
+  Future<DecideCheck?> recheckDecide(String agentId, String channelId, {String? requestId, bool doubt = false}) async {
     final api = _api;
     if (api == null) return null;
     final key = _decideKey(agentId, channelId, requestId);
     final n = (_decideAsked[key] ?? 0) + 1;
     _decideAsked[key] = n;
+    if (doubt) _decideDoubt.add(key);
     final again = _decideLoads[key] == DecideLoad.failed;
     if (!decideChecks.containsKey(key)) _decideLoads[key] = DecideLoad.loading;
     if (again && requestId != null) notifyListeners();
@@ -3086,8 +3091,10 @@ class AppState extends ChangeNotifier {
       load = DecideLoad.failed;
     }
     if (_decideAsked[key] != n || !identical(api, _api)) return got;
-    _decideLoads[key] = load;
     _decideAt[key] = DateTime.now();
+    if (load != DecideLoad.failed) _decideDoubt.remove(key);
+    if (load == DecideLoad.failed && decideChecks.containsKey(key) && !_decideDoubt.contains(key)) return got;
+    _decideLoads[key] = load;
     if (got == null) {
       decideChecks.remove(key);
     } else {
@@ -3407,6 +3414,7 @@ class AppState extends ChangeNotifier {
     _decideLoads.clear();
     _decideAsked.clear();
     _decideAt.clear();
+    _decideDoubt.clear();
     // 커뮤니티마다 서버 판이 다르다 — 옛 서버로 옮겨 가서 버튼을 세우지 않게 다시 묻는다.
     _bundleDecide = null;
     channelLoad.clear();

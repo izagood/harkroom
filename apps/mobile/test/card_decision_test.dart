@@ -234,6 +234,40 @@ void main() {
     });
   }
 
+  testWidgets('뒤에서 다시 묻다 실패하면 보던 단추를 그대로 둔다', (t) async {
+    _answers = [_reply(_once), 502];
+    final app = await _show(t, _command());
+    await app.recheckDecide('ag1', 'c1', requestId: 'r1');
+    await _settle(t);
+    expect(_asked, hasLength(2));
+    expect(_options(t), ['approve_once', 'approve_turn', 'deny']);
+    expect(find.byKey(const Key('card-decide-failed')), findsNothing);
+  });
+
+  testWidgets('거절 뒤 다시 읽지 못했으면, 뒤에서 또 실패해도 단추를 되살리지 않는다', (t) async {
+    _answers = [_reply(_week), 502];
+    final app = await _show(t, _command());
+    final a = app.recheckDecide('ag1', 'c1', requestId: 'r1', doubt: true);
+    final b = app.recheckDecide('ag1', 'c1', requestId: 'r1');
+    await Future.wait([a, b]);
+    await _settle(t);
+    expect(_options(t), isEmpty);
+    expect(find.byKey(const Key('card-decide-failed')), findsOneWidget);
+  });
+
+  testWidgets('거절됨, 다시 읽어도 그대로 — 「바뀌었다」고 하지 않는다', (t) async {
+    await press(t, _reply(_week));
+    expect(_text(t, 'card-decide-refused'), '! 정하지 못했다 — 서버가 이 선택을 받지 않았다');
+    expect(_options(t), ['approve_once', 'approve_turn', 'approve_exact_7d', 'deny']);
+    await t.pump(refusedLock);
+  });
+
+  testWidgets('거절됨, 단계는 그대로인데 누를 수 있는 것이 달라짐', (t) async {
+    await press(t, _reply({..._once, 'why': null, 'stage': 3}));
+    expect(_text(t, 'card-decide-refused'), '! 정하지 못했다 — 네가 정할 수 있는 범위가 바뀌었다');
+    await t.pump(refusedLock);
+  });
+
   testWidgets('거절됐는데 다시 읽지도 못함 — [다시 확인]', (t) async {
     await press(t, 502);
     expect(_text(t, 'card-decide-refused'), '! 정하지 못했다 — 네가 정할 수 있는 범위가 바뀌었을 수 있다');

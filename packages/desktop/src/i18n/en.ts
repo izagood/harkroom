@@ -7536,6 +7536,7 @@ export const en = {
   'cardDecide.onceLeft': "You can still allow it just this once",
   'cardDecide.ended': "your access ended while this card was open",
   'cardDecide.changed': "what you can decide has changed",
+  'cardDecide.notAccepted': "the server didn’t accept this choice",
   'cardDecide.maybeChanged': "what you can decide may have changed",
   'commandCard.noWeek.head': "No 7-day option",
   'commandCard.noWeek.unread': "some of what it does is unknown",

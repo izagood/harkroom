@@ -48,10 +48,15 @@ String cannotDecideText(CardDecide c, String? owner, Strings t) =>
       _ => _level(c, t),
     };
 
-/// 누름이 거절된 뒤의 한 줄. 단계가 그대로면 「바뀌었다」고 하지 않는다 — 다른 까닭으로 거절된 것이다.
-Refused refusedText(CardDecide? before, CardDecide now, String? owner, bool left, Strings t) {
+/// 누름이 거절된 뒤의 한 줄. [approvals] 는 이 카드에 실린 허락 선택지(거절 말고)다.
+Refused refusedText(CardDecide? before, CardDecide now, String? owner, List<String> approvals, Strings t) {
   Refused line(String why, bool named) => (text: t.permDecideRefused(why), unread: false, named: named);
   final decides = _ownerDecides(owner, t);
+  final left = approvals.any(now.options.contains);
+  // 이 카드에서 누를 수 있는 것이 그대로면 「바뀌었다」고 하지 않는다 — 다른 까닭으로 거절된 것이다.
+  if ([...approvals, 'deny'].every((o) => (before == null || before.options.contains(o)) == now.options.contains(o))) {
+    return line(t.permDecideNotAccepted, false);
+  }
   if (before != null && before.stage != now.stage && now.why == 'stage') {
     if (now.upTo == 'none') return line('${now.stage == null ? t.permDecideEnded : t.permDecideMoved(now.stage!)}. $decides', true);
     if (now.upTo == 'once' && now.stage != null) {
@@ -114,7 +119,7 @@ mixin CardDecisionState<T extends StatefulWidget> on State<T> {
     final a = _asked;
     if (a == null) return false;
     setState(() => decideLocked = true);
-    final next = await a.app.recheckDecide(a.agentId, a.channelId, requestId: a.requestId);
+    final next = await a.app.recheckDecide(a.agentId, a.channelId, requestId: a.requestId, doubt: true);
     if (!mounted) return true;
     _unlock?.cancel();
     _unlock = Timer(refusedLock, () {
@@ -123,7 +128,7 @@ mixin CardDecisionState<T extends StatefulWidget> on State<T> {
     final t = context.t;
     final now = next?.card;
     if (now != null) {
-      setState(() => refused = refusedText(a.card, now, a.owner, a.approvals.any(now.options.contains), t));
+      setState(() => refused = refusedText(a.card, now, a.owner, a.approvals, t));
       return true;
     }
     if (next == null && a.card != null) {
@@ -154,15 +159,16 @@ mixin CardDecisionState<T extends StatefulWidget> on State<T> {
   }
 
   /// 거절된 까닭 — 사라지는 알림이 아니라 카드 안에 남긴다.
-  Widget? refusedLine() {
+  Widget? refusedLine(CardDecisionView v) {
     final r = refused;
     if (r == null) return null;
     final k = context.tokens;
     return _line(k, '! ', r.text, const Key('card-decide-refused'), k.warning,
-        action: r.unread ? (context.t.permDecideRecheck, const Key('card-decide-recheck')) : null);
+        busy: v.hold == DecideLoad.loading,
+        action: r.unread ? (v.hold == DecideLoad.loading ? context.t.permDecideChecking : context.t.permDecideRecheck, const Key('card-decide-recheck')) : null);
   }
 
-  Widget _line(HarkroomTokens k, String mark, String text, Key key, Color color, {(String, Key)? action}) => Column(
+  Widget _line(HarkroomTokens k, String mark, String text, Key key, Color color, {(String, Key)? action, bool busy = false}) => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text.rich(
@@ -174,7 +180,7 @@ mixin CardDecisionState<T extends StatefulWidget> on State<T> {
             TextButton(
               key: action.$2,
               style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(0, 44)),
-              onPressed: () => unawaited(retryDecide()),
+              onPressed: busy ? null : () => unawaited(retryDecide()),
               child: Text(action.$1),
             ),
         ],

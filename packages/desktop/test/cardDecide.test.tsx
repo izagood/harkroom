@@ -185,6 +185,20 @@ describe('값을 못 받았을 때', () => {
     await waitFor(() => expect(buttons()).not.toContain(WEEK));
     now.mockRestore();
   });
+  it('뒤에서 다시 묻다 실패하면 보던 단추를 그대로 둔다 — 앱으로 돌아옴·카드 바뀜', async () => {
+    const { rerender } = render(<AskCard message={command()} />);
+    await waitFor(() => expect(buttons()).toEqual(['approve_once', 'approve_turn', 'deny']));
+    decideCheck.mockRejectedValue(new Error('offline'));
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    now.mockRestore();
+    expect(decideCheck).toHaveBeenCalledTimes(2);
+    expect(buttons()).toEqual(['approve_once', 'approve_turn', 'deny']);
+    await act(async () => { rerender(<AskCard message={command()} />); });
+    expect(decideCheck).toHaveBeenCalledTimes(3);
+    expect(buttons()).toEqual(['approve_once', 'approve_turn', 'deny']);
+    expect(screen.queryByTestId('card-decide-failed')).toBeNull();
+  });
 });
 
 describe('눌렀는데 거절됨', () => {
@@ -214,12 +228,40 @@ describe('눌렀는데 거절됨', () => {
     expect(buttons()).toEqual([]);
     expect(screen.queryByTestId('mandate-owner-only')).toBeNull();
   });
+  it('다시 읽어도 그대로 — 「바뀌었다」고 하지 않는다', async () => {
+    expect(await press(week)).toBe('!정하지 못했다 — 서버가 이 선택을 받지 않았다');
+    expect(buttons()).toEqual(['approve_once', 'approve_turn', WEEK, 'deny']);
+  });
+  it('단계는 그대로인데 누를 수 있는 것이 달라짐', async () => {
+    expect(await press({ ...once, why: null, stage: 3 })).toBe('!정하지 못했다 — 네가 정할 수 있는 범위가 바뀌었다');
+    expect(buttons()).toEqual(['approve_once', 'approve_turn', 'deny']);
+  });
+  it('거절 뒤 다시 읽는 사이 앱으로 돌아와 또 묻고, 둘 다 실패 — 앞 단추를 되살리지 않는다', async () => {
+    decideCheck.mockResolvedValueOnce(reply(week));
+    answerAsk.mockResolvedValue({ status: 403, code: 'forbidden', message: 'x' });
+    render(<AskCard message={command()} />);
+    const btn = await screen.findByTestId(`ask-option-${WEEK}`);
+    const fails: ((e: Error) => void)[] = [];
+    decideCheck.mockImplementation(() => new Promise((_, no) => { fails.push(no); }));
+    await act(async () => { fireEvent.click(btn); });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    now.mockRestore();
+    expect(fails).toHaveLength(2);
+    await act(async () => { fails.forEach((f) => f(new Error('offline'))); });
+    expect(buttons()).toEqual([]);
+    expect(screen.getByTestId('card-decide-recheck')).toBeTruthy();
+  });
   it('다시 읽지도 못함 — 단추를 모두 빼고 [다시 확인]', async () => {
     expect(await press(new Error('boom'))).toBe('!정하지 못했다 — 네가 정할 수 있는 범위가 바뀌었을 수 있다 다시 확인');
     expect(buttons()).toEqual([]);
     expect(screen.queryByTestId('card-decide-failed')).toBeNull();
-    decideCheck.mockResolvedValue(reply(once));
+    let answer: (v: unknown) => void = () => {};
+    decideCheck.mockReturnValue(new Promise((ok) => { answer = ok; }));
     fireEvent.click(screen.getByTestId('card-decide-recheck'));
+    expect((screen.getByTestId('card-decide-recheck') as HTMLButtonElement).disabled).toBe(true);
+    expect(text('card-decide-recheck')).toBe('네가 정할 수 있는지 확인하는 중');
+    await act(async () => answer(reply(once)));
     await waitFor(() => expect(buttons()).toEqual(['approve_once', 'approve_turn', 'deny']));
     expect(screen.queryByTestId('card-decide-refused')).toBeNull();
   });

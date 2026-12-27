@@ -48,7 +48,7 @@ export function useCardDecision({ agentId, channelId, requestId, rev, isOwner, o
     if (!alive.current) return true;
     const now = readDecideCard(next);
     timer.current = setTimeout(() => setLocked(false), REFUSED_LOCK_MS);
-    if (now) { setRefused(refusedText(card, now, owner, approvals.some((o) => now.options.includes(o)), t)); return true; }
+    if (now) { setRefused(refusedText(card, now, owner, approvals, t)); return true; }
     if (!next && card) { setRefused({ text: t('cardDecide.refused', { why: t('cardDecide.maybeChanged') }), unread: true, named: false }); return true; }
     return false;
   };
@@ -94,7 +94,7 @@ export function RefusedLine({ d }: { d: CardDecision }) {
       <span aria-hidden className="font-semibold">!</span>
       <span>
         {d.refused.text}
-        {d.refused.unread && <>{' '}<button type="button" data-testid="card-decide-recheck" onClick={d.retry} className="text-accent underline underline-offset-2">{t('cardDecide.recheck')}</button></>}
+        {d.refused.unread && <>{' '}<button type="button" data-testid="card-decide-recheck" disabled={d.hold === 'loading'} onClick={d.retry} className="text-accent underline underline-offset-2 disabled:text-fg-subtle disabled:no-underline">{t(d.hold === 'loading' ? 'cardDecide.checking' : 'cardDecide.recheck')}</button></>}
       </span>
     </p>
   );

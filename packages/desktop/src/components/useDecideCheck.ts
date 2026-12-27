@@ -14,11 +14,11 @@ const STALE_MS = 5_000;
 export type DecideState = {
   state: 'none' | 'loading' | 'failed' | 'ready';
   check: DecideCheck | null;
-  /** 다시 묻고 그 답을 준다. 못 받으면 null. */
+  /** 누름이 거절된 뒤나 사람이 눌러 다시 묻고 그 답을 준다. 못 받으면 null 이고 앞 답도 버린다. */
   recheck: () => Promise<DecideCheck | null>;
 };
 
-type Entry = { state: DecideState['state']; check: DecideCheck | null; asked: number; at: number; rev: unknown; subs: Set<() => void> };
+type Entry = { state: DecideState['state']; check: DecideCheck | null; asked: number; at: number; /** 앞 답이 거절로 틀린 것이 됐다 — 새 답을 받을 때까지 믿지 않는다. */ doubt: boolean; rev: unknown; subs: Set<() => void> };
 
 /**
  * 끝난 카드는 (에이전트, 채널)마다 한 번 묻는다. 열린 카드는 요청 id 를 붙여 카드마다 묻는다 — 누가 시킨 일인지에 따라 답이 갈린다.
@@ -30,11 +30,14 @@ function entryOf(api: ApiClient, key: string): Entry {
   let byKey = cache.get(api);
   if (!byKey) { byKey = new Map(); cache.set(api, byKey); }
   let e = byKey.get(key);
-  if (!e) { e = { state: 'loading', check: null, asked: 0, at: 0, rev: undefined, subs: new Set() }; byKey.set(key, e); }
+  if (!e) { e = { state: 'loading', check: null, asked: 0, at: 0, doubt: false, rev: undefined, subs: new Set() }; byKey.set(key, e); }
   return e;
 }
 
-/** 다시 묻는 동안은 앞 답을 둔다. 늦게 온 옛 답은 버린다. */
+/**
+ * 다시 묻는 동안은 앞 답을 둔다. 늦게 온 옛 답은 버린다.
+ * 뒤에서 다시 묻다(앱으로 돌아옴·카드 바뀜) 실패하면 앞 답을 그대로 둔다 — 판정은 누를 때 서버가 한다.
+ */
 async function read(api: ApiClient, e: Entry, agentId: string, channelId: string, requestId: string | null): Promise<DecideCheck | null> {
   const n = ++e.asked;
   if (e.state === 'failed') { e.state = 'loading'; e.subs.forEach((f) => f()); }
@@ -46,7 +49,9 @@ async function read(api: ApiClient, e: Entry, agentId: string, channelId: string
     state = err instanceof ApiError && err.status === 404 ? 'none' : 'failed';
   }
   if (n === e.asked) {
-    e.state = state; e.check = check; e.at = Date.now();
+    if (state !== 'failed') e.doubt = false;
+    if (state !== 'failed' || e.doubt || !e.check) { e.state = state; e.check = check; }
+    e.at = Date.now();
     e.subs.forEach((f) => f());
   }
   return check;
@@ -88,7 +93,9 @@ export function useDecideCheck(agentId: string | null, channelId: string | null,
   const recheck = useCallback(async () => {
     if (!key || !agentId || !channelId) return null;
     const { api } = getController();
-    return read(api, entryOf(api, key), agentId, channelId, requestId);
+    const e = entryOf(api, key);
+    e.doubt = true;
+    return read(api, e, agentId, channelId, requestId);
   }, [key, agentId, channelId, requestId]);
   if (!key) return { state: 'none', check: null, recheck };
   const e = entryOf(getController().api, key);

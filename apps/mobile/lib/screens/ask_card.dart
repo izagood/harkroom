@@ -896,7 +896,7 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
                   child: Text('→ ${t.permOpenNewCard}'),
                 ),
             ],
-            if (open) ?refusedLine(),
+            if (open) ?refusedLine(decision),
           ],
         ),
       );

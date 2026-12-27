@@ -5718,6 +5718,7 @@ export const ko = {
   'cardDecide.onceLeft': "이번 한 번은 허락할 수 있다",
   'cardDecide.ended': "카드를 보는 사이 허용이 끝났다",
   'cardDecide.changed': "네가 정할 수 있는 범위가 바뀌었다",
+  'cardDecide.notAccepted': "서버가 이 선택을 받지 않았다",
   'cardDecide.maybeChanged': "네가 정할 수 있는 범위가 바뀌었을 수 있다",
   'commandCard.noWeek.head': "7일 허락 없음",
   'commandCard.noWeek.unread': "무엇이 들었는지 다 알 수 없다",

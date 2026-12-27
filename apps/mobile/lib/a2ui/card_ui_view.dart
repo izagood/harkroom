@@ -727,7 +727,7 @@ class _CardUiViewState extends State<CardUiView> with CardDecisionState<CardUiVi
                 style: TextStyle(fontSize: 12, color: context.tokens.fgMuted),
               ),
             ),
-        if (!_closed) ?refusedLine(),
+        if (!_closed) ?refusedLine(_decision),
         // B3 — 서버가 실은 안내 칸(글 「승인」 = 이번 한 번 · 위임장 끝남 · 만들 수 없음). 열린 카드에만.
         if (!_closed && waiting == null && (card == null || canAllow))
           for (final h in grantHints(widget.message.meta))

@@ -539,6 +539,8 @@ class StringsEn implements Strings {
   @override
   String get permDecideChanged => 'what you can decide has changed';
   @override
+  String get permDecideNotAccepted => 'the server didn’t accept this choice';
+  @override
   String get permDecideMaybeChanged => 'what you can decide may have changed';
   @override
   String get cardCaptionGrantOnce => 'Opens a permission · you can allow it once';

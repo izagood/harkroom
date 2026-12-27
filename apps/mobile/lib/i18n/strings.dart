@@ -536,6 +536,7 @@ abstract class Strings {
   String get permDecideOnceLeft;
   String get permDecideEnded;
   String get permDecideChanged;
+  String get permDecideNotAccepted;
   String get permDecideMaybeChanged;
   String get cardCaptionGrantOnce;
   String get cardCaptionGrantWeek;
@@ -2188,6 +2189,7 @@ Map<String, String> stringsToMap(Strings s) => {
       'permDecideOnceLeft': s.permDecideOnceLeft,
       'permDecideEnded': s.permDecideEnded,
       'permDecideChanged': s.permDecideChanged,
+      'permDecideNotAccepted': s.permDecideNotAccepted,
       'permDecideMaybeChanged': s.permDecideMaybeChanged,
       'cardCaptionGrantOnce': s.cardCaptionGrantOnce,
       'cardCaptionGrantWeek': s.cardCaptionGrantWeek,
