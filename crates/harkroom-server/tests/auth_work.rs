@@ -3291,8 +3291,8 @@ async fn a_closed_judgement_has_no_other_way() {
     assert_eq!((s, d["work"]["closed"].as_str()), (403, Some("no_work")));
 }
 
-/// 자동화 글로 깬 턴과 그 턴이 넘긴 일은 자동화 위임장·상시 허락이 살아 있어도 머지하지 못한다. 자동화 글 아래에 사람이 답글로 시켜도
-/// 그렇고, 거절은 새 글로 시키라는 표지를 싣는다. 그 PR·head 의 1회 승인만 한 번 통한다.
+/// 자동화 글로 깬 턴과 그 턴이 넘긴 일은 자동화 위임장·상시 허락이 살아 있어도 머지하지 못하고, 거절은 자동화 표지를 싣는다.
+/// 그 PR·head 의 1회 승인만 한 번 통한다. 그 스레드에 위임장이 없으면 답글로 시켜도 거절이다.
 #[tokio::test]
 async fn an_automation_turn_merges_only_with_a_one_time_approval() {
     let Some(x) = world().await else { return };
@@ -3427,6 +3427,50 @@ async fn an_automation_turn_is_judged_by_its_work_not_its_mandate() {
         "{d}"
     );
     assert_eq!(d["work"]["automation"], true);
+}
+
+/// 자동화 글에 단 사람 답글은 그 사람의 새 일이다 — 스레드의 위임장을 맡긴 본인이면 줄로 머지하고, 줄이 없으면 `no_line` 이다. 다른 사람의
+/// 답글은 줄이 있어도 거절이다.
+#[tokio::test]
+async fn a_reply_below_an_automation_is_judged_as_that_persons_work() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::merge_work_judge::enable(x.pool.clone());
+    let post = x.say(&x.a, None, "@aw-bot run").await;
+    x.run(
+        "update message set meta = jsonb_build_object('automation', jsonb_build_object('id', gen_random_uuid()::text)) where id = $1::uuid",
+        &[&post],
+    )
+    .await;
+    x.run(
+        "update wake set auth_work_id = null, origin = 'automation' where message_id = $1::uuid",
+        &[&post],
+    )
+    .await;
+
+    let (_, root, l) = x.started(&x.a, Some(&post)).await;
+    let (s, d) = x.merges(&x.bot, &l).await;
+    assert_eq!(
+        (s, d["work"]["closed"].as_str()),
+        (403, Some("no_line")),
+        "{d}"
+    );
+    assert_eq!(d["work"]["automation"], true);
+    let line = x.open_line(&post, "{}", "button").await;
+    let (s, d) = x.merges(&x.bot, &l).await;
+    assert_eq!(s, 200, "{d}");
+    assert_eq!(
+        (&d["work"]["root"], &d["work"]["lineId"]),
+        (&json!(root), &json!(line))
+    );
+    x.end(&l).await;
+
+    let (_, _, l) = x.started(&x.b, Some(&post)).await;
+    let (s, d) = x.merges(&x.bot, &l).await;
+    assert_eq!(
+        (s, d["work"]["closed"].as_str()),
+        (403, Some("other_delegator")),
+        "{d}"
+    );
 }
 
 /// 자동화 글로 깬 턴이 넘긴 일에서 세운 카드에 사람이 답해도 그 턴에는 일이 없다 — 상시 허락이 있어도 거절이고, 그 PR·head 의 1회 승인만 통한다.

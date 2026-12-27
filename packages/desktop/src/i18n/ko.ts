@@ -4332,7 +4332,7 @@ export const ko = {
   'system.merge.queuedCiOverrideGrew': '📥 {repo}#{number} 머지 큐에 넣음 · head {head} · 권한: {granterId} · CI 실패 무시 승인 · 무시: {checks} (승인 뒤 늘어남) (래퍼 보고)',
   'system.merge.failed': '⛔ {repo}#{number} 머지 실패 · head {head} (래퍼 보고)',
   'system.merge.denied': '⛔ {repo}#{number} 머지 거절 · head {head} · {code} (래퍼 판정)',
-  'system.merge.deniedAutomation': '⛔ {repo}#{number} 머지 거절 · head {head} · {code} (래퍼 판정) · 자동화가 부른 일은 머지할 수 없다. 이어서 시키려면 채널에 새 글로',
+  'system.merge.deniedAutomation': '⛔ {repo}#{number} 머지 거절 · head {head} · {code} (래퍼 판정) · 자동화 글에서 이어진 일은 [이번 한 번]으로만 머지한다. 이어서 시키려면 채널에 새 글로 시킨다',
   'system.apiCall.done': '🔌 {connector} {method} {path} · {status} (래퍼 보고)',
   'system.apiCall.doneGranted': '🔌 {connector} {method} {path} · {status} · 권한: {granterId} (래퍼 보고)',
   'system.apiCall.unreachable': '🔌 {connector} {method} {path} · 닿지 않음 (래퍼 보고)',

@@ -543,9 +543,19 @@ pub fn failed_line(
     (body, meta)
 }
 
+/// 일로 본 판정의 감사 칸 `work` 로, 거절 줄에 자동화 안내를 붙일지 — 자동화 글로 깼거나 그 아래의 턴이고, 닫힌 까닭이 일이나 위임장이 없는
+/// 것일 때만이다. 줄만 없거나(카드로 더할 수 있다) 멈췄거나 읽지 못한 거절에는 맞지 않는 안내다.
+fn needs_new_post(work: &Value) -> bool {
+    use super::auth_work_shadow::Closed;
+    work["automation"] == json!(true)
+        && [Closed::NoWork, Closed::NoMandate]
+            .iter()
+            .any(|c| work["closed"] == json!(c.code()))
+}
+
 /// 판정 거절 줄 — 래퍼 판정(merge-checks)에서 막힌 머지도 스레드에 보이게 한다(소유자 결정 2026-12-04).
-/// 판정을 지나 gh 에서 실패한 줄([`failed_line`])과 같은 꼴이고, 머지 결과 `denied` 로 가른다. `automation` 이면 자동화 글로 깼거나 자동화 글
-/// 아래의 턴이라 답글로는 풀리지 않으니 새 글로 시키라고 덧붙인다.
+/// 판정을 지나 gh 에서 실패한 줄([`failed_line`])과 같은 꼴이고, 머지 결과 `denied` 로 가른다. `automation`([`needs_new_post`]) 이면
+/// 1회 승인으로만 머지하니 새 글로 시키라고 덧붙인다.
 pub fn denied_line(
     repo: &str,
     number: i64,
@@ -558,7 +568,7 @@ pub fn denied_line(
     let mut body = format!("⛔ {repo}#{number} 머지 거절 · head {head} · {code} (래퍼 판정)");
     let mut key = "system.merge.denied";
     if automation {
-        body.push_str(" · 자동화가 부른 일은 머지할 수 없다. 이어서 시키려면 채널에 새 글로");
+        body.push_str(" · 자동화 글에서 이어진 일은 [이번 한 번]으로만 머지한다. 이어서 시키려면 채널에 새 글로 시킨다");
         key = "system.merge.deniedAutomation";
     }
     let mut merge = Map::new();
@@ -2477,7 +2487,7 @@ async fn not_granted_code(
 ) -> sqlx::Result<Response> {
     let automation = why
         .as_ref()
-        .is_some_and(|(_, v)| v.get("automation") == Some(&Value::Bool(true)));
+        .is_some_and(|(k, v)| *k == "work" && needs_new_post(v));
     crate::write::record_audit(
         pool,
         crate::write::AuditEntry {
@@ -3205,6 +3215,30 @@ mod tests {
         );
         assert!(DENIED_LINE_EXISTS_SQL.contains("meta->'merge'->>'result' = 'denied'"));
         assert!(DENIED_LINE_EXISTS_SQL.contains("meta->'merge'->>'code' = $6"));
+    }
+
+    #[test]
+    fn denied_line_says_new_post_only_when_that_helps() {
+        for (automation, closed, want) in [
+            (true, json!("no_work"), true),
+            (true, json!("no_mandate"), true),
+            (true, json!("no_line"), false),
+            (true, json!("canceled"), false),
+            (true, json!("error"), false),
+            (true, Value::Null, false),
+            (false, json!("no_work"), false),
+        ] {
+            let work = json!({ "automation": automation, "closed": closed });
+            assert_eq!(needs_new_post(&work), want, "{work}");
+            let (body, meta) = denied_line("o/r", 7, "aaaaaaaaabbbb", "no_mandate_line", want);
+            assert_eq!(body.contains("채널에 새 글로 시킨다"), want);
+            let key = if want {
+                "system.merge.deniedAutomation"
+            } else {
+                "system.merge.denied"
+            };
+            assert_eq!(meta["i18n"]["key"], key);
+        }
     }
 
     #[test]
