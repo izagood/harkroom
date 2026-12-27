@@ -23,28 +23,31 @@ function nextKey(reasons: WaitReason[], isHere: boolean) {
 
 /**
  * 기기 줄 아래의 두 줄 — 새 일이 왜 기다리는지, 그다음 어떻게 되는지. 저절로 풀리면 파랑 ⏸, 사람이 비워야 하면 주황 !,
- * 모르면 회색 ? 다. 표식의 모양과 글자가 함께 갈린다(적록색약).
+ * 모르는 것이 있으면 회색 ? 다(저절로 풀린다고 말할 수 없다). 표식의 모양과 글자가 함께 갈린다(적록색약).
  */
 export function DeviceWaitNote({ wait, isHere, testId }: { wait: OperatorWait; isHere: boolean; testId?: string }) {
   const t = useT();
+  const question = <Box className="border border-dashed border-border-strong text-fg-muted">?</Box>;
   if (wait.kind === 'unknown') {
     return (
-      <Line testId={testId} state="unknown" mark={<Box className="border border-dashed border-border-strong text-fg-muted">?</Box>}>
+      <Line testId={testId} state="unknown" mark={question}>
         <div className="text-fg-muted">{t('devices.wait.unknown')}</div>
       </Line>
     );
   }
-  const needsPerson = wait.reasons[0] === 'disk';
+  const look = wait.reasons[0] === 'disk' ? 'needs-person' : wait.reasons.includes('other') ? 'unsure' : 'waiting';
   const next = nextKey(wait.reasons, isHere);
   return (
     <Line
       testId={testId}
-      state={needsPerson ? 'needs-person' : 'waiting'}
-      mark={needsPerson
-        ? <Box className="bg-accent text-fg-on-strong">!</Box>
-        : <Box className="border border-state-active text-state-active"><PauseGlyph /></Box>}
+      state={look}
+      mark={{
+        'needs-person': <Box className="bg-accent text-fg-on-strong">!</Box>,
+        unsure: question,
+        waiting: <Box className="border border-state-active text-state-active"><PauseGlyph /></Box>,
+      }[look]}
     >
-      <div className={`font-medium ${needsPerson ? 'text-accent' : 'text-state-active'}`}>
+      <div className={`font-medium ${{ 'needs-person': 'text-accent', unsure: 'text-fg', waiting: 'text-state-active' }[look]}`}>
         {[t('devices.wait.title'), ...wait.reasons.map((r) => t(REASON[r]))].join(' · ')}
       </div>
       <div className="text-fg-muted">{t('devices.wait.keeps')}{next && ` ${t(next)}`}</div>

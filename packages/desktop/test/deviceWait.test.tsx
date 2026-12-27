@@ -27,6 +27,8 @@ describe('operatorWait', () => {
   });
   it('칸이 없으면 모름 — 단 서버가 그 칸을 받는 판일 때만', () => {
     expect(operatorWait(op({ status: status() }), WAIT_REASONS_SINCE)).toEqual({ kind: 'unknown' });
+    // 이 칸을 버리던 서버 — 최신 기기에도 업데이트하라고 말하지 않게 숨긴다.
+    expect(operatorWait(op({ status: status() }), '0.5.674')).toBeNull();
     expect(operatorWait(op({ status: status() }), null)).toBeNull();
     expect(operatorWait(op({ status: status() }), 'dev')).toBeNull();
   });
@@ -49,7 +51,7 @@ describe('DeviceWaitNote', () => {
   it('저절로 풀리는 이유는 ⏸ 와 「저절로 시작한다」', () => {
     expect(note(['cpu'])).toEqual(['waiting', '새 일은 기다리는 중 · CPU가 꽉 찼다하던 일은 계속된다. 여유가 생기면 저절로 시작한다.']);
     expect(note(['memory', 'cpu'])[1]).toContain('메모리가 꽉 찼다 · CPU가 꽉 찼다');
-    expect(note(['ceiling'])[1]).toBe('새 일은 기다리는 중 · 이 기기가 한 번에 할 수 있는 만큼 일하고 있다하던 일은 계속된다. 하나가 끝나면 저절로 시작한다.');
+    expect(note(['ceiling'])[1]).toBe('새 일은 기다리는 중 · 한 번에 할 수 있는 만큼 일하고 있다하던 일은 계속된다. 하나가 끝나면 저절로 시작한다.');
   });
   it('디스크는 사람이 비워야 한다 — 기기마다, 겹쳤는지마다 할 일이 다르다', () => {
     expect(note(['disk'])).toEqual(['needs-person', '!새 일은 기다리는 중 · 디스크가 모자란다하던 일은 계속된다. 「폴더 정리」에서 끝난 일의 폴더를 지우면 시작한다.']);
@@ -58,8 +60,9 @@ describe('DeviceWaitNote', () => {
     expect(note(['disk', 'cpu'], false)[1]).toContain('먼저 그 컴퓨터의 하크룸에서 「폴더 정리」를 열어 비운다.');
   });
   it('까닭을 다 모르면 저절로 시작한다고 약속하지 않는다', () => {
-    expect(note(['other'])[1]).toBe('새 일은 기다리는 중 · 이 화면이 모르는 이유가 있다하던 일은 계속된다.');
-    expect(note(['cpu', 'other'])[1]).not.toContain('저절로');
+    expect(note(['other'])).toEqual(['unsure', '?새 일은 기다리는 중 · 알 수 없는 이유가 있다하던 일은 계속된다.']);
+    expect(note(['cpu', 'other'])).toEqual(['unsure', '?새 일은 기다리는 중 · CPU가 꽉 찼다 · 알 수 없는 이유가 있다하던 일은 계속된다.']);
+    expect(note(['disk', 'other'])[0]).toBe('needs-person');
   });
   it('영어', () => {
     usePrefsStore.getState().setLocale('en');
