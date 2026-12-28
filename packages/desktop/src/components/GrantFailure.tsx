@@ -6,7 +6,7 @@ import type { AgentPausedGrants } from '../lib/api';
 import { changedFieldsOf } from '../lib/grantPause';
 import { useLocale, useT } from '../i18n/useT';
 import { CARD_FRAME, CARD_KIND } from './ui/cardFrame';
-import { BangGlyph, CheckGlyph, LockGlyph } from './ui/glyphs';
+import { BangGlyph, CheckGlyph, CrossGlyph, PauseGlyph } from './ui/glyphs';
 import { FieldChip } from './ReapproveDialog';
 import { ReapproveFlow } from './ReapproveFlow';
 import { Button } from './settings/primitives';
@@ -55,7 +55,7 @@ export function GrantFailure({ message, pause, code, onOpenSettings, onRetry }: 
   const mine = useMemo(() => state.grants.filter((g) => g.suspendedAt && g.suspendedAt <= message.createdAt), [state, message.createdAt]);
   const scope = useMemo(() => mine.map((g) => ({ id: g.id, at: g.suspendedAt! })), [mine]);
   const frame = (tone: 'question' | 'report', head: ReactNode, body: ReactNode, foot?: ReactNode, kind?: string) => (
-    <div data-testid="failure-card" data-pause={kind} className={`mt-1.5 break-keep rounded-card ${CARD_FRAME[tone]}`}>
+    <div data-testid="failure-card" data-pause={kind} className={`mt-1.5 break-keep rounded-card [overflow-wrap:anywhere] ${CARD_FRAME[tone]}`}>
       <div className="flex flex-col gap-1.5 px-3 py-2">
         {head}
         <p data-testid="grant-failure-line" className="flex flex-wrap items-center gap-1.5 text-body text-fg-muted">{body}</p>
@@ -72,12 +72,12 @@ export function GrantFailure({ message, pause, code, onOpenSettings, onRetry }: 
   }
   // 멈춘 허락의 비밀 주인 가운데 지금 에이전트 소유자가 없으면 아무도 풀 수 없다 — 누가 보든 같은 글이다.
   if (state.agentOwnerId && !state.owners.includes(state.agentOwnerId)) {
-    return frame('report', <span className={`${CARD_KIND} text-fg`}><LockGlyph size={14} />{t('pause.failCannot')}</span>,
+    return frame('report', <span className={`${CARD_KIND} text-fg`}><CrossGlyph size={14} />{t('pause.failCannot')}</span>,
       t('pause.failOwner', { who: nameOf(state.agentOwnerId) }), undefined, 'cannot');
   }
   if (!me || state.agentOwnerId !== me || mine.length === 0) {
     const who = state.owners.filter((o) => o === state.agentOwnerId).map(nameOf).join(', ') || state.owners.map(nameOf).join(', ');
-    return frame('report', <span className={`${CARD_KIND} text-fg`}><LockGlyph size={14} />{t('pause.failTitle')}</span>,
+    return frame('report', <span className={`${CARD_KIND} text-fg`}><PauseGlyph size={14} />{t('pause.failTitle')}</span>,
       t('pause.failOther', { who }), undefined, 'other');
   }
   const last = mine.flatMap((g) => g.changes).sort((a, b) => b.at.localeCompare(a.at))[0];

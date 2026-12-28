@@ -5010,6 +5010,7 @@ export const ko = {
   'pause.untilMany': '다시 허락할 때까지 이 에이전트들은 키를 쓰지 못한다.',
   'pause.reapproveAll': '모두 다시 허락',
   'pause.reapproveN': '{n}개 다시 허락',
+  'pause.reapproveWho': '{who} 다시 허락',
   'pause.openSecrets': '비밀과 API 열기',
   'pause.cannotTitle': '다시 허락할 수 없다',
   'pause.ownerMoved': '소유자 {from} → {to}',

@@ -6,6 +6,7 @@ import { useActiveStore as useAppStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { setController, type Controller } from '../src/state/controller';
 import { ApiError, type AgentPausedGrants, type PausedGrantView } from '../src/lib/api';
+import { clockRange } from '../src/lib/grantPause';
 import { MessageItem } from '../src/components/MessageItem';
 import { acc, msg } from './helpers/fakeApi';
 
@@ -135,6 +136,68 @@ describe('정지 알림 카드', () => {
     expect(c.reapproveSecretGrant).toHaveBeenCalledTimes(1);
   });
 
+  it('기록이 하나면 정지보다 몇 ms 늦어도 또 바뀐 것이 아니고, 둘이면 또 바뀐 것이다', async () => {
+    const late = '2026-12-25T09:55:00.004Z';
+    const rec = (at: string) => ({ actorId: BOSS, actorHandle: 'boss', at, fields: ['instructions'] });
+    const c = setup({ mySecretGrants: vi.fn(async () => [grant(0, { lastChangedAt: late, changes: [rec(late)] })]) });
+    show(card(1));
+    await waitFor(() => expect(c.mySecretGrants).toHaveBeenCalled());
+    await c.mySecretGrants.mock.results[0]!.value;
+    await waitFor(() => expect(screen.getByTestId('grant-pause-card')).toBeTruthy());
+    expect(screen.getByTestId('grant-pause-agent').textContent).not.toContain('설정이 또 바뀜');
+    cleanup();
+    setup({ mySecretGrants: vi.fn(async () => [grant(0, { lastChangedAt: T1, changes: [rec(T1), rec(late)] })]) });
+    show(card(1));
+    await waitFor(() => expect(screen.getByTestId('grant-pause-agent').textContent).toContain('설정이 또 바뀜'));
+  });
+
+  it('기록이 많으면 목록만 스크롤되고, 또 바뀐 뒤에도 제목·경고·범위·버튼은 목록 밖에 있다', async () => {
+    const many = (n: number) => Array.from({ length: n }, (_, i) => ({ actorId: BOSS, actorHandle: 'boss', at: new Date(Date.parse(T0) + (n - i) * 1000).toISOString(), fields: ['instructions'] }));
+    const c = setup({ reapproveSecretGrant: vi.fn(async () => { throw new ApiError(409, 'changed_since', 'x'); }) });
+    show(card(1));
+    const outside = () => {
+      const list = screen.getByTestId('secret-reapprove-changes');
+      expect(list.className).toContain('overflow-y-auto');
+      expect(list.tabIndex).toBe(0);
+      const dlg = screen.getByRole('dialog');
+      for (const el of [within(dlg).getByText(/bot-0에게/), screen.getByTestId('secret-reapprove-scope'), within(dlg).getByText(/바뀐 내용은 에이전트 설정에서/), screen.getByTestId('confirm-cancel'), screen.getByTestId('confirm-ok')]) {
+        expect(list.contains(el)).toBe(false);
+      }
+      return list;
+    };
+    c.mySecretGrants.mockResolvedValue([grant(0, { lastChangedAt: many(30)[0]!.at, changes: many(30) })]);
+    fireEvent.click(screen.getByTestId('grant-pause-reapprove'));
+    await screen.findByTestId('secret-reapprove-changes');
+    expect(within(outside()).getAllByRole('listitem')).toHaveLength(30);
+    c.mySecretGrants.mockResolvedValue([grant(0, { lastChangedAt: many(31)[0]!.at, changes: many(31) })]);
+    fireEvent.click(screen.getByTestId('confirm-ok'));
+    const again = await screen.findByTestId('secret-reapprove-again');
+    const list = outside();
+    expect(list.contains(again)).toBe(false);
+    expect(within(list).getAllByRole('listitem')[0]!.textContent).toContain('새로 바뀜');
+    expect((screen.getByTestId('confirm-ok') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('여럿 가운데 하나만 풀 수 있으면 버튼에 그 이름이 선다', async () => {
+    setup({ mySecretGrants: vi.fn(async () => [grant(0, { suspendedAt: null }), grant(1), grant(2, { agentDisabled: true })]) });
+    show(card(3));
+    await waitFor(() => expect(screen.getByTestId('grant-pause-reapprove').textContent).toBe('bot-1 다시 허락'));
+    cleanup();
+    setup({});
+    show(card(1));
+    expect(screen.getByTestId('grant-pause-reapprove').textContent).toBe('다시 허락');
+  });
+
+  it('시각 범위는 오전·오후가 같으면 한 번만 쓴다', () => {
+    const at = (h: number, m: number) => new Date(2026, 11, 25, h, m).toISOString();
+    // 오전·오후의 글자는 실행 환경의 언어 자료를 따른다(자료가 적은 Node 는 AM·PM).
+    const word = (locale: string, h: number) => new Intl.DateTimeFormat(locale, { hour: 'numeric' }).formatToParts(new Date(at(h, 0))).find((p) => p.type === 'dayPeriod')!.value;
+    expect(clockRange('ko', at(18, 55), at(18, 57))).toBe(`${word('ko', 18)} 6:55~6:57`);
+    expect(clockRange('ko', at(11, 55), at(12, 3))).toBe(`${word('ko', 11)} 11:55~${word('ko', 12)} 12:03`);
+    expect(clockRange('ko', at(18, 55), at(18, 55))).toBe(`${word('ko', 18)} 6:55`);
+    expect(clockRange('en', at(18, 55), at(18, 57)).replace(/\s/g, ' ')).toBe('6:55~6:57 PM');
+  });
+
   it('묶음은 허락마다 따로 보내고, 남은 것과 까닭을 보여 준다', async () => {
     const c = setup({ reapproveSecretGrant: vi.fn(async (_s: string, id: string) => {
       if (id === 'g-1') throw new ApiError(409, 'changed_since', 'x');
@@ -199,6 +262,8 @@ describe('실패 카드', () => {
     const card = screen.getByTestId('failure-card');
     expect(card.textContent).toContain('비밀 주인 산들만 다시 허락할 수 있다');
     expect(card.textContent).not.toContain('하늘');
+    const glyph = () => screen.getByTestId('failure-card').querySelector('path')!.getAttribute('d');
+    expect(glyph()).toBe('M8.5 5.5v13M15.5 5.5v13');
     expect(within(card).queryAllByRole('button')).toHaveLength(0);
     cleanup();
     as(ME);
@@ -206,6 +271,7 @@ describe('실패 카드', () => {
     show(failure());
     await kind('cannot');
     expect(screen.getByTestId('failure-card').textContent).toContain('지금 소유자 하늘이 자기 비밀을 주면');
+    expect(glyph()).toBe('M6 6l12 12M18 6L6 18');
   });
 
   it('푼 뒤에는 다시 부르기를 두고 저절로 부르지 않는다', async () => {

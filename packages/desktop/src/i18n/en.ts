@@ -6764,6 +6764,7 @@ export const en = {
   'pause.untilMany': "These agents can't use the keys until you allow them again.",
   'pause.reapproveAll': 'Allow all again',
   'pause.reapproveN': 'Allow {n} again',
+  'pause.reapproveWho': 'Allow {who} again',
   'pause.openSecrets': 'Open Secrets & API',
   'pause.cannotTitle': "Can't be allowed again",
   'pause.ownerMoved': 'Owner {from} → {to}',

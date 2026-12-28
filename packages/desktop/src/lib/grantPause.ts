@@ -49,6 +49,26 @@ export function grantState(g: PausedGrantView | undefined, at: string, me: strin
   return 'paused';
 }
 
+/** 멈춘 뒤 **또** 바뀌었나 — 그 허락의 기록이 둘 이상이면 그렇다. 첫 기록은 멈춘 그 일이고, 시각은 정지보다 조금 늦게 남는다. */
+export function changedAgain(g: Pick<PausedGrantView, 'changes'>): boolean {
+  return g.changes.length > 1;
+}
+
+/** 시각 범위 「오후 6:55~6:57」. 오전·오후가 같으면 한 번만 쓴다(한국어는 뒤, 영어는 앞에서 뺀다). 같은 분이면 하나다. */
+export function clockRange(locale: string, fromIso: string, toIso: string): string {
+  const fmt = new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' });
+  const from = fmt.formatToParts(new Date(fromIso));
+  const to = fmt.formatToParts(new Date(toIso));
+  const text = (ps: Intl.DateTimeFormatPart[]) => ps.map((p) => p.value).join('');
+  if (text(from) === text(to)) return text(from);
+  const period = (ps: Intl.DateTimeFormatPart[]) => ps.findIndex((p) => p.type === 'dayPeriod');
+  const a = period(from);
+  const b = period(to);
+  if (a < 0 || b < 0 || from[a]!.value !== to[b]!.value) return `${text(from)}~${text(to)}`;
+  const bare = (ps: Intl.DateTimeFormatPart[], i: number) => text(ps.filter((_, n) => n !== i)).trim();
+  return a === 0 ? `${text(from)}~${bare(to, b)}` : `${bare(from, a)}~${text(to)}`;
+}
+
 /** 멈춘 뒤 바뀐 칸 이름 — 새것부터, 겹치지 않게. */
 export function changedFieldsOf(g: Pick<PausedGrantView, 'changes'>): string[] {
   return [...new Set(g.changes.flatMap((c) => c.fields))];

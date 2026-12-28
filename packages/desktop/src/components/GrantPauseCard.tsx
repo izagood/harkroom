@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { getController } from '../state/controller';
 import { useActiveStore } from '../state/communities';
 import type { PausedGrantView } from '../lib/api';
-import { grantState, type GrantPauseMeta, type GrantState } from '../lib/grantPause';
+import { changedAgain, clockRange, grantState, type GrantPauseMeta, type GrantState } from '../lib/grantPause';
 import { useLocale, useT } from '../i18n/useT';
 import { CARD_FRAME, CARD_KIND } from './ui/cardFrame';
 import { BangGlyph, CheckGlyph, CrossGlyph, LockGlyph } from './ui/glyphs';
@@ -43,10 +43,9 @@ export function GrantPauseCard({ pause, onOpenSettings }: { pause: GrantPauseMet
   // 에이전트마다 지금 상태 — 풀 수 있는 것이 하나라도 있으면 그것, 아니면 못 푸는 까닭, 다 풀렸으면 done.
   const lines = useMemo(() => pause.items.map((item) => {
     const states = item.grants.map((g) => ({ g, st: rows ? grantState(rows.find((r) => r.id === g.id), g.at, me) : 'paused' as GrantState }));
-    const row = rows?.find((r) => item.grants.some((g) => g.id === r.id && g.at === r.suspendedAt));
     const state: GrantState = states.some((s) => s.st === 'paused') ? 'paused'
       : states.find((s) => s.st !== 'done' && s.st !== 'gone')?.st ?? (states.some((s) => s.st === 'done') ? 'done' : 'gone');
-    const changed = state === 'paused' && !!row?.lastChangedAt && row.lastChangedAt > pause.lastAt;
+    const changed = state === 'paused' && !!rows?.some((r) => changedAgain(r) && item.grants.some((g) => g.id === r.id && g.at === r.suspendedAt));
     return { item, state, changed, scope: states.filter((s) => s.st === 'paused').map((s) => s.g) };
   }), [pause, rows, me]);
   const left = lines.filter((l) => l.state !== 'done' && l.state !== 'gone');
@@ -58,9 +57,7 @@ export function GrantPauseCard({ pause, onOpenSettings }: { pause: GrantPauseMet
 
   const clock = (iso: string) => new Date(iso).toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' });
   const day = new Date(pause.firstAt).toLocaleDateString(locale, { month: 'long', day: 'numeric' });
-  const from = clock(pause.firstAt);
-  const to = clock(pause.lastAt);
-  const when = `${day} ${from}${from === to ? '' : `~${to}`}`;
+  const when = `${day} ${clockRange(locale, pause.firstAt, pause.lastAt)}`;
   const last = rows?.filter((r) => done.some((l) => l.item.grants.some((g) => g.id === r.id))).sort((a, b) => b.grantedAt.localeCompare(a.grantedAt))[0];
   const lastText = last ? t('pause.doneBy', { who: nameOf(last.grantedBy), when: clock(last.grantedAt) }) : null;
 
@@ -70,12 +67,14 @@ export function GrantPauseCard({ pause, onOpenSettings }: { pause: GrantPauseMet
     : total === 1 ? t('pause.titleOne') : t('pause.titleMany', { n: String(total) });
   const shownLines = moved ? lines : partial ? left : lines;
   const visible = all ? shownLines : shownLines.slice(0, ROWS_SHOWN);
+  // 에이전트가 여럿인 카드에서 하나만 풀 수 있으면 버튼이 누구인지 말한다.
+  const only = total > 1 && scope.length === 1 ? left.find((l) => l.scope.length > 0)!.item.agentId : null;
   const target = scope.length > 0 && left.length === 1 ? left[0]!.item.agentId : null;
   const next = pause.items[0]?.owner?.to ?? null;
 
   return (
     <div data-testid="grant-pause-card" data-state={moved ? 'cannot' : settled ? 'done' : partial ? 'partial' : 'paused'}
-      className={`mt-1.5 break-keep rounded-card ${settled || moved ? CARD_FRAME.report : CARD_FRAME.question}`}>
+      className={`mt-1.5 break-keep rounded-card [overflow-wrap:anywhere] ${settled || moved ? CARD_FRAME.report : CARD_FRAME.question}`}>
       <div className="flex items-center gap-1.5 border-b border-border px-3 py-1.5 text-meta text-fg-muted"><LockGlyph size={12} />{t('pause.serverHead')}</div>
       <div className="flex flex-col gap-1.5 px-3 py-2">
         <span data-testid="grant-pause-title" className={`${CARD_KIND} ${settled ? 'text-state-active' : moved ? 'text-fg' : 'text-state-turn'}`}>
@@ -95,8 +94,10 @@ export function GrantPauseCard({ pause, onOpenSettings }: { pause: GrantPauseMet
             <ul className="flex flex-col gap-1">
               {visible.map(({ item, state, changed }) => (
                 <li key={item.agentId} data-testid="grant-pause-agent" className="flex flex-wrap items-center gap-1.5 text-meta">
-                  <Identity account={accounts[item.agentId]} className="h-5 w-5 text-meta" variant="avatar" />
-                  <span className="font-medium text-fg">{nameOf(item.agentId)}</span>
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <Identity account={accounts[item.agentId]} className="h-5 w-5 shrink-0 text-meta" variant="avatar" />
+                    <span className="min-w-0 font-medium text-fg">{nameOf(item.agentId)}</span>
+                  </span>
                   {item.owner
                     ? <span className="text-fg-muted">{t('pause.ownerMoved', { from: item.owner.from ? nameOf(item.owner.from) : t('pause.noOwner'), to: item.owner.to ? nameOf(item.owner.to) : t('pause.noOwner') })}</span>
                     : item.fields.map((f) => <FieldChip key={f} field={f} />)}
@@ -118,7 +119,7 @@ export function GrantPauseCard({ pause, onOpenSettings }: { pause: GrantPauseMet
               <div className="flex flex-wrap gap-2">
                 {scope.length > 0 && (
                   <Button variant="primary" testId="grant-pause-reapprove" onClick={() => setOpen(true)}>
-                    {scope.length === 1 ? t('secrets.reapprove') : partial ? t('pause.reapproveN', { n: String(scope.length) }) : t('pause.reapproveAll')}
+                    {only ? t('pause.reapproveWho', { who: nameOf(only) }) : scope.length === 1 ? t('secrets.reapprove') : partial ? t('pause.reapproveN', { n: String(scope.length) }) : t('pause.reapproveAll')}
                   </Button>
                 )}
                 {onOpenSettings && (target

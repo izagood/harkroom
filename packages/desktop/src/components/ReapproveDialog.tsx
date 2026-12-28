@@ -87,17 +87,20 @@ export function ReapproveDialog({ secretName, grant, changes, newSince = null, l
   const [pre, post] = (grant.operatorId
     ? t(moved ? 'secrets.reapproveMove' : 'secrets.reapproveBind', { channels, machine: '\u0001' })
     : t('secrets.reapproveAny', { channels })).split('\u0001');
+  // 기록은 멈춰 있는 동안 계속 쌓인다 — 길면 이 목록만 줄어들어 스크롤되고, 나머지는 늘 보인다.
+  const long = !locked && (changes?.length ?? 0) > 3;
   const detail = (
-    <div className="flex flex-col gap-2.5 text-meta" data-testid="secret-reapprove-detail">
+    <div className="flex min-h-0 flex-col gap-2.5 text-meta" data-testid="secret-reapprove-detail">
       {again && <div role="alert" data-testid="secret-reapprove-again"><Mark kind="attention">{t('secrets.reapproveChangedAgain')}</Mark></div>}
-      <div>
+      <div className={long ? 'flex min-h-[7.5rem] flex-col' : 'shrink-0'}>
         <div className="mb-1 text-fg-subtle">
           {grant.lastChangedAt && !changes?.length ? t('secrets.reapproveChangedAt', { when: new Date(grant.lastChangedAt).toLocaleString(locale) }) : t('secrets.reapproveChanged')}
         </div>
         {locked ? <p className="text-fg-muted">…</p> : changes && changes.length > 0 ? (
-          <ul className="flex flex-col gap-1.5" data-testid="secret-reapprove-changes">
+          <ul className={`flex flex-col gap-1.5 ${long ? 'min-h-0 overflow-y-auto' : ''}`} data-testid="secret-reapprove-changes"
+            tabIndex={long ? 0 : undefined} aria-label={long ? t('secrets.reapproveChanged') : undefined}>
             {changes.map((c, i) => (
-              <li key={`${c.at}:${i}`} className="flex flex-wrap items-center gap-1.5">
+              <li key={`${c.at}:${i}`} className="flex shrink-0 flex-wrap items-center gap-1.5">
                 <span className="font-medium text-fg">{c.actorId ? nameOf(c.actorId) : c.actorHandle ?? '?'}</span>
                 {c.fields.map((f) => <FieldChip key={f} field={f} />)}
                 <span className="text-fg-muted">{new Date(c.at).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' })}</span>
@@ -139,7 +142,7 @@ export function ReapproveDialog({ secretName, grant, changes, newSince = null, l
     <ConfirmDialog
       title={t('secrets.reapproveTitle', { agent: nameOf(grant.agentId), name: secretName })}
       detail={detail}
-      detailKind="note"
+      detailKind="fit"
       confirmLabel={t('secrets.reapprove')}
       cancelLabel={t('secrets.cancel')}
       solid
