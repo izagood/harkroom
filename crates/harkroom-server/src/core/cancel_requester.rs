@@ -12,7 +12,9 @@
 //! - 정리도 그 사람이 시킨 것만 닫는다: 위임은 위임 글을 쓴 사람(사람 글) 또는 위임 글에 옮겨 적힌 시킨 사람이 나인 것
 //!   ([`DELEGATIONS_SQL`]), 예약은 예약 줄에 옮겨 적힌 시킨 사람이 나인 것([`WAKES_COND`]). 글에서도 두 칸이 다 나여야 하고, 빈 값은
 //!   남의 것으로 보고 남긴다.
-//! - 멈춤은 이 턴에서 끝난다 — 넘긴 일의 담당 턴까지 전하는 [`super::cancel_down`] 은 소유자·admin 의 멈춤에만 부른다.
+//! - 넘긴 일의 담당까지 전하는 [`super::cancel_down`] 도 그 사람이 시킨 것에만 닿는다: 담당의 턴은 이 문과 같은 판정([`standing`])을 지나야
+//!   끊고, 담당의 예약과 담당이 다시 넘긴 위임은 위와 같은 조건으로 거른다. 감사 줄에는 [`MARK`] 를 남긴다.
+//! - 멈춘 턴의 일도 그 사람이 시킨 것일 때만 취소로 적는다([`super::wake_origin::StopVia::Requester`]).
 //! - 이 모듈은 그 칸을 읽기만 한다. 값을 왼쪽에 두고 견주는 것은 칸에 적는 문장(`칸 = $n`)을 찾는 가드(`ledger_mandate`)와 가르려는 것이다.
 use super::relay::Session;
 use serde_json::Value;
@@ -21,6 +23,18 @@ use std::collections::HashMap;
 
 /// 감사 줄의 `detail.via` — 이 길로 멈춘 줄. 턴 끝 판정은 이 줄을 멈춘 사람이 시킨 턴에만 취소로 읽는다.
 pub const VIA: &str = "requester";
+
+/// 감사 줄의 `detail.stoppedBy` — 시킨 본인의 멈춤이 아래로 전해져 끊긴 턴의 줄(`via` 는 [`super::cancel_down::VIA`]). 값은 [`VIA`] 와 같다.
+pub const MARK: &str = "stoppedBy";
+
+/// 감사 줄 `a` 가 시킨 본인의 멈춤이 **아닌가** — 바로 멈춘 줄([`VIA`])과 아래로 전해진 줄([`MARK`])을 같이 본다. 감사 줄로 턴의 취소를
+/// 읽는 문장은 이것이 거짓이면 그 사람이 시킨 턴인지 더 본다.
+macro_rules! not_by_requester {
+    () => {
+        "'requester' not in (coalesce(a.detail->>'via', ''), coalesce(a.detail->>'stoppedBy', ''))"
+    };
+}
+pub(crate) use not_by_requester;
 
 /// 이 줄(`$t` — 임대나 글의 별칭, 점까지)을 시킨 사람이 `$who` 인가. 문·목록·정리·턴 끝 판정이 같이 쓴다. 어느 칸이든 비면 참이 아니다.
 macro_rules! asked_by {
@@ -69,6 +83,12 @@ pub const WAKES_COND: &str = concat!(
     asked_by!("$3::uuid", "m."),
     " and ($4 = '' or w.work_key in ('', $4))"
 );
+
+/// 아래로 전하는 멈춤이 작업으로 예약을 닫는 문장에 더하는 조건 — `$4` 시킨 사람.
+pub const WORK_WAKES_COND: &str = concat!(" and ", asked_by!("$4::uuid", "m."));
+
+/// 아래로 전하는 멈춤이 원인 글로 예약을 닫는 문장에 더하는 조건 — `$5` 시킨 사람.
+pub const CAUSE_WAKES_COND: &str = concat!(" and ", asked_by!("$5::uuid", "m."));
 
 fn field<'a>(s: &'a Session, k: &str) -> &'a str {
     s.get(k).and_then(Value::as_str).unwrap_or("")
@@ -231,12 +251,28 @@ mod tests {
             (PLACES_SQL, 1),
             (DELEGATIONS_SQL, 1),
             (WAKES_COND, 1),
+            (WORK_WAKES_COND, 1),
+            (CAUSE_WAKES_COND, 1),
             (super::super::turn_end_judge::FACTS_SQL, 1),
             (super::super::turn_end_judge::LATE_FACTS_SQL, 1),
         ] {
             assert_eq!(sql.matches("principal_account_id and ").count(), reads);
             assert_eq!(sql.matches("shadow_principal_id)").count(), reads, "{sql}");
             assert!(!sql.contains("coalesce(shadow_principal_id"), "{sql}");
+        }
+    }
+
+    /// 감사 줄을 읽는 두 문장이 같은 표지를 본다.
+    #[test]
+    fn both_readers_of_the_stop_line_know_the_marks() {
+        let cond = not_by_requester!();
+        assert!(cond.contains(&format!("'{VIA}' not in")) && cond.contains(MARK));
+        for sql in [
+            super::super::turn_end_judge::FACTS_SQL,
+            super::super::turn_end_judge::LATE_FACTS_SQL,
+            super::super::stop_record::RECORDED_SQL,
+        ] {
+            assert_eq!(sql.matches(cond).count(), 1, "{sql}");
         }
     }
 

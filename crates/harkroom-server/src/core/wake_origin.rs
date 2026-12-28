@@ -343,6 +343,10 @@ pub const TURN_WORK_SQL: &str = "select case when count(*) = 1 then min(l.auth_w
 pub const OWN_WORK_SQL: &str = "select k.id::text from auth_work k \
       where k.id = $1::uuid and k.assignee_account_id = $2::uuid";
 
+/// 일 `$1` 의 담당이 `$2` 이고 시킨 사람이 `$3` 일 때만 그 일.
+pub const ASKED_WORK_SQL: &str = "select k.id::text from auth_work k \
+      where k.id = $1::uuid and k.assignee_account_id = $2::uuid and k.requester_account_id = $3::uuid";
+
 /// 예약 `$1`(`agent_wake.id`)의 일 — 예약을 걸 때 적어 둔 값.
 pub const RESERVED_WORK_SQL: &str =
     "select k.auth_work_id::text from agent_wake k where k.id = $1::uuid";
@@ -1683,6 +1687,8 @@ async fn cancel(conn: &mut PgConnection, work: &str, by: &str, via: &str) -> Opt
 pub enum StopVia {
     /// 사람의 [그만두기].
     Person,
+    /// 소유자·admin 이 아닌 시킨 본인의 [그만두기] — 그 사람이 시킨 일만 취소로 적는다([`ASKED_WORK_SQL`]).
+    Requester,
     /// 일을 넘긴 에이전트의 `turn.cancel`(287).
     Delegator,
 }
@@ -1690,7 +1696,7 @@ pub enum StopVia {
 impl StopVia {
     pub const fn code(self) -> &'static str {
         match self {
-            StopVia::Person => "turn_stop",
+            StopVia::Person | StopVia::Requester => "turn_stop",
             StopVia::Delegator => "delegator_stop",
         }
     }
@@ -1713,6 +1719,8 @@ pub enum Unmarked {
     Split,
     /// 그 에이전트가 그 일의 담당이 아니다 — 적지 않는 것이 맞는 경우다.
     NotOwner,
+    /// 시킨 본인의 멈춤인데 그 일을 시킨 사람이 아니다 — 적지 않는 것이 맞는 경우다.
+    NotAsker,
     /// 읽거나 쓰지 못했다.
     Db,
 }
@@ -1727,6 +1735,7 @@ impl Unmarked {
             Unmarked::NoWork => "no_work",
             Unmarked::Split => "split",
             Unmarked::NotOwner => "not_owner",
+            Unmarked::NotAsker => "not_asker",
             Unmarked::Db => "db_error",
         }
     }
@@ -1758,7 +1767,7 @@ pub fn unmarked_event(
 }
 
 /// `by` 가 `via` 의 길로 멈춘 턴의 일을 취소로 적는다([`STOPPED_TURN_SQL`]). 멈춤 신호가 나간 뒤 부른다. `cause` 는 멈춘 세션의 원인 글이다 —
-/// 없거나 임대와 맞지 않으면, 또 그 에이전트가 그 일의 담당이 아니면 아무 일도 취소하지 않는다. 던지지 않는다. 적지 못했으면
+/// 없거나 임대와 맞지 않으면, 또 그 에이전트가 그 일의 담당이 아니거나 시킨 본인의 멈춤인데 그 일을 시킨 사람이 아니면 아무 일도 취소하지 않는다. 던지지 않는다. 적지 못했으면
 /// 까닭을 로그와 측정([`KIND_CANCEL_UNMARKED`])에 남기고 돌려준다. 이미 취소된 일은 적힌 것이다.
 pub async fn cancel_turn(
     pool: &sqlx::PgPool,
@@ -1816,6 +1825,14 @@ async fn mark_turn(
         .ok_or(Unmarked::Db)?;
     if own.is_empty() {
         return Err(Unmarked::NotOwner);
+    }
+    if via == StopVia::Requester {
+        let asked = read_all(&mut conn, "asked", ASKED_WORK_SQL, &[work, agent, by])
+            .await
+            .ok_or(Unmarked::Db)?;
+        if asked.is_empty() {
+            return Err(Unmarked::NotAsker);
+        }
     }
     cancel(&mut conn, work, by, via.code())
         .await
