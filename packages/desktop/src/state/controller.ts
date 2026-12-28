@@ -37,7 +37,7 @@ import { detectLocale, isLocale, translator, type MessageKey, type Translate } f
 import { errorText } from '../lib/errorText';
 import { notifyThreadTurnsChanged } from '../lib/threadTurns';
 import { keepUiState, readUiCheckEvent } from '../lib/uiChecklist';
-import { noteThreadRoot, refreshThreadRoots } from '../lib/agentTurns';
+import { noteThreadRoot, notifyVisibleTurnsChanged, refreshThreadRoots } from '../lib/agentTurns';
 import { clearRefPreviewsForSession, evictRefPreview, retryFailedRefPreviews } from '../lib/refPreviewCache';
 
 /**
@@ -1372,8 +1372,9 @@ export class Controller {
         this.swallow(this.refreshAccounts({ force: true }));
         break;
       case 'thread.turns.changed':
-        // R1 — 값 없는 신호다. 그 스레드를 보고 있는 띠만 다시 읽는다(`useThreadTurns`).
+        // R1 — 값 없는 신호다. 그 스레드를 보고 있는 띠(`useThreadTurns`)와 일하는 에이전트 수(`useWorkingAgents`)가 다시 읽는다.
         notifyThreadTurnsChanged(e.rootId);
+        notifyVisibleTurnsChanged(this);
         break;
       case 'thread.agent_model.changed':
         this.applyThreadAgentModel(e.threadRootId, e.agentId, e.row);
