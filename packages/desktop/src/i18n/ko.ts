@@ -293,6 +293,8 @@ export const ko = {
   'operatorStartup.banner.openSettings': "실행 기기 열기",
   'operatorStartup.banner.dismiss': '나중에',
   'settings.back': '앱으로 돌아가기',
+  'settings.menu.open': '설정 메뉴 열기',
+  'settings.menu.title': '설정',
   'settings.group.me': '나',
   'settings.group.app': '이 앱',
   'settings.group.runtime': '실행 환경',

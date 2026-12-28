@@ -438,6 +438,8 @@ export const en = {
   'operatorStartup.banner.openSettings': "Open Devices",
   'operatorStartup.banner.dismiss': 'Later',
   'settings.back': 'Back to app',
+  'settings.menu.open': 'Open settings menu',
+  'settings.menu.title': 'Settings',
   'settings.group.me': 'You',
   'settings.group.app': 'This app',
   'settings.group.runtime': 'Where agents run',
