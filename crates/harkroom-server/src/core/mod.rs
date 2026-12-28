@@ -176,6 +176,8 @@ pub mod mandate_line_write;
 pub mod mandate_lines_read;
 pub mod mandate_stamp;
 pub mod mcp;
+pub mod mcp_login_provider;
+pub mod mcp_login_store;
 pub mod measure;
 pub mod mem_hybrid;
 pub mod mem_search;
