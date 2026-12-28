@@ -1596,7 +1596,7 @@ class StringsKo implements Strings {
   @override
   String exchangeCount(int n) => '$n번 주고받음';
   @override
-  String laneWorkLog(int n) => '작업 로그 $n줄';
+  String laneWorkLog(int n) => '작업 기록 $n줄';
   @override
   String bandChipPreviews(int n) => '🎨 $n';
   @override
@@ -1678,7 +1678,7 @@ class StringsKo implements Strings {
   @override
   String get laneSystemAuthor => '시스템';
   @override
-  String get laneBoundary => '여기부터 작업 로그를 따로 접는다 · 위는 표지 없는 옛 글';
+  String get laneBoundary => '여기부터 작업 기록을 따로 접는다 · 위는 표지 없는 옛 글';
 
 
   @override
@@ -1808,7 +1808,7 @@ class StringsKo implements Strings {
   @override
   String get threadStatusStuck => '막힘';
   @override
-  String get threadStatusDone => '완료';
+  String get threadStatusDone => '끝남';
   @override
   String get threadStatusStopped => '멈춤';
   @override

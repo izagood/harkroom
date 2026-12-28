@@ -3192,6 +3192,7 @@ export const ko = {
   'speech.progress.working': '일하는 중',
   'speech.progress.worked': '작업',
   'speech.progress.expand': { other: '{count}줄 펼치기' },
+  'speech.progress.expandLog': { other: '진행 기록 {count}줄 펼치기' },
   'speech.progress.collapse': '접기',
 
   'speech.ask.permission': '허락 요청',
@@ -5493,6 +5494,7 @@ export const ko = {
   'mcpServers.remote.unknown': '상태 모름 — 이 기기가 아직 MCP 상태를 알려 주지 않는다',
   'mcpServers.remote.offline': '오프라인',
   'mcpServers.remote.silent': '상태를 모르는 기기: {devices}',
+  'mcpServers.remote.silentAgents': { other: '켠 에이전트 {count}' },
   'mcpServers.remote.offlineAt': '오프라인 · 마지막 {time}',
   'mcpServers.slots.title': "{host}에서 이미 네 계정으로 {name}에 로그인돼 있다",
   'mcpServers.slots.why': "같은 OAuth 앱(Client ID {tail})으로 이 맥에서도 로그인하면 토큰이 둘이 된다. 이 서비스는 한 사람·한 앱에 토큰을 몇 개만 살려 둬서, 갱신 때 서로 밀어내 한쪽이 끊길 수 있다.",

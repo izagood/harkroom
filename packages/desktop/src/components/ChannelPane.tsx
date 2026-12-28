@@ -844,7 +844,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
             <span data-testid="dm-header-name" title={dmName} className="min-w-0 truncate text-name font-semibold">{dmName}</span>
           </>
         )}
-        {channel?.topic && <span className="truncate text-meta text-fg-subtle">{channel.topic}</span>}
+        {channel?.topic && <span data-testid="channel-topic" className="truncate text-meta text-fg-subtle @max-[20rem]:hidden">{channel.topic}</span>}
         {channel?.repo && <span className="rounded-row bg-surface-sunken px-1.5 text-meta text-fg-muted">{channel.repo}</span>}
         {isArchived && <span className="rounded-row bg-surface-hover px-1.5 text-meta text-fg-muted">{t('channel.header.archived')}</span>}
         {/* 검색은 ⌘K 로도 열리지만 단축키만으로는 보이지 않는다(#258). 헤더 버튼은
@@ -959,7 +959,8 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
            jsdom 은 레이아웃을 재지 않아 `scrollHeight` 가 늘 0 이다. 글자로는 잡을 수
            없는 상자다(안에 대화가 다 들어 있다). */
         data-testid="channel-scroll"
-        className="flex-1 overflow-y-auto py-2"
+        // 글도 글쓰기 칸과 같은 960px 까지만 — 스크롤 막대는 창 끝에 남긴다.
+        className="flex-1 overflow-y-auto py-2 [&>*]:max-w-[960px]"
       >
         {/* 뒤채움 중에는 숨긴다 — 곧 그 구간이 채워져 사라질 버튼이다(#1226 designer n2). */}
         {/* 한 줄도 못 받은 채 실패했으면 버튼 위 한 줄이 아니라 화면이 말한다(시안 11판). */}

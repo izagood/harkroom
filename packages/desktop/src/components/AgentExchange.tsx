@@ -158,12 +158,12 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
   ].filter((x): x is string => x !== null).join(' · ');
 
   const renderSlots = (part: Slot[]) => (lane ? (
-    <LaneLogList items={part} look={channelLane ? 'posts' : 'thread'} inThread={inThread} viewAll={viewAll} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
+    <LaneLogList items={part} look={channelLane ? 'posts' : 'thread'} inThread={inThread} viewAll={viewAll} runningBelow={runningBelow} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
   ) : (
     <div className="border-l-2 border-border-agent">
       {/* 진행은 원래 자리에 **평소의 진행 줄** 그대로 선다(판정 ③) — 따로 조판하지 않는다. */}
       {part.map((it) => (it.kind === 'progress'
-        ? <ProgressRow key={it.messages[0]!.id} messages={it.messages} endedAt={it.endedAt} />
+        ? <ProgressRow key={it.messages[0]!.id} messages={it.messages} endedAt={it.endedAt} saidBelow={runningBelow?.has(it.messages[0]!.authorId)} keepLine />
         : (
           <MessageItem
             key={it.message.id}
@@ -265,7 +265,7 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
   }
 
   return (
-    <div data-testid="agent-exchange" data-open="false" data-lane={lane ? 'work' : undefined} className="px-4 py-0.5">
+    <div data-testid="agent-exchange" data-open="false" data-lane={lane ? 'work' : undefined} className="@container px-4 py-0.5">
       {/*
         **줄 전체가 손잡이다.** 문서: *"지금은 긴 메타 줄 맨 끝의 세 글자가 유일한
         손잡이다."* 실측하면 이 `<button>` 은 처음부터 줄 전체를 감쌌으므로 클릭 자체는
@@ -330,10 +330,11 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
             "정해졌다"로 읽히지 않는다. 색은 결론과 같다(이름은 subtle, 글은 muted).
           */
           <>
-            <span className="min-w-0 truncate text-fg-subtle">
+            {/* 좁은 작업 기록 줄에서는 조각만 남으므로 숨긴다 — 줄 수·참여자·시각이 남는다. */}
+            <span className={`min-w-0 truncate text-fg-subtle ${lane ? '@max-[24rem]:hidden' : ''}`}>
               · {accounts[lastLine.authorId]?.handle ?? '…'}:
             </span>
-            <span data-testid="exchange-last-line" className="min-w-0 truncate text-fg-muted">
+            <span data-testid="exchange-last-line" className={`min-w-0 truncate text-fg-muted ${lane ? '@max-[24rem]:hidden' : ''}`}>
               {'text' in lastLine
                 ? lastLine.text
                 : t('speech.exchange.attachments', { count: lastLine.attachments })}

@@ -40,14 +40,14 @@ export function AgentWaits({ snapshot, accounts, titleOf, placeOf, onOpenThread,
   if (snapshot.kind === 'checking') return null;
   if (snapshot.kind === 'unknown') {
     return (
-      <section data-testid="agent-waits" className="px-5 pb-4">
+      <section data-testid="agent-waits" className="max-w-[960px] px-5 pb-4">
         <ErrorState frame="box" testId="agent-waits-unknown" title={t('agentWaits.unknown')} raw={{ label: t('agentTurns.unknownRaw'), text: snapshot.reason }} />
       </section>
     );
   }
   if (!snapshot.wakes.length) return null;
   return (
-    <section data-testid="agent-waits" aria-labelledby="agent-waits-title" className="px-5 pb-4">
+    <section data-testid="agent-waits" aria-labelledby="agent-waits-title" className="max-w-[960px] px-5 pb-4">
       <h3 id="agent-waits-title" className="pb-2 text-sub font-semibold text-fg-muted">{t('agentWaits.title', { n: snapshot.wakes.length })}</h3>
       <ul className="divide-y divide-border rounded-card border border-border bg-surface-raised">
         {snapshot.wakes.map((wake) => {

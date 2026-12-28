@@ -24,7 +24,7 @@ import { useWindowKey } from '../state/windowView';
 /** 빈 배열 리터럴을 매 렌더 새로 만들지 않는다. */
 const NO_TEAMS_FALLBACK: never[] = [];
 
-export function ProgressRow({ messages, endedAt = null, saidBelow = false }: {
+export function ProgressRow({ messages, endedAt = null, saidBelow = false, keepLine = false }: {
   messages: MessageRow[];
   /**
    * 이 진행이 끝난 시각(`progressGroup.ts::Slot` 참고). 있으면 **과거로 그린다** —
@@ -37,6 +37,8 @@ export function ProgressRow({ messages, endedAt = null, saidBelow = false }: {
   endedAt?: string | null;
   /** 같은 에이전트의 「일하는 중」을 목록 끝줄이 이미 말한다 — 여기서는 되풀이하지 않고 접힌 기록만 남긴다. */
   saidBelow?: boolean;
+  /** 펼친 띠 안이면 참 — 되풀이할 말이 없어도 줄을 남긴다. 빼면 펼친 자리가 빈다. */
+  keepLine?: boolean;
 }) {
   /**
    * 강조 점프의 대상이 이 묶음 안이면 **펼치고 그 줄을 보인다**(원인 3 — `AgentExchange` 의
@@ -91,7 +93,7 @@ export function ProgressRow({ messages, endedAt = null, saidBelow = false }: {
   const name = author?.handle ?? '…';
   const quiet = saidBelow && !끝났다;
   // 펼칠 것도 없으면 줄째 뺀다. 찾아온 줄(강조)이면 남긴다.
-  if (quiet && messages.length === 1 && !open) return null;
+  if (quiet && messages.length === 1 && !open && !keepLine) return null;
 
   return (
     <div data-testid="progress-row" className="px-4 py-0.5">
@@ -121,7 +123,7 @@ export function ProgressRow({ messages, endedAt = null, saidBelow = false }: {
           >
             {open
               ? t('speech.progress.collapse')
-              : t('speech.progress.expand', { count: messages.length })}
+              : t(quiet ? 'speech.progress.expandLog' : 'speech.progress.expand', { count: messages.length })}
           </button>
         )}
         {/*

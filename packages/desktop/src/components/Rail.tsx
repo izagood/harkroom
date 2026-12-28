@@ -435,7 +435,7 @@ function RailButton({ cell, active, badge, countInName, onClick, t }: {
         <span
           aria-hidden="true"
           data-testid={`${cell.testId}-badge`}
-          className="absolute -right-1 -top-1 min-w-4 rounded-full bg-accent px-1 text-center text-meta font-semibold leading-4 text-fg-on-strong"
+          className="absolute -right-1 -top-1 min-w-4 rounded-full bg-accent px-1 text-center text-meta font-semibold leading-4 ring-2 ring-surface-rail text-fg-on-strong"
         >
           {badge > 99 ? '99+' : badge}
         </span>
