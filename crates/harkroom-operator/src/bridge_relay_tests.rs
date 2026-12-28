@@ -121,6 +121,7 @@ fn handler(tag: &str, server: &Arc<Server>, relay: RelayMode) -> (Arc<LinkHandle
         merge: None,
         poll_stopped: Arc::new(OnceLock::new()),
         cleanup_owners: Arc::new(OnceLock::new()),
+        mcp_rejected: Arc::new(OnceLock::new()),
         lane,
         work_claims: Arc::new(OnceLock::new()),
         lane_gate_log: GateLog::default(),

@@ -163,7 +163,7 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
   };
 
   const rows = Array.isArray(skills) ? skills : [];
-  const handleOf = (accountId: string) => accounts[accountId]?.handle ?? null;
+  const handleOf = (accountId: string) => { const a = accounts[accountId]; return a && !a.deleted ? a.handle : null; };
   const proposer = (accountId: string) => {
     const handle = handleOf(accountId);
     return handle ? t('skills.proposedBy', { handle }) : t('skills.proposedByGone');

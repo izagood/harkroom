@@ -80,7 +80,7 @@ describe('작업 로그 접힌 줄 (CL-5 화면)', () => {
     ];
     render(<AgentExchange messages={rows} lane inThread />);
     const toggle = screen.getByTestId('agent-exchange-toggle');
-    expect(toggle.textContent).toContain('작업 로그 2줄');
+    expect(toggle.textContent).toContain('작업 기록 2줄');
     expect(toggle.textContent).not.toContain('주고받음');
     fireEvent.click(toggle);
     const list = screen.getAllByTestId('lane-log-row');
@@ -193,7 +193,7 @@ describe('작업 로그 접힌 줄 (CL-5 화면)', () => {
       expect(screen.queryByTestId('exchange-participants')).toBeNull();
       // 앞뒤가 같은 오전이면 뒤쪽 오전은 뺀다(designer #2954 n3)
       // (노드 ICU 판에 따라 ko 오전이 「AM」으로 나와서 둘 다 받는다)
-      expect(period).toMatch(/^(오전|AM) 12:10–02:08 /);
+      expect(period).toMatch(/^· (오전|AM) 12:10–02:08 /);
       fireEvent.click(screen.getByTestId('agent-exchange-toggle'));
       // 펼쳐도 띠의 기간·수는 남는다(n1)
       expect(screen.getByTestId('lane-period').textContent).toContain('위임 18');
