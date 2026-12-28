@@ -23,7 +23,7 @@ export function SettingsPage({ section, description, width = 'default', layout, 
   if (layout) {
     return (
       <SettingsWrap layout={layout} className="py-10">
-        <SettingsHeader section={section} description={description} measure action={action} />
+        <SettingsHeader section={section} description={description} measure={layout !== 'page'} action={action} />
         {children}
       </SettingsWrap>
     );
@@ -237,7 +237,7 @@ export function DangerZone({ title, testId, children }: {
  */
 export function SettingsHeader({ section, description, className = '', measure = false, action }: {
   section: SectionId; description?: ReactNode; className?: string;
-  /** 부제를 68ch 에서 끊는다(규칙 ⑤). `layout` 으로 넓힌 화면만 켠다 — 640px 화면은 이미 그 안이다. */
+  /** 부제를 68ch 에서 끊는다(규칙 ⑤). 넓은 꼴(`cards`·`list`)용이다 — `page` 는 상한 1024px 안에서 설명을 한 줄로 둔다(시안 10판). */
   measure?: boolean;
   action?: ReactNode;
 }) {
@@ -248,7 +248,7 @@ export function SettingsHeader({ section, description, className = '', measure =
         <h2 className="text-title font-semibold text-fg">{t(navKey(section))}</h2>
         {action}
       </div>
-      <p className={measure ? 'mt-1 mb-8 max-w-[68ch] text-fg-subtle' : 'mt-1 mb-8 text-fg-subtle'}>{description ?? ''}</p>
+      <p className={measure ? 'mt-1 mb-8 max-w-[68ch] text-fg-subtle' : 'mt-1 mb-8 break-keep text-fg-subtle'}>{description ?? ''}</p>
     </div>
   );
 }

@@ -29,6 +29,6 @@ describe('카드형 화면이 꼴을 쓴다', () => {
 
   it('AI configuration 두 단추는 12px(text-meta)이다', () => {
     const s = read('AgentsSettings.tsx');
-    expect(s.match(/flex-1 rounded-row px-3 py-2 text-meta \$\{customized/g)?.length).toBe(2);
+    expect(s.match(/flex-1 rounded-row border px-3 py-2 text-meta \$\{customized/g)?.length).toBe(2);
   });
 });

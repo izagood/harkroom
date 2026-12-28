@@ -1091,6 +1091,8 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
             {t('channel.pane.archived')}
           </div>
         ) : (
+          // 글쓰기 칸은 960px 까지만 — 넓은 창에서 한 줄이 끝없이 길어지지 않게 한다(스레드와 같은 상한).
+          <div data-testid="channel-composer-column" className="w-full max-w-[960px]">
           <Composer
             scopeKey={activeChannelId}
             channelId={activeChannelId}
@@ -1110,6 +1112,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
               ? getCommunityController(communityId).send(body, attachmentIds, activeChannelId, agentModels)
               : getCommunityController(communityId).send(body, attachmentIds, activeChannelId))}
           />
+          </div>
         )}
       </div>
       </div>
