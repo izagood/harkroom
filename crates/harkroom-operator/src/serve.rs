@@ -925,6 +925,10 @@ pub fn spawn_server_link(
             |m| m.oauth(),
         );
         crate::mcp_token_push::start(std::sync::Arc::clone(&oauth), operator_dir.join("mcp"));
+        let _ = bridge.mcp_rejected.set(crate::mcp_token_push::on_rejected(
+            std::sync::Arc::clone(&oauth),
+            operator_dir.join("mcp"),
+        ));
         let missing_mcp = crate::community::MissingMcp::default();
         let started_missing = std::sync::Arc::clone(&missing_mcp);
         let deps = SystemDeps {
