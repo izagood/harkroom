@@ -22,7 +22,8 @@
 //!   돌아간다([`watch_lead`]).
 //! - 한도 대기([`stopped_work`]): 멈춘 턴의 일을 예약에 적는다. 대기 줄은 스레드마다 갈래 하나에 하나이고, 다른 일이
 //!   기대면 그 예약의 일을 비운다([`lean_on_wait`]).
-//! - 목적 다시 알림([`recalled`]): 방금 끝난 턴의 일이 알리는 목적과 같은 갈래일 때만. 턴 없이 훑어서 부르는 알림은 비운다.
+//! - 목적 다시 알림([`recalled`]): 알림의 종류([`Reminder`])마다 다르다. 턴이 끝나 부르면 그 턴의 일, 계획판을 훑어 부르면 그 스레드에서 같은
+//!   사람이 이 에이전트에게 시킨 최근 일([`SWEPT_WORK_SQL`]), 보고처로 부르면 닫힌 부름을 건 자기 일이다. 목적의 일이 멈췄으면 어느 것이든 비운다.
 //! - 계획 자동 진행([`plan_auto`]): 켠 글이 관리 에이전트에게 세운 뿌리 일. 지금 켜져 있을 때만이다.
 //! - 스위치 시험: 시험을 연 턴의 일을 시험 행에 적어 두고 결과 알림이 잇는다. 자동화는 사람의 일에 잇지 않는다(늘 빈다).
 //! - 취소된 일의 감시·예약은 끊지 않고 그 일을 적은 채 깨운다 — 권한 판정이 그 자리에서 막는다. 취소는 일의 원본에서 읽는다
@@ -514,6 +515,117 @@ pub const GOAL_WORK_SQL: &str = "select k.id::text from auth_work k \
         and case when $3::text <> '' then k.delegation_id = nullif($3, '')::uuid \
                  else k.parent_id is null and k.source_message_id = nullif($2, '')::uuid end";
 
+/// 일 `$1`(별칭 `k` 의 칸)에서 뿌리까지 든 담당 소유자들 — 하나라도 모르거나 뿌리에 닿지 못하면 null.
+macro_rules! owners {
+    ($id:literal) => {
+        concat!(
+            "(with recursive o as (\
+               select c.id, c.parent_id, c.assignee_owner_id from auth_work c where c.id = ",
+            $id,
+            " union \
+               select p.id, p.parent_id, p.assignee_owner_id from o join auth_work p on p.id = o.parent_id) \
+             select case when bool_or(o.parent_id is null) and count(*) = count(o.assignee_owner_id) \
+                    then string_agg(distinct o.assignee_owner_id::text, ',') end from o)"
+        )
+    };
+}
+
+/// 일 `$1` 의 묶음 — 시킨 사람, 뿌리 일의 스레드, 뿌리까지 든 담당 소유자들. 갈래([`LANE_SQL`])와 달리 처음 시킨 스레드를 넣고, 소유자를
+/// 하나라도 모르면 비운다. 갈래는 감시 표에 적히는 값이라 거기에 더하지 않는다.
+pub const BUNDLE_SQL: &str = concat!(
+    "select k.requester_account_id::text || ':' || r.thread_root_id::text || ':' || ",
+    owners!("k.id"),
+    " from auth_work k join auth_work r on r.id = k.root_id and r.parent_id is null where k.id = $1::uuid"
+);
+
+/// 스레드 `$2` 에서 사람이 에이전트 `$1` 에게 시킨 뿌리 일 가운데 가장 최근 것 — 그 일들을 모두 한 사람이 시켰고 담당 소유자도 하나이며, 목적
+/// 글 `$3` 도 그 사람이 썼을 때만. 그 스레드에서 이 에이전트를 깨운 글이나 카드 답에 다른 사람의 것이 있거나, 다른 사람이 시킨 일로 깬 적이
+/// 있으면 비운다. 일을 남기지 않는 글(고친 글·예약 글 등)도 세도록 취소된 깨움까지 본다.
+pub const SWEPT_WORK_SQL: &str = "with mine as materialized (\
+       select k.id, k.requester_account_id as who, k.assignee_owner_id as owner, k.created_at from auth_work k \
+        where k.thread_root_id = $2::uuid and k.assignee_account_id = $1::uuid and k.parent_id is null), \
+     pick as (select m.id, m.who from mine m order by m.created_at desc, m.id desc limit 1) \
+     select p.id::text from pick p \
+       join message g on g.id = $3::uuid and g.author_id = p.who \
+      where (select count(distinct m.who) = 1 and count(distinct m.owner) = 1 and count(*) = count(m.owner) from mine m) \
+        and not exists (select 1 from message t \
+              join wake w on w.message_id = t.id and w.account_id = $1::uuid \
+              left join account a on a.id = t.author_id \
+              left join account b on b.id::text = t.meta->'ask'->>'answeredBy' \
+              left join auth_work k on k.id = w.auth_work_id \
+             where (t.id = $2::uuid or t.thread_root_id = $2::uuid) \
+               and ((a.kind is distinct from 'agent' and t.author_id <> p.who) \
+                 or (b.kind is distinct from 'agent' and t.meta->'ask'->>'answeredBy' <> p.who::text) \
+                 or (w.auth_work_id is not null and k.requester_account_id is distinct from p.who)))";
+
+/// 담당 일 `k`(그 위임의 담당 항목 `i`)가 새 위임으로 대체됐을 때 이어받은 일들 — 넘긴 쪽·담당·스레드가 같고, 대체와 같은 트랜잭션에서 섰으며
+/// (`created_at` = `closed_at`), 시킨 사람과 소유자들이 같은 것. 새 위임이 `report` 인지 `reply` 인지는 가리지 않는다.
+macro_rules! heirs {
+    () => {
+        concat!(
+            "select nk.id from team_delegation d \
+               join team_delegation nd on nd.lead_account_id = d.lead_account_id and nd.thread_root_id = d.thread_root_id \
+                and nd.created_at = i.closed_at and nd.id <> d.id \
+               join auth_work nk on nk.delegation_id = nd.id and nk.assignee_account_id = k.assignee_account_id \
+              where d.id = k.delegation_id and i.outcome = 'closed' and i.closed_reason = 'superseded' \
+                and i.closed_by_message_id is null and nk.requester_account_id = k.requester_account_id \
+                and ",
+            owners!("nk.id"),
+            " = ",
+            owners!("k.id")
+        )
+    };
+}
+
+/// 스레드 `$1` 에서 시킨 일과 거기서 뻗어 나간 일(다른 스레드의 것도) 가운데 일 `$2` 가 선 뒤에 멈춘 것이 있나 — 있으면 `true`, 모르는 것이
+/// 있으면 null, 모두 확인됐을 때만 `false`.
+///
+/// 멈춤은 [`CANCELED_SQL`] 과 같은 뜻이되 줄마다 **자기 멈춤만** 본다(위쪽 일은 제 줄에서 센다). 새 위임으로 대체된 것은 이어받은 일이 살아
+/// 있으면 멈춤이 아니다: 이어받은 일과 그 위쪽(`strict`)은 언제 멈췄든 멈춤으로 세고, 또 대체됐으면 끝까지 따라간다. 대체됐어도 턴이 멈췄거나
+/// 담당이 꺼졌던 일은 멈춤이다.
+pub const STOPPED_SINCE_SQL: &str = concat!(
+    "with recursive pick as materialized (select k.created_at as at from auth_work k where k.id = $2::uuid), \
+     need as (\
+       select k.id, false as strict from auth_work r join auth_work k on k.root_id = r.id \
+        where r.thread_root_id = $1::uuid and r.parent_id is null \
+       union \
+       select x.id, true from need n join auth_work k on k.id = n.id cross join pick \
+         left join team_delegation_item i on i.delegation_id = k.delegation_id and i.delegate_account_id = k.assignee_account_id \
+         cross join lateral (\
+           select k.parent_id as id where n.strict and k.parent_id is not null \
+           union all \
+           select h.id from (",
+    heirs!(),
+    ") h where n.strict or i.closed_at >= pick.at) x), \
+     seen as (\
+       select n.strict, pick.at, k.canceled_at, a.disabled_at, i.closed_at, \
+              case when k.created_at <= a.last_off_at then a.last_off_at end as off_at, \
+              a.id is not null and (k.delegation_id is null or (i.delegation_id is not null and (i.outcome is null \
+                or i.outcome in ('canceled', 'timeout', 'reported', 'done', 'failed', 'closed')))) as known, \
+              coalesce(i.outcome in ('canceled', 'timeout') \
+                or (i.outcome is not null and i.closed_by_message_id is null), false) as ended, \
+              exists (",
+    heirs!(),
+    ") as replaced \
+         from need n join auth_work k on k.id = n.id cross join pick \
+         left join account a on a.id = k.assignee_account_id \
+         left join team_delegation_item i on i.delegation_id = k.delegation_id and i.delegate_account_id = k.assignee_account_id) \
+     select case when bool_or((s.canceled_at is not null and (s.strict or s.canceled_at >= s.at)) \
+                           or (s.disabled_at is not null and (s.strict or s.disabled_at >= s.at)) \
+                           or (s.off_at is not null and (s.strict or s.off_at >= s.at)) \
+                           or (s.ended and (s.strict or coalesce(s.closed_at, 'infinity') >= s.at) \
+                               and not (s.replaced and s.canceled_at is null and s.disabled_at is null and s.off_at is null))) \
+                 then 'true' \
+                 when bool_and(s.known) then 'false' end \
+       from seen s"
+);
+
+/// 일 `$1` 을 시킨 사람이 글 `$2` 의 글쓴이인가. `$3` 이 참이면 그 일의 뿌리가 그 글과 같은 스레드의 것이기도 해야 한다.
+pub const ASKED_BY_SQL: &str = "select 'true' from auth_work k \
+       join auth_work r on r.id = k.root_id and r.parent_id is null \
+       join message g on g.id = $2::uuid and g.author_id = r.requester_account_id \
+      where k.id = $1::uuid and (not $3::bool or r.thread_root_id = coalesce(g.thread_root_id, g.id))";
+
 /// 스레드 `$1` 의 계획판에 지금 켜져 있는 자동 진행의 근거 글이 관리 에이전트에게 세운 뿌리 일 — 켠 사람이 `$2` 일 때만.
 pub const PLAN_AUTO_WORK_SQL: &str = "select k.id::text from thread_plan p \
        join auth_work k on k.source_message_id = p.auto_source and k.parent_id is null \
@@ -997,26 +1109,120 @@ pub async fn lean_on_wait(
     Some(false)
 }
 
-/// 목적 다시 알림이 잇는 일 — 방금 끝난 턴(임대 `lease`)의 일이, 알리는 목적([`GOAL_WORK_SQL`])과 같은 갈래일 때만 그 턴의 일이다.
-/// `source`·`delegation` 은 작업 판의 값이라 **견주기만** 한다. 작업 판의 목적 글은 근삿값일 수 있어 그것만으로는 일을 정하지 않는다.
-pub async fn recalled(
+/// 목적 다시 알림을 낳은 것 — 종류마다 잇는 일이 다르다([`recalled`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reminder<'a> {
+    /// 턴이 끝났다 — 그 턴의 임대 id.
+    TurnEnd(&'a str),
+    /// 턴 없이 계획판을 훑었다.
+    Sweep,
+    /// 닫힌 부름의 결과를 보고처에 알릴 차례다 — 그 위임 id.
+    ReportTo(&'a str),
+}
+
+/// 알리는 목적의 일([`GOAL_WORK_SQL`]). 바깥 `None` 은 못 읽음, 안쪽 `None` 은 기록이 없음이다.
+async fn goal_work(
     conn: &mut PgConnection,
     agent: &str,
-    lease: &str,
     source: Option<&str>,
     delegation: Option<&str>,
-) -> Option<String> {
-    let ended = lease_id_work(conn, lease, agent, false).await;
-    let (ended_lane, ended) = with_lane(conn, agent, ended).await?;
-    let goal = read(
+) -> Option<Option<String>> {
+    if !ready() {
+        return None;
+    }
+    let found = read_all(
         conn,
         "goal",
         GOAL_WORK_SQL,
         &[agent, source.unwrap_or(""), delegation.unwrap_or("")],
     )
+    .await?;
+    Some(found.into_iter().next().flatten())
+}
+
+/// 일의 묶음([`BUNDLE_SQL`]).
+async fn bundle(conn: &mut PgConnection, work: &str) -> Option<String> {
+    read(conn, "bundle", BUNDLE_SQL, &[work]).await
+}
+
+/// 스레드 `thread` 에서 목적 글 `source` 를 쓴 사람이 `agent` 에게 시킨 최근 일([`SWEPT_WORK_SQL`]) — 그 일이 살아 있고, 그 뒤에 멈춘 일이
+/// 없을 때만([`STOPPED_SINCE_SQL`]).
+async fn swept(conn: &mut PgConnection, agent: &str, thread: &str, source: &str) -> Option<String> {
+    use sqlx::Connection;
+    let work = read(conn, "swept", SWEPT_WORK_SQL, &[agent, thread, source]).await?;
+    if canceled(conn, &work).await != Some(false) {
+        return None;
+    }
+    // 줄마다 도는 조각이 많아 계획 비용이 크게 잡히고, 그러면 읽기(수십 ms)보다 JIT 컴파일(1초 남짓)이 길다 — 이 읽기에서만 끈다.
+    let mut tx = conn.begin().await.ok()?;
+    sqlx::query("set local jit = off")
+        .execute(&mut *tx)
+        .await
+        .ok()?;
+    let stopped = read(
+        &mut tx,
+        "stopped since",
+        STOPPED_SINCE_SQL,
+        &[thread, &work],
+    )
     .await;
-    let (goal_lane, _) = with_lane(conn, agent, goal).await?;
-    (goal_lane == ended_lane).then_some(ended)
+    tx.commit().await.ok()?;
+    (stopped? == "false").then_some(work)
+}
+
+/// 목적 다시 알림이 잇는 일. `source`·`delegation` 은 작업 판의 값이라 **견주기만** 한다 — 근삿값일 수 있어 그것만으로는 일을 정하지 않는다.
+/// 목적의 일이 기록돼 있으면 살아 있음이 확실할 때만 잇는다. 하나라도 어긋나거나 못 읽으면 비운다.
+///
+/// - [`Reminder::TurnEnd`]: 끝난 턴의 일. 목적의 일과 같은 갈래이거나, 목적의 일이 기록돼 있지 않으면 [`swept`] 가 고른 일과 같은 묶음일
+///   때만. 끝난 턴의 일이 비었으면 다른 일로 채우지 않는다.
+/// - [`Reminder::Sweep`]: [`swept`] 가 고른 일. 목적의 일이 기록돼 있으면 그것과 같은 묶음일 때만.
+/// - [`Reminder::ReportTo`]: 그 부름을 건 자기 일([`delegation_done`]). 목적 글을 쓴 사람이 시킨 일일 때만.
+///
+/// 넘겨받은 목적(`delegation` 이 있음)은 [`swept`] 로 정하지 않는다.
+pub async fn recalled(
+    conn: &mut PgConnection,
+    agent: &str,
+    thread: &str,
+    by: Reminder<'_>,
+    source: Option<&str>,
+    delegation: Option<&str>,
+) -> Option<String> {
+    let goal = goal_work(conn, agent, source, delegation).await?;
+    if let Some(g) = &goal
+        && canceled(conn, g).await != Some(false)
+    {
+        return None;
+    }
+    let own_goal = source.filter(|_| delegation.is_none());
+    match by {
+        Reminder::TurnEnd(lease) => {
+            let ended = lease_id_work(conn, lease, agent, false).await;
+            let (ended_lane, ended) = with_lane(conn, agent, ended).await?;
+            let same = match goal {
+                Some(g) => with_lane(conn, agent, Some(g)).await?.0 == ended_lane,
+                None => {
+                    let recent = swept(conn, agent, thread, own_goal?).await?;
+                    bundle(conn, &recent).await? == bundle(conn, &ended).await?
+                }
+            };
+            same.then_some(ended)
+        }
+        Reminder::Sweep => {
+            let recent = swept(conn, agent, thread, own_goal?).await?;
+            let same = match goal {
+                Some(g) => bundle(conn, &recent).await? == bundle(conn, &g).await?,
+                None => true,
+            };
+            same.then_some(recent)
+        }
+        Reminder::ReportTo(call) => {
+            let work = delegation_done(conn, agent, &[call.to_owned()])
+                .await
+                .work?;
+            read(conn, "asked by", ASKED_BY_SQL, &[&work, source?, "false"]).await?;
+            Some(work)
+        }
+    }
 }
 
 /// 계획 자동 진행 줄로 관리 에이전트를 깨울 때([`PLAN_AUTO_WORK_SQL`]). `by` 는 그 줄의 글쓴이(켠 사람)다.
@@ -1181,8 +1387,29 @@ async fn mark_turn(
         .ok_or(Unmarked::Db)
 }
 
+/// 닫는 목적(글 `source`, 그 일 `root`)과 함께 취소할, 카드를 부른 턴(임대 `lease`)의 일 — 견주기만 한다.
+async fn goal_turn(
+    conn: &mut PgConnection,
+    agent: &str,
+    source: &str,
+    root: Option<&str>,
+    lease: &str,
+) -> Option<String> {
+    let turn = lease_id_work(conn, lease, agent, false).await;
+    let (turn_lane, turn) = with_lane(conn, agent, turn).await?;
+    let same = match root {
+        Some(r) => with_lane(conn, agent, Some(r.to_owned())).await?.0 == turn_lane,
+        None => read(conn, "asked by", ASKED_BY_SQL, &[&turn, source, "true"])
+            .await
+            .is_some(),
+    };
+    same.then_some(turn)
+}
+
 /// 사람 `by` 가 멈춤 카드로 닫은 목적의 일을 취소로 적는다 — 그 목적 글 `source` 가 담당 `agent` 에게 세운 뿌리 일과, 카드를 부른 턴
-/// (임대 `lease`)의 일이 같은 갈래면 그것도([`recalled`]). 카드의 답과 같은 트랜잭션에서, 실제로 닫았을 때만 부른다.
+/// (임대 `lease`)의 일이 같은 갈래면 그것도. 목적의 일이 기록돼 있지 않으면, 그 턴의 일이 목적 글의 스레드에서 그 글쓴이가 시킨 것일 때만
+/// 취소한다. 이미 멈춘 목적이어도, 그 스레드에 다른 사람의 글이 있어도 적는다 — [`recalled`] 의 조건을 여기에 걸지 않는다.
+/// 카드의 답과 같은 트랜잭션에서, 실제로 닫았을 때만 부른다.
 pub async fn cancel_goal(
     conn: &mut PgConnection,
     agent: &str,
@@ -1190,8 +1417,10 @@ pub async fn cancel_goal(
     lease: Option<&str>,
     by: &str,
 ) {
-    let root = read(conn, "goal", GOAL_WORK_SQL, &[agent, source, ""]).await;
-    let turn = recalled(conn, agent, lease.unwrap_or(""), Some(source), None).await;
+    let Some(root) = goal_work(conn, agent, Some(source), None).await else {
+        return;
+    };
+    let turn = goal_turn(conn, agent, source, root.as_deref(), lease.unwrap_or("")).await;
     for w in [root, turn].into_iter().flatten() {
         cancel(conn, &w, by, "goal_close").await;
     }
