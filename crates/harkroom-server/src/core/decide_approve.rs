@@ -31,6 +31,7 @@ use super::mandate_line_write::{
 };
 use super::msg_read::is_uuid;
 use super::permission_card::{offers, offers_standing};
+use super::readiness::Gate;
 use harkroom_proto::tool_rules::{ExactCommandVerdict, validate_exact_command};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -538,6 +539,8 @@ struct Grant {
     merge_denial: Option<String>,
     /// 7일을 묶을 위치 — 묶지 않는 허가이거나 꺼져 있으면 `None`([`super::grant_place`]).
     place: Option<super::grant_place::Place>,
+    /// 허가 줄에 시킨 사람을 적는가([`super::grant_key`]) — 판정할 때 읽은 값을 쓸 때까지 쓴다.
+    by_principal: bool,
 }
 
 fn stop(status: u16, code: &'static str, message: impl Into<String>) -> Step {
@@ -731,6 +734,14 @@ async fn step(
         // rust_takes 가 거른다 — 여기 오면 맡지 않는다(쓰기 전).
         _ => return Ok(Step::Stop(ApproveOutcome::HandToTs)),
     };
+    // 7일 허가를 시킨 사람별로 가르는데 그 칸을 아직 확인하지 못했으면 새로 주지 않는다. 1회·이번 실행과 위임장의 줄만 쓰는 승인은 그대로다.
+    let writes_grant = !turn && !line_only && (week || locked.kind != "command");
+    let by_principal = match super::grant_key::gate(args.agent_id) {
+        Gate::Waiting if writes_grant => {
+            return Ok(stop(409, "not_grantable", NOT_GRANTABLE_MESSAGE));
+        }
+        g => g == Gate::Open,
+    };
     // 위치에 묶어야 하는 7일 — 요청 줄에 위치가 없으면 저장하지 않고, 있으면 그 위치째로만 저장한다.
     let place = if week || (locked.kind == "tool" && !turn) {
         let rule = if week {
@@ -790,6 +801,7 @@ async fn step(
         candidates,
         merge_denial,
         place,
+        by_principal,
     })))
 }
 
@@ -825,6 +837,7 @@ pub async fn approve_write(
         candidates,
         merge_denial,
         place,
+        by_principal,
     } = g;
     let locked = &locked;
     let (now, now_iso, expires, expires_iso): (String, String, String, String) =
@@ -925,7 +938,7 @@ pub async fn approve_write(
         command_grant_id = Some(id);
     } else if locked.kind == "merge" && !line_only {
         // TS: capability `repo.merge`, scope 는 저장한 꼴(`repo:owner/name`) 그대로.
-        let principal = grant_principal(conn, args).await?;
+        let principal = grant_principal(conn, args, by_principal).await?;
         if as_owner {
             let mut q = sqlx::query(match &principal {
                 Some(_) => super::grant_key::UPSERT_MERGE_GRANT,
@@ -964,7 +977,7 @@ pub async fn approve_write(
             return Ok(ApproveOutcome::HandToTs);
         };
         let scope = format!("tool:{ch}:{rule}");
-        let principal = grant_principal(conn, args).await?;
+        let principal = grant_principal(conn, args, by_principal).await?;
         if let Some(p) = &place {
             let row = super::grant_place::Row {
                 agent: args.agent_id,
@@ -1303,8 +1316,9 @@ async fn can_approve(
 async fn grant_principal(
     conn: &mut PgConnection,
     args: ApproveArgs<'_>,
+    by_principal: bool,
 ) -> sqlx::Result<Option<String>> {
-    if !super::grant_key::on(args.agent_id) {
+    if !by_principal {
         return Ok(None);
     }
     sqlx::query_scalar(super::grant_key::REQUEST_PRINCIPAL_SQL)

@@ -10,6 +10,7 @@
 //! - 위치가 적힌 줄은 턴에 싣는 규칙([`super::grant_key`] 의 읽기)에 들지 않는다. 명령을 실행하기 직전에 그 위치로 [`find`] 가 찾는다.
 //! - 위치 없이 이미 준 것은 [`leftover`] 가 정한다: 앞부분 꼴은 싣지 않고, 정확 꼴은 원래 기한과 켠 날부터 7일 가운데 빠른 쪽까지다.
 use super::approval_line::{self, NoWeek};
+use super::readiness::Gate;
 use harkroom_proto::command_line::Longest;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
@@ -76,45 +77,24 @@ pub async fn prepare(read: &PgPool, write: &PgPool) -> sqlx::Result<Vec<String>>
     Ok(missing)
 }
 
-const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// [`prepare`] 를 한 번 부르고, 모자라거나 실패하면 될 때까지 뒤에서 되풀이한다. 되면 [`spawn_cap`] 을 한 번 띄운다.
+/// [`prepare`] 를 될 때까지 되풀이한다. 되면 [`spawn_cap`] 을 한 번 띄운다.
 pub async fn watch(read: PgPool, write: PgPool) {
-    watch_every(read, write, CHECK_EVERY).await;
+    watch_every(read, write, super::readiness::CHECK_EVERY).await;
 }
 
 /// [`watch`] 의 간격을 받는 꼴.
 pub async fn watch_every(read: PgPool, write: PgPool, every: std::time::Duration) {
-    let mut said = String::new();
-    if settled(&read, &write, &mut said).await {
-        return;
-    }
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(every).await;
-            if settled(&read, &write, &mut said).await {
-                return;
+    super::readiness::watch("grant place", every, move || {
+        let (read, write) = (read.clone(), write.clone());
+        async move {
+            let missing = prepare(&read, &write).await?;
+            if missing.is_empty() {
+                spawn_cap(write);
             }
+            Ok(missing)
         }
-    });
-}
-
-/// 한 번 확인해 기록한다 — 끝났으면 참. 앞과 같은 까닭은 다시 적지 않는다.
-async fn settled(read: &PgPool, write: &PgPool, said: &mut String) -> bool {
-    let why = match prepare(read, write).await {
-        Ok(m) if m.is_empty() => {
-            eprintln!("front: grant place ready");
-            spawn_cap(write.clone());
-            return true;
-        }
-        Ok(m) => format!("missing {m:?}"),
-        Err(e) => format!("check failed ({})", crate::db_trace::kind(&e)),
-    };
-    if why != *said {
-        eprintln!("front: grant place not ready — {why}, checking again every minute");
-        *said = why;
-    }
-    false
+    })
+    .await;
 }
 
 /// 저장소와 그 안의 위치. 저장소가 아니면 `repo` 는 비고 `path` 가 절대 경로다.
@@ -535,7 +515,10 @@ pub async fn find(pool: &PgPool, a: Ask<'_>) -> sqlx::Result<Option<Found>> {
     let Ok(Some(p)) = check(&rule, a.place) else {
         return Ok(None);
     };
-    let by_principal = super::grant_key::on(a.agent);
+    let by_principal = match super::grant_key::gate(a.agent) {
+        Gate::Waiting => return Ok(None),
+        g => g == Gate::Open,
+    };
     let how = if by_principal {
         Use::Principal
     } else {

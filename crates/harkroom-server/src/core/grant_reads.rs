@@ -15,6 +15,7 @@ use super::decide_core::may_decide_for_unlocked;
 use super::decide_stage::{Use, pick};
 use super::mcp::reads4::parse_tool_scope;
 use super::msg_read::is_uuid;
+use super::readiness::Gate;
 use super::tool_work_judge::Read;
 use crate::auth::{Account, Auth, RequireAccount};
 use crate::directory::{form_pairs, internal, json_err};
@@ -227,6 +228,8 @@ enum TurnOf {
     Any,
     /// 이 턴을 시킨 사람의 줄만. `None` 은 모름 — 맞는 줄이 없다.
     Principal(Option<String>),
+    /// 가르는데 그 칸을 아직 확인하지 못했다 — 맞는 줄이 없다.
+    Waiting,
 }
 
 /// `grant_tool_allows`·`grant_tool_reach` 의 가르지 않는 판 — 위치가 적힌 줄은 뺀다.
@@ -263,6 +266,7 @@ async fn tool_allows_for(
 ) -> sqlx::Result<Vec<String>> {
     let prefix = format!("tool:{channel}:");
     let mut q = sqlx::query_as(match turn {
+        TurnOf::Waiting => return Ok(vec![]),
         TurnOf::Any => pick(agent, any_sql().0.as_str(), Use::OwnerOnly),
         TurnOf::Principal(_) => pick(agent, principal_sql().0.as_str(), Use::Principal),
     })
@@ -293,6 +297,7 @@ async fn tool_reach_for(
     turn: &TurnOf,
 ) -> sqlx::Result<Vec<String>> {
     let mut q = sqlx::query_as(match turn {
+        TurnOf::Waiting => return Ok(vec![]),
         TurnOf::Any => pick(agent, any_sql().1.as_str(), Use::OwnerOnly),
         TurnOf::Principal(_) => pick(agent, principal_sql().1.as_str(), Use::Principal),
     })
@@ -390,23 +395,24 @@ async fn tool_lines_of(
         .fetch_all(pool)
         .await?;
     // 단계로 정하는 에이전트면 소유자가 아닌 사람이 준 줄은 그 사람이 시킨 턴에만 싣는다.
-    let asker = if super::decide_stage::on(agent) && lines.iter().any(|l| l.4 != owner) {
-        match judged {
-            Some(r) => r.asker.clone(),
-            None => {
-                super::grant_key::turn_principal(
-                    pool,
-                    super::grant_key::Kind::Tool,
-                    agent,
-                    Some(cause),
-                    Some(operator),
-                )
-                .await?
+    let asker =
+        if super::decide_stage::gate(agent) == Gate::Open && lines.iter().any(|l| l.4 != owner) {
+            match judged {
+                Some(r) => r.asker.clone(),
+                None => {
+                    super::grant_key::turn_principal(
+                        pool,
+                        super::grant_key::Kind::Tool,
+                        agent,
+                        Some(cause),
+                        Some(operator),
+                    )
+                    .await?
+                }
             }
-        }
-    } else {
-        None
-    };
+        } else {
+            None
+        };
     let only = judged.and_then(|r| r.judged.only.as_deref());
     let mut still: HashMap<(String, i16), bool> = HashMap::new();
     let mut out = BTreeSet::new();
@@ -491,8 +497,10 @@ pub async fn tool_allows(
             cause: q[1].as_deref(),
         };
         let judged = super::tool_work_judge::read(asked).await;
-        let turn = if super::grant_key::on(&me.id) {
-            TurnOf::Principal(match &judged {
+        let turn = match super::grant_key::gate(&me.id) {
+            Gate::Off => TurnOf::Any,
+            Gate::Waiting => TurnOf::Waiting,
+            Gate::Open => TurnOf::Principal(match &judged {
                 Some(r) => r.asker.clone(),
                 None => {
                     super::grant_key::turn_principal(
@@ -504,9 +512,7 @@ pub async fn tool_allows(
                     )
                     .await?
                 }
-            })
-        } else {
-            TurnOf::Any
+            }),
         };
         let mut granted = tool_allows_for(&pool, &me.id, channel, &n, &turn).await?;
         // 채널 허가는 사람에게서 이어진 턴에만 싣는다. `reach` 는 그대로다 — 모든 채널 규칙의 합이고, 러너의 hook 이 `rules` 밖의 것을 막는다.

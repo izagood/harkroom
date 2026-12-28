@@ -5,6 +5,7 @@
 //! - [`read_create_lease`]: TS `readCreateLease`(에이전트 비밀 만들기·회전, `agent_secret_create.rs`).
 use super::agent_secret_create::LeaseCause;
 use super::merge_approval_peek::sha256_hex;
+use super::readiness::Gate;
 use sqlx::PgPool;
 
 /// TS `LeaseRow`.
@@ -96,9 +97,10 @@ pub async fn read_lease(
     };
     // 원인이 답을 받은 카드이고 단계로 정하는 에이전트면 답한 사람을 단계로 다시 본다(에이전트는 임대를 읽어야 안다).
     let agent: String = r.try_get(1)?;
-    if r.try_get::<Option<String>, _>(11)?.is_some() && super::decide_stage::on(&agent) {
+    let stage = super::decide_stage::gate(&agent);
+    if r.try_get::<Option<String>, _>(11)?.is_some() && stage != Gate::Off {
         let staged =
-            super::decide_stage::pick(&agent, read_lease_sql(), super::decide_stage::Use::Cause);
+            super::decide_stage::pick_in(stage, read_lease_sql(), super::decide_stage::Use::Cause);
         let Some(again) = read(staged).await? else {
             return Ok(None);
         };
