@@ -280,6 +280,8 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/switch_trial.rs", 3, 0, 2),
         // 머지 판정의 그림자 — 임대의 일을 읽기만 한다.
         ("src/core/auth_work_shadow.rs", 2, 0, 0),
+        // 일이 비었거나 담당이 다른 임대의 까닭 기록 — 읽기만 한다.
+        ("src/core/lease_work_gap.rs", 13, 0, 0),
         // 카드에 적힌 일을 읽기만 한다 — 머지 권한 카드의 [이 일에 더하기].
         ("src/core/card_work.rs", 1, 0, 0),
         // 카드에 적힌 일의 시킨 사람을 읽기만 한다 — 단계별로 누를 사람을 정하는 판정.

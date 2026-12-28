@@ -5,6 +5,7 @@ use harkroom_server::auth::Account;
 use harkroom_server::core::ask::answer_with_option;
 use harkroom_server::core::auth_work_shadow::{self, MergeFacts, Seen};
 use harkroom_server::core::card_work;
+use harkroom_server::core::lease_work_gap;
 use harkroom_server::core::mcp::message_ask::answer_plain;
 use harkroom_server::core::mcp::msg_post::{
     answer as answer_message, answer_call, answer_fail, answer_report,
@@ -10014,4 +10015,258 @@ async fn edits_replies_and_approvals_at_once_share_one_mandate() {
         }
         assert!(x.work(&head, &second.id).await.is_some(), "{round}");
     }
+}
+
+/// 일이 비었거나 담당이 다른 임대의 까닭 기록(`core::lease_work_gap`) 도우미.
+impl World {
+    /// 임대 `lease` 의 (`gap`, `branch`, `side`, `from`). 남길 것이 없으면 `None`.
+    async fn gap(
+        &self,
+        who: &Account,
+        lease: &str,
+    ) -> Option<(String, String, String, Option<String>)> {
+        let e = lease_work_gap::look(&self.pool, &who.id, &self.ch, &self.ch, lease)
+            .await
+            .unwrap()?;
+        assert_eq!(e.kind, "auth_work.lease_gap");
+        assert_eq!(e.account_id.as_deref(), Some(who.id.as_str()));
+        assert_eq!(e.ref_id.as_deref(), Some(lease));
+        let d = e.detail.unwrap();
+        let s = |k: &str| d[k].as_str().map(str::to_owned);
+        assert_eq!(
+            s("work").is_some(),
+            s("gap").as_deref() == Some("other_assignee")
+        );
+        Some((s("gap")?, s("branch")?, s("side")?, s("from")))
+    }
+
+    async fn why(&self, who: &Account, lease: &str) -> String {
+        self.gap(who, lease).await.expect("no gap").1
+    }
+
+    /// 임대 `lease` 를 낸 깨움을 그 출처의 빈 깨움으로 바꾸고 임대의 일도 비운다.
+    async fn blanked(&self, lease: &str, origin: &'static str) {
+        self.run(
+            "update wake w set origin = $2, auth_work_id = null from secret_turn_lease l \
+              where l.id = $1::uuid and w.account_id = l.agent_id and w.message_id = l.cause_message_id",
+            &[lease, origin],
+        )
+        .await;
+        self.run(
+            "update secret_turn_lease set auth_work_id = null where id = $1::uuid",
+            &[lease],
+        )
+        .await;
+    }
+}
+
+/// 제 일을 가진 턴은 남기지 않고, 글로 불린 턴은 부른 쪽과의 사이로 가른다. 거기서 이어진 빈 턴은 앞 임대를 가리킨다.
+#[tokio::test]
+async fn a_lease_gap_names_the_turn_it_came_from() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (head, _, l) = x.started(&x.a, None).await;
+    assert_eq!(x.gap(&x.bot, &l).await, None);
+
+    let called = x
+        .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "none")
+        .await;
+    x.end(&l).await;
+    let l2 = x.lease_of(&second, &called).await;
+    let of = |g: &str, b: &str, s: &str, f: &str| {
+        Some((g.to_owned(), b.to_owned(), s.to_owned(), Some(f.to_owned())))
+    };
+    assert_eq!(
+        x.gap(&second, &l2).await,
+        of("other_assignee", "called_only", "meant", &l)
+    );
+    // 담당이 아닌 턴의 부름과, 그 빈 턴의 위임.
+    let back = x
+        .call(&second, Some(&called), &x.ch, &head, "aw-bot", "none")
+        .await;
+    x.end(&l2).await;
+    let l3 = x.lease(&back).await;
+    assert_eq!(
+        x.gap(&x.bot, &l3).await,
+        of("blank", "from_called", "cut", &l2)
+    );
+    let given = x
+        .call(&x.bot, Some(&back), &x.ch, &head, "aw-second", "report")
+        .await;
+    x.end(&l3).await;
+    let l4 = x.lease_of(&second, &given).await;
+    let passed = of("blank", "from_blank", "passed", &l3);
+    assert_eq!(x.gap(&second, &l4).await, passed);
+    // 그 위임의 결말도 보고 글을 쓴 턴이 아니라 위임을 건 턴을 가리킨다.
+    x.report(&second, &given, &x.ch, &head).await;
+    x.end(&l4).await;
+    let done = x.woken_by(&x.bot, "delegation_done").await;
+    let l5 = x.lease(&done).await;
+    assert_eq!(x.gap(&x.bot, &l5).await, passed);
+}
+
+/// 일을 주고받는 사이의 부름이 제 일로 이어지지 않았으면 방향을 남긴다.
+#[tokio::test]
+async fn a_lease_gap_tells_which_side_was_called() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (head, root, l, m, child) = x.handed().await;
+    let down = x
+        .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "none")
+        .await;
+    x.end(&l).await;
+    let l2 = x.lease_of(&second, &down).await;
+    assert_eq!(x.gap(&second, &l2).await, None);
+    let put = "update secret_turn_lease set auth_work_id = $2::uuid where id = $1::uuid";
+    x.run(put, &[&l2, &root]).await;
+    assert_eq!(x.why(&second, &l2).await, "called_below");
+    let up = x
+        .call(&second, Some(&m), &x.ch, &head, "aw-bot", "none")
+        .await;
+    let l3 = x.lease(&up).await;
+    x.run(put, &[&l3, &child]).await;
+    assert_eq!(x.why(&x.bot, &l3).await, "called_above");
+}
+
+/// 일부러 잇지 않는 것·잇지 않는 길·가를 수 없는 것을 서로 다른 코드로 남긴다.
+#[tokio::test]
+async fn lease_gaps_are_told_apart_by_reason() {
+    let Some(x) = world().await else { return };
+    let (head, root, l) = x.started(&x.a, None).await;
+    let card = x.ask(&head, &head).await;
+    x.end(&l).await;
+    x.answer(&card, &x.b.0.id).await;
+    let l = x.lease(&card).await;
+    let g = x.gap(&x.bot, &l).await.unwrap();
+    assert_eq!((g.1.as_str(), g.2.as_str()), ("card_other_person", "meant"));
+    x.end(&l).await;
+
+    let (msg, work, l) = x.started(&x.a, Some(&head)).await;
+    for (origin, branch, side) in [
+        ("automation", "automation", "meant"),
+        ("ask_closed", "ask_closed", "path"),
+        ("ask_step", "ask_step", "path"),
+        ("ui_action", "ui_action", "path"),
+        ("scheduled_post", "scheduled_post", "path"),
+        ("plan_start", "plan_start", "path"),
+        ("system_line", "system_line", "path"),
+        ("message_edit", "person_unrooted", "unknown"),
+        ("human_reply", "person_unrooted", "unknown"),
+        ("scheduled", "no_turn", "unknown"),
+        ("objective_loop", "objective_loop", "unknown"),
+        ("pr_watch", "pr_watch", "unknown"),
+        ("quota_wait", "quota_wait", "unknown"),
+        ("delegation_done", "call_unknown", "unknown"),
+        ("unrecorded", "unrecorded", "unknown"),
+    ] {
+        x.blanked(&l, origin).await;
+        let g = x.gap(&x.bot, &l).await.unwrap();
+        assert_eq!((g.1.as_str(), g.2.as_str()), (branch, side), "{origin}");
+    }
+    // 깨움에는 일이 있는데 임대만 비었다 → 깨움끼리 갈렸다 → 깨움이 없다.
+    x.run(
+        "update wake set auth_work_id = $2::uuid, origin = 'human_reply' where message_id = $1::uuid",
+        &[&msg, &work],
+    )
+    .await;
+    assert_eq!(x.why(&x.bot, &l).await, "unread");
+    x.run(
+        "insert into wake (account_id, message_id, reason, origin, auth_work_id) \
+         select w.account_id, w.message_id, 'thread_reply', 'human_reply', $2::uuid from wake w where w.message_id = $1::uuid limit 1",
+        &[&msg, &root],
+    )
+    .await;
+    assert_eq!(x.why(&x.bot, &l).await, "mixed");
+    x.run(
+        "update wake set state = 'canceled' where message_id = $1::uuid",
+        &[&msg],
+    )
+    .await;
+    assert_eq!(x.why(&x.bot, &l).await, "no_wake");
+}
+
+/// 멈춘 위임의 결말은 일부러 비운 것이고, 닫힌 뒤의 소식과도 갈린다.
+#[tokio::test]
+async fn a_lease_gap_of_a_stopped_call_is_meant() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (head, _, l, m, _) = x.handed().await;
+    x.end(&l).await;
+    let l2 = x.lease_of(&second, &m).await;
+    x.report(&second, &m, &x.ch, &head).await;
+    x.end(&l2).await;
+    let done = x.woken_by(&x.bot, "delegation_done").await;
+    let l = x.lease(&done).await;
+    assert_eq!(x.gap(&x.bot, &l).await, None);
+    let d = x.delegation_of(&m).await;
+    x.blanked(&l, "delegation_done").await;
+    assert_eq!(x.why(&x.bot, &l).await, "unlinked");
+    x.ended_by_post(&d, &second, "failed").await;
+    x.blanked(&l, "delegation_update").await;
+    assert_eq!(x.why(&x.bot, &l).await, "late_news");
+    x.outcome(&d, "closed", Some("superseded")).await;
+    assert_eq!(x.why(&x.bot, &l).await, "call_replaced");
+    x.outcome(&d, "canceled", None).await;
+    assert_eq!(x.why(&x.bot, &l).await, "call_stopped");
+}
+
+/// 임대를 내면 기록이 따라 서고, 기록의 읽기나 쓰기가 실패해도 임대와 거기 적힌 일·머지 판정은 같다.
+#[tokio::test]
+async fn a_lease_is_issued_whether_or_not_its_gap_is_recorded() {
+    let Some(x) = world().await else { return };
+    lease_work_gap::enable(x.pool.clone());
+    harkroom_server::core::measure::enable(x.pool.clone());
+    let second = x.agent_named("aw-second").await;
+    let rows = || async {
+        sqlx::query_scalar::<_, String>(
+            "select ref_id from measure_event where kind = 'auth_work.lease_gap' order by created_at",
+        )
+        .fetch_all(&x.pool)
+        .await
+        .unwrap()
+    };
+    let (head, root, l) = x.started(&x.a, None).await;
+    let mut calls = vec![];
+    for _ in 0..3 {
+        calls.push(
+            x.call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "none")
+                .await,
+        );
+    }
+    x.end(&l).await;
+    let first = x.lease_of(&second, &calls[0]).await;
+    for _ in 0..100 {
+        if !rows().await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(rows().await, std::slice::from_ref(&first));
+    let want = x.judged(&second, &first).await.0;
+    assert_eq!(want, Some("not_assignee"));
+
+    for (i, breaks, mends) in [
+        (
+            1,
+            "alter table team_delegation_item rename column outcome to outcome_gone",
+            "alter table team_delegation_item rename column outcome_gone to outcome",
+        ),
+        (
+            2,
+            "alter table measure_event rename to measure_event_gone",
+            "alter table measure_event_gone rename to measure_event",
+        ),
+    ] {
+        x.run(breaks, &[]).await;
+        let l = x.lease_of(&second, &calls[i]).await;
+        if i == 1 {
+            let e = lease_work_gap::look(&x.pool, &second.id, &x.ch, &head, &l).await;
+            assert!(e.is_err(), "the read should fail");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        x.run(mends, &[]).await;
+        assert_eq!(x.turn_of(&second, &calls[i]).await, Some(root.clone()));
+        assert_eq!(x.judged(&second, &l).await.0, want);
+    }
+    assert_eq!(rows().await, [first]);
 }
