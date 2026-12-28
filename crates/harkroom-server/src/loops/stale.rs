@@ -1,7 +1,7 @@
 //! 아무도 집지 않은 요청 통지 sweep(S5.4 L2) — TS `services/staleRequests.ts::createStaleRequestSweeper` 를 옮긴다. 문지기 이름 `stale`.
 //!
 //! - 후보: 미읽음 · 아직 안 말함(`stale_notified_at is null`) · 사람이 부른 사유(`REQUEST_REASONS`) · `STALE_AFTER` 보다 오래됨 ·
-//!   러너가 오프라인 · 볼 수 있는 채널 · 지워지지 않은 글 · 켜진 에이전트(`agent_config` 가 있는). 문장은 TS 와 같다.
+//!   러너가 오프라인 · 볼 수 있는 채널 · 지워지지 않은 글 · 켜진 에이전트(`agent_config` 가 있는). 문장은 앱과 같은 말로 적는다.
 //! - presence: TS 는 인메모리 `agentPresence` 를 보지만 이 프로세스에는 그것이 없다. 같은 사실의 DB 사본 `agent_presence`(171)를
 //!   본다 — 온라인은 `expires_at > now()`, 「오프라인이 된 시각」은 지난 `expires_at`, 줄이 없으면 「한 번도 못 봄」(TS `null`, 말한다).
 //!   DB 의 만료는 메모리보다 최대 10초 이르다(`PERSIST_EVERY_MS`) — 오프라인 유예 90초 안에 묻힌다.
@@ -138,11 +138,11 @@ pub fn all_low(each: impl Iterator<Item = Option<u64>>) -> Option<u64> {
 fn failure_meta(handle: &str, disk_free: Option<u64>) -> Map<String, Value> {
     let reason = match disk_free {
         Some(free) => format!(
-            "오퍼레이터 기기의 디스크가 가득 찼다(남은 {}, 서버가 박동으로 관측했다) — 자리를 비운 뒤 러너를 다시 띄우면 이 요청부터 다시 집는다",
+            "실행 기기의 디스크가 가득 찼다(남은 {}) — 자리를 비우고 에이전트가 다시 돌면 이 요청부터 처리한다",
             gb(free)
         ),
         None => {
-            "러너가 폴을 멈춘 상태다(서버가 관측했다) — 러너를 다시 띄우면 이 요청부터 다시 집는다"
+            "에이전트가 쉬는 중이거나, 실행 기기가 꺼졌거나 연결이 끊겼을 수 있다 — 에이전트가 다시 돌면 이 요청부터 처리한다"
                 .to_owned()
         }
     };
@@ -150,7 +150,7 @@ fn failure_meta(handle: &str, disk_free: Option<u64>) -> Map<String, Value> {
         "kind": "failure",
         "failure": {
             "retryable": true,
-            "what": format!("@{handle} 의 러너가 붙어 있지 않아 이 요청이 처리되지 않았다"),
+            "what": format!("@{handle} 에게 온 이 요청이 아직 처리되지 않았다"),
             "reason": reason,
         },
     });
@@ -161,13 +161,13 @@ fn failure_meta(handle: &str, disk_free: Option<u64>) -> Map<String, Value> {
 }
 
 /// TS 통지 본문.
-pub const STALE_BODY: &str = "(이 요청을 집을 러너가 없습니다 — 운영자 확인이 필요합니다)";
+pub const STALE_BODY: &str = "(이 요청을 맡을 에이전트가 지금 돌고 있지 않습니다 — 에이전트가 쉬는 중인지, 실행 기기에서 하크룸이 켜져 있는지 확인해 주세요)";
 
 /// 통지 본문 — 디스크가 바닥이면 그 까닭을 덧붙인다. 아니면 [`STALE_BODY`] 그대로.
 pub fn stale_body(disk_free: Option<u64>) -> String {
     match disk_free {
         Some(free) => format!(
-            "(이 요청을 집을 러너가 없습니다 — 오퍼레이터 기기의 디스크가 가득 찼습니다(남은 {}). 자리를 비운 뒤 러너를 다시 띄워야 합니다)",
+            "(이 요청을 맡을 에이전트가 지금 돌고 있지 않습니다 — 실행 기기의 디스크가 가득 찼습니다(남은 {}). 그 기기의 자리를 비워 주세요)",
             gb(free)
         ),
         None => STALE_BODY.to_owned(),
@@ -342,12 +342,12 @@ mod tests {
     }
 
     #[test]
-    fn wording_is_unchanged_without_a_disk_reason() {
+    fn wording_without_a_disk_reason() {
         assert_eq!(stale_body(None), STALE_BODY);
         let m = failure_meta("a", None);
         assert_eq!(
             m["failure"]["reason"],
-            "러너가 폴을 멈춘 상태다(서버가 관측했다) — 러너를 다시 띄우면 이 요청부터 다시 집는다"
+            "에이전트가 쉬는 중이거나, 실행 기기가 꺼졌거나 연결이 끊겼을 수 있다 — 에이전트가 다시 돌면 이 요청부터 처리한다"
         );
     }
 
@@ -365,7 +365,7 @@ mod tests {
         assert_eq!(m["failure"]["retryable"], true);
         assert_eq!(
             m["failure"]["what"],
-            "@a 의 러너가 붙어 있지 않아 이 요청이 처리되지 않았다"
+            "@a 에게 온 이 요청이 아직 처리되지 않았다"
         );
     }
 }

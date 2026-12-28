@@ -1375,7 +1375,7 @@ pub fn approval_line(
     approver: Option<&str>,
 ) -> (String, Value) {
     let head: String = head_sha.chars().take(9).collect();
-    let gh_shown = gh_user.unwrap_or("(오퍼레이터가 고름)");
+    let gh_shown = gh_user.unwrap_or("(실행 기기가 고름)");
     let body = if ci_override {
         format!(
             "🔓 {repo}#{number} CI 실패 무시 승인으로 머지 시도{} · head {head} · gh {gh_shown}",
@@ -3089,14 +3089,14 @@ mod tests {
         let (b, m) = approval_line("o/r", 7, h, "ap", None, false, false, "u1", None);
         assert_eq!(
             b,
-            "🔓 o/r#7 1회 승인으로 머지 시도 · head 012345678 · gh (오퍼레이터가 고름)"
+            "🔓 o/r#7 1회 승인으로 머지 시도 · head 012345678 · gh (실행 기기가 고름)"
         );
         assert_eq!(m["i18n"]["key"], "system.merge.approvalUsedOperatorPick");
         assert!(m["i18n"]["args"].get("ghUser").is_none());
         let (b, m) = approval_line("o/r", 7, h, "ap", None, false, true, "u1", Some("kim"));
         assert_eq!(
             b,
-            "🔓 o/r#7 CI 실패 무시 승인으로 머지 시도 · 승인: kim · head 012345678 · gh (오퍼레이터가 고름)"
+            "🔓 o/r#7 CI 실패 무시 승인으로 머지 시도 · 승인: kim · head 012345678 · gh (실행 기기가 고름)"
         );
         assert_eq!(
             m["i18n"]["key"],
