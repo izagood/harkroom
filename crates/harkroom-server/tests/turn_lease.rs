@@ -270,7 +270,18 @@ async fn turn_lease_like_ts() {
     let old = called(&admin, &ch, &human, &agent, "6 hours 1 minute").await;
     assert_eq!(
         issue(&w, &agent, &op, &old, None).await.unwrap(),
-        Issue::NotInvoked
+        Issue::CallTooOld,
+        "막은 것이 나이뿐이면 까닭을 가른다"
+    );
+    sqlx::query("update wake set state = 'done', closed_at = now() where message_id = $1::uuid")
+        .bind(&old)
+        .execute(&admin)
+        .await
+        .unwrap();
+    assert_eq!(
+        issue(&w, &agent, &op, &old, None).await.unwrap(),
+        Issue::NotInvoked,
+        "오래됐어도 이미 닫힌 부름은 나이 탓이 아니다"
     );
     let gone = called(&admin, &ch, &human, &agent, "1 minute").await;
     sqlx::query("update message set deleted_at = now() where id = $1::uuid")
@@ -1843,4 +1854,53 @@ async fn claim_gate_refuses_without_the_line_and_never_opens() {
         .unwrap(),
         Issue::NotInvoked
     );
+}
+
+/// 이어진 모델 거절 횟수 — 임대가 없는 오래된 부름에서도 세고, 다른 실패가 끼면 0 으로, 새 깨움 행은 0 부터다. 남의 부름·닫힌 부름은
+/// 고치지 않는다.
+#[tokio::test]
+async fn model_rejects_are_counted_on_the_open_wake() {
+    use harkroom_server::core::turn_lease::note_model_reject;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let write_url =
+        std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL").unwrap_or_else(|_| url.clone());
+    let admin = PgPool::connect(&url).await.unwrap();
+    let w = PgPool::connect(&write_url).await.unwrap();
+    let human = account(&admin, "mr_human", "human").await;
+    let agent = account(&admin, "mr_agent", "agent").await;
+    let other = account(&admin, "mr_other", "agent").await;
+    let ch: String = sqlx::query_scalar(
+        "insert into channel(name, kind) values ('mr-rs', 'standard') returning id::text",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    let m = called(&admin, &ch, &human, &agent, "30 hours").await;
+    let note = |who: String, m: String, rejected: bool| {
+        let w = w.clone();
+        async move { note_model_reject(&w, &who, &m, rejected).await.unwrap() }
+    };
+    assert_eq!(note(agent.clone(), m.clone(), true).await, 1);
+    assert_eq!(note(agent.clone(), m.clone(), true).await, 2);
+    assert_eq!(
+        note(other.clone(), m.clone(), true).await,
+        0,
+        "남의 부름은 세지 않는다"
+    );
+    assert_eq!(note(agent.clone(), m.clone(), true).await, 3);
+    assert_eq!(note(agent.clone(), m.clone(), false).await, 0, "끊겼다");
+    assert_eq!(note(agent.clone(), m.clone(), true).await, 1);
+
+    // 닫힌 행은 고치지 않고, 같은 글로 다시 깨운 행은 0 부터 센다.
+    sqlx::query("update wake set state = 'done', closed_at = now() where message_id = $1::uuid")
+        .bind(&m)
+        .execute(&admin)
+        .await
+        .unwrap();
+    assert_eq!(note(agent.clone(), m.clone(), true).await, 0);
+    rewake(&admin, &agent, &m, "pending").await;
+    assert_eq!(note(agent.clone(), m.clone(), true).await, 1);
 }

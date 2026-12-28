@@ -12,6 +12,7 @@ use crate::fail_text::provider_lane_recallable;
 use crate::harness_records::HarnessErrorKind;
 use crate::mention_run::TurnError;
 use crate::mention_settle::TurnEnd;
+use crate::thread_model::AxisSource;
 use crate::turn_failure::FailureMarks;
 
 /// 정본 `quotaFromText` — `You've hit your session|usage|<모델> limit … resets <시각>`. 시각은 줄 끝·ESC·뒤꼬리 구분자
@@ -124,8 +125,16 @@ pub fn session_id_conflict(tail: &str) -> bool {
 }
 
 /// 정본 `isThreadModelRejected` — 스레드 지정으로 돌았고, 하네스 API 오류가 모델·effort 를 말할 때만.
+/// 구조값 오류(codex·opencode·pi)는 [`model_rejected`] 가 맞고 **모델 축**을 스레드가 정했을 때다 — effort 만 정했으면 거절된 모델은
+/// 에이전트 설정의 것이라 고칠 곳이 다르다.
 pub fn thread_model_rejected(marks: &FailureMarks) -> bool {
-    let (Some(_), Some(api)) = (&marks.thread_model, marks.harness_api_error.as_deref()) else {
+    let Some(tm) = &marks.thread_model else {
+        return false;
+    };
+    if marks.harness_turn_error.is_some() {
+        return tm.source.model == AxisSource::Thread && model_rejected(marks);
+    }
+    let Some(api) = marks.harness_api_error.as_deref() else {
         return false;
     };
     let l = api.to_lowercase();
@@ -133,6 +142,38 @@ pub fn thread_model_rejected(marks: &FailureMarks) -> bool {
         .any(|w| w == "model")
         || l.contains("effort")
         || l.contains("reasoning")
+}
+
+/// 하네스가 「그 모델이 없거나 쓸 권한이 없다」고 말하는 꼴 — claude · OpenAI 꼴 코드 · codex 문장. 넓히지 않는다: 여기 맞으면 다시
+/// 시도하지 않게 되므로, 모델을 스치듯 말하는 일시 장애가 들어오면 안 된다.
+static MODEL_REJECTED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)issue with the selected model|\bmodel_not_found\b|\bmodel\b.{0,200}\bdoes not exist\b|\bmodel\b.{0,200}\bis not supported when using codex\b",
+    )
+    .expect("model rejected pattern")
+});
+/// 기다리면 풀릴 수 있는 답 — 모델 거절 글이 섞여 있어도 이쪽이 먼저다(게이트웨이는 빈 자리가 없을 때 5xx 에 `model_not_found` 를 싣는다).
+static MODEL_TRANSIENT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)overloaded|rate.?limit|too many requests|\b(?:api error|status|http)\b\D{0,10}(?:429|5\d\d)\b",
+    )
+    .expect("transient pattern")
+});
+
+/// 그 글이 모델 거절을 말하는가.
+fn model_rejected_text(s: &str) -> bool {
+    MODEL_REJECTED.is_match(s) && !MODEL_TRANSIENT.is_match(s)
+}
+
+/// 모델을 하네스가 받지 않았는가(누가 정한 모델인지는 [`thread_model_rejected`] 가 가른다) — 하네스 기록의 오류만 본다(화면 꼬리에는 사람 글이 섞인다).
+pub fn model_rejected(marks: &FailureMarks) -> bool {
+    if let Some(e) = &marks.harness_turn_error {
+        return e.kind == HarnessErrorKind::Other && model_rejected_text(&e.message);
+    }
+    marks
+        .harness_api_error
+        .as_deref()
+        .is_some_and(model_rejected_text)
 }
 
 /// 프롬프트가 입력창까지 못 갔다(정본 `PromptNotDeliveredError.kind`).
@@ -228,7 +269,7 @@ impl TurnError for AttemptError {
         false
     }
 
-    /// 정본 `catch` 순서: 한도 → 세션 충돌 → API 키 연결 → 스레드 모델 거절 → 정지 → 그 밖.
+    /// 정본 `catch` 순서: 한도 → 세션 충돌 → API 키 연결 → 스레드 모델 거절 → 정지 → 모델 거절 → 그 밖.
     fn into_turn_end(self) -> TurnEnd {
         // 하네스를 띄우지도 않았으니 다른 판정 재료가 없다.
         if let Some(harness) = self.harness_off {
@@ -274,6 +315,16 @@ impl TurnError for AttemptError {
                 stall_ms,
                 screen: self.marks.stalled_screen.map(|s| s.as_str().to_string()),
                 screen_line: self.marks.stalled_screen_line.clone(),
+            };
+        }
+        if model_rejected(&self.marks) {
+            return TurnEnd::ModelRejected {
+                // 보이는 글에는 가린 줄만 — 판정은 위에서 원문으로 끝났다.
+                api_error: self
+                    .marks
+                    .harness_api_error_shown
+                    .clone()
+                    .unwrap_or_else(|| crate::turn_end::MASKED_API_ERROR.to_owned()),
             };
         }
         TurnEnd::Other {
