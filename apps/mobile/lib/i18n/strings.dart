@@ -1625,6 +1625,9 @@ abstract class Strings {
   /// 모르는 갈래면 줄 전체가 본문으로 물러난다(`credRouteArgs`).
   Map<String, String> get credRouteWhy;
 
+  /// 연결 이름 없이 AI 도구만 정해 둔 선호를 부르는 말. 데스크톱 `credRoute.prefUnnamed` 와 같다.
+  String get credRoutePrefUnnamed;
+
   /// 시스템 줄은 부르는 말이 아니다(`fillSystemAccount`).
   String get systemAccountUnknown;
 

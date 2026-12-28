@@ -53,8 +53,8 @@ void main() {
   final en = stringsFor('en');
 
   test('네 갈래를 앱 언어로 적는다', () {
-    expect(systemText(_miss(), accounts, ko), 'qa-cc-sub: 선호(codex) 대신 「pool 812c7b」 · claude-code(으)로 돎 — 까닭: 이 기기에서 쓸 수 없음');
-    expect(systemText(_back(), accounts, ko), 'qa-cc-sub: 선호한 「Mac codex」 · codex(으)로 돌아옴');
+    expect(systemText(_miss(), accounts, ko), 'qa-cc-sub: 선호(정해 둔 연결) 대신 「pool 812c7b」(으)로 돎 — 까닭: 이 기기에서 쓸 수 없음');
+    expect(systemText(_back(), accounts, ko), 'qa-cc-sub: 선호한 「Mac codex」(으)로 돌아옴');
     expect(systemText(_down(), accounts, ko), 'qa-cc-sub: 1단계 대신 2단계 · 「Local login」(으)로 돎 — 까닭: 1단계 모두 사용 한도 소진·로그인 끊김');
     expect(systemText(_up(), accounts, ko), 'qa-cc-sub: 다시 1단계 · 「pool 812c7b」(으)로 돎');
     expect(systemText(_down(), accounts, en), 'qa-cc-sub: runs on Tier 2 · “Local login” instead of Tier 1 — every Tier 1 line is out of quota or logged out');
@@ -64,7 +64,7 @@ void main() {
     final bad = [
       _line('pref_miss', {'miss': 'weird', 'pref': {'harness': 'codex'}, 'to': {'name': 'p', 'kind': 'pool', 'harness': 'claude-code'}}),
       _line('pref_miss', {'miss': 'busy', 'pref': {'name': null, 'harness': null}, 'to': {'name': 'p', 'kind': 'pool', 'harness': 'claude-code'}}),
-      _line('pref_back', {'to': {'name': 'p', 'kind': 'pool'}}),
+      _line('pref_back', {'to': {'kind': 'pool'}}),
       _line('tier_down', {'fromTier': '1', 'toTier': 2, 'reason': 'quota', 'to': {'name': 'p', 'kind': 'pool'}}),
       _line('tier_down', {'fromTier': 1, 'toTier': 2, 'reason': 'other', 'to': {'name': 'p', 'kind': 'pool'}}),
       _line('tier_up', {'toTier': 1, 'to': {'name': 'x' * 201, 'kind': 'pool'}}),

@@ -3876,7 +3876,6 @@ export const en = {
   'profile.actions.agentSettings': 'Agent settings',
   'profile.actions.dm': 'Open a DM',
 
-  'profile.rows.harness': 'AI tool',
   'profile.rows.kind': 'Kind',
   'profile.rows.kindAgent': 'Agent',
   'profile.rows.kindHuman': 'Person',
@@ -6045,8 +6044,9 @@ export const en = {
   'system.credFailover.quota': '{agentId}: “{from}” hit its usage limit → this turn runs on “{to}”',
   'system.credFailover.keyCap': '{agentId}: “{from}” hit its key budget cap → this turn runs on “{to}”',
   // Credential route lines (P2 s47) — the icon (↪↩⤵⤴) sits in the gutter, so it is not in the sentence. Parts come from meta.credRoute (`credRouteArgs`).
-  'system.credRoute.prefMiss': '{agentId}: runs on “{to}” · {harness} instead of the preference ({pref}) — because {why}',
-  'system.credRoute.prefBack': '{agentId}: back on the preferred “{to}” · {harness}',
+  'system.credRoute.prefMiss': '{agentId}: runs on “{to}” instead of the preference ({pref}) — because {why}',
+  'credRoute.prefUnnamed': 'the chosen connection',
+  'system.credRoute.prefBack': '{agentId}: back on the preferred “{to}”',
   'system.credRoute.tierDown': '{agentId}: runs on Tier {toTier} · “{to}” instead of Tier {fromTier} — every Tier {fromTier} connection {why}',
   'system.credRoute.tierUp': '{agentId}: back on Tier {toTier} · “{to}”',
   'credRoute.miss.not_listed': 'the preferred connection is no longer listed',

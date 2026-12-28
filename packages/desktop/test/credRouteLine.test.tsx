@@ -39,17 +39,17 @@ const en = translator('en');
 
 describe('자격 길 줄 문장', () => {
   it('네 갈래를 앱 언어로 적는다', () => {
-    expect(systemText(miss(), accounts, ko)).toBe('qa-cc-sub: 선호(codex) 대신 「pool 812c7b」 · claude-code(으)로 돎 — 까닭: 이 기기에서 쓸 수 없음');
-    expect(systemText(back(), accounts, ko)).toBe('qa-cc-sub: 선호한 「Mac codex」 · codex(으)로 돌아옴');
+    expect(systemText(miss(), accounts, ko)).toBe('qa-cc-sub: 선호(정해 둔 연결) 대신 「pool 812c7b」(으)로 돎 — 까닭: 이 기기에서 쓸 수 없음');
+    expect(systemText(back(), accounts, ko)).toBe('qa-cc-sub: 선호한 「Mac codex」(으)로 돌아옴');
     expect(systemText(down(), accounts, ko)).toBe('qa-cc-sub: 1단계 대신 2단계 · 「Local login」(으)로 돎 — 까닭: 1단계 모두 사용 한도 소진·로그인 끊김');
     expect(systemText(up(), accounts, ko)).toBe('qa-cc-sub: 다시 1단계 · 「pool 812c7b」(으)로 돎');
-    expect(systemText(miss(), accounts, en)).toBe('qa-cc-sub: runs on “pool 812c7b” · claude-code instead of the preference (codex) — because it can\'t be used on this device');
+    expect(systemText(miss(), accounts, en)).toBe('qa-cc-sub: runs on “pool 812c7b” instead of the preference (the chosen connection) — because it can\'t be used on this device');
     expect(systemText(down(), accounts, en)).toBe('qa-cc-sub: runs on Tier 2 · “Local login” instead of Tier 1 — every Tier 1 connection is out of quota or logged out');
   });
 
-  it('자격 선호와 하네스 선호를 함께 적는다', () => {
+  it('연결과 하네스를 함께 정해 두었으면 연결 이름만 적는다', () => {
     const m = line('pref_miss', { miss: 'limited', pref: { name: 'team key', harness: 'codex' }, to: { name: 'pool', kind: 'pool', harness: 'claude-code' } });
-    expect(systemText(m, accounts, ko)).toBe('qa-cc-sub: 선호(team key · codex) 대신 「pool」 · claude-code(으)로 돎 — 까닭: 선호한 연결이 한도 소진·로그인 끊김');
+    expect(systemText(m, accounts, ko)).toBe('qa-cc-sub: 선호(team key) 대신 「pool」(으)로 돎 — 까닭: 선호한 연결이 한도 소진·로그인 끊김');
   });
 
   it('재료가 틀리면 번역하지 않는다(본문으로 물러남)', () => {
@@ -57,7 +57,7 @@ describe('자격 길 줄 문장', () => {
       line('pref_miss', { miss: 'weird', pref: { harness: 'codex' }, to: { name: 'p', kind: 'pool', harness: 'claude-code' } }),
       line('pref_miss', { miss: 'busy', pref: { name: null, harness: null }, to: { name: 'p', kind: 'pool', harness: 'claude-code' } }),
       line('pref_miss', { miss: 'busy', pref: { harness: 7 }, to: { name: 'p', kind: 'pool', harness: 'claude-code' } }),
-      line('pref_back', { to: { name: 'p', kind: 'pool' } }),
+      line('pref_back', { to: { kind: 'pool' } }),
       line('tier_down', { fromTier: '1', toTier: 2, reason: 'quota', to: { name: 'p', kind: 'pool' } }),
       line('tier_down', { fromTier: 1, toTier: 2, reason: 'other', to: { name: 'p', kind: 'pool' } }),
       line('tier_up', { toTier: 1.5, to: { name: 'p', kind: 'pool' } }),

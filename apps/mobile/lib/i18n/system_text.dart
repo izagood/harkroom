@@ -237,8 +237,8 @@ String? loopStallText(MessageRow message, Map<String, AccountView> accounts, Str
 
 /// 자격 길 줄 문장이 meta.credRoute 에서 더 받는 자리표시자(키 표의 agentId 밖). 데스크톱 `CRED_ROUTE_META_ARGS` 와 같다.
 const Map<String, List<String>> credRouteMetaArgs = {
-  'system.credRoute.prefMiss': ['pref', 'to', 'harness', 'why'],
-  'system.credRoute.prefBack': ['to', 'harness'],
+  'system.credRoute.prefMiss': ['pref', 'to', 'why'],
+  'system.credRoute.prefBack': ['to'],
   'system.credRoute.tierDown': ['fromTier', 'toTier', 'to', 'why'],
   'system.credRoute.tierUp': ['toTier', 'to'],
 };
@@ -280,22 +280,17 @@ Map<String, String>? credRouteArgs(MessageRow m, Strings t) {
   if (toName == null) return null;
   switch (route) {
     case 'pref_miss':
-      final harness = _routeText(to?['harness']);
       final pref = r['pref'];
       final why = r['miss'] is String ? t.credRouteWhy['miss.${r['miss']}'] : null;
-      if (harness == null || pref is! Map || why == null) return null;
-      final parts = <String>[];
-      for (final v in [pref['name'], pref['harness']]) {
-        if (v == null) continue;
-        final one = _routeText(v);
-        if (one == null) return null;
-        parts.add(one);
-      }
-      if (parts.isEmpty) return null;
-      return {'pref': parts.join(' · '), 'to': toName, 'harness': harness, 'why': why};
+      if (pref is! Map || why == null) return null;
+      // 하네스 이름(`claude-code`)은 화면에 적지 않는다. 연결 없이 하네스만 정해 둔 것이면 이름 없는 말로 부른다.
+      final prefName = pref['name'] != null
+          ? _routeText(pref['name'])
+          : (_routeText(pref['harness']) == null ? null : t.credRoutePrefUnnamed);
+      if (prefName == null) return null;
+      return {'pref': prefName, 'to': toName, 'why': why};
     case 'pref_back':
-      final harness = _routeText(to?['harness']);
-      return harness == null ? null : {'to': toName, 'harness': harness};
+      return {'to': toName};
     case 'tier_down':
       final fromTier = _routeTier(r['fromTier']);
       final toTier = _routeTier(r['toTier']);
