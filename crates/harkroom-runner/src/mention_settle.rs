@@ -8,8 +8,11 @@
 //! - 성공: 회계 지움 → 읽음 → 임대 놓기 → 펜싱됐으면 표지 → 종료 요청 전달.
 //! - 펜싱(스레드 임대 잃음): 읽음·통지·회계 없이 이번 시도를 세지 않고 표지만 남긴다 — 넘겨받은 러너가 잇는다.
 //! - 계정 관문: 재기동(상한 5회·2시간). 상한이면 읽음 처리로 흘려보낸다.
-//! - 재시도로 낫지 않는 실패(한도·세션 충돌·API 키 연결·모델 거절·정지): 실패 통지 → 읽음 → 회계 지움 → 임대 놓기.
+//! - 재시도로 낫지 않는 실패(한도·세션 충돌·API 키 연결·스레드에 지정한 모델 거절·정지): 실패 통지 → 읽음 → 회계 지움 → 임대 놓기.
 //! - 사람의 [중단]: 실패 통지(「중단했다」) → 읽음 → 회계 지움 → 임대 놓기. 임대 잃음보다 먼저 보고, 다시 띄우지 않는다.
+//! - 모델 거절(에이전트 설정의 모델이 없거나 쓸 권한이 없음): 알림 없이 백오프로 다시 띄우다가 같은 부름에서
+//!   [`MODEL_REJECT_MAX`](crate::mention_scheduler::MODEL_REJECT_MAX) 번 이어지면 실패 통지 하나로 닫는다. 횟수는 서버의 깨움 행에도
+//!   적어, 러너가 다시 뜨거나 다른 기기가 이어받아도 잇는다.
 //! - 그 밖: 재시도 통지(entry 당 1회)와 백오프. 횟수로 포기하지 않는다 — 백오프 간격으로 계속 다시 띄운다.
 //!
 //! 통지 실패는 관측의 실패라 판정을 바꾸지 않는다(로그 한 줄). 읽음 처리 실패는 장부의 「읽음 남음」으로 간다
@@ -17,6 +20,7 @@
 //! 통지 본문은 [`FailNotice`] 값으로 넘기고 문구 조립은 받는 쪽(B4-2 멘션 턴 본체) 몫이다 — 화면 원문은 여기 없다.
 
 use crate::mention_ledger::{GateRequeueOutcome, Ledger};
+use crate::mention_scheduler::MODEL_REJECT_MAX;
 use crate::turn_notice::retry_reason;
 
 /// 정본 `secretLeases.acquire` 의 결과.
@@ -81,6 +85,10 @@ pub enum TurnEnd {
         effort: Option<String>,
         api_error: String,
     },
+    /// 하네스가 「모델이 없거나 쓸 수 없다」고 답했다(스레드 지정이 아닌 모델). `api_error` 는 가린 한 줄.
+    ModelRejected {
+        api_error: String,
+    },
     /// 지금 안 쓰는 하네스(플래그가 꺼짐)라 띄우지 않았다.
     HarnessOff {
         harness: &'static str,
@@ -99,6 +107,17 @@ pub enum TurnEnd {
     },
 }
 
+/// 임대가 없어 못 띄운 턴의 까닭 — 아는 만큼만 말한다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoLeaseWhy {
+    /// 부름이 너무 오래돼 서버가 주지 않았다(서버가 그렇다고 답했다).
+    CallTooOld,
+    /// 이 러너가 받았는데 오퍼레이터가 찾지 못한다.
+    Lost,
+    /// 모른다 — 다른 까닭의 거절, 옛 서버, 서버에 안 닿음.
+    Unknown,
+}
+
 /// 스레드에 남길 실패 통지(정본 `harkroom.fail` 의 본문 + 표지). 본문 문구는 받는 쪽이 조립한다.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FailBody {
@@ -113,6 +132,14 @@ pub enum FailBody {
     SessionConflict,
     ProviderLane {
         code: String,
+    },
+    /// 턴 임대가 없어 띄우지 않았다(`no_lease`).
+    NoLease {
+        why: NoLeaseWhy,
+    },
+    /// 같은 부름에서 모델 거절이 상한까지 이어졌다.
+    ModelRejected {
+        api_error: String,
     },
     /// 지금 안 쓰는 하네스라 띄우지 않았다.
     HarnessOff {
@@ -155,6 +182,10 @@ pub trait SettleDeps {
     /// 실패 통지. 계정 축 흔적(`withAccountTrail`)은 받는 쪽이 붙인다.
     fn fail(&mut self, notice: &FailNotice) -> Result<(), String>;
     fn mark_read(&mut self, ids: &[i64]) -> Result<(), String>;
+    /// 이 부름의 턴이 모델 거절로 끝났는지를 서버에 적고 이어진 횟수를 받는다. 모르면 `None` — 러너 안의 수로 센다.
+    fn note_model_reject(&mut self, rejected: bool) -> Option<u32>;
+    /// 이 부름에 임대가 없는 까닭.
+    fn no_lease_why(&self) -> NoLeaseWhy;
     /// 턴 임대 놓기(정본 `secretLeases.release`, 실패는 삼킨다).
     fn release_lease(&mut self);
     /// 임대 잃음 표지(정본 `noticeFenced`, 실패는 삼킨다).
@@ -441,6 +472,36 @@ pub fn settle(
             };
             fail_and_finish(ledger, deps, lead, &notice, "세션 충돌");
         }
+        TurnEnd::ProviderLane { code, .. } if code == crate::fail_text::NO_LEASE_CODE => {
+            let why = deps.no_lease_why();
+            deps.log(&format!("턴 임대가 없다 — 재시도하지 않는다: {why:?}"));
+            let (what, reason, lane_code) = match why {
+                NoLeaseWhy::CallTooOld => (
+                    "요청이 오래돼 실행하지 않았다",
+                    "서버는 오래 처리되지 않은 부름에 턴 임대를 주지 않는다 — 아직 필요하면 새로 부르면 된다",
+                    crate::fail_text::CALL_TOO_OLD_CODE,
+                ),
+                NoLeaseWhy::Lost => (
+                    "턴 임대가 없어 턴을 띄우지 않았다",
+                    "앞서 받은 임대를 이 기기의 오퍼레이터에서 찾지 못했다 — 다시 부르면 새 임대로 뜬다",
+                    crate::fail_text::NO_LEASE_CODE,
+                ),
+                NoLeaseWhy::Unknown => (
+                    "턴 임대가 없어 턴을 띄우지 않았다",
+                    "임대를 받지 못한 까닭은 확인하지 못했다 — 다시 부르면 새 임대를 청한다",
+                    crate::fail_text::NO_LEASE_CODE,
+                ),
+            };
+            let notice = FailNotice {
+                body: FailBody::NoLease { why },
+                retryable: true,
+                what: what.into(),
+                reason: Some(reason.into()),
+                code: Some("provider_lane"),
+                lane_code: Some(lane_code.into()),
+            };
+            fail_and_finish(ledger, deps, lead, &notice, "임대 없음");
+        }
         TurnEnd::ProviderLane { code, recallable } => {
             deps.log(&format!("API 키 연결 실패 — 재시도하지 않는다: {code}"));
             let (retryable, what, reason) = if code == crate::fail_text::KEY_CAP_CODE {
@@ -486,7 +547,7 @@ pub fn settle(
                 (
                     true,
                     "턴 임대가 없어 턴을 띄우지 않았다",
-                    "러너가 다시 뜨면서 이 멘션의 임대를 잃었다 — 다시 부르면 새 임대로 뜬다",
+                    "서버가 이 턴의 임대를 받아들이지 않았다 — 다시 부르면 새 임대로 뜬다",
                 )
             } else {
                 (
@@ -581,7 +642,39 @@ pub fn settle(
             };
             fail_and_finish(ledger, deps, lead, &notice, "정지");
         }
+        TurnEnd::ModelRejected { api_error } => {
+            let server = deps.note_model_reject(true);
+            let count = ledger.model_reject(lead, server);
+            if count < MODEL_REJECT_MAX {
+                deps.log(&format!(
+                    "모델 거절 ({count}/{MODEL_REJECT_MAX}) — 알리지 않고 다시 시도한다: {api_error}"
+                ));
+                let now = deps.now();
+                ledger.retry_quietly(lead, tried, now);
+                return;
+            }
+            deps.log(&format!(
+                "모델 거절이 {count}번 이어졌다 — 재시도하지 않는다: {api_error}"
+            ));
+            let notice = FailNotice {
+                body: FailBody::ModelRejected { api_error },
+                retryable: false,
+                what: "에이전트에 설정한 모델을 쓸 수 없어 답하지 못했다".into(),
+                reason: Some(
+                    "에이전트 설정에서 모델과 연결(로그인·API 키)을 확인한 뒤 새로 불러야 한다 — 같은 설정으로는 다시 실패한다"
+                        .into(),
+                ),
+                code: None,
+                lane_code: None,
+            };
+            fail_and_finish(ledger, deps, lead, &notice, "모델 거절");
+        }
         TurnEnd::Other { err_text } => {
+            // 다른 까닭이 끼면 모델 거절은 이어진 것이 아니다.
+            // 이 러너의 첫 시도면 앞 러너·다른 기기가 세던 수가 서버에 있을 수 있어 같이 되돌린다. 그 뒤로는 센 것이 있을 때만 보낸다.
+            if ledger.model_reject_broken(lead) || tried == 1 {
+                deps.note_model_reject(false);
+            }
             deps.log(&format!("답변 실패 ({tried}회째): {err_text}"));
             let reason = retry_reason(&err_text);
             // 횟수 상한 없이 백오프 뒤 다시 띄운다 — 재시도 통지는 entry 당 1회. 통지가 실패해도 재시도 회계는 그대로 간다.

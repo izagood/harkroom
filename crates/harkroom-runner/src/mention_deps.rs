@@ -16,7 +16,7 @@ use crate::account_marks;
 use crate::fail_text::{account_trail_reason, fail_body_text, with_account_trail};
 use crate::mcp::{FailOpts, HarkroomMcpClient};
 use crate::mention_run::RunDeps;
-use crate::mention_settle::{FailBody, FailNotice, LeaseState, SettleDeps};
+use crate::mention_settle::{FailBody, FailNotice, LeaseState, NoLeaseWhy, SettleDeps};
 use crate::rest::{HarkroomRestClient, LeaseOutcome, RunnerLink, TurnLease};
 use crate::turn_policy::AttemptError;
 
@@ -34,6 +34,10 @@ pub trait MentionIo {
     ) -> Result<(), String>;
     fn mark_read(&mut self, ids: &[i64]) -> Result<(), String>;
     fn issue_lease(&mut self, cause: &str) -> LeaseOutcome;
+    /// 이 부름에서 모델 거절이 이어졌는지를 서버에 적고 이어진 횟수를 받는다. 서버가 모르거나 안 닿으면 `None`.
+    fn note_model_reject(&mut self, _cause: &str, _rejected: bool) -> Option<u32> {
+        None
+    }
     /// X5c — 이 멘션의 부품을 지은 하네스. 임대가 다른 하네스를 실었으면 다시 지어야 한다. 모르면 `None`(대조 안 함).
     fn built_harness(&self) -> Option<crate::adapter::AgentHarness> {
         None
@@ -128,6 +132,9 @@ impl<L: RunnerLink> MentionIo for LinkIo<'_, L> {
             )
         })
     }
+    fn note_model_reject(&mut self, cause: &str, rejected: bool) -> Option<u32> {
+        self.rest.note_model_reject(cause, rejected)
+    }
     fn server_pool(&mut self) -> Option<String> {
         self.thread_key.and_then(|k| self.rest.slot_pool(k))
     }
@@ -170,8 +177,12 @@ pub trait MentionHooks {
             ..Default::default()
         }
     }
-    /// 서버가 임대를 주지 않았다 — 적어 두고 재시도마다 다시 묻지 않는다.
-    fn lease_declined(&mut self, _cause: &str) {}
+    /// 서버가 임대를 주지 않았다 — 적어 두고 재시도마다 다시 묻지 않는다. `too_old` 는 부름이 오래돼서라고 서버가 말했는가.
+    fn lease_declined(&mut self, _cause: &str, _too_old: bool) {}
+    /// 이 멘션에 임대가 없는 까닭(실패 글의 문구). 모르면 모른다고 답한다.
+    fn no_lease_why(&self, _cause: &str) -> NoLeaseWhy {
+        NoLeaseWhy::Unknown
+    }
     /// 턴 임대 놓기(실패는 삼킨다).
     fn release_lease(&mut self);
     fn notice_fenced(&mut self);
@@ -256,6 +267,12 @@ impl<I: MentionIo, H: MentionHooks> SettleDeps for MentionDeps<'_, I, H> {
     fn mark_read(&mut self, ids: &[i64]) -> Result<(), String> {
         self.io.mark_read(ids)
     }
+    fn note_model_reject(&mut self, rejected: bool) -> Option<u32> {
+        self.io.note_model_reject(&self.mention_id, rejected)
+    }
+    fn no_lease_why(&self) -> NoLeaseWhy {
+        self.hooks.no_lease_why(&self.mention_id)
+    }
     fn release_lease(&mut self) {
         self.hooks.release_lease();
     }
@@ -339,8 +356,9 @@ impl<I: MentionIo, H: MentionHooks> RunDeps<AttemptError> for MentionDeps<'_, I,
             LeaseOutcome::HeldElsewhere => LeaseState::HeldElsewhere,
             LeaseOutcome::TierWait => LeaseState::TierWait,
             LeaseOutcome::Unreachable => LeaseState::Unreachable,
-            LeaseOutcome::None => {
-                self.hooks.lease_declined(mention_id);
+            out @ (LeaseOutcome::None | LeaseOutcome::TooOld) => {
+                self.hooks
+                    .lease_declined(mention_id, out == LeaseOutcome::TooOld);
                 LeaseState::Declined
             }
         }

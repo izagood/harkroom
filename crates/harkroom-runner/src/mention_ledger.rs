@@ -142,6 +142,8 @@ pub struct Ledger {
     bundles: HashMap<i64, Vec<i64>>,
     /// H12-B″ — 한도 표지 뒤 다시 띄우기를 이미 한 항목(항목당 1회). 결말([`Self::settle`])에서 지운다.
     quota_requeues: HashSet<i64>,
+    /// 이어진 모델 거절 횟수(항목별) — 서버가 세어 주지 못할 때의 수. 다른 실패가 끼거나 결말이 나면 지운다.
+    model_rejects: HashMap<i64, u32>,
 }
 
 impl Ledger {
@@ -440,6 +442,32 @@ impl Ledger {
         self.gate_requeues.remove(&lead);
         self.rebuilds.remove(&lead);
         self.quota_requeues.remove(&lead);
+        self.model_rejects.remove(&lead);
+    }
+
+    /// 모델 거절이 하나 더 이어졌다 — 이어진 횟수. `server` 는 서버가 센 수(앞 러너·다른 기기의 몫까지)이고 큰 쪽을 쓴다.
+    pub fn model_reject(&mut self, lead: i64, server: Option<u32>) -> u32 {
+        let n = self.model_rejects.entry(lead).or_insert(0);
+        *n = n.saturating_add(1).max(server.unwrap_or(0));
+        *n
+    }
+
+    /// 다른 까닭으로 끝나 이어짐이 끊겼다 — 세던 것이 있었나.
+    pub fn model_reject_broken(&mut self, lead: i64) -> bool {
+        self.model_rejects.remove(&lead).is_some()
+    }
+
+    /// 알림 없이 백오프 뒤 다시 띄운다 — 재시도 통지를 했는지는 바꾸지 않는다(뒤에 다른 실패가 오면 그때 한 번 알린다).
+    pub fn retry_quietly(&mut self, lead: i64, tried: u32, now: u64) {
+        let noticed = self.attempts.get(&lead).is_some_and(|a| a.noticed);
+        self.attempts.insert(
+            lead,
+            Attempt {
+                tried,
+                not_before: now + backoff_for(tried),
+                noticed,
+            },
+        );
     }
 
     /// H12-B″ — 사용량 한도로 끝났고 서버가 그 임대 줄에 표지를 적었다. 이 항목에서 처음이면 시도를 세지 않고 바로 다시 띄울 수

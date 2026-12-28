@@ -177,7 +177,7 @@ fn declined_is_booked_and_release_sends_nothing() {
     let book = LeaseBook::default();
     {
         let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1);
-        h.lease_declined("men-4");
+        h.lease_declined("men-4", false);
     }
     let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1);
     assert_eq!(h.prior_lease("men-4"), Some(LeaseState::Declined));
@@ -238,7 +238,7 @@ fn declined_has_no_heartbeat_and_no_end() {
     let book = beating_book(n.clone(), None);
     let op = Operator::default();
     let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1);
-    h.lease_declined("m1");
+    h.lease_declined("m1", false);
     std::thread::sleep(Duration::from_millis(30));
     h.release_lease();
     assert_eq!(n.load(Ordering::SeqCst), 0);
@@ -454,7 +454,7 @@ fn work_folder_mark_is_kept_only_for_a_held_lease() {
     let book = LeaseBook::default();
     let op = MarkedOperator::default();
     let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1);
-    h.lease_declined("men-1");
+    h.lease_declined("men-1", false);
     let scope = crate::workdir_mark::Scope::default();
     book.set_workdir("men-1", Some(scope.start()));
     assert_eq!(book.release_marked("men-1"), (false, None));
@@ -489,4 +489,25 @@ fn the_work_folder_is_marked_only_when_the_lease_asks_for_it() {
     );
     assert_eq!(ASKED.load(Ordering::SeqCst), 1);
     h.release_lease();
+}
+
+/// 임대가 없는 까닭은 장부에 적힌 만큼만 안다 — 재시도로 다시 물어도 그대로이고, 장부에 없으면 모른다.
+#[test]
+fn no_lease_reason_comes_from_the_book() {
+    use crate::mention_settle::NoLeaseWhy;
+    let book = LeaseBook::default();
+    let op = MarkedOperator::default();
+    let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1);
+    h.lease_declined("old", true);
+    h.lease_declined("refused", false);
+    book.put("held", Booked::Held, Some("lease-1"));
+    assert_eq!(h.prior_lease("old"), Some(LeaseState::Declined));
+    for (cause, want) in [
+        ("old", NoLeaseWhy::CallTooOld),
+        ("refused", NoLeaseWhy::Unknown),
+        ("held", NoLeaseWhy::Lost),
+        ("nobody", NoLeaseWhy::Unknown),
+    ] {
+        assert_eq!(h.no_lease_why(cause), want, "{cause}");
+    }
 }

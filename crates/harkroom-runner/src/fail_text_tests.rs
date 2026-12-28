@@ -55,11 +55,13 @@ fn key_cap_notice_does_not_send_people_to_settings() {
 
 #[test]
 fn provider_lane_splits_on_recallable_codes() {
-    let r = provider_lane_notice("no_lease");
-    assert!(r.starts_with("(이 멘션의 턴 임대가 없어"));
-    assert!(r.contains("잃었습니다. 설정은 고칠 것이 없습니다."));
-    assert!(r.ends_with("까닭: no_lease)"));
-    assert!(provider_lane_recallable("lease_invalid"));
+    let r = provider_lane_notice("lease_invalid");
+    assert!(r.starts_with("(이 멘션의 턴 임대를 쓸 수 없어"));
+    assert!(r.contains("않았습니다. 설정은 고칠 것이 없습니다."));
+    assert!(r.ends_with("까닭: lease_invalid)"));
+    for code in ["no_lease", "lease_invalid", "call_too_old"] {
+        assert!(provider_lane_recallable(code), "{code}");
+    }
     let n = provider_lane_notice("secret_missing");
     assert!(n.starts_with("(API 키 연결을 준비하지 못해"));
     assert!(n.contains("않습니다. 데스크톱의"));

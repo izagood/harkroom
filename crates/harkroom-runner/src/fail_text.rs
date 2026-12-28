@@ -5,7 +5,8 @@
 //! 실패 **종류**와 `계정 N`(시도 순서)만 싣는다 — 화면 원문·이메일·계정 이름(풀 폴더 이름)은 싣지 않는다.
 
 use crate::account_failover::{AccountFailure, AccountFailureKind};
-use crate::mention_settle::FailBody;
+use crate::mention_scheduler::MODEL_REJECT_MAX;
+use crate::mention_settle::{FailBody, NoLeaseWhy};
 
 /// 정본 `LEASE_LOST_NOTICE`.
 pub const LEASE_LOST_NOTICE: &str = "(이 부름의 턴 임대를 다시 받지 못했습니다 — 비밀·API·머지를 쓸 수 없어 시작하지 않았습니다. 다시 불러 주세요)";
@@ -14,7 +15,12 @@ pub const LEASE_LOST_NOTICE: &str = "(이 부름의 턴 임대를 다시 받지 
 pub const TIER_WAIT_CAP_NOTICE: &str = "(이 기기에서 쓸 실행 자격이 없어 시작하지 못했습니다 — 먼저 쓸 계정이 이 기기에 없거나 모두 쓰이고 있고, 다른 기기도 이 일을 잡지 않았습니다. 그 계정이 있는 기기를 켜거나 다시 불러 주세요)";
 
 /// 정본 shared `PROVIDER_LANE_RECALLABLE_CODES` — 다시 부르면 풀리는 API 키 연결 실패 코드.
-pub const PROVIDER_LANE_RECALLABLE_CODES: [&str; 2] = ["no_lease", "lease_invalid"];
+pub const PROVIDER_LANE_RECALLABLE_CODES: [&str; 3] =
+    [NO_LEASE_CODE, "lease_invalid", CALL_TOO_OLD_CODE];
+/// 그 턴의 임대가 없어 키를 꺼내지 못했다. 까닭은 [`NoLeaseWhy`] 가 가른다.
+pub const NO_LEASE_CODE: &str = "no_lease";
+/// 부름이 너무 오래돼 서버가 임대를 주지 않았다 — 새로 부르면 풀린다.
+pub const CALL_TOO_OLD_CODE: &str = "call_too_old";
 /// 정본 `RETRY_REASON_MAX_CHARS`(모델 거절 사유 자르기).
 const RETRY_REASON_MAX_CHARS: usize = 160;
 
@@ -82,7 +88,7 @@ pub fn provider_lane_notice(code: &str) -> String {
     }
     if provider_lane_recallable(code) {
         format!(
-            "(이 멘션의 턴 임대가 없어 턴을 띄우지 않았습니다 — 러너가 다시 뜨면서 앞서 받은 임대를 잃었습니다. \
+            "(이 멘션의 턴 임대를 쓸 수 없어 턴을 띄우지 않았습니다. \
              설정은 고칠 것이 없습니다. 다시 불러 주시면 새 임대로 뜹니다. 까닭: {code})"
         )
     } else {
@@ -91,6 +97,39 @@ pub fn provider_lane_notice(code: &str) -> String {
              데스크톱의 에이전트 설정 › 모델 연결에서 API 주소와 API 키(비밀 허락)를 확인한 뒤 다시 불러 주세요. 까닭: {code})"
         )
     }
+}
+
+/// 임대가 없어 못 띄운 턴의 통지 — 까닭을 모르면 단정하지 않는다.
+pub fn no_lease_notice(why: NoLeaseWhy) -> String {
+    match why {
+        NoLeaseWhy::CallTooOld => format!(
+            "(요청이 오래돼 실행하지 않았습니다 — 서버는 오래 처리되지 않은 부름에 턴 임대를 주지 않습니다. \
+             설정은 고칠 것이 없습니다. 아직 필요하면 새로 불러 주세요. 까닭: {CALL_TOO_OLD_CODE})"
+        ),
+        NoLeaseWhy::Lost => format!(
+            "(이 멘션의 턴 임대가 없어 턴을 띄우지 않았습니다 — 앞서 받은 임대를 이 기기의 오퍼레이터에서 찾지 못했습니다. \
+             오퍼레이터가 다시 떴거나 임대 시간이 지났을 수 있습니다. 설정은 고칠 것이 없습니다. 다시 불러 주시면 새 임대로 뜹니다. 까닭: {NO_LEASE_CODE})"
+        ),
+        NoLeaseWhy::Unknown => format!(
+            "(이 멘션의 턴 임대가 없어 턴을 띄우지 않았습니다 — 임대를 받지 못한 까닭은 확인하지 못했습니다. \
+             다시 불러 주시면 새 임대를 청합니다. 까닭: {NO_LEASE_CODE})"
+        ),
+    }
+}
+
+/// 모델 거절이 상한까지 이어졌다. `api_error` 는 이미 가린 한 줄이고, 공백을 접어 앞 160자만 싣는다.
+pub fn model_rejected_notice(api_error: &str) -> String {
+    let why: String = api_error
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(RETRY_REASON_MAX_CHARS)
+        .collect();
+    format!(
+        "(에이전트에 설정한 모델이 없거나 쓸 권한이 없어 답하지 못했습니다 — {MODEL_REJECT_MAX}번 이어서 같은 오류가 나 다시 시도를 멈췄습니다. \
+         에이전트 설정에서 모델과 연결(로그인·API 키)을 확인한 뒤 새로 불러 주세요. 하네스: {why})"
+    )
 }
 
 /// 턴 자리에서 실행 조합이 거절된 멘션의 통지 — 코드만 싣는다(주소·이름·값은 없다).
@@ -185,6 +224,8 @@ pub fn fail_body_text(body: &FailBody) -> String {
         FailBody::Quota { resets_at, .. } => quota_notice(resets_at.as_deref()),
         FailBody::SessionConflict => session_conflict_notice(),
         FailBody::ProviderLane { code } => provider_lane_notice(code),
+        FailBody::NoLease { why } => no_lease_notice(*why),
+        FailBody::ModelRejected { api_error } => model_rejected_notice(api_error),
         FailBody::HarnessOff { harness } => format!("({})", harness_off_notice(harness)),
         FailBody::ThreadModelRejected {
             model,

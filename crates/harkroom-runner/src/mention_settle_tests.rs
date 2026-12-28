@@ -13,6 +13,10 @@ struct Fake {
     outcomes: Vec<bool>,
     stops: Vec<String>,
     logs: Vec<String>,
+    /// 서버가 세는 이어진 모델 거절 수. `None` 이면 옛 서버·안 닿음.
+    server: Option<u32>,
+    rejects: Vec<bool>,
+    why: Option<NoLeaseWhy>,
 }
 
 impl SettleDeps for Fake {
@@ -34,6 +38,15 @@ impl SettleDeps for Fake {
         } else {
             Ok(())
         }
+    }
+    fn note_model_reject(&mut self, rejected: bool) -> Option<u32> {
+        self.rejects.push(rejected);
+        let n = self.server.as_mut()?;
+        *n = if rejected { *n + 1 } else { 0 };
+        Some(*n)
+    }
+    fn no_lease_why(&self) -> NoLeaseWhy {
+        self.why.unwrap_or(NoLeaseWhy::Unknown)
     }
     fn release_lease(&mut self) {
         self.lease_released += 1;
@@ -692,4 +705,144 @@ fn lease_gate_rebuild_defers_then_gives_up_without_running() {
     assert_eq!(d.fails[0].body, FailBody::LeaseLost);
     assert!(d.fails[0].retryable);
     assert_eq!(d.read, vec![vec![2]]);
+}
+
+fn model_rejected() -> TurnEnd {
+    TurnEnd::ModelRejected {
+        api_error: "There's an issue with the selected model (example-model).".into(),
+    }
+}
+
+/// 한 번 띄워 `end` 로 끝낸다.
+fn run_once(l: &mut Ledger, d: &mut Fake, id: i64, end: TurnEnd) {
+    let tried = l.start(&[id], "c:t");
+    settle(l, d, id, tried, end, false, true);
+    l.release(id, "c:t");
+}
+
+/// 모델 거절은 앞 두 번은 알림 없이 백오프로 다시 띄우고, 세 번째에 실패 글 하나로 닫는다.
+#[test]
+fn model_rejection_stops_at_the_third_in_a_row_with_one_notice() {
+    let mut l = Ledger::new(&[], 0);
+    let mut d = Fake::default();
+    for n in 1..=2 {
+        run_once(&mut l, &mut d, 9, model_rejected());
+        assert!(d.fails.is_empty(), "{n}번째는 알리지 않는다");
+        assert!(d.read.is_empty(), "{n}번째는 닫지 않는다");
+        assert!(l.attempt(9).unwrap().not_before > 0, "백오프로 쉰다");
+    }
+    run_once(&mut l, &mut d, 9, model_rejected());
+    assert_eq!(d.fails.len(), 1);
+    assert!(matches!(d.fails[0].body, FailBody::ModelRejected { .. }));
+    assert!(!d.fails[0].retryable);
+    assert_eq!(d.read, vec![vec![9]], "읽음으로 닫아 폴이 다시 주지 않는다");
+    assert_eq!(d.lease_released, 1);
+    assert!(l.attempt(9).is_none());
+
+    // 설정을 고친 뒤의 새 부름(새 항목)은 처음부터 센다.
+    run_once(&mut l, &mut d, 10, model_rejected());
+    assert_eq!(d.fails.len(), 1, "새 부름은 첫 시도다");
+    assert!(l.attempt(10).is_some());
+}
+
+/// 러너가 다시 뜨거나 다른 기기가 이어받으면 장부는 비지만, 서버가 센 수를 이어 세 번째에 멈춘다.
+#[test]
+fn model_rejection_count_survives_a_new_runner_through_the_server() {
+    let mut d = Fake {
+        server: Some(0),
+        ..Fake::default()
+    };
+    for _ in 0..2 {
+        run_once(&mut Ledger::new(&[], 0), &mut d, 9, model_rejected());
+    }
+    assert!(d.fails.is_empty());
+    run_once(&mut Ledger::new(&[], 0), &mut d, 9, model_rejected());
+    assert_eq!(d.fails.len(), 1);
+    assert_eq!(d.read, vec![vec![9]]);
+}
+
+/// 기다리면 풀리는 실패는 상한 없이 계속 다시 띄운다 — 알림은 지금처럼 한 번이다.
+#[test]
+fn transient_failures_keep_retrying_without_a_cap() {
+    let mut l = Ledger::new(&[], 0);
+    let mut d = Fake {
+        server: Some(0),
+        ..Fake::default()
+    };
+    for n in 1..=12 {
+        run_once(&mut l, &mut d, 9, other("overloaded_error"));
+        assert_eq!(l.attempt(9).unwrap().tried, n);
+    }
+    assert!(d.read.is_empty(), "닫지 않는다");
+    assert_eq!(d.fails.len(), 1);
+    assert!(matches!(d.fails[0].body, FailBody::Retry { .. }));
+    assert_eq!(d.rejects, [false], "되돌리기는 첫 실패에 한 번만 보낸다");
+}
+
+/// 다른 실패가 끼면 이어진 것이 아니다 — 러너 안의 수와 서버의 수가 모두 처음으로 돌아간다. 그 실패의 알림은 그대로 나간다.
+#[test]
+fn another_failure_breaks_the_run_of_model_rejections() {
+    for server in [None, Some(0)] {
+        let mut l = Ledger::new(&[], 0);
+        let mut d = Fake {
+            server,
+            ..Fake::default()
+        };
+        run_once(&mut l, &mut d, 9, model_rejected());
+        run_once(&mut l, &mut d, 9, model_rejected());
+        run_once(&mut l, &mut d, 9, other("overloaded_error"));
+        assert_eq!(d.fails.len(), 1, "조용한 재시도가 이 알림을 먹지 않는다");
+        run_once(&mut l, &mut d, 9, model_rejected());
+        run_once(&mut l, &mut d, 9, model_rejected());
+        assert!(d.read.is_empty(), "{server:?}");
+        run_once(&mut l, &mut d, 9, model_rejected());
+        assert_eq!(d.read, vec![vec![9]], "{server:?}");
+        assert_eq!(d.rejects, [true, true, false, true, true, true]);
+    }
+}
+
+/// 임대 없음은 아는 만큼만 말한다 — 오래된 부름은 제 코드로, 잃은 임대와 모르는 까닭은 `no_lease` 로.
+#[test]
+fn no_lease_names_the_reason_only_when_known() {
+    for (why, code, says, never) in [
+        (
+            Some(NoLeaseWhy::CallTooOld),
+            "call_too_old",
+            "요청이 오래돼 실행하지 않았습니다",
+            "오퍼레이터",
+        ),
+        (
+            Some(NoLeaseWhy::Lost),
+            "no_lease",
+            "앞서 받은 임대를",
+            "오래돼",
+        ),
+        (None, "no_lease", "까닭은 확인하지 못했습니다", "오래돼"),
+    ] {
+        let mut l = Ledger::new(&[], 0);
+        let mut d = Fake {
+            why,
+            ..Fake::default()
+        };
+        run_once(
+            &mut l,
+            &mut d,
+            9,
+            TurnEnd::ProviderLane {
+                code: "no_lease".into(),
+                recallable: true,
+            },
+        );
+        let n = &d.fails[0];
+        assert!(n.retryable, "{why:?}");
+        assert_eq!(
+            (n.code, n.lane_code.as_deref()),
+            (Some("provider_lane"), Some(code))
+        );
+        let text = crate::fail_text::fail_body_text(&n.body);
+        assert!(text.contains(says), "{text}");
+        assert!(!text.contains(never), "{text}");
+        assert!(!text.contains("러너가 다시 뜨면서"), "{text}");
+        assert_eq!(d.read, vec![vec![9]]);
+    }
 }

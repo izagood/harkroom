@@ -135,6 +135,38 @@ pub fn thread_model_rejected(marks: &FailureMarks) -> bool {
         || l.contains("reasoning")
 }
 
+/// 하네스가 「그 모델이 없거나 쓸 권한이 없다」고 말하는 꼴 — claude · OpenAI 꼴 코드 · codex 문장. 넓히지 않는다: 여기 맞으면 다시
+/// 시도하지 않게 되므로, 모델을 스치듯 말하는 일시 장애가 들어오면 안 된다.
+static MODEL_REJECTED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)issue with the selected model|\bmodel_not_found\b|\bmodel\b.{0,200}\bdoes not exist\b|\bmodel\b.{0,200}\bis not supported when using codex\b",
+    )
+    .expect("model rejected pattern")
+});
+/// 기다리면 풀릴 수 있는 답 — 모델 거절 글이 섞여 있어도 이쪽이 먼저다(게이트웨이는 빈 자리가 없을 때 5xx 에 `model_not_found` 를 싣는다).
+static MODEL_TRANSIENT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)overloaded|rate.?limit|too many requests|\b(?:api error|status|http)\b\D{0,10}(?:429|5\d\d)\b",
+    )
+    .expect("transient pattern")
+});
+
+/// 그 글이 모델 거절을 말하는가.
+fn model_rejected_text(s: &str) -> bool {
+    MODEL_REJECTED.is_match(s) && !MODEL_TRANSIENT.is_match(s)
+}
+
+/// 에이전트 설정의 모델을 하네스가 받지 않았는가 — 하네스 기록의 오류만 본다(화면 꼬리에는 사람 글이 섞인다).
+pub fn model_rejected(marks: &FailureMarks) -> bool {
+    if let Some(e) = &marks.harness_turn_error {
+        return e.kind == HarnessErrorKind::Other && model_rejected_text(&e.message);
+    }
+    marks
+        .harness_api_error
+        .as_deref()
+        .is_some_and(model_rejected_text)
+}
+
 /// 프롬프트가 입력창까지 못 갔다(정본 `PromptNotDeliveredError.kind`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotDelivered {
@@ -228,7 +260,7 @@ impl TurnError for AttemptError {
         false
     }
 
-    /// 정본 `catch` 순서: 한도 → 세션 충돌 → API 키 연결 → 스레드 모델 거절 → 정지 → 그 밖.
+    /// 정본 `catch` 순서: 한도 → 세션 충돌 → API 키 연결 → 스레드 모델 거절 → 정지 → 모델 거절 → 그 밖.
     fn into_turn_end(self) -> TurnEnd {
         // 하네스를 띄우지도 않았으니 다른 판정 재료가 없다.
         if let Some(harness) = self.harness_off {
@@ -274,6 +306,16 @@ impl TurnError for AttemptError {
                 stall_ms,
                 screen: self.marks.stalled_screen.map(|s| s.as_str().to_string()),
                 screen_line: self.marks.stalled_screen_line.clone(),
+            };
+        }
+        if model_rejected(&self.marks) {
+            return TurnEnd::ModelRejected {
+                // 보이는 글에는 가린 줄만 — 판정은 위에서 원문으로 끝났다.
+                api_error: self
+                    .marks
+                    .harness_api_error_shown
+                    .clone()
+                    .unwrap_or_else(|| crate::turn_end::MASKED_API_ERROR.to_owned()),
             };
         }
         TurnEnd::Other {

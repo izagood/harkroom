@@ -104,7 +104,7 @@ export const PI_LANE_MEASURED_VERSIONS = ['1.4.0'] as const;
  * 코드가 아니므로 어디에도 실리지 않는다(조건 ①).
  *
  * - 러너가 정하는 것: `harness_unsupported`·`no_turn_secrets_dir`·`operator_unreachable`·`lane_unset`·`bad_base_url`·`bad_path`·`bad_value`·`bg_unsupported`·`bad_model`(opencode 모델이 `harkroom-lane/<id>` 꼴이 아님)·`workspace_protected`(작업 폴더에 다음 턴을 바꾸는 이름이 있음)·`harness_version`(옛 러너만 낸다 — 2026-10-25 부터 판으로 막지 않는다)·`harness_login_present`(codex lane 전용 홈에 계정 로그인 파일이 있음)·`lane_setup`(그 채널의 lane 권한 표를 쓰거나 확인하지 못함)·`turn_key_missing`(env 를 걷는 lane 턴에 턴 열쇠가 없음 — 띄우지 않는다)
- * - 오퍼레이터가 정하는 것: `no_lease`(재기동한 러너)·`forbidden`·`bad_request`·`unavailable`
+ * - 오퍼레이터가 정하는 것: `no_lease`(그 턴의 임대가 없음 — 까닭은 이 코드만으로 모른다)·`forbidden`·`bad_request`·`unavailable`
  * - 턴 자리에서 오퍼레이터가 실행 조합을 거절한 것(러너가 고정 목록으로만 받는다): `combo_pool_unknown`·`combo_not_allowed`·`combo_unusable`·`combo_thread_mismatch`·`combo_mode_mismatch`·`combo_bad_url`·`combo_bad_answer`
  * - 서버가 그 턴의 자격 줄을 막은 것(CR2): `credential_blocked`(설정했는데 고를 줄이 없거나 고정된 줄이 지워짐)·`wrong_channel`(그 채널에 부여가 없음)
  * - 러너가 기기에서 정하는 것(B1): `sandbox_missing`(linux 에서 claude API 키 턴의 하위 프로세스 격리 도구 bubblewrap 이 없음 — 설치 전에는 다시 불러도 같다)
@@ -112,6 +112,7 @@ export const PI_LANE_MEASURED_VERSIONS = ['1.4.0'] as const;
  * - 서버가 그 턴의 키를 하루 상한으로 막은 것(KB4): `key_cap`(그 키가 오늘 상한에 닿음 — 자정(KST)에 풀린다)
  * - 서버가 그 턴에 기기 로컬 설정의 키를 쓰지 않게 한 것: `device_key_owner_only`(소유자가 시킨 턴이 아님 — 서버에 저장한 키 줄은 이 까닭으로 막히지 않는다)
  * - 서버가 그 턴에 이 에이전트의 API 키를 내주지 않은 것: `key_owner_only`(소유자가 시킨 턴이 아님 — 구독 줄은 이 까닭으로 막히지 않는다)
+ * - 부름이 오래돼 서버가 턴 임대를 주지 않은 것: `call_too_old`(6시간 넘게 처리되지 않은 부름 — 새로 부르면 풀린다)
  * - 서버 비밀 꺼내기가 정하는 것: `not_granted`·`grant_suspended`·`lease_invalid`·`not_found`·`secret_expired`·`secret_store_disabled`·`rate_limited`
  */
 export const PROVIDER_LANE_FAILURE_CODES = [
@@ -119,7 +120,7 @@ export const PROVIDER_LANE_FAILURE_CODES = [
   'no_lease', 'forbidden', 'bad_request', 'unavailable',
   'not_granted', 'grant_suspended', 'lease_invalid', 'not_found', 'secret_expired', 'secret_store_disabled', 'rate_limited',
   'combo_pool_unknown', 'combo_not_allowed', 'combo_unusable', 'combo_thread_mismatch', 'combo_mode_mismatch', 'combo_bad_url', 'combo_bad_answer',
-  'wrong_channel', 'credential_blocked', 'key_cap', 'sandbox_missing', 'relay_unavailable', 'device_key_owner_only', 'key_owner_only',
+  'wrong_channel', 'credential_blocked', 'key_cap', 'sandbox_missing', 'relay_unavailable', 'device_key_owner_only', 'key_owner_only', 'call_too_old',
   'unknown',
 ] as const;
 export type ProviderLaneFailureCode = (typeof PROVIDER_LANE_FAILURE_CODES)[number];
@@ -266,10 +267,10 @@ export function decodeCodexHookSpec(value: string | undefined): CodexHookSpec | 
 /**
  * **다시 부르면 풀리는** API 키 연결 실패 코드(2026-10-25). 턴 임대는 멘션마다 한 번만 나오고(서버 S1) 그 장부는 러너·오퍼레이터
  * 메모리에만 있다 — 러너가 다시 뜬 뒤 옛 멘션을 다시 집으면 임대가 없다(`no_lease`)·맞지 않는다(`lease_invalid`). 같은 멘션은
- * 다시 받을 수 없지만 **새 멘션**은 새 임대를 받는다. 러너는 이 둘에 [다시 부르기]를 열고(`retryable`), 화면은 고칠 설정이
+ * 다시 받을 수 없지만 **새 멘션**은 새 임대를 받는다. 너무 오래돼 임대가 나가지 않은 부름(`call_too_old`)도 같다. 러너는 이 셋에 [다시 부르기]를 열고(`retryable`), 화면은 고칠 설정이
  * 없으니 [에이전트 설정 열기]를 감춘다. 가로챔 신호(`lease_used`)는 넣지 않는다.
  */
-export const PROVIDER_LANE_RECALLABLE_CODES = ['no_lease', 'lease_invalid'] as const;
+export const PROVIDER_LANE_RECALLABLE_CODES = ['no_lease', 'lease_invalid', 'call_too_old'] as const;
 
 export function providerLaneRecallable(code: string | null | undefined): boolean {
   return (PROVIDER_LANE_RECALLABLE_CODES as readonly string[]).includes(code ?? '');
