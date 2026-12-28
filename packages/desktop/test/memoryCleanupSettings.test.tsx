@@ -6,7 +6,7 @@ import { setController, type Controller } from '../src/state/controller';
 import { ApiError } from '../src/lib/api';
 import { AgentMemoryCleanup } from '../src/components/settings/AgentMemoryCleanup';
 import { WorkspaceMemoryCleanup } from '../src/components/settings/WorkspaceMemoryCleanup';
-import { nextWindow, pausedKinds, validTime, validTz, windowText, type AgentBackground, type BackgroundRun } from '../src/lib/memoryCleanupSettings';
+import { nextWindow, pausedKinds, validTime, windowText, type AgentBackground, type BackgroundRun } from '../src/lib/memoryCleanupSettings';
 
 const ws = { enabled: true, time: '03:00', tz: 'Asia/Seoul' };
 const run = (over: Partial<BackgroundRun> = {}): BackgroundRun => ({
@@ -39,8 +39,6 @@ describe('판정', () => {
   it('시각·시간대', () => {
     expect(['00:00', '23:59'].every(validTime)).toBe(true);
     expect(['24:00', '3:00', '03:60', ''].some(validTime)).toBe(false);
-    expect(['Asia/Seoul', 'UTC', 'Asia/Kolkata'].every(validTz)).toBe(true);
-    expect(['Asia/Seol', '+09:00', ''].some(validTz)).toBe(false);
     expect(windowText('23:00')).toBe('23:00–01:00');
   });
   it('다음 창 — 창 안이면 오늘, 지났으면 내일, 보는 사람 시각', () => {
@@ -62,10 +60,10 @@ describe('워크스페이스', () => {
     expect(screen.getByText('매일 기억 정리는 소유자와 관리자만 보고 바꾼다.')).toBeTruthy();
     expect(c.memoryCleanupSchedule).not.toHaveBeenCalled();
   });
-  it('스위치는 저장된 시각으로 바로, 잘못된 시간대는 저장 단추를 막는다', async () => {
+  it('스위치는 저장된 시각으로 바로, 잘못된 시각은 저장 단추를 막는다', async () => {
     const c = fake();
     render(<WorkspaceMemoryCleanup isAdmin />);
-    fireEvent.change(await screen.findByDisplayValue('Asia/Seoul'), { target: { value: 'Asia/Seol' } });
+    fireEvent.change(await screen.findByDisplayValue('03:00'), { target: { value: '25:00' } });
     expect((screen.getByRole('button', { name: '저장' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByTestId('ws-memory-cleanup'));
     await waitFor(() => expect(c.setMemoryCleanupSchedule).toHaveBeenCalledWith({ ...ws, enabled: false }));
@@ -73,7 +71,7 @@ describe('워크스페이스', () => {
   it('서버가 시간대를 거절하면 그 칸에 표시한다', async () => {
     fake({ setMemoryCleanupSchedule: vi.fn(async () => { throw new ApiError(400, 'bad_tz', 'x'); }) });
     render(<WorkspaceMemoryCleanup isAdmin />);
-    const tz = await screen.findByDisplayValue('Asia/Seoul');
+    const tz = await screen.findByDisplayValue('서울 시간 · GMT+9');
     fireEvent.change(tz, { target: { value: 'Asia/Tokyo' } });
     fireEvent.click(screen.getByRole('button', { name: '저장' }));
     expect((await screen.findByRole('alert')).textContent).toContain('서버가 이 시각·시간대를');

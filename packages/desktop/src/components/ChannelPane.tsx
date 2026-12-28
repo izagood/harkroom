@@ -816,7 +816,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
        바뀔 때마다 그 회귀선이 함께 흔들린다. */}
     <div data-testid="channel-pane" className="flex min-w-0 flex-1">
     <main className="flex min-w-0 flex-1 flex-col bg-surface-raised">
-      <header className="flex items-center gap-2 border-b border-border px-4 py-2">
+      <header className="@container flex items-center gap-2 border-b border-border px-4 py-2">
         {/* 채널 이름은 **이름줄단 15px** — 지금 무엇을 보고 있는지 말하는 자리이고,
             `MessageItem` 의 작성자 이름과 같은 단이다. 화면 제목단(17px)은 설정·로그인처럼
             화면 하나를 여는 자리에만 준다. 옆의 주제·꼬리표는 아랫단 11px 이다. */}
@@ -827,7 +827,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
             data-testid="channel-title"
             onClick={() => useActiveStore.getState().set({ channelSheetId: channel.id })}
             aria-label={t('channelSheet.open', { name: channel.name ?? '' })}
-            className="shrink-0 whitespace-nowrap rounded-sm px-1 text-name font-semibold hover:bg-surface-sunken"
+            className="shrink-0 whitespace-nowrap rounded-sm px-1 text-name font-semibold hover:bg-surface-sunken @max-[20rem]:min-w-0 @max-[20rem]:shrink @max-[20rem]:truncate"
           >
             {title} <span aria-hidden="true" className="text-meta text-fg-subtle">⌄</span>
           </button>
@@ -858,7 +858,8 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
             aria-label={t('channel.header.searchLabel')}
             title={t('channel.header.searchTitle')}
           >
-            {t('channel.header.search')}
+            {/* 칸이 가장 좁을 때는 돋보기만 남긴다 — 이름은 `aria-label` 이 말한다. */}
+            <span className="@max-[20rem]:hidden">{t('channel.header.search')}</span>
           </ActionButton>
         </span>
         {/* ⧉ 채널을 새 창으로(판 3 C1, 채널 머리). 메인에만 있다 — 채널 창은 이미 창이다. 옮긴다(W1). */}

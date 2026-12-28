@@ -1034,8 +1034,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
                 // #424: 상자(테두리+옅은 면)를 벗긴다 — 채널을 스크롤하면 답글이 달린 메시지마다
                 // 파란 상자가 줄줄이 서서 본문보다 먼저 눈에 띄었다. Slack 처럼 참여자 얼굴 +
                 // 강조색 텍스트 링크로만 두고, 면은 hover 에서만 옅게 깔아 클릭 대상임을 알린다.
-                className="mt-0.5 self-start -mx-1 flex items-center gap-1.5 rounded-sm px-1 py-0.5
-                           text-meta hover:bg-surface-hover"
+                className="mt-0.5 self-start -mx-1 flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-sm px-1 py-0.5
+                           text-left text-meta hover:bg-surface-hover"
                 onClick={(e) => openThreadFrom(e, windowView, message.channelId, message.threadRootId ?? message.id)}
                 /*
                   **상태를 라벨에도 싣는다.** `aria-label` 은 자식 글자를 **덮어쓰므로**,

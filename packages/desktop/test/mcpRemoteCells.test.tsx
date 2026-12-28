@@ -137,7 +137,7 @@ describe('연동 — 원격 operator 칸', () => {
     expect(screen.getAllByTestId('mcp-remote-hint')).toHaveLength(1);
   });
 
-  it('원격 칸 상태별 — 정의 없음+켠 에이전트(주의 — 빼고 돈다) / 상태 모름 / 오프라인', async () => {
+  it('원격 칸 상태별 — 정의 없음+켠 에이전트(주의 — 빼고 돈다) / 상태를 모르는 기기는 한 줄로 모은다', async () => {
     setup({
       rows: [{ name: 'jira', credentialKind: 'personal' }, { name: 'github', credentialKind: 'community' }, { name: 'linear', credentialKind: 'community' }],
       local: [],
@@ -154,8 +154,12 @@ describe('연동 — 원격 operator 칸', () => {
     expect(jira.textContent).toContain('이 MCP만 빼고 돈다');
     expect(jira.querySelector('.text-danger')).toBeNull();
     expect(jira.querySelector('.text-warning')).not.toBeNull();
-    expect(screen.getByTestId('mcp-cell-github-op-vm').textContent).toContain('상태 모름');
-    expect(screen.getByTestId('mcp-cell-linear-op-off').textContent).toContain('오프라인');
+    // 도구에 따라 다른 기기는 그 도구에만, 아무것도 모르는 기기는 목록 아래에 한 번만 적는다.
+    expect(screen.queryByTestId('mcp-silent-jira')).toBeNull();
+    expect(screen.getByTestId('mcp-silent-github').textContent).toBe('상태를 모르는 기기: dev-vm-01');
+    expect(screen.getByTestId('mcp-silent').textContent).toBe('상태를 모르는 기기: dev-vm-02 (오프라인)');
+    expect(screen.queryByTestId('mcp-cell-github-op-vm')).toBeNull();
+    expect(screen.queryByTestId('mcp-cell-linear-op-off')).toBeNull();
     // 원격 칸엔 버튼이 없고 「보기만」.
     expect(jira.querySelector('button')).toBeNull();
     expect(jira.textContent).toContain('보기만');
