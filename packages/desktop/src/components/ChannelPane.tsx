@@ -959,8 +959,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
            jsdom 은 레이아웃을 재지 않아 `scrollHeight` 가 늘 0 이다. 글자로는 잡을 수
            없는 상자다(안에 대화가 다 들어 있다). */
         data-testid="channel-scroll"
-        // 글도 글쓰기 칸과 같은 960px 까지만 — 스크롤 막대는 창 끝에 남긴다.
-        className="flex-1 overflow-y-auto py-2 [&>*]:max-w-[960px]"
+        className="flex-1 overflow-y-auto py-2"
       >
         {/* 뒤채움 중에는 숨긴다 — 곧 그 구간이 채워져 사라질 버튼이다(#1226 designer n2). */}
         {/* 한 줄도 못 받은 채 실패했으면 버튼 위 한 줄이 아니라 화면이 말한다(시안 11판). */}
@@ -1003,7 +1002,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
           <ChannelEmptyState channel={channel} isArchived={isArchived} />
         )}
         {(roots.length === 0 || holdForBackfill) && waitingFirstWindow && slowFirstPage && (
-          <div role="status" data-testid="channel-loading" className="px-4 py-2">
+          <div role="status" data-testid="channel-loading" className="max-w-[960px] px-4 py-2">
             {/* 늦게 세우는 일(400ms)은 `slowFirstPage` 가 이미 한다 — `LoadingState` 를 쓰면 두 번 늦는다. */}
             <span className="sr-only">{t('channel.loadingMessages')}</span>
             {[0, 1, 2].map((i) => (
@@ -1015,8 +1014,9 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
           </div>
         )}
         {/* 줄들을 한 상자에 담는다 — 높이 변화를 지켜볼 대상이자, 붙잡을 후보의 범위다
-            (`contentRef` 주석). 상자는 아무 모양도 주지 않으므로 목록의 배치는 그대로다. */}
-        <div ref={contentRef} onCopy={copyWithChipHrefsInList}>
+            (`contentRef` 주석). */}
+        {/* 글도 글쓰기 칸과 같은 960px 까지만. 상한은 글 목록에만 준다 — 빈 채널 안내와 「이전 메시지」 단추는 창 가운데에 선다. */}
+        <div ref={contentRef} data-testid="channel-messages" className="max-w-[960px]" onCopy={copyWithChipHrefsInList}>
         {/* 줄은 창으로 좁혀 그린다(`MessageRows` 의 근거). 채널마다 새로 만드는 이유: 잰 높이·
             창 위치는 그 채널의 것이다 — 들고 가면 새 채널의 첫 계산이 남의 높이로 시작한다. */}
         <MessageRows

@@ -675,7 +675,7 @@ export function AutomationsSettings({ onOpenMessage }: {
             <FormRow label={t('automations.form.time')}>
               <div className="flex flex-wrap gap-2">
                 <div className="w-28"><TextInput ariaLabel={t('automations.form.time')} value={draft.time} onChange={(time) => setDraft({ ...draft, time })} placeholder="09:00" /></div>
-                <div className="w-56"><TimeZoneSelect className="w-full rounded-row border border-border bg-surface px-2 py-1 text-body text-fg" ariaLabel={t('automations.form.tz')} value={draft.tz} saved={draft.tz} onChange={(tz) => setDraft({ ...draft, tz })} /></div>
+                <div className="w-56"><TimeZoneSelect className="h-full w-full rounded-row border border-border bg-field px-3 py-2 text-fg" ariaLabel={t('automations.form.tz')} value={draft.tz} saved={draft.tz} onChange={(tz) => setDraft({ ...draft, tz })} /></div>
               </div>
             </FormRow>
           )}

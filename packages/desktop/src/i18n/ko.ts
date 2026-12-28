@@ -2901,6 +2901,7 @@ export const ko = {
   // 순서로 그리므로 눈으로 읽는 것과 귀로 듣는 것이 어긋나면 안 된다.
   'message.summary.label': '{count}',
   'message.summary.labelWithState': '{state}, {count}',
+  'message.summary.labelWithPlanBlocked': '{label}, 계획에서 막힘 {n}개',
   'message.summary.labelWithTime': '{count}, 마지막 답글 {time}',
   'message.summary.labelWithStateAndTime': '{state}, {count}, 마지막 답글 {time}',
   // 수에 따라 명사가 안 바뀐다 — `other` 하나인 것이 이 언어의 사실이다.

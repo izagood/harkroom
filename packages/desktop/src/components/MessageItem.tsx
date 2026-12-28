@@ -7,6 +7,7 @@ import { readCardSource } from './MandateLineBody';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { UNKNOWN_ACCOUNT_LABEL, countsAsReply, isAskOpen, messagePermalink, readAskMeta, readModelMeta, type MessageRow } from '@harkroom/shared';
 import { readAutomationMeta } from '../lib/automation';
+import { planTone } from '../lib/threadPlan';
 import { useActiveStore } from '../state/communities';
 import { getController } from '../state/controller';
 import { useIsHighlighted, useWindowView } from '../state/windowView';
@@ -417,7 +418,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
   const chipStatus = message.statusReaction && !message.threadRootId
     ? statusForViewer(message.statusReaction, message, myId, (id) => accounts[id]?.kind === 'agent') : null;
   const summaryBlocks = chipStatus ? chipStatus.status === 'my-turn' || chipStatus.status === 'stuck' : summaryState !== null && isBlocking(summaryState);
-  const summaryLabel = ((): string => {
+  const summaryText = ((): string => {
     const count = t('message.summary.replies', { count: message.replyCount ?? 0 });
     const state = chipStatus ? t(statusLabelKey(chipStatus)) : summaryState ? threadStateLabel(summaryState, t) : null;
     /**
@@ -434,6 +435,12 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
     if (lastReplyTime) return t('message.summary.labelWithTime', { count, time: lastReplyTime });
     return t('message.summary.label', { count });
   })();
+  // 계획 칩의 「막힘 n」도 읽는다 — 상태 칩이 「끝남」이면 이 이름만으로는 막힌 단계를 알 수 없다.
+  const summaryLabel = planTone(message.planProgress) === 'blocked'
+    ? t('message.summary.labelWithPlanBlocked', { label: summaryText, n: message.planProgress!.blocked })
+    : summaryText;
+
+  const summaryTitle = hasReplies ? message.threadTitle?.manual || message.threadTitle?.agent || null : null;
 
   const participantList = message.participantIds ?? [];
   const displayedParticipants = participantList.slice(0, FACE_SLOTS);
@@ -1038,8 +1045,9 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
                 // #424: 상자(테두리+옅은 면)를 벗긴다 — 채널을 스크롤하면 답글이 달린 메시지마다
                 // 파란 상자가 줄줄이 서서 본문보다 먼저 눈에 띄었다. Slack 처럼 참여자 얼굴 +
                 // 강조색 텍스트 링크로만 두고, 면은 hover 에서만 옅게 깔아 클릭 대상임을 알린다.
-                className="mt-0.5 self-start -mx-1 flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-sm px-1 py-0.5
-                           text-left text-meta hover:bg-surface-hover"
+                // 제목이 있으면 줄 끝까지 넓힌다 — 글자 폭에 맞추면 짧은 제목도 아래 칸의 `basis-32` 를 못 얻어 두 줄로 꺾인다.
+                className={`mt-0.5 self-start -mx-1 flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-sm px-1 py-0.5
+                           text-left text-meta hover:bg-surface-hover ${summaryTitle ? 'w-full' : ''}`}
                 onClick={(e) => openThreadFrom(e, windowView, message.channelId, message.threadRootId ?? message.id)}
                 /*
                   **상태를 라벨에도 싣는다.** `aria-label` 은 자식 글자를 **덮어쓰므로**,
@@ -1142,11 +1150,11 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
                 )}
                 {/* 스레드 제목(시안 7, 「답글 N개 · 제목 · 시각」). 저장된 제목(사람 > 에이전트)만 — 규칙 제목은 바로 위 본문
                     첫 줄이라 겹치고, 계획판 목표는 목록 행에 없다. */}
-                {hasReplies && (message.threadTitle?.manual || message.threadTitle?.agent) ? (
+                {summaryTitle ? (
                   // 제목과 시각은 한 칸이다 — 제목은 남은 폭만큼 줄고 시각은 그 옆에 남는다.
                   <span className="flex min-w-0 flex-1 basis-32 items-center gap-x-1.5">
                     <span data-testid="reply-summary-title" className="min-w-0 max-w-[24rem] truncate text-fg-muted">
-                      {message.threadTitle.manual || message.threadTitle.agent}
+                      {summaryTitle}
                     </span>
                     {lastReplyTime && <span className="shrink-0 text-fg-subtle">{lastReplyTime}</span>}
                   </span>

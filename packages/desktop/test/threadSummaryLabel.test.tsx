@@ -63,6 +63,15 @@ describe('요약 줄의 접근 이름', () => {
     expect(label).not.toContain('내 차례');
   });
 
+  it('칩이 「끝남」이어도 계획에 막힌 단계가 있으면 말한다', () => {
+    const statusReaction = { status: 'done', emoji: '✅', accountId: 'u2', reason: null, updatedAt: '2026-12-28T00:00:00Z' };
+    const planProgress = { done: 1, total: 3, active: 0, blocked: 1, waiting: 0 };
+    render(<MessageItem message={summary({ statusReaction, planProgress })} />);
+    const label = screen.getByTestId('reply-summary-count').closest('button')!.getAttribute('aria-label')!;
+    expect(label).toContain('끝남');
+    expect(label).toContain('계획에서 막힘 1개');
+  });
+
   it('막힘도 마찬가지다', () => {
     render(<MessageItem message={summary({ failureCount: 1 })} />);
     expect(screen.getByRole('button', { name: /막힘/ })).toBeTruthy();

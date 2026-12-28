@@ -4263,6 +4263,7 @@ export const en = {
    */
   'message.summary.label': '{count}',
   'message.summary.labelWithState': '{state}, {count}',
+  'message.summary.labelWithPlanBlocked': '{label}, {n} blocked in plan',
   'message.summary.labelWithTime': '{count}, last reply {time}',
   'message.summary.labelWithStateAndTime': '{state}, {count}, last reply {time}',
   /**
@@ -4682,8 +4683,8 @@ export const en = {
   },
   /** 옆에 상태 낱말이 없을 때 — 무엇의 줄인지 여기서 말한다. */
   'speech.progress.expandLog': {
-    one: 'Show {count} progress line',
-    other: 'Show {count} progress lines',
+    one: '{count} progress line',
+    other: '{count} progress lines',
   },
   'speech.progress.collapse': 'Collapse',
 
