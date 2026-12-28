@@ -109,7 +109,7 @@ const LIVE_GRANTS: &str =
 #[tokio::test]
 async fn entered_keys_are_listed_only_by_their_owner_and_survive_the_owners_own_edits() {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
-        eprintln!("skip: HARKROOM_TEST_DATABASE_URL not set");
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return;
     };
     let pool = PgPool::connect(&url).await.unwrap();

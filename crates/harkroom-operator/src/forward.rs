@@ -8,8 +8,8 @@
 //!
 //! TS 와 다른 점: `http.forward` 는 **러너 코어 소켓(relay)** 에서 온 것만, **허용 목록**([`REST_ALLOW`])에 있는
 //! (메서드, 경로) 만 넘긴다. 경로는 쿼리 앞까지 정확히 일치해야 한다. TS 는 「베이스 아래 경로」만 보아 오퍼레이터
-//! 토큰으로 서버의 어떤 REST 든 부를 수 있었다(s21b-2 security 후속). 목록은 TS 러너가 실제로 부르는 19개이고,
-//! `tests` 의 회귀 시험이 TS 정본에서 다시 뽑아 비교한다.
+//! 토큰으로 서버의 어떤 REST 든 부를 수 있었다(s21b-2 security 후속). 목록은 러너가 실제로 부르는 것뿐이고,
+//! `tests` 의 회귀 시험이 러너 소스(`harkroom-runner` 의 `rest.rs`)에서 다시 뽑아 비교한다.
 
 use std::time::Duration;
 
@@ -25,9 +25,9 @@ pub const TURN_ID_HEADER: &str = "x-harkroom-turn-id";
 pub const COMMAND_FILES_HEADER: &str = "x-harkroom-command-files";
 pub const AGENT_HEADER: &str = "x-harkroom-agent";
 
-/// 러너 코어가 `http.forward` 로 부르는 (메서드, 경로) 중 **서버에 실제 있는 것**. 출처: `packages/agent/src/harkroom.ts`
-/// (rest 10 + 직접 8)·`turnKeys.ts` — 러너가 부르는 19개 중 [`LOCAL_ONLY`] 6개를 뺀 13개. 오퍼레이터 자체 전달(turnApi·
-/// turnCommand·turnPrStatus·turnPeek·prWatchPoller)은 러너 링크를 거치지 않으므로 여기 없다.
+/// 러너 코어가 `http.forward` 로 부르는 (메서드, 경로) 중 **서버로 넘기는 것**. 출처: `crates/harkroom-runner/src/rest.rs` —
+/// 러너가 부르는 것에서 [`LOCAL_ONLY`] 를 뺀 나머지다. 오퍼레이터 자체 전달(turnApi·turnCommand·turnPrStatus·turnPeek·
+/// prWatchPoller)은 러너 링크를 거치지 않으므로 여기 없다.
 pub const REST_ALLOW: &[(&str, &str)] = &[
     ("GET", "/agent/config"),
     ("GET", "/agent/thread-model"),
@@ -44,8 +44,8 @@ pub const REST_ALLOW: &[(&str, &str)] = &[
     ("POST", "/agent/thread-claims/release"),
 ];
 
-/// 러너가 부르지만 **오퍼레이터가 로컬에서 답하는** 길(op-lane, security 67974 b). 서버에는 이 길이 없다 —
-/// 로컬 처리기가 비켜 가도(설정·배선 빠짐) 서버로 넘기지 않고 [`rest_allowed`] 에서 `not_allowed` 로 닫힌다.
+/// 러너가 부르지만 **오퍼레이터가 가로채 답하는** 길(op-lane, security 67974 b). 러너 요청을 서버로 그대로 넘기지 않는다 —
+/// 로컬 처리기가 비켜 가도(설정·배선 빠짐) [`rest_allowed`] 에서 `not_allowed` 로 닫힌다.
 pub const LOCAL_ONLY: &[(&str, &str)] = &[
     ("POST", "/agent/cleanup-report"),
     ("POST", "/agent/turn-slots"),
@@ -53,6 +53,8 @@ pub const LOCAL_ONLY: &[(&str, &str)] = &[
     ("POST", "/agent/provider-lane/mount"),
     ("POST", "/agent/turn-keys"),
     ("POST", "/agent/turn-keys/end"),
+    ("POST", "/agent/turn-pool"),
+    ("POST", "/agent/exec-combo/credential/limit"),
 ];
 
 /// 전달 대상. `agent_id` 는 `expect` 장부 값이다 — 러너의 주장이 아니다.
@@ -661,100 +663,110 @@ mod tests {
         assert!(f.calls.lock().unwrap().is_empty());
     }
 
-    /// TS 정본(러너 코어)에서 `http.forward` 경로를 다시 뽑아 [`REST_ALLOW`] 와 같은지 본다.
-    /// 러너가 새 REST 를 부르기 시작하면 여기서 깨진다 — 목록에 더할지 security 와 정한다.
-    #[test]
-    fn allowlist_matches_ts_runner_sources() {
-        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages");
-        let read = |p: &str| std::fs::read_to_string(format!("{root}/{p}")).unwrap_or_default();
-        let agent = read("agent/src/harkroom.ts");
-        if agent.is_empty() {
-            eprintln!("TS 정본이 없다 — 건너뜀");
-            return;
-        }
-        // 상수 이름 → 경로(공유 패키지).
-        let mut consts = std::collections::HashMap::new();
-        for f in [
-            "shared/src/runnerLink.ts",
-            "shared/src/workspaceCleanup.ts",
-            "shared/src/providerLane.ts",
-        ] {
-            for line in read(f).lines() {
-                if let Some(rest) = line.strip_prefix("export const ")
-                    && let Some((name, val)) = rest.split_once(" = '")
-                    && let Some(path) = val.strip_suffix("';")
-                    && path.starts_with('/')
-                {
-                    consts.insert(name.trim().to_string(), path.to_string());
-                }
-            }
-        }
+    /// 러너의 `rest.rs` 에서 시험을 뺀 본문.
+    fn runner_rest_source() -> &'static str {
+        include_str!("../../harkroom-runner/src/rest.rs")
+            .split_once("\n#[cfg(test)]\nmod tests {")
+            .expect("rest.rs 의 시험 모듈")
+            .0
+    }
+
+    /// 첫 따옴표 글자열과 그 뒤.
+    fn quoted(s: &str) -> Option<(&str, &str)> {
+        s.trim_start().strip_prefix('"')?.split_once('"')
+    }
+
+    /// 러너가 `rest(…)`·`forward(…)` 로 부르는 (메서드, 쿼리를 뗀 경로). 경로를 읽지 못한 호출이 있으면 조용히 빼지 않고 실패한다.
+    fn runner_rest_calls(src: &str) -> std::collections::BTreeSet<(String, String)> {
         let mut found = std::collections::BTreeSet::new();
-        let mut files = vec![agent];
-        if let Ok(dir) = std::fs::read_dir(format!("{root}/agent/src")) {
-            for e in dir.flatten() {
-                let n = e.file_name().to_string_lossy().to_string();
-                if n.ends_with(".ts") && !n.contains(".test.") && n != "harkroom.ts" {
-                    files.push(std::fs::read_to_string(e.path()).unwrap_or_default());
+        for call in [".rest(", ".forward("] {
+            for (at, _) in src.match_indices(call) {
+                let args = src[at + call.len()..].trim_start();
+                // `rest` 가 받은 인자를 `forward` 로 그대로 넘기는 한 줄.
+                if args.starts_with("method, path, body)") {
+                    continue;
                 }
+                let near: String = args.chars().take(80).collect();
+                let (method, rest) =
+                    quoted(args).unwrap_or_else(|| panic!("메서드를 읽지 못했다: {near}"));
+                let path_arg = rest.trim_start().trim_start_matches(',').trim_start();
+                let path = if let Some((p, _)) = quoted(path_arg) {
+                    Some(p)
+                } else if let Some(f) = path_arg.strip_prefix("&format!(") {
+                    quoted(f).map(|(p, _)| p)
+                } else {
+                    let name: String = path_arg
+                        .trim_start_matches('&')
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    // 상수, 또는 바로 앞에서 `format!` 으로 지은 변수.
+                    src.split_once(&format!("const {name}: &str = "))
+                        .and_then(|(_, v)| quoted(v))
+                        .or_else(|| {
+                            src[..at]
+                                .rsplit_once(&format!("let {name} = format!("))
+                                .and_then(|(_, v)| quoted(v))
+                        })
+                        .map(|(p, _)| p)
+                }
+                .unwrap_or_else(|| panic!("경로를 읽지 못했다: {near}"));
+                let bare = path.split(['?', '{']).next().unwrap_or("");
+                assert!(bare.starts_with('/'), "경로가 아니다: {near}");
+                found.insert((method.to_string(), bare.to_string()));
             }
         }
-        let path_of = |s: &str| -> Option<String> {
-            let s = s.trim_start();
-            if let Some(q) = s.strip_prefix('\'').or_else(|| s.strip_prefix('`')) {
-                let end = q.find(['\'', '`', '?', '$'])?;
-                return Some(q[..end].to_string());
-            }
-            let name: String = s
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect();
-            consts.get(&name).cloned()
-        };
-        for src in &files {
-            // this.rest<...>('GET', '/x', ...) / this.rest('POST', ...)
-            for (i, _) in src.match_indices("this.rest") {
-                let tail = &src[i..];
-                let Some(open) = tail.find("('") else {
-                    continue;
-                };
-                let args = &tail[open + 2..];
-                let Some((m, after)) = args.split_once("',") else {
-                    continue;
-                };
-                if let Some(p) = path_of(after) {
-                    found.insert((m.to_string(), p));
-                }
-            }
-            // type: 'http.forward', method: 'POST', path: X
-            for (i, _) in src.match_indices("type: 'http.forward'") {
-                let mut end = src.len().min(i + 300);
-                while !src.is_char_boundary(end) {
-                    end -= 1;
-                }
-                let tail = &src[i..end];
-                let Some(mi) = tail.find("method: '") else {
-                    continue;
-                };
-                let m: String = tail[mi + 9..].chars().take_while(|c| *c != '\'').collect();
-                let Some(pi) = tail.find("path: ") else {
-                    continue;
-                };
-                if let Some(p) = path_of(&tail[pi + 6..]) {
-                    found.insert((m, p));
-                }
-            }
-        }
+        found
+    }
+
+    /// 러너 소스에서 `http.forward` 경로를 다시 뽑아 [`REST_ALLOW`]·[`LOCAL_ONLY`] 와 같은지 본다.
+    /// 러너가 새 REST 를 부르기 시작하면 여기서 깨진다 — 어느 목록에 더할지 security 와 정한다.
+    #[test]
+    fn allowlist_matches_runner_sources() {
         let want: std::collections::BTreeSet<(String, String)> = REST_ALLOW
             .iter()
             .chain(LOCAL_ONLY)
             .map(|(m, p)| (m.to_string(), p.to_string()))
             .collect();
         assert_eq!(
-            found, want,
-            "TS 러너가 부르는 REST 와 허용 목록 + 로컬 전용 목록이 다르다"
+            runner_rest_calls(runner_rest_source()),
+            want,
+            "러너가 부르는 REST 와 허용 목록 + 로컬 전용 목록이 다르다"
         );
         // 두 목록은 겹치지 않는다 — 로컬 전용 길이 허용 목록에 다시 들어가면 서버로 새는 길이 열린다.
         assert!(REST_ALLOW.iter().all(|e| !LOCAL_ONLY.contains(e)));
+    }
+
+    /// 러너가 REST 요청을 짓는 자리는 `rest.rs` 하나다 — 다른 파일이 직접 지으면 위 시험이 그 경로를 보지 못한다.
+    #[test]
+    fn runner_builds_rest_requests_only_in_rest_rs() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                let name = p.file_name().unwrap().to_string_lossy().to_string();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
+                    let src = std::fs::read_to_string(&p).unwrap();
+                    let body = src
+                        .split_once("\n#[cfg(test)]\nmod tests {")
+                        .map_or(src.as_str(), |(b, _)| b);
+                    if body.contains("LinkRequest::Http {") || body.contains(".forward(") {
+                        out.push(name);
+                    }
+                }
+            }
+        }
+        let mut files = vec![];
+        walk(
+            std::path::Path::new(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../harkroom-runner/src"
+            )),
+            &mut files,
+        );
+        files.sort();
+        // `link.rs` 는 받은 요청을 선로에 싣는 자리다.
+        assert_eq!(files, ["link.rs", "rest.rs"]);
     }
 }

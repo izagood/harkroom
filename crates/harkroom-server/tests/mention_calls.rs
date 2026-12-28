@@ -248,6 +248,20 @@ async fn resolve_decides_who_is_called() {
             meta: json!({ "mentionDenied": ["mc-locked"] }),
             ..Case::new("@mc-locked 가", h2, false)
         },
+        // 에이전트가 불러도 팀 자체의 범위가 막는다 — 턴을 깨운 사람이 그 팀의 소유자여도 그 사람 권한으로 열지 않는다.
+        Case {
+            normalized: format!("<@team:{locked}> 가"),
+            targets: vec![format!("team:{locked}")],
+            meta: json!({ "mentionDenied": ["mc-locked"] }),
+            ..Case::new("@mc-locked 가", botc, true)
+        },
+        Case {
+            principal: Some(h1),
+            normalized: format!("<@team:{locked}> 가"),
+            targets: vec![format!("team:{locked}")],
+            meta: json!({ "mentionDenied": ["mc-locked"] }),
+            ..Case::new("@mc-locked 가", botc, true)
+        },
         // 팀과 그 팀장을 함께 부른다.
         Case {
             normalized: format!("<@team:{squad}> <@{botc}> 함께"),

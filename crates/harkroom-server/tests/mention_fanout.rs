@@ -354,6 +354,99 @@ async fn fan_out_writes_one_line_per_recipient() {
     }
 }
 
+/// 비공개 채널의 `@channel` 과 집합은 멤버에게만 간다. 멤버가 아닌 사람은 inbox·푸시·숨긴 채널 되살림이 모두 없고, 멤버가 아닌
+/// 에이전트는 범위가 「누구나」여도 깨우지 않는다.
+#[tokio::test]
+async fn private_channel_fan_out_stays_inside_members() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let w = world(&pool).await;
+    // 멤버는 h1·h2·botc. h3(채널을 숨김)·h4(폰이 있음)·h5·out(누구나 부르는 에이전트)은 밖이다.
+    let out = agent(&pool, "fo-out", "community", &w.h1).await;
+    let room = one(
+        &pool,
+        "insert into channel(name, kind, visibility) values ('fo-private', 'standard', 'private') returning id::text",
+        &[],
+    )
+    .await;
+    for m in [&w.h1, &w.h2, &w.botc] {
+        exec(
+            &pool,
+            "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
+            &[&room, m],
+        )
+        .await;
+    }
+    exec(
+        &pool,
+        "insert into channel_pref(account_id, channel_id, hidden_at) \
+         select id, $1::uuid, now() from account where handle = 'fo-h3'",
+        &[&room],
+    )
+    .await;
+    exec(
+        &pool,
+        "insert into handle_group_member(group_id, account_id) \
+         select g.id, a.id from handle_group g, unnest(array[$1::uuid, $2::uuid]) as a(id) where g.handle = 'fo-crew'",
+        &[&w.botc, &out],
+    )
+    .await;
+    for body in ["@channel 공지", "@fo-crew 모여"] {
+        // 같은 부름이 공개 채널에서는 밖의 넷에게도 간다 — 아래에서 빠지는 까닭이 멤버십뿐임을 먼저 본다.
+        for (channel, inbox, wake, push, revealed) in [
+            (
+                &w.channel,
+                &[
+                    "fo-h2:mention:-",
+                    "fo-h3:mention:-",
+                    "fo-h4:mention:-",
+                    "fo-h5:mention:-",
+                ][..],
+                &["fo-botc:mention:-", "fo-out:mention:-"][..],
+                &["fo-h4:mention"][..],
+                &["fo-h3"][..],
+            ),
+            (
+                &room,
+                &["fo-h2:mention:-"][..],
+                &["fo-botc:mention:-"][..],
+                &[][..],
+                &[][..],
+            ),
+        ] {
+            let mut tx = pool.begin().await.unwrap();
+            let id = post(&mut tx, channel, body, &w.h1, false, None)
+                .await
+                .unwrap();
+            let at = if channel == &room {
+                "비공개"
+            } else {
+                "공개"
+            };
+            assert_eq!(
+                rows(&mut tx, INBOX, &id).await,
+                inbox,
+                "{at} {body}: 사람 inbox"
+            );
+            assert_eq!(
+                rows(&mut tx, WAKE, &id).await,
+                wake,
+                "{at} {body}: 에이전트 깨움"
+            );
+            assert_eq!(rows(&mut tx, PUSH, &id).await, push, "{at} {body}: 푸시");
+            assert_eq!(
+                rows(&mut tx, REVEALED, channel).await,
+                revealed,
+                "{at} {body}: 되살린 채널"
+            );
+            tx.rollback().await.unwrap();
+        }
+    }
+}
+
 /// inbox 에 넣을 권한이 없으면 호출함 쓰기는 **오류를 돌려준다** — 삼키고 「아무도 안 부름」으로 넘어가지 않는다.
 /// 호출부(글 쓰기)는 이 오류로 트랜잭션 전체를 버린다.
 #[tokio::test]

@@ -5,11 +5,12 @@
 //!   그 쓰기가 **먼저면** 판정이 기다렸다가 거절(`ok: None`)로 끝나는지. 잠금을 끄면(`Checks.lock = false`) 기다리지 않음을 함께 본다
 //!   — 시험이 잠금 제거를 잡는지(망가뜨리기).
 //! - `retry_*`: 40P01·55P03 이면 한 번만 다시 하고, 또 나면 `Exhausted`(호출자 `internal`).
-//! - `contrast`: TS `mayDecideFor` 대조 — 사례는 `HARKROOM_DECIDE_CASES`(TS 가 깔고 넘김). 답을 `DECIDE_CORE_JSON` 한 줄로 찍고,
-//!   같은지·스위치를 끄면 달라지는지는 TS 쪽이 맞춰 본다.
+//! - `decides_by_scope_actor_and_channel`: 누가 카드를 정할 수 있나 — 범위·스위치·꺼진 에이전트 × 사람 × 채널의 모든 조합을 적어 둔 답과
+//!   맞춰 본다. 검사 하나를 끄면(`Checks`) 그 검사가 막던 조합만 열리는지도 함께 본다.
 use harkroom_server::core::decide_core::{
     Checks, DecideScope, LockRetryError, Verdict, has_lock_fn_privilege, is_retryable_lock_error,
-    lock_basis, lock_request, may_decide_for_locked, may_decide_for_with, retry_lock_once,
+    lock_basis, lock_request, may_decide_for_locked, may_decide_for_unlocked, may_decide_for_with,
+    retry_lock_once,
 };
 use harkroom_server::core::decide_stage::Need;
 use serde_json::{Value, json};
@@ -340,72 +341,221 @@ async fn retry_once_then_exhausted() {
     assert_eq!(once.load(Ordering::SeqCst), 1);
 }
 
-fn verdict_json(v: &Verdict) -> Value {
-    let scope = v.scope.as_ref().map(|s| match s {
-        DecideScope::Owner => "owner".to_owned(),
-        DecideScope::List => "list".to_owned(),
-        DecideScope::Channel => "channel".to_owned(),
-        DecideScope::Community => "community".to_owned(),
-        DecideScope::SwitchOff => "switchOff".to_owned(),
-        DecideScope::Other(o) => o.clone(),
-    });
-    let mut o = json!({ "ok": v.ok.is_some(), "ownerAccountId": v.owner, "decideScope": scope });
-    if let Some(as_owner) = v.ok {
-        o["asOwner"] = json!(as_owner);
-    }
-    o
-}
-
+/// 누가 카드를 정할 수 있나 — 에이전트 일곱(범위 넷·스위치 끔 둘·꺼짐) × 사람 일곱 × 채널 넷(공개·비공개·DM·없음)의 답을 모두 본다.
+/// 소유자는 언제나 소유자로 정하고, 그 밖에는 아래 `open` 에 적은 조합만 정한다(적지 않은 조합은 거절이다).
 #[tokio::test]
-async fn contrast() {
+async fn decides_by_scope_actor_and_channel() {
     let Some(url) = db_url() else { return };
-    let Ok(path) = std::env::var("HARKROOM_DECIDE_CASES") else {
-        eprintln!("skip contrast: HARKROOM_DECIDE_CASES unset");
-        return;
-    };
     let pool = PgPool::connect(&url).await.unwrap();
-    let cases: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let variants: [(&str, Checks); 4] = [
-        ("normal", Checks::default()),
-        (
-            "scope",
-            Checks {
-                scope: false,
-                ..Checks::default()
-            },
-        ),
-        (
-            "guest",
-            Checks {
-                guest: false,
-                ..Checks::default()
-            },
-        ),
-        (
-            "switch",
-            Checks {
-                switch: false,
-                ..Checks::default()
-            },
-        ),
-    ];
-    let mut out = serde_json::Map::new();
-    for (name, checks) in variants {
-        let mut got = vec![];
-        for c in &cases {
-            let agent = c["agentId"].as_str().unwrap();
-            let actor = c["actorId"].as_str().unwrap();
-            let channel = c["channelId"].as_str();
-            let mut d = pool.begin().await.unwrap();
-            let v = may_decide_for_with(&mut d, agent, actor, channel, checks)
+    let t = tag();
+    let who = |n: &str| format!("dk-{n}-{t}");
+
+    // member 는 채널 셋의 멤버, outsider 는 어디에도 없고, listed·guest·off 는 모든 에이전트의 명단에 있다.
+    let mut actors: Vec<(&str, String)> = vec![];
+    for (name, kind, role) in [
+        ("owner", "human", "member"),
+        ("member", "human", "member"),
+        ("outsider", "human", "member"),
+        ("listed", "human", "member"),
+        ("guest", "human", "guest"),
+        ("off", "human", "member"),
+        ("bot", "agent", "member"),
+    ] {
+        actors.push((name, account(&pool, &who(name), kind, role).await));
+    }
+    let id = |n: &str| actors.iter().find(|(a, _)| *a == n).unwrap().1.clone();
+    let owner = id("owner");
+    let disable = "update account set disabled_at = now() where id = $1::uuid";
+    sqlx::query(disable)
+        .bind(id("off"))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut agents: Vec<(&str, String, DecideScope)> = vec![];
+    for (name, scope, user_decide, shown) in [
+        ("a-owner", "owner", true, DecideScope::Owner),
+        ("a-list", "list", true, DecideScope::List),
+        ("a-channel", "channel", true, DecideScope::Channel),
+        ("a-community", "community", true, DecideScope::Community),
+        ("a-switch", "community", false, DecideScope::SwitchOff),
+        ("a-listswitch", "list", false, DecideScope::SwitchOff),
+        ("a-off", "community", true, DecideScope::Community),
+    ] {
+        let agent = account(&pool, &who(name), "agent", "member").await;
+        sqlx::query(
+            "insert into agent_config(account_id, owner_account_id, invoke_scope, user_decide) \
+             values ($1::uuid, $2::uuid, $3, $4)",
+        )
+        .bind(&agent)
+        .bind(&owner)
+        .bind(scope)
+        .bind(user_decide)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for a in ["listed", "guest", "off"] {
+            sqlx::query(
+                "insert into agent_invoker(agent_id, account_id) values ($1::uuid, $2::uuid)",
+            )
+            .bind(&agent)
+            .bind(id(a))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        if name == "a-off" {
+            sqlx::query(disable)
+                .bind(&agent)
+                .execute(&pool)
                 .await
                 .unwrap();
-            d.rollback().await.unwrap();
-            got.push(verdict_json(&v));
         }
-        out.insert(name.to_owned(), Value::Array(got));
+        agents.push((name, agent, shown));
     }
-    println!("DECIDE_CORE_JSON {}", Value::Object(out));
+
+    let mut channels: Vec<(&str, Option<String>)> = vec![("none", None)];
+    for (name, kind, visibility, members) in [
+        (
+            "public",
+            "standard",
+            "public",
+            &["member", "guest", "off", "bot"][..],
+        ),
+        (
+            "private",
+            "standard",
+            "private",
+            &["member", "guest", "off", "bot"][..],
+        ),
+        ("dm", "dm", "private", &["member", "listed"][..]),
+    ] {
+        let channel: String = sqlx::query_scalar(
+            "insert into channel(name, kind, visibility) values ($1, $2, $3) returning id::text",
+        )
+        .bind((kind != "dm").then(|| who(name)))
+        .bind(kind)
+        .bind(visibility)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        for m in members {
+            sqlx::query(
+                "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
+            )
+            .bind(&channel)
+            .bind(id(m))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        channels.push((name, Some(channel)));
+    }
+
+    // 소유자가 아닌데 정할 수 있는 조합 전부(에이전트, 사람, 채널).
+    const LIST: &[(&str, &str)] = &[("listed", "public"), ("listed", "dm")];
+    const CHANNEL: &[(&str, &str)] = &[("member", "public"), ("member", "private")];
+    const COMMUNITY: &[(&str, &str)] = &[
+        ("member", "public"),
+        ("member", "private"),
+        ("member", "dm"),
+        ("outsider", "public"),
+        ("listed", "public"),
+        ("listed", "dm"),
+    ];
+    const GUEST: &[(&str, &str)] = &[("guest", "public"), ("guest", "private")];
+    let open: &[(&str, &[(&str, &str)])] = &[
+        ("a-list", LIST),
+        ("a-channel", CHANNEL),
+        ("a-community", COMMUNITY),
+    ];
+    let normal = Checks::default();
+    // 검사 하나를 끄면 더 열리는 조합 — 그 검사가 실제로 막고 있던 것이다.
+    let variants: [(&str, Checks, &[(&str, &[(&str, &str)])]); 4] = [
+        ("그대로", normal, &[]),
+        (
+            "범위 검사 끔",
+            Checks {
+                scope: false,
+                ..normal
+            },
+            &[
+                ("a-owner", COMMUNITY),
+                ("a-list", COMMUNITY),
+                ("a-channel", COMMUNITY),
+            ],
+        ),
+        (
+            "게스트 검사 끔",
+            Checks {
+                guest: false,
+                ..normal
+            },
+            &[
+                ("a-list", GUEST),
+                ("a-channel", GUEST),
+                ("a-community", GUEST),
+            ],
+        ),
+        (
+            "스위치 검사 끔",
+            Checks {
+                switch: false,
+                ..normal
+            },
+            &[("a-switch", COMMUNITY), ("a-listswitch", LIST)],
+        ),
+    ];
+    let has = |table: &[(&str, &[(&str, &str)])], agent: &str, actor: &str, channel: &str| {
+        table
+            .iter()
+            .any(|(a, pairs)| *a == agent && pairs.contains(&(actor, channel)))
+    };
+    for (variant, checks, more) in variants {
+        for (agent, agent_id, shown) in &agents {
+            for (actor, actor_id) in &actors {
+                for (channel, channel_id) in &channels {
+                    let ok = if *actor == "owner" {
+                        Some(true)
+                    } else {
+                        (has(open, agent, actor, channel) || has(more, agent, actor, channel))
+                            .then_some(false)
+                    };
+                    let want = Verdict {
+                        ok,
+                        owner: Some(owner.clone()),
+                        scope: Some(shown.clone()),
+                    };
+                    let mut d = pool.begin().await.unwrap();
+                    let got = may_decide_for_with(
+                        &mut d,
+                        agent_id,
+                        actor_id,
+                        channel_id.as_deref(),
+                        checks,
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(got, want, "{variant}: {agent} · {actor} · {channel}");
+                    // 카드를 정하는 경로와 버튼을 그릴지 보는 경로도 같은 답이다.
+                    if variant == "그대로" {
+                        let need = Need::stage(3);
+                        let ch = channel_id.as_deref();
+                        let locked = may_decide_for_locked(&mut d, agent_id, actor_id, ch, need)
+                            .await
+                            .unwrap();
+                        assert_eq!(locked, want, "결정: {agent} · {actor} · {channel}");
+                        let unlocked =
+                            may_decide_for_unlocked(&mut d, agent_id, actor_id, ch, need)
+                                .await
+                                .unwrap();
+                        assert_eq!(unlocked, want, "보기: {agent} · {actor} · {channel}");
+                    }
+                    d.rollback().await.unwrap();
+                }
+            }
+        }
+    }
 }
 
 /// 잠그는 select(`for share`·`for key share`)는 PG 에서 그 표의 **UPDATE 권한(칸 하나 이상)**을 요구한다. 읽기 권한만 가진 역할은

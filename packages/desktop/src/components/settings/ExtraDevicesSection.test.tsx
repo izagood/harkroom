@@ -163,7 +163,8 @@ describe('on — device list', () => {
     fireEvent.click(screen.getByText('머지 줄 보기'));
     const box = await screen.findByTestId('agent-extra-device-merge');
     expect(getMergeAccounts).toHaveBeenCalledWith('ag', C);
-    expect(box.textContent).toContain('acme/*');
+    // 칸은 읽는 중(「…」)에도 서 있다 — 읽은 줄이 그려질 때까지 기다린다.
+    await waitFor(() => expect(box.textContent).toContain('acme/*'));
     expect(box.textContent).not.toContain('someone');
     expect(box.textContent).toContain('그 기기 주인만 바꿀 수 있다');
     expect(box.querySelector('select, input')).toBeNull();
@@ -199,13 +200,15 @@ describe('RT6 — add a device together with a line (AG4)', () => {
     // 줄을 고르기 전에는 더하기가 잠긴다.
     expect((screen.getByText('더하기') as HTMLButtonElement).disabled).toBe(true);
     // 잠긴 버튼에서 포커스가 본문으로 빠지지 않는다 — 첫 줄로 옮기고, 안내는 화면 읽기에 알린다.
-    expect(document.activeElement).toBe(screen.getByLabelText('기기 로그인 · 로컬'));
+    // 포커스는 줄 고르기가 그려진 뒤의 effect 가 옮긴다 — 칸이 보이는 것만으로는 아직 옮기기 전일 수 있다.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('기기 로그인 · 로컬')));
     expect(box.querySelector('[role="status"]')?.textContent).toContain('linux-b');
     fireEvent.click(screen.getByLabelText('기기 로그인 · 로컬'));
     fireEvent.click(screen.getByText('더하기'));
     await waitFor(() => expect(addAllowedOperator).toHaveBeenLastCalledWith('ag', B, CRED));
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
-    expect(screen.queryByTestId('agent-extra-devices-need-line')).toBeNull();
+    // `onChanged` 는 닫힌 화면이 그려지기 전에 불릴 수 있다.
+    await waitFor(() => expect(screen.queryByTestId('agent-extra-devices-need-line')).toBeNull());
   });
 
   it('cancel returns focus to the add button', async () => {
