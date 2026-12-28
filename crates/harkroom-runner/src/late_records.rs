@@ -7,7 +7,7 @@
 //!   것을 모두 본다 — 바꾸는 것은 이 턴의 값뿐이다.
 //!
 //! **이 턴의 세션만** 고친다. 세션 id 를 알면 그것, 모르면 이 턴의 작업 폴더에서 이 시도가 시작한 뒤 생긴 세션이다. 거기서
-//! 갈라진 하위 세션(subagent)도 이 턴의 것이다.
+//! 갈라진 하위 세션(subagent)도 이 턴의 것이다. DB 에서 세션 칸이 빈 줄(codex 의 진단 로그 표)은 로그 파일처럼 다룬다.
 //!
 //! **같은 길이로 가린다**(`*` 를 그만큼). codex 는 rollout 의 바이트 자리를 sqlite 에 적어 두고 이어 쓴다 — 길이가 바뀌면 그
 //! 자리가 어긋난다. 파일은 제자리에서 덮는다(rename 하면 아직 그 파일에 쓰는 프로세스의 줄을 잃는다).
@@ -192,7 +192,7 @@ pub fn scrub(key: &str, records: &[LateRecord], needles: &[String]) -> ScrubTall
             file(f, &mut total);
         }
         match mask_store(key, conn, db, &cols, sessions, &needles) {
-            Ok(n) => total.replaced += n,
+            Ok(t) => total += t,
             Err(e) => fail(key, db, &kind(&e), &mut total),
         }
     }
@@ -418,6 +418,14 @@ struct Scoped {
     columns: Vec<String>,
 }
 
+impl Scoped {
+    /// 볼 줄 — 세션 `n` 개의 줄과, 어느 세션의 것도 아닌 줄(세션 칸이 NULL).
+    fn rows(&self, n: usize) -> String {
+        let scope = quoted(&self.scope);
+        format!("({scope} IN ({}) OR {scope} IS NULL)", marks(n))
+    }
+}
+
 /// 판마다 표가 달라 이름을 박지 않고 스키마에서 고른다. 기본 키·세션 칸·만들어지는 칸은 고치지 않는다.
 fn scoped_columns(c: &Connection) -> rusqlite::Result<Vec<Scoped>> {
     let tables = c
@@ -481,11 +489,10 @@ fn read_store(
     for s in cols {
         for col in &s.columns {
             let mut q = c.prepare(&format!(
-                "SELECT {} FROM {} WHERE {} IN ({})",
+                "SELECT {} FROM {} WHERE {}",
                 quoted(col),
                 quoted(&s.table),
-                quoted(&s.scope),
-                marks(sessions.len())
+                s.rows(sessions.len())
             ))?;
             let mut rows = q.query(params_from_iter(sessions))?;
             while let Some(r) = rows.next()? {
@@ -516,7 +523,7 @@ fn mask_store(
     cols: &[Scoped],
     sessions: &BTreeSet<String>,
     needles: &[String],
-) -> rusqlite::Result<usize> {
+) -> rusqlite::Result<ScrubTally> {
     let own = needles.to_vec();
     // 바꿀 것이 없으면 NULL. 값의 형(글자·바이트)은 그대로 돌려준다.
     c.create_scalar_function(
@@ -540,20 +547,29 @@ fn mask_store(
             })
         },
     )?;
-    let mut replaced = 0;
+    let (mut replaced, mut failed) = (0, 0);
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     for s in cols {
         for col in &s.columns {
-            let col = quoted(col);
+            let (table, col) = (quoted(&s.table), quoted(col));
+            let rows = format!("{} AND hk_mask({col}) IS NOT NULL", s.rows(sessions.len()));
+            // 제약(UNIQUE 등)에 걸리는 줄만 건너뛴다 — 한 줄 때문에 DB 전체가 되돌려지지 않게.
             replaced += tx.execute(
-                &format!(
-                    "UPDATE {} SET {col} = hk_mask({col}) WHERE {} IN ({}) AND hk_mask({col}) IS NOT NULL",
-                    quoted(&s.table),
-                    quoted(&s.scope),
-                    marks(sessions.len())
-                ),
+                &format!("UPDATE OR IGNORE {table} SET {col} = hk_mask({col}) WHERE {rows}"),
                 params_from_iter(sessions),
             )?;
+            let left: i64 = tx.query_row(
+                &format!("SELECT count(*) FROM {table} WHERE {rows}"),
+                params_from_iter(sessions),
+                |r| r.get(0),
+            )?;
+            if left > 0 {
+                failed += 1;
+                eprintln!(
+                    "[lateRecords] {key}: {}: {table}.{col} 의 {left}줄을 가리지 못했다(제약)",
+                    db.display()
+                );
+            }
         }
     }
     tx.commit()?;
@@ -566,17 +582,20 @@ fn mask_store(
         )?;
         let size = std::fs::metadata(db).map_or(u64::MAX, |m| m.len());
         // 이번에 바꾼 줄이 없으면 남은 것은 이 턴의 것이 아니다(다른 세션의 줄) — 턴마다 다시 쓰지 않는다.
-        if replaced > 0 && virtuals == 0 && size <= VACUUM_MAX_BYTES {
+        let clean = if replaced > 0 && virtuals == 0 && size <= VACUUM_MAX_BYTES {
             c.execute_batch("VACUUM")?;
-            settle(&c, db, needles)?;
-        } else if replaced > 0 {
+            settle(&c, db, needles)?
+        } else {
+            false
+        };
+        if !clean {
             eprintln!(
-                "[lateRecords] {key}: {}: 빈 자리를 비우지 못했다(크기·표 꼴)",
+                "[lateRecords] {key}: {}: 가린 뒤에도 값이 파일에 남아 있다(다른 세션의 줄이거나 비우지 못한 자리)",
                 db.display()
             );
         }
     }
-    Ok(replaced)
+    Ok(ScrubTally { replaced, failed })
 }
 
 /// WAL 을 본 파일로 옮기고 비운다. 파일에 바늘이 하나도 없으면 `true`.

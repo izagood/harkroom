@@ -365,3 +365,70 @@ fn broken_or_missing_stores_do_not_panic() {
     assert_eq!(tally.failed, 1);
     assert!(tally.replaced > 0, "나머지는 가린다");
 }
+
+/// codex 진단 로그 표에는 세션 칸이 빈 줄이 섞인다 — 거기 적힌 이 턴의 값도 가리고, 다른 세션의 줄은 그대로 둔다.
+#[test]
+fn rows_without_a_session_are_masked() {
+    let t = dir("null-scope");
+    let home = t.0.join("codex-home");
+    let work = t.0.join("work");
+    rollout(&home, 1, &work, AFTER, None);
+    let db = home.join("logs_2.sqlite");
+    let c = Connection::open(&db).unwrap();
+    c.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE logs (id INTEGER PRIMARY KEY, feedback_log_body TEXT, thread_id TEXT);")
+        .unwrap();
+    for id in [None, Some(uuid(1)), Some(uuid(3))] {
+        c.execute(
+            "INSERT INTO logs (feedback_log_body, thread_id) VALUES (?1, ?2)",
+            rusqlite::params![leak(), id],
+        )
+        .unwrap();
+    }
+    let tally = scrub("k", &codex_find(&home, &work, None), &needles());
+    assert_eq!(tally.failed, 0);
+    let bodies: Vec<String> = c
+        .prepare("SELECT feedback_log_body FROM logs ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for b in &bodies[..2] {
+        assert!(!b.contains(KEY) && !b.contains(&link()) && !b.contains("mounted"));
+        assert_eq!(b.len(), leak().len());
+    }
+    assert_eq!(bodies[2], leak());
+}
+
+/// 가린 두 줄이 UNIQUE 칸에서 같아져도 나머지는 가려지고, 남은 줄은 실패로 센다.
+#[test]
+fn a_constraint_only_skips_its_own_rows() {
+    let t = dir("unique");
+    let home = t.0.join("codex-home");
+    let work = t.0.join("work");
+    rollout(&home, 1, &work, AFTER, None);
+    let db = codex_db(&home, &[1]);
+    let c = Connection::open(&db).unwrap();
+    c.execute_batch("CREATE TABLE tags (id INTEGER PRIMARY KEY, thread_id TEXT, tag TEXT UNIQUE);")
+        .unwrap();
+    let two = ["fake-secret-aaaaaaaa", "fake-secret-bbbbbbbb"];
+    for v in two {
+        c.execute(
+            "INSERT INTO tags (thread_id, tag) VALUES (?1, ?2)",
+            [&uuid(1), v],
+        )
+        .unwrap();
+    }
+    let all = merge_needles([needles(), two.map(String::from).to_vec()]);
+    let tally = scrub("k", &codex_find(&home, &work, None), &all);
+    assert_eq!(tally.failed, 1);
+    assert!(!item(&db, 1).contains(KEY));
+    let left: i64 = c
+        .query_row(
+            "SELECT count(*) FROM tags WHERE tag LIKE 'fake%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 1);
+}

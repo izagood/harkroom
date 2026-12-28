@@ -324,3 +324,52 @@ fn nested_json_escapes_are_masked() {
         assert!(!got.contains("quoted"));
     }
 }
+
+/// 바늘끼리 겹쳐도(여러 줄 비밀의 한 줄) 조각 경계 어디에 걸리든 긴 값이 통째로 가려진다.
+#[test]
+fn overlapping_needles_across_chunks_are_masked_whole() {
+    let short = "short-line-0123456789";
+    let long = format!("head-part-{short}-tail");
+    let needles = vec![long.clone(), short.to_string()];
+    let dir = tmpdir("overlap");
+    let f = dir.join("a.log");
+    let mut left = Vec::new();
+    for back in 0..=2 * long.len() {
+        let at = CHUNK_BYTES - back;
+        let mut body = vec![b'x'; CHUNK_BYTES + 200];
+        body[at..at + long.len()].copy_from_slice(long.as_bytes());
+        fs::write(&f, &body).unwrap();
+        assert_eq!(mask_file_in_place(&f, &needles).unwrap(), 1);
+        body[at..at + long.len()].fill(b'*');
+        if fs::read(&f).unwrap() != body {
+            left.push(back);
+        }
+    }
+    assert!(left.is_empty(), "남은 자리: {left:?}");
+}
+
+/// 제자리 덮기는 링크를 따라가지 않고, 쓸 수 없는 파일은 가릴 것이 있을 때만 실패다.
+#[cfg(unix)]
+#[test]
+fn in_place_mask_refuses_links_and_reports_unwritable_files() {
+    let dir = tmpdir("in-place");
+    let needles = vec![value()];
+    let (real, link) = (dir.join("real"), dir.join("link"));
+    fs::write(&real, value()).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert!(open_in_place(&link, true).is_err() && open_in_place(&dir, false).is_err());
+    assert_eq!(mask_file_in_place(&link, &needles).unwrap(), 0);
+    assert_eq!(fs::read_to_string(&real).unwrap(), value());
+
+    let clean = dir.join("clean");
+    fs::write(&clean, "nothing here").unwrap();
+    for p in [&real, &clean] {
+        fs::set_permissions(p, fs::Permissions::from_mode(0o400)).unwrap();
+    }
+    assert_eq!(mask_file_in_place(&clean, &needles).unwrap(), 0);
+    // root 는 mode 와 상관없이 쓴다.
+    if unsafe { libc::geteuid() } != 0 {
+        let e = mask_file_in_place(&real, &needles).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    }
+}
