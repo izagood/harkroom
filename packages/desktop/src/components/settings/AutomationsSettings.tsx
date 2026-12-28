@@ -339,7 +339,7 @@ export function AutomationsSettings({ onOpenMessage }: {
           <span aria-hidden className="font-bold text-danger">!</span>
           <span className="min-w-0 flex-1">{limited ? runErrorText(st.code, t) : t('automations.run.failed', { reason: runErrorText(st.code, t) })}
             {!limited && <span className="block text-meta text-fg-muted">{t(paused ? 'automations.run.failedPausedSub' : 'automations.run.failedSub')}</span>}</span>
-          {!limited && !paused && <button type="button" className="text-accent hover:underline" onClick={() => void doRun(a)}>{t('automations.run.retry')}</button>}
+          {!limited && !paused && <button type="button" className="text-link hover:underline" onClick={() => void doRun(a)}>{t('automations.run.retry')}</button>}
           {dismiss}
         </div>
       );
@@ -349,7 +349,7 @@ export function AutomationsSettings({ onOpenMessage }: {
         <span aria-hidden className="font-bold text-warning">…</span>
         <span className="min-w-0 flex-1">{t('automations.run.slow')}
           <span className="block text-meta text-fg-muted">{t('automations.run.slowSub')}</span></span>
-        <button type="button" className="text-accent hover:underline"
+        <button type="button" className="text-link hover:underline"
           onClick={() => openDetails(a.id)}>{t('automations.run.openHistory')}</button>
         {dismiss}
       </div>

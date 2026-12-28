@@ -768,8 +768,8 @@ function ExpiryForm({ secret, busy, onSubmit, onCancel }: {
 
 /** 파일로 받을 에이전트(`secret.mount`). 부여는 소유자만 — 서버 owner_only 와 같다. */
 /**
- * 에이전트가 만든 비밀의 배지(security L2). 지금 값을 에이전트가 정했으면 「값을 @x 가 정함」(경고 톤 — 그 에이전트는 값을
- * 안다), 사람이 값을 바꿨으면 「@x 가 만듦」만. 사람이 만든 비밀·옛 서버(칸 없음)는 아무것도 그리지 않는다.
+ * 에이전트가 만든 비밀의 배지(security L2). 지금 값을 에이전트가 정했으면 「값을 @x 가 정함」(보통 표지 — 경고는 다른 에이전트에게
+ * 줄 때 나온다), 사람이 값을 바꿨으면 「@x 가 만듦」만. 사람이 만든 비밀·옛 서버(칸 없음)는 아무것도 그리지 않는다.
  */
 export function AgentMadeBadge({ secret }: { secret: Pick<SecretView, 'createdByAgentId' | 'valueSetByAgentId'> }) {
   const t = useT();
