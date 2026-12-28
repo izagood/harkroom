@@ -78,14 +78,34 @@ pub async fn due(
     } else {
         Vec::new()
     };
-    let items: Vec<String> = rows.iter().map(view).collect();
+    let mut items: Vec<String> = rows.iter().map(view).collect();
+    // 위임에 이은 PR(스위치 `HARKROOM_PR_LINK`) — 같은 꼴로 뒤에 붙는다. 꺼져 있으면 응답은 글자까지 같다.
+    let linked = super::pr_link::due(&pool, &me.id).await;
+    items.extend(
+        linked
+            .prs
+            .into_iter()
+            .map(|(id, repo, number, head)| view(&(id, repo, number, head, "merged".into()))),
+    );
+    let pushes = if linked.pushes.is_empty() {
+        String::new()
+    } else {
+        let list: Vec<Value> = linked
+            .pushes
+            .iter()
+            .map(|(id, repo, branch, head)| {
+                serde_json::json!({ "id": id, "repo": repo, "branch": branch, "head": head })
+            })
+            .collect();
+        format!(",\"pushes\":{}", Value::from(list))
+    };
     (
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, "application/json; charset=utf-8"),
             (header::CACHE_CONTROL, "no-store"),
         ],
-        format!("{{\"watches\":[{}]}}", items.join(",")),
+        format!("{{\"watches\":[{}]{pushes}}}", items.join(",")),
     )
         .into_response()
 }

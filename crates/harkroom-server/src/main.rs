@@ -4417,6 +4417,18 @@ async fn main() {
             ),
         }
     }
+    // PR 과 위임 잇기(308) — 표·권한이 없으면 스위치 `HARKROOM_PR_LINK` 를 켜도 적지 않는다.
+    if let Some(w) = &state.write {
+        use harkroom_server::core::pr_link;
+        match write::missing_in(w, pr_link::PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => pr_link::enable(),
+            Ok(m) => eprintln!("front: pr link not ready — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: pr link not ready — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // 시킨 사람 잇기 — 임대·에이전트 글의 옆 칸에 새 값을 적는다(265·276). 칸·권한이 없으면 꺼진 채 적지 않고, 스위치
     // `HARKROOM_PRINCIPAL_ASK`·`HARKROOM_PRINCIPAL_WAKE` 를 켜도 지금 값 그대로다.
     if let Some(w) = &post_write {
@@ -5123,6 +5135,13 @@ async fn main() {
             core_routes.router = core_routes.router.merge(wp.router);
             core_routes.http.extend(wp.http);
             core_routes.sockets.extend(wp.sockets);
+        }
+        if let (true, Some(w)) = (harkroom_server::core::pr_link::ready(), &state.write) {
+            let pl =
+                harkroom_server::core::pr_link::routes(w.clone(), auth.clone(), state.cors.clone());
+            core_routes.router = core_routes.router.merge(pl.router);
+            core_routes.http.extend(pl.http);
+            core_routes.sockets.extend(pl.sockets);
         }
         if command_look_on {
             let cl = harkroom_server::core::command_look::routes(

@@ -500,23 +500,12 @@ async fn holds_grant(
     channel: &str,
     (watch, thread): (&str, Option<&str>),
 ) -> sqlx::Result<bool> {
-    let (scope, org) = scopes(repo);
     let keyed = match super::grant_key::gate(account) {
         Gate::Waiting => return Ok(false),
         g => g == Gate::Open,
     };
-    let sql = super::grant_key::merge_read(account, grant_sql(), keyed);
-    let ask = |asker: Option<String>| {
-        let q = sqlx::query(sql)
-            .bind(account.to_owned())
-            .bind(vec![scope.clone(), org.clone()])
-            .bind(scope.clone())
-            .bind(channel.to_owned())
-            .bind("repo.merge");
-        if keyed { q.bind(asker) } else { q }
-    };
     if !keyed {
-        return Ok(ask(None).fetch_optional(pool).await?.is_some());
+        return granted_to(pool, account, repo, channel, None).await;
     }
     let askers: Vec<String> = sqlx::query_scalar(WATCH_ASKERS_SQL)
         .bind(watch)
@@ -525,11 +514,65 @@ async fn holds_grant(
         .fetch_all(pool)
         .await?;
     for a in askers {
-        if ask(Some(a)).fetch_optional(pool).await?.is_some() {
+        if granted_to(pool, account, repo, channel, Some(a)).await? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// 허가 하나를 본다. `asker` 가 있으면 그 사람이 시킨 일의 허가만이다.
+async fn granted_to(
+    pool: &sqlx::PgPool,
+    account: &str,
+    repo: &str,
+    channel: &str,
+    asker: Option<String>,
+) -> sqlx::Result<bool> {
+    let (scope, org) = scopes(repo);
+    let keyed = asker.is_some();
+    let sql = super::grant_key::merge_read(account, grant_sql(), keyed);
+    let q = sqlx::query(sql)
+        .bind(account.to_owned())
+        .bind(vec![scope.clone(), org])
+        .bind(scope)
+        .bind(channel.to_owned())
+        .bind("repo.merge");
+    let q = if keyed { q.bind(asker) } else { q };
+    Ok(q.fetch_optional(pool).await?.is_some())
+}
+
+/// 감시 없이 이 저장소의 PR 을 읽어도 되나([`super::pr_link`]) — 감시와 같은 허가다. 시킨 사람별로 가르는데 시킨 사람을 모르면 안 된다.
+pub(crate) async fn repo_readable(
+    pool: &sqlx::PgPool,
+    account: &str,
+    repo: &str,
+    channel: &str,
+    asker: Option<String>,
+) -> sqlx::Result<bool> {
+    match super::grant_key::gate(account) {
+        Gate::Waiting => Ok(false),
+        Gate::Open if asker.is_none() => Ok(false),
+        Gate::Open => granted_to(pool, account, repo, channel, asker).await,
+        _ => granted_to(pool, account, repo, channel, None).await,
+    }
+}
+
+/// 체크를 한 낱말로 — 하나라도 실패로 끝났으면 `failed`, 다 끝났으면 `passed`, 도는 것이 있으면 `running`, 없으면 `unknown`.
+pub(crate) fn checks_state(s: &Status) -> &'static str {
+    if s.checks.iter().any(|c| failed(&c.conclusion)) {
+        "failed"
+    } else if s.checks.is_empty() {
+        "unknown"
+    } else if s
+        .checks
+        .iter()
+        .all(|c| CONCLUDED.contains(&c.conclusion.as_str()))
+    {
+        "passed"
+    } else {
+        "running"
+    }
 }
 
 enum Done {
@@ -556,6 +599,12 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
         .fetch_optional(w)
         .await?;
     let Some((id, repo, number, head, until, last, channel, source)) = row else {
+        // 감시가 아니면 위임에 이은 PR 일 수 있다 — 적기만 하고 줄·깨움은 없다.
+        match super::pr_link::report(w, agent, watch, &summarize(status)).await? {
+            Some(Ok(state)) => return Ok(Done::Ok(false, state)),
+            Some(Err(code)) => return Ok(Done::Refused(StatusCode::FORBIDDEN, code)),
+            None => {}
+        }
         return Ok(Done::Refused(StatusCode::NOT_FOUND, "not_found"));
     };
     // 큐 감시는 서버가 머지 판정(1회 승인·위임장 줄·grant)을 통과시킨 바로 그 PR·head 에 건 것이다 — `account_grant` 가 없는
@@ -589,6 +638,8 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
         .bind(last.as_deref())
         .execute(w)
         .await?;
+    // 이 PR 을 올린 위임에도 적는다(스위치 `HARKROOM_PR_LINK`). 줄과 깨움에는 닿지 않는다.
+    super::pr_link::seen(w, &repo, number, &sum).await;
     if upd.rows_affected() == 0 || (!changed && end.is_none()) {
         return Ok(Done::Ok(false, "open"));
     }

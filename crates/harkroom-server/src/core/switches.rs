@@ -384,7 +384,17 @@ pub const REGISTRY: &[Switch] = &[
     RELAY_OTHERS,
     COMMAND_LOOK,
     REPORT_LEDGER,
+    PR_LINK,
 ];
+
+/// `on` 이면 push 를 받은 위임에 잇고, 그 PR 의 CI 실패·머지·닫힘을 위임이 닫힌 뒤에도 적는다(`pr_link`). 적기만 하므로 깨움·글·허락은 그대로다.
+/// 오퍼레이터가 GitHub 을 더 읽게 되므로 시험으로 저절로 켜지 않는다 — 등급은 카드다.
+pub const PR_LINK: Switch = Switch {
+    key: "HARKROOM_PR_LINK",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
 
 /// `on` 이면 위임마다 처음 요청한 스레드·요청한 사람과 보고할 소식을 적는다(`report_ledger`). 적기만 하므로 깨움·보고처·글은 그대로다. 켠 뒤 비율을
 /// 재는 것이 목적이라 시험으로 저절로 켜지 않는다 — 등급은 카드다.
@@ -749,7 +759,10 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 39);
+        assert_eq!(REGISTRY.len(), 40);
+        assert_eq!(PR_LINK.key, "HARKROOM_PR_LINK");
+        assert_eq!(PR_LINK.default, "off");
+        assert_eq!(PR_LINK.grade, Grade::Card);
         assert_eq!(REPORT_LEDGER.key, "HARKROOM_REPORT_LEDGER");
         assert_eq!(REPORT_LEDGER.default, "off");
         assert_eq!(REPORT_LEDGER.grade, Grade::Card);
