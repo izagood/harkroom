@@ -859,6 +859,8 @@ pub async fn issue_gated(
     }
     // V10a 측정 — 이 에이전트의 살아 있는 임대 수(병렬). 커밋 뒤 요청 밖에서 읽고 적는다.
     super::measure::turn_parallel(agent_id, &channel_id, &thread_root_id, &lease_id);
+    // 권한용 일이 비었거나 담당이 다르면 출처와 까닭을 적는다. 커밋 뒤 요청 밖에서 읽고 적는다 — 기록만.
+    super::lease_work_gap::note(agent_id, &channel_id, &thread_root_id, &lease_id);
     Ok(Issue::Ok(Issued {
         lease_id,
         token,

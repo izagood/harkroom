@@ -165,6 +165,7 @@ pub mod lease_handed;
 pub mod lease_model;
 pub mod lease_pick;
 pub mod lease_read;
+pub mod lease_work_gap;
 pub mod ledger_mandate;
 pub mod light_work;
 pub mod link_preview_fetch;

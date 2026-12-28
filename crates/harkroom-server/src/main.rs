@@ -7000,6 +7000,7 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             enable_piece_verdict(&pool).await;
             enable_ledger_mandate(&pool).await;
             enable_auth_work_shadow(&pool).await;
+            enable_lease_work_gap(&pool).await;
             enable_merge_work(&pool).await;
             enable_merge_asked_shadow(&pool).await;
             check_use_grant_revoke(&pool).await;
@@ -7816,6 +7817,24 @@ async fn enable_ledger_mandate(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: ledger mandate shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: ledger mandate shadow off — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
+    }
+}
+
+/// 일이 비었거나 담당이 다른 턴 임대의 까닭 기록 — 읽기만 하고 임대·판정은 그대로다. 권한이 모자라면 기록하지 않는다.
+async fn enable_lease_work_gap(pool: &sqlx::PgPool) {
+    use harkroom_server::core::{auth_work_shadow, lease_work_gap, wake_origin};
+    let mut need = auth_work_shadow::SHADOW_PRIVILEGES.to_vec();
+    need.extend_from_slice(wake_origin::AUTH_WORK_PRIVILEGES);
+    match write::missing_in(pool, &need, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: lease work gap measure on");
+            lease_work_gap::enable(pool.clone());
+        }
+        Ok(m) => eprintln!("front: lease work gap measure off — missing privileges {m:?}"),
+        Err(e) => eprintln!(
+            "front: lease work gap measure off — privilege check failed ({})",
             db_trace::kind(&e)
         ),
     }
