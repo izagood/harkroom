@@ -119,6 +119,8 @@ pub async fn step(pool: &PgPool) -> Result<Step, sqlx::Error> {
         .fetch_optional(&mut *tx)
         .await?
     else {
+        // 되돌리기를 기다린다 — 버리기만 하면 잠금이 잠깐 남아, 바로 다음에 다른 연결로 온 쪽이 `Busy` 를 받는다.
+        tx.rollback().await?;
         return Ok(Step::Idle);
     };
     // 같은 글의 줄은 한 번에 처리한다. 여기서 본 줄만 지운다 — 이 뒤에 선 줄은 다음 차례다.
@@ -283,6 +285,7 @@ pub async fn copy_batch(pool: &PgPool, size: i64) -> Result<Option<Copied>, sqlx
     sqlx::query(COPY_START_SQL).execute(&mut *tx).await?;
     let at: Option<(String, i64)> = sqlx::query_as(COPY_AT_SQL).fetch_optional(&mut *tx).await?;
     let Some((channel, seq)) = at else {
+        tx.rollback().await?; // `step` 의 `Idle` 과 같은 이유
         return Ok(None);
     };
     let sql = format!("with b as materialized ({COPY_READ_SQL}), {COPY_WRITE_SQL}");
