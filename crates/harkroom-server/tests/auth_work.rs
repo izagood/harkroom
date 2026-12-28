@@ -11656,3 +11656,193 @@ async fn without_the_lock_privilege_the_second_look_still_runs() {
     assert_eq!(line, LeadLine::Canceled);
     tx.rollback().await.unwrap();
 }
+
+/// 위임 여럿을 잠그는 길들이 겹칠 때(한 길이 앞 위임을, 다른 길이 뒤 위임을 쥐는 때)를 만든다.
+impl World {
+    /// 교착을 남보다 먼저 알아채는 연결들 — 서로 물면 늘 이쪽이 끊긴다. 끊긴 정리는 통째로 되돌아가므로 결과로 드러난다.
+    async fn quick(&self) -> PgPool {
+        let opts = (*self.pool.connect_options()).clone();
+        // 색인을 쓰지 않아, 순서를 정하지 않은 문장은 표에 놓인 순서로 잠근다.
+        PgPool::connect_with(opts.options([
+            ("deadlock_timeout", "50ms"),
+            ("enable_indexscan", "off"),
+            ("enable_bitmapscan", "off"),
+        ]))
+        .await
+        .unwrap()
+    }
+
+    /// 줄 하나를 쥔 연결 — `first`, `second` 가 차례로 줄을 선 뒤 놓는다.
+    async fn cross<A, B>(
+        &self,
+        hold: &'static str,
+        id: &str,
+        first: impl Future<Output = A>,
+        second: impl Future<Output = B>,
+    ) -> (A, B) {
+        let mut tx = self.pool.begin().await.unwrap();
+        sqlx::query(hold).bind(id).execute(&mut *tx).await.unwrap();
+        let (a, b, ()) = tokio::join!(
+            first,
+            async {
+                self.blocked(1).await;
+                second.await
+            },
+            async {
+                self.blocked(2).await;
+                tx.commit().await.unwrap();
+            }
+        );
+        (a, b)
+    }
+
+    /// 위임 `d` 의 담당마다 결말(열림은 `-`) — 담당 이름 순서로.
+    async fn outcomes(&self, d: &str) -> Vec<String> {
+        sqlx::query_scalar(
+            "select coalesce(i.outcome, '-') from team_delegation_item i \
+               join account a on a.id = i.delegate_account_id where i.delegation_id = $1::uuid order by a.handle",
+        )
+        .bind(d)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// `who` 가 이 스레드에서 낸 위임을 닫는 도구를 부른다 — 답.
+    async fn close_all(&self, who: &Account, root: &str) -> String {
+        let writes = harkroom_server::core::mcp::writes::McpWrites {
+            delegation: Some(self.quick().await),
+            ..Default::default()
+        };
+        let args = json!({ "threadRootId": root });
+        harkroom_server::core::mcp::writes::answer(
+            &self.pool,
+            &writes,
+            who,
+            "delegation.close",
+            &args,
+            false,
+            None,
+        )
+        .await
+        .flatten()
+        .expect("closed")
+    }
+}
+
+const HOLD_CALL: &str = "select id from team_delegation where id = $1::uuid for update";
+
+/// 멈춘 에이전트가 앞 위임의 위임자이면서 뒤 위임의 담당일 때 — 큐 감시의 끝과 겹쳐도 둘 다 닫힌다.
+#[tokio::test]
+async fn a_stop_locks_what_it_gave_and_what_it_got_in_one_order() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let middle = agent(&x.pool, "aw-middle", &x.a.0).await;
+    let head = x.say(&x.a, None, "a note").await;
+    // 앞 위임: middle → second. 뒤 위임: bot → middle, second.
+    let c = x.say(&x.a, Some(&head), "@aw-middle go").await;
+    let l = x.lease_of(&middle, &c).await;
+    let m = x
+        .call(&middle, Some(&c), &x.ch, &head, "aw-second", "report")
+        .await;
+    x.end(&l).await;
+    let gave = x.delegation_of(&m).await;
+    let l = x.lease_of(&second, &m).await;
+    let w = x.watch(&second, 301, &head, Some(&l)).await;
+    x.end(&l).await;
+    let c = x.say(&x.a, Some(&head), "@aw-bot go").await;
+    let l = x.lease_of(&x.bot, &c).await;
+    let args = json!({ "channelId": x.ch, "threadRootId": head, "body": "please",
+        "to": ["aw-middle", "aw-second"], "expect": "report" });
+    let out = answer_call(&x.st, &x.bot, &args, Some(&c), None, true, true)
+        .await
+        .expect("call not posted");
+    let m = x.last_post(&x.bot, &head, &out).await;
+    x.end(&l).await;
+    let got = x.delegation_of(&m).await;
+
+    let quick = x.quick().await;
+    x.cross(
+        HOLD_CALL,
+        &got,
+        settle_canceled_turn(&quick, &head, &middle.id, ""),
+        x.merged(&second, &w),
+    )
+    .await;
+    assert_eq!(x.outcomes(&gave).await, ["canceled"]);
+    // 뒤 위임은 멈춘 에이전트의 몫만 닫힌다.
+    assert_eq!(x.outcomes(&got).await, ["canceled", "-"]);
+}
+
+/// 위임자가 위임 여럿을 한 번에 닫을 때 — 뒤 위임이 표의 앞자리에 있어도 큐 감시의 끝과 서로 물지 않는다.
+#[tokio::test]
+async fn closing_several_calls_locks_them_in_the_order_they_were_made() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let head = x.say(&x.a, None, "a note").await;
+    let c = x.say(&x.a, Some(&head), "@aw-bot go").await;
+    let l = x.lease_of(&x.bot, &c).await;
+    // 위임 둘 다 — aw-second 는 보고했고 다른 담당은 열려 있다(아직 다 닫히지 않은 위임).
+    let mut calls = Vec::new();
+    let mut watch = String::new();
+    for other in ["aw-third", "aw-fourth"] {
+        agent(&x.pool, other, &x.a.0).await;
+        let args = json!({ "channelId": x.ch, "threadRootId": head, "body": "please",
+            "to": ["aw-second", other], "expect": "report" });
+        let out = answer_call(&x.st, &x.bot, &args, Some(&c), None, true, true)
+            .await
+            .expect("call not posted");
+        let m = x.last_post(&x.bot, &head, &out).await;
+        let s = x.lease_of(&second, &m).await;
+        if watch.is_empty() {
+            watch = x.watch(&second, 302, &head, Some(&s)).await;
+        }
+        x.report(&second, &m, &x.ch, &head).await;
+        x.end(&s).await;
+        calls.push(x.delegation_of(&m).await);
+    }
+    x.end(&l).await;
+    for d in &calls {
+        let mut now = x.outcomes(d).await;
+        now.sort();
+        assert_eq!(now, ["-", "reported"]);
+    }
+    // 앞 위임의 줄을 표의 뒤로 옮긴다 — 순서를 정하지 않은 문장은 뒤 위임부터 잠근다.
+    sqlx::query("update team_delegation set notified_at = notified_at where id = $1::uuid")
+        .bind(&calls[0])
+        .execute(&x.pool)
+        .await
+        .unwrap();
+
+    let (out, ()) = x
+        .cross(
+            HOLD_CALL,
+            &calls[1],
+            x.close_all(&x.bot, &head),
+            x.merged(&second, &watch),
+        )
+        .await;
+    assert!(out.contains("closed"), "{out}");
+    for d in &calls {
+        assert_eq!(x.outcomes(d).await, ["closed", "closed"]);
+    }
+}
+
+/// 위임자가 닫는 것과 담당을 멈추는 것이 같은 위임에서 겹칠 때 — 둘 다 위임을 먼저 잠근다.
+#[tokio::test]
+async fn closing_a_call_and_stopping_its_delegate_take_turns() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (head, _, _, m, _) = x.handed().await;
+    let d = x.delegation_of(&m).await;
+    let (out, _) = x
+        .cross(
+            "select 1 from team_delegation_item where delegation_id = $1::uuid for update",
+            &d,
+            x.close_all(&x.bot, &head),
+            settle_canceled_turn(&x.pool, &head, &second.id, ""),
+        )
+        .await;
+    assert!(out.contains("closed"), "{out}");
+    assert_eq!(x.outcomes(&d).await, ["closed"]);
+}

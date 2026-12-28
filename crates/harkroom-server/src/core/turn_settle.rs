@@ -27,6 +27,16 @@ pub const SETTLE_CANCEL_PRIVILEGES: &[(&str, &str)] = &[
     ("event_outbox", "INSERT"),
 ];
 
+/// 정리가 닫을 수 있는 위임(에이전트 `$1` 이 담당이거나 위임자, 스레드 `$2`)을 만든 순서로 한 번에 잠근다. 아래의 두 고르기가 담당인 것과
+/// 위임자인 것을 따로 잠그면 그 둘 사이의 순서가 어긋나, 만든 순서로 잠그는 다른 길과 서로 물 수 있다. 무엇을 닫을지는 두 고르기가 정한다.
+/// `$3` 은 기준 시각(없으면 null).
+pub const HOLD_SETTLING_SQL: &str = "select d.id::text from team_delegation d \
+      where d.thread_root_id = $2::uuid and ($3::timestamptz is null or d.created_at <= $3::timestamptz) \
+        and ((d.lead_account_id = $1::uuid and d.notified_at is null) \
+             or exists (select 1 from team_delegation_item i where i.delegation_id = d.id \
+                           and i.delegate_account_id = $1::uuid and i.outcome is null)) \
+      order by d.created_at, d.id for update of d";
+
 struct Sql {
     as_delegate: String,
     delegate_item: String,
@@ -437,6 +447,12 @@ async fn settle_in(
 ) -> Result<Preempted, sqlx::Error> {
     let s = sql();
     let mut out = Preempted::default();
+    sqlx::query(HOLD_SETTLING_SQL)
+        .bind(agent)
+        .bind(thread_root)
+        .bind(before)
+        .execute(&mut *conn)
+        .await?;
     // ① 팀원인 미결 의무 — 닫고, 마지막이었으면 팀장을 깨운다.
     let as_delegate: Vec<String> = match before {
         None => {
