@@ -14,9 +14,11 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -30,8 +32,15 @@ const LINE_MIN_CHARS: usize = 16;
 pub const SCRUB_MASK: &str = "***";
 /// 정본 `SCRUB_MAX_DEPTH` — claude 세션 디렉터리는 `tool-results/`·`subagents/` 한두 단이다.
 pub const SCRUB_MAX_DEPTH: usize = 4;
-/// 정본 `SCRUB_MAX_FILE_BYTES` — 이보다 큰 파일은 읽지 않는다(통째로 메모리에 올리지 않는다).
+/// 정본 `SCRUB_MAX_FILE_BYTES` — 이보다 큰 파일은 통째로 메모리에 올리지 않고 조각으로 읽어 제자리에서 가린다
+/// ([`mask_file_in_place`]).
 pub const SCRUB_MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// 조각으로도 읽지 않는 크기 — 턴 끝을 오래 붙잡지 않는다.
+pub const SCRUB_MAX_STREAM_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const CHUNK_BYTES: usize = 4 * 1024 * 1024;
+/// Win32 `FILE_FLAG_OPEN_REPARSE_POINT`.
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 /// JS `encodeURIComponent` — 남기는 글자: `A-Z a-z 0-9 - _ . ! ~ * ' ( )`. 나머지는 UTF-8 바이트마다 `%XX`(대문자).
 fn encode_uri_component(s: &str) -> String {
@@ -88,7 +97,12 @@ pub fn scrub_needles(value: &[u8]) -> Vec<String> {
         }
         for f in forms {
             add(f.to_string());
-            add(json_inner(f));
+            // JSON 을 담은 JSON(도구 출력 속 jsonl·진단 로그)은 겹겹이 이스케이프된다 — 세 겹까지.
+            let mut inner = json_inner(f);
+            for _ in 0..3 {
+                add(inner.clone());
+                inner = json_inner(&inner);
+            }
             add(encode_uri_component(f));
         }
     }
@@ -137,6 +151,138 @@ fn scrub_bytes(data: &[u8], needles: &[String]) -> (Vec<u8>, usize) {
         out = next;
     }
     (out, replaced)
+}
+
+/// 바늘이 있는 자리를 **같은 길이의** `*` 로 덮고 자리 수를 돌려준다. 겹친 자리는 하나로 센다.
+pub fn mask_bytes(data: &mut [u8], needles: &[String]) -> usize {
+    let spans = needle_spans(data, needles);
+    for (from, to) in &spans {
+        data[*from..*to].fill(b'*');
+    }
+    spans.len()
+}
+
+/// 바늘들이 덮는 구간(겹치면 합쳐서, 앞에서부터).
+fn needle_spans(data: &[u8], needles: &[String]) -> Vec<(usize, usize)> {
+    let mut hits: Vec<(usize, usize)> = needles
+        .iter()
+        .filter(|n| !n.is_empty())
+        .flat_map(|n| memchr::memmem::find_iter(data, n.as_bytes()).map(|at| (at, at + n.len())))
+        .collect();
+    merge_spans(&mut hits);
+    hits
+}
+
+/// 겹치는 구간을 합쳐 앞에서부터 놓는다.
+fn merge_spans<T: Ord + Copy>(spans: &mut Vec<(T, T)>) {
+    spans.sort_unstable();
+    spans.dedup_by(|next, last| {
+        let joined = next.0 < last.1;
+        if joined {
+            last.1 = last.1.max(next.1);
+        }
+        joined
+    });
+}
+
+/// 파일을 조각으로 읽어 `f(조각의 자리, 조각, until)` 을 부른다. 조각은 `overlap` 만큼 겹치고, `until` 앞에서 시작하는 것은
+/// 이 조각 안에 온전히 있다(마지막 조각은 `until` = 끝).
+pub(crate) fn visit_chunks(
+    path: &Path,
+    overlap: usize,
+    f: &mut dyn FnMut(u64, &[u8], usize),
+) -> io::Result<()> {
+    visit_open_chunks(&mut fs::File::open(path)?, overlap, f)
+}
+
+/// 이미 연 파일의 [`visit_chunks`] — 지금 자리부터 읽는다.
+fn visit_open_chunks(
+    file: &mut fs::File,
+    overlap: usize,
+    f: &mut dyn FnMut(u64, &[u8], usize),
+) -> io::Result<()> {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut base = 0u64;
+    loop {
+        let want = (CHUNK_BYTES.max(overlap * 2) - buf.len()) as u64;
+        let got = Read::by_ref(file).take(want).read_to_end(&mut buf)?;
+        let last = (got as u64) < want;
+        let until = if last { buf.len() } else { buf.len() - overlap };
+        f(base, &buf, until);
+        if last {
+            return Ok(());
+        }
+        buf.drain(..until);
+        base += until as u64;
+    }
+}
+
+/// 파일을 제자리에서 같은 길이로 가린다 — 크기와 다른 바이트의 자리가 그대로라 다른 프로세스가 끝에 덧쓰는 중이어도 줄을 잃지
+/// 않고, 큰 파일도 조각만 메모리에 올린다. 없거나 일반 파일이 아니면(심링크 포함) 0. 한 번 연 핸들로 끝까지 읽고 쓴다.
+pub fn mask_file_in_place(path: &Path, needles: &[String]) -> io::Result<usize> {
+    let Some(longest) = needles.iter().map(String::len).max().filter(|n| *n > 0) else {
+        return Ok(0);
+    };
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_file() => {}
+        _ => return Ok(0),
+    }
+    // 쓰기로 못 여는 파일도 읽어는 본다 — 가릴 것이 있을 때만 실패다.
+    let (mut file, denied) = match open_in_place(path, true) {
+        Ok(f) => (f, None),
+        Err(e) => (open_in_place(path, false)?, Some(e)),
+    };
+    let mut spans: Vec<(u64, u64)> = Vec::new();
+    visit_open_chunks(&mut file, longest, &mut |base, data, _| {
+        spans.extend(
+            needle_spans(data, needles)
+                .into_iter()
+                .map(|(from, to)| (base + from as u64, base + to as u64)),
+        );
+    })?;
+    // 조각이 겹친 몫은 두 번 본다 — 뒤 조각에서 더 앞에서 시작하는 구간이 나올 수 있어 다 모은 뒤 합친다.
+    merge_spans(&mut spans);
+    if spans.is_empty() {
+        return Ok(0);
+    }
+    if let Some(e) = denied {
+        return Err(e);
+    }
+    for (from, to) in &spans {
+        file.seek(SeekFrom::Start(*from))?;
+        file.write_all(&vec![b'*'; usize::try_from(to - from).unwrap_or(0)])?;
+    }
+    file.sync_all()?;
+    Ok(spans.len())
+}
+
+/// 링크를 따라가지 않고 연 뒤, **연 핸들**이 일반 파일인지 본다.
+fn open_in_place(path: &Path, write: bool) -> io::Result<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true).write(write);
+    #[cfg(unix)]
+    opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    // 링크(reparse point) 자신을 연다 — 아래에서 일반 파일이 아니라고 거절된다.
+    #[cfg(windows)]
+    opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    let file = opts.open(path)?;
+    if !file.metadata()?.file_type().is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    Ok(file)
+}
+
+/// 파일에 바늘이 하나라도 있는가.
+pub(crate) fn contains_any(path: &Path, needles: &[String]) -> io::Result<bool> {
+    let overlap = needles.iter().map(String::len).max().unwrap_or(0);
+    let mut hit = false;
+    visit_chunks(path, overlap, &mut |_, data, _| {
+        hit = hit
+            || needles
+                .iter()
+                .any(|n| !n.is_empty() && memchr::memmem::find(data, n.as_bytes()).is_some());
+    })?;
+    Ok(hit)
 }
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -269,11 +415,16 @@ fn scrub_path_at(
     };
     let ft = info.file_type();
     if ft.is_file() {
-        if info.len() > SCRUB_MAX_FILE_BYTES {
+        if info.len() > SCRUB_MAX_STREAM_BYTES {
             on_skip(path);
             return;
         }
-        match scrub_file(path, needles) {
+        let res = if info.len() > SCRUB_MAX_FILE_BYTES {
+            mask_file_in_place(path, needles)
+        } else {
+            scrub_file(path, needles)
+        };
+        match res {
             Ok(n) => tally.replaced += n,
             Err(e) => {
                 tally.failed += 1;
@@ -311,7 +462,7 @@ fn visit_at(path: &Path, f: &mut dyn FnMut(&Path), depth: usize) {
         return;
     };
     if info.file_type().is_file() {
-        if info.len() <= SCRUB_MAX_FILE_BYTES {
+        if info.len() <= SCRUB_MAX_STREAM_BYTES {
             f(path);
         }
     } else if info.file_type().is_dir()
