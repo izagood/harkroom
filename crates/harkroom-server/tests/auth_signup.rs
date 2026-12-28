@@ -1,6 +1,7 @@
 //! 초대 가입(`POST /auth/register`)이 이미 쓰는 로그인 ID·불리는 이름을 어떻게 거절하는지 실제 Postgres 로 본다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다). 쓰기 풀은 `AUTH_SIGNUP_PRIVILEGES`
 //! 만 가진 역할이다. 거절마다 어느 칸인지 code 로 알리고, 초대가 유효하지 않으면 겹쳤는지 알리지 않는다.
+//! 첫 계정(`POST /bootstrap`·`POST /claim`)의 거절 순서와 성공도 여기서 본다.
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -22,7 +23,8 @@ struct Rig {
     inviter: String,
 }
 
-async fn rig() -> Option<Rig> {
+/// 아직 아무 계정도 없는 서버.
+async fn empty() -> Option<(PgPool, Router)> {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return None;
@@ -35,13 +37,6 @@ async fn rig() -> Option<Rig> {
         .await
         .unwrap();
     assert!(missing.is_empty(), "write role lacks {missing:?}");
-    let inviter = sqlx::query_scalar(
-        "insert into account (kind, handle, display_name, login_id) \
-         values ('human', 'taken-name', 'Taken', 'Taken_Login') returning id::text",
-    )
-    .fetch_one(&admin)
-    .await
-    .unwrap();
     let app = routes(
         AuthSignupState {
             write,
@@ -51,11 +46,37 @@ async fn rig() -> Option<Rig> {
         Arc::new(Cors::from_env_value(None)),
     )
     .router;
+    Some((admin, app))
+}
+
+async fn rig() -> Option<Rig> {
+    let (admin, app) = empty().await?;
+    let inviter = sqlx::query_scalar(
+        "insert into account (kind, handle, display_name, login_id) \
+         values ('human', 'taken-name', 'Taken', 'Taken_Login') returning id::text",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
     Some(Rig {
         admin,
         app,
         inviter,
     })
+}
+
+/// 상태와 거절 code(성공이면 빈 글자).
+async fn post(app: &Router, path: &str, body: Value) -> (StatusCode, String) {
+    let req = Request::post(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let res = app.clone().call(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    let code = v["error"]["code"].as_str().unwrap_or_default().to_string();
+    (status, code)
 }
 
 impl Rig {
@@ -68,20 +89,10 @@ impl Rig {
             .unwrap();
     }
 
-    /// 상태와 거절 code(성공이면 빈 글자).
     async fn register(&self, login_id: &str, handle: &str, token: &str) -> (StatusCode, String) {
         let body = json!({ "loginId": login_id, "handle": handle, "displayName": "New",
             "password": "example-pass", "inviteToken": token });
-        let req = Request::post("/auth/register")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap();
-        let res = self.app.clone().call(req).await.unwrap();
-        let status = res.status();
-        let bytes = res.into_body().collect().await.unwrap().to_bytes();
-        let v: Value = serde_json::from_slice(&bytes).unwrap();
-        let code = v["error"]["code"].as_str().unwrap_or_default().to_string();
-        (status, code)
+        post(&self.app, "/auth/register", body).await
     }
 }
 
@@ -186,4 +197,119 @@ async fn two_people_joining_at_once_with_the_same_name() {
         assert_eq!(won.0, StatusCode::CREATED);
         assert_eq!(lost, bad(code));
     }
+}
+
+fn first_account() -> Value {
+    json!({ "loginId": "first", "handle": "first", "displayName": "First", "password": "example-pass" })
+}
+
+fn claim_body(token: &str) -> Value {
+    let mut b = first_account();
+    b["claimToken"] = json!(token);
+    b
+}
+
+fn refused(status: StatusCode, code: &str) -> (StatusCode, String) {
+    (status, code.to_string())
+}
+
+/// 사람 계정마다 (이름, 역할, 관리자).
+async fn people(admin: &PgPool) -> Vec<(String, String, bool)> {
+    sqlx::query_as(
+        "select handle, role, is_admin from account where kind = 'human' order by handle",
+    )
+    .fetch_all(admin)
+    .await
+    .unwrap()
+}
+
+fn one_owner() -> Vec<(String, String, bool)> {
+    vec![("first".into(), "owner".into(), true)]
+}
+
+async fn channels(admin: &PgPool) -> Vec<String> {
+    sqlx::query_scalar("select name from channel order by name")
+        .fetch_all(admin)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn without_a_claim_token_the_first_account_is_created_as_before() {
+    let Some((admin, app)) = empty().await else {
+        return;
+    };
+    assert_eq!(
+        post(&app, "/bootstrap", json!({})).await,
+        bad("invalid_request")
+    );
+    assert_eq!(
+        post(&app, "/bootstrap", first_account()).await,
+        (StatusCode::CREATED, String::new())
+    );
+    assert_eq!(people(&admin).await, one_owner());
+    assert_eq!(channels(&admin).await, ["general"]);
+    // 사람 계정이 있으면 본문이 틀려도 409 가 먼저다.
+    for body in [json!({}), first_account()] {
+        assert_eq!(
+            post(&app, "/bootstrap", body).await,
+            refused(StatusCode::CONFLICT, "already_bootstrapped")
+        );
+    }
+}
+
+#[tokio::test]
+async fn with_a_claim_token_only_the_claim_creates_the_first_account() {
+    let Some((admin, app)) = empty().await else {
+        return;
+    };
+    // 서버가 기동 때 심는 것과 같은 함수로 심는다.
+    let hash = hash_token("hk_claim_example");
+    assert!(
+        harkroom_server::claim_seed::seed(&admin, &hash)
+            .await
+            .unwrap()
+    );
+    // 본문 검증(400)이 새 거절보다 먼저다.
+    assert_eq!(
+        post(&app, "/bootstrap", json!({})).await,
+        bad("invalid_request")
+    );
+    assert_eq!(
+        post(&app, "/bootstrap", first_account()).await,
+        refused(StatusCode::FORBIDDEN, "claim_required")
+    );
+    assert_eq!(
+        post(&app, "/claim", claim_body("hk_claim_wrong")).await,
+        refused(StatusCode::NOT_FOUND, "invalid_claim")
+    );
+    assert!(people(&admin).await.is_empty());
+    assert!(channels(&admin).await.is_empty());
+
+    assert_eq!(
+        post(&app, "/claim", claim_body("hk_claim_example")).await,
+        (StatusCode::CREATED, String::new())
+    );
+    assert_eq!(people(&admin).await, one_owner());
+    assert_eq!(channels(&admin).await, ["general"]);
+    let used_by: Option<String> = sqlx::query_scalar(
+        "select a.handle from claim_token t join account a on a.id = t.used_by \
+          where t.token_hash = $1 and t.used_at is not null",
+    )
+    .bind(&hash)
+    .fetch_optional(&admin)
+    .await
+    .unwrap();
+    assert_eq!(used_by.as_deref(), Some("first"));
+
+    for body in [json!({}), first_account()] {
+        assert_eq!(
+            post(&app, "/bootstrap", body).await,
+            refused(StatusCode::CONFLICT, "already_bootstrapped")
+        );
+    }
+    assert_eq!(
+        post(&app, "/claim", claim_body("hk_claim_example")).await,
+        refused(StatusCode::NOT_FOUND, "invalid_claim")
+    );
 }

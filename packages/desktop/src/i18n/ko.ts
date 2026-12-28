@@ -4342,6 +4342,7 @@ export const ko = {
   'apiError.internalWith': '{what} — 서버에서 문제가 생겼다. 잠시 뒤 다시 해 봐라.',
   'apiError.invalid_invite': '초대 코드가 틀렸거나 이미 썼거나 취소됐거나 기한이 지났다.',
   'apiError.already_bootstrapped': '이 워크스페이스에는 이미 사람 계정이 있다.',
+  'apiError.claim_required': '이 워크스페이스의 첫 계정은 워크스페이스를 만든 사람이 만들던 앱에서만 만들 수 있다.',
   'apiError.handle_taken': '이미 누가 쓰는 이름이다.',
   'apiError.name_taken': '이미 누가 쓰는 이름이다.',
   'apiError.channel_archived': '이 채널은 보관됐다 — 읽기 전용이다.',
