@@ -143,6 +143,7 @@ fn setup(w: &World) -> AttemptSetup<'_> {
             pat: PAT,
             turn_key_values: vec![w.key.clone()],
             lease_dir: Some(w.lease.clone()),
+            link: crate::link_secrets::LinkSecrets::default(),
         },
         scrub: RecordScrub {
             key: "k",
@@ -315,6 +316,47 @@ fn mounted_secret_is_masked_in_records_outcome_and_after_turn() {
     );
     // PX0: 기록에 usage 가 없으면 본문 없이 — 예전과 같은 요청이다(0 을 보내지 않는다).
     assert_eq!(*link.activity_bodies.lock().unwrap(), [None]);
+}
+
+/// 러너 링크 비밀(턴 시작에 읽은 목록)이 이름표 없이 기록에 남아도 시도 끝 가리기가 지우고, 턴 열쇠·마운트한 비밀도 그대로 지운다.
+#[test]
+fn link_secrets_are_masked_in_the_record_after_the_run() {
+    let w = world("link");
+    let link = link();
+    let client = HarkroomRestClient::new(&link);
+    let ops = Ops {
+        log: RefCell::default(),
+        lease: w.lease.clone(),
+    };
+    let (end, live) = (Mutex::new(EndState::default()), LiveTurn::default());
+    let masked = Cell::new(false);
+    let value = "v".repeat(32);
+    let mut st = setup(&w);
+    st.secrets.link = crate::link_secrets::LinkSecrets::read(&value, None);
+    let mut i = input(&client, &w, &ops, 0);
+    let (w2, v2) = (&w, value.clone());
+    i.spawn = Box::new(move |_| {
+        std::fs::write(&w2.record, format!("{} {} {v2} keep", w2.key, w2.secret)).unwrap();
+        Ok(TurnResult {
+            exit_code: 0,
+            timed_out: false,
+            tail: String::new(),
+            injected: true,
+        })
+    });
+    let r = run_attempt(
+        st,
+        i,
+        &ops,
+        &live,
+        outcome_with(&end, &live, &w, &masked),
+        |_| Ok(()),
+    );
+    assert!(r.is_ok());
+    assert_eq!(
+        std::fs::read_to_string(&w.record).unwrap(),
+        "*** *** *** keep"
+    );
 }
 
 /// PX0: 이 시도의 기록에 usage 가 있으면 활동 보고가 `tokens` 를 싣는다 — 수와 이름만.
