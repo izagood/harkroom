@@ -106,6 +106,13 @@ export function stampLabel(iso: string, locale: Locale, now: Date = new Date()):
   ).format(d);
 }
 
+/** 도장이 좁은 칸에서 **날짜와 시각 사이에서만** 꺾이게 나머지 빈칸을 안 꺾이는 빈칸으로 바꾼다. */
+export function wrapBeforeClock(stamp: string, clock: string): string {
+  const keep = (s: string) => s.replace(/\s/g, '\u00a0');
+  if (stamp === clock || !stamp.endsWith(clock)) return keep(stamp);
+  return `${keep(stamp.slice(0, -clock.length).trimEnd())} ${keep(clock)}`;
+}
+
 /** `stampLabel` 과 같되 올해면 연도를 뺀다 — 시각이 둘 서는 좁은 자리(채널의 작업 기록 단추)용. */
 export function stampNoYearLabel(iso: string, locale: Locale, now: Date = new Date()): string {
   const d = new Date(iso);

@@ -12,6 +12,8 @@ import { GateTerminalButton } from './GateTerminalButton';
 import { laneCodeName, laneCodeText } from '../lib/laneCodes';
 import { providerLaneRecallable } from '@harkroom/shared/providerLane';
 import { useLocalLane } from '../lib/localLanes';
+import { bodyRepeatsHarnessError, readHarnessError } from '../lib/harnessError';
+import { HarnessErrorText } from './HarnessErrorText';
 import type { SectionId } from './settings/sections';
 
 /**
@@ -113,6 +115,8 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
     그 연결을 가리키는 한 줄과 [에이전트 설정 열기]를 붙인다. 이 맥 설정만 안다(터미널 꺼짐과 같은 한계) — 서버 표지는 바꾸지 않는다.
   */
   const laneAgent = localLane !== null && !lane && !gate && !folderTrust && !quietCard;
+  /* AI 서비스의 영어 오류 원문이 까닭으로 온 실패 — 사람 말로 바꾸고 원문은 접는다. */
+  const harnessError = readHarnessError(failure.reason);
   const scope = inThread ? `thread:${rootId}` : message.channelId;
 
   /* 폭 상한을 여기서 다시 두지 않는다 — 부모(`MessageItem` 의 본문 열)가 이미 상한을 쥐고
@@ -128,8 +132,8 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
         : quietCard ? 'border border-border bg-surface-raised'
         : CARD_FRAME.stuck}`}
     >
-      <div className="flex items-baseline gap-2 px-3 pt-2">
-        <span className={`${CARD_KIND} ${turnCard ? 'text-state-turn' : slowStart ? 'text-state-running' : stopped ? 'text-fg-muted' : 'text-danger'}`}>
+      <div className="flex flex-wrap items-baseline gap-x-2 px-3 pt-2">
+        <span className={`${CARD_KIND} max-w-full break-keep ${turnCard ? 'text-state-turn' : slowStart ? 'text-state-running' : stopped ? 'text-fg-muted' : 'text-danger'}`}>
           {stopped && <StopGlyph size={14} />}
           {!turnCard && !quietCard && <CrossGlyph size={14} />}
           {gate ? t('gate.card.title')
@@ -139,7 +143,8 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
             : lane ? t('agents.lane.failTitle', { handle: author?.handle ?? '' })
             : t('speech.failure.title')}
         </span>
-        {!turnCard && !quietCard && !lane && failure.what && <span className="text-meta text-fg-muted">{failure.what}</span>}
+        {/* AI 서비스 오류면 아래 까닭이 다 말한다 — 러너의 우리말 한 줄은 영어 화면에도 그대로 서서 뺀다. */}
+        {!turnCard && !quietCard && !lane && !harnessError && failure.what && <span className="text-meta text-fg-muted">{failure.what}</span>}
       </div>
       {folderTrust ? (
         <p data-testid="gate-card-line" className="px-3 pt-1 text-body text-fg-muted">{t('gate.folderTrust.line')}</p>
@@ -157,11 +162,13 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
         </p>
       ) : !stopped && (
         /* 이유는 **사람이 읽는 말**이다 — 스택트레이스가 아니다. 자세한 것은 터미널이 답한다. */
-        failure.reason && <p className="px-3 pt-1 text-body text-fg-muted">{failure.reason}</p>
+        harnessError
+          ? <div className="px-3 pt-1 text-body text-fg-muted"><HarnessErrorText error={harnessError} retrying={bodyRepeatsHarnessError(message)} /></div>
+          : failure.reason && <p className="px-3 pt-1 text-body text-fg-muted">{failure.reason}</p>
       )}
       {laneAgent && <p data-testid="lane-agent-hint" className="px-3 pt-1 text-meta text-fg-muted">{t('agents.lane.failHint')}</p>}
 
-      <div className="flex items-center gap-2 p-2 pt-1.5">
+      <div className="flex flex-wrap items-center gap-2 p-2 pt-1.5">
         {/* API 키 연결 에이전트는 아직 터미널을 못 연다 — 눌러도 안 되는 문을 그리지 않는다. 다른 자리(참여자 메뉴·터미널 칩)는
             「꺼 두고 보이기」지만, 실패 카드는 터미널 진입점이 아니라 고칠 곳([에이전트 설정 열기])을 가리키는 자리라 숨긴다. */}
         {/* 폴더 신뢰는 이 턴의 터미널이 고칠 곳이라 주 버튼으로 세운다. 못 여는 사람은 어디서도 못 여니 「소유자가 답한다」고만 말한다. */}
