@@ -256,6 +256,8 @@ describe('에이전트 화면의 공통 지시문 받기', () => {
     expect(view.watched()).toEqual([]);
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^저장/ }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    // 창이 닫힌 바로 뒤에는 아직 다시 지켜보기 전일 수 있다.
+    await waitFor(() => expect(view.watched()).toEqual(['새 규칙']));
     expect(c.updateAgent).not.toHaveBeenCalled();
     await view.show(1);
     expect(saveButton().disabled).toBe(false);
