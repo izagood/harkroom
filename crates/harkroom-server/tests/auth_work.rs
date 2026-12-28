@@ -4807,9 +4807,18 @@ async fn an_answer_stays_within_what_the_card_offers() {
     );
 
     // 두 선택지가 다 있는 카드 — 쓴 말을 따른다.
-    for (n, word) in ["이번만 허락", "이번 한 번 승인", "이번 턴만 승인해"]
-        .iter()
-        .enumerate()
+    for (n, word) in [
+        "이번만 허락",
+        "이번 한 번 승인",
+        "이번 턴만 승인해",
+        "이 명령만 승인",
+        "이번 건 승인",
+        "한 번에 한해 승인",
+        "이 에이전트만 승인",
+        "only approve this",
+    ]
+    .iter()
+    .enumerate()
     {
         let (head, _, l) = x.started(&x.a, None).await;
         let (card, _) = x.tool_card(&head, &head).await;
@@ -4828,9 +4837,52 @@ async fn an_answer_stays_within_what_the_card_offers() {
     let (card, _) = x.tool_card(&head, &head).await;
     assert!(options(&x.meta(&card).await).contains(&"approve_mandate"));
     x.end(&l).await;
-    x.say(&x.a, Some(&head), "승인").await;
+    x.say(&x.a, Some(&head), "이번에 올린 거 승인").await;
     assert_eq!(x.count(pending).await, 0);
     assert_eq!(x.count(lasting).await, 2);
+}
+
+/// 거절 기록 없이 청한 머지 카드에는 [이번 턴만]이 없다 — 글이 한 번만 허락하면 정하지 않고 카드로 돌려보내고, 그냥 「승인」은 그대로 정한다.
+#[tokio::test]
+async fn a_once_only_answer_leaves_a_plain_merge_card_open() {
+    use harkroom_server::core::decide_approve::{approve_pool, check_mandate_core};
+    use harkroom_server::core::mcp::permission_request::accept;
+    let Some(x) = world().await else { return };
+    assert!(check_mandate_core(&x.pool).await);
+    assert!(approve_pool(&x.pool).await.is_some());
+    harkroom_server::core::decide_owner_notice::set_owner_notice_core(true);
+    x.keyed("on").await;
+    let (head, _, l) = x.started(&x.a, None).await;
+    let args = json!({ "channelId": x.ch, "threadRootId": head, "kind": "merge", "repo": "o/r", "reason": "r" });
+    let out = accept(
+        &x.pool,
+        Some(&x.st),
+        &x.bot,
+        &args,
+        (Some(&head), None, Some(&x.operator)),
+        &harkroom_server::core::permission_command::Header::Absent,
+        None,
+    )
+    .await
+    .expect("no answer");
+    let pending = "select count(*) from permission_request \
+         where kind = 'merge' and denial_id is null and status = 'pending'";
+    assert_eq!(x.count(pending).await, 1, "{out}");
+    x.end(&l).await;
+    let given = "select (select count(*) from account_grant where capability like '%merge%') \
+         + (select count(*) from mandate_line where cap = 'merge')";
+    let before = x.count(given).await;
+    x.say(&x.a, Some(&head), "이번 머지 승인").await;
+    assert_eq!(x.count(pending).await, 1);
+    assert_eq!(x.count(given).await, before);
+    x.say(&x.a, Some(&head), "승인").await;
+    let said: Vec<String> =
+        sqlx::query_scalar("select body from message where meta ? 'chatApproval' order by seq")
+            .fetch_all(&x.pool)
+            .await
+            .unwrap();
+    assert_eq!(x.count(pending).await, 0, "{said:?}");
+    assert!(x.count(given).await > before);
 }
 
 /// 위치 묶기와 새 판정을 함께 켠 서버. 잰 위치가 없는 카드는 도구든 명령이든 그 카드의 선택지 안에서만 정해진다 — 버튼·묶음·거울·글 어느
