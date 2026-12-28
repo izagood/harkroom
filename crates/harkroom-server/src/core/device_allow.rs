@@ -635,16 +635,13 @@ async fn remove_by(
         if let Some(me) = by {
             let reason = "allow_removed";
             stopped = super::grant_pause::stopped_in(&mut tx, agent, reason).await;
-            super::grant_pause::device_audit(
-                &mut tx,
-                &me.id,
-                Some(&me.handle),
-                None,
-                agent,
-                reason,
-                &stopped,
-            )
-            .await;
+            let who = super::grant_pause::DeviceActor {
+                id: &me.id,
+                handle: Some(&me.handle),
+                ip: None,
+            };
+            // 배정 기기는 그대로다 — 이번에 멈춘 것이 있을 때만 남긴다.
+            super::grant_pause::device_audit(&mut tx, who, agent, reason, false).await;
         }
     }
     if done.rows_affected() > 0 && lines {

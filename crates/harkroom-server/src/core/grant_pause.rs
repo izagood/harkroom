@@ -136,35 +136,49 @@ pub async fn stopped_in(tx: &mut PgConnection, agent: &str, reason: &str) -> Vec
     })
 }
 
+/// 이 트랜잭션이 멈춘 허락의 수와, 이 에이전트에 멈춘 허락이 하나라도 있는지. 알림 스위치와 상관없이 읽는다.
+const DEVICE_STOPS_SQL: &str = "select count(*) filter (where g.suspended_at = now()), count(*) > 0 \
+     from secret_grant g where g.agent_id = $1::uuid and g.suspended_at is not null";
+
+/// 실행 기기를 바꾼 이.
+#[derive(Clone, Copy)]
+pub struct DeviceActor<'a> {
+    pub id: &'a str,
+    pub handle: Option<&'a str>,
+    pub ip: Option<&'a str>,
+}
+
 /// 기기 쪽 정지의 기록 — 확인 창이 고친 사람과 시각을 여기서 읽고, 다시 승인이 「본 뒤 또 바뀌었나」를 본다. 정지와 한 트랜잭션이다.
-/// 새로 멈춘 것이 없으면 쓰지 않는다. 쓰지 못하면 정지는 그대로 두고 로그만 남긴다.
+/// `moved`(에이전트의 배정 기기가 실제로 바뀜)면 새로 멈춘 것이 0 이어도 멈춰 있는 허락이 있을 때 남긴다
+/// (`shared_instructions_apply::suspended_audit` 와 같은 규칙). 알림이 꺼져 있어도 쓴다. 쓰지 못하면 정지는 그대로 두고 로그만 남긴다.
 pub async fn device_audit(
     tx: &mut PgConnection,
-    actor: &str,
-    handle: Option<&str>,
-    ip: Option<&str>,
+    who: DeviceActor<'_>,
     agent: &str,
     reason: &str,
-    ids: &[String],
+    moved: bool,
 ) {
     use sqlx::Connection;
-    if ids.is_empty() {
-        return;
-    }
     let write = async {
         let mut sp = tx.begin().await?;
-        super::shared_instructions::audit_in(
-            &mut sp,
-            crate::write::AuditEntry {
-                action: "secret.grant.suspended",
-                actor_id: Some(actor),
-                actor_handle: handle,
-                target: Some(agent),
-                ip,
-                detail: json!({ "reason": reason, "fields": ["operator"], "suspended": ids.len() }),
-            },
-        )
-        .await?;
+        let (n, any): (i64, bool) = sqlx::query_as(DEVICE_STOPS_SQL)
+            .bind(agent)
+            .fetch_one(&mut *sp)
+            .await?;
+        if n > 0 || (moved && any) {
+            super::shared_instructions::audit_in(
+                &mut sp,
+                crate::write::AuditEntry {
+                    action: "secret.grant.suspended",
+                    actor_id: Some(who.id),
+                    actor_handle: who.handle,
+                    target: Some(agent),
+                    ip: who.ip,
+                    detail: json!({ "reason": reason, "fields": ["operator"], "suspended": n }),
+                },
+            )
+            .await?;
+        }
         sp.commit().await
     };
     if let Err(e) = write.await {
@@ -299,7 +313,13 @@ pub async fn send(post: &PostState, stop: &Stop) -> sqlx::Result<()> {
             .collect::<Vec<_>>()
             .chunks(AGENTS_MAX)
         {
-            send_to(post, stop, owner, chunk).await?;
+            // 한 주인에게 못 보내도 나머지 주인에게는 간다.
+            if let Err(e) = send_to(post, stop, owner, chunk).await {
+                eprintln!(
+                    "front: grant pause notice failed for one owner ({})",
+                    crate::db_trace::kind(&e)
+                );
+            }
         }
     }
     Ok(())
@@ -531,7 +551,14 @@ mod tests {
 
     #[test]
     fn never_reads_secret_values_or_names() {
-        for q in [STOPPED_IN_SQL, ROWS_SQL, NAMES_SQL, CARD_SQL, UPDATE_SQL] {
+        for q in [
+            STOPPED_IN_SQL,
+            DEVICE_STOPS_SQL,
+            ROWS_SQL,
+            NAMES_SQL,
+            CARD_SQL,
+            UPDATE_SQL,
+        ] {
             assert!(!q.contains("sealed") && !q.contains("s.name"), "{q}");
         }
     }
