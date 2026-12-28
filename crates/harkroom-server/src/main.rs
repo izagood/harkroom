@@ -4526,6 +4526,20 @@ async fn main() {
                         db_trace::kind(&e)
                     ),
                 }
+                // 시킨 본인의 멈춤이 PR 감시를 닫는 데 드는 권한 — 없으면 감시만 남는다.
+                {
+                    use harkroom_server::core::requester_wakes;
+                    match write::missing_in(w, requester_wakes::WATCH_CLOSE_PRIVILEGES, &[]).await {
+                        Ok(m) if m.is_empty() => requester_wakes::enable_watch(),
+                        Ok(m) => eprintln!(
+                            "front: requester stop (pr watch) off — missing privileges {m:?}"
+                        ),
+                        Err(e) => eprintln!(
+                            "front: requester stop (pr watch) off — privilege check failed ({})",
+                            db_trace::kind(&e)
+                        ),
+                    }
+                }
                 // PR 감시의 갈래(283)는 따로 본다 — 없으면 감시로 깬 턴의 일만 비운다.
                 match write::missing_in(w, wake_origin::WATCH_WORK_PRIVILEGES, &[]).await {
                     Ok(m) if m.is_empty() => wake_origin::enable_watch(),

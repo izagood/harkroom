@@ -35,6 +35,7 @@
 //! - **시킨 본인의 멈춤**([`By::requester`])은 그 사람이 시킨 것에만 닿는다([`super::cancel_requester`]): 위임(뿌리에서 닫힌 것과 그 아래)은 그
 //!   사람이 시킨 것만 따라가고, 담당의 세션은 작업이 맞아도 멈추기 문과 같은 판정이 「그 사람이 시킨 턴」일 때만 끊고(아니면
 //!   `not_asked` 로 센다), 예약도 그 사람이 시킨 턴이 건 것만 닫는다. 시킨 사람을 모르거나 못 읽으면 건드리지 않는다.
+//!   덧붙임 스위치가 켜져 있으면 서버가 그 위임의 일로 건 예약과 PR 감시도 닫는다([`super::requester_wakes`]).
 //! - 던지지 않는다. 읽기·쓰기가 실패하면 그 자리에서 멈추고 종류만 로그에 남긴다 — 사람의 멈춤 답은 바뀌지 않는다.
 use super::relay::{CancelOutcome, RelayHub, Session};
 use super::wake_preempt::{Preempted, announce};
@@ -455,6 +456,19 @@ pub async fn close_below(
     };
     announce(&mut tx, &out).await?;
     tx.commit().await?;
+    // 서버가 그 위임의 일로 건 예약과 PR 감시 — 시킨 본인의 멈춤에만, 작업 없는 예약까지 닫는 스위치가 켜져 있을 때만.
+    if let (true, Some(who)) = (cause_wakes, only) {
+        super::requester_wakes::close(
+            write,
+            super::requester_wakes::Scope {
+                agent: lead,
+                thread,
+                who,
+                delegation: Some(delegation),
+            },
+        )
+        .await;
+    }
     Ok((ids, by_cause))
 }
 

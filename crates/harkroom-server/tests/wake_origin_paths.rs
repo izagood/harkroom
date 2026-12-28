@@ -290,6 +290,8 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/others_spoke.rs", 2, 0, 0),
         // 읽기만 한다 — 7일 허가를 시킨 사람별로 가를 때: 턴의 일을 시킨 사람, 일이 비었는지(도구만), 머지 허가(임대 id 로), 권한 목록.
         ("src/core/grant_key.rs", 5, 0, 0),
+        // 읽기만 한다 — 시킨 본인이 멈춘 뒤 예약·감시·깨움에 적힌 일이 그 사람이 시킨 것인지 견준다.
+        ("src/core/requester_wakes.rs", 5, 0, 0),
         // 턴이 사람의 일에서 이어졌는지(채널 도구 허가를 실을지)와 일이 비었는지(「이번 턴만」 예외) 읽기만 한다.
         ("src/core/tool_work_judge.rs", 4, 0, 0),
         // 읽기만 한다 — 같은 감시의 앞 깨움을 닫을 때 같은 일의 것인지 견주기 하나, 감시를 시킨 사람 찾기 하나.
@@ -297,8 +299,8 @@ fn every_place_that_touches_the_work_column_is_counted() {
         // 같은 글의 깨움에 합칠 때(`MERGE_SQL`) + 권한 목록.
         ("src/core/wake_only.rs", 2, 1, 0),
         // 뿌리 일을 깨움에 적기(`OPEN_ROOTS_SQL`) 하나, 카드의 일(`NOTE_CARD_SQL`) 하나, 감시의 갈래(`ARM_WATCH_SQL`) 넣기·바꾸기, 한도 대기의 일 비우기
-        // (`CLEAR_WAIT_SQL`) 하나. 나머지는 읽기(깨움에 적힌 일의 시킨 사람 견주기 둘을 넣어)·권한 목록.
-        ("src/core/wake_origin.rs", 32, 3, 2),
+        // (`CLEAR_WAIT_SQL`) 하나. 감시로 깨우기 직전에 몫이 남았는지 보는 읽기(`WATCH_SHARE_SQL`) 넷. 나머지는 읽기(깨움에 적힌 일의 시킨 사람 견주기 둘을 넣어)·권한 목록.
+        ("src/core/wake_origin.rs", 36, 3, 2),
         // 같이 넣기·단독 넣기, 사유 바꾸기.
         ("src/core/wake_write.rs", 3, 1, 2),
         // push 기록 — 임대의 일을 읽기만 한다.

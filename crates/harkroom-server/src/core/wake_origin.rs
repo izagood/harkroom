@@ -29,9 +29,9 @@
 //!   사람이 이 에이전트에게 시킨 최근 일([`SWEPT_WORK_SQL`]), 보고처로 부르면 닫힌 부름을 건 자기 일이다. 목적의 일이 멈췄으면 어느 것이든 비운다.
 //! - 계획 자동 진행([`plan_auto`]): 켠 글이 관리 에이전트에게 세운 뿌리 일. 지금 켜져 있을 때만이다.
 //! - 스위치 시험: 시험을 연 턴의 일을 시험 행에 적어 두고 결과 알림이 잇는다. 자동화는 사람의 일에 잇지 않는다(늘 빈다).
-//! - 취소된 일의 감시·예약은 끊지 않고 그 일을 적은 채 깨운다 — 권한 판정이 그 자리에서 막는다. 취소는 일의 원본에서 읽는다
+//! - 취소된 일의 감시·예약은 그 일을 적은 채 깨운다 — 권한 판정이 그 자리에서 막는다. 취소는 일의 원본에서 읽는다
 //!   ([`canceled`]): 사람이나 일을 넘긴 에이전트가 턴을 멈추거나([`cancel_turn`]) 사람이 멈춤 카드로 목적을 닫으면([`cancel_goal`]) 그 일에 적고(285), 위임의 취소는
-//!   그 의무의 결말에 있다 — 담당의 글 없이 끝난 위임도 취소다. 새 위임으로 대체된 것은 이어받은 일을 따라간다. 담당 에이전트를 끄면 다시 켤 때까지 생긴 일이 취소로 읽힌다(287 — 일마다 적지 않고 시각으로 가른다). 감시 행은 건드리지 않는다 — 같은 감시를 건 다른 사람의 소식까지 끊긴다.
+//!   그 의무의 결말에 있다 — 담당의 글 없이 끝난 위임도 취소다. 새 위임으로 대체된 것은 이어받은 일을 따라간다. 담당 에이전트를 끄면 다시 켤 때까지 생긴 일이 취소로 읽힌다(287 — 일마다 적지 않고 시각으로 가른다). 시킨 본인이 멈추면 그 사람이 건 몫의 감시·예약만 닫는다([`super::requester_wakes`]). 그 밖의 멈춤은 감시 행을 건드리지 않는다 — 같은 감시를 건 다른 사람의 소식까지 끊긴다.
 //! - [`Stamp`] 의 칸은 이 모듈만 채운다 — 다른 파일은 여기의 함수로만 일을 얻는다. 일 칸을 쓰는 문장의 자리는
 //!   `tests/wake_origin_paths.rs` 가 센다.
 //! - 남은 위험: 도는 턴에 끼어든 다른 사람의 글은 그 턴의 일을 바꾸지 않는다. 그 글이 낳은 깨움은 따로 제 뿌리를 갖지만, 이미 도는 턴이
@@ -699,6 +699,16 @@ pub const WATCH_WORKS_SQL: &str = "select p.auth_work_id::text from pr_watch_wor
       where p.watch_id = $1::uuid and p.account_id = $2::uuid and p.thread_root_id = $3::uuid \
       order by p.armed_at, p.lane";
 
+/// 구독 (감시 `$1`, 에이전트 `$2`, 스레드 `$3`)을 지우지 못하게 잠근다 — 다시 거는 것은 막지 않는다.
+pub const HOLD_WATCH_SQL: &str = "select 1 from pr_watch_subscriber s \
+      where s.watch_id = $1::uuid and s.account_id = $2::uuid and s.thread_root_id = $3::uuid for key share";
+
+/// 그 구독에 일 `$4` 의 몫이 아직 있나 — 있으면 지금 적힌 일(같은 갈래 `$5` 가 다시 걸었으면 그 일).
+pub const WATCH_SHARE_SQL: &str = "select p.auth_work_id::text from pr_watch_work p \
+      where p.watch_id = $1::uuid and p.account_id = $2::uuid and p.thread_root_id = $3::uuid \
+        and p.auth_work_id is not null and (p.auth_work_id = $4::uuid or p.lane = $5) \
+      order by (p.auth_work_id = $4::uuid) desc limit 1";
+
 /// 감시를 건 일 `$1`(담당 `$2`)을 낳은 위임의 위임자 `$3` 이 돌아갈 일 — 그 위임이 스레드 `$4` 의 것이고 `$1` 이 살아 있음이 확실할 때만
 /// ([`CANCELED_SQL`]).
 pub const WATCH_LEAD_SQL: &str = concat!(
@@ -1309,6 +1319,43 @@ pub async fn watch_stamps(
             work,
         })
         .collect()
+}
+
+/// 깨우기 직전(같은 트랜잭션) — 구독을 잠그고, [`watch_stamps`] 로 읽은 몫이 아직 있는지 다시 본다. 구독이나 그 몫이 지워졌으면 `None`:
+/// 깨우지 않는다. 그 사이 같은 갈래가 다시 걸었으면 지금 적힌 일로 바꾼다. 일이 빈 도장은 구독만 본다(적힌 몫이 없던 옛 구독도 깨운다).
+pub async fn watch_still(
+    conn: &mut PgConnection,
+    watch: &str,
+    agent: &str,
+    thread: &str,
+    stamp: &Stamp,
+) -> Result<Option<Stamp>, sqlx::Error> {
+    let held: Option<i32> = sqlx::query_scalar(HOLD_WATCH_SQL)
+        .bind(watch)
+        .bind(agent)
+        .bind(thread)
+        .fetch_optional(&mut *conn)
+        .await?;
+    if held.is_none() {
+        return Ok(None);
+    }
+    let Some(work) = stamp.work() else {
+        return Ok(Some(stamp.clone()));
+    };
+    // 잠근 뒤의 다른 문장이어야 기다리는 사이 지워진 몫이 안 보인다.
+    let lane = lane(conn, work).await;
+    let now: Option<String> = sqlx::query_scalar(WATCH_SHARE_SQL)
+        .bind(watch)
+        .bind(agent)
+        .bind(thread)
+        .bind(work)
+        .bind(lane)
+        .fetch_optional(&mut *conn)
+        .await?;
+    Ok(now.map(|w| Stamp {
+        origin: stamp.origin,
+        work: Some(w),
+    }))
 }
 
 /// 큐 감시가 끝나 같이 깨는 위임자 `lead` 의 도장([`WATCH_LEAD_SQL`]) — `watch` 는 감시를 건 `agent` 의 도장이다.

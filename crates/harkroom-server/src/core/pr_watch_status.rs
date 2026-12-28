@@ -33,6 +33,8 @@ pub const PR_WATCH_STATUS_PRIVILEGES: &[(&str, &str)] = &[
     ("pr_watch.state", "UPDATE"),
     ("pr_watch.ended_at", "UPDATE"),
     ("pr_watch_subscriber", "SELECT"),
+    // 깨울 때 구독을 잠근다([`super::wake_origin::watch_still`]) — `pr.watch` 묶음에서 이미 받은 칸이다.
+    ("pr_watch_subscriber.delegation_id", "UPDATE"),
     ("account_grant", "SELECT"),
     ("agent_config", "SELECT"),
     ("agent_invoker", "SELECT"),
@@ -740,6 +742,12 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
             if let Some(mid) = message.get("id").and_then(Value::as_str) {
                 // 한 트랜잭션 — inbox 줄과 깨움 행(스위치가 켜져 있을 때)이 같이 선다.
                 let mut tx = w.begin().await?;
+                // 구독을 읽은 뒤에 감시가 닫혔으면 깨우지 않는다.
+                let Some(stamp) =
+                    super::wake_origin::watch_still(&mut tx, &id, &account, &thread, stamp).await?
+                else {
+                    continue;
+                };
                 // 시킨 사람 잇기 — 감시를 걸 때 구독에 적어 둔 값을 줄로 옮긴다(실패해도 깨움은 선다).
                 super::principal_shadow::stamp_watch_line(&mut tx, mid, &id, &account, &thread)
                     .await;
@@ -748,7 +756,7 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
                     .bind(mid)
                     .execute(&mut *tx)
                     .await?;
-                super::wake_write::along_one(&mut tx, mid, &account, stamp).await?;
+                super::wake_write::along_one(&mut tx, mid, &account, &stamp).await?;
                 sqlx::query(SUPERSEDE_SQL)
                     .bind(&account)
                     .bind(mid)
