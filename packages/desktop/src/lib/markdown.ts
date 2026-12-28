@@ -43,8 +43,8 @@ const PLAIN: Emphasis = { strong: false, em: false, strike: false };
  */
 export type Inline =
   | ({ kind: 'text'; text: string } & Emphasis)
-  /** 인라인 코드. `splitCode` 가 이미 집어 준 것을 그대로 옮긴다. */
-  | { kind: 'code'; code: string }
+  /** 인라인 코드. `splitCode` 가 이미 집어 준 것을 그대로 옮긴다. `strong` 은 굵은 구간 안에 든 코드에만 있다. */
+  | { kind: 'code'; code: string; strong?: true }
   /**
    * `[글자](주소)`. `target` 이 없으면 애초에 이 조각이 만들어지지 않는다(아래 참고).
    * `href` 는 **쓴 그대로의 주소**다 — 호버로 목적지를 보여 주는 용도이고, 실제 이동은
@@ -158,12 +158,21 @@ function openerAt(text: string, i: number, active: Emphasis): Opener | null {
  *
  * 닫는 기호 앞이 공백이면 짝이 아니다(여는 조건의 대칭). `_` 는 뒤 글자가 영숫자면
  * 짝이 아니다 — `snake_case_name` 의 두 번째 `_` 로 닫히는 것을 막는다.
+ *
+ * **줄을 넘는 것은 `**` 뿐이다.** 글을 감싸 쓰다 줄이 바뀐 굵은 글씨는 흔하지만, `*`·`_`·`~~` 는 곱셈·경로·범위로도 쓰여
+ * 다음 줄의 남의 짝과 엮인다. 빈 줄은 넘지 않고, 다음 줄에서 새로 여는 `**` 를 먼저 만나면 짝이 없는 것으로 친다.
  */
 function findCloser(text: string, from: number, mark: string): number {
+  let crossed = false;
   for (let j = from; j + mark.length <= text.length; j += 1) {
+    if (text[j] === '\n') {
+      if (mark !== '**' || /^\n[ \t]*(?:\n|$)/.test(text.slice(j))) return -1;
+      crossed = true;
+      continue;
+    }
     if (!text.startsWith(mark, j)) continue;
     if (j === from) continue; // 빈 강조(`****`)는 강조가 아니다.
-    if (/\s/.test(text[j - 1]!)) continue;
+    if (/\s/.test(text[j - 1]!)) { if (crossed) return -1; continue; }
     if (mark === '_') {
       const after = text[j + mark.length];
       if (after !== undefined && /[a-zA-Z0-9]/.test(after)) continue;
@@ -174,10 +183,16 @@ function findCloser(text: string, from: number, mark: string): number {
 }
 
 /**
+ * 인라인 코드의 자리. 글자 줄에는 `mark` 한 글자로 서고, 앞에서부터 차례로 `list` 에서 꺼낸다 — 강조가 코드를 사이에 두고도 짝을
+ * 찾게 하면서 코드 안의 기호는 강조로 읽지 않는다. `mark` 는 본문에 없는 글자다.
+ */
+interface Codes { mark: string; list: string[] }
+
+/**
  * 한 덩어리의 글자를 강조·링크 조각으로 나눈다. 재귀로 중첩을 처리한다 — 여는 기호를
  * 만나면 짝 안쪽을 강조 상태만 바꿔 다시 훑는다.
  */
-function scanInline(text: string, active: Emphasis, out: Inline[]): void {
+function scanInline(text: string, active: Emphasis, out: Inline[], codes: Codes): void {
   let buf = '';
   let i = 0;
   const flush = () => {
@@ -186,8 +201,23 @@ function scanInline(text: string, active: Emphasis, out: Inline[]): void {
   };
 
   while (i < text.length) {
+    if (text[i] === codes.mark) {
+      flush();
+      out.push({ kind: 'code', code: codes.list.shift()!, ...(active.strong ? { strong: true as const } : {}) });
+      i += 1;
+      continue;
+    }
+    // 줄바꿈은 조각을 끊는다 — `pre-wrap` 이 그대로 그린다.
+    if (text[i] === '\n') {
+      flush();
+      out.push({ kind: 'text', text: '\n', ...PLAIN });
+      i += 1;
+      continue;
+    }
     if (text[i] === '[') {
-      const m = linkAt(text, i);
+      const at = linkAt(text, i);
+      // 코드를 품은 것은 링크로 읽지 않는다(전과 같다).
+      const m = at && !text.slice(i, i + at.length).includes(codes.mark) ? at : null;
       // 열 수 없는 주소면 **링크를 만들지 않는다.** 막는 것이 아니라 누를 것이 생기지
       // 않는다 — `classifyLink` 허용 목록이 그대로 신뢰 경계다(`lib/link.ts`).
       const target = m ? classifyLink(m.href) : null;
@@ -204,7 +234,7 @@ function scanInline(text: string, active: Emphasis, out: Inline[]): void {
       const close = findCloser(text, i + open.mark.length, open.mark);
       if (close !== -1) {
         flush();
-        scanInline(text.slice(i + open.mark.length, close), { ...active, [open.key]: true }, out);
+        scanInline(text.slice(i + open.mark.length, close), { ...active, [open.key]: true }, out, codes);
         i = close + open.mark.length;
         continue;
       }
@@ -260,13 +290,14 @@ function toLines(segments: CodeSegment[]): Tok[][] {
   return lines;
 }
 
-/** 그 줄의 토큰들을 인라인 조각으로 옮긴다. 코드는 지나가고 글자만 파서를 탄다. */
+/** 토큰들을 인라인 조각으로 옮긴다. 코드 안의 글자는 파서를 타지 않는다. */
 function inlineOf(toks: Tok[]): Inline[] {
   const out: Inline[] = [];
-  for (const t of toks) {
-    if (t.kind === 'plain') scanInline(t.text, PLAIN, out);
-    else if (t.kind === 'code') out.push({ kind: 'code', code: t.code });
-  }
+  const plain = toks.map((t) => (t.kind === 'plain' ? t.text : '')).join('');
+  let mark = 0xe000;
+  while (plain.includes(String.fromCharCode(mark))) mark += 1;
+  const codes: Codes = { mark: String.fromCharCode(mark), list: toks.flatMap((t) => (t.kind === 'code' ? [t.code] : [])) };
+  scanInline(toks.map((t) => (t.kind === 'plain' ? t.text : t.kind === 'code' ? codes.mark : '')).join(''), PLAIN, out, codes);
   return out;
 }
 
@@ -458,16 +489,17 @@ export function parseBlocks(segments: CodeSegment[]): Block[] {
 
   // 문단·인용은 여러 줄이 한 블록이다. 줄 사이에 개행 조각을 넣어 `pre-wrap` 이 그대로
   // 부드러운 줄바꿈으로 그리게 한다 — 줄마다 블록을 만들면 간격이 두 배로 벌어진다.
-  let run: { kind: 'paragraph' | 'quote'; spans: Inline[] } | null = null;
+  let run: { kind: 'paragraph' | 'quote'; toks: Tok[] } | null = null;
   const flushRun = () => {
-    if (run && run.spans.length) blocks.push({ kind: run.kind, spans: run.spans });
+    const spans = run ? inlineOf(run.toks) : [];
+    if (run && spans.length) blocks.push({ kind: run.kind, spans });
     run = null;
   };
-  const pushRun = (kind: 'paragraph' | 'quote', spans: Inline[]) => {
+  const pushRun = (kind: 'paragraph' | 'quote', toks: Tok[]) => {
     if (run && run.kind !== kind) flushRun();
-    if (!run) run = { kind, spans: [] };
-    else run.spans.push({ kind: 'text', text: '\n', ...PLAIN });
-    run.spans.push(...spans);
+    if (!run) run = { kind, toks: [] };
+    else run.toks.push({ kind: 'plain', text: '\n' });
+    run.toks.push(...toks);
   };
   /**
    * **빈 줄은 문단을 끊지 않는다.**
@@ -484,7 +516,7 @@ export function parseBlocks(segments: CodeSegment[]): Block[] {
   const blankLine = () => {
     if (!run) return;
     if (run.kind === 'quote') { flushRun(); return; }
-    run.spans.push({ kind: 'text', text: '\n', ...PLAIN });
+    run.toks.push({ kind: 'plain', text: '\n' });
   };
 
   let i = 0;
@@ -511,7 +543,7 @@ export function parseBlocks(segments: CodeSegment[]): Block[] {
         i = t.next;
         continue;
       }
-      pushRun('paragraph', inlineOf(toks));
+      pushRun('paragraph', toks);
       i += 1;
       continue;
     }
@@ -540,7 +572,7 @@ export function parseBlocks(segments: CodeSegment[]): Block[] {
 
     const q = QUOTE.exec(text);
     if (q) {
-      pushRun('quote', inlineOf(withoutPrefix(toks, q[1]!)));
+      pushRun('quote', withoutPrefix(toks, q[1]!));
       i += 1;
       continue;
     }
@@ -592,7 +624,7 @@ export function parseBlocks(segments: CodeSegment[]): Block[] {
       continue;
     }
 
-    pushRun('paragraph', inlineOf(toks));
+    pushRun('paragraph', toks);
     i += 1;
   }
   flushRun();

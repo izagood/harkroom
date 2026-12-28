@@ -437,11 +437,11 @@ export function MessageBody({
   };
 
   /** 인라인 코드. 코드 블록과 같은 배경을 쓴다 — "이건 그대로 복사할 것" 이라는 같은 신호다. */
-  const codeSpan = (code: string, key: string) => (
+  const codeSpan = (code: string, key: string, strong = false) => (
     <code
       key={key}
       data-testid="inline-code"
-      className="rounded-sm bg-surface-sunken px-1 py-0.5 font-mono text-[0.9em] text-fg"
+      className={`rounded-sm bg-surface-sunken px-1 py-0.5 font-mono text-[0.9em] text-fg ${strong ? 'font-semibold' : ''}`}
     >
       {code}
     </code>
@@ -462,7 +462,7 @@ export function MessageBody({
    * 코드와 `[글자](주소)` 는 이미 확정된 것이라 다시 나누면 안 된다.
    */
   const renderInline = (span: Inline, key: string, quoted = false): ReactNode => {
-    if (span.kind === 'code') return codeSpan(span.code, key);
+    if (span.kind === 'code') return codeSpan(span.code, key, span.strong);
     if (span.kind === 'link') {
       return withEmphasis(anchor(span.text, span.href, span.target, `${key}-a`), span, key);
     }

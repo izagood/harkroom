@@ -293,22 +293,22 @@ describe('기기 이름', () => {
     expect(screen.queryByText(/알 수 없는 기기/)).toBeNull();
     down = false;
     fireEvent.click(within(note).getByRole('button', { name: '다시 시도' }));
-    await waitFor(() => expect(screen.getByTestId('exec-run-band').textContent).toBe('my-macbook에서 일한다'));
+    await waitFor(() => expect(screen.getByTestId('exec-run-band').textContent).toBe('✓my-macbook에서 일한다'));
   });
 
   it('다시 읽기만 실패하면 이름을 남기고, 성공하면 이름도 새로 고친다', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let read: () => OperatorView[] = () => OPS;
     mount({ operators: vi.fn(async () => read()) });
-    await waitFor(() => expect(screen.getByTestId('exec-run-band').textContent).toBe('my-macbook에서 일한다'));
+    await waitFor(() => expect(screen.getByTestId('exec-run-band').textContent).toBe('✓my-macbook에서 일한다'));
     read = () => { throw new ApiError(500, 'x', ''); };
     await act(async () => { await vi.advanceTimersByTimeAsync(LINE_STATUS_POLL_MS); });
     expect((await screen.findByTestId('exec-devices-stale')).textContent).toContain('기기 상태를 새로 읽지 못함');
-    expect(screen.getByTestId('exec-run-band').textContent).toBe('my-macbook에서 일한다');
+    expect(screen.getByTestId('exec-run-band').textContent).toBe('✓my-macbook에서 일한다');
     expect(screen.getByTestId('agent-extra-devices').textContent).toContain('상태 모름');
     read = () => [{ ...OPS[0]!, label: '새 이름' }, OPS[1]!];
     await act(async () => { await vi.advanceTimersByTimeAsync(LINE_STATUS_POLL_MS); });
-    await waitFor(() => expect(screen.getByTestId('exec-run-band').textContent).toBe('새 이름에서 일한다'));
+    await waitFor(() => expect(screen.getByTestId('exec-run-band').textContent).toBe('✓새 이름에서 일한다'));
     expect(screen.queryByTestId('exec-devices-stale')).toBeNull();
   });
 });
