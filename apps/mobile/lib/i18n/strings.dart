@@ -1625,6 +1625,10 @@ abstract class Strings {
   /// 모르는 갈래면 줄 전체가 본문으로 물러난다(`credRouteArgs`).
   Map<String, String> get credRouteWhy;
 
+  /// 스레드 모델 줄에서 모델을 비웠을 때의 값. 데스크톱 `threadModel.harnessDefault`·`threadModel.settingsModel` 과 같다.
+  String get threadModelHarnessDefault;
+  String get threadModelSettingsModel;
+
   /// 시스템 줄은 부르는 말이 아니다(`fillSystemAccount`).
   String get systemAccountUnknown;
 
@@ -2495,6 +2499,8 @@ Map<String, String> stringsToMap(Strings s) => {
       'threadRepliesMany': s.threadRepliesMany,
       'mentionPickerEmpty': s.mentionPickerEmpty,
       'mentionUnknown': s.mentionUnknown,
+      'threadModelHarnessDefault': s.threadModelHarnessDefault,
+      'threadModelSettingsModel': s.threadModelSettingsModel,
       'systemAccountUnknown': s.systemAccountUnknown,
       'systemAuthor': s.systemAuthor,
       'systemBadge': s.systemBadge,

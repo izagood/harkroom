@@ -162,9 +162,29 @@ String? systemText(MessageRow message, Map<String, AccountView> accounts, String
     if (extra == null) return null;
     out.addAll(extra);
   }
+  if (key.startsWith('system.threadModel.set')) {
+    final value = _threadModelValue(message, t);
+    if (value != null) out['value'] = value;
+  }
   // **한 번에** 바꾼다(security F1). 인자를 하나씩 차례로 바꾸면 앞에서 끼운 값 안의 `{뒤 인자}` 가
   // 뒤 차례에서 또 풀린다 — 에이전트가 보고한 path 에 `{granterId}` 를 넣어 남의 이름을 줄 중간에 지어낼 수 있다.
   return template.replaceAllMapped(_placeholder, (m) => out[m[1]] ?? m[0]!);
+}
+
+/// 스레드 모델 줄의 값 — 모델을 비우면 서버가 `value` 에 한국어 이름을 넣는다. 그때만 `meta.threadAgentModel` 로 앱 언어의
+/// 값을 다시 짓는다. 모델이 있거나 표지가 없거나 모양이 틀리면 `null`(서버 값 그대로). 원본은 데스크톱 `threadModelValue`.
+String? _threadModelValue(MessageRow message, Strings t) {
+  final m = message.meta['threadAgentModel'];
+  if (m is! Map || !m.containsKey('model') || (m['model'] != null && m['model'] != '')) return null;
+  bool given(Object? v) => v != null && v != '';
+  final harness = _routeText(m['harness']);
+  final effort = _routeText(m['effort']);
+  if ((given(m['harness']) && harness == null) || (given(m['effort']) && effort == null)) return null;
+  return [
+    ?harness,
+    harness != null ? t.threadModelHarnessDefault : t.threadModelSettingsModel,
+    ?effort,
+  ].join(' · ');
 }
 
 final RegExp _stallStepId = RegExp(r'^s[1-9][0-9]{0,3}$');
