@@ -5677,7 +5677,7 @@ export const en = {
   'elsewhere.more': "Show {n} more",
   'elsewhere.wait.agent': "Idle, with assigned work left",
   'elsewhere.wait.checks': "Waiting for CI",
-  'elsewhere.wait.checksFailed': "CI failed",
+  'elsewhere.wait.checksFailed': "CI failed, waiting for a fix",
   'elsewhere.wait.queue': "Waiting in the merge queue",
   'elsewhere.wait.merge': "Waiting to be merged",
   'elsewhere.wait.deploy': "Merged, waiting for the server update",

@@ -4013,7 +4013,7 @@ export const ko = {
   'elsewhere.more': "{n}개 더 보기",
   'elsewhere.wait.agent': "맡은 일이 남음, 지금은 쉬는 중",
   'elsewhere.wait.checks': "CI를 기다리는 중",
-  'elsewhere.wait.checksFailed': "CI 실패",
+  'elsewhere.wait.checksFailed': "CI 실패, 고치기를 기다리는 중",
   'elsewhere.wait.queue': "머지 차례를 기다리는 중",
   'elsewhere.wait.merge': "머지를 기다리는 중",
   'elsewhere.wait.deploy': "머지됨, 서버 반영을 기다리는 중",

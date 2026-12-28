@@ -89,12 +89,12 @@ class _ElsewhereWorkLinesState extends State<ElsewhereWorkLines> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             ...shown,
-            if (shown.length < rows.length)
+            if (rows.length > ElsewhereWorkLines.shown)
               TextButton(
                 key: const Key('elsewhere-more'),
-                onPressed: () => setState(() => _all = true),
+                onPressed: () => setState(() => _all = !_all),
                 style: TextButton.styleFrom(minimumSize: const Size.fromHeight(HarkroomSize.row), foregroundColor: k.fgMuted),
-                child: Text(t.elsewhereMore('${rows.length - shown.length}')),
+                child: Text(_all ? t.elsewhereLess : t.elsewhereMore('${rows.length - shown.length}')),
               ),
           ],
         ),

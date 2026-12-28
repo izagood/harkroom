@@ -845,6 +845,7 @@ abstract class Strings {
   String get elsewhereHidden;
   String elsewhereOpenAria(String name);
   String elsewhereMore(String n);
+  String get elsewhereLess;
   String get elsewhereWaitAgent;
   String get elsewhereWaitChecks;
   String get elsewhereWaitChecksFailed;
@@ -2383,6 +2384,7 @@ Map<String, String> stringsToMap(Strings s) => {
       'elsewhereHidden': s.elsewhereHidden,
       'elsewhereOpenAria': s.elsewhereOpenAria('{name}'),
       'elsewhereMore': s.elsewhereMore('{n}'),
+      'elsewhereLess': s.elsewhereLess,
       'elsewhereWaitAgent': s.elsewhereWaitAgent,
       'elsewhereWaitChecks': s.elsewhereWaitChecks,
       'elsewhereWaitChecksFailed': s.elsewhereWaitChecksFailed,

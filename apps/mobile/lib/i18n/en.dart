@@ -944,11 +944,13 @@ class StringsEn implements Strings {
   @override
   String elsewhereMore(String n) => 'Show $n more';
   @override
+  String get elsewhereLess => 'Show less';
+  @override
   String get elsewhereWaitAgent => 'Idle, with assigned work left';
   @override
   String get elsewhereWaitChecks => 'Waiting for CI';
   @override
-  String get elsewhereWaitChecksFailed => 'CI failed';
+  String get elsewhereWaitChecksFailed => 'CI failed, waiting for a fix';
   @override
   String get elsewhereWaitQueue => 'Waiting in the merge queue';
   @override
