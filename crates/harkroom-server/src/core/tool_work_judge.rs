@@ -16,6 +16,7 @@
 //! - 러너는 허락을 읽은 다음에 임대를 받는다. 그래서 [`read`] 는 살아 있는 임대가 있으면 거기 적힌 값을, 없으면 곧 낼 임대에 적힐 값
 //!   ([`super::turn_lease::foresee`])을 쓴다. 요청 하나에서 값은 한 번만 정하고, 7일 허가의 시킨 사람·채널 허가·위임장 줄이 모두 그 값을 쓴다.
 //!   권한 카드·머지·비밀은 지금처럼 살아 있는 임대만 본다.
+//! - 도구·명령 권한 카드가 허락을 적을 위임장도 여기서 찾는다([`card_mandate`]) — 턴에 싣는 줄과 같은 위임장이다.
 //! - 정확한 명령 승인은 여기서 다루지 않는다(그 스레드 안에서만 통한다).
 use super::auth_work_shadow::{
     BLANK_SQL, Closed, ORIGINS_SQL, SHADOW_PRIVILEGES, Seen, reach, recorded,
@@ -142,12 +143,13 @@ const PEOPLE_SQL: &str = concat!(
     "::text from (select $1::uuid as agent_id, $2::uuid as cause_message_id) l"
 );
 
-/// 일이 없는 턴(에이전트 `$1` · 원인 글 `$2` · 채널 `$3` · 위임장 `$4`)이 「이번 턴만」 카드의 답으로 깬 것이면 그 줄 — (위임장, 줄). 원인 글이 이
-/// 에이전트가 이 채널에서 낸, 승인된 도구 요청의 카드이고, 줄이 그 요청에서 나와 이 에이전트와 이 턴에만 걸렸고, 턴의 위임장에 있을 때만.
-/// 셋째 칸은 카드를 세운 턴의 일(`auth_work_card`) — 있으면 부르는 쪽이 [`reach`] 로 본다.
+/// 일이 없는 턴(에이전트 `$1` · 원인 글 `$2` · 채널 `$3`)이 「이번 턴만」 카드의 답으로 깬 것이면 그 줄 — (위임장, 줄). 원인 글이 이
+/// 에이전트가 이 채널에서 낸, 승인된 도구 요청의 카드이고, 줄이 그 요청에서 나와 이 에이전트와 이 턴에만 걸렸을 때만.
+/// 셋째 칸은 카드를 세운 턴의 일(`auth_work_card`) — 있으면 부르는 쪽이 [`reach`] 로 본다. 줄은 턴의 위임장이나 그 일이 닿는 위임장에
+/// 있어야 하고, 그것도 부르는 쪽이 본다.
 /// 기한, 위임장의 유효, 승인한 사람이 지금도 정할 수 있는지는 줄을 읽는 쪽([`super::grant_reads`])이 다른 줄과 똑같이 본다.
 const ONCE_SQL: &str = "select l.mandate_id::text, l.id::text, c.auth_work_id::text from permission_request r \
-       join mandate_line l on l.request_id = r.id and l.mandate_id = $4::uuid and l.cap = 'tool' and l.revoked_at is null \
+       join mandate_line l on l.request_id = r.id and l.cap = 'tool' and l.revoked_at is null \
         and l.agent_ids = array[$1::uuid] and l.limits->>'turnCause' = $2::uuid::text and l.limits ? 'until' \
        left join auth_work_card c on c.message_id = r.card_message_id \
       where r.card_message_id = $2::uuid and r.agent_id = $1::uuid and r.channel_id = $3::uuid \
@@ -388,23 +390,23 @@ async fn decide(
                 .bind(agent)
                 .bind(cause)
                 .bind(&b.channel)
-                .bind(b.mandate.as_deref())
                 .fetch_optional(&mut *conn)
                 .await?;
             if let Some((mandate, line, card_work)) = once {
-                let closed = match card_work {
+                let reached = match card_work {
                     // 측정에는 이 턴의 일이 빈 채로 남긴다 — 카드의 일에서 읽은 사실은 섞지 않는다.
                     Some(w) => reach(&mut *conn, &w, agent, &mut Seen::default())
                         .await?
-                        .err(),
-                    None => None,
+                        .map(|r| r.mandate),
+                    None => Ok(None),
                 };
-                match closed {
-                    None => {
+                match reached {
+                    Ok(at) if [&at, &b.mandate].contains(&&Some(mandate.clone())) => {
                         j.mandate = Some(mandate);
                         j.only = Some(line);
                     }
-                    Some(c) => j.card = Some(c.code()),
+                    Ok(_) => {}
+                    Err(c) => j.card = Some(c.code()),
                 }
             }
         }
@@ -507,6 +509,58 @@ pub async fn starter(agent: &str, cause: Option<&str>, operator: Option<&str>) -
     })
 }
 
+/// 에이전트 `$1` 이 원인 글 `$2` 로 받은 살아 있는 임대(오퍼레이터 `$3`, null 이면 보지 않음)의 일. 고르는 임대는 [`STARTER_SQL`] 과 같다.
+const CARD_WORK_SQL: &str = "select l.auth_work_id::text from secret_turn_lease l \
+      where l.agent_id = $1::uuid and l.cause_message_id = $2::uuid and ($3::uuid is null or l.operator_id = $3::uuid) \
+        and l.ended_at is null and l.expires_at > now() \
+      order by l.created_at desc limit 1";
+
+/// 위임장 `$1` 이 채널 `$2` 의 것인가 — 턴에 줄을 싣는 쪽이 보는 조건과 같다.
+const SAME_CHANNEL_SQL: &str =
+    "select exists (select 1 from mandate where id = $1::uuid and channel_id = $2::uuid)";
+
+/// 권한 카드의 허락을 적을 위임장을 어디서 찾나.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CardMandate {
+    /// 판정이 꺼졌거나 턴에 일이 없다 — 임대의 위임장을 쓴다.
+    Lease,
+    /// 턴의 일이 닿는 위임장. 비었으면 줄을 적어도 이 턴에 실리지 않으니 위임장 없는 카드를 세운다.
+    Work(Option<String>),
+}
+
+/// `cause` 로 도는 `agent` 의 턴이 `channel` 에 세우는 도구·명령 카드의 위임장. 턴에 싣는 줄([`read`])과 같은 [`reach`] 로 찾는다.
+/// 읽지 못하면 오류다 — 다른 위임장으로 이어 보지 않는다.
+pub async fn card_mandate(
+    agent: &str,
+    cause: &str,
+    operator: Option<&str>,
+    channel: &str,
+) -> sqlx::Result<CardMandate> {
+    let Some(pool) = POOL.get() else {
+        return Ok(CardMandate::Lease);
+    };
+    let mut conn = pool.acquire().await?;
+    let work: Option<Option<String>> = sqlx::query_scalar(CARD_WORK_SQL)
+        .bind(agent)
+        .bind(cause)
+        .bind(operator)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let Some(work) = work.flatten() else {
+        return Ok(CardMandate::Lease);
+    };
+    let reached = reach(&mut conn, &work, agent, &mut Seen::default()).await?;
+    let Some(m) = reached.ok().and_then(|r| r.mandate) else {
+        return Ok(CardMandate::Work(None));
+    };
+    let here: bool = sqlx::query_scalar(SAME_CHANNEL_SQL)
+        .bind(&m)
+        .bind(channel)
+        .fetch_one(&mut *conn)
+        .await?;
+    Ok(CardMandate::Work(here.then_some(m)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -514,7 +568,15 @@ mod tests {
     #[test]
     fn only_reads() {
         assert!(privileges().iter().all(|(_, p)| *p == "SELECT"));
-        for sql in [TURN_SQL, PEOPLE_SQL, ONCE_SQL, blank_sql(), STARTER_SQL] {
+        for sql in [
+            TURN_SQL,
+            PEOPLE_SQL,
+            ONCE_SQL,
+            blank_sql(),
+            STARTER_SQL,
+            CARD_WORK_SQL,
+            SAME_CHANNEL_SQL,
+        ] {
             assert!(sql.starts_with("select ") && !sql.contains("for update"));
         }
     }

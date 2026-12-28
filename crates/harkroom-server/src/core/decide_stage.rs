@@ -177,8 +177,12 @@ pub enum Use {
     Principal,
     /// 명령 승인을 쓰기 — `$8` 은 지금 임대.
     Command,
+    /// [`Use::Command`] 의 일로 보는 판 — 도구 판정이 켜져 있으면 [`pick`] 이 이것으로 고른다.
+    CommandByWork,
     /// 임대에 묶인 명령 승인을 그 임대에서 쓰거나 보기.
     CommandHeld,
+    /// [`Use::CommandHeld`] 의 일로 보는 판.
+    CommandHeldByWork,
     /// 임대에 묶이지 않은 명령 승인이 이 턴에 통하는지 보기 — `$7` 은 이 턴을 시킨 사람.
     CommandAsker,
     /// 명령 승인을 보이기 — 통하는지는 쓸 때 다시 본다.
@@ -189,6 +193,15 @@ const COMMAND_STAGE: &str =
     "case when command_grant.single_use or command_grant.lease_id is not null then 2 else 3 end";
 
 impl Use {
+    /// 명령 승인의 시킨 사람을 읽는 판 — 도구 판정이 켜져 있으면 일에서 읽는다. 「이미 허가됨」([`super::grant_key::command_asker`])과 같이 갈린다.
+    fn by_work(self, on: bool) -> Use {
+        match self {
+            Use::Command if on => Use::CommandByWork,
+            Use::CommandHeld if on => Use::CommandHeldByWork,
+            u => u,
+        }
+    }
+
     fn parts(self) -> (&'static str, &'static str) {
         match self {
             Use::Cause => ("2", "true"),
@@ -202,6 +215,8 @@ impl Use {
                 COMMAND_STAGE,
                 "command_grant.granted_by = (select sl.principal_account_id from secret_turn_lease sl where sl.id = command_grant.lease_id)",
             ),
+            Use::CommandByWork => (COMMAND_STAGE, super::grant_key::COMMAND_BY_TURN_ASKER),
+            Use::CommandHeldByWork => (COMMAND_STAGE, super::grant_key::COMMAND_BY_HELD_ASKER),
             Use::CommandAsker => (COMMAND_STAGE, "command_grant.granted_by = $7::uuid"),
             Use::CommandList => (COMMAND_STAGE, "true"),
         }
@@ -287,7 +302,11 @@ pub fn swap(sql: &str, how: Use) -> String {
 
 /// 켜졌으면 [`swap`] 한 문장, 아니면 `base` 그대로. `base` 는 `'static` 이라 바꾼 문장도 한 번만 만든다.
 pub fn pick(agent: &str, base: &'static str, how: Use) -> &'static str {
-    if on(agent) { cached(base, how) } else { base }
+    if on(agent) {
+        cached(base, how.by_work(super::tool_work_judge::on()))
+    } else {
+        base
+    }
 }
 
 fn cached(base: &'static str, how: Use) -> &'static str {
@@ -388,6 +407,8 @@ mod tests {
             ("grant_command_grants", Use::CommandList),
             ("grant_read_lease", Use::Cause),
             ("grant_match_command", Use::Command),
+            ("grant_match_command", Use::CommandByWork),
+            ("grant_match_command", Use::CommandHeldByWork),
         ] {
             let s = swap(frag(k), how);
             assert!(!s.contains("invoke_scope"), "{k}");

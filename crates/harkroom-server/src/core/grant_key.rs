@@ -233,23 +233,35 @@ pub async fn turn_principal(
         .flatten())
 }
 
-/// 그 턴의 임대에 적힌 시킨 사람 — 판정과 무관하게 늘 [`TURN_PRINCIPAL_SQL`] 로 읽는다. 명령 승인을 쓰는 쪽
-/// ([`super::decide_stage::Use::Command`])이 그 칸을 보므로 「이미 허가됨」도 같은 값으로 찾는다.
-pub async fn leased_principal(
+/// 정확한 명령 승인의 「이미 허가됨」이 보는, 그 턴을 시킨 사람. 승인을 쓰는 쪽([`super::decide_stage::Use::Command`])과 같은 값이다 —
+/// 도구 판정이 켜져 있으면 일에서([`granted_by_asker!`]), 아니면 임대의 칸에서 읽는다.
+pub async fn command_asker(
     pool: &PgPool,
     agent: &str,
     cause: Option<&str>,
     operator: Option<&str>,
 ) -> sqlx::Result<Option<String>> {
-    let Some(cause) = cause else { return Ok(None) };
-    Ok(sqlx::query_scalar::<_, Option<String>>(TURN_PRINCIPAL_SQL)
-        .bind(agent)
-        .bind(cause)
-        .bind(operator)
-        .fetch_optional(pool)
-        .await?
-        .flatten())
+    turn_principal(pool, Kind::Tool, agent, cause, operator).await
 }
+
+/// 명령 승인을 준 사람이 임대 `$lease`(SQL 식)를 시킨 사람인가 — 값은 [`TURN_TOOL_ASKER_SQL`] 과 같다.
+macro_rules! granted_by_asker {
+    ($lease:literal) => {
+        concat!(
+            "command_grant.granted_by = (select ",
+            by_tool!(""),
+            " from secret_turn_lease l \
+               left join auth_work k on k.id = l.auth_work_id and k.assignee_account_id = l.agent_id \
+              where l.id = ",
+            $lease,
+            ")"
+        )
+    };
+}
+/// `$8` 은 지금 임대.
+pub const COMMAND_BY_TURN_ASKER: &str = granted_by_asker!("$8::uuid");
+/// 승인이 묶인 임대.
+pub const COMMAND_BY_HELD_ASKER: &str = granted_by_asker!("command_grant.lease_id");
 
 /// 요청 줄($1)에 시킨 사람을 적는다(요청을 넣는 tx 안). 값은 인자로 받지 않고 그 턴의 임대에서 읽는다 — 고르는 줄은
 /// [`TURN_PRINCIPAL_SQL`] 과 같다. `$2` 에이전트 · `$3` 원인 글 · `$4` 오퍼레이터.

@@ -1097,12 +1097,28 @@ pub async fn accept(
     let (now_iso, expires_iso) = (iso_ms(now), iso_ms(now + pc::PERMISSION_REQUEST_TTL_MS));
     // W4(P6-2b): 요청을 낸 턴의 위임 — 그 원인으로 받은 살아 있는 턴 임대의 것(TS `mandateForAgentPost`). 오퍼레이터를 거치지 않은 부름이면 없다.
     // 범위 청의 줄은 누를 때 계획판의 자동 진행 위임장에 선다 — 요청 줄·카드에는 턴의 위임을 싣지 않는다.
+    // 도구·명령은 턴에 실리는 줄과 같은 위임장에 적는다: 일이 있으면 그 일이 닿는 위임장이고, 없으면 임대의 것이다.
     let mandate: Option<String> = match cause.filter(|_| operator && scope_ready.is_none()) {
         Some(c) => {
-            let mut conn = st.write.acquire().await.ok()?;
-            crate::core::cause_link::mandate_for_agent_post(&mut conn, &me.id, c, now, iso_ms)
-                .await
-                .ok()?
+            use crate::core::tool_work_judge::{CardMandate, card_mandate};
+            let found = if matches!(a.kind, Kind::Tool | Kind::Command) {
+                card_mandate(&me.id, c, operator_id, a.channel_id)
+                    .await
+                    .ok()?
+            } else {
+                CardMandate::Lease
+            };
+            match found {
+                CardMandate::Work(m) => m,
+                CardMandate::Lease => {
+                    let mut conn = st.write.acquire().await.ok()?;
+                    crate::core::cause_link::mandate_for_agent_post(
+                        &mut conn, &me.id, c, now, iso_ms,
+                    )
+                    .await
+                    .ok()?
+                }
+            }
         }
         None => None,
     };
@@ -1143,7 +1159,7 @@ pub async fn accept(
         if !std::ptr::eq(sql, command_live_sql()) {
             // 승인을 쓸 때([`Use::Command`])와 같은 칸으로 찾는다 — 다르면 「이미 허가됨」이라 답한 명령이 막힌다.
             q = q.bind(
-                crate::core::grant_key::leased_principal(
+                crate::core::grant_key::command_asker(
                     read,
                     &me.id,
                     cause.filter(|_| operator),
