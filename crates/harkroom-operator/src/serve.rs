@@ -1005,6 +1005,7 @@ pub fn spawn_server_link(
         log: std::sync::Arc::new(|line: &str| eprintln!("{line}")),
         hello: hello_gen.clone(),
         denied: std::sync::Arc::default(),
+        compared: std::sync::Arc::default(),
     }
     .start();
     let local_of = {

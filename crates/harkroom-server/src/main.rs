@@ -4446,6 +4446,18 @@ async fn main() {
             ),
         }
     }
+    // 머지된 PR 이 나갔나(311) — 표·권한이 없으면 스위치 `HARKROOM_PR_USABLE` 를 켜도 적지 않는다.
+    if let Some(w) = &state.write {
+        use harkroom_server::core::pr_usable;
+        match write::missing_in(w, pr_usable::PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => pr_usable::enable(),
+            Ok(m) => eprintln!("front: pr usable not ready — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: pr usable not ready — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // 막힘·오래 걸림·기다림(310) — 표·권한이 없으면 스위치 `HARKROOM_DELEGATION_STUCK` 를 켜도 적지 않는다.
     if let Some(w) = &state.write {
         use harkroom_server::core::delegation_stuck;
@@ -5197,6 +5209,16 @@ async fn main() {
             core_routes.router = core_routes.router.merge(pl.router);
             core_routes.http.extend(pl.http);
             core_routes.sockets.extend(pl.sockets);
+        }
+        if let (true, Some(w)) = (harkroom_server::core::pr_usable::ready(), &state.write) {
+            let pu = harkroom_server::core::pr_usable::routes(
+                w.clone(),
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(pu.router);
+            core_routes.http.extend(pu.http);
+            core_routes.sockets.extend(pu.sockets);
         }
         if command_look_on {
             let cl = harkroom_server::core::command_look::routes(
