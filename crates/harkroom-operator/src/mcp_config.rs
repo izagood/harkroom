@@ -135,7 +135,7 @@ fn truthy(v: Option<&Value>) -> bool {
 }
 
 /// 없으면 `None`, 있는데 JSON 이 아니면 오류(TS `readJsonIfExists`). 객체가 아닌 JSON 은 빈 표로 본다(TS `isRecord`).
-fn read_json_if_exists(path: &Path) -> Result<Option<Value>, String> {
+pub(crate) fn read_json_if_exists(path: &Path) -> Result<Option<Value>, String> {
     let raw = match fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),

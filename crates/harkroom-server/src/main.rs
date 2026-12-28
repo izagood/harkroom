@@ -6178,9 +6178,22 @@ async fn main() {
                     false
                 }
             };
+            let need = harkroom_server::core::account_grant_revoke::REVOKE_ONE_PRIVILEGES;
+            let by_id = match write::missing_in(&write, need, &[]).await {
+                Ok(m) if m.is_empty() => true,
+                Ok(m) => {
+                    eprintln!("front: grant revoke by id off — missing privileges {m:?}");
+                    false
+                }
+                Err(_) => {
+                    eprintln!("front: grant revoke by id off — privilege check failed");
+                    false
+                }
+            };
             let gr = harkroom_server::core::account_grant_revoke::routes(
                 harkroom_server::core::account_grant_revoke::AccountGrantRevokeState {
                     clear_expired,
+                    by_id,
                     write,
                     trust: state.trust.clone(),
                 },

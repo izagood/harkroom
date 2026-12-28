@@ -305,17 +305,7 @@ pub fn judge(table: Option<&Table>, line: &str, scene: &Scene) -> Verdict {
             hits: Vec::new(),
         };
     };
-    let mut j = Judge {
-        t: table,
-        s: scene,
-        hits: Vec::new(),
-        unread: false,
-        danger: false,
-        work: 0,
-        over: false,
-        steered: false,
-        brought: false,
-    };
+    let mut j = Judge::new(table, scene);
     for r in &table.rules {
         if r.fact.as_deref().is_some_and(|f| scene.facts.contains(&f)) {
             j.hit(r);
@@ -331,6 +321,7 @@ pub fn judge(table: Option<&Table>, line: &str, scene: &Scene) -> Verdict {
     // 셸에 넘길 수 없는 글자다 — 안에서 쓰는 표지와 섞이지 않게 읽지 않는다.
     j.over |= line.contains('\0');
     j.line(line, &at);
+    j.net(line, &at);
     let asks = |want: Option<bool>| j.hits.iter().any(|h| h.ask == want);
     let why = if asks(Some(true)) {
         Some(Why::Listed)
@@ -420,6 +411,12 @@ struct Judge<'a> {
     steered: bool,
     /// 옮기거나 이은 것이 있다 — 만든 폴더 안에 밖의 것이 들어 있을 수 있다.
     brought: bool,
+    /// 입력이 누구에게 갔는지 틀리게 읽기 쉬운 줄이 있다([`zsh_only`]).
+    odd: bool,
+    /// 줄에 적힌 입력 전부.
+    inputs: Fed,
+    /// 있으면 모든 명령이 이것을 받은 것으로 본다.
+    flood: Option<Fed>,
 }
 
 /// `a|b*|*c` 꼴 맞추기.
@@ -921,6 +918,24 @@ fn before_group(p: &Piece) -> bool {
     after.is_some_and(|words| words.iter().any(|w| OPENERS.iter().any(|o| w.is(o))))
 }
 
+/// `i` 번째 조각이 `)` 바로 뒤에 이어지는가. `( x ) || y` 는 아니다.
+fn after_paren(s: &Scan, i: usize) -> bool {
+    let p = &s.pieces[i];
+    p.closed && p.depth == p.floor && i > 0 && s.pieces[i - 1].depth > p.floor
+}
+
+/// 표준 입력을 앞에서 끝난 것(`)`·`}`·`]]`)에 바로 이어 적었는가 — 그러면 뒤의 명령이 아니라 그것의 입력이다. zsh 는 그 뒤에 명령을
+/// 이어 적을 수 있다.
+fn after_end(s: &Scan, i: usize) -> bool {
+    let p = &s.pieces[i];
+    let Some(at) = p.stdin_at else { return false };
+    let ended = match at.checked_sub(1).and_then(|n| p.words.get(n)) {
+        Some(w) => w.is("]]") || CLOSERS.iter().any(|c| w.is(c)),
+        None => after_paren(s, i),
+    };
+    ended && at < p.words.len()
+}
+
 /// 명령 없이 앞붙은 예약어뿐인가(`time`·`!`·이름 없는 `function`). 낱말이 없어도 그렇다.
 fn leads_only(words: &[Word]) -> bool {
     words
@@ -928,13 +943,72 @@ fn leads_only(words: &[Word]) -> bool {
         .all(|w| !w.quoted && (w.text == "-p" || LEAD.contains(&w.text.as_str())))
 }
 
+/// 묶음을 열어, 바로 뒤에 적은 입력이 그 안의 명령의 것이 되는 말인가. `]]` 바로 뒤의 입력은 조건의 것이라 아니다.
+fn opens(w: &Word) -> bool {
+    ["{", "always"].iter().any(|o| w.is(o))
+}
+
+/// zsh 에서만 되는 짧은 꼴이나 이름 없는 함수가 있는가 — 묶음이 어디서 끝나는지, 입력이 누구의 것인지 틀리게 읽기 쉽다.
+/// bash 에서도 되는 꼴은 되도록 빼지만, 틀리게 더 찾아도 [`Judge::net`] 이 한 번 더 볼 뿐이다.
+fn zsh_only(s: &Scan) -> bool {
+    // `do`·`then` 없이 끝나는 반복문·조건문의 수.
+    let (mut loops, mut tests) = (0usize, 0usize);
+    for p in &s.pieces {
+        if p.unnamed
+            || (p.closed && p.words.first().is_some_and(|w| !follows_end(w)))
+            || before_group(p)
+        {
+            return true;
+        }
+        let mut free = true;
+        for (i, w) in p.words.iter().enumerate() {
+            let next = p.words.get(i + 1);
+            let text = if w.quoted { "" } else { w.text.as_str() };
+            let follows = match text {
+                // `;` 없이 닫거나, 닫는 말 바로 뒤에 명령을 잇는다.
+                "}" => {
+                    i > 0 && !CLOSERS.iter().any(|c| p.words[i - 1].is(c))
+                        || next.is_some_and(|w| !follows_end(w))
+                }
+                "fi" | "done" | "esac" if free => next.is_some_and(|w| !follows_end(w)),
+                "]]" => next.is_some(),
+                "always" | "repeat" | "foreach" => free,
+                "function" if free => next.is_none_or(|w| w.is("{")),
+                _ => false,
+            };
+            if follows {
+                return true;
+            }
+            if free {
+                match text {
+                    "for" | "while" | "until" | "select" => loops += 1,
+                    "if" | "elif" => tests += 1,
+                    "do" => loops = loops.saturating_sub(1),
+                    "then" => tests = tests.saturating_sub(1),
+                    _ => {}
+                }
+            }
+            free = free && (LEAD.contains(&text) || CLOSERS.contains(&text) || text == "-p");
+        }
+    }
+    loops + tests > 0
+}
+
+/// bash 에서도 `}`·`fi` 뒤에 `;` 없이 올 수 있는 말인가.
+fn follows_end(w: &Word) -> bool {
+    CLOSERS.iter().any(|c| w.is(c)) || ["then", "else", "elif", "do"].iter().any(|o| w.is(o))
+}
+
 /// `i` 번째 조각이 괄호로 이어진, 명령 없는 앞 조각. 괄호 앞의 예약어나 `<`·`>` 는 따로 조각이 된다.
 fn leader(s: &Scan, i: usize) -> Option<usize> {
     let n = i.checked_sub(1).filter(|_| s.pieces[i].glued)?;
     let before = &s.pieces[n];
-    let words = match before.words.split_last() {
+    // 앞에서 열린 묶음(`} always {`·`while [[ x ]] {`)은 뒤에 적은 것과 상관없다.
+    let opened = before.words.iter().rposition(opens);
+    let words = &before.words[opened.map_or(0, |n| n + 1)..];
+    let words = match words.split_last() {
         Some((w, rest)) if w.is("function") => rest,
-        _ => &before.words,
+        _ => words,
     };
     (before.depth == s.pieces[i].floor && leads_only(words)).then_some(n)
 }
@@ -953,15 +1027,62 @@ fn group_inputs(s: &Scan, piped: &[Option<Fed>], work: &mut usize) -> Option<Vec
         fed: Option<Fed>,
         /// zsh 의 `if [[ x ]] { … }` 처럼 이 `}` 로 바깥의 `if`·반복문까지 끝난다.
         short: bool,
+        /// 닫는 말이 꼭 있다(`then`·`do` 가 나왔거나 `{`·`case`·괄호다). 아니면 zsh 의 짧은 꼴이라 닫는 말 없이 끝났을 수 있다.
+        full: bool,
     }
-    fn close(open: Open, end: usize, own: Option<Fed>, out: &mut [Option<Fed>], work: &mut usize) {
-        if let Some(fed) = both(open.fed, own, work) {
-            for slot in &mut out[open.start..end] {
-                slot.get_or_insert_with(|| fed.clone());
+    /// 받은 입력과, 그 자리가 정말 그 묶음 안인지 모르는가.
+    type Slot = (Option<Fed>, bool);
+    /// `fed` 를 조각들에 준다. 안쪽 묶음에서 이미 받은 조각은 그대로 두되, 그 묶음이 어디서 끝났는지 모르면 둘 다 받은 것으로 본다.
+    fn give(fed: &Fed, loose: bool, slots: &mut [Slot], work: &mut usize) {
+        // 같은 글을 받은 이웃은 이어 붙인 글도 나눠 쓴다.
+        let mut last: Option<(Option<Rc<str>>, Fed)> = None;
+        for (slot, soft) in slots {
+            match slot {
+                None => {
+                    *slot = Some(fed.clone());
+                    *soft = loose;
+                }
+                Some(had) if *soft => {
+                    let same = |a: &Option<Rc<str>>, b: &Option<Rc<str>>| match (a, b) {
+                        (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                        (a, b) => a.is_none() && b.is_none(),
+                    };
+                    let known = last.take().filter(|(text, _)| same(text, &had.text));
+                    let text = had.text.clone();
+                    let all = match known {
+                        Some((_, mut all)) => {
+                            all.open |= had.open;
+                            all
+                        }
+                        None => match both(Some(fed.clone()), Some(had.clone()), work) {
+                            Some(all) => all,
+                            None => return,
+                        },
+                    };
+                    *had = all.clone();
+                    *soft = loose;
+                    last = Some((text, all));
+                    if *work > MAX_WORK {
+                        return;
+                    }
+                }
+                Some(_) => {}
             }
         }
     }
-    let mut out = vec![None; s.pieces.len()];
+    fn close(
+        open: Open,
+        end: usize,
+        own: Option<Fed>,
+        loose: bool,
+        out: &mut [Slot],
+        work: &mut usize,
+    ) {
+        if let Some(fed) = both(open.fed, own, work) {
+            give(&fed, loose, &mut out[open.start..end], work);
+        }
+    }
+    let mut out: Vec<Slot> = vec![(None, false); s.pieces.len()];
     let mut stack: Vec<Open> = Vec::new();
     // 앞 명령의 출력을 명령이 아니라 묶음이 받은 조각들.
     let mut taken = Vec::new();
@@ -969,6 +1090,8 @@ fn group_inputs(s: &Scan, piped: &[Option<Fed>], work: &mut usize) -> Option<Vec
     let mut again = false;
     // 조각마다, 그 조각의 묶음이 가져가지 않고 남은 입력.
     let mut left: Vec<Option<Fed>> = Vec::with_capacity(s.pieces.len());
+    // `[[` 가 열린 채인가 — 안의 `&&`·`||` 에서도 조각이 나뉜다.
+    let mut testing = false;
     for (i, p) in s.pieces.iter().enumerate() {
         if *work > MAX_WORK {
             return None;
@@ -978,15 +1101,18 @@ fn group_inputs(s: &Scan, piped: &[Option<Fed>], work: &mut usize) -> Option<Vec
         if matches!(p.join, Join::Then | Join::Behind)
             && let Some(open) = stack.pop_if(|o| o.end == UNNAMED && p.depth == p.floor)
         {
-            close(open, i, None, &mut out, work);
+            close(open, i, None, false, &mut out, work);
         }
         while let Some(n) = stack
             .iter()
             .rposition(|o| o.paren.is_some_and(|d| d > p.floor))
         {
             for open in stack.drain(n..).rev() {
-                let last = open.paren == Some(p.floor + 1) && p.words.is_empty();
-                close(open, i, own.clone().filter(|_| last), &mut out, work);
+                let last = open.paren == Some(p.floor + 1)
+                    && (p.words.is_empty() || (p.stdin_at == Some(0) && after_end(s, i)));
+                let own = own.clone().filter(|_| last);
+                let loose = !open.full && own.is_none();
+                close(open, i, own, loose, &mut out, work);
             }
         }
         let closers = p
@@ -1004,8 +1130,23 @@ fn group_inputs(s: &Scan, piped: &[Option<Fed>], work: &mut usize) -> Option<Vec
                 .rev()
                 .take(MAX_NEST)
                 .take_while(|o| o.paren.is_none());
-            if let Some(n) = inside.map(|o| o.end).position(|end| end == w.text) {
+            // `then`·`do` 없이 끝난 짧은 꼴은 닫는 말의 짝이 아니다.
+            let mut same = inside.enumerate().filter(|(_, o)| o.end == w.text);
+            let first = same.clone().next();
+            if let Some((n, _)) = same.find(|(_, o)| o.full).or(first) {
                 let mut n = stack.len() - 1 - n;
+                if let Some(own) = own.as_ref().filter(|_| at + 1 == closers) {
+                    // `then` 이 바깥 것인데 안쪽 짧은 꼴의 것으로 읽었을 수 있다.
+                    let outer = stack[..n]
+                        .iter()
+                        .rev()
+                        .take(MAX_NEST)
+                        .take_while(|o| o.paren.is_none() && o.end == w.text && !o.full)
+                        .last();
+                    if let Some(outer) = outer {
+                        give(own, true, &mut out[outer.start..i], work);
+                    }
+                }
                 if always && at + 1 == closers && w.is("}") {
                     // 뒤의 묶음도 앞 묶음과 같은 입력을 받는다.
                     again = true;
@@ -1017,6 +1158,7 @@ fn group_inputs(s: &Scan, piped: &[Option<Fed>], work: &mut usize) -> Option<Vec
                     let more = chain || next.is_some_and(|w| w.is("elif"));
                     n -= usize::from(!more && n > 0 && matches!(stack[n - 1].end, "fi" | "done"));
                 }
+                let within = n > 0 && stack[n - 1].paren.is_none() && !stack[n - 1].full;
                 for (k, open) in stack
                     .drain(n..)
                     .enumerate()
@@ -1024,18 +1166,18 @@ fn group_inputs(s: &Scan, piped: &[Option<Fed>], work: &mut usize) -> Option<Vec
                     .into_iter()
                     .rev()
                 {
-                    close(
-                        open,
-                        i,
-                        own.clone().filter(|_| k == 0 && !again),
-                        &mut out,
-                        work,
-                    );
+                    let own = own.clone().filter(|_| k == 0 && !again);
+                    // 바깥이 짧은 꼴이면 닫는 말에 적은 입력은 바깥 것과 함께 읽힌다.
+                    let loose = own.is_none() && !open.full || k > 0 || within;
+                    close(open, i, own, loose, &mut out, work);
                 }
             }
         }
         let mut fed = piped[i].clone();
+        // 앞 조각의 입력이 `)` 의 것이라 여기로 오지 않을 수 있다.
+        let mut sure = true;
         if let Some(n) = leader(s, i) {
+            sure = !(after_paren(s, n) && s.pieces[n].stdin_at == Some(0));
             // 앞 조각이 받고 남긴 것은 뒤의 묶음이나 명령이 받는다.
             fed = both(fed, left[n].clone(), work);
         }
@@ -1052,6 +1194,7 @@ fn group_inputs(s: &Scan, piped: &[Option<Fed>], work: &mut usize) -> Option<Vec
                 start: i,
                 fed: fed.clone(),
                 short: false,
+                full: true,
             });
         }
         for depth in p.floor + 1..=p.depth {
@@ -1061,65 +1204,100 @@ fn group_inputs(s: &Scan, piped: &[Option<Fed>], work: &mut usize) -> Option<Vec
                 start: i,
                 fed: fed.take(),
                 short: false,
+                full: sure,
             });
         }
         // 명령 자리인가, 그리고 앞의 예약어가 뒤의 `{` 를 기다리는가.
         let (mut free, mut braced, mut owner) = (true, false, "");
-        let mut before = "";
+        let (mut before, mut tested) = ("", false);
+        testing &= matches!(p.join, Join::And | Join::Other);
         let mut unused = own;
         for (at, w) in p.words.iter().enumerate().skip(closers) {
             let text = if w.quoted { "" } else { w.text.as_str() };
+            let first = free || tested;
             let end = match text {
-                "{" if free || braced => "}",
-                "if" if free => "fi",
-                "for" | "while" | "until" | "select" | "repeat" if free => "done",
-                "case" if free => "esac",
+                "{" if first || braced => "}",
+                "if" if first => "fi",
+                "for" | "while" | "until" | "select" | "repeat" if first => "done",
+                "case" if first => "esac",
                 _ => "",
             };
+            let begins = match text {
+                "then" if free => "fi",
+                "do" if free => "done",
+                _ => "",
+            };
+            if !begins.is_empty() {
+                let inside = stack.iter_mut().rev().take(MAX_NEST);
+                let mut inside = inside.take_while(|o| o.paren.is_none());
+                if let Some(open) = inside.find(|o| o.end == begins) {
+                    open.full = true;
+                }
+            }
             if end == "}" && again {
                 again = false;
             } else if !end.is_empty() {
                 // zsh 는 묶음을 여는 말 앞에 입력을 적을 수 있다.
                 let early = p.stdin_at.is_some_and(|n| n <= at);
+                // `if ( x ) { … }`·`if { x } { … }` 의 뒤 묶음.
+                let next = at == closers
+                    && (at > 0 && p.words[at - 1].is("}") || at == 0 && after_paren(s, i))
+                    && stack
+                        .last()
+                        .is_some_and(|o| !o.full && matches!(o.end, "fi" | "done"));
                 stack.push(Open {
                     paren: None,
                     end,
                     start: i,
                     fed: both(fed.take(), unused.take_if(|_| early), work),
                     short: end == "}"
-                        && (chain || (!free && !matches!(owner, "function" | "coproc" | "always"))),
+                        && (chain
+                            || next
+                            || (!free && !matches!(owner, "function" | "coproc" | "always"))),
+                    full: matches!(end, "}" | "esac"),
                 });
             }
-            if free && BRACED.contains(&text) {
+            if first && BRACED.contains(&text) {
                 owner = text;
             }
-            braced = (braced && end != "}") || (free && BRACED.contains(&text));
+            braced = (braced && end != "}") || (first && BRACED.contains(&text));
             free = end == "}"
-                || (free
+                || (first
                     && (LEAD.contains(&text) || (text == "-p" && matches!(before, "time" | "-p"))));
+            // zsh 의 짧은 꼴은 조건 바로 뒤에 다른 묶음을 적을 수 있다.
+            testing |= first && text == "[[";
+            tested = (text == "]]" && std::mem::take(&mut testing)) || before == "repeat";
             before = text;
         }
         left.push(both(fed.clone(), unused, work));
         if piped[i].is_none() {
-            out[i] = fed;
+            out[i] = (fed, false);
         } else if fed.is_none() {
             taken.push(i);
         }
     }
     while let Some(open) = stack.pop() {
-        close(open, s.pieces.len(), None, &mut out, work);
+        let loose = !open.full;
+        close(open, s.pieces.len(), None, loose, &mut out, work);
     }
     for (i, front) in piped.iter().enumerate().filter(|(_, f)| f.is_some()) {
         if taken.binary_search(&i).is_err() {
-            out[i].clone_from(front);
-        } else if !holds(out[i].as_ref(), front.as_ref()) {
-            out[i] = both(front.clone(), out[i].take(), work);
+            out[i].0.clone_from(front);
+        } else if !holds(out[i].0.as_ref(), front.as_ref()) {
+            out[i].0 = both(front.clone(), out[i].0.take(), work);
+        }
+        if let Some(n) = i.checked_sub(1).filter(|n| after_end(s, *n)) {
+            // 앞 명령에 적은 입력이 그 앞의 것에 간 것이면, 앞 명령은 묶음의 입력을 읽어 넘긴다.
+            let front = out[n].0.clone();
+            if !holds(out[i].0.as_ref(), front.as_ref()) {
+                out[i].0 = both(front, out[i].0.take(), work);
+            }
         }
         if *work > MAX_WORK {
             return None;
         }
     }
-    Some(out)
+    Some(out.into_iter().map(|(fed, _)| fed).collect())
 }
 
 /// `$이름`·`${이름}` 을 아는 값으로 바꾼다. 하나라도 모르면 `None`. 붙인 만큼 `work` 에 더하고 상한을 넘으면 그만둔다.
@@ -1216,6 +1394,62 @@ fn fixed_vars(line: &str, s: &Scan) -> Vec<(usize, String, String)> {
 }
 
 impl<'t> Judge<'t> {
+    fn new(t: &'t Table, s: &'t Scene<'t>) -> Self {
+        Self {
+            t,
+            s,
+            hits: Vec::new(),
+            unread: false,
+            danger: false,
+            work: 0,
+            over: false,
+            steered: false,
+            brought: false,
+            odd: false,
+            inputs: Fed {
+                text: None,
+                unseen: false,
+                open: false,
+            },
+            flood: None,
+        }
+    }
+
+    /// 마지막 그물 — 입력이 누구에게 갔는지 틀리게 읽기 쉬운 줄은, 적힌 입력을 모든 명령이 받았다고 쳐도 물을 것이 없어야
+    /// 읽은 것이다. 아니면 못 읽은 것으로 둔다.
+    fn net(&mut self, line: &str, at: &At) {
+        let given = self.inputs.text.is_some() || self.inputs.unseen;
+        let asked = self.hits.iter().any(|h| h.ask != Some(false));
+        if !self.odd || !given || asked || self.unread || self.danger || self.over {
+            return;
+        }
+        let mut all = Judge::new(self.t, self.s);
+        all.flood = Some(self.inputs.clone());
+        all.line(line, at);
+        self.unread =
+            all.unread || all.danger || all.over || all.hits.iter().any(|h| h.ask != Some(false));
+    }
+
+    /// 줄에 적힌 입력을 모은다.
+    fn gather(&mut self, s: &Scan) {
+        self.odd |= zsh_only(s);
+        let mut text = self.inputs.text.take().map(|t| t.to_string());
+        for (i, p) in s.pieces.iter().enumerate() {
+            let sends = s.pieces.get(i + 1).is_some_and(|p| p.join == Join::Pipe);
+            let said = printed(p).filter(|_| sends);
+            self.inputs.unseen |= p.stdin_file || (sends && said.is_none());
+            self.inputs.open |= p.stdin_open || said.as_ref().is_some_and(|(_, open)| *open);
+            for part in p.stdin.iter().chain(said.as_ref().map(|(text, _)| text)) {
+                let all = text.get_or_insert_default();
+                if !all.is_empty() {
+                    all.push('\n');
+                }
+                all.push_str(part);
+            }
+        }
+        self.inputs.text = text.map(Rc::from);
+    }
+
     fn hit(&mut self, r: &Rule) {
         if !self.hits.iter().any(|h| h.id == r.id) {
             self.hits.push(Hit {
@@ -1294,6 +1528,9 @@ impl<'t> Judge<'t> {
         if s.broken {
             self.blind(line);
         }
+        if self.flood.is_none() {
+            self.gather(&s);
+        }
         let words = || s.pieces.iter().flat_map(|p| &p.words);
         self.steered |= words().any(|w| {
             w.text
@@ -1317,6 +1554,7 @@ impl<'t> Judge<'t> {
         let moves = words().any(|w| MOVERS.iter().any(|m| has_word(&w.text, m)));
         let repeats = line.contains("()") || words().any(|w| REPEATS.contains(&w.text.as_str()));
         let fixed = fixed_vars(line, &s);
+        let flood = self.flood.clone();
         let mut vars = BTreeMap::new();
         // 여기까지 있을 수 있었던 폴더 전부와, 지금 `&&` 이음 안에서의 폴더.
         let mut seen = at.cwds.clone();
@@ -1412,10 +1650,24 @@ impl<'t> Judge<'t> {
             }
             let both: String;
             // 묶음을 여는 말보다 앞에 적은 입력은 묶음의 것이고, 그 묶음의 끝에 더 적었을 수 있다.
-            let grouped = fed.is_some() && before_group(p);
+            let ended = after_end(&s, i);
+            // `{ x <<< 글 } else {` 처럼 앞에서 닫힌 명령의 것이 묶음의 것으로 읽혔을 수도 있다.
+            let ahead = before_group(p);
+            let lost = |f: &&Fed| {
+                let has = |own: &str| f.text.as_deref().is_some_and(|t| t.contains(own));
+                ended || (ahead && !p.stdin.as_deref().is_none_or(has))
+            };
+            let merged = fed.filter(lost).cloned();
+            let merged = merged.and_then(|f| self::both(Some(f), written(p), &mut self.work));
+            if !self.spend(0) {
+                return;
+            }
+            let fed = merged.as_ref().or(fed);
+            let grouped = fed.is_some() && (ahead || ended);
             let input = if (p.stdin.is_some() || p.stdin_file) && !grouped {
                 // zsh 는 `앞 명령 | x < 파일` 에서 둘 다 읽는다.
-                let before = piped[i].as_ref();
+                let through = i > 0 && p.join == Join::Pipe && after_end(&s, i - 1);
+                let before = if through { &groups[i] } else { &piped[i] }.as_ref();
                 let text = match (p.stdin.as_deref(), before.and_then(|f| f.text.as_deref())) {
                     (Some(own), Some(before)) => {
                         if !self.spend(own.len() + before.len()) {
@@ -1439,12 +1691,18 @@ impl<'t> Judge<'t> {
                     open: f.open,
                 })
             };
+            let input = flood.as_ref().map_or(input, |f| Input {
+                text: f.text.as_deref(),
+                unseen: f.unseen,
+                open: f.open,
+            });
             self.command(argv, input, &here);
             // zsh 는 `{ 명령 } always { 명령 }`·`if { 명령 } { 명령 }` 처럼 `;` 없이도 묶음을 닫는다.
+            // `[[ a && b ]] { 명령 }` 의 `[[` 는 앞 조각에 있다.
             let mut rest = argv;
             while let Some(n) = rest
                 .windows(2)
-                .position(|w| w[0].is("}") && (w[1].is("{") || w[1].is("always")))
+                .position(|w| w[0].is("]]") || w[0].is("}") && (w[1].is("{") || w[1].is("always")))
             {
                 rest = &rest[n + 1..];
                 self.unread = true;
@@ -1478,7 +1736,8 @@ impl<'t> Judge<'t> {
     }
 
     /// 조각이 내는 글을 아는 만큼. `cat` 은 앞에서 받은 것(`front`)과 줄에 적은 것을 셸에 따라 하나만 또는 둘 다 낸다.
-    fn output(&mut self, p: &Piece, front: Option<&Fed>) -> Option<Fed> {
+    fn output(&mut self, s: &Scan, i: usize, front: Option<&Fed>) -> Option<Fed> {
+        let p = &s.pieces[i];
         let (mut text, open) = printed(p)?;
         let mut out = Fed {
             text: None,
@@ -1486,7 +1745,7 @@ impl<'t> Judge<'t> {
             open,
         };
         if p.stdin.is_some() {
-            out.unseen = p.stdin_file || front.is_some() || before_group(p);
+            out.unseen = p.stdin_file || front.is_some() || before_group(p) || after_end(s, i);
             out.open |= front.is_some_and(|f| f.open);
             if let Some(front) = front.and_then(|f| f.text.as_deref()) {
                 text = format!("{front}\n{text}");
@@ -1505,7 +1764,7 @@ impl<'t> Judge<'t> {
         let last = (p.join == Join::Pipe).then(|| i.checked_sub(1))??;
         // 괄호로 묶은 것의 출력은 마지막 명령의 것만이 아니다.
         if s.pieces[last].depth <= p.floor {
-            let said = self.output(&s.pieces[last], fronts[last].as_ref());
+            let said = self.output(s, last, fronts[last].as_ref());
             return Some(Fed {
                 unseen: said.as_ref().is_none_or(|f| f.unseen) || p.depth > p.floor,
                 open: said.as_ref().is_some_and(|f| f.open),
@@ -1521,8 +1780,8 @@ impl<'t> Judge<'t> {
             return None;
         }
         let mut texts = Vec::new();
-        for (p, front) in s.pieces[from..i].iter().zip(&fronts[from..i]) {
-            texts.extend(self.output(p, front.as_ref()));
+        for (n, front) in (from..i).zip(&fronts[from..i]) {
+            texts.extend(self.output(s, n, front.as_ref()));
             if self.over {
                 return None;
             }

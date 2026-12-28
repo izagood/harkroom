@@ -62,6 +62,8 @@ pub struct Piece {
     pub glued: bool,
     /// 바로 앞이 빈 괄호 `()` 다.
     pub unnamed: bool,
+    /// 바로 앞이 묶음을 닫는 `)` 다 — 사이에 이음 글자나 줄바꿈이 없다.
+    pub closed: bool,
 }
 
 /// 훑은 줄.
@@ -127,6 +129,7 @@ struct Cur {
     floor: usize,
     glued: bool,
     unnamed: bool,
+    closed: bool,
 }
 
 impl Cur {
@@ -146,6 +149,7 @@ impl Cur {
             floor: depth,
             glued: false,
             unnamed: false,
+            closed: false,
         }
     }
 
@@ -443,7 +447,9 @@ pub fn scan(line: &str) -> Scan {
             && (LEAD.contains(&w.text.as_str())
                 || w.text == "}"
                 || w.text == "-p" && n > 0 && (is(n - 1, "time") || is(n - 1, "-p")));
-        if leads || w.is("{") {
+        // zsh 는 `if [[ x ]] 명령` 처럼 조건 바로 뒤에 명령을 적을 수 있다. `if` 는 `&&` 앞의 조각에 있을 수 있어 따지지 않는다.
+        let tested = w.is("]]") && is(cur.lead, "[[");
+        if leads || tested || w.is("{") {
             cur.lead = n + 1;
         }
     }
@@ -484,6 +490,7 @@ pub fn scan(line: &str) -> Scan {
             floor: done.floor,
             glued: done.glued,
             unnamed: done.unnamed,
+            closed: done.closed,
         });
     }
 
@@ -608,8 +615,10 @@ pub fn scan(line: &str) -> Scan {
             '(' => {
                 let d = cur.depth + 1;
                 let before = out.pieces.len();
+                let closed = cur.closed && cur.words.is_empty() && cur.word.is_none();
                 end_piece(&mut cur, &mut out, Join::Other, d);
                 cur.glued |= out.pieces.len() > before;
+                cur.closed = closed;
                 i += 1;
             }
             ')' => {
@@ -637,6 +646,7 @@ pub fn scan(line: &str) -> Scan {
                 end_piece(&mut cur, &mut out, Join::Other, d);
                 let before = c[..i - 1].iter().rfind(|x| !x.is_whitespace());
                 cur.unnamed = before == Some(&'(');
+                cur.closed = true;
                 while cur.cases.pop_if(|case| case.depth > d).is_some() {
                     out.broken = true;
                 }

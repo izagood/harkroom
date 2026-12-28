@@ -102,7 +102,9 @@ describe('자동화 폼', () => {
     type(t('automations.form.body'), 'hello');
     press(t('automations.form.create'));
     await waitFor(() => expect(screen.queryByLabelText(NAME)).toBeNull());
-    expect(leave()).toHaveBeenCalledTimes(1);
+    // 떠나기 확인은 폼이 닫힌 뒤의 effect 정리에서 풀린다 — 풀릴 때까지 다시 떠나 본다. `waitFor` 는 쓰지 않는다:
+    // 아직 안 풀렸으면 `leave` 가 확인창을 띄우고, 그 화면 변화에 곧바로 다시 불려 정리가 돌 틈이 없다.
+    await vi.waitFor(() => expect(leave()).toHaveBeenCalledTimes(1));
   });
 });
 

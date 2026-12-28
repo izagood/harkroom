@@ -3,6 +3,8 @@
 //! - 판정 순서는 TS 와 같다: `requireAccount`(401) → 경로(zod uuid, 400) → 자기 자신·admin 이 아니면 **그 에이전트의
 //!   소유자**인가(`agent_config.owner_account_id`) — 아니면 403 `forbidden`.
 //! - 질의는 TS `listGrants` 와 같은 칸·같은 순서(`capability, scope`)다. 시각은 JS `Date#toJSON` 꼴.
+//! - 줄마다 저장소(`repo`)·위치(`repoPath`)와 위치로 본 상태(`placeState`, [`super::grant_place::PlaceState`])를 싣는다. 저장소가 아닌
+//!   폴더면 `repo` 가 비고 `repoPath` 가 절대 경로다. 둘 다 비었으면 위치가 적히지 않은 줄이다.
 //! - **읽기만 한다.** 읽기 풀만 쓰고 새 GRANT 가 없다. 필요한 SELECT 는 [`ACCOUNT_GRANTS_READ_PRIVILEGES`] — 없으면
 //!   `main.rs` 가 이 줄을 붙이지 않아 TS 에 남는다. 권한 주기(`PUT`)는 TS 에 남긴다.
 use crate::auth::RequireAccount;
@@ -27,9 +29,9 @@ macro_rules! iso {
     };
 }
 
-/// TS `listGrants` 와 같은 칸 — 키 순서도 같다(`json_build_object` 는 넣은 순서를 지킨다).
-pub(crate) const GRANTS_SQL: &str = concat!(
-    "select coalesce(json_agg(json_build_object(",
+/// 줄마다 (JSON 글자, 능력, scope, 저장소, 위치). 앞 칸들은 TS `listGrants` 와 같은 칸·같은 순서다(`json_build_object` 는 넣은 순서를 지킨다).
+const GRANTS_SQL: &str = concat!(
+    "select json_build_object(",
     "'accountId', account_id, 'capability', capability, 'scope', scope, 'grantedBy', granted_by, ",
     "'grantedAt', ",
     iso!("granted_at"),
@@ -38,10 +40,31 @@ pub(crate) const GRANTS_SQL: &str = concat!(
     ", 'allowAgentCause', allow_agent_cause, 'id', id, 'parentGrantId', parent_grant_id, ",
     "'delegateDepth', delegate_depth, 'limits', limits, 'suspendedAt', ",
     iso!("suspended_at"),
-    ", 'suspendReason', suspend_reason, 'writeNeedsHumanCause', write_needs_human_cause",
-    ") order by capability, scope, expires_at desc nulls first, id), '[]')::text ",
-    "from account_grant where account_id = $1::uuid"
+    ", 'suspendReason', suspend_reason, 'writeNeedsHumanCause', write_needs_human_cause, ",
+    "'repo', repo, 'repoPath', repo_path)::text, capability, scope, repo, repo_path ",
+    "from account_grant where account_id = $1::uuid ",
+    "order by capability, scope, account_grant.expires_at desc nulls first, repo, repo_path, id"
 );
+
+/// 이 계정의 권한 줄들 — JSON 배열 글자.
+pub(crate) async fn grants_json(pool: &PgPool, account: &str) -> sqlx::Result<String> {
+    let rows: Vec<(String, String, String, String, String)> = sqlx::query_as(GRANTS_SQL)
+        .bind(account)
+        .fetch_all(pool)
+        .await?;
+    let rows: Vec<String> = rows
+        .into_iter()
+        .map(|(mut row, cap, scope, repo, path)| {
+            let state = super::grant_place::state_of(account, &cap, &scope, &repo, &path);
+            if row.ends_with('}') {
+                row.pop();
+                row.push_str(&format!(",\"placeState\":\"{}\"}}", state.code()));
+            }
+            row
+        })
+        .collect();
+    Ok(format!("[{}]", rows.join(",")))
+}
 
 pub async fn list_grants(
     State(pool): State<Arc<PgPool>>,
@@ -76,11 +99,7 @@ pub async fn list_grants(
             Err(e) => return internal(e),
         }
     }
-    match sqlx::query_scalar::<_, String>(GRANTS_SQL)
-        .bind(&id)
-        .fetch_one(&*pool)
-        .await
-    {
+    match grants_json(&pool, &id).await {
         Ok(rows) => json_ok(format!("{{\"grants\":{rows}}}")),
         Err(e) => internal(e),
     }

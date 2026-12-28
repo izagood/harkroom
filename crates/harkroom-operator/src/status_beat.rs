@@ -6,6 +6,7 @@
 //! - `memory`·`disk`: `{ totalBytes, freeBytes }`. 못 읽었거나 여유가 전체보다 크면 그 칸만 뗀다(서버도 그렇게 버린다).
 //! - `waitReasons`: 자리를 못 받은 턴이 있을 때 그 이유([`WaitReason`]). 없으면 **빈 목록**을 싣는다 — 칸이 아예 없으면
 //!   서버는 「옛 판이라 모른다」로 읽는다.
+//! - `mcp`: 배정된 에이전트가 켠 MCP 의 상태([`crate::mcp_status`]). 켠 것이 없거나 못 읽었으면 싣지 않는다.
 //!
 //! 디스크는 턴이 쓰는 자리(오퍼레이터 데이터 디렉터리)가 놓인 디스크다 — 없으면 홈. 디스크가 가득 차면 러너가 턴을 준비하지
 //! 못하는데, 이 값이 서버에 있어야 「집을 러너 없음」 글이 그 까닭을 적을 수 있다.
@@ -40,6 +41,7 @@ fn bytes(total: Option<u64>, free: Option<u64>) -> Option<Value> {
 }
 
 /// 박동 본문. 순수 함수 — 잰 값만 받는다.
+#[allow(clippy::too_many_arguments)] // 칸마다 인자 하나 — 부르는 곳이 `measure_now` 하나다.
 pub fn build(
     started_at: &str,
     os: &str,
@@ -48,6 +50,7 @@ pub fn build(
     cap: &Capacity,
     disk: Option<(u64, u64)>,
     waits: Option<&[WaitReason]>,
+    mcp: Option<Vec<Value>>,
 ) -> Value {
     let mut out = Map::new();
     out.insert("startedAt".into(), json!(started_at));
@@ -64,6 +67,9 @@ pub fn build(
     if let Some(w) = waits {
         let words: Vec<&str> = w.iter().map(|r| r.word()).collect();
         out.insert("waitReasons".into(), json!(words));
+    }
+    if let Some(m) = mcp {
+        out.insert("mcp".into(), Value::Array(m));
     }
     Value::Object(out)
 }
@@ -86,7 +92,12 @@ fn now_ms() -> u64 {
 }
 
 /// 한 번 재서 본문을 만든다.
-pub fn measure_now(started_at: &str, slots: &Mutex<TurnSlots>, home: Option<&Path>) -> Value {
+pub fn measure_now(
+    started_at: &str,
+    slots: &Mutex<TurnSlots>,
+    home: Option<&Path>,
+    mcp: Option<Vec<Value>>,
+) -> Value {
     let (running, max, waits) = match slots.lock() {
         Ok(s) => (s.in_use(), s.max(), Some(s.wait_reasons())),
         Err(_) => (0, None, None),
@@ -103,15 +114,24 @@ pub fn measure_now(started_at: &str, slots: &Mutex<TurnSlots>, home: Option<&Pat
         &cap,
         disk,
         waits.as_deref(),
+        mcp,
     )
 }
 
+/// 박동마다 MCP 칸을 만든다. 싣지 않을 때는 `None`.
+pub type McpSource = Box<dyn Fn() -> Option<Vec<Value>> + Send>;
+
 /// 박동 스레드. 프로세스가 사는 동안 돈다.
-pub fn spawn(link: ServerLink, slots: Arc<Mutex<TurnSlots>>, home: Option<PathBuf>) {
+pub fn spawn(
+    link: ServerLink,
+    slots: Arc<Mutex<TurnSlots>>,
+    home: Option<PathBuf>,
+    mcp: McpSource,
+) {
     let started_at = crate::local_merge::iso_from_ms(now_ms());
     std::thread::spawn(move || {
         loop {
-            let status = measure_now(&started_at, &slots, home.as_deref());
+            let status = measure_now(&started_at, &slots, home.as_deref(), mcp());
             let _ = link.send(&OperatorToServerFrame::Status {
                 status,
                 machine: None,
@@ -143,7 +163,9 @@ mod tests {
             &cap(Some(100), Some(40)),
             Some((1000, 250)),
             Some(&[WaitReason::Memory, WaitReason::Ceiling]),
+            None,
         );
+        assert!(v.get("mcp").is_none());
         assert_eq!(v["waitReasons"], json!(["memory", "ceiling"]));
         assert_eq!(v["startedAt"], "2026-01-01T00:00:00.000Z");
         assert_eq!(v["platform"], "darwin");
@@ -162,12 +184,13 @@ mod tests {
             &cap(Some(10), None),
             Some((5, 9)),
             None,
+            None,
         );
         assert_eq!(v["turns"], json!({ "running": 0, "max": null }));
         for k in ["platform", "memory", "disk", "waitReasons"] {
             assert!(v.get(k).is_none(), "{k}");
         }
-        let v = build("t", "linux", 0, None, &cap(None, None), None, None);
+        let v = build("t", "linux", 0, None, &cap(None, None), None, None, None);
         assert_eq!(v["platform"], "linux");
         assert!(v.get("disk").is_none());
     }
@@ -182,7 +205,9 @@ mod tests {
             &cap(Some(2), Some(1)),
             Some((2, 1)),
             Some(&[]),
+            Some(vec![json!({ "name": "x", "defined": false })]),
         );
+        assert_eq!(v["mcp"], json!([{ "name": "x", "defined": false }]));
         // 기다림이 없어도 빈 목록을 싣는다.
         assert_eq!(v["waitReasons"], json!([]));
         let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
@@ -191,6 +216,7 @@ mod tests {
             keys,
             [
                 "disk",
+                "mcp",
                 "memory",
                 "platform",
                 "startedAt",
@@ -204,7 +230,7 @@ mod tests {
     fn measures_the_disk_under_a_real_directory() {
         let dir = std::env::temp_dir();
         let slots = Mutex::new(TurnSlots::new(Some(4), || 0, |_| {}));
-        let v = measure_now("t", &slots, Some(&dir));
+        let v = measure_now("t", &slots, Some(&dir), None);
         assert_eq!(v["turns"], json!({ "running": 0, "max": 4 }));
         assert_eq!(v["waitReasons"], json!([]));
         #[cfg(unix)]
