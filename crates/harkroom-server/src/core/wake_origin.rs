@@ -812,14 +812,14 @@ pub const PERSON_STOPPED_SQL: &str = concat!(
 /// 있으면 null, 모두 확인됐을 때만 `false`. 멈춤의 뜻은 `need_seen!` 에 있고, 담당이 스스로 거둔 것은 `taken_back!` 이면 세지 않는다.
 ///
 /// 그 일들의 담당을 그 일의 스레드에서 사람이 멈춘 감사 줄(`stops`)도 멈춤이다 — 일 `$2` 와 그 담당의 일이 모두 선 뒤의 것만 보고, 채널·스레드가
-/// 안 적힌 줄도 센다. 감사 줄은 어느 일의 턴인지 가리지 않으므로, 그 담당이 거기서 하던 다른 일의 멈춤이어도 비운다.
+/// 안 적힌 줄도 센다(담당·채널·스레드마다 가장 늦은 멈춤과 가장 이른 일만 견준다). 감사 줄은 어느 일의 턴인지 가리지 않으므로, 그 담당이 거기서 하던 다른 일의 멈춤이어도 비운다.
 pub const STOPPED_SINCE_SQL: &str = concat!(
     "with recursive pick as materialized (select k.created_at as at from auth_work k where k.id = $2::uuid), \
      stops as materialized (\
-       select a.target, a.at, a.detail->>'channelId' as channel, a.detail->>'threadRootId' as thread \
+       select a.target, a.detail->>'channelId' as channel, a.detail->>'threadRootId' as thread, max(a.at) as at \
          from audit_log a cross join pick where ",
     person_stop!(),
-    " and a.at >= pick.at), ",
+    " and a.at >= pick.at group by 1, 2, 3), ",
     need_seen!(
         "select k.id, false as strict from auth_work r join auth_work k on k.root_id = r.id \
           where r.thread_root_id = $1::uuid and r.parent_id is null"
@@ -828,10 +828,12 @@ pub const STOPPED_SINCE_SQL: &str = concat!(
     stopped!(),
     " and not ",
     taken_back!(),
-    ") or exists (select 1 from seen w join auth_work k on k.id = w.id \
-                    join stops p on p.target = k.assignee_account_id::text and p.at >= k.created_at \
-                   where coalesce(p.channel, k.channel_id::text) = k.channel_id::text \
-                     and coalesce(p.thread, k.thread_root_id::text) = k.thread_root_id::text) \
+    ") or exists (\
+         select 1 from (select k.assignee_account_id::text as who, k.channel_id::text as channel, \
+                               k.thread_root_id::text as thread, min(k.created_at) as at \
+                          from seen w join auth_work k on k.id = w.id group by 1, 2, 3) k \
+           join stops p on p.target = k.who and p.at >= k.at \
+          where coalesce(p.channel, k.channel) = k.channel and coalesce(p.thread, k.thread) = k.thread) \
        then 'true' when bool_and(s.known) then 'false' end from seen s"
 );
 
