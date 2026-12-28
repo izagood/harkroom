@@ -2566,6 +2566,8 @@ class StringsEn implements Strings {
   String ownerAskOwnerTitleApi(String agent) => '$agent wants to call an external API with your connection';
 
   @override
+  String ownerAskCaption(String owner) => 'Opens a permission · owner $owner only';
+  @override
   String ownerAskWaiting(String owner) => 'Waiting for the owner $owner to decide';
 
   @override

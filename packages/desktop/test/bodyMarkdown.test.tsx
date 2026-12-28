@@ -152,6 +152,20 @@ describe('강조가 강조로 그려진다', () => {
     expect(bodyText()).toBe('**여기서 열고 닫지 않았다');
   });
 
+  it.each([
+    '**/*.ts', 'src/**/a.ts', 'src/*.ts 와 lib/*.ts', '**/*.ts 와 **/*.tsx 를 본다', 'src/**/*.ts, lib/**/*.md', 'src/**/a.ts,lib/**/b.ts', '*.ts 와 **/*.md',
+  ])('코드로 감싸지 않은 경로 %s 는 별표를 잃지 않는다', (path) => {
+    show(path);
+    expect(bodyText()).toBe(path);
+    expect(screen.getByTestId('message-body').querySelector('strong, em')).toBeNull();
+  });
+
+  it('경로 옆에서도 보통의 굵게·기울임은 그대로다', () => {
+    show('**/api** 와 *src/* 와 **src/**/*.ts 전부** 와 *a **b** c* 와 *끝*');
+    expect(bodyText()).toBe('/api 와 src/ 와 src/**/*.ts 전부 와 a b c 와 끝');
+    expect([...screen.getByTestId('message-body').querySelectorAll('strong')].map((x) => x.textContent)).toEqual(['/api', 'src/**/*.ts 전부', 'b']);
+  });
+
   it('식별자 안의 _ 는 기울임이 아니다 — 글자를 지우지 않는다', () => {
     // 이게 없으면 `kMDItemLastUsedDate` 류가 아니라 실제로 우리가 매일 쓰는
     // `snake_case` 이름에서 `_` 가 소리 없이 사라진다. 렌더링이 내용을 바꾼 것이다.

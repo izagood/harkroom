@@ -752,16 +752,16 @@ void main() {
       expect(find.byKey(const Key('ask-option-m1-deny')), findsOneWidget);
       expect(find.byKey(const Key('perm-readonly-m1')), findsNothing);
       expect(find.text('위임장에 줄을 더할까? · 네가 정할 수 있다'), findsOneWidget);
-      expect(find.textContaining('소유자 아님'), findsNothing);
+      expect(find.textContaining('책임자 아님'), findsNothing);
     });
 
     testWidgets('정할 수 없으면 버튼 없이 범위별 한 줄, 머리 꼬리 없음(ko·en)', (tester) async {
       for (final (scope, ko, en) in [
-        ('owner', '소유자 @bob 이 정한다', 'Owner @bob decides'),
+        ('owner', '책임자 @bob 이 정한다', 'Owner @bob decides'),
         ('list', '@bob 또는 명단의 사람이 정한다', '@bob or people on the list decide'),
         ('channel', '@bob 또는 이 채널 멤버가 정한다', '@bob or members of this channel decide'),
         ('community', '@bob 또는 이 커뮤니티 사람이 정한다', '@bob or anyone in this community decides'),
-        ('switchOff', '소유자 @bob 이 정한다 · 사용자 승인이 꺼져 있다', 'Owner @bob decides · user approval is off'),
+        ('switchOff', '책임자 @bob 이 정한다 · 사용자 승인이 꺼져 있다', 'Owner @bob decides · user approval is off'),
       ]) {
         decideCheck = {'viewerCanDecide': false, 'asOwner': false, 'decideScope': scope, 'ownerAccountId': 'owner-9'};
         addTearDown(() => decideCheck = null);
@@ -780,11 +780,11 @@ void main() {
     testWidgets('n1: 소유자 이름을 모르면 범위를 아는 만큼만 한 줄(ko·en)', (tester) async {
       Map<String, Object?> ghost() => permMeta(pr: {'ownerAccountId': 'ghost', 'mandate': null});
       for (final (scope, ko, en) in [
-        ('owner', '소유자가 정한다', 'The owner decides'),
-        ('switchOff', '소유자가 정한다 · 사용자 승인이 꺼져 있다', 'The owner decides · user approval is off'),
-        ('list', '소유자 또는 명단의 사람이 정한다', 'The owner or people on the list decide'),
-        ('channel', '소유자 또는 이 채널 멤버가 정한다', 'The owner or members of this channel decide'),
-        ('community', '소유자 또는 이 커뮤니티 사람이 정한다', 'The owner or anyone in this community decides'),
+        ('owner', '책임자가 정한다', 'The owner decides'),
+        ('switchOff', '책임자가 정한다 · 사용자 승인이 꺼져 있다', 'The owner decides · user approval is off'),
+        ('list', '책임자 또는 명단의 사람이 정한다', 'The owner or people on the list decide'),
+        ('channel', '책임자 또는 이 채널 멤버가 정한다', 'The owner or members of this channel decide'),
+        ('community', '책임자 또는 이 커뮤니티 사람이 정한다', 'The owner or anyone in this community decides'),
       ]) {
         decideCheck = {'viewerCanDecide': false, 'asOwner': false, 'decideScope': scope, 'ownerAccountId': 'ghost'};
         addTearDown(() => decideCheck = null);

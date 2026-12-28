@@ -325,8 +325,10 @@ export function ownerIdOf(meta: Record<string, unknown>): string | null {
  * 공통 골격 + 등급 배지 + 고정 캡션(C1). server_grant 는 첫 줄이 warning-surface 봉인이고, 에이전트 글(agent-*)은
  * 그 **아래**다(designer Q2-3). 노란 띠·채운 버튼도 server_grant 에만.
  */
-export function CardFrame({ origin, children, agentText, agentName, ownerName, viewerUpTo, mine = false, dimmed = false, status, foot, noCaption = false, size }: {
+export function CardFrame({ origin, children, agentText, agentName, ownerName, grantCaption, viewerUpTo, mine = false, dimmed = false, status, foot, noCaption = false, size }: {
   origin: A2uiOrigin; children: ReactNode; agentText?: ReactNode; agentName?: string; ownerName?: string; viewerUpTo?: DecideScopeCard['upTo'];
+  /** 정하는 사람이 에이전트 책임자가 아닌 카드(비밀·연결의 소유자)의 캡션. */
+  grantCaption?: string;
   /** v11 — 에이전트 그림의 createSurface `width`·`height`. 폭은 글 칸을 넘지 않고, 높이는 고정 틀이라 넘치면 안에서 세로 스크롤. */
   size?: { width?: number; height?: number };
   /** ② 선택 카드가 지금 나를 기다린다 — 주황(state-turn) 띠. 노랑(warning)은 ③ 봉인만 갖는다(designer Q4 B1). */
@@ -349,7 +351,7 @@ export function CardFrame({ origin, children, agentText, agentName, ownerName, v
       ? t('cardUi.caption.choice')
       : viewerUpTo === 'once' ? t('cardUi.caption.grantOnce')
         : viewerUpTo === 'week' ? t('cardUi.caption.grantWeek')
-          : t('cardUi.caption.grant', { owner: ownerName ?? '?' });
+          : grantCaption ?? t('cardUi.caption.grant', { owner: ownerName ?? '?' });
   return (
     <div
       data-testid="card-frame"

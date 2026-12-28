@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from 'react';
 import { parseSystemI18n, readDelegationMeta, readReportMeta, type MessageRow } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
-import { selectAccountNames } from '../lib/accountNames';
+import { selectAccountNames, shownHandle } from '../lib/accountNames';
 import { displayBody } from '../lib/mention';
 import { firstLine } from '../lib/agentExchange';
 import type { Slot } from '../lib/progressGroup';
@@ -174,7 +174,7 @@ export function LaneLogList({ items, inThread, viewAll = false, look = 'thread',
                   그 계정이 머지를 말한 것처럼 읽힌다(designer #2954 n2, 시안 「02:11 머지 시스템 #2810 머지됨」). */}
               {kind === 'system' || kind === 'merge'
                 ? t('speech.lane.systemAuthor')
-                : <>{accounts[m.authorId]?.handle ?? '…'}{to.length > 0 ? ` → ${to.join('·')}` : ''}</>}
+                : <>{shownHandle(accounts[m.authorId], t)}{to.length > 0 ? ` → ${to.join('·')}` : ''}</>}
             </span>
             <span className="min-w-0 truncate text-fg-subtle">{firstLine(displayBody(m, names, groups, teams))}</span>
           </button>
@@ -197,7 +197,7 @@ export function LaneLogList({ items, inThread, viewAll = false, look = 'thread',
             )}
             {/* 이름과 첫 줄은 한 칸이다 — 이름 칸을 따로 두면 긴 이름 하나가 모든 줄의 글 자리를 먹는다. */}
             <span className="min-w-0 truncate">
-              <b className="font-semibold text-fg">{isSystem ? t('speech.lane.systemAuthor') : accounts[m.authorId]?.handle ?? '…'}</b>
+              <b className="font-semibold text-fg">{isSystem ? t('speech.lane.systemAuthor') : shownHandle(accounts[m.authorId], t)}</b>
               {!isSystem && to.length > 0 ? ` → ${to.join(' · ')}` : ''} {firstLine(displayBody(m, names, groups, teams))}
             </span>
             <span data-testid="lane-log-stamp" className="tabular-nums text-meta">{timeLabel(m.createdAt, locale)}</span>

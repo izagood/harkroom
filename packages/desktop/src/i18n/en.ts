@@ -7937,6 +7937,7 @@ export const en = {
   'ownerAsk.title.api': "{agent} wants to call an external API",
   'ownerAsk.ownerTitle.secret': "{agent} wants to read the value of your secret",
   'ownerAsk.ownerTitle.api': "{agent} wants to call an external API with your connection",
+  'ownerAsk.caption': "Opens a permission · owner {owner} only",
   'ownerAsk.waiting': "Waiting for the owner {owner} to decide",
   'ownerAsk.askedBy': "Asked by",
   'ownerAsk.secret': "Secret",
