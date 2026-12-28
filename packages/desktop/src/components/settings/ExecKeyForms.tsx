@@ -13,6 +13,7 @@
  */
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
+import { useKeyDevice } from '../../lib/useKeyDevice';
 import { getController } from '../../state/controller';
 import { ApiError } from '../../lib/api';
 import { useT } from '../../i18n/useT';
@@ -179,6 +180,7 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
   const t = useT();
   const providers = anyHarness ? EXEC_KEY_PROVIDERS : providersFor(harness);
   const formRef = useOpenFocus(again);
+  const device = useKeyDevice();
   const [provider, setProvider] = useState<string>(providers[0]?.id ?? '');
   const extraOn = useExtraHarnesses();
   // 꺼진 하네스는 고르지 못한다 — 이 에이전트가 이미 그 하네스면 남긴다.
@@ -218,9 +220,8 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
       try {
         // 커스텀 줄은 지금처럼 에이전트 하네스로 돈다 — 돌 하네스는 공식 키 줄만 고른다.
         const api = getController().api;
-        const made = anyHarness && typeof target === 'string' && runHarness !== harness
-          ? await api.enterAgentExecKey(agentId, target, sent, runHarness)
-          : await api.enterAgentExecKey(agentId, target, sent);
+        const runs = anyHarness && typeof target === 'string' && runHarness !== harness ? runHarness : undefined;
+        const made = await api.enterAgentExecKey(agentId, target, sent, runs, device);
         onDone(true, typeof made?.id === 'string' ? made.id : undefined);
       } catch (err) {
         // 커스텀 줄의 400 은 키가 아니라 주소·모델·env 칸 탓일 수 있다. 403 은 관리자 제한이다.

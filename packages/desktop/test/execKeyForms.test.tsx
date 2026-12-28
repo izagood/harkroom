@@ -67,7 +67,7 @@ describe('키 한 칸 넣기(K1)', () => {
     expect(screen.getByTestId('exec-key-run-harness-new').className).toContain('text-warning');
     fireEvent.change(screen.getByLabelText('키'), { target: { value: KEY } });
     fireEvent.click(screen.getByText('넣기'));
-    await waitFor(() => expect(api.enterAgentExecKey).toHaveBeenCalledWith('a1', 'openai', KEY, 'codex'));
+    await waitFor(() => expect(api.enterAgentExecKey).toHaveBeenCalledWith('a1', 'openai', KEY, 'codex', undefined));
   });
 
   it('공급자·키만 묻고 한 번에 넣는다 — 칸은 가려지고, 넣은 뒤 완료 줄이 서고 목록을 다시 읽는다', async () => {
@@ -86,7 +86,7 @@ describe('키 한 칸 넣기(K1)', () => {
     fireEvent.change(input, { target: { value: `  ${KEY}\n` } });
     expect(screen.getByTestId('exec-key-masked').textContent).toContain('•••• a1f3');
     fireEvent.click(screen.getByText('넣기'));
-    await waitFor(() => expect(api.enterAgentExecKey).toHaveBeenCalledWith('a1', 'anthropic', KEY));
+    await waitFor(() => expect(api.enterAgentExecKey).toHaveBeenCalledWith('a1', 'anthropic', KEY, undefined, undefined));
     expect((await screen.findByTestId('exec-key-note')).textContent).toContain('API 키를 넣었다');
     expect(screen.queryByTestId('exec-key-add')).toBeNull();
     expect((api.agentExecCredentials as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThanOrEqual(2);
@@ -327,7 +327,7 @@ describe('커스텀 키(직접 주소·모델·추가 env)', () => {
     fireEvent.click(screen.getByText('넣기'));
     await waitFor(() => expect(api.enterAgentExecKey).toHaveBeenCalledWith('a1', {
       baseUrl: 'https://gateway.example.com', model: 'vendor/m-1', env: { MAX_THINKING_TOKENS: '16000' },
-    }, KEY));
+    }, KEY, undefined, undefined));
   });
 
   it('칸에 넣은 값은 본문 글자색, 안내(placeholder)만 흐리게 — 라벨의 흐린 색을 물려받지 않는다', async () => {
