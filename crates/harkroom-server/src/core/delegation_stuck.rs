@@ -1,5 +1,5 @@
-//! 맡긴 일이 막혔나·오래 걸리나·기다리나(마이그레이션 310) — 스위치 `HARKROOM_DELEGATION_STUCK`(기본 꺼짐). **적기만** 한다: 깨움·카드·글·허락은
-//! 이 기록을 읽지 않는다.
+//! 맡긴 일이 막혔나·오래 걸리나·기다리나(마이그레이션 310) — 스위치 `HARKROOM_DELEGATION_STUCK`(기본 꺼짐). **적기만** 한다. 이 기록을 읽어 사람에게
+//! 묻는 것은 [`super::stuck_card`] 하나이고, 깨움·허락은 이 기록을 읽지 않는다.
 //!
 //! - 시계는 턴이나 커밋이 아니라 **막힌 자리**에 단다: PR 의 단계(체크·충돌·큐·검토·머지)이거나 담당이다. 자리는 실패를 처음 본 때 열리고
 //!   그 단계가 **성공했을 때만** 닫힌다. 다시 돌림·새 커밋·「도는 중」은 닫지 않는다. 30분 안에 같은 자리가 또 막히면 이어서 잰다([`OPEN_SQL`]).
@@ -57,11 +57,12 @@ pub fn on() -> bool {
         && super::switches::read(&super::switches::DELEGATION_STUCK) == "on"
 }
 
-/// 위임 `d` 에서 담당이나 넘긴 쪽이 사람 앞에 세운 열린 카드(권한 카드도 든다).
+/// 위임 `d` 에서 담당이나 넘긴 쪽이 사람 앞에 세운 열린 카드(권한 카드도 든다). 막혀서 서버가 세운 카드([`super::stuck_card`])는 뺀다 — 그 카드는
+/// 막힘을 알릴 뿐이라 막힌 상태와 시계를 바꾸지 않는다.
 macro_rules! open_card {
     () => {
         "exists (select 1 from message q where q.thread_root_id = d.thread_root_id and q.deleted_at is null and q.meta ? 'ask' \
-            and q.meta->'ask'->>'answeredWith' is null and q.meta->'ask'->>'closedAt' is null \
+            and not (q.meta ? 'stuckCard') and q.meta->'ask'->>'answeredWith' is null and q.meta->'ask'->>'closedAt' is null \
             and (q.author_id = d.lead_account_id or exists (select 1 from team_delegation_item qi \
                    where qi.delegation_id = d.id and qi.delegate_account_id = q.author_id)))"
     };
@@ -530,6 +531,55 @@ async fn judge(pool: &PgPool, d: &str, j: &Job) -> sqlx::Result<()> {
         .execute(&mut *tx)
         .await?;
     tx.commit().await
+}
+
+/// 방금 읽은 사실 — 카드를 세우거나 닫기 직전에 다시 본다([`super::stuck_card`]).
+pub(super) struct Now(BTreeMap<String, Job>);
+
+/// 막힌 자리의 지금.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Held {
+    /// 담당이나 넘긴 쪽이 세운 사람 앞 카드가 열려 있다.
+    pub card: bool,
+    /// 담당이 사용 한도에 걸려 있다.
+    pub quota: bool,
+}
+
+impl Now {
+    pub(super) async fn read(pool: &PgPool) -> sqlx::Result<Now> {
+        load(pool).await.map(Now)
+    }
+
+    /// 위임 `d` 의 자리 `place` 가 지금도 막혀 있나. PR 의 자리는 이 위임이 지금도 그 PR 의 주인일 때만이고, 검토의 자리는 막음 판정의 head 가
+    /// 지금 head 와 같을 때만이다([`PRS_SQL`]).
+    pub(super) fn held(&self, d: &str, place: &str) -> Option<Held> {
+        let j = self.0.get(d)?;
+        let agent = |i: &&Item| agent_place(&i.who, d) == place;
+        let blocked = match j.items.iter().find(agent) {
+            Some(i) => {
+                let own = Item {
+                    card: false,
+                    ..i.clone()
+                };
+                stopped(&own, &j.prs).is_some()
+            }
+            None => j.prs.iter().any(|p| {
+                PR_STAGES
+                    .iter()
+                    .find(|s| place_of(&p.scope, p.number, s) == place)
+                    .is_some_and(|stage| match *stage {
+                        "checks" => p.checks != "passed",
+                        "review" => unfixed(&j.items, p),
+                        "conflict" => true,
+                        _ => !p.in_queue,
+                    })
+            }),
+        };
+        blocked.then(|| Held {
+            card: j.items.iter().any(|i| i.card),
+            quota: j.items.iter().any(|i| i.quota),
+        })
+    }
 }
 
 /// 보는 위임을 한 번 훑는다. 꺼져 있으면 아무 문장도 돌지 않는다. 위임 하나의 실패는 그 위임만 건너뛴다.

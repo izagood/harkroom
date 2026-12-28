@@ -47,7 +47,7 @@ import { accountOpen } from '../lib/accountOpen';
 import { stampLabel, timeLabel, wrapBeforeClock } from '../lib/day';
 import type { SectionId } from './settings/sections';
 import { useT, useLocale } from '../i18n/useT';
-import { systemText, chainBackstopText, loopStallText, planStallText } from '../lib/systemText';
+import { systemText, chainBackstopText, loopStallText, planStallText, stuckCardText } from '../lib/systemText';
 import { planReadyTitles, systemLineShape, systemLineTarget, systemRecordIcon, systemRecordTone } from '../lib/systemLine';
 import { isPressLine } from '../lib/cardPressLine';
 
@@ -226,7 +226,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    * 지나지 않는다(security C4). 인자에는 경로·저장소 이름처럼 바깥에서 온 글자가 들어간다.
    */
   const systemLine = systemText(message, accounts, t) ?? chainBackstopText(message, accounts, t) ?? loopStallText(message, accounts, t)
-    ?? planStallText(message, accounts, t, locale);
+    ?? planStallText(message, accounts, t, locale) ?? stuckCardText(message, t, locale);
   const planReady = planReadyTitles(message);
 
   /**

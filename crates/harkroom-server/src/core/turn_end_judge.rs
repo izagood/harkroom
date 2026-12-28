@@ -107,7 +107,7 @@ pub const LATE_MAX_AGE_SEC: i32 = 24 * 60 * 60;
 /// 한 번 훑을 때 판정하는 임대 수 상한.
 pub const LATE_BATCH: i64 = 20;
 
-/// 사람에게 건 열린 카드(답도 닫힘도 없는 것) — 지워진 글·권한 카드는 뺀다(`loops::plan_progress::CARDS_SQL` 과 같은 규칙).
+/// 사람에게 건 열린 카드(답도 닫힘도 없는 것) — 지워진 글·권한 카드·막혀서 서버가 세운 카드(`stuck_card`)는 뺀다(`loops::plan_progress::CARDS_SQL` 과 같은 규칙).
 macro_rules! open_ask {
     ($agent:literal, $thread:literal) => {
         concat!(
@@ -115,7 +115,7 @@ macro_rules! open_ask {
             $thread,
             " and q.author_id = ",
             $agent,
-            " and q.deleted_at is null and q.meta ? 'ask' and not (q.meta ? 'permissionRequest') \
+            " and q.deleted_at is null and q.meta ? 'ask' and not (q.meta ? 'permissionRequest') and not (q.meta ? 'stuckCard') \
                and q.meta->'ask'->>'answeredWith' is null and q.meta->'ask'->>'closedAt' is null)"
         )
     };

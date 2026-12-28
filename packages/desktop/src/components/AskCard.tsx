@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ASK_TEXT_MAX_CHARS, ASK_TEXT_OPTION_ID, askTakesText, isPermissionCardMeta, readAskMeta, readLoopStall, type AskAudience, type MessageRow, type PermissionMirrorMeta } from '@harkroom/shared';
+import { ASK_TEXT_MAX_CHARS, ASK_TEXT_OPTION_ID, askTakesText, isPermissionCardMeta, readAskMeta, readLoopStall, readStuckCard, type AskAudience, type MessageRow, type PermissionMirrorMeta } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import { selectAccountNames } from '../lib/accountNames';
 import { getController } from '../state/controller';
@@ -10,7 +10,7 @@ import { OPTION_WEEK, readApproval } from './CommandApproval';
 import { approvalsOf, cardContextText, MandateLineBody, monthDayTime, readCardSource, requestTargetOf, type CardSource } from './MandateLineBody';
 import { messageLinkFromMeta } from '../lib/link';
 import { CardMessageLink } from './CardMessageLink';
-import { LoopStallGoal, LoopStallWhy } from './LoopStallNote';
+import { LoopStallGoal, LoopStallWhy, StuckCardThread } from './LoopStallNote';
 import { stallChoiceText } from '../lib/stallChoice';
 import { useDecideCheck } from './useDecideCheck';
 import { readDecideCard } from '../lib/cardDecide';
@@ -50,7 +50,9 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
     backstop && (o.id === 'continue' || o.id === 'stop') ? t(`ask.chainBackstop.${o.id}${part}` as const) : null;
   // 목적 확인 멈춤 카드(`meta.loopStall`) — 선택지 id 로 사전을 찾는다. 모르는 id 면 서버 글자 그대로다.
   const stall = readLoopStall(message.meta);
-  const loopStall = stall !== null;
+  // 막힘 카드(`meta.stuckCard`) — 물음은 멈춤 카드와 같고, 서버가 닫았으면 머리가 까닭(풀림·끝남)을 말한다.
+  const stuck = readStuckCard(message.meta);
+  const loopStall = stall !== null || stuck !== null;
   // 회차 상한 카드의 [계속]은 회차를 0 으로 돌린다 — 그 뜻을 이름에 적는다.
   const stallLabel = (o: { id: string }): string | null => stallChoiceText(message.meta, o.id, t)?.label ?? null;
   const stallHint = (o: { id: string }): string | null => stallChoiceText(message.meta, o.id, t)?.hint ?? null;
@@ -206,7 +208,7 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
   const permission = isPermissionCardMeta(message.meta ?? {});
   // 여기서 누를 것이 없는 권한 카드는 나를 부르는 테두리를 두르지 않는다.
   const idle = permission && !!lined?.line && (asking || range?.upTo === 'none');
-  const head = resultHead ?? (lineHead && !answered && !closed ? lineHead
+  const head = resultHead ?? (expired && stuck?.ended ? t(`ask.stuck.ended.${stuck.ended}` as const) : null) ?? (lineHead && !answered && !closed ? lineHead
     : permission && canChoose ? t('speech.ask.permission')
       : headline(ask.to, myId, accounts, answered, closed, t, closedReason));
 
@@ -250,7 +252,7 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
               : t('speech.ask.viaChat')}
           </span>
         )}
-        {expired && <span className="text-meta text-fg-subtle">{t('speech.ask.expiredHint')}</span>}
+        {expired && !stuck && <span className="text-meta text-fg-subtle">{t('speech.ask.expiredHint')}</span>}
         {held && closedByName && <span className="text-meta text-fg-subtle" data-testid="ask-held-by">{t('cardUi.status.heldBy', { name: closedByName })}</span>}
         {!answered && closed && !replied && !held && !superseded && !expired && closedByName && (
           <span className="text-meta text-fg-subtle">{t('speech.ask.declinedBy', { name: closedByName })}</span>
@@ -261,6 +263,7 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
       {!superseded && <LoopStallWhy message={message} className="mx-3 mt-1" />}
       {ask.prompt && !superseded && !lineHead && <p className="px-3 pt-1 text-body text-fg-muted">{backstop ? t('ask.chainBackstop.prompt') : loopStall ? t('ask.loopStall.prompt') : isMergeCard(message.meta) ? mergePromptText(ask.prompt, t) : ask.prompt}</p>}
       <LoopStallGoal message={message} className="px-3 pt-0.5" />
+      <StuckCardThread message={message} className="px-3 pt-0.5" />
       {replied && replyBody && (
         <p
           data-testid="ask-reply-quote"

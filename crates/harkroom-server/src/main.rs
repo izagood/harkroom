@@ -4470,6 +4470,28 @@ async fn main() {
             ),
         }
     }
+    // 막힌 지 30분에 서버가 세우는 카드(313) — 표·권한이 없으면 스위치 `HARKROOM_STUCK_CARD` 를 켜도 세우지 않는다.
+    if let Some(w) = &state.write {
+        use harkroom_server::core::stuck_card;
+        let needed = [
+            stuck_card::PRIVILEGES,
+            harkroom_server::core::delegation_stuck::PRIVILEGES,
+            harkroom_server::core::msg_post::MESSAGE_POST_PRIVILEGES,
+            harkroom_server::core::permission_card::LINK_PUSH_PRIVILEGES,
+            harkroom_server::core::ask::ASK_PRIVILEGES,
+            harkroom_server::core::turn_settle::SETTLE_CANCEL_PRIVILEGES,
+            harkroom_server::core::cancel_down::CANCEL_DOWN_PRIVILEGES,
+        ]
+        .concat();
+        match write::missing_in(w, &needed, &[]).await {
+            Ok(m) if m.is_empty() => stuck_card::enable(w.clone()),
+            Ok(m) => eprintln!("front: stuck card not ready — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: stuck card not ready — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // 완료 보고의 새 칸(309) — 칸·권한이 없으면 스위치 `HARKROOM_REPORT_FIELDS` 를 켜도 받지 않는다.
     if let Some(w) = &post_write {
         use harkroom_server::core::report_fields;

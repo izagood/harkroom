@@ -1,4 +1,4 @@
-import { LOOP_ROUND_MAX, UNKNOWN_ACCOUNT_LABEL, parseSystemI18n, readLoopStall, type MessageRow } from '@harkroom/shared';
+import { LOOP_ROUND_MAX, UNKNOWN_ACCOUNT_LABEL, parseSystemI18n, readLoopStall, readStuckCard, type MessageRow } from '@harkroom/shared';
 import { en } from '../i18n/en';
 import { detectLocale, isLocale, translator, type MessageKey, type Translate } from '../i18n';
 import { usePrefsStore } from '../state/prefsStore';
@@ -103,6 +103,26 @@ export function loopStallText(
   if (s.cap) return `${t('ask.loopStall.capHead')}\n${t('ask.loopStall.capBody', { handle: name, max: LOOP_ROUND_MAX })}`;
   const body = t('ask.loopStall.body', { handle: name, idle: s.idle, round: s.round, max: LOOP_ROUND_MAX });
   return `${t('ask.loopStall.head')}\n${body}`;
+}
+
+/**
+ * 막힘 카드(`meta.stuckCard`)와 풀림 줄(`meta.stuckResolved`)의 본문을 앱 언어로 적는다. 표지 모양이 틀리면 `null`(서버 본문). 글로만 그린다.
+ */
+export function stuckCardText(message: Pick<MessageRow, 'meta'>, t: Translate, locale: string): string | null {
+  if (message.meta?.stuckResolved !== undefined) return t('ask.stuck.resolvedLine');
+  const s = readStuckCard(message.meta);
+  if (!s) return null;
+  const span = new Intl.NumberFormat(locale, { style: 'unit', unit: 'minute', unitDisplay: 'long' }).format(s.minutes);
+  const where = s.stage === 'agent' ? t(`ask.stuck.agent.${s.why ?? 'silent'}` as const) : t(`ask.stuck.stage.${s.stage}` as const);
+  const lines = [
+    t(s.again ? 'ask.stuck.headAgain' : 'ask.stuck.head', { span }),
+    t('ask.stuck.where', { where: s.pr ? `${where} · ${clean(s.pr.repo)}#${s.pr.number}` : where }),
+  ];
+  if (s.hidden) lines.push(t('ask.stuck.hidden'));
+  if (s.quota) {
+    lines.push(s.quotaUntil ? t('ask.stuck.quotaUntil', { at: stallClockLabel(Date.parse(s.quotaUntil), Date.now(), locale) }) : t('ask.stuck.quota'));
+  }
+  return lines.join('\n');
 }
 
 const STALL_STEP_ID = /^s[1-9][0-9]{0,3}$/;

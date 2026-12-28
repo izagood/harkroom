@@ -284,6 +284,7 @@ pub mod split_collect;
 pub mod step_up_end;
 pub mod step_up_open;
 pub mod stop_record;
+pub mod stuck_card;
 pub mod switch_trial;
 pub mod switches;
 pub mod text_mention_wake;

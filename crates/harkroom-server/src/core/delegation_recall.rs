@@ -120,7 +120,7 @@ pub const UNJUDGED_SQL: &str = "with open as ( \
         where not exists (select 1 from secret_turn_lease tl where tl.agent_id = o.agent and tl.thread_root_id = o.thread \
                             and tl.ended_at is null and tl.expires_at > now()) \
           and not exists (select 1 from message q where q.thread_root_id = o.thread and q.author_id = o.agent \
-                            and q.deleted_at is null and q.meta ? 'ask' and not (q.meta ? 'permissionRequest') \
+                            and q.deleted_at is null and q.meta ? 'ask' and not (q.meta ? 'permissionRequest') and not (q.meta ? 'stuckCard') \
                             and q.meta->'ask'->>'answeredWith' is null and q.meta->'ask'->>'closedAt' is null) \
           and not exists (select 1 from agent_wake k join message km on km.id = k.message_id \
                            where k.account_id = o.agent and k.fired_at is null and k.canceled_at is null \
