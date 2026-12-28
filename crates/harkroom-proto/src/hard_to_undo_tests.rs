@@ -1840,8 +1840,8 @@ fn what_a_group_takes_does_not_hide_the_outer_input() {
     ] {
         asks(line, "sql_change");
     }
-    clear("<<< 'delete from t' function () { ls; } || psql -h prod");
-    clear("<<< 'delete from t' function () ls; psql -h prod");
+    unread("<<< 'delete from t' function () { ls; } || psql -h prod");
+    unread("<<< 'delete from t' function () ls; psql -h prod");
     // 이어지지 않은 명령은 앞의 글을 받지 않는다.
     clear("echo 'delete from t' | time; ( psql -h prod )");
     clear("<<< 'delete from t' ! || ( psql -h prod )");
@@ -1981,9 +1981,9 @@ fn short_forms_without_a_closing_word_end_where_zsh_ends_them() {
     ] {
         asks(line, "sql_change");
     }
-    // 안쪽 짧은 꼴이 끝난 뒤의 명령은 바깥 묶음 밖이다.
-    clear("echo 'delete from t' | if [[ a ]] { ls; }; psql -h prod");
-    clear("if true; then if ( true ) ls; fi <<< 'delete from t'; psql -h prod");
+    // 안쪽 짧은 꼴이 끝난 뒤의 명령은 바깥 묶음 밖이다. 그래도 짧은 꼴이라 읽었다고 하지는 않는다.
+    unread("echo 'delete from t' | if [[ a ]] { ls; }; psql -h prod");
+    unread("if true; then if ( true ) ls; fi <<< 'delete from t'; psql -h prod");
 }
 
 #[test]
@@ -1991,10 +1991,68 @@ fn an_input_after_a_condition_belongs_to_the_condition() {
     for line in [
         "{ if [[ a ]] <<< a psql -h prod; } <<< 'delete from t'",
         "if ( psql -h prod ) <<< 'delete from t' ls",
+        "{ if [[ a ]] <<< a ( psql -h prod ); } <<< 'delete from t'",
         "echo 'delete from t' | while [[ a ]] <<< a { psql -h prod; break; }",
         "echo 'delete from t' | if ( true ) <<< a cat | psql -h prod",
         "echo 'delete from t' | if (( 1 )) <<< a cat | psql -h prod <<< a",
     ] {
         asks(line, "sql_change");
+    }
+}
+
+#[test]
+fn joined_conditions_keep_their_group() {
+    for line in [
+        "while [[ a ]] && [[ b ]] { psql -h prod; break; } <<< 'delete from t'",
+        "{ if [[ a ]] && [[ b ]] { ls; }; psql -h prod; } <<< 'delete from t'",
+        "if [[ a ]] || [[ b ]] { psql -h prod; } <<< 'delete from t'",
+        "if [[ a && b ]] { psql -h prod; } <<< 'delete from t'",
+        "if ls; [[ b ]] { psql -h prod; } <<< 'delete from t'",
+        "if [[ a ]] || [[ b ]] case a in a) psql -h prod;; esac <<< 'delete from t'",
+        "if [[ a ]]; then psql -h prod; elif [[ a ]] && [[ b ]] { ls; } <<< 'delete from t'",
+        "if [[ a && ls ]] { psql -h prod -c 'delete from t'; }",
+        "while true; true && ( true ) || { true; }; do psql -h prod; break; done <<< 'delete from t'",
+        "if [[ a ]] { psql -h prod <<< 'delete from t' } else { ls; } <<< a",
+    ] {
+        asks(line, "sql_change");
+    }
+}
+
+#[test]
+fn an_unnamed_function_receives_input_inside_an_open_group() {
+    for line in [
+        "{ ls; } always { <<< 'delete from t' () { psql -h prod; }; }",
+        "while [[ a ]] { <<< 'delete from t' function () { psql -h prod; }; break; }",
+        "if [[ a ]] { <<< 'delete from t' () () { psql -h prod; }; }",
+    ] {
+        asks(line, "sql_change");
+    }
+}
+
+#[test]
+fn short_forms_are_clear_only_when_no_command_could_misuse_the_input() {
+    for line in [
+        "{ psql -h prod; ls } <<< 'delete from t'",
+        "if [[ a ]] { ls; } <<< 'delete from t'; psql -h prod",
+        "{ ls; } always { ls; } <<< 'delete from t'; x=$(psql -h prod)",
+        "repeat 1 ls <<< 'delete from t'; bash -c 'psql -h prod'",
+        "if [[ a ]] { ls; } < x.sql; psql -h prod",
+    ] {
+        let v = verdict(line);
+        assert_eq!(v.answer, Answer::Unread, "{line}: {v:?}");
+        assert!(v.hits.is_empty(), "{line}: {v:?}");
+    }
+    for line in [
+        "if [[ a ]] { ls; } <<< 'delete from t'",
+        "if [[ a ]] { cat; } <<< a; psql -h prod -c 'select 1'",
+        "{ ls; } always { ls; }; psql -h prod",
+        // bash 에서도 되는 꼴은 그물을 거치지 않는다.
+        "if [[ a ]]; then ls; fi <<< 'delete from t'; psql -h prod",
+        "for x in a; do { ls; } done <<< 'delete from t'; psql -h prod",
+        "if ( true ) then ls; else ls; fi <<< 'delete from t'; psql -h prod",
+        "while true; do if true; then ls; elif true; then ls; fi; done <<< 'delete from t'; psql -h prod",
+        "(ls <<< 'delete from t') || psql -h prod",
+    ] {
+        clear(line);
     }
 }
