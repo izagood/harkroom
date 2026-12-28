@@ -235,6 +235,7 @@ pub mod plan_seats;
 pub mod pool_shadow;
 pub mod pr_link;
 pub mod pr_status_checks;
+pub mod pr_usable;
 pub mod pr_watch_due;
 pub mod pr_watch_status;
 pub mod principal_read;

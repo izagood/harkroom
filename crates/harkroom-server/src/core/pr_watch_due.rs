@@ -99,13 +99,18 @@ pub async fn due(
             .collect();
         format!(",\"pushes\":{}", Value::from(list))
     };
+    // 머지된 PR 이 나갔는지 물을 것(스위치 `HARKROOM_PR_USABLE`) — 없으면 칸도 없다.
+    let usable = match super::pr_usable::due(&pool, &me.id).await {
+        list if list.is_empty() => String::new(),
+        list => format!(",\"usable\":{}", Value::from(list)),
+    };
     (
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, "application/json; charset=utf-8"),
             (header::CACHE_CONTROL, "no-store"),
         ],
-        format!("{{\"watches\":[{}]{pushes}}}", items.join(",")),
+        format!("{{\"watches\":[{}]{pushes}{usable}}}", items.join(",")),
     )
         .into_response()
 }
