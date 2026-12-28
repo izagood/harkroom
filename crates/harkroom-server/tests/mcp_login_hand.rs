@@ -514,7 +514,6 @@ async fn a_token_given_to_two_devices_shows_on_both_until_it_is_revoked() {
     }
 }
 
-/// 끊어서 생긴 취소 줄에는 기기가 없다 — 그 토큰을 받은 기기에는 보여야 한다.
 #[tokio::test]
 async fn a_device_removed_after_the_login_was_ended_still_shows_the_pending_revoke() {
     let Some(w) = world(false).await else { return };
@@ -614,6 +613,10 @@ async fn deleting_the_account_queues_everything_and_forgets_the_choice() {
         .unwrap();
     assert_eq!(queued(&w).await, ["account/access/1", "account/refresh/1"]);
     assert_eq!(count(pool, "mcp_login_use").await, 0);
+    // 이 줄들에는 기기가 없다 — 토큰을 받은 기기를 보는 관리자에게는 남은 취소가 보여야 한다.
+    let view = format!("/mcp-logins/devices/{DEVICE}");
+    let (_, b) = w.req(Method::GET, &view, "sa", Value::Null).await;
+    assert_eq!(b, json!({ "unrevoked": true }));
     assert_eq!(count(pool, "mcp_login where ended_at is null").await, 0);
 }
 

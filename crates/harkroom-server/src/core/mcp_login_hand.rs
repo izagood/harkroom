@@ -414,7 +414,7 @@ pub async fn drain(ctx: &Ctx) -> Result<i64, StoreError> {
 /// 기기 하나의 토큰 사정. `mine` 이 아니면(남의 기기를 보는 관리자) 도구 이름도 연결 정보도 없이 취소하지 못한 토큰이 있는지만 준다.
 ///
 /// - `held`: 지금 지우면 거둘 토큰의 도구. `endsLogin` 은 지우면 연결도 끊기는지 — 기기 회수는 그 기기의 토큰만 취소하므로 언제나 거짓이다.
-/// - 연결을 끊거나 계정을 지워 생긴 취소 줄에는 기기가 없다. 그 토큰을 받은 기기에도 보이게 「준 기록」으로 잇는다.
+/// - 계정을 지우거나 연결을 끊어 생긴 취소 줄에는 기기가 없다. 그 토큰을 받은 기기에도 보이게 「준 기록」으로 잇는다.
 /// - `revokes`: 지운 뒤 도구마다 한 줄. `retrying` 은 아직 다시 시도하는지, `loginEnded` 는 그 연결이 끊겼는지.
 const DEVICE_VIEW_SQL: &str = "select case when $2 then jsonb_build_object( \
     'held', coalesce((select jsonb_agg(jsonb_build_object('provider', x.provider, 'until', x.until, 'endsLogin', false) order by x.provider) \
