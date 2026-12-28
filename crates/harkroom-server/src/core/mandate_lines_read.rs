@@ -8,6 +8,7 @@
 use super::grant_reads::canonical_rule;
 use super::mcp::grant_writes::repo_grant_scope;
 use super::mcp::reads4::parse_tool_scope;
+use super::readiness::Gate;
 use crate::auth::{RequireAccount, Via};
 use crate::directory::{internal, json_err};
 use axum::extract::{Path, State};
@@ -171,7 +172,12 @@ pub async fn list_lines(
                 Err(e) => return internal(e),
             };
             // 시킨 사람별로 가르는 에이전트의 머지 허가는 이 위임장을 맡긴 사람에게 묶인 줄만 보인다 — 판정과 같다.
-            let keyed = |g: &GrantRow| g.2 == "repo.merge" && super::grant_key::on(&g.1);
+            // 확인이 끝나지 않은 에이전트의 줄은 통하지 않으므로 보이지 않는다.
+            let gates: std::collections::HashMap<String, Gate> = grants
+                .iter()
+                .map(|g| (g.1.clone(), super::grant_key::gate(&g.1)))
+                .collect();
+            let keyed = |g: &GrantRow| g.2 == "repo.merge" && gates[&g.1] == Gate::Open;
             let own: Vec<String> = if grants.iter().any(keyed) {
                 match sqlx::query_scalar(KEYED_MERGE_SQL)
                     .bind(&owner)
@@ -188,6 +194,7 @@ pub async fn list_lines(
             lines.extend(
                 grants
                     .iter()
+                    .filter(|g| gates[&g.1] != Gate::Waiting)
                     .filter(|g| !keyed(g) || own.contains(&g.0))
                     .filter_map(|g| standing_line(g, &channel)),
             );

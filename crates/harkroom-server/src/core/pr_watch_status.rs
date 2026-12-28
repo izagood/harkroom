@@ -14,6 +14,7 @@
 use super::grant_reads::through_operator;
 use super::msg_post::{Origin, Outcome, PostBody, PostState, channel_is_dm, post_in_tx};
 use super::msg_read::is_uuid;
+use super::readiness::Gate;
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_err};
 use axum::extract::{Path, Request, State};
@@ -500,7 +501,10 @@ async fn holds_grant(
     (watch, thread): (&str, Option<&str>),
 ) -> sqlx::Result<bool> {
     let (scope, org) = scopes(repo);
-    let keyed = super::grant_key::on(account);
+    let keyed = match super::grant_key::gate(account) {
+        Gate::Waiting => return Ok(false),
+        g => g == Gate::Open,
+    };
     let sql = super::grant_key::merge_read(account, grant_sql(), keyed);
     let ask = |asker: Option<String>| {
         let q = sqlx::query(sql)

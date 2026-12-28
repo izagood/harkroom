@@ -4,6 +4,7 @@
 //! 읽고 쓰는 열은 [`MERGE_CHECKS_MANDATE_PRIVILEGES`] 에 열 단위로 적어 둔다.
 
 use super::merge_approval_peek::repo_scope;
+use super::readiness::Gate;
 use serde_json::Value;
 
 /// `findLine`(`validMandateOwner`·`listMandateLines`·에이전트 소유자 대조)이 읽는 열. 하나라도 없으면 그 갈래는 TS 로 넘긴다.
@@ -505,9 +506,13 @@ async fn candidate_lines(
             },
         )
         .collect();
-    let staged = super::decide_stage::on(agent);
+    // 확인이 끝나지 않았으면 단계를 읽지 않고 소유자가 준 줄만 남는다([`super::decide_core::may_decide_for_unlocked`]).
+    let stage = super::decide_stage::gate(agent);
+    let staged = stage != Gate::Off;
     // 7일 허가를 시킨 사람별로 가르면 이 머지를 시킨 사람이 맡긴 위임장에서, 그 사람에게 묶인 줄만 펼친다.
-    let keyed = super::grant_key::on(agent);
+    // 가를 준비가 끝나지 않았으면 펼치지 않는다.
+    let key = super::grant_key::gate(agent);
+    let keyed = key == Gate::Open;
     let merge_asker = if keyed {
         super::grant_key::merge_asker(&mut *conn, lease, agent).await?
     } else {
@@ -525,7 +530,7 @@ async fn candidate_lines(
                 .await?;
             cands.extend(standing_lines(grants));
         }
-    } else if delegator == m_owner {
+    } else if key == Gate::Off && delegator == m_owner {
         let grants: Vec<StandingRow> = sqlx::query_as(STANDING_SQL)
             .bind(&m_owner)
             .bind(&now_txt)
@@ -556,16 +561,17 @@ async fn candidate_lines(
         })
         .collect();
     // C-3: 소유자가 아닌 사람이 준 저장된 줄은 그 사람이 지금도 이 위임장 채널에서 정할 수 있을 때만.
-    let asker: Option<String> = if staged && lines.iter().any(|l| l.granted_by != owner) {
-        sqlx::query_scalar::<_, Option<String>>(LEASE_ASKER_SQL)
-            .bind(lease)
-            .bind(agent)
-            .fetch_optional(&mut *conn)
-            .await?
-            .flatten()
-    } else {
-        None
-    };
+    let asker: Option<String> =
+        if stage == Gate::Open && lines.iter().any(|l| l.granted_by != owner) {
+            sqlx::query_scalar::<_, Option<String>>(LEASE_ASKER_SQL)
+                .bind(lease)
+                .bind(agent)
+                .fetch_optional(&mut *conn)
+                .await?
+                .flatten()
+        } else {
+            None
+        };
     let mut still: std::collections::HashMap<(String, bool), bool> =
         std::collections::HashMap::new();
     let mut out = Vec::with_capacity(lines.len());

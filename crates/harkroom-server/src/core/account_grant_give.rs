@@ -8,6 +8,7 @@
 //! - 알려진 차이: zod 실패의 `message` 는 TS 가 zod issue JSON 이다 — 여기서는 `"body"`. `repo:` scope 길이는
 //!   UTF-16 단위가 아니라 문자 수로 센다.
 //! - 쓰기 권한은 [`ACCOUNT_GRANT_GIVE_PRIVILEGES`] — 없으면 `main.rs` 가 이 줄을 붙이지 않아 TS 에 남는다.
+use super::readiness::Gate;
 use crate::auth::{Account, RequireAccount};
 use crate::core::mcp::grant_writes::repo_grant_scope;
 use crate::directory::{internal, json_err, json_ok};
@@ -667,6 +668,20 @@ pub async fn put_grants(
             );
         }
     }
+    // 시킨 사람별로 가를 때 설정 화면에서 준 도구·머지 허가는 준 사람 자신의 일에 쓰는 줄이다. 그 칸을 확인하기 전이면 주지 않는다.
+    let keyed = matches!(cap, "tool.allow" | "repo.merge");
+    let key = if keyed {
+        super::grant_key::gate(&id)
+    } else {
+        Gate::Off
+    };
+    if key == Gate::Waiting {
+        return err(
+            StatusCode::CONFLICT,
+            "not_grantable",
+            super::merge_denial_grant::NOT_READY,
+        );
+    }
     match sqlx::query_scalar::<_, i32>("select 1 from account where id = $1::uuid")
         .bind(&id)
         .fetch_optional(&st.write)
@@ -711,9 +726,7 @@ pub async fn put_grants(
         0
     };
     let after_wnh = api && b.write_needs_human_cause.unwrap_or(false);
-    // 시킨 사람별로 가를 때 설정 화면에서 준 도구·머지 허가는 준 사람 자신의 일에 쓰는 줄이다.
-    let keyed = matches!(cap, "tool.allow" | "repo.merge");
-    let principal = (keyed && super::grant_key::on(&id)).then_some(me.id.as_str());
+    let principal = (key == Gate::Open).then_some(me.id.as_str());
     let q = match principal {
         Some(_) => GIVE_FOR_PRINCIPAL_SQL,
         None => GIVE_SQL,

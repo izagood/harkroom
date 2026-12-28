@@ -178,8 +178,9 @@ async fn pre_checks(
         return Ok(Pre::Refuse(denied("forbidden")));
     }
     let (scope, org) = scopes(&a.repo);
-    use crate::core::grant_key;
-    let keyed = grant_key::on(me);
+    use crate::core::{grant_key, readiness::Gate};
+    let key = grant_key::gate(me);
+    let keyed = key == Gate::Open;
     let mut q = sqlx::query(grant_key::merge_read(me, s.grant.as_str(), keyed))
         .bind(me)
         .bind(vec![scope.clone(), org])
@@ -189,8 +190,9 @@ async fn pre_checks(
     if keyed {
         q = q.bind(grant_key::turn_principal(pool, grant_key::Kind::Merge, me, cause, None).await?);
     }
-    let grant = q.fetch_optional(pool).await?;
-    if grant.is_none() {
+    // 가를 준비가 끝나지 않았으면 허가가 없는 것이다.
+    let granted = key != Gate::Waiting && q.fetch_optional(pool).await?.is_some();
+    if !granted {
         crate::write::record_audit(
             pool,
             crate::write::AuditEntry {

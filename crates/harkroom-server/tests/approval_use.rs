@@ -536,7 +536,7 @@ async fn already_granted_means_the_seven_day_rule_is_carried() {
     e.week(&e.alice, "repo.merge", "").await;
     assert!(e.already(&b, "merge", 'a').await);
     // 가르면 그 사람의 줄.
-    assert!(grant_key::check(&e.pool).await.unwrap().is_empty());
+    assert!(grant_key::check(&e.pool, &e.pool).await.unwrap().is_empty());
     e.switch("HARKROOM_GRANT_PRINCIPAL", "on").await;
     for (stage, bobs) in [("2", false), ("3", true)] {
         e.bob_stage(stage).await;

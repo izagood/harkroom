@@ -10,6 +10,7 @@
 use super::audience::audience_on;
 use super::grant_key;
 use super::msg_read::{is_uuid, message_by_id};
+use super::readiness::Gate;
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_err};
 use crate::write::{AuditEntry, emit_event, record_audit};
@@ -43,6 +44,8 @@ pub const MERGE_DENIAL_GRANT_PRIVILEGES: &[(&str, &str)] = &[
     ("audit_log", "INSERT"),
 ];
 
+/// 7일 허가를 쓸 준비가 끝나지 않았다 — 설정 화면([`super::account_grant_give`])도 같은 말로 답한다.
+pub const NOT_READY: &str = "7-day approvals are not available on this server yet — allow it once, or try again in a minute";
 const BAD: &str = "agent id and denial id must be uuids";
 const NOT_SESSION: &str = "only a person signed in to the app can grant from a merge card";
 const NOT_OWNER: &str = "only the owner of this agent can grant merge permission";
@@ -178,6 +181,11 @@ async fn grant(write: &PgPool, agent: &str, denial: &str, actor: &str) -> sqlx::
     let Some((id, agent_id, scope, _, _, card, _, _, _, lease)) = d else {
         return Ok(Outcome::Refused(404, "not_found", NOT_FOUND));
     };
+    // 시킨 사람별로 가르는데 아직 그 칸을 확인하지 못했으면 기록을 쓰지 않고 거절한다 — 카드의 [이번 한 번]은 그대로 된다.
+    let key = grant_key::gate(&agent_id);
+    if key == Gate::Waiting {
+        return Ok(Outcome::Refused(409, "not_grantable", NOT_READY));
+    }
     let used: Option<String> = sqlx::query_scalar(USE_SQL)
         .bind(&id)
         .bind(&now)
@@ -188,7 +196,7 @@ async fn grant(write: &PgPool, agent: &str, denial: &str, actor: &str) -> sqlx::
         return Ok(Outcome::Refused(409, "denial_used", USED));
     }
     // 시킨 사람별로 가르면 거절된 그 머지의 임대에서 읽어 적는다. 모르면 표지 값이라 어느 일에도 통하지 않는다.
-    let principal = if grant_key::on(&agent_id) {
+    let principal = if key == Gate::Open {
         let asker = grant_key::merge_asker(&mut *tx, &lease, &agent_id).await?;
         Some(asker.unwrap_or_else(|| grant_key::UNSET.to_owned()))
     } else {
