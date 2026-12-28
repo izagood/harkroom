@@ -263,6 +263,7 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
             .await
         );
         if let Some(label) = hit {
+            db!(super::mcp_login_revoke::on_device_revoked(&mut tx, old).await);
             if let Some(label) = label {
                 row = db!(sqlx::query_scalar(concat!(
                     "update operator set label = $2 where id = $1::uuid returning ",
@@ -309,6 +310,14 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
     let operator = view(&core, &row, None);
     // commit 뒤의 일은 응답을 막지 못한다(security #1025) — 끊기·감사·이벤트가 실패해도 토큰은 돌려준다.
     if let Some((old, _)) = &replaced {
+        // 이름은 멈춤 줄에 적힐 뿐이다 — 못 읽어도 멈춘다.
+        let by: Option<String> =
+            sqlx::query_scalar("select handle from account where id = $1::uuid")
+                .bind(&owner)
+                .fetch_one(&core.pool)
+                .await
+                .ok();
+        super::mcp_login_hand::stop_device(old, by.as_deref().unwrap_or(""));
         core.hub.disconnect(old, 4401, "operator revoked");
     }
     let ip = ip_of(&parts, &core.trust);
@@ -633,17 +642,21 @@ pub async fn revoke(
 ) -> Response {
     let (_, auth, parts) = tri!(body_auth(req).await);
     let me = tri!(require_cap(&core.pool, &auth, "operator.manage", Some(op_target(&id))).await);
+    let mut tx = db!(core.write.begin().await);
     let hit: Option<String> = db!(
         sqlx::query_scalar(
             "update operator set revoked_at = now() where id = $1::uuid and revoked_at is null returning id::text"
         )
         .bind(&id)
-        .fetch_optional(&core.write)
+        .fetch_optional(&mut *tx)
         .await
     );
     if hit.is_none() {
         return not_found();
     }
+    db!(super::mcp_login_revoke::on_device_revoked(&mut tx, &id).await);
+    db!(tx.commit().await);
+    super::mcp_login_hand::stop_device(&id, &me.handle);
     record_audit(
         &core.write,
         AuditEntry {

@@ -244,7 +244,14 @@ async fn keep_once(
                 turn.provider.as_str(),
                 turn.client_id.as_str(),
             );
-            revoke::queue_late(&mut tx, &ctx.b, login, issued).await?;
+            revoke::queue_late(
+                &mut tx,
+                &ctx.b,
+                login,
+                turn.with.client_secret.as_ref(),
+                issued,
+            )
+            .await?;
             Refreshed::Gone
         }
     };
@@ -293,8 +300,19 @@ pub async fn run_idle(ctx: &Ctx) -> Result<usize, StoreError> {
     .await?;
     let mut n = 0;
     for (id, no) in due {
-        if let Refreshed::New(_) = refresh(ctx, &id, no).await? {
-            n += 1;
+        // 연결 하나의 오류로 뒤의 연결을 건너뛰지 않는다. 오류 난 줄이 계속 앞에 서지 않게 잠깐 미룬다.
+        match refresh(ctx, &id, no).await {
+            Ok(Refreshed::New(_)) => n += 1,
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("mcp login refresh {id}: {e}");
+                let put_off = "update mcp_login set refresh_not_before = now() + interval '1 hour' \
+                                where id = $1::uuid and ended_at is null and token_no = $2";
+                let r = sqlx::query(put_off).bind(&id).bind(no).execute(&ctx.pool);
+                if let Err(e) = r.await {
+                    eprintln!("mcp login refresh {id}: {}", crate::db_trace::kind(&e));
+                }
+            }
         }
     }
     Ok(n)

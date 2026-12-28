@@ -182,7 +182,7 @@ pub async fn revoke(
     w: &Wire,
     p: &Provider,
     token: &Token,
-    client_id: &str,
+    client: (&str, Option<&Token>),
     is_refresh: bool,
 ) -> Revoked {
     let r = match p.revoke {
@@ -193,11 +193,14 @@ pub async fn revoke(
             } else {
                 "access_token"
             };
-            let f = [
+            let mut f = vec![
                 ("token", token.expose()),
                 ("token_type_hint", hint),
-                ("client_id", client_id),
+                ("client_id", client.0),
             ];
+            if let Some(s) = client.1 {
+                f.push(("client_secret", s.expose()));
+            }
             form(w, p, u, None, &f).await
         }
     };

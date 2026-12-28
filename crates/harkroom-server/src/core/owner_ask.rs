@@ -222,11 +222,15 @@ pub async fn work_of(pool: &PgPool, agent: &str, lease: &str) -> sqlx::Result<Wo
 }
 
 /// [`work_of`] 의 몸통 — 스위치를 보지 않는다(시험이 직접 부른다).
-pub async fn read_work(pool: &PgPool, agent: &str, lease: &str) -> sqlx::Result<Work> {
+pub async fn read_work(
+    db: impl sqlx::PgExecutor<'_>,
+    agent: &str,
+    lease: &str,
+) -> sqlx::Result<Work> {
     let row: WorkRow = sqlx::query_as(work_sql())
         .bind(lease)
         .bind(agent)
-        .fetch_one(pool)
+        .fetch_one(db)
         .await?;
     let (principal, owner, channel, thread, cause, branch, traced, card, wrote, automation, others) =
         row;

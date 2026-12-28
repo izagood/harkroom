@@ -837,17 +837,22 @@ async fn patch_native(
                 .fetch_all(&mut *tx)
                 .await?;
             super::use_grant_revoke::detach_mcp_servers(&mut tx, id, &detached).await?;
-            let mut changed = !detached.is_empty();
+            let mut added_names: Vec<String> = Vec::new();
             for n in names {
                 let added = sqlx::query("insert into agent_mcp_server (agent_id, name) values ($1::uuid, $2) on conflict do nothing")
                     .bind(id)
                     .bind(n)
                     .execute(&mut *tx)
                     .await?;
-                changed |= added.rows_affected() > 0;
+                if added.rows_affected() > 0 {
+                    added_names.push(n.clone());
+                }
             }
+            let changed = !detached.is_empty() || !added_names.is_empty();
             // 새 목록과 함께 커밋한다 — 뒤에서 실패하거나 요청이 끊겨도 새 MCP 가 옛 자격 범위나 정지되지 않은 비밀 부여와 함께 남지 않게.
             if changed {
+                super::mcp_login_hand::halt(&mut tx, id, &me.id, human_session).await?;
+                super::mcp_login_hand::note_enabled(&mut tx, id, &added_names, &me.id, human_session).await?;
                 let scopes: Map<String, Value> = ["invokeScope", "credentialScope"]
                     .into_iter()
                     .filter_map(|k| Some((k.to_owned(), m.get(k)?.clone())))
@@ -1006,9 +1011,9 @@ async fn patch_native(
         }
     } else {
         let r = if m.contains_key("ownerAccountId") {
-            save_with_owner(write, id, m, &me.id).await
+            save_with_owner(write, id, m, &me.id, (&me.handle, human_session)).await
         } else {
-            upsert_config(write, id, m).await
+            save_config(write, id, m, &me.id, human_session).await
         };
         if let Err(e) = r {
             return crate::directory::internal(e);
@@ -1170,11 +1175,12 @@ async fn save_with_receive(
         }
     }
     let defn = definition_changed(before, &after);
-    upsert_config(&mut *tx, id, m).await?;
+    upsert_halting(&mut tx, id, m, &who.me.id, human_session).await?;
     if defn.is_empty() {
         ap::apply(&mut tx, who, revision, &rows, &change).await?;
     } else {
         ap::write_settings(&mut tx, &rows, &change).await?;
+        super::mcp_login_hand::halt(&mut tx, id, &who.me.id, human_session).await?;
         let n = already
             + suspend_for_definition(&mut *tx, id, &who.me.id, human_session, &defn).await?;
         // 엄격한 규칙은 바꾼 사람의 허락까지 멈춘다 — 주인 알림에는 실제로 멈춘 수를 적는다.
@@ -1199,6 +1205,7 @@ async fn save_with_owner(
     id: &str,
     m: &Map<String, Value>,
     by: &str,
+    (by_handle, human_session): (&str, bool),
 ) -> sqlx::Result<()> {
     let mut tx = write.begin().await?;
     super::use_grant_revoke::lock(&mut tx).await?;
@@ -1211,12 +1218,63 @@ async fn save_with_owner(
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;
-    upsert_config(&mut *tx, id, m).await?;
+    upsert_halting(&mut tx, id, m, by, human_session).await?;
     let old_owner = before.as_ref().and_then(|(o, _)| o.as_deref());
+    let now_owner: Option<String> = sqlx::query_scalar(
+        "select owner_account_id::text from agent_config where account_id = $1::uuid",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let sessions = if now_owner.as_deref() == old_owner {
+        vec![]
+    } else {
+        super::mcp_login_hand::owner_changed(&mut tx, id).await?
+    };
     super::use_grant_revoke::revoke_on_new_owner(&mut tx, id, old_owner, Some(by)).await?;
     if let Some(b) = before {
         super::shared_instructions_apply::reset_on_new_owner(&mut tx, id, b).await?;
     }
+    if sessions.is_empty() {
+        return tx.commit().await;
+    }
+    // 커밋과 멈춤을 한 일로 — 요청이 끊겨도 멈춤까지 간다.
+    let by = by_handle.to_owned();
+    super::agent_disable::detached(async move {
+        tx.commit().await?;
+        super::mcp_login_hand::stop(&sessions, &by);
+        Ok(())
+    })
+    .await
+    .unwrap_or(Err(sqlx::Error::WorkerCrashed))
+}
+
+/// 설정 칸을 쓰고, 정의가 실제로 바뀌었으면 같은 트랜잭션에서 서버 로그인 도구를 멈춘다(책임자의 로그인 세션이면 그대로 둔다).
+async fn upsert_halting(
+    tx: &mut sqlx::PgConnection,
+    id: &str,
+    m: &Map<String, Value>,
+    by: &str,
+    human_session: bool,
+) -> sqlx::Result<()> {
+    use super::mcp_login_hand as hand;
+    let before = hand::definition(tx, id).await?;
+    upsert_config(&mut *tx, id, m).await?;
+    if before != hand::definition(tx, id).await? {
+        hand::halt(tx, id, by, human_session).await?;
+    }
+    Ok(())
+}
+
+async fn save_config(
+    write: &PgPool,
+    id: &str,
+    m: &Map<String, Value>,
+    by: &str,
+    human_session: bool,
+) -> sqlx::Result<()> {
+    let mut tx = write.begin().await?;
+    upsert_halting(&mut tx, id, m, by, human_session).await?;
     tx.commit().await
 }
 

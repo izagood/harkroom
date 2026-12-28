@@ -293,6 +293,8 @@ pub async fn apply(
             .execute(&mut *conn)
             .await?
             .rows_affected();
+        // 이 길은 사람의 로그인 세션만 온다.
+        super::mcp_login_hand::halt(conn, &r.id, &who.me.id, true).await?;
         suspended_audit(conn, who, &r.id, revision, &["sharedInstructions"], n).await?;
     }
     Ok(())
