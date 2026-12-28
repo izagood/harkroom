@@ -1402,7 +1402,7 @@ export const en = {
   'agentTurns.startUnknown': 'start time unknown',
   // 본문 머리글의 한 줄. 가장 오래된 턴을 함께 적는다 — 목록을 다 읽기 전에 "지금 급한가"를
   // 판단하게 하는 숫자가 그것이다.
-  'agentTurns.subline': 'Tasks: {n} · Threads: {threads}',
+  'agentTurns.subline': 'Agents: {agents} · Tasks: {n} · Threads: {threads}',
   'agentTurns.terminal': 'Watch',
   'agentTurns.waitingTitle': 'This turn is waiting for you in the terminal — click to open it',
   'gate.title': '{handle} is waiting in the terminal',
@@ -6187,6 +6187,13 @@ export const en = {
    * 레일 다섯 칸. `…Name` 은 접근 이름·툴팁이고 나머지는 그림 아래 11px 한 줄이다.
    * 라벨 폭은 54px 안에 들어야 한다 — 새 언어를 더하면 가장 긴 라벨을 다시 잰다(`Rail.tsx`).
    */
+  /** 「에이전트」 칸의 수(이름 뒤에 붙는 조각)와 마우스 올림 창. */
+  'rail.agents.working': '{count} working',
+  'rail.agents.unknown': 'number working unknown',
+  'rail.agents.title': { one: '{count} agent working', other: '{count} agents working' },
+  'rail.agents.row': { one: '{places} place · {time}', other: '{places} places · {time}' },
+  'rail.agents.more': '{count} more',
+  'rail.agents.hint': 'Click to open Agents',
   'rail.cell.home': 'Home',
   'rail.cell.homeName': 'Home',
   'rail.cell.dm': 'DM',
