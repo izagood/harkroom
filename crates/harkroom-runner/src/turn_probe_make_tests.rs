@@ -15,6 +15,7 @@ fn no_report(_s: &[String], _t: i64) {}
 
 fn ctx(tag: &str, seq: i64, at: i64) -> LoopCtx {
     LoopCtx {
+        workspace_dir: None,
         turn_id: format!("turn-{tag}"),
         session_id: Some(format!("sess-{tag}")),
         turn_started_at_ms: at,

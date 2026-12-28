@@ -177,12 +177,12 @@ fn t1_session_dir_tool_results_and_subagents_masked_symlinks_and_depth_skipped()
 }
 
 #[test]
-fn over_64mb_skipped_with_path_reported() {
+fn oversized_file_skipped_with_path_reported() {
     let v = value();
     let dir = tmpdir("big");
     let big = dir.join("big.txt");
     let f = fs::File::create(&big).unwrap();
-    f.set_len(SCRUB_MAX_FILE_BYTES + 1).unwrap(); // 희소 파일
+    f.set_len(SCRUB_MAX_STREAM_BYTES + 1).unwrap(); // 희소 파일
     let mut skipped = Vec::new();
     assert_eq!(
         scrub_path(
@@ -278,4 +278,49 @@ fn middle_failure_does_not_stop_later_files() {
             failed: 1
         }
     );
+}
+
+/// 64MB 를 넘는 기록도 조각 경계에 걸친 값까지 제자리에서 가린다 — 크기와 나머지 바이트는 그대로다.
+#[test]
+fn oversized_record_is_masked_in_place() {
+    let v = value();
+    let needles = scrub_needles(v.as_bytes());
+    let dir = tmpdir("big");
+    let f = dir.join("big.jsonl");
+    let mut body = vec![b'x'; usize::try_from(SCRUB_MAX_FILE_BYTES).unwrap() + 100];
+    let label = format!("\"linkSecret\":\"{}\"", "Q".repeat(32));
+    // 조각 경계(4MiB 와 그 근처)를 촘촘히 지난다.
+    let mut at = 4 * 1024 * 1024 - 3 * (v.len() + label.len());
+    for _ in 0..6 {
+        body[at..at + v.len()].copy_from_slice(v.as_bytes());
+        at += v.len() + 1;
+        body[at..at + label.len()].copy_from_slice(label.as_bytes());
+        at += label.len() + 1;
+    }
+    let end = body.len() - v.len();
+    body[end..].copy_from_slice(v.as_bytes());
+    fs::write(&f, &body).unwrap();
+    let labeled = crate::link_secrets::labeled_needles(std::slice::from_ref(&f));
+    assert!(labeled.contains(&"Q".repeat(32)));
+    let all = merge_needles([needles, labeled]);
+    let t = scrub_path(&f, &all, &mut |_| panic!("건너뛰었다"), &mut |_, _| {});
+    assert_eq!((t.replaced, t.failed), (13, 0));
+    let mut want = body;
+    mask_bytes(&mut want, &all);
+    assert!(fs::read(&f).unwrap() == want);
+    assert!(!contains_any(&f, &all).unwrap());
+}
+
+/// 따옴표가 든 값이 JSON 속 JSON 에 적혀도 가려진다.
+#[test]
+fn nested_json_escapes_are_masked() {
+    let v = "fake \"quoted\" value-0123456789";
+    let one = serde_json::json!({"o": v}).to_string();
+    let two = serde_json::json!({"o": one}).to_string();
+    let three = serde_json::json!({"o": two}).to_string();
+    for text in [one, two, three] {
+        let (got, n) = scrub_text(&text, &scrub_needles(v.as_bytes()));
+        assert_eq!(n, 1);
+        assert!(!got.contains("quoted"));
+    }
 }

@@ -144,7 +144,7 @@ fn code_mentions_are_not_values() {
         r#"{"linkSecret":"***"}"#,
         &format!("linkSecret: {}", "x".repeat(33)),
     ] {
-        labeled_values(s.as_bytes(), &mut out);
+        labeled_values(s.as_bytes(), s.len(), &mut out);
     }
     assert!(out.is_empty(), "{}개", out.len());
 }

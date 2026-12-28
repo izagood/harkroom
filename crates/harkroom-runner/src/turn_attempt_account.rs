@@ -58,6 +58,7 @@ impl AttemptAccount {
             omp_home: omp_home.map(Path::to_path_buf),
             codex_home: codex_home.map(Path::to_path_buf),
             pi_home: None,
+            opencode_home: None,
         }
     }
 }

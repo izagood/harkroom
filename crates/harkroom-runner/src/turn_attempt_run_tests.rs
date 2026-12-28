@@ -154,6 +154,7 @@ impl AttemptParts for Parts {
             ..Seen::default()
         });
         Ok(AttemptPrep {
+            workspace_dir: None,
             key: "k".into(),
             cause: "m1".into(),
             secrets: self.secrets,

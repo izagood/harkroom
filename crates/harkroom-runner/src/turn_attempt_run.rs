@@ -51,6 +51,7 @@ pub struct OwnedHomes {
     pub omp_home: Option<PathBuf>,
     pub codex_home: Option<PathBuf>,
     pub pi_home: Option<PathBuf>,
+    pub opencode_home: Option<PathBuf>,
 }
 
 impl OwnedHomes {
@@ -61,6 +62,7 @@ impl OwnedHomes {
             omp_home: self.omp_home.as_deref(),
             codex_home: self.codex_home.as_deref(),
             pi_home: self.pi_home.as_deref(),
+            opencode_home: self.opencode_home.as_deref(),
         }
     }
 }
@@ -79,6 +81,8 @@ pub struct AttemptPrep {
     /// 이 멘션이 받은 임대 id — 턴 끝 토큰 줄 꼬리표(F1c-5). 임대 없는 턴은 `None`.
     pub lease_id: Option<String>,
     pub session_id: Option<String>,
+    /// 이 턴의 작업 폴더 — 세션 id 를 모르는 턴의 기록을 여기서 돈 세션으로 찾는다.
+    pub workspace_dir: Option<PathBuf>,
     pub homes: OwnedHomes,
     /// lane 턴의 키 받기 전 판정 재료([`lane_preflight`]). lane 턴인데 `None` 이면 배선 빠짐 — 받지 않고 `lane_setup` 으로 접는다.
     pub lane_pre: Option<LanePre>,
@@ -500,6 +504,7 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
             scrub: RecordScrub {
                 key: &prep.key,
                 session_id: prep.session_id.as_deref(),
+                cwd: prep.workspace_dir.as_deref(),
                 homes: prep.homes.view(),
                 lease_id: prep.lease_id.as_deref(),
             },

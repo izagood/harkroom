@@ -32,6 +32,8 @@ base64 = "=0.23.1"
 sha2 = { version = "=0.10.9", default-features = false }
 # 기록 가리기의 부분열 찾기(secret_scrub.rs). regex 가 이미 끌어오는 판이다.
 memchr = "=2.8.3"
+# codex·opencode 는 기록을 SQLite 에 둔다(late_records.rs). 시스템 라이브러리에 기대지 않게 함께 짓는다.
+rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled", "functions"] }
 regex = { version = "=1.13.1", default-features = false, features = ["std", "unicode"] }
 # 프롬프트 표식 판정의 NFKC 접기(prompt.rs `fold_compat`, 정본 `.normalize('NFKC')`). server·bus lock 에 이미 있는 판이다(tinyvec 1.13.3 포함).
 unicode-normalization = "=0.1.26"
