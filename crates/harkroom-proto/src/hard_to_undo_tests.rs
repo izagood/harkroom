@@ -1825,6 +1825,96 @@ fn a_group_receives_what_is_written_before_it() {
 }
 
 #[test]
+fn what_a_group_takes_does_not_hide_the_outer_input() {
+    for line in [
+        "echo in | { ( psql -h prod ); } <<< 'delete from t'",
+        "echo in | if true; then ( psql -h prod ); fi <<< 'delete from t'",
+        "echo in | { time ( psql -h prod ); } <<< 'delete from t'",
+        "{ ls; ! <<< a || psql -h prod; } <<< 'delete from t'",
+        "{ ls; ! <<< a || ( psql -h prod ); } <<< 'delete from t'",
+        "{ time <<< a & psql -h prod; } <<< 'delete from t'",
+        "{ time <<< a; ( psql -h prod ); } <<< 'delete from t'",
+        "<<< a { psql -h prod; } <<< 'delete from t'",
+        "if true; then psql -h prod; if [[ a ]] { ls; }; ls; fi <<< 'delete from t'",
+        "if true; then psql -h prod; if [[ a ]] { ls; } else { ls; }; ls; fi <<< 'delete from t'",
+    ] {
+        asks(line, "sql_change");
+    }
+    clear("<<< 'delete from t' function () { ls; } || psql -h prod");
+    clear("<<< 'delete from t' function () ls; psql -h prod");
+    // 이어지지 않은 명령은 앞의 글을 받지 않는다.
+    clear("echo 'delete from t' | time; ( psql -h prod )");
+    clear("<<< 'delete from t' ! || ( psql -h prod )");
+}
+
+#[test]
+fn an_unnamed_function_receives_what_is_before_it() {
+    for line in [
+        "echo 'delete from t' | function () { psql -h prod; }",
+        "echo 'delete from t' | function ()\n{ psql -h prod; }",
+        "echo 'delete from t' | function () psql -h prod",
+        "echo 'delete from t' | function () time ( psql -h prod )",
+        "<<< 'delete from t' function () { ls; psql -h prod; }",
+        "<<< 'delete from t' () time ( psql -h prod )",
+        "<<< 'delete from t' () time { ls; psql -h prod; }",
+        "<<< 'delete from t' function () ls || psql -h prod",
+        "echo 'delete from t' | function () ( ls ) && psql -h prod",
+        "echo 'delete from t' | function () time ! <<< a || ( psql -h prod )",
+        "{ <<< a function () ls; psql -h prod; } <<< 'delete from t'",
+        "{ <<< a function () ls & psql -h prod; } <<< 'delete from t'",
+    ] {
+        asks(line, "sql_change");
+    }
+}
+
+#[test]
+fn inputs_written_twice_are_all_read() {
+    for line in [
+        "psql -h prod <<< a <<< 'delete from t'",
+        "psql -h prod <<< 'delete from t' <<< a",
+        "psql -h prod <<< a <<E\ndelete from t\nE",
+        "echo 'delete from t' | <<< a cat | psql -h prod",
+        "echo 'delete from t' | cat <<< a | psql -h prod",
+        "echo 'delete from t' | time <<< a cat | psql -h prod",
+        "echo 'delete from t' | function () <<< a cat | psql -h prod",
+        "echo 'delete from t' | <<< a cat | <<< b cat | psql -h prod",
+    ] {
+        asks(line, "sql_change");
+    }
+    // 셸에 따라, 또는 묶음의 끝에 적은 것에 따라 다른 글이 나간다.
+    for line in [
+        "echo a | <<< b cat | psql -h prod",
+        "<<< a { cat | psql -h prod; } <<< 'delete from t'",
+    ] {
+        assert_eq!(verdict(line).answer, Answer::Unread, "{line}");
+    }
+}
+
+#[test]
+fn long_inputs_are_not_copied_for_every_group() {
+    let long = "x".repeat(30_000);
+    for line in [
+        format!(
+            "{}{} <<< {long}",
+            "<<< a { ls; ".repeat(2_000),
+            "} ".repeat(2_000)
+        ),
+        format!("echo {long}{}", " | <<< a cat".repeat(2_500)),
+        format!(
+            "{}echo {long}{}",
+            "( ".repeat(4_000),
+            ") | cat".repeat(4_000)
+        ),
+    ] {
+        // 이어 붙이는 양이 상한을 넘으면 그만 읽고 묻는다.
+        assert_eq!(verdict(&line).answer, Answer::Ask);
+    }
+    // 묶음이 많아도 글을 나눠 쓰므로 상한에 걸리지 않는다.
+    let shared = format!("<<< {long} {}ls;{}", "{ ".repeat(5_000), " }".repeat(5_000));
+    assert_ne!(verdict(&shared).why, Some(Why::TooMuch));
+}
+
+#[test]
 fn commands_after_a_brace_or_bracket_are_judged() {
     for line in [
         "{ ls; } always { rm -rf /srv; }",
