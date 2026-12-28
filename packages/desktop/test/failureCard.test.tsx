@@ -188,7 +188,7 @@ describe('FailureCard — 폴더 신뢰·늦은 시작·풀림', () => {
   it('폴더 신뢰: 터미널을 못 여는 사람에게는 소유자가 답한다고 말한다', () => {
     render(<MessageItem message={failMsg(failMeta({ retryable: false, code: 'folder_trust' }), CODEX)} />);
     expect(screen.queryByTestId('terminal-chip-primary')).toBeNull();
-    expect(screen.getByTestId('folder-trust-owner-answers').textContent).toBe('소유자가 이 에이전트를 돌리는 맥의 터미널에서 답해야 합니다');
+    expect(screen.getByTestId('folder-trust-owner-answers').textContent).toBe('책임자가 이 에이전트를 돌리는 맥의 터미널에서 답해야 합니다');
   });
   it('늦은 시작: 회색 조용한 카드, 제목·줄과 [터미널 보기] 하나뿐', () => {
     render(<MessageItem message={failMsg(failMeta({ retryable: true, code: 'slow_start', what: '러너 문구' }))} />);

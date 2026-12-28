@@ -98,6 +98,26 @@ describe('채널 알림 수준 — 알림', () => {
     expect(n.sent[0]!.body).toBe('점심 뭐 먹지');
   });
 
+  it('지운 계정의 난수 이름은 제목에 싣지 않는다 — 글쓴이도 DM 상대도', async () => {
+    setFocus(false);
+    const n = fakeNotifier();
+    const { callbacks } = await started(n, [entry(1, 'm1', 'd1')], [pref('d1', 'all')]);
+    const { accounts } = useAppStore.getState();
+    useAppStore.getState().set({
+      accounts: { ...accounts, u2: { ...accounts.u2!, handle: 'deleted-6e73a89f', deleted: true } },
+      dms: [{ id: 'd1', memberIds: ['u1', 'u2'] }] as never,
+    });
+    callbacks.current!.onEvent({ type: 'message.created', message: msg('m9', 'd1', 9, '안녕', 'u2'), audience: 'all' });
+    await drained();
+    useAppStore.getState().upsertMessages('d1', [msg('m1', 'd1', 1, '이것 좀 봐줘', 'u2')]);
+    callbacks.current!.onEvent({ type: 'inbox.updated', accountId: 'u1' });
+    await vi.waitFor(() => expect(n.sent).toHaveLength(2));
+    for (const { title } of n.sent) {
+      expect(title).toMatch(/^(Deleted agent|지운 에이전트) .*(Deleted agent|지운 에이전트)/);
+      expect(title).not.toContain('deleted-');
+    }
+  });
+
   // #542: 일반 메시지 경로도 목적지를 싣는다. 멘션 경로와 재료가 달라(`InboxEntry` 아니라
   // `MessageRow`) 한쪽만 배선하는 사고가 실제로 가능한 자리다.
   it("'all' 로 온 일반 메시지도 목적지를 싣는다", async () => {

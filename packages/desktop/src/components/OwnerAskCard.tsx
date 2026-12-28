@@ -67,7 +67,7 @@ export function OwnerAskCard({ message, ask }: { message: MessageRow; ask: Owner
   const owner = nameOf(accounts, ask.ownerId, t);
   const asker = <Person accounts={accounts} id={ask.askerId} />;
   return (
-    <CardFrame origin="server_grant" ownerName={owner}>
+    <CardFrame origin="server_grant" grantCaption={t('ownerAsk.caption', { owner })}>
       <section data-testid="owner-ask-card" data-status={ask.status} data-owner={isOwner}>
         <h4 className="text-body font-semibold text-fg">{t(`ownerAsk.${isOwner ? 'ownerTitle' : 'title'}.${ask.kind}`, { agent, owner })}</h4>
         {isOwner
