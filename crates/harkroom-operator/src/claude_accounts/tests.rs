@@ -377,6 +377,29 @@ fn remove_account_deletes_dir_keychain_and_order() {
 }
 
 #[test]
+fn remove_pool_keeps_the_marker_when_a_scan_lands_mid_delete() {
+    let d = tmpdir("rm-scan");
+    fs::create_dir_all(d.join("work/a")).unwrap();
+    let (p, _) = port(&d, false);
+    let marker = d.join(".removed-pools/work");
+    p.remove_pool_with("work", |dir| {
+        // 폴더가 남아 있을 때 낀 풀 훑기가 하는 일.
+        assert!(marker.exists());
+        harkroom_accounts::unmark_pool_removed(&d, "work");
+        fs::remove_dir_all(dir)
+    })
+    .unwrap();
+    assert!(marker.exists());
+
+    // 못 지웠으면 표식도 남지 않는다.
+    fs::create_dir_all(d.join("work/a")).unwrap();
+    p.remove_pool_with("work", |_| Err(std::io::Error::other("x")))
+        .unwrap_err();
+    assert!(!marker.exists());
+    fs::remove_dir_all(d).ok();
+}
+
+#[test]
 fn move_flat_account_into_pool() {
     let d = tmpdir("mv");
     fs::create_dir_all(d.join("a")).unwrap();
