@@ -41,6 +41,7 @@ fn bytes(total: Option<u64>, free: Option<u64>) -> Option<Value> {
 }
 
 /// 박동 본문. 순수 함수 — 잰 값만 받는다.
+#[allow(clippy::too_many_arguments)] // 칸마다 인자 하나 — 부르는 곳이 `measure_now` 하나다.
 pub fn build(
     started_at: &str,
     os: &str,
