@@ -158,6 +158,30 @@ fn names_scope(target: &str) -> bool {
         .is_some_and(|w| SCOPE_WORDS.iter().any(|s| w.starts_with(s)))
 }
 
+/// 「이번에」 뒤에서 지난 일을 꾸미는 말 — 있으면 「이번에」는 때를 가리킬 뿐이다. 여기 없는 말은 한 번만으로 읽는다(허락이 좁아지는 쪽).
+const PAST_WORDS: [&str; 10] = [
+    "올린",
+    "말한",
+    "요청한",
+    "부탁한",
+    "보낸",
+    "만든",
+    "고친",
+    "바꾼",
+    "추가한",
+    "세운",
+];
+
+/// 「이번에」와 승인하는 말 사이에 「올린」처럼 지난 일을 꾸미는 말이 있는가.
+fn names_past_item(rest: &str) -> bool {
+    let end = ["승인", "허락", "머지", "진행", "approve"]
+        .iter()
+        .filter_map(|w| rest.find(w))
+        .min()
+        .unwrap_or(rest.len());
+    rest[..end].split(is_js_ws).any(|w| PAST_WORDS.contains(&w))
+}
+
 /// 한 번만 허락한다는 말이 있는가. 낱말([`ONCE_WORD`])이 없어도 「이·이번 + 대상 + 만」 꼴이면 그렇게 읽는다.
 fn says_once(s: &str) -> bool {
     if ONCE_WORD.is_match(s) {
@@ -191,13 +215,14 @@ fn says_once(s: &str) -> bool {
                     || JI_NOUNS.iter().any(|n| target.ends_with(n));
                 particle && !names_scope(target)
             });
-            // 「이번에 올린 거」의 「이번에」는 때를 가리킬 뿐이다.
             let round = this.ends_with('번')
                 && !rest.starts_with('에')
                 && THIS_ROUND_AT
                     .captures(rest)
                     .is_some_and(|m| !names_scope(&m[1]));
-            if only || round {
+            let this_time = this.ends_with('번')
+                && rest.strip_prefix('에').is_some_and(|r| !names_past_item(r));
+            if only || round || this_time {
                 return true;
             }
         }
@@ -664,6 +689,11 @@ mod tests {
             "이번에 그냥 이거 승인",
             "이번에 내가 바로 승인",
             "이번에도 승인",
+            "이번에 배포 승인",
+            "이번에 PR 승인",
+            "이번에 이 명령 실행 승인",
+            "이번에 우선 승인",
+            "이번에 두 개 승인",
             "이 메시지만 승인",
             "이 페이지만 승인",
             "이 이미지만 승인",
@@ -716,6 +746,7 @@ mod tests {
             "이번에 그 올린 거 승인",
             "이번에 다 올린 거 승인",
             "이번에 내가 올린 거 승인",
+            "이번에 요청한 명령 승인",
             "이 명령 승인",
             "이 채널만 승인",
             "이 위임장만 승인",
