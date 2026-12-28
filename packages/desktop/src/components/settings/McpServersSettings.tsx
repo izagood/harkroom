@@ -18,6 +18,8 @@ import type { AgentView, McpServerRow, OperatorView } from '@harkroom/shared';
 import type { OperatorMcpEntry } from '@harkroom/shared/daemonProtocol';
 import { hasOperatorLocalSurface, listLocalMcpServers, removeLocalMcpServer } from '../../lib/operatorLocal';
 import { useMcpSignIn } from './McpLocalAuth';
+import { McpServerLogin, useMcpLogins } from './McpServerLogin';
+import { isServerLoginTool } from '../../lib/mcpServerLogin';
 import { Button } from './primitives';
 import { Tag } from './rows';
 import { McpServerDialog, clientIdTail, type McpDialogMode } from './McpServerDialog';
@@ -382,6 +384,8 @@ export function McpServersSection() {
   const owned = useOwnedOperators();
   const baseUrl = useActiveBaseUrl();
   const remotes: OperatorView[] = owned && localOperatorId !== 'unknown' ? owned.filter((o) => o.id !== localOperatorId) : [];
+  /** 서버가 맡는 로그인(slack·jira) — 이 서버가 하지 않으면 `view` 가 없고 화면은 기기 칸 그대로다. */
+  const logins = useMcpLogins();
   /** 이름을 켠 에이전트 전부(어느 operator 든) — 커뮤니티 삭제는 모든 operator 에서 이름이 빠진다. */
   const onAnywhere = (name: string): string[] | null =>
     agents ? agents.filter((a) => (a.mcpServers ?? []).includes(name)).map((a) => a.displayName || a.handle) : null;
@@ -442,6 +446,11 @@ export function McpServersSection() {
   };
 
   const registry = Array.isArray(rows) ? rows : [];
+  /** 앱에서만 로그인을 받을 수 있다. */
+  const loginView = hasOperatorLocalSurface() ? logins.view : null;
+  const byServer = (name: string) => loginView !== null && isServerLoginTool(name);
+  /** 기기 칸을 세우는 도구. */
+  const onDevices = registry.filter((row) => !byServer(row.name));
   const cellsOf = (row: McpServerRow): McpOperatorCell[] => [
     ...(local ? [{ key: 'local', label: t('mcpServers.cell.thisMac'), local: true, entry: localEntry(row.name), agents: onHere(row.name) }] : []),
     ...remotes.map((op) => ({ key: op.id, label: operatorDisplayName(op), local: false, op, entry: undefined, agents: onAt(op.id, row.name) })),
@@ -453,8 +462,8 @@ export function McpServersSection() {
   /** 원격 칸 안내는 원격 칸이 처음 나오는 줄에 한 번만(시안 D10). */
   const isSilent = (op: OperatorView, name: string) => ['unknown', 'offline'].includes(remoteMcpState(op, name).kind);
   /** 어느 도구의 상태도 모르는 기기 — 도구마다 되풀이하지 않고 목록 아래에 한 번만 적는다. */
-  const allSilent = registry.length > 0 ? remotes.filter((op) => registry.every((row) => isSilent(op, row.name))) : [];
-  const firstRemoteRow = registry.find((row) => remotes.some((op) => !isSilent(op, row.name)))?.name;
+  const allSilent = onDevices.length > 0 ? remotes.filter((op) => onDevices.every((row) => isSilent(op, row.name))) : [];
+  const firstRemoteRow = onDevices.find((row) => remotes.some((op) => !isSilent(op, row.name)))?.name;
   const canAdd = canEdit || (hasOperatorLocalSurface() && registry.length > 0);
 
   return (
@@ -466,7 +475,7 @@ export function McpServersSection() {
             <Button testId="mcp-server-add-open" onClick={() => { setError(null); setDialog({ kind: 'add' }); }}>{t('mcpServers.addOpen')}</Button>
           )}
         </div>
-        <p className="mb-2 break-keep text-meta text-fg-muted" data-testid="mcp-servers-description">{remotes.length > 0 ? t('mcpServers.descriptionOperators') : t('mcpServers.descriptionHere')}</p>
+        <p className="mb-2 break-keep text-meta text-fg-muted" data-testid="mcp-servers-description">{registry.some((r) => byServer(r.name)) ? t('mcpLogin.description') : remotes.length > 0 ? t('mcpServers.descriptionOperators') : t('mcpServers.descriptionHere')}</p>
         <div className="divide-y divide-border rounded-card border border-border bg-surface-raised">
           {rows === null && <p className="px-4 py-3 text-meta text-fg-muted">{t('mcpServers.loading')}</p>}
           {rows === 'error' && <p role="alert" className="px-4 py-3 text-meta text-danger">{t('mcpServers.listFailed')}</p>}
@@ -483,6 +492,15 @@ export function McpServersSection() {
             const headItems: MenuItem[] = canEdit
               ? [{ label: t('mcpServers.removeCommunity'), tone: 'danger', onSelect: () => { setError(null); setAlsoLocal(false); setConfirming(row); } }]
               : [];
+            if (loginView && isServerLoginTool(row.name)) {
+              return (
+                <div key={row.name} className={`flex flex-col gap-1 px-4 py-3 transition-colors ${flash === row.name ? 'bg-accent-surface' : ''}`}
+                  data-testid={`mcp-server-${row.name}`} data-flash={flash === row.name ? 'true' : undefined}>
+                  <span className="font-medium text-fg">{row.name}</span>
+                  <McpServerLogin tool={row.name} logins={logins} view={loginView} devices={owned} agents={onAnywhere(row.name)} headItems={headItems} />
+                </div>
+              );
+            }
             return (
               <div key={row.name} className={`flex flex-col gap-2 px-4 py-3 transition-colors ${rowLit ? 'bg-accent-surface' : ''}`}
                 data-testid={`mcp-server-${row.name}`} data-flash={rowLit ? 'true' : undefined}>
@@ -531,7 +549,7 @@ export function McpServersSection() {
               </div>
             );
           })}
-          {allSilent.length > 0 && <div className="px-4 py-3"><SilentDevices testId="mcp-silent" devices={allSilent} agentsOn={(op) => agents?.filter((a) => a.assignment?.operatorId === op.id && registry.some((r) => (a.mcpServers ?? []).includes(r.name))).length ?? 0} /></div>}
+          {allSilent.length > 0 && <div className="px-4 py-3"><SilentDevices testId="mcp-silent" devices={allSilent} agentsOn={(op) => agents?.filter((a) => a.assignment?.operatorId === op.id && onDevices.some((r) => (a.mcpServers ?? []).includes(r.name))).length ?? 0} /></div>}
         </div>
       </section>
 

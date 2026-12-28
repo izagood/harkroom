@@ -223,7 +223,8 @@ async fn audit_with(
 
 const LIST_SQL: &str = "select jsonb_build_object( \
     'logins', coalesce((select jsonb_agg(jsonb_build_object('provider', provider, 'state', state, 'connectedAt', created_at, \
-        'refreshedAt', refreshed_at, 'refreshExpiresAt', refresh_expires_at) order by provider) \
+        'refreshedAt', refreshed_at, 'refreshExpiresAt', refresh_expires_at, \
+        'until', (select max(k.expires_at) from mcp_login_token k where k.login_id = mcp_login.id)) order by provider) \
         from mcp_login where owner_account_id = $1::uuid and ended_at is null), '[]'), \
     'uses', coalesce((select jsonb_agg(provider order by provider) from mcp_login_use where owner_account_id = $1::uuid), '[]'), \
     'cleared', coalesce((select jsonb_agg(jsonb_build_object('provider', d.provider, 'operatorId', d.operator_id, \

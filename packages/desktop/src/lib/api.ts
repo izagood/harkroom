@@ -1440,6 +1440,23 @@ export class ApiClient {
     return this.req('DELETE', `/mcp-servers/${name}`);
   }
 
+  /** 서버가 맡는 MCP 로그인. 그 기능이 꺼진 서버에는 길이 없다(404). */
+  mcpLogins(): Promise<import('./mcpServerLogin').McpLoginsView> {
+    return this.req('GET', '/mcp-logins');
+  }
+  startMcpLogin(tool: string, port: number): Promise<{ authUrl: string; state: string }> {
+    return this.req('POST', `/mcp-logins/${tool}/start`, { port });
+  }
+  finishMcpLogin(tool: string, state: string, code: string): Promise<unknown> {
+    return this.req('POST', `/mcp-logins/${tool}/finish`, { state, code });
+  }
+  disconnectMcpLogin(tool: string): Promise<void> {
+    return this.req('DELETE', `/mcp-logins/${tool}`);
+  }
+  useMcpLogin(tool: string, on: boolean): Promise<void> {
+    return this.req('PUT', `/mcp-logins/${tool}/use`, { on });
+  }
+
   async channelPrefs(): Promise<ChannelPrefRow[]> {
     return (await this.req<{ prefs: ChannelPrefRow[] }>('GET', '/channels/prefs')).prefs;
   }
