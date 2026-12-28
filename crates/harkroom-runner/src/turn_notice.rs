@@ -18,7 +18,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::error_mask::mask_error_details;
+use crate::error_mask::{mask_error_details, mask_url_logins};
 use crate::harness_errors::{MacPermissionState, MacPermissionWait, PermissionDenial};
 use crate::prompt_system::BODY_LIMIT;
 use crate::secret_mask::mask_secret_shapes_as;
@@ -32,7 +32,7 @@ pub const RETRY_REASON_MAX_CHARS: usize = 160;
 /// 정본 `TAIL_FRAGMENT_CHARS` — 비밀 조각 판정 길이.
 pub const TAIL_FRAGMENT_CHARS: usize = 12;
 
-const MASK: &str = "(가림)";
+pub(crate) const MASK: &str = "(가림)";
 /// 비밀 조각이 보여 출력을 통째로 뺄 때의 문장(정본과 같다).
 pub const TAIL_WITHHELD: &str = "(마지막 출력에 비밀 값이 섞여 있어 싣지 않았다)";
 
@@ -92,9 +92,9 @@ pub(crate) fn mask_tokens(text: &str) -> String {
     mask_secret_shapes_as(&t, MASK).into_owned()
 }
 
-/// 오류 문장용 가림 — 토큰 꼴에 주소·메일·조직 id 를 더한다([`mask_error_details`]).
+/// 오류 문장용 가림 — 토큰 꼴에 주소·메일·조직 id·키 이름 뒤의 값을 더한다([`mask_error_details`]).
 fn mask_error_text(text: &str) -> String {
-    mask_error_details(&mask_tokens(text))
+    mask_error_details(&mask_tokens(&mask_url_logins(text)))
 }
 
 fn char_tail(text: &str, max: usize) -> Option<&str> {
