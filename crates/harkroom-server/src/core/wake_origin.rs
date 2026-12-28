@@ -293,6 +293,11 @@ pub const MARK_WORK_PRIVILEGES: &[(&str, &str)] = &[
     // 담당이 꺼져 있던 때(287)를 읽는다.
     ("account.disabled_at", "SELECT"),
     ("account.last_off_at", "SELECT"),
+    // 멈춤의 감사 줄을 읽는다.
+    ("audit_log.action", "SELECT"),
+    ("audit_log.target", "SELECT"),
+    ("audit_log.at", "SELECT"),
+    ("audit_log.detail", "SELECT"),
 ];
 
 static READY: AtomicBool = AtomicBool::new(false);
@@ -509,7 +514,7 @@ macro_rules! need_seen {
             heirs!(),
             ") h where n.strict or i.closed_at >= pick.at) x), \
              seen as (\
-               select n.strict, pick.at, k.canceled_at, a.disabled_at, i.closed_at, \
+               select k.id, n.strict, pick.at, k.canceled_at, a.disabled_at, i.closed_at, \
                       case when k.created_at <= a.last_off_at then a.last_off_at end as off_at, \
                       a.id is not null and (k.delegation_id is null or (i.delegation_id is not null and (i.outcome is null \
                         or i.outcome in ('canceled', 'timeout', 'reported', 'done', 'failed', 'closed')))) as known, \
@@ -701,8 +706,58 @@ pub const SWEPT_WORK_SQL: &str = "with mine as materialized (\
                  or (b.kind is distinct from 'agent' and t.meta->'ask'->>'answeredBy' <> p.who::text) \
                  or (w.auth_work_id is not null and k.requester_account_id is distinct from p.who)))";
 
+/// 사람(또는 사람의 멈춤을 전한 서버)이 턴을 멈춘 감사 줄 `a` 인가 — 일을 넘긴 에이전트의 `turn.cancel` 과 사람이 연 터미널은 아니다.
+macro_rules! person_stop {
+    () => {
+        "a.action = 'agent.turn.canceled' and a.detail->>'via' is distinct from 'delegator' \
+           and coalesce(a.detail->>'mode', 'mention') = 'mention'"
+    };
+}
+
+/// `seen` 의 줄 `s` 가 **담당이 스스로 거둔 하위 일**이고, 그 뒤에 같은 사람이 이어 가라고 답했나 — 그러면 멈춤으로 세지 않는다.
+///
+/// - 거둔 일: 일 `$2` 의 담당이 `turn.cancel` 로 멈춘 하위 일이고, 위임도 그 멈춤으로(`canceled`) 끝났거나 끝나지 않았다. 그 담당의 턴을 사람이
+///   멈춘 기록이 있거나 담당이 꺼진 적이 있으면 아니다.
+/// - 답: 스레드 `$1` 에 그 담당이 세운 카드에, 일 `$2` 를 시킨 사람이 거둔 뒤에 직접 답했다. 권한·머지·멈춤 카드와 거울, 일괄로 답한 것은
+///   아니다.
+macro_rules! taken_back {
+    () => {
+        concat!(
+            "(not s.strict and s.disabled_at is null and s.off_at is null and exists (\
+               select 1 from auth_work b \
+                 join auth_work p on p.id = $2::uuid and p.assignee_account_id = b.canceled_by_account_id \
+                 join team_delegation_item bi on bi.delegation_id = b.delegation_id and bi.delegate_account_id = b.assignee_account_id \
+                where b.id = s.id and b.canceled_via = 'delegator_stop' \
+                  and (bi.outcome = 'canceled' or not s.ended) \
+                  and not exists (select 1 from audit_log a where ",
+            person_stop!(),
+            " and a.target = b.assignee_account_id::text and a.at >= b.created_at \
+                          and coalesce(a.detail->>'threadRootId', b.thread_root_id::text) = b.thread_root_id::text) \
+                  and exists (select 1 from message c \
+                        where c.thread_root_id = $1::uuid and c.author_id = p.assignee_account_id and c.deleted_at is null \
+                          and c.meta->>'kind' = 'ask' and c.meta->'ask'->>'answeredBy' = p.requester_account_id::text \
+                          and c.meta->'ask'->>'answeredVia' is null and c.meta->'ask'->>'mirrorOf' is null \
+                          and not (c.meta ?| array['permissionRequest', 'permissionMirror', 'mergeDenial', 'loopStall']) \
+                          and not exists (select 1 from permission_request q where q.card_message_id = c.id) \
+                          and (c.meta->'ask'->>'answeredAt')::timestamptz \
+                              > greatest(b.canceled_at, coalesce(bi.closed_at, b.canceled_at)))))"
+        )
+    };
+}
+
+/// 일 `$2` 가 선 뒤에 스레드 `$1` 에서 사람이 턴을 멈춘 감사 줄이 있나 — 일에 적힌 취소에 더해 본다. 채널·스레드가
+/// 안 적힌 줄도 센다. 일이 없으면 줄이 없다(모름).
+pub const PERSON_STOPPED_SQL: &str = concat!(
+    "select (exists (select 1 from audit_log a where ",
+    person_stop!(),
+    " and a.at >= k.created_at \
+         and coalesce(a.detail->>'channelId', k.channel_id::text) = k.channel_id::text \
+         and coalesce(a.detail->>'threadRootId', $1) = $1))::text \
+       from auth_work k where k.id = $2::uuid"
+);
+
 /// 스레드 `$1` 에서 시킨 일과 거기서 뻗어 나간 일(다른 스레드의 것도) 가운데 일 `$2` 가 선 뒤에 멈춘 것이 있나 — 있으면 `true`, 모르는 것이
-/// 있으면 null, 모두 확인됐을 때만 `false`. 멈춤의 뜻은 `need_seen!` 에 있다.
+/// 있으면 null, 모두 확인됐을 때만 `false`. 멈춤의 뜻은 `need_seen!` 에 있고, 담당이 스스로 거둔 것은 `taken_back!` 이면 세지 않는다.
 pub const STOPPED_SINCE_SQL: &str = concat!(
     "with recursive pick as materialized (select k.created_at as at from auth_work k where k.id = $2::uuid), ",
     need_seen!(
@@ -711,6 +766,8 @@ pub const STOPPED_SINCE_SQL: &str = concat!(
     ),
     "select case when bool_or(",
     stopped!(),
+    " and not ",
+    taken_back!(),
     ") then 'true' when bool_and(s.known) then 'false' end from seen s"
 );
 
@@ -1436,13 +1493,17 @@ async fn bundle(conn: &mut PgConnection, work: &str) -> Option<String> {
 }
 
 /// 스레드 `thread` 에서 목적 글 `source` 를 쓴 사람이 `agent` 에게 시킨 최근 일([`SWEPT_WORK_SQL`]) — 그 일이 살아 있고, 그 뒤에 멈춘 일이
-/// 없을 때만([`STOPPED_SINCE_SQL`]).
+/// 없을 때만([`STOPPED_SINCE_SQL`]). 그 뒤에 그 스레드에서 사람이 턴을 멈춘 기록이 있어도 비운다([`PERSON_STOPPED_SQL`]).
 async fn swept(conn: &mut PgConnection, agent: &str, thread: &str, source: &str) -> Option<String> {
     let work = read(conn, "swept", SWEPT_WORK_SQL, &[agent, thread, source]).await?;
     if canceled(conn, &work).await != Some(false) {
         return None;
     }
     let binds = [thread, work.as_str()];
+    let by_person = read(conn, "person stopped", PERSON_STOPPED_SQL, &binds).await?;
+    if by_person != "false" {
+        return None;
+    }
     let stopped = read_unjitted(conn, "stopped since", STOPPED_SINCE_SQL, &binds).await?;
     (stopped == "false").then_some(work)
 }
