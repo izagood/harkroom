@@ -9727,6 +9727,291 @@ async fn an_edit_after_the_mandate_ended_gets_no_old_permission() {
     assert_eq!(x.edit(&x.a, &late, "@aw-second two").await, 200);
     assert!(x.work(&late, &second.id).await.is_some());
     let l3 = x.lease_of(&second, &late).await;
-    assert_eq!(x.judged(&second, &l3).await.0, Some("no_mandate"));
+    assert_eq!(x.judged(&second, &l3).await.0, Some("no_line"));
     assert_eq!(x.judged(&x.bot, &l).await.0, Some("ended_before"));
+}
+
+/// 글쓴이가 첫 글이나 답글을 고쳐 자기 에이전트를 새로 부르면 그 스레드의 위임장이 선다. 본문만 고치거나 남의 에이전트만 더하면 세우지도
+/// 활동 시각을 밀지도 않고, 자기 에이전트를 더하면 같은 위임장을 잇는다.
+#[tokio::test]
+async fn an_edit_that_calls_the_owners_agent_starts_or_continues_one() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    agent(&x.pool, "aw-theirs", &x.b.0).await;
+    let (first, _, l) = x.started(&x.a, None).await;
+    x.end(&l).await;
+    x.open_line(&first, "{}", "button").await;
+    let far = x.live(&first).await[0].0.clone();
+    let far_at = x.active_at(&far).await;
+    for reply in [false, true] {
+        let head = x.say(&x.a, None, "note").await;
+        let m = if reply {
+            x.say(&x.a, Some(&head), "more").await
+        } else {
+            head.clone()
+        };
+        // 머리에 다른 스레드의 위임장이 적혀 있어도 그것을 잇지 않는다.
+        x.set_key(&head, Some(&far)).await;
+        assert_eq!(x.edit(&x.a, &m, "longer").await, 200);
+        assert_eq!(x.edit(&x.a, &m, "@aw-theirs longer").await, 200);
+        assert_eq!(x.wakes(&m).await, 1, "{reply}");
+        assert!(x.live(&head).await.is_empty(), "{reply}");
+        assert_eq!(x.key(&head).await, Some(far.clone()), "{reply}");
+
+        assert_eq!(x.edit(&x.a, &m, "@aw-theirs @aw-bot go").await, 200);
+        let live = x.live(&head).await;
+        assert_eq!(live.len(), 1, "{reply}");
+        assert_eq!(live[0].1, x.a.0.id, "{reply}");
+        let new = live[0].0.clone();
+        for id in [&head, &m] {
+            assert_eq!(x.key(id).await, Some(new.clone()), "{reply}");
+        }
+        assert_eq!(x.active_at(&far).await, far_at, "{reply}");
+        let vias: Vec<String> = sqlx::query_scalar(
+            "select detail->>'via' from audit_log where action = 'mandate.created' and target = $1",
+        )
+        .bind(&new)
+        .fetch_all(&x.pool)
+        .await
+        .unwrap();
+        assert_eq!(vias, ["owner_edit"], "{reply}");
+        // 다른 스레드의 줄은 못 쓰고, 이 스레드의 줄은 쓴다.
+        let l = x.lease(&m).await;
+        assert_eq!(x.judged(&x.bot, &l).await.0, Some("no_line"), "{reply}");
+        x.open_line(&head, "{}", "button").await;
+        assert_eq!(x.judged(&x.bot, &l).await.0, None, "{reply}");
+        x.end(&l).await;
+
+        let at = x.active_at(&new).await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        assert_eq!(x.edit(&x.a, &m, "@aw-theirs @aw-bot go on").await, 200);
+        agent(&x.pool, &format!("aw-other-{reply}"), &x.b.0).await;
+        let more = format!("@aw-theirs @aw-bot @aw-other-{reply} go on");
+        assert_eq!(x.edit(&x.a, &m, &more).await, 200);
+        assert_eq!(x.wakes(&m).await, 3, "{reply}");
+        assert_eq!(x.active_at(&new).await, at, "{reply}");
+        assert_eq!(x.edit(&x.a, &m, &format!("{more} @aw-second")).await, 200);
+        assert_ne!(x.active_at(&new).await, at, "{reply}");
+        assert_eq!(x.live(&head).await, live, "{reply}");
+        assert!(x.work(&m, &second.id).await.is_some(), "{reply}");
+    }
+}
+
+/// 위임장이 끝난 스레드의 첫 글이나 답글을 고쳐 부르면 새로 시킨 일만 새 위임장을 쓴다. 옛 줄과 끝나기 전의 일은 닫힌 채다.
+#[tokio::test]
+async fn an_edit_after_the_end_carries_only_the_new_work() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    for (why, reply) in [
+        ("idle", false),
+        ("idle", true),
+        ("owner", false),
+        ("owner", true),
+    ] {
+        let (head, _, first) = x.started(&x.a, None).await;
+        let m = if reply {
+            x.say(&x.a, Some(&head), "more").await
+        } else {
+            head.clone()
+        };
+        x.open_line(&head, "{}", "button").await;
+        assert_eq!(x.judged(&x.bot, &first).await.0, None, "{why} {reply}");
+        let old = x.live(&head).await[0].0.clone();
+        x.end_mandate(&head, why).await;
+        // 부르지 않는 고침은 끝난 스레드를 다시 열지 않는다.
+        let kept = if reply { "more," } else { "@aw-bot go," };
+        assert_eq!(x.edit(&x.a, &m, kept).await, 200);
+        assert!(x.live(&head).await.is_empty(), "{why} {reply}");
+
+        assert_eq!(x.edit(&x.a, &m, &format!("{kept} @aw-second")).await, 200);
+        let new = x.live(&head).await[0].0.clone();
+        assert_ne!(new, old, "{why} {reply}");
+        for id in [&head, &m] {
+            assert_eq!(x.key(id).await, Some(new.clone()), "{why} {reply}");
+        }
+        let l = x.lease_of(&second, &m).await;
+        assert_eq!(x.judged(&second, &l).await.0, Some("no_line"));
+        x.open_line(&head, "{}", "button").await;
+        assert_eq!(x.judged(&second, &l).await.0, None, "{why} {reply}");
+        x.end(&l).await;
+        let closed = x.judged(&x.bot, &first).await.0;
+        assert_eq!(closed, Some("ended_before"), "{why} {reply}");
+        x.end(&first).await;
+    }
+}
+
+/// 세우면 안 되는 고침 — 세션이 아닌 인증, 다른 사람, 남이 연 스레드, 자동화·그림 누름 글, 자동화·지워진 머리, 때가 지난 글, 이 글로 이미
+/// 뿌리를 가진 에이전트.
+#[tokio::test]
+async fn only_the_owners_own_edit_starts_one() {
+    let Some(x) = world().await else { return };
+    x.run("update agent_config set user_decide = false", &[])
+        .await;
+    agent(&x.pool, "aw-theirs", &x.b.0).await;
+    let all = "select count(*) from mandate";
+    let own = x.say(&x.a, None, "note").await;
+
+    for reply in [false, true] {
+        let m = if reply {
+            x.say(&x.a, Some(&own), "please").await
+        } else {
+            x.say(&x.a, None, "please").await
+        };
+        assert_eq!(x.edit_by_token(&x.a.0, &m, "@aw-bot please").await, 200);
+        assert_eq!(x.wakes(&m).await, 1);
+        assert_eq!(x.count(all).await, 0, "token {reply}");
+        // 앞서 깬 자기 에이전트는 세지 않는다 — 이번 고침이 새로 깨운 것은 남의 에이전트뿐이다.
+        let more = "@aw-bot @aw-theirs please";
+        assert_eq!(x.edit(&x.a, &m, more).await, 200);
+        assert_eq!(x.wakes(&m).await, 2);
+        assert_eq!(x.count(all).await, 0, "only another's {reply}");
+    }
+    let m = x.say(&x.b, Some(&own), "please").await;
+    assert_eq!(x.edit(&x.b, &m, "@aw-bot please").await, 200);
+    assert_eq!(x.wakes(&m).await, 1);
+    assert_eq!(x.count(all).await, 0, "someone else");
+    let theirs = x.say(&x.b, None, "theirs").await;
+    let m = x.say(&x.a, Some(&theirs), "please").await;
+    assert_eq!(x.edit(&x.a, &m, "@aw-bot please").await, 200);
+    assert_eq!(x.wakes(&m).await, 1);
+    assert_eq!(x.count(all).await, 0, "another's thread");
+
+    for key in ["automation", "uiAction", "uiCheck"] {
+        let m = x.say(&x.a, Some(&own), "round").await;
+        x.run(
+            "update message set meta = jsonb_build_object($2::text, '{}'::jsonb) where id = $1::uuid",
+            &[&m, key],
+        )
+        .await;
+        assert_eq!(x.edit(&x.a, &m, "@aw-bot round").await, 200, "{key}");
+        assert_eq!(x.wakes(&m).await, 1, "{key}");
+        assert_eq!(x.count(all).await, 0, "{key}");
+    }
+    for spoil in [
+        "update message set meta = '{\"automation\": {}}' where id = $1::uuid",
+        "update message set deleted_at = now() where id = $1::uuid",
+    ] {
+        let h = x.say(&x.a, None, "note").await;
+        let m = x.say(&x.a, Some(&h), "please").await;
+        x.run(spoil, &[&h]).await;
+        assert_eq!(x.edit(&x.a, &m, "@aw-bot please").await, 200, "{spoil}");
+        assert_eq!(x.wakes(&m).await, 1, "{spoil}");
+        assert_eq!(x.count(all).await, 0, "{spoil}");
+    }
+    for reply in [false, true] {
+        let m = x.say(&x.a, reply.then_some(own.as_str()), "old").await;
+        x.run(
+            "update message set created_at = now() - interval '25 hours' where id = $1::uuid",
+            &[&m],
+        )
+        .await;
+        assert_eq!(x.edit(&x.a, &m, "@aw-bot old").await, 200);
+        assert_eq!(x.wakes(&m).await, 0);
+        assert_eq!(x.count(all).await, 0, "old {reply}");
+    }
+
+    let m = x.say(&x.a, None, "@aw-bot go").await;
+    assert!(x.work(&m, &x.bot.id).await.is_some());
+    x.run("delete from mandate", &[]).await;
+    x.run(
+        "update wake set state = 'canceled', closed_at = now() where message_id = $1::uuid",
+        &[&m],
+    )
+    .await;
+    assert_eq!(x.edit(&x.a, &m, "@aw-bot go again").await, 200);
+    assert_eq!(x.wakes(&m).await, 2);
+    assert_eq!(x.count(all).await, 0, "rooted before");
+}
+
+/// 고친 글로 불러도 다른 사람의 살아 있는 위임장은 그대로 둔다 — 이 스레드의 것이면 세우지 않고, 글에 적힌 것이면 키만 둔다.
+#[tokio::test]
+async fn an_edit_leaves_anothers_live_mandate_alone() {
+    let Some(x) = world().await else { return };
+    let theirs = async |head: &str| -> String {
+        sqlx::query_scalar(
+            "insert into mandate (owner_account_id, delegator_account_id, root_message_id, channel_id, thread_root_id) \
+             values ($1::uuid, $1::uuid, $2::uuid, $3::uuid, $2::uuid) returning id::text",
+        )
+        .bind(&x.b.0.id)
+        .bind(head)
+        .bind(&x.ch)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap()
+    };
+    let far = x.say(&x.b, None, "theirs").await;
+    let other = theirs(&far).await;
+    for reply in [false, true] {
+        let head = x.say(&x.a, None, "note").await;
+        let m = if reply {
+            x.say(&x.a, Some(&head), "more").await
+        } else {
+            head.clone()
+        };
+        let here = theirs(&head).await;
+        let at = x.active_at(&here).await;
+        assert_eq!(x.edit(&x.a, &m, "@aw-bot go").await, 200);
+        assert_eq!(x.wakes(&m).await, 1);
+        assert_eq!(x.live(&head).await, [(here.clone(), x.b.0.id.clone())]);
+        assert_eq!((x.key(&head).await, x.key(&m).await), (None, None));
+        assert_eq!(x.active_at(&here).await, at);
+
+        let head = x.say(&x.a, None, "note").await;
+        let m = if reply {
+            x.say(&x.a, Some(&head), "more").await
+        } else {
+            head.clone()
+        };
+        for id in [&head, &m] {
+            x.set_key(id, Some(&other)).await;
+        }
+        assert_eq!(x.edit(&x.a, &m, "@aw-bot go").await, 200);
+        let live = x.live(&head).await;
+        assert_eq!((live.len(), &live[0].1), (1, &x.a.0.id), "{reply}");
+        for id in [&head, &m] {
+            assert_eq!(x.key(id).await, Some(other.clone()), "{reply}");
+        }
+    }
+}
+
+/// 한 스레드의 첫 글과 답글을 고치는 것, 새 답글, 카드 승인이 한꺼번에 와도 모두 되고 위임장은 하나다.
+#[tokio::test]
+async fn edits_replies_and_approvals_at_once_share_one_mandate() {
+    let Some(x) = world().await else { return };
+    x.switch_on().await;
+    let second = x.agent_named("aw-second").await;
+    for round in 0..8u64 {
+        let (head, _, l) = x.started(&x.a, None).await;
+        let one = x.say(&x.a, Some(&head), "one").await;
+        let two = x.say(&x.a, Some(&head), "two").await;
+        let (_, req) = x.refused_card(&x.bot, &x.ch, &head, &head, &l).await;
+        x.end(&l).await;
+        // 짝수 회차는 위임장이 없는 스레드, 홀수 회차는 있는 스레드.
+        if round % 2 == 0 {
+            x.run(
+                "delete from mandate where root_message_id = $1::uuid",
+                &[&head],
+            )
+            .await;
+        }
+        let press = async {
+            tokio::time::sleep(std::time::Duration::from_millis(round * 2)).await;
+            x.press(&x.bot, &req, &x.a.0.id, "approve_work").await
+        };
+        let (a, b, c, said, pressed) = tokio::join!(
+            x.edit(&x.a, &head, "@aw-bot @aw-second go"),
+            x.edit(&x.a, &one, "@aw-second one"),
+            x.edit(&x.a, &two, "@aw-bot two"),
+            x.say(&x.a, Some(&head), "@aw-bot go"),
+            press,
+        );
+        assert_eq!((a, b, c), (200, 200, 200), "{round}");
+        assert_eq!(pressed, "granted", "{round}");
+        let live = x.live(&head).await;
+        assert_eq!(live.len(), 1, "{round}");
+        for id in [&head, &one, &two, &said] {
+            assert_eq!(x.key(id).await, Some(live[0].0.clone()), "{round}");
+        }
+        assert!(x.work(&head, &second.id).await.is_some(), "{round}");
+    }
 }
