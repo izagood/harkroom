@@ -4,8 +4,10 @@
 //! 이름마다 서버에 그 턴 임대로 묻고, 받은 토큰을 임대 폴더(`turn-secrets/<임대>`, 0600)에 쓴다. 답에는 주소와 **경로만** 싣는다.
 //! 임대 폴더는 턴 끝·임대 만료·오퍼레이터 기동 때 지워지고, 러너의 기록 가리기가 그 안의 값을 이미 가린다.
 //!
-//! - 서버가 「서버 로그인이 아니다」(404)라고 할 때만 기기의 정의를 쓴다. 그 밖의 답이면 그 도구는 서버가 맡은 것이고
-//!   ([`ServerManaged`]), 에이전트 공용 설정(`mcp/<에이전트>.json`)에서 뺀다 — 토큰을 못 받아도 기기 로그인으로 넘어가지 않는다.
+//! - 서버가 맡은 도구([`ServerManaged`])는 에이전트 공용 설정(`mcp/<에이전트>.json`)에서 뺀다. 기기의 정의로 돌아가는 것은 서버가
+//!   `not_server_login` **코드**로 답할 때뿐이다 — 상태 번호나 장애로는 돌아가지 않는다.
+//! - 코드 없는 404(스위치가 꺼졌거나 이 길이 없는 서버)·서버에 못 닿음은 아무것도 바꾸지 않는다: 맡았던 도구는 계속 빠져 있고,
+//!   맡은 적 없는 도구는 지금처럼 기기의 정의를 쓴다.
 //! - 주소와 헤더는 서버가 준 것만 쓴다. 기기의 같은 이름 정의와 섞지 않는다.
 //! - 거절 보고는 토큰 번호로 서버에 알린다. 기기의 로그인([`McpOAuth`])은 건드리지 않는다.
 use crate::mcp_config::{
@@ -38,6 +40,8 @@ const MANAGED_CODES: [&str; 7] = [
     "token_unavailable",
     "tool_not_enabled",
 ];
+/// 길은 살아 있는데 이 턴에는 답하지 않는다는 거절 — 맡았는지는 모르지만 이 턴에서는 뺀다.
+const TURN_CODES: [&str; 2] = ["bg_round_not_allowed", "lease_invalid"];
 const CAUSE_MAX: usize = 128;
 /// 준 기록을 두는 때와 수 — 거절 보고가 어느 번호의 것인지 찾는 데만 쓴다. 턴 임대의 상한(70분)보다 길다.
 const HANDED_KEEP_MS: f64 = 3.0 * 60.0 * 60.0 * 1000.0;
@@ -122,6 +126,8 @@ enum Answer {
     Device,
     /// 서버가 맡았지만 이 턴에는 주지 않는다.
     Refused(String),
+    /// 이 턴에서만 뺀다.
+    NotThisTurn(String),
     /// 맡았는지 알 수 없다.
     Unknown(String),
 }
@@ -130,16 +136,16 @@ fn read_answer(r: Result<(u16, String), String>) -> Answer {
     let Ok((status, text)) = r else {
         return Answer::Unknown("unavailable".into());
     };
-    if status == 404 {
-        return Answer::Device;
-    }
     let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     if status != 200 {
         // 서버가 낸 글을 그대로 찍지 않는다 — 아는 코드만.
         let code = v.pointer("/error/code").and_then(Value::as_str);
-        return match code.and_then(|c| MANAGED_CODES.iter().find(|m| **m == c)) {
-            Some(c) => Answer::Refused((*c).into()),
-            None => Answer::Unknown(format!("http_{status}")),
+        return match code {
+            Some("not_server_login") => Answer::Device,
+            Some(c) if MANAGED_CODES.contains(&c) => Answer::Refused(c.into()),
+            Some(c) if TURN_CODES.contains(&c) => Answer::NotThisTurn(c.into()),
+            _ if status == 429 => Answer::NotThisTurn("http_429".into()),
+            _ => Answer::Unknown(format!("http_{status}")),
         };
     }
     let s = |k: &str| v.get(k).and_then(Value::as_str).filter(|x| !x.is_empty());
@@ -230,10 +236,11 @@ impl TurnMcpTokens {
             .filter(|n| on.contains(*n))
             .collect();
         let mut tools = Map::new();
+        let mut skip = BTreeSet::new();
         if let (Some(lease), Some(root), true) = (lease_of(&cause), root, endpoint_allowed(server))
         {
             for name in &names {
-                if let Some((url, path)) = self.one(agent_id, name, &lease, root, post) {
+                if let Some((url, path)) = self.one(agent_id, name, &lease, root, post, &mut skip) {
                     tools.insert(
                         (*name).into(),
                         json!({"url": url, "path": path.to_string_lossy()}),
@@ -249,7 +256,7 @@ impl TurnMcpTokens {
         // 토큰을 못 받은 것까지 — 러너는 이 이름들의 기기 정의를 쓰지 않는다.
         let drop: Vec<&str> = names
             .into_iter()
-            .filter(|n| self.managed.has(agent_id, n))
+            .filter(|n| skip.contains(*n) || self.managed.has(agent_id, n))
             .collect();
         reply(200, json!({"tools": tools, "drop": drop}))
     }
@@ -261,11 +268,17 @@ impl TurnMcpTokens {
         lease: &TurnLease,
         root: &SecretsRoot,
         post: Post<'_>,
+        skip: &mut BTreeSet<String>,
     ) -> Option<(String, PathBuf)> {
         let ask = lease_body(lease, Map::from_iter([("name".into(), json!(name))]));
         match read_answer(post(TOKENS_PATH, ask)) {
             Answer::Device => {
                 self.give_back(agent_id, name);
+                None
+            }
+            Answer::NotThisTurn(code) => {
+                skip.insert(name.into());
+                eprintln!("turn-mcp: agent={agent_id} {name} 을 이 턴에서 뺀다 — {code}");
                 None
             }
             Answer::Unknown(code) => {

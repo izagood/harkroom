@@ -146,15 +146,10 @@ fn refused_or_unreachable_never_falls_back_to_the_device_login() {
     let refuse = |code: &'static str, status: u16| {
         move |_: &str, _: String| Ok((status, json!({"error": {"code": code}}).to_string()))
     };
-    // 맡았는지 모르는 실패는 아직 아무것도 바꾸지 않는다.
-    let (_, v) = ask(
-        &w,
-        RELAY,
-        SRV,
-        &|_| Some(lease()),
-        &refuse("lease_invalid", 403),
-    );
-    assert_eq!(v, json!({"tools": {}, "drop": []}));
+    // 길이 살아 있다는 거절은 그 턴에서만 뺀다. 맡았는지는 모르므로 설정은 그대로다.
+    let post = refuse("lease_invalid", 403);
+    let (_, v) = ask(&w, RELAY, SRV, &|_| Some(lease()), &post);
+    assert_eq!(v, json!({"tools": {}, "drop": ["slack"]}));
     assert!(shared(&w).contains(OLD));
     let (_, v) = ask(
         &w,
@@ -180,18 +175,29 @@ fn refused_or_unreachable_never_falls_back_to_the_device_login() {
     );
 }
 
-/// 서버 로그인이 아니라는 답(스위치 끔·옛 서버 포함)이면 기기의 정의를 그대로 둔다. 맡았던 것이면 돌려 둔다.
+/// 기기의 정의로 돌아가는 것은 `not_server_login` 코드일 때뿐이다. 코드 없는 404(스위치 끔·옛 서버)는 맡은 적 없는 도구를 그대로
+/// 두고, 맡았던 도구는 계속 뺀다.
 #[test]
 fn not_server_login_keeps_or_restores_the_device_definition() {
     let w = world("device");
-    let no = |_: &str, _: String| Ok((404, "{}".to_string()));
+    let gone = |_: &str, _: String| Ok((404, "{}".to_string()));
+    let no = |_: &str, _: String| {
+        Ok((
+            404,
+            json!({"error": {"code": "not_server_login"}}).to_string(),
+        ))
+    };
     let before = shared(&w);
-    let (_, v) = ask(&w, RELAY, SRV, &|_| Some(lease()), &no);
-    assert_eq!(v, json!({"tools": {}, "drop": []}));
-    assert_eq!(shared(&w), before);
+    for post in [&gone as Post<'_>, &no] {
+        let (_, v) = ask(&w, RELAY, SRV, &|_| Some(lease()), post);
+        assert_eq!(v, json!({"tools": {}, "drop": []}));
+        assert_eq!(shared(&w), before);
+    }
     ask(&w, RELAY, SRV, &|_| Some(lease()), &|_, _| {
         Ok((200, token_body("https://s.example/mcp")))
     });
+    let (_, v) = ask(&w, RELAY, SRV, &|_| Some(lease()), &gone);
+    assert_eq!(v["drop"], json!(["slack"]));
     assert!(!shared(&w).contains("slack"));
     let (_, v) = ask(&w, RELAY, SRV, &|_| Some(lease()), &no);
     assert_eq!(v["drop"], json!([]));
