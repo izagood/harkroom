@@ -52,7 +52,8 @@ export function FieldChip({ field }: { field: string }) {
  * [다시 허락] 확인창(designer 시안 v1 ③). 「바뀐 에이전트를 다시 믿는다」는 판단이라 한 번 멈춰 보여 준다 — 위험 조작이
  * 아니라 주 버튼. 멈춘 뒤 바뀐 칸(이름만 — 지시문 본문 같은 값은 서버도 주지 않는다), 범위 그대로 한 줄, 기기에 묶인 줄이면
  * **어느 머신에 묶이는지 이름**(배정이 바뀌었으면 옛 머신은 취소선). 머신 이름은 `GET /operators` 와 에이전트 배정에서 찾고,
- * 못 찾으면 「지금 배정된 머신」으로 쓴다.
+ * 못 찾으면 「지금 배정된 머신」으로 쓴다. 머신은 `lastChangedAt` 이 바뀔 때마다 다시 읽고, 다 읽기 전이나 읽지 못했을 때는
+ * [다시 허락]을 잠근다.
  */
 export function ReapproveDialog({ secretName, grant, changes, newSince = null, locked = false, again, error, busy, nameOf, channelLabel, onOpenAgent, onCancel, onConfirm }: {
   secretName: string; grant: ReapproveGrant; again: boolean;
@@ -67,18 +68,22 @@ export function ReapproveDialog({ secretName, grant, changes, newSince = null, l
 }) {
   const t = useT();
   const locale = useLocale();
-  const [machine, setMachine] = useState<{ now: OperatorView | null; before: OperatorView | null } | null>(null);
+  // 어느 상태에서 읽은 머신인지 함께 둔다 — 상태가 바뀐 그 렌더부터 앞서 읽은 이름을 쓰지 않는다.
+  const machineKey = `${grant.agentId}|${grant.operatorId ?? ''}|${grant.lastChangedAt ?? ''}`;
+  const [got, setGot] = useState<{ key: string; failed: boolean; now: OperatorView | null; before: OperatorView | null } | null>(null);
+  const machine = got?.key === machineKey ? got : null;
+  const machineLocked = !!grant.operatorId && (machine === null || machine.failed);
   useEffect(() => {
     if (!grant.operatorId) return;
     let live = true;
     void Promise.all([getController().operators(), getController().listAgents()]).then(([ops, agents]) => {
       if (!live) return;
       const nowId = agents.find((a) => a.id === grant.agentId)?.assignment?.operatorId ?? null;
-      setMachine({ now: ops.find((o) => o.id === nowId) ?? null, before: ops.find((o) => o.id === grant.operatorId) ?? null });
-    // 읽기가 실패하면 「…」에 멈추지 말고 「지금 배정된 머신」으로 떨어진다(security n3) — 모르는 채 묶는다는 것을 숨기지 않는다.
-    }).catch(() => { if (live) setMachine({ now: null, before: null }); });
+      setGot({ key: machineKey, failed: false, now: ops.find((o) => o.id === nowId) ?? null, before: ops.find((o) => o.id === grant.operatorId) ?? null });
+    // 읽기가 실패하면 「…」에 멈추지 말고 「지금 배정된 머신」으로 떨어지고(security n3), 읽지 못했다고 말한 채 잠가 둔다.
+    }).catch(() => { if (live) setGot({ key: machineKey, failed: true, now: null, before: null }); });
     return () => { live = false; };
-  }, [grant.agentId, grant.operatorId]);
+  }, [grant.agentId, grant.operatorId, machineKey]);
   const fields = grant.changedFields ?? [];
   const channels = grant.channelId ? channelLabel(grant.channelId) : t('secrets.allChannels');
   // 읽는 동안은 「…」 — 「지금 배정된 머신」이 먼저 보였다가 이름으로 바뀌지 않게(designer n2). 못 찾으면 그 말로.
@@ -147,8 +152,8 @@ export function ReapproveDialog({ secretName, grant, changes, newSince = null, l
       cancelLabel={t('secrets.cancel')}
       solid
       busy={busy}
-      confirmDisabled={locked}
-      error={error}
+      confirmDisabled={locked || machineLocked}
+      error={error ?? (grant.operatorId && machine?.failed ? t('pause.loadFailed') : null)}
       onCancel={onCancel}
       onConfirm={onConfirm}
     />

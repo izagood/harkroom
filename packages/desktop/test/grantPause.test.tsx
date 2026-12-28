@@ -136,6 +136,30 @@ describe('정지 알림 카드', () => {
     expect(c.reapproveSecretGrant).toHaveBeenCalledTimes(1);
   });
 
+  it('연 사이 실행 기기가 바뀌면 지금 기기를 보인 뒤에 풀린다', async () => {
+    const on = (operatorId: string) => [{ id: 'a-0', assignment: { agentId: 'a-0', operatorId } }];
+    const listAgents = vi.fn(async () => on('op-1'));
+    const bound = (o: Partial<PausedGrantView> = {}) => grant(0, { operatorId: 'op-1', assignedOperatorId: 'op-1', ...o });
+    const c = setup({
+      operators: vi.fn(async () => [{ id: 'op-1', name: 'old-mbp' }, { id: 'op-2', name: 'new-mini' }]),
+      listAgents, mySecretGrants: vi.fn(async () => [bound()]),
+      reapproveSecretGrant: vi.fn(async () => { throw new ApiError(409, 'changed_since', 'x'); }),
+    });
+    show(card(1));
+    fireEvent.click(screen.getByTestId('grant-pause-reapprove'));
+    await waitFor(() => expect(screen.getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 지금 실행 기기만(old-mbp)'));
+    let give: () => void = () => undefined;
+    listAgents.mockImplementation(() => new Promise<ReturnType<typeof on>>((r) => { give = () => r(on('op-2')); }));
+    c.mySecretGrants.mockResolvedValue([bound({ assignedOperatorId: 'op-2', lastChangedAt: T1 })]);
+    fireEvent.click(screen.getByTestId('confirm-ok'));
+    await screen.findByTestId('secret-reapprove-again');
+    expect(screen.getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 지금 실행 기기만(…)');
+    expect((screen.getByTestId('confirm-ok') as HTMLButtonElement).disabled).toBe(true);
+    give();
+    await waitFor(() => expect((screen.getByTestId('confirm-ok') as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 지금 실행 기기만(old-mbp new-mini — 새로 정한 기기)');
+  });
+
   it('기록이 하나면 정지보다 몇 ms 늦어도 또 바뀐 것이 아니고, 둘이면 또 바뀐 것이다', async () => {
     const late = '2026-12-25T09:55:00.004Z';
     const rec = (at: string) => ({ actorId: BOSS, actorHandle: 'boss', at, fields: ['instructions'] });
