@@ -86,6 +86,13 @@ describe('DM 머리', () => {
     expect(screen.getByTestId('dm-header-name').textContent).toBe('');
     expect(screen.queryByTestId('dm-header-avatar')).toBeNull();
   });
+  it('지운 에이전트는 머리와 입력칸에 난수 이름 대신 지웠다고 적는다', () => {
+    const { accounts } = useAppStore.getState();
+    useAppStore.getState().set({ accounts: { ...accounts, u2: { ...accounts.u2!, handle: 'deleted-6e73a89f', deleted: true } } });
+    expect(open(['u1', 'u2']).nextElementSibling?.textContent).toBe('지운 에이전트');
+    expect(document.body.innerHTML).not.toContain('deleted-6e73a89f');
+    expect(document.body.innerHTML).toContain('지운 에이전트에게');
+  });
   it('긴 이름은 줄고 전체 이름은 title 로 읽는다', () => {
     const name = open(['u1', 'u2']).nextElementSibling!;
     expect(name.className).toContain('truncate');

@@ -42,7 +42,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { MessageEditBox } from './MessageEditBox';
 import { bodyAsHandles, displayBody } from '../lib/mention';
 import { bodyForLineCard } from './MandateLineBody';
-import { selectAccountNames, type AccountNames } from '../lib/accountNames';
+import { selectAccountNames, shownHandle, type AccountNames } from '../lib/accountNames';
 import { accountOpen } from '../lib/accountOpen';
 import { stampLabel, timeLabel, wrapBeforeClock } from '../lib/day';
 import type { SectionId } from './settings/sections';
@@ -749,7 +749,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
             <button
               type="button"
               data-testid="author-name"
-              className="cursor-pointer text-name font-semibold hover:underline"
+              className="cursor-pointer text-left text-name font-semibold hover:underline"
               title={model ? t('message.model.tooltip', { id: model.id }) : undefined}
               // 접근 가능한 이름 앞에 **작성자**를 붙인다. 자기 이름을 부르는 말
               // (`@someone` 이 쓴 "@someone 확인했다")에서는 이름줄 버튼과 본문 멘션 칩이
@@ -758,13 +758,13 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
               // 빨개졌다: `mentionClick.test.tsx` 의 `getByRole` 이 둘을 찾았다).
               aria-label={t('message.authorLabel', { name: authorOpen.label })}
               onClick={authorOpen.run}
-            >{author?.handle ?? '…'}</button>
+            >{shownHandle(author, t)}</button>
           ) : (
             <span
               data-testid="author-name"
               className="text-name font-semibold"
               title={model ? t('message.model.tooltip', { id: model.id }) : undefined}
-            >{author?.handle ?? '…'}</span>
+            >{shownHandle(author, t)}</span>
           )}
           {/* 설정과 어긋난 모델(#600). 배지가 아니라 **경고**다 — 이 자리에 무언가 서 있는
               것 자체가 "확인해 봐라"는 뜻이고, 무엇을 확인하는지는 hover 가 말한다.

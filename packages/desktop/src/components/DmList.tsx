@@ -9,13 +9,14 @@ import { focusOperatorLinkCard, linkPhaseFor, useOperatorLinkStore } from '../st
 import { requestClaudeReauth } from '../lib/claudeAccounts';
 import { openChannelFrom } from '../lib/windowActions';
 import { useAppWindows } from '../lib/appWindows';
+import { shownHandle } from '../lib/accountNames';
 import { dayLabel, localDayKey, monthDayLabel, stampLabel } from '../lib/day';
 import { dmLast, dmPreview, isSystemLine, isWorkLine, lastAuthorId, type DmLast } from '../lib/dmList';
 import { errorText } from '../lib/errorText';
 import { faceState, isFaceGreyed, type FaceState } from '../lib/faceState';
 import { anyPresenceView, PRESENCE_LABEL } from '../lib/presenceView';
 import { useLocale, useT } from '../i18n/useT';
-import type { Locale, Translate } from '../i18n';
+import type { Locale } from '../i18n';
 import { DmAvatar } from './DmAvatar';
 import { Identity, StatusMark } from './Identity';
 import { runnerReason, runnerStatusLabel } from './RunnerStatus';
@@ -37,10 +38,6 @@ function whenLabel(iso: string, locale: Locale): string {
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   return localDayKey(iso) === localDayKey(yesterday.toISOString()) ? dayLabel(iso, locale, now) : monthDayLabel(iso, locale, now);
 }
-
-/** 지운 계정의 이름은 서버가 붙인 난수(`deleted-…`)라 사람에게 보이지 않는다. */
-const peerName = (a: AccountView | undefined, t: Translate): string =>
-  (a?.deleted ? t(a.kind === 'agent' ? 'sidebar.dm.deletedAgent' : 'sidebar.dm.deletedPerson') : a?.handle ?? '…');
 
 interface DmEntry {
   id: string;
@@ -72,7 +69,7 @@ export function DmList({ onOpenClaudeReauth }: { onOpenClaudeReauth?: () => void
     const peers = dm.memberIds.filter((id) => id !== me?.id);
     return {
       id: dm.id, peers,
-      label: peers.map((id) => peerName(accounts[id], t)).join(', ') || t('sidebar.dm.justMe'),
+      label: peers.map((id) => shownHandle(accounts[id], t)).join(', ') || t('sidebar.dm.justMe'),
       ...dmLast(dm, live[dm.id] ?? null),
     };
   }).sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity) || a.id.localeCompare(b.id)), [dms, accounts, me, live, t]);
@@ -245,7 +242,7 @@ function DmRow({ entry, onOpenClaudeReauth }: { entry: DmEntry; onOpenClaudeReau
     isSystemLine(last) || self ? body
       : isWorkLine(last) ? t('sidebar.dm.previewWork', { text: body })
         : mine ? t('sidebar.dm.previewMine', { text: body })
-          : peers.length > 1 ? t('sidebar.dm.previewFrom', { who: peerName(accounts[lastAuthorId(last)], t), text: body })
+          : peers.length > 1 ? t('sidebar.dm.previewFrom', { who: shownHandle(accounts[lastAuthorId(last)], t), text: body })
             : body);
   const tag = self ? t('sidebar.dm.tagSelf')
     : peers.length > 1 ? t('sidebar.dm.tagGroup', { count: peers.length }) : agentId && t('sidebar.dm.tagAgent');

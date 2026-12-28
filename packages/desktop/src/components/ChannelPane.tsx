@@ -24,7 +24,7 @@ import { isResyncing, noteScrollWrite, watchScrollResync } from '../lib/scrollRe
 import { anchorShiftedScrollTop, pickAnchor, type ScrollAnchor } from '../lib/scrollAnchor';
 import { useLocale, useT } from '../i18n/useT';
 import { displayBody } from '../lib/mention';
-import { selectAccountNames } from '../lib/accountNames';
+import { selectAccountNames, shownHandle } from '../lib/accountNames';
 import { mentionedHandles, mentionedIds } from '@harkroom/shared';
 import { ActionButton } from './ui/ActionButton';
 import { ErrorState, Skeleton } from './ui/PaneState';
@@ -232,7 +232,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
   const title = channel
     ? `# ${channel.name}`
     : dm
-      ? dm.memberIds.filter((id) => id !== me?.id).map((id) => accounts[id]?.handle ?? '…').join(', ')
+      ? dm.memberIds.filter((id) => id !== me?.id).map((id) => shownHandle(accounts[id], t)).join(', ')
       : null;
   const dmName = dm ? title || t('sidebar.dm.justMe') : undefined;
   // DM은 채널이 아니다 — '#'을 붙이면 존재하지 않는 채널 이름을 가리키게 된다.
