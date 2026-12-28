@@ -155,6 +155,9 @@ pub type McpRejectedHook = Box<dyn Fn(McpRejected) + Send + Sync>;
 /// 한 통에서 볼 이름의 상한. 러너가 실제로 쓰는 원격 MCP 는 몇 개뿐이다.
 const MAX_REJECTED_PER_NOTICE: usize = 16;
 
+/// MCP 이름의 최대 길이 — 서버와 `local_mcp::read_mcp_name` 의 규칙([a-z0-9-] 1~32자). 넘는 이름은 켤 수 없다.
+const MAX_MCP_NAME: usize = 32;
+
 /// `runner.pollStopped` 의 숫자 목록. 꼴은 링크가 이미 걸렀다(`is_runner_link_notice`) — 여기서는 정수만 남긴다.
 fn notice_ids(notice: &Value, key: &str) -> Vec<i64> {
     notice
@@ -541,17 +544,20 @@ impl RunnerLinkHandler for LinkHandler {
                     .into_iter()
                     .flatten()
                     .filter_map(Value::as_str)
+                    .filter(|s| s.len() <= MAX_MCP_NAME)
                     .take(MAX_REJECTED_PER_NOTICE)
                 {
                     if !servers.iter().any(|x| x == s) {
                         servers.push(s.to_string());
                     }
                 }
-                f(McpRejected {
-                    agent_id: agent_id.to_string(),
-                    servers,
-                    turn_started_at_ms: at,
-                });
+                if !servers.is_empty() {
+                    f(McpRejected {
+                        agent_id: agent_id.to_string(),
+                        servers,
+                        turn_started_at_ms: at,
+                    });
+                }
             }
             return;
         }
@@ -1710,7 +1716,9 @@ mod tests {
             .set(Box::new(move |r| g.lock().unwrap().push(r)));
         let h = b.runner_link.handler();
         let many: Vec<String> = (0..40).map(|i| format!("m{i}")).collect();
-        for servers in [json!(["s", "s", "t"]), json!(many)] {
+        // 이름 규칙(32자)을 넘는 것은 대기열에 싣지 않는다 — 그런 이름만 있으면 부르지도 않는다.
+        let long = "x".repeat(33);
+        for servers in [json!([long]), json!([long, "s", "s", "t"]), json!(many)] {
             h.on_notice(
                 "r1",
                 "a1",
@@ -1726,6 +1734,7 @@ mod tests {
                 turn_started_at_ms: 1234.0,
             }
         );
+        assert_eq!(got.len(), 2);
         assert_eq!(got[1].servers.len(), MAX_REJECTED_PER_NOTICE);
         assert!(srv.0.lock().unwrap().is_empty());
         assert!(tr.0.lock().unwrap().is_empty());
