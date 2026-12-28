@@ -14,6 +14,9 @@
 //!
 //! 규율:
 //! - `origin_*` 는 줄을 **고르는** 데만 쓴다. 보여도 되는지는 물을 때마다 보는 사람과 **작업 채널**로 다시 판정한다.
+//! - PR 의 주인은 어느 스레드의 줄인지 고를 때만 쓴다. 이어진 위임 가운데 하나라도 못 보는 채널의 것이면 그 PR 은 싣지 않는다 — 주인을 잘못
+//!   골라도 다른 채널의 PR 이 새지 않게. 「검토에서 막힘」은 막음 판정의 head 가 지금 head 일 때만 싣는다.
+//! - `checks` 의 `passed` 와 `merge` 는 표시일 뿐이다. 머지해도 되는지는 머지할 때 따로 확인한다.
 //! - 지워진 글·계정의 것은 싣지 않고 `elsewhere` 로도 세지 않는다.
 //! - 읽기만 한다. 깨움·허락·머지는 이 답을 보지 않는다. 바뀌었다는 신호는 없다 — 보는 쪽이 다시 묻는다.
 //! - 꺼져 있으면 길이 없는 서버와 같은 404 다.
@@ -45,6 +48,7 @@ pub const PRIVILEGES: &[(&str, &str)] = &[
     ("delegation_pr", "SELECT"),
     ("delegation_block", "SELECT"),
     ("pr_look", "SELECT"),
+    ("review_verdict", "SELECT"),
     ("pr_usable", "SELECT"),
 ];
 
@@ -71,7 +75,10 @@ fn progress_sql() -> &'static str {
             "b.stage = 'agent' and b.delegation_id = j.id and b.place like 'agent:' || i.delegate_account_id || '@%'",
         );
         let pr_block = blocked(
-            "b.stage <> 'agent' and b.place = 'pr:' || substr(j.scope, 6) || '#' || j.number || ':' || b.stage",
+            "b.stage <> 'agent' and b.place = 'pr:' || substr(j.scope, 6) || '#' || j.number || ':' || b.stage \
+               and (b.stage <> 'review' or exists (select 1 from (select distinct on (v.gate) v.verdict, v.head_sha from review_verdict v \
+                      where v.repo = substr(j.scope, 6) and v.pr_number = j.number order by v.gate, v.created_at desc) g \
+                     where g.verdict = 'block' and g.head_sha = j.head_sha))",
         );
         format!(
             // 이 스레드에서 시작한 일 — 작업 스레드의 머리 글이 살아 있는 것만. `seen` 은 보는 사람이 그 채널을 보나.
@@ -83,7 +90,10 @@ fn progress_sql() -> &'static str {
                  from agent_session_live l join relay_hub h on h.hub_epoch = l.hub_epoch \
                  join account a on a.id = l.agent_account_id and a.deleted_at is null \
                 where h.seen_at > now() - make_interval(secs => $4)), \
-             pr as (select j.*, o.scope, o.number, p.state, p.changed_at, p.ended_at, coalesce(k.checks, p.checks) as checks, \
+             pr as (select j.id, j.channel_id, j.thread_root_id, o.scope, o.number, p.state, p.head_sha, p.changed_at, p.ended_at, \
+                      j.seen and not exists (select 1 from delegation_pr q join team_delegation t on t.id = q.delegation_id \
+                          join channel c on c.id = t.channel_id where q.scope = o.scope and q.number = o.number and not {visible}) as seen, \
+                      coalesce(k.checks, p.checks) as checks, \
                       coalesce(k.in_queue, false) as in_queue, coalesce(k.seen_at, p.changed_at) as seen_at \
                  from ({ORIGIN_PRS_SQL}) o join job j on j.id = o.id \
                  join delegation_pr p on p.delegation_id = o.id and p.scope = o.scope and p.number = o.number \

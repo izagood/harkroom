@@ -356,6 +356,23 @@ async fn waiting_is_seen_without_a_running_turn() {
     assert_eq!(v["waits"][0]["kind"], "checks");
     assert_eq!(v["waits"][0]["checks"], "failed");
     assert_eq!(v["waits"][0]["blocked"]["stage"], "checks", "{v}");
+    // 검토의 막음은 지금 head 에 대한 것일 때만 막힘이다.
+    t.run(
+        "update delegation_block set place = 'pr:o/secret-repo#7:review', stage = 'review'",
+        &[],
+    )
+    .await;
+    t.run(
+        "insert into review_verdict (repo, pr_number, head_sha, base_ref, base_sha, gate, verdict, reviewer_id) \
+         values ('o/secret-repo', 7, repeat('a', 40), 'main', repeat('a', 40), 'security', 'block', $1::uuid)",
+        &[&t.lead],
+    )
+    .await;
+    let v = t.read().await;
+    assert_eq!(v["waits"][0]["blocked"]["stage"], "review", "{v}");
+    t.run("update delegation_pr set head_sha = repeat('b', 40)", &[])
+        .await;
+    assert_eq!(t.read().await["waits"][0]["blocked"], Value::Null);
 
     t.run(
         "update delegation_pr set state = 'merged', ended_at = now()",
@@ -418,8 +435,18 @@ async fn work_in_a_hidden_channel_is_only_a_yes() {
     assert_eq!(v["elsewhere"], false);
     assert_eq!(v["turns"][0]["doing"], "secret-doing");
     assert_eq!(v["waits"][0]["kind"], "checks");
-    // 보이는 일과 섞여도 안 보이는 것은 새지 않는다.
+    // 두 채널의 위임이 한 PR 에 이어졌으면 주인이 보이는 쪽이어도 PR 은 새지 않는다.
+    t.run("delete from agent_session_live", &[]).await;
     t.run("delete from channel_member", &[]).await;
+    let near = t.channel("tp-near", "public").await;
+    let both = t.job(&near).await;
+    t.pr(&both, 7, "open").await;
+    let (_, v, raw) = t.get("tp-human").await;
+    assert_eq!(v["waits"].as_array().unwrap().len(), 1, "{raw}");
+    assert_eq!(v["waits"][0]["kind"], "agent");
+    assert!(v["elsewhere"] == true && !raw.contains("secret"), "{raw}");
+    t.finish(&both, "canceled").await;
+    // 보이는 일과 섞여도 안 보이는 것은 새지 않는다.
     let open = t.channel("tp-open", "public").await;
     let seen = t.job(&open).await;
     let (_, v, raw) = t.get("tp-human").await;
