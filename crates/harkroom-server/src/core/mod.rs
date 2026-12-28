@@ -139,6 +139,7 @@ pub mod exec_line_status;
 pub mod extra_harness;
 pub mod gate_shadow;
 pub mod grant_decide;
+pub mod grant_keep;
 pub mod grant_key;
 pub mod grant_place;
 pub mod grant_reads;

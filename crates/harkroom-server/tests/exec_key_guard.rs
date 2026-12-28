@@ -1,6 +1,6 @@
 //! K3 — 「키 넣기」 비밀의 지킴(`core/exec_key_guard.rs`)을 실제 스키마에서 본다: 그 줄을 목록에 넣는 사람은 비밀 주인뿐이고,
-//! 지운 에이전트의 목록에는 남의 「키 넣기」 줄도 남지 않으며(그래야 주인이 빼면 키가 지워진다), 정의 변경 정지는 고친 사람이
-//! 주인인 「키 넣기」 부여만 남긴다. 꺼져 있으면 옛 동작이다.
+//! 지운 에이전트의 목록에는 남의 「키 넣기」 줄도 남지 않는다(그래야 주인이 빼면 키가 지워진다). 꺼져 있으면 옛 동작이다.
+//! 정의를 고칠 때의 허락은 `grant_keep.rs` 가 본다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
 use harkroom_server::auth::{Account, Auth, Via};
 use harkroom_server::core::exec_credential as xc;
@@ -103,11 +103,9 @@ async fn enter(
 }
 
 const LISTED: &str = "select count(*) from agent_exec_credential where agent_id = $1::uuid and credential_id = $2::uuid";
-const LIVE_GRANTS: &str =
-    "select count(*) from secret_grant where secret_id = $1::uuid and suspended_at is null";
 
 #[tokio::test]
-async fn entered_keys_are_listed_only_by_their_owner_and_survive_the_owners_own_edits() {
+async fn entered_keys_are_listed_only_by_their_owner() {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL not set");
         return;
@@ -229,33 +227,4 @@ async fn entered_keys_are_listed_only_by_their_owner_and_survive_the_owners_own_
     };
     assert!(entered(sb.clone()).await);
     assert!(!entered(sc.clone()).await);
-
-    // ── 5. 정의 변경 정지 — 고친 사람이 주인이면 「키 넣기」 부여만 남고, 보통 비밀의 부여는 정지한다.
-    assert_eq!(count(&pool, LIVE_GRANTS, &[&sb]).await, 1);
-    assert_eq!(count(&pool, LIVE_GRANTS, &[&sc]).await, 1);
-    run(
-        &pool,
-        kg::SUSPEND_KEEP_ENTERED_SQL,
-        &[&bot, "definition_changed", &owner],
-    )
-    .await;
-    assert_eq!(count(&pool, LIVE_GRANTS, &[&sb]).await, 1);
-    assert_eq!(count(&pool, LIVE_GRANTS, &[&sc]).await, 0);
-    // 남(관리자 등)이 고치면 「키 넣기」 부여도 정지한다.
-    run(
-        &pool,
-        kg::SUSPEND_KEEP_ENTERED_SQL,
-        &[&bot, "definition_changed", &other],
-    )
-    .await;
-    assert_eq!(count(&pool, LIVE_GRANTS, &[&sb]).await, 0);
-    assert_eq!(
-        one(
-            &pool,
-            "select suspend_reason from secret_grant where secret_id = $1::uuid",
-            &[&sb]
-        )
-        .await,
-        "definition_changed"
-    );
 }
