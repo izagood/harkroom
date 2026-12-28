@@ -561,16 +561,20 @@ pub(crate) async fn repo_readable(
 }
 
 /// 체크를 한 낱말로 — 하나라도 실패로 끝났으면 `failed`, 다 끝났으면 `passed`, 도는 것이 있으면 `running`, 없으면 `unknown`.
+/// 새 실행에 밀려 취소된 것(같은 이름의 취소되지 않은 실행이 있다)은 보지 않는다.
 pub(crate) fn checks_state(s: &Status) -> &'static str {
-    if s.checks.iter().any(|c| failed(&c.conclusion)) {
-        "failed"
-    } else if s.checks.is_empty() {
-        "unknown"
-    } else if s
+    let gone = |c: &Check| matches!(c.conclusion.as_str(), "CANCELLED" | "STALE");
+    let kept: Vec<&str> = s
         .checks
         .iter()
-        .all(|c| CONCLUDED.contains(&c.conclusion.as_str()))
-    {
+        .filter(|c| !(gone(c) && s.checks.iter().any(|o| o.name == c.name && !gone(o))))
+        .map(|c| c.conclusion.as_str())
+        .collect();
+    if kept.iter().any(|c| failed(c)) {
+        "failed"
+    } else if kept.is_empty() {
+        "unknown"
+    } else if kept.iter().all(|c| CONCLUDED.contains(c)) {
         "passed"
     } else {
         "running"
