@@ -912,6 +912,12 @@ class StringsEn implements Strings {
   @override
   String get agentsRunning => 'Working now';
   @override
+  String agentsRunningCount(int agents, int turns) => 'Agents: $agents · Tasks: $turns';
+  @override
+  String tabAgentsWorking(int count) => 'Agents — $count working';
+  @override
+  String get tabAgentsUnknown => 'Agents — number working unknown';
+  @override
   String get agentsWaiting => 'Scheduled';
   @override
   String get agentsAll => 'All agents';
