@@ -888,6 +888,14 @@ export class ApiClient {
   }
 
   /**
+   * 이 스레드에서 시작해 다른 스레드에서 도는 턴과 기다리는 것. 꺼져 있거나 이 길이 없는 서버는 404 다 —
+   * 그때는 다시 묻지 않고 줄도 세우지 않는다. 칸은 `lib/elsewhereWork` 가 골라 읽는다.
+   */
+  async threadElsewhere(rootId: string): Promise<unknown> {
+    return this.req<unknown>('GET', `/threads/${encodeURIComponent(rootId)}/progress`);
+  }
+
+  /**
    * 이 스레드의 안 끝난 작업 나무(B1). 읽기 권한이 없는 서버는 이 길이 없다(404) —
    * 부르는 쪽이 그것을 「작업 기록이 꺼져 있음」으로 가른다. 칸은 서랍(`lib/threadWork`)이 골라 읽는다.
    */

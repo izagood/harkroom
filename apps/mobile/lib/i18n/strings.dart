@@ -839,6 +839,31 @@ abstract class Strings {
   /// 내 에이전트 표시(owned).
   String get agentsMine;
 
+  /// 이 스레드에서 시작해 다른 스레드에서 도는 일과 기다리는 것(`ElsewhereWorkLines`). 데스크톱 `elsewhere.*` 와 같은 말.
+  String get elsewhereWorking;
+  String get elsewhereBlocked;
+  String get elsewhereHidden;
+  String elsewhereOpenAria(String name);
+  String elsewhereMore(String n);
+  String get elsewhereWaitAgent;
+  String get elsewhereWaitChecks;
+  String get elsewhereWaitChecksFailed;
+  String get elsewhereWaitQueue;
+  String get elsewhereWaitMerge;
+  String get elsewhereWaitDeploy;
+  String get elsewhereWaitDeployUnknown;
+  String get elsewhereWaitRelease;
+  String get elsewhereWaitReleaseUnknown;
+  String get elsewhereBlockSilent;
+  String get elsewhereBlockFailed;
+  String get elsewhereBlockQuota;
+  String get elsewhereBlockChecks;
+  String get elsewhereBlockConflict;
+  String get elsewhereBlockQueue;
+  String get elsewhereBlockReview;
+  String get elsewhereBlockMerge;
+  String get elsewhereBlockUnknown;
+
   /// 「내가 시킨 일」 줄(`RequestedTurns`)과 에이전트 탭의 「내가 시킴」.
   String get requestedTag;
   String get requestedMine;
@@ -2353,6 +2378,29 @@ Map<String, String> stringsToMap(Strings s) => {
       'agentsRunningUnknown': s.agentsRunningUnknown,
       'agentsLoadFailed': s.agentsLoadFailed,
       'agentsMine': s.agentsMine,
+      'elsewhereWorking': s.elsewhereWorking,
+      'elsewhereBlocked': s.elsewhereBlocked,
+      'elsewhereHidden': s.elsewhereHidden,
+      'elsewhereOpenAria': s.elsewhereOpenAria('{name}'),
+      'elsewhereMore': s.elsewhereMore('{n}'),
+      'elsewhereWaitAgent': s.elsewhereWaitAgent,
+      'elsewhereWaitChecks': s.elsewhereWaitChecks,
+      'elsewhereWaitChecksFailed': s.elsewhereWaitChecksFailed,
+      'elsewhereWaitQueue': s.elsewhereWaitQueue,
+      'elsewhereWaitMerge': s.elsewhereWaitMerge,
+      'elsewhereWaitDeploy': s.elsewhereWaitDeploy,
+      'elsewhereWaitDeployUnknown': s.elsewhereWaitDeployUnknown,
+      'elsewhereWaitRelease': s.elsewhereWaitRelease,
+      'elsewhereWaitReleaseUnknown': s.elsewhereWaitReleaseUnknown,
+      'elsewhereBlockSilent': s.elsewhereBlockSilent,
+      'elsewhereBlockFailed': s.elsewhereBlockFailed,
+      'elsewhereBlockQuota': s.elsewhereBlockQuota,
+      'elsewhereBlockChecks': s.elsewhereBlockChecks,
+      'elsewhereBlockConflict': s.elsewhereBlockConflict,
+      'elsewhereBlockQueue': s.elsewhereBlockQueue,
+      'elsewhereBlockReview': s.elsewhereBlockReview,
+      'elsewhereBlockMerge': s.elsewhereBlockMerge,
+      'elsewhereBlockUnknown': s.elsewhereBlockUnknown,
       'requestedTag': s.requestedTag,
       'requestedMine': s.requestedMine,
       'requestedWorking': s.requestedWorking,

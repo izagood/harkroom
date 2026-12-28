@@ -934,6 +934,52 @@ class StringsEn implements Strings {
   @override
   String get agentsMine => 'Mine';
   @override
+  String get elsewhereWorking => 'Working in another thread';
+  @override
+  String get elsewhereBlocked => 'Blocked:';
+  @override
+  String get elsewhereHidden => 'There is unfinished work in a channel you can’t see';
+  @override
+  String elsewhereOpenAria(String name) => 'Open the work thread for $name';
+  @override
+  String elsewhereMore(String n) => 'Show $n more';
+  @override
+  String get elsewhereWaitAgent => 'Idle, with assigned work left';
+  @override
+  String get elsewhereWaitChecks => 'Waiting for CI';
+  @override
+  String get elsewhereWaitChecksFailed => 'CI failed';
+  @override
+  String get elsewhereWaitQueue => 'Waiting in the merge queue';
+  @override
+  String get elsewhereWaitMerge => 'Waiting to be merged';
+  @override
+  String get elsewhereWaitDeploy => 'Merged, waiting for the server update';
+  @override
+  String get elsewhereWaitDeployUnknown => 'Merged, checking the server update';
+  @override
+  String get elsewhereWaitRelease => 'Merged, waiting for a new version';
+  @override
+  String get elsewhereWaitReleaseUnknown => 'Merged, checking for a new version';
+  @override
+  String get elsewhereBlockSilent => 'the agent has stopped';
+  @override
+  String get elsewhereBlockFailed => 'the agent’s work failed';
+  @override
+  String get elsewhereBlockQuota => 'the agent reached its usage limit';
+  @override
+  String get elsewhereBlockChecks => 'CI failed';
+  @override
+  String get elsewhereBlockConflict => 'conflicts with main';
+  @override
+  String get elsewhereBlockQueue => 'removed from the merge queue';
+  @override
+  String get elsewhereBlockReview => 'review asked for changes';
+  @override
+  String get elsewhereBlockMerge => 'merge was refused';
+  @override
+  String get elsewhereBlockUnknown => 'checking why';
+  @override
   String get requestedTag => 'You asked';
   @override
   String get requestedMine => 'You asked for this';

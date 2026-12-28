@@ -504,6 +504,91 @@ async fn deleted_things_and_closed_doors() {
     t.over().await;
 }
 
+/// `elsewhere` 는 이 스레드에서 시작한 일의 작업 채널을 못 볼 때만 참이다. 보이는 일의 PR 에 못 보는 채널의 다른 위임이 이어져 있으면 그 PR 만 빠진다.
+#[tokio::test]
+async fn elsewhere_is_only_work_that_started_here() {
+    let Some(t) = T::new("on").await else { return };
+    let near = t.channel("tp-near", "public").await;
+    let hidden = t.channel("tp-hidden", "private").await;
+    let mine = t.job(&near).await;
+    t.pr(&mine, 7, "open").await;
+    t.finish(&mine, "reported").await;
+    assert_eq!(t.kinds().await, ["checks"]);
+    // 다른 요청에서 시작한 일.
+    let other = t.job(&hidden).await;
+    t.pr(&other, 7, "open").await;
+    let elsewhere_root = t.post(&t.home, None, &t.human, "user", "other ask").await;
+    t.run(
+        "update team_delegation set origin_root_id = $2::uuid, created_at = created_at - interval '1 minute' where id = $1::uuid",
+        &[&other.id, &elsewhere_root],
+    )
+    .await;
+    assert_eq!(t.read().await, empty(), "다른 요청의 일");
+    // 이 스레드에서 시작했지만 멈춘 일.
+    t.run(
+        "update team_delegation set origin_root_id = $2::uuid where id = $1::uuid",
+        &[&other.id, &t.root],
+    )
+    .await;
+    t.finish(&other, "canceled").await;
+    assert_eq!(t.read().await, empty(), "멈춘 일");
+    // 작업 스레드가 지워진 일.
+    t.run(
+        "update team_delegation_item set outcome = null, closed_at = null where delegation_id = $1::uuid",
+        &[&other.id],
+    )
+    .await;
+    assert_eq!(
+        t.read().await["elsewhere"],
+        true,
+        "여기서 시작해 도는 숨은 일"
+    );
+    t.run(
+        "update message set deleted_at = now() where id = $1::uuid",
+        &[&other.thread],
+    )
+    .await;
+    assert_eq!(t.read().await, empty(), "지워진 스레드의 일");
+    t.over().await;
+}
+
+/// 담당 계정이 지워지면 그 일의 PR 줄도 없다. 함께 맡은 다른 담당이 살아 있으면 남는다.
+#[tokio::test]
+async fn a_pr_leaves_with_its_deleted_agent() {
+    let Some(t) = T::new("on").await else { return };
+    let work = t.channel("tp-work", "public").await;
+    let hidden = t.channel("tp-hidden", "private").await;
+    for (n, channel) in [(7, &work), (8, &hidden)] {
+        let j = t.job(channel).await;
+        t.pr(&j, n, "open").await;
+        t.finish(&j, "reported").await;
+        assert_ne!(t.read().await, empty());
+        let gone = "update account set deleted_at = now(), disabled_at = now(), handle = handle || '-x' where id = $1::uuid";
+        t.run(gone, &[&t.bot]).await;
+        assert_eq!(t.read().await, empty());
+        t.run("insert into team_delegation_item(delegation_id, delegate_account_id, outcome, closed_at) values ($1::uuid, $2::uuid, 'canceled', now())", &[&j.id, &t.lead]).await;
+        assert_eq!(t.read().await, empty(), "거둔 담당은 세지 않는다");
+        t.run(
+            "update team_delegation_item set outcome = 'reported' where delegation_id = $1::uuid",
+            &[&j.id],
+        )
+        .await;
+        assert_ne!(t.read().await, empty());
+        t.run(
+            "update account set deleted_at = null, disabled_at = null where id = $1::uuid",
+            &[&t.bot],
+        )
+        .await;
+        t.run(
+            "update message set deleted_at = now() where id = $1::uuid",
+            &[&j.thread],
+        )
+        .await;
+        assert_eq!(t.read().await, empty());
+    }
+    t.over().await;
+}
+
 /// 꺼져 있으면 길이 없는 서버와 같다.
 #[tokio::test]
 async fn off_is_not_found() {

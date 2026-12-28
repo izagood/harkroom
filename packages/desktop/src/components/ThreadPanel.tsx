@@ -22,6 +22,7 @@ import { foldLoopWakes } from '../lib/loopWake';
 import { credFoldKeyHiding, foldCredFailovers } from '../lib/credFailoverFold';
 import { LoopFoldRow } from './LoopFoldRow';
 import { ThreadPlanButton } from './ThreadPlanButton';
+import { ElsewhereLines } from './ElsewhereLines';
 import { runningLineItems, ThreadRunningLines } from './ThreadRunningLines';
 import { ChatGlyph } from './ui/glyphs';
 import { EmptyState, ErrorState, LoadingState } from './ui/PaneState';
@@ -55,11 +56,13 @@ import { isResyncing, noteScrollWrite, watchScrollResync } from '../lib/scrollRe
 import { appendedFromHere } from '../lib/ownSends';
 import type { SectionId } from './settings/sections';
 import { isPermissionCardMeta, messagePermalink, type AgentWakeView, type MessageRow } from '@harkroom/shared';
+import type { MessageKey } from '../i18n';
 import { useLocale, useT } from '../i18n/useT';
 import { stampLabel } from '../lib/day';
 import { isIdle, threadProgress, type ThreadTurn } from '../lib/threadProgress';
 import { useThreadRead, useThreadTurns } from '../lib/threadTurns';
 import { threadTitle, useAgentWakes } from '../lib/agentTurns';
+import { elsewhereState as stateOfElsewhere, readElsewhereWork, type ElsewhereState } from '../lib/elsewhereWork';
 import { flattenWork, threadWorkItems, type WorkRow } from '../lib/threadWork';
 import { ThreadWorkDrawer } from './ThreadWorkDrawer';
 import { WorkCostSection } from './WorkCostSection';
@@ -68,6 +71,7 @@ import { tokenLabel } from '../lib/workCost';
 
 // 빈 재료는 같은 배열을 돌려쓴다 — 그릴 때마다 새 배열이면 서랍의 줄을 매번 다시 고른다.
 const NO_WORK: WorkRow[] = [];
+const ELSEWHERE_FACT: Record<ElsewhereState, MessageKey> = { stuck: 'elsewhere.stuck', working: 'elsewhere.working', waiting: 'elsewhere.waiting' };
 const NO_TURNS: ThreadTurn[] = [];
 const NO_WAKES: AgentWakeView[] = [];
 
@@ -259,6 +263,14 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     async (root: string): Promise<WorkRow[]> => flattenWork(await getCommunityController(communityId).api.threadWork(root)),
     [communityId],
   );
+  // 이 스레드에서 시작해 다른 스레드에서 도는 일. 바뀌었다는 신호가 없어 느린 폴로 맞춘다. 꺼진 서버(404)는 다시 묻지 않는다.
+  const askElsewhere = useCallback(
+    async (root: string) => readElsewhereWork(await getCommunityController(communityId).api.threadElsewhere(root)),
+    [communityId],
+  );
+  const elsewhereRead = useThreadRead(canAsk ? askElsewhere : null, threadRootId ?? '');
+  const elsewhere = elsewhereRead.kind === 'known' ? elsewhereRead.value : null;
+  const elsewhereState = elsewhere === null ? null : stateOfElsewhere(elsewhere);
   const workRead = useThreadRead(canAsk ? askWork : null, threadRootId ?? '');
   const workRows = workRead.kind === 'known' ? workRead.value : NO_WORK;
   const now = Date.now();
@@ -620,7 +632,8 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
 
   // 받는 중에는 상태를 말하지 않는다 — 머리 글만 보고 「끝남」이라 하면 틀린 말이 된다.
   const chipState = loading ? null : headChip({ progress: stripShown ? progress : null, state, unsure: stale, unfetched: unfetchedEmpty,
-    planBlocked: planProgress?.blocked ?? 0, noReplies: replies === 0 });
+    planBlocked: planProgress?.blocked ?? 0, noReplies: replies === 0,
+    elsewhere: elsewhereState });
   const awaitedHandle = chipState === 'waiting' && stripShown ? accounts[awaitedAccount(workItems) ?? '']?.handle : undefined;
   const chipFull = chipState ? (awaitedHandle ? t('thread.chip.awaiting', { handle: awaitedHandle }) : t(CHIP_LABEL[chipState])) : undefined;
   const place = [
@@ -667,9 +680,9 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     progress.running === null ? t('thread.progress.runningUnknown') : progress.running > 0 ? t('thread.progress.running', { n: progress.running }) : null,
     progress.waitingUnknown ? t('thread.progress.waitingUnknown') : progress.waiting > 0 ? t('thread.progress.waiting', { n: progress.waiting }) : null,
     progress.doneToday > 0 ? t('thread.progress.doneToday', { n: progress.doneToday }) : null,
-    isIdle(progress) ? t('thread.progress.idle') : null,
+    elsewhereState !== null ? t(ELSEWHERE_FACT[elsewhereState]) : isIdle(progress) ? t('thread.progress.idle') : null,
     // 빈 스레드는 「언제 끝났는지」를 함께 말한다 — 완료 보고가 없던 스레드는 마지막 답의 시각으로 대신한다.
-    !isIdle(progress) ? null
+    elsewhereState !== null || !isIdle(progress) ? null
       : progress.lastDoneAt != null ? t('thread.progress.lastDone', { time: stampLabel(progress.lastDoneAt, locale) })
         : progress.lastReplyAt != null ? t('thread.progress.lastReply', { time: stampLabel(progress.lastReplyAt, locale) }) : null,
     costTotal ? t('thread.detail.turns', { count: costTotal.turns }) : null,
@@ -880,6 +893,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         {stripShown && (
           <ThreadRunningLines items={workItems} onDetail={(id) => openTerminals.find((x) => x.id === id)?.open ?? null} />
         )}
+        {stripShown && elsewhere && <ElsewhereLines key={threadRootId} work={elsewhere} onOpen={openWorkMessage} />}
         {/* ② 받아 둔 답글의 끝. 그 아래는 비어 있는 것이 아니라 **모른다.** */}
         {replies > 0 && stale && fetchHere !== 'noResponse' && (
           <div data-testid="thread-held-boundary" role="note"

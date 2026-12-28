@@ -43,6 +43,7 @@
   "GET /shared-instructions/revisions/:p": "0.5.590",
   "GET /threads/:p/continuation": "0.5.517",
   "GET /threads/:p/plan": "0.4.373",
+  "GET /threads/:p/progress": "0.5.744",
   "GET /threads/:p/turns": "0.5.6",
   "GET /threads/:p/work": "0.5.38",
   "PATCH /channel-sections/:p": "0.4.140",

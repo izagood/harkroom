@@ -1852,6 +1852,13 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// 다른 스레드에서 하는 일. 실패는 그대로 던진다 — 404(꺼진 서버)면 부르는 쪽이 그만 묻는다.
+  Future<ElsewhereWork?> threadElsewhere(String rootId) async {
+    final gen = _generation;
+    final got = await _api?.threadElsewhere(rootId);
+    return gen == _generation ? got : null;
+  }
+
   /// 내가 시킨 턴을 멈추게 한다. 실패는 그대로 던진다 — 까닭은 줄이 말한다.
   Future<void> stopRequestedTurn(String sessionId) async {
     final api = _api;
