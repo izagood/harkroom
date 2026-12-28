@@ -51,6 +51,12 @@ impl SettleDeps for Deps {
         self.read.push(ids.to_vec());
         Ok(())
     }
+    fn note_model_reject(&mut self, _rejected: bool) -> Option<u32> {
+        None
+    }
+    fn no_lease_why(&self) -> crate::mention_settle::NoLeaseWhy {
+        crate::mention_settle::NoLeaseWhy::Unknown
+    }
     fn release_lease(&mut self) {
         self.lease_released += 1;
     }

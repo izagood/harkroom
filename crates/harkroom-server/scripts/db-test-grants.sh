@@ -127,6 +127,7 @@ TURN_LEASE_GRANTS=(
   'insert on audit_log'
   'insert on mandate'
   'update (last_activity_at) on mandate'
+  'update (model_rejects) on wake'
 )
 PERMISSION_EXPIRE_GRANTS=(
   'update (status, decided_at) on permission_request'

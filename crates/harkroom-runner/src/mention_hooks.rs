@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use crate::link::LinkClient;
 use crate::mention_deps::MentionHooks;
-use crate::mention_settle::LeaseState;
+use crate::mention_settle::{LeaseState, NoLeaseWhy};
 use crate::rest::TurnLease;
 use crate::secret_scrub::{scrub_needles, scrub_path};
 use crate::turn_io::Timer;
@@ -66,6 +66,8 @@ pub enum Booked {
     Held,
     /// 서버가 주지 않았다(정본 `leaseId: null` → `'none'`) — 재시도마다 다시 묻지 않는다.
     Declined,
+    /// 부름이 너무 오래돼 서버가 주지 않았다 — [`Booked::Declined`] 와 같고 까닭만 안다.
+    TooOld,
 }
 
 /// 받은 임대의 수명 재료(정본 `secretLeases` 의 `beat`·`turnSecretsDir`).
@@ -376,7 +378,7 @@ impl<O: LeaseHandoff, S: SchedulerHooks> MentionHooks for LinkHooks<'_, O, S> {
         self.cause = Some(cause.to_string());
         Some(match b {
             Booked::Held => LeaseState::Ready,
-            Booked::Declined => LeaseState::Declined,
+            Booked::Declined | Booked::TooOld => LeaseState::Declined,
         })
     }
     fn lease_issued(&mut self, cause: &str, lease: TurnLease) {
@@ -403,9 +405,21 @@ impl<O: LeaseHandoff, S: SchedulerHooks> MentionHooks for LinkHooks<'_, O, S> {
     fn prior_pick(&self, cause: &str) -> LeasePick {
         self.book.pick(cause)
     }
-    fn lease_declined(&mut self, cause: &str) {
-        self.book.put(cause, Booked::Declined, None);
+    fn lease_declined(&mut self, cause: &str, too_old: bool) {
+        let b = if too_old {
+            Booked::TooOld
+        } else {
+            Booked::Declined
+        };
+        self.book.put(cause, b, None);
         self.cause = Some(cause.to_string());
+    }
+    fn no_lease_why(&self, cause: &str) -> NoLeaseWhy {
+        match self.book.get(cause) {
+            Some(Booked::TooOld) => NoLeaseWhy::CallTooOld,
+            Some(Booked::Held) => NoLeaseWhy::Lost,
+            Some(Booked::Declined) | None => NoLeaseWhy::Unknown,
+        }
     }
     fn release_lease(&mut self) {
         self.end();

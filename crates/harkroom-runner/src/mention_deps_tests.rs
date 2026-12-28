@@ -241,6 +241,7 @@ fn lease_outcomes_fold_to_state() {
         (LeaseOutcome::TierWait, LeaseState::TierWait),
         (LeaseOutcome::Unreachable, LeaseState::Unreachable),
         (LeaseOutcome::None, LeaseState::Declined),
+        (LeaseOutcome::TooOld, LeaseState::Declined),
     ] {
         let (mut io, mut h) = (
             Io {

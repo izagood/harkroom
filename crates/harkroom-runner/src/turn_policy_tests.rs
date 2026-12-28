@@ -497,3 +497,57 @@ fn a_relay_cap_ends_the_turn_as_key_cap_and_not_as_a_login_failure() {
     let e = err(Some("Failed to authenticate. API Error: 403 forbidden"));
     assert!(e.account_failure().is_some());
 }
+
+/// 모델 거절은 하네스가 「없거나 쓸 수 없다」고 말한 꼴만이다. 기다리면 풀리는 답은 모델 이름이 섞여도 지금처럼 다시 시도한다.
+#[test]
+fn model_rejection_is_narrow_and_transient_errors_stay_retryable() {
+    use crate::adapter::AgentHarness::Codex;
+    for s in [
+        "There's an issue with the selected model (example-model). It may not exist or you may not have access to it.",
+        r#"API Error: 404 {"error":{"code":"model_not_found"}}"#,
+        "The model `example-model` does not exist or you do not have access to it.",
+    ] {
+        assert!(
+            matches!(err(Some(s)).into_turn_end(), TurnEnd::ModelRejected { .. }),
+            "{s}"
+        );
+    }
+    let mut e = turn_err(Codex, HarnessErrorKind::Other);
+    e.marks.harness_turn_error.as_mut().unwrap().message =
+        "The 'example-model' model is not supported when using Codex with a ChatGPT account."
+            .into();
+    assert!(matches!(e.into_turn_end(), TurnEnd::ModelRejected { .. }));
+    for s in [
+        "overloaded_error",
+        "API Error: 500 internal error while loading model",
+        r#"API Error: 503 {"error":{"code":"model_not_found","message":"no available channel"}}"#,
+        "API Error: 429 model_not_found",
+        "Connection error.",
+        "rate limit reached for model example-model",
+    ] {
+        assert!(
+            matches!(err(Some(s)).into_turn_end(), TurnEnd::Other { .. }),
+            "{s}"
+        );
+    }
+    // 화면 꼬리의 글(사람이 쓴 글이 섞인다)로는 판정하지 않는다.
+    let mut e = err(None);
+    e.tail = "There's an issue with the selected model (x)".into();
+    assert!(matches!(e.into_turn_end(), TurnEnd::Other { .. }));
+}
+
+/// 보이는 줄은 가린 것뿐이다 — 가린 줄이 없으면 고정 문장.
+#[test]
+fn model_rejection_shows_only_the_masked_line() {
+    let raw = "There's an issue with the selected model (x). key sk-secret-1";
+    let mut e = err(Some(raw));
+    e.marks.harness_api_error_shown = Some("masked line".into());
+    let TurnEnd::ModelRejected { api_error } = e.into_turn_end() else {
+        panic!("모델 거절이어야 한다");
+    };
+    assert_eq!(api_error, "masked line");
+    let TurnEnd::ModelRejected { api_error } = err(Some(raw)).into_turn_end() else {
+        panic!("모델 거절이어야 한다");
+    };
+    assert_eq!(api_error, crate::turn_end::MASKED_API_ERROR);
+}

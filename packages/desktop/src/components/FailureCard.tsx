@@ -104,7 +104,7 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
   */
   const lane = failure.code === 'provider_lane';
   /*
-    **고칠 설정이 없는 lane 실패**(designer #1584): 러너가 다시 떠서 그 멘션의 임대를 잃었다. 할 일은 다시 부르는 것뿐이라
+    **고칠 설정이 없는 lane 실패**(designer #1584): 그 멘션의 임대가 없거나 요청이 너무 오래됐다. 할 일은 다시 부르는 것뿐이라
     [에이전트 설정 열기]를 감추고 [다시 부르기]를 주 버튼으로 세운다 — 설정을 열게 두면 사람은 고칠 것 없는 칸을 뒤진다.
   */
   const recallable = lane && providerLaneRecallable(failure.laneCode);
