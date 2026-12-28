@@ -6941,6 +6941,8 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             enable_secret_device(&pool).await;
             enable_thread_home(&pool).await;
             enable_gate_shadow(&pool).await;
+            // 줄에서 셈한 도는 기기를 지금과 견줘 적기만 한다 — 문지기 스위치(gate_on)를 읽으므로 그 뒤에.
+            harkroom_server::core::run_device_shadow::spawn(pool.clone()).await;
             enable_work_route(&pool).await;
             enable_objective(&pool).await;
             enable_piece_verdict(&pool).await;
