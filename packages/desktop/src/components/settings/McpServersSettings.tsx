@@ -386,6 +386,13 @@ export function McpServersSection() {
   const remotes: OperatorView[] = owned && localOperatorId !== 'unknown' ? owned.filter((o) => o.id !== localOperatorId) : [];
   /** 서버가 맡는 로그인(slack·jira) — 이 서버가 하지 않으면 `view` 가 없고 화면은 기기 칸 그대로다. */
   const logins = useMcpLogins();
+  // 이 기기의 옛 로그인은 화면이 열린 뒤에 지워진다(늦으면 그만둔 뒤에). 지웠다는 기록이나 쓰는 도구가 바뀌면 칸을 다시 읽는다.
+  const loginKey = logins.view ? JSON.stringify([logins.view.uses, logins.view.cleared.map((c) => [c.provider, c.operatorId, c.at])]) : null;
+  const seenKey = useRef<string | null>(null);
+  useEffect(() => {
+    if (seenKey.current !== null && loginKey !== null && seenKey.current !== loginKey) reloadLocal();
+    seenKey.current = loginKey;
+  }, [loginKey, reloadLocal]);
   /** 내가 책임자인 것만 — 서버 로그인 토큰은 그 에이전트에만 간다. */
   const mineOn = (name: string) =>
     agents ? agents.filter((a) => a.ownerAccountId === me?.id && (a.mcpServers ?? []).includes(name)).map((a) => ({ id: a.id, name: a.displayName || a.handle })) : null;
@@ -479,7 +486,7 @@ export function McpServersSection() {
             <Button testId="mcp-server-add-open" onClick={() => { setError(null); setDialog({ kind: 'add' }); }}>{t('mcpServers.addOpen')}</Button>
           )}
         </div>
-        <p className="mb-2 break-keep text-meta text-fg-muted" data-testid="mcp-servers-description">{registry.some((r) => byServer(r.name)) ? t('mcpLogin.description') : remotes.length > 0 ? t('mcpServers.descriptionOperators') : t('mcpServers.descriptionHere')}</p>
+        <p className="mb-2 break-keep text-meta text-fg-muted" data-testid="mcp-servers-description">{registry.some((r) => byServer(r.name)) ? t(onDevices.length > 0 ? 'mcpLogin.descriptionMixed' : 'mcpLogin.description') : remotes.length > 0 ? t('mcpServers.descriptionOperators') : t('mcpServers.descriptionHere')}</p>
         <div className="divide-y divide-border rounded-card border border-border bg-surface-raised">
           {rows === null && <p className="px-4 py-3 text-meta text-fg-muted">{t('mcpServers.loading')}</p>}
           {rows === 'error' && <p role="alert" className="px-4 py-3 text-meta text-danger">{t('mcpServers.listFailed')}</p>}
@@ -507,7 +514,8 @@ export function McpServersSection() {
                   </span>
                   {!collapsed && !tool && <MenuButton items={headItems} label={t('mcpServers.removeAction', { name: row.name })} testid={`mcp-server-menu-${row.name}`} />}
                 </div>
-                {tool && loginView && <McpServerLogin tool={tool} logins={logins} view={loginView} devices={owned} agents={mineOn(tool)} headItems={headItems} />}
+                {tool && loginView && <McpServerLogin tool={tool} logins={logins} view={loginView} devices={owned}
+                  localOperatorId={localOperatorId === 'unknown' ? null : localOperatorId} agents={mineOn(tool)} headItems={headItems} onEnded={reloadLocal} />}
                 {cells.map((cell) => {
                   const body = !cell.local ? (
                     <RemoteCell row={row} state={remoteMcpState(cell.op!, row.name)} agentsOn={cell.agents} />

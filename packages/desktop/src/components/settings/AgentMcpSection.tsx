@@ -160,6 +160,8 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
     if (l.state === 'relogin') return 'relogin';
     return (v.reenable ?? []).some((r) => r.provider === n && r.agentId === agent.id) ? 'reenable' : 'ok';
   };
+  /** 켜 둔 도구 가운데 서버 로그인으로 쓰는 것 — 그 로그인은 기기가 아니라 「외부 도구」에서 한다. */
+  const byServer = mcpServers.filter((n) => serverLogin(n) !== null);
   const definedHere = (n: string) => (local === null ? null : local.find((d) => d.name === n) ?? false);
   const kindOf = (n: string) => (Array.isArray(registry) ? registry.find((r) => r.name === n)?.credentialKind : undefined);
 
@@ -395,7 +397,12 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
           })}
         </ul>
       )}
-      {where.kind === 'remote' && <p className="mt-2 text-meta text-fg-subtle" data-testid="agent-mcp-remote-hint">{t('agents.mcp.remoteHint', { host: where.name })}</p>}
+      {where.kind === 'remote' && <p className="mt-2 text-meta text-fg-subtle" data-testid="agent-mcp-remote-hint">
+        {[
+          ...(byServer.length === 0 || byServer.length < mcpServers.length ? [t('agents.mcp.remoteHint', { host: where.name })] : []),
+          ...(byServer.length > 0 ? [t('agents.mcp.serverLoginHint')] : []),
+        ].join(' ')}
+      </p>}
       {where.kind === 'none' && <p className="mt-2 text-meta text-fg-subtle">{t('agents.mcp.unassignedHint')}</p>}
 
       {adding && Array.isArray(registry) && (
