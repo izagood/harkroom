@@ -1132,7 +1132,20 @@ async fn revoke_event_disconnects_without_waiting() {
 
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(core.hub.is_online(&kept_id), "unrevoked operator stays");
-    kept.close(None).await.unwrap();
+    // 끊기 직전에 넣은 프레임(턴 멈춤이 이렇게 간다)은 닫기보다 먼저 모두 닿는다.
+    for n in 0..20 {
+        assert!(core.hub.send(&kept_id, &json!({ "type": "session.cancel", "runnerId": "r", "sessionId": n.to_string(), "byHandle": "o" })));
+    }
+    core.hub.disconnect(&kept_id, 4401, "operator revoked");
+    let mut got = 0;
+    let code = loop {
+        match kept.next().await.unwrap().unwrap() {
+            Message::Text(t) if t.contains("session.cancel") => got += 1,
+            Message::Close(f) => break f.map(|f| u16::from(f.code)),
+            _ => {}
+        }
+    };
+    assert_eq!((got, code), (20, Some(4401)));
 
     for (sql, id) in [
         (

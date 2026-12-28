@@ -329,7 +329,7 @@ async fn run(core: Arc<OperatorCore>, socket: WebSocket, operator_id: String, to
         tokio::select! {
             out = out_rx.recv() => match out {
                 Some(OpOut::Text(t)) => { if !sink.push(Message::Text(t.into())) { break; } }
-                Some(OpOut::Close(code, reason)) => { sink.close(code, reason); break; }
+                Some(OpOut::Close(code, reason)) => { sink.finish(code, reason); break; }
                 None => break,
             },
             _ = ping.tick() => {
