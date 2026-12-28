@@ -244,6 +244,73 @@ describe('정지 알림 카드', () => {
     expect(screen.getByTestId('grant-pause-reapprove').textContent).toBe('2개 다시 허락');
   });
 
+  /** g-0 은 op-1 에 묶여 있고 지금 배정은 `now`, g-1 은 어느 기기든. */
+  const mixed = (now: string) => vi.fn(async () => [grant(0, { operatorId: 'op-1', assignedOperatorId: now }), grant(1)]);
+  const bundleOk = () => screen.getByTestId('reapprove-bundle-ok') as HTMLButtonElement;
+  const sent = (c: { reapproveSecretGrant: unknown }) => (c.reapproveSecretGrant as ReturnType<typeof vi.fn>).mock.calls.map((x: unknown[]) => x[1]);
+
+  it('묶음은 기기 이름을 다 읽을 때까지 잠그고, 읽은 이름을 보인 뒤에 풀린다', async () => {
+    let give: (v: { id: string; name: string }[]) => void = () => undefined;
+    const c = setup({ mySecretGrants: mixed('op-2'), operators: vi.fn(() => new Promise<{ id: string; name: string }[]>((r) => { give = r; })) });
+    show(card(2));
+    fireEvent.click(screen.getByTestId('grant-pause-reapprove'));
+    expect((await screen.findByTestId('reapprove-bundle')).textContent).toContain('지금 실행 기기만(…)');
+    expect(bundleOk().disabled).toBe(true);
+    fireEvent.click(bundleOk());
+    expect(c.reapproveSecretGrant).not.toHaveBeenCalled();
+    give([{ id: 'op-1', name: 'old-mbp' }, { id: 'op-2', name: 'new-mini' }]);
+    await waitFor(() => expect(bundleOk().disabled).toBe(false));
+    expect(screen.getByTestId('reapprove-bundle').textContent).toContain('지금 실행 기기만(new-mini — 새로 정한 기기)');
+    fireEvent.click(bundleOk());
+    await screen.findByTestId('reapprove-done');
+    expect(sent(c)).toEqual(['g-0', 'g-1']);
+  });
+
+  it('묶음에서 기기를 못 읽으면 말하고 잠가 둔다 — 기기에 묶인 줄을 빼면 나머지는 풀 수 있다', async () => {
+    const c = setup({ mySecretGrants: mixed('op-2'), operators: vi.fn(async () => { throw new Error('offline'); }) });
+    show(card(2));
+    fireEvent.click(screen.getByTestId('grant-pause-reapprove'));
+    expect((await screen.findByTestId('reapprove-machine-error')).textContent).toContain('지금 상태를 읽지 못했다. 이 창을 닫고 다시 연다.');
+    expect(screen.getByTestId('reapprove-bundle').textContent).toContain('지금 실행 기기만(기기를 읽지 못함)');
+    expect(bundleOk().disabled).toBe(true);
+    fireEvent.click(bundleOk());
+    expect(c.reapproveSecretGrant).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('reapprove-pick-g-0'));
+    expect(bundleOk().disabled).toBe(false);
+    fireEvent.click(bundleOk());
+    await screen.findByTestId('reapprove-done');
+    expect(sent(c)).toEqual(['g-1']);
+  });
+
+  it('묶음에서 배정된 기기가 목록에 없는 줄만 고를 수 없고, 나머지는 풀 수 있다', async () => {
+    const c = setup({ mySecretGrants: mixed('op-9'), operators: vi.fn(async () => [{ id: 'op-1', name: 'old-mbp' }]) });
+    show(card(2));
+    fireEvent.click(screen.getByTestId('grant-pause-reapprove'));
+    expect((await screen.findByTestId('reapprove-hidden-g-0')).textContent).toContain('내 목록에 없어');
+    expect(screen.getByTestId('reapprove-bundle').textContent).toContain('지금 실행 기기만(이름을 볼 수 없는 기기 — 새로 정한 기기)');
+    const pick = screen.getByTestId('reapprove-pick-g-0') as HTMLInputElement;
+    expect([pick.disabled, pick.checked]).toEqual([true, false]);
+    expect(bundleOk().textContent).toBe('1개 다시 허락');
+    fireEvent.click(bundleOk());
+    await screen.findByTestId('reapprove-done');
+    expect(sent(c)).toEqual(['g-1']);
+  });
+
+  it('카드에서 연 한 개짜리 창도 배정된 기기가 목록에 없으면 잠근다', async () => {
+    const c = setup({
+      mySecretGrants: vi.fn(async () => [grant(0, { operatorId: 'op-1', assignedOperatorId: 'op-9' })]),
+      operators: vi.fn(async () => [{ id: 'op-1', name: 'old-mbp' }]),
+      listAgents: vi.fn(async () => [{ id: 'a-0', assignment: { agentId: 'a-0', operatorId: 'op-9' } }]),
+    });
+    show(card(1));
+    fireEvent.click(screen.getByTestId('grant-pause-reapprove'));
+    await waitFor(() => expect(screen.getByTestId('secret-reapprove-scope').textContent).toContain('이름을 볼 수 없는 기기 — 새로 정한 기기'));
+    const ok = screen.getByTestId('confirm-ok') as HTMLButtonElement;
+    expect(ok.disabled).toBe(true);
+    fireEvent.click(ok);
+    expect(c.reapproveSecretGrant).not.toHaveBeenCalled();
+  });
+
   it('카드가 센 정지가 아닌 것(풀린 뒤 또 멈춤)은 이 카드가 풀지 않는다', async () => {
     setup({ mySecretGrants: vi.fn(async () => [grant(0, { suspendedAt: T1 }), grant(1)]) });
     show(card(2));

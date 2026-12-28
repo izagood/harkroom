@@ -403,19 +403,49 @@ describe('정지된 부여 다시 허락', () => {
     await waitFor(() => expect(within(dlg).getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 지금 실행 기기만(old-mbp new-mini — 새로 정한 기기)'));
   });
 
-  it('머신을 못 읽으면 「…」에 멈추지 않고 「지금 배정된 머신」으로 보이고, 못 읽었다고 말한 채 잠가 둔다', async () => {
+  it('머신을 못 읽으면 「…」에 멈추지 않고 「기기를 읽지 못함」으로 보이고, 못 읽었다고 말한 채 잠가 둔다', async () => {
     const c = setup({ operators: vi.fn(async () => { throw new Error('offline'); }), listAgents: vi.fn(async () => []),
       listSecretGrants: vi.fn(async () => [paused()]) });
     render(<SecretsSettings />);
     await expand('api-token');
     fireEvent.click(await screen.findByTestId('secret-grant-reapprove-alpha'));
     const dlg = await screen.findByRole('dialog');
-    await waitFor(() => expect(within(dlg).getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 지금 실행 기기만(지금 정해진 실행 기기)'));
-    expect(within(dlg).getByText('지금 상태를 읽지 못했다.')).toBeTruthy();
+    await waitFor(() => expect(within(dlg).getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 지금 실행 기기만(기기를 읽지 못함)'));
+    expect(within(dlg).getByText('지금 상태를 읽지 못했다. 이 창을 닫고 다시 연다.')).toBeTruthy();
     const ok = within(dlg).getByTestId('confirm-ok') as HTMLButtonElement;
     expect(ok.disabled).toBe(true);
     fireEvent.click(ok);
     expect(c.reapproveSecretGrant).not.toHaveBeenCalled();
+  });
+
+  it('배정된 머신이 목록에 없으면 이름을 볼 수 없다고 말하고 잠근다', async () => {
+    const c = setup({ ...machines, listAgents: vi.fn(async () => [{ id: 'agent-1', assignment: { agentId: 'agent-1', operatorId: 'op-9' } }]),
+      listSecretGrants: vi.fn(async () => [paused()]) });
+    render(<SecretsSettings />);
+    await expand('api-token');
+    fireEvent.click(await screen.findByTestId('secret-grant-reapprove-alpha'));
+    const dlg = await screen.findByRole('dialog');
+    await waitFor(() => expect(within(dlg).getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 지금 실행 기기만(old-mbp 이름을 볼 수 없는 기기 — 새로 정한 기기)'));
+    expect(within(dlg).getByText(/내 목록에 없어 다시 허락할 수 없다/)).toBeTruthy();
+    const ok = within(dlg).getByTestId('confirm-ok') as HTMLButtonElement;
+    expect(ok.disabled).toBe(true);
+    fireEvent.click(ok);
+    expect(c.reapproveSecretGrant).not.toHaveBeenCalled();
+  });
+
+  it('에이전트가 목록에 없으면 읽지 못한 것으로 치고 잠그며, 배정이 없으면 열어 둔다', async () => {
+    const listAgents = vi.fn(async (): Promise<unknown[]> => []);
+    setup({ ...machines, listAgents, listSecretGrants: vi.fn(async () => [paused()]) });
+    render(<SecretsSettings />);
+    await expand('api-token');
+    fireEvent.click(await screen.findByTestId('secret-grant-reapprove-alpha'));
+    await waitFor(() => expect(screen.getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 지금 실행 기기만(기기를 읽지 못함)'));
+    expect((screen.getByTestId('confirm-ok') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '취소' }));
+    listAgents.mockResolvedValue([{ id: 'agent-1', assignment: null }]);
+    fireEvent.click(await screen.findByTestId('secret-grant-reapprove-alpha'));
+    await waitFor(() => expect(screen.getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 지금 실행 기기만(지금 정해진 실행 기기)'));
+    expect((screen.getByTestId('confirm-ok') as HTMLButtonElement).disabled).toBe(false);
   });
 
   /** 처음에는 old-mbp 가 보이고, 누르면 409 뒤 새 목록이 온다. 두 번째 머신 읽기는 시험이 끝낸다. */
@@ -459,8 +489,8 @@ describe('정지된 부여 다시 허락', () => {
   it('또 바뀐 뒤 머신을 못 읽으면 앞서 읽은 이름을 보이지 않고 잠근 채로 둔다', async () => {
     const { c, ok, scope, fail } = await changedWhileOpen();
     fail();
-    expect(await screen.findByText('지금 상태를 읽지 못했다.')).toBeTruthy();
-    expect(scope()).toBe('모든 채널 · 지금 실행 기기만(지금 정해진 실행 기기)');
+    expect(await screen.findByText('지금 상태를 읽지 못했다. 이 창을 닫고 다시 연다.')).toBeTruthy();
+    expect(scope()).toBe('모든 채널 · 지금 실행 기기만(기기를 읽지 못함)');
     expect(ok().disabled).toBe(true);
     fireEvent.click(ok());
     expect(c.reapproveSecretGrant).toHaveBeenCalledTimes(1);

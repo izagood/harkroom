@@ -51,9 +51,9 @@ export function FieldChip({ field }: { field: string }) {
 /**
  * [다시 허락] 확인창(designer 시안 v1 ③). 「바뀐 에이전트를 다시 믿는다」는 판단이라 한 번 멈춰 보여 준다 — 위험 조작이
  * 아니라 주 버튼. 멈춘 뒤 바뀐 칸(이름만 — 지시문 본문 같은 값은 서버도 주지 않는다), 범위 그대로 한 줄, 기기에 묶인 줄이면
- * **어느 머신에 묶이는지 이름**(배정이 바뀌었으면 옛 머신은 취소선). 머신 이름은 `GET /operators` 와 에이전트 배정에서 찾고,
- * 못 찾으면 「지금 배정된 머신」으로 쓴다. 머신은 `lastChangedAt` 이 바뀔 때마다 다시 읽고, 다 읽기 전이나 읽지 못했을 때는
- * [다시 허락]을 잠근다.
+ * **어느 머신에 묶이는지 이름**(배정이 바뀌었으면 옛 머신은 취소선). 머신 이름은 `GET /operators` 와 에이전트 배정에서 찾는다.
+ * 머신은 `lastChangedAt` 이 바뀔 때마다 다시 읽고, 이름을 보이지 못하면(읽는 중·읽지 못함·목록에 없음) [다시 허락]을 잠근다.
+ * 배정이 없을 때만 「지금 배정된 머신」으로 쓰고 열어 둔다 — 누르면 서버가 `not_assigned` 로 까닭을 준다.
  */
 export function ReapproveDialog({ secretName, grant, changes, newSince = null, locked = false, again, error, busy, nameOf, channelLabel, onOpenAgent, onCancel, onConfirm }: {
   secretName: string; grant: ReapproveGrant; again: boolean;
@@ -70,25 +70,31 @@ export function ReapproveDialog({ secretName, grant, changes, newSince = null, l
   const locale = useLocale();
   // 어느 상태에서 읽은 머신인지 함께 둔다 — 상태가 바뀐 그 렌더부터 앞서 읽은 이름을 쓰지 않는다.
   const machineKey = `${grant.agentId}|${grant.operatorId ?? ''}|${grant.lastChangedAt ?? ''}`;
-  const [got, setGot] = useState<{ key: string; failed: boolean; now: OperatorView | null; before: OperatorView | null } | null>(null);
+  const [got, setGot] = useState<{ key: string; failed: boolean; nowId: string | null; now: OperatorView | null; before: OperatorView | null } | null>(null);
   const machine = got?.key === machineKey ? got : null;
-  const machineLocked = !!grant.operatorId && (machine === null || machine.failed);
+  /** 배정은 있는데 내 목록에 없는 머신. */
+  const hidden = !!machine?.nowId && !machine.now;
+  const machineLocked = !!grant.operatorId && (machine === null || machine.failed || hidden);
   useEffect(() => {
     if (!grant.operatorId) return;
     let live = true;
     void Promise.all([getController().operators(), getController().listAgents()]).then(([ops, agents]) => {
       if (!live) return;
-      const nowId = agents.find((a) => a.id === grant.agentId)?.assignment?.operatorId ?? null;
-      setGot({ key: machineKey, failed: false, now: ops.find((o) => o.id === nowId) ?? null, before: ops.find((o) => o.id === grant.operatorId) ?? null });
-    // 읽기가 실패하면 「…」에 멈추지 말고 「지금 배정된 머신」으로 떨어지고(security n3), 읽지 못했다고 말한 채 잠가 둔다.
-    }).catch(() => { if (live) setGot({ key: machineKey, failed: true, now: null, before: null }); });
+      const agent = agents.find((a) => a.id === grant.agentId);
+      // 에이전트가 목록에 없으면 배정이 없는 것인지 알 수 없다 — 읽지 못한 것으로 친다.
+      if (!agent) throw new Error('agent not listed');
+      const nowId = agent.assignment?.operatorId ?? null;
+      setGot({ key: machineKey, failed: false, nowId, now: ops.find((o) => o.id === nowId) ?? null, before: ops.find((o) => o.id === grant.operatorId) ?? null });
+    // 읽기가 실패하면 「…」에 멈추지 말고(security n3) 읽지 못했다고 말한 채 잠가 둔다.
+    }).catch(() => { if (live) setGot({ key: machineKey, failed: true, nowId: null, now: null, before: null }); });
     return () => { live = false; };
   }, [grant.agentId, grant.operatorId, machineKey]);
   const fields = grant.changedFields ?? [];
   const channels = grant.channelId ? channelLabel(grant.channelId) : t('secrets.allChannels');
-  // 읽는 동안은 「…」 — 「지금 배정된 머신」이 먼저 보였다가 이름으로 바뀌지 않게(designer n2). 못 찾으면 그 말로.
-  const nowName = machine === null ? '…' : machine.now?.name ?? t('secrets.reapproveMachineUnknown');
-  const moved = !!machine?.now && !!machine.before && machine.now.id !== machine.before.id;
+  // 읽는 동안은 「…」 — 다른 말이 먼저 보였다가 이름으로 바뀌지 않게(designer n2).
+  const nowName = machine === null ? '…' : machine.now?.name
+    ?? t(machine.failed ? 'secrets.reapproveMachineFailed' : hidden ? 'secrets.reapproveMachineHidden' : 'secrets.reapproveMachineUnknown');
+  const moved = !!machine?.nowId && machine.nowId !== grant.operatorId;
   const [pre, post] = (grant.operatorId
     ? t(moved ? 'secrets.reapproveMove' : 'secrets.reapproveBind', { channels, machine: '\u0001' })
     : t('secrets.reapproveAny', { channels })).split('\u0001');
@@ -129,8 +135,8 @@ export function ReapproveDialog({ secretName, grant, changes, newSince = null, l
           {pre}
           {post !== undefined && (
             <>
-              {moved && <><s className="font-mono text-fg-subtle">{machine!.before!.name}</s> </>}
-              <span className="font-mono font-medium">{nowName}</span>
+              {moved && machine?.before && <><s className="font-mono text-fg-subtle">{machine.before.name}</s> </>}
+              <span className={machine?.now ? 'font-mono font-medium' : 'font-medium'}>{nowName}</span>
               {post}
             </>
           )}
@@ -153,7 +159,7 @@ export function ReapproveDialog({ secretName, grant, changes, newSince = null, l
       solid
       busy={busy}
       confirmDisabled={locked || machineLocked}
-      error={error ?? (grant.operatorId && machine?.failed ? t('pause.loadFailed') : null)}
+      error={error ?? (!grant.operatorId ? null : machine?.failed ? t('pause.loadFailed') : hidden ? t('pause.machineHidden') : null)}
       onCancel={onCancel}
       onConfirm={onConfirm}
     />
