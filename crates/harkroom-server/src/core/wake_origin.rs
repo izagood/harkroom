@@ -22,7 +22,7 @@
 //!   부른 턴의 일이 그대로 적히고, 불린 쪽은 담당이 아니라서 넘기지도 판정을 지나지도 못한다.
 //! - PR 감시([`arm_watch`]·[`watch_stamps`], 283): 감시를 건 턴의 일을 **갈래**([`lane`] — 시킨 사람과 사슬의 소유자들)마다 적고, 소식이 오면
 //!   갈래마다 깨움 하나를 세운다. 일을 모르는 턴이 건 몫은 따로 빈 깨움이다. 큐 감시로 같이 깨는 위임자는 그 일을 낳은 위임의 자기 일로
-//!   돌아간다([`watch_lead`]).
+//!   돌아간다([`watch_lead`]). 위임자의 일이 취소된 것이 확실하면 위임자는 깨우지 않는다([`lead_lines`]).
 //! - 한도 대기([`stopped_work`]): 멈춘 턴의 일을 예약에 적는다. 대기 줄은 스레드마다 갈래 하나에 하나이고, 다른 일이
 //!   기대면 그 예약의 일을 비운다([`lean_on_wait`]).
 //! - 목적 다시 알림([`recalled`]): 알림의 종류([`Reminder`])마다 다르다. 턴이 끝나 부르면 그 턴의 일, 계획판을 훑어 부르면 그 스레드에서 같은
@@ -31,7 +31,7 @@
 //! - 스위치 시험: 시험을 연 턴의 일을 시험 행에 적어 두고 결과 알림이 잇는다. 자동화는 사람의 일에 잇지 않는다(늘 빈다).
 //! - 취소된 일의 감시·예약은 그 일을 적은 채 깨운다 — 권한 판정이 그 자리에서 막는다. 취소는 일의 원본에서 읽는다
 //!   ([`canceled`]): 사람이나 일을 넘긴 에이전트가 턴을 멈추거나([`cancel_turn`]) 사람이 멈춤 카드로 목적을 닫으면([`cancel_goal`]) 그 일에 적고(285), 위임의 취소는
-//!   그 의무의 결말에 있다 — 담당의 글 없이 끝난 위임도 취소다. 새 위임으로 대체된 것은 이어받은 일을 따라간다. 담당 에이전트를 끄면 다시 켤 때까지 생긴 일이 취소로 읽힌다(287 — 일마다 적지 않고 시각으로 가른다). 시킨 본인이 멈추면 그 사람이 건 몫의 감시·예약만 닫는다([`super::requester_wakes`]). 그 밖의 멈춤은 감시 행을 건드리지 않는다 — 같은 감시를 건 다른 사람의 소식까지 끊긴다.
+//!   그 의무의 결말에 있다 — 담당의 글 없이 끝난 위임도 취소다. 새 위임으로 대체된 것은 이어받은 일을 따라간다. 담당 에이전트를 끄면 다시 켤 때까지 생긴 일이 취소로 읽힌다(287 — 일마다 적지 않고 시각으로 가른다). 사람이 멘션 턴을 멈추면 그 턴을 시킨 사람의 몫의 감시·예약만 닫는다([`super::requester_wakes`]). 그 밖의 멈춤은 감시 행을 건드리지 않는다 — 같은 감시를 건 다른 사람의 소식까지 끊긴다.
 //! - [`Stamp`] 의 칸은 이 모듈만 채운다 — 다른 파일은 여기의 함수로만 일을 얻는다. 일 칸을 쓰는 문장의 자리는
 //!   `tests/wake_origin_paths.rs` 가 센다.
 //! - 남은 위험: 도는 턴에 끼어든 다른 사람의 글은 그 턴의 일을 바꾸지 않는다. 그 글이 낳은 깨움은 따로 제 뿌리를 갖지만, 이미 도는 턴이
@@ -728,15 +728,31 @@ pub const WATCH_SHARE_SQL: &str = "select p.auth_work_id::text from pr_watch_wor
         and p.auth_work_id is not null and (p.auth_work_id = $4::uuid or p.lane = $5) \
       order by (p.auth_work_id = $4::uuid) desc limit 1";
 
-/// 감시를 건 일 `$1`(담당 `$2`)을 낳은 위임의 위임자 `$3` 이 돌아갈 일 — 그 위임이 스레드 `$4` 의 것이고 `$1` 이 살아 있음이 확실할 때만
-/// ([`CANCELED_SQL`]).
-pub const WATCH_LEAD_SQL: &str = concat!(
-    "select k.parent_id::text from auth_work k \
-       join team_delegation d on d.id = k.delegation_id and d.lead_account_id = $3::uuid and d.thread_root_id = $4::uuid \
-      where k.id = $1::uuid and k.assignee_account_id = $2::uuid and (",
-    state!(),
-    ") = 'false'"
-);
+/// 감시를 건 일 `$1`(담당 `$2`)이 `$3` 이 스레드 `$4` 에서 넘긴 것이면 그 위임자의 일, 아니면 `other`. 그 일을 못 찾으면 줄이 없다.
+pub const WATCH_LEAD_SQL: &str = "select case when d.id is null then 'other' else k.parent_id::text end from auth_work k \
+       left join team_delegation d on d.id = k.delegation_id and d.lead_account_id = $3::uuid and d.thread_root_id = $4::uuid \
+      where k.id = $1::uuid and k.assignee_account_id = $2::uuid";
+
+/// 위임자들 `$1`(쉼표로 이은 id)이 스레드 `$2` 에서 담당 `$3` 에게 넘겨 아직 열려 있거나 보고된 위임을 만든 순서로 잠근다. 멈춤의 정리가 그
+/// 위임을 닫는 순서([`super::turn_settle`])와 같아야 서로 물지 않는다.
+pub const HOLD_CALLS_SQL: &str = "select d.id::text from team_delegation d \
+      where d.lead_account_id = any(string_to_array($1, ',')::uuid[]) and d.thread_root_id = $2::uuid \
+        and exists (select 1 from team_delegation_item i where i.delegation_id = d.id and i.delegate_account_id = $3::uuid \
+                       and (i.outcome is null or i.outcome = 'reported')) \
+      order by d.created_at, d.id for share of d";
+
+/// 감시를 건 일들 `$3`(쉼표로 이은 id) 가운데 위임자들 `$1` 이 스레드 `$2` 에서 넘긴 것의 **위쪽 일을 뿌리까지** 잠근다 — 뿌리부터 아래로.
+/// 위쪽 어느 일을 멈춰도 취소를 적는 문장이 이 잠금을 기다린다.
+pub const HOLD_ABOVE_SQL: &str = "with recursive up as (\
+        select k.id as leaf, k.parent_id as id, 1 as n from auth_work k \
+          join team_delegation d on d.id = k.delegation_id and d.thread_root_id = $2::uuid \
+           and d.lead_account_id = any(string_to_array($1, ',')::uuid[]) \
+         where k.id = any(string_to_array($3, ',')::uuid[]) and k.parent_id is not null \
+        union all \
+        select up.leaf, p.parent_id, up.n + 1 from up join auth_work p on p.id = up.id where p.parent_id is not null), \
+      far as (select x.id, min(x.total - x.n) as depth \
+                from (select id, n, max(n) over (partition by leaf) as total from up) x group by x.id) \
+      select k.id::text from auth_work k join far on far.id = k.id order by far.depth, k.id for share of k";
 
 /// 사용 한도로 멈춘 턴(에이전트 `$1`, 원인 글 `$2`, 스레드 `$3`)의 일. 러너는 턴이 끝난 뒤에 실패를 알리기도 해서 끝난 지 10분까지 본다.
 /// 그 원인 글로 받은 가장 새 임대만 본다 — 같은 에이전트의 다른 턴은 보지 않는다. 원인 글은 오퍼레이터를 거친 값만 넘겨야 한다.
@@ -907,7 +923,7 @@ pub const CANCEL_WORK_SQL: &str = "update auth_work k \
 /// 일 `$1` 이 취소됐나 — 자기·조상·뿌리와, 새 위임으로 대체된 것이면 이어받은 일과 그 조상까지 하나씩 보고, **하나라도 취소면** `true`, 그다음
 /// 하나라도 모르거나 행이 없으면 null, 모두 확인됐을 때만 `false` 다. 일이 없으면 null 이다. 취소의 뜻은 `need_seen!` 에 있다.
 ///
-/// 「이 일이 살아 있나」를 묻는 다른 문장([`ABOVE_WORK_SQL`]·[`ABOVE_CALL_SQL`]·[`WATCH_LEAD_SQL`])도 이것을 그대로 쓴다.
+/// 「이 일이 살아 있나」를 묻는 다른 문장([`ABOVE_WORK_SQL`]·[`ABOVE_CALL_SQL`])도 이것을 그대로 쓴다.
 pub const CANCELED_SQL: &str = state!();
 
 /// 저장점 안에서 일 하나를 읽는다. 꺼져 있거나 실패하면 `None`(실패는 로그 한 줄).
@@ -1377,29 +1393,104 @@ pub async fn watch_still(
     }))
 }
 
-/// 큐 감시가 끝나 같이 깨는 위임자 `lead` 의 도장([`WATCH_LEAD_SQL`]) — `watch` 는 감시를 건 `agent` 의 도장이다.
+/// 큐 감시의 줄 하나가 위임자에게 무엇인가.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeadLine {
+    /// 위임자가 넘긴 살아 있는 일의 줄 — 그 자기 일로 돌아간다.
+    Live(Stamp),
+    /// 누구의 일인지, 또는 살아 있는지 모른다. 담당의 일만 취소된 것도 여기다.
+    Unknown,
+    /// 위임자의 일이 취소됐다.
+    Canceled,
+    /// 다른 쪽이 넘긴 일의 줄이다.
+    Other,
+}
+
+/// 위임자 하나를 어느 줄에서 깨울까(순수) — 살아 있는 줄들, 없으면 모르는 첫 줄, 그것도 없고 취소된 줄이 있으면 아무 데서도, 모두 남의
+/// 줄이면 첫 줄.
+pub fn lead_lines(lines: &[LeadLine]) -> Vec<bool> {
+    let live = lines.iter().any(|l| matches!(l, LeadLine::Live(_)));
+    let one = lines
+        .iter()
+        .position(|l| *l == LeadLine::Unknown)
+        .or_else(|| (!lines.contains(&LeadLine::Canceled)).then_some(0));
+    lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            if live {
+                matches!(l, LeadLine::Live(_))
+            } else {
+                one == Some(i)
+            }
+        })
+        .collect()
+}
+
+/// 큐 감시가 끝나 같이 깨울 위임자 `lead` 에게 이 줄이 무엇인가 — `watch` 는 감시를 건 `agent` 의 도장이다.
 pub async fn watch_lead(
     conn: &mut PgConnection,
     watch: &Stamp,
     agent: &str,
     lead: &str,
     thread: &str,
-) -> Stamp {
-    let work = match watch.work() {
-        Some(w) => {
-            read_unjitted(
-                conn,
-                "watch lead",
-                WATCH_LEAD_SQL,
-                &[w, agent, lead, thread],
-            )
-            .await
-        }
-        None => None,
+) -> LeadLine {
+    let Some(work) = watch.work() else {
+        return LeadLine::Unknown;
     };
-    Stamp {
-        origin: WakeOrigin::PrWatchLead,
-        work,
+    let binds = [work, agent, lead, thread];
+    let above = match read(conn, "watch lead", WATCH_LEAD_SQL, &binds).await {
+        Some(v) if v == "other" => return LeadLine::Other,
+        Some(v) => v,
+        None => return LeadLine::Unknown,
+    };
+    if canceled(conn, work).await == Some(false) {
+        return LeadLine::Live(Stamp {
+            origin: WakeOrigin::PrWatchLead,
+            work: Some(above),
+        });
+    }
+    // 담당의 일이 취소됐거나 모른다 — 위임자의 일이 취소일 때만 취소다.
+    match canceled(conn, &above).await {
+        Some(true) => LeadLine::Canceled,
+        _ => LeadLine::Unknown,
+    }
+}
+
+/// 위임자들을 깨우기 전(같은 트랜잭션) — 그 위임들과, 감시를 건 일들 `works` 의 위쪽 일을 잠근다. 뒤의 문장이 다시 보는 값이 커밋까지
+/// 바뀌지 않는다. 잠그지 못해도(권한 없음) 던지지 않는다 — 다시 보기는 그대로 한다.
+pub async fn hold_leads(
+    conn: &mut PgConnection,
+    leads: &[String],
+    thread: &str,
+    agent: &str,
+    works: &[&str],
+) {
+    let (leads, works) = (leads.join(","), works.join(","));
+    read_all(conn, "lead calls", HOLD_CALLS_SQL, &[&leads, thread, agent]).await;
+    if ready() && !works.is_empty() {
+        read_all(
+            conn,
+            "lead works",
+            HOLD_ABOVE_SQL,
+            &[&leads, thread, &works],
+        )
+        .await;
+    }
+}
+
+/// 위임자의 일이 취소돼 큐 감시의 끝으로 깨우지 않은 한 건 — `account_id` 는 위임자, `ref_id` 는 감시.
+pub const KIND_LEAD_HELD: &str = "auth_work.watch_lead_held";
+
+/// [`KIND_LEAD_HELD`] 의 측정 줄(순수).
+pub fn lead_held_event(lead: &str, thread: &str, watch: &str) -> super::measure::Event {
+    super::measure::Event {
+        kind: KIND_LEAD_HELD,
+        account_id: Some(lead.to_owned()),
+        thread_root_id: Some(thread.to_owned()),
+        ref_id: Some(watch.to_owned()),
+        value: Some(1),
+        ..Default::default()
     }
 }
 
@@ -1746,6 +1837,47 @@ pub async fn plan_auto(conn: &mut PgConnection, thread: Option<&str>, by: &str) 
 /// 일 하나에 취소를 적는다([`CANCEL_WORK_SQL`]).
 async fn cancel(conn: &mut PgConnection, work: &str, by: &str, via: &str) -> Option<u64> {
     write(conn, "cancel", CANCEL_WORK_SQL, &[work, by, via]).await
+}
+
+/// 일 `$1`(담당 `$2`)을 시킨 사람.
+pub const ASKER_SQL: &str = "select k.requester_account_id::text from auth_work k \
+      where k.id = $1::uuid and k.assignee_account_id = $2::uuid";
+
+/// 멈춘 턴의 일을 시킨 사람([`STOPPED_TURN_SQL`]) — 임대가 없거나, 일이 비었거나 갈리거나, 그 에이전트가 담당이 아니면 `None`(모름).
+pub async fn stopped_asker(
+    pool: &sqlx::PgPool,
+    agent: &str,
+    channel: &str,
+    thread: &str,
+    cause: &str,
+) -> Option<String> {
+    use super::msg_read::is_uuid;
+    if ![agent, channel, thread, cause].iter().all(|id| is_uuid(id)) {
+        return None;
+    }
+    let mut conn = pool.acquire().await.ok()?;
+    let turn = [agent, channel, thread, cause];
+    let work = read(&mut conn, "stopped asker", STOPPED_TURN_SQL, &turn).await?;
+    if !is_uuid(&work) {
+        return None;
+    }
+    read(&mut conn, "stopped asker", ASKER_SQL, &[&work, agent]).await
+}
+
+/// 위임 `$1` 이 담당 `$2` 에게 낳은 일을 시킨 사람 — 하나로 정해질 때만.
+pub const CALL_ASKER_SQL: &str = "select case when count(distinct k.requester_account_id) = 1 then min(k.requester_account_id::text) end \
+       from auth_work k where k.delegation_id = $1::uuid and k.assignee_account_id = $2::uuid";
+
+/// [`CALL_ASKER_SQL`] — 모르거나 못 읽으면 `None`.
+pub async fn call_asker(pool: &sqlx::PgPool, delegation: &str, agent: &str) -> Option<String> {
+    let mut conn = pool.acquire().await.ok()?;
+    read(
+        &mut conn,
+        "call asker",
+        CALL_ASKER_SQL,
+        &[delegation, agent],
+    )
+    .await
 }
 
 /// 누가 도는 턴을 멈췄나 — `auth_work.canceled_via` 의 값이다.

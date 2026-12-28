@@ -78,7 +78,12 @@ fn sql() -> &'static Sql {
         Sql {
             as_delegate: frag("cancel_as_delegate"),
             delegate_item: frag("cancel_delegate_item"),
-            as_lead: frag("cancel_as_lead"),
+            // 위임을 여럿 잠그는 길은 모두 만든 순서다 — 순서가 다르면 서로 기다리다 한쪽의 정리가 통째로 되돌아간다.
+            as_lead: insert_before(
+                &frag("cancel_as_lead"),
+                "\n      for update",
+                "\n      order by created_at",
+            ),
             lead_items: frag("cancel_lead_items"),
             lead_mark: frag("cancel_lead_mark"),
             still: frag("settled_still"),
@@ -128,7 +133,7 @@ fn sql() -> &'static Sql {
             as_lead_before: insert_before(
                 &frag("cancel_as_lead"),
                 "\n      for update",
-                " and created_at <= $3::timestamptz",
+                " and created_at <= $3::timestamptz\n      order by created_at",
             ),
             wakes_before: insert_before(
                 &frag("cancel_wakes_for_turn"),

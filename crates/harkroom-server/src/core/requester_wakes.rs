@@ -1,12 +1,16 @@
-//! 시킨 본인의 멈춤 뒤 — **서버가 건** 예약과 PR 감시 가운데 그 사람이 시킨 것을 닫는다.
+//! 사람이 턴을 멈춘 뒤 — **서버가 건** 예약과 PR 감시 가운데 그 턴을 시킨 사람의 것을 닫는다.
+//!
+//! 「그 사람」([`Scope::who`])은 시킨 본인이 멈췄으면 멈춘 사람이고, 소유자·admin 이 멈췄으면 멈춘 턴의 일을 시킨 사람이다
+//! ([`super::wake_origin::stopped_asker`], 담당 쪽은 [`super::wake_origin::call_asker`]). 뒤의 것을 모르면 부르지 않는다. 멘션 턴의 멈춤만
+//! 부른다 — 사람이 연 터미널, 에이전트 끄기, `turn.cancel` 의 정리는 부르지 않는다.
 //!
 //! 턴이 스스로 건 예약은 [`super::turn_settle`] 이 예약 줄에 옮겨 적힌 시킨 사람으로 닫는다. 서버가 나중에 쓰는 줄에는 그 값이 없으므로
-//! 여기서는 서버가 적어 둔 일(`auth_work_id`)로 가른다: 그 일의 담당이 이 에이전트이고 시킨 사람이 멈춘 사람일 때만이다. 일이 비었거나
+//! 여기서는 서버가 적어 둔 일(`auth_work_id`)로 가른다: 그 일의 담당이 이 에이전트이고 시킨 사람이 그 사람일 때만이다. 일이 비었거나
 //! 찾을 수 없으면 남긴다.
 //!
 //! - 닫는 것: 사용 한도 대기, 목적 다시 알림, PR 감시(머지 큐 감시도), 그리고 이 셋이 이미 울렸지만 아직 턴이 안 뜬 깨움.
 //! - 닫지 않는 것: 스위치 시험의 결과 알림(미리 걸려 있지 않다), 자동화·예약 글·계획 자동 진행(사람이 따로 켠 것이다).
-//! - 줄이나 구독에 시킨 사람이 계산돼 있고 멈춘 사람과 다르면 일이 맞아도 남긴다. 한도 대기는 비어 있어도 남긴다.
+//! - 줄이나 구독에 시킨 사람이 계산돼 있고 그 사람과 다르면 일이 맞아도 남긴다. 한도 대기는 비어 있어도 남긴다.
 //! - 범위([`Scope`]): 멈춘 에이전트는 그 스레드 전부, 넘겨받은 담당은 이번에 닫힌 위임의 일뿐이다.
 //! - PR 감시 구독 하나에는 여러 사람의 몫(`pr_watch_work`)이 얹힌다. 그 사람의 몫만 지우고, 남은 몫이 없을 때만 구독을 지운다([`verdict`]).
 //!   지우는 권한([`WATCH_CLOSE_PRIVILEGES`])이 없으면 감시만 남는다([`enable_watch`]).
@@ -45,7 +49,7 @@ pub fn enable_watch() {
 pub struct Scope<'a> {
     pub agent: &'a str,
     pub thread: &'a str,
-    /// 멈춘 사람.
+    /// 이 사람이 시킨 것만 닫는다.
     pub who: &'a str,
     /// 담당 쪽이면 이번에 닫힌 위임 — 그 위임이 낳은 일의 것만 닫는다.
     pub delegation: Option<&'a str>,
@@ -66,7 +70,7 @@ impl Closed {
     }
 }
 
-/// 일 `k` 가 범위 안인가 — `$1` 에이전트, `$3` 멈춘 사람, `$4` 위임(없으면 null).
+/// 일 `k` 가 범위 안인가 — `$1` 에이전트, `$3` 그 사람, `$4` 위임(없으면 null).
 macro_rules! theirs {
     () => {
         "k.assignee_account_id = $1::uuid and k.requester_account_id = $3::uuid \
@@ -99,7 +103,7 @@ pub const LOCK_WATCHES_SQL: &str = concat!(
     ") order by s.watch_id for update of s"
 );
 
-/// 잠근 구독(감시 `$5`)의 (계산된 시킨 사람이 있나, 그것이 멈춘 사람인가, 범위 안의 몫, 다른 사람이나 모르는 이의 몫, 모든 몫).
+/// 잠근 구독(감시 `$5`)의 (계산된 시킨 사람이 있나, 그것이 그 사람인가, 범위 안의 몫, 다른 사람이나 모르는 이의 몫, 모든 몫).
 pub const SHARES_SQL: &str = concat!(
     "select s.shadow_principal_id is not null, coalesce(s.shadow_principal_id = $3::uuid, false), \
             count(p.lane) filter (where ",
@@ -151,7 +155,7 @@ pub enum Verdict {
     Whole,
 }
 
-/// `known`·`same` 은 구독에 계산된 시킨 사람이 있는가와 그것이 멈춘 사람인가. 비어 있으면 다른 사람이나 모르는 이의 몫(`others`)이 실제로
+/// `known`·`same` 은 구독에 계산된 시킨 사람이 있는가와 그것이 그 사람인가. 비어 있으면 다른 사람이나 모르는 이의 몫(`others`)이 실제로
 /// 있을 때만 몫을 지운다 — 없는데 비었으면 적히지 않은 몫이 있을 수 있다.
 pub fn verdict(known: bool, same: bool, mine: i64, others: i64, all: i64) -> Verdict {
     if mine == 0 || (known && !same) || (!known && others == 0) {
