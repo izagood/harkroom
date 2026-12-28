@@ -568,6 +568,7 @@ async fn write(
         meta,
         server_notice: false,
         tool_call: false,
+        told: &[],
         closes_delegation: false,
         result_step: None,
         duty_cause: None,
