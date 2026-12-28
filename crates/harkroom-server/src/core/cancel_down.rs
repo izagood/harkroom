@@ -35,7 +35,8 @@
 //! - **시킨 본인의 멈춤**([`By::requester`])은 그 사람이 시킨 것에만 닿는다([`super::cancel_requester`]): 위임(뿌리에서 닫힌 것과 그 아래)은 그
 //!   사람이 시킨 것만 따라가고, 담당의 세션은 작업이 맞아도 멈추기 문과 같은 판정이 「그 사람이 시킨 턴」일 때만 끊고(아니면
 //!   `not_asked` 로 센다), 예약도 그 사람이 시킨 턴이 건 것만 닫는다. 시킨 사람을 모르거나 못 읽으면 건드리지 않는다.
-//!   덧붙임 스위치가 켜져 있으면 서버가 그 위임의 일로 건 예약과 PR 감시도 닫는다([`super::requester_wakes`]).
+//!   덧붙임 스위치가 켜져 있으면 서버가 그 위임의 일로 건 예약과 PR 감시도 닫는다([`super::requester_wakes`]). 소유자·admin 의 멈춤도 멘션
+//!   턴이면 같다 — 그 위임이 낳은 일을 시킨 사람의 것만이다.
 //! - 던지지 않는다. 읽기·쓰기가 실패하면 그 자리에서 멈추고 종류만 로그에 남긴다 — 사람의 멈춤 답은 바뀌지 않는다.
 use super::relay::{CancelOutcome, RelayHub, Session};
 use super::wake_preempt::{Preempted, announce};
@@ -103,6 +104,8 @@ pub struct By<'a> {
     pub ip: Option<&'a str>,
     /// 소유자·admin 이 아니라 그 턴을 시킨 본인으로 멈췄다 — 그 사람이 시킨 것에만 닿는다.
     pub requester: bool,
+    /// 멈춘 세션이 멘션 턴인가 — 그때만 서버가 담당에게 건 예약과 PR 감시까지 닫는다(사람이 연 터미널은 아니다).
+    pub mention: bool,
 }
 
 impl<'a> By<'a> {
@@ -428,6 +431,7 @@ pub async fn close_below(
     t: &Target,
     cause_wakes: bool,
     only: Option<&str>,
+    mention: bool,
 ) -> Result<(Vec<String>, usize), sqlx::Error> {
     let (work, lead, delegation, thread) = (&t.0, &t.1, &t.2, &t.3);
     let mut tx = write.begin().await?;
@@ -456,8 +460,16 @@ pub async fn close_below(
     };
     announce(&mut tx, &out).await?;
     tx.commit().await?;
-    // 서버가 그 위임의 일로 건 예약과 PR 감시 — 시킨 본인의 멈춤에만, 작업 없는 예약까지 닫는 스위치가 켜져 있을 때만.
-    if let (true, Some(who)) = (cause_wakes, only) {
+    // 서버가 그 위임의 일로 건 예약과 PR 감시 — 작업 없는 예약까지 닫는 스위치가 켜져 있을 때만. 소유자·admin 이 멈췄으면 그 위임이 낳은
+    // 일을 시킨 사람의 것이다. 모르면 남긴다.
+    let asker = match only {
+        Some(who) => Some(who.to_owned()),
+        None if cause_wakes && mention => {
+            super::wake_origin::call_asker(write, delegation, lead).await
+        }
+        None => None,
+    };
+    if let (true, Some(who)) = (cause_wakes, asker.as_deref()) {
         super::requester_wakes::close(
             write,
             super::requester_wakes::Scope {
@@ -610,7 +622,7 @@ pub async fn run(
         // 담당의 턴이 돌든 안 돌든 작업 행마다 아래를 닫는다 — 손자 턴은 돌고 있을 수 있다.
         let mut next = Vec::new();
         for t in &targets {
-            match close_below(write, t, cause_wakes, only).await {
+            match close_below(write, t, cause_wakes, only, by.mention).await {
                 Ok((ids, by_cause)) => {
                     next.extend(ids);
                     if by_cause > 0 {

@@ -11202,3 +11202,303 @@ async fn no_reminder_carries_the_work_its_requester_stopped() {
     assert_eq!(x.sweep(&head).await, None);
     assert_eq!(x.remind(&head, Reminder::TurnEnd(&l), &head).await, None);
 }
+
+/// 큐 감시의 줄을 손으로 놓는 도우미.
+impl World {
+    /// 위임자 `aw-bot` 에게 이런 줄이 될 일 하나 — (감시에 적을 일, 위임자의 일). 앞 위임은 다시 열어 둔다.
+    async fn line_of(&self, head: &str, kind: &str) -> (Option<String>, String) {
+        let second = self.agent_named("aw-second").await;
+        if kind == "blank" {
+            return (None, String::new());
+        }
+        if kind == "other" {
+            let m = self.say(&self.a, Some(head), "@aw-second go").await;
+            return (self.work(&m, &second.id).await.map(|w| w.0), String::new());
+        }
+        let (cause, root, l) = self.started(&self.a, Some(head)).await;
+        let m = self
+            .call(
+                &self.bot,
+                Some(&cause),
+                &self.ch,
+                head,
+                "aw-second",
+                "report",
+            )
+            .await;
+        self.end(&l).await;
+        let child = self.stamped(&m, &second, "team_delegated").await.unwrap();
+        self.reopened(head).await;
+        match kind {
+            "live" => {}
+            "canceled" => self.mark_stopped(&root).await,
+            "below" => self.mark_stopped(&child).await,
+            k => panic!("{k}"),
+        }
+        (Some(child), root)
+    }
+
+    /// 새 위임이 갈음한 앞 위임까지 다시 연다.
+    async fn reopened(&self, head: &str) {
+        self.run(
+            "update team_delegation_item i set outcome = null, closed_at = null, closed_reason = null, closed_by_message_id = null \
+               from team_delegation d where d.id = i.delegation_id and d.thread_root_id = $1::uuid",
+            &[head],
+        )
+        .await;
+    }
+
+    /// 감시에 적힌 줄을 이 일들로 바꾼다(차례대로).
+    async fn lines(&self, watch: &str, who: &Account, head: &str, works: &[Option<String>]) {
+        self.run(
+            "delete from pr_watch_work where watch_id = $1::uuid",
+            &[watch],
+        )
+        .await;
+        for (n, w) in works.iter().enumerate() {
+            sqlx::query(
+                "insert into pr_watch_work(watch_id, account_id, thread_root_id, lane, auth_work_id, armed_at) \
+                 values ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, now() + $6 * interval '1 second')",
+            )
+            .bind(watch)
+            .bind(&who.id)
+            .bind(head)
+            .bind(w.as_ref().map(|_| format!("line {n}")).unwrap_or_default())
+            .bind(w)
+            .bind(n as i32)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        }
+    }
+
+    /// 이 DB 에서 잠금을 기다리는 연결이 `n` 개가 될 때까지.
+    async fn blocked(&self, n: i64) {
+        for _ in 0..400 {
+            let now: i64 = sqlx::query_scalar(
+                "select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'",
+            )
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+            if now >= n {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("{n} 개가 기다리지 않는다");
+    }
+}
+
+/// 큐 감시가 끝나면 위임자는 살아 있는 자기 일의 줄에서, 없으면 모르는 줄에서 한 번 깬다. 자기 일이 취소됐고 다른 근거가 없으면 깨지 않는다.
+/// 담당은 어느 경우든 줄마다 깬다.
+#[tokio::test]
+async fn a_lead_wakes_only_where_its_own_work_may_stand() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    for (n, (kinds, at)) in [
+        (&["live", "canceled"][..], &[0][..]),
+        (&["canceled", "live", "blank"], &[1]),
+        (&["live", "live"], &[0, 1]),
+        // 취소된 줄이 먼저여도 모르는 줄에서 깬다.
+        (&["canceled", "blank", "below"], &[1]),
+        (&["other", "blank"], &[1]),
+        (&["canceled", "other"], &[]),
+        (&["other", "canceled"], &[]),
+        (&["canceled"], &[]),
+        (&["other", "other"], &[0]),
+        // 담당의 일만 멈췄다.
+        (&["below"], &[0]),
+        (&["canceled", "below"], &[1]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (head, _, _, m, _) = x.handed().await;
+        let l = x.lease_of(&second, &m).await;
+        let w = x.watch(&second, 100 + n as i64, &head, Some(&l)).await;
+        x.end(&l).await;
+        let mut lines = Vec::new();
+        for k in kinds {
+            lines.push(x.line_of(&head, k).await);
+        }
+        let works: Vec<_> = lines.iter().map(|l| l.0.clone()).collect();
+        x.lines(&w, &second, &head, &works).await;
+        x.merged(&second, &w).await;
+        // 소식 글마다 (담당의 일, 위임자가 깼나, 위임자의 일).
+        let got: Vec<(Option<String>, bool, Option<String>)> = sqlx::query_as(
+            "select d.auth_work_id::text, l.id is not null, l.auth_work_id::text from wake d \
+               join message m on m.id = d.message_id and m.thread_root_id = $1::uuid \
+               left join wake l on l.message_id = d.message_id and l.origin = 'pr_watch_lead' and l.account_id = $2::uuid \
+              where d.origin = 'pr_watch' and d.account_id = $3::uuid order by m.seq",
+        )
+        .bind(&head)
+        .bind(&x.bot.id)
+        .bind(&second.id)
+        .fetch_all(&x.pool)
+        .await
+        .unwrap();
+        let want: Vec<_> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, (work, root))| {
+                let woke = at.contains(&i);
+                let own = (woke && kinds[i] == "live").then(|| root.clone());
+                (work.clone(), woke, own)
+            })
+            .collect();
+        assert_eq!(got, want, "{kinds:?}");
+    }
+}
+
+/// 위쪽 에이전트의 멈춤과 큐 감시의 끝이 겹친다 — 아래 위임은 이미 보고됐다. 멈춤이 먼저면 위임자는 깨지 않고, 깨움이 먼저면 취소를 적는 문장이
+/// 그 깨움의 커밋을 기다린다.
+#[tokio::test]
+async fn a_stop_far_above_and_a_lead_wake_never_miss_each_other() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let third = agent(&x.pool, "aw-third", &x.a.0).await;
+    for (n, stop_first) in [true, false].into_iter().enumerate() {
+        let (head, root, up, m, _) = x.handed().await;
+        let l = x.lease_of(&second, &m).await;
+        let m3 = x
+            .call(&second, Some(&m), &x.ch, &head, "aw-third", "report")
+            .await;
+        x.end(&l).await;
+        x.end(&up).await;
+        let l = x.lease_of(&third, &m3).await;
+        let w = x.watch(&third, 200 + n as i64, &head, Some(&l)).await;
+        x.report(&third, &m3, &x.ch, &head).await;
+        x.end(&l).await;
+        let stop = "update auth_work set canceled_at = now(), canceled_by_account_id = requester_account_id, \
+                           canceled_via = 'turn_stop' where id = $1::uuid";
+        let leads = async || -> i64 {
+            sqlx::query_scalar(
+                "select count(*) from wake w join message m on m.id = w.message_id \
+                  where w.origin = 'pr_watch_lead' and w.account_id = $1::uuid and m.thread_root_id = $2::uuid",
+            )
+            .bind(&second.id)
+            .bind(&head)
+            .fetch_one(&x.pool)
+            .await
+            .unwrap()
+        };
+        let mut tx = x.pool.begin().await.unwrap();
+        if stop_first {
+            sqlx::query(stop)
+                .bind(&root)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tokio::join!(x.merged(&third, &w), async {
+                x.blocked(1).await;
+                tx.commit().await.unwrap();
+            });
+            assert_eq!(leads().await, 0);
+        } else {
+            // 깨움 행을 넣는 자리에서 세운다 — 잠금은 그 앞에 잡혀 있다.
+            sqlx::query("lock table wake in share mode")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let marked = async {
+                x.blocked(1).await;
+                sqlx::query(stop)
+                    .bind(&root)
+                    .execute(&x.pool)
+                    .await
+                    .unwrap();
+                // 취소가 적힌 때에는 깨움이 이미 보인다 — 뒤의 정리가 닫을 수 있다.
+                assert_eq!(leads().await, 1);
+            };
+            tokio::join!(x.merged(&third, &w), marked, async {
+                x.blocked(2).await;
+                tx.commit().await.unwrap();
+            });
+        }
+        assert_eq!(x.works_of(&third, "pr_watch").await.len(), n + 1);
+    }
+}
+
+/// 위임자가 둘일 때 — 담당을 멈추는 정리는 위임을 만든 순서로 잠근다. 깨우는 쪽도 같은 순서라 앞 위임을 기다리는 동안 뒤 위임을 쥐지 않는다.
+#[tokio::test]
+async fn two_leads_are_locked_in_the_order_a_stop_locks_them() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let other = agent(&x.pool, "aw-other-lead", &x.a.0).await;
+    let head = x.say(&x.a, None, "a note").await;
+    // id 가 큰 쪽이 먼저 넘긴다 — id 순서로 잠그면 어긋난다.
+    let mut leads = [x.bot.clone(), other];
+    leads.sort_by(|a, b| b.id.cmp(&a.id));
+    let mut calls = Vec::new();
+    for lead in &leads {
+        let c = x
+            .say(&x.a, Some(&head), &format!("@{} go", lead.handle))
+            .await;
+        let l = x.lease_of(lead, &c).await;
+        let m = x
+            .call(lead, Some(&c), &x.ch, &head, "aw-second", "report")
+            .await;
+        x.end(&l).await;
+        calls.push((x.delegation_of(&m).await, m));
+    }
+    let l = x.lease_of(&second, &calls[0].1).await;
+    let w = x.watch(&second, 300, &head, Some(&l)).await;
+    x.end(&l).await;
+    let hold = "select id::text from team_delegation where id = $1::uuid for update";
+    let mut tx = x.pool.begin().await.unwrap();
+    sqlx::query(hold)
+        .bind(&calls[0].0)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tokio::join!(x.merged(&second, &w), async {
+        x.blocked(1).await;
+        sqlx::query("set local lock_timeout = '500ms'")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(hold)
+            .bind(&calls[1].0)
+            .execute(&mut *tx)
+            .await
+            .expect("뒤 위임은 아직 아무도 쥐지 않았다");
+        tx.commit().await.unwrap();
+    });
+    assert_eq!(x.works_of(&leads[0], "pr_watch_lead").await.len(), 1);
+}
+
+/// 잠글 권한이 없어도 트랜잭션은 살아 있고, 취소를 다시 보는 것은 그대로 한다.
+#[tokio::test]
+async fn without_the_lock_privilege_the_second_look_still_runs() {
+    use wake_origin::{LeadLine, WakeOrigin, hold_leads, watch_lead};
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (head, root, _, _, child) = x.handed().await;
+    x.mark_stopped(&root).await;
+    let mut tx = x.pool.begin().await.unwrap();
+    sqlx::raw_sql(
+        "create role aw_no_lock; grant pg_read_all_data to aw_no_lock; set local role aw_no_lock",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let refused = sqlx::Connection::begin(&mut *tx).await;
+    let mut sp = refused.unwrap();
+    assert!(
+        sqlx::query(wake_origin::HOLD_CALLS_SQL)
+            .bind(&x.bot.id)
+            .bind(&head)
+            .bind(&second.id)
+            .execute(&mut *sp)
+            .await
+            .is_err()
+    );
+    sp.rollback().await.unwrap();
+    let leads = [x.bot.id.clone()];
+    hold_leads(&mut tx, &leads, &head, &second.id, &[&child]).await;
+    let s = Stamp::for_test(WakeOrigin::PrWatch, Some(&child));
+    let line = watch_lead(&mut tx, &s, &second.id, &x.bot.id, &head).await;
+    assert_eq!(line, LeadLine::Canceled);
+    tx.rollback().await.unwrap();
+}
