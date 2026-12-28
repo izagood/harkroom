@@ -133,7 +133,7 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
         : CARD_FRAME.stuck}`}
     >
       <div className="flex flex-wrap items-baseline gap-x-2 px-3 pt-2">
-        <span className={`${CARD_KIND} max-w-full ${turnCard ? 'text-state-turn' : slowStart ? 'text-state-running' : stopped ? 'text-fg-muted' : 'text-danger'}`}>
+        <span className={`${CARD_KIND} max-w-full break-keep ${turnCard ? 'text-state-turn' : slowStart ? 'text-state-running' : stopped ? 'text-fg-muted' : 'text-danger'}`}>
           {stopped && <StopGlyph size={14} />}
           {!turnCard && !quietCard && <CrossGlyph size={14} />}
           {gate ? t('gate.card.title')
