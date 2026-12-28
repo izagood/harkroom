@@ -68,6 +68,11 @@ AUTH_SIGNUP_GRANTS=('select (id, kind), insert (handle, login_id, display_name, 
 SHARED_INSTRUCTIONS_GRANTS=('select, insert on shared_instructions_revision'
   'update (body, redacted_at, redacted_by) on shared_instructions_revision' 'insert on audit_log'
   'insert, update on agent_config' 'update (suspended_at, suspend_reason) on secret_grant')
+# 정의를 고칠 때의 허락 남기기 — `agent_create::AGENT_PATCH_PRIVILEGES` · `shared_instructions_apply::APPLY_PRIVILEGES` ·
+# `secret_grant_give::SECRET_GRANT_GIVE_PRIVILEGES` · `grant_keep::KEEP_PRIVILEGES`(읽기는 역할의 읽기 권한으로 본다).
+GRANT_KEEP_GRANTS=('update (display_name) on account' 'insert, update on agent_config' 'insert, delete on agent_mcp_server'
+  'insert on secret_grant' 'update (operator_id, granted_by, granted_at, suspended_at, suspend_reason) on secret_grant'
+  'insert on audit_log')
 # 기기마다의 러너 버전(292) — `runner_device::RUNNER_DEVICE_PRIVILEGES`.
 RUNNER_DEVICE_GRANTS=('select, insert, update on agent_runner_device')
 # X5a 하네스 집합 쓰기 — `for update of c` 가 agent_config UPDATE 칸 하나를 요구한다(시험 끝의 첫 하네스 바꾸기도 이 칸).
@@ -268,6 +273,7 @@ grants_for() {
     thread_fact_db) echo THREAD_FACT_GRANTS ;;
     thread_title_db) echo THREAD_TITLE_GRANTS ;;
     shared_instructions | shared_instructions_apply) echo SHARED_INSTRUCTIONS_GRANTS ;;
+    grant_keep) echo GRANT_KEEP_GRANTS ;;
     agent_harness) echo AGENT_HARNESS_GRANTS ;;
     runner_device) echo RUNNER_DEVICE_GRANTS ;;
     work_route) echo WORK_GRANTS ;;
@@ -486,6 +492,7 @@ TESTS=(
   exec_key_remove
   exec_key_replace
   exec_key_guard
+  grant_keep
   bg_round
   bg_round_cred
   device_lines
