@@ -5,7 +5,7 @@
 //! 마이그레이션 Job 용 — 이때 `DATABASE_URL` 은 없어도 된다), **기본 꺼짐** — S5.4 M1, `migrate.rs`) ·
 //! `DATABASE_MIGRATE_URL`(그때 쓰는 DDL 역할 — 스위치를 켰는데 없으면 기동하지 않는다).
 //! `HARKROOM_METRICS_TOKEN`(`/metrics` 하나에만 통하는 스크레이프용 Bearer 토큰 — 비면 꺼짐, 계정 토큰은 그대로 통한다, `auth.rs`).
-//! `CLAIM_TOKEN_HASH`(호스팅 워크스페이스의 클레임 토큰 sha256 hex — 기동 때 `claim_token` 에 심는다, 틀린 형식이면 기동하지 않는다,
+//! `CLAIM_TOKEN_HASH`(호스팅 워크스페이스의 클레임 토큰 sha256 hex — 기동 때 `claim_token` 에 심는다, 틀린 형식이거나 심지 못하면 기동하지 않는다,
 //! `claim_seed.rs`).
 use harkroom_server::{claim_seed, db_trace, migrate, routes, schema, write};
 use std::net::SocketAddr;
@@ -130,7 +130,7 @@ async fn main() {
     }
     require_wake(&pool, write.as_ref()).await;
     if let (Some(hash), false) = (&claim, claim_seeded) {
-        seed_claim_with_write_pool(write.as_ref(), hash).await;
+        seed_claim_with_write_pool(&pool, write.as_ref(), hash).await;
     }
     // C5b — 서버 루프(예약 깨움). 여러 벌이 떠도 advisory lock 으로 한 tick 만 돈다(`loops.rs`).
     let embedder = spawn_embed();
@@ -6999,24 +6999,38 @@ fn seeded_or_exit(res: Result<bool, sqlx::Error>) {
     }
 }
 
-/// 마이그레이션을 이 프로세스가 돌리지 않았으면 쓰기 풀로 심는다. 쓰기 풀이 없거나 [`claim_seed::CLAIM_SEED_PRIVILEGES`] 가
-/// 모자라면 심지 않고 크게 남긴다 — 그동안은 TS 가 기동 때 심는다(`HARKROOM_REQUIRE_GRANTS=1` 이면 기동 거절).
-async fn seed_claim_with_write_pool(write: Option<&sqlx::PgPool>, hash: &str) {
-    let Some(w) = write else {
-        eprintln!("front: claim token NOT seeded — no write pool (TS server still seeds it)");
-        return;
+/// 마이그레이션을 이 프로세스가 돌리지 않았으면 쓰기 풀로 심는다. 쓰기 풀이 없거나, [`claim_seed::CLAIM_SEED_PRIVILEGES`] 가
+/// 모자라거나, 권한을 확인하지 못해 심지 못했으면 기동을 거절한다(`HARKROOM_REQUIRE_GRANTS` 와 무관).
+/// 다시 심을 것이 없는 서버([`claim_seed::settled`])는 그대로 뜬다.
+async fn seed_claim_with_write_pool(read: &sqlx::PgPool, write: Option<&sqlx::PgPool>, hash: &str) {
+    let why = match write {
+        None => "no write pool".to_string(),
+        Some(w) => match write::missing_in(w, claim_seed::CLAIM_SEED_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => return seeded_or_exit(claim_seed::seed(w, hash).await),
+            Ok(m) => {
+                // 권한 강제가 켜진 서버는 전처럼 클레임이 끝났어도 거절한다.
+                refuse_missing_grants(&m);
+                format!("missing privileges {m:?}")
+            }
+            Err(e) => format!("privilege check failed ({})", db_trace::kind(&e)),
+        },
     };
-    match write::missing_in(w, claim_seed::CLAIM_SEED_PRIVILEGES, &[]).await {
-        Ok(m) if m.is_empty() => seeded_or_exit(claim_seed::seed(w, hash).await),
-        Ok(m) => {
-            eprintln!("front: claim token NOT seeded — missing privileges {m:?}");
-            refuse_missing_grants(&m);
+    match claim_seed::settled(read, hash).await {
+        Ok(true) => {
+            eprintln!(
+                "front: claim token not seeded — {why}; already seeded or claimed, continuing"
+            )
+        }
+        Ok(false) => {
+            eprintln!("front: refusing to start — claim token not seeded: {why}");
+            std::process::exit(1);
         }
         Err(e) => {
             eprintln!(
-                "front: claim token NOT seeded — privilege check failed ({})",
+                "front: refusing to start — claim token not seeded: {why}; state check failed ({})",
                 db_trace::kind(&e)
             );
+            std::process::exit(1);
         }
     }
 }
