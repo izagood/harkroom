@@ -511,6 +511,7 @@ TESTS=(
   credential_presence_report
   run_device_shadow
   pool_change_push
+  mcp_change_push
   device_login_lines
   agent_harness
   runner_device

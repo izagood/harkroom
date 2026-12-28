@@ -439,11 +439,35 @@ class StringsKo implements Strings {
   @override
   String get permWeekScopeAnyone => '7일 허락은 누가 시킨 일이든 통한다';
   @override
+  String get permPlaceHead => '7일 허락은 이 폴더에서만 통한다';
+  @override
+  String get permPlaceRepo => '저장소';
+  @override
+  String get permPlacePath => '위치';
+  @override
+  String get permPlaceTop => '저장소의 맨 위 폴더';
+  @override
+  String get permPlaceRepoUnknown => '알 수 없음';
+  @override
+  String get permPlaceBranchHead => '다른 브랜치에도 통한다';
+  @override
+  String get permPlaceBranchWhy => '이 저장소에 받아 둔 다른 사람의 브랜치에서도 카드 없이 실행된다';
+  @override
+  String get permPlaceCodeHead => '받아 둔 코드에도 통한다';
+  @override
+  String get permPlaceCodeWhy => '이 폴더에 받아 둔 다른 사람의 코드도 카드 없이 실행된다';
+  @override
+  String get permUntilThisRun => '이번 실행이 끝날 때까지, 최대 1시간';
+  @override
+  String get permUntilWeek => '허락한 때부터 7일';
+  @override
   String get permNoWeekHead => '7일 허락 없음';
   @override
   String permWeekScopeAsker(String name) => '7일 허락은 ${_iga(name)} 시킨 일에만 통한다';
   @override
   String permNoWeekWhy(String code) => switch (code) {
+        'place_unknown' => '어느 폴더에서 실행하는지 확인하지 못했다',
+        'moves_folder' => '다른 폴더의 파일을 쓸 수 있는 명령이다',
         'asker_unknown' => '누가 시킨 일인지 알 수 없다',
         'piped' => '여러 명령을 이은 줄이다',
         'not_listed' => '승인 뒤에 새 코드를 받아 올 수 있는 명령이다',
@@ -890,7 +914,13 @@ class StringsKo implements Strings {
   @override
   String get tabAgents => '에이전트';
   @override
-  String get agentsRunning => '지금 도는 것';
+  String get agentsRunning => '지금 일하는 중';
+  @override
+  String agentsRunningCount(int agents, int turns) => '에이전트 $agents개 · $turns건';
+  @override
+  String tabAgentsWorking(int count) => '에이전트 — $count개 일하는 중';
+  @override
+  String get tabAgentsUnknown => '에이전트 — 일하는 수 확인 안 됨';
   @override
   String get agentsWaiting => '예약';
   @override
@@ -2307,8 +2337,8 @@ class StringsKo implements Strings {
         'system.sharedInstructions.receiveOff': '{actorId} 가 내 에이전트 {agents}명의 공통 지시문 받기를 껐다 · 멈춘 비밀 허락 {suspended}개 · 받기는 데스크톱 앱의 설정 › 에이전트 › 공통 지시문에서 다시 켤 수 있다',
         'system.credFailover.quota': '{agentId}: 「{from}」 사용 한도 도달 → 이 턴은 「{to}」(으)로 실행',
         'system.credFailover.keyCap': '{agentId}: 「{from}」 키 예산 상한 도달 → 이 턴은 「{to}」(으)로 실행',
-        'system.credRoute.prefMiss': '{agentId}: 선호({pref}) 대신 「{to}」 · {harness}(으)로 돎 — 까닭: {why}',
-        'system.credRoute.prefBack': '{agentId}: 선호한 「{to}」 · {harness}(으)로 돌아옴',
+        'system.credRoute.prefMiss': '{agentId}: 선호({pref}) 대신 「{to}」(으)로 돎 — 까닭: {why}',
+        'system.credRoute.prefBack': '{agentId}: 선호한 「{to}」(으)로 돌아옴',
         'system.credRoute.tierDown': '{agentId}: {fromTier}단계 대신 {toTier}단계 · 「{to}」(으)로 돎 — 까닭: {fromTier}단계 모두 {why}',
         'system.credRoute.tierUp': '{agentId}: 다시 {toTier}단계 · 「{to}」(으)로 돎',
         'system.skill.proposed': '스킬이 제안됐다: {slug} — 승인을 기다린다.',
@@ -2348,12 +2378,15 @@ class StringsKo implements Strings {
       };
 
   @override
+  String get credRoutePrefUnnamed => '고른 모델';
+
+  @override
   Map<String, String> get credRouteWhy => const {
-        'miss.not_listed': '선호한 자격이 목록에 없음',
+        'miss.not_listed': '선호한 연결이 목록에 없음',
         'miss.no_harness': '선호한 AI 도구를 쓸 수 없음',
-        'miss.limited': '선호한 자격이 한도 소진·로그인 끊김',
+        'miss.limited': '선호한 연결이 한도 소진·로그인 끊김',
         'miss.not_here': '이 기기에서 쓸 수 없음',
-        'miss.busy': '선호한 자격이 바쁨',
+        'miss.busy': '선호한 연결이 바쁨',
         'reason.quota': '사용 한도 소진·로그인 끊김',
         'reason.key_cap': '키 예산 상한 도달',
       };

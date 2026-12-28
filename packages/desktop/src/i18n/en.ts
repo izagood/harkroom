@@ -809,11 +809,10 @@ export const en = {
   // **눌린 것이 맞는지** 화면이 말하지 않는다(툴바의 스레드 칸이 상시 노출이 된 뒤로
   // 이 상태가 흔해졌다 — 전에는 답글이 있는 스레드만 열 수 있었다).
   'thread.empty': "No replies yet",
-  // 채널·스레드 새 창(designer 판 3). `window.limit` 의 {count} 는 `MAX_APP_WINDOWS`.
+  // 채널·스레드 새 창(designer 판 3).
   'window.openThread': 'Open thread in new window',
   'window.openArtifact': 'Open preview in new window',
   'window.popOut': 'Open in new window',
-  'window.limit': '{count} windows are already open. Close one, then try again.',
   'window.blocked': 'Could not open a new window.',
   'window.threadGone': 'This thread is gone — it was deleted, or you can no longer see it.',
   'window.loading': 'Loading…',
@@ -1402,7 +1401,7 @@ export const en = {
   'agentTurns.startUnknown': 'start time unknown',
   // 본문 머리글의 한 줄. 가장 오래된 턴을 함께 적는다 — 목록을 다 읽기 전에 "지금 급한가"를
   // 판단하게 하는 숫자가 그것이다.
-  'agentTurns.subline': 'Tasks: {n} · Threads: {threads}',
+  'agentTurns.subline': 'Agents: {agents} · Tasks: {n} · Threads: {threads}',
   'agentTurns.terminal': 'Watch',
   'agentTurns.waitingTitle': 'This turn is waiting for you in the terminal — click to open it',
   'gate.title': '{handle} is waiting in the terminal',
@@ -3890,7 +3889,6 @@ export const en = {
   'profile.actions.agentSettings': 'Agent settings',
   'profile.actions.dm': 'Open a DM',
 
-  'profile.rows.harness': 'AI tool',
   'profile.rows.kind': 'Kind',
   'profile.rows.kindAgent': 'Agent',
   'profile.rows.kindHuman': 'Person',
@@ -6058,8 +6056,9 @@ export const en = {
   'system.credFailover.quota': '{agentId}: “{from}” hit its usage limit → this turn runs on “{to}”',
   'system.credFailover.keyCap': '{agentId}: “{from}” hit its key budget cap → this turn runs on “{to}”',
   // Credential route lines (P2 s47) — the icon (↪↩⤵⤴) sits in the gutter, so it is not in the sentence. Parts come from meta.credRoute (`credRouteArgs`).
-  'system.credRoute.prefMiss': '{agentId}: runs on “{to}” · {harness} instead of the preference ({pref}) — because {why}',
-  'system.credRoute.prefBack': '{agentId}: back on the preferred “{to}” · {harness}',
+  'system.credRoute.prefMiss': '{agentId}: runs on “{to}” instead of the preference ({pref}) — because {why}',
+  'credRoute.prefUnnamed': 'the chosen model',
+  'system.credRoute.prefBack': '{agentId}: back on the preferred “{to}”',
   'system.credRoute.tierDown': '{agentId}: runs on Tier {toTier} · “{to}” instead of Tier {fromTier} — every Tier {fromTier} connection {why}',
   'system.credRoute.tierUp': '{agentId}: back on Tier {toTier} · “{to}”',
   'credRoute.miss.not_listed': 'the preferred connection is no longer listed',
@@ -6187,6 +6186,13 @@ export const en = {
    * 레일 다섯 칸. `…Name` 은 접근 이름·툴팁이고 나머지는 그림 아래 11px 한 줄이다.
    * 라벨 폭은 54px 안에 들어야 한다 — 새 언어를 더하면 가장 긴 라벨을 다시 잰다(`Rail.tsx`).
    */
+  /** 「에이전트」 칸의 수(이름 뒤에 붙는 조각)와 마우스 올림 창. */
+  'rail.agents.working': '{count} working',
+  'rail.agents.unknown': 'number working unknown',
+  'rail.agents.title': { one: '{count} agent working', other: '{count} agents working' },
+  'rail.agents.row': { one: '{places} place · {time}', other: '{places} places · {time}' },
+  'rail.agents.more': '{count} more',
+  'rail.agents.hint': 'Click to open Agents',
   'rail.cell.home': 'Home',
   'rail.cell.homeName': 'Home',
   'rail.cell.dm': 'DM',

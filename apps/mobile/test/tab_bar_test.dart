@@ -126,6 +126,9 @@ Future<AppState> _pump(WidgetTester tester, {bool noDms = false}) async {
     connector: (_) async => _Idle(),
   );
   addTearDown(app.dispose);
+  // 일하는 점은 계속 움직인다 — `pumpAndSettle` 이 끝나도록 「동작 줄이기」로 멈춘다.
+  tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+  addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
   await tester.pumpWidget(HarkroomApp(state: app));
   await tester.pumpAndSettle();
   return app;
@@ -458,7 +461,7 @@ void main() {
     expect(find.byKey(const Key('glass-app-bar')), findsOneWidget);
     expect(find.byKey(const Key('glass-app-bar-blur')), findsOneWidget, reason: '기본은 반투명');
 
-    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(highContrast: true);
+    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(highContrast: true, disableAnimations: true);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     await tester.pump();
     expect(find.byKey(const Key('glass-app-bar')), findsOneWidget, reason: '자리는 그대로');
@@ -482,7 +485,7 @@ void main() {
 
   testWidgets('④·g1 첫 화면 셋도 고대비면 불투명 머리, 아래 선은 한 단 진하게(designer g1-1)', (tester) async {
     await _pump(tester);
-    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(highContrast: true);
+    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(highContrast: true, disableAnimations: true);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     await tester.pump();
     for (final tab in ['tab-home', 'tab-dms', 'tab-agents']) {

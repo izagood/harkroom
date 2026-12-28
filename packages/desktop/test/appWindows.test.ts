@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
-  anyAppWindowFocused, appWindowKey, closeAppWindow, loadSavedAppWindows, markAppWindowGone, MAX_APP_WINDOWS,
+  anyAppWindowFocused, appWindowKey, closeAppWindow, loadSavedAppWindows, markAppWindowGone,
   openAppWindow, persistAppWindows, resetAppWindowsForTest, restoreAppWindows, setAppWindowInvoke, setAppWindowPinned, setAppWindowScope,
   setWindowOpener, useAppWindows, type AppWindowTarget,
 } from '../src/lib/appWindows';
@@ -59,12 +59,16 @@ describe('appWindows', () => {
     expect(w.focus).toHaveBeenCalledTimes(1);
   });
 
-  it('합쳐 8개까지 — 9번째는 열지 않고 limit 을 돌려준다(C6)', () => {
+  it('창 개수에 상한이 없다 — 여는 것도, 재시작 복원도', () => {
     const open = vi.fn(() => fakeWin() as unknown as Window);
     setWindowOpener({ open });
-    for (let i = 0; i < MAX_APP_WINDOWS; i++) expect(openAppWindow(thread(`r${i}`)).kind).toBe('opened');
-    expect(openAppWindow({ kind: 'channel', channelId: 'c9' }).kind).toBe('limit');
-    expect(open).toHaveBeenCalledTimes(MAX_APP_WINDOWS);
+    setAppWindowScope('k1');
+    for (let i = 0; i < 40; i++) expect(openAppWindow(thread(`r${i}`), { communityId: 'k1' }).kind).toBe('opened');
+    expect(open).toHaveBeenCalledTimes(40);
+    expect(loadSavedAppWindows()).toHaveLength(40);
+    useAppWindows.setState({ entries: [] }); // 앱을 다시 켠 것처럼 장부만 비운다
+    expect(restoreAppWindows('k1')).toBe(40);
+    expect(useAppWindows.getState().entries).toHaveLength(40);
   });
 
   it('사람이 창을 닫으면 장부에서 빠지고 다시 열 수 있다', () => {

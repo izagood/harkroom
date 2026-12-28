@@ -1,9 +1,10 @@
-import { useEffect, useState, type ReactElement } from 'react';
+import { useEffect, useState, type ReactElement, type ReactNode, type Ref } from 'react';
 import { communityLabel, useActiveStore, useCommunityRegistry } from '../state/communities';
 import { getController } from '../state/controller';
 import { unreadMentionCount } from '../state/unread';
 import { Identity, StatusMark } from './Identity';
 import { Menu } from './Menu';
+import { RailAgents } from './RailAgents';
 import { LABEL_KEY, StatusPicker } from './StatusPicker';
 import { CommunitySwitcher } from './CommunitySwitcher';
 import { TOP_BAR_BG, TOP_BAR_H, macTopBarMinHeight } from '../lib/platform';
@@ -261,7 +262,17 @@ export function Rail({ panel, onPanelChange, onOpenSettings, onManageCommunities
         {/* 네 칸만 스크롤한다 — 위아래 둘은 패널이 무엇을 보여주든 자리가 안 변한다
             (문서: "레일에서 그 둘만 고정이다"). */}
         <div className="flex w-full flex-1 flex-col items-center gap-1 overflow-y-auto py-2">
-          {RAIL_CELLS.map((cell) => (
+          {RAIL_CELLS.map((cell) => cell.panel === 'agents' ? (
+            <RailAgents key={cell.testId} name={t(cell.ariaLabel)}>
+              {(agents) => (
+                <RailButton
+                  cell={cell} active={cell.panel === panel} badge={0} t={t}
+                  onClick={() => { agents.close(); onPanelChange(cell.panel); }}
+                  {...agents.button}
+                />
+              )}
+            </RailAgents>
+          ) : (
             <RailButton
               key={cell.testId}
               cell={cell}
@@ -373,7 +384,7 @@ function MeMenuHeader() {
  * 이 앱이 처음 쓰는 말이라 그림만으로는 배울 수 없다." 그 대신 레일에는 그 밖에 아무것도
  * 두지 않는다.
  */
-function RailButton({ cell, active, badge, countInName, onClick, t }: {
+function RailButton({ cell, active, badge, countInName, onClick, t, fullName, chip, describedBy, buttonRef }: {
   cell: RailCell;
   active: boolean;
   badge: number;
@@ -381,26 +392,34 @@ function RailButton({ cell, active, badge, countInName, onClick, t }: {
   countInName?: string;
   onClick: () => void;
   t: Translate;
+  /** 칸이 스스로 정한 접근 이름. 주면 `title` 을 달지 않는다 — 자기 도움말 창이 따로 있어 둘이 겹쳐 뜬다. */
+  fullName?: string;
+  /** 이름 밑에 늘 서는 것(일하는 에이전트 수). */
+  chip?: ReactNode;
+  describedBy?: string;
+  buttonRef?: Ref<HTMLButtonElement>;
 }) {
   /* 칸 이름과 수치를 잇는 방식이 언어의 것이라 **사전이 그 문장을 진다** — 코드가
      ` — ` 를 붙이면 그 자리가 한 언어의 어순으로 굳는다. 칸 이름도 사전이 진다(P3-i) —
      옮기기 전에는 한국어 화면에도 `Home`·`Saved` 가 영어로 섰다. */
   const ariaName = t(cell.ariaLabel);
-  const name = badge > 0
+  const name = fullName ?? (badge > 0
     ? t('rail.cell.withCount', {
       name: ariaName,
       count: t('rail.cell.unreadMentions', { count: badge }),
     })
     : countInName
       ? t('rail.cell.withCount', { name: ariaName, count: countInName })
-      : ariaName;
+      : ariaName);
   return (
     <button
       type="button"
       data-testid={cell.testId}
       aria-current={active ? 'page' : undefined}
       aria-label={name}
-      title={name}
+      title={fullName ? undefined : name}
+      aria-describedby={describedBy}
+      ref={buttonRef}
       onClick={onClick}
       className={`relative flex w-[54px] flex-col items-center gap-0.5 rounded-card py-1.5 ${RAIL_FOCUS} ${
         active ? 'bg-surface-raised text-fg' : 'text-fg-muted hover:bg-surface-hover'
@@ -427,6 +446,7 @@ function RailButton({ cell, active, badge, countInName, onClick, t }: {
         일어나지 않을 코드이고, 있으면 "잘려도 된다"로 읽힌다.
       */}
       <span aria-hidden="true" className="text-meta leading-none">{t(cell.label)}</span>
+      {chip}
       {badge > 0 && (
         /*
           칸의 모서리에 걸친다 — 안쪽에 두면 세 자리 수가 아이콘을 가린다. 99 를 넘으면 `99+` 로 줄이고,

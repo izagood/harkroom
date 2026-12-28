@@ -426,6 +426,9 @@ pub(crate) struct Origin<'a> {
     /// C2 — 「도구가 만든 호출」 표지. 서버가 `to` 인자로 머리 멘션을 지은 글(`agent.call`)에만 켠다 — 글자 멘션 깨움을 걷어도
     /// 이 글의 부름은 그대로 닿는다([`super::text_mention_wake`]). 라우트 입력·본문에서는 켜지 않는다.
     pub(crate) tool_call: bool,
+    /// 알리는 부름(`agent.call` 의 `expect: "none"`)의 `to` 가 handle·id 로 **바로 가리킨** 에이전트. 팀으로 펼친 팀원과 본문에 글자로 적은
+    /// 이름은 넣지 않는다. 불린 쪽 자신의 일로 이을지 재는 데만 쓴다([`super::wake_origin::told`]). 다른 글은 비어 있다.
+    pub(crate) told: &'a [String],
     /// TS `kind: 'system'`(S5.4 CH4b-2) — 서버가 사실을 남기는 줄(멤버 넣기·빼기). 라우트 입력에서는 켜지 않는다. TS `postMessage` 와 같이
     /// `kind` 칸이 `system` 이고 `meta`(`i18n` 포함)를 그대로 싣는다. 결과로는 센다(`countsAsReply`). 위임 키(`stampHumanMandate` 는
     /// `kind === 'user'` 만)와 암묵 위임(`kind !== 'system'`)은 하지 않는다. 스레드 안(머리 아래)에도 쓴다(S5.4 TM2) — 머리·DM 갈래
@@ -1188,6 +1191,19 @@ pub(crate) async fn post_tx(
         WakeOrigin::PlanAuto => super::wake_origin::plan_auto(&mut tx, root, author).await,
         _ => Stamp::unknown(wake_origin),
     };
+    // 알리는 부름 — 이미 일을 주고받는 사이면 불린 쪽 자신의 일로 깨운다. 위임의 부모로 쓰는 값([`turn_work`])은 부른 턴의 것 그대로다.
+    let told = match root {
+        Some(r) => {
+            let agents: Vec<&str> = origin
+                .told
+                .iter()
+                .filter(|a| calls.called_ids.contains(a))
+                .map(String::as_str)
+                .collect();
+            super::wake_origin::told(&mut tx, &stamp, author, &agents, r).await
+        }
+        None => vec![],
+    };
     mention_fanout::fan_out_calls(
         &mut tx,
         &Post {
@@ -1195,6 +1211,7 @@ pub(crate) async fn post_tx(
             author_id: author,
             message_id: &id,
             stamp: &stamp,
+            told: &told,
         },
         &calls,
         &mut notified_set,
@@ -1767,6 +1784,17 @@ pub(crate) async fn post_tx(
         ask_reply_close::close_by_reply(&mut tx, r, channel, seq, author, &id, body).await?;
     }
     tx.commit().await?;
+    for t in told
+        .iter()
+        .filter(|t| notified_set.iter().any(|n| n == t.agent()))
+    {
+        super::measure::record(super::wake_origin::told_event(
+            t,
+            channel,
+            root.unwrap_or(&id),
+            &id,
+        ));
+    }
     // 두 잠금은 커밋에서 풀린다 — 쥔 시간을 여기서 끝낸다.
     drop((channel_lock, reply_lock));
     // D1 그림자 — 위임마다 하위 작업 행. 같은 tx 에서 서지 않았을 때만 커밋 뒤에 부른다(작업 행의 FK 가 글·위임 행을 본다).
