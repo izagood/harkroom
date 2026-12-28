@@ -93,8 +93,14 @@ describe('AgentExecCredentials', () => {
     setController(new Controller(api));
     const { unmount } = render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit runsOnOperatorId="op-1" />);
     await screen.findByTestId('exec-credentials-unset');
-    expect(screen.getByTestId('exec-run-band').textContent).toBe('mac-a에서 일한다');
+    expect(screen.getByTestId('exec-run-band').textContent).toBe('✓mac-a에서 일한다');
     unmount();
+    api.operators = vi.fn(async () => [{ id: 'op-1', name: 'mac-a', label: null, ownerAccountId: 'u1', online: false, lastSeenAt: null }] as unknown as OperatorView[]);
+    const off = render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit runsOnOperatorId="op-1" />);
+    await screen.findByTestId('exec-credentials-unset');
+    expect(screen.getByTestId('exec-run-band').textContent).toBe('mac-a에서 일한다 · 지금 연결 끊김');
+    expect(screen.getByTestId('exec-run-band').className).not.toContain('state-active');
+    off.unmount();
     render(<AgentExecCredentials agentId="a1" harness="codex" canEdit />);
     await screen.findByTestId('exec-credentials-unset');
     expect(screen.getByTestId('exec-run-band').textContent).toBe('일할 기기가 정해지지 않았다');

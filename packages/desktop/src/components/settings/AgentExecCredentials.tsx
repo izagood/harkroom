@@ -591,6 +591,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   const loaded = data !== null && data !== 'error' ? data : null;
   /** 이름을 못 찾은 기기 자리의 글 — 못 읽었나, 읽었는데 목록에 없나. */
   const noName = loaded?.opsState === 'ok' ? t('agents.assignment.unknownOperator') : t('execCred.dev.name');
+  /** 맨 위 띠의 기기가 켜져 있나(다시 읽지 못했으면 마지막에 읽은 것). 파랑 ✓ 는 켜져 있을 때만 단다. */
+  const runLive = runsOnOperatorId && loaded ? deviceLive(loaded.ops.get(runsOnOperatorId), Date.now()) : null;
   const reloadAction: ReasonAction = { label: t('execCred.retry'), disabled: busy, onClick: () => { setBusy(true); void load(true).finally(() => setBusy(false)); } };
 
   const kindLabel = (k: Kind) => (k === 'key' ? t('execCred.kind.key') : k === 'pool' ? t('execCred.kind.pool') : t('execCred.kind.local'));
@@ -611,9 +613,10 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       {loaded?.opsState === 'failed' ? (
         <ReasonNote mark="unknown" tone="info" testId="exec-devices-failed" short={t('execCred.dev.failed')}
           detail={[t('execCred.dev.failed.detail'), t('execCred.dev.poll')]} action={reloadAction} />
-      ) : data !== 'error' && <div data-testid="exec-run-band" className="rounded-row border border-border bg-surface-sunken px-3 py-2 text-body text-fg [overflow-wrap:anywhere]">
+      ) : data !== 'error' && <div data-testid="exec-run-band" className={`rounded-row border px-3 py-2 text-body text-fg [overflow-wrap:anywhere] ${runLive ? 'border-state-active bg-state-active-surface' : 'border-border bg-surface-sunken'}`}>
+        {runLive && <span aria-hidden="true" className="mr-1.5 font-semibold text-state-active">✓</span>}
         {runsOnOperatorId
-          ? data === null ? t('execCred.dev.loading') : t('execCred.runBand', { device: loaded?.opNames.get(runsOnOperatorId) ?? noName })
+          ? data === null ? t('execCred.dev.loading') : t(runLive === false ? 'execCred.runBand.off' : 'execCred.runBand', { device: loaded?.opNames.get(runsOnOperatorId) ?? noName })
           : t('execCred.runBand.noDevice')}
       </div>}
       {loaded?.opsState === 'stale' && (

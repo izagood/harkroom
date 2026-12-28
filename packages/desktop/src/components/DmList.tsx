@@ -15,7 +15,7 @@ import { errorText } from '../lib/errorText';
 import { faceState, isFaceGreyed, type FaceState } from '../lib/faceState';
 import { anyPresenceView, PRESENCE_LABEL } from '../lib/presenceView';
 import { useLocale, useT } from '../i18n/useT';
-import type { Locale } from '../i18n';
+import type { Locale, Translate } from '../i18n';
 import { DmAvatar } from './DmAvatar';
 import { Identity, StatusMark } from './Identity';
 import { runnerReason, runnerStatusLabel } from './RunnerStatus';
@@ -37,6 +37,10 @@ function whenLabel(iso: string, locale: Locale): string {
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   return localDayKey(iso) === localDayKey(yesterday.toISOString()) ? dayLabel(iso, locale, now) : monthDayLabel(iso, locale, now);
 }
+
+/** 지운 계정의 이름은 서버가 붙인 난수(`deleted-…`)라 사람에게 보이지 않는다. */
+const peerName = (a: AccountView | undefined, t: Translate): string =>
+  (a?.deleted ? t(a.kind === 'agent' ? 'sidebar.dm.deletedAgent' : 'sidebar.dm.deletedPerson') : a?.handle ?? '…');
 
 interface DmEntry {
   id: string;
@@ -68,7 +72,7 @@ export function DmList({ onOpenClaudeReauth }: { onOpenClaudeReauth?: () => void
     const peers = dm.memberIds.filter((id) => id !== me?.id);
     return {
       id: dm.id, peers,
-      label: peers.map((id) => accounts[id]?.handle ?? '…').join(', ') || t('sidebar.dm.justMe'),
+      label: peers.map((id) => peerName(accounts[id], t)).join(', ') || t('sidebar.dm.justMe'),
       ...dmLast(dm, live[dm.id] ?? null),
     };
   }).sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity) || a.id.localeCompare(b.id)), [dms, accounts, me, live, t]);
@@ -241,10 +245,12 @@ function DmRow({ entry, onOpenClaudeReauth }: { entry: DmEntry; onOpenClaudeReau
     isSystemLine(last) || self ? body
       : isWorkLine(last) ? t('sidebar.dm.previewWork', { text: body })
         : mine ? t('sidebar.dm.previewMine', { text: body })
-          : peers.length > 1 ? t('sidebar.dm.previewFrom', { who: accounts[lastAuthorId(last)]?.handle ?? '…', text: body })
+          : peers.length > 1 ? t('sidebar.dm.previewFrom', { who: peerName(accounts[lastAuthorId(last)], t), text: body })
             : body);
   const tag = self ? t('sidebar.dm.tagSelf')
     : peers.length > 1 ? t('sidebar.dm.tagGroup', { count: peers.length }) : agentId && t('sidebar.dm.tagAgent');
+  // 시각은 있는데 글이 없는 것은 옛 서버이거나 방금 지운 글이다 — 그때는 비었다고 말하지 않는다.
+  const empty = !last && at === null;
   const iso = at === null ? null : new Date(at).toISOString();
 
   return (
@@ -271,11 +277,11 @@ function DmRow({ entry, onOpenClaudeReauth }: { entry: DmEntry; onOpenClaudeReau
             <span title={label} className={`min-w-0 truncate text-fg ${unread ? 'font-bold' : 'font-semibold'}`}>{label}</span>
             {iso && <span className="ml-auto shrink-0 whitespace-nowrap text-meta text-fg-muted" title={stampLabel(iso, locale)}>{whenLabel(iso, locale)}</span>}
           </span>
-          {(tag || preview || popped || unread > 0) && (
+          {(tag || preview || popped || unread > 0 || empty) && (
             <span className="flex min-w-0 items-center gap-1.5">
               {/* 꼬리표가 이름 줄에 있으면 좁은 목록에서 이름이 먼저 잘린다. */}
               {tag && <Tag>{tag}</Tag>}
-              <span data-testid={`dm-preview-${id}`} className={`min-w-0 flex-1 truncate text-sub ${unread ? 'text-fg' : 'text-fg-muted'}`}>{preview}</span>
+              <span data-testid={`dm-preview-${id}`} className={`min-w-0 flex-1 truncate text-sub ${unread ? 'text-fg' : 'text-fg-muted'}`}>{empty ? t('sidebar.dm.noMessage') : preview}</span>
               {popped && (
                 <span data-testid={`channel-popped-${id}`} className="shrink-0 whitespace-nowrap text-meta text-fg-muted" title={t('window.inWindow')}>
                   <span aria-hidden="true">⧉</span>

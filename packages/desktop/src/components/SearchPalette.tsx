@@ -10,6 +10,7 @@ import { stampLabel } from '../lib/day';
 import { highlightParts, searchExcerpt } from '../lib/highlight';
 import { errorText } from '../lib/errorText';
 import { threadTitle, useThreadRoots } from '../lib/agentTurns';
+import { effectiveThreadTitle } from '../lib/threadTitle';
 import { MY_TURN_GROUPS, refreshMyTurn, useMyTurn } from '../lib/myTurn';
 import { recentPlacesStorage, type RecentPlace } from '../lib/prefs';
 import { Identity } from './Identity';
@@ -111,6 +112,7 @@ function OpenPalette({ onClose, initialScope = 'all', onOpenChannelDirectory }: 
   const channelPrefs = useActiveStore((s) => s.channelPrefs);
   const channelMembers = useActiveStore((s) => s.channelMembers);
   const messages = useActiveStore((s) => s.messages);
+  const threadPlans = useActiveStore((s) => s.threadPlans);
   const activeChannelId = useActiveStore((s) => s.activeChannelId);
   const activeThreadRootId = useActiveStore((s) => s.threadRootId);
 
@@ -248,7 +250,11 @@ function OpenPalette({ onClose, initialScope = 'all', onOpenChannelDirectory }: 
     if (p.t) {
       const root = roots.get(p.t) ?? messages[p.c]?.find((m) => m.id === p.t);
       // 뿌리 글을 못 받았으면(지워짐·받는 중) 이름을 지어내지 않고 뺀다.
-      const title = root && threadTitle(root, accounts, groups, teams);
+      // 스레드 머리와 같은 순서로 고른다 — 제목을 달아 둔 스레드가 첫 글로 서면 같은 곳인지 못 알아본다.
+      const written = messages[p.c]?.find((m) => m.id === p.t)?.threadTitle ?? root?.threadTitle;
+      const title = root && effectiveThreadTitle({
+        manual: written?.manual, goal: threadPlans[p.t]?.doc.goal, agent: written?.agent, rule: threadTitle(root, accounts, groups, teams),
+      })?.text;
       if (!title) return [];
       const state = root.statusReaction?.status;
       return [{

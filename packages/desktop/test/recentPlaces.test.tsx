@@ -116,6 +116,15 @@ describe('빈칸의 찾기 창', () => {
     expect(openMessage).toHaveBeenCalledWith('q1', undefined);
   });
 
+  it('제목을 달아 둔 스레드는 첫 글 대신 그 제목으로 선다', async () => {
+    recentPlacesStorage.push(SCOPE, { c: 'c2', t: 'm-titled' });
+    setup({ message: vi.fn(async () => ({ ...msg('m-titled', 'c2', 7, '첫 글', 'u1'), threadTitle: { agent: '달아 둔 제목', manual: null } })) as never });
+    open();
+    const row = await screen.findByTestId('search-recent-m-titled');
+    expect(row.textContent).toContain('달아 둔 제목');
+    expect(row.textContent).not.toContain('첫 글');
+  });
+
   it('간 스레드의 첫 글이 고쳐지면 새 제목으로, 지워지면 줄이 빠진다', async () => {
     recentPlacesStorage.push(SCOPE, { c: 'c2', t: 'm-live' });
     const { controller } = setup({ message: vi.fn(async () => msg('m-live', 'c2', 7, '옛 제목', 'u1')) as never });

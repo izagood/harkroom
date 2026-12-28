@@ -104,6 +104,7 @@ function Pane({ community, onOpenThread }: { community: string; onOpenThread: (m
                   onClick={() => { setFilter(f); setOpenKey(null); }}
                   className={`whitespace-nowrap rounded-full border px-2.5 py-0.5 text-sub ${filter === f
                     ? 'border-link bg-state-active-surface font-semibold text-fg' : 'border-border-strong text-fg-muted hover:bg-surface-hover'}`}>
+                  {filter === f && <span aria-hidden="true">✓ </span>}
                   {t(f === 'all' ? 'myTurn.filterAll' : KIND[f].label)} {f === 'all' ? pending.length : counts[f]}
                 </button>
               ))}
