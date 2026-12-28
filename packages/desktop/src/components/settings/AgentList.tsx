@@ -55,7 +55,7 @@ function RowState({ value, disabled }: { value: AgentStateView; disabled: boolea
       : isBlocked(value) && value.state !== 'offline' ? [...fixText, label] : [label, ...fixText]),
     ...((resting || value.state === 'unknown') && disabled ? [t('agents.list.disabled')] : []),
   ];
-  const look = isBlocked(value) ? { mark: '✗', tone: 'text-warning' }
+  const look = isBlocked(value) ? { mark: '✗', tone: 'text-danger' }
     : value.state === 'ready' ? { mark: '!', tone: 'text-warning' } : STATE_LOOK[value.state];
   return (
     <span className={`flex min-w-0 items-start gap-1.5 text-meta font-medium ${look.tone}`}>
@@ -66,7 +66,7 @@ function RowState({ value, disabled }: { value: AgentStateView; disabled: boolea
   );
 }
 
-export function AgentList({ agents, states, checking = false, load, selectedId, canCreate, createBlocked, onPick, onCreate, onRetry }: {
+export function AgentList({ agents, states, checking = false, load, selectedId, canCreate, createBlocked, onPick, onRetry }: {
   agents: AgentView[];
   /** 아직 모르는 에이전트는 없다. */
   states: ReadonlyMap<string, AgentStateView>;
@@ -79,7 +79,6 @@ export function AgentList({ agents, states, checking = false, load, selectedId, 
   canCreate: boolean;
   createBlocked?: { title: string; hint: string };
   onPick: (agent: AgentView) => void;
-  onCreate: () => void;
   onRetry: () => void;
 }) {
   const t = useT();
@@ -106,10 +105,6 @@ export function AgentList({ agents, states, checking = false, load, selectedId, 
   const shown = GROUPS.filter((b) => only === null || only === b)
     .map((bucket) => ({ bucket, rows: groups[bucket].filter(hit) }))
     .filter((g) => g.rows.length > 0);
-
-  const create = canCreate
-    ? <Button variant="solid" onClick={onCreate}><span data-testid="agent-create">+ {t('agents.list.create')}</span></Button>
-    : null;
 
   if (load === 'error' && agents.length === 0) {
     return (
@@ -149,7 +144,6 @@ export function AgentList({ agents, states, checking = false, load, selectedId, 
           {(['fix', 'working', 'resting'] as const).filter((b) => groups[b].length > 0 || only === b)
             .map((b) => chip(b, `${t(BUCKET_LABEL[b])} ${groups[b].length}`))}
         </>)}
-        <span className="ml-auto">{create}</span>
       </div>
       {!canCreate && createBlocked && (
         <p data-testid="agent-create-blocked" className="text-meta text-fg-muted">
