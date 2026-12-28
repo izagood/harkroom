@@ -283,12 +283,14 @@ Map<String, String>? credRouteArgs(MessageRow m, Strings t) {
       final pref = r['pref'];
       final why = r['miss'] is String ? t.credRouteWhy['miss.${r['miss']}'] : null;
       if (pref is! Map || why == null) return null;
-      // 하네스 이름(`claude-code`)은 화면에 적지 않는다. 연결 없이 하네스만 정해 둔 것이면 이름 없는 말로 부른다.
+      // 하네스 이름(`claude-code`)은 화면에 적지 않는다. 연결 없이 하네스만 있으면 모델을 고를 때 함께 저장된 것이다.
+      final prefHarness = _routeText(pref['harness']);
       final prefName = pref['name'] != null
           ? _routeText(pref['name'])
-          : (_routeText(pref['harness']) == null ? null : t.credRoutePrefUnnamed);
+          : (prefHarness == null ? null : t.credRoutePrefUnnamed);
       if (prefName == null) return null;
-      return {'pref': prefName, 'to': toName, 'why': why};
+      // 연결은 그대로고 하네스만 바뀌었으면 「A 대신 A」가 된다 — 이때도 고른 모델로 부른다.
+      return {'pref': prefHarness != null && prefName == toName ? t.credRoutePrefUnnamed : prefName, 'to': toName, 'why': why};
     case 'pref_back':
       return {'to': toName};
     case 'tier_down':

@@ -4385,7 +4385,7 @@ export const ko = {
   'system.credFailover.keyCap': '{agentId}: 「{from}」 키 예산 상한 도달 → 이 턴은 「{to}」(으)로 실행',
   // 자격 길 줄(P2 s47) — 아이콘(↪↩⤵⤴)은 거터에 그리므로 문장에 넣지 않는다. 재료는 meta.credRoute(`credRouteArgs`).
   'system.credRoute.prefMiss': '{agentId}: 선호({pref}) 대신 「{to}」(으)로 돎 — 까닭: {why}',
-  'credRoute.prefUnnamed': '정해 둔 연결',
+  'credRoute.prefUnnamed': '고른 모델',
   'system.credRoute.prefBack': '{agentId}: 선호한 「{to}」(으)로 돌아옴',
   'system.credRoute.tierDown': '{agentId}: {fromTier}단계 대신 {toTier}단계 · 「{to}」(으)로 돎 — 까닭: {fromTier}단계 모두 {why}',
   'system.credRoute.tierUp': '{agentId}: 다시 {toTier}단계 · 「{to}」(으)로 돎',

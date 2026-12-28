@@ -6045,7 +6045,7 @@ export const en = {
   'system.credFailover.keyCap': '{agentId}: “{from}” hit its key budget cap → this turn runs on “{to}”',
   // Credential route lines (P2 s47) — the icon (↪↩⤵⤴) sits in the gutter, so it is not in the sentence. Parts come from meta.credRoute (`credRouteArgs`).
   'system.credRoute.prefMiss': '{agentId}: runs on “{to}” instead of the preference ({pref}) — because {why}',
-  'credRoute.prefUnnamed': 'the chosen connection',
+  'credRoute.prefUnnamed': 'the chosen model',
   'system.credRoute.prefBack': '{agentId}: back on the preferred “{to}”',
   'system.credRoute.tierDown': '{agentId}: runs on Tier {toTier} · “{to}” instead of Tier {fromTier} — every Tier {fromTier} connection {why}',
   'system.credRoute.tierUp': '{agentId}: back on Tier {toTier} · “{to}”',

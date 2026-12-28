@@ -2348,15 +2348,15 @@ class StringsKo implements Strings {
       };
 
   @override
-  String get credRoutePrefUnnamed => '정해 둔 연결';
+  String get credRoutePrefUnnamed => '고른 모델';
 
   @override
   Map<String, String> get credRouteWhy => const {
-        'miss.not_listed': '선호한 자격이 목록에 없음',
+        'miss.not_listed': '선호한 연결이 목록에 없음',
         'miss.no_harness': '선호한 AI 도구를 쓸 수 없음',
-        'miss.limited': '선호한 자격이 한도 소진·로그인 끊김',
+        'miss.limited': '선호한 연결이 한도 소진·로그인 끊김',
         'miss.not_here': '이 기기에서 쓸 수 없음',
-        'miss.busy': '선호한 자격이 바쁨',
+        'miss.busy': '선호한 연결이 바쁨',
         'reason.quota': '사용 한도 소진·로그인 끊김',
         'reason.key_cap': '키 예산 상한 도달',
       };

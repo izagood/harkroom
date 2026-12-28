@@ -221,11 +221,13 @@ export function credRouteArgs(message: Pick<MessageRow, 'kind' | 'meta'>, t: Tra
     case 'pref_miss': {
       const pref = r.pref && typeof r.pref === 'object' ? r.pref as Record<string, unknown> : null;
       if (!pref || typeof r.miss !== 'string' || !(CRED_ROUTE_MISS as readonly string[]).includes(r.miss)) return null;
-      // 하네스 이름(`claude-code`)은 화면에 적지 않는다. 연결 없이 하네스만 정해 둔 것이면 이름 없는 말로 부른다.
+      // 하네스 이름(`claude-code`)은 화면에 적지 않는다. 연결 없이 하네스만 있으면 모델을 고를 때 함께 저장된 것이다.
       const named = pref.name !== null && pref.name !== undefined;
-      const prefName = named ? routeText(pref.name) : routeText(pref.harness) && t('credRoute.prefUnnamed');
+      const prefHarness = routeText(pref.harness);
+      const prefName = named ? routeText(pref.name) : prefHarness && t('credRoute.prefUnnamed');
       if (!prefName) return null;
-      return { pref: prefName, to: toName, why: t(`credRoute.miss.${r.miss}` as MessageKey) };
+      // 연결은 그대로고 하네스만 바뀌었으면 「A 대신 A」가 된다 — 이때도 고른 모델로 부른다.
+      return { pref: prefHarness && prefName === toName ? t('credRoute.prefUnnamed') : prefName, to: toName, why: t(`credRoute.miss.${r.miss}` as MessageKey) };
     }
     case 'pref_back':
       return { to: toName };

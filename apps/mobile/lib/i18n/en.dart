@@ -2348,15 +2348,15 @@ class StringsEn implements Strings {
       };
 
   @override
-  String get credRoutePrefUnnamed => 'the chosen connection';
+  String get credRoutePrefUnnamed => 'the chosen model';
 
   @override
   Map<String, String> get credRouteWhy => const {
-        'miss.not_listed': 'the preferred credential is no longer listed',
+        'miss.not_listed': 'the preferred connection is no longer listed',
         'miss.no_harness': 'the preferred AI tool is not available',
-        'miss.limited': 'the preferred credential is out of quota or logged out',
+        'miss.limited': 'the preferred connection is out of quota or logged out',
         'miss.not_here': "it can't be used on this device",
-        'miss.busy': 'the preferred credential is busy',
+        'miss.busy': 'the preferred connection is busy',
         'reason.quota': 'is out of quota or logged out',
         'reason.key_cap': 'hit its key budget cap',
       };

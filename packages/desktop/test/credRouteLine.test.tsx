@@ -39,17 +39,22 @@ const en = translator('en');
 
 describe('자격 길 줄 문장', () => {
   it('네 갈래를 앱 언어로 적는다', () => {
-    expect(systemText(miss(), accounts, ko)).toBe('qa-cc-sub: 선호(정해 둔 연결) 대신 「pool 812c7b」(으)로 돎 — 까닭: 이 기기에서 쓸 수 없음');
+    expect(systemText(miss(), accounts, ko)).toBe('qa-cc-sub: 선호(고른 모델) 대신 「pool 812c7b」(으)로 돎 — 까닭: 이 기기에서 쓸 수 없음');
     expect(systemText(back(), accounts, ko)).toBe('qa-cc-sub: 선호한 「Mac codex」(으)로 돌아옴');
     expect(systemText(down(), accounts, ko)).toBe('qa-cc-sub: 1단계 대신 2단계 · 「Local login」(으)로 돎 — 까닭: 1단계 모두 사용 한도 소진·로그인 끊김');
     expect(systemText(up(), accounts, ko)).toBe('qa-cc-sub: 다시 1단계 · 「pool 812c7b」(으)로 돎');
-    expect(systemText(miss(), accounts, en)).toBe('qa-cc-sub: runs on “pool 812c7b” instead of the preference (the chosen connection) — because it can\'t be used on this device');
+    expect(systemText(miss(), accounts, en)).toBe('qa-cc-sub: runs on “pool 812c7b” instead of the preference (the chosen model) — because it can\'t be used on this device');
     expect(systemText(down(), accounts, en)).toBe('qa-cc-sub: runs on Tier 2 · “Local login” instead of Tier 1 — every Tier 1 connection is out of quota or logged out');
   });
 
   it('연결과 하네스를 함께 정해 두었으면 연결 이름만 적는다', () => {
     const m = line('pref_miss', { miss: 'limited', pref: { name: 'team key', harness: 'codex' }, to: { name: 'pool', kind: 'pool', harness: 'claude-code' } });
     expect(systemText(m, accounts, ko)).toBe('qa-cc-sub: 선호(team key) 대신 「pool」(으)로 돎 — 까닭: 선호한 연결이 한도 소진·로그인 끊김');
+  });
+
+  it('연결은 그대로고 하네스만 바뀌면 같은 이름을 두 번 적지 않는다', () => {
+    const m = line('pref_miss', { miss: 'no_harness', pref: { name: 'team key', harness: 'codex' }, to: { name: 'team key', kind: 'pool', harness: 'claude-code' } });
+    expect(systemText(m, accounts, ko)).toBe('qa-cc-sub: 선호(고른 모델) 대신 「team key」(으)로 돎 — 까닭: 선호한 AI 도구를 쓸 수 없음');
   });
 
   it('재료가 틀리면 번역하지 않는다(본문으로 물러남)', () => {
