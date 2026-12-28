@@ -182,6 +182,14 @@ const PRS_SQL: &str = concat!(
     ") d left join pr_look k on k.scope = d.scope and k.number = d.number order by 1, 2, 3"
 );
 
+/// `$1` 스레드에서 시작한 일에 이어진 PR(열린 것과 머지된 지 30일 안의 것)마다 주인 위임 하나 — 진행 읽기([`super::thread_progress`])가 쓴다.
+/// 주인의 처음 스레드가 `$1` 인지는 쓰는 쪽이 본다.
+pub(crate) const ORIGIN_PRS_SQL: &str = owner_sql!(
+    "(p.state = 'open' or (p.state = 'merged' and p.ended_at > now() - interval '30 days')) \
+       and exists (select 1 from delegation_pr q join team_delegation t on t.id = q.delegation_id \
+              where q.scope = p.scope and q.number = p.number and t.origin_root_id = $1::uuid)"
+);
+
 /// 끝난 PR 의 자리를 닫는다 — 끝을 본 요청이 실패했을 때를 줍는다. 끝난 위임의 담당 자리는 [`sweep`] 이 닫는다.
 const PR_OVER_SQL: &str = "update delegation_block b set cleared_at = now(), cleared_how = 'over' \
       where b.cleared_at is null and b.stage <> 'agent' \

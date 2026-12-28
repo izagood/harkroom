@@ -2698,6 +2698,24 @@ async fn main() {
             }
         }
     };
+    // `GET /threads/{rootId}/progress`(처음 요청한 스레드의 진행) — 읽기 풀 SELECT 가 다 있을 때만. 켜고 끄는 것은 스위치 `HARKROOM_THREAD_PROGRESS`.
+    let thread_progress_read_on = {
+        use harkroom_server::core::thread_progress as t;
+        match write::missing_in(&state.pool, t::PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("front: thread progress read core off — missing privileges {m:?}");
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: thread progress read core off — privilege check failed ({})",
+                    db_trace::kind(&e)
+                );
+                false
+            }
+        }
+    };
     // S5.4 AG1 — `GET /agent/merge-grants`·`/agent/api-grants`·`/agent/thread-model`. 잠금:
     // 읽기 풀에 그 SELECT 가 다 있을 때만. `/agent/pr-watches/due` 는 만료 UPDATE 가 있어 쓰기 풀로 따로 켠다(`pr_watch_due_write`).
     let agent_grants_read_on = {
@@ -5280,6 +5298,16 @@ async fn main() {
             core_routes.router = core_routes.router.merge(tt.router);
             core_routes.http.extend(tt.http);
             core_routes.sockets.extend(tt.sockets);
+        }
+        if thread_progress_read_on {
+            let tp = harkroom_server::core::thread_progress::routes(
+                state.pool.clone(),
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(tp.router);
+            core_routes.http.extend(tp.http);
+            core_routes.sockets.extend(tp.sockets);
         }
         // C3b B1 — 명령 grant 쓰기(`POST /agent/command-grants/match`). 쓰기 풀 권한이 다 있을 때만.
         if let Some(write) = match_write {

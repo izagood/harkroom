@@ -297,6 +297,7 @@ pub mod thread_plan_auto_off;
 pub mod thread_plan_manager;
 pub mod thread_plan_read;
 pub mod thread_plan_start;
+pub mod thread_progress;
 pub mod thread_results_read;
 pub mod thread_title;
 pub mod thread_turns;
