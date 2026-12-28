@@ -331,7 +331,7 @@ describe('계정 추가', () => {
     expect(screen.getByTestId('claude-login').textContent).not.toContain('Couldn’t sign in');
   });
 
-  it.each([[3, 'Sign-in didn’t finish (exit code 3). Try again.'], [null, 'Sign-in didn’t finish. Try again.']])(
+  it.each([[3, 'Sign-in didn’t finish (exit code 3). Try again.'], [0, 'Sign-in didn’t finish. Try again.'], [null, 'Sign-in didn’t finish. Try again.']])(
     '종료 코드(%s)가 오면 까닭을 화면의 말로 쓴다', async (exitCode, said) => {
       stubTauri();
       render(<ClaudeAccountsSettings />);
@@ -341,6 +341,7 @@ describe('계정 추가', () => {
       emitLogin({ loginId: 'lid-1', done: true, status: { loggedIn: false }, error: '로그인이 끝나지 않았다 (종료 코드 3)', exitCode });
       expect(await screen.findByText(said)).toBeTruthy();
       expect(screen.getByTestId('claude-login').textContent).not.toContain('종료 코드');
+      if (!exitCode) expect(screen.getByTestId('claude-login').textContent).not.toContain('exit code');
     });
 });
 
@@ -601,7 +602,7 @@ describe('Tauri 표면이 없을 때', () => {
     // 웹·테스트 환경이다. 버튼만 그려 두면 눌리는데 아무 일도 안 나고, 사람은 자기
     // 설정이 깨진 줄 안다.
     render(<ClaudeAccountsSettings />);
-    expect(screen.getByText(/not available in this build/i)).toBeTruthy();
+    expect(screen.getByText(/can't manage accounts here/i)).toBeTruthy();
     expect(screen.queryByRole('button', { name: /new connection/i })).toBeNull();
   });
 });

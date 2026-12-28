@@ -10,10 +10,12 @@
 //! - **시킨 사람**은 그 카드를 세운 일의 뿌리를 시킨 사람이다([`CARD_ASKER_SQL`]). 모르면 소유자만 정한다. 단계는
 //!   `agent_use_relation`(275)이 그 카드의 채널에서 답한 값이다. 옛 범위로 부르는 사람은 1단계다.
 //! - 시킨 사람이 누른 승인은 **그 사람이 시킨 일에만** 통한다. 쓸 때 준 사람이 소유자가 아니면 지금 임대의 시킨 사람과 같은지 본다.
-//!   그 사람에게 묶을 칸이 없는 허가(7일 머지, 시킨 사람별로 가르지 않는 7일 도구)는 소유자가 준 것만 통한다.
+//!   그 사람에게 묶을 칸이 없는 허가(시킨 사람별로 가르지 않는 7일 도구·머지)는 소유자가 준 것만 통한다.
 //! - 거절은 [이번 한 번]과 같은 단계다.
-//! - 끄면 옛 판정([`super::merge_checks::may_decide_sql`] 과 그 골든)이 글자까지 그대로 돈다. 켜도 [`check`] 가 통과하지 않았으면 꺼진
-//!   것과 같다(기동 로그 `decide stage off`).
+//! - 끄면 옛 판정([`super::merge_checks::may_decide_sql`] 과 그 골든)이 글자까지 그대로 돈다.
+//! - 켜졌는데 [`check`] 가 아직 통과하지 않았으면([`Gate::Waiting`]) 소유자만 정하고, 소유자가 아닌 사람이 준 승인은 통하지 않는다. 관계 함수와
+//!   그 확인이 보는 칸은 쓰지 않는다([`owner_sql`]). 확인은 될 때까지 되풀이한다([`watch`]).
+use super::readiness::Gate;
 use sqlx::{PgConnection, PgPool};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,10 +28,10 @@ pub const STANDING: i16 = 3;
 
 static READY: AtomicBool = AtomicBool::new(false);
 
-/// 이 에이전트의 카드를 단계로 정하나.
-pub fn on(agent: &str) -> bool {
-    READY.load(Ordering::Relaxed)
-        && super::switches::read_for(&super::switches::DECIDE_STAGE, Some(agent)) == "on"
+/// 이 에이전트의 카드를 단계로 정하나. 부르는 쪽은 셋을 모두 다룬다.
+pub fn gate(agent: &str) -> Gate {
+    let on = super::switches::read_for(&super::switches::DECIDE_STAGE, Some(agent)) == "on";
+    Gate::of(on, READY.load(Ordering::Relaxed))
 }
 
 /// 관계 함수가 읽는 표([`super::use_relation::RELATION_PRIVILEGES`]) 말고 더 읽는 칸.
@@ -41,7 +43,20 @@ pub const DECIDE_STAGE_PRIVILEGES: &[(&str, &str)] = &[
     ("secret_turn_lease.principal_account_id", "SELECT"),
 ];
 
-/// 기동 때 한 번 — 읽기·쓰기 역할에 모자란 것들. 둘 다 비었으면 켤 수 있다.
+/// 카드마다의 범위([`super::decide_check`])가 읽기 역할로 더 읽는 칸 — 승인의 쓰기 전 판정이 읽는 것과 같다.
+pub const DECIDE_CARD_PRIVILEGES: &[(&str, &str)] = &[
+    ("permission_request", "SELECT"),
+    ("message", "SELECT"),
+    ("mandate", "SELECT"),
+    ("merge_denial", "SELECT"),
+    ("thread_plan", "SELECT"),
+    ("automation.id", "SELECT"),
+    ("automation.deleted_at", "SELECT"),
+    ("automation.enabled", "SELECT"),
+    ("automation.approved_at", "SELECT"),
+];
+
+/// 한 번 확인한다 — 읽기·쓰기 역할에 모자란 것들. 둘 다 비었으면 켤 수 있다.
 pub async fn check(read: &PgPool, write: &PgPool) -> sqlx::Result<Vec<String>> {
     let mut missing = Vec::new();
     for (who, pool) in [("read", read), ("write", write)] {
@@ -49,8 +64,19 @@ pub async fn check(read: &PgPool, write: &PgPool) -> sqlx::Result<Vec<String>> {
         m.extend(crate::write::missing_in(pool, DECIDE_STAGE_PRIVILEGES, &[]).await?);
         missing.extend(m.into_iter().map(|x| format!("{who}: {x}")));
     }
+    let card = crate::write::missing_in(read, DECIDE_CARD_PRIVILEGES, &[]).await?;
+    missing.extend(card.into_iter().map(|x| format!("read: {x}")));
     READY.store(missing.is_empty(), Ordering::Relaxed);
     Ok(missing)
+}
+
+/// [`check`] 를 될 때까지 되풀이한다.
+pub async fn watch(read: PgPool, write: PgPool, every: std::time::Duration) {
+    super::readiness::watch("decide stage", every, move || {
+        let (read, write) = (read.clone(), write.clone());
+        async move { check(&read, &write).await }
+    })
+    .await;
 }
 
 /// 정하려는 것 — 드는 단계와, 그 카드를 낳은 일을 시킨 사람.
@@ -98,6 +124,15 @@ pub fn stage_of(option: &str) -> i16 {
     match option {
         "approve_once" | "approve_turn" | "deny" => ONCE,
         _ => STANDING,
+    }
+}
+
+/// 위임장의 저장된 도구 줄이 드는 단계 — 한 턴에 묶인 줄([이번 턴만])은 [`ONCE`], 나머지는 [`STANDING`].
+pub fn line_stage(limits: &serde_json::Value) -> i16 {
+    if limits.get("turnCause").is_some() {
+        ONCE
+    } else {
+        STANDING
     }
 }
 
@@ -149,10 +184,14 @@ pub enum Use {
     Cause,
     /// 시킨 사람에 묶이지 않은 허가 — 소유자가 준 것만.
     OwnerOnly,
-    /// `account_grant.principal_id` 에 묶인 7일 도구 허가 — 준 사람이 곧 그 시킨 사람일 때만.
+    /// `account_grant.principal_id` 에 묶인 7일 도구·머지 허가 — 준 사람이 곧 그 시킨 사람일 때만.
     Principal,
     /// 명령 승인을 쓰기 — `$8` 은 지금 임대.
     Command,
+    /// 임대에 묶인 명령 승인을 그 임대에서 쓰거나 보기.
+    CommandHeld,
+    /// 임대에 묶이지 않은 명령 승인이 이 턴에 통하는지 보기 — `$7` 은 이 턴을 시킨 사람.
+    CommandAsker,
     /// 명령 승인을 보이기 — 통하는지는 쓸 때 다시 본다.
     CommandList,
 }
@@ -170,6 +209,11 @@ impl Use {
                 COMMAND_STAGE,
                 "command_grant.granted_by = (select sl.principal_account_id from secret_turn_lease sl where sl.id = $8::uuid)",
             ),
+            Use::CommandHeld => (
+                COMMAND_STAGE,
+                "command_grant.granted_by = (select sl.principal_account_id from secret_turn_lease sl where sl.id = command_grant.lease_id)",
+            ),
+            Use::CommandAsker => (COMMAND_STAGE, "command_grant.granted_by = $7::uuid"),
             Use::CommandList => (COMMAND_STAGE, "true"),
         }
     }
@@ -192,6 +236,14 @@ pub fn stage_sql(agent: &str, actor: &str, channel: &str, stage: &str, bind: &st
     )
 }
 
+/// `actor` 가 소유자인가 — 확인이 끝나기 전의 판정. [`stage_sql`] 의 소유자 갈래와 같다.
+pub fn owner_sql(agent: &str, actor: &str) -> String {
+    format!(
+        "coalesce((select dp.kind = 'human' and dp.disabled_at is null and dp.deleted_at is null and dc.owner_account_id = dp.id \
+          from agent_config dc join account dp on dp.id = {actor} where dc.account_id = {agent}), false)"
+    )
+}
+
 fn between<'a>(s: &'a str, from: &str, to: &str) -> Option<&'a str> {
     let a = s.find(from)? + from.len();
     let b = s[a..].find(to)? + a;
@@ -200,8 +252,19 @@ fn between<'a>(s: &'a str, from: &str, to: &str) -> Option<&'a str> {
 
 /// 옛 판정(`mayDecideSql` 꼴의 `exists ( … )`)을 모두 [`stage_sql`] 로 바꾼다. 꼴이 다르면 panic — 단위 시험이 쓰는 문장마다 부른다.
 pub fn swap(sql: &str, how: Use) -> String {
-    const MARK: &str = "select 1 from agent_config dc join account da";
     let (stage, bind) = how.parts();
+    replace(sql, |agent, actor, channel| {
+        stage_sql(agent, actor, channel, stage, bind)
+    })
+}
+
+/// 옛 판정을 모두 [`owner_sql`] 로 바꾼다.
+pub fn swap_owner(sql: &str) -> String {
+    replace(sql, |agent, actor, _| owner_sql(agent, actor))
+}
+
+fn replace(sql: &str, with: impl Fn(&str, &str, &str) -> String) -> String {
+    const MARK: &str = "select 1 from agent_config dc join account da";
     let mut out = String::new();
     let mut rest = sql;
     let mut n = 0;
@@ -243,7 +306,7 @@ pub fn swap(sql: &str, how: Use) -> String {
             "옛 판정의 글자가 다르다"
         );
         out.push_str(&rest[..start]);
-        out.push_str(&stage_sql(agent, actor, channel, stage, bind));
+        out.push_str(&with(agent, actor, channel));
         rest = &rest[end..];
         n += 1;
     }
@@ -252,44 +315,68 @@ pub fn swap(sql: &str, how: Use) -> String {
     out
 }
 
-/// 켜졌으면 [`swap`] 한 문장, 아니면 `base` 그대로. `base` 는 `'static` 이라 바꾼 문장도 한 번만 만든다.
+/// 지금 쓸 문장 — 켜졌으면 [`swap`], 확인 전이면 [`swap_owner`], 꺼졌으면 `base` 그대로. `base` 는 `'static` 이라 바꾼 문장도 한 번만 만든다.
 pub fn pick(agent: &str, base: &'static str, how: Use) -> &'static str {
-    if on(agent) { cached(base, how) } else { base }
+    pick_in(gate(agent), base, how)
 }
 
-fn cached(base: &'static str, how: Use) -> &'static str {
-    type Key = (usize, usize, Use);
+/// [`pick`] — 이미 읽은 상태로 고른다. 문장마다 묶는 값의 수가 다르면 그 상태로 함께 정한다.
+pub fn pick_in(gate: Gate, base: &'static str, how: Use) -> &'static str {
+    match gate {
+        Gate::Off => base,
+        Gate::Waiting => cached(base, None),
+        Gate::Open => cached(base, Some(how)),
+    }
+}
+
+/// `how` 가 `None` 이면 소유자만 보는 판.
+fn cached(base: &'static str, how: Option<Use>) -> &'static str {
+    type Key = (usize, usize, Option<Use>);
     static S: OnceLock<Mutex<HashMap<Key, &'static str>>> = OnceLock::new();
     let key = (base.as_ptr() as usize, base.len(), how);
     let mut m = S
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    m.entry(key)
-        .or_insert_with(|| Box::leak(swap(base, how).into_boxed_str()))
+    m.entry(key).or_insert_with(|| {
+        let s = match how {
+            Some(how) => swap(base, how),
+            None => swap_owner(base),
+        };
+        Box::leak(s.into_boxed_str())
+    })
 }
 
-/// 머지 1회 승인을 찾는 문장(`merge_approval`, `$8` 까지 쓴다)에 준 사람의 조건을 더한다. `$9` 는 지금 임대.
-pub fn approval_sql(base: &'static str) -> &'static str {
-    type Key = (usize, usize);
+/// 머지 1회 승인을 찾는 문장(`merge_approval`, `$8` 까지 쓴다)에 준 사람의 조건을 더한다. [`Gate::Open`] 일 때만 `$9`(지금 임대)를 묶는다.
+pub fn approval_sql(gate: Gate, base: &'static str) -> &'static str {
+    if gate == Gate::Off {
+        return base;
+    }
+    let owner_only = gate == Gate::Waiting;
+    type Key = (usize, usize, bool);
     static S: OnceLock<Mutex<HashMap<Key, &'static str>>> = OnceLock::new();
     let mut m = S
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    m.entry((base.as_ptr() as usize, base.len()))
-        .or_insert_with(|| Box::leak(with_approver(base).into_boxed_str()))
+    m.entry((base.as_ptr() as usize, base.len(), owner_only))
+        .or_insert_with(|| Box::leak(with_approver(base, owner_only).into_boxed_str()))
 }
 
-fn with_approver(base: &str) -> String {
+fn with_approver(base: &str, owner_only: bool) -> String {
     let tail = "and (not ci_override or $8::boolean)";
-    let may = stage_sql(
-        "merge_approval.agent_id",
-        "merge_approval.approved_by",
-        "merge_approval.channel_id",
-        "2",
-        "merge_approval.approved_by = (select sl.principal_account_id from secret_turn_lease sl where sl.id = $9::uuid)",
-    );
+    let (agent, by) = ("merge_approval.agent_id", "merge_approval.approved_by");
+    let may = if owner_only {
+        owner_sql(agent, by)
+    } else {
+        stage_sql(
+            agent,
+            by,
+            "merge_approval.channel_id",
+            "2",
+            "merge_approval.approved_by = (select sl.principal_account_id from secret_turn_lease sl where sl.id = $9::uuid)",
+        )
+    };
     let out = base.replacen(tail, &format!("{tail} and {may}"), 1);
     assert_ne!(out, base, "머지 승인 문장의 꼴이 바뀌었다");
     out
@@ -321,6 +408,20 @@ mod tests {
     }
 
     #[test]
+    fn only_a_line_for_one_turn_needs_stage_two() {
+        use serde_json::json;
+        assert_eq!(line_stage(&json!({ "turnCause": "m", "until": "x" })), ONCE);
+        for l in [
+            json!({}),
+            json!(null),
+            json!({ "until": "x" }),
+            json!({ "uses": 1 }),
+        ] {
+            assert_eq!(line_stage(&l), STANDING, "{l}");
+        }
+    }
+
+    #[test]
     fn an_unknown_asker_is_nobody() {
         assert!(Need::stage(2).asked_by("a"));
         assert!(Need::card(2, Some("a")).asked_by("a"));
@@ -337,6 +438,7 @@ mod tests {
             ("grant_tool_reach", Use::OwnerOnly),
             ("grant_tool_reach", Use::Principal),
             ("repo_grant_for", Use::OwnerOnly),
+            ("repo_grant_for", Use::Principal),
             ("grant_command_grants", Use::CommandList),
             ("grant_read_lease", Use::Cause),
             ("grant_match_command", Use::Command),
@@ -345,7 +447,19 @@ mod tests {
             assert!(!s.contains("invoke_scope"), "{k}");
             assert_eq!(s.matches("agent_use_relation(").count(), 1, "{k}");
             assert_eq!(s.matches('(').count(), s.matches(')').count(), "{k}");
+            // 확인 전의 판은 확인이 보는 함수·칸을 쓰지 않는다.
+            let s = swap_owner(frag(k));
+            for no in ["invoke_scope", "agent_use_relation", "principal_id"] {
+                assert!(!s.contains(no), "{k} {no}");
+            }
+            assert_eq!(s.matches('(').count(), s.matches(')').count(), "{k}");
         }
+        // 이번 실행 승인을 더한 문장도 — 더한 조건과 단계 판정이 함께 남는다.
+        let turn = super::super::approval_line::with_turn_grants(frag("grant_match_command"));
+        let s = swap(&turn, Use::Command);
+        assert_eq!(s.matches("tr.grant_mode = 'turn'").count(), 1);
+        assert_eq!(s.matches("agent_use_relation(").count(), 1);
+        assert!(!s.contains("invoke_scope"));
         let chain = swap(super::super::merge_checks::cause_chain_sql(), Use::Cause);
         assert_eq!(chain.matches("agent_use_relation(").count(), 2);
         assert!(!chain.contains("invoke_scope"));

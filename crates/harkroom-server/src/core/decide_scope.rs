@@ -14,10 +14,12 @@
 use super::decide_approve::{
     APPROVE_AUDIT, APPROVE_UPDATE_CARD, APPROVE_UPDATE_REQUEST, ApproveArgs, ApproveOutcome,
     MANDATE_LINE_FAILED_STATUS, READ_LOCKED_TARGET, TIMES, line_via, mandate_core_on,
-    mandate_line_failed_message, refused,
+    mandate_line_failed_message, refused, without_lock,
 };
 use super::decide_core::{AuditDetail, Decision, LockedRequest, audit_detail};
-use super::mandate_line_write::{LINE_AUDIT, LineArgs, LineKind, add_line_from_request};
+use super::mandate_line_write::{
+    LINE_AUDIT, LineArgs, LineKind, add_line_from_request, can_add_line,
+};
 use super::mcp::permission_scope as ps;
 use super::merge_scope as ms;
 use serde_json::{Map, Value, json};
@@ -149,6 +151,166 @@ pub fn precheck(
     None
 }
 
+/// 쓸 줄 — [`ready_scope`] 가 판정을 다 지난 값.
+struct ReadyScope<'a> {
+    card: &'a str,
+    target: String,
+    channel_id: Option<String>,
+    thread: String,
+    ready: ps::Ready,
+    limits: Value,
+    mandate_id: String,
+}
+
+/// 쓰기 전 판정 — 계획판은 `plan_sql` 로 읽는다(쓸 때는 잠그는 [`LOCK_PLAN`]).
+#[allow(clippy::too_many_arguments)]
+async fn ready_scope<'a>(
+    conn: &mut PgConnection,
+    locked: &'a LockedRequest,
+    args: ApproveArgs<'_>,
+    decision: Decision,
+    as_owner: bool,
+    mode: ms::Mode,
+    owners: &ms::Owners,
+    core_on: bool,
+    plan_sql: &'static str,
+) -> sqlx::Result<Result<ReadyScope<'a>, ApproveOutcome>> {
+    if let Some((status, code, message)) = precheck(
+        &locked.kind,
+        decision,
+        args.has_once,
+        locked.expired,
+        as_owner,
+        line_via(args),
+        locked.card_message_id.is_some(),
+        mode,
+        core_on,
+    ) {
+        return Ok(Err(refused(status, code, message)));
+    }
+    let Some(card) = locked.card_message_id.as_deref() else {
+        return Ok(Err(refused(409, "bad_decision", BAD_DECISION_SCOPE)));
+    };
+    let (target, channel_id, thread_root_id): (String, Option<String>, Option<String>) =
+        sqlx::query_as(READ_LOCKED_TARGET)
+            .bind(args.request_id)
+            .fetch_one(&mut *conn)
+            .await?;
+    let Some(thread) = thread_root_id.as_deref() else {
+        return Ok(Err(refused(
+            409,
+            "auto_off",
+            ps::refusal_message("auto_off"),
+        )));
+    };
+    // 계획판을 잠그고 청할 때와 같은 판정을 다시 돌린다 — 값은 계획판 줄에서만 온다.
+    let plan: Option<PlanLock> = sqlx::query_as(plan_sql)
+        .bind(thread)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let Some((doc, auto_until, auto_at, range, auto_mandate)) = plan else {
+        return Ok(Err(refused(
+            409,
+            "auto_off",
+            ps::refusal_message("auto_off"),
+        )));
+    };
+    let doc: Value = serde_json::from_str(&doc).unwrap_or(Value::Null);
+    let range_steps = serde_json::from_str::<Map<String, Value>>(&range)
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let row = ps::PlanRow {
+        doc: &doc,
+        auto_until: auto_until.as_deref(),
+        auto_at_ms: auto_at,
+        range_steps,
+    };
+    let repo = target.strip_prefix("repo:").unwrap_or(&target);
+    let ready = match ps::decide(
+        mode,
+        owners,
+        repo,
+        args.agent_id,
+        Some(&row),
+        super::msg_post::now_ms(),
+    ) {
+        Ok(r) if r.scope == target => r,
+        Ok(_) => {
+            return Ok(Err(refused(
+                409,
+                "bad_repo",
+                ps::refusal_message("bad_repo"),
+            )));
+        }
+        Err(c) => return Ok(Err(refused(409, c, ps::refusal_message(c)))),
+    };
+    // 소유자가 본 카드와 지금 설 줄이 글자까지 같은가(회차·끝점·횟수·기한·게이트·base).
+    let limits = ps::limits_json(&ready, thread);
+    let shown: Option<Option<String>> = sqlx::query_scalar(CARD_LIMITS)
+        .bind(card)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let shown: Option<Value> = shown.flatten().and_then(|s| serde_json::from_str(&s).ok());
+    if shown.as_ref() != Some(&limits) {
+        return Ok(Err(refused(409, "scope_changed", SCOPE_CHANGED)));
+    }
+    let Some(mandate_id) = auto_mandate else {
+        return Ok(Err(refused(409, "mandate_unavailable", SCOPE_NO_MANDATE)));
+    };
+    Ok(Ok(ReadyScope {
+        card,
+        channel_id,
+        thread: thread.to_owned(),
+        ready,
+        limits,
+        mandate_id,
+        target,
+    }))
+}
+
+/// 지금 누르면 승인되나 — [`write`] 의 판정만, 잠그지도 쓰지도 않는다.
+pub async fn can_write(
+    conn: &mut PgConnection,
+    locked: &LockedRequest,
+    args: ApproveArgs<'_>,
+    decision: Decision,
+    as_owner: bool,
+) -> sqlx::Result<bool> {
+    let r = ready_scope(
+        conn,
+        locked,
+        args,
+        decision,
+        as_owner,
+        ms::mode(),
+        &ms::Owners::from_env(),
+        scope_core_on(),
+        without_lock(LOCK_PLAN, " for share"),
+    )
+    .await?;
+    let Ok(r) = r else { return Ok(false) };
+    let now: String = sqlx::query_scalar("select now()::text")
+        .fetch_one(&mut *conn)
+        .await?;
+    can_add_line(
+        conn,
+        LineArgs {
+            mandate_id: &r.mandate_id,
+            request_id: args.request_id,
+            target: &r.target,
+            card_message_id: Some(r.card),
+            agent_id: args.agent_id,
+            actor_id: args.actor_id,
+            via: ms::VIA,
+            kind: LineKind::MergeScope,
+            now: &now,
+            until: None,
+            merge_once: Some(&r.limits),
+        },
+    )
+    .await
+}
+
 pub async fn write(
     conn: &mut PgConnection,
     locked: &LockedRequest,
@@ -181,74 +343,24 @@ pub async fn write_with(
     owners: &ms::Owners,
     core_on: bool,
 ) -> sqlx::Result<ApproveOutcome> {
-    if let Some((status, code, message)) = precheck(
-        &locked.kind,
-        decision,
-        args.has_once,
-        locked.expired,
-        as_owner,
-        line_via(args),
-        locked.card_message_id.is_some(),
-        mode,
-        core_on,
-    ) {
-        return Ok(refused(status, code, message));
-    }
-    let Some(card) = locked.card_message_id.as_deref() else {
-        return Ok(refused(409, "bad_decision", BAD_DECISION_SCOPE));
+    let r = match ready_scope(
+        conn, locked, args, decision, as_owner, mode, owners, core_on, LOCK_PLAN,
+    )
+    .await?
+    {
+        Ok(r) => r,
+        Err(no) => return Ok(no),
     };
-    let (target, channel_id, thread_root_id): (String, Option<String>, Option<String>) =
-        sqlx::query_as(READ_LOCKED_TARGET)
-            .bind(args.request_id)
-            .fetch_one(&mut *conn)
-            .await?;
-    let Some(thread) = thread_root_id.as_deref() else {
-        return Ok(refused(409, "auto_off", ps::refusal_message("auto_off")));
-    };
-    // 계획판을 잠그고 청할 때와 같은 판정을 다시 돌린다 — 값은 계획판 줄에서만 온다.
-    let plan: Option<PlanLock> = sqlx::query_as(LOCK_PLAN)
-        .bind(thread)
-        .fetch_optional(&mut *conn)
-        .await?;
-    let Some((doc, auto_until, auto_at, range, auto_mandate)) = plan else {
-        return Ok(refused(409, "auto_off", ps::refusal_message("auto_off")));
-    };
-    let doc: Value = serde_json::from_str(&doc).unwrap_or(Value::Null);
-    let range_steps = serde_json::from_str::<Map<String, Value>>(&range)
-        .map(|m| m.len())
-        .unwrap_or(0);
-    let row = ps::PlanRow {
-        doc: &doc,
-        auto_until: auto_until.as_deref(),
-        auto_at_ms: auto_at,
-        range_steps,
-    };
-    let repo = target.strip_prefix("repo:").unwrap_or(&target);
-    let ready = match ps::decide(
-        mode,
-        owners,
-        repo,
-        args.agent_id,
-        Some(&row),
-        super::msg_post::now_ms(),
-    ) {
-        Ok(r) if r.scope == target => r,
-        Ok(_) => return Ok(refused(409, "bad_repo", ps::refusal_message("bad_repo"))),
-        Err(c) => return Ok(refused(409, c, ps::refusal_message(c))),
-    };
-    // 소유자가 본 카드와 지금 설 줄이 글자까지 같은가(회차·끝점·횟수·기한·게이트·base).
-    let limits = ps::limits_json(&ready, thread);
-    let shown: Option<Option<String>> = sqlx::query_scalar(CARD_LIMITS)
-        .bind(card)
-        .fetch_optional(&mut *conn)
-        .await?;
-    let shown: Option<Value> = shown.flatten().and_then(|s| serde_json::from_str(&s).ok());
-    if shown.as_ref() != Some(&limits) {
-        return Ok(refused(409, "scope_changed", SCOPE_CHANGED));
-    }
-    let Some(mandate_id) = auto_mandate else {
-        return Ok(refused(409, "mandate_unavailable", SCOPE_NO_MANDATE));
-    };
+    let ReadyScope {
+        card,
+        target,
+        channel_id,
+        thread,
+        ready,
+        limits,
+        mandate_id,
+    } = r;
+    let thread = thread.as_str();
     let (now, now_iso, _, _): (String, String, String, String) = sqlx::query_as(TIMES)
         .bind(super::decide_approve::TOOL_GRANT_TTL)
         .fetch_one(&mut *conn)

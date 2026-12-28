@@ -257,3 +257,146 @@ fn now_ms() -> i64 {
         .unwrap()
         .as_millis() as i64
 }
+
+/// 회차가 깨운 에이전트마다 기록이 한 줄 서고, 깨움의 일은 빈 채로 남는다. 승인 지문은 승인한 순간의 본문·채널·트리거이고, 승인 뒤에
+/// 본문만 바뀌면 보낸 지문과 달라진다. 앱에서 한 승인이 없으면 비어 있다. 기록이 실패해도 회차는 나간다.
+#[tokio::test]
+async fn a_run_is_recorded_apart_from_peoples_work() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let st = PostState {
+        read: pool.clone(),
+        write: pool.clone(),
+        implicit_ok: false,
+    };
+    use harkroom_server::core::{automation_work, wake_origin};
+    let missing =
+        harkroom_server::write::missing_in(&pool, automation_work::AUTOMATION_WORK_PRIVILEGES, &[])
+            .await
+            .unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+    wake_origin::enable();
+    let me: String = sqlx::query_scalar(
+        "insert into account(handle, display_name, kind, login_id) values ('aw_rs', 'aw_rs', 'human', 'aw_rs') returning id::text",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for h in ["aw_rs_one", "aw_rs_two"] {
+        sqlx::query("with a as (insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id) \
+                     insert into agent_config(account_id, owner_account_id) select a.id, $2::uuid from a")
+            .bind(h)
+            .bind(&me)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let ch: String = sqlx::query_scalar(
+        "insert into channel(name, kind, visibility) values ('aw-rs', 'standard', 'public') returning id::text",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let auto = automation(&pool, &me, &ch, "a", "@aw_rs_one @aw_rs_two go {{ x }}").await;
+    let exec = async |sql: &'static str| {
+        sqlx::query(sql).bind(&auto).execute(&pool).await.unwrap();
+    };
+    // (줄 수, 승인 시각이 있나, 승인 지문이 있나, 두 지문이 같나, 주인이 시킨 사람인가)
+    type Row = (i64, bool, bool, bool, bool);
+    let deliver = async |key: &str| -> (Row, String) {
+        let r = run(
+            &pool,
+            &auto,
+            key,
+            serde_json::json!({ "x": key }),
+            None,
+            "0 seconds",
+        )
+        .await;
+        let out = deliver_one(&pool, &st, &mut Vec::new(), now_ms())
+            .await
+            .unwrap();
+        let Delivered::Sent(m) = out else {
+            panic!("not sent: {key}")
+        };
+        let row = sqlx::query_as(
+            "select count(*), coalesce(bool_and(approved_at is not null), false), coalesce(bool_and(approved_print is not null), false), \
+                    coalesce(bool_and(approved_print = sent_print), false), coalesce(bool_and(requester_account_id = $2::uuid), false) \
+               from automation_work where run_id = $1::uuid",
+        )
+        .bind(&r)
+        .bind(&me)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let (wakes, worked): (i64, i64) = sqlx::query_as(
+            "select count(*), count(auth_work_id) from wake where message_id = $1::uuid",
+        )
+        .bind(&m)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((wakes, worked), (2, 0), "{key}");
+        (row, m)
+    };
+    assert_eq!(deliver("off").await.0.0, 0);
+    automation_work::enable();
+    assert_eq!(
+        deliver("never approved").await.0,
+        (2, false, false, false, true)
+    );
+    exec("update automation set mandate_session_at = now() where id = $1::uuid").await;
+    assert_eq!(deliver("approved").await.0, (2, true, true, true, true));
+    exec("update automation set name = 'b' where id = $1::uuid").await;
+    assert_eq!(deliver("renamed").await.0, (2, true, true, true, true));
+    for (what, change, back) in [
+        (
+            "body",
+            "update automation set body = body || ' more' where id = $1::uuid",
+            "update automation set body = replace(body, ' more', '') where id = $1::uuid",
+        ),
+        (
+            "trigger",
+            "update automation set trigger = '{\"kind\":\"schedule\"}' where id = $1::uuid",
+            "update automation set trigger = '{\"kind\":\"webhook\"}' where id = $1::uuid",
+        ),
+    ] {
+        exec(change).await;
+        assert_eq!(
+            deliver(what).await.0,
+            (2, true, true, false, true),
+            "{what}"
+        );
+        exec(back).await;
+    }
+    exec("update automation set mandate_session_at = null where id = $1::uuid").await;
+    assert_eq!(deliver("token").await.0, (2, false, false, false, true));
+    let people: i64 = sqlx::query_scalar("select count(*) from auth_work")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(people, 0);
+    sqlx::query("alter table automation_work rename to automation_work_gone")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let r = run(
+        &pool,
+        &auto,
+        "broken",
+        serde_json::json!({}),
+        None,
+        "0 seconds",
+    )
+    .await;
+    assert!(matches!(
+        deliver_one(&pool, &st, &mut Vec::new(), now_ms())
+            .await
+            .unwrap(),
+        Delivered::Sent(_)
+    ));
+    assert_eq!(status(&pool, &r).await.0, "sent");
+}

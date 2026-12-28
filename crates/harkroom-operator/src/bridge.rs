@@ -869,6 +869,18 @@ impl RunnerLinkHandler for LinkHandler {
             ) {
                 return Some(r);
             }
+            // push 래퍼의 보고 — 셸 열쇠 연결에만 답한다.
+            if let Some(r) = crate::turn_git_pushed::maybe_handle(
+                &m.pr_status,
+                agent_id,
+                &req,
+                kind,
+                lease.as_ref(),
+                &post,
+                &log,
+            ) {
+                return Some(r);
+            }
             // 외부 API(TS run.ts 순서: turnPrStatus → turnApi). 키는 이 프로세스 메모리에만 잠깐 있다.
             if let Some(r) = m
                 .api

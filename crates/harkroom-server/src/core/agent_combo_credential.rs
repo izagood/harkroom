@@ -7,7 +7,7 @@
 //!   그 턴의 정본은 임대 발급 tx 가 고른 값이다(X3a, [`super::lease_pick::pick_for_lease`]).
 //! - `POST /agent/exec-combo/credential` `{leaseId, token}` (턴 답) → 풀이면 이름만, 키면 주소와 값. 임대에 값이 있으면
 //!   그 줄을 **읽기만** 한다(다시 고르지 않고 지금 조건으로 다시 판정만 — [`turn_leased`]).
-//!   소유자가 시키지 않은 턴이면 답에 「중계로만」 칸이 붙거나, 고른 줄이 로컬일 때 거절될 수 있다([`super::relay_others`]).
+//!   소유자가 시키지 않은 턴이면 답에 「중계로만」 칸이 붙거나, 고른 줄이 키일 때 거절될 수 있다([`super::relay_others`]).
 //!   인자는 임대뿐이다. 어느 스레드·자격·비밀인지는 **서버가 임대에서** 고른다 — 본문의 다른 칸(`secretId`·`comboId`·
 //!   `threadRootId`·`baseUrl`·`name`)은 읽지 않는다.
 //! - `POST /agent/exec-combo/credential/limit` `{leaseId, token, reason: "quota", untilMs, pool | local: true}` (한도 알림) → `{ok, marked}`.
@@ -27,6 +27,7 @@ use super::agent_secret_reveal::{
     AgentSecretRevealState, Revealed, Sel, no_store, read_lease, reveal_body, reveal_with,
 };
 use super::grant_reads::{parse_query, through_operator};
+use super::relay_others::Asker;
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_err, json_ok};
 use axum::extract::{FromRequestParts, RawQuery, Request, State};
@@ -125,12 +126,14 @@ pub async fn startup_with_harness(
         ),
         Err(d) => (None, d.code()),
     };
+    let reason = verdict.as_ref().err().map(|d| d.reason());
     super::measure::record(super::measure::startup_pick_event(
         agent_id,
         operator_id,
         root,
         id,
         pick,
+        reason,
     ));
     Ok((Startup::Chosen(verdict), harness))
 }
@@ -165,6 +168,15 @@ async fn choose_line(
     }
     let judged =
         xc::resolve_and_judge(&st.write, agent_id, operator_id, root, lease_channel).await?;
+    // 스레드 없는 물음(정리 회차·러너 기동)은 기본 줄 하나로 끝내지 않는다 — 기본 줄이 다른 기기·다른 하네스의 것이거나 기본 표지가
+    // 없어도 이 기기에서 쓸 구독이 목록에 있으면 그 줄이다. 없으면 기본 줄의 판정(거절 포함) 그대로다. 기본이 키 줄이면 바꾸지 않는다.
+    if root.is_none()
+        && !matches!(judged.verdict, Ok(xc::Chosen::Key { .. }))
+        && let Some((c, h)) =
+            super::cred_tier::threadless_guide(&st.write, agent_id, operator_id).await?
+    {
+        return Ok((Ok(c), h, false));
+    }
     Ok((judged.verdict, None, false))
 }
 
@@ -211,11 +223,13 @@ pub enum Answer {
         env: Vec<(String, String)>,
         reveal: zeroize::Zeroizing<String>,
     },
+    /// 고른 줄이 키인데 소유자가 시키지 않은 턴에는 내주지 않는다(`relay_others`, 스위치 `refuse`) — 상한 판정·값 사슬에 들어가지 않았다.
+    KeyOwnerOnly,
     /// 그 키가 오늘 상한에 닿았다(`key_budget`, 스위치 `on`) — 값 사슬에 들어가지 않았다.
     KeyCap,
 }
 
-/// 소유자가 시킨 턴의 답([`turn_credential_for`] 에 `others: false`). 시험이 쓴다 — 요청 길은 누가 시켰는지 보고
+/// 소유자가 시킨 턴의 답([`turn_credential_for`] 에 `Asker::Owner`). 시험이 쓴다 — 요청 길은 누가 시켰는지 보고
 /// [`turn_credential_for`] 를 부른다.
 pub async fn turn_credential_as_owner(
     st: &AgentSecretRevealState,
@@ -224,18 +238,18 @@ pub async fn turn_credential_as_owner(
     lease_id: &str,
     token: &str,
 ) -> sqlx::Result<Answer> {
-    turn_credential_for(st, agent_id, operator_id, lease_id, token, false).await
+    turn_credential_for(st, agent_id, operator_id, lease_id, token, Asker::Owner).await
 }
 
-/// 턴 답 — 임대에서 스레드를 찾고 자격 줄을 고른다. 키 줄이면 값 사슬을 지난다. `others` 는 소유자가 시키지 않은 턴인가 —
-/// 키 하루 상한을 보고([`super::key_budget::Turn`]), 키를 내주기 전에 사용량 줄을 만든다([`super::relay_usage::open`]).
+/// 턴 답 — 임대에서 스레드를 찾고 자격 줄을 고른다. 키 줄이면 값 사슬을 지난다. `asker` 는 누가 시킨 턴인가 —
+/// 키 줄을 내줄지 정하고, 키 하루 상한을 보고([`super::key_budget::Turn`]), 키를 내주기 전에 사용량 줄을 만든다([`super::relay_usage::open`]).
 pub async fn turn_credential_for(
     st: &AgentSecretRevealState,
     agent_id: &str,
     operator_id: &str,
     lease_id: &str,
     token: &str,
-    others: bool,
+    asker: Asker,
 ) -> sqlx::Result<Answer> {
     let now_ms = super::msg_post::now_ms();
     let now = super::msg_post::iso_ms(now_ms);
@@ -257,8 +271,8 @@ pub async fn turn_credential_for(
         None
     };
     let answer = match leased.as_deref() {
-        Some(id) => turn_leased(st, agent_id, operator_id, lease, id, others, now_ms, &now).await?,
-        None => turn_chosen(st, agent_id, operator_id, lease, None, others, now_ms, &now).await?,
+        Some(id) => turn_leased(st, agent_id, operator_id, lease, id, asker, now_ms, &now).await?,
+        None => turn_chosen(st, agent_id, operator_id, lease, None, asker, now_ms, &now).await?,
     };
     // 임대 값이 있으면 칸은 비지 않았다 — 셈은 빈 칸 길만 센다.
     if leased.is_none() {
@@ -295,7 +309,7 @@ async fn turn_leased(
     operator_id: &str,
     lease: super::agent_secret_reveal::Lease,
     credential_id: &str,
-    others: bool,
+    asker: Asker,
     now_ms: i64,
     now: &str,
 ) -> sqlx::Result<Answer> {
@@ -318,6 +332,10 @@ async fn turn_leased(
         }) => (base_url, secret_id, model, env),
         Ok(c) => return Ok(Answer::Chosen(c)),
     };
+    if asker == Asker::OthersNoKey {
+        return Ok(Answer::KeyOwnerOnly);
+    }
+    let others = asker == Asker::Others;
     let credential_id = credential_id.to_owned();
     if super::key_budget::gate(super::key_budget::Turn {
         lease_id: &lease_id,
@@ -333,17 +351,7 @@ async fn turn_leased(
         if super::cred_limit::marks_on() {
             super::cred_limit::mark_key_cap(&st.write, &credential_id, now_ms).await?;
             let capped = Some(credential_id);
-            return turn_chosen(
-                st,
-                agent_id,
-                operator_id,
-                lease,
-                capped,
-                others,
-                now_ms,
-                now,
-            )
-            .await;
+            return turn_chosen(st, agent_id, operator_id, lease, capped, asker, now_ms, now).await;
         }
         return Ok(Answer::KeyCap);
     }
@@ -407,6 +415,7 @@ fn count_gap(agent_id: &str, lease_id: &str, answer: &Answer) {
     use super::measure::{LeaseGap, lease_gap};
     let (cause, sub) = match answer {
         Answer::KeyCap => (LeaseGap::KeyNotRevealed, "key_cap"),
+        Answer::KeyOwnerOnly => (LeaseGap::KeyNotRevealed, super::relay_others::KEY_CODE),
         Answer::Secret(d) => (LeaseGap::KeyNotRevealed, d.code()),
         Answer::Refused(d) => (LeaseGap::Refused, d.code()),
         Answer::Chosen(c) if c.id().is_none() => (LeaseGap::Unset, "local_no_id"),
@@ -447,7 +456,7 @@ async fn turn_chosen(
     operator_id: &str,
     lease: super::agent_secret_reveal::Lease,
     capped: Option<String>,
-    others: bool,
+    asker: Asker,
     now_ms: i64,
     now: &str,
 ) -> sqlx::Result<Answer> {
@@ -458,6 +467,7 @@ async fn turn_chosen(
     let lease_id = lease.id.clone();
     // 이 물음에서 상한으로 거절된 키 줄 — 맨 앞이 처음 고른 줄이다.
     let mut capped: Vec<String> = capped.into_iter().collect();
+    let others = asker == Asker::Others;
     loop {
         let (verdict, harness, _) = choose_line(
             st,
@@ -485,6 +495,9 @@ async fn turn_chosen(
                 return Ok(Answer::Chosen(c));
             }
         };
+        if asker == Asker::OthersNoKey {
+            return Ok(Answer::KeyOwnerOnly);
+        }
         // 이미 거절된 줄로 돌아왔다(다른 줄이 없다) — 상한 답이다.
         if capped.contains(&credential_id) {
             return Ok(Answer::KeyCap);
@@ -715,8 +728,8 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
         );
     };
     use super::relay_others as ro;
-    let gate = if ro::on(&me) {
-        match ro::gate(&st.write, &me, &op, &lease_id, &json).await {
+    let gate = if let Some(mode) = ro::mode(&me) {
+        match ro::gate(&st.write, mode, &me, &op, &lease_id, &json).await {
             Err(e) => return internal(e),
             Ok(ro::Gate::Refuse) => return denied_code(ro::CODE),
             Ok(g) => g,
@@ -724,8 +737,8 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
     } else {
         ro::Gate::Plain
     };
-    let others = matches!(gate, ro::Gate::Ask(_));
-    match turn_credential_for(&st, &me, &op, &lease_id, &token, others).await {
+    let asker = gate.asker();
+    match turn_credential_for(&st, &me, &op, &lease_id, &token, asker).await {
         Err(e) => internal(e),
         Ok(Answer::LeaseInvalid) => lease_invalid(),
         Ok(Answer::Secret(d)) => no_store(json_err(
@@ -733,10 +746,11 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
             d.code(),
             &format!("secret not revealed: {}", d.code()),
         )),
-        Ok(Answer::Chosen(c)) if ro::device_key_refused(&gate, &c) => {
-            denied_code(ro::DEVICE_KEY_CODE)
-        }
-        Ok(Answer::Chosen(c)) => no_store(json_ok(ro::mark(&gate, None, xc::kind_body(&c)))),
+        Ok(Answer::Chosen(c)) => match ro::device_key_refused(&gate, &c) {
+            Some(code) => denied_code(code),
+            None => no_store(json_ok(ro::mark(&gate, None, xc::kind_body(&c)))),
+        },
+        Ok(Answer::KeyOwnerOnly) => denied_code(ro::KEY_CODE),
         Ok(Answer::Refused(d)) => denied_code(d.code()),
         Ok(Answer::KeyCap) => denied_code(super::key_budget::KEY_CAP_CODE),
         Ok(Answer::CredentialKey {
@@ -748,7 +762,7 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
             reveal,
         }) => {
             // 남은 양을 못 읽으면 값을 내주지 않는다(소유자가 시킨 턴은 읽지 않는다).
-            let left = if others {
+            let left = if asker == Asker::Others {
                 match super::relay_usage::left_on_open(
                     &st.write,
                     &lease_id,
@@ -775,7 +789,7 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
 }
 
 /// 자격 고르기가 꺼진 서버의 `POST /agent/exec-combo/credential`. 길이 없는 것과 같은 404 다 — 다만
-/// [`super::relay_others`] 가 켜진 에이전트의 턴이 소유자가 시킨 것이 아니면 503 이다(오퍼레이터는 404 만 로컬로 읽는다).
+/// [`super::relay_others`] 가 켜진 에이전트의 턴이 소유자가 시킨 것이 아니면 503(`refuse` 면 403)이다(오퍼레이터는 404 만 로컬로 읽는다).
 pub async fn credential_off(
     State(st): State<Arc<AgentSecretRevealState>>,
     req: Request,
@@ -792,9 +806,9 @@ pub async fn credential_off(
         Ok(x) => x,
         Err(r) => return r,
     };
-    if !ro::on(&me) {
+    let Some(mode) = ro::mode(&me) else {
         return gone();
-    }
+    };
     let Some((lease_id, _)) = parse_body(&json) else {
         return json_err(
             StatusCode::BAD_REQUEST,
@@ -802,9 +816,10 @@ pub async fn credential_off(
             "leaseId and token are required",
         );
     };
-    match ro::gate(&st.write, &me, &op, &lease_id, &json).await {
+    match ro::gate(&st.write, mode, &me, &op, &lease_id, &json).await {
         Err(e) => internal(e),
         Ok(ro::Gate::Plain) => gone(),
+        Ok(ro::Gate::NoKey) => denied_code(ro::KEY_CODE),
         Ok(_) => no_store(json_err(
             StatusCode::SERVICE_UNAVAILABLE,
             ro::CODE,

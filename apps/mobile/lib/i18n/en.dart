@@ -181,13 +181,13 @@ class StringsEn implements Strings {
   String get modelAgentDefault => 'Agent default:';
 
   @override
-  String get modelHarnessDefault => 'harness default';
+  String get modelHarnessDefault => 'tool default';
 
   @override
   String get modelCostNote => 'Stronger models use weekly limits faster; switching mid-thread misses the cache once; a smaller model may not fit a long thread.';
 
   @override
-  String get modelNextTurn => 'Preferred from the next turn. If that harness can\'t be used in the current tier, it runs on a usable one and leaves a ↪ line in the thread.';
+  String get modelNextTurn => 'Preferred from the next turn. If that AI tool can\'t be used in the current tier, it runs on a usable one and leaves a ↪ line in the thread.';
 
   @override
   String get modelReset => 'Reset to default';
@@ -199,7 +199,7 @@ class StringsEn implements Strings {
   String get modelCustom => 'Model name';
 
   @override
-  String get modelStale => 'Not used — the agent\'s harness changed since this preference was set.';
+  String get modelStale => 'Not used — the agent\'s AI tool changed since this preference was set.';
 
   @override
   String get modelSheetTitleThread => "This thread's model for {handle}";
@@ -214,7 +214,7 @@ class StringsEn implements Strings {
   String get modelClearThread => "Clear the thread's preference";
 
   @override
-  String get modelStaleDetail => "Harness changed to {harness} — this thread's preference is not used.";
+  String get modelStaleDetail => "AI tool changed to {harness} — this thread's preference is not used.";
 
   @override
   String get modelRepick => "Choose again";
@@ -367,7 +367,7 @@ class StringsEn implements Strings {
   String get permDeny => 'Deny';
 
   @override
-  String get permOnceOperatorPicks => 'The operator on the running device picks the account';
+  String get permOnceOperatorPicks => 'The running device picks the account';
 
   @override
   String get permStateAdded => 'Added to the mandate';
@@ -420,6 +420,14 @@ class StringsEn implements Strings {
   String get permSomeFilesUncheckedHead => 'Some file contents weren’t checked';
   @override
   String get permSomeFilesUncheckedWhy => 'this approval still applies if those files change after you approve';
+  @override
+  String get permChartUncheckedHead => 'File or chart contents weren’t checked';
+  @override
+  String get permChartUncheckedWhy => 'this approval still applies if the file or chart changes after you approve';
+  @override
+  String get permSomeChartUncheckedHead => 'Some file or chart contents weren’t checked';
+  @override
+  String get permSomeChartUncheckedWhy => 'this approval still applies if those files or charts change after you approve';
   @override
   String get permWeekHead => 'If you allow 7 days';
   @override
@@ -502,6 +510,50 @@ class StringsEn implements Strings {
   String get permDecideByChannelUnnamed => 'The owner or members of this channel decide';
   @override
   String get permDecideByCommunityUnnamed => 'The owner or anyone in this community decides';
+  @override
+  String permDecideLevel(int n) => '(you’re at level $n)';
+  @override
+  String permDecideOnlyOwner(String owner) => 'only the owner, @$owner,';
+  @override
+  String get permDecideOnlyOwnerUnnamed => 'only the owner';
+  @override
+  String permDecideOwner(String owner) => 'Owner @$owner decides';
+  @override
+  String permDecideNoWeek(String who) => '$who can give it';
+  @override
+  String get permDecideWeekOnlyHead => 'You can’t allow this here';
+  @override
+  String permDecideWeekOnlyWhy(String who) => 'this card only offers 7 days, and $who can give it';
+  @override
+  String get permDecideNotAsker => '(you didn’t ask for this work)';
+  @override
+  String get permDecideAskerUnknown => '(it isn’t known who asked for this work)';
+  @override
+  String get permDecideChecking => 'Checking whether you can decide';
+  @override
+  String get permDecideCheckFailed => 'Couldn’t check whether you can decide';
+  @override
+  String get permDecideRecheck => 'Check again';
+  @override
+  String permDecideRefused(String why) => 'Couldn’t decide — $why';
+  @override
+  String permDecideMoved(int n) => 'you were moved to level $n while this card was open';
+  @override
+  String permDecideMovedNoWeek(int n) => 'you were moved to level $n while this card was open, so you can’t give 7 days';
+  @override
+  String get permDecideOnceLeft => 'You can still allow it just this once';
+  @override
+  String get permDecideEnded => 'your access ended while this card was open';
+  @override
+  String get permDecideChanged => 'what you can decide has changed';
+  @override
+  String get permDecideNotAccepted => 'the server didn’t accept this choice';
+  @override
+  String get permDecideMaybeChanged => 'what you can decide may have changed';
+  @override
+  String get cardCaptionGrantOnce => 'Opens a permission · you can allow it once';
+  @override
+  String get cardCaptionGrantWeek => 'Opens a permission · you can allow up to 7 days';
   @override
   String get permErrForbidden => 'Only people who can call this agent can decide.';
   @override
@@ -2222,9 +2274,9 @@ class StringsEn implements Strings {
         'system.merge.queued': '📥 {repo}#{number} added to the merge queue · head {head} (wrapper report)',
         'system.merge.queuedGranted': '📥 {repo}#{number} added to the merge queue · head {head} · permission: {granterId} (wrapper report)',
         'system.merge.approvalUsedCiOverride': '🔓 {repo}#{number} merge attempted with a CI-failure override · approved by {approverId} · head {head} · gh {ghUser}',
-        'system.merge.approvalUsedOperatorPick': "🔓 {repo}#{number} merge attempted with a one-time approval · head {head} · gh (operator's pick)",
-        'system.merge.approvalUsedRelaxedOperatorPick': "🔓 {repo}#{number} merge attempted with a one-time approval · head {head} · gh (operator's pick) · CI check left to GitHub",
-        'system.merge.approvalUsedCiOverrideOperatorPick': "🔓 {repo}#{number} merge attempted with a CI-failure override · approved by {approverId} · head {head} · gh (operator's pick)",
+        'system.merge.approvalUsedOperatorPick': "🔓 {repo}#{number} merge attempted with a one-time approval · head {head} · gh (the device's pick)",
+        'system.merge.approvalUsedRelaxedOperatorPick': "🔓 {repo}#{number} merge attempted with a one-time approval · head {head} · gh (the device's pick) · CI check left to GitHub",
+        'system.merge.approvalUsedCiOverrideOperatorPick': "🔓 {repo}#{number} merge attempted with a CI-failure override · approved by {approverId} · head {head} · gh (the device's pick)",
         'system.merge.mergedIgnoring': '🔀 {repo}#{number} merged · {sha} · permission: {granterId} · ignored: {checks} (wrapper report)',
         'system.merge.mergedCiOverride': '🔀 {repo}#{number} merged · {sha} · permission: {granterId} · CI-failure override · ignored: {checks} (wrapper report)',
         'system.merge.mergedCiOverrideGrew': '🔀 {repo}#{number} merged · {sha} · permission: {granterId} · CI-failure override · ignored: {checks} (more than when approved) (wrapper report)',
@@ -2249,8 +2301,8 @@ class StringsEn implements Strings {
         'system.secret.rotatedGenerated': '🔑 {agentId} rotated the secret {name} (version {version}) · value made by the server ({type}) · granted only to itself in this channel · Settings › Me › Secrets and APIs · {ownerId}',
         'system.secret.rotatedImported': '🔑 {agentId} rotated the secret {name} (version {version}) · value set by the agent (import) · granted only to itself in this channel · Settings › Me › Secrets and APIs · {ownerId}',
         'system.permission.approvedByUser': '🔓 {actorId} approved a permission request from {agentId} (not the owner) · {kind} {target} · revoke it in Settings › Agents · {ownerId}',
-        'system.operator.outdated': "⬆️ The operator on “{operatorName}” ({version}) is older than this server's minimum ({min}), so it can't take new turns — update the app on that device.",
-        'system.operator.outdatedUnknown': "⬆️ The operator on “{operatorName}” didn't report a version, so it can't take new turns (minimum {min}) — update the app on that device.",
+        'system.operator.outdated': "⬆️ Harkroom on “{operatorName}” ({version}) is older than this server's minimum ({min}), so it can't take new turns — update the app on that device.",
+        'system.operator.outdatedUnknown': "⬆️ Harkroom on “{operatorName}” didn't report a version, so it can't take new turns (minimum {min}) — update the app on that device.",
         'system.sharedInstructions.saved': '{actorId} changed the shared instructions (revision {revision}) · your agents whose text changed: {agents} · secret grants suspended: {suspended} · read the text or stop receiving it in the desktop app: Settings › Agents › Shared instructions',
         'system.sharedInstructions.receiveOff': '{actorId} turned off shared instructions for your agents ({agents}) · secret grants suspended: {suspended} · you can turn shared instructions back on in the desktop app: Settings › Agents › Shared instructions',
         'system.credFailover.quota': '{agentId}: “{from}” hit its usage limit → this turn runs on “{to}”',
@@ -2290,15 +2342,15 @@ class StringsEn implements Strings {
         'system.chatApproval.mergeNoMandate': '⚠️ Not approved: no mandate can be started on this thread, so a merge is not approved for 7 days. Use "once" on the merge refusal card, or approve with the card link from a thread you started.',
         'system.chatApproval.failed': '⚠️ Not approved: it could not be decided. Try again on the card.',
         'system.runner.blockedByTurn': '{agentId}\'s previous turn is still running in this thread — {agentId} will read the message above when that turn ends. To stop it now, press Stop in the running-turn list or in that turn\'s terminal window.',
-        'system.runner.fenced': 'Another runner of {agentId} took over this thread and folded this turn — the thread lease expired while this runner was disconnected from the server. The runner that took over continues the rest.',
-        'system.runner.controlled': '{handle} is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the harness in the terminal, or press End control in the Agents tab.',
-        'system.runner.controlledByOwner': 'The owner is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the harness in the terminal, or press End control in the Agents tab.',
+        'system.runner.fenced': 'Another run of {agentId} took over this thread and folded this turn — its hold on the thread expired while it was disconnected from the server. The run that took over continues the rest.',
+        'system.runner.controlled': '{handle} is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control in the Agents tab.',
+        'system.runner.controlledByOwner': 'The owner is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control in the Agents tab.',
       };
 
   @override
   Map<String, String> get credRouteWhy => const {
         'miss.not_listed': 'the preferred credential is no longer listed',
-        'miss.no_harness': 'the preferred harness is not available',
+        'miss.no_harness': 'the preferred AI tool is not available',
         'miss.limited': 'the preferred credential is out of quota or logged out',
         'miss.not_here': "it can't be used on this device",
         'miss.busy': 'the preferred credential is busy',

@@ -18,6 +18,7 @@ export interface DeviceRunner {
 export function refusalText(reason: string, t: Translate): string {
   if (reason === 'personal_on_foreign_operator') return t('agents.assignment.refusedPersonal');
   if (reason === 'local_consent_missing') return t('agents.assignment.refusedConsent');
+  if (reason === 'mcp_config_write_failed') return t('agents.assignment.refusedMcpWrite');
   if (reason.startsWith('mcp_server_missing:')) return t('agents.assignment.refusedMcp', { names: reason.slice('mcp_server_missing:'.length) });
   return t('agents.assignment.refusedOther', { reason });
 }
@@ -26,6 +27,7 @@ export function refusalText(reason: string, t: Translate): string {
 export function refusalNote(reason: string, t: Translate): string {
   if (reason === 'personal_on_foreign_operator') return t('deviceChip.refused.personal');
   if (reason === 'local_consent_missing') return t('deviceChip.refused.consent');
+  if (reason === 'mcp_config_write_failed') return t('deviceChip.refused.mcpWrite');
   if (reason.startsWith('mcp_server_missing:')) return t('deviceChip.refused.mcp', { names: reason.slice('mcp_server_missing:'.length) });
   return t('deviceChip.refused.other', { reason });
 }

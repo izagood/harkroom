@@ -396,7 +396,27 @@ pub fn run_push(a: &PushArgs, ask: AskCred<'_>, raw_git: GitExec<'_>) -> (String
     if head.code == 0 {
         m.insert("head".into(), json!(head.stdout.trim()));
     }
+    // `--porcelain` 의 `=` 줄 — 원격이 이미 그 head 라 이번에 올린 것이 없다.
+    if r.stdout.lines().any(|l| l.starts_with("=\t")) {
+        m.insert("upToDate".into(), json!(true));
+    }
     out(true, 0, m)
+}
+
+/// 올린 것이 있으면 오퍼레이터에 알려 이 턴의 일과 잇는다(`git.pushed`). push 결과는 바꾸지 않고 `workRecorded` 만 더한다.
+pub fn report_pushed(done: (String, i32), report: AskCred<'_>) -> (String, i32) {
+    let Ok(Value::Object(mut m)) = serde_json::from_str::<Value>(&done.0) else {
+        return done;
+    };
+    let pushed = m.get("pushed") == Some(&Value::Bool(true)) && !m.contains_key("upToDate");
+    let (true, Some(head)) = (pushed, m.get("head").cloned()) else {
+        return done;
+    };
+    let r = report(json!({"repo": m["repo"], "branch": m["branch"], "head": head}));
+    let ok =
+        r.ok && serde_json::from_str::<Value>(&r.text).is_ok_and(|v| v["recorded"] == json!(true));
+    m.insert("workRecorded".into(), json!(ok));
+    (Value::Object(m).to_string(), done.1)
 }
 
 /// 진짜 git 손잡이 — 턴 셸에서 물려받은 `GIT_*` env(러너가 얹은 설정·도우미, 그 밖의 git 동작 바꾸기)는 모두 걷고,
@@ -456,7 +476,15 @@ pub fn push_main(argv: &[String], link: Option<LinkEnv>, timeout: Duration) -> (
         );
     };
     let ask = |args: Value| call_operator_tool(&link, GIT_CREDENTIAL_TOOL, args, timeout);
-    run_push(&a, &ask, &system_git)
+    let report = |args: Value| {
+        call_operator_tool(
+            &link,
+            crate::turn_git_pushed::GIT_PUSHED_TOOL,
+            args,
+            timeout,
+        )
+    };
+    report_pushed(run_push(&a, &ask, &system_git), &report)
 }
 
 #[cfg(test)]
@@ -538,6 +566,44 @@ mod tests {
             assert_eq!(out["error"]["code"], "origin_mismatch", "{u:?}");
             assert!(w.asks.borrow().is_empty(), "{u:?}");
         }
+    }
+
+    #[test]
+    fn only_a_real_push_is_reported_and_the_result_stays() {
+        let sent = RefCell::new(Vec::new());
+        let reply = |ok: bool| {
+            let sent = &sent;
+            move |v: Value| {
+                sent.borrow_mut().push(v);
+                ToolReply {
+                    ok,
+                    text: json!({"recorded": ok}).to_string(),
+                }
+            }
+        };
+        let done = json!({"pushed": true, "exit": 0, "repo": "o/r", "branch": "b", "head": "h"});
+        for ok in [true, false] {
+            let (o, code) = report_pushed((done.to_string(), 0), &reply(ok));
+            let mut want = done.clone();
+            want["workRecorded"] = json!(ok);
+            assert_eq!(serde_json::from_str::<Value>(&o).unwrap(), want);
+            assert_eq!(code, 0);
+        }
+        assert_eq!(
+            sent.borrow()[0],
+            json!({"repo": "o/r", "branch": "b", "head": "h"})
+        );
+        sent.borrow_mut().clear();
+        let mut same = done.clone();
+        same["upToDate"] = json!(true);
+        for (v, code) in [
+            (same, 0),
+            (json!({"pushed": false, "exit": 1, "error": {}}), 1),
+        ] {
+            let before = (v.to_string(), code);
+            assert_eq!(report_pushed(before.clone(), &reply(true)), before);
+        }
+        assert!(sent.borrow().is_empty());
     }
 
     #[test]

@@ -294,13 +294,13 @@ async fn exec_credential_writes_and_permissions() {
         seeded,
         vec![(local.clone(), 0, true), (key.clone(), 1, false)]
     );
-    // 기본 줄을 빼면 기본이 비고(빼기는 기본을 옮기지 않는다), 다음 넣기가 맨 앞 줄을 기본으로 세운다. 로컬은 다시 안 들어온다.
+    // 기본 줄을 빼면 남은 맨 앞 줄이 기본이 된다. 로컬은 다시 안 들어온다.
     xc::allow_remove(&pool, &member, &s, &bot.id, &local)
         .await
         .unwrap();
     let (_, rows) = xc::list_allowed(&pool, &member, &s, &bot.id).await.unwrap();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["isDefault"], false);
+    assert_eq!(rows[0]["isDefault"], true);
     // 풀 줄은 그 에이전트가 배정된 기기의 것만 넣는다 — 배정 전이거나 다른 기기에 배정돼 있으면
     // 둘 다 내 것이라 PoolNotOnDevice. 에이전트 주인이 아닌 사람에게는 같은 상황도 Forbidden 이다.
     assert!(matches!(
@@ -458,10 +458,17 @@ async fn exec_credential_writes_and_permissions() {
         xc::delete_credential(&pool, &member, &s, &key).await,
         Err(ComboError::Forbidden)
     ));
-    // 비밀이 지워진 키 줄은 관리자 누구나 치운다.
+    // 비밀이 지워진 키 줄은 관리자 누구나 치운다. 지운 줄이 기본이었으면 남은 맨 앞 줄이 기본이 된다.
+    xc::set_default(&pool, &member, &s, &bot.id, &key)
+        .await
+        .unwrap();
     xc::delete_credential(&pool, &admin2, &s, &key)
         .await
         .unwrap();
+    let (_, rows) = xc::list_allowed(&pool, &member, &s, &bot.id).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], pool_cred.as_str());
+    assert_eq!(rows[0]["isDefault"], true);
     xc::delete_credential(&pool, &member, &s, &pool_cred)
         .await
         .unwrap();

@@ -4,6 +4,7 @@
 //! 읽고 쓰는 열은 [`MERGE_CHECKS_MANDATE_PRIVILEGES`] 에 열 단위로 적어 둔다.
 
 use super::merge_approval_peek::repo_scope;
+use super::readiness::Gate;
 use serde_json::Value;
 
 /// `findLine`(`validMandateOwner`·`listMandateLines`·에이전트 소유자 대조)이 읽는 열. 하나라도 없으면 그 갈래는 TS 로 넘긴다.
@@ -230,6 +231,9 @@ const CONSUME_SQL: &str = "update mandate_line set used_count = used_count + 1 \
 
 const AGENT_OWNER_SQL: &str =
     "select owner_account_id::text from agent_config where account_id = $1::uuid";
+/// 지금 턴을 시킨 사람 — `$1` 임대, `$2` 그 임대의 에이전트. 비면 모름이다.
+const LEASE_ASKER_SQL: &str = "select principal_account_id::text from secret_turn_lease \
+      where id = $1::uuid and agent_id = $2::uuid";
 const MANDATE_ROW_SQL: &str = "select owner_account_id::text, coalesce(delegator_account_id, owner_account_id)::text, channel_id::text \
        from mandate where id = $1::uuid";
 /// TS `listMandateLines` 의 상시 줄 문장(merge 판정이라 `repo.merge` 만 쓴다 — `tool.allow` 줄은 cap 이 달라 어차피 맞지 않는다).
@@ -238,6 +242,18 @@ const STANDING_SQL: &str = "select g.id::text, g.account_id::text, g.capability,
             to_char(g.granted_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') \
        from account_grant g join agent_config c on c.account_id = g.account_id \
       where c.owner_account_id = $1::uuid and g.granted_by = $3::uuid and g.capability in ('repo.merge', 'tool.allow') \
+        and (g.expires_at is null or g.expires_at > $2::timestamptz) \
+      order by g.granted_at, g.id";
+
+/// 시킨 사람별로 가를 때의 상시 줄 — 이 에이전트(`$4`)의, 시킨 사람(`$3`)에게 묶인 줄만. 준 사람은 소유자이거나, 단계로 정하는
+/// 에이전트(`$5`)면 그 시킨 사람 자신이다(단계는 [`candidate_lines`] 가 다시 본다).
+const STANDING_OF_ASKER_SQL: &str = "select g.id::text, g.account_id::text, g.capability, g.scope, g.granted_by::text, \
+            to_char(g.expires_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), \
+            to_char(g.granted_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') \
+       from account_grant g join agent_config c on c.account_id = g.account_id \
+      where c.owner_account_id = $1::uuid and g.account_id = $4::uuid and g.capability = 'repo.merge' \
+        and g.principal_id = $3::uuid and g.principal_id <> '00000000-0000-0000-0000-000000000000' \
+        and (g.granted_by = $1::uuid or ($5::boolean and g.granted_by = g.principal_id)) \
         and (g.expires_at is null or g.expires_at > $2::timestamptz) \
       order by g.granted_at, g.id";
 
@@ -288,12 +304,13 @@ pub async fn find_line(
     pool: &sqlx::PgPool,
     mandate: Option<&str>,
     agent: &str,
+    lease: &str,
     action: &MergeAction<'_>,
     now_ms: i64,
 ) -> sqlx::Result<Option<FoundLine>> {
     let mut conn = pool.acquire().await?;
     Ok(
-        candidate_lines(&mut conn, mandate, agent, action, now_ms, None)
+        candidate_lines(&mut conn, mandate, agent, lease, action, now_ms, None)
             .await?
             .into_iter()
             .next()
@@ -310,13 +327,14 @@ pub async fn find_line_before(
     pool: &sqlx::PgPool,
     mandate: &str,
     agent: &str,
+    lease: &str,
     action: &MergeAction<'_>,
     now_ms: i64,
     used: Option<&str>,
 ) -> sqlx::Result<Option<(FoundLine, bool)>> {
     let mut conn = pool.acquire().await?;
     Ok(
-        candidate_lines(&mut conn, Some(mandate), agent, action, now_ms, used)
+        candidate_lines(&mut conn, Some(mandate), agent, lease, action, now_ms, used)
             .await?
             .into_iter()
             .next()
@@ -339,6 +357,7 @@ pub async fn consume_line(
     pool: &sqlx::PgPool,
     mandate: Option<&str>,
     agent: &str,
+    lease: &str,
     action: &MergeAction<'_>,
     now_ms: i64,
 ) -> sqlx::Result<Option<ConsumedLine>> {
@@ -346,9 +365,11 @@ pub async fn consume_line(
         return Ok(None);
     };
     let mut conn = pool.acquire().await?;
-    Ok(consume_line_on(&mut conn, mandate, agent, action, now_ms)
-        .await?
-        .map(|(l, _)| l))
+    Ok(
+        consume_line_on(&mut conn, mandate, agent, lease, action, now_ms)
+            .await?
+            .map(|(l, _)| l),
+    )
 }
 
 /// [`consume_line`] 을 부르는 쪽의 연결(트랜잭션)에서 돈다. 둘째 값은 그 줄에 에이전트가 적혀 있나.
@@ -356,13 +377,14 @@ pub async fn consume_line_on(
     conn: &mut sqlx::PgConnection,
     mandate: &str,
     agent: &str,
+    lease: &str,
     action: &MergeAction<'_>,
     now_ms: i64,
 ) -> sqlx::Result<Option<(ConsumedLine, bool)>> {
     let Some(now_txt) = iso(now_ms) else {
         return Ok(None);
     };
-    for l in candidate_lines(conn, Some(mandate), agent, action, now_ms, None).await? {
+    for l in candidate_lines(conn, Some(mandate), agent, lease, action, now_ms, None).await? {
         let named = l.agent_ids.is_some();
         if l.read_only {
             return Ok(Some((
@@ -403,11 +425,30 @@ fn parse_limits(s: Option<&str>) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// 위임장이 지금 쓸 수 있나(끝나지 않았고 7일 쉬지 않았다) — 줄 찾기([`candidate_lines`])의 첫 관문과 같은 문장이다.
+pub async fn still_valid(
+    conn: &mut sqlx::PgConnection,
+    mandate: &str,
+    now_ms: i64,
+) -> sqlx::Result<bool> {
+    let Some(cutoff) = iso(now_ms - MANDATE_IDLE_MS) else {
+        return Ok(false);
+    };
+    let owner: Option<(String,)> = sqlx::query_as(owner_sql())
+        .bind(mandate)
+        .bind(&cutoff)
+        .fetch_optional(conn)
+        .await?;
+    Ok(owner.is_some())
+}
+
 /// TS `candidateLines` — 맞는 후보 전부(순서 그대로, C-3 까지 거른 것). `used` 는 횟수를 하나 덜 센 것으로 볼 줄(판정은 늘 `None`).
+/// `lease` 는 지금 턴의 임대 — 단계로 정하는 에이전트면 소유자가 아닌 사람이 준 줄은 그 사람이 시킨 턴에만 맞는다.
 async fn candidate_lines(
     conn: &mut sqlx::PgConnection,
     mandate: Option<&str>,
     agent: &str,
+    lease: &str,
     action: &MergeAction<'_>,
     now_ms: i64,
     used: Option<&str>,
@@ -465,7 +506,31 @@ async fn candidate_lines(
             },
         )
         .collect();
-    if delegator == m_owner {
+    // 확인이 끝나지 않았으면 단계를 읽지 않고 소유자가 준 줄만 남는다([`super::decide_core::may_decide_for_unlocked`]).
+    let stage = super::decide_stage::gate(agent);
+    let staged = stage != Gate::Off;
+    // 7일 허가를 시킨 사람별로 가르면 이 머지를 시킨 사람이 맡긴 위임장에서, 그 사람에게 묶인 줄만 펼친다.
+    // 가를 준비가 끝나지 않았으면 펼치지 않는다.
+    let key = super::grant_key::gate(agent);
+    let keyed = key == Gate::Open;
+    let merge_asker = if keyed {
+        super::grant_key::merge_asker(&mut *conn, lease, agent).await?
+    } else {
+        None
+    };
+    if keyed {
+        if merge_asker.as_deref() == Some(delegator.as_str()) {
+            let grants: Vec<StandingRow> = sqlx::query_as(STANDING_OF_ASKER_SQL)
+                .bind(&m_owner)
+                .bind(&now_txt)
+                .bind(&delegator)
+                .bind(agent)
+                .bind(staged)
+                .fetch_all(&mut *conn)
+                .await?;
+            cands.extend(standing_lines(grants));
+        }
+    } else if key == Gate::Off && delegator == m_owner {
         let grants: Vec<StandingRow> = sqlx::query_as(STANDING_SQL)
             .bind(&m_owner)
             .bind(&now_txt)
@@ -496,8 +561,19 @@ async fn candidate_lines(
         })
         .collect();
     // C-3: 소유자가 아닌 사람이 준 저장된 줄은 그 사람이 지금도 이 위임장 채널에서 정할 수 있을 때만.
-    let staged = super::decide_stage::on(agent);
-    let mut still: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    let asker: Option<String> =
+        if stage == Gate::Open && lines.iter().any(|l| l.granted_by != owner) {
+            sqlx::query_scalar::<_, Option<String>>(LEASE_ASKER_SQL)
+                .bind(lease)
+                .bind(agent)
+                .fetch_optional(&mut *conn)
+                .await?
+                .flatten()
+        } else {
+            None
+        };
+    let mut still: std::collections::HashMap<(String, bool), bool> =
+        std::collections::HashMap::new();
     let mut out = Vec::with_capacity(lines.len());
     for l in lines {
         // 단계로 정하는 에이전트면 7일 허가에서 펼친 상시 줄도 준 사람을 다시 본다.
@@ -505,7 +581,7 @@ async fn candidate_lines(
             out.push(l);
             continue;
         }
-        let ok = match still.get(&l.granted_by) {
+        let ok = match still.get(&(l.granted_by.clone(), l.read_only)) {
             Some(v) => *v,
             None => {
                 let v = super::decide_core::may_decide_for_unlocked(
@@ -513,12 +589,19 @@ async fn candidate_lines(
                     agent,
                     &l.granted_by,
                     Some(&channel),
-                    super::decide_stage::Need::stage(super::decide_stage::STANDING),
+                    super::decide_stage::Need::card(
+                        super::decide_stage::STANDING,
+                        if keyed && l.read_only {
+                            merge_asker.as_deref()
+                        } else {
+                            asker.as_deref()
+                        },
+                    ),
                 )
                 .await?
                 .ok
                 .is_some();
-                still.insert(l.granted_by.clone(), v);
+                still.insert((l.granted_by.clone(), l.read_only), v);
                 v
             }
         };

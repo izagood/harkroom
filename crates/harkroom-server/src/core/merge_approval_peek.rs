@@ -9,6 +9,7 @@
 //! - TS 의 `now`(JS `new Date()`)는 DB 시계(ms 로 자름)로 본다.
 use super::grant_reads::{ok_no_store, through_operator};
 use super::msg_read::is_uuid;
+use super::readiness::Gate;
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_err};
 use axum::extract::{Request, State};
@@ -187,21 +188,17 @@ async fn peek(pool: &PgPool, agent: &str, operator: &str, b: &PeekBody) -> sqlx:
         by_kind.as_deref(),
         owns == Some(true),
     );
-    let staged = super::decide_stage::on(agent);
-    let mut find = sqlx::query_as(if staged {
-        super::decide_stage::approval_sql(PEEK_SQL)
-    } else {
-        PEEK_SQL
-    })
-    .bind(agent)
-    .bind(&scope)
-    .bind(b.number)
-    .bind(&b.head_sha)
-    .bind(channel.as_deref())
-    .bind(thread.as_deref())
-    .bind(&now)
-    .bind(human);
-    if staged {
+    let stage = super::decide_stage::gate(agent);
+    let mut find = sqlx::query_as(super::decide_stage::approval_sql(stage, PEEK_SQL))
+        .bind(agent)
+        .bind(&scope)
+        .bind(b.number)
+        .bind(&b.head_sha)
+        .bind(channel.as_deref())
+        .bind(thread.as_deref())
+        .bind(&now)
+        .bind(human);
+    if stage == Gate::Open {
         find = find.bind(&b.lease_id);
     }
     let row: Option<(String, Option<String>, bool)> = find.fetch_optional(pool).await?;

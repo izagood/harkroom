@@ -8,6 +8,7 @@ import {
  * 필수다. 흑백으로 봐도, 적록색약이어도 갈려야 한다. 초록은 쓰지 않는다(빨강·주황과 한 줄에 선다).
  *
  * - `StateChip` — 스레드의 상태. 테두리가 있는 알약. 칸보다 길면 글자만 말줄임하고 전체는 `title` 로 보인다.
+ *   이름이 든 말(`parts`)은 이름만 말줄임한다 — 어순이 말마다 달라 통째로 자르면 한국어는 「답 기다림」이 먼저 사라진다.
  *   긴 제목과 한 줄에 서도 줄어들지 않는다 — 줄어드는 쪽은 제목이다.
  * - `StateMark` — 에이전트·연결·설정 줄의 상태. 테두리 없이 표식 + 글자.
  *
@@ -35,9 +36,11 @@ const CHIP: Record<ChipState, { tone: string; mark: ReactElement | null }> = {
   unknown: { tone: 'border-dashed border-border-strong text-fg-muted', mark: <QuestionGlyph /> },
 };
 
-export function StateChip({ state, label, hint = label, testId = 'state-chip' }: {
+export function StateChip({ state, label, parts, hint = label, testId = 'state-chip' }: {
   state: ChipState;
   label: string;
+  /** `label` 을 이름 앞·이름·이름 뒤로 나눈 것. 주면 이름만 줄어든다. */
+  parts?: readonly [before: string, name: string, after: string];
   /** 좁아서 짧은 낱말을 쓸 때 도움말에 남길 온전한 말. 없으면 `label`. */
   hint?: string;
   testId?: string;
@@ -51,7 +54,13 @@ export function StateChip({ state, label, hint = label, testId = 'state-chip' }:
       className={`inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border px-2 text-meta font-semibold ${tone}`}
     >
       {mark}
-      <span className="truncate">{label}</span>
+      {parts ? (
+        <span className="flex min-w-0 whitespace-pre">
+          {parts[0] && <span className="shrink-0">{parts[0]}</span>}
+          <span className="min-w-0 truncate">{parts[1]}</span>
+          {parts[2] && <span className="shrink-0">{parts[2]}</span>}
+        </span>
+      ) : <span className="truncate">{label}</span>}
     </span>
   );
 }

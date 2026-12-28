@@ -14,6 +14,7 @@
 use super::grant_reads::through_operator;
 use super::msg_post::{Origin, Outcome, PostBody, PostState, channel_is_dm, post_in_tx};
 use super::msg_read::is_uuid;
+use super::readiness::Gate;
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_err};
 use axum::extract::{Path, Request, State};
@@ -485,26 +486,50 @@ fn scopes(repo: &str) -> (String, String) {
     (scope, format!("repo:{owner}/*"))
 }
 
+/// 감시 구독의 일을 시킨 사람들 — `$1` 감시, `$2` 에이전트, `$3` 스레드(비면 모든 스레드).
+const WATCH_ASKERS_SQL: &str = "select distinct k.requester_account_id::text from pr_watch_work p \
+       join auth_work k on k.id = p.auth_work_id and k.assignee_account_id = p.account_id \
+      where p.watch_id = $1::uuid and p.account_id = $2::uuid and ($3::uuid is null or p.thread_root_id = $3::uuid) \
+        and k.requester_account_id is not null";
+
+/// 이 저장소의 머지 허가가 있나. 시킨 사람별로 가르면 이 감시를 시킨 사람 가운데 하나의 허가여야 한다 — 모르면 없다.
 async fn holds_grant(
     pool: &sqlx::PgPool,
     account: &str,
     repo: &str,
     channel: &str,
+    (watch, thread): (&str, Option<&str>),
 ) -> sqlx::Result<bool> {
     let (scope, org) = scopes(repo);
-    Ok(sqlx::query(super::decide_stage::pick(
-        account,
-        grant_sql(),
-        super::decide_stage::Use::OwnerOnly,
-    ))
-    .bind(account)
-    .bind(vec![scope.clone(), org])
-    .bind(&scope)
-    .bind(channel)
-    .bind("repo.merge")
-    .fetch_optional(pool)
-    .await?
-    .is_some())
+    let keyed = match super::grant_key::gate(account) {
+        Gate::Waiting => return Ok(false),
+        g => g == Gate::Open,
+    };
+    let sql = super::grant_key::merge_read(account, grant_sql(), keyed);
+    let ask = |asker: Option<String>| {
+        let q = sqlx::query(sql)
+            .bind(account.to_owned())
+            .bind(vec![scope.clone(), org.clone()])
+            .bind(scope.clone())
+            .bind(channel.to_owned())
+            .bind("repo.merge");
+        if keyed { q.bind(asker) } else { q }
+    };
+    if !keyed {
+        return Ok(ask(None).fetch_optional(pool).await?.is_some());
+    }
+    let askers: Vec<String> = sqlx::query_scalar(WATCH_ASKERS_SQL)
+        .bind(watch)
+        .bind(account)
+        .bind(thread)
+        .fetch_all(pool)
+        .await?;
+    for a in askers {
+        if ask(Some(a)).fetch_optional(pool).await?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 enum Done {
@@ -535,7 +560,7 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
     };
     // 큐 감시는 서버가 머지 판정(1회 승인·위임장 줄·grant)을 통과시킨 바로 그 PR·head 에 건 것이다 — `account_grant` 가 없는
     // 길(1회 승인·위임장)로 넣은 머지도 끝을 알려야 하므로 여기서 grant 를 다시 보지 않는다. 손으로 건 감시는 그대로 본다.
-    if source != QUEUE_SOURCE && !holds_grant(w, agent, &repo, &channel).await? {
+    if source != QUEUE_SOURCE && !holds_grant(w, agent, &repo, &channel, (&id, None)).await? {
         return Ok(Done::Refused(StatusCode::FORBIDDEN, "not_granted"));
     }
     let last_json: Option<Value> = last.as_deref().and_then(|l| serde_json::from_str(l).ok());
@@ -583,7 +608,7 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
         let queued = source == QUEUE_SOURCE;
         // 채널 판정은 글 읽기와 같다(공개 standard 채널이거나 멤버) — 멤버 행만 보면 공개 채널에서 일하는 에이전트가 빠진다.
         if !super::msg_read::channel_visible(w, &account, &ch).await?
-            || (!queued && !holds_grant(w, &account, &repo, &ch).await?)
+            || (!queued && !holds_grant(w, &account, &repo, &ch, (&id, Some(&thread))).await?)
         {
             continue;
         }

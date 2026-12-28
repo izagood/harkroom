@@ -104,11 +104,32 @@ export function ToolAllowList({ rows, canGrant, canRevoke, off, onRenew, onRevok
   const locale = useLocale();
   const accounts = useActiveStore((s) => s.accounts);
   const channels = useActiveStore((s) => s.channels);
+  const myId = useActiveStore((s) => s.me?.id);
   const now = Date.now();
+  // 가려진 줄은 묶지 않고 맨 아래에 한 줄씩, 기한이 가까운 것부터.
+  const until = (g: GrantRow) => (g.expiresAt === null ? Infinity : Date.parse(g.expiresAt));
+  const listed = [...rows.filter((g) => !g.hidden), ...rows.filter((g) => g.hidden).sort((a, b) => until(a) - until(b) || 0)];
   return (
     // 규칙이 길어 좁은 폭에서는 표가 무너진다(시안 ④) — 줄마다 카드로 쌓고, 넓으면 같은 칸이 줄 맞춰 선다.
     <ul className="mt-1 divide-y divide-border rounded-row border border-border text-meta" data-testid="agent-tool-allows">
-      {rows.map((g) => {
+      {listed.map((g) => {
+        // 못 보는 채널의 줄 — 서버가 명령·채널·누른 사람을 싣지 않는다. 남은 것은 기한과 거두기뿐이다.
+        if (g.hidden) {
+          return (
+            <li key={g.id} data-testid={`agent-tool-allow-hidden-${g.id}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 py-1 text-fg">
+              <span className="min-w-0 flex-1">{t('toolAllow.for.hidden')}</span>
+              <span className="text-fg-subtle">{g.expiresAt === null ? t('agents.grants.noExpiry') : (<>
+                {t('agents.grants.expiresOn', { when: new Date(g.expiresAt).toLocaleDateString(locale) })}
+                {until(g) > now && ` · ${t('toolAllow.daysLeft', { days: String(Math.max(1, Math.ceil((until(g) - now) / DAY))) })}`}
+              </>)}</span>
+              {canRevoke && g.id && (
+                <button className="rounded-row border border-border px-2 py-0.5 text-meta text-fg hover:text-danger disabled:opacity-50" disabled={off}
+                  aria-label={t('toolAllow.revokeHiddenAria')} onClick={() => onRevoke(g)}>{t('agents.grants.revoke')}</button>
+              )}
+            </li>
+          );
+        }
+        const whose = g.principal === undefined ? null : g.principal.accountId === null ? 'unknown' : g.principal.accountId === myId ? 'mine' : 'other';
         const parsed = parseToolScope(g.scope);
         const rule = parsed?.rule ?? g.scope;
         const verdict = validateToolRule(rule);
@@ -122,11 +143,17 @@ export function ToolAllowList({ rows, canGrant, canRevoke, off, onRenew, onRevok
         // [30일로] — 카드로 받은 줄, 상한 밖에 남은 위험 줄(지적 2), 끝났거나 7일 안으로 남은 줄. 설정에서 30일로 준 줄에는 하루 뒤에도 달지 않는다.
         const short = looksCardGranted(g) || uncapped || expired || soon;
         return (
-          <li key={g.scope} className={`grid grid-cols-1 gap-x-3 gap-y-1 px-2 py-1 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-start ${expired ? 'text-fg-subtle' : 'text-fg'}`}
+          <li key={g.principal ? g.id ?? g.scope : g.scope} className={`grid grid-cols-1 gap-x-3 gap-y-1 px-2 py-1 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-start ${expired ? 'text-fg-subtle' : 'text-fg'}`}
             data-testid={`agent-tool-allow-${rule}`} data-expired={expired || undefined}>
             <span className="min-w-0 break-all">
               <span className="font-mono">{rule}</span>
               <WarnBadges warnings={warnings} />
+              {whose && (
+                <span data-testid={`tool-allow-for-${g.id ?? rule}`} data-whose={whose} className="mt-0.5 block break-keep text-fg-muted">
+                  {whose === 'mine' ? t('toolAllow.for.mine') : whose === 'unknown' ? t('toolAllow.for.unknown')
+                    : t('toolAllow.for.other', { name: accounts[g.principal!.accountId!]?.displayName || accounts[g.principal!.accountId!]?.handle || t('use.subject.someone') })}
+                </span>
+              )}
             </span>
             <span className="text-fg-subtle">{ch?.name ? `#${ch.name}` : t('toolAllow.unknownChannel')}</span>
             <span className="text-fg-subtle">
@@ -151,13 +178,14 @@ export function ToolAllowList({ rows, canGrant, canRevoke, off, onRenew, onRevok
               )}
             </span>
             <span className="flex gap-2 sm:justify-end">
-              {canGrant && short && (
+              {canGrant && short && (whose === null || whose === 'mine') && (
                 <button className="rounded-row border border-border px-2 py-0.5 text-meta text-fg hover:bg-surface-sunken disabled:opacity-50" disabled={off}
                   aria-label={t('toolAllow.renewAria', { rule })} onClick={() => onRenew(g)}>
                   {expired ? t('toolAllow.renewAgain30d') : t('toolAllow.renew30d')}
                 </button>
               )}
-              {canRevoke && (
+              {/* 사람마다 줄이 따로인데 id 가 없으면 이 줄만 거둘 길이 없다. */}
+              {canRevoke && (!g.principal || g.id) && (
                 <button className="rounded-row border border-border px-2 py-0.5 text-meta text-fg hover:text-danger disabled:opacity-50" disabled={off}
                   aria-label={t('toolAllow.revokeAria', { rule })} onClick={() => onRevoke(g)}>
                   {t('agents.grants.revoke')}

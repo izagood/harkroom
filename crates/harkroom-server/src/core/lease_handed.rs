@@ -29,12 +29,23 @@ pub const LIVE_LEASE_SQL: &str = "select id::text from secret_turn_lease \
        and ended_at is null and expires_at > now() \
      order by created_at desc limit 1";
 
-/// 앞 임대(`$6`)에 묶인, 아직 안 쓴 1회 승인 중 파일 지문(`$7`)까지 같은 것의 기한.
-pub const LIVE_ONCE_SQL: &str = "select (extract(epoch from expires_at) * 1000)::bigint from command_grant \
+/// 앞 임대(`$6`)에 묶인, 아직 안 쓴 1회 승인 중 파일 지문(`$7`)까지 같고 준 사람이 지금도 정할 수 있는 것의 기한.
+fn live_once_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        let giver = super::merge_checks::may_decide_sql(
+            "command_grant.agent_id",
+            "command_grant.granted_by",
+            "command_grant.channel_id",
+        );
+        format!("{LIVE_ONCE_SQL} and {giver} order by expires_at desc limit 1")
+    })
+}
+
+const LIVE_ONCE_SQL: &str = "select (extract(epoch from expires_at) * 1000)::bigint from command_grant \
      where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid and command = $4 \
        and expires_at > $5::timestamptz and single_use and used_at is null \
-       and lease_id = any($6::uuid[]) and file_digests = $7::jsonb \
-     order by expires_at desc limit 1";
+       and lease_id = any($6::uuid[]) and file_digests = $7::jsonb";
 
 /// 기다리는 요청(`$1`)이 앞 임대(`$2`)의 것이고 파일 지문(`$3`)이 같은가. 지문은 요청을 세울 때 한 번만 적힌다.
 pub const SAME_FILES_SQL: &str = "select 1 from permission_request \
@@ -86,17 +97,21 @@ pub async fn live_once(
     now: &str,
     digests: &str,
 ) -> Option<i64> {
-    sqlx::query_scalar(LIVE_ONCE_SQL)
-        .bind(agent)
-        .bind(channel)
-        .bind(thread)
-        .bind(command)
-        .bind(now)
-        .bind(&h.from)
-        .bind(digests)
-        .fetch_optional(read)
-        .await
-        .ok()?
+    sqlx::query_scalar(super::decide_stage::pick(
+        agent,
+        live_once_sql(),
+        super::decide_stage::Use::CommandHeld,
+    ))
+    .bind(agent)
+    .bind(channel)
+    .bind(thread)
+    .bind(command)
+    .bind(now)
+    .bind(&h.from)
+    .bind(digests)
+    .fetch_optional(read)
+    .await
+    .ok()?
 }
 
 /// 앞 기기가 세운 기다리는 카드를 이 턴으로 옮겨 묶는다. 옮겼으면 참.

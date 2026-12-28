@@ -405,10 +405,11 @@ pub const OWNER_MEMORY: Switch = Switch {
 };
 
 /// `on` 이면 소유자 아닌 사람이 시킨 턴(시킨 사람을 모르는 턴 포함)의 API 키 줄은 오퍼레이터의 모델 중계로만 간다(`relay_others`).
-/// 중계를 못 하는 오퍼레이터에게는 그 턴의 키를 주지 않아 턴이 실패할 수 있으므로 등급은 카드다. 주체는 에이전트다.
+/// `refuse` 이면 그런 턴에는 키 줄을 내주지 않는다(구독 줄은 그대로다).
+/// 두 값 모두 그 턴이 실패할 수 있으므로 등급은 카드다. 주체는 에이전트다.
 pub const RELAY_OTHERS: Switch = Switch {
     key: "HARKROOM_RELAY_OTHERS",
-    values: &["off", "on"],
+    values: &["off", "refuse", "on"],
     default: "off",
     grade: Grade::Card,
 };
@@ -444,9 +445,8 @@ pub const TURN_PRINCIPAL: Switch = Switch {
     grade: Grade::Card,
 };
 
-/// `on` 이면 7일 도구 허가가 그 일을 시킨 사람의 턴에만 통한다(`grant_key`). 시킨 사람을 모르는 턴과, 시킨 사람이 적히지 않은 허가는
-/// 서로 맞지 않는다 — 켜기 전에 있던 허가를 먼저 옮겨 적지 않으면 전부 다시 묻는다. 좁히기만 하고 지우는 데이터가 없으며 끄면 그대로
-/// 원복된다. 기본 키와 권한이 갖춰지지 않았으면 켜도 꺼진 것과 같다(기동 로그 `grant key off`). 이관이 앞서야 해서 등급은 카드다.
+/// `on` 이면 7일 도구 허가와 7일 머지 허가가 그 일을 시킨 사람의 턴에만 통한다(`grant_key`). 시킨 사람을 모르는 턴과, 시킨 사람이 적히지 않은 허가는
+/// 서로 맞지 않는다 — 켜기 전에 있던 허가를 먼저 옮겨 적지 않으면 전부 다시 묻는다. 지우는 데이터가 없고 끄면 그대로 원복된다. 기본 키와 권한을 확인하기 전(기동 로그 `grant key not ready`)에는 7일 허가를 새로 주지도 않고 이미 준 것도 통하지 않는다. 이관이 앞서야 해서 등급은 카드다.
 /// 주체는 허가를 받은 에이전트다.
 pub const GRANT_PRINCIPAL: Switch = Switch {
     key: "HARKROOM_GRANT_PRINCIPAL",
@@ -457,6 +457,7 @@ pub const GRANT_PRINCIPAL: Switch = Switch {
 
 /// `on` 이면 승인 카드를 소유자와 그 일을 시킨 사람만 정하고, 시킨 사람은 허용된 단계만큼만 정한다(`decide_stage`): 2단계는 이번 한 번,
 /// 3단계는 7일까지. 소유자가 아닌 사람이 이미 준 허가도 같은 규칙으로 다시 본다. 좁히기만 하고 지우는 데이터가 없으며 끄면 그대로 원복된다.
+/// 권한을 확인하기 전(기동 로그 `decide stage not ready`)에는 소유자만 정한다.
 /// 허용 줄이 없는 에이전트에서는 소유자만 정하게 되므로 등급은 카드다. 주체는 카드를 세운 에이전트다.
 pub const DECIDE_STAGE: Switch = Switch {
     key: "HARKROOM_DECIDE_STAGE",

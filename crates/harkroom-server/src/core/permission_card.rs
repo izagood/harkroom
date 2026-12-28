@@ -615,6 +615,43 @@ pub fn drop_new_mandate(meta: &mut Map<String, Value>) {
     }
 }
 
+/// 도구·머지 카드의 오래 가는 승인 — 앞의 것이 주 버튼이다(데스크톱 `CardUi.permissionOptionFor`·모바일 `card_press._approveOptionIds` 와
+/// 같은 목록). 앱마다 보내는 id 가 달라, 카드에 이 가운데 하나라도 있으면 셋을 같은 승인으로 본다.
+pub const STANDING_OPTION_IDS: [&str; 3] = ["approve_mandate", "approve_new_mandate", "approve"];
+
+/// 카드의 선택지(`meta.ask.options`)에 이 id 가 있나.
+pub fn offers(options: Option<&Value>, id: &str) -> bool {
+    options.and_then(Value::as_array).is_some_and(|os| {
+        os.iter()
+            .any(|o| o.get("id").and_then(Value::as_str) == Some(id))
+    })
+}
+
+pub fn offers_standing(options: Option<&Value>) -> bool {
+    STANDING_OPTION_IDS.iter().any(|id| offers(options, id))
+}
+
+/// 위임장이 있는 도구 카드에서 [이 위임장 동안]을 선택지와 한도에서 빼고 [이번 턴만]을 추천으로 둔다 — 오래 가는 도구 허가가 실리지 않는
+/// 턴([`super::tool_work_judge::starter`])이 세운 카드다.
+pub fn only_this_turn(meta: &mut Map<String, Value>) {
+    if let Some(Value::Array(opts)) = meta.get_mut("ask").and_then(|a| a.get_mut("options")) {
+        opts.retain(|o| o.get("id").and_then(Value::as_str) != Some("approve_mandate"));
+        for o in opts.iter_mut().filter_map(Value::as_object_mut) {
+            if o.get("id").and_then(Value::as_str) == Some("approve_turn") {
+                o.insert("recommended".into(), json!(true));
+            }
+        }
+    }
+    if let Some(limits) = meta
+        .get_mut("permissionRequest")
+        .and_then(|p| p.get_mut("line"))
+        .and_then(|l| l.get_mut("limits"))
+        .and_then(Value::as_object_mut)
+    {
+        limits.remove("approve_mandate");
+    }
+}
+
 /// TS `enqueueAskPush` — golden `enqueue_ask_push` 조각 그대로.
 pub fn enqueue_ask_push_sql() -> &'static str {
     static S: OnceLock<String> = OnceLock::new();

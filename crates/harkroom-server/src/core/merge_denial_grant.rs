@@ -8,7 +8,9 @@
 //! - TS 의 `now`(JS `new Date()`)는 DB 시계(ms 로 자름)로 본다.
 //! - fail-closed: 쓰기 풀에 [`MERGE_DENIAL_GRANT_PRIVILEGES`] 가 다 있을 때만 붙는다(`main.rs`). 새 운영 GRANT 는 모듈 끝 주석.
 use super::audience::audience_on;
+use super::grant_key;
 use super::msg_read::{is_uuid, message_by_id};
+use super::readiness::Gate;
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_err};
 use crate::write::{AuditEntry, emit_event, record_audit};
@@ -42,6 +44,8 @@ pub const MERGE_DENIAL_GRANT_PRIVILEGES: &[(&str, &str)] = &[
     ("audit_log", "INSERT"),
 ];
 
+/// 7일 허가를 쓸 준비가 끝나지 않았다 — 설정 화면([`super::account_grant_give`])도 같은 말로 답한다.
+pub const NOT_READY: &str = "7-day approvals are not available on this server yet — allow it once, or try again in a minute";
 const BAD: &str = "agent id and denial id must be uuids";
 const NOT_SESSION: &str = "only a person signed in to the app can grant from a merge card";
 const NOT_OWNER: &str = "only the owner of this agent can grant merge permission";
@@ -72,7 +76,8 @@ const READ_DENIAL_SQL: &str = "select id::text, agent_id::text, scope, \
        (obsoleted_at is not null and exists ( \
          select 1 from merge_denial n \
           where n.agent_id = d.agent_id and n.scope = d.scope and n.channel_id = d.channel_id and n.thread_root_id = d.thread_root_id \
-            and n.pr_number = d.pr_number and n.head_sha <> d.head_sha and n.created_at > d.created_at)) \
+            and n.pr_number = d.pr_number and n.head_sha <> d.head_sha and n.created_at > d.created_at)), \
+       lease_id::text \
      from merge_denial d where id = $1::uuid for update of d";
 
 const USE_SQL: &str = "update merge_denial set used_at = $2::timestamptz, used_by = $3::uuid \
@@ -96,6 +101,7 @@ type DenialRow = (
     Option<String>,
     bool,
     bool,
+    String,
 );
 
 /// 판정 결과 — 거절이면 (status, code, message).
@@ -158,7 +164,7 @@ async fn grant(write: &PgPool, agent: &str, denial: &str, actor: &str) -> sqlx::
         .await?;
     let v = match &d {
         None => judge(false, false, false, false, false, false, None),
-        Some((_, a, _, expired, used, _, reason, obsolete, moved)) => judge(
+        Some((_, a, _, expired, used, _, reason, obsolete, moved, _)) => judge(
             true,
             a == agent,
             *used,
@@ -172,9 +178,14 @@ async fn grant(write: &PgPool, agent: &str, denial: &str, actor: &str) -> sqlx::
     if let Verdict::Refuse(s, c, m) = v {
         return Ok(Outcome::Refused(s, c, m));
     }
-    let Some((id, agent_id, scope, _, _, card, _, _, _)) = d else {
+    let Some((id, agent_id, scope, _, _, card, _, _, _, lease)) = d else {
         return Ok(Outcome::Refused(404, "not_found", NOT_FOUND));
     };
+    // 시킨 사람별로 가르는데 아직 그 칸을 확인하지 못했으면 기록을 쓰지 않고 거절한다 — 카드의 [이번 한 번]은 그대로 된다.
+    let key = grant_key::gate(&agent_id);
+    if key == Gate::Waiting {
+        return Ok(Outcome::Refused(409, "not_grantable", NOT_READY));
+    }
     let used: Option<String> = sqlx::query_scalar(USE_SQL)
         .bind(&id)
         .bind(&now)
@@ -184,13 +195,25 @@ async fn grant(write: &PgPool, agent: &str, denial: &str, actor: &str) -> sqlx::
     if used.is_none() {
         return Ok(Outcome::Refused(409, "denial_used", USED));
     }
-    sqlx::query(GRANT_SQL)
-        .bind(&agent_id)
-        .bind(&scope)
-        .bind(actor)
-        .bind(&expires)
-        .execute(&mut *tx)
-        .await?;
+    // 시킨 사람별로 가르면 거절된 그 머지의 임대에서 읽어 적는다. 모르면 표지 값이라 어느 일에도 통하지 않는다.
+    let principal = if key == Gate::Open {
+        let asker = grant_key::merge_asker(&mut *tx, &lease, &agent_id).await?;
+        Some(asker.unwrap_or_else(|| grant_key::UNSET.to_owned()))
+    } else {
+        None
+    };
+    let mut q = sqlx::query(match &principal {
+        Some(_) => grant_key::UPSERT_MERGE_GRANT,
+        None => GRANT_SQL,
+    })
+    .bind(&agent_id)
+    .bind(&scope)
+    .bind(actor)
+    .bind(&expires);
+    if let Some(p) = &principal {
+        q = q.bind(p);
+    }
+    q.execute(&mut *tx).await?;
     if let Some(card) = &card {
         let granted = json!({ "by": actor, "at": now, "expiresAt": expires });
         sqlx::query(CARD_SQL)

@@ -8,6 +8,7 @@
 use super::grant_reads::canonical_rule;
 use super::mcp::grant_writes::repo_grant_scope;
 use super::mcp::reads4::parse_tool_scope;
+use super::readiness::Gate;
 use crate::auth::{RequireAccount, Via};
 use crate::directory::{internal, json_err};
 use axum::extract::{Path, State};
@@ -46,6 +47,10 @@ const STANDING_SQL: &str = concat!(
         and (g.expires_at is null or g.expires_at > now()) \
       order by g.granted_at, g.id"
 );
+
+/// 시킨 사람별로 가르는 에이전트의 머지 줄 가운데 `$2` 에게 묶인 줄의 id. `$1` 주인.
+const KEYED_MERGE_SQL: &str = "select g.id::text from account_grant g join agent_config c on c.account_id = g.account_id \
+      where c.owner_account_id = $1::uuid and g.principal_id = $2::uuid and g.capability = 'repo.merge'";
 
 /// 저장된 줄 — TS 골든 문장을 감싸 한 줄씩 TS 응답 꼴(키 순서까지) json 으로 낸다. 순서는 골든의 `order by created_at, id`.
 fn stored_sql() -> &'static str {
@@ -166,7 +171,33 @@ pub async fn list_lines(
                 Ok(v) => v,
                 Err(e) => return internal(e),
             };
-            lines.extend(grants.iter().filter_map(|g| standing_line(g, &channel)));
+            // 시킨 사람별로 가르는 에이전트의 머지 허가는 이 위임장을 맡긴 사람에게 묶인 줄만 보인다 — 판정과 같다.
+            // 확인이 끝나지 않은 에이전트의 줄은 통하지 않으므로 보이지 않는다.
+            let gates: std::collections::HashMap<String, Gate> = grants
+                .iter()
+                .map(|g| (g.1.clone(), super::grant_key::gate(&g.1)))
+                .collect();
+            let keyed = |g: &GrantRow| g.2 == "repo.merge" && gates[&g.1] == Gate::Open;
+            let own: Vec<String> = if grants.iter().any(keyed) {
+                match sqlx::query_scalar(KEYED_MERGE_SQL)
+                    .bind(&owner)
+                    .bind(&delegator)
+                    .fetch_all(pool)
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(e) => return internal(e),
+                }
+            } else {
+                Vec::new()
+            };
+            lines.extend(
+                grants
+                    .iter()
+                    .filter(|g| gates[&g.1] != Gate::Waiting)
+                    .filter(|g| !keyed(g) || own.contains(&g.0))
+                    .filter_map(|g| standing_line(g, &channel)),
+            );
         }
     }
     // 키 순서를 TS 와 같게 두려고 문자열 그대로 낸다(serde_json `Value` 는 키를 다시 정렬한다).

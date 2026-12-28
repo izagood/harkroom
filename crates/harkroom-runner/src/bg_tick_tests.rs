@@ -305,7 +305,7 @@ fn timeout_quota_max_turns_and_bad_exit_are_classified() {
         (
             serde_json::json!({ "is_error": true, "result": "boom" }),
             BgStatus::Failed,
-            "exit 1",
+            "exit 1 (unknown)",
         ),
     ];
     for (out, status, err) in cases {
@@ -384,18 +384,20 @@ fn summary_hides_state_dir_and_home_paths() {
     let out =
         serde_json::json!({ "is_error": false, "result": "남김 /s/state/bg/x · /Users/me/k" })
             .to_string();
-    let o = classify(&out, Some(0), false, 1, &r);
+    let o = classify(&out, "", Some(0), false, 1, &r);
     assert_eq!(o.summary.as_deref(), Some("남김 <state>/bg/x · ~/k"));
     // 오류 코드는 고정이다 — 하네스 출력이 실리지 않는다.
     let out =
         serde_json::json!({ "is_error": true, "result": "/Users/me/secret boom" }).to_string();
-    let o = classify(&out, Some(2), false, 1, &r);
-    assert_eq!(o.error.as_deref(), Some("exit 2"));
+    let o = classify(&out, "", Some(2), false, 1, &r);
+    assert_eq!(o.error.as_deref(), Some("exit 2 (unknown)"));
     assert_eq!(o.summary, None);
     // 빈 요약.
     let out = serde_json::json!({ "is_error": false, "result": "" }).to_string();
     assert_eq!(
-        classify(&out, Some(0), false, 1, &[]).summary.as_deref(),
+        classify(&out, "", Some(0), false, 1, &[])
+            .summary
+            .as_deref(),
         Some("(요약 없음)")
     );
 }
@@ -541,30 +543,126 @@ fn stop_kills_the_running_job_and_blocks_new_claims() {
     assert_eq!(rec.claims.load(Ordering::SeqCst), 1);
 }
 
-/// 자리 거절은 꽉 참이 아니다 — 회차를 돌리지 않고 거절 코드만 실은 실패로 닫는다(다음 주기에 같은 거절을 되풀이하지 않는다).
+/// 자리가 거절되면 일감을 집지도 닫지도 않는다 — 대기로 남아 다른 기기가 집는다. 같은 거절은 한 번만 적는다.
 #[test]
-fn slot_refusal_closes_the_round_as_failed_without_running() {
-    let (ex, rec, _, _) = make(Opts {
-        slot: SlotGrant::Refused("credential_blocked"),
+fn slot_refusal_leaves_the_job_pending() {
+    let (mut ex, rec, _, _) = make(Opts {
+        slot: SlotGrant::Refused("combo_unusable"),
         ..Opts::default()
     });
-    assert_eq!(ex.tick(), BgTickResult::Refused);
-    let o = outcome(&rec);
-    assert_eq!(o.status, BgStatus::Failed);
-    assert_eq!(o.error.as_deref(), Some("credential_blocked"));
-    assert_eq!((o.summary, o.tokens), (None, None));
-    assert_eq!(rec.claims.load(Ordering::SeqCst), 1);
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let l = Arc::clone(&lines);
+    ex.deps.log = Some(Box::new(move |s| l.lock().unwrap().push(s.into())));
+    for _ in 0..3 {
+        assert_eq!(ex.tick(), BgTickResult::Refused);
+    }
+    assert_eq!(rec.claims.load(Ordering::SeqCst), 0, "집지 않는다");
+    assert!(rec.completed.lock().unwrap().is_empty(), "닫지 않는다");
     assert_eq!(rec.plans_built.load(Ordering::SeqCst), 0);
     assert!(rec.spawned.lock().unwrap().is_empty());
     // 자리는 쥔 적이 없다 — 놓지도 않는다.
     assert_eq!(rec.released.load(Ordering::SeqCst), 0);
+    {
+        let l = lines.lock().unwrap();
+        assert_eq!(l.len(), 1, "{l:?}");
+        assert!(l[0].contains("combo_unusable") && l[0].contains("대기"));
+        assert!(!l[0].contains("실패"));
+    }
 
-    // 일감이 없으면 아무것도 닫지 않는다.
-    let (ex, rec, _, _) = make(Opts {
-        slot: SlotGrant::Refused("not_granted"),
-        job: None,
-        ..Opts::default()
-    });
-    assert_eq!(ex.tick(), BgTickResult::Refused);
-    assert!(rec.completed.lock().unwrap().is_empty());
+    // 거절이 풀리면 남아 있던 일감을 집어 돈다.
+    ex.deps.slots = Box::new(S(Arc::clone(&rec), SlotGrant::Granted));
+    assert_eq!(ex.tick(), BgTickResult::Ran);
+    assert_eq!(rec.claims.load(Ordering::SeqCst), 1);
+    assert_eq!(outcome(&rec).status, BgStatus::Done);
+}
+
+#[test]
+fn exit_reason_is_one_fixed_word() {
+    let err = |r: &str| serde_json::json!({ "is_error": true, "result": r }).to_string();
+    for (out, stderr, want) in [
+        (
+            err("You've hit your session limit · resets 3pm"),
+            "",
+            "limit",
+        ),
+        (String::new(), "API Error: 429 slow down", "limit"),
+        (err("Invalid API key · Please run /login"), "", "login"),
+        (
+            String::new(),
+            "API Error: 401 {\"type\":\"authentication_error\"}",
+            "login",
+        ),
+        (err("API Error: 529 Overloaded"), "", "overloaded"),
+        (
+            String::new(),
+            "connect ECONNREFUSED 192.0.2.1:443",
+            "network",
+        ),
+        (
+            err("There's an issue with the selected model (x)."),
+            "",
+            "model",
+        ),
+        (
+            String::new(),
+            "Error: Session ID x is already in use.",
+            "session_conflict",
+        ),
+        (String::new(), "error: unknown option '--x'", "usage"),
+        (err("boom"), "", "unknown"),
+        (String::new(), "", "no_output"),
+        // 오류가 아니라고 한 답은 기억 본문이다 — 거기 나온 말로 까닭을 짓지 않는다.
+        (
+            serde_json::json!({ "is_error": false, "result": "usage limit 기록 정리" }).to_string(),
+            "",
+            "unknown",
+        ),
+    ] {
+        assert_eq!(exit_reason(&out, stderr), want, "{out} / {stderr}");
+    }
+}
+
+/// security — stderr·오류 답에 비밀·메일·본문·경로가 있어도 행과 로그에는 고정 낱말만 남는다.
+#[cfg(unix)]
+#[test]
+fn child_output_never_reaches_the_row_or_the_log() {
+    let (mut ex, rec, _, _) = make(Opts::default());
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let l = Arc::clone(&lines);
+    ex.deps.log = Some(Box::new(move |s| l.lock().unwrap().push(s.into())));
+    // 실제 자식으로 돌려 파이프까지 지난다. 파이프 크기를 넘는 stderr 에도 막히지 않는다.
+    ex.deps.spawn = Some(Box::new(|_, _, cwd, _| {
+        let script = r#"
+i=0; while [ $i -lt 3000 ]; do echo "filler filler filler filler filler filler" >&2; i=$((i+1)); done
+echo 'API Error: 401 token=sk-example-SECRET user=person@example.com MEMORY-BODY /example/home/x' >&2
+printf '%s' '{"is_error":true,"result":"ANSWER-BODY sk-example-SECRET","num_turns":1}'
+exit 1"#;
+        default_spawn("/bin/sh", &["-c".into(), script.into()], cwd, &[])
+    }));
+    assert_eq!(ex.tick(), BgTickResult::Ran);
+    let o = outcome(&rec);
+    assert_eq!(
+        (o.status, o.error.as_deref(), o.summary.as_deref()),
+        (BgStatus::Failed, Some("exit 1 (login)"), None)
+    );
+    let all = format!("{o:?}\n{}", lines.lock().unwrap().join("\n"));
+    for leak in [
+        "SECRET",
+        "sk-example",
+        "person@",
+        "MEMORY-BODY",
+        "ANSWER-BODY",
+        "/example/home",
+        "filler",
+    ] {
+        assert!(!all.contains(leak), "{leak} 가 새었다: {all}");
+    }
+}
+
+#[test]
+fn stderr_tail_is_bounded() {
+    let big = format!("{}END", "x".repeat(50_000));
+    let t = read_tail(Cursor::new(big.into_bytes()), 1024);
+    assert_eq!(t.len(), 1024);
+    assert!(t.ends_with("END"));
 }

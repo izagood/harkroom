@@ -706,7 +706,7 @@ curl -fsS http://localhost:3400/healthz | python3 -c 'import json,sys; print(jso
 3. 로그를 본다. 오퍼레이터: 데이터 디렉터리의 `operator/operator-v1.log`(앱이 띄운 경우),
    `~/Library/Logs/harkroom-operator.<8자>.log`(launchd 템플릿), `journalctl --user -u harkroom-operator`
    (systemd). 러너: 같은 디렉터리의 `operator/runner-<agentId>.log` — 러너가 배정을 거절당했으면
-   (`personal_on_foreign_operator`·`mcp_server_missing:<이름>`) 오퍼레이터 로그에 사유가 있다.
+   (`personal_on_foreign_operator`·`mcp_config_write_failed`) 오퍼레이터 로그에 사유가 있다.
 4. 러너가 뜨면 쌓인 것을 처리한다. 설계가 at-least-once이므로 **늦게라도 답한다** —
    inbox 항목은 읽음 처리 전까지 남는다.
 
@@ -891,8 +891,8 @@ harkroom-operator serve --base-url https://<host> --app-data ~/.harkroom-op2
 
 에이전트에 `mcpServers` 이름이 달려 있으면 그 정의는 **이 머신**에 있어야 한다 —
 `<뿌리>/operator/mcp-servers.json`(`{ "<이름>": { "command": …, "args": […], "env": {…} } }`)
-또는 `~/.claude.json` 의 `mcpServers`. 없는 이름이 있으면 오퍼레이터는 그 배정을 **띄우지 않고**
-로그에 `mcp_server_missing:<이름>` 을 남긴다 — 도구 없이 뜬 에이전트는 조용히 실패하기 때문이다.
+또는 `~/.claude.json` 의 `mcpServers`. 없는 이름이 있으면 오퍼레이터는 **그 MCP만 빼고** 띄운다.
+빠진 이름은 오퍼레이터 로그와 설정 › 에이전트의 기기 줄에 보인다. 쓰려면 그 기기에 정의를 더하고 에이전트를 다시 시작한다.
 
 ### PAT 는 없다 — 배정이 곧 인가
 
@@ -915,7 +915,7 @@ PAT 절에서 폐기한다.
 
 | 표시 | 뜻 |
 |---|---|
-| daemon 이 들고 있음 | 이 머신의 오퍼레이터 장부에 있고 `kill(pid, 0)` 으로 살아 있음을 확인했다. 단계 2 뒤로 앱이 만드는 상태는 이것 하나다 — 앱은 어떤 러너도 띄우지 않으므로 전부 "들고 있음"이다 |
+| 이 기기에서 실행 중 | 이 머신의 오퍼레이터 장부에 있고 `kill(pid, 0)` 으로 살아 있음을 확인했다. 단계 2 뒤로 앱이 만드는 상태는 이것 하나다 — 앱은 어떤 러너도 띄우지 않으므로 전부 "들고 있음"이다 |
 | (없음) | 이 머신의 장부에 없다. 다른 머신의 오퍼레이터가 돌리는 러너는 여기 안 보이고, 얼굴은 서버 presence 를 따른다 |
 
 앞 판본의 '실행 중'·'종료 (78 …)'·'기동 실패' 행은 앱이 러너를 띄우던 시절의 판정이다.

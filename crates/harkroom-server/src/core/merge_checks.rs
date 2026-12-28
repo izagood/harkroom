@@ -27,6 +27,7 @@
 use super::grant_reads::through_operator;
 use super::merge_approval_peek::str_len_ok;
 use super::msg_read::is_uuid;
+use super::readiness::Gate;
 use crate::auth::RequireAccount;
 use crate::directory::json_err;
 use axum::extract::{ConnectInfo, Request, State};
@@ -896,18 +897,22 @@ async fn report_failed(
             super::channels::frag("repo_grant_for")
         )
     });
-    let grant_by: Option<Option<String>> = sqlx::query_scalar(super::decide_stage::pick(
-        agent,
-        grant_sql,
-        super::decide_stage::Use::OwnerOnly,
-    ))
-    .bind(agent)
-    .bind(vec![scope.clone(), format!("repo:{owner}/*")])
-    .bind(&scope)
-    .bind(None::<String>)
-    .bind("repo.merge")
-    .fetch_optional(w)
-    .await?;
+    let key = super::grant_key::gate(agent);
+    let keyed = key == Gate::Open;
+    let mut q = sqlx::query_scalar(super::grant_key::merge_read(agent, grant_sql, keyed))
+        .bind(agent)
+        .bind(vec![scope.clone(), format!("repo:{owner}/*")])
+        .bind(&scope)
+        .bind(None::<String>)
+        .bind("repo.merge");
+    if keyed {
+        q = q.bind(super::grant_key::merge_asker(w, &lease_id, agent).await?);
+    }
+    let grant_by: Option<Option<String>> = if key == Gate::Waiting {
+        None
+    } else {
+        q.fetch_optional(w).await?
+    };
     let used: Option<(String, String, bool, Vec<String>)> = sqlx::query_as(USED_APPROVAL_SQL)
         .bind(&lease_id)
         .bind(&scope)
@@ -1897,6 +1902,7 @@ async fn check_by_mandate(
         pool,
         ledger.as_deref().or(lease.mandate_id.as_deref()),
         agent,
+        &lease.id,
         &merge_action(o),
         now_ms_of(now),
     )
@@ -2052,7 +2058,7 @@ async fn record_shadow(
         }
     });
     // 일에 묶은 위임장으로 본 판정과도 견준다 — 같은 꼴(요청 밖, 읽기만, 판정은 그대로).
-    super::auth_work_shadow::merge_shadow(|| {
+    let facts = || {
         let a = merge_action(o);
         super::auth_work_shadow::MergeFacts {
             agent: agent.to_string(),
@@ -2067,6 +2073,14 @@ async fn record_shadow(
             head: a.head.map(str::to_string),
             gh_user: a.gh_user.map(str::to_string),
         }
+    };
+    super::auth_work_shadow::merge_shadow(facts);
+    // 머지를 「시킨 일」로 본 판정과도 견준다 — 같은 꼴(요청 밖, 읽기만, 판정은 그대로).
+    super::merge_asked_shadow::note(|| super::merge_asked_shadow::AskedFacts {
+        merge: facts(),
+        cause: lease.cause_message_id.clone(),
+        head_ref: o.get("headRef").and_then(Value::as_str).map(str::to_string),
+        cross_repo: o.get("crossRepo").and_then(Value::as_bool),
     });
     // 위임장 강제는 언제나 켬(옛 스위치 `HARKROOM_MANDATE_ENFORCE` 는 걷었다) — 강제 판정의 그림자 기록만 남긴다.
     let origin = shadow_origin(pool, lease)
@@ -2270,12 +2284,11 @@ async fn checks_allow(
         return Ok(None);
     };
     let by_human = lease.cause_by_human();
-    let staged = super::decide_stage::on(agent);
-    let mut find = sqlx::query_scalar(if staged {
-        super::decide_stage::approval_sql(APPROVAL_EXISTS_SQL)
-    } else {
-        APPROVAL_EXISTS_SQL
-    })
+    let stage = super::decide_stage::gate(agent);
+    let mut find = sqlx::query_scalar(super::decide_stage::approval_sql(
+        stage,
+        APPROVAL_EXISTS_SQL,
+    ))
     .bind(agent)
     .bind(&scope)
     .bind(number)
@@ -2284,7 +2297,7 @@ async fn checks_allow(
     .bind(root)
     .bind(now)
     .bind(by_human);
-    if staged {
+    if stage == Gate::Open {
         find = find.bind(&lease.id);
     }
     let approval: bool = find.fetch_one(pool).await?;
@@ -2292,20 +2305,16 @@ async fn checks_allow(
         let Some(st) = approve else {
             return Ok(None);
         };
-        let mut find = sqlx::query_as(if staged {
-            super::decide_stage::approval_sql(APPROVAL_PEEK_SQL)
-        } else {
-            APPROVAL_PEEK_SQL
-        })
-        .bind(agent)
-        .bind(&scope)
-        .bind(number)
-        .bind(g("headSha"))
-        .bind(channel)
-        .bind(root)
-        .bind(now)
-        .bind(by_human);
-        if staged {
+        let mut find = sqlx::query_as(super::decide_stage::approval_sql(stage, APPROVAL_PEEK_SQL))
+            .bind(agent)
+            .bind(&scope)
+            .bind(number)
+            .bind(g("headSha"))
+            .bind(channel)
+            .bind(root)
+            .bind(now)
+            .bind(by_human);
+        if stage == Gate::Open {
             find = find.bind(&lease.id);
         }
         let row: Option<ApprovalRow> = find.fetch_optional(&st.write).await?;
@@ -2336,18 +2345,22 @@ async fn checks_allow(
         .split_once('/')
         .map_or("", |(o, _)| o);
     type GrantRow = (Option<String>, String, Option<String>, Option<bool>);
-    let grant: Option<GrantRow> = sqlx::query_as(super::decide_stage::pick(
-        agent,
-        grant_sql,
-        super::decide_stage::Use::OwnerOnly,
-    ))
-    .bind(agent)
-    .bind(vec![scope.clone(), format!("repo:{owner}/*")])
-    .bind(&scope)
-    .bind(channel)
-    .bind("repo.merge")
-    .fetch_optional(pool)
-    .await?;
+    let key = super::grant_key::gate(agent);
+    let keyed = key == Gate::Open;
+    let mut q = sqlx::query_as(super::grant_key::merge_read(agent, grant_sql, keyed))
+        .bind(agent)
+        .bind(vec![scope.clone(), format!("repo:{owner}/*")])
+        .bind(&scope)
+        .bind(channel)
+        .bind("repo.merge");
+    if keyed {
+        q = q.bind(super::grant_key::merge_asker(pool, &lease.id, agent).await?);
+    }
+    let grant: Option<GrantRow> = if key == Gate::Waiting {
+        None
+    } else {
+        q.fetch_optional(pool).await?
+    };
     let no_grant = grant.is_none();
     let Some((Some(granted_by), grant_scope, granted_at, allow_agent)) = grant else {
         if card && no_grant {

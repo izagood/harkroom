@@ -690,7 +690,7 @@ pub async fn rest_approve(
 
 const CARD_META: &str = "select meta from message where id = $1::uuid";
 
-async fn card_has_once(
+pub(super) async fn card_has_once(
     read: &PgPool,
     card: &str,
     option: &str,

@@ -180,13 +180,13 @@ class StringsKo implements Strings {
   String get modelAgentDefault => '에이전트 기본값:';
 
   @override
-  String get modelHarnessDefault => '하네스 기본값';
+  String get modelHarnessDefault => '도구 기본값';
 
   @override
   String get modelCostNote => '고급 모델은 주간 한도를 빨리 쓴다. 도중에 바꾸면 캐시가 한 번 빗나가고, 작은 모델은 긴 스레드를 다 못 담을 수 있다.';
 
   @override
-  String get modelNextTurn => '다음 턴부터 선호한다. 그 하네스를 지금 단계에서 쓸 수 없으면 쓸 수 있는 하네스로 돌고 스레드에 ↪ 줄이 남는다.';
+  String get modelNextTurn => '다음 턴부터 선호한다. 그 AI 도구를 지금 단계에서 쓸 수 없으면 쓸 수 있는 도구로 일하고 스레드에 ↪ 줄이 남는다.';
 
   @override
   String get modelReset => '기본으로 되돌리기';
@@ -198,7 +198,7 @@ class StringsKo implements Strings {
   String get modelCustom => '모델 이름';
 
   @override
-  String get modelStale => '쓰지 않음 — 선호를 정한 뒤 에이전트의 하네스가 바뀌었다.';
+  String get modelStale => '쓰지 않음 — 선호를 정한 뒤 에이전트의 AI 도구가 바뀌었다.';
 
   @override
   String get modelSheetTitleThread => "이 스레드의 {handle} 모델";
@@ -213,7 +213,7 @@ class StringsKo implements Strings {
   String get modelClearThread => "스레드 선호 풀기";
 
   @override
-  String get modelStaleDetail => "하네스가 {harness} 로 바뀌어 이 선호를 쓰지 않는다.";
+  String get modelStaleDetail => "AI 도구가 {harness} 로 바뀌어 이 선호를 쓰지 않는다.";
 
   @override
   String get modelRepick => "다시 고르기";
@@ -371,7 +371,7 @@ class StringsKo implements Strings {
   String get permDeny => '거절';
 
   @override
-  String get permOnceOperatorPicks => '계정은 실행 기기의 오퍼레이터가 고름';
+  String get permOnceOperatorPicks => '계정은 실행 기기가 고름';
 
   @override
   String get permStateAdded => '위임장에 더함';
@@ -424,6 +424,14 @@ class StringsKo implements Strings {
   String get permSomeFilesUncheckedHead => '일부 파일은 내용을 확인하지 않았다';
   @override
   String get permSomeFilesUncheckedWhy => '그 파일은 승인한 뒤에 바뀌어도 이 승인으로 실행된다';
+  @override
+  String get permChartUncheckedHead => '파일이나 차트의 내용은 확인하지 않았다';
+  @override
+  String get permChartUncheckedWhy => '승인한 뒤에 파일이나 차트가 바뀌어도 이 승인으로 실행된다';
+  @override
+  String get permSomeChartUncheckedHead => '일부 파일이나 차트는 내용을 확인하지 않았다';
+  @override
+  String get permSomeChartUncheckedWhy => '그 파일이나 차트는 승인한 뒤에 바뀌어도 이 승인으로 실행된다';
   @override
   String get permWeekHead => '7일 허락하면';
   @override
@@ -506,6 +514,50 @@ class StringsKo implements Strings {
   String get permDecideByChannelUnnamed => '소유자 또는 이 채널 멤버가 정한다';
   @override
   String get permDecideByCommunityUnnamed => '소유자 또는 이 커뮤니티 사람이 정한다';
+  @override
+  String permDecideLevel(int n) => '(너는 $n단계)';
+  @override
+  String permDecideOnlyOwner(String owner) => '소유자 @$owner만';
+  @override
+  String get permDecideOnlyOwnerUnnamed => '소유자만';
+  @override
+  String permDecideOwner(String owner) => '소유자 @$owner가 정한다';
+  @override
+  String permDecideNoWeek(String who) => '$who 줄 수 있다';
+  @override
+  String get permDecideWeekOnlyHead => '여기서 허락할 수 없다';
+  @override
+  String permDecideWeekOnlyWhy(String who) => '7일 허락만 있는 카드이고, $who 줄 수 있다';
+  @override
+  String get permDecideNotAsker => '(네가 시킨 일이 아니다)';
+  @override
+  String get permDecideAskerUnknown => '(누가 시킨 일인지 모른다)';
+  @override
+  String get permDecideChecking => '네가 정할 수 있는지 확인하는 중';
+  @override
+  String get permDecideCheckFailed => '네가 정할 수 있는지 확인하지 못했다';
+  @override
+  String get permDecideRecheck => '다시 확인';
+  @override
+  String permDecideRefused(String why) => '정하지 못했다 — $why';
+  @override
+  String permDecideMoved(int n) => '카드를 보는 사이 $n단계로 바뀌었다';
+  @override
+  String permDecideMovedNoWeek(int n) => '카드를 보는 사이 $n단계로 바뀌어 7일은 줄 수 없다';
+  @override
+  String get permDecideOnceLeft => '이번 한 번은 허락할 수 있다';
+  @override
+  String get permDecideEnded => '카드를 보는 사이 허용이 끝났다';
+  @override
+  String get permDecideChanged => '네가 정할 수 있는 범위가 바뀌었다';
+  @override
+  String get permDecideNotAccepted => '서버가 이 선택을 받지 않았다';
+  @override
+  String get permDecideMaybeChanged => '네가 정할 수 있는 범위가 바뀌었을 수 있다';
+  @override
+  String get cardCaptionGrantOnce => '권한을 연다 · 너는 이번 한 번까지';
+  @override
+  String get cardCaptionGrantWeek => '권한을 연다 · 너는 7일까지';
   @override
   String get permErrForbidden => '이 에이전트를 부를 수 있는 사람만 정할 수 있다';
   @override
@@ -2222,9 +2274,9 @@ class StringsKo implements Strings {
         'system.merge.queued': '📥 {repo}#{number} 머지 큐에 넣음 · head {head} (래퍼 보고)',
         'system.merge.queuedGranted': '📥 {repo}#{number} 머지 큐에 넣음 · head {head} · 권한: {granterId} (래퍼 보고)',
         'system.merge.approvalUsedCiOverride': '🔓 {repo}#{number} CI 실패 무시 승인으로 머지 시도 · 승인: {approverId} · head {head} · gh {ghUser}',
-        'system.merge.approvalUsedOperatorPick': '🔓 {repo}#{number} 1회 승인으로 머지 시도 · head {head} · gh (오퍼레이터가 고름)',
-        'system.merge.approvalUsedRelaxedOperatorPick': '🔓 {repo}#{number} 1회 승인으로 머지 시도 · head {head} · gh (오퍼레이터가 고름) · CI 판정은 GitHub 에 맡김',
-        'system.merge.approvalUsedCiOverrideOperatorPick': '🔓 {repo}#{number} CI 실패 무시 승인으로 머지 시도 · 승인: {approverId} · head {head} · gh (오퍼레이터가 고름)',
+        'system.merge.approvalUsedOperatorPick': '🔓 {repo}#{number} 1회 승인으로 머지 시도 · head {head} · gh (실행 기기가 고름)',
+        'system.merge.approvalUsedRelaxedOperatorPick': '🔓 {repo}#{number} 1회 승인으로 머지 시도 · head {head} · gh (실행 기기가 고름) · CI 판정은 GitHub 에 맡김',
+        'system.merge.approvalUsedCiOverrideOperatorPick': '🔓 {repo}#{number} CI 실패 무시 승인으로 머지 시도 · 승인: {approverId} · head {head} · gh (실행 기기가 고름)',
         'system.merge.mergedIgnoring': '🔀 {repo}#{number} 머지됨 · {sha} · 권한: {granterId} · 무시: {checks} (래퍼 보고)',
         'system.merge.mergedCiOverride': '🔀 {repo}#{number} 머지됨 · {sha} · 권한: {granterId} · CI 실패 무시 승인 · 무시: {checks} (래퍼 보고)',
         'system.merge.mergedCiOverrideGrew': '🔀 {repo}#{number} 머지됨 · {sha} · 권한: {granterId} · CI 실패 무시 승인 · 무시: {checks} (승인 뒤 늘어남) (래퍼 보고)',
@@ -2249,8 +2301,8 @@ class StringsKo implements Strings {
         'system.secret.rotatedGenerated': '🔑 {agentId} 가 비밀을 회전했다(판 {version}): {name} · 서버가 만든 값({type}) · 이 채널로 자기에게만 부여 · 설정 › 나 › 비밀과 API · {ownerId}',
         'system.secret.rotatedImported': '🔑 {agentId} 가 비밀을 회전했다(판 {version}): {name} · 값을 에이전트가 정함(import) · 이 채널로 자기에게만 부여 · 설정 › 나 › 비밀과 API · {ownerId}',
         'system.permission.approvedByUser': '🔓 {actorId} 가 {agentId} 의 권한 요청을 승인했다(소유자 아님) · {kind} {target} · 설정 › 에이전트에서 거둘 수 있다 · {ownerId}',
-        'system.operator.outdated': '⬆️ 기기 「{operatorName}」의 오퍼레이터({version})가 이 서버의 최소 판({min})보다 낮아 새 턴을 맡지 못한다 — 그 기기에서 앱을 업데이트하면 다시 맡는다.',
-        'system.operator.outdatedUnknown': '⬆️ 기기 「{operatorName}」의 오퍼레이터가 판을 알리지 않아 새 턴을 맡지 못한다(최소 판 {min}) — 그 기기에서 앱을 업데이트하면 다시 맡는다.',
+        'system.operator.outdated': '⬆️ 기기 「{operatorName}」의 하크룸({version})이 이 서버의 최소 버전({min})보다 낮아 새 턴을 맡지 못한다 — 그 기기에서 앱을 업데이트하면 다시 맡는다.',
+        'system.operator.outdatedUnknown': '⬆️ 기기 「{operatorName}」의 하크룸이 버전을 알리지 않아 새 턴을 맡지 못한다(최소 버전 {min}) — 그 기기에서 앱을 업데이트하면 다시 맡는다.',
         'system.sharedInstructions.saved': '{actorId} 가 공통 지시문을 바꿨다({revision}판) · 실리는 글이 달라진 내 에이전트 {agents}명 · 멈춘 비밀 허락 {suspended}개 · 데스크톱 앱의 설정 › 에이전트 › 공통 지시문에서 글을 읽고 받기를 끌 수 있다',
         'system.sharedInstructions.receiveOff': '{actorId} 가 내 에이전트 {agents}명의 공통 지시문 받기를 껐다 · 멈춘 비밀 허락 {suspended}개 · 받기는 데스크톱 앱의 설정 › 에이전트 › 공통 지시문에서 다시 켤 수 있다',
         'system.credFailover.quota': '{agentId}: 「{from}」 사용 한도 도달 → 이 턴은 「{to}」(으)로 실행',
@@ -2290,15 +2342,15 @@ class StringsKo implements Strings {
         'system.chatApproval.mergeNoMandate': '⚠️ 승인 안 됨: 이 스레드에는 위임장을 세울 수 없어 머지를 7일로 승인하지 않는다. 머지 거절 카드에서 「이번 한 번」으로 정하거나, 내가 연 스레드에서 카드 링크를 붙여 승인한다.',
         'system.chatApproval.failed': '⚠️ 승인 안 됨: 결정하지 못했다. 카드에서 다시 시도한다.',
         'system.runner.blockedByTurn': '{agentId}의 앞 턴이 이 스레드에서 아직 돌고 있다 — 위 글은 그 턴이 끝나면 읽는다. 바로 멈추려면 도는 턴 목록이나 그 턴의 터미널 창에서 「멈추기」를 누른다.',
-        'system.runner.fenced': '{agentId}의 다른 러너가 이 스레드를 넘겨받아 이 턴을 접었다 — 러너가 서버와 끊긴 사이 스레드 임대가 만료됐다. 남은 일은 넘겨받은 쪽이 잇는다.',
-        'system.runner.controlled': '지금 {handle} 님이 {agentId} 에이전트를 직접 조종 중이다 — 이 멘션은 대기 {pending}건째다. 조종이 끝나면 처리한다: 터미널에서 하네스를 종료하거나 Agents 탭에서 「조종 끝내기」.',
-        'system.runner.controlledByOwner': '지금 소유자가 {agentId} 에이전트를 직접 조종 중이다 — 이 멘션은 대기 {pending}건째다. 조종이 끝나면 처리한다: 터미널에서 하네스를 종료하거나 Agents 탭에서 「조종 끝내기」.',
+        'system.runner.fenced': '{agentId}의 다른 실행이 이 스레드를 넘겨받아 이 턴을 접었다 — 이쪽이 서버와 끊긴 사이 스레드를 맡은 시간이 지났다. 남은 일은 넘겨받은 쪽이 잇는다.',
+        'system.runner.controlled': '지금 {handle} 님이 {agentId} 에이전트를 직접 조종 중이다 — 이 멘션은 대기 {pending}건째다. 조종이 끝나면 처리한다: 터미널에서 AI 도구를 종료하거나 Agents 탭에서 「조종 끝내기」.',
+        'system.runner.controlledByOwner': '지금 소유자가 {agentId} 에이전트를 직접 조종 중이다 — 이 멘션은 대기 {pending}건째다. 조종이 끝나면 처리한다: 터미널에서 AI 도구를 종료하거나 Agents 탭에서 「조종 끝내기」.',
       };
 
   @override
   Map<String, String> get credRouteWhy => const {
         'miss.not_listed': '선호한 자격이 목록에 없음',
-        'miss.no_harness': '선호한 하네스를 쓸 수 없음',
+        'miss.no_harness': '선호한 AI 도구를 쓸 수 없음',
         'miss.limited': '선호한 자격이 한도 소진·로그인 끊김',
         'miss.not_here': '이 기기에서 쓸 수 없음',
         'miss.busy': '선호한 자격이 바쁨',

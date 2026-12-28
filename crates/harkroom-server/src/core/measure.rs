@@ -132,7 +132,8 @@ pub const KIND_LEASE_HANDOVER: &str = "lease.handover";
 
 /// 시킨 사람(principal) 잇기 그림자 — 임대 하나에 한 줄. `detail.branch`(`same`·`ask`·`wake`·`loop`·`followup`·`call`) ·
 /// `detail.differs`(새 값이 지금 값과 다른가), `value` 는 다르면 1·같으면 0, `ref_id` 는 임대. 견주는 지금 값은
-/// 스위치와 무관하게 골든 문장의 값이다 — 새 값을 쓰기 시작한 뒤에도 같은 뜻으로 센다.
+/// 스위치와 무관하게 골든 문장의 값이다 — 새 값을 쓰기 시작한 뒤에도 같은 뜻으로 센다. 켜진 스위치가 임대의 값을 정했으면
+/// `detail.step`(`갈래_바뀜`, 바뀜은 `principal_shadow::change`)이 붙고, 그 스위치가 시험 값이면 시험 표지도 붙는다.
 pub const KIND_PRINCIPAL_SHADOW: &str = "principal.shadow";
 
 /// 시킨 사람 잇기 그림자 한 줄(순수).
@@ -142,7 +143,15 @@ pub fn principal_shadow_event(
     lease_id: &str,
     branch: &'static str,
     differs: bool,
+    ruled: Option<(&'static str, bool)>,
 ) -> Event {
+    let mut detail = json!({ "branch": branch, "differs": differs });
+    if let Some((change, trial)) = ruled {
+        detail["step"] = json!(format!("{branch}_{change}"));
+        if trial {
+            detail[super::switch_trial::TRIAL_MARK] = json!(true);
+        }
+    }
     Event {
         kind: KIND_PRINCIPAL_SHADOW,
         account_id: Some(agent_id.to_owned()),
@@ -150,7 +159,7 @@ pub fn principal_shadow_event(
         thread_root_id: Some(place.1.to_owned()),
         ref_id: Some(lease_id.to_owned()),
         value: Some(i64::from(differs)),
-        detail: Some(json!({ "branch": branch, "differs": differs })),
+        detail: Some(detail),
     }
 }
 
@@ -351,14 +360,19 @@ pub fn startup_pick_event(
     thread_root_id: Option<&str>,
     credential_id: Option<&str>,
     pick: &str,
+    reason: Option<&str>,
 ) -> Event {
+    let mut detail = json!({ "pick": pick, "operatorId": operator_id });
+    if let Some(r) = reason {
+        detail["reason"] = json!(r);
+    }
     Event {
         kind: KIND_STARTUP_PICK,
         account_id: Some(agent_id.to_owned()),
         thread_root_id: thread_root_id.map(str::to_owned),
         ref_id: credential_id.map(str::to_owned),
         value: None,
-        detail: Some(json!({ "pick": pick, "operatorId": operator_id })),
+        detail: Some(detail),
         ..Event::default()
     }
 }
@@ -1149,9 +1163,26 @@ mod tests {
                 "e5_note_failed"
             ]
         );
-        let s = startup_pick_event("a", "o", Some("r"), None, "local");
+        let s = startup_pick_event("a", "o", Some("r"), None, "local", None);
         assert_eq!(s.kind, KIND_STARTUP_PICK);
         assert!(s.ref_id.is_none());
-        assert_eq!(s.detail.unwrap()["pick"], "local");
+        let d = s.detail.unwrap();
+        assert_eq!(d["pick"], "local");
+        assert!(d.get("reason").is_none(), "거절이 아니면 칸이 없다");
+        // 한 코드로 합쳐지는 거절도 까닭이 갈린다.
+        use crate::core::agent_exec_credential::Denial;
+        let why = |d: Denial| {
+            let e = startup_pick_event("a", "o", None, None, d.code(), Some(d.reason()));
+            let v = e.detail.unwrap();
+            (v["pick"].clone(), v["reason"].clone())
+        };
+        assert_eq!(
+            why(Denial::HarnessMismatch),
+            (json!("combo_unusable"), json!("harness_mismatch"))
+        );
+        assert_eq!(
+            why(Denial::WrongOperator),
+            (json!("combo_unusable"), json!("wrong_operator"))
+        );
     }
 }

@@ -905,8 +905,8 @@ describe('system.threadCredential', () => {
   it('정함·바꿈을 앱 언어로 적고 기록 줄로 그린다', () => {
     const ko = translator('ko');
     const en = translator('en');
-    expect(systemText(line('system.threadCredential.set'), accounts, ko)).toContain('helper 의 자격을 「team key」(으)로 정했다');
-    expect(systemText(line('system.threadCredential.changed'), accounts, en)).toContain('changed helper\'s credential');
+    expect(systemText(line('system.threadCredential.set'), accounts, ko)).toContain('helper 의 연결을 「team key」(으)로 정했다');
+    expect(systemText(line('system.threadCredential.changed'), accounts, en)).toContain('changed helper\'s connection');
     expect(systemLineShape(line('system.threadCredential.set'))).toBe('record');
   });
 });

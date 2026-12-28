@@ -284,10 +284,14 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/card_work.rs", 1, 0, 0),
         // 카드에 적힌 일의 시킨 사람을 읽기만 한다 — 단계별로 누를 사람을 정하는 판정.
         ("src/core/decide_stage.rs", 1, 0, 0),
-        // 턴의 일을 시킨 사람을 읽기만 한다 — 7일 도구 허가를 시킨 사람별로 가를 때.
-        ("src/core/grant_key.rs", 1, 0, 0),
-        // 같은 감시의 앞 깨움을 닫을 때 같은 일의 것인지 견주기만 한다.
-        ("src/core/pr_watch_status.rs", 1, 0, 0),
+        // 끝난 임대의 일을 읽기만 한다 — 시킨 사람을 찾아 다른 사람의 글을 센다(+ 권한 목록).
+        ("src/core/others_spoke.rs", 2, 0, 0),
+        // 읽기만 한다 — 7일 허가를 시킨 사람별로 가를 때: 턴의 일을 시킨 사람, 일이 비었는지(도구만), 머지 허가(임대 id 로), 권한 목록.
+        ("src/core/grant_key.rs", 4, 0, 0),
+        // 턴이 사람의 일에서 이어졌는지(채널 도구 허가를 실을지)와 일이 비었는지(「이번 턴만」 예외) 읽기만 한다.
+        ("src/core/tool_work_judge.rs", 3, 0, 0),
+        // 읽기만 한다 — 같은 감시의 앞 깨움을 닫을 때 같은 일의 것인지 견주기 하나, 감시를 시킨 사람 찾기 하나.
+        ("src/core/pr_watch_status.rs", 2, 0, 0),
         // 같은 글의 깨움에 합칠 때(`MERGE_SQL`) + 권한 목록.
         ("src/core/wake_only.rs", 2, 1, 0),
         // 뿌리 일을 깨움에 적기(`OPEN_ROOTS_SQL`) 하나, 카드의 일(`NOTE_CARD_SQL`) 하나, 감시의 갈래(`ARM_WATCH_SQL`) 넣기·바꾸기, 한도 대기의 일 비우기
@@ -295,6 +299,8 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/wake_origin.rs", 30, 3, 2),
         // 같이 넣기·단독 넣기, 사유 바꾸기.
         ("src/core/wake_write.rs", 3, 1, 2),
+        // push 기록 — 임대의 일을 읽기만 한다.
+        ("src/core/work_push.rs", 1, 0, 0),
     ];
     let got: BTreeMap<String, (usize, usize, usize)> = src_flat()
         .into_iter()

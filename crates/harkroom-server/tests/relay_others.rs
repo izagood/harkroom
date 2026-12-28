@@ -4,7 +4,7 @@ mod common;
 
 use axum::http::Method;
 use harkroom_server::auth::{AuthPools, hash_token};
-use harkroom_server::core::relay_others::{Gate, gate};
+use harkroom_server::core::relay_others::{Gate, Mode, gate};
 use harkroom_server::core::{agent_secret_reveal, secret_writes, switches};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -85,7 +85,8 @@ async fn the_lease_says_whose_work_it_is() {
         lease(None).await,
     );
     let ready = json!({"relayReady": true});
-    let ask = async |l: &str, b: &serde_json::Value| gate(p, &bot, &op, l, b).await.unwrap();
+    let ask =
+        async |l: &str, b: &serde_json::Value| gate(p, Mode::Relay, &bot, &op, l, b).await.unwrap();
     assert_eq!(ask(&mine, &ready).await, Gate::Plain);
     assert_eq!(ask(&mine, &json!({})).await, Gate::Plain);
     assert_eq!(ask(&theirs, &ready).await, Gate::Ask(Some(other.clone())));
@@ -99,9 +100,17 @@ async fn the_lease_says_whose_work_it_is() {
             assert_eq!(ask(l, &b).await, Gate::Refuse, "{b}");
         }
     }
+    for b in [&ready, &json!({})] {
+        let no_key = async |l: &str| gate(p, Mode::Refuse, &bot, &op, l, b).await.unwrap();
+        assert_eq!(no_key(&mine).await, Gate::Plain);
+        assert_eq!(no_key(&theirs).await, Gate::NoKey);
+        assert_eq!(no_key(&unknown).await, Gate::NoKey);
+    }
     // 다른 에이전트·오퍼레이터의 임대는 여기서 가르지 않는다(뒤에서 lease_invalid).
     assert_eq!(
-        gate(p, &other, &op, &theirs, &ready).await.unwrap(),
+        gate(p, Mode::Relay, &other, &op, &theirs, &ready)
+            .await
+            .unwrap(),
         Gate::Plain
     );
 }
@@ -313,4 +322,94 @@ async fn a_local_line_answers_only_the_owners_turn() {
             "{b}"
         );
     }
+
+    // ── `refuse`: 키 줄(기기 로컬·서버 키)은 소유자가 시킨 턴에만 답하고, 풀 줄은 그대로다.
+    let flip = async |v: &str| {
+        one(
+            p,
+            "update switch_value set value = $1 where key = 'HARKROOM_RELAY_OTHERS' and scope = 'all' returning key",
+            &[Some(v)],
+        )
+        .await;
+        switches::reload(p).await.unwrap();
+    };
+    let secret = one(
+        p,
+        "insert into secret(name, kind, owner_account_id) values ('rl-key', 'text', $1::uuid) returning id::text",
+        &[Some(&owner)],
+    )
+    .await;
+    let link = one(
+        p,
+        "insert into exec_key_link(name, base_url, secret_id, secret_name, created_by) \
+         values ('rl-key', 'https://llm.example.com/v1', $1::uuid, 'rl-key', $2::uuid) returning id::text",
+        &[Some(&secret), Some(&owner)],
+    )
+    .await;
+    let key = one(
+        p,
+        "insert into exec_credential(name, kind, harnesses, key_link_id) \
+         values ('rl-key', 'key', array['claude-code'], $1::uuid) returning id::text",
+        &[Some(&link)],
+    )
+    .await;
+    one(
+        p,
+        "insert into secret_grant(secret_id, agent_id, granted_by) values ($1::uuid, $2::uuid, $3::uuid) returning secret_id::text",
+        &[Some(&secret), Some(&bot), Some(&owner)],
+    )
+    .await;
+    one(
+        p,
+        "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by) \
+         values ($1::uuid, $2::uuid, false, 2, 1, $3::uuid) returning agent_id::text",
+        &[Some(&bot), Some(&key), Some(&owner)],
+    )
+    .await;
+    let opened = async || {
+        one(
+            p,
+            "select count(*)::text from secret_access_log where secret_id = $1::uuid",
+            &[Some(&secret)],
+        )
+        .await
+    };
+    // 소유자 턴의 답은 세 값에서 글자까지 같다. 키 줄은 값 판이 없어 값 사슬 끝의 거절까지 간다.
+    let mut answers = vec![];
+    for v in ["off", "refuse", "on"] {
+        flip(v).await;
+        let mut row = vec![];
+        for (name, l) in [("local", &local), ("pool", &line), ("key", &key)] {
+            row.push(ask_at(&base, &format!("{v}-mine-{name}"), Some(&owner), Some(l)).await);
+        }
+        row.push(ask_at(&bare, &format!("{v}-mine-bare"), Some(&owner), None).await);
+        answers.push(row);
+    }
+    assert_eq!(answers[0], answers[1]);
+    assert_eq!(answers[0], answers[2]);
+    assert_eq!(answers[0][2].1["error"]["code"], "no_value");
+    // 꺼져 있으면 남의 턴도 소유자 턴과 같은 답이다.
+    flip("off").await;
+    for (name, l, want) in [("local", &local, 0), ("pool", &line, 1), ("key", &key, 2)] {
+        let got = ask_at(&base, &format!("off-theirs-{name}"), Some(&other), Some(l)).await;
+        assert_eq!(got, answers[0][want], "{name}");
+    }
+
+    flip("refuse").await;
+    let before = opened().await;
+    assert_ne!(before, "0", "소유자 턴은 값 사슬을 지났다");
+    let refused = (403, json!("key_owner_only"));
+    for (who_name, who) in [("theirs", Some(other.as_str())), ("unknown", None)] {
+        for (name, l) in [("local", &local), ("key", &key)] {
+            let (s, b) = ask_at(&base, &format!("no-{who_name}-{name}"), who, Some(l)).await;
+            assert_eq!((s, b["error"]["code"].clone()), refused, "{name} {b}");
+            assert!(b.get("kind").is_none() && b.get("relay").is_none(), "{b}");
+        }
+        let got = ask_at(&base, &format!("no-{who_name}-pool"), who, Some(&line)).await;
+        assert_eq!(got, answers[0][1]);
+        // 자격 고르기가 꺼진 서버도 「길 없음」이 아니라 거절이다.
+        let (s, b) = ask_at(&bare, &format!("no-{who_name}-bare"), who, None).await;
+        assert_eq!((s, b["error"]["code"].clone()), refused, "{b}");
+    }
+    assert_eq!(opened().await, before, "거절한 턴이 비밀을 풀었다");
 }

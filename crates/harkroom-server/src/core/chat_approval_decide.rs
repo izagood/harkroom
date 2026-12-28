@@ -4,6 +4,7 @@
 //! 소유자 알림(B4e)까지 버튼과 같다. 글은 이미 커밋됐으므로 코어가 `HandToTs` 를 돌려도 TS 로 넘길 수 없다 — 그때는
 //! 「결정하지 못했다(failed)」로 안내한다(기동 스위치 [`super::msg_post::ChatDecideSwitches::all_on`] 이 켜졌으면 드문 꼴).
 
+use super::approval_line::MODE_TURN;
 use super::ask::AskState;
 use super::chat_approval_parse::{ChatAction, ChatApprovalParse};
 use super::chat_approval_pick::{Candidate, ChatTarget, PostedMsg, Refusal};
@@ -11,6 +12,7 @@ use super::decide_approve::{ApproveArgs, ApproveOutcome};
 use super::decide_core::{ChatVia, DenyArgs, DenyOutcome, channel_visible_conn};
 use super::decide_merge_once::Once;
 use super::decide_routes::{approve_then_answer, deny_then_answer};
+use super::permission_card::{offers, offers_standing};
 use serde_json::Value;
 
 /// TS `Outcome` — 카드 하나의 결말.
@@ -88,6 +90,16 @@ fn once_for_chat(once: Option<&Value>, ci_word: bool) -> Result<Once, Refusal> {
         head_sha,
         failed_checks,
     })
+}
+
+/// 글 「승인」이 도구 카드에서 고르는 선택지. 한 번만이라고 쓴 글(`once_word`)은 [이번 턴만]으로만 정하고, 카드에 그것이 없으면
+/// 고르지 않는다.
+fn tool_option(options: Option<&Value>, once_word: bool) -> Option<&'static str> {
+    if offers(options, "approve_turn") && (once_word || !offers_standing(options)) {
+        Some("approve_turn")
+    } else {
+        (!once_word).then_some("approve_new_mandate")
+    }
 }
 
 /// TS `decideOne`.
@@ -169,7 +181,10 @@ pub async fn decide_one(
     } else if c.kind == "command" {
         ("approve_once", None)
     } else {
-        ("approve_new_mandate", None)
+        match tool_option(c.options.as_ref(), parsed.once_word) {
+            Some(o) => (o, None),
+            None => return Ok(no(c, Refusal::Failed)),
+        }
     };
     let Some(pool) = st.approve.as_ref() else {
         return Ok(no(c, Refusal::Failed));
@@ -194,7 +209,11 @@ pub async fn decide_one(
             c: c.clone(),
             r: Ok(Done {
                 grant_expires_at,
-                grant_mode,
+                grant_mode: if option == "approve_turn" {
+                    Some(MODE_TURN)
+                } else {
+                    grant_mode
+                },
                 denied: false,
             }),
         },
@@ -219,6 +238,28 @@ mod tests {
             Refusal::MergeNoMandate
         );
         assert_eq!(refusal_by_code("forbidden"), Refusal::Failed);
+    }
+
+    #[test]
+    fn a_word_picks_what_the_tool_card_offers() {
+        let card = |ids: &[&str]| json!(ids.iter().map(|i| json!({ "id": i })).collect::<Vec<_>>());
+        let pick = |ids: &[&str], once| tool_option(Some(&card(ids)), once);
+        for once in [false, true] {
+            assert_eq!(pick(&["approve_turn", "deny"], once), Some("approve_turn"));
+        }
+        for standing in ["approve_mandate", "approve_new_mandate", "approve"] {
+            assert_eq!(
+                pick(&[standing, "approve_turn", "deny"], false),
+                Some("approve_new_mandate")
+            );
+            assert_eq!(
+                pick(&[standing, "approve_turn", "deny"], true),
+                Some("approve_turn")
+            );
+            assert_eq!(pick(&[standing, "deny"], true), None);
+        }
+        assert_eq!(tool_option(None, false), Some("approve_new_mandate"));
+        assert_eq!(tool_option(None, true), None);
     }
 
     #[test]
