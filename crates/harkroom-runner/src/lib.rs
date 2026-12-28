@@ -64,6 +64,7 @@ pub mod lane_guard;
 pub mod lane_sandbox;
 pub mod lane_version;
 pub mod link;
+pub mod link_secrets;
 pub mod local_clock;
 pub mod mcp;
 pub mod memory_cache;

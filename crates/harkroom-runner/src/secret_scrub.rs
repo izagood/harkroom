@@ -117,26 +117,24 @@ fn scrub_bytes(data: &[u8], needles: &[String]) -> (Vec<u8>, usize) {
     let mut out = data.to_vec();
     for n in needles {
         let n = n.as_bytes();
-        if n.is_empty() || out.len() < n.len() {
+        if n.is_empty() {
+            continue;
+        }
+        // 러너가 여럿이면 바늘이 수십 개다 — 바이트마다 견주지 않고 memmem 으로 찾는다(대부분은 한 번도 없다).
+        let hits: Vec<usize> = memchr::memmem::find_iter(&out, n).collect();
+        if hits.is_empty() {
             continue;
         }
         let mut next = Vec::with_capacity(out.len());
-        let mut i = 0;
-        let mut hit = 0;
-        while i < out.len() {
-            if out[i..].starts_with(n) {
-                next.extend_from_slice(SCRUB_MASK.as_bytes());
-                i += n.len();
-                hit += 1;
-            } else {
-                next.push(out[i]);
-                i += 1;
-            }
+        let mut from = 0;
+        for at in &hits {
+            next.extend_from_slice(&out[from..*at]);
+            next.extend_from_slice(SCRUB_MASK.as_bytes());
+            from = at + n.len();
         }
-        if hit > 0 {
-            replaced += hit;
-            out = next;
-        }
+        next.extend_from_slice(&out[from..]);
+        replaced += hits.len();
+        out = next;
     }
     (out, replaced)
 }
@@ -303,15 +301,45 @@ fn scrub_path_at(
     }
 }
 
-/// 정본 `turnKeyNeedles` — 턴 열쇠 값들의 바늘.
-pub fn turn_key_needles(values: &[&str]) -> Vec<String> {
-    let mut all: BTreeSet<String> = BTreeSet::new();
-    for v in values {
-        all.extend(scrub_needles(v.as_bytes()));
+/// 가리기([`scrub_path`])가 다시 쓸 수 있는 파일마다 `f` 를 부른다 — 심링크는 따라가지 않고, 깊이·크기 상한도 같다.
+pub fn visit_record_files(path: &Path, f: &mut dyn FnMut(&Path)) {
+    visit_at(path, f, 0);
+}
+
+fn visit_at(path: &Path, f: &mut dyn FnMut(&Path), depth: usize) {
+    let Ok(info) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if info.file_type().is_file() {
+        if info.len() <= SCRUB_MAX_FILE_BYTES {
+            f(path);
+        }
+    } else if info.file_type().is_dir()
+        && depth < SCRUB_MAX_DEPTH
+        && let Ok(rd) = fs::read_dir(path)
+    {
+        for e in rd.flatten() {
+            visit_at(&e.path(), f, depth + 1);
+        }
     }
+}
+
+/// 여러 값의 바늘을 합친다(긴 것부터).
+pub fn needles_of<'a>(values: impl IntoIterator<Item = &'a [u8]>) -> Vec<String> {
+    merge_needles(values.into_iter().map(scrub_needles))
+}
+
+/// 바늘 목록들을 겹침 없이 합친다(긴 것부터).
+pub fn merge_needles(lists: impl IntoIterator<Item = Vec<String>>) -> Vec<String> {
+    let all: BTreeSet<String> = lists.into_iter().flatten().collect();
     let mut v: Vec<String> = all.into_iter().collect();
     v.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     v
+}
+
+/// 정본 `turnKeyNeedles` — 턴 열쇠 값들의 바늘.
+pub fn turn_key_needles(values: &[&str]) -> Vec<String> {
+    needles_of(values.iter().map(|v| v.as_bytes()))
 }
 
 /// 정본 `scrubTurnKeys` — 턴이 끝난 뒤 기록 경로마다 턴 열쇠를 가린다. 실패는 턴을 실패로 만들지 않는다(로그만).

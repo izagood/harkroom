@@ -10,6 +10,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::config::TURN_SECRETS_DIR_ENV;
+use crate::link_secrets::LinkSecrets;
 use crate::provider_lane::LaneFileError;
 use crate::pty::AttentionKind;
 use crate::pty_turn::{
@@ -69,6 +71,13 @@ pub fn assemble_attempt<'a>(
             pat,
             turn_key_values,
             lease_dir,
+            link: LinkSecrets::read(
+                pat,
+                mcp.runner_env
+                    .get(TURN_SECRETS_DIR_ENV)
+                    .filter(|d| !d.is_empty())
+                    .map(Path::new),
+            ),
         },
         turn,
     })

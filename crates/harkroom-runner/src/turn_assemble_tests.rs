@@ -88,6 +88,27 @@ fn assemble_claude_with_keys() {
     assert!(src.exists(), "기본 설정은 그대로");
 }
 
+/// 러너 env 의 턴 비밀 뿌리에서 장부 자리를 짓는다 — 이 러너와 다른 러너의 링크 비밀이 가림 재료에 든다.
+#[test]
+fn assemble_reads_link_secrets_from_the_runner_env() {
+    let t = tmp("link");
+    let src = source(&t.0);
+    let (own, other) = ("o".repeat(32), "p".repeat(32));
+    std::fs::create_dir_all(t.0.join("operator")).unwrap();
+    std::fs::write(
+        t.0.join("operator").join("runners-v1.json"),
+        serde_json::json!({"version": 1, "runners": [{"linkSecret": other}]}).to_string(),
+    )
+    .unwrap();
+    let env = BTreeMap::from([(
+        TURN_SECRETS_DIR_ENV.to_string(),
+        t.0.join("turn-secrets").to_string_lossy().into_owned(),
+    )]);
+    let a = assemble_attempt(&mcp(&t.0, &src, &env, true), Some("m1"), &own, None).unwrap();
+    let n = a.secrets.link.needles();
+    assert!(n.contains(&own) && n.contains(&other));
+}
+
 /// 열쇠를 맡길 길이 없으면 열쇠·열쇠 가림 재료가 없고 기본 설정을 쓴다.
 #[test]
 fn assemble_without_keys_uses_base_config() {

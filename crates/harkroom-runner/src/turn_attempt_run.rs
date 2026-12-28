@@ -458,6 +458,7 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
         // 띄우는 자리에서 감시용 가림 목록을 지을 재료(값은 이 시도의 조립에서만 온다).
         let notice_keys = secrets.turn_key_values.clone();
         let notice_lease = secrets.lease_dir.clone();
+        let notice_link = secrets.link.clone();
         let pat = self.pat;
         let input = AttemptInput {
             plan: launch,
@@ -475,8 +476,9 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
                 let lane_env = spawn_lane_env.unwrap_or(launch_env);
                 // 마운트 뒤(띄우기 직전)에 짓는다 — 비밀 단계가 이 닫개보다 먼저 돈다.
                 let keys_ref: Vec<&str> = notice_keys.iter().map(String::as_str).collect();
-                let notice =
-                    TurnSecrets::build(pat, &keys_ref, notice_lease.as_deref()).notice_secrets();
+                let notice = TurnSecrets::build(pat, &keys_ref, notice_lease.as_deref())
+                    .with_link(&notice_link)
+                    .notice_secrets();
                 parts.borrow_mut().spawn(
                     SpawnArgs {
                         turn_id: &spawn_turn_id,

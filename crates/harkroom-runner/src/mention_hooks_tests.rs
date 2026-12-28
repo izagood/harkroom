@@ -343,6 +343,35 @@ fn conclusion_scrub_walks_the_session_side_folder() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// 결말 가리기는 러너 링크 비밀도 본다 — 장부의 값(값만 뽑은 출력)과 이름표가 붙은 값. 마운트한 비밀이 없어도 돈다.
+#[test]
+fn conclusion_scrub_masks_runner_link_secrets() {
+    let root = std::env::temp_dir().join(format!("hk-lease-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (listed, unlisted) = ("q".repeat(32), "r".repeat(32));
+    std::fs::create_dir_all(root.join("operator")).unwrap();
+    std::fs::write(
+        root.join("operator").join("runners-v1.json"),
+        serde_json::json!({"version": 1, "runners": [{"linkSecret": listed}]}).to_string(),
+    )
+    .unwrap();
+    let rec = root.join("s.jsonl");
+    std::fs::write(&rec, format!("{listed} \"linkSecret\":\"{unlisted}\"")).unwrap();
+
+    let n = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let book = beating_book(n, Some(root.join("turn-secrets")));
+    let op = Operator::default();
+    let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1);
+    h.lease_issued("m1", lease_of("l1"));
+    book.note_transcript("m1", rec.clone());
+    h.release_lease();
+    assert_eq!(
+        std::fs::read_to_string(&rec).unwrap(),
+        "*** \"linkSecret\":\"***\""
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// T3a: 그 멘션의 임대 폴더는 받은 임대(`Held`)이고 id 가 안전할 때만 — 거절·다른 멘션·이상한 id·뿌리 없음은 `None`.
 #[test]
 fn lease_dir_only_for_held_cause_with_safe_id() {

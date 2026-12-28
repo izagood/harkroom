@@ -135,6 +135,7 @@ dependencies = [
  "harkroom-proto",
  "harkroom-screen",
  "libc",
+ "memchr",
  "regex",
  "serde",
  "serde_json",
