@@ -1658,6 +1658,201 @@ async fn a_later_stop_below_the_thread_blanks_the_sweep() {
     assert_eq!(x.sweep(&head).await, None);
 }
 
+/// 목적 다시 알림이 보는 멈춤의 도우미.
+impl World {
+    async fn person_stop_line(&self, who: &Account, detail: Value, ago: &str) {
+        self.run(
+            "insert into audit_log (action, target, detail, at) \
+             values ('agent.turn.canceled', $1, $2::jsonb, now() - $3::interval)",
+            &[&who.id, &detail.to_string(), ago],
+        )
+        .await;
+    }
+
+    /// bot 이 자기가 넘긴 일을 스스로 거뒀다(`turn.cancel`).
+    async fn take_back(&self, work: &str) {
+        self.run(
+            "with k as (update auth_work set canceled_at = now(), canceled_by_account_id = $2::uuid, canceled_via = 'delegator_stop' \
+                         where id = $1::uuid returning delegation_id) \
+             update team_delegation_item set outcome = 'canceled', closed_at = now() where delegation_id = (select k.delegation_id from k)",
+            &[work, &self.bot.id],
+        )
+        .await;
+    }
+}
+
+/// 담당이 스스로 거둔 하위 일은, 그 뒤에 같은 사람이 카드에 답했으면 멈춤으로 세지 않는다.
+#[tokio::test]
+async fn a_piece_taken_back_is_no_stop_once_the_person_answers() {
+    let Some(x) = world().await else { return };
+    let (head, root, l, _, child) = x.handed().await;
+    let early = x.ask(&head, &head).await;
+    x.answer(&early, &x.a.0.id).await;
+    x.take_back(&child).await;
+    assert_eq!(x.sweep(&head).await, None, "answered before");
+    let card = x.ask(&head, &head).await;
+    assert_eq!(x.sweep(&head).await, None, "not answered");
+    x.answer(&card, &x.a.0.id).await;
+    x.end(&l).await;
+    assert_eq!(x.sweep(&head).await, Some(root.clone()));
+    // 거둔 일 자체는 멈춘 채다.
+    assert_eq!(x.canceled(&child).await, Some(true));
+
+    // 하나씩 어긋나면 비운다 — 되돌리면 다시 잇는다.
+    let second = x.agent_named("aw-second").await;
+    let third = agent(&x.pool, "aw-third", &x.a.0).await;
+    let ask = |path: &str, v: &str| {
+        format!(
+            "update message set meta = jsonb_set(meta, '{path}', '{v}') where id = $1::uuid and $2::uuid is not null"
+        )
+    };
+    let of_card = |set: &str| {
+        format!("update message set {set} where id = $1::uuid and $2::uuid is not null")
+    };
+    let of_work = |set: &str| {
+        format!("update auth_work set {set} where id = $2::uuid and $1::uuid is not null")
+    };
+    let of_item = |set: &str| {
+        format!(
+            "update team_delegation_item set {set} where $1::uuid is not null \
+                and delegation_id = (select k.delegation_id from auth_work k where k.id = $2::uuid)"
+        )
+    };
+    let off = format!(
+        "update account set last_off_at = now() where id = '{}' and $1::uuid is not null and $2::uuid is not null",
+        second.id
+    );
+    let mut cases: Vec<(&str, String)> = vec![
+        (
+            "someone else answered",
+            ask("{ask,answeredBy}", &format!("\"{}\"", x.b.0.id)),
+        ),
+        ("in bulk", ask("{ask,answeredVia}", "\"bundle_bulk\"")),
+        ("a mirror", ask("{ask,mirrorOf}", "\"x\"")),
+        ("card deleted", of_card("deleted_at = now()")),
+        (
+            "another agent's card",
+            of_card(&format!("author_id = '{}'", third.id)),
+        ),
+        ("in another thread", of_card("thread_root_id = null")),
+        ("stopped by a person", of_work("canceled_via = 'turn_stop'")),
+        (
+            "by another agent",
+            of_work(&format!("canceled_by_account_id = '{}'", third.id)),
+        ),
+        (
+            "stopped again after",
+            of_work("canceled_at = now() + interval '1 minute'"),
+        ),
+        (
+            "ended after",
+            of_item("closed_at = now() + interval '1 minute'"),
+        ),
+        ("timed out", of_item("outcome = 'timeout'")),
+        (
+            "closed by the lead",
+            of_item("outcome = 'closed', closed_reason = 'delegator_close'"),
+        ),
+        ("delegate was off", off),
+        (
+            "a permission request points at it",
+            format!(
+                "insert into permission_request (agent_id, kind, target, reason, channel_id, thread_root_id, expires_at, card_message_id) \
+                 select '{}', 'tool', 'Bash(ls -l:*)', 'r', '{}', '{}', now(), $1::uuid where $2::uuid is not null",
+                x.bot.id, x.ch, head
+            ),
+        ),
+    ];
+    for k in [
+        "permissionRequest",
+        "permissionMirror",
+        "mergeDenial",
+        "loopStall",
+    ] {
+        cases.push((k, ask(&format!("{{{k}}}"), "{}")));
+    }
+    for (name, sql) in cases {
+        let mut tx = x.pool.begin().await.unwrap();
+        let sweep = async |c: &mut sqlx::PgConnection| {
+            wake_origin::recalled(c, &x.bot.id, &head, Reminder::Sweep, Some(&head), None).await
+        };
+        assert_eq!(sweep(&mut tx).await, Some(root.clone()), "before {name}");
+        let done = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(&card)
+            .bind(&child)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(done.rows_affected(), 1, "{name}");
+        assert_eq!(sweep(&mut tx).await, None, "{name}");
+        tx.rollback().await.unwrap();
+    }
+
+    // 다른 스레드로 넘긴 일을 거둔 것도 같다. 그 담당의 턴을 거기서 사람이 멈춘 기록이 있으면 비운다.
+    let far = x.say(&x.b, None, "elsewhere").await;
+    let (m, mine, l) = x.started(&x.a, Some(&head)).await;
+    let there = x
+        .call(&x.bot, Some(&m), &x.ch, &far, "aw-second", "report")
+        .await;
+    let below = x.stamped(&there, &second, "team_delegated").await.unwrap();
+    x.take_back(&below).await;
+    let card = x.ask(&head, &m).await;
+    x.answer(&card, &x.a.0.id).await;
+    x.end(&l).await;
+    assert_eq!(x.sweep(&head).await, Some(mine));
+    x.person_stop_line(
+        &second,
+        json!({ "channelId": x.ch, "threadRootId": far, "mode": "mention" }),
+        "0 seconds",
+    )
+    .await;
+    assert_eq!(x.sweep(&head).await, None);
+}
+
+/// 이을 일이 선 뒤에 그 스레드에서 사람이 턴을 멈춘 기록이 있으면 비운다. 새로 시키면 다시 잇는다.
+#[tokio::test]
+async fn a_stop_recorded_only_in_the_audit_blanks_the_sweep() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (other, _, l) = x.started(&x.a, None).await;
+    x.end(&l).await;
+    let (head, root, l) = x.started(&x.a, None).await;
+    x.end(&l).await;
+    let line = |mode: Option<&str>, thread: &str, via: Option<&str>| {
+        let mut d = json!({ "channelId": x.ch, "threadRootId": thread });
+        for (k, v) in [("mode", mode), ("via", via)] {
+            if let Some(v) = v {
+                d[k] = json!(v);
+            }
+        }
+        d
+    };
+    // 앞선 멈춤, 다른 스레드의 멈춤, 넘긴 에이전트의 멈춤, 사람이 연 터미널.
+    x.person_stop_line(&x.bot, line(Some("mention"), &head, None), "1 hour")
+        .await;
+    x.person_stop_line(&x.bot, line(Some("mention"), &other, None), "0 seconds")
+        .await;
+    x.person_stop_line(&second, line(None, &head, Some("delegator")), "0 seconds")
+        .await;
+    x.person_stop_line(&x.bot, line(Some("terminal"), &head, None), "0 seconds")
+        .await;
+    assert_eq!(x.sweep(&head).await, Some(root));
+    assert_eq!(x.sweep(&other).await, None);
+    for (who, detail) in [
+        (&x.bot, line(Some("mention"), &head, None)),
+        (&x.bot, line(Some("mention"), &head, Some("requester"))),
+        (&second, line(None, &head, Some("cancel_down"))),
+        (&x.bot, json!({ "channelId": x.ch })),
+        (&x.bot, json!({})),
+    ] {
+        let (_, newer, l) = x.started(&x.a, Some(&head)).await;
+        x.end(&l).await;
+        assert_eq!(x.sweep(&head).await, Some(newer));
+        x.person_stop_line(who, detail.clone(), "0 seconds").await;
+        assert_eq!(x.sweep(&head).await, None, "{detail}");
+    }
+}
+
 /// 담당 에이전트가 그 뒤에 꺼졌으면 비운다. 다시 켜도 그 앞의 일은 그대로다.
 #[tokio::test]
 async fn an_agent_turned_off_later_blanks_the_sweep() {
