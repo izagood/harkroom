@@ -4011,6 +4011,7 @@ export const ko = {
   'elsewhere.open': "스레드 열기",
   'elsewhere.openAria': "{name}의 작업 스레드 열기",
   'elsewhere.more': "{n}개 더 보기",
+  'elsewhere.less': "접기",
   'elsewhere.wait.agent': "맡은 일이 남음, 지금은 쉬는 중",
   'elsewhere.wait.checks': "CI를 기다리는 중",
   'elsewhere.wait.checksFailed': "CI 실패, 고치기를 기다리는 중",
