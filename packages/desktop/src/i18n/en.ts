@@ -4261,6 +4261,7 @@ export const en = {
    */
   'message.summary.label': '{count}',
   'message.summary.labelWithState': '{state}, {count}',
+  'message.summary.labelWithPlanBlocked': '{label}, {n} blocked in plan',
   'message.summary.labelWithTime': '{count}, last reply {time}',
   'message.summary.labelWithStateAndTime': '{state}, {count}, last reply {time}',
   /**
@@ -4677,6 +4678,11 @@ export const en = {
   'speech.progress.expand': {
     one: 'Show {count} line',
     other: 'Show {count} lines',
+  },
+  /** 옆에 상태 낱말이 없을 때 — 무엇의 줄인지 여기서 말한다. */
+  'speech.progress.expandLog': {
+    one: '{count} progress line',
+    other: '{count} progress lines',
   },
   'speech.progress.collapse': 'Collapse',
 
@@ -7248,6 +7254,7 @@ export const en = {
   'mcpServers.remote.unknown': 'status unknown — this device hasn\'t reported its MCP status yet',
   'mcpServers.remote.offline': 'offline',
   'mcpServers.remote.silent': 'No status from: {devices}',
+  'mcpServers.remote.silentAgents': { one: 'on for {count} agent', other: 'on for {count} agents' },
   'mcpServers.remote.offlineAt': 'offline · last seen {time}',
   'mcpServers.slots.title': '{name} is already signed in as you on {host}',
   'mcpServers.slots.why': 'Signing in on this Mac too with the same OAuth app (Client ID {tail}) makes two tokens. This service keeps only a few tokens alive per person and app, so on refresh they can push each other out and one side drops.',
