@@ -11662,11 +11662,13 @@ impl World {
     /// 교착을 남보다 먼저 알아채는 연결들 — 서로 물면 늘 이쪽이 끊긴다. 끊긴 정리는 통째로 되돌아가므로 결과로 드러난다.
     async fn quick(&self) -> PgPool {
         let opts = (*self.pool.connect_options()).clone();
-        // 색인을 쓰지 않아, 순서를 정하지 않은 문장은 표에 놓인 순서로 잠근다.
+        // 색인·해시·병합 조인을 쓰지 않아, 순서를 정하지 않은 문장은 표에 놓인 순서로 잠근다.
         PgPool::connect_with(opts.options([
             ("deadlock_timeout", "50ms"),
             ("enable_indexscan", "off"),
             ("enable_bitmapscan", "off"),
+            ("enable_hashjoin", "off"),
+            ("enable_mergejoin", "off"),
         ]))
         .await
         .unwrap()
@@ -11829,12 +11831,13 @@ async fn closing_several_calls_locks_them_in_the_order_they_were_made() {
     }
     assert!(behind);
 
-    let (out, ()) = x
+    // 감시의 끝이 앞 위임에서 기다리는 사이에 닫는다 — 거꾸로면 감시의 끝이 위임보다 앞의 의무 줄에서 기다려 겹치지 않는다.
+    let ((), out) = x
         .cross(
             HOLD_CALL,
-            &calls[1],
-            x.close_all(&x.bot, &head),
+            &calls[0],
             x.merged(&second, &watch),
+            x.close_all(&x.bot, &head),
         )
         .await;
     assert!(out.contains("closed"), "{out}");
