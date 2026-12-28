@@ -425,6 +425,51 @@ async fn one_delegation_can_have_several_pull_requests() {
     assert_eq!(t.pr(&d, 1).await.unwrap().0, "merged");
 }
 
+/// 읽을 때가 된 것이 한 번에 내줄 수보다 많아도 뒤 번호가 밀리지 않는다 — 앞 것이 다시 때가 되어도 오래 안 읽은 것이 먼저다. push 도 같다.
+#[tokio::test]
+async fn more_than_one_batch_takes_turns() {
+    let Some(t) = T::new("on", true).await else {
+        return;
+    };
+    let root = t.post(None, &t.human).await;
+    let (d, m) = t.call(&root, &t.bot).await;
+    for n in 0..12 {
+        let branch = format!("feat/{n:02}");
+        t.push(&t.bot, &root, &m, Some(&d), &branch, 'a').await;
+    }
+    let mut branches = std::collections::BTreeSet::new();
+    for want in [10, 12] {
+        let got = pr_link::due(&t.pool, &t.bot).await.pushes;
+        assert_eq!(got.len(), 10);
+        branches.extend(got.into_iter().map(|p| p.2));
+        assert_eq!(branches.len(), want, "{branches:?}");
+        t.run(
+            "update delegation_push set looked_at = looked_at - interval '2 minutes'",
+            &[],
+        )
+        .await;
+    }
+
+    t.run(
+        "insert into delegation_pr(delegation_id, scope, number, branch, agent_account_id, requester_account_id, head_sha) \
+         select $1::uuid, 'repo:o/r', n, 'feat/' || lpad((n - 1)::text, 2, '0'), $2::uuid, $3::uuid, repeat('a', 40) from generate_series(1, 12) n",
+        &[&d, &t.bot, &t.human],
+    )
+    .await;
+    let mut numbers = std::collections::BTreeSet::new();
+    for want in [10, 12] {
+        let got = pr_link::due(&t.pool, &t.bot).await;
+        assert_eq!((got.prs.len(), got.pushes.len()), (10, 0));
+        numbers.extend(got.prs.into_iter().map(|p| p.2));
+        assert_eq!(numbers.len(), want, "{numbers:?}");
+        t.run(
+            "update delegation_pr set polled_at = polled_at - interval '2 minutes'",
+            &[],
+        )
+        .await;
+    }
+}
+
 /// 위임을 찾는 길의 차례와, 이으면 안 되는 것.
 #[tokio::test]
 async fn only_the_pushers_own_work_is_linked() {

@@ -111,7 +111,8 @@ const NEWS_SQL: &str = "insert into report_news (delegation_id, kind, subject) \
      on conflict on constraint report_news_once do nothing";
 
 /// 읽을 때가 된 이은 PR 을 집는다 — 집으면서 `polled_at` 을 올려 두 기기가 같이 읽지 않는다. 마지막으로 바뀐 지 6시간 안이면 매번,
-/// 7일 안이면 10분, 그 뒤로는 1시간마다. 내 열린 감시가 있는 PR 은 뺀다.
+/// 7일 안이면 10분, 그 뒤로는 1시간마다. 내 열린 감시가 있는 PR 은 뺀다. 상한을 넘으면 **오래 안 읽은 것부터** 집는다 — 저장소·번호
+/// 차례로 자르면 뒤 번호가 끝없이 밀린다.
 const EVERY: &str = "case when changed_at > now() - interval '6 hours' then interval '55 seconds' \
            when changed_at > now() - interval '7 days' then interval '10 minutes' else interval '1 hour' end";
 
@@ -119,14 +120,15 @@ fn take_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| {
         format!(
-            "update delegation_pr t set polled_at = now() from ( \
-                select distinct on (p.scope, p.number) p.id from delegation_pr p \
+            "update delegation_pr t set polled_at = now() from (select y.id from ( \
+                select distinct on (p.scope, p.number) p.id, p.polled_at, p.linked_at from delegation_pr p \
                  where p.agent_account_id = $1::uuid and p.state = 'open' \
                    and (p.polled_at is null or p.polled_at <= now() - ({EVERY})) \
                    and not exists (select 1 from pr_watch w join pr_watch_subscriber s on s.watch_id = w.id \
                           where w.repo = substr(p.scope, 6) and w.number = p.number and w.state = 'open' and w.expires_at > now() \
                             and s.account_id = $1::uuid) \
-                 order by p.scope, p.number, p.linked_at desc limit $2) x \
+                 order by p.scope, p.number, p.linked_at desc) y \
+                 order by y.polled_at nulls first, y.linked_at, y.id limit $2) x \
               where t.id = x.id \
              returning t.id::text, t.scope, t.number, t.head_sha, t.requester_account_id::text, \
                 (select d.channel_id::text from team_delegation d where d.id = t.delegation_id)"
@@ -134,18 +136,21 @@ fn take_sql() -> &'static str {
     })
 }
 
-/// PR 번호를 아직 모르는 push 를 집는다 — 브랜치마다 마지막 것만, 7일 안의 것만. 처음 10번은 매번, 그 뒤로는 10분마다.
-const TAKE_PUSHES_SQL: &str = "update delegation_push t set looked_at = now(), looks = t.looks + 1 from ( \
+/// PR 번호를 아직 모르는 push 를 집는다 — 브랜치마다 마지막 것만, 7일 안의 것만. 처음 10번은 매번, 그 뒤로는 10분마다. 한 번에 `$2` 개까지,
+/// 오래 안 물은 것부터.
+const TAKE_PUSHES_SQL: &str = "update delegation_push t set looked_at = now(), looks = t.looks + 1 from (select * from ( \
         select distinct on (w.scope, w.branch) q.push_id, q.looked_at, q.looks, w.scope, w.branch, w.head_sha, w.requester_account_id, d.channel_id \
           from work_push w join delegation_push q on q.push_id = w.id join team_delegation d on d.id = q.delegation_id \
          where w.agent_account_id = $1::uuid and w.pushed_at > now() - interval '7 days' \
            and not exists (select 1 from delegation_pr p where p.delegation_id = q.delegation_id and p.scope = w.scope and p.branch = w.branch) \
-         order by w.scope, w.branch, w.pushed_at desc) x \
-      where t.push_id = x.push_id and (x.looked_at is null or x.looked_at <= now() - case when x.looks < 10 \
-              then interval '55 seconds' else interval '10 minutes' end) \
+         order by w.scope, w.branch, w.pushed_at desc) y \
+        where y.looked_at is null or y.looked_at <= now() - case when y.looks < 10 \
+              then interval '55 seconds' else interval '10 minutes' end \
+        order by y.looked_at nulls first, y.push_id limit $2) x \
+      where t.push_id = x.push_id \
      returning t.push_id::text, x.scope, x.branch, x.head_sha, x.requester_account_id::text, x.channel_id::text";
 
-/// 한 번에 내줄 이은 PR 수. 감시와 같은 한 바퀴에 읽히므로 작게 둔다.
+/// 한 번에 내줄 이은 PR 수와 번호를 찾을 push 수(따로 센다). 감시와 같은 한 바퀴에 읽히므로 작게 둔다.
 const TAKE_MAX: i64 = 10;
 
 fn skipped(what: &str, e: &sqlx::Error) {
@@ -273,6 +278,7 @@ async fn due_in(pool: &PgPool, agent: &str) -> sqlx::Result<Due> {
     }
     let pushes: Vec<TakenPush> = sqlx::query_as(TAKE_PUSHES_SQL)
         .bind(agent)
+        .bind(TAKE_MAX)
         .fetch_all(pool)
         .await?;
     for (id, scope, branch, head, asker, channel) in pushes {
