@@ -5979,6 +5979,8 @@ export const ko = {
   'grantPlace.repoUnknown': "알 수 없음",
   'grantPlace.top': "저장소의 맨 위 폴더",
   'grantPlace.until': "허락한 때부터 {span}",
+  'grantPlace.scopeChannel': "이 채널에서",
+  'grantPlace.scopeChannelElsewhere': "원 채널에서",
   'grantPlace.ended': "7일 허락했다",
   'grantPlace.branches.head': "다른 브랜치에도 통한다",
   'grantPlace.branches.why': "이 저장소에 받아 둔 다른 사람의 브랜치에서도 카드 없이 실행된다",

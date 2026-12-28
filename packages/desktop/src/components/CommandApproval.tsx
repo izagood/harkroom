@@ -44,7 +44,7 @@ export function readApproval(src: CardSource): CommandApproval | null {
 }
 
 /** 도구 카드에 7일이 없는 까닭 — 명령 카드는 `approval` 이 말한다. */
-function readToolNoWeek(src: CardSource): NoWeek | null {
+export function readToolNoWeek(src: CardSource): NoWeek | null {
   const from = src.mirror ?? src.request;
   return from?.kind === 'tool' ? NO_WEEK.find((c) => c === from.noWeek) ?? null : null;
 }

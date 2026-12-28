@@ -7797,6 +7797,8 @@ export const en = {
   'grantPlace.repoUnknown': "Unknown",
   'grantPlace.top': "Top folder of the repository",
   'grantPlace.until': "{span} from when you allow it",
+  'grantPlace.scopeChannel': "In this channel",
+  'grantPlace.scopeChannelElsewhere': "In the original channel",
   'grantPlace.ended': "Allowed for 7 days",
   'grantPlace.branches.head': "Works on other branches too",
   'grantPlace.branches.why': "it also runs without a card on other people’s branches checked out in this repository",

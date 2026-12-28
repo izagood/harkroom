@@ -16,7 +16,7 @@ import { DecideWaiting, NoWeekLine, RefusedLine, useCardDecision } from './useCa
 import type { CardWorkState } from './useCardWork';
 import type { DecideCheck } from '../lib/api';
 import type { SectionId } from './settings/sections';
-import { AskerRow, OPTION_WEEK, readApproval, WeekNotes } from './CommandApproval';
+import { AskerRow, OPTION_WEEK, readApproval, readToolNoWeek, WeekNotes } from './CommandApproval';
 import { readPlace } from './GrantPlace';
 
 /**
@@ -51,6 +51,12 @@ export function readCardSource(meta: Record<string, unknown> | undefined): CardS
   const line = validLine(pr.line);
   if (!line) return null;
   return { line, mandate: validMandate(pr.mandate), mirror: null, request: pr };
+}
+
+/** 위치나 도구 카드에 7일이 없는 까닭이 실린 카드 — 서버 그림(`cardUi`)에는 그 칸이 없어 앱 카드로 그린다. */
+export function needsAppCard(meta: Record<string, unknown> | undefined): boolean {
+  const src = readCardSource(meta);
+  return !!src && (!!readPlace(src) || !!readToolNoWeek(src));
 }
 
 /**
@@ -196,7 +202,11 @@ export function LineBox({ line, show, names, omitPr = false, elsewhere = false, 
   // 버튼마다 닿는 데가 다르다 — 둘 이상이면 어느 버튼의 것인지 이름을 붙인다.
   const where = show.flatMap((id) => {
     const chips = scopeChips(limitsOf(id), t, omitPr);
-    if (line.cap === 'tool' && STANDING.includes(id)) chips.push(t(elsewhere ? 'mandateCard.scopeChannelElsewhere' : 'mandateCard.scopeChannel'));
+    if (line.cap === 'tool' && STANDING.includes(id)) {
+      // 위치에 묶인 허락을 「채널 전체」라고 하면 아래의 「이 폴더에서만」과 어긋나게 읽힌다.
+      if (placed) chips.push(t(elsewhere ? 'grantPlace.scopeChannelElsewhere' : 'grantPlace.scopeChannel'));
+      else chips.push(t(elsewhere ? 'mandateCard.scopeChannelElsewhere' : 'mandateCard.scopeChannel'));
+    }
     const name = names?.[id];
     return name && chips.length > 0 ? [`${name}: ${chips.join(' · ')}`] : chips;
   });

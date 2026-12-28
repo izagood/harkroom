@@ -47,6 +47,7 @@ import {
 import { A2uiRowBox, InRowCell } from './A2uiRow';
 import { A2uiImage } from './A2uiImage';
 import { A2uiAudio, A2uiAuthor, A2uiIcon, A2uiListBox, A2uiModalBox, A2uiModalOpenLabel, A2uiTabsBox, A2uiVideo, InModalTrigger } from './A2uiV9';
+import { needsAppCard } from './MandateLineBody';
 import { readMergeDenial } from './MergeDenialPanel';
 import { A2uiChecklist } from './A2uiChecklist';
 import { readPermissionOnce } from './PermissionOncePanel';
@@ -1281,7 +1282,7 @@ export function uiRevOf(editedAt: string | null | undefined): number {
 export function serverCardUi(m: MessageRow): { origin: 'server_choice' | 'server_grant'; ui: unknown[] } | null {
   const origin = readUiOrigin(m);
   const ui = (m as { cardUi?: unknown }).cardUi;
-  if ((origin !== 'server_choice' && origin !== 'server_grant') || !Array.isArray(ui)) return null;
+  if ((origin !== 'server_choice' && origin !== 'server_grant') || !Array.isArray(ui) || needsAppCard(m.meta)) return null;
   return judgeTree(ui, origin).ok ? { origin, ui } : null;
 }
 

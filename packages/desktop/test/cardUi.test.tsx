@@ -121,6 +121,21 @@ describe('server tiers', () => {
     expect(screen.queryByTestId('card-frame')).toBeNull();
   });
 
+  it('a card with a folder, or a tool card with no 7-day option, is drawn by the app', () => {
+    const line = { cap: 'tool', scope: 'Bash(make test)', limits: { approve_turn: { turn: true } } };
+    const place = { repo: 'acme/web', path: 'packages/api' };
+    const drawn = (meta: Record<string, unknown>) => serverCardUi(msg({ meta: { ...askMeta, ...meta }, uiOrigin: 'server_choice', cardUi: askTree })) !== null;
+    const request = (over: Record<string, unknown>) => drawn({ permissionRequest: { kind: 'tool', line, ...over } });
+    const mirror = (over: Record<string, unknown>) => drawn({ permissionMirror: { rootId: 'r1', neutral: false, kind: 'tool', line, ...over } });
+    expect(request({})).toBe(true);
+    expect(mirror({})).toBe(true);
+    expect(request({ place })).toBe(false);
+    expect(request({ noWeek: 'place_unknown' })).toBe(false);
+    expect(mirror({ place })).toBe(false);
+    expect(mirror({ noWeek: 'moves_folder' })).toBe(false);
+    expect(request({ kind: 'command', line: { ...line, cap: 'command' }, place })).toBe(false);
+  });
+
   it('account list fetched only on press', async () => {
     const d = deps();
     const ui = tree([

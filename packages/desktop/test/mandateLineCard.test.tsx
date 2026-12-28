@@ -92,6 +92,7 @@ describe('W4 mandate line card', () => {
       expect(text('week-notes')).toContain('카드 없이 다른 일이 실행될 수 있어');
       expect(text('week-notes')).toContain('다른 브랜치에도 통한다');
       expect(text('mandate-line-limits')).toBe('허락한 때부터 7일');
+      expect(text('mandate-line-where')).toBe('이 채널에서');
       expect(text('ask-option-approve_new_mandate')).toBe('이 명령만 7일 허락');
       expect(document.body.textContent).not.toContain('위임장');
       fireEvent.click(screen.getByTestId('ask-option-approve_new_mandate'));
@@ -140,6 +141,11 @@ describe('W4 mandate line card', () => {
       expect(document.body.textContent).not.toContain('위임장');
       expect(text('grant-place')).toContain('packages/api');
       expect(screen.queryByTestId('mandate-line-limits')).toBeNull();
+      expect(text('mandate-line-where')).toBe('이 채널에서');
+    });
+    it('without a place the tool card still says the whole channel', () => {
+      render(<AskCard message={tool({ place: undefined })} />);
+      expect(text('mandate-line-where')).toBe('이 채널 전체');
     });
     it('allowed for this run only: the 7-day lines go', () => {
       render(<AskCard message={tool({ mandate: MANDATE, status: 'granted' }, ['approve_turn', 'approve_mandate', 'deny'], { answeredWith: 'approve_turn', answeredBy: ME })} />);
@@ -157,6 +163,7 @@ describe('W4 mandate line card', () => {
       render(<AskCard message={card({ options: ['approve_new_mandate', 'deny'], mirror: { rootId: ROOT, neutral: false, kind: 'tool', ownerAccountId: ME, place: PLACE, line: { cap: 'tool', scope: 'Bash(make test)', limits: { approve_new_mandate: { untilMs: DAY7 } } } } })} />);
       expect(text('grant-place')).toContain('acme/web');
       expect(text('ask-option-approve_new_mandate')).toBe('이 명령만 7일 허락');
+      expect(text('mandate-line-where')).toBe('원 채널에서');
     });
   });
   describe('command card with this-run and 7-day buttons', () => {
