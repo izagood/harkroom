@@ -116,12 +116,90 @@ static DENY_FINAL: LazyLock<Regex> = LazyLock::new(|| {
 });
 static CI_WORD: LazyLock<Regex> =
     LazyLock::new(|| re(&format!(r"ci\s*무시|ignore\s*(?:the\s*)?ci(?:$|{NW})")));
-/// 「이번만」·「이번 턴만」·「한 번만」·once 처럼 한 번을 가리키는 말. 넓게 읽는다 — 걸리면 허락이 좁아지기만 한다.
+/// 한 번이나 짧은 동안을 그대로 가리키는 말. 넓게 읽는다 — 걸리면 허락이 좁아지기만 한다.
 static ONCE_WORD: LazyLock<Regex> = LazyLock::new(|| {
     re(&format!(
-        r"이번\s*(?:만|에|엔|은|턴|실행|건만|것만|거만|요청만|(?:한|1)\s*(?:번|건|턴|회)|일\s*회)|이\s*턴|한\s*번(?:[^에]|$)|1\s*번만|(?:1|일)\s*회|(?:지금|오늘)만|(?:^|{NW})(?:once|one[\s-]*time|(?:this|one|single)\s+(?:time|turn|run))(?:$|{NW})"
+        r"이번\s*(?:만|에는|에만|엔|은|턴|실행|(?:한|1)\s*(?:번|건|턴|회)|일\s*회)|이\s*턴|한\s*번(?:[^에]|에만|에\s*한|$)|1\s*번만|(?:1|일)\s*회|(?:한|1)\s*(?:턴|차례)|(?:하나|한\s*[개건]|1\s*[개건])만|(?:지금|오늘)만|오늘\s*(?:하루|까지)|(?:하루|이틀|사흘|(?:^|[^0-9])[1-6]\s*일|(?:[0-9]|한|두|세|몇)\s*(?:분|시간))\s*(?:만|동안|승인|허락)|임시(?:로|\s*(?:승인|허락))|(?:^|{NW})(?:once|one[\s-]*(?:time|off)|single[\s-]*use|(?:this|one|single)\s+(?:time|turn|run)|for\s+now|temporarily|(?:for|just|only)\s+today|today\s+only)(?:$|{NW})"
     ))
 });
+/// 오래 가는 허락을 그대로 가리키는 말 — 있으면 「이 …만」은 기간이 아니라 대상을 좁힌 말로 읽는다.
+static LONG_WORD: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"위임장\s*(?:동안|내내|기간)|(?:(?:^|[^0-9])7\s*일|일주일)\s*(?:동안|간|승인|허락)|(?:for|during)\s+(?:this|the)\s+mandate|(?:7|seven)\s+days",
+    )
+});
+/// 가리키는 말 뒤에 오는 「대상 + 만」·「대상 + 에 한해」(대상은 네 낱말까지). `$1` 이 대상이다.
+static ONLY_THIS_AT: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^\s*((?:[^\t\n\r .,;:!~…]+\s+){0,3}[^\t\n\r .,;:!~…]*?)\s*(?:만(?:$|[^가-힣]|승인|허락|머지|진행|해|요)|에\s*한(?:해|하|정)|한정)",
+    )
+});
+/// 「이번 + 대상(두 낱말까지) + 승인」. `$1` 이 대상이다.
+static THIS_ROUND_AT: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"^\s*((?:[^\t\n\r .,;:!~…]+\s+)?[^\t\n\r .,;:!~…]*?)\s*(?:승인|허락|머지|진행|approve)")
+});
+/// 영어의 「just this …」·「only approve this …」·「this … only」. `$1`·`$2` 가 대상이다.
+static ONLY_THIS_EN: LazyLock<Regex> = LazyLock::new(|| {
+    re(&format!(
+        r"(?:^|{NW})(?:(?:just\s+(?:for\s+)?|only\s+(?:for\s+|approve\s+)?)(?:this|that)(?:$|\s+([a-z]+)|{NW})|(?:this|that)\s+((?:[a-z]+\s+){{0,3}})only(?:$|{NW}))"
+    ))
+});
+/// 오래 가는 허락이 원래 갈리는 범위 — 「이 채널만」은 한 번만이라는 말이 아니다. 에이전트는 넣지 않는다: 오래 가는 허락은 일을 넘겨받은
+/// 다른 에이전트에게도 통해, 「이 에이전트만」보다 넓다.
+const SCOPE_WORDS: [&str; 4] = ["위임장", "채널", "mandate", "channel"];
+const THIS_WORDS: [&str; 7] = ["이번", "요번", "이", "요", "그", "저", "해당"];
+
+fn names_scope(target: &str) -> bool {
+    target
+        .split(is_js_ws)
+        .rfind(|w| !w.is_empty())
+        .is_some_and(|w| SCOPE_WORDS.iter().any(|s| w.starts_with(s)))
+}
+
+/// 한 번만 허락한다는 말이 있는가. 낱말([`ONCE_WORD`])이 없어도 「이·이번 + 대상 + 만」 꼴이면 그렇게 읽는다.
+fn says_once(s: &str) -> bool {
+    if ONCE_WORD.is_match(s) {
+        return true;
+    }
+    if LONG_WORD.is_match(s) {
+        return false;
+    }
+    if ONLY_THIS_EN.captures_iter(s).any(|c| {
+        !c.get(1)
+            .or_else(|| c.get(2))
+            .is_some_and(|m| names_scope(m.as_str()))
+    }) {
+        return true;
+    }
+    let mut prev: Option<char> = None;
+    for (i, c) in s.char_indices() {
+        let starts_word = !prev.is_some_and(char::is_alphanumeric);
+        prev = Some(c);
+        if !starts_word {
+            continue;
+        }
+        for this in THIS_WORDS {
+            let Some(rest) = s[i..].strip_prefix(this) else {
+                continue;
+            };
+            let only = ONLY_THIS_AT.captures(rest).is_some_and(|m| {
+                let target = js_trim(&m[1]);
+                // 「하지만」·「10만」의 「만」은 조사가 아니다.
+                !target.ends_with(|c: char| c == '지' || c.is_ascii_digit()) && !names_scope(target)
+            });
+            // 「이번에 올린 거」의 「이번에」는 때를 가리킬 뿐이다.
+            let round = this.ends_with('번')
+                && !rest.starts_with('에')
+                && THIS_ROUND_AT
+                    .captures(rest)
+                    .is_some_and(|m| !names_scope(&m[1]));
+            if only || round {
+                return true;
+            }
+        }
+    }
+    false
+}
 
 const PICK_END: &str = r"(?:\s*(?:으로|로))?(?:\s*(?:해|해\s*줘|해\s*주세요|가자|갈게|하자|할게|합니다|진행해|진행|부탁해|부탁합니다|부탁드립니다|ㄱㄱ|고고))?(?:요)?";
 static PICK_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
@@ -318,7 +396,7 @@ pub fn parse_chat_approval(body: &str) -> Option<ChatApprovalParse> {
         },
         block,
         ci_word: CI_WORD.is_match(&rest),
-        once_word: ONCE_WORD.is_match(&rest),
+        once_word: says_once(&rest),
     })
 }
 
@@ -551,6 +629,83 @@ mod tests {
             "이거 승인",
             "7일 허락",
             "`이번만` 허락",
+        ] {
+            assert!(!once(s), "{s}");
+        }
+    }
+    #[test]
+    fn once_by_shape() {
+        let once = |s: &str| parse_chat_approval(s).unwrap().once_word;
+        for s in [
+            "이 명령만 승인",
+            "이번 명령만 승인",
+            "이것만 승인",
+            "이거 하나만 승인해줘",
+            "한 턴만 승인",
+            "한 번에 한해 승인",
+            "한 번에 한해서 허락",
+            "이번에 한해 승인",
+            "이번 건 승인",
+            "이번 건은 승인",
+            "이번 요청 승인",
+            "이번 명령 실행 승인",
+            "이번 승인",
+            "2시간 승인",
+            "이번 작업만 승인",
+            "이번 PR만 승인",
+            "이 건만 승인",
+            "이 명령에 한해 승인",
+            "이것만승인",
+            "승인. 이 명령만",
+            "승인, 이것만요",
+            "그 명령만 승인",
+            "해당 명령만 허락",
+            "이 채널의 이 명령만 승인",
+            "이번에 올린 거만 승인",
+            "한 차례만 승인",
+            "1턴만 승인",
+            "임시로 승인",
+            "하루만 승인",
+            "10분만 허락",
+            "한 시간 동안 허락",
+            "single use, approve",
+            "one-off approve",
+            "just this one, approve",
+            "only this command, approve",
+            "this command only: approve",
+            "for now, approve",
+            "이번 배포 승인",
+            "이번 머지 승인",
+            "이 스레드만 승인",
+            "이 에이전트만 승인",
+            "approve only this agent",
+            "only approve this",
+            "only approve this command",
+        ] {
+            assert!(once(s), "{s}");
+        }
+        for s in [
+            "이번에 올린 거 승인",
+            "이번에 승인",
+            "이번에 말한 명령 승인",
+            "이 명령 승인",
+            "이 채널만 승인",
+            "이 위임장만 승인",
+            "이번 위임장 승인",
+            "이번 위임장 동안 승인",
+            "이번 주에 올린 배포 승인",
+            "only approve this channel",
+            "이 위임장 동안 이 명령만 승인",
+            "이 명령만 7일 승인",
+            "일주일 동안 허락",
+            "이거 길지만 승인",
+            "이거 10만 줄이야 승인",
+            "이거 만들어 승인",
+            "임시 파일 지우기 승인",
+            "16일 배포 승인",
+            "approve just for this mandate",
+            "approve only this channel",
+            "this looks fine, approve",
         ] {
             assert!(!once(s), "{s}");
         }
