@@ -489,6 +489,17 @@ abstract class Strings {
   String get permWeekHead;
   String get permWeekRunsFileCode;
   String get permWeekScopeAnyone;
+  String get permPlaceHead;
+  String get permPlaceRepo;
+  String get permPlacePath;
+  String get permPlaceTop;
+  String get permPlaceRepoUnknown;
+  String get permPlaceBranchHead;
+  String get permPlaceBranchWhy;
+  String get permPlaceCodeHead;
+  String get permPlaceCodeWhy;
+  String get permUntilThisRun;
+  String get permUntilWeek;
   String get permNoWeekHead;
   String permWeekScopeAsker(String name);
   String permNoWeekWhy(String code);
@@ -2876,6 +2887,17 @@ Map<String, String> stringsToMap(Strings s) => {
       'permWeekHead': s.permWeekHead,
       'permWeekRunsFileCode': s.permWeekRunsFileCode,
       'permWeekScopeAnyone': s.permWeekScopeAnyone,
+      'permPlaceHead': s.permPlaceHead,
+      'permPlaceRepo': s.permPlaceRepo,
+      'permPlacePath': s.permPlacePath,
+      'permPlaceTop': s.permPlaceTop,
+      'permPlaceRepoUnknown': s.permPlaceRepoUnknown,
+      'permPlaceBranchHead': s.permPlaceBranchHead,
+      'permPlaceBranchWhy': s.permPlaceBranchWhy,
+      'permPlaceCodeHead': s.permPlaceCodeHead,
+      'permPlaceCodeWhy': s.permPlaceCodeWhy,
+      'permUntilThisRun': s.permUntilThisRun,
+      'permUntilWeek': s.permUntilWeek,
       'permNoWeekHead': s.permNoWeekHead,
       'ownerAskSecret': s.ownerAskSecret,
       'ownerAskConnection': s.ownerAskConnection,

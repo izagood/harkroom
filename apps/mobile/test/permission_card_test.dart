@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/api/ask.dart';
@@ -232,6 +233,133 @@ void main() {
     expect(find.textContaining('파일이나 차트의 내용은 확인하지 않았다 — 승인한 뒤에', findRichText: true), findsOneWidget);
     await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', week: false, pr: {'warnings': ['reads_file'], 'approval': approval}))));
     expect(find.textContaining('일부 파일이나 차트는 내용을 확인하지 않았다 — 그 파일이나 차트는', findRichText: true), findsOneWidget);
+  });
+
+  const placed = {'repo': 'acme/web', 'path': 'packages/api'};
+  Finder rich(String s) => find.textContaining(s, findRichText: true);
+  String? shownAt(WidgetTester tester, String key) => tester.widget<Text>(find.byKey(Key(key))).data;
+  Map<String, Object?> toolMeta({List<String> opts = const ['approve_mandate', 'approve_turn', 'deny'], Map<String, Object?> pr = const {}, Map<String, Object?> ask = const {}}) => permMeta(
+        ask: ask,
+        options: [for (final o in opts) {'id': o, 'label': o}],
+        pr: {
+          'kind': 'tool', 'target': 'Bash(make test)', 'once': null,
+          'line': {'cap': 'tool', 'scope': 'Bash(make test)', 'limits': {'approve_mandate': {'untilMs': 604800000}, 'approve_turn': {'turn': true}}},
+          ...pr,
+        },
+      );
+
+  testWidgets('위치가 적힌 명령 카드: 저장소와 위치, 다른 브랜치 경고', (tester) async {
+    await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', pr: {'place': placed}))));
+    expect(find.text('7일 허락은 이 폴더에서만 통한다'), findsOneWidget);
+    expect(shownAt(tester, 'perm-place-repo'), 'acme/web');
+    expect(shownAt(tester, 'perm-place-path'), 'packages/api');
+    expect(rich('다른 브랜치에도 통한다 — '), findsOneWidget);
+    // 값이 없는 서버면 칸도 경고도 없다.
+    await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1'))));
+    expect(find.byKey(const Key('perm-place')), findsNothing);
+    expect(rich('다른 브랜치에도'), findsNothing);
+    expect(find.byKey(const Key('ask-option-m1-approve_exact_7d')), findsOneWidget);
+  });
+
+  testWidgets('위치 칸: 맨 위 폴더 · 저장소 모름 · 서식 글자와 긴 경로는 온 글자 그대로', (tester) async {
+    tester.view.physicalSize = const Size(375, 2000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final long = 'docs/**important**/[open](x)/`run`/<b>api</b>/${'very-long-folder-name/' * 12}end';
+    for (final (repo, path, repoShown, pathShown, warn) in [
+      ('acme/web', '.', 'acme/web', '저장소의 맨 위 폴더', '다른 브랜치에도 통한다'),
+      ('', '/work/tools/report-maker', '? 알 수 없음', '/work/tools/report-maker', '받아 둔 코드에도 통한다'),
+      ('acme/web', long, 'acme/web', long, '다른 브랜치에도 통한다'),
+    ]) {
+      await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', pr: {'place': {'repo': repo, 'path': path}}))));
+      expect(shownAt(tester, 'perm-place-repo'), repoShown);
+      expect(shownAt(tester, 'perm-place-path'), pathShown);
+      expect(rich(warn), findsOneWidget);
+      final p = tester.renderObject<RenderParagraph>(find.descendant(of: find.byKey(const Key('perm-place-path')), matching: find.byType(RichText)));
+      expect(p.didExceedMaxLines, isFalse);
+      expect(p.maxLines, isNull);
+      expect(tester.takeException(), isNull);
+    }
+  });
+
+  testWidgets('7일이 없는 명령 카드: 위치 때문인 까닭을 적고 위치 칸은 없다', (tester) async {
+    for (final (code, why) in const [('place_unknown', '어느 폴더에서 실행하는지 확인하지 못했다'), ('moves_folder', '다른 폴더의 파일을 쓸 수 있는 명령이다')]) {
+      await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', week: false, noWeek: code, runs: false))));
+      expect(rich('7일 허락 없음 — $why'), findsOneWidget);
+      expect(find.byKey(const Key('perm-place')), findsNothing);
+    }
+  });
+
+  testWidgets('위치가 적힌 도구 카드: 좁은 것부터, 7일 단추는 명령 카드와 같은 이름이고 위임장을 말하지 않는다', (tester) async {
+    for (final option in ['approve_mandate', 'approve_new_mandate']) {
+      await tester.pumpWidget(wrap(app, card(toolMeta(opts: [option, 'approve_turn', 'deny'], pr: {'place': placed}))));
+      final week = find.byKey(Key('ask-option-m1-$option'));
+      final turn = find.byKey(const Key('ask-option-m1-approve_turn'));
+      expect(find.descendant(of: week, matching: find.text('이 명령만 7일 허락')), findsOneWidget);
+      expect(find.descendant(of: turn, matching: find.text('이번 실행만 허락')), findsOneWidget);
+      expect(tester.widget(turn), isA<FilledButton>());
+      expect(tester.getTopLeft(turn).dy < tester.getTopLeft(week).dy, isTrue);
+      expect(rich('위임장'), findsNothing);
+      expect(find.byKey(const Key('perm-place')), findsOneWidget);
+      expect(find.text('이 명령만 7일 허락: 허락한 때부터 7일'), findsOneWidget);
+      calls.clear();
+      await tester.ensureVisible(week);
+      await tester.tap(week);
+      await tester.pump();
+      expect(calls.single, contains(option));
+      await tester.pumpWidget(const SizedBox());
+    }
+    // 위치가 없는 도구 카드는 지금 그대로다.
+    await tester.pumpWidget(wrap(app, card(toolMeta())));
+    expect(find.text('이 위임장 동안'), findsOneWidget);
+    expect(find.text('이번 턴만'), findsOneWidget);
+    expect(find.byKey(const Key('perm-mandate-chip')), findsOneWidget);
+  });
+
+  testWidgets('위치가 적힌 도구 카드: 7일로 끝나면 기한을 말하고, 이번 실행으로 끝나면 위치 칸이 없다', (tester) async {
+    await tester.pumpWidget(wrap(app, card(toolMeta(pr: {'place': placed, 'status': 'granted', 'grantExpiresAt': '2999-11-09T12:00:00.000Z'}, ask: {'answeredWith': 'approve_mandate', 'answeredBy': 'me-1'}))));
+    expect(shownAt(tester, 'ask-head-m1'), contains('까지 허락함'));
+    expect(find.byKey(const Key('perm-place')), findsOneWidget);
+    expect(rich('위임장'), findsNothing);
+    await tester.pumpWidget(wrap(app, card(toolMeta(pr: {'place': placed, 'status': 'granted'}, ask: {'answeredWith': 'approve_turn', 'answeredBy': 'me-1'}))));
+    expect(shownAt(tester, 'ask-head-m1'), contains('이번 실행만 허락함'));
+    expect(find.byKey(const Key('perm-place')), findsNothing);
+  });
+
+  testWidgets('7일이 없는 도구 카드: 까닭 한 줄과 이번 실행만', (tester) async {
+    await tester.pumpWidget(wrap(app, card(toolMeta(opts: ['approve_turn', 'deny'], pr: {'noWeek': 'moves_folder'}))));
+    expect(rich('7일 허락 없음 — 다른 폴더의 파일을 쓸 수 있는 명령이다'), findsOneWidget);
+    expect(find.text('이번 실행만 허락'), findsOneWidget);
+    expect(find.text('이번 실행이 끝날 때까지, 최대 1시간'), findsOneWidget);
+    // 모르는 까닭은 지어내지 않는다.
+    await tester.pumpWidget(wrap(app, card(toolMeta(opts: ['approve_turn', 'deny'], pr: {'noWeek': 'later'}))));
+    expect(rich('7일 허락 없음'), findsNothing);
+  });
+
+  testWidgets('7일을 줄 수 없는 사람에게는 위치 칸과 경고가 없다', (tester) async {
+    decideCheck = {'viewerCanDecide': true, 'asOwner': false, 'decideScope': 'list', 'ownerAccountId': 'owner-9', 'card': {'upTo': 'once', 'options': ['approve_once', 'approve_turn', 'deny'], 'why': 'stage', 'stage': 2}};
+    addTearDown(() => decideCheck = null);
+    for (final m in [
+      commandMeta(asker: 'me-1', pr: {'ownerAccountId': 'owner-9', 'place': placed}),
+      toolMeta(pr: {'ownerAccountId': 'owner-9', 'place': placed}),
+    ]) {
+      await tester.pumpWidget(wrap(app, card(m)));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('ask-option-m1-approve_turn')), findsOneWidget);
+      expect(find.byKey(const Key('perm-place')), findsNothing);
+      expect(rich('다른 브랜치에도'), findsNothing);
+      expect(rich('7일 허락 없음'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('거울도 실린 위치를 그린다', (tester) async {
+    await tester.pumpWidget(wrap(app, card(permMeta(
+      options: [for (final o in ['approve_mandate', 'approve_turn', 'deny']) {'id': o, 'label': o}],
+      mirror: {'rootId': 'root1', 'neutral': false, 'kind': 'tool', 'ownerAccountId': 'me-1', 'place': placed, 'line': {'cap': 'tool', 'scope': 'Bash(make test)', 'limits': <String, Object?>{}}},
+    ))));
+    expect(shownAt(tester, 'perm-place-path'), 'packages/api');
+    expect(find.text('이 명령만 7일 허락'), findsOneWidget);
   });
 
   testWidgets('명령 카드: 7일로 끝나면 기한을 말한다', (tester) async {

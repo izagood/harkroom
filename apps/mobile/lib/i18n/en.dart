@@ -435,11 +435,35 @@ class StringsEn implements Strings {
   @override
   String get permWeekScopeAnyone => 'The 7-day approval works no matter who asked';
   @override
+  String get permPlaceHead => 'The 7-day approval works in this folder only';
+  @override
+  String get permPlaceRepo => 'Repository';
+  @override
+  String get permPlacePath => 'Folder';
+  @override
+  String get permPlaceTop => 'Top folder of the repository';
+  @override
+  String get permPlaceRepoUnknown => 'Unknown';
+  @override
+  String get permPlaceBranchHead => 'Works on other branches too';
+  @override
+  String get permPlaceBranchWhy => 'it also runs without a card on other people’s branches checked out in this repository';
+  @override
+  String get permPlaceCodeHead => 'Works on downloaded code too';
+  @override
+  String get permPlaceCodeWhy => 'other people’s code placed in this folder also runs without a card';
+  @override
+  String get permUntilThisRun => 'until this run ends, 1 hour at most';
+  @override
+  String get permUntilWeek => '7 days from when you allow it';
+  @override
   String get permNoWeekHead => 'No 7-day option';
   @override
   String permWeekScopeAsker(String name) => 'The 7-day approval only works for tasks $name asked for';
   @override
   String permNoWeekWhy(String code) => switch (code) {
+        'place_unknown' => 'the folder it runs in couldn’t be confirmed',
+        'moves_folder' => 'this command can use files from another folder',
         'asker_unknown' => 'it isn’t known who asked for this task',
         'piped' => 'this line joins several commands',
         'not_listed' => 'this command can download new code after you approve',
