@@ -69,6 +69,7 @@ pub mod local_terminal;
 pub mod mcp_bridge;
 pub mod mcp_config;
 pub mod mcp_oauth;
+pub mod mcp_status;
 pub mod mcp_token_push;
 pub mod merge;
 pub mod model_relay;
