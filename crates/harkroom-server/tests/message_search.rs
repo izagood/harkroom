@@ -9,6 +9,8 @@ use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use std::time::{Duration, Instant};
 
+mod common;
+
 const NOW: Duration = Duration::ZERO;
 const LONG: Duration = Duration::from_secs(60);
 
@@ -25,6 +27,7 @@ async fn db() -> Option<Db> {
         return None;
     };
     let admin = PgPool::connect(&url).await.unwrap();
+    common::old_search::restore(&admin).await;
     let write = PgPoolOptions::new()
         .max_connections(6)
         .connect(&std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL").expect("write url"))

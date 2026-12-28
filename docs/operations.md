@@ -1137,10 +1137,16 @@ owner 혼자 잠긴 경우는 이 길로 풀 수 없다 — 아래 운영 도구
 옛 글 복사와 큰 색인 둘은 오래 걸려 **사람이 아래 차례로 한다.** 검색은 14-6 에서 바꾸기 전까지 `message` 의 색인을 읽으므로,
 이 절차를 하지 않거나 도중에 멈춰도 글 저장과 검색은 그대로다.
 
+**새로 만드는 DB 는 이 절차가 필요 없다.** 글이 한 줄도 없을 때 마이그레이션 312 가 돌면 새 표의 색인을 만들고 `message` 의 옛 색인 둘을
+지운다. 그 DB 에서는 스위치 둘(`HARKROOM_MESSAGE_SEARCH_READ`·`HARKROOM_MESSAGE_SEARCH_WORKER`)이 없어도 서버가 새 표로 찾고 작업을
+켠다. 역할을 나눠 쓰면 14-1 과 14-6 의 권한은 똑같이 줘야 한다 — 없으면 색인 없는 옛 검색에 남아 답은 맞지만 느리고, 기동 로그에
+`ALERT` 가 남는다. 글이 있던 DB 는 312 가 색인도 검색 길도 바꾸지 않는다. 어느 쪽인지는
+`select read_by_default from message_search_copy;` 가 `t` 인지로 본다.
+
 - 트리거는 마이그레이션이 끝난 때부터 새 글·편집·삭제를 `message_search_queue` 에 적는다. 작업이 꺼져 있으면 줄이 쌓이기만 한다.
   새 글·본문 편집·삭제 하나에 한 줄이고, 한 줄은 색인까지 약 150바이트다(칸 크기로 셈한 값). 하루 1만 줄이면 약 1.5MB 다.
   오래 꺼 둘 때 치우는 법은 14-5 에 있다.
-- 뒤쪽 작업은 `HARKROOM_MESSAGE_SEARCH_WORKER=on` 일 때만 돈다. 기본은 꺼짐이다. 켜면 파드마다 쓰기 역할 연결이 1개 더 필요하다.
+- 뒤쪽 작업은 `HARKROOM_MESSAGE_SEARCH_WORKER=on` 일 때만 돈다. 기본은 꺼짐이다(위의 새 DB 는 켜짐, 끄려면 `off`). 켜면 파드마다 쓰기 역할 연결이 1개 더 필요하다.
 - 도구는 서버 이미지를 `HARKROOM_MESSAGE_SEARCH_TOOL=copy|drain|status|compare|check` 로 한 번 돌리는 Job 이다. 앞의 셋은
   `DATABASE_WRITE_URL`, 뒤의 둘은 `DATABASE_URL`(읽기 역할)이 필요하고, 끝나면 0, 실패하면 1 로 나간다. **서버 Deployment 에는 이 값을 넣지 않는다** — 서버가 뜨지 않고 도구만 돌고 끝난다.
 
@@ -1209,10 +1215,10 @@ update message_search_queue set failed_at = null, attempts = 0, retry_at = now()
 
 ### 14-5. 끄기와 되돌리기
 
-- **작업만 끄기**: `HARKROOM_MESSAGE_SEARCH_WORKER` 를 빼고 다시 띄운다. 대기줄은 남아서, 다시 켜면 이어서 처리한다. 검색이 새 표를
-  읽는 중이었다면 이때 옛 검색으로 함께 돌아온다.
+- **작업만 끄기**: `HARKROOM_MESSAGE_SEARCH_WORKER` 를 `off` 로 바꾸고 다시 띄운다. 대기줄은 남아서, 다시 켜면 이어서 처리한다. 검색이 새 표를
+  읽는 중이었다면 이때 옛 검색으로 함께 돌아온다. `message` 의 옛 색인을 지웠다면 끄기 전에 14-6 의 「되돌리기」대로 색인부터 만든다.
 - **서버를 옛 판으로 내리기**: DB 는 그대로 둔다. 옛 판이 쓴 글도 트리거가 대기줄에 넣는다.
-- **오래 꺼 둘 때 대기줄 치우기**: 먼저 검색이 옛 길인지 본다(14-6 — 새 표를 읽는 동안 비우면 글이 검색에서 사라진다). 세 표를 함께 비우고, 다시 쓸 때 14-2 부터 한다. 대기줄만 비우면 그 사이의 편집·삭제가 빠진다.
+- **오래 꺼 둘 때 대기줄 치우기**: 먼저 검색이 옛 길인지 본다(14-6 — 새 표를 읽는 동안 비우면 글이 검색에서 사라진다). 세 표를 함께 비우고, 다시 쓸 때 14-2 부터 한다(새 DB 였어도 이제 스위치 둘을 적어야 새 표로 찾는다). 대기줄만 비우면 그 사이의 편집·삭제가 빠진다.
   `truncate message_search_queue, message_search_copy, message_search;`
 - **구조째 걷기**: 작업과 도구를 끈 뒤 `298_message_search_table.sql` 머리말의 되돌리기 문장을 한 트랜잭션으로 돌린다. 검색을 새 표로
   바꾼 뒤에는 검색부터 되돌린다.
@@ -1251,6 +1257,32 @@ grant select on message_search, message_search_queue, message_search_copy to <�
 데만 시한 5초가 다 가므로(계산값), **대기줄이 1,000을 넘은 채 줄지 않으면 되돌린다.** 작업의 경보는 100부터 울린다.
 흔한 낱말은 대기줄이 비어 있어도 옛 검색보다 디스크를 두 배쯤 읽는다(같은 시험에서 1.5~2.3배) — 2) 의 `new_ms` 로 확인한다.
 
-**5) 되돌리기.** `HARKROOM_MESSAGE_SEARCH_READ` 를 빼고 다시 띄운다. 두 검색 모두 읽기만 하므로 DB 에 되돌릴 것이 없다. 검색이 느려지거나
-(`search_timeout` 503) 결과가 이상하면 바로 되돌린다. **`message` 의 옛 색인을 지운 뒤에는 옛 검색이 시한 안에 끝나지 않으므로, 되돌리려면
-옛 색인부터 다시 만들어야 한다.**
+**5) 옛 색인 지우기.** 전환한 뒤 충분히 지켜보고, 3) 의 대조가 다시 0 일 때 한다. DB 주인 역할로 **한 문장씩, 트랜잭션 밖에서** 돌린다.
+글을 저장할 때 이 색인을 고치는 일이 없어진다. 지운 뒤에는 바로 되돌릴 수 없다.
+
+```sql
+drop index concurrently if exists message_body_trgm_idx;
+drop index concurrently if exists message_search_idx;
+```
+
+**6) 되돌리기.** 검색이 느려지거나(`search_timeout` 503) 결과가 이상하면 되돌린다. 두 검색 모두 읽기만 하므로 글이나 사본에는 되돌릴 것이 없다.
+
+1. **옛 색인부터 다시 만든다**(5)를 했거나 새 DB 일 때). 색인 없이 스위치부터 바꾸면 옛 검색이 `message` 를 통째로 훑어, 글이 많은
+   DB 에서는 시한 안에 끝나지 않는다. 14-3 과 같은 세션 설정·멈출 기준으로, 한 문장씩 트랜잭션 밖에서 돌린다.
+
+   ```sql
+   create index concurrently message_search_idx on message using gin (search);
+   create index concurrently message_body_trgm_idx on message using gin (lower(body) gin_trgm_ops);
+   ```
+
+   둘 다 `indisvalid` 가 `t` 인지 본다. `f` 면 `drop index concurrently <이름>;` 뒤 다시 만든다.
+
+   ```sql
+   select c.relname, i.indisvalid from pg_index i join pg_class c on c.oid = i.indexrelid
+    where i.indrelid = 'message'::regclass and c.relname in ('message_search_idx', 'message_body_trgm_idx');
+   ```
+
+2. `HARKROOM_MESSAGE_SEARCH_READ` 를 `message` 로 바꾸고 다시 띄운다. 값을 빼도 되지만, 새 DB 는 값이 없으면 새 표로 찾으므로 `message` 라고
+   적는다. 기동 로그에 `message search reads message without its search index` 가 보이면 1 이 안 된 것이다.
+
+색인을 다시 만들면 글을 저장할 때 그 색인을 고치는 일도 돌아온다 — 밀린 정리를 글 하나가 떠안아 글 쓰기가 멈출 수 있다.
