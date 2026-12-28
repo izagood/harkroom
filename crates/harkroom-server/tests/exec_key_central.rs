@@ -641,18 +641,6 @@ async fn adding_a_stored_key_to_another_agent_grants_it_and_removing_takes_it_ba
         assert_eq!(count(&pool, ALLOWED, &[&secret, &first]).await, 1);
         assert_eq!(judged(&pool, &first, &owner, &id).await, "ok");
     }
-
-    // 목록에는 없는데 부여가 남은 에이전트(정지됨)에 넣으면 그 줄을 다시 켠다 — 둘이 되지 않는다.
-    run(
-        &pool,
-        "insert into secret_grant(secret_id, agent_id, granted_by, suspended_at, suspend_reason) \
-         values ($1::uuid, $2::uuid, $3::uuid, now(), 'x')",
-        &[&secret, &second, &owner],
-    )
-    .await;
-    xc::allow_add(&pool, &me, &s, &second, &id).await.unwrap();
-    assert_eq!(count(&pool, GRANTS, &[&secret, &second]).await, 1);
-    assert_eq!(judged(&pool, &second, &owner, &id).await, "ok");
 }
 
 /// 사람이 채널·기기를 골라 따로 준 부여는 목록에서 빼도 남는다.
@@ -879,4 +867,178 @@ async fn the_giving_device_is_recorded_for_each_agent() {
     assert!(g.already && g.device == Recorded::Now);
     assert_eq!(one(&pool, DEVICES, &[&plain, id]).await, b);
     assert_eq!(count(&pool, GRANT_OF, &[&secret, &plain]).await, 1);
+}
+
+/// 멈춘 허락이 있는 비밀의 키는 새 목록에 들지 않는다 — 허락은 멈춘 채이고 줄·기기·표지도 남지 않는다. 다시 허락하면 넣을 수 있다.
+#[tokio::test]
+async fn a_key_with_a_paused_grant_is_not_added() {
+    let Some(pool) = db().await else { return };
+    rm::enable();
+    kc::enable();
+    sd::enable(sd::Mode::On);
+    let owner = human(&pool, "kc-owner").await;
+    let (me, s) = (person(&owner, "member"), session());
+    let first = agent(&pool, "kc-first", &owner, "claude-code").await;
+    let (id, secret) = enter_on(&pool, &me, &first).await;
+    let room = one(
+        &pool,
+        "insert into channel(name, kind, visibility) values ('kc-room', 'standard', 'public') returning id::text",
+        &[],
+    )
+    .await;
+    let (base, extra) = (
+        device(&pool, &owner, "kc-base").await,
+        device(&pool, &owner, "kc-extra").await,
+    );
+    // 멈춘 허락이 모든 채널의 것이든 한 채널의 것이든 같다.
+    for (n, channel) in [("all", ""), ("room", room.as_str())] {
+        let bot = agent(&pool, &format!("kc-{n}"), &owner, "claude-code").await;
+        assign(&pool, &bot, &base, &owner).await;
+        run(
+            &pool,
+            "insert into secret_grant(secret_id, agent_id, channel_id, granted_by, suspended_at, suspend_reason) \
+             values ($1::uuid, $2::uuid, nullif($3, '')::uuid, $4::uuid, now(), 'definition_changed')",
+            &[&secret, &bot, channel, &owner],
+        )
+        .await;
+        let untouched = async || {
+            assert_eq!(count(&pool, GRANT_OF, &[&secret, &bot]).await, 0);
+            assert_eq!(count(&pool, GRANTS, &[&secret, &bot]).await, 1);
+            for t in [
+                "agent_exec_credential",
+                "agent_exec_credential_set",
+                "agent_operator_allow",
+            ] {
+                let sql = format!(
+                    "select count(*) from {t} where agent_id = $1::uuid and $2::text <> ''"
+                );
+                assert_eq!(count(&pool, &sql, &[&bot, &extra]).await, 0, "{n} {t}");
+            }
+        };
+        assert!(matches!(
+            xc::allow_add(&pool, &me, &s, &bot, &id).await,
+            Err(ComboError::GrantSuspended)
+        ));
+        untouched().await;
+        assert!(matches!(
+            kc::give(&pool, &me, &s, &id, &bot, None).await,
+            Err(kc::CentralError::Combo(ComboError::GrantSuspended))
+        ));
+        untouched().await;
+        let judge = da::Judge::Lines { device_gate: true };
+        let grant = kc::key_grant(&me, &s);
+        let out =
+            da::add_judged_harness(&pool, &bot, &extra, &owner, Some(&id), judge, grant).await;
+        assert_eq!(out.unwrap(), Err(da::Refusal::GrantSuspended));
+        untouched().await;
+
+        run(
+            &pool,
+            "update secret_grant set suspended_at = null, suspend_reason = null where agent_id = $1::uuid",
+            &[&bot],
+        )
+        .await;
+        xc::allow_add(&pool, &me, &s, &bot, &id).await.unwrap();
+        assert_eq!(count(&pool, LISTED_ON, &[&id, &bot]).await, 1);
+    }
+}
+
+/// 살아 있던 허락은 키를 넣으며 새 하네스가 들어도 산다 — 같은 일이 멈춘 것이라 다시 켠다. 다른 비밀의 허락은 멈춘다.
+#[tokio::test]
+async fn a_live_grant_survives_the_new_harness_of_its_own_key() {
+    let Some(pool) = db().await else { return };
+    harness_on();
+    rm::enable();
+    kc::enable();
+    sd::enable(sd::Mode::On);
+    let owner = human(&pool, "kc-owner").await;
+    let (me, s) = (person(&owner, "member"), session());
+    let first = agent(&pool, "kc-first", &owner, "claude-code").await;
+    let (id, secret) = enter_on(&pool, &me, &first).await;
+    for by_give in [true, false] {
+        let bot = agent(&pool, &format!("kc-codex-{by_give}"), &owner, "codex").await;
+        run(
+            &pool,
+            "insert into secret_grant(secret_id, agent_id, granted_by) values ($1::uuid, $2::uuid, $3::uuid)",
+            &[&secret, &bot, &owner],
+        )
+        .await;
+        other_grant(&pool, &owner, &bot, &format!("kc-else-{by_give}")).await;
+        let new = if by_give {
+            let g = kc::give(&pool, &me, &s, &id, &bot, None).await;
+            g.unwrap().new_harness
+        } else {
+            let a = xc::allow_add_harness(&pool, &me, &s, &bot, &id).await;
+            a.unwrap().new_harness
+        };
+        assert_eq!(new.as_deref(), Some("claude-code"));
+        assert_eq!(count(&pool, GRANT_OF, &[&secret, &bot]).await, 1);
+        assert_eq!(count(&pool, ACTIVE, &[&bot]).await, 1);
+    }
+}
+
+/// 키로 허락을 주는 네 길 모두 그 에이전트의 정의 저장과 줄을 선다. 기다리는 사이 멈춘 허락은 풀지 않는다.
+#[tokio::test]
+async fn giving_a_key_lines_up_with_definition_saves() {
+    use harkroom_server::core::grant_keep;
+    let Some(pool) = db().await else { return };
+    harness_on();
+    rm::enable();
+    kc::enable();
+    sd::enable(sd::Mode::On);
+    let owner = human(&pool, "kc-owner").await;
+    let (me, s) = (person(&owner, "member"), session());
+    let first = agent(&pool, "kc-first", &owner, "claude-code").await;
+    let (id, secret) = enter_on(&pool, &me, &first).await;
+    for way in ["give", "add", "enter", "central"] {
+        let bot = agent(&pool, &format!("kc-{way}"), &owner, "claude-code").await;
+        run(
+            &pool,
+            "insert into secret_grant(secret_id, agent_id, granted_by) values ($1::uuid, $2::uuid, $3::uuid)",
+            &[&secret, &bot, &owner],
+        )
+        .await;
+        let mut held = pool.begin().await.unwrap();
+        grant_keep::lock(&mut held, &bot).await.unwrap();
+        let act = async {
+            match way {
+                "give" => matches!(
+                    kc::give(&pool, &me, &s, &id, &bot, None).await,
+                    Err(kc::CentralError::Combo(ComboError::GrantSuspended))
+                ),
+                "add" => matches!(
+                    xc::allow_add(&pool, &me, &s, &bot, &id).await,
+                    Err(ComboError::GrantSuspended)
+                ),
+                // 새 비밀이라 멈춘 허락이 없다 — 줄만 선다.
+                "enter" => !enter_on(&pool, &me, &bot).await.0.is_empty(),
+                _ => {
+                    let body = json!({"provider": "anthropic", "value": "sk-x", "agentIds": [bot]});
+                    enter(&pool, &me, body).await.is_ok()
+                }
+            }
+        };
+        let release = async {
+            let waiters = "select count(*) from pg_locks where locktype = 'advisory' and not granted \
+                 and database = (select oid from pg_database where datname = current_database())";
+            let mut seen = 0;
+            for _ in 0..200 {
+                seen = count(&pool, waiters, &[]).await;
+                if seen > 0 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            assert_eq!(seen, 1, "{way}");
+            sqlx::query("update secret_grant set suspended_at = now(), suspend_reason = 'x' where agent_id = $1::uuid")
+                .bind(&bot)
+                .execute(&mut *held)
+                .await
+                .unwrap();
+            held.commit().await.unwrap();
+        };
+        let (as_expected, ()) = tokio::join!(act, release);
+        assert!(as_expected, "{way}");
+        assert_eq!(count(&pool, GRANT_OF, &[&secret, &bot]).await, 0, "{way}");
+    }
 }

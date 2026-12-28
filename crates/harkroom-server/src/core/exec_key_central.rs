@@ -238,11 +238,13 @@ const HAS_LINE_SQL: &str = "select exists (select 1 from agent_exec_credential w
 const ACTIVE_GRANTS_SQL: &str =
     "select count(*) from secret_grant where agent_id = $1::uuid and suspended_at is null";
 
-/// 부여 — 모든 채널·기기 안 고름. 전에 받은 부여가 남아 있으면 다시 켠다(그때 고른 기기는 넓히지 않는다). 목록에 **새로** 들 때만 부른다.
+/// 부여 — 모든 채널·기기 안 고름. 전에 받은 부여가 살아 있으면 그대로 쓴다(그때 고른 기기는 넓히지 않는다). 멈춰 있던 부여는 풀지 않는다
+/// (0줄) — **이 tx 가** 멈춘 것(`now()`, 새 하네스의 247 트리거)만 다시 켠다. 목록에 **새로** 들 때만 부른다.
 pub const GRANT_GIVE_SQL: &str = "insert into secret_grant (secret_id, agent_id, channel_id, operator_id, granted_by) \
      values ($1::uuid, $2::uuid, null, null, $3::uuid) \
      on conflict (secret_id, agent_id, coalesce(channel_id, '00000000-0000-0000-0000-000000000000'::uuid)) \
-     do update set granted_by = excluded.granted_by, granted_at = now(), suspended_at = null, suspend_reason = null";
+     do update set granted_by = excluded.granted_by, granted_at = now(), suspended_at = null, suspend_reason = null \
+       where secret_grant.suspended_at is null or secret_grant.suspended_at = now()";
 
 /// 한곳에서 넣은 키를 에이전트 목록에서 뺄 때 그 에이전트의 부여도 거둔다 — 키가 남으니 부여도 남는다. `$1` 뺀 사람(비밀 주인).
 pub const KEPT_REVOKE_SQL: &str = "delete from secret_grant g \
@@ -365,7 +367,7 @@ async fn lock(tx: &mut sqlx::PgConnection, sql: &'static str, id: &str) -> Resul
     sqlx::query(sql).bind(id).execute(tx).await.map(|_| ())
 }
 
-/// 줄 하나를 에이전트 하나의 목록 끝에 넣고 부여한다. 목록 잠금·줄 잠금을 잡은 tx 에서만 부른다. 실패하면 부른 쪽이 tx 를 버린다.
+/// 줄 하나를 에이전트 하나의 목록 끝에 넣고 부여한다. 그 비밀의 부여가 멈춰 있으면 거절한다. 목록·정의·줄 잠금을 잡은 tx 에서만 부른다. 실패하면 부른 쪽이 tx 를 버린다.
 async fn give_in(
     tx: &mut sqlx::PgConnection,
     actor: &str,
@@ -400,6 +402,9 @@ async fn give_in(
                 .await?;
         return Ok(out);
     }
+    if super::grant_keep::paused(&mut *tx, secret_id, agent_id).await? {
+        return Err(ComboError::GrantSuspended.into());
+    }
     // 줄 하네스 판이 꺼진 서버는 기본 하네스로만 고른다 — 맞지 않는 키는 넣어도 쓰이지 않으니 받지 않는다.
     if !xc::line_harness_on() && !harnesses.contains(&base) {
         return Err(ComboError::Invalid("harness").into());
@@ -429,12 +434,9 @@ async fn give_in(
         .await?
         .ok_or(ComboError::Forbidden)?;
     // 부여는 줄을 넣은 뒤에 건다 — 새 하네스로 앞의 부여가 멈춰도 방금 준 이 키의 부여는 산다(`exec_key_enter::enter` 와 같다).
-    sqlx::query(GRANT_GIVE_SQL)
-        .bind(secret_id)
-        .bind(agent_id)
-        .bind(actor)
-        .execute(&mut *tx)
-        .await?;
+    if !grant_in(&mut *tx, actor, agent_id, secret_id).await? {
+        return Err(ComboError::GrantSuspended.into());
+    }
     out.device =
         super::exec_line_device::record_in(&mut *tx, actor, agent_id, credential_id, device)
             .await?;
@@ -453,7 +455,7 @@ async fn give_in(
     Ok(out)
 }
 
-/// 한 tx 로 저장한다: 고른 에이전트 목록 잠금 → 주인 잠금·상한 → 비밀 → 봉인 1판 → 키 연결(남긴다) → 키 줄 → 에이전트마다 주기.
+/// 한 tx 로 저장한다: 고른 에이전트 목록 잠금 → 정의 잠금 → 주인 잠금·상한 → 비밀 → 봉인 1판 → 키 연결(남긴다) → 키 줄 → 에이전트마다 주기.
 /// 에이전트 하나라도 안 되면 키도 저장되지 않는다.
 pub async fn enter(
     pool: &PgPool,
@@ -467,6 +469,9 @@ pub async fn enter(
     let mut tx = pool.begin().await?;
     for id in agents {
         lock(&mut tx, xc::ALLOW_LOCK_SQL, id).await?;
+    }
+    for id in agents {
+        super::grant_keep::lock(&mut tx, id).await?;
     }
     lock(&mut tx, OWNER_LOCK_SQL, actor).await?;
     if agents.is_empty() {
@@ -553,6 +558,7 @@ pub async fn give(
     uuid(agent_id, "agentId")?;
     let mut tx = pool.begin().await?;
     lock(&mut tx, xc::ALLOW_LOCK_SQL, agent_id).await?;
+    super::grant_keep::lock(&mut tx, agent_id).await?;
     lock(&mut tx, rm::CREDENTIAL_LOCK_SQL, credential_id).await?;
     let (secret_id, _, harnesses): (String, String, Vec<String>) = sqlx::query_as(OWNED_SQL)
         .bind(actor)
@@ -595,19 +601,20 @@ pub fn key_grant(account: &Account, auth: &Auth) -> KeyGrant {
 }
 
 /// 목록에 **새로** 넣은 「키 넣기」 줄의 비밀을 그 에이전트에게 준다. 줄을 넣은 뒤에 부른다(까닭은 [`give_in`] 과 같다).
+/// `false` 면 멈춰 있던 부여라 주지 않았다 — 부른 쪽은 **tx 를 버려야 한다**.
 pub(crate) async fn grant_in(
     tx: &mut sqlx::PgConnection,
     actor: &str,
     agent_id: &str,
     secret_id: &str,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     sqlx::query(GRANT_GIVE_SQL)
         .bind(secret_id)
         .bind(agent_id)
         .bind(actor)
         .execute(tx)
         .await
-        .map(|_| ())
+        .map(|done| done.rows_affected() > 0)
 }
 
 /// 목록에서 뺀 **뒤** 같은 tx 에서 부른다 — 「키 넣기」로 만든 내 키면 그 에이전트의 부여를 거두고 `true`. 한곳에서 넣은 키는 전부,

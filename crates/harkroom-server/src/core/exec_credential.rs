@@ -1090,6 +1090,7 @@ async fn allow_add_wide_harness(
         }
         Err(AddRefused::KeyDenied) => Err(ComboError::Forbidden),
         Err(AddRefused::KeyGateOff) => Err(ComboError::DeviceGateOff),
+        Err(AddRefused::GrantSuspended) => Err(ComboError::GrantSuspended),
     }
 }
 
@@ -1113,6 +1114,8 @@ pub enum AddRefused {
     KeyDenied,
     /// 「키 넣기」 줄인데 부여를 세울 수 없는 서버 상태다.
     KeyGateOff,
+    /// 「키 넣기」 줄인데 그 비밀의 부여가 멈춰 있다 — 다시 승인이 먼저다.
+    GrantSuspended,
 }
 
 /// H1 — 넣으려는 줄의 하네스가 집합에 없으면 그 이름(migration 247 `agent_exec_line_new_harness`). 세이브포인트 안에서 묻는다 —
@@ -1143,7 +1146,7 @@ pub(crate) async fn line_new_harness(
     }
 }
 
-/// 넣기의 문장들을 **부른 쪽 tx 안에서** 돈다 — 목록 잠금 → 줄 잠금 → 로컬 심기 → 넣기 → 기본 세우기 → 표지.
+/// 넣기의 문장들을 **부른 쪽 tx 안에서** 돈다 — 목록 잠금 → 정의 잠금 → 줄 잠금 → 로컬 심기 → 넣기 → 기본 세우기 → 표지.
 /// `false` 면 넣기가 거절된 것이다([`AddRefused`]) — 부른 쪽은 **tx 를 버려야 한다**. 키 부여는 세우지 않는다(「키 넣기」 줄은 거절).
 /// `actor` 가 사람이 직접 선 요청인지는 부른 쪽이 본다.
 pub async fn allow_add_in(
@@ -1162,7 +1165,7 @@ pub async fn allow_add_in(
 }
 
 /// [`allow_add_in`] 과 같고, 「키 넣기」로 만든 줄이 **새로** 들면 그 비밀의 부여를 같은 tx 에서 세운다. 부여를 세울 수 없으면
-/// (`grant`, 비밀 주인이 아님) 줄도 거절한다 — 부여 없는 줄은 목록에만 있고 쓰이지 못한다. 이미 목록에 있던 줄은 부여를 건드리지
+/// (`grant`, 비밀 주인이 아님, 멈춰 있던 부여) 줄도 거절한다 — 부여 없는 줄은 목록에만 있고 쓰이지 못한다. 이미 목록에 있던 줄은 부여를 건드리지
 /// 않는다(거두었거나 멈춘 부여를 되살리지 않는다).
 pub async fn allow_add_in_harness(
     tx: &mut sqlx::PgConnection,
@@ -1173,10 +1176,12 @@ pub async fn allow_add_in_harness(
     grant: super::exec_key_central::KeyGrant,
 ) -> Result<Result<Added, AddRefused>, sqlx::Error> {
     use super::exec_key_central::{ENTERED_LINE_SQL, KeyGrant, grant_in};
+    use super::grant_keep;
     sqlx::query(ALLOW_LOCK_SQL)
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
+    grant_keep::lock(&mut *tx, agent_id).await?;
     sqlx::query(super::exec_key_remove::CREDENTIAL_LOCK_SQL)
         .bind(credential_id)
         .execute(&mut *tx)
@@ -1189,6 +1194,13 @@ pub async fn allow_add_in_harness(
         .fetch_optional(&mut *tx)
         .await?
         .and_then(|(secret, mine, listed)| (!listed).then_some((secret, mine)));
+    // 줄을 넣기 앞에 본다 — 새 하네스가 들면 트리거가 산 부여까지 멈춘다.
+    let paused = match &key {
+        Some((secret, true)) if grant == KeyGrant::Allowed => {
+            grant_keep::paused(&mut *tx, secret, agent_id).await?
+        }
+        _ => false,
+    };
     sqlx::query(ALLOW_SEED_LOCAL_SQL)
         .bind(actor)
         .bind(agent_id)
@@ -1209,7 +1221,11 @@ pub async fn allow_add_in_harness(
             _ if !mine => return Ok(Err(AddRefused::KeyDenied)),
             KeyGrant::Denied => return Ok(Err(AddRefused::KeyDenied)),
             KeyGrant::GateOff => return Ok(Err(AddRefused::KeyGateOff)),
-            KeyGrant::Allowed => grant_in(&mut *tx, actor, agent_id, secret_id).await?,
+            KeyGrant::Allowed => {
+                if paused || !grant_in(&mut *tx, actor, agent_id, secret_id).await? {
+                    return Ok(Err(AddRefused::GrantSuspended));
+                }
+            }
         }
     }
     sqlx::query(ALLOW_PROMOTE_SQL)

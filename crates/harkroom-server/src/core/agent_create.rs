@@ -232,6 +232,7 @@ fn definition_changed(before: &Value, after: &Value) -> Vec<&'static str> {
         "workingDir",
         "chromeEnabled",
         "codexSandbox",
+        "mentionPermission",
     ] {
         if before.get(k) != after.get(k) {
             out.push(k);

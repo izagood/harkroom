@@ -69,10 +69,10 @@ SHARED_INSTRUCTIONS_GRANTS=('select, insert on shared_instructions_revision'
   'update (body, redacted_at, redacted_by) on shared_instructions_revision' 'insert on audit_log'
   'insert, update on agent_config' 'update (suspended_at, suspend_reason) on secret_grant')
 # 정의를 고칠 때의 허락 남기기 — `agent_create::AGENT_PATCH_PRIVILEGES` · `shared_instructions_apply::APPLY_PRIVILEGES` ·
-# `secret_grant_give::SECRET_GRANT_GIVE_PRIVILEGES` · `grant_keep::KEEP_PRIVILEGES`(읽기는 역할의 읽기 권한으로 본다).
+# `secret_grant_give::SECRET_GRANT_GIVE_PRIVILEGES` · `grant_keep::KEEP_PRIVILEGES` · 공통 지시문의 새 판(읽기는 역할의 읽기 권한으로 본다).
 GRANT_KEEP_GRANTS=('update (display_name) on account' 'insert, update on agent_config' 'insert, delete on agent_mcp_server'
   'insert on secret_grant' 'update (operator_id, granted_by, granted_at, suspended_at, suspend_reason) on secret_grant'
-  'insert on audit_log')
+  'insert on audit_log' 'insert on shared_instructions_revision')
 # 정지 알림 — `grant_pause::PAUSE_NOTICE_PRIVILEGES` · `decide_owner_notice::OWNER_NOTICE_PRIVILEGES` · `msg_post::MESSAGE_POST_PRIVILEGES`,
 # 그리고 「쓰는 차례」에 줄 넣기(`exec_credential`).
 GRANT_PAUSE_GRANTS=("${GRANT_KEEP_GRANTS[@]}"

@@ -226,7 +226,8 @@ pub const GIVE_ON_DEVICE_SQL: &str = concat!(
     bound_ok_sql!("$2::uuid", "$4::uuid"),
     " on conflict (secret_id, agent_id, coalesce(channel_id, '00000000-0000-0000-0000-000000000000'::uuid)) \
        do update set operator_id = excluded.operator_id, granted_by = excluded.granted_by, \
-                     granted_at = now(), suspended_at = null, suspend_reason = null \
+                     granted_at = now() \
+       where secret_grant.suspended_at is null \
        returning id::text"
 );
 
