@@ -15,7 +15,7 @@ use harkroom_server::core::msg_post::{PostState, RestState, routes};
 use harkroom_server::core::report_ack;
 use harkroom_server::core::turn_lease::{Issue, issue};
 use harkroom_server::core::turn_settle::settle_canceled_turn;
-use harkroom_server::core::wake_origin::{self, Reminder, StopVia, Unmarked, turn_work};
+use harkroom_server::core::wake_origin::{self, Reminder, Stamp, StopVia, Unmarked, turn_work};
 use harkroom_server::loops::delegation_deadline::sweep;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -10890,4 +10890,315 @@ async fn a_lease_is_issued_whether_or_not_its_gap_is_recorded() {
         assert_eq!(x.judged(&second, &l).await.0, want);
     }
     assert_eq!(rows().await, [first]);
+}
+
+/// 시킨 본인의 멈춤 뒤 서버가 건 예약·PR 감시 정리(`core/requester_wakes.rs`) 도우미.
+impl World {
+    /// 시킨 사람 계산과 감시 닫기를 켠다.
+    fn asker_ready(&self) {
+        harkroom_server::core::principal_shadow::enable();
+        harkroom_server::core::principal_shadow::enable_watch();
+        harkroom_server::core::requester_wakes::enable_watch();
+    }
+
+    /// `who` 가 봇의 자기 턴(원인 글 `cause`)을 멈췄다 — 일에 취소를 적고 정리한다.
+    async fn stopped_by(&self, who: &Account, head: &str, cause: &str) {
+        wake_origin::cancel_turn(
+            &self.pool,
+            &self.bot.id,
+            &self.ch,
+            head,
+            cause,
+            &who.id,
+            StopVia::Requester,
+        )
+        .await;
+        harkroom_server::core::turn_settle::settle_canceled_turn_of(
+            &self.pool,
+            head,
+            &self.bot.id,
+            "",
+            &who.id,
+        )
+        .await;
+    }
+
+    /// 감시 `watch` 에 남은 몫의 일들(모름은 `-`). 구독이 없으면 `None`.
+    async fn shares(&self, watch: &str) -> Option<Vec<String>> {
+        sqlx::query_scalar(
+            "select array(select coalesce(p.auth_work_id::text, '-') from pr_watch_work p where p.watch_id = s.watch_id order by 1) \
+               from pr_watch_subscriber s where s.watch_id = $1::uuid",
+        )
+        .bind(watch)
+        .fetch_optional(&self.pool)
+        .await
+        .unwrap()
+    }
+}
+
+/// A 와 B 가 함께 건 감시에서 B 가 멈추면 B 의 몫만 사라지고, 다음 소식은 A 의 일로 한 번만 깨운다. B 만 건 감시는 구독째 사라진다.
+/// 시킨 사람이 빈 구독은 다른 몫이 실제로 있을 때만 B 의 몫을 지운다.
+#[tokio::test]
+async fn a_requesters_stop_drops_only_their_share_of_a_watch() {
+    let Some(x) = world().await else { return };
+    x.asker_ready();
+    let (head, a1, l) = x.started(&x.a, None).await;
+    let both = x.watch(&x.bot, 1, &head, Some(&l)).await;
+    let owners = x.watch(&x.bot, 2, &head, Some(&l)).await;
+    x.end(&l).await;
+    let (by_b, b1, l) = x.started(&x.b, Some(&head)).await;
+    assert_eq!(x.watch(&x.bot, 1, &head, Some(&l)).await, both);
+    let alone = x.watch(&x.bot, 3, &head, Some(&l)).await;
+    let blank = x.watch(&x.bot, 4, &head, Some(&l)).await;
+    let older = x.watch(&x.bot, 5, &head, Some(&l)).await;
+    let differs = x.watch(&x.bot, 6, &head, Some(&l)).await;
+    for w in [&blank, &older] {
+        x.run(
+            "update pr_watch_subscriber set shadow_principal_id = null where watch_id = $1::uuid",
+            &[w],
+        )
+        .await;
+    }
+    x.run(
+        "insert into pr_watch_work (watch_id, account_id, thread_root_id, lane) \
+         select watch_id, account_id, thread_root_id, '' from pr_watch_subscriber where watch_id = $1::uuid",
+        &[&older],
+    )
+    .await;
+    x.run(
+        "update pr_watch_subscriber set shadow_principal_id = $2::uuid where watch_id = $1::uuid",
+        &[&differs, &x.a.0.id],
+    )
+    .await;
+    assert_eq!(x.shares(&both).await, Some(sorted(&[&a1, &b1])));
+
+    x.stopped_by(&x.b.0, &head, &by_b).await;
+    x.end(&l).await;
+    assert_eq!(x.shares(&both).await, Some(vec![a1.clone()]));
+    assert_eq!(x.shares(&owners).await, Some(vec![a1.clone()]));
+    assert_eq!(x.shares(&alone).await, None);
+    assert_eq!(x.shares(&blank).await, Some(vec![b1.clone()]));
+    assert_eq!(x.shares(&older).await, Some(vec!["-".to_owned()]));
+    assert_eq!(x.shares(&differs).await, Some(vec![b1.clone()]));
+
+    x.merged(&x.bot, &both).await;
+    assert_eq!(x.works_of(&x.bot, "pr_watch").await, [a1]);
+}
+
+/// 한도 대기는 B 의 것만 닫힌다. 줄에 시킨 사람이 비었으면 일이 맞아도 남는다. 스위치 시험의 결과 알림처럼 다른 표지의 줄도 남는다.
+#[tokio::test]
+async fn a_requesters_stop_closes_only_their_server_waits() {
+    let Some(x) = world().await else { return };
+    x.asker_ready();
+    let (head, a1, l) = x.started(&x.a, None).await;
+    x.end(&l).await;
+    let (by_b, b1, _) = x.started(&x.b, Some(&head)).await;
+    assert!(x.stalled(&x.bot, &head, &head).await);
+    assert!(x.stalled(&x.bot, &head, &by_b).await);
+    assert_eq!(x.reserved(&x.bot).await, sorted(&[&a1, &b1]));
+    let line: String = sqlx::query_scalar(
+        "select message_id::text from agent_wake where auth_work_id = $1::uuid and canceled_at is null",
+    )
+    .bind(&b1)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    let shadow =
+        "update message set shadow_principal_id = nullif($2, '')::uuid where id = $1::uuid";
+    let marked = "update message set meta = $2::jsonb where id = $1::uuid";
+    for by in ["", x.a.0.id.as_str()] {
+        x.run(shadow, &[&line, by]).await;
+        x.stopped_by(&x.b.0, &head, &by_b).await;
+        assert_eq!(x.reserved(&x.bot).await, sorted(&[&a1, &b1]), "{by}");
+    }
+    x.run(shadow, &[&line, &x.b.0.id]).await;
+    let meta: String = sqlx::query_scalar("select meta::text from message where id = $1::uuid")
+        .bind(&line)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+    x.run(marked, &[&line, r#"{"switchTrial":{},"wake":{}}"#])
+        .await;
+    x.stopped_by(&x.b.0, &head, &by_b).await;
+    assert_eq!(x.reserved(&x.bot).await, sorted(&[&a1, &b1]));
+    // 목적 다시 알림 줄에는 시킨 사람이 적히지 않는다 — 일만 본다.
+    x.run(marked, &[&line, r#"{"wake":{"loop":{}}}"#]).await;
+    x.run(shadow, &[&line, ""]).await;
+    x.stopped_by(&x.b.0, &head, &by_b).await;
+    assert_eq!(x.reserved(&x.bot).await, std::slice::from_ref(&a1));
+    // 한도 대기 줄 그대로일 때도 닫히고, 줄에 닫힌 때가 적힌다.
+    x.run(marked, &[&line, &meta]).await;
+    x.run(shadow, &[&line, &x.b.0.id]).await;
+    x.run(
+        "update agent_wake set canceled_at = null where message_id = $1::uuid",
+        &[&line],
+    )
+    .await;
+    x.stopped_by(&x.b.0, &head, &by_b).await;
+    assert_eq!(x.reserved(&x.bot).await, [a1]);
+    let closed: bool = sqlx::query_scalar(
+        "select meta->'wake'->>'canceledAt' is not null from message where id = $1::uuid",
+    )
+    .bind(&line)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    assert!(closed);
+}
+
+/// 소식이 이미 깨움으로 섰으면: 아직 턴이 안 뜬 B 의 깨움만 닫는다. 러너가 쥔 것과 A 의 것은 남는다.
+#[tokio::test]
+async fn a_requesters_stop_closes_their_fired_wakes_no_turn_holds() {
+    let Some(x) = world().await else { return };
+    x.asker_ready();
+    let (head, a1, l) = x.started(&x.a, None).await;
+    let first = x.watch(&x.bot, 1, &head, Some(&l)).await;
+    let second = x.watch(&x.bot, 2, &head, Some(&l)).await;
+    x.end(&l).await;
+    let (by_b, b1, l) = x.started(&x.b, Some(&head)).await;
+    x.watch(&x.bot, 1, &head, Some(&l)).await;
+    x.watch(&x.bot, 2, &head, Some(&l)).await;
+    x.merged(&x.bot, &first).await;
+    x.run(
+        "update wake set claimed_until = now() + interval '1 minute', claimed_by = 'op' where auth_work_id = $1::uuid and origin = 'pr_watch'",
+        &[&b1],
+    )
+    .await;
+    x.merged(&x.bot, &second).await;
+    // 깨움은 inbox 줄 없이 선다(옮긴 뒤의 모양).
+    x.run(
+        "update wake set inbox_id = null where origin = 'pr_watch' and $1 = ''",
+        &[""],
+    )
+    .await;
+    assert_eq!(
+        x.works_of(&x.bot, "pr_watch").await,
+        sorted(&[&a1, &a1, &b1, &b1])
+    );
+    x.stopped_by(&x.b.0, &head, &by_b).await;
+    assert_eq!(
+        x.works_of(&x.bot, "pr_watch").await,
+        sorted(&[&a1, &a1, &b1])
+    );
+}
+
+/// 소식을 보내는 도중의 멈춤: 구독이나 몫을 읽은 뒤에 지워졌으면 깨우지 않고, 구독을 잡은 채 깨우는 중이면 멈춤이 기다렸다가 그 깨움을 닫는다.
+#[tokio::test]
+async fn a_stop_during_the_news_leaves_no_blank_wake() {
+    let Some(x) = world().await else { return };
+    x.asker_ready();
+    let bot = x.bot.id.clone();
+    let (head, a1, l) = x.started(&x.a, None).await;
+    let both = x.watch(&x.bot, 1, &head, Some(&l)).await;
+    x.end(&l).await;
+    let (by_b, b1, l) = x.started(&x.b, Some(&head)).await;
+    x.watch(&x.bot, 1, &head, Some(&l)).await;
+    let alone = x.watch(&x.bot, 2, &head, Some(&l)).await;
+
+    let mut c = x.pool.acquire().await.unwrap();
+    let read = wake_origin::watch_stamps(&mut c, &both, &bot, &head).await;
+    let lone = wake_origin::watch_stamps(&mut c, &alone, &bot, &head).await;
+    drop(c);
+
+    // 깨우는 쪽이 구독을 잡고 있다 — 멈춤은 기다렸다가, 그 사이 선 깨움까지 닫는다.
+    let mut tx = x.pool.begin().await.unwrap();
+    let s = wake_origin::watch_still(&mut tx, &alone, &bot, &head, &lone[0])
+        .await
+        .unwrap()
+        .expect("아직 있다");
+    assert_eq!(s.work(), Some(b1.as_str()));
+    let line: String = sqlx::query_scalar(
+        "insert into message(channel_id, thread_root_id, author_id, body, kind) \
+         values ($1::uuid, $2::uuid, $3::uuid, 'x', 'system') returning id::text",
+    )
+    .bind(&x.ch)
+    .bind(&head)
+    .bind(&bot)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into wake(account_id, message_id, reason, wire_id, origin, auth_work_id) \
+         values ($1::uuid, $2::uuid, 'wake', nextval(pg_get_serial_sequence('inbox', 'id')), 'pr_watch', $3::uuid)",
+    )
+    .bind(&bot)
+    .bind(&line)
+    .bind(s.work())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let stop = x.stopped_by(&x.b.0, &head, &by_b);
+    tokio::pin!(stop);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(500), &mut stop)
+            .await
+            .is_err(),
+        "구독을 잡은 동안 기다린다"
+    );
+    tx.commit().await.unwrap();
+    stop.await;
+    assert!(x.works_of(&x.bot, "pr_watch").await.is_empty());
+
+    // 멈춘 뒤에 깨우려 한다 — 미리 읽어 둔 도장이라도 B 의 것은 서지 않는다.
+    let mut c = x.pool.acquire().await.unwrap();
+    for (watch, stamps) in [(&both, &read), (&alone, &lone)] {
+        for s in stamps {
+            let still = wake_origin::watch_still(&mut c, watch, &bot, &head, s)
+                .await
+                .unwrap();
+            let want = (s.work() == Some(a1.as_str())).then(|| s.clone());
+            assert_eq!(still, want);
+        }
+    }
+    // 구독이 사라졌으면 일이 빈 도장도 서지 않는다. 몫이 적힌 적 없는 옛 구독은 지금처럼 깬다.
+    let blank = Stamp::unknown(wake_origin::WakeOrigin::PrWatch);
+    for (watch, stands) in [(&alone, false), (&both, true)] {
+        x.run(
+            "delete from pr_watch_work where watch_id = $1::uuid",
+            &[watch],
+        )
+        .await;
+        let still = wake_origin::watch_still(&mut c, watch, &bot, &head, &blank)
+            .await
+            .unwrap();
+        assert_eq!(still.is_some(), stands);
+    }
+}
+
+/// 같은 갈래가 그 사이 다시 걸었으면 소식은 지금 적힌 일로 깬다.
+#[tokio::test]
+async fn news_follows_a_share_armed_again_meanwhile() {
+    let Some(x) = world().await else { return };
+    x.asker_ready();
+    let bot = x.bot.id.clone();
+    let (head, _, l) = x.started(&x.a, None).await;
+    let w = x.watch(&x.bot, 1, &head, Some(&l)).await;
+    x.end(&l).await;
+    let mut c = x.pool.acquire().await.unwrap();
+    let read = wake_origin::watch_stamps(&mut c, &w, &bot, &head).await;
+    let (_, a2, l) = x.started(&x.a, Some(&head)).await;
+    x.watch(&x.bot, 1, &head, Some(&l)).await;
+    let still = wake_origin::watch_still(&mut c, &w, &bot, &head, &read[0])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(still.work(), Some(a2.as_str()));
+}
+
+/// B 가 멈춘 뒤에는 턴 끝 판정도 계획 훑기도 B 의 일을 실은 다시 알림을 세우지 않는다.
+#[tokio::test]
+async fn no_reminder_carries_the_work_its_requester_stopped() {
+    let Some(x) = world().await else { return };
+    x.asker_ready();
+    let (head, b1, l) = x.started(&x.b, None).await;
+    x.watch(&x.bot, 1, &head, Some(&l)).await;
+    assert_eq!(x.sweep(&head).await, Some(b1.clone()));
+    assert_eq!(
+        x.remind(&head, Reminder::TurnEnd(&l), &head).await,
+        Some(b1)
+    );
+    x.stopped_by(&x.b.0, &head, &head).await;
+    x.end(&l).await;
+    assert_eq!(x.sweep(&head).await, None);
+    assert_eq!(x.remind(&head, Reminder::TurnEnd(&l), &head).await, None);
 }

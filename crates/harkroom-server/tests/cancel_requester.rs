@@ -1156,3 +1156,336 @@ async fn the_door_opens_to_who_asked_not_who_answered() {
 async fn turning_the_asker_switches_off_never_opens_the_door_wider() {
     the_door_follows_the_computed_asker(false).await;
 }
+
+/// 한 자리(에이전트, 스레드)에 서버가 건 것 하나씩 — 한도 대기, 목적 다시 알림, PR 감시, 울렸지만 턴이 안 뜬 깨움 둘.
+struct Served {
+    waits: [String; 2],
+    watch: String,
+    fired: [String; 2],
+}
+
+impl Env {
+    /// `who` 가 시킨 `agent` 의 일. `delegation` 이 있으면 그 위임이 낳은 하위 일이다. `who` 가 없으면 적히지 않은 일의 id 다.
+    async fn duty(
+        &self,
+        agent: &str,
+        root: &str,
+        who: Option<&str>,
+        delegation: Option<&str>,
+    ) -> String {
+        let id = one(&self.admin, "select gen_random_uuid()::text", &[]).await;
+        let Some(who) = who else { return id };
+        sqlx::query(
+            "insert into auth_work(id, root_id, parent_id, delegation_id, requester_account_id, source_message_id, channel_id, \
+                                   thread_root_id, assignee_account_id) \
+             select $1::uuid, coalesce(p.id, $1::uuid), p.id, $6::uuid, $2::uuid, gen_random_uuid(), $3::uuid, $4::uuid, $5::uuid \
+               from (select case when $6::uuid is not null then gen_random_uuid() end as id) p",
+        )
+        .bind(&id)
+        .bind(who)
+        .bind(&self.channel)
+        .bind(root)
+        .bind(agent)
+        .bind(delegation)
+        .execute(&self.admin)
+        .await
+        .unwrap();
+        id
+    }
+
+    /// 일 `work` 로 서버가 건 것 하나씩. `by` 는 줄·구독에 계산돼 있는 시킨 사람이다.
+    async fn served(&self, agent: &str, root: &str, work: &str, by: Option<&str>) -> Served {
+        let line = async |meta: Value, by: Option<&str>, kind: &str| -> String {
+            sqlx::query_scalar(
+                "insert into message(channel_id, thread_root_id, author_id, body, kind, meta, shadow_principal_id) \
+                 values ($1::uuid, $2::uuid, $3::uuid, 'x', $4, $5, $6::uuid) returning id::text",
+            )
+            .bind(&self.channel)
+            .bind(root)
+            .bind(agent)
+            .bind(kind)
+            .bind(meta)
+            .bind(by)
+            .fetch_one(&self.admin)
+            .await
+            .unwrap()
+        };
+        let quota = line(json!({ "wake": { "quotaWait": {} } }), by, "wake").await;
+        let again = line(json!({ "wake": { "loop": {} } }), None, "wake").await;
+        for m in [&quota, &again] {
+            self.wake_row(agent, m, "").await;
+            sqlx::query(
+                "update agent_wake set auth_work_id = $2::uuid where message_id = $1::uuid",
+            )
+            .bind(m)
+            .bind(work)
+            .execute(&self.admin)
+            .await
+            .unwrap();
+        }
+        let watch = one(
+            &self.admin,
+            "insert into pr_watch(repo, number, head, until, expires_at) \
+             values ('o/' || gen_random_uuid()::text, 1, repeat('a', 40), 'merged', now() + interval '1 hour') returning id::text",
+            &[],
+        )
+        .await;
+        sqlx::query(
+            "insert into pr_watch_subscriber(watch_id, account_id, channel_id, thread_root_id, shadow_principal_id) \
+             values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid)",
+        )
+        .bind(&watch)
+        .bind(agent)
+        .bind(&self.channel)
+        .bind(root)
+        .bind(by)
+        .execute(&self.admin)
+        .await
+        .unwrap();
+        sqlx::query(
+            "insert into pr_watch_work(watch_id, account_id, thread_root_id, lane, auth_work_id) \
+             values ($1::uuid, $2::uuid, $3::uuid, 'x', $4::uuid)",
+        )
+        .bind(&watch)
+        .bind(agent)
+        .bind(root)
+        .bind(work)
+        .execute(&self.admin)
+        .await
+        .unwrap();
+        let mut fired = Vec::new();
+        for origin in ["quota_wait", "pr_watch_lead"] {
+            let m = line(json!({}), by, "system").await;
+            sqlx::query(
+                "insert into wake(origin, account_id, message_id, reason, wire_id, state, auth_work_id) \
+                 values ($1, $2::uuid, $3::uuid, 'wake', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', $4::uuid)",
+            )
+            .bind(origin)
+            .bind(agent)
+            .bind(&m)
+            .bind(work)
+            .execute(&self.admin)
+            .await
+            .unwrap();
+            fired.push(m);
+        }
+        Served {
+            waits: [quota, again],
+            watch,
+            fired: fired.try_into().unwrap(),
+        }
+    }
+
+    /// 아직 남아 있는가 — (한도 대기, 목적 다시 알림, 감시, 울린 깨움 둘).
+    async fn standing(&self, s: &Served) -> [bool; 5] {
+        let watch: bool = sqlx::query_scalar(
+            "select exists(select 1 from pr_watch_subscriber where watch_id = $1::uuid)",
+        )
+        .bind(&s.watch)
+        .fetch_one(&self.admin)
+        .await
+        .unwrap();
+        let mut fired = [false; 2];
+        for (i, m) in s.fired.iter().enumerate() {
+            fired[i] = sqlx::query_scalar(
+                "select state <> 'canceled' from wake where message_id = $1::uuid",
+            )
+            .bind(m)
+            .fetch_one(&self.admin)
+            .await
+            .unwrap();
+        }
+        [
+            self.waiting(&s.waits[0]).await,
+            self.waiting(&s.waits[1]).await,
+            watch,
+            fired[0],
+            fired[1],
+        ]
+    }
+}
+
+/// 서버가 건 예약과 PR 감시: 시킨 본인이 멈추면 멈춘 에이전트와 담당 양쪽에서 그 사람이 시킨 것만 닫힌다. 소유자·admin 의 멈추기는 전과 같다 —
+/// 멈춘 에이전트의 예약은 모두 닫고, 감시와 이미 울린 깨움과 담당 쪽의 것은 남긴다.
+#[tokio::test]
+async fn the_requesters_stop_closes_what_the_server_set_for_them() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    // SAFETY: 시험마다 프로세스가 하나이고, 스위치를 읽기 전에 적는다.
+    unsafe {
+        std::env::set_var("HARKROOM_CANCEL_DOWN", "on");
+        std::env::set_var("HARKROOM_CANCEL_DOWN_CAUSE_WAKES", "on");
+    }
+    harkroom_server::core::wake_origin::enable();
+    let (e, p) = setup(&url).await;
+    if let Ok(w) = std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        let pool = PgPool::connect(&w).await.unwrap();
+        let need = harkroom_server::core::requester_wakes::WATCH_CLOSE_PRIVILEGES;
+        let missing = harkroom_server::write::missing_in(&pool, need, &[])
+            .await
+            .unwrap();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+    let (a, b) = (p.owner.as_str(), p.asker.as_str());
+    let (agent, helper) = (e.agent.as_str(), e.helper.as_str());
+    let (own, ask, adm) = (who(a, false), who(b, false), who(&p.other, true));
+    const ALL: [bool; 5] = [true; 5];
+    const NONE: [bool; 5] = [false; 5];
+
+    // 권한이 없어 감시 닫기가 꺼져 있으면 감시만 남는다. 켠 뒤로는 감시도 닫힌다.
+    for (name, me, watches) in [
+        ("off", &ask, false),
+        ("requester", &ask, true),
+        ("owner", &own, true),
+        ("admin", &adm, true),
+    ] {
+        if watches {
+            harkroom_server::core::requester_wakes::enable_watch();
+        }
+        let root = e.post(a, None, None).await;
+        let h = e.handed(&root, b, Some(b)).await;
+        let d = Some(h.delegation.as_str());
+        // 담당이 다른 위임으로 하는 B 의 일 — 이번에 닫힌 위임이 아니다.
+        let other = e.given(&root, &p.other, helper, Some(a)).await;
+        let mut sets = Vec::new();
+        for (who_, from, by, top, low) in [
+            ("mine", Some(b), Some(b), NONE, NONE),
+            ("owners", Some(a), Some(a), ALL, ALL),
+            ("unknown", None, Some(b), ALL, ALL),
+            // 일은 B 의 것인데 줄에 계산된 사람이 다르다 — 그 칸이 안 적히는 다시 알림만 닫힌다.
+            (
+                "differs",
+                Some(b),
+                Some(a),
+                [true, false, true, true, true],
+                [true, false, true, true, true],
+            ),
+            // 줄이 비었다 — 한도 대기와, 다른 몫이 없는 감시는 남는다.
+            (
+                "blank",
+                Some(b),
+                None,
+                [true, false, true, true, false],
+                [true, false, true, true, false],
+            ),
+        ] {
+            let w = e.duty(agent, &root, from, None).await;
+            sets.push((
+                format!("{who_} top"),
+                e.served(agent, &root, &w, by).await,
+                top,
+                true,
+            ));
+            if from == Some(b) && who_ != "mine" {
+                // 한 위임에 담당의 일은 하나뿐이다 — 같은 일에 얹는다.
+                continue;
+            }
+            let w = e
+                .duty(
+                    helper,
+                    &root,
+                    from,
+                    if from == Some(b) { d } else { Some(&other) },
+                )
+                .await;
+            sets.push((
+                format!("{who_} low"),
+                e.served(helper, &root, &w, by).await,
+                low,
+                false,
+            ));
+            if who_ == "mine" {
+                for (n, by, low) in [
+                    ("differs", Some(a), [true, false, true, true, true]),
+                    ("blank", None, [true, false, true, true, false]),
+                ] {
+                    sets.push((
+                        format!("{n} low"),
+                        e.served(helper, &root, &w, by).await,
+                        low,
+                        false,
+                    ));
+                }
+                // B 의 일이지만 이번에 닫힌 위임의 것이 아니다.
+                let far = one(&e.admin, "select gen_random_uuid()::text", &[]).await;
+                let w = e.duty(helper, &root, Some(b), Some(&far)).await;
+                sets.push((
+                    "far low".into(),
+                    e.served(helper, &root, &w, by).await,
+                    ALL,
+                    false,
+                ));
+            }
+        }
+        // 다른 스레드의 B 의 것은 남는다.
+        let away = e.post(a, None, None).await;
+        let w = e.duty(agent, &away, Some(b), None).await;
+        let elsewhere = e.served(agent, &away, &w, Some(b)).await;
+
+        let mut top = e
+            .caused(e.session(name, agent, &root, "mention"), &h.asked)
+            .await;
+        top["workId"] = json!(h.top);
+        e.running(agent, vec![top]);
+        let mut low = e
+            .caused(
+                e.session(&format!("h-{name}"), helper, &root, "mention"),
+                &h.lease,
+            )
+            .await;
+        low["workId"] = json!(h.below);
+        e.running(helper, vec![low]);
+        assert_eq!(e.cancel(me, name).await, 202, "{name}");
+        assert!(!e.open(&h.delegation).await, "{name}");
+
+        for (what, s, want, at_top) in &sets {
+            let want = if me.id != b {
+                // 전과 같다: 멈춘 에이전트의 예약만 모두 닫힌다.
+                [!at_top, !at_top, true, true, true]
+            } else if watches {
+                *want
+            } else {
+                [want[0], want[1], true, want[3], want[4]]
+            };
+            assert_eq!(e.standing(s).await, want, "{name}: {what}");
+        }
+        assert_eq!(e.standing(&elsewhere).await, ALL, "{name}: 다른 스레드");
+    }
+}
+
+/// 감시를 지우지 못해도(권한 없음) 앞서 닫은 위임·예약은 그대로 닫혀 있고 깨움도 닫힌다.
+#[tokio::test]
+async fn a_failed_watch_close_keeps_the_rest_closed() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    harkroom_server::core::wake_origin::enable();
+    harkroom_server::core::requester_wakes::enable_watch();
+    let (e, p) = setup(&url).await;
+    let b = p.asker.as_str();
+    let agent = e.agent.as_str();
+    sqlx::raw_sql(
+        "create function no_delete() returns trigger language plpgsql as $$ begin raise exception 'no'; end $$; \
+         create trigger no_delete before delete on pr_watch_work for each row execute function no_delete();",
+    )
+    .execute(&e.admin)
+    .await
+    .unwrap();
+    let root = e.post(&p.owner, None, None).await;
+    let l = e.lease(&root, Some(b)).await;
+    let d = e.given(&root, agent, &e.helper, Some(b)).await;
+    let own = e.wake(&root, Some(b)).await;
+    let w = e.duty(agent, &root, Some(b), None).await;
+    let s = e.served(agent, &root, &w, Some(b)).await;
+    e.running(
+        agent,
+        vec![e.caused(e.session("f", agent, &root, "mention"), &l).await],
+    );
+    assert_eq!(e.cancel(&who(b, false), "f").await, 202);
+    assert!(!e.open(&d).await);
+    assert!(!e.waiting(&own).await);
+    assert_eq!(e.standing(&s).await, [false, false, true, false, false]);
+}

@@ -195,7 +195,7 @@ pub(crate) async fn now_iso(conn: &mut sqlx::PgConnection) -> Result<String, sql
 }
 
 /// 접은 예약 줄들 — 보고처와 대기 줄을 모으고 meta 에 닫힌 시각을 적는다(TS `stampWakeClosed(…, 'canceledAt')`).
-async fn closed_wakes(
+pub(crate) async fn closed_wakes(
     conn: &mut sqlx::PgConnection,
     rows: Vec<(Option<Value>, String)>,
     out: &mut Preempted,
@@ -620,7 +620,21 @@ async fn settle(
         tx.commit().await?;
         Ok::<_, sqlx::Error>(out)
     };
-    match run.await {
+    let settled = run.await;
+    // 시킨 본인의 멈춤 — 서버가 건 예약과 PR 감시는 위가 커밋된 뒤에 따로 닫는다. 여기서 실패해도 위에서 닫은 것은 그대로다.
+    if let Some(who) = only {
+        super::requester_wakes::close(
+            write,
+            super::requester_wakes::Scope {
+                agent,
+                thread: thread_root,
+                who,
+                delegation: None,
+            },
+        )
+        .await;
+    }
+    match settled {
         Ok(out) => out,
         Err(e) => {
             // 값·id 를 남기지 않는다 — 종류만.
