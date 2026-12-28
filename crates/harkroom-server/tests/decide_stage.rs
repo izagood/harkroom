@@ -573,7 +573,7 @@ impl Env {
     ) -> String {
         // `exact` 는 그대로 7일을 줄 수 있는 명령이다.
         let (kind, command) = if kind == "exact" {
-            ("command", "npm run build")
+            ("command", "git status")
         } else {
             (kind, "kubectl --kubeconfig /k/config --context c1 get pods")
         };
