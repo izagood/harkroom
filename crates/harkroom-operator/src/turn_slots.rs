@@ -37,6 +37,9 @@ pub const PROBE_EVERY_MS: u64 = 10_000;
 const LIMIT_LOG_EVERY_MS: u64 = 60_000;
 /// 러너가 보내는 키(스레드 키) 길이 상한. 비교에만 쓰고 어디에도 찍지 않는다.
 const KEY_MAX: usize = 512;
+/// 러너가 백그라운드 회차(기억 정리)에 쓰는 자리 키(러너 `bg_executor::BG_SLOT_KEY` 와 같아야 한다). 풀 러너는 물러나기 전마다
+/// 이 자리로 일감을 묻는다 — 턴으로 치면 빈 훑기가 이어지지 않아 훑기 간격이 늘지 않는다.
+const BG_KEY: &str = "bg";
 const FULL_LOG_EVERY_MS: u64 = 60_000;
 /// CPU 만 찼을 때, 새로 받은 턴이 이만큼 없으면 하나 받는다 — 사람이 부른 턴과 그 밖(러너가 `keepFree` 를 싣는 턴).
 pub const SLOW_PERSON_MS: u64 = 60_000;
@@ -170,7 +173,7 @@ pub struct TurnSlots {
     log: Box<dyn Fn(&str) + Send + Sync>,
     /// 러너 하나가 쥔 자리 수가 바뀔 때마다 `(runner_id, 쥔 수)` 를 받는다(러너 풀 그림자, I1a). 판정에는 쓰지 않는다.
     observer: Option<SlotObserver>,
-    /// 자리를 한 번이라도 잡은 러너(`take_took` 가 물으면 지운다). 풀 러너의 빈 훑기 판정에만 쓴다.
+    /// 턴 자리를 한 번이라도 잡은 러너(`take_took` 가 물으면 지운다). 백그라운드 회차 자리([`BG_KEY`])는 치지 않는다. 풀 러너의 빈 훑기 판정에만 쓴다.
     took: HashSet<String>,
     /// 자리를 못 받고 기다리는 턴 `(runner_id, key)` → 마지막으로 거절한 시각과 그때의 이유. 판정에는 쓰지 않는다.
     waiting: HashMap<(String, String), (u64, Vec<WaitReason>)>,
@@ -623,15 +626,18 @@ impl TurnSlots {
                 ));
         }
         self.waiting.remove(&(runner_id.to_string(), key.clone()));
+        let is_turn = key != BG_KEY;
         self.held
             .entry(runner_id.to_string())
             .or_default()
             .insert(key);
         self.count += 1;
-        if self.took.len() >= TOOK_MAX {
-            self.took.clear();
+        if is_turn {
+            if self.took.len() >= TOOK_MAX {
+                self.took.clear();
+            }
+            self.took.insert(runner_id.to_string());
         }
-        self.took.insert(runner_id.to_string());
         self.notify(runner_id);
         Some(answer(req, 200, ok_body(in_use + 1, self.max)))
     }
@@ -693,6 +699,27 @@ mod tests {
         assert!(s.take_took("r1"));
         assert!(!s.take_took("r1"));
         assert!(!s.take_took("r2"));
+    }
+
+    #[test]
+    fn a_background_slot_counts_toward_the_limit_but_is_not_a_turn() {
+        let mut s = slots(Some(1));
+        let ask = |s: &mut TurnSlots, runner: &str, key: &str| {
+            status(s.maybe_handle(
+                runner,
+                &req(TURN_SLOTS_PATH, json!({"key": key})),
+                RunnerLinkKind::Relay,
+            ))
+        };
+        assert_eq!(ask(&mut s, "r1", BG_KEY), 200);
+        assert_eq!(ask(&mut s, "r2", "a"), 409);
+        s.release_runner("r1");
+        assert!(!s.take_took("r1"));
+        // 같은 러너가 턴도 잡았으면 턴을 돈 것이다.
+        let mut s = slots(Some(2));
+        assert_eq!(ask(&mut s, "r1", BG_KEY), 200);
+        assert_eq!(ask(&mut s, "r1", "a"), 200);
+        assert!(s.take_took("r1"));
     }
 
     const GIB: u64 = 1024 * 1024 * 1024;
