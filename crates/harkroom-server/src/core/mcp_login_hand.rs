@@ -354,6 +354,43 @@ pub async fn set_use(
     Ok(Some(r.rows_affected() > 0))
 }
 
+/// 켠 사람을 모두 비운다 — 도구마다 책임자가 다시 켜야 토큰이 나간다. 비운 수를 준다.
+pub async fn forget_enabled(pool: &sqlx::PgPool) -> sqlx::Result<u64> {
+    let r =
+        sqlx::query("update agent_mcp_server set enabled_by = null where enabled_by is not null")
+            .execute(pool)
+            .await?;
+    Ok(r.rows_affected())
+}
+
+/// 꺼진 채 도는 서버는 정의가 바뀐 것을 적지 못한다. 도는 동안 켠 사람을 비워 두어, 다시 켰을 때 그 사이 바뀐 정의로 토큰이 나가지 않게 한다.
+/// DB 가 잠깐 안 되면 될 때까지 다시 한다. 권한이나 칸이 없으면 켠 적이 없다는 뜻이라 멈춘다.
+pub fn spawn_forget_enabled(pool: sqlx::PgPool) {
+    tokio::spawn(async move {
+        loop {
+            let wait = match forget_enabled(&pool).await {
+                Ok(n) => {
+                    if n > 0 {
+                        eprintln!(
+                            "front: mcp login off — {n} tools need their owner to turn them on again"
+                        );
+                    }
+                    300
+                }
+                Err(e) => {
+                    let code = e.as_database_error().and_then(|d| d.code());
+                    if matches!(code.as_deref(), Some("42501" | "42703" | "42P01")) {
+                        return;
+                    }
+                    eprintln!("mcp login forget: {}", crate::db_trace::kind(&e));
+                    30
+                }
+            };
+            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+        }
+    });
+}
+
 /// 끄기 전 비우기 — 연결을 모두 끊어 취소 목록에 넣고, 켠 사람을 비운다. 다시 켜면 로그인과 도구 켜기부터 다시 한다. 남은 취소 수를 준다.
 pub async fn drain(ctx: &Ctx) -> Result<i64, StoreError> {
     let owners: Vec<(String, String)> = sqlx::query_as(
@@ -366,9 +403,7 @@ pub async fn drain(ctx: &Ctx) -> Result<i64, StoreError> {
         revoke::end_login(&mut tx, &owner, &p, "disconnect").await?;
         tx.commit().await?;
     }
-    sqlx::query("update agent_mcp_server set enabled_by = null where enabled_by is not null")
-        .execute(&ctx.pool)
-        .await?;
+    forget_enabled(&ctx.pool).await?;
     Ok(
         sqlx::query_scalar("select count(*) from mcp_login_revoke where state = 'wait'")
             .fetch_one(&ctx.pool)
@@ -379,6 +414,7 @@ pub async fn drain(ctx: &Ctx) -> Result<i64, StoreError> {
 /// 기기 하나의 토큰 사정. `mine` 이 아니면(남의 기기를 보는 관리자) 도구 이름도 연결 정보도 없이 취소하지 못한 토큰이 있는지만 준다.
 ///
 /// - `held`: 지금 지우면 거둘 토큰의 도구. `endsLogin` 은 지우면 연결도 끊기는지 — 기기 회수는 그 기기의 토큰만 취소하므로 언제나 거짓이다.
+/// - 연결을 끊거나 계정을 지워 생긴 취소 줄에는 기기가 없다. 그 토큰을 받은 기기에도 보이게 「준 기록」으로 잇는다.
 /// - `revokes`: 지운 뒤 도구마다 한 줄. `retrying` 은 아직 다시 시도하는지, `loginEnded` 는 그 연결이 끊겼는지.
 const DEVICE_VIEW_SQL: &str = "select case when $2 then jsonb_build_object( \
     'held', coalesce((select jsonb_agg(jsonb_build_object('provider', x.provider, 'until', x.until, 'endsLogin', false) order by x.provider) \
@@ -391,8 +427,11 @@ const DEVICE_VIEW_SQL: &str = "select case when $2 then jsonb_build_object( \
         from (select r.provider, case when bool_or(r.state = 'wait') then 'wait' when bool_or(r.state = 'expired') then 'expired' else 'done' end as state, \
                      max(r.expires_at) as until, bool_and(l.ended_at is not null) as ended \
                 from mcp_login_revoke r join mcp_login l on l.id = r.login_id \
-               where r.operator_id = $1::uuid and r.what = 'access' group by r.provider) x), '[]')) \
-    else jsonb_build_object('unrevoked', exists (select 1 from mcp_login_revoke r where r.operator_id = $1::uuid and r.state = 'wait')) end::text";
+               where r.what = 'access' and (r.operator_id = $1::uuid or r.operator_id is null and exists (select 1 from mcp_login_handed h \
+                       where h.operator_id = $1::uuid and h.login_id = r.login_id and h.token_no = r.token_no)) group by r.provider) x), '[]')) \
+    else jsonb_build_object('unrevoked', exists (select 1 from mcp_login_revoke r where r.state = 'wait' and r.what = 'access' \
+        and (r.operator_id = $1::uuid or r.operator_id is null and exists (select 1 from mcp_login_handed h \
+             where h.operator_id = $1::uuid and h.login_id = r.login_id and h.token_no = r.token_no)))) end::text";
 
 pub async fn device_view(
     c: &mut PgConnection,

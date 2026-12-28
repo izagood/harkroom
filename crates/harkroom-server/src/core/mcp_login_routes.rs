@@ -573,6 +573,12 @@ pub fn spawn_loop(ctx: Ctx, mode: Mode) -> tokio::task::JoinHandle<()> {
                     Err(e) => eprintln!("front: mcp login drain: {e}"),
                 }
             }
+            // 첫 바퀴에 꺼져 있던 동안의 것을 메운다. 그 뒤는 꺼진 다른 서버가 놓친 것이다.
+            if n.is_multiple_of(60)
+                && let Err(e) = revoke::catch_up(&ctx.pool).await
+            {
+                eprintln!("mcp login catch up: {e}");
+            }
             if let Err(e) = revoke::run_due(&ctx).await {
                 eprintln!("mcp login revoke loop: {e}");
             }
@@ -598,8 +604,21 @@ pub fn spawn_loop(ctx: Ctx, mode: Mode) -> tokio::task::JoinHandle<()> {
     })
 }
 
-/// 켜져 있고 권한·키가 다 있으면 상태를 만든다. 아니면 까닭을 적고 `None` — 길도 루프도 붙지 않는다.
+/// 켜져 있고 권한·키가 다 있으면 상태를 만든다. 아니면 `None` — 길도 루프도 붙지 않고, 꺼져 있는 동안 켠 사람을 비워 둔다.
 pub async fn load(
+    write: Option<&sqlx::PgPool>,
+    trust: &Arc<crate::trust_proxy::TrustProxy>,
+) -> Option<Arc<McpLoginState>> {
+    let st = try_load(write, trust).await;
+    if st.is_none()
+        && let Some(pool) = write
+    {
+        hand::spawn_forget_enabled(pool.clone());
+    }
+    st
+}
+
+async fn try_load(
     write: Option<&sqlx::PgPool>,
     trust: &Arc<crate::trust_proxy::TrustProxy>,
 ) -> Option<Arc<McpLoginState>> {

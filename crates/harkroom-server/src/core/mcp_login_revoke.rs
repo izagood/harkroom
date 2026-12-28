@@ -140,6 +140,35 @@ pub async fn queue_device(c: &mut PgConnection, operator_id: &str) -> Result<u64
     Ok(r.rows_affected())
 }
 
+/// 이 서버가 꺼져 있던 동안(또는 꺼진 다른 서버에서) 거둔 기기의 산 토큰과 지운 계정의 연결을 목록에 넣는다. 넣은 것이 있던 기기·계정 수를 준다.
+pub async fn catch_up(pool: &sqlx::PgPool) -> Result<usize, StoreError> {
+    let devices: Vec<String> = sqlx::query_scalar(
+        "select distinct h.operator_id::text from mcp_login_handed h \
+          where h.expires_at > now() - interval '5 minutes' \
+            and not exists (select 1 from operator o where o.id = h.operator_id and o.revoked_at is null) \
+            and exists (select 1 from mcp_login_token t where t.login_id = h.login_id and t.no = h.token_no) \
+            and not exists (select 1 from mcp_login_revoke r where r.login_id = h.login_id and r.token_no = h.token_no and r.what = 'access' \
+                             and (r.operator_id = h.operator_id or r.operator_id is null))",
+    )
+    .fetch_all(pool)
+    .await?;
+    for d in &devices {
+        queue_device(&mut *pool.acquire().await?, d).await?;
+    }
+    let owners: Vec<String> = sqlx::query_scalar(
+        "select distinct l.owner_account_id::text from mcp_login l where l.ended_at is null \
+            and not exists (select 1 from account a where a.id = l.owner_account_id and a.deleted_at is null)",
+    )
+    .fetch_all(pool)
+    .await?;
+    for o in &owners {
+        let mut tx = pool.begin().await?;
+        end_account(&mut tx, o).await?;
+        tx.commit().await?;
+    }
+    Ok(devices.len() + owners.len())
+}
+
 /// 끊긴 뒤에 도착한 토큰을 버리지 않고 목록에 넣는다. 번호는 연결의 번호와 겹치지 않게 음수다.
 pub async fn queue_late(
     c: &mut PgConnection,

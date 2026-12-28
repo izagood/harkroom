@@ -485,6 +485,105 @@ async fn revoking_the_device_queues_what_it_was_given_and_shows_it_to_its_owner_
     assert_eq!(b["revokes"][0]["state"], "done");
 }
 
+/// 같은 토큰을 받은 기기 둘 — 줄이 기기마다 따로라 둘 다 남은 취소가 보인다.
+#[tokio::test]
+async fn a_token_given_to_two_devices_shows_on_both_until_it_is_revoked() {
+    let Some(w) = world(false).await else { return };
+    w.give().await.unwrap();
+    let pool = &w.ctx.pool;
+    run(pool, &format!(
+        "insert into operator(id, owner_account_id, name, token_hash) values ('{ADMIN}', '{OWNER}', 'd2', 'x'); \
+         insert into mcp_login_handed(login_id, token_no, operator_id, lease_id, agent_id, expires_at) \
+           select login_id, token_no, '{ADMIN}', gen_random_uuid(), agent_id, expires_at from mcp_login_handed"
+    )).await;
+    for d in [DEVICE, ADMIN] {
+        let path = format!("/operators/{d}");
+        let (s, _) = w.req(Method::DELETE, &path, "so", Value::Null).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+    }
+    assert_eq!(queued(&w).await, ["device/access/1", "device/access/1"]);
+    for (state, left) in [("wait", true), ("done", false)] {
+        for d in [DEVICE, ADMIN] {
+            let view = format!("/mcp-logins/devices/{d}");
+            let (_, b) = w.req(Method::GET, &view, "sa", Value::Null).await;
+            assert_eq!(b, json!({ "unrevoked": left }), "{d}");
+            let (_, b) = w.req(Method::GET, &view, "so", Value::Null).await;
+            assert_eq!(b["revokes"][0]["state"], state, "{d} {b}");
+        }
+        revoke::run_due(&w.ctx).await.unwrap();
+    }
+}
+
+/// 끊어서 생긴 취소 줄에는 기기가 없다 — 그 토큰을 받은 기기에는 보여야 한다.
+#[tokio::test]
+async fn a_device_removed_after_the_login_was_ended_still_shows_the_pending_revoke() {
+    let Some(w) = world(false).await else { return };
+    w.give().await.unwrap();
+    let (s, _) = w
+        .req(Method::DELETE, "/mcp-logins/slack", "so", Value::Null)
+        .await;
+    assert!(s.is_success());
+    let path = format!("/operators/{DEVICE}");
+    w.req(Method::DELETE, &path, "so", Value::Null).await;
+    let view = format!("/mcp-logins/devices/{DEVICE}");
+    let (_, b) = w.req(Method::GET, &view, "sa", Value::Null).await;
+    assert_eq!(b, json!({ "unrevoked": true }));
+    let (_, b) = w.req(Method::GET, &view, "so", Value::Null).await;
+    assert_eq!(b["revokes"][0]["loginEnded"], true, "{b}");
+}
+
+/// 꺼진 서버가 거둔 기기와 지운 계정 — 켜진 서버의 첫 바퀴가 메운다.
+#[tokio::test]
+async fn what_was_revoked_while_off_is_queued_when_it_is_on_again() {
+    let Some(w) = world(false).await else { return };
+    w.give().await.unwrap();
+    let pool = &w.ctx.pool;
+    assert_eq!(revoke::catch_up(pool).await.unwrap(), 0);
+    run(pool, "update operator set revoked_at = now()").await;
+    assert_eq!(revoke::catch_up(pool).await.unwrap(), 1);
+    assert_eq!(queued(&w).await, ["device/access/1"]);
+    assert_eq!(revoke::catch_up(pool).await.unwrap(), 0);
+    run(
+        pool,
+        &format!("update account set deleted_at = now() where id = '{OWNER}'"),
+    )
+    .await;
+    assert_eq!(revoke::catch_up(pool).await.unwrap(), 1);
+    assert_eq!(count(pool, "mcp_login where ended_at is null").await, 0);
+    assert_eq!(
+        queued(&w).await,
+        ["account/access/1", "account/refresh/1", "device/access/1"]
+    );
+    assert_eq!(revoke::catch_up(pool).await.unwrap(), 0);
+}
+
+/// 스위치가 꺼졌을 때도, 켰는데 키를 못 읽을 때도 켠 사람이 비워진다.
+#[tokio::test]
+async fn starting_without_it_makes_owners_turn_tools_on_again() {
+    let Some(w) = world(false).await else { return };
+    let pool = &w.ctx.pool;
+    let trust = Arc::new(harkroom_server::trust_proxy::TrustProxy::None);
+    for switch in ["off", "on"] {
+        run(
+            pool,
+            &format!("update agent_mcp_server set enabled_by = '{OWNER}'"),
+        )
+        .await;
+        w.give().await.unwrap();
+        // SAFETY: 시험마다 프로세스가 따로이고, 이 이름은 `load` 만 읽는다.
+        unsafe { std::env::set_var("HARKROOM_MCP_LOGIN", switch) };
+        let st = harkroom_server::core::mcp_login_routes::load(Some(pool), &trust).await;
+        assert!(st.is_none(), "{switch}");
+        for _ in 0..100 {
+            if count(pool, "agent_mcp_server where enabled_by is not null").await == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(w.give().await.unwrap_err(), Denial::NotEnabled, "{switch}");
+    }
+}
+
 #[tokio::test]
 async fn registering_again_in_place_of_a_device_queues_its_tokens() {
     let Some(w) = world(false).await else { return };
@@ -690,6 +789,7 @@ async fn the_listed_privileges_are_enough() {
     assert_eq!(revoke::queue_device(&mut tx, DEVICE).await.unwrap(), 1);
     tx.commit().await.unwrap();
     hand::drain(&w.ctx).await.unwrap();
+    revoke::catch_up(pool).await.unwrap();
     revoke::run_due(&w.ctx).await.unwrap();
     let mut tx = pool.begin().await.unwrap();
     revoke::end_account(&mut tx, OWNER).await.unwrap();
@@ -751,6 +851,38 @@ async fn replacing_a_device_stops_the_turns_running_on_it() {
     let (s, b) = w.req(Method::POST, "/operators/claim", "none", body).await;
     assert!(s.is_success(), "{s} {b}");
     assert_eq!(*stopped.lock().unwrap(), [DEVICE]);
+}
+
+/// 커밋이 도는 사이 요청이 끊겨도 멈춤까지 간다.
+#[tokio::test]
+async fn a_dropped_revoke_request_still_stops_the_turns() {
+    let Some(w) = world(false).await else { return };
+    let (_relay, _regs, stopped) = running();
+    let pool = &w.ctx.pool;
+    for sql in [
+        "create function slow() returns trigger language plpgsql as $$ begin perform pg_sleep(1.5); return null; end $$",
+        "create constraint trigger slow after update on operator deferrable initially deferred for each row execute function slow()",
+    ] {
+        run(pool, sql).await;
+    }
+    let path = format!("/operators/{DEVICE}");
+    let cut = tokio::time::timeout(
+        Duration::from_millis(700),
+        w.req(Method::DELETE, &path, "so", Value::Null),
+    )
+    .await;
+    assert!(cut.is_err(), "the commit was not slow");
+    for _ in 0..100 {
+        if !stopped.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(*stopped.lock().unwrap(), [DEVICE]);
+    assert_eq!(
+        count(pool, "operator where revoked_at is not null").await,
+        1
+    );
 }
 
 #[tokio::test]
