@@ -4845,8 +4845,12 @@ async fn an_answer_stays_within_what_the_card_offers() {
 /// 거절 기록 없이 청한 머지 카드에는 [이번 턴만]이 없다 — 글이 한 번만 허락하면 정하지 않고 카드로 돌려보내고, 그냥 「승인」은 그대로 정한다.
 #[tokio::test]
 async fn a_once_only_answer_leaves_a_plain_merge_card_open() {
+    use harkroom_server::core::decide_approve::{approve_pool, check_mandate_core};
     use harkroom_server::core::mcp::permission_request::accept;
     let Some(x) = world().await else { return };
+    assert!(check_mandate_core(&x.pool).await);
+    assert!(approve_pool(&x.pool).await.is_some());
+    harkroom_server::core::decide_owner_notice::set_owner_notice_core(true);
     x.keyed("on").await;
     let (head, _, l) = x.started(&x.a, None).await;
     let args = json!({ "channelId": x.ch, "threadRootId": head, "kind": "merge", "repo": "o/r", "reason": "r" });
@@ -4872,7 +4876,12 @@ async fn a_once_only_answer_leaves_a_plain_merge_card_open() {
     assert_eq!(x.count(pending).await, 1);
     assert_eq!(x.count(given).await, before);
     x.say(&x.a, Some(&head), "승인").await;
-    assert_eq!(x.count(pending).await, 0);
+    let said: Vec<String> =
+        sqlx::query_scalar("select body from message where meta ? 'chatApproval' order by seq")
+            .fetch_all(&x.pool)
+            .await
+            .unwrap();
+    assert_eq!(x.count(pending).await, 0, "{said:?}");
     assert!(x.count(given).await > before);
 }
 
