@@ -1246,34 +1246,39 @@ async fn an_older_watch_stays_unknown() {
     );
 }
 
-/// 취소된 일의 감시 — 소식은 끊기지 않고 취소된 그 일을 단 채 온다(막는 것은 판정의 몫). 위임자는 그 일로 돌아가지 않는다.
+/// 취소된 일의 감시 — 소식은 끊기지 않고 취소된 그 일을 단 채 온다(막는 것은 판정의 몫). 위임자는 그 일로 돌아가지 않는다. 새 위임으로 대체된
+/// 일의 감시면 이어받은 일이 살아 있을 때 돌아간다.
 #[tokio::test]
 async fn a_canceled_works_watch_still_names_that_work() {
     let Some(x) = world().await else { return };
     let second = x.agent_named("aw-second").await;
-    for canceled in [false, true] {
-        let (head, root, l) = x.started(&x.a, None).await;
-        let m = x
-            .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "report")
-            .await;
-        x.end(&l).await;
-        let child = x.stamped(&m, &second, "team_delegated").await.unwrap();
+    for (n, (how, back)) in [
+        ("open", true),
+        ("canceled", false),
+        ("replaced", true),
+        ("heir stopped", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (head, root, up, m, child) = x.handed().await;
         let l = x.lease_of(&second, &m).await;
-        let w = x
-            .watch(&second, 10 + i64::from(canceled), &head, Some(&l))
-            .await;
+        let w = x.watch(&second, 10 + n as i64, &head, Some(&l)).await;
         x.end(&l).await;
-        if canceled {
-            sqlx::query("update team_delegation_item set outcome = 'canceled', closed_at = now() where delegation_id = $1::uuid")
-                .bind(x.delegation_of(&m).await)
-                .execute(&x.pool)
-                .await
-                .unwrap();
+        if how == "canceled" {
+            x.outcome(&x.delegation_of(&m).await, "canceled", None)
+                .await;
+        } else if how != "open" {
+            let (_, heir) = x.again(&head, "report").await;
+            if how == "heir stopped" {
+                x.mark_stopped(&heir).await;
+            }
         }
+        x.end(&up).await;
         x.merged(&second, &w).await;
         assert!(x.works_of(&second, "pr_watch").await.contains(&child));
         let leads = x.works_of(&x.bot, "pr_watch_lead").await;
-        assert_eq!(leads.contains(&root), !canceled, "{leads:?}");
+        assert_eq!(leads.contains(&root), back, "{how}: {leads:?}");
     }
 }
 
@@ -1833,7 +1838,7 @@ async fn a_replaced_piece_is_not_a_stop_while_its_heir_lives() {
         let (head, root, l, m, old) = x.handed().await;
         let (next, _) = x.again(&head, expect).await;
         assert_eq!(x.closed_as(&m).await.as_deref(), Some("superseded"));
-        assert_eq!(x.canceled(&old).await, Some(true));
+        assert_eq!(x.canceled(&old).await, Some(false));
         assert_eq!(x.sweep(&head).await, Some(root.clone()), "{expect}: 열림");
         let (last, _) = x.again(&head, expect).await;
         assert_eq!(x.closed_as(&next).await.as_deref(), Some("superseded"));
@@ -1946,7 +1951,7 @@ async fn what_a_replaced_piece_handed_on_is_judged_by_itself() {
     let leaf = x.stamped(&on, &third, "team_delegated").await.unwrap();
     x.again(&head, "report").await;
     x.end(&l).await;
-    assert_eq!(x.canceled(&leaf).await, Some(true));
+    assert_eq!(x.canceled(&leaf).await, Some(false));
     assert_eq!(x.sweep(&head).await, Some(root));
     x.mark_stopped(&leaf).await;
     assert_eq!(x.sweep(&head).await, None);
@@ -3744,6 +3749,32 @@ impl World {
         .await;
     }
 
+    /// `cause` 로 돌던 `who` 의 턴이 아직 도는 것으로 되돌린다 — 임대는 글 하나에 한 번만 나온다.
+    async fn resumed(&self, who: &Account, cause: &str) -> String {
+        sqlx::query_scalar(
+            "update secret_turn_lease set ended_at = null where agent_id = $1::uuid and cause_message_id = $2::uuid returning id::text",
+        )
+        .bind(&who.id)
+        .bind(cause)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// 담당 `who` 가 자기 글로 끝낸 위임. `closed` 는 보고한 뒤 맡긴 쪽이 닫은 꼴이다.
+    async fn ended_by_post(&self, delegation: &str, who: &Account, outcome: &str) {
+        self.run(
+            "with p as (insert into message(channel_id, thread_root_id, author_id, body, kind, meta) \
+               select d.channel_id, d.thread_root_id, $2::uuid, 'done', 'user', '{}' from team_delegation d where d.id = $1::uuid \
+               returning id) \
+             update team_delegation_item set outcome = $3, closed_at = now(), closed_by_message_id = (select p.id from p), \
+                    closed_reason = case when $3 = 'closed' then 'delegator_close' end \
+              where delegation_id = $1::uuid and delegate_account_id = $2::uuid",
+            &[delegation, &who.id, outcome],
+        )
+        .await;
+    }
+
     /// 글 `msg` 로 깬 bot 의 턴 — (직접 머지를 닫은 까닭, 그 턴이 건 감시로 깬 머지를 닫은 까닭, 그 턴이 부른 쪽에 넘긴 일).
     async fn head_turn(
         &self,
@@ -3779,7 +3810,7 @@ async fn a_report_from_further_down_returns_the_head_owner_to_its_own_work() {
         let b = x.below(&second, &third).await;
         if how == "reported" {
             let d = x.delegation_of(&b.given).await;
-            x.settled(&d, &second, "reported").await;
+            x.ended_by_post(&d, &second, "reported").await;
         }
         let r = x.reports(&third, &b.passed, &b.head).await;
         let own = Some(b.root.clone());
@@ -3815,7 +3846,9 @@ async fn a_broken_or_unclear_way_up_does_not_return_the_head_owner() {
         "middle closed",
         "middle stopped",
         "middle work canceled",
+        "root stopped",
         "writer stopped",
+        "writer turn stopped",
         "another thread",
         "not in the chain",
         "twice above",
@@ -3845,6 +3878,8 @@ async fn a_broken_or_unclear_way_up_does_not_return_the_head_owner() {
                 )
                 .await;
             }
+            "root stopped" => x.mark_stopped(&b.root).await,
+            "writer turn stopped" => x.mark_stopped(&b.leaf).await,
             "writer stopped" => {
                 settle_canceled_turn(&x.pool, &b.head, &third.id, "").await;
             }
@@ -3917,7 +3952,11 @@ async fn a_reply_that_is_also_news_names_one_work() {
             .await;
         x.end(&l).await;
         let d = x.delegation_of(&m).await;
-        x.settled(&d, &second, ended).await;
+        if ended == "reported" {
+            x.ended_by_post(&d, &second, ended).await;
+        } else {
+            x.settled(&d, &second, ended).await;
+        }
         let r = x.reports(&second, &m, &head).await;
         // 소식 표시는 보고된 몫에만 붙는다. 실패한 몫은 이 글을 소식으로 직접 싣는다.
         x.run(
@@ -4259,33 +4298,20 @@ async fn a_blocked_way_up_is_not_replaced_by_the_way_down() {
     let Some(x) = world().await else { return };
     let second = x.agent_named("aw-second").await;
     for blocked in [false, true] {
-        // 담당이 맡긴 쪽에게 되맡긴 일도 열려 있다.
         let (head, root, l, m, child) = x.handed().await;
         x.end(&l).await;
+        // 막힌 꼴 — 위쪽으로 잇는 것은 맡긴 스레드에서만이다.
+        let side = x.say(&x.a, None, "another thread").await;
+        let at = if blocked { &side } else { &head };
+        // 담당이 맡긴 쪽에게 되맡긴 일도 그 스레드에 열려 있다.
         let l = x.lease_of(&second, &m).await;
-        let back = x
-            .call(&second, Some(&m), &x.ch, &head, "aw-bot", "report")
+        x.call(&second, Some(&m), &x.ch, at, "aw-bot", "report")
             .await;
-        assert!(
-            x.stamped(&back, &x.bot, "team_delegated").await.is_some(),
-            "piece"
-        );
-        if blocked {
-            // 보고 없이 닫힌 위임은 아니되 위쪽으로 잇는 조건에는 맞지 않는 결말.
-            let d = x.delegation_of(&m).await;
-            let by = x.report(&second, &m, &x.ch, &head).await;
-            x.run(
-                "update team_delegation_item set outcome = 'closed', closed_reason = 'delegator_close', closed_by_message_id = $2::uuid, \
-                        closed_at = now() where delegation_id = $1::uuid",
-                &[&d, &by],
-            )
-            .await;
-            assert_eq!(x.canceled(&child).await, Some(false));
-            assert!(x.piece(None, &second, &x.bot, &head).await.is_some());
-        }
+        assert_eq!(x.canceled(&child).await, Some(false));
+        assert!(x.piece(None, &second, &x.bot, at).await.is_some());
         let want = if blocked { child } else { root };
         assert_eq!(
-            x.tell(&second, &m, &head, &x.bot).await,
+            x.tell(&second, &m, at, &x.bot).await,
             Some(want),
             "{blocked}"
         );
@@ -4437,6 +4463,188 @@ async fn a_told_lead_that_also_gets_news_has_one_work() {
     assert_eq!(x.turn(&hi).await, Some(root));
     assert_eq!(x.judged(&x.bot, &l).await.0, None);
     x.end(&l).await;
+}
+
+/// 담당이 자기 글로 끝낸 위임(실패·보고 뒤 닫힘)이나 살아 있는 일로 대체된 위임 아래에서도 위쪽 담당은 제 일로 돌아간다 — 머리 주인이 답글로 깰
+/// 때도, 알리는 부름으로 불릴 때도. 이어받은 일이나 뿌리가 멈췄으면 아니다.
+#[tokio::test]
+async fn the_way_up_follows_whether_the_work_is_alive() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let third = agent(&x.pool, "aw-third", &x.a.0).await;
+    for (how, back) in [
+        ("failed", true),
+        ("closed", true),
+        ("replaced", true),
+        ("replaced twice", true),
+        ("last heir stopped", false),
+        ("last heir canceled", false),
+        ("replaced, root stopped", false),
+    ] {
+        let b = x.below(&second, &third).await;
+        let mid = x.stamped(&b.given, &second, "team_delegated").await;
+        let mut last = b.given.clone();
+        if ["failed", "closed"].contains(&how) {
+            let d = x.delegation_of(&b.given).await;
+            x.ended_by_post(&d, &second, how).await;
+        } else {
+            let task: String = sqlx::query_scalar(
+                "select source_message_id::text from auth_work where id = $1::uuid",
+            )
+            .bind(&b.root)
+            .fetch_one(&x.pool)
+            .await
+            .unwrap();
+            let l = x.resumed(&x.bot, &task).await;
+            for _ in 0..if how == "replaced" { 1 } else { 2 } {
+                let next = x
+                    .call(&x.bot, Some(&task), &x.ch, &b.head, "aw-second", "report")
+                    .await;
+                assert_eq!(x.closed_as(&last).await.as_deref(), Some("superseded"));
+                last = next;
+            }
+            x.end(&l).await;
+        }
+        match how {
+            "last heir stopped" => {
+                let heir = x.stamped(&last, &second, "team_delegated").await.unwrap();
+                x.mark_stopped(&heir).await;
+            }
+            "last heir canceled" => {
+                x.outcome(&x.delegation_of(&last).await, "canceled", None)
+                    .await;
+            }
+            "replaced, root stopped" => x.mark_stopped(&b.root).await,
+            _ => {}
+        }
+        let l = x.resumed(&second, &b.given).await;
+        let told = x.tell(&second, &b.given, &b.head, &x.bot).await;
+        x.end(&l).await;
+        let own = if back { Some(b.root.clone()) } else { mid };
+        assert_eq!(told, own, "{how}, told");
+        let r = x.reports(&third, &b.passed, &b.head).await;
+        assert_eq!(
+            x.stamped(&r, &x.bot, "thread_reply").await,
+            Some(if back { b.root } else { b.leaf }),
+            "{how}, reply"
+        );
+    }
+}
+
+/// 대체된 뒤에도 도는 턴은 이어받은 일이 살아 있는 동안 머지와 도구 줄을 쓴다. 옛 턴이든 이어받은 턴이든 멈추면 옛 턴의 둘 다 닫힌다.
+#[tokio::test]
+async fn a_replaced_turn_is_judged_with_its_heirs() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::merge_work_judge::enable(x.pool.clone());
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    let second = x.agent_named("aw-second").await;
+    for how in ["old", "heir", "last heir", "root"] {
+        let (head, root, l, m, old) = x.handed().await;
+        x.open_line(&head, "{}", "button").await;
+        x.tool_line(&head, "{}", "").await;
+        let mine = x.lease_of(&second, &m).await;
+        let (next, heir) = x.again(&head, "report").await;
+        let (mut cause, mut work) = (next, heir);
+        if how != "heir" {
+            (cause, work) = x.again(&head, "report").await;
+        }
+        assert_eq!(x.canceled(&old).await, Some(false), "{how}");
+        let (s, d) = x.merges(&second, &mine).await;
+        assert_eq!(s, 200, "{how}: {d}");
+        assert_eq!(x.rules(&second, &m).await, [RULE], "{how}");
+
+        let theirs = x.lease_of(&second, &cause).await;
+        let stopped = match how {
+            "old" => {
+                assert_eq!(x.stop(&second, &head, &m).await, None);
+                &old
+            }
+            "root" => {
+                assert_eq!(x.stop(&x.bot, &head, &head).await, None);
+                &root
+            }
+            _ => {
+                assert_eq!(x.stop(&second, &head, &cause).await, None);
+                &work
+            }
+        };
+        assert_eq!(
+            x.canceled_via(stopped).await.as_deref(),
+            Some("turn_stop"),
+            "{how}"
+        );
+        assert_eq!(x.canceled(&old).await, Some(true), "{how}");
+        let (s, d) = x.merges(&second, &mine).await;
+        assert_eq!(
+            (s, d["work"]["closed"].as_str()),
+            (403, Some("canceled")),
+            "{how}: {d}"
+        );
+        assert!(x.rules(&second, &m).await.is_empty(), "{how}");
+        for l in [&theirs, &mine, &l] {
+            x.end(l).await;
+        }
+    }
+}
+
+/// 다른 스레드에서 시킨 일로 대체돼도 옛 턴은 제 뿌리의 위임장만 쓴다 — 새 뿌리에만 있는 줄은 쓰지 못하고, 제 위임장이 끝났으면 닫힌다.
+#[tokio::test]
+async fn a_replaced_turn_keeps_to_the_mandate_of_its_own_root() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::merge_work_judge::enable(x.pool.clone());
+    let second = x.agent_named("aw-second").await;
+    let (head, _, l, m, old) = x.handed().await;
+    let mine = x.lease_of(&second, &m).await;
+    let (far, _, lf) = x.started(&x.a, None).await;
+    let next = x
+        .call(&x.bot, Some(&far), &x.ch, &head, "aw-second", "report")
+        .await;
+    assert_eq!(x.closed_as(&m).await.as_deref(), Some("superseded"));
+    assert_eq!(x.canceled(&old).await, Some(false));
+    x.open_line(&far, "{}", "button").await;
+    let theirs = x.lease_of(&second, &next).await;
+    assert_eq!(x.merges(&second, &theirs).await.0, 200);
+    let (s, d) = x.merges(&second, &mine).await;
+    assert_eq!((s, d["work"]["closed"].as_str()), (403, Some("no_line")));
+    x.open_line(&head, "{}", "button").await;
+    assert_eq!(x.merges(&second, &mine).await.0, 200);
+    x.run(
+        "update mandate set ended_at = now(), end_reason = 'owner' where root_message_id = $1::uuid",
+        &[&head],
+    )
+    .await;
+    let (s, d) = x.merges(&second, &mine).await;
+    assert_eq!(
+        (s, d["work"]["closed"].as_str()),
+        (403, Some("ended_before"))
+    );
+    for l in [&theirs, &mine, &lf, &l] {
+        x.end(l).await;
+    }
+}
+
+/// 행이 없는 일이 사슬에 있으면 살아 있다고 하지 않는다 — 제 위쪽이든 이어받은 일의 위쪽이든. 멈춘 것이 함께 있으면 멈춤이다.
+#[tokio::test]
+async fn a_missing_row_never_reads_as_alive() {
+    let Some(x) = world().await else { return };
+    let gone = "delete from auth_work where id = $1::uuid";
+    let (_, root, l, _, child) = x.handed().await;
+    x.end(&l).await;
+    x.run(gone, &[&root]).await;
+    assert_eq!(x.canceled(&child).await, None);
+    x.mark_stopped(&child).await;
+    assert_eq!(x.canceled(&child).await, Some(true));
+
+    // 이어받은 일의 위쪽 — 소유자들을 끝까지 견줄 수 없어 이어받은 것으로 세지 않는다.
+    let (head, _, l, _, old) = x.handed().await;
+    x.end(&l).await;
+    let (far, above, l) = x.started(&x.a, None).await;
+    x.call(&x.bot, Some(&far), &x.ch, &head, "aw-second", "report")
+        .await;
+    x.end(&l).await;
+    assert_eq!(x.canceled(&old).await, Some(false));
+    x.run(gone, &[&above]).await;
+    assert_eq!(x.canceled(&old).await, Some(true));
 }
 
 /// 멈춤을 보는 읽기는 바깥 트랜잭션의 JIT 설정을 바꾸지 않는다.
