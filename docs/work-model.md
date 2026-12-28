@@ -148,6 +148,19 @@ head 만의 1회 승인은 따로 남는다. 판정과 줄 쓰기는 위임장�
 - `detail.automation` 이 참이면 자동화가 시작한 턴이다. `pushedElsewhere` 는 같은 head 를 다른 묶음의 일도 올렸다고 적힌 것이고,
   `branchShared` 는 head 와 상관없이 그 브랜치에 다른 묶음의 기록이 있는 것이다.
 
+**되돌리기 어려운 명령의 기록**(`core/command_look.rs`). Claude 턴의 셸 명령마다 hook(`harkroom-operator hook look`)이 오퍼레이터에 알리고, 오퍼레이터가 서버의
+표(`core/hard_to_undo.json`)로 판정해 답과 걸린 줄의 이름만 보낸다. 명령의 글자·폴더는 보내지 않는다. 적기만 하므로 명령은 막히지도 묻지도 않고, 어디서 실패해도
+그대로 실행된다. API 키로 도는 턴, 읽기 전용 턴, 다른 하네스의 턴은 적지 않는다.
+
+- 측정 `command.look`: 묻거나 줄에 걸린 명령 한 건. `detail.branch` 는 `ask_listed`(표에 걸림)·`ask_undecided`(물을지 안 정한 줄)·`ask_danger_word`(다 못 읽었고
+  위험한 낱말이 보임)·`ask_too_much`·`ask_no_table`·`clear`·`unread`, `detail.rules` 는 걸린 줄, `detail.kinds` 는 그 갈래다. `value` 는 판정에 걸린 µs 다.
+- 측정 `command.look_rest`: 걸린 것 없는 명령을 50건씩 모은 것. 건수는 줄 수가 아니라 `value` 의 합이다.
+- 갈래별 수는 `GET /measure/summary` 로 본다. 줄마다의 수는 표에서 센다:
+  `select r, count(*) from measure_event, jsonb_array_elements_text(detail->'rules') r where kind = 'command.look' and detail->>'branch' like 'ask%' group by 1 order by 2 desc`.
+- 실제 카드 수보다 많게 나오는 쪽: 시험용 DB·컨테이너를 확인하지 않아 모두 걸리고, 앞 턴이 만든 폴더도 걸린다. 적게 나오는 쪽: 오퍼레이터가 막 떠 표를 받기 전의
+  명령과, 1.5초 안에 답을 못 받은 명령은 빠질 수 있다. `clear` 는 안전하다는 뜻이 아니다.
+- 끄기: 서버의 `HARKROOM_COMMAND_LOOK=off`.
+
 **멈춤과 취소의 견줌.** 측정 `auth_work.cancel_unmarked` 가 0건이어도 모든 멈춤이 적혔다는 뜻은 아니다. `crates/harkroom-server/scripts/auth-work-stops.sql`
 에 기간을 넣어 감사 줄 `agent.turn.canceled` 를 하나씩 견준다. `missing`·`unknown_mode` 가 0이고 `unmarked:not_owner` 밖의 `unmarked:*` 를 하나씩
 설명할 수 있을 때만 빠짐이 없다고 본다. 기간은 감사에 `mode` 를 적는 판이 모두 뜬 뒤부터, 끝은 10분보다 앞선 때로 잡는다. 감사 줄 자체가
