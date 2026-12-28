@@ -218,6 +218,16 @@ impl T {
             .collect()
     }
 
+    async fn cards_closed(&self, id: &str) -> bool {
+        sqlx::query_scalar(
+            "select meta->'ask'->>'closedAt' is not null from message where id = $1::uuid",
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
     async fn count(&self) -> usize {
         self.sweep().await;
         self.cards().await.len()
@@ -528,6 +538,107 @@ async fn a_private_work_channel_does_not_leak() {
         )
         .await;
     assert!(!all.contains("o/r") && !all.contains(&thread), "{all}");
+}
+
+/// 이 카드는 받는 사람의 답이나 닫기로만 끝난다 — 카드 세운 에이전트의 새 카드·카드 링크를 적은 글·묶음 줄 닫기로는 닫히지 않고, 에이전트가
+/// 새 카드를 세우는 것도 막지 않는다. 표지를 떼면 같은 부름이 닫는다.
+#[tokio::test]
+async fn only_the_person_ends_the_card() {
+    use harkroom_server::core::ask_bundle_resolve::{Resolved, resolve};
+    use harkroom_server::core::ask_reply_close::close_by_reply;
+    use harkroom_server::core::mcp::message_ask::{OPEN_CARD_SQL, SUPERSEDE_ASK_SQL};
+    let Some(t) = T::new("on").await else { return };
+    t.failing(&t.channel).await;
+    t.pass(31).await;
+    assert_eq!(t.count().await, 1);
+    let (card, meta) = t.cards().await.remove(0);
+    let bundle_meta = serde_json::json!({ "kind": "askBundle",
+        "askBundle": { "items": [{ "rootId": card, "options": [] }] } })
+    .to_string();
+    let bundle = t
+        .post(&t.channel, Some(&t.root), &t.lead, &bundle_meta)
+        .await;
+    let link = format!("harkroom://message/{card} 봤어요");
+    let woken = t.inbox(&t.lead).await;
+
+    // 길 하나씩 — 카드가 닫혔나.
+    let replaced = async || {
+        let id: Option<String> = sqlx::query_scalar(SUPERSEDE_ASK_SQL)
+            .bind(&card)
+            .bind(&bundle)
+            .bind(&t.lead)
+            .fetch_optional(&t.pool)
+            .await
+            .unwrap();
+        id.is_some()
+    };
+    let linked = async |who: &str| {
+        let reply = t.post(&t.channel, Some(&t.root), who, "{}").await;
+        let seq: i64 = sqlx::query_scalar("select seq::bigint from message where id = $1::uuid")
+            .bind(&reply)
+            .fetch_one(&t.pool)
+            .await
+            .unwrap();
+        let mut conn = t.pool.acquire().await.unwrap();
+        close_by_reply(&mut conn, &t.root, &t.channel, seq, who, &reply, &link)
+            .await
+            .unwrap();
+        t.cards_closed(&card).await
+    };
+    let bundled = async |who: &str| {
+        let reply = t.post(&t.channel, Some(&t.root), who, "{}").await;
+        resolve(&t.pool, &t.pool, &t.lead, &bundle, &card, &reply, None)
+            .await
+            .unwrap()
+    };
+    let open = async || -> Vec<String> {
+        sqlx::query_scalar(OPEN_CARD_SQL)
+            .bind(&t.lead)
+            .bind(&t.channel)
+            .bind(&t.root)
+            .fetch_all(&t.pool)
+            .await
+            .unwrap()
+    };
+    let set = async |m: &Value| {
+        t.run(
+            "update message set meta = $2::jsonb where id = $1::uuid",
+            &[&card, &m.to_string()],
+        )
+        .await;
+    };
+
+    // 받는 사람 칸이 「사람 누구나」여도 같다.
+    let mut anyone = meta.clone();
+    anyone["ask"]["to"] = serde_json::json!({ "kind": "human" });
+    for m in [&meta, &anyone] {
+        set(m).await;
+        assert!(!replaced().await, "새 카드로 대신하기");
+        for who in [&t.other, &t.human] {
+            assert!(!linked(who).await, "카드 링크를 적은 글");
+            assert!(
+                matches!(bundled(who).await, Resolved::Refused("bundle_item_stuck")),
+                "묶음 줄 닫기"
+            );
+        }
+        assert_eq!(open().await, Vec::<String>::new(), "열린 카드 세기");
+        assert!(!t.cards_closed(&card).await);
+    }
+    assert_eq!(t.inbox(&t.lead).await, woken);
+
+    // 표지가 없는 보통 카드라면 네 길이 모두 닿는다.
+    let mut plain = anyone.clone();
+    plain.as_object_mut().unwrap().remove("stuckCard");
+    set(&plain).await;
+    assert_eq!(open().await, vec![card.clone()]);
+    assert!(replaced().await);
+    set(&plain).await;
+    assert!(linked(&t.other).await);
+    set(&plain).await;
+    assert!(matches!(bundled(&t.other).await, Resolved::Bundle(_)));
+
+    set(&meta).await;
+    assert!(t.close(&card, &t.human).await, "받는 사람의 닫기");
 }
 
 /// 꺼져 있으면 아무것도 서지 않는다.

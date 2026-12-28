@@ -4,7 +4,7 @@
 //!   앞선 열린 카드를 모두 닫아서, 다른 일을 묻는 글에 카드가 닫혀 고를 수 없게 보였다. 링크가 없으면 아무 카드도 닫지 않는다.
 //!
 //! - 닫는 문장은 TS 상수 `ASK_CLOSE_BY_REPLY_SQL` 을 골든(`ask_close_by_reply`)으로 받는다 — 고르는 조건(이 답보다 seq 가 앞,
-//!   답·닫힘 없음, 거울·권한 요청·머지 거절 아님, 받는 쪽이 사람 전체이거나 답한 사람)이 TS 와 바이트로 같다.
+//!   답·닫힘 없음, 거울·권한 요청·머지 거절·막힘 카드 아님, 받는 쪽이 사람 전체이거나 답한 사람)은 골든이 정본이다.
 //! - 닫힌 카드마다 TS 순서 그대로 `message.updated` → 거울 맞추기(`sync_ask_mirrors` — 묶음 알림 → 거울 닫기·거울 낸 쪽 깨움).
 //! - TS 는 이 일을 커밋 뒤에 하고 실패를 삼킨다(글은 남는다). 여기서는 같은 트랜잭션의 SAVEPOINT 안에서 하고, 실패하면 그
 //!   SAVEPOINT 만 되돌리고 기록한다 — 글·부름은 그대로 커밋된다. 신호는 outbox 라 커밋 뒤에 나간다.
@@ -77,6 +77,7 @@ mod tests {
         let s = close_sql();
         assert!(s.contains("'{ask,closedReason}', to_jsonb('replied'::text)"));
         assert!(s.contains("not (meta ? 'mergeDenial')"));
+        assert!(s.contains("not (meta ? 'stuckCard')"));
         assert!(s.contains("seq < $3::bigint"));
         // 글이 링크로 가리킨 카드만 닫는다.
         assert!(s.contains("and id::text = any($6::text[])"));

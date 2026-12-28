@@ -13,6 +13,7 @@
 //! - 처음 요청한 스레드를 보는 사람 가운데 작업 채널을 못 보는 사람이 있을 수 있으면 PR·담당·작업 스레드를 싣지 않는다.
 //! - 답: 「더 기다리기」는 한 시간 뒤에도 막혀 있으면 다시 묻고 아무도 깨우지 않는다. 「돌아가는 방법」은 카드의 에이전트를 깨우고 30분 뒤에도
 //!   그대로면 다시 묻는다. 「멈추기」는 서버가 위임을 닫고 도는 턴을 끊는다([`run_stops`]).
+//! - 답하거나 닫는 것은 받는 사람만 한다. 에이전트의 새 카드(`supersedes`)·카드 링크를 적은 글·묶음 줄 닫기는 이 카드를 닫지 않는다.
 //! - 답하기 전에 풀리면 카드를 닫고 「풀렸습니다」 한 줄을 남긴다. 아무도 깨우지 않는다.
 //! - 던지지 않는다. 카드 하나의 실패는 그 카드만 건너뛰고 다음 훑기가 다시 본다. 로그에는 오류 종류만 남긴다.
 use super::ask_sync::{announce_updated, sync_ask_mirrors};
@@ -613,7 +614,7 @@ async fn stop(
 ) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
     let at: Option<(String, String, bool)> = sqlx::query_as(
-        "select lead_account_id::text, thread_root_id::text, notified_at is null from team_delegation where id = $1::uuid for update",
+        "select lead_account_id::text, thread_root_id::text, notified_at is null from team_delegation where id = $1::uuid for no key update",
     )
     .bind(d)
     .fetch_optional(&mut *tx)
