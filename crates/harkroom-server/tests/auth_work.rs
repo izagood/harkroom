@@ -1835,7 +1835,7 @@ async fn a_stop_recorded_only_in_the_audit_blanks_the_sweep() {
         .await;
     x.person_stop_line(&second, line(None, &head, Some("delegator")), "0 seconds")
         .await;
-    x.person_stop_line(&x.bot, line(Some("terminal"), &head, None), "0 seconds")
+    x.person_stop_line(&x.bot, line(Some("interactive"), &head, None), "0 seconds")
         .await;
     assert_eq!(x.sweep(&head).await, Some(root));
     assert_eq!(x.sweep(&other).await, None);
@@ -1843,12 +1843,63 @@ async fn a_stop_recorded_only_in_the_audit_blanks_the_sweep() {
         (&x.bot, line(Some("mention"), &head, None)),
         (&x.bot, line(Some("mention"), &head, Some("requester"))),
         (&second, line(None, &head, Some("cancel_down"))),
+        (&x.bot, line(Some(""), &head, None)),
+        (&x.bot, line(None, &head, None)),
         (&x.bot, json!({ "channelId": x.ch })),
         (&x.bot, json!({})),
     ] {
         let (_, newer, l) = x.started(&x.a, Some(&head)).await;
         x.end(&l).await;
         assert_eq!(x.sweep(&head).await, Some(newer));
+        x.person_stop_line(who, detail.clone(), "0 seconds").await;
+        assert_eq!(x.sweep(&head).await, None, "{detail}");
+    }
+}
+
+/// 다른 스레드로 넘긴 일의 담당을 거기서 사람이 멈춘 기록이 있으면, 이미 보고한 일이어도 비운다. 새로 시키면 다시 잇는다.
+#[tokio::test]
+async fn a_stop_recorded_where_the_work_went_blanks_the_sweep() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let third = agent(&x.pool, "aw-third", &x.a.0).await;
+    let far = x.say(&x.b, None, "elsewhere").await;
+    let unrelated = x.say(&x.b, None, "unrelated").await;
+    let line = |thread: &str, mode: &str| json!({ "channelId": x.ch, "threadRootId": thread, "mode": mode });
+    let (head, _, l) = x.started(&x.a, None).await;
+    x.end(&l).await;
+    for (who, detail) in [
+        (&second, line(&far, "mention")),
+        (&second, line(&far, "")),
+        (
+            &second,
+            json!({ "channelId": x.ch, "threadRootId": far, "via": "cancel_down" }),
+        ),
+        (&second, json!({ "channelId": x.ch, "mode": "mention" })),
+    ] {
+        let (m, mine, l) = x.started(&x.a, Some(&head)).await;
+        let there = x
+            .call(&x.bot, Some(&m), &x.ch, &far, "aw-second", "report")
+            .await;
+        x.end(&l).await;
+        let below = x.lease_of(&second, &there).await;
+        x.report(&second, &there, &x.ch, &far).await;
+        x.end(&below).await;
+        // 일이 서기 전의 멈춤, 다른 스레드의 멈춤, 거기서 다른 에이전트의 멈춤, 넘긴 에이전트의 멈춤, 사람이 연 터미널.
+        x.person_stop_line(&second, line(&far, "mention"), "1 hour")
+            .await;
+        x.person_stop_line(&second, line(&unrelated, "mention"), "0 seconds")
+            .await;
+        x.person_stop_line(&third, line(&far, "mention"), "0 seconds")
+            .await;
+        x.person_stop_line(
+            &second,
+            json!({ "channelId": x.ch, "threadRootId": far, "via": "delegator" }),
+            "0 seconds",
+        )
+        .await;
+        x.person_stop_line(&second, line(&far, "interactive"), "0 seconds")
+            .await;
+        assert_eq!(x.sweep(&head).await, Some(mine), "before {detail}");
         x.person_stop_line(who, detail.clone(), "0 seconds").await;
         assert_eq!(x.sweep(&head).await, None, "{detail}");
     }

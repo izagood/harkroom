@@ -757,11 +757,12 @@ pub const SWEPT_WORK_SQL: &str = "with mine as materialized (\
                  or (b.kind is distinct from 'agent' and t.meta->'ask'->>'answeredBy' <> p.who::text) \
                  or (w.auth_work_id is not null and k.requester_account_id is distinct from p.who)))";
 
-/// 사람(또는 사람의 멈춤을 전한 서버)이 턴을 멈춘 감사 줄 `a` 인가 — 일을 넘긴 에이전트의 `turn.cancel` 과 사람이 연 터미널은 아니다.
+/// 사람(또는 사람의 멈춤을 전한 서버)이 턴을 멈춘 감사 줄 `a` 인가 — 일을 넘긴 에이전트의 `turn.cancel` 과 사람이 연 터미널
+/// (`interactive`)은 아니다. 세션 종류를 모르는 줄은 센다.
 macro_rules! person_stop {
     () => {
         "a.action = 'agent.turn.canceled' and a.detail->>'via' is distinct from 'delegator' \
-           and coalesce(a.detail->>'mode', 'mention') = 'mention'"
+           and a.detail->>'mode' is distinct from 'interactive'"
     };
 }
 
@@ -809,8 +810,16 @@ pub const PERSON_STOPPED_SQL: &str = concat!(
 
 /// 스레드 `$1` 에서 시킨 일과 거기서 뻗어 나간 일(다른 스레드의 것도) 가운데 일 `$2` 가 선 뒤에 멈춘 것이 있나 — 있으면 `true`, 모르는 것이
 /// 있으면 null, 모두 확인됐을 때만 `false`. 멈춤의 뜻은 `need_seen!` 에 있고, 담당이 스스로 거둔 것은 `taken_back!` 이면 세지 않는다.
+///
+/// 그 일들의 담당을 그 일의 스레드에서 사람이 멈춘 감사 줄(`stops`)도 멈춤이다 — 일 `$2` 와 그 담당의 일이 모두 선 뒤의 것만 보고, 채널·스레드가
+/// 안 적힌 줄도 센다. 감사 줄은 어느 일의 턴인지 가리지 않으므로, 그 담당이 거기서 하던 다른 일의 멈춤이어도 비운다.
 pub const STOPPED_SINCE_SQL: &str = concat!(
-    "with recursive pick as materialized (select k.created_at as at from auth_work k where k.id = $2::uuid), ",
+    "with recursive pick as materialized (select k.created_at as at from auth_work k where k.id = $2::uuid), \
+     stops as materialized (\
+       select a.target, a.at, a.detail->>'channelId' as channel, a.detail->>'threadRootId' as thread \
+         from audit_log a cross join pick where ",
+    person_stop!(),
+    " and a.at >= pick.at), ",
     need_seen!(
         "select k.id, false as strict from auth_work r join auth_work k on k.root_id = r.id \
           where r.thread_root_id = $1::uuid and r.parent_id is null"
@@ -819,7 +828,11 @@ pub const STOPPED_SINCE_SQL: &str = concat!(
     stopped!(),
     " and not ",
     taken_back!(),
-    ") then 'true' when bool_and(s.known) then 'false' end from seen s"
+    ") or exists (select 1 from seen w join auth_work k on k.id = w.id \
+                    join stops p on p.target = k.assignee_account_id::text and p.at >= k.created_at \
+                   where coalesce(p.channel, k.channel_id::text) = k.channel_id::text \
+                     and coalesce(p.thread, k.thread_root_id::text) = k.thread_root_id::text) \
+       then 'true' when bool_and(s.known) then 'false' end from seen s"
 );
 
 /// 스레드 `$3` 에서 두 에이전트 `$1`·`$2` 가 서로 맡긴 위임 가운데 위임 `$4` 보다 **나중에 맡긴** 것이 멈췄나 — 언제 멈췄는지는 보지 않는다.
@@ -1591,7 +1604,7 @@ async fn bundle(conn: &mut PgConnection, work: &str) -> Option<String> {
 }
 
 /// 스레드 `thread` 에서 목적 글 `source` 를 쓴 사람이 `agent` 에게 시킨 최근 일([`SWEPT_WORK_SQL`]) — 그 일이 살아 있고, 그 뒤에 멈춘 일이
-/// 없을 때만([`STOPPED_SINCE_SQL`]). 그 뒤에 그 스레드에서 사람이 턴을 멈춘 기록이 있어도 비운다([`PERSON_STOPPED_SQL`]).
+/// 없을 때만([`STOPPED_SINCE_SQL`] — 그 일들의 담당을 사람이 멈춘 기록도 거기서 본다). 그 뒤에 그 스레드에서 사람이 턴을 멈춘 기록이 있어도 비운다([`PERSON_STOPPED_SQL`]).
 async fn swept(conn: &mut PgConnection, agent: &str, thread: &str, source: &str) -> Option<String> {
     let work = read(conn, "swept", SWEPT_WORK_SQL, &[agent, thread, source]).await?;
     if canceled(conn, &work).await != Some(false) {
