@@ -12,6 +12,7 @@ import { OPERATOR_LABEL_MAX, operatorDisplayName, operatorFullName } from '../..
 import { errorText } from '../../lib/errorText';
 import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
 import { operatorDisk } from '../../lib/operatorDisk';
+import { DEVICES_POLL_MS, operatorWait } from '../../lib/operatorWait';
 import { formatBytes } from '../../lib/workspaceCleanupView';
 import type { ExecCredentialRow } from '../../lib/api';
 import { ConfirmDialog } from '../ConfirmDialog';
@@ -21,6 +22,7 @@ import { serviceName } from './serviceName';
 import { Button, SettingsPage } from './primitives';
 import { ChevronGlyph, ChoiceSeg, Mark, SettingBox, SettingRow, Tag } from './rows';
 import { navKey, type DevicesTab, type SectionId } from './sections';
+import { DeviceWaitNote } from './DeviceWaitNote';
 import { ThisDeviceRows } from './ThisDeviceRows';
 import { WorkspaceCleanupPanel, useCleanupWarnCount } from './WorkspaceCleanupSettings';
 
@@ -155,6 +157,24 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
     seenRevision.current = operatorsRevision;
     reload(true);
   }, [operatorsRevision, reload]);
+  // 새 일이 왜 기다리는지는 박동으로만 바뀌고 `operator.changed` 가 오지 않는다 — 보이는 동안 목록만 다시 읽는다.
+  useEffect(() => {
+    let reading = false;
+    const poll = async () => {
+      if (document.hidden || reading) return;
+      reading = true;
+      const seq = reloadSeq.current;
+      try {
+        const next = await getController().operators();
+        // 그사이 다시 읽었거나 이름을 바꿨으면 이 답이 더 옛것이다.
+        if (seq === reloadSeq.current) setOperators(next);
+      } catch { /* 있던 목록을 둔다 — 다음 차례가 다시 읽는다 */ } finally { reading = false; }
+    };
+    const timer = setInterval(() => void poll(), DEVICES_POLL_MS);
+    const onVisible = () => void poll();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
+  }, []);
   useEffect(() => { if (localAvailable) void loadLocal(); }, [localAvailable, loadLocal]);
 
   const list = Array.isArray(operators) ? operators : null;
@@ -221,9 +241,12 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
   };
 
   /** 응답을 그대로 앉힌다. online 은 목록을 읽은 때의 값을 지킨다 — 다시 읽지 않아도 새 이름이 선다. */
-  const renamed = (id: string, updated: OperatorView) => setOperators((prev) => (Array.isArray(prev)
-    ? prev.map((x) => (x.id === id ? { ...x, ...updated, label: updated.label ?? null, online: x.online } : x))
-    : prev));
+  const renamed = (id: string, updated: OperatorView) => {
+    reloadSeq.current += 1;
+    setOperators((prev) => (Array.isArray(prev)
+      ? prev.map((x) => (x.id === id ? { ...x, ...updated, label: updated.label ?? null, online: x.online } : x))
+      : prev));
+  };
 
   const hereId = local.kind === 'registered' ? local.operatorId : null;
   const here = list?.find((o) => o.id === hereId) ?? null;
@@ -449,7 +472,11 @@ function DeviceRow({ op, caps, agents, seesAll, siblings, isHere = false, lines,
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
   const name = operatorDisplayName(op);
+  const serverVersion = useActiveStore((s) => s.serverVersion?.version ?? null);
   const disk = op.online ? operatorDisk(op.status) : null;
+  const wait = operatorWait(op, serverVersion);
+  // 디스크 때문에 기다린다고 아래에 적으면 여기서는 숫자만 둔다 — 같은 할 일을 두 번 적지 않는다.
+  const diskPlain = disk?.level === 'ok' || (wait?.kind === 'waiting' && wait.reasons.includes('disk'));
   const diskText = disk && t('devices.disk', { free: formatBytes(disk.freeBytes), total: formatBytes(disk.totalBytes) });
   return (
     <div data-testid={`device-${op.id}`} className="flex items-start gap-x-2.5 px-3.5 py-3">
@@ -477,12 +504,13 @@ function DeviceRow({ op, caps, agents, seesAll, siblings, isHere = false, lines,
           <div className="text-meta text-fg-muted" data-testid={`device-note-${op.id}`}>
             {agents && t(isHere ? 'devices.assignedHere' : 'devices.assigned', { n: agents.length })}
             {agents && disk && ' · '}
-            {disk && (disk.level === 'ok' ? diskText : (
+            {disk && (diskPlain ? diskText : (
               <span data-testid={`operator-disk-${op.id}`} data-level={disk.level}>
                 <Mark kind="attention">{diskText}</Mark> {t(disk.level === 'low' ? 'devices.diskLow' : 'devices.diskTight')} {t(isHere ? 'devices.diskFreeHere' : 'devices.diskFreeThere')}
               </span>
             ))}
           </div>
+          {wait && <DeviceWaitNote testId={`device-wait-${op.id}`} wait={wait} isHere={isHere} />}
           {!op.online && (
             <div className="text-meta text-fg-muted" data-testid={`device-offline-${op.id}`}>
               {op.lastSeenAt && <span title={dateTimeText(op.lastSeenAt, locale)}>{t('devices.lastSeen', { at: ago(new Date(op.lastSeenAt).getTime()) })} · </span>}
