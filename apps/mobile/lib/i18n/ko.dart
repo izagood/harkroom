@@ -942,7 +942,7 @@ class StringsKo implements Strings {
   @override
   String get elsewhereBlocked => '막힘:';
   @override
-  String get elsewhereHidden => '볼 수 없는 채널에서도 일이 진행 중';
+  String get elsewhereHidden => '볼 수 없는 채널에 끝나지 않은 일이 있음';
   @override
   String elsewhereOpenAria(String name) => '$name의 작업 스레드 열기';
   @override

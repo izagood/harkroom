@@ -28,7 +28,7 @@ class _Server {
         if (path == '/auth/me') return _json({'id': 'me-1', 'handle': 'me', 'displayName': '나', 'isAdmin': false});
         if (path == '/channels') return _json({'channels': [{'id': 'c1', 'name': 'task', 'kind': 'standard'}]});
         if (path == '/accounts') {
-          return _json({'accounts': [{'id': 'a1', 'handle': 'builder', 'displayName': '', 'kind': 'agent'}]});
+          return _json({'accounts': [{'id': _builder, 'handle': 'builder', 'displayName': '', 'kind': 'agent'}]});
         }
         if (path == '/threads/root/progress') {
           asked += 1;
@@ -38,10 +38,12 @@ class _Server {
       });
 }
 
+const _builder = '00000000-0000-4000-8000-0000000000a1';
+
 String _ago(int minutes) => DateTime.now().toUtc().subtract(Duration(minutes: minutes, seconds: 5)).toIso8601String();
 
-Map<String, Object?> _turn() =>
-    {'agentAccountId': 'a1', 'startedAt': _ago(3), 'doing': '시험 고치는 중', 'channelId': 'c2', 'threadRootId': 'w1'};
+Map<String, Object?> _turn([String doing = '시험 고치는 중']) =>
+    {'agentAccountId': _builder, 'startedAt': _ago(3), 'doing': doing, 'channelId': 'c2', 'threadRootId': 'w1'};
 
 Map<String, Object?> _pr(String kind, {int number = 7, Object? blocked, bool? known}) => {
       'kind': kind, 'repo': 'o/app', 'number': number, 'checks': blocked == null ? 'running' : 'failed', 'since': _ago(12),
@@ -81,10 +83,10 @@ void main() {
     await settle(tester);
   }
 
-  testWidgets('도는 것, 막힌 것, 기다리는 것 차례로 서고 막힘은 낱말로도 말한다', (tester) async {
+  testWidgets('막힌 것, 도는 것, 기다리는 것 차례로 서고 막힘은 낱말로도 말한다', (tester) async {
     final server = _Server()
       ..progress = {
-        'turns': [_turn()],
+        'turns': [_turn(), _turn()],
         'waits': [_pr('merge'), _pr('checks', number: 8, blocked: {'stage': 'checks', 'why': null, 'since': _ago(40)})],
         'elsewhere': false,
       };
@@ -93,10 +95,17 @@ void main() {
     expect(find.byType(WorkingDots), findsOneWidget);
     expect(find.textContaining(RegExp('^app #8 막힘: CI 실패 · 40분')), findsOneWidget);
     expect(find.byIcon(Icons.close), findsOneWidget);
+    expect(tester.getTopLeft(find.textContaining('app #8')).dy, lessThan(tester.getTopLeft(find.textContaining('builder')).dy));
     expect(find.textContaining('app #7'), findsNothing);
     await tester.tap(find.byKey(const Key('elsewhere-more')));
     await tester.pump();
     expect(find.textContaining(RegExp('^app #7 머지를 기다리는 중')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('하는 일의 멘션은 이름으로, 굵은 글씨 표는 걷고 적는다', (tester) async {
+    await open(tester, _Server()..progress = {'turns': [_turn('**화면** 고치고 <@$_builder>에게 보냄')], 'waits': <Object>[], 'elsewhere': false});
+    expect(find.textContaining(RegExp(r' — 화면 고치고 @builder에게 보냄$')), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 

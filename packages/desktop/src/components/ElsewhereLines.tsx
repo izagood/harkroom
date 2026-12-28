@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import type { MessageKey } from '../i18n';
 import { elsewhereLines, type ElsewhereLine, type ElsewhereWait, type ElsewhereWork } from '../lib/elsewhereWork';
+import { bodyWithHandles } from '../lib/mention';
 import { elapsedMs } from '../lib/progressGroup';
+import { ruleTitleFromText } from '../lib/threadTitle';
 import { durationLabel, runningLabel } from '../lib/time';
 import { useMinuteTick } from '../lib/useMinuteTick';
 import { useActiveStore } from '../state/communities';
@@ -63,6 +65,8 @@ function Line({ line, onOpen }: { line: ElsewhereLine; onOpen: (threadRootId: st
   const t = useT();
   const locale = useLocale();
   const accounts = useActiveStore((s) => s.accounts);
+  const groups = useActiveStore((s) => s.groups);
+  const teams = useActiveStore((s) => s.teams);
   if (line.kind === 'hidden') {
     return (
       <li data-kind="hidden" className="flex min-w-0 items-center gap-2.5">
@@ -82,7 +86,10 @@ function Line({ line, onOpen }: { line: ElsewhereLine; onOpen: (threadRootId: st
   const at = turn ? turn.startedAt : blocked?.since ?? wait?.since ?? null;
   const ms = at === null ? null : elapsedMs(at, Date.now());
   const said = [turn ? t('elsewhere.working') : t(waitKey(wait!)), ...(ms === null ? [] : [turn ? runningLabel(ms, locale, t) : t('elsewhere.for', { duration: durationLabel(ms, locale, 'coarse') })])].join(' · ');
-  const what = turn ? turn.doing : wait!.title;
+  // 하는 일은 진행 글의 첫 줄 원문이다 — 멘션은 이름으로 바꾸고 마크다운을 걷는다. 서버가 자른 끝에 걸린 토큰 조각은 버린다.
+  const what = turn
+    ? turn.doing && ruleTitleFromText(bodyWithHandles(turn.doing.replace(/<@[^>\s]*$/, ''), accounts, groups, teams ?? undefined))
+    : wait!.title;
   const root = (turn ?? wait!).threadRootId;
   return (
     <li data-kind={turn ? 'turn' : blocked ? 'blocked' : 'wait'} className="flex min-w-0 items-start gap-2.5">

@@ -938,7 +938,7 @@ class StringsEn implements Strings {
   @override
   String get elsewhereBlocked => 'Blocked:';
   @override
-  String get elsewhereHidden => 'Work is also in progress in a channel you can’t see';
+  String get elsewhereHidden => 'There is unfinished work in a channel you can’t see';
   @override
   String elsewhereOpenAria(String name) => 'Open the work thread for $name';
   @override

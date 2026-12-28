@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../api/api_error.dart';
 import '../api/models.dart';
 import '../i18n/i18n.dart';
+import '../mention/render.dart';
 import '../state/app_scope.dart';
 import '../state/app_state.dart';
 import '../time.dart';
@@ -127,6 +128,23 @@ String _said(ElsewhereLine l, Strings t) {
   };
 }
 
+/// 하는 일은 진행 글의 첫 줄 원문이다 — 멘션은 이름으로 바꾸고 마크다운과 앱 안 링크를 걷는다. 남는 말이 없으면 null.
+/// 데스크톱 `lib/threadTitle.ts` 의 `ruleTitleFromText` 와 같은 규칙이다(밑줄은 이름의 일부라 남긴다).
+String? _doing(String raw, AppState app, Strings t) {
+  // 서버가 자른 끝에 걸린 토큰 조각은 버린다.
+  final named = renderMentions(raw.replaceFirst(RegExp(r'<@[^>\s]*$'), ''), app.accounts, t.mentionUnknown);
+  final text = named
+      .replaceFirst(RegExp(r'^(?:[>\-*\s]|#+(?=\s))+'), '')
+      .replaceAllMapped(RegExp(r'\[([^\[\]\n]*)\]\(harkroom://[^)\s]*\)'), (m) => m.group(1)!)
+      .replaceAll(RegExp(r'harkroom://\S+'), ' ')
+      .replaceAll(RegExp(r'\*\*|`'), '')
+      .replaceFirst(RegExp(r'^(?:\s*@[A-Za-z0-9_-]+[\s,:]*)+'), '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .replaceFirst(RegExp(r'^[\s,:·—-]+'), '')
+      .trim();
+  return text.isEmpty ? null : text;
+}
+
 class _Row extends StatelessWidget {
   const _Row({required this.line});
 
@@ -145,6 +163,7 @@ class _Row extends StatelessWidget {
         : l.agentAccountId != null
             ? AppScope.of(context).accounts[l.agentAccountId]?.handle ?? '?'
             : '${l.repo?.split('/').last ?? 'PR'} #${l.number ?? '?'}';
+    final what = turn && l?.what != null ? _doing(l!.what!, AppScope.of(context), t) : l?.what;
     final at = l?.at;
     final passed = at == null ? null : DateTime.now().difference(at);
     final said = l == null
@@ -170,7 +189,7 @@ class _Row extends StatelessWidget {
               if (name != null) TextSpan(text: '$name ', style: TextStyle(fontWeight: FontWeight.w600, color: k.fg)),
               if (blocked) TextSpan(text: '${t.elsewhereBlocked} ', style: TextStyle(fontWeight: FontWeight.w600, color: k.danger)),
               TextSpan(text: said),
-              if (l?.what != null) TextSpan(text: ' — ${l!.what}'),
+              if (what != null) TextSpan(text: ' — $what'),
             ]),
             maxLines: 2,
             overflow: TextOverflow.ellipsis,

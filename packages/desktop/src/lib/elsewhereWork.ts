@@ -73,17 +73,26 @@ export function readElsewhereWork(raw: unknown): ElsewhereWork {
   return { turns, waits, hidden: r.elsewhere === true };
 }
 
-/** 설 줄의 차례 — 도는 것, 막힌 것, 기다리는 것, 못 보는 채널. 같은 갈래 안은 서버가 준 차례(오래된 것이 위)다. */
+/** 설 줄의 차례 — 막힌 것, 도는 것, 기다리는 것, 못 보는 채널. 접혀도 막힌 것이 먼저 보인다. 같은 갈래 안은 서버가 준 차례(오래된 것이 위)다. */
 export type ElsewhereLine =
   | { kind: 'turn'; turn: ElsewhereTurn }
   | { kind: 'wait'; wait: ElsewhereWait }
   | { kind: 'hidden' };
 
+export type ElsewhereState = 'stuck' | 'working' | 'waiting';
+
+/** 머리 칩이 말할 상태 하나 — 줄의 차례와 같다. 남은 일이 없으면 `null`. */
+export function elsewhereState(work: ElsewhereWork): ElsewhereState | null {
+  if (work.waits.some((w) => w.blocked)) return 'stuck';
+  if (work.turns.length > 0) return 'working';
+  return work.waits.length > 0 || work.hidden ? 'waiting' : null;
+}
+
 export function elsewhereLines(work: ElsewhereWork): ElsewhereLine[] {
   const wait = (w: ElsewhereWait): ElsewhereLine => ({ kind: 'wait', wait: w });
   return [
-    ...work.turns.map((turn): ElsewhereLine => ({ kind: 'turn', turn })),
     ...work.waits.filter((w) => w.blocked).map(wait),
+    ...work.turns.map((turn): ElsewhereLine => ({ kind: 'turn', turn })),
     ...work.waits.filter((w) => !w.blocked).map(wait),
     ...(work.hidden ? [{ kind: 'hidden' } as const] : []),
   ];

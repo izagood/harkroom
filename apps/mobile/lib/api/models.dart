@@ -1106,7 +1106,7 @@ class ElsewhereLine {
 class ElsewhereWork {
   const ElsewhereWork({required this.lines, required this.hidden});
 
-  /// 도는 것, 막힌 것, 기다리는 것 차례.
+  /// 막힌 것, 도는 것, 기다리는 것 차례 — 접혀도 막힌 것이 먼저 보인다.
   final List<ElsewhereLine> lines;
 
   /// 못 보는 채널에 안 끝난 일이 있다. 무엇인지는 서버가 싣지 않는다.
@@ -1150,7 +1150,7 @@ class ElsewhereWork {
       ));
     }
     return ElsewhereWork(
-      lines: [...turns, ...waits.where((w) => w.blocked), ...waits.where((w) => !w.blocked)],
+      lines: [...waits.where((w) => w.blocked), ...turns, ...waits.where((w) => !w.blocked)],
       hidden: j['elsewhere'] == true,
     );
   }

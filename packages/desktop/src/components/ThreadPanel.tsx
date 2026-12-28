@@ -56,12 +56,13 @@ import { isResyncing, noteScrollWrite, watchScrollResync } from '../lib/scrollRe
 import { appendedFromHere } from '../lib/ownSends';
 import type { SectionId } from './settings/sections';
 import { isPermissionCardMeta, messagePermalink, type AgentWakeView, type MessageRow } from '@harkroom/shared';
+import type { MessageKey } from '../i18n';
 import { useLocale, useT } from '../i18n/useT';
 import { stampLabel } from '../lib/day';
 import { isIdle, threadProgress, type ThreadTurn } from '../lib/threadProgress';
 import { useThreadRead, useThreadTurns } from '../lib/threadTurns';
 import { threadTitle, useAgentWakes } from '../lib/agentTurns';
-import { readElsewhereWork } from '../lib/elsewhereWork';
+import { elsewhereState as stateOfElsewhere, readElsewhereWork, type ElsewhereState } from '../lib/elsewhereWork';
 import { flattenWork, threadWorkItems, type WorkRow } from '../lib/threadWork';
 import { ThreadWorkDrawer } from './ThreadWorkDrawer';
 import { WorkCostSection } from './WorkCostSection';
@@ -70,6 +71,7 @@ import { tokenLabel } from '../lib/workCost';
 
 // 빈 재료는 같은 배열을 돌려쓴다 — 그릴 때마다 새 배열이면 서랍의 줄을 매번 다시 고른다.
 const NO_WORK: WorkRow[] = [];
+const ELSEWHERE_FACT: Record<ElsewhereState, MessageKey> = { stuck: 'elsewhere.stuck', working: 'elsewhere.working', waiting: 'elsewhere.waiting' };
 const NO_TURNS: ThreadTurn[] = [];
 const NO_WAKES: AgentWakeView[] = [];
 
@@ -268,7 +270,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   );
   const elsewhereRead = useThreadRead(canAsk ? askElsewhere : null, threadRootId ?? '');
   const elsewhere = elsewhereRead.kind === 'known' ? elsewhereRead.value : null;
-  const elsewhereState = elsewhere === null ? null : elsewhere.turns.length > 0 ? 'working' : elsewhere.waits.length > 0 || elsewhere.hidden ? 'waiting' : null;
+  const elsewhereState = elsewhere === null ? null : stateOfElsewhere(elsewhere);
   const workRead = useThreadRead(canAsk ? askWork : null, threadRootId ?? '');
   const workRows = workRead.kind === 'known' ? workRead.value : NO_WORK;
   const now = Date.now();
@@ -678,7 +680,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     progress.running === null ? t('thread.progress.runningUnknown') : progress.running > 0 ? t('thread.progress.running', { n: progress.running }) : null,
     progress.waitingUnknown ? t('thread.progress.waitingUnknown') : progress.waiting > 0 ? t('thread.progress.waiting', { n: progress.waiting }) : null,
     progress.doneToday > 0 ? t('thread.progress.doneToday', { n: progress.doneToday }) : null,
-    elsewhereState !== null ? t(elsewhereState === 'working' ? 'elsewhere.working' : 'elsewhere.waiting') : isIdle(progress) ? t('thread.progress.idle') : null,
+    elsewhereState !== null ? t(ELSEWHERE_FACT[elsewhereState]) : isIdle(progress) ? t('thread.progress.idle') : null,
     // 빈 스레드는 「언제 끝났는지」를 함께 말한다 — 완료 보고가 없던 스레드는 마지막 답의 시각으로 대신한다.
     elsewhereState !== null || !isIdle(progress) ? null
       : progress.lastDoneAt != null ? t('thread.progress.lastDone', { time: stampLabel(progress.lastDoneAt, locale) })
