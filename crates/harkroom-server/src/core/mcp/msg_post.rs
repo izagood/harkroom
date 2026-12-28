@@ -1226,6 +1226,7 @@ async fn post_service(
         duty_cause: None,
         call_obligation: None,
         tool_call: false,
+        told: &[],
         delegation: None,
         system: false,
         progress: false,
@@ -1612,6 +1613,11 @@ async fn post_full(
         }),
         // C2 — `agent.call` 이 `to` 로 지은 머리 멘션은 도구가 만든 호출이다.
         tool_call: call.is_some(),
+        // 의무 없는 부름(`expect: "none"`)만 — 의무 있는 부름은 담당의 하위 일이 따로 선다.
+        told: match (call, oblige) {
+            (Some(c), None) => &c.named,
+            _ => &[],
+        },
         delegation: None,
         system: kind == Kind::Notice,
         progress: kind == Kind::Progress,
@@ -1844,6 +1850,8 @@ pub async fn activate_called_step(
 struct CallTargets {
     /// (계정 id, handle) — `to` 순서, 겹침 없음.
     agents: Vec<(String, String)>,
+    /// `agents` 가운데 `to` 가 handle·id 로 바로 가리킨 계정 id — 팀으로만 들어온 팀원은 없다.
+    named: Vec<String>,
     /// (적힌 글자, 이유) — `unknown`·`not_agent`·`self`·`gate_denied`(팀의 호출 범위)·`empty_team`·`disabled`(펼친 팀의 꺼진 팀원).
     not_called: Vec<(String, &'static str)>,
     /// T2 — `to` 에 적힌 팀을 펼친 것 `(팀 id, 팀 이름, 펼친 팀원 handle)`. 팀원은 `agents` 에 들어가 **각자** 호출 게이트를 지난다.
@@ -1912,6 +1920,9 @@ impl CallTargets {
                 }
                 Some((id, _, _)) if id == me => out.not_called.push((raw.clone(), "self")),
                 Some((id, handle, _)) => {
+                    if !out.named.contains(id) {
+                        out.named.push(id.clone());
+                    }
                     if !out.agents.iter().any(|(i, _)| i == id) {
                         out.agents.push((id.clone(), handle.clone()));
                     }
@@ -3239,6 +3250,7 @@ mod tests {
             .collect();
         let t = CallTargets::split(&to, &rows, "id-me", &CallTeams::new());
         assert!(t.teams.is_empty());
+        assert_eq!(t.named, ["id-a", "id-b"]);
         assert_eq!(
             t.agents,
             vec![
@@ -3307,6 +3319,8 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         let t = CallTargets::split(&to, &rows, "id-me", &teams);
+        // 바로 가리킨 것은 따로 안다 — 팀으로만 들어온 팀원은 없다.
+        assert_eq!(t.named, ["id-a"]);
         // 팀원은 `to` 에 handle 로 적은 것과 같은 자리(`agents`)에 선다 — 팀 칸으로 따로 깨우지 않는다.
         assert_eq!(
             t.agents,
