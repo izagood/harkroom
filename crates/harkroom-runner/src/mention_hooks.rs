@@ -254,7 +254,7 @@ impl LeaseBook {
         if e.transcripts.is_empty() || id.is_empty() || id.contains('/') || id.contains("..") {
             return;
         }
-        // 러너 링크 비밀도 여기서 한 번 더 — 세션 id 를 턴 뒤에야 아는 하네스는 시도 끝 가리기가 기록을 못 찾는다.
+        // 러너 링크 비밀도 여기서 한 번 더 — 시도 끝 가리기 뒤에 하네스가 늦게 쓴 줄까지 받는다.
         let paths: Vec<PathBuf> = e.transcripts.iter().cloned().collect();
         let needles = merge_needles([
             lease_needles(&root.join(id)),
