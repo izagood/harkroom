@@ -595,7 +595,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
         const now = Date.now();
         // 내 비밀만, 이름만 — 값·reveal 은 부르지 않는다(security G2). 남의 비밀은 줄 수 없으니 싣지 않는다.
         setMyLaneSecrets(r.secrets.filter((s) => s.ownerAccountId === myId)
-          .map((s) => ({ id: s.id, name: s.name, expired: s.expiresAt !== null && Date.parse(s.expiresAt) <= now })));
+          .map((s) => ({ id: s.id, name: s.name, expired: s.expiresAt !== null && Date.parse(s.expiresAt) <= now, valueSetByAgentId: s.valueSetByAgentId ?? null })));
       })
       .catch(() => { if (live) setMyLaneSecrets(null); });
     return () => { live = false; };

@@ -50,5 +50,7 @@ describe('이전 메시지 실패 줄', () => {
     await act(async () => { fireEvent.click(screen.getByTestId('load-older')); });
     await vi.waitFor(() => expect(screen.queryByTestId('load-older-failed')).toBeNull());
     expect(screen.getByTestId('load-older').textContent).toBe('이전 메시지 불러오기');
+    // 글이 있으면 단추도 글과 같은 폭 안에 선다.
+    expect(screen.getByTestId('load-older-row').className).toContain('max-w-[960px]');
   });
 });

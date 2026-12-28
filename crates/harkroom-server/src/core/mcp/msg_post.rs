@@ -479,14 +479,14 @@ fn runner_notice(n: &NoticeArgs, agent: &str) -> (String, Value) {
             serde_json::json!({ "key": "system.runner.blockedByTurn", "args": { "agentId": clip(agent) } }),
         ),
         "fenced" => (
-            "(다른 러너가 이 스레드를 넘겨받아 이 턴을 접었다 — 이 러너가 서버와 끊긴 사이 스레드 임대가 만료됐다. 남은 일은 넘겨받은 쪽이 잇는다)".to_owned(),
+            "(다른 실행이 이 스레드를 넘겨받아 이 턴을 접었다 — 이쪽이 서버와 끊긴 사이 스레드를 맡은 시간이 지났다. 남은 일은 넘겨받은 쪽이 잇는다)".to_owned(),
             serde_json::json!({ "key": "system.runner.fenced", "args": { "agentId": clip(agent) } }),
         ),
         _ => {
             let handle = notice_handle(n.handle.as_deref());
             let pending = n.pending.unwrap_or(1).clamp(1, NOTICE_MAX_PENDING);
             let body = format!(
-                "(지금 {} 이(가) 직접 조종 중입니다 — 이 멘션은 대기 {pending}건째입니다. 조종이 끝나면 처리합니다: 터미널에서 하네스를 종료하거나, Agents 탭에서 「조종 끝내기」)",
+                "(지금 {} 이(가) 직접 조종 중입니다 — 이 멘션은 대기 {pending}건째입니다. 조종이 끝나면 처리합니다: 터미널에서 AI 도구를 종료하거나, Agents 탭에서 「조종 끝내기」)",
                 handle.unwrap_or("소유자")
             );
             let i18n = match handle {

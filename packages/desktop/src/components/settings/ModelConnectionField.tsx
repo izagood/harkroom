@@ -5,6 +5,7 @@
  *   `ExecLaneMoveBand` 가 목록으로 옮긴다. 여기 남은 것은 만들기 화면의 고르개와 「적용 상태」 칸이다.
  * - 키 값은 이 화면에 없다. 비밀의 **이름**만 고른다.
  */
+import { useNames } from './accountNames';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { harnessHasAccountPool, type AgentHarness } from '@harkroom/shared';
 import { normalizeProviderBaseUrl, PROVIDER_SECRET_NAME, type ProviderLaneConfig } from '@harkroom/shared/providerLane';
@@ -148,7 +149,11 @@ export function ModelConnectionStatus({ lane, harness, now, onRestart }: {
 /** 만들기 화면의 API 키 연결 초안(n19). 비밀은 **내 비밀** 하나를 id 로 고른다 — 만들기가 그 비밀을 새 에이전트에게 준다. */
 export interface CreateLaneDraft { mode: 'pool' | 'apiKey'; url: string; secretId: string }
 /** 만들기 고르개의 한 줄 — 이름만 싣는다(값·reveal 은 부르지 않는다, security G2). */
-export interface CreateLaneSecret { id: string; name: string; expired: boolean }
+export interface CreateLaneSecret {
+  id: string; name: string; expired: boolean;
+  /** 지금 값을 정한 에이전트(계정 id) — 그 에이전트가 값을 알고 있으니 주기 전에 말한다(비밀 화면의 `widenWarn` 과 같은 경고). */
+  valueSetByAgentId?: string | null;
+}
 
 /** 만들 때 쓸 lane — 다 차지 않았으면 null. 만료된 비밀·목록에 없는 비밀은 받지 않는다. */
 export function createLaneSelection(d: CreateLaneDraft, secrets: readonly CreateLaneSecret[] | null | undefined): { config: ProviderLaneConfig; secretId: string } | null {
@@ -181,6 +186,7 @@ export function CreateModelConnectionField({ harness, runHere, value, onChange, 
 }) {
   const t = useT();
   const locale = useLocale();
+  const nameOf = useNames();
   const harnessOk = LANE_HARNESSES.includes(harness);
   const laneOnly = LANE_ONLY_HARNESSES.includes(harness);
   const blocked = !harnessOk ? t('agents.lane.harnessOnly', { harnesses: harnessList(LANE_HARNESSES, locale) })
@@ -258,6 +264,9 @@ export function CreateModelConnectionField({ harness, runHere, value, onChange, 
               <div className="mt-2 flex gap-2 rounded-row bg-info-surface px-3 py-2 text-meta text-info" data-testid="create-lane-give">
                 <span aria-hidden>🔑</span><span>{t('agents.lane.createGive', { who })}</span>
               </div>
+            )}
+            {picked?.valueSetByAgentId && (
+              <p role="alert" className="mt-1 text-meta text-warning" data-testid="create-lane-value-by-agent">{t('agents.lane.createValueByAgent', { name: nameOf(picked.valueSetByAgentId) })}</p>
             )}
             <span className="mt-1 block text-meta text-fg-subtle">{t('agents.lane.secretNote')}</span>
           </div>
