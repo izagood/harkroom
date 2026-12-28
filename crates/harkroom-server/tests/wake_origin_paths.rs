@@ -303,6 +303,8 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/wake_origin.rs", 37, 3, 2),
         // 같이 넣기·단독 넣기, 사유 바꾸기.
         ("src/core/wake_write.rs", 3, 1, 2),
+        // 임대의 일을 읽기만 한다 — 멈춘 턴의 부름을 거절할 때.
+        ("src/core/turn_stopped.rs", 1, 0, 0),
         // push 기록 — 임대의 일을 읽기만 한다.
         ("src/core/work_push.rs", 1, 0, 0),
     ];
