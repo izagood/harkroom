@@ -967,7 +967,7 @@ pub async fn answer_fail(
         &[],
         None,
         None,
-        hook.as_ref(),
+        hook.as_ref().map(|h| h as &dyn msg_post::BeforeCommit),
         None,
         None,
         duty_cause.as_deref(),
@@ -1368,6 +1368,13 @@ pub async fn answer_report(
     operator: bool,
 ) -> Option<String> {
     let (a, mut meta) = parse_report(args)?;
+    // 「확인하지 못한 것」·「원인과 과정」·소식 번호 — 스위치가 꺼져 있으면 읽지 않는다([`crate::core::report_fields`]).
+    let fields = match crate::core::report_fields::read(args) {
+        Ok(f) => f,
+        Err(refused) => return Some(refused),
+    };
+    fields.put_meta(&mut meta);
+    let told = fields.told(&me.id);
     // EC7 — 「결정 없음」 처분 id(칸 검증은 `route` 가 글 앞에서 했다).
     super::disposal::put_meta(&mut meta, &super::disposal::parse(args).unwrap_or_default());
     let thread = a.post.thread_root.clone().filter(|_| me.kind == "agent");
@@ -1421,7 +1428,7 @@ pub async fn answer_report(
         &[],
         step.map(|s| PlanHook::Complete(s, handoff.as_deref(), result.as_deref())),
         None,
-        None,
+        told.as_ref().map(|h| h as &dyn msg_post::BeforeCommit),
     )
     .await?;
     // N9c — 보고는 받되, 목적 아래 열린 것(넘긴 일·내가 관리자인 계획의 안 끝난 단계)이 남았으면 뿌리가 닫히지 않고 기다린다는 것을
@@ -1501,7 +1508,7 @@ async fn post_with(
     supersedes: &[&str],
     plan_hook: Option<PlanHook<'_>>,
     push_to: Option<&str>,
-    gate: Option<&GateNotify>,
+    before_commit: Option<&dyn msg_post::BeforeCommit>,
 ) -> Option<String> {
     post_full(
         st,
@@ -1518,7 +1525,7 @@ async fn post_with(
         supersedes,
         plan_hook,
         push_to,
-        gate,
+        before_commit,
         None,
         None,
         None,
@@ -1543,7 +1550,7 @@ async fn post_full(
     supersedes: &[&str],
     plan_hook: Option<PlanHook<'_>>,
     push_to: Option<&str>,
-    gate: Option<&GateNotify>,
+    before_commit: Option<&dyn msg_post::BeforeCommit>,
     call: Option<&CallTargets>,
     oblige: Option<&CallOblige<'_>>,
     duty_cause: Option<&str>,
@@ -1625,7 +1632,7 @@ async fn post_full(
         no_mentions: false,
         before_commit: artifact
             .map(|h| h as &dyn msg_post::BeforeCommit)
-            .or(gate.map(|h| h as &dyn msg_post::BeforeCommit)),
+            .or(before_commit),
         service_call: false,
     };
     let out = msg_post::post_in_tx(

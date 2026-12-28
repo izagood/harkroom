@@ -409,6 +409,7 @@ TESTS=(
   delegation_paths
   call_report_to
   report_ledger
+  report_fields
   call_parent
   cancel_down
   report_to_superseded
