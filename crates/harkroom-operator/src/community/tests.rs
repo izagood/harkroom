@@ -278,6 +278,9 @@ fn mcp_names_come_only_from_accepted_assignments() {
     frames.on_frame(&with("ghost", &["ghost-mcp"]), &local);
     assert!(frames.flush(WAIT));
     assert_eq!(names(), ["jira", "remote"]);
+    assert!(frames.mcp_names_of("a1").contains("jira"));
+    assert!(!frames.mcp_names_of("a2").contains("jira"));
+    assert!(frames.mcp_names_of("ghost").is_empty());
     // 에이전트에서 끄면 새 정의가 온다 — 옛 이름이 남지 않는다.
     frames.on_frame(&with("a1", &[]), &local);
     assert!(frames.flush(WAIT));

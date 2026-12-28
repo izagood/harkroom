@@ -390,8 +390,8 @@ fn call_site_uses_only_the_bundle() {
 
     assert_eq!(
         got(&mine.http),
-        ["POST /agent/turn-leases"],
-        "턴 임대 = 내 링크"
+        ["POST /agent/turn-leases", "POST /agent/model-rejects"],
+        "턴 임대·모델 거절 수 = 내 링크"
     );
     assert!(
         got(&mine.tools).iter().any(|t| t == "message.read"),
@@ -456,7 +456,11 @@ fn retries_reuse_one_lease_and_never_end_it() {
             false,
         );
     }
-    assert_eq!(got(&mine.http), ["POST /agent/turn-leases"], "발급은 한 번");
+    assert_eq!(
+        got(&mine.http),
+        ["POST /agent/turn-leases", "POST /agent/model-rejects"],
+        "발급은 한 번, 모델 거절 수 되돌리기도 첫 실패에 한 번"
+    );
     assert_eq!(got(&mine.leased), ["m7"], "오퍼레이터 맡김도 한 번");
     assert_eq!(n(&mine.lease_ended), 0, "셋째 실패에도 임대 끝 없음");
     assert_eq!(book.get("m7"), Some(Booked::Held), "장부가 계속 쥔다");

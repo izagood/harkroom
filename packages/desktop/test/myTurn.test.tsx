@@ -3,10 +3,11 @@ import { act, render, screen, fireEvent, cleanup, waitFor, within } from '@testi
 import type { InboxTodayOpen, InboxTodayOpenItem } from '@harkroom/shared';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { Controller, setController } from '../src/state/controller';
+import { SearchPalette } from '../src/components/SearchPalette';
 import { Workspace } from '../src/components/Workspace';
 import { ApiError } from '../src/lib/api';
 import { callState, canAnswerInline, groupByDay, permitOf, shownItems } from '../src/lib/myTurn';
-import { chan, fakeApi } from './helpers/fakeApi';
+import { acc, chan, fakeApi } from './helpers/fakeApi';
 import { usePrefsStore } from '../src/state/prefsStore';
 
 /**
@@ -100,6 +101,15 @@ describe('줄 고르기 규칙', () => {
 describe('내 차례 — Workspace 배선', () => {
   beforeEach(() => {
     useAppStore.getState().set({ channels: [chan('c1', 'task')], connected: true, myTurnOpen: false });
+  });
+
+  it('찾기 창의 허락 줄은 규칙 대신 누가 무엇을 하려는지 적는다', async () => {
+    useAppStore.getState().set({ accounts: { bot: acc('bot', 'reviewer', 'agent') } });
+    setController(new Controller(fakeApi({ inboxTodayOpen: vi.fn(async () => open([perm('command')])) })));
+    render(<SearchPalette open onClose={vi.fn()} onOpenChannelDirectory={vi.fn()} />);
+    const row = await screen.findByTestId('search-waiting-c1');
+    expect(row.textContent).toContain('허락 1개 · reviewer 가 명령을 한 번 돌리려고 한다');
+    expect(row.textContent).not.toContain('Bash(');
   });
 
   it('사이드바 줄에 수가 서고, 누르면 가운데에 카드가 선다 — 옛 서버의 허락 카드는 스레드로만 간다', async () => {

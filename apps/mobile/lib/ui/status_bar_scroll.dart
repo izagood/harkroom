@@ -50,7 +50,7 @@ class _StatusBarScrollState extends State<StatusBarScroll> with WidgetsBindingOb
   @override
   void handleStatusBarTap() {
     super.handleStatusBarTap();
-    if (widget.reducedMotionOnly && !_motionReduced) return;
+    if (widget.reducedMotionOnly && !motionReduced) return;
     if (widget.controller.hasClients && _inForeground) scrollToVisualTop(widget.controller).ignore();
   }
 
@@ -61,7 +61,7 @@ class _StatusBarScrollState extends State<StatusBarScroll> with WidgetsBindingOb
 
 /// iOS 「동작 줄이기」는 `reduceMotion` 만 켜고 `disableAnimations`(따라서 `MediaQuery.disableAnimations`)는
 /// 켜지 않는다(시뮬레이터 실측). 후자는 Android 쪽 설정이 들어오는 자리라 둘 다 본다.
-bool get _motionReduced {
+bool get motionReduced {
   final features = WidgetsBinding.instance.platformDispatcher.accessibilityFeatures;
   return features.reduceMotion || features.disableAnimations;
 }
@@ -79,7 +79,7 @@ Future<void> scrollToVisualTop(ScrollController controller) async {
     final pos = controller.position;
     final target = pos.axisDirection == AxisDirection.up ? pos.maxScrollExtent : pos.minScrollExtent;
     if ((pos.pixels - target).abs() < 1) return;
-    if (i > 0 || _motionReduced) {
+    if (i > 0 || motionReduced) {
       controller.jumpTo(target);
     } else {
       // 시간·곡선은 Scaffold 의 상태 표시줄 처리와 같다 — 앱 안 어느 목록에서든 같은 느낌으로.

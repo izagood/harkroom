@@ -971,6 +971,14 @@ impl AssignmentFrames {
             .collect()
     }
 
+    /// 그 에이전트가 켠 MCP 이름 — 받아들인 배정이 없으면 비어 있다.
+    pub fn mcp_names_of(&self, agent_id: &str) -> std::collections::BTreeSet<String> {
+        lock(&self.owners)
+            .get(agent_id)
+            .map(|a| a.mcp_servers.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
     pub fn is_assigned(&self, agent_id: &str) -> bool {
         lock(&self.assigned).contains(agent_id)
     }

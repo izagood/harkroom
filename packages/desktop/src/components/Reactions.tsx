@@ -221,7 +221,7 @@ export function Reactions({ message }: { message: MessageRow }) {
 
   const status = message.threadRootId === null ? message.statusReaction ?? null : null;
   // 칩을 고를 때는 서버 상태로(이모지가 같아야 한다), 글자·색·말풍선은 보는 사람 기준으로 그린다.
-  const shown = status && statusForViewer(status, message, myId);
+  const shown = status && statusForViewer(status, message, myId, (id) => accounts[id]?.kind === 'agent');
   const chips = withStatusReaction(message.reactions, status);
   if (!chips.length) return null;
 
@@ -288,15 +288,16 @@ export function statusForViewer(
   s: ThreadStatusReaction,
   row: Pick<MessageRow, 'openAskHumanCount' | 'openAskAccountIds' | 'openGateAccountIds'>,
   myId: string | null,
+  isAgent: (id: string) => boolean = () => false,
 ): ThreadStatusReaction {
   if (s.status !== 'my-turn' || row.openAskHumanCount === null || row.openAskAccountIds === null) return s;
   const asked = [...row.openAskAccountIds, ...(row.openGateAccountIds ?? [])];
   if (row.openAskHumanCount > 0 || !asked.length || (myId !== null && asked.includes(myId))) return s;
-  return { ...s, status: 'waiting', reason: asked[0]! };
+  return { ...s, status: 'waiting', reason: asked.find((id) => !isAgent(id)) ?? asked[0]! };
 }
 
 /** 칩의 글자와 말풍선 문장의 머리가 같은 낱말을 쓴다. */
-const statusLabelKey = (s: ThreadStatusReaction) => (isStoppedStatus(s) ? 'threadStatus.label.stopped' : STATUS_LABEL[s.status]);
+export const statusLabelKey = (s: ThreadStatusReaction) => (isStoppedStatus(s) ? 'threadStatus.label.stopped' : STATUS_LABEL[s.status]);
 
 /**
  * 마우스를 올리면 뜨는 한 줄 — **상태 낱말 · 누구 · 이유** 순(designer 확정 문구).
@@ -431,7 +432,8 @@ function ReactionChip({ emoji, accountIds, nameOf, myId, onToggle, status }: {
         */
         className={`flex items-center gap-1 rounded-full border px-1.5 text-meta ${
           mine
-            ? 'border-accent-brand bg-surface-sunken font-medium text-fg'
+            // 상태 칩의 테두리는 상태가 쓴다 — 내가 누른 표시는 면과 굵기로만 한다(강조 테두리가 「내 차례」와 닮았다).
+            ? `${status ? tone ?? 'border-border' : 'border-accent-brand'} bg-surface-sunken font-medium text-fg`
             : `${tone ?? 'border-border'} bg-surface text-fg-muted`
         }`}
         onClick={() => onToggle(emoji, !mine)}

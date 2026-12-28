@@ -24,7 +24,7 @@ import { useWindowKey } from '../state/windowView';
 /** 빈 배열 리터럴을 매 렌더 새로 만들지 않는다. */
 const NO_TEAMS_FALLBACK: never[] = [];
 
-export function ProgressRow({ messages, endedAt = null }: {
+export function ProgressRow({ messages, endedAt = null, saidBelow = false, keepLine = false }: {
   messages: MessageRow[];
   /**
    * 이 진행이 끝난 시각(`progressGroup.ts::Slot` 참고). 있으면 **과거로 그린다** —
@@ -35,6 +35,10 @@ export function ProgressRow({ messages, endedAt = null }: {
    * 둔다"** 는 판정이다 — 끝났다고 단정하는 쪽이 더 나쁜 거짓이다.
    */
   endedAt?: string | null;
+  /** 같은 에이전트의 「일하는 중」을 목록 끝줄이 이미 말한다 — 여기서는 되풀이하지 않고 접힌 기록만 남긴다. */
+  saidBelow?: boolean;
+  /** 펼친 띠 안이면 참 — 되풀이할 말이 없어도 줄을 남긴다. 빼면 펼친 자리가 빈다. */
+  keepLine?: boolean;
 }) {
   /**
    * 강조 점프의 대상이 이 묶음 안이면 **펼치고 그 줄을 보인다**(원인 3 — `AgentExchange` 의
@@ -87,22 +91,26 @@ export function ProgressRow({ messages, endedAt = null }: {
   // 아무것도 안 잘렸다 — 영어 화면이 "끝난 진행"과 "도는 진행"을 같은 글자로 말했다.
   const elapsed = ms === null ? null : 끝났다 ? tookLabel(ms, locale, t) : runningLabel(ms, locale, t);
   const name = author?.handle ?? '…';
+  const quiet = saidBelow && !끝났다;
+  // 펼칠 것도 없으면 줄째 뺀다. 찾아온 줄(강조)이면 남긴다.
+  if (quiet && messages.length === 1 && !open && !keepLine) return null;
 
   return (
     <div data-testid="progress-row" className="px-4 py-0.5">
-      <div className="flex items-center gap-1.5 text-meta text-fg-muted">
+      <div className="flex flex-wrap items-center gap-x-1.5 text-meta text-fg-muted">
         {/* 점은 `state-running` 이다 — 강조가 아니다. 도는 것은 나를 막지 않는다(규칙 03).
             끝난 묶음은 중립색이다: 색이 상태를 말하는 자리이므로, 끝난 것이 계속 도는
             색으로 남으면 글자를 고쳐도 화면은 여전히 "돈다"고 말한다. */}
         <span
           aria-hidden="true"
-          className={`h-1.5 w-1.5 shrink-0 rounded-full ${끝났다 ? 'bg-fg-subtle' : 'bg-state-running'}`}
+          className={`h-1.5 w-1.5 shrink-0 rounded-full ${끝났다 || quiet ? 'bg-fg-subtle' : 'bg-state-running'}`}
         />
-        <span className="font-medium text-fg-agent">{name}</span>
+        {/* 좁으면 이름이 먼저 64px 까지 줄고, 그래도 모자라면 단추가 통째로 다음 줄로 간다 — 글자는 꺾지 않는다. */}
+        <span className="min-w-0 max-w-max grow basis-16 truncate font-medium text-fg-agent" title={name}>{name}</span>
         {/* 끝났으면 상태가 아니라 **기록**이다 — 상[aspect]이 갈리므로 사전 항목도 둘이다
             (`speech.progress.worked` / `working`). 이 갈림이 위 점의 색과 같은 사실을 말한다. */}
-        <span>{끝났다 ? t('speech.progress.worked') : t('speech.progress.working')}</span>
-        {elapsed && <span className="text-fg-subtle">· {elapsed}</span>}
+        {!quiet && <span className="whitespace-nowrap">{끝났다 ? t('speech.progress.worked') : t('speech.progress.working')}</span>}
+        {elapsed && !quiet && <span className="whitespace-nowrap text-fg-subtle">· {elapsed}</span>}
         {/*
           접힌 개수는 **둘 이상일 때만** 말한다. 하나뿐인데 "1줄"이라고 적으면 접힌 것이
           없는데 접혔다고 말하는 셈이고, 규칙 06(없는 것은 자리를 차지하지 않는다)에 걸린다.
@@ -110,13 +118,13 @@ export function ProgressRow({ messages, endedAt = null }: {
         {messages.length > 1 && (
           <button
             data-testid="progress-expand"
-            className="rounded-sm px-1 text-fg-subtle hover:bg-surface-hover"
+            className="shrink-0 whitespace-nowrap rounded-sm px-1 text-fg-subtle hover:bg-surface-hover"
             aria-expanded={open}
             onClick={() => setOpen((v) => !v)}
           >
             {open
               ? t('speech.progress.collapse')
-              : t('speech.progress.expand', { count: messages.length })}
+              : t(quiet ? 'speech.progress.expandLog' : 'speech.progress.expand', { count: messages.length })}
           </button>
         )}
         {/*

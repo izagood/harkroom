@@ -147,8 +147,6 @@ export function Profile({ accountId, onClose, onOpenSettings }: {
 
           {canSeeConfig && agent && (
             <>
-              {/* 값은 `claude-code` 같은 고유어다 — 라벨만 사전을 지난다. */}
-              <Row label={t('profile.rows.harness')} value={agent.harness} />
               {/* **`null` 은 '모델 없음'이 아니라 '이 설정이 정하지 않는다'다**(#600).
                   그냥 `하네스 기본값` 이라고만 적으면 사람은 이 행을 "실제로 쓰는 모델"로
                   읽는데, 그 경우 harkroom 는 실제 모델을 **모른다** — 러너가 `--model` 을

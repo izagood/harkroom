@@ -20,6 +20,8 @@ mod login_item;
 mod login_path;
 mod mcp_stdio_confirm;
 mod notification;
+#[cfg(target_os = "macos")]
+mod restart_front;
 mod pinch_zoom;
 mod scroll_sync;
 mod tray;
@@ -1319,6 +1321,20 @@ fn main() {
         .run(|_app, event| match event {
             // 복구 키를 복사하고 60초가 지나기 전에 앱을 끄면 비우기 스레드가 함께 죽는다 — 끝나기 전에 한 번 비운다.
             tauri::RunEvent::Exit => concealed_clipboard::clear_on_exit(),
+            // 업데이트·「다시 시작」으로 끝난다 — 새 앱이 앞으로 올 수 있게 표지를 남긴다(`restart_front.rs`).
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::ExitRequested { code: Some(tauri::RESTART_EXIT_CODE), .. } => {
+                if let Ok(dir) = _app.path().app_data_dir() {
+                    restart_front::mark(&dir);
+                }
+            }
+            // 그 재시작으로 막 뜬 앱이면 앞으로 가져온다. 표지가 없으면(평소 실행·로그인 자동 시작) 아무것도 안 한다.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Ready => {
+                if let Some(old_pid) = _app.path().app_data_dir().ok().and_then(|dir| restart_front::take(&dir)) {
+                    restart_front::bring_to_front(old_pid);
+                }
+            }
             // Dock 아이콘 클릭. X 로 숨긴 메인 창을 다시 띄운다 — 새 창만 떠 있어도 메인을 앞으로 가져온다.
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => app_windows::show_main(_app),

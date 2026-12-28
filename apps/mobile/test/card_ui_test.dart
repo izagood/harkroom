@@ -112,6 +112,18 @@ void main() {
     expect(jsonEncode(s.bodies.single), contains('approve_turn'));
   });
 
+  test('위치나 7일이 없는 까닭이 실린 도구 카드는 서버 그림 대신 앱의 카드가 그린다', () {
+    final card = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['g']},
+      {'id': 'g', 'component': 'GrantButton', 'grant': 'approve'},
+    ]);
+    bool server(Map<String, Object?> more) => showsServerCardUi(_msg(
+        meta: {..._permMeta, 'permissionRequest': {...(_permMeta['permissionRequest']! as Map), 'kind': 'tool', ...more}}, uiOrigin: 'server_grant', cardUi: card));
+    expect(server(const {}), isTrue);
+    expect(server(const {'place': {'repo': 'acme/web', 'path': 'packages/api'}}), isFalse);
+    expect(server(const {'noWeek': 'place_unknown'}), isFalse);
+  });
+
   testWidgets('③ 권한 카드: 모르는 거절 코드는 버튼 아래 ⓘ 한 줄에 code 를 그대로 보인다(시안 v1 ③)', (tester) async {
     final card = _tree([
       {'id': 'root', 'component': 'Column', 'children': ['g']},

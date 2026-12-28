@@ -2043,11 +2043,17 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
       <div ref={gridRef} className="relative h-full min-h-0 overflow-y-auto bg-surface-raised">
         <div className="mx-auto w-full max-w-[1000px] space-y-4 px-6 py-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-name font-semibold">{t('agents.list.title')}</h2>
+          <h2 className="text-title font-semibold text-fg">{t('agents.list.title')}</h2>
+          <div className="flex flex-wrap items-center gap-2">
           {/* 기본값은 관리자만 읽고 고친다(서버 requireAdmin) — 다른 사람에게는 열 것이 없다. */}
           {isAdmin && onOpenSection && (
             <Button testId="agent-defaults-open" onClick={() => onOpenSection('agent-defaults')}>{t('settings.nav.agent-defaults')}</Button>
           )}
+          {/* 목록을 아직 못 읽었으면 세우지 않는다 — 그 자리는 불러오기·다시 시도가 말한다. */}
+          {canCreateAgent && (agentsLoad === 'ok' || agents.length > 0) && (
+            <Button variant="solid" onClick={startNew}><span data-testid="agent-create">+ {t('agents.list.create')}</span></Button>
+          )}
+          </div>
         </div>
         {groupTabs}
         {error && <p role="alert" className="text-meta text-danger">{error}</p>}
@@ -2072,7 +2078,6 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
           /* 방금 만든 에이전트만 강조한다 — 팝업이 떠 있는 동안. */
           selectedId={highlightId}
           onPick={(a) => pick(a)}
-          onCreate={startNew}
           onRetry={reload}
           canCreate={canCreateAgent}
           /* guest 는 채널 하나의 손님 자리라 청할 것도 없다 — 칸을 비운다. */
@@ -2487,16 +2492,20 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                   <div className={label}>{t('agents.run.aiConfig')}</div>
                   <div className="mt-1 flex gap-1">
                     <button
-                      className={`flex-1 rounded-row px-3 py-2 text-meta ${customized ? 'bg-surface-sunken text-fg-muted' : 'bg-surface-raised ring-1 ring-border'}`}
+                      type="button"
+                      aria-pressed={!customized}
+                      className={`flex-1 rounded-row border px-3 py-2 text-meta ${customized ? 'border-border bg-surface-raised text-fg-muted hover:bg-surface-hover' : 'border-state-active bg-state-active-surface font-semibold text-fg'}`}
                       onClick={() => setCustomized(false)}
                     >
-                      {t('agents.run.useDefaults')}
+                      {!customized && <span aria-hidden="true" className="text-state-active">✓ </span>}{t('agents.run.useDefaults')}
                     </button>
                     <button
-                      className={`flex-1 rounded-row px-3 py-2 text-meta ${customized ? 'bg-surface-raised ring-1 ring-border' : 'bg-surface-sunken text-fg-muted'}`}
+                      type="button"
+                      aria-pressed={customized}
+                      className={`flex-1 rounded-row border px-3 py-2 text-meta ${customized ? 'border-state-active bg-state-active-surface font-semibold text-fg' : 'border-border bg-surface-raised text-fg-muted hover:bg-surface-hover'}`}
                       onClick={() => setCustomized(true)}
                     >
-                      {t('agents.run.customize')}
+                      {customized && <span aria-hidden="true" className="text-state-active">✓ </span>}{t('agents.run.customize')}
                     </button>
                   </div>
                 </div>

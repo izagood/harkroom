@@ -92,6 +92,8 @@ describe('상태 리액션 칩', () => {
     }
     const running = st('running', '💬');
     expect(statusForViewer(running, { openAskHumanCount: 0, openAskAccountIds: ['u2'] }, 'u1')).toBe(running);
+    // 에이전트와 사람에게 함께 물었으면 사람을 기다린다고 말한다.
+    expect(statusForViewer({ ...running, status: 'my-turn' }, { openAskHumanCount: 0, openAskAccountIds: ['bot', 'u2'] }, 'u1', (id) => id === 'bot').reason).toBe('u2');
   });
 
   it('목록을 받은 뒤 실시간으로 내게 온 물음은 옛 수신자 때문에 「기다림」이 되지 않는다', () => {

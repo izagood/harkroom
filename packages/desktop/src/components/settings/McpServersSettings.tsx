@@ -266,6 +266,16 @@ function LocalCell({ row, entry, collapsed, agentsOn, slotPeers, baseUrl, tailIt
   );
 }
 
+function SilentDevices({ testId, devices, agentsOn }: { testId: string; devices: OperatorView[]; agentsOn: (op: OperatorView) => number }) {
+  const t = useT();
+  const names = devices.map((op) => {
+    const n = agentsOn(op);
+    const notes = [...(op.online ? [] : [t('mcpServers.remote.offline')]), ...(n > 0 ? [t('mcpServers.remote.silentAgents', { count: n })] : [])];
+    return notes.length > 0 ? `${operatorDisplayName(op)} (${notes.join(', ')})` : operatorDisplayName(op);
+  });
+  return <p className="text-meta text-fg-subtle" data-testid={testId}>{t('mcpServers.remote.silent', { devices: names.join(' · ') })}</p>;
+}
+
 /**
  * 원격 operator 칸 — 박동 상태만 보인다(시안 v2 §2, D10). 버튼은 없고 「보기만」 칩. 정의가 없는데 그 operator 에서
  * 켠 에이전트가 있으면 빨강(그 에이전트는 배정이 거절돼 멈춰 있다).
@@ -441,7 +451,10 @@ export function McpServersSection() {
     ? remotes.map((op) => ({ label: operatorDisplayName(op), state: remoteMcpState(op, row.name), agents: onAt(op.id, row.name) }))
     : []);
   /** 원격 칸 안내는 원격 칸이 처음 나오는 줄에 한 번만(시안 D10). */
-  const firstRemoteRow = remotes.length > 0 ? registry[0]?.name : undefined;
+  const isSilent = (op: OperatorView, name: string) => ['unknown', 'offline'].includes(remoteMcpState(op, name).kind);
+  /** 어느 도구의 상태도 모르는 기기 — 도구마다 되풀이하지 않고 목록 아래에 한 번만 적는다. */
+  const allSilent = registry.length > 0 ? remotes.filter((op) => registry.every((row) => isSilent(op, row.name))) : [];
+  const firstRemoteRow = registry.find((row) => remotes.some((op) => !isSilent(op, row.name)))?.name;
   const canAdd = canEdit || (hasOperatorLocalSurface() && registry.length > 0);
 
   return (
@@ -459,7 +472,11 @@ export function McpServersSection() {
           {rows === 'error' && <p role="alert" className="px-4 py-3 text-meta text-danger">{t('mcpServers.listFailed')}</p>}
           {Array.isArray(rows) && rows.length === 0 && <p className="px-4 py-3 text-meta text-fg-subtle">{t('mcpServers.none')}</p>}
           {registry.map((row) => {
-            const cells = cellsOf(row);
+            const all = cellsOf(row);
+            // 상태를 모르는 기기는 칸을 세우지 않는다. 링크로 찾아온 칸은 그대로 세운다.
+            const hidden = all.filter((c) => c.op && !(flash === row.name && flashOp === c.key) && isSilent(c.op, row.name));
+            const cells = all.filter((c) => !hidden.includes(c));
+            const silent = hidden.filter((c) => !allSilent.includes(c.op!));
             // operator 칸으로 왔으면 칸만 칠한다 — 줄까지 칠하면 칸 강조가 줄 바탕에 묻힌다.
             const rowLit = flash === row.name && !flashOp;
             const collapsed = cells.length === 1 && cells[0]!.local;
@@ -488,7 +505,8 @@ export function McpServersSection() {
                       onChanged={reloadLocal} onError={setError} />
                   );
                   const lit = flash === row.name && flashOp === cell.key;
-                  return collapsed ? <div key={cell.key}>{body}</div> : (
+                  // 접힌 모양도 자식 자리(이름 칸, 본문)를 같게 둔다 — 다른 기기가 오프라인이 되어 접혀도 도는 로그인 확인이 끊기지 않는다.
+                  return collapsed ? <div key={cell.key}>{null}{body}</div> : (
                     <div key={cell.key} data-testid={`mcp-cell-${row.name}-${cell.key}`} data-flash={lit ? 'true' : undefined}
                       className={`grid grid-cols-1 gap-2 rounded-row border px-2.5 py-2 min-[900px]:grid-cols-[8.5rem_1fr] ${cell.local ? 'border-border' : 'border-dashed border-border'} ${lit ? 'bg-accent-surface' : cell.local ? 'bg-surface' : 'bg-transparent'}`}>
                       <span className="flex min-w-0 flex-col text-meta font-semibold text-fg">
@@ -506,12 +524,14 @@ export function McpServersSection() {
                     </div>
                   );
                 })}
+                {silent.length > 0 && <SilentDevices testId={`mcp-silent-${row.name}`} devices={silent.map((c) => c.op!)} agentsOn={(op) => onAt(op.id, row.name)?.length ?? 0} />}
                 {row.name === firstRemoteRow && (
                   <p className="text-meta text-fg-subtle" data-testid="mcp-remote-hint">{t('mcpServers.remote.viewOnlyNote')}</p>
                 )}
               </div>
             );
           })}
+          {allSilent.length > 0 && <div className="px-4 py-3"><SilentDevices testId="mcp-silent" devices={allSilent} agentsOn={(op) => agents?.filter((a) => a.assignment?.operatorId === op.id && registry.some((r) => (a.mcpServers ?? []).includes(r.name))).length ?? 0} /></div>}
         </div>
       </section>
 

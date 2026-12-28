@@ -930,3 +930,47 @@ async fn definition_push_rechecks_disabled() {
         }
     }
 }
+
+/// 정의를 밀 대상을 읽은 뒤 보내기 전에 기기가 빠지면, 빼는 쪽의 `unassign` 이 우리 `assign` 보다 먼저 나갈 수 있다 — 보낸 뒤 다시 거둔다.
+#[tokio::test]
+async fn definition_push_withdraws_from_a_device_removed_meanwhile() {
+    use harkroom_server::core::agent_disable;
+    let Some(url) = db_url() else { return };
+    let w = world(&url).await;
+    let pool = &w.pool;
+    let bot = &w.agents[0];
+    let ((_, tok1), (op2, tok2)) = (&w.ops[0], &w.ops[1]);
+    let (mut w1, _) = hello(&w.base, tok1).await;
+    let (mut w2, _) = hello(&w.base, tok2).await;
+
+    // 정의 읽기를 세워 대상을 읽은 뒤에 머물게 한다.
+    let def = lock(pool, "lock table agent_mcp_server in access exclusive mode").await;
+    let (pl, a) = (pool.clone(), bot.clone());
+    let job = tokio::spawn(async move {
+        let hub = harkroom_server::core::operator_hub::process_hub().unwrap();
+        agent_disable::push_lines(&pl, &hub, &a, None)
+            .await
+            .unwrap();
+    });
+    wait_true(pool, WAITING, "agent_mcp_server").await;
+    run(
+        pool,
+        "delete from agent_operator_allow where agent_id = $1::uuid and operator_id = $2::uuid",
+        &[bot, op2],
+    )
+    .await;
+    def.rollback().await.unwrap();
+    job.await.unwrap();
+
+    let kinds = |f: &[Value]| -> Vec<String> {
+        f.iter()
+            .map(|x| x["type"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let f2 = quiet(&mut w2).await;
+    assert_eq!(kinds(&f2), ["assign", "unassign"], "빠진 기기: {f2:?}");
+    assert_eq!(f2[1]["agentId"], json!(bot));
+    assert_eq!(f2[1]["drain"], json!(true), "도는 턴은 마친다");
+    let f1 = quiet(&mut w1).await;
+    assert_eq!(kinds(&f1), ["assign"], "남은 기기는 그대로: {f1:?}");
+}

@@ -45,7 +45,7 @@ import { useWindowKey } from '../state/windowView';
  */
 const NO_TEAMS_FALLBACK: never[] = [];
 
-export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, inThread = false, lane = false }: {
+export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, inThread = false, lane = false, runningBelow }: {
   /** 구간의 말(예약 줄 포함). 횟수·참여자·마지막 말은 이 가운데 **말**만 센다(`isSpeech`). */
   messages: MessageRow[];
   /**
@@ -58,6 +58,8 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
   inThread?: boolean;
   /** 서버 칸 표지(`work`)로 접은 구간 — 「작업 로그 N줄」로 센다(CL-5, s350 시안 A안). */
   lane?: boolean;
+  /** 목록 끝줄이 「일하는 중」을 말하는 에이전트들 — 접힌 줄의 칩에서 뺀다. */
+  runningBelow?: ReadonlySet<string>;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -137,7 +139,7 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
    * 펼치면 원래 자리에 보인다. 도는 것만 말하는 이유: 그것이 "지금 기다리는 중인가"에 대한
    * 답이고, 끝난 진행 줄 셋은 그 답에 보탤 것이 없다.
    */
-  const running = slots.flatMap((it) => (it.kind === 'progress' && it.endedAt === null ? [it] : []));
+  const running = slots.flatMap((it) => (it.kind === 'progress' && it.endedAt === null && !runningBelow?.has(it.messages[0]!.authorId) ? [it] : []));
   // 칩의 「N분」도 `ProgressRow` 와 같은 틱으로 간다. 펼친 뒤에는 진행 줄이 스스로 구독한다.
   useMinuteTick(!open && running.length > 0);
 
@@ -156,12 +158,12 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
   ].filter((x): x is string => x !== null).join(' · ');
 
   const renderSlots = (part: Slot[]) => (lane ? (
-    <LaneLogList items={part} look={channelLane ? 'posts' : 'thread'} inThread={inThread} viewAll={viewAll} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
+    <LaneLogList items={part} look={channelLane ? 'posts' : 'thread'} inThread={inThread} viewAll={viewAll} runningBelow={runningBelow} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
   ) : (
     <div className="border-l-2 border-border-agent">
       {/* 진행은 원래 자리에 **평소의 진행 줄** 그대로 선다(판정 ③) — 따로 조판하지 않는다. */}
       {part.map((it) => (it.kind === 'progress'
-        ? <ProgressRow key={it.messages[0]!.id} messages={it.messages} endedAt={it.endedAt} />
+        ? <ProgressRow key={it.messages[0]!.id} messages={it.messages} endedAt={it.endedAt} saidBelow={runningBelow?.has(it.messages[0]!.authorId)} keepLine />
         : (
           <MessageItem
             key={it.message.id}
@@ -263,7 +265,7 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
   }
 
   return (
-    <div data-testid="agent-exchange" data-open="false" data-lane={lane ? 'work' : undefined} className="px-4 py-0.5">
+    <div data-testid="agent-exchange" data-open="false" data-lane={lane ? 'work' : undefined} className="@container px-4 py-0.5">
       {/*
         **줄 전체가 손잡이다.** 문서: *"지금은 긴 메타 줄 맨 끝의 세 글자가 유일한
         손잡이다."* 실측하면 이 `<button>` 은 처음부터 줄 전체를 감쌌으므로 클릭 자체는
@@ -328,10 +330,11 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
             "정해졌다"로 읽히지 않는다. 색은 결론과 같다(이름은 subtle, 글은 muted).
           */
           <>
-            <span className="min-w-0 truncate text-fg-subtle">
+            {/* 좁은 작업 기록 줄에서는 조각만 남으므로 숨긴다 — 줄 수·참여자·시각이 남는다. */}
+            <span className={`min-w-0 truncate text-fg-subtle ${lane ? '@max-[24rem]:hidden' : ''}`}>
               · {accounts[lastLine.authorId]?.handle ?? '…'}:
             </span>
-            <span data-testid="exchange-last-line" className="min-w-0 truncate text-fg-muted">
+            <span data-testid="exchange-last-line" className={`min-w-0 truncate text-fg-muted ${lane ? '@max-[24rem]:hidden' : ''}`}>
               {'text' in lastLine
                 ? lastLine.text
                 : t('speech.exchange.attachments', { count: lastLine.attachments })}
