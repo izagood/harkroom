@@ -9847,6 +9847,7 @@ async fn only_the_owners_own_edit_starts_one() {
     let Some(x) = world().await else { return };
     x.run("update agent_config set user_decide = false", &[])
         .await;
+    agent(&x.pool, "aw-theirs", &x.b.0).await;
     let all = "select count(*) from mandate";
     let own = x.say(&x.a, None, "note").await;
 
@@ -9859,6 +9860,11 @@ async fn only_the_owners_own_edit_starts_one() {
         assert_eq!(x.edit_by_token(&x.a.0, &m, "@aw-bot please").await, 200);
         assert_eq!(x.wakes(&m).await, 1);
         assert_eq!(x.count(all).await, 0, "token {reply}");
+        // 앞서 깬 자기 에이전트는 세지 않는다 — 이번 고침이 새로 깨운 것은 남의 에이전트뿐이다.
+        let more = "@aw-bot @aw-theirs please";
+        assert_eq!(x.edit(&x.a, &m, more).await, 200);
+        assert_eq!(x.wakes(&m).await, 2);
+        assert_eq!(x.count(all).await, 0, "only another's {reply}");
     }
     let m = x.say(&x.b, Some(&own), "please").await;
     assert_eq!(x.edit(&x.b, &m, "@aw-bot please").await, 200);
