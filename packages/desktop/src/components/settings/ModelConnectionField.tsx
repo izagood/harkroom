@@ -266,7 +266,7 @@ export function CreateModelConnectionField({ harness, runHere, value, onChange, 
               </div>
             )}
             {picked?.valueSetByAgentId && (
-              <p role="alert" className="mt-1 text-meta text-warning" data-testid="create-lane-value-by-agent">{t('agents.lane.createValueByAgent', { name: nameOf(picked.valueSetByAgentId) })}</p>
+              <p role="alert" className="mt-1 break-keep text-meta text-warning [overflow-wrap:anywhere]" data-testid="create-lane-value-by-agent">{t('agents.lane.createValueByAgent', { name: nameOf(picked.valueSetByAgentId) })}</p>
             )}
             <span className="mt-1 block text-meta text-fg-subtle">{t('agents.lane.secretNote')}</span>
           </div>

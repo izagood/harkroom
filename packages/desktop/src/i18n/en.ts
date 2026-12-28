@@ -6125,34 +6125,17 @@ export const en = {
   'system.chatApproval.failed': '⚠️ Not approved: it could not be decided. Try again on the card.',
   'system.runner.blockedByTurn': '{agentId}\'s previous turn is still running in this thread — {agentId} will read the message above when that turn ends. To stop it now, press Stop in the running-turn list or in that turn\'s terminal window.',
   'system.runner.fenced': 'Another run of {agentId} took over this thread and folded this turn — its hold on the thread expired while it was disconnected from the server. The run that took over continues the rest.',
-  'system.runner.controlled': '{handle} is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control in the Agents tab.',
-  'system.runner.controlledByOwner': 'The owner is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control in the Agents tab.',
-  'community.version.value': 'Server v{version}',
-  'community.version.unknown': 'Checking server version',
+  'system.runner.controlled': '{handle} is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control on the Agents screen.',
+  'system.runner.controlledByOwner': 'The owner is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control on the Agents screen.',
   'community.version.legacy': 'This server does not report its version',
   /** 버전을 안 싣는 서버에 대고 하는 말. **할 일을 적는다** — 사실만 적으면 사람이 다시 묻는다. */
-  'community.version.legacyDetail': 'It predates version reporting — redeploy it to see which build is running.',
+  'community.version.legacyDetail': 'It predates version reporting — redeploy it so this app can tell whether they work together.',
   /**
-   * **이 앱이 요구하는 하한보다 낮다** — 경고가 아니라 고장이다. `{version}` 이 문구 안에
-   * 다시 드는 이유: 이 줄은 `community.version.value` 를 대신하므로(같은 자리를 쓴다)
-   * 숫자가 여기 없으면 화면에서 서버 버전이 통째로 사라진다.
+   * **이 앱이 요구하는 하한보다 낮다** — 경고가 아니라 고장이다. 서버 버전은 이때만 화면에 나온다.
    */
   'community.version.incompatible': 'Server v{version} — older than this app requires',
   /** **할 일을 적는다.** `{minVersion}` 은 `MIN_SERVER_VERSION`. */
   'community.version.incompatibleDetail': 'This app needs server v{minVersion} or newer. Redeploy the server — some features do not work until you do.',
-  /**
-   * `{appVersion}` 은 이 앱의 릴리스 번호, `{minVersion}` 은 요구 하한이다.
-   *
-   * **"재배포해라"라고 하지 않는다** — 이 줄이 서는 것은 하한을 넘긴 서버뿐이라 사람이
-   * 지금 할 일이 없다. 그 자리에 무엇을 확인했는지를 적어야, 위의 고장 문구가 떴을 때
-   * 그것이 다른 사정이라는 것이 눈에 든다.
-   */
-  'community.version.behindDetail': 'Behind this app (v{appVersion}), but above the v{minVersion} this app needs.',
-  'community.version.aheadDetail': 'Ahead of this app (v{appVersion}).',
-  /** `{ago}` 에 `3 hours ago` 같은 말이 든다. */
-  'community.version.started': 'Started {ago}',
-  /** 빌드에 심긴 커밋. 짧은 sha 라 `git log` 로 그대로 따질 수 있다. */
-  'community.version.commit': 'Build {commit}',
   // 서버가 **호환 하한보다 낮을 때** 화면 위쪽에 서는 띠(#693 후속). 설정 안의 줄과
   // 문구가 다른 이유: 띠는 사람이 찾아오지 않은 자리에 먼저 나서는 말이라 **무엇이
   // 안 도는지**부터 적어야 하고, 줄은 이미 버전을 보고 있는 사람에게 하는 말이다.
