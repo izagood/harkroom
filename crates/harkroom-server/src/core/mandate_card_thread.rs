@@ -5,9 +5,10 @@
 //!    그 소유자의 에이전트가 쓴 글이어야 한다(W1 불변식: 위임 키는 그런 글에만). 아니면 `None`(→ `mandate_unavailable`).
 //!    예외 하나: **에이전트 소유자 본인이 승인**했고 그 사람이 워크스페이스 owner·admin 이면 머리 글을 누가 썼는지 보지 않는다
 //!    (소유자 결정 2026-11-19, [`workspace_admin_sql`]). 잠금·채널·지움·자동화 조건은 그대로이고, 소유자가 아닌 관리자는 넓히지 않는다.
-//! 8. 머리 키가 살아 있는 위임장을 가리키면 그것이 지금 유효하고(`grant_valid_mandate_owner`) 주인·맡긴 사람이 같을 때만 활동 시각을
-//!    밀어 잇는다. 키가 없거나 **끝난 위임장**을 가리키면(S2 B) 새 위임장을 upsert(살아 있는 행과 충돌이면 활동만 민다 — 끝난 행은
-//!    기록으로 남고 부딪히지 않는다)하고 주인·맡긴 사람·끝남을 대조한 뒤 머리 글 키를 새 위임장으로 적는다(끝난 키는 덮어쓴다).
+//! 8. **이 스레드에서 선** 살아 있는 위임장이 있으면(머지·도구 판정이 찾는 그것) 그것이 지금 유효하고(`grant_valid_mandate_owner`)
+//!    주인·맡긴 사람이 같을 때만 활동 시각을 밀어 잇는다. 없으면 새 위임장을 upsert(끝난 행은 기록으로 남고 부딪히지 않는다)하고
+//!    주인·맡긴 사람·끝남을 대조한 뒤 머리 글 키를 새 위임장으로 적는다. 머리 글 키는 판정에 쓰지 않고, 비었거나 끝난 위임장이거나 주인이
+//!    같은 다른 스레드의 위임장일 때만 덮어쓴다.
 //!
 //! 새로 만든 위임장은 [`Made::inserted`] 로 돌려준다 — 호출자가 같은 tx 에 `mandate.created` 감사를 쓴다(TS 는 커밋 뒤에 쓰고 실패를 삼킨다).
 //! 문장은 모두 TS 상수의 골든이다(`packages/server/test/rustSqlFragments.test.ts`).
@@ -27,30 +28,26 @@ macro_rules! workspace_admin_sql {
 }
 pub(crate) use workspace_admin_sql;
 
-/// 버튼을 세우는 두 판정(`permission_card::CARD_THREAD_OPEN_SQL`, `card_work` 의 `OPENABLE_SQL`)이 **남이 연** 머리 글 `m` 에 쓰는 조건:
-/// 소유자 `$p` 가 워크스페이스 owner·admin 이고, 그 머리에 주인이나 맡긴 사람이 다른 살아 있는 위임장이 없다(있으면 누름이 잇지 않는다 —
-/// 버튼만 서고 늘 409 가 된다).
-macro_rules! admin_open_sql {
-    ($p:literal) => {
+/// 버튼을 세우는 두 판정(`permission_card::CARD_THREAD_OPEN_SQL`, `card_work` 의 `OPENABLE_SQL`)이 머리 글 `m` 에 쓰는 조건: 이 스레드에서
+/// 선 살아 있는 위임장 가운데 주인 `$owner` 나 맡긴 사람 `$delegator` 가 다른 것이 없다(있으면 누름이 잇지 않는다 — 버튼만 서고 늘 409 가 된다).
+macro_rules! thread_free_sql {
+    ($owner:literal, $delegator:literal) => {
         concat!(
-            "(",
-            $crate::core::mandate_card_thread::workspace_admin_sql!($p),
-            " and not exists (select 1 from mandate d where (d.id = m.mandate_id or d.root_message_id = m.id) and d.ended_at is null \
+            "not exists (select 1 from mandate d where d.root_message_id = m.id and d.ended_at is null \
               and (d.owner_account_id <> ",
-            $p,
+            $owner,
             "::uuid or coalesce(d.delegator_account_id, d.owner_account_id) <> ",
-            $p,
-            "::uuid)))"
+            $delegator,
+            "::uuid))"
         )
     };
 }
-pub(crate) use admin_open_sql;
+pub(crate) use thread_free_sql;
 
 const WORKSPACE_ADMIN_SQL: &str = concat!("select ", workspace_admin_sql!("$1"));
 
-/// 위임장이 끝났는가(행이 없으면 끝나지 않은 것으로 본다 — 키는 FK `on delete set null` 이라 없는 행을 가리키지 않는다).
-const MANDATE_ENDED_SQL: &str =
-    "select exists (select 1 from mandate where id = $1::uuid and ended_at is not null)";
+/// 머리 `$1` 에서 선 살아 있는 위임장(머리당 하나, 자동화 위임장은 머리가 없다).
+const THREAD_LIVE_SQL: &str = "select id::text from mandate where root_message_id = $1::uuid and automation_id is null and ended_at is null";
 
 /// TS `MANDATE_IDLE_MS`(7일).
 const MANDATE_IDLE: &str = "7 days";
@@ -69,7 +66,7 @@ fn sql() -> &'static Sql {
     S.get_or_init(|| Sql {
         // 머리 글 잠금(`for update of m`)은 FROM 안 하위 질의에서도 그대로 걸린다.
         root: format!(
-            "select t.\"mandateId\"::text, t.\"ownAuthor\" from ({}) t",
+            "select t.\"ownAuthor\" from ({}) t",
             frag("card_thread_root")
         ),
         delegator: format!(
@@ -135,8 +132,8 @@ impl Made {
     }
 }
 
-/// 머리 글을 `root_sql` 로 읽어, 이 사람이 여기에 위임장을 둘 수 있나를 판정한다. `None` 이면 못 두고, 안쪽 값은 머리 글이 가리키는
-/// 살아 있는 위임장이다.
+/// 머리 글을 `root_sql` 로 읽어, 이 사람이 여기에 위임장을 둘 수 있나를 판정한다. `None` 이면 못 두고, 안쪽 값은 이 스레드에서 선
+/// 살아 있는 위임장이다(머리 글을 잠근 뒤 읽는다).
 async fn live_mandate(
     conn: &mut PgConnection,
     owner_id: &str,
@@ -148,7 +145,7 @@ async fn live_mandate(
 ) -> sqlx::Result<Option<Option<String>>> {
     let s = sql();
     let by_owner = delegator_id == owner_id;
-    let root: Option<(Option<String>, bool)> = sqlx::query_as(root_sql)
+    let root: Option<bool> = sqlx::query_scalar(root_sql)
         .bind(thread_root_id)
         .bind(channel_id)
         .bind(owner_id)
@@ -156,7 +153,7 @@ async fn live_mandate(
         .bind(by_owner)
         .fetch_optional(&mut *conn)
         .await?;
-    let Some((root_mandate, own_author)) = root else {
+    let Some(own_author) = root else {
         return Ok(None);
     };
     if !own_author {
@@ -170,19 +167,13 @@ async fn live_mandate(
             return Ok(None);
         }
     }
-    // S2 B — 끝난 위임장을 가리키는 머리 키는 없는 것으로 본다. 그 키가 다른 스레드의 위임장이어도 같다(에이전트 글은 원인 임대의
-    // 위임 키를 스레드를 가리지 않고 받는다 — `msg_post` 의 `mandate_for_agent_post`).
-    let root_mandate = match root_mandate {
-        Some(m) => {
-            let ended: bool = sqlx::query_scalar(MANDATE_ENDED_SQL)
-                .bind(&m)
-                .fetch_one(&mut *conn)
-                .await?;
-            (!ended).then_some(m)
-        }
-        None => None,
-    };
-    if let Some(m) = root_mandate {
+    // 머리 글 키는 보지 않는다 — 에이전트 글은 원인 임대의 위임 키를 스레드를 가리지 않고 받아(`msg_post` 의 `mandate_for_agent_post`) 다른
+    // 스레드의 위임장을 가리킬 수 있다.
+    let live: Option<String> = sqlx::query_scalar(THREAD_LIVE_SQL)
+        .bind(thread_root_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+    if let Some(m) = live {
         let cutoff: String = sqlx::query_scalar("select ($1::timestamptz - $2::interval)::text")
             .bind(now)
             .bind(MANDATE_IDLE)
@@ -219,7 +210,7 @@ pub async fn can_open_mandate(
     now: &str,
 ) -> sqlx::Result<Option<Option<String>>> {
     let root = super::decide_approve::without_lock(sql().root.as_str(), " for update of m");
-    let live = live_mandate(
+    live_mandate(
         conn,
         owner_id,
         delegator_id,
@@ -228,29 +219,11 @@ pub async fn can_open_mandate(
         now,
         root,
     )
-    .await?;
-    if live != Some(None) {
-        return Ok(live);
-    }
-    // 새로 세우는 문장이 부딪힐 살아 있는 위임장 — 주인과 맡긴 사람이 같아야 그것을 잇는다.
-    let held: Option<(String, bool)> = sqlx::query_as(
-        "select id::text, owner_account_id = $2::uuid and coalesce(delegator_account_id, owner_account_id) = $3::uuid \
-           from mandate where root_message_id = $1::uuid and ended_at is null",
-    )
-    .bind(thread_root_id)
-    .bind(owner_id)
-    .bind(delegator_id)
-    .fetch_optional(conn)
-    .await?;
-    Ok(match held {
-        None => Some(None),
-        Some((id, true)) => Some(Some(id)),
-        Some((_, false)) => None,
-    })
+    .await
 }
 
 /// 카드 스레드에 위임장을 세우거나 잇는다(TS `mandateForCardThread`). `owner_id` 는 에이전트 소유자, `delegator_id` 는 승인한 사람
-/// (소유자 본인이면 같다). P3 B4a — 소유자가 아닌 사람이 세우면 머리 글은 **그 사람 본인의 글**이어야 하고(C-3, `$5` 거짓), 머리에
+/// (소유자 본인이면 같다). P3 B4a — 소유자가 아닌 사람이 세우면 머리 글은 **그 사람 본인의 글**이어야 하고(C-3, `$5` 거짓), 이 스레드에
 /// 있던 위임장도 맡긴 사람이 같아야 잇는다. `now` 는 결정 시각(`timestamptz` 문자열).
 pub async fn mandate_for_card_thread(
     conn: &mut PgConnection,

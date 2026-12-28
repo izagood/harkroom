@@ -1,4 +1,5 @@
 import type { AccountView } from '@harkroom/shared';
+import type { Translate } from '../i18n';
 
 /**
  * 계정의 **이름 쪽** 사실만 뽑은 것 — 멘션 칩·이름 되돌리기·"에이전트인가" 판정·설정으로
@@ -10,8 +11,14 @@ import type { AccountView } from '@harkroom/shared';
  * WebKit 합성 500행에서 이벤트 하나에 55~75ms. 행이 계정 표에서 실제로 읽는 것은 이름·
  * 종류뿐이고, 그것은 상태·아바타 이벤트에 바뀌지 않는다.
  */
-export type AccountName = Pick<AccountView, 'id' | 'handle' | 'displayName' | 'kind' | 'ownerAccountId'>;
+export type AccountName = Pick<AccountView, 'id' | 'handle' | 'displayName' | 'kind' | 'ownerAccountId' | 'deleted'>;
 export type AccountNames = Readonly<Record<string, AccountName>>;
+
+/** 화면에 적을 이름. 지운 계정의 handle 은 서버가 붙인 난수(`deleted-…`)라 사람에게 보이지 않는다. */
+export function shownHandle(a: Pick<AccountView, 'handle' | 'kind' | 'deleted'> | undefined, t: Translate): string {
+  if (a?.deleted) return t(a.kind === 'agent' ? 'sidebar.dm.deletedAgent' : 'sidebar.dm.deletedPerson');
+  return a?.handle ?? '…';
+}
 
 const cache = new WeakMap<object, AccountNames>();
 /** 마지막으로 내준 지도. 이름 쪽이 그대로면 **이 참조를 다시 준다** — 이것이 요점이다. */
@@ -24,7 +31,7 @@ function sameNames(a: AccountNames, b: AccountNames): boolean {
     const x = a[id]!;
     const y = b[id];
     if (!y || x.handle !== y.handle || x.displayName !== y.displayName || x.kind !== y.kind
-      || x.ownerAccountId !== y.ownerAccountId) return false;
+      || x.ownerAccountId !== y.ownerAccountId || x.deleted !== y.deleted) return false;
   }
   return true;
 }
@@ -46,7 +53,7 @@ export function selectAccountNames(s: { accounts: Record<string, AccountView> })
   if (hit) return hit;
   const next: Record<string, AccountName> = {};
   for (const [id, a] of Object.entries(s.accounts)) {
-    next[id] = { id: a.id, handle: a.handle, displayName: a.displayName, kind: a.kind, ownerAccountId: a.ownerAccountId };
+    next[id] = { id: a.id, handle: a.handle, displayName: a.displayName, kind: a.kind, ownerAccountId: a.ownerAccountId, deleted: a.deleted };
   }
   const out = last && sameNames(last, next) ? last : next;
   cache.set(s.accounts, out);

@@ -632,7 +632,7 @@ fn claude_trust_waits_for_a_claude_save_in_progress() {
     let d = tmp("claude-lock");
     let p = d.join(".claude.json");
     fs::write(&p, r#"{"projects":{},"n":1}"#).unwrap();
-    let held = crate::claude_config_lock::ConfigLock::acquire(&p).unwrap();
+    let held = harkroom_accounts::claude_config_lock::ConfigLock::acquire(&p).unwrap();
     let p2 = p.clone();
     let claude = std::thread::spawn(move || {
         let mut old = json(&p2);

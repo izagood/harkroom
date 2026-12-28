@@ -192,6 +192,8 @@ pub async fn allow_add(
     }
     match res {
         Ok(added) => {
+            let session = super::decide_routes::human_session(&me, &auth);
+            super::grant_pause::notify_line(&me, session, added.stopped);
             let detail = json!({ "credentialId": credential_id, "keyGranted": added.key_granted });
             let action = "exec.credential.allow_added";
             audit(&st, &parts, &me, action, &agent_id, detail).await;

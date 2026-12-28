@@ -1,7 +1,7 @@
 import { readWakeLoop, readWakeMeta, WAKE_CHECKED_EMOJI, type MessageRow } from '@harkroom/shared';
 import { displayBody } from '../lib/mention';
 import { useActiveStore } from '../state/communities';
-import { selectAccountNames } from '../lib/accountNames';
+import { selectAccountNames, shownHandle } from '../lib/accountNames';
 import { stampLabel } from '../lib/day';
 import { useLocale, useT } from '../i18n/useT';
 
@@ -69,7 +69,7 @@ export function WakeRow({ message }: { message: MessageRow }) {
       <div data-testid="wake-row" data-loop-round={loop.round} className="px-4 py-0.5">
         <div className="flex items-center gap-1.5 text-meta text-fg-muted" title={reason}>
           <span aria-hidden="true" className="shrink-0">{checked ? WAKE_CHECKED_EMOJI : '🔁'}</span>
-          <span className="shrink-0 font-medium text-fg-agent">{author?.handle ?? '…'}</span>
+          <span className="shrink-0 font-medium text-fg-agent">{shownHandle(author, t)}</span>
           <span className="min-w-0 truncate">{parts.join(' · ')}</span>
           {/* 좁으면 꼬리(「새로 없음 · 마지막」)가 먼저 줄고, 시각이 든 본문은 나중에 준다(LP4 n1). */}
           {chips.length > 0 && <span className="min-w-0 shrink-[999] truncate text-fg-subtle">· {chips.join(' · ')}</span>}
@@ -86,7 +86,7 @@ export function WakeRow({ message }: { message: MessageRow }) {
       >
         {/* 시계는 강조가 아니다 — 기다리는 것은 나를 막지 않는다(규칙 03). */}
         <span aria-hidden="true" className="shrink-0">{checked ? WAKE_CHECKED_EMOJI : '🕐'}</span>
-        <span className="shrink-0 font-medium text-fg-agent">{author?.handle ?? '…'}</span>
+        <span className="shrink-0 font-medium text-fg-agent">{shownHandle(author, t)}</span>
         <span className="shrink-0 whitespace-nowrap">{status}</span>
         <span className="min-w-0 truncate text-fg-subtle" title={reason}>· {reason}</span>
       </div>

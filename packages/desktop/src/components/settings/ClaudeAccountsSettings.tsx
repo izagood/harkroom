@@ -809,6 +809,7 @@ export function HarnessAccountsSection({ spec, page }: {
               ? t('claudeAccounts.removeDialog.accountDetailInPool', { label: pending.label, pool: pending.pool })
               : t('claudeAccounts.removeDialog.accountDetail', { label: pending.label }))
             : t('claudeAccounts.removeDialog.poolDetail')}
+          detailKind={pending.kind === 'account' ? 'preview' : 'note'}
           confirmLabel={pending.kind === 'account' ? t('claudeAccounts.removeDialog.remove') : t('claudeAccounts.removeDialog.removePool')}
           cancelLabel={t('claudeAccounts.removeDialog.keep')}
           busy={pendingBusy}

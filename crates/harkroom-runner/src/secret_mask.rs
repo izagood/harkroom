@@ -113,9 +113,19 @@ static COMPILED: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
 /// 비밀 꼴을 `[비밀 가림: <꼴>]` 로 바꾼다. 걸린 것이 없으면 빌린 글 그대로다. 표 차례대로 건다(개인 키 덩어리 먼저).
 /// 바꾼 글자에는 `<`·`&` 가 없어 이스케이프 앞뒤 어디에 걸어도 같다.
 pub fn mask_secret_shapes(text: &str) -> Cow<'_, str> {
-    let mut out: Cow<'_, str> = Cow::Borrowed(text);
-    for (re, mask) in COMPILED.iter() {
-        if let Cow::Owned(s) = re.replace_all(&out, mask.as_str()) {
+    replace_shapes(text, None)
+}
+
+/// 같은 표로 찾되 이름 없이 `mask` 하나로 바꾼다 — 한 줄로 줄이는 통지([`crate::turn_notice`])용.
+pub fn mask_secret_shapes_as<'a>(text: &'a str, mask: &str) -> Cow<'a, str> {
+    replace_shapes(text, Some(mask))
+}
+
+fn replace_shapes<'a>(text: &'a str, mask: Option<&str>) -> Cow<'a, str> {
+    let mut out: Cow<'a, str> = Cow::Borrowed(text);
+    for (re, named) in COMPILED.iter() {
+        let with = regex::NoExpand(mask.unwrap_or(named));
+        if let Cow::Owned(s) = re.replace_all(&out, with) {
             out = Cow::Owned(s);
         }
     }

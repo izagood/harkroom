@@ -209,7 +209,7 @@ pub const AGENT_PATCH_PRIVILEGES: &[(&str, &str)] = &[
     ("audit_log.detail", "INSERT"),
 ];
 
-/// TS `definitionChanged` — 비밀 grant 를 세우는 정의 칸(순서 같다). MCP 목록은 이름순으로 이어 붙여 비교한다.
+/// 비밀 grant 를 세우는 정의 칸 가운데 바뀐 것. MCP 목록은 이름순으로 이어 붙여 비교한다.
 fn definition_changed(before: &Value, after: &Value) -> Vec<&'static str> {
     let mcp = |v: &Value| {
         let mut l: Vec<String> = v
@@ -225,7 +225,14 @@ fn definition_changed(before: &Value, after: &Value) -> Vec<&'static str> {
         l.join("\n")
     };
     let mut out = Vec::new();
-    for k in ["instructions", "harness", "ownerAccountId", "workingDir"] {
+    for k in [
+        "instructions",
+        "harness",
+        "ownerAccountId",
+        "workingDir",
+        "chromeEnabled",
+        "codexSandbox",
+    ] {
         if before.get(k) != after.get(k) {
             out.push(k);
         }
@@ -837,11 +844,6 @@ async fn patch_native(
                  on conflict (account_id) do update set requires_macos = excluded.requires_macos, updated_at = now()",
             ),
             (
-                "chromeEnabled",
-                "insert into agent_config (account_id, chrome_enabled) values ($1::uuid, $2) \
-                 on conflict (account_id) do update set chrome_enabled = excluded.chrome_enabled, updated_at = now()",
-            ),
-            (
                 "userDecide",
                 "insert into agent_config (account_id, user_decide) values ($1::uuid, $2) \
                  on conflict (account_id) do update set user_decide = excluded.user_decide, updated_at = now()",
@@ -850,21 +852,6 @@ async fn patch_native(
             if let Some(on) = m.get(key).and_then(Value::as_bool) {
                 sqlx::query(sql).bind(id).bind(on).execute(write).await?;
             }
-        }
-        if let Some(v) = m.get("codexSandbox") {
-            // check_patch 가 이미 걸렀다 — 여기서 Err 는 없다.
-            let stored = normalize_codex_sandbox(v)
-                .ok()
-                .flatten()
-                .map(|v| v.to_string());
-            sqlx::query(
-                "insert into agent_config (account_id, codex_sandbox) values ($1::uuid, $2::jsonb) \
-                 on conflict (account_id) do update set codex_sandbox = excluded.codex_sandbox, updated_at = now()",
-            )
-            .bind(id)
-            .bind(stored)
-            .execute(write)
-            .await?;
         }
         Ok(())
     }
@@ -991,7 +978,7 @@ async fn patch_native(
     json_200(updated)
 }
 
-/// 설정 칸·MCP 목록·받기(`sharedInstructions`)를 쓰고, 정의가 바뀌었으면 비밀 허락 정지와 그 감사까지 **한 트랜잭션**으로 한다.
+/// 설정 칸(Chrome 제어·codex 샌드박스 포함)·MCP 목록·받기(`sharedInstructions`)를 쓰고, 정의가 바뀌었으면 비밀 허락 정지와 그 감사까지 **한 트랜잭션**으로 한다.
 /// 어느 하나라도 실패하면 정의 변경도 되돌아간다. 돌려주는 것은 저장한 뒤의 뷰다.
 ///
 /// 정의가 바뀌었는지는 잠근 뒤에 읽은 앞뒤 뷰로 본다 — 줄 선 저장은 앞사람이 커밋한 값과 견준다. 허락을 남길지는
@@ -1005,6 +992,7 @@ async fn save_definition(
     names: Option<&[String]>,
 ) -> sqlx::Result<Result<String, Response>> {
     use super::grant_keep as keep;
+    use super::grant_pause as pause;
     use super::operator_stop::agent_view;
     use super::shared_instructions as si;
     use super::shared_instructions_apply as ap;
@@ -1052,6 +1040,7 @@ async fn save_definition(
         write_mcp_servers(&mut tx, id, names).await?;
     }
     upsert_config(&mut *tx, id, m).await?;
+    write_device_settings(&mut tx, id, m).await?;
     if owner_sent {
         // 주인이 실제로 바뀌면 사용 허용 줄을 거두고 공통 지시문 받기를 「아직 안 정함」으로 되돌린다.
         super::use_grant_revoke::revoke_on_new_owner(&mut tx, id, owner, Some(&who.me.id)).await?;
@@ -1061,11 +1050,14 @@ async fn save_definition(
     let Some((after, _)) = agent_view(&mut *tx, id).await? else {
         return Ok(Err(not_found()));
     };
-    let mut fields = definition_changed(&before, &parse_view(&after)?);
+    let after = parse_view(&after)?;
+    let mut fields = definition_changed(&before, &after);
     let mcp_changed = fields.contains(&"mcpServers");
+    let mut stopped = Vec::new();
     if fields.is_empty() {
         if let Some((revision, rows, change)) = &shared {
-            ap::apply(&mut tx, who, *revision, rows, change).await?;
+            stopped = ap::apply(&mut tx, who, *revision, rows, change).await?;
+            fields.push("sharedInstructions");
         }
     } else {
         let edit = keep::Edit {
@@ -1074,7 +1066,8 @@ async fn save_definition(
             owner,
             fields: &fields,
         };
-        let n = keep::suspend(&mut tx, id, &edit).await?;
+        let keep::Stopped { n, ids } = keep::suspend(&mut tx, id, &edit).await?;
+        stopped = ids;
         if let Some((_, rows, change)) = &mut shared {
             ap::write_settings(&mut tx, rows, change).await?;
             // 주인 알림에는 실제로 멈춘 수를 적는다.
@@ -1095,6 +1088,22 @@ async fn save_definition(
         // 켬·끔은 다시 시작 없이 기기에 닿는다. 커밋 바로 뒤라 요청이 끊겨도 나간다.
         super::agent_disable::spawn_push_lines(write, vec![id.to_owned()], None);
     }
+    let new_owner = after["ownerAccountId"].as_str();
+    let cause = if fields.contains(&"ownerAccountId") {
+        pause::Cause::Owner {
+            from: owner.map(str::to_owned),
+            to: new_owner.map(str::to_owned),
+        }
+    } else {
+        pause::Cause::Definition
+    };
+    pause::notify(pause::Stop::new(
+        &who.me.id,
+        human_session,
+        cause,
+        &fields,
+        stopped,
+    ));
     if let Some((revision, rows, _)) = &shared {
         ap::notify(ap::NoticeKind::ReceiveOff, rows, who.me, *revision);
     }
@@ -1104,6 +1113,40 @@ async fn save_definition(
 /// 못 읽는 뷰로 「안 바뀌었다」고 판정하지 않는다 — 오류로 끝나 저장이 되돌아간다.
 fn parse_view(v: &str) -> sqlx::Result<Value> {
     serde_json::from_str(v).map_err(|e| sqlx::Error::Protocol(e.to_string()))
+}
+
+/// Chrome 제어와 codex 샌드박스 — 본문에 있는 칸만 쓴다.
+async fn write_device_settings(
+    conn: &mut sqlx::PgConnection,
+    id: &str,
+    m: &Map<String, Value>,
+) -> sqlx::Result<()> {
+    if let Some(on) = m.get("chromeEnabled").and_then(Value::as_bool) {
+        sqlx::query(
+            "insert into agent_config (account_id, chrome_enabled) values ($1::uuid, $2) \
+             on conflict (account_id) do update set chrome_enabled = excluded.chrome_enabled, updated_at = now()",
+        )
+        .bind(id)
+        .bind(on)
+        .execute(&mut *conn)
+        .await?;
+    }
+    if let Some(v) = m.get("codexSandbox") {
+        // check_patch 가 이미 걸렀다 — 여기서 Err 는 없다.
+        let stored = normalize_codex_sandbox(v)
+            .ok()
+            .flatten()
+            .map(|v| v.to_string());
+        sqlx::query(
+            "insert into agent_config (account_id, codex_sandbox) values ($1::uuid, $2::jsonb) \
+             on conflict (account_id) do update set codex_sandbox = excluded.codex_sandbox, updated_at = now()",
+        )
+        .bind(id)
+        .bind(stored)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
 }
 
 /// MCP 목록을 `names` 로 맞춘다 — 뺀 서버는 사용 허용 줄에서도 뺀다. 부르는 쪽이 `use_grant_revoke::lock` 을 쥔다.
@@ -1554,6 +1597,13 @@ mod tests {
             ),
             vec!["harness"]
         );
+        let open = json!({ "networkAccess": true, "writableRoots": ["/srv/a"] });
+        let off = json!({ "chromeEnabled": false, "codexSandbox": null, "trustSiblings": true });
+        let on = json!({ "chromeEnabled": true, "codexSandbox": open, "trustSiblings": false });
+        let both = vec!["chromeEnabled", "codexSandbox"];
+        assert_eq!(definition_changed(&off, &on), both);
+        assert_eq!(definition_changed(&on, &off), both);
+        assert!(definition_changed(&on, &on).is_empty());
         assert!(PATCH_TS_ONLY_FIELDS.is_empty());
         for p in [
             ("account.disabled_at", "UPDATE"),

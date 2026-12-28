@@ -12,6 +12,8 @@
 //!
 //! **코드·URL 은 로그에 적지 않는다.** URL 은 앱 소켓 이벤트(`claudeLoginOutput`)로만 나가고 서버로는 가지 않는다.
 use crate::claude_accounts::{under_no_symlink, update_pool_order};
+use harkroom_accounts::claude_config_edit::{PersonEdit, edit_person_json};
+use harkroom_accounts::claude_config_lock::ConfigLock;
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -92,30 +94,45 @@ pub fn with_account_gates(doc: &Map<String, Value>) -> Option<Map<String, Value>
     changed.then_some(next)
 }
 
-/// TS `markClaudeAccountGates` — 깨졌거나 객체가 아니면 **쓰지 않는다**(하네스 상태를 덮지 않는다). 썼으면 참.
-pub fn mark_account_gates(config_dir: &Path) -> Result<bool, String> {
+/// 계정 폴더의 `.claude.json` 을 고친다. `edit` 가 거짓이면(이미 그 값) 쓰지 않고 거짓을 돌려준다. 다른 키는 그대로 둔다.
+///
+/// 그 계정으로 도는 claude 와 러너도 이 파일을 통째로 다시 쓴다 — 같은 잠금을 쥐고, 읽은 뒤 바뀌었으면 다시 읽고, 임시 파일로 바꿔 쓴다.
+/// 잠금을 못 잡으면 로그만 남기고 이어 간다(로그인·터미널 열기를 막지 않는다).
+/// 링크이거나 깨졌거나 객체가 아니면 **쓰지 않는다**(하네스 상태를 덮지 않는다).
+pub(crate) fn edit_global_config(
+    config_dir: &Path,
+    mut edit: impl FnMut(&mut Map<String, Value>) -> bool,
+) -> Result<bool, String> {
     let path = config_dir.join(GLOBAL_CONFIG_FILE);
-    let doc = match fs::read_to_string(&path) {
-        Ok(text) => match serde_json::from_str::<Value>(&text) {
-            Ok(Value::Object(m)) => m,
-            Ok(_) => {
-                return Err(format!(
-                    "{GLOBAL_CONFIG_FILE} 가 객체가 아니다 — 덮어쓰지 않는다"
-                ));
-            }
-            Err(_) => return Err(format!("{GLOBAL_CONFIG_FILE} 가 깨졌다 — 덮어쓰지 않는다")),
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
-        Err(e) => return Err(e.to_string()),
-    };
-    let Some(next) = with_account_gates(&doc) else {
+    // 고칠 것이 없으면 잠금을 기다리지 않는다.
+    if let Some(Value::Object(mut doc)) = fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        && !edit(&mut doc)
+    {
         return Ok(false);
-    };
-    let text = serde_json::to_string_pretty(&Value::Object(next)).map_err(|e| e.to_string())?;
-    // 0600 — 이 파일에는 MCP 설정과 사용 통계가 함께 산다. TS 와 같은 제자리 쓰기(writeFile)다.
-    let mut f = harkroom_os::privfs::open_truncate_private(&path).map_err(|e| e.to_string())?;
-    f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-    Ok(true)
+    }
+    harkroom_os::privfs::create_dir_all_private(config_dir).map_err(|e| e.to_string())?;
+    let lock = ConfigLock::acquire(&path);
+    if lock.is_none() {
+        eprintln!("[claudeAccounts] claude 설정 잠금을 잡지 못했다 — 잠금 없이 고친다");
+    }
+    match edit_person_json(&path, edit).map_err(|e| e.to_string())? {
+        PersonEdit::Written => Ok(true),
+        PersonEdit::Unchanged => Ok(false),
+        PersonEdit::Skipped(why) => Err(format!("{GLOBAL_CONFIG_FILE} 를 덮어쓰지 않는다 — {why}")),
+    }
+}
+
+/// TS `markClaudeAccountGates` — 첫 실행 관문을 지난 것으로 적는다. 썼으면 참.
+pub fn mark_account_gates(config_dir: &Path) -> Result<bool, String> {
+    edit_global_config(config_dir, |doc| match with_account_gates(doc) {
+        Some(next) => {
+            *doc = next;
+            true
+        }
+        None => false,
+    })
 }
 
 /// TS `appendTo` — 이미 있으면 그대로.

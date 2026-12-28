@@ -70,7 +70,7 @@ describe('invokedAsPrincipal · mentionDeniedPrincipal', () => {
   it.each([
     ['none', '사람이 직접 부른다'],
     ['capped', '사람이 직접 부른다'],
-    ['denied', '소유자에게 물어라'],
+    ['denied', '책임자에게 물어라'],
   ])('막힌 이유 %s 는 할 일을 다르게 말하고 요청자 이름은 넣지 않는다', (reason, tail) => {
     render(<MessageItem message={msg({ mentionDenied: ['privy'], mentionDeniedPrincipal: reason })} />);
     const line = screen.getByTestId('mention-denied').textContent ?? '';
@@ -81,7 +81,7 @@ describe('invokedAsPrincipal · mentionDeniedPrincipal', () => {
   });
   it('이유가 없거나 모르는 값이면 옛 문구(어순만 맞춤)', () => {
     render(<MessageItem message={msg({ mentionDenied: ['privy'], mentionDeniedPrincipal: 'weird' })} />);
-    expect(screen.getByTestId('mention-denied').textContent).toBe('@privy — 부르지 않았다. 부를 수 있는 범위 밖이다. 그 에이전트의 소유자에게 물어라.');
+    expect(screen.getByTestId('mention-denied').textContent).toBe('@privy — 부르지 않았다. 부를 수 있는 범위 밖이다. 그 에이전트의 책임자에게 물어라.');
   });
   it('섞인 경우 통과 줄이 막힌 줄보다 위다', () => {
     render(<MessageItem message={msg({

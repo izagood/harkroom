@@ -368,8 +368,34 @@ fn remove_account_deletes_dir_keychain_and_order() {
         vec!["b".to_string()]
     );
     assert_eq!(p.remove_pool("nope").unwrap_err(), "풀이 없다: nope");
+    assert!(!d.join(".removed-pools/nope").exists());
     p.remove_pool("work").unwrap();
     assert!(!d.join("work").exists());
+    // 서버가 에이전트 할당까지 거두도록 「사람이 지움」이 남는다.
+    assert!(d.join(".removed-pools/work").exists());
+    fs::remove_dir_all(d).ok();
+}
+
+#[test]
+fn remove_pool_keeps_the_marker_when_a_scan_lands_mid_delete() {
+    let d = tmpdir("rm-scan");
+    fs::create_dir_all(d.join("work/a")).unwrap();
+    let (p, _) = port(&d, false);
+    let marker = d.join(".removed-pools/work");
+    p.remove_pool_with("work", |dir| {
+        // 폴더가 남아 있을 때 낀 풀 훑기가 하는 일.
+        assert!(marker.exists());
+        harkroom_accounts::unmark_pool_removed(&d, "work");
+        fs::remove_dir_all(dir)
+    })
+    .unwrap();
+    assert!(marker.exists());
+
+    // 못 지웠으면 표식도 남지 않는다.
+    fs::create_dir_all(d.join("work/a")).unwrap();
+    p.remove_pool_with("work", |_| Err(std::io::Error::other("x")))
+        .unwrap_err();
+    assert!(!marker.exists());
     fs::remove_dir_all(d).ok();
 }
 

@@ -73,6 +73,16 @@ SHARED_INSTRUCTIONS_GRANTS=('select, insert on shared_instructions_revision'
 GRANT_KEEP_GRANTS=('update (display_name) on account' 'insert, update on agent_config' 'insert, delete on agent_mcp_server'
   'insert on secret_grant' 'update (operator_id, granted_by, granted_at, suspended_at, suspend_reason) on secret_grant'
   'insert on audit_log')
+# 정지 알림 — `grant_pause::PAUSE_NOTICE_PRIVILEGES` · `decide_owner_notice::OWNER_NOTICE_PRIVILEGES` · `msg_post::MESSAGE_POST_PRIVILEGES`,
+# 그리고 「쓰는 차례」에 줄 넣기(`exec_credential`).
+GRANT_PAUSE_GRANTS=("${GRANT_KEEP_GRANTS[@]}"
+  'insert, update on message' 'insert on idempotency_key' 'insert on inbox' 'insert, update on push_job' 'insert on event_outbox'
+  'usage on sequence event_outbox_id_seq' 'insert, update on link_preview' 'update (message_id, attached_at) on attachment'
+  'update (hidden_at) on channel_pref' 'insert, update on mandate' 'update (fired_at, canceled_at, canceled_by_message_id) on agent_wake'
+  'update (last_activity_at, update_pending_message_id, update_pending_at) on team_delegation_item'
+  'insert, update on invoke_reply_grant' 'insert (kind, topic) on channel' 'insert on channel_member'
+  'insert, update, delete on agent_exec_credential' 'insert on agent_exec_credential_set'
+  'update (disabled_at) on account' 'update (revoked_at) on pat')
 # 기기마다의 러너 버전(292) — `runner_device::RUNNER_DEVICE_PRIVILEGES`.
 RUNNER_DEVICE_GRANTS=('select, insert, update on agent_runner_device')
 # X5a 하네스 집합 쓰기 — `for update of c` 가 agent_config UPDATE 칸 하나를 요구한다(시험 끝의 첫 하네스 바꾸기도 이 칸).
@@ -249,11 +259,19 @@ TURN_END_JUDGE_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WORK_GRANTS[@]}")
 # 정리 회차를 보통 턴으로(마이그 233): 임대를 내고 끝내는 역할·글 쓰는 역할·sweep 역할이 bg_job 에 새 GRANT 없이 회차를 옮기는지 본다.
 BG_ROUND_GRANTS=("${BG_GRANTS[@]}" "${TURN_LEASE_GRANTS[@]}" 'insert on message')
 
+# 사람이 기기에서 지운 풀을 거두는 길(`operator_pools::POOL_FORGET_PRIVILEGES`). `for update` 는 이름 칸의 UPDATE 로 된다.
+REMOVED_POOL_GRANTS=(
+  "delete, update (name) on exec_credential"
+  "delete on credential_presence"
+  "update on agent_exec_credential"
+)
+
 # 시험 → 쓰기 역할 표(없으면 쓰기 풀 없이 돈다).
 grants_for() {
   case "$1" in
     operator|relay_live|turn_settle|turn_cancel) echo OPERATOR_GRANTS ;;
     cancel_requester) echo CANCEL_REQUESTER_GRANTS ;;
+    credential_presence_report) echo REMOVED_POOL_GRANTS ;;
     operator_device_key|direct_entrance) echo OPERATOR_DEVICE_KEY_GRANTS ;;
     session_device_key) echo SESSION_DEVICE_KEY_GRANTS ;;
     wake) echo WAKE_GRANTS ;;
@@ -275,6 +293,7 @@ grants_for() {
     thread_title_db) echo THREAD_TITLE_GRANTS ;;
     shared_instructions | shared_instructions_apply) echo SHARED_INSTRUCTIONS_GRANTS ;;
     grant_keep) echo GRANT_KEEP_GRANTS ;;
+    grant_pause) echo GRANT_PAUSE_GRANTS ;;
     agent_harness) echo AGENT_HARNESS_GRANTS ;;
     runner_device) echo RUNNER_DEVICE_GRANTS ;;
     work_route) echo WORK_GRANTS ;;
@@ -400,6 +419,9 @@ TESTS=(
   agent_call_expect
   delegation_paths
   call_report_to
+  report_ledger
+  pr_link
+  report_fields
   call_parent
   cancel_down
   report_to_superseded
@@ -494,6 +516,7 @@ TESTS=(
   exec_key_replace
   exec_key_guard
   grant_keep
+  grant_pause
   bg_round
   bg_round_cred
   device_lines

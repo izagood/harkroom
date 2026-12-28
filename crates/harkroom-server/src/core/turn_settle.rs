@@ -45,6 +45,9 @@ struct Sql {
     wakes_one_work: String,
     /// 아래로 전하는 멈춤 — 작업 없는(`''`) 예약 가운데 **원인 글이 그 위임을 가리키는** 것만 닫는다([`CAUSE_WAKES_COND`]).
     wakes_cause: String,
+    /// 위 둘에 「그 사람이 시킨 턴이 건 것만」을 더한 꼴 — 시킨 본인의 멈춤이 아래로 전해질 때.
+    wakes_one_work_of: String,
+    wakes_cause_of: String,
     /// F3 뒤늦은 정리 — 위 넷과 같되 기준 시각(마지막 자리 인자, timestamptz 글자)까지 만든 것만 고른다.
     as_delegate_before: String,
     as_lead_before: String,
@@ -100,6 +103,22 @@ fn sql() -> &'static Sql {
                 &frag("cancel_wakes_for_turn"),
                 "\n      returning",
                 CAUSE_WAKES_COND,
+            ),
+            wakes_one_work_of: insert_before(
+                &frag("cancel_wakes_for_turn"),
+                "\n      returning",
+                &format!(
+                    " and w.work_key = $3{}",
+                    super::cancel_requester::WORK_WAKES_COND
+                ),
+            ),
+            wakes_cause_of: insert_before(
+                &frag("cancel_wakes_for_turn"),
+                "\n      returning",
+                &format!(
+                    "{CAUSE_WAKES_COND}{}",
+                    super::cancel_requester::CAUSE_WAKES_COND
+                ),
             ),
             as_delegate_before: insert_before(
                 &frag("cancel_as_delegate"),
@@ -223,14 +242,17 @@ pub(crate) const SYNC_OPEN_SQL: &str = "update message m \
         and not (m.meta->'delegation'->'open' @> s.open and m.meta->'delegation'->'open' <@ s.open) \
   returning m.id::text";
 
-/// [`SYNC_OPEN_SQL`] — 바뀐 위임 글 id.
+/// [`SYNC_OPEN_SQL`] — 바뀐 위임 글 id. `lead_stopped` 는 넘긴 쪽이 멈춰서 닫는가(보고 장부의 소식 종류에만 쓴다).
 pub(crate) async fn sync_open(
     conn: &mut sqlx::PgConnection,
     delegations: &[String],
+    lead_stopped: bool,
 ) -> Result<Vec<String>, sqlx::Error> {
     if delegations.is_empty() {
         return Ok(Vec::new());
     }
+    // 보고 장부(적기만) — 의무를 닫는 길이 모두 여기를 지나므로 소식도 여기서만 적는다. 꺼져 있으면 아무 문장도 돌지 않는다.
+    super::report_ledger::settled(conn, delegations, lead_stopped).await;
     sqlx::query_scalar(SYNC_OPEN_SQL)
         .bind(delegations)
         .fetch_all(&mut *conn)
@@ -242,7 +264,7 @@ pub(crate) async fn sync_open_announce(
     conn: &mut sqlx::PgConnection,
     delegations: &[String],
 ) -> Result<(), sqlx::Error> {
-    for id in sync_open(conn, delegations).await? {
+    for id in sync_open(conn, delegations, false).await? {
         super::ask_sync::announce_updated(&mut *conn, &id).await?;
     }
     Ok(())
@@ -260,7 +282,7 @@ pub(crate) async fn notify_if_settled(
         .fetch_all(&mut *conn)
         .await?;
     // 글의 열린 목록을 맞추고, 바뀐 글은 `out.updated` 로 — 부르는 쪽의 `announce` 가 `message.updated` 로 알린다.
-    let changed = sync_open(conn, std::slice::from_ref(&delegation.to_owned())).await?;
+    let changed = sync_open(conn, std::slice::from_ref(&delegation.to_owned()), false).await?;
     out.updated.extend(changed);
     if !still.is_empty() {
         return Ok(None);
@@ -325,7 +347,7 @@ pub(crate) async fn close_led(
         .bind(delegation)
         .execute(&mut *conn)
         .await?;
-    let changed = sync_open(conn, std::slice::from_ref(&delegation.to_owned())).await?;
+    let changed = sync_open(conn, std::slice::from_ref(&delegation.to_owned()), true).await?;
     out.updated.extend(changed);
     sqlx::query(s.lead_mark.as_str())
         .bind(delegation)
@@ -336,46 +358,62 @@ pub(crate) async fn close_led(
 
 /// 그 에이전트가 그 스레드에 **그 작업으로** 건 예약만 닫는다(작업 id 가 정확히 같을 때) — 아래로 전하는 멈춤
 /// ([`super::cancel_down`])이 쓴다. 닫은 대기 줄·보고처는 `out` 에 모은다.
+/// `only` 가 있으면(시킨 본인의 멈춤) 그 사람이 시킨 턴이 건 것만 닫는다.
 pub(crate) async fn close_work_wakes(
     conn: &mut sqlx::PgConnection,
     thread_root: &str,
     agent: &str,
     work: &str,
+    only: Option<&str>,
     out: &mut Preempted,
 ) -> Result<(), sqlx::Error> {
     if !crate::core::channels::is_uuid(work) {
         return Ok(());
     }
-    let wakes: Vec<(Option<Value>, String)> = sqlx::query_as(sql().wakes_one_work.as_str())
-        .bind(thread_root)
-        .bind(agent)
-        .bind(work)
-        .fetch_all(&mut *conn)
-        .await?;
+    let s = sql();
+    let mut q = sqlx::query_as(match only {
+        Some(_) => s.wakes_one_work_of.as_str(),
+        None => s.wakes_one_work.as_str(),
+    })
+    .bind(thread_root)
+    .bind(agent)
+    .bind(work);
+    if let Some(who) = only {
+        q = q.bind(who);
+    }
+    let wakes: Vec<(Option<Value>, String)> = q.fetch_all(&mut *conn).await?;
     closed_wakes(conn, wakes, out).await
 }
 
 /// 그 에이전트가 그 스레드에 건 **작업 없는** 예약 가운데, 원인 글이 그 위임(과 그 작업)을 가리키는 것만 닫는다
 /// ([`CAUSE_WAKES_COND`]) — 아래로 전하는 멈춤([`super::cancel_down`])이 제 스위치가 켜져 있을 때만 쓴다. 닫은 수.
+/// `only` 는 [`close_work_wakes`] 와 같다.
 pub(crate) async fn close_cause_wakes(
     conn: &mut sqlx::PgConnection,
     thread_root: &str,
     agent: &str,
     delegation: &str,
     work: &str,
+    only: Option<&str>,
     out: &mut Preempted,
 ) -> Result<usize, sqlx::Error> {
     use crate::core::channels::is_uuid;
     if !is_uuid(work) || !is_uuid(delegation) {
         return Ok(0);
     }
-    let wakes: Vec<(Option<Value>, String)> = sqlx::query_as(sql().wakes_cause.as_str())
-        .bind(thread_root)
-        .bind(agent)
-        .bind(delegation)
-        .bind(work)
-        .fetch_all(&mut *conn)
-        .await?;
+    let s = sql();
+    let mut q = sqlx::query_as(match only {
+        Some(_) => s.wakes_cause_of.as_str(),
+        None => s.wakes_cause.as_str(),
+    })
+    .bind(thread_root)
+    .bind(agent)
+    .bind(delegation)
+    .bind(work);
+    if let Some(who) = only {
+        q = q.bind(who);
+    }
+    let wakes: Vec<(Option<Value>, String)> = q.fetch_all(&mut *conn).await?;
     let n = wakes.len();
     closed_wakes(conn, wakes, out).await?;
     Ok(n)
@@ -671,6 +709,22 @@ mod tests {
             s.wakes
         );
         assert!(!s.wakes_one_work.contains("''"));
+        // 시킨 본인의 멈춤은 같은 문장에 시킨 사람 조건 하나만 더한다.
+        for (of, cond, base) in [
+            (
+                &s.wakes_one_work_of,
+                crate::core::cancel_requester::WORK_WAKES_COND,
+                &s.wakes_one_work,
+            ),
+            (
+                &s.wakes_cause_of,
+                crate::core::cancel_requester::CAUSE_WAKES_COND,
+                &s.wakes_cause,
+            ),
+        ] {
+            assert_eq!(of.matches(cond).count(), 1);
+            assert_eq!(&of.replace(cond, ""), base);
+        }
     }
 
     use super::*;

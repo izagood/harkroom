@@ -3,6 +3,7 @@ import type { AccountStatus, AccountView, AgentTeamRow, HandleGroupRow } from '@
 import { getController } from '../state/controller';
 import { useT } from '../i18n/useT';
 import type { MessageKey } from '../i18n';
+import { shownHandle } from '../lib/accountNames';
 
 /**
  * 계정의 아이덴티티 표현. **이 컴포넌트가 유일한 경로다.**
@@ -227,7 +228,7 @@ export function Identity({ account, className = '', variant = 'badge' }: Identit
       ) : (
         <span aria-hidden="true">{account.handle.charAt(0).toUpperCase()}</span>
       )}
-      <span className="sr-only">{account.handle}</span>
+      <span className="sr-only">{shownHandle(account, t)}</span>
     </span>
   );
 }

@@ -744,7 +744,7 @@ pub const ALLOW_REMOVE_SQL: &str = concat!(
 );
 
 /// 그 자격 줄(`$1`)이 기본인 에이전트 — id 순(잠금 순서).
-const DEFAULT_OF_SQL: &str = "select agent_id::text from agent_exec_credential \
+pub(super) const DEFAULT_OF_SQL: &str = "select agent_id::text from agent_exec_credential \
       where credential_id = $1::uuid and is_default order by agent_id::text";
 
 /// 기본 정하기 ① — 지금 기본을 내린다. 새 기본(`$3`)이 허용 목록에 있을 때만.
@@ -1100,6 +1100,8 @@ pub struct Added {
     pub new_harness: Option<String>,
     /// 「키 넣기」 줄이 새로 들어 그 비밀의 부여도 세웠다.
     pub key_granted: bool,
+    /// 새 하네스가 들어 트리거가 멈춘 비밀 허락의 id(정지 알림이 켜져 있을 때만).
+    pub stopped: Vec<String>,
 }
 
 /// 넣기가 거절된 갈래 — 부른 쪽은 **tx 를 버려야 한다**(줄·심은 로컬 줄이 남지 않게).
@@ -1220,9 +1222,12 @@ pub async fn allow_add_in_harness(
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
+    let reason = super::agent_harness::SUSPEND_REASON;
+    let stopped = super::grant_pause::stopped_in(&mut *tx, agent_id, reason).await;
     Ok(Ok(Added {
         new_harness,
         key_granted: key.is_some(),
+        stopped,
     }))
 }
 

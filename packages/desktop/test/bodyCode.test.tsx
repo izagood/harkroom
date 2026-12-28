@@ -33,6 +33,11 @@ afterEach(() => {
 });
 
 describe('코드가 코드로 그려진다', () => {
+  it('취소선 안의 코드는 줄이 그어진 채로 남는다', () => {
+    show('~~`rm a`~~ 하지 마');
+    expect(screen.getByTestId('md-strike').querySelector('code')?.textContent).toBe('rm a');
+  });
+
   it('백틱 하나로 감싼 것은 인라인 코드다', () => {
     show('설정은 `pnpm typecheck` 로 확인해');
 

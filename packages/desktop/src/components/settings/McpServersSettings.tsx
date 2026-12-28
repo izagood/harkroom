@@ -13,7 +13,7 @@
  * 지우기는 두 갈래다(시안 D2): 「이 맥에서 지우기」(칸의 ⋯, 이 맥의 정의와 토큰)와 「커뮤니티에서 삭제」(머리의 ⋯,
  * 모든 멤버의 모든 operator 에서 이름이 빠진다). 자리가 범위를 말한다.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { AgentView, McpServerRow, OperatorView } from '@harkroom/shared';
 import type { OperatorMcpEntry } from '@harkroom/shared/daemonProtocol';
 import { hasOperatorLocalSurface, listLocalMcpServers, removeLocalMcpServer } from '../../lib/operatorLocal';
@@ -30,6 +30,7 @@ import { stampLabel } from '../../lib/day';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { Menu, type MenuItem } from '../Menu';
 import { useLocale, useT } from '../../i18n/useT';
+import type { Translate } from '../../i18n';
 import { errorText } from '../../lib/errorText';
 import { useLocalOperatorId } from '../../lib/useLocalOperatorId';
 import { takeMcpFocus } from '../../lib/mcpFocus';
@@ -338,6 +339,45 @@ function RemoteCell({ row, state, agentsOn }: { row: McpServerRow; state: Remote
   );
 }
 
+/** 접어 두어도 보여야 하는 까닭 — 로그인이 필요하거나 오류이거나, 켠 에이전트가 있는데 설정이 없다. 없으면 `null`. */
+function remoteTrouble(state: RemoteMcpState, agentsOn: string[] | null, t: Translate): string | null {
+  if (state.kind === 'missing') return agentsOn?.length ? t('mcpServers.others.missing') : null;
+  if (state.kind !== 'defined' || state.entry.transport === 'stdio') return null;
+  switch (state.entry.auth) {
+    case 'rejected': return t('agents.mcp.authWord.rejected');
+    case 'expired': return t('mcpServers.cell.expired');
+    case 'error': return t('agents.mcp.authWord.error');
+    case 'none': return state.entry.oauth ? t('mcpServers.cell.needed') : null;
+    default: return null;
+  }
+}
+
+/** 이 기기가 아닌 기기들 — 접어 두고, 손볼 기기는 접힌 줄에 이름과 까닭을 적는다. */
+function OtherDevices({ name, count, troubles, forceOpen, children }: {
+  name: string; count: number; troubles: { key: string; label: string; why: string }[]; forceOpen: boolean; children: ReactNode;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState(forceOpen);
+  useEffect(() => { if (forceOpen) setOpen(true); }, [forceOpen]);
+  return (
+    <div className="flex flex-col gap-2">
+      <button type="button" aria-expanded={open} data-testid={`mcp-others-${name}`} onClick={() => setOpen((v) => !v)}
+        className="flex w-full min-w-0 items-baseline gap-1.5 rounded-row px-1 py-0.5 text-left text-meta text-fg-muted hover:bg-surface-hover">
+        <span aria-hidden="true" className="shrink-0">{open ? '⌄' : '›'}</span>
+        <span className="flex min-w-0 flex-wrap gap-x-2 break-keep [overflow-wrap:anywhere]">
+          <span>{t('mcpServers.others', { n: count })}</span>
+          {troubles.map((x) => (
+            <span key={x.key} data-testid={`mcp-others-trouble-${name}`} className="font-semibold text-warning">
+              <span aria-hidden="true">! </span>{x.label}: {x.why}
+            </span>
+          ))}
+        </span>
+      </button>
+      {open && children}
+    </div>
+  );
+}
+
 export function McpServersSection() {
   const t = useT();
   const me = useActiveStore((s) => s.me);
@@ -493,7 +533,8 @@ export function McpServersSection() {
                   </span>
                   {!collapsed && <MenuButton items={headItems} label={t('mcpServers.removeAction', { name: row.name })} testid={`mcp-server-menu-${row.name}`} />}
                 </div>
-                {cells.map((cell) => {
+                {(() => {
+                const drawCell = (cell: McpOperatorCell) => {
                   const body = !cell.local ? (
                     <RemoteCell row={row} state={remoteMcpState(cell.op!, row.name)} agentsOn={cell.agents} />
                   ) : (
@@ -523,11 +564,25 @@ export function McpServersSection() {
                       {body}
                     </div>
                   );
-                })}
+                };
+                const others = cells.filter((c) => !c.local);
+                // 앞에 남길 「이 기기」 줄이 없으면(브라우저 등) 접지 않는다 — 접으면 볼 것이 없다.
+                const fold = others.length > 0 && others.length < cells.length;
+                const rest = (<>
+                {others.map(drawCell)}
                 {silent.length > 0 && <SilentDevices testId={`mcp-silent-${row.name}`} devices={silent.map((c) => c.op!)} agentsOn={(op) => onAt(op.id, row.name)?.length ?? 0} />}
                 {row.name === firstRemoteRow && (
                   <p className="text-meta text-fg-subtle" data-testid="mcp-remote-hint">{t('mcpServers.remote.viewOnlyNote')}</p>
                 )}
+                </>);
+                return (<>
+                  {cells.filter((c) => c.local).map(drawCell)}
+                  {fold
+                    ? <OtherDevices name={row.name} count={others.length + silent.length} forceOpen={flash === row.name && others.some((c) => c.key === flashOp)}
+                        troubles={others.flatMap((c) => { const why = remoteTrouble(remoteMcpState(c.op!, row.name), c.agents, t); return why ? [{ key: c.key, label: c.label, why }] : []; })}>{rest}</OtherDevices>
+                    : rest}
+                </>);
+                })()}
               </div>
             );
           })}

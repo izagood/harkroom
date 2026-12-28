@@ -382,7 +382,48 @@ pub const REGISTRY: &[Switch] = &[
     DECIDE_STAGE,
     OWNER_ASK,
     RELAY_OTHERS,
+    COMMAND_LOOK,
+    REPORT_LEDGER,
+    PR_LINK,
+    REPORT_FIELDS,
 ];
+
+/// `on` 이면 push 를 받은 위임에 잇고, 그 PR 의 CI 실패·머지·닫힘을 위임이 닫힌 뒤에도 적는다(`pr_link`). 적기만 하므로 깨움·글·허락은 그대로다.
+/// 오퍼레이터가 GitHub 을 더 읽게 되므로 시험으로 저절로 켜지 않는다 — 등급은 카드다.
+pub const PR_LINK: Switch = Switch {
+    key: "HARKROOM_PR_LINK",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 완료 보고가 「확인하지 못한 것」·「원인과 과정」·소식 번호 칸을 받아 적는다(`report_fields`). 읽는 곳이 없어 깨움·글은 그대로지만
+/// 모든 에이전트의 도구 목록이 바뀌므로 시험으로 저절로 켜지 않는다 — 등급은 카드다.
+pub const REPORT_FIELDS: Switch = Switch {
+    key: "HARKROOM_REPORT_FIELDS",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 위임마다 처음 요청한 스레드·요청한 사람과 보고할 소식을 적는다(`report_ledger`). 적기만 하므로 깨움·보고처·글은 그대로다. 켠 뒤 비율을
+/// 재는 것이 목적이라 시험으로 저절로 켜지 않는다 — 등급은 카드다.
+pub const REPORT_LEDGER: Switch = Switch {
+    key: "HARKROOM_REPORT_LEDGER",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 오퍼레이터에 되돌리기 어려운 명령의 표를 주고, 그 표로 판정한 답을 받아 적는다(`command_look`). 적기만 하므로 명령의 허락·거절·카드는
+/// 그대로다. 지우는 데이터가 없고 끄면 10분 안에 기록이 멈춘다. 오퍼레이터가 받은 표를 그 기기의 에이전트 모두가 같이 써서 계정마다
+/// 가를 수 없으므로(시험 범위를 못 읽는다) 등급은 카드다.
+pub const COMMAND_LOOK: Switch = Switch {
+    key: "HARKROOM_COMMAND_LOOK",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
 
 /// `on` 이면 소유자 아닌 사람이 시킨 턴이 소유자의 비밀을 읽거나 외부 API 를 부를 때 소유자의 확인을 받는다(`owner_ask`).
 /// 시킨 사람을 모르는 턴은 막는다(소유자의 자동화만 그대로다). 함께 켜야 하는 다른 스위치([`PRINCIPAL_ASK`]·[`PRINCIPAL_WAKE`])가 있어
@@ -728,7 +769,19 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 37);
+        assert_eq!(REGISTRY.len(), 41);
+        assert_eq!(PR_LINK.key, "HARKROOM_PR_LINK");
+        assert_eq!(PR_LINK.default, "off");
+        assert_eq!(PR_LINK.grade, Grade::Card);
+        assert_eq!(REPORT_FIELDS.key, "HARKROOM_REPORT_FIELDS");
+        assert_eq!(REPORT_FIELDS.default, "off");
+        assert_eq!(REPORT_FIELDS.grade, Grade::Card);
+        assert_eq!(REPORT_LEDGER.key, "HARKROOM_REPORT_LEDGER");
+        assert_eq!(REPORT_LEDGER.default, "off");
+        assert_eq!(REPORT_LEDGER.grade, Grade::Card);
+        assert_eq!(COMMAND_LOOK.key, "HARKROOM_COMMAND_LOOK");
+        assert_eq!(COMMAND_LOOK.default, "off");
+        assert_eq!(COMMAND_LOOK.grade, Grade::Card);
         assert_eq!(DECIDE_STAGE.key, "HARKROOM_DECIDE_STAGE");
         assert_eq!(DECIDE_STAGE.default, "off");
         assert_eq!(DECIDE_STAGE.grade, Grade::Card);

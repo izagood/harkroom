@@ -1,5 +1,5 @@
 //! S5.3 C1c-2a — 사람이 세션으로 쓴 **새 스레드 머리**의 위임(TS `services/mandates.ts::stampHumanMandate` 의 `threadRootId` 없는
-//! 갈래)과 그 갈래가 부르는 `deciders.ts::mayDecideFor`. 답글 갈래(머리의 위임 잇기·`mandateForKeylessRoot`)는 C1c-3a 의
+//! 갈래)과 그 갈래가 부르는 `deciders.ts::mayDecideFor`. 답글 갈래(스레드의 위임 잇기·새로 세우기)는 C1c-3a 의
 //! [`stamp_reply`] 다.
 //!
 //! - 받은 계정(`notified`) 중 작성자 소유 에이전트가 있으면 주인 = 작성자. 없으면 받은 에이전트 중 이 사람이 이 채널에서 카드를
@@ -11,6 +11,41 @@ use serde_json::{Map, Value, json};
 use sqlx::PgConnection;
 use std::sync::OnceLock;
 
+/// 사람 글 `$1`(글쓴이 `$2`)이 `$which` 에 맞는 깨움으로 글쓴이 소유 에이전트를 깨웠으면 그 스레드의 머리 id 한 줄. 권한용 뿌리 일과 같은
+/// 글·깨움을 고르되, 그 일이 적혔는지는 보지 않는다.
+macro_rules! woke_own {
+    ($which:literal) => {
+        concat!(
+            "select coalesce(m.thread_root_id, m.id)::text \
+       from message m \
+       join account h on h.id = m.author_id and h.kind = 'human' and h.disabled_at is null and h.deleted_at is null \
+       join wake w on w.message_id = m.id \
+       join account a on a.id = w.account_id and a.kind = 'agent' \
+       join agent_config c on c.account_id = a.id and c.owner_account_id = m.author_id \
+      where m.id = $1::uuid and m.author_id = $2::uuid and m.kind = 'user' and m.deleted_at is null \
+        and not coalesce(m.meta ?| array['automation', 'uiAction', 'uiCheck'], false) \
+        and w.state <> 'canceled' and ",
+            $which,
+            " limit 1"
+        )
+    };
+}
+
+/// 새 글 — 부름뿐 아니라 머리 주인·DM 상대로 깬 것도 센다([`super::wake_origin::OPEN_ROOTS_SQL`] 과 같은 깨움).
+const WOKE_OWN_SQL: &str = woke_own!("w.origin in ('human_post', 'human_reply')");
+
+/// 고친 글 — 그 고침으로 새로 깬 계정들 `$3` 의 깨움만, 이 글로 이미 뿌리를 가진 에이전트는 뺀다
+/// ([`super::wake_origin::OPEN_EDIT_ROOTS_SQL`] 과 같은 깨움).
+const EDIT_WOKE_OWN_SQL: &str = woke_own!(
+    "w.origin = 'message_edit' and w.account_id = any($3::uuid[]) \
+        and not exists (select 1 from auth_work k where k.source_message_id = m.id \
+              and k.assignee_account_id = w.account_id and k.parent_id is null)"
+);
+
+/// 위임장보다 머리 `$1` 을 먼저 잠근다 — 답글을 넣을 때 외래키가 잡는 것과 같은 잠금이다. 고친 답글은 위임장을 잡은 뒤 제 행을 한 번 더 고칠
+/// 때 외래키가 머리를 다시 보는데, 카드 승인은 머리를 먼저 잠그고 위임장을 잡는다(순서가 엇갈리면 교착이다).
+const HEAD_SHARE_SQL: &str = "select 1 from message where id = $1::uuid for key share";
+
 struct Sql {
     own: String,
     root_insert: String,
@@ -21,12 +56,10 @@ struct Sql {
     decider_list: String,
     decider_channel: String,
     reply_continue: String,
-    keyless_own: String,
     keyless_root: String,
-    keyless_touch: String,
     keyless_insert: String,
     keyless_find: String,
-    keyless_root_set: String,
+    root_stamp: String,
 }
 
 fn sql() -> &'static Sql {
@@ -63,14 +96,9 @@ fn sql() -> &'static Sql {
                 "with r as ({}) select r.id::text from r",
                 frag("mandate_reply_continue")
             ),
-            keyless_own: frag("mandate_keyless_own"),
             keyless_root: format!(
-                "with r as ({}) select r.\"mandateId\"::text, r.\"ownAuthor\" from r",
+                "with r as ({}) select r.\"ownAuthor\" from r",
                 frag("mandate_keyless_root")
-            ),
-            keyless_touch: format!(
-                "with r as ({}) select r.id::text from r",
-                frag("mandate_keyless_touch")
             ),
             keyless_insert: format!(
                 "with r as ({}) select r.id::text from r",
@@ -80,12 +108,13 @@ fn sql() -> &'static Sql {
                 "select r.id::text from ({}) r",
                 frag("mandate_keyless_find")
             ),
-            keyless_root_set: frag("mandate_keyless_root_set"),
+            root_stamp: frag("card_thread_root_stamp"),
         }
     })
 }
 
-/// 새로 만든 위임 — TS `MandateCreated`(via 'root' 새 머리 · 'owner_reply' 키 없는 머리에 주인이 답함).
+/// 새로 만든 위임 — TS `MandateCreated`(via 'root' 새 머리 · 'owner_reply' 살아 있는 위임이 없는 스레드에 주인이 답함 ·
+/// 'owner_edit' 그런 스레드의 글을 주인이 고쳐 자기 에이전트를 새로 부름).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Created {
     pub mandate_id: String,
@@ -190,29 +219,45 @@ async fn decides_as_user(
     Ok(if passes { owner } else { None })
 }
 
-/// TS `stampHumanMandate` 의 새 머리 갈래. `notified` 는 넣은 순서 그대로(TS `[...notified]`).
+async fn woke_own(
+    conn: &mut PgConnection,
+    message_id: &str,
+    author: &str,
+) -> Result<bool, sqlx::Error> {
+    let head: Option<String> = sqlx::query_scalar(WOKE_OWN_SQL)
+        .bind(message_id)
+        .bind(author)
+        .fetch_optional(conn)
+        .await?;
+    Ok(head.is_some())
+}
+
+/// TS `stampHumanMandate` 의 새 머리 갈래. `called` 는 이 글이 부른 계정, 넣은 순서 그대로(TS `[...notified]`). `session` 이면(사람이 자기
+/// 세션으로 지금 쓴 글) 부르지 않고 깨운 자기 에이전트(DM 상대)도 센다. 남의 에이전트는 부른 것만 본다. 깨움을 다 넣은 뒤 부른다.
 pub async fn stamp_root(
     conn: &mut PgConnection,
     message_id: &str,
     author: &str,
     channel: &str,
-    notified: &[String],
+    called: &[String],
+    session: bool,
 ) -> Result<Option<Created>, sqlx::Error> {
-    if notified.is_empty() {
+    if called.is_empty() && !session {
         return Ok(None);
     }
     let s = sql();
     let own = sqlx::query(s.own.as_str())
-        .bind(notified)
+        .bind(called)
         .bind(author)
         .fetch_optional(&mut *conn)
         .await?
-        .is_some();
+        .is_some()
+        || (session && woke_own(conn, message_id, author).await?);
     let owner = if own {
         Some(author.to_owned())
     } else {
         let agents: Vec<String> = sqlx::query_scalar(s.delegated.as_str())
-            .bind(notified)
+            .bind(called)
             .fetch_all(&mut *conn)
             .await?;
         let mut found = None;
@@ -248,15 +293,16 @@ pub async fn stamp_root(
     }))
 }
 
-/// TS `stampHumanMandate` 의 답글 갈래. 머리의 위임을 그 주인·맡긴 사람이 답하면 잇고, 없으면 [`keyless_root`].
-/// 돌려주는 것은 (이 글에 적은 위임 id, 새로 만든 위임).
+/// TS `stampHumanMandate` 의 답글 갈래. **이 스레드에서 선** 살아 있는 위임장(머지·도구 판정이 찾는 그것)을 그 주인·맡긴 사람이 답하면
+/// 잇는다. 없으면, 사람이 자기 세션으로 지금 쓴 글(`session`)일 때만 새로 세운다([`open_thread`]). 머리 글에 적힌 다른 스레드의 위임장은
+/// 잇지 않는다. 깨움을 다 넣은 뒤 부른다. 새로 만든 위임을 돌려준다.
 pub async fn stamp_reply(
     conn: &mut PgConnection,
     message_id: &str,
     author: &str,
     channel: &str,
     root_id: &str,
-    notified: &[String],
+    session: bool,
 ) -> Result<Option<Created>, sqlx::Error> {
     let s = sql();
     let now = super::operator_hub::now_iso();
@@ -267,8 +313,9 @@ pub async fn stamp_reply(
         .bind(&now)
         .fetch_optional(&mut *conn)
         .await?;
-    if mandate.is_none() {
-        (mandate, created) = keyless_root(conn, author, channel, root_id, notified, &now).await?;
+    if mandate.is_none() && session && woke_own(conn, message_id, author).await? {
+        (mandate, created) =
+            open_thread(conn, author, channel, root_id, &now, "owner_reply").await?;
     }
     let Some(mandate) = mandate else {
         return Ok(None);
@@ -281,46 +328,75 @@ pub async fn stamp_reply(
     Ok(created)
 }
 
-/// TS `mandateForKeylessRoot` — 위임 키가 없는 머리(키 이전 글·자기 에이전트를 안 부른 머리)에 주인이 자기 에이전트를 부르며 답하면
-/// 머리를 뿌리로 위임을 만든다. 머리 행을 잠가 같은 머리의 동시 답글을 줄 세운다.
-async fn keyless_root(
+/// 글쓴이가 자기 세션으로 방금 고친 글(머리든 답글이든)이 자기 에이전트를 새로 깨웠으면(`fresh`) 그 스레드의 위임장을 [`stamp_reply`] 처럼
+/// 잇거나 세운다. 남의 에이전트만 새로 불렀거나 새로 부른 이가 없으면 아무것도 하지 않는다 — 활동 시각도 그대로다. 고친 글의 키는 머리 키와
+/// 같은 조건에서만 바꾼다(그 글로 먼저 깬 에이전트도 그 키를 읽는다). 고치기와 같은 트랜잭션에서, 깨움을 다 넣은 뒤 뿌리 일을 적기 **전에**
+/// 부른다. 새로 만든 위임을 돌려준다.
+pub async fn stamp_edit(
+    conn: &mut PgConnection,
+    message_id: &str,
+    author: &str,
+    channel: &str,
+    fresh: &[String],
+) -> Result<Option<Created>, sqlx::Error> {
+    // 권한용 일을 읽을 수 없는 서버에서는 이미 뿌리를 가진 에이전트를 가릴 수 없다.
+    if fresh.is_empty() || !super::wake_origin::ready() {
+        return Ok(None);
+    }
+    let head: Option<String> = sqlx::query_scalar(EDIT_WOKE_OWN_SQL)
+        .bind(message_id)
+        .bind(author)
+        .bind(fresh)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let Some(head) = head else { return Ok(None) };
+    sqlx::query(HEAD_SHARE_SQL)
+        .bind(&head)
+        .execute(&mut *conn)
+        .await?;
+    let s = sql();
+    let now = super::operator_hub::now_iso();
+    let mut created = None;
+    let mut mandate: Option<String> = sqlx::query_scalar(s.reply_continue.as_str())
+        .bind(&head)
+        .bind(author)
+        .bind(&now)
+        .fetch_optional(&mut *conn)
+        .await?;
+    if mandate.is_none() {
+        (mandate, created) = open_thread(conn, author, channel, &head, &now, "owner_edit").await?;
+    }
+    if let Some(mandate) = mandate {
+        sqlx::query(s.root_stamp.as_str())
+            .bind(message_id)
+            .bind(&mandate)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(created)
+}
+
+/// 살아 있는 위임장이 없는 스레드에 머리를 뿌리로 위임장을 세운다 — 머리가 답한 사람이나 그의 에이전트 글이고, 자동화 글이 아니며, 지워지지
+/// 않았을 때만. 머리 행을 잠가 같은 머리의 동시 답글·카드 승인을 줄 세우고, 잠근 뒤 살아 있는 것을 다시 찾는다 — 그 사이 자기 것이 섰으면
+/// 그것을 잇고, 남의 것이면 세우지도 머리 키를 바꾸지도 않는다. 답글을 넣을 때 이미 머리에 공유 잠금(FK)을 잡으므로 `for update` 로 올리지
+/// 않는다(동시 답글끼리 서로를 기다린다).
+async fn open_thread(
     conn: &mut PgConnection,
     author: &str,
     channel: &str,
     root_id: &str,
-    notified: &[String],
     now: &str,
+    via: &'static str,
 ) -> Result<(Option<String>, Option<Created>), sqlx::Error> {
-    if notified.is_empty() {
-        return Ok((None, None));
-    }
     let s = sql();
-    let own = sqlx::query(s.keyless_own.as_str())
-        .bind(notified)
-        .bind(author)
-        .fetch_optional(&mut *conn)
-        .await?
-        .is_some();
-    if !own {
-        return Ok((None, None));
-    }
-    let root: Option<(Option<String>, Option<bool>)> = sqlx::query_as(s.keyless_root.as_str())
+    let own_root: Option<bool> = sqlx::query_scalar(s.keyless_root.as_str())
         .bind(root_id)
         .bind(channel)
         .bind(author)
         .fetch_optional(&mut *conn)
         .await?;
-    let Some((root_mandate, Some(true))) = root else {
+    if own_root != Some(true) {
         return Ok((None, None));
-    };
-    if let Some(m) = root_mandate {
-        let id: Option<String> = sqlx::query_scalar(s.keyless_touch.as_str())
-            .bind(&m)
-            .bind(author)
-            .bind(now)
-            .fetch_optional(&mut *conn)
-            .await?;
-        return Ok((id, None));
     }
     let inserted: Option<String> = sqlx::query_scalar(s.keyless_insert.as_str())
         .bind(author)
@@ -343,9 +419,9 @@ async fn keyless_root(
         root_message_id: root_id.to_owned(),
         channel_id: channel.to_owned(),
         delegator_id: None,
-        via: "owner_reply",
+        via,
     });
-    sqlx::query(s.keyless_root_set.as_str())
+    sqlx::query(s.root_stamp.as_str())
         .bind(root_id)
         .bind(&made)
         .execute(&mut *conn)

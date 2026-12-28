@@ -127,7 +127,7 @@ List<String> _options(WidgetTester t) => [
         (e.widget.key! as ValueKey<String>).value.substring('ask-option-m1-'.length),
     ];
 String _text(WidgetTester t, String key) => t.widget<Text>(find.byKey(Key(key))).textSpan!.toPlainText();
-const _level2 = '소유자 @alice만 줄 수 있다 (너는 2단계)';
+const _level2 = '책임자 @alice만 줄 수 있다 (너는 2단계)';
 
 void main() {
   setUp(() {
@@ -142,7 +142,7 @@ void main() {
     await _show(t, _command());
     expect(_options(t), ['approve_once', 'approve_turn', 'approve_exact_7d', 'deny']);
     expect(_asked.single, 'channelId=c1&requestId=r1');
-    expect(find.textContaining('소유자 @alice만', findRichText: true), findsNothing);
+    expect(find.textContaining('책임자 @alice만', findRichText: true), findsNothing);
   });
 
   testWidgets('2단계 — [7일]만 빠지고 까닭 한 줄, 폭 375 에서 넘치지 않는다', (t) async {
@@ -161,9 +161,9 @@ void main() {
   });
 
   for (final (name, card, line) in [
-    ('1단계', _none('stage', 1), '소유자 @alice가 정한다 (너는 1단계)'),
-    ('남이 시킨 일', _none('not_asker', 3), '소유자 @alice가 정한다 (네가 시킨 일이 아니다)'),
-    ('누가 시킨 일인지 모름', _none('asker_unknown', 2), '소유자 @alice가 정한다 (누가 시킨 일인지 모른다)'),
+    ('1단계', _none('stage', 1), '책임자 @alice가 정한다 (너는 1단계)'),
+    ('남이 시킨 일', _none('not_asker', 3), '책임자 @alice가 정한다 (네가 시킨 일이 아니다)'),
+    ('누가 시킨 일인지 모름', _none('asker_unknown', 2), '책임자 @alice가 정한다 (누가 시킨 일인지 모른다)'),
   ]) {
     testWidgets('$name — 단추 없이 누가 정하고 왜 나는 아닌지', (t) async {
       _answers = [_reply(card, false)];
@@ -183,7 +183,7 @@ void main() {
     _answers = [_reply()];
     await _show(t, _command());
     expect(_options(t), ['approve_once', 'approve_turn', 'approve_exact_7d', 'deny']);
-    expect(find.textContaining('소유자 @alice만', findRichText: true), findsNothing);
+    expect(find.textContaining('책임자 @alice만', findRichText: true), findsNothing);
   });
 
   testWidgets('404 — 소유자를 기다리는 지금 줄', (t) async {
@@ -227,7 +227,7 @@ void main() {
   for (final (stage, why) in [(1, '1단계로 바뀌었다'), (null, '허용이 끝났다')]) {
     testWidgets('거절됨, $why — 단추가 모두 사라진다', (t) async {
       await press(t, _reply(_none('stage', stage), false));
-      expect(_text(t, 'card-decide-refused'), '! 정하지 못했다 — 카드를 보는 사이 $why. 소유자 @alice가 정한다');
+      expect(_text(t, 'card-decide-refused'), '! 정하지 못했다 — 카드를 보는 사이 $why. 책임자 @alice가 정한다');
       expect(_options(t), isEmpty);
       expect(find.byKey(const Key('card-decide-owner')), findsNothing);
       await t.pump(refusedLock);
@@ -343,13 +343,13 @@ void main() {
       await t.pumpWidget(const SizedBox());
       await show(t);
       expect([has('approve'), has('approve_once'), has('decline')], [false, false, false]);
-      expect(_text(t, 'card-decide-owner'), '소유자 @alice가 정한다 (너는 1단계)');
+      expect(_text(t, 'card-decide-owner'), '책임자 @alice가 정한다 (너는 1단계)');
       expect(find.byKey(const Key('card-grant-hint-chatOnce')), findsNothing);
       _answers = [_reply()];
       await t.pumpWidget(const SizedBox());
       await show(t);
       expect([has('approve'), has('approve_once'), has('decline')], [true, true, true]);
-      expect(caption(t), contains('소유자'));
+      expect(caption(t), contains('책임자'));
       expect(find.byKey(const Key('card-grant-hint-chatOnce')), findsOneWidget);
     });
     testWidgets('거절됨 — 단추와 까닭을 같이 바꾼다', (t) async {

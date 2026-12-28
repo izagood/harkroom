@@ -14,6 +14,8 @@ import { shortStampLabel, stampLabel } from '../lib/day';
 import { plainText } from '../lib/plainText';
 import { useLocale, useT } from '../i18n/useT';
 import type { MessageKey } from '../i18n';
+import { readHarnessError } from '../lib/harnessError';
+import { HarnessErrorText } from './HarnessErrorText';
 import { ActionButton } from './ui/ActionButton';
 import { EmptyState, ErrorState, LoadingState } from './ui/PaneState';
 import { CheckGlyph, CrossGlyph, LockGlyph, QuestionGlyph, StopGlyph } from './ui/glyphs';
@@ -102,6 +104,7 @@ function Pane({ community, onOpenThread }: { community: string; onOpenThread: (m
                   onClick={() => { setFilter(f); setOpenKey(null); }}
                   className={`whitespace-nowrap rounded-full border px-2.5 py-0.5 text-sub ${filter === f
                     ? 'border-link bg-state-active-surface font-semibold text-fg' : 'border-border-strong text-fg-muted hover:bg-surface-hover'}`}>
+                  {filter === f && <span aria-hidden="true">✓ </span>}
                   {t(f === 'all' ? 'myTurn.filterAll' : KIND[f].label)} {f === 'all' ? pending.length : counts[f]}
                 </button>
               ))}
@@ -177,6 +180,8 @@ function Card({ community, cardKey, item, send, gone, expanded, otherOpen, onExp
 
   const handles = (text: string) => plainText(bodyWithHandles(text, accounts, groups, teams ?? undefined));
   const call = item.kind === 'blocked' ? callState(item) : null;
+  // 원문은 `<…>` 안까지 남이 쓴 글이라 `handles` 와 같은 거르개를 지난 뒤에 읽는다.
+  const harnessError = item.kind === 'blocked' && item.failure ? readHarnessError(handles(item.question)) : null;
   // 막힌 스레드 줄의 쓴 이는 스레드를 연 사람이다 — 멈춘 에이전트라고 적지 않는다.
   const agent = call === 'no_agent' || !item.authorId ? null : accounts[item.authorId]?.handle ?? null;
   const who = agent ?? t('common.someone');
@@ -268,7 +273,7 @@ function Card({ community, cardKey, item, send, gone, expanded, otherOpen, onExp
     const why = call === 'useless' ? 'myTurn.blocked.useless' : call === 'no_agent' ? 'myTurn.blocked.noAgent' : call === 'thread' ? 'myTurn.blocked.thread' : null;
     return (
       <>
-        {item.question && <Note>{handles(item.question)}</Note>}
+        {harnessError ? <Note><HarnessErrorText error={harnessError} /></Note> : item.question && <Note>{handles(item.question)}</Note>}
         {call === 'not_allowed' && item.callDeniedAt ? <Failed title={t('myTurn.nocall')} detail={t('myTurn.nocallDetail', { who })} />
           : call === 'not_allowed' ? <Small>{t('myTurn.blocked.notAllowed', { who })}</Small> : why && <Small>{t(why)}</Small>}
         <Buttons>
@@ -371,7 +376,7 @@ function Buttons({ children }: { children: ReactNode }) {
 }
 const Small = ({ children }: { children: ReactNode }) => <p className="mt-2 text-sub text-fg-muted">{children}</p>;
 const Note = ({ children, mono = false }: { children: ReactNode; mono?: boolean }) => (
-  <p className={`mt-2 whitespace-pre-wrap rounded-row bg-surface-sunken px-2.5 py-1.5 text-sub ${mono ? 'font-mono' : ''}`}>{children}</p>
+  <div className={`mt-2 whitespace-pre-wrap rounded-row bg-surface-sunken px-2.5 py-1.5 text-sub ${mono ? 'font-mono' : ''}`}>{children}</div>
 );
 function Failed({ title, detail, action }: { title: string; detail: ReactNode; action?: ReactNode }) {
   return (

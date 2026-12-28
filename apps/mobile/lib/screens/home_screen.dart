@@ -58,12 +58,15 @@ class _HomeScreenState extends State<HomeScreen> {
     final app = AppScope.read(context);
     _others = Timer.periodic(app.otherPollEvery, (_) => app.refreshOtherCounts());
     unawaited(app.loadAgentActivity());
-    _working = Timer.periodic(_workingPoll, (_) {
+    // 앱이 뒤에 있으면 묻지 않는다 — 돌아올 때 [AppState.onShown] 이 한 번 읽는다.
+    void read() {
       if (!app.isHidden) unawaited(app.loadAgentActivity());
-    });
+    }
+
+    _working = Timer.periodic(_workingPoll, (_) => read());
     _turns = app.threadTurnsChanged.listen((_) {
       if (_workingSoon?.isActive ?? false) return;
-      _workingSoon = Timer(_workingSignal, () => unawaited(app.loadAgentActivity()));
+      _workingSoon = Timer(_workingSignal, read);
     });
   }
 
@@ -455,7 +458,10 @@ class AgentsScreen extends StatelessWidget {
             if (app.agentActivity.isEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: HarkroomSize.gutter, vertical: 6),
-                child: Text(t.agentsNoneRunning, style: TextStyle(color: k.fgMuted)),
+                child: Text(
+                  app.workingAgentsUnknown ? t.agentsRunningUnknown : t.agentsNoneRunning,
+                  style: TextStyle(color: k.fgMuted),
+                ),
               ),
             for (final x in app.agentActivity)
               ListTile(

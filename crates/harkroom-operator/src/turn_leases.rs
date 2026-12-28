@@ -36,6 +36,8 @@ impl std::fmt::Debug for TurnLease {
 struct Entry {
     lease: TurnLease,
     expires_at_ms: u64,
+    /// 이 임대를 처음 받은 때(이 프로세스의 시계). 늘리거나 다시 통지받아도 그대로다.
+    since_ms: u64,
     /// 서버가 정리 회차 임대로 판정했다(R2b, `secret.lease` 통지의 `bgRound`).
     bg_round: bool,
 }
@@ -222,8 +224,14 @@ impl TurnLeases {
             keep
         });
         self.expired.retain(|(_, c), e| !replaced(c, e));
+        let key = (runner_id.to_string(), cause.to_string());
+        let since_ms = self
+            .leases
+            .get(&key)
+            .filter(|e| e.lease.lease_id == lease_id)
+            .map_or_else(|| (self.now)(), |e| e.since_ms);
         self.leases.insert(
-            (runner_id.to_string(), cause.to_string()),
+            key,
             Entry {
                 lease: TurnLease {
                     lease_id: lease_id.to_string(),
@@ -231,6 +239,7 @@ impl TurnLeases {
                     agent_id: agent_id.to_string(),
                 },
                 expires_at_ms,
+                since_ms,
                 bg_round,
             },
         );
@@ -248,6 +257,15 @@ impl TurnLeases {
             .is_some_and(|e| {
                 e.bg_round && e.lease.agent_id == agent_id && e.expires_at_ms > (self.now)()
             })
+    }
+
+    /// 그 부름의 살아 있는 임대를 처음 받은 때(유닉스 ms).
+    pub fn since_for(&self, runner_id: &str, agent_id: &str, cause: Option<&str>) -> Option<u64> {
+        let key = (runner_id.to_string(), cause?.to_string());
+        self.leases
+            .get(&key)
+            .filter(|e| e.lease.agent_id == agent_id && e.expires_at_ms > (self.now)())
+            .map(|e| e.since_ms)
     }
 
     /// TS `lookup` — 그 러너·그 부름의 살아 있는 임대. 만료됐으면 없다.

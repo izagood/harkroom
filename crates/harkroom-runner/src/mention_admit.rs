@@ -169,7 +169,7 @@ pub fn control_held_notice(handle: &str, pending: usize, held_ms: i64) -> String
     let minutes = held_minutes(held_ms);
     format!(
         "{handle} 의 조종이 {minutes}분째 이어져 이 스레드의 멘션 {pending}건이 대기 중입니다. \
-         조종이 끝나야 처리됩니다 — 터미널에서 하네스를 종료하거나, Agents 탭에서 「조종 끝내기」를 누르세요. \
+         조종이 끝나야 처리됩니다 — 터미널에서 AI 도구를 종료하거나, 에이전트 화면에서 「조종 끝내기」를 누르세요. \
          (대기 중인 멘션은 사라지지 않습니다.)"
     )
 }
@@ -293,7 +293,7 @@ pub fn admit(
             out.deferred += 1;
             let handle = control
                 .opened_by_handle
-                .unwrap_or_else(|| "소유자".to_string());
+                .unwrap_or_else(|| "책임자".to_string());
             let seq = mention
                 .get("seq")
                 .and_then(Value::as_i64)

@@ -482,7 +482,7 @@ describe('McpServersSettings — stdio', () => {
     local([]);
     render(<McpServersSection />);
     await openAdd();
-    expect(screen.getByTestId('mcp-dialog-stdio-kind-note').textContent).toContain('소유자만');
+    expect(screen.getByTestId('mcp-dialog-stdio-kind-note').textContent).toContain('책임자만');
     fireEvent.click(screen.getByTestId('mcp-dialog-env-add'));
     expect(screen.getByTestId('mcp-dialog-env-remove-1').getAttribute('aria-label')).toBe('이 변수 빼기');
     fireEvent.change(screen.getByTestId('mcp-dialog-env-key-1'), { target: { value: 'TOKEN' } });
