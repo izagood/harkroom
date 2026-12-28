@@ -384,7 +384,17 @@ pub const REGISTRY: &[Switch] = &[
     RELAY_OTHERS,
     COMMAND_LOOK,
     REPORT_LEDGER,
+    REPORT_FIELDS,
 ];
+
+/// `on` 이면 완료 보고가 「확인하지 못한 것」·「원인과 과정」·소식 번호 칸을 받아 적는다(`report_fields`). 읽는 곳이 없어 깨움·글은 그대로지만
+/// 모든 에이전트의 도구 목록이 바뀌므로 시험으로 저절로 켜지 않는다 — 등급은 카드다.
+pub const REPORT_FIELDS: Switch = Switch {
+    key: "HARKROOM_REPORT_FIELDS",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
 
 /// `on` 이면 위임마다 처음 요청한 스레드·요청한 사람과 보고할 소식을 적는다(`report_ledger`). 적기만 하므로 깨움·보고처·글은 그대로다. 켠 뒤 비율을
 /// 재는 것이 목적이라 시험으로 저절로 켜지 않는다 — 등급은 카드다.
@@ -749,7 +759,10 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 39);
+        assert_eq!(REGISTRY.len(), 40);
+        assert_eq!(REPORT_FIELDS.key, "HARKROOM_REPORT_FIELDS");
+        assert_eq!(REPORT_FIELDS.default, "off");
+        assert_eq!(REPORT_FIELDS.grade, Grade::Card);
         assert_eq!(REPORT_LEDGER.key, "HARKROOM_REPORT_LEDGER");
         assert_eq!(REPORT_LEDGER.default, "off");
         assert_eq!(REPORT_LEDGER.grade, Grade::Card);
