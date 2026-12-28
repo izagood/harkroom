@@ -1453,7 +1453,8 @@ export class ApiClient {
   disconnectMcpLogin(tool: string): Promise<void> {
     return this.req('DELETE', `/mcp-logins/${tool}`);
   }
-  useMcpLogin(tool: string, on: boolean): Promise<void> {
+  /** `changed` — 이 요청이 바꿨는가(이미 그랬으면 거짓). */
+  useMcpLogin(tool: string, on: boolean): Promise<{ changed: boolean }> {
     return this.req('PUT', `/mcp-logins/${tool}/use`, { on });
   }
 

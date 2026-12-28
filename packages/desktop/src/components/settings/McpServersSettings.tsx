@@ -451,7 +451,8 @@ export function McpServersSection() {
   const registry = Array.isArray(rows) ? rows : [];
   /** 앱에서만 로그인을 받을 수 있다. */
   const loginView = hasOperatorLocalSurface() ? logins.view : null;
-  const byServer = (name: string) => loginView !== null && isServerLoginTool(name);
+  /** 서버 로그인을 쓰기로 한 도구. 아직 안 쓰는 slack·jira 는 기기 칸을 그대로 두고 「연결」 줄을 더한다. */
+  const byServer = (name: string) => isServerLoginTool(name) && loginView?.uses.includes(name) === true;
   /** 기기 칸을 세우는 도구. */
   const onDevices = registry.filter((row) => !byServer(row.name));
   const cellsOf = (row: McpServerRow): McpOperatorCell[] => [
@@ -484,36 +485,29 @@ export function McpServersSection() {
           {rows === 'error' && <p role="alert" className="px-4 py-3 text-meta text-danger">{t('mcpServers.listFailed')}</p>}
           {Array.isArray(rows) && rows.length === 0 && <p className="px-4 py-3 text-meta text-fg-subtle">{t('mcpServers.none')}</p>}
           {registry.map((row) => {
-            const all = cellsOf(row);
+            const tool = loginView && isServerLoginTool(row.name) ? row.name : null;
+            const all = byServer(row.name) ? [] : cellsOf(row);
             // 상태를 모르는 기기는 칸을 세우지 않는다. 링크로 찾아온 칸은 그대로 세운다.
             const hidden = all.filter((c) => c.op && !(flash === row.name && flashOp === c.key) && isSilent(c.op, row.name));
             const cells = all.filter((c) => !hidden.includes(c));
             const silent = hidden.filter((c) => !allSilent.includes(c.op!));
             // operator 칸으로 왔으면 칸만 칠한다 — 줄까지 칠하면 칸 강조가 줄 바탕에 묻힌다.
-            const rowLit = flash === row.name && !flashOp;
-            const collapsed = cells.length === 1 && cells[0]!.local;
+            const rowLit = flash === row.name && (!flashOp || byServer(row.name));
+            const collapsed = !tool && cells.length === 1 && cells[0]!.local;
             const headItems: MenuItem[] = canEdit
               ? [{ label: t('mcpServers.removeCommunity'), tone: 'danger', onSelect: () => { setError(null); setAlsoLocal(false); setConfirming(row); } }]
               : [];
-            if (loginView && isServerLoginTool(row.name)) {
-              return (
-                <div key={row.name} className={`flex flex-col gap-1 px-4 py-3 transition-colors ${flash === row.name ? 'bg-accent-surface' : ''}`}
-                  data-testid={`mcp-server-${row.name}`} data-flash={flash === row.name ? 'true' : undefined}>
-                  <span className="font-medium text-fg">{row.name}</span>
-                  <McpServerLogin tool={row.name} logins={logins} view={loginView} devices={owned} agents={mineOn(row.name)} headItems={headItems} />
-                </div>
-              );
-            }
             return (
               <div key={row.name} className={`flex flex-col gap-2 px-4 py-3 transition-colors ${rowLit ? 'bg-accent-surface' : ''}`}
                 data-testid={`mcp-server-${row.name}`} data-flash={rowLit ? 'true' : undefined}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="min-w-0">
                     <span className="font-medium text-fg">{row.name}</span>{' '}
-                    <Tag>{t(`mcpServers.kind.${row.credentialKind}`)}</Tag>
+                    {!byServer(row.name) && <Tag>{t(`mcpServers.kind.${row.credentialKind}`)}</Tag>}
                   </span>
-                  {!collapsed && <MenuButton items={headItems} label={t('mcpServers.removeAction', { name: row.name })} testid={`mcp-server-menu-${row.name}`} />}
+                  {!collapsed && !tool && <MenuButton items={headItems} label={t('mcpServers.removeAction', { name: row.name })} testid={`mcp-server-menu-${row.name}`} />}
                 </div>
+                {tool && loginView && <McpServerLogin tool={tool} logins={logins} view={loginView} devices={owned} agents={mineOn(tool)} headItems={headItems} />}
                 {cells.map((cell) => {
                   const body = !cell.local ? (
                     <RemoteCell row={row} state={remoteMcpState(cell.op!, row.name)} agentsOn={cell.agents} />

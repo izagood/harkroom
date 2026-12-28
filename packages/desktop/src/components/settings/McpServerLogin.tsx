@@ -11,14 +11,26 @@ import { useActiveStore, useCommunityRegistry } from '../../state/communities';
 import {
   McpLoginError, devicesLeft, readMcpLogins, startServerLogin, type LoginPhase, type LoginRun, type McpLoginsView, type ServerLoginTool,
 } from '../../lib/mcpServerLogin';
+import { ApiError } from '../../lib/api';
+import { en } from '../../i18n/en';
 import { stampLabel } from '../../lib/day';
 import { errorText } from '../../lib/errorText';
 import { operatorDisplayName } from '../../lib/operatorName';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { Menu, type MenuItem } from '../Menu';
 import { useLocale, useT } from '../../i18n/useT';
+import type { MessageKey, Translate } from '../../i18n';
 
 const POLL_MS = 10_000;
+
+/** 로그인이 끝난 까닭을 앱 언어로 — 사전에 없는 서버의 영어 원문은 보이지 않는다. */
+function loginErrorText(e: unknown, tool: string, t: Translate): string {
+  const code = e instanceof McpLoginError || e instanceof ApiError ? e.code : '';
+  const key = `mcpLogin.error.${code}`;
+  if (/^[a-z_]{1,64}$/.test(code) && Object.hasOwn(en, key)) return t(key as MessageKey, { tool });
+  const said = errorText(e, t);
+  return e instanceof Error && said === e.message ? t('mcpLogin.error.failed') : t('mcpLogin.failed', { reason: said });
+}
 
 /** `absent` = 이 서버는 서버 로그인을 하지 않는다(지금 화면 그대로). `stale` = 마지막 읽기가 실패했다. */
 export interface McpLogins { view: McpLoginsView | null; stale: boolean; reload: () => void }
@@ -82,6 +94,8 @@ export function McpServerLogin({ tool, logins, view, devices, agents, headItems 
   const [phase, setPhase] = useState<LoginPhase | null>(null);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** 방금 그만둔 로그인이 「서버 로그인 사용」을 되돌렸다 — 그 사이 지워진 기기를 알린다. */
+  const [undone, setUndone] = useState(false);
   const run = useRef<LoginRun | null>(null);
   const browser = useRef(false);
   // 화면을 떠나면 브라우저를 열기 전 흐름은 그만둔다 — 나중에 갑자기 열리지 않게. 연 뒤면 끝까지 받는다.
@@ -89,12 +103,18 @@ export function McpServerLogin({ tool, logins, view, devices, agents, headItems 
 
   const connect = () => {
     if (run.current || !devices) return;
-    setError(null); setStarting(true); browser.current = false;
-    const r = startServerLogin(getController().api, tool, devices, (p) => { browser.current = p.kind === 'browser'; setPhase(p); });
+    setError(null); setUndone(false); setStarting(true); browser.current = false;
+    let seen = false;
+    const r = startServerLogin(getController().api, tool, devices, (p) => {
+      browser.current = p.kind === 'browser'; setPhase(p);
+      if (!seen) { seen = true; reload(); }
+    });
     run.current = r;
     r.done.catch((e: unknown) => {
-      if (e instanceof McpLoginError) { if (e.code !== 'cancelled') setError(t(`mcpLogin.error.${e.code}`, { tool })); }
-      else setError(t('mcpLogin.failed', { reason: errorText(e, t) }));
+      const back = r.undone();
+      setUndone(back === 'off');
+      if (back === 'failed') setError(t('mcpLogin.undoFailed', { tool }));
+      else if (!(e instanceof McpLoginError && e.code === 'cancelled')) setError(loginErrorText(e, tool, t));
     }).finally(() => { run.current = null; setPhase(null); setStarting(false); reload(); });
   };
 
@@ -121,7 +141,9 @@ export function McpServerLogin({ tool, logins, view, devices, agents, headItems 
       : left.offline.length > 0 ? 'mcpLogin.clearedNote.online' as const : 'mcpLogin.clearedNote.all' as const;
   const again = (view.reenable ?? []).filter((r) => r.provider === tool);
   const againNames = again.map((r) => agents?.find((a) => a.id === r.agentId)?.name).filter((n) => n !== undefined);
-  const unrevoked = devices && used ? devices.filter((d) => view.cleared.some((c) => c.provider === tool && c.operatorId === d.id && c.accepted === false)) : [];
+  /** 그만두기 전에(또는 그 직후에) 옛 로그인을 지운 기기. 지울 것이 없던 기기(`null`)는 뺀다. */
+  const erased = devices && undone && !used ? devices.filter((d) => view.cleared.some((c) => c.provider === tool && c.operatorId === d.id && c.accepted !== null)) : [];
+  const unrevoked = devices && (used || undone) ? devices.filter((d) => view.cleared.some((c) => c.provider === tool && c.operatorId === d.id && c.accepted === false)) : [];
   const names = (d: OperatorView[]) => d.map((x) => operatorDisplayName(x)).join(' · ');
   // 연결을 끊은 뒤의 취소만 본다 — 새로 연결했으면 앞 연결의 일은 끝난 이야기다.
   const revokes = login ? [] : view.revokes.filter((r) => r.provider === tool && r.reason === 'disconnect' && r.what === 'access' && r.state === 'wait' && Date.parse(r.until) > Date.now());
@@ -152,6 +174,7 @@ export function McpServerLogin({ tool, logins, view, devices, agents, headItems 
             {againNames.length === again.length ? t('mcpLogin.reenable', { n: again.length, names: againNames.join(', ') }) : t('mcpLogin.reenableCount', { n: again.length })}</span>
         )}
         {state === 'none' && cleared && <span className="text-fg" data-testid={`mcp-login-cleared-${tool}`}>{t(cleared, { tool })}</span>}
+        {!phase && erased.length > 0 && <span className="text-fg" data-testid={`mcp-login-erased-${tool}`}>{t('mcpLogin.erased', { devices: names(erased), tool })}</span>}
         {phase?.kind === 'clearing' && <span className="text-fg-muted">{t('mcpLogin.clearing', { devices: names(phase.devices) })}</span>}
         {phase?.kind === 'stuck' && <span className="text-fg-muted" data-testid={`mcp-login-stuck-${tool}`}>{t('mcpLogin.stuck', { devices: names(phase.devices), tool })}</span>}
         {phase?.kind === 'browser' && <span className="text-fg-muted">{t('mcpLogin.browser')}</span>}

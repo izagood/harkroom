@@ -745,9 +745,14 @@ async fn choosing_the_server_login_and_draining_ends_everything() {
     let Some(w) = world(false).await else { return };
     let pool = &w.ctx.pool;
     let path = "/mcp-logins/slack/use";
-    for (on, left) in [(false, 0), (true, 1)] {
-        let (s, _) = w.req(Method::PUT, path, "so", json!({ "on": on })).await;
-        assert_eq!(s, StatusCode::NO_CONTENT);
+    for (on, changed, left) in [
+        (true, false, 1),
+        (false, true, 0),
+        (false, false, 0),
+        (true, true, 1),
+    ] {
+        let r = w.req(Method::PUT, path, "so", json!({ "on": on })).await;
+        assert_eq!(r, (StatusCode::OK, json!({ "changed": changed })));
         assert_eq!(count(pool, "mcp_login_use").await, left);
     }
     // 연결보다 먼저 켤 수 있다. 연결이 없는 동안은 기기 로그인으로 돌아가지 않고 거절된다.
@@ -785,7 +790,6 @@ async fn a_device_is_asked_until_it_says_the_old_login_is_gone() {
             json!({ "provider": "slack", "accepted": null }),
             json!(true),
         ),
-        (json!({ "provider": "jira", "accepted": true }), json!(true)),
     ] {
         let (s, _) = w.req(Method::POST, done, "hkop_t", body).await;
         assert_eq!(s, StatusCode::NO_CONTENT);
@@ -807,6 +811,20 @@ async fn a_device_is_asked_until_it_says_the_old_login_is_gone() {
     w.req(Method::PUT, path, "so", json!({ "on": false })).await;
     assert_eq!(asked().await.1, json!({ "moved": [], "ask": [] }));
     w.req(Method::PUT, path, "so", json!({ "on": true })).await;
+    assert_eq!(asked().await.1["ask"], json!(["slack"]));
+    // 기기가 물은 뒤 지우는 사이에 끄면 — 뒤늦은 알림도 적고, 다시 켜면 비운다.
+    assert_eq!(list().await["cleared"], json!([]));
+    w.req(Method::PUT, path, "so", json!({ "on": false })).await;
+    let late = json!({ "provider": "slack", "accepted": true });
+    assert_eq!(
+        w.req(Method::POST, done, "hkop_t", late).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let v = list().await;
+    assert_eq!(v["uses"], json!([]));
+    assert_eq!(v["cleared"][0]["operatorId"], json!(DEVICE));
+    w.req(Method::PUT, path, "so", json!({ "on": true })).await;
+    assert_eq!(list().await["cleared"], json!([]));
     assert_eq!(asked().await.1["ask"], json!(["slack"]));
 }
 

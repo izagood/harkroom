@@ -21,14 +21,14 @@ const EMPTY: McpLoginsView = { logins: [], uses: [], cleared: [], revokes: [] };
 
 let log: string[];
 let view: McpLoginsView;
-function world(over: { ops?: OperatorView[]; authUrl?: string; wait?: () => Promise<string>; mcpLogins?: () => Promise<McpLoginsView>; ui?: JSX.Element } = {}) {
+function world(over: { ops?: OperatorView[]; authUrl?: string; wait?: () => Promise<string>; mcpLogins?: () => Promise<McpLoginsView>; ui?: JSX.Element; use?: (on: boolean) => Promise<void>; finish?: () => Promise<void>; local?: unknown[] } = {}) {
   log = [];
   const ops = over.ops ?? [op('mac', true), op('mini', false)];
   const api = {
     mcpLogins: over.mcpLogins ?? (async () => structuredClone(view)),
     startMcpLogin: async (tool: string, port: number) => { log.push(`start ${tool} ${port}`); return { authUrl: over.authUrl ?? 'https://slack.com/oauth/v2_user/authorize?x=1', state: 'st' }; },
-    useMcpLogin: async (tool: string, on: boolean) => { log.push(`use ${tool} ${on}`); view = { ...view, uses: on ? [tool] : [] }; },
-    finishMcpLogin: async (_: string, state: string, code: string) => { log.push(`finish ${state} ${code}`); view = { ...view, logins: [login('ok')] }; },
+    useMcpLogin: async (tool: string, on: boolean) => { log.push(`use ${tool} ${on}`); const changed = view.uses.includes(tool) !== on; if (over.use) await over.use(on); view = { ...view, uses: on ? [tool] : [] }; return { changed }; },
+    finishMcpLogin: async (_: string, state: string, code: string) => { if (over.finish) await over.finish(); log.push(`finish ${state} ${code}`); view = { ...view, logins: [login('ok')] }; },
     disconnectMcpLogin: async () => { log.push('disconnect'); view = { ...view, logins: [] }; },
   };
   setController({
@@ -37,7 +37,7 @@ function world(over: { ops?: OperatorView[]; authUrl?: string; wait?: () => Prom
   } as unknown as Controller);
   (globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
     invoke: async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === 'operator_mcp_list') return { servers: [] };
+      if (cmd === 'operator_mcp_list') return { servers: over.local ?? [] };
       if (cmd.startsWith('mcp_login_')) log.push(cmd);
       if (cmd === 'mcp_login_listen') return 3118;
       if (cmd === 'mcp_login_wait') { expect(args).toEqual({ port: 3118, state: 'st' }); return over.wait ? over.wait() : 'CODE'; }
@@ -119,6 +119,84 @@ describe('서버가 맡는 MCP 로그인', () => {
     fireEvent.click(screen.getByTestId('mcp-login-cancel-slack'));
     await waitFor(async () => expect((await row()).dataset.state).toBe('none'));
     expect(log.some((l) => l.startsWith('open'))).toBe(false);
+    // 이번에 켠 것이니 다시 끈다 — 두면 기기가 옛 로그인을 지운다. 아무것도 안 지워졌으면 지워졌다고 하지 않는다.
+    expect(log.filter((l) => l.startsWith('use'))).toEqual(['use slack true', 'use slack false']);
+    expect(view.uses).toEqual([]);
+    expect(screen.queryByTestId('mcp-login-erased-slack')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('그만둔 뒤에 기기가 뒤늦게 지웠다고 알려도 어느 기기인지 말한다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    world({ ops: [op('mac', true), op('air', true)] });
+    await connect();
+    await screen.findByText(/지우는 중/);
+    fireEvent.click(screen.getByTestId('mcp-login-cancel-slack'));
+    await waitFor(() => expect(log).toContain('use slack false'));
+    await waitFor(async () => expect((await row()).dataset.state).toBe('none'));
+    // `air` 는 지울 것이 없었다.
+    view = { ...view, cleared: [{ provider: 'slack', operatorId: 'mac', accepted: true, at: NOW }, { provider: 'slack', operatorId: 'air', accepted: null, at: NOW }] };
+    await vi.advanceTimersByTimeAsync(10_500);
+    expect((await screen.findByTestId('mcp-login-erased-slack')).textContent).toBe('그만두기 전에 slack 로그인이 지워진 기기: mac. 계속 쓰려면 그 기기에서 다시 로그인한다.');
+  });
+
+  it('전부터 서버 로그인을 쓰던 도구는 다시 로그인을 그만둬도 끄지 않는다', async () => {
+    view = { ...EMPTY, logins: [login('relogin')], uses: ['slack'] };
+    world();
+    await connect();
+    await screen.findByText(/지우는 중/);
+    fireEvent.click(screen.getByTestId('mcp-login-cancel-slack'));
+    await waitFor(async () => expect((await row()).dataset.state).toBe('relogin'));
+    expect(log).not.toContain('use slack false');
+    expect(view.uses).toEqual(['slack']);
+  });
+
+  it('켜는 요청이 가는 중에 그만둬도, 켰다는 답을 못 들어도 다시 끈다', async () => {
+    let go = () => {};
+    world({ use: (on) => (on ? new Promise<void>((r) => { go = r; }) : Promise.resolve()) });
+    await connect();
+    await waitFor(() => expect(log).toContain('use slack true'));
+    fireEvent.click(screen.getByTestId('mcp-login-cancel-slack'));
+    go();
+    await waitFor(() => expect(log).toContain('use slack false'));
+    cleanup(); view = structuredClone(EMPTY);
+    world({ use: async (on) => { if (on) throw new Error('socket hang up'); } });
+    await connect();
+    expect((await screen.findByRole('alert')).textContent).toBe('로그인을 받지 못했다. 다시 한다.');
+    expect(log).toContain('use slack false');
+  });
+
+  it('다시 끄지 못하면 무엇을 눌러야 하는지 말한다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    world({ use: async (on) => { if (!on) throw new Error('down'); } });
+    await connect();
+    await screen.findByText(/지우는 중/);
+    fireEvent.click(screen.getByTestId('mcp-login-cancel-slack'));
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect((await screen.findByRole('alert')).textContent).toContain('「서버 로그인 그만 쓰기」');
+    expect(log.filter((l) => l === 'use slack false')).toHaveLength(3);
+  });
+
+  it('브라우저를 연 뒤 실패하면 끄지 않고, 서버의 영어 원문 대신 앱 언어로 말한다', async () => {
+    world({ ops: [], finish: async () => { throw new ApiError(502, 'provider_unreachable', 'the provider did not give a usable answer'); } });
+    await connect();
+    expect((await screen.findByRole('alert')).textContent).toBe('slack에서 로그인 결과를 받지 못했다. 잠시 뒤 다시 한다.');
+    expect(log).not.toContain('use slack false');
+  });
+
+  it('서버 로그인을 쓰지 않는 도구는 기기 칸과 「연결」을 함께 보여 준다', async () => {
+    const local = [{ name: 'slack', source: 'operator', transport: 'http', target: 'https://mcp.slack.com/mcp', args: [], envKeys: [], headerKeys: [], oauth: true, auth: { state: 'rejected', at: Date.now() } }];
+    world({ local, ops: [] });
+    const cell = await screen.findByTestId('mcp-server-local-slack');
+    expect(cell.textContent).toContain('다시 로그인 필요');
+    expect(screen.getByTestId('agent-mcp-auth-start-slack')).toBeTruthy();
+    expect(screen.getByTestId('mcp-login-connect-slack')).toBeTruthy();
+    cleanup();
+    view = { ...EMPTY, logins: [login('ok')], uses: ['slack'] };
+    world({ local, ops: [] });
+    expect((await row()).dataset.state).toBe('ok');
+    await screen.findByTestId('mcp-server-local-rcms');
+    expect(screen.queryByTestId('mcp-server-local-slack')).toBeNull();
   });
 
   it('브라우저에서 거절하면 그렇게 말하고 서버로 아무것도 보내지 않는다', async () => {

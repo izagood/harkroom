@@ -5,7 +5,7 @@
 //! - `POST /mcp-logins/{provider}/start` `{port}` → `{authUrl, state}`.
 //! - `POST /mcp-logins/{provider}/finish` `{state, code}` → 연결.
 //! - `DELETE /mcp-logins/{provider}` — 끊기. 살아 있는 토큰 전부를 취소 목록에 넣는다.
-//! - `PUT /mcp-logins/{provider}/use` `{on}` — 이 도구를 서버 로그인으로 쓸지.
+//! - `PUT /mcp-logins/{provider}/use` `{on}` → `{changed}` — 이 도구를 서버 로그인으로 쓸지. `changed` 는 이 요청이 바꿨는가 — 앱은 자기가 켠 것만 되돌린다.
 //! - `GET /mcp-logins/devices/{operatorId}` — 그 기기에 준 토큰과 거둔 결과. 남의 기기를 보는 관리자에게는 도구 이름이 없다.
 //!
 //! 아래 둘은 거꾸로 **오퍼레이터를 거친 에이전트 턴**만 받는다. 에이전트의 도구로는 열지 않는다.
@@ -399,7 +399,7 @@ pub async fn set_use(
                 };
                 audit(&st, &parts, &me, action, &provider).await;
             }
-            StatusCode::NO_CONTENT.into_response()
+            no_store(StatusCode::OK, json!({ "changed": changed }))
         }
         Err(e) => fail(e.into()),
     }

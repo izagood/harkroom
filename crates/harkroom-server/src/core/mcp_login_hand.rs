@@ -339,6 +339,7 @@ pub fn stop_device(operator_id: &str, by: &str) {
 ///
 /// 연결보다 **먼저** 켤 수 있다 — 켜면 기기들이 옛 로그인을 지우고 알려 오고([`device_cleared`]), 연결이 없는 동안 토큰은 `Relogin` 으로 거절된다.
 /// 기기 로그인으로 저절로 돌아가지 않는다. 새로 켤 때마다 기기들에 다시 묻는다.
+/// 끌 때는 지운 기록을 남긴다 — 로그인을 그만둔 사람에게 어느 기기의 로그인이 이미 지워졌는지 알린다.
 pub async fn set_use(
     c: &mut PgConnection,
     owner: &str,
@@ -356,7 +357,7 @@ pub async fn set_use(
         .execute(&mut *c)
         .await?;
     let changed = r.rows_affected() > 0;
-    if changed {
+    if changed && on {
         sqlx::query(
             "delete from mcp_login_device d using operator o \
               where o.id = d.operator_id and o.owner_account_id = $1::uuid and d.provider = $2",
@@ -383,7 +384,8 @@ pub async fn moved_for(pool: &sqlx::PgPool, operator_id: &str) -> sqlx::Result<S
     .await
 }
 
-/// 기기가 옛 로그인을 지웠다고 알렸다. `accepted` 가 비었으면 지울 것이 없었다. 주인이 그 도구를 서버 로그인으로 쓸 때만 적는다.
+/// 기기가 옛 로그인을 지웠다고 알렸다. `accepted` 가 비었으면 지울 것이 없었다.
+/// 주인이 그 사이 서버 로그인을 껐어도 적는다 — 끄기 전에 물은 기기가 뒤늦게 지울 수 있다. 다음에 켜면 비운다.
 /// 되풀이 온 「지울 것이 없었다」가 앞에서 적은 취소 결과를 지우지 않는다.
 pub async fn device_cleared(
     pool: &sqlx::PgPool,
@@ -393,7 +395,7 @@ pub async fn device_cleared(
 ) -> sqlx::Result<()> {
     sqlx::query(
         "insert into mcp_login_device(operator_id, provider, accepted) \
-         select o.id, u.provider, $3 from operator o join mcp_login_use u on u.owner_account_id = o.owner_account_id and u.provider = $2 \
+         select o.id, $2, $3 from operator o \
           where o.id = $1::uuid and o.revoked_at is null \
          on conflict (operator_id, provider) do update \
             set accepted = coalesce(excluded.accepted, mcp_login_device.accepted), cleared_at = now()",
