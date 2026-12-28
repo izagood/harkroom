@@ -175,8 +175,8 @@ describe('Profile — 러너 버전', () => {
     render(<Profile accountId={MINE} onClose={vi.fn()} />);
 
     const dialog = await screen.findByRole('dialog', { name: 'mine 프로필' });
-    await waitFor(() => expect(dialog.textContent).toContain('0.1.6 (오퍼레이터 0.1.15)'));
-    expect(dialog.textContent).toContain('뒤처진');
+    await waitFor(() => expect(dialog.textContent).toContain('0.1.6 (기기 0.1.15)'));
+    expect(dialog.textContent).toContain('기기보다 낮은 버전');
     expect(screen.queryByRole('button', { name: /재기동/ })).toBeNull();
   });
 
@@ -187,8 +187,8 @@ describe('Profile — 러너 버전', () => {
     render(<Profile accountId={MINE} onClose={vi.fn()} />);
 
     const dialog = await screen.findByRole('dialog', { name: 'mine 프로필' });
-    await waitFor(() => expect(dialog.textContent).toContain('0.1.15 (오퍼레이터 0.1.15)'));
-    expect(dialog.textContent).not.toContain('뒤처진');
+    await waitFor(() => expect(dialog.textContent).toContain('0.1.15 (기기 0.1.15)'));
+    expect(dialog.textContent).not.toContain('기기보다 낮은 버전');
   });
 
   it('오퍼레이터 버전을 모르면(띄운 기기 모름·버전 없음) 뒤처졌다고 하지 않는다 — 앱 버전으로 물러서지 않는다', async () => {
@@ -205,8 +205,8 @@ describe('Profile — 러너 버전', () => {
       render(<Profile accountId={MINE} onClose={vi.fn()} />);
       const dialog = await screen.findByRole('dialog', { name: 'mine 프로필' });
       await waitFor(() => expect(dialog.textContent).toContain('0.1.6'));
-      expect(dialog.textContent).not.toContain('오퍼레이터 0.1');
-      expect(dialog.textContent).not.toContain('뒤처진');
+      expect(dialog.textContent).not.toContain('기기 0.1');
+      expect(dialog.textContent).not.toContain('기기보다 낮은 버전');
       cleanup();
     }
   });
@@ -218,6 +218,6 @@ describe('Profile — 러너 버전', () => {
 
     const dialog = await screen.findByRole('dialog', { name: 'mine 프로필' });
     await waitFor(() => expect(dialog.textContent).toContain('버전을 모른다'));
-    expect(dialog.textContent).not.toContain('뒤처진');
+    expect(dialog.textContent).not.toContain('기기보다 낮은 버전');
   });
 });
