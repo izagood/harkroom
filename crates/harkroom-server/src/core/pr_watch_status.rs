@@ -162,7 +162,7 @@ const MERGE_STATES: &[&str] = &[
 ];
 
 /// 필수 체크가 모두 통과해 머지할 수 있는 상태인가(`UNSTABLE` 은 필수가 아닌 체크만 안 끝났거나 실패한 것이다).
-fn mergeable(state: &str) -> bool {
+pub(crate) fn mergeable(state: &str) -> bool {
     matches!(state, "CLEAN" | "HAS_HOOKS" | "UNSTABLE")
 }
 
@@ -381,7 +381,7 @@ pub fn next_state(until: &str, head: &str, sum: &Status) -> Option<&'static str>
 }
 
 /// 실패로 끝난 결론인가 — 줄의 「실패」 수([`line`])와 같은 기준이다.
-fn failed(conclusion: &str) -> bool {
+pub(crate) fn failed(conclusion: &str) -> bool {
     CONCLUDED.contains(&conclusion) && !matches!(conclusion, "SUCCESS" | "NEUTRAL" | "SKIPPED")
 }
 
