@@ -154,6 +154,15 @@ describe('AgentExecCredentials', () => {
     expect(names('login a')).toEqual(['○mac-a이 기기', '●linux-b']);
     expect(card('login a').getAllByTestId('device-chip-why').map((x) => x.textContent)).toEqual(['mac-a: 다른 기기의 연결이다']);
     expect(names('team key')).toEqual(['✓mac-a· 에이전트 도는 중이 기기']);
+    // 기기가 꺼지면 끊기기 전에 받은 「도는 중」을 그대로 두지 않는다.
+    cleanup();
+    api.operators = vi.fn(async () => [
+      { id: 'op-1', name: 'mac-a', label: null, ownerAccountId: 'u1', online: false, lastSeenAt: null },
+      { id: 'op-2', name: 'linux-b', label: null, ownerAccountId: 'u1', online: true },
+    ] as unknown as OperatorView[]);
+    render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit />);
+    await screen.findAllByTestId('pool-card');
+    expect(names('team key')).toEqual(['○mac-a· 연결 끊김']);
   });
 
   it('P3 — 기기 상태를 싣는 서버면 풀 줄을 접힌 풀 카드로 그리고, 「이 기기」는 에이전트가 도는 기기, 로그아웃 까닭은 한 줄로 보인다', async () => {

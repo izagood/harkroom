@@ -77,10 +77,40 @@ describe('실패 카드의 AI 서비스 오류', () => {
     expect(screen.getByTestId('harness-error').textContent).not.toContain('저절로');
   });
 
+  it.each(['canceled', 'provider_lane', 'account_gate', 'slow_start', 'folder_trust'])('표지 %s 가 붙으면 본문을 숨기지 않는다', (code) => {
+    const m = fail(BODY, REASON);
+    const failure = (m.meta as { failure: object }).failure;
+    expect(bodyRepeatsHarnessError({ ...m, meta: { kind: 'failure', failure: { ...failure, code } } } as MessageRow)).toBe(false);
+  });
+
+  it.each([
+    ['API Error: 529 Overloaded', ''],
+    ["You've hit your session limit", '급하면 다른 AI 연결을 쓴다. '],
+  ])('%s: 저절로 다시 시도할 때는 다시 부르라고 하지 않는다', (raw, todo) => {
+    const reason = `harness API 에러: ${raw}`;
+    const { unmount } = render(<MessageItem message={fail(`(답하지 못하고 끝나 다시 시도합니다 — 1회째, 원인: ${reason})`, reason)} />);
+    expect(screen.getByTestId('harness-error').querySelectorAll('p')[1]!.textContent).toBe(`${todo}조금 뒤 저절로 다시 시도한다.`);
+    unmount();
+    render(<MessageItem message={fail('못 했다', reason)} />);
+    expect(screen.getByTestId('harness-error').textContent).toMatch(/다시 부[르른]/);
+  });
+
   it('다른 실패의 까닭은 적힌 그대로다', () => {
     render(<MessageItem message={fail('못 했다', '서버가 허가를 주지 않았다')} />);
     expect(screen.queryByTestId('harness-error')).toBeNull();
     expect(screen.getByText('서버가 허가를 주지 않았다')).toBeTruthy();
+  });
+});
+
+describe('이름줄', () => {
+  it('지운 에이전트는 난수 이름 대신 지웠다고 적는다', () => {
+    const gone = { ...acc('gone', 'deleted-6e73a89f', 'agent'), deleted: true };
+    useActiveStore.getState().set({ accounts: { gone } });
+    render(<MessageItem message={msg('m-g', 'c1', 3, '안녕', 'gone')} onOpenProfile={() => {}} />);
+    const name = screen.getByTestId('author-name');
+    expect(name.textContent).toBe('지운 에이전트');
+    expect(name.getAttribute('aria-label')).not.toContain('deleted-');
+    expect(name.className).toContain('text-left');
   });
 });
 
