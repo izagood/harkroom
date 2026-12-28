@@ -7,6 +7,7 @@ mod common;
 use harkroom_server::core::decide_approve::{ApproveArgs, ApproveOutcome, decide_approve};
 use harkroom_server::core::decide_core::{DenyArgs, DenyOutcome, decide_deny};
 use harkroom_server::core::decide_stage::{self as ds, Use};
+use harkroom_server::core::readiness::Gate;
 use harkroom_server::core::{grant_key, switches, use_grant_revoke};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -198,6 +199,11 @@ impl Env {
 
     /// `by` 가 준 명령 승인이 `principal` 의 턴에서 통하나. 쓰지 않고 되돌린다.
     async fn command_works(&self, by: &str, single: bool, principal: &str) -> bool {
+        self.command_works_in(Gate::Open, by, single, principal)
+            .await
+    }
+
+    async fn command_works_in(&self, gate: Gate, by: &str, single: bool, principal: &str) -> bool {
         let lease = self.lease(principal).await;
         let thread = self.message().await;
         sqlx::query(
@@ -215,7 +221,7 @@ impl Env {
         let find: &'static str = Box::leak(
             format!(
                 "with t as ({}) select t.id::text from t",
-                ds::swap(&fragment("grant_match_command"), Use::Command)
+                ds::pick_in(gate, fragment("grant_match_command").leak(), Use::Command)
             )
             .into_boxed_str(),
         );
@@ -323,6 +329,63 @@ async fn an_old_range_is_stage_one_and_off_keeps_the_old_answer() {
     assert!(e.may(&e.carl, "tool", "approve", &e.bob).await);
 }
 
+/// 켜졌지만 권한 확인이 끝나지 않았으면 단계가 있어도 소유자만 정하고, 소유자가 준 명령 승인만 통한다.
+#[tokio::test]
+async fn only_the_owner_decides_until_the_check_passes() {
+    let Some(e) = env().await else { return };
+    e.stage(&e.bob, 3).await;
+    let role = format!("ds_none_{}", std::process::id());
+    for q in [
+        format!("create role {role} login password 'x'"),
+        format!("grant usage on schema public to {role}"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(q))
+            .execute(&e.pool)
+            .await
+            .unwrap();
+    }
+    let opts = e.pool.connect_options().as_ref().clone();
+    let none = PgPool::connect_with(opts.username(&role).password("x"))
+        .await
+        .unwrap();
+    for (switch, passes, bobs, gate) in [
+        ("off", false, true, Gate::Off),
+        ("on", false, false, Gate::Waiting),
+        ("on", true, true, Gate::Open),
+    ] {
+        let read = if passes { &e.pool } else { &none };
+        assert_eq!(ds::check(read, &e.pool).await.unwrap().is_empty(), passes);
+        e.switch(switch).await;
+        assert_eq!(ds::gate(&e.agent), gate);
+        for option in ["approve_once", "approve"] {
+            let kind = if option == "approve" {
+                "tool"
+            } else {
+                "command"
+            };
+            assert_eq!(e.may(&e.bob, kind, option, &e.bob).await, bobs, "{gate:?}");
+            assert!(e.may(&e.alice, kind, option, &e.bob).await, "{gate:?}");
+        }
+        assert_eq!(e.may_deny(&e.bob, &e.bob).await, bobs, "{gate:?}");
+        assert!(e.may_deny(&e.alice, &e.bob).await, "{gate:?}");
+        for single in [true, false] {
+            assert_eq!(
+                e.command_works_in(gate, &e.bob, single, &e.bob).await,
+                bobs,
+                "{gate:?}"
+            );
+            assert!(e.command_works_in(gate, &e.alice, single, &e.bob).await);
+        }
+    }
+    none.close().await;
+    for q in [format!("drop owned by {role}"), format!("drop role {role}")] {
+        sqlx::query(sqlx::AssertSqlSafe(q))
+            .execute(&e.pool)
+            .await
+            .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn the_owner_decides_for_a_disabled_agent() {
     let Some(e) = env().await else { return };
@@ -401,7 +464,7 @@ async fn a_merge_approval_works_only_for_the_approvers_work() {
                 &[&e.agent, &e.ch, &thread, by],
             )
             .await;
-            let hit: Option<String> = sqlx::query_scalar(ds::approval_sql(FIND))
+            let hit: Option<String> = sqlx::query_scalar(ds::approval_sql(Gate::Open, FIND))
                 .bind(&e.agent)
                 .bind("repo:a/b")
                 .bind(7_i64)

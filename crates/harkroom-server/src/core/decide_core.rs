@@ -19,6 +19,7 @@
 use super::ask::{read_ask_meta, read_ask_row};
 use super::decide_stage::{self, Need};
 use super::msg_read::is_uuid;
+use super::readiness::Gate;
 use serde_json::Value;
 use sqlx::PgConnection;
 use std::sync::OnceLock;
@@ -168,8 +169,8 @@ pub async fn may_decide_for_locked(
     channel: Option<&str>,
     need: Need<'_>,
 ) -> sqlx::Result<Verdict> {
-    let staged = decide_stage::on(agent).then_some(need);
-    decide_with(conn, agent, actor, channel, Checks::default(), staged).await
+    let by = By::now(agent, need);
+    decide_with(conn, agent, actor, channel, Checks::default(), by).await
 }
 
 /// 같은 판정을 **잠그지 않고** 한다 — `GET /agents/{id}/decide-check`(C3b-3d)가 버튼을 그릴지 볼 때만 쓴다.
@@ -185,8 +186,28 @@ pub async fn may_decide_for_unlocked(
         lock: false,
         ..Checks::default()
     };
-    let staged = decide_stage::on(agent).then_some(need);
-    decide_with(conn, agent, actor, channel, checks, staged).await
+    let by = By::now(agent, need);
+    decide_with(conn, agent, actor, channel, checks, by).await
+}
+
+/// 소유자가 아닌 사람을 무엇으로 보나.
+enum By<'a> {
+    /// 에이전트의 범위(단계로 정하지 않는다).
+    Scope,
+    /// 보지 않는다 — 소유자만 정한다(단계를 아직 읽을 수 없다).
+    Nobody,
+    /// 단계와 시킨 사람.
+    Stage(Need<'a>),
+}
+
+impl<'a> By<'a> {
+    fn now(agent: &str, need: Need<'a>) -> Self {
+        match decide_stage::gate(agent) {
+            Gate::Off => By::Scope,
+            Gate::Waiting => By::Nobody,
+            Gate::Open => By::Stage(need),
+        }
+    }
 }
 
 #[cfg(feature = "breakage-tests")]
@@ -197,7 +218,7 @@ pub async fn may_decide_for_with(
     channel: Option<&str>,
     checks: Checks,
 ) -> sqlx::Result<Verdict> {
-    decide_with(conn, agent, actor, channel, checks, None).await
+    decide_with(conn, agent, actor, channel, checks, By::Scope).await
 }
 
 async fn decide_with(
@@ -206,11 +227,10 @@ async fn decide_with(
     actor: &str,
     channel: Option<&str>,
     checks: Checks,
-    // 단계로 정하는 에이전트면 `Some` — 옛 범위 대신 단계와 시킨 사람을 본다.
-    staged: Option<Need<'_>>,
+    by: By<'_>,
 ) -> sqlx::Result<Verdict> {
     if checks.lock {
-        if staged.is_some() {
+        if matches!(by, By::Stage(_)) {
             decide_stage::lock_shared(conn).await?;
         }
         lock_basis(conn, agent, actor, channel).await?;
@@ -247,6 +267,9 @@ async fn decide_with(
             scope: Some(shown),
         });
     }
+    if matches!(by, By::Nobody) {
+        return no();
+    }
     let switch_off = checks.switch && !user_decide;
     let guest = checks.guest && actor_role.as_deref() == Some("guest");
     let Some(ch) = channel else { return no() };
@@ -261,7 +284,7 @@ async fn decide_with(
     if seen.flatten() != Some(true) {
         return no();
     }
-    let passes = if let Some(need) = staged {
+    let passes = if let By::Stage(need) = by {
         need.asked_by(actor) && decide_stage::stage_in(conn, agent, actor, ch).await? >= need.stage
     } else if !checks.scope {
         true
@@ -1068,7 +1091,7 @@ pub(crate) async fn card_asker_if_staged(
     agent: &str,
     request: &str,
 ) -> sqlx::Result<Option<String>> {
-    if !decide_stage::on(agent) {
+    if decide_stage::gate(agent) != Gate::Open {
         return Ok(None);
     }
     decide_stage::card_asker(conn, request).await

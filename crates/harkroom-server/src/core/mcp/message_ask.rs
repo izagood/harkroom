@@ -1162,7 +1162,7 @@ async fn merge_denial_answer(
     denial: &str,
     (cause, turn, operator): (Option<&str>, Option<&str>, bool),
 ) -> Option<String> {
-    use crate::core::grant_key;
+    use crate::core::{grant_key, readiness::Gate};
     let missing = crate::write::missing_in(read, MERGE_DENIAL_ASK_READ_PRIVILEGES, &[])
         .await
         .ok()?;
@@ -1185,8 +1185,9 @@ async fn merge_denial_answer(
         .await
         .ok()?;
     let owner = owner?; // `not_agent` 는 TS 가 답한다.
-    // 허가를 시킨 사람별로 가르면 기다리는 카드도 같은 사람의 것만 보고, 새 카드에 그 사람을 적는다.
-    let asker: Option<Option<String>> = if grant_key::on(&me.id) {
+    // 허가를 시킨 사람별로 가르면 기다리는 카드도 같은 사람의 것만 보고, 새 카드에 그 사람을 적는다. 그 칸을 아직
+    // 확인하지 못했으면 적지 않는다 — 이 카드의 선택지는 7일 허가 줄을 쓰지 않는다.
+    let asker: Option<Option<String>> = if grant_key::gate(&me.id) == Gate::Open {
         let turn = cause.filter(|_| operator);
         Some(
             grant_key::turn_principal(read, grant_key::Kind::Merge, &me.id, turn, None)

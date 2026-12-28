@@ -27,6 +27,7 @@
 use super::grant_reads::through_operator;
 use super::merge_approval_peek::str_len_ok;
 use super::msg_read::is_uuid;
+use super::readiness::Gate;
 use crate::auth::RequireAccount;
 use crate::directory::json_err;
 use axum::extract::{ConnectInfo, Request, State};
@@ -896,7 +897,8 @@ async fn report_failed(
             super::channels::frag("repo_grant_for")
         )
     });
-    let keyed = super::grant_key::on(agent);
+    let key = super::grant_key::gate(agent);
+    let keyed = key == Gate::Open;
     let mut q = sqlx::query_scalar(super::grant_key::merge_read(agent, grant_sql, keyed))
         .bind(agent)
         .bind(vec![scope.clone(), format!("repo:{owner}/*")])
@@ -906,7 +908,11 @@ async fn report_failed(
     if keyed {
         q = q.bind(super::grant_key::merge_asker(w, &lease_id, agent).await?);
     }
-    let grant_by: Option<Option<String>> = q.fetch_optional(w).await?;
+    let grant_by: Option<Option<String>> = if key == Gate::Waiting {
+        None
+    } else {
+        q.fetch_optional(w).await?
+    };
     let used: Option<(String, String, bool, Vec<String>)> = sqlx::query_as(USED_APPROVAL_SQL)
         .bind(&lease_id)
         .bind(&scope)
@@ -2278,12 +2284,11 @@ async fn checks_allow(
         return Ok(None);
     };
     let by_human = lease.cause_by_human();
-    let staged = super::decide_stage::on(agent);
-    let mut find = sqlx::query_scalar(if staged {
-        super::decide_stage::approval_sql(APPROVAL_EXISTS_SQL)
-    } else {
-        APPROVAL_EXISTS_SQL
-    })
+    let stage = super::decide_stage::gate(agent);
+    let mut find = sqlx::query_scalar(super::decide_stage::approval_sql(
+        stage,
+        APPROVAL_EXISTS_SQL,
+    ))
     .bind(agent)
     .bind(&scope)
     .bind(number)
@@ -2292,7 +2297,7 @@ async fn checks_allow(
     .bind(root)
     .bind(now)
     .bind(by_human);
-    if staged {
+    if stage == Gate::Open {
         find = find.bind(&lease.id);
     }
     let approval: bool = find.fetch_one(pool).await?;
@@ -2300,20 +2305,16 @@ async fn checks_allow(
         let Some(st) = approve else {
             return Ok(None);
         };
-        let mut find = sqlx::query_as(if staged {
-            super::decide_stage::approval_sql(APPROVAL_PEEK_SQL)
-        } else {
-            APPROVAL_PEEK_SQL
-        })
-        .bind(agent)
-        .bind(&scope)
-        .bind(number)
-        .bind(g("headSha"))
-        .bind(channel)
-        .bind(root)
-        .bind(now)
-        .bind(by_human);
-        if staged {
+        let mut find = sqlx::query_as(super::decide_stage::approval_sql(stage, APPROVAL_PEEK_SQL))
+            .bind(agent)
+            .bind(&scope)
+            .bind(number)
+            .bind(g("headSha"))
+            .bind(channel)
+            .bind(root)
+            .bind(now)
+            .bind(by_human);
+        if stage == Gate::Open {
             find = find.bind(&lease.id);
         }
         let row: Option<ApprovalRow> = find.fetch_optional(&st.write).await?;
@@ -2344,7 +2345,8 @@ async fn checks_allow(
         .split_once('/')
         .map_or("", |(o, _)| o);
     type GrantRow = (Option<String>, String, Option<String>, Option<bool>);
-    let keyed = super::grant_key::on(agent);
+    let key = super::grant_key::gate(agent);
+    let keyed = key == Gate::Open;
     let mut q = sqlx::query_as(super::grant_key::merge_read(agent, grant_sql, keyed))
         .bind(agent)
         .bind(vec![scope.clone(), format!("repo:{owner}/*")])
@@ -2354,7 +2356,11 @@ async fn checks_allow(
     if keyed {
         q = q.bind(super::grant_key::merge_asker(pool, &lease.id, agent).await?);
     }
-    let grant: Option<GrantRow> = q.fetch_optional(pool).await?;
+    let grant: Option<GrantRow> = if key == Gate::Waiting {
+        None
+    } else {
+        q.fetch_optional(pool).await?
+    };
     let no_grant = grant.is_none();
     let Some((Some(granted_by), grant_scope, granted_at, allow_agent)) = grant else {
         if card && no_grant {

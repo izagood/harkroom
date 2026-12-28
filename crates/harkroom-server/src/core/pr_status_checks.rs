@@ -12,6 +12,7 @@
 //! - TS 의 `now`(JS `new Date()`)는 DB 시계(ms 로 자름)로 본다 — `merge_checks.rs` 와 같다.
 //! - fail-closed: 쓰기 풀에 [`PR_STATUS_CHECKS_PRIVILEGES`] 가 다 있을 때만 `main.rs` 가 붙인다 — 아니면 TS 에 남는다.
 use super::msg_read::is_uuid;
+use super::readiness::Gate;
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_err};
 use crate::write::{AuditEntry, record_audit};
@@ -94,7 +95,11 @@ pub(crate) async fn has_grant(
         .and_then(|s| s.split_once('/'))
         .map_or("", |(o, _)| o);
     // 머지 허가만 시킨 사람으로 가른다 — 읽기 허가 줄에는 시킨 사람을 적을 수 없다.
-    let keyed = cap == "repo.merge" && super::grant_key::on(agent);
+    let keyed = cap == "repo.merge"
+        && match super::grant_key::gate(agent) {
+            Gate::Waiting => return Ok(false),
+            g => g == Gate::Open,
+        };
     let mut q =
         sqlx::query_scalar::<_, i32>(super::grant_key::merge_read(agent, grant_sql(), keyed))
             .bind(agent)

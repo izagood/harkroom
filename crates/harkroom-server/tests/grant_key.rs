@@ -12,6 +12,7 @@ use harkroom_server::core::decide_approve::{
     UPSERT_MERGE_GRANT_BY_USER, UPSERT_TOOL_GRANT, UPSERT_TOOL_GRANT_BY_USER, decide_approve,
 };
 use harkroom_server::core::grant_reads::tool_allows;
+use harkroom_server::core::readiness::Gate;
 use harkroom_server::core::{account_grants_expired, grant_key, switches};
 use harkroom_server::trust_proxy::TrustProxy;
 use http_body_util::BodyExt;
@@ -23,6 +24,11 @@ use std::sync::Arc;
 const NARROW_PKEY: [&str; 2] = [
     "alter table account_grant drop constraint account_grant_pkey",
     "alter table account_grant add constraint account_grant_pkey primary key (account_id, capability, scope)",
+];
+const WIDE_PKEY: [&str; 2] = [
+    "alter table account_grant drop constraint account_grant_pkey",
+    "alter table account_grant add constraint account_grant_pkey \
+     primary key (account_id, capability, scope, principal_id, repo, repo_path)",
 ];
 /// 앞 릴리스 서버의 저장 문장 꼴.
 const OLD_UPSERT: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause) \
@@ -118,7 +124,7 @@ impl Env {
     /// 마이그레이션이 만든 기본 키로 켤 수 있다.
     async fn ready(&self) {
         assert_eq!(
-            grant_key::check(&self.pool).await.unwrap(),
+            grant_key::check(&self.pool, &self.pool).await.unwrap(),
             Vec::<String>::new()
         );
     }
@@ -143,6 +149,11 @@ impl Env {
     }
     /// `principal` 이 시킨 턴이 요청을 내고(시킨 사람은 임대에서 적는다) 소유자가 7일 승인한다.
     async fn approve(&self, principal: &str) {
+        let out = self.press(principal).await;
+        assert!(matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
+    }
+    /// [`Self::approve`] 의 누름과 그 답.
+    async fn press(&self, principal: &str) -> ApproveOutcome {
         let cause = self.turn(principal).await;
         let card = one(
             &self.pool,
@@ -165,7 +176,7 @@ impl Env {
         )
         .await
         .unwrap();
-        let out = decide_approve(
+        decide_approve(
             &self.pool,
             ApproveArgs {
                 agent_id: &self.agent,
@@ -180,8 +191,33 @@ impl Env {
             },
         )
         .await
-        .unwrap();
-        assert!(matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
+        .unwrap()
+    }
+    /// 소유자가 설정 화면에서 허가를 준다 — 답의 상태.
+    async fn give(&self, cap: &str, scope: &str, days: &str) -> u16 {
+        let until = one(
+            &self.pool,
+            "select to_char((now() + $1::interval) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\".000Z\"')",
+            &[days],
+        )
+        .await;
+        let body = json!({ "capability": cap, "scope": scope, "expiresAt": until });
+        put_grants(
+            State(Arc::new(AccountGrantGiveState {
+                write: self.pool.clone(),
+                trust: Arc::new(TrustProxy::None),
+            })),
+            self.as_alice(),
+            Path(self.agent.clone()),
+            ConnectInfo("127.0.0.1:9".parse().unwrap()),
+            axum::http::Request::put("/")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .status()
+        .as_u16()
     }
     /// (이 턴에 싣는 규칙, 모든 채널의 합).
     async fn rules(&self, cause: &str) -> (Value, Value) {
@@ -276,9 +312,9 @@ async fn env() -> Option<Env> {
     })
 }
 
-/// 293 앞의 스키마: 옛 문장도 새 문장도 돌고, 스위치만 켜서는 갈리지 않는다.
+/// 293 앞의 스키마: 꺼져 있으면 옛 문장도 새 문장도 돈다. 켜면 기본 키를 확인할 때까지 7일을 주지도 싣지도 않고, 확인되면 갈린다.
 #[tokio::test]
-async fn narrow_key_keeps_everything_as_it_was() {
+async fn seven_day_grants_wait_for_the_wide_key() {
     let Some(e) = env().await else { return };
     let scope = e.scope();
     for q in NARROW_PKEY {
@@ -287,15 +323,71 @@ async fn narrow_key_keeps_everything_as_it_was() {
     exec(&e.pool, OLD_UPSERT, &[&e.agent, &scope, &e.alice])
         .await
         .unwrap();
-    let missing = grant_key::check(&e.pool).await.unwrap();
+    let every = std::time::Duration::from_millis(100);
+    let missing = grant_key::check(&e.pool, &e.pool).await.unwrap();
     assert_eq!(missing.len(), 1, "{missing:?}");
     assert!(missing[0].starts_with("account_grant_pkey"));
-    e.switch("on").await;
-    assert!(!grant_key::on(&e.agent));
+    grant_key::watch(e.pool.clone(), e.pool.clone(), every).await;
+    let (yes, no) = ((json!([RULE]), json!([RULE])), (json!([]), json!([])));
+    let turns = [
+        e.turn(&e.alice).await,
+        e.turn(&e.bob).await,
+        e.turn("").await,
+    ];
+    assert_eq!(grant_key::gate(&e.agent), Gate::Off);
     e.approve(&e.bob).await;
     assert_eq!(e.owners().await, vec![grant_key::UNSET.to_owned()]);
-    let t = e.turn(&e.bob).await;
-    assert_eq!(e.rules(&t).await, (json!([RULE]), json!([RULE])));
+    for t in &turns {
+        assert_eq!(e.rules(t).await, yes);
+    }
+
+    e.switch("on").await;
+    assert_eq!(grant_key::gate(&e.agent), Gate::Waiting);
+    for t in &turns {
+        assert_eq!(e.rules(t).await, no);
+    }
+    exec(
+        &e.pool,
+        "delete from account_grant where account_id = $1::uuid",
+        &[&e.agent],
+    )
+    .await
+    .unwrap();
+    let out = e.press(&e.bob).await;
+    assert!(
+        matches!(
+            out,
+            ApproveOutcome::Refused {
+                code: "not_grantable",
+                ..
+            }
+        ),
+        "{out:?}"
+    );
+    for (cap, scope) in [
+        ("tool.allow", scope.as_str()),
+        ("repo.merge", "repo:acme/x"),
+    ] {
+        assert_eq!(e.give(cap, scope, "7 days").await, 409, "{cap}");
+    }
+    assert!(e.owners().await.is_empty());
+    // 다른 허가는 그대로 준다.
+    assert_eq!(e.give("repo.read", "repo:acme/x", "7 days").await, 200);
+
+    for q in WIDE_PKEY {
+        exec(&e.pool, q, &[]).await.unwrap();
+    }
+    for _ in 0..100 {
+        if grant_key::gate(&e.agent) == Gate::Open {
+            break;
+        }
+        tokio::time::sleep(every).await;
+    }
+    assert_eq!(grant_key::gate(&e.agent), Gate::Open);
+    e.approve(&e.bob).await;
+    assert_eq!(e.owners().await, vec![e.bob.clone()]);
+    assert_eq!(e.rules(&turns[1]).await, yes);
+    assert_eq!(e.rules(&turns[0]).await, no);
 }
 
 /// 위치·시킨 사람이 다르면 다른 줄이고, 칸은 정한 허가에 정한 꼴·길이로만 적힌다.
@@ -516,7 +608,7 @@ async fn two_people_hold_the_same_rule() {
     // 켜기 전의 줄은 표지 값이다 — 켜면 아무 턴에도 맞지 않는다.
     e.approve(&e.alice).await;
     e.switch("on").await;
-    assert!(grant_key::on(&e.agent));
+    assert_eq!(grant_key::gate(&e.agent), Gate::Open);
     let (ta, tb, tx) = (
         e.turn(&e.alice).await,
         e.turn(&e.bob).await,
@@ -1460,31 +1552,7 @@ async fn merge_grants_from_settings_and_leftover_rows() {
         .await
         .unwrap()
     };
-    let give = Arc::new(AccountGrantGiveState {
-        write: e.pool.clone(),
-        trust: Arc::new(TrustProxy::None),
-    });
-    let put = async |days: &'static str| {
-        let until = one(
-            &e.pool,
-            "select to_char((now() + $1::interval) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\".000Z\"')",
-            &[days],
-        )
-        .await;
-        let body = json!({ "capability": "repo.merge", "scope": REPO, "expiresAt": until });
-        let r = put_grants(
-            State(give.clone()),
-            e.as_alice(),
-            Path(e.agent.clone()),
-            ConnectInfo("127.0.0.1:9".parse().unwrap()),
-            axum::http::Request::put("/")
-                .header("content-type", "application/json")
-                .body(axum::body::Body::from(body.to_string()))
-                .unwrap(),
-        )
-        .await;
-        assert_eq!(r.status(), 200);
-    };
+    let put = async |days: &str| assert_eq!(e.give("repo.merge", REPO, days).await, 200);
     e.switch("on").await;
     put("7 days").await;
     assert_eq!(rows().await, [(e.alice.clone(), e.alice.clone(), true)]);

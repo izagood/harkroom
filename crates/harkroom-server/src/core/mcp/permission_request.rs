@@ -15,6 +15,7 @@ use super::tools::err;
 use crate::auth::Account;
 use crate::core::cause_link::MODEL_ID_MAX;
 use crate::core::channels::is_uuid;
+use crate::core::readiness::Gate;
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -961,6 +962,10 @@ const ASK_EXACT_COMMAND: &str = "a tool rule would not reach this turn: it did n
 const ASK_WITHOUT_PLACE: &str = "this command runs code from files in the folder it runs in, and a 7-day rule could not be tied to one folder — \
      request kind \"command\" with the exact command line instead";
 
+/// 7일 허가를 쓸 준비가 끝나지 않은 서버의 도구 규칙 요청에 하는 답.
+const ASK_NOT_READY: &str = "7-day rules are not available on this server yet — \
+     request kind \"command\" with the exact command line instead";
+
 fn refusal(code: &'static str) -> String {
     match code {
         "org_wide" => err(
@@ -986,7 +991,7 @@ pub async fn accept(
     command_files: &crate::core::permission_command::Header,
     place: Option<&crate::core::grant_place::Place>,
 ) -> Option<String> {
-    use crate::core::decide_stage::{Use, pick};
+    use crate::core::decide_stage::{Use, gate as gate_of_stage, pick, pick_in};
     use crate::core::msg_post::{iso_ms, now_ms};
     use crate::core::permission_card as pc;
     use crate::core::permission_command as pcmd;
@@ -1125,7 +1130,13 @@ pub async fn accept(
     let thread = args.get("threadRootId")?.as_str()?;
     // 허가를 시킨 사람별로 가르는가 — 켜져 있으면 그 사람의 줄만 「이미 허가됨」이고(7일 도구·머지 허가), 기다리는 요청도 그 사람의 것만
     // 보며, 새 요청과 카드에 그 사람을 적는다.
-    let by_principal = !matches!(a.kind, Kind::Scope) && crate::core::grant_key::on(&me.id);
+    // 그 칸을 아직 확인하지 못했으면(`waiting`) 읽지도 적지도 않고, 7일은 있던 것도 없는 것으로 보며 새로 내놓지 않는다.
+    let gate = if matches!(a.kind, Kind::Scope) {
+        Gate::Off
+    } else {
+        crate::core::grant_key::gate(&me.id)
+    };
+    let (by_principal, waiting) = (gate == Gate::Open, gate == Gate::Waiting);
     let key = if a.kind == Kind::Merge {
         crate::core::grant_key::Kind::Merge
     } else {
@@ -1148,7 +1159,8 @@ pub async fn accept(
     let live: Option<Option<i64>> = if scope_ready.is_some() {
         None
     } else if files.is_some() {
-        let sql = pick(&me.id, command_live_sql(), Use::CommandAsker);
+        let stage = gate_of_stage(&me.id);
+        let sql = pick_in(stage, command_live_sql(), Use::CommandAsker);
         let mut q = sqlx::query_scalar(sql)
             .bind(&me.id)
             .bind(a.channel_id)
@@ -1156,7 +1168,7 @@ pub async fn accept(
             .bind(&target)
             .bind(&now_iso)
             .bind(digests.as_deref());
-        if !std::ptr::eq(sql, command_live_sql()) {
+        if stage == Gate::Open {
             // 승인을 쓸 때([`Use::Command`])와 같은 칸으로 찾는다 — 다르면 「이미 허가됨」이라 답한 명령이 막힌다.
             q = q.bind(
                 crate::core::grant_key::command_asker(
@@ -1170,6 +1182,8 @@ pub async fn accept(
             );
         }
         q.fetch_optional(read).await.ok()?
+    } else if waiting {
+        None
     } else {
         let mut q = sqlx::query_scalar(if by_principal {
             pick(&me.id, live_grant_of_principal_sql(), Use::Principal)
@@ -1330,9 +1344,10 @@ pub async fn accept(
         return Some(err("work_not_open", crate::core::card_work::NOT_REACHABLE));
     }
     // 사람에게서 이어지지 않은 턴에는 오래 가는 도구 허가가 실리지 않는다 — 카드에는 [이번 턴만]을 두고, 그것을 적을 위임장이 없으면 세우지 않는다.
-    // 위치에 묶지 못하는 도구 규칙도 같다.
+    // 위치에 묶지 못하는 도구 규칙과, 7일을 쓸 준비가 끝나지 않은 때도 같다.
     let turn_only = a.kind == Kind::Tool
-        && (matches!(placed, Some(Err(_)))
+        && (waiting
+            || matches!(placed, Some(Err(_)))
             || crate::core::tool_work_judge::starter(
                 &me.id,
                 cause.filter(|_| operator),
@@ -1345,6 +1360,8 @@ pub async fn accept(
             "ask_exact_command",
             if matches!(placed, Some(Err(_))) {
                 ASK_WITHOUT_PLACE
+            } else if waiting {
+                ASK_NOT_READY
             } else {
                 ASK_EXACT_COMMAND
             },
@@ -1392,7 +1409,7 @@ pub async fn accept(
                     let measured: Vec<&str> = f.iter().map(|m| m.path.as_str()).collect();
                     let offer = crate::core::approval_line::offer(
                         &target,
-                        by_principal,
+                        by_principal || waiting,
                         principal.is_some(),
                         &measured,
                     );

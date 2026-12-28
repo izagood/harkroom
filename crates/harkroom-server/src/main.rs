@@ -110,8 +110,10 @@ async fn main() {
     let write = open_write_pool().await;
     check_relation_read(&pool).await;
     if let Some(w) = &write {
-        check_decide_stage(&pool, w).await;
-        // 7일 허가를 위치에 묶을 수 있는가 — 안 되면 될 때까지 다시 확인한다.
+        // 승인 카드를 단계별로 정할 수 있는가 · 7일 허가를 시킨 사람과 위치에 묶을 수 있는가 — 안 되면 될 때까지 다시 확인한다.
+        let every = harkroom_server::core::readiness::CHECK_EVERY;
+        harkroom_server::core::decide_stage::watch(pool.clone(), w.clone(), every).await;
+        harkroom_server::core::grant_key::watch(pool.clone(), w.clone(), every).await;
         harkroom_server::core::grant_place::watch(pool.clone(), w.clone()).await;
         enable_tool_work(&pool, w).await;
     }
@@ -6926,7 +6928,6 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             enable_secret_device(&pool).await;
             enable_thread_home(&pool).await;
             enable_gate_shadow(&pool).await;
-            check_grant_key(&pool).await;
             enable_work_route(&pool).await;
             enable_objective(&pool).await;
             enable_piece_verdict(&pool).await;
@@ -6963,18 +6964,6 @@ async fn check_relation_read(pool: &sqlx::PgPool) {
         }
         Err(e) => eprintln!(
             "front: relation read — privilege check failed ({})",
-            db_trace::kind(&e)
-        ),
-    }
-}
-
-/// 승인 카드를 단계별로 정할 수 있는가(`core/decide_stage.rs`) — 두 역할의 읽기 권한. 모자라면 스위치를 켜도 옛 판정이다.
-async fn check_decide_stage(read: &sqlx::PgPool, write: &sqlx::PgPool) {
-    match harkroom_server::core::decide_stage::check(read, write).await {
-        Ok(m) if m.is_empty() => eprintln!("front: decide stage ready"),
-        Ok(m) => eprintln!("front: decide stage off — missing {m:?}"),
-        Err(e) => eprintln!(
-            "front: decide stage off — check failed ({})",
             db_trace::kind(&e)
         ),
     }
@@ -7605,18 +7594,6 @@ async fn enable_device_allow(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: device allow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: device allow off — privilege check failed ({})",
-            db_trace::kind(&e)
-        ),
-    }
-}
-
-/// 7일 도구 허가를 시킨 사람별로 가를 수 있는가(`core/grant_key.rs`) — 기본 키와 칸 권한. 모자라면 스위치를 켜도 가르지 않는다.
-async fn check_grant_key(pool: &sqlx::PgPool) {
-    match harkroom_server::core::grant_key::check(pool).await {
-        Ok(m) if m.is_empty() => eprintln!("front: grant key ready"),
-        Ok(m) => eprintln!("front: grant key off — missing {m:?}"),
-        Err(e) => eprintln!(
-            "front: grant key off — check failed ({})",
             db_trace::kind(&e)
         ),
     }

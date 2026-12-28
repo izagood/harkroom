@@ -16,6 +16,7 @@ use super::decide_core::{
 use super::decide_routes::{card_has_once, human_session, is_approve_option};
 use super::decide_stage as ds;
 use super::msg_read::is_uuid;
+use super::readiness::Gate;
 use crate::auth::RequireAccount;
 use crate::directory::{form_pairs, internal, json_err};
 use axum::extract::{Path, RawQuery, State};
@@ -144,7 +145,7 @@ async fn card(
     channel: &str,
     request: &str,
 ) -> sqlx::Result<Option<Value>> {
-    if !ds::on(agent) {
+    if ds::gate(agent) != Gate::Open {
         return Ok(None);
     }
     let mut conn = pool.acquire().await?;

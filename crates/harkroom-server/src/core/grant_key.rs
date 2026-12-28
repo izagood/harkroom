@@ -16,7 +16,9 @@
 //! 기록(`pr_status_checks::has_grant`), 머지 보고, PR 감시, 「이미 허가됨」. 위치 칸은 머지 줄에 없다.
 //! API·사람 권한 줄에는 적을 수 없다(293 의 check 가 막는다).
 //!
-//! 스위치를 켜도 [`check`] 가 통과하지 않았으면 꺼진 것과 같다 — 기본 키에 이 칸들이 들어 있어야 두 사람의 줄이 서로 덮지 않는다.
+//! 켜졌는데 [`check`] 가 아직 통과하지 않았으면([`Gate::Waiting`]) 7일 도구·머지 허가를 새로 쓰지 않고, 이미 준 것도 통하지 않는다. 이 칸들을
+//! 읽거나 쓰는 문장도 부르지 않는다. 1회와 이번 실행은 그대로다. 확인은 될 때까지 되풀이한다([`watch`]).
+use super::readiness::Gate;
 use super::tool_work_judge::{PRESSER_PRIVILEGES, presser};
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -28,13 +30,28 @@ pub const UNSET: &str = "00000000-0000-0000-0000-000000000000";
 
 static READY: AtomicBool = AtomicBool::new(false);
 
-/// 이 에이전트의 7일 허가(도구·머지)를 시킨 사람으로 가르는가.
-pub fn on(agent: &str) -> bool {
-    READY.load(Ordering::Relaxed)
-        && super::switches::read_for(&super::switches::GRANT_PRINCIPAL, Some(agent)) == "on"
+/// 이 에이전트의 7일 허가(도구·머지)를 시킨 사람으로 가르는가. 부르는 쪽은 셋을 모두 다룬다.
+pub fn gate(agent: &str) -> Gate {
+    let on = super::switches::read_for(&super::switches::GRANT_PRINCIPAL, Some(agent)) == "on";
+    Gate::of(on, READY.load(Ordering::Relaxed))
 }
 
-/// 켰을 때 드는 칸.
+/// 켰을 때 읽기 풀이 드는 칸.
+const READ_PRIVILEGES: &[(&str, &str)] = &[
+    ("account_grant.principal_id", "SELECT"),
+    ("account_grant.repo", "SELECT"),
+    ("account_grant.repo_path", "SELECT"),
+    ("permission_request.principal_account_id", "SELECT"),
+    ("secret_turn_lease.principal_account_id", "SELECT"),
+    ("secret_turn_lease.agent_id", "SELECT"),
+    ("secret_turn_lease.operator_id", "SELECT"),
+    ("secret_turn_lease.cause_message_id", "SELECT"),
+    ("secret_turn_lease.ended_at", "SELECT"),
+    ("secret_turn_lease.expires_at", "SELECT"),
+    ("secret_turn_lease.created_at", "SELECT"),
+];
+
+/// 켰을 때 쓰기 풀이 드는 칸.
 pub const GRANT_KEY_PRIVILEGES: &[(&str, &str)] = &[
     ("account_grant.principal_id", "SELECT"),
     ("account_grant.repo", "SELECT"),
@@ -68,14 +85,30 @@ pub(super) async fn wide_pkey(pool: &PgPool) -> sqlx::Result<bool> {
     Ok(pkey_holds_key(&cols))
 }
 
-/// 기동 때 한 번(쓰기 풀) — 모자란 것들. 비었으면 켤 수 있다.
-pub async fn check(pool: &PgPool) -> sqlx::Result<Vec<String>> {
-    let mut missing = crate::write::missing_in(pool, GRANT_KEY_PRIVILEGES, &[]).await?;
-    if !wide_pkey(pool).await? {
+/// 한 번 확인한다 — 모자란 것들. 비었으면 켤 수 있다.
+pub async fn check(read: &PgPool, write: &PgPool) -> sqlx::Result<Vec<String>> {
+    let mut missing = Vec::new();
+    for (who, pool, privs) in [
+        ("read", read, READ_PRIVILEGES),
+        ("write", write, GRANT_KEY_PRIVILEGES),
+    ] {
+        let m = crate::write::missing_in(pool, privs, &[]).await?;
+        missing.extend(m.into_iter().map(|x| format!("{who}: {x}")));
+    }
+    if !wide_pkey(write).await? {
         missing.push("account_grant_pkey (principal_id, repo, repo_path)".into());
     }
     READY.store(missing.is_empty(), Ordering::Relaxed);
     Ok(missing)
+}
+
+/// [`check`] 를 될 때까지 되풀이한다.
+pub async fn watch(read: PgPool, write: PgPool, every: std::time::Duration) {
+    super::readiness::watch("grant key", every, move || {
+        let (read, write) = (read.clone(), write.clone());
+        async move { check(&read, &write).await }
+    })
+    .await;
 }
 
 /// 켰을 때 읽는 문장에 붙는 조건. `$N` 자리는 [`matching`] 이 채운다.
