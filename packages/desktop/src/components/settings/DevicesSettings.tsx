@@ -370,6 +370,7 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
               <span>{t('devices.remove.body')}</span>
               {loginTools(removing.op).length > 0 && <span data-testid="device-remove-logins">{t('mcpLogin.deviceRemove', { tools: loginTools(removing.op).join(' · ') })}</span>}
               {loginsUnknown(removing.op) && <span data-testid="device-remove-logins">{t('mcpLogin.deviceRemoveUnknown')}</span>}
+              {removing.op.ownerAccountId === me?.id && (logins.view || logins.stale) && <span data-testid="device-remove-own-logins">{t('mcpLogin.deviceRemoveOwn')}</span>}
             </span>
           )}
           detailKind="note"

@@ -83,17 +83,27 @@ export function startServerLogin(api: ApiClient, tool: ServerLoginTool, devices:
   let force = false;
   void forced.then(() => { force = true; });
   const alive = () => { if (stopped) throw new McpLoginError('cancelled'); };
-  const close = () => { if (port !== null) void invoke('mcp_login_cancel', { port }).catch(() => undefined); };
+  // 한 번만 놓는다 — 나중에 또 놓으면 같은 포트로 새로 시작한 흐름을 끊는다.
+  const close = () => {
+    if (port === null) return;
+    void invoke('mcp_login_cancel', { port }).catch(() => undefined);
+    port = null;
+  };
+  const begin = async (at: number) => {
+    const s = await api.startMcpLogin(tool, at);
+    if (!authUrlAllowed(tool, s.authUrl)) throw new McpLoginError('bad_address');
+    return s;
+  };
 
   const run = async () => {
+    let at: number;
     try {
-      port = await invoke('mcp_login_listen', { provider: tool }) as number;
+      port = at = await invoke('mcp_login_listen', { provider: tool }) as number;
     } catch (e) { throw listenError(e); }
     try {
       alive();
       // 먼저 시작해 본다 — 서버가 이 도구를 시작할 수 없으면 옛 로그인을 건드리지 않는다.
-      const { authUrl, state } = await api.startMcpLogin(tool, port);
-      if (!authUrlAllowed(tool, authUrl)) throw new McpLoginError('bad_address');
+      let flow = await begin(at);
       alive();
       await api.useMcpLogin(tool, true);
       const until = Date.now() + CLEAR_WAIT_MS;
@@ -104,9 +114,13 @@ export function startServerLogin(api: ApiClient, tool: ServerLoginTool, devices:
         onPhase({ kind: Date.now() < until ? 'clearing' : 'stuck', devices: left });
         await Promise.race([sleep(CLEAR_POLL_MS), forced]);
       }
+      // 오래 기다렸으면 서버의 로그인 시작 기록이 끝나 가거나 끝났다 — 새로 시작한다.
+      if (Date.now() >= until) flow = await begin(at);
       alive();
       onPhase({ kind: 'browser' });
-      const waiting = invoke('mcp_login_wait', { port, state }).catch((e: unknown) => { throw listenError(e); });
+      const { authUrl, state } = flow;
+      // 기다리기가 끝나면 포트는 이미 놓였다.
+      const waiting = invoke('mcp_login_wait', { port: at, state }).finally(() => { port = null; }).catch((e: unknown) => { throw listenError(e); });
       waiting.catch(() => undefined);
       await getExternalOpener().open(authUrl);
       await api.finishMcpLogin(tool, state, await waiting as string);

@@ -81,7 +81,7 @@ describe('서버가 맡는 MCP 로그인', () => {
     expect(log).toEqual(['mcp_login_listen', 'start slack 3118', 'use slack true']);
     view = { ...view, cleared: [{ provider: 'slack', operatorId: 'mac', accepted: true, at: NOW }] };
     await waitFor(async () => expect((await row()).dataset.state).toBe('ok'), { timeout: 4000 });
-    expect(log.slice(3)).toEqual(['mcp_login_wait', 'open slack.com', 'finish st CODE', 'mcp_login_cancel']);
+    expect(log.slice(3)).toEqual(['mcp_login_wait', 'open slack.com', 'finish st CODE']);
     expect(screen.getByTestId('mcp-login-left-slack').textContent).toContain('mini');
     expect(document.body.textContent).not.toContain('CODE');
   });
@@ -93,6 +93,23 @@ describe('서버가 맡는 MCP 로그인', () => {
     expect(log).toEqual(['mcp_login_listen', 'start slack 3118', 'mcp_login_cancel']);
     for (const u of ['http://slack.com/x', 'https://a@slack.com/x', 'https://slack.com:8443/x', 'https://auth.atlassian.com/x', 'x']) expect(authUrlAllowed('slack', u)).toBe(false);
     expect(authUrlAllowed('jira', 'https://auth.atlassian.com/authorize')).toBe(true);
+  });
+
+  it('답 없는 기기를 오래 기다린 뒤에는 로그인을 새로 시작해 연다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    world();
+    await connect();
+    await screen.findByText(/지우는 중/);
+    await vi.advanceTimersByTimeAsync(62_000);
+    fireEvent.click(await screen.findByTestId('mcp-login-goon-slack'));
+    await waitFor(() => expect(log).toContain('finish st CODE'));
+    expect(log).toEqual(['mcp_login_listen', 'start slack 3118', 'use slack true', 'start slack 3118', 'mcp_login_wait', 'open slack.com', 'finish st CODE']);
+  });
+
+  it('옛 토큰을 취소하지 못한 기기를 알린다', async () => {
+    view = { ...EMPTY, logins: [login('ok')], uses: ['slack'], cleared: [{ provider: 'slack', operatorId: 'mac', accepted: false, at: NOW }, { provider: 'slack', operatorId: 'mini', accepted: null, at: NOW }] };
+    world();
+    await waitFor(() => expect(screen.getByTestId('mcp-login-unrevoked-slack').textContent).toBe('옛 토큰을 취소하지 못한 기기: mac. 토큰이 만료될 때까지 통할 수 있다.'));
   });
 
   it('기기를 기다리다 그만두면 브라우저를 열지 않는다', async () => {

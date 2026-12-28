@@ -962,8 +962,13 @@ async fn operator_mcp_auth(
 
 /// 서버가 맡는 MCP 로그인의 돌아올 자리를 연다. 웹뷰는 도구 이름만 고르고 포트는 여기서 정한다(`mcp_login_callback.rs`).
 #[tauri::command]
-fn mcp_login_listen(app: tauri::AppHandle, provider: String) -> Result<u16, String> {
-    app.state::<mcp_login_callback::Callbacks>().listen(&provider)
+async fn mcp_login_listen(app: tauri::AppHandle, provider: String) -> Result<u16, String> {
+    // 앞 흐름이 포트를 놓기를 기다릴 수 있다 — 화면 스레드를 막지 않는다.
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<mcp_login_callback::Callbacks>().listen(&provider)
+    })
+    .await
+    .map_err(|_| "failed".to_string())?
 }
 
 /// 브라우저가 돌아오기를 기다려 코드를 준다. `state` 가 맞는 것만.

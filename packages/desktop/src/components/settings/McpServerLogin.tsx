@@ -121,6 +121,7 @@ export function McpServerLogin({ tool, logins, view, devices, agents, headItems 
       : left.offline.length > 0 ? 'mcpLogin.clearedNote.online' as const : 'mcpLogin.clearedNote.all' as const;
   const again = (view.reenable ?? []).filter((r) => r.provider === tool);
   const againNames = again.map((r) => agents?.find((a) => a.id === r.agentId)?.name).filter((n) => n !== undefined);
+  const unrevoked = devices && used ? devices.filter((d) => view.cleared.some((c) => c.provider === tool && c.operatorId === d.id && c.accepted === false)) : [];
   const names = (d: OperatorView[]) => d.map((x) => operatorDisplayName(x)).join(' · ');
   // 연결을 끊은 뒤의 취소만 본다 — 새로 연결했으면 앞 연결의 일은 끝난 이야기다.
   const revokes = login ? [] : view.revokes.filter((r) => r.provider === tool && r.reason === 'disconnect' && r.what === 'access' && r.state === 'wait' && Date.parse(r.until) > Date.now());
@@ -158,6 +159,7 @@ export function McpServerLogin({ tool, logins, view, devices, agents, headItems 
         {(state === 'none' || state === 'unused') && !used && <span className="text-fg-muted">{t('mcpLogin.beforeNote', { tool })}</span>}
         {tool === 'slack' && state === 'none' && <span className="text-fg-muted">{t('mcpLogin.slackRemoved')}</span>}
         {!phase && leftAll.length > 0 && <span className="text-fg-muted" data-testid={`mcp-login-left-${tool}`}>{t('mcpLogin.left', { devices: names(leftAll) })}</span>}
+        {!phase && unrevoked.length > 0 && <span className="text-fg-muted" data-testid={`mcp-login-unrevoked-${tool}`}>{t('mcpLogin.unrevoked', { devices: names(unrevoked) })}</span>}
         {failing.length > 0 ? (
           <span data-testid={`mcp-login-revoke-${tool}`}>
             <span className="text-danger"><span aria-hidden="true">✕ </span>{t('mcpLogin.revokeFailed')}</span>{' '}

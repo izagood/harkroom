@@ -420,7 +420,7 @@ fn token_request_typed(
     ))
 }
 
-/// 공급자에 이 로그인의 취소를 부탁한다. 주소는 아래 표에서만 나온다. 받았으면 참, 답이 없으면 `None`.
+/// 공급자에 이 로그인의 취소를 부탁한다. 주소는 아래 표에서만 나온다. 받았으면 참, 답이 없거나 잠깐 안 되는 것이면 `None`(다시 해 본다).
 /// jira(RFC 7009)는 모르는 토큰에도 200 을 준다 — 참이어도 토큰이 죽었다고 말하지 않는다.
 pub fn revoke_login(name: &str, rec: &Map<String, Value>) -> Option<bool> {
     let s = |k: &str| rec.get(k).and_then(Value::as_str).filter(|v| !v.is_empty());
@@ -433,11 +433,12 @@ pub fn revoke_login(name: &str, rec: &Map<String, Value>) -> Option<bool> {
                 .header("authorization", format!("Bearer {}", s("accessToken")?))
                 .send_empty()
                 .ok()?;
-            let b = object(r.body_mut().read_json::<Value>().ok())?;
-            Some(b.get("ok") == Some(&json!(true)))
+            let status = r.status().as_u16();
+            slack_revoked(status, object(r.body_mut().read_json::<Value>().ok()))
         }
         "jira" if at("https://mcp.atlassian.com/") => {
-            let mut all = true;
+            // 하나가 안 돼도 나머지는 보낸다.
+            let mut all = Some(true);
             for t in ["refreshToken", "accessToken"].into_iter().filter_map(s) {
                 let mut form = vec![("token", t), ("client_id", s("clientId").unwrap_or(""))];
                 if let Some(sec) = s("clientSecret") {
@@ -451,13 +452,35 @@ pub fn revoke_login(name: &str, rec: &Map<String, Value>) -> Option<bool> {
                     .post("https://auth.atlassian.com/oauth/revoke")
                     .header("content-type", "application/x-www-form-urlencoded")
                     .send(body.join("&"))
-                    .ok()?;
-                all &= r.status().is_success();
+                    .ok()
+                    .and_then(|r| jira_revoked(r.status().as_u16()));
+                all = all.zip(r).map(|(a, b)| a && b);
             }
-            Some(all)
+            all
         }
         _ => Some(false),
     }
+}
+
+fn try_later(status: u16) -> bool {
+    status == 429 || status >= 500
+}
+
+fn slack_revoked(status: u16, body: Option<Map<String, Value>>) -> Option<bool> {
+    let b = body.filter(|_| !try_later(status))?;
+    if b.get("ok") == Some(&json!(true)) {
+        // `revoked:false` 는 취소하지 않았다는 답이다.
+        return Some(b.get("revoked") != Some(&json!(false)));
+    }
+    match b.get("error").and_then(Value::as_str)? {
+        "token_revoked" | "token_expired" => Some(true),
+        "ratelimited" | "internal_error" | "fatal_error" | "service_unavailable" => None,
+        _ => Some(false),
+    }
+}
+
+fn jira_revoked(status: u16) -> Option<bool> {
+    (!try_later(status)).then_some((200..300).contains(&status))
 }
 
 // ── 흐름 ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -1414,6 +1437,42 @@ impl McpOAuth {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 잠깐 안 되는 것을 거절로 읽으면 다시 해 보지 않고 지운다.
+    #[test]
+    fn a_passing_failure_is_not_a_refusal() {
+        let slack = |st, b: Value| slack_revoked(st, object(Some(b)));
+        assert_eq!(slack(200, json!({"ok": true, "revoked": true})), Some(true));
+        assert_eq!(
+            slack(200, json!({"ok": true, "revoked": false})),
+            Some(false)
+        );
+        assert_eq!(
+            slack(200, json!({"ok": false, "error": "token_revoked"})),
+            Some(true)
+        );
+        assert_eq!(
+            slack(200, json!({"ok": false, "error": "invalid_auth"})),
+            Some(false)
+        );
+        for e in [
+            "ratelimited",
+            "internal_error",
+            "fatal_error",
+            "service_unavailable",
+        ] {
+            assert_eq!(slack(200, json!({"ok": false, "error": e})), None, "{e}");
+        }
+        for st in [429, 500, 503] {
+            assert_eq!(slack(st, json!({"ok": true})), None);
+            assert_eq!(jira_revoked(st), None);
+        }
+        assert_eq!(slack_revoked(200, None), None);
+        assert_eq!(
+            (jira_revoked(200), jira_revoked(400)),
+            (Some(true), Some(false))
+        );
+    }
 
     #[test]
     fn url_pieces() {

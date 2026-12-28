@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 /// 브라우저 로그인을 기다리는 한도. 서버의 흐름(10분)보다 짧다.
 pub const WAIT: Duration = Duration::from_secs(8 * 60);
+/// 그만두게 한 앞 흐름이 포트를 놓기를 기다리는 한도. 읽던 요청 하나(3초)까지.
+const RELEASE: Duration = Duration::from_secs(4);
 const MAX_HEAD: usize = 16 * 1024;
 
 type Sockets = Arc<Vec<TcpListener>>;
@@ -32,9 +34,18 @@ impl Callbacks {
             "jira" => 0,
             _ => return Err("unknown_provider".into()),
         };
-        // 앞 흐름이 같은 포트를 쥐고 있으면 놓는다.
-        self.cancel(want);
-        self.listen_on(want)
+        self.relisten(want)
+    }
+
+    /// 앞 흐름이 같은 포트를 쥐고 있으면 놓게 하고 듣는다. 기다리던 쪽이 놓기까지 잠깐 걸린다.
+    fn relisten(&self, want: u16) -> Result<u16, String> {
+        let until = Instant::now() + if self.cancel(want) { RELEASE } else { Duration::ZERO };
+        loop {
+            match self.listen_on(want) {
+                Err(e) if e == "port_in_use" && Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+                r => return r,
+            }
+        }
     }
 
     fn listen_on(&self, want: u16) -> Result<u16, String> {
@@ -54,8 +65,9 @@ impl Callbacks {
         Ok(port)
     }
 
-    pub fn cancel(&self, port: u16) {
-        self.map().remove(&port);
+    /// 듣고 있었으면 참.
+    pub fn cancel(&self, port: u16) -> bool {
+        self.map().remove(&port).is_some()
     }
 
     /// `state` 가 맞는 콜백을 기다려 코드를 준다. 끝나면 포트를 놓는다.
@@ -202,6 +214,21 @@ mod tests {
         c.cancel(port);
         assert_eq!(h.join().unwrap(), Err("cancelled".to_string()));
         assert_eq!(c.listen("wiki"), Err("unknown_provider".to_string()));
+    }
+
+    #[test]
+    fn starting_again_takes_the_port_from_the_waiting_flow() {
+        let c = Arc::new(Callbacks::default());
+        let port = c.listen_on(0).unwrap();
+        for _ in 0..5 {
+            let h = waiting(&c, port, LONG);
+            std::thread::sleep(Duration::from_millis(60));
+            assert_eq!(c.relisten(port), Ok(port));
+            assert_eq!(h.join().unwrap(), Err("cancelled".to_string()));
+        }
+        let h = waiting(&c, port, LONG);
+        get(port, "/callback?state=st&code=new");
+        assert_eq!(h.join().unwrap(), Ok("new".to_string()));
     }
 
     #[test]
