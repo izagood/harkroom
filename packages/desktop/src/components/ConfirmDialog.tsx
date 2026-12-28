@@ -28,7 +28,7 @@ import { Overlay } from './Overlay';
  * 확인창이 스스로 무너뜨리는 셈이다. Esc·바깥 클릭도 취소다(`Overlay` 가 맡는다).
  */
 export function ConfirmDialog({
-  title, detail, detailKind = 'preview', confirmLabel, cancelLabel = 'Cancel', danger = false, solid = false, busy = false, error = null, onConfirm, onCancel,
+  title, detail, detailKind = 'preview', confirmLabel, cancelLabel = 'Cancel', danger = false, solid = false, busy = false, confirmDisabled = false, error = null, onConfirm, onCancel,
   extraLabel, onExtra,
 }: {
   /** 무엇을 묻는지. `role="dialog"` 의 접근성 이름으로도 쓰인다. */
@@ -52,6 +52,8 @@ export function ConfirmDialog({
    * 확인을 연타하면 같은 삭제가 두 번 가고, 도중에 창이 닫히면 실패를 말할 자리가 없다.
    */
   busy?: boolean;
+  /** 확인만 잠근다 — 보여 줄 것을 아직 다 읽지 못했을 때. 취소는 된다. */
+  confirmDisabled?: boolean;
   /**
    * 확인한 조작이 실패한 까닭. 있으면 **창 안에** 그린다. 창을 닫고 화면 다른 곳에 띄우면
    * 사람은 무엇이 실패했는지를 다시 찾아야 한다 — 그래서 실패하면 창을 닫지 않는 것이
@@ -115,7 +117,7 @@ export function ConfirmDialog({
           )}
           <button
             data-testid="confirm-ok"
-            disabled={busy}
+            disabled={busy || confirmDisabled}
             aria-busy={busy || undefined}
             className={`${danger
               ? 'rounded-row border border-danger-border bg-danger-surface px-3 py-1 font-medium text-danger hover:bg-danger-surface-strong'

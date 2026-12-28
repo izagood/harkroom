@@ -26,7 +26,7 @@ const RECORD_KEY = /^system\.(member|threadModel|threadCredential|credFailover|c
 export function systemLineShape(message: Pick<MessageRow, 'kind' | 'meta'>): SystemLineShape | null {
   if (message.kind !== 'system') return null;
   const meta = (message.meta ?? {}) as Record<string, unknown>;
-  if (meta.chatApproval !== undefined || meta.blocked !== undefined || meta.secretNotice !== undefined
+  if (meta.chatApproval !== undefined || meta.blocked !== undefined || meta.secretNotice !== undefined || meta.grantPause !== undefined
     || typeof meta.skillSlug === 'string') return 'response';
   const parsed = parseSystemI18n(meta.i18n);
   if (!parsed) return 'record';

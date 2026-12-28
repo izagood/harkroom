@@ -22,6 +22,8 @@ import { WorkLogFold } from './WorkLogFold';
 import { threadStateFromFacts, isBlocking, threadStateLabel } from '../lib/threadState';
 import { waitChainFromLinks, chainEnds } from '../lib/waitChain';
 import { FailureCard } from './FailureCard';
+import { GrantPauseCard } from './GrantPauseCard';
+import { readGrantPause } from '../lib/grantPause';
 import { ReportCard } from './ReportCard';
 import { MessageBody } from './MessageBody';
 import { AutomationPill } from './AutomationPill';
@@ -218,7 +220,10 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    */
   const ownerAsk = readOwnerAsk(message.meta);
   // 소유자 확인 카드는 카드가 다 말한다 — 서버가 옛 앱과 알림에 쓴 본문은 그리지 않는다.
-  const shownBody = ownerAsk ? '' : bodyForLineCard(displayBody(message, accounts, groups, teams), message.meta, t);
+  // 정지 카드도 같다 — 비밀 주인에게만 카드가 서고, 꼴을 모르면 본문 글이 그대로 보인다.
+  const grantPause = isSystem ? readGrantPause(message.meta) : null;
+  const pauseCard = grantPause !== null && grantPause.ownerId === myId;
+  const shownBody = ownerAsk || pauseCard ? '' : bodyForLineCard(displayBody(message, accounts, groups, teams), message.meta, t);
   /**
    * 번역 표지가 있는 시스템 줄(i18n P5 ②)은 **글로만** 그린다 — 마크다운·링크·멘션 렌더(`MessageBody`)를
    * 지나지 않는다(security C4). 인자에는 경로·저장소 이름처럼 바깥에서 온 글자가 들어간다.
@@ -855,7 +860,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
             </span>
           )}
         </div>)}
-        {systemShape === 'response' && <SystemTargetChip message={message} accounts={accounts} />}
+        {systemShape === 'response' && !pauseCard && <SystemTargetChip message={message} accounts={accounts} />}
 
         {draft === null ? (
           <>
@@ -988,6 +993,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
             )}
             {/* API 막힘 카드(P4b) — 서버가 세운 시스템 줄의 meta.blocked. */}
             {!serverCard && isSystem && message.meta.blocked !== undefined && <BlockedCard message={message} onOpenSettings={onOpenSettings} />}
+            {/* 비밀 허락 정지 알림 — 서버가 비밀 주인의 DM 에 세운 카드. */}
+            {pauseCard && <GrantPauseCard pause={grantPause} onOpenSettings={onOpenSettings} />}
             {/* 비밀 만들기 알림(서버 102 n4) — 소유자에게만 비밀 화면으로 가는 버튼. 본문은 서버가 쓴 그대로다. */}
             {isSystem && message.meta.secretNotice !== undefined && <SecretNoticeAction message={message} onOpenSettings={onOpenSettings} />}
             {skillSlug && onOpenSettings && (

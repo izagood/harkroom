@@ -11,6 +11,7 @@ import { AgentModelChip } from './AgentModelChip';
 import { GateTerminalButton } from './GateTerminalButton';
 import { laneCodeName, laneCodeText } from '../lib/laneCodes';
 import { providerLaneRecallable } from '@harkroom/shared/providerLane';
+import { GrantFailure, useAgentPause } from './GrantFailure';
 import { useLocalLane } from '../lib/localLanes';
 import type { SectionId } from './settings/sections';
 
@@ -52,6 +53,8 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
   const modelRow = useActiveStore((s) => threadRowFor(s.threadAgentModels[rootId], message.authorId));
   // 훅은 아래 `return null` 보다 먼저다 — 이 맥에서 API 키로 도는 에이전트인가(n17).
   const localLane = useLocalLane(message.authorId);
+  // 키 허락이 멈춰 못 띄운 턴 — 서버가 지금 상태를 답할 때만 그 카드로 바꾼다. 옛 서버·읽기 실패면 아래 지금 카드 그대로다.
+  const pause = useAgentPause(message, failure);
   if (!failure) return null;
   /*
     **표지로 가른다**(designer 검토 1). 러너가 스레드 지정 모델 거절을 알릴 때 `code` 를 싣는다 —
@@ -87,6 +90,17 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
       <div data-testid="failure-card" data-resolved="true" className="mt-1.5 rounded-card border border-border bg-surface-raised">
         <p data-testid="gate-resolved-line" className="px-3 py-1.5 text-meta font-semibold text-state-done">✓ {t(resolvedKey)}</p>
       </div>
+    );
+  }
+  if (pause) {
+    return (
+      <GrantFailure
+        message={message}
+        pause={pause}
+        code={laneCodeName(failure.laneCode ?? failure.code)}
+        onOpenSettings={onOpenSettings}
+        onRetry={author ? () => setDraft(inThread ? `thread:${rootId}` : message.channelId, t('speech.failure.retryDraft', { handle: author.handle })) : undefined}
+      />
     );
   }
   /* 내 차례 모양(주황)은 관문 둘이 같이 쓴다. */
