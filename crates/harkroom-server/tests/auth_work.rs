@@ -11864,3 +11864,80 @@ async fn closing_a_call_and_stopping_its_delegate_take_turns() {
     assert!(out.contains("closed"), "{out}");
     assert_eq!(x.outcomes(&d).await, ["closed"]);
 }
+
+const HOLD_ITEM: &str =
+    "select 1 from team_delegation_item where delegation_id = $1::uuid for update";
+
+/// 위임자가 닫는 사이에 담당이 그 위임 아래로 다른 에이전트를 부를 때 — 닫기도 부름도 선다.
+#[tokio::test]
+async fn closing_a_call_does_not_block_a_call_made_under_it() {
+    let Some(x) = world().await else { return };
+    // 부른 이가 하던 위임을 새 위임의 부모로 적는다.
+    harkroom_server::core::call_parent::enable_write();
+    let second = x.agent_named("aw-second").await;
+    agent(&x.pool, "aw-third", &x.a.0).await;
+    let (head, _, _, m, _) = x.handed().await;
+    let d = x.delegation_of(&m).await;
+    let l = x.lease_of(&second, &m).await;
+    let (under, out) = x
+        .cross(
+            HOLD_ITEM,
+            &d,
+            x.call(&second, Some(&m), &x.ch, &head, "aw-third", "report"),
+            x.close_all(&x.bot, &head),
+        )
+        .await;
+    x.end(&l).await;
+    assert!(out.contains("closed"), "{out}");
+    assert_eq!(x.outcomes(&d).await, ["closed"]);
+    let under = x.delegation_of(&under).await;
+    assert_eq!(x.outcomes(&under).await, ["-"]);
+    let parent: Option<String> = sqlx::query_scalar(
+        "select parent_delegation_id::text from team_delegation where id = $1::uuid",
+    )
+    .bind(&under)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    assert_eq!(parent.as_deref(), Some(d.as_str()));
+}
+
+/// 위임자가 닫는 사이에 같은 담당을 다시 부를 때 — 앞 위임은 닫히고 닫기도 부름도 선다.
+#[tokio::test]
+async fn closing_a_call_and_calling_the_same_delegate_again_take_turns() {
+    let Some(x) = world().await else { return };
+    let (head, _, _, m, _) = x.handed().await;
+    let d = x.delegation_of(&m).await;
+    let ((again, _), out) = x
+        .cross(
+            HOLD_ITEM,
+            &d,
+            x.again(&head, "report"),
+            x.close_all(&x.bot, &head),
+        )
+        .await;
+    assert!(out.contains("closed"), "{out}");
+    assert_eq!(x.outcomes(&d).await, ["closed"]);
+    x.delegation_of(&again).await;
+}
+
+/// 같은 담당을 다시 부르는 것과 그 담당을 멈추는 것이 겹칠 때 — 앞 위임은 대체되고, 멈춘 담당의 새 위임은 열린 채 남지 않는다.
+#[tokio::test]
+async fn calling_a_delegate_again_and_stopping_it_take_turns() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (head, _, _, m, _) = x.handed().await;
+    let d = x.delegation_of(&m).await;
+    let quick = x.quick().await;
+    let ((again, _), _) = x
+        .cross(
+            HOLD_ITEM,
+            &d,
+            x.again(&head, "report"),
+            settle_canceled_turn(&quick, &head, &second.id, ""),
+        )
+        .await;
+    assert_eq!(x.outcomes(&d).await, ["closed"]);
+    let again = x.delegation_of(&again).await;
+    assert_eq!(x.outcomes(&again).await, ["canceled"]);
+}

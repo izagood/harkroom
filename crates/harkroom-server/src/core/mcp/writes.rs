@@ -119,14 +119,14 @@ pub const CLOSE_ITEMS_SQL: &str = "update team_delegation_item i \
           returning i.delegation_id::text";
 
 /// [`CLOSE_ITEMS_SQL`] 이 의무를 닫을 위임을 만든 순서로 먼저 잠근다(자리도 같다) — 위임을 여럿 잠그는 다른 길과 같은 순서이고, 위임 다음에
-/// 의무를 만지는 순서도 같다. 읽기는 `pg_read_all_data`.
+/// 의무를 만지는 순서도 같다. 그 위임을 부모로 적는 새 위임은 막지 않는다(`no key`). 읽기는 `pg_read_all_data`.
 pub const HOLD_CLOSING_SQL: &str = "select d.id::text from team_delegation d \
           where d.lead_account_id = $1::uuid and d.thread_root_id = $2::uuid \
             and ($3::uuid is null or d.id = $3::uuid) \
             and exists (select 1 from team_delegation_item i where i.delegation_id = d.id \
                            and ($4::uuid is null or i.delegate_account_id = $4::uuid) \
                            and (i.outcome is null or i.outcome = 'reported')) \
-          order by d.created_at, d.id for update of d";
+          order by d.created_at, d.id for no key update of d";
 
 /// 다 닫힌 위임 묶음에 알림 처리 — TS `markSettledQuietly` 와 같은 문장.
 pub const NOTIFY_DELEGATIONS_SQL: &str = "update team_delegation d set notified_at = now() \
