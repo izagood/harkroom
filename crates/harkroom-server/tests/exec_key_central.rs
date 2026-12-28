@@ -10,6 +10,7 @@ use harkroom_server::core::exec_key_central as kc;
 use harkroom_server::core::exec_key_enter as ke;
 use harkroom_server::core::exec_key_remove as rm;
 use harkroom_server::core::exec_key_replace as rp;
+use harkroom_server::core::exec_line_device::Recorded;
 use harkroom_server::core::exec_line_status as ls;
 use harkroom_server::core::secret_device as sd;
 use serde_json::{Value, json};
@@ -790,7 +791,8 @@ async fn a_key_line_never_lands_without_its_grant() {
     assert_eq!(count(&pool, on_extra, &[&second, &extra]).await, 1);
 }
 
-/// 한곳에서 넣거나 나중에 줄 때도 그 요청을 보낸 컴퓨터가 에이전트마다 적힌다. 이미 가진 에이전트에게 다시 주면 그대로다.
+/// 한곳에서 넣거나 나중에 줄 때도 그 요청을 보낸 컴퓨터가 에이전트마다 적힌다. 이미 가진 에이전트에게 다시 주면
+/// 적힌 기기는 그대로고, 산 기기가 안 적힌 줄만 채워진다.
 #[tokio::test]
 async fn the_giving_device_is_recorded_for_each_agent() {
     let Some(pool) = db().await else { return };
@@ -818,7 +820,7 @@ async fn the_giving_device_is_recorded_for_each_agent() {
           where agent_id = $1::uuid and credential_id = $2::uuid";
 
     let body = |device: &str| json!({"provider": "anthropic", "value": "k", "agentIds": [first], "operatorId": device});
-    let (e, _) = enter(&pool, &me, body(a)).await.unwrap();
+    let (e, secret) = enter(&pool, &me, body(a)).await.unwrap();
     let id = e.credential_id.as_str();
     assert_eq!(one(&pool, DEVICES, &[&first, id]).await, a);
 
@@ -832,6 +834,49 @@ async fn the_giving_device_is_recorded_for_each_agent() {
     kc::give(&pool, &me, &s, id, &later, Some(b)).await.unwrap();
     assert_eq!(one(&pool, DEVICES, &[&later, id]).await, b);
     let again = kc::give(&pool, &me, &s, id, &first, Some(b)).await.unwrap();
-    assert!(again.already);
+    assert!(again.already && again.device == Recorded::No);
     assert_eq!(one(&pool, DEVICES, &[&first, id]).await, a);
+    let same = kc::give(&pool, &me, &s, id, &first, Some(a)).await.unwrap();
+    assert_eq!(same.device, Recorded::Before);
+
+    // 이미 가진 에이전트여도, 에이전트를 고르지 않아도 남의 기기는 거절한다.
+    assert!(matches!(
+        kc::give(&pool, &me, &s, id, &first, Some(theirs)).await,
+        Err(kc::CentralError::Combo(ComboError::Invalid("operatorId")))
+    ));
+    let alone = |device: &str| json!({"provider": "anthropic", "value": "k", "operatorId": device});
+    assert!(matches!(
+        enter(&pool, &me, alone(theirs)).await,
+        Err(kc::CentralError::Combo(ComboError::Invalid("operatorId")))
+    ));
+    assert!(
+        enter(&pool, &me, alone(a))
+            .await
+            .unwrap()
+            .0
+            .given
+            .is_empty()
+    );
+
+    // 적힌 기기가 모두 폐기됐으면 모름이라 새 기기로 채운다. 그 뒤에는 바뀌지 않는다.
+    run(
+        &pool,
+        "update operator set revoked_at = now() where id = $1::uuid",
+        &[a],
+    )
+    .await;
+    let filled = kc::give(&pool, &me, &s, id, &first, Some(b)).await.unwrap();
+    assert!(filled.already && filled.device == Recorded::Now);
+    const HAS: &str = "select count(*) from agent_exec_credential_device \
+          where agent_id = $1::uuid and credential_id = $2::uuid and operator_id = $3::uuid";
+    assert_eq!(count(&pool, HAS, &[&first, id, b]).await, 1);
+
+    // 기기 없이 준 줄(모름)도 다시 주면 채운다.
+    let plain = agent(&pool, "kv-plain", &owner, "claude-code").await;
+    let g = kc::give(&pool, &me, &s, id, &plain, None).await.unwrap();
+    assert_eq!(g.device, Recorded::No);
+    let g = kc::give(&pool, &me, &s, id, &plain, Some(b)).await.unwrap();
+    assert!(g.already && g.device == Recorded::Now);
+    assert_eq!(one(&pool, DEVICES, &[&plain, id]).await, b);
+    assert_eq!(count(&pool, GRANT_OF, &[&secret, &plain]).await, 1);
 }

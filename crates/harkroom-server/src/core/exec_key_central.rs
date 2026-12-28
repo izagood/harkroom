@@ -24,6 +24,7 @@ use super::exec_credential as xc;
 use super::exec_key_enter::{self as ke, KeyEnterState, KeyInput, Sealed};
 use super::exec_key_remove as rm;
 use super::exec_key_replace as rp;
+use super::exec_line_device::Recorded;
 use crate::auth::{Account, Auth, RequireAccount};
 use crate::write::{AuditEntry, record_audit};
 use axum::body::Bytes;
@@ -333,18 +334,21 @@ impl From<sqlx::Error> for CentralError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Given {
     pub agent_id: String,
-    /// 이미 목록에 있었다 — 아무것도 바꾸지 않았다.
+    /// 이미 목록에 있었다 — 줄·부여는 그대로다. 기기 모름이던 줄에 기기만 적었을 수 있다(`device`).
     pub already: bool,
     /// 이 일로 하네스 집합에 새로 든 하네스.
     pub new_harness: Option<String>,
     /// 새 하네스가 들어 멈춘 비밀 허락 수.
     pub suspended: i64,
+    /// 보낸 기기가 이 줄에 적혔나.
+    pub device: Recorded,
 }
 
 impl Given {
     fn json(&self) -> Value {
         json!({ "agentId": self.agent_id, "already": self.already,
-                "newHarness": self.new_harness, "grantsSuspended": self.suspended })
+                "newHarness": self.new_harness, "grantsSuspended": self.suspended,
+                "deviceRecorded": self.device.on_line() })
     }
 }
 
@@ -380,6 +384,7 @@ async fn give_in(
         already: true,
         new_harness: None,
         suspended: 0,
+        device: Recorded::No,
     };
     if sqlx::query_scalar::<_, bool>(HAS_LINE_SQL)
         .bind(agent_id)
@@ -387,6 +392,9 @@ async fn give_in(
         .fetch_one(&mut *tx)
         .await?
     {
+        out.device =
+            super::exec_line_device::fill_in(&mut *tx, actor, agent_id, credential_id, device)
+                .await?;
         return Ok(out);
     }
     // 줄 하네스 판이 꺼진 서버는 기본 하네스로만 고른다 — 맞지 않는 키는 넣어도 쓰이지 않으니 받지 않는다.
@@ -424,7 +432,9 @@ async fn give_in(
         .bind(actor)
         .execute(&mut *tx)
         .await?;
-    super::exec_line_device::record_in(&mut *tx, actor, agent_id, credential_id, device).await?;
+    out.device =
+        super::exec_line_device::record_in(&mut *tx, actor, agent_id, credential_id, device)
+            .await?;
     for sql in [xc::ALLOW_PROMOTE_SQL, xc::ALLOW_MARK_SQL] {
         sqlx::query(sql)
             .bind(actor)
@@ -454,6 +464,9 @@ pub async fn enter(
         lock(&mut tx, xc::ALLOW_LOCK_SQL, id).await?;
     }
     lock(&mut tx, OWNER_LOCK_SQL, actor).await?;
+    if agents.is_empty() {
+        super::exec_line_device::check_in(&mut tx, actor, input.device.as_deref()).await?;
+    }
     let kept: i64 = sqlx::query_scalar(KEPT_COUNT_SQL)
         .bind(actor)
         .fetch_one(&mut *tx)
@@ -521,7 +534,7 @@ pub async fn enter(
     })
 }
 
-/// 저장된 내 키를 내 에이전트에게 준다. 이미 목록에 있으면 아무것도 바꾸지 않는다(멈춘 부여를 되살리지 않는다 — 그것은 다시 허락의 일이다).
+/// 저장된 내 키를 내 에이전트에게 준다. 이미 목록에 있으면 기기 모름을 채우는 것 말고는 바꾸지 않는다(멈춘 부여를 되살리지 않는다 — 그것은 다시 허락의 일이다).
 pub async fn give(
     pool: &PgPool,
     account: &Account,
@@ -878,8 +891,15 @@ async fn audit_given(
     me: &Account,
     credential_id: &str,
     g: &Given,
+    device: Option<&str>,
 ) {
+    let recorded = device.filter(|_| g.device == Recorded::Now);
     if g.already {
+        if let Some(d) = recorded {
+            let detail = json!({ "credentialId": credential_id, "operatorId": d });
+            let action = "exec.credential.device_recorded";
+            audit(st, parts, me, action, &g.agent_id, detail).await;
+        }
         return;
     }
     if let Some(h) = &g.new_harness {
@@ -889,7 +909,10 @@ async fn audit_given(
             "fields": ["harnesses"], "added": [h], "credentialId": credential_id });
         audit(st, parts, me, "secret.grant.suspended", &g.agent_id, detail).await;
     }
-    let detail = json!({ "credentialId": credential_id });
+    let mut detail = json!({ "credentialId": credential_id });
+    if let Some(d) = recorded {
+        detail["operatorId"] = json!(d);
+    }
     let action = "exec.credential.allow_added";
     audit(st, parts, me, action, &g.agent_id, detail).await;
 }
@@ -919,7 +942,7 @@ pub async fn impact_route(
     }
 }
 
-/// `POST /exec/keys` → 201 `{ id, agents: [{ agentId, already, newHarness, grantsSuspended }] }`.
+/// `POST /exec/keys` → 201 `{ id, agents: [{ agentId, already, newHarness, grantsSuspended, deviceRecorded }] }`.
 /// 순서: 로그인 세션 → 속도 제한 → 값 꼴 → 입력 → (에이전트를 골랐으면) 기기 판정 → 한 tx.
 pub async fn enter_route(
     State(st): St,
@@ -976,7 +999,7 @@ pub async fn enter_route(
                 "kept": true, "agents": done.given.len() });
             audit(&st, &parts, &me, "exec.key.entered", id, detail).await;
             for g in &done.given {
-                audit_given(&st, &parts, &me, id, g).await;
+                audit_given(&st, &parts, &me, id, g, input.device.as_deref()).await;
             }
             let agents: Vec<Value> = done.given.iter().map(Given::json).collect();
             super::exec_combo_routes::json_ok(
@@ -997,7 +1020,7 @@ fn give_device(raw: &Bytes) -> Result<Option<String>, ComboError> {
     super::exec_line_device::device_of(body.get("operatorId"))
 }
 
-/// `PUT /exec/keys/{credentialId}/agents/{agentId}` — 본문 없음 또는 `{ operatorId? }` → 200 `{ agentId, already, newHarness, grantsSuspended }`.
+/// `PUT /exec/keys/{credentialId}/agents/{agentId}` — 본문 없음 또는 `{ operatorId? }` → 200 `{ agentId, already, newHarness, grantsSuspended, deviceRecorded }`.
 pub async fn give_route(
     State(st): St,
     RequireAccount(me, auth): RequireAccount,
@@ -1026,7 +1049,7 @@ pub async fn give_route(
     .await;
     match given {
         Ok(g) => {
-            audit_given(&st, &parts, &me, &credential_id, &g).await;
+            audit_given(&st, &parts, &me, &credential_id, &g, device.as_deref()).await;
             super::exec_combo_routes::json_ok(StatusCode::OK, g.json())
         }
         Err(e) => fail(e),
