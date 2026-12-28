@@ -12,6 +12,7 @@ use crate::fail_text::provider_lane_recallable;
 use crate::harness_records::HarnessErrorKind;
 use crate::mention_run::TurnError;
 use crate::mention_settle::TurnEnd;
+use crate::thread_model::AxisSource;
 use crate::turn_failure::FailureMarks;
 
 /// 정본 `quotaFromText` — `You've hit your session|usage|<모델> limit … resets <시각>`. 시각은 줄 끝·ESC·뒤꼬리 구분자
@@ -124,8 +125,16 @@ pub fn session_id_conflict(tail: &str) -> bool {
 }
 
 /// 정본 `isThreadModelRejected` — 스레드 지정으로 돌았고, 하네스 API 오류가 모델·effort 를 말할 때만.
+/// 구조값 오류(codex·opencode·pi)는 [`model_rejected`] 가 맞고 **모델 축**을 스레드가 정했을 때다 — effort 만 정했으면 거절된 모델은
+/// 에이전트 설정의 것이라 고칠 곳이 다르다.
 pub fn thread_model_rejected(marks: &FailureMarks) -> bool {
-    let (Some(_), Some(api)) = (&marks.thread_model, marks.harness_api_error.as_deref()) else {
+    let Some(tm) = &marks.thread_model else {
+        return false;
+    };
+    if marks.harness_turn_error.is_some() {
+        return tm.source.model == AxisSource::Thread && model_rejected(marks);
+    }
+    let Some(api) = marks.harness_api_error.as_deref() else {
         return false;
     };
     let l = api.to_lowercase();
@@ -156,7 +165,7 @@ fn model_rejected_text(s: &str) -> bool {
     MODEL_REJECTED.is_match(s) && !MODEL_TRANSIENT.is_match(s)
 }
 
-/// 에이전트 설정의 모델을 하네스가 받지 않았는가 — 하네스 기록의 오류만 본다(화면 꼬리에는 사람 글이 섞인다).
+/// 모델을 하네스가 받지 않았는가(누가 정한 모델인지는 [`thread_model_rejected`] 가 가른다) — 하네스 기록의 오류만 본다(화면 꼬리에는 사람 글이 섞인다).
 pub fn model_rejected(marks: &FailureMarks) -> bool {
     if let Some(e) = &marks.harness_turn_error {
         return e.kind == HarnessErrorKind::Other && model_rejected_text(&e.message);

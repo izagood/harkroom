@@ -814,7 +814,7 @@ fn no_lease_names_the_reason_only_when_known() {
         (
             Some(NoLeaseWhy::Lost),
             "no_lease",
-            "앞서 받은 임대를",
+            "앞서 받은 허가를",
             "오래돼",
         ),
         (None, "no_lease", "까닭은 확인하지 못했습니다", "오래돼"),
@@ -843,6 +843,8 @@ fn no_lease_names_the_reason_only_when_known() {
         assert!(text.contains(says), "{text}");
         assert!(!text.contains(never), "{text}");
         assert!(!text.contains("러너가 다시 뜨면서"), "{text}");
+        let card = format!("{} {}", n.what, n.reason.as_deref().unwrap_or(""));
+        assert!(!card.contains("임대"), "{card}");
         assert_eq!(d.read, vec![vec![9]]);
     }
 }

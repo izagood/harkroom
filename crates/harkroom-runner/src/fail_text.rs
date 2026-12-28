@@ -9,7 +9,7 @@ use crate::mention_scheduler::MODEL_REJECT_MAX;
 use crate::mention_settle::{FailBody, NoLeaseWhy};
 
 /// 정본 `LEASE_LOST_NOTICE`.
-pub const LEASE_LOST_NOTICE: &str = "(이 부름의 턴 임대를 다시 받지 못했습니다 — 비밀·API·머지를 쓸 수 없어 시작하지 않았습니다. 다시 불러 주세요)";
+pub const LEASE_LOST_NOTICE: &str = "(이 부름의 실행 허가를 다시 받지 못했습니다 — 비밀·API·머지를 쓸 수 없어 시작하지 않았습니다. 다시 불러 주세요)";
 
 /// 자격 단계 기다림이 긴 상한을 넘었을 때의 본문.
 pub const TIER_WAIT_CAP_NOTICE: &str = "(이 기기에서 쓸 실행 자격이 없어 시작하지 못했습니다 — 먼저 쓸 계정이 이 기기에 없거나 모두 쓰이고 있고, 다른 기기도 이 일을 잡지 않았습니다. 그 계정이 있는 기기를 켜거나 다시 불러 주세요)";
@@ -88,8 +88,8 @@ pub fn provider_lane_notice(code: &str) -> String {
     }
     if provider_lane_recallable(code) {
         format!(
-            "(이 멘션의 턴 임대를 쓸 수 없어 턴을 띄우지 않았습니다. \
-             설정은 고칠 것이 없습니다. 다시 불러 주시면 새 임대로 뜹니다. 까닭: {code})"
+            "(이 멘션의 실행 허가를 쓸 수 없어 턴을 띄우지 않았습니다. \
+             설정은 고칠 것이 없습니다. 다시 불러 주시면 새 허가로 뜹니다. 까닭: {code})"
         )
     } else {
         format!(
@@ -103,32 +103,37 @@ pub fn provider_lane_notice(code: &str) -> String {
 pub fn no_lease_notice(why: NoLeaseWhy) -> String {
     match why {
         NoLeaseWhy::CallTooOld => format!(
-            "(요청이 오래돼 실행하지 않았습니다 — 서버는 오래 처리되지 않은 부름에 턴 임대를 주지 않습니다. \
+            "(요청이 오래돼 실행하지 않았습니다 — 서버는 오래 처리되지 않은 부름에 실행 허가를 주지 않습니다. \
              설정은 고칠 것이 없습니다. 아직 필요하면 새로 불러 주세요. 까닭: {CALL_TOO_OLD_CODE})"
         ),
         NoLeaseWhy::Lost => format!(
-            "(이 멘션의 턴 임대가 없어 턴을 띄우지 않았습니다 — 앞서 받은 임대를 이 기기의 오퍼레이터에서 찾지 못했습니다. \
-             오퍼레이터가 다시 떴거나 임대 시간이 지났을 수 있습니다. 설정은 고칠 것이 없습니다. 다시 불러 주시면 새 임대로 뜹니다. 까닭: {NO_LEASE_CODE})"
+            "(이 멘션의 실행 허가가 없어 턴을 띄우지 않았습니다 — 앞서 받은 허가를 이 기기의 오퍼레이터에서 찾지 못했습니다. \
+             오퍼레이터가 다시 떴거나 허가 시간이 지났을 수 있습니다. 설정은 고칠 것이 없습니다. 다시 불러 주시면 새 허가로 뜹니다. 까닭: {NO_LEASE_CODE})"
         ),
         NoLeaseWhy::Unknown => format!(
-            "(이 멘션의 턴 임대가 없어 턴을 띄우지 않았습니다 — 임대를 받지 못한 까닭은 확인하지 못했습니다. \
-             다시 불러 주시면 새 임대를 청합니다. 까닭: {NO_LEASE_CODE})"
+            "(이 멘션의 실행 허가가 없어 턴을 띄우지 않았습니다 — 허가를 받지 못한 까닭은 확인하지 못했습니다. \
+             다시 불러 주시면 새 허가를 청합니다. 까닭: {NO_LEASE_CODE})"
         ),
     }
 }
 
-/// 모델 거절이 상한까지 이어졌다. `api_error` 는 이미 가린 한 줄이고, 공백을 접어 앞 160자만 싣는다.
+/// 글 끝의 「 하네스: …」 — `api_error` 는 이미 가린 한 줄이고, 공백을 접어 앞 160자만 싣는다. 보여 줄 줄이 없으면(가린 뒤 빈 줄)
+/// 아무것도 붙이지 않는다.
+fn harness_said(api_error: &str) -> String {
+    let line = api_error.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() || line == crate::turn_end::MASKED_API_ERROR {
+        return String::new();
+    }
+    let line: String = line.chars().take(RETRY_REASON_MAX_CHARS).collect();
+    format!(" 하네스: {line}")
+}
+
+/// 모델 거절이 상한까지 이어졌다.
 pub fn model_rejected_notice(api_error: &str) -> String {
-    let why: String = api_error
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(RETRY_REASON_MAX_CHARS)
-        .collect();
     format!(
-        "(에이전트에 설정한 모델이 없거나 쓸 권한이 없어 답하지 못했습니다 — {MODEL_REJECT_MAX}번 이어서 같은 오류가 나 다시 시도를 멈췄습니다. \
-         에이전트 설정에서 모델과 연결(로그인·API 키)을 확인한 뒤 새로 불러 주세요. 하네스: {why})"
+        "(설정된 모델을 찾을 수 없거나 쓸 권한이 없어 답하지 못했습니다 — 같은 오류가 {MODEL_REJECT_MAX}번 이어져 다시 시도를 멈췄습니다. \
+         에이전트 설정에서 모델과 연결(로그인·API 키)을 확인한 뒤 새로 불러 주세요.{})",
+        harness_said(api_error)
     )
 }
 
@@ -152,16 +157,10 @@ pub fn thread_model_rejected_notice(
         .filter(|s| !s.is_empty())
         .collect();
     let value = parts.join(" · ");
-    let why: String = api_error
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(RETRY_REASON_MAX_CHARS)
-        .collect();
     format!(
         "(이 스레드에 지정한 모델 {value} 을 하네스가 받지 않아 답하지 못했습니다 — 다시 시도하지 않습니다. \
-         스레드 머리의 모델 칩에서 기본으로 되돌리거나 다른 모델을 골라 다시 불러 주세요. 하네스: {why})"
+         스레드 머리의 모델 칩에서 기본으로 되돌리거나 다른 모델을 골라 다시 불러 주세요.{})",
+        harness_said(api_error)
     )
 }
 

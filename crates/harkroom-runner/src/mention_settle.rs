@@ -299,9 +299,9 @@ pub fn lease_gate(
         let notice = FailNotice {
             body: FailBody::LeaseLost,
             retryable: true,
-            what: "이 부름의 하네스를 임대와 맞추지 못했다".into(),
+            what: "이 부름의 하네스를 실행 허가와 맞추지 못했다".into(),
             reason: Some(
-                "서버가 고른 하네스로 명령을 짓지 못해 시작하지 않았다 — 다시 부르면 새 임대로 돈다".into(),
+                "서버가 고른 하네스로 명령을 짓지 못해 시작하지 않았다 — 다시 부르면 새 허가로 돈다".into(),
             ),
             code: None,
             lane_code: None,
@@ -317,9 +317,9 @@ pub fn lease_gate(
         let notice = FailNotice {
             body: FailBody::LeaseLost,
             retryable: true,
-            what: "이 부름의 턴 임대를 다시 받지 못했다".into(),
+            what: "이 부름의 실행 허가를 다시 받지 못했다".into(),
             reason: Some(
-                "비밀·API 연결·머지를 쓸 수 없는 턴이라 시작하지 않았다 — 다시 부르면 새 임대로 돈다"
+                "비밀·API 연결·머지를 쓸 수 없는 턴이라 시작하지 않았다 — 다시 부르면 새 허가로 돈다"
                     .into(),
             ),
             code: None,
@@ -478,17 +478,17 @@ pub fn settle(
             let (what, reason, lane_code) = match why {
                 NoLeaseWhy::CallTooOld => (
                     "요청이 오래돼 실행하지 않았다",
-                    "서버는 오래 처리되지 않은 부름에 턴 임대를 주지 않는다 — 아직 필요하면 새로 부르면 된다",
+                    "서버는 오래 처리되지 않은 부름에 실행 허가를 주지 않는다 — 아직 필요하면 새로 부르면 된다",
                     crate::fail_text::CALL_TOO_OLD_CODE,
                 ),
                 NoLeaseWhy::Lost => (
-                    "턴 임대가 없어 턴을 띄우지 않았다",
-                    "앞서 받은 임대를 이 기기의 오퍼레이터에서 찾지 못했다 — 다시 부르면 새 임대로 뜬다",
+                    "실행 허가가 없어 턴을 띄우지 않았다",
+                    "앞서 받은 허가를 이 기기의 오퍼레이터에서 찾지 못했다 — 다시 부르면 새 허가로 뜬다",
                     crate::fail_text::NO_LEASE_CODE,
                 ),
                 NoLeaseWhy::Unknown => (
-                    "턴 임대가 없어 턴을 띄우지 않았다",
-                    "임대를 받지 못한 까닭은 확인하지 못했다 — 다시 부르면 새 임대를 청한다",
+                    "실행 허가가 없어 턴을 띄우지 않았다",
+                    "허가를 받지 못한 까닭은 확인하지 못했다 — 다시 부르면 새 허가를 청한다",
                     crate::fail_text::NO_LEASE_CODE,
                 ),
             };
@@ -546,8 +546,8 @@ pub fn settle(
             } else if recallable {
                 (
                     true,
-                    "턴 임대가 없어 턴을 띄우지 않았다",
-                    "서버가 이 턴의 임대를 받아들이지 않았다 — 다시 부르면 새 임대로 뜬다",
+                    "쓸 수 있는 실행 허가가 없어 턴을 띄우지 않았다",
+                    "서버가 이 턴의 허가를 받아들이지 않았다 — 다시 부르면 새 허가로 뜬다",
                 )
             } else {
                 (
@@ -659,7 +659,7 @@ pub fn settle(
             let notice = FailNotice {
                 body: FailBody::ModelRejected { api_error },
                 retryable: false,
-                what: "에이전트에 설정한 모델을 쓸 수 없어 답하지 못했다".into(),
+                what: "설정된 모델을 찾을 수 없거나 쓸 권한이 없어 답하지 못했다".into(),
                 reason: Some(
                     "에이전트 설정에서 모델과 연결(로그인·API 키)을 확인한 뒤 새로 불러야 한다 — 같은 설정으로는 다시 실패한다"
                         .into(),
