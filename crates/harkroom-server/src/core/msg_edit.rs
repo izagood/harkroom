@@ -4,7 +4,8 @@
 //! - 순서(TS 와 같다): 본문 읽기(fastify 는 preHandler 앞에서 읽는다 — 415·400) → 인증(401) → 경로·본문 검사(400) →
 //!   채널을 볼 수 있는가(403) → **쓰기 트랜잭션 하나**: 행 잠그고 찾기(404) → 작성자·`user` 글만(403) → 누구를 부르나
 //!   ([`super::mention_calls::resolve`]) → 부름 meta 갈아 끼우기 → 고치기 → (부를 때만) 호출함 쓰기([`super::mention_fanout`])·
-//!   `via_edit` 찍기 → 이벤트(`message.updated`·새로 받은 사람마다 `inbox.updated`)를 outbox 에 → 커밋.
+//!   `via_edit` 찍기 → 사람이 세션으로 고쳤으면 새로 부른 에이전트의 일([`super::wake_origin::open_edit_roots`]) →
+//!   이벤트(`message.updated`·새로 받은 사람마다 `inbox.updated`)를 outbox 에 → 커밋.
 //! - **판정·쓰기·이벤트 어느 것이든 `Err` 면 트랜잭션을 버리고 500** — 글도 inbox 도 바뀌지 않는다(TS 가 던져 롤백하는 것과 같다).
 //!   `Err` 를 「부를 수 있음」으로 읽는 자리가 없다.
 //! - 부르지 않는 수정: 에이전트 글이거나 만든 지 24시간(`MENTION_EDIT_WINDOW_MS`)이 지나면 부르지 않고, 새 멘션을 넣었으면
@@ -200,6 +201,7 @@ async fn edit_in_tx(
     message: &str,
     actor: &str,
     body: &str,
+    human_session: bool,
     audience: &Value,
     now_ms: i64,
 ) -> Result<Outcome, sqlx::Error> {
@@ -307,6 +309,10 @@ async fn edit_in_tx(
                 .bind(&fresh)
                 .execute(&mut *tx)
                 .await?;
+            // 권한용 일(281) — 깨움을 다 넣은 뒤. 글쓴이 본인인지는 위에서 봤다(`author != actor` 면 거절).
+            if human_session {
+                super::wake_origin::open_edit_roots(&mut tx, message, actor, &fresh).await;
+            }
         }
     }
     let Some(row) = message_by_id(&mut *tx, message).await? else {
@@ -339,7 +345,7 @@ pub async fn patch(
     Path((id, message)): Path<(String, String)>,
     req: Request,
 ) -> Response {
-    let (body, RequireAccount(me, _), _parts) =
+    let (body, RequireAccount(me, auth), _parts) =
         match crate::writes_settings::body_then::<RequireAccount>(req).await {
             Ok(v) => v,
             Err(r) => return r,
@@ -369,7 +375,12 @@ pub async fn patch(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or_default();
-    match edit_in_tx(&st, &id, &message, &me.id, &text, &audience, now_ms).await {
+    let session = super::decide_routes::human_session(&me, &auth);
+    match edit_in_tx(
+        &st, &id, &message, &me.id, &text, session, &audience, now_ms,
+    )
+    .await
+    {
         Err(e) => internal(e),
         Ok(Outcome::NotFound) => json_err(StatusCode::NOT_FOUND, "not_found", "no such message"),
         Ok(Outcome::Forbidden) => json_err(
