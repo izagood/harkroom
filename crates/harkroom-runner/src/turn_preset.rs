@@ -175,6 +175,12 @@ pub mod claude {
         } else {
             None
         };
+        // API 키 턴은 승인된 도구만 쓰므로 살피지 않는다.
+        let pre = if a.provider_lane {
+            pre
+        } else {
+            Some(turn_rules::with_look_hook(pre.as_deref(), bin)?)
+        };
         out.extend(turn_rules::settings_args(
             pre.as_deref(),
             bin,

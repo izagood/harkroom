@@ -382,7 +382,18 @@ pub const REGISTRY: &[Switch] = &[
     DECIDE_STAGE,
     OWNER_ASK,
     RELAY_OTHERS,
+    COMMAND_LOOK,
 ];
+
+/// `on` 이면 오퍼레이터에 되돌리기 어려운 명령의 표를 주고, 그 표로 판정한 답을 받아 적는다(`command_look`). 적기만 하므로 명령의 허락·거절·카드는
+/// 그대로다. 지우는 데이터가 없고 끄면 10분 안에 기록이 멈춘다. 오퍼레이터가 받은 표를 그 기기의 에이전트 모두가 같이 써서 계정마다
+/// 가를 수 없으므로(시험 범위를 못 읽는다) 등급은 카드다.
+pub const COMMAND_LOOK: Switch = Switch {
+    key: "HARKROOM_COMMAND_LOOK",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
 
 /// `on` 이면 소유자 아닌 사람이 시킨 턴이 소유자의 비밀을 읽거나 외부 API 를 부를 때 소유자의 확인을 받는다(`owner_ask`).
 /// 시킨 사람을 모르는 턴은 막는다(소유자의 자동화만 그대로다). 함께 켜야 하는 다른 스위치([`PRINCIPAL_ASK`]·[`PRINCIPAL_WAKE`])가 있어
@@ -728,7 +739,10 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 37);
+        assert_eq!(REGISTRY.len(), 38);
+        assert_eq!(COMMAND_LOOK.key, "HARKROOM_COMMAND_LOOK");
+        assert_eq!(COMMAND_LOOK.default, "off");
+        assert_eq!(COMMAND_LOOK.grade, Grade::Card);
         assert_eq!(DECIDE_STAGE.key, "HARKROOM_DECIDE_STAGE");
         assert_eq!(DECIDE_STAGE.default, "off");
         assert_eq!(DECIDE_STAGE.grade, Grade::Card);

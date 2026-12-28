@@ -2609,6 +2609,24 @@ async fn main() {
         }
         _ => None,
     };
+    // 되돌리기 어려운 명령의 기록 — 임대를 읽지 못하면 이 기록만 꺼진다(명령은 그대로 돈다).
+    let command_look_on = {
+        use harkroom_server::core::command_look as t;
+        match write::missing_in(&state.pool, t::LOOK_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("front: command look record off — missing privileges {m:?}");
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: command look record off — privilege check failed ({})",
+                    db_trace::kind(&e)
+                );
+                false
+            }
+        }
+    };
     // S5.4 — `GET /link-previews`. 같은 두 겹 잠금(읽기 풀 칸 SELECT). 만료된 행은 TS 로 넘긴다(재가져오기).
     let link_preview_read_on = {
         use harkroom_server::core::link_preview_read as t;
@@ -5096,6 +5114,16 @@ async fn main() {
             core_routes.router = core_routes.router.merge(wp.router);
             core_routes.http.extend(wp.http);
             core_routes.sockets.extend(wp.sockets);
+        }
+        if command_look_on {
+            let cl = harkroom_server::core::command_look::routes(
+                state.pool.clone(),
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(cl.router);
+            core_routes.http.extend(cl.http);
+            core_routes.sockets.extend(cl.sockets);
         }
         if let Some(w) = pr_watch_due_write {
             let pd =

@@ -724,3 +724,40 @@ fn delegator_notice_is_narrowed_to_stop_narrow_and_supplement() {
     .unwrap();
     assert!(!human.contains("위임자"));
 }
+
+#[test]
+fn the_look_hook_never_decides() {
+    let env = Env {
+        vars: vec![],
+        tmp: tmpdir("look"),
+    };
+    let input =
+        json!({ "tool_name": "Bash", "cwd": "/w", "tool_input": { "command": "rm -rf x" } })
+            .to_string();
+    let allow = ToolReply {
+        ok: true,
+        text: r#"{"allow":true,"grantId":"g"}"#.into(),
+    };
+    // 오퍼레이터가 무엇이라 답하든(닿지 못해도) 아무 말 없이 0 으로 끝난다.
+    for reply in [None, Some(allow)] {
+        let asked = RefCell::new(vec![]);
+        assert_eq!(run(&["look"], &input, &env, reply, &asked), quiet());
+        assert_eq!(
+            asked.into_inner(),
+            [(
+                "command.look".to_string(),
+                json!({ "command": "rm -rf x", "cwd": "/w" })
+            )]
+        );
+    }
+    let asked = RefCell::new(vec![]);
+    let other = json!({ "tool_name": "Read", "tool_input": { "command": "x" } }).to_string();
+    for input in ["", "{", "[]", &other] {
+        assert_eq!(run(&["look"], input, &env, None, &asked), quiet());
+    }
+    assert!(asked.into_inner().is_empty());
+    let args = parse_hook_args(&a(&["look"]));
+    for why in ["timeout", "uncaught"] {
+        assert_eq!(hook_fallback(&args, &|_| None, &env.tmp, 0, why), quiet());
+    }
+}

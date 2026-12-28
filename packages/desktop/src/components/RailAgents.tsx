@@ -6,7 +6,7 @@
  * - 안 읽음 배지(꽉 찬 주황, 아이콘 오른쪽 위)와 자리·모양·색이 모두 다르다. 표식은 스레드의 「일하는 중」과 같다.
  * - 창은 `body` 에 그린다 — 칸 목록이 스크롤 상자라 안에 두면 메뉴 폭에서 잘린다.
  */
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type Ref } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { useActiveStore } from '../state/communities';
 import { useWorkingAgents, type WorkingAgentsSnapshot } from '../lib/agentTurns';
@@ -16,10 +16,10 @@ import { HOVER_CLOSE_MS, HOVER_OPEN_MS } from './CommunitySwitcher';
 import { Identity } from './Identity';
 import { WorkingDots } from './ui/StateChip';
 
-/** 창에 이름을 적는 에이전트 수. 나머지는 「외 N개」다. */
+/** 창에 이름을 적는 에이전트 수의 상한. 낮은 창에서는 더 줄고, 나머지는 「외 N개」다. */
 export const RAIL_AGENTS_SHOWN = 8;
 
-/** 창이 화면 아래로 넘치지 않게 비우는 틈. */
+/** 창이 화면 위아래로 넘치지 않게 비우는 틈. */
 const EDGE_PX = 8;
 
 export function RailAgents({ name, children }: {
@@ -128,11 +128,28 @@ function WorkingTip({ id, at, working }: { id: string; at: { left: number; top: 
   const box = useRef<HTMLDivElement>(null);
   const [top, setTop] = useState(at.top);
   const agents = working.kind === 'known' ? working.agents : [];
-  // 낮은 창에서는 아래 끝에 맞춰 올린다.
+  const [windowHeight, setWindowHeight] = useState(window.innerHeight);
   useEffect(() => {
+    const onResize = (): void => setWindowHeight(window.innerHeight);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  // 이름을 몇 줄 뺐는지는 그 에이전트 수·그 창 높이에서만 맞다 — 둘 중 하나가 바뀌면 상한부터 다시 잰다.
+  const fitKey = `${agents.length}:${windowHeight}`;
+  const [fit, setFit] = useState({ key: fitKey, rows: RAIL_AGENTS_SHOWN });
+  const rows = Math.min(agents.length, fit.key === fitKey ? fit.rows : RAIL_AGENTS_SHOWN);
+  // 창에 다 안 들어가면 넘친 만큼 이름을 빼고(「외 N개」에 더해진다), 아래 끝에 맞춰 올린다. 그리기 전에 끝난다.
+  // 이름을 빼면서 「외 N개」 줄이 새로 생기면 한 번 더 넘칠 수 있어, 들어갈 때까지 다시 잰다.
+  useLayoutEffect(() => {
     const height = box.current?.offsetHeight ?? 0;
-    setTop(Math.max(EDGE_PX, Math.min(at.top, window.innerHeight - height - EDGE_PX)));
-  }, [at.top, agents.length, working.kind]);
+    const over = height - (windowHeight - EDGE_PX * 2);
+    const rowHeight = box.current?.querySelector('li')?.offsetHeight ?? 0;
+    if (over > 0 && rowHeight > 0) {
+      setFit({ key: fitKey, rows: Math.max(0, rows - Math.ceil(over / rowHeight)) });
+      return;
+    }
+    setTop(Math.max(EDGE_PX, Math.min(at.top, windowHeight - height - EDGE_PX)));
+  }, [at.top, fitKey, rows, windowHeight, working.kind]);
   const now = Date.now();
   const head = working.kind === 'unknown' ? t('agentTurns.unknown')
     : working.kind === 'checking' ? t('agentTurns.checking')
@@ -152,9 +169,9 @@ function WorkingTip({ id, at, working }: { id: string; at: { left: number; top: 
         {head}
       </p>
       {working.kind === 'unknown' && <p className="mt-1 break-keep text-fg-muted">{t('agentTurns.unknownHint')}</p>}
-      {agents.length > 0 && (
+      {rows > 0 && (
         <ul className="mt-1">
-          {agents.slice(0, RAIL_AGENTS_SHOWN).map((agent) => {
+          {agents.slice(0, rows).map((agent) => {
             const account = accounts[agent.agentAccountId];
             return (
               <li key={agent.agentAccountId} data-testid="rail-agents-row" className="flex min-w-0 items-center gap-2 py-1">
@@ -175,8 +192,8 @@ function WorkingTip({ id, at, working }: { id: string; at: { left: number; top: 
           })}
         </ul>
       )}
-      {agents.length > RAIL_AGENTS_SHOWN && (
-        <p data-testid="rail-agents-more" className="py-1 text-fg-muted">{t('rail.agents.more', { count: agents.length - RAIL_AGENTS_SHOWN })}</p>
+      {agents.length > rows && (
+        <p data-testid="rail-agents-more" className="py-1 text-fg-muted">{t('rail.agents.more', { count: agents.length - rows })}</p>
       )}
       <p className="mt-1.5 border-t border-border pt-1.5 text-meta text-fg-muted">{t('rail.agents.hint')}</p>
     </div>
