@@ -323,7 +323,7 @@ pub fn spawn_loop(ctx: Ctx) -> tokio::task::JoinHandle<()> {
                 eprintln!("mcp login revoke loop: {e}");
             }
             // 나머지는 5분마다면 넉넉하다.
-            if n % 60 == 0 {
+            if n.is_multiple_of(60) {
                 if let Err(e) = refresh::run_idle(&ctx).await {
                     eprintln!("mcp login refresh loop: {e}");
                 }
