@@ -92,12 +92,13 @@ fn once_for_chat(once: Option<&Value>, ci_word: bool) -> Result<Once, Refusal> {
     })
 }
 
-/// 글 「승인」이 도구 카드에서 고르는 선택지.
-fn tool_option(options: Option<&Value>) -> &'static str {
-    if offers(options, "approve_turn") && !offers_standing(options) {
-        "approve_turn"
+/// 글 「승인」이 도구 카드에서 고르는 선택지. 한 번만이라고 쓴 글(`once_word`)은 [이번 턴만]으로만 정하고, 카드에 그것이 없으면
+/// 고르지 않는다.
+fn tool_option(options: Option<&Value>, once_word: bool) -> Option<&'static str> {
+    if offers(options, "approve_turn") && (once_word || !offers_standing(options)) {
+        Some("approve_turn")
     } else {
-        "approve_new_mandate"
+        (!once_word).then_some("approve_new_mandate")
     }
 }
 
@@ -180,7 +181,10 @@ pub async fn decide_one(
     } else if c.kind == "command" {
         ("approve_once", None)
     } else {
-        (tool_option(c.options.as_ref()), None)
+        match tool_option(c.options.as_ref(), parsed.once_word) {
+            Some(o) => (o, None),
+            None => return Ok(no(c, Refusal::Failed)),
+        }
     };
     let Some(pool) = st.approve.as_ref() else {
         return Ok(no(c, Refusal::Failed));
@@ -239,15 +243,23 @@ mod tests {
     #[test]
     fn a_word_picks_what_the_tool_card_offers() {
         let card = |ids: &[&str]| json!(ids.iter().map(|i| json!({ "id": i })).collect::<Vec<_>>());
-        let pick = |ids: &[&str]| tool_option(Some(&card(ids)));
-        assert_eq!(pick(&["approve_turn", "deny"]), "approve_turn");
+        let pick = |ids: &[&str], once| tool_option(Some(&card(ids)), once);
+        for once in [false, true] {
+            assert_eq!(pick(&["approve_turn", "deny"], once), Some("approve_turn"));
+        }
         for standing in ["approve_mandate", "approve_new_mandate", "approve"] {
             assert_eq!(
-                pick(&[standing, "approve_turn", "deny"]),
-                "approve_new_mandate"
+                pick(&[standing, "approve_turn", "deny"], false),
+                Some("approve_new_mandate")
             );
+            assert_eq!(
+                pick(&[standing, "approve_turn", "deny"], true),
+                Some("approve_turn")
+            );
+            assert_eq!(pick(&[standing, "deny"], true), None);
         }
-        assert_eq!(tool_option(None), "approve_new_mandate");
+        assert_eq!(tool_option(None, false), Some("approve_new_mandate"));
+        assert_eq!(tool_option(None, true), None);
     }
 
     #[test]

@@ -544,18 +544,19 @@ fn stop(status: u16, code: &'static str, message: impl Into<String>) -> Step {
     Step::Stop(refused(status, code, message))
 }
 
-/// 도구·명령 카드의 오래 가는 승인은 그 카드에 있는 선택지일 때만 받는다. 카드나 선택지를 못 찾으면 없는 것이다.
+/// 도구 카드의 오래 가는 승인과 명령 카드의 되풀이해 쓰는 승인(1시간·7일)은 그 카드에 있는 선택지일 때만 받는다. 카드나 선택지를 못 찾으면 없는 것이다.
 /// 머지 카드는 [`super::card_work::mismatch`] 가 본다.
 async fn not_offered(
     conn: &mut PgConnection,
     locked: &LockedRequest,
     decision: Decision,
 ) -> sqlx::Result<Option<ApproveOutcome>> {
-    let week = match (locked.kind.as_str(), decision) {
+    let exact = match (locked.kind.as_str(), decision) {
         ("tool", Decision::Approve | Decision::ApproveMandate | Decision::ApproveNewMandate) => {
-            false
+            None
         }
-        ("command", Decision::ApproveWeek) => true,
+        ("command", Decision::ApproveWeek) => Some(super::approval_line::OPTION_WEEK),
+        ("command", Decision::ApproveHour) => Some("approve_hour"),
         _ => return Ok(None),
     };
     let options: Option<Value> = sqlx::query_scalar(CARD_OPTIONS)
@@ -563,10 +564,9 @@ async fn not_offered(
         .fetch_optional(conn)
         .await?
         .flatten();
-    let offered = if week {
-        offers(options.as_ref(), super::approval_line::OPTION_WEEK)
-    } else {
-        offers_standing(options.as_ref())
+    let offered = match exact {
+        Some(id) => offers(options.as_ref(), id),
+        None => offers_standing(options.as_ref()),
     };
     Ok((!offered).then(|| refused(409, "bad_decision", NOT_OFFERED)))
 }
