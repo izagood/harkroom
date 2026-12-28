@@ -7,7 +7,7 @@
 //!   - `agent`: 맡았는데 지금 도는 턴이 없는 담당. `agentAccountId`·`title`(작업 스레드 제목).
 //!   - `checks`·`queue`·`merge`: 열린 PR 이 CI·머지 큐·머지를 기다린다. `repo`·`number`·`checks`·`seenAt`(오퍼레이터가 그 값을 본 때).
 //!   - `deploy`·`release`: 머지된 PR 이 이 서버의 배포·새 릴리스를 기다린다. `repo`·`number`·`known`(거짓이면 닿았는지 아직 모른다).
-//! - `elsewhere`: 보는 사람이 못 보는 채널에 안 끝난 일이 있나. **참·거짓뿐이다** — 이름·하는 일·채널·개수·무엇을 기다리는지는 싣지 않는다.
+//! - `elsewhere`: 이 스레드에서 시작한 일 가운데 보는 사람이 못 보는 채널에서 안 끝난 것이 있나. **참·거짓뿐이다** — 이름·하는 일·채널·개수·무엇을 기다리는지는 싣지 않는다.
 //!
 //! 재료는 기록 넷이다: 처음 요청한 스레드(307) · PR 의 주인 위임([`super::delegation_stuck::ORIGIN_PRS_SQL`]) · 막힌 자리(310) · 나간 곳(311).
 //! 그 기록이 꺼져 있으면 그 줄이 없을 뿐이다. 30일이 넘은 위임은 보지 않는다.
@@ -15,14 +15,14 @@
 //! 규율:
 //! - `origin_*` 는 줄을 **고르는** 데만 쓴다. 보여도 되는지는 물을 때마다 보는 사람과 **작업 채널**로 다시 판정한다.
 //! - PR 의 주인은 어느 스레드의 줄인지 고를 때만 쓴다. 이어진 위임 가운데 하나라도 못 보는 채널의 것이면 그 PR 은 싣지 않는다 — 주인을 잘못
-//!   골라도 다른 채널의 PR 이 새지 않게. 「검토에서 막힘」은 막음 판정의 head 가 지금 head 일 때만 싣는다.
+//!   골라도 다른 채널의 PR 이 새지 않게. 그렇게 뺀 것은 `elsewhere` 로 세지 않는다 — 그 칸은 주인의 작업 채널만 본다. 「검토에서 막힘」은 막음 판정의 head 가 지금 head 일 때만 싣는다.
 //! - `checks` 의 `passed` 와 `merge` 는 표시일 뿐이다. 머지해도 되는지는 머지할 때 따로 확인한다.
-//! - 지워진 글·계정의 것은 싣지 않고 `elsewhere` 로도 세지 않는다.
+//! - 지워진 글·계정의 것은 싣지 않고 `elsewhere` 로도 세지 않는다. PR 은 맡은 담당이 하나라도 살아 있어야 싣는다.
 //! - 읽기만 한다. 깨움·허락·머지는 이 답을 보지 않는다. 바뀌었다는 신호는 없다 — 보는 쪽이 다시 묻는다.
 //! - 꺼져 있으면 길이 없는 서버와 같은 404 다.
 use super::agent_wakes_read::{plain_err, report_head_sql};
 use super::channels::frag;
-use super::delegation_stuck::ORIGIN_PRS_SQL;
+use super::delegation_stuck::{LIVE_DELEGATE_SQL, ORIGIN_PRS_SQL};
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_ok};
 use axum::extract::{Path, State};
@@ -91,13 +91,14 @@ fn progress_sql() -> &'static str {
                  join account a on a.id = l.agent_account_id and a.deleted_at is null \
                 where h.seen_at > now() - make_interval(secs => $4)), \
              pr as (select j.id, j.channel_id, j.thread_root_id, o.scope, o.number, p.state, p.head_sha, p.changed_at, p.ended_at, \
-                      j.seen and not exists (select 1 from delegation_pr q join team_delegation t on t.id = q.delegation_id \
-                          join channel c on c.id = t.channel_id where q.scope = o.scope and q.number = o.number and not {visible}) as seen, \
+                      j.seen, not exists (select 1 from delegation_pr q join team_delegation t on t.id = q.delegation_id \
+                          join channel c on c.id = t.channel_id where q.scope = o.scope and q.number = o.number and not {visible}) as clear, \
                       coalesce(k.checks, p.checks) as checks, \
                       coalesce(k.in_queue, false) as in_queue, coalesce(k.seen_at, p.changed_at) as seen_at \
                  from ({ORIGIN_PRS_SQL}) o join job j on j.id = o.id \
                  join delegation_pr p on p.delegation_id = o.id and p.scope = o.scope and p.number = o.number \
-                 left join pr_look k on k.scope = o.scope and k.number = o.number), \
+                 left join pr_look k on k.scope = o.scope and k.number = o.number \
+                where {LIVE_DELEGATE_SQL}), \
              turn as (select distinct on (l.session_id) l.*, j.seen from job j join live l \
                    on l.thread_root_id = j.thread_root_id and l.channel_id = j.channel_id \
                 where j.thread_root_id <> $1::uuid \
@@ -107,7 +108,7 @@ fn progress_sql() -> &'static str {
                          where i.delegation_id = j.id and i.delegate_account_id = l.agent_account_id)) \
                 order by l.session_id), \
              wait as ( \
-               select j.seen, i.created_at as at, json_build_object('kind', 'agent', 'agentAccountId', i.delegate_account_id, \
+               select j.seen, true as clear, i.created_at as at, json_build_object('kind', 'agent', 'agentAccountId', i.delegate_account_id, \
                       'title', (select coalesce(t.manual_title, t.agent_title) from thread_title t where t.thread_root_id = j.thread_root_id), \
                       'since', {item_at}, 'blocked', {agent_block}, 'channelId', j.channel_id, 'threadRootId', j.thread_root_id) as row \
                  from job j join (select x.*, d.created_at from team_delegation_item x join team_delegation d on d.id = x.delegation_id) i \
@@ -118,12 +119,12 @@ fn progress_sql() -> &'static str {
                            and b.place like 'agent:' || i.delegate_account_id || '@%'))) \
                   and not exists (select 1 from live l where l.thread_root_id = j.thread_root_id and l.agent_account_id = i.delegate_account_id) \
                union all \
-               select j.seen, j.changed_at, json_build_object('kind', case when j.in_queue then 'queue' when j.checks = 'passed' then 'merge' else 'checks' end, \
+               select j.seen, j.clear, j.changed_at, json_build_object('kind', case when j.in_queue then 'queue' when j.checks = 'passed' then 'merge' else 'checks' end, \
                       'repo', substr(j.scope, 6), 'number', j.number, 'checks', j.checks, 'since', {changed_at}, 'seenAt', {seen_at}, \
                       'blocked', {pr_block}, 'channelId', j.channel_id, 'threadRootId', j.thread_root_id) \
                  from pr j where j.state = 'open' \
                union all \
-               select j.seen, j.ended_at, json_build_object('kind', w.kind, 'repo', substr(j.scope, 6), 'number', j.number, \
+               select j.seen, j.clear, j.ended_at, json_build_object('kind', w.kind, 'repo', substr(j.scope, 6), 'number', j.number, \
                       'known', w.state = 'waiting', 'since', {ended_at}, 'blocked', null, 'channelId', j.channel_id, 'threadRootId', j.thread_root_id) \
                  from pr j join pr_usable u on u.scope = j.scope and u.number = j.number \
                  cross join lateral (values ('deploy', u.server_state), ('release', u.release_state)) w(kind, state) \
@@ -136,7 +137,7 @@ fn progress_sql() -> &'static str {
                       'channelId', x.channel_id, 'threadRootId', x.thread_root_id) order by x.started_at nulls last, x.session_id), '[]') \
                     from (select * from turn where seen order by started_at nulls last, session_id limit {MAX}) x), \
                'waits', (select coalesce(json_agg(x.row order by x.at, x.row::text), '[]') \
-                    from (select * from wait where seen order by at, row::text limit {MAX}) x), \
+                    from (select * from wait where seen and clear order by at, row::text limit {MAX}) x), \
                'elsewhere', exists (select 1 from turn where not seen) or exists (select 1 from wait where not seen))::text",
             item_at = crate::iso!("i.created_at"),
             changed_at = crate::iso!("j.changed_at"),

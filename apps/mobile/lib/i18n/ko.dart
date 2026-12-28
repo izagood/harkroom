@@ -938,6 +938,52 @@ class StringsKo implements Strings {
   @override
   String get agentsMine => '내 것';
   @override
+  String get elsewhereWorking => '다른 스레드에서 일하는 중';
+  @override
+  String get elsewhereBlocked => '막힘:';
+  @override
+  String get elsewhereHidden => '볼 수 없는 채널에서도 일이 진행 중';
+  @override
+  String elsewhereOpenAria(String name) => '$name의 작업 스레드 열기';
+  @override
+  String elsewhereMore(String n) => '$n개 더 보기';
+  @override
+  String get elsewhereWaitAgent => '맡은 일이 남음, 지금은 쉬는 중';
+  @override
+  String get elsewhereWaitChecks => 'CI를 기다리는 중';
+  @override
+  String get elsewhereWaitChecksFailed => 'CI 실패';
+  @override
+  String get elsewhereWaitQueue => '머지 차례를 기다리는 중';
+  @override
+  String get elsewhereWaitMerge => '머지를 기다리는 중';
+  @override
+  String get elsewhereWaitDeploy => '머지됨, 서버 반영을 기다리는 중';
+  @override
+  String get elsewhereWaitDeployUnknown => '머지됨, 서버 반영을 확인하는 중';
+  @override
+  String get elsewhereWaitRelease => '머지됨, 새 버전을 기다리는 중';
+  @override
+  String get elsewhereWaitReleaseUnknown => '머지됨, 새 버전을 확인하는 중';
+  @override
+  String get elsewhereBlockSilent => '담당이 멈춰 있음';
+  @override
+  String get elsewhereBlockFailed => '담당의 작업이 실패함';
+  @override
+  String get elsewhereBlockQuota => '담당의 사용 한도가 참';
+  @override
+  String get elsewhereBlockChecks => 'CI 실패';
+  @override
+  String get elsewhereBlockConflict => 'main과 충돌';
+  @override
+  String get elsewhereBlockQueue => '머지 큐에서 빠짐';
+  @override
+  String get elsewhereBlockReview => '검토에서 고칠 것이 나옴';
+  @override
+  String get elsewhereBlockMerge => '머지가 거절됨';
+  @override
+  String get elsewhereBlockUnknown => '까닭을 확인하는 중';
+  @override
   String get requestedTag => '내가 시킴';
   @override
   String get requestedMine => '내가 시킨 일';

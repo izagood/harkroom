@@ -190,6 +190,14 @@ pub(crate) const ORIGIN_PRS_SQL: &str = owner_sql!(
               where q.scope = p.scope and q.number = p.number and t.origin_root_id = $1::uuid)"
 );
 
+/// [`ORIGIN_PRS_SQL`] 의 줄 `o` 를 맡은 담당 가운데 접히지 않았고 계정이 살아 있는 것이 있나.
+pub(crate) const LIVE_DELEGATE_SQL: &str = concat!(
+    "exists (select 1 from team_delegation_item i join account a on a.id = i.delegate_account_id and a.deleted_at is null \
+        where i.delegation_id = o.id and not ",
+    dropped!(),
+    ")"
+);
+
 /// 끝난 PR 의 자리를 닫는다 — 끝을 본 요청이 실패했을 때를 줍는다. 끝난 위임의 담당 자리는 [`sweep`] 이 닫는다.
 const PR_OVER_SQL: &str = "update delegation_block b set cleared_at = now(), cleared_how = 'over' \
       where b.cleared_at is null and b.stage <> 'agent' \

@@ -1065,6 +1065,97 @@ class AgentActivity {
       );
 }
 
+/// 다른 스레드에서 하는 일의 줄 하나(`GET /threads/{rootId}/progress`). 데스크톱 `lib/elsewhereWork.ts` 와 같은 규칙으로 읽는다.
+class ElsewhereLine {
+  const ElsewhereLine({
+    required this.kind,
+    required this.threadRootId,
+    this.agentAccountId,
+    this.at,
+    this.what,
+    this.repo,
+    this.number,
+    this.checksFailed = false,
+    this.known = true,
+    this.blocked = false,
+    this.reason,
+  });
+
+  /// `turn` 이거나 기다리는 것(`agent`·`checks`·`queue`·`merge`·`deploy`·`release`).
+  final String kind;
+  final String threadRootId;
+  final String? agentAccountId;
+
+  /// 턴이 시작한 때, 막힌 때, 기다리기 시작한 때.
+  final DateTime? at;
+
+  /// 하는 일이나 작업 스레드의 제목.
+  final String? what;
+  final String? repo;
+  final int? number;
+  final bool checksFailed;
+
+  /// `deploy`·`release` — 거짓이면 닿았는지 아직 모른다.
+  final bool known;
+  final bool blocked;
+
+  /// 막힌 까닭. 모르면 null.
+  final String? reason;
+}
+
+class ElsewhereWork {
+  const ElsewhereWork({required this.lines, required this.hidden});
+
+  /// 도는 것, 막힌 것, 기다리는 것 차례.
+  final List<ElsewhereLine> lines;
+
+  /// 못 보는 채널에 안 끝난 일이 있다. 무엇인지는 서버가 싣지 않는다.
+  final bool hidden;
+
+  static const _kinds = {'agent', 'checks', 'queue', 'merge', 'deploy', 'release'};
+
+  static ElsewhereWork fromJson(Map<String, Object?> j) {
+    String? text(Object? v) => v is String && v.isNotEmpty ? v : null;
+    DateTime? time(Object? v) => v is String ? DateTime.tryParse(v) : null;
+    Iterable<Map<String, Object?>> rows(Object? v) => v is List ? v.whereType<Map<String, Object?>>() : const [];
+    final turns = [
+      for (final x in rows(j['turns']))
+        if (text(x['threadRootId']) != null && text(x['agentAccountId']) != null)
+          ElsewhereLine(
+            kind: 'turn',
+            threadRootId: text(x['threadRootId'])!,
+            agentAccountId: text(x['agentAccountId']),
+            at: time(x['startedAt']),
+            what: text(x['doing']),
+          ),
+    ];
+    final waits = <ElsewhereLine>[];
+    for (final x in rows(j['waits'])) {
+      final root = text(x['threadRootId']);
+      if (root == null || !_kinds.contains(x['kind'])) continue;
+      final b = x['blocked'];
+      final block = b is Map<String, Object?> ? b : null;
+      waits.add(ElsewhereLine(
+        kind: x['kind'] as String,
+        threadRootId: root,
+        agentAccountId: text(x['agentAccountId']),
+        at: time(block?['since']) ?? time(x['since']),
+        what: text(x['title']),
+        repo: text(x['repo']),
+        number: x['number'] is int ? x['number'] as int : null,
+        checksFailed: x['checks'] == 'failed',
+        known: x['known'] != false,
+        blocked: block != null,
+        reason: text(block?['why']) ?? text(block?['stage']),
+      ));
+    }
+    return ElsewhereWork(
+      lines: [...turns, ...waits.where((w) => w.blocked), ...waits.where((w) => !w.blocked)],
+      hidden: j['elsewhere'] == true,
+    );
+  }
+}
+
 /// 에이전트가 스스로 걸어 둔 다음 깨움(`GET /agent-wakes?scope=visible`).
 class AgentWake {
   const AgentWake({

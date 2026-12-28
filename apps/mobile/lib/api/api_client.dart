@@ -289,6 +289,10 @@ class ApiClient {
           .map(AgentActivity.fromJson)
           .toList(growable: false);
 
+  /// 이 스레드에서 시작해 다른 스레드에서 도는 일. 꺼져 있거나 이 길이 없는 서버는 404 다.
+  Future<ElsewhereWork> threadElsewhere(String rootId) async =>
+      ElsewhereWork.fromJson(_obj(await _send('GET', '/threads/${Uri.encodeComponent(rootId)}/progress')));
+
   /// 내가 시킨 턴 하나를 멈추게 한다. 202 는 접수일 뿐이고, 끝은 목록에서 사라지는 것으로 안다.
   Future<void> stopAgentSession(String sessionId) async {
     await _send('POST', '/agent-sessions/${Uri.encodeComponent(sessionId)}/cancel');

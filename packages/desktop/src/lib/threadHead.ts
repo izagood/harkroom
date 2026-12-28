@@ -16,8 +16,10 @@ export function headChip(input: {
   planBlocked: number;
   /** 답글이 하나도 없다 — 시작도 안 한 일을 「끝남」이라 하지 않는다. */
   noReplies: boolean;
+  /** 이 스레드에서 시작해 다른 스레드에 남은 일. 여기에 할 말이 없을 때만 칩이 이것을 말한다 — 맡긴 일이 도는데 「끝남」이라 하지 않는다. */
+  elsewhere?: 'working' | 'waiting' | null;
 }): ChipState | null {
-  const { progress: p, state, unsure, unfetched, planBlocked, noReplies } = input;
+  const { progress: p, state, unsure, unfetched, planBlocked, noReplies, elsewhere } = input;
   const done = noReplies ? null : p?.stopped ? 'stopped' : 'done';
   if (unfetched) return 'unknown';
   if (p) {
@@ -27,8 +29,10 @@ export function headChip(input: {
     if (p.running !== null && p.running > 0) return 'working';
     if (p.blocked > 0) return 'stuck';
     if (p.running === null) return 'unknown';
+    if (elsewhere === 'working') return 'working';
     if (p.waiting > 0) return 'waiting';
-    return p.waitingUnknown ? 'unknown' : done;
+    if (p.waitingUnknown) return 'unknown';
+    return elsewhere ?? done;
   }
   if (state === null) return null;
   if ((state === 'done' || state === 'stopped') && unsure) return 'unknown';
