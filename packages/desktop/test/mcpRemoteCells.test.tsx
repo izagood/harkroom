@@ -173,7 +173,7 @@ describe('연동 — 원격 operator 칸', () => {
     });
     render(<McpServersSection />);
     // 접혀 있어도 어느 기기를 손볼지 보인다.
-    expect((await screen.findByTestId('mcp-others-trouble-jira')).textContent).toContain('! dev-vm-01: ');
+    expect((await screen.findByTestId('mcp-others-trouble-jira')).textContent).toBe('! dev-vm-01: 설정 없음');
     await openOthers('jira');
     const jira = screen.getByTestId('mcp-cell-jira-op-vm');
     expect(jira.textContent).toContain('infra_bot');
