@@ -402,3 +402,57 @@ fn early_exit_before_prompt_shows_masked_output() {
         "harness 종료 1 (timeout)"
     );
 }
+
+/// 오류 원문이 글로 나가는 갈래마다 주소·메일·조직 id 가 빠지고 원인(상태·모델·코드)은 남는다.
+#[test]
+fn every_error_branch_hides_addresses_and_ids() {
+    let raw = "Error: 404 claude-opus-4-1 at https://gw.example.com/v1 for alex@example.com in org-Ab12Cd34Ef56 model_not_found";
+    let mut texts = Vec::new();
+
+    let mut live = EndState::default();
+    live.on_api_error(raw);
+    texts.push(live.api_error_notice(PAT, &[]).unwrap());
+    texts.push(pick_failure(&facts(&live, ""), PAT, &[]).message());
+    let marks = failure_marks(&facts(&live, ""), &stall_in(""), None, None, PAT, &[]);
+    assert_eq!(marks.harness_api_error.as_deref(), Some(raw), "판정은 원문");
+    texts.push(marks.harness_api_error_shown.unwrap());
+
+    let mut recorded = EndState::default();
+    recorded.on_recorded_api_error(raw, PAT, &[]);
+    texts.push(pick_failure(&facts(&recorded, ""), PAT, &[]).message());
+
+    let mut structured = EndState::default();
+    structured.on_harness_turn_error(
+        crate::harness_records::HarnessTurnError {
+            harness: AgentHarness::Codex,
+            kind: crate::harness_records::HarnessErrorKind::Other,
+            info: "other".into(),
+            message: raw.into(),
+        },
+        PAT,
+        &[],
+    );
+    texts.push(pick_failure(&facts(&structured, ""), PAT, &[]).message());
+
+    let stalled = EndState {
+        stalled: true,
+        ..EndState::default()
+    };
+    let marks = failure_marks(&facts(&stalled, raw), &stall_in(raw), None, None, PAT, &[]);
+    texts.push(marks.stalled_screen_line.unwrap());
+
+    let end = EndState::default();
+    let mut early = facts(&end, raw);
+    early.exit.exit_code = 1;
+    early.exit.injected = false;
+    texts.push(pick_failure(&early, PAT, &[]).message());
+
+    assert_eq!(texts.len(), 7);
+    for t in texts {
+        assert!(!t.contains("example") && !t.contains("Ab12"), "{t}");
+        assert!(
+            t.contains("404 claude-opus-4-1") && t.contains("model_not_found"),
+            "{t}"
+        );
+    }
+}
