@@ -890,7 +890,13 @@ class StringsKo implements Strings {
   @override
   String get tabAgents => '에이전트';
   @override
-  String get agentsRunning => '지금 도는 것';
+  String get agentsRunning => '지금 일하는 중';
+  @override
+  String agentsRunningCount(int agents, int turns) => '에이전트 $agents개 · $turns건';
+  @override
+  String tabAgentsWorking(int count) => '에이전트 — $count개 일하는 중';
+  @override
+  String get tabAgentsUnknown => '에이전트 — 일하는 수 확인 안 됨';
   @override
   String get agentsWaiting => '예약';
   @override

@@ -800,6 +800,15 @@ abstract class Strings {
   /// 에이전트 탭(S7) 묶음: 지금 도는 턴.
   String get agentsRunning;
 
+  /// 그 묶음 머리에 붙는 수: 에이전트 수 · 건수.
+  String agentsRunningCount(int agents, int turns);
+
+  /// 에이전트 탭의 화면 읽기 이름 — 일하는 에이전트 수를 함께 말한다.
+  String tabAgentsWorking(int count);
+
+  /// 수를 못 읽었거나 끊겼을 때의 화면 읽기 이름.
+  String get tabAgentsUnknown;
+
   /// 에이전트 탭 묶음: 스스로 걸어 둔 다음 깨움.
   String get agentsWaiting;
 
@@ -2313,6 +2322,9 @@ Map<String, String> stringsToMap(Strings s) => {
       'tabDms': s.tabDms,
       'tabAgents': s.tabAgents,
       'agentsRunning': s.agentsRunning,
+      'agentsRunningCount': s.agentsRunningCount(2, 3),
+      'tabAgentsWorking': s.tabAgentsWorking(2),
+      'tabAgentsUnknown': s.tabAgentsUnknown,
       'agentsWaiting': s.agentsWaiting,
       'agentsAll': s.agentsAll,
       'agentsNoneRunning': s.agentsNoneRunning,
