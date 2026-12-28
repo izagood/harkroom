@@ -520,7 +520,6 @@ export const ko = {
   'window.openThread': '스레드를 새 창으로 열기',
   'window.openArtifact': '미리보기를 새 창으로 열기',
   'window.popOut': '새 창으로 열기',
-  'window.limit': '창이 이미 {count}개 열려 있습니다. 하나를 닫고 다시 여세요.',
   'window.blocked': '새 창을 열지 못했습니다.',
   'window.threadGone': '이 스레드는 없습니다 — 지워졌거나 더는 볼 수 없습니다.',
   'window.loading': '불러오는 중…',
