@@ -210,6 +210,25 @@ pub fn command_hook_settings(operator_bin: &str) -> Result<String, TurnRulesErro
     Ok(json!({ "hooks": { "PreToolUse": [hook_entry("Bash", command)] } }).to_string())
 }
 
+/// PreToolUse 에 되돌리기 어려운 명령의 기록 hook 을 더한다(셸 명령만). 적기만 하는 hook 이라 결정도 막기도 없고, 짧게 끊는다.
+/// 있던 hook 은 그대로 앞에 둔다.
+pub fn with_look_hook(
+    pre_settings: Option<&str>,
+    operator_bin: &str,
+) -> Result<String, TurnRulesError> {
+    let base = parse_object(pre_settings)?;
+    let mut pre = match base.get("hooks").and_then(|h| h.get("PreToolUse")) {
+        Some(Value::Array(a)) => a.clone(),
+        _ => Vec::new(),
+    };
+    let command = format!("{} hook look", quoted_operator(operator_bin)?);
+    pre.push(json!({ "matcher": "Bash", "hooks": [{ "type": "command", "command": command, "timeout": LOOK_HOOK_TIMEOUT_SEC }] }));
+    merge_hooks(base, vec![("PreToolUse", Value::Array(pre))])
+}
+
+/// 오퍼레이터의 `hook_cli::LOOK_TIMEOUT_MS`(1.5초)보다 조금 길다.
+const LOOK_HOOK_TIMEOUT_SEC: u64 = 3;
+
 /// `laneHookSettings` — API 키 연결 턴의 PreToolUse hook(모든 도구). hook 이 죽으면 차단 종료 2.
 pub fn lane_hook_settings<S: AsRef<str>>(
     operator_bin: &str,

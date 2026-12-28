@@ -199,3 +199,19 @@ fn bad_pre_settings_refused() {
         Err(TurnRulesError::BadPreSettings)
     );
 }
+
+#[test]
+fn the_look_hook_is_added_after_the_hooks_already_there() {
+    let pre = command_hook_settings("/op").unwrap();
+    for (pre, n) in [(None, 0), (Some(pre.as_str()), 1)] {
+        let v: Value = serde_json::from_str(&with_look_hook(pre, "/op").unwrap()).unwrap();
+        let hooks = v["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(hooks.len(), n + 1);
+        assert_eq!(hooks[n]["matcher"], "Bash");
+        assert_eq!(hooks[n]["hooks"][0]["command"], "\"/op\" hook look");
+        if n == 1 {
+            assert_eq!(hooks[0]["hooks"][0]["command"], "\"/op\" hook pretool");
+        }
+    }
+    assert!(with_look_hook(None, "/x/$SECRET").is_err());
+}

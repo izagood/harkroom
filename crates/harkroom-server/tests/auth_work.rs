@@ -5183,6 +5183,37 @@ async fn the_asker_of_tool_grants_comes_from_the_work() {
     assert_eq!(asker().await, None);
 }
 
+/// 명령 기록(`core/command_look.rs`)의 채널·스레드는 임대에서 읽는다 — 토큰이 틀리거나, 남의 임대거나, 끝난 임대면 없다.
+#[tokio::test]
+async fn a_command_look_is_placed_by_its_live_lease() {
+    use harkroom_server::core::command_look::{parse_body, place};
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    const TOKEN: &str = "aw-look-token";
+    let (head, _root, l) = x.started(&x.a, None).await;
+    x.run(
+        "update secret_turn_lease set token_hash = $2 where id = $1::uuid",
+        &[&l, &harkroom_server::auth::hash_token(TOKEN)],
+    )
+    .await;
+    let seen = async |who: &Account, token: &str| {
+        let sent = serde_json::json!({
+            "leaseId": l, "token": token, "answer": "clear", "why": null, "rules": [], "spared": false, "micros": 1,
+        });
+        let look = parse_body(Some(&sent)).unwrap();
+        place(&x.pool, &who.id, &x.operator, &look).await.unwrap()
+    };
+    assert_eq!(seen(&x.bot, TOKEN).await.map(|p| p.1), Some(head));
+    assert_eq!(seen(&x.bot, "wrong").await, None);
+    assert_eq!(seen(&second, TOKEN).await, None);
+    x.run(
+        "update secret_turn_lease set ended_at = now() where id = $1::uuid",
+        &[&l],
+    )
+    .await;
+    assert_eq!(seen(&x.bot, TOKEN).await, None);
+}
+
 /// push 기록(299): 일·시킨 사람·뿌리 스레드는 임대에서 읽는다. 같은 사람이 같은 스레드에서 다시 시키면 뿌리 일은 달라도 묶는 열쇠가 같고,
 /// 다른 사람이면 다르다. 넘겨받은 에이전트의 push 는 뿌리의 것이고, 일이 없는 턴은 비운 채 적는다.
 #[tokio::test]
