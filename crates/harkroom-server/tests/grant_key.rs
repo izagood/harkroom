@@ -766,6 +766,7 @@ async fn two_people_hold_the_same_rule() {
         write: e.pool.clone(),
         trust,
         clear_expired: true,
+        by_id: true,
     });
     let req = |uri: String| {
         axum::http::Request::delete(uri)
@@ -1607,4 +1608,212 @@ async fn merge_grants_from_settings_and_leftover_rows() {
     .await
     .unwrap();
     assert_eq!(by_user().await, Some(1));
+}
+
+/// 목록은 줄마다 저장소·위치·상태를 싣고, 줄 id 로 거두면 그 줄만 없어진다. 능력과 scope 로 거두는 길은 전처럼 같은 규칙을 모두 거둔다.
+#[tokio::test]
+async fn the_list_shows_places_and_one_row_is_revoked_by_id() {
+    use harkroom_server::core::account_grant_revoke::revoke_one;
+    use harkroom_server::core::grant_place;
+    let Some(e) = env().await else { return };
+    let other = one(
+        &e.pool,
+        "insert into account(handle, display_name, kind) values ('gk_other', 'o', 'agent') returning id::text",
+        &[],
+    )
+    .await;
+    let scope = |rule: &str| format!("tool:{}:{rule}", e.ch);
+    let add = async |agent: &str, cap: &str, scope: &str, repo: &str, path: &str| {
+        one(
+            &e.pool,
+            "insert into account_grant (account_id, capability, scope, granted_by, repo, repo_path, expires_at) \
+             values ($1::uuid, $2, $3, $4::uuid, $5, $6, now() + interval '3 days') returning id::text",
+            &[agent, cap, scope, &e.alice, repo, path],
+        )
+        .await
+    };
+    let make = scope("Bash(make a)");
+    let root = add(&e.agent, "tool.allow", &make, "acme/app", ".").await;
+    let sub = add(&e.agent, "tool.allow", &make, "acme/app", "sub").await;
+    let dir = add(&e.agent, "tool.allow", &make, "", "/w").await;
+    let any = add(&e.agent, "tool.allow", &make, "", "").await;
+    let npm = scope("Bash(npm run:*)");
+    let prefix = add(&e.agent, "tool.allow", &npm, "", "").await;
+    let git = scope("Bash(git status:*)");
+    let free = add(&e.agent, "tool.allow", &git, "", "").await;
+    let merge = add(&e.agent, "repo.merge", "repo:acme/app", "", "").await;
+    let admin_only = add(&e.agent, "channel.create", "", "", "").await;
+    let foreign = add(&other, "tool.allow", &make, "acme/app", ".").await;
+
+    let list = async || {
+        let v = json_of(
+            list_grants(
+                State(Arc::new(e.pool.clone())),
+                e.as_alice(),
+                Path(e.agent.clone()),
+            )
+            .await,
+        )
+        .await;
+        v["grants"].as_array().unwrap().clone()
+    };
+    let states = async |want: &[(&String, &str, &str, &str)]| {
+        let rows = list().await;
+        for (id, repo, path, state) in want {
+            let r = rows.iter().find(|r| r["id"] == json!(id)).unwrap();
+            assert_eq!(
+                (&r["repo"], &r["repoPath"], &r["placeState"]),
+                (&json!(repo), &json!(path), &json!(state)),
+                "{r}"
+            );
+        }
+    };
+    states(&[
+        (&root, "acme/app", ".", "closed"),
+        (&any, "", "", "anywhere"),
+        (&prefix, "", "", "anywhere"),
+        (&free, "", "", "none"),
+        (&merge, "", "", "none"),
+    ])
+    .await;
+    e.judge("on").await;
+    states(&[
+        (&root, "acme/app", ".", "closed"),
+        (&any, "", "", "closed"),
+        (&prefix, "", "", "closed"),
+        (&free, "", "", "none"),
+    ])
+    .await;
+    assert!(
+        grant_place::prepare(&e.pool, &e.pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    states(&[
+        (&root, "acme/app", ".", "bound"),
+        (&sub, "acme/app", "sub", "bound"),
+        (&dir, "", "/w", "bound"),
+        (&any, "", "", "anywhere"),
+        (&prefix, "", "", "closed"),
+        (&free, "", "", "none"),
+        (&merge, "", "", "none"),
+        (&admin_only, "", "", "none"),
+    ])
+    .await;
+
+    let st = Arc::new(AccountGrantRevokeState {
+        write: e.pool.clone(),
+        trust: Arc::new(TrustProxy::None),
+        clear_expired: false,
+        by_id: true,
+    });
+    let req = |uri: String| {
+        axum::http::Request::delete(uri)
+            .body(axum::body::Body::empty())
+            .unwrap()
+    };
+    let drop_one = async |who: &str, admin: bool, agent: &str, id: &str| {
+        let mut a = account(who, "human");
+        a.is_admin = admin;
+        let auth = Auth {
+            account: Some(a.clone()),
+            via: Some(Via::Session),
+            ..Default::default()
+        };
+        revoke_one(
+            State(st.clone()),
+            RequireAccount(a, auth),
+            Path((agent.to_owned(), id.to_owned())),
+            req("/x".into()),
+        )
+        .await
+        .status()
+        .as_u16()
+    };
+    let ids = async || -> Vec<String> {
+        let mut v: Vec<String> = list()
+            .await
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_owned())
+            .collect();
+        v.sort();
+        v
+    };
+    let without = |gone: &[&String]| {
+        let mut v: Vec<String> = [&root, &sub, &dir, &any, &prefix, &free, &merge, &admin_only]
+            .into_iter()
+            .filter(|i| !gone.contains(i))
+            .cloned()
+            .collect();
+        v.sort();
+        v
+    };
+    // 소유자가 아니면 줄이 있든 없든 같은 답이다.
+    let none = "00000000-0000-4000-8000-000000000999";
+    assert_eq!(drop_one(&e.bob, false, &e.agent, &root).await, 403);
+    assert_eq!(drop_one(&e.bob, false, &e.agent, none).await, 403);
+    assert_eq!(drop_one(&e.alice, false, &e.agent, none).await, 404);
+    assert_eq!(drop_one(&e.alice, false, &e.agent, "x").await, 400);
+    // 다른 에이전트의 줄은 그 에이전트의 주소로만 거둔다.
+    assert_eq!(drop_one(&e.alice, false, &e.agent, &foreign).await, 404);
+    assert_eq!(drop_one(&e.alice, false, &other, &foreign).await, 403);
+    assert_eq!(drop_one(&e.alice, false, &e.agent, &admin_only).await, 403);
+    assert_eq!(ids().await, without(&[]));
+
+    let said = e.turn(&e.alice).await;
+    let mandate = one(
+        &e.pool,
+        "insert into mandate(owner_account_id, root_message_id, channel_id, thread_root_id) \
+         values ($1::uuid, $2::uuid, $3::uuid, $2::uuid) returning id::text",
+        &[&e.alice, &said, &e.ch],
+    )
+    .await;
+    for rule in ["Bash(make a)", "Bash(git status:*)"] {
+        exec(
+            &e.pool,
+            "insert into mandate_line(mandate_id, cap, scope, agent_ids, granted_by, via) \
+             values ($1::uuid, 'tool', $2, array[$3::uuid], $4::uuid, 'button')",
+            &[&mandate, rule, &e.agent, &e.alice],
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(drop_one(&e.alice, false, &e.agent, &sub).await, 204);
+    assert_eq!(ids().await, without(&[&sub]));
+    // 위임장의 같은 규칙 줄도 거둔다. 다른 규칙의 줄은 남는다.
+    let live = one(
+        &e.pool,
+        "select string_agg(scope, ',') from mandate_line where revoked_at is null",
+        &[],
+    )
+    .await;
+    assert_eq!(live, "Bash(git status:*)");
+    assert_eq!(drop_one(&e.alice, false, &e.agent, &sub).await, 404);
+    let audited = one(
+        &e.pool,
+        "select concat_ws(' ', detail->>'grantId', detail->>'repo', detail->>'repoPath', actor_id::text) from audit_log \
+          where action = 'grant.revoked'",
+        &[],
+    )
+    .await;
+    assert_eq!(audited, format!("{sub} acme/app sub {}", e.alice));
+    assert_eq!(drop_one(&e.bob, true, &e.agent, &admin_only).await, 204);
+    assert_eq!(drop_one(&e.alice, false, &e.agent, &merge).await, 204);
+    assert_eq!(ids().await, without(&[&sub, &admin_only, &merge]));
+
+    let q: String = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("scope", &make)
+        .finish();
+    let r = revoke(
+        State(st.clone()),
+        e.as_alice(),
+        Path((e.agent.clone(), "tool.allow".into())),
+        req(format!("/x?{q}")),
+    )
+    .await;
+    assert_eq!(r.status(), 204);
+    let mut left = vec![prefix.clone(), free.clone()];
+    left.sort();
+    assert_eq!(ids().await, left);
 }
