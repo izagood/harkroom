@@ -93,7 +93,7 @@ describe('AgentExecCredentials', () => {
     setController(new Controller(api));
     const { unmount } = render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit runsOnOperatorId="op-1" />);
     await screen.findByTestId('exec-credentials-unset');
-    expect(screen.getByTestId('exec-run-band').textContent).toBe('mac-a에서 일한다');
+    expect(screen.getByTestId('exec-run-band').textContent).toBe('✓mac-a에서 일한다');
     unmount();
     render(<AgentExecCredentials agentId="a1" harness="codex" canEdit />);
     await screen.findByTestId('exec-credentials-unset');

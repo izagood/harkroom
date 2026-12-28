@@ -611,7 +611,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       {loaded?.opsState === 'failed' ? (
         <ReasonNote mark="unknown" tone="info" testId="exec-devices-failed" short={t('execCred.dev.failed')}
           detail={[t('execCred.dev.failed.detail'), t('execCred.dev.poll')]} action={reloadAction} />
-      ) : data !== 'error' && <div data-testid="exec-run-band" className="rounded-row border border-border bg-surface-sunken px-3 py-2 text-body text-fg [overflow-wrap:anywhere]">
+      ) : data !== 'error' && <div data-testid="exec-run-band" className={`rounded-row border px-3 py-2 text-body text-fg [overflow-wrap:anywhere] ${runsOnOperatorId && data !== null ? 'border-state-active bg-state-active-surface' : 'border-border bg-surface-sunken'}`}>
+        {runsOnOperatorId && data !== null && <span aria-hidden="true" className="mr-1.5 font-semibold text-state-active">✓</span>}
         {runsOnOperatorId
           ? data === null ? t('execCred.dev.loading') : t('execCred.runBand', { device: loaded?.opNames.get(runsOnOperatorId) ?? noName })
           : t('execCred.runBand.noDevice')}

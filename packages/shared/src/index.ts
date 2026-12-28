@@ -1189,6 +1189,14 @@ export function countsAsReply(kind: MessageRow['kind']): boolean {
   return kind !== 'progress' && kind !== 'wake';
 }
 
+/**
+ * 뿌리의 **답글 수**(`replyCount`)에 드는 글인가 — 서버 `thread_stat.human_reply_count`(마이그 239)와 같은 기준이다:
+ * 결과 발화이고 작업 로그 칸(`work`)이 아닌 글. 칸을 모르는 글(옛 서버)은 센다.
+ */
+export function countsInReplyTotal(m: Pick<MessageRow, 'kind' | 'lane'>): boolean {
+  return countsAsReply(m.kind) && m.lane !== 'work';
+}
+
 /** 글의 칸 표지 값(`message.lane`, 마이그레이션 224의 check 와 같은 목록). */
 export type MessageLane = 'human' | 'work';
 
