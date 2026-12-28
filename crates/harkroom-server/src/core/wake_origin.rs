@@ -468,11 +468,28 @@ macro_rules! owners {
     };
 }
 
+/// 글 `$m` 을 쓴 턴의 일이 `$k` 인가 — 글에 적힌 원인 글(`cause_message_id`, 오퍼레이터를 거친 글을 넣을 때만 적힌다)로 글쓴이가 받은
+/// 임대가 있고, 다시 받은 것까지 **모두** 그 일일 때만 참이다. 하나라도 모르거나 다르면 거짓이고, null 은 내지 않는다.
+macro_rules! written_in {
+    ($m:literal, $k:literal) => {
+        concat!(
+            "(select count(*) > 0 and count(*) = count(*) filter (where wl.auth_work_id = ",
+            $k,
+            ".id) from secret_turn_lease wl where wl.agent_id = ",
+            $m,
+            ".author_id and wl.cause_message_id = ",
+            $m,
+            ".cause_message_id)"
+        )
+    };
+}
+
 /// 담당 `$3` 의 소식 글 `$4` 가 위임 `$2` 에 실려 위임자 `$1` 을 깨울 때 돌아갈 일. 글쓴이가 그 담당이고 그 위임의 스레드에 선 글일 때만.
 /// 그 의무가 열려 있거나 보고된 채이거나 담당의 실패 글로 닫혔을 때만 — 멈췄거나 넘긴 쪽이 닫은 뒤의 소식은 비운다.
 /// 실패로 닫힌 것이면 `<돌아갈 일>:<담당의 일>:<스레드>` 로 답한다 — 부르는 쪽이 [`resumable`] 로 더 본다. 멈춤을 알리는 소식 글은 비운다.
 /// 소식은 (스레드, 담당)으로 실려 한 글이 여러 위임에 걸릴 수 있다 — 살아 있는 다른 위임의 일이 다르거나 비었으면 비운다. 실패로 닫힌
-/// 위임이면 결말과 상관없이 다른 위임도 본다: 시킨 사람이나 소유자들이 다르거나 모르는 일이 있으면, 또 실패한 것에 일이 없으면 비운다.
+/// 위임이면 결말과 상관없이 다른 위임도 본다: 시킨 사람이나 소유자들이 다르거나 모르는 일이 있으면 비운다. 다른 실패한 위임에 일이 없으면,
+/// 이 소식을 쓴 턴의 일이 이 위임의 담당 일일 때만([`written_in!`]) 잇는다.
 pub const NEWS_WORK_SQL: &str = concat!(
     "select case when i.outcome = 'failed' then k.parent_id::text || ':' || k.id::text || ':' || d.thread_root_id::text \
             else k.parent_id::text end \
@@ -491,7 +508,9 @@ pub const NEWS_WORK_SQL: &str = concat!(
               left join auth_work ok on ok.delegation_id = o.id and ok.assignee_account_id = oi.delegate_account_id \
              where o.lead_account_id = d.lead_account_id and o.thread_root_id = d.thread_root_id and o.id <> d.id \
                and (((oi.outcome is null or oi.outcome = 'reported') and ok.parent_id is distinct from k.parent_id) \
-                 or (i.outcome = 'failed' and (ok.id is not null or oi.outcome = 'failed') \
+                 or (i.outcome = 'failed' and (ok.id is not null or (oi.outcome = 'failed' and not ",
+    written_in!("m", "k"),
+    ")) \
                    and (ok.requester_account_id = k.requester_account_id and ",
     owners!("ok.id"),
     " = ",

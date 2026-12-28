@@ -5673,6 +5673,160 @@ async fn news_of_a_failed_piece_is_not_lent_to_another_person() {
     }
 }
 
+/// 일이 안 적힌 옛 위임도 실패로 닫혀 있으면, 소식을 쓴 턴의 일이 그 위임의 담당 일일 때만 잇는다. 그 턴을 모르거나 다른 일로 돌았으면
+/// 비우고, 그 턴의 소식이어도 멈춘 기록이 있거나 다른 사람의 일이 섞였으면 비운다.
+#[tokio::test]
+async fn news_beside_an_older_failed_piece_without_a_work_follows_its_own_turn() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    for (name, want) in [
+        ("own turn", true),
+        ("own turn, asked by another person", true),
+        ("own turn, leased again", true),
+        ("own turn, leased again without a work", false),
+        ("own turn without a work", false),
+        ("turn of the older piece", false),
+        ("another person's post", false),
+        ("the same person's post", false),
+        ("no known turn", false),
+        ("delegate stopped", false),
+        ("lead stopped", false),
+        ("piece stopped", false),
+        ("asker's work stopped", false),
+        ("another person's piece between", false),
+    ] {
+        let (head, _, l, old, _, _) = x.failed().await;
+        x.end(&l).await;
+        x.run(
+            "delete from auth_work where delegation_id = $1::uuid",
+            &[&x.delegation_of(&old).await],
+        )
+        .await;
+        x.run(
+            "update secret_turn_lease set auth_work_id = null where cause_message_id = $1::uuid",
+            &[&old],
+        )
+        .await;
+        if name == "another person's piece between" {
+            let (m, _, l) = x.started(&x.b, Some(&head)).await;
+            let theirs = x
+                .call(&x.bot, Some(&m), &x.ch, &head, "aw-second", "report")
+                .await;
+            x.end(&l).await;
+            x.fails(&second, &theirs, &head).await;
+        }
+        let asker = match name {
+            "own turn, asked by another person" => &x.b,
+            _ => &x.a,
+        };
+        let (m, root, l) = x.started(asker, Some(&head)).await;
+        let latest = x
+            .call(&x.bot, Some(&m), &x.ch, &head, "aw-second", "report")
+            .await;
+        x.end(&l).await;
+        x.fails(&second, &latest, &head).await;
+        let d = x.delegation_of(&latest).await;
+
+        let lease_again = "insert into secret_turn_lease (token_hash, agent_id, operator_id, cause_message_id, channel_id, \
+                    thread_root_id, expires_at, ended_at, auth_work_id) \
+             select l.token_hash || 'x', l.agent_id, l.operator_id, l.cause_message_id, l.channel_id, l.thread_root_id, \
+                    l.expires_at, now(), case when $2 = 'same' then l.auth_work_id end \
+               from secret_turn_lease l where l.cause_message_id = $1::uuid";
+        let clear =
+            "update secret_turn_lease set auth_work_id = null where cause_message_id = $1::uuid";
+        let detail = json!({ "channelId": x.ch, "threadRootId": head });
+        let cause = match name {
+            "turn of the older piece" => old.clone(),
+            "another person's post" => x.say(&x.b, Some(&head), "@aw-second go").await,
+            "the same person's post" => x.say(&x.a, Some(&head), "@aw-second go").await,
+            _ => latest.clone(),
+        };
+        let turn = match name {
+            "another person's post" | "the same person's post" => x.lease_of(&second, &cause).await,
+            _ => x.resumed(&second, &cause).await,
+        };
+        let news = match name {
+            "no known turn" => sqlx::query_scalar(
+                "insert into message(channel_id, author_id, kind, body, thread_root_id) \
+                 values ($1::uuid, $2::uuid, 'user', 'after all', $3::uuid) returning id::text",
+            )
+            .bind(&x.ch)
+            .bind(&second.id)
+            .bind(&head)
+            .fetch_one(&x.pool)
+            .await
+            .unwrap(),
+            _ => x.report(&second, &cause, &x.ch, &head).await,
+        };
+        x.end(&turn).await;
+        match name {
+            "own turn, leased again" => x.run(lease_again, &[&latest, "same"]).await,
+            "own turn, leased again without a work" => {
+                x.run(lease_again, &[&latest, "blank"]).await
+            }
+            "own turn without a work" => x.run(clear, &[&latest]).await,
+            "delegate stopped" => x.stop_line(&second, detail, "0 seconds").await,
+            "lead stopped" => x.stop_line(&x.bot, detail, "0 seconds").await,
+            "piece stopped" => {
+                x.run(
+                    "update auth_work set canceled_at = now(), canceled_by_account_id = requester_account_id, \
+                            canceled_via = 'turn_stop' where delegation_id = $1::uuid",
+                    &[&d],
+                )
+                .await
+            }
+            "asker's work stopped" => {
+                x.run(
+                    "update auth_work set canceled_at = now(), canceled_by_account_id = requester_account_id, \
+                            canceled_via = 'turn_stop' where id = $1::uuid",
+                    &[&root],
+                )
+                .await
+            }
+            _ => {}
+        }
+        let mut c = x.pool.acquire().await.unwrap();
+        let s = wake_origin::delegation_news(&mut c, &x.bot.id, &d, &second.id, &news).await;
+        assert_eq!(s.work(), want.then_some(root.as_str()), "{name}");
+    }
+}
+
+/// 같은 글이 부름이자 소식이어도 위임자의 턴은 한 일로 돈다 — 일이 안 적힌 옛 실패 위임이 있어도 같다.
+#[tokio::test]
+async fn a_call_that_is_also_news_of_a_failed_piece_has_one_work() {
+    let Some(x) = world().await else { return };
+    x.grant(&x.bot).await;
+    let second = x.agent_named("aw-second").await;
+    let (head, _, l, old, _, _) = x.failed().await;
+    x.end(&l).await;
+    x.run(
+        "delete from auth_work where delegation_id = $1::uuid",
+        &[&x.delegation_of(&old).await],
+    )
+    .await;
+    let (m, root, l) = x.started(&x.a, Some(&head)).await;
+    let latest = x
+        .call(&x.bot, Some(&m), &x.ch, &head, "aw-second", "report")
+        .await;
+    x.end(&l).await;
+    x.fails(&second, &latest, &head).await;
+    let l = x.resumed(&second, &latest).await;
+    let hi = x
+        .call(&second, Some(&latest), &x.ch, &head, "aw-bot", "none")
+        .await;
+    x.end(&l).await;
+    x.run(
+        "update team_delegation_item set update_pending_message_id = $2::uuid, \
+                update_pending_at = now() - interval '2 minutes' where delegation_id = $1::uuid",
+        &[&x.delegation_of(&latest).await, &hi],
+    )
+    .await;
+    sweep(&x.pool, true).await.unwrap();
+    let l = x.lease(&hi).await;
+    assert_eq!(x.turn(&hi).await, Some(root));
+    assert_eq!(x.judged(&x.bot, &l).await.0, None);
+}
+
 /// 둘 사이의 가장 최근 위임이 실패로 닫힌 것일 때만 부름이 그 일을 잇는다. 다른 사람이 시킨 턴의 부름은 잇지 않는다.
 #[tokio::test]
 async fn only_the_latest_failed_piece_of_the_same_person_is_followed() {
