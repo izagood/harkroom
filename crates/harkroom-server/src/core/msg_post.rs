@@ -728,6 +728,21 @@ pub(crate) fn iso_ms(ms: i64) -> String {
     )
 }
 
+/// 같은 작성자·같은 스레드의 결과 글끼리 줄을 세우는 잠금. 트랜잭션에서 다른 줄을 잠그기 전에 잡는다.
+/// 멈춘 턴의 정리([`super::turn_settle`])도 같은 잠금을 먼저 잡아, 쓰는 중인 부름이 끝난 뒤에 닫을 것을 고른다.
+pub(crate) async fn lock_results(
+    conn: &mut sqlx::PgConnection,
+    author: &str,
+    thread_root: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("select pg_advisory_xact_lock($1, hashtext($2))")
+        .bind(sql().reply_lock_class)
+        .bind(format!("{author}:{thread_root}").to_ascii_lowercase())
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
 /// 글 하나를 올린다. 사슬 상한·백스톱 카드(TS `raiseChainBackstop`)는 없다(O1) — [`post_tx`] 를 그대로 부른다.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn post_in_tx(
@@ -801,11 +816,7 @@ pub(crate) async fn post_tx(
     let mut reply_lock = None;
     if let (true, true, Some(r)) = (author_is_agent, is_result, root) {
         let span = reply_lock.insert(LockSpan::ask(db_trace::LOCK_REPLY));
-        sqlx::query("select pg_advisory_xact_lock($1, hashtext($2))")
-            .bind(s.reply_lock_class)
-            .bind(format!("{author}:{r}"))
-            .execute(&mut *tx)
-            .await?;
+        lock_results(&mut tx, author, r).await?;
         span.got();
     }
     // 위임 v2 는 언제나 켬(옛 스위치 `HARKROOM_DELEGATION_V2` 는 걷었다).
@@ -989,6 +1000,17 @@ pub(crate) async fn post_tx(
     // F1c-pw2 부모 위임 — 이 턴의 원인 한 단계로 정한다(같은 스레드만). 칸(232)이 없는 DB 에서는 비운다.
     let makes_duty =
         origin.delegation.is_some() || (origin.call_obligation.is_some() && call_open.is_some());
+    if author_is_agent
+        && makes_duty
+        && super::turn_stopped::stopped(&mut tx, author, origin.chain_cause).await?
+    {
+        tx.rollback().await?;
+        return Ok(Outcome::Rejected(Rejection {
+            status: 409,
+            code: super::turn_stopped::CODE.into(),
+            message: super::turn_stopped::MESSAGE.into(),
+        }));
+    }
     let call_parent: Option<String> = match root {
         Some(r) if author_is_agent && makes_duty => {
             let got = super::call_parent::decide(&mut tx, author, origin.chain_cause, r).await?;

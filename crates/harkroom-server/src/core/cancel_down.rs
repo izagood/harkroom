@@ -132,10 +132,10 @@ pub const TARGETS_SQL: &str = "select w.id::text, w.assignee_account_id::text, d
       where d.id = any($1::uuid[]) and d.notified_at is not null \
       order by d.created_at, w.id limit $2";
 
-/// 끊긴 담당이 그 위임을 하다가 넘긴 미결 위임 — 부모 칸으로만 잇는다.
+/// 끊긴 담당이 그 위임을 하다가 넘긴 미결 위임 — 부모 칸으로만 잇는다. 그 위임을 부모로 적는 새 위임은 막지 않는다(`no key`).
 pub const CHILDREN_SQL: &str = "select id::text from team_delegation \
       where parent_delegation_id = $1::uuid and lead_account_id = $2::uuid and notified_at is null \
-      order by created_at limit $3 for update";
+      order by created_at limit $3 for no key update";
 
 /// 작업 행 한 줄 — (작업 id, 담당, 위임 id, 작업의 스레드).
 pub type Target = (String, String, String, String);
