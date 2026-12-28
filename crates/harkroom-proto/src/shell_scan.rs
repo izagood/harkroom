@@ -98,6 +98,9 @@ pub(crate) const LEAD: &[&str] = &[
     "!", "{", "if", "then", "elif", "else", "while", "until", "do", "time", "coproc",
 ];
 
+/// 조건을 받는 셸 예약어.
+pub(crate) const CONDS: &[&str] = &["if", "elif", "while", "until"];
+
 /// 아직 `esac` 이 안 나온 `case`.
 struct Case {
     /// `case` 가 적힌 괄호 깊이.
@@ -443,7 +446,13 @@ pub fn scan(line: &str) -> Scan {
             && (LEAD.contains(&w.text.as_str())
                 || w.text == "}"
                 || w.text == "-p" && n > 0 && (is(n - 1, "time") || is(n - 1, "-p")));
-        if leads || w.is("{") {
+        // zsh 는 `if [[ x ]] 명령` 처럼 조건 바로 뒤에 명령을 적을 수 있다.
+        let tested = w.is("]]")
+            && is(cur.lead, "[[")
+            && cur.words[..cur.lead]
+                .iter()
+                .any(|w| CONDS.iter().any(|c| w.is(c)));
+        if leads || tested || w.is("{") {
             cur.lead = n + 1;
         }
     }

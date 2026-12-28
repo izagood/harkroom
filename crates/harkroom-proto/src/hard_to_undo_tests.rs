@@ -1962,3 +1962,39 @@ fn deep_groups_and_cases_are_read_quickly() {
     // 느린 기기에서도 넘지 않게 넉넉히 둔다.
     assert!(start.elapsed().as_secs() < 30);
 }
+
+#[test]
+fn short_forms_without_a_closing_word_end_where_zsh_ends_them() {
+    for line in [
+        "if [[ a ]] case a in a) psql -h prod;; esac <<< 'delete from t'",
+        "if [[ a ]] while true; do psql -h prod; break; done <<< 'delete from t'",
+        "if [[ a ]] for x in a; do psql -h prod; done <<< 'delete from t'",
+        "if true; then psql -h prod; if [[ a ]] ls; ls; fi <<< 'delete from t'",
+        "if true; then psql -h prod; if ( true ) { ls; }; ls; fi <<< 'delete from t'",
+        "if psql -h prod; if [[ a ]] ls; then ls; fi <<< 'delete from t'",
+        "if ( true ) { psql -h prod; } else { ls; } <<< 'delete from t'",
+        "{ <<< a repeat 1 ls; psql -h prod; } <<< 'delete from t'",
+        "{ <<< a for i (1) ls; psql -h prod; } <<< 'delete from t'",
+        "{ <<< a if [[ a ]] ls; psql -h prod; } <<< 'delete from t'",
+        "{ <<< a until ( true ) { ls; }; psql -h prod; } <<< 'delete from t'",
+        "<<< 'delete from t' repeat 1 { psql -h prod; } <<< a",
+    ] {
+        asks(line, "sql_change");
+    }
+    // 안쪽 짧은 꼴이 끝난 뒤의 명령은 바깥 묶음 밖이다.
+    clear("echo 'delete from t' | if [[ a ]] { ls; }; psql -h prod");
+    clear("if true; then if ( true ) ls; fi <<< 'delete from t'; psql -h prod");
+}
+
+#[test]
+fn an_input_after_a_condition_belongs_to_the_condition() {
+    for line in [
+        "{ if [[ a ]] <<< a psql -h prod; } <<< 'delete from t'",
+        "if ( psql -h prod ) <<< 'delete from t' ls",
+        "echo 'delete from t' | while [[ a ]] <<< a { psql -h prod; break; }",
+        "echo 'delete from t' | if ( true ) <<< a cat | psql -h prod",
+        "echo 'delete from t' | if (( 1 )) <<< a cat | psql -h prod <<< a",
+    ] {
+        asks(line, "sql_change");
+    }
+}
