@@ -222,6 +222,9 @@ jobs:
 
       - run: pnpm --filter @harkroom/desktop tauri build --no-bundle
 
+      - name: 묶기 도구를 정해 둔 판으로 받아 둔다
+        run: packages/desktop/scripts/linux-bundle-tools.sh
+
       # 묶기를 컴파일과 나눈 이유: 묶기 도구를 내려받다 실패했을 때만 다시 한다(스크립트 머리 주석).
       # updater 산출물을 끄는 이유는 `macos-build` 와 같다(개인키를 이 잡에 넘기지 않는다).
       - name: deb·AppImage 로 묶는다

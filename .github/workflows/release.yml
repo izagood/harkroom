@@ -761,13 +761,23 @@ jobs:
         # 러너가 x86_64 라 host triple 그대로다(`ci.yml` 의 `linux-desktop-build` 와 같다).
         run: pnpm --filter @harkroom/desktop build:sidecar
 
+      # 빌드와 묶기를 나누고 묶기 도구를 먼저 받아 두는 것은 `ci.yml` 의 `linux-desktop-build` 와 같다(두 스크립트 머리 주석).
+      - name: 앱을 빌드한다
+        run: pnpm --filter @harkroom/desktop tauri build --no-bundle --verbose
+
+      - name: 묶기 도구를 정해 둔 판으로 받아 둔다
+        run: packages/desktop/scripts/linux-bundle-tools.sh
+
       # `createUpdaterArtifacts: true`(tauri.conf.json) 라 번들러가 AppImage 를 만든 자리에서 바로 서명한다 —
       # 개인키가 없으면 여기서 죽는다(`build` 의 「앱을 빌드한다」 주석과 같은 사정).
-      - name: 앱을 빌드한다
+      - name: deb·AppImage 로 묶는다
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: pnpm --filter @harkroom/desktop tauri build --verbose
+        run: >
+          packages/desktop/scripts/linux-bundle.sh
+          packages/desktop/src-tauri/target/release/harkroom-desktop
+          pnpm --filter @harkroom/desktop tauri bundle
 
       - name: 산출물을 찾고 판·서명을 확인한다
         env:
