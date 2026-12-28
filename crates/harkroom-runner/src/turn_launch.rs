@@ -279,6 +279,8 @@ pub struct TranscriptHomes<'a> {
     pub codex_home: Option<&'a Path>,
     /// 이 턴의 pi 홈 — lane 이면 그 스레드 홈, 아니면 러너 루트(정본 `turnPiHome`). 사람의 `~/.pi` 는 여기 오지 않는다.
     pub pi_home: Option<&'a Path>,
+    /// 이 시도의 opencode·kilo 격리 홈(풀 계정이면 그 계정 홈).
+    pub opencode_home: Option<&'a Path>,
 }
 
 /// 정본 2955~2961 — 이 턴의 기록 파일: omp 는 `ompSessionFile`, 세션 id 를 미리 발급하는 하네스(claude)는

@@ -405,7 +405,7 @@ class StringsKo implements Strings {
   @override
   String get permAskerYou => '나';
   @override
-  String get permAskerOwner => '소유자';
+  String get permAskerOwner => '책임자';
   @override
   String get permAskerOther => '다른 사람';
   @override
@@ -517,7 +517,7 @@ class StringsKo implements Strings {
   @override
   String get permYouCanDecide => '네가 정할 수 있다';
   @override
-  String permDecideByOwner(String owner) => '소유자 @$owner 이 정한다';
+  String permDecideByOwner(String owner) => '책임자 @$owner 이 정한다';
   @override
   String permDecideByList(String owner) => '@$owner 또는 명단의 사람이 정한다';
   @override
@@ -525,27 +525,27 @@ class StringsKo implements Strings {
   @override
   String permDecideByCommunity(String owner) => '@$owner 또는 이 커뮤니티 사람이 정한다';
   @override
-  String permDecideBySwitchOff(String owner) => '소유자 @$owner 이 정한다 · 사용자 승인이 꺼져 있다';
+  String permDecideBySwitchOff(String owner) => '책임자 @$owner 이 정한다 · 사용자 승인이 꺼져 있다';
   @override
   String get permDecideByUnknown => '이 에이전트를 부를 수 있는 사람이 정한다';
   @override
-  String get permDecideByOwnerUnnamed => '소유자가 정한다';
+  String get permDecideByOwnerUnnamed => '책임자가 정한다';
   @override
-  String get permDecideBySwitchOffUnnamed => '소유자가 정한다 · 사용자 승인이 꺼져 있다';
+  String get permDecideBySwitchOffUnnamed => '책임자가 정한다 · 사용자 승인이 꺼져 있다';
   @override
-  String get permDecideByListUnnamed => '소유자 또는 명단의 사람이 정한다';
+  String get permDecideByListUnnamed => '책임자 또는 명단의 사람이 정한다';
   @override
-  String get permDecideByChannelUnnamed => '소유자 또는 이 채널 멤버가 정한다';
+  String get permDecideByChannelUnnamed => '책임자 또는 이 채널 멤버가 정한다';
   @override
-  String get permDecideByCommunityUnnamed => '소유자 또는 이 커뮤니티 사람이 정한다';
+  String get permDecideByCommunityUnnamed => '책임자 또는 이 커뮤니티 사람이 정한다';
   @override
   String permDecideLevel(int n) => '(너는 $n단계)';
   @override
-  String permDecideOnlyOwner(String owner) => '소유자 @$owner만';
+  String permDecideOnlyOwner(String owner) => '책임자 @$owner만';
   @override
-  String get permDecideOnlyOwnerUnnamed => '소유자만';
+  String get permDecideOnlyOwnerUnnamed => '책임자만';
   @override
-  String permDecideOwner(String owner) => '소유자 @$owner가 정한다';
+  String permDecideOwner(String owner) => '책임자 @$owner가 정한다';
   @override
   String permDecideNoWeek(String who) => '$who 줄 수 있다';
   @override
@@ -952,7 +952,7 @@ class StringsKo implements Strings {
   @override
   String get requestedConfirmMine => '이 스레드에서 내가 시킨 일만 멈춘다. 내가 시켜서 걸린 예약도 함께 멈춘다.';
   @override
-  String get requestedConfirmOthers => '에이전트 소유자나 다른 사람이 시킨 일은 계속된다. 다른 에이전트에게 이미 넘긴 일은 끝까지 돌 수 있다.';
+  String get requestedConfirmOthers => '에이전트 책임자나 다른 사람이 시킨 일은 계속된다. 다른 에이전트에게 이미 넘긴 일은 끝까지 돌 수 있다.';
   @override
   String get requestedStopping => '멈추는 중…';
   @override
@@ -966,9 +966,9 @@ class StringsKo implements Strings {
   @override
   String get requestedOffline => '에이전트가 도는 기기가 연결돼 있지 않아 멈추지 못했다.';
   @override
-  String get requestedOutdated => '에이전트가 도는 기기의 앱이 옛 판이라 멈출 수 없다. 소유자가 앱을 업데이트해야 한다.';
+  String get requestedOutdated => '에이전트가 도는 기기의 앱이 옛 판이라 멈출 수 없다. 책임자가 앱을 업데이트해야 한다.';
   @override
-  String get requestedDenied => '지금은 이 일을 멈출 수 없다. 에이전트 소유자는 멈출 수 있다.';
+  String get requestedDenied => '지금은 이 일을 멈출 수 없다. 에이전트 책임자는 멈출 수 있다.';
   @override
   String get requestedUnsent => '멈추라는 말을 전하지 못했다.';
   @override
@@ -2013,7 +2013,7 @@ class StringsKo implements Strings {
   String get dayDate => '{m}월 {d}일';
 
   @override
-  String get mentionDeniedLine => '{handles} 를 부르지 않았다 — 부를 수 있는 범위 밖이다. 그 에이전트의 소유자에게 물어라.';
+  String get mentionDeniedLine => '{handles} 를 부르지 않았다 — 부를 수 있는 범위 밖이다. 그 에이전트의 책임자에게 물어라.';
 
   @override
   String get linkConfirmTitle => '이 링크가 여는 곳';
@@ -2336,7 +2336,7 @@ class StringsKo implements Strings {
         'system.secret.createdImported': '🔑 {agentId} 가 비밀을 만들었다: {name} · 값을 에이전트가 정함(import) · 이 채널로 자기에게만 부여 · 설정 › 나 › 비밀과 API · {ownerId}',
         'system.secret.rotatedGenerated': '🔑 {agentId} 가 비밀을 회전했다(판 {version}): {name} · 서버가 만든 값({type}) · 이 채널로 자기에게만 부여 · 설정 › 나 › 비밀과 API · {ownerId}',
         'system.secret.rotatedImported': '🔑 {agentId} 가 비밀을 회전했다(판 {version}): {name} · 값을 에이전트가 정함(import) · 이 채널로 자기에게만 부여 · 설정 › 나 › 비밀과 API · {ownerId}',
-        'system.permission.approvedByUser': '🔓 {actorId} 가 {agentId} 의 권한 요청을 승인했다(소유자 아님) · {kind} {target} · 설정 › 에이전트에서 거둘 수 있다 · {ownerId}',
+        'system.permission.approvedByUser': '🔓 {actorId} 가 {agentId} 의 권한 요청을 승인했다(책임자 아님) · {kind} {target} · 설정 › 에이전트에서 거둘 수 있다 · {ownerId}',
         'system.operator.outdated': '⬆️ 기기 「{operatorName}」의 하크룸({version})이 이 서버의 최소 버전({min})보다 낮아 새 턴을 맡지 못한다 — 그 기기에서 앱을 업데이트하면 다시 맡는다.',
         'system.operator.outdatedUnknown': '⬆️ 기기 「{operatorName}」의 하크룸이 버전을 알리지 않아 새 턴을 맡지 못한다(최소 버전 {min}) — 그 기기에서 앱을 업데이트하면 다시 맡는다.',
         'system.sharedInstructions.saved': '{actorId} 가 공통 지시문을 바꿨다({revision}판) · 실리는 글이 달라진 내 에이전트 {agents}명 · 멈춘 비밀 허락 {suspended}개 · 데스크톱 앱의 설정 › 에이전트 › 공통 지시문에서 글을 읽고 받기를 끌 수 있다',
@@ -2430,7 +2430,7 @@ class StringsKo implements Strings {
   String get cardCaptionChoice => '고르면 답이 간다 · 권한은 열리지 않음';
 
   @override
-  String cardCaptionGrant(String owner) => '권한을 연다 · 소유자 $owner만';
+  String cardCaptionGrant(String owner) => '권한을 연다 · 책임자 $owner만';
 
   @override
   String get cardGrantApprove => '승인';
@@ -2479,7 +2479,7 @@ class StringsKo implements Strings {
   String cardPressRejected(String code) => '보내지 못했다 — 서버 거절: $code';
 
   @override
-  String get cardGrantErrMandateUnavailable => '이 스레드에는 위임장을 만들 수 없다 — 위임장이 끝났거나 소유자가 연 스레드가 아니다. [이번 한 번 머지]로 정한다.';
+  String get cardGrantErrMandateUnavailable => '이 스레드에는 위임장을 만들 수 없다 — 위임장이 끝났거나 책임자가 연 스레드가 아니다. [이번 한 번 머지]로 정한다.';
 
   @override
   String get cardGrantErrMandateLineFailed => '위임장에 머지 줄을 더하지 못했다. 다시 누르거나 [이번 한 번 머지]로 정한다.';
@@ -2564,6 +2564,8 @@ class StringsKo implements Strings {
   @override
   String ownerAskOwnerTitleApi(String agent) => '${_iga(agent)} 네 연결로 외부 API를 부르려 한다';
 
+  @override
+  String ownerAskCaption(String owner) => '권한을 연다 · 소유자 $owner만';
   @override
   String ownerAskWaiting(String owner) => '소유자 $owner의 결정을 기다린다';
 

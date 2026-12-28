@@ -6,7 +6,7 @@ import {
 } from '../lib/agentExchange';
 import type { Slot } from '../lib/progressGroup';
 import { elapsedMs } from '../lib/progressGroup';
-import { selectAccountNames } from '../lib/accountNames';
+import { selectAccountNames, shownHandle } from '../lib/accountNames';
 import { displayBody } from '../lib/mention';
 import { durationLabel } from '../lib/time';
 import { useMinuteTick } from '../lib/useMinuteTick';
@@ -128,7 +128,7 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
   const laneSummary = lanePeriod !== null
     ? `${lanePeriod}${laneCounts.map((c) => ` · ${t(`speech.lane.kind.${c.kind}`)} ${c.count}`).join('')}`
     : null;
-  const participants = (lane ? laneParticipants(messages) : exchangeParticipants(messages)).map((id) => accounts[id]?.handle ?? '…');
+  const participants = (lane ? laneParticipants(messages) : exchangeParticipants(messages)).map((id) => shownHandle(accounts[id], t));
   // 시각도 **마지막 말**의 것이다 — 뒤에 붙은 예약 줄이 "마지막"을 끌고 가지 않게.
   const last = speech[speech.length - 1] ?? messages[messages.length - 1]!;
   const lastTime = stampLabel(last.createdAt, locale);
@@ -332,7 +332,7 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
           <>
             {/* 좁은 작업 기록 줄에서는 조각만 남으므로 숨긴다 — 줄 수·참여자·시각이 남는다. */}
             <span className={`min-w-0 truncate text-fg-subtle ${lane ? '@max-[24rem]:hidden' : ''}`}>
-              · {accounts[lastLine.authorId]?.handle ?? '…'}:
+              · {shownHandle(accounts[lastLine.authorId], t)}:
             </span>
             <span data-testid="exchange-last-line" className={`min-w-0 truncate text-fg-muted ${lane ? '@max-[24rem]:hidden' : ''}`}>
               {'text' in lastLine
@@ -357,7 +357,7 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
           <span data-testid="exchange-running" className="ml-auto flex shrink-0 items-center gap-1 text-fg-muted">
             <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-state-running" />
             {running.length === 1
-              ? runningChip(running[0]!.messages[0]!, accounts[running[0]!.messages[0]!.authorId]?.handle ?? '…')
+              ? runningChip(running[0]!.messages[0]!, shownHandle(accounts[running[0]!.messages[0]!.authorId], t))
               : t('speech.exchange.runningMany', { count: running.length })}
           </span>
         )}

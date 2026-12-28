@@ -62,6 +62,7 @@ abstract class Strings {
   String ownerAskTitleApi(String agent);
   String ownerAskOwnerTitleSecret(String agent);
   String ownerAskOwnerTitleApi(String agent);
+  String ownerAskCaption(String owner);
   String ownerAskWaiting(String owner);
   String get ownerAskAskedBy;
   String get ownerAskSecret;
@@ -2888,6 +2889,7 @@ Map<String, String> stringsToMap(Strings s) => {
       'ownerAskTitleApi': s.ownerAskTitleApi('a'),
       'ownerAskOwnerTitleSecret': s.ownerAskOwnerTitleSecret('a'),
       'ownerAskOwnerTitleApi': s.ownerAskOwnerTitleApi('a'),
+      'ownerAskCaption': s.ownerAskCaption('o'),
       'ownerAskWaiting': s.ownerAskWaiting('o'),
       'ownerAskAskedBy': s.ownerAskAskedBy,
       'permApproveWeek': s.permApproveWeek,

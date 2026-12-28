@@ -809,8 +809,14 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         const canDrag = canEdit && !!groups && !busy;
 
         const cardDevicesOf = (row: ExecCredentialRow) => connectedDevices(poolDevicesOf(data.lines?.get(row.id), data.opNames, noName, data.deviceRunners), runsOnOperatorId)
-          // 러너 상태는 끊기기 전에 받은 것일 수 있다 — 꺼진 기기의 칩이 「도는 중」이라고 하지 않게 한다.
-          ?.map((d) => ((d.runner?.state === 'running' || d.runner?.state === 'ready') && live(d.operatorId) === false ? { ...d, runner: { ...d.runner, state: 'offline' as const } } : d)) ?? null;
+          ?.map((d) => {
+            const state = d.runner?.state;
+            // 러너 상태는 끊기기 전에 받은 것일 수 있다 — 꺼진 기기의 칩이 「도는 중」이라고 하지 않게 한다.
+            if ((state === 'running' || state === 'ready') && live(d.operatorId) === false) return { ...d, runner: { ...d.runner, state: 'offline' as const } };
+            // 방금 끊긴 기기는 맨 위 띠와 연결 줄이 아직 켜진 것으로 본다 — 칩도 「연결 끊김」이라고 앞서 말하지 않는다.
+            if (state === 'offline' && live(d.operatorId) === true) return { ...d, runner: undefined };
+            return d;
+          }) ?? null;
         // 거절 까닭·빠진 MCP 는 그 기기가 처음 나오는 줄에만 적는다(시안 v1).
         const notedAbove = new Map<string, ReadonlySet<string>>();
         const noted = new Set<string>();

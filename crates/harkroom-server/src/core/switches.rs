@@ -387,12 +387,22 @@ pub const REGISTRY: &[Switch] = &[
     PR_LINK,
     REPORT_FIELDS,
     PR_USABLE,
+    DELEGATION_STUCK,
 ];
 
 /// `on` 이면 머지된 PR 이 도는 서버나 공개된 최신 릴리스에 들었는지 적는다(`pr_usable`). 적기만 하므로 깨움·글은 그대로다. 오퍼레이터가 GitHub 을
 /// 더 읽게 되므로 시험으로 저절로 켜지 않는다 — 등급은 카드다.
 pub const PR_USABLE: Switch = Switch {
     key: "HARKROOM_PR_USABLE",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 맡긴 일이 막혔나·오래 걸리나·기다리나와 막힌 자리마다의 시계를 적는다(`delegation_stuck`). 적기만 하므로 깨움·카드·글은 그대로다. 켠 뒤
+/// 카드가 몇 장 설지 재는 것이 목적이라 시험으로 저절로 켜지 않는다 — 등급은 카드다.
+pub const DELEGATION_STUCK: Switch = Switch {
+    key: "HARKROOM_DELEGATION_STUCK",
     values: &["off", "on"],
     default: "off",
     grade: Grade::Card,
@@ -779,10 +789,13 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 42);
+        assert_eq!(REGISTRY.len(), 43);
         assert_eq!(PR_USABLE.key, "HARKROOM_PR_USABLE");
         assert_eq!(PR_USABLE.default, "off");
         assert_eq!(PR_USABLE.grade, Grade::Card);
+        assert_eq!(DELEGATION_STUCK.key, "HARKROOM_DELEGATION_STUCK");
+        assert_eq!(DELEGATION_STUCK.default, "off");
+        assert_eq!(DELEGATION_STUCK.grade, Grade::Card);
         assert_eq!(PR_LINK.key, "HARKROOM_PR_LINK");
         assert_eq!(PR_LINK.default, "off");
         assert_eq!(PR_LINK.grade, Grade::Card);

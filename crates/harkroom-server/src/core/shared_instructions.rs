@@ -386,7 +386,7 @@ async fn save(
     .bind(reverted_from)
     .execute(&mut *tx)
     .await?;
-    ap::apply(&mut tx, who, i64::from(next), &rows, &change).await?;
+    let stopped = ap::apply(&mut tx, who, i64::from(next), &rows, &change).await?;
     // 본문은 감사에 남기지 않는다 — 판 표에 있고, 소유자가 지울 수 있어야 한다.
     audit_in(
         &mut tx,
@@ -403,6 +403,7 @@ async fn save(
     let cur = current(&mut tx).await?;
     tx.commit().await?;
     ap::notify(ap::NoticeKind::Saved, &rows, me, i64::from(next));
+    ap::notify_stopped(me, stopped);
     let mut v = current_answer(cur, me);
     v["saved"] = json!(true);
     Ok(ok(v))
@@ -548,7 +549,7 @@ async fn switch(
     if ap::token(i64::from(base), body, &rows) != token {
         return Ok(stale(i64::from(base), body, &rows, me));
     }
-    ap::apply(&mut tx, who, i64::from(base), &rows, &change).await?;
+    let stopped = ap::apply(&mut tx, who, i64::from(base), &rows, &change).await?;
     for r in rows
         .iter()
         .filter(|r| want.get(&r.id).is_some_and(|on| r.setting != Some(*on)))
@@ -568,6 +569,7 @@ async fn switch(
     }
     tx.commit().await?;
     ap::notify(ap::NoticeKind::ReceiveOff, &rows, me, i64::from(base));
+    ap::notify_stopped(me, stopped);
     Ok(ok(
         json!({ "revision": base, "receivers": rows.iter().filter(|r| r.after).count() }),
     ))

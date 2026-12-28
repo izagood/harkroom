@@ -293,6 +293,11 @@ pub const MARK_WORK_PRIVILEGES: &[(&str, &str)] = &[
     // 담당이 꺼져 있던 때(287)를 읽는다.
     ("account.disabled_at", "SELECT"),
     ("account.last_off_at", "SELECT"),
+    // 멈춤의 감사 줄을 읽는다.
+    ("audit_log.action", "SELECT"),
+    ("audit_log.target", "SELECT"),
+    ("audit_log.at", "SELECT"),
+    ("audit_log.detail", "SELECT"),
 ];
 
 static READY: AtomicBool = AtomicBool::new(false);
@@ -337,6 +342,10 @@ pub const TURN_WORK_SQL: &str = "select case when count(*) = 1 then min(l.auth_w
 /// 일 `$1` 의 담당이 `$2` 일 때만 그 일.
 pub const OWN_WORK_SQL: &str = "select k.id::text from auth_work k \
       where k.id = $1::uuid and k.assignee_account_id = $2::uuid";
+
+/// 일 `$1` 의 담당이 `$2` 이고 시킨 사람이 `$3` 일 때만 그 일.
+pub const ASKED_WORK_SQL: &str = "select k.id::text from auth_work k \
+      where k.id = $1::uuid and k.assignee_account_id = $2::uuid and k.requester_account_id = $3::uuid";
 
 /// 예약 `$1`(`agent_wake.id`)의 일 — 예약을 걸 때 적어 둔 값.
 pub const RESERVED_WORK_SQL: &str =
@@ -434,21 +443,15 @@ pub const DONE_WORK_SQL: &str = "select case when count(*) > 0 and count(*) = co
        left join auth_work k on k.delegation_id = d.id and k.assignee_account_id = i.delegate_account_id \
       where d.lead_account_id = $1::uuid and d.id = any(string_to_array($2, ',')::uuid[])";
 
-/// 담당 `$3` 의 소식 글 `$4` 가 위임 `$2` 에 실려 위임자 `$1` 을 깨울 때 돌아갈 일. 글쓴이가 그 담당이고 그 위임의 스레드에 선 글일 때만.
-/// 그 의무가 열려 있거나 보고된 채일 때만 — 멈췄거나 넘긴 쪽이 닫은 뒤의 소식은 비운다.
-/// 소식은 (스레드, 담당)으로 실려 한 글이 여러 위임에 걸릴 수 있다 — 살아 있는 다른 위임의 일이 다르거나 비었으면 비운다.
-pub const NEWS_WORK_SQL: &str = "select k.parent_id::text \
-       from team_delegation d \
-       join team_delegation_item i on i.delegation_id = d.id and i.delegate_account_id = $3::uuid \
-       join auth_work k on k.delegation_id = d.id and k.assignee_account_id = i.delegate_account_id \
-       join message m on m.id = $4::uuid and m.author_id = i.delegate_account_id and m.deleted_at is null \
-        and coalesce(m.thread_root_id, m.id) = d.thread_root_id \
-      where d.id = $2::uuid and d.lead_account_id = $1::uuid and (i.outcome is null or i.outcome = 'reported') \
-        and not exists (select 1 from team_delegation o \
-              join team_delegation_item oi on oi.delegation_id = o.id and oi.delegate_account_id = i.delegate_account_id \
-              left join auth_work ok on ok.delegation_id = o.id and ok.assignee_account_id = oi.delegate_account_id \
-             where o.lead_account_id = d.lead_account_id and o.thread_root_id = d.thread_root_id and o.id <> d.id \
-               and (oi.outcome is null or oi.outcome = 'reported') and ok.parent_id is distinct from k.parent_id)";
+/// 위임의 담당 항목 `i` 가 **담당 자신의 실패 글**로 닫혔나 — 멈춤을 알린 글(`failure.code` 가 `canceled`)과 지워진 글은 아니다.
+/// 러너는 턴이 실패하면 이 글로 의무를 닫고도 같은 일을 다시 돌린다.
+macro_rules! failed_by_delegate {
+    () => {
+        "(i.outcome = 'failed' and exists (select 1 from message f \
+              where f.id = i.closed_by_message_id and f.author_id = i.delegate_account_id and f.deleted_at is null \
+                and f.meta->'failure'->>'code' is distinct from 'canceled'))"
+    };
+}
 
 /// 일 `$1`(별칭 `k` 의 칸)에서 뿌리까지 든 담당 소유자들 — 하나라도 모르거나 뿌리에 닿지 못하면 null.
 macro_rules! owners {
@@ -464,6 +467,37 @@ macro_rules! owners {
         )
     };
 }
+
+/// 담당 `$3` 의 소식 글 `$4` 가 위임 `$2` 에 실려 위임자 `$1` 을 깨울 때 돌아갈 일. 글쓴이가 그 담당이고 그 위임의 스레드에 선 글일 때만.
+/// 그 의무가 열려 있거나 보고된 채이거나 담당의 실패 글로 닫혔을 때만 — 멈췄거나 넘긴 쪽이 닫은 뒤의 소식은 비운다.
+/// 실패로 닫힌 것이면 `<돌아갈 일>:<담당의 일>:<스레드>` 로 답한다 — 부르는 쪽이 [`resumable`] 로 더 본다. 멈춤을 알리는 소식 글은 비운다.
+/// 소식은 (스레드, 담당)으로 실려 한 글이 여러 위임에 걸릴 수 있다 — 살아 있는 다른 위임의 일이 다르거나 비었으면 비운다. 실패로 닫힌
+/// 위임이면 결말과 상관없이 다른 위임도 본다: 시킨 사람이나 소유자들이 다르거나 모르는 일이 있으면, 또 실패한 것에 일이 없으면 비운다.
+pub const NEWS_WORK_SQL: &str = concat!(
+    "select case when i.outcome = 'failed' then k.parent_id::text || ':' || k.id::text || ':' || d.thread_root_id::text \
+            else k.parent_id::text end \
+       from team_delegation d \
+       join team_delegation_item i on i.delegation_id = d.id and i.delegate_account_id = $3::uuid \
+       join auth_work k on k.delegation_id = d.id and k.assignee_account_id = i.delegate_account_id \
+       join message m on m.id = $4::uuid and m.author_id = i.delegate_account_id and m.deleted_at is null \
+        and coalesce(m.thread_root_id, m.id) = d.thread_root_id \
+      where d.id = $2::uuid and d.lead_account_id = $1::uuid \
+        and (i.outcome is null or i.outcome = 'reported' \
+          or (m.meta->'failure'->>'code' is distinct from 'canceled' and ",
+    failed_by_delegate!(),
+    ")) \
+        and not exists (select 1 from team_delegation o \
+              join team_delegation_item oi on oi.delegation_id = o.id and oi.delegate_account_id = i.delegate_account_id \
+              left join auth_work ok on ok.delegation_id = o.id and ok.assignee_account_id = oi.delegate_account_id \
+             where o.lead_account_id = d.lead_account_id and o.thread_root_id = d.thread_root_id and o.id <> d.id \
+               and (((oi.outcome is null or oi.outcome = 'reported') and ok.parent_id is distinct from k.parent_id) \
+                 or (i.outcome = 'failed' and (ok.id is not null or oi.outcome = 'failed') \
+                   and (ok.requester_account_id = k.requester_account_id and ",
+    owners!("ok.id"),
+    " = ",
+    owners!("k.id"),
+    ") is not true)))"
+);
 
 /// 담당 일 `k`(그 위임의 담당 항목 `i`)가 새 위임으로 대체됐을 때 이어받은 일들 — 넘긴 쪽·담당·스레드가 같고, 대체와 같은 트랜잭션에서 섰으며
 /// (`created_at` = `closed_at`), 시킨 사람과 소유자들이 같은 것. 새 위임이 `report` 인지 `reply` 인지는 가리지 않는다.
@@ -509,7 +543,7 @@ macro_rules! need_seen {
             heirs!(),
             ") h where n.strict or i.closed_at >= pick.at) x), \
              seen as (\
-               select n.strict, pick.at, k.canceled_at, a.disabled_at, i.closed_at, \
+               select k.id, n.strict, pick.at, k.canceled_at, a.disabled_at, i.closed_at, \
                       case when k.created_at <= a.last_off_at then a.last_off_at end as off_at, \
                       a.id is not null and (k.delegation_id is null or (i.delegation_id is not null and (i.outcome is null \
                         or i.outcome in ('canceled', 'timeout', 'reported', 'done', 'failed', 'closed')))) as known, \
@@ -598,6 +632,32 @@ pub const OPEN_PIECES_SQL: &str = "select k.id::text || ':' || d.id::text \
       where d.lead_account_id = $1::uuid and d.thread_root_id = $3::uuid and i.outcome is null and d.close_on = 'report' \
         and ($4::text = '' or d.plan_step_id = $4::text) \
       order by d.created_at desc, d.id desc";
+
+/// 스레드 `$3` 에서 두 에이전트 `$1`·`$2` 가 서로 맡긴 위임 가운데 **가장 최근 것**이 `$1` 이 `$2` 에게 `report` 로 맡긴 것이고 담당의 실패
+/// 글로 닫혔으면 `<담당의 일>:<위임>`. 둘 사이에 열린 위임이 하나라도 있거나 일이 적혀 있지 않으면 비운다.
+pub const FAILED_PIECE_SQL: &str = concat!(
+    "with between_two as materialized (\
+       select d.id, d.created_at, d.lead_account_id, d.close_on, \
+              i.delegate_account_id, i.outcome, i.closed_by_message_id \
+         from team_delegation d join team_delegation_item i on i.delegation_id = d.id \
+        where d.thread_root_id = $3::uuid and $1::uuid <> $2::uuid \
+          and ((d.lead_account_id = $1::uuid and i.delegate_account_id = $2::uuid) \
+            or (d.lead_account_id = $2::uuid and i.delegate_account_id = $1::uuid))) \
+     select k.id::text || ':' || i.id::text \
+       from (select * from between_two b order by b.created_at desc, b.id desc limit 1) i \
+       join auth_work k on k.delegation_id = i.id and k.assignee_account_id = i.delegate_account_id \
+      where i.lead_account_id = $1::uuid and i.close_on = 'report' \
+        and not exists (select 1 from between_two b where b.outcome is null) and ",
+    failed_by_delegate!()
+);
+
+/// 위임 `$1` 을 건 뒤 그 스레드에서 담당 `$2` 나 넘긴 쪽의 턴을 멈춘 감사 줄이 있나 — 일과 위임에 적힌 취소에 더해 본다.
+/// 누가 멈췄는지는 가리지 않고, 채널·스레드가 안 적힌 줄도 센다. 위임이 없으면 줄이 없다(모름).
+pub const PAIR_STOPPED_SQL: &str = "select (exists (select 1 from audit_log a \
+              where a.action = 'agent.turn.canceled' and a.target in ($2, d.lead_account_id::text) and a.at >= d.created_at \
+                and coalesce(a.detail->>'channelId', d.channel_id::text) = d.channel_id::text \
+                and coalesce(a.detail->>'threadRootId', d.thread_root_id::text) = d.thread_root_id::text))::text \
+       from team_delegation d where d.id = $1::uuid";
 
 /// 서버가 위임 글 `$2` 로 위임자 `$1` 을 재촉할 때(움직임 없음 등) 돌아갈 일 — 그 글이 세운 담당 줄이 모두 같은 일을 가리킬 때만.
 pub const NOTICE_WORK_SQL: &str = "select case when count(*) = count(k.parent_id) and count(distinct k.parent_id) = 1 \
@@ -701,8 +761,58 @@ pub const SWEPT_WORK_SQL: &str = "with mine as materialized (\
                  or (b.kind is distinct from 'agent' and t.meta->'ask'->>'answeredBy' <> p.who::text) \
                  or (w.auth_work_id is not null and k.requester_account_id is distinct from p.who)))";
 
+/// 사람(또는 사람의 멈춤을 전한 서버)이 턴을 멈춘 감사 줄 `a` 인가 — 일을 넘긴 에이전트의 `turn.cancel` 과 사람이 연 터미널은 아니다.
+macro_rules! person_stop {
+    () => {
+        "a.action = 'agent.turn.canceled' and a.detail->>'via' is distinct from 'delegator' \
+           and coalesce(a.detail->>'mode', 'mention') = 'mention'"
+    };
+}
+
+/// `seen` 의 줄 `s` 가 **담당이 스스로 거둔 하위 일**이고, 그 뒤에 같은 사람이 이어 가라고 답했나 — 그러면 멈춤으로 세지 않는다.
+///
+/// - 거둔 일: 일 `$2` 의 담당이 `turn.cancel` 로 멈춘 하위 일이고, 위임도 그 멈춤으로(`canceled`) 끝났거나 끝나지 않았다. 그 담당의 턴을 사람이
+///   멈춘 기록이 있거나 담당이 꺼진 적이 있으면 아니다.
+/// - 답: 스레드 `$1` 에 그 담당이 세운 카드에, 일 `$2` 를 시킨 사람이 거둔 뒤에 직접 답했다. 권한·머지·멈춤 카드와 거울, 일괄로 답한 것은
+///   아니다.
+macro_rules! taken_back {
+    () => {
+        concat!(
+            "(not s.strict and s.disabled_at is null and s.off_at is null and exists (\
+               select 1 from auth_work b \
+                 join auth_work p on p.id = $2::uuid and p.assignee_account_id = b.canceled_by_account_id \
+                 join team_delegation_item bi on bi.delegation_id = b.delegation_id and bi.delegate_account_id = b.assignee_account_id \
+                where b.id = s.id and b.canceled_via = 'delegator_stop' \
+                  and (bi.outcome = 'canceled' or not s.ended) \
+                  and not exists (select 1 from audit_log a where ",
+            person_stop!(),
+            " and a.target = b.assignee_account_id::text and a.at >= b.created_at \
+                          and coalesce(a.detail->>'threadRootId', b.thread_root_id::text) = b.thread_root_id::text) \
+                  and exists (select 1 from message c \
+                        where c.thread_root_id = $1::uuid and c.author_id = p.assignee_account_id and c.deleted_at is null \
+                          and c.meta->>'kind' = 'ask' and c.meta->'ask'->>'answeredBy' = p.requester_account_id::text \
+                          and c.meta->'ask'->>'answeredVia' is null and c.meta->'ask'->>'mirrorOf' is null \
+                          and not (c.meta ?| array['permissionRequest', 'permissionMirror', 'mergeDenial', 'loopStall']) \
+                          and not exists (select 1 from permission_request q where q.card_message_id = c.id) \
+                          and (c.meta->'ask'->>'answeredAt')::timestamptz \
+                              > greatest(b.canceled_at, coalesce(bi.closed_at, b.canceled_at)))))"
+        )
+    };
+}
+
+/// 일 `$2` 가 선 뒤에 스레드 `$1` 에서 사람이 턴을 멈춘 감사 줄이 있나 — 일에 적힌 취소에 더해 본다. 채널·스레드가
+/// 안 적힌 줄도 센다. 일이 없으면 줄이 없다(모름).
+pub const PERSON_STOPPED_SQL: &str = concat!(
+    "select (exists (select 1 from audit_log a where ",
+    person_stop!(),
+    " and a.at >= k.created_at \
+         and coalesce(a.detail->>'channelId', k.channel_id::text) = k.channel_id::text \
+         and coalesce(a.detail->>'threadRootId', $1) = $1))::text \
+       from auth_work k where k.id = $2::uuid"
+);
+
 /// 스레드 `$1` 에서 시킨 일과 거기서 뻗어 나간 일(다른 스레드의 것도) 가운데 일 `$2` 가 선 뒤에 멈춘 것이 있나 — 있으면 `true`, 모르는 것이
-/// 있으면 null, 모두 확인됐을 때만 `false`. 멈춤의 뜻은 `need_seen!` 에 있다.
+/// 있으면 null, 모두 확인됐을 때만 `false`. 멈춤의 뜻은 `need_seen!` 에 있고, 담당이 스스로 거둔 것은 `taken_back!` 이면 세지 않는다.
 pub const STOPPED_SINCE_SQL: &str = concat!(
     "with recursive pick as materialized (select k.created_at as at from auth_work k where k.id = $2::uuid), ",
     need_seen!(
@@ -711,6 +821,8 @@ pub const STOPPED_SINCE_SQL: &str = concat!(
     ),
     "select case when bool_or(",
     stopped!(),
+    " and not ",
+    taken_back!(),
     ") then 'true' when bool_and(s.known) then 'false' end from seen s"
 );
 
@@ -1019,7 +1131,32 @@ pub async fn delegation_done(conn: &mut PgConnection, lead: &str, delegations: &
     }
 }
 
-/// 담당의 소식 글로 위임자를 깨울 때([`NEWS_WORK_SQL`]).
+/// 담당의 실패 글로 닫힌 위임 `call` 의 일 `work` 를 이어도 되나 — 그 일이 살아 있고, 둘 사이에 나중에 맡긴 것 가운데 멈춘 것이 없고, 그 뒤
+/// 둘의 턴을 멈춘 기록도 없을 때만([`STOPPED_LATER_SQL`]·[`PAIR_STOPPED_SQL`]). 못 읽으면 거짓이다.
+async fn resumable(
+    conn: &mut PgConnection,
+    lead: &str,
+    delegate: &str,
+    thread: &str,
+    call: &str,
+    work: &str,
+) -> bool {
+    if canceled(conn, work).await != Some(false) {
+        return false;
+    }
+    let binds = [lead, delegate, thread, call];
+    let later = read_unjitted(conn, "stopped later", STOPPED_LATER_SQL, &binds).await;
+    later.as_deref() == Some("false") && !pair_stopped(conn, call, delegate).await
+}
+
+/// [`PAIR_STOPPED_SQL`] — 못 읽으면 멈춘 것으로 본다.
+async fn pair_stopped(conn: &mut PgConnection, call: &str, delegate: &str) -> bool {
+    let binds = [call, delegate];
+    let v = read(conn, "pair stopped", PAIR_STOPPED_SQL, &binds).await;
+    v.as_deref() != Some("false")
+}
+
+/// 담당의 소식 글로 위임자를 깨울 때([`NEWS_WORK_SQL`]). 실패로 닫힌 위임이면 [`resumable`] 까지 맞을 때만 잇는다.
 pub async fn delegation_news(
     conn: &mut PgConnection,
     lead: &str,
@@ -1027,15 +1164,18 @@ pub async fn delegation_news(
     delegate: &str,
     message_id: &str,
 ) -> Stamp {
+    let binds = [lead, delegation, delegate, message_id];
+    let found = read(conn, "delegation news", NEWS_WORK_SQL, &binds).await;
+    let work = match found.as_deref().map(|v| v.split(':').collect::<Vec<_>>()) {
+        Some(v) if v.len() == 1 => found,
+        Some(v) if v.len() == 3 => resumable(conn, lead, delegate, v[2], delegation, v[1])
+            .await
+            .then(|| v[0].to_owned()),
+        _ => None,
+    };
     Stamp {
         origin: WakeOrigin::DelegationUpdate,
-        work: read(
-            conn,
-            "delegation news",
-            NEWS_WORK_SQL,
-            &[lead, delegation, delegate, message_id],
-        )
-        .await,
+        work,
     }
 }
 
@@ -1255,7 +1395,7 @@ pub struct Told {
     stamp: Stamp,
     /// 부른 턴의 일.
     from: String,
-    /// `up`(담당이 맡긴 쪽을 부름) · `down`(맡긴 쪽이 담당을 부름).
+    /// `up`(담당이 맡긴 쪽을 부름) · `down`(맡긴 쪽이 담당을 부름) · `failed`(맡긴 쪽이, 실패로 닫힌 위임의 담당을 다시 부름).
     way: &'static str,
 }
 
@@ -1328,6 +1468,17 @@ pub async fn open_piece(
     open.into_iter().next()
 }
 
+/// `lead` 가 `delegate` 에게 마지막으로 맡겼다가 담당의 실패 글로 닫힌 위임의 (담당의 일, 위임)([`FAILED_PIECE_SQL`]).
+async fn failed_piece(
+    conn: &mut PgConnection,
+    lead: &str,
+    delegate: &str,
+    thread: &str,
+) -> Option<(String, String)> {
+    let binds = [lead, delegate, thread];
+    work_and_call(&read(conn, "failed piece", FAILED_PIECE_SQL, &binds).await?)
+}
+
 /// `caller` 의 턴(일 `mine`)이 `agent` 를 알리는 부름으로 불렀을 때 이을 `agent` 자신의 일과 방향. 정하지 못하면 `None`.
 async fn told_work(
     conn: &mut PgConnection,
@@ -1340,7 +1491,10 @@ async fn told_work(
     let above = read_unjitted(conn, "above call", ABOVE_CALL_SQL, &binds).await?;
     let ((work, call), way) = match above.as_str() {
         // 위쪽에 없을 때만 아래를 본다 — 있는데 조건에 걸렸으면 다른 길로 잇지 않는다.
-        "none" => (open_piece(conn, caller, agent, thread, None).await?, "down"),
+        "none" => match open_piece(conn, caller, agent, thread, None).await {
+            Some(open) => (open, "down"),
+            None => (failed_piece(conn, caller, agent, thread).await?, "failed"),
+        },
         "blocked" => return None,
         v => (work_and_call(v)?, "up"),
     };
@@ -1357,6 +1511,9 @@ async fn told_work(
     }
     let binds = [caller, agent, thread, call.as_str()];
     let stopped = read_unjitted(conn, "stopped later", STOPPED_LATER_SQL, &binds).await?;
+    if way == "failed" && pair_stopped(conn, &call, agent).await {
+        return None;
+    }
     (stopped == "false").then_some((work, way))
 }
 
@@ -1366,6 +1523,8 @@ async fn told_work(
 /// - 불린 쪽이 부른 턴의 일 위쪽 담당이면 그 자기 일([`ABOVE_CALL_SQL`]) — 묶음이 같을 때만.
 /// - 위쪽에 없고, 부른 쪽이 이 스레드에서 맡긴 열린 위임이 있으면 그 담당의 일([`open_piece`]) — 시킨 사람과 소유자들이 같을 때만. 처음 시킨
 ///   스레드는 달라도 된다.
+/// - 열린 위임이 없고 둘 사이의 가장 최근 위임이 담당의 실패 글로 닫혔으면 그 담당의 일([`FAILED_PIECE_SQL`]) — 위와 같은 조건에, 그 뒤 둘의
+///   턴을 멈춘 기록이 없을 때만.
 /// - 두 일이 모두 살아 있고, 그 위임보다 나중에 둘 사이에 맡긴 것 가운데 멈춘 것이 없을 때만([`STOPPED_LATER_SQL`]).
 ///
 /// 하나라도 어긋나거나 못 읽으면 싣지 않는다 — 부른 턴의 일이 그대로 적히고, 담당이 아니므로 권한 판정이 닫는다.
@@ -1436,13 +1595,17 @@ async fn bundle(conn: &mut PgConnection, work: &str) -> Option<String> {
 }
 
 /// 스레드 `thread` 에서 목적 글 `source` 를 쓴 사람이 `agent` 에게 시킨 최근 일([`SWEPT_WORK_SQL`]) — 그 일이 살아 있고, 그 뒤에 멈춘 일이
-/// 없을 때만([`STOPPED_SINCE_SQL`]).
+/// 없을 때만([`STOPPED_SINCE_SQL`]). 그 뒤에 그 스레드에서 사람이 턴을 멈춘 기록이 있어도 비운다([`PERSON_STOPPED_SQL`]).
 async fn swept(conn: &mut PgConnection, agent: &str, thread: &str, source: &str) -> Option<String> {
     let work = read(conn, "swept", SWEPT_WORK_SQL, &[agent, thread, source]).await?;
     if canceled(conn, &work).await != Some(false) {
         return None;
     }
     let binds = [thread, work.as_str()];
+    let by_person = read(conn, "person stopped", PERSON_STOPPED_SQL, &binds).await?;
+    if by_person != "false" {
+        return None;
+    }
     let stopped = read_unjitted(conn, "stopped since", STOPPED_SINCE_SQL, &binds).await?;
     (stopped == "false").then_some(work)
 }
@@ -1524,6 +1687,8 @@ async fn cancel(conn: &mut PgConnection, work: &str, by: &str, via: &str) -> Opt
 pub enum StopVia {
     /// 사람의 [그만두기].
     Person,
+    /// 소유자·admin 이 아닌 시킨 본인의 [그만두기] — 그 사람이 시킨 일만 취소로 적는다([`ASKED_WORK_SQL`]).
+    Requester,
     /// 일을 넘긴 에이전트의 `turn.cancel`(287).
     Delegator,
 }
@@ -1531,7 +1696,7 @@ pub enum StopVia {
 impl StopVia {
     pub const fn code(self) -> &'static str {
         match self {
-            StopVia::Person => "turn_stop",
+            StopVia::Person | StopVia::Requester => "turn_stop",
             StopVia::Delegator => "delegator_stop",
         }
     }
@@ -1554,6 +1719,8 @@ pub enum Unmarked {
     Split,
     /// 그 에이전트가 그 일의 담당이 아니다 — 적지 않는 것이 맞는 경우다.
     NotOwner,
+    /// 시킨 본인의 멈춤인데 그 일을 시킨 사람이 아니다 — 적지 않는 것이 맞는 경우다.
+    NotAsker,
     /// 읽거나 쓰지 못했다.
     Db,
 }
@@ -1568,6 +1735,7 @@ impl Unmarked {
             Unmarked::NoWork => "no_work",
             Unmarked::Split => "split",
             Unmarked::NotOwner => "not_owner",
+            Unmarked::NotAsker => "not_asker",
             Unmarked::Db => "db_error",
         }
     }
@@ -1599,7 +1767,7 @@ pub fn unmarked_event(
 }
 
 /// `by` 가 `via` 의 길로 멈춘 턴의 일을 취소로 적는다([`STOPPED_TURN_SQL`]). 멈춤 신호가 나간 뒤 부른다. `cause` 는 멈춘 세션의 원인 글이다 —
-/// 없거나 임대와 맞지 않으면, 또 그 에이전트가 그 일의 담당이 아니면 아무 일도 취소하지 않는다. 던지지 않는다. 적지 못했으면
+/// 없거나 임대와 맞지 않으면, 또 그 에이전트가 그 일의 담당이 아니거나 시킨 본인의 멈춤인데 그 일을 시킨 사람이 아니면 아무 일도 취소하지 않는다. 던지지 않는다. 적지 못했으면
 /// 까닭을 로그와 측정([`KIND_CANCEL_UNMARKED`])에 남기고 돌려준다. 이미 취소된 일은 적힌 것이다.
 pub async fn cancel_turn(
     pool: &sqlx::PgPool,
@@ -1657,6 +1825,14 @@ async fn mark_turn(
         .ok_or(Unmarked::Db)?;
     if own.is_empty() {
         return Err(Unmarked::NotOwner);
+    }
+    if via == StopVia::Requester {
+        let asked = read_all(&mut conn, "asked", ASKED_WORK_SQL, &[work, agent, by])
+            .await
+            .ok_or(Unmarked::Db)?;
+        if asked.is_empty() {
+            return Err(Unmarked::NotAsker);
+        }
     }
     cancel(&mut conn, work, by, via.code())
         .await

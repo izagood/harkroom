@@ -662,8 +662,8 @@ describe('P3 decide-check: people who can call the agent decide too (designer v2
     expect(screen.queryByTestId('ask-option-approve_new_mandate')).toBeNull();
   });
   it.each([
-    ['owner', '소유자 @alice 이 정한다'], ['channel', '@alice 또는 이 채널 멤버가 정한다'],
-    ['community', '@alice 또는 이 커뮤니티 사람이 정한다'], ['switchOff', '소유자 @alice 이 정한다 · 사용자 승인이 꺼져 있다'],
+    ['owner', '책임자 @alice 이 정한다'], ['channel', '@alice 또는 이 채널 멤버가 정한다'],
+    ['community', '@alice 또는 이 커뮤니티 사람이 정한다'], ['switchOff', '책임자 @alice 이 정한다 · 사용자 승인이 꺼져 있다'],
   ])('scope %s line', async (scope, text) => {
     useServer({ viewerCanDecide: false, asOwner: false, decideScope: scope, ownerAccountId: ME });
     render(<AskCard message={newCard()} />);
@@ -671,9 +671,9 @@ describe('P3 decide-check: people who can call the agent decide too (designer v2
   });
   // n1: 소유자 이름을 모르면 범위를 아는 만큼만 — owner·switchOff 범위에 「부를 수 있는 사람」이라고 쓰지 않는다.
   it.each([
-    ['owner', '소유자가 정한다'], ['switchOff', '소유자가 정한다 · 사용자 승인이 꺼져 있다'],
-    ['list', '소유자 또는 명단의 사람이 정한다'], ['channel', '소유자 또는 이 채널 멤버가 정한다'],
-    ['community', '소유자 또는 이 커뮤니티 사람이 정한다'],
+    ['owner', '책임자가 정한다'], ['switchOff', '책임자가 정한다 · 사용자 승인이 꺼져 있다'],
+    ['list', '책임자 또는 명단의 사람이 정한다'], ['channel', '책임자 또는 이 채널 멤버가 정한다'],
+    ['community', '책임자 또는 이 커뮤니티 사람이 정한다'],
   ])('unknown owner name, scope %s line', async (scope, text) => {
     useServer({ viewerCanDecide: false, asOwner: false, decideScope: scope, ownerAccountId: 'ghost' });
     render(<AskCard message={card({ options: ['approve_new_mandate', 'deny'], pr: { ownerAccountId: 'ghost', mandate: undefined, line: { cap: 'tool', scope: 'x', limits: { approve_new_mandate: { untilMs: 1 } } } } })} />);
@@ -685,7 +685,7 @@ describe('P3 decide-check: people who can call the agent decide too (designer v2
     decideCheck.mockClear();
     render(<AskCard message={newCard()} />);
     expect(decideCheck).not.toHaveBeenCalled();
-    expect(screen.getByTestId('mandate-owner-only').textContent).toBe('소유자 alice의 결정을 기다린다');
+    expect(screen.getByTestId('mandate-owner-only').textContent).toBe('책임자 alice의 결정을 기다린다');
     expect(screen.queryByTestId('ask-option-approve_new_mandate')).toBeNull();
   });
   it('merge-refusal card: a decider gets [이번 한 번] but never [계정 바꾸기]', async () => {

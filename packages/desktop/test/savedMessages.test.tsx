@@ -90,6 +90,16 @@ afterEach(() => cleanup());
 
 
 describe('담아 둔 메시지 — 패널 (#219)', () => {
+  it('지운 계정의 글과 DM 은 난수 이름을 보이지 않는다', async () => {
+    const gone = { ...acc('u2', 'deleted-6e73a89f', 'agent'), deleted: true };
+    useAppStore.getState().set({ accounts: { u1: acc('u1', 'me'), u2: gone }, dms: [{ id: 'd1', memberIds: ['u1', 'u2'] }] as never });
+    fakeController({ loadSavedMessages: vi.fn(async () => [entry('m1', 'open', { channelId: 'd1' })]) });
+    renderSaved();
+    await waitFor(() => expect(screen.getByTestId('saved-entry-m1')).toBeTruthy());
+    expect(document.body.textContent).not.toContain('deleted-');
+    expect(document.body.textContent).toMatch(/지운 에이전트|Deleted agent/);
+  });
+
   it('열면 "할 것" 탭의 목록을 서버에서 받아 그린다', async () => {
     const c = fakeController({
       loadSavedMessages: vi.fn(async (state: 'open' | 'done') =>

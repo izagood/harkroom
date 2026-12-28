@@ -177,12 +177,12 @@ fn t1_session_dir_tool_results_and_subagents_masked_symlinks_and_depth_skipped()
 }
 
 #[test]
-fn over_64mb_skipped_with_path_reported() {
+fn oversized_file_skipped_with_path_reported() {
     let v = value();
     let dir = tmpdir("big");
     let big = dir.join("big.txt");
     let f = fs::File::create(&big).unwrap();
-    f.set_len(SCRUB_MAX_FILE_BYTES + 1).unwrap(); // 희소 파일
+    f.set_len(SCRUB_MAX_STREAM_BYTES + 1).unwrap(); // 희소 파일
     let mut skipped = Vec::new();
     assert_eq!(
         scrub_path(
@@ -278,4 +278,98 @@ fn middle_failure_does_not_stop_later_files() {
             failed: 1
         }
     );
+}
+
+/// 64MB 를 넘는 기록도 조각 경계에 걸친 값까지 제자리에서 가린다 — 크기와 나머지 바이트는 그대로다.
+#[test]
+fn oversized_record_is_masked_in_place() {
+    let v = value();
+    let needles = scrub_needles(v.as_bytes());
+    let dir = tmpdir("big");
+    let f = dir.join("big.jsonl");
+    let mut body = vec![b'x'; usize::try_from(SCRUB_MAX_FILE_BYTES).unwrap() + 100];
+    let label = format!("\"linkSecret\":\"{}\"", "Q".repeat(32));
+    // 조각 경계(4MiB 와 그 근처)를 촘촘히 지난다.
+    let mut at = 4 * 1024 * 1024 - 3 * (v.len() + label.len());
+    for _ in 0..6 {
+        body[at..at + v.len()].copy_from_slice(v.as_bytes());
+        at += v.len() + 1;
+        body[at..at + label.len()].copy_from_slice(label.as_bytes());
+        at += label.len() + 1;
+    }
+    let end = body.len() - v.len();
+    body[end..].copy_from_slice(v.as_bytes());
+    fs::write(&f, &body).unwrap();
+    let labeled = crate::link_secrets::labeled_needles(std::slice::from_ref(&f));
+    assert!(labeled.contains(&"Q".repeat(32)));
+    let all = merge_needles([needles, labeled]);
+    let t = scrub_path(&f, &all, &mut |_| panic!("건너뛰었다"), &mut |_, _| {});
+    assert_eq!((t.replaced, t.failed), (13, 0));
+    let mut want = body;
+    mask_bytes(&mut want, &all);
+    assert!(fs::read(&f).unwrap() == want);
+    assert!(!contains_any(&f, &all).unwrap());
+}
+
+/// 따옴표가 든 값이 JSON 속 JSON 에 적혀도 가려진다.
+#[test]
+fn nested_json_escapes_are_masked() {
+    let v = "fake \"quoted\" value-0123456789";
+    let one = serde_json::json!({"o": v}).to_string();
+    let two = serde_json::json!({"o": one}).to_string();
+    let three = serde_json::json!({"o": two}).to_string();
+    for text in [one, two, three] {
+        let (got, n) = scrub_text(&text, &scrub_needles(v.as_bytes()));
+        assert_eq!(n, 1);
+        assert!(!got.contains("quoted"));
+    }
+}
+
+/// 바늘끼리 겹쳐도(여러 줄 비밀의 한 줄) 조각 경계 어디에 걸리든 긴 값이 통째로 가려진다.
+#[test]
+fn overlapping_needles_across_chunks_are_masked_whole() {
+    let short = "short-line-0123456789";
+    let long = format!("head-part-{short}-tail");
+    let needles = vec![long.clone(), short.to_string()];
+    let dir = tmpdir("overlap");
+    let f = dir.join("a.log");
+    let mut left = Vec::new();
+    for back in 0..=2 * long.len() {
+        let at = CHUNK_BYTES - back;
+        let mut body = vec![b'x'; CHUNK_BYTES + 200];
+        body[at..at + long.len()].copy_from_slice(long.as_bytes());
+        fs::write(&f, &body).unwrap();
+        assert_eq!(mask_file_in_place(&f, &needles).unwrap(), 1);
+        body[at..at + long.len()].fill(b'*');
+        if fs::read(&f).unwrap() != body {
+            left.push(back);
+        }
+    }
+    assert!(left.is_empty(), "남은 자리: {left:?}");
+}
+
+/// 제자리 덮기는 링크를 따라가지 않고, 쓸 수 없는 파일은 가릴 것이 있을 때만 실패다.
+#[cfg(unix)]
+#[test]
+fn in_place_mask_refuses_links_and_reports_unwritable_files() {
+    let dir = tmpdir("in-place");
+    let needles = vec![value()];
+    let (real, link) = (dir.join("real"), dir.join("link"));
+    fs::write(&real, value()).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert!(open_in_place(&link, true).is_err() && open_in_place(&dir, false).is_err());
+    assert_eq!(mask_file_in_place(&link, &needles).unwrap(), 0);
+    assert_eq!(fs::read_to_string(&real).unwrap(), value());
+
+    let clean = dir.join("clean");
+    fs::write(&clean, "nothing here").unwrap();
+    for p in [&real, &clean] {
+        fs::set_permissions(p, fs::Permissions::from_mode(0o400)).unwrap();
+    }
+    assert_eq!(mask_file_in_place(&clean, &needles).unwrap(), 0);
+    // root 는 mode 와 상관없이 쓴다.
+    if unsafe { libc::geteuid() } != 0 {
+        let e = mask_file_in_place(&real, &needles).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    }
 }

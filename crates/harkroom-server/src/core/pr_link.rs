@@ -228,6 +228,7 @@ pub async fn seen(pool: &PgPool, repo: &str, number: i32, s: &Status) {
     if let Err(e) = seen_in(pool, &scope, number, &s.head, state, Some(checks_state(s))).await {
         skipped("status", &e);
     }
+    super::delegation_stuck::seen(pool, &scope, number, s).await;
 }
 
 /// 머지 래퍼가 「머지됨」을 보고한 PR 을 적는다.
@@ -241,6 +242,7 @@ pub async fn merged(pool: &PgPool, scope: &str, number: i64, head: &str) {
     if let Err(e) = seen_in(pool, scope, number, head, "merged", None).await {
         skipped("merge", &e);
     }
+    super::delegation_stuck::merged(pool, scope, number).await;
 }
 
 /// `due` 에 더 실을 것.

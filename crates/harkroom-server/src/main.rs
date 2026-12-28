@@ -4082,6 +4082,23 @@ async fn main() {
             ),
         }
     }
+    // 비밀 허락이 멈추면 비밀 주인에게 DM 카드 — 글 경로·DM 칸·카드 고치기 칸이 다 있을 때만. 없으면 정지는 알림 없이 된다.
+    if let Some(w) = &post_write {
+        use harkroom_server::core::{decide_owner_notice as on, grant_pause as gp};
+        let need = [on::OWNER_NOTICE_PRIVILEGES, gp::PAUSE_NOTICE_PRIVILEGES].concat();
+        match write::missing_in(w, &need, &[]).await {
+            Ok(m) if m.is_empty() => gp::enable(harkroom_server::core::msg_post::PostState {
+                read: state.pool.clone(),
+                write: w.clone(),
+                implicit_ok,
+            }),
+            Ok(m) => eprintln!("front: grant pause notice off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: grant pause notice off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // SW3 — 스위치 시험(`switch.trial` + 판정 루프). 장치 스위치(`HARKROOM_SWITCH_TRIAL=on`, 기본 꺼짐)가 켜져 있고 글 경로와
     // 시험 장치의 권한이 다 있을 때만. 없으면 도구는 거절만 하고 루프는 뜨지 않는다 — 스위치 읽기는 그대로다.
     let switch_trial_write = {
@@ -4437,6 +4454,18 @@ async fn main() {
             Ok(m) => eprintln!("front: pr usable not ready — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: pr usable not ready — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
+    // 막힘·오래 걸림·기다림(310) — 표·권한이 없으면 스위치 `HARKROOM_DELEGATION_STUCK` 를 켜도 적지 않는다.
+    if let Some(w) = &state.write {
+        use harkroom_server::core::delegation_stuck;
+        match write::missing_in(w, delegation_stuck::PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => delegation_stuck::enable(),
+            Ok(m) => eprintln!("front: delegation stuck not ready — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: delegation stuck not ready — privilege check failed ({})",
                 db_trace::kind(&e)
             ),
         }
@@ -5673,6 +5702,18 @@ async fn main() {
             core_routes.router = core_routes.router.merge(sg.router);
             core_routes.http.extend(sg.http);
             core_routes.sockets.extend(sg.sockets);
+        }
+        {
+            let gp = harkroom_server::core::grant_pause_read::routes(
+                harkroom_server::core::grant_pause_read::PausedState {
+                    read: state.pool.clone(),
+                },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(gp.router);
+            core_routes.http.extend(gp.http);
+            core_routes.sockets.extend(gp.sockets);
         }
         if let Some(st) = secret_writes {
             let sw =
@@ -8345,8 +8386,8 @@ async fn spawn_message_search(url: &str) {
 /// 요청과 나눠 쓴다. 이 풀이 막혀도 요청은 막히지 않는다. 권한([`loops::wake::WAKE_PRIVILEGES`])이 모자라면 띄우지 않는다(TS 에 남는다).
 async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Embedder>>) {
     use harkroom_server::loops::{
-        bg, bg_produce, delegation_deadline, mandate_idle, memory_embed, outbox_prune,
-        permission_expire, plan_dispose, plan_progress, retention, scheduled, wake,
+        bg, bg_produce, delegation_deadline, delegation_stuck, mandate_idle, memory_embed,
+        outbox_prune, permission_expire, plan_dispose, plan_progress, retention, scheduled, wake,
     };
     let Some(url) = std::env::var("DATABASE_WRITE_URL")
         .ok()
@@ -8501,6 +8542,8 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
         Ok(m) => eprintln!("front: loop delegation.deadline off — missing privileges {m:?}"),
         Err(e) => eprintln!("front: loop delegation.deadline off — privilege check failed: {e}"),
     }
+    // 막힘 훑기 — 권한과 스위치는 돌 때마다 `core::delegation_stuck::on` 이 본다. 꺼져 있으면 아무 문장도 돌지 않는다.
+    delegation_stuck::spawn(gate.clone(), pool.clone());
     // C5c-4 — event_outbox 정리(보존 5분이 지난 줄, 1분마다). 문지기 이름 `outbox.prune`.
     match write::missing_in(&pool, outbox_prune::OUTBOX_PRUNE_PRIVILEGES, &[]).await {
         Ok(m) if m.is_empty() => {
@@ -8754,10 +8797,10 @@ async fn push_sweeper(
 }
 
 /// Rust 로 옮긴 루프 수(wake·retention·mandate.idle·permission.expire·delegation.deadline·outbox.prune·projection·scheduled·
-/// automation·bg·push·stale·thread.status·thread.plan·bg.produce·plan.progress·memory.embed = 17, `spawn_loops` 가 띄우는 순서) — 문지기 풀 크기. 한 루프는
+/// automation·bg·push·stale·thread.status·thread.plan·bg.produce·plan.progress·memory.embed·delegation.stuck = 18, `spawn_loops` 가 띄우는 순서) — 문지기 풀 크기. 한 루프는
 /// tick 동안 잠금 연결 하나를 쥐고(`projection` 은 저장소마다 long-poll 이라 오래 쥔다), 쉬는 연결은 [`LOOP_POOL_IDLE`] 뒤 닫힌다.
 /// 루프를 더하면 같이 올린다.
-const LOOP_GATE_CONNECTIONS: u32 = 17;
+const LOOP_GATE_CONNECTIONS: u32 = 18;
 /// sweep 풀 크기.
 const LOOP_SWEEP_CONNECTIONS: u32 = 3;
 /// 루프 풀에서 쉬는 연결을 닫기까지 — 가장 긴 루프 주기(retention 1시간)보다 길게 둔다. 짧으면(옛 30초) 주기가 그보다 긴
@@ -8841,6 +8884,7 @@ mod loop_pool_tests {
             memory_embed::MEMORY_EMBED_INTERVAL,
             permission_expire::PERMISSION_EXPIRE_SWEEP_INTERVAL,
             delegation_deadline::DELEGATION_SWEEP_INTERVAL,
+            delegation_stuck::DELEGATION_STUCK_INTERVAL,
             outbox_prune::OUTBOX_PRUNE_INTERVAL,
             projection::POLL,
             scheduled::SWEEP_INTERVAL,

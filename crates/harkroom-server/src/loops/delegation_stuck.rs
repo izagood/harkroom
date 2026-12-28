@@ -1,0 +1,29 @@
+//! 막힘 훑기 — 1분마다 [`crate::core::delegation_stuck::sweep`]. 문지기 이름 `delegation.stuck`. 스위치 `HARKROOM_DELEGATION_STUCK` 가 꺼져 있으면
+//! 잠금도 잡지 않는다. 적기만 한다.
+use super::{GateResult, run_gated};
+use crate::core::delegation_stuck;
+use sqlx::PgPool;
+use std::time::Duration;
+
+/// 훑는 간격 — PR 을 읽는 간격과 같다.
+pub const DELEGATION_STUCK_INTERVAL: Duration = Duration::from_secs(60);
+
+pub fn spawn(gate: PgPool, pool: PgPool) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(DELEGATION_STUCK_INTERVAL);
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            every.tick().await;
+            if !delegation_stuck::on() {
+                continue;
+            }
+            let ran = run_gated(&gate, "delegation.stuck", || delegation_stuck::sweep(&pool)).await;
+            if let GateResult::Gate(e) | GateResult::Sweep(e) = ran {
+                eprintln!(
+                    "loop delegation.stuck: skipped ({})",
+                    crate::db_trace::kind(&e)
+                );
+            }
+        }
+    })
+}

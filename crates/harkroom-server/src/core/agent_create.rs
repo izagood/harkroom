@@ -992,6 +992,7 @@ async fn save_definition(
     names: Option<&[String]>,
 ) -> sqlx::Result<Result<String, Response>> {
     use super::grant_keep as keep;
+    use super::grant_pause as pause;
     use super::operator_stop::agent_view;
     use super::shared_instructions as si;
     use super::shared_instructions_apply as ap;
@@ -1049,10 +1050,13 @@ async fn save_definition(
     let Some((after, _)) = agent_view(&mut *tx, id).await? else {
         return Ok(Err(not_found()));
     };
-    let mut fields = definition_changed(&before, &parse_view(&after)?);
+    let after = parse_view(&after)?;
+    let mut fields = definition_changed(&before, &after);
+    let mut stopped = Vec::new();
     if fields.is_empty() {
         if let Some((revision, rows, change)) = &shared {
-            ap::apply(&mut tx, who, *revision, rows, change).await?;
+            stopped = ap::apply(&mut tx, who, *revision, rows, change).await?;
+            fields.push("sharedInstructions");
         }
     } else {
         let edit = keep::Edit {
@@ -1061,7 +1065,8 @@ async fn save_definition(
             owner,
             fields: &fields,
         };
-        let n = keep::suspend(&mut tx, id, &edit).await?;
+        let keep::Stopped { n, ids } = keep::suspend(&mut tx, id, &edit).await?;
+        stopped = ids;
         if let Some((_, rows, change)) = &mut shared {
             ap::write_settings(&mut tx, rows, change).await?;
             // 주인 알림에는 실제로 멈춘 수를 적는다.
@@ -1078,6 +1083,22 @@ async fn save_definition(
         return Ok(Err(not_found()));
     };
     tx.commit().await?;
+    let new_owner = after["ownerAccountId"].as_str();
+    let cause = if fields.contains(&"ownerAccountId") {
+        pause::Cause::Owner {
+            from: owner.map(str::to_owned),
+            to: new_owner.map(str::to_owned),
+        }
+    } else {
+        pause::Cause::Definition
+    };
+    pause::notify(pause::Stop::new(
+        &who.me.id,
+        human_session,
+        cause,
+        &fields,
+        stopped,
+    ));
     if let Some((revision, rows, _)) = &shared {
         ap::notify(ap::NoticeKind::ReceiveOff, rows, who.me, *revision);
     }
