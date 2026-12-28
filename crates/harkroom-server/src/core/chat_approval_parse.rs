@@ -119,7 +119,7 @@ static CI_WORD: LazyLock<Regex> =
 /// 한 번이나 짧은 동안을 그대로 가리키는 말. 넓게 읽는다 — 걸리면 허락이 좁아지기만 한다.
 static ONCE_WORD: LazyLock<Regex> = LazyLock::new(|| {
     re(&format!(
-        r"이번\s*(?:만|에는|에만|엔|은|턴|실행|(?:한|1)\s*(?:번|건|턴|회)|일\s*회)|이\s*턴|한\s*번(?:[^에]|에만|에\s*한|$)|1\s*번만|(?:1|일)\s*회|(?:한|1)\s*(?:턴|차례)|(?:하나|한\s*[개건]|1\s*[개건])만|(?:지금|오늘)만|오늘\s*(?:하루|까지)|(?:하루|이틀|사흘|(?:^|[^0-9])[1-6]\s*일|(?:[0-9]|한|두|세|몇)\s*(?:분|시간))\s*(?:만|동안|승인|허락)|임시(?:로|\s*(?:승인|허락))|(?:^|{NW})(?:once|one[\s-]*(?:time|off)|single[\s-]*use|(?:this|one|single)\s+(?:time|turn|run)|for\s+now|temporarily|(?:for|just|only)\s+today|today\s+only)(?:$|{NW})"
+        r"이번\s*(?:만|에는|에만|엔|은|턴|실행|(?:한|1)\s*(?:번|건|턴|회)|일\s*회)|[이요]번에\s*(?:승인|허락|머지|진행|approve)|이\s*턴|한\s*번(?:[^에]|에만|에\s*한|$)|1\s*번만|(?:1|일)\s*회|(?:한|1)\s*(?:턴|차례)|(?:하나|한\s*[개건]|1\s*[개건])만|(?:지금|오늘)만|오늘\s*(?:하루|까지)|(?:하루|이틀|사흘|(?:^|[^0-9])[1-6]\s*일|(?:[0-9]|한|두|세|몇)\s*(?:분|시간))\s*(?:만|동안|승인|허락)|임시(?:로|\s*(?:승인|허락))|(?:^|{NW})(?:once|one[\s-]*(?:time|off)|single[\s-]*use|(?:this|one|single)\s+(?:time|turn|run)|for\s+now|temporarily|(?:for|just|only)\s+today|today\s+only)(?:$|{NW})"
     ))
 });
 /// 오래 가는 허락을 그대로 가리키는 말 — 있으면 「이 …만」은 기간이 아니라 대상을 좁힌 말로 읽는다.
@@ -147,6 +147,8 @@ static ONLY_THIS_EN: LazyLock<Regex> = LazyLock::new(|| {
 /// 오래 가는 허락이 원래 갈리는 범위 — 「이 채널만」은 한 번만이라는 말이 아니다. 에이전트는 넣지 않는다: 오래 가는 허락은 일을 넘겨받은
 /// 다른 에이전트에게도 통해, 「이 에이전트만」보다 넓다.
 const SCOPE_WORDS: [&str; 4] = ["위임장", "채널", "mandate", "channel"];
+/// 「지」로 끝나는 이름 — 뒤에 붙은 「만」은 조사다(「하지만」과 가른다).
+const JI_NOUNS: [&str; 6] = ["메시지", "페이지", "이미지", "패키지", "머지", "공지"];
 const THIS_WORDS: [&str; 7] = ["이번", "요번", "이", "요", "그", "저", "해당"];
 
 fn names_scope(target: &str) -> bool {
@@ -185,7 +187,9 @@ fn says_once(s: &str) -> bool {
             let only = ONLY_THIS_AT.captures(rest).is_some_and(|m| {
                 let target = js_trim(&m[1]);
                 // 「하지만」·「10만」의 「만」은 조사가 아니다.
-                !target.ends_with(|c: char| c == '지' || c.is_ascii_digit()) && !names_scope(target)
+                let particle = !target.ends_with(|c: char| c == '지' || c.is_ascii_digit())
+                    || JI_NOUNS.iter().any(|n| target.ends_with(n));
+                particle && !names_scope(target)
             });
             // 「이번에 올린 거」의 「이번에」는 때를 가리킬 뿐이다.
             let round = this.ends_with('번')
@@ -645,6 +649,18 @@ mod tests {
             "한 번에 한해 승인",
             "한 번에 한해서 허락",
             "이번에 한해 승인",
+            "이번에 승인",
+            "이번에 허락",
+            "이번에 승인할게",
+            "이번에 머지해",
+            "이번에 진행해",
+            "요번에 승인",
+            "이 메시지만 승인",
+            "이 페이지만 승인",
+            "이 이미지만 승인",
+            "이 패키지만 승인",
+            "이 머지만 승인",
+            "이 공지만 승인",
             "이번 건 승인",
             "이번 건은 승인",
             "이번 요청 승인",
@@ -686,7 +702,6 @@ mod tests {
         }
         for s in [
             "이번에 올린 거 승인",
-            "이번에 승인",
             "이번에 말한 명령 승인",
             "이 명령 승인",
             "이 채널만 승인",
@@ -699,6 +714,7 @@ mod tests {
             "이 명령만 7일 승인",
             "일주일 동안 허락",
             "이거 길지만 승인",
+            "이거 급하지 않지만 필요하지만 승인",
             "이거 10만 줄이야 승인",
             "이거 만들어 승인",
             "임시 파일 지우기 승인",
