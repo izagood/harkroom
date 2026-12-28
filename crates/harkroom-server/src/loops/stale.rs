@@ -138,11 +138,11 @@ pub fn all_low(each: impl Iterator<Item = Option<u64>>) -> Option<u64> {
 fn failure_meta(handle: &str, disk_free: Option<u64>) -> Map<String, Value> {
     let reason = match disk_free {
         Some(free) => format!(
-            "실행 기기의 디스크가 가득 찼다(남은 {}) — 자리를 비운 뒤 그 기기에서 하크룸을 다시 시작하면 이 요청부터 다시 처리한다",
+            "실행 기기의 디스크가 가득 찼다(남은 {}) — 자리를 비우고 에이전트가 다시 돌면 이 요청부터 처리한다",
             gb(free)
         ),
         None => {
-            "에이전트가 실행 기기에서 돌고 있지 않다 — 그 기기에서 하크룸을 다시 시작하면 이 요청부터 다시 처리한다"
+            "에이전트가 쉬는 중이거나, 실행 기기가 꺼졌거나 연결이 끊겼을 수 있다 — 에이전트가 다시 돌면 이 요청부터 처리한다"
                 .to_owned()
         }
     };
@@ -150,7 +150,7 @@ fn failure_meta(handle: &str, disk_free: Option<u64>) -> Map<String, Value> {
         "kind": "failure",
         "failure": {
             "retryable": true,
-            "what": format!("@{handle} 에이전트가 돌고 있지 않아 이 요청이 처리되지 않았다"),
+            "what": format!("@{handle} 에게 온 이 요청이 아직 처리되지 않았다"),
             "reason": reason,
         },
     });
@@ -161,14 +161,13 @@ fn failure_meta(handle: &str, disk_free: Option<u64>) -> Map<String, Value> {
 }
 
 /// TS 통지 본문.
-pub const STALE_BODY: &str =
-    "(이 요청을 맡을 에이전트가 지금 돌고 있지 않습니다 — 실행 기기를 확인해야 합니다)";
+pub const STALE_BODY: &str = "(이 요청을 맡을 에이전트가 지금 돌고 있지 않습니다 — 에이전트가 쉬는 중인지, 실행 기기에서 하크룸이 켜져 있는지 확인해 주세요)";
 
 /// 통지 본문 — 디스크가 바닥이면 그 까닭을 덧붙인다. 아니면 [`STALE_BODY`] 그대로.
 pub fn stale_body(disk_free: Option<u64>) -> String {
     match disk_free {
         Some(free) => format!(
-            "(이 요청을 맡을 에이전트가 지금 돌고 있지 않습니다 — 실행 기기의 디스크가 가득 찼습니다(남은 {}). 자리를 비운 뒤 그 기기에서 하크룸을 다시 시작해야 합니다)",
+            "(이 요청을 맡을 에이전트가 지금 돌고 있지 않습니다 — 실행 기기의 디스크가 가득 찼습니다(남은 {}). 그 기기의 자리를 비워 주세요)",
             gb(free)
         ),
         None => STALE_BODY.to_owned(),
@@ -348,7 +347,7 @@ mod tests {
         let m = failure_meta("a", None);
         assert_eq!(
             m["failure"]["reason"],
-            "에이전트가 실행 기기에서 돌고 있지 않다 — 그 기기에서 하크룸을 다시 시작하면 이 요청부터 다시 처리한다"
+            "에이전트가 쉬는 중이거나, 실행 기기가 꺼졌거나 연결이 끊겼을 수 있다 — 에이전트가 다시 돌면 이 요청부터 처리한다"
         );
     }
 
@@ -366,7 +365,7 @@ mod tests {
         assert_eq!(m["failure"]["retryable"], true);
         assert_eq!(
             m["failure"]["what"],
-            "@a 에이전트가 돌고 있지 않아 이 요청이 처리되지 않았다"
+            "@a 에게 온 이 요청이 아직 처리되지 않았다"
         );
     }
 }
