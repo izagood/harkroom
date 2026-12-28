@@ -231,6 +231,24 @@ async fn only_the_agent_with_the_grant_asks_and_answers() {
     assert_eq!(t.states().await, (s("unknown"), s("unknown"), false));
 }
 
+/// 답 하나가 연결을 둘 쥐면, 풀 크기만큼 겹칠 때 서로 기다리다 모두 실패한다.
+#[tokio::test]
+async fn an_answer_needs_only_one_connection() {
+    let Some(t) = T::new("on").await else { return };
+    let id = t.id().await;
+    let one = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(2))
+        .connect(&std::env::var("HARKROOM_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    answer(&one, &t.bot, &id, &to(true, false), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(t.states().await, (s("unknown"), None, false));
+}
+
 #[tokio::test]
 async fn off_writes_nothing() {
     let Some(t) = T::new("off").await else { return };

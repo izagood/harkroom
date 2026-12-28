@@ -36,6 +36,12 @@ pub const PR_WATCHES_DUE_PATH: &str = "/agent/pr-watches/due";
 /// 성공한 것만 담는다(실패는 감시마다 다시 묻는다).
 type TickTokens = HashMap<String, GhToken>;
 
+/// 한 tick 동안 읽은 저장소마다의 공개된 최신 릴리스 태그. 못 읽은 것(`None`)도 담는다 — 다음 tick 에 다시 읽는다.
+type TickReleases = HashMap<String, Option<String>>;
+
+/// `PrWatchPoller::compared` 가 담는 수. 넘으면 비우고 다시 센다.
+const COMPARED_MAX: usize = 1000;
+
 /// 에이전트 자격의 서버 요청 — (agent id, method, path, JSON 본문) → (status, 본문). Err·status 0 은 닿지 못함.
 /// TS 의 `deps.forward(agentId, {type: 'http.forward', …})` 자리다.
 pub type AgentHttp =
@@ -54,6 +60,9 @@ pub struct PrWatchPoller {
     pub hello: HelloGeneration,
     /// due 에 403 을 받은 에이전트 → 그때의 hello 세대. 세대가 같은 동안은 건너뛴다.
     pub denied: Arc<Mutex<HashMap<String, u64>>>,
+    /// `check_usable` 이 이미 견준 것(저장소·머지 커밋·견준 곳 → 들어 있나). 커밋끼리의 답은 바뀌지 않으므로 다시 묻지 않는다.
+    /// 태그를 다른 커밋으로 옮기면 다음 릴리스나 재기동까지 옛 답이 남는다. 못 읽은 답은 담지 않는다.
+    pub compared: Arc<Mutex<HashMap<String, bool>>>,
 }
 
 /// 링크 세대 수. 링크의 hello 손잡이와 배정 프레임 자리가 [`HelloGeneration::bump`] 하고, 폴러는 [`HelloGeneration::get`] 으로 읽는다.
@@ -230,7 +239,13 @@ impl PrWatchPoller {
 
     /// 머지된 PR 이 서버나 릴리스에 들었는지 GitHub 에서 읽어 알린다(서버 `core/pr_usable.rs`, 스위치 `HARKROOM_PR_USABLE`).
     /// 못 읽은 칸은 빼고 보낸다 — 서버는 그 자리를 「모름」으로 적는다. 부르는 곳은 GitHub API 의 그 저장소뿐이다.
-    fn check_usable(&self, agent_id: &str, u: &Value, tokens: &mut TickTokens) {
+    fn check_usable(
+        &self,
+        agent_id: &str,
+        u: &Value,
+        tokens: &mut TickTokens,
+        releases: &mut TickReleases,
+    ) {
         let s = |k: &str| u.get(k).and_then(Value::as_str);
         let (Some(id), Some(repo), Some(number)) = (
             s("id"),
@@ -254,6 +269,20 @@ impl PrWatchPoller {
                 .then(|| serde_json::from_str(&r.stdout).ok())
                 .flatten()
         };
+        let contains = |sha: &str, at: &str| -> Option<bool> {
+            let seen = || self.compared.lock().unwrap_or_else(|e| e.into_inner());
+            let key = format!("{repo} {sha} {at}");
+            if let Some(has) = seen().get(&key) {
+                return Some(*has);
+            }
+            let has = usable::contains(&get, sha, at)?;
+            let mut seen = seen();
+            if seen.len() >= COMPARED_MAX {
+                seen.clear();
+            }
+            seen.insert(key, has);
+            Some(has)
+        };
         let mut body = json!({});
         let mut sha = s("mergeSha").filter(|h| is_sha(h)).map(str::to_owned);
         let mut to = (true, true);
@@ -267,14 +296,19 @@ impl PrWatchPoller {
         if let Some(sha) = &sha {
             if to.0
                 && let Some(c) = s("serverCommit").filter(|c| is_sha(c))
-                && let Some(has) = usable::contains(&get, sha, c)
+                && let Some(has) = contains(sha, c)
             {
                 body["server"] = json!({"commit": c, "has": has});
             }
             if to.1
                 && u.get("release") == Some(&Value::Bool(true))
-                && let Some(tag) = get("releases/latest".into()).and_then(|r| usable::published(&r))
-                && let Some(has) = usable::contains(&get, sha, &tag)
+                && let Some(tag) = releases
+                    .entry(repo.to_owned())
+                    .or_insert_with(|| {
+                        get("releases/latest".into()).and_then(|r| usable::published(&r))
+                    })
+                    .clone()
+                && let Some(has) = contains(sha, &format!("refs/tags/{tag}"))
             {
                 body["release"] = json!({"tag": tag, "has": has});
             }
@@ -350,6 +384,7 @@ impl PrWatchPoller {
     /// (TS 의 `running` 겹침 막기는 `start` 의 한 스레드가 차례로 부르므로 따로 두지 않는다.)
     pub fn tick(&self) {
         let mut tokens = TickTokens::new();
+        let mut releases = TickReleases::new();
         let generation = self.hello.get();
         for agent_id in (self.agent_ids)() {
             if !(self.assigned)(&agent_id) {
@@ -419,7 +454,7 @@ impl PrWatchPoller {
             }
             for u in &usable {
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    self.check_usable(&agent_id, u, &mut tokens)
+                    self.check_usable(&agent_id, u, &mut tokens, &mut releases)
                 }));
                 if let Err(e) = r {
                     (self.log)(&format!(
@@ -587,6 +622,7 @@ mod tests {
                 log: Arc::new(move |line: &str| l.lock().unwrap().push(line.into())),
                 hello: HelloGeneration::default(),
                 denied: Arc::default(),
+                compared: Arc::default(),
             },
             forwards,
             execs,
@@ -621,7 +657,7 @@ mod tests {
                         json!([{"filename": "srv/a"}, {"filename": "app/b"}])
                     }
                     p if p.starts_with("compare/") && compare_ok => {
-                        json!({"status": if p.contains("...v2") { "ahead" } else { "behind" }})
+                        json!({"status": if p.contains("...refs/tags/v2?") { "ahead" } else { "behind" }})
                     }
                     _ => return res(1, "", "boom"),
                 };
@@ -641,6 +677,38 @@ mod tests {
         );
         assert_eq!(ask(true, true), json!({"merged": merged, "server": server}));
         assert_eq!(ask(false, false), json!({ "merged": merged }));
+    }
+
+    /// 최신 릴리스는 한 바퀴에 저장소마다 한 번만 읽고, 이미 견준 것은 다음 바퀴에도 다시 묻지 않는다. 못 읽은 것은 다시 묻는다.
+    #[test]
+    fn a_waiting_pull_request_costs_few_github_calls() {
+        let at = "b".repeat(40);
+        for (ok, first, second) in [(true, 3, 1), (false, 5, 5)] {
+            let mut t = setup(json!([]), false);
+            let one = |id: &str, n: u64| json!({"id": id, "repo": REPO, "number": n, "mergeSha": SHA, "serverCommit": at, "release": true});
+            let due = json!({"watches": [], "usable": [one("u1", 7), one("u2", 8)]}).to_string();
+            t.poller.http = Arc::new(move |_, _, _, _| Ok((200, due.clone())));
+            let e = t.execs.clone();
+            t.poller.pr.gate.gh = Arc::new(move |args: &[String], _e: &[(String, String)]| {
+                e.lock().unwrap().push(args.join(" "));
+                if args[1].ends_with("releases/latest") {
+                    let r = json!({"draft": false, "prerelease": false, "tag_name": "v2"});
+                    res(0, &r.to_string(), "")
+                } else if ok {
+                    res(0, r#"{"status":"behind"}"#, "")
+                } else {
+                    res(1, "", "boom")
+                }
+            });
+            let calls = || {
+                t.poller.tick();
+                std::mem::take(&mut *t.execs.lock().unwrap())
+                    .iter()
+                    .filter(|c| c.starts_with("api "))
+                    .count()
+            };
+            assert_eq!((calls(), calls()), (first, second), "compare ok: {ok}");
+        }
     }
 
     fn one_watch() -> Value {

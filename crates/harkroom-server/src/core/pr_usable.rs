@@ -223,6 +223,7 @@ fn is_tag(s: &str) -> bool {
     (1..=100).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+'))
+        && !s.contains("..")
 }
 
 /// 본문을 읽는다(순수). 있는 칸의 꼴이 틀리면 `None` → 400.
@@ -271,33 +272,35 @@ pub async fn answer(
     a: &Answer,
     commit: Option<&str>,
 ) -> sqlx::Result<Result<(), &'static str>> {
-    let mut tx = pool.begin().await?;
-    type Row = (
-        String,
-        bool,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        String,
-    );
-    let row: Option<Row> = sqlx::query_as(
-        "select u.scope, u.targets_known, u.merge_sha, u.server_state, u.release_state, p.requester_account_id::text, d.channel_id::text \
+    // 허가는 트랜잭션을 열기 전에 본다 — 연결을 쥔 채 같은 풀에서 하나를 더 빌리면 답이 겹칠 때 서로 기다린다.
+    let row: Option<(String, Option<String>, String)> = sqlx::query_as(
+        "select u.scope, p.requester_account_id::text, d.channel_id::text \
            from pr_usable u join delegation_pr p on p.scope = u.scope and p.number = u.number and p.state = 'merged' \
            join team_delegation d on d.id = p.delegation_id \
-          where u.id = $1::uuid and p.agent_account_id = $2::uuid order by p.linked_at desc limit 1 for update of u",
+          where u.id = $1::uuid and p.agent_account_id = $2::uuid order by p.linked_at desc limit 1",
     )
     .bind(id)
     .bind(agent)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(pool)
     .await?;
-    let Some((scope, known, sha, server, release, asker, channel)) = row else {
+    let Some((scope, asker, channel)) = row else {
         return Ok(Err("not_found"));
     };
     let repo = scope.strip_prefix("repo:").unwrap_or(&scope);
     if !repo_readable(pool, agent, repo, &channel, asker).await? {
         return Ok(Err("not_granted"));
     }
+    let mut tx = pool.begin().await?;
+    type Row = (bool, Option<String>, Option<String>, Option<String>);
+    let row: Option<Row> = sqlx::query_as(
+        "select targets_known, merge_sha, server_state, release_state from pr_usable where id = $1::uuid for update",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((known, sha, server, release)) = row else {
+        return Ok(Err("not_found"));
+    };
     // 나가는 곳은 처음 안 값으로 굳는다.
     let (known, sha, server, release) = match &a.merged {
         Some((m, s, r)) if !known => (
@@ -465,6 +468,7 @@ mod tests {
             json!({"merged": {"sha": "abc", "server": true, "release": true}}),
             json!({"server": {"commit": sha}}),
             json!({"release": {"tag": "v1/../x", "has": true}}),
+            json!({"release": {"tag": "v1...x", "has": true}}),
             json!({"release": {"tag": "v1", "has": "yes"}}),
         ] {
             assert_eq!(parse_answer(Some(&bad)), None, "{bad}");
