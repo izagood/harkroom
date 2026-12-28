@@ -45,7 +45,7 @@ import { useWindowKey } from '../state/windowView';
  */
 const NO_TEAMS_FALLBACK: never[] = [];
 
-export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, inThread = false, lane = false }: {
+export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, inThread = false, lane = false, runningBelow }: {
   /** 구간의 말(예약 줄 포함). 횟수·참여자·마지막 말은 이 가운데 **말**만 센다(`isSpeech`). */
   messages: MessageRow[];
   /**
@@ -58,6 +58,8 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
   inThread?: boolean;
   /** 서버 칸 표지(`work`)로 접은 구간 — 「작업 로그 N줄」로 센다(CL-5, s350 시안 A안). */
   lane?: boolean;
+  /** 목록 끝줄이 「일하는 중」을 말하는 에이전트들 — 접힌 줄의 칩에서 뺀다. */
+  runningBelow?: ReadonlySet<string>;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -137,7 +139,7 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
    * 펼치면 원래 자리에 보인다. 도는 것만 말하는 이유: 그것이 "지금 기다리는 중인가"에 대한
    * 답이고, 끝난 진행 줄 셋은 그 답에 보탤 것이 없다.
    */
-  const running = slots.flatMap((it) => (it.kind === 'progress' && it.endedAt === null ? [it] : []));
+  const running = slots.flatMap((it) => (it.kind === 'progress' && it.endedAt === null && !runningBelow?.has(it.messages[0]!.authorId) ? [it] : []));
   // 칩의 「N분」도 `ProgressRow` 와 같은 틱으로 간다. 펼친 뒤에는 진행 줄이 스스로 구독한다.
   useMinuteTick(!open && running.length > 0);
 
