@@ -38,6 +38,8 @@ pub const LEASE_WAIT_MAX_MS: u64 = 8 * 60_000;
 pub const ORPHAN_WAIT_MS: u64 = 5 * 60_000;
 /// 한 멘션을 관문 때문에 접어 다시 띄우는 횟수 상한(#1047 security F1 안전판).
 pub const GATE_REQUEUE_MAX: u32 = 5;
+/// 「모델이 없거나 쓸 수 없다」가 같은 부름에서 이만큼 이어지면 다시 시도하지 않는다 — 설정을 고치기 전에는 낫지 않는다.
+pub const MODEL_REJECT_MAX: u32 = 3;
 
 /// 앞 턴 대기 통지를 올리는 사유 — 사람이 부른 것만(정본 `BLOCKED_NOTICE_REASONS`).
 pub fn is_blocked_notice_reason(reason: &str) -> bool {

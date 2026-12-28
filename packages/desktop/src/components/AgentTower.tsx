@@ -52,8 +52,6 @@ export function AgentTower({ onOpenThread }: {
 
   return (
     <main data-testid="agent-tower" className="flex min-w-0 flex-1 flex-col overflow-y-auto bg-surface">
-      {/* 내 차례 화면과 같은 상한 — 넓은 창에서 이름과 단추가 멀어지지 않게 한다. */}
-      <div className="w-full max-w-[960px]">
       <AgentTurns
         snapshot={snapshot} accounts={accounts} me={me} placeOf={placeOf} titleOf={titleOf}
         onOpenThread={onOpenThread} onRetry={() => { void retry(); }}
@@ -67,7 +65,6 @@ export function AgentTower({ onOpenThread }: {
         titleOf={(wake) => servedTitle(wake) ?? titleOf(wake.threadRootId)}
       />
       <p className="px-5 pb-6 text-meta text-fg-muted break-keep">{t('agentTurns.scope')}</p>
-      </div>
     </main>
   );
 }

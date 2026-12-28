@@ -5,8 +5,8 @@
 //! - 켬·끔은 돌릴 수 있는 기기 전부에 `assign` 한 장으로만 간다 — 도는 턴을 건드리는 프레임(`agent.restart`·`unassign`)은 없다.
 //! - 목록이 그대로거나 MCP 와 무관한 저장이면 아무것도 가지 않는다. 쉬게 해 둔 에이전트에도 가지 않는다.
 //! - 끊겨 있던 기기는 다시 붙을 때 새 정의를 받는다.
-//! - 자격 범위를 함께 바꾸면 둘 다 쓴 뒤의 정의가 간다. 저장 도중 요청이 끊겨도 커밋된 켬은 간다.
-//! - 정의를 받은 때에는 비밀 부여가 이미 정지돼 있고, 요청이 끊겨도 부여 정지와 자격 범위는 켬과 함께 남는다.
+//! - 자격 범위를 함께 바꾸면 둘 다 쓴 뒤의 정의가 간다. 정의를 받은 때에는 정지할 비밀 부여가 이미 정지돼 있다.
+//! - 커밋 앞에서 요청이 끊기면 아무것도 바뀌지 않고 가지도 않는다. 커밋된 켬은 요청이 끊겨도 간다.
 //! - 잇단 켬·끔에서 마지막에 받은 정의가 DB 와 같다.
 mod common;
 
@@ -116,12 +116,12 @@ struct World {
 }
 
 impl World {
-    /// 비밀 하나를 만들어 이 에이전트에게 준다.
+    /// 다른 사람이 주인인 비밀 하나를 만들어 이 에이전트에게 준다 — 에이전트 주인이 MCP 를 고쳐도 남의 비밀은 정지된다.
     async fn grant(&self, name: &str) {
         run(
             &self.pool,
-            "with s as (insert into secret(name, kind, owner_account_id) \
-               select $1, 'text', owner_account_id from agent_config where account_id = $2::uuid returning id, owner_account_id) \
+            "with o as (insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id), \
+             s as (insert into secret(name, kind, owner_account_id) select $1, 'text', id from o returning id, owner_account_id) \
              insert into secret_grant(secret_id, agent_id, granted_by) select id, $2::uuid, owner_account_id from s",
             &[name, &self.bot],
         )
@@ -137,6 +137,15 @@ impl World {
         .fetch_one(&self.pool)
         .await
         .unwrap()
+    }
+
+    /// 답을 기다리지 않는 저장 — 버리면 요청이 끊긴다.
+    fn patch_later(&self, body: Value) -> tokio::task::JoinHandle<(StatusCode, Value)> {
+        let (base, sess) = (self.base.clone(), self.sess.clone());
+        let path = format!("/accounts/agents/{}", self.bot);
+        tokio::spawn(
+            async move { req(&base, Method::PATCH, &path, &sess, &body.to_string()).await },
+        )
     }
 
     async fn patch(&self, body: Value) {
@@ -366,24 +375,24 @@ async fn the_last_definition_wins_when_toggles_overlap() {
 }
 
 #[tokio::test]
-async fn a_committed_toggle_is_sent_even_if_the_request_is_dropped() {
+async fn a_request_dropped_before_the_commit_changes_and_sends_nothing() {
     let Some(w) = world().await else { return };
     let mut one = hello(&w.base, &w.ops[0].1).await;
     assert_eq!(moves(&mut one).await, [OFF]);
     w.grant("mcp-push-dropped").await;
-    // 설정 칸 쓰기를 세워 둔다 — 요청은 MCP 를 커밋한 뒤 여기서 멈춘다.
+    // 설정 칸 쓰기를 세워 둔다 — 요청은 MCP 목록을 쓴 뒤, 커밋 앞에서 멈춘다.
     let mut tx = w.pool.begin().await.unwrap();
     sqlx::query("lock table agent_config in share mode")
         .execute(&mut *tx)
         .await
         .unwrap();
-    let (base, sess) = (w.base.clone(), w.sess.clone());
-    let path = format!("/accounts/agents/{}", w.bot);
-    let job = tokio::spawn(async move {
-        let body = json!({ "mcpServers": ["jira"], "instructions": "x" }).to_string();
-        req(&base, Method::PATCH, &path, &sess, &body).await
-    });
-    // 아직 다 쓰지 않았으니 보내지 않는다. 요청이 끊기면 보낸다.
+    let job = w.patch_later(
+        json!({ "mcpServers": ["mine"], "credentialScope": "personal", "invokeScope": "owner" }),
+    );
+    assert!(moves(&mut one).await.is_empty());
+    job.abort();
+    assert!(moves(&mut one).await.is_empty());
+    tx.rollback().await.unwrap();
     assert!(moves(&mut one).await.is_empty());
     let on: i64 =
         sqlx::query_scalar("select count(*) from agent_mcp_server where agent_id = $1::uuid")
@@ -391,12 +400,32 @@ async fn a_committed_toggle_is_sent_even_if_the_request_is_dropped() {
             .fetch_one(&w.pool)
             .await
             .unwrap();
-    assert_eq!(on, 1, "MCP 는 이미 커밋됐다");
-    assert_eq!(w.live_grants().await, 0, "부여 정지도 함께 커밋됐다");
+    assert_eq!(on, 0, "목록만 남지 않는다");
+    assert_eq!(w.live_grants().await, 1);
+}
+
+#[tokio::test]
+async fn a_committed_toggle_is_sent_even_if_the_request_is_dropped() {
+    let Some(w) = world().await else { return };
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    assert_eq!(moves(&mut one).await, [OFF]);
+    // 커밋 뒤의 감사 쓰기(지시문 칸)를 세워 둔다 — 정지할 부여가 없어 저장 트랜잭션은 감사 표를 쓰지 않는다.
+    let mut tx = w.pool.begin().await.unwrap();
+    sqlx::query("lock table audit_log in share mode")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let job = w.patch_later(
+        json!({ "mcpServers": ["mine"], "credentialScope": "personal", "invokeScope": "owner", "instructions": "x" }),
+    );
+    next_assign(&mut one).await;
+    assert!(!job.is_finished(), "답하기 전에 이미 보냈다");
     job.abort();
-    assert_eq!(moves(&mut one).await, [JIRA]);
-    assert_eq!(w.live_grants().await, 0);
     tx.rollback().await.unwrap();
+    // 끊긴 뒤 다시 붙어도 같은 정의다.
+    one.close(None).await.unwrap();
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    assert_eq!(moves(&mut one).await, [r#"assign personal ["mine"]"#]);
 }
 
 #[tokio::test]
@@ -431,31 +460,4 @@ async fn grants_are_suspended_before_a_device_learns_the_new_mcp() {
     )
     .await;
     assert_eq!(n, "1");
-}
-
-#[tokio::test]
-async fn the_credential_scope_is_committed_with_the_mcp_list() {
-    let Some(w) = world().await else { return };
-    let mut one = hello(&w.base, &w.ops[0].1).await;
-    assert_eq!(moves(&mut one).await, [OFF]);
-    // 표시 이름 쓰기를 세워 둔다 — 요청은 MCP 를 커밋한 뒤, 설정 칸을 쓰기 앞에서 멈춘다(외래 키 확인은 막지 않는 잠금).
-    let mut tx = w.pool.begin().await.unwrap();
-    sqlx::query("select 1 from account where id = $1::uuid for no key update")
-        .bind(&w.bot)
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    let (base, sess) = (w.base.clone(), w.sess.clone());
-    let path = format!("/accounts/agents/{}", w.bot);
-    let job = tokio::spawn(async move {
-        let body = json!({
-            "mcpServers": ["mine"], "credentialScope": "personal", "invokeScope": "owner", "displayName": "Other"
-        })
-        .to_string();
-        req(&base, Method::PATCH, &path, &sess, &body).await
-    });
-    assert!(moves(&mut one).await.is_empty());
-    job.abort();
-    assert_eq!(moves(&mut one).await, [r#"assign personal ["mine"]"#]);
-    tx.rollback().await.unwrap();
 }

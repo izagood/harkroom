@@ -145,7 +145,7 @@ pub(super) async fn push_extra(
     push_targets(pool, hub, agent, &[(&operator.to_owned(), true)]).await
 }
 
-/// 실행 줄의 계정 풀이 바뀐 뒤 — 정의(`linePools`)를 그 에이전트를 돌릴 수 있는 기기 전부에(`only` 가 있으면 그 기기에만) 다시
+/// 실행 줄의 계정 풀이나 MCP 켬·끔이 바뀐 뒤 — 정의(`linePools`·`mcpServers`)를 그 에이전트를 돌릴 수 있는 기기 전부에(`only` 가 있으면 그 기기에만) 다시
 /// 보낸다. 안 보내면 기기는 [다시 시작]이나 재접속 때까지 옛 풀 목록으로 받을지를 정한다. 배정도 유효한 허용도 없는 기기에는 가지 않는다.
 pub async fn push_lines(
     pool: &PgPool,
@@ -186,29 +186,6 @@ pub(super) fn spawn_push_lines(pool: &PgPool, agents: Vec<String>, only: Option<
             }
         },
     ));
-}
-
-/// MCP 켬·끔을 커밋한 **바로 뒤에**(사이에 기다림 없이) 부른다 — 돌려준 것을 놓으면 [`push_lines`] 로 새 정의를 보낸다.
-/// 부르는 쪽은 같은 요청의 나머지 칸(주인·지시문)까지 쓴 뒤에 놓는다: 먼저 보내면 새 MCP 가 옛 칸과 함께 나간다.
-/// 자격 범위와 비밀 부여 정지는 MCP 와 같은 트랜잭션이라 언제 놓아도 함께 있다.
-/// 그 사이 실패로 돌아가거나 요청이 끊겨도 놓이므로, 커밋된 켬·끔은 반드시 나간다. 실패는 로그 한 줄 — 다음 재접속이 다시 보낸다.
-pub(super) fn push_when_dropped(
-    pool: &PgPool,
-    agent: &str,
-) -> Option<tokio::sync::oneshot::Sender<()>> {
-    let hub = super::operator_hub::process_hub()?;
-    let (hold, dropped) = tokio::sync::oneshot::channel::<()>();
-    let (pool, agent) = (pool.clone(), agent.to_owned());
-    tokio::spawn(crate::db_trace::scope(
-        crate::db_trace::work_name(),
-        async move {
-            let _ = dropped.await;
-            if let Err(e) = push_lines(&pool, &hub, &agent, None).await {
-                log("mcp push", &e);
-            }
-        },
-    ));
-    Some(hold)
 }
 
 /// 정의 읽기와 보내기, 빠진 기기 다시 거두기([`withdraw_from_removed`])를 한 번에 하나씩 — 잇단 두 변경에서 먼저 읽은 옛 정의가 새 정의보다 늦게 나가지 않게.

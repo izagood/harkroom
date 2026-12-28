@@ -8,6 +8,7 @@ import {
   type AgentBackground, type AgentCleanup, type BackgroundChange, type BackgroundRun, type RevertResult,
 } from '../../lib/memoryCleanupSettings';
 import type { Locale, Translate } from '../../i18n';
+import { timeZoneName } from '../../lib/timeZoneName';
 import { useLocale, useT } from '../../i18n/useT';
 import { Button, Emphasis, Switch } from './primitives';
 
@@ -205,7 +206,7 @@ export function AgentMemoryCleanup({ agentId, harness, apiKey, archived, onRever
       <div className="flex flex-wrap items-baseline justify-between gap-2 px-3 py-2 text-meta">
         <span className="font-medium text-fg-muted">{t('memoryCleanup.ag.title')}</span>
         {ws?.enabled && (
-          <span className="text-fg-subtle">{t('memoryCleanup.ag.wsLine', { window: windowText(ws.time), tz: ws.tz })}</span>
+          <span className="text-fg-subtle">{t('memoryCleanup.ag.wsLine', { window: windowText(ws.time), tz: timeZoneName(ws.tz, t) })}</span>
         )}
       </div>
       {archived > ARCHIVE_NEAR && (

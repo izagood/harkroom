@@ -844,7 +844,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
             <span data-testid="dm-header-name" title={dmName} className="min-w-0 truncate text-name font-semibold">{dmName}</span>
           </>
         )}
-        {channel?.topic && <span className="truncate text-meta text-fg-subtle">{channel.topic}</span>}
+        {channel?.topic && <span data-testid="channel-topic" className="truncate text-meta text-fg-subtle @max-[20rem]:hidden">{channel.topic}</span>}
         {channel?.repo && <span className="rounded-row bg-surface-sunken px-1.5 text-meta text-fg-muted">{channel.repo}</span>}
         {isArchived && <span className="rounded-row bg-surface-hover px-1.5 text-meta text-fg-muted">{t('channel.header.archived')}</span>}
         {/* 검색은 ⌘K 로도 열리지만 단축키만으로는 보이지 않는다(#258). 헤더 버튼은
@@ -1002,7 +1002,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
           <ChannelEmptyState channel={channel} isArchived={isArchived} />
         )}
         {(roots.length === 0 || holdForBackfill) && waitingFirstWindow && slowFirstPage && (
-          <div role="status" data-testid="channel-loading" className="px-4 py-2">
+          <div role="status" data-testid="channel-loading" className="max-w-[960px] px-4 py-2">
             {/* 늦게 세우는 일(400ms)은 `slowFirstPage` 가 이미 한다 — `LoadingState` 를 쓰면 두 번 늦는다. */}
             <span className="sr-only">{t('channel.loadingMessages')}</span>
             {[0, 1, 2].map((i) => (
@@ -1014,8 +1014,9 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
           </div>
         )}
         {/* 줄들을 한 상자에 담는다 — 높이 변화를 지켜볼 대상이자, 붙잡을 후보의 범위다
-            (`contentRef` 주석). 상자는 아무 모양도 주지 않으므로 목록의 배치는 그대로다. */}
-        <div ref={contentRef} onCopy={copyWithChipHrefsInList}>
+            (`contentRef` 주석). */}
+        {/* 글도 글쓰기 칸과 같은 960px 까지만. 상한은 글 목록에만 준다 — 빈 채널 안내와 「이전 메시지」 단추는 창 가운데에 선다. */}
+        <div ref={contentRef} data-testid="channel-messages" className="max-w-[960px]" onCopy={copyWithChipHrefsInList}>
         {/* 줄은 창으로 좁혀 그린다(`MessageRows` 의 근거). 채널마다 새로 만드는 이유: 잰 높이·
             창 위치는 그 채널의 것이다 — 들고 가면 새 채널의 첫 계산이 남의 높이로 시작한다. */}
         <MessageRows
