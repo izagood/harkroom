@@ -23,7 +23,7 @@ use serde_json::{Map, Value};
 use crate::memory_pin::clip_graphemes;
 use crate::prompt::escape_for_prompt;
 use crate::turn_files::write_private;
-use crate::turn_rules::READONLY_RULES;
+use crate::turn_rules::{READONLY_RULES, plan_plugin_off_args};
 
 /// 하드 시한(설계 3절). 넘으면 죽이고 failed(timeout).
 /// 턴 수 상한(`--max-turns`)은 두지 않는다 — 이 시한만이 일을 끊는다.
@@ -233,6 +233,7 @@ pub fn bg_executor_args(
         "json".into(),
     ];
     out.extend(kept);
+    out.extend(plan_plugin_off_args());
     // 내장 도구는 ToolSearch 하나로 못박는다(security F1) — dontAsk 는 「미리 허락된 것」을 돌리는데, 거기에는 계정 config
     // (같은 풀이 공유)의 settings.json allow 규칙과 읽기 내장 도구도 든다. 목록에서 아예 빼야 진짜 허용 목록이다.
     out.extend([

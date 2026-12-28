@@ -25,6 +25,7 @@ use crate::turn_preset::{
     CodexSandbox, PresetCheckError, RuleArgs, TurnMode, TurnPresetError, assert_valid_session,
     claude, codex, omp, opencode, pi, preset_of,
 };
+use crate::turn_rules::turn_off_plan_plugin;
 
 /// omp 스레드 자리(TS `ompThread`).
 #[derive(Debug, Clone, Copy)]
@@ -433,7 +434,9 @@ pub fn build_turn_command(
             } else {
                 Vec::new()
             },
-            rules: claude::permission_rules(o.mode, p, &rule_args)?,
+            // 읽기 전용·대화형 턴은 권한 조각에 `--settings` 가 없다 — 모드와 상관없이 여기서 한 번 싣는다.
+            rules: turn_off_plan_plugin(claude::permission_rules(o.mode, p, &rule_args)?)
+                .map_err(TurnPresetError::from)?,
             chrome: claude::chrome(o.chrome),
             mcp: claude::mcp(o.mcp_config_path),
             lane: Vec::new(),
