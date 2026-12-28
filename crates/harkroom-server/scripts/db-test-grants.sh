@@ -408,6 +408,7 @@ TESTS=(
   agent_call_expect
   delegation_paths
   call_report_to
+  report_ledger
   call_parent
   cancel_down
   report_to_superseded

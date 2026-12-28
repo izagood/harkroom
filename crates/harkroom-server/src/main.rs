@@ -4405,6 +4405,18 @@ async fn main() {
             ),
         }
     }
+    // 보고 장부(307) — 칸·표·권한이 없으면 스위치 `HARKROOM_REPORT_LEDGER` 를 켜도 적지 않는다.
+    if let Some(w) = &post_write {
+        use harkroom_server::core::report_ledger;
+        match write::missing_in(w, report_ledger::PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => report_ledger::enable(),
+            Ok(m) => eprintln!("front: report ledger not ready — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: report ledger not ready — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // 시킨 사람 잇기 — 임대·에이전트 글의 옆 칸에 새 값을 적는다(265·276). 칸·권한이 없으면 꺼진 채 적지 않고, 스위치
     // `HARKROOM_PRINCIPAL_ASK`·`HARKROOM_PRINCIPAL_WAKE` 를 켜도 지금 값 그대로다.
     if let Some(w) = &post_write {

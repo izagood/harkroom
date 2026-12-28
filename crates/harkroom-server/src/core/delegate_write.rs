@@ -237,7 +237,7 @@ pub(crate) async fn insert_row(
 }
 
 /// 의무 하나와 담당별 항목·부름을 만든다(`kind = 'delegate'`, `team_id` 는 비운다). `v2` 는 위임 스위치(알 때만 이 갈래가 돈다). 돌려주는 것은 위임 id.
-/// `turn_work` 는 이 위임을 건 턴의 권한용 일([`super::wake_origin::turn_work`]) — 모르면 `None`.
+/// `turn_work` 는 이 위임을 건 턴의 권한용 일([`super::wake_origin::turn_work`]) — 모르면 `None`. `cause` 는 그 턴의 원인 글(보고 장부에만 쓴다).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn create(
     conn: &mut PgConnection,
@@ -248,6 +248,7 @@ pub(crate) async fn create(
     lead_id: &str,
     plan: &Plan<'_>,
     turn_work: Option<&str>,
+    cause: Option<&str>,
 ) -> Result<String, sqlx::Error> {
     let s = sql();
     let id = insert_row(
@@ -265,6 +266,8 @@ pub(crate) async fn create(
         plan.parent,
     )
     .await?;
+    // 처음 요청한 스레드와 보고 의무(307, 적기만) — 실패해도 위임은 선다.
+    super::report_ledger::opened(conn, &id, lead_id, cause, channel_id, thread_root_id).await;
     for d in plan.delegate_ids {
         // TS `supersedePrevious` — v1 에서 같은 스레드·같은 담당의 앞 의무(열린·보고된)는 대체된다. 깨우지 않는다.
         // U1: **같은 넘긴 쪽**이 세운 앞 의무만 대체한다 — 남이 그 담당에게 넘긴 의무는 내 새 부름으로 닫히지 않는다.
@@ -297,6 +300,7 @@ pub(crate) async fn create(
                     .await?;
                 // 대체된 앞 위임 글의 열린 목록에서 이 담당을 빼고 화면에 알린다.
                 super::turn_settle::sync_open_announce(conn, &closed).await?;
+                super::report_ledger::superseded(conn, &closed, d, &id).await;
             }
         }
         sqlx::query(s.item.as_str())

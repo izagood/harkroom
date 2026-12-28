@@ -383,7 +383,17 @@ pub const REGISTRY: &[Switch] = &[
     OWNER_ASK,
     RELAY_OTHERS,
     COMMAND_LOOK,
+    REPORT_LEDGER,
 ];
+
+/// `on` 이면 위임마다 처음 요청한 스레드·요청한 사람과 보고할 소식을 적는다(`report_ledger`). 적기만 하므로 깨움·보고처·글은 그대로다. 켠 뒤 비율을
+/// 재는 것이 목적이라 시험으로 저절로 켜지 않는다 — 등급은 카드다.
+pub const REPORT_LEDGER: Switch = Switch {
+    key: "HARKROOM_REPORT_LEDGER",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
 
 /// `on` 이면 오퍼레이터에 되돌리기 어려운 명령의 표를 주고, 그 표로 판정한 답을 받아 적는다(`command_look`). 적기만 하므로 명령의 허락·거절·카드는
 /// 그대로다. 지우는 데이터가 없고 끄면 10분 안에 기록이 멈춘다. 오퍼레이터가 받은 표를 그 기기의 에이전트 모두가 같이 써서 계정마다
@@ -739,7 +749,10 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 38);
+        assert_eq!(REGISTRY.len(), 39);
+        assert_eq!(REPORT_LEDGER.key, "HARKROOM_REPORT_LEDGER");
+        assert_eq!(REPORT_LEDGER.default, "off");
+        assert_eq!(REPORT_LEDGER.grade, Grade::Card);
         assert_eq!(COMMAND_LOOK.key, "HARKROOM_COMMAND_LOOK");
         assert_eq!(COMMAND_LOOK.default, "off");
         assert_eq!(COMMAND_LOOK.grade, Grade::Card);

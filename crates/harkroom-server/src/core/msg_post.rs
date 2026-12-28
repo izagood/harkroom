@@ -1641,6 +1641,7 @@ pub(crate) async fn post_tx(
                     author,
                     &plan,
                     turn_work,
+                    origin.chain_cause,
                 )
                 .await?,
             )
@@ -1669,7 +1670,15 @@ pub(crate) async fn post_tx(
                 };
                 Some(
                     delegate_write::create(
-                        &mut tx, on, &id, channel, root, author, &plan, turn_work,
+                        &mut tx,
+                        on,
+                        &id,
+                        channel,
+                        root,
+                        author,
+                        &plan,
+                        turn_work,
+                        origin.chain_cause,
                     )
                     .await?,
                 )
