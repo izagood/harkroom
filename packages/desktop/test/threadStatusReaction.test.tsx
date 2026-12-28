@@ -8,7 +8,7 @@ import type { MessageRow, ThreadStatusReaction } from '@harkroom/shared';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { Controller, setController } from '../src/state/controller';
 import { keepThreadFacts } from '../src/state/appStore';
-import { Reactions, statusSentence, withStatusReaction } from '../src/components/Reactions';
+import { Reactions, statusForViewer, statusSentence, withStatusReaction } from '../src/components/Reactions';
 import { translator } from '../src/i18n';
 import { acc, fakeApi, msg } from './helpers/fakeApi';
 
@@ -32,13 +32,13 @@ beforeEach(() => seed());
 afterEach(() => { cleanup(); vi.useRealTimers(); setController(null); });
 
 describe('상태 리액션 칩', () => {
-  it('서버가 단 리액션을 상태 칩으로 그린다 — 보통 칩 모양, 숫자도 있다', () => {
+  it('서버가 단 리액션을 상태 칩으로 그린다 — 보통 칩 모양, 주인 혼자면 숫자는 없다', () => {
     seed({ statusReaction: st('running', '💬'), reactions: [{ emoji: '👍', accountIds: ['u1'] }, { emoji: '💬', accountIds: ['bot'] }] });
     render(<Reactions message={root()} />);
     const chip = screen.getByTestId('reaction-💬');
     expect(chip.tagName).toBe('BUTTON');
     expect(chip.dataset.status).toBe('running');
-    expect(chip.textContent).toBe('💬1');
+    expect(chip.textContent).toBe('💬Working');
     expect(screen.getByTestId('reaction-👍').dataset.status).toBeUndefined();
     // 칩은 하나뿐이다 — 따로 그리던 상태 칩은 없다.
     expect(screen.queryByTestId('status-reaction')).toBeNull();
@@ -68,6 +68,55 @@ describe('상태 리액션 칩', () => {
     expect(screen.getByTestId('reaction-🚨').className).toContain('border-state-stuck');
     rerender(<Reactions message={{ ...root(), statusReaction: st('waiting', '⏳', 'u2'), reactions: [{ emoji: '⏳', accountIds: ['bot'] }] }} />);
     expect(screen.getByTestId('reaction-⏳').className).toContain('border-border');
+  });
+
+  it('다른 사람에게만 물은 스레드는 「내 차례」가 아니라 「기다림」이다', () => {
+    const asked = (over: Partial<MessageRow>) => ({
+      statusReaction: st('my-turn', '🙋', '어느 쪽?'), reactions: [{ emoji: '🙋', accountIds: ['bot'] }],
+      openAskHumanCount: 0, openAskAccountIds: ['u2'], ...over,
+    });
+    seed(asked({}));
+    const { rerender } = render(<Reactions message={root()} />);
+    const chip = () => screen.getByTestId('reaction-🙋');
+    expect(chip().textContent).toBe('🙋Waiting');
+    expect(chip().className).not.toContain('border-state-turn');
+    expect(chip().getAttribute('aria-label')).toContain('waiting for someone');
+    // 내게 온 물음 · 사람 아무나에게 온 물음 · 계정 관문이 나를 기다림 · 모르는 옛 서버는 「내 차례」 그대로다.
+    for (const over of [
+      { openAskAccountIds: ['u2', 'u1'] }, { openAskHumanCount: 1 }, { openGateAccountIds: ['u1'] },
+      { openAskAccountIds: null, openAskHumanCount: null }, { openAskAccountIds: [] },
+    ]) {
+      rerender(<Reactions message={{ ...root(), ...asked(over) }} />);
+      expect(chip().textContent).toBe('🙋Your turn');
+      expect(chip().className).toContain('border-state-turn');
+    }
+    const running = st('running', '💬');
+    expect(statusForViewer(running, { openAskHumanCount: 0, openAskAccountIds: ['u2'] }, 'u1')).toBe(running);
+  });
+
+  it('목록을 받은 뒤 실시간으로 내게 온 물음은 옛 수신자 때문에 「기다림」이 되지 않는다', () => {
+    const facts = { openAskHumanCount: 0, openAskAccountIds: ['u2'], failureCount: 0 };
+    const status = { statusReaction: st('my-turn', '🙋', '어느 쪽?'), reactions: [{ emoji: '🙋', accountIds: ['bot'] }] };
+    const ask = (to: unknown) => ({ kind: 'ask', ask: { to, options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] } });
+    const gate = { kind: 'failure', failure: { what: 'x', reason: 'y', retryable: true, code: 'account_gate', awaitingAccountId: 'u1' } };
+    const c = new Controller(fakeApi());
+    for (const [meta, label] of [
+      [ask({ kind: 'account', accountId: 'u1' }), '🙋Your turn'],
+      [ask({ kind: 'human' }), '🙋Your turn'],
+      [gate, '🙋Your turn'],
+      [ask({ kind: 'account', accountId: 'u2' }), '🙋Waiting'],
+      [{}, '🙋Waiting'],
+    ] as const) {
+      seed({ ...facts, ...status });
+      feed(c, { type: 'message.created', message: msg('r2', 'c1', 2, '물음', 'bot', { threadRootId: 'r1', meta: meta as Record<string, unknown> }) });
+      render(<Reactions message={root()} />);
+      expect(screen.getByTestId('reaction-🙋').textContent).toBe(label);
+      cleanup();
+    }
+    // 수신자 칸을 모르는 뿌리(옛 서버)는 모르는 채로 둔다.
+    seed(status);
+    feed(c, { type: 'message.created', message: msg('r2', 'c1', 2, '물음', 'bot', { threadRootId: 'r1', meta: ask({ kind: 'human' }) }) });
+    expect(root().openAskHumanCount).toBeNull();
   });
 
   it('마우스를 올리면 이유가 뜬다', () => {
@@ -109,7 +158,7 @@ describe('상태 리액션 칩', () => {
     seed({ statusReaction: st('done', '✅'), reactions: [{ emoji: '✅', accountIds: ['bot', 'u2'] }] });
     render(<Reactions message={root()} />);
     expect(screen.getByTestId('reaction-✅').dataset.status).toBe('done');
-    expect(screen.getByTestId('reaction-✅').textContent).toBe('✅2');
+    expect(screen.getByTestId('reaction-✅').textContent).toBe('✅Done2');
   });
 
   it('답글 행에는 상태를 붙이지 않는다', () => {
