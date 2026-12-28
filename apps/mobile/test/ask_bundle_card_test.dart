@@ -219,6 +219,19 @@ void main() {
     expect(find.textContaining('까지 허락함'), findsOneWidget);
   });
 
+  testWidgets('접힌 줄: 위치나 7일이 없는 까닭이 실린 도구 카드도 「이번 실행만」으로 끝나고, 보통 도구 카드는 「이번 턴만」이다', (tester) async {
+    MessageRow row(String id, Map<String, Object?> pr) => _perm(id, ask: {'answeredWith': 'approve_turn', 'answeredBy': 'me'}, pr: {'status': 'granted', 'kind': 'tool', ...pr});
+    app = _FakeApp({
+      'r1': row('r1', {'place': {'repo': 'acme/shop', 'path': 'apps/web'}}),
+      'r2': row('r2', {'noWeek': 'unread'}),
+      'r3': row('r3', const {}),
+    }, const [], decide: true);
+    await pump(tester, ['r1', 'r2', 'r3']);
+    await tester.pump();
+    expect(find.textContaining('이번 실행만 허락함'), findsNWidgets(2));
+    expect(find.textContaining('이번 턴만 허락함'), findsOneWidget);
+  });
+
   testWidgets('권한 줄은 위에서 1개만 펼치고, 나머지는 버튼 없이 대상 한 줄로 서며 눌러야 펼쳐지고, 앞 줄이 끝나면 다음 줄이 펼쳐진다', (tester) async {
     final bigApp = {'r1': _perm('r1'), 'r2': _perm('r2'), 'r3': _perm('r3'), 'r4': _perm('r4')};
     app = _FakeApp(bigApp, const [], decide: true, check: _canDecide);

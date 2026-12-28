@@ -135,7 +135,7 @@ describe('띠', () => {
     const off = { id: 'a', handle: 'a', displayName: 'a', kind: 'agent', disabled: true, lastTurnAt: null } as unknown as AgentView;
     const show = () => render(<>
       <AgentStateText value={value} />
-      <AgentList agents={[off]} states={new Map([['a', value]])} load="ok" selectedId={null} canCreate={false} onPick={vi.fn()} onCreate={vi.fn()} onRetry={vi.fn()} />
+      <AgentList agents={[off]} states={new Map([['a', value]])} load="ok" selectedId={null} canCreate={false} onPick={vi.fn()} onRetry={vi.fn()} />
     </>);
     show();
     expect(screen.getAllByText('Stopping current work')).toHaveLength(2);

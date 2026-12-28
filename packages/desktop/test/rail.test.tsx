@@ -217,6 +217,14 @@ describe('홈 칸이 배지를 대신 받는다', () => {
     expect(screen.getByTestId('rail-home').getAttribute('aria-label')).toContain('2');
   });
 
+  it('99 를 넘으면 배지는 줄이고 이름은 정확한 수를 말한다', () => {
+    fakeController();
+    useAppStore.getState().set({ unread: Array.from({ length: 132 }, (_, i) => blocking(i + 1, 'c1')) });
+    mountRail({ panel: 'home' });
+    expect(screen.getByTestId('rail-home-badge').textContent).toBe('99+');
+    expect(screen.getByTestId('rail-home').getAttribute('aria-label')).toContain('132');
+  });
+
   it('막는 것이 없으면 배지를 그리지 않는다', () => {
     // 문서: *"안 읽음까지 세면 배지가 늘 켜져 있어서 아무 말도 하지 않게 된다."*
     fakeController();

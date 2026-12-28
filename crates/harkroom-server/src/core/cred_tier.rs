@@ -911,8 +911,16 @@ impl YieldClock {
         if self.0.len() >= YIELDS_MAX && !self.0.contains_key(&key) {
             self.0
                 .retain(|_, (_, last)| now.saturating_duration_since(*last) <= YIELD_GAP);
-            if self.0.len() >= YIELDS_MAX {
-                self.0.clear();
+            // 그래도 찼으면 가장 오래 안 물은 것 하나만 뺀다 — 이 표는 모든 에이전트가 함께 쓴다. 전부 지우면 상관없는
+            // 에이전트의 시간까지 처음부터 다시 센다.
+            if self.0.len() >= YIELDS_MAX
+                && let Some(oldest) = self
+                    .0
+                    .iter()
+                    .min_by_key(|(_, (_, last))| *last)
+                    .map(|(k, _)| k.clone())
+            {
+                self.0.remove(&oldest);
             }
         }
         let e = self.0.entry(key).or_insert((now, now));
@@ -946,7 +954,14 @@ const CLAIM_BUSY_SQL: &str = "select exists (select 1 from agent_thread_claim c 
       where c.agent_id = $1::uuid and c.channel_id = $2::uuid and c.thread_root_id = $3::uuid \
         and c.holder <> $4 and c.expires_at > now())";
 
-/// [`yields_claim`] 에 시간 상한([`YIELD_MAX`])을 씌운 판정.
+/// 이 스레드에서 이 에이전트를 부른, 아직 안 닫힌 깨움 가운데 가장 오래된 것의 나이(초). 없으면 `null`.
+const OLDEST_CALL_SQL: &str = "select extract(epoch from now() - min(w.created_at))::float8 \
+       from wake w join message m on m.id = w.message_id \
+      where w.account_id = $1::uuid and w.state in ('pending', 'delivered') \
+        and m.channel_id = $2::uuid and coalesce(m.thread_root_id, m.id) = $3::uuid";
+
+/// [`yields_claim`] 에 시간 상한([`YIELD_MAX`])을 씌운 판정. 시계는 스레드마다 하나라, 앞 요청이 아무도 안 잡은 채 사라지거나 다른
+/// 서버에서 잡혔으면 앞 요청의 시간이 남아 있다 — 상한이 지났어도 기다리는 요청이 모두 상한보다 새것이면 더 양보한다.
 pub async fn yields_claim_within(
     conn: &mut sqlx::PgConnection,
     ask: ClaimAsk<'_>,
@@ -963,12 +978,23 @@ pub async fn yields_claim_within(
         .bind(ask.holder)
         .fetch_one(&mut *conn)
         .await?;
-    let mut clock = clock.lock().unwrap_or_else(|e| e.into_inner());
-    if busy {
-        clock.forget(ask.agent, ask.channel, ask.root);
-        return Ok(true);
+    {
+        let mut clock = clock.lock().unwrap_or_else(|e| e.into_inner());
+        if busy {
+            clock.forget(ask.agent, ask.channel, ask.root);
+            return Ok(true);
+        }
+        if clock.may_yield(YieldClock::key(ask.agent, ask.channel, ask.root), now) {
+            return Ok(true);
+        }
     }
-    Ok(clock.may_yield(YieldClock::key(ask.agent, ask.channel, ask.root), now))
+    let oldest: Option<f64> = sqlx::query_scalar(OLDEST_CALL_SQL)
+        .bind(ask.agent)
+        .bind(ask.channel)
+        .bind(ask.root)
+        .fetch_one(&mut *conn)
+        .await?;
+    Ok(oldest.is_some_and(|age| age < YIELD_MAX.as_secs_f64()))
 }
 
 /// [`yields_claim_within`] — 여러 기기 잡기가 켜졌고([`super::work_claim::multi_device_now`]) 오퍼레이터를 거친 요청일 때만 본다.
@@ -2092,6 +2118,27 @@ mod tests {
         let mut p = row("p", "pool", 1);
         p.anywhere = false;
         assert_eq!(guide(&[p], OP, None), None);
+    }
+
+    /// 표가 차면 가장 오래 안 물은 것 하나만 빠진다 — 다른 에이전트의 시간은 그대로 간다.
+    #[test]
+    fn a_full_yield_clock_drops_only_the_oldest() {
+        let mut c = YieldClock::default();
+        let t0 = std::time::Instant::now();
+        let at = |s: u64| t0 + std::time::Duration::from_secs(s);
+        assert!(c.may_yield("oldest".into(), at(0)));
+        assert!(c.may_yield("waiting".into(), at(1)));
+        for i in 2..YIELDS_MAX {
+            assert!(c.may_yield(format!("k{i}"), at(2)));
+        }
+        assert_eq!(c.0.len(), YIELDS_MAX);
+        assert!(c.may_yield("new".into(), at(60)));
+        assert_eq!(c.0.len(), YIELDS_MAX);
+        assert!(!c.0.contains_key("oldest"));
+        assert!(
+            !c.may_yield("waiting".into(), at(121)),
+            "처음부터 세던 시간이 남는다"
+        );
     }
 
     #[test]

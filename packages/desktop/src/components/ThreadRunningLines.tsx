@@ -1,3 +1,4 @@
+import type { AccountView } from '@harkroom/shared';
 import type { DrawerItem } from '../lib/threadWork';
 import { elapsedMs } from '../lib/progressGroup';
 import { runningLabel } from '../lib/time';
@@ -5,6 +6,11 @@ import { useMinuteTick } from '../lib/useMinuteTick';
 import { useActiveStore } from '../state/communities';
 import { useLocale, useT } from '../i18n/useT';
 import { WorkingDots } from './ui/StateChip';
+
+/** 끝줄이 「일하는 중」을 말할 항목들. 목록 안의 같은 말(진행 줄·접힌 띠의 칩)은 이 에이전트들 것을 뺀다. */
+export function runningLineItems(items: readonly DrawerItem[], accounts: Record<string, AccountView>): DrawerItem[] {
+  return items.filter((i) => i.group === 'running' && i.detail.kind === 'turn' && i.actorId !== null && accounts[i.actorId]);
+}
 
 /**
  * 글 목록 끝의 「일하는 중」 줄 — 도는 에이전트마다 하나(시안 6판). 머리의 칩은 **있다**만 말하고, 누가 얼마나 무엇을 하는지는 여기다.
@@ -18,7 +24,7 @@ export function ThreadRunningLines({ items, onDetail }: {
   const t = useT();
   const locale = useLocale();
   const accounts = useActiveStore((s) => s.accounts);
-  const running = items.filter((i) => i.group === 'running' && i.detail.kind === 'turn' && i.actorId !== null && accounts[i.actorId]);
+  const running = runningLineItems(items, accounts);
   useMinuteTick(running.length > 0);
   if (running.length === 0) return null;
   const now = Date.now();

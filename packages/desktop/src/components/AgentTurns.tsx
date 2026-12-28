@@ -11,7 +11,7 @@
  */
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { AccountView, AgentActivityView } from '@harkroom/shared';
-import { groupTurnsByThread, type AgentTurnGroup, type VisibleTurnsSnapshot } from '../lib/agentTurns';
+import { groupTurnsByThread, workingAgents, type AgentTurnGroup, type VisibleTurnsSnapshot } from '../lib/agentTurns';
 import { useLocalLanes } from '../lib/localLanes';
 import { runningLabel } from '../lib/time';
 import { useLocale, useT } from '../i18n/useT';
@@ -87,7 +87,7 @@ export function AgentTurns({ snapshot, accounts, me, placeOf, titleOf, onOpenThr
         <h2 id="agent-turns-title" className="text-name font-semibold text-fg">{t('agentTurns.title')}</h2>
         {turns.length > 0 && (
           <p data-testid="agent-turns-subline" className="text-sub text-fg-muted">
-            {t('agentTurns.subline', { n: turns.length, threads: groups.length })}
+            {t('agentTurns.subline', { agents: workingAgents(turns).length, n: turns.length, threads: groups.length })}
             {Number.isFinite(oldest) && ` · ${t('agentTurns.oldest', { oldest: runningLabel(Math.max(0, now - oldest), locale, t) })}`}
           </p>
         )}

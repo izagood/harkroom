@@ -1469,8 +1469,14 @@ pub async fn accept(
                 if by_principal {
                     pr_meta[crate::core::grant_key::ASKER_KEY] = Value::from(principal.clone());
                 }
-                if let Some(p) = at {
-                    pr_meta[crate::core::grant_place::META_KEY] = p.meta();
+                match &placed {
+                    Some(Ok(Some(p))) => {
+                        pr_meta[crate::core::grant_place::META_KEY] = p.meta();
+                    }
+                    Some(Err(why)) => {
+                        pr_meta[crate::core::grant_place::NO_WEEK_KEY] = Value::from(why.code());
+                    }
+                    _ => {}
                 }
                 let shown = pr_meta["target"].as_str()?.to_owned();
                 let body = pc::plain_card_body(

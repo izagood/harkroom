@@ -277,6 +277,7 @@ async fn edit_in_tx(
                 stamp: &super::wake_origin::Stamp::unknown(
                     super::wake_origin::WakeOrigin::MessageEdit,
                 ),
+                told: &[],
             },
             &calls,
             &mut notified,

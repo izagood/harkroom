@@ -211,7 +211,7 @@ pub(super) fn push_when_dropped(
     Some(hold)
 }
 
-/// 정의 읽기와 보내기를 한 번에 하나씩 — 잇단 두 변경에서 먼저 읽은 옛 정의가 새 정의보다 늦게 나가지 않게.
+/// 정의 읽기와 보내기, 빠진 기기 다시 거두기([`withdraw_from_removed`])를 한 번에 하나씩 — 잇단 두 변경에서 먼저 읽은 옛 정의가 새 정의보다 늦게 나가지 않게.
 /// 정의를 보내는 길(여기·재접속·재시작)은 모두 읽기 **앞에서** 잡고 다 보낸 뒤 놓는다.
 static PUSH_ORDER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -248,8 +248,26 @@ async fn push_targets(
     }
     drop(order);
     let devices: Vec<String> = targets.iter().map(|(d, _)| (*d).clone()).collect();
-    withdraw_if_off(pool, hub, agent, &devices).await;
+    if !withdraw_if_off(pool, hub, agent, &devices).await {
+        withdraw_from_removed(pool, hub, agent, &devices).await;
+    }
     Ok(())
+}
+
+/// 정의를 보낸 **뒤에** 부른다 — 대상을 읽고 보내는 사이에 빠진 기기가 있으면 다시 거둔다. 빼는 쪽의 `unassign` 이 우리 `assign` 보다
+/// 먼저 나갔으면 그 기기는 뺀 에이전트를 도로 받은 채 남는다. 이보다 늦게 빠지면 빼는 쪽의 신호가 뒤에 간다.
+///
+/// 읽기와 보내기를 [`PUSH_ORDER`] 안에서 한다: 그 사이 도로 넣은 기기에는 넣은 쪽의 `assign` 이 이 `unassign` 뒤에 간다.
+async fn withdraw_from_removed(pool: &PgPool, hub: &OperatorHub, agent: &str, devices: &[String]) {
+    let _order = PUSH_ORDER.lock().await;
+    match super::gate_shadow::devices_for(pool, agent).await {
+        Ok(now) => {
+            for op in devices.iter().filter(|d| !now.contains(d)) {
+                hub.send(op, &super::device_allow::withdraw_frame(agent));
+            }
+        }
+        Err(e) => log("device re-read", &e),
+    }
 }
 
 /// 커밋과 그 뒷일을 한 일로 따로 띄워 기다린다 — 요청이 끊겨 이 기다림이 버려져도 시작한 일은 끝까지 간다. 일이 죽었으면 `None`.

@@ -13,7 +13,26 @@ const String permOptDeny = 'deny';
 const String permOptApproveWeek = 'approve_exact_7d';
 
 /// 7일 단추가 없는 까닭 — 아는 것만.
-const permissionNoWeek = ['unread', 'piped', 'not_listed', 'reads_files', 'asker_unknown'];
+const permissionNoWeek = ['unread', 'piped', 'not_listed', 'reads_files', 'asker_unknown', 'place_unknown', 'moves_folder'];
+
+String? _noWeek(Object? raw) => permissionNoWeek.contains(raw) ? raw as String : null;
+
+/// 7일 허락이 통하는 저장소와 그 안의 위치(`permissionRequest.place`). 서버가 실을 때만 있다.
+class GrantPlace {
+  const GrantPlace({required this.repo, required this.path});
+
+  /// `owner/name`. 저장소를 모르면 비고, 그때 [path] 는 절대 경로다.
+  final String repo;
+  final String path;
+
+  bool get inRepo => repo.isNotEmpty;
+  bool get isRepoTop => inRepo && path == '.';
+
+  static GrantPlace? read(Object? raw) {
+    if (raw is! Map || raw['repo'] is! String || raw['path'] is! String || (raw['path'] as String).isEmpty) return null;
+    return GrantPlace(repo: raw['repo'] as String, path: raw['path'] as String);
+  }
+}
 
 /// 명령 카드의 7일 칸(`permissionRequest.approval`). 서버가 실을 때만 있다.
 class CommandApproval {
@@ -35,7 +54,7 @@ class CommandApproval {
     if (pr['kind'] != 'command' || a is! Map) return null;
     return CommandApproval(
       week: a['week'] == true,
-      noWeek: permissionNoWeek.contains(a['noWeek']) ? a['noWeek'] as String : null,
+      noWeek: _noWeek(a['noWeek']),
       runsFileCode: a['runsFileCode'] == true,
       byPrincipal: a['byPrincipal'] == true,
       filesUnchecked: a['filesUnchecked'] == true,
@@ -159,7 +178,24 @@ class PermissionCardInfo {
     this.workEveryone = false,
     this.decidedBy,
     this.lineRevoked = false,
+    this.place,
+    this.toolNoWeek,
   });
+
+  /// 7일 허락이 묶이는 곳. 옛 서버와 위치를 따지지 않는 명령은 null 이다.
+  final GrantPlace? place;
+
+  /// 도구 카드에 7일이 없는 까닭(명령 카드는 [CommandApproval.noWeek]).
+  final String? toolNoWeek;
+
+  /// 위치가 적힌 도구 카드 — 7일은 위임장이 아니라 이 명령·이 위치의 허락으로 남는다.
+  bool get placedTool => kind == 'tool' && place != null;
+
+  /// 도구 카드 가운데 「이번 실행만」으로 부르는 것 — 위치가 적혔거나 7일이 없는 까닭이 실렸다.
+  bool get byRunTool => placedTool || (kind == 'tool' && toolNoWeek != null);
+
+  /// 「이번 턴만」이 아니라 「이번 실행만」으로 부르는 카드. 원 카드와 묶음 줄이 이 판정 하나를 쓴다.
+  bool get byRun => approval != null || byRunTool;
 
   final CommandApproval? approval;
 
@@ -234,7 +270,7 @@ class PermissionCardInfo {
   PermissionCardInfo revealedFromRoot(String rootId) => PermissionCardInfo(
         kind: kind, mandate: mandate, line: line, once: once, ownerId: ownerId, agentId: agentId, requestChannelId: requestChannelId,
         mirrorRootId: rootId, bodyTargetLine: bodyTargetLine, warnings: warnings, bodyWarningLine: bodyWarningLine,
-        approval: approval, hasAsker: hasAsker, askerId: askerId,
+        approval: approval, hasAsker: hasAsker, askerId: askerId, place: place, toolNoWeek: toolNoWeek,
       );
 
   static PermissionCardInfo? read(Map<String, Object?> meta) {
@@ -271,6 +307,8 @@ class PermissionCardInfo {
         workEveryone: pr['work'] is Map && (pr['work'] as Map)['everyone'] == true,
         decidedBy: pr['decidedBy'] is String ? pr['decidedBy'] as String : null,
         lineRevoked: pr['lineRevokedAt'] is String,
+        place: GrantPlace.read(pr['place']),
+        toolNoWeek: pr['kind'] == 'tool' ? _noWeek(pr['noWeek']) : null,
       );
     }
     final mi = meta['permissionMirror'];
@@ -294,6 +332,8 @@ class PermissionCardInfo {
         approval: CommandApproval.read(mi),
         hasAsker: mi.containsKey('askerAccountId') && (mi['askerAccountId'] == null || mi['askerAccountId'] is String),
         askerId: mi['askerAccountId'] is String ? mi['askerAccountId'] as String : null,
+        place: GrantPlace.read(mi['place']),
+        toolNoWeek: mi['kind'] == 'tool' ? _noWeek(mi['noWeek']) : null,
       );
     }
     return null;

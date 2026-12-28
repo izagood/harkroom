@@ -36,16 +36,6 @@ export function timeZones(): string[] {
   return list.includes('UTC') ? list : [...list, 'UTC'];
 }
 
-/**
- * 저장 전 검사. 목록에 있으면 통과다. 목록은 엔진마다 별칭(Asia/Kolkata ↔ Asia/Calcutta)이 달라 이름 꼴이고 엔진이 아는
- * 시간대면 함께 받는다 — 마지막 판정은 서버(`bad_tz`)다. `+09:00` 같은 차이 표기는 받지 않는다.
- */
-export function validTz(tz: string): boolean {
-  if (timeZones().includes(tz)) return true;
-  if (!/^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)+$/.test(tz)) return false;
-  try { new Intl.DateTimeFormat('en', { timeZone: tz }); return true; } catch { return false; }
-}
-
 const two = (n: number): string => String(n).padStart(2, '0');
 const minutes = (time: string): number => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
 const hhmm = (m: number): string => `${two(Math.floor(m / 60) % 24)}:${two(m % 60)}`;

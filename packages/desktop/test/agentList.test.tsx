@@ -14,7 +14,7 @@ const st = (agentId: string, state: AgentStateView['state'], over: Partial<Agent
   agentId, state, reason: null, since: null, liveTurns: 0, attention: [], ...over,
 });
 function show(agents: AgentView[], states: AgentStateView[], over: Partial<Parameters<typeof AgentList>[0]> = {}) {
-  const props = { onPick: vi.fn(), onCreate: vi.fn(), onRetry: vi.fn() };
+  const props = { onPick: vi.fn(), onRetry: vi.fn() };
   render(<AgentList agents={agents} states={new Map(states.map((s) => [s.agentId, s]))} load="ok" selectedId={null} canCreate {...props} {...over} />);
   return props;
 }
@@ -58,6 +58,9 @@ describe('AgentList', () => {
     ]);
     const rows = within(screen.getByTestId('agent-group-fix')).getAllByTestId(/^agent-card-/);
     expect(rows.map((r) => r.getAttribute('data-testid'))).toEqual(['agent-card-b-login', 'agent-card-c-off', 'agent-card-a-tokens']);
+    // 막힌 것은 에이전트 화면과 같은 색이다.
+    expect(screen.getByTestId('agent-row-state-b-login').innerHTML).toContain('text-danger');
+    expect(screen.getByTestId('agent-row-state-a-tokens').innerHTML).toContain('text-warning');
     expect(rows[0]!.textContent).toContain('✗쓸 수 있는 AI 연결 없음');
     expect(rows[1]!.textContent).toContain('✗');
     expect(rows[2]!.textContent).toContain('!');

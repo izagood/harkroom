@@ -507,6 +507,7 @@ TESTS=(
   message_lane_backfill
   message_lane_not_null
   credential_presence_report
+  run_device_shadow
   pool_change_push
   mcp_change_push
   device_login_lines

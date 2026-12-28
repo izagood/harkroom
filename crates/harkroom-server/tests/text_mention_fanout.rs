@@ -46,6 +46,7 @@ async fn fan(
             stamp: &harkroom_server::core::wake_origin::Stamp::unknown(
                 harkroom_server::core::wake_origin::WakeOrigin::HumanPost,
             ),
+            told: &[],
         },
         candidates,
         &mut notified,

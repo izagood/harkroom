@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { getController } from '../../state/controller';
 import { ApiError } from '../../lib/api';
-import { nextWindow, timeZones, validTime, validTz, type CleanupSchedule } from '../../lib/memoryCleanupSettings';
+import { nextWindow, timeZones, validTime, type CleanupSchedule } from '../../lib/memoryCleanupSettings';
+import { COMMON_ZONES, timeZoneName, timeZoneOffset } from '../../lib/timeZoneName';
 import { useLocale, useT } from '../../i18n/useT';
 import { Button, Emphasis } from './primitives';
 import { ChevronGlyph, LoadError, SettingBox, SettingRow, Skeleton, SwitchRow } from './rows';
@@ -35,6 +36,18 @@ export function WorkspaceMemoryCleanup({ isAdmin }: { isAdmin: boolean }) {
   }, [isAdmin]);
   useEffect(read, [read]);
 
+  const savedTz = typeof load === 'object' ? load.tz : null;
+  const zones = useMemo(() => {
+    const now = Date.now();
+    const option = (z: string) => ({ z, label: [timeZoneName(z, t), timeZoneOffset(z, now)].filter((s, i, a) => s && a.indexOf(s) === i).join(' · ') });
+    // 저장된 이름이 이 엔진의 목록에 없을 수 있다(별칭) — 빼면 고른 것이 비어 보인다.
+    const common = savedTz && !COMMON_ZONES.includes(savedTz) ? [savedTz, ...COMMON_ZONES] : COMMON_ZONES;
+    return {
+      common: common.map(option),
+      rest: timeZones().filter((z) => !common.includes(z)).map(option).sort((a, b) => a.label.localeCompare(b.label, locale)),
+    };
+  }, [savedTz, t, locale]);
+
   if (load === 'unsupported') return null;
   const box = t('memoryCleanup.ws.box');
   if (!isAdmin) {
@@ -63,13 +76,12 @@ export function WorkspaceMemoryCleanup({ isAdmin }: { isAdmin: boolean }) {
   };
 
   const timeBad = !validTime(time);
-  const tzBad = tz !== load.tz && !validTz(tz);
   const dirty = time !== load.time || tz !== load.tz;
   const next = load.enabled ? nextWindow(load, Date.now()) : null;
   const when = next && `${new Intl.DateTimeFormat(locale, { timeZone: 'UTC', month: 'short', day: 'numeric' }).format(next.day)} ${next.text}`;
   const input = (bad: boolean) => `rounded-row border bg-surface px-2 py-1 text-body text-fg ${bad ? 'border-danger-border' : 'border-border'}`;
   const edited = () => { setSaved(false); setError(null); };
-  const tzError = tzBad || error === 'bad_tz';
+  const tzError = error === 'bad_tz';
   const timeError = timeBad || error === 'bad_time';
 
   return (
@@ -96,19 +108,19 @@ export function WorkspaceMemoryCleanup({ isAdmin }: { isAdmin: boolean }) {
             </label>
             <label className="flex min-w-44 flex-1 flex-col gap-1 text-meta text-fg-muted">
               {t('memoryCleanup.ws.tz')}
-              <input
-                className={input(tzError)}
+              <select
+                className={`app-select ${input(tzError)}`}
                 value={tz}
-                list={`${ids}z`}
                 aria-invalid={tzError}
-                onChange={(e) => { edited(); setTz(e.target.value.trim()); }}
-              />
-              <span>{t('memoryCleanup.ws.tzHint')}</span>
+                onChange={(e) => { edited(); setTz(e.target.value); }}
+              >
+                <optgroup label={t('tz.common')}>{zones.common.map((o) => <option key={o.z} value={o.z}>{o.label}</option>)}</optgroup>
+                <optgroup label={t('tz.all')}>{zones.rest.map((o) => <option key={o.z} value={o.z}>{o.label}</option>)}</optgroup>
+              </select>
             </label>
-            <datalist id={`${ids}z`}>{timeZones().map((z) => <option key={z} value={z} />)}</datalist>
             {dirty && (
               <span className="mt-6">
-                <Button variant="solid" disabled={busy || timeBad || tzBad} onClick={() => put({ ...load, time, tz }, true)}>
+                <Button variant="solid" disabled={busy || timeBad} onClick={() => put({ ...load, time, tz }, true)}>
                   {t('memoryCleanup.save')}
                 </Button>
               </span>
@@ -116,7 +128,6 @@ export function WorkspaceMemoryCleanup({ isAdmin }: { isAdmin: boolean }) {
             {saved && <span role="status" className="mt-7 text-meta text-fg-muted">{t('memoryCleanup.saved')}</span>}
           </div>
           {timeBad && <p className="text-meta text-danger">{t('memoryCleanup.ws.timeBad')}</p>}
-          {tzBad && <p className="text-meta text-danger">{t('memoryCleanup.ws.tzBad')}</p>}
           {error && (
             <p role="alert" className="text-meta text-danger">
               {t(error === 'failed' ? 'memoryCleanup.ws.saveFailed' : 'memoryCleanup.ws.saveRejected')}
@@ -129,7 +140,7 @@ export function WorkspaceMemoryCleanup({ isAdmin }: { isAdmin: boolean }) {
                 part={when}
                 text={next.local
                   ? t('memoryCleanup.ws.nextOther', { when, local: next.local })
-                  : t('memoryCleanup.ws.next', { when, tz: load.tz })}
+                  : t('memoryCleanup.ws.next', { when, tz: timeZoneName(load.tz, t) })}
               />{' '}
               {t('memoryCleanup.f.spread')}
             </p>

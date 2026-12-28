@@ -354,3 +354,20 @@ describe('ProgressRow — 도는 경과는 1분마다 다시 그린다(#1188 후
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+describe('끝줄이 이미 「일하는 중」을 말할 때', () => {
+  it('펼칠 기록이 없으면 줄째 빠지고, 있으면 상태 없이 기록만 남는다', () => {
+    const { container, unmount } = render(<ProgressRow messages={[prog('p1', 'a')]} saidBelow />);
+    expect(container.textContent).toBe('');
+    unmount();
+    render(<ProgressRow messages={[prog('p1', 'a'), prog('p2', 'b')]} saidBelow />);
+    expect(screen.getByTestId('progress-row').textContent).not.toContain('일하는 중');
+    fireEvent.click(screen.getByTestId('progress-expand'));
+    expect(screen.getByTestId('progress-detail').textContent).toContain('b');
+  });
+
+  it('끝난 진행은 그대로 과거로 적는다', () => {
+    render(<ProgressRow messages={[prog('p1', 'a')]} endedAt={new Date().toISOString()} saidBelow />);
+    expect(screen.getByTestId('progress-row').textContent).toContain('forge');
+  });
+});
