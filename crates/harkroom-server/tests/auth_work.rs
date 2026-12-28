@@ -1769,6 +1769,7 @@ async fn a_piece_taken_back_is_no_stop_once_the_person_answers() {
         "permissionMirror",
         "mergeDenial",
         "loopStall",
+        "stuckCard",
     ] {
         cases.push((k, ask(&format!("{{{k}}}"), "{}")));
     }

@@ -388,6 +388,7 @@ pub const REGISTRY: &[Switch] = &[
     REPORT_FIELDS,
     PR_USABLE,
     DELEGATION_STUCK,
+    STUCK_CARD,
     THREAD_PROGRESS,
 ];
 
@@ -413,6 +414,14 @@ pub const PR_USABLE: Switch = Switch {
 /// 카드가 몇 장 설지 재는 것이 목적이라 시험으로 저절로 켜지 않는다 — 등급은 카드다.
 pub const DELEGATION_STUCK: Switch = Switch {
     key: "HARKROOM_DELEGATION_STUCK",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 맡긴 일이 30분 막혔을 때 서버가 요청한 사람에게 카드를 세운다(`stuck_card`). 사람에게 알림이 가므로 등급은 카드다.
+pub const STUCK_CARD: Switch = Switch {
+    key: "HARKROOM_STUCK_CARD",
     values: &["off", "on"],
     default: "off",
     grade: Grade::Card,
@@ -799,7 +808,7 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 44);
+        assert_eq!(REGISTRY.len(), 45);
         assert_eq!(THREAD_PROGRESS.key, "HARKROOM_THREAD_PROGRESS");
         assert_eq!(THREAD_PROGRESS.default, "off");
         assert_eq!(THREAD_PROGRESS.grade, Grade::Card);
@@ -809,6 +818,9 @@ mod tests {
         assert_eq!(DELEGATION_STUCK.key, "HARKROOM_DELEGATION_STUCK");
         assert_eq!(DELEGATION_STUCK.default, "off");
         assert_eq!(DELEGATION_STUCK.grade, Grade::Card);
+        assert_eq!(STUCK_CARD.key, "HARKROOM_STUCK_CARD");
+        assert_eq!(STUCK_CARD.default, "off");
+        assert_eq!(STUCK_CARD.grade, Grade::Card);
         assert_eq!(PR_LINK.key, "HARKROOM_PR_LINK");
         assert_eq!(PR_LINK.default, "off");
         assert_eq!(PR_LINK.grade, Grade::Card);

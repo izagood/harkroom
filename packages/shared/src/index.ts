@@ -1732,6 +1732,47 @@ export function readLoopStall(meta: Record<string, unknown> | null | undefined):
   };
 }
 
+/** 맡긴 일이 막힌 곳 — 서버 `stuck_card.rs`(마이그레이션 310 의 단계). */
+export const STUCK_STAGES = ['checks', 'conflict', 'queue', 'review', 'merge', 'agent'] as const;
+export type StuckStage = (typeof STUCK_STAGES)[number];
+
+/** 맡긴 일이 30분 막히면 서버가 세우는 카드의 표지(`meta.stuckCard`). 서버만 싣는다. */
+export interface StuckCard {
+  stage: StuckStage;
+  /** 담당이 멈춘 까닭 — `stage` 가 `agent` 일 때만. */
+  why?: 'silent' | 'failed' | 'quota';
+  /** 카드를 세울 때까지 막힌 분. */
+  minutes: number;
+  /** 같은 막힘으로 다시 묻는 카드다. */
+  again: boolean;
+  /** 카드의 에이전트가 사용 한도에 걸려 있다. `quotaUntil` 은 풀리는 때(ISO). */
+  quota: boolean;
+  quotaUntil?: string;
+  pr?: { repo: string; number: number };
+  /** 작업 스레드의 머리 글. */
+  threadId?: string;
+  /** 작업 채널을 못 보는 사람이 있을 수 있어 PR·작업 스레드를 뺐다. */
+  hidden: boolean;
+  /** 답하기 전에 서버가 닫았다 — `resolved` 막힌 곳이 풀림 · `over` 일이나 PR 이 끝남. */
+  ended?: 'resolved' | 'over';
+}
+
+/** 막힘 카드의 표지를 읽는다. 모양이 틀리면 `null` — 그때 화면은 서버 글자 그대로 그린다. */
+export function readStuckCard(meta: Record<string, unknown> | null | undefined): StuckCard | null {
+  const s = meta?.stuckCard as Record<string, unknown> | undefined;
+  if (!s || typeof s !== 'object') return null;
+  if (!(STUCK_STAGES as readonly unknown[]).includes(s.stage) || !loopCount(s.minutes)) return null;
+  const pr = s.pr as { repo?: unknown; number?: unknown } | undefined;
+  return {
+    stage: s.stage as StuckStage, minutes: s.minutes, again: s.again === true, quota: s.quota === true, hidden: s.hidden === true,
+    ...(s.why === 'silent' || s.why === 'failed' || s.why === 'quota' ? { why: s.why } : {}),
+    ...(typeof s.quotaUntil === 'string' && Number.isFinite(Date.parse(s.quotaUntil)) ? { quotaUntil: s.quotaUntil } : {}),
+    ...(pr && typeof pr.repo === 'string' && loopCount(pr.number) ? { pr: { repo: pr.repo, number: pr.number } } : {}),
+    ...(typeof s.threadId === 'string' && /^[0-9a-fA-F-]{36}$/.test(s.threadId) ? { threadId: s.threadId } : {}),
+    ...(s.ended === 'resolved' || s.ended === 'over' ? { ended: s.ended } : {}),
+  };
+}
+
 /** 대기 줄의 「확인함 · 새로 없음」 표시. 러너가 달고, 서버가 그 시각을 적고, 화면이 그린다 — 줄 주인이 단 것만 뜻이 있다. */
 export const WAKE_CHECKED_EMOJI = '✅';
 

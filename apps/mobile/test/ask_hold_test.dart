@@ -251,6 +251,7 @@ void main() {
   testWidgets('보류 줄이 없는 카드 — 멈춤·사슬·머지 거절·특정 계정 앞(나 포함)·남에게 간 카드', (tester) async {
     for (final meta in [
       _meta(const {}, const {'loopStall': <String, Object?>{}}),
+      _meta(const {}, const {'stuckCard': <String, Object?>{}}),
       _meta(const {}, const {'chainBackstop': <String, Object?>{}}),
       _meta(const {}, const {'mergeDenial': <String, Object?>{}}),
       _meta(const {'to': {'kind': 'account', 'accountId': 'me-1'}}),
@@ -265,6 +266,7 @@ void main() {
   testWidgets('보류할 수 없는 내 차례 카드에는 옛 「답하지 않기」가 남고, 누르면 까닭 없이 닫는다', (tester) async {
     for (final meta in [
       _meta(const {}, const {'loopStall': <String, Object?>{}}),
+      _meta(const {}, const {'stuckCard': <String, Object?>{}}),
       _meta(const {}, const {'chainBackstop': <String, Object?>{}}),
       _meta(const {'to': {'kind': 'account', 'accountId': 'me-1'}}),
     ]) {

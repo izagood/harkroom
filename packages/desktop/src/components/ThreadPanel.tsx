@@ -357,6 +357,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     myAccountId: me?.id ?? null,
     live,
     handleOf: (id) => accounts[id]?.handle,
+    isPerson: (id) => accounts[id]?.kind === 'human',
   }), [thread, me, live, accounts]);
 
   /**

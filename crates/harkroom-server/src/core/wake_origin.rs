@@ -818,7 +818,7 @@ macro_rules! person_stop {
 ///
 /// - 거둔 일: 일 `$2` 의 담당이 `turn.cancel` 로 멈춘 하위 일이고, 위임도 그 멈춤으로(`canceled`) 끝났거나 끝나지 않았다. 그 담당의 턴을 사람이
 ///   멈춘 기록이 있거나 담당이 꺼진 적이 있으면 아니다.
-/// - 답: 스레드 `$1` 에 그 담당이 세운 카드에, 일 `$2` 를 시킨 사람이 거둔 뒤에 직접 답했다. 권한·머지·멈춤 카드와 거울, 일괄로 답한 것은
+/// - 답: 스레드 `$1` 에 그 담당이 세운 카드에, 일 `$2` 를 시킨 사람이 거둔 뒤에 직접 답했다. 권한·머지·멈춤·막힘 카드와 거울, 일괄로 답한 것은
 ///   아니다.
 macro_rules! taken_back {
     () => {
@@ -837,7 +837,7 @@ macro_rules! taken_back {
                         where c.thread_root_id = $1::uuid and c.author_id = p.assignee_account_id and c.deleted_at is null \
                           and c.meta->>'kind' = 'ask' and c.meta->'ask'->>'answeredBy' = p.requester_account_id::text \
                           and c.meta->'ask'->>'answeredVia' is null and c.meta->'ask'->>'mirrorOf' is null \
-                          and not (c.meta ?| array['permissionRequest', 'permissionMirror', 'mergeDenial', 'loopStall']) \
+                          and not (c.meta ?| array['permissionRequest', 'permissionMirror', 'mergeDenial', 'loopStall', 'stuckCard']) \
                           and not exists (select 1 from permission_request q where q.card_message_id = c.id) \
                           and (c.meta->'ask'->>'answeredAt')::timestamptz \
                               > greatest(b.canceled_at, coalesce(bi.closed_at, b.canceled_at)))))"

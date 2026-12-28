@@ -495,11 +495,29 @@ pub async fn run(
     led: Led,
 ) -> usize {
     let (on, trial) = on_for(agent);
-    if !on || led.ids.is_empty() {
+    if !on {
+        return 0;
+    }
+    let wakes = cause_wakes_for(agent);
+    cut(hub, write, by, agent, thread_root, led, trial, wakes).await
+}
+
+/// [`run`] 의 몸통 — 스위치는 부르는 쪽이 본다. `wakes` 는 (원인 글로 예약도 닫나, 그 값이 시험 범위에서 왔나).
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn cut(
+    hub: &RelayHub,
+    write: &PgPool,
+    by: By<'_>,
+    agent: &str,
+    thread_root: &str,
+    led: Led,
+    trial: bool,
+    (cause_wakes, wakes_trial): (bool, bool),
+) -> usize {
+    if led.ids.is_empty() {
         return 0;
     }
     let root_by_lease = led.by_lease;
-    let (cause_wakes, wakes_trial) = cause_wakes_for(agent);
     // `lease` — 그 줄의 작업을 세션이 아니라 턴 임대로 찾았다(뿌리든 담당이든).
     let note = |d: &str, o: Outcome, depth: usize, lease: bool| {
         let mut e = event(agent, thread_root, d, o, depth, trial);

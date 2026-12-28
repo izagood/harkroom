@@ -948,6 +948,225 @@
       ]
     },
     {
+      "name": "요청한 사람 계정 앞 막힘 카드는 접지 않는다",
+      "rootId": null,
+      "messages": [
+        {
+          "id": "m1",
+          "seq": 1,
+          "authorId": "22222222-2222-4222-8222-222222222222",
+          "body": "m1 말",
+          "kind": "user",
+          "meta": {},
+          "createdAt": "2026-10-13T00:00:00.000Z",
+          "attachments": []
+        },
+        {
+          "id": "m2",
+          "seq": 2,
+          "authorId": "33333333-3333-4333-8333-333333333333",
+          "body": "m2 말",
+          "kind": "user",
+          "meta": {},
+          "createdAt": "2026-10-13T00:01:00.000Z",
+          "attachments": []
+        },
+        {
+          "id": "m3",
+          "seq": 3,
+          "authorId": "22222222-2222-4222-8222-222222222222",
+          "body": "막혔다",
+          "kind": "user",
+          "meta": {
+            "kind": "ask",
+            "ask": {
+              "options": [
+                {
+                  "id": "a",
+                  "label": "첫째 안"
+                },
+                {
+                  "id": "b",
+                  "label": "둘째 안"
+                }
+              ],
+              "to": {
+                "kind": "account",
+                "accountId": "11111111-1111-4111-8111-111111111111"
+              }
+            },
+            "stuckCard": {
+              "stage": "checks",
+              "minutes": 31
+            }
+          },
+          "createdAt": "2026-10-13T00:02:00.000Z",
+          "attachments": []
+        },
+        {
+          "id": "m4",
+          "seq": 4,
+          "authorId": "33333333-3333-4333-8333-333333333333",
+          "body": "m4 말",
+          "kind": "user",
+          "meta": {},
+          "createdAt": "2026-10-13T00:03:00.000Z",
+          "attachments": []
+        },
+        {
+          "id": "m5",
+          "seq": 5,
+          "authorId": "22222222-2222-4222-8222-222222222222",
+          "body": "m5 말",
+          "kind": "user",
+          "meta": {},
+          "createdAt": "2026-10-13T00:04:00.000Z",
+          "attachments": []
+        }
+      ],
+      "slots": [
+        {
+          "exchange": [
+            {
+              "message": "m1"
+            },
+            {
+              "message": "m2"
+            }
+          ],
+          "participants": [
+            "22222222-2222-4222-8222-222222222222",
+            "33333333-3333-4333-8333-333333333333"
+          ],
+          "conclusion": null,
+          "lastLine": {
+            "authorId": "33333333-3333-4333-8333-333333333333",
+            "text": "m2 말"
+          }
+        },
+        {
+          "message": "m3"
+        },
+        {
+          "exchange": [
+            {
+              "message": "m4"
+            },
+            {
+              "message": "m5"
+            }
+          ],
+          "participants": [
+            "33333333-3333-4333-8333-333333333333",
+            "22222222-2222-4222-8222-222222222222"
+          ],
+          "conclusion": null,
+          "lastLine": {
+            "authorId": "22222222-2222-4222-8222-222222222222",
+            "text": "m5 말"
+          }
+        }
+      ]
+    },
+    {
+      "name": "칸 표지가 있어도 막힘 카드는 띠에 접히지 않는다",
+      "rootId": null,
+      "messages": [
+        {
+          "id": "m1",
+          "seq": 1,
+          "authorId": "22222222-2222-4222-8222-222222222222",
+          "body": "일",
+          "kind": "user",
+          "meta": {},
+          "createdAt": "2026-10-13T00:00:00.000Z",
+          "attachments": [],
+          "lane": "work"
+        },
+        {
+          "id": "m2",
+          "seq": 2,
+          "authorId": "22222222-2222-4222-8222-222222222222",
+          "body": "막혔다",
+          "kind": "user",
+          "meta": {
+            "kind": "ask",
+            "ask": {
+              "options": [
+                {
+                  "id": "a",
+                  "label": "첫째 안"
+                },
+                {
+                  "id": "b",
+                  "label": "둘째 안"
+                }
+              ],
+              "to": {
+                "kind": "account",
+                "accountId": "11111111-1111-4111-8111-111111111111"
+              }
+            },
+            "stuckCard": {
+              "stage": "checks",
+              "minutes": 31
+            }
+          },
+          "createdAt": "2026-10-13T00:01:00.000Z",
+          "attachments": [],
+          "lane": "human"
+        },
+        {
+          "id": "m3",
+          "seq": 3,
+          "authorId": "22222222-2222-4222-8222-222222222222",
+          "body": "일",
+          "kind": "user",
+          "meta": {},
+          "createdAt": "2026-10-13T00:02:00.000Z",
+          "attachments": [],
+          "lane": "work"
+        }
+      ],
+      "slots": [
+        {
+          "exchange": [
+            {
+              "message": "m1"
+            }
+          ],
+          "lane": true,
+          "participants": [
+            "22222222-2222-4222-8222-222222222222"
+          ],
+          "conclusion": null,
+          "lastLine": {
+            "authorId": "22222222-2222-4222-8222-222222222222",
+            "text": "일"
+          }
+        },
+        {
+          "message": "m2"
+        },
+        {
+          "exchange": [
+            {
+              "message": "m3"
+            }
+          ],
+          "lane": true,
+          "participants": [
+            "22222222-2222-4222-8222-222222222222"
+          ],
+          "conclusion": null,
+          "lastLine": {
+            "authorId": "22222222-2222-4222-8222-222222222222",
+            "text": "일"
+          }
+        }
+      ]
+    },
+    {
       "name": "선택지 하나짜리 ask 는 선택이 아니다",
       "rootId": null,
       "messages": [
