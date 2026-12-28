@@ -59,7 +59,7 @@ export type OperatorToServerFrame =
   | { type: 'runner.started'; agentId: string; runnerId: string; missingMcp?: string[] }
   /**
    * `reason` 은 러너가 아니라 오퍼레이터의 판단이다(배정 거절: personal_on_foreign_operator,
-   * mcp_server_missing:<이름>). 그때는 러너가 없었으므로 `agentId` 를 함께 준다 — 서버가 그 사유를
+   * mcp_config_write_failed. 옛 오퍼레이터는 mcp_server_missing:<이름> 도). 그때는 러너가 없었으므로 `agentId` 를 함께 준다 — 서버가 그 사유를
    * 에이전트에 붙여 화면에 보이게(`OperatorHub.refusalOf`).
    */
   | { type: 'runner.exited'; runnerId: string; code: number | null; reason?: string; agentId?: string }

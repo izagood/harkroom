@@ -225,7 +225,7 @@ describe('AgentMcpSection — 배정된 오퍼레이터 기준(MCP 설정 시안
     expect((await screen.findByTestId('agent-mcp-where')).textContent).toContain('아직 돌릴 기기가 없다');
   });
 
-  it('정의가 없어도 켜기는 막지 않는다 — 켜고 나서 「뜨지 않는다」를 경고한다', async () => {
+  it('정의가 없어도 켜기는 막지 않는다 — 켜고 나서 「이 MCP만 빼고 돈다」고 알린다', async () => {
     fakeLocal([{ name: 'slack' }]);
     const c = setupOps();
     render(<AgentScopeSection agent={agent({ assignment: HERE })} onUpdated={() => {}} />);
@@ -234,17 +234,18 @@ describe('AgentMcpSection — 배정된 오퍼레이터 기준(MCP 설정 시안
     expect(missing.className).toContain('text-fg-subtle');
     fireEvent.click(screen.getByLabelText('github'));
     await waitFor(() => expect(c.updateAgent).toHaveBeenCalledWith('agent-1', { mcpServers: ['github'] }));
-    expect((await screen.findByTestId('agent-mcp-warn')).textContent).toContain('뜨지 않는다');
+    expect((await screen.findByTestId('agent-mcp-warn')).textContent).toBe('이 맥에 github 정의가 없어 이 MCP만 빼고 돈다. 쓰려면 외부 도구에서 추가한다.');
     expect(screen.queryByTestId('agent-mcp-error')).toBeNull();
   });
 
-  it('켜 둔 줄에 정의가 없으면 빨갛게, 「외부 도구에서 추가 →」 는 외부 도구의 그 줄로 간다', async () => {
+  it('켜 둔 줄에 정의가 없으면 막힌 것이 아니라 「빼고 돈다」 주의로, 「외부 도구에서 추가 →」 는 외부 도구의 그 줄로 간다', async () => {
     fakeLocal([{ name: 'slack' }]);
     setupOps();
     const onOpenSection = vi.fn();
     render(<AgentScopeSection agent={agent({ assignment: HERE, mcpServers: ['github'] })} onUpdated={() => {}} onOpenSection={onOpenSection} />);
     const missing = await screen.findByTestId('agent-mcp-missing-github');
-    expect(missing.className).toContain('text-danger');
+    expect(missing.textContent).toBe('△ 이 맥에 정의 없음 — 이 MCP만 빼고 돈다');
+    expect(missing.className).toContain('text-warning');
     fireEvent.click(screen.getByTestId('agent-mcp-link-github'));
     expect(onOpenSection).toHaveBeenCalledWith('integrations');
     expect(takeMcpFocus()).toEqual({ name: 'github' });
