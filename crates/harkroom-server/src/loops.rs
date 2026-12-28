@@ -11,6 +11,7 @@ pub mod automation;
 pub mod bg;
 pub mod bg_produce;
 pub mod delegation_deadline;
+pub mod delegation_stuck;
 pub mod mandate_idle;
 pub mod memory_daily;
 pub mod memory_embed;

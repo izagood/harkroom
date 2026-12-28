@@ -421,6 +421,7 @@ TESTS=(
   call_report_to
   report_ledger
   pr_link
+  delegation_stuck
   report_fields
   call_parent
   cancel_down
