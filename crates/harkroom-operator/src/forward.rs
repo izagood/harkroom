@@ -26,7 +26,7 @@ pub const COMMAND_FILES_HEADER: &str = "x-harkroom-command-files";
 pub const AGENT_HEADER: &str = "x-harkroom-agent";
 
 /// 러너 코어가 `http.forward` 로 부르는 (메서드, 경로) 중 **서버에 실제 있는 것**. 출처: `packages/agent/src/harkroom.ts`
-/// (rest 10 + 직접 8)·`turnKeys.ts` — 러너가 부르는 19개 중 [`LOCAL_ONLY`] 6개를 뺀 13개. 오퍼레이터 자체 전달(turnApi·
+/// (rest 10 + 직접 8)·`turnKeys.ts` — 러너가 부르는 20개 중 [`LOCAL_ONLY`] 7개를 뺀 13개. 오퍼레이터 자체 전달(turnApi·
 /// turnCommand·turnPrStatus·turnPeek·prWatchPoller)은 러너 링크를 거치지 않으므로 여기 없다.
 pub const REST_ALLOW: &[(&str, &str)] = &[
     ("GET", "/agent/config"),
@@ -52,6 +52,7 @@ pub const LOCAL_ONLY: &[(&str, &str)] = &[
     ("POST", "/agent/turn-slots"),
     ("POST", "/agent/turn-slots/release"),
     ("POST", "/agent/provider-lane/mount"),
+    ("POST", "/agent/turn-mcp"),
     ("POST", "/agent/turn-keys"),
     ("POST", "/agent/turn-keys/end"),
 ];

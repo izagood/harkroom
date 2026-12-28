@@ -111,6 +111,8 @@ pub struct TurnMcpInput<'a> {
     pub turn_id: &'a str,
     /// 러너 env — 턴 열쇠가 없는 lane 턴의 브릿지 값을 lane 전용 MCP 설정 `env` 칸에 옮길 때만 읽는다.
     pub runner_env: &'a BTreeMap<String, String>,
+    /// 서버가 맡은 MCP — 턴 MCP 설정 파일을 받는 하네스(claude)에만 얹는다. 그 밖의 하네스는 공용 설정에 이 도구가 없어 없이 뜬다.
+    pub server_mcp: Option<&'a crate::turn_server_mcp::ServerMcp>,
 }
 
 impl std::fmt::Debug for TurnMcpInput<'_> {
@@ -126,6 +128,7 @@ impl std::fmt::Debug for TurnMcpInput<'_> {
             .field("mcp_config_path", &self.mcp_config_path)
             .field("turn_id", &self.turn_id)
             .field("runner_env", &crate::turn_env::EnvNames(self.runner_env))
+            .field("server_mcp", &self.server_mcp)
             .finish()
     }
 }
@@ -166,6 +169,7 @@ pub fn turn_mcp_plan(i: &TurnMcpInput<'_>) -> Result<TurnMcpPlan, LaneFileError>
             i.turn_id,
             &k.bridge,
             lane && lane_scrubs_subprocess_env(i.harness),
+            i.server_mcp,
         )?),
         _ => None,
     };

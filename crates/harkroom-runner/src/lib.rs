@@ -169,6 +169,7 @@ pub mod turn_registry;
 pub mod turn_report;
 pub mod turn_rules;
 pub mod turn_run;
+pub mod turn_server_mcp;
 pub mod turn_success;
 pub mod turn_tokens;
 pub mod turn_watch;

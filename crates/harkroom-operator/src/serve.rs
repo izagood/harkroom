@@ -926,6 +926,12 @@ pub fn spawn_server_link(
         );
         crate::mcp_token_push::start(std::sync::Arc::clone(&oauth), operator_dir.join("mcp"));
         let reject_oauth = std::sync::Arc::clone(&oauth);
+        let server_managed = std::sync::Arc::new(crate::turn_mcp_tokens::ServerManaged::load(
+            crate::turn_mcp_tokens::managed_path(&operator_dir),
+        ));
+        let turn_oauth = std::sync::Arc::clone(&oauth);
+        let turn_managed = std::sync::Arc::clone(&server_managed);
+        let turn_claude = mcp.and_then(|m| m.claude_config_path().map(Path::to_path_buf));
         let missing_mcp = crate::community::MissingMcp::default();
         let started_missing = std::sync::Arc::clone(&missing_mcp);
         let deps = SystemDeps {
@@ -938,6 +944,7 @@ pub fn spawn_server_link(
             mcp_registry: operator_dir.join("mcp-servers.json"),
             claude_config: mcp.and_then(|m| m.claude_config_path().map(Path::to_path_buf)),
             oauth,
+            server_managed,
             missing_mcp: std::sync::Arc::clone(&missing_mcp),
             mcp_dir: operator_dir.join("mcp"),
             // 셸 글(hook 명령·허용 규칙·지시문)에 들어간다 — Windows 드라이브 경로는 `/` 로(Git Bash 가 `\` 를 푼다).
@@ -986,6 +993,17 @@ pub fn spawn_server_link(
             reject_oauth,
             operator_dir.join("mcp"),
             Box::new(move |agent_id: &str| names.mcp_names_of(agent_id)),
+        ));
+        let names = std::sync::Arc::clone(&frames);
+        let _ = bridge.turn_mcp.set(std::sync::Arc::new(
+            crate::turn_mcp_tokens::TurnMcpTokens::new(
+                turn_managed,
+                Box::new(move |agent_id: &str| names.mcp_names_of(agent_id)),
+                turn_oauth,
+                operator_dir.join("mcp-servers.json"),
+                turn_claude,
+                operator_dir.join("mcp"),
+            ),
         ));
         frames
     };

@@ -17,10 +17,15 @@ fn push(log: &Log, s: String) {
 }
 
 /// 서버 길 — 열쇠 맡기기·거두기를 턴 id 와 함께 적는다. 둘째 칸이 서 있으면 첫 맡기기 하나를 거절한다.
-struct Link(Log, std::sync::atomic::AtomicBool);
+/// 셋째 칸은 서버 MCP 물음의 답.
+struct Link(Log, std::sync::atomic::AtomicBool, Mutex<String>);
 
 fn link_of(log: Log) -> Link {
-    Link(log, std::sync::atomic::AtomicBool::new(false))
+    Link(
+        log,
+        std::sync::atomic::AtomicBool::new(false),
+        Mutex::new("{}".into()),
+    )
 }
 
 impl RunnerLink for &Link {
@@ -28,6 +33,13 @@ impl RunnerLink for &Link {
         let LinkRequest::Http { path, body, .. } = req else {
             panic!("mcp")
         };
+        if path == crate::rest::TURN_MCP_PATH {
+            return RunnerLinkResponse::HttpResponse {
+                id: "x".into(),
+                status: 200,
+                body: self.2.lock().unwrap().clone(),
+            };
+        }
         let turn: Value = serde_json::from_str(body.as_deref().unwrap_or("{}")).unwrap();
         let id = turn["turnId"].as_str().unwrap_or("?").to_string();
         let tag = match path.as_str() {
@@ -66,6 +78,8 @@ impl LeaseNotice for Notice {
 /// 시도마다 본 것.
 #[derive(Default)]
 struct Seen {
+    /// 띄울 때 읽은 턴 MCP 설정.
+    mcp_text: String,
     turn_id: String,
     keys: Option<(String, String)>,
     mcp_path: PathBuf,
@@ -83,6 +97,8 @@ struct Parts {
     lives: Vec<Arc<LiveTurn>>,
     seen: Vec<Seen>,
     needles_had_secret: Vec<bool>,
+    /// 마지막 시도의 가림 목록.
+    needles: Vec<String>,
     /// 띄우기 도중 패닉한다.
     panic_spawn: bool,
     /// 띄울 때 받은 lane env 표지.
@@ -199,6 +215,7 @@ impl AttemptParts for Parts {
             mcp_config_path.exists(),
             "띄울 때 이 시도의 설정 파일이 있다"
         );
+        s.mcp_text = fs::read_to_string(mcp_config_path).unwrap();
         *delivered = true;
         let code = self.exits.remove(0);
         Ok(TurnResult {
@@ -223,6 +240,7 @@ impl AttemptParts for Parts {
             ) && std::ptr::eq(live, Arc::as_ptr(self.bound.as_ref().unwrap())),
             "결과 접기는 이 시도의 LiveTurn 을 본다"
         );
+        self.needles = secrets.needles().iter().map(ToString::to_string).collect();
         self.needles_had_secret
             .push(secrets.needles().iter().any(|n| n == SECRET));
         match attempted {
@@ -323,6 +341,7 @@ fn parts(w: &World, log: &Log, secrets: bool, exits: Vec<i32>) -> Parts {
         lives: Vec::new(),
         seen: Vec::new(),
         needles_had_secret: Vec::new(),
+        needles: Vec::new(),
         panic_spawn: false,
         lane_envs: Vec::new(),
         cancel_on_bind: false,
@@ -1193,7 +1212,8 @@ fn readonly_query_registers_lists_ends_then_reregisters() {
 fn readonly_query_register_failure_does_not_ask() {
     let w = world("ro-fail");
     let log: Log = Log::default();
-    let link = Link(Arc::clone(&log), std::sync::atomic::AtomicBool::new(true));
+    let link = link_of(Arc::clone(&log));
+    link.1.store(true, std::sync::atomic::Ordering::SeqCst);
     let client = HarkroomRestClient::new(&link);
     let notice = Notice {
         log: Arc::clone(&log),
@@ -1282,4 +1302,48 @@ fn lane_without_bwrap_refuses_before_keys() {
         ]
     );
     assert!(a.parts.borrow().lane_envs.is_empty());
+}
+
+/// 서버 MCP 토큰: 띄울 때의 턴 설정에만 있고, 하네스가 돈 뒤 가림 목록에 있으며, 성공·실패 어느 쪽이든 설정 파일이 지워진다.
+/// 공용 설정에는 쓰지 않는다.
+#[test]
+fn server_mcp_token_lives_only_in_the_turn_config_and_is_masked() {
+    const TOKEN: &str = "server-token-value-bbbbbbbbbbbb";
+    for exit in [0, 1] {
+        let w = world(&format!("servermcp{exit}"));
+        fs::create_dir_all(&w.lease).unwrap();
+        let file = w.lease.join("mcp-slack");
+        fs::write(&file, TOKEN).unwrap();
+        let log: Log = Log::default();
+        let link = link_of(Arc::clone(&log));
+        *link.2.lock().unwrap() = json!({
+            "tools": {"slack": {"url": "https://s.example/mcp", "path": file}},
+            "drop": ["jira", "slack"],
+        })
+        .to_string();
+        let client = HarkroomRestClient::new(&link);
+        let notice = Notice {
+            log: Arc::clone(&log),
+            lease: w.lease.clone(),
+        };
+        let mut a = attempt(
+            &w,
+            &client,
+            &notice,
+            true,
+            parts(&w, &log, false, vec![exit]),
+        );
+        let mut d = false;
+        assert_eq!(a.run(&target(), None, true, &mut d).is_ok(), exit == 0);
+        let p = a.parts.borrow();
+        let seen = &p.seen[0];
+        let doc: Value = serde_json::from_str(&seen.mcp_text).unwrap();
+        assert_eq!(
+            doc["mcpServers"]["slack"]["headers"]["Authorization"],
+            format!("Bearer {TOKEN}")
+        );
+        assert!(!seen.mcp_path.exists(), "턴 끝에 지운다");
+        assert!(p.needles.iter().any(|n| n == TOKEN), "가림 목록에 있다");
+        assert!(!fs::read_to_string(&w.mcp).unwrap().contains(TOKEN));
+    }
 }
