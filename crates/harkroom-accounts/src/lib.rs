@@ -1185,6 +1185,65 @@ pub fn scan_pools(
     PoolScan { pools, complete }
 }
 
+/// 사람이 지운 풀의 표식을 두는 자리 — 풀 이름마다 빈 파일 하나. 점으로 시작해 계정·풀 이름으로 읽히지 않는다.
+/// 계정 뿌리는 한 기기의 오퍼레이터들이 같이 쓰므로, 여기 두면 저마다 제 서버에 알린다.
+const REMOVED_POOLS_DIR: &str = ".removed-pools";
+
+/// 사람이 이 풀을 지웠다고 적는다. 폴더가 안 보이는 것만으로는 지운 것인지 못 읽은 것인지 알 수 없어 따로 남긴다.
+pub fn mark_pool_removed(root: &Path, pool: &str) -> std::io::Result<()> {
+    if !is_account_name(pool) {
+        return Err(std::io::Error::other("풀 이름이 문법에 맞지 않는다"));
+    }
+    let dir = root.join(REMOVED_POOLS_DIR);
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join(pool), b"")
+}
+
+/// [`mark_pool_removed`] 를 거둔다 — 지우기가 실패했거나 같은 이름의 풀이 다시 생겼다.
+pub fn unmark_pool_removed(root: &Path, pool: &str) {
+    if is_account_name(pool) {
+        let _ = fs::remove_file(root.join(REMOVED_POOLS_DIR).join(pool));
+    }
+}
+
+/// 사람이 이 기기에서 지웠고 지금도 없는 풀 이름(새로 지운 것부터 [`MAX_REPORTED_POOLS`] 개, 사전순).
+///
+/// 같은 이름의 풀이 다시 생겼으면 표식을 거두고 싣지 않는다. 계정 폴더가 남았거나 못 읽어 풀인지 모르면 싣지 않고 표식은
+/// 둔다. 서버가 받았는지 알 수 없으므로 표식은 남겨 두고 붙을 때마다 다시 싣는다(서버는 되풀이해도 같다).
+pub fn removed_pools(
+    harness: AccountHarness,
+    get: impl Fn(&str) -> Option<String>,
+    home: &Path,
+) -> Vec<String> {
+    let root = accounts_root(harness, &get, home);
+    let Ok(rd) = fs::read_dir(root.join(REMOVED_POOLS_DIR)) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for e in rd.flatten() {
+        let Ok(name) = e.file_name().into_string() else {
+            continue;
+        };
+        if !is_account_name(&name) {
+            continue;
+        }
+        if named_pool_size(harness, &name, &get, home).is_some() {
+            unmark_pool_removed(&root, &name);
+            continue;
+        }
+        if !dir_names(&root.join(&name)).is_ok_and(|a| a.is_empty()) {
+            continue;
+        }
+        let at = e.metadata().and_then(|m| m.modified()).ok();
+        found.push((at, name));
+    }
+    found.sort_by(|a, b| b.cmp(a));
+    found.truncate(MAX_REPORTED_POOLS);
+    let mut names: Vec<String> = found.into_iter().map(|(_, n)| n).collect();
+    names.sort();
+    names
+}
+
 /// `NotFound` 가 난 자리가 **정말 없나** — 끊긴 링크(예: 빠진 외장 디스크)도 `NotFound` 라서, 남아 있는 가장 가까운
 /// 윗자리까지 거슬러 본다. 링크가 끊겼거나 그새 다시 생겼으면 `Err`(모름)이고, 그새 지워진 것은 `Ok`(없음)다.
 fn confirm_absent(path: &Path) -> std::io::Result<()> {

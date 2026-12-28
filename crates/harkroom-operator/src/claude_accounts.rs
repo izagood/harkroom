@@ -821,7 +821,17 @@ impl ClaudeAccounts {
         if !is_dir(&dir) {
             return Err(format!("풀이 없다: {pool}"));
         }
-        fs::remove_dir_all(&dir).map_err(|e| e.to_string())
+        // 서버는 보고에서 빠진 것만으로는 에이전트 할당을 거두지 않는다 — 사람이 지웠다는 표식을 먼저 남긴다.
+        if let Err(e) = harkroom_accounts::mark_pool_removed(&self.root, pool) {
+            eprintln!(
+                "풀 삭제 표식 실패({}) — 서버의 에이전트 할당은 남는다",
+                e.kind()
+            );
+        }
+        fs::remove_dir_all(&dir).map_err(|e| {
+            harkroom_accounts::unmark_pool_removed(&self.root, pool);
+            e.to_string()
+        })
     }
 
     /// 평평한 계정을 풀로 옮긴다. 이름이 겹치면 거절한다. `order` 실패는 옮김을 되돌리지 않는다(TS 와 같다).

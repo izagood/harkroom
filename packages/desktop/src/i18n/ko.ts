@@ -3145,7 +3145,7 @@ export const ko = {
   'claudeAccounts.removeDialog.poolTitle': "연결 {pool:을를} 지울까?",
   'claudeAccounts.removeDialog.accountDetailInPool': "연결 {pool}의 {label}. 저장된 로그인이 지워져 다시 로그인해야 한다.",
   'claudeAccounts.removeDialog.accountDetail': '{label}. 저장된 로그인이 지워져 다시 로그인해야 한다.',
-  'claudeAccounts.removeDialog.poolDetail': "연결 안의 계정과 저장된 로그인이 모두 지워진다.",
+  'claudeAccounts.removeDialog.poolDetail': "연결 안의 계정과 저장된 로그인이 모두 지워진다. 다른 기기에 같은 연결이 없으면 이 연결을 쓰던 에이전트에서도 빠진다.",
   'claudeAccounts.removeDialog.remove': '지우기',
   'claudeAccounts.removeDialog.removePool': "연결 지우기",
   'claudeAccounts.removeDialog.keep': '그대로 두기',

@@ -368,8 +368,11 @@ fn remove_account_deletes_dir_keychain_and_order() {
         vec!["b".to_string()]
     );
     assert_eq!(p.remove_pool("nope").unwrap_err(), "풀이 없다: nope");
+    assert!(!d.join(".removed-pools/nope").exists());
     p.remove_pool("work").unwrap();
     assert!(!d.join("work").exists());
+    // 서버가 에이전트 할당까지 거두도록 「사람이 지움」이 남는다.
+    assert!(d.join(".removed-pools/work").exists());
     fs::remove_dir_all(d).ok();
 }
 
