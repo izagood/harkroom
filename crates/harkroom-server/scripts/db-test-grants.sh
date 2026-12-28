@@ -487,6 +487,7 @@ TESTS=(
   exec_key_replace
   exec_key_guard
   mcp_login_store
+  mcp_login_flow
   bg_round
   bg_round_cred
   device_lines

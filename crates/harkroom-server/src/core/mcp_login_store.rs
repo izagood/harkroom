@@ -104,11 +104,27 @@ impl LoginBox {
         Ok(v.and_then(|v| v.keyring).map(Self))
     }
 
-    fn seal(&self, t: &Token, aad: &LoginAad<'_>) -> String {
+    /// 아직 쓰는 값이 봉인된 키 가운데 지금 없는 것의 이름 — 옛 키를 뺄 때 이 표들도 비었는지 본다. 비어 있어야 갱신·취소가 다 된다.
+    pub async fn missing_keys(&self, c: &mut PgConnection) -> Result<Vec<String>, StoreError> {
+        let used: Vec<String> = sqlx::query_scalar(
+            "select distinct split_part(v, '.', 2) from ( \
+               select unnest(array[refresh_sealed, client_secret_sealed]) as v from mcp_login where ended_at is null \
+               union all select sealed from mcp_login_token where expires_at > now() - interval '5 minutes' \
+               union all select sealed from mcp_login_revoke where state = 'wait') x where v is not null order by 1",
+        )
+        .fetch_all(c)
+        .await?;
+        Ok(used
+            .into_iter()
+            .filter(|k| !self.0.kids().any(|x| x == k))
+            .collect())
+    }
+
+    pub(super) fn seal(&self, t: &Token, aad: &LoginAad<'_>) -> String {
         self.0.seal_login(t.expose().as_bytes(), aad)
     }
 
-    fn open(&self, sealed: &str, aad: &LoginAad<'_>) -> Result<Token, StoreError> {
+    pub(super) fn open(&self, sealed: &str, aad: &LoginAad<'_>) -> Result<Token, StoreError> {
         let b: SecretBytes = self
             .0
             .open_login(sealed, aad)
@@ -371,7 +387,7 @@ pub async fn open_token(
 /// 이 연결의 아직 만료되지 않은 토큰 번호(지금 것과 앞 것).
 pub async fn unexpired(c: &mut PgConnection, login_id: &str) -> Result<Vec<i64>, StoreError> {
     Ok(sqlx::query_scalar(
-        "select no from mcp_login_token where login_id = $1::uuid and expires_at > now() order by no",
+        "select no from mcp_login_token where login_id = $1::uuid and expires_at > now() - interval '5 minutes' order by no",
     )
     .bind(login_id)
     .fetch_all(c)
@@ -421,21 +437,22 @@ pub async fn handed_to_device(
 ) -> Result<Vec<(String, i64)>, StoreError> {
     Ok(sqlx::query_as(
         "select distinct login_id::text, token_no from mcp_login_handed \
-          where operator_id = $1::uuid and expires_at > now() order by 1, 2",
+          where operator_id = $1::uuid and expires_at > now() - interval '5 minutes' order by 1, 2",
     )
     .bind(operator_id)
     .fetch_all(c)
     .await?)
 }
 
-/// 만료된 토큰과 그 기록을 지운다 — 이 표들을 지우는 하나뿐인 길이다. 지운 토큰 수를 준다.
+/// 만료되고 5분이 지난 토큰과 그 기록을 지운다 — 이 표들을 지우는 하나뿐인 길이다. 지운 토큰 수를 준다.
 pub async fn prune(c: &mut PgConnection) -> Result<u64, StoreError> {
-    sqlx::query("delete from mcp_login_handed where expires_at <= now()")
+    sqlx::query("delete from mcp_login_handed where expires_at <= now() - interval '5 minutes'")
         .execute(&mut *c)
         .await?;
-    let r = sqlx::query("delete from mcp_login_token where expires_at <= now()")
-        .execute(c)
-        .await?;
+    let r =
+        sqlx::query("delete from mcp_login_token where expires_at <= now() - interval '5 minutes'")
+            .execute(c)
+            .await?;
     Ok(r.rows_affected())
 }
 

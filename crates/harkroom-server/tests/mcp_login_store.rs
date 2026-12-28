@@ -180,7 +180,7 @@ async fn rotating_keeps_the_previous_access_token_until_it_expires() {
     // 만료된 것만 지운다.
     run(
         &mut c,
-        "update mcp_login_token set expires_at = now() - interval '1 second' where no = 1",
+        "update mcp_login_token set expires_at = now() - interval '1 hour' where no = 1",
     )
     .await;
     assert!(
@@ -276,7 +276,7 @@ async fn the_handed_record_outlives_the_lease_the_message_and_the_channel() {
 
     run(
         &mut c,
-        "update mcp_login_token set expires_at = now(); update mcp_login_handed set expires_at = now()",
+        "update mcp_login_token set expires_at = now() - interval '1 hour'; update mcp_login_handed set expires_at = now() - interval '1 hour'",
     )
     .await;
     assert!(!store::note_handed(&mut c, &l.id, 1, to).await.unwrap());

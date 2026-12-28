@@ -32,6 +32,8 @@ pub struct Provider {
     /// 서버가 스스로 클라이언트를 등록하는 주소. 없으면 정해진 클라이언트 id 를 쓴다.
     pub register_url: Option<&'static str>,
     pub revoke: Revoke,
+    /// 로그인 때 청하는 범위 — 기기 로그인이 메타데이터에서 읽어 쓰는 것과 같다. 넓히지 않는다.
+    pub scope: &'static str,
     /// 위 주소들의 호스트 전부 — 전체 일치로만 본다.
     pub hosts: &'static [&'static str],
 }
@@ -43,6 +45,12 @@ pub const SLACK: Provider = Provider {
     token_url: "https://slack.com/api/oauth.v2.user.access",
     register_url: None,
     revoke: Revoke::Bearer("https://slack.com/api/auth.revoke"),
+    scope: "canvases:read canvases:write channels:history channels:read channels:write chat:write \
+            emoji:read files:read files:write groups:history groups:read groups:write im:history \
+            im:read im:write lists:read lists:write mpim:history mpim:read mpim:write pins:read \
+            pins:write reactions:read reactions:write search:read.files search:read.im \
+            search:read.mpim search:read.private search:read.public search:read.users todos:read \
+            todos:write users:read users:read.email",
     hosts: &["mcp.slack.com", "slack.com"],
 };
 
@@ -53,6 +61,22 @@ pub const JIRA: Provider = Provider {
     token_url: "https://auth.atlassian.com/oauth/token",
     register_url: Some("https://auth.atlassian.com/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3/dcr/register"),
     revoke: Revoke::Form("https://auth.atlassian.com/oauth/revoke"),
+    scope: "read:me read:account offline_access email read:jira:agent-interface \
+            write:jira:agent-interface search:jira:agent-interface delete:jira:agent-interface \
+            manage:jira:agent-interface read:confluence:agent-interface \
+            write:confluence:agent-interface search:confluence:agent-interface \
+            search:rovo:agent-interface search:code:agent-interface read:jsm:agent-interface \
+            write:jsm:agent-interface read:all:twg write:all:twg read:goals:agent-interface \
+            write:goals:agent-interface read:projects:agent-interface \
+            write:projects:agent-interface read:bitbucket:agent-interface \
+            write:bitbucket:agent-interface read:loom:agent-interface write:loom:agent-interface \
+            read:talent:agent-interface write:talent:agent-interface \
+            read:jira-align:agent-interface write:jira-align:agent-interface \
+            read:teams:agent-interface write:teams:agent-interface read:artifacts:agent-interface \
+            write:artifacts:agent-interface read:capacity-planning:agent-interface \
+            write:capacity-planning:agent-interface read:focus:agent-interface \
+            write:focus:agent-interface read:assets:agent-interface write:assets:agent-interface \
+            read:trello:agent-interface write:trello:agent-interface",
     hosts: &["mcp.atlassian.com", "auth.atlassian.com"],
 };
 
