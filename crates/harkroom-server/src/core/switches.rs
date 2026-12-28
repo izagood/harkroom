@@ -388,7 +388,17 @@ pub const REGISTRY: &[Switch] = &[
     REPORT_FIELDS,
     PR_USABLE,
     DELEGATION_STUCK,
+    THREAD_PROGRESS,
 ];
+
+/// `on` 이면 처음 요청한 스레드에서 다른 스레드의 도는 턴과 기다리는 것을 읽는 길(`GET /threads/{rootId}/progress`)이 답한다(`thread_progress`).
+/// 다른 채널의 일을 보이는 길이라 시험으로 저절로 켜지 않는다 — 등급은 카드다.
+pub const THREAD_PROGRESS: Switch = Switch {
+    key: "HARKROOM_THREAD_PROGRESS",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
 
 /// `on` 이면 머지된 PR 이 도는 서버나 공개된 최신 릴리스에 들었는지 적는다(`pr_usable`). 적기만 하므로 깨움·글은 그대로다. 오퍼레이터가 GitHub 을
 /// 더 읽게 되므로 시험으로 저절로 켜지 않는다 — 등급은 카드다.
@@ -789,7 +799,10 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 43);
+        assert_eq!(REGISTRY.len(), 44);
+        assert_eq!(THREAD_PROGRESS.key, "HARKROOM_THREAD_PROGRESS");
+        assert_eq!(THREAD_PROGRESS.default, "off");
+        assert_eq!(THREAD_PROGRESS.grade, Grade::Card);
         assert_eq!(PR_USABLE.key, "HARKROOM_PR_USABLE");
         assert_eq!(PR_USABLE.default, "off");
         assert_eq!(PR_USABLE.grade, Grade::Card);
