@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { MessageKey } from '../i18n';
 import { elsewhereLines, type ElsewhereLine, type ElsewhereWait, type ElsewhereWork } from '../lib/elsewhereWork';
 import { elapsedMs } from '../lib/progressGroup';
-import { runningLabel } from '../lib/time';
+import { durationLabel, runningLabel } from '../lib/time';
 import { useMinuteTick } from '../lib/useMinuteTick';
 import { useActiveStore } from '../state/communities';
 import { useLocale, useT } from '../i18n/useT';
@@ -81,15 +81,16 @@ function Line({ line, onOpen }: { line: ElsewhereLine; onOpen: (threadRootId: st
     : `${wait?.repo?.split('/').pop() ?? 'PR'} #${wait?.number ?? '?'}`;
   const at = turn ? turn.startedAt : blocked?.since ?? wait?.since ?? null;
   const ms = at === null ? null : elapsedMs(at, Date.now());
-  const said = [turn ? t('elsewhere.working') : t(waitKey(wait!)), ...(ms === null ? [] : [runningLabel(ms, locale, t)])].join(' · ');
+  const said = [turn ? t('elsewhere.working') : t(waitKey(wait!)), ...(ms === null ? [] : [turn ? runningLabel(ms, locale, t) : t('elsewhere.for', { duration: durationLabel(ms, locale, 'coarse') })])].join(' · ');
   const what = turn ? turn.doing : wait!.title;
   const root = (turn ?? wait!).threadRootId;
   return (
-    <li data-kind={turn ? 'turn' : blocked ? 'blocked' : 'wait'} className="flex min-w-0 items-center gap-2.5">
-      <span className={`flex w-4 shrink-0 justify-center ${turn ? 'text-state-active' : blocked ? 'text-danger' : ''}`}>
+    <li data-kind={turn ? 'turn' : blocked ? 'blocked' : 'wait'} className="flex min-w-0 items-start gap-2.5">
+      <span className={`flex h-lh w-4 shrink-0 items-center justify-center ${turn ? 'text-state-active' : blocked ? 'text-danger' : ''}`}>
         {turn ? <WorkingDots /> : blocked ? <CrossGlyph /> : <DashedCircleGlyph />}
       </span>
-      <span className="min-w-0 truncate" title={[wait?.repo ? `${wait.repo} #${wait.number}` : name, said, what].filter(Boolean).join(' — ')}>
+      {/* 좁은 칸에서도 「무엇을 하는지」가 보이게 두 줄까지 쓴다. */}
+      <span className="line-clamp-2 min-w-0 break-keep [overflow-wrap:anywhere]" title={[wait?.repo ? `${wait.repo} #${wait.number}` : name, said, what].filter(Boolean).join(' — ')}>
         <span className="font-semibold text-fg">{name}</span>{' '}
         {blocked && <span className="font-semibold text-danger">{t('elsewhere.blocked')} </span>}
         {said}

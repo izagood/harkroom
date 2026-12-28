@@ -45,7 +45,7 @@ Map<String, Object?> _turn() =>
 
 Map<String, Object?> _pr(String kind, {int number = 7, Object? blocked, bool? known}) => {
       'kind': kind, 'repo': 'o/app', 'number': number, 'checks': blocked == null ? 'running' : 'failed', 'since': _ago(12),
-      'blocked': blocked, 'channelId': 'c2', 'threadRootId': 'w2', if (known != null) 'known': known,
+      'blocked': blocked, 'channelId': 'c2', 'threadRootId': 'w2', 'known': ?known,
     };
 
 void main() {

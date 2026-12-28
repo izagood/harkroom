@@ -4004,6 +4004,7 @@ export const ko = {
   'elsewhere.label': "다른 스레드에서 하는 일",
   'elsewhere.working': "다른 스레드에서 일하는 중",
   'elsewhere.waiting': "다른 스레드의 일을 기다리는 중",
+  'elsewhere.for': "{duration}째",
   'elsewhere.blocked': "막힘:",
   'elsewhere.hidden': "볼 수 없는 채널에서도 일이 진행 중",
   'elsewhere.open': "스레드 열기",

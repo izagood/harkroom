@@ -5668,6 +5668,7 @@ export const en = {
   'elsewhere.label': "Work in other threads",
   'elsewhere.working': "Working in another thread",
   'elsewhere.waiting': "Waiting on work in another thread",
+  'elsewhere.for': "for {duration}",
   'elsewhere.blocked': "Blocked:",
   'elsewhere.hidden': "Work is also in progress in a channel you can’t see",
   'elsewhere.open': "Open thread",
