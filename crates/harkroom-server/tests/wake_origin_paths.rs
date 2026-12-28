@@ -350,9 +350,9 @@ fn only_wake_origin_writes_the_work_ledger() {
     }
 }
 
-/// 뿌리 일은 글 쓰기 라우트가 인증한 사람 세션 글만 세운다 — 다른 길이 그 표지를 켜면 실패한다. 고친 글은 사람의 부름으로 치지 않는다.
+/// 뿌리 일은 글 쓰기·고치기 라우트가 인증한 사람 세션 글만 세운다 — 다른 길이 그 표지를 켜면 실패한다. 고치기는 새로 깬 에이전트만 본다.
 #[test]
-fn only_the_post_route_opens_roots() {
+fn only_the_post_and_edit_routes_open_roots() {
     let src = src_flat();
     let places = |needle: &str| -> BTreeMap<String, usize> {
         src.iter()
@@ -377,6 +377,19 @@ fn only_the_post_route_opens_roots() {
     let roots = harkroom_server::core::wake_origin::OPEN_ROOTS_SQL;
     assert!(roots.contains("w.origin in ('human_post', 'human_reply')"));
     assert!(!roots.contains("message_edit"));
+    let edit = "src/core/msg_edit.rs";
+    assert_eq!(places("open_edit_roots(&mut"), table(&[(edit, 1)]));
+    for needle in [
+        "let session = super::decide_routes::human_session(&me, &auth);",
+        "if human_session { super::wake_origin::open_edit_roots(&mut tx, message, actor, &fresh).await; }",
+    ] {
+        assert_eq!(src[edit].matches(needle).count(), 1, "{needle}");
+    }
+    let roots = harkroom_server::core::wake_origin::OPEN_EDIT_ROOTS_SQL;
+    assert!(roots.contains(
+        "w.origin = 'message_edit' and w.account_id = any(string_to_array($3, ',')::uuid[])"
+    ));
+    assert!(!roots.contains("human_post"));
 }
 
 /// 위임 사슬의 일은 정해진 자리에서만 얻는다 — 하위 일은 의무를 세우는 곳 하나, 위임자의 일로 돌아가는 것은 결말·소식·재촉 하나씩.

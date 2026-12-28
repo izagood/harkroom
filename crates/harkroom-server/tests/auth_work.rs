@@ -8623,3 +8623,225 @@ async fn the_checked_privileges_are_enough_before_the_lease() {
     let want = (vec![LINE.to_owned(), RULE.to_owned()], "foreseen");
     assert_eq!((fresh, again), (want.clone(), want));
 }
+
+impl World {
+    fn edit_state(&self) -> harkroom_server::core::msg_edit::EditState {
+        harkroom_server::core::msg_edit::EditState {
+            read: self.pool.clone(),
+            write: self.pool.clone(),
+        }
+    }
+
+    /// 앱이 하는 대로 `PATCH` 로 고친다 — 상태 코드.
+    async fn edit(&self, who: &(Account, String), msg: &str, body: &str) -> u16 {
+        let r = harkroom_server::core::msg_edit::routes(
+            self.edit_state(),
+            harkroom_server::auth::AuthPools {
+                read: self.pool.clone(),
+                write: Some(self.pool.clone()),
+            },
+            std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+        );
+        let base = format!("http://{}", common::serve(r.router).await);
+        let (s, _, _) = common::send(
+            &base,
+            axum::http::Method::PATCH,
+            &format!("/channels/{}/messages/{msg}", self.ch),
+            &[
+                ("authorization", who.1.as_str()),
+                ("content-type", "application/json"),
+            ],
+            &json!({ "body": body }).to_string(),
+        )
+        .await;
+        s.as_u16()
+    }
+
+    /// 같은 사람이 세션이 아닌 인증으로 고친다 — 인증 층이 넣을 값을 요청에 바로 싣는다.
+    async fn edit_by_token(&self, who: &Account, msg: &str, body: &str) -> u16 {
+        use axum::extract::{Path, State};
+        let mut req = axum::http::Request::builder()
+            .method("PATCH")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(json!({ "body": body }).to_string()))
+            .unwrap();
+        req.extensions_mut().insert(harkroom_server::auth::Auth {
+            account: Some(who.clone()),
+            operator: None,
+            credential_hash: None,
+            via: Some(harkroom_server::auth::Via::Pat),
+        });
+        harkroom_server::core::msg_edit::patch(
+            State(std::sync::Arc::new(self.edit_state())),
+            Path((self.ch.clone(), msg.to_owned())),
+            req,
+        )
+        .await
+        .status()
+        .as_u16()
+    }
+
+    async fn wakes(&self, msg: &str) -> i64 {
+        sqlx::query_scalar("select count(*) from wake where message_id = $1::uuid")
+            .bind(msg)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+}
+
+/// 글쓴이가 글을 고쳐 새로 부른 에이전트마다 고친 때의 새 뿌리 일이 선다. 이미 부른 에이전트의 일은 그대로다.
+#[tokio::test]
+async fn an_edit_gives_each_newly_called_agent_its_own_root() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    x.grant(&x.bot).await;
+    let (head, first, l) = x.started(&x.a, None).await;
+    x.end(&l).await;
+    let m = x.say(&x.a, Some(&head), "please go").await;
+    assert_eq!(x.wakes(&m).await, 0);
+    assert_eq!(x.edit(&x.a, &m, "@aw-bot please go").await, 200);
+    let w = x.work(&m, &x.bot.id).await.expect("root of the edit");
+    assert_eq!((&w.1, &w.2, w.3), (&x.a.0.id, &m, true));
+    assert_ne!(w.0, first);
+    let same: bool = sqlx::query_scalar(
+        "select k.created_at = m.edited_at and k.thread_root_id = m.thread_root_id \
+           from auth_work k join message m on m.id = k.source_message_id where k.id = $1::uuid",
+    )
+    .bind(&w.0)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    assert!(same);
+    // 그 글로 도는 턴의 판정과, 그 턴이 넘기는 일도 이 뿌리를 따른다.
+    let l = x.lease(&m).await;
+    assert_eq!(x.turn(&m).await, Some(w.0.clone()));
+    let (closed, seen) = x.judged(&x.bot, &l).await;
+    assert_eq!((closed, seen.root), (None, Some(w.0.clone())));
+    let given = x
+        .call(&x.bot, Some(&m), &x.ch, &head, "aw-second", "report")
+        .await;
+    let child = x.stamped(&given, &second, "team_delegated").await.unwrap();
+    let up: String =
+        sqlx::query_scalar("select parent_id::text from auth_work where id = $1::uuid")
+            .bind(&child)
+            .fetch_one(&x.pool)
+            .await
+            .unwrap();
+    assert_eq!(up, w.0);
+    x.end(&l).await;
+
+    // 한 번 더 고쳐 다른 에이전트를 더한다.
+    assert_eq!(x.edit(&x.a, &m, "@aw-bot @aw-second please go").await, 200);
+    assert_eq!(x.work(&m, &x.bot.id).await.unwrap().0, w.0);
+    let w2 = x.work(&m, &second.id).await.expect("root for the second");
+    assert_eq!((&w2.1, &w2.2, w2.3), (&x.a.0.id, &m, true));
+    assert_ne!(w2.0, w.0);
+
+    // 한 번에 둘을 부르면 저마다 하나씩.
+    let m = x.say(&x.a, Some(&head), "both").await;
+    assert_eq!(x.edit(&x.a, &m, "@aw-bot @aw-second both").await, 200);
+    let (a, b) = (
+        x.work(&m, &x.bot.id).await.unwrap(),
+        x.work(&m, &second.id).await.unwrap(),
+    );
+    assert_ne!(a.0, b.0);
+
+    // 부르지 않는 고침은 아무 일도 세우지 않고, 남의 글은 고치지 못한다.
+    let m = x.say(&x.a, Some(&head), "a note").await;
+    assert_eq!(x.edit(&x.a, &m, "a longer note").await, 200);
+    assert_eq!(x.edit(&x.b, &m, "@aw-bot mine").await, 403);
+    assert_eq!(x.wakes(&m).await, 0);
+}
+
+/// 세션이 아닌 인증으로 고친 글은 부르기만 하고 일은 비운다. 나중에 세션으로 고쳐도 그때 새로 부른 에이전트만 얻는다.
+#[tokio::test]
+async fn only_a_session_edit_opens_roots_and_only_for_the_new_ones() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let m = x.say(&x.a, None, "please go").await;
+    assert_eq!(x.edit_by_token(&x.a.0, &m, "@aw-bot please go").await, 200);
+    assert_eq!(x.wakes(&m).await, 1);
+    assert_eq!(x.work(&m, &x.bot.id).await, None);
+    assert_eq!(x.edit(&x.a, &m, "@aw-bot @aw-second go").await, 200);
+    assert_eq!(x.wakes(&m).await, 2);
+    assert_eq!(x.work(&m, &x.bot.id).await, None);
+    assert_eq!(x.work(&m, &second.id).await.unwrap().1, x.a.0.id);
+}
+
+/// 자동화·그림 누름 글을 고친 것과 고칠 수 있는 때가 지난 글은 일을 세우지 않는다.
+#[tokio::test]
+async fn an_edit_of_a_served_or_old_post_opens_nothing() {
+    let Some(x) = world().await else { return };
+    let roots = "select count(*) from auth_work";
+    for key in ["automation", "uiAction", "uiCheck"] {
+        let m = x.say(&x.a, None, "round").await;
+        x.run(
+            "update message set meta = coalesce(meta, '{}'::jsonb) || jsonb_build_object($2::text, '{}'::jsonb) where id = $1::uuid",
+            &[&m, key],
+        )
+        .await;
+        assert_eq!(x.edit(&x.a, &m, "@aw-bot round").await, 200, "{key}");
+        assert_eq!(x.wakes(&m).await, 1, "{key}");
+        assert_eq!(x.work(&m, &x.bot.id).await, None, "{key}");
+    }
+    let m = x.say(&x.a, None, "old").await;
+    x.run(
+        "update message set created_at = now() - interval '25 hours' where id = $1::uuid",
+        &[&m],
+    )
+    .await;
+    assert_eq!(x.edit(&x.a, &m, "@aw-bot old").await, 200);
+    assert_eq!(x.wakes(&m).await, 0);
+    assert_eq!(x.count(roots).await, 0);
+}
+
+/// 취소된 깨움이 있던 에이전트를 고친 글로 다시 부르면 그 에이전트만 비고, 함께 부른 에이전트는 제 뿌리를 얻는다.
+#[tokio::test]
+async fn calling_again_after_a_canceled_wake_leaves_the_others_rooted() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let m = x.say(&x.a, None, "@aw-bot go").await;
+    let first = x.work(&m, &x.bot.id).await.unwrap().0;
+    x.run(
+        "update wake set state = 'canceled', closed_at = now() where message_id = $1::uuid",
+        &[&m],
+    )
+    .await;
+    assert_eq!(x.edit(&x.a, &m, "@aw-bot @aw-second go").await, 200);
+    assert_eq!(x.wakes(&m).await, 3);
+    assert_eq!(x.work(&m, &x.bot.id).await, None);
+    let w = x.work(&m, &second.id).await.expect("root for the second");
+    assert_ne!(w.0, first);
+}
+
+/// 위임장이 끝난 뒤 옛 글을 고쳐 불러도 끝난 위임장의 허락은 쓰지 못한다. 그 앞에 선 일도 그대로 닫혀 있다.
+#[tokio::test]
+async fn an_edit_after_the_mandate_ended_gets_no_old_permission() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (head, _, l) = x.started(&x.a, None).await;
+    let early = x.say(&x.a, Some(&head), "one").await;
+    let late = x.say(&x.a, Some(&head), "two").await;
+    x.run(
+        "insert into mandate_line (mandate_id, cap, scope, limits, granted_by, via) \
+         select m.id, 'merge', 'repo:o/r', '{}', $2::uuid, 'button' from mandate m where m.root_message_id = $1::uuid",
+        &[&head, &x.a.0.id],
+    )
+    .await;
+    assert_eq!(x.edit(&x.a, &early, "@aw-second one").await, 200);
+    let l2 = x.lease_of(&second, &early).await;
+    assert_eq!(x.judged(&second, &l2).await.0, None);
+    x.run(
+        "update mandate set ended_at = now(), end_reason = 'owner' where root_message_id = $1::uuid",
+        &[&head],
+    )
+    .await;
+    assert_eq!(x.judged(&second, &l2).await.0, Some("ended_before"));
+    x.end(&l2).await;
+    assert_eq!(x.edit(&x.a, &late, "@aw-second two").await, 200);
+    assert!(x.work(&late, &second.id).await.is_some());
+    let l3 = x.lease_of(&second, &late).await;
+    assert_eq!(x.judged(&second, &l3).await.0, Some("no_mandate"));
+    assert_eq!(x.judged(&x.bot, &l).await.0, Some("ended_before"));
+}

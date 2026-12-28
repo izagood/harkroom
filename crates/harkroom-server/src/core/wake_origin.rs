@@ -7,7 +7,8 @@
 //!   깨움([`reservation`]). 하나로 정해지지 않으면 비운다.
 //! - **첫 값은 사람 글에서만 나온다**([`open_roots`]): 사람이 세션으로 쓴 글이 에이전트를 깨우면, 깨움마다 새 뿌리 일(`auth_work`)을 세운다.
 //!   글쓴이가 곧 시킨 사람이다. 앞 일에 붙이지 않으므로 다른 사람의 글은 인용·링크가 있어도, 작업 판의 쪼개기 스위치가 꺼져 있어도
-//!   앞 사람의 일이 되지 않는다. 고친 글(`message_edit`)·서버가 쓴 글·예약 글·자동화 글은 뿌리를 세우지 않는다(일은 빈다).
+//!   앞 사람의 일이 되지 않는다. 글쓴이가 세션으로 글을 고쳐 **새로** 부른 에이전트에게도 고친 때의 새 뿌리를 세운다([`open_edit_roots`]).
+//!   서버가 쓴 글·예약 글·자동화 글은 뿌리를 세우지 않는다(일은 빈다).
 //! - 카드 답([`card_answer`]): 답한 사람이 그 카드를 세운 턴의 뿌리를 시킨 사람일 때만 그 일을 잇는다. 아니면 비우고, 그 턴의 임대가
 //!   비므로 거기서 나간 부름·예약도 빈다. 답 없이 닫힌 카드와 계획 단계 담당 깨움은 잇지 않는다.
 //! - 에이전트가 쓴 글·카드·예약·감시·한도 대기·목적 다시 알림·스위치 시험은 그 턴의 에이전트가 그 일의 담당일 때만 일을 넘긴다([`handed_work`]).
@@ -348,10 +349,12 @@ pub const RESERVED_KIND_SQL: &str = "select case when m.meta->'wake' ? 'loop' th
              else 'scheduled' end \
        from message m where m.id = $1::uuid";
 
-/// 사람 글 `$1`(글쓴이 `$2`)이 부른 깨움마다 새 뿌리 일을 세우고 그 깨움에 적는다. 부르는 쪽의 말만 믿지 않고 글 행을 다시 본다:
-/// 글쓴이가 살아 있는 사람 계정이고, 보통 글이며, 자동화·그림 누름이 아니다. 출처가 사람 글(`human_post`·`human_reply`)인 깨움만 —
-/// 고친 글·위임으로 바뀐 깨움은 고르지 않는다.
-pub const OPEN_ROOTS_SQL: &str = "with called as materialized (\
+/// 사람 글 `$1`(글쓴이 `$2`)이 낸 깨움 가운데 `$which` 에 맞는 것마다 새 뿌리 일을 세우고 그 깨움에 적는 문장. 부르는 쪽의 말만 믿지 않고
+/// 글 행을 다시 본다: 글쓴이가 살아 있는 사람 계정이고, 보통 글이며, 자동화·그림 누름이 아니다.
+macro_rules! roots {
+    ($which:literal) => {
+        concat!(
+            "with called as materialized (\
        select w.id as wake_id, w.account_id as agent, m.id as message, m.channel_id as channel, \
               coalesce(m.thread_root_id, m.id) as thread, m.author_id as author \
          from message m \
@@ -359,7 +362,9 @@ pub const OPEN_ROOTS_SQL: &str = "with called as materialized (\
          join wake w on w.message_id = m.id \
         where m.id = $1::uuid and m.author_id = $2::uuid and m.kind = 'user' and m.deleted_at is null \
           and not coalesce(m.meta ?| array['automation', 'uiAction', 'uiCheck'], false) \
-          and w.origin in ('human_post', 'human_reply') and w.auth_work_id is null and w.state <> 'canceled'), \
+          and ",
+            $which,
+            " and w.auth_work_id is null and w.state <> 'canceled'), \
      fresh as materialized (\
        select gen_random_uuid() as id, d.* \
          from (select distinct agent, message, channel, thread, author from called) d), \
@@ -372,7 +377,21 @@ pub const OPEN_ROOTS_SQL: &str = "with called as materialized (\
        returning id, assignee_account_id) \
      update wake w set auth_work_id = made.id \
        from called c join made on made.assignee_account_id = c.agent \
-      where w.id = c.wake_id";
+      where w.id = c.wake_id"
+        )
+    };
+}
+
+/// 새 글 — 출처가 사람 글(`human_post`·`human_reply`)인 깨움만. 고친 글·위임으로 바뀐 깨움은 고르지 않는다.
+pub const OPEN_ROOTS_SQL: &str = roots!("w.origin in ('human_post', 'human_reply')");
+
+/// 고친 글 — 그 고침으로 새로 깬 계정들 `$3`(쉼표로 이은 id)의 깨움만. 앞선 고침이 남긴 빈 깨움은 채우지 않고, 이 글로 이미 뿌리를 가진
+/// 에이전트는 뺀다(한 글이 한 에이전트에게 세우는 뿌리는 하나다, 281).
+pub const OPEN_EDIT_ROOTS_SQL: &str = roots!(
+    "w.origin = 'message_edit' and w.account_id = any(string_to_array($3, ',')::uuid[]) \
+          and not exists (select 1 from auth_work k where k.source_message_id = m.id \
+                and k.assignee_account_id = w.account_id and k.parent_id is null)"
+);
 
 /// 카드 `$1` 을 세운 턴의 일 `$2` 를 적는다. 카드가 아니면(물음 meta 가 없으면) 적지 않는다.
 pub const NOTE_CARD_SQL: &str = "insert into auth_work_card (message_id, auth_work_id) \
@@ -904,6 +923,24 @@ async fn write(
 /// 사람이 방금 세션으로 쓴 글의 깨움마다 새 뿌리 일을 세운다([`OPEN_ROOTS_SQL`]). 글과 **같은 트랜잭션**에서, 깨움을 다 넣은 뒤 부른다.
 pub async fn open_roots(conn: &mut PgConnection, message_id: &str, author: &str) {
     write(conn, "roots", OPEN_ROOTS_SQL, &[message_id, author]).await;
+}
+
+/// 글쓴이가 방금 세션으로 고친 글이 새로 깨운 에이전트(`fresh`)마다 새 뿌리 일을 세운다([`OPEN_EDIT_ROOTS_SQL`]). 고치기와 **같은
+/// 트랜잭션**에서, 깨움을 다 넣은 뒤 부른다 — 일의 `created_at` 이 글의 `edited_at` 과 같은 때가 된다.
+pub async fn open_edit_roots(
+    conn: &mut PgConnection,
+    message_id: &str,
+    author: &str,
+    fresh: &[String],
+) {
+    let fresh = fresh.join(",");
+    write(
+        conn,
+        "edit roots",
+        OPEN_EDIT_ROOTS_SQL,
+        &[message_id, author, &fresh],
+    )
+    .await;
 }
 
 /// 에이전트가 세운 카드에 그 턴의 일을 적는다. 넘길 수 있는 일이 없으면([`handed_work`]) 적지 않는다. 카드 글과 같은 트랜잭션에서 부른다.
