@@ -44,7 +44,6 @@ pub mod bg_tick;
 pub mod bg_wire;
 pub mod call_maker;
 pub mod call_timing;
-pub mod claude_config_lock;
 pub mod cleanup_report;
 pub mod codex_home;
 pub mod codex_prep;
