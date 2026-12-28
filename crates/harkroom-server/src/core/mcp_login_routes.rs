@@ -12,7 +12,11 @@
 //! - `POST /agent/mcp-tokens` `{leaseId, token, name}` → `{loginId, tokenNo, url, token, expiresAt}`.
 //! - `POST /agent/mcp-tokens/rejected` `{loginId, tokenNo}` — 받은 토큰이 거절됐다.
 //!
-//! **끄는 절차:** `drain` 으로 바꿔 띄운다 → 길은 닫히고 연결을 모두 끊어 취소를 보낸다 → 로그에 「drained」 가 나오면 `off` 로 바꾼다.
+//! 아래 둘은 **오퍼레이터 자신**만 받는다.
+//! - `GET /operator/mcp-logins` — 주인이 서버 로그인으로 쓰는 도구. 기기는 그 도구의 옛 로그인을 지운다.
+//! - `POST /operator/mcp-logins/cleared` `{provider, accepted}` — 지웠다.
+//!
+//! **끄는 절차:** 책임자가 「서버 로그인 사용」을 끈다 → 기기들이 `not_server_login` 답을 받는다 → `drain` 으로 바꿔 띄운다 → 길은 닫히고 연결을 모두 끊어 취소를 보낸다 → 로그에 「drained」 가 나오면 `off` 로 바꾼다.
 //! 바로 `off` 로 바꾸면 남은 토큰이 취소되지 않으므로 기동 로그에 크게 적는다.
 use super::exec_combo_routes::body_json;
 use super::mcp_login_flow::{self as flow, FlowError, Person};
@@ -20,7 +24,7 @@ use super::mcp_login_hand::{self as hand, Ask, Denial};
 use super::mcp_login_refresh::{self as refresh, Ctx};
 use super::mcp_login_revoke as revoke;
 use super::mcp_login_store::{MCP_LOGIN_STORE_PRIVILEGES, StoreError, Token};
-use crate::auth::{Account, Auth, RequireAccount};
+use crate::auth::{Account, Auth, RequireAccount, RequireOperator};
 use crate::directory::json_err;
 use crate::rate_limit::{RateLimiter, Rule};
 use axum::extract::{Path, State};
@@ -87,6 +91,10 @@ const OWN_PRIVILEGES: &[(&str, &str)] = &[
     ("mcp_login_use", "SELECT"),
     ("mcp_login_use", "INSERT"),
     ("mcp_login_use", "DELETE"),
+    ("mcp_login_device", "SELECT"),
+    ("mcp_login_device", "INSERT"),
+    ("mcp_login_device", "UPDATE"),
+    ("mcp_login_device", "DELETE"),
     ("agent_mcp_server", "SELECT"),
     ("agent_mcp_server.enabled_by", "UPDATE"),
     ("agent_mcp_server.halted_at", "UPDATE"),
@@ -218,6 +226,9 @@ const LIST_SQL: &str = "select jsonb_build_object( \
         'refreshedAt', refreshed_at, 'refreshExpiresAt', refresh_expires_at) order by provider) \
         from mcp_login where owner_account_id = $1::uuid and ended_at is null), '[]'), \
     'uses', coalesce((select jsonb_agg(provider order by provider) from mcp_login_use where owner_account_id = $1::uuid), '[]'), \
+    'cleared', coalesce((select jsonb_agg(jsonb_build_object('provider', d.provider, 'operatorId', d.operator_id, \
+        'accepted', d.accepted, 'at', d.cleared_at) order by d.provider, d.operator_id) \
+        from mcp_login_device d join operator o on o.id = d.operator_id and o.owner_account_id = $1::uuid), '[]'), \
     'revokes', coalesce((select jsonb_agg(jsonb_build_object('provider', provider, 'what', what, 'reason', reason, \
         'operatorId', operator_id, 'state', state, 'until', expires_at, 'tries', tries) order by created_at desc) \
         from (select * from mcp_login_revoke where owner_account_id = $1::uuid order by created_at desc limit 100) r), '[]'))::text";
@@ -373,12 +384,7 @@ pub async fn set_use(
     }
     .await;
     match done {
-        Ok(None) => json_err(
-            StatusCode::CONFLICT,
-            "login_required",
-            "sign in to this tool first",
-        ),
-        Ok(Some(changed)) => {
+        Ok(changed) => {
             if changed {
                 let action = if on {
                     "mcp.login.use_on"
@@ -499,6 +505,37 @@ pub async fn give(
     }
 }
 
+pub async fn moved(
+    State(st): State<Arc<McpLoginState>>,
+    RequireOperator(op, _): RequireOperator,
+) -> Response {
+    match hand::moved_for(&st.ctx.pool, &op.id).await {
+        Ok(v) => no_store(
+            StatusCode::OK,
+            serde_json::from_str(&v).unwrap_or(Value::Null),
+        ),
+        Err(e) => crate::directory::internal(e),
+    }
+}
+
+pub async fn cleared(
+    State(st): State<Arc<McpLoginState>>,
+    RequireOperator(op, _): RequireOperator,
+    raw: axum::body::Bytes,
+) -> Response {
+    let b = body_json(&raw).unwrap_or(Value::Null);
+    let Some(p) = b["provider"]
+        .as_str()
+        .and_then(super::mcp_login_provider::find)
+    else {
+        return fail(FlowError::UnknownProvider);
+    };
+    match hand::device_cleared(&st.ctx.pool, &op.id, p.key, b["accepted"].as_bool()).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => crate::directory::internal(e),
+    }
+}
+
 /// 언제나 204 — 갱신했는지는 알리지 않는다.
 pub async fn rejected(
     State(st): State<Arc<McpLoginState>>,
@@ -539,6 +576,8 @@ pub fn routes(
         .delete("/mcp-logins/{provider}", disconnect)
         .put("/mcp-logins/{provider}/use", set_use)
         .get("/mcp-logins/devices/{operatorId}", device)
+        .get("/operator/mcp-logins", moved)
+        .post("/operator/mcp-logins/cleared", cleared)
         .post("/agent/mcp-tokens", give)
         .post("/agent/mcp-tokens/rejected", rejected)
         .map(|r| {

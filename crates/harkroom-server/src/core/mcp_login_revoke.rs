@@ -254,12 +254,16 @@ type Item = (
 /// 만료된 줄을 닫고, 보낼 때가 된 취소를 보낸다. 끝낸(취소됨·받아 주지 않음) 수를 준다.
 pub async fn run_due(ctx: &Ctx) -> Result<usize, StoreError> {
     let mut c = ctx.pool.acquire().await?;
-    sqlx::query(
+    let expired: Vec<(String, String)> = sqlx::query_as(
         "update mcp_login_revoke set state = 'expired', sealed = null, client_secret_sealed = null, ended_at = now() \
-          where state = 'wait' and expires_at <= now() - interval '5 minutes'",
+          where state = 'wait' and expires_at <= now() - interval '5 minutes' returning id::text, provider",
     )
-    .execute(&mut *c)
+    .fetch_all(&mut *c)
     .await?;
+    // 취소하지 못한 채 만료된 것은 화면에 없을 수 있어 여기에 남긴다.
+    for (id, provider) in &expired {
+        eprintln!("mcp login revoke {id}: {provider} token expired before it could be revoked");
+    }
     sqlx::query("delete from mcp_login_revoke where ended_at < now() - make_interval(days => $1) and expires_at < now()")
         .bind(KEEP_DAYS)
         .execute(&mut *c)

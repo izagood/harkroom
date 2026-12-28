@@ -335,23 +335,75 @@ pub fn stop_device(operator_id: &str, by: &str) {
     }
 }
 
-/// 이 도구를 서버 로그인으로 쓸지 정한다. 켤 때는 살아 있는 연결이 있어야 한다. 바뀐 것이 있으면 `Some(true)`, 연결이 없으면 `None`.
+/// 이 도구를 서버 로그인으로 쓸지 정한다. 바뀌었으면 참.
+///
+/// 연결보다 **먼저** 켤 수 있다 — 켜면 기기들이 옛 로그인을 지우고 알려 오고([`device_cleared`]), 연결이 없는 동안 토큰은 `Relogin` 으로 거절된다.
+/// 기기 로그인으로 저절로 돌아가지 않는다. 새로 켤 때마다 기기들에 다시 묻는다.
 pub async fn set_use(
     c: &mut PgConnection,
     owner: &str,
     provider: &str,
     on: bool,
-) -> Result<Option<bool>, StoreError> {
+) -> Result<bool, StoreError> {
     let q = if on {
-        if !matches!(store::live(c, owner, provider, true).await?, Some(l) if l.state == "ok") {
-            return Ok(None);
-        }
         "insert into mcp_login_use(owner_account_id, provider) values ($1::uuid, $2) on conflict do nothing"
     } else {
         "delete from mcp_login_use where owner_account_id = $1::uuid and provider = $2"
     };
-    let r = sqlx::query(q).bind(owner).bind(provider).execute(c).await?;
-    Ok(Some(r.rows_affected() > 0))
+    let r = sqlx::query(q)
+        .bind(owner)
+        .bind(provider)
+        .execute(&mut *c)
+        .await?;
+    let changed = r.rows_affected() > 0;
+    if changed {
+        sqlx::query(
+            "delete from mcp_login_device d using operator o \
+              where o.id = d.operator_id and o.owner_account_id = $1::uuid and d.provider = $2",
+        )
+        .bind(owner)
+        .bind(provider)
+        .execute(c)
+        .await?;
+    }
+    Ok(changed)
+}
+
+/// 기기에 주는 답 — 주인이 서버 로그인으로 쓰는 도구(`moved`)와 그중 이 기기가 아직 지웠다고 알리지 않은 것(`ask`).
+pub async fn moved_for(pool: &sqlx::PgPool, operator_id: &str) -> sqlx::Result<String> {
+    sqlx::query_scalar(
+        "select jsonb_build_object('moved', coalesce(jsonb_agg(u.provider order by u.provider), '[]'), \
+                'ask', coalesce(jsonb_agg(u.provider order by u.provider) filter (where not exists (select 1 from mcp_login_device d \
+                        where d.operator_id = o.id and d.provider = u.provider)), '[]'))::text \
+           from operator o join mcp_login_use u on u.owner_account_id = o.owner_account_id \
+          where o.id = $1::uuid and o.revoked_at is null",
+    )
+    .bind(operator_id)
+    .fetch_one(pool)
+    .await
+}
+
+/// 기기가 옛 로그인을 지웠다고 알렸다. `accepted` 가 비었으면 지울 것이 없었다. 주인이 그 도구를 서버 로그인으로 쓸 때만 적는다.
+/// 되풀이 온 「지울 것이 없었다」가 앞에서 적은 취소 결과를 지우지 않는다.
+pub async fn device_cleared(
+    pool: &sqlx::PgPool,
+    operator_id: &str,
+    provider: &str,
+    accepted: Option<bool>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "insert into mcp_login_device(operator_id, provider, accepted) \
+         select o.id, u.provider, $3 from operator o join mcp_login_use u on u.owner_account_id = o.owner_account_id and u.provider = $2 \
+          where o.id = $1::uuid and o.revoked_at is null \
+         on conflict (operator_id, provider) do update \
+            set accepted = coalesce(excluded.accepted, mcp_login_device.accepted), cleared_at = now()",
+    )
+    .bind(operator_id)
+    .bind(provider)
+    .bind(accepted)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// 켠 사람을 모두 비운다 — 도구마다 책임자가 다시 켜야 토큰이 나간다. 비운 수를 준다.

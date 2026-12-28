@@ -1,0 +1,172 @@
+//! 옛 로그인 치우기를 임시 폴더와 가짜 서버로 본다.
+use super::*;
+use crate::turn_mcp_tokens::{ServerManaged, managed_path};
+use std::path::PathBuf;
+
+type Calls = Arc<Mutex<Vec<(String, Option<String>)>>>;
+
+struct World {
+    dir: PathBuf,
+    gate: Arc<Gate>,
+    m: Mover,
+    calls: Calls,
+    answer: Arc<Mutex<Result<(u16, String), String>>>,
+}
+
+fn world(tag: &str, revoked: Option<bool>) -> World {
+    let dir = std::env::temp_dir().join(format!("hk-mcp-move-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("mcp")).unwrap();
+    let def = json!({"type": "http", "url": "https://mcp.slack.com/mcp"});
+    std::fs::write(
+        dir.join("mcp/a1.json"),
+        json!({"mcpServers": {"slack": def, "wiki": def}}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("mcp-oauth.json"),
+        json!({"slack": {"url": "https://mcp.slack.com/mcp", "accessToken": "OLD", "status": "ok"},
+               "wiki": {"accessToken": "W", "status": "ok"}})
+        .to_string(),
+    )
+    .unwrap();
+    let gate = Arc::new(Gate::default());
+    let oauth = Arc::new(McpOAuth::new(dir.join("mcp-oauth.json")));
+    let turn = Arc::new(TurnMcpTokens::new(
+        Arc::new(ServerManaged::load(managed_path(&dir))),
+        Box::new(|_| BTreeSet::new()),
+        Arc::clone(&oauth),
+        dir.join("mcp-servers.json"),
+        None,
+        dir.join("mcp"),
+    ));
+    let calls = Calls::default();
+    let answer = Arc::new(Mutex::new(Err("down".to_string())));
+    let (c, a) = (Arc::clone(&calls), Arc::clone(&answer));
+    let http: Http = Box::new(move |m, path, body| {
+        c.lock().unwrap().push((format!("{m} {path}"), body));
+        if m == "POST" {
+            return Ok((204, String::new()));
+        }
+        a.lock().unwrap().clone()
+    });
+    let m = Mover::new(
+        Arc::clone(&gate),
+        oauth,
+        turn,
+        http,
+        Box::new(move |_, _| revoked),
+    );
+    World {
+        dir,
+        gate,
+        m,
+        calls,
+        answer,
+    }
+}
+
+impl World {
+    fn say(&self, status: u16, moved: &[&str], ask: &[&str]) {
+        *self.answer.lock().unwrap() =
+            Ok((status, json!({"moved": moved, "ask": ask}).to_string()));
+    }
+    fn text(&self, f: &str) -> String {
+        std::fs::read_to_string(self.dir.join(f)).unwrap()
+    }
+    fn posts(&self) -> Vec<String> {
+        let c = self.calls.lock().unwrap();
+        c.iter().filter_map(|(_, b)| b.clone()).collect()
+    }
+}
+
+/// 답을 듣기 전과 옮긴 뒤에는 갱신을 멈추고, 이 길이 없는 서버에서는 지금처럼 갱신한다.
+#[test]
+fn refresh_waits_for_the_servers_word() {
+    let mut w = world("gate", Some(true));
+    assert!(w.gate.holds("slack") && w.gate.holds("jira") && !w.gate.holds("wiki"));
+    assert_eq!(w.m.tick(), EVERY);
+    assert!(w.gate.holds("slack"));
+    w.say(404, &[], &[]);
+    assert_eq!(w.m.tick(), EVERY_ABSENT);
+    assert!(!w.gate.holds("slack"));
+    w.say(200, &["slack"], &["slack"]);
+    w.m.tick();
+    assert!(w.gate.holds("slack") && !w.gate.holds("jira"));
+    // 장애와 알 수 없는 답은 앞의 판단을 바꾸지 않는다.
+    w.say(503, &[], &[]);
+    w.m.tick();
+    assert!(w.gate.holds("slack"));
+}
+
+#[test]
+fn the_old_login_and_the_address_go_and_the_server_is_told_once() {
+    let mut w = world("clear", Some(true));
+    w.say(200, &["slack"], &["slack"]);
+    w.m.tick();
+    assert!(!w.text("mcp-oauth.json").contains("OLD"));
+    assert!(w.text("mcp-oauth.json").contains("wiki"));
+    assert!(!w.text("mcp/a1.json").contains("slack\""));
+    assert!(w.text("mcp/a1.json").contains("wiki"));
+    let want = json!({"provider": "slack", "accepted": true}).to_string();
+    assert_eq!(w.posts(), [want]);
+    w.say(200, &["slack"], &[]);
+    w.m.tick();
+    assert_eq!(w.posts().len(), 1);
+    // 서버가 아직 모르면 지울 것이 없어도 다시 알린다.
+    w.say(200, &["slack"], &["slack"]);
+    w.m.tick();
+    assert_eq!(
+        w.posts()[1],
+        json!({"provider": "slack", "accepted": null}).to_string()
+    );
+}
+
+/// 공급자에 닿지 못하면 몇 번 더 해 본 뒤 지우고, 취소를 받았다고 하지 않는다.
+#[test]
+fn an_unreachable_provider_delays_but_does_not_keep_the_login() {
+    let mut w = world("late", None);
+    w.say(200, &["slack"], &["slack"]);
+    for _ in 1..REVOKE_TRIES {
+        w.m.tick();
+        assert!(w.text("mcp-oauth.json").contains("OLD"));
+        assert!(w.posts().is_empty());
+    }
+    w.m.tick();
+    assert!(!w.text("mcp-oauth.json").contains("OLD"));
+    assert_eq!(
+        w.posts(),
+        [json!({"provider": "slack", "accepted": false}).to_string()]
+    );
+}
+
+/// 목록 파일이 없는 것과 못 읽는 것은 다르다 — 못 읽으면 서버가 아니라고 할 때까지 맡은 것으로 본다.
+#[test]
+fn an_unreadable_list_counts_as_managed() {
+    let w = world("unread", None);
+    let p = managed_path(&w.dir);
+    assert!(!ServerManaged::load(p.clone()).has("a1", "slack"));
+    std::fs::write(&p, "{broken").unwrap();
+    let m = ServerManaged::load(p);
+    assert!(m.has("a1", "slack") && m.has("a1", "jira") && !m.has("a1", "wiki"));
+}
+
+/// 멈춘 이름은 만료가 가까워도 공급자에 갱신을 보내지 않는다.
+#[test]
+fn a_held_name_is_not_refreshed() {
+    let w = world("held", None);
+    let p = w.dir.join("held.json");
+    let soon = crate::runners::now_ms() as f64 + 60_000.0;
+    std::fs::write(
+        &p,
+        json!({"slack": {"url": "u", "accessToken": "OLD", "refreshToken": "R", "status": "ok",
+                         "tokenEndpoint": "http://127.0.0.1:1/t", "expiresAt": soon}})
+        .to_string(),
+    )
+    .unwrap();
+    let before = std::fs::read_to_string(&p).unwrap();
+    let o = McpOAuth::new(p.clone());
+    o.set_held(Box::new(|_| true));
+    assert!(o.refresh_due().unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), before);
+}

@@ -729,7 +729,7 @@ async fn the_route_takes_only_an_agent_through_its_device() {
 }
 
 #[tokio::test]
-async fn choosing_the_server_login_needs_a_login_and_draining_ends_everything() {
+async fn choosing_the_server_login_and_draining_ends_everything() {
     let Some(w) = world(false).await else { return };
     let pool = &w.ctx.pool;
     let path = "/mcp-logins/slack/use";
@@ -738,12 +738,64 @@ async fn choosing_the_server_login_needs_a_login_and_draining_ends_everything() 
         assert_eq!(s, StatusCode::NO_CONTENT);
         assert_eq!(count(pool, "mcp_login_use").await, left);
     }
-    let (s, _) = w.req(Method::PUT, path, "sa", json!({ "on": true })).await;
-    assert_eq!(s, StatusCode::CONFLICT);
+    // 연결보다 먼저 켤 수 있다. 연결이 없는 동안은 기기 로그인으로 돌아가지 않고 거절된다.
+    let mut tx = pool.begin().await.unwrap();
+    revoke::end_login(&mut tx, OWNER, "slack", "disconnect")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(w.give().await.unwrap_err(), Denial::Relogin);
     assert_eq!(hand::drain(&w.ctx).await.unwrap(), 2);
     assert_eq!(w.give().await.unwrap_err(), Denial::NotEnabled);
     revoke::run_due(&w.ctx).await.unwrap();
     assert_eq!(hand::drain(&w.ctx).await.unwrap(), 0);
+}
+
+/// 기기는 자기 주인이 옮긴 도구만 듣고, 지웠다고 알리면 다시 묻지 않는다. 새로 켜면 처음부터 다시 묻는다.
+#[tokio::test]
+async fn a_device_is_asked_until_it_says_the_old_login_is_gone() {
+    let Some(w) = world(false).await else { return };
+    let (ask, done) = ("/operator/mcp-logins", "/operator/mcp-logins/cleared");
+    let asked = || async { w.req(Method::GET, ask, "hkop_t", Value::Null).await };
+    let list = || async { w.req(Method::GET, "/mcp-logins", "so", Value::Null).await.1 };
+    let (s, _) = w.req(Method::GET, ask, "so", Value::Null).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        asked().await.1,
+        json!({ "moved": ["slack"], "ask": ["slack"] })
+    );
+    for (body, accepted) in [
+        (
+            json!({ "provider": "slack", "accepted": true }),
+            json!(true),
+        ),
+        (
+            json!({ "provider": "slack", "accepted": null }),
+            json!(true),
+        ),
+        (json!({ "provider": "jira", "accepted": true }), json!(true)),
+    ] {
+        let (s, _) = w.req(Method::POST, done, "hkop_t", body).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        let c = list().await["cleared"].clone();
+        assert_eq!(c.as_array().unwrap().len(), 1, "{c}");
+        assert_eq!(
+            (&c[0]["operatorId"], &c[0]["accepted"]),
+            (&json!(DEVICE), &accepted)
+        );
+    }
+    let (s, _) = w
+        .req(Method::POST, done, "hkop_t", json!({ "provider": "wiki" }))
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert_eq!(asked().await.1, json!({ "moved": ["slack"], "ask": [] }));
+    let path = "/mcp-logins/slack/use";
+    w.req(Method::PUT, path, "so", json!({ "on": true })).await;
+    assert_eq!(asked().await.1["ask"], json!([]));
+    w.req(Method::PUT, path, "so", json!({ "on": false })).await;
+    assert_eq!(asked().await.1, json!({ "moved": [], "ask": [] }));
+    w.req(Method::PUT, path, "so", json!({ "on": true })).await;
+    assert_eq!(asked().await.1["ask"], json!(["slack"]));
 }
 
 /// 켤 때 보는 권한 목록만 가진 역할로 — 목록이 모자라면 서버는 켜졌다고 하고 토큰은 못 준다.
@@ -789,6 +841,10 @@ async fn the_listed_privileges_are_enough() {
     hand::owner_changed(&mut tx, AGENT).await.unwrap();
     hand::set_use(&mut tx, OWNER, "slack", true).await.unwrap();
     hand::device_view(&mut tx, DEVICE, true).await.unwrap();
+    hand::device_cleared(pool, DEVICE, "slack", None)
+        .await
+        .unwrap();
+    hand::moved_for(pool, DEVICE).await.unwrap();
     assert_eq!(revoke::queue_device(&mut tx, DEVICE).await.unwrap(), 1);
     tx.commit().await.unwrap();
     hand::drain(&w.ctx).await.unwrap();
