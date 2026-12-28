@@ -6,13 +6,14 @@
 //!   정해 둔 낱말만, `rules` 는 지금 표에 있는 줄 이름만 적는다(모르는 이름은 수만 센다) — 남이 무엇을 보내도 그 글자는 남지 않는다.
 //! - 걸린 줄이 있거나 묻는 답은 한 건에 한 줄([`KIND_LOOK`])이다. 걸린 것 없는 `clear`·`unread` 는 아주 많아 [`REST_BATCH`] 건을 모아 한
 //!   줄([`KIND_LOOK_REST`])로 적는다 — 서버가 다시 뜨면 모으던 것(많아야 그만큼)은 사라진다.
-//! - 끄기: `HARKROOM_COMMAND_LOOK=off` 면 표가 404 라 오퍼레이터가 10분 안에 보내기를 멈춘다. 받은 것도 적지 않는다.
+//! - 스위치 [`switches::COMMAND_LOOK`](기본 꺼짐)이 `on` 일 때만 적는다. 꺼져 있으면 표가 404 라 오퍼레이터가 10분 안에 보내기를 멈추고, 받은 것도 적지 않는다.
 //! - 읽는 법은 `docs/work-model.md`.
 use super::grant_reads::through_operator;
 use super::hard_to_undo::{TABLE_JSON, table};
 use super::measure::{self, Event};
 use super::merge_approval_peek::{sha256_hex, str_len_ok};
 use super::msg_read::is_uuid;
+use super::switches;
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_err};
 use axum::extract::{RawQuery, Request, State};
@@ -44,10 +45,7 @@ const LEASE_SQL: &str = "select l.channel_id::text, l.thread_root_id::text from 
         and l.expires_at > now() and l.ended_at is null";
 
 fn on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        !std::env::var("HARKROOM_COMMAND_LOOK").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"))
-    })
+    switches::read(&switches::COMMAND_LOOK) == "on"
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
