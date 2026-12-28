@@ -341,8 +341,14 @@ async fn retry_once_then_exhausted() {
     assert_eq!(once.load(Ordering::SeqCst), 1);
 }
 
+/// (사람, 채널) 조합.
+type Pairs = &'static [(&'static str, &'static str)];
+/// 에이전트마다 정할 수 있는 조합.
+type Table = &'static [(&'static str, Pairs)];
+
 /// 누가 카드를 정할 수 있나 — 에이전트 일곱(범위 넷·스위치 끔 둘·꺼짐) × 사람 일곱 × 채널 넷(공개·비공개·DM·없음)의 답을 모두 본다.
 /// 소유자는 언제나 소유자로 정하고, 그 밖에는 아래 `open` 에 적은 조합만 정한다(적지 않은 조합은 거절이다).
+/// 단계별 결정 스위치(`HARKROOM_DECIDE_STAGE`)가 꺼졌을 때의 규칙이다 — 켰을 때는 `tests/decide_stage.rs` 가 본다.
 #[tokio::test]
 async fn decides_by_scope_actor_and_channel() {
     let Some(url) = db_url() else { return };
@@ -453,9 +459,9 @@ async fn decides_by_scope_actor_and_channel() {
     }
 
     // 소유자가 아닌데 정할 수 있는 조합 전부(에이전트, 사람, 채널).
-    const LIST: &[(&str, &str)] = &[("listed", "public"), ("listed", "dm")];
-    const CHANNEL: &[(&str, &str)] = &[("member", "public"), ("member", "private")];
-    const COMMUNITY: &[(&str, &str)] = &[
+    const LIST: Pairs = &[("listed", "public"), ("listed", "dm")];
+    const CHANNEL: Pairs = &[("member", "public"), ("member", "private")];
+    const COMMUNITY: Pairs = &[
         ("member", "public"),
         ("member", "private"),
         ("member", "dm"),
@@ -463,15 +469,15 @@ async fn decides_by_scope_actor_and_channel() {
         ("listed", "public"),
         ("listed", "dm"),
     ];
-    const GUEST: &[(&str, &str)] = &[("guest", "public"), ("guest", "private")];
-    let open: &[(&str, &[(&str, &str)])] = &[
+    const GUEST: Pairs = &[("guest", "public"), ("guest", "private")];
+    let open: Table = &[
         ("a-list", LIST),
         ("a-channel", CHANNEL),
         ("a-community", COMMUNITY),
     ];
     let normal = Checks::default();
     // 검사 하나를 끄면 더 열리는 조합 — 그 검사가 실제로 막고 있던 것이다.
-    let variants: [(&str, Checks, &[(&str, &[(&str, &str)])]); 4] = [
+    let variants: [(&str, Checks, Table); 4] = [
         ("그대로", normal, &[]),
         (
             "범위 검사 끔",
@@ -506,7 +512,7 @@ async fn decides_by_scope_actor_and_channel() {
             &[("a-switch", COMMUNITY), ("a-listswitch", LIST)],
         ),
     ];
-    let has = |table: &[(&str, &[(&str, &str)])], agent: &str, actor: &str, channel: &str| {
+    let has = |table: Table, agent: &str, actor: &str, channel: &str| {
         table
             .iter()
             .any(|(a, pairs)| *a == agent && pairs.contains(&(actor, channel)))
