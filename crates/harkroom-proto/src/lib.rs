@@ -425,6 +425,15 @@ pub mod p2 {
                 skip_serializing_if = "Option::is_none"
             )]
             account_pools_complete: Option<Vec<String>>,
+            /// **사람이 이 기기에서 지운** 풀 이름(서버 하네스 이름마다). `accountPools` 에서 빠진 것과 다르다 — 빠진 것은 잠시 못 읽은
+            /// 것일 수 있어 서버가 아무것도 지우지 않지만, 여기 든 풀은 이 기기의 「있음」을 거두고 다른 기기에도 없으면 에이전트
+            /// 할당까지 지운다. 옛 오퍼레이터는 싣지 않고, 옛 서버는 모르는 칸을 버린다. `Box` 는 `accountPoolSizes` 와 같은 까닭이다.
+            #[serde(
+                default,
+                rename = "accountPoolsRemoved",
+                skip_serializing_if = "Option::is_none"
+            )]
+            account_pools_removed: Option<Box<std::collections::BTreeMap<String, Vec<String>>>>,
             /// 이 기기의 러너가 **턴마다 풀 계정을 바꿔 가며** 돌릴 줄 아는 하네스(서버 하네스 이름, C1b). 서버는 여기 든 하네스의
             /// 풀 줄만 이 기기에 「있음」으로 친다(C2) — 옛 러너는 codex 풀을 받아도 `active.json` 계정 하나로만 돈다.
             /// 옛 오퍼레이터는 싣지 않고(= claude-code 만), 옛 서버는 모르는 칸을 버린다.
@@ -547,6 +556,9 @@ pub mod p2 {
             /// hello 의 `accountPoolsComplete` 와 같다. 옛 오퍼레이터는 싣지 않는다.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             account_pools_complete: Option<Vec<String>>,
+            /// hello 의 `accountPoolsRemoved` 와 같다. 옛 오퍼레이터는 싣지 않는다.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            account_pools_removed: Option<std::collections::BTreeMap<String, Vec<String>>>,
         },
         /// 쥔 임대를 묶어서 민다(I2b). `held` 의 횟수는 잡을 때 받은 값 그대로다. 답은 `work.renewed`.
         #[serde(rename = "work.renew", rename_all = "camelCase")]
@@ -1031,6 +1043,7 @@ mod tests {
             .into(),
             account_pool_sizes: None,
             account_pools_complete: None,
+            account_pools_removed: None,
         };
         let v = serde_json::to_value(&f).unwrap();
         assert_eq!(
@@ -1063,6 +1076,7 @@ mod tests {
             account_pools: [("claude-code".to_string(), vec!["team".to_string()])].into(),
             account_pool_sizes: Some(sizes),
             account_pools_complete: Some(vec!["claude-code".into()]),
+            account_pools_removed: None,
         };
         let v = serde_json::to_value(&f).unwrap();
         assert_eq!(
@@ -1081,6 +1095,7 @@ mod tests {
             OperatorToServerFrame::AccountPools {
                 account_pool_sizes: None,
                 account_pools_complete: None,
+                account_pools_removed: None,
                 ..
             }
         ));

@@ -12,8 +12,10 @@
 //!   오퍼레이터 id 는 지금처럼 그 오퍼레이터의 주인·관리자에게만 나간다([`super::exec_credential`]).
 //! - 오퍼레이터는 **제 줄만** 세운다: 줄의 `operator_id` 는 인증된 연결의 오퍼레이터 id 이고, 폐기된 오퍼레이터에는 세우지 않는다.
 //!   만든 사람은 그 오퍼레이터의 주인으로 적는다. 한 오퍼레이터의 풀 줄은 [`MAX_OPERATOR_POOL_ROWS`] 개까지다.
-//! - **지우지 않는다.** 올린 목록에서 빠진 풀의 줄은 남는다 — 지우면 허용 목록에서도 같이 빠져 에이전트가 막힌다. 기기에
-//!   없는 풀은 턴 길에서 오퍼레이터가 받지 않는다(`combo_pool_unknown`). 줄은 주인·관리자가 지운다.
+//! - **목록에서 빠진 것만으로는 지우지 않는다.** 잠시 못 읽은 것일 수 있고, 지우면 허용 목록에서도 같이 빠져 에이전트가 막힌다.
+//!   기기에 없는 풀은 턴 길에서 오퍼레이터가 받지 않는다(`combo_pool_unknown`).
+//! - **사람이 기기에서 지운 풀**은 오퍼레이터가 `accountPoolsRemoved` 에 따로 싣는다([`forget_removed`]). 그 기기의 있음 줄을 거두고,
+//!   폐기되지 않은 다른 기기에 하나도 남지 않을 때만 풀 줄을 지운다(에이전트 할당이 같이 빠진다). 꺼져 있는 기기도 있는 것으로 센다.
 //! - 옛 오퍼레이터는 `accountPools` 를 싣지 않는다 — 아무 줄도 세우지 않는다(손으로 만든 줄은 그대로다).
 //! - **턴마다 풀 계정을 돌릴 줄 아는 하네스만 받는다(C2).** claude-code 는 옛 기기도 받는다([`LEGACY_POOL_TURN_HARNESSES`]).
 //!   그 밖(codex)은 hello `poolHarnesses` 에 그 하네스를 실은 기기의 보고만 받는다 — 옛 기기는 codex 풀 이름을 올려도(CR4 부터
@@ -250,7 +252,27 @@ pub fn reported_pools(frame: &Map<String, Value>) -> Vec<(String, String)> {
 
 /// `accountPools` → (하네스, 풀 이름) 목록 — `harnesses` 안의 하네스만. 모양이 틀린 것은 그 조각만 버린다.
 pub fn reported_pools_for(frame: &Map<String, Value>, harnesses: &[&str]) -> Vec<(String, String)> {
-    let Some(by_harness) = frame.get("accountPools").and_then(Value::as_object) else {
+    names_in(frame, "accountPools", harnesses)
+}
+
+/// 사람이 그 기기에서 지운 풀(`accountPoolsRemoved`) → (하네스, 풀 이름). 거르는 법은 [`reported_pools_for`] 와 같다.
+/// 같은 프레임이 「있음」으로도 올린 이름은 뺀다 — 지우지 않는 쪽으로 읽는다.
+pub fn removed_pools_for(frame: &Map<String, Value>, harnesses: &[&str]) -> Vec<(String, String)> {
+    let raw_has = |h: &str, n: &str| {
+        frame
+            .get("accountPools")
+            .and_then(|p| p.get(h))
+            .and_then(Value::as_array)
+            .is_some_and(|l| l.iter().any(|v| v.as_str() == Some(n)))
+    };
+    names_in(frame, "accountPoolsRemoved", harnesses)
+        .into_iter()
+        .filter(|(h, n)| !raw_has(h, n))
+        .collect()
+}
+
+fn names_in(frame: &Map<String, Value>, key: &str, harnesses: &[&str]) -> Vec<(String, String)> {
+    let Some(by_harness) = frame.get(key).and_then(Value::as_object) else {
         return vec![];
     };
     let mut out: Vec<(String, String)> = vec![];
@@ -332,6 +354,151 @@ pub async fn record_sized(
     Ok(made)
 }
 
+/// 지운 풀을 거두는 데 더 쓰는 권한 — 마이그레이션 205·238 의 GRANT 목록에 있다. 없으면 거두기만 꺼진다(줄 세우기는 그대로).
+pub const POOL_FORGET_PRIVILEGES: &[(&str, &str)] = &[
+    ("exec_credential", "DELETE"),
+    // `for update` 에 필요한 칸 권한 — 이름 바꾸기가 이미 쓰는 것이다(표 전체 UPDATE 는 주지 않는다).
+    ("exec_credential.name", "UPDATE"),
+    ("credential_presence", "SELECT"),
+    ("credential_presence", "DELETE"),
+    ("agent_exec_credential", "SELECT"),
+    ("agent_exec_credential", "UPDATE"),
+];
+
+/// 그 기기(`$1`)의 있음 줄이 선 (하네스 `$2`, 이름 `$3`) 풀 줄. 기기 주인 = 줄 주인이고 기기가 폐기되지 않았을 때만.
+pub const REMOVED_ROW_SQL: &str = "select c.id::text from exec_credential c \
+       join operator o on o.id = $1::uuid and o.revoked_at is null and o.owner_account_id = c.owner_account_id \
+       join credential_presence p on p.credential_id = c.id and p.operator_id = o.id \
+      where c.kind = 'pool' and c.pool_harness = $2::text and c.pool_name = $3::text";
+
+/// 있음 줄을 새로 세우려는 다른 기기(FK 가 이 줄을 잡는다)와 겹치지 않게 풀 줄을 잠근다.
+const REMOVED_LOCK_SQL: &str =
+    "select id::text from exec_credential where id = $1::uuid and kind = 'pool' for update";
+
+const PRESENCE_DELETE_SQL: &str =
+    "delete from credential_presence where credential_id = $1::uuid and operator_id = $2::uuid";
+
+/// 폐기되지 않은 어느 기기에도 없을 때만 지운다. 켜져 있는지는 보지 않는다 — 꺼진 기기의 풀은 지운 것이 아니다.
+pub const ORPHAN_DELETE_SQL: &str = "delete from exec_credential c where c.id = $1::uuid and c.kind = 'pool' \
+        and not exists (select 1 from credential_presence p join operator o on o.id = p.operator_id \
+                         where p.credential_id = c.id and o.revoked_at is null)";
+
+/// 거둔 풀 하나.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Forgotten {
+    pub credential_id: String,
+    /// 다른 기기에도 없어 풀 줄(과 에이전트 할당)까지 지웠나.
+    pub deleted: bool,
+    /// 이 풀을 목록에 두었던 에이전트.
+    pub agents: Vec<String>,
+}
+
+/// 사람이 그 기기에서 지운 풀을 거둔다. 그 기기의 있음 줄이 없으면 아무것도 하지 않는다 — 같은 보고가 되풀이돼도, 나중에 다른
+/// 기기에 같은 이름의 풀이 생겨도 그 줄을 건드리지 않는다.
+pub async fn forget_removed(
+    pool: &PgPool,
+    operator_id: &str,
+    removed: &[(String, String)],
+) -> Result<Vec<Forgotten>, sqlx::Error> {
+    use super::exec_credential::{ALLOW_LOCK_SQL, DEFAULT_OF_SQL};
+    let mut out = vec![];
+    if !super::msg_read::is_uuid(operator_id) {
+        return Ok(out);
+    }
+    for (harness, name) in removed {
+        let Some(id): Option<String> = sqlx::query_scalar(REMOVED_ROW_SQL)
+            .bind(operator_id)
+            .bind(harness)
+            .bind(name)
+            .fetch_optional(pool)
+            .await?
+        else {
+            continue;
+        };
+        let agents = super::exec_credential_push::agents_of(pool, std::slice::from_ref(&id)).await;
+        let mut tx = pool.begin().await?;
+        // 잠그는 순서는 사람이 줄을 지우는 길(`exec_credential::delete_credential`)과 같다 — 에이전트 목록 먼저, 풀 줄 다음.
+        let defaults: Vec<String> = sqlx::query_scalar(DEFAULT_OF_SQL)
+            .bind(&id)
+            .fetch_all(&mut *tx)
+            .await?;
+        for a in &defaults {
+            sqlx::query(ALLOW_LOCK_SQL)
+                .bind(a)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query(REMOVED_LOCK_SQL)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        let gone = sqlx::query(PRESENCE_DELETE_SQL)
+            .bind(&id)
+            .bind(operator_id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        if gone == 0 {
+            tx.rollback().await?;
+            continue;
+        }
+        let deleted = sqlx::query(ORPHAN_DELETE_SQL)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+            > 0;
+        if deleted {
+            for a in &defaults {
+                sqlx::query(super::device_allow::REMOVE_PROMOTE_SQL)
+                    .bind(a)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        tx.commit().await?;
+        out.push(Forgotten {
+            credential_id: id,
+            deleted,
+            agents,
+        });
+    }
+    Ok(out)
+}
+
+/// 거둔 뒤 — 감사 줄을 남기고, 그 풀을 쓰던 에이전트의 정의를 기기에 다시 보낸다.
+async fn forget_and_tell(write: &PgPool, operator_id: &str, removed: &[(String, String)]) {
+    let done = match forget_removed(write, operator_id, removed).await {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!(
+                "core: removed pool cleanup failed ({})",
+                crate::db_trace::kind(&e)
+            );
+            return;
+        }
+    };
+    for f in done {
+        record_audit(
+            write,
+            AuditEntry {
+                action: "exec.credential.removed_on_device",
+                actor_id: None,
+                actor_handle: None,
+                target: Some(&f.credential_id),
+                ip: None,
+                detail: json!({ "kind": "pool", "operatorId": operator_id, "deleted": f.deleted,
+                    "agents": f.agents }),
+            },
+        )
+        .await;
+        if !f.agents.is_empty() {
+            let only = (!f.deleted).then(|| operator_id.to_owned());
+            super::agent_disable::spawn_push_lines(write, f.agents, only);
+        }
+    }
+}
+
 /// 일꾼을 띄운다 — 허브의 hello·`account.pools` 프레임을 받아 적는다. 권한이 없으면 이 기능만 끈다.
 pub fn spawn(write: PgPool, hub: OperatorHub) {
     let mut frames = hub.subscribe_frames();
@@ -347,6 +514,17 @@ pub fn spawn(write: PgPool, hub: OperatorHub) {
                 return;
             }
         }
+        let forget = match crate::write::missing_in(&write, POOL_FORGET_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("core: removed pool cleanup off (missing {})", m.join(", "));
+                false
+            }
+            Err(_) => {
+                eprintln!("core: removed pool cleanup off (privilege check failed)");
+                false
+            }
+        };
         let mut seen: HashMap<String, Instant> = HashMap::new();
         // 연결마다 마지막 hello 의 `poolHarnesses`(C2) — `account.pools` 다시 올림에는 그 칸이 없다. 없으면 옛 기본만.
         let mut caps: HashMap<String, Vec<&'static str>> = HashMap::new();
@@ -372,6 +550,10 @@ pub fn spawn(write: PgPool, hub: OperatorHub) {
             } else {
                 turn_pool_harnesses(caps.get(&operator_id).map(Vec::as_slice))
             };
+            if forget {
+                let removed = removed_pools_for(&frame, &harnesses);
+                forget_and_tell(&write, &operator_id, &removed).await;
+            }
             let pools = reported_pools_for(&frame, &harnesses);
             if pools.is_empty() {
                 continue;
@@ -559,6 +741,25 @@ mod tests {
         assert!(PRESENCE_UPSERT_SQL.contains("o.id = $1::uuid and o.revoked_at is null"));
         assert!(PRESENCE_UPSERT_SQL.contains("$4::int, $5::int"));
         assert!(PRESENCE_UPSERT_SQL.contains("seen_at = now()"));
+    }
+
+    #[test]
+    fn removed_pools_are_read_only_from_their_own_field() {
+        // 목록에서 빠진 것은 지운 것이 아니다.
+        let f = frame(
+            json!({"type": "account.pools", "accountPools": {"claude-code": []},
+            "accountPoolsComplete": ["claude-code"]}),
+        );
+        assert!(removed_pools_for(&f, &["claude-code"]).is_empty());
+        // 틀린 이름·못 돌리는 하네스·같은 프레임에 있다고 한 이름은 뺀다.
+        let f = frame(
+            json!({"type": "account.pools", "accountPools": {"claude-code": ["back"]},
+            "accountPoolsRemoved": {"claude-code": ["gone", "back", "../x", 3], "codex": ["cx"]}}),
+        );
+        assert_eq!(
+            removed_pools_for(&f, &["claude-code"]),
+            vec![("claude-code".to_string(), "gone".to_string())]
+        );
     }
 
     #[test]

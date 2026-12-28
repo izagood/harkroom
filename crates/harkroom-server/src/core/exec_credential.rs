@@ -744,7 +744,7 @@ pub const ALLOW_REMOVE_SQL: &str = concat!(
 );
 
 /// 그 자격 줄(`$1`)이 기본인 에이전트 — id 순(잠금 순서).
-const DEFAULT_OF_SQL: &str = "select agent_id::text from agent_exec_credential \
+pub(super) const DEFAULT_OF_SQL: &str = "select agent_id::text from agent_exec_credential \
       where credential_id = $1::uuid and is_default order by agent_id::text";
 
 /// 기본 정하기 ① — 지금 기본을 내린다. 새 기본(`$3`)이 허용 목록에 있을 때만.

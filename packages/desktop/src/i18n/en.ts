@@ -4624,7 +4624,7 @@ export const en = {
   'claudeAccounts.removeDialog.poolTitle': "Remove connection {pool}?",
   'claudeAccounts.removeDialog.accountDetailInPool': '{label} in connection {pool}. Its saved sign-in is deleted and you would have to sign in again.',
   'claudeAccounts.removeDialog.accountDetail': '{label}. Its saved sign-in is deleted and you would have to sign in again.',
-  'claudeAccounts.removeDialog.poolDetail': 'Every account in it and their saved sign-ins are deleted.',
+  'claudeAccounts.removeDialog.poolDetail': 'Every account in it and their saved sign-ins are deleted. If no other device has this connection, it is also removed from the agents that use it.',
   'claudeAccounts.removeDialog.remove': 'Remove',
   'claudeAccounts.removeDialog.removePool': "Remove connection",
   'claudeAccounts.removeDialog.keep': 'Keep',
