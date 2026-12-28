@@ -6,22 +6,19 @@
 //! - 러너의 거절 보고(`mcp.authRejected`): [`on_rejected`] 가 상태를 고치고, 새 토큰을 받았으면 넣는다.
 //! - 1분마다 만료가 가까운 것을 refresh 하고 새 토큰을 넣는다(턴이 없어도 돈다 — 긴 턴 도중 만료되지 않게).
 use crate::bridge::{McpRejected, McpRejectedHook};
-use crate::mcp_config::rewrite_mcp_config_tokens;
+use crate::mcp_config::{config_lock, rewrite_mcp_config_tokens};
 use crate::mcp_oauth::{McpOAuth, RejectOutcome};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const REFRESH_EVERY: Duration = Duration::from_secs(60);
 
-/// 러너 설정에 넣는 일은 한 번에 하나 — 「아직 지금 토큰인가」와 쓰기 사이에 새 인증의 쓰기가 끼면 옛 토큰이 남는다.
-static PUSHING: Mutex<()> = Mutex::new(());
-
 /// 토큰 값은 찍지 않는다 — 이름과 고친 파일 수만. 받은 뒤 재인증·지움으로 바뀐 토큰은 넣지 않는다.
 fn push(oauth: &McpOAuth, dir: &std::path::Path, mut updates: BTreeMap<String, (String, String)>) {
-    let _g = PUSHING.lock().unwrap_or_else(|p| p.into_inner());
+    let _g = config_lock();
     updates.retain(|name, (_, token)| oauth.is_current(name, token));
     if updates.is_empty() {
         return;

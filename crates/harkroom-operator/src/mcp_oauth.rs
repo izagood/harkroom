@@ -1149,21 +1149,22 @@ impl McpOAuth {
                 continue;
             }
             let live = if self.due(rec) {
+                // 기다리는 사이 다시 인증했으면 그 토큰을 쓴다 — 이 정의(url·클라이언트)의 것일 때만.
                 match self.refresh_one(name, rec, false)? {
                     Refresh::Usable(r) => Some(r),
                     Refresh::Unusable => None,
-                    // 사람이 막 재인증했으면 그 토큰을 쓴다 — 이 정의(url·클라이언트)의 것일 때만.
-                    Refresh::Superseded => self.record(name)?.filter(|r| {
-                        let s = |k: &str| r.get(k).and_then(Value::as_str);
-                        s("status") == Some("ok")
-                            && s("url") == Some(url)
-                            && def
-                                .client_id
-                                .as_deref()
-                                .filter(|c| !c.is_empty())
-                                .is_none_or(|c| s("clientId") == Some(c))
-                    }),
+                    Refresh::Superseded => self.record(name)?,
                 }
+                .filter(|r| {
+                    let s = |k: &str| r.get(k).and_then(Value::as_str);
+                    s("status") == Some("ok")
+                        && s("url") == Some(url)
+                        && def
+                            .client_id
+                            .as_deref()
+                            .filter(|c| !c.is_empty())
+                            .is_none_or(|c| s("clientId") == Some(c))
+                })
             } else {
                 Some(rec.clone())
             };
@@ -1903,6 +1904,40 @@ mod tests {
                 check("스폰");
                 let _ = std::fs::remove_dir_all(store.parent().unwrap().parent().unwrap());
             }
+        }
+    }
+
+    /// 앞선 갱신을 기다리는 사이 다른 주소·다른 클라이언트로 다시 인증했으면 그 토큰을 이 정의에 싣지 않는다.
+    #[test]
+    fn token_of_another_definition_is_not_used_after_waiting() {
+        for (key, other) in [("url", "https://x/mcp"), ("clientId", "c2"), ("", "")] {
+            let (store, o) = seeded(&format!("wait{key}"), base_rec(1, 60_000.0));
+            let gate = o
+                .refreshing
+                .lock()
+                .unwrap()
+                .entry("s".into())
+                .or_default()
+                .clone();
+            let held = gate.lock().unwrap();
+            let t = std::thread::scope(|sc| {
+                let h = sc.spawn(|| o.tokens_for(&defs("https://m/mcp", Some("c1"))).unwrap());
+                std::thread::sleep(Duration::from_millis(200));
+                let mut r = base_rec(1, 3_600_000.0);
+                r["accessToken"] = json!("REAUTH");
+                if !key.is_empty() {
+                    r[key] = json!(other);
+                }
+                o.update(|s| {
+                    s.insert("s".into(), r);
+                })
+                .unwrap();
+                drop(held);
+                h.join().unwrap()
+            });
+            let want = key.is_empty().then_some("REAUTH");
+            assert_eq!(t.tokens.get("s").map(String::as_str), want, "{key}");
+            let _ = std::fs::remove_dir_all(store.parent().unwrap().parent().unwrap());
         }
     }
 
