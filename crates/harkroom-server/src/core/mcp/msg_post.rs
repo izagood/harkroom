@@ -486,8 +486,8 @@ fn runner_notice(n: &NoticeArgs, agent: &str) -> (String, Value) {
             let handle = notice_handle(n.handle.as_deref());
             let pending = n.pending.unwrap_or(1).clamp(1, NOTICE_MAX_PENDING);
             let body = format!(
-                "(지금 {} 이(가) 직접 조종 중입니다 — 이 멘션은 대기 {pending}건째입니다. 조종이 끝나면 처리합니다: 터미널에서 AI 도구를 종료하거나, Agents 탭에서 「조종 끝내기」)",
-                handle.unwrap_or("소유자")
+                "(지금 {} 이(가) 직접 조종 중입니다 — 이 멘션은 대기 {pending}건째입니다. 조종이 끝나면 처리합니다: 터미널에서 AI 도구를 종료하거나, 에이전트 화면에서 「조종 끝내기」)",
+                handle.unwrap_or("책임자")
             );
             let i18n = match handle {
                 Some(h) => serde_json::json!({ "key": "system.runner.controlled", "args": { "agentId": clip(agent), "handle": clip(h), "pending": pending } }),
@@ -3431,10 +3431,10 @@ mod tests {
             i,
             json!({ "key": "system.runner.controlled", "args": { "agentId": R, "handle": "bob.x-1", "pending": 3 } })
         );
-        // HANDLE_RE 밖이면 「소유자」 + controlledByOwner, pending 없으면 1.
+        // HANDLE_RE 밖이면 「책임자」 + controlledByOwner, pending 없으면 1.
         let (b, i) = runner_notice(&n("controlled", Some("bad handle"), None), R);
         assert!(
-            b.contains("지금 소유자 이(가)") && b.contains("대기 1건째"),
+            b.contains("지금 책임자 이(가)") && b.contains("대기 1건째"),
             "{b}"
         );
         assert_eq!(
