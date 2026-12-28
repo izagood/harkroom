@@ -4082,6 +4082,23 @@ async fn main() {
             ),
         }
     }
+    // 비밀 허락이 멈추면 비밀 주인에게 DM 카드 — 글 경로·DM 칸·카드 고치기 칸이 다 있을 때만. 없으면 정지는 알림 없이 된다.
+    if let Some(w) = &post_write {
+        use harkroom_server::core::{decide_owner_notice as on, grant_pause as gp};
+        let need = [on::OWNER_NOTICE_PRIVILEGES, gp::PAUSE_NOTICE_PRIVILEGES].concat();
+        match write::missing_in(w, &need, &[]).await {
+            Ok(m) if m.is_empty() => gp::enable(harkroom_server::core::msg_post::PostState {
+                read: state.pool.clone(),
+                write: w.clone(),
+                implicit_ok,
+            }),
+            Ok(m) => eprintln!("front: grant pause notice off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: grant pause notice off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // SW3 — 스위치 시험(`switch.trial` + 판정 루프). 장치 스위치(`HARKROOM_SWITCH_TRIAL=on`, 기본 꺼짐)가 켜져 있고 글 경로와
     // 시험 장치의 권한이 다 있을 때만. 없으면 도구는 거절만 하고 루프는 뜨지 않는다 — 스위치 읽기는 그대로다.
     let switch_trial_write = {
@@ -5651,6 +5668,18 @@ async fn main() {
             core_routes.router = core_routes.router.merge(sg.router);
             core_routes.http.extend(sg.http);
             core_routes.sockets.extend(sg.sockets);
+        }
+        {
+            let gp = harkroom_server::core::grant_pause_read::routes(
+                harkroom_server::core::grant_pause_read::PausedState {
+                    read: state.pool.clone(),
+                },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(gp.router);
+            core_routes.http.extend(gp.http);
+            core_routes.sockets.extend(gp.sockets);
         }
         if let Some(st) = secret_writes {
             let sw =

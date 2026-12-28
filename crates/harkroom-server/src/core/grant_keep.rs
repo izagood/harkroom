@@ -54,20 +54,79 @@ fn keeps(on: bool, e: &Edit<'_>) -> bool {
 
 /// 고친 사람(`$2`)이 주인인 비밀의 허락만 남기고 정지한다. 시각은 트랜잭션 시작이 아니라 지금이다 — 저장끼리 줄을 서면 시작
 /// 시각은 앞사람의 것보다 이를 수 있다.
-pub(crate) const SUSPEND_OTHERS_SQL: &str = "update secret_grant g set suspended_at = clock_timestamp(), suspend_reason = 'definition_changed' \
-      where g.agent_id = $1::uuid and g.suspended_at is null \
-        and not exists (select 1 from secret s where s.id = g.secret_id and s.owner_account_id = $2::uuid)";
-const SUSPEND_ALL_SQL: &str = "update secret_grant set suspended_at = clock_timestamp(), suspend_reason = 'definition_changed' \
-      where agent_id = $1::uuid and suspended_at is null";
-
-/// 정의가 바뀐 에이전트의 허락을 정지하고 이번에 멈춘 수를 돌려준다. 정의를 쓴 트랜잭션 안에서 부른다.
-pub async fn suspend(conn: &mut PgConnection, agent: &str, e: &Edit<'_>) -> sqlx::Result<u64> {
-    let q = if keeps(enabled(), e) {
-        sqlx::query(SUSPEND_OTHERS_SQL).bind(agent).bind(e.editor)
-    } else {
-        sqlx::query(SUSPEND_ALL_SQL).bind(agent)
+macro_rules! suspend_others {
+    () => {
+        "update secret_grant g set suspended_at = clock_timestamp(), suspend_reason = 'definition_changed' \
+          where g.agent_id = $1::uuid and g.suspended_at is null \
+            and not exists (select 1 from secret s where s.id = g.secret_id and s.owner_account_id = $2::uuid)"
     };
-    Ok(q.execute(conn).await?.rows_affected())
+}
+macro_rules! suspend_all {
+    () => {
+        "update secret_grant g set suspended_at = clock_timestamp(), suspend_reason = 'definition_changed' \
+          where g.agent_id = $1::uuid and g.suspended_at is null"
+    };
+}
+const SUSPEND_OTHERS_SQL: &str = suspend_others!();
+const SUSPEND_OTHERS_IDS_SQL: &str = concat!(suspend_others!(), " returning g.id::text");
+const SUSPEND_ALL_SQL: &str = suspend_all!();
+const SUSPEND_ALL_IDS_SQL: &str = concat!(suspend_all!(), " returning g.id::text");
+
+/// 이번에 멈춘 것. `ids` 는 정지 알림([`super::grant_pause`])이 켜져 있을 때만 채운다 — 허락 id 를 읽을 권한이 없는 서버에서도
+/// 정지는 된다.
+#[derive(Debug, Default)]
+pub struct Stopped {
+    pub n: u64,
+    pub ids: Vec<String>,
+}
+
+async fn run(
+    conn: &mut PgConnection,
+    plain: &'static str,
+    with_ids: &'static str,
+    agent: &str,
+    editor: Option<&str>,
+) -> sqlx::Result<Stopped> {
+    if super::grant_pause::on() {
+        let q = sqlx::query_scalar(with_ids).bind(agent);
+        let q = if let Some(e) = editor { q.bind(e) } else { q };
+        let ids: Vec<String> = q.fetch_all(conn).await?;
+        return Ok(Stopped {
+            n: ids.len() as u64,
+            ids,
+        });
+    }
+    let q = sqlx::query(plain).bind(agent);
+    let q = if let Some(e) = editor { q.bind(e) } else { q };
+    Ok(Stopped {
+        n: q.execute(conn).await?.rows_affected(),
+        ids: Vec::new(),
+    })
+}
+
+/// 고친 사람의 비밀 허락만 남기고 정지한다 — 공통 지시문이 바뀔 때도 이 문장이다.
+pub(crate) async fn suspend_others(
+    conn: &mut PgConnection,
+    agent: &str,
+    editor: &str,
+) -> sqlx::Result<Stopped> {
+    run(
+        conn,
+        SUSPEND_OTHERS_SQL,
+        SUSPEND_OTHERS_IDS_SQL,
+        agent,
+        Some(editor),
+    )
+    .await
+}
+
+/// 정의가 바뀐 에이전트의 허락을 정지하고 이번에 멈춘 것을 돌려준다. 정의를 쓴 트랜잭션 안에서 부른다.
+pub async fn suspend(conn: &mut PgConnection, agent: &str, e: &Edit<'_>) -> sqlx::Result<Stopped> {
+    if keeps(enabled(), e) {
+        suspend_others(conn, agent, e.editor).await
+    } else {
+        run(conn, SUSPEND_ALL_SQL, SUSPEND_ALL_IDS_SQL, agent, None).await
+    }
 }
 
 const LOCK_SQL: &str =
