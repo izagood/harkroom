@@ -1,4 +1,4 @@
-//! 정의(지시문·하네스·작업 폴더·MCP)를 고칠 때의 비밀 허락(`core/grant_keep.rs`)과, 허락을 주고 다시 켜는 두 길의 로그인 확인
+//! 정의(지시문·하네스·작업 폴더·MCP·Chrome 제어·codex 샌드박스)를 고칠 때의 비밀 허락(`core/grant_keep.rs`)과, 허락을 주고 다시 켜는 두 길의 로그인 확인
 //! (`core/secret_grant_give.rs`)을 라우트와 실제 스키마로 본다. 쓰기는 운영 GRANT 만 가진 역할로 돈다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
 mod common;
@@ -56,6 +56,21 @@ fn edits() -> [(&'static str, Value); 4] {
     ]
 }
 
+/// 기기에서 할 수 있는 일을 정하는 두 칸 — (칸, 닫힌 값, 연 값).
+fn device_edits() -> [(&'static str, Value, Value); 2] {
+    let open = json!({ "networkAccess": true, "writableRoots": ["/srv/repo"] });
+    [
+        ("chromeEnabled", json!(false), json!(true)),
+        ("codexSandbox", Value::Null, open),
+    ]
+}
+
+/// 사람이 고칠 수 있는 여섯 칸 — 두 칸은 여는 쪽이다.
+fn all_edits() -> Vec<(&'static str, Value)> {
+    let device = device_edits().map(|(field, _, open)| (field, open));
+    edits().into_iter().chain(device).collect()
+}
+
 /// 같은 칸을 두 저장 길로 — 보통 저장, 공통 지시문 받기와 함께.
 fn both_ways(field: &str, v: &Value) -> [Value; 2] {
     let plain = json!({ field: v });
@@ -77,6 +92,7 @@ impl World {
         let rw = PgPool::connect(&url).await.unwrap();
         let need = [
             agent_create::AGENT_PATCH_PRIVILEGES,
+            agent_create::AGENT_CODEX_SANDBOX_PRIVILEGES,
             ap::APPLY_PRIVILEGES,
             grant_keep::KEEP_PRIVILEGES,
             secret_grant_give::SECRET_GRANT_GIVE_PRIVILEGES,
@@ -103,7 +119,7 @@ impl World {
                 patch_write: Some(rw.clone()),
                 patch_rename: false,
                 patch_disable: false,
-                patch_codex_sandbox: false,
+                patch_codex_sandbox: true,
                 trust: trust.clone(),
             },
             auth(),
@@ -308,13 +324,13 @@ fn as_operator(robot: &str) -> [(&str, &str); 2] {
     ]
 }
 
-/// 1 — 주인이 고치면 본인 비밀의 허락만 남는다. 네 칸 모두, 두 저장 길 모두.
+/// 1 — 주인이 고치면 본인 비밀의 허락만 남는다. 여섯 칸 모두, 두 저장 길 모두.
 #[tokio::test]
 async fn the_owners_edit_keeps_only_their_own_secrets() {
     let Some(w) = World::new(true).await else {
         return;
     };
-    for (field, v) in edits() {
+    for (field, v) in all_edits() {
         for (i, body) in both_ways(field, &v).iter().enumerate() {
             let bot = w.agent(&format!("gk-a-{}-{i}", field.to_lowercase())).await;
             let mine = w.grant(&w.alice, &bot).await.1;
@@ -439,13 +455,14 @@ async fn an_owner_edit_never_revives_a_suspended_grant() {
     }
 }
 
-/// 5 — 정지나 그 감사를 못 쓰면 MCP 목록까지 정의 변경이 되돌아간다.
+/// 5 — 정지나 그 감사를 못 쓰면 MCP 목록·Chrome 제어·codex 샌드박스까지 정의 변경이 되돌아간다.
 #[tokio::test]
 async fn a_failed_suspension_or_audit_rolls_the_edit_back() {
     let Some(w) = World::new(true).await else {
         return;
     };
     let state = "select concat_ws('|', c.instructions, c.working_dir, c.shared_instructions, \
+           c.chrome_enabled, c.codex_sandbox, \
            (select count(*) from agent_mcp_server m where m.agent_id = c.account_id)) \
          from agent_config c where c.account_id = $1::uuid";
     for (i, (table, check)) in [
@@ -466,10 +483,13 @@ async fn a_failed_suspension_or_audit_rolls_the_edit_back() {
         {
             body["instructions"] = json!("New text.");
             body["workingDir"] = json!("/srv/work");
+            for (field, _, open) in device_edits() {
+                body[field] = open;
+            }
             let bot = w.agent(&format!("gk-e-{i}-{j}")).await;
             let mine = w.grant(&w.alice, &bot).await.1;
             assert_eq!(w.patch(&bot, BOSS, &body).await.0, 500, "{table} {body}");
-            assert_eq!(one(&w.pool, state, &[&bot]).await, "Old text.|0");
+            assert_eq!(one(&w.pool, state, &[&bot]).await, "Old text.|f|0");
             assert!(w.live(&mine).await);
         }
         run(
@@ -577,7 +597,7 @@ async fn without_the_privileges_the_old_rule_applies() {
 
     exec_key_guard::enable();
     assert!(exec_key_guard::enabled() && !grant_keep::enabled());
-    for (field, v) in edits() {
+    for (field, v) in all_edits() {
         for (i, body) in both_ways(field, &v).iter().enumerate() {
             let bot = w.agent(&format!("gk-g-{}-{i}", field.to_lowercase())).await;
             let mine = w.grant(&w.alice, &bot).await;
@@ -652,4 +672,91 @@ async fn only_the_secret_owners_session_grants_and_reapproves() {
     assert!(!w.live(&mine.1).await);
     assert_eq!(w.call(Method::PUT, &put, ALICE, &give).await.0, 200);
     assert!(w.live(&mine.1).await);
+}
+
+/// 10 — Chrome 제어와 codex 샌드박스도 같은 규칙이다. 열든 닫든 남이 바꾸면 모두 정지하고, 주인이 바꾸면 본인 비밀만 남는다.
+/// 같은 값을 다시 저장하면 누가 해도 아무것도 멈추지 않는다.
+#[tokio::test]
+async fn chrome_and_codex_sandbox_follow_the_same_rule() {
+    let Some(w) = World::new(true).await else {
+        return;
+    };
+    let op = as_operator(&w.robot);
+    let people = [
+        ("alice", ALICE),
+        ("boss", BOSS),
+        ("robot", ROBOT),
+        ("op", &op[..]),
+    ];
+    for (f, (field, closed, open)) in device_edits().into_iter().enumerate() {
+        for (d, (from, to)) in [(&closed, &open), (&open, &closed)].into_iter().enumerate() {
+            for (n, who) in people {
+                let bot = w.agent(&format!("gk-j-{f}-{d}-{n}")).await;
+                assert_eq!(w.patch(&bot, ALICE, &json!({ field: from })).await.0, 200);
+                let mine = w.grant(&w.alice, &bot).await.1;
+                let theirs = w.grant(&w.boss, &bot).await.1;
+                let at = format!("{n} {field} {from} -> {to}");
+                let human = n == "alice" || n == "boss";
+
+                // 같은 값 — 사람 아닌 쪽은 여는 값을 다시 보내는 것도 거절된다.
+                let (s, r) = w.patch(&bot, who, &json!({ field: from })).await;
+                let refused = !human && *from == open;
+                assert_eq!(s, if refused { 403 } else { 200 }, "{at} {r}");
+                assert!(w.live(&mine).await && w.live(&theirs).await, "{at}");
+                assert_eq!(w.audits(&bot).await, 0, "{at}");
+
+                let (s, r) = w.patch(&bot, who, &json!({ field: to })).await;
+                if !human && *to == open {
+                    assert_eq!(s, 403, "{at} {r}");
+                    assert!(w.live(&mine).await && w.live(&theirs).await, "{at}");
+                    continue;
+                }
+                assert_eq!((s, &r[field]), (200, to), "{at}");
+                assert_eq!(w.live(&mine).await, n == "alice", "{at}");
+                assert!(!w.live(&theirs).await, "{at}");
+                assert_eq!(w.audits(&bot).await, 1, "{at}");
+            }
+        }
+    }
+
+    // 다른 정의 칸과 한 번에 저장해도 같다.
+    for (n, who) in [("alice", ALICE), ("boss", BOSS)] {
+        let bot = w.agent(&format!("gk-j-mixed-{n}")).await;
+        let mine = w.grant(&w.alice, &bot).await.1;
+        let theirs = w.grant(&w.boss, &bot).await.1;
+        let body = json!({ "instructions": "New text.", "chromeEnabled": true });
+        assert_eq!(w.patch(&bot, who, &body).await.0, 200);
+        assert_eq!(w.live(&mine).await, n == "alice");
+        assert!(!w.live(&theirs).await);
+    }
+}
+
+/// 11 — 두 칸도 줄을 선 뒤의 값과 견준다. 요청 때의 값과 같아도 앞에 선 저장이 바꿨으면 관리자의 변경이다.
+#[tokio::test]
+async fn chrome_and_codex_sandbox_compare_after_the_lock() {
+    let Some(w) = World::new(true).await else {
+        return;
+    };
+    for (i, (field, closed, _)) in device_edits().into_iter().enumerate() {
+        let bot = w.agent(&format!("gk-k-{i}")).await;
+        let mine = w.grant(&w.alice, &bot).await.1;
+        let mut held = w.pool.begin().await.unwrap();
+        grant_keep::lock(&mut held, &bot).await.unwrap();
+        let release = async {
+            w.waiting(1).await;
+            sqlx::query(
+                "update agent_config set chrome_enabled = true, codex_sandbox = '{\"networkAccess\": true}' \
+                  where account_id = $1::uuid",
+            )
+            .bind(&bot)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+            held.commit().await.unwrap();
+        };
+        let body = json!({ field: closed });
+        let (r, ()) = tokio::join!(w.patch(&bot, BOSS, &body), release);
+        assert_eq!((r.0, &r.1[field]), (200, &closed));
+        assert!(!w.live(&mine).await, "{field}");
+    }
 }
