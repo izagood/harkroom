@@ -11942,3 +11942,315 @@ async fn calling_a_delegate_again_and_stopping_it_take_turns() {
     let again = x.delegation_of(&again).await;
     assert_eq!(x.outcomes(&again).await, ["canceled"]);
 }
+
+/// 부름과 멈춤이 겹치는 장면 — `aw-bot` 이 `aw-second` 에게 넘겼고, `aw-second` 가 그 일을 하는 턴에서 `aw-third` 를 부른다.
+struct Calling {
+    head: String,
+    second: Account,
+    /// `aw-second` 의 턴을 깨운 위임 글, 그 위임, 그 일.
+    cause: String,
+    got: String,
+    work: String,
+    /// 새 부름이 대체할 앞 위임.
+    before: Option<String>,
+}
+
+impl World {
+    async fn calling(&self, again: bool) -> Calling {
+        // 부른 이가 하던 위임을 새 위임의 부모로 적는다.
+        harkroom_server::core::call_parent::enable_write();
+        let second = self.agent_named("aw-second").await;
+        agent(&self.pool, "aw-third", &self.a.0).await;
+        let (head, _, _, cause, work) = self.handed().await;
+        let got = self.delegation_of(&cause).await;
+        self.lease_of(&second, &cause).await;
+        let mut before = None;
+        if again {
+            let m = self
+                .call(&second, Some(&cause), &self.ch, &head, "aw-third", "report")
+                .await;
+            before = Some(self.delegation_of(&m).await);
+        }
+        Calling {
+            head,
+            second,
+            cause,
+            got,
+            work,
+            before,
+        }
+    }
+
+    /// `who` 가 원인 글 `cause` 의 턴에서 `aw-third` 를 부른 답.
+    async fn calls_third(&self, who: &Account, head: &str, cause: &str) -> String {
+        let args = json!({ "channelId": self.ch, "threadRootId": head, "body": "late",
+            "to": ["aw-third"], "expect": "report" });
+        answer_call(&self.st, who, &args, Some(cause), None, true, true)
+            .await
+            .expect("no answer")
+    }
+
+    /// 그 에이전트가 이 스레드에서 넘긴 위임의 열린 의무 수.
+    async fn open_led(&self, who: &Account, head: &str) -> i64 {
+        sqlx::query_scalar(
+            "select count(*) from team_delegation d join team_delegation_item i on i.delegation_id = d.id \
+              where d.lead_account_id = $1::uuid and d.thread_root_id = $2::uuid and i.outcome is null",
+        )
+        .bind(&who.id)
+        .bind(head)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// 그 에이전트가 이 스레드에 쓴 글 수.
+    async fn posts(&self, who: &Account, head: &str) -> i64 {
+        sqlx::query_scalar(
+            "select count(*) from message where author_id = $1::uuid and thread_root_id = $2::uuid",
+        )
+        .bind(&who.id)
+        .bind(head)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// 넘긴 쪽이 그 위임의 결말로 깬 줄 수.
+    async fn told(&self, who: &Account, m: &str) -> i64 {
+        sqlx::query_scalar(
+            "select count(*) from wake where account_id = $1::uuid and message_id = $2::uuid and reason = 'delegation_done'",
+        )
+        .bind(&who.id)
+        .bind(m)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+}
+
+fn refused(out: &str) {
+    assert!(out.contains("turn_stopped"), "{out}");
+}
+
+fn stood(out: &str) {
+    assert!(!out.contains("isError\":true"), "{out}");
+}
+
+/// 부르는 중인 에이전트를 멈춘다 — 부름이 먼저 끝나고, 받은 일도 방금 건 부름도 열린 채 남지 않는다. 앞 부름은 대체된다.
+async fn stop_a_caller_mid_call(again: bool) {
+    let Some(x) = world().await else { return };
+    let c = x.calling(again).await;
+    let quick = x.quick().await;
+    let (out, settled) = x
+        .cross(
+            HOLD_ITEM,
+            &c.got,
+            x.calls_third(&c.second, &c.head, &c.cause),
+            settle_canceled_turn(&quick, &c.head, &c.second.id, ""),
+        )
+        .await;
+    stood(&out);
+    assert_eq!(x.outcomes(&c.got).await, ["canceled"]);
+    assert_eq!(x.open_led(&c.second, &c.head).await, 0);
+    if let Some(b) = &c.before {
+        assert_eq!(x.outcomes(b).await, ["closed"]);
+    }
+    assert_eq!(settled.woke, std::slice::from_ref(&x.bot.id));
+    assert_eq!(x.told(&x.bot, &c.cause).await, 1);
+}
+
+#[tokio::test]
+async fn stopping_a_caller_mid_call_leaves_nothing_open() {
+    stop_a_caller_mid_call(false).await;
+}
+
+#[tokio::test]
+async fn stopping_a_caller_mid_call_leaves_nothing_open_when_it_calls_again() {
+    stop_a_caller_mid_call(true).await;
+}
+
+/// 멈춤이 먼저면 뒤따른 부름은 아무것도 쓰지 않는다 — 그 턴의 임대가 이미 끝났어도 같다.
+async fn call_after_the_caller_is_stopped(again: bool, ended: bool) {
+    let Some(x) = world().await else { return };
+    let c = x.calling(again).await;
+    if ended {
+        x.run(
+            "update secret_turn_lease set ended_at = now() where agent_id = $1::uuid",
+            &[&c.second.id],
+        )
+        .await;
+    }
+    let before = x.posts(&c.second, &c.head).await;
+    let (_, out) = x
+        .cross(
+            HOLD_ITEM,
+            &c.got,
+            settle_canceled_turn(&x.pool, &c.head, &c.second.id, ""),
+            x.calls_third(&c.second, &c.head, &c.cause),
+        )
+        .await;
+    refused(&out);
+    assert_eq!(x.posts(&c.second, &c.head).await, before);
+    assert_eq!(x.outcomes(&c.got).await, ["canceled"]);
+    assert_eq!(x.open_led(&c.second, &c.head).await, 0);
+}
+
+#[tokio::test]
+async fn a_call_after_the_caller_is_stopped_is_refused() {
+    call_after_the_caller_is_stopped(false, false).await;
+}
+
+#[tokio::test]
+async fn a_call_again_after_the_caller_is_stopped_is_refused() {
+    call_after_the_caller_is_stopped(true, true).await;
+}
+
+/// 위임자를 멈추는 사이에 담당이 부른다 — 부름이 먼저면 아래로 전하는 멈춤이 새 부름까지 닫는다.
+#[tokio::test]
+async fn stopping_the_lead_mid_call_reaches_the_new_call() {
+    use harkroom_server::core::{cancel_down, relay::RelayHub};
+    let Some(x) = world().await else { return };
+    // 스위치는 처음 읽힐 때 한 번만 읽힌다 — 시험마다 프로세스가 따로다.
+    unsafe { std::env::set_var("HARKROOM_CANCEL_DOWN", "on") };
+    let c = x.calling(false).await;
+    // 위임자의 작업 아래에 그 위임의 작업이 있다.
+    let up: String = sqlx::query_scalar(
+        "with n as (select gen_random_uuid() as id) \
+         insert into work (id, channel_id, thread_root_id, root_id, assignee_account_id) \
+         select n.id, $1::uuid, $2::uuid, n.id, $3::uuid from n returning id::text",
+    )
+    .bind(&x.ch)
+    .bind(&c.head)
+    .bind(&x.bot.id)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    x.run(
+        "insert into work (parent_id, root_id, channel_id, thread_root_id, assignee_account_id, delegation_id) \
+         values ($1::uuid, $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid)",
+        &[&up, &x.ch, &c.head, &c.second.id, &c.got],
+    )
+    .await;
+    let led = cancel_down::led_open(&x.pool, &x.bot.id, &x.ch, &c.head, &up).await;
+    assert_eq!(led.ids, std::slice::from_ref(&c.got));
+    let quick = x.quick().await;
+    let (out, _) = x
+        .cross(
+            HOLD_ITEM,
+            &c.got,
+            x.calls_third(&c.second, &c.head, &c.cause),
+            settle_canceled_turn(&quick, &c.head, &x.bot.id, ""),
+        )
+        .await;
+    stood(&out);
+    assert_eq!(x.outcomes(&c.got).await, ["canceled"]);
+    assert_eq!(x.open_led(&c.second, &c.head).await, 1);
+    let by = cancel_down::By {
+        id: &x.a.0.id,
+        handle: &x.a.0.handle,
+        ip: None,
+        requester: false,
+        mention: true,
+    };
+    cancel_down::run(&RelayHub::new(None), &x.pool, by, &x.bot.id, &c.head, led).await;
+    assert_eq!(x.open_led(&c.second, &c.head).await, 0);
+}
+
+/// 위임자의 멈춤이 먼저면 담당의 뒤따른 부름도 서지 않는다.
+#[tokio::test]
+async fn a_call_after_the_lead_is_stopped_is_refused() {
+    let Some(x) = world().await else { return };
+    let c = x.calling(false).await;
+    let (_, out) = x
+        .cross(
+            HOLD_ITEM,
+            &c.got,
+            settle_canceled_turn(&x.pool, &c.head, &x.bot.id, ""),
+            x.calls_third(&c.second, &c.head, &c.cause),
+        )
+        .await;
+    refused(&out);
+    assert_eq!(x.outcomes(&c.got).await, ["canceled"]);
+    assert_eq!(x.open_led(&c.second, &c.head).await, 0);
+}
+
+/// 사람이 시킨 턴 — 멈추면 그 턴의 부름은 서지 않고, 멈추기 전에 세운 카드의 답으로 다시 깬 턴의 부름은 선다.
+#[tokio::test]
+async fn an_answer_after_a_stop_may_call_again() {
+    let Some(x) = world().await else { return };
+    agent(&x.pool, "aw-third", &x.a.0).await;
+    let (head, work, l) = x.started(&x.a, None).await;
+    let card = x.ask(&head, &head).await;
+    assert_eq!(x.stop(&x.bot, &head, &head).await, None);
+    settle_canceled_turn(&x.pool, &head, &x.bot.id, "").await;
+    let before = x.posts(&x.bot, &head).await;
+    refused(&x.calls_third(&x.bot, &head, &head).await);
+    x.end(&l).await;
+    refused(&x.calls_third(&x.bot, &head, &head).await);
+    assert_eq!(x.posts(&x.bot, &head).await, before);
+
+    x.answer(&card, &x.a.0.id).await;
+    x.lease(&card).await;
+    assert_eq!(x.turn(&card).await, Some(work));
+    stood(&x.calls_third(&x.bot, &head, &card).await);
+    assert_eq!(x.open_led(&x.bot, &head).await, 1);
+}
+
+/// 거절은 멈춤에만이다 — 위임자가 닫은 일의 턴, 멈춤 뒤에 받은 임대의 턴, 임대를 모르는 부름은 선다.
+#[tokio::test]
+async fn only_a_stop_during_the_turn_refuses_its_calls() {
+    let Some(x) = world().await else { return };
+    let c = x.calling(false).await;
+    x.outcome(&c.got, "closed", Some("delegator_close")).await;
+    stood(&x.calls_third(&c.second, &c.head, &c.cause).await);
+    // 의무가 취소됐고 일에도 취소가 적혔지만 둘 다 이 임대보다 앞이다.
+    x.outcome(&c.got, "canceled", None).await;
+    x.mark_stopped(&c.work).await;
+    refused(&x.calls_third(&c.second, &c.head, &c.cause).await);
+    x.run(
+        "update secret_turn_lease set created_at = now() where agent_id = $1::uuid",
+        &[&c.second.id],
+    )
+    .await;
+    stood(&x.calls_third(&c.second, &c.head, &c.cause).await);
+    x.outcome(&c.got, "canceled", None).await;
+    refused(&x.calls_third(&c.second, &c.head, &c.cause).await);
+    // 일이 안 적힌 임대는 원인 글의 위임으로 찾는다.
+    x.run(
+        "update secret_turn_lease set auth_work_id = null where agent_id = $1::uuid",
+        &[&c.second.id],
+    )
+    .await;
+    refused(&x.calls_third(&c.second, &c.head, &c.cause).await);
+    x.run(
+        "delete from secret_turn_lease where agent_id = $1::uuid",
+        &[&c.second.id],
+    )
+    .await;
+    stood(&x.calls_third(&c.second, &c.head, &c.cause).await);
+}
+
+/// 담당의 보고로 다시 깬 턴 — 원인 글은 내가 받은 위임의 글이 아니다. 그 턴의 일로 받은 위임을 찾는다.
+#[tokio::test]
+async fn a_turn_woken_by_a_report_is_refused_after_a_stop() {
+    let Some(x) = world().await else { return };
+    let c = x.calling(true).await;
+    let third = x.agent_named("aw-third").await;
+    let given: String =
+        sqlx::query_scalar("select message_id::text from team_delegation where id = $1::uuid")
+            .bind(c.before.as_ref().unwrap())
+            .fetch_one(&x.pool)
+            .await
+            .unwrap();
+    x.run(
+        "update secret_turn_lease set ended_at = now() where agent_id = $1::uuid",
+        &[&c.second.id],
+    )
+    .await;
+    x.lease_of(&third, &given).await;
+    x.report(&third, &given, &x.ch, &c.head).await;
+    x.lease_of(&c.second, &given).await;
+    settle_canceled_turn(&x.pool, &c.head, &c.second.id, "").await;
+    refused(&x.calls_third(&c.second, &c.head, &given).await);
+    assert_eq!(x.open_led(&c.second, &c.head).await, 0);
+}
