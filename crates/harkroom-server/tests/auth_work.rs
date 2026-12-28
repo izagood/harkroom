@@ -11807,12 +11807,27 @@ async fn closing_several_calls_locks_them_in_the_order_they_were_made() {
         now.sort();
         assert_eq!(now, ["-", "reported"]);
     }
-    // 앞 위임의 줄을 표의 뒤로 옮긴다 — 순서를 정하지 않은 문장은 뒤 위임부터 잠근다.
-    sqlx::query("update team_delegation set notified_at = notified_at where id = $1::uuid")
+    // 앞 위임의 줄을 표에서 뒤 위임보다 뒤로 옮긴다 — 순서를 정하지 않은 문장은 뒤 위임부터 잠근다.
+    let mut behind = false;
+    for _ in 0..50 {
+        sqlx::query("update team_delegation set notified_at = notified_at where id = $1::uuid")
+            .bind(&calls[0])
+            .execute(&x.pool)
+            .await
+            .unwrap();
+        behind = sqlx::query_scalar(
+            "select a.ctid > b.ctid from team_delegation a, team_delegation b where a.id = $1::uuid and b.id = $2::uuid",
+        )
         .bind(&calls[0])
-        .execute(&x.pool)
+        .bind(&calls[1])
+        .fetch_one(&x.pool)
         .await
         .unwrap();
+        if behind {
+            break;
+        }
+    }
+    assert!(behind);
 
     let (out, ()) = x
         .cross(
