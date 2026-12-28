@@ -577,6 +577,11 @@ async fn card_thread_ended_follows_live_and_ended_mandates() {
         !ended(&pool, &head).await,
         "머리 키 → 다른 스레드의 살아 있는 위임장"
     );
+    // 그래도 이 스레드의 위임장을 세울 수 있고, 다른 스레드의 것은 그대로다. 이 머리에 끝난 행이 있으면 끝난 스레드다.
+    assert!(open(&pool, &f, &head).await);
+    assert!(press_makes_mandate(&pool, &f, &head).await);
+    mandate(&pool, &f, &head, true, false).await;
+    assert!(ended(&pool, &head).await, "다른 스레드의 키 + 끝난 행");
     // 끝난 스레드에서 누름이 새 위임장을 세우면 더는 끝나지 않은 것이다
     let head = root(&pool, &f, &f.owner).await;
     mandate(&pool, &f, &head, true, true).await;

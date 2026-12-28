@@ -437,6 +437,31 @@ impl LinkHandler {
 }
 
 impl LinkHandler {
+    /// 뒤 스레드가 들고 가는, 에이전트 자격으로 이 커뮤니티 서버에 닿는 길(`command.look` 의 표 받기·적기).
+    fn look_sender(&self, agent_id: &str) -> crate::turn_command_look::Send1 {
+        let transport = Arc::clone(&self.transport);
+        let base = self.base_url.trim_end_matches('/').to_string();
+        let (token, agent) = (self.token.clone(), agent_id.to_string());
+        Arc::new(move |method: &str, path: &str, body: Option<String>| {
+            let headers = vec![
+                (
+                    "authorization".to_string(),
+                    format!("Bearer {}", token.get()),
+                ),
+                (crate::forward::AGENT_HEADER.to_string(), agent.clone()),
+                ("content-type".to_string(), "application/json".to_string()),
+            ];
+            transport
+                .send(
+                    method,
+                    &format!("{base}{path}"),
+                    &headers,
+                    body.map(String::into_bytes),
+                )
+                .map(|r| (r.status, r.body))
+        })
+    }
+
     /// 그 스레드의 실행 조합 종류를 서버에 묻는다(J2c 「가」) — 에이전트 자격 GET. 스레드 id 는 uuid 꼴로 걸러진 것만 온다.
     /// 주소·머리말은 로그에 찍지 않는다. 안 닿으면 `unavailable`.
     pub(crate) fn combo_kind(
@@ -712,6 +737,30 @@ impl RunnerLinkHandler for LinkHandler {
             lease.as_ref(),
             &get,
             &|l| eprintln!("{l}"),
+        ) {
+            return Some(r);
+        }
+        // 되돌리기 어려운 명령의 기록 — 적기만 한다. 아래 「정확한 명령」의 답과 서로 모른다.
+        let since = lock(&self.leases)
+            .since_for(runner_id, agent_id, cause.as_deref())
+            .map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms));
+        if let Some(r) = crate::turn_command_look::maybe_handle(
+            crate::turn_command_look::Looks::process(),
+            &req,
+            kind,
+            &crate::turn_command_look::Turn {
+                agent_id,
+                lease: lease.as_ref(),
+                since,
+                server: &self.base_url,
+            },
+            &|repo| {
+                self.merge.as_ref().is_some_and(|m| {
+                    (m.pr_status.tokens.gh_user_for)(repo)
+                        .is_some_and(|(_, scope)| crate::local_merge::is_merge_scope(&scope))
+                })
+            },
+            &|| self.look_sender(agent_id),
         ) {
             return Some(r);
         }

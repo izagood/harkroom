@@ -66,6 +66,8 @@ fn hook_entry(argv: &[String]) -> ! {
             // codex 승인 요청은 사람의 카드 답을 기다린다 — codex hook timeout(1800초)보다 조금 짧은 시한.
             let limit = if args.codex && args.event == harkroom_operator::codex_permission::EVENT {
                 harkroom_operator::codex_permission::WAIT_MS
+            } else if args.event == harkroom_operator::hook_run::LOOK_EVENT {
+                harkroom_operator::hook_cli::LOOK_TIMEOUT_MS
             } else {
                 HOOK_TIMEOUT_MS
             };

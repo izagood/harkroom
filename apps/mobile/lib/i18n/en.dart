@@ -922,7 +922,9 @@ class StringsEn implements Strings {
   @override
   String get agentsAll => 'All agents';
   @override
-  String get agentsNoneRunning => 'No agent is working right now.';
+  String get agentsNoneRunning => 'No agents are working right now.';
+  @override
+  String get agentsRunningUnknown => "Couldn't check which agents are working right now.";
   @override
   String get agentsLoadFailed => "Couldn't load what agents are doing.";
   @override
