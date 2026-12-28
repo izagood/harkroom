@@ -566,7 +566,7 @@ pub fn spawn_loop(ctx: Ctx, mode: Mode) -> tokio::task::JoinHandle<()> {
         let mut n: u32 = 0;
         loop {
             tokio::time::sleep(LOOP_EVERY).await;
-            if mode == Mode::Drain && n % 12 == 0 {
+            if mode == Mode::Drain && n.is_multiple_of(12) {
                 match hand::drain(&ctx).await {
                     Ok(0) => eprintln!("front: mcp login drained — safe to turn off"),
                     Ok(left) => eprintln!("front: mcp login draining — {left} revokes left"),
@@ -577,7 +577,7 @@ pub fn spawn_loop(ctx: Ctx, mode: Mode) -> tokio::task::JoinHandle<()> {
                 eprintln!("mcp login revoke loop: {e}");
             }
             // 나머지는 5분마다면 넉넉하다.
-            if n % 60 == 0 {
+            if n.is_multiple_of(60) {
                 if mode == Mode::On
                     && let Err(e) = refresh::run_idle(&ctx).await
                 {
