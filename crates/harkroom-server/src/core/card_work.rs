@@ -84,8 +84,10 @@ const OPENABLE_SQL: &str = concat!(
      and (m.author_id = $4::uuid or ($3::uuid = $4::uuid and (exists (\
           select 1 from agent_config c where c.account_id = m.author_id and c.owner_account_id = $3::uuid) \
        or ",
-    super::mandate_card_thread::admin_open_sql!("$3"),
-    "))))"
+    super::mandate_card_thread::workspace_admin_sql!("$3"),
+    "))) and ",
+    super::mandate_card_thread::thread_free_sql!("$3", "$4"),
+    ")"
 );
 /// 카드가 일에 더하는 카드인가 — 서버가 카드 meta 에 적은 표지.
 const MARKED_SQL: &str =
@@ -404,7 +406,7 @@ pub async fn write(
                 &now,
             )
             .await?;
-            // 세운 것을 머지 판정이 찾는지 다시 본다 — 머리 글이 다른 스레드의 위임장을 가리킬 수 있다.
+            // 세운 것을 머지 판정이 찾는지 다시 본다 — 다르면 쓰지 않는다.
             let found = may_add(conn, card, args.agent_id, args.actor_id).await?;
             match (made, found) {
                 (Some(made), Ok(p))

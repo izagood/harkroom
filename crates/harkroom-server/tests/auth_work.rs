@@ -3474,6 +3474,647 @@ async fn a_mandate_on_anothers_thread_follows_only_its_delegator() {
     assert_eq!(of(l).await, mandate, "A 의 카드 답");
 }
 
+/// 답글로 서는 위임장(`core::mandate_stamp`) 도우미.
+impl World {
+    /// `who` 가 채널 `ch` 에 세션으로 쓴 글 — 응답이 201 이 아니면 실패한다.
+    async fn say_in(
+        &self,
+        who: &(Account, String),
+        ch: &str,
+        root: Option<&str>,
+        body: &str,
+    ) -> String {
+        let mut v = json!({ "body": body });
+        if let Some(r) = root {
+            v["threadRootId"] = json!(r);
+        }
+        let (s, _, b) = common::send(
+            &self.base,
+            axum::http::Method::POST,
+            &format!("/channels/{ch}/messages"),
+            &[
+                ("authorization", who.1.as_str()),
+                ("content-type", "application/json"),
+            ],
+            &v.to_string(),
+        )
+        .await;
+        assert_eq!(s.as_u16(), 201, "{b}");
+        serde_json::from_str::<Value>(&b).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    /// `head` 에서 선 살아 있는 위임장들 — (id, 주인).
+    async fn live(&self, head: &str) -> Vec<(String, String)> {
+        sqlx::query_as(
+            "select id::text, owner_account_id::text from mandate where root_message_id = $1::uuid and ended_at is null",
+        )
+        .bind(head)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// 글에 적힌 위임장.
+    async fn key(&self, msg: &str) -> Option<String> {
+        sqlx::query_scalar("select mandate_id::text from message where id = $1::uuid")
+            .bind(msg)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn set_key(&self, msg: &str, mandate: Option<&str>) {
+        self.run(
+            "update message set mandate_id = nullif($2, '')::uuid where id = $1::uuid",
+            &[msg, mandate.unwrap_or("")],
+        )
+        .await;
+    }
+
+    async fn active_at(&self, mandate: &str) -> String {
+        sqlx::query_scalar("select last_activity_at::text from mandate where id = $1::uuid")
+            .bind(mandate)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    /// A 가 시킨 스레드의 턴에서 봇이 연 다른 스레드 — (앞 스레드, 그 위임장, 새 스레드). 새 머리에는 앞 스레드의 위임장이 적힌다.
+    async fn opened_by_bot(&self) -> (String, String, String) {
+        let (first, _, l) = self.started(&self.a, None).await;
+        let old = self.live(&first).await[0].0.clone();
+        let head = self.head_by(&self.bot, &first).await;
+        self.end(&l).await;
+        assert_eq!(self.key(&head).await, Some(old.clone()));
+        assert!(self.live(&head).await.is_empty());
+        (first, old, head)
+    }
+
+    /// 두 사람(또는 사람과 에이전트)의 DM.
+    async fn dm(&self, who: &Account, with: &Account) -> String {
+        let ch: String = sqlx::query_scalar(
+            "insert into channel(name, kind, visibility, created_by) values ('dm-' || gen_random_uuid(), 'dm', 'private', $1::uuid) returning id::text",
+        )
+        .bind(&who.id)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        for m in [who, with] {
+            self.run(
+                "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
+                &[&ch, &m.id],
+            )
+            .await;
+        }
+        ch
+    }
+
+    /// 끝낸 임대를 다시 연다 — 같은 글의 턴이 이어질 때처럼.
+    async fn back(&self, lease: &str) {
+        self.run(
+            "update secret_turn_lease set ended_at = null where id = $1::uuid",
+            &[lease],
+        )
+        .await;
+    }
+
+    async fn end_mandate(&self, head: &str, why: &str) {
+        self.run(
+            "with d as (update mandate set ended_at = now(), end_reason = $2 where root_message_id = $1::uuid and ended_at is null returning id) \
+             update mandate_line l set revoked_at = now() from d where l.mandate_id = d.id",
+            &[head, why],
+        )
+        .await;
+    }
+}
+
+/// 에이전트가 다른 스레드의 일을 하다 연 스레드에 A 가 답하면 그 스레드의 위임장이 선다. 앞 스레드의 줄은 쓰지 못하고 그 활동 시각도 그대로다.
+/// 앞서 그 스레드에서 시킨 일도 새 위임장을 찾는다.
+#[tokio::test]
+async fn a_reply_starts_the_mandate_of_its_own_thread() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    let (first, old, head) = x.opened_by_bot().await;
+    x.open_line(&first, "{}", "button").await;
+    x.tool_line(&first, "{}", "").await;
+    let at = x.active_at(&old).await;
+
+    // 위임장 없이 시킨 일을 남긴다.
+    let (_, _, l0) = x.started(&x.a, Some(&head)).await;
+    x.run(
+        "delete from mandate where root_message_id = $1::uuid",
+        &[&head],
+    )
+    .await;
+    x.set_key(&head, Some(&old)).await;
+    x.end(&l0).await;
+    x.back(&l0).await;
+    assert_eq!(x.judged(&x.bot, &l0).await.0, Some("no_mandate"));
+    x.end(&l0).await;
+
+    let (m, _, l) = x.started(&x.a, Some(&head)).await;
+    let live = x.live(&head).await;
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].1, x.a.0.id);
+    let new = Some(live[0].0.clone());
+    assert_eq!(
+        (x.key(&head).await, x.key(&m).await),
+        (new.clone(), new.clone())
+    );
+    assert_eq!(x.active_at(&old).await, at);
+    assert_eq!(x.judged(&x.bot, &l).await.0, Some("no_line"));
+    assert!(x.rules(&x.bot, &m).await.is_empty());
+    let via: String = sqlx::query_scalar(
+        "select detail->>'via' from audit_log where action = 'mandate.created' and target = $1",
+    )
+    .bind(&live[0].0)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    assert_eq!(via, "owner_reply");
+
+    // 이 스레드의 줄은 이번 일과 앞서 시킨 일이 모두 찾는다.
+    x.open_line(&head, "{}", "button").await;
+    assert_eq!(x.judged(&x.bot, &l).await.0, None);
+    x.end(&l).await;
+    x.back(&l0).await;
+    assert_eq!(x.judged(&x.bot, &l0).await.0, None);
+    x.end(&l0).await;
+
+    // 다음 답글은 같은 위임장을 잇는다.
+    let next = x.say(&x.a, Some(&head), "thanks").await;
+    assert_eq!(x.key(&next).await, new);
+    assert_eq!(x.live(&head).await, live);
+    assert_eq!(x.active_at(&old).await, at);
+}
+
+/// 위임장이 끝난 스레드에 답하면 새 위임장이 선다. 새로 시킨 일만 그것을 쓴다 — 끝나기 전의 일과 거기서 넘긴 일, 옛 줄은 그대로 닫혀 있다.
+#[tokio::test]
+async fn a_reply_after_the_end_carries_only_the_new_work() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    for why in ["idle", "owner"] {
+        let (head, _, first) = x.started(&x.a, None).await;
+        x.open_line(&head, "{}", "button").await;
+        assert_eq!(x.judged(&x.bot, &first).await.0, None, "{why}");
+        let given = x
+            .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "report")
+            .await;
+        let l2 = x.lease_of(&second, &given).await;
+        assert_eq!(x.judged(&second, &l2).await.0, None, "{why}");
+        let old = x.live(&head).await[0].0.clone();
+        x.end_mandate(&head, why).await;
+        x.end(&first).await;
+
+        let (m, _, l) = x.started(&x.a, Some(&head)).await;
+        let new = x.live(&head).await[0].0.clone();
+        assert_ne!(new, old, "{why}");
+        assert_eq!(x.key(&head).await, Some(new.clone()), "{why}");
+        assert_eq!(x.key(&m).await, Some(new), "{why}");
+        assert_eq!(x.judged(&x.bot, &l).await.0, Some("no_line"), "{why}");
+        x.open_line(&head, "{}", "button").await;
+        assert_eq!(x.judged(&x.bot, &l).await.0, None, "{why}");
+        x.end(&l).await;
+        assert_eq!(
+            x.judged(&second, &l2).await.0,
+            Some("ended_before"),
+            "{why}"
+        );
+        x.end(&l2).await;
+        x.back(&first).await;
+        assert_eq!(
+            x.judged(&x.bot, &first).await.0,
+            Some("ended_before"),
+            "{why}"
+        );
+        x.end(&first).await;
+        let kept: bool = sqlx::query_scalar(
+            "select bool_and(revoked_at is not null) from mandate_line where mandate_id = $1::uuid",
+        )
+        .bind(&old)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+        assert!(kept, "{why}");
+    }
+}
+
+/// 주인이 자기 세션으로 지금 쓴 글로 자기 에이전트를 깨웠을 때만, 그의 스레드에만 선다.
+#[tokio::test]
+async fn only_the_owners_own_post_starts_one() {
+    use harkroom_server::core::mandate_stamp::stamp_reply;
+    let Some(x) = world().await else { return };
+    x.run("update agent_config set user_decide = false", &[])
+        .await;
+    let theirs = agent(&x.pool, "aw-theirs", &x.b.0).await;
+    let none = async |head: &str, what: &str| {
+        assert!(x.live(head).await.is_empty(), "{what}");
+    };
+    // 살아 있는 다른 스레드의 위임장이 적힌 머리.
+    let (_, old, head) = x.opened_by_bot().await;
+    let keeps = async |what: &str| {
+        none(&head, what).await;
+        assert_eq!(x.key(&head).await, Some(old.clone()), "{what}");
+    };
+
+    // 예약 글 — 깨우기는 한다.
+    x.run(
+        "insert into scheduled_message(channel_id, author_id, body, send_at, thread_root_id) \
+         values ($1::uuid, $2::uuid, '@aw-bot later', now() - interval '1 minute', $3::uuid)",
+        &[&x.ch, &x.a.0.id, &head],
+    )
+    .await;
+    assert_eq!(
+        harkroom_server::loops::scheduled::sweep(&x.pool, &x.st)
+            .await
+            .unwrap(),
+        1
+    );
+    let sent = x.woken_by(&x.bot, "scheduled_post").await;
+    assert_eq!(x.key(&sent).await, None);
+    keeps("scheduled").await;
+
+    // 계획판 「시작」.
+    let doc = json!({ "goal": "g", "groups": [], "managerId": x.bot.id, "steps": [
+        { "id": "s1", "title": "one", "state": "pending", "dependsOn": [], "assigneeId": x.bot.id, "links": [] } ] });
+    x.run(
+        "insert into thread_plan(root_id, channel_id, doc) values ($1::uuid, $2::uuid, $3::jsonb)",
+        &[&head, &x.ch, &doc.to_string()],
+    )
+    .await;
+    let plan = harkroom_server::core::thread_plan_manager::routes(
+        harkroom_server::core::thread_plan_manager::ManagerState {
+            write: x.pool.clone(),
+            post: Some(x.st.clone()),
+        },
+        harkroom_server::auth::AuthPools {
+            read: x.pool.clone(),
+            write: Some(x.pool.clone()),
+        },
+        std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+    );
+    let base = format!("http://{}", common::serve(plan.router).await);
+    let rev: i64 = x.count("select rev::int8 from thread_plan").await;
+    let (s, _, b) = common::send(
+        &base,
+        axum::http::Method::POST,
+        &format!("/threads/{head}/plan/start"),
+        &[
+            ("authorization", x.a.1.as_str()),
+            ("content-type", "application/json"),
+        ],
+        &json!({ "steps": [{ "id": "s1" }], "ifRev": rev }).to_string(),
+    )
+    .await;
+    assert_eq!(s.as_u16(), 200, "{b}");
+    let sent = x.woken_by(&x.bot, "plan_start").await;
+    assert_eq!(x.key(&sent).await, None);
+    keeps("plan start").await;
+
+    // 에이전트의 글, 다른 사람의 답글, 남의 에이전트만 부른 답글.
+    let l = x.lease(&sent).await;
+    x.call(&x.bot, Some(&sent), &x.ch, &head, "aw-second", "none")
+        .await;
+    x.end(&l).await;
+    keeps("agent").await;
+    x.say(&x.b, Some(&head), "@aw-bot go").await;
+    keeps("someone else").await;
+    let quiet = x.head_by(&theirs, &head).await;
+    x.set_key(&quiet, None).await;
+    x.say(&x.a, Some(&quiet), "nice").await;
+    x.say(&x.a, Some(&quiet), "@aw-theirs go").await;
+    none(&quiet, "another's agent").await;
+    // 남이 연 스레드.
+    x.say(&x.a, Some(&quiet), "@aw-bot go").await;
+    none(&quiet, "another's thread").await;
+    // 자기 에이전트를 깨우지 않은 답글.
+    let own = x.say(&x.a, None, "note").await;
+    x.say(&x.a, Some(&own), "more").await;
+    none(&own, "nobody woken").await;
+
+    // 자동화 머리와 지워진 머리.
+    for (what, spoil) in [
+        (
+            "automation head",
+            "update message set meta = '{\"automation\": {}}' where id = $1::uuid",
+        ),
+        (
+            "deleted head",
+            "update message set deleted_at = now() where id = $1::uuid",
+        ),
+    ] {
+        let h = x.say(&x.a, None, "note").await;
+        x.say(&x.b, Some(&h), "keeps the thread").await;
+        x.run(spoil, &[&h]).await;
+        let m = x.say(&x.a, Some(&h), "@aw-bot go").await;
+        assert_eq!(x.key(&m).await, None, "{what}");
+        none(&h, what).await;
+    }
+
+    // 같은 글이라도 세션이 아니거나, 글쓴이가 다르거나, 그림 누름·자동화 글이거나, 깨움이 취소됐으면 세우지 않는다.
+    let h = x.say(&x.a, None, "note").await;
+    let m = x.say(&x.a, Some(&h), "@aw-bot go").await;
+    let again = async |author: &str, session: bool| {
+        x.run(
+            "delete from mandate where root_message_id = $1::uuid",
+            &[&h],
+        )
+        .await;
+        let mut tx = x.pool.begin().await.unwrap();
+        let made = stamp_reply(&mut tx, &m, author, &x.ch, &h, session)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(made.is_some(), x.live(&h).await.len() == 1);
+        made.is_some()
+    };
+    assert!(again(&x.a.0.id, true).await);
+    assert!(!again(&x.a.0.id, false).await, "no session");
+    assert!(!again(&x.b.0.id, true).await, "not the author");
+    for key in ["uiAction", "uiCheck", "automation"] {
+        x.run(
+            "update message set meta = jsonb_build_object($2, '{}'::jsonb) where id = $1::uuid",
+            &[&m, key],
+        )
+        .await;
+        assert!(!again(&x.a.0.id, true).await, "{key}");
+    }
+    x.run("update message set meta = '{}' where id = $1::uuid", &[&m])
+        .await;
+    x.run(
+        "update wake set state = 'canceled' where message_id = $1::uuid",
+        &[&m],
+    )
+    .await;
+    assert!(!again(&x.a.0.id, true).await, "canceled wake");
+}
+
+/// 부르지 않아도 깬 자기 에이전트의 일에는 위임장이 선다 — 에이전트가 연 스레드의 답글과 DM. 남의 에이전트를 부르지 않고 깨운 것은 아니다.
+#[tokio::test]
+async fn waking_without_a_mention_starts_one_for_the_owner() {
+    let Some(x) = world().await else { return };
+    let (_, old, head) = x.opened_by_bot().await;
+    let m = x.say(&x.a, Some(&head), "please go on").await;
+    assert!(x.work(&m, &x.bot.id).await.is_some());
+    let live = x.live(&head).await;
+    assert_eq!(live.len(), 1);
+    assert_ne!(live[0].0, old);
+    assert_eq!(x.key(&m).await, Some(live[0].0.clone()));
+
+    let dm = x.dm(&x.a.0, &x.bot).await;
+    let top = x.say_in(&x.a, &dm, None, "please").await;
+    assert_eq!(x.live(&top).await.len(), 1);
+    let quiet = x.say_in(&x.a, &dm, None, "another").await;
+    x.run(
+        "delete from mandate where root_message_id = $1::uuid",
+        &[&quiet],
+    )
+    .await;
+    x.say_in(&x.a, &dm, Some(&quiet), "go on").await;
+    assert_eq!(x.live(&quiet).await.len(), 1);
+
+    // B 는 A 의 에이전트를 부르면 맡긴 사람으로 서지만, 부르지 않은 DM 으로는 서지 않는다.
+    let dm = x.dm(&x.b.0, &x.bot).await;
+    let top = x.say_in(&x.b, &dm, None, "please").await;
+    assert!(x.work(&top, &x.bot.id).await.is_some());
+    assert!(x.live(&top).await.is_empty());
+    x.say_in(&x.b, &dm, Some(&top), "go on").await;
+    assert!(x.live(&top).await.is_empty());
+}
+
+/// 다른 사람의 살아 있는 위임장은 넘겨받지 않고 머리 키도 그대로 둔다 — 이 스레드의 것이면 세우지 않고, 다른 스레드의 것이면 키만 둔다.
+#[tokio::test]
+async fn anothers_live_mandate_is_left_alone() {
+    let Some(x) = world().await else { return };
+    let theirs = async |head: &str| -> String {
+        sqlx::query_scalar(
+            "insert into mandate (owner_account_id, delegator_account_id, root_message_id, channel_id, thread_root_id) \
+             values ($1::uuid, $1::uuid, $2::uuid, $3::uuid, $2::uuid) returning id::text",
+        )
+        .bind(&x.b.0.id)
+        .bind(head)
+        .bind(&x.ch)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap()
+    };
+    let head = x.say(&x.a, None, "note").await;
+    let other = theirs(&head).await;
+    for key in [None, Some(other.as_str())] {
+        x.set_key(&head, key).await;
+        let at = x.active_at(&other).await;
+        let m = x.say(&x.a, Some(&head), "@aw-bot go").await;
+        assert_eq!(x.key(&m).await, None);
+        assert_eq!(x.key(&head).await.as_deref(), key);
+        assert_eq!(x.live(&head).await, [(other.clone(), x.b.0.id.clone())]);
+        assert_eq!(x.active_at(&other).await, at);
+    }
+
+    let far = x.say(&x.b, None, "theirs").await;
+    let other = theirs(&far).await;
+    let head = x.say(&x.a, None, "note").await;
+    x.set_key(&head, Some(&other)).await;
+    let (m, _, l) = x.started(&x.a, Some(&head)).await;
+    let live = x.live(&head).await;
+    assert_eq!(live.len(), 1);
+    assert_eq!(x.key(&m).await, Some(live[0].0.clone()));
+    assert_eq!(x.key(&head).await, Some(other));
+    x.open_line(&head, "{}", "button").await;
+    assert_eq!(x.judged(&x.bot, &l).await.0, None);
+}
+
+/// 멈춘 일은 그 스레드에 새 위임장이 서도 닫힌 채다.
+#[tokio::test]
+async fn a_new_mandate_does_not_revive_a_stopped_work() {
+    let Some(x) = world().await else { return };
+    let (_, old, head) = x.opened_by_bot().await;
+    let (_, w, l) = x.started(&x.a, Some(&head)).await;
+    x.run(
+        "delete from mandate where root_message_id = $1::uuid",
+        &[&head],
+    )
+    .await;
+    x.set_key(&head, Some(&old)).await;
+    x.run(
+        "update auth_work set canceled_at = now(), canceled_by_account_id = $2::uuid, canceled_via = 'turn_stop' where id = $1::uuid",
+        &[&w, &x.a.0.id],
+    )
+    .await;
+    x.end(&l).await;
+    let (_, _, l2) = x.started(&x.a, Some(&head)).await;
+    x.open_line(&head, "{}", "button").await;
+    assert_eq!(x.judged(&x.bot, &l2).await.0, None);
+    x.end(&l2).await;
+    x.back(&l).await;
+    assert_eq!(x.judged(&x.bot, &l).await.0, Some("canceled"));
+}
+
+/// [이 일의 스레드에 더하기]는 머리에 다른 스레드의 위임장이 적혀 있어도 이 스레드의 위임장을 세워 더한다 — 버튼과 누름이 같다.
+#[tokio::test]
+async fn adding_works_where_the_head_names_another_thread() {
+    let Some(x) = world().await else { return };
+    x.switch_on().await;
+    let (_, old, head) = x.opened_by_bot().await;
+    let (m, _, l) = x.started(&x.a, Some(&head)).await;
+    x.run(
+        "delete from mandate where root_message_id = $1::uuid",
+        &[&head],
+    )
+    .await;
+    x.set_key(&head, Some(&old)).await;
+    let at = x.active_at(&old).await;
+    assert_eq!(x.judged(&x.bot, &l).await.0, Some("no_mandate"));
+    let (card, req) = x.refused_card(&x.bot, &x.ch, &head, &m, &l).await;
+    assert_eq!(options(&x.meta(&card).await), ["approve_work", "deny"]);
+    let v = x.seen_by(&x.bot, &req, &x.a.0.id).await;
+    assert_eq!((&v["canAdd"], &v["why"]), (&json!(true), &Value::Null));
+    assert_eq!(
+        x.press(&x.bot, &req, &x.a.0.id, "approve_work").await,
+        "granted"
+    );
+    let live = x.live(&head).await;
+    assert_eq!(live.len(), 1);
+    assert_eq!(x.key(&head).await, Some(live[0].0.clone()));
+    assert_eq!(x.judged(&x.bot, &l).await.0, None);
+    assert_eq!(x.active_at(&old).await, at);
+    // 앞 스레드의 위임장에는 줄이 생기지 않는다.
+    let lines: i64 =
+        sqlx::query_scalar("select count(*) from mandate_line where mandate_id = $1::uuid")
+            .bind(&old)
+            .fetch_one(&x.pool)
+            .await
+            .unwrap();
+    assert_eq!(lines, 0);
+}
+
+/// 같은 스레드에 답글 둘, 또는 답글과 카드 승인이 한꺼번에 와도 모두 되고 위임장은 하나다.
+#[tokio::test]
+async fn replies_and_approvals_at_once_share_one_mandate() {
+    let Some(x) = world().await else { return };
+    x.switch_on().await;
+    for round in 0..12 {
+        let (_, old, head) = x.opened_by_bot().await;
+        let (m, _, l) = x.started(&x.a, Some(&head)).await;
+        let (_, req) = x.refused_card(&x.bot, &x.ch, &head, &m, &l).await;
+        x.run(
+            "delete from mandate where root_message_id = $1::uuid",
+            &[&head],
+        )
+        .await;
+        x.set_key(&head, Some(&old)).await;
+        x.end(&l).await;
+        let reply = || x.say(&x.a, Some(&head), "@aw-bot go");
+        let press = async |wait: u64| {
+            tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+            x.press(&x.bot, &req, &x.a.0.id, "approve_work").await
+        };
+        let mut said = vec![];
+        let mut pressed = None;
+        match round % 3 {
+            0 => said.extend(<[String; 2]>::from(tokio::join!(reply(), reply()))),
+            1 => {
+                let (a, p) = tokio::join!(reply(), press(round));
+                said.push(a);
+                pressed = Some(p);
+            }
+            _ => {
+                let (a, b, p) = tokio::join!(reply(), reply(), press(round));
+                said.extend([a, b]);
+                pressed = Some(p);
+            }
+        }
+        if let Some(p) = pressed {
+            assert_eq!(p, "granted", "{round}");
+        }
+        let live = x.live(&head).await;
+        assert_eq!(live.len(), 1, "{round}");
+        for id in said.iter().chain([&head]) {
+            assert_eq!(x.key(id).await, Some(live[0].0.clone()), "{round}");
+        }
+    }
+}
+
+/// 답글이 머리를 잠그려는 순간을 겹쳐 놓고 본다 — 두 트랜잭션이 저마다 머리의 공유 잠금을 쥔 채 위임장을 세우고, 카드 승인은 그 머리를 기다린다.
+#[tokio::test]
+async fn overlapping_transactions_do_not_wait_for_each_other() {
+    use harkroom_server::core::mandate_card_thread::mandate_for_card_thread;
+    use harkroom_server::core::mandate_stamp::stamp_reply;
+    let Some(x) = world().await else { return };
+    for card in [false, true] {
+        let head = x.say(&x.a, None, "note").await;
+        let mut replies = vec![];
+        for _ in 0..2 {
+            replies.push(x.say(&x.a, Some(&head), "@aw-bot go").await);
+        }
+        x.run(
+            "delete from mandate where root_message_id = $1::uuid",
+            &[&head],
+        )
+        .await;
+        let mut txs = vec![];
+        for _ in 0..2 {
+            let mut tx = x.pool.begin().await.unwrap();
+            // 답글을 넣을 때 외래키가 머리에 잡는 잠금 — 실제 길은 채널 잠금이 답글을 줄 세우므로 여기서는 그 잠금만 겹친다.
+            sqlx::query("select 1 from message where id = $1::uuid for key share")
+                .bind(&head)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            txs.push(tx);
+        }
+        let approve = async {
+            if !card {
+                return None;
+            }
+            let mut tx = x.pool.begin().await.unwrap();
+            let made = mandate_for_card_thread(
+                &mut tx,
+                &x.a.0.id,
+                &x.a.0.id,
+                &x.ch,
+                &head,
+                "2026-12-28T00:00:00Z",
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            Some(made.expect("mandate").mandate_id)
+        };
+        let mut t2 = txs.pop().unwrap();
+        let mut t1 = txs.pop().unwrap();
+        let stamp = async |tx: &mut sqlx::Transaction<'static, sqlx::Postgres>, m: &str| {
+            // 카드 승인이 먼저 머리를 기다리게 한다.
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            stamp_reply(tx, m, &x.a.0.id, &x.ch, &head, true)
+                .await
+                .unwrap()
+        };
+        let (made, a, b) = tokio::join!(
+            approve,
+            async {
+                let c = stamp(&mut t1, &replies[0]).await;
+                t1.commit().await.unwrap();
+                c
+            },
+            async {
+                let c = stamp(&mut t2, &replies[1]).await;
+                t2.commit().await.unwrap();
+                c
+            },
+        );
+        assert_eq!([&a, &b].iter().filter(|c| c.is_some()).count(), 1, "{card}");
+        let live = x.live(&head).await;
+        assert_eq!(live.len(), 1, "{card}");
+        for m in &replies {
+            assert_eq!(x.key(m).await, Some(live[0].0.clone()), "{card}");
+        }
+        assert_eq!(made, card.then(|| live[0].0.clone()));
+    }
+}
+
 /// 켜기 전에 선 카드에는 표지가 없다 — 켠 뒤에는 오래 가는 승인이 모두 막히고 아무것도 쓰지 않는다.
 #[tokio::test]
 async fn an_older_card_takes_no_standing_approval_once_on() {
@@ -8130,6 +8771,11 @@ async fn approvals_wait_for_the_principal_and_stage_checks() {
     assert_ne!(y.press(&x.bot, &req, &b, "approve_once").await, "granted");
     assert_eq!(y.press(&x.bot, &req, &a, "approve_once").await, "granted");
     // 도구 규칙 — 이미 준 7일을 「이미 허가됨」이라 답하지 않는다. 위임장이 있는 턴의 카드에는 [이번 턴만]이 남고, 없으면 카드를 세우지 않는다.
+    x.run(
+        "update secret_turn_lease set mandate_id = null where id = $1::uuid",
+        &[&lb],
+    )
+    .await;
     let out = ask((&root, &cause), "tool", RULE).await;
     assert!(out.contains("ask_exact_command"), "{out}");
     let out = ask((&head, &head), "tool", RULE).await;
