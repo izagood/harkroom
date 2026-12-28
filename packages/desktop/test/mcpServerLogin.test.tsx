@@ -1,8 +1,10 @@
 /** 서버가 맡는 MCP 로그인 화면 — 순서(옛 로그인 지우기 → 브라우저), 상태 다섯, 취소를 단정하지 않는 글, 이 기능이 없는 서버. */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import type { JSX } from 'react';
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
-import type { OperatorView } from '@harkroom/shared';
+import type { AgentView, OperatorView } from '@harkroom/shared';
 import { McpServersSection } from '../src/components/settings/McpServersSettings';
+import { AgentMcpSection } from '../src/components/settings/AgentMcpSection';
 import { ApiError } from '../src/lib/api';
 import { authUrlAllowed, type McpLoginsView } from '../src/lib/mcpServerLogin';
 import { setController, type Controller } from '../src/state/controller';
@@ -19,7 +21,7 @@ const EMPTY: McpLoginsView = { logins: [], uses: [], cleared: [], revokes: [] };
 
 let log: string[];
 let view: McpLoginsView;
-function world(over: { ops?: OperatorView[]; authUrl?: string; wait?: () => Promise<string>; mcpLogins?: () => Promise<McpLoginsView> } = {}) {
+function world(over: { ops?: OperatorView[]; authUrl?: string; wait?: () => Promise<string>; mcpLogins?: () => Promise<McpLoginsView>; ui?: JSX.Element } = {}) {
   log = [];
   const ops = over.ops ?? [op('mac', true), op('mini', false)];
   const api = {
@@ -31,7 +33,7 @@ function world(over: { ops?: OperatorView[]; authUrl?: string; wait?: () => Prom
   };
   setController({
     api, mcpServers: async () => [{ name: 'slack', credentialKind: 'personal', createdBy: null, createdAt: '' }, { name: 'rcms', credentialKind: 'personal', createdBy: null, createdAt: '' }],
-    operators: async () => ops, listAgents: async () => [{ id: 'a1', handle: 'dev', displayName: 'dev', mcpServers: ['slack'] }],
+    operators: async () => ops, listAgents: async () => [{ id: 'a1', handle: 'dev', displayName: 'dev', ownerAccountId: 'me', mcpServers: ['slack'] }, { id: 'a2', handle: 'other', displayName: 'other', ownerAccountId: 'you', mcpServers: ['slack'] }],
   } as unknown as Controller);
   (globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
     invoke: async (cmd: string, args?: Record<string, unknown>) => {
@@ -43,7 +45,7 @@ function world(over: { ops?: OperatorView[]; authUrl?: string; wait?: () => Prom
     },
   };
   setExternalOpener({ open: async (url) => { log.push(`open ${new URL(url).host}`); } });
-  render(<McpServersSection />);
+  render(over.ui ?? <McpServersSection />);
 }
 const row = () => screen.findByTestId('mcp-login-slack');
 const connect = async () => {
@@ -108,6 +110,7 @@ describe('서버가 맡는 MCP 로그인', () => {
     await connect();
     expect((await screen.findByRole('alert')).textContent).toBe('slack에서 로그인을 허락하지 않았다.');
     expect(log.some((l) => l.startsWith('finish'))).toBe(false);
+    expect(screen.getByTestId('mcp-login-cleared-slack').textContent).toContain('연결해야 에이전트가 다시 쓸 수 있다');
   });
 
   it('끊기 전에 언제까지 통할 수 있는지 말하고, 취소하지 못한 동안은 됐다고 하지 않는다', async () => {
@@ -136,5 +139,53 @@ describe('서버가 맡는 MCP 로그인', () => {
     await vi.advanceTimersByTimeAsync(10_500);
     await waitFor(async () => expect((await row()).dataset.state).toBe('unknown'));
     expect(screen.queryByTestId('mcp-login-connect-slack')).toBeNull();
+  });
+
+  it('옛 로그인을 지웠는데 연결이 없으면 어느 기기에서 지웠는지까지 말한다', async () => {
+    view = { ...EMPTY, uses: ['slack'], cleared: [{ provider: 'slack', operatorId: 'mac', accepted: true, at: NOW }] };
+    world();
+    await waitFor(() => expect(screen.getByTestId('mcp-login-cleared-slack').textContent).toContain('켜져 있던 기기의 slack 로그인은 지웠다'));
+    cleanup();
+    world({ ops: [op('mac', true)] });
+    await waitFor(() => expect(screen.getByTestId('mcp-login-cleared-slack').textContent).toMatch(/^기기의 slack 로그인은 지웠다/));
+    cleanup();
+    // 켜진 기기가 아직 답하지 않았으면 지웠다고 하지 않는다.
+    world({ ops: [op('mac', true), op('air', true)] });
+    await waitFor(() => expect(screen.getByTestId('mcp-login-left-slack').textContent).toContain('air'));
+    expect(screen.getByTestId('mcp-login-cleared-slack').textContent).not.toContain('지웠다');
+  });
+
+  it('다시 켜야 하는 에이전트가 있을 때만 이름을 대고, 쓰는 에이전트는 내 것만 센다', async () => {
+    view = { ...EMPTY, logins: [login('ok')], uses: ['slack'], reenable: [{ provider: 'slack', agentId: 'a1' }] };
+    world({ ops: [] });
+    await waitFor(() => expect(screen.getByTestId('mcp-login-reenable-slack').textContent).toBe('! 에이전트 1개에서 이 도구를 껐다가 다시 켜야 쓸 수 있다: dev'));
+    expect((await row()).textContent).toContain('쓰는 에이전트 1');
+    cleanup();
+    view = { ...view, reenable: [] };
+    world({ ops: [] });
+    await row();
+    expect(screen.queryByTestId('mcp-login-reenable-slack')).toBeNull();
+  });
+
+  it('에이전트 설정은 기기 로그인이 없어도 서버 연결을 보여 준다', async () => {
+    const agent = (ownerAccountId: string) => ({ id: 'a1', handle: 'dev', displayName: 'dev', ownerAccountId, credentialScope: 'personal', mcpServers: ['slack'], assignment: null }) as unknown as AgentView;
+    const show = (v: Partial<McpLoginsView>, owner = 'me') => {
+      cleanup(); view = { ...EMPTY, uses: ['slack'], ...v };
+      world({ ui: <AgentMcpSection agent={agent(owner)} onUpdated={() => {}} onOpenSection={() => {}} /> });
+    };
+    show({ logins: [login('ok')] });
+    expect(await screen.findByTestId('agent-mcp-ready-slack')).toBeTruthy();
+    expect(screen.queryByTestId('agent-mcp-link-slack')).toBeNull();
+    show({ logins: [login('ok')], reenable: [{ provider: 'slack', agentId: 'a1' }] });
+    expect((await screen.findByTestId('agent-mcp-reenable-slack')).textContent).toBe('△ 껐다가 다시 켜야 쓸 수 있다');
+    show({ logins: [login('relogin')] });
+    expect((await screen.findByTestId('agent-mcp-auth-slack')).textContent).toBe('✕ 다시 로그인 필요');
+    expect(screen.getByTestId('agent-mcp-link-slack')).toBeTruthy();
+    show({});
+    expect((await screen.findByTestId('agent-mcp-auth-slack')).textContent).toBe('✕ 로그인 필요');
+    // 남의 에이전트는 그 책임자의 연결을 모른다 — 내 연결로 말하지 않는다.
+    show({ logins: [login('ok')] }, 'you');
+    await screen.findByTestId('agent-mcp-row-slack');
+    expect(screen.queryByTestId('agent-mcp-ready-slack')).toBeNull();
   });
 });

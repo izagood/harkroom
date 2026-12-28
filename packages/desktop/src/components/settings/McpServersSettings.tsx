@@ -386,6 +386,9 @@ export function McpServersSection() {
   const remotes: OperatorView[] = owned && localOperatorId !== 'unknown' ? owned.filter((o) => o.id !== localOperatorId) : [];
   /** 서버가 맡는 로그인(slack·jira) — 이 서버가 하지 않으면 `view` 가 없고 화면은 기기 칸 그대로다. */
   const logins = useMcpLogins();
+  /** 내가 책임자인 것만 — 서버 로그인 토큰은 그 에이전트에만 간다. */
+  const mineOn = (name: string) =>
+    agents ? agents.filter((a) => a.ownerAccountId === me?.id && (a.mcpServers ?? []).includes(name)).map((a) => ({ id: a.id, name: a.displayName || a.handle })) : null;
   /** 이름을 켠 에이전트 전부(어느 operator 든) — 커뮤니티 삭제는 모든 operator 에서 이름이 빠진다. */
   const onAnywhere = (name: string): string[] | null =>
     agents ? agents.filter((a) => (a.mcpServers ?? []).includes(name)).map((a) => a.displayName || a.handle) : null;
@@ -497,7 +500,7 @@ export function McpServersSection() {
                 <div key={row.name} className={`flex flex-col gap-1 px-4 py-3 transition-colors ${flash === row.name ? 'bg-accent-surface' : ''}`}
                   data-testid={`mcp-server-${row.name}`} data-flash={flash === row.name ? 'true' : undefined}>
                   <span className="font-medium text-fg">{row.name}</span>
-                  <McpServerLogin tool={row.name} logins={logins} view={loginView} devices={owned} agents={onAnywhere(row.name)} headItems={headItems} />
+                  <McpServerLogin tool={row.name} logins={logins} view={loginView} devices={owned} agents={mineOn(row.name)} headItems={headItems} />
                 </div>
               );
             }

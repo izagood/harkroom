@@ -253,6 +253,9 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
   /** 이 기기에 토큰을 줬을 수 있는 서버 로그인 — 토큰은 주인의 기기에만 간다. */
   const loginTools = (op: OperatorView) => (op.ownerAccountId === me?.id ? (logins.view?.logins ?? []).map((l) => l.provider) : []);
 
+  /** 상태를 못 읽어 어느 도구인지 모른다 — 지우기는 막지 않고 다시 로그인할 수 있다고만 말한다. */
+  const loginsUnknown = (op: OperatorView) => op.ownerAccountId === me?.id && logins.stale && !logins.view;
+
   const hereId = local.kind === 'registered' ? local.operatorId : null;
   const here = list?.find((o) => o.id === hereId) ?? null;
   const others = list?.filter((o) => o.id !== here?.id) ?? [];
@@ -366,6 +369,7 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
             <span className="flex flex-col gap-2">
               <span>{t('devices.remove.body')}</span>
               {loginTools(removing.op).length > 0 && <span data-testid="device-remove-logins">{t('mcpLogin.deviceRemove', { tools: loginTools(removing.op).join(' · ') })}</span>}
+              {loginsUnknown(removing.op) && <span data-testid="device-remove-logins">{t('mcpLogin.deviceRemoveUnknown')}</span>}
             </span>
           )}
           detailKind="note"

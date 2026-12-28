@@ -625,9 +625,19 @@ async fn only_the_owner_turning_a_tool_on_counts_and_others_changing_the_definit
     let Some(w) = world(false).await else { return };
     let pool = &w.ctx.pool;
     run(pool, "update agent_mcp_server set enabled_by = null").await;
+    // 화면은 못 쓰는 에이전트를 책임자에게만 알린다 — 토큰을 주는 판정과 같아야 한다.
+    let told = |tok: &'static str| {
+        let w = &w;
+        async move { w.req(Method::GET, "/mcp-logins", tok, Value::Null).await.1["reenable"].clone() }
+    };
+    let must = json!([{ "provider": "slack", "agentId": AGENT }]);
     // 있던 목록을 다시 저장하는 것만으로는 켜지지 않는다.
     w.patch("so", json!({ "mcpServers": ["slack"] })).await;
     assert_eq!(w.give().await.unwrap_err(), Denial::NotEnabled);
+    assert_eq!(
+        (told("so").await, told("sa").await),
+        (must.clone(), json!([]))
+    );
     let toggle = |tok: &'static str| {
         let w = &w;
         async move {
@@ -639,6 +649,7 @@ async fn only_the_owner_turning_a_tool_on_counts_and_others_changing_the_definit
     assert_eq!(w.give().await.unwrap_err(), Denial::NotEnabled);
     toggle("so").await;
     w.give().await.unwrap();
+    assert_eq!(told("so").await, json!([]));
     // 책임자가 고친 정의는 멈추지 않는다. 남이 같은 값을 저장해도 멈추지 않는다.
     w.patch("so", json!({ "instructions": "mine" })).await;
     w.patch("sa", json!({ "instructions": "mine", "model": "m" }))
@@ -651,6 +662,7 @@ async fn only_the_owner_turning_a_tool_on_counts_and_others_changing_the_definit
     ] {
         w.patch("sa", body.clone()).await;
         assert_eq!(w.give().await.unwrap_err(), Denial::NotEnabled, "{body}");
+        assert_eq!(told("so").await, must, "{body}");
         // 책임자가 글을 고친다고 풀리지 않는다 — 다시 켜야 한다.
         w.patch("so", json!({ "instructions": "again" })).await;
         assert_eq!(w.give().await.unwrap_err(), Denial::NotEnabled, "{body}");

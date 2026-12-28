@@ -1,7 +1,7 @@
 //! 서버가 맡는 MCP 로그인의 HTTP 길 — `HARKROOM_MCP_LOGIN=on` 이고 권한·키가 다 있을 때만 붙는다(기본 꺼짐).
 //!
 //! 전부 **사람의 로그인 세션**만 받는다(PAT·에이전트·오퍼레이터는 403). 답은 `no-store` 이고 토큰 값은 어느 답에도 없다.
-//! - `GET /mcp-logins` — 내 연결과 취소 상태.
+//! - `GET /mcp-logins` — 내 연결과 취소 상태, 다시 켜야 쓸 수 있는 내 에이전트(`reenable`).
 //! - `POST /mcp-logins/{provider}/start` `{port}` → `{authUrl, state}`.
 //! - `POST /mcp-logins/{provider}/finish` `{state, code}` → 연결.
 //! - `DELETE /mcp-logins/{provider}` — 끊기. 살아 있는 토큰 전부를 취소 목록에 넣는다.
@@ -230,6 +230,11 @@ const LIST_SQL: &str = "select jsonb_build_object( \
     'cleared', coalesce((select jsonb_agg(jsonb_build_object('provider', d.provider, 'operatorId', d.operator_id, \
         'accepted', d.accepted, 'at', d.cleared_at) order by d.provider, d.operator_id) \
         from mcp_login_device d join operator o on o.id = d.operator_id and o.owner_account_id = $1::uuid), '[]'), \
+    'reenable', coalesce((select jsonb_agg(jsonb_build_object('provider', m.name, 'agentId', m.agent_id) order by m.name, m.agent_id) \
+        from agent_mcp_server m join agent_config c on c.account_id = m.agent_id and c.owner_account_id = $1::uuid \
+        join mcp_login_use u on u.owner_account_id = $1::uuid and u.provider = m.name \
+        join account a on a.id = m.agent_id and a.deleted_at is null \
+        where m.enabled_by is distinct from $1::uuid or m.halted_at is not null), '[]'), \
     'revokes', coalesce((select jsonb_agg(jsonb_build_object('provider', provider, 'what', what, 'reason', reason, \
         'operatorId', operator_id, 'state', state, 'until', expires_at, 'tries', tries) order by created_at desc) \
         from (select * from mcp_login_revoke where owner_account_id = $1::uuid order by created_at desc limit 100) r), '[]'))::text";

@@ -71,8 +71,8 @@ export function McpServerLogin({ tool, logins, view, devices, agents, headItems 
   view: McpLoginsView;
   /** 내 기기 전부. `null` = 아직 모른다 — 어느 기기에 옛 로그인이 남았는지 몰라 시작하지 않는다. */
   devices: OperatorView[] | null;
-  /** 이 도구를 켠 에이전트 이름. `null` = 모른다. */
-  agents: string[] | null;
+  /** 이 도구를 켠 **내** 에이전트 — 토큰은 책임자가 나인 에이전트에만 간다. `null` = 모른다. */
+  agents: { id: string; name: string }[] | null;
   headItems: MenuItem[];
 }) {
   const t = useT();
@@ -115,6 +115,12 @@ export function McpServerLogin({ tool, logins, view, devices, agents, headItems 
   const used = view.uses.includes(tool);
   const left = devices && used ? devicesLeft(view, tool, devices) : null;
   const leftAll = left ? [...left.online, ...left.offline] : [];
+  /** 옛 로그인을 이미 지웠는데 새 연결이 없다 — 지금은 아무 기기에서도 못 쓴다. */
+  const cleared = !used || login ? null
+    : !left || left.online.length > 0 || !view.cleared.some((c) => c.provider === tool) ? 'mcpLogin.clearedNote.off' as const
+      : left.offline.length > 0 ? 'mcpLogin.clearedNote.online' as const : 'mcpLogin.clearedNote.all' as const;
+  const again = (view.reenable ?? []).filter((r) => r.provider === tool);
+  const againNames = again.map((r) => agents?.find((a) => a.id === r.agentId)?.name).filter((n) => n !== undefined);
   const names = (d: OperatorView[]) => d.map((x) => operatorDisplayName(x)).join(' · ');
   // 연결을 끊은 뒤의 취소만 본다 — 새로 연결했으면 앞 연결의 일은 끝난 이야기다.
   const revokes = login ? [] : view.revokes.filter((r) => r.provider === tool && r.reason === 'disconnect' && r.what === 'access' && r.state === 'wait' && Date.parse(r.until) > Date.now());
@@ -134,13 +140,23 @@ export function McpServerLogin({ tool, logins, view, devices, agents, headItems 
   return (
     <div className="flex items-start gap-3 text-meta" data-testid={`mcp-login-${tool}`} data-state={state}>
       <div className="flex min-w-0 flex-1 flex-col gap-1 break-keep">
-        <span className={`font-medium ${tone}`} role="status"><span aria-hidden="true">{mark} </span>{t(`mcpLogin.state.${state}`)}</span>
-        {login && state !== 'waiting' && <span className="text-fg-muted">{t('mcpLogin.connectedAt', { time: stampLabel(login.connectedAt, locale) })}</span>}
+        <span>
+          <span className={`font-medium ${tone}`} role="status"><span aria-hidden="true">{mark} </span>{t(`mcpLogin.state.${state}`)}</span>
+          {login && state !== 'waiting' && <span className="text-fg-muted"> · {t('mcpLogin.connectedAt', { time: stampLabel(login.connectedAt, locale) })}</span>}
+          {!cleared && agents && agents.length > 0 && <span className="text-fg-muted" title={agents.map((a) => a.name).join(', ')}> · {t('mcpLogin.agents', { n: agents.length })}</span>}
+        </span>
+        {error && <span role="alert" className="text-danger">{error}</span>}
+        {state === 'ok' && again.length > 0 && (
+          <span className="text-fg" data-testid={`mcp-login-reenable-${tool}`}><span aria-hidden="true">! </span>
+            {againNames.length === again.length ? t('mcpLogin.reenable', { n: again.length, names: againNames.join(', ') }) : t('mcpLogin.reenableCount', { n: again.length })}</span>
+        )}
+        {state === 'none' && cleared && <span className="text-fg" data-testid={`mcp-login-cleared-${tool}`}>{t(cleared, { tool })}</span>}
         {phase?.kind === 'clearing' && <span className="text-fg-muted">{t('mcpLogin.clearing', { devices: names(phase.devices) })}</span>}
         {phase?.kind === 'stuck' && <span className="text-fg-muted" data-testid={`mcp-login-stuck-${tool}`}>{t('mcpLogin.stuck', { devices: names(phase.devices), tool })}</span>}
         {phase?.kind === 'browser' && <span className="text-fg-muted">{t('mcpLogin.browser')}</span>}
         {state === 'unknown' && <span className="text-fg-muted">{t('mcpLogin.unknownNote')}</span>}
         {(state === 'none' || state === 'unused') && !used && <span className="text-fg-muted">{t('mcpLogin.beforeNote', { tool })}</span>}
+        {tool === 'slack' && state === 'none' && <span className="text-fg-muted">{t('mcpLogin.slackRemoved')}</span>}
         {!phase && leftAll.length > 0 && <span className="text-fg-muted" data-testid={`mcp-login-left-${tool}`}>{t('mcpLogin.left', { devices: names(leftAll) })}</span>}
         {failing.length > 0 ? (
           <span data-testid={`mcp-login-revoke-${tool}`}>
@@ -148,10 +164,6 @@ export function McpServerLogin({ tool, logins, view, devices, agents, headItems 
             <span className="text-fg-muted">{t('mcpLogin.revokeFailedNote', { tool, until: untilLabel(latest(failing)) })}</span>
           </span>
         ) : revokes.length > 0 && <span className="text-fg-muted" data-testid={`mcp-login-revoke-${tool}`}>{t('mcpLogin.revoking')}</span>}
-        {agents && agents.length > 0 && <span className="text-fg-muted" title={agents.join(', ')}>{t('mcpLogin.agents', { n: agents.length })}</span>}
-        {state === 'ok' && agents && agents.length > 0 && <span className="text-fg-subtle">{t('mcpLogin.reenable')}</span>}
-        {tool === 'slack' && used && <span className="text-fg-subtle">{t('mcpLogin.slackRemoved')}</span>}
-        {error && <span role="alert" className="text-danger">{error}</span>}
       </div>
       <span className="flex shrink-0 items-center gap-1">
         {state === 'waiting' ? (

@@ -19,6 +19,8 @@ export interface McpLoginsView {
   uses: string[];
   /** 옛 로그인을 지웠다고 알린 내 기기. */
   cleared: { provider: string; operatorId: string; accepted: boolean | null; at: string }[];
+  /** 이 도구를 껐다가 다시 켜야 서버 로그인으로 쓸 수 있는 내 에이전트. */
+  reenable?: { provider: string; agentId: string }[];
   revokes: { provider: string; what: 'access' | 'refresh'; reason: string; operatorId: string | null; state: 'wait' | 'done' | 'refused' | 'expired'; until: string; tries: number }[];
 }
 
