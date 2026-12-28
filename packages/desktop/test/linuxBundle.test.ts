@@ -1,14 +1,12 @@
-// `scripts/linux-bundle.sh` — 내려받기 실패만 다시 하고, 다른 실패는 가리지 않는지 가짜 묶기 명령으로 본다.
-// `scripts/linux-bundle-tools.sh` — 못 받거나 내용이 다르면 도구 폴더에 두지 않는지 가짜 git 으로 본다.
+// Linux 앱을 묶고 서명을 확인하는 스크립트들을 가짜 도구와 임시 키로 돌려 본다.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const script = join(import.meta.dirname, '../scripts/linux-bundle.sh');
-const GET = ' Downloading https://raw.example.com/linuxdeploy-plugin-gtk.sh';
-const failed = (why: string) => `failed to bundle project: \`${why}\``;
+const scripts = join(import.meta.dirname, '../scripts');
 
 let dir: string;
 beforeEach(() => {
@@ -16,60 +14,46 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-/** 차례로 `outs` 를 찍고 실패하다가, 다 쓰면 성공하는 묶기. 부를 때마다 실행 파일을 적어 두고 더럽힌다. */
-function run(outs: string[], always = false, done = 'bundled') {
-  const app = join(dir, 'app');
-  const fake = join(dir, 'fake.sh');
-  writeFileSync(app, 'clean');
-  outs.forEach((o, i) => writeFileSync(join(dir, `out${i}`), `${o}\n`));
-  writeFileSync(
-    fake,
-    `cd "${dir}"
-n=$(cat seen 2>/dev/null | wc -l | tr -d ' ')
-cat app >> seen; echo >> seen
-printf dirty > app
-${always ? 'n=0' : ''}
-if [ -f "out$n" ]; then cat "out$n" >&2; exit 7; fi
-echo '${done}'
-`,
-  );
-  const r = spawnSync('bash', [script, app, 'bash', fake], {
-    encoding: 'utf8',
-    env: { ...process.env, LINUX_BUNDLE_WAITS: '0 0 0' },
-  });
-  return { status: r.status, out: r.stdout, seen: readFileSync(join(dir, 'seen'), 'utf8').trim().split('\n') };
-}
-
 // Windows 에는 이 스크립트를 돌릴 일이 없다.
 describe.skipIf(process.platform === 'win32')('linux-bundle.sh', () => {
-  it('내려받기가 잠깐 실패하면 처음 실행 파일로 되돌려 다시 묶는다', () => {
-    const r = run([`${GET}\n${failed('http status: 503')}`, `${GET}\n${failed('io: Connection reset by peer')}`]);
+  const runtime = Buffer.alloc(4096, 'r');
+
+  /** `body` 를 돌리는 묶기. 받아 둔 runtime 은 `runtime` 이고, 만든 AppImage 는 `appimage` 다. */
+  function run(body: string, appimage: Buffer | null = Buffer.concat([runtime, Buffer.from('app')])) {
+    mkdirSync(join(dir, 'tauri'));
+    mkdirSync(join(dir, 'bundle/appimage'), { recursive: true });
+    writeFileSync(join(dir, 'tauri/runtime-x86_64'), runtime);
+    if (appimage) writeFileSync(join(dir, 'bundle/appimage/a.AppImage'), appimage);
+    const r = spawnSync('bash', [join(scripts, 'linux-bundle.sh'), join(dir, 'bundle'), 'bash', '-c', body], {
+      encoding: 'utf8',
+      env: { ...process.env, XDG_CACHE_HOME: dir },
+    });
+    return { status: r.status, out: r.stdout };
+  }
+
+  it('받아 둔 runtime 을 넘기고, digest 자리만 다른 AppImage 를 받아들인다', () => {
+    const app = Buffer.concat([runtime, Buffer.from('app')]);
+    app.fill('d', 100, 116);
+    const r = run('echo "runtime=$LDAI_RUNTIME_FILE"', app);
+    expect(r.out).toContain(`runtime=${join(dir, 'tauri/runtime-x86_64')}`);
     expect(r.status).toBe(0);
-    expect(r.seen).toEqual(['clean', 'clean', 'clean']);
-    expect(r.out.match(/::warning::/g)).toHaveLength(2);
   });
 
-  it('계속 실패하면 묶기의 종료 코드로 끝난다', () => {
-    const r = run([`${GET}\n${failed('http status: 503')}`], true);
-    expect(r.status).toBe(7);
-    expect(r.seen).toHaveLength(4);
+  it('묶기가 실패하면 그 종료 코드로 끝난다', () => {
+    expect(run('exit 7').status).toBe(7);
+  });
+
+  it('묶였어도 도구를 새로 받았으면 실패한다', () => {
+    const r = run('echo " Downloading https://example.com/linuxdeploy-x86_64.AppImage"');
+    expect(r.status).toBe(1);
     expect(r.out).toContain('::error::');
   });
 
   it.each([
-    ['없는 파일', `${GET}\n${failed('http status: 404')}`],
-    ['받은 뒤의 실패', `${GET}\n    Bundling a.AppImage\n${failed('failed to run linuxdeploy')}`],
-    ['내려받기가 아닌 연결 오류', `    Bundling a.AppImage\n${failed('connection refused')}`],
-    ['묶기 오류가 아닌 실패', `${GET}\nerror: connection timeout`],
-  ])('%s 은 다시 하지 않는다', (_, out) => {
-    const r = run([out]);
-    expect(r.status).toBe(7);
-    expect(r.seen).toHaveLength(1);
-    expect(r.out).not.toContain('::warning::');
-  });
-
-  it('묶였어도 미리 받아 둔 플러그인을 새로 받았으면 실패한다', () => {
-    const r = run([], false, GET);
+    ['다른 runtime 이 들어갔으면', Buffer.alloc(5000, 'x')],
+    ['AppImage 가 없으면', null],
+  ])('%s 실패한다', (_, appimage) => {
+    const r = run('true', appimage);
     expect(r.status).toBe(1);
     expect(r.out).toContain('::error::');
   });
@@ -90,7 +74,7 @@ esac
 `,
       { mode: 0o755 },
     );
-    const r = spawnSync('bash', [join(import.meta.dirname, '../scripts/linux-bundle-tools.sh')], {
+    const r = spawnSync('bash', [join(scripts, 'linux-bundle-tools.sh')], {
       encoding: 'utf8',
       env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, XDG_CACHE_HOME: dir, LINUX_BUNDLE_WAITS: '0 0' },
     });
@@ -108,5 +92,40 @@ esac
     const r = tools(99);
     expect(r.out.match(/::warning::/g)).toHaveLength(2);
     expect(r).toMatchObject({ status: 1, put: [] });
+  });
+});
+
+describe('verify-updater-sig.mjs', () => {
+  const id = Buffer.from('keyid-01');
+  const pair = () => generateKeyPairSync('ed25519');
+  const lines = (...l: string[]) => Buffer.from(`${l.join('\n')}\n`).toString('base64');
+
+  /** minisign 꼴로 서명해 두고 검증을 돌린다. `name` 은 서명에 적는 파일 이름, `content` 는 검증할 때의 내용. */
+  function verify(signer: KeyObject, pub: KeyObject, { name = 'a.AppImage', content = 'app' } = {}) {
+    const raw = pub.export({ format: 'der', type: 'spki' }).subarray(-32);
+    const pubkey = lines('untrusted comment: k', Buffer.concat([Buffer.from('Ed'), id, raw]).toString('base64'));
+    writeFileSync(join(dir, 'conf.json'), JSON.stringify({ plugins: { updater: { pubkey } } }));
+    const sig = sign(null, createHash('blake2b512').update('app').digest(), signer);
+    const comment = `timestamp:1\tfile:${name}`;
+    writeFileSync(join(dir, 'a.AppImage'), content);
+    writeFileSync(
+      join(dir, 'a.AppImage.sig'),
+      lines(
+        'untrusted comment: s',
+        Buffer.concat([Buffer.from('ED'), id, sig]).toString('base64'),
+        `trusted comment: ${comment}`,
+        sign(null, Buffer.concat([sig, Buffer.from(comment)]), signer).toString('base64'),
+      ),
+    );
+    const args = [join(scripts, 'verify-updater-sig.mjs'), join(dir, 'a.AppImage'), join(dir, 'conf.json')];
+    return spawnSync(process.execPath, args, { encoding: 'utf8' }).status;
+  }
+
+  it('짝이 맞는 서명만 받아들인다', () => {
+    const k = pair();
+    expect(verify(k.privateKey, k.publicKey)).toBe(0);
+    expect(verify(k.privateKey, k.publicKey, { content: 'other' })).toBe(1);
+    expect(verify(k.privateKey, k.publicKey, { name: 'b.AppImage' })).toBe(1);
+    expect(verify(k.privateKey, pair().publicKey)).toBe(1);
   });
 });

@@ -225,14 +225,13 @@ jobs:
       - name: 묶기 도구를 정해 둔 판으로 받아 둔다
         run: packages/desktop/scripts/linux-bundle-tools.sh
 
-      # 묶기를 컴파일과 나눈 이유: 묶기 도구를 내려받다 실패했을 때만 다시 한다(스크립트 머리 주석).
-      # updater 산출물을 끄는 이유는 `macos-build` 와 같다(개인키를 이 잡에 넘기지 않는다).
+      # 묶기를 컴파일과 나눈 이유: 묶을 때 받아 둔 도구만 쓰였는지를 묶기의 기록으로 본다(스크립트 머리 주석).
+      # 명령은 `release.yml` 의 `linux-desktop` 과 같다 — 릴리즈도 키 없이 묶고(`--no-sign`) 서명은 다른 잡이 한다.
       - name: deb·AppImage 로 묶는다
         run: >
           packages/desktop/scripts/linux-bundle.sh
-          packages/desktop/src-tauri/target/release/harkroom-desktop
-          pnpm --filter @harkroom/desktop tauri bundle
-          --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          packages/desktop/src-tauri/target/release/bundle
+          pnpm --filter @harkroom/desktop tauri bundle --no-sign
 
       - name: 번들 산출물을 검증한다
         run: |
