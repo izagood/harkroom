@@ -925,10 +925,7 @@ pub fn spawn_server_link(
             |m| m.oauth(),
         );
         crate::mcp_token_push::start(std::sync::Arc::clone(&oauth), operator_dir.join("mcp"));
-        let _ = bridge.mcp_rejected.set(crate::mcp_token_push::on_rejected(
-            std::sync::Arc::clone(&oauth),
-            operator_dir.join("mcp"),
-        ));
+        let reject_oauth = std::sync::Arc::clone(&oauth);
         let missing_mcp = crate::community::MissingMcp::default();
         let started_missing = std::sync::Arc::clone(&missing_mcp);
         let deps = SystemDeps {
@@ -978,12 +975,19 @@ pub fn spawn_server_link(
         opts.turn_secrets_dir = Some(secrets_dir);
         let reconciler = AssignmentReconciler::new(std::sync::Arc::new(deps), opts);
         let send_link = link.clone();
-        AssignmentFrames::start(
+        let frames = AssignmentFrames::start(
             reconciler,
             base_url.clone(),
             std::sync::Arc::new(move |f| send_link.send(&f)),
             Box::new(|| crate::runners::new_incarnation_id().unwrap_or_default()),
-        )
+        );
+        let names = std::sync::Arc::clone(&frames);
+        let _ = bridge.mcp_rejected.set(crate::mcp_token_push::on_rejected(
+            reject_oauth,
+            operator_dir.join("mcp"),
+            Box::new(move |agent_id: &str| names.mcp_names_of(agent_id)),
+        ));
+        frames
     };
     // PR 감시 폴러는 배정이 선 뒤에 띄운다 — 서버가 이 오퍼레이터에 배정한 에이전트만 묻는다(로컬 설정에만 남은 칸은 403 만 받는다).
     crate::pr_watch_poller::PrWatchPoller {
