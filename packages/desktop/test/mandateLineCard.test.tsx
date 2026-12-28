@@ -72,6 +72,93 @@ describe('W4 mandate line card', () => {
     fireEvent.click(screen.getByTestId('ask-option-approve_once'));
     expect(answerAsk).toHaveBeenCalledWith('m1', 'approve_once', 'c1');
   });
+  describe('7-day approval tied to a repository and folder', () => {
+    const DAY7 = 7 * 86_400_000;
+    const PLACE = { repo: 'acme/web', path: 'packages/api' };
+    const tool = (pr: Record<string, unknown> = {}, options = ['approve_new_mandate', 'deny'], ask: Record<string, unknown> = {}) => card({
+      options, ask,
+      pr: { mandate: undefined, target: 'Bash(make test)', place: PLACE, line: { cap: 'tool', scope: 'Bash(make test)', limits: { approve_new_mandate: { untilMs: DAY7 }, approve_mandate: { untilMs: DAY7 } } }, ...pr },
+    });
+    const command = (pr: Record<string, unknown>, week = true) => card({
+      options: week ? ['approve_once', 'approve_exact_7d', 'deny'] : ['approve_once', 'deny'],
+      pr: { kind: 'command', mandate: undefined, askerAccountId: ME, approval: { week, noWeek: null, runsFileCode: true, byPrincipal: true }, line: { cap: 'command', scope: 'make test', limits: { approve_once: { uses: 1 }, approve_exact_7d: { untilMs: DAY7 } } }, ...pr },
+    });
+    const text = (id: string) => screen.getByTestId(id).textContent;
+
+    it('tool card: the place, both warnings, the 7-day button name, and nothing about a mandate', () => {
+      render(<AskCard message={tool()} />);
+      expect(text('grant-place')).toBe('저장소acme/web위치packages/api');
+      expect(text('week-notes')).toContain('7일 허락은 이 폴더에서만 통한다');
+      expect(text('week-notes')).toContain('카드 없이 다른 일이 실행될 수 있어');
+      expect(text('week-notes')).toContain('다른 브랜치에도 통한다');
+      expect(text('mandate-line-limits')).toBe('허락한 때부터 7일');
+      expect(text('ask-option-approve_new_mandate')).toBe('이 명령만 7일 허락');
+      expect(document.body.textContent).not.toContain('위임장');
+      fireEvent.click(screen.getByTestId('ask-option-approve_new_mandate'));
+      expect(answerAsk).toHaveBeenCalledWith('m1', 'approve_new_mandate', 'c1');
+    });
+    it('tool card with this-run too: each deadline is named', () => {
+      render(<AskCard message={tool({ mandate: MANDATE }, ['approve_turn', 'approve_mandate', 'deny'])} />);
+      expect(text('mandate-line-limits')).toContain('이 명령만 7일 허락: 허락한 때부터 7일');
+      expect(text('mandate-line-limits')).toContain('이번 실행만 허락: ');
+    });
+    it('command card shows the place too, and drops it when 7 days is not offered', () => {
+      const { unmount } = render(<AskCard message={command({ place: PLACE })} />);
+      expect(text('grant-place')).toContain('packages/api');
+      unmount();
+      render(<AskCard message={command({ place: PLACE }, false)} />);
+      expect(screen.queryByTestId('grant-place')).toBeNull();
+    });
+    it('top folder in words; no repository means an absolute path and the other warning', () => {
+      const { unmount } = render(<AskCard message={tool({ place: { repo: 'acme/web', path: '.' } })} />);
+      expect(text('grant-place-path')).toBe('저장소의 맨 위 폴더');
+      unmount();
+      render(<AskCard message={tool({ place: { repo: '', path: '/srv/work/tools' } })} />);
+      expect(text('grant-place-repo')).toBe('? 알 수 없음');
+      expect(text('grant-place-path')).toBe('/srv/work/tools');
+      expect(text('week-notes')).toContain('받아 둔 코드에도 통한다');
+      expect(text('week-notes')).not.toContain('다른 브랜치');
+    });
+    it('a path is plain text: no formatting, no links, nothing cut', () => {
+      const path = 'docs/**bold**/[open](x)/`run`/<b>api</b>/' + 'long-name/'.repeat(30) + 'end';
+      render(<AskCard message={tool({ place: { repo: 'acme/web', path } })} />);
+      const el = screen.getByTestId('grant-place-path');
+      expect(el.textContent).toBe(path);
+      expect(el.querySelector('a, b, strong, code')).toBeNull();
+    });
+    it.each([['place_unknown', '어느 폴더에서 실행하는지 확인하지 못했다'], ['moves_folder', '다른 폴더의 파일을 쓸 수 있는 명령이다']])('no 7-day option: %s', (code, why) => {
+      const { unmount } = render(<AskCard message={command({ approval: { week: false, noWeek: code, runsFileCode: true, byPrincipal: true } }, false)} />);
+      expect(text('week-notes')).toBe(`·7일 허락 없음 — ${why}`);
+      unmount();
+      render(<AskCard message={tool({ place: undefined, noWeek: code, mandate: MANDATE }, ['approve_turn', 'deny'])} />);
+      expect(text('week-notes')).toBe(`·7일 허락 없음 — ${why}`);
+    });
+    it('approved for 7 days: until when, and still where', () => {
+      const until = new Date(Date.now() + 6 * 86_400_000).toISOString();
+      render(<AskCard message={tool({ status: 'granted', grantExpiresAt: until }, undefined, { answeredWith: 'approve_new_mandate', answeredBy: ME })} />);
+      expect(document.body.textContent).toContain('까지 허락함 · alice');
+      expect(document.body.textContent).not.toContain('위임장');
+      expect(text('grant-place')).toContain('packages/api');
+      expect(screen.queryByTestId('mandate-line-limits')).toBeNull();
+    });
+    it('allowed for this run only: the 7-day lines go', () => {
+      render(<AskCard message={tool({ mandate: MANDATE, status: 'granted' }, ['approve_turn', 'approve_mandate', 'deny'], { answeredWith: 'approve_turn', answeredBy: ME })} />);
+      expect(screen.queryByTestId('grant-place')).toBeNull();
+    });
+    it('someone who cannot give 7 days sees the reason instead of the place', async () => {
+      useActiveStore.getState().set({ me: acc('other', 'carol'), serverVersion: { version: '9.9.9' } } as never);
+      decideCheck.mockResolvedValue({ viewerCanDecide: true, asOwner: false, decideScope: 'list', ownerAccountId: ME, card: { upTo: 'once', options: ['approve_turn', 'deny'], why: 'stage', stage: 2 } });
+      render(<AskCard message={tool({ mandate: MANDATE }, ['approve_turn', 'approve_mandate', 'deny'])} />);
+      await screen.findByTestId('card-no-week');
+      expect(screen.queryByTestId('grant-place')).toBeNull();
+      expect(screen.queryByTestId('ask-option-approve_mandate')).toBeNull();
+    });
+    it('a mirror with the place shows it', () => {
+      render(<AskCard message={card({ options: ['approve_new_mandate', 'deny'], mirror: { rootId: ROOT, neutral: false, kind: 'tool', ownerAccountId: ME, place: PLACE, line: { cap: 'tool', scope: 'Bash(make test)', limits: { approve_new_mandate: { untilMs: DAY7 } } } } })} />);
+      expect(text('grant-place')).toContain('acme/web');
+      expect(text('ask-option-approve_new_mandate')).toBe('이 명령만 7일 허락');
+    });
+  });
   describe('command card with this-run and 7-day buttons', () => {
     const LIMITS = { approve_once: { untilMs: 3_600_000, uses: 1 }, approve_turn: { turn: true }, approve_exact_7d: { untilMs: 7 * 86_400_000 } };
     const command = (approval: Record<string, unknown>, asker: string | null, pr: Record<string, unknown> = {}, ask: Record<string, unknown> = {}) => card({
