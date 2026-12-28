@@ -844,11 +844,7 @@ pub async fn put_grants(
             crate::db_trace::kind(&e)
         ),
     }
-    match sqlx::query_scalar::<_, String>(crate::core::account_grants_read::GRANTS_SQL)
-        .bind(&id)
-        .fetch_one(&st.write)
-        .await
-    {
+    match crate::core::account_grants_read::grants_json(&st.write, &id).await {
         Ok(rows) => json_ok(format!("{{\"grants\":{rows}}}")),
         Err(e) => internal(e),
     }

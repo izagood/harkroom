@@ -217,6 +217,14 @@ fn grant_tree(meta: &Value) -> Option<Value> {
     let mut scope = Vec::new();
     let mut grants: Vec<&str> = Vec::new();
     let mut account = false;
+    // 위치가 적힌 카드는 이 그림에 저장소와 위치를 적을 칸이 없다 — 앱의 카드가 그린다. 거울도 같다.
+    if ["permissionRequest", "permissionMirror"].iter().any(|k| {
+        meta.get(k)
+            .and_then(|r| r.get(super::grant_place::META_KEY))
+            .is_some_and(Value::is_object)
+    }) {
+        return None;
+    }
     if let Some(pr) = meta.get("permissionRequest").filter(|v| v.is_object()) {
         // 단추가 셋인 명령 카드는 이 그림이 시킨 사람·7일 경고·[이번 한 번]을 말하지 못한다 — 앱의 카드가 그린다.
         if pr
