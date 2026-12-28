@@ -19,6 +19,8 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+pub mod claude_config_edit;
+pub mod claude_config_lock;
 mod extra;
 mod migrate;
 mod pool_env;
