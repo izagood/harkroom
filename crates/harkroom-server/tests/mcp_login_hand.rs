@@ -681,7 +681,6 @@ async fn the_listed_privileges_are_enough() {
     assert_eq!(w.give().await.unwrap_err(), Denial::NotOwnersWork);
     let mut tx = pool.begin().await.unwrap();
     hand::halt(&mut tx, AGENT, ADMIN, true).await.unwrap();
-    hand::definition(&mut tx, AGENT).await.unwrap();
     hand::note_enabled(&mut tx, AGENT, &["slack".to_owned()], OWNER, true)
         .await
         .unwrap();
