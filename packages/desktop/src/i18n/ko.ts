@@ -522,7 +522,6 @@ export const ko = {
   'window.openThread': '스레드를 새 창으로 열기',
   'window.openArtifact': '미리보기를 새 창으로 열기',
   'window.popOut': '새 창으로 열기',
-  'window.limit': '창이 이미 {count}개 열려 있습니다. 하나를 닫고 다시 여세요.',
   'window.blocked': '새 창을 열지 못했습니다.',
   'window.threadGone': '이 스레드는 없습니다 — 지워졌거나 더는 볼 수 없습니다.',
   'window.loading': '불러오는 중…',
@@ -991,7 +990,7 @@ export const ko = {
   'agentTurns.none': '지금 일하는 에이전트가 없다',
   'agentTurns.scope': '내가 볼 수 있는 에이전트가 하는 일만 보인다. 「멈추기」와 「조종 끝내기」는 그 에이전트의 책임자와 관리자에게, 「진행 보기」는 책임자에게만 보인다. 내가 시킨 일은 내가 멈출 수 있다.',
   'agentTurns.startUnknown': '시작 시각 모름',
-  'agentTurns.subline': '{n}건 · 스레드 {threads}개',
+  'agentTurns.subline': '에이전트 {agents}개 · {n}건 · 스레드 {threads}개',
   'agentTurns.terminal': '진행 보기',
   'agentTurns.waitingTitle': '이 턴이 터미널에서 사람을 기다린다 — 눌러서 터미널을 연다',
   // 조사 없는 꼴 — handle 이 모음으로 끝나면 「designer이」가 된다(designer n2).
@@ -2615,7 +2614,6 @@ export const ko = {
   'profile.actions.agentSettings': '에이전트 설정',
   'profile.actions.dm': 'DM 열기',
 
-  'profile.rows.harness': 'AI 도구',
   'profile.rows.kind': '종류',
   'profile.rows.kindAgent': '에이전트',
   'profile.rows.kindHuman': '사람',
@@ -2901,6 +2899,7 @@ export const ko = {
   // 순서로 그리므로 눈으로 읽는 것과 귀로 듣는 것이 어긋나면 안 된다.
   'message.summary.label': '{count}',
   'message.summary.labelWithState': '{state}, {count}',
+  'message.summary.labelWithPlanBlocked': '{label}, 계획에서 막힘 {n}개',
   'message.summary.labelWithTime': '{count}, 마지막 답글 {time}',
   'message.summary.labelWithStateAndTime': '{state}, {count}, 마지막 답글 {time}',
   // 수에 따라 명사가 안 바뀐다 — `other` 하나인 것이 이 언어의 사실이다.
@@ -3192,6 +3191,7 @@ export const ko = {
   'speech.progress.working': '일하는 중',
   'speech.progress.worked': '작업',
   'speech.progress.expand': { other: '{count}줄 펼치기' },
+  'speech.progress.expandLog': { other: '진행 기록 {count}줄 펼치기' },
   'speech.progress.collapse': '접기',
 
   'speech.ask.permission': '허락 요청',
@@ -4399,8 +4399,9 @@ export const ko = {
   'system.credFailover.quota': '{agentId}: 「{from}」 사용 한도 도달 → 이 턴은 「{to}」(으)로 실행',
   'system.credFailover.keyCap': '{agentId}: 「{from}」 키 예산 상한 도달 → 이 턴은 「{to}」(으)로 실행',
   // 자격 길 줄(P2 s47) — 아이콘(↪↩⤵⤴)은 거터에 그리므로 문장에 넣지 않는다. 재료는 meta.credRoute(`credRouteArgs`).
-  'system.credRoute.prefMiss': '{agentId}: 선호({pref}) 대신 「{to}」 · {harness}(으)로 돎 — 까닭: {why}',
-  'system.credRoute.prefBack': '{agentId}: 선호한 「{to}」 · {harness}(으)로 돌아옴',
+  'system.credRoute.prefMiss': '{agentId}: 선호({pref}) 대신 「{to}」(으)로 돎 — 까닭: {why}',
+  'credRoute.prefUnnamed': '고른 모델',
+  'system.credRoute.prefBack': '{agentId}: 선호한 「{to}」(으)로 돌아옴',
   'system.credRoute.tierDown': '{agentId}: {fromTier}단계 대신 {toTier}단계 · 「{to}」(으)로 돎 — 까닭: {fromTier}단계 모두 {why}',
   'system.credRoute.tierUp': '{agentId}: 다시 {toTier}단계 · 「{to}」(으)로 돎',
   'credRoute.miss.not_listed': '선호한 연결이 목록에 없음',
@@ -4499,6 +4500,12 @@ export const ko = {
   'rail.cell.withCount': '{name} — {count}',
   'rail.cell.unreadMentions': '안 읽은 멘션·DM {count}개',
   'rail.cell.saved': '저장한 글 {count}개',
+  'rail.agents.working': '{count}개 일하는 중',
+  'rail.agents.unknown': '일하는 수 확인 안 됨',
+  'rail.agents.title': '에이전트 {count}개 일하는 중',
+  'rail.agents.row': '{places}곳 · {time}',
+  'rail.agents.more': '외 {count}개',
+  'rail.agents.hint': '누르면 에이전트 화면이 열린다',
   'rail.cell.home': '홈',
   'rail.cell.homeName': '홈',
   'rail.cell.dm': 'DM',
@@ -5493,6 +5500,7 @@ export const ko = {
   'mcpServers.remote.unknown': '상태 모름 — 이 기기가 아직 MCP 상태를 알려 주지 않는다',
   'mcpServers.remote.offline': '오프라인',
   'mcpServers.remote.silent': '상태를 모르는 기기: {devices}',
+  'mcpServers.remote.silentAgents': { other: '켠 에이전트 {count}' },
   'mcpServers.remote.offlineAt': '오프라인 · 마지막 {time}',
   'mcpServers.slots.title': "{host}에서 이미 네 계정으로 {name}에 로그인돼 있다",
   'mcpServers.slots.why': "같은 OAuth 앱(Client ID {tail})으로 이 맥에서도 로그인하면 토큰이 둘이 된다. 이 서비스는 한 사람·한 앱에 토큰을 몇 개만 살려 둬서, 갱신 때 서로 밀어내 한쪽이 끊길 수 있다.",

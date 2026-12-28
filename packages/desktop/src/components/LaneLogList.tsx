@@ -89,7 +89,7 @@ export function localHourKey(iso: string): string {
  * 첫 줄)이고, 줄을 누르면 그 자리에서 본문이 열린다(두 번째 펼침). 스크롤 자리는 바뀌지 않는다.
  * 진행 묶음은 첫 줄 하나로 선다.
  */
-export function LaneLogList({ items, inThread, viewAll = false, look = 'thread', onOpenProfile, onOpenSettings }: {
+export function LaneLogList({ items, inThread, viewAll = false, look = 'thread', runningBelow, onOpenProfile, onOpenSettings }: {
   items: Slot[];
   inThread?: boolean;
   /** 머리 「전체」 보기 — 시간 묶음도 펼치고 「N줄 더」도 걷는다(접힌 줄을 모두 펼친다는 약속, designer #2959 1). */
@@ -99,6 +99,8 @@ export function LaneLogList({ items, inThread, viewAll = false, look = 'thread',
    * `posts` 채널에 선 작업 글(얼굴 · 누가 · 첫 줄 · 시각), `record` 글 아래의 작업 기록(종류 · 누가 · 첫 줄 · 시각).
    */
   look?: 'thread' | 'posts' | 'record';
+  /** 목록 끝줄이 「일하는 중」을 말하는 에이전트들(`AgentExchange` 와 같은 값). */
+  runningBelow?: ReadonlySet<string>;
   onOpenProfile?: (accountId: string) => void;
   onOpenSettings?: (section?: SectionId, targetId?: string) => void;
 }) {
@@ -204,7 +206,7 @@ export function LaneLogList({ items, inThread, viewAll = false, look = 'thread',
         {open && (
           <div className="col-span-full min-w-0">
             {slot.kind === 'progress'
-              ? <ProgressRow messages={slot.messages} endedAt={slot.endedAt} />
+              ? <ProgressRow messages={slot.messages} endedAt={slot.endedAt} saidBelow={runningBelow?.has(m.authorId)} keepLine />
               : <MessageItem message={m} inThread={inThread} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />}
           </div>
         )}

@@ -348,6 +348,53 @@ fn stop_during_idle_admit_sleep_wakes_the_loop() {
     );
 }
 
+/// 폴을 기다리는 사이 종료 신호가 왔으면 그 폴이 가져온 멘션을 잡지 않는다 — 안 읽힌 채 남아 다른 러너가 받는다.
+#[test]
+fn a_batch_that_arrives_after_stop_is_left_for_the_next_runner() {
+    struct StopsWhilePolling<'a>(&'a PollLoop, FakeSource);
+    impl PollSource for StopsWhilePolling<'_> {
+        fn poll(&self, holding: &[i64]) -> Result<Value, HarkroomError> {
+            self.0.stop();
+            self.1.poll(holding)
+        }
+        fn definition(&self) -> Result<Value, HarkroomError> {
+            self.1.definition()
+        }
+        fn channels(&self) -> Result<Vec<(String, String)>, HarkroomError> {
+            unreachable!("잡지 않을 배치의 목록을 읽지 않는다")
+        }
+        fn accounts(&self) -> Result<Vec<Value>, HarkroomError> {
+            unreachable!("잡지 않을 배치의 목록을 읽지 않는다")
+        }
+        fn reset(&self) {}
+    }
+    let lp = PollLoop::new(me(), START);
+    let src = StopsWhilePolling(&lp, FakeSource::new(vec![Ok(entry_batch())]));
+    let sched = FakeScheduler::default();
+    let stopped = |h: &[i64], d: &[i64]| {
+        sched
+            .events
+            .borrow_mut()
+            .push(format!("pollStopped {h:?} {d:?}"))
+    };
+    lp.run(
+        &src,
+        &sched,
+        &LoopHooks {
+            note_memory_rev: &|_| {},
+            exit_if_unrecoverable: &|_| {},
+            notify_poll_stopped: &stopped,
+        },
+    );
+    assert!(sched.admitted.borrow().is_empty());
+    assert_eq!(src.1.holdings_seen.borrow().len(), 1, "다시 폴하지 않는다");
+    // 물러나는 차례는 그대로다 — 쥔 것을 알리고, 도는 턴을 기다린다.
+    assert_eq!(
+        *sched.events.borrow(),
+        vec!["pollStopped [41] [40]".to_string(), "drain".to_string()]
+    );
+}
+
 #[test]
 fn old_server_empty_poll_reads_definition_for_stop() {
     let lp = PollLoop::new(

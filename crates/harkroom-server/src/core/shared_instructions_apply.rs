@@ -5,8 +5,8 @@
 //!   섞이면 화면에서 저장할 때 공통 글이 에이전트 지시문 안에 들어간다.
 //! - 「실리는 글이 바뀐 에이전트」는 저장·되돌리기·받기 바꾸기를 같은 식으로 센다([`Row::affected`]): 바꾸기 전에 실리던 글과 뒤에
 //!   실릴 글을 견준다.
-//! - 그 에이전트의 비밀 허락은 **비밀 주인이 바꾼 사람 본인인 것만** 남기고 정지한다([`SUSPEND_SQL`]). 부르는 길은 전부 사람의
-//!   로그인 세션만 받는다. 에이전트 지시문 등 정의 칸이 함께 바뀌면 이 규칙이 아니라 원래의 엄격한 규칙이다(`agent_create.rs`).
+//! - 그 에이전트의 비밀 허락은 **비밀 주인이 바꾼 사람 본인인 것만** 남기고 정지한다([`super::grant_keep::SUSPEND_OTHERS_SQL`]). 부르는 길은 전부 사람의
+//!   로그인 세션만 받는다. 에이전트 지시문 등 정의 칸이 함께 바뀌면 정의 저장의 규칙([`super::grant_keep`])이다.
 //! - 정지하거나 이미 정지된 허락이 있으면 에이전트마다 `secret.grant.suspended` 를 남긴다 — 다시 승인할 때 「본 뒤에 또
 //!   바뀌었나」를 이 줄로 본다. 새 판·받기·정지·감사는 부르는 쪽의 한 트랜잭션이다.
 use super::msg_post::{Origin, Outcome, PostBody, PostState, channel_is_dm, post_in_tx};
@@ -264,12 +264,6 @@ pub(crate) async fn reset_on_new_owner(
     .map(|_| ())
 }
 
-/// 바꾼 사람(`$2`)이 주인인 비밀의 허락만 남기고 정지한다. 시각은 트랜잭션 시작이 아니라 지금이다 — 저장끼리 줄을 서면 시작 시각은
-/// 앞사람의 것보다 이를 수 있다.
-const SUSPEND_SQL: &str = "update secret_grant g set suspended_at = clock_timestamp(), suspend_reason = 'definition_changed' \
-      where g.agent_id = $1::uuid and g.suspended_at is null \
-        and not exists (select 1 from secret s where s.id = g.secret_id and s.owner_account_id = $2::uuid)";
-
 /// 누가 바꿨나(감사 칸).
 #[derive(Clone, Copy)]
 pub struct Actor<'a> {
@@ -287,23 +281,23 @@ pub async fn apply(
 ) -> sqlx::Result<()> {
     write_settings(conn, rows, change).await?;
     for r in rows.iter().filter(|r| r.affected) {
-        let n = sqlx::query(SUSPEND_SQL)
+        let n = sqlx::query(super::grant_keep::SUSPEND_OTHERS_SQL)
             .bind(&r.id)
             .bind(&who.me.id)
             .execute(&mut *conn)
             .await?
             .rows_affected();
-        suspended_audit(conn, who, &r.id, revision, &["sharedInstructions"], n).await?;
+        suspended_audit(conn, who, &r.id, Some(revision), &["sharedInstructions"], n).await?;
     }
     Ok(())
 }
 
-/// `secret.grant.suspended` 한 줄 — 이번에 멈춘 것이 0 이어도 멈춰 있는 허락이 있으면 남긴다.
+/// `secret.grant.suspended` 한 줄(공통 지시문이 함께 바뀌었으면 그 판도) — 이번에 멈춘 것이 0 이어도 멈춰 있는 허락이 있으면 남긴다.
 pub async fn suspended_audit(
     conn: &mut PgConnection,
     who: Actor<'_>,
     agent: &str,
-    revision: i64,
+    revision: Option<i64>,
     fields: &[&str],
     n: u64,
 ) -> sqlx::Result<()> {
@@ -316,6 +310,10 @@ pub async fn suspended_audit(
     if !any {
         return Ok(());
     }
+    let mut detail = json!({ "reason": "definition_changed", "fields": fields, "suspended": n });
+    if let Some(revision) = revision {
+        detail["sharedRevision"] = json!(revision);
+    }
     audit_in(
         conn,
         AuditEntry {
@@ -324,7 +322,7 @@ pub async fn suspended_audit(
             actor_handle: Some(&who.me.handle),
             target: Some(agent),
             ip: who.ip,
-            detail: json!({ "reason": "definition_changed", "fields": fields, "suspended": n, "sharedRevision": revision }),
+            detail,
         },
     )
     .await

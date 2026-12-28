@@ -704,6 +704,27 @@ async fn a_device_without_the_line_yields_the_thread_only_to_one_that_can_run_it
     assert!(within(1130).await, "누가 잡은 뒤에는 새로 센다");
     assert!(within(1130 + 901).await, "오래 안 물었으면 새로 센다");
 
+    // 앞 요청이 아무도 안 잡은 채 사라지고 같은 스레드에 새 요청이 왔다 — 시계는 지났어도 새 요청은 제 2분을 받는다.
+    assert!(!within(2200).await, "기다리는 요청이 없으면 시계만 본다");
+    run(
+        p,
+        "insert into wake(account_id, message_id, reason, origin, created_at) \
+         values ($1::uuid, $2::uuid, 'mention', 'human_reply', now() - interval '10 seconds')",
+        &[&fx.bot, &fx.root],
+    )
+    .await;
+    assert!(
+        within(2201).await,
+        "새 요청은 앞 요청의 시간을 이어받지 않는다"
+    );
+    let age = "update wake set created_at = now() - $2::interval where account_id = $1::uuid";
+    run(p, age, &[&fx.bot, "3 minutes"]).await;
+    assert!(!within(2202).await, "그 요청도 2분을 넘기면 A 가 잡는다");
+    run(p, age, &[&fx.bot, "0 seconds"]).await;
+    let close = "update wake set state = 'done', closed_at = now() where account_id = $1::uuid";
+    run(p, close, &[&fx.bot]).await;
+    assert!(!within(2203).await, "닫힌 요청은 보지 않는다");
+
     run(
         p,
         "insert into agent_thread_claim (agent_id, channel_id, thread_root_id, holder, expires_at) \

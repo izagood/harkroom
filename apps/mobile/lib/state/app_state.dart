@@ -364,6 +364,8 @@ class AppState extends ChangeNotifier {
       _missedEvents = true;
       reconnectNow();
     }
+    // 뒤에 있던 사이 일하는 에이전트가 바뀌었을 수 있다.
+    if (phase == AppPhase.ready) unawaited(loadAgentActivity());
     _direct?.resume();
   }
 
@@ -1197,10 +1199,16 @@ class AppState extends ChangeNotifier {
         // 않는다 — 안 읽으면 그 사이의 말이 영영 화면에 없다. 처음 붙을 때는 방금 읽었으므로
         // 하지 않는다. 끊긴 적이 있는지는 [connection] 이 아니라 [_missedEvents] 로 본다 — 띠의
         // 「다시」([reconnectNow])는 상태를 `connecting` 으로 되돌리므로, 상태로 보면 그 길만 따라잡기를 건너뛴다.
-        if (_missedEvents) unawaited(catchUp());
+        if (_missedEvents) {
+          unawaited(loadAgentActivity());
+          unawaited(catchUp());
+        }
       },
       onDown: (reason) {
         _missedEvents = true;
+        // 끊기면 일하는 에이전트 수를 모른다. 다시 읽을 때까지 앞의 수를 말하지 않는다.
+        _activityKnown = false;
+        _activityUnknown = true;
         if (reason == WsDownReason.credential) _dropDirect();
         connection =
             reason == WsDownReason.network ? SocketState.reconnecting : SocketState.dead;
@@ -1408,7 +1416,7 @@ class AppState extends ChangeNotifier {
         if (channelId is! String || rootId is! String) return;
         _applyThreadStatus(channelId, rootId, ThreadStatusMark.fromJson(event['statusReaction']));
       case 'thread.turns.changed':
-        // 값 없는 신호다. 그 스레드를 보고 있는 화면(「내가 시킨 일」 줄)만 다시 읽는다.
+        // 값 없는 신호다. 그 스레드를 보고 있는 화면(「내가 시킨 일」 줄)과 탭 바의 일하는 에이전트 수가 다시 읽는다.
         final rootId = event['rootId'];
         if (rootId is String) _threadTurns.add(rootId);
       case 'thread.plan.changed':
@@ -1851,7 +1859,63 @@ class AppState extends ChangeNotifier {
     await api.stopAgentSession(sessionId);
   }
 
-  /// 에이전트 탭을 채운다. 소켓이 알려 주지 않으므로 **탭을 열 때와 당겨 새로 고칠 때** 읽는다.
+  /// 도는 일을 받아 둔 것이 지금의 것인가. 첫 답 전에는 둘 다 거짓이고, 못 읽었거나 끊기면 [_activityUnknown] 이다.
+  bool _activityKnown = false;
+  bool _activityUnknown = false;
+
+  /// 물은 차례 — 늦게 온 앞 답이 새 답을 덮지 않게 한다.
+  int _activityAsked = 0;
+  int _activityAnswered = 0;
+
+  /// 지금 일하는 에이전트 수. **건수가 아니라 에이전트 수다** — 한 에이전트가 세 곳에서 일해도 하나다.
+  /// 모르면 null(첫 답 전인지 못 읽었는지는 [workingAgentsUnknown]).
+  int? get workingAgentCount =>
+      _activityKnown ? {for (final x in agentActivity) x.agentAccountId}.length : null;
+
+  /// 물었지만 답을 못 받았거나 서버와 끊겼다. 0 으로 말하지 않는다.
+  bool get workingAgentsUnknown => _activityUnknown;
+
+  /// 앱이 뒤에 있는가 — 그동안은 수를 맞추러 묻지 않는다.
+  bool get isHidden => _hidden;
+
+  /// 도는 일만 다시 읽는다 — 탭 바의 수와 에이전트 탭의 목록이 같은 답을 쓴다.
+  Future<void> loadAgentActivity() async {
+    final api = _api;
+    if (api == null) return;
+    try {
+      await _readActivity(api);
+    } on Object {
+      // 모름은 [_readActivity] 가 적었다.
+    }
+  }
+
+  Future<void> _readActivity(ApiClient api) async {
+    final gen = _generation;
+    final turn = ++_activityAsked;
+    bool stale() => gen != _generation || turn < _activityAnswered;
+    try {
+      final got = await api.agentActivity();
+      if (stale()) return;
+      _activityAnswered = turn;
+      agentActivity
+        ..clear()
+        ..addAll(got);
+      // 끊긴 동안 받은 답은 곧 낡는다 — 신호가 오지 않으므로 수로 말하지 않는다.
+      final down = connection == SocketState.reconnecting || connection == SocketState.dead;
+      _activityKnown = !down;
+      _activityUnknown = down;
+      notifyListeners();
+    } on Object {
+      if (stale()) return;
+      _activityAnswered = turn;
+      _activityKnown = false;
+      _activityUnknown = true;
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  /// 에이전트 탭을 채운다. **탭을 열 때와 당겨 새로 고칠 때** 읽는다(예약은 소켓이 알려 주지 않는다).
   Future<void> loadAgents() async {
     final api = _api;
     if (api == null) return;
@@ -1861,14 +1925,13 @@ class AppState extends ChangeNotifier {
     }
     final gen = _generation;
     try {
-      final got = await Future.wait([api.agentActivity(), api.agentWakes()]);
+      final asked = api.agentWakes();
+      await Future.wait([_readActivity(api), asked]);
+      final wakes = await asked;
       if (gen != _generation) return;
-      agentActivity
-        ..clear()
-        ..addAll(got[0] as List<AgentActivity>);
       agentWakes
         ..clear()
-        ..addAll(got[1] as List<AgentWake>);
+        ..addAll(wakes);
       agentsLoad = LoadState.loaded;
     } on Object catch (e) {
       if (gen != _generation) return;
@@ -3392,6 +3455,8 @@ class AppState extends ChangeNotifier {
     threadPlanFailed.clear();
     _threadPlanReq.clear();
     agentActivity.clear();
+    _activityKnown = false;
+    _activityUnknown = false;
     agentWakes.clear();
     agentsLoad = LoadState.loading;
     reads.clear();
