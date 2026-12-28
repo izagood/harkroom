@@ -74,7 +74,13 @@ fn real_plan_passes_the_executor_checks() {
     assert_eq!(at("--tools").as_deref(), Some("ToolSearch"));
     assert_eq!(at("--permission-mode").as_deref(), Some("dontAsk"));
     assert_eq!(at("--model").as_deref(), Some("opus"));
-    assert!(!args.iter().any(|a| a == "--settings" || a == "--chrome"));
+    // 원 턴의 설정은 따라오지 않는다 — 내장 계획 플러그인을 끄는 한 벌뿐이다.
+    assert_eq!(
+        at("--settings").as_deref(),
+        Some(r#"{"enabledPlugins":{"cc-plugin-plan@builtin":false}}"#)
+    );
+    assert_eq!(args.iter().filter(|a| *a == "--settings").count(), 1);
+    assert!(!args.iter().any(|a| a == "--chrome"));
     let written = std::fs::read_to_string(at("--mcp-config").unwrap()).unwrap();
     let v: Value = serde_json::from_str(&written).unwrap();
     let names: Vec<&String> = v["mcpServers"].as_object().unwrap().keys().collect();

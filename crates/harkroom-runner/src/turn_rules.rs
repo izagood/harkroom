@@ -344,6 +344,41 @@ pub fn settings_args(
     Ok(vec!["--settings".into(), out])
 }
 
+/// 러너가 띄우는 Claude Code 에서 끄는 내장 플러그인. 이 플러그인은 프롬프트에 낱말 `plan` 이 있으면 「계획은 로컬 파일에
+/// 쓰고 답은 한 문장으로」라는 지시를 끼워 넣는다 — 하크룸 프롬프트의 `<thread-plan>`·`thread.plan` 이 늘 걸려, 계획과
+/// 상관없는 턴의 답까지 스레드에 오르지 않을 수 있었다.
+pub const PLAN_PLUGIN_ID: &str = "cc-plugin-plan@builtin";
+
+/// `--settings` 값에 [`PLAN_PLUGIN_ID`] 끄기를 합친다. 다른 키와 다른 플러그인 칸은 그대로 둔다.
+fn with_plan_plugin_off(settings: Option<&str>) -> Result<String, TurnRulesError> {
+    let mut base = parse_object(settings)?;
+    let mut plugins = match base.get("enabledPlugins") {
+        Some(Value::Object(p)) => p.clone(),
+        _ => Map::new(),
+    };
+    plugins.insert(PLAN_PLUGIN_ID.into(), Value::Bool(false));
+    base.insert("enabledPlugins".into(), Value::Object(plugins));
+    Ok(Value::Object(base).to_string())
+}
+
+/// 내장 계획 플러그인만 끄는 `--settings` 한 벌 — 원 턴의 설정을 버리는 길(리뷰 포크·백그라운드 회차)이 쓴다.
+pub fn plan_plugin_off_args() -> Vec<String> {
+    let off = json!({ "enabledPlugins": { PLAN_PLUGIN_ID: false } });
+    vec!["--settings".into(), off.to_string()]
+}
+
+/// claude argv 조각에 내장 계획 플러그인 끄기를 싣는다. `--settings` 는 되풀이하면 마지막 것만 살므로, 이미 있으면 그
+/// 값에 합치고 없을 때만 새로 붙인다.
+pub fn turn_off_plan_plugin(mut args: Vec<String>) -> Result<Vec<String>, TurnRulesError> {
+    match args.iter().rposition(|a| a == "--settings") {
+        Some(i) if i + 1 < args.len() => {
+            args[i + 1] = with_plan_plugin_off(Some(&args[i + 1]))?;
+        }
+        _ => args.extend(plan_plugin_off_args()),
+    }
+    Ok(args)
+}
+
 #[cfg(test)]
 #[path = "turn_rules_tests.rs"]
 mod tests;
