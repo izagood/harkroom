@@ -2307,8 +2307,8 @@ class StringsEn implements Strings {
         'system.sharedInstructions.receiveOff': '{actorId} turned off shared instructions for your agents ({agents}) · secret grants suspended: {suspended} · you can turn shared instructions back on in the desktop app: Settings › Agents › Shared instructions',
         'system.credFailover.quota': '{agentId}: “{from}” hit its usage limit → this turn runs on “{to}”',
         'system.credFailover.keyCap': '{agentId}: “{from}” hit its key budget cap → this turn runs on “{to}”',
-        'system.credRoute.prefMiss': '{agentId}: runs on “{to}” · {harness} instead of the preference ({pref}) — because {why}',
-        'system.credRoute.prefBack': '{agentId}: back on the preferred “{to}” · {harness}',
+        'system.credRoute.prefMiss': '{agentId}: runs on “{to}” instead of the preference ({pref}) — because {why}',
+        'system.credRoute.prefBack': '{agentId}: back on the preferred “{to}”',
         'system.credRoute.tierDown': '{agentId}: runs on Tier {toTier} · “{to}” instead of Tier {fromTier} — every Tier {fromTier} line {why}',
         'system.credRoute.tierUp': '{agentId}: back on Tier {toTier} · “{to}”',
         'system.skill.proposed': 'Skill proposed: {slug} — waiting for approval.',
@@ -2348,12 +2348,15 @@ class StringsEn implements Strings {
       };
 
   @override
+  String get credRoutePrefUnnamed => 'the chosen model';
+
+  @override
   Map<String, String> get credRouteWhy => const {
-        'miss.not_listed': 'the preferred credential is no longer listed',
+        'miss.not_listed': 'the preferred connection is no longer listed',
         'miss.no_harness': 'the preferred AI tool is not available',
-        'miss.limited': 'the preferred credential is out of quota or logged out',
+        'miss.limited': 'the preferred connection is out of quota or logged out',
         'miss.not_here': "it can't be used on this device",
-        'miss.busy': 'the preferred credential is busy',
+        'miss.busy': 'the preferred connection is busy',
         'reason.quota': 'is out of quota or logged out',
         'reason.key_cap': 'hit its key budget cap',
       };

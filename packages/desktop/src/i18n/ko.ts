@@ -2615,7 +2615,6 @@ export const ko = {
   'profile.actions.agentSettings': '에이전트 설정',
   'profile.actions.dm': 'DM 열기',
 
-  'profile.rows.harness': 'AI 도구',
   'profile.rows.kind': '종류',
   'profile.rows.kindAgent': '에이전트',
   'profile.rows.kindHuman': '사람',
@@ -4399,8 +4398,9 @@ export const ko = {
   'system.credFailover.quota': '{agentId}: 「{from}」 사용 한도 도달 → 이 턴은 「{to}」(으)로 실행',
   'system.credFailover.keyCap': '{agentId}: 「{from}」 키 예산 상한 도달 → 이 턴은 「{to}」(으)로 실행',
   // 자격 길 줄(P2 s47) — 아이콘(↪↩⤵⤴)은 거터에 그리므로 문장에 넣지 않는다. 재료는 meta.credRoute(`credRouteArgs`).
-  'system.credRoute.prefMiss': '{agentId}: 선호({pref}) 대신 「{to}」 · {harness}(으)로 돎 — 까닭: {why}',
-  'system.credRoute.prefBack': '{agentId}: 선호한 「{to}」 · {harness}(으)로 돌아옴',
+  'system.credRoute.prefMiss': '{agentId}: 선호({pref}) 대신 「{to}」(으)로 돎 — 까닭: {why}',
+  'credRoute.prefUnnamed': '고른 모델',
+  'system.credRoute.prefBack': '{agentId}: 선호한 「{to}」(으)로 돌아옴',
   'system.credRoute.tierDown': '{agentId}: {fromTier}단계 대신 {toTier}단계 · 「{to}」(으)로 돎 — 까닭: {fromTier}단계 모두 {why}',
   'system.credRoute.tierUp': '{agentId}: 다시 {toTier}단계 · 「{to}」(으)로 돎',
   'credRoute.miss.not_listed': '선호한 연결이 목록에 없음',
