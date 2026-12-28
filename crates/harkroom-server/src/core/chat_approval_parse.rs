@@ -116,6 +116,12 @@ static DENY_FINAL: LazyLock<Regex> = LazyLock::new(|| {
 });
 static CI_WORD: LazyLock<Regex> =
     LazyLock::new(|| re(&format!(r"ci\s*무시|ignore\s*(?:the\s*)?ci(?:$|{NW})")));
+/// 「이번만」·「이번 턴만」·「한 번만」·once 처럼 한 번을 가리키는 말. 넓게 읽는다 — 걸리면 허락이 좁아지기만 한다.
+static ONCE_WORD: LazyLock<Regex> = LazyLock::new(|| {
+    re(&format!(
+        r"이번\s*(?:만|에|엔|은|턴|실행|건만|것만|거만|요청만|(?:한|1)\s*(?:번|건|턴|회)|일\s*회)|이\s*턴|한\s*번(?:[^에]|$)|1\s*번만|(?:1|일)\s*회|(?:지금|오늘)만|(?:^|{NW})(?:once|one[\s-]*time|(?:this|one|single)\s+(?:time|turn|run))(?:$|{NW})"
+    ))
+});
 
 const PICK_END: &str = r"(?:\s*(?:으로|로))?(?:\s*(?:해|해\s*줘|해\s*주세요|가자|갈게|하자|할게|합니다|진행해|진행|부탁해|부탁합니다|부탁드립니다|ㄱㄱ|고고))?(?:요)?";
 static PICK_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
@@ -174,6 +180,8 @@ pub struct ChatApprovalParse {
     pub action: Option<ChatAction>,
     pub block: Option<ChatBlock>,
     pub ci_word: bool,
+    /// 한 번만 허락한다는 말이 있다.
+    pub once_word: bool,
 }
 
 struct ChatBody {
@@ -310,6 +318,7 @@ pub fn parse_chat_approval(body: &str) -> Option<ChatApprovalParse> {
         },
         block,
         ci_word: CI_WORD.is_match(&rest),
+        once_word: ONCE_WORD.is_match(&rest),
     })
 }
 
@@ -506,6 +515,45 @@ mod tests {
         assert_eq!(act("승인approve").map(|x| x.0), Some(A));
         assert_eq!(act("disapproves"), None);
         assert_eq!(act("not approve"), Some((A, Some(ChatBlock::Negated))));
+    }
+    #[test]
+    fn once_words() {
+        let once = |s: &str| parse_chat_approval(s).unwrap().once_word;
+        for s in [
+            "이번만 허락",
+            "이번 만 승인",
+            "이번 한 번 승인해",
+            "이번 한번만 허락해줘",
+            "이번 턴만 승인",
+            "이번에만 허락",
+            "이번엔 승인",
+            "이번 실행만 허락",
+            "이 턴만 승인",
+            "딱 한 번만 허락",
+            "1회 승인",
+            "지금만 허락",
+            "just once, approve",
+            "Once: approve it",
+            "one-time approve",
+            "this time only, approve",
+            "this turn approve",
+        ] {
+            assert!(once(s), "{s}");
+        }
+        for s in [
+            "승인",
+            "허락해줘",
+            "approve it",
+            "이 위임장 동안 승인",
+            "이번 위임장 동안 허락",
+            "한 번에 승인",
+            "1번 승인",
+            "이거 승인",
+            "7일 허락",
+            "`이번만` 허락",
+        ] {
+            assert!(!once(s), "{s}");
+        }
     }
     #[test]
     fn quotes_code_links() {

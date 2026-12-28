@@ -4806,6 +4806,24 @@ async fn an_answer_stays_within_what_the_card_offers() {
         4
     );
 
+    // 두 선택지가 다 있는 카드 — 쓴 말을 따른다.
+    for (n, word) in ["이번만 허락", "이번 한 번 승인", "이번 턴만 승인해"]
+        .iter()
+        .enumerate()
+    {
+        let (head, _, l) = x.started(&x.a, None).await;
+        let (card, _) = x.tool_card(&head, &head).await;
+        let m = x.meta(&card).await;
+        for o in ["approve_mandate", "approve_turn"] {
+            assert!(options(&m).contains(&o), "{word}: {m}");
+        }
+        x.end(&l).await;
+        x.say(&x.a, Some(&head), word).await;
+        assert_eq!(x.count(pending).await, 0, "{word}");
+        assert_eq!(x.count(turns).await, n as i64 + 5, "{word}");
+        assert_eq!(x.count(lasting).await, 0, "{word}");
+        assert_eq!(x.meta(&card).await["ask"]["answeredWith"], "approve_turn");
+    }
     let (head, _, l) = x.started(&x.a, None).await;
     let (card, _) = x.tool_card(&head, &head).await;
     assert!(options(&x.meta(&card).await).contains(&"approve_mandate"));
@@ -4813,6 +4831,101 @@ async fn an_answer_stays_within_what_the_card_offers() {
     x.say(&x.a, Some(&head), "승인").await;
     assert_eq!(x.count(pending).await, 0);
     assert_eq!(x.count(lasting).await, 2);
+}
+
+/// 위치 묶기와 새 판정을 함께 켠 서버. 잰 위치가 없는 카드는 도구든 명령이든 그 카드의 선택지 안에서만 정해진다 — 버튼·묶음·거울·글 어느
+/// 자리에서 와도 같다.
+#[tokio::test]
+async fn a_card_without_a_place_is_decided_within_its_options() {
+    use harkroom_server::core::mcp::permission_request::accept;
+    use harkroom_server::core::permission_command::Header;
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    x.switch_on().await;
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    x.run(
+        "insert into switch_value (key, scope, value) values ('HARKROOM_JUDGE', 'all', 'on') \
+         on conflict (key, scope) do update set value = excluded.value",
+        &[],
+    )
+    .await;
+    harkroom_server::core::switches::reload(&x.pool)
+        .await
+        .unwrap();
+    assert!(
+        harkroom_server::core::grant_place::prepare(&x.pool, &x.pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let lasting = "select (select count(*) from account_grant where capability = 'tool.allow') \
+         + (select count(*) from mandate_line where cap = 'tool' and not limits ? 'turnCause') \
+         + (select count(*) from command_grant where not single_use)";
+    let pending = "select count(*) from permission_request where status = 'pending'";
+    // 종류, 인자 이름, 청한 것, 카드의 선택지, 카드에 없는 넓은 승인, 글 「승인」의 답.
+    type Shown = (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static str,
+    );
+    let shown: [Shown; 2] = [
+        (
+            "tool",
+            "rule",
+            "Bash(make a)",
+            &["approve_turn", "deny"],
+            &["approve", "approve_mandate", "approve_new_mandate"],
+            "approve_turn",
+        ),
+        (
+            "command",
+            "command",
+            "make b",
+            &["approve_once", "approve_turn", "deny"],
+            &["approve_exact_7d", "approve_hour"],
+            "approve_once",
+        ),
+    ];
+    for (kind, key, what, offered, wider, answer) in shown {
+        let (head, _, l) = x.started(&x.a, None).await;
+        let mut args =
+            json!({ "channelId": x.ch, "threadRootId": head, "kind": kind, "reason": "r" });
+        args[key] = json!(what);
+        let out = accept(
+            &x.pool,
+            Some(&x.st),
+            &x.bot,
+            &args,
+            (Some(&head), None, Some(&x.operator)),
+            &Header::Absent,
+            None,
+        )
+        .await
+        .expect("no answer");
+        let (card, req): (String, String) = sqlx::query_as(
+            "select card_message_id::text, id::text from permission_request where status = 'pending'",
+        )
+        .fetch_optional(&x.pool)
+        .await
+        .unwrap()
+        .unwrap_or_else(|| panic!("no card: {out}"));
+        assert_eq!(options(&x.meta(&card).await), offered, "{kind}");
+        x.end(&l).await;
+        for from in ["card", "bundle", "mirror", "chat"] {
+            for o in wider {
+                let got = x.press_from(&x.bot, &req, &x.a.0.id, o, from).await;
+                assert_eq!(got, "bad_decision", "{kind} {from} {o}");
+            }
+        }
+        assert_eq!(x.count(pending).await, 1, "{kind}");
+        x.say(&x.a, Some(&head), "승인").await;
+        assert_eq!(x.count(pending).await, 0, "{kind}");
+        assert_eq!(x.meta(&card).await["ask"]["answeredWith"], answer);
+        assert_eq!(x.count(lasting).await, 0, "{kind}");
+    }
 }
 
 /// 켤 때 확인하는 권한만 가진 역할로 판정이 끝까지 돈다.
