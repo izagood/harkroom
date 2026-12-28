@@ -1744,6 +1744,46 @@ fn substitutions_receive_what_their_place_receives() {
 }
 
 #[test]
+fn substitutions_are_judged_where_they_stand() {
+    for line in [
+        "echo 'delete from t' > >(psql -h prod)",
+        "echo 'delete from t' &> >(psql -h prod)",
+        "printf 'delete from t' > >(bash -c 'psql -h prod')",
+        "echo 'delete from t' > >(cat > >(psql -h prod))",
+        "echo 'delete from t' >>(psql -h prod)",
+        "echo 'delete from t' >>>(psql -h prod)",
+        "{ echo 'delete from t'; ls; } > >(psql -h prod)",
+        "{ echo 'delete from t' } > >(psql -h prod)",
+        "{ cat <<< 'delete from t'; } > >(psql -h prod)",
+        "(echo 'delete from t') > >(psql -h prod)",
+        "for x in a; do echo 'delete from t'; done > >(psql -h prod)",
+        "f() { echo 'delete from t'; }; f > >(psql -h prod)",
+        "exec > >(psql -h prod); echo 'delete from t'",
+        "echo 'delete from t' | tee >(psql -h prod)",
+        "echo 'delete from t' | cat > >(psql -h prod)",
+        "echo $(echo 'delete from t' > >(psql -h prod))",
+    ] {
+        asks(line, "sql_change");
+    }
+    // 무엇이 나오는지 줄에 없다.
+    for line in [
+        "ls > >(psql -h prod)",
+        "bash -c \"echo 'delete from t'\" > >(psql -h prod)",
+        "x='delete from t'; echo \"$x\" > >(psql -h prod)",
+        "ls > >(bash)",
+    ] {
+        unread(line);
+    }
+    for line in [
+        "echo 'delete from t' > >(cat)",
+        "ls > >(grep x)",
+        "ls 2> >(grep -v warn >&2)",
+    ] {
+        clear(line);
+    }
+}
+
+#[test]
 fn every_way_to_open_a_group_is_closed_by_its_own_end() {
     for line in [
         "echo 'delete from t' | { time -p { ls; }; psql -h prod; }",
@@ -1956,6 +1996,7 @@ fn deep_groups_and_cases_are_read_quickly() {
         "case x in (".repeat(3_000),
         format!("case x in {}", "a) b;;".repeat(4_000)),
         format!("ls <<< {} {}", "x".repeat(10_000), "$(a)".repeat(4_000)),
+        format!("echo {} {}", "x".repeat(10_000), "> >(a)".repeat(4_000)),
     ] {
         let _ = verdict(&line);
     }

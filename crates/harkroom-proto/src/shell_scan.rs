@@ -74,17 +74,20 @@ pub struct Scan {
     pub nested: Vec<String>,
     /// `nested` 의 줄마다, 그것이 적힌 조각의 차례.
     pub nested_at: Vec<usize>,
+    /// `nested` 의 줄마다, 바깥이 내는 것을 받는 치환(`>( )`)인가.
+    pub nested_takes: Vec<bool>,
     /// 닫히지 않은 따옴표·괄호가 있다.
     pub broken: bool,
 }
 
 impl Scan {
-    fn nest(&mut self, inner: String) {
+    fn nest(&mut self, inner: String, takes: bool) {
         let has = |word: &str| inner.split(|c: char| !is_name(c)).any(|w| w == word);
         // 갈래의 `)` 에서 치환이 일찍 닫힌 것으로 읽었을 수 있다.
         self.broken |= has("case") && (has("in") || inner.contains('{'));
         self.nested.push(inner);
         self.nested_at.push(self.pieces.len());
+        self.nested_takes.push(takes);
     }
 }
 
@@ -210,7 +213,7 @@ fn dollar(c: &[char], i: usize, quoted: bool, w: &mut Word, out: &mut Scan) -> u
                     w.text.push_str("$(");
                     w.text.push_str(&inner);
                     w.text.push(')');
-                    out.nest(inner);
+                    out.nest(inner, false);
                     next
                 }
                 None => {
@@ -285,7 +288,7 @@ fn backtick(c: &[char], i: usize, w: &mut Word, out: &mut Scan) -> usize {
     w.open = true;
     match c[i + 1..].iter().position(|x| *x == '`') {
         Some(n) => {
-            out.nest(c[i + 1..i + 1 + n].iter().collect());
+            out.nest(c[i + 1..i + 1 + n].iter().collect(), false);
             i + n + 2
         }
         None => {
@@ -652,12 +655,12 @@ pub fn scan(line: &str) -> Scan {
                 }
             }
             '<' | '>' if c.get(i + 1) == Some(&'(') => {
-                // `<( )` — 안쪽 줄도 실행된다.
+                // `<( )`·`>( )` — 안쪽 줄도 실행된다.
                 let mut w = cur.word.take().unwrap_or_default();
                 w.open = true;
                 match until_close(&c, i + 2) {
                     Some((inner, next)) => {
-                        out.nest(inner);
+                        out.nest(inner, x == '>');
                         i = next;
                     }
                     None => {
@@ -681,6 +684,8 @@ pub fn scan(line: &str) -> Scan {
                     cur.stdin_at.get_or_insert(cur.words.len());
                 }
                 let run = c[i..].iter().take_while(|y| **y == x).count();
+                // 괄호에 붙은 마지막 `>` 는 `>( )` 의 것이다.
+                let run = run - usize::from(x == '>' && run > 1 && c.get(i + run) == Some(&'('));
                 i += run;
                 if x == '<' && run == 2 {
                     let strip_tabs = c.get(i) == Some(&'-');

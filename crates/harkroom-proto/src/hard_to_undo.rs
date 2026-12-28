@@ -1583,7 +1583,12 @@ impl<'t> Judge<'t> {
             self.over = true;
             return;
         };
-        for (inner, &i) in s.nested.iter().zip(&s.nested_at) {
+        let shown = s.nested_takes.contains(&true).then(|| shown(&s));
+        if !self.spend(shown.as_ref().map_or(0, |(text, _)| text.len())) {
+            return;
+        }
+        let nested = s.nested.iter().zip(&s.nested_at).zip(&s.nested_takes);
+        for ((inner, &i), &takes) in nested {
             let mut inside = at.clone();
             inside.depth += 1;
             if moves {
@@ -1591,6 +1596,9 @@ impl<'t> Judge<'t> {
             }
             let before = groups.get(i).and_then(Option::as_ref);
             inside.fed = self.handed(s.pieces.get(i), before.or(at.fed.as_ref()));
+            if let Some((text, open)) = shown.as_ref().filter(|_| takes) {
+                inside.fed = Some(self.taken(inside.fed, text, *open));
+            }
             if self.over {
                 return;
             }
@@ -1733,6 +1741,23 @@ impl<'t> Judge<'t> {
             unseen: true,
             open: p.stdin_open || before.is_some_and(|f| f.open),
         })
+    }
+
+    /// `>( )` 안의 명령이 받는 것 — 그 자리의 입력(`fed`)이 그대로 나왔거나, 줄이 낸 글(`text`)이다. 그것이 전부인지는 모른다.
+    fn taken(&mut self, fed: Option<Fed>, text: &Rc<str>, open: bool) -> Fed {
+        let had = fed.as_ref().and_then(|f| f.text.clone());
+        let text = match had {
+            Some(had) if !had.is_empty() => {
+                self.spend(had.len() + text.len());
+                format!("{had}\n{text}").into()
+            }
+            _ => text.clone(),
+        };
+        Fed {
+            text: Some(text),
+            unseen: true,
+            open: open || fed.is_some_and(|f| f.open),
+        }
     }
 
     /// 조각이 내는 글을 아는 만큼. `cat` 은 앞에서 받은 것(`front`)과 줄에 적은 것을 셸에 따라 하나만 또는 둘 다 낸다.
@@ -3036,6 +3061,27 @@ fn printed(p: &Piece) -> Option<(String, bool)> {
         }
         _ => None,
     }
+}
+
+/// 줄에 적힌 것 중 출력으로 나올 수 있는 글 전부와, 거기 셸이 채워 넣는 자리가 있는지. 묶음의 끝이나 `exec` 에 적은 `>( )` 는 여러
+/// 명령의 출력을 받으므로 조각을 가리지 않고 모은다.
+fn shown(s: &Scan) -> (Rc<str>, bool) {
+    let (mut all, mut open) = (Vec::new(), false);
+    for p in &s.pieces {
+        if let Some(text) = &p.stdin {
+            all.push(text.clone());
+            open |= p.stdin_open;
+        }
+        // 묶음을 여는 말이나 앞붙은 것이 남아 있어도 뒤의 글은 나온다.
+        let says = |w: &Word| matches!(base(&w.text).as_str(), "echo" | "printf" | "print");
+        if let Some(n) = p.words.iter().position(says) {
+            let words = &p.words[n + 1..];
+            let text = joined(words);
+            open |= text.contains(['\\', '%']) || words.iter().any(|w| w.open);
+            all.push(text.replace("\\n", "\n"));
+        }
+    }
+    (all.join("\n").into(), open)
 }
 
 /// 옵션의 값들(`-n x`·`--name x`·`--name=x`·`-nx`).
