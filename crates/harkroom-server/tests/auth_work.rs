@@ -5022,6 +5022,7 @@ async fn a_seven_day_card_is_tied_to_the_measured_place() {
     let m = x.meta(&card).await;
     assert_eq!(options(&m), plain);
     assert_eq!(m["permissionRequest"].get("place"), None);
+    assert_eq!(m["permissionRequest"].get("noWeek"), None);
     assert_eq!(repo, None);
 
     x.run(
@@ -5051,7 +5052,9 @@ async fn a_seven_day_card_is_tied_to_the_measured_place() {
     }
     ask(&head, "tool", "Bash(make k)", root.as_ref()).await;
     let (card, _, _) = last().await;
-    assert_eq!(options(&x.meta(&card).await), ["approve_turn", "deny"]);
+    let m = x.meta(&card).await;
+    assert_eq!(options(&m), ["approve_turn", "deny"]);
+    assert_eq!(m["permissionRequest"]["noWeek"], "place_unknown");
 
     assert!(
         grant_place::prepare(&x.pool, &x.pool)
@@ -5101,14 +5104,27 @@ async fn a_seven_day_card_is_tied_to_the_measured_place() {
     ask(&head, "tool", "Bash(git status)", root.as_ref()).await;
     let (card, repo, _) = last().await;
     assert_eq!(repo, None);
-    assert_eq!(options(&x.meta(&card).await), plain);
+    let m = x.meta(&card).await;
+    assert_eq!(options(&m), plain);
+    assert_eq!(m["permissionRequest"].get("noWeek"), None);
 
     // 도구 카드 — 위치가 없으면 [이번 턴만], 위임장도 없으면 카드가 서지 않는다.
-    ask(&head, "tool", "Bash(make h)", None).await;
-    let (card, _, _) = last().await;
-    assert_eq!(options(&x.meta(&card).await), ["approve_turn", "deny"]);
+    for (what, place, why) in [
+        ("Bash(make h)", None, "place_unknown"),
+        ("Bash(make -C x h)", root.as_ref(), "moves_folder"),
+    ] {
+        ask(&head, "tool", what, place).await;
+        let (card, _, _) = last().await;
+        let m = x.meta(&card).await;
+        assert_eq!(options(&m), ["approve_turn", "deny"], "{what}");
+        assert_eq!(m["permissionRequest"]["noWeek"], why, "{what}");
+        assert_eq!(m["permissionRequest"].get("place"), None, "{what}");
+    }
     ask(&head, "tool", "Bash(make i)", root.as_ref()).await;
     let (card, _, _) = last().await;
+    let m = x.meta(&card).await;
+    assert_eq!(m["permissionRequest"]["place"]["path"], ".");
+    assert_eq!(m["permissionRequest"].get("noWeek"), None);
     let press = async |card: &str| {
         let h = [
             ("authorization", x.a.1.as_str()),
