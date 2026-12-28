@@ -250,6 +250,7 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
         .and_then(|v| v["id"].as_str().map(str::to_owned))
         .unwrap_or_default();
     let mut replaced: Option<(String, Vec<String>)> = None;
+    let mut stopped: Vec<String> = Vec::new();
     if let Some(old) = &replaces {
         // 코드를 낸 사람의 것일 때만 폐기한다. 아니면 조용히 넘어간다(남의 id 를 떠보는 길이 되지 않게).
         let hit: Option<Option<String>> = db!(
@@ -282,6 +283,7 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
                 .fetch_all(&mut *tx)
                 .await
             );
+            let ip = ip_of(&parts, &core.trust);
             for agent in &moved {
                 // TS `suspendSecretGrants(client, { agentId, exceptOperatorId }, 'assignment_changed')`.
                 db!(
@@ -295,11 +297,26 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
                     .execute(&mut *tx)
                     .await
                 );
+                let reason = "assignment_changed";
+                let ids = super::grant_pause::stopped_in(&mut tx, agent, reason).await;
+                super::grant_pause::device_audit(
+                    &mut tx,
+                    &owner,
+                    None,
+                    ip.as_deref(),
+                    agent,
+                    reason,
+                    &ids,
+                )
+                .await;
+                stopped.extend(ids);
             }
             replaced = Some((old.clone(), moved));
         }
     }
     db!(tx.commit().await);
+    // 등록 코드는 소유자가 로그인해서 낸다 — 옮긴 이는 그 소유자다.
+    super::grant_pause::notify_device(&owner, true, stopped);
     // H1 허용 표(기록만) — 옮겨진 배정을 따라 맞춘다.
     if let Some((_, moved)) = &replaced {
         for agent in moved {

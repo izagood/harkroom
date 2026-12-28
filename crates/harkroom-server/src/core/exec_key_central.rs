@@ -340,6 +340,8 @@ pub struct Given {
     pub new_harness: Option<String>,
     /// 새 하네스가 들어 멈춘 비밀 허락 수.
     pub suspended: i64,
+    /// 그 허락들의 id(정지 알림이 켜져 있을 때만).
+    pub stopped: Vec<String>,
     /// 보낸 기기가 이 줄에 적혔나.
     pub device: Recorded,
 }
@@ -384,6 +386,7 @@ async fn give_in(
         already: true,
         new_harness: None,
         suspended: 0,
+        stopped: Vec::new(),
         device: Recorded::No,
     };
     if sqlx::query_scalar::<_, bool>(HAS_LINE_SQL)
@@ -442,6 +445,8 @@ async fn give_in(
             .execute(&mut *tx)
             .await?;
     }
+    let reason = super::agent_harness::SUSPEND_REASON;
+    out.stopped = super::grant_pause::stopped_in(&mut *tx, agent_id, reason).await;
     out.already = false;
     out.suspended = if new_harness.is_some() { active } else { 0 };
     out.new_harness = new_harness;
@@ -998,6 +1003,8 @@ pub async fn enter_route(
             let detail = json!({ "credentialId": id, "provider": done.provider.unwrap_or("custom"),
                 "kept": true, "agents": done.given.len() });
             audit(&st, &parts, &me, "exec.key.entered", id, detail).await;
+            let stopped = done.given.iter().flat_map(|g| g.stopped.clone()).collect();
+            super::grant_pause::notify_line(&me, true, stopped);
             for g in &done.given {
                 audit_given(&st, &parts, &me, id, g, input.device.as_deref()).await;
             }
@@ -1049,6 +1056,7 @@ pub async fn give_route(
     .await;
     match given {
         Ok(g) => {
+            super::grant_pause::notify_line(&me, true, g.stopped.clone());
             audit_given(&st, &parts, &me, &credential_id, &g, device.as_deref()).await;
             super::exec_combo_routes::json_ok(StatusCode::OK, g.json())
         }

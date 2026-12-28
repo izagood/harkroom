@@ -406,7 +406,23 @@ pub async fn put_assignment(
         .execute(&mut *tx)
         .await
     );
+    use super::grant_pause as pause;
+    let reason = "assignment_changed";
+    let stopped = pause::stopped_in(&mut tx, &agent_id, reason).await;
+    let ip = ip_of(&parts, &core.trust);
+    pause::device_audit(
+        &mut tx,
+        &me.id,
+        Some(&me.handle),
+        ip.as_deref(),
+        &agent_id,
+        reason,
+        &stopped,
+    )
+    .await;
     db!(tx.commit().await);
+    let session = super::decide_routes::human_session(&me, &auth);
+    pause::notify_device(&me.id, session, stopped);
     // H1 허용 표(기록만) — 커밋 뒤, 요청 밖에서 맞춘다. 실패해도 배정은 그대로다.
     super::device_allow::sync(Some(&agent_id));
 

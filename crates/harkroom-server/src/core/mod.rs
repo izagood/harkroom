@@ -141,6 +141,8 @@ pub mod gate_shadow;
 pub mod grant_decide;
 pub mod grant_keep;
 pub mod grant_key;
+pub mod grant_pause;
+pub mod grant_pause_read;
 pub mod grant_place;
 pub mod grant_reads;
 pub mod hard_to_undo;

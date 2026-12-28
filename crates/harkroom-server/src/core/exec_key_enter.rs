@@ -316,6 +316,8 @@ pub struct Entered {
     pub harness: String,
     /// H7 — 이 넣기로 에이전트 하네스 집합에 새로 든 하네스(있으면 비밀 부여가 정지됐다).
     pub new_harness: Option<String>,
+    /// 그래서 멈춘 비밀 허락의 id(정지 알림이 켜져 있을 때만).
+    pub stopped: Vec<String>,
     /// 이 줄에 적은 기기(오퍼레이터 id) — 안 보냈거나 기록이 꺼졌으면 `None`.
     pub device: Option<String>,
 }
@@ -457,8 +459,11 @@ pub async fn enter(
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
+    let reason = super::agent_harness::SUSPEND_REASON;
+    let stopped = super::grant_pause::stopped_in(&mut tx, agent_id, reason).await;
     tx.commit().await?;
     Ok(Entered {
+        stopped,
         credential_id,
         provider: input.provider,
         harness,
@@ -562,6 +567,8 @@ pub async fn enter_route(
                 },
             )
             .await;
+            // 「키 넣기」는 로그인 세션만 받는다.
+            super::grant_pause::notify_line(&me, true, done.stopped.clone());
             if let Some(h) = &done.new_harness {
                 // H1(D3)·X5b 와 같은 감사 — 하네스 집합이 저절로 늘었고 부여가 정지됐다.
                 for (action, detail) in [

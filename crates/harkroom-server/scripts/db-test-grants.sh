@@ -73,6 +73,16 @@ SHARED_INSTRUCTIONS_GRANTS=('select, insert on shared_instructions_revision'
 GRANT_KEEP_GRANTS=('update (display_name) on account' 'insert, update on agent_config' 'insert, delete on agent_mcp_server'
   'insert on secret_grant' 'update (operator_id, granted_by, granted_at, suspended_at, suspend_reason) on secret_grant'
   'insert on audit_log')
+# 정지 알림 — `grant_pause::PAUSE_NOTICE_PRIVILEGES` · `decide_owner_notice::OWNER_NOTICE_PRIVILEGES` · `msg_post::MESSAGE_POST_PRIVILEGES`,
+# 그리고 「쓰는 차례」에 줄 넣기(`exec_credential`).
+GRANT_PAUSE_GRANTS=("${GRANT_KEEP_GRANTS[@]}"
+  'insert, update on message' 'insert on idempotency_key' 'insert on inbox' 'insert, update on push_job' 'insert on event_outbox'
+  'usage on sequence event_outbox_id_seq' 'insert, update on link_preview' 'update (message_id, attached_at) on attachment'
+  'update (hidden_at) on channel_pref' 'insert, update on mandate' 'update (fired_at, canceled_at, canceled_by_message_id) on agent_wake'
+  'update (last_activity_at, update_pending_message_id, update_pending_at) on team_delegation_item'
+  'insert, update on invoke_reply_grant' 'insert (kind, topic) on channel' 'insert on channel_member'
+  'insert, update, delete on agent_exec_credential' 'insert on agent_exec_credential_set'
+  'update (disabled_at) on account' 'update (revoked_at) on pat')
 # 기기마다의 러너 버전(292) — `runner_device::RUNNER_DEVICE_PRIVILEGES`.
 RUNNER_DEVICE_GRANTS=('select, insert, update on agent_runner_device')
 # X5a 하네스 집합 쓰기 — `for update of c` 가 agent_config UPDATE 칸 하나를 요구한다(시험 끝의 첫 하네스 바꾸기도 이 칸).
@@ -274,6 +284,7 @@ grants_for() {
     thread_title_db) echo THREAD_TITLE_GRANTS ;;
     shared_instructions | shared_instructions_apply) echo SHARED_INSTRUCTIONS_GRANTS ;;
     grant_keep) echo GRANT_KEEP_GRANTS ;;
+    grant_pause) echo GRANT_PAUSE_GRANTS ;;
     agent_harness) echo AGENT_HARNESS_GRANTS ;;
     runner_device) echo RUNNER_DEVICE_GRANTS ;;
     work_route) echo WORK_GRANTS ;;
@@ -493,6 +504,7 @@ TESTS=(
   exec_key_replace
   exec_key_guard
   grant_keep
+  grant_pause
   bg_round
   bg_round_cred
   device_lines
