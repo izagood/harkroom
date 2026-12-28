@@ -1127,6 +1127,7 @@ export class Controller {
           store.bumpThreadCounts(
             e.message.channelId, e.message.threadRootId, 1, countsAsReply(e.message.kind),
           );
+          store.noteThreadAsk(e.message.channelId, e.message.threadRootId, e.message);
         }
         // 서버는 기동 시 투영용 system 계정을 만든다 — 그보다 먼저 부트스트랩한 클라이언트는
         // 그 계정을 모르고, 작성자가 '…'로 표시된다. 디렉터리는 정적이 아니다.

@@ -220,6 +220,8 @@ export function Reactions({ message }: { message: MessageRow }) {
   };
 
   const status = message.threadRootId === null ? message.statusReaction ?? null : null;
+  // 칩을 고를 때는 서버 상태로(이모지가 같아야 한다), 글자·색·말풍선은 보는 사람 기준으로 그린다.
+  const shown = status && statusForViewer(status, message, myId);
   const chips = withStatusReaction(message.reactions, status);
   if (!chips.length) return null;
 
@@ -233,7 +235,7 @@ export function Reactions({ message }: { message: MessageRow }) {
           nameOf={nameOf}
           myId={myId}
           onToggle={toggle}
-          status={isStatusChip(r, status) ? status : null}
+          status={isStatusChip(r, status) ? shown : null}
         />
       ))}
     </div>
@@ -279,6 +281,24 @@ const STATUS_LABEL = {
 } as const;
 
 /**
+ * 보는 사람 기준의 상태. 서버의 `my-turn` 은 「어떤 사람이든 답할 차례」라, 다른 사람에게만 물은 스레드면
+ * 「기다림」으로 읽는다. 누구에게 물었는지 모르면(칸이 `null` 이거나 비었으면) 서버 값을 그대로 쓴다.
+ */
+export function statusForViewer(
+  s: ThreadStatusReaction,
+  row: Pick<MessageRow, 'openAskHumanCount' | 'openAskAccountIds' | 'openGateAccountIds'>,
+  myId: string | null,
+): ThreadStatusReaction {
+  if (s.status !== 'my-turn' || row.openAskHumanCount === null || row.openAskAccountIds === null) return s;
+  const asked = [...row.openAskAccountIds, ...(row.openGateAccountIds ?? [])];
+  if (row.openAskHumanCount > 0 || !asked.length || (myId !== null && asked.includes(myId))) return s;
+  return { ...s, status: 'waiting', reason: asked[0]! };
+}
+
+/** 칩의 글자와 말풍선 문장의 머리가 같은 낱말을 쓴다. */
+const statusLabelKey = (s: ThreadStatusReaction) => (isStoppedStatus(s) ? 'threadStatus.label.stopped' : STATUS_LABEL[s.status]);
+
+/**
  * 마우스를 올리면 뜨는 한 줄 — **상태 낱말 · 누구 · 이유** 순(designer 확정 문구).
  * 예: "내 차례 · task_manager가 묻는다 · 수정안 둘 중 어느 것?", "기다림 · security 답을 기다림".
  * 순수 함수라 시험이 문장을 직접 잰다.
@@ -291,7 +311,7 @@ export function statusSentence(
     return a ? (a.displayName || a.handle) : null;
   };
   const who = nameOf(s.accountId) ?? t('threadStatus.someone');
-  const parts: string[] = [t(isStoppedStatus(s) ? 'threadStatus.label.stopped' : STATUS_LABEL[s.status])];
+  const parts: string[] = [t(statusLabelKey(s))];
   switch (s.status) {
     case 'my-turn':
       parts.push(t('threadStatus.tip.myTurn', { who }));
@@ -329,8 +349,8 @@ function ReactionChip({ emoji, accountIds, nameOf, myId, onToggle, status }: {
   myId: string | null;
   onToggle: (emoji: string, on: boolean) => void;
   /**
-   * 서버가 단 **상태 리액션** 칩이면 그 상태(`isStatusChip`). 보통 칩과 같은 모양·숫자로 그린다 — 모바일·웹과
-   * 같게 보이려는 것이 이 모양의 이유다. 다른 셋:
+   * 서버가 단 **상태 리액션** 칩이면 그 상태(`isStatusChip`). 보통 칩과 같은 모양에 상태 낱말을 더해 그린다. 다른 넷:
+   * - 상태를 단 에이전트 혼자면 수를 적지 않는다 — 「일하는 중 1」이 일하는 에이전트 수로 읽힌다.
    * - 누르면 보통 칩처럼 **내 리액션**을 달고 뗀다(designer, B1) — 사람이 끝남 ✅ 를 누르는 칩이 이것이다.
    *   내 행은 `source=user` 로 따로 저장되고, 상태 행은 사람이 못 지운다(서버 `status_kept`).
    * - 말풍선 첫 줄은 **상태 문장**(`statusSentence`: 상태 · 누구 · 이유), 둘째 줄은 주인 말고 같이 단 사람
@@ -417,7 +437,8 @@ function ReactionChip({ emoji, accountIds, nameOf, myId, onToggle, status }: {
         onClick={() => onToggle(emoji, !mine)}
       >
         <span>{emoji}</span>
-        <span>{accountIds.length}</span>
+        {status && <span data-testid="status-label">{t(statusLabelKey(status))}</span>}
+        {(!status || others.length > 0) && <span>{accountIds.length}</span>}
       </button>
       {anchor && (
         sentence

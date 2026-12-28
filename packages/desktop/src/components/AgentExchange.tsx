@@ -285,17 +285,17 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
         onClick={() => setOpen(true)}
       >
         <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-sm bg-border-agent" />
-        {lane && <span className="shrink-0 font-medium">{t('speech.lane.workLog', { count: laneLines })} ·</span>}
-        {/* 칸 접힘은 참여자를 줄이지 않고 다 적는 대신 **이 칸이 먼저 줄어든다** — 「작업 로그 N줄」과
+        {lane && <span className="shrink-0 font-medium">{t('speech.lane.workLog', { count: laneLines })}</span>}
+        {/* 칸 접힘은 참여자를 줄이지 않고 다 적는 대신 **이 칸이 먼저 줄어든다** — 「작업 기록 N줄」과
             시각(`shrink-0`)은 남는다(designer #2952 판정 3). */}
         {lanePeriod !== null ? (
           <span data-testid="lane-period" className="min-w-0 truncate text-fg-muted">
-            {laneSummary}
+            · {laneSummary}
           </span>
         ) : <>
         {/* 칸 참여자는 쉼표로 잇는다 — 필드 구분자 「·」와 같으면 참여자가 어디서 끝나는지 안 갈린다(designer #2959 n1). */}
         <span data-testid="exchange-participants" className={lane ? 'min-w-0 truncate' : 'shrink-0 font-medium'}>
-          {participants.join(lane ? ', ' : ' ↔ ')}
+          {lane && '· '}{participants.join(lane ? ', ' : ' ↔ ')}
         </span>
         {conclusion ? (
           <>
@@ -330,7 +330,7 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
             "정해졌다"로 읽히지 않는다. 색은 결론과 같다(이름은 subtle, 글은 muted).
           */
           <>
-            <span className="shrink-0 text-fg-subtle">
+            <span className="min-w-0 truncate text-fg-subtle">
               · {accounts[lastLine.authorId]?.handle ?? '…'}:
             </span>
             <span data-testid="exchange-last-line" className="min-w-0 truncate text-fg-muted">

@@ -240,11 +240,11 @@ pub fn change_line(
     );
     let body = if changed {
         format!(
-            "{PLACEHOLDER}님이 이 스레드에서 {handle} 의 실행 자격을 {name} (으)로 바꿨습니다. 다음 턴부터 앞 대화를 포함해 이 스레드의 내용은 그 연결로 갑니다."
+            "{PLACEHOLDER}님이 이 스레드에서 {handle} 의 연결을 「{name}」(으)로 바꿨습니다. 다음 턴부터 앞 대화를 포함해 이 스레드의 내용은 그 연결로 갑니다."
         )
     } else {
         format!(
-            "{PLACEHOLDER}님이 이 스레드에서 {handle} 의 실행 자격을 {name} (으)로 정했습니다. 다음 턴부터 이 스레드의 내용은 그 연결로 갑니다."
+            "{PLACEHOLDER}님이 이 스레드에서 {handle} 의 연결을 「{name}」(으)로 정했습니다. 다음 턴부터 이 스레드의 내용은 그 연결로 갑니다."
         )
     };
     (body, meta)
@@ -262,7 +262,7 @@ fn human_only() -> Response {
     json_err(
         StatusCode::FORBIDDEN,
         "human_only",
-        "스레드의 실행 자격은 사람만 보고 바꾼다",
+        "스레드의 연결은 사람만 보고 바꾼다",
     )
 }
 
@@ -452,7 +452,7 @@ pub async fn set(
             return json_err(
                 StatusCode::BAD_REQUEST,
                 "not_an_agent",
-                "에이전트에게만 실행 자격을 정한다",
+                "에이전트에게만 연결을 정한다",
             );
         }
         Some(_) => {}
@@ -785,7 +785,7 @@ mod tests {
     #[test]
     fn line_names_the_credential_and_says_where_content_goes() {
         let (body, meta) = change_line(A, B, "bot", A, "team key", false);
-        assert!(body.starts_with("{account}님이 이 스레드에서 bot 의 실행 자격을 team key"));
+        assert!(body.starts_with("{account}님이 이 스레드에서 bot 의 연결을 「team key」"));
         assert!(body.contains("정했습니다") && !body.contains("앞 대화"));
         assert_eq!(meta["i18n"]["key"], "system.threadCredential.set");
         assert_eq!(meta["i18n"]["args"]["value"], "team key");

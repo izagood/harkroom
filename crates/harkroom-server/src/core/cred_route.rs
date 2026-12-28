@@ -197,11 +197,11 @@ pub fn line_key(lease_id: &str, route: &Route) -> String {
 
 fn miss_why(m: Miss) -> &'static str {
     match m {
-        Miss::NotListed => "선호한 자격이 목록에 없음",
-        Miss::NoHarness => "선호한 하네스를 쓸 수 없음",
-        Miss::Limited => "선호한 자격이 한도 소진·로그인 끊김",
+        Miss::NotListed => "선호한 연결이 목록에 없음",
+        Miss::NoHarness => "선호한 AI 도구를 쓸 수 없음",
+        Miss::Limited => "선호한 연결이 한도 소진·로그인 끊김",
         Miss::NotHere => "이 기기에서 쓸 수 없음",
-        Miss::Busy => "선호한 자격이 바쁨",
+        Miss::Busy => "선호한 연결이 바쁨",
     }
 }
 
@@ -227,16 +227,15 @@ pub fn route_line(
                 .credential_id
                 .as_deref()
                 .map(|id| label(id).map_or_else(|| "?".to_owned(), |(n, _)| n));
-            let pref_txt = [pref_name.as_deref(), pref.harness.as_deref()]
-                .into_iter()
-                .flatten()
-                .map(plain_label)
-                .collect::<Vec<_>>()
-                .join("·");
+            // 하네스 이름은 본문에 적지 않는다(meta 에만). 연결 없이 하네스만 있거나 연결은 같고 하네스만 바뀌었으면
+            // 모델을 고를 때 함께 저장된 것이라 「고른 모델」로 부른다 — 앱의 `credRoute.prefUnnamed` 와 같은 말이다.
+            let pref_txt = match &pref_name {
+                Some(n) if pref.harness.is_none() || *n != to_name => n.as_str(),
+                _ => "고른 모델",
+            };
             (
                 format!(
-                    "↪ {who}: 선호({pref_txt}) 대신 「{to_name}」·{}(으)로 돎 — 까닭: {}",
-                    plain_label(harness),
+                    "↪ {who}: 선호({pref_txt}) 대신 「{to_name}」(으)로 돎 — 까닭: {}",
                     miss_why(*miss)
                 ),
                 json!({ "miss": miss.tag(), "pref": { "name": pref_name, "harness": pref.harness },
@@ -247,10 +246,7 @@ pub fn route_line(
         Route::PrefBack { to, harness } => {
             let (to_name, to_kind) = label(to)?;
             (
-                format!(
-                    "↩ {who}: 선호한 「{to_name}」·{}(으)로 돌아옴",
-                    plain_label(harness)
-                ),
+                format!("↩ {who}: 선호한 「{to_name}」(으)로 돌아옴"),
                 json!({ "to": { "name": to_name, "kind": to_kind, "harness": harness } }),
                 "system.credRoute.prefBack",
             )
@@ -516,8 +512,24 @@ mod tests {
         let (body, meta) = route_line("agent-1", "bot", &r, &name).unwrap();
         assert_eq!(
             body,
-            "↪ bot: 선호(내 ＠풀·codex) 대신 「api key」·claude-code(으)로 돎 — 까닭: 선호한 자격이 바쁨"
+            "↪ bot: 선호(내 ＠풀) 대신 「api key」(으)로 돎 — 까닭: 선호한 연결이 바쁨"
         );
+        // 하네스만 있는 선호와 같은 연결에서 하네스만 바뀐 때는 「고른 모델」이다.
+        for id in [None, Some("b".to_owned())] {
+            let r = Route::PrefMiss {
+                miss: Miss::NoHarness,
+                pref: Pref {
+                    credential_id: id,
+                    harness: Some("codex".into()),
+                },
+                to: "b".into(),
+                harness: "claude-code".into(),
+            };
+            assert_eq!(
+                route_line("agent-1", "bot", &r, &name).unwrap().0,
+                "↪ bot: 선호(고른 모델) 대신 「api key」(으)로 돎 — 까닭: 선호한 AI 도구를 쓸 수 없음"
+            );
+        }
         assert!(!body.contains("agent-1"));
         assert_eq!(meta["credRoute"]["route"], "pref_miss");
         assert_eq!(meta["credRoute"]["miss"], "busy");

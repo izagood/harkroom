@@ -2,6 +2,7 @@ import type { PlanAsk } from '../lib/planRef';
 import { create } from 'zustand';
 import type { AttachmentSaveState } from '../lib/attachmentSaveProgress';
 import { draftsStorage, stickyMentionsStorage } from '../lib/prefs';
+import { isAskOpen, readAskMeta, readFailureMeta } from '@harkroom/shared';
 import type { AccountStatus, AccountView, AgentTeamRow, AttachmentRow, ChannelAutoMentionRow, ThreadAgentModelView, ChannelDoc, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, DmView, HandleGroupRow, InboxEntry, LeaseRow, MessageRow, PinRow, ProjectionStatus, SavedMessageRow, ServerVersion, ThreadStatusReaction, ThreadPlanProgress, ThreadPlanView, ThreadTitle } from '@harkroom/shared';
 import type { ObservedRunner, RunnerState } from '../lib/runnerLauncher';
 import type { NotifiedSummary } from '../lib/notified';
@@ -550,6 +551,12 @@ export interface AppState {
    * 나뉘면 한쪽만 부르는 자리가 생기고, 그것이 정확히 지금 고치는 결함이기 때문이다.
    */
   bumpThreadCounts(channelId: string, messageId: string, delta: 1 | -1, countsAsReply: boolean): void;
+  /**
+   * 실시간으로 온 답글이 누구에게 묻는지를 뿌리의 수신자 칸에 더한다. 상태(`thread.status`)는 실시간인데 수신자 칸은
+   * 목록을 다시 받아야 바뀌어, 내게 온 새 물음이 옛 수신자를 보고 「기다림」이 됐다. **더하기만 한다** — 같은 사람에게 온
+   * 다른 물음이 남았는지 여기서는 모르고, 잘못 빼면 내 차례를 숨긴다. 답한 뒤의 값은 목록을 다시 받을 때 맞는다.
+   */
+  noteThreadAsk(channelId: string, rootId: string, reply: Pick<MessageRow, 'meta'>): void;
   applyReaction(channelId: string, messageId: string, emoji: string, accountId: string, on: boolean): void;
   /** Checklist 체크 하나(`message.ui_state` 이벤트·`ui-check` 응답). 이벤트에 채널이 없어 모든 채널에서 그 글을 찾는다. */
   applyUiCheck(ev: UiCheckEvent): void;
@@ -734,6 +741,26 @@ export function createAppStore() {
       }
       const merged = [...byId.values()].sort((a, b) => a.seq - b.seq);
       set({ messages: { ...get().messages, [channelId]: merged } });
+    },
+    noteThreadAsk: (channelId, rootId, reply) => {
+      const rows = get().messages[channelId];
+      const root = rows?.find((m) => m.id === rootId);
+      // 칸을 모르는 뿌리(옛 서버)는 모르는 채로 둔다.
+      if (!rows || !root || root.openAskHumanCount === null || root.openAskAccountIds === null) return;
+      const add = (ids: string[], id: string) => (ids.includes(id) ? ids : [...ids, id]);
+      let next = root;
+      const ask = readAskMeta(reply.meta);
+      if (ask && isAskOpen(ask)) {
+        next = ask.to.kind === 'human'
+          ? { ...next, openAskHumanCount: Math.max(1, root.openAskHumanCount) }
+          : { ...next, openAskAccountIds: add(root.openAskAccountIds, ask.to.accountId) };
+      }
+      const failure = readFailureMeta(reply.meta);
+      if ((failure?.code === 'account_gate' || failure?.code === 'folder_trust') && failure.awaitingAccountId) {
+        next = { ...next, openGateAccountIds: add(root.openGateAccountIds ?? [], failure.awaitingAccountId) };
+      }
+      if (next === root) return;
+      set({ messages: { ...get().messages, [channelId]: rows.map((m) => (m === root ? next : m)) } });
     },
     bumpThreadCounts: (channelId, messageId, delta, countsAsReply) => {
       const rows = get().messages[channelId];
