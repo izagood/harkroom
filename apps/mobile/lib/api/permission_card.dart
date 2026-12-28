@@ -191,6 +191,12 @@ class PermissionCardInfo {
   /// 위치가 적힌 도구 카드 — 7일은 위임장이 아니라 이 명령·이 위치의 허락으로 남는다.
   bool get placedTool => kind == 'tool' && place != null;
 
+  /// 도구 카드 가운데 「이번 실행만」으로 부르는 것 — 위치가 적혔거나 7일이 없는 까닭이 실렸다.
+  bool get byRunTool => placedTool || (kind == 'tool' && toolNoWeek != null);
+
+  /// 「이번 턴만」이 아니라 「이번 실행만」으로 부르는 카드. 원 카드와 묶음 줄이 이 판정 하나를 쓴다.
+  bool get byRun => approval != null || byRunTool;
+
   final CommandApproval? approval;
 
   /// 서버가 시킨 사람을 실었는가. 실었는데 [askerId] 가 null 이면 모름이다.

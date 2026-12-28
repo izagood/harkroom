@@ -614,8 +614,8 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
         ? null
         : workMs >= 86400000 ? t.permLimitDays((workMs / 86400000).round()) : t.permLimitHours((workMs / 3600000).ceil());
     // 「이번 실행만」으로 부르는 카드 — 단추와 결과가 같은 말을 쓴다.
-    final byRunTool = placedTool || (perm.kind == 'tool' && toolNoWeek != null);
-    final byRun = byLine || byRunTool;
+    final byRunTool = perm.byRunTool || (mirrorRoot?.byRunTool ?? false);
+    final byRun = perm.byRun || byRunTool;
     String label(String o) => switch (o) {
           permOptApproveWork => workSpan == null ? t.permWorkAdd : t.permWorkAddUpTo(workSpan),
           permOptApproveMandate || permOptApproveNewMandate when placedTool => t.permApproveWeek,
