@@ -406,6 +406,70 @@ async fn a_pull_request_belongs_to_one_delegation_on_its_branch() {
     assert_eq!(t.one(owner, &[]).await, d3);
 }
 
+/// 두 브랜치의 위임이 한 PR 에 이어진 뒤 push 기록에 없는 head 가 오면(사람의 push·GitHub 의 「Update branch」) 어느 쪽 PR 인지 모른다 —
+/// 주인을 정하지 않는다. 브랜치가 하나뿐이면 기록에 없는 head 여도 그 위임의 것이다.
+#[tokio::test]
+async fn an_unrecorded_head_has_no_owner_when_branches_differ() {
+    let Some(t) = T::new("on").await else { return };
+    let (r1, d1) = t.call().await;
+    let (r2, d2) = t.call().await;
+    t.turn(&r1, &d1, Some(("feat/x", 'a'))).await;
+    t.see(status("OPEN", 'a', "SUCCESS")).await;
+    t.see(status("OPEN", 'e', "FAILURE")).await;
+    let owner = "select delegation_id::text from delegation_block";
+    assert_eq!(t.one(owner, &[]).await, d1);
+    t.see(status("OPEN", 'e', "SUCCESS")).await;
+    t.pass(31).await;
+
+    t.turn(&r1, &d1, Some(("feat/x", 'b'))).await;
+    t.turn(&r2, &d2, Some(("feat/y", 'b'))).await;
+    t.see(status("OPEN", 'b', "SUCCESS")).await;
+    assert_eq!(
+        t.one("select count(*)::text from delegation_pr", &[]).await,
+        "2"
+    );
+    t.see(status("OPEN", 'f', "FAILURE")).await;
+    assert_eq!(t.blocks().await.len(), 1, "새 자리를 열지 않는다");
+    // 다시 기록에 있는 head 가 오면 주인이 드러난다.
+    t.turn(&r1, &d1, Some(("feat/x", 'c'))).await;
+    t.see(status("OPEN", 'c', "FAILURE")).await;
+    let open = "select delegation_id::text from delegation_block where cleared_at is null";
+    assert_eq!(t.one(open, &[]).await, d1);
+}
+
+/// 한 스레드에서 같은 담당에게 넘긴 일이 둘이면 따로 잰다 — 하나는 CI 가 돌고 하나는 말없이 멈췄다.
+#[tokio::test]
+async fn two_jobs_of_one_agent_in_a_thread_have_their_own_clocks() {
+    let Some(t) = T::new("on").await else { return };
+    let (root, d1) = t.call().await;
+    let d2 = t.call_in(&root).await;
+    for d in [&d1, &d2] {
+        let other = if *d == d1 { &d2 } else { &d1 };
+        t.run("delete from delegation_pr", &[]).await;
+        t.run("delete from delegation_block", &[]).await;
+        t.run("delete from work_push", &[]).await;
+        let l = t.turn(&root, d, Some(("feat/x", 'a'))).await;
+        t.see(status("OPEN", 'a', "IN_PROGRESS")).await;
+        t.end(&l).await;
+        for _ in 0..4 {
+            assert_eq!(t.state(other).await, "blocked.agent");
+            t.pass(10).await;
+        }
+        assert_eq!(t.blocks().await, vec![block("agent", 40, None)]);
+        let of = "select delegation_id::text from delegation_block";
+        assert_eq!(&t.one(of, &[]).await, other);
+    }
+    // 앞 일이 끝나도 나란히 있던 다른 일이 그 시계를 물려받지 않는다.
+    t.finish(&d1, "reported").await;
+    t.state(&d1).await;
+    t.see(status("OPEN", 'a', "SUCCESS")).await;
+    assert_eq!(t.state(&d2).await, "blocked.agent");
+    assert_eq!(
+        t.blocks().await,
+        vec![block("agent", 40, Some("over")), block("agent", 0, None)]
+    );
+}
+
 /// 꺼져 있으면 아무것도 적지 않고, 표가 없어도 PR 기록은 그대로 된다.
 #[tokio::test]
 async fn off_or_broken_leaves_the_rest_alone() {

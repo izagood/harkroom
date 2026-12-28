@@ -7,11 +7,12 @@
 //!   검토·머지 거절을 가리고 위임마다 상태 한 줄을 남긴다([`decide`]).
 //! - 보고 의무(`report_duty`, 스위치 `HARKROOM_REPORT_LEDGER`)가 있는 위임만 본다. PR 의 자리는 `HARKROOM_PR_LINK` 도 켜져 있어야 생긴다.
 //! - PR 은 이어진 위임 가운데 **브랜치까지 맞는** 가장 새 위임 하나의 것이다([`owner_sql!`]). 같은 커밋이 다른 브랜치에도 올라가 있으면 어느 쪽의
-//!   PR 인지 몰라 새 자리를 열지 않는다.
+//!   PR 인지 몰라 새 자리를 열지 않는다. 이은 줄들의 브랜치가 서로 다른데 지금 head 가 push 기록에 없을 때도 같다.
+//! - 담당의 자리는 위임마다 하나다. 앞 위임이 끝난 뒤 같은 스레드에서 같은 담당에게 다시 넘긴 일은 그 시계를 잇는다([`agent_place`]).
 //! - 사람 앞 카드가 열려 있으면 기다림이고 새 자리를 열지 않는다. 이미 열린 자리의 시계는 그대로 간다.
 //! - 목적 루프가 스스로 건 예약(`meta.wake.loop`)과 한도 대기(`quotaWait`)는 기다릴 근거로 보지 않는다 — 둘 다 담당이 멈춘 것이다.
 //! - 배포와 앱 릴리스는 보지 않는다. 실패는 로그 한 줄(오류 종류만)로 삼킨다.
-use super::pr_watch_status::{Status, failed, mergeable};
+use super::pr_watch_status::{Status, mergeable};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -75,6 +76,7 @@ macro_rules! dropped {
 }
 
 /// PR 의 주인 위임 — 이은 위임 `p` 가운데 보고 의무가 있고, 접히지 않았고, 같은 커밋이 다른 브랜치에 없는 가장 새 것.
+/// 이은 줄들의 브랜치가 서로 다르면 지금 head 가 push 기록에 있어야 한다 — 없으면 어느 브랜치의 PR 인지 모른다.
 macro_rules! owner_sql {
     ($where:literal) => {
         concat!(
@@ -86,17 +88,24 @@ macro_rules! owner_sql {
             " and exists (select 1 from team_delegation_item i where i.delegation_id = d.id and not ",
             dropped!(),
             ") and not exists (select 1 from work_push w where w.scope = p.scope and w.head_sha = p.head_sha and w.branch <> p.branch) \
+              and (exists (select 1 from work_push w where w.scope = p.scope and w.head_sha = p.head_sha) \
+                or not exists (select 1 from delegation_pr o where o.scope = p.scope and o.number = p.number and o.branch <> p.branch)) \
               order by p.scope, p.number, d.created_at desc, d.id"
         )
     };
 }
 
 /// 자리를 연다 — `$1` 위임, `$2` 자리, `$3` 단계, `$4` 까닭. 이미 열려 있으면 시계는 그대로 두고 위임과 까닭만 맞춘다. 풀린 지 30분
-/// 안이면 앞 줄을 잇는다(풀려 있던 시간은 빼고 잰다).
+/// 안이면 앞 줄을 잇는다(풀려 있던 시간은 빼고 잰다). 담당의 자리는 이 위임보다 먼저 끝난 같은 스레드·같은 담당의 위임 것도 잇는다.
 const OPEN_SQL: &str = "with again as ( \
-       update delegation_block b set cleared_at = null, cleared_how = null, delegation_id = $1::uuid, why = $4, \
+       update delegation_block b set cleared_at = null, cleared_how = null, delegation_id = $1::uuid, place = $2, why = $4, \
               blocked_since = b.blocked_since + (now() - b.cleared_at) \
-        where b.id = (select x.id from delegation_block x where x.place = $2 and x.cleared_at > now() - interval '30 minutes' \
+        where b.id = (select x.id from delegation_block x where x.cleared_at > now() - interval '30 minutes' and (x.place = $2 \
+                         or ($3 = 'agent' and x.stage = 'agent' and exists (select 1 from team_delegation n \
+                               join team_delegation o on o.thread_root_id = n.thread_root_id and o.id = x.delegation_id \
+                               join team_delegation_item i on i.delegation_id = o.id and i.closed_at <= n.created_at \
+                              where n.id = $1::uuid and x.place = 'agent:' || i.delegate_account_id || '@' || o.id \
+                                and $2 = 'agent:' || i.delegate_account_id || '@' || n.id))) \
                        order by x.cleared_at desc limit 1) \
           and not exists (select 1 from delegation_block o where o.place = $2 and o.cleared_at is null) \
        returning b.id) \
@@ -124,7 +133,7 @@ const OPENER_SQL: &str = concat!(
 );
 
 /// 보는 위임의 담당마다 한 줄. 살아 있는 의무 · 못 했다고 끝났는데 뒤이은 것이 없는 의무 · 열린 PR 의 주인 위임의 의무.
-/// 돌려주는 칸: 위임, 담당, 스레드, 결말 전인가, 못 했나, 턴이 도나, 곧 깨나(5분 안의 깨움), 한도 대기, 예약, 하위 위임, 카드.
+/// 돌려주는 칸: 위임, 담당, 결말 전인가, 못 했나, 턴이 도나, 곧 깨나(5분 안의 깨움), 한도 대기, 예약, 하위 위임, 카드.
 const ITEMS_SQL: &str = concat!(
     "with own as (",
     owner_sql!("p.state = 'open'"),
@@ -139,7 +148,7 @@ const ITEMS_SQL: &str = concat!(
          join team_delegation_item i on i.delegation_id = d.id \
         where d.created_at > now() - interval '30 days' and not ",
     dropped!(),
-    ") select d.id::text, d.who::text, d.thread_root_id::text, d.open, d.failed, \
+    ") select d.id::text, d.who::text, d.open, d.failed, \
           exists (select 1 from secret_turn_lease l where l.agent_id = d.who and l.thread_root_id = d.thread_root_id \
                     and l.ended_at is null and l.expires_at > now()), \
           exists (select 1 from wake w join message m on m.id = w.message_id \
@@ -195,31 +204,18 @@ fn place_of(scope: &str, number: i32, stage: &str) -> String {
     format!("pr:{repo}#{number}:{stage}")
 }
 
-/// 체크의 지금 값. 새 실행에 밀려 취소된 것(같은 이름의 취소되지 않은 실행이 있다)은 실패로 보지 않고, GitHub 이 머지할 수 있다고 하면 통과다.
+/// 체크의 지금 값. GitHub 이 머지할 수 있다고 하면 통과다.
 fn checks_now(s: &Status) -> &'static str {
     if s.merge_state.as_deref().is_some_and(mergeable) {
-        return "passed";
-    }
-    let gone = |c: &str| matches!(c, "CANCELLED" | "STALE");
-    let kept = Status {
-        checks: s
-            .checks
-            .iter()
-            .filter(|c| {
-                !(gone(&c.conclusion)
-                    && s.checks
-                        .iter()
-                        .any(|o| o.name == c.name && !gone(&o.conclusion)))
-            })
-            .cloned()
-            .collect(),
-        ..Status::default()
-    };
-    if kept.checks.iter().any(|c| failed(&c.conclusion)) {
-        "failed"
+        "passed"
     } else {
-        super::pr_watch_status::checks_state(&kept)
+        super::pr_watch_status::checks_state(s)
     }
+}
+
+/// 담당의 자리 이름 — 위임마다 다르다. 한 스레드에서 같은 담당에게 넘긴 일이 둘이어도 서로의 시계를 건드리지 않는다.
+fn agent_place(who: &str, delegation: &str) -> String {
+    format!("agent:{who}@{delegation}")
 }
 
 fn skipped(what: &str, e: &sqlx::Error) {
@@ -341,7 +337,6 @@ pub(crate) async fn merged(pool: &PgPool, scope: &str, number: i32) {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Item {
     who: String,
-    thread: String,
     /// 의무가 아직 안 끝났다.
     open: bool,
     /// 못 했다고 끝났고 뒤이은 위임도 보고도 없다.
@@ -424,7 +419,6 @@ fn decide(items: &[Item], prs: &[Pr], block: Option<&str>) -> (&'static str, Str
 type ItemRow = (
     String,
     String,
-    String,
     bool,
     bool,
     bool,
@@ -444,10 +438,9 @@ struct Job {
 async fn load(pool: &PgPool) -> sqlx::Result<BTreeMap<String, Job>> {
     let mut jobs: BTreeMap<String, Job> = BTreeMap::new();
     let rows: Vec<ItemRow> = sqlx::query_as(ITEMS_SQL).fetch_all(pool).await?;
-    for (d, who, thread, open, failed, live, fresh, quota, booked, child, card) in rows {
+    for (d, who, open, failed, live, fresh, quota, booked, child, card) in rows {
         jobs.entry(d).or_default().items.push(Item {
             who,
-            thread,
             open,
             failed,
             live,
@@ -476,17 +469,13 @@ async fn load(pool: &PgPool) -> sqlx::Result<BTreeMap<String, Job>> {
     Ok(jobs)
 }
 
-async fn judge(pool: &PgPool, d: &str, j: &Job, held: &mut Vec<String>) -> sqlx::Result<()> {
+async fn judge(pool: &PgPool, d: &str, j: &Job) -> sqlx::Result<()> {
     let card = j.items.iter().any(|i| i.card);
     for i in &j.items {
-        let place = format!("agent:{}@{}", i.who, i.thread);
+        let place = agent_place(&i.who, d);
         match stopped(i, &j.prs) {
-            Some(why) => {
-                open(pool, d, &place, "agent", Some(why)).await?;
-                held.push(place);
-            }
-            None if i.card => held.push(place),
-            None if i.open || i.failed => clear(pool, &place, "moving").await?,
+            Some(why) => open(pool, d, &place, "agent", Some(why)).await?,
+            None if !i.card && (i.open || i.failed) => clear(pool, &place, "moving").await?,
             None => {}
         }
     }
@@ -550,18 +539,13 @@ pub async fn sweep(pool: &PgPool) -> sqlx::Result<()> {
     }
     let jobs = load(pool).await?;
     sqlx::query(PR_OVER_SQL).execute(pool).await?;
-    let mut held: Vec<String> = Vec::new();
-    for (d, j) in &jobs {
-        if let Err(e) = judge(pool, d, j, &mut held).await {
-            skipped("judge", &e);
-            held.extend(
-                j.items
-                    .iter()
-                    .map(|i| format!("agent:{}@{}", i.who, i.thread)),
-            );
-        }
-    }
-    // 더 볼 일이 없는 위임 — 담당의 자리와 상태 줄을 닫는다.
+    // 더 볼 일이 없는 담당의 자리를 먼저 닫는다 — 뒤이은 위임이 그 시계를 잇는다.
+    let held: Vec<String> = jobs
+        .iter()
+        .flat_map(|(d, j)| j.items.iter().map(move |i| (d, i)))
+        .filter(|(_, i)| i.open || i.failed || i.card)
+        .map(|(d, i)| agent_place(&i.who, d))
+        .collect();
     sqlx::query(
         "update delegation_block set cleared_at = now(), cleared_how = 'over' \
           where cleared_at is null and stage = 'agent' and not (place = any($1))",
@@ -569,6 +553,12 @@ pub async fn sweep(pool: &PgPool) -> sqlx::Result<()> {
     .bind(&held)
     .execute(pool)
     .await?;
+    for (d, j) in &jobs {
+        if let Err(e) = judge(pool, d, j).await {
+            skipped("judge", &e);
+        }
+    }
+    // 더 볼 일이 없는 위임의 상태 줄을 닫는다.
     let seen: Vec<&String> = jobs.keys().collect();
     sqlx::query(
         "update delegation_state set until_at = now() where until_at is null and not (delegation_id = any($1::uuid[]))",
