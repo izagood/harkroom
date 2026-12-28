@@ -13,6 +13,7 @@ import { threadTitle, useThreadRoots } from '../lib/agentTurns';
 import { MY_TURN_GROUPS, refreshMyTurn, useMyTurn } from '../lib/myTurn';
 import { recentPlacesStorage, type RecentPlace } from '../lib/prefs';
 import { Identity } from './Identity';
+import { permitTitleKey } from './MyTurnPermit';
 import { SearchGlyph } from './SidebarFind';
 
 /**
@@ -229,7 +230,10 @@ function OpenPalette({ onClose, initialScope = 'all', onOpenChannelDirectory }: 
         testId: `search-waiting-${channelId}`,
         icon: dm ? <Face account={dmPeer(dm)} /> : <Tile>#</Tile>,
         title: placeName(channelId).replace(/^#/, ''),
-        detail: [...counts, first.question].filter(Boolean).join(' · '),
+        // 허락은 내부 규칙(`Bash(…)`·`repo:…`) 대신 「누가 무엇을 하려고 한다」로 적는다. 규칙은 카드를 열면 보인다.
+        detail: [...counts, first.kind === 'permission'
+          ? t(permitTitleKey(first), { who: nameOf(accounts[first.authorId ?? '']) ?? t('myTurn.agentUnknown') })
+          : first.question].filter(Boolean).join(' · '),
         open: () => goMessage(first.messageId ?? first.threadRootId),
         openInWindow: () => openWindow({ kind: 'thread', channelId, rootId: first.threadRootId }),
       };

@@ -429,17 +429,15 @@ function RailButton({ cell, active, badge, countInName, onClick, t }: {
       <span aria-hidden="true" className="text-meta leading-none">{t(cell.label)}</span>
       {badge > 0 && (
         /*
-          배지도 11px 로 올린다. 이것이 커지면 글리프를 덮을까가 걱정이지만 — `right-1` 로
-          오른쪽이 고정이고 왼쪽으로 자라므로 레일 밖으로는 나가지 않는다. 실측으로 세 자리
-          (`128`)에서도 오른쪽 끝에서 27px 이라 버튼 54px 의 절반이고, 두 자리(`99`)는 23px 이다.
-          9px 대비 늘어난 폭은 두 자리에서 2.7px 뿐이다.
+          칸의 모서리에 걸친다 — 안쪽에 두면 세 자리 수가 아이콘을 가린다. 99 를 넘으면 `99+` 로 줄이고,
+          정확한 수는 버튼의 이름(`aria-label`·`title`)이 말한다. 레일 배경색 테두리가 아이콘과 떼어 놓는다.
         */
         <span
           aria-hidden="true"
           data-testid={`${cell.testId}-badge`}
-          className="absolute right-1 top-0.5 rounded-full bg-accent px-1 text-meta font-semibold text-fg-on-strong"
+          className="absolute -right-1 -top-1 min-w-4 rounded-full bg-accent px-1 text-center text-meta font-semibold leading-4 text-fg-on-strong"
         >
-          {badge}
+          {badge > 99 ? '99+' : badge}
         </span>
       )}
     </button>
