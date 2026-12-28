@@ -34,9 +34,9 @@ export function ElsewhereLines({ work, onOpen }: {
       <ul aria-label={t('elsewhere.label')} className="flex flex-col gap-1">
         {shown.map((line, i) => <Line key={`${line.kind}:${i}`} line={line} onOpen={onOpen} />)}
       </ul>
-      {shown.length < lines.length && (
-        <button type="button" data-testid="thread-elsewhere-more" className="mt-1 rounded-row text-link hover:underline" onClick={() => setAll(true)}>
-          {t('elsewhere.more', { n: lines.length - shown.length })}
+      {lines.length > SHOWN && (
+        <button type="button" data-testid="thread-elsewhere-more" className="mt-1 rounded-row text-link hover:underline" onClick={() => setAll(!all)}>
+          {all ? t('elsewhere.less') : t('elsewhere.more', { n: lines.length - shown.length })}
         </button>
       )}
     </div>
