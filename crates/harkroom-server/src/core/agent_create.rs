@@ -826,6 +826,7 @@ async fn patch_native(
     }
     // MCP 가 실제로 바뀌었으면 여기 담기고, 놓을 때 기기들에 새 정의가 나간다(설정 칸까지 쓴 뒤 놓는다).
     let mut mcp_push = None;
+    let (mut mcp_changed, mut mcp_suspended) = (false, 0);
     let r: Result<(), sqlx::Error> = async {
         if let Some(names) = &names {
             let mut tx = write.begin().await?;
@@ -845,7 +846,24 @@ async fn patch_native(
                     .await?;
                 changed |= added.rows_affected() > 0;
             }
+            // 새 목록과 함께 커밋한다 — 뒤에서 실패하거나 요청이 끊겨도 새 MCP 가 옛 자격 범위나 정지되지 않은 비밀 부여와 함께 남지 않게.
+            if changed {
+                let scopes: Map<String, Value> = ["invokeScope", "credentialScope"]
+                    .into_iter()
+                    .filter_map(|k| Some((k.to_owned(), m.get(k)?.clone())))
+                    .collect();
+                if !scopes.is_empty() {
+                    upsert_config(&mut *tx, id, &scopes).await?;
+                }
+                let mut fields = vec!["mcpServers"];
+                if m.get("ownerAccountId").is_some_and(|o| *o != bv["ownerAccountId"]) {
+                    fields.push("ownerAccountId");
+                }
+                mcp_suspended =
+                    suspend_for_definition(&mut *tx, id, &me.id, human_session, &fields).await?;
+            }
             tx.commit().await?;
+            mcp_changed = changed;
             if changed {
                 mcp_push = super::agent_disable::push_when_dropped(write, id);
             }
@@ -976,8 +994,13 @@ async fn patch_native(
             me,
             ip: ip.as_deref(),
         };
-        match save_with_receive(write, who, human_session, id, m, &bv, on).await {
-            Ok(Ok(f)) => handled = f,
+        match save_with_receive(write, who, human_session, id, m, &bv, on, mcp_suspended).await {
+            Ok(Ok(f)) => {
+                if !f.is_empty() {
+                    mcp_suspended = 0; // 그 안의 감사가 이미 셌다.
+                }
+                handled = f;
+            }
             Ok(Err(r)) => return r,
             Err(e) => return crate::directory::internal(e),
         }
@@ -999,25 +1022,16 @@ async fn patch_native(
     };
     let b: Value = serde_json::from_str(&before).unwrap_or(Value::Null);
     let a: Value = serde_json::from_str(&updated).unwrap_or(Value::Null);
-    let defn = definition_changed(&b, &a);
+    let mut defn = definition_changed(&b, &a);
+    // 겹친 저장이 목록을 되돌려 놓아 앞뒤가 같아 보여도, 위에서 정지했으면 감사에 남긴다.
+    if mcp_changed && !defn.contains(&"mcpServers") {
+        defn.push("mcpServers");
+    }
     if defn.iter().any(|f| !handled.contains(f)) {
         // K3 — 비밀 주인이 사람 세션으로 자기 에이전트를 고치면 「키 넣기」 부여는 남긴다. 남(관리자 등)이 고치거나
         // 주인 칸이 바뀌면 지금처럼 전부 정지한다. 스위치가 꺼져 있으면 옛 규칙이다.
-        use super::exec_key_guard as guard;
-        let q = if guard::keeps_entered(guard::enabled(), human_session, &defn) {
-            sqlx::query(guard::SUSPEND_KEEP_ENTERED_SQL)
-                .bind(id)
-                .bind("definition_changed")
-                .bind(&me.id)
-        } else {
-            sqlx::query(
-                "update secret_grant set suspended_at = now(), suspend_reason = $2 where agent_id = $1::uuid and suspended_at is null",
-            )
-            .bind(id)
-            .bind("definition_changed")
-        };
-        let n = match q.execute(write).await {
-            Ok(r) => r.rows_affected(),
+        let n = match suspend_for_definition(write, id, &me.id, human_session, &defn).await {
+            Ok(n) => n + mcp_suspended,
             Err(e) => return crate::directory::internal(e),
         };
         let any = if n > 0 {
@@ -1084,9 +1098,35 @@ async fn patch_native(
     json_200(updated)
 }
 
+/// 정의 변경 정지 — 멈춘 부여 수를 돌려준다. 비밀 주인이 사람 세션으로 자기 에이전트를 고치면 「키 넣기」 부여는 남기고,
+/// 남(관리자 등)이 고치거나 주인 칸이 바뀌면(`fields`) 전부 정지한다. 스위치가 꺼져 있으면 언제나 전부다.
+async fn suspend_for_definition<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    agent: &str,
+    by: &str,
+    human_session: bool,
+    fields: &[&str],
+) -> sqlx::Result<u64> {
+    use super::exec_key_guard as guard;
+    let q = if guard::keeps_entered(guard::enabled(), human_session, fields) {
+        sqlx::query(guard::SUSPEND_KEEP_ENTERED_SQL)
+            .bind(agent)
+            .bind("definition_changed")
+            .bind(by)
+    } else {
+        sqlx::query(
+            "update secret_grant set suspended_at = now(), suspend_reason = $2 where agent_id = $1::uuid and suspended_at is null",
+        )
+        .bind(agent)
+        .bind("definition_changed")
+    };
+    Ok(q.execute(db).await?.rows_affected())
+}
+
 /// 받기(`sharedInstructions`)와 설정 칸을 **한 트랜잭션**으로 쓴다 — 옛 규칙 빼기와 받기 켜기를 함께 저장해도 규칙이 두 번 실리거나
 /// 빠지는 때가 없다. 정의 칸(지시문 등)이 함께 바뀌면 원래의 엄격한 정지 규칙이고, 받기만 바뀌면 바꾼 사람의 비밀은 남긴다.
-/// 돌려주는 것은 여기서 정지까지 마친 정의 칸이다.
+/// 돌려주는 것은 여기서 정지까지 마친 정의 칸이다. `already` 는 같은 요청이 MCP 를 쓰며 먼저 정지한 부여 수 — 감사와 알림의 수에 더한다.
+#[allow(clippy::too_many_arguments)]
 async fn save_with_receive(
     write: &PgPool,
     who: super::shared_instructions_apply::Actor<'_>,
@@ -1095,8 +1135,8 @@ async fn save_with_receive(
     m: &Map<String, Value>,
     before: &Value,
     on: bool,
+    already: u64,
 ) -> sqlx::Result<Result<Vec<&'static str>, Response>> {
-    use super::exec_key_guard as guard;
     use super::shared_instructions as si;
     use super::shared_instructions_apply as ap;
     let mut tx = write.begin().await?;
@@ -1135,19 +1175,8 @@ async fn save_with_receive(
         ap::apply(&mut tx, who, revision, &rows, &change).await?;
     } else {
         ap::write_settings(&mut tx, &rows, &change).await?;
-        let q = if guard::keeps_entered(guard::enabled(), human_session, &defn) {
-            sqlx::query(guard::SUSPEND_KEEP_ENTERED_SQL)
-                .bind(id)
-                .bind("definition_changed")
-                .bind(&who.me.id)
-        } else {
-            sqlx::query(
-                "update secret_grant set suspended_at = now(), suspend_reason = $2 where agent_id = $1::uuid and suspended_at is null",
-            )
-            .bind(id)
-            .bind("definition_changed")
-        };
-        let n = q.execute(&mut *tx).await?.rows_affected();
+        let n = already
+            + suspend_for_definition(&mut *tx, id, &who.me.id, human_session, &defn).await?;
         // 엄격한 규칙은 바꾼 사람의 허락까지 멈춘다 — 주인 알림에는 실제로 멈춘 수를 적는다.
         for r in rows.iter_mut().filter(|r| r.affected) {
             r.suspend = i64::try_from(n).unwrap_or(i64::MAX);

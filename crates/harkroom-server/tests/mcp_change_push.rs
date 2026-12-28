@@ -6,6 +6,7 @@
 //! - 목록이 그대로거나 MCP 와 무관한 저장이면 아무것도 가지 않는다. 쉬게 해 둔 에이전트에도 가지 않는다.
 //! - 끊겨 있던 기기는 다시 붙을 때 새 정의를 받는다.
 //! - 자격 범위를 함께 바꾸면 둘 다 쓴 뒤의 정의가 간다. 저장 도중 요청이 끊겨도 커밋된 켬은 간다.
+//! - 정의를 받은 때에는 비밀 부여가 이미 정지돼 있고, 요청이 끊겨도 부여 정지와 자격 범위는 켬과 함께 남는다.
 //! - 잇단 켬·끔에서 마지막에 받은 정의가 DB 와 같다.
 mod common;
 
@@ -88,6 +89,21 @@ async fn moves(ws: &mut Ws) -> Vec<String> {
     seen
 }
 
+/// 다음 `assign` 이 올 때까지만 읽는다 — 받은 **그 순간**의 DB 를 보려고.
+async fn next_assign(ws: &mut Ws) {
+    loop {
+        let m = tokio::time::timeout(Duration::from_secs(10), ws.next())
+            .await
+            .expect("assign 이 오지 않았다");
+        let Message::Text(t) = m.unwrap().unwrap() else {
+            continue;
+        };
+        if serde_json::from_str::<Value>(t.as_str()).unwrap()["type"] == "assign" {
+            return;
+        }
+    }
+}
+
 const OFF: &str = "assign none []";
 const JIRA: &str = r#"assign none ["jira"]"#;
 
@@ -100,6 +116,29 @@ struct World {
 }
 
 impl World {
+    /// 비밀 하나를 만들어 이 에이전트에게 준다.
+    async fn grant(&self, name: &str) {
+        run(
+            &self.pool,
+            "with s as (insert into secret(name, kind, owner_account_id) \
+               select $1, 'text', owner_account_id from agent_config where account_id = $2::uuid returning id, owner_account_id) \
+             insert into secret_grant(secret_id, agent_id, granted_by) select id, $2::uuid, owner_account_id from s",
+            &[name, &self.bot],
+        )
+        .await;
+    }
+
+    /// 아직 살아 있는(정지되지 않은) 부여 수.
+    async fn live_grants(&self) -> i64 {
+        sqlx::query_scalar(
+            "select count(*) from secret_grant where agent_id = $1::uuid and suspended_at is null",
+        )
+        .bind(&self.bot)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
     async fn patch(&self, body: Value) {
         let path = format!("/accounts/agents/{}", self.bot);
         let (s, b) = req(
@@ -331,6 +370,7 @@ async fn a_committed_toggle_is_sent_even_if_the_request_is_dropped() {
     let Some(w) = world().await else { return };
     let mut one = hello(&w.base, &w.ops[0].1).await;
     assert_eq!(moves(&mut one).await, [OFF]);
+    w.grant("mcp-push-dropped").await;
     // 설정 칸 쓰기를 세워 둔다 — 요청은 MCP 를 커밋한 뒤 여기서 멈춘다.
     let mut tx = w.pool.begin().await.unwrap();
     sqlx::query("lock table agent_config in share mode")
@@ -352,7 +392,70 @@ async fn a_committed_toggle_is_sent_even_if_the_request_is_dropped() {
             .await
             .unwrap();
     assert_eq!(on, 1, "MCP 는 이미 커밋됐다");
+    assert_eq!(w.live_grants().await, 0, "부여 정지도 함께 커밋됐다");
     job.abort();
     assert_eq!(moves(&mut one).await, [JIRA]);
+    assert_eq!(w.live_grants().await, 0);
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn grants_are_suspended_before_a_device_learns_the_new_mcp() {
+    let Some(w) = world().await else { return };
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    assert_eq!(moves(&mut one).await, [OFF]);
+    w.grant("mcp-push-order").await;
+    // 정지 쓰기를 세워 둔다 — 정지보다 먼저 보내면 이 사이에 정의가 온다.
+    let mut tx = w.pool.begin().await.unwrap();
+    sqlx::query("lock table secret_grant in share mode")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let save = w.patch(json!({ "mcpServers": ["jira"] }));
+    let look = async {
+        assert!(
+            moves(&mut one).await.is_empty(),
+            "부여가 살아 있는데 정의가 왔다"
+        );
+        assert_eq!(w.live_grants().await, 1);
+        tx.rollback().await.unwrap();
+        next_assign(&mut one).await;
+        assert_eq!(w.live_grants().await, 0);
+    };
+    tokio::join!(save, look);
+    // 감사에는 멈춘 수가 그대로 남는다.
+    let n = id(
+        &w.pool,
+        "select detail->>'suspended' from audit_log where action = 'secret.grant.suspended' and target = $1",
+        &[&w.bot],
+    )
+    .await;
+    assert_eq!(n, "1");
+}
+
+#[tokio::test]
+async fn the_credential_scope_is_committed_with_the_mcp_list() {
+    let Some(w) = world().await else { return };
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    assert_eq!(moves(&mut one).await, [OFF]);
+    // 표시 이름 쓰기를 세워 둔다 — 요청은 MCP 를 커밋한 뒤, 설정 칸을 쓰기 앞에서 멈춘다(외래 키 확인은 막지 않는 잠금).
+    let mut tx = w.pool.begin().await.unwrap();
+    sqlx::query("select 1 from account where id = $1::uuid for no key update")
+        .bind(&w.bot)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let (base, sess) = (w.base.clone(), w.sess.clone());
+    let path = format!("/accounts/agents/{}", w.bot);
+    let job = tokio::spawn(async move {
+        let body = json!({
+            "mcpServers": ["mine"], "credentialScope": "personal", "invokeScope": "owner", "displayName": "Other"
+        })
+        .to_string();
+        req(&base, Method::PATCH, &path, &sess, &body).await
+    });
+    assert!(moves(&mut one).await.is_empty());
+    job.abort();
+    assert_eq!(moves(&mut one).await, [r#"assign personal ["mine"]"#]);
     tx.rollback().await.unwrap();
 }
