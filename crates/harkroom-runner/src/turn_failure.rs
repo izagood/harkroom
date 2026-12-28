@@ -12,7 +12,7 @@
 //!
 //! **보이는 글**: 실패 문장([`TurnFailure::message`])·화면 줄은 가린 값만 싣는다. 화면 꼬리는 판정 재료로만 쥐고
 //! 문장에 싣지 않는다 — TUI 에서는 주입한 프롬프트가 에코돼 꼬리에 섞이고, 그것이 판정 재료가 되면 사람이 본문 한 줄로
-//! 러너를 물러나게 할 수 있다(설계 §3-4). 턴 도중 API 오류 원문도 문장에는 [`quoted_line`] 을 거쳐 싣는다(정본은 원문, #1971 낮음).
+//! 러너를 물러나게 할 수 있다(설계 §3-4). 턴 도중 API 오류 원문도 문장에는 [`error_line`] 을 거쳐 싣는다(정본은 원문, #1971 낮음).
 //!
 //! 아직 아무 데서도 부르지 않는다 — 턴 흐름에 붙이는 것은 TurnAttempt 조각이다.
 
@@ -23,7 +23,7 @@ use crate::harness_records::HarnessTurnError;
 use crate::mention_turn_parts::{StallScreen, StallSignal, stall_screen_of};
 use crate::thread_model::{TurnModel, uses_thread_model};
 use crate::turn_end::{EndState, MASKED_API_ERROR};
-use crate::turn_notice::{TurnFailure, early_exit_lines, quoted_line, stall_screen_line};
+use crate::turn_notice::{TurnFailure, early_exit_lines, error_line, stall_screen_line};
 
 /// 하네스가 끝난 모양(정본 `result`). `tail` 은 턴 열쇠를 이미 지운 꼬리(정본 3067행 `scrubText`).
 pub struct ExitFacts<'a> {
@@ -88,7 +88,7 @@ pub fn pick_failure(f: &FailFacts<'_>, pat: &str, secrets: &[String]) -> TurnFai
         return TurnFailure::FencedOut;
     }
     if let Some(raw) = end.api_error.as_deref() {
-        let line = quoted_line(Some(raw), pat, secrets);
+        let line = error_line(raw, pat, secrets);
         return TurnFailure::ApiError(if line.is_empty() {
             MASKED_API_ERROR.to_owned()
         } else {
@@ -135,7 +135,7 @@ pub struct FailureMarks {
     /// 판정용 API 오류 줄(정본 `harnessApiError`) — 턴 도중 관측이 우선, 없으면 종료 뒤 기록 읽기.
     /// **스레드에 싣지 않는다** — 한도·자격증명·모델 거절 판정 재료다.
     pub harness_api_error: Option<String>,
-    /// 같은 줄을 **보이는 글용으로 가린 것**(`quoted_line` — 통째 가림·조각 검사·토큰 가림; 가린 뒤 비면
+    /// 같은 줄을 **보이는 글용으로 가린 것**(`error_line` — 통째 가림·조각 검사·토큰 가림; 가린 뒤 비면
     /// `MASKED_API_ERROR`). 스레드 모델 거절 실패 글은 이것만 싣는다(#2028 security 낮음).
     pub harness_api_error_shown: Option<String>,
     /// 하네스가 자기 기록에 구조값으로 남긴 턴 오류(C1a, codex `codex_error_info`) — 한도·로그인 판정 재료.
@@ -205,7 +205,7 @@ pub fn failure_marks(
         ..FailureMarks::default()
     };
     m.harness_api_error_shown = m.harness_api_error.as_deref().map(|raw| {
-        let line = quoted_line(Some(raw), pat, secrets);
+        let line = error_line(raw, pat, secrets);
         if line.is_empty() {
             MASKED_API_ERROR.to_owned()
         } else {

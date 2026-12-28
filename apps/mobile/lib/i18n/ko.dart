@@ -926,7 +926,9 @@ class StringsKo implements Strings {
   @override
   String get agentsAll => '에이전트 전체';
   @override
-  String get agentsNoneRunning => '지금 도는 에이전트가 없다.';
+  String get agentsNoneRunning => '지금 일하는 에이전트가 없다.';
+  @override
+  String get agentsRunningUnknown => '지금 일하는 에이전트를 확인하지 못했다.';
   @override
   String get agentsLoadFailed => '에이전트 상태를 읽지 못했다.';
   @override

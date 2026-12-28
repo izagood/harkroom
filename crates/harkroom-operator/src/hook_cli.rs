@@ -15,8 +15,11 @@ use serde_json::{Value, json};
 use crate::merge::ToolReply;
 use crate::tool_rules::{ExactCommandVerdict, validate_exact_command};
 use crate::turn_command::COMMAND_CHECK_TOOL;
+use crate::turn_command_look::COMMAND_LOOK_TOOL;
 
 pub const HOOK_TIMEOUT_MS: u64 = 10_000;
+/// `hook look` 의 시한 — 적기만 하는 hook 이라, 오퍼레이터가 늦으면 명령을 기다리게 하지 않고 끝낸다.
+pub const LOOK_TIMEOUT_MS: u64 = 1_500;
 pub const HOOK_STDIN_MAX: usize = 256 * 1024;
 
 /// TS `LANE_HOOK_TOOLS`(`@harkroom/shared/providerLane`).
@@ -141,6 +144,21 @@ pub fn decide_hook(raw: &str, ask: impl FnOnce(&str, Value) -> Option<ToolReply>
         "allow",
         &format!("harkroom: owner-approved exact command (grant {short})"),
     ))
+}
+
+/// `hook look` — 이 명령을 되돌리기 어려운 명령의 기록에 넘긴다. 답은 읽지 않고, 결정도 내지 않는다.
+pub fn note_look(raw: &str, ask: impl FnOnce(&str, Value) -> Option<ToolReply>) {
+    let Ok(input) = serde_json::from_str::<Value>(raw) else {
+        return;
+    };
+    if str_field(&input, "tool_name") != Some("Bash") {
+        return;
+    }
+    let Some(command) = command_of(&input) else {
+        return;
+    };
+    let args = json!({ "command": command, "cwd": str_field(&input, "cwd") });
+    let _ = ask(COMMAND_LOOK_TOOL, args);
 }
 
 /// TS `laneBashAllowed` — claude 판정보다 **좁다**.

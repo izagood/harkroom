@@ -204,4 +204,67 @@ describe('마우스 올림 창', () => {
     expect(screen.getAllByTestId('rail-agents-row')).toHaveLength(RAIL_AGENTS_SHOWN);
     expect(screen.getByTestId('rail-agents-more').textContent).toBe('외 3개');
   });
+
+  describe('낮은 창', () => {
+    // jsdom 은 배치를 하지 않는다 — 줄마다 높이를 정해 창의 높이를 내용에서 계산한다.
+    const ROW = 32;
+    const MORE = 28;
+    const REST = 76;
+    const heightNow = window.innerHeight;
+    let spy: { mockRestore: () => void };
+    beforeEach(() => {
+      spy = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        if (this.dataset.testid === 'rail-agents-row') return ROW;
+        if (this.dataset.testid !== 'rail-agents-tip') return 0;
+        return REST + this.querySelectorAll('li').length * ROW
+          + (this.querySelector('[data-testid="rail-agents-more"]') ? MORE : 0);
+      });
+    });
+    afterEach(() => {
+      spy.mockRestore();
+      window.innerHeight = heightNow;
+    });
+
+    const resize = (height: number): void => act(() => {
+      window.innerHeight = height;
+      window.dispatchEvent(new Event('resize'));
+    });
+    const seen = (): { names: number; more: number; bottom: number } => {
+      const tip = screen.getByTestId('rail-agents-tip');
+      return {
+        names: screen.queryAllByTestId('rail-agents-row').length,
+        more: Number(/\d+/.exec(screen.queryByTestId('rail-agents-more')?.textContent ?? '0')![0]),
+        bottom: parseFloat(tip.style.top) + tip.offsetHeight,
+      };
+    };
+
+    it.each([
+      [330, 5, 5], [330, 12, 6], [420, 5, 5], [420, 12, 8], [200, 5, 2], [100, 12, 0],
+    ])('높이 %i 에 %i 개면 이름 %i 개를 적고, 나머지는 모두 「외 N개」에 든다', async (height, count, names) => {
+      window.innerHeight = height;
+      turns = Array.from({ length: count }, (_, i) => turn(`x${i}`, 'r1', i + 1));
+      mount();
+      await tick();
+      act(() => cell().focus());
+      const got = seen();
+      expect(got.names).toBe(names);
+      expect(got.names + got.more).toBe(count);
+      expect(screen.getByTestId('rail-agents-tip').textContent).toContain('누르면 에이전트 화면이 열린다');
+      // 100 은 이름이 하나도 없어도 안 들어가는 높이다.
+      if (height > 100) expect(got.bottom).toBeLessThanOrEqual(height);
+    });
+
+    it('열린 채로 창 높이가 바뀌면 이름 수를 다시 맞춘다', async () => {
+      window.innerHeight = 800;
+      turns = Array.from({ length: 12 }, (_, i) => turn(`x${i}`, 'r1', i + 1));
+      mount();
+      await tick();
+      act(() => cell().focus());
+      expect(seen()).toMatchObject({ names: 8, more: 4 });
+      resize(330);
+      expect(seen()).toMatchObject({ names: 6, more: 6 });
+      resize(800);
+      expect(seen()).toMatchObject({ names: 8, more: 4 });
+    });
+  });
 });

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/api/ws.dart';
+import 'package:harkroom/i18n/en.dart';
 import 'package:harkroom/main.dart';
 import 'package:harkroom/screens/home_screen.dart';
 import 'package:harkroom/state/app_state.dart';
@@ -131,6 +132,62 @@ void main() {
     await tester.pump();
     expect(_says('?'), findsOneWidget);
     expect(w.app.agentsLoad, isNot(LoadState.failed));
+  });
+
+  testWidgets('에이전트 화면은 「0개」와 「모름」을 다른 말로 적는다', (tester) async {
+    final w = _World();
+    await w.open(tester);
+    await tester.tap(find.byKey(const Key('tab-agents')));
+    await tester.pumpAndSettle();
+    const none = '지금 일하는 에이전트가 없다.';
+    const unknown = '지금 일하는 에이전트를 확인하지 못했다.';
+    expect(_says('0'), findsOneWidget);
+    expect(find.text(none), findsOneWidget);
+    expect(find.text(unknown), findsNothing);
+    w.turns['a.example.com'] = null;
+    await tester.pump(const Duration(seconds: 30));
+    await tester.pump();
+    expect(_says('?'), findsOneWidget);
+    expect(find.text(unknown), findsOneWidget);
+    expect(find.text(none), findsNothing);
+    w.turns['a.example.com'] = [];
+    await tester.pump(const Duration(seconds: 30));
+    await tester.pump();
+    expect(_says('0'), findsOneWidget);
+    expect(find.text(none), findsOneWidget);
+    expect(find.text(unknown), findsNothing);
+  });
+
+  testWidgets('영어도 「0개」와 「모름」이 다른 말이다', (tester) async {
+    const en = StringsEn();
+    expect(en.agentsNoneRunning, 'No agents are working right now.');
+    expect(en.agentsRunningUnknown, "Couldn't check which agents are working right now.");
+  });
+
+  testWidgets('앱이 가려진 동안에는 신호를 받아도 읽지 않고, 다시 보이면 최신 수로 맞춘다', (tester) async {
+    final w = _World();
+    await w.open(tester);
+    // 신호를 받은 뒤 1초 안에 가려져도 읽지 않는다.
+    w.signal();
+    w.app.onHidden();
+    final before = w.asked;
+    w.turns['a.example.com'] = [_turn('x', 'r1'), _turn('y', 'r1')];
+    await tester.pump(const Duration(milliseconds: 1100));
+    w.signal();
+    await tester.pump(const Duration(milliseconds: 1100));
+    expect(w.asked, before);
+    expect(_says('0'), findsOneWidget);
+    w.app.onShown();
+    await tester.pump();
+    await tester.pump();
+    expect(w.asked, before + 1);
+    expect(_says('2'), findsOneWidget);
+    // 돌아온 뒤에는 신호가 다시 통한다.
+    w.turns['a.example.com'] = [_turn('x', 'r1')];
+    w.signal();
+    await tester.pump(const Duration(milliseconds: 1100));
+    await tester.pump();
+    expect(_says('1'), findsOneWidget);
   });
 
   testWidgets('끊기면 「?」, 다시 붙으면 바로 다시 읽는다', (tester) async {

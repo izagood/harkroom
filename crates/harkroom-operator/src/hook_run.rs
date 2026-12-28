@@ -3,7 +3,7 @@
 //! `hook_cli.rs`(#1883)에 있고, 여기는 인자·stdin·env·기록 파일·종료 코드만 다룬다.
 //!
 //! 끝나는 길은 셋이다(TS 와 같다):
-//! - **조용히(0)** — pretool·posttool·notify. 판단하지 않은 것으로 읽히므로 어떤 길로 끝나도 넓어지지 않는다.
+//! - **조용히(0)** — pretool·posttool·notify·look. 판단하지 않은 것으로 읽히므로 어떤 길로 끝나도 넓어지지 않는다.
 //! - **기록하고 0** — permission. 결정은 deny 뿐이고 오류·시간 초과는 `hook_error` 한 줄을 남긴다.
 //! - **막기(2)** — `--lane`·`--tail`·`--codex`. 하네스는 종료 2 만 막으므로 결정 없음 말고는 어떤 길로 끝나도 2 다.
 //!
@@ -23,11 +23,15 @@ use crate::codex_hook::{
 };
 use crate::hook_cli::{
     HOOK_STDIN_MAX, LANE_HOOK_DENY_REASON, count_turn_denials, decide_hook, decide_lane_hook,
-    decide_permission_hook, decide_tail_hook, lane_deny, notify_gate_line, post_tool_output,
+    decide_permission_hook, decide_tail_hook, lane_deny, note_look, notify_gate_line,
+    post_tool_output,
 };
 use crate::local_merge::iso_from_ms;
 use crate::merge::ToolReply;
 use crate::turn_peek::{PeekPost, THREAD_PEEK_TOOL};
+
+/// 되돌리기 어려운 명령의 기록 hook(`hook look`) — 어떤 길로 끝나도 조용히 0 이다.
+pub const LOOK_EVENT: &str = "look";
 
 /// shared `RUNNER_TURN_ID_ENV`·`RUNNER_TURN_CAUSE_ENV`·`RUNNER_GATE_FILE_ENV`·`RUNNER_LINK_ENV.socketPath`.
 pub const ENV_TURN_ID: &str = "HARKROOM_TURN_ID";
@@ -453,6 +457,12 @@ pub fn run_hook(args: &HookArgs, io: &mut HookIo) -> HookOutcome {
         }
         "permission" => permission_main(io),
         "notify" => notify_main(io),
+        LOOK_EVENT => {
+            if let Some(raw) = read_capped(io.stdin, HOOK_STDIN_MAX) {
+                note_look(&raw, |n, a| (io.ask)(n, a));
+            }
+            quiet()
+        }
         crate::codex_permission::EVENT if args.codex => {
             let d = match read_capped(io.stdin, HOOK_STDIN_MAX) {
                 Some(raw) => crate::codex_permission::decide(&raw, io.env, io.ask, io.sleep),

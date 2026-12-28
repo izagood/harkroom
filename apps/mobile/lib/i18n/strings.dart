@@ -829,6 +829,9 @@ abstract class Strings {
   /// 도는 턴이 없을 때.
   String get agentsNoneRunning;
 
+  /// 도는 턴이 있는지 못 읽었거나 끊겼을 때 — 「없다」와 가른다.
+  String get agentsRunningUnknown;
+
   /// 에이전트 상태를 못 읽었을 때.
   String get agentsLoadFailed;
 
@@ -2342,6 +2345,7 @@ Map<String, String> stringsToMap(Strings s) => {
       'agentsWaiting': s.agentsWaiting,
       'agentsAll': s.agentsAll,
       'agentsNoneRunning': s.agentsNoneRunning,
+      'agentsRunningUnknown': s.agentsRunningUnknown,
       'agentsLoadFailed': s.agentsLoadFailed,
       'agentsMine': s.agentsMine,
       'requestedTag': s.requestedTag,
