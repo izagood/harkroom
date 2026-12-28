@@ -351,6 +351,8 @@ pub enum Issue {
     Ok(Issued),
     /// TS `not_invoked` — 이 에이전트가 최근에 그 글로 불리지 않았다(읽지 않은 6시간 안 인박스 항목 없음).
     NotInvoked,
+    /// 열린 부름은 있으나 6시간보다 오래됐다 — [`Issue::NotInvoked`] 와 같이 임대를 주지 않고, 까닭만 가른다.
+    CallTooOld,
     /// TS `lease_used` — 그 부름에 이미 임대를 줬고 다시 주기 조건도, 새 부름([`REWAKE_SQL`])도, 앞 임대의 한도 표지([`QUOTA_REWAKE_SQL`])도 아니다.
     LeaseUsed,
     /// X4a·security C2 — 단계 고르기(`HARKROOM_CRED_TIER=on`)가 「기다림」을 냈다: `T*` 단계 줄이 이 기기에서 다 바쁘거나 없다.
@@ -394,6 +396,140 @@ pub async fn cause_row(
         .bind(min_inbox)
         .fetch_optional(&mut *conn)
         .await
+}
+
+/// 원인 글로 칠 가장 이른 깨움 시각 — `now` 에서 `inbox_max_age_ms` 앞.
+async fn inbox_floor(conn: &mut sqlx::PgConnection, now: &str) -> Result<String, sqlx::Error> {
+    sqlx::query_scalar("select ($1::timestamptz - make_interval(secs => $2::float8))::text")
+        .bind(now)
+        .bind(sql().inbox_max_age_ms as f64 / 1000.0)
+        .fetch_one(conn)
+        .await
+}
+
+/// 이 (에이전트, 글)의 가장 새 임대.
+async fn prior_lease(
+    conn: &mut sqlx::PgConnection,
+    agent_id: &str,
+    cause_message_id: &str,
+) -> Result<Option<PriorRow>, sqlx::Error> {
+    sqlx::query_as(sql().prior.as_str())
+        .bind(agent_id)
+        .bind(cause_message_id)
+        .fetch_optional(conn)
+        .await
+}
+
+/// 끝난 앞 임대 `prior_id` 뒤에 임대를 새로 줄 부름인가 — 발급과 미리 읽기([`foresee`])가 같이 쓴다. 읽기만 한다.
+async fn woken_again(
+    conn: &mut sqlx::PgConnection,
+    agent_id: &str,
+    cause_message_id: &str,
+    min_inbox: &str,
+    prior_id: &str,
+) -> Result<bool, sqlx::Error> {
+    // 끝난 임대 뒤에 **새로 선** 열린 깨움 행이 있으면 새 부름이다(같은 글로 다시 깨운 것 — 예: 자기 조각의 결말 깨움).
+    // 다시 주기가 아니라 새 임대다: 오퍼레이터가 달라도 되고 `reissue_of` 는 비운다.
+    let rewoken = sqlx::query(REWAKE_SQL)
+        .bind(agent_id)
+        .bind(cause_message_id)
+        .bind(min_inbox)
+        .fetch_optional(&mut *conn)
+        .await?
+        .is_some();
+    // H12-B″ — 새 깨움 행이 없어도, 끝난 앞 임대가 살아 있는 동안 한도 표지가 적혔으면 같은 부름을 한 번 더 돌린다
+    // (러너가 한도로 끝난 턴을 실패 글 대신 다시 줄 세운 것). 새 임대의 자격은 아래 고르기가 표지를 보고 다시 고른다.
+    Ok(rewoken
+        || (quota_rewake_enabled()
+            && sqlx::query(QUOTA_REWAKE_SQL)
+                .bind(prior_id)
+                .fetch_optional(&mut *conn)
+                .await?
+                .is_some()))
+}
+
+/// 이어진 모델 거절 횟수를 적는 문장 — `$3` 이 참이면 하나 올리고, 거짓이면 0 으로 돌린다(이미 0 이면 고치지 않는다).
+/// 열린 깨움 행만 고친다: 새 부름은 새 행이라 0 부터 센다.
+pub const MODEL_REJECT_SQL: &str = "with x as (update wake \
+        set model_rejects = case when $3 then least(model_rejects + 1, 1000) else 0 end \
+      where account_id = $1::uuid and message_id = $2::uuid and state in ('pending', 'delivered') \
+        and ($3 or model_rejects <> 0) \
+      returning model_rejects) \
+    select coalesce(max(model_rejects), 0) from x";
+
+/// 이 부름에서 「모델이 없거나 쓸 수 없다」가 이어진 횟수를 적고 지금 값을 준다. 열린 부름이 없으면 0.
+pub async fn note_model_reject(
+    pool: &PgPool,
+    agent_id: &str,
+    cause_message_id: &str,
+    rejected: bool,
+) -> Result<i32, sqlx::Error> {
+    sqlx::query_scalar(MODEL_REJECT_SQL)
+        .bind(agent_id)
+        .bind(cause_message_id)
+        .bind(rejected)
+        .fetch_one(pool)
+        .await
+}
+
+/// 곧 낼 임대에 적힐 값([`foresee`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Foreseen {
+    pub channel_id: String,
+    /// 자동화가 새로 세울 위임장은 비어 있다.
+    pub mandate_id: Option<String>,
+    pub work: Option<String>,
+    /// 임대의 `shadow_principal_id` 에 적힐 값.
+    pub asker: Option<String>,
+}
+
+/// 지금 이 오퍼레이터가 임대를 청하면 거기 적힐 값 — [`issue_gated`] 와 같은 함수로 읽기만 한다. 살아 있는 이 오퍼레이터의 임대가 없을 때
+/// 부른다. 앞 임대 때문에 내주지 않을 부름이면 그 까닭이다. 부르는 쪽의 holder 를 모르므로 끝나지 않은 앞 임대는 박동이 끊긴
+/// 이 오퍼레이터의 것만 지난다.
+pub async fn foresee(
+    conn: &mut sqlx::PgConnection,
+    agent_id: &str,
+    operator_id: &str,
+    cause_message_id: &str,
+) -> Result<Result<Foreseen, &'static str>, sqlx::Error> {
+    let (now, now_ms) = tx_now(&mut *conn).await?;
+    let min_inbox = inbox_floor(&mut *conn, &now).await?;
+    let Some((channel_id, _, mandate_id, principal, _)) =
+        cause_row(&mut *conn, agent_id, cause_message_id, &min_inbox).await?
+    else {
+        return Ok(Err("not_invoked"));
+    };
+    if let Some((id, operator, ended, _, last_beat_ms, total)) =
+        prior_lease(&mut *conn, agent_id, cause_message_id).await?
+    {
+        if ended {
+            if !woken_again(&mut *conn, agent_id, cause_message_id, &min_inbox, &id).await? {
+                return Ok(Err("used"));
+            }
+        } else if operator != operator_id {
+            return Ok(Err("other_operator"));
+        } else if total > sql().max_reissues || now_ms - last_beat_ms < sql().reissue_stale_ms {
+            return Ok(Err("used"));
+        }
+    }
+    let asker = match super::principal_shadow::decide(
+        &mut *conn,
+        agent_id,
+        cause_message_id,
+        principal.as_deref(),
+    )
+    .await
+    {
+        super::principal_shadow::Decided::Known(d) => d.value,
+        _ => None,
+    };
+    let work = super::wake_origin::lease_work(&mut *conn, agent_id, cause_message_id).await;
+    Ok(Ok(Foreseen {
+        channel_id,
+        mandate_id,
+        work,
+        asker,
+    }))
 }
 
 /// TS `issueTurnLease`. `claim_holder` 는 묻는 러너의 스레드 임대 holder(옛 러너는 없다).
@@ -456,16 +592,19 @@ pub async fn issue_gated(
         .bind(format!("lease:{agent_id}:{cause_message_id}"))
         .execute(&mut *tx)
         .await?;
-    let min_inbox: String =
-        sqlx::query_scalar("select ($1::timestamptz - make_interval(secs => $2::float8))::text")
-            .bind(&now)
-            .bind(s.inbox_max_age_ms as f64 / 1000.0)
-            .fetch_one(&mut *tx)
-            .await?;
+    let min_inbox = inbox_floor(&mut tx, &now).await?;
     let row = cause_row(&mut tx, agent_id, cause_message_id, &min_inbox).await?;
     let Some((channel_id, thread_root_id, mandate_id, principal_id, inbox_ms)) = row else {
+        // 나이 조건만 뺀 같은 문장 — 줄이 있으면 막은 것은 나이뿐이다. 까닭을 가를 뿐 임대는 어느 쪽도 나가지 않는다.
+        let too_old = cause_row(&mut tx, agent_id, cause_message_id, "-infinity")
+            .await?
+            .is_some();
         tx.rollback().await?;
-        return Ok(Issue::NotInvoked);
+        return Ok(if too_old {
+            Issue::CallTooOld
+        } else {
+            Issue::NotInvoked
+        });
     };
     let used = sqlx::query(s.used.as_str())
         .bind(agent_id)
@@ -476,11 +615,7 @@ pub async fn issue_gated(
     let mut reissue: Option<Reissue> = None;
     let mut rewake = false;
     if used {
-        let prior: Option<PriorRow> = sqlx::query_as(s.prior.as_str())
-            .bind(agent_id)
-            .bind(cause_message_id)
-            .fetch_optional(&mut *tx)
-            .await?;
+        let prior = prior_lease(&mut tx, agent_id, cause_message_id).await?;
         let Some((prior_id, prior_op, prior_ended, last_beat, last_beat_ms, total)) = prior else {
             tx.rollback().await?;
             return Ok(Issue::LeaseUsed);
@@ -499,25 +634,7 @@ pub async fn issue_gated(
             _ => false,
         };
         if prior_ended {
-            // 끝난 임대 뒤에 **새로 선** 열린 깨움 행이 있으면 새 부름이다(같은 글로 다시 깨운 것 — 예: 자기 조각의 결말 깨움).
-            // 다시 주기가 아니라 새 임대다: 오퍼레이터가 달라도 되고 `reissue_of` 는 비운다.
-            let rewoken = sqlx::query(REWAKE_SQL)
-                .bind(agent_id)
-                .bind(cause_message_id)
-                .bind(&min_inbox)
-                .fetch_optional(&mut *tx)
-                .await?
-                .is_some();
-            // H12-B″ — 새 깨움 행이 없어도, 끝난 앞 임대가 살아 있는 동안 한도 표지가 적혔으면 같은 부름을 한 번 더 돌린다
-            // (러너가 한도로 끝난 턴을 실패 글 대신 다시 줄 세운 것). 새 임대의 자격은 아래 고르기가 표지를 보고 다시 고른다.
-            let quota_rewoken = !rewoken
-                && quota_rewake_enabled()
-                && sqlx::query(QUOTA_REWAKE_SQL)
-                    .bind(&prior_id)
-                    .fetch_optional(&mut *tx)
-                    .await?
-                    .is_some();
-            if !(rewoken || quota_rewoken) {
+            if !woken_again(&mut tx, agent_id, cause_message_id, &min_inbox, &prior_id).await? {
                 tx.rollback().await?;
                 return Ok(Issue::LeaseUsed);
             }

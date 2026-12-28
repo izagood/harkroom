@@ -7,6 +7,7 @@ import { ConfirmDialog } from '../ConfirmDialog';
 import { Menu } from '../Menu';
 import { setLeaveGuard } from './pendingEdits';
 import { Button, Select, SettingsPage, Switch, TextInput } from './primitives';
+import { TimeZoneSelect } from './TimeZoneSelect';
 import { ChevronGlyph, ChoiceSeg, ConfirmBand, EmptyBox, LoadError, Mark, RowNote, Skeleton } from './rows';
 import { errorText } from '../../lib/errorText';
 import { useLocale, useT } from '../../i18n/useT';
@@ -254,7 +255,7 @@ export function AutomationsSettings({ onOpenMessage }: {
 
   const openMessageLink = (messageId: string | null | undefined, label: string, testId: string) =>
     messageId && onOpenMessage ? (
-      <button type="button" data-testid={testId} className="text-accent hover:underline"
+      <button type="button" data-testid={testId} className="text-link hover:underline"
         onClick={() => onOpenMessage(messageId)}>{label}</button>
     ) : null;
 
@@ -339,7 +340,7 @@ export function AutomationsSettings({ onOpenMessage }: {
           <span aria-hidden className="font-bold text-danger">!</span>
           <span className="min-w-0 flex-1">{limited ? runErrorText(st.code, t) : t('automations.run.failed', { reason: runErrorText(st.code, t) })}
             {!limited && <span className="block text-meta text-fg-muted">{t(paused ? 'automations.run.failedPausedSub' : 'automations.run.failedSub')}</span>}</span>
-          {!limited && !paused && <button type="button" className="text-accent hover:underline" onClick={() => void doRun(a)}>{t('automations.run.retry')}</button>}
+          {!limited && !paused && <button type="button" className="text-link hover:underline" onClick={() => void doRun(a)}>{t('automations.run.retry')}</button>}
           {dismiss}
         </div>
       );
@@ -349,7 +350,7 @@ export function AutomationsSettings({ onOpenMessage }: {
         <span aria-hidden className="font-bold text-warning">…</span>
         <span className="min-w-0 flex-1">{t('automations.run.slow')}
           <span className="block text-meta text-fg-muted">{t('automations.run.slowSub')}</span></span>
-        <button type="button" className="text-accent hover:underline"
+        <button type="button" className="text-link hover:underline"
           onClick={() => openDetails(a.id)}>{t('automations.run.openHistory')}</button>
         {dismiss}
       </div>
@@ -674,7 +675,7 @@ export function AutomationsSettings({ onOpenMessage }: {
             <FormRow label={t('automations.form.time')}>
               <div className="flex flex-wrap gap-2">
                 <div className="w-28"><TextInput ariaLabel={t('automations.form.time')} value={draft.time} onChange={(time) => setDraft({ ...draft, time })} placeholder="09:00" /></div>
-                <div className="w-56"><TextInput ariaLabel={t('automations.form.tz')} value={draft.tz} onChange={(tz) => setDraft({ ...draft, tz })} placeholder="Europe/Berlin" /></div>
+                <div className="w-56"><TimeZoneSelect className="h-full w-full rounded-row border border-border bg-field px-3 py-2 text-fg" ariaLabel={t('automations.form.tz')} value={draft.tz} saved={draft.tz} onChange={(tz) => setDraft({ ...draft, tz })} /></div>
               </div>
             </FormRow>
           )}

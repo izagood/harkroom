@@ -245,9 +245,11 @@ pub async fn record(
         return deny("not_reviewer").await;
     }
     let channel = lease.as_ref().and_then(|l| l.channel_id.as_deref());
-    let readable = super::pr_status_checks::has_grant(w, "repo.read", agent, &scope, channel)
+    let turn = lease.as_ref().map(|l| l.id.as_str());
+    let readable = super::pr_status_checks::has_grant(w, "repo.read", agent, &scope, channel, turn)
         .await?
-        || super::pr_status_checks::has_grant(w, "repo.merge", agent, &scope, channel).await?;
+        || super::pr_status_checks::has_grant(w, "repo.merge", agent, &scope, channel, turn)
+            .await?;
     if !readable {
         return deny("not_granted").await;
     }

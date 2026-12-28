@@ -342,16 +342,13 @@ impl AssignmentDeps for SystemDeps {
         }
     }
 
-    fn mcp_config(&self, definition: &AgentDefinition) -> Result<String, Vec<String>> {
-        let definitions =
-            match read_local_mcp_definitions(&self.mcp_registry, self.claude_config.as_deref()) {
-                Ok(d) => d,
-                Err(e) => {
-                    // TS 는 읽기 실패를 배정 처리 실패로 던진다 — 여기서는 모든 이름을 missing 으로 거절한다(덜 띄우는 쪽).
-                    eprintln!("MCP 정의를 읽지 못했다: {e}");
-                    return Err(definition.mcp_servers.clone());
-                }
-            };
+    fn mcp_config(&self, definition: &AgentDefinition) -> Result<String, String> {
+        let (definitions, unread) =
+            read_local_mcp_definitions(&self.mcp_registry, self.claude_config.as_deref());
+        // 못 읽은 정의는 없는 정의와 같다 — 아래에서 그 이름만 빼고 띄운다.
+        if let Some(e) = unread {
+            eprintln!("MCP 정의를 읽지 못했다(읽은 것만으로 띄운다): {e}");
+        }
         let mut remote = BTreeMap::new();
         for n in &definition.mcp_servers {
             if let Some(d) = definitions.get(n)
@@ -408,13 +405,8 @@ impl AssignmentDeps for SystemDeps {
                 built.needs_auth.join(", ")
             );
         }
-        match write_agent_mcp_config(&self.mcp_dir, &definition.agent_id, &built.mcp_servers) {
-            Ok(p) => Ok(p.to_string_lossy().into_owned()),
-            Err(e) => {
-                eprintln!("MCP 설정 파일을 쓰지 못했다: {e}");
-                Err(definition.mcp_servers.clone())
-            }
-        }
+        write_agent_mcp_config(&self.mcp_dir, &definition.agent_id, &built.mcp_servers)
+            .map(|p| p.to_string_lossy().into_owned())
     }
 
     fn schedule(&self, task: Task, ms: u64) -> Cancel {
@@ -507,12 +499,28 @@ impl Live {
     }
 }
 
+/// 받아들인 배정에서 남겨 두는 것.
+struct Accepted {
+    owner: Option<String>,
+    /// 그 에이전트가 켠 MCP 이름.
+    mcp_servers: Vec<String>,
+}
+
+impl Accepted {
+    fn of(def: &AgentDefinition) -> Self {
+        Self {
+            owner: def.owner_account_id.clone(),
+            mcp_servers: def.mcp_servers.clone(),
+        }
+    }
+}
+
 /// 작업 스레드가 쥔 것.
 struct Worker {
     rec: Arc<AssignmentReconciler>,
     live: Arc<Mutex<Live>>,
     assigned: Arc<Mutex<HashSet<String>>>,
-    owners: Arc<Mutex<HashMap<String, Option<String>>>>,
+    owners: Arc<Mutex<HashMap<String, Accepted>>>,
     synced: Arc<Mutex<SyncedState>>,
     base_url: String,
     send: SendFrame,
@@ -580,7 +588,7 @@ impl Worker {
             let now = live.seqs.get(&agent_id).copied();
             if now == Some(seq) {
                 lock(&self.assigned).insert(agent_id.clone());
-                lock(&self.owners).insert(agent_id.clone(), def.owner_account_id.clone());
+                lock(&self.owners).insert(agent_id.clone(), Accepted::of(&def));
             }
             now
         };
@@ -632,9 +640,9 @@ pub struct AssignmentFrames {
     tx: Mutex<Sender<Job>>,
     live: Arc<Mutex<Live>>,
     assigned: Arc<Mutex<HashSet<String>>>,
-    /// 받아들인 배정의 주인(`definition.ownerAccountId`) — gh 계정 보고가 머신 값을 실어도 되나 잰다(TS `assignments`).
+    /// 받아들인 배정의 주인(`definition.ownerAccountId`)과 켠 MCP 이름 — gh 계정 보고가 머신 값을 실어도 되나 잰다(TS `assignments`).
     /// 거절된 배정은 작업 스레드가 `assigned` 와 함께 여기서도 지운다(security L1 — 안 붙은 주인 에이전트로 머신 값을 싣지 않게).
-    owners: Arc<Mutex<std::collections::HashMap<String, Option<String>>>>,
+    owners: Arc<Mutex<HashMap<String, Accepted>>>,
     reconciler: Arc<AssignmentReconciler>,
     /// 회수 기준(s21c-2c-1b-2, TS community.ts `syncedKeep`) — 이번 연결에서 받은 「남길 것」. 못 받았으면 None.
     synced: Arc<Mutex<SyncedState>>,
@@ -843,8 +851,7 @@ impl AssignmentFrames {
                 // 사람이 넣은 칸이면 곧바로 배정 집합에 든다(뒤따르는 깨움을 놓치지 않게). 없거나 자동으로 받은 칸은 작업 스레드가 재고 넣는다.
                 if l.as_ref().is_some_and(|l| !l.auto) {
                     lock(&self.assigned).insert(agent_id.clone());
-                    lock(&self.owners)
-                        .insert(agent_id.clone(), definition.owner_account_id.clone());
+                    lock(&self.owners).insert(agent_id.clone(), Accepted::of(definition));
                 }
                 self.push(Job::Assign(Box::new(definition.clone()), l, seq));
                 true
@@ -953,7 +960,23 @@ impl AssignmentFrames {
         };
         lock(&self.owners)
             .values()
-            .any(|o| o.as_deref() == Some(me))
+            .any(|a| a.owner.as_deref() == Some(me))
+    }
+
+    /// 받아들인 배정이 켠 MCP 이름(겹치면 하나) — 박동의 MCP 칸이 이 이름만 싣는다. 거절된 배정의 이름은 들지 않는다.
+    pub fn mcp_names(&self) -> std::collections::BTreeSet<String> {
+        lock(&self.owners)
+            .values()
+            .flat_map(|a| a.mcp_servers.iter().cloned())
+            .collect()
+    }
+
+    /// 그 에이전트가 켠 MCP 이름 — 받아들인 배정이 없으면 비어 있다.
+    pub fn mcp_names_of(&self, agent_id: &str) -> std::collections::BTreeSet<String> {
+        lock(&self.owners)
+            .get(agent_id)
+            .map(|a| a.mcp_servers.iter().cloned().collect())
+            .unwrap_or_default()
     }
 
     pub fn is_assigned(&self, agent_id: &str) -> bool {

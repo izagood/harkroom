@@ -110,7 +110,12 @@ async fn main() {
     let write = open_write_pool().await;
     check_relation_read(&pool).await;
     if let Some(w) = &write {
-        check_decide_stage(&pool, w).await;
+        // 승인 카드를 단계별로 정할 수 있는가 · 7일 허가를 시킨 사람과 위치에 묶을 수 있는가 — 안 되면 될 때까지 다시 확인한다.
+        let every = harkroom_server::core::readiness::CHECK_EVERY;
+        harkroom_server::core::decide_stage::watch(pool.clone(), w.clone(), every).await;
+        harkroom_server::core::grant_key::watch(pool.clone(), w.clone(), every).await;
+        harkroom_server::core::grant_place::watch(pool.clone(), w.clone()).await;
+        enable_tool_work(&pool, w).await;
     }
     // 잠금 대기·풀 고갈 감시 — 풀 밖의 전용 연결(쓰기 역할 하나, 그 역할이 읽기 연결의 상태를 못 보면 읽기 역할로 하나 더). 풀이 바닥난 때에도 적으려고 따로 쥔다.
     if let (Some(w), Ok(url)) = (&write, std::env::var("DATABASE_WRITE_URL")) {
@@ -1085,7 +1090,7 @@ async fn main() {
             ),
         }
     }
-    // K3 — 「키 넣기」 비밀의 지킴(이름으로 못 꺼냄·넣는 사람 좁히기·주인이 고칠 때 정지 안 함). 권한이 없으면 셋 다 옛 동작이다.
+    // K3 — 「키 넣기」 비밀의 지킴(이름으로 못 꺼냄·넣는 사람 좁히기). 권한이 없으면 둘 다 옛 동작이다.
     if let Some(w) = &state.write {
         use harkroom_server::core::exec_key_guard as k;
         match write::missing_in(w, k::GUARD_PRIVILEGES, &[]).await {
@@ -1093,6 +1098,18 @@ async fn main() {
             Ok(m) => eprintln!("front: exec key guard off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: exec key guard off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
+    // 주인이 자기 에이전트의 정의를 고칠 때 자기 비밀의 허락을 남기기. 권한이 없으면 옛 규칙(전부 정지)이다.
+    if let Some(w) = &state.write {
+        use harkroom_server::core::grant_keep as k;
+        match write::missing_in(w, k::KEEP_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => k::enable(),
+            Ok(m) => eprintln!("front: grant keep off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: grant keep off — privilege check failed ({})",
                 db_trace::kind(&e)
             ),
         }
@@ -6173,9 +6190,22 @@ async fn main() {
                     false
                 }
             };
+            let need = harkroom_server::core::account_grant_revoke::REVOKE_ONE_PRIVILEGES;
+            let by_id = match write::missing_in(&write, need, &[]).await {
+                Ok(m) if m.is_empty() => true,
+                Ok(m) => {
+                    eprintln!("front: grant revoke by id off — missing privileges {m:?}");
+                    false
+                }
+                Err(_) => {
+                    eprintln!("front: grant revoke by id off — privilege check failed");
+                    false
+                }
+            };
             let gr = harkroom_server::core::account_grant_revoke::routes(
                 harkroom_server::core::account_grant_revoke::AccountGrantRevokeState {
                     clear_expired,
+                    by_id,
                     write,
                     trust: state.trust.clone(),
                 },
@@ -6923,13 +6953,15 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             enable_secret_device(&pool).await;
             enable_thread_home(&pool).await;
             enable_gate_shadow(&pool).await;
-            check_grant_key(&pool).await;
+            // 줄에서 셈한 도는 기기를 지금과 견줘 적기만 한다 — 문지기 스위치(gate_on)를 읽으므로 그 뒤에.
+            harkroom_server::core::run_device_shadow::spawn(pool.clone()).await;
             enable_work_route(&pool).await;
             enable_objective(&pool).await;
             enable_piece_verdict(&pool).await;
             enable_ledger_mandate(&pool).await;
             enable_auth_work_shadow(&pool).await;
             enable_merge_work(&pool).await;
+            enable_merge_asked_shadow(&pool).await;
             check_use_grant_revoke(&pool).await;
             Some(pool)
         }
@@ -6959,18 +6991,6 @@ async fn check_relation_read(pool: &sqlx::PgPool) {
         }
         Err(e) => eprintln!(
             "front: relation read — privilege check failed ({})",
-            db_trace::kind(&e)
-        ),
-    }
-}
-
-/// 승인 카드를 단계별로 정할 수 있는가(`core/decide_stage.rs`) — 두 역할의 읽기 권한. 모자라면 스위치를 켜도 옛 판정이다.
-async fn check_decide_stage(read: &sqlx::PgPool, write: &sqlx::PgPool) {
-    match harkroom_server::core::decide_stage::check(read, write).await {
-        Ok(m) if m.is_empty() => eprintln!("front: decide stage ready"),
-        Ok(m) => eprintln!("front: decide stage off — missing {m:?}"),
-        Err(e) => eprintln!(
-            "front: decide stage off — check failed ({})",
             db_trace::kind(&e)
         ),
     }
@@ -7606,18 +7626,6 @@ async fn enable_device_allow(pool: &sqlx::PgPool) {
     }
 }
 
-/// 7일 도구 허가를 시킨 사람별로 가를 수 있는가(`core/grant_key.rs`) — 기본 키와 칸 권한. 모자라면 스위치를 켜도 가르지 않는다.
-async fn check_grant_key(pool: &sqlx::PgPool) {
-    match harkroom_server::core::grant_key::check(pool).await {
-        Ok(m) if m.is_empty() => eprintln!("front: grant key ready"),
-        Ok(m) => eprintln!("front: grant key off — missing {m:?}"),
-        Err(e) => eprintln!(
-            "front: grant key off — check failed ({})",
-            db_trace::kind(&e)
-        ),
-    }
-}
-
 /// MO2a 문지기 그림자·MO2b 켬(`core/gate_shadow.rs`) — `HARKROOM_MULTI_DEVICE` 가 켜져 있고 읽기 권한이 다 있을 때만. `shadow` 면 재기만,
 /// `on` 이면 인증·중계·정의 재전송·깨움이 「배정 ∪ 허용 표」로 판정한다.
 async fn enable_gate_shadow(pool: &sqlx::PgPool) {
@@ -7792,6 +7800,31 @@ async fn enable_auth_work_shadow(pool: &sqlx::PgPool) {
     }
 }
 
+/// 머지를 「시킨 일」로 본 판정의 기록 — 읽기만 하고 판정은 그대로다. 권한이 모자라면 기록하지 않는다.
+async fn enable_merge_asked_shadow(pool: &sqlx::PgPool) {
+    use harkroom_server::core::{
+        auth_work_shadow, mandate_line_match, merge_asked_shadow, wake_origin,
+    };
+    let need: Vec<(&str, &str)> = [
+        auth_work_shadow::SHADOW_PRIVILEGES,
+        mandate_line_match::MERGE_CHECKS_MANDATE_PRIVILEGES,
+        wake_origin::AUTH_WORK_PRIVILEGES,
+        merge_asked_shadow::ASKED_PRIVILEGES,
+    ]
+    .concat();
+    match write::missing_in(pool, &need, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: merge asked shadow on");
+            merge_asked_shadow::enable(pool.clone());
+        }
+        Ok(m) => eprintln!("front: merge asked shadow off — missing privileges {m:?}"),
+        Err(e) => eprintln!(
+            "front: merge asked shadow off — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
+    }
+}
+
 /// 머지 판정이 일의 뿌리 위임장을 본다. 권한이 모자라도 켠다 — 읽지 못한 판정은 닫히고(1회 승인은 남는다), 예전 판정으로 돌아가지 않는다.
 /// `HARKROOM_REQUIRE_GRANTS=1` 이면 모자란 채로 뜨지 않는다.
 async fn enable_merge_work(pool: &sqlx::PgPool) {
@@ -7818,6 +7851,37 @@ async fn enable_merge_work(pool: &sqlx::PgPool) {
         ),
     }
     merge_work_judge::enable(pool.clone());
+}
+
+/// 턴에 싣는 도구 허락을 일로 찾는다(`core/tool_work_judge.rs`). 머지([`enable_merge_work`])처럼 권한이 모자라도 켠다 — 읽지 못한 판정은 줄 0개이고
+/// 예전 판정으로 돌아가지 않는다. 판정은 쓰기 풀이, 시킨 사람은 두 풀이 읽으므로 `HARKROOM_GRANT_PRINCIPAL` 과 상관없이 둘 다 본다.
+/// `HARKROOM_REQUIRE_GRANTS=1` 이면 모자란 채로 뜨지 않는다.
+async fn enable_tool_work(read: &sqlx::PgPool, write: &sqlx::PgPool) {
+    use harkroom_server::core::{grant_key, tool_work_judge};
+    let mut asker = grant_key::asker_privileges();
+    asker.extend(
+        grant_key::GRANT_KEY_PRIVILEGES
+            .iter()
+            .filter(|(c, p)| c.starts_with("secret_turn_lease.") && *p == "SELECT"),
+    );
+    let mut judge = tool_work_judge::privileges();
+    judge.extend_from_slice(&asker);
+    for (name, pool, need) in [("write", write, &judge), ("read", read, &asker)] {
+        match write::missing_in(pool, need, &[]).await {
+            Ok(m) if m.is_empty() => eprintln!("front: tools judged by work on ({name} pool)"),
+            Ok(m) => {
+                eprintln!(
+                    "front: tools judged by work closed — {name} pool missing privileges {m:?}"
+                );
+                refuse_missing_grants(&m);
+            }
+            Err(e) => eprintln!(
+                "front: tools judged by work on — {name} pool privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
+    tool_work_judge::enable(write.clone());
 }
 
 /// E3-5 깨움 행이 유일한 원천이다 — 옛 스위치 넷(`HARKROOM_WAKE_WRITE`·`_SOURCE`·`_CAUSE`·`_ONLY`)과 inbox 되돌아가기 길은 없다.
@@ -8377,6 +8441,19 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
     match write::missing_in(&pool, &auto_privs, seqs).await {
         Ok(m) if m.is_empty() => {
             let implicit_ok = matches!(write::missing_in(&pool, harkroom_server::core::implicit_delegation::IMPLICIT_DELEGATION_PRIVILEGES, &[]).await, Ok(m) if m.is_empty());
+            use harkroom_server::core::automation_work;
+            match write::missing_in(&pool, automation_work::AUTOMATION_WORK_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => {
+                    automation_work::enable();
+                    eprintln!("front: automation work record on");
+                }
+                Ok(m) => {
+                    eprintln!("front: automation work record off — missing privileges {m:?}")
+                }
+                Err(e) => {
+                    eprintln!("front: automation work record off — privilege check failed: {e}")
+                }
+            }
             eprintln!("front: loop automation on");
             harkroom_server::loops::automation::spawn(gate.clone(), pool.clone(), implicit_ok);
         }

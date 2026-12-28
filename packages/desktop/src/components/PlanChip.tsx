@@ -18,7 +18,7 @@ export function PlanChip({ progress, className = '' }: { progress: (PlanProgress
     <span
       data-testid="plan-chip"
       data-tone={tone}
-      className={`inline-flex items-center gap-1 rounded-row px-1.5 text-meta font-medium ${TONE[tone]} ${className}`}
+      className={`inline-flex max-w-full flex-wrap items-center gap-x-1 rounded-row px-1.5 text-meta font-medium ${TONE[tone]} ${className}`}
     >
       {t('plan.chip', { done: progress.done, total: progress.total })}
       {tone === 'blocked' && <span data-testid="plan-chip-blocked">{t('plan.chip.blocked', { n: progress.blocked })}</span>}

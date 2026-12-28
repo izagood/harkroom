@@ -19,6 +19,7 @@
 use super::ask::{read_ask_meta, read_ask_row};
 use super::decide_stage::{self, Need};
 use super::msg_read::is_uuid;
+use super::readiness::Gate;
 use serde_json::Value;
 use sqlx::PgConnection;
 use std::sync::OnceLock;
@@ -168,8 +169,8 @@ pub async fn may_decide_for_locked(
     channel: Option<&str>,
     need: Need<'_>,
 ) -> sqlx::Result<Verdict> {
-    let staged = decide_stage::on(agent).then_some(need);
-    decide_with(conn, agent, actor, channel, Checks::default(), staged).await
+    let by = By::now(agent, need);
+    decide_with(conn, agent, actor, channel, Checks::default(), by).await
 }
 
 /// 같은 판정을 **잠그지 않고** 한다 — `GET /agents/{id}/decide-check`(C3b-3d)가 버튼을 그릴지 볼 때만 쓴다.
@@ -185,8 +186,28 @@ pub async fn may_decide_for_unlocked(
         lock: false,
         ..Checks::default()
     };
-    let staged = decide_stage::on(agent).then_some(need);
-    decide_with(conn, agent, actor, channel, checks, staged).await
+    let by = By::now(agent, need);
+    decide_with(conn, agent, actor, channel, checks, by).await
+}
+
+/// 소유자가 아닌 사람을 무엇으로 보나.
+enum By<'a> {
+    /// 에이전트의 범위(단계로 정하지 않는다).
+    Scope,
+    /// 보지 않는다 — 소유자만 정한다(단계를 아직 읽을 수 없다).
+    Nobody,
+    /// 단계와 시킨 사람.
+    Stage(Need<'a>),
+}
+
+impl<'a> By<'a> {
+    fn now(agent: &str, need: Need<'a>) -> Self {
+        match decide_stage::gate(agent) {
+            Gate::Off => By::Scope,
+            Gate::Waiting => By::Nobody,
+            Gate::Open => By::Stage(need),
+        }
+    }
 }
 
 #[cfg(feature = "breakage-tests")]
@@ -197,7 +218,7 @@ pub async fn may_decide_for_with(
     channel: Option<&str>,
     checks: Checks,
 ) -> sqlx::Result<Verdict> {
-    decide_with(conn, agent, actor, channel, checks, None).await
+    decide_with(conn, agent, actor, channel, checks, By::Scope).await
 }
 
 async fn decide_with(
@@ -206,11 +227,10 @@ async fn decide_with(
     actor: &str,
     channel: Option<&str>,
     checks: Checks,
-    // 단계로 정하는 에이전트면 `Some` — 옛 범위 대신 단계와 시킨 사람을 본다.
-    staged: Option<Need<'_>>,
+    by: By<'_>,
 ) -> sqlx::Result<Verdict> {
     if checks.lock {
-        if staged.is_some() {
+        if matches!(by, By::Stage(_)) {
             decide_stage::lock_shared(conn).await?;
         }
         lock_basis(conn, agent, actor, channel).await?;
@@ -247,6 +267,9 @@ async fn decide_with(
             scope: Some(shown),
         });
     }
+    if matches!(by, By::Nobody) {
+        return no();
+    }
     let switch_off = checks.switch && !user_decide;
     let guest = checks.guest && actor_role.as_deref() == Some("guest");
     let Some(ch) = channel else { return no() };
@@ -261,7 +284,7 @@ async fn decide_with(
     if seen.flatten() != Some(true) {
         return no();
     }
-    let passes = if let Some(need) = staged {
+    let passes = if let By::Stage(need) = by {
         need.asked_by(actor) && decide_stage::stage_in(conn, agent, actor, ch).await? >= need.stage
     } else if !checks.scope {
         true
@@ -571,7 +594,7 @@ pub struct Shape<'a> {
 pub fn rust_takes(s: Shape<'_>) -> Option<Decision> {
     // S5.5 d — 거울 카드(진짜 거울·원본 채널 보기는 입구가 확인)는 원본 카드 버튼과 같은 허용 목록을 탄다.
     // P3 B6 — 글 승인(`via: chat`)도 같은 허용 목록이다. 글 승인 입구(msg_post)가 선택지를 deny·approve_once·
-    // approve_new_mandate 로 좁혀 들어오고, 결정 쓰기는 버튼과 같은 길(줄 `via` 만 chat)이다.
+    // approve_new_mandate·approve_turn 으로 좁혀 들어오고, 결정 쓰기는 버튼과 같은 길(줄 `via` 만 chat)이다.
     let d = option_decision(s.option)?;
     // MG3 — 범위 요청(kind `scope`)과 범위 선택지는 꼴이 어긋나도 전부 Rust 가 받는다: 승인 쓰기의 범위 갈래
     // ([`super::decide_scope::write`])가 줄을 쓰거나 쓰기 없이 거절한다. 다른 길로 넘기지 않는다(허용 방식).
@@ -700,7 +723,24 @@ pub async fn lock_request(
     conn: &mut PgConnection,
     request_id: &str,
 ) -> sqlx::Result<Option<LockedRequest>> {
-    let r: Option<LockedRow> = sqlx::query_as(LOCK_REQUEST)
+    request_row(conn, LOCK_REQUEST, request_id).await
+}
+
+/// 같은 줄을 잠그지 않고 읽는다 — 카드에 단추를 둘지 볼 때만 쓴다.
+pub async fn peek_request(
+    conn: &mut PgConnection,
+    request_id: &str,
+) -> sqlx::Result<Option<LockedRequest>> {
+    let sql = super::decide_approve::without_lock(LOCK_REQUEST, " for update");
+    request_row(conn, sql, request_id).await
+}
+
+async fn request_row(
+    conn: &mut PgConnection,
+    sql: &'static str,
+    request_id: &str,
+) -> sqlx::Result<Option<LockedRequest>> {
+    let r: Option<LockedRow> = sqlx::query_as(sql)
         .bind(request_id)
         .fetch_optional(conn)
         .await?;
@@ -1051,7 +1091,7 @@ pub(crate) async fn card_asker_if_staged(
     agent: &str,
     request: &str,
 ) -> sqlx::Result<Option<String>> {
-    if !decide_stage::on(agent) {
+    if decide_stage::gate(agent) != Gate::Open {
         return Ok(None);
     }
     decide_stage::card_asker(conn, request).await
@@ -1060,6 +1100,22 @@ pub(crate) async fn card_asker_if_staged(
 /// 요청 줄을 잠그지 않고 읽는다(잠금 순서 1단계).
 const PEEK_REQUEST: &str =
     "select agent_id::text, channel_id::text from permission_request where id = $1::uuid";
+
+fn owner_only_deny(locked: &LockedRequest, as_owner: bool) -> bool {
+    super::owner_ask::is_kind(&locked.kind) && !as_owner
+}
+
+/// 거절을 누르면 되나 — [`decide_deny`] 의 판정만. `v` 는 거절이 드는 단계로 한 판정이다.
+pub fn can_deny(locked: &LockedRequest, v: &Verdict) -> bool {
+    match after_verdict(v, Decision::Deny) {
+        AfterVerdict::Go { as_owner } => {
+            !owner_only_deny(locked, as_owner)
+                && super::card_state::terminal_refusal(&locked.status).is_none()
+                && !locked.expired
+        }
+        _ => false,
+    }
+}
 
 /// 한 시도(새 tx): 엿보기 → 근거 잠금·판정 → 요청 줄 잠금·다시 대조 → 쓰기 → 커밋. `None` = [`Recheck::Restart`].
 async fn deny_attempt(
@@ -1107,7 +1163,7 @@ async fn deny_attempt(
         return Ok(Some(not_found()));
     };
     // 소유자 확인 카드는 결정권을 나눠 받은 사람도 거절하지 못한다.
-    if super::owner_ask::is_kind(&locked.kind) && !as_owner {
+    if owner_only_deny(&locked, as_owner) {
         return Ok(Some(refused(403, "forbidden", FORBIDDEN_MESSAGE)));
     }
     // S5.4 12e — 만료면 TS 처럼 tx 를 버리고 그 요청만 만료로 닫은 뒤 409(거절 풀에 만료 칸이 다 있을 때만, 아니면 TS).

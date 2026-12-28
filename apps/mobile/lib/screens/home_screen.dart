@@ -12,6 +12,7 @@ import '../time.dart';
 import '../ui/parts.dart';
 import '../ui/status_bar_scroll.dart';
 import '../ui/states.dart';
+import '../ui/working_chip.dart';
 import 'channel_list_screen.dart';
 import 'message_list_screen.dart';
 import 'thread_screen.dart';
@@ -37,6 +38,15 @@ class _HomeScreenState extends State<HomeScreen> {
   /// 다른 커뮤니티의 수를 받는 시계(D5). 홈이 떠 있는 동안만 돈다.
   Timer? _others;
 
+  /// 일하는 에이전트 수를 맞추는 느린 확인. 평소에는 신호([AppState.threadTurnsChanged])가 먼저 알린다.
+  static const _workingPoll = Duration(seconds: 30);
+
+  /// 줄지어 오는 신호를 한 번의 읽기로 묶는 창.
+  static const _workingSignal = Duration(seconds: 1);
+  Timer? _working;
+  Timer? _workingSoon;
+  StreamSubscription<String>? _turns;
+
   /// 탭마다 자기 화면 쌓기. 홈이 사라지면(커뮤니티 전환은 부팅 화면을 거친다) 함께 사라진다 —
   /// 앞 커뮤니티의 채널·스레드가 새 커뮤니티의 탭에 남지 않는다.
   final _tabs = TabNavigators();
@@ -50,11 +60,22 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     final app = AppScope.read(context);
     _others = Timer.periodic(app.otherPollEvery, (_) => app.refreshOtherCounts());
+    unawaited(app.loadAgentActivity());
+    _working = Timer.periodic(_workingPoll, (_) {
+      if (!app.isHidden) unawaited(app.loadAgentActivity());
+    });
+    _turns = app.threadTurnsChanged.listen((_) {
+      if (_workingSoon?.isActive ?? false) return;
+      _workingSoon = Timer(_workingSignal, () => unawaited(app.loadAgentActivity()));
+    });
   }
 
   @override
   void dispose() {
     _others?.cancel();
+    _working?.cancel();
+    _workingSoon?.cancel();
+    _turns?.cancel();
     if (identical(TabNavigators.active, _tabs)) TabNavigators.active = null;
     _tabs.dispose();
     super.dispose();
@@ -172,7 +193,12 @@ class _HomeScreenState extends State<HomeScreen> {
                     items: [
                       TabItem(key: const Key('tab-home'), icon: Icons.home_outlined, selectedIcon: Icons.home, label: t.tabHome),
                       TabItem(key: const Key('tab-dms'), icon: Icons.mail_outline, selectedIcon: Icons.mail, label: t.tabDms, badge: dmUnread),
-                      TabItem(key: const Key('tab-agents'), icon: Icons.smart_toy_outlined, selectedIcon: Icons.smart_toy, label: t.tabAgents),
+                      TabItem(key: const Key('tab-agents'), icon: Icons.smart_toy_outlined, selectedIcon: Icons.smart_toy, label: t.tabAgents,
+                          working: WorkingChip(count: app.workingAgentCount, unknown: app.workingAgentsUnknown),
+                          semanticsLabel: switch (app.workingAgentCount) {
+                            final int n => t.tabAgentsWorking(n),
+                            null => app.workingAgentsUnknown ? t.tabAgentsUnknown : null,
+                          }),
                     ],
                   )),
                   const SizedBox(width: 8),
@@ -190,12 +216,18 @@ double floatingTabBarHeight(MediaQueryData mq) => 58 + math.max(mq.viewPadding.b
 
 /// 탭 하나.
 class TabItem {
-  const TabItem({required this.key, required this.icon, required this.selectedIcon, required this.label, this.badge = 0});
+  const TabItem({required this.key, required this.icon, required this.selectedIcon, required this.label, this.badge = 0, this.working, this.semanticsLabel});
   final Key key;
   final IconData icon;
   final IconData selectedIcon;
   final String label;
   final int badge;
+
+  /// 아이콘 옆에 늘 서는 것(일하는 에이전트 수). 안 읽음 배지와 자리·모양·색이 모두 다르다.
+  final Widget? working;
+
+  /// 화면 읽기 이름. 없으면 [label].
+  final String? semanticsLabel;
 }
 
 /// 떠 있는 둥근 막대(개정판 3.1). 고른 탭은 옅은 바탕 + 굵게, 배지는 수가 있을 때만.
@@ -240,14 +272,20 @@ class FloatingTabBar extends StatelessWidget {
                         color: i == selected ? k.surfaceHover : Colors.transparent,
                         shape: const StadiumBorder(),
                       ),
-                      child: Column(
+                      child: Semantics(
+                        label: items[i].semanticsLabel,
+                        excludeSemantics: items[i].semanticsLabel != null,
+                        child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Badge.count(
-                            count: items[i].badge,
-                            isLabelVisible: items[i].badge > 0,
-                            child: Icon(i == selected ? items[i].selectedIcon : items[i].icon,
-                                size: 22, color: i == selected ? k.fg : k.fgMuted),
+                          _TabMark(
+                            working: items[i].working,
+                            icon: Badge.count(
+                              count: items[i].badge,
+                              isLabelVisible: items[i].badge > 0,
+                              child: Icon(i == selected ? items[i].selectedIcon : items[i].icon,
+                                  size: 22, color: i == selected ? k.fg : k.fgMuted),
+                            ),
                           ),
                           const SizedBox(height: 2),
                           // 칸 높이(48)는 막대 높이([floatingTabBarHeight])에 묶여 있어 키울 수 없다. 큰 글자에서
@@ -272,6 +310,7 @@ class FloatingTabBar extends StatelessWidget {
                           ),
                         ],
                       ),
+                      ),
                     ),
                   ),
                 ),
@@ -280,6 +319,32 @@ class FloatingTabBar extends StatelessWidget {
         ),
       ),
     ),
+    );
+  }
+}
+
+/// 탭의 그림 줄. 일하는 수가 있으면 아이콘 옆에 나란히 — 칸 높이(48)에 묶여 이름 밑에는 자리가 없다.
+/// 칸보다 넓으면 함께 줄여 맞춘다.
+class _TabMark extends StatelessWidget {
+  const _TabMark({required this.icon, this.working});
+
+  final Widget icon;
+  final Widget? working;
+
+  @override
+  Widget build(BuildContext context) {
+    final chip = working;
+    if (chip == null) return icon;
+    return SizedBox(
+      height: 22,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          icon,
+          const SizedBox(width: 3),
+          MediaQuery.withClampedTextScaling(maxScaleFactor: _tabLabelMaxTextScale, child: chip),
+        ]),
+      ),
     );
   }
 }
@@ -385,7 +450,13 @@ class AgentsScreen extends StatelessWidget {
           physics: const AlwaysScrollableScrollPhysics(),
           padding: EdgeInsets.only(top: inset),
           children: [
-            head(t.agentsRunning, 'agents-running'),
+            head(
+              [
+                t.agentsRunning,
+                if (app.workingAgentCount case final int n when n > 0) t.agentsRunningCount(n, app.agentActivity.length),
+              ].join(' · '),
+              'agents-running',
+            ),
             if (app.agentActivity.isEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: HarkroomSize.gutter, vertical: 6),

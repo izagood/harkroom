@@ -8,6 +8,7 @@
 //! - 알려진 차이: zod 실패의 `message` 는 TS 가 zod issue JSON 이다 — 여기서는 `"body"`. `repo:` scope 길이는
 //!   UTF-16 단위가 아니라 문자 수로 센다.
 //! - 쓰기 권한은 [`ACCOUNT_GRANT_GIVE_PRIVILEGES`] — 없으면 `main.rs` 가 이 줄을 붙이지 않아 TS 에 남는다.
+use super::readiness::Gate;
 use crate::auth::{Account, RequireAccount};
 use crate::core::mcp::grant_writes::repo_grant_scope;
 use crate::directory::{internal, json_err, json_ok};
@@ -66,9 +67,9 @@ pub const GIVE_FOR_PRINCIPAL_SQL: &str = "insert into account_grant (account_id,
                write_needs_human_cause = excluded.write_needs_human_cause, \
                suspended_at = null, suspend_reason = null";
 
-/// 같은 도구 규칙의 다른 줄 가운데 방금 준 기한($3)보다 오래 사는 것만 그 기한으로 줄인다 — 늘리거나 준 사람을 바꾸지 않는다.
+/// 같은 규칙($4 허가)의 다른 줄 가운데 방금 준 기한($3)보다 오래 사는 것만 그 기한으로 줄인다 — 늘리거나 준 사람을 바꾸지 않는다.
 const SAME_RULE_SQL: &str = "update account_grant set expires_at = $3::timestamptz \
-     where account_id = $1::uuid and capability = 'tool.allow' and scope = $2 \
+     where account_id = $1::uuid and capability = $4 and scope = $2 \
        and (expires_at is null or expires_at > $3::timestamptz)";
 
 pub struct AccountGrantGiveState {
@@ -351,6 +352,16 @@ async fn check_tool_allow(
         ));
     }
     check_secret_owner(pool, me, id, "tool.allow").await?;
+    // 여기서는 위치를 모른다 — 위치에 묶어야 하는 규칙은 명령을 청한 카드에서만 7일을 준다.
+    if super::grant_place::on(id)
+        && parsed.is_some_and(|(_, r)| super::grant_place::need(r) != super::grant_place::Need::No)
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "bad_scope",
+            "이 규칙은 실행하는 위치에 따라 다른 일을 해서 여기서 줄 수 없다 — 에이전트가 그 명령을 청한 카드에서 허락한다",
+        ));
+    }
     let exp = b.expires_at.clone().flatten();
     let exp_ms = exp.as_deref().and_then(expires_ms);
     if warnings
@@ -657,6 +668,20 @@ pub async fn put_grants(
             );
         }
     }
+    // 시킨 사람별로 가를 때 설정 화면에서 준 도구·머지 허가는 준 사람 자신의 일에 쓰는 줄이다. 그 칸을 확인하기 전이면 주지 않는다.
+    let keyed = matches!(cap, "tool.allow" | "repo.merge");
+    let key = if keyed {
+        super::grant_key::gate(&id)
+    } else {
+        Gate::Off
+    };
+    if key == Gate::Waiting {
+        return err(
+            StatusCode::CONFLICT,
+            "not_grantable",
+            super::merge_denial_grant::NOT_READY,
+        );
+    }
     match sqlx::query_scalar::<_, i32>("select 1 from account where id = $1::uuid")
         .bind(&id)
         .fetch_optional(&st.write)
@@ -701,8 +726,7 @@ pub async fn put_grants(
         0
     };
     let after_wnh = api && b.write_needs_human_cause.unwrap_or(false);
-    // 시킨 사람별로 가를 때 설정 화면에서 준 도구 허가는 준 사람 자신의 일에 쓰는 줄이다.
-    let principal = (cap == "tool.allow" && super::grant_key::on(&id)).then_some(me.id.as_str());
+    let principal = (key == Gate::Open).then_some(me.id.as_str());
     let q = match principal {
         Some(_) => GIVE_FOR_PRINCIPAL_SQL,
         None => GIVE_SQL,
@@ -724,12 +748,13 @@ pub async fn put_grants(
         return internal(e);
     }
     // 가르지 않을 때도 시킨 사람별 줄이 남아 있을 수 있다 — 화면에서 줄인 기한보다 오래 사는 줄이 없게 한다.
-    if cap == "tool.allow"
+    if keyed
         && principal.is_none()
         && let Err(e) = sqlx::query(SAME_RULE_SQL)
             .bind(&id)
             .bind(&scope)
             .bind(&expires)
+            .bind(cap)
             .execute(&st.write)
             .await
     {
@@ -819,11 +844,7 @@ pub async fn put_grants(
             crate::db_trace::kind(&e)
         ),
     }
-    match sqlx::query_scalar::<_, String>(crate::core::account_grants_read::GRANTS_SQL)
-        .bind(&id)
-        .fetch_one(&st.write)
-        .await
-    {
+    match crate::core::account_grants_read::grants_json(&st.write, &id).await {
         Ok(rows) => json_ok(format!("{{\"grants\":{rows}}}")),
         Err(e) => internal(e),
     }

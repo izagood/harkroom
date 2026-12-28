@@ -1,12 +1,15 @@
 //! 단계별로 승인 카드를 정하는 규칙(`core::decide_stage`, 스위치 `HARKROOM_DECIDE_STAGE`)을 실제 스키마에서 본다: 표의 칸마다 되는 경우와
-//! 막히는 경우 · 시킨 사람의 승인은 그 사람의 일에만 · 꺼진 에이전트의 카드는 소유자가 · 모르는 시킨 사람 · 끄면 옛 범위 · 잠금.
+//! 막히는 경우 · 시킨 사람의 승인은 그 사람의 일에만 · 꺼진 에이전트의 카드는 소유자가 · 모르는 시킨 사람 · 끄면 옛 범위 · 잠금 ·
+//! `decide-check` 의 `card` 가 실제로 누른 결과와 같은가.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 mod common;
 
 use harkroom_server::core::decide_approve::{ApproveArgs, ApproveOutcome, decide_approve};
 use harkroom_server::core::decide_core::{DenyArgs, DenyOutcome, decide_deny};
 use harkroom_server::core::decide_stage::{self as ds, Use};
+use harkroom_server::core::readiness::Gate;
 use harkroom_server::core::{grant_key, switches, use_grant_revoke};
+use serde_json::{Value, json};
 use sqlx::PgPool;
 
 const RULE: &str = "Bash(git status:*)";
@@ -196,6 +199,11 @@ impl Env {
 
     /// `by` 가 준 명령 승인이 `principal` 의 턴에서 통하나. 쓰지 않고 되돌린다.
     async fn command_works(&self, by: &str, single: bool, principal: &str) -> bool {
+        self.command_works_in(Gate::Open, by, single, principal)
+            .await
+    }
+
+    async fn command_works_in(&self, gate: Gate, by: &str, single: bool, principal: &str) -> bool {
         let lease = self.lease(principal).await;
         let thread = self.message().await;
         sqlx::query(
@@ -213,7 +221,7 @@ impl Env {
         let find: &'static str = Box::leak(
             format!(
                 "with t as ({}) select t.id::text from t",
-                ds::swap(&fragment("grant_match_command"), Use::Command)
+                ds::pick_in(gate, fragment("grant_match_command").leak(), Use::Command)
             )
             .into_boxed_str(),
         );
@@ -321,6 +329,63 @@ async fn an_old_range_is_stage_one_and_off_keeps_the_old_answer() {
     assert!(e.may(&e.carl, "tool", "approve", &e.bob).await);
 }
 
+/// 켜졌지만 권한 확인이 끝나지 않았으면 단계가 있어도 소유자만 정하고, 소유자가 준 명령 승인만 통한다.
+#[tokio::test]
+async fn only_the_owner_decides_until_the_check_passes() {
+    let Some(e) = env().await else { return };
+    e.stage(&e.bob, 3).await;
+    let role = format!("ds_none_{}", std::process::id());
+    for q in [
+        format!("create role {role} login password 'x'"),
+        format!("grant usage on schema public to {role}"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(q))
+            .execute(&e.pool)
+            .await
+            .unwrap();
+    }
+    let opts = e.pool.connect_options().as_ref().clone();
+    let none = PgPool::connect_with(opts.username(&role).password("x"))
+        .await
+        .unwrap();
+    for (switch, passes, bobs, gate) in [
+        ("off", false, true, Gate::Off),
+        ("on", false, false, Gate::Waiting),
+        ("on", true, true, Gate::Open),
+    ] {
+        let read = if passes { &e.pool } else { &none };
+        assert_eq!(ds::check(read, &e.pool).await.unwrap().is_empty(), passes);
+        e.switch(switch).await;
+        assert_eq!(ds::gate(&e.agent), gate);
+        for option in ["approve_once", "approve"] {
+            let kind = if option == "approve" {
+                "tool"
+            } else {
+                "command"
+            };
+            assert_eq!(e.may(&e.bob, kind, option, &e.bob).await, bobs, "{gate:?}");
+            assert!(e.may(&e.alice, kind, option, &e.bob).await, "{gate:?}");
+        }
+        assert_eq!(e.may_deny(&e.bob, &e.bob).await, bobs, "{gate:?}");
+        assert!(e.may_deny(&e.alice, &e.bob).await, "{gate:?}");
+        for single in [true, false] {
+            assert_eq!(
+                e.command_works_in(gate, &e.bob, single, &e.bob).await,
+                bobs,
+                "{gate:?}"
+            );
+            assert!(e.command_works_in(gate, &e.alice, single, &e.bob).await);
+        }
+    }
+    none.close().await;
+    for q in [format!("drop owned by {role}"), format!("drop role {role}")] {
+        sqlx::query(sqlx::AssertSqlSafe(q))
+            .execute(&e.pool)
+            .await
+            .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn the_owner_decides_for_a_disabled_agent() {
     let Some(e) = env().await else { return };
@@ -399,7 +464,7 @@ async fn a_merge_approval_works_only_for_the_approvers_work() {
                 &[&e.agent, &e.ch, &thread, by],
             )
             .await;
-            let hit: Option<String> = sqlx::query_scalar(ds::approval_sql(FIND))
+            let hit: Option<String> = sqlx::query_scalar(ds::approval_sql(Gate::Open, FIND))
                 .bind(&e.agent)
                 .bind("repo:a/b")
                 .bind(7_i64)
@@ -493,5 +558,453 @@ async fn measure_grant_match_command() {
             let who = if by == &e.alice { "owner" } else { "asker" };
             println!("{who} {name}: p50 {}us p95 {}us", v[50], v[95]);
         }
+    }
+}
+
+// ───────────────────────── `GET /agents/{id}/decide-check` 의 `card` ─────────────────────────
+
+const TOOL_CARD: &[&str] = &[
+    "approve_mandate",
+    "approve_new_mandate",
+    "approve_turn",
+    "approve",
+    "deny",
+];
+const COMMAND_CARD: &[&str] = &[
+    "approve_once",
+    "approve_turn",
+    "approve_hour",
+    "approve_exact_7d",
+    "deny",
+];
+
+impl Env {
+    /// 승인의 쓰는 칸까지 다 켠 서버 — 단추를 누르면 실제로 승인된다.
+    async fn ready(&self) -> String {
+        use harkroom_server::core::{decide_approve, decide_check, decide_owner_notice};
+        assert!(decide_approve::check_mandate_core(&self.pool).await);
+        decide_owner_notice::set_owner_notice_core(true);
+        for who in [&self.alice, &self.bob, &self.carl] {
+            exec(
+                &self.pool,
+                "insert into session(token_hash, account_id, expires_at) values ($1, $2::uuid, now() + interval '1 day')",
+                &[&harkroom_server::auth::hash_token(who), who],
+            )
+            .await;
+        }
+        let r = decide_check::routes(
+            self.pool.clone(),
+            harkroom_server::auth::AuthPools {
+                read: self.pool.clone(),
+                write: Some(self.pool.clone()),
+            },
+            std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+        );
+        format!("http://{}", common::serve(r.router).await)
+    }
+
+    async fn ask(&self, base: &str, who: &str, agent: &str, ch: &str, request: &str) -> Value {
+        let request = if request.is_empty() {
+            String::new()
+        } else {
+            format!("&requestId={request}")
+        };
+        let (s, _, b) = common::send(
+            base,
+            axum::http::Method::GET,
+            &format!("/agents/{agent}/decide-check?channelId={ch}{request}"),
+            &[("authorization", &format!("Bearer {who}"))],
+            "",
+        )
+        .await;
+        assert_eq!(s.as_u16(), 200, "{b}");
+        serde_json::from_str(&b).unwrap()
+    }
+
+    async fn card(&self, base: &str, who: &str, request: &str) -> Value {
+        self.ask(base, who, &self.agent, &self.ch, request).await["card"].clone()
+    }
+
+    /// 선택지가 실린 카드. `root` 는 카드가 선 스레드의 머리를 쓴 사람이다.
+    async fn card_request(
+        &self,
+        kind: &str,
+        asker: &str,
+        options: &[&str],
+        root: &str,
+        mandate: bool,
+    ) -> String {
+        // `exact` 는 그대로 7일을 줄 수 있는 명령이다.
+        let (kind, command) = if kind == "exact" {
+            ("command", "git status")
+        } else {
+            (kind, "kubectl --kubeconfig /k/config --context c1 get pods")
+        };
+        let req = self.request(kind, asker).await;
+        let meta = json!({
+            "ask": { "options": options.iter().map(|o| json!({ "id": o, "label": o })).collect::<Vec<_>>() },
+            "permissionRequest": { "requestId": req },
+        });
+        exec(
+            &self.pool,
+            "update message set meta = $2::jsonb where id = (select card_message_id from permission_request where id = $1::uuid)",
+            &[&req, &meta.to_string()],
+        )
+        .await;
+        let head = one(
+            &self.pool,
+            "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'x', 'user') returning id::text",
+            &[&self.ch, root],
+        )
+        .await;
+        exec(
+            &self.pool,
+            "update permission_request set thread_root_id = $2::uuid, \
+                    target = case when kind = 'command' then $3 else target end where id = $1::uuid",
+            &[&req, &head, command],
+        )
+        .await;
+        if mandate {
+            exec(
+                &self.pool,
+                "with m as (insert into mandate(owner_account_id, delegator_account_id, root_message_id, channel_id, thread_root_id) \
+                    values ($2::uuid, $3::uuid, $4::uuid, $5::uuid, $4::uuid) returning id) \
+                 update permission_request set mandate_id = (select id from m) where id = $1::uuid",
+                &[&req, &self.alice, root, &head, &self.ch],
+            )
+            .await;
+        }
+        req
+    }
+
+    /// 실제로 누른다 — 됐나.
+    async fn press(&self, who: &str, request: &str, option: &str) -> bool {
+        if option == "deny" {
+            let out = decide_deny(
+                &self.pool,
+                DenyArgs {
+                    agent_id: &self.agent,
+                    request_id: request,
+                    actor_id: who,
+                    bundle_message_id: None,
+                    mirror_message_id: None,
+                    chat: None,
+                },
+            )
+            .await
+            .unwrap();
+            return matches!(out, DenyOutcome::Denied { .. });
+        }
+        let out = decide_approve(
+            &self.pool,
+            ApproveArgs {
+                agent_id: &self.agent,
+                request_id: request,
+                actor_id: who,
+                option,
+                has_once: false,
+                once: None,
+                bundle_message_id: None,
+                mirror_message_id: None,
+                chat: None,
+            },
+        )
+        .await
+        .unwrap();
+        matches!(out, ApproveOutcome::Granted { .. })
+    }
+}
+
+/// 카드에 없는 오래 가는 승인은 누구도 못 누르고, `card` 도 그렇게 말한다.
+#[tokio::test]
+async fn a_card_takes_only_the_lasting_options_it_shows() {
+    let Some(e) = env().await else { return };
+    let base = e.ready().await;
+    exec(
+        &e.pool,
+        "insert into switch_value (key, scope, value) values ('HARKROOM_JUDGE', 'all', 'on') \
+         on conflict (key, scope) do update set value = excluded.value",
+        &[],
+    )
+    .await;
+    switches::reload(&e.pool).await.unwrap();
+    let turn: &[&str] = &["approve_turn", "deny"];
+    let once: &[&str] = &["approve_once", "approve_turn", "deny"];
+    let standing: &[&str] = &["approve_mandate", "approve_new_mandate", "approve"];
+    for (kind, offered, not) in [
+        ("tool", turn, standing),
+        ("exact", once, &["approve_exact_7d"][..]),
+    ] {
+        let req = e
+            .card_request(kind, &e.alice, offered, &e.alice, true)
+            .await;
+        let card = e.card(&base, &e.alice, &req).await;
+        assert_eq!(card["options"], json!(offered), "{kind}");
+        assert_eq!(card["upTo"], "once", "{kind}");
+        for o in not {
+            assert!(!e.press(&e.alice, &req, o).await, "{kind} {o}");
+        }
+        assert!(e.press(&e.alice, &req, "approve_turn").await, "{kind}");
+    }
+    // 앱마다 보내는 id 가 달라도 카드에 오래 가는 승인이 하나라도 있으면 받는다.
+    for o in standing {
+        let req = e
+            .card_request(
+                "tool",
+                &e.alice,
+                &["approve_mandate", "deny"],
+                &e.alice,
+                true,
+            )
+            .await;
+        assert!(e.press(&e.alice, &req, o).await, "{o}");
+    }
+}
+
+/// 단계·시킨 사람·카드·스레드를 바꿔 가며, `options` 에 있는 것만 실제로 눌린다.
+async fn options_match_the_press(judge: &str) {
+    let Some(e) = env().await else { return };
+    let base = e.ready().await;
+    exec(
+        &e.pool,
+        "insert into switch_value (key, scope, value) values ('HARKROOM_JUDGE', 'all', $1) \
+         on conflict (key, scope) do update set value = excluded.value",
+        &[judge],
+    )
+    .await;
+    switches::reload(&e.pool).await.unwrap();
+    let mut pressed = std::collections::BTreeSet::new();
+    for stage in 1..=3 {
+        e.stage(&e.bob, stage).await;
+        for (kind, offered) in [
+            ("tool", TOOL_CARD),
+            ("command", COMMAND_CARD),
+            ("exact", COMMAND_CARD),
+        ] {
+            for asker in [e.bob.as_str(), e.alice.as_str(), ""] {
+                for root in [&e.alice, &e.bob] {
+                    for mandate in [false, true] {
+                        for who in [&e.alice, &e.bob] {
+                            let at = format!(
+                                "{judge} stage {stage} {kind} mandate {mandate} root-by-owner {} owner {} asker {}",
+                                root == &e.alice,
+                                who == &e.alice,
+                                if asker == e.bob {
+                                    "bob"
+                                } else if asker.is_empty() {
+                                    "?"
+                                } else {
+                                    "alice"
+                                },
+                            );
+                            let req = e.card_request(kind, asker, offered, root, mandate).await;
+                            let card = e.card(&base, who, &req).await;
+                            let shown: Vec<&str> = card["options"]
+                                .as_array()
+                                .unwrap_or_else(|| panic!("{at}: {card}"))
+                                .iter()
+                                .map(|o| o.as_str().unwrap())
+                                .collect();
+                            for o in offered {
+                                let fresh =
+                                    e.card_request(kind, asker, offered, root, mandate).await;
+                                let done = e.press(who, &fresh, o).await;
+                                assert_eq!(shown.contains(o), done, "{at} {o}: {card}");
+                                if done {
+                                    pressed.insert((kind, *o));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // 아무것도 안 눌려서 같은 것이 아니다.
+    for o in [
+        "approve",
+        "approve_mandate",
+        "approve_new_mandate",
+        "approve_turn",
+        "deny",
+    ] {
+        assert!(pressed.contains(&("tool", o)), "tool {o}");
+    }
+    for o in ["approve_once", "approve_hour", "deny"] {
+        assert!(pressed.contains(&("command", o)), "command {o}");
+    }
+    let by_line = judge == "on";
+    for o in ["approve_turn", "approve_exact_7d"] {
+        assert_eq!(pressed.contains(&("exact", o)), by_line, "command {o}");
+    }
+}
+
+#[tokio::test]
+async fn the_card_offers_what_a_press_does() {
+    options_match_the_press("off").await;
+}
+
+#[tokio::test]
+async fn the_card_offers_what_a_press_does_with_lines() {
+    options_match_the_press("on").await;
+}
+
+#[tokio::test]
+async fn the_card_says_how_far_and_why() {
+    let Some(e) = env().await else { return };
+    let base = e.ready().await;
+    e.stage(&e.carl, 3).await;
+    let options = &["approve_once", "approve_hour", "deny"];
+    let get = async |who: &str, asker: &str, options: &[&str], kind: &str| {
+        let r = e.card_request(kind, asker, options, &e.alice, false).await;
+        e.card(&base, who, &r).await
+    };
+    let none = |why: Value, stage: Value| json!({ "upTo": "none", "options": [], "why": why, "stage": stage });
+    // 허용이 없어진 사람은 단계가 없다. 옛 범위로 부르는 사람은 1단계다.
+    assert_eq!(
+        get(&e.bob, &e.bob, options, "command").await,
+        none(json!("stage"), json!(1))
+    );
+    e.stage(&e.bob, 2).await;
+    assert_eq!(
+        get(&e.bob, &e.bob, options, "command").await,
+        json!({ "upTo": "once", "options": ["approve_once", "deny"], "why": "stage", "stage": 2 })
+    );
+    // 7일만 있는 카드도 거절은 할 수 있다.
+    assert_eq!(
+        get(&e.bob, &e.bob, &["approve", "deny"], "tool").await,
+        json!({ "upTo": "once", "options": ["deny"], "why": "stage", "stage": 2 })
+    );
+    e.stage(&e.bob, 3).await;
+    assert_eq!(
+        get(&e.bob, &e.bob, &["approve", "deny"], "tool").await,
+        json!({ "upTo": "week", "options": ["approve", "deny"], "why": null, "stage": 3 })
+    );
+    // 단계는 묻는 본인의 것이다.
+    e.stage(&e.bob, 2).await;
+    assert_eq!(
+        get(&e.carl, &e.bob, options, "command").await,
+        none(json!("not_asker"), json!(3))
+    );
+    assert_eq!(
+        get(&e.bob, &e.carl, options, "command").await,
+        none(json!("not_asker"), json!(2))
+    );
+    assert_eq!(
+        get(&e.bob, "", options, "command").await,
+        none(json!("asker_unknown"), json!(2))
+    );
+    assert_eq!(
+        get(&e.alice, "", options, "command").await,
+        json!({ "upTo": "once", "options": options, "why": null, "stage": null })
+    );
+    // 소유자가 결정을 나누지 않으면 단계나 시킨 사람 탓이 아니다.
+    exec(
+        &e.pool,
+        "update agent_config set user_decide = false where account_id = $1::uuid",
+        &[&e.agent],
+    )
+    .await;
+    assert_eq!(
+        get(&e.bob, &e.bob, options, "command").await,
+        none(json!(null), json!(2))
+    );
+    assert_eq!(
+        get(&e.bob, &e.carl, options, "command").await["why"],
+        json!(null)
+    );
+    // 끝났거나 시한이 지난 요청에는 누를 것이 없다.
+    for sql in [
+        "update permission_request set status = 'denied', decided_at = now() where id = $1::uuid",
+        "update permission_request set expires_at = now() - interval '1 minute' where id = $1::uuid",
+    ] {
+        let r = e
+            .card_request("command", &e.bob, options, &e.alice, false)
+            .await;
+        exec(&e.pool, sql, &[&r]).await;
+        assert_eq!(
+            e.card(&base, &e.alice, &r).await,
+            none(json!(null), json!(null))
+        );
+    }
+}
+
+/// 요청을 말하면 안 되는 자리에서는 `requestId` 를 안 준 답과 글자까지 같다. 스위치가 꺼졌을 때도 그렇다.
+#[tokio::test]
+async fn a_request_that_is_not_yours_to_see_leaves_no_trace() {
+    let Some(e) = env().await else { return };
+    let base = e.ready().await;
+    e.stage(&e.bob, 3).await;
+    let req = e
+        .card_request("tool", &e.bob, TOOL_CARD, &e.alice, false)
+        .await;
+    let missing = "00000000-0000-4000-8000-000000000000";
+    let other_agent = one(
+        &e.pool,
+        "with a as (insert into account(handle, display_name, kind) values ('ds_other', 'a', 'agent') returning id) \
+         insert into agent_config(account_id, owner_account_id, invoke_scope) select id, $1::uuid, 'community' from a returning account_id::text",
+        &[&e.alice],
+    )
+    .await;
+    let other_ch = one(
+        &e.pool,
+        "insert into channel(name, kind) values ('ds-d', 'standard') returning id::text",
+        &[],
+    )
+    .await;
+    let same = async |who: &str, agent: &str, ch: &str, r: &str| {
+        let with = e.ask(&base, who, agent, ch, r).await;
+        assert_eq!(with, e.ask(&base, who, agent, ch, "").await);
+        assert!(with.get("card").is_none());
+        with
+    };
+    assert!(e.card(&base, &e.bob, &req).await.is_object());
+    same(&e.bob, &e.agent, &e.ch, missing).await;
+    same(&e.bob, &e.agent, &e.ch, "not-a-uuid").await;
+    same(&e.bob, &other_agent, &e.ch, &req).await;
+    same(&e.bob, &e.agent, &other_ch, &req).await;
+    // 소유자여도 카드가 선 채널을 못 보면 같다.
+    exec(
+        &e.pool,
+        "update channel set visibility = 'private' where id = $1::uuid",
+        &[&e.ch],
+    )
+    .await;
+    for who in [&e.alice, &e.bob] {
+        let hidden = same(who, &e.agent, &e.ch, &req).await;
+        assert_eq!(hidden, same(who, &e.agent, &e.ch, missing).await);
+    }
+    exec(
+        &e.pool,
+        "update channel set visibility = 'public' where id = $1::uuid",
+        &[&e.ch],
+    )
+    .await;
+    // 사람 세션이 아니면 카드를 말하지 않는다(PAT 는 에이전트 것만 인증된다).
+    exec(
+        &e.pool,
+        "insert into pat(account_id, label, token_hash) values ($1::uuid, 'x', $2)",
+        &[&e.agent, &harkroom_server::auth::hash_token("ds-pat")],
+    )
+    .await;
+    let pat = e.ask(&base, "ds-pat", &e.agent, &e.ch, &req).await;
+    assert!(
+        pat.get("card").is_none() && pat["viewerCanDecide"] == false,
+        "{pat}"
+    );
+    e.switch("off").await;
+    for who in [&e.alice, &e.bob, &e.carl] {
+        let old = same(who, &e.agent, &e.ch, &req).await;
+        let keys: Vec<_> = old.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(
+            keys,
+            [
+                "asOwner",
+                "decideScope",
+                "ownerAccountId",
+                "viewerCanDecide"
+            ]
+        );
+        assert_eq!(old["viewerCanDecide"], true);
     }
 }

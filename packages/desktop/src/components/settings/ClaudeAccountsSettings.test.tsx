@@ -602,7 +602,7 @@ describe('Tauri 표면이 없을 때', () => {
     // 웹·테스트 환경이다. 버튼만 그려 두면 눌리는데 아무 일도 안 나고, 사람은 자기
     // 설정이 깨진 줄 안다.
     render(<ClaudeAccountsSettings />);
-    expect(screen.getByText(/not available in this build/i)).toBeTruthy();
+    expect(screen.getByText(/can't manage accounts here/i)).toBeTruthy();
     expect(screen.queryByRole('button', { name: /new connection/i })).toBeNull();
   });
 });
@@ -670,11 +670,15 @@ describe('사람이 지나야 하는 관문 (2026-10-01)', () => {
     // 사람이 고르고 나왔다 — 표식이 사라졌다.
     current = { ...GATED, pools: [{ name: 'work', accounts: GATED.pools[0]!.accounts.map(({ attention: _a, ...rest }) => rest) }] };
     before = lists();
+    const off = vi.spyOn(window, 'removeEventListener');
     window.dispatchEvent(new Event('focus'));
     expect((await screen.findByTestId('claude-account-terminal-back')).textContent).toMatch(/is back/);
     expect(screen.queryByTestId('claude-account-terminal-note')).toBeNull();
     expect(screen.queryByTestId('claude-account-attention')).toBeNull();
     // 끝났으니 포커스로 더 읽지 않는다(D3).
+    // listener 는 화면이 바뀐 뒤의 effect 정리에서 떨어진다 — 떨어진 것을 보고 나서 포커스를 보낸다.
+    await waitFor(() => expect(off).toHaveBeenCalledWith('focus', expect.any(Function)));
+    off.mockRestore();
     const after = lists();
     window.dispatchEvent(new Event('focus'));
     await new Promise((r) => setTimeout(r, 50));

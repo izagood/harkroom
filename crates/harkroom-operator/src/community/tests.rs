@@ -102,7 +102,7 @@ impl AssignmentDeps for Fake {
     fn auto_agents(&self) -> Vec<String> {
         lock(&self.auto_ids).clone()
     }
-    fn mcp_config(&self, _d: &AgentDefinition) -> Result<String, Vec<String>> {
+    fn mcp_config(&self, _d: &AgentDefinition) -> Result<String, String> {
         stop_at(&self.mcp_gate);
         Ok("/cfg/mcp.json".into())
     }
@@ -260,6 +260,39 @@ fn refused_assign_does_not_count_as_an_attached_owner_agent() {
     );
     assert!(frames.flush(WAIT));
     assert!(frames.own_agent_attached(Some("me")));
+}
+
+#[test]
+fn mcp_names_come_only_from_accepted_assignments() {
+    let (_f, frames, _sent) = setup();
+    let local = |id: &str| (id != "ghost").then(LocalAgent::default);
+    let with = |id: &str, names: &[&str]| {
+        let mut d = def(id, CredentialScope::Community, None);
+        d.mcp_servers = names.iter().map(|n| n.to_string()).collect();
+        assign(d)
+    };
+    let names = || frames.mcp_names().into_iter().collect::<Vec<_>>();
+    frames.on_frame(&with("a1", &["remote", "jira"]), &local);
+    frames.on_frame(&with("a2", &["remote"]), &local);
+    // 이 기기의 로컬 설정에 없어 거절되는 배정.
+    frames.on_frame(&with("ghost", &["ghost-mcp"]), &local);
+    assert!(frames.flush(WAIT));
+    assert_eq!(names(), ["jira", "remote"]);
+    assert!(frames.mcp_names_of("a1").contains("jira"));
+    assert!(!frames.mcp_names_of("a2").contains("jira"));
+    assert!(frames.mcp_names_of("ghost").is_empty());
+    // 에이전트에서 끄면 새 정의가 온다 — 옛 이름이 남지 않는다.
+    frames.on_frame(&with("a1", &[]), &local);
+    assert!(frames.flush(WAIT));
+    assert_eq!(names(), ["remote"]);
+    frames.on_frame(
+        &ServerToOperatorFrame::Unassign {
+            agent_id: "a2".into(),
+            drain: false,
+        },
+        &local,
+    );
+    assert!(names().is_empty());
 }
 
 #[test]

@@ -44,6 +44,7 @@ use super::msg_post::{
 use super::objective_stall as stall;
 use super::plan_dispose::Shape;
 use super::turn_end_judge::{Close, Judged, Skip, would_close};
+use super::wake_origin::Reminder;
 use super::work_shadow::{Facts, Verdict};
 use crate::core::audience::audience_for;
 use crate::loops::plan_dispose;
@@ -1024,7 +1025,7 @@ pub async fn schedule(
     thread: &str,
     agent: &str,
     work_id: &str,
-    lease_id: &str,
+    by: Reminder<'_>,
     s: &State,
     r: Round,
     undisposed: &[(String, Shape)],
@@ -1034,7 +1035,7 @@ pub async fn schedule(
         thread,
         agent,
         work_id,
-        lease_id,
+        by,
         s,
         r,
         &undisposed_tail(undisposed),
@@ -1042,14 +1043,14 @@ pub async fn schedule(
     .await
 }
 
-/// [`schedule`] 의 몸통 — `lease_id` 는 이 알림을 낳은, 방금 끝난 턴의 임대다(턴 없이 훑어서 부르면 임대가 아닌 글자 — 이을 일이 빈다). 대기 줄 본문 뒤에 붙일 꼬리를 받는다(미처분 단계·닫힌 부름의 보고처 안내).
+/// [`schedule`] 의 몸통 — `by` 는 이 알림을 낳은 것이다(이을 일이 이것으로 갈린다, [`super::wake_origin::recalled`]). 대기 줄 본문 뒤에 붙일 꼬리를 받는다(미처분 단계·닫힌 부름의 보고처 안내).
 #[allow(clippy::too_many_arguments)]
 pub async fn schedule_with_tail(
     st: &PostState,
     thread: &str,
     agent: &str,
     work_id: &str,
-    lease_id: &str,
+    by: Reminder<'_>,
     s: &State,
     r: Round,
     tail: &str,
@@ -1110,7 +1111,8 @@ pub async fn schedule_with_tail(
     let linked = super::wake_origin::recalled(
         &mut conn,
         agent,
-        lease_id,
+        thread,
+        by,
         source.as_deref(),
         delegation.as_deref(),
     )
@@ -1143,7 +1145,7 @@ async fn card_or_recall(
     thread: &str,
     agent: &str,
     work_id: &str,
-    lease_id: &str,
+    by: Reminder<'_>,
     s: &State,
     r: Round,
     card: Card,
@@ -1154,7 +1156,7 @@ async fn card_or_recall(
         Ok(false) => eprintln!("objective loop: stall card refused"),
         Err(e) => eprintln!("objective loop: stall card failed ({})", kind_of(&e)),
     }
-    schedule(st, thread, agent, work_id, lease_id, s, r, steps).await?;
+    schedule(st, thread, agent, work_id, by, s, r, steps).await?;
     Ok(false)
 }
 
@@ -1483,7 +1485,7 @@ pub async fn run_opts(
                 &j.thread_root_id,
                 agent_id,
                 &t.work_id,
-                lease_id,
+                Reminder::TurnEnd(lease_id),
                 &s,
                 r,
                 card,
@@ -1511,7 +1513,7 @@ pub async fn run_opts(
                 &j.thread_root_id,
                 agent_id,
                 &t.work_id,
-                lease_id,
+                Reminder::TurnEnd(lease_id),
                 &s,
                 r,
                 &undisposed,
@@ -1646,7 +1648,7 @@ async fn wake_only(
                 &j.thread_root_id,
                 agent_id,
                 work_id,
-                lease_id,
+                Reminder::TurnEnd(lease_id),
                 &s,
                 r,
                 card,
@@ -1708,7 +1710,7 @@ pub async fn after_judged(agent_id: &str, lease_id: &str, j: &Judged) {
     }
 }
 
-/// 턴 없이 훑어서 부르는 알림이 임대 자리에 적는 글자 — 임대가 아니라 이을 일이 없다.
+/// 턴 없이 훑어서 부르는 알림이 회차 사건의 임대 자리에 적는 글자. 이을 일은 이 글자가 아니라 [`Reminder`] 로 정한다.
 const SWEEP_PLAN: &str = "plan.dispose";
 const SWEEP_REPORT_TO: &str = "call.reportTo";
 
@@ -1750,7 +1752,7 @@ pub async fn sweep_recall(root: &str, manager: &str, steps: &[(String, Shape)]) 
     .await;
     let res = match claimed {
         Ok(Some((s, Ok(r)))) => {
-            match schedule(st, root, manager, &work, SWEEP_PLAN, &s, r, steps).await {
+            match schedule(st, root, manager, &work, Reminder::Sweep, &s, r, steps).await {
                 Ok(posted) => {
                     if posted {
                         plan_dispose::note_woken(&st.write, root, steps).await;
@@ -1767,7 +1769,7 @@ pub async fn sweep_recall(root: &str, manager: &str, steps: &[(String, Shape)]) 
                 root,
                 manager,
                 &work,
-                SWEEP_PLAN,
+                Reminder::Sweep,
                 &s,
                 r,
                 Card::Root,
@@ -1906,7 +1908,7 @@ async fn recall_report_to(
                 root,
                 lead,
                 work,
-                SWEEP_REPORT_TO,
+                Reminder::ReportTo(call),
                 &s,
                 r,
                 report_to_tail(),
@@ -1920,7 +1922,7 @@ async fn recall_report_to(
                 root,
                 lead,
                 work,
-                SWEEP_REPORT_TO,
+                Reminder::ReportTo(call),
                 &s,
                 r,
                 Card::Root,

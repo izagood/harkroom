@@ -925,6 +925,7 @@ pub fn spawn_server_link(
             |m| m.oauth(),
         );
         crate::mcp_token_push::start(std::sync::Arc::clone(&oauth), operator_dir.join("mcp"));
+        let reject_oauth = std::sync::Arc::clone(&oauth);
         let missing_mcp = crate::community::MissingMcp::default();
         let started_missing = std::sync::Arc::clone(&missing_mcp);
         let deps = SystemDeps {
@@ -974,12 +975,19 @@ pub fn spawn_server_link(
         opts.turn_secrets_dir = Some(secrets_dir);
         let reconciler = AssignmentReconciler::new(std::sync::Arc::new(deps), opts);
         let send_link = link.clone();
-        AssignmentFrames::start(
+        let frames = AssignmentFrames::start(
             reconciler,
             base_url.clone(),
             std::sync::Arc::new(move |f| send_link.send(&f)),
             Box::new(|| crate::runners::new_incarnation_id().unwrap_or_default()),
-        )
+        );
+        let names = std::sync::Arc::clone(&frames);
+        let _ = bridge.mcp_rejected.set(crate::mcp_token_push::on_rejected(
+            reject_oauth,
+            operator_dir.join("mcp"),
+            Box::new(move |agent_id: &str| names.mcp_names_of(agent_id)),
+        ));
+        frames
     };
     // PR 감시 폴러는 배정이 선 뒤에 띄운다 — 서버가 이 오퍼레이터에 배정한 에이전트만 묻는다(로컬 설정에만 남은 칸은 403 만 받는다).
     crate::pr_watch_poller::PrWatchPoller {
@@ -1163,10 +1171,18 @@ pub fn spawn_server_link(
         });
     }
     // 박동(`status`) — 도는 턴·메모리·디스크 여유. 디스크는 동시 턴 상한이 보는 자리와 같다(HOME 의 데이터 디렉터리 → HOME).
+    // MCP 칸은 이 커뮤니티가 배정한 에이전트가 켠 이름만 본다.
+    let beat_mcp: crate::status_beat::McpSource = {
+        let frames = std::sync::Arc::clone(&frames);
+        let mcp = state.local_mcp().cloned();
+        let base_url = base_url.clone();
+        Box::new(move || crate::mcp_status::collect(&frames.mcp_names(), &base_url, mcp.as_ref()?))
+    };
     crate::status_beat::spawn(
         link.clone(),
         crate::turn_slots::TurnSlots::process(),
         std::env::var_os("HOME").map(std::path::PathBuf::from),
+        beat_mcp,
     );
     // CPU·스왑 압박 재기 — 10초마다 동시 턴 상한을 고친다.
     crate::device_pressure::spawn(

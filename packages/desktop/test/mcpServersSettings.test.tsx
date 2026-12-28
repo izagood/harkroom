@@ -702,11 +702,13 @@ describe('McpServersSettings — 이 맥에 배정된 에이전트', () => {
     return { calls, c };
   }
 
-  it('정의가 없는데 이 맥 에이전트가 켜 두었으면 그 이름을 빨갛게, [이 맥에 추가] 는 채운 색 — 원격 에이전트는 세지 않는다', async () => {
+  it('정의가 없는데 이 맥 에이전트가 켜 두었으면 그 이름과 「빼고 돈다」 주의를, [이 맥에 추가] 는 채운 색 — 원격 에이전트는 세지 않는다', async () => {
     withAgents([{ name: 'jira', credentialKind: 'personal' }], []);
     render(<McpServersSection />);
     const line = await screen.findByTestId('mcp-cell-missing-on-jira');
     expect(line.textContent).toContain('task_manager');
+    expect(line.textContent).toContain('이 MCP만 빼고 돈다');
+    expect(line.className).toContain('text-warning');
     expect(line.textContent).not.toContain('infra_bot');
     expect(screen.getByTestId('mcp-cell-primary-jira').className).toContain('bg-fg');
   });

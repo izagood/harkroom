@@ -4,6 +4,7 @@
 
 use serde_json::{Map, Value, json};
 
+use super::approval_line::MODE_TURN;
 use super::chat_approval_decide::DecideResult;
 use super::chat_approval_pick::{PostedMsg, Refusal};
 use super::msg_post::{Origin, Outcome, PostBody, PostState, channel_is_dm, post_in_tx};
@@ -145,6 +146,8 @@ pub fn confirm_line(msg_id: &str, outcomes: &[DecideResult]) -> (String, Map<Str
                 Ok(d) => {
                     let until = if d.grant_mode == Some("once") || c.denial_id.is_some() {
                         "이번 한 번".to_owned()
+                    } else if d.grant_mode == Some(MODE_TURN) {
+                        "이번 턴만".to_owned()
                     } else if let Some(g) = &d.grant_expires_at {
                         format!("{} UTC 까지", js_slice(g, 16).replacen('T', " ", 1))
                     } else {
@@ -269,6 +272,7 @@ mod tests {
             card_seq: 1,
             card_created_ms: 0,
             once: None,
+            options: None,
             can_decide: true,
         }
     }

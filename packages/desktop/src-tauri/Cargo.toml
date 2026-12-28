@@ -1,14 +1,16 @@
 [package]
 name = "harkroom-desktop"
-version = "0.5.690"
+version = "0.5.718"
 edition = "2021"
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2.7", features = [] }
 
 [dependencies]
 # `tray-icon`: 맥이 아닌 OS 의 트레이 상주(`src/tray.rs`, L1a-2). macOS 에서는 트레이를 세우지 않는다.
-tauri = { version = "2", features = ["tray-icon"] }
+# **2.12 아래로 내리지 않는다** — 2.11 이 쓰는 tao 0.35 는 닫은 창의 `NSWindow` 를 놓지 않아(retain 한 번 과다) 창을 닫을 때마다
+# 하나씩 앱에 쌓인다. tao 0.37.2 에서 고쳐졌다(tauri-apps/tao#1368).
+tauri = { version = "2.12", features = ["tray-icon"] }
 tauri-plugin-notification = "2.4.0"
 # 본문의 링크를 OS 기본 브라우저로 넘기는 표면(#214). 여는 대상은 앱 쪽
 # 허용 목록(src/lib/link.ts)이 http/https 로만 좁힌 뒤에 온다.
@@ -25,7 +27,7 @@ tauri-plugin-process = "2"
 # 웹뷰는 이 플러그인의 명령을 부를 수 없다. 의존으로 따라오는 `tauri-plugin-fs` 는 등록하지 않는다.
 tauri-plugin-dialog = "2.7"
 # 메인·새 창의 위치·크기 저장과 복원(`app_windows::window_state_plugin`, 소유자 결정 2026-12-09).
-# **2.4 에 묶는다** — 2.5 는 tauri 2.12 를 요구해 tauri·wry·tao 가 통째로 올라간다.
+# 2.4 에 묶는다 — 2.5 로 올리는 것은 창 자리 복원을 다시 확인하고 따로 한다.
 tauri-plugin-window-state = "~2.4"
 # OS 키체인. Tauri 에 공식 플러그인이 없어 이 크레이트를 명령으로 노출한다(src/main.rs).
 # apple-native / windows-native / linux-native-sync-persistent 로 각 OS 의 기본 저장소를 쓴다.

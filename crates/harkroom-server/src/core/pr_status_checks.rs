@@ -12,6 +12,7 @@
 //! - TS 의 `now`(JS `new Date()`)는 DB 시계(ms 로 자름)로 본다 — `merge_checks.rs` 와 같다.
 //! - fail-closed: 쓰기 풀에 [`PR_STATUS_CHECKS_PRIVILEGES`] 가 다 있을 때만 `main.rs` 가 붙인다 — 아니면 TS 에 남는다.
 use super::msg_read::is_uuid;
+use super::readiness::Gate;
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_err};
 use crate::write::{AuditEntry, record_audit};
@@ -80,31 +81,39 @@ fn grant_sql() -> &'static str {
     })
 }
 
-/// TS `repoGrantFor` — 정확 scope 와 조직 scope `repo:<owner>/*`.
+/// TS `repoGrantFor` — 정확 scope 와 조직 scope `repo:<owner>/*`. `lease` 는 지금 턴의 임대(시킨 사람을 읽는다).
 pub(crate) async fn has_grant(
     w: &PgPool,
     cap: &str,
     agent: &str,
     scope: &str,
     channel: Option<&str>,
+    lease: Option<&str>,
 ) -> sqlx::Result<bool> {
     let owner = scope
         .strip_prefix("repo:")
         .and_then(|s| s.split_once('/'))
         .map_or("", |(o, _)| o);
-    Ok(sqlx::query_scalar::<_, i32>(super::decide_stage::pick(
-        agent,
-        grant_sql(),
-        super::decide_stage::Use::OwnerOnly,
-    ))
-    .bind(agent)
-    .bind(vec![scope.to_owned(), format!("repo:{owner}/*")])
-    .bind(scope)
-    .bind(channel)
-    .bind(cap)
-    .fetch_optional(w)
-    .await?
-    .is_some())
+    // 머지 허가만 시킨 사람으로 가른다 — 읽기 허가 줄에는 시킨 사람을 적을 수 없다.
+    let keyed = cap == "repo.merge"
+        && match super::grant_key::gate(agent) {
+            Gate::Waiting => return Ok(false),
+            g => g == Gate::Open,
+        };
+    let mut q =
+        sqlx::query_scalar::<_, i32>(super::grant_key::merge_read(agent, grant_sql(), keyed))
+            .bind(agent)
+            .bind(vec![scope.to_owned(), format!("repo:{owner}/*")])
+            .bind(scope)
+            .bind(channel)
+            .bind(cap);
+    if keyed {
+        q = q.bind(match lease {
+            Some(l) => super::grant_key::merge_asker(w, l, agent).await?,
+            None => None,
+        });
+    }
+    Ok(q.fetch_optional(w).await?.is_some())
 }
 
 fn no_store(mut r: Response) -> Response {
@@ -162,9 +171,10 @@ pub async fn check(
         return deny("bad_repo").await;
     };
     let channel = lease.as_ref().and_then(|l| l.channel_id.as_deref());
-    let via = if has_grant(w, "repo.read", agent, &scope_v, channel).await? {
+    let turn = lease.as_ref().map(|l| l.id.as_str());
+    let via = if has_grant(w, "repo.read", agent, &scope_v, channel, turn).await? {
         "read"
-    } else if has_grant(w, "repo.merge", agent, &scope_v, channel).await? {
+    } else if has_grant(w, "repo.merge", agent, &scope_v, channel, turn).await? {
         "merge"
     } else {
         return deny("not_granted").await;

@@ -232,9 +232,9 @@ pub trait AssignmentDeps: Send + Sync {
     fn auto_agents(&self) -> Vec<String> {
         Vec::new()
     }
-    /// 하네스 MCP 설정 파일을 쓴다. 정의가 없는 이름은 빼고 쓴다(서버에는 `runner.started.missingMcp` 로 간다). 정의 표를 못 읽었거나
-    /// 파일을 못 썼으면 `Err(이름들)` — 그때만 배정을 거절한다.
-    fn mcp_config(&self, definition: &AgentDefinition) -> Result<String, Vec<String>>;
+    /// 하네스 MCP 설정 파일을 쓴다. 정의가 없는 이름은 빼고 쓴다(서버에는 `runner.started.missingMcp` 로 간다). 못 읽은
+    /// 정의도 없는 것으로 본다. 파일을 못 썼을 때만 `Err(까닭)` 이고 배정을 거절한다 — 하네스에 줄 설정이 없다.
+    fn mcp_config(&self, definition: &AgentDefinition) -> Result<String, String>;
     fn schedule(&self, task: Task, ms: u64) -> Cancel;
     fn log(&self, line: &str);
     fn now_ms(&self) -> u64;
@@ -428,16 +428,12 @@ impl AssignmentReconciler {
         }
         let mcp_path = match self.deps.mcp_config(&definition) {
             Ok(p) => p,
-            Err(missing) => {
+            Err(e) => {
                 self.deps.log(&format!(
-                    "배정을 거절한다: agent={} — 이 머신에 MCP 정의가 없다: {}",
-                    definition.handle,
-                    missing.join(", ")
+                    "배정을 거절한다: agent={} — MCP 설정 파일을 쓰지 못했다: {e}",
+                    definition.handle
                 ));
-                return Ok(AssignOutcome::Refused(format!(
-                    "mcp_server_missing:{}",
-                    missing.join(",")
-                )));
+                return Ok(AssignOutcome::Refused("mcp_config_write_failed".into()));
             }
         };
         let (old_respawn, old_reclaim) = {
@@ -1202,7 +1198,7 @@ mod tests {
         scheduled: Mutex<Queue>,
         now: Mutex<u64>,
         owner: Mutex<Option<String>>,
-        missing: Mutex<Vec<String>>,
+        mcp_unwritable: Mutex<bool>,
         spawn_err: Mutex<Option<SpawnError>>,
         existing: Mutex<bool>,
         chrome: Mutex<bool>,
@@ -1332,12 +1328,11 @@ mod tests {
             *self.owner_asked.lock().unwrap() += 1;
             self.owner.lock().unwrap().clone()
         }
-        fn mcp_config(&self, _d: &AgentDefinition) -> Result<String, Vec<String>> {
-            let m = self.missing.lock().unwrap().clone();
-            if m.is_empty() {
-                Ok("/cfg/mcp.json".into())
+        fn mcp_config(&self, _d: &AgentDefinition) -> Result<String, String> {
+            if *self.mcp_unwritable.lock().unwrap() {
+                Err("disk full".into())
             } else {
-                Err(m)
+                Ok("/cfg/mcp.json".into())
             }
         }
         fn schedule(&self, task: Task, ms: u64) -> Cancel {
@@ -1950,15 +1945,15 @@ mod tests {
     }
 
     #[test]
-    fn missing_mcp_refuses() {
+    fn unwritable_mcp_config_refuses() {
         let (f, r) = setup();
-        *f.missing.lock().unwrap() = vec!["gh".into(), "fs".into()];
+        *f.mcp_unwritable.lock().unwrap() = true;
         let out = r
             .on_assign("u", def(CredentialScope::Community, None), None)
             .unwrap();
         assert_eq!(
             out,
-            AssignOutcome::Refused("mcp_server_missing:gh,fs".into())
+            AssignOutcome::Refused("mcp_config_write_failed".into())
         );
         assert!(f.expects.lock().unwrap().is_empty());
     }

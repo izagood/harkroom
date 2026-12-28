@@ -42,6 +42,7 @@ mod tests {
             facts: &[],
             repo: &|_| Repo::Unknown,
             resolve: &|_| None,
+            root: &|_| None,
         };
         assert_eq!(judge("rm -rf /srv/x", &scene).answer, Answer::Ask);
         assert_eq!(judge("ls -la", &scene).answer, Answer::Clear);

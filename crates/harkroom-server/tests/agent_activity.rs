@@ -146,6 +146,7 @@ async fn states_activity_and_expired_grants() {
             write: pool.clone(),
             trust,
             clear_expired: true,
+            by_id: true,
         },
         auth.clone(),
         cors.clone(),

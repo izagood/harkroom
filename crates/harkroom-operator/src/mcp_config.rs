@@ -135,7 +135,7 @@ fn truthy(v: Option<&Value>) -> bool {
 }
 
 /// 없으면 `None`, 있는데 JSON 이 아니면 오류(TS `readJsonIfExists`). 객체가 아닌 JSON 은 빈 표로 본다(TS `isRecord`).
-fn read_json_if_exists(path: &Path) -> Result<Option<Value>, String> {
+pub(crate) fn read_json_if_exists(path: &Path) -> Result<Option<Value>, String> {
     let raw = match fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -147,13 +147,24 @@ fn read_json_if_exists(path: &Path) -> Result<Option<Value>, String> {
 }
 
 /// TS `readLocalMcpDefinitions` — 오퍼레이터 표(앞)가 claude 설정(뒤)을 이긴다. 객체가 아닌 항목은 버린다.
+///
+/// 파일을 못 읽어도 멈추지 않는다 — 읽은 만큼과 오류를 함께 준다(TS 는 던졌다). MCP 때문에 에이전트가 못 뜨면 안 된다.
+/// 오퍼레이터 표를 못 읽었으면 claude 설정도 쓰지 않는다 — 표가 덮어쓴 이름이 다른 정의로 뜨지 않게.
 pub fn read_local_mcp_definitions(
     registry_path: &Path,
     claude_config_path: Option<&Path>,
-) -> Result<Map<String, Value>, String> {
+) -> (Map<String, Value>, Option<String>) {
+    let registry = match read_json_if_exists(registry_path) {
+        Ok(r) => r,
+        Err(e) => return (Map::new(), Some(e)),
+    };
+    let (claude, error) = match claude_config_path.map(read_json_if_exists) {
+        Some(Ok(c)) => (c, None),
+        Some(Err(e)) => (None, Some(e)),
+        None => (None, None),
+    };
     let mut out = Map::new();
-    if let Some(p) = claude_config_path
-        && let Some(Value::Object(raw)) = read_json_if_exists(p)?
+    if let Some(Value::Object(raw)) = claude
         && let Some(Value::Object(servers)) = raw.get("mcpServers")
     {
         for (name, def) in servers {
@@ -162,14 +173,14 @@ pub fn read_local_mcp_definitions(
             }
         }
     }
-    if let Some(Value::Object(registry)) = read_json_if_exists(registry_path)? {
+    if let Some(Value::Object(registry)) = registry {
         for (name, def) in registry {
             if def.is_object() {
                 out.insert(name, def);
             }
         }
     }
-    Ok(out)
+    (out, error)
 }
 
 /// TS `writeAgentMcpConfig` — `<dir>/<agentId>.json` 을 0600 으로. env·headers 에 토큰이 실려 비밀로 다룬다.
@@ -405,7 +416,7 @@ mod tests {
     }
 
     #[test]
-    fn registry_wins_over_claude_and_broken_file_errors() {
+    fn registry_wins_over_claude_and_broken_files_do_not_stop() {
         let dir = tmp("read");
         let reg = dir.join("mcp-servers.json");
         let claude = dir.join(".claude.json");
@@ -415,17 +426,26 @@ mod tests {
         )
         .unwrap();
         fs::write(&reg, r#"{"x":{"command":"op"}}"#).unwrap();
-        let d = read_local_mcp_definitions(&reg, Some(&claude)).unwrap();
+        let (d, error) = read_local_mcp_definitions(&reg, Some(&claude));
+        assert_eq!(error, None);
         assert_eq!(d["x"]["command"], "op");
         assert_eq!(d["y"]["command"], "y");
         assert!(!d.contains_key("z"));
-        assert!(
-            read_local_mcp_definitions(&dir.join("none.json"), None)
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            read_local_mcp_definitions(&dir.join("none.json"), None),
+            (Map::new(), None)
         );
-        fs::write(&reg, "{").unwrap();
-        assert!(read_local_mcp_definitions(&reg, Some(&claude)).is_err());
+        // claude 설정만 깨졌으면 오퍼레이터 표의 것은 쓴다.
+        let broken = dir.join("broken.json");
+        fs::write(&broken, "{").unwrap();
+        let (d, error) = read_local_mcp_definitions(&reg, Some(&broken));
+        assert_eq!(d.keys().collect::<Vec<_>>(), ["x"]);
+        assert!(error.is_some());
+        // 오퍼레이터 표가 깨졌으면 덮어쓴 `x` 를 claude 의 정의로 대신하지 않는다 — 모두 빠진 것으로 본다.
+        let (d, error) = read_local_mcp_definitions(&broken, Some(&claude));
+        assert!(d.is_empty() && error.is_some());
+        let b = build_mcp_config("/b", &names(&["x", "y"]), &d, &BTreeMap::new(), &[]);
+        assert_eq!(b.missing, ["x", "y"]);
     }
 
     #[cfg(unix)]

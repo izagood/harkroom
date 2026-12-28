@@ -116,7 +116,7 @@ describe('C안 — 읽기 전용 gate 창', () => {
     const banner = screen.getByTestId('terminal-gate-banner');
     expect(banner.dataset.kind).toBe('gate');
     expect(banner.getAttribute('role')).toBe('alert');
-    expect(banner.textContent).toContain('입력할 수 없다 — 서버가 이 러너의 입력 능력을 모른다');
+    expect(banner.textContent).toContain('입력할 수 없다 — 이 에이전트가 입력을 받을 수 있는지 서버가 모른다');
     expect(banner.textContent).toContain('@forge 이 사람 입력을 기다리지만');
     expect(screen.getByTestId('terminal-host').dataset.dimmed).toBe('true');
     expect(screen.getByTestId('terminal-lock-chip').textContent).toBe('🔒 보기 전용');
@@ -131,7 +131,7 @@ describe('C안 — 읽기 전용 gate 창', () => {
     await mount({ gate: false });
     const banner = screen.getByTestId('terminal-gate-banner');
     expect(banner.dataset.kind).toBe('observe');
-    expect(banner.textContent).toContain('보기 전용 — 서버가 이 러너의 입력 능력을 모른다');
+    expect(banner.textContent).toContain('보기 전용 — 이 에이전트가 입력을 받을 수 있는지 서버가 모른다');
     expect(screen.getByTestId('terminal-host').dataset.dimmed).toBeUndefined();
     expect(screen.queryByTestId('terminal-lock-chip')).toBeNull();
     expect(screen.getByTestId('terminal-state').textContent).toBe('진행 중');

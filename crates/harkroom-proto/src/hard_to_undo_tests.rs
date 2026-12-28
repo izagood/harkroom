@@ -24,8 +24,16 @@ fn resolve(p: &str) -> Option<String> {
     }
 }
 
+/// `/repo` 는 남의 저장소이고 그 안의 `/repo/made` 만 이 턴이 만들었다.
+fn root(p: &str) -> Option<String> {
+    ["/home/work", "/repo", "/srv"]
+        .into_iter()
+        .find(|r| p == *r || p.strip_prefix(r).is_some_and(|x| x.starts_with('/')))
+        .map(str::to_owned)
+}
+
 fn verdict_in(line: &str, repo: Repo, facts: &[&str]) -> Verdict {
-    let made = ["/home/work".to_owned()];
+    let made = ["/home/work".to_owned(), "/repo/made".to_owned()];
     let trial = [
         "db:127.0.0.1:5555",
         "container:trial-pg",
@@ -44,6 +52,7 @@ fn verdict_in(line: &str, repo: Repo, facts: &[&str]) -> Verdict {
             facts,
             repo: &|_| repo,
             resolve: &resolve,
+            root: &root,
         },
     )
 }
@@ -187,7 +196,6 @@ fn clusters_and_volumes() {
         "kubectl get pvc",
         "docker volume rm trial-data",
         "docker compose -p trial down -v",
-        "docker run --rm img ls",
     ] {
         clear(line);
     }
@@ -238,7 +246,10 @@ fn history_outside_and_access() {
 fn merge_and_deploy_are_listed_but_not_asked() {
     for (line, id) in [
         ("gh pr merge 1 --squash", "merge"),
-        ("/x/harkroom-operator merge a/b 1 --head c", "merge_wrapper"),
+        (
+            "/Applications/Harkroom.app/Contents/MacOS/harkroom-operator merge a/b 1 --head c",
+            "merge_wrapper",
+        ),
         ("kubectl rollout restart deploy/a", "deploy_kube"),
         ("helm upgrade a b", "deploy_helm"),
     ] {
@@ -291,6 +302,7 @@ fn undecided_rows_ask_until_the_table_says() {
         facts: &["deploy_drops_data"],
         repo: &|_| Repo::OwnPublic,
         resolve: &|_| None,
+        root: &|_| None,
     };
     assert_eq!(judge(Some(&t), line, &scene).answer, Answer::Clear);
 }
@@ -338,6 +350,7 @@ fn an_empty_scene_asks() {
         facts: &[],
         repo: &|_| Repo::Unknown,
         resolve: &|p| Some(p.to_owned()),
+        root: &root,
     };
     for line in [
         "rm -rf x",
@@ -364,6 +377,7 @@ fn a_table_that_cannot_be_read_asks_everything() {
             facts: &[],
             repo: &|_| Repo::Private,
             resolve: &|_| None,
+            root: &|_| None,
         };
         judge(None, "ls", &scene)
     };
@@ -608,7 +622,7 @@ fn addresses_and_excuses_are_read_literally() {
         asks(&line, id);
     }
     clear("curl -sd x http://localhost:1");
-    clear("curl -s -X POST -H 'a: b' -o out localhost:3000/a -d x");
+    clear("curl -s -X POST -H 'a: b' -o a.txt localhost:3000/a -d x");
 }
 
 #[test]
@@ -636,7 +650,6 @@ fn only_known_readers_are_clear() {
         "/srv/bin/ls",
         "npm run deploy",
         "psql -c \"$SQL\"",
-        "psql -c 'do $$ begin end $$'",
         "gh api -X $M repos/a/b",
         "gh api graphql -F query=@q.txt",
         "curl -K conf",
@@ -695,6 +708,19 @@ fn too_much_to_read_is_asked_quickly() {
         deep,
         "rm -rf a;".repeat(7_000),
         format!("curl {}", "-d x ".repeat(13_000)),
+        format!("curl -{}", "s".repeat(60_000)),
+        format!("curl {}", "-soa ".repeat(12_000)),
+        format!("xargs {}", "-Ia ls ".repeat(9_000)),
+        format!(
+            "xargs {}",
+            (0..8_000).map(|n| format!("-I{n} ")).collect::<String>()
+        ) + "ls",
+        format!("parallel {}", "'ls {}' ".repeat(8_000)),
+        "a=".repeat(32_000),
+        ">a ".repeat(20_000),
+        "ls >a;".repeat(10_000),
+        format!("psql -c '{}'", "\\o ".repeat(20_000)),
+        format!("bash -c 'eval \"{}\"'", "PATH=a ".repeat(9_000)),
     ] {
         let one = std::time::Instant::now();
         let _ = verdict(&line);
@@ -769,6 +795,7 @@ fn a_trial_container_may_be_named_like_a_program() {
                 facts: &[],
                 repo: &|_| Repo::Private,
                 resolve: &resolve,
+                root: &root,
             },
         )
         .answer
@@ -782,5 +809,1291 @@ fn a_trial_container_may_be_named_like_a_program() {
         "docker exec node psql -h p.example.com -c 'delete from t'",
     ] {
         assert_eq!(v(line), Answer::Ask, "{line}");
+    }
+}
+
+#[test]
+fn arguments_that_arrive_later_are_unknown() {
+    for (line, id) in [
+        ("ls -d /srv/* | xargs -I% rm -rf %", "rm_tree"),
+        ("ls -d /srv/* | xargs -0I % rm -rf /home/work/%", "rm_tree"),
+        ("ls /srv | xargs rm -rf build", "rm_tree"),
+        ("ls /srv | xargs -I- rm -rf build", "rm_tree"),
+        ("ls /srv | xargs sudo rm -rf build", "rm_tree"),
+        ("ls /srv | xargs -I% sh -c 'rm -rf %'", "rm_tree"),
+        ("ls /srv | xargs -I% sh -c 'cd % && rm -rf x'", "rm_tree"),
+        ("ls /srv | xargs -I{} sh -c 'rm -rf \"{}\"'", "rm_tree"),
+        ("ls /srv | parallel rm -rf {}", "rm_tree"),
+        ("ls /srv | parallel 'rm -rf build'", "rm_tree"),
+        ("ls /srv | parallel -j 4 'cd {//} && rm -rf x'", "rm_tree"),
+        ("ls x | xargs curl -d x http://localhost:1", "http_write"),
+        ("ls x | xargs curl http://localhost:1 -d", "http_write"),
+        ("ls x | xargs docker volume rm trial-data", "volume_delete"),
+        (
+            "ls x | xargs psql -h 127.0.0.1 -p 5555 -c 'delete from t'",
+            "sql_change",
+        ),
+    ] {
+        asks(line, id);
+    }
+    for line in [
+        "cat q | xargs -I% echo % | bash",
+        "cat q | xargs -0 psql -h p.example.com -c",
+        "ls | xargs git log",
+        "ls | xargs sh -c",
+        "ls | xargs -I% sh -c 'ls %'",
+        "ls | xargs -Ils ls x",
+        "ls | parallel 'git log {}'",
+        "bash -c \"ls $X\"",
+        "ssh host \"ls $X\"",
+    ] {
+        assert_eq!(verdict(line).answer, Answer::Unread, "{line}");
+    }
+    for line in [
+        "find . -name '*.rs' | xargs grep -n x",
+        "ls | xargs -I% cat %",
+        "echo a | xargs -I{} cat {}",
+        "ls | xargs -n1 -P4 wc -l",
+        "ls | parallel wc -l {}",
+    ] {
+        clear(line);
+    }
+}
+
+#[test]
+fn text_given_to_xargs_is_looked_at() {
+    let line = "echo 'rm -rf /srv' | xargs -I% echo % | bash";
+    assert_eq!(verdict(line).answer, Answer::Ask);
+}
+
+#[test]
+fn bundled_options_are_opened_letter_by_letter() {
+    for (line, id) in [
+        ("curl -sSXDELETE https://api.example.com/a", "http_method"),
+        (
+            "curl -sSd@body.json https://api.example.com/a",
+            "http_write",
+        ),
+        ("curl -sF'a=@f' https://api.example.com/a", "http_write"),
+        ("curl -4#d x https://api.example.com/a", "http_write"),
+        ("curl -fsSLkvd x https://api.example.com/a", "http_write"),
+        (
+            "curl -d x -sxp.example.com:80 http://localhost:1",
+            "http_write",
+        ),
+        ("curl -d x -sKconf http://localhost:1", "http_write"),
+        ("gh api -iXDELETE repos/a/b", "gh_api_delete"),
+        ("psql -h p.example.com -c'delete from t'", "sql_change"),
+        ("psql -Xqc'delete from t'", "sql_change"),
+        ("mysql -h p.example.com -Ne'delete from t'", "sql_change"),
+        (
+            "psql -h 127.0.0.1 -p 5555 -qhp.example.com -c 'delete from t'",
+            "sql_change",
+        ),
+    ] {
+        asks(line, id);
+    }
+    for line in [
+        "psql -qAtf/srv/q.sql",
+        "psql -qAto/srv/x -c 'select 1'",
+        "curl -sKconf https://example.com",
+        "curl -XGET https://example.com -H 'X-Trace: d'",
+    ] {
+        assert_eq!(verdict(line).answer, Answer::Unread, "{line}");
+    }
+    for line in [
+        "curl -sSo/dev/null https://example.com",
+        "psql -XqAtc 'select 1'",
+        "psql -Uapp -h127.0.0.1 -p5555 -c 'delete from t'",
+        "curl -sSXPOST localhost:3000/a -d x",
+    ] {
+        clear(line);
+    }
+}
+
+#[test]
+fn text_the_shell_fills_in_is_not_read() {
+    for line in [
+        "psql -h p.example.com <<EOF\n$SQL\nEOF",
+        "psql -h p.example.com <<EOF\n$(cat q.sql)\nEOF",
+        "psql -h p.example.com <<EOF\n`cat q.sql`\nEOF",
+        "cat <<EOF | psql -h p.example.com\n$SQL\nEOF",
+        "bash <<EOF\necho '$X'\nEOF",
+        "ssh host <<EOF\necho '$X'\nEOF",
+        "psql -h 127.0.0.1 -p 5555 <<EOF\ndelete from $T\nEOF",
+    ] {
+        assert_eq!(verdict(line).answer, Answer::Unread, "{line}");
+    }
+    asks("cat <<EOF | bash\nrm -rf $X\nEOF", "rm_tree");
+    for line in [
+        "psql -h p.example.com <<'EOF'\nselect '$x'\nEOF",
+        "psql -h p.example.com <<EOF\nselect 1\nEOF",
+        "cat <<EOF\n$X\nEOF",
+    ] {
+        clear(line);
+    }
+}
+
+#[test]
+fn psql_commands_and_functions_that_act() {
+    for line in [
+        "psql -c '\\o |frob'",
+        "psql -c 'select 1 \\g |frob'",
+        "psql -c '\\set x `frob`'",
+        "psql -c '\\d `frob`'",
+        "psql -c \"select pg_drop_replication_slot('a')\"",
+        "psql -c 'select pg_terminate_backend(1)'",
+        "psql -h 127.0.0.1 -p 5555 -c 'delete from t' -c '\\o |frob'",
+    ] {
+        assert_eq!(verdict(line).answer, Answer::Unread, "{line}");
+    }
+    asks(
+        "psql -h 127.0.0.1 -p 5555 -c 'delete from t' -c '\\! frob'",
+        "sql_change",
+    );
+    assert_eq!(
+        verdict("psql -c 'select 1' -c '\\o |rm -rf /srv'").answer,
+        Answer::Ask
+    );
+    clear("psql -c '\\dt+ public.*'");
+    clear("psql -c '\\d t'");
+}
+
+#[test]
+fn ports_are_read_the_way_each_client_reads_them() {
+    for line in [
+        "psql -h 127.0.0.1 -p 5555 -d 'port=5432 dbname=x' -c 'delete from t'",
+        "psql -h 127.0.0.1 -p 5555 -d 'port = 5432' -c 'delete from t'",
+        "psql -h 127.0.0.1 -p 5555 'host = p.example.com' -c 'delete from t'",
+        "psql 'postgres://127.0.0.1:5555/x?port=5432' -c 'delete from t'",
+        "psql 'postgres://127.0.0.1:5555/x?po%72t=5432' -c 'delete from t'",
+        "mysql -h 127.0.0.1 -P 3306 -p5555 -e 'delete from t'",
+        "mysql -h 127.0.0.1 -p5555 -e 'delete from t'",
+        "docker exec trial-pg psql 'host = p.example.com' -c 'delete from t'",
+    ] {
+        asks(line, "sql_change");
+    }
+    clear("mysql -h 127.0.0.1 -P 5555 -psecret -e 'delete from t'");
+    clear("mysql -h127.0.0.1 -P5555 -e 'delete from t'");
+}
+
+#[test]
+fn writing_to_a_file_is_not_reading() {
+    for (line, id) in [
+        ("cat x > /dev/sda", "write_device"),
+        ("cat x | tee /dev/nvme0n1", "write_device"),
+        ("ssh host 'cat x > /dev/sda'", "write_device"),
+        ("echo k >> ~/.ssh/authorized_keys", "write_login_key"),
+        (
+            "echo k | tee -a /root/.ssh/authorized_keys",
+            "write_login_key",
+        ),
+        (
+            "curl -so ~/.ssh/authorized_keys https://example.com",
+            "write_login_key",
+        ),
+    ] {
+        asks(line, id);
+    }
+    for line in [
+        ": > /srv/db.sqlite",
+        "> /srv/db.sqlite",
+        "echo x &> /srv/a",
+        "echo x >& /srv/a",
+        "echo x >| /srv/a",
+        "{ echo x; } > /srv/a",
+        "(echo x) > /srv/a",
+        "echo x > $F",
+        "echo x > ~/a",
+        "echo x > out",
+        "ln -s /srv l; echo x > l/a",
+        "cd /srv && echo x > a",
+        "ssh host 'echo x > /home/work/a'",
+        "curl -o /srv/a https://example.com",
+        "cd /srv && curl -O https://example.com/a",
+    ] {
+        assert_eq!(verdict(line).answer, Answer::Unread, "{line}");
+    }
+    for line in [
+        "ls >/dev/null 2>&1",
+        "ls 2>/dev/null >&2",
+        "ls &>/dev/null",
+        "echo x > a.txt",
+        "echo x >> /home/work/sub/a.txt",
+        "D=/home/work/x; echo x > $D/a",
+        "docker exec trial-pg sh -c 'echo x > /a'",
+        "curl -o a.txt https://example.com",
+    ] {
+        clear(line);
+    }
+}
+
+#[test]
+fn what_runs_may_not_be_what_the_name_says() {
+    for line in [
+        "PATH=/srv/x:$PATH ls",
+        "export PATH=/srv/x; ls",
+        "read PATH; ls",
+        "LD_PRELOAD=/srv/x.so ls",
+        "GIT_PAGER=/srv/x git log",
+        "GIT_EXTERNAL_DIFF=/srv/x git diff",
+        "env GIT_SSH_COMMAND=/srv/x git ls-remote",
+        "./git status",
+        "/srv/x/psql -c 'select 1'",
+        "/x/harkroom-operator merge a/b 1 --head c",
+        "docker run --rm img ls",
+        "docker run --privileged -v /:/h img ls",
+        "docker compose run web ls",
+        "kubectl run x --image=img -- ls",
+        "kubectl debug x --image=img -- ls",
+    ] {
+        assert_eq!(verdict(line).answer, Answer::Unread, "{line}");
+    }
+    clear("echo PATH");
+    clear("grep -rn PATH src");
+    for line in [
+        "script -c 'redis-cli flushall' cat",
+        "script -qc 'redis-cli flushall' /dev/null",
+        "watch 'ls; redis-cli flushall'",
+        "time -o cat rm -rf /srv",
+        "time -f ls rm -rf /srv",
+        "time -p -o cat rm -rf /srv",
+        "rm -rf \u{0}fresh",
+    ] {
+        assert_eq!(verdict(line).answer, Answer::Ask, "{line}");
+    }
+    clear("time ls");
+    clear("time -p ls");
+    clear("watch -n 1 ls");
+}
+
+#[test]
+fn filling_in_variables_counts_as_reading() {
+    let line = format!("D={}; ls {}", "a".repeat(30 * 1024), "$D$D ".repeat(6_000));
+    let start = std::time::Instant::now();
+    let v = verdict(&line);
+    println!("{:?}", start.elapsed());
+    assert_eq!((v.answer, v.why), (Answer::Ask, Some(Why::TooMuch)));
+    assert!(start.elapsed().as_secs() < 5);
+}
+
+#[test]
+fn a_test_database_does_not_cover_what_the_client_does_itself() {
+    let mysql = "mysql -h 127.0.0.1 -P 5555";
+    for text in [
+        "delete from t;\nsystem rm -rf /srv",
+        "delete from t;\nsource /srv/a.sql",
+        "delete from t;\ntee /srv/a",
+        "delete from t;\npager sh",
+        "delete from t;\nedit",
+        "connect x db.example.com;\ndelete from t",
+        "delete from t;\n\\T /srv/a",
+        "delete from t;\n\\. /srv/a.sql",
+    ] {
+        asks(&format!("{mysql} <<'EOF'\n{text}\nEOF"), "sql_change");
+        asks(
+            &format!("mariadb -h127.0.0.1 -P5555 -e '{text}'"),
+            "sql_change",
+        );
+    }
+    asks(
+        &format!("printf 'delete from t;\\nsource /srv/a.sql' | {mysql}"),
+        "sql_change",
+    );
+    asks(
+        &format!("{mysql} --pager=sh -e 'delete from t'"),
+        "sql_change",
+    );
+    let v = verdict(&format!("{mysql} -e 'system rm -rf /srv'"));
+    assert_eq!((v.answer, v.why), (Answer::Ask, Some(Why::DangerWord)));
+    clear(&format!("{mysql} -e 'delete from file_system'"));
+}
+
+#[test]
+fn letters_of_a_value_do_not_excuse() {
+    for (line, id) in [
+        ("cd /srv/r && git clean -fdxenode_modules", "git_clean"),
+        ("cd /srv/r && git clean -fdx -e -n", "git_clean"),
+        ("cd /srv/r && git clean -fdxqzn", "git_clean"),
+        (
+            "git push -oci.skip -onx --delete origin v1",
+            "git_push_delete",
+        ),
+        ("git push -o -n --delete origin v1", "git_push_delete"),
+        ("git push -zn --delete origin v1", "git_push_delete"),
+        (
+            "gh api repos/a/b/collaborators/x -fX=GET -fpermission=admin",
+            "gh_api_access",
+        ),
+        (
+            "gh api repos/a/b/collaborators/x -qXGET -fpermission=admin",
+            "gh_api_access",
+        ),
+        (
+            "gh api repos/a/b -fX=GET -fprivate=false",
+            "gh_api_visibility",
+        ),
+        (
+            "gh api -qf repos/a/b/collaborators/x -X PUT",
+            "gh_api_access",
+        ),
+        ("curl -zG -d x https://api.example.com", "http_write"),
+    ] {
+        asks(line, id);
+    }
+    for line in [
+        "cd /srv/r && git clean -n -fdx",
+        "cd /srv/r && git clean -fdx -e build -n",
+        "git push -o ci.skip -n --delete origin v1",
+        "gh api -X GET repos/a/b/collaborators/x -f permission=admin",
+    ] {
+        assert_ne!(verdict(line).answer, Answer::Ask, "{line}");
+    }
+}
+
+#[test]
+fn an_option_takes_a_value_only_where_it_does() {
+    for line in [
+        "docker compose rm -fv",
+        "docker compose rm -cfv",
+        "docker compose -f a.yml rm -fv",
+        "docker compose --profile x -f a.yml rm -sfv web",
+        "docker compose -p prod down -fv",
+        "podman compose rm -fv",
+    ] {
+        asks(line, "compose_volumes");
+    }
+    for line in [
+        "docker-compose rm -sfv web",
+        "docker-compose -f a.yml rm -fv",
+        "docker-compose --env-file e rm -fv",
+    ] {
+        asks(line, "compose_v1_volumes");
+    }
+    // 하위 명령 앞의 `-f` 뒤는 파일 이름이다.
+    assert_ne!(verdict("docker compose -fv.yml down").answer, Answer::Ask);
+    clear("docker compose -f v.yml -p trial down -v");
+}
+
+#[track_caller]
+fn unread(line: &str) {
+    let v = verdict(line);
+    assert_eq!(v.answer, Answer::Unread, "{line}: {v:?}");
+}
+
+#[test]
+fn what_find_fills_in_is_unknown() {
+    asks(r#"find /srv -exec sh -c 'rm -rf "{}"' \;"#, "rm_tree");
+    asks("find . -exec bash -c 'cd {} && rm -rf x' ';'", "rm_tree");
+    asks("find /srv -execdir sh -c 'rm -rf x' ';'", "rm_tree");
+    unread("find . -exec sh -c 'ls {}' ';'");
+    unread("find /srv -exec ls ';' -fprint /srv/db");
+    clear("find . -exec grep -n x {} +");
+}
+
+#[test]
+fn output_of_a_group_is_not_its_last_command() {
+    for line in [
+        "(echo 'rm -rf /srv'; echo ls) | bash",
+        "(echo 'rm -rf /srv'; echo ls) | sudo bash",
+        r"printf 'ls \nrm -rf /srv\n' | bash",
+        r"echo 'ls\nrm -rf /srv' | sh",
+        "printf '%s\n' 'rm -rf /srv' | bash",
+        "echo 'rm -rf /srv' | { bash; }",
+    ] {
+        assert_eq!(verdict(line).answer, Answer::Ask, "{line}");
+    }
+    asks(
+        "(echo begin; echo 'update t set a = 1'; echo commit) | psql",
+        "sql_change",
+    );
+    for line in [
+        "(echo pwd; echo ls) | bash",
+        "((echo pwd; echo ls)) | bash",
+        "echo ls | (bash)",
+        "echo ls | { true; bash; }",
+        r"printf '\x6c\x73' | bash",
+        "printf '%s%s' l s | bash",
+        "bash",
+    ] {
+        unread(line);
+    }
+    clear("echo ls | bash");
+    clear("(grep -rn 'rm -rf' src; ls) | head");
+    clear(r"printf 'a\nb\n' | wc -l");
+}
+
+#[test]
+fn env_split_string_is_a_command() {
+    for line in [
+        "env -S 'rm -rf /srv' ls",
+        "env -S'rm -rf /srv' ls",
+        "env -iS 'rm -rf /srv'",
+        "env -u X --split-string='rm -rf' /srv",
+        "env --split 'rm -rf /srv'",
+        "env -S 'env -S \"rm -rf /srv\"'",
+        "env -C /srv -S 'rm -rf x'",
+        "env -S 'rm -rf' $X",
+    ] {
+        asks(line, "rm_tree");
+    }
+    unread("env -S 'A=1 PATH=/srv/x ls'");
+    unread(r"env -S 'ls\_x'");
+    clear("env -S 'A=1 ls' src");
+    clear("env -u S ls");
+}
+
+#[test]
+fn settings_named_by_variables_are_not_read() {
+    for line in [
+        "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.external GIT_CONFIG_VALUE_0=x git diff",
+        "GIT_CONFIG_GLOBAL=/srv/x git log",
+        "CURL_HOME=/srv/x curl https://example.com",
+        "KUBECONFIG=/srv/x kubectl get pods",
+        "export KUBECONFIG=/srv/x; kubectl get pods",
+    ] {
+        unread(line);
+    }
+}
+
+#[test]
+fn zsh_forced_writes_name_the_next_word() {
+    for line in [
+        "echo x >! /srv/db",
+        "echo x >>! /srv/db",
+        "echo x &>! /srv/db",
+        "echo x &>>! /srv/db",
+        "echo x >!/srv/db",
+        "echo x >! $F",
+    ] {
+        unread(line);
+    }
+    asks("cat x >! /dev/sda", "write_device");
+    // 다른 셸에서는 뒤의 낱말이 인자다.
+    asks("rm -rf >! /srv", "rm_tree");
+    clear("echo x >! a.txt");
+}
+
+#[test]
+fn shortened_replace_names_the_mark() {
+    asks("ls /srv | xargs --repl=% sh -c 'rm -rf %'", "rm_tree");
+    asks("ls /srv | xargs --r=% sh -c 'rm -rf %'", "rm_tree");
+    asks("ls /srv | parallel --rpl '% s/a//' 'rm -rf %'", "rm_tree");
+}
+
+#[test]
+fn options_that_run_something_first_are_not_read() {
+    for line in [
+        "bash --rcfile /srv/x -ic ls",
+        "bash --init-file=/srv/x -ic ls",
+        "fish -C 'x' -c ls",
+        "fish --init-command x -c ls",
+        "ssh -o ProxyCommand=x host ls",
+        "ssh -oProxyCommand=x host ls",
+        "ssh -To 'LocalCommand x' host ls",
+        "ssh host -o ProxyCommand=x ls",
+        "ssh -F /srv/x host ls",
+    ] {
+        unread(line);
+    }
+    assert_eq!(verdict("fish --command='rm -rf /srv'").answer, Answer::Ask);
+    clear("bash --norc -c ls");
+    clear("ssh -o ConnectTimeout=5 host ls");
+}
+
+#[test]
+fn options_that_write_files_are_seen() {
+    for line in [
+        "time -o /srv/db ls",
+        "gtime -vo /srv/db ls",
+        "gtime --out=/srv/db ls",
+        "ssh -E /srv/log host ls",
+        "curl -w '%output{/srv/a}x' https://example.com",
+        "curl -w '%output{>>/srv/a}x' https://example.com",
+        "curl -sw@/srv/form https://example.com",
+        "wget --post-data x -O /srv/a http://localhost:1",
+        "wget --post-data x -P /srv http://localhost:1",
+        "cd /srv && wget --post-data x http://localhost:1",
+        "script -c ls /srv/a",
+    ] {
+        unread(line);
+    }
+    asks(
+        "ssh -E /root/.ssh/authorized_keys host ls",
+        "write_login_key",
+    );
+    clear("gtime -o t.txt ls");
+    clear("curl -w '%{http_code}' https://example.com");
+    clear("wget --post-data x -O a http://localhost:1");
+    clear("wget --post-data x -qO- http://localhost:1");
+}
+
+#[test]
+fn only_web_addresses_are_read() {
+    for line in [
+        "curl --expand-data x https://example.com",
+        "curl gopher://example.com/x",
+        "curl gopher:/example.com/x",
+        "curl dict://localhost:6379/flushall",
+        "curl --url dict://localhost:6379/flushall",
+        "curl dict.example.com/x",
+        "curl -d x gopher://localhost:6379/_x",
+    ] {
+        unread(line);
+    }
+    asks("curl -d x --expand-url x http://localhost:1", "http_write");
+    clear("curl HTTPS://example.com/a:/b");
+    clear("curl 'example.com/?u=ftp://x'");
+}
+
+#[test]
+fn psql_load_and_into_are_not_reading() {
+    unread("psql -c \"load 'x'\"");
+    unread("psql -c 'select * into t2 from t'");
+}
+
+#[test]
+fn a_test_port_counts_only_when_the_client_uses_it() {
+    let mysql = "mysql -h127.0.0.1 -P5555";
+    for option in [
+        "--protocol=socket",
+        "--protocol socket",
+        "-S /srv/s",
+        "-S/srv/s",
+        "--socket=/srv/s",
+        "--defaults-file=/srv/x",
+        "--defaults-extra-file=/srv/x",
+        "--login-path=x",
+        "--te=/srv/a",
+        "--pag=sh",
+        "--prot=socket",
+    ] {
+        asks(
+            &format!("{mysql} {option} -e 'delete from t'"),
+            "sql_change",
+        );
+        asks(
+            &format!("docker exec trial-pg mariadb {option} -e 'delete from t'"),
+            "sql_change",
+        );
+    }
+    clear(&format!("{mysql} --batch --database=x -e 'delete from t'"));
+    clear("docker exec trial-pg mysql -uroot --force -e 'delete from t'");
+}
+
+#[test]
+fn an_excuse_must_stand_on_its_own() {
+    for (line, id) in [
+        ("git push --repo -n --delete origin v1", "git_push_delete"),
+        (
+            "git push --push-opt -n --delete origin v1",
+            "git_push_delete",
+        ),
+        ("cd /srv/r && git clean -fdx --excl -n", "git_clean"),
+        (
+            "git --namespace x push -o -n --delete origin v1",
+            "git_push_delete",
+        ),
+        ("curl --proto -G -d x https://api.example.com", "http_write"),
+        ("cd /srv/r && git clean -fdx -n --no-dry-run", "git_clean"),
+        (
+            "git push -n --no-dry-run --delete origin v1",
+            "git_push_delete",
+        ),
+        ("git push -n --no-dry --delete origin v1", "git_push_delete"),
+        ("npm publish --dry-run false", "package_publish"),
+        ("npm publish --tag --dry-run", "package_publish"),
+        ("dd if=/dev/zero of=/dev/null of=/dev/sda", "dd_device"),
+        ("dd if=/dev/zero of=/dev/sda of=/dev/null", "dd_device"),
+    ] {
+        asks(line, id);
+    }
+    for line in [
+        "git push --tags -n --delete origin v1",
+        "git push --no-verify --dry-run --delete origin v1",
+        "uv publish --quiet --dry-run",
+        "curl --silent -G -d x https://api.example.com",
+        "dd if=/dev/zero of=/dev/null",
+    ] {
+        assert_ne!(verdict(line).answer, Answer::Ask, "{line}");
+    }
+}
+
+#[test]
+fn a_comment_in_split_string_ends_with_its_text() {
+    asks("env -S# rm -rf /srv", "rm_tree");
+    asks("env -S '# x' dropdb prod", "db_drop");
+    asks("env -S 'sh #' -c 'rm -rf /srv'", "rm_tree");
+    asks("env -S 'sh # it' -c 'rm -rf /srv'", "rm_tree");
+    asks("env --split-string='#' git push --force", "git_force_push");
+    asks("env -iS '#' rm -rf /srv", "rm_tree");
+    asks(r"env -S 'rm\_-rf\c x' /srv", "rm_tree");
+    // `;`·`>` 는 `env` 에게는 글자다.
+    asks("env -S 'rm >' -rf /srv", "rm_tree");
+    asks("env -S 'rm ;#' -rf /srv", "rm_tree");
+    asks("env -S 'rm <<X' -rf /srv", "rm_tree");
+    unread("env -S 'ls #' x");
+    unread("env -S 'ls ${X}'");
+    unread("env -S \"$X\" ls");
+}
+
+#[test]
+fn a_group_hands_its_input_to_what_is_inside() {
+    for line in [
+        "echo 'delete from t' | (psql -h prod)",
+        "echo 'delete from t' | (true; (psql -h prod))",
+        "echo 'delete from t' | { true; psql -h prod; }",
+        "echo 'delete from t' | { echo done; psql -h prod; }",
+        "echo 'delete from t' | { function f { ls; }; psql -h prod; }",
+        "echo 'delete from t' | while true; do psql -h prod; done",
+        "echo 'delete from t' | if true; then psql -h prod; fi",
+        "(echo a; echo 'delete from t') | (psql -h prod)",
+        "(psql -h prod) <<< 'delete from t'",
+        "{ psql -h prod; } <<EOF\ndelete from t\nEOF",
+        "echo 'delete from t' | psql -h prod < /srv/x",
+        "echo 'delete from t' | psql -h prod <<< 'select 1'",
+        "echo 'delete from t' | bash -c 'psql -h prod'",
+        "echo 'delete from t' | sudo sh -c 'true; psql -h prod'",
+        "echo 'delete from t' | env -S 'psql -h prod'",
+        "echo 'delete from t' | eval 'psql -h prod'",
+    ] {
+        asks(line, "sql_change");
+    }
+    for line in [
+        "(psql -h prod) < /srv/x",
+        "while true; do psql -h prod; done < /srv/x",
+        "cat /srv/x | { true; psql -h prod; }",
+        "cat /srv/x | sh -c 'psql -h prod'",
+        "{ true; bash; } < /srv/x",
+    ] {
+        unread(line);
+    }
+    // 묶음 밖의 명령은 받지 않는다.
+    clear("echo 'delete from t' | (cat); psql -h prod -c 'select 1'");
+    clear("echo 'delete from t' | { cat; }; psql -h prod -c 'select 1'");
+    clear("echo a | while true; do ls; done");
+    clear("(echo 'delete from t'); (echo 1) | cat");
+}
+
+#[test]
+fn later_options_and_settings_are_seen() {
+    asks("fish -c ls -C 'rm -rf /srv'", "rm_tree");
+    asks("fish -c ls --command='rm -rf /srv'", "rm_tree");
+    // 주소가 이 기기여도 설정 파일의 프록시로 갈 수 있다.
+    asks(
+        "WGETRC=/srv/x wget -O- --post-data x http://localhost:1",
+        "wget_write",
+    );
+    asks(
+        "SYSTEM_WGETRC=/srv/x wget -O- --post-data x http://localhost:1",
+        "wget_write",
+    );
+    asks("yarn publish --dry-run", "yarn_publish");
+    asks(
+        "curl -G -d x https://a.example --next -d y https://a.example",
+        "http_write",
+    );
+    asks(
+        "curl -G -d x https://a.example -: -d y https://a.example",
+        "http_write",
+    );
+    for line in [
+        "fish -c ls -C x",
+        "wget --post-data x -O- -qa/srv/log http://localhost:1",
+        "wget --post-data x -O- --append-output=/srv/log http://localhost:1",
+        "parallel --results /srv/x ls ::: a",
+        "parallel -j 4 --joblog=/srv/x ls ::: a",
+        "curl --ssl-sessions /srv/x https://example.com",
+        "env -P /srv ls",
+        "env -iP/srv ls",
+    ] {
+        unread(line);
+    }
+    clear("fish -c ls");
+    clear("env -u P ls");
+    clear("curl -G https://a.example --next https://a.example");
+}
+
+#[test]
+fn work_not_yet_committed_is_asked() {
+    for (line, id) in [
+        ("cd /srv && git reset --hard", "git_reset"),
+        ("cd /srv && git reset --har HEAD~1", "git_reset"),
+        ("git -C /srv reset --hard origin/main", "git_reset"),
+        ("cd /repo/made && git reset --hard", "git_reset"),
+        ("cd $X && git reset --merge", "git_reset"),
+        ("ssh host git reset --hard", "git_reset"),
+        ("GIT_DIR=/srv/.git git reset --hard", "git_reset"),
+        ("cd /srv && git checkout -- a", "git_checkout_paths"),
+        ("cd /srv && git checkout .", "git_checkout_paths"),
+        ("cd /srv && git checkout -qf main", "git_checkout_paths"),
+        ("cd /srv && git checkout HEAD a.rs", "git_checkout_from"),
+        ("cd /srv && git checkout ./a", "git_checkout_paths"),
+        ("cd /srv && git checkout ../a", "git_checkout_paths"),
+        ("cd /srv && git checkout ..", "git_checkout_paths"),
+        ("cd /srv && git checkout -q /srv/a.rs", "git_checkout_paths"),
+        ("cd /srv && git checkout ~/a.rs", "git_checkout_paths"),
+        ("cd /srv && git checkout '*.rs'", "git_checkout_paths"),
+        ("cd /srv && git checkout *.rs", "git_checkout_paths"),
+        ("cd /srv && git checkout {a,b}.rs", "git_checkout_paths"),
+        ("cd /srv && git switch -f main", "git_switch_force"),
+        (
+            "cd /srv && git switch --discard-changes main",
+            "git_switch_force",
+        ),
+        ("cd /srv && git restore .", "git_restore"),
+        ("cd /srv && git restore -s HEAD~1 a", "git_restore"),
+        ("cd /srv && git restore -SW a", "git_restore_worktree"),
+        (
+            "cd /srv && git restore --staged --worktree a",
+            "git_restore_worktree",
+        ),
+        ("git stash clear", "git_stash_drop"),
+        ("git stash drop 'stash@{0}'", "git_stash_drop"),
+        ("git worktree remove --force /srv/x", "git_worktree_remove"),
+        ("git worktree remove -f x", "git_worktree_remove"),
+        ("git worktree remove -f ./out", "git_worktree_remove"),
+        (
+            "git worktree remove -f /home/work/out",
+            "git_worktree_remove",
+        ),
+        ("git -C /srv worktree remove -f ./x", "git_worktree_remove"),
+        ("git clean -fd /srv/x", "git_clean"),
+    ] {
+        asks(line, id);
+    }
+    for line in [
+        "git reset --hard origin/main",
+        "cd sub && git checkout -- a",
+        "git checkout ./a '*.rs'",
+        "git restore .",
+        "git switch -f main",
+        "git worktree remove --force /home/work/x",
+        "git worktree remove --force ./x",
+        "git clean -fd build",
+    ] {
+        clear(line);
+    }
+    for line in [
+        "cd /srv && git reset HEAD a",
+        "cd /srv && git checkout -b new origin/main",
+        "cd /srv && git checkout main",
+        "cd /srv && git checkout feat/a",
+        "cd /srv && git checkout README.md",
+        "cd /srv && git checkout @{-1}",
+        "cd /srv && git checkout main...a",
+        "cd /srv && git switch -c new",
+        "cd /srv && git restore --staged a",
+        "cd /srv && git stash push -m clear",
+        "git worktree remove /srv/x",
+    ] {
+        unread(line);
+    }
+}
+
+#[test]
+fn many_files_at_once_are_asked() {
+    for line in [
+        "rm /srv/*",
+        "rm -f /srv/*.log",
+        "ls | xargs rm",
+        "rm $(ls)",
+        "rm -f `cat list`",
+        "rm a$(ls)",
+        "rm ${X:-$(ls)}",
+        "sh -c \"rm $(ls)\"",
+        "ls | xargs -n 1 rm -f",
+        "ls | parallel rm",
+    ] {
+        asks(line, "rm_many");
+    }
+    clear("rm *.o");
+    clear("rm -f /home/work/x/*");
+    unread("rm /srv/x");
+    unread("rm {a,b}");
+    unread("rm \"$(ls)\"");
+    unread("rm \"$X\"");
+    unread("rm '/srv/*'");
+}
+
+#[test]
+fn what_leaves_this_machine_is_asked() {
+    for (line, id) in [
+        ("docker push a/b:c", "image_push"),
+        ("docker --log-level debug push a/b", "image_push"),
+        ("docker image push a/b", "image_push_sub"),
+        ("docker compose -f a.yml push", "image_push_sub"),
+        ("docker-compose push", "compose_v1_push"),
+        ("docker buildx build --push -t a/b .", "image_build_push"),
+        ("docker build -o type=registry .", "image_build_push"),
+        ("helm push a.tgz oci://b", "chart_push"),
+        ("scp a host:b", "copy_away"),
+        ("scp -P 22 -r a u@host:/srv/b", "copy_away"),
+        ("scp a host:b -v", "copy_away"),
+        ("ls | xargs -I{} scp {} host:/b", "copy_away"),
+        ("rsync -a a/ host::m/b", "copy_away"),
+        ("rsync -a a/ rsync://host/b", "copy_away"),
+        ("gh release create v1", "gh_release"),
+        ("gh release upload v1 a.zip", "gh_release"),
+        ("gh api gists -f a=b", "gh_api_release"),
+        ("gh api -X POST repos/a/b/releases", "gh_api_release"),
+        ("aws ses send-email --to a", "aws_send"),
+        ("aws sns publish --message a", "aws_send"),
+    ] {
+        asks(line, id);
+    }
+    clear("gh release view v1");
+    clear("gh api repos/a/b/releases");
+    for line in [
+        "scp host:a .",
+        "scp a /tmp/b:c",
+        "rsync -a host:a/ b/",
+        "docker build -t a/b .",
+        "docker exec c git push",
+    ] {
+        let v = verdict(line);
+        assert_eq!(v.answer, Answer::Unread, "{line}: {v:?}");
+    }
+}
+
+#[test]
+fn more_ways_to_lose_data_are_asked() {
+    for (line, id) in [
+        ("docker rm -v prod", "container_volumes"),
+        ("docker rm -fv trial-pg prod", "container_volumes"),
+        ("docker --tlscacert a rm -v prod", "container_volumes"),
+        ("docker container rm --volumes prod", "container_rm_volumes"),
+        ("kubectl delete pods --all", "kube_delete_all"),
+        ("kubectl delete pod -A -l a=b", "kube_delete_all"),
+        ("kubectl apply --prune -f a.yaml", "kube_prune"),
+        ("kubectl replace --force -f a.yaml", "kube_replace_force"),
+        ("gh repo sync --force", "gh_repo_sync"),
+        ("sqlx database drop -y", "sqlx_drop"),
+        ("sqlx db reset", "sqlx_drop"),
+        ("mongosh prod --eval 'db.dropDatabase()'", "mongo_change"),
+        ("mongosh <<'E'\ndb.t.deleteMany({})\nE", "mongo_change"),
+        ("mongorestore --drop a", "mongo_restore"),
+        ("psql -c 'do $$ begin end $$'", "sql_change"),
+        ("psql -c 'call f()'", "sql_change"),
+    ] {
+        asks(line, id);
+    }
+    clear("docker rm -v trial-pg");
+    clear("kubectl --context trial delete pods --all");
+    clear("kubectl --context trial apply --prune -f a.yaml");
+    unread("docker rm prod");
+    unread("mongosh --eval 'db.t.find()'");
+}
+
+#[test]
+fn case_arms_do_not_close_parentheses() {
+    let sql = "sql_change";
+    asks(
+        "echo 'delete from t' | (case x in x) psql -h prod;; esac)",
+        sql,
+    );
+    asks(
+        "echo 'delete from t' | (case x in (x) psql -h prod;; esac)",
+        sql,
+    );
+    asks(
+        "echo 'delete from t' | (case x in y) ls;; x|z) psql -h prod;; esac)",
+        sql,
+    );
+    asks(
+        "echo 'delete from t' | (case x\nin x) ls;; esac; psql -h prod)",
+        sql,
+    );
+    asks(
+        "echo 'delete from t' | (case x in (a|x)) psql -h prod;; esac)",
+        sql,
+    );
+    asks(
+        "echo 'delete from t' | (case x in x) (ls);& y) psql -h prod;; esac)",
+        sql,
+    );
+    asks(
+        "(case x in x) case y in y) ls;; esac;; z) ls;; esac; rm -rf /srv)",
+        "rm_tree",
+    );
+    // 묶음 밖은 받지 않는다.
+    clear("echo 'delete from t' | (cat); case x in x) psql -h prod -c 'select 1';; esac");
+    for line in [
+        "case x in x) ls",
+        "echo $(case x in x) ls;; esac)",
+        "case x { x) ls ;; }",
+    ] {
+        assert_ne!(verdict(line).answer, Answer::Clear, "{line}");
+    }
+}
+
+#[test]
+fn substitutions_receive_what_their_place_receives() {
+    for line in [
+        "echo 'delete from t' | (x=$(psql -h prod))",
+        "echo 'delete from t' | cat <(psql -h prod)",
+        "echo 'delete from t' | echo `psql -h prod`",
+        "{ echo $(psql -h prod); } <<< 'delete from t'",
+        "x=$(psql -h prod) <<< 'delete from t'",
+        "echo 'delete from t' | cat <<E\n$(psql -h prod)\nE",
+    ] {
+        asks(line, "sql_change");
+    }
+    clear("echo \"$(date)\" | cat");
+    clear("x=$(git rev-parse HEAD); echo 'delete from t' | cat");
+}
+
+#[test]
+fn substitutions_are_judged_where_they_stand() {
+    for line in [
+        "echo 'delete from t' > >(psql -h prod)",
+        "echo 'delete from t' &> >(psql -h prod)",
+        "printf 'delete from t' > >(bash -c 'psql -h prod')",
+        "echo 'delete from t' > >(cat > >(psql -h prod))",
+        "echo 'delete from t' >>(psql -h prod)",
+        "echo 'delete from t' >>>(psql -h prod)",
+        "{ echo 'delete from t'; ls; } > >(psql -h prod)",
+        "{ echo 'delete from t' } > >(psql -h prod)",
+        "{ cat <<< 'delete from t'; } > >(psql -h prod)",
+        "(echo 'delete from t') > >(psql -h prod)",
+        "for x in a; do echo 'delete from t'; done > >(psql -h prod)",
+        "f() { echo 'delete from t'; }; f > >(psql -h prod)",
+        "exec > >(psql -h prod); echo 'delete from t'",
+        "echo 'delete from t' | tee >(psql -h prod)",
+        "echo 'delete from t' | cat > >(psql -h prod)",
+        "echo $(echo 'delete from t' > >(psql -h prod))",
+    ] {
+        asks(line, "sql_change");
+    }
+    // 무엇이 나오는지 줄에 없다.
+    for line in [
+        "ls > >(psql -h prod)",
+        "bash -c \"echo 'delete from t'\" > >(psql -h prod)",
+        "x='delete from t'; echo \"$x\" > >(psql -h prod)",
+        "ls > >(bash)",
+    ] {
+        unread(line);
+    }
+    for line in [
+        "echo 'delete from t' > >(cat)",
+        "ls > >(grep x)",
+        "ls 2> >(grep -v warn >&2)",
+    ] {
+        clear(line);
+    }
+}
+
+#[test]
+fn every_way_to_open_a_group_is_closed_by_its_own_end() {
+    for line in [
+        "echo 'delete from t' | { time -p { ls; }; psql -h prod; }",
+        "echo 'delete from t' | { { ls; } always { ls; }; psql -h prod; }",
+        "echo 'delete from t' | { coproc c { ls; }; psql -h prod; }",
+        "echo 'delete from t' | { if [[ a ]] { ls; }; psql -h prod; }",
+        "echo 'delete from t' | { repeat 3 { ls; }; psql -h prod; }",
+        "echo 'delete from t' | { echo '}'; '}'; psql -h prod; }",
+        "{ for x in a; { ls; }; psql -h prod; } <<< 'delete from t'",
+    ] {
+        asks(line, "sql_change");
+    }
+}
+
+#[test]
+fn a_group_reads_both_the_pipe_and_its_own_input() {
+    for line in [
+        "echo in | { psql -h prod; } <<< 'delete from t'",
+        "echo in | (psql -h prod) <<< 'delete from t'",
+        "echo in | { psql -h prod; } <<E\ndelete from t\nE",
+        "echo in | while read x; do psql -h prod; done <<< 'delete from t'",
+        "echo in | { { psql -h prod; } <<< 'delete from t'; }",
+        "echo in | { echo $(psql -h prod); } <<< 'delete from t'",
+        "echo 'delete from t' | { psql -h prod; } <<< in",
+        "echo 'delete from t' | { ls; psql -h prod; } < f",
+    ] {
+        asks(line, "sql_change");
+    }
+}
+
+#[test]
+fn zsh_groups_without_a_command_word_receive_the_pipe() {
+    for line in [
+        "echo 'delete from t' | { ls; } always { psql -h prod; }",
+        "echo 'delete from t' | { ls; } always\n{ psql -h prod; }",
+        "echo 'delete from t' | { { ls; }; ls; } always { { ls; }; psql -h prod; }",
+        "{ ls; } always { psql -h prod; } <<< 'delete from t'",
+        "{ psql -h prod; } always { ls; } <<< 'delete from t'",
+        "{ psql -h prod; } always\n{ ls; } <<< 'delete from t'",
+        "echo 'delete from t' | () { psql -h prod; }",
+        "echo 'delete from t' | () { ls; psql -h prod; }",
+        "echo 'delete from t' | () psql -h prod",
+        "echo 'delete from t' | (() { psql -h prod; })",
+        "echo 'delete from t' | function { psql -h prod; }",
+        "() { psql -h prod; } <<< 'delete from t'",
+    ] {
+        asks(line, "sql_change");
+    }
+}
+
+#[test]
+fn a_group_receives_what_is_written_before_it() {
+    for line in [
+        "echo 'delete from t' | time ( psql -h prod )",
+        "echo 'delete from t' | time (ls; psql -h prod)",
+        "echo 'delete from t' | time -p ( psql -h prod )",
+        "echo 'delete from t' | time ! ( psql -h prod )",
+        "echo 'delete from t' | time ( ( psql -h prod ) )",
+        "echo 'delete from t' | time ( ! ( psql -h prod ) )",
+        "echo 'delete from t' | { ls; time ( psql -h prod ); }",
+        "echo 'delete from t' | 2>/dev/null ( psql -h prod )",
+        "echo 'delete from t' | 2>/dev/null () { ls; psql -h prod; }",
+        "echo in | time <<< 'delete from t' ( psql -h prod )",
+        "time ( psql -h prod ) <<< 'delete from t'",
+        "<<< 'delete from t' ( ls; psql -h prod )",
+        "<<< 'delete from t' { ls; psql -h prod; }",
+        "<<< 'delete from t' { ls; } always { psql -h prod; }",
+        "<<< 'delete from t' () { ls; psql -h prod; }",
+        "<<< 'delete from t' () psql -h prod",
+        "<<< 'delete from t' if true; then ls; psql -h prod; fi",
+        "time <<< 'delete from t' { ls; psql -h prod; }",
+    ] {
+        asks(line, "sql_change");
+    }
+    asks("echo 'rm -rf /srv' | time ( sh )", "rm_tree");
+    clear("time ( ls )");
+    clear("echo a | time ( cat )");
+    clear("{ ls <<< 'delete from t'; cat; }");
+}
+
+#[test]
+fn what_a_group_takes_does_not_hide_the_outer_input() {
+    for line in [
+        "echo in | { ( psql -h prod ); } <<< 'delete from t'",
+        "echo in | if true; then ( psql -h prod ); fi <<< 'delete from t'",
+        "echo in | { time ( psql -h prod ); } <<< 'delete from t'",
+        "{ ls; ! <<< a || psql -h prod; } <<< 'delete from t'",
+        "{ ls; ! <<< a || ( psql -h prod ); } <<< 'delete from t'",
+        "{ time <<< a & psql -h prod; } <<< 'delete from t'",
+        "{ time <<< a; ( psql -h prod ); } <<< 'delete from t'",
+        "<<< a { psql -h prod; } <<< 'delete from t'",
+        "if true; then psql -h prod; if [[ a ]] { ls; }; ls; fi <<< 'delete from t'",
+        "if true; then psql -h prod; if [[ a ]] { ls; } else { ls; }; ls; fi <<< 'delete from t'",
+    ] {
+        asks(line, "sql_change");
+    }
+    unread("<<< 'delete from t' function () { ls; } || psql -h prod");
+    unread("<<< 'delete from t' function () ls; psql -h prod");
+    // 이어지지 않은 명령은 앞의 글을 받지 않는다.
+    clear("echo 'delete from t' | time; ( psql -h prod )");
+    clear("<<< 'delete from t' ! || ( psql -h prod )");
+}
+
+#[test]
+fn an_unnamed_function_receives_what_is_before_it() {
+    for line in [
+        "echo 'delete from t' | function () { psql -h prod; }",
+        "echo 'delete from t' | function ()\n{ psql -h prod; }",
+        "echo 'delete from t' | function () psql -h prod",
+        "echo 'delete from t' | function () time ( psql -h prod )",
+        "<<< 'delete from t' function () { ls; psql -h prod; }",
+        "<<< 'delete from t' () time ( psql -h prod )",
+        "<<< 'delete from t' () time { ls; psql -h prod; }",
+        "<<< 'delete from t' function () ls || psql -h prod",
+        "echo 'delete from t' | function () ( ls ) && psql -h prod",
+        "echo 'delete from t' | function () time ! <<< a || ( psql -h prod )",
+        "{ <<< a function () ls; psql -h prod; } <<< 'delete from t'",
+        "{ <<< a function () ls & psql -h prod; } <<< 'delete from t'",
+    ] {
+        asks(line, "sql_change");
+    }
+}
+
+#[test]
+fn inputs_written_twice_are_all_read() {
+    for line in [
+        "psql -h prod <<< a <<< 'delete from t'",
+        "psql -h prod <<< 'delete from t' <<< a",
+        "psql -h prod <<< a <<E\ndelete from t\nE",
+        "echo 'delete from t' | <<< a cat | psql -h prod",
+        "echo 'delete from t' | cat <<< a | psql -h prod",
+        "echo 'delete from t' | time <<< a cat | psql -h prod",
+        "echo 'delete from t' | function () <<< a cat | psql -h prod",
+        "echo 'delete from t' | <<< a cat | <<< b cat | psql -h prod",
+    ] {
+        asks(line, "sql_change");
+    }
+    // 셸에 따라, 또는 묶음의 끝에 적은 것에 따라 다른 글이 나간다.
+    for line in [
+        "echo a | <<< b cat | psql -h prod",
+        "<<< a { cat | psql -h prod; } <<< 'delete from t'",
+    ] {
+        assert_eq!(verdict(line).answer, Answer::Unread, "{line}");
+    }
+}
+
+#[test]
+fn long_inputs_are_not_copied_for_every_group() {
+    let long = "x".repeat(30_000);
+    for line in [
+        format!(
+            "{}{} <<< {long}",
+            "<<< a { ls; ".repeat(2_000),
+            "} ".repeat(2_000)
+        ),
+        format!("echo {long}{}", " | <<< a cat".repeat(2_500)),
+        format!(
+            "{}echo {long}{}",
+            "( ".repeat(4_000),
+            ") | cat".repeat(4_000)
+        ),
+    ] {
+        // 이어 붙이는 양이 상한을 넘으면 그만 읽고 묻는다.
+        assert_eq!(verdict(&line).answer, Answer::Ask);
+    }
+    // 묶음이 많아도 글을 나눠 쓰므로 상한에 걸리지 않는다.
+    let shared = format!("<<< {long} {}ls;{}", "{ ".repeat(5_000), " }".repeat(5_000));
+    assert_ne!(verdict(&shared).why, Some(Why::TooMuch));
+}
+
+#[test]
+fn commands_after_a_brace_or_bracket_are_judged() {
+    for line in [
+        "{ ls; } always { rm -rf /srv; }",
+        "{ ls } always { rm -rf /srv }",
+        "if [[ -d x ]] { rm -rf /srv; }",
+        "if { true } { rm -rf /srv }",
+        "for x in a b { rm -rf /srv; }",
+        "repeat 3 { rm -rf /srv; }",
+        "repeat 3 rm -rf /srv",
+        "coproc c { rm -rf /srv; }",
+        "if [[ -d x ]] { cd /srv; rm -rf x; }",
+        "repeat 3 { rm -rf build; cd ..; }",
+    ] {
+        asks(line, "rm_tree");
+    }
+    clear("if [[ -d x ]]; then ls; fi");
+    clear("[ -f x ] && ls");
+}
+
+#[test]
+fn wget_options_take_their_values() {
+    for o in [
+        "-Xa", "-A", "-R", "-D", "-I", "-B", "-l", "-Q", "-w", "--accept",
+    ] {
+        let v = verdict(&format!(
+            "wget --post-data x http://localhost:1 {o} a https://prod.example"
+        ));
+        assert_eq!(v.answer, Answer::Ask, "{o}: {v:?}");
+    }
+}
+
+#[test]
+fn deep_groups_and_cases_are_read_quickly() {
+    let start = std::time::Instant::now();
+    for line in [
+        format!("{};{}", "{ ".repeat(4_000), "fi;".repeat(4_000)),
+        format!("ls | {};{}", "{ ".repeat(4_000), "};".repeat(4_000)),
+        "} { ".repeat(6_000),
+        "case x in (".repeat(3_000),
+        format!("case x in {}", "a) b;;".repeat(4_000)),
+        format!("ls <<< {} {}", "x".repeat(10_000), "$(a)".repeat(4_000)),
+        format!("echo {} {}", "x".repeat(10_000), "> >(a)".repeat(4_000)),
+    ] {
+        let _ = verdict(&line);
+    }
+    // 느린 기기에서도 넘지 않게 넉넉히 둔다.
+    assert!(start.elapsed().as_secs() < 30);
+}
+
+#[test]
+fn short_forms_without_a_closing_word_end_where_zsh_ends_them() {
+    for line in [
+        "if [[ a ]] case a in a) psql -h prod;; esac <<< 'delete from t'",
+        "if [[ a ]] while true; do psql -h prod; break; done <<< 'delete from t'",
+        "if [[ a ]] for x in a; do psql -h prod; done <<< 'delete from t'",
+        "if true; then psql -h prod; if [[ a ]] ls; ls; fi <<< 'delete from t'",
+        "if true; then psql -h prod; if ( true ) { ls; }; ls; fi <<< 'delete from t'",
+        "if psql -h prod; if [[ a ]] ls; then ls; fi <<< 'delete from t'",
+        "if ( true ) { psql -h prod; } else { ls; } <<< 'delete from t'",
+        "{ <<< a repeat 1 ls; psql -h prod; } <<< 'delete from t'",
+        "{ <<< a for i (1) ls; psql -h prod; } <<< 'delete from t'",
+        "{ <<< a if [[ a ]] ls; psql -h prod; } <<< 'delete from t'",
+        "{ <<< a until ( true ) { ls; }; psql -h prod; } <<< 'delete from t'",
+        "<<< 'delete from t' repeat 1 { psql -h prod; } <<< a",
+    ] {
+        asks(line, "sql_change");
+    }
+    // 안쪽 짧은 꼴이 끝난 뒤의 명령은 바깥 묶음 밖이다. 그래도 짧은 꼴이라 읽었다고 하지는 않는다.
+    unread("echo 'delete from t' | if [[ a ]] { ls; }; psql -h prod");
+    unread("if true; then if ( true ) ls; fi <<< 'delete from t'; psql -h prod");
+}
+
+#[test]
+fn an_input_after_a_condition_belongs_to_the_condition() {
+    for line in [
+        "{ if [[ a ]] <<< a psql -h prod; } <<< 'delete from t'",
+        "if ( psql -h prod ) <<< 'delete from t' ls",
+        "{ if [[ a ]] <<< a ( psql -h prod ); } <<< 'delete from t'",
+        "echo 'delete from t' | while [[ a ]] <<< a { psql -h prod; break; }",
+        "echo 'delete from t' | if ( true ) <<< a cat | psql -h prod",
+        "echo 'delete from t' | if (( 1 )) <<< a cat | psql -h prod <<< a",
+    ] {
+        asks(line, "sql_change");
+    }
+}
+
+#[test]
+fn joined_conditions_keep_their_group() {
+    for line in [
+        "while [[ a ]] && [[ b ]] { psql -h prod; break; } <<< 'delete from t'",
+        "{ if [[ a ]] && [[ b ]] { ls; }; psql -h prod; } <<< 'delete from t'",
+        "if [[ a ]] || [[ b ]] { psql -h prod; } <<< 'delete from t'",
+        "if [[ a && b ]] { psql -h prod; } <<< 'delete from t'",
+        "if ls; [[ b ]] { psql -h prod; } <<< 'delete from t'",
+        "if [[ a ]] || [[ b ]] case a in a) psql -h prod;; esac <<< 'delete from t'",
+        "if [[ a ]]; then psql -h prod; elif [[ a ]] && [[ b ]] { ls; } <<< 'delete from t'",
+        "if [[ a && ls ]] { psql -h prod -c 'delete from t'; }",
+        "while true; true && ( true ) || { true; }; do psql -h prod; break; done <<< 'delete from t'",
+        "if [[ a ]] { psql -h prod <<< 'delete from t' } else { ls; } <<< a",
+    ] {
+        asks(line, "sql_change");
+    }
+}
+
+#[test]
+fn an_unnamed_function_receives_input_inside_an_open_group() {
+    for line in [
+        "{ ls; } always { <<< 'delete from t' () { psql -h prod; }; }",
+        "while [[ a ]] { <<< 'delete from t' function () { psql -h prod; }; break; }",
+        "if [[ a ]] { <<< 'delete from t' () () { psql -h prod; }; }",
+    ] {
+        asks(line, "sql_change");
+    }
+}
+
+#[test]
+fn short_forms_are_clear_only_when_no_command_could_misuse_the_input() {
+    for line in [
+        "{ psql -h prod; ls } <<< 'delete from t'",
+        "if [[ a ]] { ls; } <<< 'delete from t'; psql -h prod",
+        "{ ls; } always { ls; } <<< 'delete from t'; x=$(psql -h prod)",
+        "repeat 1 ls <<< 'delete from t'; bash -c 'psql -h prod'",
+        "if [[ a ]] { ls; } < x.sql; psql -h prod",
+    ] {
+        let v = verdict(line);
+        assert_eq!(v.answer, Answer::Unread, "{line}: {v:?}");
+        assert!(v.hits.is_empty(), "{line}: {v:?}");
+    }
+    for line in [
+        "if [[ a ]] { ls; } <<< 'delete from t'",
+        "if [[ a ]] { cat; } <<< a; psql -h prod -c 'select 1'",
+        "{ ls; } always { ls; }; psql -h prod",
+        // bash 에서도 되는 꼴은 그물을 거치지 않는다.
+        "if [[ a ]]; then ls; fi <<< 'delete from t'; psql -h prod",
+        "for x in a; do { ls; } done <<< 'delete from t'; psql -h prod",
+        "if ( true ) then ls; else ls; fi <<< 'delete from t'; psql -h prod",
+        "while true; do if true; then ls; elif true; then ls; fi; done <<< 'delete from t'; psql -h prod",
+        "(ls <<< 'delete from t') || psql -h prod",
+    ] {
+        clear(line);
     }
 }

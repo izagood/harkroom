@@ -45,7 +45,7 @@ describe('묶음', () => {
 
   it('머리에 건수 · 스레드 수 · 가장 오래된 것을 적고, 제목을 누르면 스레드가 열린다', async () => {
     const { onOpenThread } = show([turn({ sessionId: 's1' }), turn({ sessionId: 's2', threadRootId: 't2' })]);
-    expect(screen.getByTestId('agent-turns-subline').textContent).toBe('2건 · 스레드 2개 · 가장 오래된 것 18분째');
+    expect(screen.getByTestId('agent-turns-subline').textContent).toBe('에이전트 1개 · 2건 · 스레드 2개 · 가장 오래된 것 18분째');
     expect(screen.getByTestId('agent-turns-group-c1-t1').textContent).toContain('#general · 1건');
     await click('agent-turns-open-t1');
     expect(onOpenThread).toHaveBeenCalledWith('t1');

@@ -198,24 +198,18 @@ fn permission_scope(pr: &Value) -> Vec<Value> {
     rows
 }
 
-/// 같은 글의 `meta.ask.options` 에 이 id 의 선택지가 있나.
-fn ask_has_option(meta: &Value, id: &str) -> bool {
-    meta.get("ask")
-        .and_then(|a| a.get("options"))
-        .and_then(Value::as_array)
-        .is_some_and(|os| {
-            os.iter()
-                .any(|o| o.get("id").and_then(Value::as_str) == Some(id))
-        })
+fn ask_options(meta: &Value) -> Option<&Value> {
+    meta.get("ask")?.get("options")
 }
 
-/// [승인]·[다시 승인]이 답할 선택지 id — 데스크톱 `CardUi.permissionOptionFor`·모바일 `card_press._approveOptionIds` 와 같은 목록.
-const STANDING_OPTION_IDS: [&str; 3] = ["approve_mandate", "approve_new_mandate", "approve"];
+/// 같은 글의 `meta.ask.options` 에 이 id 의 선택지가 있나.
+fn ask_has_option(meta: &Value, id: &str) -> bool {
+    super::permission_card::offers(ask_options(meta), id)
+}
 
+/// [승인]·[다시 승인]이 답할 선택지가 있나.
 fn has_standing_option(meta: &Value) -> bool {
-    STANDING_OPTION_IDS
-        .iter()
-        .any(|id| ask_has_option(meta, id))
+    super::permission_card::offers_standing(ask_options(meta))
 }
 
 fn grant_tree(meta: &Value) -> Option<Value> {
@@ -223,6 +217,14 @@ fn grant_tree(meta: &Value) -> Option<Value> {
     let mut scope = Vec::new();
     let mut grants: Vec<&str> = Vec::new();
     let mut account = false;
+    // 위치가 적힌 카드는 이 그림에 저장소와 위치를 적을 칸이 없다 — 앱의 카드가 그린다. 거울도 같다.
+    if ["permissionRequest", "permissionMirror"].iter().any(|k| {
+        meta.get(k)
+            .and_then(|r| r.get(super::grant_place::META_KEY))
+            .is_some_and(Value::is_object)
+    }) {
+        return None;
+    }
     if let Some(pr) = meta.get("permissionRequest").filter(|v| v.is_object()) {
         // 단추가 셋인 명령 카드는 이 그림이 시킨 사람·7일 경고·[이번 한 번]을 말하지 못한다 — 앱의 카드가 그린다.
         if pr

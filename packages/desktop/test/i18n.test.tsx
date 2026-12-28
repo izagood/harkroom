@@ -1843,7 +1843,7 @@ describe('러너 상태 이름 — 판정이 두 언어로 말한다', () => {
     // 사람이 할 일이 각 문장 안에 있다(`#473`: 그것을 뺀 것이 그 이슈가 고친 결함이다).
     const en = translator('en');
     expect(runnerStatusLabel(state({ status: 'needs_harness' }), en)).toContain('install');
-    expect(runnerStatusLabel(state({ status: 'needs_login' }), en)).toContain('log in');
+    expect(runnerStatusLabel(state({ status: 'needs_login' }), en)).toContain('sign in');
     expect(runnerStatusLabel(state({ status: 'needs_reissue' }), en)).toContain('reissue');
   });
 

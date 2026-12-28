@@ -160,8 +160,13 @@ enum Pre {
     Refuse(String),
 }
 
-/// 쓰기 전 판정(멤버 → grant → 위임). DB 오류는 `Err` — 호출부가 TS 로 넘긴다.
-async fn pre_checks(pool: &PgPool, me: &str, a: &Args) -> Result<Pre, sqlx::Error> {
+/// 쓰기 전 판정(멤버 → grant → 위임). 시킨 사람별로 가르면 이 턴(`cause`)을 시킨 사람의 허가만 본다. DB 오류는 `Err` — 호출부가 TS 로 넘긴다.
+async fn pre_checks(
+    pool: &PgPool,
+    me: &str,
+    a: &Args,
+    cause: Option<&str>,
+) -> Result<Pre, sqlx::Error> {
     let s = sql();
     let member = sqlx::query(s.member.as_str())
         .bind(&a.channel)
@@ -173,19 +178,21 @@ async fn pre_checks(pool: &PgPool, me: &str, a: &Args) -> Result<Pre, sqlx::Erro
         return Ok(Pre::Refuse(denied("forbidden")));
     }
     let (scope, org) = scopes(&a.repo);
-    let grant = sqlx::query(crate::core::decide_stage::pick(
-        me,
-        s.grant.as_str(),
-        crate::core::decide_stage::Use::OwnerOnly,
-    ))
-    .bind(me)
-    .bind(vec![scope.clone(), org])
-    .bind(&scope)
-    .bind(&a.channel)
-    .bind("repo.merge")
-    .fetch_optional(pool)
-    .await?;
-    if grant.is_none() {
+    use crate::core::{grant_key, readiness::Gate};
+    let key = grant_key::gate(me);
+    let keyed = key == Gate::Open;
+    let mut q = sqlx::query(grant_key::merge_read(me, s.grant.as_str(), keyed))
+        .bind(me)
+        .bind(vec![scope.clone(), org])
+        .bind(&scope)
+        .bind(&a.channel)
+        .bind("repo.merge");
+    if keyed {
+        q = q.bind(grant_key::turn_principal(pool, grant_key::Kind::Merge, me, cause, None).await?);
+    }
+    // 가를 준비가 끝나지 않았으면 허가가 없는 것이다.
+    let granted = key != Gate::Waiting && q.fetch_optional(pool).await?.is_some();
+    if !granted {
         crate::write::record_audit(
             pool,
             crate::write::AuditEntry {
@@ -267,7 +274,7 @@ async fn write<'c>(
     })
 }
 
-/// `pr.watch` 하나의 답. `None` 이면 TS 가 답한다. `cause` 는 오퍼레이터가 실은 이 턴의 원인 글이다(시킨 사람 옮겨 적기에만 쓴다).
+/// `pr.watch` 하나의 답. `None` 이면 TS 가 답한다. `cause` 는 오퍼레이터가 실은 이 턴의 원인 글이다(시킨 사람을 읽는 데만 쓴다).
 pub async fn answer(
     pool: &PgPool,
     me: &Account,
@@ -275,7 +282,7 @@ pub async fn answer(
     cause: Option<&str>,
 ) -> Option<String> {
     let a = parse(args)?;
-    match pre_checks(pool, &me.id, &a).await.ok()? {
+    match pre_checks(pool, &me.id, &a, cause).await.ok()? {
         Pre::Refuse(r) => return Some(r),
         Pre::Go => {}
     }

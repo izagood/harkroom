@@ -151,5 +151,17 @@ describe('오퍼레이터의 배정 거절 사유', () => {
     const line = await screen.findByTestId('agent-assignment-refused');
     expect(line.textContent).toContain('ghost');
     expect(line.textContent).toContain('거절했다');
+    // 옛 앱만 이렇게 거절한다 — 새 앱은 그 MCP만 빼고 돈다.
+    expect(line.textContent).toContain('업데이트');
+  });
+
+  it('MCP 설정 파일을 못 쓴 거절은 코드가 아니라 확인할 것을 말한다', async () => {
+    setup(agent({ assignment: { agentId: AGENT_ID, operatorId: 'op-1', assignedBy: ME_ID, assignedAt: '2026-09-21T00:00:00Z' },
+      runnerRefusal: { reason: 'mcp_config_write_failed', at: '2026-09-21T00:00:00Z' } }), [op('op-1', 'alice-mbp')]);
+    render(<AgentsSettings />);
+    (await screen.findByRole('button', { name: /alpha/ })).click();
+    const line = await screen.findByTestId('agent-assignment-refused');
+    expect(line.textContent).toContain('디스크 공간');
+    expect(line.textContent).not.toContain('mcp_config_write_failed');
   });
 });

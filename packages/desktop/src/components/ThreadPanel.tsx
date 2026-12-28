@@ -22,7 +22,7 @@ import { foldLoopWakes } from '../lib/loopWake';
 import { credFoldKeyHiding, foldCredFailovers } from '../lib/credFailoverFold';
 import { LoopFoldRow } from './LoopFoldRow';
 import { ThreadPlanButton } from './ThreadPlanButton';
-import { ThreadRunningLines } from './ThreadRunningLines';
+import { runningLineItems, ThreadRunningLines } from './ThreadRunningLines';
 import { ChatGlyph } from './ui/glyphs';
 import { EmptyState, ErrorState, LoadingState } from './ui/PaneState';
 import { SIDE_WIDTH, ThreadSide, useThreadSide } from './ThreadSide';
@@ -676,6 +676,8 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     costTotal ? t('thread.detail.tokens', { value: tokenLabel(costTotal.weighted, locale) }) : null,
   ].filter((x): x is string => x !== null) : [];
 
+  // 끝줄이 「일하는 중」을 말하는 에이전트 — 목록 안의 진행 줄과 접힌 띠는 같은 말을 되풀이하지 않는다.
+  const runningBelow = new Set(stripShown ? runningLineItems(workItems, accounts).map((i) => i.actorId!) : []);
   // 옛/새 경계 줄은 한 번만 — 목록을 그리는 동안 처음 표지 글이 든 자리에서 켠다(아래 map).
   let boundaryDrawn = false;
   // s127 A ④ — 같은 미리보기의 옛 버전은 띠 안으로, 최신 카드에 「vN · N개 버전」.
@@ -840,7 +842,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
             : slot.kind === 'loopFold'
             ? <LoopFoldRow key={slot.messages[0]!.id} messages={slot.messages} />
             : slot.kind === 'progress'
-            ? <ProgressRow key={slot.messages[0]!.id} messages={slot.messages} endedAt={slot.endedAt} />
+            ? <ProgressRow key={slot.messages[0]!.id} messages={slot.messages} endedAt={slot.endedAt} saidBelow={runningBelow.has(slot.messages[0]!.authorId)} />
             : slot.kind === 'exchange'
               ? (
                 <AgentExchange
@@ -848,6 +850,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
                   messages={slot.messages}
                   items={slot.items}
                   lane={slot.lane}
+                  runningBelow={runningBelow}
                   inThread
                   onOpenProfile={onOpenProfile}
                   onOpenSettings={onOpenSettings}

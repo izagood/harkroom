@@ -395,6 +395,12 @@ struct Session {
 }
 
 impl RunnerLinkServer {
+    /// 시험이 배선된 손잡이를 바로 부른다.
+    #[cfg(test)]
+    pub(crate) fn handler(&self) -> Arc<dyn RunnerLinkHandler> {
+        Arc::clone(&self.handler)
+    }
+
     pub fn new(
         handler: Arc<dyn RunnerLinkHandler>,
         turn_keys: Option<Arc<Mutex<TurnKeyLedger>>>,

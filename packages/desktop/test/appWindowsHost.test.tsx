@@ -7,7 +7,7 @@ import { AppWindowsHost } from '../src/components/AppWindowsHost';
 import { ThreadPanel } from '../src/components/ThreadPanel';
 import { ChannelPane } from '../src/components/ChannelPane';
 import {
-  forgetSavedAppWindows, loadSavedAppWindows, MAX_APP_WINDOWS, openAppWindow, resetAppWindowsForTest, setWindowOpener,
+  forgetSavedAppWindows, loadSavedAppWindows, openAppWindow, resetAppWindowsForTest, setWindowOpener,
   useAppWindows,
 } from '../src/lib/appWindows';
 import { acc, msg, scheduledApiStub } from './helpers/fakeApi';
@@ -151,13 +151,22 @@ describe('스레드 창', () => {
     expect(useAppWindows.getState().entries.map((e) => e.key)).toEqual(['thread-m1']);
   });
 
-  it('9번째는 열지 않고 통지 줄로 이유를 말한다', () => {
-    fakeController();
-    for (let i = 0; i < MAX_APP_WINDOWS; i++) openAppWindow({ kind: 'thread', channelId: 'c1', rootId: `r${i}` });
+  it('이미 여럿 열려 있어도 새 창이 열린다 — 개수 안내가 없다', () => {
+    const c = fakeController();
+    for (let i = 0; i < 12; i++) openAppWindow({ kind: 'thread', channelId: 'c1', rootId: `r${i}` });
     render(<ThreadPanel />);
     popOut();
-    expect(wins).toHaveLength(MAX_APP_WINDOWS);
-    expect(useAppStore.getState().notices.at(-1)?.text ?? null).toContain('8개');
+    expect(wins).toHaveLength(13);
+    expect(useAppStore.getState().notices).toHaveLength(0);
+    expect(c.closeThread).toHaveBeenCalled();
+  });
+
+  it('창을 열지 못하면(blocked) 통지 줄로 이유를 말하고 패널은 그대로다', () => {
+    fakeController();
+    setWindowOpener({ open: () => null });
+    render(<ThreadPanel />);
+    popOut();
+    expect(useAppStore.getState().notices.at(-1)?.text ?? null).toContain('새 창을 열지 못했');
     expect(useAppStore.getState().threadRootId).toBe('m1');
   });
 });

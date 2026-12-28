@@ -272,6 +272,19 @@ describe('FailureCard — API 키 연결(designer v3 ④)', () => {
     }
   });
 
+  it('오래된 부름(call_too_old)은 실제 까닭을 적고 [다시 부르기]를 세운다 — 임대 없음(no_lease)은 까닭을 단정하지 않는다', () => {
+    const line = (laneCode: 'call_too_old' | 'no_lease') => {
+      const { unmount } = render(<MessageItem message={failMsg(failMeta({ retryable: true, code: 'provider_lane', laneCode }))} onOpenSettings={vi.fn()} />);
+      expect(screen.queryByTestId('lane-open-settings'), laneCode).toBeNull();
+      expect(screen.getByTestId('failure-retry').className, laneCode).toContain('bg-accent');
+      const text = screen.getByTestId('lane-failure-line').textContent ?? '';
+      unmount();
+      return text;
+    };
+    expect(line('call_too_old')).toContain('요청이 오래돼 실행하지 않았다');
+    expect(line('no_lease')).not.toMatch(/오래돼|다시 시작/);
+  });
+
   it('모르는 까닭 코드는 unknown 문장으로 접는다', () => {
     const m = failMsg(failMeta({ retryable: false, code: 'provider_lane', laneCode: 'https://x.example' as never }));
     render(<MessageItem message={m} />);

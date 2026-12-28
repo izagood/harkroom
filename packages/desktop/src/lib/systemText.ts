@@ -172,14 +172,14 @@ const CRED_ROUTE_KEY: Record<CredRoute, string> = {
 };
 /** 자격 길 줄 문장이 meta.credRoute 에서 더 받는 자리표시자(키 표의 agentId 밖) — 사전 일치 시험이 이 표를 함께 본다. */
 export const CRED_ROUTE_META_ARGS: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  'system.credRoute.prefMiss': ['pref', 'to', 'harness', 'why'],
-  'system.credRoute.prefBack': ['to', 'harness'],
+  'system.credRoute.prefMiss': ['pref', 'to', 'why'],
+  'system.credRoute.prefBack': ['to'],
   'system.credRoute.tierDown': ['fromTier', 'toTier', 'to', 'why'],
   'system.credRoute.tierUp': ['toTier', 'to'],
 });
 const CRED_ROUTE_MISS = ['not_listed', 'no_harness', 'limited', 'not_here', 'busy'] as const;
 const CRED_ROUTE_REASON = ['quota', 'key_cap'] as const;
-/** 서버 `plain_label` 은 UTF-16 80 단위로 자른다 — 하네스 이름은 그대로 오므로 여기서도 같은 상한을 둔다(넘으면 버림). */
+/** 서버 `plain_label` 은 UTF-16 80 단위로 자른다 — 여기서도 상한을 둔다(넘으면 버림). */
 const CRED_ROUTE_TEXT_MAX = 200;
 
 /**
@@ -219,23 +219,18 @@ export function credRouteArgs(message: Pick<MessageRow, 'kind' | 'meta'>, t: Tra
   if (!toName) return null;
   switch (route) {
     case 'pref_miss': {
-      const harness = routeText(to?.harness);
       const pref = r.pref && typeof r.pref === 'object' ? r.pref as Record<string, unknown> : null;
-      if (!harness || !pref || typeof r.miss !== 'string' || !(CRED_ROUTE_MISS as readonly string[]).includes(r.miss)) return null;
-      const parts: string[] = [];
-      for (const v of [pref.name, pref.harness]) {
-        if (v === null || v === undefined) continue;
-        const one = routeText(v);
-        if (!one) return null;
-        parts.push(one);
-      }
-      if (!parts.length) return null;
-      return { pref: parts.join(' · '), to: toName, harness, why: t(`credRoute.miss.${r.miss}` as MessageKey) };
+      if (!pref || typeof r.miss !== 'string' || !(CRED_ROUTE_MISS as readonly string[]).includes(r.miss)) return null;
+      // 하네스 이름(`claude-code`)은 화면에 적지 않는다. 연결 없이 하네스만 있으면 모델을 고를 때 함께 저장된 것이다.
+      const named = pref.name !== null && pref.name !== undefined;
+      const prefHarness = routeText(pref.harness);
+      const prefName = named ? routeText(pref.name) : prefHarness && t('credRoute.prefUnnamed');
+      if (!prefName) return null;
+      // 연결은 그대로고 하네스만 바뀌었으면 「A 대신 A」가 된다 — 이때도 고른 모델로 부른다.
+      return { pref: prefHarness && prefName === toName ? t('credRoute.prefUnnamed') : prefName, to: toName, why: t(`credRoute.miss.${r.miss}` as MessageKey) };
     }
-    case 'pref_back': {
-      const harness = routeText(to?.harness);
-      return harness ? { to: toName, harness } : null;
-    }
+    case 'pref_back':
+      return { to: toName };
     case 'tier_down': {
       const fromTier = routeTier(r.fromTier);
       const toTier = routeTier(r.toTier);

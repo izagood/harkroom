@@ -12,6 +12,7 @@ use harkroom_server::core::decide_approve::{
     UPSERT_MERGE_GRANT_BY_USER, UPSERT_TOOL_GRANT, UPSERT_TOOL_GRANT_BY_USER, decide_approve,
 };
 use harkroom_server::core::grant_reads::tool_allows;
+use harkroom_server::core::readiness::Gate;
 use harkroom_server::core::{account_grants_expired, grant_key, switches};
 use harkroom_server::trust_proxy::TrustProxy;
 use http_body_util::BodyExt;
@@ -24,10 +25,19 @@ const NARROW_PKEY: [&str; 2] = [
     "alter table account_grant drop constraint account_grant_pkey",
     "alter table account_grant add constraint account_grant_pkey primary key (account_id, capability, scope)",
 ];
+const WIDE_PKEY: [&str; 2] = [
+    "alter table account_grant drop constraint account_grant_pkey",
+    "alter table account_grant add constraint account_grant_pkey \
+     primary key (account_id, capability, scope, principal_id, repo, repo_path)",
+];
 /// 앞 릴리스 서버의 저장 문장 꼴.
 const OLD_UPSERT: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause) \
      values ($1::uuid, 'tool.allow', $2, $3::uuid, now() + interval '7 days', false) \
      on conflict (account_id, capability, scope) do update set granted_by = excluded.granted_by, expires_at = excluded.expires_at";
+
+/// 위치 없는 7일 허가.
+const OLD_UPSERT_WIDE: &str = "insert into account_grant (account_id, capability, scope, granted_by, expires_at, allow_agent_cause) \
+     values ($1::uuid, 'tool.allow', $2, $3::uuid, now() + interval '7 days', false)";
 
 const RULE: &str = "Bash(git status:*)";
 
@@ -99,10 +109,22 @@ impl Env {
         .unwrap();
         switches::reload(&self.pool).await.unwrap();
     }
+    /// 명령 판정 스위치.
+    async fn judge(&self, v: &str) {
+        exec(
+            &self.pool,
+            "insert into switch_value (key, scope, value) values ('HARKROOM_JUDGE', 'all', $1) \
+             on conflict (key, scope) do update set value = excluded.value",
+            &[v],
+        )
+        .await
+        .unwrap();
+        switches::reload(&self.pool).await.unwrap();
+    }
     /// 마이그레이션이 만든 기본 키로 켤 수 있다.
     async fn ready(&self) {
         assert_eq!(
-            grant_key::check(&self.pool).await.unwrap(),
+            grant_key::check(&self.pool, &self.pool).await.unwrap(),
             Vec::<String>::new()
         );
     }
@@ -127,22 +149,34 @@ impl Env {
     }
     /// `principal` 이 시킨 턴이 요청을 내고(시킨 사람은 임대에서 적는다) 소유자가 7일 승인한다.
     async fn approve(&self, principal: &str) {
+        let out = self.press(principal).await;
+        assert!(matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
+    }
+    /// [`Self::approve`] 의 누름과 그 답.
+    async fn press(&self, principal: &str) -> ApproveOutcome {
         let cause = self.turn(principal).await;
+        let card = one(
+            &self.pool,
+            "insert into message(channel_id, author_id, body, kind, meta) values ($1::uuid, $2::uuid, 'card', 'user', \
+             '{\"ask\":{\"options\":[{\"id\":\"approve_new_mandate\"},{\"id\":\"deny\"}]}}') returning id::text",
+            &[&self.ch, &self.agent],
+        )
+        .await;
         let req = one(
             &self.pool,
-            "insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, expires_at) \
-             values ($1::uuid, 'tool', $2, 'r', $3::uuid, gen_random_uuid(), now() + interval '1 hour') returning id::text",
-            &[&self.agent, RULE, &self.ch],
+            "insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, card_message_id, expires_at) \
+             values ($1::uuid, 'tool', $2, 'r', $3::uuid, gen_random_uuid(), $4::uuid, now() + interval '1 hour') returning id::text",
+            &[&self.agent, RULE, &self.ch, &card],
         )
         .await;
         exec(
             &self.pool,
-            grant_key::stamp_request_sql(),
+            grant_key::stamp_request_sql(grant_key::Kind::Tool),
             &[&req, &self.agent, &cause, &self.op],
         )
         .await
         .unwrap();
-        let out = decide_approve(
+        decide_approve(
             &self.pool,
             ApproveArgs {
                 agent_id: &self.agent,
@@ -157,8 +191,33 @@ impl Env {
             },
         )
         .await
-        .unwrap();
-        assert!(matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
+        .unwrap()
+    }
+    /// 소유자가 설정 화면에서 허가를 준다 — 답의 상태.
+    async fn give(&self, cap: &str, scope: &str, days: &str) -> u16 {
+        let until = one(
+            &self.pool,
+            "select to_char((now() + $1::interval) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\".000Z\"')",
+            &[days],
+        )
+        .await;
+        let body = json!({ "capability": cap, "scope": scope, "expiresAt": until });
+        put_grants(
+            State(Arc::new(AccountGrantGiveState {
+                write: self.pool.clone(),
+                trust: Arc::new(TrustProxy::None),
+            })),
+            self.as_alice(),
+            Path(self.agent.clone()),
+            ConnectInfo("127.0.0.1:9".parse().unwrap()),
+            axum::http::Request::put("/")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .status()
+        .as_u16()
     }
     /// (이 턴에 싣는 규칙, 모든 채널의 합).
     async fn rules(&self, cause: &str) -> (Value, Value) {
@@ -253,9 +312,9 @@ async fn env() -> Option<Env> {
     })
 }
 
-/// 293 앞의 스키마: 옛 문장도 새 문장도 돌고, 스위치만 켜서는 갈리지 않는다.
+/// 293 앞의 스키마: 꺼져 있으면 옛 문장도 새 문장도 돈다. 켜면 기본 키를 확인할 때까지 7일을 주지도 싣지도 않고, 확인되면 갈린다.
 #[tokio::test]
-async fn narrow_key_keeps_everything_as_it_was() {
+async fn seven_day_grants_wait_for_the_wide_key() {
     let Some(e) = env().await else { return };
     let scope = e.scope();
     for q in NARROW_PKEY {
@@ -264,15 +323,71 @@ async fn narrow_key_keeps_everything_as_it_was() {
     exec(&e.pool, OLD_UPSERT, &[&e.agent, &scope, &e.alice])
         .await
         .unwrap();
-    let missing = grant_key::check(&e.pool).await.unwrap();
+    let every = std::time::Duration::from_millis(100);
+    let missing = grant_key::check(&e.pool, &e.pool).await.unwrap();
     assert_eq!(missing.len(), 1, "{missing:?}");
     assert!(missing[0].starts_with("account_grant_pkey"));
-    e.switch("on").await;
-    assert!(!grant_key::on(&e.agent));
+    grant_key::watch(e.pool.clone(), e.pool.clone(), every).await;
+    let (yes, no) = ((json!([RULE]), json!([RULE])), (json!([]), json!([])));
+    let turns = [
+        e.turn(&e.alice).await,
+        e.turn(&e.bob).await,
+        e.turn("").await,
+    ];
+    assert_eq!(grant_key::gate(&e.agent), Gate::Off);
     e.approve(&e.bob).await;
     assert_eq!(e.owners().await, vec![grant_key::UNSET.to_owned()]);
-    let t = e.turn(&e.bob).await;
-    assert_eq!(e.rules(&t).await, (json!([RULE]), json!([RULE])));
+    for t in &turns {
+        assert_eq!(e.rules(t).await, yes);
+    }
+
+    e.switch("on").await;
+    assert_eq!(grant_key::gate(&e.agent), Gate::Waiting);
+    for t in &turns {
+        assert_eq!(e.rules(t).await, no);
+    }
+    exec(
+        &e.pool,
+        "delete from account_grant where account_id = $1::uuid",
+        &[&e.agent],
+    )
+    .await
+    .unwrap();
+    let out = e.press(&e.bob).await;
+    assert!(
+        matches!(
+            out,
+            ApproveOutcome::Refused {
+                code: "not_grantable",
+                ..
+            }
+        ),
+        "{out:?}"
+    );
+    for (cap, scope) in [
+        ("tool.allow", scope.as_str()),
+        ("repo.merge", "repo:acme/x"),
+    ] {
+        assert_eq!(e.give(cap, scope, "7 days").await, 409, "{cap}");
+    }
+    assert!(e.owners().await.is_empty());
+    // 다른 허가는 그대로 준다.
+    assert_eq!(e.give("repo.read", "repo:acme/x", "7 days").await, 200);
+
+    for q in WIDE_PKEY {
+        exec(&e.pool, q, &[]).await.unwrap();
+    }
+    for _ in 0..100 {
+        if grant_key::gate(&e.agent) == Gate::Open {
+            break;
+        }
+        tokio::time::sleep(every).await;
+    }
+    assert_eq!(grant_key::gate(&e.agent), Gate::Open);
+    e.approve(&e.bob).await;
+    assert_eq!(e.owners().await, vec![e.bob.clone()]);
+    assert_eq!(e.rules(&turns[1]).await, yes);
+    assert_eq!(e.rules(&turns[0]).await, no);
 }
 
 /// 위치·시킨 사람이 다르면 다른 줄이고, 칸은 정한 허가에 정한 꼴·길이로만 적힌다.
@@ -493,7 +608,7 @@ async fn two_people_hold_the_same_rule() {
     // 켜기 전의 줄은 표지 값이다 — 켜면 아무 턴에도 맞지 않는다.
     e.approve(&e.alice).await;
     e.switch("on").await;
-    assert!(grant_key::on(&e.agent));
+    assert_eq!(grant_key::gate(&e.agent), Gate::Open);
     let (ta, tb, tx) = (
         e.turn(&e.alice).await,
         e.turn(&e.bob).await,
@@ -651,6 +766,7 @@ async fn two_people_hold_the_same_rule() {
         write: e.pool.clone(),
         trust,
         clear_expired: true,
+        by_id: true,
     });
     let req = |uri: String| {
         axum::http::Request::delete(uri)
@@ -710,7 +826,7 @@ async fn pending_request_is_split_by_principal() {
         .await;
         exec(
             &e.pool,
-            grant_key::stamp_request_sql(),
+            grant_key::stamp_request_sql(grant_key::Kind::Tool),
             &[&req, &e.agent, &cause, &e.op],
         )
         .await
@@ -864,7 +980,8 @@ async fn command_card_turn_and_week() {
     let decide = async |command: &str, option: &str| -> (String, String, ApproveOutcome) {
         let card = one(
             &e.pool,
-            "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'card', 'user') returning id::text",
+            "insert into message(channel_id, author_id, body, kind, meta) values ($1::uuid, $2::uuid, 'card', 'user', \
+             '{\"ask\":{\"options\":[{\"id\":\"approve_once\"},{\"id\":\"approve_turn\"},{\"id\":\"approve_exact_7d\"},{\"id\":\"deny\"}]}}') returning id::text",
             &[&e.ch, &e.agent],
         )
         .await;
@@ -908,7 +1025,7 @@ async fn command_card_turn_and_week() {
     .unwrap();
     switches::reload(&e.pool).await.unwrap();
 
-    let (_, _, out) = decide("npm run build", week).await;
+    let (_, _, out) = decide("git status", week).await;
     assert!(matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
     let scope = one(
         &e.pool,
@@ -916,7 +1033,7 @@ async fn command_card_turn_and_week() {
         &[&e.agent],
     )
     .await;
-    assert_eq!(scope, format!("tool:{}:Bash(npm run build)", e.ch));
+    assert_eq!(scope, format!("tool:{}:Bash(git status)", e.ch));
     let (_, _, out) = decide("a; b", week).await;
     assert!(!matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
 
@@ -1001,4 +1118,702 @@ async fn command_card_turn_and_week() {
     .await;
     assert!(!hit(&other).await);
     assert!(hit(&card).await);
+}
+
+/// 위치에 묶는 7일의 저장: 꺼져 있으면 위치 없는 요청은 지금처럼 위치 없는 줄이고, 위치가 적힌 요청은 그 위치째로 적는다. 켰는데 확인 전이면
+/// 위치에 묶는 명령은 저장하지 않는다. 확인되면 위치가 없거나 다른 폴더를 가리키는 명령은
+/// 저장하지 않고, 위치마다 줄이 갈리며, 그 줄은 턴에 실리지 않는다. 소유자가 아닌 사람은 같은 위치의 살아 있는 줄을 덮지 않는다.
+#[tokio::test]
+async fn placed_week_is_stored_only_with_a_place() {
+    use harkroom_server::core::approval_line::OPTION_WEEK;
+    use harkroom_server::core::grant_place::{self, Place};
+    let Some(e) = env().await else { return };
+    // 명령 카드의 7일과 도구 카드의 승인.
+    let press = async |kind: &str, target: &str, option: &str, repo: &str, path: &str| {
+        let meta =
+            json!({ "ask": { "options": [{ "id": option }, { "id": "deny" }] } }).to_string();
+        let card = one(
+            &e.pool,
+            "insert into message(channel_id, author_id, body, kind, meta) values ($1::uuid, $2::uuid, 'card', 'user', $3::jsonb) \
+             returning id::text",
+            &[&e.ch, &e.agent, &meta],
+        )
+        .await;
+        let req = one(
+            &e.pool,
+            "insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, card_message_id, file_digests, expires_at, repo, repo_path) \
+             values ($1::uuid, $6, $2, 'r', $3::uuid, gen_random_uuid(), $7::uuid, '[]'::jsonb, now() + interval '1 hour', \
+                     case when $5 <> '' then $4 end, nullif($5, '')) returning id::text",
+            &[&e.agent, target, &e.ch, repo, path, kind, &card],
+        )
+        .await;
+        decide_approve(
+            &e.pool,
+            ApproveArgs {
+                agent_id: &e.agent,
+                request_id: &req,
+                actor_id: &e.alice,
+                option,
+                has_once: false,
+                once: None,
+                bundle_message_id: None,
+                mirror_message_id: None,
+                chat: None,
+            },
+        )
+        .await
+        .unwrap()
+    };
+    let week = async |c: &str, r: &str, p: &str| press("command", c, OPTION_WEEK, r, p).await;
+    let tool = async |c: &str, r: &str, p: &str| {
+        press("tool", &format!("Bash({c})"), "approve", r, p).await
+    };
+    let refused = |out: &ApproveOutcome| {
+        matches!(
+            out,
+            ApproveOutcome::Refused {
+                code: "not_grantable",
+                ..
+            }
+        )
+    };
+    let rows = async || -> Vec<(String, String, String)> {
+        sqlx::query_as(
+            "select split_part(scope, ':', 3), repo, repo_path from account_grant where account_id = $1::uuid order by 1, 2, 3",
+        )
+        .bind(&e.agent)
+        .fetch_all(&e.pool)
+        .await
+        .unwrap()
+    };
+    let row = |c: &str, r: &str, p: &str| (format!("Bash({c})"), r.to_owned(), p.to_owned());
+
+    for (c, r, p) in [
+        ("make a", "", ""),
+        ("make b", "acme/app", "."),
+        ("make -C x c", "", ""),
+    ] {
+        let out = tool(c, r, p).await;
+        assert!(matches!(out, ApproveOutcome::Granted { .. }), "{c} {out:?}");
+    }
+    let before = vec![
+        row("make -C x c", "", ""),
+        row("make a", "", ""),
+        row("make b", "acme/app", "."),
+    ];
+    let sorted = |mut v: Vec<(String, String, String)>| {
+        v.sort();
+        v
+    };
+    assert_eq!(sorted(rows().await), sorted(before));
+    exec(&e.pool, "delete from account_grant", &[])
+        .await
+        .unwrap();
+
+    e.judge("on").await;
+    assert!(!grant_place::ready());
+    for (r, p) in [("", ""), ("acme/app", ".")] {
+        for out in [week("make a", r, p).await, tool("make a", r, p).await] {
+            assert!(refused(&out), "{r} {out:?}");
+        }
+    }
+    assert!(rows().await.is_empty());
+    let out = press("command", "make a", "approve_once", "", "").await;
+    assert!(matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
+    let out = week("git log", "", "").await;
+    assert!(matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
+    assert_eq!(rows().await, [row("git log", "", "")]);
+    exec(&e.pool, "delete from account_grant", &[])
+        .await
+        .unwrap();
+
+    assert!(
+        grant_place::prepare(&e.pool, &e.pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    for (c, r, p) in [("make a", "", ""), ("make -C x a", "acme/app", ".")] {
+        let out = week(c, r, p).await;
+        assert!(refused(&out), "{c} {out:?}");
+    }
+    assert!(rows().await.is_empty());
+    for (r, p) in [("acme/app", "."), ("acme/app", "sub"), ("", "/w")] {
+        let out = week("make a", r, p).await;
+        assert!(matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
+    }
+    assert_eq!(
+        sorted(rows().await),
+        sorted(vec![
+            row("make a", "", "/w"),
+            row("make a", "acme/app", "."),
+            row("make a", "acme/app", "sub"),
+        ])
+    );
+    let turn = e.turn(&e.alice).await;
+    assert_eq!(e.rules(&turn).await, (json!([]), json!([])));
+    let audited = one(
+        &e.pool,
+        "select string_agg(concat_ws(' ', detail->>'repo', detail->>'repoPath'), ',' order by id) from audit_log \
+          where action = 'grant.given' and detail->>'scope' like '%(make a)' and detail ? 'repo'",
+        &[],
+    )
+    .await;
+    assert_eq!(audited, "acme/app .,acme/app sub, /w");
+    // 어디서나 같은 명령은 위치 없는 줄 그대로이고 턴에 실린다.
+    let out = week("git status", "", "").await;
+    assert!(matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
+    assert_eq!(e.rules(&turn).await.0, json!(["Bash(git status)"]));
+
+    let scope = format!("tool:{}:Bash(make a)", e.ch);
+    let mut conn = e.pool.acquire().await.unwrap();
+    let by_bob = grant_place::Row {
+        agent: &e.agent,
+        scope: &scope,
+        actor: &e.bob,
+        as_owner: false,
+        principal: None,
+        expires: Some("2999-01-01T00:00:00Z"),
+        now: "2026-01-01T00:00:00Z",
+    };
+    let at = Place::new("acme/app", ".").unwrap();
+    let kept = grant_place::write(&mut conn, by_bob, &at).await.unwrap();
+    assert!(kept.is_some_and(|k| !k.0.starts_with("2999")));
+    let other = Place::new("acme/app", "other").unwrap();
+    let kept = grant_place::write(&mut conn, by_bob, &other).await.unwrap();
+    assert_eq!(kept, None);
+}
+
+/// 실행 직전에 찾기: 저장소와 위치와 명령과 채널이 모두 같을 때만 맞고, 시킨 사람별로 가르면 그 사람의 줄만 맞는다. 끄면 찾지 않는다.
+#[tokio::test]
+async fn a_placed_grant_is_found_only_at_its_place() {
+    use harkroom_server::core::grant_place::{self, Ask, Place};
+    let Some(e) = env().await else { return };
+    e.ready().await;
+    e.judge("on").await;
+    let here = Place::new("acme/app", "sub").unwrap();
+    let scope = format!("tool:{}:Bash(make a)", e.ch);
+    let write = async |principal: Option<&str>, expires: &str| {
+        let mut conn = e.pool.acquire().await.unwrap();
+        let row = grant_place::Row {
+            agent: &e.agent,
+            scope: &scope,
+            actor: &e.alice,
+            as_owner: true,
+            principal,
+            expires: Some(expires),
+            now: "2026-01-01T00:00:00Z",
+        };
+        grant_place::write(&mut conn, row, &here).await.unwrap();
+    };
+    let ask = Ask {
+        agent: &e.agent,
+        channel: &e.ch,
+        principal: Some(&e.bob),
+        command: "make a",
+        place: Some(&here),
+    };
+    let hit = async |a: Ask<'_>| grant_place::find(&e.pool, a).await.unwrap().is_some();
+    write(None, "2999-01-01T00:00:00Z").await;
+    assert!(!hit(ask).await, "not prepared");
+    assert!(
+        grant_place::prepare(&e.pool, &e.pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let found = grant_place::find(&e.pool, ask).await.unwrap().unwrap();
+    let id = one(&e.pool, "select id::text from account_grant", &[]).await;
+    assert_eq!((found.id, found.expires_ms), (id, 32_472_144_000_000));
+
+    let places = [
+        Place::new("acme/app", ".").unwrap(),
+        Place::new("acme/app", "sub/x").unwrap(),
+        Place::new("acme/other", "sub").unwrap(),
+        Place::new("", "/sub").unwrap(),
+    ];
+    for p in &places {
+        assert!(
+            !hit(Ask {
+                place: Some(p),
+                ..ask
+            })
+            .await,
+            "{p:?}"
+        );
+    }
+    assert!(!hit(Ask { place: None, ..ask }).await);
+    for command in ["make b", "make a b", "make -C x a", "git status"] {
+        assert!(!hit(Ask { command, ..ask }).await, "{command}");
+    }
+    assert!(
+        !hit(Ask {
+            channel: &e.op,
+            ..ask
+        })
+        .await
+    );
+    assert!(
+        !hit(Ask {
+            agent: &e.bob,
+            ..ask
+        })
+        .await
+    );
+
+    // 시킨 사람별로 가른다.
+    e.switch("on").await;
+    assert!(!hit(ask).await);
+    write(Some(&e.bob), "2999-01-01T00:00:00Z").await;
+    assert!(hit(ask).await);
+    assert!(
+        !hit(Ask {
+            principal: Some(&e.alice),
+            ..ask
+        })
+        .await
+    );
+    assert!(
+        !hit(Ask {
+            principal: None,
+            ..ask
+        })
+        .await
+    );
+    e.switch("off").await;
+
+    // 위치 없는 줄은 이 읽기에 맞지 않고, 지난 줄과 정할 수 없게 된 사람이 준 줄도 맞지 않는다.
+    exec(
+        &e.pool,
+        "update account_grant set granted_by = $1::uuid",
+        &[&e.bob],
+    )
+    .await
+    .unwrap();
+    exec(
+        &e.pool,
+        "update account set disabled_at = now() where id = $1::uuid",
+        &[&e.bob],
+    )
+    .await
+    .unwrap();
+    assert!(!hit(ask).await);
+    exec(
+        &e.pool,
+        "update account_grant set granted_by = $1::uuid",
+        &[&e.alice],
+    )
+    .await
+    .unwrap();
+    assert!(hit(ask).await);
+    exec(&e.pool, "update account_grant set expires_at = now()", &[])
+        .await
+        .unwrap();
+    assert!(!hit(ask).await);
+    exec(&e.pool, "delete from account_grant", &[])
+        .await
+        .unwrap();
+    exec(&e.pool, OLD_UPSERT_WIDE, &[&e.agent, &scope, &e.alice])
+        .await
+        .unwrap();
+    assert!(!hit(ask).await);
+    exec(&e.pool, "delete from account_grant", &[])
+        .await
+        .unwrap();
+    write(None, "2999-01-01T00:00:00Z").await;
+    assert!(hit(ask).await);
+    e.judge("off").await;
+    assert!(!hit(ask).await);
+}
+
+/// 위치 없이 이미 준 것: 켰는데 확인 전이면 위치에 묶는 규칙은 하나도 실리지 않는다. 확인되면 앞부분 꼴은 실리지 않고, 정확 꼴은 7일 안으로 줄인 뒤에 실린다. 껐다가 다시 켜도 기한이 늘지 않는다.
+/// 설정 화면은 켜져 있을 때만 위치에 묶는 규칙을 받지 않는다.
+#[tokio::test]
+async fn approvals_given_before_places_end_within_a_week() {
+    use harkroom_server::core::grant_place;
+    let Some(e) = env().await else { return };
+    let give = Arc::new(AccountGrantGiveState {
+        write: e.pool.clone(),
+        trust: Arc::new(TrustProxy::None),
+    });
+    let put = async |rule: &str, days: &'static str| {
+        let until = one(
+            &e.pool,
+            "select to_char((now() + $1::interval) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\".000Z\"')",
+            &[days],
+        )
+        .await;
+        let body = json!({ "capability": "tool.allow", "scope": format!("tool:{}:{rule}", e.ch), "expiresAt": until });
+        put_grants(
+            State(give.clone()),
+            e.as_alice(),
+            Path(e.agent.clone()),
+            ConnectInfo("127.0.0.1:9".parse().unwrap()),
+            axum::http::Request::put("/")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .status()
+        .as_u16()
+    };
+    let (far, near) = ("Bash(make far)", "Bash(make near)");
+    let all = [far, near, "Bash(make pre:*)", "Bash(git status:*)"];
+    for (rule, days) in all.iter().zip(["20 days", "3 days", "3 days", "20 days"]) {
+        assert_eq!(put(rule, days).await, 200, "{rule}");
+    }
+    let turn = e.turn(&e.alice).await;
+    let sorted = |mut v: Vec<&str>| {
+        v.sort_unstable();
+        json!(v)
+    };
+    let every = sorted(all.to_vec());
+    assert_eq!(e.rules(&turn).await, (every.clone(), every.clone()));
+    e.judge("on").await;
+    let anywhere = json!(["Bash(git status:*)"]);
+    assert_eq!(e.rules(&turn).await, (anywhere.clone(), anywhere));
+    assert_eq!(put("Bash(make x)", "3 days").await, 400);
+    e.judge("off").await;
+    // 꺼져 있으면 아무것도 줄이지 않는다.
+    assert!(
+        grant_place::prepare(&e.pool, &e.pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(grant_place::cap_leftovers(&e.pool).await.unwrap(), 0);
+    assert_eq!(e.rules(&turn).await.0, every);
+
+    e.judge("on").await;
+    let short = sorted(vec![near, "Bash(git status:*)"]);
+    assert_eq!(e.rules(&turn).await, (short.clone(), short));
+    assert_eq!(grant_place::cap_leftovers(&e.pool).await.unwrap(), 1);
+    let kept = sorted(vec![far, near, "Bash(git status:*)"]);
+    assert_eq!(e.rules(&turn).await, (kept.clone(), kept));
+    let left = async |rule: &str| -> f64 {
+        sqlx::query_scalar(
+            "select (extract(epoch from expires_at - now()) / 86400)::float8 from account_grant where scope like '%:' || $1",
+        )
+        .bind(rule)
+        .fetch_one(&e.pool)
+        .await
+        .unwrap()
+    };
+    assert!((6.9..=7.0).contains(&left(far).await));
+    assert!((2.9..=3.0).contains(&left(near).await));
+    assert!(left("Bash(git status:*)").await > 19.0);
+    let audited = one(
+        &e.pool,
+        "select count(*)::text from audit_log where action = 'grant.updated' and detail->>'via' = 'grant_place'",
+        &[],
+    )
+    .await;
+    assert_eq!(audited, "1");
+
+    exec(
+        &e.pool,
+        "update account_grant set expires_at = expires_at - interval '2 days' where scope like '%(make far)'",
+        &[],
+    )
+    .await
+    .unwrap();
+    e.judge("off").await;
+    e.judge("on").await;
+    assert_eq!(grant_place::cap_leftovers(&e.pool).await.unwrap(), 0);
+    assert!(left(far).await < 5.0);
+
+    for rule in [
+        "Bash(make x)",
+        "Bash(make x:*)",
+        "Bash(npm run:*)",
+        "Bash(./x.sh a:*)",
+    ] {
+        assert_eq!(put(rule, "3 days").await, 400, "{rule}");
+    }
+    assert_eq!(put("Bash(git log:*)", "3 days").await, 200);
+    e.judge("off").await;
+    assert_eq!(put("Bash(make x)", "3 days").await, 200);
+}
+
+/// 설정 화면에서 준 머지 허가: 켜면 준 사람의 줄, 끄면 시킨 사람 없는 줄이고 남은 줄의 기한도 넘지 않는다. 소유자가 아닌 승인은 살아 있는
+/// 다른 줄이 있으면 쓰지 않는다. 같은 저장소가 여러 줄이어도 목록에는 한 번 나온다.
+#[tokio::test]
+async fn merge_grants_from_settings_and_leftover_rows() {
+    let Some(e) = env().await else { return };
+    e.ready().await;
+    const REPO: &str = "repo:acme/x";
+    let rows = async || -> Vec<(String, String, bool)> {
+        sqlx::query_as(
+            "select principal_id::text, granted_by::text, expires_at > now() + interval '3 days' from account_grant \
+              where account_id = $1::uuid and capability = 'repo.merge' order by granted_at",
+        )
+        .bind(&e.agent)
+        .fetch_all(&e.pool)
+        .await
+        .unwrap()
+    };
+    let put = async |days: &str| assert_eq!(e.give("repo.merge", REPO, days).await, 200);
+    e.switch("on").await;
+    put("7 days").await;
+    assert_eq!(rows().await, [(e.alice.clone(), e.alice.clone(), true)]);
+
+    e.switch("off").await;
+    // 켰을 때의 줄이 살아 있으면 소유자가 아닌 승인은 새 줄을 더하지 않는다.
+    let by_user = async || -> Option<i32> {
+        sqlx::query_scalar(UPSERT_MERGE_GRANT_BY_USER)
+            .bind(&e.agent)
+            .bind(REPO)
+            .bind(&e.bob)
+            .bind("2999-01-01T00:00:00Z")
+            .bind(one(&e.pool, "select now()::text", &[]).await)
+            .fetch_optional(&e.pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(by_user().await, None);
+    put("2 days").await;
+    assert_eq!(
+        rows().await,
+        [
+            (e.alice.clone(), e.alice.clone(), false),
+            (grant_key::UNSET.to_owned(), e.alice.clone(), false),
+        ]
+    );
+    let me = account(&e.agent, "agent");
+    let auth = Auth {
+        account: Some(me.clone()),
+        operator: Some(Operator {
+            id: e.op.clone(),
+            owner_account_id: e.alice.clone(),
+            name: "gk-op".into(),
+        }),
+        ..Default::default()
+    };
+    let listed = json_of(
+        harkroom_server::core::agent_grants_read::merge_grants(
+            State(Arc::new(e.pool.clone())),
+            RequireAccount(me, auth),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(listed["repos"], json!(["acme/x"]));
+
+    exec(
+        &e.pool,
+        "update account_grant set expires_at = now() - interval '1 day' where account_id = $1::uuid",
+        &[&e.agent],
+    )
+    .await
+    .unwrap();
+    assert_eq!(by_user().await, Some(1));
+}
+
+/// 목록은 줄마다 저장소·위치·상태를 싣고, 줄 id 로 거두면 그 줄만 없어진다. 능력과 scope 로 거두는 길은 전처럼 같은 규칙을 모두 거둔다.
+#[tokio::test]
+async fn the_list_shows_places_and_one_row_is_revoked_by_id() {
+    use harkroom_server::core::account_grant_revoke::revoke_one;
+    use harkroom_server::core::grant_place;
+    let Some(e) = env().await else { return };
+    let other = one(
+        &e.pool,
+        "insert into account(handle, display_name, kind) values ('gk_other', 'o', 'agent') returning id::text",
+        &[],
+    )
+    .await;
+    let scope = |rule: &str| format!("tool:{}:{rule}", e.ch);
+    let add = async |agent: &str, cap: &str, scope: &str, repo: &str, path: &str| {
+        one(
+            &e.pool,
+            "insert into account_grant (account_id, capability, scope, granted_by, repo, repo_path, expires_at) \
+             values ($1::uuid, $2, $3, $4::uuid, $5, $6, now() + interval '3 days') returning id::text",
+            &[agent, cap, scope, &e.alice, repo, path],
+        )
+        .await
+    };
+    let make = scope("Bash(make a)");
+    let root = add(&e.agent, "tool.allow", &make, "acme/app", ".").await;
+    let sub = add(&e.agent, "tool.allow", &make, "acme/app", "sub").await;
+    let dir = add(&e.agent, "tool.allow", &make, "", "/w").await;
+    let any = add(&e.agent, "tool.allow", &make, "", "").await;
+    let npm = scope("Bash(npm run:*)");
+    let prefix = add(&e.agent, "tool.allow", &npm, "", "").await;
+    let git = scope("Bash(git status:*)");
+    let free = add(&e.agent, "tool.allow", &git, "", "").await;
+    let merge = add(&e.agent, "repo.merge", "repo:acme/app", "", "").await;
+    let admin_only = add(&e.agent, "channel.create", "", "", "").await;
+    let foreign = add(&other, "tool.allow", &make, "acme/app", ".").await;
+
+    let list = async || {
+        let v = json_of(
+            list_grants(
+                State(Arc::new(e.pool.clone())),
+                e.as_alice(),
+                Path(e.agent.clone()),
+            )
+            .await,
+        )
+        .await;
+        v["grants"].as_array().unwrap().clone()
+    };
+    let states = async |want: &[(&String, &str, &str, &str)]| {
+        let rows = list().await;
+        for (id, repo, path, state) in want {
+            let r = rows.iter().find(|r| r["id"] == json!(id)).unwrap();
+            assert_eq!(
+                (&r["repo"], &r["repoPath"], &r["placeState"]),
+                (&json!(repo), &json!(path), &json!(state)),
+                "{r}"
+            );
+        }
+    };
+    states(&[
+        (&root, "acme/app", ".", "closed"),
+        (&any, "", "", "anywhere"),
+        (&prefix, "", "", "anywhere"),
+        (&free, "", "", "none"),
+        (&merge, "", "", "none"),
+    ])
+    .await;
+    e.judge("on").await;
+    states(&[
+        (&root, "acme/app", ".", "closed"),
+        (&any, "", "", "closed"),
+        (&prefix, "", "", "closed"),
+        (&free, "", "", "none"),
+    ])
+    .await;
+    assert!(
+        grant_place::prepare(&e.pool, &e.pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    states(&[
+        (&root, "acme/app", ".", "bound"),
+        (&sub, "acme/app", "sub", "bound"),
+        (&dir, "", "/w", "bound"),
+        (&any, "", "", "anywhere"),
+        (&prefix, "", "", "closed"),
+        (&free, "", "", "none"),
+        (&merge, "", "", "none"),
+        (&admin_only, "", "", "none"),
+    ])
+    .await;
+
+    let st = Arc::new(AccountGrantRevokeState {
+        write: e.pool.clone(),
+        trust: Arc::new(TrustProxy::None),
+        clear_expired: false,
+        by_id: true,
+    });
+    let req = |uri: String| {
+        axum::http::Request::delete(uri)
+            .body(axum::body::Body::empty())
+            .unwrap()
+    };
+    let drop_one = async |who: &str, admin: bool, agent: &str, id: &str| {
+        let mut a = account(who, "human");
+        a.is_admin = admin;
+        let auth = Auth {
+            account: Some(a.clone()),
+            via: Some(Via::Session),
+            ..Default::default()
+        };
+        revoke_one(
+            State(st.clone()),
+            RequireAccount(a, auth),
+            Path((agent.to_owned(), id.to_owned())),
+            req("/x".into()),
+        )
+        .await
+        .status()
+        .as_u16()
+    };
+    let ids = async || -> Vec<String> {
+        let mut v: Vec<String> = list()
+            .await
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_owned())
+            .collect();
+        v.sort();
+        v
+    };
+    let without = |gone: &[&String]| {
+        let mut v: Vec<String> = [&root, &sub, &dir, &any, &prefix, &free, &merge, &admin_only]
+            .into_iter()
+            .filter(|i| !gone.contains(i))
+            .cloned()
+            .collect();
+        v.sort();
+        v
+    };
+    // 소유자가 아니면 줄이 있든 없든 같은 답이다.
+    let none = "00000000-0000-4000-8000-000000000999";
+    assert_eq!(drop_one(&e.bob, false, &e.agent, &root).await, 403);
+    assert_eq!(drop_one(&e.bob, false, &e.agent, none).await, 403);
+    assert_eq!(drop_one(&e.alice, false, &e.agent, none).await, 404);
+    assert_eq!(drop_one(&e.alice, false, &e.agent, "x").await, 400);
+    // 다른 에이전트의 줄은 그 에이전트의 주소로만 거둔다.
+    assert_eq!(drop_one(&e.alice, false, &e.agent, &foreign).await, 404);
+    assert_eq!(drop_one(&e.alice, false, &other, &foreign).await, 403);
+    assert_eq!(drop_one(&e.alice, false, &e.agent, &admin_only).await, 403);
+    assert_eq!(ids().await, without(&[]));
+
+    let said = e.turn(&e.alice).await;
+    let mandate = one(
+        &e.pool,
+        "insert into mandate(owner_account_id, root_message_id, channel_id, thread_root_id) \
+         values ($1::uuid, $2::uuid, $3::uuid, $2::uuid) returning id::text",
+        &[&e.alice, &said, &e.ch],
+    )
+    .await;
+    for rule in ["Bash(make a)", "Bash(git status:*)"] {
+        exec(
+            &e.pool,
+            "insert into mandate_line(mandate_id, cap, scope, agent_ids, granted_by, via) \
+             values ($1::uuid, 'tool', $2, array[$3::uuid], $4::uuid, 'button')",
+            &[&mandate, rule, &e.agent, &e.alice],
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(drop_one(&e.alice, false, &e.agent, &sub).await, 204);
+    assert_eq!(ids().await, without(&[&sub]));
+    // 위임장의 같은 규칙 줄도 거둔다. 다른 규칙의 줄은 남는다.
+    let live = one(
+        &e.pool,
+        "select string_agg(scope, ',') from mandate_line where revoked_at is null",
+        &[],
+    )
+    .await;
+    assert_eq!(live, "Bash(git status:*)");
+    assert_eq!(drop_one(&e.alice, false, &e.agent, &sub).await, 404);
+    let audited = one(
+        &e.pool,
+        "select concat_ws(' ', detail->>'grantId', detail->>'repo', detail->>'repoPath', actor_id::text) from audit_log \
+          where action = 'grant.revoked'",
+        &[],
+    )
+    .await;
+    assert_eq!(audited, format!("{sub} acme/app sub {}", e.alice));
+    assert_eq!(drop_one(&e.bob, true, &e.agent, &admin_only).await, 204);
+    assert_eq!(drop_one(&e.alice, false, &e.agent, &merge).await, 204);
+    assert_eq!(ids().await, without(&[&sub, &admin_only, &merge]));
+
+    let q: String = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("scope", &make)
+        .finish();
+    let r = revoke(
+        State(st.clone()),
+        e.as_alice(),
+        Path((e.agent.clone(), "tool.allow".into())),
+        req(format!("/x?{q}")),
+    )
+    .await;
+    assert_eq!(r.status(), 204);
+    let mut left = vec![prefix.clone(), free.clone()];
+    left.sort();
+    assert_eq!(ids().await, left);
 }

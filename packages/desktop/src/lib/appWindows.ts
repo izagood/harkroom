@@ -14,7 +14,7 @@ import type { AttachmentRow } from '@harkroom/shared';
  * ## 이 파일이 맡는 것
  *
  * - 키 → 창 장부. 이미 띄운 키는 새로 열지 않고 **앞으로** 가져온다(완료 조건 ④).
- * - 합쳐 최대 8개(C6). 9번째는 조용히 닫지 않고 `limit` 을 돌려 화면이 안내한다.
+ * - 창 개수에는 상한이 없다(소유자 결정 2026-12-28).
  * - 「앱 창 중 하나라도 포커스」 판정 — 알림이 창 수만큼 뜨지 않게(완료 조건 ①).
  * - 열린 키 목록을 스토어로 내놓는다 — 사이드바 ⧉ 표시가 그것을 본다(완료 조건 ⑤).
  */
@@ -30,9 +30,6 @@ export type AppWindowTarget =
   | { kind: 'artifact'; channelId: string; attachmentId: string }
   /** 계획판 창 — 스레드 하나의 계획만 그린다. 스레드 창과 따로 열 수 있다. 재시작 복원 목록에는 넣지 않는다(소유자 결정). */
   | { kind: 'plan'; channelId: string; rootId: string };
-
-/** 합쳐 열 수 있는 창 수(C6). */
-export const MAX_APP_WINDOWS = 8;
 
 /** 창 크기(디자인 판 3): 스레드 420×680, 채널 820×720. */
 export const APP_WINDOW_SIZE = {
@@ -102,7 +99,6 @@ export const useAppWindows = create<AppWindowsState>(() => ({ entries: [] }));
 export type OpenResult =
   | { kind: 'opened'; entry: AppWindowEntry }
   | { kind: 'focused'; entry: AppWindowEntry }
-  | { kind: 'limit' }
   | { kind: 'blocked' };
 
 /** 시험이 바꿔 끼우는 자리. 기본은 메인 창의 `window.open`. */
@@ -138,7 +134,6 @@ export function openAppWindow(target: AppWindowTarget, opts: OpenOptions = {}): 
   }
   if (target.kind === 'artifact' && opts.attachment?.id !== target.attachmentId) return { kind: 'blocked' };
   const live = prune();
-  if (live.length >= MAX_APP_WINDOWS) return { kind: 'limit' };
   const key = appWindowKey(target);
   // 처음 여는 창의 크기만 준다. 저장된 자리가 있으면 플러그인이 그 위치·크기로 옮긴다(창은 숨긴 채 만들어져 옮겨진 뒤 보인다).
   const { width, height } = APP_WINDOW_SIZE[target.kind];
@@ -345,11 +340,11 @@ export function loadSavedAppWindows(): SavedAppWindow[] {
 
 /**
  * 앱이 뜰 때 지난번 창을 다시 연다 — 같은 커뮤니티의 것만(다른 커뮤니티의 창은 그 커뮤니티를 열 때
- * 연다). 합쳐 최대 8개(C6). 열 수 없는 스레드는 창이 빈 상태로 알린 뒤 목록에서 빠진다.
+ * 연다). 열 수 없는 스레드는 창이 빈 상태로 알린 뒤 목록에서 빠진다.
  */
 export function restoreAppWindows(communityId: string | null): number {
   let opened = 0;
-  for (const s of loadSavedAppWindows().filter((w) => w.communityId === communityId).slice(0, MAX_APP_WINDOWS)) {
+  for (const s of loadSavedAppWindows().filter((w) => w.communityId === communityId)) {
     const paneWidth = typeof s.paneWidth === 'number' && Number.isFinite(s.paneWidth) ? s.paneWidth : undefined;
     const r = openAppWindow(s.target, { communityId, pinned: s.pinned, paneWidth });
     if (r.kind === 'opened') opened++;

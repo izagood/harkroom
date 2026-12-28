@@ -222,11 +222,11 @@ pub(crate) fn change_line_by(
         let mut parts: Vec<String> = Vec::new();
         let m = m.filter(|m| !m.is_empty());
         // designer #3 — 하네스를 골랐는데 모델이 비면 그 하네스의 기본 모델로 돈다. 「설정 모델」은 에이전트 설정
-        // (곧 기본 하네스)의 모델이라 codex 턴을 claude 모델로 읽게 하므로, 하네스가 있으면 늘 「하네스 기본 모델」.
+        // (곧 기본 하네스)의 모델이라 codex 턴을 claude 모델로 읽게 하므로, 하네스가 있으면 늘 「AI 도구 기본 모델」.
         match harness {
             Some(h) => {
                 parts.push(h.to_owned());
-                parts.push(m.unwrap_or("하네스 기본 모델").to_owned());
+                parts.push(m.unwrap_or("AI 도구 기본 모델").to_owned());
             }
             None => parts.push(m.unwrap_or("설정 모델").to_owned()),
         }
@@ -480,7 +480,7 @@ pub async fn set(
                     return json_err(
                         StatusCode::FORBIDDEN,
                         "harness_not_allowed",
-                        "그 에이전트가 쓸 수 있는 하네스가 아니다",
+                        "그 에이전트가 쓸 수 있는 AI 도구가 아니다",
                     );
                 }
             }
@@ -792,13 +792,13 @@ mod tests {
         let (body, meta) = change_line_by(A, G, "scout", Some((None, None)), Some("codex"));
         assert_eq!(
             body,
-            "{account}님이 이 스레드에서 scout 의 모델을 codex · 하네스 기본 모델 로 정했습니다. 다음 턴부터 적용됩니다."
+            "{account}님이 이 스레드에서 scout 의 모델을 codex · AI 도구 기본 모델 로 정했습니다. 다음 턴부터 적용됩니다."
         );
         assert_eq!(meta["threadAgentModel"]["harness"], "codex");
-        assert_eq!(meta["i18n"]["args"]["value"], "codex · 하네스 기본 모델");
+        assert_eq!(meta["i18n"]["args"]["value"], "codex · AI 도구 기본 모델");
         // designer #3 — 하네스와 effort만 고르면 「설정 모델」(기본 하네스의 모델)이 아니라 하네스 기본 모델.
         let (body, _) = change_line_by(A, G, "scout", Some((None, Some("high"))), Some("codex"));
-        assert!(body.contains("모델을 codex · 하네스 기본 모델 · high 로 정했습니다"));
+        assert!(body.contains("모델을 codex · AI 도구 기본 모델 · high 로 정했습니다"));
         // 하네스가 없으면 옛 꼴.
         let (body, _) = change_line_by(A, G, "scout", Some((None, Some("high"))), None);
         assert!(body.contains("모델을 설정 모델 · high 로 정했습니다"));

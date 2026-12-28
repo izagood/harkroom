@@ -30,20 +30,10 @@ export function validTime(s: string): boolean {
   return /^([01]\d|2[0-3]):[0-5]\d$/.test(s);
 }
 
-/** 고를 목록. 엔진에 따라 UTC 가 빠져 있어 더한다. */
+/** 고를 목록. 엔진에 따라 UTC 가 빠져 있어 더한다. `Etc/GMT…` 는 부호가 거꾸로라(`Etc/GMT-10` = GMT+10) 뺀다. */
 export function timeZones(): string[] {
-  const list = Intl.supportedValuesOf('timeZone');
+  const list = Intl.supportedValuesOf('timeZone').filter((z) => !z.startsWith('Etc/GMT'));
   return list.includes('UTC') ? list : [...list, 'UTC'];
-}
-
-/**
- * 저장 전 검사. 목록에 있으면 통과다. 목록은 엔진마다 별칭(Asia/Kolkata ↔ Asia/Calcutta)이 달라 이름 꼴이고 엔진이 아는
- * 시간대면 함께 받는다 — 마지막 판정은 서버(`bad_tz`)다. `+09:00` 같은 차이 표기는 받지 않는다.
- */
-export function validTz(tz: string): boolean {
-  if (timeZones().includes(tz)) return true;
-  if (!/^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)+$/.test(tz)) return false;
-  try { new Intl.DateTimeFormat('en', { timeZone: tz }); return true; } catch { return false; }
 }
 
 const two = (n: number): string => String(n).padStart(2, '0');

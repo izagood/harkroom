@@ -11,6 +11,17 @@ pub struct Word {
     pub open: bool,
     /// 따옴표 밖의 `*`·`?`·`[`·`{` 가 들었다.
     pub glob: bool,
+    /// 따옴표나 `\\` 로 적은 글자가 들었다 — `'}'` 는 셸의 예약어가 아니다.
+    pub quoted: bool,
+    /// 따옴표 밖에 명령 치환(`$( )`·백틱)이 들었다 — 낱말이 여럿으로 나뉠 수 있다.
+    pub subst: bool,
+}
+
+impl Word {
+    /// 따옴표 없이 적은 이 말인가.
+    pub(crate) fn is(&self, text: &str) -> bool {
+        !self.quoted && self.text == text
+    }
 }
 
 /// 앞 조각과 이은 글자.
@@ -22,7 +33,9 @@ pub enum Join {
     And,
     /// `|`
     Pipe,
-    /// `||`·`&`·괄호.
+    /// `&`
+    Behind,
+    /// `||`·괄호.
     Other,
 }
 
@@ -35,8 +48,22 @@ pub struct Piece {
     pub stdin: Option<String>,
     /// 표준 입력이 파일이다(`< x`) — 내용은 줄에 없다.
     pub stdin_file: bool,
+    /// 표준 입력을 처음 적은 자리 — 그 앞의 낱말 수. 묶음을 여는 말보다 앞이면 묶음이 받는다.
+    pub stdin_at: Option<usize>,
+    /// `stdin` 에 셸이 채워 넣는 자리(`$X`·`$( )`)가 있다.
+    pub stdin_open: bool,
+    /// 출력을 적는 파일들(`> x`·`>> x`·`&> x`). `2>&1` 처럼 다른 출력으로 잇는 것은 없다.
+    pub writes: Vec<Word>,
     /// 괄호 안쪽 깊이.
     pub depth: usize,
+    /// 앞 조각과 이 조각 사이에서 가장 얕았던 깊이. `depth` 보다 얕으면 그만큼 괄호가 새로 열렸다.
+    pub floor: usize,
+    /// 앞 조각과 괄호(`(`·zsh 의 `()`)만으로 이어졌다 — 사이에 `||`·`&`·`;` 가 없다.
+    pub glued: bool,
+    /// 바로 앞이 빈 괄호 `()` 다.
+    pub unnamed: bool,
+    /// 바로 앞이 묶음을 닫는 `)` 다 — 사이에 이음 글자나 줄바꿈이 없다.
+    pub closed: bool,
 }
 
 /// 훑은 줄.
@@ -45,8 +72,23 @@ pub struct Scan {
     pub pieces: Vec<Piece>,
     /// `$( )`·백틱 안의 줄. 바깥 줄보다 먼저 실행된다.
     pub nested: Vec<String>,
+    /// `nested` 의 줄마다, 그것이 적힌 조각의 차례.
+    pub nested_at: Vec<usize>,
+    /// `nested` 의 줄마다, 바깥이 내는 것을 받는 치환(`>( )`)인가.
+    pub nested_takes: Vec<bool>,
     /// 닫히지 않은 따옴표·괄호가 있다.
     pub broken: bool,
+}
+
+impl Scan {
+    fn nest(&mut self, inner: String, takes: bool) {
+        let has = |word: &str| inner.split(|c: char| !is_name(c)).any(|w| w == word);
+        // 갈래의 `)` 에서 치환이 일찍 닫힌 것으로 읽었을 수 있다.
+        self.broken |= has("case") && (has("in") || inner.contains('{'));
+        self.nested.push(inner);
+        self.nested_at.push(self.pieces.len());
+        self.nested_takes.push(takes);
+    }
 }
 
 struct Heredoc {
@@ -56,25 +98,70 @@ struct Heredoc {
     strip_tabs: bool,
 }
 
+/// 뒤에 명령이 바로 오는 셸 예약어.
+pub(crate) const LEAD: &[&str] = &[
+    "!", "{", "if", "then", "elif", "else", "while", "until", "do", "time", "coproc",
+];
+
+/// 아직 `esac` 이 안 나온 `case`.
+struct Case {
+    /// `case` 가 적힌 괄호 깊이.
+    depth: usize,
+    /// 갈래의 꼴(`a|b)`)을 읽는 중이다 — 여기의 `)` 는 괄호를 닫지 않는다.
+    pattern: bool,
+    /// 꼴 안에서 열린 괄호.
+    opened: usize,
+    /// 꼴이 `(` 로 시작했다.
+    wrapped: bool,
+}
+
 struct Cur {
     word: Option<Word>,
+    /// 명령 자리 앞의 예약어 수.
+    lead: usize,
+    cases: Vec<Case>,
+    /// 읽지 못하는 문법이 나왔다.
+    odd: bool,
     join: Join,
     words: Vec<Word>,
     stdin: Option<String>,
     stdin_file: bool,
+    stdin_at: Option<usize>,
+    writes: Vec<Word>,
     depth: usize,
+    floor: usize,
+    glued: bool,
+    unnamed: bool,
+    closed: bool,
 }
 
 impl Cur {
     fn new(join: Join, depth: usize) -> Self {
         Self {
             word: None,
+            lead: 0,
+            cases: Vec::new(),
+            odd: false,
             join,
             words: Vec::new(),
             stdin: None,
             stdin_file: false,
+            stdin_at: None,
+            writes: Vec::new(),
             depth,
+            floor: depth,
+            glued: false,
+            unnamed: false,
+            closed: false,
         }
+    }
+
+    /// 지금 자리가 `case` 갈래의 꼴 안이면 그 `case`.
+    fn pattern(&mut self) -> Option<&mut Case> {
+        let depth = self.depth;
+        self.cases
+            .last_mut()
+            .filter(|c| c.pattern && c.depth == depth)
     }
 }
 
@@ -120,12 +207,13 @@ fn dollar(c: &[char], i: usize, quoted: bool, w: &mut Word, out: &mut Scan) -> u
     match c.get(i + 1) {
         Some('(') => {
             w.open = true;
+            w.subst |= !quoted;
             match until_close(c, i + 2) {
                 Some((inner, next)) => {
                     w.text.push_str("$(");
                     w.text.push_str(&inner);
                     w.text.push(')');
-                    out.nested.push(inner);
+                    out.nest(inner, false);
                     next
                 }
                 None => {
@@ -143,6 +231,7 @@ fn dollar(c: &[char], i: usize, quoted: bool, w: &mut Word, out: &mut Scan) -> u
             }
             // `${x:-$(…)}` 의 안쪽은 따로 가려내지 않는다 — 낱말이 통째로 「못 읽음」이다.
             out.broken |= j >= c.len();
+            w.subst |= !quoted && c[i..j].iter().any(|x| matches!(x, '(' | '`'));
             w.text.push('}');
             j + 1
         }
@@ -199,7 +288,7 @@ fn backtick(c: &[char], i: usize, w: &mut Word, out: &mut Scan) -> usize {
     w.open = true;
     match c[i + 1..].iter().position(|x| *x == '`') {
         Some(n) => {
-            out.nested.push(c[i + 1..i + 1 + n].iter().collect());
+            out.nest(c[i + 1..i + 1 + n].iter().collect(), false);
             i + n + 2
         }
         None => {
@@ -226,16 +315,37 @@ fn one_word(c: &[char], mut i: usize, out: &mut Scan) -> (Word, bool, usize) {
                 in_word(c, i, &mut w, out)
             }
             _ => {
+                w.glob |= "*?[{".contains(x);
+                w.open |= x == '~' && w.text.is_empty();
                 w.text.push(x);
                 i + 1
             }
         };
     }
+    w.open |= w.text.contains('\u{1}');
     (w, quoted, i)
+}
+
+/// zsh 의 `>! 파일`·`>!파일` 이면 그 파일도 쓰는 곳에 더한다. 다른 셸에서는 `!` 가 파일 이름이고 뒤의 낱말은 인자라서,
+/// 뒤의 낱말을 없애지 않는다. `next` 는 `w` 다음 자리다.
+fn forced(c: &[char], next: usize, w: &Word, quoted: bool, writes: &mut Vec<Word>) {
+    let Some(rest) = w.text.strip_prefix('!').filter(|_| !quoted) else {
+        return;
+    };
+    writes.push(if rest.is_empty() {
+        // 치환은 이 낱말을 인자로 읽을 때 모은다.
+        one_word(c, next, &mut Scan::default()).0
+    } else {
+        Word {
+            text: rest.to_owned(),
+            ..w.clone()
+        }
+    });
 }
 
 /// 낱말 안의 특별한 글자(따옴표·`\`·`$`·백틱) 하나를 읽는다.
 fn in_word(c: &[char], i: usize, w: &mut Word, out: &mut Scan) -> usize {
+    w.quoted |= matches!(c[i], '\\' | '\'' | '"');
     match c[i] {
         '\\' => {
             if let Some(n) = c.get(i + 1)
@@ -283,8 +393,20 @@ fn in_word(c: &[char], i: usize, w: &mut Word, out: &mut Scan) -> usize {
             }
         }
         '$' => dollar(c, i, false, w, out),
-        _ => backtick(c, i, w, out),
+        _ => {
+            w.subst = true;
+            backtick(c, i, w, out)
+        }
     }
+}
+
+/// 표준 입력에 글을 더한다. 여러 번 적으면 zsh 는 차례로 모두 읽는다 — 앞의 글과 한 줄로 붙지 않는다.
+fn add_input(stdin: &mut Option<String>, text: &str) {
+    let all = stdin.get_or_insert_default();
+    if !all.is_empty() && !all.ends_with('\n') {
+        all.push('\n');
+    }
+    all.push_str(text);
 }
 
 /// 줄 하나를 훑는다.
@@ -296,18 +418,67 @@ pub fn scan(line: &str) -> Scan {
     let mut i = 0;
 
     fn end_word(cur: &mut Cur) {
-        if let Some(w) = cur.word.take() {
+        if let Some(mut w) = cur.word.take() {
+            // 부르는 쪽이 「줄에 없는 글」 자리에 넣는 표지다. 따옴표 안에 있어도 모르는 글이다.
+            w.open |= w.text.contains('\u{1}');
             cur.words.push(w);
+            keyword(cur);
+        }
+    }
+    /// 방금 넣은 낱말이 `case … in` 을 열거나 `esac` 으로 닫는지 본다.
+    fn keyword(cur: &mut Cur) {
+        let n = cur.words.len() - 1;
+        let w = &cur.words[n];
+        let is = |i: usize, text: &str| cur.words.get(i).is_some_and(|w| w.is(text));
+        let case = is(cur.lead, "case") && n == cur.lead + 2;
+        if case && w.is("in") {
+            cur.cases.push(Case {
+                depth: cur.depth,
+                pattern: true,
+                opened: 0,
+                wrapped: false,
+            });
+        } else if case && w.is("{") {
+            // zsh 의 `case x { … }` 는 읽지 않는다.
+            cur.odd = true;
+        } else if n == cur.lead && w.is("esac") {
+            cur.cases
+                .pop_if(|c| c.depth == cur.depth && c.opened == 0 && !c.wrapped);
+        }
+        let leads = n == cur.lead
+            && !w.quoted
+            && (LEAD.contains(&w.text.as_str())
+                || w.text == "}"
+                || w.text == "-p" && n > 0 && (is(n - 1, "time") || is(n - 1, "-p")));
+        // zsh 는 `if [[ x ]] 명령` 처럼 조건 바로 뒤에 명령을 적을 수 있다. `if` 는 `&&` 앞의 조각에 있을 수 있어 따지지 않는다.
+        let tested = w.is("]]") && is(cur.lead, "[[");
+        if leads || tested || w.is("{") {
+            cur.lead = n + 1;
         }
     }
     fn end_piece(cur: &mut Cur, out: &mut Scan, join: Join, depth: usize) {
         end_word(cur);
-        let done = std::mem::replace(cur, Cur::new(join, depth));
-        if done.words.is_empty() && done.stdin.is_none() && !done.stdin_file {
+        let mut done = std::mem::replace(cur, Cur::new(join, depth));
+        out.broken |= done.odd;
+        cur.cases = std::mem::take(&mut done.cases);
+        cur.floor = depth.min(done.depth);
+        if done.words.is_empty()
+            && done.stdin.is_none()
+            && !done.stdin_file
+            && done.writes.is_empty()
+        {
             // 빈 조각은 버리되 더 느슨한 이음은 남긴다(`&&` 뒤의 줄바꿈은 그대로 `&&` 다).
             if join == Join::Then && done.join != Join::Then {
                 cur.join = done.join;
             }
+            if done.join == Join::Pipe && depth != done.depth {
+                // `| (` — 묶음이 앞의 출력을 받는다. zsh 의 `| () { … }` 도 그렇다.
+                cur.join = Join::Pipe;
+            }
+            cur.floor = depth.min(done.floor);
+            // 괄호 안팎의 줄바꿈은 빈칸이다.
+            cur.glued = done.glued;
+            cur.unnamed = done.unnamed;
             return;
         }
         out.pieces.push(Piece {
@@ -315,13 +486,28 @@ pub fn scan(line: &str) -> Scan {
             words: done.words,
             stdin: done.stdin,
             stdin_file: done.stdin_file,
+            stdin_at: done.stdin_at,
+            stdin_open: false,
+            writes: done.writes,
             depth: done.depth,
+            floor: done.floor,
+            glued: done.glued,
+            unnamed: done.unnamed,
+            closed: done.closed,
         });
     }
 
     while i < c.len() {
         let x = c[i];
         match x {
+            '\n' if docs.is_empty()
+                && cur.words.len() + usize::from(cur.word.is_some()) == cur.lead + 2
+                && cur.words.get(cur.lead).is_some_and(|w| w.is("case")) =>
+            {
+                // `case x` 와 `in` 사이의 줄바꿈은 빈칸이다.
+                end_word(&mut cur);
+                i += 1;
+            }
             '\n' => {
                 let d = cur.depth;
                 end_piece(&mut cur, &mut out, Join::Then, d);
@@ -349,6 +535,8 @@ pub fn scan(line: &str) -> Scan {
                         body.push('\n');
                     }
                     out.broken |= !closed;
+                    let mut filled = false;
+                    let from = out.nested.len();
                     if !doc.literal {
                         // 표지를 따옴표로 묶지 않으면 본문의 `$( )` 가 실행된다.
                         let b: Vec<char> = body.chars().collect();
@@ -362,9 +550,12 @@ pub fn scan(line: &str) -> Scan {
                                 _ => j + 1,
                             };
                         }
+                        filled = sink.open;
                     }
+                    out.nested_at[from..].fill(doc.piece);
                     if let Some(p) = out.pieces.get_mut(doc.piece) {
-                        p.stdin.get_or_insert_default().push_str(&body);
+                        add_input(&mut p.stdin, &body);
+                        p.stdin_open |= filled;
                     }
                 }
             }
@@ -387,20 +578,27 @@ pub fn scan(line: &str) -> Scan {
                 let d = cur.depth;
                 end_piece(&mut cur, &mut out, Join::Then, d);
                 i += 1;
+                if matches!(c.get(i), Some(';' | '&' | '|'))
+                    && let Some(case) = cur.cases.last_mut().filter(|case| case.depth == d)
+                {
+                    // `;;`·`;&`·`;|` 뒤는 다음 갈래의 꼴이다(bash 의 `;;&` 도 같다).
+                    i += 1 + usize::from(c.get(i) == Some(&';') && c.get(i + 1) == Some(&'&'));
+                    case.pattern = true;
+                }
             }
             '&' if c.get(i + 1) == Some(&'>') => {
                 end_word(&mut cur);
-                i = one_word(
-                    &c,
-                    i + 2 + usize::from(c.get(i + 2) == Some(&'>')),
-                    &mut out,
-                )
-                .2;
+                let at = i + 2 + usize::from(c.get(i + 2) == Some(&'>'));
+                let (w, quoted, next) = one_word(&c, at, &mut out);
+                forced(&c, next, &w, quoted, &mut cur.writes);
+                cur.writes.push(w);
+                i = next;
             }
             '&' | '|' => {
                 let twice = c.get(i + 1) == Some(&x);
                 let join = match (x, twice) {
                     ('&', true) => Join::And,
+                    ('&', false) => Join::Behind,
                     ('|', false) => Join::Pipe,
                     _ => Join::Other,
                 };
@@ -408,23 +606,61 @@ pub fn scan(line: &str) -> Scan {
                 end_piece(&mut cur, &mut out, join, d);
                 i += 1 + usize::from(twice || (x == '|' && c.get(i + 1) == Some(&'&')));
             }
+            '(' if cur.pattern().is_some() => {
+                let first = cur.word.is_none() && cur.words.last().is_none_or(|w| w.is("in"));
+                end_word(&mut cur);
+                if let Some(case) = cur.pattern() {
+                    case.wrapped |= first && case.opened == 0;
+                    case.opened += 1;
+                }
+                i += 1;
+            }
             '(' => {
                 let d = cur.depth + 1;
+                let before = out.pieces.len();
+                let closed = cur.closed && cur.words.is_empty() && cur.word.is_none();
                 end_piece(&mut cur, &mut out, Join::Other, d);
+                cur.glued |= out.pieces.len() > before;
+                cur.closed = closed;
                 i += 1;
             }
             ')' => {
+                end_word(&mut cur);
+                i += 1;
+                if let Some(case) = cur.pattern() {
+                    let next = c[i..].iter().find(|x| !matches!(x, ' ' | '\t'));
+                    let inner = case.opened > 1
+                        || (case.opened == 1 && (!case.wrapped || next == Some(&')')));
+                    case.opened = case.opened.saturating_sub(1);
+                    if inner {
+                        // zsh 의 `(a|b))` — 꼴 안의 괄호다.
+                        case.wrapped &= case.opened > 0;
+                        continue;
+                    }
+                    // `(a)b)` 인지 `(a) b` 인지는 셸마다 다르다.
+                    out.broken |= case.wrapped && c.get(i).is_some_and(|x| !x.is_whitespace());
+                    case.pattern = false;
+                    case.wrapped = false;
+                    let d = cur.depth;
+                    end_piece(&mut cur, &mut out, Join::Other, d);
+                    continue;
+                }
                 let d = cur.depth.saturating_sub(1);
                 end_piece(&mut cur, &mut out, Join::Other, d);
-                i += 1;
+                let before = c[..i - 1].iter().rfind(|x| !x.is_whitespace());
+                cur.unnamed = before == Some(&'(');
+                cur.closed = true;
+                while cur.cases.pop_if(|case| case.depth > d).is_some() {
+                    out.broken = true;
+                }
             }
             '<' | '>' if c.get(i + 1) == Some(&'(') => {
-                // `<( )` — 안쪽 줄도 실행된다.
+                // `<( )`·`>( )` — 안쪽 줄도 실행된다.
                 let mut w = cur.word.take().unwrap_or_default();
                 w.open = true;
                 match until_close(&c, i + 2) {
                     Some((inner, next)) => {
-                        out.nested.push(inner);
+                        out.nest(inner, x == '>');
                         i = next;
                     }
                     None => {
@@ -444,7 +680,12 @@ pub fn scan(line: &str) -> Scan {
                     cur.word = None;
                 }
                 end_word(&mut cur);
+                if x == '<' {
+                    cur.stdin_at.get_or_insert(cur.words.len());
+                }
                 let run = c[i..].iter().take_while(|y| **y == x).count();
+                // 괄호에 붙은 마지막 `>` 는 `>( )` 의 것이다.
+                let run = run - usize::from(x == '>' && run > 1 && c.get(i + run) == Some(&'('));
                 i += run;
                 if x == '<' && run == 2 {
                     let strip_tabs = c.get(i) == Some(&'-');
@@ -458,15 +699,24 @@ pub fn scan(line: &str) -> Scan {
                     cur.stdin.get_or_insert_default();
                     i = next;
                 } else {
+                    let dup = c.get(i) == Some(&'&');
                     if matches!(c.get(i), Some('&' | '|')) {
                         i += 1;
                     }
-                    let (w, _, next) = one_word(&c, i, &mut out);
+                    let (w, quoted, next) = one_word(&c, i, &mut out);
                     i = next;
+                    if x == '>' {
+                        forced(&c, next, &w, quoted, &mut cur.writes);
+                    }
                     if x == '<' && run == 3 && !w.open {
-                        cur.stdin.get_or_insert_default().push_str(&w.text);
+                        add_input(&mut cur.stdin, &w.text);
                     } else if x == '<' {
                         cur.stdin_file = true;
+                    } else if !(dup
+                        && !w.open
+                        && w.text.chars().all(|c| c.is_ascii_digit() || c == '-'))
+                    {
+                        cur.writes.push(w);
                     }
                 }
             }
@@ -483,6 +733,7 @@ pub fn scan(line: &str) -> Scan {
     let d = cur.depth;
     out.broken |= d != 0 || !docs.is_empty();
     end_piece(&mut cur, &mut out, Join::Then, 0);
+    out.broken |= !cur.cases.is_empty();
     out
 }
 

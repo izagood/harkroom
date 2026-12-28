@@ -3,7 +3,7 @@
 //! - 비어 있으면 러너가 받는 답이 글자까지 그대로다. 있으면 `/agent/config` 에만 합쳐지고 화면이 읽는 뷰에는 섞이지 않는다.
 //! - 남이 주인인 에이전트는 처음에 받지 않고, 켜는 것은 주인만 한다(끄기는 관리자도). 주인이 바뀌면 받기는 「아직 안 정함」으로 돌아간다.
 //! - 받기와 지시문은 한 요청으로 저장된다.
-//! - 허락은 바꾼 사람이 비밀 주인인 것만 남고, 지시문이 함께 바뀌면 전부 멈춘다. 이미 멈춘 허락만 있어도 감사가 남는다.
+//! - 허락은 바꾼 사람이 비밀 주인인 것만 남는다. 지시문이 함께 바뀌면 정의 저장의 규칙이다(`grant_keep.rs` — 여기서는 꺼 둔다). 이미 멈춘 허락만 있어도 감사가 남는다.
 //! - 미리보기 뒤에 받는 이·허락이 바뀌면 저장이 거절되고, 감사를 못 적으면 글·받기·정지가 모두 되돌아간다.
 mod common;
 
@@ -393,7 +393,7 @@ async fn shared_text_reaches_turns_and_only_the_savers_grants_survive() {
             "args": { "actorId": owner, "agents": 1, "suspended": 1 } })
     );
 
-    // ── 받기와 지시문을 한 요청으로 — 지시문이 바뀌므로 저장한 사람의 허락도 멈춘다(엄격한 규칙).
+    // ── 받기와 지시문을 한 요청으로 — 지시문이 바뀌므로 정의 저장의 규칙이다(남기기가 꺼져 있어 전부 멈춘다).
     let both = |rev: i64| json!({ "instructions": "Docs only.", "sharedInstructions": false, "sharedInstructionsRevision": rev });
     let (s, v) = call(b, Method::PATCH, &patch_path(&mine), &owner_s, both(1)).await;
     assert_eq!((s, code(&v)), (409, "revision_conflict"));

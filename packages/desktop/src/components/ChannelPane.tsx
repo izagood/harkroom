@@ -816,7 +816,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
        바뀔 때마다 그 회귀선이 함께 흔들린다. */}
     <div data-testid="channel-pane" className="flex min-w-0 flex-1">
     <main className="flex min-w-0 flex-1 flex-col bg-surface-raised">
-      <header className="flex items-center gap-2 border-b border-border px-4 py-2">
+      <header className="@container flex items-center gap-2 border-b border-border px-4 py-2">
         {/* 채널 이름은 **이름줄단 15px** — 지금 무엇을 보고 있는지 말하는 자리이고,
             `MessageItem` 의 작성자 이름과 같은 단이다. 화면 제목단(17px)은 설정·로그인처럼
             화면 하나를 여는 자리에만 준다. 옆의 주제·꼬리표는 아랫단 11px 이다. */}
@@ -827,7 +827,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
             data-testid="channel-title"
             onClick={() => useActiveStore.getState().set({ channelSheetId: channel.id })}
             aria-label={t('channelSheet.open', { name: channel.name ?? '' })}
-            className="shrink-0 whitespace-nowrap rounded-sm px-1 text-name font-semibold hover:bg-surface-sunken"
+            className="shrink-0 whitespace-nowrap rounded-sm px-1 text-name font-semibold hover:bg-surface-sunken @max-[20rem]:min-w-0 @max-[20rem]:shrink @max-[20rem]:truncate"
           >
             {title} <span aria-hidden="true" className="text-meta text-fg-subtle">⌄</span>
           </button>
@@ -844,7 +844,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
             <span data-testid="dm-header-name" title={dmName} className="min-w-0 truncate text-name font-semibold">{dmName}</span>
           </>
         )}
-        {channel?.topic && <span className="truncate text-meta text-fg-subtle">{channel.topic}</span>}
+        {channel?.topic && <span data-testid="channel-topic" className="truncate text-meta text-fg-subtle @max-[20rem]:hidden">{channel.topic}</span>}
         {channel?.repo && <span className="rounded-row bg-surface-sunken px-1.5 text-meta text-fg-muted">{channel.repo}</span>}
         {isArchived && <span className="rounded-row bg-surface-hover px-1.5 text-meta text-fg-muted">{t('channel.header.archived')}</span>}
         {/* 검색은 ⌘K 로도 열리지만 단축키만으로는 보이지 않는다(#258). 헤더 버튼은
@@ -858,7 +858,8 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
             aria-label={t('channel.header.searchLabel')}
             title={t('channel.header.searchTitle')}
           >
-            {t('channel.header.search')}
+            {/* 칸이 가장 좁을 때는 돋보기만 남긴다 — 이름은 `aria-label` 이 말한다. */}
+            <span className="@max-[20rem]:hidden">{t('channel.header.search')}</span>
           </ActionButton>
         </span>
         {/* ⧉ 채널을 새 창으로(판 3 C1, 채널 머리). 메인에만 있다 — 채널 창은 이미 창이다. 옮긴다(W1). */}
@@ -1001,7 +1002,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
           <ChannelEmptyState channel={channel} isArchived={isArchived} />
         )}
         {(roots.length === 0 || holdForBackfill) && waitingFirstWindow && slowFirstPage && (
-          <div role="status" data-testid="channel-loading" className="px-4 py-2">
+          <div role="status" data-testid="channel-loading" className="max-w-[960px] px-4 py-2">
             {/* 늦게 세우는 일(400ms)은 `slowFirstPage` 가 이미 한다 — `LoadingState` 를 쓰면 두 번 늦는다. */}
             <span className="sr-only">{t('channel.loadingMessages')}</span>
             {[0, 1, 2].map((i) => (
@@ -1013,8 +1014,9 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
           </div>
         )}
         {/* 줄들을 한 상자에 담는다 — 높이 변화를 지켜볼 대상이자, 붙잡을 후보의 범위다
-            (`contentRef` 주석). 상자는 아무 모양도 주지 않으므로 목록의 배치는 그대로다. */}
-        <div ref={contentRef} onCopy={copyWithChipHrefsInList}>
+            (`contentRef` 주석). */}
+        {/* 글도 글쓰기 칸과 같은 960px 까지만. 상한은 글 목록에만 준다 — 빈 채널 안내와 「이전 메시지」 단추는 창 가운데에 선다. */}
+        <div ref={contentRef} data-testid="channel-messages" className="max-w-[960px]" onCopy={copyWithChipHrefsInList}>
         {/* 줄은 창으로 좁혀 그린다(`MessageRows` 의 근거). 채널마다 새로 만드는 이유: 잰 높이·
             창 위치는 그 채널의 것이다 — 들고 가면 새 채널의 첫 계산이 남의 높이로 시작한다. */}
         <MessageRows
@@ -1090,6 +1092,8 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
             {t('channel.pane.archived')}
           </div>
         ) : (
+          // 글쓰기 칸은 960px 까지만 — 넓은 창에서 한 줄이 끝없이 길어지지 않게 한다(스레드와 같은 상한).
+          <div data-testid="channel-composer-column" className="w-full max-w-[960px]">
           <Composer
             scopeKey={activeChannelId}
             channelId={activeChannelId}
@@ -1109,6 +1113,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
               ? getCommunityController(communityId).send(body, attachmentIds, activeChannelId, agentModels)
               : getCommunityController(communityId).send(body, attachmentIds, activeChannelId))}
           />
+          </div>
         )}
       </div>
       </div>

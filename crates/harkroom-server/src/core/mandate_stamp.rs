@@ -6,6 +6,7 @@
 //!   **정할 수 있는**(소유자 아님) 첫 에이전트의 소유자가 주인, 작성자는 맡긴 사람이다(C-3). 둘 다 아니면 위임이 없다.
 //! - 문장은 전부 TS 상수를 골든으로 받는다(`mandate_*`·`message_set_mandate`·`decider_*`). 호출자의 트랜잭션 안에서 돈다.
 //! - 새로 만든 위임은 [`Created`] 로 돌려준다 — 호출자가 **커밋 뒤** `mandate.created` 감사로 남긴다(TS `auditMandateCreated`).
+use super::readiness::Gate;
 use serde_json::{Map, Value, json};
 use sqlx::PgConnection;
 use std::sync::OnceLock;
@@ -160,10 +161,15 @@ async fn decides_as_user(
     if seen.flatten() != Some(true) {
         return Ok(None);
     }
-    if super::decide_stage::on(agent) {
-        // 위임장은 부를 수 있는 사람이면 선다 — 그 안의 줄은 줄마다 다시 본다.
-        let stage = super::decide_stage::stage_in(conn, agent, actor, channel).await?;
-        return Ok(if stage >= 1 { owner } else { None });
+    match super::decide_stage::gate(agent) {
+        Gate::Off => {}
+        // 단계를 아직 읽을 수 없다 — 소유자의 위임장만 선다.
+        Gate::Waiting => return Ok(None),
+        Gate::Open => {
+            // 위임장은 부를 수 있는 사람이면 선다 — 그 안의 줄은 줄마다 다시 본다.
+            let stage = super::decide_stage::stage_in(conn, agent, actor, channel).await?;
+            return Ok(if stage >= 1 { owner } else { None });
+        }
     }
     let passes = match scope.as_str() {
         "community" => true,

@@ -1,0 +1,103 @@
+//! 에이전트의 정의(지시문·하네스·작업 폴더·MCP)가 바뀔 때 비밀 허락을 남길지 정지할지 — 판정 하나, SQL 하나.
+//! `PATCH /accounts/agents/{id}` 의 두 저장(보통 · 공통 지시문 받기와 함께)이 모두 [`suspend`] 를 부른다(`agent_create.rs`).
+//!
+//! - 남기는 것: 에이전트의 **지금 주인**이 **사람 로그인 세션**으로 고쳤고 주인 칸이 그대로일 때, **그 사람이 주인인 비밀**의
+//!   허락. 하나라도 아니거나 모르면 전부 정지한다([`keeps`]).
+//! - 이미 멈춘 허락은 누가 고쳐도 풀지 않는다. 푸는 길은 비밀 주인의 다시 승인뿐이다(`secret_grant_give.rs`).
+//! - 남기기는 스위치다 — `main.rs` 가 [`KEEP_PRIVILEGES`] 를 확인하고 켠다. 꺼져 있으면 옛 규칙(전부 정지)이다.
+//!   「키 넣기」의 지킴(`exec_key_guard`)과는 따로 켜진다.
+//! - 끄기·삭제·기기 배정 변경의 정지와 새 하네스 줄의 DB 트리거는 이 규칙을 쓰지 않는다.
+use sqlx::PgConnection;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// 남기기가 더 읽는 칸 — 없으면 옛 규칙으로 돈다.
+pub const KEEP_PRIVILEGES: &[(&str, &str)] = &[
+    ("secret.id", "SELECT"),
+    ("secret.owner_account_id", "SELECT"),
+    ("secret_grant.secret_id", "SELECT"),
+];
+
+static ON: AtomicBool = AtomicBool::new(false);
+
+pub fn enable() {
+    ON.store(true, Ordering::Relaxed);
+}
+
+pub fn enabled() -> bool {
+    ON.load(Ordering::Relaxed)
+}
+
+/// 주인이 고쳐도 자기 허락이 남는 정의 칸. 여기 없는 칸이 섞이면 전부 정지한다.
+const KEEP_FIELDS: &[&str] = &["instructions", "harness", "workingDir", "mcpServers"];
+
+/// 누가 무엇을 고쳤나. `owner` 는 잠근 뒤 읽은 에이전트의 지금 주인이다.
+pub struct Edit<'a> {
+    pub editor: &'a str,
+    pub human_session: bool,
+    pub owner: Option<&'a str>,
+    pub fields: &'a [&'a str],
+}
+
+/// 고친 사람의 비밀 허락을 남겨도 되는가.
+fn keeps(on: bool, e: &Edit<'_>) -> bool {
+    on && e.human_session
+        && e.owner == Some(e.editor)
+        && e.fields.iter().all(|f| KEEP_FIELDS.contains(f))
+}
+
+/// 고친 사람(`$2`)이 주인인 비밀의 허락만 남기고 정지한다. 시각은 트랜잭션 시작이 아니라 지금이다 — 저장끼리 줄을 서면 시작
+/// 시각은 앞사람의 것보다 이를 수 있다.
+pub(crate) const SUSPEND_OTHERS_SQL: &str = "update secret_grant g set suspended_at = clock_timestamp(), suspend_reason = 'definition_changed' \
+      where g.agent_id = $1::uuid and g.suspended_at is null \
+        and not exists (select 1 from secret s where s.id = g.secret_id and s.owner_account_id = $2::uuid)";
+const SUSPEND_ALL_SQL: &str = "update secret_grant set suspended_at = clock_timestamp(), suspend_reason = 'definition_changed' \
+      where agent_id = $1::uuid and suspended_at is null";
+
+/// 정의가 바뀐 에이전트의 허락을 정지하고 이번에 멈춘 수를 돌려준다. 정의를 쓴 트랜잭션 안에서 부른다.
+pub async fn suspend(conn: &mut PgConnection, agent: &str, e: &Edit<'_>) -> sqlx::Result<u64> {
+    let q = if keeps(enabled(), e) {
+        sqlx::query(SUSPEND_OTHERS_SQL).bind(agent).bind(e.editor)
+    } else {
+        sqlx::query(SUSPEND_ALL_SQL).bind(agent)
+    };
+    Ok(q.execute(conn).await?.rows_affected())
+}
+
+const LOCK_SQL: &str =
+    "select pg_advisory_xact_lock(hashtextextended('agent-definition:' || $1::uuid::text, 0))";
+
+/// 한 에이전트의 정의 저장과 허락 주기·다시 승인을 줄 세운다(트랜잭션이 끝나면 풀린다). 잡은 뒤의 문장은 앞사람이 커밋한 것을 본다.
+/// 다른 잠금과 함께 쓸 때는 사용 허용 → 공통 지시문 → 이것 순서로 잡는다.
+pub async fn lock(conn: &mut PgConnection, agent: &str) -> sqlx::Result<()> {
+    sqlx::query(LOCK_SQL)
+        .bind(agent)
+        .execute(conn)
+        .await
+        .map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_only_for_the_current_owners_session_edit() {
+        let edit = |human_session, owner, fields| Edit {
+            editor: "a",
+            human_session,
+            owner,
+            fields,
+        };
+        assert!(keeps(true, &edit(true, Some("a"), KEEP_FIELDS)));
+        assert!(!keeps(false, &edit(true, Some("a"), &["harness"])));
+        assert!(!keeps(true, &edit(false, Some("a"), &["harness"])));
+        assert!(!keeps(true, &edit(true, Some("b"), &["harness"])));
+        assert!(!keeps(true, &edit(true, None, &["harness"])));
+        assert!(!keeps(
+            true,
+            &edit(true, Some("a"), &["harness", "ownerAccountId"])
+        ));
+        // 모르는 칸은 남기지 않는다.
+        assert!(!keeps(true, &edit(true, Some("a"), &["later"])));
+    }
+}

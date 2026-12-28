@@ -56,6 +56,22 @@ describe('요약 줄의 접근 이름', () => {
     expect(btn.getAttribute('aria-label')).toContain('답글 2개');
   });
 
+  it('상태 칩이 있으면 칩과 같은 상태를 말한다 — 옛 집계가 「내 차례」여도', () => {
+    render(<MessageItem message={summary({ openAskAccountIds: ['u1'], statusReaction: { status: 'running', emoji: '⏳', accountId: 'u2', reason: null, updatedAt: '2026-12-28T00:00:00Z' } })} />);
+    const label = screen.getByTestId('reply-summary-count').closest('button')!.getAttribute('aria-label')!;
+    expect(label).toContain('일하는 중');
+    expect(label).not.toContain('내 차례');
+  });
+
+  it('칩이 「끝남」이어도 계획에 막힌 단계가 있으면 말한다', () => {
+    const statusReaction = { status: 'done', emoji: '✅', accountId: 'u2', reason: null, updatedAt: '2026-12-28T00:00:00Z' };
+    const planProgress = { done: 1, total: 3, active: 0, blocked: 1, waiting: 0 };
+    render(<MessageItem message={summary({ statusReaction, planProgress })} />);
+    const label = screen.getByTestId('reply-summary-count').closest('button')!.getAttribute('aria-label')!;
+    expect(label).toContain('끝남');
+    expect(label).toContain('계획에서 막힘 1개');
+  });
+
   it('막힘도 마찬가지다', () => {
     render(<MessageItem message={summary({ failureCount: 1 })} />);
     expect(screen.getByRole('button', { name: /막힘/ })).toBeTruthy();
