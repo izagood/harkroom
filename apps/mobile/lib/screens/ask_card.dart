@@ -581,15 +581,20 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
     final offerWork = workHere && (!workReady || (work?.canAdd ?? false));
     // 단추가 셋인 명령 카드는 좁은 것부터 — [이번 한 번]이 주 단추다(designer 시안 v2).
     final byLine = perm.approval != null;
+    // 위치가 적힌 도구 카드도 좁은 것부터고, 7일은 위임장이 아니라 이 명령·이 위치의 허락이다. 거울은 원본을 읽었으면 원본의 값을 쓴다.
+    final place = perm.place ?? mirrorRoot?.place;
+    final placedTool = perm.kind == 'tool' && place != null;
+    final toolNoWeek = perm.toolNoWeek ?? mirrorRoot?.toolNoWeek;
     final offered = byLine ? <String>[
       for (final o in const [permOptApproveOnce, permOptApproveTurn, permOptApproveWeek])
         if (ids.contains(o)) o,
     ] : <String>[
       if (offerWork) permOptApproveWork,
+      if (placedTool && ids.contains(permOptApproveTurn)) permOptApproveTurn,
       if (!oldMerge && ids.contains(permOptApproveMandate)) permOptApproveMandate,
       if (!oldMerge && ids.contains(permOptApproveNewMandate)) permOptApproveNewMandate,
       // t1(designer A안): 서버가 실을 때만 보조 버튼 [이번 턴만].
-      if (ids.contains(permOptApproveTurn)) permOptApproveTurn,
+      if (!placedTool && ids.contains(permOptApproveTurn)) permOptApproveTurn,
       if (ids.contains(permOptApproveOnce) || perm.once != null) permOptApproveOnce,
     ];
     final order = open ? [for (final o in offered) if (decision.may(o)) o] : offered;
@@ -608,11 +613,15 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
     final workSpan = workMs == null
         ? null
         : workMs >= 86400000 ? t.permLimitDays((workMs / 86400000).round()) : t.permLimitHours((workMs / 3600000).ceil());
+    // 「이번 실행만」으로 부르는 카드 — 단추와 결과가 같은 말을 쓴다.
+    final byRunTool = placedTool || (perm.kind == 'tool' && toolNoWeek != null);
+    final byRun = byLine || byRunTool;
     String label(String o) => switch (o) {
           permOptApproveWork => workSpan == null ? t.permWorkAdd : t.permWorkAddUpTo(workSpan),
+          permOptApproveMandate || permOptApproveNewMandate when placedTool => t.permApproveWeek,
           permOptApproveMandate => elsewhere ? t.permApproveMandateElsewhere : t.permApproveMandate,
           permOptApproveNewMandate => elsewhere ? t.permApproveNewMandateElsewhere : t.permApproveNewMandate,
-          permOptApproveTurn => byLine ? t.permApproveThisRun : t.permApproveTurn,
+          permOptApproveTurn => byRun ? t.permApproveThisRun : t.permApproveTurn,
           permOptApproveWeek => t.permApproveWeek,
           permOptApproveOnce => perm.once == null
               ? t.permApproveOnce
@@ -622,9 +631,9 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
     // 줄 상자의 한도는 한 선택지의 것만 — 열린 카드는 주 버튼, 끝난 카드는 고른 선택지(데스크톱과 같다).
     // PR·head 는 [이번 한 번]의 한도라 그 선택지일 때만 보인다 — 늘 보이면 [이 위임장 동안]이 PR 하나에 묶인 것처럼 읽힌다.
     final primary = order.isEmpty ? null : order.first;
-    final shown = open ? (byLine ? null : primary) : (ask.answeredWith ?? (perm.status == 'approved_once' ? permOptApproveOnce : null));
+    final shown = open ? (byLine || placedTool ? null : primary) : (ask.answeredWith ?? (perm.status == 'approved_once' ? permOptApproveOnce : null));
     // 더하기의 기한은 「어느 일」 칸이 조건까지 적는다 — 줄 상자의 「7일」 칩은 보장된 7일로 읽힌다.
-    final shownLimits = shown == null || shown == permOptApproveWork ? null : perm.line?.limits[shown];
+    final shownLimits = shown == null || shown == permOptApproveWork || byRunTool ? null : perm.line?.limits[shown];
     final shownOnce = shown == permOptApproveOnce ? perm.once : null;
 
     // r3: 머리는 i18n 키뿐 — 서버의 `ask.prompt`(한국어 고정 「권한을 줄까?」)는 줄 카드에 다시 그리지 않는다(데스크톱과 같은 말).
@@ -661,12 +670,13 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
     // 여기서 허락할 길이 하나도 없으면 누구 차례라고도, 네가 정할 수 있다고도 하지 않는다.
     final noWay = open && (forWork || oldMerge) && !order.any((o) => !(o == permOptApproveWork && !workReady));
     final head = open
-        ? '${forWork || oldMerge || perm.work ? t.permWorkHead : byLine ? t.permAskCommand : newMandate ? t.permAskNewMandate : t.permAskAddLine}${noWay ? '' : turnTail}'
+        ? '${forWork || oldMerge || perm.work ? t.permWorkHead : byRun ? t.permAskCommand : newMandate ? t.permAskNewMandate : t.permAskAddLine}${noWay ? '' : turnTail}'
         : null;
 
     String? endedText;
     final s = perm.status;
     final chose = ask.answeredWith;
+    final choseWeek = chose == permOptApproveWeek || (placedTool && (chose == permOptApproveMandate || chose == permOptApproveNewMandate || (chose == null && s == 'granted' && perm.grantExpiresAt != null)));
     if (ended && (s == null || s == 'pending')) {
       endedText = t.permStateMandateEnded;
     } else if (s == 'denied' || chose == permOptDeny) {
@@ -674,8 +684,8 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
     } else if (chose == permOptApproveWork) {
       endedText = perm.lineRevoked ? t.permStateWorkRevoked : t.permStateAddedWork;
     } else if (chose == permOptApproveTurn) {
-      endedText = byLine ? t.permStateThisRun : t.permStateTurn;
-    } else if (chose == permOptApproveWeek) {
+      endedText = byRun ? t.permStateThisRun : t.permStateTurn;
+    } else if (choseWeek) {
       // 누가 답했는지 몰라도 기한이 지났으면 끝났다고 말한다.
       final until = DateTime.tryParse(perm.grantExpiresAt ?? mirrorRoot?.grantExpiresAt ?? '');
       endedText = until != null && !until.isAfter(DateTime.now()) ? t.permStateWeekEnded : t.permStateWeek;
@@ -697,9 +707,9 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
     if (who != null && !(ended && (s == null || s == 'pending'))) {
       final result = switch (chose) {
         permOptDeny => t.permResultDenied(who),
-        permOptApproveTurn => byLine ? t.permResultThisRun(who) : t.permResultTurn(who),
+        permOptApproveTurn => byRun ? t.permResultThisRun(who) : t.permResultTurn(who),
         // 거울(원본을 펼친 중립 거울 포함)에는 기한이 없다 — 원본의 기한을 쓰고, 못 읽었으면 끝났다고 말하지 않는다.
-        permOptApproveWeek => weekResultText(t, who, perm.grantExpiresAt ?? mirrorRoot?.grantExpiresAt),
+        _ when choseWeek => weekResultText(t, who, perm.grantExpiresAt ?? mirrorRoot?.grantExpiresAt),
         permOptApproveWork => perm.lineRevoked ? t.permStateWorkRevoked : t.permResultAddedWork(who),
         permOptApproveNewMandate || permOptApproveMandate || 'approve' when perm.grantedWithoutLine => standingResultText(t, who, perm.grantExpiresAt),
         // 거울에는 grant 기한이 없다 — 원본을 읽었으면 원본으로 같은 판정을 한다.
@@ -724,6 +734,9 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
                 : null;
     final askedBy = perm.askerId == null ? null : app.accounts[perm.askerId!];
     final askerName = perm.askerId == null ? null : askedBy == null ? t.permAskerUnseen : (askedBy.displayName.isNotEmpty ? askedBy.displayName : askedBy.handle);
+    // 7일 이야기는 아직 고를 수 있거나 7일을 고른 카드에만.
+    final weekTalk = owner && !noWeek && (showOptions || choseWeek);
+    final toolWeek = order.contains(permOptApproveMandate) || order.contains(permOptApproveNewMandate);
     final ownerAcc = perm.mandate?.ownerId == null ? null : app.accounts[perm.mandate!.ownerId!];
 
     final body = Padding(
@@ -748,7 +761,8 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
               style: theme.textTheme.labelSmall?.copyWith(fontWeight: head == null ? FontWeight.w600 : null),
             ),
             // 칩은 원 스레드가 아닌 자리에서 소유자에게만 — 다른 채널의 위임장 이름이 드러나지 않게.
-            if (perm.mandate != null && (!elsewhere || viewerIsOwner)) ...[
+            // 위치가 적힌 도구 카드의 7일은 위임장에 적히지 않는다 — 칩을 두면 거기 더하는 것으로 읽힌다.
+            if (perm.mandate != null && !placedTool && (!elsewhere || viewerIsOwner)) ...[
               const SizedBox(height: 6),
               MandateChip(mandate: perm.mandate!, ownerHandle: ownerAcc?.handle),
             ],
@@ -799,11 +813,23 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
               const SizedBox(height: 8),
               PermissionLineBox(
                 line: perm.line!,
+                place: weekTalk && (choseWeek || order.contains(permOptApproveWeek) || (placedTool && toolWeek)) ? place : null,
+                untils: [
+                  if (open && byRunTool)
+                    for (final o in order)
+                      if (o == permOptApproveTurn) (order.length > 1 ? label(o) : null, t.permUntilThisRun)
+                      else if (placedTool && o != permOptApproveOnce) (order.length > 1 ? label(o) : null, t.permUntilWeek),
+                ],
                 limits: shownLimits,
                 once: shownOnce,
                 warnings: perm.shownWarnings,
                 // 7일 이야기는 아직 고를 수 있거나 7일을 고른 카드에만 — 데스크톱과 같다.
-                notes: [...weekNotes(t, perm.approval, deciding: owner && !noWeek && (showOptions || chose == permOptApproveWeek), askedByMe: perm.askerId != null && perm.askerId == app.me?.id, askerName: askerName),
+                notes: [...weekNotes(t, perm.approval, place: place, deciding: weekTalk, askedByMe: perm.askerId != null && perm.askerId == app.me?.id, askerName: askerName),
+                  if (weekTalk && placedTool && (choseWeek || toolWeek)) ...[
+                    (true, t.permWeekHead, t.permWeekRunsFileCode),
+                    placeNote(t, place),
+                  ],
+                  if (weekTalk && !choseWeek && toolNoWeek != null && !toolWeek) (false, t.permNoWeekHead, t.permNoWeekWhy(toolNoWeek)),
                   if (noWeek)
                     if (noWeekParts(card, ownerHandle, order.isNotEmpty, t) case (final head, final why)) (false, head, why),
                 ],

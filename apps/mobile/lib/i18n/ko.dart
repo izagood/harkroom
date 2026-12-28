@@ -439,11 +439,35 @@ class StringsKo implements Strings {
   @override
   String get permWeekScopeAnyone => '7일 허락은 누가 시킨 일이든 통한다';
   @override
+  String get permPlaceHead => '7일 허락은 이 폴더에서만 통한다';
+  @override
+  String get permPlaceRepo => '저장소';
+  @override
+  String get permPlacePath => '위치';
+  @override
+  String get permPlaceTop => '저장소의 맨 위 폴더';
+  @override
+  String get permPlaceRepoUnknown => '알 수 없음';
+  @override
+  String get permPlaceBranchHead => '다른 브랜치에도 통한다';
+  @override
+  String get permPlaceBranchWhy => '이 저장소에 받아 둔 다른 사람의 브랜치에서도 카드 없이 실행된다';
+  @override
+  String get permPlaceCodeHead => '받아 둔 코드에도 통한다';
+  @override
+  String get permPlaceCodeWhy => '이 폴더에 받아 둔 다른 사람의 코드도 카드 없이 실행된다';
+  @override
+  String get permUntilThisRun => '이번 실행이 끝날 때까지, 최대 1시간';
+  @override
+  String get permUntilWeek => '허락한 때부터 7일';
+  @override
   String get permNoWeekHead => '7일 허락 없음';
   @override
   String permWeekScopeAsker(String name) => '7일 허락은 ${_iga(name)} 시킨 일에만 통한다';
   @override
   String permNoWeekWhy(String code) => switch (code) {
+        'place_unknown' => '어느 폴더에서 실행하는지 확인하지 못했다',
+        'moves_folder' => '다른 폴더의 파일을 쓸 수 있는 명령이다',
         'asker_unknown' => '누가 시킨 일인지 알 수 없다',
         'piped' => '여러 명령을 이은 줄이다',
         'not_listed' => '승인 뒤에 새 코드를 받아 올 수 있는 명령이다',
