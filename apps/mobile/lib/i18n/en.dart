@@ -2379,8 +2379,8 @@ class StringsEn implements Strings {
         'system.chatApproval.failed': '⚠️ Not approved: it could not be decided. Try again on the card.',
         'system.runner.blockedByTurn': '{agentId}\'s previous turn is still running in this thread — {agentId} will read the message above when that turn ends. To stop it now, press Stop in the running-turn list or in that turn\'s terminal window.',
         'system.runner.fenced': 'Another run of {agentId} took over this thread and folded this turn — its hold on the thread expired while it was disconnected from the server. The run that took over continues the rest.',
-        'system.runner.controlled': '{handle} is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control in the Agents tab.',
-        'system.runner.controlledByOwner': 'The owner is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control in the Agents tab.',
+        'system.runner.controlled': '{handle} is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control on the Agents screen.',
+        'system.runner.controlledByOwner': 'The owner is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control on the Agents screen.',
       };
 
   @override

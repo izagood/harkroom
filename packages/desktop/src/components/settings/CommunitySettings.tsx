@@ -1,8 +1,8 @@
 import { useRef, useState } from 'react';
 import { useStore } from 'zustand';
-import { useAgo, useT } from '../../i18n/useT';
+import { useT } from '../../i18n/useT';
 import type { ApiClient } from '../../lib/api';
-import { serverVersionLine } from '../../lib/serverVersionLine';
+import { serverVersionProblem } from '../../lib/serverVersionProblem';
 import { createNotifier } from '../../lib/notify';
 import { sessionStore } from '../../lib/session';
 import {
@@ -259,14 +259,10 @@ export function CommunitySettings({ onCommunitiesEmpty, onLeave }: {
   );
 }
 
-/**
- * 버전 줄의 색. **`ServerVersionLine.tone` 이 정하고 여기서는 고르기만 한다** — 어떤
- * 사정이 무슨 색인지는 판정이고, 그 판정은 회귀선이 재는 자리에 있어야 한다.
- */
-const TONE_CLASS: Record<'danger' | 'warning' | 'muted', string> = {
+/** 서버 버전 문제의 색. 어떤 사정이 무슨 색인지는 `serverVersionProblem` 이 정한다. */
+const TONE_CLASS: Record<'danger' | 'warning', string> = {
   danger: 'font-medium text-danger',
   warning: 'text-warning',
-  muted: 'text-fg-muted',
 };
 
 /** 보이는 주소. `https://` 만 뗀다 — `http://` 는 암호화되지 않은 연결이라 그대로 보여야 한다. */
@@ -320,14 +316,7 @@ function CommunityRow(props: {
   const moreRef = useRef<HTMLDivElement>(null);
   useReturnFocus(props.renaming, moreRef);
   const t = useT();
-  const ago = useAgo();
-  const version = serverVersionLine({ server: serverVersion, appVersion: __APP_VERSION__, ago, t });
-
-  /** 기동 시각·커밋은 늘 볼 것이 아니라 버전 글자의 도움말로 둔다. */
-  const versionTitle = [
-    version.started && t('community.version.started', { ago: version.started }),
-    version.commit && t('community.version.commit', { commit: version.commit }),
-  ].filter(Boolean).join(' · ');
+  const versionProblem = serverVersionProblem(serverVersion, t);
 
   return (
     <div className="flex items-start gap-x-2.5 px-3.5 py-3" data-testid={`community-row-${entry.id}`}>
@@ -341,15 +330,18 @@ function CommunityRow(props: {
             {label}
             {active && <Tag tone="now">{t('community.manage.viewing')}</Tag>}
           </div>
-          <div className="text-meta text-fg-muted" data-testid={`community-version-${entry.id}`}>
+          <div className="text-meta text-fg-muted" data-testid={`community-address-${entry.id}`}>
             {shownAddress(entry.baseUrl) || '—'}
-            {' · '}
-            {/* 고장은 고장 색, 주의는 주의 색. 한 색이면 "지금 고쳐야 하는 서버"가 "좀 뒤처진 서버" 사이에 묻힌다. */}
-            <span className={TONE_CLASS[version.tone]} data-testid={version.testid} title={versionTitle || undefined}>{version.text}</span>
+            {versionProblem && (
+              <>
+                {' · '}
+                <span className={TONE_CLASS[versionProblem.tone]} data-testid={versionProblem.testid}>{versionProblem.text}</span>
+              </>
+            )}
           </div>
-          {/* 사정이 있을 때만 선다. 고장일 때는 할 일을 적는 자리라 흐리게 두지 않는다. */}
-          {version.detail && (
-            <div className={`text-meta ${version.tone === 'danger' ? 'text-danger' : 'text-fg-muted'}`}>{version.detail}</div>
+          {/* 고장일 때는 할 일을 적는 자리라 흐리게 두지 않는다. */}
+          {versionProblem && (
+            <div className={`text-meta ${versionProblem.tone === 'danger' ? 'text-danger' : 'text-fg-muted'}`}>{versionProblem.detail}</div>
           )}
           {/* 로그인이 끊기면 숨긴다 — 그때 할 일은 「다시 로그인」 하나다. */}
           {!entry.signedOut && entry.controller && (
