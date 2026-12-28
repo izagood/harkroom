@@ -30,9 +30,9 @@ export function validTime(s: string): boolean {
   return /^([01]\d|2[0-3]):[0-5]\d$/.test(s);
 }
 
-/** 고를 목록. 엔진에 따라 UTC 가 빠져 있어 더한다. */
+/** 고를 목록. 엔진에 따라 UTC 가 빠져 있어 더한다. `Etc/GMT…` 는 부호가 거꾸로라(`Etc/GMT-10` = GMT+10) 뺀다. */
 export function timeZones(): string[] {
-  const list = Intl.supportedValuesOf('timeZone');
+  const list = Intl.supportedValuesOf('timeZone').filter((z) => !z.startsWith('Etc/GMT'));
   return list.includes('UTC') ? list : [...list, 'UTC'];
 }
 

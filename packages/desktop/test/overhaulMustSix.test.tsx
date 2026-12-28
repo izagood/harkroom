@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import { ProviderUsageBars } from '../src/components/settings/ProviderUsageBars';
 import { timeZoneName, timeZoneOffset } from '../src/lib/timeZoneName';
+import { timeZones } from '../src/lib/memoryCleanupSettings';
 import { translator } from '../src/i18n';
 
 afterEach(cleanup);
@@ -25,5 +26,8 @@ describe('시간대 이름', () => {
     expect(timeZoneName('UTC', ko)).toBe('UTC');
     expect(timeZoneOffset('Asia/Seoul', 0)).toBe('GMT+9');
     expect(timeZoneOffset('Asia/Seol', 0)).toBe('');
+    // `Etc/GMT-10` 은 GMT+10 이다 — 이름의 부호를 그대로 읽으면 거꾸로 보인다.
+    expect(['Etc/GMT-10', 'Etc/GMT+3', 'Etc/GMT', 'Etc/GMT0'].map((z) => timeZoneName(z, ko))).toEqual(['GMT+10', 'GMT-3', 'GMT', 'GMT']);
+    expect(timeZones().filter((z) => z.startsWith('Etc/GMT'))).toEqual([]);
   });
 });

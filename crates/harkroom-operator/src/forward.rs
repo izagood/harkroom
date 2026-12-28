@@ -40,6 +40,7 @@ pub const REST_ALLOW: &[(&str, &str)] = &[
     ("POST", "/agent/activity"),
     ("POST", "/skills/usage"),
     ("POST", "/agent/turn-leases"),
+    ("POST", "/agent/model-rejects"),
     ("POST", "/agent/thread-claims"),
     ("POST", "/agent/thread-claims/release"),
 ];

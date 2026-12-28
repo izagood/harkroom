@@ -227,6 +227,11 @@ pub const HELD_ELSEWHERE_FIELD: &str = "heldElsewhere";
 /// 서버 `turn_lease_routes::QUIET_WAIT_FIELD` 와 같은 글자.
 pub const QUIET_WAIT_FIELD: &str = "quietWait";
 
+/// 서버 `turn_lease_routes::CALL_TOO_OLD_FIELD` 와 같은 글자.
+pub const CALL_TOO_OLD_FIELD: &str = "callTooOld";
+/// 이어진 모델 거절 횟수를 적는 길(서버 `turn_lease_routes::model_rejects`).
+pub const MODEL_REJECTS_PATH: &str = "/agent/model-rejects";
+
 /// `issueTurnLease` 의 결말.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeaseOutcome {
@@ -240,6 +245,8 @@ pub enum LeaseOutcome {
     TierWait,
     /// 0·5xx — 임대가 생겼는지조차 모른다(거절이 아니다).
     Unreachable,
+    /// 403 `not_invoked` + `callTooOld` — 부름이 너무 오래돼 서버가 주지 않는다. [`LeaseOutcome::None`] 처럼 비밀 없이 돌고, 까닭만 안다.
+    TooOld,
     /// 거절(403 not_invoked·404 보관소 꺼짐 등) — 비밀 없이 돈다.
     None,
 }
@@ -612,6 +619,11 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
             }
             return if res.status == 0 || res.status >= 500 {
                 LeaseOutcome::Unreachable
+            } else if res.status == 403
+                && code == "not_invoked"
+                && answer.get(CALL_TOO_OLD_FIELD) == Some(&Value::Bool(true))
+            {
+                LeaseOutcome::TooOld
             } else {
                 LeaseOutcome::None
             };
@@ -666,6 +678,21 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
             }
             _ => LeaseOutcome::None,
         }
+    }
+
+    /// 이 부름에서 모델 거절이 이어졌는지를 서버에 적고 이어진 횟수를 받는다. 옛 서버(404)·안 닿음·모르는 답은 `None` —
+    /// 부르는 쪽이 러너 안의 수로 센다.
+    pub fn note_model_reject(&self, cause_message_id: &str, rejected: bool) -> Option<u32> {
+        let body = json!({ "causeMessageId": cause_message_id, "rejected": rejected });
+        let res = self.forward("POST", MODEL_REJECTS_PATH, Some(&body));
+        if res.status != 200 {
+            return None;
+        }
+        serde_json::from_str::<Value>(&res.body)
+            .ok()?
+            .get("count")?
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
     }
 
     /// 쓸 수 있는 API 연결과 다시 줄 수 있는 연결. 옛 서버·실패는 빈 목록(fail-closed).
@@ -1249,6 +1276,46 @@ mod tests {
         assert_eq!(ask(), LeaseOutcome::TierWait);
         assert_eq!(ask(), LeaseOutcome::LeaseUsed);
         assert_eq!(ask(), LeaseOutcome::LeaseUsed);
+    }
+
+    /// 「너무 오래됐다」는 `not_invoked` 에 참이 붙었을 때만이다 — 칸이 없는 옛 서버·다른 코드·글자 "true" 는 까닭을 모르는 거절이다.
+    #[test]
+    fn too_old_only_with_not_invoked_and_true() {
+        let f = Fake::with(&[
+            (403, r#"{"error":{"code":"not_invoked"},"callTooOld":true}"#),
+            (403, r#"{"error":{"code":"not_invoked"}}"#),
+            (
+                403,
+                r#"{"error":{"code":"not_invoked"},"callTooOld":"true"}"#,
+            ),
+            (403, r#"{"error":{"code":"forbidden"},"callTooOld":true}"#),
+        ]);
+        let c = HarkroomRestClient::new(&f);
+        let log = |_: &str| {};
+        let ask = || c.issue_turn_lease("m1", &log, None, None, None);
+        assert_eq!(ask(), LeaseOutcome::TooOld);
+        assert_eq!(ask(), LeaseOutcome::None);
+        assert_eq!(ask(), LeaseOutcome::None);
+        assert_eq!(ask(), LeaseOutcome::None);
+    }
+
+    #[test]
+    fn model_reject_count_comes_from_the_server_or_is_unknown() {
+        let f = Fake::with(&[
+            (200, r#"{"count":2}"#),
+            (404, r#"{"error":{"code":"not_found"}}"#),
+            (200, r#"{"count":"3"}"#),
+        ]);
+        let c = HarkroomRestClient::new(&f);
+        assert_eq!(c.note_model_reject("m1", true), Some(2));
+        let sent = last(&f);
+        assert_eq!(sent.1, MODEL_REJECTS_PATH);
+        assert_eq!(
+            sent.2,
+            Some(json!({ "causeMessageId": "m1", "rejected": true }))
+        );
+        assert_eq!(c.note_model_reject("m1", true), None, "옛 서버");
+        assert_eq!(c.note_model_reject("m1", true), None, "모르는 답");
     }
 
     /// V10c — 「다른 기기가 지금 돌린다」는 `lease_used` 에 참이 붙었을 때만이다.

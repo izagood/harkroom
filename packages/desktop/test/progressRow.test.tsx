@@ -362,8 +362,15 @@ describe('끝줄이 이미 「일하는 중」을 말할 때', () => {
     unmount();
     render(<ProgressRow messages={[prog('p1', 'a'), prog('p2', 'b')]} saidBelow />);
     expect(screen.getByTestId('progress-row').textContent).not.toContain('일하는 중');
+    expect(screen.getByTestId('progress-expand').textContent).toBe('진행 기록 2줄 펼치기');
     fireEvent.click(screen.getByTestId('progress-expand'));
     expect(screen.getByTestId('progress-detail').textContent).toContain('b');
+  });
+
+  it('펼친 띠 안에서는 되풀이할 말이 없어도 이름을 남긴다', () => {
+    render(<ProgressRow messages={[prog('p1', 'a')]} saidBelow keepLine />);
+    expect(screen.getByTestId('progress-row').textContent).not.toContain('일하는 중');
+    expect(screen.getByTestId('progress-row').textContent).not.toBe('');
   });
 
   it('끝난 진행은 그대로 과거로 적는다', () => {

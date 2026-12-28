@@ -293,21 +293,6 @@ pub async fn halt(
     Ok(())
 }
 
-/// 턴이 받는 글과 도는 자리 — 앞뒤를 견줘 정의가 바뀌었는지 본다. 줄을 잡는다.
-pub async fn definition(c: &mut PgConnection, agent: &str) -> sqlx::Result<Option<Definition>> {
-    if !revoke::active() {
-        return Ok(None);
-    }
-    sqlx::query_as(
-        "select instructions, harness, working_dir from agent_config where account_id = $1::uuid for update",
-    )
-    .bind(agent)
-    .fetch_optional(c)
-    .await
-}
-
-pub type Definition = (Option<String>, Option<String>, Option<String>);
-
 /// 책임자가 바뀌었다 — 켠 사람을 비우고 살아 있는 임대를 끝낸다. 책임자를 바꾸는 트랜잭션 안에서, 바꾼 **뒤에** 부른다.
 /// 돌려준 세션은 바뀌기 전 책임자의 것이다. 커밋한 뒤 [`stop`] 에 넘긴다.
 pub async fn owner_changed(c: &mut PgConnection, agent: &str) -> sqlx::Result<Vec<String>> {

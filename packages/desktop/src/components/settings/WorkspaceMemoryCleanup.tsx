@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useState } from 'react';
 import { getController } from '../../state/controller';
 import { ApiError } from '../../lib/api';
-import { nextWindow, timeZones, validTime, type CleanupSchedule } from '../../lib/memoryCleanupSettings';
-import { COMMON_ZONES, timeZoneName, timeZoneOffset } from '../../lib/timeZoneName';
+import { nextWindow, validTime, type CleanupSchedule } from '../../lib/memoryCleanupSettings';
+import { timeZoneName } from '../../lib/timeZoneName';
 import { useLocale, useT } from '../../i18n/useT';
 import { Button, Emphasis } from './primitives';
+import { TimeZoneSelect } from './TimeZoneSelect';
 import { ChevronGlyph, LoadError, SettingBox, SettingRow, Skeleton, SwitchRow } from './rows';
 
 type Load = CleanupSchedule | 'loading' | 'failed' | 'unsupported';
@@ -37,17 +38,6 @@ export function WorkspaceMemoryCleanup({ isAdmin }: { isAdmin: boolean }) {
   useEffect(read, [read]);
 
   const savedTz = typeof load === 'object' ? load.tz : null;
-  const zones = useMemo(() => {
-    const now = Date.now();
-    const option = (z: string) => ({ z, label: [timeZoneName(z, t), timeZoneOffset(z, now)].filter((s, i, a) => s && a.indexOf(s) === i).join(' · ') });
-    // 저장된 이름이 이 엔진의 목록에 없을 수 있다(별칭) — 빼면 고른 것이 비어 보인다.
-    const common = savedTz && !COMMON_ZONES.includes(savedTz) ? [savedTz, ...COMMON_ZONES] : COMMON_ZONES;
-    return {
-      common: common.map(option),
-      rest: timeZones().filter((z) => !common.includes(z)).map(option).sort((a, b) => a.label.localeCompare(b.label, locale)),
-    };
-  }, [savedTz, t, locale]);
-
   if (load === 'unsupported') return null;
   const box = t('memoryCleanup.ws.box');
   if (!isAdmin) {
@@ -108,15 +98,7 @@ export function WorkspaceMemoryCleanup({ isAdmin }: { isAdmin: boolean }) {
             </label>
             <label className="flex min-w-44 flex-1 flex-col gap-1 text-meta text-fg-muted">
               {t('memoryCleanup.ws.tz')}
-              <select
-                className={`app-select ${input(tzError)}`}
-                value={tz}
-                aria-invalid={tzError}
-                onChange={(e) => { edited(); setTz(e.target.value); }}
-              >
-                <optgroup label={t('tz.common')}>{zones.common.map((o) => <option key={o.z} value={o.z}>{o.label}</option>)}</optgroup>
-                <optgroup label={t('tz.all')}>{zones.rest.map((o) => <option key={o.z} value={o.z}>{o.label}</option>)}</optgroup>
-              </select>
+              <TimeZoneSelect className={input(tzError)} value={tz} saved={savedTz} invalid={tzError} onChange={(z) => { edited(); setTz(z); }} />
             </label>
             {dirty && (
               <span className="mt-6">

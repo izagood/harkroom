@@ -266,9 +266,13 @@ function LocalCell({ row, entry, collapsed, agentsOn, slotPeers, baseUrl, tailIt
   );
 }
 
-function SilentDevices({ testId, devices }: { testId: string; devices: OperatorView[] }) {
+function SilentDevices({ testId, devices, agentsOn }: { testId: string; devices: OperatorView[]; agentsOn: (op: OperatorView) => number }) {
   const t = useT();
-  const names = devices.map((op) => (op.online ? operatorDisplayName(op) : `${operatorDisplayName(op)} (${t('mcpServers.remote.offline')})`));
+  const names = devices.map((op) => {
+    const n = agentsOn(op);
+    const notes = [...(op.online ? [] : [t('mcpServers.remote.offline')]), ...(n > 0 ? [t('mcpServers.remote.silentAgents', { count: n })] : [])];
+    return notes.length > 0 ? `${operatorDisplayName(op)} (${notes.join(', ')})` : operatorDisplayName(op);
+  });
   return <p className="text-meta text-fg-subtle" data-testid={testId}>{t('mcpServers.remote.silent', { devices: names.join(' · ') })}</p>;
 }
 
@@ -520,14 +524,14 @@ export function McpServersSection() {
                     </div>
                   );
                 })}
-                {silent.length > 0 && <SilentDevices testId={`mcp-silent-${row.name}`} devices={silent.map((c) => c.op!)} />}
+                {silent.length > 0 && <SilentDevices testId={`mcp-silent-${row.name}`} devices={silent.map((c) => c.op!)} agentsOn={(op) => onAt(op.id, row.name)?.length ?? 0} />}
                 {row.name === firstRemoteRow && (
                   <p className="text-meta text-fg-subtle" data-testid="mcp-remote-hint">{t('mcpServers.remote.viewOnlyNote')}</p>
                 )}
               </div>
             );
           })}
-          {allSilent.length > 0 && <div className="px-4 py-3"><SilentDevices testId="mcp-silent" devices={allSilent} /></div>}
+          {allSilent.length > 0 && <div className="px-4 py-3"><SilentDevices testId="mcp-silent" devices={allSilent} agentsOn={(op) => agents?.filter((a) => a.assignment?.operatorId === op.id && registry.some((r) => (a.mcpServers ?? []).includes(r.name))).length ?? 0} /></div>}
         </div>
       </section>
 

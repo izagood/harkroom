@@ -824,55 +824,7 @@ async fn patch_native(
             Err(e) => return crate::directory::internal(e),
         }
     }
-    // MCP 가 실제로 바뀌었으면 여기 담기고, 놓을 때 기기들에 새 정의가 나간다(설정 칸까지 쓴 뒤 놓는다).
-    let mut mcp_push = None;
-    let (mut mcp_changed, mut mcp_suspended) = (false, 0);
     let r: Result<(), sqlx::Error> = async {
-        if let Some(names) = &names {
-            let mut tx = write.begin().await?;
-            super::use_grant_revoke::lock(&mut tx).await?;
-            let detached: Vec<String> = sqlx::query_scalar("delete from agent_mcp_server where agent_id = $1::uuid and not (name = any($2::text[])) returning name")
-                .bind(id)
-                .bind(names)
-                .fetch_all(&mut *tx)
-                .await?;
-            super::use_grant_revoke::detach_mcp_servers(&mut tx, id, &detached).await?;
-            let mut added_names: Vec<String> = Vec::new();
-            for n in names {
-                let added = sqlx::query("insert into agent_mcp_server (agent_id, name) values ($1::uuid, $2) on conflict do nothing")
-                    .bind(id)
-                    .bind(n)
-                    .execute(&mut *tx)
-                    .await?;
-                if added.rows_affected() > 0 {
-                    added_names.push(n.clone());
-                }
-            }
-            let changed = !detached.is_empty() || !added_names.is_empty();
-            // 새 목록과 함께 커밋한다 — 뒤에서 실패하거나 요청이 끊겨도 새 MCP 가 옛 자격 범위나 정지되지 않은 비밀 부여와 함께 남지 않게.
-            if changed {
-                super::mcp_login_hand::halt(&mut tx, id, &me.id, human_session).await?;
-                super::mcp_login_hand::note_enabled(&mut tx, id, &added_names, &me.id, human_session).await?;
-                let scopes: Map<String, Value> = ["invokeScope", "credentialScope"]
-                    .into_iter()
-                    .filter_map(|k| Some((k.to_owned(), m.get(k)?.clone())))
-                    .collect();
-                if !scopes.is_empty() {
-                    upsert_config(&mut *tx, id, &scopes).await?;
-                }
-                let mut fields = vec!["mcpServers"];
-                if m.get("ownerAccountId").is_some_and(|o| *o != bv["ownerAccountId"]) {
-                    fields.push("ownerAccountId");
-                }
-                mcp_suspended =
-                    suspend_for_definition(&mut *tx, id, &me.id, human_session, &fields).await?;
-            }
-            tx.commit().await?;
-            mcp_changed = changed;
-            if changed {
-                mcp_push = super::agent_disable::push_when_dropped(write, id);
-            }
-        }
         for (key, sql) in [
             (
                 "trustSiblings",
@@ -992,82 +944,18 @@ async fn patch_native(
         return crate::directory::internal(e);
     }
     let ip = crate::writes_settings::ip_of(parts, &st.trust);
-    // 받기와 지시문을 함께 저장하는 요청은 정지·감사까지 한 트랜잭션이다. 정지한 정의 칸을 돌려받아 아래에서 두 번 하지 않는다.
-    let mut handled: Vec<&'static str> = Vec::new();
-    if let Some(on) = m.get("sharedInstructions").and_then(Value::as_bool) {
-        let who = super::shared_instructions_apply::Actor {
-            me,
-            ip: ip.as_deref(),
-        };
-        match save_with_receive(write, who, human_session, id, m, &bv, on, mcp_suspended).await {
-            Ok(Ok(f)) => {
-                if !f.is_empty() {
-                    mcp_suspended = 0; // 그 안의 감사가 이미 셌다.
-                }
-                handled = f;
-            }
-            Ok(Err(r)) => return r,
-            Err(e) => return crate::directory::internal(e),
-        }
-    } else {
-        let r = if m.contains_key("ownerAccountId") {
-            save_with_owner(write, id, m, &me.id, (&me.handle, human_session)).await
-        } else {
-            save_config(write, id, m, &me.id, human_session).await
-        };
-        if let Err(e) = r {
-            return crate::directory::internal(e);
-        }
-    }
-    drop(mcp_push);
-    let updated = match super::operator_stop::agent_view(write, id).await {
-        Ok(Some((v, _))) => v,
-        Ok(None) => return not_found(),
+    // 정의 칸·MCP 목록·받기와 그에 따른 허락 정지·정지 감사는 한 트랜잭션이다.
+    let who = super::shared_instructions_apply::Actor {
+        me,
+        ip: ip.as_deref(),
+    };
+    let updated = match save_definition(write, who, human_session, id, m, names.as_deref()).await {
+        Ok(Ok(v)) => v,
+        Ok(Err(r)) => return r,
         Err(e) => return crate::directory::internal(e),
     };
     let b: Value = serde_json::from_str(&before).unwrap_or(Value::Null);
     let a: Value = serde_json::from_str(&updated).unwrap_or(Value::Null);
-    let mut defn = definition_changed(&b, &a);
-    // 겹친 저장이 목록을 되돌려 놓아 앞뒤가 같아 보여도, 위에서 정지했으면 감사에 남긴다.
-    if mcp_changed && !defn.contains(&"mcpServers") {
-        defn.push("mcpServers");
-    }
-    if defn.iter().any(|f| !handled.contains(f)) {
-        // K3 — 비밀 주인이 사람 세션으로 자기 에이전트를 고치면 「키 넣기」 부여는 남긴다. 남(관리자 등)이 고치거나
-        // 주인 칸이 바뀌면 지금처럼 전부 정지한다. 스위치가 꺼져 있으면 옛 규칙이다.
-        let n = match suspend_for_definition(write, id, &me.id, human_session, &defn).await {
-            Ok(n) => n + mcp_suspended,
-            Err(e) => return crate::directory::internal(e),
-        };
-        let any = if n > 0 {
-            true
-        } else {
-            match sqlx::query_scalar::<_, i32>(
-                "select 1 from secret_grant where agent_id = $1::uuid and suspended_at is not null limit 1",
-            )
-            .bind(id)
-            .fetch_optional(write)
-            .await
-            {
-                Ok(r) => r.is_some(),
-                Err(e) => return crate::directory::internal(e),
-            }
-        };
-        if any {
-            crate::write::record_audit(
-                write,
-                crate::write::AuditEntry {
-                    action: "secret.grant.suspended",
-                    actor_id: Some(&me.id),
-                    actor_handle: Some(&me.handle),
-                    target: Some(id),
-                    ip: ip.as_deref(),
-                    detail: serde_json::json!({ "reason": "definition_changed", "fields": defn, "suspended": n }),
-                },
-            )
-            .await;
-        }
-    }
     let changes = diff_audited(&b, &a);
     if !changes.is_empty() {
         crate::write::record_audit(
@@ -1103,179 +991,168 @@ async fn patch_native(
     json_200(updated)
 }
 
-/// 정의 변경 정지 — 멈춘 부여 수를 돌려준다. 비밀 주인이 사람 세션으로 자기 에이전트를 고치면 「키 넣기」 부여는 남기고,
-/// 남(관리자 등)이 고치거나 주인 칸이 바뀌면(`fields`) 전부 정지한다. 스위치가 꺼져 있으면 언제나 전부다.
-async fn suspend_for_definition<'e>(
-    db: impl sqlx::PgExecutor<'e>,
-    agent: &str,
-    by: &str,
-    human_session: bool,
-    fields: &[&str],
-) -> sqlx::Result<u64> {
-    use super::exec_key_guard as guard;
-    let q = if guard::keeps_entered(guard::enabled(), human_session, fields) {
-        sqlx::query(guard::SUSPEND_KEEP_ENTERED_SQL)
-            .bind(agent)
-            .bind("definition_changed")
-            .bind(by)
-    } else {
-        sqlx::query(
-            "update secret_grant set suspended_at = now(), suspend_reason = $2 where agent_id = $1::uuid and suspended_at is null",
-        )
-        .bind(agent)
-        .bind("definition_changed")
-    };
-    Ok(q.execute(db).await?.rows_affected())
-}
-
-/// 받기(`sharedInstructions`)와 설정 칸을 **한 트랜잭션**으로 쓴다 — 옛 규칙 빼기와 받기 켜기를 함께 저장해도 규칙이 두 번 실리거나
-/// 빠지는 때가 없다. 정의 칸(지시문 등)이 함께 바뀌면 원래의 엄격한 정지 규칙이고, 받기만 바뀌면 바꾼 사람의 비밀은 남긴다.
-/// 돌려주는 것은 여기서 정지까지 마친 정의 칸이다. `already` 는 같은 요청이 MCP 를 쓰며 먼저 정지한 부여 수 — 감사와 알림의 수에 더한다.
-#[allow(clippy::too_many_arguments)]
-async fn save_with_receive(
+/// 설정 칸·MCP 목록·받기(`sharedInstructions`)를 쓰고, 정의가 바뀌었으면 비밀 허락 정지와 그 감사까지 **한 트랜잭션**으로 한다.
+/// 어느 하나라도 실패하면 정의 변경도 되돌아간다. 돌려주는 것은 저장한 뒤의 뷰다.
+///
+/// 정의가 바뀌었는지는 잠근 뒤에 읽은 앞뒤 뷰로 본다 — 줄 선 저장은 앞사람이 커밋한 값과 견준다. 허락을 남길지는
+/// [`super::grant_keep`] 이 정한다. 받기만 바뀌면 공통 지시문의 규칙(`shared_instructions_apply::apply`)이다.
+async fn save_definition(
     write: &PgPool,
     who: super::shared_instructions_apply::Actor<'_>,
     human_session: bool,
     id: &str,
     m: &Map<String, Value>,
-    before: &Value,
-    on: bool,
-    already: u64,
-) -> sqlx::Result<Result<Vec<&'static str>, Response>> {
+    names: Option<&[String]>,
+) -> sqlx::Result<Result<String, Response>> {
+    use super::grant_keep as keep;
+    use super::mcp_login_hand as hand;
+    use super::operator_stop::agent_view;
     use super::shared_instructions as si;
     use super::shared_instructions_apply as ap;
+    let not_found = || json_err(StatusCode::NOT_FOUND, "not_found", "no such agent");
+    let receive = m.get("sharedInstructions").and_then(Value::as_bool);
+    let owner_sent = m.contains_key("ownerAccountId");
     let mut tx = write.begin().await?;
-    sqlx::query(si::LOCK_SQL).execute(&mut *tx).await?;
-    let cur = si::current(&mut tx).await?;
-    if Some(si::revision_of(&cur)) != shared_revision(m) {
-        return Ok(Err(si::revision_conflict(cur)));
+    // 잠금 순서: 사용 허용 → 공통 지시문 → 이 에이전트의 정의 → 설정 줄.
+    if names.is_some() || owner_sent {
+        super::use_grant_revoke::lock(&mut tx).await?;
     }
-    let revision = si::revision_of(&cur);
-    let body = cur["body"].as_str().unwrap_or_default();
-    let want = std::collections::BTreeMap::from([(id.to_lowercase(), on)]);
-    let change = ap::Change::Receive(&want);
-    let mut rows = ap::plan(
-        &mut tx,
-        &who.me.id,
-        cur["authorId"].as_str(),
-        body,
-        body,
-        &change,
-    )
-    .await?;
-    // 앞에서 본 뒤에 주인이 바뀌었을 수 있다.
-    if let Err(r) = si::may_switch(who.me, &rows, &want) {
-        return Ok(Err(r));
+    if receive.is_some() || owner_sent {
+        sqlx::query(si::LOCK_SQL).execute(&mut *tx).await?;
     }
-    // 이 요청이 실제로 바꾸는 정의 칸(주인은 받기와 함께 바꿀 수 없다 — `check_patch`).
-    let mut after = before.clone();
-    for k in ["instructions", "harness", "workingDir", "mcpServers"] {
-        if let Some(v) = m.get(k) {
-            after[k] = v.clone();
-        }
-    }
-    let defn = definition_changed(before, &after);
-    upsert_halting(&mut tx, id, m, &who.me.id, human_session).await?;
-    if defn.is_empty() {
-        ap::apply(&mut tx, who, revision, &rows, &change).await?;
-    } else {
-        ap::write_settings(&mut tx, &rows, &change).await?;
-        super::mcp_login_hand::halt(&mut tx, id, &who.me.id, human_session).await?;
-        let n = already
-            + suspend_for_definition(&mut *tx, id, &who.me.id, human_session, &defn).await?;
-        // 엄격한 규칙은 바꾼 사람의 허락까지 멈춘다 — 주인 알림에는 실제로 멈춘 수를 적는다.
-        for r in rows.iter_mut().filter(|r| r.affected) {
-            r.suspend = i64::try_from(n).unwrap_or(i64::MAX);
-        }
-        let mut fields = defn.clone();
-        if rows.iter().any(|r| r.affected) {
-            fields.push("sharedInstructions");
-        }
-        ap::suspended_audit(&mut tx, who, id, revision, &fields, n).await?;
-    }
-    tx.commit().await?;
-    ap::notify(ap::NoticeKind::ReceiveOff, &rows, who.me, revision);
-    Ok(Ok(defn))
-}
-
-/// 주인 칸이 실린 저장 — 주인이 실제로 바뀌면 공통 지시문 받기를 같은 트랜잭션에서 되돌린다. 받기 저장과 같은 잠금으로 줄을 세워,
-/// 앞 주인의 「켬」이 새 주인에게 넘어간 뒤에 쓰이지 않게 한다. 바뀌었으면 사용 허용 줄도 같은 트랜잭션에서 거둔다.
-async fn save_with_owner(
-    write: &PgPool,
-    id: &str,
-    m: &Map<String, Value>,
-    by: &str,
-    (by_handle, human_session): (&str, bool),
-) -> sqlx::Result<()> {
-    let mut tx = write.begin().await?;
-    super::use_grant_revoke::lock(&mut tx).await?;
-    sqlx::query(super::shared_instructions::LOCK_SQL)
+    keep::lock(&mut tx, id).await?;
+    sqlx::query("select 1 from agent_config where account_id = $1::uuid for no key update")
+        .bind(id)
         .execute(&mut *tx)
         .await?;
-    let before: Option<(Option<String>, Option<bool>)> = sqlx::query_as(
-        "select owner_account_id::text, shared_instructions from agent_config where account_id = $1::uuid",
-    )
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    upsert_halting(&mut tx, id, m, by, human_session).await?;
-    let old_owner = before.as_ref().and_then(|(o, _)| o.as_deref());
-    let now_owner: Option<String> = sqlx::query_scalar(
-        "select owner_account_id::text from agent_config where account_id = $1::uuid",
-    )
-    .bind(id)
-    .fetch_one(&mut *tx)
-    .await?;
-    let sessions = if now_owner.as_deref() == old_owner {
-        vec![]
-    } else {
-        super::mcp_login_hand::owner_changed(&mut tx, id).await?
+    let Some((before, _)) = agent_view(&mut *tx, id).await? else {
+        return Ok(Err(not_found()));
     };
-    super::use_grant_revoke::revoke_on_new_owner(&mut tx, id, old_owner, Some(by)).await?;
-    if let Some(b) = before {
-        super::shared_instructions_apply::reset_on_new_owner(&mut tx, id, b).await?;
-    }
-    if sessions.is_empty() {
-        return tx.commit().await;
-    }
-    // 커밋과 멈춤을 한 일로 — 요청이 끊겨도 멈춤까지 간다.
-    let by = by_handle.to_owned();
-    super::agent_disable::detached(async move {
-        tx.commit().await?;
-        super::mcp_login_hand::stop(&sessions, &by);
-        Ok(())
-    })
-    .await
-    .unwrap_or(Err(sqlx::Error::WorkerCrashed))
-}
+    let before = parse_view(&before)?;
+    let owner = before["ownerAccountId"].as_str();
 
-/// 설정 칸을 쓰고, 정의가 실제로 바뀌었으면 같은 트랜잭션에서 서버 로그인 도구를 멈춘다(책임자의 로그인 세션이면 그대로 둔다).
-async fn upsert_halting(
-    tx: &mut sqlx::PgConnection,
-    id: &str,
-    m: &Map<String, Value>,
-    by: &str,
-    human_session: bool,
-) -> sqlx::Result<()> {
-    use super::mcp_login_hand as hand;
-    let before = hand::definition(tx, id).await?;
+    // 받기 — 판과 권한을 잠금 안에서 다시 본다. 받는 이의 셈은 쓰기 앞의 값으로 한다.
+    let want = receive.map(|on| std::collections::BTreeMap::from([(id.to_lowercase(), on)]));
+    let mut shared = None;
+    if let Some(want) = &want {
+        let cur = si::current(&mut tx).await?;
+        if Some(si::revision_of(&cur)) != shared_revision(m) {
+            return Ok(Err(si::revision_conflict(cur)));
+        }
+        let body = cur["body"].as_str().unwrap_or_default();
+        let change = ap::Change::Receive(want);
+        let author = cur["authorId"].as_str();
+        let rows = ap::plan(&mut tx, &who.me.id, author, body, body, &change).await?;
+        if let Err(r) = si::may_switch(who.me, &rows, want) {
+            return Ok(Err(r));
+        }
+        shared = Some((si::revision_of(&cur), rows, change));
+    }
+
+    if let Some(names) = names {
+        let added = write_mcp_servers(&mut tx, id, names).await?;
+        hand::note_enabled(&mut tx, id, &added, &who.me.id, human_session).await?;
+    }
     upsert_config(&mut *tx, id, m).await?;
-    if before != hand::definition(tx, id).await? {
-        hand::halt(tx, id, by, human_session).await?;
+    let mut old_turns = Vec::new();
+    if owner_sent {
+        // 주인이 실제로 바뀌면 사용 허용 줄을 거두고 공통 지시문 받기를 「아직 안 정함」으로 되돌린다.
+        super::use_grant_revoke::revoke_on_new_owner(&mut tx, id, owner, Some(&who.me.id)).await?;
+        let was = before["sharedInstructions"].as_bool();
+        ap::reset_on_new_owner(&mut tx, id, (owner.map(str::to_owned), was)).await?;
     }
-    Ok(())
+    let Some((after, _)) = agent_view(&mut *tx, id).await? else {
+        return Ok(Err(not_found()));
+    };
+    let mut fields = definition_changed(&before, &parse_view(&after)?);
+    let mcp_changed = fields.contains(&"mcpServers");
+    if fields.contains(&"ownerAccountId") {
+        old_turns = hand::owner_changed(&mut tx, id).await?;
+    }
+    if fields.is_empty() {
+        if let Some((revision, rows, change)) = &shared {
+            ap::apply(&mut tx, who, *revision, rows, change).await?;
+        }
+    } else {
+        let edit = keep::Edit {
+            editor: &who.me.id,
+            human_session,
+            owner,
+            fields: &fields,
+        };
+        let n = keep::suspend(&mut tx, id, &edit).await?;
+        hand::halt(&mut tx, id, &who.me.id, human_session).await?;
+        if let Some((_, rows, change)) = &mut shared {
+            ap::write_settings(&mut tx, rows, change).await?;
+            // 주인 알림에는 실제로 멈춘 수를 적는다.
+            for r in rows.iter_mut().filter(|r| r.affected) {
+                r.suspend = i64::try_from(n).unwrap_or(i64::MAX);
+                fields.push("sharedInstructions");
+            }
+        }
+        let revision = shared.as_ref().map(|(r, _, _)| *r);
+        ap::suspended_audit(&mut tx, who, id, revision, &fields, n).await?;
+    }
+    // 받기 칸까지 쓴 뒤의 뷰가 응답이다.
+    let Some((updated, _)) = agent_view(&mut *tx, id).await? else {
+        return Ok(Err(not_found()));
+    };
+    let stops = !old_turns.is_empty();
+    let (pool, agent, by) = (write.clone(), id.to_owned(), who.me.handle.clone());
+    let finish = async move {
+        tx.commit().await?;
+        hand::stop(&old_turns, &by);
+        if mcp_changed {
+            // 켬·끔은 다시 시작 없이 기기에 닿는다. 커밋 바로 뒤라 요청이 끊겨도 나간다.
+            super::agent_disable::spawn_push_lines(&pool, vec![agent], None);
+        }
+        Ok(())
+    };
+    // 멈출 턴이 있으면 커밋과 멈춤을 한 일로 — 요청이 끊겨도 멈춤까지 간다.
+    if stops {
+        super::agent_disable::detached(finish)
+            .await
+            .unwrap_or(Err(sqlx::Error::WorkerCrashed))?;
+    } else {
+        finish.await?;
+    }
+    if let Some((revision, rows, _)) = &shared {
+        ap::notify(ap::NoticeKind::ReceiveOff, rows, who.me, *revision);
+    }
+    Ok(Ok(updated))
 }
 
-async fn save_config(
-    write: &PgPool,
+/// 못 읽는 뷰로 「안 바뀌었다」고 판정하지 않는다 — 오류로 끝나 저장이 되돌아간다.
+fn parse_view(v: &str) -> sqlx::Result<Value> {
+    serde_json::from_str(v).map_err(|e| sqlx::Error::Protocol(e.to_string()))
+}
+
+/// MCP 목록을 `names` 로 맞추고 새로 넣은 이름을 준다 — 뺀 서버는 사용 허용 줄에서도 뺀다. 부르는 쪽이 `use_grant_revoke::lock` 을 쥔다.
+async fn write_mcp_servers(
+    conn: &mut sqlx::PgConnection,
     id: &str,
-    m: &Map<String, Value>,
-    by: &str,
-    human_session: bool,
-) -> sqlx::Result<()> {
-    let mut tx = write.begin().await?;
-    upsert_halting(&mut tx, id, m, by, human_session).await?;
-    tx.commit().await
+    names: &[String],
+) -> sqlx::Result<Vec<String>> {
+    let detached: Vec<String> = sqlx::query_scalar(
+        "delete from agent_mcp_server where agent_id = $1::uuid and not (name = any($2::text[])) returning name",
+    )
+    .bind(id)
+    .bind(names)
+    .fetch_all(&mut *conn)
+    .await?;
+    super::use_grant_revoke::detach_mcp_servers(&mut *conn, id, &detached).await?;
+    let mut added = Vec::new();
+    for n in names {
+        let r = sqlx::query("insert into agent_mcp_server (agent_id, name) values ($1::uuid, $2) on conflict do nothing")
+            .bind(id)
+            .bind(n)
+            .execute(&mut *conn)
+            .await?;
+        if r.rows_affected() > 0 {
+            added.push(n.clone());
+        }
+    }
+    Ok(added)
 }
 
 /// 이름 UPDATE 와 `account.handle_changed` 이벤트(받는 사람 everyone, outbox)를 한 트랜잭션에 — `account_handle` 과 같다.

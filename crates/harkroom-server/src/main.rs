@@ -1093,7 +1093,7 @@ async fn main() {
             ),
         }
     }
-    // K3 — 「키 넣기」 비밀의 지킴(이름으로 못 꺼냄·넣는 사람 좁히기·주인이 고칠 때 정지 안 함). 권한이 없으면 셋 다 옛 동작이다.
+    // K3 — 「키 넣기」 비밀의 지킴(이름으로 못 꺼냄·넣는 사람 좁히기). 권한이 없으면 둘 다 옛 동작이다.
     if let Some(w) = &state.write {
         use harkroom_server::core::exec_key_guard as k;
         match write::missing_in(w, k::GUARD_PRIVILEGES, &[]).await {
@@ -1101,6 +1101,18 @@ async fn main() {
             Ok(m) => eprintln!("front: exec key guard off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: exec key guard off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
+    // 주인이 자기 에이전트의 정의를 고칠 때 자기 비밀의 허락을 남기기. 권한이 없으면 옛 규칙(전부 정지)이다.
+    if let Some(w) = &state.write {
+        use harkroom_server::core::grant_keep as k;
+        match write::missing_in(w, k::KEEP_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => k::enable(),
+            Ok(m) => eprintln!("front: grant keep off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: grant keep off — privilege check failed ({})",
                 db_trace::kind(&e)
             ),
         }
