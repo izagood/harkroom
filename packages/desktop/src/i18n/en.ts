@@ -1776,7 +1776,7 @@ export const en = {
   'memoryCleanup.saved': "Saved",
   'memoryCleanup.ag.archiveNear': "Archive {n}/{max} · the oldest will be deleted soon",
   'memoryCleanup.ag.title': "Automatic cleanup",
-  'memoryCleanup.ag.wsLine': "Workspace: daily {window} ({tz})",
+  'memoryCleanup.ag.wsLine': "Community: daily {window} ({tz})",
   'memoryCleanup.ag.daily': "Daily cleanup",
   'memoryCleanup.ag.dailyDesc': 'Merges similar memories and archives unused ones. Fills in missing summaries too.',
   'memoryCleanup.ag.dailyLast': "Last: {when} · {changes}",
@@ -1796,7 +1796,7 @@ export const en = {
   'memoryCleanup.ag.loadFailed': "Couldn’t load the automatic cleanup settings.",
   'memoryCleanup.ag.notHarness': "Runs on claude-code agents only. This agent ({harness}) is not included.",
   'memoryCleanup.ag.notApiKey': "Agents connected with an API key can’t run it yet.",
-  'memoryCleanup.ag.wsOff': "Off for the whole workspace, so it won’t run. An admin can turn it on in Settings › General.",
+  'memoryCleanup.ag.wsOff': "Off for the whole community, so it won’t run. An admin can turn it on in Settings › General.",
   'memoryCleanup.ag.offDesc': "Off for this agent only. Memories keep accumulating.",
   'memoryCleanup.ag.noRuns': "No cleanup history yet. Days with nothing to clean are skipped and leave no record.",
   'memoryCleanup.ag.saveFailed': "Couldn’t save — the switch was set back.",
@@ -2590,6 +2590,9 @@ export const en = {
   'dm.loginNotice.detailUnknown': 'Its AI connection is signed out. You can still leave a message.',
   /** 상대가 없는 DM(나에게 보내는 메모 칸)의 이름. 사이드바·Inbox·Saved 가 같은 말을 쓴다. */
   'sidebar.dm.justMe': 'just me',
+  'sidebar.dm.deletedAgent': 'Deleted agent',
+  'sidebar.dm.deletedPerson': 'Deleted person',
+  'sidebar.dm.noMessage': 'No messages yet',
 
   'sidebar.edit.cancel': 'Cancel',
   'sidebar.edit.failed': 'The channel was not saved',
@@ -3161,6 +3164,7 @@ export const en = {
   'execCred.add': "Add",
   'execCred.addAria': "Add {name}",
   'execCred.runBand': 'Works on {device}',
+  'execCred.runBand.off': 'Works on {device} · disconnected now',
   'execCred.runBand.noDevice': 'No device is set for it to work on',
   'execCred.addTabs': "Connection kinds to add",
   'execCred.hidden.show': "{n} hidden — show",
@@ -4447,6 +4451,19 @@ export const en = {
   'speech.ask.unknownAgent': 'another agent',
 
   'speech.failure.title': 'Could not finish it',
+  'harnessError.subscription.cause': "The AI service said the subscription can’t be used. It didn’t say whether billing, the plan, or the login is the cause.",
+  'harnessError.subscription.todo': "Check billing and the plan, then check the login in Settings › AI connections.",
+  'harnessError.login.cause': "The login or API key of the AI connection was not accepted.",
+  'harnessError.login.todo': "Check the login and API key in Settings › AI connections.",
+  'harnessError.limit.cause': "The AI service’s usage limit was reached.",
+  'harnessError.limit.todo': "Call again after the limit resets, or use another AI connection.",
+  'harnessError.busy.cause': "The AI service is busy or temporarily down.",
+  'harnessError.busy.todo': "Call again in a little while.",
+  'harnessError.network.cause': "Could not reach the AI service.",
+  'harnessError.network.todo': "Check the network on the device this agent runs on.",
+  'harnessError.other.cause': "The AI service returned an error.",
+  'harnessError.other.todo': "Check the raw error for the cause. If it keeps happening, check Settings › AI connections.",
+  'harnessError.retrying': "It will retry on its own shortly.",
   'speech.stopped.title': 'Stopped',
   'speech.failure.callAgain': 'Call again',
   // claudeAccounts — 설정 › 제공업체 계정의 Claude 칸(i18n P3, 2026-10-10). 화면의 글을 한 이름공간에 모은다.
@@ -6112,34 +6129,17 @@ export const en = {
   'system.chatApproval.failed': '⚠️ Not approved: it could not be decided. Try again on the card.',
   'system.runner.blockedByTurn': '{agentId}\'s previous turn is still running in this thread — {agentId} will read the message above when that turn ends. To stop it now, press Stop in the running-turn list or in that turn\'s terminal window.',
   'system.runner.fenced': 'Another run of {agentId} took over this thread and folded this turn — its hold on the thread expired while it was disconnected from the server. The run that took over continues the rest.',
-  'system.runner.controlled': '{handle} is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control in the Agents tab.',
-  'system.runner.controlledByOwner': 'The owner is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control in the Agents tab.',
-  'community.version.value': 'Server v{version}',
-  'community.version.unknown': 'Checking server version',
+  'system.runner.controlled': '{handle} is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control on the Agents screen.',
+  'system.runner.controlledByOwner': 'The owner is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control on the Agents screen.',
   'community.version.legacy': 'This server does not report its version',
   /** 버전을 안 싣는 서버에 대고 하는 말. **할 일을 적는다** — 사실만 적으면 사람이 다시 묻는다. */
-  'community.version.legacyDetail': 'It predates version reporting — redeploy it to see which build is running.',
+  'community.version.legacyDetail': 'It predates version reporting — redeploy it so this app can tell whether they work together.',
   /**
-   * **이 앱이 요구하는 하한보다 낮다** — 경고가 아니라 고장이다. `{version}` 이 문구 안에
-   * 다시 드는 이유: 이 줄은 `community.version.value` 를 대신하므로(같은 자리를 쓴다)
-   * 숫자가 여기 없으면 화면에서 서버 버전이 통째로 사라진다.
+   * **이 앱이 요구하는 하한보다 낮다** — 경고가 아니라 고장이다. 서버 버전은 이때만 화면에 나온다.
    */
   'community.version.incompatible': 'Server v{version} — older than this app requires',
   /** **할 일을 적는다.** `{minVersion}` 은 `MIN_SERVER_VERSION`. */
   'community.version.incompatibleDetail': 'This app needs server v{minVersion} or newer. Redeploy the server — some features do not work until you do.',
-  /**
-   * `{appVersion}` 은 이 앱의 릴리스 번호, `{minVersion}` 은 요구 하한이다.
-   *
-   * **"재배포해라"라고 하지 않는다** — 이 줄이 서는 것은 하한을 넘긴 서버뿐이라 사람이
-   * 지금 할 일이 없다. 그 자리에 무엇을 확인했는지를 적어야, 위의 고장 문구가 떴을 때
-   * 그것이 다른 사정이라는 것이 눈에 든다.
-   */
-  'community.version.behindDetail': 'Behind this app (v{appVersion}), but above the v{minVersion} this app needs.',
-  'community.version.aheadDetail': 'Ahead of this app (v{appVersion}).',
-  /** `{ago}` 에 `3 hours ago` 같은 말이 든다. */
-  'community.version.started': 'Started {ago}',
-  /** 빌드에 심긴 커밋. 짧은 sha 라 `git log` 로 그대로 따질 수 있다. */
-  'community.version.commit': 'Build {commit}',
   // 서버가 **호환 하한보다 낮을 때** 화면 위쪽에 서는 띠(#693 후속). 설정 안의 줄과
   // 문구가 다른 이유: 띠는 사람이 찾아오지 않은 자리에 먼저 나서는 말이라 **무엇이
   // 안 도는지**부터 적어야 하고, 줄은 이미 버전을 보고 있는 사람에게 하는 말이다.
@@ -7260,6 +7260,8 @@ export const en = {
   'mcpServers.remote.unknown': 'status unknown — this device hasn\'t reported its MCP status yet',
   'mcpServers.remote.offline': 'offline',
   'mcpServers.remote.silent': 'No status from: {devices}',
+  'mcpServers.others.missing': 'not set up',
+  'mcpServers.others': 'Other devices: {n}',
   'mcpServers.remote.silentAgents': { one: 'on for {count} agent', other: 'on for {count} agents' },
   'mcpServers.remote.offlineAt': 'offline · last seen {time}',
   'mcpServers.slots.title': '{name} is already signed in as you on {host}',

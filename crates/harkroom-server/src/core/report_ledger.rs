@@ -304,7 +304,7 @@ async fn settled_in(
 }
 
 /// 저장점을 맺는다 — 실패했으면 그 안의 것만 되돌리고 로그 한 줄. 값·id 는 남기지 않는다.
-async fn finish(
+pub(crate) async fn finish(
     sp: sqlx::Transaction<'_, sqlx::Postgres>,
     what: &str,
     done: Result<(), sqlx::Error>,

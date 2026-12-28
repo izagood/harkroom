@@ -591,7 +591,8 @@ fn lifecycle_reply(
     }
     let v = serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
     // 도구 목록은 TS 가 지은 스냅숏 — 위임 v2 는 언제나 켬이라 `delegation.close` 가 든 목록을 싣는다.
-    let tools_list = super::lifecycle::tools_list(Some(true));
+    let tools_list =
+        crate::core::report_fields::tools_list(super::lifecycle::tools_list(Some(true)));
     let reply = super::lifecycle::answer(&v, tools_list)?;
     presence.mark(pre.agent_id);
     Some(match reply {

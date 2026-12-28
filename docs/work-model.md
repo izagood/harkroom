@@ -142,6 +142,13 @@ head 만의 1회 승인은 따로 남는다. 판정과 줄 쓰기는 위임장�
 - 판정을 가르지 않고 따로 세는 사실: `indirectAnswer`·`mirrorAnswer`(일괄·글·거울 답), `othersSpoke`(턴이 선 뒤 다른 사람의 글이 옴),
   `news`(담당의 소식으로 깬 턴), `olderWatch`(취소된 일보다 먼저 걸린 감시). 앞의 둘은 그 턴을 바로 깨운 답만 본다.
 
+**일이 비었거나 담당이 다른 턴의 기록**(`core/lease_work_gap.rs`). 턴 임대를 낸 뒤 요청 밖에서 읽어, 임대에 일이 비었거나(`detail.gap` = `blank`) 그 일의 담당이
+다른 에이전트면(`other_assignee`) 측정 `auth_work.lease_gap` 에 한 줄을 남긴다. 임대와 판정은 이 값을 읽지 않고, 기록이 실패해도 그대로다. `ref_id` 는 임대다.
+
+- `detail.origins` 는 깨운 출처, `detail.branch` 는 까닭 코드, `detail.side` 는 까닭의 묶음이다: `meant`(일부러 잇지 않음), `path`(일을 잇지 않는 길),
+  `passed`(앞 턴의 일이 이미 비어 있었음), `cut`(앞 턴이나 다른 깨움에는 일이 있었는데 제 일로 오지 않음), `unknown`(행만으로는 못 가름).
+- `detail.from` 은 그 깨움을 낳은 턴의 임대다. `passed` 는 이것을 `ref_id` 로 따라 올라가면 처음 빈 자리가 나온다.
+
 **머지를 「시킨 일」로 본 판정의 기록**(`core/merge_asked_shadow.rs`). 머지 판정이 답할 때마다 요청 밖에서 읽어 측정 `merge.asked_shadow` 에 남긴다. 실제 판정과
 응답은 그대로다. 일·멈춤·시킨 사람·소유자·살아 있는 위임장은 지금 판정과 같은 함수로 보고, 위임장의 머지 줄 대신 `pushed`(같은 사람이 같은 뿌리 스레드에서 시킨
 일이 그 브랜치에 이 head 를 올렸다) 또는 `named`(시킨 사람이 그 스레드에서 일을 시킨 글에 `owner/name#N` 이나 PR 주소를 적었다)가 있으면 허락으로 센다.

@@ -410,6 +410,7 @@ TESTS=(
   call_report_to
   report_ledger
   pr_link
+  report_fields
   call_parent
   cancel_down
   report_to_superseded

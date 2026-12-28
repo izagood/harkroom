@@ -131,6 +131,7 @@ export function AgentList({ agents, states, checking = false, load, selectedId, 
     <button key={value ?? 'all'} type="button" aria-pressed={only === value} data-testid={`agent-filter-${value ?? 'all'}`}
       className={`rounded-full border px-3 py-1 text-meta ${only === value ? 'border-state-active bg-state-active-surface font-semibold text-fg' : 'border-border text-fg-muted hover:bg-surface-hover'}`}
       onClick={() => setOnly(value)}>
+      {only === value && <span aria-hidden="true">✓ </span>}
       {text}
     </button>
   );
