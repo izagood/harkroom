@@ -5106,6 +5106,294 @@ async fn a_told_lead_that_also_gets_news_has_one_work() {
     x.end(&l).await;
 }
 
+/// 실패 글로 닫힌 위임 뒤의 도우미.
+impl World {
+    /// `cause` 로 돌던 `who` 의 턴이 실패 글로 의무를 닫고 끝난다 — 러너는 이 뒤에 같은 글로 다시 돌린다.
+    async fn fails(&self, who: &Account, cause: &str, root: &str) -> String {
+        let l = self.lease_of(who, cause).await;
+        let args = json!({ "channelId": self.ch, "threadRootId": root, "body": "will retry", "retryable": true });
+        let out = answer_fail(&self.st, who, &args, Some(cause), None, true)
+            .await
+            .expect("fail not posted");
+        self.end(&l).await;
+        self.last_post(who, root, &out).await
+    }
+
+    /// A 가 시킨 턴이 넘긴 일을 담당이 실패 글로 닫았다 — (머리, 뿌리 일, 도는 임대, 위임 글, 하위 일, 실패 글).
+    async fn failed(&self) -> (String, String, String, String, String, String) {
+        let second = self.agent_named("aw-second").await;
+        let (head, root, l, m, child) = self.handed().await;
+        let f = self.fails(&second, &m, &head).await;
+        let how: (Option<String>, Option<String>) = sqlx::query_as(
+            "select outcome, closed_by_message_id::text from team_delegation_item where delegation_id = $1::uuid",
+        )
+        .bind(self.delegation_of(&m).await)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        assert_eq!(how, (Some("failed".to_owned()), Some(f.clone())));
+        (head, root, l, m, child, f)
+    }
+
+    /// 담당의 턴을 멈춘 감사 줄만 남긴다.
+    async fn stop_line(&self, who: &Account, detail: Value, ago: &str) {
+        self.run(
+            "insert into audit_log (action, target, detail, at) \
+             values ('agent.turn.canceled', $1, $2::jsonb, now() - $3::interval)",
+            &[&who.id, &detail.to_string(), ago],
+        )
+        .await;
+    }
+}
+
+/// 실패 글로 닫힌 위임의 담당을 글로만 다시 부르거나, 다시 돈 담당이 소식을 올려도 저마다 제 일로 돈다. 그 턴은 머지 판정을 지나고 다시 넘길 수 있다.
+#[tokio::test]
+async fn a_failed_piece_goes_on_in_its_own_work() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    x.grant(&x.bot).await;
+    x.grant(&second).await;
+    let (head, root, l, m, child, _) = x.failed().await;
+    let again = x
+        .call(&x.bot, Some(&head), &x.ch, &head, "aw-second", "none")
+        .await;
+    assert_eq!(
+        x.stamped(&again, &second, "mention").await,
+        Some(child.clone())
+    );
+    x.end(&l).await;
+    let l = x.lease_of(&second, &again).await;
+    assert_eq!(x.judged(&second, &l).await.0, None);
+    let next = x
+        .call(&second, Some(&again), &x.ch, &head, "aw-bot", "report")
+        .await;
+    let next = x.stamped(&next, &x.bot, "team_delegated").await.unwrap();
+    assert_eq!(x.child(&next).await[0], Some(child));
+    x.end(&l).await;
+
+    // 다시 돈 턴의 보고 — 실제로 쓸어 깨우는 길.
+    let (head, root2, l, m2, _, _) = x.failed().await;
+    x.end(&l).await;
+    x.resumed(&second, &m2).await;
+    let news = x.report(&second, &m2, &x.ch, &head).await;
+    x.run(
+        "update team_delegation_item set update_pending_message_id = $2::uuid, \
+                update_pending_at = now() - interval '2 minutes' where delegation_id = $1::uuid",
+        &[&x.delegation_of(&m2).await, &news],
+    )
+    .await;
+    sweep(&x.pool, true).await.unwrap();
+    assert_eq!(
+        x.stamped(&news, &x.bot, "delegation_update").await,
+        Some(root2.clone())
+    );
+    let l = x.lease(&news).await;
+    assert_eq!(x.judged(&x.bot, &l).await.0, None);
+    assert_ne!((root, m), (root2, m2));
+}
+
+/// 실패 뒤라도 멈췄거나 멈췄는지 모르면 잇지 않는다 — 부름에는 부른 턴의 일이 그대로 적히고, 소식은 빈다.
+#[tokio::test]
+async fn a_failed_piece_that_may_be_stopped_is_not_followed() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let item = |set: &str| {
+        format!(
+            "update team_delegation_item set {set} where delegation_id = $1::uuid and $2::uuid is not null and $3::uuid is not null"
+        )
+    };
+    let stop = |target: &str| {
+        format!(
+            "update auth_work set canceled_at = now(), canceled_by_account_id = requester_account_id, canceled_via = 'turn_stop' \
+              where {target} and $1::uuid is not null and $2::uuid is not null and $3::uuid is not null"
+        )
+    };
+    let failure = |set: &str| {
+        format!(
+            "update message set {set} where id = $2::uuid and $1::uuid is not null and $3::uuid is not null"
+        )
+    };
+    let cases: Vec<(&str, String, bool)> = vec![
+        ("failed", item("outcome = outcome"), true),
+        ("canceled", item("outcome = 'canceled'"), false),
+        ("timeout", item("outcome = 'timeout'"), false),
+        (
+            "closed",
+            item("outcome = 'closed', closed_reason = 'delegator_close'"),
+            false,
+        ),
+        ("no post", item("closed_by_message_id = null"), false),
+        (
+            "another's post",
+            item(
+                "closed_by_message_id = (select d.thread_root_id from team_delegation d where d.id = delegation_id)",
+            ),
+            false,
+        ),
+        ("piece stopped", stop("delegation_id = $1::uuid"), false),
+        ("root stopped", stop("id = $3::uuid"), false),
+        (
+            "told as stopped",
+            failure("meta = jsonb_set(meta, '{failure,code}', '\"canceled\"')"),
+            false,
+        ),
+        (
+            "another code",
+            failure("meta = jsonb_set(meta, '{failure,code}', '\"slow_start\"')"),
+            true,
+        ),
+        ("post deleted", failure("deleted_at = now()"), false),
+    ];
+    let news_of = async |m: &str, head: &str| {
+        x.resumed(&second, m).await;
+        let news = x.report(&second, m, &x.ch, head).await;
+        let mut c = x.pool.acquire().await.unwrap();
+        let d = x.delegation_of(m).await;
+        wake_origin::delegation_news(&mut c, &x.bot.id, &d, &second.id, &news)
+            .await
+            .work()
+            .map(str::to_owned)
+    };
+    for (name, sql, want) in cases {
+        let (head, root, l, m, child, f) = x.failed().await;
+        let d = x.delegation_of(&m).await;
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(&d)
+            .bind(&f)
+            .bind(&root)
+            .execute(&x.pool)
+            .await
+            .unwrap();
+        let got = x.tell(&x.bot, &head, &head, &second).await;
+        // 뿌리가 멈췄어도 부른 턴의 일은 적힌 채다 — 막는 것은 판정의 몫이다.
+        assert_eq!(
+            got,
+            Some(if want { child } else { root.clone() }),
+            "{name}, told"
+        );
+        x.end(&l).await;
+        assert_eq!(
+            news_of(&m, &head).await,
+            want.then_some(root),
+            "{name}, news"
+        );
+    }
+
+    // 감사 줄로만 보는 멈춤.
+    for (name, elsewhere, ago, bare, want) in [
+        ("stopped after", false, "0 seconds", false, false),
+        ("stopped, place unknown", false, "0 seconds", true, false),
+        ("stopped before the call", false, "1 hour", false, true),
+        ("stopped in another thread", true, "0 seconds", false, true),
+    ] {
+        let (head, root, l, m, child, _) = x.failed().await;
+        let thread = if elsewhere { &m } else { &head };
+        let detail = match bare {
+            true => json!({}),
+            false => json!({ "channelId": x.ch, "threadRootId": thread }),
+        };
+        // 채널·스레드가 안 적힌 줄은 뒤의 경우에도 걸리므로 이 경우만 다른 담당의 줄로 확인한 뒤 지운 셈 친다.
+        if bare {
+            let mut tx = x.pool.begin().await.unwrap();
+            sqlx::query("insert into audit_log (action, target, detail) values ('agent.turn.canceled', $1, '{}')")
+                .bind(&second.id)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let from =
+                wake_origin::Stamp::for_test(wake_origin::WakeOrigin::AgentCall, Some(&root));
+            let told = wake_origin::told(&mut tx, &from, &x.bot.id, &[&second.id], &head).await;
+            assert!(told.is_empty(), "{name}");
+            tx.rollback().await.unwrap();
+            x.end(&l).await;
+            continue;
+        }
+        x.stop_line(&second, detail, ago).await;
+        let got = x.tell(&x.bot, &head, &head, &second).await;
+        assert_eq!(
+            got,
+            Some(if want { child } else { root.clone() }),
+            "{name}, told"
+        );
+        x.end(&l).await;
+        assert_eq!(
+            news_of(&m, &head).await,
+            want.then_some(root),
+            "{name}, news"
+        );
+    }
+
+    // 멈춤을 알리는 소식 글.
+    let (head, _, l, m, _, _) = x.failed().await;
+    x.end(&l).await;
+    x.resumed(&second, &m).await;
+    let news = x.report(&second, &m, &x.ch, &head).await;
+    x.run(
+        "update message set meta = '{\"kind\":\"failure\",\"failure\":{\"code\":\"canceled\"}}' where id = $1::uuid",
+        &[&news],
+    )
+    .await;
+    let d = x.delegation_of(&m).await;
+    let mut c = x.pool.acquire().await.unwrap();
+    let s = wake_origin::delegation_news(&mut c, &x.bot.id, &d, &second.id, &news).await;
+    assert_eq!(s.work(), None);
+}
+
+/// 둘 사이의 가장 최근 위임이 실패로 닫힌 것일 때만 부름이 그 일을 잇는다. 다른 사람이 시킨 턴의 부름은 잇지 않는다.
+#[tokio::test]
+async fn only_the_latest_failed_piece_of_the_same_person_is_followed() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    // 그 뒤에 `reply` 로 맡긴 것이 열려 있거나, 멈췄거나, 보고로 끝났다. 소식은 멈춘 때만 빈다.
+    for (outcome, news_ok) in [
+        (None, true),
+        (Some("canceled"), false),
+        (Some("reported"), true),
+    ] {
+        let (head, root, l, m, _, _) = x.failed().await;
+        let (later, _) = x.again(&head, "reply").await;
+        let d = x.delegation_of(&later).await;
+        match outcome {
+            Some("reported") => x.ended_by_post(&d, &second, "reported").await,
+            Some(o) => x.outcome(&d, o, None).await,
+            None => {}
+        }
+        let got = x.tell(&x.bot, &head, &head, &second).await;
+        assert_eq!(got, Some(root.clone()), "{outcome:?}, told");
+        x.end(&l).await;
+        let news: String = sqlx::query_scalar(
+            "insert into message(channel_id, author_id, kind, body, thread_root_id) \
+             values ($1::uuid, $2::uuid, 'user', 'after all', $3::uuid) returning id::text",
+        )
+        .bind(&x.ch)
+        .bind(&second.id)
+        .bind(&head)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+        let mut c = x.pool.acquire().await.unwrap();
+        let d = x.delegation_of(&m).await;
+        let s = wake_origin::delegation_news(&mut c, &x.bot.id, &d, &second.id, &news).await;
+        assert_eq!(s.work().is_some(), news_ok, "{outcome:?}, news");
+    }
+
+    // 다시 맡긴 것도 실패했으면 나중 것의 일이다.
+    let (head, _, l, _, child, _) = x.failed().await;
+    let (m, newer) = x.again(&head, "report").await;
+    x.fails(&second, &m, &head).await;
+    let got = x.tell(&x.bot, &head, &head, &second).await;
+    assert_eq!(got, Some(newer));
+    assert_ne!(got, Some(child));
+    x.end(&l).await;
+
+    // B 가 시킨 턴이 A 의 일을 이어 주지 않는다.
+    let (head, _, l, _, _, _) = x.failed().await;
+    x.end(&l).await;
+    let (m, theirs, l) = x.started(&x.b, Some(&head)).await;
+    assert_eq!(x.tell(&x.bot, &m, &head, &second).await, Some(theirs));
+    x.end(&l).await;
+}
+
 /// 담당이 자기 글로 끝낸 위임(실패·보고 뒤 닫힘)이나 살아 있는 일로 대체된 위임 아래에서도 위쪽 담당은 제 일로 돌아간다 — 머리 주인이 답글로 깰
 /// 때도, 알리는 부름으로 불릴 때도. 이어받은 일이나 뿌리가 멈췄으면 아니다.
 #[tokio::test]
