@@ -40,6 +40,20 @@ describe('systemText', () => {
     expect(systemText(m, accounts, tKo)).toBe('mira님이 채널에 추가됐다.');
   });
 
+  it('스레드 모델 줄 — 모델을 비웠을 때의 값도 앱 언어로 적고, 모델이 있거나 표지가 없으면 서버 값 그대로', () => {
+    const line = (value: string, threadAgentModel?: unknown) => ({
+      kind: 'system', meta: { i18n: { key: 'system.threadModel.set', args: { accountId: 'g1', agentId: 'a1', value } }, threadAgentModel },
+    }) as Pick<MessageRow, 'kind' | 'meta'>;
+    const harness = line('codex · AI 도구 기본 모델 · high', { model: null, effort: 'high', harness: 'codex' });
+    expect(systemText(harness, accounts, tEn)).toContain("to codex · the AI tool's default model · high.");
+    expect(systemText(harness, accounts, tKo)).toContain('codex · AI 도구 기본 모델 · high 로');
+    const plain = line('설정 모델 · high', { model: null, effort: 'high' });
+    expect(systemText(plain, accounts, tEn)).toContain('to the model in settings · high.');
+    expect(systemText(line('opus · high', { model: 'opus', effort: 'high' }), accounts, tEn)).toContain('to opus · high.');
+    expect(systemText(line('설정 모델'), accounts, tEn)).toContain('to 설정 모델.');
+    expect(systemText(line('설정 모델', { model: null, effort: 7 }), accounts, tEn)).toContain('to 설정 모델.');
+  });
+
   it('계정을 비운 1회 승인 줄은 「오퍼레이터가 고름」 — operator-chosen 같은 값을 그리지 않는다(designer n3)', () => {
     const m = sys({ key: 'system.merge.approvalUsedOperatorPick', args: { repo: 'o/r', number: 7, head: 'abc123456' } });
     expect(systemText(m, accounts, tKo)).toBe('🔓 o/r#7 1회 승인으로 머지 시도 · head abc123456 · gh (실행 기기가 고름)');

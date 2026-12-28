@@ -882,6 +882,10 @@ class StringsEn implements Strings {
   String get mentionUnknown => '@unknown';
 
   @override
+  String get threadModelHarnessDefault => 'the AI tool\'s default model';
+  @override
+  String get threadModelSettingsModel => 'the model in settings';
+  @override
   String get systemAccountUnknown => 'unknown';
   @override
   String get systemAuthor => 'Harkroom';

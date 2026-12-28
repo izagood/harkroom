@@ -886,6 +886,10 @@ class StringsKo implements Strings {
   String get mentionUnknown => '@알 수 없음';
 
   @override
+  String get threadModelHarnessDefault => 'AI 도구 기본 모델';
+  @override
+  String get threadModelSettingsModel => '설정 모델';
+  @override
   String get systemAccountUnknown => '알 수 없음';
   @override
   String get systemAuthor => 'Harkroom';
