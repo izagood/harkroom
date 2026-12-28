@@ -135,7 +135,7 @@ describe('만들기 화면 — 모델 연결', () => {
     field({ secrets, value: { mode: 'apiKey', url: 'https://gateway.example', secretId: 'sec-3' } });
     const warn = screen.getByRole('alert').textContent ?? '';
     expect(warn).toContain('forge');
-    expect(warn).toContain('[값 바꾸기]');
+    expect(warn).toContain('[값\u00a0바꾸기]');
   });
 
   it('「이 맥」을 끄면 [API key] 가 잠기고 풀 칸으로 돌아간다', () => {

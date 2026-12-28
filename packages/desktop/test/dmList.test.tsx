@@ -69,7 +69,7 @@ describe('마지막 글', () => {
   it('지운 계정은 난수 이름 대신 지웠다고 적는다', () => {
     const gone = { ...acc('gone', 'deleted-6e73a89f', 'agent'), deleted: true };
     setup([dm('d', ['gone'], AT, last('마지막 말', 'gone'))], { accounts: { ...accounts, gone } });
-    expect(screen.getByText('지운 에이전트')).toBeTruthy();
+    expect(screen.getByText('지운 에이전트', { selector: '.truncate' })).toBeTruthy();
     expect(screen.queryByText(/^deleted-/, { selector: '.truncate' })).toBeNull();
     expect(preview('d')).toBe('마지막 말');
   });
