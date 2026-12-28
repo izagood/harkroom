@@ -43,4 +43,16 @@ describe('굵은 글씨', () => {
     expect(shown('2 *3\n4* 5')).toBe('2 *3\n4* 5');
     expect(shown('\ue000 `x` \ue000')).toBe('\ue000 x \ue000');
   });
+
+  it('코드에도 취소선·기울임이 남는다', () => {
+    expect(spans('~~`rm a`~~')).toEqual([{ kind: 'code', code: 'rm a', strike: true }]);
+    expect(spans('*`a`* **~~`b`~~**').filter((s) => s.kind === 'code')).toEqual([
+      { kind: 'code', code: 'a', em: true }, { kind: 'code', code: 'b', strong: true, strike: true },
+    ]);
+  });
+
+  it('줄마다 적은 경로의 `**` 는 서로 짝이 아니다', () => {
+    for (const body of ['packages/**/a.ts\ncrates/**/b.rs', '**/a.ts\n**/b.ts', 'src/**\ntest/**']) expect(shown(body)).toBe(body);
+    expect(strong('**첫 줄\nsrc/**/x 둘째** 끝')).toBe('첫 줄src/**/x 둘째');
+  });
 });

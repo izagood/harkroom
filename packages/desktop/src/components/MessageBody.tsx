@@ -427,7 +427,7 @@ export function MessageBody({
    * `font-bold` 로 끝나지만 그러면 스크린리더에 아무것도 전달되지 않는다. 세 축이 독립이라
    * 중첩(`**굵고 _기울고_**`)이 그대로 태그 중첩으로 나온다.
    */
-  const withEmphasis = (node: ReactNode, e: Emphasis, key: string): ReactNode => {
+  const withEmphasis = (node: ReactNode, e: Partial<Emphasis>, key: string): ReactNode => {
     let out = node;
     // 글자를 옅게 + 줄 1.5px(#1428 designer f1) — 한글은 줄이 ㅗ·ㅜ 가로획과 겹쳐 1px 이면 보통 글처럼 읽힌다. 입력창·모바일과 같은 값.
     if (e.strike) out = <s data-testid="md-strike" className="text-fg-muted decoration-[1.5px]">{out}</s>;
@@ -437,11 +437,11 @@ export function MessageBody({
   };
 
   /** 인라인 코드. 코드 블록과 같은 배경을 쓴다 — "이건 그대로 복사할 것" 이라는 같은 신호다. */
-  const codeSpan = (code: string, key: string, strong = false) => (
+  const codeSpan = (code: string, key: string, struck = false) => (
     <code
       key={key}
       data-testid="inline-code"
-      className={`rounded-sm bg-surface-sunken px-1 py-0.5 font-mono text-[0.9em] text-fg ${strong ? 'font-semibold' : ''}`}
+      className={`rounded-sm bg-surface-sunken px-1 py-0.5 font-mono text-[0.9em] ${struck ? '' : 'text-fg'}`}
     >
       {code}
     </code>
@@ -462,7 +462,7 @@ export function MessageBody({
    * 코드와 `[글자](주소)` 는 이미 확정된 것이라 다시 나누면 안 된다.
    */
   const renderInline = (span: Inline, key: string, quoted = false): ReactNode => {
-    if (span.kind === 'code') return codeSpan(span.code, key, span.strong);
+    if (span.kind === 'code') return withEmphasis(codeSpan(span.code, `${key}-c`, span.strike), span, key);
     if (span.kind === 'link') {
       return withEmphasis(anchor(span.text, span.href, span.target, `${key}-a`), span, key);
     }

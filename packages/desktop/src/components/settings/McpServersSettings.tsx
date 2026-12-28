@@ -341,7 +341,7 @@ function RemoteCell({ row, state, agentsOn }: { row: McpServerRow; state: Remote
 
 /** 접어 두어도 보여야 하는 까닭 — 로그인이 필요하거나 오류이거나, 켠 에이전트가 있는데 설정이 없다. 없으면 `null`. */
 function remoteTrouble(state: RemoteMcpState, agentsOn: string[] | null, t: Translate): string | null {
-  if (state.kind === 'missing') return agentsOn?.length ? t('mcpServers.cell.none') : null;
+  if (state.kind === 'missing') return agentsOn?.length ? t('mcpServers.others.missing') : null;
   if (state.kind !== 'defined' || state.entry.transport === 'stdio') return null;
   switch (state.entry.auth) {
     case 'rejected': return t('agents.mcp.authWord.rejected');

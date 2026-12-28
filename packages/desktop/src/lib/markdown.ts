@@ -43,8 +43,8 @@ const PLAIN: Emphasis = { strong: false, em: false, strike: false };
  */
 export type Inline =
   | ({ kind: 'text'; text: string } & Emphasis)
-  /** 인라인 코드. `splitCode` 가 이미 집어 준 것을 그대로 옮긴다. `strong` 은 굵은 구간 안에 든 코드에만 있다. */
-  | { kind: 'code'; code: string; strong?: true }
+  /** 인라인 코드. `splitCode` 가 이미 집어 준 것을 그대로 옮긴다. 강조는 그 구간 안에 든 코드에만 있다 — 빠뜨리면 취소한 명령이 산 것처럼 보인다. */
+  | ({ kind: 'code'; code: string } & { [K in keyof Emphasis]?: true })
   /**
    * `[글자](주소)`. `target` 이 없으면 애초에 이 조각이 만들어지지 않는다(아래 참고).
    * `href` 는 **쓴 그대로의 주소**다 — 호버로 목적지를 보여 주는 용도이고, 실제 이동은
@@ -161,9 +161,11 @@ function openerAt(text: string, i: number, active: Emphasis): Opener | null {
  *
  * **줄을 넘는 것은 `**` 뿐이다.** 글을 감싸 쓰다 줄이 바뀐 굵은 글씨는 흔하지만, `*`·`_`·`~~` 는 곱셈·경로·범위로도 쓰여
  * 다음 줄의 남의 짝과 엮인다. 빈 줄은 넘지 않고, 다음 줄에서 새로 여는 `**` 를 먼저 만나면 짝이 없는 것으로 친다.
+ * 줄을 넘을 때 `/` 에 붙은 `**` 는 경로(`packages/…`)라 짝으로 보지 않는다.
  */
 function findCloser(text: string, from: number, mark: string): number {
   let crossed = false;
+  const inPath = (at: number) => text[at - 1] === '/' || text[at + mark.length] === '/';
   for (let j = from; j + mark.length <= text.length; j += 1) {
     if (text[j] === '\n') {
       if (mark !== '**' || /^\n[ \t]*(?:\n|$)/.test(text.slice(j))) return -1;
@@ -173,6 +175,7 @@ function findCloser(text: string, from: number, mark: string): number {
     if (!text.startsWith(mark, j)) continue;
     if (j === from) continue; // 빈 강조(`****`)는 강조가 아니다.
     if (/\s/.test(text[j - 1]!)) { if (crossed) return -1; continue; }
+    if (crossed && (inPath(from - mark.length) || inPath(j))) continue;
     if (mark === '_') {
       const after = text[j + mark.length];
       if (after !== undefined && /[a-zA-Z0-9]/.test(after)) continue;
@@ -203,7 +206,8 @@ function scanInline(text: string, active: Emphasis, out: Inline[], codes: Codes)
   while (i < text.length) {
     if (text[i] === codes.mark) {
       flush();
-      out.push({ kind: 'code', code: codes.list.shift()!, ...(active.strong ? { strong: true as const } : {}) });
+      out.push({ kind: 'code', code: codes.list.shift()!,
+        ...(active.strong && { strong: true }), ...(active.em && { em: true }), ...(active.strike && { strike: true }) });
       i += 1;
       continue;
     }
