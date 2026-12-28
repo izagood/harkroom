@@ -418,19 +418,36 @@ describe('AskCard — 직접 쓴 답', () => {
     const thread = '44444444-4444-4444-8444-444444444444';
     const options = [{ id: 'wait', label: 'w' }, { id: 'detour', label: 'd' }, { id: 'stop', label: 's' }];
     const mark = { stage: 'checks', minutes: 31, again: false, pr: { repo: 'o/r', number: 7 }, threadId: thread, quota: true };
-    const { unmount } = render(<MessageItem message={askMessage({ ...askMeta({ options, prompt: '서버 물음' }), stuckCard: mark })} />);
+    const to = { kind: 'account' as const, accountId: ME };
+    const { unmount } = render(<MessageItem message={askMessage({ ...askMeta({ options, to, prompt: '서버 물음' }), stuckCard: mark })} />);
     const line = screen.getByTestId('system-i18n-line').textContent;
     expect(line).toContain('31분째 막혀');
     expect(line).toContain('PR 체크 실패 · o/r#7');
-    expect(line).toContain('사용 한도');
+    expect(line).toContain('「돌아가는 방법 찾기」를 골라도');
     expect(screen.getByTestId('ask-option-wait').textContent).toContain('더 기다리기');
     expect(screen.getByTestId('ask-option-stop').textContent).toContain('멈추기');
     expect(screen.getByTestId('ask-stuck-thread').getAttribute('href')).toBe(`harkroom://message/${thread}`);
     unmount();
-    render(<MessageItem message={askMessage({ ...askMeta({ options, closedAt: '2026-01-01T00:00:00Z', closedReason: 'expired' }), stuckCard: { ...mark, threadId: 'x', ended: 'resolved' } })} />);
+    render(<MessageItem message={askMessage({ ...askMeta({ options, to, closedAt: '2026-01-01T00:00:00Z', closedReason: 'expired' }), stuckCard: { ...mark, threadId: 'x', ended: 'resolved' } })} />);
     expect(screen.getByTestId('ask-card').textContent).toContain('막힌 곳이 풀림');
+    const past = screen.getByTestId('system-i18n-line').textContent;
+    expect(past).toContain('31분째 막혀 물었습니다');
+    expect(past).not.toMatch(/⏳|돌아가는/);
     expect(screen.getByTestId('ask-card').textContent).not.toContain('다시 청해야');
     expect(screen.queryByTestId('ask-stuck-thread')).toBeNull();
+  });
+
+  it('막힘 카드는 받는 사람이 아니면 누가 고르는지만 말하고 단추·답 칸·강조가 없다', () => {
+    const BOB = 'u-bob';
+    useAppStore.getState().set({ accounts: { ...useAppStore.getState().accounts, [BOB]: acc(BOB, 'bob') } });
+    const options = [{ id: 'wait', label: 'w' }, { id: 'detour', label: 'd' }];
+    render(<MessageItem message={askMessage({ ...askMeta({ options, to: { kind: 'account', accountId: BOB } }), stuckCard: { stage: 'checks', minutes: 95 } })} />);
+    const card = screen.getByTestId('ask-card');
+    expect(card.dataset.forMe).toBe('false');
+    expect(card.textContent).toContain('bob 가 고른다');
+    expect(card.querySelectorAll('button, textarea')).toHaveLength(0);
+    expect(screen.getByTestId('audience-badge').textContent).toBe('→ bob');
+    expect(screen.getByTestId('system-i18n-line').textContent).toContain('1시간 35분째');
   });
 
   it('거울에는 글이 없다 — 직접 답했다는 머리와 원본 카드 링크만 선다', () => {

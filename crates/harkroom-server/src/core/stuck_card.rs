@@ -247,10 +247,25 @@ fn stage_text(stage: &str, why: Option<&str>) -> &'static str {
     }
 }
 
+/// 막힌 길이 — 60분부터 「1시간 35분」, 24시간부터 「1일 1시간」. 둘째 칸이 0 이면 뺀다.
+fn span_text(minutes: i64) -> String {
+    let (big, small) = match minutes {
+        ..60 => return format!("{minutes}분"),
+        60..1440 => ((minutes / 60, "시간"), (minutes % 60, "분")),
+        _ => ((minutes / 1440, "일"), (minutes / 60 % 24, "시간")),
+    };
+    match small {
+        (0, _) => format!("{}{}", big.0, big.1),
+        (n, unit) => format!("{}{} {n}{unit}", big.0, big.1),
+    }
+}
+
 /// 카드에 실을 사실.
 #[derive(Debug, Clone, Default)]
 struct Facts {
     id: String,
+    /// 답할 사람 — 처음 요청한 사람.
+    to: String,
     stage: String,
     why: Option<String>,
     since_ms: i64,
@@ -273,8 +288,8 @@ fn body_of(f: &Facts) -> String {
         at = format!("{at} · {repo}#{n}");
     }
     let mut out = format!(
-        "⏳ 맡긴 일이 {}분째 막혀 있습니다\n막힌 곳: {at}",
-        f.minutes
+        "⏳ 맡긴 일이 {}째 막혀 있습니다\n막힌 곳: {at}",
+        span_text(f.minutes)
     );
     if let Some(t) = &f.thread {
         out.push_str(&format!("\n작업 스레드: harkroom://message/{t}"));
@@ -285,7 +300,7 @@ fn body_of(f: &Facts) -> String {
         );
     }
     if f.quota {
-        out.push_str("\n이 에이전트는 지금 사용 한도에 걸려 있어, 「돌아가는 방법 찾기」를 골라도 한도가 풀린 뒤 시작합니다.");
+        out.push_str("\n「돌아가는 방법 찾기」를 골라도, 방법을 찾을 에이전트의 사용 한도가 풀린 뒤에야 시작합니다.");
     }
     out.push_str(
         "\n「돌아가는 방법 찾기」로 깨어난 에이전트는 막힌 곳을 피해 끝낼 방법을 찾아 진행하고, 사람이 정할 것이 있으면 카드(message.ask)로 묻는다. \
@@ -326,7 +341,7 @@ fn meta_of(f: &Facts) -> Map<String, Value> {
     meta.insert("kind".into(), json!("ask"));
     meta.insert(
         "ask".into(),
-        json!({ "options": options, "to": { "kind": "human" }, "prompt": "어떻게 할까요?" }),
+        json!({ "options": options, "to": { "kind": "account", "accountId": f.to }, "prompt": "어떻게 할까요?" }),
     );
     meta.insert(META_KEY.into(), mark);
     meta
@@ -450,6 +465,7 @@ async fn raise(pool: &PgPool, due: &Due) -> sqlx::Result<Result<(), &'static str
     };
     let facts = Facts {
         id: card.clone(),
+        to: person.clone(),
         stage: stage.clone(),
         why: why.clone(),
         since_ms: *since_ms,
@@ -731,6 +747,7 @@ mod tests {
     fn facts() -> Facts {
         Facts {
             id: "c".into(),
+            to: "h".into(),
             stage: "checks".into(),
             minutes: 31,
             pr: Some(("o/r".into(), 7)),
@@ -749,6 +766,25 @@ mod tests {
             meaning(super::super::ask::ASK_TEXT_OPTION_ID),
             ("text", Some(60), true)
         );
+    }
+
+    #[test]
+    fn the_card_is_addressed_to_the_person_who_asked() {
+        let to = &meta_of(&facts())["ask"]["to"];
+        assert_eq!(*to, json!({ "kind": "account", "accountId": "h" }));
+    }
+
+    #[test]
+    fn a_long_block_is_told_in_two_units() {
+        for (m, want) in [
+            (31, "31분"),
+            (60, "1시간"),
+            (95, "1시간 35분"),
+            (1440, "1일"),
+            (1500, "1일 1시간"),
+        ] {
+            assert_eq!(span_text(m), want);
+        }
     }
 
     #[test]

@@ -165,6 +165,8 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
    * 없다. 나에게 온 것이 아니면 읽히되 누를 수 없다(옵션에 `disabled` 가 붙는다).
    * 닫힌 물음도 같다 — 그만두기로 한 것을 되돌리는 것은 새 물음이다.
    */
+  /** 막힘 카드는 받는 사람만 답한다 — 다른 사람에게는 선택지를 그리지 않는다. */
+  const notMine = stuck !== null && !forMe && !answered;
   const canChoose = !answered && !closed && forMe && !holding;
   /** 사람이 「지금은 안 고름(보류)」으로 닫았다(s406). `replied` 처럼 늦게 골라도 서버가 받는다. */
   const held = !answered && closed && closedReason === 'held';
@@ -292,7 +294,7 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
           </button>
         </div>
       )}
-      {!lined && <div className={`flex flex-col gap-1 ${closed && !canPickLate ? 'px-2 pb-1' : 'p-2'}`}>
+      {!lined && <div className={`flex flex-col gap-1 ${(closed && !canPickLate) || notMine ? 'px-2 pb-1' : 'p-2'}`}>
         {writtenText != null && (
           <p data-testid="ask-written-answer" className="whitespace-pre-wrap break-words rounded-row border border-border-agent px-2.5 py-1.5 text-body text-fg-agent">
             {writtenText}
@@ -311,7 +313,7 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
           // 닫힌 물음은 **선택지를 접는다** — 고른 것이 없으므로 남길 것이 없고, 남겨 두면
           // 아직 고를 수 있는 것처럼 보인다(누를 수는 없으니 더 나쁘다: 눌러 보고 안다).
           // 글로 답한 카드는 「그래도 고르기」를 펼쳤을 때만 다시 보인다.
-          if (closed && !canPickLate) return null;
+          if ((closed && !canPickLate) || notMine) return null;
           return (
             <button
               key={o.id}

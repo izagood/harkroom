@@ -2,7 +2,7 @@ import { LOOP_ROUND_MAX, UNKNOWN_ACCOUNT_LABEL, parseSystemI18n, readLoopStall, 
 import { en } from '../i18n/en';
 import { detectLocale, isLocale, translator, type MessageKey, type Translate } from '../i18n';
 import { usePrefsStore } from '../state/prefsStore';
-import { stallClockLabel } from './threadPlan';
+import { blockedSpanLabel, stallClockLabel } from './threadPlan';
 
 /**
  * 시스템 줄을 **앱 언어로** 적는다(i18n P5 ②, 소유자 결정 D1-B).
@@ -112,14 +112,15 @@ export function stuckCardText(message: Pick<MessageRow, 'meta'>, t: Translate, l
   if (message.meta?.stuckResolved !== undefined) return t('ask.stuck.resolvedLine');
   const s = readStuckCard(message.meta);
   if (!s) return null;
-  const span = new Intl.NumberFormat(locale, { style: 'unit', unit: 'minute', unitDisplay: 'long' }).format(s.minutes);
+  const span = blockedSpanLabel(s.minutes, locale);
   const where = s.stage === 'agent' ? t(`ask.stuck.agent.${s.why ?? 'silent'}` as const) : t(`ask.stuck.stage.${s.stage}` as const);
   const lines = [
-    t(s.again ? 'ask.stuck.headAgain' : 'ask.stuck.head', { span }),
+    t(s.ended ? 'ask.stuck.headEnded' : s.again ? 'ask.stuck.headAgain' : 'ask.stuck.head', { span }),
     t('ask.stuck.where', { where: s.pr ? `${where} · ${clean(s.pr.repo)}#${s.pr.number}` : where }),
   ];
   if (s.hidden) lines.push(t('ask.stuck.hidden'));
-  if (s.quota) {
+  // 서버가 닫은 카드에는 고를 것이 없다.
+  if (s.quota && !s.ended) {
     lines.push(s.quotaUntil ? t('ask.stuck.quotaUntil', { at: stallClockLabel(Date.parse(s.quotaUntil), Date.now(), locale) }) : t('ask.stuck.quota'));
   }
   return lines.join('\n');

@@ -393,6 +393,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
       links: message.openAskLinks ?? null,
       myAccountId: myId,
       live: connected ? new Set(online) : null,
+      isPerson: (id) => accounts[id]?.kind === 'human',
     });
     const e = chain ? chainEnds(chain) : null;
     /**
@@ -401,7 +402,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
      * 화면이 **자기가 그린 문장과 다른 강조**를 준다. 같은 재료에서 나온 판정을 쓴다.
      */
     return e && chain ? { ...e, mine: chain.end === 'me' } : null;
-  }, [message.openAskLinks, myId, connected, online]);
+  }, [message.openAskLinks, myId, accounts, connected, online]);
 
   /** 이름을 부르는 유일한 자리. 모르면 `…` 다 — 없는 이름을 지어내지 않는다. */
   const nameOf = (id: string): string => accounts[id]?.handle ?? '…';

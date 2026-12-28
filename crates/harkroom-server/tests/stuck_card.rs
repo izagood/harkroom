@@ -296,6 +296,15 @@ async fn one_card_at_thirty_minutes_where_the_person_asked() {
     let (id, meta) = t.cards().await.remove(0);
     let at = t.one("select channel_id::text || ' ' || thread_root_id::text || ' ' || author_id::text from message where id = $1::uuid", &[&id]).await;
     assert_eq!(at, format!("{} {} {}", t.channel, t.root, t.lead));
+    assert_eq!(
+        meta["ask"]["to"],
+        serde_json::json!({ "kind": "account", "accountId": t.human }),
+        "요청한 사람 한 명 앞으로 선다"
+    );
+    let lane = t
+        .one("select lane from message where id = $1::uuid", &[&id])
+        .await;
+    assert_eq!(lane, "human");
     let mark = &meta["stuckCard"];
     assert_eq!(
         (mark["stage"].as_str(), mark["minutes"].as_i64()),

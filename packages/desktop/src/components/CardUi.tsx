@@ -1105,6 +1105,8 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   const bodyGone = !!root && (ctx.folded || settled) && foldsAway(byId.get(A2UI_ROOT_ID) ?? root);
   const ownerId = ownerIdOf(message.meta);
   const mine = origin === 'server_choice' && !!ask && !answered && !closed && askIsForMe(ask.to, myId);
+  // 막힘 카드는 받는 사람만 답한다 — 다른 사람에게는 선택지·답 칸 대신 누가 고르는지 적는다.
+  const pickerId = origin === 'server_choice' && ask && !answered && !closed && !mine && ask.to.kind === 'account' && readStuckCard(message.meta) ? ask.to.accountId : null;
   const reopen = canReopen && !pickAnyway && ask
     ? (
       <button type="button" data-testid="card-pick-anyway" onClick={() => setPickAnyway(true)}
@@ -1132,7 +1134,8 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
         {origin === 'server_choice' && ask?.closedReason !== 'superseded' && <LoopStallWhy message={message} className="mb-1.5" />}
         {origin === 'server_choice' && <LoopStallGoal message={message} className="mb-1.5" />}
         {origin === 'server_choice' && <StuckCardThread message={message} className="mb-1.5" />}
-        {!bodyGone && (holding
+        {pickerId && <p data-testid="card-other-picks" className="text-meta text-fg-muted">{t('speech.ask.agentPicks', { name: nameOf(accounts, pickerId) })}</p>}
+        {!bodyGone && !pickerId && (holding
           ? <div data-testid="card-holding" aria-busy="true" className="pointer-events-none opacity-60"><Node id={A2UI_ROOT_ID} /></div>
           : <Node id={A2UI_ROOT_ID} />)}
       </CardFrame>

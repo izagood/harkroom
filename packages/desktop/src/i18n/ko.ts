@@ -2707,6 +2707,7 @@ export const ko = {
   // 맡긴 일이 30분 막히면 서버가 세우는 카드(서버 표지 `stuckCard`).
   'ask.stuck.head': '⏳ 맡긴 일이 {span}째 막혀 있습니다',
   'ask.stuck.headAgain': '⏳ 맡긴 일이 아직 막혀 있습니다 ({span}째)',
+  'ask.stuck.headEnded': '맡긴 일이 {span}째 막혀 물었습니다',
   'ask.stuck.where': '막힌 곳: {where}',
   'ask.stuck.stage.checks': 'PR 체크 실패',
   'ask.stuck.stage.conflict': 'main 과 충돌',
@@ -2717,8 +2718,8 @@ export const ko = {
   'ask.stuck.agent.failed': '담당 에이전트가 못 했다고 알림',
   'ask.stuck.agent.quota': '담당 에이전트가 사용 한도에 걸림',
   'ask.stuck.hidden': '이 채널에 작업 채널을 못 보는 사람이 있을 수 있어 자세한 내용은 싣지 않았습니다.',
-  'ask.stuck.quota': '이 에이전트는 지금 사용 한도에 걸려 있어, 한도가 풀린 뒤 시작합니다.',
-  'ask.stuck.quotaUntil': '이 에이전트는 지금 사용 한도에 걸려 있습니다. {at}쯤 풀린 뒤 시작합니다.',
+  'ask.stuck.quota': '「돌아가는 방법 찾기」를 골라도, 방법을 찾을 에이전트의 사용 한도가 풀린 뒤에야 시작합니다.',
+  'ask.stuck.quotaUntil': '「돌아가는 방법 찾기」를 골라도, 방법을 찾을 에이전트의 사용 한도가 풀리는 {at}쯤에야 시작합니다.',
   'ask.stuck.wait': '더 기다리기',
   'ask.stuck.waitHint': '1시간 뒤에도 막혀 있으면 다시 묻습니다',
   'ask.stuck.detour': '돌아가는 방법 찾기',
