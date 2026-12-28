@@ -56,6 +56,13 @@ describe('요약 줄의 접근 이름', () => {
     expect(btn.getAttribute('aria-label')).toContain('답글 2개');
   });
 
+  it('상태 칩이 있으면 칩과 같은 상태를 말한다 — 옛 집계가 「내 차례」여도', () => {
+    render(<MessageItem message={summary({ openAskAccountIds: ['u1'], statusReaction: { status: 'running', emoji: '⏳', accountId: 'u2', reason: null, updatedAt: '2026-12-28T00:00:00Z' } })} />);
+    const label = screen.getByTestId('reply-summary-count').closest('button')!.getAttribute('aria-label')!;
+    expect(label).toContain('일하는 중');
+    expect(label).not.toContain('내 차례');
+  });
+
   it('막힘도 마찬가지다', () => {
     render(<MessageItem message={summary({ failureCount: 1 })} />);
     expect(screen.getByRole('button', { name: /막힘/ })).toBeTruthy();

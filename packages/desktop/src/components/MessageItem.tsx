@@ -26,7 +26,7 @@ import { MessageBody } from './MessageBody';
 import { AutomationPill } from './AutomationPill';
 import { serverCardUi } from './CardUi';
 import { A2uiView } from './A2uiView';
-import { Reactions } from './Reactions';
+import { Reactions, statusForViewer, statusLabelKey } from './Reactions';
 import { MessageToolbar } from './MessageToolbar';
 import { Identity, StatusMark } from './Identity';
 import { TerminalChip } from './TerminalChip';
@@ -413,9 +413,13 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    * 어떻게 잇는지는 **그 언어의 일**이라 사전이 져야 하고, 화면은 어느 사실이 있는지만
    * 고른다.
    */
+  // 상태 리액션이 있으면 칩과 같은 값을 읽는다 — 집계(`summaryState`)는 목록을 다시 받아야 바뀌어 칩과 다른 말을 한다.
+  const chipStatus = message.statusReaction && !message.threadRootId
+    ? statusForViewer(message.statusReaction, message, myId, (id) => accounts[id]?.kind === 'agent') : null;
+  const summaryBlocks = chipStatus ? chipStatus.status === 'my-turn' || chipStatus.status === 'stuck' : summaryState !== null && isBlocking(summaryState);
   const summaryLabel = ((): string => {
     const count = t('message.summary.replies', { count: message.replyCount ?? 0 });
-    const state = summaryState ? threadStateLabel(summaryState, t) : null;
+    const state = chipStatus ? t(statusLabelKey(chipStatus)) : summaryState ? threadStateLabel(summaryState, t) : null;
     /**
      * **읽을 답글이 없으면 수를 말하지 않는다.** 이 줄은 접힌 진행만 있는 스레드에도
      * 서므로(`hasActivity`), 여기서 `count` 를 그대로 실으면 화면에 없는 `0개의 답글` 이
@@ -1127,7 +1131,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
                 {hasReplies && (
                   <span
                     data-testid="reply-summary-count"
-                    className={summaryState && isBlocking(summaryState)
+                    className={summaryBlocks
                       ? 'text-fg-subtle'
                       : 'font-medium text-fg-muted underline decoration-dotted underline-offset-2'}
                   >
@@ -1138,12 +1142,15 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
                 )}
                 {/* 스레드 제목(시안 7, 「답글 N개 · 제목 · 시각」). 저장된 제목(사람 > 에이전트)만 — 규칙 제목은 바로 위 본문
                     첫 줄이라 겹치고, 계획판 목표는 목록 행에 없다. */}
-                {hasReplies && (message.threadTitle?.manual || message.threadTitle?.agent) && (
-                  <span data-testid="reply-summary-title" className="min-w-0 max-w-[24rem] truncate text-fg-muted">
-                    {message.threadTitle.manual || message.threadTitle.agent}
+                {hasReplies && (message.threadTitle?.manual || message.threadTitle?.agent) ? (
+                  // 제목과 시각은 한 칸이다 — 제목은 남은 폭만큼 줄고 시각은 그 옆에 남는다.
+                  <span className="flex min-w-0 flex-1 basis-32 items-center gap-x-1.5">
+                    <span data-testid="reply-summary-title" className="min-w-0 max-w-[24rem] truncate text-fg-muted">
+                      {message.threadTitle.manual || message.threadTitle.agent}
+                    </span>
+                    {lastReplyTime && <span className="shrink-0 text-fg-subtle">{lastReplyTime}</span>}
                   </span>
-                )}
-                {lastReplyTime && <span className="text-fg-subtle">{lastReplyTime}</span>}
+                ) : lastReplyTime && <span className="text-fg-subtle">{lastReplyTime}</span>}
               </button>
             )}
             {/* 작업 기록(시안 11판) — 스레드를 열지 않고 그 자리에서 본다. 기록이 있는 머리 글에만 선다:

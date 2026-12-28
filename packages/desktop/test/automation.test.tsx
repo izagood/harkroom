@@ -108,14 +108,14 @@ describe('lib/automation', () => {
   it('describeTrigger — 매주 월 09:00 (Asia/Seoul)', () => {
     const t = translator('ko');
     const s = describeTrigger({ kind: 'schedule', freq: 'weekly', weekdays: [1], time: '09:00', tz: 'Asia/Seoul' }, 'ko', t);
-    expect(s).toBe('매주 월 09:00 (Asia/Seoul)');
+    expect(s).toBe('매주 월 09:00 (서울 시간)');
   });
 
   it('describeTrigger — 이 기기와 같은 시간대면 이름을 빼고, 다르면 남긴다', () => {
     const t = translator('ko');
     const tr = { kind: 'schedule', freq: 'daily', time: '09:00', tz: 'Asia/Seoul' } as const;
     expect(describeTrigger(tr, 'ko', t, 'Asia/Seoul')).toBe('매일 09:00');
-    expect(describeTrigger(tr, 'ko', t, 'Europe/Berlin')).toBe('매일 09:00 (Asia/Seoul)');
+    expect(describeTrigger(tr, 'ko', t, 'Europe/Berlin')).toBe('매일 09:00 (서울 시간)');
   });
 
   it('describeTrigger — GitHub 어댑터 추가 트리거', () => {
