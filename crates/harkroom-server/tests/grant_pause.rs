@@ -3,8 +3,12 @@
 mod common;
 
 use axum::http::Method;
+use futures_util::{SinkExt, StreamExt};
 use harkroom_server::auth::{Account, Auth, AuthPools, Via, hash_token};
+use harkroom_server::core::events::Hub;
 use harkroom_server::core::msg_post::{MESSAGE_POST_PRIVILEGES, PostState};
+use harkroom_server::core::operator::{OpTiming, OperatorCore, router};
+use harkroom_server::core::operator_hub::OperatorHub;
 use harkroom_server::core::{
     agent_create, decide_owner_notice, exec_credential, grant_keep, grant_pause, grant_pause_read,
     secret_device, secret_grant_give, secrets_read, shared_instructions as si,
@@ -13,6 +17,10 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn one(pool: &PgPool, sql: &str, args: &[&str]) -> String {
     let mut q = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()));
@@ -37,6 +45,11 @@ struct World {
 
 impl World {
     async fn new() -> Option<Self> {
+        Self::with(true).await
+    }
+
+    /// `notices` 가 거짓이면 알림을 켜지 않는다(시험마다 프로세스가 따로다).
+    async fn with(notices: bool) -> Option<Self> {
         let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
             eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
             return None;
@@ -64,11 +77,13 @@ impl World {
         assert!(missing.is_empty(), "{missing:?}");
         grant_keep::enable();
         si::enable_writes();
-        grant_pause::enable(PostState {
-            read: pool.clone(),
-            write: rw.clone(),
-            implicit_ok: false,
-        });
+        if notices {
+            grant_pause::enable(PostState {
+                read: pool.clone(),
+                write: rw.clone(),
+                implicit_ok: false,
+            });
+        }
         let auth = || AuthPools {
             read: pool.clone(),
             write: Some(pool.clone()),
@@ -87,13 +102,29 @@ impl World {
         let secrets = secrets_read::SecretsReadState {
             read: pool.clone(),
             write: rw.clone(),
-            trust,
+            trust: trust.clone(),
         };
+        let hour = Duration::from_secs(3600);
+        let core = OperatorCore::new(
+            pool.clone(),
+            pool.clone(),
+            trust,
+            Hub::new(),
+            OperatorHub::new(),
+            OpTiming {
+                heartbeat: hour,
+                last_seen_write: hour,
+                revalidate: hour,
+                cap_touch: hour,
+                ..OpTiming::default()
+            },
+        );
         let paused = grant_pause_read::PausedState { read: pool.clone() };
         let app = agent_create::routes(patch, auth(), cors.clone())
             .router
             .merge(secret_grant_give::routes(secrets, auth(), cors.clone()).router)
-            .merge(grant_pause_read::routes(paused, auth(), cors).router);
+            .merge(grant_pause_read::routes(paused, auth(), cors.clone()).router)
+            .merge(router(core, auth(), cors));
         let base = format!("http://{}", common::serve(app).await);
         let mut ids = vec![];
         for (h, name, kind) in [
@@ -222,6 +253,80 @@ impl World {
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(self.cards(&self.alice).await.is_empty());
         assert!(self.cards(&self.boss).await.is_empty());
+    }
+
+    /// 기기를 등록하고(`replaces` 면 옛 기기를 갈음한다) `agents` 를 돌릴 수 있다고 알린 채 붙어 있는다. (기기 id, 소켓).
+    async fn device(&self, agents: &[&str], replaces: Option<&str>) -> (String, Ws) {
+        let (s, rc) = self
+            .call(Method::POST, "/operators/register-codes", ALICE, &json!({}))
+            .await;
+        assert_eq!(s, 200, "{rc}");
+        let mut body = json!({ "code": rc["code"], "name": "gp-device" });
+        if let Some(old) = replaces {
+            body["replaces"] = json!(old);
+        }
+        let (s, c) = self
+            .call(Method::POST, "/operators/claim", &[], &body)
+            .await;
+        assert_eq!(s, 200, "{c}");
+        let mut req = format!("{}/operator", self.base.replace("http://", "ws://"))
+            .into_client_request()
+            .unwrap();
+        let token = format!("Bearer {}", c["token"].as_str().unwrap());
+        req.headers_mut()
+            .insert("authorization", token.parse().unwrap());
+        let mut ws = tokio_tungstenite::connect_async(req).await.unwrap().0;
+        let hello = json!({ "type": "hello", "capabilities": { "agentIds": agents } });
+        ws.send(Message::Text(hello.to_string().into()))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(m) = ws.next().await {
+                if m.unwrap()
+                    .to_text()
+                    .is_ok_and(|t| t.contains("assign.synced"))
+                {
+                    return;
+                }
+            }
+            panic!("socket ended");
+        })
+        .await
+        .expect("synced within 10s");
+        (c["operator"]["id"].as_str().unwrap().to_owned(), ws)
+    }
+
+    async fn assign(&self, agent: &str, op: &str) {
+        let path = format!("/accounts/agents/{agent}/assignment");
+        let body = json!({ "operatorId": op });
+        let (s, v) = self.call(Method::PUT, &path, BOSS, &body).await;
+        assert_eq!(s, 200, "{v}");
+    }
+
+    async fn bind(&self, grant: &str, op: &str) {
+        one(
+            &self.pool,
+            "update secret_grant set operator_id = $2::uuid where id = $1::uuid returning 'ok'",
+            &[grant, op],
+        )
+        .await;
+    }
+
+    /// 확인 창이 읽는 줄.
+    async fn row(&self, grant: &str) -> Value {
+        let (s, v) = self
+            .get(&format!("/secret-grants/mine?ids={grant}"), ALICE)
+            .await;
+        assert_eq!(s, 200, "{v}");
+        v["grants"][0].clone()
+    }
+
+    async fn reapprove(&self, (secret, grant): &(String, String), seen: &Value) -> (u16, String) {
+        let path = format!("/secrets/{secret}/grants/{grant}/reapprove");
+        let body = json!({ "seenChangedAt": seen });
+        let (s, v) = self.call(Method::POST, &path, ALICE, &body).await;
+        let code = v["error"]["code"].as_str().unwrap_or_default().to_owned();
+        (s, code)
     }
 
     async fn pushes(&self, message: &str) -> i64 {
@@ -441,16 +546,12 @@ async fn line_and_device_stops_are_told() {
         .unwrap();
     let ids = grant_pause::stopped_in(&mut tx, &dev, "allow_removed").await;
     assert_eq!(ids, std::slice::from_ref(&g));
-    grant_pause::device_audit(
-        &mut tx,
-        &w.boss,
-        Some("gp-boss"),
-        None,
-        &dev,
-        "allow_removed",
-        &ids,
-    )
-    .await;
+    let who = grant_pause::DeviceActor {
+        id: &w.boss,
+        handle: Some("gp-boss"),
+        ip: None,
+    };
+    grant_pause::device_audit(&mut tx, who, &dev, "allow_removed", false).await;
     tx.commit().await.unwrap();
     grant_pause::notify_device(&w.boss, true, ids);
     let c = w.lines(&w.alice, 2).await;
@@ -474,6 +575,175 @@ async fn line_and_device_stops_are_told() {
         (&json!(w.boss), &json!(["operator"]))
     );
     assert_eq!(row["lastChangedAt"], row["changes"][0]["at"]);
+}
+
+fn records(row: &Value) -> usize {
+    row["changes"].as_array().unwrap().len()
+}
+
+/// 배정 기기가 바뀔 때마다 기록이 남아, 다시 허락은 지금 기기를 본 시각으로만 된다. 새로 멈춘 것이 없으면 알리지 않는다.
+#[tokio::test]
+async fn every_assignment_change_is_recorded_while_paused() {
+    let Some(w) = World::new().await else { return };
+    let bot = w.agent("gp-assign").await;
+    let g = w.grant(&w.alice, &bot).await;
+    let (a, _wa) = w.device(&[&bot], None).await;
+    let (b, _wb) = w.device(&[&bot], None).await;
+    let (c, _wc) = w.device(&[&bot], None).await;
+    w.assign(&bot, &a).await;
+    w.bind(&g.1, &a).await;
+
+    w.assign(&bot, &b).await;
+    let card = w.lines(&w.alice, 1).await;
+    let first = w.row(&g.1).await;
+    assert_eq!(
+        (
+            records(&first),
+            &first["changes"][0]["actorId"],
+            &first["changes"][0]["fields"]
+        ),
+        (1, &json!(w.boss), &json!(["operator"]))
+    );
+    // 같은 기기로 다시 배정한 것은 바뀐 것이 아니다.
+    w.assign(&bot, &b).await;
+    assert_eq!(records(&w.row(&g.1).await), 1);
+
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    w.assign(&bot, &c).await;
+    let second = w.row(&g.1).await;
+    assert_eq!(records(&second), 2);
+    assert_eq!(
+        w.reapprove(&g, &first["lastChangedAt"]).await,
+        (409, "changed_since".into())
+    );
+
+    // 배정을 거두었다가 다른 기기에 준 것도 바뀐 것이다.
+    let path = format!("/accounts/agents/{bot}/assignment");
+    let (s, _) = w.call(Method::DELETE, &path, BOSS, &json!({})).await;
+    assert_eq!(s, 204);
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    w.assign(&bot, &b).await;
+    assert_eq!(
+        w.reapprove(&g, &second["lastChangedAt"]).await,
+        (409, "changed_since".into())
+    );
+    let now = w.row(&g.1).await;
+    assert!(!now["suspendedAt"].is_null());
+
+    // 카드는 처음 멈춘 것 하나 그대로다.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(w.cards(&w.alice).await, card);
+    assert_eq!(w.reapprove(&g, &now["lastChangedAt"]).await.0, 200);
+    assert_eq!(
+        one(
+            &w.pool,
+            "select operator_id::text from secret_grant where id = $1::uuid",
+            &[&g.1]
+        )
+        .await,
+        b
+    );
+}
+
+/// 기기 등록을 갈음해 배정이 옮겨질 때도 같다.
+#[tokio::test]
+async fn every_registration_replacement_is_recorded_while_paused() {
+    let Some(w) = World::new().await else { return };
+    let bot = w.agent("gp-replace").await;
+    let g = w.grant(&w.alice, &bot).await;
+    let (a, _wa) = w.device(&[&bot], None).await;
+    w.assign(&bot, &a).await;
+    w.bind(&g.1, &a).await;
+    let (b, _wb) = w.device(&[&bot], Some(&a)).await;
+    let card = w.lines(&w.alice, 1).await;
+    let first = w.row(&g.1).await;
+    assert_eq!(
+        (records(&first), &first["assignedOperatorId"]),
+        (1, &json!(b))
+    );
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let (c, _wc) = w.device(&[&bot], Some(&b)).await;
+    let now = w.row(&g.1).await;
+    assert_eq!((records(&now), &now["assignedOperatorId"]), (2, &json!(c)));
+    assert_eq!(
+        w.reapprove(&g, &first["lastChangedAt"]).await,
+        (409, "changed_since".into())
+    );
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(w.cards(&w.alice).await, card);
+    assert_eq!(w.reapprove(&g, &now["lastChangedAt"]).await.0, 200);
+}
+
+/// 기록은 알림 스위치와 상관없다. 멈춘 허락이 없으면 남기지 않는다.
+#[tokio::test]
+async fn device_records_do_not_need_the_notice_switch() {
+    let Some(w) = World::with(false).await else {
+        return;
+    };
+    let bot = w.agent("gp-switch").await;
+    let g = w.grant(&w.alice, &bot).await;
+    let (a, _wa) = w.device(&[&bot], None).await;
+    let (b, _wb) = w.device(&[&bot], None).await;
+    w.assign(&bot, &a).await;
+    w.assign(&bot, &b).await;
+    let none = "select count(*)::text from audit_log where action = 'secret.grant.suspended' and target = $1";
+    assert_eq!(one(&w.pool, none, &[&bot]).await, "0");
+
+    w.bind(&g.1, &b).await;
+    w.assign(&bot, &a).await;
+    let first = w.row(&g.1).await;
+    assert_eq!(records(&first), 1);
+    let n = "select detail->>'suspended' from audit_log where action = 'secret.grant.suspended' and target = $1 order by id desc limit 1";
+    assert_eq!(one(&w.pool, n, &[&bot]).await, "1");
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let (_c, _wc) = w.device(&[&bot], Some(&a)).await;
+    assert_eq!(one(&w.pool, n, &[&bot]).await, "0");
+    assert_eq!(
+        w.reapprove(&g, &first["lastChangedAt"]).await,
+        (409, "changed_since".into())
+    );
+    w.quiet().await;
+}
+
+/// 비밀 주인 한 명의 알림을 쓰지 못해도 나머지 주인에게는 간다.
+#[tokio::test]
+async fn one_failed_owner_does_not_silence_the_rest() {
+    let Some(w) = World::new().await else { return };
+    // 보내는 순서는 비밀 주인 id 순이다 — 앞사람이 실패하게 한다.
+    let (first, rest) = if w.alice < w.boss {
+        (&w.alice, &w.boss)
+    } else {
+        (&w.boss, &w.alice)
+    };
+    let sql = format!(
+        "create function gp_fail() returns trigger language plpgsql as $$ begin raise exception 'gp'; end $$; \
+         create trigger gp_fail before insert on message for each row \
+         when (new.meta->'grantPause'->>'ownerId' = '{first}') execute function gp_fail()"
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(&w.pool)
+        .await
+        .unwrap();
+    let third = one(
+        &w.pool,
+        "insert into account(handle, display_name, kind, login_id, role) values ('gp-carol', '바다', 'human', 'gp-carol', 'member') returning id::text",
+        &[],
+    )
+    .await;
+    let bot = w.agent("gp-fanout").await;
+    w.grant(first, &bot).await;
+    w.grant(rest, &bot).await;
+    // 고친 이의 에이전트가 아니라서 둘 다 멈춘다.
+    one(
+        &w.pool,
+        "update agent_config set owner_account_id = $2::uuid where account_id = $1::uuid returning 'ok'",
+        &[&bot, &third],
+    )
+    .await;
+    w.patch(&bot, BOSS, &json!({ "instructions": "New." }))
+        .await;
+    w.lines(rest, 1).await;
+    assert!(w.cards(first).await.is_empty());
 }
 
 /// 묶음 카드: 허락마다 따로 판정한다. 하나는 되고, 본 뒤 또 바뀐 것과 꺼진 것은 멈춘 채 남는다. 카드에 없는 허락은 그대로다.

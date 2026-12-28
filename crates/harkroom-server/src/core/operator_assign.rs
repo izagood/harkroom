@@ -410,16 +410,13 @@ pub async fn put_assignment(
     let reason = "assignment_changed";
     let stopped = pause::stopped_in(&mut tx, &agent_id, reason).await;
     let ip = ip_of(&parts, &core.trust);
-    pause::device_audit(
-        &mut tx,
-        &me.id,
-        Some(&me.handle),
-        ip.as_deref(),
-        &agent_id,
-        reason,
-        &stopped,
-    )
-    .await;
+    let who = pause::DeviceActor {
+        id: &me.id,
+        handle: Some(&me.handle),
+        ip: ip.as_deref(),
+    };
+    let moved = previous.as_deref() != Some(operator_id.as_str());
+    pause::device_audit(&mut tx, who, &agent_id, reason, moved).await;
     db!(tx.commit().await);
     let session = super::decide_routes::human_session(&me, &auth);
     pause::notify_device(&me.id, session, stopped);

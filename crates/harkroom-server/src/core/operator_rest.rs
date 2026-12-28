@@ -299,16 +299,12 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
                 );
                 let reason = "assignment_changed";
                 let ids = super::grant_pause::stopped_in(&mut tx, agent, reason).await;
-                super::grant_pause::device_audit(
-                    &mut tx,
-                    &owner,
-                    None,
-                    ip.as_deref(),
-                    agent,
-                    reason,
-                    &ids,
-                )
-                .await;
+                let who = super::grant_pause::DeviceActor {
+                    id: &owner,
+                    handle: None,
+                    ip: ip.as_deref(),
+                };
+                super::grant_pause::device_audit(&mut tx, who, agent, reason, true).await;
                 stopped.extend(ids);
             }
             replaced = Some((old.clone(), moved));
