@@ -188,8 +188,35 @@ pub(super) fn spawn_push_lines(pool: &PgPool, agents: Vec<String>, only: Option<
     ));
 }
 
-/// 풀 목록 읽기와 보내기를 한 번에 하나씩 — 잇단 두 변경에서 먼저 읽은 옛 목록이 새 목록보다 늦게 나가지 않게.
+/// MCP 켬·끔을 커밋한 **바로 뒤에**(사이에 기다림 없이) 부른다 — 돌려준 것을 놓으면 [`push_lines`] 로 새 정의를 보낸다.
+/// 부르는 쪽은 같은 요청의 나머지 칸(자격 범위·주인)까지 쓴 뒤에 놓는다: 먼저 보내면 새 MCP 가 옛 범위와 함께 나간다.
+/// 그 사이 실패로 돌아가거나 요청이 끊겨도 놓이므로, 커밋된 켬·끔은 반드시 나간다. 실패는 로그 한 줄 — 다음 재접속이 다시 보낸다.
+pub(super) fn push_when_dropped(
+    pool: &PgPool,
+    agent: &str,
+) -> Option<tokio::sync::oneshot::Sender<()>> {
+    let hub = super::operator_hub::process_hub()?;
+    let (hold, dropped) = tokio::sync::oneshot::channel::<()>();
+    let (pool, agent) = (pool.clone(), agent.to_owned());
+    tokio::spawn(crate::db_trace::scope(
+        crate::db_trace::work_name(),
+        async move {
+            let _ = dropped.await;
+            if let Err(e) = push_lines(&pool, &hub, &agent, None).await {
+                log("mcp push", &e);
+            }
+        },
+    ));
+    Some(hold)
+}
+
+/// 정의 읽기와 보내기를 한 번에 하나씩 — 잇단 두 변경에서 먼저 읽은 옛 정의가 새 정의보다 늦게 나가지 않게.
+/// 정의를 보내는 길(여기·재접속·재시작)은 모두 읽기 **앞에서** 잡고 다 보낸 뒤 놓는다.
 static PUSH_ORDER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub(super) async fn push_order() -> tokio::sync::MutexGuard<'static, ()> {
+    PUSH_ORDER.lock().await
+}
 
 async fn push_targets(
     pool: &PgPool,
@@ -197,7 +224,11 @@ async fn push_targets(
     agent: &str,
     targets: &[(&String, bool)],
 ) -> sqlx::Result<()> {
-    if targets.is_empty() || held_back(pool, agent).await? {
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let order = push_order().await;
+    if held_back(pool, agent).await? {
         return Ok(());
     }
     let def: Option<String> = sqlx::query_scalar(DEFINITION_SQL)
@@ -207,7 +238,6 @@ async fn push_targets(
     let Some(def) = def.and_then(|d| serde_json::from_str::<Value>(&d).ok()) else {
         return Ok(());
     };
-    let order = PUSH_ORDER.lock().await;
     for (op, extra) in targets {
         let def = with_line_pools(mark_pool(def.clone(), *extra), agent, op).await;
         hub.send(

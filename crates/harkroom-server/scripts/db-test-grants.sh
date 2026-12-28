@@ -508,6 +508,7 @@ TESTS=(
   message_lane_not_null
   credential_presence_report
   pool_change_push
+  mcp_change_push
   device_login_lines
   agent_harness
   runner_device

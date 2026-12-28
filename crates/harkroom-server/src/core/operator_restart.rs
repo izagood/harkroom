@@ -109,6 +109,7 @@ pub async fn restart(
         }
     };
     // 새 정의를 먼저 보낸다 — 오퍼레이터는 마지막으로 받은 정의로 다시 띄운다(TS 주석).
+    let order = super::agent_disable::push_order().await;
     let definition: Option<String> = db!(sqlx::query_scalar(DEFINITION_SQL)
         .bind(&agent_id)
         .fetch_optional(&core.pool)
@@ -138,6 +139,7 @@ pub async fn restart(
             core.hub.forget_restart(op, &agent_id);
         }
     }
+    drop(order);
     // 보내는 사이 꺼졌으면 거두고, 꺼진 에이전트와 같은 답을 준다.
     if super::agent_disable::withdraw_if_off(&core.pool, &core.hub, &agent_id, &sent_to).await {
         for op in &sent_to {

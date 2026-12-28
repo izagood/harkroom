@@ -824,6 +824,8 @@ async fn patch_native(
             Err(e) => return crate::directory::internal(e),
         }
     }
+    // MCP 가 실제로 바뀌었으면 여기 담기고, 놓을 때 기기들에 새 정의가 나간다(설정 칸까지 쓴 뒤 놓는다).
+    let mut mcp_push = None;
     let r: Result<(), sqlx::Error> = async {
         if let Some(names) = &names {
             let mut tx = write.begin().await?;
@@ -834,14 +836,19 @@ async fn patch_native(
                 .fetch_all(&mut *tx)
                 .await?;
             super::use_grant_revoke::detach_mcp_servers(&mut tx, id, &detached).await?;
+            let mut changed = !detached.is_empty();
             for n in names {
-                sqlx::query("insert into agent_mcp_server (agent_id, name) values ($1::uuid, $2) on conflict do nothing")
+                let added = sqlx::query("insert into agent_mcp_server (agent_id, name) values ($1::uuid, $2) on conflict do nothing")
                     .bind(id)
                     .bind(n)
                     .execute(&mut *tx)
                     .await?;
+                changed |= added.rows_affected() > 0;
             }
             tx.commit().await?;
+            if changed {
+                mcp_push = super::agent_disable::push_when_dropped(write, id);
+            }
         }
         for (key, sql) in [
             (
@@ -984,6 +991,7 @@ async fn patch_native(
             return crate::directory::internal(e);
         }
     }
+    drop(mcp_push);
     let updated = match super::operator_stop::agent_view(write, id).await {
         Ok(Some((v, _))) => v,
         Ok(None) => return not_found(),
