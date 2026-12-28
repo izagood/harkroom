@@ -138,7 +138,7 @@ impl<L: RunnerLink> LinkEvents<L> {
 }
 
 /// 정본 `runnerNoticeFallbackBody({key:'fenced'})`.
-const FENCED_FALLBACK: &str = "(다른 러너가 이 스레드를 넘겨받아 이 턴을 접었다 — 이 러너가 서버와 끊긴 사이 스레드 임대가 만료됐다. 남은 일은 넘겨받은 쪽이 잇는다)";
+const FENCED_FALLBACK: &str = "(다른 실행이 이 스레드를 넘겨받아 이 턴을 접었다 — 이쪽이 서버와 끊긴 사이 스레드를 맡은 시간이 지났다. 남은 일은 넘겨받은 쪽이 잇는다)";
 
 impl<L: RunnerLink> EventSink for LinkEvents<L> {
     fn release_turn_slot(&self, thread_key: &str) {

@@ -41,6 +41,8 @@ pub struct SecretsSource<'a> {
     pub turn_key_values: Vec<String>,
     /// 이 턴의 임대 디렉터리(비밀 마운트가 쓰는 자리).
     pub lease_dir: Option<std::path::PathBuf>,
+    /// 턴 시작에 읽은 러너 링크 비밀 — 목록을 지을 때 장부를 다시 읽어 합친다.
+    pub link: crate::link_secrets::LinkSecrets,
 }
 
 impl SecretsSource<'_> {
@@ -51,7 +53,7 @@ impl SecretsSource<'_> {
         } else {
             None
         };
-        TurnSecrets::build(self.pat, &keys, lease)
+        TurnSecrets::build(self.pat, &keys, lease).with_link(&self.link)
     }
 }
 

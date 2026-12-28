@@ -54,6 +54,8 @@ pub const TURN_JUDGE_PRIVILEGES: &[(&str, &str)] = &[
     ("secret_turn_lease.created_at", "SELECT"),
     ("secret_turn_lease.ended_at", "SELECT"),
     ("secret_turn_lease.expires_at", "SELECT"),
+    ("secret_turn_lease.principal_account_id", "SELECT"),
+    ("secret_turn_lease.shadow_principal_id", "SELECT"),
     ("message", "SELECT"),
     ("agent_wake", "SELECT"),
     ("team_delegation", "SELECT"),
@@ -156,7 +158,8 @@ macro_rules! facts_sql {
     ($end:literal, $cond:literal) => {
         concat!(
             "with l as ( \
-       select id, agent_id, channel_id, thread_root_id, cause_message_id, created_at, principal_account_id, ",
+       select id, agent_id, channel_id, thread_root_id, cause_message_id, created_at, principal_account_id, \
+              shadow_principal_id, ",
             $end,
             " from secret_turn_lease where id = $1::uuid and agent_id = $2::uuid and ",
             $cond,
@@ -179,7 +182,9 @@ macro_rules! facts_sql {
        exists (select 1 from audit_log a where a.action = 'agent.turn.canceled' and a.target = l.agent_id::text \
                  and a.at >= l.created_at and a.detail->>'channelId' = l.channel_id::text \
                  and coalesce(a.detail->>'threadRootId', l.thread_root_id::text) = l.thread_root_id::text \
-                 and (a.detail->>'via' is distinct from 'requester' or a.actor_id = l.principal_account_id)), \
+                 and (a.detail->>'via' is distinct from 'requester' or ",
+    super::cancel_requester::asked_by!("a.actor_id", "l."),
+    ")), \
        exists (select 1 from secret_turn_lease o where o.agent_id = l.agent_id and o.thread_root_id = l.thread_root_id \
                  and o.id <> l.id and o.created_at < l.ended_at and coalesce(o.ended_at, o.expires_at) > l.created_at) \
      from l"

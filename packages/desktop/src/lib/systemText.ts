@@ -44,11 +44,29 @@ export function systemText(
     if (!extra) return null;
     Object.assign(args, extra);
   }
+  if (parsed.key.startsWith('system.threadModel.set')) {
+    const value = threadModelValue(message, t);
+    if (value) args.value = value;
+  }
   if (typeof args.code === 'string') {
     const why = `blocked.why.${args.code}`;
     if (Object.hasOwn(en, why)) args.code = t(why as MessageKey);
   }
   return t(parsed.key as MessageKey, args);
+}
+
+/**
+ * 스레드 모델 줄의 값 — 모델을 비우면 서버가 `value` 에 한국어 이름(「AI 도구 기본 모델」·「설정 모델」)을 넣는다. 그때만
+ * `meta.threadAgentModel` 로 앱 언어의 값을 다시 짓는다. 모델이 있거나 표지가 없거나 모양이 틀리면 `null` — 서버 값을 그대로 쓴다.
+ */
+function threadModelValue(message: Pick<MessageRow, 'meta'>, t: Translate): string | null {
+  const m = (message.meta as Record<string, unknown> | undefined)?.threadAgentModel as Record<string, unknown> | undefined;
+  if (!m || typeof m !== 'object' || (m.model !== null && m.model !== '')) return null;
+  const given = (v: unknown) => v !== null && v !== undefined && v !== '';
+  const harness = routeText(m.harness);
+  const effort = routeText(m.effort);
+  if ((given(m.harness) && !harness) || (given(m.effort) && !effort)) return null;
+  return [harness, t(harness ? 'threadModel.harnessDefault' : 'threadModel.settingsModel'), effort].filter(Boolean).join(' · ');
 }
 
 /**

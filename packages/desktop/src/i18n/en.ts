@@ -438,6 +438,8 @@ export const en = {
   'operatorStartup.banner.openSettings': "Open Devices",
   'operatorStartup.banner.dismiss': 'Later',
   'settings.back': 'Back to app',
+  'settings.menu.open': 'Open settings menu',
+  'settings.menu.title': 'Settings',
   'settings.group.me': 'You',
   'settings.group.app': 'This app',
   'settings.group.runtime': 'Where agents run',
@@ -1774,7 +1776,7 @@ export const en = {
   'memoryCleanup.saved': "Saved",
   'memoryCleanup.ag.archiveNear': "Archive {n}/{max} · the oldest will be deleted soon",
   'memoryCleanup.ag.title': "Automatic cleanup",
-  'memoryCleanup.ag.wsLine': "Workspace: daily {window} ({tz})",
+  'memoryCleanup.ag.wsLine': "Community: daily {window} ({tz})",
   'memoryCleanup.ag.daily': "Daily cleanup",
   'memoryCleanup.ag.dailyDesc': 'Merges similar memories and archives unused ones. Fills in missing summaries too.',
   'memoryCleanup.ag.dailyLast': "Last: {when} · {changes}",
@@ -1794,7 +1796,7 @@ export const en = {
   'memoryCleanup.ag.loadFailed': "Couldn’t load the automatic cleanup settings.",
   'memoryCleanup.ag.notHarness': "Runs on claude-code agents only. This agent ({harness}) is not included.",
   'memoryCleanup.ag.notApiKey': "Agents connected with an API key can’t run it yet.",
-  'memoryCleanup.ag.wsOff': "Off for the whole workspace, so it won’t run. An admin can turn it on in Settings › General.",
+  'memoryCleanup.ag.wsOff': "Off for the whole community, so it won’t run. An admin can turn it on in Settings › General.",
   'memoryCleanup.ag.offDesc': "Off for this agent only. Memories keep accumulating.",
   'memoryCleanup.ag.noRuns': "No cleanup history yet. Days with nothing to clean are skipped and leave no record.",
   'memoryCleanup.ag.saveFailed': "Couldn’t save — the switch was set back.",
@@ -1969,6 +1971,7 @@ export const en = {
   'agents.lane.createSecretYours': 'Yours · will give',
   'agents.lane.createSecretExpired': 'Expired',
   'agents.lane.createGiveNewAgent': 'the new agent',
+  'agents.lane.createValueByAgent': '{name} set this value, so that agent knows it. We recommend [Replace value] in Secrets & APIs before creating.',
   'agents.lane.createGive': 'Creating gives {who} this secret — on this Mac only, in every channel. Take it back anytime in Secrets & APIs.',
   'agents.lane.createSteps': 'Creates the agent, saves the API key settings, starts it on this Mac, then gives the secret.',
   'agents.lane.createIncomplete': 'Enter the API URL and pick an API key secret, or switch to Subscription connection.',
@@ -2005,7 +2008,7 @@ export const en = {
   'lane.code.not_found': 'The selected secret no longer exists',
   'lane.code.grant_suspended': 'This agent\'s secret grant is suspended',
   'lane.code.secret_expired': 'The key secret has expired',
-  'lane.code.no_lease': 'The agent restarted and can\'t continue this turn — call it again',
+  'lane.code.no_lease': 'Didn\'t start: this turn has no valid run permit — call the agent again',
   'lane.code.bg_unsupported': 'Background turns can\'t use an API key yet',
   'lane.code.harness_unsupported': 'This AI tool can’t use an API key',
   'lane.code.workspace_protected': 'Stopped: the work folder has files or folders that change the agent\'s instructions or tools (.claude, .opencode, .codex, CLAUDE.md, AGENTS.md, …) — remove them and call again',
@@ -2021,6 +2024,7 @@ export const en = {
   'lane.code.relay_unavailable': 'Didn\'t start the turn: the model relay on this device isn\'t available — restart Harkroom on this device and call again. If it stops again, check the API address and key in agent settings',
   'lane.code.device_key_owner_only': 'Didn\'t start the turn: an API key set up only on this device isn\'t used for work someone else asked for (or when it\'s unknown who asked) — have the agent\'s owner call it, or have the owner switch to a key saved on the server in agent settings, then call again',
   'lane.code.key_owner_only': 'Didn\'t start the turn: this agent\'s API key isn\'t used for work someone else asked for (or when it\'s unknown who asked) — have the agent\'s owner call it, or have the owner put a subscription login first in agent settings, then call again',
+  'lane.code.call_too_old': 'Didn\'t run: this request is too old — call the agent again if you still need it',
   'lane.code.combo_refused': 'Didn\'t start the turn: the device refused this thread\'s connection — check the thread\'s connection and the agent settings, then call again',
   'lane.code.harness_version.join': ' or ',
   'lane.code.bad_model': 'Model name is empty or has characters it can\'t use — under [Customize for this agent], enter the model name exactly as the gateway takes it (e.g. ExampleOrg/example-model)',
@@ -2586,6 +2590,9 @@ export const en = {
   'dm.loginNotice.detailUnknown': 'Its AI connection is signed out. You can still leave a message.',
   /** 상대가 없는 DM(나에게 보내는 메모 칸)의 이름. 사이드바·Inbox·Saved 가 같은 말을 쓴다. */
   'sidebar.dm.justMe': 'just me',
+  'sidebar.dm.deletedAgent': 'Deleted agent',
+  'sidebar.dm.deletedPerson': 'Deleted person',
+  'sidebar.dm.noMessage': 'No messages yet',
 
   'sidebar.edit.cancel': 'Cancel',
   'sidebar.edit.failed': 'The channel was not saved',
@@ -3157,6 +3164,7 @@ export const en = {
   'execCred.add': "Add",
   'execCred.addAria': "Add {name}",
   'execCred.runBand': 'Works on {device}',
+  'execCred.runBand.off': 'Works on {device} · disconnected now',
   'execCred.runBand.noDevice': 'No device is set for it to work on',
   'execCred.addTabs': "Connection kinds to add",
   'execCred.hidden.show': "{n} hidden — show",
@@ -4443,6 +4451,20 @@ export const en = {
   'speech.ask.unknownAgent': 'another agent',
 
   'speech.failure.title': 'Could not finish it',
+  'harnessError.subscription.cause': "The AI service said the subscription can’t be used. It didn’t say whether billing, the plan, or the login is the cause.",
+  'harnessError.subscription.todo': "Check billing and the plan, then check the login in Settings › AI connections.",
+  'harnessError.login.cause': "The login or API key of the AI connection was not accepted.",
+  'harnessError.login.todo': "Check the login and API key in Settings › AI connections.",
+  'harnessError.limit.cause': "The AI service’s usage limit was reached.",
+  'harnessError.limit.todo': "Call again after the limit resets, or use another AI connection.",
+  'harnessError.limit.todoRetrying': "If it’s urgent, use another AI connection.",
+  'harnessError.busy.cause': "The AI service is busy or temporarily down.",
+  'harnessError.busy.todo': "Call again in a little while.",
+  'harnessError.network.cause': "Could not reach the AI service.",
+  'harnessError.network.todo': "Check the network on the device this agent runs on.",
+  'harnessError.other.cause': "The AI service returned an error.",
+  'harnessError.other.todo': "Check the raw error for the cause. If it keeps happening, check Settings › AI connections.",
+  'harnessError.retrying': "It will retry on its own shortly.",
   'speech.stopped.title': 'Stopped',
   'speech.failure.callAgain': 'Call again',
   // claudeAccounts — 설정 › 제공업체 계정의 Claude 칸(i18n P3, 2026-10-10). 화면의 글을 한 이름공간에 모은다.
@@ -4621,7 +4643,7 @@ export const en = {
   'claudeAccounts.removeDialog.poolTitle': "Remove connection {pool}?",
   'claudeAccounts.removeDialog.accountDetailInPool': '{label} in connection {pool}. Its saved sign-in is deleted and you would have to sign in again.',
   'claudeAccounts.removeDialog.accountDetail': '{label}. Its saved sign-in is deleted and you would have to sign in again.',
-  'claudeAccounts.removeDialog.poolDetail': 'Every account in it and their saved sign-ins are deleted.',
+  'claudeAccounts.removeDialog.poolDetail': 'Every account in it and their saved sign-ins are deleted. If no other device has this connection, it is also removed from the agents that use it.',
   'claudeAccounts.removeDialog.remove': 'Remove',
   'claudeAccounts.removeDialog.removePool': "Remove connection",
   'claudeAccounts.removeDialog.keep': 'Keep',
@@ -6001,6 +6023,8 @@ export const en = {
   'system.member.removed': '{accountId} was removed from the channel.',
   'system.member.addedBy': '{actorId} added {accountId} to the channel.',
   'system.member.removedBy': '{actorId} removed {accountId} from the channel.',
+  'threadModel.harnessDefault': 'the AI tool\'s default model',
+  'threadModel.settingsModel': 'the model in settings',
   'system.threadModel.set': '{accountId} set {agentId}\'s model in this thread to {value}. It applies from the next turn.',
   'system.threadModel.setByAgent': '{accountId} set {agentId}\'s model in this thread to {value} (set by an agent). It applies from the next turn.',
   'system.threadModel.cleared': '{accountId} cleared {agentId}\'s model in this thread. It runs on its default from the next turn.',
@@ -6106,34 +6130,17 @@ export const en = {
   'system.chatApproval.failed': '⚠️ Not approved: it could not be decided. Try again on the card.',
   'system.runner.blockedByTurn': '{agentId}\'s previous turn is still running in this thread — {agentId} will read the message above when that turn ends. To stop it now, press Stop in the running-turn list or in that turn\'s terminal window.',
   'system.runner.fenced': 'Another run of {agentId} took over this thread and folded this turn — its hold on the thread expired while it was disconnected from the server. The run that took over continues the rest.',
-  'system.runner.controlled': '{handle} is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control in the Agents tab.',
-  'system.runner.controlledByOwner': 'The owner is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control in the Agents tab.',
-  'community.version.value': 'Server v{version}',
-  'community.version.unknown': 'Checking server version',
+  'system.runner.controlled': '{handle} is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control on the Agents screen.',
+  'system.runner.controlledByOwner': 'The owner is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control on the Agents screen.',
   'community.version.legacy': 'This server does not report its version',
   /** 버전을 안 싣는 서버에 대고 하는 말. **할 일을 적는다** — 사실만 적으면 사람이 다시 묻는다. */
-  'community.version.legacyDetail': 'It predates version reporting — redeploy it to see which build is running.',
+  'community.version.legacyDetail': 'It predates version reporting — redeploy it so this app can tell whether they work together.',
   /**
-   * **이 앱이 요구하는 하한보다 낮다** — 경고가 아니라 고장이다. `{version}` 이 문구 안에
-   * 다시 드는 이유: 이 줄은 `community.version.value` 를 대신하므로(같은 자리를 쓴다)
-   * 숫자가 여기 없으면 화면에서 서버 버전이 통째로 사라진다.
+   * **이 앱이 요구하는 하한보다 낮다** — 경고가 아니라 고장이다. 서버 버전은 이때만 화면에 나온다.
    */
   'community.version.incompatible': 'Server v{version} — older than this app requires',
   /** **할 일을 적는다.** `{minVersion}` 은 `MIN_SERVER_VERSION`. */
   'community.version.incompatibleDetail': 'This app needs server v{minVersion} or newer. Redeploy the server — some features do not work until you do.',
-  /**
-   * `{appVersion}` 은 이 앱의 릴리스 번호, `{minVersion}` 은 요구 하한이다.
-   *
-   * **"재배포해라"라고 하지 않는다** — 이 줄이 서는 것은 하한을 넘긴 서버뿐이라 사람이
-   * 지금 할 일이 없다. 그 자리에 무엇을 확인했는지를 적어야, 위의 고장 문구가 떴을 때
-   * 그것이 다른 사정이라는 것이 눈에 든다.
-   */
-  'community.version.behindDetail': 'Behind this app (v{appVersion}), but above the v{minVersion} this app needs.',
-  'community.version.aheadDetail': 'Ahead of this app (v{appVersion}).',
-  /** `{ago}` 에 `3 hours ago` 같은 말이 든다. */
-  'community.version.started': 'Started {ago}',
-  /** 빌드에 심긴 커밋. 짧은 sha 라 `git log` 로 그대로 따질 수 있다. */
-  'community.version.commit': 'Build {commit}',
   // 서버가 **호환 하한보다 낮을 때** 화면 위쪽에 서는 띠(#693 후속). 설정 안의 줄과
   // 문구가 다른 이유: 띠는 사람이 찾아오지 않은 자리에 먼저 나서는 말이라 **무엇이
   // 안 도는지**부터 적어야 하고, 줄은 이미 버전을 보고 있는 사람에게 하는 말이다.
@@ -6844,7 +6851,7 @@ export const en = {
   'secrets.byAgent': "Created by {name}",
   'secrets.valueByAgent': "Value set by an agent",
   'secrets.valueByAgentTitle': "{name} set this value, so that agent knows it. We recommend replacing the value before giving it to another agent.",
-  'secrets.widenWarn': "{name} set this value, so that agent knows it. We recommend [Replace value] before giving it to another agent.",
+  'secrets.widenWarn': "{name} set this value, so that agent knows it. We recommend [Replace value] before giving it to another agent.",
   'secrets.adoptNote': "Once you give it yourself, {name} can no longer change the value.",
   'secrets.notice.open': 'Open secrets',
   'agents.grants.secretCreateOn': 'Allowed',
@@ -7312,6 +7319,8 @@ export const en = {
   'mcpServers.remote.unknown': 'status unknown — this device hasn\'t reported its MCP status yet',
   'mcpServers.remote.offline': 'offline',
   'mcpServers.remote.silent': 'No status from: {devices}',
+  'mcpServers.others.missing': 'not set up',
+  'mcpServers.others': 'Other devices: {n}',
   'mcpServers.remote.silentAgents': { one: 'on for {count} agent', other: 'on for {count} agents' },
   'mcpServers.remote.offlineAt': 'offline · last seen {time}',
   'mcpServers.slots.title': '{name} is already signed in as you on {host}',
@@ -7956,7 +7965,7 @@ export const en = {
   'deviceChip.run.refused': 'Refused to start',
   'deviceChip.run.running': 'Agent running',
   'deviceChip.run.ready': 'Starts when called',
-  'deviceChip.run.offline': 'Offline',
+  'deviceChip.run.offline': 'Disconnected',
   'deviceChip.run.unknown': 'Status unknown',
   'deviceChip.refused.consent': 'This agent is not in this device’s Harkroom settings, and it does not qualify for automatic start.',
   'deviceChip.refused.personal': "Uses personal credentials, but this device isn't the owner's.",

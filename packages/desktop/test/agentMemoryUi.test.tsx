@@ -410,7 +410,7 @@ describe('정리할 것 (#1186 audit)', () => {
     expect(screen.getByTestId('memory-picked-bar').textContent).toContain('2개 고름');
     fireEvent.click(screen.getByTestId('memory-archive-picked'));
     expect(c.archiveAgentMemories).toHaveBeenCalledWith('id-rusalka', ['mem/a-one', 'mem/c-three']);
-    expect((await screen.findByTestId('memory-notice')).textContent).toBe('2개를 보관했습니다');
+    expect((await screen.findByTestId('memory-notice')).textContent).toBe('2개를 보관했다');
   });
 
   it('되살리기가 자리에 막히면 몇 개인지 말하고 그것은 고른 채로 둔다', async () => {
@@ -426,8 +426,8 @@ describe('정리할 것 (#1186 audit)', () => {
     fireEvent.click(screen.getByTestId('memory-unarchive-picked'));
     expect(c.unarchiveAgentMemories).toHaveBeenCalled();
     const notice = await screen.findByTestId('memory-notice');
-    expect(notice.textContent).toContain('1개를 되살렸습니다');
-    expect(notice.textContent).toContain(`1개는 자리가 없어 되살리지 못했습니다(쓰는 중 ${MAX_MEMORY_ITEMS_PER_ACCOUNT}/${MAX_MEMORY_ITEMS_PER_ACCOUNT})`);
+    expect(notice.textContent).toContain('1개를 되살렸다');
+    expect(notice.textContent).toContain(`1개는 자리가 없어 되살리지 못했다(쓰는 중 ${MAX_MEMORY_ITEMS_PER_ACCOUNT}/${MAX_MEMORY_ITEMS_PER_ACCOUNT})`);
     expect(screen.getByTestId('memory-picked-bar').textContent).toContain('1개 고름');
   });
 
@@ -476,7 +476,7 @@ describe('정리할 것 (#1186 audit)', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'mem/a-one 보관' }));
     expect(c.archiveAgentMemories).not.toHaveBeenCalled();
-    expect(screen.getByTestId('memory-row-overflow').textContent).toBe('오래된 1개가 밀려납니다');
+    expect(screen.getByTestId('memory-row-overflow').textContent).toBe('오래된 1개가 밀려난다');
     fireEvent.click(screen.getByText('그래도 보관'));
     expect(c.archiveAgentMemories).toHaveBeenCalledWith('id-rusalka', ['mem/a-one']);
   });
@@ -737,7 +737,7 @@ describe('정리 맡기기 (PR 5)', () => {
     fireEvent.click(screen.getByTestId('memory-cleanup-open'));
     fireEvent.click(screen.getByTestId('memory-cleanup-send'));
     const sheet = screen.getByTestId('memory-cleanup-sheet');
-    expect((await within(sheet).findByTestId('memory-cleanup-error')).textContent).toBe('정리 요청을 보내지 못했습니다');
+    expect((await within(sheet).findByTestId('memory-cleanup-error')).textContent).toBe('정리 요청을 보내지 못했다');
   });
 
   it('오퍼레이터에 배정되지 않은 에이전트는 DM 으로 턴이 안 뜨므로 보내기를 막는다(nit 5)', async () => {
@@ -748,7 +748,7 @@ describe('정리 맡기기 (PR 5)', () => {
     fireEvent.click(screen.getByTestId('memory-cleanup-open'));
     // 이유와 고칠 곳을 함께 말하고, 변수 바로 뒤에 조사를 붙이지 않는다(받침에 따라 틀린다).
     expect(screen.getByTestId('memory-cleanup-blocked').textContent).toBe(
-      '@rusalka — 지금 쉬는 중이거나 돌릴 기기가 없어 DM 을 받아도 일을 시작하지 못합니다. 다시 일하게 하거나 「모델과 연결」 탭에서 기기를 고르세요',
+      '@rusalka — 지금 쉬는 중이거나 돌릴 기기가 없어 DM 을 받아도 일을 시작하지 못한다. 다시 일하게 하거나 「모델과 연결」 탭에서 기기를 고른다',
     );
     expect((screen.getByTestId('memory-cleanup-send') as HTMLButtonElement).disabled).toBe(true);
     expect(c.sendDm).not.toHaveBeenCalled();

@@ -60,9 +60,9 @@ export function MemoryBody({
 
   const spans = (list: Inline[], key: string) => list.map((s, i) => {
     const k = `${key}-${i}`;
-    if (s.kind === 'code') return <code key={k} className="rounded-sm bg-surface-sunken px-0.5">{s.code}</code>;
-    const body = s.kind === 'link' ? <span title={s.href}>{s.text}</span> : wiki(s.text, k);
     const cls = [s.strong && 'font-semibold', s.em && 'italic', s.strike && 'line-through'].filter(Boolean).join(' ');
+    if (s.kind === 'code') return <code key={k} className={`rounded-sm bg-surface-sunken px-0.5 ${cls}`}>{s.code}</code>;
+    const body = s.kind === 'link' ? <span title={s.href}>{s.text}</span> : wiki(s.text, k);
     return <span key={k} className={cls || undefined}>{body}</span>;
   });
 

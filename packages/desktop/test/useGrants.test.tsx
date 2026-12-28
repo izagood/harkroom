@@ -287,6 +287,26 @@ describe('허용 주기', () => {
     expect(save().disabled).toBe(false);
     expect(save().textContent).toBe('그룹에 3단계 주기');
   });
+  it('사람 수가 뜨자마자 누른 확인도 지워지지 않는다', async () => {
+    setup();
+    show([]);
+    const f = add();
+    const trust = () => within(f).getByLabelText('내 컴퓨터 계정만큼 믿는다는 뜻임을 확인했다');
+    // 화면이 바뀐 바로 그때 누른다 — 뒤늦게 도는 효과가 있으면 이 누름을 지운다.
+    let pressed = false;
+    const seen = new MutationObserver(() => {
+      if (pressed || !screen.queryByTestId('use-headcount')?.textContent?.startsWith('지금 12명')) return;
+      pressed = true;
+      fireEvent.click(trust());
+    });
+    seen.observe(f, { childList: true, subtree: true, characterData: true });
+    try {
+      pickGroup3(f);
+      await waitFor(() => expect(pressed).toBe(true));
+      fireEvent.click(within(f).getByLabelText(/지금 12명과 나중에 들어올 사람 모두에게/));
+      await waitFor(() => expect(save().disabled).toBe(false));
+    } finally { seen.disconnect(); }
+  });
   it('사람 수를 못 읽으면 0명으로 적지 않고 주기를 잠근다', async () => {
     setup({ refreshAccounts: vi.fn(async () => { throw new Error('net'); }) });
     show([]);

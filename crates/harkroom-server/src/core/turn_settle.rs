@@ -223,14 +223,17 @@ pub(crate) const SYNC_OPEN_SQL: &str = "update message m \
         and not (m.meta->'delegation'->'open' @> s.open and m.meta->'delegation'->'open' <@ s.open) \
   returning m.id::text";
 
-/// [`SYNC_OPEN_SQL`] — 바뀐 위임 글 id.
+/// [`SYNC_OPEN_SQL`] — 바뀐 위임 글 id. `lead_stopped` 는 넘긴 쪽이 멈춰서 닫는가(보고 장부의 소식 종류에만 쓴다).
 pub(crate) async fn sync_open(
     conn: &mut sqlx::PgConnection,
     delegations: &[String],
+    lead_stopped: bool,
 ) -> Result<Vec<String>, sqlx::Error> {
     if delegations.is_empty() {
         return Ok(Vec::new());
     }
+    // 보고 장부(적기만) — 의무를 닫는 길이 모두 여기를 지나므로 소식도 여기서만 적는다. 꺼져 있으면 아무 문장도 돌지 않는다.
+    super::report_ledger::settled(conn, delegations, lead_stopped).await;
     sqlx::query_scalar(SYNC_OPEN_SQL)
         .bind(delegations)
         .fetch_all(&mut *conn)
@@ -242,7 +245,7 @@ pub(crate) async fn sync_open_announce(
     conn: &mut sqlx::PgConnection,
     delegations: &[String],
 ) -> Result<(), sqlx::Error> {
-    for id in sync_open(conn, delegations).await? {
+    for id in sync_open(conn, delegations, false).await? {
         super::ask_sync::announce_updated(&mut *conn, &id).await?;
     }
     Ok(())
@@ -260,7 +263,7 @@ pub(crate) async fn notify_if_settled(
         .fetch_all(&mut *conn)
         .await?;
     // 글의 열린 목록을 맞추고, 바뀐 글은 `out.updated` 로 — 부르는 쪽의 `announce` 가 `message.updated` 로 알린다.
-    let changed = sync_open(conn, std::slice::from_ref(&delegation.to_owned())).await?;
+    let changed = sync_open(conn, std::slice::from_ref(&delegation.to_owned()), false).await?;
     out.updated.extend(changed);
     if !still.is_empty() {
         return Ok(None);
@@ -325,7 +328,7 @@ pub(crate) async fn close_led(
         .bind(delegation)
         .execute(&mut *conn)
         .await?;
-    let changed = sync_open(conn, std::slice::from_ref(&delegation.to_owned())).await?;
+    let changed = sync_open(conn, std::slice::from_ref(&delegation.to_owned()), true).await?;
     out.updated.extend(changed);
     sqlx::query(s.lead_mark.as_str())
         .bind(delegation)

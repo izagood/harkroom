@@ -1,7 +1,7 @@
-//! claude 가 `.claude.json` 을 고칠 때 쥐는 잠금(`<파일>.lock` **디렉터리**)을 러너도 같은 규약으로 쥔다.
+//! claude 가 `.claude.json` 을 고칠 때 쥐는 잠금(`<파일>.lock` **디렉터리**)을 러너와 오퍼레이터도 같은 규약으로 쥔다.
 //!
 //! claude 는 잠금을 쥔 채 파일을 읽고, 고치고, 통째로 바꿔 쓴다. 실측(2026-12-27, claude 2.1.358): 한 번에 0.1~1.8초 쥔다.
-//! 러너가 그 사이 잠금 없이 쓰면 바로 다시 읽었을 때는 칸이 있지만, 곧이어 claude 가 옛 내용으로 덮어 사라진다.
+//! 우리가 그 사이 잠금 없이 쓰면 바로 다시 읽었을 때는 칸이 있지만, 곧이어 claude 가 옛 내용으로 덮어 사라진다.
 //! 같은 잠금을 쥐면 claude 의 읽기~쓰기 사이에 끼지 않고, 그 뒤의 claude 는 우리가 적은 것을 읽고 이어 쓴다.
 //!
 //! 규약: 만들기(`mkdir`)가 되면 쥔 것이고 지우면 놓은 것이다. 쥔 쪽은 mtime 을 새로 찍으므로 [`STALE`] 넘게 그대로면 죽은 잠금이다.
@@ -35,7 +35,7 @@ fn lock_dir(file: &Path) -> PathBuf {
 }
 
 impl ConfigLock {
-    /// `file` 의 잠금을 쥔다. 상한까지 못 쥐었거나 만들 수 없으면 `None` — 부른 쪽은 잠금 없이 이어 간다(턴을 막지 않는다).
+    /// `file` 의 잠금을 쥔다. 상한까지 못 쥐었거나 만들 수 없으면 `None` — 부른 쪽은 잠금 없이 이어 간다(턴·로그인을 막지 않는다).
     pub fn acquire(file: &Path) -> Option<Self> {
         Self::acquire_within(file, WAIT_MAX, STALE)
     }
@@ -50,6 +50,8 @@ impl ConfigLock {
                     return Some(Self { dir, made });
                 }
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                // Windows 는 지우는 중인 폴더 자리에 만들기를 「권한 없음」으로 거절한다 — 곧 풀리므로 기다린다.
+                Err(e) if cfg!(windows) && e.kind() == ErrorKind::PermissionDenied => {}
                 Err(_) => return None,
             }
             let old = mtime(&dir)

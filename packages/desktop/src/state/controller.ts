@@ -6,7 +6,7 @@ import { clearPlanOpenKeys } from '../lib/threadPlan';
 import { swapAskMention, type PlanAsk } from '../lib/planRef';
 import { planAskRecipient } from '@harkroom/shared';
 import type { MemoryEdit, MemoryEntry, MemoryRevision, MemoryAudit, MemoryBatchResult } from '../lib/memoryList';
-import { countsAsReply, isAccountRank, isPoolRank, notifyLevelOf, readFailureMeta } from '@harkroom/shared';
+import { countsAsReply, countsInReplyTotal, isAccountRank, isPoolRank, notifyLevelOf, readFailureMeta } from '@harkroom/shared';
 import { accountChipOf } from '../lib/accountChip';
 import { ApiClient, ApiError, type AvatarSourceRef, type BundleAcceptResult, type PlanStartDone, type PlanStartPreview, type PlanStartStep, type PreviewTicket } from '../lib/api';
 import type { AvatarSave } from '../lib/avatarCrop';
@@ -311,7 +311,7 @@ export class Controller {
     const gone = this.store.getState().pruneMissing(channelId, keep, scope, page.asOf);
     for (const m of gone) {
       if (m.threadRootId && !keep.has(m.threadRootId)) {
-        this.store.getState().bumpThreadCounts(channelId, m.threadRootId, -1, countsAsReply(m.kind));
+        this.store.getState().bumpThreadCounts(channelId, m.threadRootId, -1, countsInReplyTotal(m));
       }
     }
     return gone;
@@ -1125,7 +1125,7 @@ export class Controller {
         this.swallow(this.announceNewMessage(e.message));
         if (e.message.threadRootId) {
           store.bumpThreadCounts(
-            e.message.channelId, e.message.threadRootId, 1, countsAsReply(e.message.kind),
+            e.message.channelId, e.message.threadRootId, 1, countsInReplyTotal(e.message),
           );
           store.noteThreadAsk(e.message.channelId, e.message.threadRootId, e.message);
         }
@@ -1169,7 +1169,7 @@ export class Controller {
         evictRefPreview(e.messageId);
         noteThreadRoot(sessionNumber(this), e.messageId, null);
         if (gone?.threadRootId) {
-          store.bumpThreadCounts(e.channelId, gone.threadRootId, -1, countsAsReply(gone.kind));
+          store.bumpThreadCounts(e.channelId, gone.threadRootId, -1, countsInReplyTotal(gone));
         }
         // 루트가 사라진 스레드를 계속 열어 두면 답글만 남은 빈 패널에 갇힌다.
         if (store.threadRootId === e.messageId) store.set({ threadRootId: null });

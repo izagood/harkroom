@@ -886,6 +886,10 @@ class StringsKo implements Strings {
   String get mentionUnknown => '@알 수 없음';
 
   @override
+  String get threadModelHarnessDefault => 'AI 도구 기본 모델';
+  @override
+  String get threadModelSettingsModel => '설정 모델';
+  @override
   String get systemAccountUnknown => '알 수 없음';
   @override
   String get systemAuthor => 'Harkroom';
@@ -926,7 +930,9 @@ class StringsKo implements Strings {
   @override
   String get agentsAll => '에이전트 전체';
   @override
-  String get agentsNoneRunning => '지금 도는 에이전트가 없다.';
+  String get agentsNoneRunning => '지금 일하는 에이전트가 없다.';
+  @override
+  String get agentsRunningUnknown => '지금 일하는 에이전트를 확인하지 못했다.';
   @override
   String get agentsLoadFailed => '에이전트 상태를 읽지 못했다.';
   @override
@@ -2373,8 +2379,8 @@ class StringsKo implements Strings {
         'system.chatApproval.failed': '⚠️ 승인 안 됨: 결정하지 못했다. 카드에서 다시 시도한다.',
         'system.runner.blockedByTurn': '{agentId}의 앞 턴이 이 스레드에서 아직 돌고 있다 — 위 글은 그 턴이 끝나면 읽는다. 바로 멈추려면 도는 턴 목록이나 그 턴의 터미널 창에서 「멈추기」를 누른다.',
         'system.runner.fenced': '{agentId}의 다른 실행이 이 스레드를 넘겨받아 이 턴을 접었다 — 이쪽이 서버와 끊긴 사이 스레드를 맡은 시간이 지났다. 남은 일은 넘겨받은 쪽이 잇는다.',
-        'system.runner.controlled': '지금 {handle} 님이 {agentId} 에이전트를 직접 조종 중이다 — 이 멘션은 대기 {pending}건째다. 조종이 끝나면 처리한다: 터미널에서 AI 도구를 종료하거나 Agents 탭에서 「조종 끝내기」.',
-        'system.runner.controlledByOwner': '지금 소유자가 {agentId} 에이전트를 직접 조종 중이다 — 이 멘션은 대기 {pending}건째다. 조종이 끝나면 처리한다: 터미널에서 AI 도구를 종료하거나 Agents 탭에서 「조종 끝내기」.',
+        'system.runner.controlled': '지금 {handle} 님이 {agentId} 에이전트를 직접 조종 중이다 — 이 멘션은 대기 {pending}건째다. 조종이 끝나면 처리한다: 터미널에서 AI 도구를 종료하거나 에이전트 화면에서 「조종 끝내기」.',
+        'system.runner.controlledByOwner': '지금 책임자가 {agentId} 에이전트를 직접 조종 중이다 — 이 멘션은 대기 {pending}건째다. 조종이 끝나면 처리한다: 터미널에서 AI 도구를 종료하거나 에이전트 화면에서 「조종 끝내기」.',
       };
 
   @override

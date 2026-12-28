@@ -829,6 +829,9 @@ abstract class Strings {
   /// 도는 턴이 없을 때.
   String get agentsNoneRunning;
 
+  /// 도는 턴이 있는지 못 읽었거나 끊겼을 때 — 「없다」와 가른다.
+  String get agentsRunningUnknown;
+
   /// 에이전트 상태를 못 읽었을 때.
   String get agentsLoadFailed;
 
@@ -1648,6 +1651,10 @@ abstract class Strings {
   /// 연결 이름으로 부를 수 없는 선호(모델만 골랐거나 같은 연결에서 AI 도구만 바뀜)를 부르는 말. 데스크톱 `credRoute.prefUnnamed` 와 같다.
   String get credRoutePrefUnnamed;
 
+  /// 스레드 모델 줄에서 모델을 비웠을 때의 값. 데스크톱 `threadModel.harnessDefault`·`threadModel.settingsModel` 과 같다.
+  String get threadModelHarnessDefault;
+  String get threadModelSettingsModel;
+
   /// 시스템 줄은 부르는 말이 아니다(`fillSystemAccount`).
   String get systemAccountUnknown;
 
@@ -2342,6 +2349,7 @@ Map<String, String> stringsToMap(Strings s) => {
       'agentsWaiting': s.agentsWaiting,
       'agentsAll': s.agentsAll,
       'agentsNoneRunning': s.agentsNoneRunning,
+      'agentsRunningUnknown': s.agentsRunningUnknown,
       'agentsLoadFailed': s.agentsLoadFailed,
       'agentsMine': s.agentsMine,
       'requestedTag': s.requestedTag,
@@ -2521,6 +2529,8 @@ Map<String, String> stringsToMap(Strings s) => {
       'threadRepliesMany': s.threadRepliesMany,
       'mentionPickerEmpty': s.mentionPickerEmpty,
       'mentionUnknown': s.mentionUnknown,
+      'threadModelHarnessDefault': s.threadModelHarnessDefault,
+      'threadModelSettingsModel': s.threadModelSettingsModel,
       'systemAccountUnknown': s.systemAccountUnknown,
       'systemAuthor': s.systemAuthor,
       'systemBadge': s.systemBadge,

@@ -317,8 +317,8 @@ fn control_without_handle_says_owner_and_no_warn_below_limit() {
     assert!(f.notices.is_empty());
     assert!(f.warned.is_empty());
     assert_eq!(
-        control_held_notice("소유자", 2, 90_000).split(' ').next(),
-        Some("소유자")
+        control_held_notice("책임자", 2, 90_000).split(' ').next(),
+        Some("책임자")
     );
     assert!(control_held_notice("x", 2, 90_000).contains("2분째"));
 }

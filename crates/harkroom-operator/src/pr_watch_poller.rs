@@ -17,6 +17,7 @@ use crate::local_merge::gh_env;
 use crate::merge::is_repo;
 use crate::op_token::SharedToken;
 use crate::pr_gate::{GhToken, PrInspection};
+use crate::turn_git_pushed::PUSHES_PATH;
 use crate::turn_pr_status::{TurnPrStatus, pick_pr_status};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -115,6 +116,25 @@ pub fn agent_http(
     })
 }
 
+/// GitHub `commits/{sha}/pulls` 의 답에서 이 저장소의 `branch` 에서 연 PR 번호. 열린 것이 먼저, 그다음 번호가 큰 것.
+fn pr_of_branch(stdout: &str, repo: &str, branch: &str) -> Option<u64> {
+    let v: Value = serde_json::from_str(stdout).ok()?;
+    v.as_array()?
+        .iter()
+        .filter(|p| {
+            p.pointer("/head/ref").and_then(Value::as_str) == Some(branch)
+                && p.pointer("/head/repo/full_name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|n| n.eq_ignore_ascii_case(repo))
+        })
+        .filter_map(|p| {
+            let open = p.get("state").and_then(Value::as_str) == Some("open");
+            Some((open, p.get("number")?.as_u64()?))
+        })
+        .max()
+        .map(|(_, n)| n)
+}
+
 fn panic_text(e: &(dyn std::any::Any + Send)) -> String {
     e.downcast_ref::<&str>()
         .map(|s| s.to_string())
@@ -139,6 +159,74 @@ impl PrWatchPoller {
         Some((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
     }
 
+    /// 이 저장소를 읽을 gh 환경. 계정 고르기는 `GhTokens::token_for` 와 같다 — 같은 tick 에서 이미 읽은 계정이면 `gh auth token` 을 다시
+    /// 띄우지 않는다. 못 고르면 코드.
+    fn env_for(
+        &self,
+        repo: &str,
+        tokens: &mut TickTokens,
+    ) -> Result<Vec<(String, String)>, String> {
+        let (login, why) = self
+            .pr
+            .tokens
+            .login_for(repo)
+            .map_err(|f| f.code.to_string())?;
+        let tok = match tokens.get(&login) {
+            Some(t) => t.clone(),
+            None => {
+                let t = self
+                    .pr
+                    .tokens
+                    .token_for_login(&login, &why)
+                    .map_err(|f| f.code.to_string())?;
+                tokens.insert(login, t.clone());
+                t
+            }
+        };
+        Ok(gh_env(&self.pr.home, Some(&tok.token)))
+    }
+
+    /// 위임에 이은 push 의 PR 번호를 찾아 알린다(서버 `core/pr_link.rs`, 스위치 `HARKROOM_PR_LINK`). 같은 저장소의 같은 브랜치에서 연
+    /// PR 만 본다 — 포크의 같은 이름 브랜치는 아니다. 아직 없으면 아무것도 보내지 않는다(서버가 다음에 다시 준다).
+    fn find_pr(&self, agent_id: &str, p: &Value, tokens: &mut TickTokens) {
+        let s = |k: &str| p.get(k).and_then(Value::as_str);
+        let (Some(id), Some(repo), Some(branch), Some(head)) = (
+            s("id"),
+            s("repo").filter(|r| is_repo(r)),
+            s("branch").filter(|b| crate::push::is_branch(b)),
+            s("head").filter(|h| crate::turn_git_pushed::is_sha(h)),
+        ) else {
+            return;
+        };
+        let env = match self.env_for(repo, tokens) {
+            Ok(e) => e,
+            Err(code) => {
+                (self.log)(&format!("pr.watch: {repo} gh 계정 없음({code})"));
+                return;
+            }
+        };
+        let args = [
+            "api".to_string(),
+            format!("repos/{repo}/commits/{head}/pulls"),
+        ];
+        let r = (self.pr.gate.gh)(&args, &env);
+        if r.code != 0 {
+            (self.log)(&format!("pr.watch: {repo} 커밋의 PR 읽기 실패"));
+            return;
+        }
+        let Some(number) = pr_of_branch(&r.stdout, repo, branch) else {
+            return;
+        };
+        let path = format!("{PUSHES_PATH}/{}/pr", encode_component(id));
+        match self.http(agent_id, "POST", &path, Some(json!({ "number": number }))) {
+            Some((s, _)) if s < 400 => {}
+            r => {
+                let s = r.map_or("unreachable".to_string(), |(s, _)| s.to_string());
+                (self.log)(&format!("pr.watch: {repo}#{number} 잇기 실패({s})"));
+            }
+        }
+    }
+
     /// TS `pollOne` — 감시 하나. 모양이 틀리면 조용히 넘기고, gh·보고 실패는 로그만.
     fn poll_one(&self, agent_id: &str, w: &Value, tokens: &mut TickTokens) {
         let (Some(id), Some(repo), Some(n)) = (
@@ -153,26 +241,13 @@ impl PrWatchPoller {
             return;
         }
         let number = n as u64;
-        // 계정 고르기는 `GhTokens::token_for` 와 같다 — 같은 tick 에서 이미 읽은 계정이면 `gh auth token` 을 다시 띄우지 않는다.
-        let picked = self.pr.tokens.login_for(repo).and_then(|(login, why)| {
-            if let Some(t) = tokens.get(&login) {
-                return Ok(t.clone());
-            }
-            let t = self.pr.tokens.token_for_login(&login, &why)?;
-            tokens.insert(login, t.clone());
-            Ok(t)
-        });
-        let tok = match picked {
-            Ok(t) => t,
-            Err(f) => {
-                (self.log)(&format!(
-                    "pr.watch: {repo}#{number} gh 계정 없음({})",
-                    f.code
-                ));
+        let env = match self.env_for(repo, tokens) {
+            Ok(e) => e,
+            Err(code) => {
+                (self.log)(&format!("pr.watch: {repo}#{number} gh 계정 없음({code})"));
                 return;
             }
         };
-        let env = gh_env(&self.pr.home, Some(&tok.token));
         let (pr, queue) = match self.pr.gate.inspect(repo, number, &env, None, false) {
             PrInspection::Ok { pr, queue, .. } => (pr, queue),
             PrInspection::ViewFailed(_) => {
@@ -227,11 +302,15 @@ impl PrWatchPoller {
             {
                 continue;
             }
-            let watches = match self.http(&agent_id, "GET", PR_WATCHES_DUE_PATH, None) {
-                Some((200, v)) => match v.get("watches") {
-                    Some(Value::Array(a)) => a.clone(),
-                    _ => continue,
-                },
+            let (watches, pushes) = match self.http(&agent_id, "GET", PR_WATCHES_DUE_PATH, None) {
+                Some((200, v)) => {
+                    let list = |k: &str| v.get(k).and_then(Value::as_array).cloned();
+                    match list("watches") {
+                        // `pushes` 는 서버 스위치가 켜졌고 찾을 것이 있을 때만 온다.
+                        Some(w) => (w, list("pushes").unwrap_or_default()),
+                        None => continue,
+                    }
+                }
                 Some((403, _)) => {
                     self.denied
                         .lock()
@@ -255,6 +334,17 @@ impl PrWatchPoller {
                     });
                     (self.log)(&format!(
                         "pr.watch: 감시 {id} 실패 — {}",
+                        panic_text(e.as_ref())
+                    ));
+                }
+            }
+            for p in &pushes {
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.find_pr(&agent_id, p, &mut tokens)
+                }));
+                if let Err(e) = r {
+                    (self.log)(&format!(
+                        "pr.watch: PR 찾기 실패 — {}",
                         panic_text(e.as_ref())
                     ));
                 }
@@ -723,6 +813,59 @@ mod tests {
         t.poller.tick();
         assert_eq!(asked(&t, "gone"), 2);
         assert_eq!(t.logs.lock().unwrap().len(), 2);
+    }
+
+    /// 서버가 준 push 는 같은 저장소의 같은 브랜치에서 연 PR 로만 잇는다. PR 이 아직 없으면 아무것도 보내지 않는다.
+    #[test]
+    fn a_push_is_linked_to_the_pull_request_of_its_branch() {
+        let pr = |n: u64, state: &str, branch: &str, repo: &str| json!({"number": n, "state": state, "head": {"ref": branch, "repo": {"full_name": repo}}});
+        let ask = |pulls: Value| {
+            let mut t = setup(json!([]), false);
+            let f = t.forwards.clone();
+            t.poller.http = Arc::new(move |agent, method, path, body| {
+                f.lock()
+                    .unwrap()
+                    .push((agent.into(), method.into(), path.into(), body));
+                Ok((
+                    200,
+                    json!({"watches": [], "pushes": [{"id": "p1", "repo": REPO, "branch": "feat/x", "head": SHA}]}).to_string(),
+                ))
+            });
+            let e = t.execs.clone();
+            t.poller.pr.gate.gh = Arc::new(move |args: &[String], _e: &[(String, String)]| {
+                e.lock().unwrap().push(args.join(" "));
+                res(0, &pulls.to_string(), "")
+            });
+            t.poller.tick();
+            assert!(
+                t.execs
+                    .lock()
+                    .unwrap()
+                    .contains(&format!("api repos/{REPO}/commits/{SHA}/pulls"))
+            );
+            let fw = t.forwards.lock().unwrap();
+            fw.iter()
+                .find(|f| f.1 == "POST")
+                .map(|f| (f.2.clone(), f.3.clone().unwrap()))
+        };
+        let linked = |n: u64| {
+            Some((
+                "/agent/pushes/p1/pr".to_string(),
+                json!({ "number": n }).to_string(),
+            ))
+        };
+        assert_eq!(
+            ask(json!([
+                pr(9, "closed", "feat/x", REPO),
+                pr(7, "open", "feat/x", REPO),
+                pr(8, "open", "feat/y", REPO),
+                pr(10, "open", "feat/x", "someone/fork"),
+            ])),
+            linked(7)
+        );
+        assert_eq!(ask(json!([pr(9, "closed", "feat/x", REPO)])), linked(9));
+        assert_eq!(ask(json!([])), None);
+        assert_eq!(ask(json!({"message": "Not Found"})), None);
     }
 
     #[test]

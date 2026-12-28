@@ -123,6 +123,21 @@ describe('만들기 화면 — 모델 연결', () => {
     expect(give).toContain('모든 채널');
   });
 
+  it('에이전트가 값을 정한 비밀을 고르면 만들기 전에 경고한다 — 고르기 전과 사람이 넣은 비밀에는 없다', () => {
+    useActiveStore.getState().set({ accounts: { 'agent-a': acc('agent-a', 'forge', 'agent', false) } });
+    const secrets = [{ id: 'sec-1', name: 'example-key', expired: false }, { id: 'sec-3', name: 'made-key', expired: false, valueSetByAgentId: 'agent-a' }];
+    field({ secrets });
+    expect(screen.queryByTestId('create-lane-value-by-agent')).toBeNull();
+    cleanup();
+    field({ secrets, value: { mode: 'apiKey', url: 'https://gateway.example', secretId: 'sec-1' } });
+    expect(screen.queryByTestId('create-lane-value-by-agent')).toBeNull();
+    cleanup();
+    field({ secrets, value: { mode: 'apiKey', url: 'https://gateway.example', secretId: 'sec-3' } });
+    const warn = screen.getByRole('alert').textContent ?? '';
+    expect(warn).toContain('forge');
+    expect(warn).toContain('[값\u00a0바꾸기]');
+  });
+
   it('「이 맥」을 끄면 [API key] 가 잠기고 풀 칸으로 돌아간다', () => {
     const onChange = field({ runHere: false });
     expect(screen.getByTestId('create-lane-blocked')).toBeTruthy();

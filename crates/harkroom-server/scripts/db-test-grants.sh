@@ -137,6 +137,7 @@ TURN_LEASE_GRANTS=(
   'insert on audit_log'
   'insert on mandate'
   'update (last_activity_at) on mandate'
+  'update (model_rejects) on wake'
 )
 PERMISSION_EXPIRE_GRANTS=(
   'update (status, decided_at) on permission_request'
@@ -258,11 +259,19 @@ TURN_END_JUDGE_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WORK_GRANTS[@]}")
 # 정리 회차를 보통 턴으로(마이그 233): 임대를 내고 끝내는 역할·글 쓰는 역할·sweep 역할이 bg_job 에 새 GRANT 없이 회차를 옮기는지 본다.
 BG_ROUND_GRANTS=("${BG_GRANTS[@]}" "${TURN_LEASE_GRANTS[@]}" 'insert on message')
 
+# 사람이 기기에서 지운 풀을 거두는 길(`operator_pools::POOL_FORGET_PRIVILEGES`). `for update` 는 이름 칸의 UPDATE 로 된다.
+REMOVED_POOL_GRANTS=(
+  "delete, update (name) on exec_credential"
+  "delete on credential_presence"
+  "update on agent_exec_credential"
+)
+
 # 시험 → 쓰기 역할 표(없으면 쓰기 풀 없이 돈다).
 grants_for() {
   case "$1" in
     operator|relay_live|turn_settle|turn_cancel) echo OPERATOR_GRANTS ;;
     cancel_requester) echo CANCEL_REQUESTER_GRANTS ;;
+    credential_presence_report) echo REMOVED_POOL_GRANTS ;;
     operator_device_key|direct_entrance) echo OPERATOR_DEVICE_KEY_GRANTS ;;
     session_device_key) echo SESSION_DEVICE_KEY_GRANTS ;;
     wake) echo WAKE_GRANTS ;;
@@ -410,6 +419,9 @@ TESTS=(
   agent_call_expect
   delegation_paths
   call_report_to
+  report_ledger
+  pr_link
+  report_fields
   call_parent
   cancel_down
   report_to_superseded

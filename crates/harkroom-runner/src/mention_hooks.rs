@@ -14,10 +14,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::link::LinkClient;
+use crate::link_secrets::{LinkSecrets, labeled_needles};
 use crate::mention_deps::MentionHooks;
-use crate::mention_settle::LeaseState;
+use crate::mention_settle::{LeaseState, NoLeaseWhy};
 use crate::rest::TurnLease;
-use crate::secret_scrub::{scrub_needles, scrub_path};
+use crate::secret_scrub::{merge_needles, scrub_needles, scrub_path};
 use crate::turn_io::Timer;
 
 /// 스케줄러가 쥔 일.
@@ -66,6 +67,8 @@ pub enum Booked {
     Held,
     /// 서버가 주지 않았다(정본 `leaseId: null` → `'none'`) — 재시도마다 다시 묻지 않는다.
     Declined,
+    /// 부름이 너무 오래돼 서버가 주지 않았다 — [`Booked::Declined`] 와 같고 까닭만 안다.
+    TooOld,
 }
 
 /// 받은 임대의 수명 재료(정본 `secretLeases` 의 `beat`·`turnSecretsDir`).
@@ -240,7 +243,7 @@ impl LeaseBook {
         self.scrub(&e);
         (true, changed)
     }
-    /// 정본 `scrub` — 임대 폴더의 값으로 바늘을 짓고 적어 둔 기록을 가린다. 실패는 로컬 로그(경로·건수만)이고 끝 알림을 막지 않는다.
+    /// 정본 `scrub` — 임대 폴더의 값과 러너 링크 비밀로 바늘을 짓고 적어 둔 기록을 가린다. 실패는 로컬 로그(경로·건수만)이고 끝 알림을 막지 않는다.
     fn scrub(&self, e: &Entry) {
         let (Some(root), Some(id)) = (
             self.life.as_ref().and_then(|l| l.secrets_dir.as_ref()),
@@ -251,7 +254,13 @@ impl LeaseBook {
         if e.transcripts.is_empty() || id.is_empty() || id.contains('/') || id.contains("..") {
             return;
         }
-        let needles = lease_needles(&root.join(id));
+        // 러너 링크 비밀도 여기서 한 번 더 — 시도 끝 가리기 뒤에 하네스가 늦게 쓴 줄까지 받는다.
+        let paths: Vec<PathBuf> = e.transcripts.iter().cloned().collect();
+        let needles = merge_needles([
+            lease_needles(&root.join(id)),
+            LinkSecrets::read("", Some(root)).needles(),
+            labeled_needles(&paths),
+        ]);
         if needles.is_empty() {
             return;
         }
@@ -376,7 +385,7 @@ impl<O: LeaseHandoff, S: SchedulerHooks> MentionHooks for LinkHooks<'_, O, S> {
         self.cause = Some(cause.to_string());
         Some(match b {
             Booked::Held => LeaseState::Ready,
-            Booked::Declined => LeaseState::Declined,
+            Booked::Declined | Booked::TooOld => LeaseState::Declined,
         })
     }
     fn lease_issued(&mut self, cause: &str, lease: TurnLease) {
@@ -403,9 +412,21 @@ impl<O: LeaseHandoff, S: SchedulerHooks> MentionHooks for LinkHooks<'_, O, S> {
     fn prior_pick(&self, cause: &str) -> LeasePick {
         self.book.pick(cause)
     }
-    fn lease_declined(&mut self, cause: &str) {
-        self.book.put(cause, Booked::Declined, None);
+    fn lease_declined(&mut self, cause: &str, too_old: bool) {
+        let b = if too_old {
+            Booked::TooOld
+        } else {
+            Booked::Declined
+        };
+        self.book.put(cause, b, None);
         self.cause = Some(cause.to_string());
+    }
+    fn no_lease_why(&self, cause: &str) -> NoLeaseWhy {
+        match self.book.get(cause) {
+            Some(Booked::TooOld) => NoLeaseWhy::CallTooOld,
+            Some(Booked::Held) => NoLeaseWhy::Lost,
+            Some(Booked::Declined) | None => NoLeaseWhy::Unknown,
+        }
     }
     fn release_lease(&mut self) {
         self.end();

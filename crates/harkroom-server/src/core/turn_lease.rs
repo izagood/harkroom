@@ -351,6 +351,8 @@ pub enum Issue {
     Ok(Issued),
     /// TS `not_invoked` — 이 에이전트가 최근에 그 글로 불리지 않았다(읽지 않은 6시간 안 인박스 항목 없음).
     NotInvoked,
+    /// 열린 부름은 있으나 6시간보다 오래됐다 — [`Issue::NotInvoked`] 와 같이 임대를 주지 않고, 까닭만 가른다.
+    CallTooOld,
     /// TS `lease_used` — 그 부름에 이미 임대를 줬고 다시 주기 조건도, 새 부름([`REWAKE_SQL`])도, 앞 임대의 한도 표지([`QUOTA_REWAKE_SQL`])도 아니다.
     LeaseUsed,
     /// X4a·security C2 — 단계 고르기(`HARKROOM_CRED_TIER=on`)가 「기다림」을 냈다: `T*` 단계 줄이 이 기기에서 다 바쁘거나 없다.
@@ -444,6 +446,30 @@ async fn woken_again(
                 .fetch_optional(&mut *conn)
                 .await?
                 .is_some()))
+}
+
+/// 이어진 모델 거절 횟수를 적는 문장 — `$3` 이 참이면 하나 올리고, 거짓이면 0 으로 돌린다(이미 0 이면 고치지 않는다).
+/// 열린 깨움 행만 고친다: 새 부름은 새 행이라 0 부터 센다.
+pub const MODEL_REJECT_SQL: &str = "with x as (update wake \
+        set model_rejects = case when $3 then least(model_rejects + 1, 1000) else 0 end \
+      where account_id = $1::uuid and message_id = $2::uuid and state in ('pending', 'delivered') \
+        and ($3 or model_rejects <> 0) \
+      returning model_rejects) \
+    select coalesce(max(model_rejects), 0) from x";
+
+/// 이 부름에서 「모델이 없거나 쓸 수 없다」가 이어진 횟수를 적고 지금 값을 준다. 열린 부름이 없으면 0.
+pub async fn note_model_reject(
+    pool: &PgPool,
+    agent_id: &str,
+    cause_message_id: &str,
+    rejected: bool,
+) -> Result<i32, sqlx::Error> {
+    sqlx::query_scalar(MODEL_REJECT_SQL)
+        .bind(agent_id)
+        .bind(cause_message_id)
+        .bind(rejected)
+        .fetch_one(pool)
+        .await
 }
 
 /// 곧 낼 임대에 적힐 값([`foresee`]).
@@ -569,8 +595,16 @@ pub async fn issue_gated(
     let min_inbox = inbox_floor(&mut tx, &now).await?;
     let row = cause_row(&mut tx, agent_id, cause_message_id, &min_inbox).await?;
     let Some((channel_id, thread_root_id, mandate_id, principal_id, inbox_ms)) = row else {
+        // 나이 조건만 뺀 같은 문장 — 줄이 있으면 막은 것은 나이뿐이다. 까닭을 가를 뿐 임대는 어느 쪽도 나가지 않는다.
+        let too_old = cause_row(&mut tx, agent_id, cause_message_id, "-infinity")
+            .await?
+            .is_some();
         tx.rollback().await?;
-        return Ok(Issue::NotInvoked);
+        return Ok(if too_old {
+            Issue::CallTooOld
+        } else {
+            Issue::NotInvoked
+        });
     };
     let used = sqlx::query(s.used.as_str())
         .bind(agent_id)
@@ -825,6 +859,8 @@ pub async fn issue_gated(
     }
     // V10a 측정 — 이 에이전트의 살아 있는 임대 수(병렬). 커밋 뒤 요청 밖에서 읽고 적는다.
     super::measure::turn_parallel(agent_id, &channel_id, &thread_root_id, &lease_id);
+    // 권한용 일이 비었거나 담당이 다르면 출처와 까닭을 적는다. 커밋 뒤 요청 밖에서 읽고 적는다 — 기록만.
+    super::lease_work_gap::note(agent_id, &channel_id, &thread_root_id, &lease_id);
     Ok(Issue::Ok(Issued {
         lease_id,
         token,

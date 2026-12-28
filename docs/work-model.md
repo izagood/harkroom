@@ -64,8 +64,9 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 `wake.work_id` 는 근삿값이 섞여 있어 이 칸과 섞지 않는다.
 
 **권한용 일**(`auth_work`, 281)은 작업 판(`work`, §3)과 따로 둔 장부다. 사람이 세션으로 쓴 글이 에이전트를 깨울 때마다 새 뿌리 일이 하나 서고,
-글쓴이가 시킨 사람이 된다 — 앞 일에 붙이지 않으므로 다른 사람의 글은 인용·링크가 있어도 앞 사람의 일이 되지 않는다. 고친 글·예약 글·자동화
-글·서버가 쓴 글은 뿌리를 세우지 않는다. 카드의 답은 **답한 사람이 그 뿌리를 시킨 사람일 때만** 카드를 세운 턴의 일(`auth_work_card`)을 잇고,
+글쓴이가 시킨 사람이 된다 — 앞 일에 붙이지 않으므로 다른 사람의 글은 인용·링크가 있어도 앞 사람의 일이 되지 않는다. 예약 글·자동화 글·
+서버가 쓴 글은 뿌리를 세우지 않는다. 글쓴이가 세션으로 글을 고치면 그 고침으로 **새로** 깬 에이전트에게만 고친 때의 뿌리가 서고, 그 가운데 자기
+에이전트가 있으면 그 스레드의 위임장도 답글처럼 잇거나 세운다(`core/mandate_stamp.rs` 의 `stamp_edit`). 카드의 답은 **답한 사람이 그 뿌리를 시킨 사람일 때만** 카드를 세운 턴의 일(`auth_work_card`)을 잇고,
 아니면 빈다. 이미 도는 턴에 끼어든 다른 사람의 글은 그 턴의 일을 바꾸지 않는다(남은 위험). 그런 글이 섰다는
 사실은 턴 끝에 측정 `turn.others_spoke` 로 남는다(`core/others_spoke.rs` — `value` 는 글 수, `detail.messageIds` 는 앞선 20개, 허락은 그대로다).
 
@@ -141,6 +142,13 @@ head 만의 1회 승인은 따로 남는다. 판정과 줄 쓰기는 위임장�
 - 판정을 가르지 않고 따로 세는 사실: `indirectAnswer`·`mirrorAnswer`(일괄·글·거울 답), `othersSpoke`(턴이 선 뒤 다른 사람의 글이 옴),
   `news`(담당의 소식으로 깬 턴), `olderWatch`(취소된 일보다 먼저 걸린 감시). 앞의 둘은 그 턴을 바로 깨운 답만 본다.
 
+**일이 비었거나 담당이 다른 턴의 기록**(`core/lease_work_gap.rs`). 턴 임대를 낸 뒤 요청 밖에서 읽어, 임대에 일이 비었거나(`detail.gap` = `blank`) 그 일의 담당이
+다른 에이전트면(`other_assignee`) 측정 `auth_work.lease_gap` 에 한 줄을 남긴다. 임대와 판정은 이 값을 읽지 않고, 기록이 실패해도 그대로다. `ref_id` 는 임대다.
+
+- `detail.origins` 는 깨운 출처, `detail.branch` 는 까닭 코드, `detail.side` 는 까닭의 묶음이다: `meant`(일부러 잇지 않음), `path`(일을 잇지 않는 길),
+  `passed`(앞 턴의 일이 이미 비어 있었음), `cut`(앞 턴이나 다른 깨움에는 일이 있었는데 제 일로 오지 않음), `unknown`(행만으로는 못 가름).
+- `detail.from` 은 그 깨움을 낳은 턴의 임대다. `passed` 는 이것을 `ref_id` 로 따라 올라가면 처음 빈 자리가 나온다.
+
 **머지를 「시킨 일」로 본 판정의 기록**(`core/merge_asked_shadow.rs`). 머지 판정이 답할 때마다 요청 밖에서 읽어 측정 `merge.asked_shadow` 에 남긴다. 실제 판정과
 응답은 그대로다. 일·멈춤·시킨 사람·소유자·살아 있는 위임장은 지금 판정과 같은 함수로 보고, 위임장의 머지 줄 대신 `pushed`(같은 사람이 같은 뿌리 스레드에서 시킨
 일이 그 브랜치에 이 head 를 올렸다) 또는 `named`(시킨 사람이 그 스레드에서 일을 시킨 글에 `owner/name#N` 이나 PR 주소를 적었다)가 있으면 허락으로 센다.
@@ -151,6 +159,19 @@ head 만의 1회 승인은 따로 남는다. 판정과 줄 쓰기는 위임장�
   head 만 올림)·`not_ours`(둘 다 없음)·`no_mandate`·`mandate_idle` 이다. 닫혔어도 `pushed`·`named` 는 읽은 만큼 적는다.
 - `detail.automation` 이 참이면 자동화가 시작한 턴이다. `pushedElsewhere` 는 같은 head 를 다른 묶음의 일도 올렸다고 적힌 것이고,
   `branchShared` 는 head 와 상관없이 그 브랜치에 다른 묶음의 기록이 있는 것이다.
+
+**되돌리기 어려운 명령의 기록**(`core/command_look.rs`). Claude 턴의 셸 명령마다 hook(`harkroom-operator hook look`)이 오퍼레이터에 알리고, 오퍼레이터가 서버의
+표(`core/hard_to_undo.json`)로 판정해 답과 걸린 줄의 이름만 보낸다. 명령의 글자·폴더는 보내지 않는다. 적기만 하므로 명령은 막히지도 묻지도 않고, 어디서 실패해도
+그대로 실행된다. API 키로 도는 턴, 읽기 전용 턴, 다른 하네스의 턴은 적지 않는다.
+
+- 측정 `command.look`: 묻거나 줄에 걸린 명령 한 건. `detail.branch` 는 `ask_listed`(표에 걸림)·`ask_undecided`(물을지 안 정한 줄)·`ask_danger_word`(다 못 읽었고
+  위험한 낱말이 보임)·`ask_too_much`·`ask_no_table`·`clear`·`unread`, `detail.rules` 는 걸린 줄, `detail.kinds` 는 그 갈래다. `value` 는 판정에 걸린 µs 다.
+- 측정 `command.look_rest`: 걸린 것 없는 명령을 50건씩 모은 것. 건수는 줄 수가 아니라 `value` 의 합이다.
+- 갈래별 수는 `GET /measure/summary` 로 본다. 줄마다의 수는 표에서 센다:
+  `select r, count(*) from measure_event, jsonb_array_elements_text(detail->'rules') r where kind = 'command.look' and detail->>'branch' like 'ask%' group by 1 order by 2 desc`.
+- 실제 카드 수보다 많게 나오는 쪽: 시험용 DB·컨테이너를 확인하지 않아 모두 걸리고, 앞 턴이 만든 폴더도 걸린다. 적게 나오는 쪽: 오퍼레이터가 막 떠 표를 받기 전의
+  명령과, 1.5초 안에 답을 못 받은 명령은 빠질 수 있다. `clear` 는 안전하다는 뜻이 아니다.
+- 켜기: 서버의 `HARKROOM_COMMAND_LOOK=on`(기본은 꺼짐). 켜고 끈 것은 오퍼레이터가 표를 다시 묻는 10분 안에 먹는다. 꺼져 있어도 hook 은 돌지만 보내는 것이 없다.
 
 **멈춤과 취소의 견줌.** 측정 `auth_work.cancel_unmarked` 가 0건이어도 모든 멈춤이 적혔다는 뜻은 아니다. `crates/harkroom-server/scripts/auth-work-stops.sql`
 에 기간을 넣어 감사 줄 `agent.turn.canceled` 를 하나씩 견준다. `missing`·`unknown_mode` 가 0이고 `unmarked:not_owner` 밖의 `unmarked:*` 를 하나씩

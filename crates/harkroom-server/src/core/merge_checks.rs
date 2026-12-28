@@ -1125,6 +1125,10 @@ async fn report_failed(
             .await;
         }
     }
+    // 이 PR 을 올린 위임에 머지를 적는다(스위치 `HARKROOM_PR_LINK`). 실패해도 보고는 남는다.
+    if merged {
+        super::pr_link::merged(w, &scope, number, &head_sha).await;
+    }
     // Q3-a: 통과한 판정 뒤의 `merged` 보고면 그 PR 의 기다리는 머지 카드를 모든 에이전트에 걸쳐 닫는다. 실패해도 보고는 남는다.
     if merged {
         let _ = super::merge_closed::obsolete_merge_cards(

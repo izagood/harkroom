@@ -10,8 +10,9 @@
 //!   [`super::mandate_stamp::stamp_root`]. 받은 사람마다 `inbox.updated`, 응답 헤더에 받은 사람 수·id(TS 와 같은 순서).
 //! - **답글**(C1c-3a): 트랜잭션 첫 줄에서 머리가 이 채널의 최상위 글인지(아니면 400 `bad_thread`), seq 락 뒤에서 이 스레드가
 //!   아직 TS 몫인지([`TS_THREAD_SQL`] — 카드 답으로 읽힐 글이면 되돌리고 TS 로) 본다. 맡으면 머리·
-//!   `alsoInChannel` 을 넣고, 부름 뒤 머리의 위임을 잇고([`super::mandate_stamp::stamp_reply`]), 머리 주인에게 호출 게이트를 지난
-//!   `thread_reply` 를 넣는다(TS 와 같이 위임 판정 **뒤**).
+//!   `alsoInChannel` 을 넣고, 머리 주인에게 호출 게이트를 지난
+//!   `thread_reply` 를 넣는다. 깨움을 다 넣은 뒤 스레드의 위임을 잇거나 세운다
+//!   ([`super::mandate_stamp::stamp_reply`]).
 //! - **깨움 선점**(C1c-3b): 그 뒤 이 스레드의 남의 열린 깨움을 접거나(이 글이 부른 계정) 지금 깨운다([`super::wake_preempt`]).
 //!   신호(`inbox.updated`·`thread.reportWakes.changed`·대기 줄 `message.updated`)는 TS 처럼 `message.created` 앞에 outbox 로.
 //! - **에이전트 글**(C1c-4a): PAT·오퍼레이터로 선 에이전트의 REST 글도 맡는다(원인·턴 id 가 없는 판). 회신권 「결과 한 번」 락
@@ -1217,16 +1218,10 @@ pub(crate) async fn post_tx(
         &mut notified_set,
     )
     .await?;
-    // 위임은 부름만 본다 — TS 는 `thread_reply` 를 넣기 **앞에서** 판정한다.
-    let called = notified_in_order(&mut tx, &id, &notified_set, false).await?;
-    // 에이전트 글의 위임 키·principal 은 위 INSERT 가 이미 실었다. 아래는 사람·세션 글만이다.
-    // TS `stampHumanMandate` 는 `kind === 'user'` 인 사람 글만 — 시스템 줄은 위임 키를 만들지도 잇지도 않는다.
-    let mandate = match (author_is_agent || origin.system, root) {
-        (true, _) => None,
-        (false, None) => mandate_stamp::stamp_root(&mut tx, &id, author, channel, &called).await?,
-        (false, Some(r)) => {
-            mandate_stamp::stamp_reply(&mut tx, &id, author, channel, r, &called).await?
-        }
+    // 남의 에이전트로 서는 새 머리 위임은 부름만 본다 — 머리 주인·DM 상대를 넣기 **앞에서** 읽어 둔다.
+    let called = match root {
+        None => notified_in_order(&mut tx, &id, &notified_set, false).await?,
+        Some(_) => vec![],
     };
     // TS `openReplyGrants` — 실제로 inbox 가 간 상대에게만. 최상위 글이면 그 글이 머리다. 작성자가 게이트에 걸리는 에이전트가
     // 아니면(사람·community) 문장이 아무것도 넣지 않는다.
@@ -1646,6 +1641,7 @@ pub(crate) async fn post_tx(
                     author,
                     &plan,
                     turn_work,
+                    origin.chain_cause,
                 )
                 .await?,
             )
@@ -1674,7 +1670,15 @@ pub(crate) async fn post_tx(
                 };
                 Some(
                     delegate_write::create(
-                        &mut tx, on, &id, channel, root, author, &plan, turn_work,
+                        &mut tx,
+                        on,
+                        &id,
+                        channel,
+                        root,
+                        author,
+                        &plan,
+                        turn_work,
+                        origin.chain_cause,
                     )
                     .await?,
                 )
@@ -1708,6 +1712,19 @@ pub(crate) async fn post_tx(
             row = r;
         }
     }
+    // 에이전트 글의 위임 키·principal 은 위 INSERT 가 이미 실었다. 아래는 사람 글만이다 — 이 글의 깨움을 다 넣은 뒤라, 부르지 않고 깨운
+    // 자기 에이전트(머리 주인·DM 상대)도 보인다. 시스템 줄은 위임 키를 만들지도 잇지도 않는다.
+    let mandate = match (author_is_agent || origin.system, root) {
+        (true, _) => None,
+        (false, None) => {
+            mandate_stamp::stamp_root(&mut tx, &id, author, channel, &called, origin.human_session)
+                .await?
+        }
+        (false, Some(r)) => {
+            mandate_stamp::stamp_reply(&mut tx, &id, author, channel, r, origin.human_session)
+                .await?
+        }
+    };
     // 권한용 일(281, 적기만) — 사람이 세션으로 쓴 글이면 깨움마다 새 뿌리 일, 에이전트가 세운 카드면 그 턴의 일.
     if origin.human_session && !author_is_agent {
         super::wake_origin::open_roots(&mut tx, &id, author).await;

@@ -24,6 +24,7 @@ import { waitChainFromLinks, chainEnds } from '../lib/waitChain';
 import { FailureCard } from './FailureCard';
 import { GrantPauseCard } from './GrantPauseCard';
 import { readGrantPause } from '../lib/grantPause';
+import { bodyRepeatsHarnessError } from '../lib/harnessError';
 import { ReportCard } from './ReportCard';
 import { MessageBody } from './MessageBody';
 import { AutomationPill } from './AutomationPill';
@@ -43,9 +44,9 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { MessageEditBox } from './MessageEditBox';
 import { bodyAsHandles, displayBody } from '../lib/mention';
 import { bodyForLineCard } from './MandateLineBody';
-import { selectAccountNames, type AccountNames } from '../lib/accountNames';
+import { selectAccountNames, shownHandle, type AccountNames } from '../lib/accountNames';
 import { accountOpen } from '../lib/accountOpen';
-import { stampLabel } from '../lib/day';
+import { stampLabel, timeLabel, wrapBeforeClock } from '../lib/day';
 import type { SectionId } from './settings/sections';
 import { useT, useLocale } from '../i18n/useT';
 import { systemText, chainBackstopText, loopStallText, planStallText } from '../lib/systemText';
@@ -223,7 +224,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
   // 정지 카드도 같다 — 비밀 주인에게만 카드가 서고, 꼴을 모르면 본문 글이 그대로 보인다.
   const grantPause = isSystem ? readGrantPause(message.meta) : null;
   const pauseCard = grantPause !== null && grantPause.ownerId === myId;
-  const shownBody = ownerAsk || pauseCard ? '' : bodyForLineCard(displayBody(message, accounts, groups, teams), message.meta, t);
+  // 실패 카드가 같은 오류를 말하면 본문은 그리지 않는다(같은 글이 두 번 선다).
+  const shownBody = ownerAsk || pauseCard || bodyRepeatsHarnessError(message) ? '' : bodyForLineCard(displayBody(message, accounts, groups, teams), message.meta, t);
   /**
    * 번역 표지가 있는 시스템 줄(i18n P5 ②)은 **글로만** 그린다 — 마크다운·링크·멘션 렌더(`MessageBody`)를
    * 지나지 않는다(security C4). 인자에는 경로·저장소 이름처럼 바깥에서 온 글자가 들어간다.
@@ -725,7 +727,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
         최대폭과는 다른 문제다.
       */}
       <div data-testid="message-body-column" className="min-w-0 max-w-[1422px] flex-1">
-        {systemShape !== 'record' && (<div className="flex items-baseline gap-2">
+        {/* 좁은 칸(스레드를 연 채널 200px)에서는 줄을 바꾼다 — 줄이면 시각과 「자동」이 글자마다 쪼개진다. */}
+        {systemShape !== 'record' && (<div className="flex flex-wrap items-baseline gap-2 gap-y-0">
           {/* `data-testid` 를 두는 이유는 위 `author-gutter` 와 같다: 이 자리가 **작성자**의
               것이라는 사실을 회귀선이 클래스 문자열로 더듬지 않게 한다. 아바타(`Identity`)도
               handle 을 sr-only 로 내보내므로 글자로 찾으면 두 곳이 걸려, 이름줄이 다른
@@ -751,7 +754,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
             <button
               type="button"
               data-testid="author-name"
-              className="cursor-pointer text-name font-semibold hover:underline"
+              className="cursor-pointer text-left text-name font-semibold hover:underline"
               title={model ? t('message.model.tooltip', { id: model.id }) : undefined}
               // 접근 가능한 이름 앞에 **작성자**를 붙인다. 자기 이름을 부르는 말
               // (`@someone` 이 쓴 "@someone 확인했다")에서는 이름줄 버튼과 본문 멘션 칩이
@@ -760,13 +763,13 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
               // 빨개졌다: `mentionClick.test.tsx` 의 `getByRole` 이 둘을 찾았다).
               aria-label={t('message.authorLabel', { name: authorOpen.label })}
               onClick={authorOpen.run}
-            >{author?.handle ?? '…'}</button>
+            >{shownHandle(author, t)}</button>
           ) : (
             <span
               data-testid="author-name"
               className="text-name font-semibold"
               title={model ? t('message.model.tooltip', { id: model.id }) : undefined}
-            >{author?.handle ?? '…'}</span>
+            >{shownHandle(author, t)}</span>
           )}
           {/* 설정과 어긋난 모델(#600). 배지가 아니라 **경고**다 — 이 자리에 무언가 서 있는
               것 자체가 "확인해 봐라"는 뜻이고, 무엇을 확인하는지는 hover 가 말한다.
@@ -783,7 +786,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
           {automation && (
             <span
               data-testid="automation-chip"
-              className="rounded-sm border border-border px-1 text-meta text-fg-subtle"
+              className="shrink-0 whitespace-nowrap rounded-sm border border-border px-1 text-meta text-fg-subtle"
               title={automation.initiatedBy
                 // 에이전트가 돌린 회차(082) — 글은 소유자 이름이지만 누가 눌렀는지는 여기서 말한다.
                 ? t('message.automation.tooltipByAgent', {
@@ -826,7 +829,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
             </span>
           )}
           {avcsType && <span className="rounded-sm bg-warning-surface-strong px-1 text-meta text-warning">{avcsType}</span>}
-          <span className="text-meta text-fg-muted">{time}</span>
+          {/* 좁으면 날짜와 시각 사이에서만 꺾인다. */}
+          <span data-testid="message-time" className="break-keep text-meta text-fg-muted">{wrapBeforeClock(time, timeLabel(message.createdAt, locale))}</span>
           {message.editedAt && <span className="text-meta text-fg-muted">{t('chat.message.edited')}</span>}
           {/*
             **담아 둔 표식**(요청 2026-09-09, B안 2026-10-14). `⋯` 메뉴를 열어야만 알 수 있던

@@ -1,4 +1,4 @@
-//! 에이전트의 정의(지시문·하네스·작업 폴더·MCP)가 바뀔 때 비밀 허락을 남길지 정지할지 — 판정 하나, SQL 하나.
+//! 에이전트의 정의(지시문·하네스·작업 폴더·MCP·Chrome 제어·codex 샌드박스)가 바뀔 때 비밀 허락을 남길지 정지할지 — 판정 하나, SQL 하나.
 //! `PATCH /accounts/agents/{id}` 의 두 저장(보통 · 공통 지시문 받기와 함께)이 모두 [`suspend`] 를 부른다(`agent_create.rs`).
 //!
 //! - 남기는 것: 에이전트의 **지금 주인**이 **사람 로그인 세션**으로 고쳤고 주인 칸이 그대로일 때, **그 사람이 주인인 비밀**의
@@ -28,7 +28,14 @@ pub fn enabled() -> bool {
 }
 
 /// 주인이 고쳐도 자기 허락이 남는 정의 칸. 여기 없는 칸이 섞이면 전부 정지한다.
-const KEEP_FIELDS: &[&str] = &["instructions", "harness", "workingDir", "mcpServers"];
+const KEEP_FIELDS: &[&str] = &[
+    "instructions",
+    "harness",
+    "workingDir",
+    "mcpServers",
+    "chromeEnabled",
+    "codexSandbox",
+];
 
 /// 누가 무엇을 고쳤나. `owner` 는 잠근 뒤 읽은 에이전트의 지금 주인이다.
 pub struct Edit<'a> {
