@@ -137,7 +137,7 @@ describe('연동 — 원격 operator 칸', () => {
     expect(screen.getAllByTestId('mcp-remote-hint')).toHaveLength(1);
   });
 
-  it('원격 칸 상태별 — 정의 없음+켠 에이전트(빨강) / 상태 모름 / 오프라인', async () => {
+  it('원격 칸 상태별 — 정의 없음+켠 에이전트(주의 — 빼고 돈다) / 상태 모름 / 오프라인', async () => {
     setup({
       rows: [{ name: 'jira', credentialKind: 'personal' }, { name: 'github', credentialKind: 'community' }, { name: 'linear', credentialKind: 'community' }],
       local: [],
@@ -151,7 +151,9 @@ describe('연동 — 원격 operator 칸', () => {
     render(<McpServersSection />);
     const jira = await screen.findByTestId('mcp-cell-jira-op-vm');
     expect(jira.textContent).toContain('infra_bot');
-    expect(jira.querySelector('.text-danger')).not.toBeNull();
+    expect(jira.textContent).toContain('이 MCP만 빼고 돈다');
+    expect(jira.querySelector('.text-danger')).toBeNull();
+    expect(jira.querySelector('.text-warning')).not.toBeNull();
     expect(screen.getByTestId('mcp-cell-github-op-vm').textContent).toContain('상태 모름');
     expect(screen.getByTestId('mcp-cell-linear-op-off').textContent).toContain('오프라인');
     // 원격 칸엔 버튼이 없고 「보기만」.
@@ -235,12 +237,12 @@ describe('에이전트 절 — 원격 배정은 그 호스트 박동으로', () 
     const onOpenSection = vi.fn();
     render(<AgentMcpSection agent={agent()} onUpdated={() => {}} onOpenSection={onOpenSection} />);
     const missing = await screen.findByTestId('agent-mcp-missing-jira');
-    expect(missing.textContent).toContain('dev-vm-01');
-    expect(missing.className).toContain('text-danger');
+    expect(missing.textContent).toBe('△ dev-vm-01 에 정의 없음 — 이 MCP만 빼고 돈다');
+    expect(missing.className).toContain('text-warning');
     expect(screen.queryByTestId('agent-mcp-unknown-github')).toBeNull();
     // 괜찮은 줄도 비워 두지 않는다.
     expect(screen.getByTestId('agent-mcp-row-github').textContent).toMatch(/✓ 준비됨|꺼짐/);
-    // n4: 빨간 글 옆 링크는 강조색이 아니다.
+    // n4: 주의 글 옆 링크는 강조색이 아니다.
     const linkBtn = screen.getByTestId('agent-mcp-link-jira');
     expect(linkBtn.className).toContain('text-fg-muted');
     expect(linkBtn.className).not.toContain('text-accent');

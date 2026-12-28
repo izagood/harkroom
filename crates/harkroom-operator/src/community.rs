@@ -342,16 +342,13 @@ impl AssignmentDeps for SystemDeps {
         }
     }
 
-    fn mcp_config(&self, definition: &AgentDefinition) -> Result<String, Vec<String>> {
-        let definitions =
-            match read_local_mcp_definitions(&self.mcp_registry, self.claude_config.as_deref()) {
-                Ok(d) => d,
-                Err(e) => {
-                    // TS 는 읽기 실패를 배정 처리 실패로 던진다 — 여기서는 모든 이름을 missing 으로 거절한다(덜 띄우는 쪽).
-                    eprintln!("MCP 정의를 읽지 못했다: {e}");
-                    return Err(definition.mcp_servers.clone());
-                }
-            };
+    fn mcp_config(&self, definition: &AgentDefinition) -> Result<String, String> {
+        let (definitions, unread) =
+            read_local_mcp_definitions(&self.mcp_registry, self.claude_config.as_deref());
+        // 못 읽은 정의는 없는 정의와 같다 — 아래에서 그 이름만 빼고 띄운다.
+        if let Some(e) = unread {
+            eprintln!("MCP 정의를 읽지 못했다(읽은 것만으로 띄운다): {e}");
+        }
         let mut remote = BTreeMap::new();
         for n in &definition.mcp_servers {
             if let Some(d) = definitions.get(n)
@@ -408,13 +405,8 @@ impl AssignmentDeps for SystemDeps {
                 built.needs_auth.join(", ")
             );
         }
-        match write_agent_mcp_config(&self.mcp_dir, &definition.agent_id, &built.mcp_servers) {
-            Ok(p) => Ok(p.to_string_lossy().into_owned()),
-            Err(e) => {
-                eprintln!("MCP 설정 파일을 쓰지 못했다: {e}");
-                Err(definition.mcp_servers.clone())
-            }
-        }
+        write_agent_mcp_config(&self.mcp_dir, &definition.agent_id, &built.mcp_servers)
+            .map(|p| p.to_string_lossy().into_owned())
     }
 
     fn schedule(&self, task: Task, ms: u64) -> Cancel {
