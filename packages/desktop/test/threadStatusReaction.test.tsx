@@ -94,6 +94,31 @@ describe('상태 리액션 칩', () => {
     expect(statusForViewer(running, { openAskHumanCount: 0, openAskAccountIds: ['u2'] }, 'u1')).toBe(running);
   });
 
+  it('목록을 받은 뒤 실시간으로 내게 온 물음은 옛 수신자 때문에 「기다림」이 되지 않는다', () => {
+    const facts = { openAskHumanCount: 0, openAskAccountIds: ['u2'], failureCount: 0 };
+    const status = { statusReaction: st('my-turn', '🙋', '어느 쪽?'), reactions: [{ emoji: '🙋', accountIds: ['bot'] }] };
+    const ask = (to: unknown) => ({ kind: 'ask', ask: { to, options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] } });
+    const gate = { kind: 'failure', failure: { what: 'x', reason: 'y', retryable: true, code: 'account_gate', awaitingAccountId: 'u1' } };
+    const c = new Controller(fakeApi());
+    for (const [meta, label] of [
+      [ask({ kind: 'account', accountId: 'u1' }), '🙋Your turn'],
+      [ask({ kind: 'human' }), '🙋Your turn'],
+      [gate, '🙋Your turn'],
+      [ask({ kind: 'account', accountId: 'u2' }), '🙋Waiting'],
+      [{}, '🙋Waiting'],
+    ] as const) {
+      seed({ ...facts, ...status });
+      feed(c, { type: 'message.created', message: msg('r2', 'c1', 2, '물음', 'bot', { threadRootId: 'r1', meta: meta as Record<string, unknown> }) });
+      render(<Reactions message={root()} />);
+      expect(screen.getByTestId('reaction-🙋').textContent).toBe(label);
+      cleanup();
+    }
+    // 수신자 칸을 모르는 뿌리(옛 서버)는 모르는 채로 둔다.
+    seed(status);
+    feed(c, { type: 'message.created', message: msg('r2', 'c1', 2, '물음', 'bot', { threadRootId: 'r1', meta: ask({ kind: 'human' }) }) });
+    expect(root().openAskHumanCount).toBeNull();
+  });
+
   it('마우스를 올리면 이유가 뜬다', () => {
     vi.useFakeTimers();
     seed({ statusReaction: st('my-turn', '🙋', '수정안 둘 중 어느 것?'), reactions: [{ emoji: '🙋', accountIds: ['bot'] }] });
