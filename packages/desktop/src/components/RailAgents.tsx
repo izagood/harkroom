@@ -94,8 +94,8 @@ function WorkingChip({ working }: { working: WorkingAgentsSnapshot }) {
   const look = {
     checking: '',
     unknown: 'border border-dashed border-fg-muted px-2 font-semibold text-fg-muted',
-    zero: 'px-1.5 text-fg-muted',
-    working: 'bg-state-active-surface px-1.5 font-semibold text-state-active',
+    zero: 'px-1 text-fg-muted',
+    working: 'bg-state-active-surface px-1 font-semibold text-state-active',
     known: '',
   }[state];
   return (
@@ -103,7 +103,7 @@ function WorkingChip({ working }: { working: WorkingAgentsSnapshot }) {
       aria-hidden="true"
       data-testid="rail-agents-working"
       data-state={state}
-      className={`mt-[3px] flex h-4 items-center justify-center gap-1 whitespace-nowrap rounded-full text-meta leading-none tabular-nums ${look}`}
+      className={`mt-[3px] flex h-4 items-center justify-center gap-[3px] whitespace-nowrap rounded-full text-meta leading-none tabular-nums ${look}`}
     >
       {state === 'unknown' && '?'}
       {state === 'zero' && <><IdleDots />0</>}
@@ -148,7 +148,7 @@ function WorkingTip({ id, at, working }: { id: string; at: { left: number; top: 
       className="fixed z-50 w-[300px] rounded-card bg-surface-raised px-3 py-2.5 text-sub text-fg shadow-float"
     >
       <p className="flex items-center gap-2 font-semibold">
-        {agents.length > 0 && <span className="text-state-active"><WorkingDots /></span>}
+        {agents.length > 0 && <span className="flex shrink-0 text-state-active"><WorkingDots /></span>}
         {head}
       </p>
       {working.kind === 'unknown' && <p className="mt-1 break-keep text-fg-muted">{t('agentTurns.unknownHint')}</p>}
