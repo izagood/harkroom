@@ -443,7 +443,7 @@ impl PollLoop {
         self.running.load(Ordering::SeqCst)
     }
 
-    /// 플래그를 끄고 기다림을 깨운다. 도는 턴은 건드리지 않는다 — 진행 중인 배치를 끝낸 뒤에만 빠져나간다.
+    /// 플래그를 끄고 기다림을 깨운다. 도는 턴과 이미 받아들이는 중인 배치는 건드리지 않는다. 기다리던 폴이 그 뒤에 돌아오면 그 배치는 잡지 않는다.
     pub fn stop(&self) {
         self.running.store(false, Ordering::SeqCst);
         self.sleep.wake();
@@ -527,6 +527,12 @@ impl PollLoop {
                 .and_then(Value::as_array)
                 .map_or(0, Vec::len)
         );
+        // 폴을 기다리는 사이 물러나기로 했다 — 그 폴이 가져온 새 멘션은 잡지 않는다. 기기에서 빠진 에이전트의 러너가 잡으면 턴 자격을
+        // 거절당해 실패 글로 요청을 닫는다. 읽음 처리도 임대도 하지 않았으니 다음 러너나 다른 기기의 폴이 그대로 받는다.
+        if !self.running() {
+            eprintln!("[main] 물러나는 중 — 방금 온 멘션은 잡지 않고 남긴다");
+            return Ok(0);
+        }
         let now_ms = u64::try_from(self.born.elapsed().as_millis()).unwrap_or(u64::MAX);
         let (channels, accounts) = self.refresh_directory(src, &batch, now_ms)?;
         {

@@ -21,6 +21,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub const PLACE_HEADER: &str = "x-harkroom-command-place";
 /// 카드 meta `permissionRequest` 의 칸 — [`Place::meta`].
 pub const META_KEY: &str = "place";
+/// 도구 카드 meta `permissionRequest` 의 칸 — 7일이 없는 까닭([`NoWeek::code`]). 명령 카드는 [`approval_line::META_KEY`] 안에 싣는다.
+pub const NO_WEEK_KEY: &str = "noWeek";
 /// 위치의 길이 한도(바이트) — `account_grant` 의 check 와 같다.
 pub const PATH_MAX: usize = 1024;
 
@@ -104,11 +106,14 @@ pub struct Place {
     path: String,
 }
 
-/// 화면의 글자를 속일 수 있는 문자 — 제어 문자, 글자 방향을 바꾸는 문자, 폭 없는 문자, 줄 나눔 문자.
+/// 화면의 글자를 속일 수 있는 문자 — 제어 문자, 글자 방향을 바꾸는 문자, 폭 없는 문자, 줄 나눔 문자, 보통 빈칸(U+0020)이 아닌데 빈칸으로
+/// 보이는 문자.
 fn hides(c: char) -> bool {
     c.is_control()
         || matches!(c as u32,
-            0xad | 0x61c | 0x180e | 0x200b..=0x200f | 0x2028..=0x202e | 0x2060..=0x206f | 0xfeff | 0xfff9..=0xfffb | 0xe0000..=0xe007f)
+            0xa0 | 0xad | 0x34f | 0x61c | 0x115f | 0x1160 | 0x1680 | 0x17b4 | 0x17b5 | 0x180b..=0x180f | 0x2000..=0x200f
+                | 0x2028..=0x202f | 0x205f..=0x206f | 0x2800 | 0x3000 | 0x3164 | 0xfe00..=0xfe0f | 0xfeff | 0xffa0
+                | 0xfff0..=0xfffb | 0x1bca0..=0x1bca3 | 0x1d159 | 0x1d173..=0x1d17a | 0xe0000..=0xe0fff)
 }
 
 impl Place {
@@ -764,6 +769,44 @@ mod tests {
         assert!(Place::new("", &long(PATH_MAX)).is_some());
         assert_eq!(Place::new("", &long(PATH_MAX + 1)), None);
         assert_eq!(Place::new("", &format!("/{}", "가".repeat(342))), None);
+    }
+
+    #[test]
+    fn paths_with_blank_looking_characters_are_refused() {
+        for c in [
+            '\u{a0}',
+            '\u{34f}',
+            '\u{115f}',
+            '\u{1160}',
+            '\u{1680}',
+            '\u{180b}',
+            '\u{2000}',
+            '\u{200a}',
+            '\u{202f}',
+            '\u{205f}',
+            '\u{2800}',
+            '\u{3000}',
+            '\u{3164}',
+            '\u{fe0f}',
+            '\u{ffa0}',
+            '\u{e0100}',
+        ] {
+            let at = format!("a{c}b");
+            assert_eq!(Place::new("acme/app", &at), None, "{:x}", c as u32);
+            assert_eq!(Place::new("", &format!("/{at}")), None, "{:x}", c as u32);
+        }
+        // 보통 빈칸과 글자는 그대로 받는다 — 풀어 쓴 한글도.
+        for ok in [
+            "a b",
+            "가 나",
+            "\u{1100}\u{1161}\u{11a8}",
+            "é",
+            "日本",
+            "a—b",
+            "a·b",
+        ] {
+            assert!(Place::new("acme/app", ok).is_some(), "{ok}");
+        }
     }
 
     #[test]

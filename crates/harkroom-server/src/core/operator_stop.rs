@@ -104,13 +104,13 @@ macro_rules! db {
 }
 
 /// (AgentView json, 그 행의 `stopRequestedAt`). 없거나 지운 에이전트·사람 계정이면 None.
-pub(super) async fn agent_view(
-    pool: &sqlx::PgPool,
+pub(super) async fn agent_view<'e>(
+    db: impl sqlx::PgExecutor<'e>,
     id: &str,
 ) -> Result<Option<(String, Option<String>)>, sqlx::Error> {
     sqlx::query_as(AGENT_VIEW_SQL)
         .bind(id)
-        .fetch_optional(pool)
+        .fetch_optional(db)
         .await
 }
 

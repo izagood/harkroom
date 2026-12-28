@@ -1,3 +1,4 @@
+import { timeZoneName } from './timeZoneName';
 import type { AutomationMessageMeta, AutomationTrigger } from '@harkroom/shared';
 import type { MessageKey, Translate } from '../i18n';
 
@@ -44,7 +45,7 @@ export function describeTrigger(trigger: AutomationTrigger, locale: string, t: T
     const eventKey = GITHUB_EVENT[trigger.event];
     return t('automations.trigger.github', { repo: trigger.repo, event: eventKey ? t(eventKey) : trigger.event, rest: `${branch}${paths}${change}` });
   }
-  const tail = trigger.tz === hereTz ? trigger.time : `${trigger.time} (${trigger.tz})`;
+  const tail = trigger.tz === hereTz ? trigger.time : `${trigger.time} (${timeZoneName(trigger.tz, t)})`;
   if (trigger.freq === 'daily') return t('automations.trigger.daily', { at: tail });
   if (trigger.freq === 'weekly') {
     const days = trigger.weekdays.map((d) => weekdayName(d, locale)).join(', ');

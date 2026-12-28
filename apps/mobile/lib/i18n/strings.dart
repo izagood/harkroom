@@ -489,6 +489,17 @@ abstract class Strings {
   String get permWeekHead;
   String get permWeekRunsFileCode;
   String get permWeekScopeAnyone;
+  String get permPlaceHead;
+  String get permPlaceRepo;
+  String get permPlacePath;
+  String get permPlaceTop;
+  String get permPlaceRepoUnknown;
+  String get permPlaceBranchHead;
+  String get permPlaceBranchWhy;
+  String get permPlaceCodeHead;
+  String get permPlaceCodeWhy;
+  String get permUntilThisRun;
+  String get permUntilWeek;
   String get permNoWeekHead;
   String permWeekScopeAsker(String name);
   String permNoWeekWhy(String code);
@@ -799,6 +810,15 @@ abstract class Strings {
 
   /// 에이전트 탭(S7) 묶음: 지금 도는 턴.
   String get agentsRunning;
+
+  /// 그 묶음 머리에 붙는 수: 에이전트 수 · 건수.
+  String agentsRunningCount(int agents, int turns);
+
+  /// 에이전트 탭의 화면 읽기 이름 — 일하는 에이전트 수를 함께 말한다.
+  String tabAgentsWorking(int count);
+
+  /// 수를 못 읽었거나 끊겼을 때의 화면 읽기 이름.
+  String get tabAgentsUnknown;
 
   /// 에이전트 탭 묶음: 스스로 걸어 둔 다음 깨움.
   String get agentsWaiting;
@@ -1625,6 +1645,9 @@ abstract class Strings {
   /// 모르는 갈래면 줄 전체가 본문으로 물러난다(`credRouteArgs`).
   Map<String, String> get credRouteWhy;
 
+  /// 연결 이름으로 부를 수 없는 선호(모델만 골랐거나 같은 연결에서 AI 도구만 바뀜)를 부르는 말. 데스크톱 `credRoute.prefUnnamed` 와 같다.
+  String get credRoutePrefUnnamed;
+
   /// 시스템 줄은 부르는 말이 아니다(`fillSystemAccount`).
   String get systemAccountUnknown;
 
@@ -2313,6 +2336,9 @@ Map<String, String> stringsToMap(Strings s) => {
       'tabDms': s.tabDms,
       'tabAgents': s.tabAgents,
       'agentsRunning': s.agentsRunning,
+      'agentsRunningCount': s.agentsRunningCount(2, 3),
+      'tabAgentsWorking': s.tabAgentsWorking(2),
+      'tabAgentsUnknown': s.tabAgentsUnknown,
       'agentsWaiting': s.agentsWaiting,
       'agentsAll': s.agentsAll,
       'agentsNoneRunning': s.agentsNoneRunning,
@@ -2873,6 +2899,17 @@ Map<String, String> stringsToMap(Strings s) => {
       'permWeekHead': s.permWeekHead,
       'permWeekRunsFileCode': s.permWeekRunsFileCode,
       'permWeekScopeAnyone': s.permWeekScopeAnyone,
+      'permPlaceHead': s.permPlaceHead,
+      'permPlaceRepo': s.permPlaceRepo,
+      'permPlacePath': s.permPlacePath,
+      'permPlaceTop': s.permPlaceTop,
+      'permPlaceRepoUnknown': s.permPlaceRepoUnknown,
+      'permPlaceBranchHead': s.permPlaceBranchHead,
+      'permPlaceBranchWhy': s.permPlaceBranchWhy,
+      'permPlaceCodeHead': s.permPlaceCodeHead,
+      'permPlaceCodeWhy': s.permPlaceCodeWhy,
+      'permUntilThisRun': s.permUntilThisRun,
+      'permUntilWeek': s.permUntilWeek,
       'permNoWeekHead': s.permNoWeekHead,
       'ownerAskSecret': s.ownerAskSecret,
       'ownerAskConnection': s.ownerAskConnection,

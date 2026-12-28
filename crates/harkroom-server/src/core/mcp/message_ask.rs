@@ -812,10 +812,12 @@ fn full_mirror_render(
     if let Some(c) = chip {
         m.insert("mandate".into(), c);
     }
-    // 시킨 사람과 7일 칸은 원본을 볼 수 있는 거울에만 — 7일 단추만 있고 경고가 없는 거울이 서지 않게 함께 옮긴다.
+    // 시킨 사람과 7일 칸, 7일이 통하는 위치나 7일이 없는 까닭은 원본을 볼 수 있는 거울에만 — 7일 단추만 있고 경고가 없는 거울이 서지 않게 함께 옮긴다.
     for k in [
         crate::core::grant_key::ASKER_KEY,
         crate::core::approval_line::META_KEY,
+        crate::core::grant_place::META_KEY,
+        crate::core::grant_place::NO_WEEK_KEY,
     ] {
         if let Some(v) = pr.get(k) {
             m.insert(k.into(), v.clone());
@@ -1624,6 +1626,29 @@ mod tests {
         let n = neutral_mirror_render(C, &meta, Some("bot")).unwrap();
         assert_eq!(n.mirror, json!({ "rootId": C, "neutral": true }));
         assert!(!n.body.contains(C) || n.body.matches(C).count() == 1);
+    }
+
+    #[test]
+    fn place_and_no_week_go_only_to_mirrors_that_see_the_root() {
+        let place = json!({ "repo": "acme/app", "path": "sub" });
+        for (kind, target, key, value) in [
+            ("tool", "Bash(make a)", "place", place.clone()),
+            ("command", "make a", "place", place),
+            ("tool", "Bash(make a)", "noWeek", json!("place_unknown")),
+        ] {
+            let mut meta = json!({
+                "permissionRequest": { "kind": kind, "target": target, "reason": "r", "line": { "cap": "x" } },
+                "ask": { "options": [{ "id": "a", "label": "A" }] }
+            });
+            let plain = full_mirror_render(C, &meta, None, None, None).unwrap();
+            assert_eq!(plain.mirror.get(key), None);
+            meta["permissionRequest"][key] = value.clone();
+            let full = full_mirror_render(C, &meta, None, None, None).unwrap();
+            assert_eq!(full.mirror[key], value, "{kind}");
+            assert_eq!(full.body, plain.body);
+            let n = neutral_mirror_render(C, &meta, None).unwrap();
+            assert_eq!(n.mirror, json!({ "rootId": C, "neutral": true }));
+        }
     }
 
     #[test]

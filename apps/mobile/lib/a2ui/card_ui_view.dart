@@ -34,12 +34,19 @@ import 'stall_choice.dart';
 
 const _serverOrigins = ['server_choice', 'server_grant'];
 
+/// 서버 그림에는 저장소·위치와 도구 카드에 7일이 없는 까닭을 적을 칸이 없다 — 그 값이 실린 카드는 앱의 카드가 그린다.
+bool _needsAppCard(Map<String, Object?> meta) {
+  final perm = PermissionCardInfo.read(meta);
+  return perm != null && (perm.place != null || perm.toolNoWeek != null);
+}
+
 /// 이 글을 B 틀의 서버 카드로 그리는가. 서버 출처가 아니거나 `cardUi` 가 그 층 검사를 못 지나면 false —
 /// 부르는 쪽은 옛 카드를 그린다(B6).
 bool showsServerCardUi(MessageRow m) =>
     m.kind != MessageKind.system &&
     _serverOrigins.contains(m.uiOrigin) &&
     m.cardUi != null &&
+    !_needsAppCard(m.meta) &&
     checkUiForTier(m.cardUi, m.uiOrigin!).ok;
 
 /// 글 목록·묶음 줄이 서버 카드를 그리는 자리 하나 — 언제나 새 입구 [A2uiTierView.server] 를 지난다(카드 통합 P4).

@@ -28,11 +28,11 @@
  * 서버가 러너별 릴레이 연결 여부를 내주면 그때 "끊겼다"를 단언할 수 있고, 그것은 이
  * 단계의 범위가 아니다.
  */
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ApiError, type ApiClient } from './api';
 import type { AgentActivityView, AgentSessionView, AgentWakeView, MessageRow } from '@harkroom/shared';
 import { getController } from '../state/controller';
-import { getCommunityController, useCommunityRegistry } from '../state/communities';
+import { getCommunityController, useActiveStore, useCommunityRegistry } from '../state/communities';
 import { bodyWithHandles } from './mention';
 import { errorTextNow } from './errorText';
 import { ruleTitleFromText } from './threadTitle';
@@ -47,6 +47,10 @@ export type AgentTurnsSnapshot =
 
 /** 물어보는 주기. 턴은 26초짜리도 흔해서 이보다 길면 목록이 계속 헛것을 보인다. */
 export const AGENT_TURNS_POLL_MS = 5_000;
+/** 메뉴의 수를 맞추는 느린 확인. 평소에는 신호(`thread.turns.changed`)가 먼저 알린다. */
+export const WORKING_AGENTS_POLL_MS = 30_000;
+/** 줄지어 오는 신호를 한 번의 읽기로 묶는 창. */
+export const VISIBLE_TURNS_SIGNAL_MS = 1_000;
 
 /**
  * 구독자들이 **한 폴러를 나눠 쓴다.** 이 훅을 부르는 곳이 둘이 된 순간(패널의 요약과
@@ -129,14 +133,31 @@ function communityPoller<Known>(ask: (api: ApiClient) => Promise<Known>) {
   type Snapshot = Known | Unknown;
   interface Poll {
     snapshot: Snapshot;
-    listeners: Set<(snapshot: Snapshot) => void>;
-    timer: ReturnType<typeof setInterval>;
+    /** 화면 → 그 화면이 바라는 주기. 폴러는 그중 가장 짧은 주기로 돈다. */
+    listeners: Map<(snapshot: Snapshot) => void, number>;
+    timer: ReturnType<typeof setInterval> | null;
+    period: number;
+    /** 신호를 묶는 중이면 그 타이머. */
+    pending: ReturnType<typeof setTimeout> | null;
+    /** 물은 차례. 늦게 온 앞 답이 새 답을 덮지 않게 한다. */
+    asked: number;
+    answered: number;
   }
   const polls = new Map<string, Poll>();
+
+  /** 듣는 화면이 바뀔 때마다 주기를 다시 고른다. */
+  const pace = (key: string, poll: Poll): void => {
+    const period = Math.min(...poll.listeners.values());
+    if (period === poll.period) return;
+    if (poll.timer) clearInterval(poll.timer);
+    poll.period = period;
+    poll.timer = setInterval(() => { void askNow(key); }, period);
+  };
 
   const askNow = async (communityId: string): Promise<void> => {
     const poll = polls.get(communityId);
     if (!poll) return;
+    const turn = ++poll.asked;
     let next: Snapshot;
     try {
       // 컨트롤러는 물을 때마다 그 커뮤니티의 것을 꺼낸다 — 잡아 두면 로그아웃 뒤 옛 토큰으로 계속 묻는다.
@@ -145,43 +166,63 @@ function communityPoller<Known>(ask: (api: ApiClient) => Promise<Known>) {
       next = { kind: 'unknown', reason: errorTextNow(err) };
     }
     // 묻는 사이 보는 화면이 다 사라졌으면(폴러가 걷혔으면) 늦게 온 답은 버린다.
-    if (polls.get(communityId) !== poll) return;
+    if (polls.get(communityId) !== poll || turn < poll.answered) return;
+    poll.answered = turn;
     poll.snapshot = next;
-    for (const listener of poll.listeners) listener(next);
+    for (const listener of poll.listeners.keys()) listener(next);
   };
 
-  const usePoll = (enabled: boolean, key: string): Snapshot => {
-    const [snapshot, setSnapshot] = useState<Snapshot>({ kind: 'checking' });
+  /** 바뀌었다는 신호. 줄지어 오는 신호는 한 번의 읽기로 묶는다. 보는 화면이 없으면 묻지 않는다. */
+  const signal = (key: string): void => {
+    const poll = polls.get(key);
+    if (!poll || poll.pending !== null) return;
+    poll.pending = setTimeout(() => { poll.pending = null; void askNow(key); }, VISIBLE_TURNS_SIGNAL_MS);
+  };
+
+  const usePoll = (enabled: boolean, key: string, period = AGENT_TURNS_POLL_MS): Snapshot => {
+    // 어느 커뮤니티의 답인지 함께 둔다 — 바꾼 직후 한 번 그리는 동안에도 앞 커뮤니티의 답을 쓰지 않는다.
+    const [held, setHeld] = useState<{ key: string; snapshot: Snapshot }>({ key, snapshot: { kind: 'checking' } });
     useEffect(() => {
-      const show = (next: Snapshot) => setSnapshot(() => next);
+      const show = (next: Snapshot) => setHeld({ key, snapshot: next });
       show(polls.get(key)?.snapshot ?? { kind: 'checking' });
       if (!enabled) return;
       let poll = polls.get(key);
       if (!poll) {
         poll = {
           snapshot: { kind: 'checking' },
-          listeners: new Set(),
-          timer: setInterval(() => { void askNow(key); }, AGENT_TURNS_POLL_MS),
+          listeners: new Map(),
+          timer: null,
+          period: 0,
+          pending: null,
+          asked: 0,
+          answered: 0,
         };
         polls.set(key, poll);
         void askNow(key);
       }
       const mine = poll;
-      mine.listeners.add(show);
+      mine.listeners.set(show, period);
+      pace(key, mine);
       return () => {
         mine.listeners.delete(show);
-        if (mine.listeners.size) return;
-        clearInterval(mine.timer);
+        if (mine.listeners.size) { pace(key, mine); return; }
+        if (mine.timer) clearInterval(mine.timer);
+        if (mine.pending !== null) clearTimeout(mine.pending);
         if (polls.get(key) === mine) polls.delete(key);
       };
-    }, [enabled, key]);
-    return enabled ? snapshot : { kind: 'checking' };
+    }, [enabled, key, period]);
+    return enabled && held.key === key ? held.snapshot : { kind: 'checking' };
   };
-  return { askNow, usePoll };
+  return { askNow, signal, usePoll };
 }
 
 const wakePoller = communityPoller(async (api) => ({ kind: 'known' as const, wakes: await api.agentWakes() }));
-const visiblePoller = communityPoller(async (api) => ({ kind: 'known' as const, turns: await api.visibleTurns() }));
+const visiblePoller = communityPoller(async (api) => {
+  const turns: unknown = await api.visibleTurns();
+  // 왼쪽 메뉴가 늘 이 답을 센다 — 목록이 아닌 답이 앱 전체를 깨지 않게 「모름」으로 돌린다.
+  if (!Array.isArray(turns)) throw new Error('agent-sessions: not a list');
+  return { kind: 'known' as const, turns: turns as AgentActivityView[] };
+});
 
 /** `communityId` 를 안 주면 지금 보고 있는 커뮤니티다. 스레드 창처럼 자기 커뮤니티가 정해진 화면은 그 id 를 준다. */
 export function useAgentWakes(enabled: boolean, communityId?: string | null): AgentWakesSnapshot {
@@ -195,6 +236,64 @@ export function useVisibleTurns(): { snapshot: VisibleTurnsSnapshot; retry: () =
   const snapshot = visiblePoller.usePoll(true, activeId);
   const retry = useCallback(() => visiblePoller.askNow(activeId), [activeId]);
   return { snapshot, retry };
+}
+
+/** 컨트롤러가 `thread.turns.changed` 를 받았을 때 부른다. 신호를 받은 커뮤니티의 목록만 다시 읽는다. */
+export function notifyVisibleTurnsChanged(controller: object): void {
+  const entry = useCommunityRegistry.getState().entries.find((e) => e.controller === controller);
+  if (entry) visiblePoller.signal(entry.id);
+}
+
+/** 일하는 에이전트 하나. 한 에이전트가 여러 곳에서 일해도 하나다. */
+export interface WorkingAgent {
+  agentAccountId: string;
+  /** 일하는 곳(스레드, 없으면 채널)의 수. */
+  places: number;
+  /** 가장 먼저 시작한 일의 시각(ms). 읽을 수 없으면 `null`. */
+  since: number | null;
+}
+
+/** 일을 에이전트로 묶는다 — 오래 일한 순서. 메뉴·마우스 올림 창·「에이전트」 화면의 수가 모두 이 길이다. */
+export function workingAgents(turns: readonly AgentActivityView[]): WorkingAgent[] {
+  const byAgent = new Map<string, { places: Set<string>; since: number | null }>();
+  for (const turn of turns) {
+    const agent = byAgent.get(turn.agentAccountId) ?? { places: new Set<string>(), since: null };
+    agent.places.add(`${turn.channelId}/${turn.threadRootId ?? ''}`);
+    const at = Date.parse(turn.startedAt);
+    if (Number.isFinite(at)) agent.since = Math.min(agent.since ?? at, at);
+    byAgent.set(turn.agentAccountId, agent);
+  }
+  return [...byAgent]
+    .map(([agentAccountId, a]) => ({ agentAccountId, places: a.places.size, since: a.since }))
+    .sort((a, b) => (a.since ?? Infinity) - (b.since ?? Infinity) || a.agentAccountId.localeCompare(b.agentAccountId));
+}
+
+export type WorkingAgentsSnapshot =
+  /** 첫 답 전 */ | { kind: 'checking' }
+  /** 못 읽었거나 서버와 끊겼다 */ | { kind: 'unknown' }
+  | { kind: 'known'; agents: WorkingAgent[] };
+
+/**
+ * 왼쪽 메뉴가 늘 보여 주는 「일하는 에이전트」. 「에이전트」 화면과 **같은 폴러의 같은 답**을 센다.
+ * 바뀌는 것은 신호로 알고, 신호가 없는 일(채널 최상위 등)은 느린 확인이 맞춘다.
+ */
+export function useWorkingAgents(): WorkingAgentsSnapshot {
+  const activeId = useCommunityRegistry((s) => s.activeId);
+  const signedOut = useCommunityRegistry((s) => s.entries.find((e) => e.id === s.activeId)?.signedOut ?? false);
+  const connected = useActiveStore((s) => s.connected);
+  const offline = useActiveStore((s) => s.link === 'offline');
+  const snapshot = visiblePoller.usePoll(!signedOut, activeId, WORKING_AGENTS_POLL_MS);
+  // 끊긴 사이의 신호는 오지 않는다 — 다시 붙으면 바로 다시 읽는다.
+  const was = useRef({ id: activeId, connected });
+  useEffect(() => {
+    const before = was.current;
+    was.current = { id: activeId, connected };
+    if (before.id === activeId && !before.connected && connected) void visiblePoller.askNow(activeId);
+  }, [activeId, connected]);
+  return useMemo(() => {
+    if (signedOut || offline || snapshot.kind === 'unknown') return { kind: 'unknown' };
+    return snapshot.kind === 'known' ? { kind: 'known', agents: workingAgents(snapshot.turns) } : snapshot;
+  }, [snapshot, signedOut, offline]);
 }
 
 type GroupableTurn = Pick<AgentActivityView, 'channelId' | 'threadRootId' | 'startedAt'>;

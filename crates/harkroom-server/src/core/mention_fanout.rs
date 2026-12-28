@@ -10,7 +10,7 @@
 use super::invoke_gate::{self, Ctx, Via};
 use super::mention_calls::{CHANNEL_MENTION_HANDLE, Resolved};
 use super::mention_parse::TargetKind;
-use super::wake_origin::Stamp;
+use super::wake_origin::{Stamp, Told};
 use serde_json::Value;
 use sqlx::PgConnection;
 use std::collections::HashSet;
@@ -66,6 +66,8 @@ pub struct Post<'a> {
     pub message_id: &'a str,
     /// 이 글로 깨우는 에이전트의 깨움 행에 적을 출처와 일.
     pub stamp: &'a Stamp,
+    /// 그 가운데 자기 일로 잇는 에이전트([`super::wake_origin::told`]) — 바로 부른 멘션에만 쓴다.
+    pub told: &'a [Told],
 }
 
 /// TS `insertInboxMany` — 중복 제거 → 차단한 사람 빼고 넣기 → 푸시 줄 → (mention·thread_reply 면) 숨긴 채널 되살리기 → `notified` 에 더함.
@@ -193,7 +195,9 @@ pub async fn fan_out_calls(
     notified: &mut HashSet<String>,
 ) -> Result<(), sqlx::Error> {
     // 계정 부름 — 같은 사유·팀이 이어지면 한 번에 넣는다(TS `runs`). 팀과 그 팀장을 함께 부르면 팀장 항목에 팀을 싣는다.
-    let mut runs: Vec<(&'static str, Option<String>, Vec<String>)> = vec![];
+    // 자기 일로 잇는 에이전트는 도장이 달라 따로 넣는다.
+    type Run<'s> = (&'static str, Option<String>, &'s Stamp, Vec<String>);
+    let mut runs: Vec<Run<'_>> = vec![];
     let mut queued: HashSet<String> = HashSet::new();
     for id in &r.called_ids {
         if notified.contains(id) || queued.contains(id) {
@@ -212,13 +216,20 @@ pub async fn fan_out_calls(
             "mention"
         };
         let team = led.map(|p| p.team_id.clone());
+        let own = post
+            .told
+            .iter()
+            .find(|t| led.is_none() && t.agent() == id.as_str());
+        let stamp = own.map_or(post.stamp, Told::stamp);
         match runs.last_mut() {
-            Some((lr, lt, ids)) if *lr == reason && *lt == team => ids.push(id.clone()),
-            _ => runs.push((reason, team, vec![id.clone()])),
+            Some((lr, lt, ls, ids)) if *lr == reason && *lt == team && *ls == stamp => {
+                ids.push(id.clone())
+            }
+            _ => runs.push((reason, team, stamp, vec![id.clone()])),
         }
         queued.insert(id.clone());
     }
-    for (reason, team, ids) in &runs {
+    for (reason, team, stamp, ids) in &runs {
         insert_inbox_many(
             conn,
             ids,
@@ -226,7 +237,7 @@ pub async fn fan_out_calls(
             reason,
             notified,
             team.as_deref(),
-            post.stamp,
+            stamp,
         )
         .await?;
     }
