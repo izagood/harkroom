@@ -278,6 +278,9 @@ const STATUS_LABEL = {
   done: 'threadStatus.label.done',
 } as const;
 
+/** 칩의 글자와 말풍선 문장의 머리가 같은 낱말을 쓴다. */
+const statusLabelKey = (s: ThreadStatusReaction) => (isStoppedStatus(s) ? 'threadStatus.label.stopped' : STATUS_LABEL[s.status]);
+
 /**
  * 마우스를 올리면 뜨는 한 줄 — **상태 낱말 · 누구 · 이유** 순(designer 확정 문구).
  * 예: "내 차례 · task_manager가 묻는다 · 수정안 둘 중 어느 것?", "기다림 · security 답을 기다림".
@@ -291,7 +294,7 @@ export function statusSentence(
     return a ? (a.displayName || a.handle) : null;
   };
   const who = nameOf(s.accountId) ?? t('threadStatus.someone');
-  const parts: string[] = [t(isStoppedStatus(s) ? 'threadStatus.label.stopped' : STATUS_LABEL[s.status])];
+  const parts: string[] = [t(statusLabelKey(s))];
   switch (s.status) {
     case 'my-turn':
       parts.push(t('threadStatus.tip.myTurn', { who }));
@@ -329,7 +332,7 @@ function ReactionChip({ emoji, accountIds, nameOf, myId, onToggle, status }: {
   myId: string | null;
   onToggle: (emoji: string, on: boolean) => void;
   /**
-   * 서버가 단 **상태 리액션** 칩이면 그 상태(`isStatusChip`). 보통 칩과 같은 모양·숫자로 그린다 — 모바일·웹과
+   * 서버가 단 **상태 리액션** 칩이면 그 상태(`isStatusChip`). 보통 칩과 같은 모양·숫자에 상태 낱말을 더해 그린다 — 모바일·웹과
    * 같게 보이려는 것이 이 모양의 이유다. 다른 셋:
    * - 누르면 보통 칩처럼 **내 리액션**을 달고 뗀다(designer, B1) — 사람이 끝남 ✅ 를 누르는 칩이 이것이다.
    *   내 행은 `source=user` 로 따로 저장되고, 상태 행은 사람이 못 지운다(서버 `status_kept`).
@@ -417,6 +420,7 @@ function ReactionChip({ emoji, accountIds, nameOf, myId, onToggle, status }: {
         onClick={() => onToggle(emoji, !mine)}
       >
         <span>{emoji}</span>
+        {status && <span data-testid="status-label">{t(statusLabelKey(status))}</span>}
         <span>{accountIds.length}</span>
       </button>
       {anchor && (

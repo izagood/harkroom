@@ -777,7 +777,7 @@ export function AgentMadeBadge({ secret }: { secret: Pick<SecretView, 'createdBy
   if (secret.valueSetByAgentId) {
     return (
       <span data-testid="secret-value-by-agent" title={t('secrets.valueByAgentTitle', { name: nameOf(secret.valueSetByAgentId) })}>
-        <Mark kind="attention">{t('secrets.valueByAgent')}</Mark>
+        <Tag wrap>{t('secrets.valueByAgent')}</Tag>
       </span>
     );
   }

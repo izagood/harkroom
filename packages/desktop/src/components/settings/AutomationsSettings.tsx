@@ -254,7 +254,7 @@ export function AutomationsSettings({ onOpenMessage }: {
 
   const openMessageLink = (messageId: string | null | undefined, label: string, testId: string) =>
     messageId && onOpenMessage ? (
-      <button type="button" data-testid={testId} className="text-accent hover:underline"
+      <button type="button" data-testid={testId} className="text-link hover:underline"
         onClick={() => onOpenMessage(messageId)}>{label}</button>
     ) : null;
 

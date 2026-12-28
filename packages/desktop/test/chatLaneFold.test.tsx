@@ -80,7 +80,7 @@ describe('작업 로그 접힌 줄 (CL-5 화면)', () => {
     ];
     render(<AgentExchange messages={rows} lane inThread />);
     const toggle = screen.getByTestId('agent-exchange-toggle');
-    expect(toggle.textContent).toContain('작업 로그 2줄');
+    expect(toggle.textContent).toContain('작업 기록 2줄');
     expect(toggle.textContent).not.toContain('주고받음');
     fireEvent.click(toggle);
     const list = screen.getAllByTestId('lane-log-row');

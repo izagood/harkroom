@@ -38,7 +38,7 @@ describe('상태 리액션 칩', () => {
     const chip = screen.getByTestId('reaction-💬');
     expect(chip.tagName).toBe('BUTTON');
     expect(chip.dataset.status).toBe('running');
-    expect(chip.textContent).toBe('💬1');
+    expect(chip.textContent).toBe('💬Working1');
     expect(screen.getByTestId('reaction-👍').dataset.status).toBeUndefined();
     // 칩은 하나뿐이다 — 따로 그리던 상태 칩은 없다.
     expect(screen.queryByTestId('status-reaction')).toBeNull();
@@ -109,7 +109,7 @@ describe('상태 리액션 칩', () => {
     seed({ statusReaction: st('done', '✅'), reactions: [{ emoji: '✅', accountIds: ['bot', 'u2'] }] });
     render(<Reactions message={root()} />);
     expect(screen.getByTestId('reaction-✅').dataset.status).toBe('done');
-    expect(screen.getByTestId('reaction-✅').textContent).toBe('✅2');
+    expect(screen.getByTestId('reaction-✅').textContent).toBe('✅Done2');
   });
 
   it('답글 행에는 상태를 붙이지 않는다', () => {
