@@ -8,7 +8,7 @@
  *   지문을 모르면 창 대신 회색 한 줄.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react';
 import { createHash } from 'node:crypto';
 import type { AgentView, OperatorView } from '@harkroom/shared';
 import { McpServersSection } from '../src/components/settings/McpServersSettings';
@@ -115,6 +115,20 @@ describe('연동 — 원격 operator 칸', () => {
     expect(screen.getByTestId('mcp-cell-slack-local').className.split(/\s+/)).toContain('bg-surface');
     // 칸으로 왔으면 줄은 칠하지 않는다 — 칸 강조가 줄 바탕에 묻히지 않게.
     expect(screen.getByTestId('mcp-server-slack').getAttribute('data-flash')).toBeNull();
+  });
+
+  it('로그인 중에 다른 기기가 오프라인이 되어 접혀도 이 맥 칸은 그대로 이어진다', async () => {
+    const slack = { name: 'slack', defined: true, source: 'operator' as const, transport: 'http' as const, oauth: true, auth: 'expired' as const };
+    const vm = (online: boolean) => op('op-vm', 'dev-vm-01', { online, status: { turns: { running: 0, max: null }, mcp: [slack], receivedAt: '' } });
+    const { c } = setup({ local: [slackLocal({ state: 'none' }, 'local-app-0002')], operators: [op('op-mac', 'mac'), vm(true)] });
+    render(<McpServersSection />);
+    await screen.findByTestId('mcp-cell-slack-op-vm');
+    const before = screen.getByTestId('mcp-server-local-slack');
+    c.operators.mockResolvedValue([op('op-mac', 'mac'), vm(false)]);
+    act(() => { useActiveStore.setState((s) => ({ operatorsRevision: s.operatorsRevision + 1 })); });
+    await waitFor(() => expect(screen.queryByTestId('mcp-cell-slack-op-vm')).toBeNull());
+    expect(screen.queryByTestId('mcp-cell-slack-local')).toBeNull();
+    expect(screen.getByTestId('mcp-server-local-slack')).toBe(before);
   });
 
   it('내가 주인인 원격 operator 만 칸이 된다 — 남의 것·거둔 것·이 맥은 원격 칸이 아니다', async () => {

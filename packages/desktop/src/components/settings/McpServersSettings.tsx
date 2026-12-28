@@ -501,7 +501,8 @@ export function McpServersSection() {
                       onChanged={reloadLocal} onError={setError} />
                   );
                   const lit = flash === row.name && flashOp === cell.key;
-                  return collapsed ? <div key={cell.key}>{body}</div> : (
+                  // 접힌 모양도 자식 자리(이름 칸, 본문)를 같게 둔다 — 다른 기기가 오프라인이 되어 접혀도 도는 로그인 확인이 끊기지 않는다.
+                  return collapsed ? <div key={cell.key}>{null}{body}</div> : (
                     <div key={cell.key} data-testid={`mcp-cell-${row.name}-${cell.key}`} data-flash={lit ? 'true' : undefined}
                       className={`grid grid-cols-1 gap-2 rounded-row border px-2.5 py-2 min-[900px]:grid-cols-[8.5rem_1fr] ${cell.local ? 'border-border' : 'border-dashed border-border'} ${lit ? 'bg-accent-surface' : cell.local ? 'bg-surface' : 'bg-transparent'}`}>
                       <span className="flex min-w-0 flex-col text-meta font-semibold text-fg">
