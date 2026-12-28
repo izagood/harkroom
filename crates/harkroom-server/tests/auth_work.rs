@@ -5279,12 +5279,57 @@ async fn a_failed_piece_that_may_be_stopped_is_not_followed() {
         );
     }
 
-    // 감사 줄로만 보는 멈춤.
-    for (name, elsewhere, ago, bare, want) in [
-        ("stopped after", false, "0 seconds", false, false),
-        ("stopped, place unknown", false, "0 seconds", true, false),
-        ("stopped before the call", false, "1 hour", false, true),
-        ("stopped in another thread", true, "0 seconds", false, true),
+    // 감사 줄로만 보는 멈춤 — 담당의 턴도, 넘긴 쪽의 턴도.
+    for (name, who, elsewhere, ago, bare, want) in [
+        ("stopped after", &second, false, "0 seconds", false, false),
+        (
+            "lead stopped after",
+            &x.bot,
+            false,
+            "0 seconds",
+            false,
+            false,
+        ),
+        (
+            "stopped, place unknown",
+            &second,
+            false,
+            "0 seconds",
+            true,
+            false,
+        ),
+        (
+            "stopped before the call",
+            &second,
+            false,
+            "1 hour",
+            false,
+            true,
+        ),
+        (
+            "lead stopped before the call",
+            &x.bot,
+            false,
+            "1 hour",
+            false,
+            true,
+        ),
+        (
+            "stopped in another thread",
+            &second,
+            true,
+            "0 seconds",
+            false,
+            true,
+        ),
+        (
+            "lead stopped in another thread",
+            &x.bot,
+            true,
+            "0 seconds",
+            false,
+            true,
+        ),
     ] {
         let (head, root, l, m, child, _) = x.failed().await;
         let thread = if elsewhere { &m } else { &head };
@@ -5308,7 +5353,7 @@ async fn a_failed_piece_that_may_be_stopped_is_not_followed() {
             x.end(&l).await;
             continue;
         }
-        x.stop_line(&second, detail, ago).await;
+        x.stop_line(who, detail, ago).await;
         let got = x.tell(&x.bot, &head, &head, &second).await;
         assert_eq!(
             got,
@@ -5337,6 +5382,99 @@ async fn a_failed_piece_that_may_be_stopped_is_not_followed() {
     let mut c = x.pool.acquire().await.unwrap();
     let s = wake_origin::delegation_news(&mut c, &x.bot.id, &d, &second.id, &news).await;
     assert_eq!(s.work(), None);
+}
+
+/// 일이 빈 채 도는 위임자의 턴을 사람이 멈추면 일에는 적히지 않는다 — 그래도 실패로 닫힌 위임의 소식은 그 일을 잇지 않는다.
+#[tokio::test]
+async fn news_after_the_leads_unmarked_turn_was_stopped_is_blank() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    for stopped in [false, true] {
+        let (head, root, l, m, _, _) = x.failed().await;
+        x.end(&l).await;
+        let l = x.resumed(&x.bot, &head).await;
+        x.run(
+            "update secret_turn_lease set auth_work_id = null where id = $1::uuid",
+            &[&l],
+        )
+        .await;
+        if stopped {
+            let left = x.stop(&x.bot, &head, &head).await;
+            assert!(left.is_some(), "the stop was marked on a work");
+            assert_eq!(x.canceled(&root).await, Some(false));
+            let detail = json!({ "channelId": x.ch, "threadRootId": head });
+            x.stop_line(&x.bot, detail, "0 seconds").await;
+        }
+        x.end(&l).await;
+        x.resumed(&second, &m).await;
+        let news = x.report(&second, &m, &x.ch, &head).await;
+        let mut c = x.pool.acquire().await.unwrap();
+        let d = x.delegation_of(&m).await;
+        let s = wake_origin::delegation_news(&mut c, &x.bot.id, &d, &second.id, &news).await;
+        assert_eq!(s.work().is_some(), !stopped, "stopped: {stopped}");
+    }
+}
+
+/// 같은 담당에게 두 사람의 일을 맡겼으면, 실패로 닫힌 위임에 실린 소식이 누구의 일인지 알 수 없다 — 비운다. 같은 사람의 다른 일은 막지 않는다.
+#[tokio::test]
+async fn news_of_a_failed_piece_is_not_lent_to_another_person() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let other = x.b.0.id.clone();
+    // (이름, 뒤 일을 B 가 시켰나, 앞 위임에 더할 문장, 이어지나)
+    for (name, by_b, sql, want) in [
+        ("same person", false, "", true),
+        ("another person", true, "", false),
+        (
+            "another person, closed by the lead",
+            true,
+            "update team_delegation_item set outcome = 'closed', closed_reason = 'delegator_close' where delegation_id = $1::uuid",
+            false,
+        ),
+        (
+            "same person, another owner",
+            false,
+            "update auth_work set assignee_owner_id = $2::uuid where delegation_id = $1::uuid",
+            false,
+        ),
+        (
+            "same person, owner unknown",
+            false,
+            "update auth_work set assignee_owner_id = null where delegation_id = $1::uuid",
+            false,
+        ),
+        (
+            "failed without a work",
+            false,
+            "delete from auth_work where delegation_id = $1::uuid",
+            false,
+        ),
+    ] {
+        let (head, _, l, first, _, _) = x.failed().await;
+        x.end(&l).await;
+        let (m, root, l) = x.started(if by_b { &x.b } else { &x.a }, Some(&head)).await;
+        let latest = x
+            .call(&x.bot, Some(&m), &x.ch, &head, "aw-second", "report")
+            .await;
+        x.end(&l).await;
+        x.fails(&second, &latest, &head).await;
+        if !sql.is_empty() {
+            let q = format!("with given as (select $2::uuid) {sql}");
+            sqlx::query(sqlx::AssertSqlSafe(q))
+                .bind(x.delegation_of(&first).await)
+                .bind(&other)
+                .execute(&x.pool)
+                .await
+                .unwrap();
+        }
+        // 앞 위임으로 돌던 턴의 보고가 가장 최근 위임에 실린다.
+        x.resumed(&second, &first).await;
+        let news = x.report(&second, &first, &x.ch, &head).await;
+        let mut c = x.pool.acquire().await.unwrap();
+        let d = x.delegation_of(&latest).await;
+        let s = wake_origin::delegation_news(&mut c, &x.bot.id, &d, &second.id, &news).await;
+        assert_eq!(s.work(), want.then_some(root.as_str()), "{name}");
+    }
 }
 
 /// 둘 사이의 가장 최근 위임이 실패로 닫힌 것일 때만 부름이 그 일을 잇는다. 다른 사람이 시킨 턴의 부름은 잇지 않는다.

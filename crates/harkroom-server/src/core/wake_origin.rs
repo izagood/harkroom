@@ -449,10 +449,26 @@ macro_rules! failed_by_delegate {
     };
 }
 
+/// 일 `$1`(별칭 `k` 의 칸)에서 뿌리까지 든 담당 소유자들 — 하나라도 모르거나 뿌리에 닿지 못하면 null.
+macro_rules! owners {
+    ($id:literal) => {
+        concat!(
+            "(with recursive o as (\
+               select c.id, c.parent_id, c.assignee_owner_id from auth_work c where c.id = ",
+            $id,
+            " union \
+               select p.id, p.parent_id, p.assignee_owner_id from o join auth_work p on p.id = o.parent_id) \
+             select case when bool_or(o.parent_id is null) and count(*) = count(o.assignee_owner_id) \
+                    then string_agg(distinct o.assignee_owner_id::text, ',') end from o)"
+        )
+    };
+}
+
 /// 담당 `$3` 의 소식 글 `$4` 가 위임 `$2` 에 실려 위임자 `$1` 을 깨울 때 돌아갈 일. 글쓴이가 그 담당이고 그 위임의 스레드에 선 글일 때만.
 /// 그 의무가 열려 있거나 보고된 채이거나 담당의 실패 글로 닫혔을 때만 — 멈췄거나 넘긴 쪽이 닫은 뒤의 소식은 비운다.
 /// 실패로 닫힌 것이면 `<돌아갈 일>:<담당의 일>:<스레드>` 로 답한다 — 부르는 쪽이 [`resumable`] 로 더 본다. 멈춤을 알리는 소식 글은 비운다.
-/// 소식은 (스레드, 담당)으로 실려 한 글이 여러 위임에 걸릴 수 있다 — 살아 있는 다른 위임의 일이 다르거나 비었으면 비운다.
+/// 소식은 (스레드, 담당)으로 실려 한 글이 여러 위임에 걸릴 수 있다 — 살아 있는 다른 위임의 일이 다르거나 비었으면 비운다. 실패로 닫힌
+/// 위임이면 결말과 상관없이 다른 위임도 본다: 시킨 사람이나 소유자들이 다르거나 모르는 일이 있으면, 또 실패한 것에 일이 없으면 비운다.
 pub const NEWS_WORK_SQL: &str = concat!(
     "select case when i.outcome = 'failed' then k.parent_id::text || ':' || k.id::text || ':' || d.thread_root_id::text \
             else k.parent_id::text end \
@@ -470,23 +486,14 @@ pub const NEWS_WORK_SQL: &str = concat!(
               join team_delegation_item oi on oi.delegation_id = o.id and oi.delegate_account_id = i.delegate_account_id \
               left join auth_work ok on ok.delegation_id = o.id and ok.assignee_account_id = oi.delegate_account_id \
              where o.lead_account_id = d.lead_account_id and o.thread_root_id = d.thread_root_id and o.id <> d.id \
-               and (oi.outcome is null or oi.outcome = 'reported') and ok.parent_id is distinct from k.parent_id)"
+               and (((oi.outcome is null or oi.outcome = 'reported') and ok.parent_id is distinct from k.parent_id) \
+                 or (i.outcome = 'failed' and (ok.id is not null or oi.outcome = 'failed') \
+                   and (ok.requester_account_id = k.requester_account_id and ",
+    owners!("ok.id"),
+    " = ",
+    owners!("k.id"),
+    ") is not true)))"
 );
-
-/// 일 `$1`(별칭 `k` 의 칸)에서 뿌리까지 든 담당 소유자들 — 하나라도 모르거나 뿌리에 닿지 못하면 null.
-macro_rules! owners {
-    ($id:literal) => {
-        concat!(
-            "(with recursive o as (\
-               select c.id, c.parent_id, c.assignee_owner_id from auth_work c where c.id = ",
-            $id,
-            " union \
-               select p.id, p.parent_id, p.assignee_owner_id from o join auth_work p on p.id = o.parent_id) \
-             select case when bool_or(o.parent_id is null) and count(*) = count(o.assignee_owner_id) \
-                    then string_agg(distinct o.assignee_owner_id::text, ',') end from o)"
-        )
-    };
-}
 
 /// 담당 일 `k`(그 위임의 담당 항목 `i`)가 새 위임으로 대체됐을 때 이어받은 일들 — 넘긴 쪽·담당·스레드가 같고, 대체와 같은 트랜잭션에서 섰으며
 /// (`created_at` = `closed_at`), 시킨 사람과 소유자들이 같은 것. 새 위임이 `report` 인지 `reply` 인지는 가리지 않는다.
@@ -640,10 +647,10 @@ pub const FAILED_PIECE_SQL: &str = concat!(
     failed_by_delegate!()
 );
 
-/// 위임 `$1` 을 건 뒤 그 스레드에서 담당 `$2` 의 턴을 멈춘 감사 줄이 있나 — 일과 위임에 적힌 취소에 더해 본다.
+/// 위임 `$1` 을 건 뒤 그 스레드에서 담당 `$2` 나 넘긴 쪽의 턴을 멈춘 감사 줄이 있나 — 일과 위임에 적힌 취소에 더해 본다.
 /// 누가 멈췄는지는 가리지 않고, 채널·스레드가 안 적힌 줄도 센다. 위임이 없으면 줄이 없다(모름).
-pub const DELEGATE_STOPPED_SQL: &str = "select (exists (select 1 from audit_log a \
-              where a.action = 'agent.turn.canceled' and a.target = $2 and a.at >= d.created_at \
+pub const PAIR_STOPPED_SQL: &str = "select (exists (select 1 from audit_log a \
+              where a.action = 'agent.turn.canceled' and a.target in ($2, d.lead_account_id::text) and a.at >= d.created_at \
                 and coalesce(a.detail->>'channelId', d.channel_id::text) = d.channel_id::text \
                 and coalesce(a.detail->>'threadRootId', d.thread_root_id::text) = d.thread_root_id::text))::text \
        from team_delegation d where d.id = $1::uuid";
@@ -1069,7 +1076,7 @@ pub async fn delegation_done(conn: &mut PgConnection, lead: &str, delegations: &
 }
 
 /// 담당의 실패 글로 닫힌 위임 `call` 의 일 `work` 를 이어도 되나 — 그 일이 살아 있고, 둘 사이에 나중에 맡긴 것 가운데 멈춘 것이 없고, 그 뒤
-/// 담당의 턴을 멈춘 기록도 없을 때만([`STOPPED_LATER_SQL`]·[`DELEGATE_STOPPED_SQL`]). 못 읽으면 거짓이다.
+/// 둘의 턴을 멈춘 기록도 없을 때만([`STOPPED_LATER_SQL`]·[`PAIR_STOPPED_SQL`]). 못 읽으면 거짓이다.
 async fn resumable(
     conn: &mut PgConnection,
     lead: &str,
@@ -1083,13 +1090,13 @@ async fn resumable(
     }
     let binds = [lead, delegate, thread, call];
     let later = read_unjitted(conn, "stopped later", STOPPED_LATER_SQL, &binds).await;
-    later.as_deref() == Some("false") && !delegate_stopped(conn, call, delegate).await
+    later.as_deref() == Some("false") && !pair_stopped(conn, call, delegate).await
 }
 
-/// [`DELEGATE_STOPPED_SQL`] — 못 읽으면 멈춘 것으로 본다.
-async fn delegate_stopped(conn: &mut PgConnection, call: &str, delegate: &str) -> bool {
+/// [`PAIR_STOPPED_SQL`] — 못 읽으면 멈춘 것으로 본다.
+async fn pair_stopped(conn: &mut PgConnection, call: &str, delegate: &str) -> bool {
     let binds = [call, delegate];
-    let v = read(conn, "delegate stopped", DELEGATE_STOPPED_SQL, &binds).await;
+    let v = read(conn, "pair stopped", PAIR_STOPPED_SQL, &binds).await;
     v.as_deref() != Some("false")
 }
 
@@ -1448,7 +1455,7 @@ async fn told_work(
     }
     let binds = [caller, agent, thread, call.as_str()];
     let stopped = read_unjitted(conn, "stopped later", STOPPED_LATER_SQL, &binds).await?;
-    if way == "failed" && delegate_stopped(conn, &call, agent).await {
+    if way == "failed" && pair_stopped(conn, &call, agent).await {
         return None;
     }
     (stopped == "false").then_some((work, way))
@@ -1460,7 +1467,7 @@ async fn told_work(
 /// - 불린 쪽이 부른 턴의 일 위쪽 담당이면 그 자기 일([`ABOVE_CALL_SQL`]) — 묶음이 같을 때만.
 /// - 위쪽에 없고, 부른 쪽이 이 스레드에서 맡긴 열린 위임이 있으면 그 담당의 일([`open_piece`]) — 시킨 사람과 소유자들이 같을 때만. 처음 시킨
 ///   스레드는 달라도 된다.
-/// - 열린 위임이 없고 둘 사이의 가장 최근 위임이 담당의 실패 글로 닫혔으면 그 담당의 일([`FAILED_PIECE_SQL`]) — 위와 같은 조건에, 그 뒤 담당의
+/// - 열린 위임이 없고 둘 사이의 가장 최근 위임이 담당의 실패 글로 닫혔으면 그 담당의 일([`FAILED_PIECE_SQL`]) — 위와 같은 조건에, 그 뒤 둘의
 ///   턴을 멈춘 기록이 없을 때만.
 /// - 두 일이 모두 살아 있고, 그 위임보다 나중에 둘 사이에 맡긴 것 가운데 멈춘 것이 없을 때만([`STOPPED_LATER_SQL`]).
 ///
