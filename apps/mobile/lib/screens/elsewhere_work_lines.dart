@@ -80,24 +80,26 @@ class _ElsewhereWorkLinesState extends State<ElsewhereWorkLines> {
     ];
     final shown = _all || rows.length <= ElsewhereWorkLines.shown ? rows : rows.sublist(0, ElsewhereWorkLines.shown);
     return ConstrainedBox(
-      // 다 펴도 대화를 밀어내지 않는다 — 넘치면 이 안에서 굴린다.
+      // 다 펴도 대화를 밀어내지 않는다 — 넘치면 줄만 이 안에서 굴리고, 접는 단추는 늘 보인다.
       constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.3),
-      child: SingleChildScrollView(
-        child: Column(
-          key: const Key('elsewhere-work'),
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            ...shown,
-            if (rows.length > ElsewhereWorkLines.shown)
-              TextButton(
-                key: const Key('elsewhere-more'),
-                onPressed: () => setState(() => _all = !_all),
-                style: TextButton.styleFrom(minimumSize: const Size.fromHeight(HarkroomSize.row), foregroundColor: k.fgMuted),
-                child: Text(_all ? t.elsewhereLess : t.elsewhereMore('${rows.length - shown.length}')),
-              ),
-          ],
-        ),
+      child: Column(
+        key: const Key('elsewhere-work'),
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Flexible(
+            child: SingleChildScrollView(
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: shown),
+            ),
+          ),
+          if (rows.length > ElsewhereWorkLines.shown)
+            TextButton(
+              key: const Key('elsewhere-more'),
+              onPressed: () => setState(() => _all = !_all),
+              style: TextButton.styleFrom(minimumSize: const Size.fromHeight(HarkroomSize.row), foregroundColor: k.fgMuted),
+              child: Text(_all ? t.elsewhereLess : t.elsewhereMore('${rows.length - shown.length}')),
+            ),
+        ],
       ),
     );
   }

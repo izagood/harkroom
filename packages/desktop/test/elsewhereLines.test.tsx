@@ -85,11 +85,14 @@ describe('다른 스레드에서 하는 일', () => {
     expect(lines()[1]).toContain('머지됨, 새 버전을 확인하는 중');
   });
 
-  it('넷부터는 셋만 보이고 나머지를 편다', () => {
+  it('넷부터는 셋만 보이고, 편 뒤에는 같은 단추로 다시 접는다', () => {
     show({ turns: [turn, turn], waits: [pr('queue')], elsewhere: true });
     expect(lines()).toHaveLength(3);
     fireEvent.click(screen.getByTestId('thread-elsewhere-more'));
     expect(lines()).toHaveLength(4);
+    expect(screen.getByTestId('thread-elsewhere-more').textContent).toBe('접기');
+    fireEvent.click(screen.getByTestId('thread-elsewhere-more'));
+    expect(lines()).toHaveLength(3);
   });
 
   it('모르는 갈래와 칸이 빠진 줄은 버리고, 아무것도 없으면 서지 않는다', () => {

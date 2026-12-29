@@ -895,6 +895,11 @@ export class ApiClient {
     return this.req<unknown>('GET', `/threads/${encodeURIComponent(rootId)}/progress`);
   }
 
+  /** 채널의 스레드마다 다른 스레드에 남은 일의 상태 하나(`{ threads: { 머리 id: 상태 } }`). 꺼져 있거나 이 길이 없는 서버는 404 다. */
+  async channelElsewhere(channelId: string): Promise<unknown> {
+    return this.req<unknown>('GET', `/channels/${encodeURIComponent(channelId)}/progress`);
+  }
+
   /**
    * 이 스레드의 안 끝난 작업 나무(B1). 읽기 권한이 없는 서버는 이 길이 없다(404) —
    * 부르는 쪽이 그것을 「작업 기록이 꺼져 있음」으로 가른다. 칸은 서랍(`lib/threadWork`)이 골라 읽는다.

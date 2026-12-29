@@ -63,7 +63,8 @@ import { stampLabel } from '../lib/day';
 import { isIdle, threadProgress, type ThreadTurn } from '../lib/threadProgress';
 import { useThreadRead, useThreadTurns } from '../lib/threadTurns';
 import { threadTitle, useAgentWakes } from '../lib/agentTurns';
-import { elsewhereState as stateOfElsewhere, readElsewhereWork, type ElsewhereState } from '../lib/elsewhereWork';
+import { ELSEWHERE_FACT, ElsewhereStatesContext } from '../lib/elsewhereStates';
+import { elsewhereState as stateOfElsewhere, readElsewhereWork } from '../lib/elsewhereWork';
 import { flattenWork, threadWorkItems, type WorkRow } from '../lib/threadWork';
 import { ThreadWorkDrawer } from './ThreadWorkDrawer';
 import { WorkCostSection } from './WorkCostSection';
@@ -72,7 +73,6 @@ import { tokenLabel } from '../lib/workCost';
 
 // 빈 재료는 같은 배열을 돌려쓴다 — 그릴 때마다 새 배열이면 서랍의 줄을 매번 다시 고른다.
 const NO_WORK: WorkRow[] = [];
-const ELSEWHERE_FACT: Record<ElsewhereState, MessageKey> = { stuck: 'elsewhere.stuck', working: 'elsewhere.working', waiting: 'elsewhere.waiting' };
 const NO_TURNS: ThreadTurn[] = [];
 const NO_WAKES: AgentWakeView[] = [];
 
@@ -272,6 +272,8 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   const elsewhereRead = useThreadRead(canAsk ? askElsewhere : null, threadRootId ?? '');
   const elsewhere = elsewhereRead.kind === 'known' ? elsewhereRead.value : null;
   const elsewhereState = elsewhere === null ? null : stateOfElsewhere(elsewhere);
+  // 머리 글의 상태 칩도 머리와 같은 말을 한다.
+  const elsewhereStates = useMemo(() => (threadRootId && elsewhereState ? { [threadRootId]: elsewhereState } : {}), [threadRootId, elsewhereState]);
   const workRead = useThreadRead(canAsk ? askWork : null, threadRootId ?? '');
   const workRows = workRead.kind === 'known' ? workRead.value : NO_WORK;
   const now = Date.now();
@@ -833,6 +835,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         {/* 지난 목적 확인 줄은 맨 끝에 접는다 — 앞 두 묶음이 낸 자리는 건드리지 않는다(`lib/loopWake`). */}
         {/* 내가 누른 에이전트 그림의 누름 줄은 그 카드가 이 스레드에 보이면 감춘다 — 카드 안 ✓ 가 대신한다(선택지 A안 #6). */}
         {/* 같은 실행 자격 넘김 줄은 마지막 하나만 남긴다(「×N」) — 이웃하지 않아도 묶는다(`lib/credFailoverFold`). */}
+        <ElsewhereStatesContext.Provider value={elsewhereStates}>
         {foldCredFailovers(foldLoopWakes(versionFold.slots), credFoldOpen, highlightedId).map((slot) => {
           // 옛/새 경계 줄은 경계 글이 든 자리 **바로 앞에** 한 번(시안 s350 ③, `lib/laneBoundary`).
           const rows: readonly MessageRow[] = slot.kind === 'credFold' || slot.kind === 'message'
@@ -891,6 +894,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
           </Fragment>
           );
         })}
+        </ElsewhereStatesContext.Provider>
         {/* 답글이 하나도 없는 스레드 — 머리 하나만 서 있으면 "열렸다"가 아니라 "빈 화면"으로
             읽힌다. 머리는 목록에 포함되므로 길이 1 이 곧 '답글 없음'이다. */}
         {loading && <div className="px-5 py-3"><LoadingState testId="thread-loading" label={t('thread.loading')} shape="messages" /></div>}

@@ -104,11 +104,26 @@ void main() {
     await tester.pump();
     expect(find.textContaining(RegExp('^app #7 머지를 기다리는 중')), findsOneWidget);
     // 편 뒤에는 같은 자리에서 다시 접는다.
-    await tester.ensureVisible(find.text(ko.elsewhereLess));
     await tester.tap(find.text(ko.elsewhereLess));
     await tester.pump();
     expect(find.textContaining('app #7'), findsNothing);
     expect(find.text(ko.elsewhereMore('2')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('줄이 많아 넘쳐도 접는 단추는 굴리지 않고 보이고 눌린다', (tester) async {
+    await open(tester, _Server()
+      ..progress = {'turns': <Object>[], 'waits': [for (var n = 1; n <= 12; n++) _pr('merge', number: n)], 'elsewhere': false});
+    await tester.tap(find.byKey(const Key('elsewhere-more')));
+    await tester.pump();
+    final box = tester.getRect(find.byKey(const Key('elsewhere-work')));
+    final less = tester.getRect(find.byKey(const Key('elsewhere-more')));
+    expect(box.height, lessThanOrEqualTo(600 * 0.3));
+    expect(less.bottom, lessThanOrEqualTo(box.bottom));
+    expect(tester.getTopLeft(find.textContaining('app #1 ')).dy, greaterThanOrEqualTo(box.top));
+    await tester.tap(find.text(ko.elsewhereLess));
+    await tester.pump();
+    expect(find.text(ko.elsewhereMore('10')), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 
