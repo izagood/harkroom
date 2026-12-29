@@ -235,6 +235,65 @@ async fn a_number_can_be_added_after_the_post() {
     assert_eq!(inner(&bad)["error"]["code"], "bad_request");
 }
 
+/// 작업 칸의 글·진행 줄·일을 넘기기 전의 글·머지보다 훨씬 앞선 글은 알린 글이 아니다 — 적을 때도, 적힌 뒤에 다시 볼 때도.
+#[tokio::test]
+async fn only_an_answer_people_can_read_counts() {
+    let Some(t) = T::new("on").await else { return };
+    let d = t.hand(&t.lead.id, &t.worker.id, None).await;
+    run(
+        &t.pool,
+        "update team_delegation set created_at = now() - interval '3 hours'",
+        &[],
+    )
+    .await;
+    let (post, _) = t.post(&t.lead, &t.origin, &[]).await;
+    let n = t.merged(&d, 7, "feat/a").await;
+    let back =
+        "update message set lane = 'human', kind = 'user', created_at = now() where id = $1::uuid";
+    for bad in [
+        "update message set lane = 'work' where id = $1::uuid",
+        "update message set kind = 'progress' where id = $1::uuid",
+        "update message set kind = 'wake' where id = $1::uuid",
+        "update message set created_at = now() - interval '4 hours' where id = $1::uuid",
+        "update message set created_at = now() - interval '31 minutes' where id = $1::uuid",
+    ] {
+        run(&t.pool, bad, &[&post]).await;
+        assert_eq!(t.tell(&post, &n).await, json!({ "told": [] }), "{bad}");
+        run(&t.pool, back, &[&post]).await;
+        assert_eq!(t.tell(&post, &n).await, json!({ "told": [n] }), "{bad}");
+        assert!(t.seen(&t.lead, &t.origin.1).await.is_empty(), "{bad}");
+        run(&t.pool, bad, &[&post]).await;
+        assert_eq!(
+            t.seen(&t.lead, &t.origin.1).await,
+            std::slice::from_ref(&n),
+            "{bad}"
+        );
+        run(
+            &t.pool,
+            "update report_news set told_message_id = null, told_at = null where id = $1::uuid",
+            &[&n],
+        )
+        .await;
+        run(&t.pool, back, &[&post]).await;
+    }
+    // 서버가 머지를 늦게 알아챈 만큼은 봐준다. 보고 소식에는 이 시간이 없다.
+    run(
+        &t.pool,
+        "update message set created_at = now() - interval '20 minutes' where id = $1::uuid",
+        &[&post],
+    )
+    .await;
+    assert_eq!(t.tell(&post, &n).await, json!({ "told": [n] }));
+    run(
+        &t.pool,
+        "update message set created_at = now() - interval '2 hours' where id = $1::uuid",
+        &[&post],
+    )
+    .await;
+    let r = t.news(&d, "reported", &t.worker.id).await;
+    assert_eq!(t.tell(&post, &r).await, json!({ "told": [r] }));
+}
+
 /// 다시 넘긴 일의 소식은 맨 처음 넘긴 에이전트도 보고 알릴 수 있다. 그 아래 일의 보고는 끝 소식이 아니다.
 #[tokio::test]
 async fn news_of_a_passed_on_job_reaches_the_first_lead() {
