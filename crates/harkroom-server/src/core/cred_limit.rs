@@ -85,6 +85,7 @@ pub const LIMIT_REPORT_PRIVILEGES: &[(&str, &str)] = &[
     ("secret_turn_lease.operator_id", "SELECT"),
     ("secret_turn_lease.credential_id", "SELECT"),
     ("exec_credential", "SELECT"),
+    ("credential_presence", "SELECT"),
 ];
 
 /// 알림이 세울 수 있는 표지의 가장 긴 길이 — 표의 검사(`until <= noted_at + 25h`)보다 짧다.
@@ -95,9 +96,10 @@ pub fn quota_until(now_ms: i64, until_ms: i64) -> Option<i64> {
     (until_ms > now_ms).then(|| until_ms.min(now_ms.saturating_add(QUOTA_MAX_MS)))
 }
 
-/// 그 임대(`$1`)가 **실제로 받은** 자격 줄 — 풀 줄이고 그 임대의 기기 것일 때만. 줄 id 는 서버가 임대에서 읽는다
+/// 그 임대(`$1`)가 **실제로 받은** 자격 줄 — 풀 줄이고 그 임대의 기기에 그 풀이 있을 때만(`credential_presence`). 풀 줄 하나를 여러
+/// 기기가 같이 쓰므로 줄의 `operator_id`(첫 기기)로 가리지 않는다. 줄 id 는 서버가 임대에서 읽는다
 /// (부르는 쪽은 줄을 고르지 못한다). 키·로컬 줄, 자격이 안 적힌 임대는 줄이 없다.
-const LEASE_POOL_ROW: &str = "from secret_turn_lease l          join exec_credential c on c.id = l.credential_id         where l.id = $1::uuid and c.kind = 'pool' and c.operator_id = l.operator_id";
+const LEASE_POOL_ROW: &str = "from secret_turn_lease l          join exec_credential c on c.id = l.credential_id         where l.id = $1::uuid and c.kind = 'pool'           and exists (select 1 from credential_presence p where p.credential_id = c.id and p.operator_id = l.operator_id)";
 
 /// H12-A — 그 임대(`$1`)가 실제로 받은 **로컬** 줄: 기기 없는 로컬(옛 로컬, 여러 기기·에이전트가 같이 쓰는 줄 하나)이거나
 /// 그 임대 기기의 기기 로그인 줄일 때만. 표지는 늘 **임대의 기기**(`l.operator_id`)로 적는다 — 공유 줄이라도 다른 기기의 로컬은
@@ -216,11 +218,13 @@ mod tests {
     #[test]
     fn quota_mark_names_its_row_from_the_lease_only() {
         let sql = mark_quota_sql();
-        // 줄은 임대에서 읽는다 — 묶는 값은 임대와 때 둘뿐이고, 풀 줄·그 기기 것만이다.
+        // 줄은 임대에서 읽는다 — 풀 줄이고 그 임대의 기기에 그 풀이 있을 때만이다(줄에 적힌 첫 기기로 가리지 않는다).
         assert!(sql.contains("join exec_credential c on c.id = l.credential_id"));
-        assert!(
-            sql.contains("l.id = $1::uuid and c.kind = 'pool' and c.operator_id = l.operator_id")
-        );
+        assert!(sql.contains("l.id = $1::uuid and c.kind = 'pool'"));
+        assert!(sql.contains(
+            "from credential_presence p where p.credential_id = c.id and p.operator_id = l.operator_id"
+        ));
+        assert!(!sql.contains("c.operator_id"));
         // 러너가 쓴 풀 이름은 대조만 한다 — 줄을 고르는 조건(`l.credential_id`)은 그대로다.
         assert!(sql.contains("and c.pool_name = $3 and to_timestamp("));
         assert!(!sql.contains("$4"));

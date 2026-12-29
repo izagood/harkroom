@@ -138,7 +138,7 @@ pub struct TierRow {
     pub tier: i16,
     /// 이 기기에 살아 있는 있음 줄(풀·기기 로그인) · 기기에 맞는 부여(키) · 기기 없는 로컬은 참.
     pub here: bool,
-    /// 살아 있는 기기 어디든 한도 표지 없이 있음(풀·기기 로그인) · 키는 부여 있음 ∧ 키 상한 없음.
+    /// 살아 있는 기기 어디든 한도 표지 없이 있음(기기 로그인, 풀은 그 에이전트가 돌 수 있는 기기만) · 키는 부여 있음 ∧ 키 상한 없음.
     pub anywhere: bool,
     /// 이 기기에서 살아 있는 한도 표지.
     pub limited_here: Option<Limit>,
@@ -430,8 +430,11 @@ pub fn event(
 ///   (켜지면 [`super::work_claim::multi_sql`] 로 `ASSIGNED_HERE` 한 조각만 빠진다 — [`load_with_devices`]).
 ///   배정 ∪ 허용 표로 넓게 보면 「허용 표에만 있는 기기에 h」가 anywhere=참을 만들어, 아무도 못 잡는데 다음 단계로 안 넘긴다.
 ///
-/// 기기 로그인 줄은 `c.operator_id`, 풀 줄은 있음 줄의 `p.operator_id`, 기기를 적은 키 부여는 `sg.operator_id` 가 `h_ops` 안에
-/// 있어야 한다. 키(기기 안 적은 부여)·기기 없는 로컬은 `h_agent`.
+/// - `run_ops`: `h_ops` 가운데 그 에이전트를 잡을 수 있는 기기(`h_agent` 와 같은 조건)와 이 턴의 기기(`$3`). `null` 이면 가리지 않음.
+///
+/// 기기 로그인 줄은 `c.operator_id`, 기기를 적은 키 부여는 `sg.operator_id` 가 `h_ops` 안에 있어야 한다. 풀 줄은 있음 줄의
+/// `p.operator_id` 가 `run_ops` 안에 있어야 한다 — 풀 하나를 여러 기기가 같이 쓰므로, 그 에이전트가 못 도는 기기에 남은 풀을 세면
+/// 아무도 못 쓰는 줄을 기다리며 다음 단계로 안 넘어간다. 키(기기 안 적은 부여)·기기 없는 로컬은 `h_agent`.
 ///
 /// 한도 표지(L1, [`super::exec_line_status::limit_hits`]): 키는 어느 기기 표지든 걸린다. 기기 없는 로컬(공유 줄)은
 /// **이 턴의 기기(`$3`) 표지만** 걸린다(H12-A) — 그 줄은 기기마다 다른 로그인이라 한 기기의 한도로 다른 기기·에이전트의
@@ -482,7 +485,7 @@ macro_rules! tier_body {
                    else exists (select 1 from credential_presence p join live o on o.id = p.operator_id \
                      where p.credential_id = c.id and o.owner_account_id = c.owner_account_id \
                        and coalesce(p.usable, 1) > 0 \
-                       and (a.h_ops is null or p.operator_id = any (a.h_ops)) \
+                       and (a.run_ops is null or p.operator_id = any (a.run_ops)) \
                        and not exists (select 1 from exec_credential_limit lm \
                          where lm.credential_id = c.id and lm.until > now() \
                            and (lm.operator_id is null or lm.operator_id = p.operator_id))) \
@@ -517,7 +520,7 @@ pub const TIER_SQL: &str = concat!(
           where o.revoked_at is null and o.last_seen_at > now() - make_interval(secs => 120) \
        ), a as ( \
          select coalesce((select g.harness from agent_config g where g.account_id = $1::uuid), 'claude-code') as harness, \
-                true as h_here, null::uuid[] as h_ops, true as h_agent, true as in_set, null::text as last_harness \
+                true as h_here, null::uuid[] as h_ops, null::uuid[] as run_ops, true as h_agent, true as in_set, null::text as last_harness \
        ) ",
     tier_body!("cross join a")
 );
@@ -546,6 +549,12 @@ pub const TIER_SQL_MULTI: &str = concat!(
        ), inst as ( \
          select o.id, o.owner_account_id, oc.body -> 'harnesses' as hs \
            from live o left join operator_capability oc on oc.operator_id = o.id \
+       ), runs as ( \
+         select i.id from inst i \
+           join agent_operator_allow al on al.agent_id = $1::uuid and al.operator_id = i.id \
+          where exists (select 1 from agent_assignment aa where aa.agent_id = al.agent_id and aa.operator_id = al.operator_id) \
+            and not exists (select 1 from agent_config g where g.account_id = $1::uuid \
+              and g.credential_scope = 'personal' and g.owner_account_id is distinct from i.owner_account_id) \
        ) ",
     tier_body!(
         "cross join lateral ( \
@@ -554,12 +563,11 @@ pub const TIER_SQL_MULTI: &str = concat!(
                    and (i.hs -> lh.harness ->> 'installed' = 'true' or (i.hs is null and lh.harness = d.harness))) as h_here, \
                 array(select i.id from inst i \
                    where i.hs -> lh.harness ->> 'installed' = 'true' or (i.hs is null and lh.harness = d.harness)) as h_ops, \
-                exists (select 1 from inst i \
-                     join agent_operator_allow al on al.agent_id = $1::uuid and al.operator_id = i.id \
+                array(select i.id from inst i \
                    where (i.hs -> lh.harness ->> 'installed' = 'true' or (i.hs is null and lh.harness = d.harness)) \
-                     and exists (select 1 from agent_assignment aa where aa.agent_id = al.agent_id and aa.operator_id = al.operator_id) \
-                     and not exists (select 1 from agent_config g where g.account_id = $1::uuid \
-                       and g.credential_scope = 'personal' and g.owner_account_id is distinct from i.owner_account_id)) as h_agent, \
+                     and (i.id = $3::uuid or i.id in (select r.id from runs r))) as run_ops, \
+                exists (select 1 from inst i join runs r on r.id = i.id \
+                   where i.hs -> lh.harness ->> 'installed' = 'true' or (i.hs is null and lh.harness = d.harness)) as h_agent, \
                 (exists (select 1 from agent_harness ah where ah.agent_id = $1::uuid and ah.harness = lh.harness) \
                    or (not d.has_set and lh.harness = d.harness)) as in_set, \
                 d.last_harness \
@@ -1917,6 +1925,10 @@ mod tests {
         assert!(!wide.contains(ASSIGNED_HERE));
         assert!(wide.contains("from agent_assignment aa where aa.agent_id = al.agent_id)"));
         assert!(!TIER_SQL.contains(ASSIGNED_HERE), "단일 판은 그대로");
+        // 풀의 「어디서든」은 그 에이전트가 돌 수 있는 기기만 센다. 단일 판은 허용 표를 안 읽는다.
+        assert!(TIER_SQL_MULTI.contains("p.operator_id = any (a.run_ops)"));
+        assert!(TIER_SQL.contains("null::uuid[] as run_ops"));
+        assert!(!TIER_SQL.contains("agent_operator_allow"));
         // 몸통(select … from agent_exec_credential … join exec_credential)은 두 판이 같다.
         let body = |q: &str| {
             let a = q.find(") select").unwrap();
