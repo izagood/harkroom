@@ -119,6 +119,8 @@ pub enum NoLeaseWhy {
     CallTooOld,
     /// 이 러너가 받았는데 오퍼레이터가 찾지 못한다.
     Lost,
+    /// 이 러너가 받은 허가가 만료됐고 새로 받지 못했다.
+    Expired,
     /// 모른다 — 다른 까닭의 거절, 옛 서버, 서버에 안 닿음.
     Unknown,
 }
@@ -127,6 +129,8 @@ pub enum NoLeaseWhy {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FailBody {
     LeaseLost,
+    /// 재시도하는 사이 실행 허가가 만료됐고 새로 받지 못했다.
+    LeaseExpired,
     /// 이 기기에서 쓸 자격 단계를 긴 상한까지 받지 못했다.
     TierWaitCap,
     Quota {
@@ -323,10 +327,20 @@ pub fn lease_gate(
             "턴 임대를 {}분 동안 다시 받지 못했다(409 lease_used) — 돌리지 않고 실패로 알린다",
             crate::mention_scheduler::LEASE_WAIT_MAX_MS / 60_000
         ));
+        let expired = deps.no_lease_why() == NoLeaseWhy::Expired;
         let notice = FailNotice {
-            body: FailBody::LeaseLost,
+            body: if expired {
+                FailBody::LeaseExpired
+            } else {
+                FailBody::LeaseLost
+            },
             retryable: true,
-            what: "이 부름의 실행 허가를 다시 받지 못했다".into(),
+            what: if expired {
+                "실행 허가가 만료됐고 새로 받지 못했다"
+            } else {
+                "이 부름의 실행 허가를 다시 받지 못했다"
+            }
+            .into(),
             reason: Some(
                 "비밀·API 연결·머지를 쓸 수 없는 턴이라 시작하지 않았다 — 다시 부르면 새 허가로 돈다"
                     .into(),
@@ -493,6 +507,11 @@ pub fn settle(
                 NoLeaseWhy::Lost => (
                     "실행 허가가 없어 턴을 띄우지 않았다",
                     "앞서 받은 허가를 이 기기의 오퍼레이터에서 찾지 못했다 — 다시 부르면 새 허가로 뜬다",
+                    crate::fail_text::NO_LEASE_CODE,
+                ),
+                NoLeaseWhy::Expired => (
+                    "실행 허가가 만료됐고 새로 받지 못했다",
+                    "재시도하는 사이 허가 시간이 지났고 서버가 새 허가를 주지 않았다 — 다시 부르면 새 허가를 청한다",
                     crate::fail_text::NO_LEASE_CODE,
                 ),
                 NoLeaseWhy::Unknown => (
