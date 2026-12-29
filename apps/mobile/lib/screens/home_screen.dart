@@ -465,7 +465,8 @@ class AgentsScreen extends StatelessWidget {
               ),
             for (final x in app.agentActivity)
               ListTile(
-                key: Key('agent-run-${x.agentAccountId}-${x.channelId}-${x.threadRootId ?? ''}'),
+                // 같은 스레드에서 두 일이 돌 수 있다 — key 가 겹치면 앞 줄이 빠질 때 목록 전체가 사라진다.
+                key: Key('agent-run-${x.agentAccountId}-${x.channelId}-${x.threadRootId ?? ''}-${x.startedAt?.toIso8601String() ?? ''}'),
                 dense: true,
                 leading: HarkroomAvatar(id: x.agentAccountId, name: app.displayNameOf(x.agentAccountId), size: 28),
                 title: Text(app.displayNameOf(x.agentAccountId)),
@@ -483,7 +484,7 @@ class AgentsScreen extends StatelessWidget {
             if (app.agentWakes.isNotEmpty) head(t.agentsWaiting, 'agents-waiting'),
             for (final w in app.agentWakes)
               ListTile(
-                key: Key('agent-wake-${w.agentAccountId}-${w.threadRootId}'),
+                key: Key('agent-wake-${w.id}'),
                 dense: true,
                 leading: HarkroomAvatar(id: w.agentAccountId, name: app.displayNameOf(w.agentAccountId), size: 28),
                 title: Text(app.displayNameOf(w.agentAccountId)),
