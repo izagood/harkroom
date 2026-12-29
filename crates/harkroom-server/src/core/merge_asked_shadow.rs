@@ -41,7 +41,7 @@ pub struct AskedFacts {
 
 /// 뿌리 `$1` 의 스레드에서 그 뿌리를 시킨 사람이 시킨 일들이 `$2` 저장소의 `$3` 브랜치에 `$4` head 를 올렸나 / 다른 head 만 올렸나 /
 /// 그 묶음 밖의 일이 같은 head 를 올렸나 /
-/// 그 묶음 밖의 일이 그 브랜치에 무엇이든 올렸나. 계획 단계 담당으로 깬 턴이 올린 것은 앞의 둘로 세지 않는다.
+/// 그 묶음 밖의 일이 그 브랜치에 무엇이든 올렸나. 계획 단계 담당으로 깬 턴이 올린 것은(깨움이 나중에 취소됐어도) 앞의 둘로 세지 않는다.
 const PUSHED_SQL: &str = "select \
         coalesce(bool_or(p.ours and not p.step and p.head_sha = $4), false), \
         coalesce(bool_or(p.ours and not p.step and p.head_sha <> $4), false), \
@@ -49,7 +49,7 @@ const PUSHED_SQL: &str = "select \
         coalesce(bool_or(not p.ours), false) \
        from (select w.head_sha, coalesce(w.requester_account_id = r.requester_account_id and w.root_thread_id = r.thread_root_id, false) as ours, \
                     exists (select 1 from secret_turn_lease l join wake k on k.account_id = l.agent_id and k.message_id = l.cause_message_id \
-                             where l.id = w.lease_id and k.origin = 'ask_step' and k.state <> 'canceled') as step \
+                             where l.id = w.lease_id and k.origin = 'ask_step') as step \
                from auth_work r join work_push w on w.scope = $2 and w.branch = $3 where r.id = $1::uuid) p";
 
 /// 뿌리 `$1` 의 스레드에서 같은 사람이 시킨, 멈추지 않은 일들의 글 — 고치거나 지운 글은 뺀다.

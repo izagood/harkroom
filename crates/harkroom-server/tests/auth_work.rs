@@ -7133,6 +7133,16 @@ async fn a_merge_is_also_recorded_as_asked_work() {
     x.end(&l5).await;
     let (m6, _, l6) = x.started(&x.a, Some(&h3)).await;
     assert_eq!(ask(&l6, &m6, at.0, at.1).await["closed"], "not_ours");
+    let state = async |to: &str| {
+        x.run(
+            "update wake set state = $2 where message_id = $1::uuid and origin = 'ask_step'",
+            &[&h3, to],
+        )
+        .await;
+    };
+    state("canceled").await;
+    assert_eq!(ask(&l6, &m6, at.0, at.1).await["closed"], "not_ours");
+    state("delivered").await;
     step(&h3, "human_post").await;
     assert_eq!(ask(&l6, &m6, at.0, at.1).await["closed"], Value::Null);
 }
@@ -13567,6 +13577,40 @@ async fn an_answer_returns_the_assignee_to_the_piece_it_already_has() {
             x.end(&l).await;
         }
         assert_eq!(x.step_wakes(&s, &x.a.0).await, work, "{reported}");
+    }
+}
+
+/// 위임 → 멈춤 → 카드 → 답: 카드가 서기 전에 멈췄어도 그 위임의 일을 잇지 않는다.
+#[tokio::test]
+async fn a_stop_between_the_piece_and_the_card_leaves_the_assignee_blank() {
+    let Some(x) = world().await else { return };
+    for case in ["none", "assignee", "by_delegator", "lead"] {
+        let s = x.step_card().await;
+        let piece = x
+            .hand(&x.bot, &s.head, &s.head, &s.second, "s1", "report")
+            .await;
+        let work = x.stamped(&piece, &s.second, "team_delegated").await;
+        assert!(work.is_some());
+        let mut at = json!({ "channelId": x.ch, "threadRootId": s.head });
+        if case == "by_delegator" {
+            at["via"] = json!("delegator");
+        }
+        let who = if case == "lead" { &x.bot } else { &s.second };
+        if case != "none" {
+            x.person_stop_line(who, at, "0 seconds").await;
+        }
+        x.answer(&s.card, &x.a.0.id).await;
+        let card = x.ask(&s.head, &s.head).await;
+        assert_ne!(card, s.card);
+        x.link(&s.head, &[("s1", &s.second, &card)]).await;
+        x.answer(&card, &x.a.0.id).await;
+        let (want, why) = match case {
+            "none" => (work, ""),
+            _ => (None, "piece_stopped"),
+        };
+        let got = x.step_wake(&card, &s.second, &x.a.0).await;
+        assert_eq!(got, want, "{case}");
+        assert_eq!(x.step_why(&card, "answer").await, why, "{case}");
     }
 }
 
