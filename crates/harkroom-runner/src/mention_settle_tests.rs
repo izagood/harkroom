@@ -96,7 +96,7 @@ fn rate_limit_waits_with_one_progress_line_and_keeps_the_real_failure_notice() {
     let (mut l, _) = started(&[9]);
     let mut d = Fake::default();
     for tried in 1..=40 {
-        d.now = u64::from(tried) * 1_000_000;
+        d.now = u64::from(tried) * 1_000;
         let end = TurnEnd::Other {
             err_text: "API Error: Request rejected (429) · RPM limit reached".into(),
             rate_limited: true,
@@ -112,6 +112,58 @@ fn rate_limit_waits_with_one_progress_line_and_keeps_the_real_failure_notice() {
     settle(&mut l, &mut d, 9, 41, other("boom"), false, false);
     settle(&mut l, &mut d, 9, 42, other("boom"), false, false);
     assert_eq!(d.fails.len(), 1);
+}
+
+fn busy() -> TurnEnd {
+    TurnEnd::Other {
+        err_text: "API Error: Request rejected (429)".into(),
+        rate_limited: true,
+    }
+}
+
+/// 429 로 몇 분을 쥐었으면 서버의 예약에 넘기고 접는다 — 서버가 받은 뒤에만 읽음·임대 놓기. 받지 않으면 둘 다 하지 않고 계속한다.
+#[test]
+fn a_long_rate_limit_is_handed_to_the_server_and_only_then_let_go() {
+    let (mut l, _) = started(&[8, 9]);
+    let mut d = Fake::default();
+    l.began(9, 1_000);
+    d.now = 1_000 + RATE_LIMIT_FOLD_MS - 1;
+    settle(&mut l, &mut d, 9, 1, busy(), false, true);
+    assert!(d.fails.is_empty());
+    assert_eq!(d.waits.len(), 1);
+
+    d.now = 1_000 + RATE_LIMIT_FOLD_MS;
+    d.fail_err = true;
+    settle(&mut l, &mut d, 9, 2, busy(), false, true);
+    assert_eq!(d.fails[0].code, Some("rate_limited"));
+    assert!(d.read.is_empty());
+    assert_eq!(d.lease_released, 0);
+    assert!(l.attempt(9).unwrap().not_before > d.now);
+
+    d.fail_err = false;
+    settle(&mut l, &mut d, 9, 3, busy(), false, true);
+    assert_eq!(d.fails.len(), 2);
+    assert_eq!(d.read, vec![vec![8, 9]]);
+    assert_eq!(d.lease_released, 1);
+    assert!(l.attempt(9).is_none());
+    // 다음 부름은 처음부터 다시 잰다.
+    assert_eq!(l.began(9, 5), 5);
+}
+
+/// 오래 일하다 429 로 끝난 턴은 첫 429 에서 넘긴다. 다른 까닭의 실패는 넘기지 않는다.
+#[test]
+fn a_turn_that_ran_long_hands_over_at_its_first_rate_limit() {
+    let (mut l, _) = started(&[9]);
+    let mut d = Fake::default();
+    l.began(9, 0);
+    d.now = 60 * 60_000;
+    settle(&mut l, &mut d, 9, 1, other("boom"), false, false);
+    assert_eq!(d.fails[0].code, None);
+    assert!(d.read.is_empty());
+    settle(&mut l, &mut d, 9, 2, busy(), false, true);
+    assert_eq!(d.fails[1].code, Some("rate_limited"));
+    assert!(d.waits.is_empty());
+    assert_eq!(d.read, vec![vec![9]]);
 }
 
 #[test]
