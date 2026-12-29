@@ -16,6 +16,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::chat_approval_several::{Several, read_several};
+
 pub const CHAT_APPROVAL_MAX_CARDS: usize = 5;
 
 /// JS `\s` 집합(WhiteSpace + LineTerminator). 문자 클래스 **안**에 끼워 쓴다.
@@ -43,7 +45,7 @@ fn utf16_len(s: &str) -> usize {
 }
 
 /// `\s` → JS 공백 클래스, `\S` → 그 부정으로 바꿔 짓는다(패턴 안의 `\s`·`\S` 는 클래스 밖에서만 쓴다).
-fn re(p: &str) -> Regex {
+pub(super) fn re(p: &str) -> Regex {
     let p = p
         .replace(r"\s", &format!("[{WS}]"))
         .replace(r"\S", &format!("[^{WS}]"));
@@ -99,7 +101,7 @@ static QUESTION_KO: LazyLock<Regex> = LazyLock::new(|| {
 });
 static TAIL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!("[{WS}.!~…ㅎㅋ👍]+$")).expect("tail"));
-const KO_END: &str = r"\s*(?:해|했어|했음|했다|했습니다|할게|합니다|한다|함|하자|하세요|해\s*(?:줘|주세요|줄게)|시켜(?:\s*줘)?|부탁(?:해|합니다|드립니다|드려)?)(?:요)?";
+pub(super) const KO_END: &str = r"\s*(?:해|했어|했음|했다|했습니다|할게|합니다|한다|함|하자|하세요|해\s*(?:줘|주세요|줄게)|시켜(?:\s*줘)?|부탁(?:해|합니다|드립니다|드려)?)(?:요)?";
 /// `(?:승인|허락)(?:KO_END)?$` 를 그 자리에서 앞붙임으로 본다(앞 글자 거르기는 손으로).
 static FINAL_GRANT_AT: LazyLock<Regex> =
     LazyLock::new(|| re(&format!(r"^(?:승인|허락)(?:{KO_END})?$")));
@@ -198,16 +200,22 @@ static JOINED: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// 문장의 맨 앞.
 static SENTENCE_START: LazyLock<Regex> = LazyLock::new(|| re(r"(?:^|[^0-9][.!…\n])\s*$"));
+/// 건너뛴 카드 말고 다른 것을 가리키는 말.
+static OTHER_CARDS: LazyLock<Regex> = LazyLock::new(|| {
+    re(&format!(
+        r"나머지|다른|딴|남은|남는|다음|(?:^|{NW})(?:rest|others?|remaining|next)(?:$|{NW})"
+    ))
+});
 /// 「카드는 생략하고」가 어느 카드를 가리킨 말이 아니라 묻지 말라는 말인가 — 문장 맨 앞에서 꾸미는 말 없이 쓴 때뿐이다.
 fn skips_any_card(before: &str, said: &str, rest: &str) -> bool {
     SENTENCE_START.is_match(before)
         && !said.split(is_js_ws).any(|w| w == "this")
-        && !rest.contains("나머지")
+        && !OTHER_CARDS.is_match(rest)
 }
-/// 카드 여러 장 가운데 어느 것만이라는 말.
+/// 링크한 것 가운데 어느 것만이라는 말. 링크에 카드 아닌 글이 섞여 정할 카드가 하나일 때도 본다.
 static ONE_OF_CARDS: LazyLock<Regex> = LazyLock::new(|| {
     re(&format!(
-        r"(?:하나|(?:한|1)\s*(?:개|건|장)|것|거|건|카드|명령어?|요청|작업|쪽|번째|(?:^|{NW})pr)\s*(?:{ONLY}|에\s*한(?:해|하|정)|한정)|(?:^|{NW})(?:only|just)\s+(?:this|that|one|the)(?:$|{NW})|(?:^|{NW})(?:this|that|one)\s+(?:[a-z]+\s+)?only(?:$|{NW})"
+        r"(?:하나|(?:한|1)\s*(?:개|건|장)|것|거|건|카드|명령어?|요청|작업|쪽|번째|(?:^|{NW})pr)\s*(?:{ONLY}|에\s*한(?:해|하|정)|한정)|(?:^|{NW})(?:only|just)\s+(?:this|that|one|the)(?:$|{NW})|(?:^|{NW})(?:this|that|one)\s+(?:[a-z]+\s+)?only(?:$|{NW})|놔\s*(?:두|둬|둔)|냅\s*두|됐고|대신|무시하고|(?:번째|중)\s*(?:하나|거|것|카드|승인|허락|머지|진행)|(?:^|{NW})(?:instead|ignor(?:e|ing))(?:$|{NW})"
     ))
 });
 /// 글이 카드 말고 따로 가리킨 것.
@@ -245,19 +253,93 @@ fn says_partial(rest: &str, refs: Refs) -> bool {
     });
     let s = PLAIN.replace_all(&s, " ");
     let s = JUST_READ_IT.replace_all(&s, "${1} read ${2}");
-    PARTIAL.is_match(&s) || refs.links > 1 && ONE_OF_CARDS.is_match(&s)
+    PARTIAL.is_match(&s) || refs.links > 1 && ONE_OF_CARDS.is_match(&CI_WORD.replace_all(&s, " "))
 }
 
 /// 대상을 좁히는 말과 그 뒤에 끼는 말 — 「커밋만」·「커밋만 하고」·「커밋에 한해 일단」. `$1` 은 조사 「만」이다.
-const NARROWING: &str = r"(?:(만)(?:은|큼은|이라도|이?요)?|에\s*한(?:해서?|하여|정해서?|정하여)|(?:으로|로)?\s*한정(?:해서?|하여|하고|으로)?|(?:으로|로)\s*제한(?:해서?|하여|하고)?)(?:\s*(?:하게|하도록|(?:할\s*)?수\s*있(?:게|도록)|가능하(?:게|도록)|되게|되도록|(?:허용)?\s*(?:하고|하는\s*(?:걸로|것으로|거로|조건으로))|허용))?[\s.,;:!~…]*(?:(?:좀|일단|우선|먼저|바로|그냥|다|빨리|얼른|지금|모두|전부)[\s,]*){0,2}";
+const NARROWING: &str = r"(?:(만)(?:은|큼은|이라도|이?요)?|에\s*한(?:해서?|하여|정해서?|정하여)|(?:으로|로)?\s*한정(?:해서?|하여|하고|으로)?|(?:으로|로)\s*제한(?:해서?|하여|하고)?)(?:\s*(?:(?:할\s*|하는\s*)?수\s*있(?:게|도록)|가능하?(?:게|도록)?|(?:허용|허가|실행)?\s*(?:하|되)(?:게|도록|고|는\s*(?:걸로|것으로|거로|조건으로|쪽으로|식으로))|(?:허용|허가)?\s*(?:해(?:서|도|줘|주고|요)?|돼(?:서|요)?|되면|하면)|허용|허가|으?로)){0,2}[\s.,;:!~…]*(?:(?:좀|일단|우선|먼저|바로|그냥|다|빨리|얼른|지금|모두|전부)[\s,]*){0,2}";
 /// 승인하는 말 바로 앞에서 대상을 좁히는 말 — 「커밋만 승인」·「커밋에 한해 승인」·「commits only, approve」.
 static ONLY_BEFORE_GRANT: LazyLock<Regex> = LazyLock::new(|| {
     re(&format!(
-        r"{NARROWING}(?:승인|허락|머지|진행|approve)|(?:^|{NW})only\s*[.,;:!]+\s*approve"
+        r"{NARROWING}(?:승인|허락|머지|진행|approve)|(?:^|{NW})only\s*[.,;:!]*\s*(?:승인|허락|머지|진행|approve\s*(?:$|[^a-z\s]))|(?:^|{NW})only\s*[.,;:!]+\s*approve"
     ))
 });
+/// 영어로 앞에서 대상을 좁히는 말 — 「only push, approve」·「just 커밋 승인」. `$1` 이 앞 낱말, `$2` 가 only·just, `$3` 이 대상이다.
+static ONLY_FIRST: LazyLock<Regex> = LazyLock::new(|| {
+    re(&format!(
+        r"(?:^|{NW})(?:([a-z]+)\s+)?(only|just|solely|exclusively|strictly)\s+([^.;:!…\n]+?)[\s.,;:!…]*(?:승인|허락|머지|진행|(?:and\s+)?approve)"
+    ))
+});
+/// 대상이 때이거나 횟수인 말.
+static TIME_EN: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^(?:for\s+)?(?:now|today|once|one\s*(?:-\s*)?time|(?:a|an|one|[0-9]+)\s+(?:minutes?|hours?|days?)|(?:a|one)\s+(?:day|week))$",
+    )
+});
+/// 허락의 대상이 아니라 이미 한 일이나 살펴본 느낌을 말하는 말.
+static REMARK: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^(?:an?|to|do|go|did|done|ran|saw|got|looked|checked|reviewed|tested|finished|verified|confirmed|noticed|wanted|fyi|because|minor|small|cosmetic|nits?|typos?|read\s+(?:it|this|that|them|through|over))(?:$|[\s,])|(?:looks?|seems?|lgtm|good|fine)(?:$|[\s,])|했|봤|됐",
+    )
+});
+/// 앞 낱말이 이러면 「only」·「just」는 말하는 이나 사실을 꾸민다 — 「i just checked」·「it is just docs」.
+const NOT_ONLY_AFTER: [&str; 21] = [
+    "i", "ive", "we", "weve", "it", "its", "this", "thats", "that", "is", "are", "was", "were",
+    "has", "have", "the", "lets", "theres", "there", "not", "if",
+];
+
+enum Only {
+    No,
+    Merge,
+    Other,
+}
+/// 영어로 앞에서 좁힌 말 하나가 무엇을 좁혔는가.
+fn only_first(c: &regex::Captures<'_>) -> Only {
+    if c.get(1)
+        .is_some_and(|w| NOT_ONLY_AFTER.contains(&w.as_str()))
+    {
+        return Only::No;
+    }
+    let target = js_trim(&c[3]).trim_end_matches([',', ' ']);
+    if target == "approve" || target.starts_with("approve ") || REMARK.is_match(target) {
+        return Only::No;
+    }
+    if TIME_EN.is_match(target) {
+        return Only::No;
+    }
+    if MERGE_WHOLE.is_match(target) {
+        return Only::Merge;
+    }
+    let bare = target.strip_suffix('만').unwrap_or(target);
+    let whole = |r: &Regex| r.find(bare).is_some_and(|m| m.start() == 0);
+    let this = if bare.is_ascii() {
+        THIS_EN.is_match(bare)
+    } else {
+        whole(&THIS_CARD_END)
+    };
+    let named = [format!("{bare}만"), format!("only {bare}")]
+        .iter()
+        .any(|p| says_once(p) || SCOPE_WORDS.iter().any(|w| p.contains(w)));
+    if this && named || whole(&TIME_END) {
+        Only::No
+    } else {
+        Only::Other
+    }
+}
+/// 「this command」·「for this mandate」처럼 가리키는 말뿐인 대상.
+static THIS_EN: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^(?:(?:for|in|on)\s+)?(?:this|that)(?:\s+[a-z]+)?(?:\s+(?:command|request|card|pr|time|turn|run))?$",
+    )
+});
+static MERGE_WHOLE: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^(?:(?:the|a)\s+)?(?:머지|merges?|merging)$"));
 /// 좁히는 말이 잇달아 온 꼴의 앞쪽 — 「커밋만 이번만 승인」의 「커밋만」.
-static ONLY_AT_END: LazyLock<Regex> = LazyLock::new(|| re(&format!("{NARROWING}$")));
+static ONLY_AT_END: LazyLock<Regex> =
+    LazyLock::new(|| re(&format!(r"{NARROWING}$|(?:^|{NW})only[\s.,;:!]*$")));
+/// 「볼만해」처럼 「만하다」가 붙는 말(앞붙임 글의 끝) — 「만」은 조사가 아니다.
+static WORTH_END: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(?:^|[^가-힣])(?:볼|쓸|할|갈|믿을|먹을|들을|봐줄|받을|참을|그럴듯할)$"));
 /// 「이 명령」처럼 카드가 청한 것을 가리키는 말(앞붙임 글의 끝). `$1` 이 대상의 첫 낱말이다.
 static THIS_CARD_END: LazyLock<Regex> = LazyLock::new(|| {
     const NOUN: &str =
@@ -269,7 +351,7 @@ static THIS_CARD_END: LazyLock<Regex> = LazyLock::new(|| {
 /// 때나 횟수를 가리키는 말(앞붙임 글의 끝).
 static TIME_END: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"(?:^|[^가-힣a-z0-9])(?:[이요]번에?|지금|오늘(?:\s*하루)?|하루|이틀|사흘|하나|일\s*회|(?:한|1)\s*(?:번|회|턴|차례|개|건)|(?:[0-9]+|한|두|세|몇)\s*(?:분|시간)|[0-9]+\s*일|일주일|today)(?:\s*동안)?$",
+        r"(?:^|[^가-힣a-z0-9])(?:[이요]번에?|지금|오늘(?:\s*하루)?|하루|이틀|사흘|하나|일\s*회|once|one[\s-]*time|(?:한|1)\s*(?:번|회|턴|차례|개|건)|(?:[0-9]+|한|두|세|몇)\s*(?:분|시간)|[0-9]+\s*일|일주일|today)(?:\s*동안)?$",
     )
 });
 /// 하루하루 세는 한 번만([`ONCE_WORD`])보다 길어 오래 가는 허락의 기간을 그대로 담는 말.
@@ -330,6 +412,15 @@ fn narrows_target(body: &str) -> (bool, bool) {
             break;
         }
     }
+    let mut from = 0;
+    while let Some(c) = ONLY_FIRST.captures_at(&s, from) {
+        match only_first(&c) {
+            Only::Other => other = true,
+            Only::Merge => merge = true,
+            Only::No => {}
+        }
+        from = c.get(2).expect("only or just").end();
+    }
     (other, merge)
 }
 
@@ -355,7 +446,8 @@ fn narrowed_by(raw: &str, c: &regex::Captures<'_>) -> Narrowed {
         .iter()
         .chain(MORE_NOUNS.iter())
         .any(|n| target.ends_with(n));
-    if attached && target.ends_with(['지', '다']) && !named {
+    let worth = c[0].starts_with("만해") && WORTH_END.is_match(target);
+    if attached && (target.ends_with(['지', '다']) && !named || worth) {
         return Narrowed::No;
     }
     let marker = if c[0].contains("only") {
@@ -560,6 +652,18 @@ pub struct ChatApprovalParse {
     pub partial: bool,
     /// 머지만 허락한다는 말이 있다 — 머지 카드에서는 카드가 청한 그대로고, 다른 카드에서는 일부만이다.
     pub merge_only: bool,
+    /// 링크한 메시지가 여러 개일 때, 그 카드들을 모두 가리킨 글인가.
+    several: Several,
+}
+impl ChatApprovalParse {
+    /// 이 글로 카드 여러 장을 함께 정한다 — 모두 가리킨 글이 아니면 하나도 정하지 않는다.
+    pub fn for_several(&mut self) {
+        match self.several {
+            Several::Unclear => self.partial = true,
+            Several::Merges => self.merge_only = true,
+            Several::All => {}
+        }
+    }
 }
 
 struct ChatBody {
@@ -569,6 +673,21 @@ struct ChatBody {
 
 /// TS `readChatBody` — 인용·코드를 지우고, 카드 링크를 뽑고(마크다운 링크 먼저), 멘션·주소를 지운 뒤 소문자로. 2,000자 넘으면 None.
 fn read_chat_body(body: &str) -> Option<ChatBody> {
+    read_marked(body, " ")
+}
+
+/// 카드 링크가 있던 자리.
+pub(super) const CARD_MARK: char = '\u{1}';
+/// [`read_chat_body`] 와 같되 링크 자리에 [`CARD_MARK`] 를 남긴 글. 코드나 주소가 있으면 지운 말이 있으므로 None.
+pub(super) fn marked_text(body: &str) -> Option<String> {
+    if body.contains('`') || URL.is_match(body) {
+        return None;
+    }
+    let b = read_marked(body, "\u{1}")?;
+    Some(MARKS.replace_all(&b.rest, "").replace('_', " "))
+}
+
+fn read_marked(body: &str, mark: &str) -> Option<ChatBody> {
     if utf16_len(body) > 2000 {
         return None;
     }
@@ -578,7 +697,7 @@ fn read_chat_body(body: &str) -> Option<ChatBody> {
     let mut ids = Vec::new();
     let mut take = |caps: &regex::Captures<'_>| {
         ids.push(caps[1].to_lowercase());
-        " ".to_string()
+        mark.to_string()
     };
     let s = MD_MESSAGE_LINK.replace_all(&s, &mut take).into_owned();
     let s = MESSAGE_LINK.replace_all(&s, &mut take).into_owned();
@@ -696,6 +815,7 @@ pub fn parse_chat_approval(body: &str) -> Option<ChatApprovalParse> {
         };
     }
     Some(ChatApprovalParse {
+        several: read_several(body, card_ids.len()),
         card_ids,
         action: if approve {
             Some(ChatAction::Approve)
@@ -1213,6 +1333,36 @@ mod tests {
             "푸시 생략으로 승인",
             "푸시는 패스 승인",
             "푸시 막아두고 승인",
+            "커밋만 되는 걸로 승인",
+            "커밋만 할 수 있게 하고 승인",
+            "커밋만 가능하도록 하고 승인",
+            "커밋만 허용해서 승인",
+            "커밋만 허용하는 걸로 하고 승인",
+            "커밋만으로 승인",
+            "커밋만 해 승인",
+            "파일만 해 승인",
+            "커밋만 해 이번만 승인",
+            "커밋만 해줘 이번 한 번만 승인",
+            "커밋만 하고 이 채널에서만 승인",
+            "카드는 건너뛰고 다른 거 승인",
+            "카드는 건너뛰고 남은 거 승인",
+            "카드는 생략하고 다음 거 승인",
+            "skip the card, the rest approve",
+            "only push, approve",
+            "just push, approve",
+            "ok, only push, approve",
+            "you can just push, approve",
+            "just the push, approve",
+            "only commit and push, approve",
+            "only push this time, approve",
+            "only in this repo, approve",
+            "it is only docs, only push, approve",
+            "only 커밋 승인",
+            "just 커밋 승인",
+            "커밋 only 승인",
+            "커밋 only 이번만 승인",
+            "commit only approve",
+            "commit only, this time only, approve",
             // 뜻이 갈리는 말은 정하지 않는다.
             "확인만 하고 승인",
             "로그만 보고 승인",
@@ -1323,6 +1473,32 @@ mod tests {
             "i just read the log, approve",
             "ran without issues, approve",
             "exception handling looks good, approve",
+            "이번만 되는 걸로 승인",
+            "이 채널만 되게 하고 승인",
+            "이번만으로 승인",
+            "볼만해 승인",
+            "쓸만해 승인",
+            "just approve",
+            "ok just approve it",
+            "only approve this",
+            "just once, approve",
+            "only today, approve",
+            "only for today, approve",
+            "only this command, approve",
+            "this command only approve",
+            "this time only approve",
+            "one time only, approve",
+            "only this channel, approve",
+            "just for this mandate, approve",
+            "only 이번만 승인",
+            "only 이 명령 승인",
+            "i just checked it, approve",
+            "just checked the diff, approve",
+            "just looked, approve",
+            "it is just docs, approve",
+            "the only change is docs, approve",
+            "only minor nits, approve",
+            "just do it, approve",
         ] {
             if partial(s) {
                 wrong.push(s);
@@ -1333,11 +1509,17 @@ mod tests {
     /// `{a}`·`{b}` 는 카드 링크다.
     #[test]
     fn partial_words_with_links() {
-        let partial = |s: &str| {
+        let read = |s: &str| {
             let link = |c| format!("harkroom://message/0b1c2d3e-0000-4000-8000-00000000000{c}");
             let s = s.replace("{a}", &link('a')).replace("{b}", &link('b'));
-            parse_chat_approval(&s).unwrap().partial
+            let s = s.replace("{c}", &link('c'));
+            let mut p = parse_chat_approval(&s).unwrap();
+            if p.card_ids.len() > 1 {
+                p.for_several();
+            }
+            (p.partial, p.merge_only)
         };
+        let partial = |s: &str| read(s).0;
         let mut wrong = Vec::new();
         for s in [
             "{a} 카드는 건너뛰고 {b} 승인해",
@@ -1356,6 +1538,31 @@ mod tests {
             "{a} {b} 두 번째 것만 승인",
             "{a} {b}만 승인",
             "{a} {b} only this one, approve",
+            "{a}는 놔두고 {b} 승인",
+            "{a}는 됐고 {b} 승인",
+            "{a}는 무시하고 {b} 승인",
+            "{a} 대신 {b} 승인",
+            "{a} {b} 두 번째 승인",
+            "{a} {b} 둘 중 하나 승인",
+            "{a} {b} 첫 번째 거 승인",
+            "{a} {b} 2번 승인",
+            "{a} {b} 위에 거 승인",
+            "{a} {b} 이거 승인",
+            "{a}는 {b} 승인",
+            "{a} 또는 {b} 승인",
+            "{a} 봤어 {b} 승인",
+            "{a} 승인 {b}",
+            "~~{a}~~ {b} 승인",
+            "{a} {b} 푸시 승인",
+            "{a} {b} 나머지 다 승인",
+            "{a} {b} {c} 둘 다 승인",
+            "{a} {b} {c} 두 개 승인",
+            "{a} {b} 세 개 승인",
+            "{a} ci 무시하고 {b} 승인",
+            "ci 무시하고 {a} 승인, {b} 승인",
+            "{a} {b} `배포` 승인",
+            "{a} instead of {b} approve",
+            "{a} {b} the second one, approve",
         ] {
             if !partial(s) {
                 wrong.push(s);
@@ -1368,6 +1575,44 @@ mod tests {
             "{a} {b} 이번만 승인",
             "{a} {b} 이번 한 번만 승인",
             "{a} {b} 이 채널만 승인",
+            "{a} {b} 이 채널에서만 승인",
+            "{a} {b} 이 위임장 동안 승인",
+            "{a} {b} 이번 턴만 승인",
+            "{a} {b} 30분만 허락",
+            "{a} {b} 7일 승인",
+            "{a} {b} 모두 승인",
+            "{a} {b} 전부 허락해",
+            "{a} {b} 다 승인해줘",
+            "{a} {b} 둘다승인",
+            "{a} {b} 두 개 다 승인",
+            "{a} {b} 2장 모두 승인",
+            "{a} {b} 두 카드 모두 승인",
+            "{a} {b} 이거 둘 다 승인",
+            "{a} {b} 이 카드들 승인",
+            "{a} {b} {c} 셋 다 승인",
+            "{a} {b} 둘 다 이번만 승인",
+            "{a} {b} 확인했어. 둘 다 승인합니다!",
+            "네 {a} {b} 승인",
+            "{a} {b} 그냥 승인",
+            "승인 {a} {b}",
+            "{a} {b} 이대로 승인",
+            "{a} {b} 문제없네 승인",
+            "{a} {b} 순서대로 승인",
+            "{a} {b} looks good, approve",
+            "{a}랑 {b} 승인",
+            "{a}와 {b}를 승인",
+            "{a} 그리고 {b}도 승인",
+            "{a} 승인, {b} 승인",
+            "{a} 승인하고 {b}도 승인",
+            "- {a}\n- {b}\n승인",
+            "1. {a}\n2. {b}\n둘 다 승인",
+            "[A 카드]({a}), [B 카드]({b}) 승인",
+            "{a} {b} ci 무시하고 승인",
+            "{a} {b} 승인 ㅎㅎ",
+            "{a} {b} approve",
+            "{a} and {b} approve both",
+            "{a} {b} both, approve",
+            "{a} {b} just once, approve",
             "{a} 이것만 승인",
             "{a}만 승인",
             "{a} {a}만 승인",
@@ -1380,6 +1625,12 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:?}");
+        for s in ["{a} {b} 머지해", "{a} {b} 머지 승인", "{a} {b} 머지만 승인"] {
+            assert_eq!(read(s), (false, true), "{s}");
+        }
+        for s in ["{a} {b} 둘 다 머지해", "{a} {b} 승인", "{a} 머지해"] {
+            assert_eq!(read(s), (false, false), "{s}");
+        }
     }
     #[test]
     fn merge_only_words() {
@@ -1392,6 +1643,13 @@ mod tests {
         }
         for s in ["머지해", "승인", "이 머지만 승인"] {
             assert_eq!(read(s), (false, false), "{s}");
+        }
+        for s in [
+            "only merge, approve",
+            "just the merge, approve",
+            "merge only approve",
+        ] {
+            assert_eq!(read(s), (false, true), "{s}");
         }
         assert_eq!(read("나머지만 승인"), (true, false));
         assert!(read("테스트는 빼고 머지만 승인").0);
