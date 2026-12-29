@@ -151,7 +151,7 @@ static PARTIAL: LazyLock<Regex> = LazyLock::new(|| {
         format!(
             r"빼\s*(?:고|곤|면|자|세요|시고|줘|주|라|야|요|두고|놓고|서|기로|되|도록|[.,;:!~…]|승인|허락|$)|빼\s|빼는\s*(?:걸로|것으로|거로|조건|쪽|방향|식)|빼[둔둘]|뺀|뺄[게께]|[은는]\s*[뺄뺐]|제외|(?:^|[^가-힣]|[^해의과야대소예제국시]|[가-힣]시)외(?:에는|엔|에(?:$|[^도])|는|의)|(?:^|[{WS}이])외(?:$|[{WS}.,]|승인|허락)|예외로?\s*(?:하고|두고|치고)|[은는]\s*예외(?:야|이고|고|입니다|예요|다|$|[{WS}]*[.,])"
         ),
-        r"[은는]\s*(?:일단\s*)?(?:막고|남기고|남겨\s*두고)|(?:생략|스킵)\s*(?:하고|하되|하면|하는|하자|해|한|할|[.,;:!~…]|승인|허락|머지|진행|$)|건너(?:뛰(?:고|면|되|어|자|는|기)|뛴|뛸|뜀)|패스\s*(?:하고|하되|할게)|막고\s*(?:[^\s있]|$)|막(?:되|은\s*채)|(?:^|[\s을를은는])제하고|(?:쓰기|쓰는|수정|변경|삭제)\S*\s*(?:막고|제한하고)|일부(?:분)?\s*(?:만|승인|허락)|(?:절반|반)만\s*(?:승인|허락)".to_string(),
+        r"[은는]\s*(?:일단\s*)?(?:막고|남기고|남겨\s*두고)|생략으로\s*(?:하고|승인|허락|머지|진행|[.,]|$)|[은는]\s*패스\s*(?:승인|허락|머지|진행)|막아\s*(?:두고|놓고|둔)|(?:생략|스킵)\s*(?:하고|하되|하면|하는|하자|해|한|할|[.,;:!~…]|승인|허락|머지|진행|$)|건너(?:뛰(?:고|면|되|어|자|는|기)|뛴|뛸|뜀)|패스\s*(?:하고|하되|할게)|막고\s*(?:[^\s있]|$)|막(?:되|은\s*채)|(?:^|[\s을를은는])제하고|(?:쓰기|쓰는|수정|변경|삭제)\S*\s*(?:막고|제한하고)|일부(?:분)?\s*(?:만|승인|허락)|(?:절반|반)만\s*(?:승인|허락)".to_string(),
         format!(
             r"(?:^|{NW})(?:except|exclud(?:e|es|ing)|without|minus|(?:other|rather)\s+than|(?:apart|aside)\s+from|(?:all|everything|anything)\s+but|(?:all|everything|anything)\s+(?:else\s+)?besides|exception\s+of|skip(?:ping)?|omit(?:s|ted|ting)?|excluded|leav(?:e|ing)\s+(?:[a-z]+\s+){{0,3}}out)(?:$|{NW})"
         ),
@@ -185,24 +185,57 @@ static CODE_ONLY: LazyLock<Regex> =
 static CLOSE_PAREN: LazyLock<Regex> = LazyLock::new(|| re(r"[)\]）](\s*[가-힣])"));
 /// 묻거나 살피는 일을 건너뛰라는 말 — 허락의 범위를 말하지 않는다. 다른 일과 함께 건너뛰라는 말([`JOINED`])이면 지우지 않는다.
 static SKIP_ASKING: LazyLock<Regex> = LazyLock::new(|| {
-    const ASKING: &str = "(?:확인|검토|리뷰|설명|질문|카드|문서)";
+    const ASKING: &str = r"(?:확인|검토|리뷰|설명|질문|카드|문서)(?:\s*(?:단계|과정|절차)|\s*(?:하는|받는)\s*(?:것|거|건|걸|일))?";
     re(&format!(
-        r"{ASKING}(?:\s*(?:이?랑|와|과|및|/|·)\s*{ASKING})*[은는을를도]?\s*(?:일단\s*)?(?:생략|스킵|건너뛰|패스)|(?:^|{NW})skip(?:ping)?\s+(?:the\s+|this\s+|any\s+)?(?:reviews?|checks?|confirmations?|questions?|cards?|docs?)\s*(?:$|[.,;:!]*\s*(?:and\s+)?(?:approve|승인|허락|머지|진행))"
+        r"{ASKING}(?:\s*(?:이?랑|이?나|와|과|및|또는|혹은|[/·+])\s*{ASKING})*[은는을를도]?\s*(?:일단\s*)?(?:생략|스킵|건너뛰|패스)|(?:^|{NW})skip(?:ping)?\s+(?:the\s+|this\s+|any\s+)?(?:reviews?|checks?|confirmations?|questions?|cards?|docs?)\s*(?:$|[.,;:!]*\s*(?:and\s+)?(?:approve|승인|허락|머지|진행))"
     ))
 });
+/// 다른 일에 이어 붙인 말(앞붙임 글의 끝). 사이에 꾸미는 낱말 하나까지 본다 — 「배포랑 결과 확인은 생략」.
 static JOINED: LazyLock<Regex> = LazyLock::new(|| {
     re(&format!(
-        r"(?:랑|와|(?:^|[^결효성경통])과|및|[/·,]|(?:^|{NW})and)\s*$"
+        r"(?:랑|와|나|(?:^|[^결효성경통])과|및|또는|혹은|[/·,+&]|(?:^|{NW})(?:and|or))\s*(?:\S+\s+)?$"
     ))
 });
+/// 문장의 맨 앞.
+static SENTENCE_START: LazyLock<Regex> = LazyLock::new(|| re(r"(?:^|[^0-9][.!…\n])\s*$"));
+/// 「카드는 생략하고」가 어느 카드를 가리킨 말이 아니라 묻지 말라는 말인가 — 문장 맨 앞에서 꾸미는 말 없이 쓴 때뿐이다.
+fn skips_any_card(before: &str, said: &str, rest: &str) -> bool {
+    SENTENCE_START.is_match(before)
+        && !said.split(is_js_ws).any(|w| w == "this")
+        && !rest.contains("나머지")
+}
+/// 카드 여러 장 가운데 어느 것만이라는 말.
+static ONE_OF_CARDS: LazyLock<Regex> = LazyLock::new(|| {
+    re(&format!(
+        r"(?:하나|(?:한|1)\s*(?:개|건|장)|것|거|건|카드|명령어?|요청|작업|쪽|번째|(?:^|{NW})pr)\s*(?:{ONLY}|에\s*한(?:해|하|정)|한정)|(?:^|{NW})(?:only|just)\s+(?:this|that|one|the)(?:$|{NW})|(?:^|{NW})(?:this|that|one)\s+(?:[a-z]+\s+)?only(?:$|{NW})"
+    ))
+});
+/// 글이 카드 말고 따로 가리킨 것.
+#[derive(Clone, Copy)]
+struct Refs {
+    /// 링크한 카드 수(같은 것은 한 번).
+    links: usize,
+    /// 다듬으며 지운 코드나 주소가 있다.
+    erased: bool,
+}
 
-/// 일부만 허락한다는 말이 있는가. `rest` 는 [`read_chat_body`] 가 다듬은 글이다.
-fn says_partial(rest: &str) -> bool {
+/// 일부만 허락한다는 말이 있는가. `rest` 는 [`read_chat_body`] 가 다듬은 글이다. 카드를 여러 장 링크했으면 건너뛰라는 말이나
+/// 하나만이라는 말이 그중 어느 것인지 알 수 없어 일부만으로 읽는다.
+fn says_partial(rest: &str, refs: Refs) -> bool {
     let s = MARKS.replace_all(rest, "").replace('_', " ");
     let s = CLOSE_PAREN.replace_all(&s, "${1}");
     let s = SKIP_ASKING.replace_all(&s, |c: &regex::Captures<'_>| {
         let m = c.get(0).expect("whole match");
-        if JOINED.is_match(&s[..m.start()]) {
+        let said = m
+            .as_str()
+            .trim_start_matches(|c: char| !c.is_alphanumeric());
+        let before = &s[..m.end() - said.len()];
+        let names_card = said.contains("카드") || said.contains("card");
+        if refs.links > 1
+            || JOINED.is_match(&s[..m.start()])
+            || names_card
+                && (refs.links > 0 || refs.erased || !skips_any_card(before, said, &s[m.end()..]))
+        {
             m.as_str().to_string()
         } else if m.as_str().ends_with("approve") {
             " approve".to_string()
@@ -212,19 +245,19 @@ fn says_partial(rest: &str) -> bool {
     });
     let s = PLAIN.replace_all(&s, " ");
     let s = JUST_READ_IT.replace_all(&s, "${1} read ${2}");
-    PARTIAL.is_match(&s)
+    PARTIAL.is_match(&s) || refs.links > 1 && ONE_OF_CARDS.is_match(&s)
 }
 
-/// 승인하는 말 바로 앞에서 대상을 좁히는 말 — 「커밋만 승인」·「커밋에 한해 승인」·「commits only, approve」. `$1` 은 조사 「만」이다.
+/// 대상을 좁히는 말과 그 뒤에 끼는 말 — 「커밋만」·「커밋만 하고」·「커밋에 한해 일단」. `$1` 은 조사 「만」이다.
+const NARROWING: &str = r"(?:(만)(?:은|큼은|이라도|이?요)?|에\s*한(?:해서?|하여|정해서?|정하여)|(?:으로|로)?\s*한정(?:해서?|하여|하고|으로)?|(?:으로|로)\s*제한(?:해서?|하여|하고)?)(?:\s*(?:하게|하도록|(?:할\s*)?수\s*있(?:게|도록)|가능하(?:게|도록)|되게|되도록|(?:허용)?\s*(?:하고|하는\s*(?:걸로|것으로|거로|조건으로))|허용))?[\s.,;:!~…]*(?:(?:좀|일단|우선|먼저|바로|그냥|다|빨리|얼른|지금|모두|전부)[\s,]*){0,2}";
+/// 승인하는 말 바로 앞에서 대상을 좁히는 말 — 「커밋만 승인」·「커밋에 한해 승인」·「commits only, approve」.
 static ONLY_BEFORE_GRANT: LazyLock<Regex> = LazyLock::new(|| {
-    const ABLE: &str =
-        r"(?:\s*(?:하게|하도록|(?:할\s*)?수\s*있(?:게|도록)|가능하(?:게|도록)|되게|되도록))?";
-    const SOON: &str =
-        r"(?:(?:좀|일단|우선|먼저|바로|그냥|다|빨리|얼른|지금|모두|전부)[\s,]*){0,2}";
     re(&format!(
-        r"(?:(만)(?:은|큼은|이라도)?|에\s*한(?:해서?|하여|정해서?|정하여)|(?:으로|로)?\s*한정(?:해서?|하여|하고|으로)?|(?:으로|로)\s*제한(?:해서?|하여|하고)?){ABLE}[\s.,;:!~…]*{SOON}(?:승인|허락|머지|진행|approve)|(?:^|{NW})only\s*[.,;:!]+\s*approve"
+        r"{NARROWING}(?:승인|허락|머지|진행|approve)|(?:^|{NW})only\s*[.,;:!]+\s*approve"
     ))
 });
+/// 좁히는 말이 잇달아 온 꼴의 앞쪽 — 「커밋만 이번만 승인」의 「커밋만」.
+static ONLY_AT_END: LazyLock<Regex> = LazyLock::new(|| re(&format!("{NARROWING}$")));
 /// 「이 명령」처럼 카드가 청한 것을 가리키는 말(앞붙임 글의 끝). `$1` 이 대상의 첫 낱말이다.
 static THIS_CARD_END: LazyLock<Regex> = LazyLock::new(|| {
     const NOUN: &str =
@@ -273,50 +306,87 @@ fn narrows_target(body: &str) -> (bool, bool) {
     };
     let s = MARKS.replace_all(&b.rest, "").replace('_', " ");
     let s = CLOSE_PAREN.replace_all(&s, "${1}");
+    let many = dedupe(b.ids).len() > 1;
     let (mut other, mut merge) = (false, false);
     for c in ONLY_BEFORE_GRANT.captures_iter(&s) {
-        let m = c.get(0).expect("whole match");
-        let raw = &s[..m.start()];
-        let target = js_trim(raw);
-        // 링크·인용을 지운 자리에 「만」만 남았다 — 가리킨 것이 그 카드다.
-        if target.is_empty() {
-            continue;
-        }
-        let attached = c.get(1).is_some() && target.len() == raw.len();
-        let named = JI_NOUNS
-            .iter()
-            .chain(MORE_NOUNS.iter())
-            .any(|n| target.ends_with(n));
-        if attached && target.ends_with(['지', '다']) && !named {
-            continue;
-        }
-        let marker = if m.as_str().contains("only") {
-            " only"
-        } else if c.get(1).is_some() {
-            "만"
-        } else {
-            "에 한해"
-        };
-        let phrase = |from: usize| format!("{}{marker}", js_trim(&target[from..]));
-        let this_card = THIS_CARD_END.captures(target).is_some_and(|t| {
-            let p = phrase(t.get(0).expect("whole match").start());
-            let noun = t.get(1).map_or("", |n| n.as_str());
-            !NOT_THIS_CARD.contains(&noun)
-                && (says_once(&p) || SCOPE_WORDS.iter().any(|w| p.contains(w)))
-        });
-        let time = TIME_END.find(target).is_some_and(|t| {
-            ONCE_WORD.is_match(&phrase(t.start())) || WEEK_END.is_match(t.as_str())
-        });
-        if this_card || time {
-            continue;
-        }
-        if MERGE_END.is_match(target) {
-            merge = true;
-        } else {
-            other = true;
+        let mut c = c;
+        let mut end = c.get(0).expect("whole match").start();
+        loop {
+            match narrowed_by(&s[..end], &c) {
+                Narrowed::Other => other = true,
+                Narrowed::Merge => merge = true,
+                // 링크를 지운 자리에 「만」만 남았다 — 가리킨 것이 그 카드다. 여러 장이면 어느 것인지 알 수 없다.
+                Narrowed::Link => other |= many,
+                Narrowed::No => {}
+                // 앞에서 대상을 또 좁혔을 수 있다.
+                Narrowed::Within(start) => {
+                    if let Some(next) = ONLY_AT_END.captures(&s[..start]) {
+                        end = next.get(0).expect("whole match").start();
+                        c = next;
+                        continue;
+                    }
+                }
+            }
+            break;
         }
     }
     (other, merge)
+}
+
+enum Narrowed {
+    /// 대상이 글에 없다(링크·인용을 지운 자리).
+    Link,
+    /// 「하지만」처럼 좁히는 말이 아니다.
+    No,
+    /// 카드가 청한 것이나 때·범위를 가리킨 말이다. 그 말이 시작하는 자리.
+    Within(usize),
+    Merge,
+    Other,
+}
+
+/// 좁히는 말 `c` 가 `raw` 끝의 무엇을 좁혔는가.
+fn narrowed_by(raw: &str, c: &regex::Captures<'_>) -> Narrowed {
+    let target = raw.trim_end_matches(is_js_ws);
+    if js_trim(target).is_empty() {
+        return Narrowed::Link;
+    }
+    let attached = c.get(1).is_some() && target.len() == raw.len();
+    let named = JI_NOUNS
+        .iter()
+        .chain(MORE_NOUNS.iter())
+        .any(|n| target.ends_with(n));
+    if attached && target.ends_with(['지', '다']) && !named {
+        return Narrowed::No;
+    }
+    let marker = if c[0].contains("only") {
+        " only"
+    } else if c.get(1).is_some() {
+        "만"
+    } else {
+        "에 한해"
+    };
+    let phrase = |from: usize| format!("{}{marker}", js_trim(&target[from..]));
+    let this_card = THIS_CARD_END.captures(target).and_then(|t| {
+        let start = t.get(0).expect("whole match").start();
+        let p = phrase(start);
+        let noun = t.get(1).map_or("", |n| n.as_str());
+        (!NOT_THIS_CARD.contains(&noun)
+            && (says_once(&p) || SCOPE_WORDS.iter().any(|w| p.contains(w))))
+        .then_some(start)
+    });
+    let time = || {
+        TIME_END
+            .find(target)
+            .filter(|t| ONCE_WORD.is_match(&phrase(t.start())) || WEEK_END.is_match(t.as_str()))
+            .map(|t| t.start())
+    };
+    if let Some(start) = this_card.or_else(time) {
+        Narrowed::Within(start)
+    } else if MERGE_END.is_match(target) {
+        Narrowed::Merge
+    } else {
+        Narrowed::Other
+    }
 }
 
 /// 오래 가는 허락을 그대로 가리키는 말 — 있으면 「이 …만」은 기간이 아니라 대상을 좁힌 말로 읽는다.
@@ -582,16 +652,20 @@ fn dedupe(ids: Vec<String>) -> Vec<String> {
 /// TS `parseChatApproval`.
 pub fn parse_chat_approval(body: &str) -> Option<ChatApprovalParse> {
     let ChatBody { ids, rest } = read_chat_body(body)?;
+    let card_ids = dedupe(ids);
+    let refs = Refs {
+        links: card_ids.len(),
+        erased: body.contains('`') || URL.is_match(body),
+    };
     let (narrowed, merge_only) = narrows_target(body);
     let partial = narrowed
-        || says_partial(&rest)
+        || says_partial(&rest, refs)
         || CODE_ONLY.is_match(body)
             && read_chat_body(&CODE_ONLY.replace_all(body, "${1}${2}"))
-                .is_some_and(|b| says_partial(&b.rest));
+                .is_some_and(|b| says_partial(&b.rest, refs));
     let approve = approve_ko(&rest) || APPROVE_EN.is_match(&rest);
     let deny = DENY.is_match(&rest);
     let bypass = BYPASS.is_match(&rest);
-    let card_ids = dedupe(ids);
     if !approve && !deny && !bypass && card_ids.is_empty() {
         return None;
     }
@@ -1114,6 +1188,31 @@ mod tests {
             "everything but deploy, approve",
             "without the deploy, approve",
             "excluding push, approve",
+            "배포 카드는 건너뛰고 승인",
+            "이 카드는 패스하고 나머지 승인",
+            "카드는 건너뛰고 나머지 승인",
+            "두 번째 카드는 건너뛰고 승인",
+            "`배포` 카드는 건너뛰고 승인",
+            "배포랑 카드는 생략하고 승인",
+            "배포나 질문은 생략하고 승인",
+            "배포 또는 질문은 생략하고 승인",
+            "배포랑 결과 확인은 생략하고 승인",
+            "배포 + 질문은 생략하고 승인",
+            "skip this card, approve",
+            "skip the deploy card, approve",
+            "커밋만 하고 승인",
+            "커밋만 하는 걸로 승인",
+            "커밋만 하는 조건으로 승인",
+            "커밋만 허용하고 승인",
+            "커밋만 허용 승인",
+            "커밋만요 승인",
+            "커밋만 이 채널에서만 승인",
+            "커밋만 이번만 승인",
+            "커밋만, 이번 한 번만 승인",
+            "커밋으로 한정하는 조건으로 승인",
+            "푸시 생략으로 승인",
+            "푸시는 패스 승인",
+            "푸시 막아두고 승인",
             // 뜻이 갈리는 말은 정하지 않는다.
             "확인만 하고 승인",
             "로그만 보고 승인",
@@ -1178,6 +1277,17 @@ mod tests {
             "카드는 생략하고 진행해",
             "카드 생략하고 진행해",
             "질문이랑 확인은 생략하고 진행해",
+            "확인이나 질문은 생략하고 진행해",
+            "질문이랑 카드는 생략하고 진행해",
+            "확인했어. 카드는 생략하고 진행해",
+            "skip the card, approve",
+            "확인 단계 생략하고 승인",
+            "질문하는 건 생략하고 진행해",
+            "급하지만 이번만 승인",
+            "이번만 이 명령만 승인",
+            "이 채널만 이번만 승인",
+            "이번만 하고 승인",
+            "이 명령만 하는 걸로 승인",
             "결과 확인은 생략하고 승인",
             "그 외에도 다 승인",
             "배포 외에도 다 승인",
@@ -1213,6 +1323,57 @@ mod tests {
             "i just read the log, approve",
             "ran without issues, approve",
             "exception handling looks good, approve",
+        ] {
+            if partial(s) {
+                wrong.push(s);
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+    /// `{a}`·`{b}` 는 카드 링크다.
+    #[test]
+    fn partial_words_with_links() {
+        let partial = |s: &str| {
+            let link = |c| format!("harkroom://message/0b1c2d3e-0000-4000-8000-00000000000{c}");
+            let s = s.replace("{a}", &link('a')).replace("{b}", &link('b'));
+            parse_chat_approval(&s).unwrap().partial
+        };
+        let mut wrong = Vec::new();
+        for s in [
+            "{a} 카드는 건너뛰고 {b} 승인해",
+            "{a} {b} 두 번째 카드는 건너뛰고 승인",
+            "{a} {b} 카드는 건너뛰고 승인",
+            "{a} 카드는 건너뛰고 승인",
+            "{a} 리뷰는 건너뛰고 {b} 승인해",
+            "[A]({a}) 카드는 스킵하고 [B]({b}) 승인",
+            "{a} {b} skip this card, approve",
+            "{a} {b} skip the card, approve",
+            "{a} skip the review, {b} approve",
+            "{a} {b} 이 중 하나만 승인",
+            "{a} {b} 하나만 승인",
+            "{a} {b} 이것만 승인",
+            "{a} {b} 승인, 이 카드만",
+            "{a} {b} 두 번째 것만 승인",
+            "{a} {b}만 승인",
+            "{a} {b} only this one, approve",
+        ] {
+            if !partial(s) {
+                wrong.push(s);
+            }
+        }
+        for s in [
+            "{a} 승인",
+            "{a} {b} 승인",
+            "{a} {b} 둘 다 승인",
+            "{a} {b} 이번만 승인",
+            "{a} {b} 이번 한 번만 승인",
+            "{a} {b} 이 채널만 승인",
+            "{a} 이것만 승인",
+            "{a}만 승인",
+            "{a} {a}만 승인",
+            "{a} 하나만 승인",
+            "{a} 질문은 생략하고 승인",
+            "{a} skip the review, approve",
         ] {
             if partial(s) {
                 wrong.push(s);

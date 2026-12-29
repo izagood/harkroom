@@ -7567,6 +7567,37 @@ async fn a_tool_card_offers_only_what_reaches_the_turn() {
     assert_eq!(options(&x.meta(&card).await), all);
 }
 
+/// 카드 두 장을 링크하고 하나를 건너뛰라고 한 글은 어느 카드도 정하지 않는다.
+#[tokio::test]
+async fn a_skipped_card_is_not_approved() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    x.switch_on().await;
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    let pending = "select count(*) from permission_request where status = 'pending'";
+    let mut cards = Vec::new();
+    for _ in 0..2 {
+        let (head, _, l) = x.started(&x.a, None).await;
+        let (card, _) = x.tool_card(&head, &head).await;
+        x.end(&l).await;
+        cards.push((head, format!("harkroom://message/{card}")));
+    }
+    let (head, a, b) = (&cards[0].0, &cards[0].1, &cards[1].1);
+    assert_eq!(x.count(pending).await, 2);
+    for word in [
+        format!("{a} 카드는 건너뛰고 {b} 승인해"),
+        format!("{a} {b} 두 번째 카드는 건너뛰고 승인"),
+        format!("{a} {b} 이 중 하나만 승인"),
+        format!("{a} {b} skip this card, approve"),
+    ] {
+        x.say(&x.a, Some(head), &word).await;
+        assert_eq!(x.count(pending).await, 2, "{word}");
+    }
+    x.say(&x.a, Some(head), &format!("{a} {b} 둘 다 승인"))
+        .await;
+    assert_eq!(x.count(pending).await, 0);
+}
+
 /// [이번 턴만]만 있는 카드는 글로 답해도 그 턴에만 통하고, 카드에 없는 오래 가는 승인은 어느 자리에서 와도 쓰기 없이 거절한다. 오래 가는
 /// 선택지가 있는 카드의 글 답은 그대로다.
 #[tokio::test]
