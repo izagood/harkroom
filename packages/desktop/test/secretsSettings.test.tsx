@@ -386,13 +386,13 @@ describe('정지된 부여 다시 허락', () => {
     expect(within(dlg).getByTestId('secret-reapprove-fields').textContent).toBe('지시문작업 폴더');
     // 이름에 조사를 붙이지 않는다(designer 1) — 「api-token 을」 같은 틀린 조사가 안 나온다.
     expect(within(dlg).getByText('alpha에게 api-token 비밀을 다시 줄까?')).toBeTruthy();
-    await waitFor(() => expect(within(dlg).getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 지금 실행 기기만(old-mbp)'));
+    await waitFor(() => expect(within(dlg).getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 이 기기에서만(old-mbp)'));
     fireEvent.click(within(dlg).getByRole('button', { name: '다시 허락' }));
     await waitFor(() => expect(c.reapproveSecretGrant).toHaveBeenCalledWith('id-api-token', 'g1', LAST));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
-  it('배정이 바뀌었으면 새 머신으로 옮겨 묶인다고 말하고 옛 머신은 지운 줄로 보인다', async () => {
+  it('기본 기기가 바뀌었어도 처음에 준 기기 이름을 보인다', async () => {
     setup({ ...machines, listAgents: vi.fn(async () => [{ id: 'agent-1', assignment: { agentId: 'agent-1', operatorId: 'op-2' } }]),
       listSecretGrants: vi.fn(async () => [paused({ suspendReason: 'assignment_changed', changedFields: [], lastChangedAt: null })]) });
     render(<SecretsSettings />);
@@ -400,17 +400,17 @@ describe('정지된 부여 다시 허락', () => {
     expect((await screen.findByTestId('secret-grant-paused')).textContent).toContain('멈춤 · 일하는 실행 기기가 바뀜');
     fireEvent.click(screen.getByTestId('secret-grant-reapprove-alpha'));
     const dlg = await screen.findByRole('dialog');
-    await waitFor(() => expect(within(dlg).getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 지금 실행 기기만(old-mbp new-mini — 새로 정한 기기)'));
+    await waitFor(() => expect(within(dlg).getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 이 기기에서만(old-mbp)'));
   });
 
-  it('머신을 못 읽으면 「…」에 멈추지 않고 「지금 배정된 머신」으로 보인다(security n3)', async () => {
+  it('머신을 못 읽으면 「…」에 멈추지 않고 「처음에 준 기기」로 보인다(security n3)', async () => {
     setup({ operators: vi.fn(async () => { throw new Error('offline'); }), listAgents: vi.fn(async () => []),
       listSecretGrants: vi.fn(async () => [paused()]) });
     render(<SecretsSettings />);
     await expand('api-token');
     fireEvent.click(await screen.findByTestId('secret-grant-reapprove-alpha'));
     const dlg = await screen.findByRole('dialog');
-    await waitFor(() => expect(within(dlg).getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 지금 실행 기기만(지금 정해진 실행 기기)'));
+    await waitFor(() => expect(within(dlg).getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 이 기기에서만(처음에 준 기기)'));
   });
 
   it('바뀐 칸 기록이 없는 옛 줄은 「에이전트 설정이 바뀜」·「기록 없음」으로 보이고 null 을 보낸다(n3)', async () => {
@@ -462,6 +462,16 @@ describe('정지된 부여 다시 허락', () => {
     const dlg = await screen.findByRole('dialog');
     fireEvent.click(within(dlg).getByRole('button', { name: '다시 허락' }));
     expect(await within(dlg).findByText(/alpha 는 정해진 실행 기기가 없다/)).toBeTruthy();
+  });
+
+  it('비밀을 준 기기에서 돌지 않으면(operator_not_allowed) 거두고 다시 주라고 말한다', async () => {
+    setup({ ...machines, listSecretGrants: vi.fn(async () => [paused()]), reapproveSecretGrant: vi.fn(async () => { throw new ApiError(409, 'operator_not_allowed', 'x'); }) });
+    render(<SecretsSettings />);
+    await expand('api-token');
+    fireEvent.click(await screen.findByTestId('secret-grant-reapprove-alpha'));
+    const dlg = await screen.findByRole('dialog');
+    fireEvent.click(within(dlg).getByRole('button', { name: '다시 허락' }));
+    expect(await within(dlg).findByText(/이 비밀을 받은 기기에서 돌지 않는다/)).toBeTruthy();
   });
 
   it('lastChangedAt 을 싣지 않는 옛 서버에는 [다시 허락] 이 없다', async () => {

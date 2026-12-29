@@ -878,6 +878,7 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
       } else {
         const msg = code === 'secret_expired' ? t('secrets.reapproveErrExpired')
           : code === 'not_assigned' ? t('secrets.reapproveErrNotAssigned', { name: nameOf(g.agentId) })
+          : code === 'operator_not_allowed' ? t('secrets.reapproveErrDevice', { name: nameOf(g.agentId) })
           : code === 'agent_disabled' ? t('secrets.reapproveErrDisabled')
           : explain(e);
         setReapproving((r) => r && { ...r, error: msg });
@@ -1006,8 +1007,8 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
 /**
  * [다시 허락] 확인창(designer 시안 v1 ③). 「바뀐 에이전트를 다시 믿는다」는 판단이라 한 번 멈춰 보여 준다 — 위험 조작이
  * 아니라 주 버튼. 멈춘 뒤 바뀐 칸(이름만 — 지시문 본문 같은 값은 서버도 주지 않는다), 범위 그대로 한 줄, 기기에 묶인 줄이면
- * **어느 머신에 묶이는지 이름**(배정이 바뀌었으면 옛 머신은 취소선). 머신 이름은 `GET /operators` 와 에이전트 배정에서 찾고,
- * 못 찾으면 「지금 배정된 머신」으로 쓴다.
+ * **어느 기기에 묶여 있는지 이름**. 다시 허락해도 기기는 바뀌지 않는다. 이름은 `GET /operators` 에서 찾고, 못 찾으면
+ * 「처음에 준 기기」로 쓴다.
  */
 function ReapproveDialog({ secret, grant, again, error, busy, nameOf, channelName, onOpenAgent, onCancel, onConfirm }: {
   secret: SecretView; grant: SecretGrantView; again: boolean; error: string | null; busy: boolean;
@@ -1016,25 +1017,22 @@ function ReapproveDialog({ secret, grant, again, error, busy, nameOf, channelNam
 }) {
   const t = useT();
   const locale = useLocale();
-  const [machine, setMachine] = useState<{ now: OperatorView | null; before: OperatorView | null } | null>(null);
+  const [machine, setMachine] = useState<{ op: OperatorView | null } | null>(null);
   useEffect(() => {
     if (!grant.operatorId) return;
     let live = true;
-    void Promise.all([getController().operators(), getController().listAgents()]).then(([ops, agents]) => {
-      if (!live) return;
-      const nowId = agents.find((a) => a.id === grant.agentId)?.assignment?.operatorId ?? null;
-      setMachine({ now: ops.find((o) => o.id === nowId) ?? null, before: ops.find((o) => o.id === grant.operatorId) ?? null });
-    // 읽기가 실패하면 「…」에 멈추지 말고 「지금 배정된 머신」으로 떨어진다(security n3) — 모르는 채 묶는다는 것을 숨기지 않는다.
-    }).catch(() => { if (live) setMachine({ now: null, before: null }); });
+    void getController().operators().then((ops) => {
+      if (live) setMachine({ op: ops.find((o) => o.id === grant.operatorId) ?? null });
+    // 읽기가 실패하면 「…」에 멈추지 말고 「처음에 준 기기」로 떨어진다(security n3) — 이름을 모른다는 것을 숨기지 않는다.
+    }).catch(() => { if (live) setMachine({ op: null }); });
     return () => { live = false; };
-  }, [grant.agentId, grant.operatorId]);
+  }, [grant.operatorId]);
   const fields = grant.changedFields ?? [];
   const channels = grant.channelId ? `#${channelName(grant.channelId)}` : t('secrets.allChannels');
-  // 읽는 동안은 「…」 — 「지금 배정된 머신」이 먼저 보였다가 이름으로 바뀌지 않게(designer n2). 못 찾으면 그 말로.
-  const nowName = machine === null ? '…' : machine.now?.name ?? t('secrets.reapproveMachineUnknown');
-  const moved = !!machine?.now && !!machine.before && machine.now.id !== machine.before.id;
+  // 읽는 동안은 「…」 — 「처음에 준 기기」가 먼저 보였다가 이름으로 바뀌지 않게(designer n2). 못 찾으면 그 말로.
+  const machineName = machine === null ? '…' : machine.op?.name ?? t('secrets.reapproveMachineUnknown');
   const [pre, post] = (grant.operatorId
-    ? t(moved ? 'secrets.reapproveMove' : 'secrets.reapproveBind', { channels, machine: '\u0001' })
+    ? t('secrets.reapproveBind', { channels, machine: '\u0001' })
     : t('secrets.reapproveAny', { channels })).split('\u0001');
   const detail = (
     <div className="flex flex-col gap-2.5 text-meta" data-testid="secret-reapprove-detail">
@@ -1059,8 +1057,7 @@ function ReapproveDialog({ secret, grant, again, error, busy, nameOf, channelNam
           {pre}
           {post !== undefined && (
             <>
-              {moved && <><s className="font-mono text-fg-subtle">{machine!.before!.name}</s> </>}
-              <span className="font-mono font-medium">{nowName}</span>
+              <span className="font-mono font-medium">{machineName}</span>
               {post}
             </>
           )}
