@@ -1864,6 +1864,19 @@ export class ApiClient {
   editExecKey(credentialId: string, edit: ExecKeyEdit): Promise<{ id: string }> {
     return this.req('PUT', `/exec/keys/${encodeURIComponent(credentialId)}/settings`, edit);
   }
+  /**
+   * 등록하며 받은 모델 이름 목록을 그 키에 적는다(`fetchKeyModels`). `baseUrl` 은 목록을 받은 주소다 — 저장된 주소와 다르면 서버가 버린다.
+   * 이 길이 없는 서버(404)면 `false` 이고, 목록은 다음 턴을 기다린다.
+   */
+  async saveExecKeyModels(credentialId: string, baseUrl: string, models: string[]): Promise<boolean> {
+    try {
+      await this.req('PUT', `/exec/keys/${encodeURIComponent(credentialId)}/models`, { baseUrl, models });
+      return true;
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return false;
+      throw e;
+    }
+  }
   /** 키를 지운다 — 쓰던 에이전트 목록에서도 빠진다. */
   async deleteExecKey(credentialId: string): Promise<void> {
     await this.req('DELETE', `/exec/keys/${encodeURIComponent(credentialId)}`);

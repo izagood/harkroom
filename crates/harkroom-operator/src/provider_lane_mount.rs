@@ -434,10 +434,7 @@ pub fn mount_rebased(
             return Some(answer(req, 200, json!({ "lane": lane })));
         }
         Ok(ComboMount::None) => {}
-        // 임대가 없으면 조합을 물을 수 없다 — 로컬 설정도 없으면 지금까지처럼 `{lane: null}` 이다.
-        Err(raw) if raw == "no_lease" && lane_of().is_none() => {
-            return Some(answer(req, 200, json!({"lane": null})));
-        }
+        // 임대가 없으면(만료 포함) 조합을 물을 수 없다 — 로컬 설정이 없어도 「설정 없음」(`{lane: null}`)으로 바꿔 말하지 않는다.
         Err(raw) => return failed(&raw),
     }
     let Some(lane) = lane_of() else {
@@ -1417,7 +1414,7 @@ mod tests {
             let l = lines.borrow().join("\n");
             assert!(!l.contains("example.com") && !l.contains("lane-key"), "{l}");
         }
-        // 임대도 로컬 설정도 없으면 지금까지처럼 `{lane: null}`.
+        // 임대도 로컬 설정도 없으면 `no_lease` — 「설정 없음」으로 답하면 러너가 주소·키를 확인하라고 안내한다.
         let combo = |_: &str| -> Result<ComboMount, String> { Err("no_lease".into()) };
         let (s, b) = parts(mount(
             "a",
@@ -1428,6 +1425,6 @@ mod tests {
             &never,
             &|_| {},
         ));
-        assert_eq!((s, b), (200, json!({"lane": null})));
+        assert_eq!((s, b), (409, json!({"error": {"code": "no_lease"}})));
     }
 }
