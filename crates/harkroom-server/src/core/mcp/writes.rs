@@ -249,6 +249,7 @@ fn emoji_arg(args: &Value) -> Option<&str> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn answer(
     read: &PgPool,
     writes: &McpWrites,
@@ -256,6 +257,7 @@ pub async fn answer(
     tool: &str,
     args: &Value,
     runner: bool,
+    operator: Option<&str>,
     cause: Option<&str>,
 ) -> Option<Option<String>> {
     if tool == "inbox.poll" {
@@ -299,7 +301,7 @@ pub async fn answer(
             .duration_since(std::time::UNIX_EPOCH)
             .ok()?
             .as_millis() as i64;
-        return Some(super::bg_claim::claim(read, write, &me.id, now_ms, true).await);
+        return Some(super::bg_claim::claim(read, write, &me.id, now_ms, true, operator).await);
     }
     if tool == "message.askBundle" {
         let Some(write) = writes.bundle.as_ref() else {

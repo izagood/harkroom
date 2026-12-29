@@ -451,8 +451,17 @@ pub async fn handle(
                 return r;
             }
             let c = write_cause(tool, has_operator, cause.as_deref());
-            if let Some(r) =
-                super::writes::answer(&pool, &writes, &me, tool, &args, runner, c).await
+            if let Some(r) = super::writes::answer(
+                &pool,
+                &writes,
+                &me,
+                tool,
+                &args,
+                runner,
+                operator_id.as_deref(),
+                c,
+            )
+            .await
             {
                 // 어느 기기의 러너가 이 버전으로 도는지 — 러너의 폴만(턴이 부른 폴은 제 버전을 모른다). 화면의 뒤처짐 판정이 읽는다.
                 if let ("inbox.poll", true, true, Some(w), Some(op), Some(v)) = (
