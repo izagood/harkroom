@@ -114,13 +114,18 @@ impl T {
     /// 작업 채널의 새 스레드에서 `from` 이 `to` 에게 넘긴 일. (작업 스레드, 위임)
     async fn hand(&self, from: &str, to: &str, parent: Option<&str>) -> (String, String) {
         let thread = self.post(&self.work, None, from, "일", json!({})).await;
+        let d = self.hand_in(&thread, from, to, parent).await;
+        (thread, d)
+    }
+
+    async fn hand_in(&self, thread: &str, from: &str, to: &str, parent: Option<&str>) -> String {
         let m = self
-            .post(&self.work, Some(&thread), from, "일", json!({}))
+            .post(&self.work, Some(thread), from, "일", json!({}))
             .await;
         let d: String = sqlx::query_scalar(
             "insert into team_delegation(message_id, lead_account_id, channel_id, thread_root_id, origin_channel_id, origin_root_id, origin_requester_id, parent_delegation_id) \
              values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7::uuid, $8::uuid) returning id::text")
-            .bind(&m).bind(from).bind(&self.work).bind(&thread).bind(&self.channel).bind(&self.root).bind(&self.human).bind(parent)
+            .bind(&m).bind(from).bind(&self.work).bind(thread).bind(&self.channel).bind(&self.root).bind(&self.human).bind(parent)
             .fetch_one(&self.pool).await.unwrap();
         self.run("insert into team_delegation_item(delegation_id, delegate_account_id) values ($1::uuid, $2::uuid)", &[&d, to]).await;
         self.run(
@@ -128,7 +133,7 @@ impl T {
             &[&d],
         )
         .await;
-        (thread, d)
+        d
     }
 
     async fn pr(&self, d: &str, number: i32, state: &str) {
@@ -150,13 +155,32 @@ impl T {
             .await
     }
 
+    /// 담당의 보고 — 그 스레드의 열린 의무를 닫는다.
     async fn report(&self, thread: &str, body: &str, report: Value) {
-        self.post(
-            &self.work,
-            Some(thread),
-            &self.bot,
-            body,
-            json!({ "kind": "report", "report": report }),
+        let m = self
+            .post(
+                &self.work,
+                Some(thread),
+                &self.bot,
+                body,
+                json!({ "kind": "report", "report": report }),
+            )
+            .await;
+        self.run(
+            "update team_delegation_item i set outcome = 'reported', closed_at = now(), closed_by_message_id = $1::uuid \
+               from team_delegation d where d.id = i.delegation_id and d.thread_root_id = $2::uuid and i.outcome is null",
+            &[&m, thread],
+        )
+        .await;
+    }
+
+    /// `who` 의 턴이 `thread` 에서 돈다.
+    async fn turn(&self, who: &str, thread: &str) {
+        let op = self.one("insert into operator(name, owner_account_id, token_hash) values ('rp-op', $1::uuid, 'x') returning id::text", &[&self.human]).await;
+        self.run(
+            "insert into secret_turn_lease (token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, expires_at) \
+             select 'h', $1::uuid, $2::uuid, m.id, m.channel_id, m.id, now() + interval '1 hour' from message m where m.id = $3::uuid",
+            &[who, &op, thread],
         )
         .await;
     }
@@ -203,7 +227,7 @@ async fn an_untold_merge_gets_one_note_after_ten_minutes() {
         return;
     };
     let (thread, d) = t.hand(&t.lead, &t.bot, None).await;
-    t.report(&thread, "고쳤습니다\n둘째 줄", json!({ "checks": ["시험 3개"], "unverified": ["실기기"], "remaining": ["문서"], "process": "까닭은 이렇다" })).await;
+    t.report(&thread, "고쳤습니다\n둘째 줄", json!({ "checks": ["시험 3개", "a", "b", "c", "d"], "result": "로그인 오류를 고침", "unverified": ["실기기"], "remaining": ["문서"], "process": "까닭은 이렇다" })).await;
     let n = t.merged(&d, 7, 9).await;
     assert!(t.notes().await.is_empty(), "10분 전");
     t.run(
@@ -220,8 +244,9 @@ async fn an_untold_merge_gets_one_note_after_ten_minutes() {
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].0, "merged");
     for part in [
-        "고쳤습니다",
-        "PR o/r#7 머지됨",
+        "**결과**\n- 로그인 오류를 고침\n",
+        "PR [o/r#7](https://github.com/o/r/pull/7) 머지됨",
+        "- 외 1개",
         "CI 통과",
         "시험 3개",
         "**확인하지 못한 것**\n- 실기기",
@@ -230,7 +255,7 @@ async fn an_untold_merge_gets_one_note_after_ten_minutes() {
     ] {
         assert!(notes[0].1.contains(part), "{part}: {}", notes[0].1);
     }
-    assert!(!notes[0].1.contains("둘째 줄"));
+    assert!(!notes[0].1.contains("둘째 줄") && !notes[0].1.contains("적지 않은 것"));
     assert_eq!(t.count("select count(*) from push_job").await, 1);
     assert_eq!(
         t.outcomes().await,
@@ -479,8 +504,12 @@ async fn work_without_a_pull_request_gets_its_result() {
         return;
     };
     let (thread, d) = t.hand(&t.lead, &t.bot, None).await;
-    t.report(&thread, "조사 결과", json!({ "checks": ["코드"] }))
-        .await;
+    t.report(
+        &thread,
+        "## 결론\n\n**요약**\n- 조사 결과\n끝",
+        json!({ "checks": ["코드"] }),
+    )
+    .await;
     t.news(&d, "reported", &t.bot, 11).await;
     assert!(t.notes().await.is_empty(), "아직 닫히지 않은 의무");
     t.run("update report_duty set settled_at = now()", &[])
@@ -488,11 +517,11 @@ async fn work_without_a_pull_request_gets_its_result() {
     let notes = t.notes().await;
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].0, "result");
-    assert!(notes[0].1.contains("조사 결과"));
+    assert!(notes[0].1.contains("**결과**\n- 조사 결과\n"));
     assert!(
         notes[0]
             .1
-            .contains("**원인과 과정**\n- 담당이 적지 않았습니다")
+            .contains("담당이 적지 않은 것: 확인하지 못한 것, 남은 일, 원인과 과정")
     );
 
     let (_, d) = t.hand(&t.lead, &t.bot, None).await;
@@ -503,6 +532,171 @@ async fn work_without_a_pull_request_gets_its_result() {
         t.notes().await[1]
             .1
             .starts_with("⚠️ 맡긴 일을 끝내지 못했습니다")
+    );
+}
+
+/// 담당 둘 가운데 하나만 못 했으면 일부라고 적고, 폰에는 실패로 울린다.
+#[tokio::test]
+async fn a_partly_failed_result_says_so() {
+    let Some(t) = T::new("on", "off").await else {
+        return;
+    };
+    let (_, d) = t.hand(&t.lead, &t.bot, None).await;
+    t.news(&d, "reported", &t.bot, 11).await;
+    t.news(&d, "failed", &t.human, 11).await;
+    t.run("update report_duty set settled_at = now()", &[])
+        .await;
+    let notes = t.notes().await;
+    assert_eq!(notes.len(), 1);
+    assert!(
+        notes[0]
+            .1
+            .starts_with("⚠️ 맡긴 일의 일부를 끝내지 못했습니다")
+    );
+    assert_eq!(
+        t.count("select count(*) from message where meta->>'kind' = 'endNoteFailed'")
+            .await,
+        1
+    );
+}
+
+/// PR 이 모두 머지 없이 닫혔으면 PR 이 없는 일처럼 결과를 쓴다. 방금 닫혔거나 다른 PR 이 있으면 쓰지 않는다.
+#[tokio::test]
+async fn a_closed_pull_request_still_gets_the_result() {
+    let Some(t) = T::new("on", "off").await else {
+        return;
+    };
+    let (thread, d) = t.hand(&t.lead, &t.bot, None).await;
+    t.report(&thread, "하지 않기로 함", json!({ "checks": ["코드"] }))
+        .await;
+    t.news(&d, "reported", &t.bot, 11).await;
+    t.run("update report_duty set settled_at = now()", &[])
+        .await;
+    t.pr(&d, 7, "closed").await;
+    assert!(t.notes().await.is_empty(), "방금 닫혔다");
+    t.run(
+        "update delegation_pr set ended_at = now() - interval '11 minutes'",
+        &[],
+    )
+    .await;
+    t.pr(&d, 8, "open").await;
+    assert!(t.notes().await.is_empty(), "다른 PR 이 열려 있다");
+    t.run("delete from delegation_pr where number = 8", &[])
+        .await;
+    let notes = t.notes().await;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].0, "result");
+    assert!(
+        notes[0].1.contains("- 하지 않기로 함\n")
+            && notes[0]
+                .1
+                .contains("PR [o/r#7](https://github.com/o/r/pull/7) 머지하지 않고 닫힘"),
+        "{}",
+        notes[0].1
+    );
+}
+
+/// 한 스레드에서 같은 담당이 일을 여러 번 받아도 그 일을 닫은 보고만 싣는다.
+#[tokio::test]
+async fn a_note_carries_only_the_report_that_closed_its_work() {
+    let Some(t) = T::new("on", "off").await else {
+        return;
+    };
+    let (thread, first) = t.hand(&t.lead, &t.bot, None).await;
+    t.report(
+        &thread,
+        "첫째 일의 결과",
+        json!({ "checks": ["첫째 시험"] }),
+    )
+    .await;
+    t.hand_in(&thread, &t.lead, &t.bot, None).await;
+    t.report(
+        &thread,
+        "둘째 일의 결과",
+        json!({ "checks": ["둘째 시험"] }),
+    )
+    .await;
+    let third = t.hand_in(&thread, &t.lead, &t.bot, None).await;
+    t.merged(&first, 7, 11).await;
+    let notes = t.notes().await;
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].1.contains("첫째 일의 결과") && notes[0].1.contains("첫째 시험"));
+    assert!(!notes[0].1.contains("둘째"), "{}", notes[0].1);
+
+    t.merged(&third, 8, 11).await;
+    let notes = t.notes().await;
+    assert_eq!(notes.len(), 2);
+    assert!(!notes[1].1.contains("둘째") && !notes[1].1.contains("첫째"));
+}
+
+/// 넘긴 에이전트의 턴이 돌고 있으면 소식이 난 때부터 30분까지 기다린다. 다른 스레드의 턴은 기다리지 않는다.
+#[tokio::test]
+async fn a_running_turn_of_the_lead_holds_the_note_for_thirty_minutes() {
+    let Some(t) = T::new("on", "off").await else {
+        return;
+    };
+    let (thread, d) = t.hand(&t.lead, &t.bot, None).await;
+    let n = t.merged(&d, 7, 11).await;
+    t.turn(&t.lead, &t.root).await;
+    for at in [&t.root, &thread] {
+        t.run(
+            "update secret_turn_lease set thread_root_id = $1::uuid",
+            &[at],
+        )
+        .await;
+        assert!(t.notes().await.is_empty());
+    }
+    for free in [
+        "update secret_turn_lease set thread_root_id = gen_random_uuid()",
+        "update secret_turn_lease set ended_at = now(), thread_root_id = (select origin_root_id from team_delegation)",
+        "update secret_turn_lease set ended_at = null, expires_at = now() - interval '1 minute'",
+        "update report_news set created_at = now() - interval '31 minutes'",
+    ] {
+        t.run(free, &[]).await;
+        if free.contains("31 minutes") {
+            t.run(
+                "update secret_turn_lease set expires_at = now() + interval '1 hour'",
+                &[],
+            )
+            .await;
+        }
+        assert_eq!(t.notes().await.len(), 1, "{free}");
+        t.run("delete from report_post", &[]).await;
+        t.run(
+            "update message set deleted_at = now(), meta = '{}' where meta ? 'endNote'",
+            &[],
+        )
+        .await;
+        t.run(
+            "update report_news set told_message_id = null where id = $1::uuid",
+            &[&n],
+        )
+        .await;
+    }
+}
+
+/// 아직 쓸 때가 아닌 일이 아무리 많아도 뒤의 일이 밀리지 않는다.
+#[tokio::test]
+async fn work_that_is_not_ready_does_not_crowd_out_the_rest() {
+    let Some(t) = T::new("on", "off").await else {
+        return;
+    };
+    let (_, d) = t.hand(&t.lead, &t.bot, None).await;
+    // 소식은 있지만 의무가 닫히지 않은 일 250개 — id 가 앞선다.
+    t.run(
+        "with x as (insert into team_delegation(id, message_id, lead_account_id, channel_id, thread_root_id, origin_channel_id, origin_root_id, origin_requester_id) \
+             select ('00000000-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, d.message_id, d.lead_account_id, d.channel_id, d.thread_root_id, \
+                    d.origin_channel_id, d.origin_root_id, d.origin_requester_id from team_delegation d, generate_series(1, 250) g where d.id = $1::uuid returning id), \
+           y as (insert into report_duty(delegation_id) select id from x returning delegation_id) \
+         insert into report_news(delegation_id, kind, subject, created_at) select delegation_id, 'reported', 'x', now() - interval '11 minutes' from y",
+        &[&d],
+    )
+    .await;
+    t.merged(&d, 7, 11).await;
+    t.sweep().await;
+    assert_eq!(
+        t.outcomes().await,
+        [("merged".into(), "posted".into(), false)]
     );
 }
 
@@ -664,12 +858,30 @@ async fn a_quiet_thread_gets_a_line_every_thirty_minutes() {
         .one("select body from message where meta ? 'quietLine'", &[])
         .await;
     assert!(
-        body.contains("rp-bot") && body.contains("시험을 돌리는 중"),
+        body.contains(
+            "⏱ rp-bot · 40분째 작업 중 · 막힌 곳 없음 · 마지막 진행(31분 전): 시험을 돌리는 중"
+        ),
         "{body}"
     );
+    // 같은 담당이 그 스레드에서 맡은 다른 일이 열려 있으면 누구의 진행 글인지 모른다.
+    let other = t.hand_in(&thread, &t.lead, &t.bot, None).await;
+    t.run(
+        "update team_delegation set created_at = now() - interval '5 hours' where id = $1::uuid",
+        &[&other],
+    )
+    .await;
     t.run(older, &[]).await;
     t.sweep().await;
-    assert_eq!(t.count(lines).await, 2);
+    let last = t
+        .one(
+            "select body from message where meta ? 'quietLine' order by seq desc limit 1",
+            &[],
+        )
+        .await;
+    assert!(last.ends_with("막힌 곳 없음"), "{last}");
+    t.run(older, &[]).await;
+    t.sweep().await;
+    assert_eq!(t.count(lines).await, 3);
     assert_eq!(t.count("select (select count(*) from push_job) + (select count(*) from inbox) + (select count(*) from wake)").await, 0);
 }
 

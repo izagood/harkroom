@@ -3,7 +3,8 @@
 //!
 //! - 건네는 길 둘: 턴 프롬프트의 작업 사실 줄([`super::turn_context_facts`])과, 글을 올린 답의 `untoldNews`([`after`]) — 턴 도중에 생긴 소식은
 //!   뒤엣것으로 안다. 글은 거절하지 않는다. 알렸다고 적는 길은 글의 `news` 칸과 도구 `news.told`([`answer_told`])다.
-//! - 싣는 것은 끝 글로 쓸 소식뿐이다: 브랜치까지 맞는 위임의 PR 이 머지됐거나 쓸 수 있게 된 것 · PR 이 없는 일(조사·설계)의 보고와 실패.
+//! - 싣는 것은 끝 글로 쓸 소식뿐이다: 브랜치까지 맞는 위임의 PR 이 머지됐거나 쓸 수 있게 된 것 · PR 이 없거나 모두 머지
+//!   없이 닫힌 일의 보고와 실패.
 //! - 작업 스레드와 처음 요청한 스레드 양쪽에서 보인다. 넘긴 일이 다시 넘긴 일의 소식도 맨 처음 넘긴 에이전트가 본다.
 //! - 서버가 이미 대신 쓴 소식([`super::report_post`])은 뺀다.
 //! - 번호·종류·대상·링크만 싣고 글 본문은 옮기지 않는다. 두 스레드의 채널을 **지금** 볼 수 있을 때만 싣는다.
@@ -107,7 +108,7 @@ fn untold_sql() -> &'static str {
                         where o.id = d.id and substr(o.scope, 6) || '#' || o.number = n.subject)) \
                   or (n.kind in ('reported', 'failed') \
                       and not exists (select 1 from team_delegation q where q.id = d.parent_delegation_id and q.origin_root_id = d.origin_root_id) \
-                      and not exists (select 1 from tree t join delegation_pr p on p.delegation_id = t.id where t.top = d.id))) \
+                      and not exists (select 1 from tree t join delegation_pr p on p.delegation_id = t.id and p.state <> 'closed' where t.top = d.id))) \
               order by n.created_at, n.id limit $3",
             owner = super::delegation_stuck::MERGED_OWNER_SQL,
         )

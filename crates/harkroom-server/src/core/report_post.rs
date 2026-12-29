@@ -2,6 +2,7 @@
 //!
 //! **끝 글** — 스위치 `HARKROOM_END_NOTE`(기본 꺼짐, `shadow` 는 세기만). 맡긴 일이 머지됐을 때 한 번, 쓸 수 있게 됐을 때 한 번, PR 이 없는
 //! 일은 결과가 나왔을 때 한 번. 넘긴 에이전트가 [`GRACE`] 안에 알리지 않으면 그 에이전트의 이름으로 쓴다.
+//!   그 에이전트의 턴이 처음 요청한 스레드나 작업 스레드에서 돌고 있으면 소식이 난 때부터 [`HOLD`] 까지 기다린다.
 //! - 재료는 소식(`report_news`)이다. 소식마다 한 번만 다룬다(`report_post_news` 의 열쇠). PR 이 여럿이면 열린 것이 없을 때 하나로 쓴다. 머지와 함께
 //!   쓸 수 있게 된 일도 글 하나다.
 //! - 알렸다고 적힌 소식([`told_sql`])뿐이면 쓰지 않는다. 그 판단은 적어 두지 않고 훑을 때마다 다시 한다 — 알린 글이 지워지면 다시 쓴다.
@@ -9,8 +10,11 @@
 //!   잠금 순서는 에이전트의 글과 같이 채널 다음 소식 줄이다.
 //! - 번호 없이 알린 글은 알린 것으로 치지 않는다 — 겹치는 편이 빠지는 것보다 낫다. 그런 건수는 `untagged` 로 남는다.
 //! - 하루가 지난 소식은 다루지 않는다 — 처음 켤 때 밀린 일의 글이 쏟아지지 않게.
-//! - 칸은 담당의 보고에서 옮긴다: 결과 · 확인한 것 · 확인하지 못한 것 · 남은 일 · 원인과 과정. 담당이 적지 않은 칸은 적지 않았다고 쓴다.
+//! - PR 이 모두 머지 없이 닫혔으면 PR 이 없는 일처럼 결과를 쓰고 닫힌 PR 을 적는다. 방금 닫혔으면 다른 PR 이 이어질 수 있어 [`GRACE`] 만큼 기다린다.
+//! - 칸은 담당의 보고에서 옮긴다: 결과 · 확인한 것 · 확인하지 못한 것 · 남은 일 · 원인과 과정. **그 위임을 닫은 글**만 쓴다 — 같은 스레드의
+//!   다른 일에 쓴 보고를 싣지 않는다. 담당이 적지 않은 칸은 맨 아래 한 줄에 모은다.
 //! - 처음 요청한 스레드를 보는 사람 가운데 작업 채널을 못 보는 사람이 있을 수 있으면 끝났다는 것만 쓰고 담당의 글과 PR 은 옮기지 않는다.
+//!   막힘 카드는 요청한 사람이 작업 채널을 못 보면 아예 서지 않지만 끝 글은 이렇게 선다 — 맡긴 일이 끝난 것은 그 사람이 알아야 한다.
 //!
 //! **조용할 때 한 줄** — 스위치 `HARKROOM_QUIET_LINE`(기본 꺼짐). 처음 요청한 스레드가 [`QUIET`] 넘게 조용하고 일이 막히지 않고 돌고 있으면
 //! 지금 하는 일을 한 줄 쓴다. 그 줄도 글이므로 계속 조용하면 같은 간격으로 한 줄씩 선다. 사람의 답·머지·새 버전을 기다리는 일에는 쓰지 않는다.
@@ -18,7 +22,7 @@
 //!
 //! `origin_*`·소식·PR 기록은 어디에 무엇을 쓸지만 정한다 — 허락이나 머지의 근거가 아니다. 쓰기 직전에 채널 접근과 저장소 읽기 허가를 다시 본다.
 //! 던지지 않는다. 로그에는 까닭 낱말과 오류 종류만 남긴다.
-use super::delegation_stuck::JOB_OWNER_SQL;
+use super::delegation_stuck::{JOB_CLOSED_SQL, JOB_OWNER_SQL};
 use super::msg_post::{BeforeCommit, BeforeCommitFuture, Rejection};
 use super::secret_mask::mask_secret_shapes;
 use super::stuck_card::{post, sees, span_text};
@@ -29,17 +33,16 @@ use sqlx::{PgConnection, PgPool};
 use std::sync::OnceLock;
 
 /// 넘긴 에이전트가 먼저 알릴 시간.
-macro_rules! grace {
-    () => {
-        "interval '10 minutes'"
-    };
-}
-pub const GRACE: &str = grace!();
+pub const GRACE: &str = "interval '10 minutes'";
+/// 넘긴 에이전트의 턴이 돌고 있을 때 소식이 난 때부터 기다리는 시간.
+pub const HOLD: &str = "interval '30 minutes'";
 /// 이만큼 새 글이 없으면 조용한 것이다.
 pub const QUIET: &str = "interval '30 minutes'";
 
 /// 글 meta 의 표지 칸. 끝 글은 `meta.kind` 도 이것이다 — 푸시가 「완료」로 읽는다.
 pub const END_KEY: &str = "endNote";
+/// 못 끝낸 일이 있는 끝 글의 `meta.kind` — 푸시가 「실패」로 읽는다.
+pub const END_FAILED_KIND: &str = "endNoteFailed";
 pub const QUIET_KEY: &str = "quietLine";
 
 /// 글 올리기·푸시·막힘 카드의 권한 위에 더 쓰는 것(쓰기 풀). 하나라도 없으면 `main.rs` 가 켜지 않는다.
@@ -62,6 +65,10 @@ pub const PRIVILEGES: &[(&str, &str)] = &[
     ("channel", "SELECT"),
     ("channel_member", "SELECT"),
     ("message", "SELECT"),
+    ("secret_turn_lease.agent_id", "SELECT"),
+    ("secret_turn_lease.thread_root_id", "SELECT"),
+    ("secret_turn_lease.ended_at", "SELECT"),
+    ("secret_turn_lease.expires_at", "SELECT"),
 ];
 
 static POOL: OnceLock<PgPool> = OnceLock::new();
@@ -84,20 +91,32 @@ pub fn on() -> bool {
     POOL.get().is_some() && (end_mode() != "off" || quiet_on())
 }
 
-/// 끝 글을 볼 일 — 때가 된, 아직 다루지 않은 소식이 있는 맨 처음 위임들.
-const DUE_SQL: &str = concat!(
-    "with recursive up as ( \
-       select n.id as news, d.id, d.parent_delegation_id as parent, d.origin_root_id as origin, 0 as n \
-         from report_news n join team_delegation d on d.id = n.delegation_id \
-        where n.kind in ('pr_merged', 'pr_usable', 'reported', 'failed') and n.created_at <= now() - ",
-    grace!(),
-    "   and n.created_at > now() - interval '1 day' and d.origin_requester_id is not null and d.origin_root_id is not null \
-          and d.origin_channel_id is not null and not exists (select 1 from report_post_news x where x.news_id = n.id) \
-       union all \
-       select up.news, p.id, p.parent_delegation_id, up.origin, up.n + 1 from up join team_delegation p on p.id = up.parent \
-        where p.origin_root_id = up.origin and up.n < 16) \
-     select id::text from (select distinct on (news) news, id from up order by news, n desc) x group by id order by id limit 100"
-);
+/// 한 번에 읽는 일의 수. 더 있으면 이어서 읽는다.
+const PAGE: usize = 100;
+
+/// 끝 글을 볼 일 — 때가 된, 아직 다루지도 알리지도 않은 소식이 있는 맨 처음 위임들. `$1` 다음 id 부터 [`PAGE`] 개.
+fn due_sql() -> &'static str {
+    static S: OnceLock<String> = OnceLock::new();
+    S.get_or_init(|| {
+        let told = told_sql();
+        format!(
+            "with recursive up as ( \
+               select n.id as news, d.id, d.parent_delegation_id as parent, d.origin_root_id as origin, 0 as n \
+                 from report_news n join team_delegation d on d.id = n.delegation_id \
+                where n.kind in ('pr_merged', 'pr_usable', 'reported', 'failed') and n.created_at <= now() - {GRACE} \
+                  and n.created_at > now() - interval '1 day' and d.origin_requester_id is not null and d.origin_root_id is not null \
+                  and d.origin_channel_id is not null and not exists (select 1 from report_post_news x where x.news_id = n.id) \
+                  and not {told} \
+                  and (n.kind in ('pr_merged', 'pr_usable') \
+                    or not exists (select 1 from delegation_pr p where p.delegation_id = d.id and p.state <> 'closed')) \
+               union all \
+               select up.news, p.id, p.parent_delegation_id, up.origin, up.n + 1 from up join team_delegation p on p.id = up.parent \
+                where p.origin_root_id = up.origin and up.n < 16) \
+             select id::text from (select distinct on (news) news, id from up order by news, n desc) x \
+              where $1::uuid is null or id > $1::uuid group by id order by id limit {PAGE}"
+        )
+    })
+}
 
 /// `$1` 과 그 아래로 다시 넘긴 일들(같은 요청 안).
 const TREE_SQL: &str = "tree as (select d.id, d.origin_root_id as origin, 0 as n from team_delegation d where d.id = $1::uuid \
@@ -121,7 +140,10 @@ fn job_sql() -> &'static str {
             format!(
                 "(select coalesce(jsonb_agg(jsonb_build_object('id', n.id, 'kind', n.kind, 'told', {told}, \
                     'covered', exists (select 1 from report_post_news x where x.news_id = n.id), \
-                    'due', n.created_at <= now() - {GRACE}, 'fresh', n.created_at > now() - interval '1 day', \
+                    'due', n.created_at <= now() - {HOLD} or (n.created_at <= now() - {GRACE} and not exists (select 1 from secret_turn_lease l \
+                        where l.agent_id = a.id and l.thread_root_id in (d0.origin_root_id, d0.thread_root_id) \
+                          and l.ended_at is null and l.expires_at > now())), \
+                    'fresh', n.created_at > now() - interval '1 day', \
                     'untagged', exists (select 1 from message m where m.thread_root_id = d.origin_root_id and m.author_id = a.id \
                         and m.kind = 'user' and m.deleted_at is null and m.created_at > n.created_at \
                         and not (m.meta ? '{END_KEY}' or m.meta ? 'stuckCard'))) order by n.id), '[]') \
@@ -136,13 +158,18 @@ fn job_sql() -> &'static str {
                where l.thread_root_id = d0.thread_root_id and l.lead_account_id = d0.lead_account_id and l.created_at > d0.created_at)))",
         );
         format!(
-            "with recursive {TREE_SQL}, own as ({JOB_OWNER_SQL}) \
+            "with recursive {TREE_SQL}, own as ({JOB_OWNER_SQL}), shut as ({JOB_CLOSED_SQL}) \
              select jsonb_build_object( \
                'channel', c.id, 'root', r.id, 'person', h.id, 'lead', a.id, \
                'wide', not exists (select 1 from tree t join team_delegation d on d.id = t.id join channel w on w.id = d.channel_id \
                     where w.id <> c.id and not (w.kind = 'standard' and w.visibility = 'public')), \
-               'open', exists (select 1 from tree t join delegation_pr p on p.delegation_id = t.id where p.state = 'open'), \
-               'any_pr', exists (select 1 from tree t join delegation_pr p on p.delegation_id = t.id), \
+               'open', exists (select 1 from tree t join delegation_pr p on p.delegation_id = t.id \
+                    where p.state = 'open' or (p.state = 'closed' and p.ended_at > now() - {GRACE})), \
+               'any_pr', exists (select 1 from tree t join delegation_pr p on p.delegation_id = t.id where p.state <> 'closed'), \
+               'closed', (select coalesce(jsonb_agg(jsonb_build_object('repo', substr(o.scope, 6), 'number', o.number, \
+                      'reader', p.agent_account_id, 'asker', p.requester_account_id, 'channel', w.channel_id) order by o.scope, o.number), '[]') \
+                    from shut o join delegation_pr p on p.delegation_id = o.id and p.scope = o.scope and p.number = o.number \
+                    join team_delegation w on w.id = o.id where o.id in (select id from tree)), \
                'settled', exists (select 1 from report_duty y where y.delegation_id = d0.id and y.settled_at is not null), \
                'news', {top_news}, \
                'prs', (select coalesce(jsonb_agg(jsonb_build_object('delegation', o.id, 'repo', substr(o.scope, 6), 'number', o.number, \
@@ -152,12 +179,11 @@ fn job_sql() -> &'static str {
                     from own o join delegation_pr p on p.delegation_id = o.id and p.scope = o.scope and p.number = o.number and p.state = 'merged' \
                     join team_delegation w on w.id = o.id left join pr_usable u on u.scope = o.scope and u.number = o.number \
                    where o.id in (select id from tree)), \
-               'reports', (select coalesce(jsonb_agg(x.v order by x.seq), '[]') from (select distinct on (d.id, i.delegate_account_id) m.seq, \
-                      jsonb_build_object('delegation', d.id, 'message', m.id, 'body', left(m.body, 2000), 'report', m.meta->'report') as v \
+               'reports', (select coalesce(jsonb_agg(jsonb_build_object('delegation', d.id, 'message', m.id, 'body', left(m.body, 2000), \
+                      'report', m.meta->'report') order by m.seq, d.id), '[]') \
                     from tree t join team_delegation d on d.id = t.id join team_delegation_item i on i.delegation_id = d.id \
-                    join message m on m.thread_root_id = d.thread_root_id and m.author_id = i.delegate_account_id and m.deleted_at is null \
-                         and m.created_at >= d.created_at and m.meta->>'kind' in ('report', 'failure') \
-                   order by d.id, i.delegate_account_id, m.seq desc) x) \
+                    join message m on m.id = i.closed_by_message_id and m.author_id = i.delegate_account_id \
+                         and m.thread_root_id = d.thread_root_id and m.deleted_at is null) \
              )::text \
              from team_delegation d0 \
              join account h on h.id = d0.origin_requester_id and h.kind = 'human' and h.deleted_at is null and h.disabled_at is null \
@@ -206,6 +232,16 @@ impl Pr {
     }
 }
 
+/// 머지하지 않고 닫힌 PR.
+#[derive(Debug, Clone, Deserialize)]
+struct Closed {
+    repo: String,
+    number: i32,
+    reader: String,
+    asker: Option<String>,
+    channel: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct Report {
     delegation: String,
@@ -223,6 +259,7 @@ struct Job {
     wide: bool,
     open: bool,
     any_pr: bool,
+    closed: Vec<Closed>,
     settled: bool,
     news: Vec<News>,
     prs: Vec<Pr>,
@@ -233,11 +270,21 @@ struct Job {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Plan {
     stage: &'static str,
+    /// 못 끝낸 일이 있나.
+    failed: bool,
     /// 이 글이 다루는 소식.
     news: Vec<String>,
     untagged: bool,
     body: String,
     pr_refs: Vec<(String, i32)>,
+}
+
+/// 다룬 소식 가운데 못 했다는 것이 있나.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    Fine,
+    Partly,
+    Failed,
 }
 
 /// 무엇을 쓸 때인가(순수). `hide` 면 담당의 글과 PR 을 뺀다.
@@ -293,11 +340,17 @@ fn plan(j: &Job, hide: bool) -> Option<Plan> {
         .iter()
         .filter(|p| p.news.iter().any(|n| ids.contains(&n.id)))
         .collect();
-    let failed = stage == "result" && news.iter().all(|n| n.kind == "failed");
+    let count = news.iter().filter(|n| n.kind == "failed").count();
+    let end = match count {
+        0 => End::Fine,
+        n if n == news.len() => End::Failed,
+        _ => End::Partly,
+    };
     Some(Plan {
         stage,
         untagged: news.iter().any(|n| n.untagged && !n.told),
-        body: body_of(stage, failed, j, &prs, hide),
+        failed: end != End::Fine,
+        body: body_of(stage, end, j, &prs, hide),
         pr_refs: if hide {
             Vec::new()
         } else {
@@ -347,13 +400,42 @@ fn section(out: &mut String, title: &str, lines: Vec<String>) {
     }
 }
 
-const NOT_WRITTEN: &str = "담당이 적지 않았습니다";
+/// 보고 본문에서 결과로 옮길 줄 — 제목·구분선·표·코드 울타리는 건너뛰고 목록 표지를 뗀다. 굵은 글씨뿐인 짧은 줄도 제목으로 본다.
+fn first_line(body: &str) -> Option<&str> {
+    body.lines().map(str::trim).find_map(|l| {
+        let l = ["- ", "* ", "> "]
+            .iter()
+            .find_map(|m| l.strip_prefix(m))
+            .unwrap_or(l)
+            .trim();
+        let title = l
+            .strip_prefix("**")
+            .and_then(|x| x.strip_suffix("**"))
+            .is_some_and(|x| x.chars().count() <= 10);
+        let skip = title
+            || ["#", "|", "```", "~~~"].iter().any(|m| l.starts_with(m))
+            || l.chars().all(|c| "-*_= ".contains(c));
+        (!skip).then_some(l)
+    })
+}
+
+/// 보고 하나의 결과 한 줄 — 담당이 적은 `result`, 없으면 본문.
+fn result_of(r: &Report) -> Option<String> {
+    let written = r.report.as_ref().and_then(|v| v.get("result")?.as_str());
+    written
+        .or_else(|| first_line(&r.body))
+        .map(|l| piece(l, LINE_MAX))
+}
+
+fn pr_link(repo: &str, number: i32) -> String {
+    format!("[{repo}#{number}](https://github.com/{repo}/pull/{number})")
+}
 
 /// 머지 뒤에 남은 것.
 fn shipping(prs: &[&Pr]) -> Vec<String> {
     let mut out = Vec::new();
     for p in prs.iter().filter(|p| !p.usable()) {
-        let at = format!("{}#{}", p.repo, p.number);
+        let at = pr_link(&p.repo, p.number);
         if !p.known {
             out.push(format!(
                 "{at} — 언제 쓸 수 있게 되는지는 서버가 알 수 없습니다"
@@ -369,19 +451,20 @@ fn shipping(prs: &[&Pr]) -> Vec<String> {
     out
 }
 
-fn body_of(stage: &str, failed: bool, j: &Job, prs: &[&Pr], hide: bool) -> String {
-    let mut out = match (stage, failed) {
+fn body_of(stage: &str, end: End, j: &Job, prs: &[&Pr], hide: bool) -> String {
+    let mut out = match (stage, end) {
         ("merged", _) => "✅ 맡긴 일이 머지됐습니다",
         ("usable", _) => "🚀 맡긴 일을 이제 쓸 수 있습니다",
         ("merged_usable", _) => "🚀 맡긴 일이 머지됐고, 바로 쓸 수 있습니다",
-        (_, true) => "⚠️ 맡긴 일을 끝내지 못했습니다",
+        (_, End::Failed) => "⚠️ 맡긴 일을 끝내지 못했습니다",
+        (_, End::Partly) => "⚠️ 맡긴 일의 일부를 끝내지 못했습니다",
         _ => "✅ 맡긴 일의 결과가 나왔습니다",
     }
     .to_owned();
     if hide {
         out.push_str(
             "\n이 채널에 작업 채널을 못 보는 사람이 있을 수 있어 결과·확인한 것·남은 일·원인과 과정은 싣지 않았습니다. \
-             일을 넘긴 에이전트에게 물으면 보여도 되는 내용을 골라 알려 줍니다.",
+             자세한 내용은 이 글을 쓴 에이전트를 불러 물어보세요. 보여도 되는 내용을 골라 알려 줍니다.",
         );
         return out;
     }
@@ -394,60 +477,63 @@ fn body_of(stage: &str, failed: bool, j: &Job, prs: &[&Pr], hide: bool) -> Strin
     if reports.is_empty() {
         reports = j.reports.iter().collect();
     }
-    let mut result: Vec<String> = reports
-        .iter()
-        .filter_map(|r| r.body.lines().find(|l| !l.trim().is_empty()))
-        .map(|l| piece(l, LINE_MAX))
-        .collect();
+    // 한 글이 두 일을 함께 닫았을 수 있다.
+    let mut seen = std::collections::HashSet::new();
+    reports.retain(|r| seen.insert(r.message.as_str()));
+    let mut result: Vec<String> = reports.iter().filter_map(|r| result_of(r)).collect();
     for p in prs {
-        let mut line = format!("PR {}#{} 머지됨", p.repo, p.number);
+        let mut line = format!("PR {} 머지됨", pr_link(&p.repo, p.number));
         if stage != "merged" {
             if let Some(c) = &p.commit {
                 line.push_str(&format!(
-                    " · 서버 {}",
+                    " · 서버 {}에 반영",
                     c.chars().take(8).collect::<String>()
                 ));
             }
             if let Some(t) = &p.tag {
-                line.push_str(&format!(" · 앱 {t}"));
+                line.push_str(&format!(" · 앱 {t}부터"));
             }
         }
         result.push(line);
     }
-    if result.is_empty() {
-        result.push(NOT_WRITTEN.into());
+    if stage == "result" {
+        result.extend(
+            j.closed
+                .iter()
+                .map(|p| format!("PR {} 머지하지 않고 닫힘", pr_link(&p.repo, p.number))),
+        );
     }
-    section(&mut out, "결과", result);
-
     let mut checks = gather(&reports, "checks").unwrap_or_default();
-    checks.truncate(LINES_MAX - 1);
     if !prs.is_empty() && prs.iter().all(|p| p.checks == "passed") {
         checks.insert(0, "CI 통과".into());
     }
-    let or = |v: Option<Vec<String>>| v.unwrap_or_else(|| vec![NOT_WRITTEN.into()]);
-    section(
-        &mut out,
-        "확인한 것",
-        or((!checks.is_empty()).then_some(checks)),
-    );
-    section(
-        &mut out,
-        "확인하지 못한 것",
-        or(gather(&reports, "unverified")),
-    );
     let mut left = shipping(prs);
     left.extend(gather(&reports, "remaining").unwrap_or_default());
-    section(&mut out, "남은 일", or((!left.is_empty()).then_some(left)));
     let process: Vec<String> = reports
         .iter()
         .filter_map(|r| r.report.as_ref()?.get("process")?.as_str())
         .map(|s| piece(s, 600))
         .collect();
-    section(
-        &mut out,
-        "원인과 과정",
-        or((!process.is_empty()).then_some(process)),
-    );
+    let mut blank = Vec::new();
+    for (title, lines) in [
+        ("결과", result),
+        ("확인한 것", checks),
+        (
+            "확인하지 못한 것",
+            gather(&reports, "unverified").unwrap_or_default(),
+        ),
+        ("남은 일", left),
+        ("원인과 과정", process),
+    ] {
+        if lines.is_empty() {
+            blank.push(title);
+        } else {
+            section(&mut out, title, lines);
+        }
+    }
+    if !blank.is_empty() {
+        out.push_str(&format!("\n\n담당이 적지 않은 것: {}", blank.join(", ")));
+    }
     for r in reports.iter().take(3) {
         out.push_str(&format!("\n\n담당 보고: harkroom://message/{}", r.message));
     }
@@ -559,15 +645,17 @@ async fn end_note(pool: &PgPool, top: &str) -> sqlx::Result<Result<(), &'static 
     }
     // 저장소를 읽을 허가가 하나라도 끝났으면 PR 을 싣지 않는다.
     let mut hide = false;
-    for p in &j.prs {
-        if !super::pr_watch_status::repo_readable(
-            pool,
-            &p.reader,
-            &p.repo,
-            &p.channel,
-            p.asker.clone(),
-        )
-        .await?
+    let open = j
+        .prs
+        .iter()
+        .map(|p| (&p.reader, &p.repo, &p.channel, &p.asker));
+    let shut = j
+        .closed
+        .iter()
+        .map(|p| (&p.reader, &p.repo, &p.channel, &p.asker));
+    for (reader, repo, channel, asker) in open.chain(shut) {
+        if !super::pr_watch_status::repo_readable(pool, reader, repo, channel, asker.clone())
+            .await?
         {
             hide = true;
         }
@@ -587,7 +675,14 @@ async fn end_note(pool: &PgPool, top: &str) -> sqlx::Result<Result<(), &'static 
         .map(|(repo, n)| json!({ "repo": repo, "number": n }))
         .collect();
     let meta = Map::from_iter([
-        ("kind".to_owned(), json!(END_KEY)),
+        (
+            "kind".to_owned(),
+            json!(if want.failed {
+                END_FAILED_KIND
+            } else {
+                END_KEY
+            }),
+        ),
         (
             END_KEY.to_owned(),
             json!({ "stage": want.stage, "prs": prs, "hidden": hide || !j.wide }),
@@ -623,18 +718,19 @@ async fn end_note(pool: &PgPool, top: &str) -> sqlx::Result<Result<(), &'static 
 }
 
 /// 조용한 스레드 — `$1` 이 있으면 그 스레드만. 스레드마다 하나: 막힌 일도 사람 앞 카드도 없고, 도는 일이 있고, 마지막 글이 오래됐다.
-/// 돌려주는 칸: 스레드, 채널, 넘긴 에이전트, 맨 처음 위임, 도는 분, 담당 이름, 도는 까닭, 담당의 마지막 진행 줄, 작업 채널을 모두 보나.
+/// 돌려주는 칸: 스레드, 채널, 넘긴 에이전트, 맨 처음 위임, 도는 분, 담당 이름, 도는 까닭, 담당의 마지막 진행 줄과 그 뒤로 지난 분, 작업 채널을 모두 보나.
+/// 진행 줄은 이 위임의 것인지 알 수 있을 때만 싣는다 — 그때 같은 스레드에서 그 담당이 맡은 다른 일이 열려 있었거나 다른 사람이 시킨 턴의 줄이면 뺀다.
 fn quiet_sql() -> &'static str {
     static S: OnceLock<String> = OnceLock::new();
     S.get_or_init(|| {
         format!(
             "with job as (select d.id, d.parent_delegation_id, d.origin_root_id as root, d.origin_channel_id as channel, d.lead_account_id, \
-                    d.channel_id, d.thread_root_id, d.created_at, s.state, s.why, s.run_since \
+                    d.channel_id, d.thread_root_id, d.created_at, d.origin_requester_id as person, s.state, s.why, s.run_since \
                   from delegation_state s join team_delegation d on d.id = s.delegation_id \
                  where s.until_at is null and d.origin_requester_id is not null and d.origin_root_id is not null and d.origin_channel_id is not null \
                    and ($1::uuid is null or d.origin_root_id = $1::uuid)) \
              select distinct on (j.root) j.root::text, j.channel::text, a.id::text, t.id::text, \
-                    (extract(epoch from now() - j.run_since) / 60)::int8, w.handle, j.why, p.line, \
+                    (extract(epoch from now() - j.run_since) / 60)::int8, w.handle, j.why, p.line, p.ago, \
                     (c.id = j.channel or (c.kind = 'standard' and c.visibility = 'public')) \
                from job j join channel c on c.id = j.channel_id \
                join channel o on o.id = j.channel and o.archived_at is null \
@@ -645,8 +741,14 @@ fn quiet_sql() -> &'static str {
                join account a on a.id = t.who and a.kind = 'agent' and a.deleted_at is null and a.disabled_at is null \
                left join lateral (select x.handle, x.id from team_delegation_item i join account x on x.id = i.delegate_account_id and x.deleted_at is null \
                      where i.delegation_id = j.id order by i.outcome is null desc, x.id limit 1) w on true \
-               left join lateral (select left(split_part(m.body, E'\\n', 1), 400) as line from message m where m.thread_root_id = j.thread_root_id \
+               left join lateral (select left(split_part(m.body, E'\\n', 1), 400) as line, \
+                            (extract(epoch from now() - m.created_at) / 60)::int8 as ago from message m where m.thread_root_id = j.thread_root_id \
                      and m.author_id = w.id and m.kind = 'progress' and m.deleted_at is null and m.created_at >= j.created_at \
+                     and (m.principal_account_id is null or m.principal_account_id = j.person) \
+                     and (m.shadow_principal_id is null or m.shadow_principal_id = j.person) \
+                     and not exists (select 1 from team_delegation o join team_delegation_item oi on oi.delegation_id = o.id \
+                           where o.id <> j.id and o.thread_root_id = j.thread_root_id and oi.delegate_account_id = w.id \
+                             and o.created_at <= m.created_at and (oi.closed_at is null or oi.closed_at >= m.created_at)) \
                      order by m.seq desc limit 1) p on true \
               where j.state in ('working', 'long') and t.created_at <= now() - {QUIET} \
                 and not exists (select 1 from job b where b.root = j.root and (b.state = 'blocked' or b.why = 'card')) \
@@ -666,6 +768,7 @@ type QuietRow = (
     Option<String>,
     String,
     Option<String>,
+    Option<i64>,
     bool,
 );
 
@@ -673,22 +776,26 @@ fn quiet_body(
     minutes: i64,
     who: Option<&str>,
     why: &str,
-    line: Option<&str>,
+    line: Option<(&str, i64)>,
     wide: bool,
 ) -> String {
     let long = span_text(minutes.max(1));
     if !wide {
         return format!(
-            "⏱ 막히지 않고 {long}째 작업하고 있습니다 · 다른 채널에서 하는 일이라 내용은 싣지 않았습니다"
+            "⏱ {long}째 작업 중 · 막힌 곳 없음 · 다른 채널에서 하는 일이라 내용은 싣지 않았습니다"
         );
     }
-    let doing = match (why, line.filter(|l| !l.trim().is_empty())) {
-        ("ci", _) => "PR 의 CI 가 도는 중".to_owned(),
-        (_, Some(l)) => format!("마지막 진행: {}", piece(l, 200)),
-        _ => "아직 올린 진행 글이 없습니다".to_owned(),
+    let who = who.map_or(String::new(), |w| format!("{w} · "));
+    let doing = match (why, line.filter(|(l, _)| !l.trim().is_empty())) {
+        ("ci", _) => " · PR의 CI가 도는 중".to_owned(),
+        (_, Some((l, ago))) => format!(
+            " · 마지막 진행({} 전): {}",
+            span_text(ago.max(1)),
+            piece(l, 200)
+        ),
+        _ => String::new(),
     };
-    let who = who.map_or(String::new(), |w| format!(" · {w}"));
-    format!("⏱ 막히지 않고 {long}째 작업하고 있습니다{who} · {doing}")
+    format!("⏱ {who}{long}째 작업 중 · 막힌 곳 없음{doing}")
 }
 
 /// 한 줄의 커밋 앞 — 그 사이 새 글이 섰거나 막혔거나 기다리게 됐으면 되돌린다.
@@ -733,11 +840,12 @@ impl BeforeCommit for QuietCommit<'_> {
 }
 
 async fn quiet_line(pool: &PgPool, row: &QuietRow) -> sqlx::Result<Result<(), &'static str>> {
-    let (root, channel, lead, top, minutes, who, why, line, wide) = row;
+    let (root, channel, lead, top, minutes, who, why, line, ago, wide) = row;
     if !sees(pool, lead, channel).await? {
         return Ok(Err("no_access"));
     }
-    let body = quiet_body(*minutes, who.as_deref(), why, line.as_deref(), *wide);
+    let line = line.as_deref().zip(*ago);
+    let body = quiet_body(*minutes, who.as_deref(), why, line, *wide);
     let meta = Map::from_iter([(
         QUIET_KEY.to_owned(),
         json!({ "minutes": minutes, "hidden": !wide }),
@@ -758,9 +866,19 @@ pub async fn sweep(pool: &PgPool) -> sqlx::Result<()> {
         Err(e) => skipped(what, &e),
     };
     if end_mode() != "off" {
-        let due: Vec<String> = sqlx::query_scalar(DUE_SQL).fetch_all(pool).await?;
-        for top in &due {
-            log("end note", end_note(pool, top).await);
+        let mut after: Option<String> = None;
+        loop {
+            let due: Vec<String> = sqlx::query_scalar(due_sql())
+                .bind(&after)
+                .fetch_all(pool)
+                .await?;
+            for top in &due {
+                log("end note", end_note(pool, top).await);
+            }
+            if due.len() < PAGE {
+                break;
+            }
+            after = due.last().cloned();
         }
     }
     if quiet_on() {

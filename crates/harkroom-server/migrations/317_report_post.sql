@@ -11,7 +11,7 @@
 -- 롤링 배포: 새 표 둘이라 옛 서버는 모른 채 그대로 돈다. 잠금: FK 를 거는 짧은 잠금.
 -- GRANT(쓰기 역할):
 --   grant select, insert on report_post, report_post_news to <쓰기 역할>;
---   없으면 두 글만 서지 않는다. 나머지 권한은 막힘 카드(313)와 글 올리기 묶음에서 받았다.
+--   없으면 두 글만 서지 않는다. 나머지 권한은 막힘 기록(310)·막힘 카드(313)·글 올리기 묶음에서 받았다.
 -- 되돌리기: drop table report_post_news; drop table report_post;
 create table report_post (
   id            uuid primary key default gen_random_uuid(),

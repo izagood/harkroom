@@ -1,6 +1,7 @@
 //! 완료 보고(`message.report`)의 새 칸 셋 — 스위치 `HARKROOM_REPORT_FIELDS`(기본 꺼짐). 소식 번호 칸 `news` 는 보통 글(`message.post`)에도 있다.
 //!
-//! - `unverified`(확인하지 못한 것)·`process`(원인과 과정)는 글의 `meta.report` 에 남는다. 안 채운 보고도 그대로 받는다.
+//! - `unverified`(확인하지 못한 것)·`process`(원인과 과정)는 글의 `meta.report` 에 남는다. 전부터 있던 칸 `result`(결과 한 줄)도 켜져 있으면
+//!   함께 남긴다. 안 채운 보고도 그대로 받는다.
 //! - `news`(소식 번호)는 이 글이 알린 소식(`report_news`, 307)의 id 다. 글과 같은 트랜잭션의 저장점 안에서 소식 줄에 이 글을 적는다(309).
 //!   - 그 일을 **넘긴 에이전트**가 **처음 요청한 스레드**에 쓴 글만 적힌다([`super::untold_news::TELL_SQL`]). 남의 소식·모르는 id·다른 스레드의
 //!     글은 말없이 건너뛴다 — 답으로 알리면 있는 id 인지가 샌다.
@@ -46,6 +47,8 @@ pub fn on() -> bool {
 pub(crate) struct Fields {
     unverified: Vec<String>,
     process: Option<String>,
+    /// 결과 한 줄. 꼴은 `message.report` 가 이미 봤다.
+    result: Option<String>,
     news: Vec<String>,
 }
 
@@ -85,6 +88,11 @@ fn parse(args: &Value) -> Result<Fields, String> {
     Ok(Fields {
         unverified,
         process,
+        result: args
+            .get("result")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty()),
         news,
     })
 }
@@ -99,7 +107,7 @@ pub(crate) fn read(args: &Value) -> Result<Fields, String> {
 }
 
 impl Fields {
-    /// `meta.report` 에 글 칸 둘을 싣는다. 빈 칸은 싣지 않는다.
+    /// `meta.report` 에 글 칸들을 싣는다. 빈 칸은 싣지 않는다.
     pub(crate) fn put_meta(&self, meta: &mut Map<String, Value>) {
         let Some(report) = meta.get_mut("report").and_then(Value::as_object_mut) else {
             return;
@@ -109,6 +117,9 @@ impl Fields {
         }
         if let Some(p) = &self.process {
             report.insert("process".into(), Value::from(p.as_str()));
+        }
+        if let Some(r) = &self.result {
+            report.insert("result".into(), Value::from(r.as_str()));
         }
     }
 
@@ -246,12 +257,14 @@ mod tests {
     fn fields_are_bounded() {
         let id = "11111111-2222-4333-8444-555555555555";
         assert_eq!(parse(&json!({ "checks": ["c"] })), Ok(Fields::default()));
-        let f = parse(&json!({ "unverified": ["u"], "process": "p", "news": [id] })).unwrap();
+        let f =
+            parse(&json!({ "unverified": ["u"], "process": "p", "result": " r ", "news": [id] }))
+                .unwrap();
         let mut meta = Map::from_iter([("report".to_owned(), json!({ "checks": ["c"] }))]);
         f.put_meta(&mut meta);
         assert_eq!(
             meta["report"],
-            json!({ "checks": ["c"], "unverified": ["u"], "process": "p" })
+            json!({ "checks": ["c"], "unverified": ["u"], "process": "p", "result": "r" })
         );
         assert_eq!(f.told("me").unwrap().news, [id]);
         assert!(
@@ -287,11 +300,10 @@ mod tests {
             let tool = tools.iter_mut().find(|t| t["name"] == name).unwrap();
             let props = tool["inputSchema"]["properties"].as_object_mut().unwrap();
             for k in keys {
-                assert_eq!(
+                assert!(
                     props
                         .remove(*k)
                         .is_some_and(|v| v["description"].is_string()),
-                    true,
                     "{name}.{k}"
                 );
             }
