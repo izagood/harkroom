@@ -1,8 +1,8 @@
-//! API 키 줄은 사람이 고른 기기에서만 쓴다(`core::exec_line_device`, migration 326)를 실제 Postgres 와 HTTP 로.
+//! API 키 줄은 사람이 고른 기기에서만 쓴다(`core::exec_line_device`, migration 327)를 실제 Postgres 와 HTTP 로.
 //!
 //! - 고르지 않은 기기는 그 키로 턴을 시작하지 않고, 임대가 있어도 키를 못 받는다. 같은 에이전트의 구독 풀 줄은 그대로다.
 //! - 고른 기기가 모두 꺼지면 고르지 않은 기기로 넓히지 않고 다음 단계로 넘긴다.
-//! - 326 앞부터 있던 안 고른 줄은 고를 때까지 전처럼 돌고, 한 번 고르면 되돌아가지 않는다. 새 줄은 고를 때까지 닫혀 있다.
+//! - 327 앞부터 있던 안 고른 줄은 고를 때까지 전처럼 돌고, 한 번 고르면 되돌아가지 않는다. 새 줄은 고를 때까지 닫혀 있다.
 //!
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 mod common;
@@ -210,7 +210,7 @@ impl Env {
         ld::set(&self.pool, &self.owner, &self.bot, &self.key, &ids).await
     }
 
-    /// 326 앞부터 있던 안 고른 줄로 만든다.
+    /// 327 앞부터 있던 안 고른 줄로 만든다.
     async fn as_old_line(&self) {
         run(
             &self.pool,
@@ -567,11 +567,11 @@ async fn only_the_owner_chooses_and_only_their_live_devices() {
     );
 }
 
-/// 326 의 채우기 — 산 기기가 적힌 키 줄은 그 기기로, 안 적혔거나 모두 폐기된 줄은 안 고른 줄로 남는다. 풀 줄은 그대로다.
+/// 327 의 채우기 — 산 기기가 적힌 키 줄은 그 기기로, 안 적혔거나 모두 폐기된 줄은 안 고른 줄로 남는다. 풀 줄은 그대로다.
 #[tokio::test]
 async fn the_migration_keeps_unchosen_lines_running_and_narrows_the_rest() {
     let Some(e) = setup().await else { return };
-    const M326: &str = include_str!("../migrations/326_exec_key_devices.sql");
+    const M327: &str = include_str!("../migrations/327_exec_key_devices.sql");
     let open = async || {
         one(&e.pool, "select string_agg(devices_open::text, ',' order by position) from agent_exec_credential", &[]).await
     };
@@ -582,7 +582,7 @@ async fn the_migration_keeps_unchosen_lines_running_and_narrows_the_rest() {
             &[],
         )
         .await;
-        sqlx::raw_sql(M326).execute(&e.pool).await.unwrap();
+        sqlx::raw_sql(M327).execute(&e.pool).await.unwrap();
     };
     again().await;
     assert_eq!(open().await, "true,false");

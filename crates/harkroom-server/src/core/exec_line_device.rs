@@ -1,4 +1,4 @@
-//! API 키 줄을 쓸 기기 — `agent_exec_credential_device`(migration 298)와 `agent_exec_credential.devices_open`(326).
+//! API 키 줄을 쓸 기기 — `agent_exec_credential_device`(migration 298)와 `agent_exec_credential.devices_open`(327).
 //!
 //! 키 줄은 여기 적힌 기기에서만 쓴다. 판정은 SQL 함수 `exec_key_devices` 하나이고 고르기([`super::cred_tier`])·키를 주기 직전의
 //! 판정([`super::agent_exec_credential::judge`])·화면([`super::exec_line_status`])이 모두 그것을 읽는다. 좁히기만 한다 — 부여와 기기
@@ -10,7 +10,7 @@
 //! - 이미 있는 줄에 다시 주면 **산 기기가 하나도 안 적힌 줄만** 채운다. 아직 안 고른 옛 줄은 그대로 두고, 적힌 기기를 바꾸거나 옛
 //!   줄을 좁히는 길은 [`set`] 하나다.
 //! - 답의 `deviceRecorded` 는 보낸 기기가 그 줄에 적혀 있는지다. 못 적었으면 거짓이라 앱이 적힌 줄 알고 넘어가지 않는다.
-//! - `operatorId` 가 없으면(옛 앱·브라우저) 적지 않는다. 그 줄은 기기를 고를 때까지 어디서도 쓰이지 않는다. 326 앞부터 있던 안 고른
+//! - `operatorId` 가 없으면(옛 앱·브라우저) 적지 않는다. 그 줄은 기기를 고를 때까지 어디서도 쓰이지 않는다. 327 앞부터 있던 안 고른
 //!   줄만 고를 때까지 전처럼 돈다(`devices_open`).
 //! - 기기를 다시 등록하면(`replaces`) 새 기기를 적는다([`replace_in`]).
 //! - 표나 권한이 없으면 [`enable`] 이 서지 않고, 적기만 꺼진 채 키 넣기가 그대로 돈다.

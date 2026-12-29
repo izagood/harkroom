@@ -433,7 +433,7 @@ pub fn event(
 /// 기기 로그인 줄은 `c.operator_id`, 풀 줄은 있음 줄의 `p.operator_id`, 기기를 적은 키 부여는 `sg.operator_id` 가 `h_ops` 안에
 /// 있어야 한다. 키(기기 안 적은 부여)·기기 없는 로컬은 `h_run` 에 기기가 하나라도 있어야 한다.
 ///
-/// 키 줄은 사람이 고른 기기(`kd.ids`, `exec_key_devices` — migration 326)로 한 번 더 좁힌다: `here` 는 이 턴의 기기가, `anywhere` 는
+/// 키 줄은 사람이 고른 기기(`kd.ids`, `exec_key_devices` — migration 327)로 한 번 더 좁힌다: `here` 는 이 턴의 기기가, `anywhere` 는
 /// 살아 있고 이 에이전트를 잡을 수 있는 기기 하나가 그 안에 있어야 한다. 고른 기기가 다 꺼지면 그 단계는 「쓸 줄 없음」이라 다음
 /// 단계로 넘긴다. `kd.ids` 가 `null` 이면 아직 안 고른 옛 줄이거나 스위치(`$5`)가 꺼져 있다(전처럼).
 ///

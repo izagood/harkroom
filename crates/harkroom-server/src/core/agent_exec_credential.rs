@@ -150,7 +150,7 @@ pub struct Row {
     pub key_model: Option<String>,
     /// 키 연결의 추가 env — jsonb 글 그대로(판정 때 다시 본다).
     pub key_env: Option<String>,
-    /// 키 줄이면 이 물음을 보낸 기기가 그 키를 쓸 기기인가(`exec_key_devices`, migration 326). 그 밖의 줄은 참.
+    /// 키 줄이면 이 물음을 보낸 기기가 그 키를 쓸 기기인가(`exec_key_devices`, migration 327). 그 밖의 줄은 참.
     pub key_device: bool,
     /// 그 스레드 뿌리 글의 채널.
     pub channel: Option<String>,
