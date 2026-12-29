@@ -1,0 +1,709 @@
+//! 에이전트가 청한 설정 변경을 적용한다 — 만들기, 이름·지시문·모델 고치기, 채널에 넣기·빼기.
+//!
+//! - 한 번의 부름은 **한 트랜잭션**이다: 판정([`super::setting_judge::judge`]) → 쓰기 → 기록([`super::setting_change::record`]) → 스레드 한 줄.
+//!   하나라도 카드·거절·실패면 앞의 변경과 기록과 글이 모두 되돌아간다. 그래서 글을 세우는 트랜잭션의 훅([`BeforeCommit`]) 안에서 한다.
+//! - 승인 카드는 아직 없다. 카드로 가야 할 변경은 `needs_approval` 로 돌려주고 아무것도 바꾸지 않는다.
+//! - 기록과 스레드 줄에는 가린 값만 쓴다([`Veil`]). 줄의 이름도 기록을 거르는 것과 같은 판정을 지난다.
+//! - 커밋한 뒤의 일(비밀 허락의 다시 승인 알림, 채널 들고남 알림)은 요청이 끊겨도 끝까지 간다.
+use super::agent_create::{Created, Edited, check_body, check_patch, create_in, edit_in};
+use super::audience::audience_for;
+use super::channel_members::{set_member, tell_added, tell_dropped};
+use super::leak_guard::LeakGuard;
+use super::msg_post::{
+    BeforeCommit, BeforeCommitFuture, Origin, Outcome, PostBody, PostState, Rejection,
+    channel_is_dm, post_in_tx,
+};
+use super::setting_change::{Change, Field, How, Kind, RecordError, Recorded, Veil, record};
+use super::setting_judge::{Action, Basis, DenyWhy, Turn, Verdict, judge, place};
+use super::shared_instructions::audit_in;
+use super::{exec_credential, grant_keep, grant_pause};
+use crate::auth::Account;
+use crate::lists::is_zod_uuid;
+use crate::write::AuditEntry;
+use serde_json::{Map, Value, json};
+use sqlx::PgConnection;
+use std::sync::{Arc, Mutex};
+
+/// 한 번에 바꾸는 수.
+pub const MAX_CHANGES: usize = 20;
+/// 새 에이전트를 만들며 넣는 채널 수.
+const MAX_CHANNELS: usize = 20;
+/// 번역 표지의 글자 인자 상한(앱의 표와 같다).
+const MAX_NAMES: usize = 200;
+
+/// 이 모듈이 지정·판정·기록([`super::setting_delegate::PRIVILEGES`])과 에이전트 만들기·고치기, 채널 멤버, 글 올리기 권한에 더해 쓰는 것.
+pub const PRIVILEGES: &[(&str, &str)] = &[
+    ("message.body", "UPDATE"),
+    ("message.meta", "UPDATE"),
+    ("agent_exec_credential", "SELECT"),
+    ("exec_credential", "SELECT"),
+    ("secret", "SELECT"),
+    ("secret_version", "SELECT"),
+];
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ask {
+    Create {
+        body: Map<String, Value>,
+        channels: Vec<String>,
+    },
+    Update {
+        agent: String,
+        body: Map<String, Value>,
+    },
+    Join {
+        agent: String,
+        channel: String,
+    },
+    Leave {
+        agent: String,
+        channel: String,
+    },
+}
+
+/// `changes` 의 한 칸. 적힌 칸 말고는 받지 않는다 — 모르는 칸을 버리면 부른 쪽은 바뀐 줄 안다.
+fn one(v: &Value) -> Result<Ask, String> {
+    let o = v.as_object().ok_or("each change must be an object")?;
+    let op = o.get("op").and_then(Value::as_str).unwrap_or_default();
+    let open: &[&str] = match op {
+        "create" => &["handle", "displayName", "instructions", "model", "channels"],
+        "update" => &["agentId", "handle", "displayName", "instructions", "model"],
+        "join" | "leave" => &["agentId", "channelId"],
+        _ => return Err("op must be create, update, join or leave".into()),
+    };
+    if let Some(k) = o.keys().find(|k| *k != "op" && !open.contains(&k.as_str())) {
+        // 모르는 칸 이름은 부른 쪽의 글자다 — 길면 자른다.
+        let k: String = k.chars().take(40).collect();
+        return Err(format!("{op} does not take the field {k}"));
+    }
+    let id = |k: &str| match o.get(k).and_then(Value::as_str) {
+        Some(s) if is_zod_uuid(s) => Ok(s.to_lowercase()),
+        _ => Err(format!("{k} must be an id")),
+    };
+    let body: Map<String, Value> = o
+        .iter()
+        .filter(|(k, _)| !matches!(k.as_str(), "op" | "agentId" | "channels"))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    Ok(match op {
+        "create" => {
+            check_body(&body).map_err(|_| "create needs a valid handle and displayName; instructions up to 8000 characters, model up to 64".to_owned())?;
+            let mut channels = Vec::new();
+            for c in match o.get("channels") {
+                None => &[][..],
+                Some(Value::Array(a)) if a.len() <= MAX_CHANNELS => a,
+                _ => return Err(format!("channels must be up to {MAX_CHANNELS} ids")),
+            } {
+                let c = c.as_str().filter(|s| is_zod_uuid(s));
+                let c = c.ok_or("channels must be channel ids")?.to_lowercase();
+                if !channels.contains(&c) {
+                    channels.push(c);
+                }
+            }
+            Ask::Create { body, channels }
+        }
+        "update" => {
+            let agent = id("agentId")?;
+            check_patch(&body).map_err(|f| format!("{f} is not valid"))?;
+            if body.is_empty() {
+                return Err("update needs at least one field to change".into());
+            }
+            Ask::Update { agent, body }
+        }
+        "join" => Ask::Join {
+            agent: id("agentId")?,
+            channel: id("channelId")?,
+        },
+        _ => Ask::Leave {
+            agent: id("agentId")?,
+            channel: id("channelId")?,
+        },
+    })
+}
+
+/// 도구 인자 `{ changes: [...] }`.
+pub fn parse(args: &Value) -> Result<Vec<Ask>, String> {
+    let o = args.as_object().ok_or("arguments must be an object")?;
+    if o.keys().any(|k| k != "changes") {
+        return Err("only changes is taken".into());
+    }
+    match o.get("changes").and_then(Value::as_array) {
+        Some(a) if (1..=MAX_CHANGES).contains(&a.len()) => a.iter().map(one).collect(),
+        _ => Err(format!("changes must hold 1 to {MAX_CHANGES} items")),
+    }
+}
+
+/// 되돌린 까닭. `at` 은 걸린 변경의 자리.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    pub at: Option<usize>,
+    pub code: &'static str,
+    pub why: Option<&'static str>,
+}
+
+impl Refused {
+    fn new(code: &'static str) -> Self {
+        Refused {
+            at: None,
+            code,
+            why: None,
+        }
+    }
+}
+
+enum Stop {
+    No(Refused),
+    Db(sqlx::Error),
+}
+
+impl From<sqlx::Error> for Stop {
+    fn from(e: sqlx::Error) -> Self {
+        Stop::Db(e)
+    }
+}
+
+fn no(code: &'static str) -> Stop {
+    Stop::No(Refused::new(code))
+}
+
+/// 적용한 변경 하나. `fields` 는 기록에 적힌, 가린 값이다.
+#[derive(Debug, Clone)]
+pub struct Applied {
+    pub id: String,
+    pub action: &'static str,
+    pub agent: String,
+    pub fields: Value,
+}
+
+/// 비밀 허락이 멈춘 에이전트.
+#[derive(Debug, Clone)]
+struct Paused {
+    fields: Vec<&'static str>,
+    stopped: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Done {
+    pub batch: String,
+    pub applied: Vec<Applied>,
+    /// 이번에 멈춘 비밀 허락 수.
+    pub paused: u64,
+    pauses: Vec<Paused>,
+    /// 채널·에이전트·넣었나.
+    moves: Vec<(String, String, bool)>,
+}
+
+/// 부른 턴 — 오퍼레이터가 붙인 값이다.
+#[derive(Debug, Clone)]
+pub struct Caller {
+    pub me: Account,
+    pub operator: String,
+    pub cause: String,
+}
+
+impl Caller {
+    pub fn turn(&self) -> Turn<'_> {
+        Turn {
+            agent: &self.me.id,
+            operator: &self.operator,
+            cause: &self.cause,
+        }
+    }
+}
+
+/// 모델을 바꾸면 도는 계정이 달라질 수 있나. 쓸 수 있는 자격 줄이 구독 풀이나 키 하나뿐이면 모델이 무엇이든 그 줄로 돈다. 줄이 여럿이면 모델에 맞는
+/// 줄로 옮겨 갈 수 있고, 기기 로그인 줄은 모델에 따라 다른 로그인을 쓸 수 있다 — 어느 쪽 계정인지 모르므로 `None` 이다.
+async fn model_crosses(conn: &mut PgConnection, agent: &str) -> sqlx::Result<Option<bool>> {
+    let kinds: Vec<String> = sqlx::query_scalar(
+        "select c.kind from agent_exec_credential a join exec_credential c on c.id = a.credential_id \
+          where a.agent_id = $1::uuid",
+    )
+    .bind(agent)
+    .fetch_all(conn)
+    .await?;
+    Ok(match &kinds[..] {
+        [k] if k == "pool" || k == "key" => Some(false),
+        _ => None,
+    })
+}
+
+struct Job<'a> {
+    who: &'a Caller,
+    veil: Veil,
+    batch: String,
+    done: Done,
+    /// 줄에 적을 이름(가린 것).
+    names: Vec<String>,
+}
+
+impl Job<'_> {
+    async fn may(&self, conn: &mut PgConnection, action: Action<'_>) -> Result<Basis, Stop> {
+        match judge(conn, &self.who.turn(), &action).await? {
+            Verdict::Apply(b) => Ok(b),
+            Verdict::Card(_, w) => Err(Stop::No(Refused {
+                why: Some(w.code()),
+                ..Refused::new("needs_approval")
+            })),
+            Verdict::Deny(d) => Err(no(d.code())),
+        }
+    }
+
+    /// 기록한다. 바뀐 것이 없으면 `false`.
+    async fn note(
+        &mut self,
+        conn: &mut PgConnection,
+        basis: &Basis,
+        action: &'static str,
+        agent: &str,
+        fields: Vec<Field<'_>>,
+    ) -> Result<bool, Stop> {
+        let change = Change {
+            batch: &self.batch,
+            action,
+            kind: Kind::Agent,
+            target: agent,
+            fields,
+        };
+        let Recorded { id, fields } =
+            match record(conn, &self.veil, How::Direct(basis), change).await {
+                Ok(r) => r,
+                Err(RecordError::Empty) => return Ok(false),
+                Err(RecordError::Field(_)) => return Err(no("internal")),
+                Err(RecordError::Db(e)) => return Err(e.into()),
+            };
+        // 감사에는 값 없이 어느 칸인지만 — 값은 가려서 적은 변경 기록에 있다.
+        let names: Vec<&String> = fields
+            .as_object()
+            .map(|o| o.keys().collect())
+            .unwrap_or_default();
+        let entry = AuditEntry {
+            action,
+            actor_id: Some(&self.who.me.id),
+            actor_handle: Some(&self.who.me.handle),
+            target: Some(agent),
+            ip: None,
+            detail: json!({ "settingChange": id, "fields": names }),
+        };
+        audit_in(conn, entry).await?;
+        self.done.applied.push(Applied {
+            id,
+            action,
+            agent: agent.to_owned(),
+            fields,
+        });
+        let handle: Option<String> =
+            sqlx::query_scalar("select handle from account where id = $1::uuid")
+                .bind(agent)
+                .fetch_optional(conn)
+                .await?;
+        let handle = json!(handle.unwrap_or_default());
+        let name = match self.veil.hides(&handle) {
+            true => "•••".to_owned(),
+            false => handle.as_str().unwrap_or_default().to_owned(),
+        };
+        if !self.names.contains(&name) {
+            self.names.push(name);
+        }
+        Ok(true)
+    }
+
+    async fn moved(
+        &mut self,
+        conn: &mut PgConnection,
+        agent: &str,
+        channel: &str,
+        add: bool,
+    ) -> Result<(), Stop> {
+        let (act, action) = match add {
+            true => (Action::AgentJoin { agent, channel }, "channel.member.added"),
+            false => (
+                Action::AgentLeave { agent, channel },
+                "channel.member.removed",
+            ),
+        };
+        let basis = self.may(conn, act).await?;
+        if !set_member(conn, channel, agent, add).await?.map_err(no)? {
+            return Ok(());
+        }
+        let (gone, there) = (json!([]), json!([channel]));
+        let (before, after) = if add { (gone, there) } else { (there, gone) };
+        let field = Field {
+            name: "channels",
+            before,
+            after,
+        };
+        self.note(conn, &basis, action, agent, vec![field]).await?;
+        self.done
+            .moves
+            .push((channel.to_owned(), agent.to_owned(), add));
+        Ok(())
+    }
+
+    async fn one(&mut self, conn: &mut PgConnection, ask: &Ask) -> Result<(), Stop> {
+        match ask {
+            Ask::Join { agent, channel } => self.moved(conn, agent, channel, true).await,
+            Ask::Leave { agent, channel } => self.moved(conn, agent, channel, false).await,
+            Ask::Create { body, channels } => {
+                let basis = self.may(conn, Action::AgentCreate).await?;
+                let id = match create_in(conn, body, &basis.granted_by).await? {
+                    Created::Id(id) => id,
+                    Created::Taken(_) => return Err(no("handle_taken")),
+                    Created::HarnessOff(_) => return Err(no("harness_off")),
+                };
+                let fields = ["handle", "displayName", "instructions", "model"]
+                    .iter()
+                    .filter_map(|k| {
+                        let after = body.get(*k)?.clone();
+                        Some(Field {
+                            name: k,
+                            before: Value::Null,
+                            after,
+                        })
+                    })
+                    .collect();
+                self.note(conn, &basis, "agent.created", &id, fields)
+                    .await?;
+                for c in channels {
+                    self.moved(conn, &id, c, true).await?;
+                }
+                Ok(())
+            }
+            Ask::Update { agent, body } => {
+                let mut basis = None;
+                if body.contains_key("handle") || body.contains_key("displayName") {
+                    basis = Some(self.may(conn, Action::AgentRename { agent }).await?);
+                }
+                if body.contains_key("instructions") {
+                    basis = Some(self.may(conn, Action::AgentBehavior { agent }).await?);
+                }
+                if body.contains_key("model") {
+                    let crosses = model_crosses(conn, agent).await?;
+                    basis = Some(
+                        self.may(conn, Action::AgentModel { agent, crosses })
+                            .await?,
+                    );
+                }
+                let basis = basis.ok_or_else(|| no("bad_request"))?;
+                let Edited {
+                    before,
+                    after,
+                    fields: definition,
+                    stopped,
+                } = edit_in(conn, &self.who.me, agent, body)
+                    .await?
+                    .map_err(no)?;
+                // 표시 이름은 이름을 따라 바뀌기도 한다 — 보낸 칸이 아니라 앞뒤가 다른 칸을 적는다.
+                let fields = ["handle", "displayName", "instructions", "model"]
+                    .iter()
+                    .map(|k| Field {
+                        name: k,
+                        before: before[*k].clone(),
+                        after: after[*k].clone(),
+                    })
+                    .collect();
+                self.note(conn, &basis, "agent.updated", agent, fields)
+                    .await?;
+                self.done.paused += stopped.n;
+                if !stopped.ids.is_empty() {
+                    self.done.pauses.push(Paused {
+                        fields: definition,
+                        stopped: stopped.ids,
+                    });
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// 스레드 줄의 본문과 번역 표지. 이름은 가린 것만 받는다.
+fn line(me: &str, batch: &str, n: usize, names: &[String]) -> (String, Value) {
+    let mut list = String::new();
+    for name in names {
+        let sep = if list.is_empty() { "" } else { ", " };
+        if (list.encode_utf16().count() + name.encode_utf16().count() + 4) > MAX_NAMES {
+            list.push_str(sep);
+            list.push('…');
+            break;
+        }
+        list.push_str(sep);
+        list.push_str(name);
+    }
+    let meta = json!({
+        "settingChange": { "batchId": batch },
+        "i18n": { "key": "system.setting.changed", "args": { "agentId": me, "n": n, "names": list } },
+    });
+    (format!("설정 {n}건을 바꿨습니다: {list}"), meta)
+}
+
+/// 두 변경이 같은 에이전트들을 다른 순서로 잡아 맞물리지 않게, 고칠 에이전트를 id 순으로 먼저 잠근다(순서는 [`grant_keep::lock`]).
+async fn lock_all(conn: &mut PgConnection, asks: &[Ask]) -> sqlx::Result<()> {
+    let mut edits: Vec<(&str, bool)> = asks
+        .iter()
+        .filter_map(|a| match a {
+            Ask::Update { agent, body } => Some((agent.as_str(), body.contains_key("model"))),
+            _ => None,
+        })
+        .collect();
+    edits.sort_unstable();
+    for (agent, _) in edits.iter().filter(|e| e.1) {
+        sqlx::query(exec_credential::ALLOW_LOCK_SQL)
+            .bind(agent)
+            .execute(&mut *conn)
+            .await?;
+    }
+    for (agent, _) in &edits {
+        grant_keep::lock(conn, agent).await?;
+    }
+    Ok(())
+}
+
+struct Hook {
+    who: Caller,
+    asks: Vec<Ask>,
+    guard: Option<Arc<LeakGuard>>,
+    at: (String, String),
+    out: Mutex<Option<Result<Done, Refused>>>,
+}
+
+impl std::fmt::Debug for Hook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hook").finish_non_exhaustive()
+    }
+}
+
+impl Hook {
+    async fn work(&self, conn: &mut PgConnection, message: &str) -> Result<Done, Stop> {
+        lock_all(conn, &self.asks).await?;
+        // 임대가 글을 세울 자리를 읽은 뒤 바뀌었으면 다른 스레드에 적히지 않게 멈춘다.
+        if place(conn, &self.who.turn()).await?.as_ref() != Some(&self.at) {
+            return Err(no(DenyWhy::NoTurn.code()));
+        }
+        let batch: String = sqlx::query_scalar("select gen_random_uuid()::text")
+            .fetch_one(&mut *conn)
+            .await?;
+        let mut job = Job {
+            who: &self.who,
+            veil: Veil::load(conn, self.guard.as_deref()).await?,
+            done: Done {
+                batch: batch.clone(),
+                ..Done::default()
+            },
+            batch,
+            names: Vec::new(),
+        };
+        for (i, ask) in self.asks.iter().enumerate() {
+            job.one(conn, ask).await.map_err(|s| match s {
+                Stop::No(r) => Stop::No(Refused { at: Some(i), ..r }),
+                // 이름을 두고 동시에 다툰 경우.
+                Stop::Db(e)
+                    if e.as_database_error()
+                        .is_some_and(|d| d.is_unique_violation()) =>
+                {
+                    Stop::No(Refused {
+                        at: Some(i),
+                        ..Refused::new("handle_taken")
+                    })
+                }
+                db => db,
+            })?;
+        }
+        if job.done.applied.is_empty() {
+            return Err(no("no_change"));
+        }
+        let (body, meta) = line(
+            &self.who.me.id,
+            &job.batch,
+            job.done.applied.len(),
+            &job.names,
+        );
+        sqlx::query("update message set body = $2, meta = meta || $3::jsonb where id = $1::uuid")
+            .bind(message)
+            .bind(body)
+            .bind(meta.to_string())
+            .execute(conn)
+            .await?;
+        Ok(job.done)
+    }
+}
+
+impl BeforeCommit for Hook {
+    fn run<'a>(
+        &'a self,
+        tx: &'a mut sqlx::Transaction<'static, sqlx::Postgres>,
+        message_id: &'a str,
+        _: &'a std::collections::HashSet<String>,
+    ) -> BeforeCommitFuture<'a> {
+        Box::pin(async move {
+            let (out, rejected) = match self.work(tx, message_id).await {
+                Ok(d) => (Ok(d), None),
+                Err(Stop::No(r)) => {
+                    let rejection = Rejection {
+                        status: 409,
+                        code: r.code.into(),
+                        message: String::new(),
+                    };
+                    (Err(r), Some(rejection))
+                }
+                Err(Stop::Db(e)) => return Err(e),
+            };
+            *self.out.lock().unwrap_or_else(|p| p.into_inner()) = Some(out);
+            Ok(rejected)
+        })
+    }
+}
+
+async fn after(st: &PostState, me: &Account, done: &Done) {
+    for p in &done.pauses {
+        let cause = grant_pause::Cause::Definition;
+        grant_pause::notify(grant_pause::Stop::new(
+            &me.id,
+            false,
+            cause,
+            &p.fields,
+            p.stopped.clone(),
+        ));
+    }
+    for (channel, agent, add) in &done.moves {
+        let told = match add {
+            true => tell_added(st, me, channel, agent).await,
+            false => tell_dropped(st, me, channel, agent).await,
+        };
+        if let Err(e) = told {
+            eprintln!(
+                "core: channel member change not announced ({})",
+                crate::db_trace::kind(&e)
+            );
+        }
+    }
+}
+
+async fn run(
+    st: PostState,
+    guard: Option<Arc<LeakGuard>>,
+    who: Caller,
+    asks: Vec<Ask>,
+) -> sqlx::Result<Result<Done, Refused>> {
+    if !super::setting_delegate::on() {
+        return Ok(Err(Refused::new(DenyWhy::Off.code())));
+    }
+    let at = place(&mut *st.write.acquire().await?, &who.turn()).await?;
+    let Some((channel, thread)) = at else {
+        return Ok(Err(Refused::new(DenyWhy::NoTurn.code())));
+    };
+    let audience = audience_for(&st.write, &channel).await?.to_json();
+    let is_dm = channel_is_dm(&st.write, &channel).await?;
+    let input = PostBody {
+        body: "설정을 바꿨습니다".into(),
+        attachment_ids: Vec::new(),
+        thread_root: Some(thread.clone()),
+        also_in_channel: false,
+    };
+    let me = who.me.clone();
+    let hook = Hook {
+        who,
+        asks,
+        guard,
+        at: (channel.clone(), thread),
+        out: Mutex::new(None),
+    };
+    let origin = Origin {
+        // 서버가 남기는 기록 줄이다 — 이 에이전트가 맡은 일의 결과로 세지 않고 아무도 부르지 않는다.
+        system: true,
+        server_notice: true,
+        no_mentions: true,
+        before_commit: Some(&hook),
+        ..Origin::default()
+    };
+    let out = post_in_tx(
+        &st, &channel, &me.id, true, &input, None, &audience, is_dm, &origin,
+    )
+    .await?;
+    let posted = matches!(out, Outcome::Posted { .. });
+    let got = hook.out.lock().unwrap_or_else(|p| p.into_inner()).take();
+    Ok(match (posted, got) {
+        (true, Some(Ok(done))) => {
+            after(&st, &me, &done).await;
+            Ok(done)
+        }
+        (false, Some(Err(r))) => Err(r),
+        // 글을 세우지 못했으면 아무것도 적용되지 않았다.
+        _ => Err(Refused::new("thread_unavailable")),
+    })
+}
+
+/// 변경들을 한꺼번에 적용한다. 요청이 끊겨도 시작한 일은 커밋과 알림까지 끝낸다.
+pub async fn apply(
+    st: &PostState,
+    guard: Option<Arc<LeakGuard>>,
+    who: Caller,
+    asks: Vec<Ask>,
+) -> sqlx::Result<Result<Done, Refused>> {
+    super::agent_disable::detached(run(st.clone(), guard, who, asks))
+        .await
+        .unwrap_or(Err(sqlx::Error::WorkerCrashed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "0b5c2a1e-7d34-4f6a-9e81-3c2d4b5a6f70";
+
+    #[test]
+    fn takes_only_the_listed_fields() {
+        let ask = |v: Value| parse(&json!({ "changes": [v] }));
+        assert!(ask(json!({ "op": "update", "agentId": ID, "instructions": "x" })).is_ok());
+        assert!(
+            ask(
+                json!({ "op": "create", "handle": "new-bot", "displayName": "n", "channels": [ID] })
+            )
+            .is_ok()
+        );
+        for k in [
+            "ownerAccountId",
+            "workingDir",
+            "mcpServers",
+            "codexSandbox",
+            "invokeScope",
+            "credentialScope",
+            "mentionPermission",
+            "harness",
+            "disabled",
+            "pool",
+        ] {
+            for mut v in [
+                json!({ "op": "update", "agentId": ID, "instructions": "x" }),
+                json!({ "op": "create", "handle": "new-bot", "displayName": "n" }),
+                json!({ "op": "join", "agentId": ID, "channelId": ID }),
+            ] {
+                v[k] = json!("x");
+                assert!(ask(v).unwrap_err().contains(k), "{k}");
+            }
+        }
+        for v in [
+            json!({ "op": "delete", "agentId": ID }),
+            json!({ "op": "update", "agentId": ID }),
+            json!({ "op": "update", "agentId": "me", "model": "m" }),
+            json!({ "op": "update", "agentId": ID, "instructions": null }),
+            json!({ "op": "create", "handle": "new-bot" }),
+            json!({ "op": "join", "agentId": ID }),
+            json!("x"),
+        ] {
+            assert!(ask(v.clone()).is_err(), "{v}");
+        }
+        assert!(parse(&json!({ "changes": [] })).is_err());
+        let many = vec![json!({ "op": "join", "agentId": ID, "channelId": ID }); MAX_CHANGES + 1];
+        assert!(parse(&json!({ "changes": many })).is_err());
+        assert!(parse(&json!({ "changes": [], "operator": ID })).is_err());
+    }
+
+    #[test]
+    fn the_name_list_fits_the_apps_limit() {
+        let names: Vec<String> = (0..30).map(|i| format!("agent-number-{i}")).collect();
+        let (body, meta) = line("me", "b", 30, &names);
+        let list = meta["i18n"]["args"]["names"].as_str().unwrap();
+        assert!(list.len() <= MAX_NAMES && list.ends_with('…'), "{list}");
+        assert!(body.ends_with(list));
+    }
+}

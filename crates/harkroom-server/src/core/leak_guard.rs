@@ -127,29 +127,7 @@ impl LeakGuard {
             .bind(agent_id)
             .fetch_all(&self.pool)
             .await?;
-        let mut out = Vec::with_capacity(rows.len());
-        for r in rows {
-            let id: String = r.get(0);
-            let name: String = r.get(1);
-            let kind = match r.get::<String, _>(2).as_str() {
-                "file" => SecretKind::File,
-                _ => SecretKind::Text,
-            };
-            let version: i64 = r.get(3);
-            let sealed: String = r.get(4);
-            let Some(value): Option<SecretBytes> = keyring.open(
-                &sealed,
-                &SecretAad {
-                    secret_id: &id,
-                    version,
-                    kind,
-                },
-            ) else {
-                continue;
-            };
-            out.push(LeakSecret::new(LeakHit { id, name }, value));
-        }
-        Ok(out)
+        Ok(rows.iter().filter_map(|r| open(keyring, r)).collect())
     }
 
     /// TS `findInTexts`(`/mcp` 입장 확인 — 인자의 글을 [`crate::secrets::leak::collect_strings`] 로 모아 넘긴다).
@@ -215,6 +193,36 @@ impl LeakGuard {
         .await;
         Ok(())
     }
+}
+
+/// 보관소의 살아 있는 비밀 값 전부 — 허락과 상관없이.
+const EVERY_SQL: &str = "select s.id::text, s.name, s.kind, v.version::int8, v.sealed \
+       from secret s join secret_version v on v.secret_id = s.id and v.revoked_at is null and v.sealed is not null";
+
+/// 저장된 비밀 전부를 견줄 꼴로. 키가 없거나 하나라도 열리지 않으면 `None` — 부르는 쪽은 값을 믿지 않는다. 저장된 것이 없으면 빈 목록이다.
+pub(crate) async fn every_secret(
+    conn: &mut sqlx::PgConnection,
+    guard: Option<&LeakGuard>,
+) -> sqlx::Result<Option<Vec<LeakSecret>>> {
+    let rows = sqlx::query(EVERY_SQL).fetch_all(conn).await?;
+    let keyring = guard.and_then(|g| g.keyring.as_ref());
+    Ok(rows.iter().map(|r| open(keyring?, r)).collect())
+}
+
+/// `(id, name, kind, version, sealed)` 한 줄을 연다.
+fn open(keyring: &SecretKeyring, r: &sqlx::postgres::PgRow) -> Option<LeakSecret> {
+    let (id, name): (String, String) = (r.get(0), r.get(1));
+    let kind = match r.get::<String, _>(2).as_str() {
+        "file" => SecretKind::File,
+        _ => SecretKind::Text,
+    };
+    let aad = SecretAad {
+        secret_id: &id,
+        version: r.get(3),
+        kind,
+    };
+    let value: SecretBytes = keyring.open(&r.get::<String, _>(4), &aad)?;
+    Some(LeakSecret::new(LeakHit { id, name }, value))
 }
 
 /// TS `SECRET_IN_BODY` 400.

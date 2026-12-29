@@ -1,0 +1,266 @@
+//! MCP `settings.get`·`settings.change` — 사람이 지정한 에이전트가 다른 에이전트의 설정을 읽고 바꾼다. 판정과 적용은
+//! [`crate::core::setting_apply`] 가 하고, 여기는 인자와 답의 모양만 맡는다.
+//!
+//! - 두 도구는 스위치 `HARKROOM_SETTING_CHANGE` 가 켜졌을 때만 목록에 실린다. 꺼져 있을 때 부르면 `setting_change_off` 다.
+//! - 턴은 오퍼레이터가 붙인 원인 글과 기기로만 안다. 인자로는 받지 않고, 오퍼레이터를 거치지 않은 요청은 `no_live_turn` 이다.
+//! - 답에는 가린 값만 싣는다. 오류 문구에 받은 값을 되비추지 않는다.
+use super::tools::err;
+use crate::auth::Account;
+use crate::core::leak_guard::LeakGuard;
+use crate::core::msg_post::PostState;
+use crate::core::setting_apply::{Caller, Done, Refused, apply, parse};
+use crate::core::setting_change::Veil;
+use crate::core::setting_judge::reader;
+use crate::lists::is_zod_uuid;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+pub const GET: &str = "settings.get";
+pub const CHANGE: &str = "settings.change";
+
+static READY: AtomicBool = AtomicBool::new(false);
+
+/// 기동 때 적용에 드는 권한이 다 있으면 부른다.
+pub fn enable() {
+    READY.store(true, Ordering::Release);
+}
+
+fn on() -> bool {
+    READY.load(Ordering::Acquire) && crate::core::setting_delegate::on()
+}
+
+fn tools() -> String {
+    let id = |d: &str| json!({ "type": "string", "format": "uuid", "description": d });
+    let text =
+        |max: usize, d: &str| json!({ "type": "string", "maxLength": max, "description": d });
+    let tool = |name: &str, about: &str, schema: Value| json!({ "name": name, "description": about, "inputSchema": schema, "execution": { "taskSupport": "forbidden" } });
+    let get = tool(
+        GET,
+        "설정을 바꿀 수 있는 에이전트를 읽는다 — 사람이 지정한 에이전트가, 그 사람의 요청으로 도는 턴에서만. agentId 를 주면 그 에이전트의 지시문까지 준다. 비밀로 보이는 값은 withheld 로 가린다",
+        json!({ "type": "object", "properties": { "agentId": id("하나만 자세히 볼 에이전트") }, "additionalProperties": false }),
+    );
+    let change = tool(
+        CHANGE,
+        "에이전트를 만들고(create), 이름·지시문·모델을 고치고(update), 채널에 넣고(join) 뺀다(leave). 사람이 지정한 에이전트만 쓴다. changes 는 전부 적용되거나 하나도 적용되지 않는다. 적용하면 이 스레드에 한 줄이 남으니 같은 내용을 따로 알리지 않는다. needs_approval 은 사람의 승인이 있어야 하는 변경이라 적용되지 않은 것이다. 비밀을 가진 에이전트의 지시문을 바꾸면 비밀 주인이 다시 승인할 때까지 그 비밀이 멈춘다. 비밀 값은 적지 않는다",
+        json!({
+            "type": "object",
+            "properties": { "changes": {
+                "type": "array", "minItems": 1, "maxItems": crate::core::setting_apply::MAX_CHANGES,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "op": { "type": "string", "enum": ["create", "update", "join", "leave"] },
+                        "agentId": id("update·join·leave 의 대상"),
+                        "channelId": id("join·leave 의 채널"),
+                        "handle": text(64, "create 에 필수"),
+                        "displayName": text(64, "create 에 필수"),
+                        "instructions": text(8000, "지시문 전체 — 있던 글을 덮는다"),
+                        "model": { "type": ["string", "null"], "maxLength": 64, "description": "null 이면 하네스의 기본 모델" },
+                        "channels": { "type": "array", "items": { "type": "string", "format": "uuid" }, "maxItems": 20, "description": "create 에서 바로 넣을 채널" },
+                    },
+                    "required": ["op"], "additionalProperties": false,
+                },
+            } },
+            "required": ["changes"], "additionalProperties": false,
+        }),
+    );
+    format!("{get},{change},")
+}
+
+/// `tools/list` 의 글자 — 켜져 있으면 두 도구를 더한 것, 꺼져 있으면 받은 그대로.
+pub fn tools_list(list: Option<&'static str>) -> Option<&'static str> {
+    if !on() { list } else { list.map(with_tools) }
+}
+
+/// 받는 목록은 프로세스에 몇 벌뿐이다 — 한 벌에 한 번만 짓는다.
+fn with_tools(list: &'static str) -> &'static str {
+    static MADE: Mutex<Option<HashMap<usize, &'static str>>> = Mutex::new(None);
+    let mut made = MADE.lock().unwrap_or_else(|p| p.into_inner());
+    made.get_or_insert_default()
+        .entry(list.as_ptr() as usize)
+        .or_insert_with(|| match list.split_once("\"tools\":[") {
+            Some((head, tail)) => {
+                Box::leak(format!("{head}\"tools\":[{}{tail}", tools()).into_boxed_str())
+            }
+            None => list,
+        })
+}
+
+fn answer(v: &Value) -> String {
+    super::respond::text_result(&v.to_string())
+}
+
+fn refused(r: &Refused) -> String {
+    let message = match r.code {
+        "needs_approval" => {
+            "nothing was applied: this change needs the approval of the person who chose this agent"
+        }
+        "no_change" => "nothing to change: the settings already have these values",
+        "not_delegate" => "nothing was applied: this agent may not change Harkroom settings",
+        "grantor_cannot" => {
+            "nothing was applied: the person who chose this agent may not do this either"
+        }
+        _ => "nothing was applied",
+    };
+    let mut e = json!({ "code": r.code, "message": message });
+    if let Some(at) = r.at {
+        e["change"] = json!(at);
+    }
+    if let Some(why) = r.why {
+        e["why"] = json!(why);
+    }
+    answer(&json!({ "error": e }))
+}
+
+fn done(d: &Done) -> String {
+    let applied: Vec<Value> = d
+        .applied
+        .iter()
+        .map(|a| json!({ "changeId": a.id, "action": a.action, "agentId": a.agent, "fields": a.fields }))
+        .collect();
+    answer(
+        &json!({ "ok": true, "batchId": d.batch, "applied": applied, "pausedSecretGrants": d.paused }),
+    )
+}
+
+/// 지정한 사람 `$1` 이 고칠 수 있는 에이전트 — 관리자(`$2`)면 모두, 아니면 자기 것. `$3` 이 있으면 그 하나. 채널은 그 사람이 볼 수 있는 것만 싣는다.
+fn agents_sql() -> String {
+    format!(
+        "select a.id::text, a.handle, a.display_name, c.model, c.instructions, \
+                coalesce((select array_agg(ch.id::text order by ch.id) from channel_member cm join channel ch on ch.id = cm.channel_id \
+                   join account g on g.id = $1::uuid \
+                  where cm.account_id = a.id and ch.kind = 'standard' and (ch.visibility = 'public' or exists ( \
+                        select 1 from channel_member o where o.channel_id = ch.id and o.account_id = g.id))), '{{}}') \
+           from account a join agent_config c on c.account_id = a.id \
+          where a.kind = 'agent' and a.deleted_at is null and ($2 or c.owner_account_id = $1::uuid) \
+            and ($3::uuid is null or a.id = $3::uuid) \
+          order by a.handle limit {MAX_AGENTS}"
+    )
+}
+
+const MAX_AGENTS: usize = 200;
+
+type AgentRow = (String, String, String, Option<String>, String, Vec<String>);
+
+async fn read(
+    st: &PostState,
+    guard: Option<&LeakGuard>,
+    who: &Caller,
+    only: Option<&str>,
+) -> sqlx::Result<String> {
+    let mut tx = st.write.begin().await?;
+    let grantor = match reader(&mut tx, &who.turn()).await? {
+        Ok(g) => g,
+        Err(code) => {
+            let asked = ["not_asked", "others_spoke"].contains(&code);
+            return Ok(refused(&Refused {
+                at: None,
+                code: if asked { "needs_approval" } else { code },
+                why: asked.then_some(code),
+            }));
+        }
+    };
+    let veil = Veil::load(&mut tx, guard).await?;
+    let admin = grantor.role == "owner" || grantor.role == "admin";
+    let sql = agents_sql();
+    let rows: Vec<AgentRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(&grantor.id)
+        .bind(admin)
+        .bind(only)
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.rollback().await?;
+    if only.is_some() && rows.is_empty() {
+        return Ok(err("not_found", "no such agent"));
+    }
+    let show = |v: Value| match veil.hides(&v) {
+        true => json!({ "withheld": true }),
+        false => v,
+    };
+    let agents: Vec<Value> = rows
+        .into_iter()
+        .map(|(id, handle, name, model, instructions, channels)| {
+            let mut v = json!({
+                "agentId": id, "handle": show(json!(handle)), "displayName": show(json!(name)),
+                "model": show(json!(model)), "channels": channels,
+            });
+            if only.is_some() {
+                v["instructions"] = show(json!(instructions));
+            }
+            v
+        })
+        .collect();
+    Ok(answer(&json!({ "agents": agents })))
+}
+
+/// 두 도구의 답. `operator`·`cause` 는 오퍼레이터를 거친 요청의 것만 넘긴다. `None` 은 DB 오류다.
+pub async fn handle(
+    st: &PostState,
+    guard: Option<Arc<LeakGuard>>,
+    me: &Account,
+    tool: &str,
+    args: &Value,
+    operator: Option<&str>,
+    cause: Option<&str>,
+) -> Option<String> {
+    if !on() {
+        return Some(refused(&Refused {
+            at: None,
+            code: "setting_change_off",
+            why: None,
+        }));
+    }
+    let (Some(operator), Some(cause), "agent") = (operator, cause, me.kind.as_str()) else {
+        return Some(refused(&Refused {
+            at: None,
+            code: "no_live_turn",
+            why: None,
+        }));
+    };
+    let who = Caller {
+        me: me.clone(),
+        operator: operator.to_owned(),
+        cause: cause.to_owned(),
+    };
+    let out = if tool == GET {
+        let o = args.as_object();
+        let only = match o.and_then(|o| o.get("agentId")) {
+            None => None,
+            Some(Value::String(s)) if is_zod_uuid(s) => Some(s.as_str()),
+            Some(_) => return Some(err("bad_request", "agentId must be an id")),
+        };
+        if o.is_none_or(|o| o.keys().any(|k| k != "agentId")) {
+            return Some(err("bad_request", "only agentId is taken"));
+        }
+        read(st, guard.as_deref(), &who, only).await
+    } else {
+        let asks = match parse(args) {
+            Ok(a) => a,
+            Err(m) => return Some(err("bad_request", &m)),
+        };
+        apply(st, guard, who, asks).await.map(|r| match r {
+            Ok(d) => done(&d),
+            Err(r) => refused(&r),
+        })
+    };
+    out.inspect_err(|e| eprintln!("core: {tool} failed ({})", crate::db_trace::kind(e)))
+        .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_two_tools_are_added() {
+        let base = super::super::lifecycle::tools_list(Some(true)).unwrap();
+        let mut with: Value = serde_json::from_str(with_tools(base)).unwrap();
+        let tools = with["tools"].as_array_mut().unwrap();
+        assert_eq!(tools.remove(0)["name"], GET);
+        assert_eq!(tools.remove(0)["name"], CHANGE);
+        assert_eq!(with, serde_json::from_str::<Value>(base).unwrap());
+        assert_eq!(tools_list(Some(base)), Some(base));
+    }
+}

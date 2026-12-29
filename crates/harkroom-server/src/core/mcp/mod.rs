@@ -49,6 +49,7 @@ pub mod reads4;
 pub mod respond;
 pub mod route;
 pub mod search;
+pub mod settings;
 pub mod skill_propose;
 pub mod switch_trial;
 pub mod thread_chain;
@@ -178,6 +179,9 @@ pub const TOOLS: &[ToolSpec] = &[
     t("switch.trial", W, false),
     // 이미 올린 글에 소식 번호를 붙인다. 스위치 `HARKROOM_REPORT_FIELDS` 가 켜졌을 때만 목록에 실리고 답한다([`crate::core::untold_news`]).
     t("news.told", W, false),
+    // 지정된 에이전트의 설정 읽기·바꾸기. 스위치 `HARKROOM_SETTING_CHANGE` 가 켜졌을 때만 목록에 실린다([`settings`]).
+    t("settings.get", R, false),
+    t("settings.change", W, false),
 ];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {

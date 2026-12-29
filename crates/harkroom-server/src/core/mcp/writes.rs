@@ -80,6 +80,9 @@ pub const SERVED: &[&str] = &[
     "switch.trial",
     // 소식 번호 붙이기 — 글 쓰기 풀([`McpWrites::post`])이 있을 때만.
     "news.told",
+    // 설정 읽기·바꾸기 — 글 쓰기 풀([`McpWrites::post`])이 있을 때만.
+    "settings.get",
+    "settings.change",
 ];
 
 /// TS 가 조건부로 싣는 도구 — `/mcp/admit` 이 `registered: true` 라고 답했을 때만 Rust 가 답한다([`super::route::serve`]).

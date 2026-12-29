@@ -150,6 +150,8 @@ export const SYSTEM_I18N_ARGS = Object.freeze({
   'system.runner.controlled': ['agentId', 'handle', 'pending'],
   // handle 을 모를 때 — 「소유자/the owner」는 사전이 고른다(인자에 한 언어의 낱말을 넣지 않는다).
   'system.runner.controlledByOwner': ['agentId', 'pending'],
+  // 에이전트가 설정 도구로 바꾼 것 한 묶음. names 는 바뀐 에이전트의 이름(서버가 비밀로 보이는 것을 가리고 200자 안으로 자른다).
+  'system.setting.changed': ['agentId', 'n', 'names'],
 } as const satisfies Record<string, readonly string[]>);
 
 export type SystemI18nKey = keyof typeof SYSTEM_I18N_ARGS;

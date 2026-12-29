@@ -2891,6 +2891,30 @@ async fn main() {
             match write::missing_in(w, &needed, &[]).await {
                 Ok(m) if m.is_empty() => {
                     setting_delegate::enable();
+                    // 바꾸는 도구 — 권한이 빠지면 지정·판정은 두고 도구만 닫는다.
+                    use harkroom_server::core::{
+                        agent_create, channel_members, grant_keep, setting_apply,
+                    };
+                    let needed = [
+                        setting_apply::PRIVILEGES,
+                        agent_create::AGENT_CREATE_PRIVILEGES,
+                        agent_create::AGENT_PATCH_PRIVILEGES,
+                        agent_create::AGENT_RENAME_PRIVILEGES,
+                        channel_members::MEMBER_PRIVILEGES,
+                        grant_keep::KEEP_PRIVILEGES,
+                    ]
+                    .concat();
+                    let seqs = agent_create::AGENT_RENAME_SEQUENCE_PRIVILEGES;
+                    match write::missing_in(w, &needed, seqs).await {
+                        Ok(m) if m.is_empty() => harkroom_server::core::mcp::settings::enable(),
+                        Ok(m) => {
+                            eprintln!("front: settings tools off — missing privileges {m:?}")
+                        }
+                        Err(e) => eprintln!(
+                            "front: settings tools off — privilege check failed ({})",
+                            db_trace::kind(&e)
+                        ),
+                    }
                     Some(w.clone())
                 }
                 Ok(m) => {
