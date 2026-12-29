@@ -1077,6 +1077,10 @@ impl Turns {
         harkroom_server::core::lease_pick::enable_lease_pick();
         let keys_only = "delete from agent_exec_credential a using exec_credential c where a.agent_id = $1::uuid and c.id = a.credential_id and c.kind <> 'key'";
         run(pool, keys_only, &[bot]).await;
+        // 기본 표지가 로컬 줄과 함께 지워졌다 — 순서를 바꿀 때처럼 맨 앞 줄이 기본이 된다(없으면 고르기가 막힌다).
+        let first = "update agent_exec_credential a set is_default = true where a.agent_id = $1::uuid \
+            and a.position = (select min(position) from agent_exec_credential where agent_id = $1::uuid)";
+        run(pool, first, &[bot]).await;
         let op = "insert into operator(owner_account_id, name, token_hash, last_seen_at) values ($1::uuid, $2, $2, now()) returning id::text";
         let ch = "insert into channel(name, kind) values ($1, 'standard') returning id::text";
         Self {
@@ -1091,7 +1095,7 @@ impl Turns {
         }
     }
 
-    /// `leased` 가 비면 턴 답이 줄을 고르고, 있으면 임대에 적힌 그 줄로 답한다. (주소, 모델, env, 꺼낸 값 몸).
+    /// `leased` 가 비면 턴 답이 줄을 고르고, 있으면 임대에 적힌 그 줄로 답한다. (주소, 모델, env, 꺼낸 키 값).
     async fn run(&self, tok: &str, leased: &str) -> (String, Option<String>, Value, String) {
         use harkroom_server::core::agent_combo_credential::{self as cc, Answer};
         let root = one(
@@ -1118,7 +1122,19 @@ impl Turns {
                 env,
                 reveal,
                 ..
-            } => (base_url, model, env.to_json(), reveal.to_string()),
+            } => {
+                use base64::Engine as _;
+                let body: Value = serde_json::from_str(&reveal).unwrap();
+                let key = base64::engine::general_purpose::STANDARD
+                    .decode(body["valueBase64"].as_str().unwrap())
+                    .unwrap();
+                (
+                    base_url,
+                    model,
+                    env.to_json(),
+                    String::from_utf8(key).unwrap(),
+                )
+            }
             Answer::Refused(d) => panic!("refused: {}", d.code()),
             Answer::Secret(d) => panic!("secret: {}", d.code()),
             Answer::Chosen(c) => panic!("chose another line: {:?}", c.id()),
@@ -1186,7 +1202,7 @@ async fn settings_of_a_saved_key_can_be_edited_in_place() {
         let (url, model, got, key) = turns.run(tok, leased).await;
         assert_eq!(url, "https://old.example.com");
         assert_eq!((model.as_deref(), got), (Some("m-2"), env.clone()));
-        assert!(key.contains("key-one"));
+        assert_eq!(key, "key-one", "{tok}");
     }
 
     // 주소는 키를 같이 넣어야 바뀌고(경로만 달라도), 모르는 이름의 옛 값은 따라가지 않는다. 거절되면 다른 칸도 그대로다.
@@ -1215,15 +1231,17 @@ async fn settings_of_a_saved_key_can_be_edited_in_place() {
         (url.as_str(), model.as_deref()),
         ("https://old.example.com", Some("m-2"))
     );
-    assert!(got == env && key.contains("key-one"));
+    assert!(got == env && key == "key-one");
     let b = json!({"baseUrl": "https://new.example.com", "model": null, "env": {"MAX_THINKING_TOKENS": null}});
     ed::edit(&st, &me, &s, id, &edit(b), Some(b"key-two"))
         .await
         .unwrap();
-    let (url, model, got, key) = turns.run("ed-t4", id).await;
-    assert_eq!((url.as_str(), model), ("https://new.example.com", None));
-    assert_eq!(got, json!({"MAX_THINKING_TOKENS": "2000"}));
-    assert!(key.contains("key-two"));
+    for (tok, leased) in [("ed-t4", id), ("ed-t4b", "")] {
+        let (url, model, got, key) = turns.run(tok, leased).await;
+        assert_eq!((url.as_str(), model), ("https://new.example.com", None));
+        assert_eq!(got, json!({"MAX_THINKING_TOKENS": "2000"}));
+        assert_eq!(key, "key-two", "{tok}");
+    }
     let name = one(
         &pool,
         "select name from exec_credential where id = $1::uuid",
@@ -1261,7 +1279,7 @@ async fn settings_of_a_saved_key_can_be_edited_in_place() {
             ));
         }
     }
-    assert!(turns.run("ed-t5", id).await.3.contains("key-two"));
+    assert_eq!(turns.run("ed-t5", id).await.3, "key-two");
 
     // 넣은 키의 연결은 이 길로만 고친다 — 키 연결 길은 만들지도 고치지도 못한다.
     use harkroom_server::core::exec_combo as ec;
@@ -1402,8 +1420,69 @@ async fn a_turn_never_pairs_a_new_key_with_the_old_address() {
         tx.commit().await.unwrap();
         let (url, _, _, key) = turn.await.unwrap();
         assert_eq!(url, "https://b.example.com", "{n}");
-        assert!(key.contains("key-b"), "{n}");
+        assert_eq!(key, "key-b", "{n}");
     }
+}
+
+/// HTTP 답(성공·거절)과 감사 줄에 키·env 값이 없다. 감사에는 바뀐 칸 이름과 판 번호만 남는다.
+#[tokio::test]
+async fn answers_and_audit_of_an_edit_carry_no_values() {
+    use axum::extract::{Path, State};
+    use harkroom_server::auth::RequireAccount;
+    let Some(pool) = db().await else { return };
+    let st = std::sync::Arc::new(edit_state(&pool).await);
+    let owner = human(&pool, "ea-owner").await;
+    let me = person(&owner, "admin");
+    let custom = json!({"baseUrl": "https://old.example.com", "value": "k"});
+    let (e, _) = enter(&pool, &me, custom).await.unwrap();
+    let id = e.credential_id;
+    let who = || RequireAccount(me.clone(), session());
+    async fn answer(r: axum::response::Response) -> (u16, String) {
+        let code = r.status().as_u16();
+        let body = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+        (code, String::from_utf8(body.to_vec()).unwrap())
+    }
+    let env = json!({"MY_SETTING": "hidden-env"});
+    for (body, code, want) in [
+        (json!({"env": env}), 400, "key_required"),
+        (json!({"env": env, "value": "hidden-key"}), 200, &id),
+        (
+            json!({"baseUrl": "https://new.example.com", "value": "hidden-key"}),
+            400,
+            "env_required",
+        ),
+        (
+            json!({"env": {"MY=SETTING": "hidden-env"}, "value": "hidden-key"}),
+            400,
+            "env",
+        ),
+        (json!({"value": "hidden-key\nhidden-key"}), 400, "value"),
+    ] {
+        let (parts, ()) = axum::http::Request::new(()).into_parts();
+        let raw = axum::body::Bytes::from(body.to_string());
+        let r = ed::edit_route(State(st.clone()), who(), Path(id.clone()), parts, raw).await;
+        let (got, text) = answer(r).await;
+        assert_eq!(got, code, "{text}");
+        assert!(text.contains(want) && !text.contains("hidden"), "{text}");
+    }
+    let r = ed::read_route(State(st.clone()), who(), Path(id.clone())).await;
+    let (code, text) = answer(r).await;
+    assert_eq!(code, 200, "{text}");
+    assert!(
+        text.contains("MY_SETTING") && !text.contains("hidden"),
+        "{text}"
+    );
+    let audit = one(
+        &pool,
+        "select string_agg(detail::text, '|') from audit_log where action = 'exec.key.edited' and target = $1",
+        &[&id],
+    )
+    .await;
+    let detail: Value = serde_json::from_str(&audit).unwrap();
+    assert_eq!(
+        detail,
+        json!({"credentialId": id, "fields": ["env", "value"], "version": 2})
+    );
 }
 
 #[tokio::test]

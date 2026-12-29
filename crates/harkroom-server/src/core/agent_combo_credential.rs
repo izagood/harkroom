@@ -302,6 +302,9 @@ const LINE_NOW_SQL: &str = "select k.base_url, k.model, k.env::text, \
        from exec_credential c join exec_key_link k on k.id = c.key_link_id \
       where c.id = $1::uuid and k.secret_id = $2::uuid";
 
+/// [`LINE_NOW_SQL`] 의 (주소, 모델, env, 키 판).
+type LineNow = (String, Option<String>, Option<String>, Option<i32>);
+
 /// 고른 키 줄의 값을 꺼낸다. 줄을 읽은 뒤 그 설정이나 키가 바뀌었으면 꺼낸 값을 버리고 `None` — 주소와 키는 늘 같은 때의 짝으로
 /// 나간다. `line` 은 읽어 둔 (주소, 비밀, 모델, env).
 #[allow(clippy::too_many_arguments)]
@@ -336,14 +339,14 @@ async fn reveal_line(
     let Revealed::Ok { version, .. } = &revealed else {
         return Ok(Some(revealed));
     };
-    let cur: Option<(String, Option<String>, Option<String>, Option<i32>)> =
-        sqlx::query_as(LINE_NOW_SQL)
-            .bind(credential_id)
-            .bind(secret_id)
-            .fetch_optional(&st.write)
-            .await?;
+    let cur: Option<LineNow> = sqlx::query_as(LINE_NOW_SQL)
+        .bind(credential_id)
+        .bind(secret_id)
+        .fetch_optional(&st.write)
+        .await?;
     let same = cur.is_some_and(|(url, m, e, v)| {
-        url == base_url
+        // 읽어 둔 주소는 판정이 정규화한 것이다 — 같은 꼴로 견준다.
+        super::exec_combo::base_url_ok(&url).as_deref() == Some(base_url)
             && m == *model
             && v == Some(*version)
             && super::exec_key_enter::StoredEnv::read(e.as_deref()).as_ref() == Some(env)
