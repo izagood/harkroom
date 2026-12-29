@@ -223,6 +223,20 @@ impl T {
         (s, serde_json::from_str(&b).unwrap_or(Value::Null), b)
     }
 
+    /// 채널 목록의 상태 — 이 스레드의 것.
+    async fn state(&self) -> Value {
+        let (s, v, raw) = self.channel_get(&self.home).await;
+        assert_eq!(s, StatusCode::OK, "{raw}");
+        v["threads"][&self.root].clone()
+    }
+
+    async fn channel_get(&self, channel: &str) -> (StatusCode, Value, String) {
+        let path = format!("/channels/{channel}/progress");
+        let auth = [("authorization", "Bearer tp-human")];
+        let (s, _, b) = common::send(&self.base, Method::GET, &path, &auth, "").await;
+        (s, serde_json::from_str(&b).unwrap_or(Value::Null), b)
+    }
+
     async fn read(&self) -> Value {
         let (s, v, raw) = self.get("tp-human").await;
         assert_eq!(s, StatusCode::OK, "{raw}");
@@ -596,5 +610,67 @@ async fn off_is_not_found() {
     let work = t.channel("tp-work", "public").await;
     t.job(&work).await;
     assert_eq!(t.get("tp-human").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(t.channel_get(&t.home).await.0, StatusCode::NOT_FOUND);
+    t.over().await;
+}
+
+/// 채널 목록의 상태는 스레드 하나의 답과 같은 것을 말한다 — 못 보는 채널의 일은 막혔든 돌든 「기다림」뿐이다.
+#[tokio::test]
+async fn the_channel_list_says_one_state_per_thread() {
+    let Some(t) = T::new("on").await else { return };
+    assert_eq!(t.channel_get(&t.home).await.1, json!({ "threads": {} }));
+    let work = t.channel("tp-work", "public").await;
+    let j = t.job(&work).await;
+    assert_eq!(t.state().await, "waiting");
+    t.turn(&t.bot, &work, &j.thread).await;
+    assert_eq!(t.state().await, "working");
+    // 다른 스레드에서 시작한 일은 그 스레드의 것이다. 같은 작업 스레드의 같은 턴이어도 스레드마다 센다.
+    let other = t.post(&t.home, None, &t.human, "user", "other").await;
+    let quiet = t.post(&t.home, None, &t.human, "user", "quiet").await;
+    let k = t.job(&work).await;
+    t.run(
+        "update team_delegation set origin_root_id = $2::uuid, thread_root_id = $3::uuid where id = $1::uuid",
+        &[&k.id, &other, &j.thread],
+    )
+    .await;
+    let v = t.channel_get(&t.home).await.1;
+    assert_eq!(v["threads"][&other], "working", "{v}");
+    assert_eq!(v["threads"][&t.root], "working", "{v}");
+    assert_eq!(v["threads"][&quiet], Value::Null, "{v}");
+    let block = "insert into delegation_block(delegation_id, place, stage, why, blocked_since) \
+         values ($1::uuid, 'agent:' || $2 || '@' || now()::text, 'agent', 'silent', now() - interval '1 hour')";
+    t.run("delete from agent_session_live", &[]).await;
+    t.run(block, &[&j.id, &t.bot]).await;
+    assert_eq!(t.state().await, "stuck");
+    assert!(t.read().await["waits"][0]["blocked"].is_object());
+
+    // 작업 채널이 닫히면 같은 막힘이 「기다림」으로만 보인다.
+    t.run(
+        "update channel set visibility = 'private' where id = $1::uuid",
+        &[&work],
+    )
+    .await;
+    assert_eq!(t.state().await, "waiting");
+    let (_, _, raw) = t.channel_get(&t.home).await;
+    for secret in [&work, &j.thread, &j.id, &t.bot, &t.lead] {
+        assert!(!raw.contains(secret.as_str()), "{raw}");
+    }
+    t.turn(&t.bot, &work, &j.thread).await;
+    assert_eq!(t.state().await, "waiting", "못 보는 채널에서 도는 턴");
+    t.finish(&j, "reported").await;
+    assert_eq!(t.state().await, Value::Null);
+
+    // 채널 자체를 못 보면 403, 없으면 404.
+    assert_eq!(t.channel_get(&work).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(t.channel_get(&t.root).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(t.channel_get("x").await.0, StatusCode::NOT_FOUND);
+    // 머리 글이 지워진 스레드는 싣지 않는다.
+    t.run(
+        "update message set deleted_at = now() where id = $1::uuid",
+        &[&other],
+    )
+    .await;
+    let v = t.channel_get(&t.home).await.1;
+    assert_eq!(v["threads"][&other], Value::Null, "{v}");
     t.over().await;
 }

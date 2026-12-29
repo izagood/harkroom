@@ -33,7 +33,7 @@ import { ApiError, type ApiClient } from './api';
 import type { AgentActivityView, AgentSessionView, AgentWakeView, MessageRow } from '@harkroom/shared';
 import { getController } from '../state/controller';
 import { getCommunityController, useActiveStore, useCommunityRegistry } from '../state/communities';
-import { bodyWithHandles } from './mention';
+import { lineWithHandles } from './mention';
 import { errorTextNow } from './errorText';
 import { ruleTitleFromText } from './threadTitle';
 import { onSessionEnd, sessionNumber } from './sessionEnd';
@@ -440,7 +440,7 @@ export function useThreadRoots(rootIds: readonly (string | null)[]): Map<string,
  * 않는 이유가 여기 있다: 그 스레드에서 도는 턴이 첫 줄과 다른 일을 하고 있을 수 있고,
  * 화면이 확인한 적 없는 것을 단언하면 사람은 목록을 더 이상 믿지 않는다.
  *
- * `<@id>` 는 반드시 `bodyWithHandles` 를 지난다 — 안 지나면 제목 자리에 uuid 가 뜬다(#271).
+ * `<@id>` 는 반드시 `lineWithHandles` 를 지난다 — 안 지나면 제목 자리에 uuid 가 뜬다(#271).
  */
 export function threadTitle(
   row: MessageRow,
@@ -450,5 +450,5 @@ export function threadTitle(
   teams?: readonly { id: string; name: string }[],
 ): string | null {
   // 걷어내는 규칙(인용표·부른 이름·harkroom:// 링크)은 창 제목과 같은 함수다 — 두 자리의 제목이 다르면 같은 스레드를 못 알아본다.
-  return ruleTitleFromText(bodyWithHandles(row.body, accounts, groups, teams), 120);
+  return ruleTitleFromText(lineWithHandles(row.body, accounts, groups, teams), 120);
 }

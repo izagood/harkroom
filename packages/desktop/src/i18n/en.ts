@@ -5700,6 +5700,7 @@ export const en = {
   'elsewhere.open': "Open thread",
   'elsewhere.openAria': "Open the work thread for {name}",
   'elsewhere.more': "Show {n} more",
+  'elsewhere.less': "Show less",
   'elsewhere.wait.agent': "Idle, with assigned work left",
   'elsewhere.wait.checks': "Waiting for CI",
   'elsewhere.wait.checksFailed': "CI failed, waiting for a fix",
