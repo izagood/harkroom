@@ -113,6 +113,7 @@ const Map<String, List<String>> systemI18nArgs = {
   'system.chatApproval.decided': [],
   'system.chatApproval.expired': [],
   'system.chatApproval.onceOnCard': [],
+  'system.chatApproval.readOnly': [],
   'system.chatApproval.mergeNoMandate': [],
   'system.chatApproval.failed': [],
   'system.runner.blockedByTurn': ['agentId'],

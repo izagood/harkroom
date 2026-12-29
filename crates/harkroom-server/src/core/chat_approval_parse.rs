@@ -122,6 +122,18 @@ static ONCE_WORD: LazyLock<Regex> = LazyLock::new(|| {
         r"이번\s*(?:만|에는|에만|엔|은|턴|실행|(?:한|1)\s*(?:번|건|턴|회)|일\s*회)|[이요]번에도?\s*(?:(?:그냥|바로|다|모두|나는|내가|저는|제가)\s+|[이그저요](?:거|건|걸|것)[은는을를도]?\s*|(?:[이그저]|해당)\s+[^\t\n\r .,;:!~…]+\s+){{0,3}}(?:승인|허락|머지|진행|approve)|이\s*턴|한\s*번(?:[^에]|에만|에\s*한|$)|1\s*번만|(?:1|일)\s*회|(?:한|1)\s*(?:턴|차례)|(?:하나|한\s*[개건]|1\s*[개건])만|(?:지금|오늘)만|오늘\s*(?:하루|까지)|(?:하루|이틀|사흘|(?:^|[^0-9])[1-6]\s*일|(?:[0-9]|한|두|세|몇)\s*(?:분|시간))\s*(?:만|동안|승인|허락)|임시(?:로|\s*(?:승인|허락))|(?:^|{NW})(?:once|one[\s-]*(?:time|off)|single[\s-]*use|(?:this|one|single)\s+(?:time|turn|run)|for\s+now|temporarily|(?:for|just|only)\s+today|today\s+only)(?:$|{NW})"
     ))
 });
+/// 읽기만 허락한다는 말 — 「읽기 + 만·전용·까지·에 한해·로」, 「쓰기 + 빼고」, 영어의 read-only. 권한 카드의 선택지는 읽기와 쓰기를 가르지 못한다.
+/// 「읽기 권한 승인」처럼 좁히는 말이 없으면 카드를 가리킨 말로 보고 읽지 않는다.
+static READ_ONLY: LazyLock<Regex> = LazyLock::new(|| {
+    const READ: &str =
+        r"(?:읽기|읽는|읽을|읽어\s*보는|조회|열람|보기|보는|볼|확인|로그)(?:\s*하는)?";
+    const OBJECT: &str =
+        r"(?:\s*(?:권한|명령어|명령|작업|접근|용도|용|요청|허용|기능|도구|범위|부분|것|거|건|걸))*";
+    const PARTICLE: &str = r"[은는을를도]?";
+    re(&format!(
+        r"{READ}{OBJECT}\s*(?:전용|온리|(?:까지|으로|로|에)?\s*만(?:$|[^료들약기족나])|(?:까지|으로|로)\s*(?:승인|허락|머지|진행|approve)|에\s*한(?:해|하|정)|한정)|(?:쓰기|쓰는|수정|변경|삭제)(?:\s*하는)?{OBJECT}{PARTICLE}(?:만|까지)?{PARTICLE}\s*(?:빼|뺀|제외)|리드\s*온리|(?:^|{NW})(?:read(?:ing|s)?|view(?:ing|s)?)(?:[\s-]+(?:access|permissions?|commands?))?[\s-]*only(?:$|{NW})|(?:^|{NW})(?:only|just)\s+(?:for\s+|to\s+|the\s+)?(?:read|view)(?:s|ing)?(?:$|{NW})|(?:^|{NW})(?:except|excluding|without|minus)\s+(?:for\s+)?(?:any\s+|the\s+)?(?:writ|edit|delet|modif|chang)"
+    ))
+});
 /// 오래 가는 허락을 그대로 가리키는 말 — 있으면 「이 …만」은 기간이 아니라 대상을 좁힌 말로 읽는다.
 static LONG_WORD: LazyLock<Regex> = LazyLock::new(|| {
     re(
@@ -289,6 +301,8 @@ pub struct ChatApprovalParse {
     pub ci_word: bool,
     /// 한 번만 허락한다는 말이 있다.
     pub once_word: bool,
+    /// 읽기만 허락한다는 말이 있다.
+    pub read_only: bool,
 }
 
 struct ChatBody {
@@ -426,6 +440,7 @@ pub fn parse_chat_approval(body: &str) -> Option<ChatApprovalParse> {
         block,
         ci_word: CI_WORD.is_match(&rest),
         once_word: says_once(&rest),
+        read_only: READ_ONLY.is_match(&rest),
     })
 }
 
@@ -768,6 +783,76 @@ mod tests {
             "this looks fine, approve",
         ] {
             assert!(!once(s), "{s}");
+        }
+    }
+    #[test]
+    fn read_only_words() {
+        let read = |s: &str| parse_chat_approval(s).unwrap().read_only;
+        for s in [
+            "읽기만 승인",
+            "읽기만승인",
+            "읽기만 허락해줘",
+            "읽기 권한만 승인",
+            "읽는 것만 승인",
+            "읽는 명령만 허락",
+            "읽기까지만 승인",
+            "읽기까지 승인",
+            "읽기로만 승인",
+            "읽기 전용으로 승인",
+            "읽기 전용 승인",
+            "읽기에 한해 승인",
+            "읽기 한정 승인",
+            "이번 턴에 읽기만 승인",
+            "조회만 승인",
+            "조회용으로만 허락",
+            "조회하는 것만 승인",
+            "보는 것만 승인",
+            "확인하는 용도로만 승인",
+            "쓰기 빼고 승인",
+            "쓰기는 제외하고 승인",
+            "수정하는 건 빼고 승인",
+            "삭제 명령은 빼고 허락",
+            "read only, approve",
+            "read-only: approve",
+            "read access only, approve",
+            "only reads, approve",
+            "just for reading, approve",
+            "except writes, approve",
+        ] {
+            assert!(read(s), "{s}");
+        }
+        for s in [
+            "승인",
+            "승인해",
+            "승인합니다",
+            "허락",
+            "허락해",
+            "허락해줘",
+            "머지해",
+            "진행해",
+            "approve",
+            "approve it",
+            "이거 승인",
+            "이 명령만 승인",
+            "이번만 승인",
+            "이 위임장 동안 승인",
+            "7일 허락",
+            "읽기 권한 승인",
+            "읽기 승인",
+            "조회 명령 승인",
+            "확인했어 승인",
+            "확인했고 이 명령만 승인",
+            "확인했지만 급하니 승인",
+            "로그 봤어 승인",
+            "조회 만들기 승인",
+            "읽기 권한 만료된 카드 승인",
+            "변경 사항 승인",
+            "쓰기 권한 승인",
+            "i read it, approve",
+            "already read this, approve",
+            "`읽기만` 승인",
+        ] {
+            assert!(!read(s), "{s}");
         }
     }
     #[test]
