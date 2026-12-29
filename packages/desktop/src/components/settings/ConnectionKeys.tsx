@@ -13,6 +13,7 @@ import type { AgentView } from '@harkroom/shared';
 import type { Translate } from '../../i18n';
 import { useT } from '../../i18n/useT';
 import { ApiError, type ExecKeyCustom, type ExecKeyImpact, type ExecKeyRow } from '../../lib/api';
+import { keyDeviceRefused } from '../../lib/api';
 import { useKeyDevice } from '../../lib/useKeyDevice';
 import { useActiveStore } from '../../state/communities';
 import { getController } from '../../state/controller';
@@ -64,6 +65,7 @@ export function keyTitles(keys: readonly ExecKeyRow[], t: Translate): string[] {
 
 /** 거절 → 까닭. 한곳에서 다루는 길에서만 나오는 것을 먼저 보고 나머지는 있던 말을 쓴다. */
 function centralFail(err: unknown, t: Translate, custom = false): string {
+  if (keyDeviceRefused(err)) return t('execKey.fail.device');
   if (err instanceof ApiError) {
     if (err.code === 'too_many_saved_keys') return t('aiKeys.fail.savedFull');
     if (err.code === 'device_gate_off') return t('aiKeys.fail.gateOff');

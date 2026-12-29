@@ -127,6 +127,7 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     execKeyImpactOfKey: vi.fn(async () => []),
     enterExecKey: vi.fn(async () => ({ id: 'new-key', agents: [] })),
     giveExecKey: vi.fn(async (_id: string, agentId: string) => ({ agentId, already: false, newHarness: null, grantsSuspended: 0 })),
+    setExecKeyDevices: vi.fn(async (_id: string, agentId: string, operatorIds: string[]) => ({ agentId, operatorIds })),
     replaceExecKey: vi.fn(async () => ({ id: 'k1' })),
     deleteExecKey: vi.fn(async () => undefined),
     agentExecCredentials: vi.fn(async () => { throw new Error('no exec credentials'); }),

@@ -1,0 +1,136 @@
+// API 키 줄의 「기기 고르기」 — 안 고름·없음·고름을 가르고, 서버가 막지 않으면 막는다고 말하지 않는다.
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { OperatorView } from '@harkroom/shared';
+import { usePrefsStore } from '../src/state/prefsStore';
+import { useActiveStore } from '../src/state/communities';
+import { Controller, setController } from '../src/state/controller';
+import { AgentExecCredentials } from '../src/components/settings/AgentExecCredentials';
+import { ApiError, type ExecCredentialRow, type ExecLinesView, type ExecLineStatus } from '../src/lib/api';
+import { fakeApi } from './helpers/fakeApi';
+
+const op = (id: string, name: string, over: Partial<OperatorView> = {}) => ({ id, name, label: null, ownerAccountId: 'u1', online: true, revokedAt: null, ...over }) as unknown as OperatorView;
+const KEY: ExecCredentialRow = { id: 'k1', name: 'team-key', kind: 'key', harnesses: ['claude-code'], keyLinkId: 'l1', operatorId: null, poolName: null, usable: true, position: 0 };
+const on = (operatorId: string) => ({ operatorId, usable: true, state: 'present' as const });
+const off = (operatorId: string, why: string, state: 'absent' | 'error' = 'absent') => ({ operatorId, usable: false, why, state });
+
+function show(line: Partial<ExecLineStatus>, { canEdit = true, api: more = {} }: { canEdit?: boolean; api?: Record<string, unknown> } = {}) {
+  const api = fakeApi({
+    execCredentials: vi.fn(async () => [KEY]),
+    agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [KEY] })),
+    operators: vi.fn(async () => [op('op-1', 'mac-a'), op('op-2', 'linux-b'), op('op-3', 'mac-c', { online: false }), op('op-x', 'theirs', { ownerAccountId: 'u2' }), op('op-old', 'gone', { revokedAt: '2026-01-01T00:00:00Z' })]),
+    agentExecLines: vi.fn(async (): Promise<ExecLinesView> => ({
+      configured: true, harness: 'claude-code', deviceGate: false, limits: true, devices: [],
+      lines: [{ id: 'k1', kind: 'key', position: 0, isDefault: true, humanPins: 0, devices: [on('op-1'), on('op-2')], ...line }],
+    })),
+    ...more,
+  });
+  setController(new Controller(api));
+  render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit={canEdit} runsOnOperatorId="op-1" />);
+  return api;
+}
+const open = async () => { fireEvent.click(await screen.findByTestId('exec-key-devices-open-k1')); return screen.getByTestId('exec-key-devices-form-k1'); };
+const box = (id: string) => within(screen.getByTestId(`exec-key-device-${id}`)).getByRole('checkbox') as HTMLInputElement;
+const save = () => screen.getByRole('button', { name: '저장' }) as HTMLButtonElement;
+const note = () => screen.getByTestId('exec-key-devices-note-k1');
+
+beforeEach(() => {
+  usePrefsStore.getState().setLocale('ko');
+  useActiveStore.getState().set({ me: { id: 'u1', handle: 'hana' } } as never);
+});
+afterEach(() => {
+  cleanup();
+  useActiveStore.getState().reset();
+  usePrefsStore.getState().setLocale('system');
+  setController(null as unknown as Controller);
+});
+
+it('기기를 모르는 옛 서버면 버튼도 글도 없다', async () => {
+  show({});
+  await screen.findByTestId('exec-credential-k1');
+  expect(screen.queryByTestId('exec-key-devices-open-k1')).toBeNull();
+  expect(screen.queryByTestId('exec-key-devices-note-k1')).toBeNull();
+});
+
+it('아직 안 고른 줄은 「기기를 골라 주세요」이고, 고르기 전에는 저장할 수 없고, 고르면 그 기기만 보낸다', async () => {
+  const api = show({ keyDevices: null, keyDevicesEnforced: true });
+  await open();
+  expect(note().textContent).toContain('기기를 골라 주세요');
+  expect(box('op-1').checked).toBe(false);
+  expect(save().disabled).toBe(true);
+  // 남의 기기·폐기된 기기는 나오지 않는다.
+  expect(screen.queryByTestId('exec-key-device-op-x')).toBeNull();
+  expect(screen.queryByTestId('exec-key-device-op-old')).toBeNull();
+  // 이 에이전트를 돌리지 않는 기기는 그렇게 적는다.
+  expect(screen.getByTestId('exec-key-device-op-3').textContent).toContain('이 에이전트를 돌리는 기기가 아님');
+  fireEvent.click(box('op-1'));
+  fireEvent.click(box('op-2'));
+  fireEvent.click(save());
+  await waitFor(() => expect(api.setExecKeyDevices).toHaveBeenCalledWith('k1', 'a1', ['op-1', 'op-2']));
+  await screen.findByTestId('exec-key-devices-saved');
+  expect(screen.queryByTestId('exec-key-devices-form-k1')).toBeNull();
+});
+
+it('모두 빼면 무엇이 생기는지 알리고 빈 목록을 보낸다', async () => {
+  const api = show({ keyDevices: ['op-1'], keyDevicesEnforced: true, devices: [on('op-1'), off('op-2', 'key_device_off')] });
+  await open();
+  expect(save().disabled).toBe(true);
+  fireEvent.click(box('op-1'));
+  expect(screen.getByTestId('exec-key-devices-empty')).toBeTruthy();
+  expect(screen.getByTestId('exec-key-devices-dropped').textContent).toContain('이미 받은 키는 남는다');
+  fireEvent.click(save());
+  await waitFor(() => expect(api.setExecKeyDevices).toHaveBeenCalledWith('k1', 'a1', []));
+});
+
+it('쓸 기기가 없는 줄은 칩을 늘어놓지 않고 「정한 기기가 없다」로 적는다', async () => {
+  show({ keyDevices: [], keyDevicesEnforced: true, devices: [off('op-1', 'key_device_off'), off('op-2', 'key_device_off')] });
+  const row = await screen.findByTestId('exec-credential-k1');
+  expect(note().textContent).toContain('정한 기기가 없다 — 이 키로는 돌지 않는다');
+  expect(within(row).queryAllByTestId('device-chip')).toHaveLength(0);
+  expect(screen.queryByTestId('exec-credential-why-k1')).toBeNull();
+});
+
+it('서버가 아직 막지 않으면 고른 기기에서만 쓴다고 말하지 않는다', async () => {
+  show({ keyDevices: ['op-1'], keyDevicesEnforced: false });
+  await open();
+  expect(note().textContent).toBe('고른 기기: mac-a · 아직 다른 기기를 막지는 않는다');
+  expect(screen.getByTestId('exec-key-devices-hint').textContent).not.toContain('고른 기기에서만 이 키를 꺼낼 수 있다');
+});
+
+it('골랐지만 허락이 다른 기기에 묶인 기기는 칩을 감추지 않고 까닭을 적는다', async () => {
+  show({ keyDevices: ['op-1', 'op-2'], keyDevicesEnforced: true, devices: [on('op-1'), off('op-2', 'grant_other_device', 'error')] });
+  await open();
+  expect(note().textContent).toContain('linux-b: 허락이 다른 기기에 묶여');
+  // 같은 까닭을 칩 아래에 한 번 더 적지 않는다.
+  expect(screen.queryByTestId('device-chip-why')).toBeNull();
+  expect(screen.getAllByTestId('device-chip').map((c) => c.textContent).join()).toContain('linux-b');
+  expect(screen.getByTestId('exec-key-device-op-2').textContent).toContain('허락이 다른 기기에 묶임');
+});
+
+it('저장이 거절되면 고른 것을 남기고 까닭을 적는다', async () => {
+  show({ keyDevices: null, keyDevicesEnforced: true }, { api: { setExecKeyDevices: vi.fn(async () => { throw new ApiError(400, 'invalid', 'operatorId: invalid'); }) } });
+  await open();
+  fireEvent.click(box('op-2'));
+  fireEvent.click(save());
+  expect((await screen.findByTestId('exec-key-devices-failed')).textContent).toContain('내 기기가 아니거나 지워진 것');
+  expect(box('op-2').checked).toBe(true);
+});
+
+it('기기 목록을 못 읽으면 고를 수 없다', async () => {
+  show({ keyDevices: ['op-1'], keyDevicesEnforced: true }, { api: { operators: vi.fn(async () => { throw new Error('down'); }) } });
+  await open();
+  expect(within(screen.getByTestId('exec-key-devices-form-k1')).getByRole('alert')).toBeTruthy();
+  expect(save().disabled).toBe(true);
+});
+
+it('책임자가 아니면 글만 보이고 버튼은 없다', async () => {
+  show({ keyDevices: null, keyDevicesEnforced: true }, { canEdit: false });
+  await screen.findByTestId('exec-key-devices-note-k1');
+  expect(screen.queryByTestId('exec-key-devices-open-k1')).toBeNull();
+});
+
+it.each([[true, true], [false, false]])('키 줄을 뺄 때 기기 제한이 풀린다고 알린다(막는 중 %s)', async (enforced, says) => {
+  show({ keyDevices: ['op-1'], keyDevicesEnforced: enforced });
+  fireEvent.click(await screen.findByTestId('exec-credential-remove-k1'));
+  expect(document.body.textContent!.includes('기기 제한도 없어진다')).toBe(says);
+});

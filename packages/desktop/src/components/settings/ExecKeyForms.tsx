@@ -13,6 +13,7 @@
  */
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
+import { keyDeviceRefused } from '../../lib/api';
 import { useKeyDevice } from '../../lib/useKeyDevice';
 import { getController } from '../../state/controller';
 import { ApiError } from '../../lib/api';
@@ -92,6 +93,7 @@ export function keyTail(value: string): string {
 
 /** 거절 → 까닭 한 마디. 서버 문장·값은 싣지 않는다. */
 export function keyFailReason(err: unknown, t: Translate): string {
+  if (keyDeviceRefused(err)) return t('execKey.fail.device');
   if (err instanceof ApiError) {
     if (err.code === 'too_many_keys') return t('execKey.fail.tooMany');
     if (err.code === 'device_gate_off') return t('execKey.fail.gateOff');
@@ -225,7 +227,7 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
         onDone(true, typeof made?.id === 'string' ? made.id : undefined);
       } catch (err) {
         // 커스텀 줄의 400 은 키가 아니라 주소·모델·env 칸 탓일 수 있다. 403 은 관리자 제한이다.
-        setFailed(custom && err instanceof ApiError && (err.status === 400 || err.status === 403)
+        setFailed(custom && err instanceof ApiError && !keyDeviceRefused(err) && (err.status === 400 || err.status === 403)
           ? t(err.status === 400 ? 'execKey.custom.fail.invalid' : 'execKey.custom.fail.forbidden')
           : keyFailReason(err, t));
         setBusy(false);
