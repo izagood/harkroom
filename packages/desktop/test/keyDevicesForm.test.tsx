@@ -107,6 +107,46 @@ it('골랐지만 허락이 다른 기기에 묶인 기기는 칩을 감추지 �
   expect(screen.getByTestId('exec-key-device-op-2').textContent).toContain('허락이 다른 기기에 묶임');
 });
 
+it.each([['ko', '이 키를 쓰는 기기가 없다', '지금은 전처럼 돈다', '먼저 기기 목록에서 그 기기를 지우고'], ['en', 'no device uses this key', 'For now it runs as before', 'remove it from your devices first']] as const)(
+  '서버가 아직 막지 않을 때 모두 빼면 지금은 전처럼 돈다고 적고, 잃어버린 기기는 먼저 지우라고 한다(%s)', async (locale, never, now, first) => {
+    usePrefsStore.getState().setLocale(locale);
+    show({ keyDevices: ['op-1'], keyDevicesEnforced: false });
+    await open();
+    fireEvent.click(box('op-1'));
+    expect(screen.getByTestId('exec-key-devices-empty').textContent).toContain(now);
+    expect(screen.getByTestId('exec-key-devices-form-k1').textContent).not.toContain(never);
+    expect(screen.getByTestId('exec-key-devices-dropped').textContent).toContain(first);
+  });
+
+it.each([[['op-3'], true], [['op-1', 'op-3'], true], [['op-1', 'op-3'], false]])('고른 기기 %j 가운데 에이전트를 돌리지 않는 기기는 줄에 까닭과 함께 남는다(막는 중 %s)', async (keyDevices, enforced) => {
+  show({ keyDevices, keyDevicesEnforced: enforced, devices: [keyDevices.includes('op-1') ? on('op-1') : off('op-1', 'key_device_off')] });
+  await screen.findByTestId('exec-key-devices-note-k1');
+  const said = note().querySelector('[data-kind="not-running"]')!.textContent!;
+  expect(said).toContain('mac-c: 골랐지만 이 에이전트를 돌리는 기기가 아니다');
+  expect(said).not.toContain('mac-a');
+});
+
+it.each([[true, '✕'], [false, '!']])('쓸 기기가 없는 줄의 표시는 막는 중일 때만 ✕ 다(막는 중 %s)', async (enforced, mark) => {
+  show({ keyDevices: [], keyDevicesEnforced: enforced });
+  await screen.findByTestId('exec-key-devices-note-k1');
+  expect(note().textContent!.startsWith(mark)).toBe(true);
+});
+
+it('여는 동안 다른 곳에서 목록이 바뀌었으면 보내지 않고 새 목록에서 다시 고르게 한다', async () => {
+  const api = show({ keyDevices: ['op-1', 'op-2'], keyDevicesEnforced: true });
+  await open();
+  const was = await api.agentExecLines('a1');
+  vi.mocked(api.agentExecLines).mockResolvedValue({ ...was!, lines: [{ ...was!.lines[0]!, keyDevices: ['op-1'] }] });
+  fireEvent.click(box('op-3'));
+  fireEvent.click(save());
+  await screen.findByTestId('exec-key-devices-stale');
+  expect(api.setExecKeyDevices).not.toHaveBeenCalled();
+  expect([box('op-1').checked, box('op-2').checked, box('op-3').checked]).toEqual([true, false, false]);
+  fireEvent.click(box('op-3'));
+  fireEvent.click(save());
+  await waitFor(() => expect(api.setExecKeyDevices).toHaveBeenCalledWith('k1', 'a1', ['op-1', 'op-3']));
+});
+
 it('저장이 거절되면 고른 것을 남기고 까닭을 적는다', async () => {
   show({ keyDevices: null, keyDevicesEnforced: true }, { api: { setExecKeyDevices: vi.fn(async () => { throw new ApiError(400, 'invalid', 'operatorId: invalid'); }) } });
   await open();

@@ -1030,6 +1030,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                     id: o.id, name: data.opNames.get(o.id) ?? noName, live: live(o.id), current: o.id === runsOnOperatorId,
                     runsAgent: status.devices.some((d) => d.operatorId === o.id),
                   }))}
+                  onStale={() => void load(true)}
                   onDone={(saved) => { setPickingDevices(null); if (saved) { setDevicesSaved(row.id); void load(true); } }} />
               )}
               {devicesSaved === row.id && <p role="status" data-testid="exec-key-devices-saved" className="basis-full text-meta text-link"><span aria-hidden>✓ </span>{t('execKey.devices.done')}</p>}
