@@ -7589,6 +7589,10 @@ async fn a_skipped_card_is_not_approved() {
         format!("{a} {b} 두 번째 카드는 건너뛰고 승인"),
         format!("{a} {b} 이 중 하나만 승인"),
         format!("{a} {b} skip this card, approve"),
+        format!("{a}는 놔두고 {b} 승인"),
+        format!("{a} 대신 {b} 승인"),
+        format!("{a} {b} 두 번째 승인"),
+        format!("{a} {b} 머지해"),
     ] {
         x.say(&x.a, Some(head), &word).await;
         assert_eq!(x.count(pending).await, 2, "{word}");
