@@ -6270,7 +6270,7 @@ export const en = {
   /** 「에이전트」 칸의 수(이름 뒤에 붙는 조각)와 마우스 올림 창. */
   'rail.agents.working': { one: '{count} task running', other: '{count} tasks running' },
   'rail.agents.unknown': 'number working unknown',
-  'rail.agents.title': 'Working now · Agents: {agents} · Tasks: {n}',
+  'rail.agents.title': 'Agents: {agents} · Tasks: {n}',
   'rail.agents.row': { one: '{count} task · {time}', other: '{count} tasks · {time}' },
   'rail.agents.more': { one: '{count} more agent · Tasks: {n}', other: '{count} more agents · Tasks: {n}' },
   'rail.agents.hint': 'Click to open Agents',
