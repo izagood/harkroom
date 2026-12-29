@@ -820,7 +820,7 @@ async fn push_to(pool: &PgPool, operator: &str, agent: &str) {
     if !extra.iter().any(|o| o == operator) {
         return;
     }
-    if let Err(e) = super::agent_disable::push_extra(pool, &hub, agent, operator).await {
+    if let Err(e) = super::agent_disable::push_lines(pool, &hub, agent, Some(operator)).await {
         eprintln!(
             "core: allowed-device push failed ({})",
             crate::db_trace::kind(&e)
