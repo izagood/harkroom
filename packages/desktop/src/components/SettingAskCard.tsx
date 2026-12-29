@@ -154,10 +154,10 @@ function Losses({ losses }: { losses: NonNullable<SettingApprovalView['losses']>
       <p className="text-body font-medium text-fg">▲ {t('settingAsk.irreversible')}</p>
       <dl className="mt-1 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-body">
         {(['memories', 'tokens', 'secretGrants', 'reservations'] as const).map((k) => (
-          <div key={k} className="contents"><dt className="text-fg-muted">{t(`settingAsk.loss.${k}`)}</dt><dd className="text-fg">{n(losses[k])}</dd></div>
+          <div key={k} className="contents"><dt className="text-fg-muted">{t(`settingAsk.loss.${k}`)}</dt><dd className="min-w-0 text-fg [overflow-wrap:anywhere]">{n(losses[k])}</dd></div>
         ))}
-        <dt className="text-fg-muted">{t('settingAsk.loss.automations')}</dt>
-        <dd className="min-w-0 text-fg [overflow-wrap:anywhere]">
+        <dt className="col-span-2 text-fg-muted">{t('settingAsk.loss.automations')}</dt>
+        <dd className="col-span-2 min-w-0 text-fg [overflow-wrap:anywhere]">
           {!auto ? t('settingAsk.unknown') : auto.names.length + auto.others === 0 ? n(0) : [...auto.names, ...(auto.others > 0 ? [t('settingAsk.othersAutomations', { count: auto.others })] : [])].join(', ')}
         </dd>
       </dl>
