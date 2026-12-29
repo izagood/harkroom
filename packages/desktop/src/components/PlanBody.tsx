@@ -468,7 +468,7 @@ function StepRow({ step, actions, indent = false }: { step: PlanStep; actions: R
             kind !== 'mine' && account && <Assignee account={account} me={me} />,
             waiters.length > 0 && (
               <button type="button" data-testid="plan-waiters" className="text-state-stuck underline decoration-dotted" onClick={() => goTo(waiters[0]!, true)}>
-                {t('plan.row.waiters', { n: waiters.length })}
+                {t('plan.row.waiters', { count: waiters.length })}
               </button>
             ),
             note && (

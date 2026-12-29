@@ -5,6 +5,7 @@ import { displayBody } from '../lib/mention';
 import { monthDayLabel, stampLabel } from '../lib/day';
 import { savedPlace, savedPreview } from '../lib/savedText';
 import { useLocale, useT } from '../i18n/useT';
+import { shownHandle } from '../lib/accountNames';
 
 /** 빈 배열 리터럴을 매 렌더 새로 만들지 않는다. */
 const NO_TEAMS_FALLBACK: never[] = [];
@@ -17,7 +18,7 @@ export function useSavedPlace(): (row: SavedMessageRow) => string {
   const accounts = useActiveStore((s) => s.accounts);
   const meId = useActiveStore((s) => s.me?.id ?? null);
   return (row) => {
-    const place = savedPlace(row, { channels, dms, accounts, meId });
+    const place = savedPlace(row, { channels, dms, accounts, meId }, t);
     return place === null ? t('saved.hiddenChannel') : place || t('sidebar.dm.justMe');
   };
 }
@@ -106,7 +107,7 @@ function SavedRow({ row }: { row: SavedMessageRow }) {
   const on = selected?.messageId === row.messageId;
   const failure = failures[row.messageId];
   const when = message?.createdAt ?? row.createdAt;
-  const author = message && (message.authorId === meId ? t('saved.me') : accounts[message.authorId]?.handle ?? '…');
+  const author = message && (message.authorId === meId ? t('saved.me') : shownHandle(accounts[message.authorId], t));
   const checkLabel = row.state === 'open' ? t('saved.markDone') : t('saved.markOpen');
   const files = message?.attachments.map((a) => a.filename).join(', ') ?? '';
 

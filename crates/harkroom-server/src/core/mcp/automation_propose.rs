@@ -1,6 +1,6 @@
 //! S5.4 통합 — MCP `automation.propose`. TS `mcpPlugin.ts` 의 같은 도구와 `services/automations.ts::proposeAutomation` 을 옮긴다:
 //! 인자(zod, `triggerSchema` 포함) → 승인할 사람(`forHandle` 의 사람, 없으면 이 에이전트의 소유자) → 채널이 있고 그 사람이 쓸 수
-//! 있는가(`channelPostGate`) → 제안 행 INSERT(`approved_at = null`·`enabled = false`). 글·이벤트는 없다(TS 도 없다).
+//! 있는가(`channelPostGate`) → 지켜볼 채널을 그 사람이 볼 수 있는가(`failure` 조건만) → 제안 행 INSERT(`approved_at = null`·`enabled = false`). 글·이벤트는 없다(TS 도 없다).
 //!
 //! - INSERT 문장은 TS 정본을 골든(`automation_propose_insert`)으로 받는다. Rust 는 **제안 행만** 넣는다 — 승인·켜기·돌리기 길은 없다
 //!   (INSERT 칸에 `approved_at`·`enabled` 는 상수 `null`·`false` 로 박혀 있다).
@@ -14,6 +14,7 @@
 //! - 답 글자는 TS `jsonResult` 와 **키 순서까지** 같게 직접 쓴다(값은 `Value` 로 이스케이프한다). `trigger` 는 DB jsonb 글자 그대로.
 use super::tools::err;
 use crate::auth::Account;
+use crate::core::automation_failure::{self, Refusal};
 use crate::core::msg_edit::MAX_MESSAGE_BODY_CHARS;
 use crate::core::msg_post;
 use crate::core::msg_read::is_uuid;
@@ -277,6 +278,7 @@ fn parse_trigger(v: &Value) -> Option<Value> {
         "webhook" => {
             out.insert("kind".into(), "webhook".into());
         }
+        "failure" => return automation_failure::parse(o),
         _ => return None,
     }
     Some(Value::Object(out))
@@ -369,9 +371,19 @@ pub(crate) fn stringify_ordered(
 
 /// zod 가 내놓는 트리거 키 순서(스키마 순서).
 pub(crate) fn zod_trigger_order(a: &str, b: &str) -> std::cmp::Ordering {
-    const ORDER: [&str; 11] = [
-        "kind", "freq", "weekdays", "monthDay", "time", "tz", "repo", "event", "branch", "paths",
+    const ORDER: [&str; 12] = [
+        "kind",
+        "freq",
+        "weekdays",
+        "monthDay",
+        "time",
+        "tz",
+        "repo",
+        "event",
+        "branch",
+        "paths",
         "change",
+        "channelIds",
     ];
     let pos = |k: &str| ORDER.iter().position(|x| *x == k).unwrap_or(usize::MAX);
     pos(a).cmp(&pos(b)).then_with(|| a.cmp(b))
@@ -482,6 +494,18 @@ pub async fn answer(read: &PgPool, write: &PgPool, me: &Account, args: &Value) -
     let ok = exists.is_some() && gate.is_none_or(|(visible, archived)| visible && !archived);
     if !ok {
         return Some(err("forbidden", "the approver cannot post in this channel"));
+    }
+    // 지켜볼 채널은 승인할 사람의 눈으로 본다 — 부른 에이전트의 권한이 아니다. 승인할 때 다시 본다.
+    match automation_failure::check(read, &owner, &a.trigger).await {
+        Ok(None) => {}
+        Ok(Some(r)) => {
+            let msg = match r {
+                Refusal::Off => "this server does not watch for repeated failures",
+                Refusal::Hidden => "the approver cannot see one of the watched channels",
+            };
+            return Some(err(r.code(), msg));
+        }
+        Err(_) => return Some(super::db_retry::read_failed(TOOL)),
     }
     let Ok(row) = sqlx::query(insert_sql())
         .bind(&owner)
@@ -749,6 +773,19 @@ mod tests {
         assert!(parse(&v).is_none());
         v["trigger"] = json!({ "kind": "webhook", "freq": "daily" });
         assert_eq!(parse(&v).unwrap().trigger, json!({ "kind": "webhook" }));
+    }
+
+    #[test]
+    fn repeated_failure() {
+        const C: &str = "00000000-0000-4000-8000-00000000000a";
+        let mut v = base();
+        v["trigger"] = json!({ "kind": "failure", "channelIds": [C, C.to_uppercase()], "x": 1 });
+        assert_eq!(
+            parse(&v).unwrap().trigger,
+            json!({ "kind": "failure", "channelIds": [C] })
+        );
+        v["trigger"] = json!({ "kind": "failure", "channelIds": [] });
+        assert!(parse(&v).is_none());
     }
 
     #[test]

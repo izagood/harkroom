@@ -38,6 +38,7 @@ export function pausedReason(t: ReturnType<typeof useT>, locale: string, g: Pick
     }
     case 'assignment_changed': return t('secrets.pausedAssignment');
     case 'agent_disabled': return t('secrets.pausedDisabled');
+    case 'allow_removed': return t('secrets.pausedAllowRemoved');
     default: return g.suspendReason ?? '';
   }
 }
@@ -51,9 +52,9 @@ export function FieldChip({ field }: { field: string }) {
 /**
  * [다시 허락] 확인창(designer 시안 v1 ③). 「바뀐 에이전트를 다시 믿는다」는 판단이라 한 번 멈춰 보여 준다 — 위험 조작이
  * 아니라 주 버튼. 멈춘 뒤 바뀐 칸(이름만 — 지시문 본문 같은 값은 서버도 주지 않는다), 범위 그대로 한 줄, 기기에 묶인 줄이면
- * **어느 머신에 묶이는지 이름**(배정이 바뀌었으면 옛 머신은 취소선). 머신 이름은 `GET /operators` 와 에이전트 배정에서 찾는다.
- * 머신은 `lastChangedAt` 이 바뀔 때마다 다시 읽고, 이름을 보이지 못하면(읽는 중·읽지 못함·목록에 없음) [다시 허락]을 잠근다.
- * 배정이 없을 때만 「지금 배정된 머신」으로 쓰고 열어 둔다 — 누르면 서버가 `not_assigned` 로 까닭을 준다.
+ * **어느 기기에 묶여 있는지 이름**. 다시 허락해도 기기는 바뀌지 않는다. 이름은 `GET /operators` 에서 `lastChangedAt` 이 바뀔 때마다
+ * 다시 읽고, 이름을 보이지 못하면(읽는 중·읽지 못함·목록에 없음) [다시 허락]을 잠근다. 지금 기본 기기가 허락의 기기와 다르면
+ * 거기서는 못 받는다고 한 줄 더 말한다 — 기본 기기를 못 읽었거나 배정이 없으면 그 안내만 뺀다.
  */
 export function ReapproveDialog({ secretName, grant, changes, newSince = null, locked = false, again, error, busy, nameOf, channelLabel, onOpenAgent, onCancel, onConfirm }: {
   secretName: string; grant: ReapproveGrant; again: boolean;
@@ -68,35 +69,33 @@ export function ReapproveDialog({ secretName, grant, changes, newSince = null, l
 }) {
   const t = useT();
   const locale = useLocale();
-  // 어느 상태에서 읽은 머신인지 함께 둔다 — 상태가 바뀐 그 렌더부터 앞서 읽은 이름을 쓰지 않는다.
+  // 어느 상태에서 읽은 기기인지 함께 둔다 — 상태가 바뀐 그 렌더부터 앞서 읽은 이름을 쓰지 않는다.
   const machineKey = `${grant.agentId}|${grant.operatorId ?? ''}|${grant.lastChangedAt ?? ''}`;
-  const [got, setGot] = useState<{ key: string; failed: boolean; nowId: string | null; now: OperatorView | null; before: OperatorView | null } | null>(null);
+  const [got, setGot] = useState<{ key: string; ops: OperatorView[] | null; defaultId: string | null } | null>(null);
   const machine = got?.key === machineKey ? got : null;
-  /** 배정은 있는데 내 목록에 없는 머신. */
-  const hidden = !!machine?.nowId && !machine.now;
-  const machineLocked = !!grant.operatorId && (machine === null || machine.failed || hidden);
+  const failed = machine !== null && machine.ops === null;
+  const bound = machine?.ops?.find((o) => o.id === grant.operatorId);
+  /** 허락의 기기가 내 목록에 없다. */
+  const hidden = !!machine?.ops && !bound;
+  const machineLocked = !!grant.operatorId && !bound;
   useEffect(() => {
     if (!grant.operatorId) return;
     let live = true;
-    void Promise.all([getController().operators(), getController().listAgents()]).then(([ops, agents]) => {
-      if (!live) return;
-      const agent = agents.find((a) => a.id === grant.agentId);
-      // 에이전트가 목록에 없으면 배정이 없는 것인지 알 수 없다 — 읽지 못한 것으로 친다.
-      if (!agent) throw new Error('agent not listed');
-      const nowId = agent.assignment?.operatorId ?? null;
-      setGot({ key: machineKey, failed: false, nowId, now: ops.find((o) => o.id === nowId) ?? null, before: ops.find((o) => o.id === grant.operatorId) ?? null });
+    const read = <T,>(f: () => Promise<T>) => Promise.resolve().then(f).catch(() => null);
     // 읽기가 실패하면 「…」에 멈추지 말고(security n3) 읽지 못했다고 말한 채 잠가 둔다.
-    }).catch(() => { if (live) setGot({ key: machineKey, failed: true, nowId: null, now: null, before: null }); });
+    void Promise.all([read(() => getController().operators()), read(() => getController().listAgents())]).then(([ops, agents]) => {
+      if (live) setGot({ key: machineKey, ops, defaultId: agents?.find((a) => a.id === grant.agentId)?.assignment?.operatorId ?? null });
+    });
     return () => { live = false; };
   }, [grant.agentId, grant.operatorId, machineKey]);
   const fields = grant.changedFields ?? [];
   const channels = grant.channelId ? channelLabel(grant.channelId) : t('secrets.allChannels');
   // 읽는 동안은 「…」 — 다른 말이 먼저 보였다가 이름으로 바뀌지 않게(designer n2).
-  const nowName = machine === null ? '…' : machine.now?.name
-    ?? t(machine.failed ? 'secrets.reapproveMachineFailed' : hidden ? 'secrets.reapproveMachineHidden' : 'secrets.reapproveMachineUnknown');
-  const moved = !!machine?.nowId && machine.nowId !== grant.operatorId;
+  const machineName = machine === null ? '…' : bound?.name ?? t(hidden ? 'secrets.reapproveMachineHidden' : 'secrets.reapproveMachineUnknown');
+  const otherDefault = machine?.ops && machine.defaultId && machine.defaultId !== grant.operatorId
+    ? machine.ops.find((o) => o.id === machine.defaultId)?.name ?? t('secrets.machineOther') : null;
   const [pre, post] = (grant.operatorId
-    ? t(moved ? 'secrets.reapproveMove' : 'secrets.reapproveBind', { channels, machine: '\u0001' })
+    ? t('secrets.reapproveBind', { channels, machine: '\u0001' })
     : t('secrets.reapproveAny', { channels })).split('\u0001');
   // 기록은 멈춰 있는 동안 계속 쌓인다 — 길면 이 목록만 줄어들어 스크롤되고, 나머지는 늘 보인다.
   const long = !locked && (changes?.length ?? 0) > 3;
@@ -135,12 +134,14 @@ export function ReapproveDialog({ secretName, grant, changes, newSince = null, l
           {pre}
           {post !== undefined && (
             <>
-              {moved && machine?.before && <><s className="font-mono text-fg-subtle">{machine.before.name}</s> </>}
-              <span className={machine?.now ? 'font-mono font-medium' : 'font-medium'}>{nowName}</span>
+              <span className={bound ? 'font-mono font-medium' : 'font-medium'}>{machineName}</span>
               {post}
             </>
           )}
         </p>
+        {otherDefault && (
+          <p className="mt-1 text-fg-muted" data-testid="secret-reapprove-default-differs">{t('secrets.reapproveDefaultDiffers', { machine: otherDefault })}</p>
+        )}
       </div>
       <p className="rounded-row bg-surface-sunken px-2.5 py-2 text-fg-muted">{t('secrets.reapproveNote')}</p>
       {onOpenAgent && (
@@ -159,7 +160,7 @@ export function ReapproveDialog({ secretName, grant, changes, newSince = null, l
       solid
       busy={busy}
       confirmDisabled={locked || machineLocked}
-      error={error ?? (!grant.operatorId ? null : machine?.failed ? t('pause.loadFailed') : hidden ? t('pause.machineHidden') : null)}
+      error={error ?? (!grant.operatorId ? null : failed ? t('pause.loadFailed') : hidden ? t('pause.machineHidden') : null)}
       onCancel={onCancel}
       onConfirm={onConfirm}
     />

@@ -466,6 +466,9 @@ UDP 소켓도 열지 않는다.
 - **기록**: 감사의 `operator.direct.connected`·`operator.direct.disconnected`(끊긴 까닭, 직접·릴레이로 오간 바이트). 이 길로 온 요청의
   감사 줄에는 `via: "iroh"` 와 `deviceOperatorId` 가 붙는다. 승인·위임장처럼 `via` 를 이미 다른 뜻으로 쓰는 줄은 그 값을 두고
   `connectionVia: "iroh"` 를 붙인다. 거절한 시도는 1분에 한 줄로 묶어 서버 로그에 남긴다.
+- **직접 길을 떠난 까닭**: `disconnected` 의 `reason` 이 `left_direct_path` 이면 `leftTo` 가 그때 남아 있던 길이다 — `none`(열린 길이 없어 3초를
+  기다렸으나 직접 길이 돌아오지 않음)·`relay`(중계뿐이라 바로 끊음)·`undecided`(IP 길이 있으나 1초 안에 고르지 못함). `emptyPathRecovered` 는
+  그 연결에서 열린 길이 없다가 직접 길이 돌아와 끊지 않은 횟수다. 연결이 끝날 때 적으므로 붙어 있는 연결의 몫은 아직 없다.
 - **망 진단**: 두 감사 줄의 `net` 칸과 서버 로그의 `direct: net` 줄(알아낸 것이 바뀔 때만). 아래 표와 같은 꼴이고 IP 값은 싣지 않는다.
 
 - **침묵**: 직접 길에서 10초 동안 아무것도 못 받으면 서버가 먼저 닫는다(`silent`). iroh 는 15초에 그 길을 버리고 보내던 것을 릴레이로

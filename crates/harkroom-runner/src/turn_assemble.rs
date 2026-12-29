@@ -63,6 +63,7 @@ pub fn assemble_attempt<'a>(
         turn_id: mcp.turn_id.to_string(),
         cause: cause.map(str::to_string),
         keys,
+        workspace: None,
     });
     Ok(Assembled {
         plan,

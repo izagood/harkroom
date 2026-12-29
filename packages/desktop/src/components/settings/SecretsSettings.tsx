@@ -3,7 +3,6 @@ import type { AccountView } from '@harkroom/shared';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
 import { ApiError, type ExecKeyRow, type PausedChange, type SecretAccessView, type SecretGrantView, type SecretView } from '../../lib/api';
-import type { OperatorView } from '@harkroom/shared';
 import { useLocale, useT } from '../../i18n/useT';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { Menu, type MenuItem } from '../Menu';
@@ -18,6 +17,7 @@ import { pausedReason, ReapproveDialog } from '../ReapproveDialog';
 import { useChannelLabel } from '../ReapproveFlow';
 import { downloadSecretFile, RevealPanel, RevealToast, UnlockBar, UnlockDialog, useRevealSupported, type Ticket, type UnlockState } from './SecretReveal';
 import { errorText } from '../../lib/errorText';
+import { movedDevice } from '../../lib/grantPause';
 import type { SectionId } from './sections';
 
 /**
@@ -819,6 +819,8 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
     return () => { live = false; };
   }, [openId, openAt]);
   const [reapproved, setReapproved] = useState<string | null>(null);
+  // 다시 허락했더니 서버의 답에 적힌 기기가 허락의 기기와 다른 줄. 주인이 알아야 해서 저절로 사라지지 않는다.
+  const [movedTo, setMovedTo] = useState<Record<string, { name: string | null }>>({});
   const explain = useExplain();
 
   const load = useCallback(async () => {
@@ -845,9 +847,20 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
     setReapproving((r) => r && { ...r, error: null });
     try {
       // 서버가 준 lastChangedAt 을 **가공 없이** 돌려보낸다 — 확인창에 보인 것까지만 승인된다(#1521 n1, security r2).
-      await getController().reapproveSecretGrant(secret.id, g.id, g.lastChangedAt ?? null);
+      const res = await getController().reapproveSecretGrant(secret.id, g.id, g.lastChangedAt ?? null);
       setReapproving(null);
-      setReapproved(g.id);
+      const movedId = movedDevice(g, res);
+      if (movedId) {
+        // 이름은 나중에 채운다 — 이름을 못 읽어도 「옮겨졌다」는 말은 남아야 한다.
+        setMovedTo((m) => ({ ...m, [g.id]: { name: null } }));
+        void getController().operators().then((ops) => {
+          const name = ops.find((o) => o.id === movedId)?.name;
+          if (name) setMovedTo((m) => ({ ...m, [g.id]: { name } }));
+        }).catch(() => undefined);
+      } else {
+        setMovedTo((m) => { const { [g.id]: _gone, ...rest } = m; return rest; });
+        setReapproved(g.id);
+      }
       await load(); await onChanged();
     } catch (e) {
       const code = e instanceof ApiError ? e.code : undefined;
@@ -861,6 +874,7 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
       } else {
         const msg = code === 'secret_expired' ? t('secrets.reapproveErrExpired')
           : code === 'not_assigned' ? t('secrets.reapproveErrNotAssigned', { name: nameOf(g.agentId) })
+          : code === 'operator_not_allowed' ? t('secrets.reapproveErrDevice', { name: nameOf(g.agentId) })
           : code === 'agent_disabled' ? t('secrets.reapproveErrDisabled')
           : explain(e);
         setReapproving((r) => r && { ...r, error: msg });
@@ -904,6 +918,11 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
                     </div>
                   )}
                   {!g.suspendedAt && reapproved === g.id && <div role="status" data-testid="secret-grant-reapproved"><Mark kind="ok">{t('secrets.reapproved')}</Mark></div>}
+                  {!g.suspendedAt && movedTo[g.id] && (
+                    <div role="alert" data-testid="secret-grant-moved">
+                      <Mark kind="attention">{t('secrets.reapprovedMoved', { machine: movedTo[g.id]!.name ?? t('secrets.machineOther') })}</Mark>
+                    </div>
+                  )}
                   {/* #1156 앞에 생긴 옛 줄: 받는 에이전트의 소유자가 비밀 주인과 다르면 서버가 reveal 을 not_own_agent 로 막는다. */}
                   {notOwn(g) && <div data-testid={`secret-grant-not-own-${handle(g.agentId)}`}><Mark kind="off">{t('secrets.notOwnBlocked')}</Mark></div>}
                   {canReapprove && agentOff(g) && (

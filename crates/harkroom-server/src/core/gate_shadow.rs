@@ -330,6 +330,41 @@ pub async fn extra_agents(operator: &str) -> sqlx::Result<Vec<String>> {
         .await
 }
 
+/// 이 에이전트들(`$2`) 가운데 이 기기(`$1`)에 배정된 것.
+const ASSIGNED_AMONG_SQL: &str = "select agent_id::text from agent_assignment \
+      where operator_id = $1::uuid and agent_id = any($2::uuid[])";
+
+/// 이 에이전트들(`$2`) 가운데 이 기기(`$1`)가 허용 표에 유효한 것.
+pub const ALLOWED_AMONG_SQL: &str = concat!(
+    "select x.id::text from unnest($2::uuid[]) as x(id) where ",
+    allowed!("x.id", "$1::uuid")
+);
+
+/// 이 에이전트들 가운데 아직 이 기기에서 돌 수 있는 것(배정 ∪ 유효한 허용). 쉬는지·꺼졌는지는 보지 않는다.
+pub async fn still_on(
+    pool: &PgPool,
+    operator: &str,
+    agents: &[String],
+) -> sqlx::Result<Vec<String>> {
+    if agents.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut out: Vec<String> = sqlx::query_scalar(ASSIGNED_AMONG_SQL)
+        .bind(operator)
+        .bind(agents)
+        .fetch_all(pool)
+        .await?;
+    if let Some(gate) = gate_pool() {
+        let more: Vec<String> = sqlx::query_scalar(ALLOWED_AMONG_SQL)
+            .bind(operator)
+            .bind(agents)
+            .fetch_all(gate)
+            .await?;
+        out.extend(more);
+    }
+    Ok(out)
+}
+
 /// 한 쌍의 판정(순수). 에이전트가 없으면 적지 않는다(허용 표로 판정해도 거절이다).
 pub fn verdict(agent_live: bool, assigned: bool, allowed: bool) -> Option<&'static str> {
     match (agent_live, assigned, allowed) {
@@ -618,6 +653,7 @@ mod tests {
             EXTRA_DEVICES_SQL,
             PENDING_ON_SQL,
             BOUND_OFF_ASSIGNMENT_SQL,
+            ALLOWED_AMONG_SQL,
         ] {
             let low = sql.to_ascii_lowercase();
             assert!(low.starts_with("select "), "{sql}");
@@ -630,6 +666,7 @@ mod tests {
             EXTRA_DEVICES_SQL,
             PENDING_ON_SQL,
             ACK_ON_SQL,
+            ALLOWED_AMONG_SQL,
         ] {
             assert!(sql.contains("gao.revoked_at is null"), "{sql}");
             assert!(

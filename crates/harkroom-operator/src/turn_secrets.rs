@@ -148,6 +148,18 @@ impl SecretsRoot {
         Ok(dir)
     }
 
+    /// 값 하나를 그 임대 폴더에 0600 파일로 쓴다. `file` 은 부르는 쪽이 정한 고정 이름이다(사람·서버가 준 글자가 아니다).
+    pub(crate) fn write_value_file(
+        &self,
+        lease_id: &str,
+        file: &str,
+        value: &[u8],
+    ) -> std::io::Result<PathBuf> {
+        let path = self.ensure_dir(lease_id)?.join(file);
+        Self::write_new(&path, value)?;
+        Ok(path)
+    }
+
     /// 심링크를 따라가지 않고 0600 새 파일로 쓴다(P3).
     fn write_new(path: &Path, value: &[u8]) -> std::io::Result<()> {
         match std::fs::remove_file(path) {
@@ -171,6 +183,11 @@ pub struct Ctx<'a> {
 }
 
 type Outcome = Result<Value, Value>;
+
+/// 그 턴 임대를 실은 요청 본문.
+pub(crate) fn lease_body(lease: &TurnLease, body: Map<String, Value>) -> String {
+    with_lease(lease, body)
+}
 
 fn with_lease(lease: &TurnLease, mut body: Map<String, Value>) -> String {
     let mut out = Map::new();

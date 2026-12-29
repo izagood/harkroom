@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from 'react';
-import { parseSystemI18n, readDelegationMeta, readReportMeta, type MessageRow } from '@harkroom/shared';
+import { isServerLine, parseSystemI18n, readDelegationMeta, readReportMeta, type MessageRow } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
-import { selectAccountNames } from '../lib/accountNames';
+import { selectAccountNames, shownHandle } from '../lib/accountNames';
 import { displayBody } from '../lib/mention';
 import { firstLine } from '../lib/agentExchange';
 import type { Slot } from '../lib/progressGroup';
@@ -10,6 +10,7 @@ import { useT, useLocale } from '../i18n/useT';
 import { Identity } from './Identity';
 import { MessageItem } from './MessageItem';
 import { ProgressRow } from './ProgressRow';
+import { useServerLineText } from './ServerLineRow';
 import type { SectionId } from './settings/sections';
 import { useWindowKey } from '../state/windowView';
 
@@ -108,6 +109,7 @@ export function LaneLogList({ items, inThread, viewAll = false, look = 'thread',
   const locale = useLocale();
   const accounts = useActiveStore((s) => s.accounts);
   const names = useActiveStore(selectAccountNames);
+  const serverLine = useServerLineText();
   const groups = useActiveStore((s) => s.groups);
   const teams = useActiveStore((s) => s.teams) ?? NO_TEAMS_FALLBACK;
   const rows = items.map((it) => (it.kind === 'message' ? it.message : it.messages[0]!));
@@ -136,6 +138,9 @@ export function LaneLogList({ items, inThread, viewAll = false, look = 'thread',
     if (n.has(id)) n.delete(id); else n.add(id);
     return n;
   });
+
+  /** 줄에 적는 첫 줄 — 서버가 세운 알림 줄은 앱 언어로 짓는다. */
+  const lineOf = (m: MessageRow): string => (isServerLine(m) ? serverLine(m) : firstLine(displayBody(m, names, groups, teams)));
 
   /** 한 줄(`i` 는 `rows` 자리, `first` 는 그 줄이 속한 덩어리의 첫 자리 — 덩어리 첫 줄 앞에는 날짜 구분 줄을 세우지 않는다). */
   const renderRow = (i: number, first: number) => {
@@ -174,9 +179,9 @@ export function LaneLogList({ items, inThread, viewAll = false, look = 'thread',
                   그 계정이 머지를 말한 것처럼 읽힌다(designer #2954 n2, 시안 「02:11 머지 시스템 #2810 머지됨」). */}
               {kind === 'system' || kind === 'merge'
                 ? t('speech.lane.systemAuthor')
-                : <>{accounts[m.authorId]?.handle ?? '…'}{to.length > 0 ? ` → ${to.join('·')}` : ''}</>}
+                : <>{shownHandle(accounts[m.authorId], t)}{to.length > 0 ? ` → ${to.join('·')}` : ''}</>}
             </span>
-            <span className="min-w-0 truncate text-fg-subtle">{firstLine(displayBody(m, names, groups, teams))}</span>
+            <span className="min-w-0 truncate text-fg-subtle">{lineOf(m)}</span>
           </button>
         ) : (
           <button
@@ -197,8 +202,8 @@ export function LaneLogList({ items, inThread, viewAll = false, look = 'thread',
             )}
             {/* 이름과 첫 줄은 한 칸이다 — 이름 칸을 따로 두면 긴 이름 하나가 모든 줄의 글 자리를 먹는다. */}
             <span className="min-w-0 truncate">
-              <b className="font-semibold text-fg">{isSystem ? t('speech.lane.systemAuthor') : accounts[m.authorId]?.handle ?? '…'}</b>
-              {!isSystem && to.length > 0 ? ` → ${to.join(' · ')}` : ''} {firstLine(displayBody(m, names, groups, teams))}
+              <b className="font-semibold text-fg">{isSystem ? t('speech.lane.systemAuthor') : shownHandle(accounts[m.authorId], t)}</b>
+              {!isSystem && to.length > 0 ? ` → ${to.join(' · ')}` : ''} {lineOf(m)}
             </span>
             <span data-testid="lane-log-stamp" className="tabular-nums text-meta">{timeLabel(m.createdAt, locale)}</span>
           </button>

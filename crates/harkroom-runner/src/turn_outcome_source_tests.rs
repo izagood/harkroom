@@ -55,7 +55,9 @@ fn recorded_api_error_is_read_from_this_attempts_account_folder() {
     transcript(&d2, "sess", None);
     let c = cfg();
     assert_eq!(
-        recorded_after(&c, &octx(&d1, "sess")).as_deref(),
+        recorded_after(&c, &octx(&d1, "sess"))
+            .map(|e| e.text)
+            .as_deref(),
         Some("API Error: usage limit")
     );
     assert_eq!(
@@ -91,7 +93,7 @@ fn recorded_api_error_before_this_attempt_is_ignored() {
     assert_eq!(recorded_after(&c, &o), None, "지난 턴의 줄");
     o.ctx.turn_started_at_ms = 1_794_571_200_000 - 60_000; // 시도 시작 뒤 줄이면 읽는다
     assert_eq!(
-        recorded_after(&c, &o).as_deref(),
+        recorded_after(&c, &o).map(|e| e.text).as_deref(),
         Some("API Error: old limit")
     );
     let _ = std::fs::remove_dir_all(&root);

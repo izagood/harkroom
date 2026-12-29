@@ -35,7 +35,7 @@
  *   다시 읽어, 하려던 것이 이미 돼 있으면 실패를 보이지 않는다. 풀이 다른 기기에만 있다고 **확실히 알 때만** [추가]를 미리 끈다
  *   (`lib/poolPlace.ts`). 기기 목록을 다시 읽지 못하면 전에 읽은 이름은 두고 켜짐 여부만 모르는 것으로 돌린다.
  */
-import { useCallback, useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import type { OperatorView } from '@harkroom/shared';
 import { ExtraDevicesSection, type AddDevicesMode } from './ExtraDevicesSection';
 import { ReasonNote, type ReasonAction } from './ReasonNote';
@@ -505,8 +505,12 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   const operatorsRevision = useActiveStore((s) => s.operatorsRevision);
   const pollRef = useRef<(() => void) | null>(null);
   const pollSeq = useRef(0);
-  useEffect(() => {
+  /** 저장을 시작한 뒤 다시 읽으라는 신호(다시 연결됨 등)가 왔나 — 저장이 「확인 못 함」으로 끝나면 목록을 한 번 더 읽는다. */
+  const signaledRef = useRef(false);
+  // 「확인 못 함」이 그려지는 바로 그때 처리기를 바꾼다(layout) — 그린 뒤에 바꾸면 그 틈에 온 신호를 옛 처리기가 받아 목록을 안 읽는다.
+  useLayoutEffect(() => {
     const poll = async () => {
+      signaledRef.current = true;
       // 됐는지 모르는 저장이 있으면 목록째 다시 읽어 답을 낸다.
       if (unsure) { await load(true); return; }
       const seq = loadSeq.current;
@@ -549,6 +553,11 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
     window.addEventListener('online', onOnline);
     return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVisible); window.removeEventListener('online', onOnline); };
   }, [agentId, myId, unsure, load]);
+  useLayoutEffect(() => {
+    if (!unsure || !signaledRef.current) return;
+    signaledRef.current = false;
+    void load(true);
+  }, [failed, unsure, load]);
   // 기기가 붙거나 끊기면 다음 주기를 기다리지 않고 한 번 읽는다 — 위쪽 「돌릴 기기」와 「도는 기기」가 다르게 말하지 않게.
   const readForRevision = useRef(operatorsRevision);
   useEffect(() => {
@@ -573,6 +582,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   const run = async (saving: Saving, fn: (api: ReturnType<typeof getController>['api']) => Promise<void>) => {
     setBusy(true);
     setFailed(null);
+    signaledRef.current = false;
     let error: unknown;
     let threw = false;
     try { await fn(getController().api); } catch (e) { threw = true; error = e; }
@@ -691,7 +701,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               ? lineNames.get(row.id)?.base !== row.poolName && <span>{t('execCred.poolMeta', { pool: row.poolName })}</span>
               : <span>{t('execCred.poolHidden')}</span>)}
             {row.kind === 'pool' && typeof row.presenceDevices === 'number' && (
-              <span data-testid={`exec-credential-presence-${row.id}`}>{t('execCred.presenceDevices', { n: row.presenceDevices })}</span>
+              <span data-testid={`exec-credential-presence-${row.id}`}>{t('execCred.presenceDevices', { count: row.presenceDevices })}</span>
             )}
             {!row.usable && <span>{row.kind === 'key' ? t('execCred.unusable.key') : t('execCred.unusable.pool')}</span>}
           </>
@@ -809,8 +819,14 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         const canDrag = canEdit && !!groups && !busy;
 
         const cardDevicesOf = (row: ExecCredentialRow) => connectedDevices(poolDevicesOf(data.lines?.get(row.id), data.opNames, noName, data.deviceRunners), runsOnOperatorId)
-          // 러너 상태는 끊기기 전에 받은 것일 수 있다 — 꺼진 기기의 칩이 「도는 중」이라고 하지 않게 한다.
-          ?.map((d) => ((d.runner?.state === 'running' || d.runner?.state === 'ready') && live(d.operatorId) === false ? { ...d, runner: { ...d.runner, state: 'offline' as const } } : d)) ?? null;
+          ?.map((d) => {
+            const state = d.runner?.state;
+            // 러너 상태는 끊기기 전에 받은 것일 수 있다 — 꺼진 기기의 칩이 「도는 중」이라고 하지 않게 한다.
+            if ((state === 'running' || state === 'ready') && live(d.operatorId) === false) return { ...d, runner: { ...d.runner, state: 'offline' as const } };
+            // 방금 끊긴 기기는 맨 위 띠와 연결 줄이 아직 켜진 것으로 본다 — 칩도 「연결 끊김」이라고 앞서 말하지 않는다.
+            if (state === 'offline' && live(d.operatorId) === true) return { ...d, runner: undefined };
+            return d;
+          }) ?? null;
         // 거절 까닭·빠진 MCP 는 그 기기가 처음 나오는 줄에만 적는다(시안 v1).
         const notedAbove = new Map<string, ReadonlySet<string>>();
         const noted = new Set<string>();
@@ -884,7 +900,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               )}
               {status && status.humanPins > 0 && (
                 <div data-testid={`exec-credential-pins-${row.id}`} className="text-meta text-fg-muted">
-                  {t('execCred.humanPins', { n: status.humanPins })}
+                  {t('execCred.humanPins', { count: status.humanPins })}
                 </div>
               )}
             </>
@@ -1109,7 +1125,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
             {!laneWins && stdioServers.length > 0 && execHeadKind(data.allowed, harness) === 'key' && (
               <div data-testid="exec-credentials-stdio-warn" className="rounded-row bg-warning-surface px-3 py-2 text-meta text-warning [overflow-wrap:anywhere]">
                 {t('agents.lane.stdioWarn')}{' '}
-                {t('agents.lane.stdioAttached', { n: stdioServers.length, names: stdioServers.join(', ') })}
+                {t('agents.lane.stdioAttached', { count: stdioServers.length, names: stdioServers.join(', ') })}
                 {onOpenPermissions && (
                   <>{' '}<button type="button" className="underline" onClick={onOpenPermissions}>{t('agents.lane.detachInPermissions')}</button></>
                 )}

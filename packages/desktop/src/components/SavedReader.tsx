@@ -11,6 +11,7 @@ import { Identity } from './Identity';
 import { MessageBody } from './MessageBody';
 import { useSavedPlace } from './SavedMessages';
 import type { SectionId } from './settings/sections';
+import { shownHandle } from '../lib/accountNames';
 
 const NO_TEAMS_FALLBACK: never[] = [];
 
@@ -120,7 +121,7 @@ function SavedCard({ row, onOpenThread, onOpenProfile, onOpenSettings }: {
         <Identity account={author} className="h-8 w-8 shrink-0 text-body" variant="avatar" />
         <div className="min-w-0 flex-1">
           <p className="flex flex-wrap items-baseline gap-x-2">
-            <b className="text-name font-semibold">{message.authorId === meId ? t('saved.me') : author?.handle ?? '…'}</b>
+            <b className="text-name font-semibold">{message.authorId === meId ? t('saved.me') : shownHandle(author, t)}</b>
             <span className="text-meta text-fg-muted">{stampLabel(message.createdAt, locale)}</span>
           </p>
           {body.trim() && (

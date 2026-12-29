@@ -39,6 +39,7 @@ import { notifyThreadTurnsChanged } from '../lib/threadTurns';
 import { keepUiState, readUiCheckEvent } from '../lib/uiChecklist';
 import { noteThreadRoot, notifyVisibleTurnsChanged, refreshThreadRoots } from '../lib/agentTurns';
 import { clearRefPreviewsForSession, evictRefPreview, retryFailedRefPreviews } from '../lib/refPreviewCache';
+import { shownHandle, type AccountName } from '../lib/accountNames';
 
 /**
  * 오퍼레이터 기동·자동 등록이 실패했을 때 다시 해 보는 간격(ms). 첫 값은 짧게 — 앱 재시작 직후 서버의 몇 초짜리
@@ -1372,7 +1373,7 @@ export class Controller {
         this.swallow(this.refreshAccounts({ force: true }));
         break;
       case 'thread.turns.changed':
-        // R1 — 값 없는 신호다. 그 스레드를 보고 있는 띠(`useThreadTurns`)와 일하는 에이전트 수(`useWorkingAgents`)가 다시 읽는다.
+        // R1 — 값 없는 신호다. 그 스레드를 보고 있는 띠(`useThreadTurns`)와 돌고 있는 일의 수(`useWorkingAgents`)가 다시 읽는다.
         notifyThreadTurnsChanged(e.rootId);
         notifyVisibleTurnsChanged(this);
         break;
@@ -1681,6 +1682,12 @@ export class Controller {
     return true;
   }
 
+  /** 알림 제목의 글쓴이. 지운 계정은 부를 수 없으니 `@` 없이 적는다. 모르는 계정이면 null. */
+  private notifyName(a: AccountName | undefined): string | null {
+    if (!a) return null;
+    return a.deleted ? shownHandle(a, this.t()) : `@${a.handle}`;
+  }
+
   private async announceNewMessage(message: MessageRow): Promise<void> {
     const store = this.store.getState();
     // 내가 쓴 것은 알리지 않는다. 보고 있는 창에도 띄우지 않는다 — 배지가 그 일을 한다.
@@ -1709,14 +1716,14 @@ export class Controller {
     const where = channel
       ? `#${channel.name}`
       : dm
-        ? dm.memberIds.filter((id) => id !== store.me?.id).map((id) => store.accounts[id]?.handle ?? '…').join(', ')
+        ? dm.memberIds.filter((id) => id !== store.me?.id).map((id) => shownHandle(store.accounts[id], this.t())).join(', ')
         : 'Harkroom';
     // 시스템 줄의 author 는 말한 사람이 아니다(시스템 줄 C안 c4) — 알림 제목에 그 이름을 달지 않는다.
-    const author = message.kind === 'system' ? null : store.accounts[message.authorId]?.handle;
+    const author = message.kind === 'system' ? null : this.notifyName(store.accounts[message.authorId]);
 
     this.notifiedMessages.add(message.id);
     await this.notifier.notify({
-      title: `${author ? `@${author} ` : ''}posted in ${where}`.trim() + this.communitySuffix(),
+      title: `${author ? `${author} ` : ''}posted in ${where}`.trim() + this.communitySuffix(),
       // 미리보기를 끄면 제목(누가·어디서)은 남기고 대화 내용만 뺀다 — 멘션 알림과 같은 규칙이다.
       // 본문은 `displayBody` 를 지난다(#329) — 시스템 메시지는 자리표시자를 갖고 있어
       // 원본을 그대로 실으면 OS 알림에만 그 글자가 뜬다.
@@ -1810,20 +1817,20 @@ export class Controller {
       if (!prefs.enabled || !wanted[e.reason]) continue;
 
       // 시스템 줄은 누구의 말도 아니다(C안 c4) — 「@jaebin 답글」 처럼 보이지 않게 이름을 빼고 Harkroom 으로.
-      const author = row && row.kind !== 'system' ? accounts[row.authorId]?.handle : null;
+      const author = row && row.kind !== 'system' ? this.notifyName(accounts[row.authorId]) : null;
       const channel = channels.find((c) => c.id === e.channelId);
       const dm = dms.find((d) => d.id === e.channelId);
       const where = channel
         ? `#${channel.name}`
         : dm
-          ? dm.memberIds.filter((id) => id !== me?.id).map((id) => accounts[id]?.handle ?? '…').join(', ')
+          ? dm.memberIds.filter((id) => id !== me?.id).map((id) => shownHandle(accounts[id], this.t())).join(', ')
           : 'Harkroom';
       // 본문이 스토어에 없으면(창 밖으로 밀려난 채널 등) 이유만으로도 알림은 성립한다.
       const generic = `New ${e.reason.replace('_', ' ')}`;
 
       this.notifiedMessages.add(e.messageId);
       await this.notifier.notify({
-        title: `${author ? `@${author} ` : ''}${label[e.reason]} ${where}`.trim() + this.communitySuffix(),
+        title: `${author ? `${author} ` : ''}${label[e.reason]} ${where}`.trim() + this.communitySuffix(),
         // 미리보기를 끄면 제목(누가·어디서)은 남기고 대화 내용만 뺀다.
         // `displayBody` 를 지나는 이유는 `announceNewMessage` 와 같다(#329) — 본문을
         // 사람에게 보여 주는 자리는 예외 없이 같은 함수를 지나야 자리표시자가 새지 않는다.
@@ -2180,8 +2187,10 @@ export class Controller {
    *  - 병합 순서는 응답이 오는 순서와 상관없이 늘 **첫 페이지 → 창**이다(창은 채널 열기를 기다린 뒤 넣는다).
    *  - 기다리는 사이 사람이 다른 채널로 갔으면(`navGen`) 창·스레드·강조를 버린다.
    *  - 뒤채움·자동 이어 받기는 강조 **뒤로** 미룬다(`afterJump`) — 대상 창과 경쟁하지 않게.
+   *
+   * `opts.thread` 는 「스레드에서 열기」다 — 대상이 스레드의 첫 글이어도 그 스레드까지 연다. 없으면 채널의 그 자리로만 간다.
    */
-  async openMessage(messageId: string, known?: MessageRow): Promise<void> {
+  async openMessage(messageId: string, known?: MessageRow, opts: { thread?: boolean } = {}): Promise<void> {
     let target: MessageRow;
     // 부르는 쪽이 그 행을 이미 들고 있으면(검색 결과) 선조회를 건너뛴다 — 왕복 하나가 준다. 쓰는
     // 것은 id·채널·seq·스레드 뿌리·alsoInChannel 뿐이고, 모두 메시지가 사는 동안 바뀌지 않는다.
@@ -2228,7 +2237,7 @@ export class Controller {
     earlyThread?.catch(() => undefined);
     const finishJump = this.beginJump(target.channelId);
     try {
-      await this.jumpInto(target, wantsChannelWindow, covered, earlyAround, earlyThread);
+      await this.jumpInto(target, wantsChannelWindow, covered, earlyAround, earlyThread, opts.thread === true);
     } finally {
       finishJump();
     }
@@ -2241,6 +2250,7 @@ export class Controller {
     covered: () => boolean,
     earlyAround: Promise<MessagePage> | null,
     earlyThread: Promise<MessagePage> | null,
+    rootThread: boolean,
   ): Promise<void> {
     const opening = this.openChannel(target.channelId, { reveal: !target.threadRootId });
     // `openChannel` 은 동기 구간에서 `navGen` 을 올린다 — 그 값이 이 점프의 세대다.
@@ -2287,6 +2297,10 @@ export class Controller {
       await this.openThread(target.threadRootId, {
         channelId: target.channelId, aroundSeq: target.seq, prefetched: earlyThread ?? undefined,
       });
+      if (!stillHere()) return;
+    } else if (rootThread) {
+      // 스레드의 첫 글이다 — 채널의 그 자리로 간 뒤 그 글의 스레드도 연다.
+      await this.openThread(target.id, { channelId: target.channelId });
       if (!stillHere()) return;
     }
     // 강조는 openChannel 이 지운 **뒤에** 건다. 순서가 뒤바뀌면 방금 건 강조를 스스로 지운다.

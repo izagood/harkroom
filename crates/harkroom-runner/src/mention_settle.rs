@@ -101,6 +101,11 @@ pub enum TurnEnd {
     },
     /// 사람이 [중단] 해 답 없이 끝났다 — 실패 글 한 번·읽음 처리로 끝내고 다시 띄우지 않는다.
     Canceled,
+    /// 쓸 수 있는 계정이 남지 않았다 — 마지막 계정까지 로그인이 거절됐다. 다시 띄워도 같은 자리라 한 번 알리고 끝낸다.
+    /// `err_text` 는 [`Self::Other`] 와 같은 문장.
+    LoginRefused {
+        err_text: String,
+    },
     /// 그 밖의 실패. `err_text` 는 사람이 보는 자리에 실을 문장(준비 실패면 종류만).
     Other {
         err_text: String,
@@ -157,6 +162,10 @@ pub enum FailBody {
     },
     /// 사람이 [중단] 했다 — 다시 시도하지 않는다.
     Canceled,
+    /// 쓸 수 있는 계정이 남지 않았다. 계정마다의 까닭은 계정 축 흔적이 붙는다.
+    LoginRefused {
+        reason: Option<String>,
+    },
     /// 정본 `retryNotice(tried, reason)`.
     Retry {
         tried: u32,
@@ -668,6 +677,23 @@ pub fn settle(
                 lane_code: None,
             };
             fail_and_finish(ledger, deps, lead, &notice, "모델 거절");
+        }
+        TurnEnd::LoginRefused { err_text } => {
+            deps.log(&format!(
+                "모든 계정의 로그인이 거절됐다 — 재시도하지 않는다: {err_text}"
+            ));
+            let reason = retry_reason(&err_text);
+            let notice = FailNotice {
+                body: FailBody::LoginRefused {
+                    reason: reason.clone(),
+                },
+                retryable: true,
+                what: "멘션에 답하지 못하고 턴이 끝났다".into(),
+                reason,
+                code: None,
+                lane_code: None,
+            };
+            fail_and_finish(ledger, deps, lead, &notice, "로그인 거절");
         }
         TurnEnd::Other { err_text } => {
             // 다른 까닭이 끼면 모델 거절은 이어진 것이 아니다.

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getController } from '../state/controller';
 import { useActiveStore } from '../state/communities';
 import { ApiError, type PausedGrantView } from '../lib/api';
-import { changedFieldsOf, grantState, type GrantState } from '../lib/grantPause';
+import { changedFieldsOf, grantState, movedDevice, type GrantState } from '../lib/grantPause';
 import { useLocale, useT } from '../i18n/useT';
 import type { MessageKey } from '../i18n';
 import { Overlay } from './Overlay';
@@ -14,14 +14,18 @@ import { useNames } from './settings/accountNames';
 /** 카드가 센 정지 하나 — 허락 id 와 멈춘 시각. 지금 시각이 다르면 이 창에서 풀지 않는다. */
 export interface PauseScope { id: string; at: string }
 
-export type LeftWhy = Exclude<GrantState, 'paused' | 'done'> | 'changed' | 'failed';
+/** 다시 허락한 것 — `moved` 는 서버의 답에 적힌 기기가 허락의 기기와 다를 때 그 기기 id. */
+interface Done { g: PausedGrantView; moved: string | null }
+
+export type LeftWhy = Exclude<GrantState, 'paused' | 'done'> | 'changed' | 'failed' | 'notThere';
 export const WHY: Record<LeftWhy, MessageKey> = {
   off: 'pause.stateOff', owner: 'pause.stateOwner', expired: 'pause.stateExpired', noMachine: 'pause.stateNoMachine',
   gone: 'pause.stateGone', changed: 'pause.stateChanged', failed: 'pause.stateFailed',
+  notThere: 'pause.stateNotThere',
 };
 const CODE_WHY: Record<string, LeftWhy> = {
   changed_since: 'changed', state_changed: 'changed', agent_disabled: 'off', secret_expired: 'expired', not_assigned: 'noMachine',
-  not_own_agent: 'owner', not_found: 'gone',
+  not_own_agent: 'owner', not_found: 'gone', operator_not_allowed: 'notThere',
 };
 
 /**
@@ -48,7 +52,7 @@ export function ReapproveFlow({ scope: asked, onClose, onOpenSettings }: {
   const [off, setOff] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{ done: PausedGrantView[]; left: { g: PausedGrantView; why: LeftWhy }[] } | null>(null);
+  const [result, setResult] = useState<{ done: Done[]; left: { g: PausedGrantView; why: LeftWhy }[] } | null>(null);
   /** 한 개짜리 창으로 보는 허락 — 처음부터 하나였거나, 결과에서 [바뀐 것 보기]를 눌렀다. */
   const [one, setOne] = useState<{ id: string; newSince: string | null; again: boolean } | null>(null);
   const live = useRef(true);
@@ -72,7 +76,8 @@ export function ReapproveFlow({ scope: asked, onClose, onOpenSettings }: {
   const openAgent = onOpenSettings ? (id: string) => { onClose(); onOpenSettings('agents', id); } : undefined;
   const send = (g: PausedGrantView) => getController().reapproveSecretGrant(g.secretId, g.id, g.lastChangedAt);
 
-  const single = one ? open.find((g) => g.id === one.id) : scope.length === 1 || open.length === 1 ? open[0] : undefined;
+  const names = machines !== null && machines !== 'failed' ? machines : null;
+  const single = result ? undefined : one ? open.find((g) => g.id === one.id) : scope.length === 1 || open.length === 1 ? open[0] : undefined;
   if (rows === null || (!single && open.length === 0 && !result)) {
     // 읽는 중이거나, 연 사이 다른 데서 이미 풀렸다.
     return (
@@ -94,8 +99,10 @@ export function ReapproveFlow({ scope: asked, onClose, onOpenSettings }: {
     const confirm = async () => {
       setBusy(true); setError(null);
       try {
-        await send(single);
-        if (live.current) onClose();
+        const moved = movedDevice(single, await send(single));
+        if (!live.current) return;
+        // 기기가 바뀌었으면 닫지 않고 말한다 — 창에 보인 기기와 다르다.
+        if (moved) setResult({ done: [{ g: single, moved }], left: [] }); else onClose();
       } catch (e) {
         const code = e instanceof ApiError ? e.code : '';
         if (code === 'not_suspended') { onClose(); return; }
@@ -108,6 +115,7 @@ export function ReapproveFlow({ scope: asked, onClose, onOpenSettings }: {
         } else {
           setError(code === 'secret_expired' ? t('secrets.reapproveErrExpired')
             : code === 'not_assigned' ? t('secrets.reapproveErrNotAssigned', { name: nameOf(single.agentId) })
+            : code === 'operator_not_allowed' ? t('secrets.reapproveErrDevice', { name: nameOf(single.agentId) })
             : code === 'agent_disabled' ? t('secrets.reapproveErrDisabled') : t(WHY[CODE_WHY[code] ?? 'failed']));
         }
       } finally { if (live.current) setBusy(false); }
@@ -165,7 +173,12 @@ export function ReapproveFlow({ scope: asked, onClose, onOpenSettings }: {
               <>
                 <div className="mb-1 text-fg-subtle">{t('pause.resultDone')}</div>
                 <ul className="flex flex-col gap-1" data-testid="reapprove-done">
-                  {result.done.map((g) => <li key={g.id}><Mark kind="ok">{nameOf(g.agentId)} · {g.secretName}</Mark></li>)}
+                  {result.done.map(({ g, moved }) => (
+                    <li key={g.id}>
+                      <Mark kind="ok">{nameOf(g.agentId)} · {g.secretName}</Mark>
+                      {moved && <div role="alert" data-testid={`reapprove-moved-${g.id}`}><Mark kind="attention">{t('secrets.reapprovedMoved', { machine: names?.[moved] ?? t('secrets.machineOther') })}</Mark></div>}
+                    </li>
+                  ))}
                 </ul>
               </>
             )}
@@ -176,22 +189,21 @@ export function ReapproveFlow({ scope: asked, onClose, onOpenSettings }: {
     );
   }
 
-  const names = machines !== null && machines !== 'failed' ? machines : null;
-  /** 배정된 기기가 내 목록에 없다 — 이름을 보일 수 없어 이 줄은 고를 수 없다. */
-  const hidden = (g: PausedGrantView) => !!g.operatorId && !!g.assignedOperatorId && names !== null && names[g.assignedOperatorId] === undefined;
+  /** 허락의 기기가 내 목록에 없다 — 이름을 보일 수 없어 이 줄은 고를 수 없다. */
+  const hidden = (g: PausedGrantView) => !!g.operatorId && names !== null && names[g.operatorId] === undefined;
   const picked = open.filter((g) => !off.has(g.id) && !hidden(g));
   const machineLocked = names === null && picked.some((g) => g.operatorId);
   const groups = [...new Set(open.map((g) => g.secretId))].map((id) => open.filter((g) => g.secretId === id));
   const title = t('pause.bundleTitle', { n: String(new Set(open.map((g) => g.agentId)).size) });
   const confirmAll = async () => {
     setBusy(true);
-    const done: PausedGrantView[] = [];
+    const done: Done[] = [];
     const left: { g: PausedGrantView; why: LeftWhy }[] = [];
     // 허락마다 따로 판정한다 — 하나가 거절돼도 나머지는 간다.
     for (const g of picked) {
-      try { await send(g); done.push(g); } catch (e) {
+      try { done.push({ g, moved: movedDevice(g, await send(g)) }); } catch (e) {
         const code = e instanceof ApiError ? e.code : '';
-        if (code === 'not_suspended') done.push(g); else left.push({ g, why: CODE_WHY[code] ?? 'failed' });
+        if (code === 'not_suspended') done.push({ g, moved: null }); else left.push({ g, why: CODE_WHY[code] ?? 'failed' });
       }
     }
     if (!live.current) return;
@@ -209,8 +221,10 @@ export function ReapproveFlow({ scope: asked, onClose, onOpenSettings }: {
               <ul className="flex flex-col gap-2">
                 {list.map((g) => {
                   const who = g.changes[0];
-                  const machine = machines === null ? '…' : names === null ? t('secrets.reapproveMachineFailed')
-                    : names[g.assignedOperatorId ?? ''] ?? t('secrets.reapproveMachineHidden');
+                  const machine = machines === null ? '…' : names === null ? t('secrets.reapproveMachineUnknown')
+                    : names[g.operatorId ?? ''] ?? t('secrets.reapproveMachineHidden');
+                  const otherDefault = names !== null && g.operatorId && g.assignedOperatorId && g.assignedOperatorId !== g.operatorId
+                    ? names[g.assignedOperatorId] ?? t('secrets.machineOther') : null;
                   const where = g.channelId ? channelLabel(g.channelId) : t('secrets.allChannels');
                   return (
                     <li key={g.id}>
@@ -225,9 +239,10 @@ export function ReapproveFlow({ scope: asked, onClose, onOpenSettings }: {
                           <span className="block text-fg-muted">
                             {who && <span title={new Date(who.at).toLocaleString(locale)}>{t('pause.changedBy', { who: who.actorId ? nameOf(who.actorId) : who.actorHandle ?? '?' })} · </span>}
                             {g.operatorId
-                              ? t(names === null || g.operatorId === g.assignedOperatorId ? 'secrets.reapproveBind' : 'secrets.reapproveMove', { channels: where, machine })
+                              ? t('secrets.reapproveBind', { channels: where, machine })
                               : t('secrets.reapproveAny', { channels: where })}
                           </span>
+                          {otherDefault && <span className="block text-fg-muted" data-testid={`reapprove-default-differs-${g.id}`}>{t('secrets.reapproveDefaultDiffers', { machine: otherDefault })}</span>}
                           {hidden(g) && <span className="block text-fg" data-testid={`reapprove-hidden-${g.id}`}><Mark kind="off">{t('pause.machineHidden')}</Mark></span>}
                         </span>
                       </label>

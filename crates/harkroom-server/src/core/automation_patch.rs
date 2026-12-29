@@ -196,6 +196,11 @@ pub async fn patch(
             "approve the proposal first",
         );
     }
+    if let Some(t) = &p.trigger
+        && let Some(r) = super::automation_failure::refuse(&st.read, &me.id, t).await
+    {
+        return r;
+    }
     let trigger_text = match &p.trigger {
         Some(t) => stringify_ordered(t, &zod_trigger_order),
         None => cur_trigger.clone(),
@@ -217,19 +222,20 @@ pub async fn patch(
     } else {
         None
     };
-    let to_schedule = serde_json::from_str::<Value>(&trigger_text)
+    // 밖에서 부르지 않는 시작 조건으로 바꾸면 수신 키를 지운다.
+    let no_ingress = serde_json::from_str::<Value>(&trigger_text)
         .ok()
         .and_then(|t| {
             t.get("kind")
                 .and_then(Value::as_str)
-                .map(|k| k == "schedule")
+                .map(|k| matches!(k, "schedule" | "failure"))
         })
         .unwrap_or(false);
     let mut tx = match st.write.begin().await {
         Ok(t) => t,
         Err(e) => return internal(e),
     };
-    if to_schedule
+    if no_ingress
         && let Err(e) = sqlx::query(CLEAR_INGRESS_SQL)
             .bind(&id)
             .bind(&me.id)

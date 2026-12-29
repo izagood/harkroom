@@ -136,7 +136,7 @@ describe('정지 알림 카드', () => {
     expect(c.reapproveSecretGrant).toHaveBeenCalledTimes(1);
   });
 
-  it('연 사이 실행 기기가 바뀌면 지금 기기를 보인 뒤에 풀린다', async () => {
+  it('연 사이 기본 기기가 바뀌면 허락의 기기를 다시 읽어 보이고, 기본 기기에서는 못 받는다고 말한 뒤에 풀린다', async () => {
     const on = (operatorId: string) => [{ id: 'a-0', assignment: { agentId: 'a-0', operatorId } }];
     const listAgents = vi.fn(async () => on('op-1'));
     const bound = (o: Partial<PausedGrantView> = {}) => grant(0, { operatorId: 'op-1', assignedOperatorId: 'op-1', ...o });
@@ -147,17 +147,18 @@ describe('정지 알림 카드', () => {
     });
     show(card(1));
     fireEvent.click(screen.getByTestId('grant-pause-reapprove'));
-    await waitFor(() => expect(screen.getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 지금 실행 기기만(old-mbp)'));
+    await waitFor(() => expect(screen.getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · old-mbp에서만'));
     let give: () => void = () => undefined;
     listAgents.mockImplementation(() => new Promise<ReturnType<typeof on>>((r) => { give = () => r(on('op-2')); }));
     c.mySecretGrants.mockResolvedValue([bound({ assignedOperatorId: 'op-2', lastChangedAt: T1 })]);
     fireEvent.click(screen.getByTestId('confirm-ok'));
     await screen.findByTestId('secret-reapprove-again');
-    expect(screen.getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 지금 실행 기기만(…)');
+    expect(screen.getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · …에서만');
     expect((screen.getByTestId('confirm-ok') as HTMLButtonElement).disabled).toBe(true);
     give();
     await waitFor(() => expect((screen.getByTestId('confirm-ok') as HTMLButtonElement).disabled).toBe(false));
-    expect(screen.getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 지금 실행 기기만(old-mbp new-mini — 새로 정한 기기)');
+    expect(screen.getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · old-mbp에서만');
+    expect(screen.getByTestId('secret-reapprove-default-differs').textContent).toContain('지금 기본 기기는 new-mini다.');
   });
 
   it('기록이 하나면 정지보다 몇 ms 늦어도 또 바뀐 것이 아니고, 둘이면 또 바뀐 것이다', async () => {
@@ -244,8 +245,8 @@ describe('정지 알림 카드', () => {
     expect(screen.getByTestId('grant-pause-reapprove').textContent).toBe('2개 다시 허락');
   });
 
-  /** g-0 은 op-1 에 묶여 있고 지금 배정은 `now`, g-1 은 어느 기기든. */
-  const mixed = (now: string) => vi.fn(async () => [grant(0, { operatorId: 'op-1', assignedOperatorId: now }), grant(1)]);
+  /** g-0 은 `bound` 에 묶여 있고 지금 배정은 `now`, g-1 은 어느 기기든. */
+  const mixed = (now: string, bound = 'op-1') => vi.fn(async () => [grant(0, { operatorId: bound, assignedOperatorId: now }), grant(1)]);
   const bundleOk = () => screen.getByTestId('reapprove-bundle-ok') as HTMLButtonElement;
   const sent = (c: { reapproveSecretGrant: unknown }) => (c.reapproveSecretGrant as ReturnType<typeof vi.fn>).mock.calls.map((x: unknown[]) => x[1]);
 
@@ -254,13 +255,15 @@ describe('정지 알림 카드', () => {
     const c = setup({ mySecretGrants: mixed('op-2'), operators: vi.fn(() => new Promise<{ id: string; name: string }[]>((r) => { give = r; })) });
     show(card(2));
     fireEvent.click(screen.getByTestId('grant-pause-reapprove'));
-    expect((await screen.findByTestId('reapprove-bundle')).textContent).toContain('지금 실행 기기만(…)');
+    expect((await screen.findByTestId('reapprove-bundle')).textContent).toContain('모든 채널 · …에서만');
     expect(bundleOk().disabled).toBe(true);
     fireEvent.click(bundleOk());
     expect(c.reapproveSecretGrant).not.toHaveBeenCalled();
     give([{ id: 'op-1', name: 'old-mbp' }, { id: 'op-2', name: 'new-mini' }]);
     await waitFor(() => expect(bundleOk().disabled).toBe(false));
-    expect(screen.getByTestId('reapprove-bundle').textContent).toContain('지금 실행 기기만(new-mini — 새로 정한 기기)');
+    expect(screen.getByTestId('reapprove-bundle').textContent).toContain('모든 채널 · old-mbp에서만');
+    expect(screen.getByTestId('reapprove-default-differs-g-0').textContent).toContain('지금 기본 기기는 new-mini다.');
+    expect(screen.queryByTestId('reapprove-default-differs-g-1')).toBeNull();
     fireEvent.click(bundleOk());
     await screen.findByTestId('reapprove-done');
     expect(sent(c)).toEqual(['g-0', 'g-1']);
@@ -271,7 +274,7 @@ describe('정지 알림 카드', () => {
     show(card(2));
     fireEvent.click(screen.getByTestId('grant-pause-reapprove'));
     expect((await screen.findByTestId('reapprove-machine-error')).textContent).toContain('지금 상태를 읽지 못했다. 이 창을 닫고 다시 연다.');
-    expect(screen.getByTestId('reapprove-bundle').textContent).toContain('지금 실행 기기만(기기를 읽지 못함)');
+    expect(screen.getByTestId('reapprove-bundle').textContent).toContain('모든 채널 · 처음에 준 기기에서만');
     expect(bundleOk().disabled).toBe(true);
     fireEvent.click(bundleOk());
     expect(c.reapproveSecretGrant).not.toHaveBeenCalled();
@@ -282,12 +285,12 @@ describe('정지 알림 카드', () => {
     expect(sent(c)).toEqual(['g-1']);
   });
 
-  it('묶음에서 배정된 기기가 목록에 없는 줄만 고를 수 없고, 나머지는 풀 수 있다', async () => {
-    const c = setup({ mySecretGrants: mixed('op-9'), operators: vi.fn(async () => [{ id: 'op-1', name: 'old-mbp' }]) });
+  it('묶음에서 허락의 기기가 목록에 없는 줄만 고를 수 없고, 나머지는 풀 수 있다', async () => {
+    const c = setup({ mySecretGrants: mixed('op-1', 'op-9'), operators: vi.fn(async () => [{ id: 'op-1', name: 'old-mbp' }]) });
     show(card(2));
     fireEvent.click(screen.getByTestId('grant-pause-reapprove'));
     expect((await screen.findByTestId('reapprove-hidden-g-0')).textContent).toContain('내 목록에 없어');
-    expect(screen.getByTestId('reapprove-bundle').textContent).toContain('지금 실행 기기만(이름을 볼 수 없는 기기 — 새로 정한 기기)');
+    expect(screen.getByTestId('reapprove-bundle').textContent).toContain('모든 채널 · 이름을 볼 수 없는 기기에서만');
     const pick = screen.getByTestId('reapprove-pick-g-0') as HTMLInputElement;
     expect([pick.disabled, pick.checked]).toEqual([true, false]);
     expect(bundleOk().textContent).toBe('1개 다시 허락');
@@ -296,19 +299,53 @@ describe('정지 알림 카드', () => {
     expect(sent(c)).toEqual(['g-1']);
   });
 
-  it('카드에서 연 한 개짜리 창도 배정된 기기가 목록에 없으면 잠근다', async () => {
+  it('카드에서 연 한 개짜리 창도 허락의 기기가 목록에 없으면 잠근다', async () => {
     const c = setup({
-      mySecretGrants: vi.fn(async () => [grant(0, { operatorId: 'op-1', assignedOperatorId: 'op-9' })]),
+      mySecretGrants: vi.fn(async () => [grant(0, { operatorId: 'op-9', assignedOperatorId: 'op-1' })]),
       operators: vi.fn(async () => [{ id: 'op-1', name: 'old-mbp' }]),
-      listAgents: vi.fn(async () => [{ id: 'a-0', assignment: { agentId: 'a-0', operatorId: 'op-9' } }]),
+      listAgents: vi.fn(async () => [{ id: 'a-0', assignment: { agentId: 'a-0', operatorId: 'op-1' } }]),
     });
     show(card(1));
     fireEvent.click(screen.getByTestId('grant-pause-reapprove'));
-    await waitFor(() => expect(screen.getByTestId('secret-reapprove-scope').textContent).toContain('이름을 볼 수 없는 기기 — 새로 정한 기기'));
+    await waitFor(() => expect(screen.getByTestId('secret-reapprove-scope').textContent).toContain('이름을 볼 수 없는 기기에서만'));
     const ok = screen.getByTestId('confirm-ok') as HTMLButtonElement;
     expect(ok.disabled).toBe(true);
     fireEvent.click(ok);
     expect(c.reapproveSecretGrant).not.toHaveBeenCalled();
+  });
+
+  it('기본 기기를 이름 모르는 기기로 바꿨어도 허락의 기기 이름을 알면 풀 수 있고, 다른 기기라고 말한다', async () => {
+    setup({ mySecretGrants: mixed('op-9'), operators: vi.fn(async () => [{ id: 'op-1', name: 'old-mbp' }, { id: 'op-2', name: 'new-mini' }]) });
+    show(card(2));
+    fireEvent.click(screen.getByTestId('grant-pause-reapprove'));
+    expect((await screen.findByTestId('reapprove-default-differs-g-0')).textContent).toContain('지금 기본 기기는 다른 기기다.');
+    expect(screen.queryByTestId('reapprove-hidden-g-0')).toBeNull();
+    expect(bundleOk().textContent).toBe('2개 다시 허락');
+  });
+
+  it('묶음에서 허락의 기기에서 돌지 않는 것은 까닭과 함께 남는다', async () => {
+    setup({ mySecretGrants: mixed('op-2'), operators: vi.fn(async () => [{ id: 'op-1', name: 'old-mbp' }, { id: 'op-2', name: 'new-mini' }]),
+      reapproveSecretGrant: vi.fn(async (_s: string, id: string) => {
+        if (id === 'g-0') throw new ApiError(409, 'operator_not_allowed', 'x');
+        return { grantId: id, operatorId: null };
+      }) });
+    show(card(2));
+    fireEvent.click(screen.getByTestId('grant-pause-reapprove'));
+    await waitFor(() => expect(bundleOk().disabled).toBe(false));
+    fireEvent.click(bundleOk());
+    expect((await screen.findByTestId('reapprove-left')).textContent).toContain('처음에 준 기기에서 돌지 않음 · 거두고 다시 주기');
+    expect(screen.getByTestId('reapprove-done').textContent).toContain('bot-1');
+  });
+
+  it.each([[1, 'confirm-ok'], [2, 'reapprove-bundle-ok']])('서버가 다른 기기로 묶었으면 닫지 않고 알린다(허락 %i개)', async (n, ok) => {
+    setup({ mySecretGrants: vi.fn(async () => [grant(0, { operatorId: 'op-1', assignedOperatorId: 'op-2' }), grant(1)].slice(0, n)), operators: vi.fn(async () => [{ id: 'op-1', name: 'old-mbp' }, { id: 'op-2', name: 'new-mini' }]),
+      reapproveSecretGrant: vi.fn(async (_s: string, id: string) => ({ grantId: id, operatorId: id === 'g-0' ? 'op-2' : null })) });
+    show(card(n));
+    fireEvent.click(screen.getByTestId('grant-pause-reapprove'));
+    await waitFor(() => expect((screen.getByTestId(ok) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId(ok));
+    expect((await screen.findByTestId('reapprove-moved-g-0')).textContent).toContain('이제 new-mini에서만 받는다');
+    expect(screen.queryByTestId('reapprove-moved-g-1')).toBeNull();
   });
 
   it('카드가 센 정지가 아닌 것(풀린 뒤 또 멈춤)은 이 카드가 풀지 않는다', async () => {
@@ -343,6 +380,20 @@ describe('실패 카드', () => {
     expect(screen.getByTestId('grant-failure-line').textContent).toMatch(/^하늘이 12월 25일에 이 에이전트의 설정을 고쳤다\.지시문$/);
     fireEvent.click(screen.getByTestId('grant-failure-reapprove'));
     await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('TEAM_LLM_KEY'));
+  });
+
+  it('실패 카드에서 연 창도 허락의 기기를 보이고, 그 기기에서 돌지 않으면 거두고 다시 주라고 말한다', async () => {
+    const g = grant(0, { operatorId: 'op-1', assignedOperatorId: 'op-2' });
+    setup({ ...paused({ grants: [g] }), mySecretGrants: vi.fn(async () => [g]), operators: vi.fn(async () => [{ id: 'op-1', name: 'old-mbp' }, { id: 'op-2', name: 'new-mini' }]),
+      listAgents: vi.fn(async () => [{ id: 'a-0', assignment: { agentId: 'a-0', operatorId: 'op-2' } }]),
+      reapproveSecretGrant: vi.fn(async () => { throw new ApiError(409, 'operator_not_allowed', 'x'); }) });
+    show(failure());
+    await kind('mine');
+    fireEvent.click(screen.getByTestId('grant-failure-reapprove'));
+    await waitFor(() => expect(screen.getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · old-mbp에서만'));
+    expect(screen.getByTestId('secret-reapprove-default-differs').textContent).toContain('지금 기본 기기는 new-mini다.');
+    fireEvent.click(screen.getByTestId('confirm-ok'));
+    expect(await screen.findByText(/이 비밀을 받은 기기에서 돌지 않는다/)).toBeTruthy();
   });
 
   it('남에게는 누가 풀 수 있는지만, 소유자가 바뀌었으면 누구에게나 같은 글이 선다', async () => {

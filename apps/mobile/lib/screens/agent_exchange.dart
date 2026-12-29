@@ -61,6 +61,11 @@ List<FoldSlot> groupProgress(List<MessageRow> messages) {
   final slots = <FoldSlot>[];
   final open = <String, FoldProgress>{};
   for (final m in messages) {
+    // 서버가 세운 알림 줄은 글쓴이의 말도 진행도 아니다 — 묶음에 넣지 않고, 열린 묶음을 끝내지도 않는다.
+    if (m.isServerLine) {
+      slots.add(FoldMessage(m));
+      continue;
+    }
     if (m.kind != MessageKind.progress) {
       final prev = open.remove(m.authorId);
       if (prev != null) prev.endedAt = m.createdAt;
@@ -143,6 +148,12 @@ List<FoldSlot> groupAgentExchanges(
       out.add(slot);
       continue;
     }
+    // 서버가 세운 알림 줄은 사람이 읽을 소식이다 — 접지 않고, 누구의 답으로도 세지 않는다.
+    if (m.isServerLine) {
+      flush();
+      out.add(slot);
+      continue;
+    }
     // s127 — 결과는 언제나 채팅 칸에 선다(원본 `isResult` 분기). 띠가 그 자리에서 둘로 갈라진다.
     // 칸 표지가 없는 옛 글은 예전 규칙 04 로 둔다 — 공유 계약 표(표지 없는 글뿐)의 「답한·닫힌 선택도 접힌다」를 지킨다.
     if (m.lane != null && isAgent(m.authorId) && isBandResult(m)) {
@@ -208,11 +219,15 @@ bool _addressesHuman(MessageRow m, bool Function(String) isAgent) {
     return true;
   }
   final ask = _readAsk(meta);
-  if (ask != null && ask['answeredWith'] == null && ask['closedAt'] == null && (ask['to']! as Map)['kind'] == 'human') {
+  if (ask != null && ask['answeredWith'] == null && ask['closedAt'] == null && _askToPerson(meta, ask)) {
     return true;
   }
   return _mentionedIds(mentionScanText(m.body)).any((id) => id != m.authorId && !isAgent(id));
 }
+
+/// 원본 `askToPerson` — 사람 아무나 앞 카드이거나, 요청한 사람 앞 막힘 카드(`stuckCard`)다.
+bool _askToPerson(Map<String, Object?> meta, Map<Object?, Object?> ask) =>
+    (ask['to']! as Map)['kind'] == 'human' || meta['stuckCard'] is Map;
 
 /// 원본 `readAskMeta` 의 판정 — 선택지 2~5개, 각 id·label 이 문자열, 수신자 human/account.
 Map<Object?, Object?>? _readAsk(Map<String, Object?> meta) {
@@ -459,7 +474,7 @@ bool isBandResult(MessageRow m) {
   if (_isFailure(m.meta)) return true;
   if (isMergeLine(m)) return true;
   final ask = _readAsk(m.meta);
-  return ask != null && (ask['to']! as Map)['kind'] == 'human';
+  return ask != null && _askToPerson(m.meta, ask);
 }
 
 /// 접힌 띠의 칩 — 띠 안에 든 미리보기·머지·카드 수(원본 `bandChips`).

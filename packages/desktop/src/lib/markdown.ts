@@ -120,6 +120,16 @@ export function linkAt(text: string, at: number): LinkSyntax | null {
   return { label: m[1]!, href: m[2]!, length: m[0].length };
 }
 
+// `at` 의 `*`·`**` 가 파일 경로의 별표인가 — `src/**/a.ts`, `**/*.ts`, `src/*.ts`. 코드로 감싸지 않은 경로에서 별표를
+// 강조로 읽으면 글자가 사라진다. 강조와 헷갈리지 않는 모양만 본다: `**/api**` 는 여전히 굵은 글씨다.
+// (`**/` 가 블록 주석을 닫아 줄 주석으로 쓴다.)
+function isGlobStar(text: string, at: number, mark: string): boolean {
+  const prev = text[at - 1];
+  const next = text[at + mark.length];
+  if (mark === '**') return next === '/' && (prev === '/' || text[at + 3] === '*');
+  return mark === '*' && prev === '/' && (next === '/' || next === '.');
+}
+
 interface Opener {
   mark: string;
   key: keyof Emphasis;
@@ -147,6 +157,9 @@ function openerAt(text: string, i: number, active: Emphasis): Opener | null {
     const next = text[i + c.mark.length];
     // 여는 기호 뒤가 공백이면 강조가 아니다. `a * b * c` 를 기울임으로 만들지 않는다.
     if (next === undefined || /\s/.test(next)) continue;
+    if (isGlobStar(text, i, c.mark)) continue;
+    // `**` 의 앞 별표 하나만 떼어 기울임을 열지 않는다.
+    if (c.mark === '*' && next === '*') continue;
     if (c.mark === '_' && i > 0 && /[a-zA-Z0-9]/.test(text[i - 1]!)) continue;
     return c;
   }
@@ -174,6 +187,9 @@ function findCloser(text: string, from: number, mark: string): number {
     }
     if (!text.startsWith(mark, j)) continue;
     if (j === from) continue; // 빈 강조(`****`)는 강조가 아니다.
+    // 기울임은 안에 든 `**` 의 반쪽으로 닫히지 않는다.
+    if (mark === '*' && text[j + 1] === '*') { j += 1; continue; }
+    if (isGlobStar(text, j, mark)) continue;
     if (/\s/.test(text[j - 1]!)) { if (crossed) return -1; continue; }
     if (crossed && (inPath(from - mark.length) || inPath(j))) continue;
     if (mark === '_') {
@@ -244,8 +260,10 @@ function scanInline(text: string, active: Emphasis, out: Inline[], codes: Codes)
       }
     }
 
-    buf += text[i];
-    i += 1;
+    // 강조가 되지 않은 `**` 는 통째로 글자다 — 남은 별표 하나가 기울임을 열지 않는다.
+    const literal = text.startsWith('**', i) ? '**' : text[i]!;
+    buf += literal;
+    i += literal.length;
   }
   flush();
 }

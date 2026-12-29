@@ -148,6 +148,7 @@ fn setup(w: &World) -> AttemptSetup<'_> {
         scrub: RecordScrub {
             key: "k",
             session_id: Some(SID),
+            cwd: None,
             homes: TranscriptHomes {
                 claude_config_dir: Some(&w.cfg),
                 ..TranscriptHomes::default()
@@ -178,6 +179,7 @@ fn input<'a>(
             turn_id: "t1".into(),
             cause: Some("m1".into()),
             keys: issue_turn_keys(),
+            workspace: None,
         },
         mount_secrets: Some(Box::new(move || {
             ops.push("mount");
@@ -605,4 +607,87 @@ fn live_turn_reaped_excludes_cancel_and_fence_loss() {
     f.note_reaped();
     f.fence_lost();
     assert!(!f.reaped());
+}
+
+/// 세션 id 를 모르는 codex 첫 턴·opencode 턴 — 하네스가 도는 동안 생긴 기록도 임대가 끝나기 전에 가려진다.
+#[test]
+#[allow(clippy::result_large_err)]
+fn records_of_a_session_known_only_after_the_turn_are_masked() {
+    for harness in [AgentHarness::Codex, AgentHarness::Opencode] {
+        let w = world(harness.as_str());
+        let link = link();
+        let client = HarkroomRestClient::new(&link);
+        let ops = Ops {
+            log: RefCell::default(),
+            lease: w.lease.clone(),
+        };
+        let work = w.root.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let home = w.root.join("home");
+        let rollout = crate::codex_home::codex_sessions_dir(&home)
+            .join(format!("rollout-2026-01-02T00-00-00-{SID}.jsonl"));
+        let db = home.join("data").join("opencode").join("opencode.db");
+        let label = format!("\"linkSecret\":\"{}\"", "L".repeat(32));
+        let mut s = setup(&w);
+        s.scrub.session_id = None;
+        s.scrub.cwd = Some(&work);
+        s.scrub.homes = TranscriptHomes {
+            codex_home: Some(&home),
+            opencode_home: Some(&home),
+            ..TranscriptHomes::default()
+        };
+        let mut i = input(&client, &w, &ops, 0);
+        i.harness = harness;
+        i.spawn = Box::new(|_| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap();
+            let said = format!("{} {} {label}", w.key, w.secret);
+            if harness == AgentHarness::Codex {
+                std::fs::create_dir_all(rollout.parent().unwrap()).unwrap();
+                let at = crate::pty_record::iso_utc(now.as_millis() + 1);
+                let meta = serde_json::json!({"type": "session_meta", "payload": {"id": SID, "timestamp": at, "cwd": work}});
+                std::fs::write(
+                    &rollout,
+                    format!("{meta}\n{}\n", serde_json::json!({"o": said})),
+                )
+                .unwrap();
+            } else {
+                std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+                let c = rusqlite::Connection::open(&db).unwrap();
+                c.execute_batch("CREATE TABLE session (id text PRIMARY KEY, parent_id text, directory text, time_created integer); CREATE TABLE part (id text PRIMARY KEY, session_id text, data text);").unwrap();
+                let at = i64::try_from(now.as_millis()).unwrap();
+                c.execute(
+                    "INSERT INTO session VALUES ('ses_1', NULL, ?1, ?2)",
+                    rusqlite::params![work.to_str().unwrap(), at],
+                )
+                .unwrap();
+                c.execute("INSERT INTO part VALUES ('p', 'ses_1', ?1)", [said])
+                    .unwrap();
+            }
+            Ok(TurnResult {
+                exit_code: 0,
+                timed_out: false,
+                tail: String::new(),
+                injected: true,
+            })
+        });
+        let live = LiveTurn::default();
+        let r = run_attempt(s, i, &ops, &live, |_, _| Ok(TurnOk::default()), |_| Ok(()));
+        assert!(r.is_ok());
+        assert!(!w.lease.exists());
+        let file = if harness == AgentHarness::Codex {
+            &rollout
+        } else {
+            &db
+        };
+        let bytes = std::fs::read(file).unwrap();
+        for v in [w.key.as_str(), w.secret.as_str(), &"L".repeat(32)] {
+            assert!(
+                memchr::memmem::find(&bytes, v.as_bytes()).is_none(),
+                "{} 기록에 값이 남았다",
+                harness.as_str()
+            );
+        }
+    }
 }

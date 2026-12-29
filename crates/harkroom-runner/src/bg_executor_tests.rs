@@ -65,6 +65,11 @@ fn args_strip_session_and_permission_and_pin_bg_lists() {
     assert_eq!(count(&args, "--tools"), 1);
     assert_eq!(at(&args, "--permission-mode"), "dontAsk");
     assert_eq!(count(&args, "--permission-mode"), 1);
+    assert_eq!(
+        at(&args, "--settings"),
+        r#"{"enabledPlugins":{"cc-plugin-plan@builtin":false}}"#
+    );
+    assert_eq!(count(&args, "--settings"), 1);
     let allowed: Vec<&str> = at(&args, "--allowedTools").split(',').collect();
     assert_eq!(allowed, BG_ALLOWED_TOOLS);
     assert!(

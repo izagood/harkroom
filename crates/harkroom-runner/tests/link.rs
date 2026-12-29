@@ -432,6 +432,7 @@ fn reopened_link_re_registers_open_turn_keys() {
             turn_id: "t1".into(),
             cause: Some("m1".into()),
             keys: k2,
+            workspace: None,
         })
     });
     let (first, sent) = serve_one(&listener);

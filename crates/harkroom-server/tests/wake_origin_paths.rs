@@ -284,12 +284,16 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/lease_work_gap.rs", 13, 0, 0),
         // 카드에 적힌 일을 읽기만 한다 — 머지 권한 카드의 [이 일에 더하기].
         ("src/core/card_work.rs", 1, 0, 0),
+        // 읽기만 한다 — 일이 안 적힌 머지 카드의 허락에서, 카드를 세운 턴부터 거슬러 올라가 원래 일을 찾는다.
+        ("src/core/card_resume.rs", 8, 0, 0),
         // 카드에 적힌 일의 시킨 사람을 읽기만 한다 — 단계별로 누를 사람을 정하는 판정.
         ("src/core/decide_stage.rs", 1, 0, 0),
         // 끝난 임대의 일을 읽기만 한다 — 시킨 사람을 찾아 다른 사람의 글을 센다(+ 권한 목록).
         ("src/core/others_spoke.rs", 2, 0, 0),
         // 읽기만 한다 — 7일 허가를 시킨 사람별로 가를 때: 턴의 일을 시킨 사람, 일이 비었는지(도구만), 머지 허가(임대 id 로), 권한 목록.
         ("src/core/grant_key.rs", 5, 0, 0),
+        // 읽기만 한다 — 시킨 본인이 멈춘 뒤 예약·감시·깨움에 적힌 일이 그 사람이 시킨 것인지 견준다.
+        ("src/core/requester_wakes.rs", 5, 0, 0),
         // 턴이 사람의 일에서 이어졌는지(채널 도구 허가를 실을지)와 일이 비었는지(「이번 턴만」 예외) 읽기만 한다.
         ("src/core/tool_work_judge.rs", 4, 0, 0),
         // 읽기만 한다 — 같은 감시의 앞 깨움을 닫을 때 같은 일의 것인지 견주기 하나, 감시를 시킨 사람 찾기 하나.
@@ -297,10 +301,14 @@ fn every_place_that_touches_the_work_column_is_counted() {
         // 같은 글의 깨움에 합칠 때(`MERGE_SQL`) + 권한 목록.
         ("src/core/wake_only.rs", 2, 1, 0),
         // 뿌리 일을 깨움에 적기(`OPEN_ROOTS_SQL`) 하나, 카드의 일(`NOTE_CARD_SQL`) 하나, 감시의 갈래(`ARM_WATCH_SQL`) 넣기·바꾸기, 한도 대기의 일 비우기
-        // (`CLEAR_WAIT_SQL`) 하나. 나머지는 읽기(깨움에 적힌 일의 시킨 사람 견주기 둘을 넣어)·권한 목록.
-        ("src/core/wake_origin.rs", 32, 3, 2),
+        // (`CLEAR_WAIT_SQL`) 하나. 감시로 깨우기 직전에 몫이 남았는지 보는 읽기(`WATCH_SHARE_SQL`) 넷. 나머지는 읽기(깨움에 적힌 일의 시킨 사람 견주기 둘을 넣어)·권한 목록.
+        ("src/core/wake_origin.rs", 40, 3, 2),
+        // 계획 단계 담당의 빈 턴을 채운다 — 임대(`FILL_LEASE_SQL`) 하나, 깨움(`FILL_WAKE_SQL`) 하나. 나머지는 읽기와 권한 목록.
+        ("src/core/step_work.rs", 8, 2, 0),
         // 같이 넣기·단독 넣기, 사유 바꾸기.
         ("src/core/wake_write.rs", 3, 1, 2),
+        // 임대의 일을 읽기만 한다 — 멈춘 턴의 부름을 거절할 때.
+        ("src/core/turn_stopped.rs", 1, 0, 0),
         // push 기록 — 임대의 일을 읽기만 한다.
         ("src/core/work_push.rs", 1, 0, 0),
     ];
@@ -323,6 +331,36 @@ fn every_place_that_touches_the_work_column_is_counted() {
         in_migrations("add column", "auth_work_id"),
         set(&["280_wake_origin.sql", "283_auth_work_watch.sql"])
     );
+}
+
+/// 이미 선 임대의 일을 쓰는 문장은 하나뿐이고, 비어 있고 살아 있는 임대에만 쓴다. 부르는 곳은 위임이 커밋된 뒤 하나다.
+#[test]
+fn a_standing_lease_takes_a_work_in_one_place() {
+    let src = src_flat();
+    let writers: Vec<&str> = src
+        .iter()
+        .filter(|(_, t)| {
+            t.match_indices("update secret_turn_lease").any(|(i, _)| {
+                let rest = &t[i..];
+                let set = &rest[..rest.find(" where ").unwrap_or(rest.len())];
+                set.contains("auth_work_id")
+            })
+        })
+        .map(|(n, _)| n.as_str())
+        .collect();
+    assert_eq!(writers, ["src/core/step_work.rs"]);
+    assert!(src["src/core/step_work.rs"].contains(
+        "set auth_work_id = $2::uuid where l.id = $1::uuid and l.auth_work_id is null and l.ended_at is null \
+         and l.expires_at > now()"
+    ));
+    let calls: BTreeMap<String, usize> = src
+        .iter()
+        .map(|(n, t)| (n.clone(), t.matches("step_work::fill(").count()))
+        .filter(|(_, c)| *c > 0)
+        .collect();
+    assert_eq!(calls, table(&[("src/core/msg_post.rs", 1)]));
+    let post = &src["src/core/msg_post.rs"];
+    assert!(post.find("tx.commit().await?; for t in told") < post.find("step_work::fill("));
 }
 
 /// 일 장부에 쓰는 문장은 `wake_origin.rs` 에만 있고, 지우는 문장은 없다. 시험용 도장은 `src` 에서 쓰지 않는다.

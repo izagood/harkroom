@@ -78,6 +78,8 @@ pub const SERVED: &[&str] = &[
     "thread.continue",
     // SW3 — 스위치 시험 열기. 쓰기는 [`McpWrites::switch_trial`] 이 있을 때만(장치가 꺼져 있으면 `trial_off`, 권한이 없으면 `unavailable`).
     "switch.trial",
+    // 소식 번호 붙이기 — 글 쓰기 풀([`McpWrites::post`])이 있을 때만.
+    "news.told",
 ];
 
 /// TS 가 조건부로 싣는 도구 — `/mcp/admit` 이 `registered: true` 라고 답했을 때만 Rust 가 답한다([`super::route::serve`]).
@@ -117,6 +119,16 @@ pub const CLOSE_ITEMS_SQL: &str = "update team_delegation_item i \
             and ($4::uuid is null or i.delegate_account_id = $4::uuid) \
             and (i.outcome is null or i.outcome = 'reported') \
           returning i.delegation_id::text";
+
+/// [`CLOSE_ITEMS_SQL`] 이 의무를 닫을 위임을 만든 순서로 먼저 잠근다(자리도 같다) — 위임을 여럿 잠그는 다른 길과 같은 순서이고, 위임 다음에
+/// 의무를 만지는 순서도 같다. 그 위임을 부모로 적는 새 위임은 막지 않는다(`no key`). 읽기는 `pg_read_all_data`.
+pub const HOLD_CLOSING_SQL: &str = "select d.id::text from team_delegation d \
+          where d.lead_account_id = $1::uuid and d.thread_root_id = $2::uuid \
+            and ($3::uuid is null or d.id = $3::uuid) \
+            and exists (select 1 from team_delegation_item i where i.delegation_id = d.id \
+                           and ($4::uuid is null or i.delegate_account_id = $4::uuid) \
+                           and (i.outcome is null or i.outcome = 'reported')) \
+          order by d.created_at, d.id for no key update of d";
 
 /// 다 닫힌 위임 묶음에 알림 처리 — TS `markSettledQuietly` 와 같은 문장.
 pub const NOTIFY_DELEGATIONS_SQL: &str = "update team_delegation d set notified_at = now() \
@@ -237,6 +249,7 @@ fn emoji_arg(args: &Value) -> Option<&str> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn answer(
     read: &PgPool,
     writes: &McpWrites,
@@ -244,6 +257,7 @@ pub async fn answer(
     tool: &str,
     args: &Value,
     runner: bool,
+    operator: Option<&str>,
     cause: Option<&str>,
 ) -> Option<Option<String>> {
     if tool == "inbox.poll" {
@@ -287,7 +301,7 @@ pub async fn answer(
             .duration_since(std::time::UNIX_EPOCH)
             .ok()?
             .as_millis() as i64;
-        return Some(super::bg_claim::claim(read, write, &me.id, now_ms, true).await);
+        return Some(super::bg_claim::claim(read, write, &me.id, now_ms, true, operator).await);
     }
     if tool == "message.askBundle" {
         let Some(write) = writes.bundle.as_ref() else {
@@ -633,6 +647,13 @@ async fn close_tx(
     delegate: Option<&str>,
 ) -> Result<u64, sqlx::Error> {
     let mut tx = write.begin().await?;
+    sqlx::query(HOLD_CLOSING_SQL)
+        .bind(me)
+        .bind(thread)
+        .bind(delegation)
+        .bind(delegate)
+        .execute(&mut *tx)
+        .await?;
     let ids: Vec<String> = sqlx::query_scalar(CLOSE_ITEMS_SQL)
         .bind(me)
         .bind(thread)

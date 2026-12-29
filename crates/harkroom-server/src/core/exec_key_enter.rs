@@ -340,7 +340,7 @@ impl From<sqlx::Error> for EnterError {
     }
 }
 
-/// 한 tx 로 세운다: 목록 잠금 → 주인·하네스 다시 읽기 → 입력 풀기 → 줄 상한 → 비밀(주인 다시 봄) → 봉인 1판 → 키 연결 →
+/// 한 tx 로 세운다: 목록 잠금 → 정의 잠금 → 주인·하네스 다시 읽기 → 입력 풀기 → 줄 상한 → 비밀(주인 다시 봄) → 봉인 1판 → 키 연결 →
 /// 키 줄 → 부여 → 허용 목록 끝(한 번도 설정 안 했으면 로컬 줄 먼저, 기본이 없으면 맨 앞이 기본) → 「설정함」 표지.
 /// 어디서든 실패하면 아무것도 남지 않는다. 주인이 아닌 것·에이전트가 없는 것·지워진 것은 전부 `Forbidden` 이다.
 pub async fn enter(
@@ -362,6 +362,7 @@ pub async fn enter(
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
+    super::grant_keep::lock(&mut tx, agent_id).await?;
     let harness: String = sqlx::query_scalar(AGENT_HARNESS_SQL)
         .bind(actor)
         .bind(agent_id)

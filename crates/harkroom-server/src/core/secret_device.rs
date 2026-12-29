@@ -198,7 +198,7 @@ pub fn shadow_event(
     }
 }
 
-/// 부여에서 `operator: <기기 id>` 를 고를 때 — 그 기기가 이 에이전트에 대해 [`bound_ok`] 인가(`$1` 에이전트, `$2` 기기). 부여 쓰기와
+/// 부여에서 `operator: <기기 id>` 를 고를 때와 그 부여를 다시 승인할 때 — 그 기기가 이 에이전트에 대해 [`bound_ok`] 인가(`$1` 에이전트, `$2` 기기). 부여 쓰기와
 /// 같은 문장 안에서 다시 읽는다([`crate::core::secret_grant_give`]).
 macro_rules! bound_ok_sql {
     ($agent:literal, $op:literal) => {
@@ -219,6 +219,8 @@ macro_rules! bound_ok_sql {
     };
 }
 
+pub(crate) use bound_ok_sql;
+
 /// 기기를 골라 주는 부여 쓰기 — 그 기기가 [`bound_ok`] 일 때만 넣는다(아니면 0줄). 인자는 `secret_grant_give::UPSERT_SQL` 과 같다.
 pub const GIVE_ON_DEVICE_SQL: &str = concat!(
     "insert into secret_grant (secret_id, agent_id, channel_id, operator_id, granted_by) \
@@ -226,7 +228,8 @@ pub const GIVE_ON_DEVICE_SQL: &str = concat!(
     bound_ok_sql!("$2::uuid", "$4::uuid"),
     " on conflict (secret_id, agent_id, coalesce(channel_id, '00000000-0000-0000-0000-000000000000'::uuid)) \
        do update set operator_id = excluded.operator_id, granted_by = excluded.granted_by, \
-                     granted_at = now(), suspended_at = null, suspend_reason = null \
+                     granted_at = now() \
+       where secret_grant.suspended_at is null \
        returning id::text"
 );
 

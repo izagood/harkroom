@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use memchr::memmem;
 
-use crate::secret_scrub::{needles_of, visit_record_files};
+use crate::secret_scrub::{needles_of, visit_chunks, visit_record_files};
 
 /// 장부 하나의 상한 — 러너 한 줄은 수백 바이트다.
 const LEDGER_MAX_BYTES: u64 = 1024 * 1024;
@@ -138,18 +138,32 @@ fn collect(v: &serde_json::Value, out: &mut BTreeSet<String>) {
 pub fn labeled_needles(paths: &[PathBuf]) -> Vec<String> {
     let mut found: BTreeSet<Vec<u8>> = BTreeSet::new();
     for p in paths {
-        visit_record_files(p, &mut |f| {
-            if let Ok(data) = std::fs::read(f) {
-                labeled_values(&data, &mut found);
-            }
-        });
+        visit_record_files(p, &mut |f| labeled_in_file(f, &mut found));
     }
     needles_of(found.iter().map(Vec::as_slice))
 }
 
-fn labeled_values(data: &[u8], out: &mut BTreeSet<Vec<u8>>) {
+/// 파일 하나의 [`labeled_needles`].
+pub fn labeled_file_needles(p: &Path) -> Vec<String> {
+    let mut found = BTreeSet::new();
+    labeled_in_file(p, &mut found);
+    needles_of(found.iter().map(Vec::as_slice))
+}
+
+fn labeled_in_file(p: &Path, out: &mut BTreeSet<Vec<u8>>) {
+    // 이름표 + 사이 글자 + 값 + 값이 끝났는지 볼 한 글자.
+    let overlap =
+        LABELS.iter().map(|l| l.len()).max().unwrap_or(0) + LABEL_GAP_MAX + LINK_SECRET_CHARS + 2;
+    // 못 읽는 파일은 가리기가 실패로 센다.
+    let _ = visit_chunks(p, overlap, &mut |_, data, until| {
+        labeled_values(data, until, out)
+    });
+}
+
+/// `until` 앞에서 시작하는 이름표만 본다(뒤는 다음 조각이 본다).
+pub(crate) fn labeled_values(data: &[u8], until: usize, out: &mut BTreeSet<Vec<u8>>) {
     for label in LABELS {
-        for at in memmem::find_iter(data, label) {
+        for at in memmem::find_iter(data, label).take_while(|at| *at < until) {
             let rest = &data[at + label.len()..];
             let gap = rest
                 .iter()

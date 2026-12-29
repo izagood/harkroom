@@ -364,6 +364,8 @@ pub enum Refusal {
     LineRefused,
     /// 같이 넣으려던 줄이 「키 넣기」 줄인데 부여를 세울 수 없는 서버 상태다(기기 판정 꺼짐). 기기도 들어가지 않는다.
     KeyGateOff,
+    /// 같이 넣으려던 줄이 「키 넣기」 줄인데 그 비밀의 부여가 멈춰 있다. 기기도 들어가지 않는다.
+    GrantSuspended,
 }
 
 impl Refusal {
@@ -401,6 +403,11 @@ impl Refusal {
                 S::CONFLICT,
                 "device_gate_off",
                 "giving a key to an agent needs the device check to be on",
+            ),
+            Self::GrantSuspended => (
+                S::CONFLICT,
+                super::grant_keep::PAUSED_CODE,
+                super::grant_keep::PAUSED_MESSAGE,
             ),
         }
     }
@@ -502,6 +509,9 @@ pub async fn add_judged_harness(
                 .bind(agent)
                 .execute(&mut *tx)
                 .await?;
+            if credential.is_some() {
+                super::grant_keep::lock(&mut tx, agent).await?;
+            }
             Some(device_gate)
         }
     };
@@ -531,6 +541,7 @@ pub async fn add_judged_harness(
             .await?
             {
                 Err(AddRefused::KeyGateOff) => return Ok(Err(Refusal::KeyGateOff)),
+                Err(AddRefused::GrantSuspended) => return Ok(Err(Refusal::GrantSuspended)),
                 Err(_) => return Ok(Err(Refusal::LineRefused)),
                 Ok(a) => added = a,
             }
@@ -809,7 +820,7 @@ async fn push_to(pool: &PgPool, operator: &str, agent: &str) {
     if !extra.iter().any(|o| o == operator) {
         return;
     }
-    if let Err(e) = super::agent_disable::push_extra(pool, &hub, agent, operator).await {
+    if let Err(e) = super::agent_disable::push_lines(pool, &hub, agent, Some(operator)).await {
         eprintln!(
             "core: allowed-device push failed ({})",
             crate::db_trace::kind(&e)

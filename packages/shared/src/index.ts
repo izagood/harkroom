@@ -1732,6 +1732,86 @@ export function readLoopStall(meta: Record<string, unknown> | null | undefined):
   };
 }
 
+/** 맡긴 일이 막힌 곳 — 서버 `stuck_card.rs`(마이그레이션 310 의 단계). */
+export const STUCK_STAGES = ['checks', 'conflict', 'queue', 'review', 'merge', 'agent'] as const;
+export type StuckStage = (typeof STUCK_STAGES)[number];
+
+/** 맡긴 일이 30분 막히면 서버가 세우는 카드의 표지(`meta.stuckCard`). 서버만 싣는다. */
+export interface StuckCard {
+  stage: StuckStage;
+  /** 담당이 멈춘 까닭 — `stage` 가 `agent` 일 때만. */
+  why?: 'silent' | 'failed' | 'quota';
+  /** 카드를 세울 때까지 막힌 분. */
+  minutes: number;
+  /** 같은 막힘으로 다시 묻는 카드다. */
+  again: boolean;
+  /** 카드의 에이전트가 사용 한도에 걸려 있다. `quotaUntil` 은 풀리는 때(ISO). */
+  quota: boolean;
+  quotaUntil?: string;
+  pr?: { repo: string; number: number };
+  /** 작업 스레드의 머리 글. */
+  threadId?: string;
+  /** 작업 채널을 못 보는 사람이 있을 수 있어 PR·작업 스레드를 뺐다. */
+  hidden: boolean;
+  /** 답하기 전에 서버가 닫았다 — `resolved` 막힌 곳이 풀림 · `over` 일이나 PR 이 끝남. */
+  ended?: 'resolved' | 'over';
+}
+
+/** 막힌 분·PR 번호 — 회차가 아니라 천을 쉽게 넘는다([`loopCount`]의 상한을 쓰지 않는다). */
+const positiveInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 1;
+
+/** 막힘 카드의 표지를 읽는다. 모양이 틀리면 `null` — 그때 화면은 서버 글자 그대로 그린다. */
+export function readStuckCard(meta: Record<string, unknown> | null | undefined): StuckCard | null {
+  const s = meta?.stuckCard as Record<string, unknown> | undefined;
+  if (!s || typeof s !== 'object') return null;
+  if (!(STUCK_STAGES as readonly unknown[]).includes(s.stage) || !positiveInt(s.minutes)) return null;
+  const pr = s.pr as { repo?: unknown; number?: unknown } | undefined;
+  return {
+    stage: s.stage as StuckStage, minutes: s.minutes, again: s.again === true, quota: s.quota === true, hidden: s.hidden === true,
+    ...(s.why === 'silent' || s.why === 'failed' || s.why === 'quota' ? { why: s.why } : {}),
+    ...(typeof s.quotaUntil === 'string' && Number.isFinite(Date.parse(s.quotaUntil)) ? { quotaUntil: s.quotaUntil } : {}),
+    ...(pr && typeof pr.repo === 'string' && positiveInt(pr.number) ? { pr: { repo: pr.repo, number: pr.number } } : {}),
+    ...(typeof s.threadId === 'string' && /^[0-9a-fA-F-]{36}$/.test(s.threadId) ? { threadId: s.threadId } : {}),
+    ...(s.ended === 'resolved' || s.ended === 'over' ? { ended: s.ended } : {}),
+  };
+}
+
+/** 조용할 때 한 줄(`meta.quietLine`) — 맡긴 일이 막히지 않고 도는데 스레드가 조용하면 서버가 세운다(`core/report_post.rs`). */
+export interface QuietLine {
+  /** 도는 분. */
+  minutes: number;
+  /** 작업 채널을 못 보는 사람이 있을 수 있어 아래 칸을 뺐다. */
+  hidden: boolean;
+  /** 담당 에이전트의 계정 id. */
+  agentId?: string;
+  /** 도는 까닭 — `turn` 턴이 돈다 · `ci` PR 의 CI 가 돈다. */
+  why?: 'turn' | 'ci';
+  /** 담당의 마지막 진행 줄과 그때부터 줄이 설 때까지의 분. */
+  last?: { text: string; minutes: number };
+}
+
+/** 조용할 때 한 줄의 표지를 읽는다. 분이 없으면 `null` — 그때 화면은 서버 본문을 그린다. 가린 줄의 나머지 칸은 실려 와도 읽지 않는다. */
+export function readQuietLine(meta: Record<string, unknown> | null | undefined): QuietLine | null {
+  const q = meta?.quietLine as Record<string, unknown> | undefined;
+  if (!q || typeof q !== 'object' || !positiveInt(q.minutes)) return null;
+  if (q.hidden === true) return { minutes: q.minutes, hidden: true };
+  const last = q.last as { text?: unknown; minutes?: unknown } | undefined;
+  return {
+    minutes: q.minutes, hidden: false,
+    ...(typeof q.agentId === 'string' ? { agentId: q.agentId } : {}),
+    ...(q.why === 'turn' || q.why === 'ci' ? { why: q.why } : {}),
+    ...(last && typeof last.text === 'string' && positiveInt(last.minutes) ? { last: { text: last.text, minutes: last.minutes } } : {}),
+  };
+}
+
+/**
+ * 서버가 에이전트 이름으로 세운 알림 한 줄인가 — 조용할 때 한 줄과 「막힌 곳이 풀렸습니다」. 종류는 `progress` 지만 글쓴이가 일하는 중이라는
+ * 뜻이 아니다. 진행 묶음과 작업 로그에 넣지 않고 본문만 한 줄로 그린다.
+ */
+export function isServerLine(m: Pick<MessageRow, 'kind' | 'meta'>): boolean {
+  return m.kind === 'progress' && (!!m.meta?.quietLine || !!m.meta?.stuckResolved);
+}
+
 /** 대기 줄의 「확인함 · 새로 없음」 표시. 러너가 달고, 서버가 그 시각을 적고, 화면이 그린다 — 줄 주인이 단 것만 뜻이 있다. */
 export const WAKE_CHECKED_EMOJI = '✅';
 
@@ -3192,7 +3272,13 @@ export interface AutomationGithubTrigger {
 /** 범용 hook(065) — GitHub Actions 의 curl 한 줄, CI, Jira 등. 필터 없이 들어오면 돈다. */
 export interface AutomationWebhookTrigger { kind: 'webhook' }
 
-export type AutomationTrigger = AutomationSchedule | AutomationGithubTrigger | AutomationWebhookTrigger;
+/**
+ * 같은 원인의 실패가 `channelIds` 에서 되풀이되면. 적은 채널만 센다. 부를 에이전트는 본문 맨 앞의 `@handle` 이다.
+ * 서버가 `GET /automations` 에 `failureTrigger: true` 를 실을 때만 새로 저장할 수 있고, `failureTriggerCalls: true` 가 없으면 세기만 하고 부르지 않는다.
+ */
+export interface AutomationFailureTrigger { kind: 'failure'; channelIds: string[] }
+
+export type AutomationTrigger = AutomationSchedule | AutomationGithubTrigger | AutomationWebhookTrigger | AutomationFailureTrigger;
 export type AutomationTriggerKind = AutomationTrigger['kind'] | 'manual';
 
 export interface AutomationView {

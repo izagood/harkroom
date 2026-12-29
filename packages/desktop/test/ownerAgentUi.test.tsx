@@ -92,7 +92,7 @@ describe('소유자의 에이전트 설정 화면 (#299)', () => {
     await openAsOwner();
 
     // 소유자 지정 select, 비활성화 버튼, 멘션 권한 select — 셋 다 부재여야 한다.
-    expect(screen.queryByLabelText('소유자')).toBeNull();
+    expect(screen.queryByLabelText('책임자')).toBeNull();
     expect(screen.queryByLabelText('도구 쓰기')).toBeNull();
     expect(screen.queryByLabelText('에이전트 비활성화')).toBeNull();
     expect(screen.queryByLabelText('에이전트 활성화')).toBeNull();

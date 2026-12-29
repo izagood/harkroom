@@ -484,7 +484,7 @@ async fn inbound(core: &Core, account: &str, raw: &str) {
 ///
 /// - 나가는 줄은 **상한이 있다**(`SEND_QUEUE`, C6-1). [`Sink::push`] 는 기다리지 않고 넣으며, 차 있으면 거짓 — 부른 쪽이 1013 으로 닫는다.
 ///   상한이 없으면 읽지 않는 클라이언트 몫이 끝없이 쌓인다(허브의 `Lagged` 도 생기지 않는다 — 허브에서는 곧바로 이 줄로 옮겨지므로).
-/// - 닫기는 따로 오는 신호로, 쌓인 줄보다 **먼저** 보낸다(줄이 차서 닫는 경우에도 닫는 프레임이 나가게).
+/// - 닫기는 따로 오는 신호로, 쌓인 줄보다 **먼저** 보낸다(줄이 차서 닫는 경우에도 닫는 프레임이 나가게). [`Sink::finish`] 만 줄을 다 보낸 뒤 닫는다.
 /// - 받는 줄도 상한이 있다 — 차면 소켓 읽기를 멈춰 TCP 흐름 제어에 맡긴다.
 /// - 소켓에 쓰기는 **시한이 있다**(`send_timeout`). 끝까지 읽지 않는 상대면 쓰기가 TCP 창을 끝없이 기다리고, 그동안은 닫기 신호도
 ///   보지 못한다 — 시한을 넘으면 그 자리에서 소켓을 버린다(연결 끊김). 닫기 프레임 쓰기에도 같은 시한.
@@ -495,7 +495,7 @@ pub(crate) fn futures_split(
 ) -> (Sink, Stream, tokio::task::JoinHandle<()>) {
     let (in_tx, in_rx) = mpsc::channel(INBOUND_QUEUE);
     let (out_tx, mut out_rx) = mpsc::channel::<Message>(SEND_QUEUE);
-    let (close_tx, mut close_rx) = tokio::sync::oneshot::channel::<(u16, &'static str)>();
+    let (close_tx, mut close_rx) = tokio::sync::oneshot::channel::<(u16, &'static str, bool)>();
     let worker = tokio::spawn(async move {
         let _guard = guard;
         let mut socket = socket;
@@ -503,7 +503,15 @@ pub(crate) fn futures_split(
             tokio::select! {
                 biased;
                 c = &mut close_rx => {
-                    if let Ok((code, reason)) = c {
+                    if let Ok((code, reason, drain)) = c {
+                        if drain {
+                            out_rx.close();
+                            while let Some(m) = out_rx.recv().await {
+                                if !matches!(tokio::time::timeout(send_timeout, socket.send(m)).await, Ok(Ok(()))) {
+                                    return;
+                                }
+                            }
+                        }
                         let _ = tokio::time::timeout(
                             send_timeout,
                             socket.send(Message::Close(Some(CloseFrame { code, reason: Utf8Bytes::from_static(reason) }))),
@@ -539,7 +547,7 @@ pub(crate) fn futures_split(
 
 pub(crate) struct Sink {
     tx: mpsc::Sender<Message>,
-    close: Option<tokio::sync::oneshot::Sender<(u16, &'static str)>>,
+    close: Option<tokio::sync::oneshot::Sender<(u16, &'static str, bool)>>,
 }
 impl Sink {
     /// 넣었으면 참. 줄이 찼으면(C6-1) 1013 으로 닫고 거짓, 쓰는 쪽이 끝났으면 거짓.
@@ -554,8 +562,15 @@ impl Sink {
         }
     }
     pub(crate) fn close(&mut self, code: u16, reason: &'static str) {
+        self.end(code, reason, false);
+    }
+    /// 이미 넣은 줄을 다 보낸 뒤 닫는다 — 끊기 직전에 넣은 신호(턴 멈춤)가 버려지지 않게. 못 쓰는 상대면 시한에서 버린다.
+    pub(crate) fn finish(&mut self, code: u16, reason: &'static str) {
+        self.end(code, reason, true);
+    }
+    fn end(&mut self, code: u16, reason: &'static str, drain: bool) {
         if let Some(tx) = self.close.take() {
-            let _ = tx.send((code, reason));
+            let _ = tx.send((code, reason, drain));
         }
     }
 }

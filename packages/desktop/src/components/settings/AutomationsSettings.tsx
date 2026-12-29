@@ -12,8 +12,8 @@ import { ChevronGlyph, ChoiceSeg, ConfirmBand, EmptyBox, LoadError, Mark, RowNot
 import { errorText } from '../../lib/errorText';
 import { useLocale, useT } from '../../i18n/useT';
 import {
-  describeTrigger, insertableVars, localTimeZone, RERUN_CONFIRM_MS, runErrorText, runStatusText, runTime, runTriggerText,
-  unfilledManualVars, weekdayName,
+  describeTrigger, insertableVars, leadingHandle, localTimeZone, RERUN_CONFIRM_MS, runErrorText, runStatusText, runTime, runTriggerText,
+  unfilledManualVars, weekdayName, withLeadingHandle,
 } from '../../lib/automation';
 import { ApiError } from '../../lib/api';
 
@@ -59,16 +59,22 @@ interface Draft {
   repo: string; event: GhEvent; branch: string; paths: string; change: GhChange;
   /** 초. 비우거나 0 이면 이벤트마다 한 번. */
   debounce: string;
+  /** 실패를 셀 채널(「같은 실패가 되풀이될 때」). */
+  watch: string[];
 }
+
+/** 서버의 상한과 같다(`automation_failure.rs`). */
+const WATCH_MAX = 20;
 
 const emptyDraft = (): Draft => ({
   name: '', channelId: '', body: '', kind: 'schedule',
   freq: 'weekly', weekdays: [1], monthDay: '1', time: '09:00', tz: localTimeZone(),
-  repo: '', event: 'push', branch: 'main', paths: '', change: 'any', debounce: '',
+  repo: '', event: 'push', branch: 'main', paths: '', change: 'any', debounce: '', watch: [],
 });
 
 function draftToTrigger(d: Draft): AutomationTrigger {
   if (d.kind === 'webhook') return { kind: 'webhook' };
+  if (d.kind === 'failure') return { kind: 'failure', channelIds: d.watch };
   if (d.kind === 'github') {
     const paths = d.paths.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
     return {
@@ -87,6 +93,7 @@ function triggerToDraft(a: AutomationView): Draft {
   const t = a.trigger;
   const base = { ...emptyDraft(), name: a.name, channelId: a.channelId, body: a.body, kind: t.kind, debounce: a.debounceSec ? String(a.debounceSec) : '' };
   if (t.kind === 'webhook') return base;
+  if (t.kind === 'failure') return { ...base, watch: t.channelIds };
   if (t.kind === 'github') {
     return { ...base, repo: t.repo, event: t.event, branch: t.branch ?? '', paths: (t.paths ?? []).join('\n'), change: t.change ?? 'any' };
   }
@@ -110,6 +117,10 @@ export function AutomationsSettings({ onOpenMessage }: {
   const meId = useActiveStore((s) => s.me?.id ?? null);
 
   const [items, setItems] = useState<AutomationView[] | 'error' | null>(null);
+  /** 서버가 받는다고 할 때만 새로 고를 수 있다. 이미 그 조건인 자동화는 고치는 동안 보인다. */
+  const [failureOn, setFailureOn] = useState(false);
+  /** 거짓이면 서버가 세기만 한다 — 「부른다」고만 적으면 거짓말이 된다. */
+  const [failureCalls, setFailureCalls] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   /** 폼을 열 때의 값 — 이것과 달라졌을 때만 떠나기 전에 묻는다. */
   const [opened, setOpened] = useState<Draft | null>(null);
@@ -147,7 +158,8 @@ export function AutomationsSettings({ onOpenMessage }: {
   useEffect(() => () => { alive.current = false; }, []);
 
   const reload = useCallback(() => {
-    void getController().api.listAutomations().then(setItems).catch(() => setItems('error'));
+    const { api } = getController();
+    void api.listAutomations().then((got) => { setItems(got); setFailureOn(api.failureTrigger === true); setFailureCalls(api.failureTriggerCalls === true); }).catch(() => setItems('error'));
   }, []);
   useEffect(() => { reload(); }, [reload]);
 
@@ -161,6 +173,15 @@ export function AutomationsSettings({ onOpenMessage }: {
     });
     return [...ch, ...dm];
   }, [channels, dms, accounts, meId, t]);
+  /** 실패를 셀 수 있는 채널 — DM 은 받지 않는다. 이미 고른 채널은 보관됐거나 못 보게 됐어도 뺄 수 있게 남긴다. */
+  const watchable = useMemo(() => channels.filter((c) => c.kind !== 'dm' && !c.archivedAt)
+    .map((c) => ({ value: c.id, label: `#${c.name ?? c.id}` })), [channels]);
+  const watchLabel = (id: string) => watchable.find((c) => c.value === id)?.label ?? t('automations.row.unknownTarget');
+  /** 폼을 열 때 이미 고른 채널이 맨 앞이다. 누르는 동안에는 자리를 바꾸지 않는다 — 그래서 `draft` 가 아니라 `opened` 를 본다. */
+  const pinned = opened?.watch ?? [];
+  const watchOptions = [...pinned.map((id) => ({ value: id, label: watchLabel(id) })), ...watchable.filter((c) => !pinned.includes(c.value))];
+  const agents = useMemo(() => Object.values(accounts).filter((a) => a.kind === 'agent' && !a.disabled)
+    .map((a) => a.handle).sort((x, y) => x.localeCompare(y)), [accounts]);
   const targetLabel = (id: string) => targets.find((x) => x.value === id)?.label ?? t('automations.row.unknownTarget');
 
   const act = async (id: string | null, fn: () => Promise<unknown>, fallback: string) => {
@@ -174,7 +195,7 @@ export function AutomationsSettings({ onOpenMessage }: {
     const debounce = Number(draft.debounce);
     const input = {
       name: draft.name.trim(), channelId: draft.channelId, body: draft.body, trigger: draftToTrigger(draft),
-      debounceSec: draft.kind !== 'schedule' && Number.isInteger(debounce) && debounce > 0 ? Math.min(debounce, 3600) : null,
+      debounceSec: draft.kind !== 'schedule' && draft.kind !== 'failure' && Number.isInteger(debounce) && debounce > 0 ? Math.min(debounce, 3600) : null,
     };
     const ok = await act(
       null,
@@ -262,6 +283,7 @@ export function AutomationsSettings({ onOpenMessage }: {
   const canSave = !!draft && draft.name.trim() !== '' && draft.channelId !== '' && draft.body.trim() !== ''
     && (draft.kind !== 'schedule' || (/^([01]\d|2[0-3]):[0-5]\d$/.test(draft.time) && draft.tz.trim() !== ''
       && (draft.freq !== 'weekly' || draft.weekdays.length > 0)))
+    && (draft.kind !== 'failure' || (draft.watch.length > 0 && draft.watch.length <= WATCH_MAX && agents.includes(leadingHandle(draft.body))))
     && (draft.kind !== 'github' || /^[\w.-]+\/[\w.-]+$/.test(draft.repo.trim()));
 
   const issue = async (id: string) => {
@@ -425,7 +447,7 @@ export function AutomationsSettings({ onOpenMessage }: {
   const box = 'divide-y divide-border rounded-card border border-border bg-surface-raised';
 
   /** 밖에서 부르기 — GitHub·다른 서비스 자동화에만. */
-  const ingress = (a: AutomationView) => (a.trigger.kind === 'schedule' ? null : (
+  const ingress = (a: AutomationView) => (a.trigger.kind === 'schedule' || a.trigger.kind === 'failure' ? null : (
     <div data-testid="automation-ingress">
       <div className={heading}>{t('automations.detail.outside')}</div>
       <div className="flex flex-wrap items-center gap-2">
@@ -487,7 +509,16 @@ export function AutomationsSettings({ onOpenMessage }: {
 
   const bodyText = (a: AutomationView) => <pre className="whitespace-pre-wrap break-words rounded-row bg-surface-sunken p-2.5 text-body text-fg">{a.body}</pre>;
 
-  /** 제안 한 줄. 승인은 **한 번 누름**이고 본문은 승인 전에 펼쳐 볼 수 있다. 돌리기·고치기는 승인한 뒤의 일이다. */
+  /** 지켜볼 채널의 이름. 「세기만」은 켜져 있는 줄에만 적는다 — 제안 줄은 안내 문구가 대신 말한다. */
+  const watched = (a: AutomationView) => (a.trigger.kind !== 'failure' ? null : (
+    <div data-testid="automation-watched">
+      <div className={heading}>{t('automations.form.watch')}</div>
+      <p className="text-body text-fg [overflow-wrap:anywhere]">{a.trigger.channelIds.map(watchLabel).join(', ')}</p>
+      {failureOn && a.enabled && !failureCalls && <p data-testid="automation-count-only" className="break-keep text-meta font-semibold text-fg">{t('automations.form.failureCountOnly')}</p>}
+    </div>
+  ));
+
+  /** 제안 한 줄. 승인은 **한 번 누름**이고 본문은 승인 전에 펼쳐 볼 수 있다. 지켜볼 채널은 펼치지 않아도 보인다 — 수만 보고 승인하지 않게. 돌리기·고치기는 승인한 뒤의 일이다. */
   const proposalRow = (a: AutomationView) => {
     const open = expanded.has(a.id);
     const who = accounts[a.proposedBy ?? '']?.handle;
@@ -499,7 +530,10 @@ export function AutomationsSettings({ onOpenMessage }: {
             <div data-testid="automation-summary" className="text-meta text-fg-muted">
               {t('automations.proposal.by', { who: `@${who ?? '…'}` })} · {summary(a)}
             </div>
-            <div className="text-meta text-fg-muted">{t('automations.proposal.pending')}</div>
+            <div data-testid="automation-proposal-note" className="text-meta text-fg-muted">
+              {t(a.trigger.kind === 'failure' && failureOn && !failureCalls ? 'automations.proposal.pendingCountOnly' : 'automations.proposal.pending')}
+            </div>
+            {a.trigger.kind === 'failure' && <div className="mt-2.5">{watched(a)}</div>}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" aria-expanded={open} data-testid="automation-toggle-details"
@@ -572,6 +606,7 @@ export function AutomationsSettings({ onOpenMessage }: {
         {runResult(a)}
         {open && (
           <div id={`automation-details-${a.id}`} data-testid="automation-details" className="space-y-3 pl-8">
+            {watched(a)}
             <div><div className={heading}>{t('automations.form.body')}</div>{bodyText(a)}</div>
             {ingress(a)}
             {history(a)}
@@ -600,27 +635,29 @@ export function AutomationsSettings({ onOpenMessage }: {
           </FormRow>
           <FormRow label={t('automations.form.body')}>
             <textarea ref={bodyRef} aria-label={t('automations.form.body')} className={AREA}
-              rows={3} value={draft.body} placeholder={t('automations.form.bodyPlaceholder')}
+              rows={3} value={draft.body} placeholder={t(draft.kind === 'failure' ? 'automations.form.failureBodyPlaceholder' : 'automations.form.bodyPlaceholder')}
               onChange={(e) => setDraft({ ...draft, body: e.target.value })}
             />
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <div className="relative">
-                <Menu
-                  placement="bottom"
-                  className="left-0"
-                  items={insertableVars(draft.kind, draft.event).map((v) => ({
-                    label: t(v.label), detail: v.name.endsWith('.') ? `{{${v.name}…}}` : `{{${v.name}}}`, onSelect: () => insertVar(v.name),
-                  }))}
-                  renderTrigger={(p) => (
-                    <button {...p} type="button" data-testid="automation-insert-var"
-                      className="rounded-row border border-border px-3 py-1.5 font-medium text-fg hover:bg-surface-hover">
-                      {t('automations.vars.insert')}
-                    </button>
-                  )}
-                />
+            {draft.kind !== 'failure' && (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Menu
+                    placement="bottom"
+                    className="left-0"
+                    items={insertableVars(draft.kind, draft.event).map((v) => ({
+                      label: t(v.label), detail: v.name.endsWith('.') ? `{{${v.name}…}}` : `{{${v.name}}}`, onSelect: () => insertVar(v.name),
+                    }))}
+                    renderTrigger={(p) => (
+                      <button {...p} type="button" data-testid="automation-insert-var"
+                        className="rounded-row border border-border px-3 py-1.5 font-medium text-fg hover:bg-surface-hover">
+                        {t('automations.vars.insert')}
+                      </button>
+                    )}
+                  />
+                </div>
+                <span className="text-meta text-fg-muted">{t('automations.form.bodyHint')}</span>
               </div>
-              <span className="text-meta text-fg-muted">{t('automations.form.bodyHint')}</span>
-            </div>
+            )}
           </FormRow>
           <FormRow label={t('automations.form.kind')}>
             <ChoiceSeg<Kind>
@@ -631,6 +668,7 @@ export function AutomationsSettings({ onOpenMessage }: {
                 { value: 'schedule', label: t('automations.kind.schedule') },
                 { value: 'github', label: t('automations.kind.github') },
                 { value: 'webhook', label: t('automations.kind.webhook') },
+                ...(failureOn || draft.kind === 'failure' ? [{ value: 'failure' as const, label: t('automations.kind.failure') }] : []),
               ]}
             />
           </FormRow>
@@ -714,7 +752,33 @@ export function AutomationsSettings({ onOpenMessage }: {
           {draft.kind === 'webhook' && (
             <FormRow label={t('automations.form.howToCall')}><p className="break-keep text-meta text-fg-muted">{t('automations.form.webhookHint')}</p></FormRow>
           )}
-          {draft.kind !== 'schedule' && (
+          {draft.kind === 'failure' && (
+            <>
+              <FormRow label={t('automations.form.watch')} hint={t('automations.form.watchHint', { max: WATCH_MAX, n: draft.watch.length })}>
+                <div className="flex max-h-48 flex-wrap gap-1.5 overflow-y-auto" role="group" aria-label={t('automations.form.watch')}>
+                  {watchOptions.map((c) => {
+                    const on = draft.watch.includes(c.value);
+                    return (
+                      <button key={c.value} type="button" aria-pressed={on} data-testid="automation-watch"
+                        disabled={!on && draft.watch.length >= WATCH_MAX}
+                        className={`rounded-full border px-3 py-1 disabled:opacity-50 ${on ? 'border-state-active bg-state-active-surface font-semibold text-fg' : 'border-border text-fg-muted hover:bg-surface-hover'}`}
+                        onClick={() => setDraft({ ...draft, watch: on ? draft.watch.filter((x) => x !== c.value) : [...draft.watch, c.value] })}
+                      >{on && <span aria-hidden>✓ </span>}{c.label}</button>
+                    );
+                  })}
+                </div>
+              </FormRow>
+              <FormRow label={t('automations.form.callAgent')} hint={t('automations.form.callAgentHint')}>
+                <Select ariaLabel={t('automations.form.callAgent')} value={agents.includes(leadingHandle(draft.body)) ? leadingHandle(draft.body) : ''}
+                  onChange={(h) => { if (h) setDraft({ ...draft, body: withLeadingHandle(draft.body, h) }); }}
+                  options={[{ value: '', label: t('automations.form.callAgentPick') }, ...agents.map((h) => ({ value: h, label: `@${h}` }))]} />
+              </FormRow>
+              <FormRow label={t('automations.form.failureWhen')}><p className="break-keep text-meta text-fg-muted">
+                {!failureCalls && <><strong className="font-semibold text-fg">{t('automations.form.failureCountOnly')}</strong> </>}{t('automations.form.failureWhenNote')}
+              </p></FormRow>
+            </>
+          )}
+          {draft.kind !== 'schedule' && draft.kind !== 'failure' && (
             <FormRow label={t('automations.form.debounce')} hint={t('automations.form.debounceHint')}>
               <div className="max-w-24"><TextInput ariaLabel={t('automations.form.debounce')} value={draft.debounce} onChange={(debounce) => setDraft({ ...draft, debounce })} placeholder="0" /></div>
             </FormRow>

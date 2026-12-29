@@ -398,18 +398,25 @@ pub async fn handle(
                     r,
                 )
                 .await;
+                let r = super::disposal::after(
+                    &pool,
+                    writes.decision.as_ref(),
+                    &me,
+                    disposal_root.as_deref(),
+                    &disposal,
+                    &side,
+                    r,
+                )
+                .await;
+                // 턴 도중에 생긴 소식 — 아직 안 알린 것을 답에 싣는다.
                 return Some(
-                    super::disposal::after(
-                        &pool,
-                        writes.decision.as_ref(),
-                        &me,
-                        disposal_root.as_deref(),
-                        &disposal,
-                        &side,
-                        r,
-                    )
-                    .await,
+                    crate::core::untold_news::after(&pool, &me, disposal_root.as_deref(), &side, r)
+                        .await,
                 );
+            }
+            if tool == "news.told" {
+                let st = writes.post.as_ref()?;
+                return crate::core::untold_news::answer_told(&st.write, &me, &args).await;
             }
             if tool == "message.askBundle"
                 && args.get("bundleId").is_none()
@@ -444,8 +451,17 @@ pub async fn handle(
                 return r;
             }
             let c = write_cause(tool, has_operator, cause.as_deref());
-            if let Some(r) =
-                super::writes::answer(&pool, &writes, &me, tool, &args, runner, c).await
+            if let Some(r) = super::writes::answer(
+                &pool,
+                &writes,
+                &me,
+                tool,
+                &args,
+                runner,
+                operator_id.as_deref(),
+                c,
+            )
+            .await
             {
                 // 어느 기기의 러너가 이 버전으로 도는지 — 러너의 폴만(턴이 부른 폴은 제 버전을 모른다). 화면의 뒤처짐 판정이 읽는다.
                 if let ("inbox.poll", true, true, Some(w), Some(op), Some(v)) = (

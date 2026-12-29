@@ -13,6 +13,7 @@ import type { AgentView } from '@harkroom/shared';
 import type { Translate } from '../../i18n';
 import { useT } from '../../i18n/useT';
 import { ApiError, type ExecKeyCustom, type ExecKeyImpact, type ExecKeyRow } from '../../lib/api';
+import { useKeyDevice } from '../../lib/useKeyDevice';
 import { useActiveStore } from '../../state/communities';
 import { getController } from '../../state/controller';
 import { useNames } from './accountNames';
@@ -172,6 +173,7 @@ export function AddKeyPanel({ central, onClose, onUnsure, onAdded }: { central: 
   const nameOf = useNames();
   const isAdmin = useActiveStore((s) => s.me?.isAdmin === true);
   const meId = useActiveStore((s) => s.me?.id);
+  const device = useKeyDevice();
   const [service, setService] = useState<Service>('anthropic');
   const [baseUrl, setBaseUrl] = useState('');
   const [model, setModel] = useState('');
@@ -226,10 +228,10 @@ export function AddKeyPanel({ central, onClose, onUnsure, onAdded }: { central: 
     try {
       const api = getController().api;
       if (central) {
-        const made = await api.enterExecKey(to, sent, chosen);
+        const made = await api.enterExecKey(to, sent, chosen, device);
         onAdded({ title, agents: made.agents.length, suspended: made.agents.reduce((n, g) => n + g.grantsSuspended, 0) });
       } else {
-        await api.enterAgentExecKey(target, to, sent);
+        await api.enterAgentExecKey(target, to, sent, undefined, device);
         onAdded({ title, agents: 1, suspended: 0, agentId: target });
       }
     } catch (err) {
@@ -375,6 +377,7 @@ function useFocusIn<T extends HTMLElement = HTMLDivElement>(): RefObject<T | nul
 function EditAgents({ k, title, onClose, onDone }: { k: ExecKeyRow; title: string; onClose(): void; onDone(text: string, ok: boolean): Promise<void> }) {
   const t = useT();
   const nameOf = useNames();
+  const device = useKeyDevice();
   const { impact, retry } = useImpact(k.id, () => getController().api.execKeyImpactOfKey(k.id));
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set(k.agentIds));
   const [busy, setBusy] = useState(false);
@@ -393,7 +396,7 @@ function EditAgents({ k, title, onClose, onDone }: { k: ExecKeyRow; title: strin
     let at = '';
     try {
       // 주기를 먼저 한다 — 빼기를 먼저 하면 옮기는 사이 쓰는 에이전트가 없어져 키가 지워질 수 있다.
-      for (const id of add) { at = id; suspended += (await api.giveExecKey(k.id, id)).grantsSuspended; }
+      for (const id of add) { at = id; suspended += (await api.giveExecKey(k.id, id, device)).grantsSuspended; }
       for (const id of drop) { at = id; await api.disallowAgentExecCredential(id, k.id); }
     } catch (e) {
       await onDone(t('aiKeys.agents.saveFailed', { name: nameOf(at), reason: centralFail(e, t) }), false);

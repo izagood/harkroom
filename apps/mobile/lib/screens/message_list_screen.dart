@@ -28,6 +28,7 @@ import 'message_feed.dart';
 import 'message_tile.dart';
 import 'search_screen.dart';
 import 'thread_screen.dart';
+import 'channel_elsewhere.dart';
 import 'attachments.dart';
 
 /// 한 채널의 말들 + 작성칸. P0 의 마지막 화면이다.
@@ -207,7 +208,7 @@ class _MessageListScreenState extends State<MessageListScreen> {
     }
 
     final label = channelLabel(channel);
-    return StatusBarScroll(controller: _scroll, child: GallerySource(
+    return ChannelElsewhere(channelId: widget.channelId, child: StatusBarScroll(controller: _scroll, child: GallerySource(
       // 크게 보기에서 넘겨 볼 그림의 범위(그림 넘겨 보기 사양 1·5).
       messages: () => (app.messages[widget.channelId] ?? const <MessageRow>[]).where((m) => m.inChannelFeed).toList(),
       child: Scaffold(
@@ -348,7 +349,7 @@ class _MessageListScreenState extends State<MessageListScreen> {
           ],
         ),
       )),
-    )));
+    ))));
   }
 }
 
@@ -370,6 +371,8 @@ Widget buildFeedItem(
   Widget row;
   if (wake != null) {
     row = WakeRow(message: m, wake: wake);
+  } else if (m.isServerLine) {
+    row = ServerLineRow(message: m);
   } else {
     // 판정 순서가 있다: `meta` 가 아는 모양이면 카드를 **덧붙이고**, 아니면 본문만.
     // 카드는 줄을 대신하지 않는다 — 대신하면 무엇을 묻는지와 누가 묻는지가 사라졌다.

@@ -23,6 +23,8 @@ pub const TURN_CAPS: [&str; 1] = ["objective"];
 pub const TURN_KEYS_PATH: &str = "/agent/turn-keys";
 pub const TURN_KEYS_END_PATH: &str = "/agent/turn-keys/end";
 pub const PROVIDER_LANE_MOUNT_PATH: &str = "/agent/provider-lane/mount";
+/// 서버가 맡은 MCP 로그인의 턴 토큰 — 오퍼레이터가 직접 답한다.
+pub const TURN_MCP_PATH: &str = "/agent/turn-mcp";
 pub const CLEANUP_REPORT_PATH: &str = "/agent/cleanup-report";
 /// 풀 한도 알림 길(R4) — 오퍼레이터가 가로채 그 턴 임대로 서버의 같은 길에 알린다(러너에게는 임대가 없다).
 pub const COMBO_CREDENTIAL_LIMIT_PATH: &str = "/agent/exec-combo/credential/limit";
@@ -146,6 +148,8 @@ pub struct OpenTurn {
     pub turn_id: String,
     pub cause: Option<String>,
     pub keys: TurnKeys,
+    /// 이 턴이 도는 작업 폴더. 오퍼레이터가 하네스의 말 대신 이것을 믿는다. 모르면 싣지 않는다.
+    pub workspace: Option<String>,
 }
 
 /// 맡기지 못했다 — 그 턴은 띄우지 않는다. 문장에 열쇠 값을 싣지 않는다. `status: None` 은 링크(끊김).
@@ -993,6 +997,11 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
         )
     }
 
+    /// 이 턴에 쓸 서버 MCP 토큰을 묻는다(답에는 값이 아니라 경로만 있다). 못 받아도 턴은 뜬다.
+    pub fn turn_mcp(&self, cause: &str) -> HttpReply {
+        self.forward("POST", TURN_MCP_PATH, Some(&json!({ "cause": cause })))
+    }
+
     /// 풀 한도 알림(R4) — 이 턴(`cause`)이 쓴 풀 `pool` 이 `until_ms`(epoch ms)까지 전부 한도임을 한 번 알린다. 다시 시도하지 않는다.
     /// `pool` 은 이 턴이 실제로 쓴 풀 이름([`Self::slot_pool`])이다 — 서버가 임대에 적힌 줄과 대조한다.
     /// 답은 그대로 돌려준다(`status == 0` 은 링크 끊김) — 부른 쪽이 로그 한 줄로 끝낸다.
@@ -1006,7 +1015,10 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
     }
 
     fn post_turn_keys(&self, turn: &OpenTurn) -> Result<(), TurnKeyRegisterError> {
-        let body = json!({ "turnId": turn.turn_id, "cause": turn.cause, "keys": turn.keys });
+        let mut body = json!({ "turnId": turn.turn_id, "cause": turn.cause, "keys": turn.keys });
+        if let Some(w) = &turn.workspace {
+            body["workspace"] = json!(w);
+        }
         match self.forward("POST", TURN_KEYS_PATH, Some(&body)).status {
             200 => Ok(()),
             0 => Err(TurnKeyRegisterError { status: None }),
@@ -1832,6 +1844,7 @@ mod tests {
             turn_id: id.into(),
             cause: None,
             keys: keys.clone(),
+            workspace: (id == "t2").then(|| "/w/t2".into()),
         };
         c.register_turn_keys(t("t1")).unwrap();
         assert_eq!(
@@ -1845,6 +1858,8 @@ mod tests {
             )
         );
         c.register_turn_keys(t("t2")).unwrap();
+        let sent = last(&f).2.unwrap();
+        assert_eq!(sent["workspace"], "/w/t2");
         let e = c.register_turn_keys(t("t3")).unwrap_err();
         assert_eq!(e.status, Some(500));
         assert!(!e.to_string().contains(&keys.bridge));

@@ -14,6 +14,7 @@
 //! - 한 번에 `STALE_SWEEP_BATCH` 묶음. 한 묶음의 실패는 기록만 하고 나머지를 계속한다.
 use super::{GateResult, run_gated};
 use crate::core::audience::audience_for;
+use crate::core::failure_repeat;
 use crate::core::msg_post::{self, Origin, Outcome, PostBody, PostState};
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
@@ -212,9 +213,11 @@ async fn post_one(st: &PostState, group: &[Candidate]) -> Result<bool, sqlx::Err
         also_in_channel: false,
     };
     // 서버가 에이전트 이름으로 세운 알림 줄이다 — 그 에이전트의 결과가 아니므로 회신권·위임 의무를 건드리지 않는다.
+    let mut meta = failure_meta(&head.handle, disk_free);
+    failure_repeat::mark(&mut meta, failure_repeat::SERVER);
     let origin = Origin {
         ui: None,
-        meta: failure_meta(&head.handle, disk_free),
+        meta,
         server_notice: true,
         ..Origin::default()
     };
@@ -311,6 +314,17 @@ pub fn spawn(gate: PgPool, st: PostState) -> tokio::task::JoinHandle<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 이 통지의 문구가 원인 이름 표(`harkroom_proto::failure_cause`)와 맞는가 — 문구를 고치면 여기서 먼저 빨갛다.
+    #[test]
+    fn notice_has_a_failure_cause() {
+        let cause = |disk| {
+            let meta = Value::Object(failure_meta("agent-a", disk));
+            harkroom_proto::failure_cause::cause_of(&meta).map(|c| (c.name.into_owned(), c.calls))
+        };
+        assert_eq!(cause(None), Some(("agent_offline".into(), false)));
+        assert_eq!(cause(Some(0)), Some(("disk_full".into(), true)));
+    }
 
     #[test]
     fn disk_blame_only_when_every_attached_device_is_low() {

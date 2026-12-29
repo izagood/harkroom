@@ -232,6 +232,7 @@ fn definition_changed(before: &Value, after: &Value) -> Vec<&'static str> {
         "workingDir",
         "chromeEnabled",
         "codexSandbox",
+        "mentionPermission",
     ] {
         if before.get(k) != after.get(k) {
             out.push(k);
@@ -993,6 +994,7 @@ async fn save_definition(
 ) -> sqlx::Result<Result<String, Response>> {
     use super::grant_keep as keep;
     use super::grant_pause as pause;
+    use super::mcp_login_hand as hand;
     use super::operator_stop::agent_view;
     use super::shared_instructions as si;
     use super::shared_instructions_apply as ap;
@@ -1037,10 +1039,12 @@ async fn save_definition(
     }
 
     if let Some(names) = names {
-        write_mcp_servers(&mut tx, id, names).await?;
+        let added = write_mcp_servers(&mut tx, id, names).await?;
+        hand::note_enabled(&mut tx, id, &added, &who.me.id, human_session).await?;
     }
     upsert_config(&mut *tx, id, m).await?;
     write_device_settings(&mut tx, id, m).await?;
+    let mut old_turns = Vec::new();
     if owner_sent {
         // 주인이 실제로 바뀌면 사용 허용 줄을 거두고 공통 지시문 받기를 「아직 안 정함」으로 되돌린다.
         super::use_grant_revoke::revoke_on_new_owner(&mut tx, id, owner, Some(&who.me.id)).await?;
@@ -1052,6 +1056,10 @@ async fn save_definition(
     };
     let after = parse_view(&after)?;
     let mut fields = definition_changed(&before, &after);
+    let mcp_changed = fields.contains(&"mcpServers");
+    if fields.contains(&"ownerAccountId") {
+        old_turns = hand::owner_changed(&mut tx, id).await?;
+    }
     let mut stopped = Vec::new();
     if fields.is_empty() {
         if let Some((revision, rows, change)) = &shared {
@@ -1066,6 +1074,7 @@ async fn save_definition(
             fields: &fields,
         };
         let keep::Stopped { n, ids } = keep::suspend(&mut tx, id, &edit).await?;
+        hand::halt(&mut tx, id, &who.me.id, human_session).await?;
         stopped = ids;
         if let Some((_, rows, change)) = &mut shared {
             ap::write_settings(&mut tx, rows, change).await?;
@@ -1082,7 +1091,18 @@ async fn save_definition(
     let Some((updated, _)) = agent_view(&mut *tx, id).await? else {
         return Ok(Err(not_found()));
     };
-    tx.commit().await?;
+    // 커밋과 뒷일은 한 일이다 — 커밋의 답을 기다리다 요청이 끊겨도, 저장됐으면 옛 책임자의 턴을 멈추고 켬·끔이 다시 시작 없이 기기에 닿는다.
+    let (pool, agent, by) = (write.clone(), id.to_owned(), who.me.handle.clone());
+    super::agent_disable::detached(async move {
+        tx.commit().await?;
+        hand::stop(&old_turns, &by);
+        if mcp_changed {
+            super::agent_disable::spawn_push_lines(&pool, vec![agent], None);
+        }
+        Ok(())
+    })
+    .await
+    .unwrap_or(Err(sqlx::Error::WorkerCrashed))?;
     let new_owner = after["ownerAccountId"].as_str();
     let cause = if fields.contains(&"ownerAccountId") {
         pause::Cause::Owner {
@@ -1144,12 +1164,12 @@ async fn write_device_settings(
     Ok(())
 }
 
-/// MCP 목록을 `names` 로 맞춘다 — 뺀 서버는 사용 허용 줄에서도 뺀다. 부르는 쪽이 `use_grant_revoke::lock` 을 쥔다.
+/// MCP 목록을 `names` 로 맞추고 새로 넣은 이름을 준다 — 뺀 서버는 사용 허용 줄에서도 뺀다. 부르는 쪽이 `use_grant_revoke::lock` 을 쥔다.
 async fn write_mcp_servers(
     conn: &mut sqlx::PgConnection,
     id: &str,
     names: &[String],
-) -> sqlx::Result<()> {
+) -> sqlx::Result<Vec<String>> {
     let detached: Vec<String> = sqlx::query_scalar(
         "delete from agent_mcp_server where agent_id = $1::uuid and not (name = any($2::text[])) returning name",
     )
@@ -1158,14 +1178,18 @@ async fn write_mcp_servers(
     .fetch_all(&mut *conn)
     .await?;
     super::use_grant_revoke::detach_mcp_servers(&mut *conn, id, &detached).await?;
+    let mut added = Vec::new();
     for n in names {
-        sqlx::query("insert into agent_mcp_server (agent_id, name) values ($1::uuid, $2) on conflict do nothing")
+        let r = sqlx::query("insert into agent_mcp_server (agent_id, name) values ($1::uuid, $2) on conflict do nothing")
             .bind(id)
             .bind(n)
             .execute(&mut *conn)
             .await?;
+        if r.rows_affected() > 0 {
+            added.push(n.clone());
+        }
     }
-    Ok(())
+    Ok(added)
 }
 
 /// 이름 UPDATE 와 `account.handle_changed` 이벤트(받는 사람 everyone, outbox)를 한 트랜잭션에 — `account_handle` 과 같다.

@@ -924,8 +924,19 @@ pub fn spawn_server_link(
             },
             |m| m.oauth(),
         );
+        // 갱신이 돌기 전에 단다 — 서버로 옮긴 도구인지 듣기 전에는 갱신하지 않는다.
+        let login_gate = std::sync::Arc::new(crate::mcp_login_move::Gate::default());
+        let held = std::sync::Arc::clone(&login_gate);
+        oauth.set_held(Box::new(move |name: &str| held.holds(name)));
+        let move_oauth = std::sync::Arc::clone(&oauth);
         crate::mcp_token_push::start(std::sync::Arc::clone(&oauth), operator_dir.join("mcp"));
         let reject_oauth = std::sync::Arc::clone(&oauth);
+        let server_managed = std::sync::Arc::new(crate::turn_mcp_tokens::ServerManaged::load(
+            crate::turn_mcp_tokens::managed_path(&operator_dir),
+        ));
+        let turn_oauth = std::sync::Arc::clone(&oauth);
+        let turn_managed = std::sync::Arc::clone(&server_managed);
+        let turn_claude = mcp.and_then(|m| m.claude_config_path().map(Path::to_path_buf));
         let missing_mcp = crate::community::MissingMcp::default();
         let started_missing = std::sync::Arc::clone(&missing_mcp);
         let deps = SystemDeps {
@@ -938,6 +949,7 @@ pub fn spawn_server_link(
             mcp_registry: operator_dir.join("mcp-servers.json"),
             claude_config: mcp.and_then(|m| m.claude_config_path().map(Path::to_path_buf)),
             oauth,
+            server_managed,
             missing_mcp: std::sync::Arc::clone(&missing_mcp),
             mcp_dir: operator_dir.join("mcp"),
             // 셸 글(hook 명령·허용 규칙·지시문)에 들어간다 — Windows 드라이브 경로는 `/` 로(Git Bash 가 `\` 를 푼다).
@@ -987,6 +999,23 @@ pub fn spawn_server_link(
             operator_dir.join("mcp"),
             Box::new(move |agent_id: &str| names.mcp_names_of(agent_id)),
         ));
+        let names = std::sync::Arc::clone(&frames);
+        let turn_mcp = std::sync::Arc::new(crate::turn_mcp_tokens::TurnMcpTokens::new(
+            turn_managed,
+            Box::new(move |agent_id: &str| names.mcp_names_of(agent_id)),
+            turn_oauth,
+            operator_dir.join("mcp-servers.json"),
+            turn_claude,
+            operator_dir.join("mcp"),
+        ));
+        let _ = bridge.turn_mcp.set(std::sync::Arc::clone(&turn_mcp));
+        crate::mcp_login_move::start(crate::mcp_login_move::Mover::new(
+            login_gate,
+            move_oauth,
+            turn_mcp,
+            crate::mcp_login_move::http(to_server.clone(), base_url.clone(), token.clone()),
+            Box::new(crate::mcp_oauth::revoke_login),
+        ));
         frames
     };
     // PR 감시 폴러는 배정이 선 뒤에 띄운다 — 서버가 이 오퍼레이터에 배정한 에이전트만 묻는다(로컬 설정에만 남은 칸은 403 만 받는다).
@@ -1005,6 +1034,7 @@ pub fn spawn_server_link(
         log: std::sync::Arc::new(|line: &str| eprintln!("{line}")),
         hello: hello_gen.clone(),
         denied: std::sync::Arc::default(),
+        compared: std::sync::Arc::default(),
     }
     .start();
     let local_of = {

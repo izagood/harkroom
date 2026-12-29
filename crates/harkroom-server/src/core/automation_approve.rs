@@ -4,6 +4,8 @@
 //! - 판정 순서는 TS 와 같다: `requireAccount`(401) → 에이전트 403 `agents_cannot_automate` → 경로 id(400 `invalid_request`) →
 //!   내 것이 아니거나 지웠거나 이미 승인한 것은 404 `not_found`('no pending proposal with this id') → UPDATE(0줄이면 404) →
 //!   200 `{automation}`.
+//! - 「같은 실패가 되풀이되면」 제안은 승인하는 이 순간의 스위치와 채널 권한을 다시 본다([`super::automation_failure::refuse`] —
+//!   409 `failure_trigger_off` · 403 `watch_channel_hidden`). 거절이면 제안은 승인 전 그대로 남는다.
 //! - 다음 회차는 TS `initialNextAt` — 일정 트리거면 `nextOccurrence(trigger, now)`, 아니면 null. 저장된 트리거는 zod 를 지난 값이라
 //!   못 읽을 일이 없어야 한다 — 못 읽으면 500 `internal` 과 서버 로그다(TS 로 넘기지 않는다, 아직 아무것도 쓰지 않았다).
 //! - `mandate_session_at` 은 사람 세션으로 승인했을 때만 now()(⑤b).
@@ -149,6 +151,12 @@ pub async fn approve(
         // 저장된 트리거는 zod 를 지난 값이다 — 못 읽으면 행이 깨졌거나 시간대 표가 뒤졌다. 아무것도 쓰지 않았다.
         return broken("approve: stored trigger is not a readable schedule");
     };
+    let Ok(parsed) = serde_json::from_str::<Value>(&trigger) else {
+        return broken("approve: stored trigger is not json");
+    };
+    if let Some(r) = super::automation_failure::refuse(&st.read, &me.id, &parsed).await {
+        return r;
+    }
     let by_session = me.kind == "human" && auth.via == Some(Via::Session);
     match sqlx::query_scalar::<_, String>(super::automations_read::APPROVE_SQL)
         .bind(&id)

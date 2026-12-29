@@ -282,8 +282,12 @@ pub async fn answer(
         Err(refused) => return Some(refused),
     };
     // EC7 — 「결정 없음」 처분 id(칸 검증은 `route` 가 글 앞에서 했다).
+    let told = match crate::core::report_fields::read_news(args, &me.id) {
+        Ok(t) => t,
+        Err(refused) => return Some(refused),
+    };
     super::disposal::put_meta(&mut meta, &super::disposal::parse(args).unwrap_or_default());
-    post(
+    post_with(
         st,
         me,
         a,
@@ -295,6 +299,10 @@ pub async fn answer(
         turn,
         operator,
         None,
+        &[],
+        None,
+        None,
+        told.as_ref().map(|h| h as &dyn msg_post::BeforeCommit),
     )
     .await
 }
@@ -808,6 +816,13 @@ fn failure_meta(f: &FailArgs, keep_code: bool, awaiting: Option<&str>) -> Map<St
     meta
 }
 
+/// `message.fail` 이 인자로 적은 것 — 그 턴을 띄운 글과, 멈춤이라고 알렸나.
+#[derive(Clone, Copy)]
+struct FailedBy<'a> {
+    mention: &'a str,
+    canceled: bool,
+}
+
 /// `message.fail`(C3b-2c-1) — TS 와 같이 채널 가시성 → 실패 meta + 모델 신고 → `postMessage` → `postedResult`. 작성자가 담당인 안 닫힌
 /// 위임 항목이 이 스레드에 있으면(실패가 그 항목을 닫는다) 코어가 TS 로 넘긴다([`Origin::closes_delegation`]).
 pub async fn answer_fail(
@@ -860,6 +875,10 @@ pub async fn answer_fail(
         _ => None,
     };
     let mut meta = failure_meta(&f, keep_code, awaiting.as_deref());
+    // 러너가 턴 밖에서 스스로 올린 통지에만 표지를 적는다 — 턴의 요청에는 오퍼레이터가 원인과 턴 id 를 붙인다.
+    if me.kind == "agent" && operator && cause.is_none() && turn.is_none() {
+        crate::core::failure_repeat::mark(&mut meta, crate::core::failure_repeat::RUNNER);
+    }
     // s307 ③: 자격 때문에 막힌 실패면 화면이 [자격 고치기]로 바로 갈 수 있게 그 턴이 고른 자격 줄 id 를 싣는다(C3 — 임대
     // 값이 먼저, 없으면 스레드 고정). 못 읽으면 싣지 않고 실패 글은 그대로 올린다 — 이 칸 때문에 실패 보고가 막히면 안 된다.
     if wants_credential(&f, keep_code)
@@ -870,8 +889,10 @@ pub async fn answer_fail(
         put_credential(&mut meta, &c);
     }
     let hook = awaiting.map(|account| GateNotify { account });
-    // s362 — 러너가 스스로 올리는 실패 글은 원인 헤더가 없다. 그 턴을 띄운 글(`mentionId`)을 의무 고르기에만 넘긴다.
-    let duty_cause = f.mention_id.clone();
+    // s362 — 러너가 스스로 올리는 실패 글은 원인 헤더가 없다. 그 턴을 띄운 글(`mentionId`)은 의무 고르기와, 실패한 턴의 일로 스레드 머리
+    // 주인을 깨울 때만 쓴다. 멈춤 표지는 떼기 전의 것으로 본다.
+    let mention = f.mention_id.clone();
+    let told_canceled = f.code == Some("canceled");
     // 한도 대기 줄에 적을 「시킨 사람」을 찾는 원인 글 — 오퍼레이터를 거친 요청만. 원인 헤더가 있으면 그것뿐이고, 없을 때(러너가
     // 스스로 올린 실패)만 `mentionId` 다. 턴 표지가 있는데 원인이 없는 요청은 부른 글이 없는 턴이다 — 인자로 채우지 않는다.
     let wait_cause = cause
@@ -970,7 +991,10 @@ pub async fn answer_fail(
         hook.as_ref().map(|h| h as &dyn msg_post::BeforeCommit),
         None,
         None,
-        duty_cause.as_deref(),
+        mention.as_deref().map(|mention| FailedBy {
+            mention,
+            canceled: told_canceled,
+        }),
     )
     .await?;
     // 거절 답(`{"error":…}`)이면 글이 서지 않았다 — 대기 줄도 세우지 않는다. 대기 줄을 못 세워도 실패 글의 답은 그대로 낸다.
@@ -1224,6 +1248,7 @@ async fn post_service(
         closes_delegation: false,
         result_step: None,
         duty_cause: None,
+        failed_turn: None,
         call_obligation: None,
         tool_call: false,
         told: &[],
@@ -1553,7 +1578,7 @@ async fn post_full(
     before_commit: Option<&dyn msg_post::BeforeCommit>,
     call: Option<&CallTargets>,
     oblige: Option<&CallOblige<'_>>,
-    duty_cause: Option<&str>,
+    failed: Option<FailedBy<'_>>,
 ) -> Option<String> {
     // TS `if (mirrorOf) await syncAskMirrors(pool, mirrorOf)` — 검사와 발행 사이에 원본이 정해졌으면 새 거울을 곧바로 닫는다.
     let mirror_root = meta
@@ -1607,7 +1632,11 @@ async fn post_full(
             _ => None,
         },
         // s362 — 러너가 올리는 실패 글의 `mentionId`(오퍼레이터를 거친 요청만). 닫을 의무를 고를 때 막는 쪽으로만 쓴다.
-        duty_cause: duty_cause.filter(|_| operator),
+        duty_cause: failed.map(|f| f.mention).filter(|_| operator),
+        // 원인 헤더도 턴 표지도 없는 글(러너가 스스로 올린 실패)만 — 헤더가 있으면 그것이 원인이고 인자로 채우지 않는다.
+        failed_turn: failed
+            .filter(|f| operator && cause.is_none() && turn.is_none() && !f.canceled)
+            .map(|f| f.mention),
         call_obligation: oblige.map(|o| delegate_write::CallObligation {
             targets: o.targets,
             unreachable: o.unreachable,

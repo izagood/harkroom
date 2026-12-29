@@ -10,7 +10,7 @@ import { usePrefsStore } from '../src/state/prefsStore';
 const progress = (p: Partial<ThreadProgress> = {}): ThreadProgress => ({
   myTurn: 0, blocked: 0, running: 0, waiting: 0, waitingUnknown: false, stopped: false, doneToday: 0, lastDoneAt: null, lastReplyAt: null, ...p,
 });
-const chip = (p: Partial<ThreadProgress>, extra: { planBlocked?: number; noReplies?: boolean } = {}) =>
+const chip = (p: Partial<ThreadProgress>, extra: { planBlocked?: number; noReplies?: boolean; elsewhere?: 'stuck' | 'working' | 'waiting' } = {}) =>
   headChip({ progress: progress(p), state: 'done', unsure: false, unfetched: false, planBlocked: 0, noReplies: false, ...extra });
 const planItem: DrawerItem = { key: 'plan-blocked', group: 'blocked', actorId: null, title: null, detail: { kind: 'planBlocked', count: 2 }, at: null, messageId: null };
 const failItem = { ...planItem, key: 'f', detail: { kind: 'failure' }, messageId: 'm1' } as unknown as DrawerItem;
@@ -26,6 +26,12 @@ describe('상태 칩', () => {
   });
   it('실패 글로 막힌 것은 도는 일보다 먼저다', () => {
     expect(chip({ blocked: 3, running: 1 }, { planBlocked: 2 })).toBe('stuck');
+  });
+  it('다른 스레드의 일도 내 차례 → 막힘 → 일하는 중 → 기다림 차례를 따른다', () => {
+    expect(chip({ myTurn: 1 }, { elsewhere: 'stuck' })).toBe('my-turn');
+    expect(chip({ running: 1 }, { elsewhere: 'stuck' })).toBe('stuck');
+    expect(chip({ waiting: 1 }, { elsewhere: 'working' })).toBe('working');
+    expect(chip({}, { elsewhere: 'waiting' })).toBe('waiting');
   });
   it('사람이 멈췄으면 「끝남」 대신 「멈춤」 — 도는 일·기다림이 있으면 그쪽이 먼저다', () => {
     expect(chip({ stopped: true })).toBe('stopped');

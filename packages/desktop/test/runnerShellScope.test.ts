@@ -690,6 +690,7 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
           'daemon_kill_runner', 'daemon_spawn_runner',
           'harness_accounts_request',
           'login_item_set',
+          'mcp_login_cancel', 'mcp_login_listen', 'mcp_login_wait',
           'operator_agent_provider_lane_set', 'operator_agent_remove', 'operator_agent_set', 'operator_mcp_auth', 'operator_mcp_remove', 'operator_mcp_set', 'operator_mcp_set_stdio', 'operator_merge_check', 'operator_merge_set', 'operator_register',
           'pick_save_target', 'reveal_saved_attachment',
           'secret_delete', 'secret_get', 'secret_set',
@@ -747,6 +748,10 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
       // 서버를 고를 자리가 없다.
       const authMcp = commands.find((c) => c.fn === 'operator_mcp_auth')!;
       expect(authMcp.webviewParams.sort()).toEqual(['action: String', 'name: String']);
+      // 서버가 맡는 MCP 로그인: 도구 이름만 고른다 — 들을 주소와 포트는 Rust 가 정하고, 기다리기·그만두기는 그 포트 번호와 state 뿐이다.
+      expect(commands.find((c) => c.fn === 'mcp_login_listen')!.webviewParams).toEqual(['provider: String']);
+      expect(commands.find((c) => c.fn === 'mcp_login_wait')!.webviewParams.sort()).toEqual(['port: u16', 'state: String']);
+      expect(commands.find((c) => c.fn === 'mcp_login_cancel')!.webviewParams).toEqual(['port: u16']);
       // 머지 gh 계정(P2): 로그인 이름 **문자열** 하나(None = 비우기). 모양·목록에 있는지는 오퍼레이터가 그 순간의
       // `gh auth status` 로 다시 잰다(`readOperatorMergeSetPayload`·localMerge.test.ts, security C7) — 웹뷰가 gh 의
       // 인자·경로를 고를 자리가 없다.

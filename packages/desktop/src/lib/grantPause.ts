@@ -73,3 +73,8 @@ export function clockRange(locale: string, fromIso: string, toIso: string): stri
 export function changedFieldsOf(g: Pick<PausedGrantView, 'changes'>): string[] {
   return [...new Set(g.changes.flatMap((c) => c.fields))];
 }
+
+/** 다시 허락한 답에 적힌 기기가 허락의 기기와 다르면 그 기기 id. 지금 서버는 기기를 그대로 두지만 옛 서버는 옮길 수 있다. */
+export function movedDevice(g: { operatorId: string | null }, res: { operatorId?: string | null }): string | null {
+  return g.operatorId && res.operatorId && res.operatorId !== g.operatorId ? res.operatorId : null;
+}

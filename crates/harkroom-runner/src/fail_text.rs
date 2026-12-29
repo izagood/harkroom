@@ -176,6 +176,12 @@ pub fn retry_notice(tried: u32, reason: Option<&str>) -> String {
     format!("(답하지 못하고 끝나 다시 시도합니다 — {tried}회째{tail})")
 }
 
+/// 쓸 수 있는 계정이 남지 않아 끝난 턴 — 계정마다의 까닭(「로그인이 풀림」)은 [`with_account_trail`] 이 붙인다.
+pub fn login_refused_notice(reason: Option<&str>) -> String {
+    let tail = reason.map(|r| format!(". 원인: {r}")).unwrap_or_default();
+    format!("(답하지 못하고 끝났습니다 — 다시 시도하지 않습니다{tail})")
+}
+
 /// 정본 `stallNotice`. `screen` 은 `gate`·`idle`·`stuck`, 그 밖(모름)은 옛 문장.
 pub fn stall_notice(stall_ms: u64, screen_line: Option<&str>, screen: Option<&str>) -> String {
     // `Math.round(ms / 60_000)` — 양수에서 반올림(0.5 는 올림).
@@ -244,6 +250,7 @@ pub fn fail_body_text(body: &FailBody) -> String {
             screen_line,
         } => stall_notice(*stall_ms, screen_line.as_deref(), screen.as_deref()),
         FailBody::Canceled => CANCELED_NOTICE.into(),
+        FailBody::LoginRefused { reason } => login_refused_notice(reason.as_deref()),
         FailBody::Retry { tried, reason } => retry_notice(*tried, reason.as_deref()),
     }
 }

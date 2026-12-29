@@ -14,8 +14,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::account_assign::ClaudeAccount;
 use crate::account_failover::{
-    AccountFailure, AccountFailureClass, AttemptEnd, FailureOf, Mark, marks_after, switch_log_line,
-    with_account_failover,
+    AccountFailure, AccountFailureClass, AccountFailureKind, AttemptEnd, FailureOf, Mark,
+    marks_after, switch_log_line, with_account_failover,
 };
 use crate::mention_admit::Launch;
 use crate::mention_ledger::Ledger;
@@ -329,12 +329,53 @@ where
     }
     deps.account_trail(trail);
     // 풀 한도 알림(R4) — 축이 끝난 바로 이 자리에서 한 번. 판정은 `pool_limit_until_ms`, 실패해도 결말은 그대로다.
-    let marked = deps.pool_exhausted(trail, err.account_failure().as_ref(), mention_id);
+    let last = err.account_failure();
+    let marked = deps.pool_exhausted(trail, last.as_ref(), mention_id);
     let mut end = err.into_turn_end();
+    // 마지막 계정까지 로그인이 거절됐고, 앞 계정들도 지금 다시 띄운다고 풀리지 않는 까닭(로그인·한도)이면 되풀이하지 않는다. 입력창을
+    // 못 본 계정이 섞였으면 다음 시도에서 그 계정이 될 수 있으니 전처럼 다시 띄운다.
+    // 한도가 섞였으면 그 계정이 풀릴 때 답할 수 있으니 한도로 끝낸다 — 로그인 표식이 선 계정은 늘 축의 뒤로 가서 마지막 오류만으로는
+    // 한도가 가려진다.
+    let refused = |k| {
+        matches!(
+            k,
+            AccountFailureKind::Credential | AccountFailureKind::Quota
+        )
+    };
+    if last.is_some_and(|f| f.kind == AccountFailureKind::Credential)
+        && trail.iter().all(|f| refused(f.kind))
+        && let TurnEnd::Other { err_text } = end
+    {
+        end = if trail.iter().any(|f| f.kind == AccountFailureKind::Quota) {
+            TurnEnd::Quota {
+                resets_at: earliest_reset(trail, deps.now() as f64),
+                api_line: None,
+                marked: false,
+            }
+        } else {
+            TurnEnd::LoginRefused { err_text }
+        };
+    }
     if let TurnEnd::Quota { marked: m, .. } = &mut end {
         *m = marked;
     }
     end
+}
+
+/// 흔적에서 가장 먼저 풀리는 한도의 때(하네스가 적은 글자 그대로). 시각으로 읽히는 것이 없으면 적힌 첫 글자다.
+fn earliest_reset(trail: &[AccountFailure], now_ms: f64) -> Option<String> {
+    let texts = || {
+        trail
+            .iter()
+            .filter(|f| f.kind == AccountFailureKind::Quota)
+            .filter_map(|f| f.resets_at.as_deref())
+    };
+    texts()
+        .filter_map(|t| harkroom_accounts::reset_time::parse_reset(t, now_ms).map(|ms| (ms, t)))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, t)| t)
+        .or_else(|| texts().next())
+        .map(str::to_string)
 }
 
 #[cfg(test)]

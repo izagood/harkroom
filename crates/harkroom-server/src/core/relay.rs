@@ -1093,6 +1093,20 @@ impl RelayHub {
         }
     }
 
+    /// 이 기기의 러너들이 알린 세션. 이름표는 `기기 id/러너` 다([`super::relay_link`]).
+    pub fn sessions_on(&self, operator_id: &str) -> Vec<String> {
+        let s = self.lock();
+        s.runners
+            .values()
+            .filter(|r| {
+                r.origin
+                    .split_once('/')
+                    .is_some_and(|(op, _)| op == operator_id)
+            })
+            .flat_map(|r| r.sessions.keys().cloned())
+            .collect()
+    }
+
     /// TS `cancelSession`.
     pub fn cancel_session(&self, sid: &str, by_handle: &str) -> CancelOutcome {
         let mut s = self.lock();

@@ -65,6 +65,7 @@ fn turn() -> OpenTurn {
         turn_id: "t1".into(),
         cause: Some("m1".into()),
         keys: issue_turn_keys(),
+        workspace: None,
     }
 }
 

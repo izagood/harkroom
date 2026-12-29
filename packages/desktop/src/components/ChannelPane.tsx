@@ -1,4 +1,5 @@
 import { copyWithChipHrefsInList } from '../lib/chipCopy';
+import { ElsewhereStatesContext, useChannelElsewhere } from '../lib/elsewhereStates';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { GalleryScopeContext } from './Attachments';
 import type { GalleryScope } from '../lib/imageGallery';
@@ -107,6 +108,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
   const dms = useActiveStore((s) => s.dms);
   const accounts = useActiveStore((s) => s.accounts);
   const me = useActiveStore((s) => s.me);
+  const elsewhere = useChannelElsewhere(activeChannelId, communityId, useActiveStore((s) => s.connected));
   const channelMessages = useActiveStore((s) => (activeChannelId ? s.messages[activeChannelId] : undefined));
   const channelHasMore = useActiveStore((s) => (activeChannelId ? s.hasMore[activeChannelId] : undefined));
   // 첫 페이지를 기다리는 동안은 빈 상태를 그리지 않는다(#1223 n1). 400ms 를 넘기면 한 줄만 말한다 —
@@ -1019,6 +1021,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
         <div ref={contentRef} data-testid="channel-messages" className="max-w-[960px]" onCopy={copyWithChipHrefsInList}>
         {/* 줄은 창으로 좁혀 그린다(`MessageRows` 의 근거). 채널마다 새로 만드는 이유: 잰 높이·
             창 위치는 그 채널의 것이다 — 들고 가면 새 채널의 첫 계산이 남의 높이로 시작한다. */}
+        <ElsewhereStatesContext.Provider value={elsewhere}>
         <MessageRows
           key={activeChannelId}
           slots={holdForBackfill ? NO_SLOTS : slots}
@@ -1031,6 +1034,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
           onOpenProfile={onOpenProfile}
           onOpenSettings={onOpenSettings}
         />
+        </ElsewhereStatesContext.Provider>
         </div>
         {/* 바닥 표식. **높이 1px 을 주는 이유**: 위의 관찰자가 이 요소로 "바닥이 보이는가"를
             판정한다 — 높이가 0 인 상자의 교차 판정은 브라우저마다 다르게 굴러 신호가 조용히

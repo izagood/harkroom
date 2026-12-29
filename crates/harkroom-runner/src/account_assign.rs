@@ -19,7 +19,7 @@ use serde_json::Value;
 use shared::{
     AssignConfig, AssignThresholds, Attention, CLAUDE_POOLS_FILE, CLAUDE_USAGE_FILE,
     DEFAULT_ASSIGN_THRESHOLDS, PoolChainInput, PoolChainStatus, UsageEntry,
-    claude_session_file_exists, headroom_per_hour, is_attention_active, is_usage_fresh,
+    claude_session_file_exists, headroom_per_hour, is_account_blocked, is_usage_fresh,
     model_window, parse_assign_config, parse_usage_accounts, pool_chain_state,
     read_account_blocked, resolve_assign_thresholds,
 };
@@ -671,7 +671,10 @@ impl AccountAssigner {
         };
         let blocked: HashSet<String> = accounts
             .iter()
-            .filter(|a| is_attention_active(self.read_attention(&a.config_dir).as_ref(), t))
+            .filter(|a| {
+                let read_at = usage.get(&a.name).and_then(|e| e.read_at_ms);
+                is_account_blocked(self.read_attention(&a.config_dir).as_ref(), read_at, t)
+            })
             .map(|a| a.name.clone())
             .collect();
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -741,7 +744,13 @@ impl AccountAssigner {
         let blocked_keys: HashSet<String> = chain
             .iter()
             .flat_map(|c| c.accounts.iter().map(move |a| (c, a)))
-            .filter(|(_, a)| is_attention_active(self.read_attention(&a.config_dir).as_ref(), t))
+            .filter(|(c, a)| {
+                let read_at = usage_all
+                    .iter()
+                    .find(|e| e.pool == c.pool && e.account == a.name)
+                    .and_then(|e| e.read_at_ms);
+                is_account_blocked(self.read_attention(&a.config_dir).as_ref(), read_at, t)
+            })
             .map(|(c, a)| key_of(&c.pool, &a.name))
             .collect();
         // 테스트가 기준을 직접 주면 모든 풀이 그 기준이다.

@@ -901,6 +901,19 @@ export class ApiClient {
   }
 
   /**
+   * 이 스레드에서 시작해 다른 스레드에서 도는 턴과 기다리는 것. 꺼져 있거나 이 길이 없는 서버는 404 다 —
+   * 그때는 다시 묻지 않고 줄도 세우지 않는다. 칸은 `lib/elsewhereWork` 가 골라 읽는다.
+   */
+  async threadElsewhere(rootId: string): Promise<unknown> {
+    return this.req<unknown>('GET', `/threads/${encodeURIComponent(rootId)}/progress`);
+  }
+
+  /** 채널의 스레드마다 다른 스레드에 남은 일의 상태 하나(`{ threads: { 머리 id: 상태 } }`). 꺼져 있거나 이 길이 없는 서버는 404 다. */
+  async channelElsewhere(channelId: string): Promise<unknown> {
+    return this.req<unknown>('GET', `/channels/${encodeURIComponent(channelId)}/progress`);
+  }
+
+  /**
    * 이 스레드의 안 끝난 작업 나무(B1). 읽기 권한이 없는 서버는 이 길이 없다(404) —
    * 부르는 쪽이 그것을 「작업 기록이 꺼져 있음」으로 가른다. 칸은 서랍(`lib/threadWork`)이 골라 읽는다.
    */
@@ -1461,6 +1474,24 @@ export class ApiClient {
     return this.req('DELETE', `/mcp-servers/${name}`);
   }
 
+  /** 서버가 맡는 MCP 로그인. 그 기능이 꺼진 서버에는 길이 없다(404). */
+  mcpLogins(): Promise<import('./mcpServerLogin').McpLoginsView> {
+    return this.req('GET', '/mcp-logins');
+  }
+  startMcpLogin(tool: string, port: number): Promise<{ authUrl: string; state: string }> {
+    return this.req('POST', `/mcp-logins/${tool}/start`, { port });
+  }
+  finishMcpLogin(tool: string, state: string, code: string): Promise<unknown> {
+    return this.req('POST', `/mcp-logins/${tool}/finish`, { state, code });
+  }
+  disconnectMcpLogin(tool: string): Promise<void> {
+    return this.req('DELETE', `/mcp-logins/${tool}`);
+  }
+  /** `changed` — 이 요청이 바꿨는가(이미 그랬으면 거짓). */
+  useMcpLogin(tool: string, on: boolean): Promise<{ changed: boolean }> {
+    return this.req('PUT', `/mcp-logins/${tool}/use`, { on });
+  }
+
   async channelPrefs(): Promise<ChannelPrefRow[]> {
     return (await this.req<{ prefs: ChannelPrefRow[] }>('GET', '/channels/prefs')).prefs;
   }
@@ -1774,7 +1805,7 @@ export class ApiClient {
    * API 키 한 칸 넣기(K1) — 비밀 저장 → 이 에이전트에게 줌 → 실행 줄 → 목록 끝을 서버가 한 tx 로 세운다. 그 에이전트의 주인만.
    * 값은 이 요청 본문으로만 간다 — 답·오류에 돌아오지 않는다.
    */
-  enterAgentExecKey(agentId: string, provider: string | ExecKeyCustom, value: string, harness?: string): Promise<{ id: string }> {
+  enterAgentExecKey(agentId: string, provider: string | ExecKeyCustom, value: string, harness?: string, operatorId?: string): Promise<{ id: string; deviceRecorded?: boolean }> {
     // 커스텀(직접 주소) — 모델·추가 env 는 있을 때만 싣는다. 서버가 관리자이면서 주인일 때만 받는다.
     const body: Record<string, unknown> = typeof provider === 'string'
       ? { provider, value }
@@ -1785,7 +1816,20 @@ export class ApiClient {
     }
     // H7 — 그 키 줄로 돌 하네스(줄 하네스 서버만 기본 하네스 밖을 받는다). 없으면 서버가 기본 하네스로 본다.
     if (harness) body.harness = harness;
-    return this.req('POST', `/exec/agents/${encodeURIComponent(agentId)}/keys`, body);
+    return this.withKeyDevice(operatorId, (device) => this.req('POST', `/exec/agents/${encodeURIComponent(agentId)}/keys`, { ...body, ...device }));
+  }
+  /**
+   * 키 요청에 이 컴퓨터의 기기 id 를 싣는다. 서버가 그 기기를 받지 않으면(다른 계정이 등록했거나 폐기됨) 기기 없이 한 번 더 보낸다 —
+   * 그 거절은 아무것도 저장하지 않으므로 키가 둘 생기지 않고, 기기 때문에 키 넣기가 막히지 않는다. 줄은 「기기 모름」으로 남는다.
+   */
+  private async withKeyDevice<T>(operatorId: string | undefined, send: (device?: { operatorId: string }) => Promise<T>): Promise<T> {
+    if (!operatorId) return send();
+    try {
+      return await send({ operatorId });
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 400 && e.message.startsWith('operatorId:')) return send();
+      throw e;
+    }
   }
   /** 키 바꾸기(K2b) — 「키 넣기」로 만든 줄의 값만 새 판으로. 줄 id·순서·범위는 그대로다. */
   replaceAgentExecKey(agentId: string, credentialId: string, value: string): Promise<{ id: string }> {
@@ -1811,18 +1855,18 @@ export class ApiClient {
     return (await this.req<{ agents: ExecKeyImpact[] }>('GET', `/exec/keys/impact?credentialId=${encodeURIComponent(credentialId)}`)).agents;
   }
   /** 키 저장. `agentIds` 가 비면 저장만 한다. 값은 이 요청 본문으로만 간다 — 답·오류에 돌아오지 않는다. */
-  enterExecKey(provider: string | ExecKeyCustom, value: string, agentIds: string[]): Promise<{ id: string; agents: ExecKeyGiven[] }> {
+  enterExecKey(provider: string | ExecKeyCustom, value: string, agentIds: string[], operatorId?: string): Promise<{ id: string; agents: ExecKeyGiven[] }> {
     const body: Record<string, unknown> = typeof provider === 'string' ? { provider, value } : { baseUrl: provider.baseUrl, value };
     if (typeof provider !== 'string') {
       if (provider.model) body.model = provider.model;
       if (provider.env && Object.keys(provider.env).length > 0) body.env = provider.env;
     }
     if (agentIds.length > 0) body.agentIds = agentIds;
-    return this.req('POST', '/exec/keys', body);
+    return this.withKeyDevice(operatorId, (device) => this.req('POST', '/exec/keys', { ...body, ...device }));
   }
   /** 저장된 내 키를 내 에이전트에게 준다. */
-  giveExecKey(credentialId: string, agentId: string): Promise<ExecKeyGiven> {
-    return this.req('PUT', `/exec/keys/${encodeURIComponent(credentialId)}/agents/${encodeURIComponent(agentId)}`);
+  giveExecKey(credentialId: string, agentId: string, operatorId?: string): Promise<ExecKeyGiven> {
+    return this.withKeyDevice(operatorId, (device) => this.req('PUT', `/exec/keys/${encodeURIComponent(credentialId)}/agents/${encodeURIComponent(agentId)}`, device));
   }
   /** 값만 새 판으로. */
   replaceExecKey(credentialId: string, value: string): Promise<{ id: string }> {
@@ -1992,8 +2036,16 @@ export class ApiClient {
   }
 
   /** 내가 만든 자동화(064). 만든 사람에게만 보인다. */
+  /** 이 서버가 「같은 실패가 되풀이되면」을 받는가. [`listAutomations`] 가 채우고, 옛 서버는 싣지 않아 거짓이다. */
+  failureTrigger = false;
+  /** 되풀이되면 실제로 부르는가. 거짓이면 세기만 한다. */
+  failureTriggerCalls = false;
+
   async listAutomations(): Promise<AutomationView[]> {
-    return (await this.req<{ automations: AutomationView[] }>('GET', '/automations')).automations;
+    const got = await this.req<{ automations: AutomationView[]; failureTrigger?: boolean; failureTriggerCalls?: boolean }>('GET', '/automations');
+    this.failureTrigger = got.failureTrigger === true;
+    this.failureTriggerCalls = got.failureTriggerCalls === true;
+    return got.automations;
   }
 
   /** 자동화 하나와 최근 회차 50개. */
@@ -2292,6 +2344,10 @@ export interface ExecKeyRow {
   secretId: string; agentIds: string[];
 }
 export interface ExecKeyImpact { agentId: string; has: boolean; newHarness: string | null; grantsToSuspend: number; secretsToSuspend: number }
-export interface ExecKeyGiven { agentId: string; already: boolean; newHarness: string | null; grantsSuspended: number }
+export interface ExecKeyGiven {
+  agentId: string; already: boolean; newHarness: string | null; grantsSuspended: number;
+  /** 보낸 기기가 그 줄에 적혀 있나(서버 0.5.710~). 200·201 만으로는 모른다 — 없거나 거짓이면 적혔다고 말하지 않는다. */
+  deviceRecorded?: boolean;
+}
 export interface ExecKeyCustom { baseUrl: string; model?: string; env?: Record<string, string> }
 

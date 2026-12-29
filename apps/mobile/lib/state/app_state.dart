@@ -1206,7 +1206,7 @@ class AppState extends ChangeNotifier {
       },
       onDown: (reason) {
         _missedEvents = true;
-        // 끊기면 일하는 에이전트 수를 모른다. 다시 읽을 때까지 앞의 수를 말하지 않는다.
+        // 끊기면 돌고 있는 일의 수를 모른다. 다시 읽을 때까지 앞의 수를 말하지 않는다.
         _activityKnown = false;
         _activityUnknown = true;
         if (reason == WsDownReason.credential) _dropDirect();
@@ -1416,7 +1416,7 @@ class AppState extends ChangeNotifier {
         if (channelId is! String || rootId is! String) return;
         _applyThreadStatus(channelId, rootId, ThreadStatusMark.fromJson(event['statusReaction']));
       case 'thread.turns.changed':
-        // 값 없는 신호다. 그 스레드를 보고 있는 화면(「내가 시킨 일」 줄)과 탭 바의 일하는 에이전트 수가 다시 읽는다.
+        // 값 없는 신호다. 그 스레드를 보고 있는 화면(「내가 시킨 일」 줄)과 탭 바의 돌고 있는 일의 수가 다시 읽는다.
         final rootId = event['rootId'];
         if (rootId is String) _threadTurns.add(rootId);
       case 'thread.plan.changed':
@@ -1852,6 +1852,20 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// 다른 스레드에서 하는 일. 실패는 그대로 던진다 — 404(꺼진 서버)면 부르는 쪽이 그만 묻는다.
+  Future<ElsewhereWork?> threadElsewhere(String rootId) async {
+    final gen = _generation;
+    final got = await _api?.threadElsewhere(rootId);
+    return gen == _generation ? got : null;
+  }
+
+  /// 채널의 스레드마다 다른 스레드에 남은 일. 실패는 [threadElsewhere] 처럼 그대로 던진다.
+  Future<Map<String, ElsewhereState>?> channelElsewhere(String channelId) async {
+    final gen = _generation;
+    final got = await _api?.channelElsewhere(channelId);
+    return gen == _generation ? got : null;
+  }
+
   /// 내가 시킨 턴을 멈추게 한다. 실패는 그대로 던진다 — 까닭은 줄이 말한다.
   Future<void> stopRequestedTurn(String sessionId) async {
     final api = _api;
@@ -1867,8 +1881,11 @@ class AppState extends ChangeNotifier {
   int _activityAsked = 0;
   int _activityAnswered = 0;
 
-  /// 지금 일하는 에이전트 수. **건수가 아니라 에이전트 수다** — 한 에이전트가 세 곳에서 일해도 하나다.
+  /// 지금 돌고 있는 일의 수 — 한 에이전트가 셋을 돌리면 셋이다. 탭의 칩과 에이전트 탭 머리의 건수가 이 수다.
   /// 모르면 null(첫 답 전인지 못 읽었는지는 [workingAgentsUnknown]).
+  int? get workingTaskCount => _activityKnown ? agentActivity.length : null;
+
+  /// 그 일을 돌리는 에이전트의 수. 한 에이전트가 셋을 돌려도 하나다. 모르면 null.
   int? get workingAgentCount =>
       _activityKnown ? {for (final x in agentActivity) x.agentAccountId}.length : null;
 

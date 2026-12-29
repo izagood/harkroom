@@ -107,7 +107,7 @@ describe('MergeDenialPanel', () => {
     setup({ grantFromMergeDenial: vi.fn(async () => { throw new ApiError(403, 'forbidden', 'only the owner'); }) });
     render(<MergeDenialPanel message={card()} />);
     fireEvent.click(screen.getByTestId('merge-denial-give'));
-    await waitFor(() => expect(screen.getByTestId('merge-denial-error').textContent).toContain('소유자만'));
+    await waitFor(() => expect(screen.getByTestId('merge-denial-error').textContent).toContain('책임자만'));
   });
 
   it('버튼 이름은 「7일 동안 주기」(designer n1 — 「7일 주기」는 주기(週期)로도 읽힌다)', () => {

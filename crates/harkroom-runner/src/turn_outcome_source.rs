@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use crate::adapter::AgentHarness;
-use crate::harness_errors::{TranscriptDirs, read_last_api_error};
+use crate::harness_errors::{HarnessApiError, TranscriptDirs, read_last_api_error};
 use crate::mention_parts::{OutcomeCtx, OutcomeFn};
 use crate::mention_turn_parts::StallSignal;
 use crate::thread_model::TurnModel;
@@ -36,7 +36,7 @@ pub struct OutcomeConfig {
 }
 
 /// 그 시도의 종료 뒤 기록 API 오류(원문).
-pub fn recorded_after(c: &OutcomeConfig, o: &OutcomeCtx) -> Option<String> {
+pub fn recorded_after(c: &OutcomeConfig, o: &OutcomeCtx) -> Option<HarnessApiError> {
     read_last_api_error(
         c.harness,
         o.ctx.session_id.as_deref(),
@@ -47,7 +47,6 @@ pub fn recorded_after(c: &OutcomeConfig, o: &OutcomeCtx) -> Option<String> {
         // 이번 시도 것만 — 지난 턴의 한도 줄을 이번 시도 사실로 집지 않는다(#2042 꼴, node 와 같이).
         Some(o.ctx.turn_started_at_ms),
     )
-    .map(|e| e.text)
 }
 
 /// 결과 접기 닫개 실물.
@@ -96,7 +95,7 @@ fn fold_with(
                     harness: c.harness,
                     signal,
                 },
-                recorded_after: api.as_deref(),
+                recorded_after: api.as_ref(),
                 turn_model: c.turn_model.as_ref(),
                 stop_requested_at: c.stop_requested_at.clone(),
             },

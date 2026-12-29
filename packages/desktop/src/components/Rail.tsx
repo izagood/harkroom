@@ -394,7 +394,7 @@ function RailButton({ cell, active, badge, countInName, onClick, t, fullName, ch
   t: Translate;
   /** 칸이 스스로 정한 접근 이름. 주면 `title` 을 달지 않는다 — 자기 도움말 창이 따로 있어 둘이 겹쳐 뜬다. */
   fullName?: string;
-  /** 이름 밑에 늘 서는 것(일하는 에이전트 수). */
+  /** 이름 밑에 늘 서는 것(돌고 있는 일의 수). */
   chip?: ReactNode;
   describedBy?: string;
   buttonRef?: Ref<HTMLButtonElement>;

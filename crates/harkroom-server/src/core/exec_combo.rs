@@ -56,6 +56,8 @@ pub enum ComboError {
     PoolNotOnDevice,
     /// 내 에이전트에 내가 넣은 키를 넣으려는데 부여를 세울 수 없다(기기 판정이 꺼졌거나 이 서버가 그 권한을 갖추지 못함). 줄도 넣지 않는다.
     DeviceGateOff,
+    /// 내 에이전트에 내가 넣은 키를 새로 넣으려는데, 그 비밀의 허락이 멈춰 있다. 줄도 넣지 않는다 — 먼저 다시 승인한다.
+    GrantSuspended,
     /// 입력이 틀렸다(칸 이름).
     Invalid(&'static str),
     NotFound,
