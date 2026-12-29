@@ -426,6 +426,7 @@ TESTS=(
   pr_link
   pr_usable
   delegation_stuck
+  failure_repeat
   stuck_card
   thread_progress
   report_fields
