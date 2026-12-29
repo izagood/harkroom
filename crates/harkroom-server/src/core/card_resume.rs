@@ -7,14 +7,12 @@
 //!
 //! - 카드의 원본에서 한 1회 허락이고, 허락한 사람이 그 일을 시킨 사람이다.
 //! - 이 스레드에서 이 에이전트를 다른 사람이 깨운 적이 없고, 자동화가 끼지 않았다.
-//! - 찾은 일과 고른 일이 모두 살아 있고, 그 묶음의 첫 일이 선 뒤 이 스레드와 처음 시킨 스레드에서 멈춘 기록이 없다.
+//! - 찾은 일과 고른 일이 모두 살아 있고, 그 묶음의 첫 일이 선 뒤 이 스레드와 처음 시킨 스레드에서 사람이 멈춘 기록이 없다.
+//! - 지나온 턴이 모두 그 묶음의 소유자들의 에이전트이고, 그 턴을 사람이 멈춘 기록이 없다([`PATH_SQL`]).
 //!
 //! 견줌은 모두 허락한 때의 행으로 한다. 이었든 비웠든 측정([`KIND_CARD_RESUMED`])에 남긴다.
-use super::wake_origin::{
-    BUNDLE_SQL, STOPPED_SINCE_SQL, canceled, others_woke, owners, person_stop, read, read_unjitted,
-};
+use super::wake_origin::{BUNDLE_SQL, canceled, others_woke, owners, person_stop, read};
 use sqlx::PgConnection;
-use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// [`super::wake_origin::AUTH_WORK_PRIVILEGES`] 에 더해 드는 권한. 없으면 일이 안 적힌 카드의 답은 지금까지처럼 비운다.
@@ -107,7 +105,8 @@ pub const CARD_SQL: &str = concat!(
 /// `$2` 는 허락한 사람이다.
 ///
 /// 깨움의 출처가 하나일 때만 올라간다. 부름·위임·예약은 그 글을 쓴 턴, 위임의 끝과 소식은 그 위임을 건 턴(담당 자신의 글로 끝나지 않았으면
-/// 멈춘다), 일이 안 적힌 머지 카드의 허락은 카드를 세운 턴, PR 감시는 건 때 그 스레드에서 돌던 하나뿐인 턴이다.
+/// 멈춘다), 일이 안 적힌 머지 카드의 허락은 카드를 세운 턴, PR 감시는 건 때 그
+/// 에이전트가 **모든 스레드에서** 돌던 하나뿐인 턴이다.
 pub const STEP_SQL: &str = concat!(
     "with l as materialized (\
        select l.id, l.agent_id, l.thread_root_id, l.cause_message_id, l.auth_work_id, l.created_at \
@@ -137,7 +136,7 @@ pub const STEP_SQL: &str = concat!(
        select t.id from l cross join s \
          join pr_watch_work p on p.watch_id::text = s.meta->'prWatch'->>'watchId' and p.account_id = l.agent_id \
           and p.thread_root_id = l.thread_root_id and p.lane = '' and p.armed_at <= l.created_at \
-         join secret_turn_lease t on t.agent_id = l.agent_id and t.thread_root_id = l.thread_root_id and t.id <> l.id \
+         join secret_turn_lease t on t.agent_id = l.agent_id and t.id <> l.id \
           and t.created_at <= p.armed_at and t.expires_at > p.armed_at and coalesce(t.ended_at, 'infinity') >= p.armed_at), \
      armer as (\
        select case when count(*) = 1 and bool_and(k.id is null or k.assignee_account_id <> t.agent_id) then min(t.id::text) end as id \
@@ -202,6 +201,29 @@ pub const THREAD_STOPPED_SQL: &str = concat!(
        from message h join auth_work k on k.id = $2::uuid where h.id = $1::uuid"
 );
 
+/// 지나온 임대들 `$1`(쉼표로 이은 id — 카드를 세운 턴과 일을 찾은 턴도 든다)이 소유자들 `$2`(쉼표로 이은 id) 안의 에이전트 것이고 멈춘 적이 없으면
+/// `ok`. 소유자가 다르거나 모르면 `path_owner`, 그 원인 글로 처음 받은 임대가 선 뒤 그 스레드에서 그 에이전트를 사람이 멈춘 감사 줄이 있거나 스레드를
+/// 모르면 `path_stopped` 다. 채널·스레드가 안 적힌 줄도 센다.
+pub const PATH_SQL: &str = concat!(
+    "select case \
+              when count(*) <> cardinality(string_to_array($1, ',')) then 'path_unknown' \
+              when not bool_and(coalesce(x.owner = any(string_to_array($2, ',')), false)) then 'path_owner' \
+              when bool_or(x.channel is null or x.stopped) then 'path_stopped' \
+              else 'ok' end \
+       from (select g.owner_account_id::text as owner, h.channel_id as channel, \
+                    exists (select 1 from audit_log a where ",
+    person_stop!(),
+    " and a.target = l.agent_id::text \
+                        and a.at >= least(l.created_at, (select min(p.created_at) from secret_turn_lease p \
+                              where p.agent_id = l.agent_id and p.cause_message_id = l.cause_message_id)) \
+                        and coalesce(a.detail->>'channelId', h.channel_id::text) = h.channel_id::text \
+                        and coalesce(a.detail->>'threadRootId', h.id::text) = h.id::text) as stopped \
+               from secret_turn_lease l \
+               left join agent_config g on g.account_id = l.agent_id \
+               left join message h on h.id = l.thread_root_id \
+              where l.id = any(string_to_array($1, ',')::uuid[])) x"
+);
+
 /// 찾은 것 — 까닭이 없으면 `work` 가 이을 일이다.
 #[derive(Debug, Default)]
 struct Look {
@@ -262,7 +284,7 @@ async fn search(
     if lease.is_empty() {
         return Err("no_turn".into());
     }
-    let found = climb(conn, lease, actor, look).await?;
+    let (found, path) = climb(conn, lease, actor, look).await?;
     look.found = Some(found.clone());
     let bundle = read(conn, "card bundle", BUNDLE_SQL, &[&found])
         .await
@@ -272,6 +294,7 @@ async fn search(
         return Err("other_person".into());
     }
     let root = parts.next().ok_or("bundle_unknown")?.to_owned();
+    let owned_by = parts.next().ok_or("bundle_unknown")?.to_owned();
     if canceled(conn, &found).await != Some(false) {
         return Err("found_stopped".into());
     }
@@ -288,32 +311,37 @@ async fn search(
             return Err("person_stopped".into());
         }
     }
-    let since = read_unjitted(conn, "card since", STOPPED_SINCE_SQL, &[&root, first]).await;
-    if since.as_deref() != Some("false") {
-        return Err("stopped_since".into());
+    match read(conn, "card path", PATH_SQL, &[&path.join(","), &owned_by])
+        .await
+        .as_deref()
+    {
+        Some("ok") => {}
+        Some(why) => return Err(why.to_owned()),
+        None => return Err("unread".into()),
     }
     look.work = Some(work.to_owned());
     Ok(())
 }
 
-/// 임대 `lease` 에서 거슬러 올라가 처음 나오는 일([`STEP_SQL`]).
+/// 임대 `lease` 에서 거슬러 올라가 처음 나오는 일([`STEP_SQL`])과, 지나온 임대들(`lease` 와 일을 찾은 임대도 든다).
 async fn climb(
     conn: &mut PgConnection,
     lease: &str,
     actor: &str,
     look: &mut Look,
-) -> Result<String, String> {
+) -> Result<(String, Vec<String>), String> {
     let mut at = lease.to_owned();
-    let mut seen = HashSet::new();
+    let mut path = Vec::new();
     while look.steps < MAX_STEPS {
-        if !seen.insert(at.clone()) {
+        if path.contains(&at) {
             return Err("cycle".into());
         }
+        path.push(at.clone());
         let step = read(conn, "card step", STEP_SQL, &[&at, actor])
             .await
             .ok_or("unread")?;
         match step.split_once(':') {
-            Some(("work", w)) => return Ok(w.to_owned()),
+            Some(("work", w)) => return Ok((w.to_owned(), path)),
             Some(("up", l)) => at = l.to_owned(),
             Some((_, why)) => return Err(why.to_owned()),
             None => return Err("unread".into()),
@@ -329,7 +357,14 @@ mod tests {
 
     #[test]
     fn the_statements_only_read() {
-        for s in [CARD_SQL, STEP_SQL, PICK_SQL, MIXED_SQL, THREAD_STOPPED_SQL] {
+        for s in [
+            CARD_SQL,
+            STEP_SQL,
+            PICK_SQL,
+            MIXED_SQL,
+            THREAD_STOPPED_SQL,
+            PATH_SQL,
+        ] {
             let s = s.to_lowercase();
             for w in [
                 "insert into",

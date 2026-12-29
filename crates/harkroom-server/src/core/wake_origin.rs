@@ -1019,7 +1019,7 @@ pub(super) async fn read(
 
 /// JIT 를 끄고 [`read`] — 멈춤을 줄마다 보는 문장은 도는 조각이 많아 계획 비용이 크게 잡히고, 그러면 읽기(수십 ms)보다 JIT 컴파일(1초 남짓)이
 /// 길다. 끄는 것은 이 읽기에서만이다.
-pub(super) async fn read_unjitted(
+async fn read_unjitted(
     conn: &mut PgConnection,
     what: &str,
     sql: &'static str,

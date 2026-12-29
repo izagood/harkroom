@@ -12869,6 +12869,33 @@ impl World {
         note
     }
 
+    /// second 가 원인 글 `piece` 의 턴에서 스레드 `mid` 의 third 를 부르고, 그 턴이 스레드 `head` 의 bot 에게 알린다 — 그 글. bot 의 깨움에는 일이 비어
+    /// 있고, third 의 턴은 `empty` 면 비었고 아니면 second 의 일이 실려 있다.
+    async fn through(
+        &self,
+        second: &Account,
+        third: &Account,
+        piece: &str,
+        mid: &str,
+        head: &str,
+        empty: bool,
+    ) -> String {
+        let on = self
+            .call(second, Some(piece), &self.ch, mid, &third.handle, "none")
+            .await;
+        if empty {
+            self.cut(&on, third).await;
+        }
+        let l = self.lease_of(third, &on).await;
+        assert_eq!(self.turn_of(third, &on).await.is_none(), empty);
+        let note = self
+            .call(third, Some(&on), &self.ch, head, "aw-bot", "none")
+            .await;
+        self.end(&l).await;
+        assert_eq!(self.stamped(&note, &self.bot, "mention").await, None);
+        note
+    }
+
     /// A 가 bot 에게 시키고, bot 이 second 에게 맡긴 뒤, second 가 알리는 부름으로 bot 을 부른다 — (머리, bot 의 일, 부른 글, second 의 원인 글).
     /// 부른 글의 깨움에는 일이 비어 있다.
     async fn cut_by_a_notice(&self, second: &Account) -> (String, String, String, String) {
@@ -13153,4 +13180,131 @@ async fn an_ended_piece_is_followed_only_by_the_delegates_own_post() {
         assert_eq!(x.allow_once(&card, &x.a, None).await, want);
         assert_eq!(x.left_empty(&card).await, why);
     }
+}
+
+/// 거슬러 올라가는 길에 다른 소유자의 에이전트가 끼면 잇지 않는다 — 그 턴의 일이 비었든 실렸든 같다. 소유자가 같으면 잇는다.
+#[tokio::test]
+async fn a_path_through_another_owners_agent_stays_empty() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (head, root, _, piece) = x.cut_by_a_notice(&second).await;
+    for (n, (owner, why)) in [(&x.a.0, ""), (&x.b.0, "path_owner")].iter().enumerate() {
+        let third = agent(&x.pool, &format!("aw-mid{n}"), owner).await;
+        for empty in [true, false] {
+            let note = x
+                .through(&second, &third, &piece, &head, &head, empty)
+                .await;
+            let card = x.stuck_merge(&head, &note).await;
+            let want = why.is_empty().then(|| root.clone());
+            assert_eq!(x.allow_once(&card, &x.a, None).await, want, "{n} {empty}");
+            assert_eq!(x.left_empty(&card).await, *why);
+        }
+    }
+}
+
+/// 옆 스레드에서 돌던 중간 턴을 거기서 사람이 멈췄으면 잇지 않는다. 멈춤이 없거나 다른 스레드·앞선 때의 것이면 잇는다.
+#[tokio::test]
+async fn a_stop_of_a_turn_on_the_path_in_a_side_thread_blanks_the_card() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let third = agent(&x.pool, "aw-third", &x.a.0).await;
+    let (head, root, _, piece) = x.cut_by_a_notice(&second).await;
+    for empty in [true, false] {
+        for (place, stopped) in [
+            ("none", false),
+            ("other", false),
+            ("side", true),
+            ("nowhere", !empty),
+        ] {
+            let side = x.say(&x.a, None, "side").await;
+            let note = x
+                .through(&second, &third, &piece, &side, &head, empty)
+                .await;
+            let card = x.stuck_merge(&head, &note).await;
+            match place {
+                "other" => {
+                    let other = x.say(&x.a, None, "other").await;
+                    let at = json!({ "threadRootId": other, "channelId": x.ch });
+                    x.person_stop_line(&third, at, "0 seconds").await;
+                    let at = json!({ "threadRootId": side, "channelId": x.ch });
+                    x.person_stop_line(&third, at, "1 hour").await;
+                }
+                "side" => {
+                    let at = json!({ "threadRootId": side, "channelId": x.ch });
+                    x.person_stop_line(&third, at, "0 seconds").await;
+                }
+                // 스레드가 안 적힌 줄은 어느 스레드에서나 센다. 감사 줄은 지울 수 없어 맨 마지막에만 둔다.
+                "nowhere" if stopped => {
+                    x.person_stop_line(&third, json!({ "channelId": x.ch }), "0 seconds")
+                        .await;
+                }
+                _ => {}
+            }
+            let want = (!stopped).then(|| root.clone());
+            assert_eq!(
+                x.allow_once(&card, &x.a, None).await,
+                want,
+                "{place} {empty}"
+            );
+            let why = match place {
+                "side" => "path_stopped",
+                "nowhere" if stopped => "person_stopped",
+                _ => "",
+            };
+            assert_eq!(x.left_empty(&card).await, why, "{place} {empty}");
+        }
+    }
+}
+
+/// 다른 스레드의 턴이 이 스레드로 건 감시 — 그때 이 스레드에도 턴이 돌고 있었으면 누가 걸었는지 모르므로 비운다. 하나뿐이었으면 그 턴으로
+/// 올라가고, 다른 사람이 깨운 턴이면 거기서 멈춘다.
+#[tokio::test]
+async fn a_watch_armed_from_another_thread_is_not_taken_for_this_ones() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (head, _, _, piece) = x.cut_by_a_notice(&second).await;
+    for (n, beside, why) in [(1, true, "watch_unknown"), (2, false, "human_post")] {
+        let far = x.say(&x.b, None, "@aw-bot look").await;
+        x.cut(&far, &x.bot).await;
+        let there = x.lease(&far).await;
+        let here = match beside {
+            true => Some(x.lease(&x.notice(&second, &piece, &head).await).await),
+            false => None,
+        };
+        let watch = x.watch(&x.bot, n, &head, Some(&there)).await;
+        x.end(&there).await;
+        if let Some(l) = &here {
+            x.end(l).await;
+        }
+        x.merged(&x.bot, &watch).await;
+        let line: String = sqlx::query_scalar(
+            "select message_id::text from wake where origin = 'pr_watch' order by created_at desc limit 1",
+        )
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+        let card = x.stuck_merge(&head, &line).await;
+        assert_eq!(x.allow_once(&card, &x.a, None).await, None, "{n}");
+        assert_eq!(x.left_empty(&card).await, why);
+    }
+}
+
+/// 같은 뿌리의 다른 갈래가 결과 글 없이 닫혔어도, 지나온 길과 두 일이 살아 있으면 잇는다.
+#[tokio::test]
+async fn another_branch_closed_without_a_post_does_not_blank_the_card() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let third = agent(&x.pool, "aw-third", &x.a.0).await;
+    let (head, root, note, piece) = x.cut_by_a_notice(&second).await;
+    let side = x
+        .call(&second, Some(&piece), &x.ch, &head, "aw-third", "report")
+        .await;
+    assert!(x.stamped(&side, &third, "team_delegated").await.is_some());
+    x.run(
+        "update team_delegation_item set outcome = 'closed', closed_reason = 'delegator_close', closed_at = now() where delegation_id = $1::uuid",
+        &[&x.delegation_of(&side).await],
+    )
+    .await;
+    let card = x.stuck_merge(&head, &note).await;
+    assert_eq!(x.allow_once(&card, &x.a, None).await, Some(root));
 }
