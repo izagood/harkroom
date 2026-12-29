@@ -1,4 +1,4 @@
-//! 되풀이된 실패로 부르기(317, `core/failure_call.rs`)를 실제 스키마에서 본다: 한 회차에 한 번(훑기 둘·끊김) · 전체 상한과 알림 ·
+//! 되풀이된 실패로 부르기(318, `core/failure_call.rs`)를 실제 스키마에서 본다: 한 회차에 한 번(훑기 둘·끊김) · 전체 상한과 알림 ·
 //! 보내기 직전의 판정 · 「다시 남」 · 문장을 옮기지 않음 · `shadow` 는 아무것도 하지 않음 · 위임장 없음 · 문서의 GRANT.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다). 시험마다 프로세스가 따로라 env 를 다투지 않는다.
 use harkroom_server::core::msg_post::PostState;
@@ -448,7 +448,7 @@ async fn a_new_round_goes_into_the_same_thread() {
 async fn the_documented_grants_are_enough() {
     let Some(t) = T::new("on").await else { return };
     let role = format!("fc_role_{}", std::process::id());
-    let grants: Vec<String> = include_str!("../migrations/317_failure_call.sql")
+    let grants: Vec<String> = include_str!("../migrations/318_failure_call.sql")
         .lines()
         .filter_map(|l| l.strip_prefix("--   grant "))
         .map(|l| format!("grant {}", l.replace("<쓰기 역할>", &role)))

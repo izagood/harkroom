@@ -1,4 +1,4 @@
-//! 되풀이된 실패로 에이전트를 부른다(마이그레이션 317) — 스위치 `HARKROOM_FAILURE_REPEAT` 가 `on` 일 때만. `shadow` 에서는 아무 글도 쓰지 않는다.
+//! 되풀이된 실패로 에이전트를 부른다(마이그레이션 318) — 스위치 `HARKROOM_FAILURE_REPEAT` 가 `on` 일 때만. `shadow` 에서는 아무 글도 쓰지 않는다.
 //!
 //! - 부르는 길은 자동화 하나뿐이다: 여기서는 회차(`automation_run`, `trigger_kind = 'failure'`)를 넣고, 글은 자동화 sweep(`loops::automation`)이
 //!   주인 이름으로 세운다. 누구를 부를지는 자동화 본문이 정한다.
