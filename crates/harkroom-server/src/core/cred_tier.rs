@@ -470,10 +470,11 @@ macro_rules! tier_body {
                          and (sg.channel_id is null or sg.channel_id = $4::uuid) \
                          and (case when sg.operator_id is not null then exists (select 1 from live o where o.id = sg.operator_id) \
                                 and (a.h_ops is null or sg.operator_id = any (a.h_ops)) \
-                                and coalesce(sg.operator_id = any (kd.ids), true) \
+                                and (kd.ids is null or (sg.operator_id = any (kd.ids) \
+                                  and (coalesce(a.h_run, a.k_run) is null or sg.operator_id = any (coalesce(a.h_run, a.k_run))))) \
                               when kd.ids is null then (a.h_run is null or cardinality(a.h_run) > 0) \
                               else exists (select 1 from live o where o.id = any (kd.ids) \
-                                and (a.h_run is null or o.id = any (a.h_run))) end)) \
+                                and (coalesce(a.h_run, a.k_run) is null or o.id = any (coalesce(a.h_run, a.k_run)))) end)) \
                      and not exists (select 1 from exec_credential_limit lm \
                        where lm.credential_id = c.id and lm.until > now()) \
                    when c.kind = 'local' and c.operator_id is null then (a.h_run is null or cardinality(a.h_run) > 0) and not exists (select 1 from exec_credential_limit lm \
@@ -526,10 +527,45 @@ pub const TIER_SQL: &str = concat!(
           where o.revoked_at is null and o.last_seen_at > now() - make_interval(secs => 120) \
        ), a as ( \
          select coalesce((select g.harness from agent_config g where g.account_id = $1::uuid), 'claude-code') as harness, \
-                true as h_here, null::uuid[] as h_ops, null::uuid[] as h_run, true as in_set, null::text as last_harness \
+                true as h_here, null::uuid[] as h_ops, null::uuid[] as h_run, null::uuid[] as k_run, true as in_set, null::text as last_harness \
        ) ",
     tier_body!("cross join a")
 );
+
+/// [`TIER_SQL`] 의 키 기기 판 — 고르지 않은 기기를 막을 때([`super::exec_line_device::enforced`])만 쓴다. 다른 것은 `k_run` 하나다:
+/// 그 에이전트를 잡을 수 있는 살아 있는 기기([`TIER_SQL_MULTI`] 의 `h_run` 과 같은 조건, 하네스는 안 본다). 고른 기기가 켜져 있어도
+/// 그 에이전트를 못 잡으면 아무도 못 쓰는 줄을 기다리지 않고 다음 단계로 넘긴다. 키가 아닌 줄은 이 칸을 읽지 않는다.
+pub const TIER_SQL_KEY_RUN: &str = concat!(
+    "with live as ( \
+         select o.id, o.owner_account_id from operator o \
+          where o.revoked_at is null and o.last_seen_at > now() - make_interval(secs => 120) \
+       ), a as ( \
+         select coalesce((select g.harness from agent_config g where g.account_id = $1::uuid), 'claude-code') as harness, \
+                true as h_here, null::uuid[] as h_ops, null::uuid[] as h_run, \
+                array(select i.id from live i \
+                     join agent_operator_allow al on al.agent_id = $1::uuid and al.operator_id = i.id \
+                   where exists (select 1 from agent_assignment aa where aa.agent_id = al.agent_id and aa.operator_id = al.operator_id) \
+                     and not exists (select 1 from agent_config g where g.account_id = $1::uuid \
+                       and g.credential_scope = 'personal' and g.owner_account_id is distinct from i.owner_account_id)) as k_run, \
+                true as in_set, null::text as last_harness \
+       ) ",
+    tier_body!("cross join a")
+);
+
+/// [`TIER_SQL_KEY_RUN`] 이 더 읽는 것. 없으면 [`TIER_SQL`] 로 고른다(고른 기기가 켜져 있는지만 본다).
+pub const KEY_RUN_PRIVILEGES: &[(&str, &str)] = &[
+    ("agent_assignment", "SELECT"),
+    ("agent_operator_allow", "SELECT"),
+    ("agent_config.credential_scope", "SELECT"),
+    ("agent_config.owner_account_id", "SELECT"),
+];
+
+static KEY_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `main.rs` 가 [`KEY_RUN_PRIVILEGES`] 를 본 뒤 한 번 부른다.
+pub fn enable_key_run() {
+    KEY_RUN.store(true, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// H2 — [`TIER_SQL`] 의 **줄 하네스** 판(`CRED_TIER=on` ∧ [`HARNESS_PICK_PRIVILEGES`] 있을 때만, H0 D1·D8′·D9).
 /// 후보 = 허용 줄 하나 = (자격, 줄 하네스 `agent_exec_credential.harness`) — X5b 의 「하네스 집합 × 줄」 곱은 없앴다(security r2).
@@ -568,7 +604,7 @@ pub const TIER_SQL_MULTI: &str = concat!(
                    where (i.hs -> lh.harness ->> 'installed' = 'true' or (i.hs is null and lh.harness = d.harness)) \
                      and exists (select 1 from agent_assignment aa where aa.agent_id = al.agent_id and aa.operator_id = al.operator_id) \
                      and not exists (select 1 from agent_config g where g.account_id = $1::uuid \
-                       and g.credential_scope = 'personal' and g.owner_account_id is distinct from i.owner_account_id)) as h_run, \
+                       and g.credential_scope = 'personal' and g.owner_account_id is distinct from i.owner_account_id)) as h_run, null::uuid[] as k_run, \
                 (exists (select 1 from agent_harness ah where ah.agent_id = $1::uuid and ah.harness = lh.harness) \
                    or (not d.has_set and lh.harness = d.harness)) as in_set, \
                 d.last_harness \
@@ -619,7 +655,7 @@ pub async fn load_with(
 
 /// [`load_with`] — 여러 기기 잡기(`multi_device`, X4a-2)를 부르는 쪽이 정한다(시험용). 켜져 있으면 집합 판의 `h_run` 가
 /// 잡기 문장처럼 「이 기기가 배정」 조각([`super::work_claim::ASSIGNED_HERE`])을 뺀 판을 쓴다. 단일 판(`multi` 거짓)은
-/// `h_run` 이 늘 `null` 이라 바뀌지 않는다.
+/// `h_run` 이 늘 `null` 이라 바뀌지 않는다 — 키 기기 판([`TIER_SQL_KEY_RUN`])의 `k_run` 만 같은 조각을 뺀다.
 pub async fn load_with_devices(
     conn: &mut sqlx::PgConnection,
     agent_id: &str,
@@ -653,7 +689,11 @@ async fn load_rows(
     multi_device: bool,
 ) -> sqlx::Result<Option<Vec<TierRow>>> {
     use sqlx::Row as _;
+    let by_device = super::exec_line_device::enforced();
+    let key_run = by_device && KEY_RUN.load(std::sync::atomic::Ordering::Relaxed);
     let sql = match (multi, multi_device) {
+        (false, true) if key_run => super::work_claim::multi_sql(TIER_SQL_KEY_RUN),
+        (false, false) if key_run => TIER_SQL_KEY_RUN,
         (false, _) => TIER_SQL,
         (true, false) => TIER_SQL_MULTI,
         (true, true) => super::work_claim::multi_sql(TIER_SQL_MULTI),
@@ -663,7 +703,7 @@ async fn load_rows(
         .bind(thread_root_id)
         .bind(operator_id)
         .bind(lease_channel)
-        .bind(super::exec_line_device::enforced())
+        .bind(by_device)
         .fetch_all(&mut *conn)
         .await?;
     let Some(first) = rows.first() else {
@@ -1939,6 +1979,10 @@ mod tests {
                 .to_owned()
         };
         assert_eq!(body(TIER_SQL), body(TIER_SQL_MULTI));
+        assert_eq!(body(TIER_SQL), body(TIER_SQL_KEY_RUN));
+        // 키 기기 판만 단일 판에서 허용 표를 읽고, 「이 기기가 배정」 조각도 한 번이다.
+        assert!(!TIER_SQL.contains("agent_operator_allow"));
+        assert_eq!(TIER_SQL_KEY_RUN.matches(ASSIGNED_HERE).count(), 1);
     }
 
     #[test]

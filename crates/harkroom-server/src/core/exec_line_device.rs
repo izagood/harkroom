@@ -271,17 +271,17 @@ async fn chosen_in(
         .map(|_| ())
 }
 
-/// 기기를 더하며 함께 넣은 줄 — 키 줄이면 그 기기를 쓸 기기에 더한다. 키가 아니거나 아직 안 고른 옛 줄이면 아무것도 안 한다
-/// (옛 줄을 여기서 좁히면 이미 돌던 기기가 멈춘다).
+/// 기기를 더하며 함께 넣은 줄 — 키 줄이면 그 기기를 쓸 기기에 더하고, 새로 더했으면 `true`. 키가 아니거나 아직 안 고른 옛 줄이면
+/// 아무것도 안 한다(옛 줄을 여기서 좁히면 이미 돌던 기기가 멈춘다). [`set`] 처럼 사람의 로그인 세션만 부른다 — 부른 쪽이 본다.
 pub(crate) async fn add_in(
     tx: &mut sqlx::PgConnection,
     actor: &str,
     agent_id: &str,
     credential_id: &str,
     device: &str,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     if !ON.load(Ordering::Relaxed) {
-        return Ok(());
+        return Ok(false);
     }
     sqlx::query(DEVICE_ADD_SQL)
         .bind(actor)
@@ -290,7 +290,7 @@ pub(crate) async fn add_in(
         .bind(device)
         .execute(tx)
         .await
-        .map(|_| ())
+        .map(|done| done.rows_affected() > 0)
 }
 
 /// 기기를 다시 등록하는 tx 안에서 부른다.

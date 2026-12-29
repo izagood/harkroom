@@ -75,6 +75,7 @@ async fn setup() -> Option<Env> {
     unsafe { std::env::set_var("HARKROOM_SECRET_KEYS_DIR", &dir) };
     ld::enable();
     ld::enable_set();
+    ct::enable_key_run();
     let pool = PgPool::connect(&url).await.unwrap();
     let p = &pool;
     let owner = one(p, "insert into account(handle, display_name, kind, login_id) values ('kd-owner', 'o', 'human', 'kd-owner') returning id::text", &[]).await;
@@ -228,8 +229,13 @@ impl Env {
         .await;
     }
 
-    /// 그 기기가 지금 고르는 줄 — `key`·`sub`·`wait`·`none`. 두 판(첫 하네스 · 줄 하네스, 여러 기기 잡기 켬)이 같아야 한다.
+    /// 그 기기가 지금 고르는 줄 — `key`·`sub`·`wait`·`none`. 두 판(첫 하네스 · 줄 하네스)이 같아야 한다.
     async fn pick(&self, device: &str) -> &'static str {
+        self.pick_as(device, true).await
+    }
+
+    /// `wide` — 여러 기기 잡기를 켰나. 끄면 배정된 기기만 그 에이전트를 잡는다.
+    async fn pick_as(&self, device: &str, wide: bool) -> &'static str {
         let mut got = Vec::new();
         for multi in [false, true] {
             let mut c = self.pool.acquire().await.unwrap();
@@ -240,7 +246,7 @@ impl Env {
                 device,
                 &self.channel,
                 multi,
-                true,
+                wide,
             )
             .await
             .unwrap()
@@ -404,6 +410,95 @@ async fn when_every_chosen_device_is_off_the_turn_moves_to_the_next_line() {
     assert_eq!(e.pick(&e.b).await, "none");
     e.seen(&e.a, "0 minutes").await;
     assert_eq!(e.pick(&e.a).await, "key");
+}
+
+/// 고른 기기가 켜져 있어도 그 에이전트를 잡을 수 없으면 기다리지 않고 다음 단계로 넘긴다.
+#[tokio::test]
+async fn a_chosen_device_that_cannot_run_the_agent_is_not_waited_for() {
+    let Some(e) = setup().await else { return };
+    e.choose(&[&e.b]).await.unwrap();
+    // 배정은 A 다. 여러 기기 잡기가 켜져 있으면 B 도 잡으므로 A 는 기다린다.
+    assert_eq!(e.pick_as(&e.a, true).await, "wait");
+    assert_eq!(e.pick_as(&e.a, false).await, "sub");
+    // 부여가 그 기기에 묶여 있어도 같다.
+    let bind = "update secret_grant set operator_id = $1::uuid";
+    run(&e.pool, bind, &[&e.b]).await;
+    assert_eq!(e.pick_as(&e.a, true).await, "wait");
+    assert_eq!(e.pick_as(&e.a, false).await, "sub");
+    // 허용 표에서 빠지면 여러 기기 잡기에서도 B 는 못 잡는다.
+    run(
+        &e.pool,
+        "delete from agent_operator_allow where operator_id = $1::uuid",
+        &[&e.b],
+    )
+    .await;
+    assert_eq!(e.pick_as(&e.a, true).await, "sub");
+}
+
+/// 기기를 더하며 키 줄을 함께 보낼 때 — 쓸 기기는 로그인 세션만 늘리고, 늘렸으면 감사가 한 줄 남는다.
+#[tokio::test]
+async fn adding_a_device_widens_the_key_only_from_a_login_session() {
+    use harkroom_server::auth::{RequireAccount, RequireAdmin};
+    use harkroom_server::core::device_allow as da;
+    let Some(e) = setup().await else { return };
+    da::enable(e.pool.clone());
+    da::enable_manage();
+    da::enable_lines();
+    e.choose(&[&e.a]).await.unwrap();
+    let me = Account {
+        id: e.owner.clone(),
+        handle: "kd-owner".into(),
+        display_name: "kd-owner".into(),
+        kind: "human".into(),
+        is_admin: true,
+        role: "admin".into(),
+        status: "active".into(),
+        status_text: None,
+        avatar_attachment_id: None,
+    };
+    let add = async |via: Via| {
+        let auth = Auth {
+            account: Some(me.clone()),
+            via: Some(via),
+            ..Auth::default()
+        };
+        let body = json!({"credentialId": e.key}).to_string();
+        da::add_route(
+            RequireAdmin(me.clone()),
+            RequireAccount(me.clone(), auth),
+            axum::extract::Path((e.bot.clone(), e.b.clone())),
+            body.into(),
+        )
+        .await
+        .status()
+        .as_u16()
+    };
+    let audits = async || {
+        one(&e.pool, "select coalesce(string_agg(detail::text, '|'), '') from audit_log where action = 'exec.credential.devices_changed'", &[]).await
+    };
+    // 막는 중이면 B 에서 쓸 줄이 없어 더하기도 거절되고, 아직 안 막으면 기기만 더해진다. 쓸 기기는 어느 쪽이든 그대로다.
+    for (value, answer) in [("on", 409), ("shadow", 204), ("off", 204)] {
+        turn(&e.pool, value).await;
+        assert_eq!(add(Via::Pat).await, answer, "{value}");
+        assert_eq!(e.status(&e.a).await.0, json!([e.a]), "{value}");
+        assert_eq!(audits().await, "", "{value}");
+    }
+    turn(&e.pool, "on").await;
+    assert_eq!(add(Via::Session).await, 204);
+    let mut both = [e.a.clone(), e.b.clone()];
+    both.sort();
+    assert_eq!(e.status(&e.a).await.0, json!(both));
+    let want = json!({"credentialId": e.key, "added": [e.b], "removed": [], "via": "device_allow"});
+    assert_eq!(
+        serde_json::from_str::<Value>(&audits().await).unwrap(),
+        want
+    );
+    // 이미 있는 기기를 다시 더해도 감사는 늘지 않는다.
+    assert_eq!(add(Via::Session).await, 204);
+    assert_eq!(
+        serde_json::from_str::<Value>(&audits().await).unwrap(),
+        want
+    );
 }
 
 #[tokio::test]
