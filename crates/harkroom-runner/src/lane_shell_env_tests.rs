@@ -6,7 +6,10 @@ fn lane(extra: &[(&str, &str)]) -> BTreeMap<String, String> {
             "ANTHROPIC_BASE_URL".to_owned(),
             "https://gw.example.com".to_owned(),
         ),
-        (MODEL_TOKEN_ENV.to_owned(), "model-key-value".to_owned()),
+        (
+            "ANTHROPIC_AUTH_TOKEN".to_owned(),
+            "model-key-value".to_owned(),
+        ),
     ]);
     m.extend(
         extra
@@ -47,6 +50,70 @@ fn model_auth_names_and_values_holding_the_model_key_stay_hidden() {
     ]))
     .unwrap();
     assert_eq!(s, "[ -n \"${FOO_API_KEY+x}\" ] || export FOO_API_KEY='v'\n");
+}
+
+/// 추가 설정에 적은 인증 이름의 값도, 다른 이름으로 옮겨 적은 것까지 가린다. 인증이 아닌 설정값(`1`)은 견주지 않는다.
+#[test]
+fn copies_of_any_model_auth_value_stay_hidden() {
+    for name in MODEL_AUTH_ENV {
+        let s = shell_env_script(&lane(&[
+            (name, "auth-value"),
+            ("COPY_TOKEN", "Bearer auth-value"),
+            ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+            ("FOO_API_KEY", "v1"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            s, "[ -n \"${FOO_API_KEY+x}\" ] || export FOO_API_KEY='v1'\n",
+            "{name}"
+        );
+    }
+}
+
+/// AWS 자격으로 모델에 붙는 연결에서만 AWS 비밀이 모델 인증 비밀이다.
+#[test]
+fn aws_secrets_stay_hidden_only_when_they_authenticate_the_model() {
+    let names = |switch: Option<(&str, &str)>| -> Vec<String> {
+        let mut extra = vec![
+            ("AWS_ACCESS_KEY_ID", "aws-id"),
+            ("AWS_SECRET_ACCESS_KEY", "aws-secret"),
+            ("AWS_SESSION_TOKEN", "aws-session"),
+            ("COPY_SECRET", "x:aws-secret"),
+            ("COPY_SESSION", "x:aws-session"),
+            ("FOO_API_KEY", "v"),
+        ];
+        extra.extend(switch);
+        shell_env_script(&lane(&extra))
+            .unwrap()
+            .lines()
+            .map(|l| {
+                let (_, rest) = l.split_once("export ").unwrap();
+                rest.split_once('=').unwrap().0.to_owned()
+            })
+            .collect()
+    };
+    let all = [
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "COPY_SECRET",
+        "COPY_SESSION",
+        "FOO_API_KEY",
+    ];
+    assert_eq!(names(None), all);
+    for switch in AWS_MODEL_SWITCHES {
+        for on in ["1", "true", "YES", "on", "2"] {
+            assert_eq!(
+                names(Some((switch, on))),
+                ["AWS_ACCESS_KEY_ID", "FOO_API_KEY"],
+                "{switch}={on}"
+            );
+        }
+        for off in ["0", "false", "No", "off", " "] {
+            assert_eq!(names(Some((switch, off))), all, "{switch}={off}");
+        }
+    }
+    assert_eq!(names(Some(("CLAUDE_CODE_USE_VERTEX", "1"))), all);
 }
 
 /// hook 명령을 실제 셸로 돌리고, 그 결과를 셸 명령 앞에 붙여 읽는다 — 어떤 값도 풀리지 않고 그대로 온다.

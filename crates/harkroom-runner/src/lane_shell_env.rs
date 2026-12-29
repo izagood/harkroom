@@ -6,7 +6,7 @@
 //!
 //! - 값은 턴 파일(0600, 러너 상태 폴더의 턴 MCP 자리) 하나에만 있고 턴이 끝나면 지워진다. argv·claude 설정 폴더에는 그 파일의
 //!   **경로만** 간다.
-//! - 모델 인증에 쓰는 이름([`shell_visible`])과 모델 키가 든 값은 싣지 않는다.
+//! - 모델 인증에 쓰는 이름([`shell_visible`]·[`AWS_SIGNING_ENV`])과 그 값이 든 다른 이름은 싣지 않는다.
 //! - 셸에 이미 있는 이름은 건드리지 않는다 — 걷힌 것만 채운다.
 //! - 셸 변수 이름이 될 수 없는 이름(`npm_config_//…` 따위)은 이 길로 실을 수 없다.
 
@@ -21,7 +21,41 @@ use crate::provider_lane::{LaneFileError, mkdir_private, name_ok, write_atomic};
 /// `HARKROOM_*` 는 추가 env 로 받지 않으니 사람이 적은 값과 겹치지 않는다.
 pub const LANE_SHELL_ENV_FILE: &str = "HARKROOM_LANE_SHELL_ENV_FILE";
 
-const MODEL_TOKEN_ENV: &str = "ANTHROPIC_AUTH_TOKEN";
+/// 값이 곧 모델 인증 비밀인 이름. 이 값이 든 것은 다른 이름으로 적혀 있어도 싣지 않는다. `1` 같은 설정값이 섞이면 상관없는
+/// 이름까지 빠지므로 인증 이름만 적는다.
+const MODEL_AUTH_ENV: &[&str] = &[
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AWS_API_KEY",
+    "ANTHROPIC_FOUNDRY_API_KEY",
+    "ANTHROPIC_FOUNDRY_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+    "AWS_BEARER_TOKEN_BEDROCK",
+];
+
+/// claude 가 AWS 자격으로 모델에 붙게 하는 스위치.
+const AWS_MODEL_SWITCHES: &[&str] = &[
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+];
+
+/// 위 스위치가 켜진 연결에서는 모델 인증 비밀이 되는 이름. 꺼져 있으면 보통의 클라우드 키다.
+const AWS_SIGNING_ENV: &[&str] = &["AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"];
+
+/// AWS 자격으로 모델에 붙는 연결인가. 끄는 값으로 분명히 읽히는 것만 꺼짐으로 본다.
+fn aws_signs_model(lane: &BTreeMap<String, String>) -> bool {
+    AWS_MODEL_SWITCHES
+        .iter()
+        .filter_map(|k| lane.get(*k))
+        .any(|v| {
+            !matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "" | "0" | "false" | "no" | "off"
+            )
+        })
+}
 
 /// 셸에 되돌려도 되는 이름인가 — 셸 변수 이름 꼴이고, claude 자신의 설정·모델 인증 이름이 아닐 때.
 fn shell_visible(name: &str) -> bool {
@@ -42,10 +76,25 @@ fn sh_quote(s: &str) -> String {
 
 /// 턴 파일의 내용. 되돌릴 것이 없으면 `None`.
 pub fn shell_env_script(lane: &BTreeMap<String, String>) -> Option<String> {
-    let model_key = lane.get(MODEL_TOKEN_ENV).filter(|k| !k.is_empty());
+    let signing: &[&str] = if aws_signs_model(lane) {
+        AWS_SIGNING_ENV
+    } else {
+        &[]
+    };
+    let secrets: Vec<&str> = MODEL_AUTH_ENV
+        .iter()
+        .chain(signing)
+        .filter_map(|k| lane.get(*k))
+        .map(|v| v.trim())
+        .filter(|v| !v.is_empty())
+        .collect();
     let out: String = lane
         .iter()
-        .filter(|(k, v)| shell_visible(k) && !model_key.is_some_and(|key| v.contains(key.as_str())))
+        .filter(|(k, v)| {
+            shell_visible(k)
+                && !signing.contains(&k.as_str())
+                && !secrets.iter().any(|s| v.contains(s))
+        })
         .map(|(k, v)| format!("[ -n \"${{{k}+x}}\" ] || export {k}={}\n", sh_quote(v)))
         .collect();
     (!out.is_empty()).then_some(out)
