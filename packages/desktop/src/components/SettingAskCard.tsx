@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { MessageRow } from '@harkroom/shared';
 import { ApiError, type SettingApprovalChange, type SettingApprovalView } from '../lib/api';
 import { getController } from '../state/controller';
@@ -229,7 +229,8 @@ function DeciderPart({ message, pending, onGone, onDeletes }: {
   const view = load.state === 'ready' ? load.view : null;
   const digest = view?.digest ?? null;
   const deletes = view?.changes.find((c) => c.action === 'agent.deleted')?.name ?? null;
-  useEffect(() => onDeletes(deletes), [deletes, onDeletes]);
+  // 그리기 전에 알린다 — 늦으면 지운 카드에 「바꿨다」가 한 번 보인다.
+  useLayoutEffect(() => onDeletes(deletes), [deletes, onDeletes]);
   useEffect(() => {
     if (!digest) return;
     const timer = setTimeout(() => setUnlocked(digest), UNLOCK_MS);
