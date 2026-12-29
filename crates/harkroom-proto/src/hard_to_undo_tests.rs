@@ -2097,3 +2097,57 @@ fn short_forms_are_clear_only_when_no_command_could_misuse_the_input() {
         clear(line);
     }
 }
+
+#[track_caller]
+fn never_clear(line: &str) {
+    let v = verdict(line);
+    assert_ne!(v.answer, Answer::Clear, "{line}: {v:?}");
+}
+
+#[test]
+fn forms_that_differ_between_shells_are_never_clear() {
+    // 위험한 낱말이 보이면 묻고, 없으면 못 읽은 것이다.
+    let said = "'delete from t'";
+    for line in [
+        format!("coproc psql -h prod; echo {said} >&p"),
+        format!("coproc psql -h prod; echo {said} 1>& p"),
+        format!("coproc {{ psql -h prod; }}; print -p {said}"),
+        format!("psql -h prod <<<(echo {said})"),
+        format!("psql -h prod <<< (echo {said})"),
+        format!("psql -h prod <<<a(b) <<< {said}"),
+        format!("psql -h prod =(ls) <<< {said}"),
+        format!("psql -h prod x==(ls) <<< {said}"),
+        format!("cat =(echo {said}) | psql -h prod"),
+        format!("! psql -h prod\necho {said} =(ls)x"),
+    ] {
+        let v = verdict(&line);
+        assert_eq!(v.answer, Answer::Ask, "{line}: {v:?}");
+    }
+    for line in [
+        "coproc psql -h prod; cat f >&p",
+        "coproc { psql -h prod; }; cat f >&p",
+        "coproc cat; ls <&p",
+        "psql -h prod =(ls) < f",
+        "ls =(ls)",
+        "ls =(ls",
+        "cat <(ls) > f(x)",
+    ] {
+        never_clear(line);
+    }
+    // 안쪽 줄도 판정한다.
+    asks("ls =(rm -rf /srv)", "rm_tree");
+}
+
+#[test]
+fn plain_words_that_look_alike_stay_clear() {
+    for line in [
+        "echo coprocess p",
+        "echo 'coproc' '=(ls)' '>&p'",
+        "ls a=b ==",
+        "ls 2>&1 >&2",
+        "cat < <(ls)",
+        "ls > >(cat)",
+    ] {
+        clear(line);
+    }
+}

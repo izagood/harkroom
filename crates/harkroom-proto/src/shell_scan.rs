@@ -76,9 +76,12 @@ pub struct Scan {
     pub nested_at: Vec<usize>,
     /// `nested` 의 줄마다, 바깥이 내는 것을 받는 치환(`>( )`)인가.
     pub nested_takes: Vec<bool>,
-    /// 닫히지 않은 따옴표·괄호가 있다.
+    /// 닫히지 않은 따옴표·괄호나, 읽지 못하는 꼴이 있다.
     pub broken: bool,
 }
+
+/// `coproc` 으로 띄운 것과 주고받는 자리의 이름(zsh 의 `p`).
+const COPROC_FD: &str = "p";
 
 impl Scan {
     fn nest(&mut self, inner: String, takes: bool) {
@@ -196,6 +199,15 @@ fn until_close(c: &[char], mut i: usize) -> Option<(String, usize)> {
         i += 1;
     }
     None
+}
+
+/// 여기에 적은 `=(` 가 치환인가 — 낱말 맨 앞이거나 `이름=` 바로 뒤다. `이름=(` 는 배열이라 아니다.
+fn opens_file(before: Option<&Word>) -> bool {
+    before.is_none_or(|w| {
+        w.text
+            .strip_suffix('=')
+            .is_some_and(|name| !name.is_empty() && !name.contains('='))
+    })
 }
 
 fn is_name(c: char) -> bool {
@@ -323,6 +335,8 @@ fn one_word(c: &[char], mut i: usize, out: &mut Scan) -> (Word, bool, usize) {
         };
     }
     w.open |= w.text.contains('\u{1}');
+    // 보낼 곳에 괄호가 붙으면 어디까지가 그 낱말인지 셸마다 다르다.
+    out.broken |= c.get(i) == Some(&'(');
     (w, quoted, i)
 }
 
@@ -421,6 +435,8 @@ pub fn scan(line: &str) -> Scan {
         if let Some(mut w) = cur.word.take() {
             // 부르는 쪽이 「줄에 없는 글」 자리에 넣는 표지다. 따옴표 안에 있어도 모르는 글이다.
             w.open |= w.text.contains('\u{1}');
+            // 어느 명령이 그것과 이어지는지는 따라가지 않는다.
+            cur.odd |= w.is("coproc");
             cur.words.push(w);
             keyword(cur);
         }
@@ -705,6 +721,7 @@ pub fn scan(line: &str) -> Scan {
                     }
                     let (w, quoted, next) = one_word(&c, i, &mut out);
                     i = next;
+                    out.broken |= dup && w.text == COPROC_FD;
                     if x == '>' {
                         forced(&c, next, &w, quoted, &mut cur.writes);
                     }
@@ -719,6 +736,20 @@ pub fn scan(line: &str) -> Scan {
                         cur.writes.push(w);
                     }
                 }
+            }
+            '=' if c.get(i + 1) == Some(&'(') && opens_file(cur.word.as_ref()) => {
+                // zsh 의 `=( )` — 안쪽 줄이 낸 것을 담은 파일의 이름이 된다. 다른 셸에서는 뜻이 달라 읽은 것으로 치지 않는다.
+                out.broken = true;
+                let mut w = cur.word.take().unwrap_or_default();
+                w.open = true;
+                match until_close(&c, i + 2) {
+                    Some((inner, next)) => {
+                        out.nest(inner, false);
+                        i = next;
+                    }
+                    None => i = c.len(),
+                }
+                cur.word = Some(w);
             }
             _ => {
                 let w = cur.word.get_or_insert_default();
