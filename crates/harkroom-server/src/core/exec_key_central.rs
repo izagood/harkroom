@@ -1178,8 +1178,15 @@ pub fn routes(
     auth: crate::auth::AuthPools,
     cors: Arc<crate::cors::Cors>,
 ) -> crate::route_table::Routes<()> {
+    use super::exec_key_models as km;
     use crate::route_table::Table;
-    let t = Table::<Arc<KeyEnterState>>::new()
+    let mut t = Table::<Arc<KeyEnterState>>::new();
+    if km::enabled() {
+        t = t
+            .get("/exec/keys/{credentialId}/models", km::read_route)
+            .put("/exec/keys/{credentialId}/models", km::save_route);
+    }
+    let t = t
         .get("/exec/keys", list_route)
         .post("/exec/keys", enter_route)
         .get("/exec/keys/impact", impact_route)

@@ -1089,6 +1089,18 @@ async fn main() {
         }
         None => None,
     };
+    // 키 주소가 주는 모델 목록(326). 표 권한이 없으면 목록만 꺼진다 — 키를 넣고 쓰는 길은 그대로다.
+    if let Some(w) = &exec_credential {
+        use harkroom_server::core::exec_key_models as k;
+        match write::missing_in(w, k::PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => k::enable(),
+            Ok(m) => eprintln!("front: exec key models off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: exec key models off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // 비밀 목록의 `connections` 칸 — 읽기 풀이 연결 표를 읽을 수 있을 때만. 없으면 그 칸만 빠진다.
     {
         use harkroom_server::core::exec_key_central as k;

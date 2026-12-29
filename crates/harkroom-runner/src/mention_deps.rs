@@ -34,6 +34,10 @@ pub trait MentionIo {
     ) -> Result<(), String>;
     fn mark_read(&mut self, ids: &[i64]) -> Result<(), String>;
     fn issue_lease(&mut self, cause: &str) -> LeaseOutcome;
+    /// 쥔 임대가 만료됐나(오퍼레이터 장부의 답). 모르면 거짓 — 쥔 임대를 그대로 쓴다.
+    fn lease_expired(&mut self, _cause: &str) -> bool {
+        false
+    }
     /// 이 부름에서 모델 거절이 이어졌는지를 서버에 적고 이어진 횟수를 받는다. 서버가 모르거나 안 닿으면 `None`.
     fn note_model_reject(&mut self, _cause: &str, _rejected: bool) -> Option<u32> {
         None
@@ -132,6 +136,9 @@ impl<L: RunnerLink> MentionIo for LinkIo<'_, L> {
             )
         })
     }
+    fn lease_expired(&mut self, cause: &str) -> bool {
+        self.rest.lease_expired(cause)
+    }
     fn note_model_reject(&mut self, cause: &str, rejected: bool) -> Option<u32> {
         self.rest.note_model_reject(cause, rejected)
     }
@@ -177,6 +184,8 @@ pub trait MentionHooks {
             ..Default::default()
         }
     }
+    /// 쥐고 있던 임대가 만료됐다 — 장부에서 빼고 다음 발급을 청할 수 있게 한다. 서버에 끝을 알리지 않는다.
+    fn lease_expired(&mut self, _cause: &str) {}
     /// 서버가 임대를 주지 않았다 — 적어 두고 재시도마다 다시 묻지 않는다. `too_old` 는 부름이 오래돼서라고 서버가 말했는가.
     fn lease_declined(&mut self, _cause: &str, _too_old: bool) {}
     /// 이 멘션에 임대가 없는 까닭(실패 글의 문구). 모르면 모른다고 답한다.
@@ -336,7 +345,15 @@ impl<I: MentionIo, H: MentionHooks> RunDeps<AttemptError> for MentionDeps<'_, I,
         (self.lane)(thread_key, anchor)
     }
     fn acquire_lease(&mut self, mention_id: &str) -> LeaseState {
-        if let Some(prior) = self.hooks.prior_lease(mention_id) {
+        let mut prior = self.hooks.prior_lease(mention_id);
+        // 재시도가 임대 수명을 넘겼으면 받아 둔 것을 다시 쓰지 않는다 — 처음과 같은 발급 길로 새로 청한다(서버 검사 그대로).
+        if prior == Some(LeaseState::Ready) && self.io.lease_expired(mention_id) {
+            self.hooks
+                .log("받아 둔 턴 임대가 만료됐다 — 서버에 새로 청한다");
+            self.hooks.lease_expired(mention_id);
+            prior = None;
+        }
+        if let Some(prior) = prior {
             if prior == LeaseState::Ready {
                 let pick = self.hooks.prior_pick(mention_id);
                 if let Some(state) = self.harness_gate(mention_id, &pick) {
