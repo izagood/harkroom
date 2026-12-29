@@ -95,54 +95,50 @@ pub(super) fn spawn_resync(core: Arc<OperatorCore>) {
     });
 }
 
+/// 이 오퍼레이터가 받을 정의 전부를 읽어 `assign` 으로 보낸다. 보낸 에이전트를 돌려준다. 하나라도 못 읽으면 아무것도 보내지 않는다.
+async fn send_definitions(core: &OperatorCore, operator_id: &str) -> sqlx::Result<Vec<String>> {
+    super::agent_disable::in_order(async {
+        let mut rows: Vec<(String, String)> = sqlx::query_as(RESYNC_SQL)
+            .bind(operator_id)
+            .fetch_all(&core.pool)
+            .await?;
+        // MO2b 켬: 허용 표에만 있는 에이전트도 보낸다.
+        let ids = super::gate_shadow::extra_agents(operator_id).await?;
+        if !ids.is_empty() {
+            let extra: Vec<(String, String)> = sqlx::query_as(RESYNC_EXTRA_SQL)
+                .bind(&ids)
+                .fetch_all(&core.pool)
+                .await?;
+            rows.extend(extra);
+        }
+        let mut defs = Vec::with_capacity(rows.len());
+        for (agent_id, definition) in rows {
+            let Ok(definition) = serde_json::from_str::<Value>(&definition) else {
+                continue;
+            };
+            let definition =
+                super::device_allow::with_line_pools(definition, &agent_id, operator_id).await;
+            defs.push((agent_id, definition));
+        }
+        for (agent_id, definition) in &defs {
+            core.hub.send(
+                operator_id,
+                &super::agent_disable::assign_frame(agent_id, definition),
+            );
+        }
+        Ok(defs.into_iter().map(|(a, _)| a).collect())
+    })
+    .await
+}
+
 /// 한 오퍼레이터의 배정 전부 → `assign` 여러 개 → `assign.synced`.
 async fn resync(core: Arc<OperatorCore>, operator_id: String) {
-    let order = super::agent_disable::push_order().await;
-    let mut rows: Vec<(String, String)> = match sqlx::query_as(RESYNC_SQL)
-        .bind(&operator_id)
-        .fetch_all(&core.pool)
-        .await
-    {
-        Ok(r) => r,
-        Err(_) => {
-            // 다음 hello 가 다시 한다. synced 를 보내지 않으므로 오퍼레이터는 회수하지 않는다.
-            eprintln!("core: operator assignment resync failed");
-            return;
-        }
+    let sent = super::agent_disable::with_retry(|| send_definitions(&core, &operator_id)).await;
+    let Ok(mut sent) = sent else {
+        // 다음 hello 가 다시 한다. synced 를 보내지 않으므로 오퍼레이터는 회수하지 않는다(안 죽이는 쪽).
+        eprintln!("core: operator assignment resync failed");
+        return;
     };
-    // MO2b 켬: 허용 표에만 있는 에이전트도 보낸다. 못 읽으면 synced 를 보내지 않는다(안 죽이는 쪽).
-    match super::gate_shadow::extra_agents(&operator_id).await {
-        Ok(ids) if ids.is_empty() => {}
-        Ok(ids) => match sqlx::query_as::<_, (String, String)>(RESYNC_EXTRA_SQL)
-            .bind(&ids)
-            .fetch_all(&core.pool)
-            .await
-        {
-            Ok(extra) => rows.extend(extra),
-            Err(_) => {
-                eprintln!("core: operator allowed-agent resync failed");
-                return;
-            }
-        },
-        Err(_) => {
-            eprintln!("core: operator allowed-agent resync failed");
-            return;
-        }
-    }
-    let mut sent = Vec::with_capacity(rows.len());
-    for (agent_id, definition) in rows {
-        let Ok(definition) = serde_json::from_str::<Value>(&definition) else {
-            continue;
-        };
-        let definition =
-            super::device_allow::with_line_pools(definition, &agent_id, &operator_id).await;
-        core.hub.send(
-            &operator_id,
-            &json!({ "type": "assign", "agentId": agent_id, "definition": definition }),
-        );
-        sent.push(agent_id);
-    }
-    drop(order);
     // 정의를 보낸 **뒤에** 읽는다: 그 사이 꺼진 에이전트도 여기서 걸리고, 이보다 늦게 꺼지면 끄는 쪽의 신호가 뒤에 간다.
     // 보낸 것과 기기가 돌린다고 알린 것도 본다 — 지운 에이전트는 배정·허용 줄이 없어 그 둘로만 보인다.
     let mut seen = core.hub.announced_agents(&operator_id);
@@ -435,8 +431,10 @@ pub async fn put_assignment(
         );
     }
     // 멈춰 뒀거나 사용 중지된 에이전트는 자리만 옮기고 띄우지 않는다 — 되돌리기·다시 켜기가 새 자리에 민다.
-    let to = [operator_id.clone()];
-    db!(super::agent_disable::push(&core.pool, &core.hub, &agent_id, &to).await);
+    db!(
+        super::agent_disable::push_lines(&core.pool, &core.hub, &agent_id, Some(&operator_id))
+            .await
+    );
     record_audit(
         &core.write,
         AuditEntry {

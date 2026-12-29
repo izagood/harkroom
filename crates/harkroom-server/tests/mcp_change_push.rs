@@ -7,6 +7,8 @@
 //! - 끊겨 있던 기기는 다시 붙을 때 새 정의를 받는다.
 //! - 자격 범위를 함께 바꾸면 둘 다 쓴 뒤의 정의가 간다. 정의를 받은 때에는 정지할 비밀 부여가 이미 정지돼 있다.
 //! - 커밋 앞에서 요청이 끊기면 아무것도 바뀌지 않고 가지도 않는다. 커밋된 켬은 요청이 끊겨도 간다.
+//! - 커밋의 답을 기다리는 중에 끊겨도, 저장됐으면 간다.
+//! - 정의 읽기 하나가 멈춰도 다른 보내기는 상한 뒤에 나간다. 차례를 기다리는 사이 빠진 기기에는 아무것도 가지 않는다.
 //! - 잇단 켬·끔에서 마지막에 받은 정의가 DB 와 같다.
 mod common;
 
@@ -16,7 +18,7 @@ use harkroom_server::auth::{AuthPools, hash_token};
 use harkroom_server::core::events::Hub;
 use harkroom_server::core::operator::{OpTiming, OperatorCore, router};
 use harkroom_server::core::operator_hub::{OperatorHub, process_hub, set_process_hub};
-use harkroom_server::core::{agent_create, gate_shadow};
+use harkroom_server::core::{agent_create, agent_disable, gate_shadow};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -460,4 +462,121 @@ async fn grants_are_suspended_before_a_device_learns_the_new_mcp() {
     )
     .await;
     assert_eq!(n, "1");
+}
+
+const ADVISORY_WAIT: &str = "select exists (select 1 from pg_locks where not granted and locktype = 'advisory' \
+      and database = (select oid from pg_database where datname = current_database()))";
+
+async fn wait_true(pool: &PgPool, sql: &'static str) {
+    for _ in 0..200 {
+        if sqlx::query_scalar::<_, bool>(sql)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("timed out: {sql}");
+}
+
+/// 잠금 77 을 쥔다 — 아래 두 시험이 커밋이나 정의 읽기를 세우는 데 쓴다.
+async fn hold(pool: &PgPool) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("select pg_advisory_xact_lock(77)")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx
+}
+
+#[tokio::test]
+async fn a_toggle_is_sent_even_if_the_request_is_dropped_during_the_commit() {
+    let Some(w) = world().await else { return };
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    assert_eq!(moves(&mut one).await, [OFF]);
+    // 커밋할 때 도는 트리거로 커밋을 세운다.
+    for sql in [
+        "create function hold_commit() returns trigger language plpgsql as $$ begin \
+           perform pg_advisory_xact_lock_shared(77); return null; end $$",
+        "create constraint trigger hold_commit after insert on agent_mcp_server \
+           deferrable initially deferred for each row execute function hold_commit()",
+    ] {
+        run(&w.pool, sql, &[]).await;
+    }
+    let tx = hold(&w.pool).await;
+    let job = w.patch_later(json!({ "mcpServers": ["jira"] }));
+    wait_true(&w.pool, ADVISORY_WAIT).await;
+    job.abort();
+    assert!(moves(&mut one).await.is_empty());
+    tx.rollback().await.unwrap();
+    assert_eq!(moves(&mut one).await, [JIRA]);
+}
+
+/// 정의를 읽는 첫 질의만 잠금 77 을 기다리게 한다(둘째부터는 그냥 지난다).
+async fn stall_first_read(pool: &PgPool) {
+    for sql in [
+        "alter table agent_mcp_server rename to ams_base",
+        "create sequence hold_n",
+        "create function hold_first() returns boolean language plpgsql volatile as $$ begin \
+           if nextval('hold_n') = 1 then perform pg_advisory_xact_lock_shared(77); end if; return true; end $$",
+        "create view agent_mcp_server as select b.* from (select hold_first() as go) h, ams_base b where h.go",
+    ] {
+        run(pool, sql, &[]).await;
+    }
+}
+
+fn push(w: &World, only: Option<&str>) -> tokio::task::JoinHandle<sqlx::Result<()>> {
+    let (pool, bot, only) = (w.pool.clone(), w.bot.clone(), only.map(str::to_owned));
+    tokio::spawn(async move {
+        let hub = process_hub().unwrap();
+        agent_disable::push_lines(&pool, &hub, &bot, only.as_deref()).await
+    })
+}
+
+#[tokio::test]
+async fn a_stuck_read_does_not_hold_back_other_pushes() {
+    let Some(w) = world().await else { return };
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    assert_eq!(moves(&mut one).await, [OFF]);
+    w.patch(json!({ "mcpServers": ["jira"] })).await;
+    assert_eq!(moves(&mut one).await, [JIRA]);
+    stall_first_read(&w.pool).await;
+    let tx = hold(&w.pool).await;
+    let stuck = push(&w, None);
+    wait_true(&w.pool, ADVISORY_WAIT).await;
+    let next = push(&w, None);
+    // 앞 읽기는 끝까지 멈춰 있다 — 상한이 지나면 그것을 버리고 다음 보내기가 나간다.
+    let done = tokio::time::timeout(Duration::from_secs(20), next).await;
+    done.expect("앞 보내기가 놓지 않는다").unwrap().unwrap();
+    assert!(stuck.await.unwrap().is_err());
+    assert_eq!(moves(&mut one).await, [JIRA]);
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_device_removed_while_waiting_for_its_turn_gets_nothing() {
+    let Some(w) = world().await else { return };
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    let mut two = hello(&w.base, &w.ops[1].1).await;
+    assert_eq!(moves(&mut one).await, [OFF]);
+    assert_eq!(moves(&mut two).await, [OFF]);
+    stall_first_read(&w.pool).await;
+    let tx = hold(&w.pool).await;
+    let first = push(&w, Some(&w.ops[0].0));
+    wait_true(&w.pool, ADVISORY_WAIT).await;
+    let second = push(&w, None);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    run(
+        &w.pool,
+        "delete from agent_operator_allow where agent_id = $1::uuid and operator_id = $2::uuid",
+        &[&w.bot, &w.ops[1].0],
+    )
+    .await;
+    tx.rollback().await.unwrap();
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
+    assert_eq!(moves(&mut one).await, [OFF, OFF]);
+    assert!(moves(&mut two).await.is_empty(), "빠진 기기에 갔다");
 }
