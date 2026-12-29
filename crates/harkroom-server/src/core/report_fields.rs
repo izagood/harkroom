@@ -287,11 +287,10 @@ mod tests {
             let tool = tools.iter_mut().find(|t| t["name"] == name).unwrap();
             let props = tool["inputSchema"]["properties"].as_object_mut().unwrap();
             for k in keys {
-                assert_eq!(
+                assert!(
                     props
                         .remove(*k)
                         .is_some_and(|v| v["description"].is_string()),
-                    true,
                     "{name}.{k}"
                 );
             }
