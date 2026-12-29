@@ -9,7 +9,8 @@
  *   모르는 공급자를 보내면 서버가 400 으로 거절한다.
  * - 커스텀(직접 주소): 공식 공급자 옆에 「커스텀」을 둔다 — 주소(https)·모델·추가 설정 env(`이름=값` 한 줄씩). 지금은
  *   claude-code 만 턴에 모델·env 까지 붙인다(다른 하네스는 서버가 받기만 한다). env 이름 규칙은 서버·러너가 정본
- *   (`harkroom-proto::exec_key_env`)이고, 여기서는 꼴(`이름=값`)만 본다. 비밀은 env 칸이 아니라 키 칸으로.
+ *   (`harkroom-proto::exec_key_env`)이고, 보내기 전에 같은 규칙(`lib/execKeyEnv`)으로 먼저 본다 — 보낸 뒤에는 키 칸이
+ *   비어 있어, 다른 칸 탓에 거절되면 키부터 다시 붙여 넣어야 한다. 비밀은 env 칸이 아니라 키 칸으로.
  */
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
@@ -19,37 +20,16 @@ import { ApiError } from '../../lib/api';
 import { useT } from '../../i18n/useT';
 import type { Translate } from '../../i18n';
 import type { ExecKeyCustom } from '../../lib/api';
+import { ENV_ALLOWED, keyValueOk, modelOk, parseEnvLines, type EnvProblem } from '../../lib/execKeyEnv';
 
 /** 커스텀 줄을 열 수 있는 하네스 — 턴에 모델·추가 env 를 실제로 붙이는 하네스만. */
 export const CUSTOM_KEY_HARNESSES: readonly string[] = ['claude-code'];
 
-/**
- * `이름=값` 한 줄씩 → env. 빈 줄·`#` 줄은 건너뛴다. 꼴이 어긋난 첫 줄 번호(1부터)를 돌려준다 — 값은 싣지 않는다.
- * 이름이 허용 목록에 드는지는 서버가 본다.
- */
-export function parseEnvLines(text: string): { env: Record<string, string> } | { badLine: number } {
-  const env: Record<string, string> = {};
-  const lines = text.split('\n');
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!.trim();
-    if (line === '' || line.startsWith('#')) continue;
-    const eq = line.indexOf('=');
-    const name = eq > 0 ? line.slice(0, eq).trim() : '';
-    if (!/^[A-Z][A-Z0-9_]{0,63}$/.test(name)) return { badLine: i + 1 };
-    let value = line.slice(eq + 1).trim();
-    if (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) {
-      value = value.slice(1, -1);
-    }
-    env[name] = value;
-  }
-  return { env };
-}
-
-/** 주소 꼴 — https 만. 나머지 규칙(사용자 정보·질의 없음 등)은 서버가 본다. */
+/** 주소 꼴 — https 만, 사용자 정보·질의·조각 없음. 경로의 나머지 규칙은 서버가 본다. */
 export function customUrlOk(raw: string): boolean {
   try {
     const u = new URL(raw.trim());
-    return u.protocol === 'https:' && u.hostname !== '';
+    return u.protocol === 'https:' && u.hostname !== '' && u.username === '' && u.password === '' && u.search === '' && u.hash === '';
   } catch {
     return false;
   }
@@ -90,6 +70,59 @@ export function keyTail(value: string): string {
   return v.length >= 12 ? v.slice(-4) : '';
 }
 
+/** 받지 않는 추가 설정 한 줄 → 어디가 왜, 어떻게. 값은 싣지 않는다. */
+function envProblemText(p: EnvProblem, t: Translate): string {
+  switch (p.kind) {
+    case 'format': return t('execKey.custom.envBad', { n: String(p.line) });
+    case 'address': return t('execKey.custom.envAddress', { n: String(p.line), name: p.name });
+    case 'key': return t('execKey.custom.envKey', { n: String(p.line), name: p.name });
+    case 'secret': return t('execKey.custom.envSecret', { n: String(p.line), name: p.name });
+    case 'unknown': return t('execKey.custom.envUnknown', { n: String(p.line), name: p.name });
+    case 'value': return t('execKey.custom.envValue', { n: String(p.line), name: p.name });
+    case 'tooMany': return t('execKey.custom.envTooMany');
+  }
+}
+
+/** 한 번에 보일 문제 줄 수 — 셸 설정을 통째로 붙이면 칸 아래가 끝없이 길어진다. */
+const ENV_PROBLEMS_SHOWN = 5;
+
+/** 추가 설정 칸 아래 — 받지 않는 줄마다 까닭, 없으면 안내. 받는 이름 전부는 접어 둔다. */
+export function EnvNote({ id, problems, hint, hintClass }: { id: string; problems: readonly EnvProblem[]; hint: string; hintClass: string }) {
+  const t = useT();
+  const rest = problems.length - ENV_PROBLEMS_SHOWN;
+  return (
+    <div className="mt-1 text-meta">
+      <div id={id} data-testid={id}>
+        {problems.length === 0 ? <p className={hintClass}>{hint}</p> : (
+          <ul className="space-y-0.5 text-danger [overflow-wrap:anywhere]">
+            {problems.slice(0, ENV_PROBLEMS_SHOWN).map((p, i) => <li key={i}><span aria-hidden="true">✗ </span>{envProblemText(p, t)}</li>)}
+            {rest > 0 && <li>{t('execKey.custom.envMore', { count: rest })}</li>}
+          </ul>
+        )}
+      </div>
+      <details className="mt-1 text-fg-muted">
+        <summary className="cursor-pointer">{t('execKey.custom.envAllowed', { count: ENV_ALLOWED.length })}</summary>
+        <ul className="mt-1 select-text font-mono [overflow-wrap:anywhere]">{ENV_ALLOWED.map((n) => <li key={n}>{n}</li>)}</ul>
+      </details>
+    </div>
+  );
+}
+
+/**
+ * 400 → 서버가 짚은 칸의 까닭. 서버는 `<칸>: invalid` 로 칸 이름만 준다(`exec_combo_routes.rs` `fail`) — 그 글자를 그리지 않고
+ * 아는 칸만 우리 말로 옮긴다. 모르는 칸을 키 탓으로 돌리지 않는다.
+ */
+function badFieldReason(message: string, t: Translate): string {
+  switch (/^(\w+): invalid$/.exec(message)?.[1]) {
+    case 'value': return t('execKey.fail.invalid');
+    case 'baseUrl': return t('execKey.custom.fail.baseUrl');
+    case 'model': return t('execKey.custom.fail.model');
+    case 'env': return t('execKey.custom.fail.env');
+    case 'agentIds': return t('execKey.fail.agents');
+    default: return t('execKey.fail.refused');
+  }
+}
+
 /** 거절 → 까닭 한 마디. 서버 문장·값은 싣지 않는다. */
 export function keyFailReason(err: unknown, t: Translate): string {
   if (err instanceof ApiError) {
@@ -97,7 +130,7 @@ export function keyFailReason(err: unknown, t: Translate): string {
     if (err.code === 'device_gate_off') return t('execKey.fail.gateOff');
     if (err.status === 429) return t('execKey.fail.rate');
     if (err.status === 403) return t('execKey.fail.forbidden');
-    if (err.status === 400) return t('execKey.fail.invalid');
+    if (err.status === 400) return badFieldReason(err.message, t);
     if (err.status === 404 || err.status === 405) return t('execKey.fail.oldServer');
   }
   return t('execKey.fail.network');
@@ -201,16 +234,18 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const tail = keyTail(value);
-  const parsedEnv = custom ? parseEnvLines(envText) : { env: {} };
-  const envBad = 'badLine' in parsedEnv ? parsedEnv.badLine : null;
+  const { env, problems: envProblems } = parseEnvLines(custom ? envText : '');
+  const envBad = envProblems.length > 0;
+  const modelBad = custom && !modelOk(model);
+  const keyBad = !keyValueOk(value);
   const urlBad = custom && baseUrl.trim() !== '' && !customUrlOk(baseUrl);
-  const ready = (custom ? customUrlOk(baseUrl) && envBad === null : provider !== '') && value.trim() !== '' && !busy;
+  const ready = (custom ? customUrlOk(baseUrl) && !modelBad && !envBad : provider !== '') && value.trim() !== '' && !keyBad && !busy;
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!ready) return;
     const sent = value.trim();
-    const target: string | ExecKeyCustom = custom && 'env' in parsedEnv
-      ? { baseUrl: baseUrl.trim(), model: model.trim() || undefined, env: parsedEnv.env }
+    const target: string | ExecKeyCustom = custom
+      ? { baseUrl: baseUrl.trim(), model: model.trim() || undefined, env }
       : provider;
     setBusy(true);
     setFailed(null);
@@ -224,10 +259,8 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
         const made = await api.enterAgentExecKey(agentId, target, sent, runs, device);
         onDone(true, typeof made?.id === 'string' ? made.id : undefined);
       } catch (err) {
-        // 커스텀 줄의 400 은 키가 아니라 주소·모델·env 칸 탓일 수 있다. 403 은 관리자 제한이다.
-        setFailed(custom && err instanceof ApiError && (err.status === 400 || err.status === 403)
-          ? t(err.status === 400 ? 'execKey.custom.fail.invalid' : 'execKey.custom.fail.forbidden')
-          : keyFailReason(err, t));
+        // 커스텀 줄의 403 은 관리자 제한이다.
+        setFailed(custom && err instanceof ApiError && err.status === 403 ? t('execKey.custom.fail.forbidden') : keyFailReason(err, t));
         setBusy(false);
       }
     })();
@@ -267,17 +300,16 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
               <div className="text-meta text-fg-muted">
                 <label htmlFor="exec-key-model">{t('execKey.custom.model')}</label>
                 <input id="exec-key-model" className={`mt-1 ${field}`} value={model} disabled={busy}
-                  placeholder="vendor/model-name" autoComplete="off" spellCheck={false} onChange={(e) => setModel(e.target.value)} />
-                <span className="mt-1 block text-fg-subtle">{t('execKey.custom.modelHint')}</span>
+                  placeholder="vendor/model-name" autoComplete="off" spellCheck={false}
+                  aria-invalid={modelBad} aria-describedby="exec-key-model-note" onChange={(e) => setModel(e.target.value)} />
+                <span id="exec-key-model-note" className={`mt-1 block ${modelBad ? 'text-danger' : 'text-fg-subtle'}`}>{t(modelBad ? 'execKey.custom.modelBad' : 'execKey.custom.modelHint')}</span>
               </div>
               <div className="text-meta text-fg-muted">
                 <label htmlFor="exec-key-env">{t('execKey.custom.env')}</label>
                 <textarea id="exec-key-env" rows={4} className={`mt-1 font-mono ${field}`} value={envText} disabled={busy}
                   placeholder={t('execKey.custom.envPlaceholder')} spellCheck={false}
-                  aria-invalid={envBad !== null} onChange={(e) => setEnvText(e.target.value)} />
-                <span data-testid="exec-key-env-hint" className={`mt-1 block ${envBad !== null ? 'text-danger' : 'text-fg-subtle'}`}>
-                  {envBad !== null ? t('execKey.custom.envBad', { n: String(envBad) }) : t('execKey.custom.envHint')}
-                </span>
+                  aria-invalid={envBad} aria-describedby="exec-key-env-hint" onChange={(e) => setEnvText(e.target.value)} />
+                <EnvNote id="exec-key-env-hint" problems={envProblems} hint={t('execKey.custom.envHint')} hintClass="text-fg-subtle" />
               </div>
             </div>
           ) : (
@@ -319,8 +351,8 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
           <div className="text-meta text-fg-muted">
             <label htmlFor="exec-key-value">{t('execKey.key')}</label>
             <KeyInput id="exec-key-value" value={value} onChange={setValue} disabled={busy} describedBy="exec-key-masked" />
-            <span id="exec-key-masked" data-testid="exec-key-masked" className="mt-1 block text-fg-subtle">
-              {tail ? t('execKey.masked', { tail }) : t('execKey.maskedHint')}
+            <span id="exec-key-masked" data-testid="exec-key-masked" className={`mt-1 block ${keyBad ? 'text-danger' : 'text-fg-subtle'}`}>
+              {keyBad ? t('execKey.keyBad') : tail ? t('execKey.masked', { tail }) : t('execKey.maskedHint')}
             </span>
           </div>
           <p data-testid="exec-key-preview" className="rounded-row bg-surface-sunken px-3 py-2 text-meta text-fg-muted [overflow-wrap:anywhere]">
