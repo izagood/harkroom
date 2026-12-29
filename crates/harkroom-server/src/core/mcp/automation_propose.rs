@@ -1,6 +1,6 @@
 //! S5.4 통합 — MCP `automation.propose`. TS `mcpPlugin.ts` 의 같은 도구와 `services/automations.ts::proposeAutomation` 을 옮긴다:
 //! 인자(zod, `triggerSchema` 포함) → 승인할 사람(`forHandle` 의 사람, 없으면 이 에이전트의 소유자) → 채널이 있고 그 사람이 쓸 수
-//! 있는가(`channelPostGate`) → 제안 행 INSERT(`approved_at = null`·`enabled = false`). 글·이벤트는 없다(TS 도 없다).
+//! 있는가(`channelPostGate`) → 지켜볼 채널을 그 사람이 볼 수 있는가(`failure` 조건만) → 제안 행 INSERT(`approved_at = null`·`enabled = false`). 글·이벤트는 없다(TS 도 없다).
 //!
 //! - INSERT 문장은 TS 정본을 골든(`automation_propose_insert`)으로 받는다. Rust 는 **제안 행만** 넣는다 — 승인·켜기·돌리기 길은 없다
 //!   (INSERT 칸에 `approved_at`·`enabled` 는 상수 `null`·`false` 로 박혀 있다).
@@ -14,6 +14,7 @@
 //! - 답 글자는 TS `jsonResult` 와 **키 순서까지** 같게 직접 쓴다(값은 `Value` 로 이스케이프한다). `trigger` 는 DB jsonb 글자 그대로.
 use super::tools::err;
 use crate::auth::Account;
+use crate::core::automation_failure::{self, Refusal};
 use crate::core::msg_edit::MAX_MESSAGE_BODY_CHARS;
 use crate::core::msg_post;
 use crate::core::msg_read::is_uuid;
@@ -141,7 +142,7 @@ pub(crate) fn parse_rest(body: &Value) -> Option<Args> {
         // TS `input.debounceSec ?? null` — null 과 없음이 같다.
         o.remove("debounceSec");
     }
-    parse_with(&Value::Object(o), parse_rest_trigger)
+    parse(&Value::Object(o))
 }
 
 fn u16len(s: &str) -> usize {
@@ -277,18 +278,10 @@ fn parse_trigger(v: &Value) -> Option<Value> {
         "webhook" => {
             out.insert("kind".into(), "webhook".into());
         }
+        "failure" => return automation_failure::parse(o),
         _ => return None,
     }
     Some(Value::Object(out))
-}
-
-/// REST 가 받는 트리거 — [`parse_trigger`] 에 「같은 실패가 되풀이되면」([`crate::core::automation_failure`])을 더한 것.
-/// MCP 제안은 이것을 받지 않는다(도구 스키마에 없다).
-fn parse_rest_trigger(v: &Value) -> Option<Value> {
-    if crate::core::automation_failure::is_failure(v) {
-        return crate::core::automation_failure::parse(v.as_object()?);
-    }
-    parse_trigger(v)
 }
 
 /// REST `PATCH /automations/:id` 의 zod(`.strict()` — 모르는 키는 거절). 값이 없는 칸은 `None`, `debounceSec` 은
@@ -331,7 +324,7 @@ pub(crate) fn parse_patch(v: &Value) -> Option<PatchArgs> {
         p.body = Some(str_len(o, "body", 1, MAX_MESSAGE_BODY_CHARS)?.to_owned());
     }
     if let Some(t) = optional(o, "trigger")? {
-        p.trigger = Some(parse_rest_trigger(t)?);
+        p.trigger = Some(parse_trigger(t)?);
     }
     if let Some(e) = optional(o, "enabled")? {
         p.enabled = Some(e.as_bool()?);
@@ -405,10 +398,6 @@ pub(crate) fn jsonb_order(a: &str, b: &str) -> std::cmp::Ordering {
 
 /// zod: `name` trim 1..100 · `channelId` uuid · `body` 1..MAX · `trigger` · `debounceSec` 0..3600 · `forHandle` 1..64(UTF-16).
 fn parse(args: &Value) -> Option<Args> {
-    parse_with(args, parse_trigger)
-}
-
-fn parse_with(args: &Value, trigger_of: fn(&Value) -> Option<Value>) -> Option<Args> {
     let o = args.as_object()?;
     let raw_name = o.get("name")?.as_str()?;
     let name = js_trim(raw_name);
@@ -417,7 +406,7 @@ fn parse_with(args: &Value, trigger_of: fn(&Value) -> Option<Value>) -> Option<A
     }
     let channel = o.get("channelId")?.as_str().filter(|s| is_uuid(s))?;
     let body = str_len(o, "body", 1, MAX_MESSAGE_BODY_CHARS)?;
-    let trigger = trigger_of(o.get("trigger")?)?;
+    let trigger = parse_trigger(o.get("trigger")?)?;
     let debounce = match optional(o, "debounceSec")? {
         Some(v) => Some(int_in(v, 0, DEBOUNCE_MAX)? as i32),
         None => None,
@@ -505,6 +494,18 @@ pub async fn answer(read: &PgPool, write: &PgPool, me: &Account, args: &Value) -
     let ok = exists.is_some() && gate.is_none_or(|(visible, archived)| visible && !archived);
     if !ok {
         return Some(err("forbidden", "the approver cannot post in this channel"));
+    }
+    // 지켜볼 채널은 승인할 사람의 눈으로 본다 — 부른 에이전트의 권한이 아니다. 승인할 때 다시 본다.
+    match automation_failure::check(read, &owner, &a.trigger).await {
+        Ok(None) => {}
+        Ok(Some(r)) => {
+            let msg = match r {
+                Refusal::Off => "this server does not watch for repeated failures",
+                Refusal::Hidden => "the approver cannot see one of the watched channels",
+            };
+            return Some(err(r.code(), msg));
+        }
+        Err(_) => return Some(super::db_retry::read_failed(TOOL)),
     }
     let Ok(row) = sqlx::query(insert_sql())
         .bind(&owner)
@@ -772,6 +773,19 @@ mod tests {
         assert!(parse(&v).is_none());
         v["trigger"] = json!({ "kind": "webhook", "freq": "daily" });
         assert_eq!(parse(&v).unwrap().trigger, json!({ "kind": "webhook" }));
+    }
+
+    #[test]
+    fn repeated_failure() {
+        const C: &str = "00000000-0000-4000-8000-00000000000a";
+        let mut v = base();
+        v["trigger"] = json!({ "kind": "failure", "channelIds": [C, C.to_uppercase()], "x": 1 });
+        assert_eq!(
+            parse(&v).unwrap().trigger,
+            json!({ "kind": "failure", "channelIds": [C] })
+        );
+        v["trigger"] = json!({ "kind": "failure", "channelIds": [] });
+        assert!(parse(&v).is_none());
     }
 
     #[test]

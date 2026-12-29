@@ -383,7 +383,7 @@ TESTS=(
   delegation_deadline
   report_ack
   ui_action
-  automation_failure
+  automation_failure automation_propose_failure
   automation_grant
   claim_seed
   startup_order

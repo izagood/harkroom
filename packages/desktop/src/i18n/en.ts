@@ -1176,6 +1176,7 @@ export const en = {
   'automations.err.attachment': 'Attachments could not be added',
   'automations.err.unknown': 'Unknown reason',
   'automations.proposal.pending': 'Nothing runs until you approve it. Once approved, posts go out under your name.',
+  'automations.proposal.pendingCountOnly': 'Nothing runs until you approve it. For now, approving only starts counting failures. Once calling is turned on for this server, posts go out under your name.',
   'automations.proposal.approve': 'Approve',
   'automations.proposal.approveFailed': 'The proposal was not approved',
   'automations.form.kind': 'When',
@@ -6086,6 +6087,8 @@ export const en = {
   'apiError.session_required': 'Only a person signed in on this app can do this.',
   'apiError.last_admin': 'Make someone else an admin first.',
   'apiError.owns_agents': 'Transfer or delete the agents you own first.',
+  'apiError.failure_trigger_off': 'This server does not count repeated failures.',
+  'apiError.watch_channel_hidden': 'You cannot see one of the channels to watch.',
   'apiError.repo_link_admin_only': 'Only an admin can change the repository linked to a channel.',
   // 서버 시스템 줄의 번역(i18n P5 ②). 키는 shared SYSTEM_I18N_ARGS 와 같은 글자이고 자리표시자는 그 키의 인자 이름이다
   // (...Id 는 앱이 handle 로 바꿔 끼운다, lib/systemText.ts). 본문(한국어)은 옛 앱·푸시·검색이 그대로 읽는다.
