@@ -349,6 +349,7 @@ head 만의 1회 승인은 따로 남는다. 판정과 줄 쓰기는 위임장�
 |---|---|---|
 | `HARKROOM_MULTI_DEVICE` | 꺼짐 | `shadow`: 허용 표를 고칠 수 있고 판정은 기록만. `on`: 서버 문지기가 「배정 또는 허용 표」로 판정한다 |
 | `HARKROOM_SECRET_DEVICE` | `off` | 비밀을 꺼낼 수 있는 기기를 판정한다. `on` 이면 허용되지 않은 기기는 거절된다 |
+| `HARKROOM_RUN_DEVICE` | 꺼짐 | `on`: 배정·허용 표 대신 「쓰는 차례」의 줄에서 도는 기기를 정한다(풀이 있는 기기 전부). 위 두 스위치와 `HARKROOM_CRED_TIER` 가 모두 `on` 일 때만 켜진다 |
 
 한 기기에 같은 커뮤니티의 오퍼레이터를 둘 등록하려면 `register --app-data <폴더>` 로 인스턴스 폴더를 가른다.
 앱 없이 설치한 오퍼레이터는 `harkroom-operator update` 로 스스로 판을 올린다 — 릴리스의 서명된 목록을 빌드 때

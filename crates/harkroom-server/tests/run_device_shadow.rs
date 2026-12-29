@@ -3,6 +3,8 @@
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
 use harkroom_server::core::run_device;
 use harkroom_server::core::run_device_shadow::{Verdict, pairs, verdict};
+use harkroom_server::core::work_claim::{self, Held};
+use harkroom_server::core::{cred_tier, wake_deliver};
 use harkroom_server::{
     auth::{Resolved, hash_token, resolve},
     core::relay_link::db_assign_check,
@@ -431,4 +433,141 @@ async fn turned_on_the_lines_alone_open_auth_and_relay() {
     assert_eq!(both().await, (true, false));
     drop_line(&pool, &ag, &p).await;
     assert_eq!(both().await, (false, false));
+}
+
+/// 그 기기에 갈 깨움이 있나.
+async fn wakes(pool: &PgPool, device: &str, agent: &str) -> usize {
+    type Row = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        String,
+    );
+    let rows: Vec<Row> = sqlx::query_as(run_device::PENDING_SQL)
+        .bind([device])
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    rows.iter()
+        .filter(|r| r.1 == agent && r.7 == device)
+        .count()
+}
+
+/// 켜면 일 잡기·갱신·깨움도 줄만 본다: 배정 기기에 풀이 없으면 그 기기는 못 잡고, 풀이 있는 기기가 잡는다.
+#[tokio::test]
+async fn turned_on_claims_and_wakes_follow_the_lines() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let me = human(&pool, "rdc-me").await;
+    let (a, b) = (
+        device(&pool, &me, "rdc-a").await,
+        device(&pool, &me, "rdc-b").await,
+    );
+    let ag = agent(&pool, "rdc-agent", &me).await;
+    let set = "insert into agent_exec_credential_set(agent_id) values ($1::uuid)";
+    run(&pool, set, &[&ag]).await;
+    // 배정·허용은 a, 풀은 b 에만 있다.
+    assign(&pool, &ag, &a, &me).await;
+    let allow =
+        "insert into agent_operator_allow(agent_id, operator_id) values ($1::uuid, $2::uuid)";
+    run(&pool, allow, &[&ag, &a]).await;
+    let p = pool_line(&pool, &b, "claude-code", "rdc-work").await;
+    put_line(&pool, &ag, &p, &me).await;
+    let channel = one(
+        &pool,
+        "insert into channel(name, kind) values ('rdc', 'standard') returning id::text",
+        &[],
+    )
+    .await;
+    let root = one(
+        &pool,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'x', 'user') returning id::text",
+        &[&channel, &me],
+    )
+    .await;
+    run(
+        &pool,
+        "insert into work(id, channel_id, thread_root_id, root_id, assignee_account_id, requester_account_id, state) \
+         select g.id, $1::uuid, $2::uuid, g.id, $3::uuid, $4::uuid, 'open' from (select gen_random_uuid() as id) g",
+        &[&channel, &root, &ag, &me],
+    )
+    .await;
+    let wake = one(
+        &pool,
+        "insert into wake(origin, account_id, message_id, channel_id, thread_root_id, reason) \
+         values ('human_post', $1::uuid, $2::uuid, $3::uuid, $2::uuid, 'mention') returning id::text",
+        &[&ag, &root, &channel],
+    )
+    .await;
+    let claim = async |d: &str| {
+        work_claim::claim_next_with(&pool, true, d, 0, None, None)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let renew = async |d: &str, h: &Held| {
+        let held = std::slice::from_ref(h);
+        let got = work_claim::renew_with(&pool, true, d, None, held).await;
+        got.unwrap().unwrap().len()
+    };
+    let hold = |c: &work_claim::Claimed| Held {
+        work_id: c.work_id.clone(),
+        attempts: c.attempts,
+    };
+
+    // 꺼져 있으면 배정 기기만 잡는다.
+    assert!(claim(&b).await.is_none());
+    let first = hold(&claim(&a).await.expect("the assigned device claims"));
+    assert_eq!(renew(&a, &first).await, 1);
+
+    run_device::enable(pool.clone());
+    // a 는 쥔 임대를 더 밀지 못하고, 놓은 뒤에도 다시 잡지 못한다.
+    assert_eq!(renew(&a, &first).await, 0);
+    let done = work_claim::ReleaseReason::Released;
+    let freed = work_claim::release_with(&pool, true, &a, &first, done).await;
+    assert!(freed.unwrap().unwrap());
+    assert!(claim(&a).await.is_none());
+    let second = hold(&claim(&b).await.expect("the device with the pool claims"));
+    assert_eq!(renew(&b, &second).await, 1);
+
+    assert_eq!(wakes(&pool, &a, &ag).await, 0);
+    assert_eq!(wakes(&pool, &b, &ag).await, 1);
+    assert_eq!(wake_deliver::ack(&pool, &a, &wake).await.unwrap(), 0);
+    assert_eq!(wake_deliver::ack(&pool, &b, &wake).await.unwrap(), 1);
+
+    // 양보·반납 알림·단계 고르기도 같은 바꿈을 쓴다 — 실제 스키마에서 도는 문장인지 본다.
+    let others = async |not: &str| -> Vec<String> {
+        sqlx::query_scalar(work_claim::multi_sql(work_claim::OTHER_DEVICES_SQL))
+            .bind(&ag)
+            .bind(not)
+            .bind(120)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    let seen = "update operator set last_seen_at = now() where id = any(array[$1, $2]::uuid[])";
+    run(&pool, seen, &[&a, &b]).await;
+    assert_eq!(others(&a).await, std::slice::from_ref(&b));
+    assert!(others(&b).await.is_empty());
+    let nudged: Vec<(String, String)> = sqlx::query_as(work_claim::nudge_targets_sql(true))
+        .bind(&ag)
+        .bind([&b])
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(nudged.is_empty());
+    let mut conn = pool.acquire().await.unwrap();
+    let tier = cred_tier::load_with(&mut conn, &ag, &root, &b, &channel, true).await;
+    assert_eq!(tier.unwrap().map(|r| r.len()), Some(1));
+
+    // 줄을 빼면 갱신도 끊긴다.
+    drop_line(&pool, &ag, &p).await;
+    assert_eq!(renew(&b, &second).await, 0);
 }

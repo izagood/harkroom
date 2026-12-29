@@ -35,6 +35,8 @@ env_once! {
     MULTI_DEVICE = "HARKROOM_MULTI_DEVICE";
     /// 비밀 꺼내기 기기 판정 스위치(`secret_device::parse_switch`).
     SECRET_DEVICE = "HARKROOM_SECRET_DEVICE";
+    /// 도는 기기를 「쓰는 차례」의 줄에서 정하는 스위치(`run_device::parse_switch`) — `on` 일 때만.
+    RUN_DEVICE = "HARKROOM_RUN_DEVICE";
     UI_CHECKLIST = "HARKROOM_UI_CHECKLIST";
     /// 지금 안 쓰는 하네스(opencode·kilo·pi·omp)를 여는 플래그(`core::extra_harness::on`) — `on` 일 때만 켜짐.
     EXTRA_HARNESSES = "HARKROOM_EXTRA_HARNESSES";

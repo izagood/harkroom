@@ -2,7 +2,9 @@
 //! 같은 SQL 조각([`run_device_ctes`])을 쓴다.
 //!
 //! - 스위치 `HARKROOM_RUN_DEVICE=on`. 기본은 꺼짐이고, 꺼져 있으면 아무도 이 판정을 묻지 않는다.
-//! - 켜려면 문지기 켬(`HARKROOM_MULTI_DEVICE=on`)과 비밀 기기 판정 켬(`HARKROOM_SECRET_DEVICE=on`)이 먼저다([`refusal`]).
+//! - 켜려면 문지기 켬(`HARKROOM_MULTI_DEVICE=on`)·비밀 기기 판정 켬(`HARKROOM_SECRET_DEVICE=on`)·단계 고르기 켬(`HARKROOM_CRED_TIER=on`)이
+//!   먼저다([`refusal`]). 단계 고르기가 없으면 뒤 차례 풀만 있는 기기가 앞 차례 풀이 있는 기기보다 먼저 일을 잡는다.
+//! - 켜면 인증·중계는 [`gate`], 깨움은 [`PENDING_SQL`]·[`ACK_SQL`], 일 잡기·갱신·양보·반납 알림은 [`lines_text`] 로 바꾼 문장을 쓴다.
 //! - 기기를 정할 수 없는 줄은 근거가 아니다(모름 = 돌 수 없음). 로그인이 모두 풀린 기기도 돌 기기가 아니다.
 //! - 읽지 못하면 오류를 그대로 돌려준다 — 부르는 쪽은 통과로 읽지 않는다.
 use sqlx::PgPool;
@@ -75,23 +77,74 @@ pub const DEVICES_SQL: &str = concat!(
     " select distinct b.agent_id::text, b.operator_id::text from basis b where b.awake order by 1, 2"
 );
 
+/// 허용 표(`agent_operator_allow al`) 자리에 끼우는 하위 질의 — 칸 이름이 같다(`agent_id`·`operator_id`).
+macro_rules! runs {
+    ($which:literal) => {
+        concat!(
+            "(",
+            run_device_ctes!($which),
+            " select distinct b.agent_id, b.operator_id from basis b where b.awake) al "
+        )
+    };
+}
+
+const ALLOW: &str = "agent_operator_allow al ";
+/// 허용 줄에만 붙는 조건 — 배정은 줄에서 셈한 답을 바꾸지 않는다.
+const ASSIGNED: &str = " and exists (select 1 from agent_assignment aa \
+                      where aa.agent_id = al.agent_id and aa.operator_id = al.operator_id)";
+
+/// 허용 줄로 자격을 보는 문장을 줄에서 셈한 기기로 바꾼다(순수). 나머지 조건은 그대로다.
+pub fn lines_text(base: &str) -> String {
+    base.replace(ALLOW, runs!("true")).replace(ASSIGNED, "")
+}
+
+/// 깨움을 보낼 후보. 칸·거르개·순서는 [`super::wake_deliver::PENDING_SQL`] 과 같다.
+pub const PENDING_SQL: &str = concat!(
+    "select w.id::text, w.account_id::text, w.message_id::text, w.channel_id::text, \
+            w.thread_root_id::text, w.work_id::text, w.reason, al.operator_id::text \
+       from wake w join ",
+    runs!(
+        "a.id in (select p.account_id from wake p where p.state = 'pending' and p.created_at > now() - interval '10 minutes')"
+    ),
+    "on al.agent_id = w.account_id \
+      where w.state = 'pending' and al.operator_id = any($1::uuid[]) \
+        and w.channel_id is not null and w.thread_root_id is not null \
+        and w.created_at > now() - interval '10 minutes' \
+      order by w.created_at, w.id limit 200"
+);
+
+/// ack — 그 기기(`$2`)에서 돌 수 있는 에이전트의 깨움만 `delivered` 로.
+pub const ACK_SQL: &str = concat!(
+    "update wake w set state = 'delivered' from ",
+    runs!("a.id = (select p.account_id from wake p where p.id = $1::uuid)"),
+    "where w.id = $1::uuid and w.state = 'pending' \
+       and al.agent_id = w.account_id and al.operator_id = $2::uuid"
+);
+
 static POOL: OnceLock<PgPool> = OnceLock::new();
 
-/// `HARKROOM_RUN_DEVICE` — `on` 만 켬이다.
+/// 스위치 글자(순수) — `on` 만 켬이다.
+pub fn parse_switch(raw: Option<&str>) -> bool {
+    raw.is_some_and(|v| v.trim().eq_ignore_ascii_case("on"))
+}
+
 pub fn switch_from_env() -> bool {
-    std::env::var("HARKROOM_RUN_DEVICE").is_ok_and(|v| v.trim() == "on")
+    parse_switch(crate::env_once::get(&crate::env_once::RUN_DEVICE))
 }
 
 /// 켤 수 없는 까닭. 없으면 켠다.
 pub fn refusal(
     gate_on: bool,
     secret_device: super::secret_device::Mode,
+    tier: Option<super::cred_tier::Mode>,
     privileges_ok: bool,
 ) -> Option<&'static str> {
     if !gate_on {
         Some("the device gate is not on")
     } else if secret_device != super::secret_device::Mode::On {
         Some("the secret device check is not on")
+    } else if tier != Some(super::cred_tier::Mode::On) {
+        Some("the credential tier pick is not on")
     } else if !privileges_ok {
         Some("missing privileges")
     } else {
@@ -135,17 +188,74 @@ pub async fn devices_for(
 
 #[cfg(test)]
 mod tests {
+    use super::super::cred_tier::{Mode as Tier, TIER_SQL_MULTI};
     use super::super::secret_device::Mode;
+    use super::super::wake_deliver;
+    use super::super::work_claim as wc;
     use super::*;
 
     #[test]
-    fn it_turns_on_only_behind_both_checks() {
-        assert_eq!(refusal(true, Mode::On, true), None);
-        assert!(refusal(false, Mode::On, true).is_some());
-        assert!(refusal(true, Mode::Off, true).is_some());
-        assert!(refusal(true, Mode::Shadow, true).is_some());
-        assert!(refusal(true, Mode::On, false).is_some());
+    fn it_turns_on_only_behind_the_other_switches() {
+        let tier = Some(Tier::On);
+        assert_eq!(refusal(true, Mode::On, tier, true), None);
+        assert!(refusal(false, Mode::On, tier, true).is_some());
+        assert!(refusal(true, Mode::Off, tier, true).is_some());
+        assert!(refusal(true, Mode::Shadow, tier, true).is_some());
+        assert!(refusal(true, Mode::On, None, true).is_some());
+        assert!(refusal(true, Mode::On, Some(Tier::Shadow), true).is_some());
+        assert!(refusal(true, Mode::On, tier, false).is_some());
         assert!(!on());
+    }
+
+    #[test]
+    fn only_the_word_on_turns_it_on() {
+        assert!(parse_switch(Some(" ON ")));
+        for raw in [None, Some(""), Some("shadow"), Some("1"), Some("true")] {
+            assert!(!parse_switch(raw), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn rewritten_statements_never_read_the_device_tables() {
+        let (pull, pull_claim) = wc::pull_sqls_now();
+        for base in [
+            wc::CANDIDATE_SQL,
+            wc::CLAIM_SQL,
+            wc::RENEW_SQL,
+            wc::OTHER_DEVICES_SQL,
+            wc::NUDGE_TARGETS_SQL,
+            pull,
+            pull_claim,
+            TIER_SQL_MULTI,
+        ] {
+            assert_eq!(base.matches(ALLOW).count(), 1, "{base}");
+            assert_eq!(base.matches(ASSIGNED).count(), 1, "{base}");
+            let t = lines_text(base);
+            assert!(!t.contains("agent_operator_allow"), "{t}");
+            // 남은 배정 읽기는 옛 줄 조건뿐이다.
+            assert_eq!(t.matches("agent_assignment").count(), 1, "{t}");
+            // 그 둘 말고는 한 글자도 다르지 않다.
+            let back = t.replace(runs!("true"), ALLOW);
+            assert_eq!(back, base.replace(ASSIGNED, ""));
+        }
+    }
+
+    #[test]
+    fn wakes_keep_the_delivery_filters() {
+        for f in [
+            "w.state = 'pending'",
+            "w.channel_id is not null and w.thread_root_id is not null",
+            "w.created_at > now() - interval '10 minutes'",
+            "order by w.created_at, w.id limit 200",
+            "w.thread_root_id::text, w.work_id::text, w.reason",
+        ] {
+            assert!(wake_deliver::PENDING_SQL.contains(f), "{f}");
+            assert!(PENDING_SQL.contains(f), "{f}");
+        }
+        assert!(ACK_SQL.contains("w.id = $1::uuid and w.state = 'pending'"));
+        for sql in [PENDING_SQL, ACK_SQL] {
+            assert!(!sql.contains("agent_operator_allow"), "{sql}");
+        }
     }
 
     #[test]
