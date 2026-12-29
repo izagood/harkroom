@@ -389,6 +389,8 @@ pub const REGISTRY: &[Switch] = &[
     PR_USABLE,
     DELEGATION_STUCK,
     STUCK_CARD,
+    END_NOTE,
+    QUIET_LINE,
     THREAD_PROGRESS,
     FAILURE_REPEAT,
 ];
@@ -432,6 +434,24 @@ pub const DELEGATION_STUCK: Switch = Switch {
 /// `on` 이면 맡긴 일이 30분 막혔을 때 서버가 요청한 사람에게 카드를 세운다(`stuck_card`). 사람에게 알림이 가므로 등급은 카드다.
 pub const STUCK_CARD: Switch = Switch {
     key: "HARKROOM_STUCK_CARD",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// 넘긴 에이전트가 10분 안에 알리지 않은 끝 소식을 서버가 처음 요청한 스레드에 쓴다(`report_post`). `shadow` 는 쓸 글을 세기만 한다.
+/// 사람에게 알림이 가므로 등급은 카드다.
+pub const END_NOTE: Switch = Switch {
+    key: "HARKROOM_END_NOTE",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 도는 일이 있는데 처음 요청한 스레드가 30분 넘게 조용할 때 지금 하는 일을 한 줄 쓴다(`report_post`). 알림은 없지만 사람이 읽는
+/// 스레드에 글이 늘므로 등급은 카드다.
+pub const QUIET_LINE: Switch = Switch {
+    key: "HARKROOM_QUIET_LINE",
     values: &["off", "on"],
     default: "off",
     grade: Grade::Card,
@@ -818,7 +838,7 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 46);
+        assert_eq!(REGISTRY.len(), 48);
         assert_eq!(FAILURE_REPEAT.key, "HARKROOM_FAILURE_REPEAT");
         assert_eq!(FAILURE_REPEAT.default, "off");
         assert_eq!(FAILURE_REPEAT.grade, Grade::Card);
@@ -834,6 +854,12 @@ mod tests {
         assert_eq!(STUCK_CARD.key, "HARKROOM_STUCK_CARD");
         assert_eq!(STUCK_CARD.default, "off");
         assert_eq!(STUCK_CARD.grade, Grade::Card);
+        assert_eq!(END_NOTE.key, "HARKROOM_END_NOTE");
+        assert_eq!(END_NOTE.default, "off");
+        assert_eq!(END_NOTE.grade, Grade::Card);
+        assert_eq!(QUIET_LINE.key, "HARKROOM_QUIET_LINE");
+        assert_eq!(QUIET_LINE.default, "off");
+        assert_eq!(QUIET_LINE.grade, Grade::Card);
         assert_eq!(PR_LINK.key, "HARKROOM_PR_LINK");
         assert_eq!(PR_LINK.default, "off");
         assert_eq!(PR_LINK.grade, Grade::Card);

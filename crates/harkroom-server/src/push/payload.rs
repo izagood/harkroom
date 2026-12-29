@@ -125,7 +125,11 @@ pub fn classify_push(i: &ClassifyInput<'_>) -> PushKind {
         return PushKind::Dm;
     }
     if i.author_is_agent {
-        if i.meta_kind == Some("report") {
+        // 서버가 대신 쓴 끝 글([`crate::core::report_post`])도 완료다.
+        if matches!(
+            i.meta_kind,
+            Some("report" | crate::core::report_post::END_KEY)
+        ) {
             return PushKind::Done;
         }
         if i.mine_thread {
