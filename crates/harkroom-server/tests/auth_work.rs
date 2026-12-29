@@ -7650,6 +7650,8 @@ async fn an_answer_stays_within_what_the_card_offers() {
         "이번만 조회만 승인",
         "배포는 빼고 승인",
         "`읽기`만 승인",
+        "커밋만 승인",
+        "머지만 승인",
     ] {
         x.say(&x.a, Some(&head), word).await;
         assert_eq!(x.count(pending).await, 1, "{word}");
@@ -7659,7 +7661,7 @@ async fn an_answer_stays_within_what_the_card_offers() {
     assert_eq!(
         x.count("select count(*) from message where meta->'chatApproval'->>'reason' = 'readOnly'")
             .await,
-        5
+        7
     );
     x.say(&x.a, Some(&head), "이번에 올린 거 승인").await;
     assert_eq!(x.count(pending).await, 0);
@@ -7672,6 +7674,7 @@ async fn an_answer_stays_within_what_the_card_offers() {
         "읽기 권한 승인",
         "확인만 했어 승인",
         "변경 빼먹은 거 없네 승인",
+        "질문은 생략하고 승인",
     ] {
         x.run("delete from mandate_line where cap = 'tool'", &[])
             .await;
@@ -7719,7 +7722,12 @@ async fn a_once_only_answer_leaves_a_plain_merge_card_open() {
     let given = "select (select count(*) from account_grant where capability like '%merge%') \
          + (select count(*) from mandate_line where cap = 'merge')";
     let before = x.count(given).await;
-    for word in ["이번 머지 승인", "읽기만 승인", "테스트 빼고 승인"] {
+    for word in [
+        "이번 머지 승인",
+        "읽기만 승인",
+        "테스트 빼고 승인",
+        "커밋만 승인",
+    ] {
         x.say(&x.a, Some(&head), word).await;
         assert_eq!(x.count(pending).await, 1, "{word}");
         assert_eq!(x.count(given).await, before, "{word}");
