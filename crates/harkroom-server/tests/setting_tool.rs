@@ -469,14 +469,17 @@ async fn agents_cannot_go_around_through_rest() {
         write: Some(x.pool.clone()),
     };
     let layer = axum::middleware::from_fn_with_state(pools, harkroom_server::auth::layer);
-    let route = axum::routing::post(|| async { "\"open\"" }).layer(layer);
-    let base = common::serve(axum::Router::new().route("/accounts/agents", route)).await;
+    let app = axum::Router::new()
+        .fallback(|| async { "\"open\"" })
+        .layer(layer);
+    let base = common::serve(app).await;
     let base = format!("http://{base}");
-    let post = async |token: &str| {
+    let call = async |token: &str, method: Method, path: &str| {
         let headers = [("authorization", token)];
-        let (s, _, b) = common::send(&base, Method::POST, "/accounts/agents", &headers, "").await;
+        let (s, _, b) = common::send(&base, method, path, &headers, "").await;
         (s.as_u16(), serde_json::from_str::<Value>(&b).unwrap())
     };
+    let post = async |token: &str| call(token, Method::POST, "/accounts/agents").await;
     for bot in [&x.bot, &x.second] {
         x.run(
             "insert into pat(account_id, label, token_hash) values ($1::uuid, 't', $2)",
@@ -488,6 +491,17 @@ async fn agents_cannot_go_around_through_rest() {
             (s, &b["error"]["code"]),
             (403, &json!("use_settings_change"))
         );
+    }
+    let assign = format!("/accounts/agents/{}/assignment", x.third.id);
+    let (s, b) = call("Bearer sd-bot", Method::PUT, &assign).await;
+    assert_eq!(
+        (s, &b["error"]["code"]),
+        (403, &json!("use_settings_change"))
+    );
+    // 러너가 턴마다 에이전트 계정으로 부르는 길은 열려 있다.
+    for path in ["/mcp", "/uploads", "/agent/activity", "/skills/usage"] {
+        let got = call("Bearer sd-bot", Method::POST, path).await;
+        assert_eq!(got, (200, json!("open")), "{path}");
     }
     // 사람은 그대로 쓴다.
     assert_eq!(post(&x.a.1).await, (200, json!("open")));
