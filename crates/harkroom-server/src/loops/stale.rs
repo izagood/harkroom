@@ -312,6 +312,17 @@ pub fn spawn(gate: PgPool, st: PostState) -> tokio::task::JoinHandle<()> {
 mod tests {
     use super::*;
 
+    /// 이 통지의 문구가 원인 이름 표(`harkroom_proto::failure_cause`)와 맞는가 — 문구를 고치면 여기서 먼저 빨갛다.
+    #[test]
+    fn notice_has_a_failure_cause() {
+        let cause = |disk| {
+            let meta = Value::Object(failure_meta("agent-a", disk));
+            harkroom_proto::failure_cause::cause_of(&meta).map(|c| (c.name.into_owned(), c.calls))
+        };
+        assert_eq!(cause(None), Some(("agent_offline".into(), false)));
+        assert_eq!(cause(Some(0)), Some(("disk_full".into(), true)));
+    }
+
     #[test]
     fn disk_blame_only_when_every_attached_device_is_low() {
         assert_eq!(all_low(std::iter::empty()), None);
