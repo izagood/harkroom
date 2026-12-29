@@ -4,7 +4,7 @@ import { dumpEnterTrace, enterTraceSnapshot, isEnterTraceDumpShortcut } from '..
 import { copyText } from '../lib/clipboard';
 import { getController } from '../state/controller';
 import { sidebarStorage, MIN_CHANNEL_WIDTH } from '../lib/prefs';
-import { foldsChannel } from '../lib/channelFold';
+import { coversSide, foldsChannel } from '../lib/channelFold';
 import { useElementWidth } from '../lib/useElementWidth';
 import { usePrefsStore } from '../state/prefsStore';
 import { DEFAULT_ZOOM, stepZoom } from '../lib/zoom';
@@ -93,11 +93,14 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
   const proposalsOpen = useActiveStore((s) => s.proposalsOpen);
   const threadShown = !!threadRootId && !hideThread;
   const terminalShown = !!terminalTarget && !hideTerminal && !terminalInThread(terminalTarget, threadRootId);
-  // 좁은 창에서 스레드를 열면 채널 칸만 접는다. 관제탑·저장·내 차례·변경 제안은 레일에서 **누른 것**이라 접지 않는다.
+  // 좁은 창에서 스레드를 열면 채널 칸을 접는다. 관제탑·저장·내 차례·변경 제안은 레일에서 **누른 것**이라 거꾸로 스레드를 덮는다.
   const [bodyRow, setBodyRow] = useState<HTMLElement | null>(null);
   const bodyWidth = useElementWidth(bodyRow);
-  const channelFolded = foldsChannel({ rowWidth: bodyWidth, threadShown, terminalShown })
-    && railPanel !== 'agents' && railPanel !== 'saved' && !myTurnOpen && !proposalsOpen;
+  const bodyRowState = { rowWidth: bodyWidth, threadShown, terminalShown };
+  const threadSolo = foldsChannel(bodyRowState);
+  const paneOpen = railPanel === 'agents' || railPanel === 'saved' || myTurnOpen || proposalsOpen;
+  const channelFolded = threadSolo && !paneOpen;
+  const sideCovered = paneOpen && coversSide(bodyRowState);
   const setMyTurnOpen = useCallback((open: boolean) => useActiveStore.getState().set({ myTurnOpen: open }), []);
 
   /**
@@ -116,10 +119,39 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
    * 마운트에도 한 번 돈다. `set` 이 그때의 값과 같아(홈) 아무 일도 일어나지 않으므로
    * 첫 실행을 따로 건너뛰지 않는다 — 건너뛰는 장치(ref)가 하나 더 있는 편이 더 틀리기 쉽다.
    */
-  useEffect(() => {
+  const leavePane = useCallback(() => {
     setRailPanel((p) => (p === 'agents' || p === 'saved' ? 'home' : p));
     useActiveStore.getState().set({ myTurnOpen: false, proposalsOpen: false });
-  }, [channelRevealSeq]);
+  }, []);
+  useEffect(leavePane, [channelRevealSeq, leavePane]);
+
+  /**
+   * 같은 규칙의 옆 칸(스레드·터미널) 쪽. 넓은 창에서는 옆에 서므로 본문을 그대로 두지만, 이 화면이 옆 칸을 **덮고 있으면**
+   * 새로 연 것이 안 보인다 — 그때만 비켜 준다. 터미널은 문이 여럿이고(카드·DM 줄·타워·자동 열기) 모두 새
+   * `terminalTarget` 객체를 넣으므로, 이미 열린 자리를 다시 열어도 여기로 온다. 닫을 때(null)는 비킬 것이 없다.
+   */
+  const threadOpenSeq = useActiveStore((s) => s.threadOpenSeq);
+  useEffect(() => {
+    if (sideCovered) leavePane();
+    // 덮인 채로 있는 것은 정상이다 — **열었을 때만** 본다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [threadOpenSeq]);
+  useEffect(() => {
+    if (terminalTarget && sideCovered) leavePane();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [terminalTarget]);
+
+  // 덮인 옆 칸은 보고 있는 것이 아니다 — 컨트롤러가 관문 카드와 안 읽은 수를 그렇게 다룬다.
+  useEffect(() => { useActiveStore.getState().set({ sideCovered }); }, [sideCovered, activeEntry?.id]);
+
+  /**
+   * 접힌 채널에 온 새 글은 안 읽은 수로 센다. 채널이 **다시 보일 때** 지운다 — 접힌 채 다른 화면이 덮으면
+   * 채널은 여전히 안 보이므로 그대로 둔다.
+   */
+  useEffect(() => {
+    const next = threadSolo ? true : paneOpen ? null : false;
+    if (next !== null && useActiveStore.getState().channelFolded !== next) getController().setChannelFolded(next);
+  }, [threadSolo, paneOpen, activeEntry?.id]);
 
   /**
    * 레일 칸 고르기. **북마크 칸은 접힌 사이드바를 편다** — 북마크가 오버레이였을 때는 접혀
@@ -127,6 +159,8 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
    * 그 동작만은 지킨다. 다른 칸은 예전처럼 접힘을 건드리지 않는다.
    */
   const handleRailPanel = useCallback((next: RailPanel) => {
+    // 「내 차례」·「변경 제안」은 홈 칸 안에서 열려 칸만 바꾸면 그대로 남는다 — 홈을 누르면 네 화면 모두 내려놓는다.
+    if (next === 'home') leavePane();
     setRailPanel(next);
     // 스레드에서 연 미리보기는 본문을 접는다(`hideMain`) — 두면 읽기 칸이 안 서고, 글을 골라도 아무 일도 안 일어난다.
     if (next === 'saved' && useActiveStore.getState().artifactPreview) getController().closeArtifactPreview();
@@ -134,7 +168,7 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
       setSidebarCollapsed(false);
       sidebarStorage.saveCollapsed(false);
     }
-  }, [sidebarCollapsed]);
+  }, [sidebarCollapsed, leavePane]);
 
   const canGoBack = historyIndex > 0;
   const canGoForward = historyIndex < history.length - 1;
@@ -472,6 +506,9 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
             `ThreadPanel`·`TerminalPanel` 은 **형제로 그대로** 남는다 — 관제탑에서 문을
             열면 그 오른쪽에 서므로, 목록에서 방금 누른 줄이 밀려나지 않는다.
           */}
+          {paneOpen ? (
+            /* 좁으면 옆 칸 **위에** 줄 전체 폭으로 선다. 옆 칸은 제자리에 남아 쓰던 답글과 읽던 자리가 그대로다. */
+            <div data-testid="pane-slot" className={sideCovered ? 'absolute inset-0 flex' : 'flex min-w-0 flex-1'}>
           {railPanel === 'agents' ? (
             <AgentTower
               onOpenThread={(rootId) => {
@@ -501,8 +538,10 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
                 void getController().openMessage(messageId);
               }}
             />
-          ) : proposalsOpen ? (
+          ) : (
             <ProposalsPane onOpenConnection={() => onOpenSettings(PROJECTION_SECTION)} />
+          )}
+            </div>
           ) : (
             /* 접어도 **내리지 않고** 줄 전체 폭으로 뒤에 둔다 — 쓰던 글과 읽던 자리가 그대로 남고, 스레드를 닫으면
                다시 줄을 바꿀 것이 없어 자리가 밀리지 않는다. `inert` 라 접힌 동안 포커스를 받지 않는다. */
@@ -520,13 +559,14 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
               onOpenProfile={handleOpenProfile}
               onOpenSettings={onOpenSettings}
               reserveLeft={MIN_CHANNEL_WIDTH}
-              solo={channelFolded}
+              solo={threadSolo}
+              covered={sideCovered}
             />
           )}
           {/* #141: 터미널은 스레드 패널과 **같은 자리**를 쓰고 둘이 나란히 열린다.
               채널 레이아웃 안에 심지 않는다 — `#189`(앱 안 터미널 패널이 어디서 도는가)가
               열려 있어서, 지금 심으면 그 결정이 코드로 먼저 굳는다. */}
-          {terminalShown && <TerminalPanel />}
+          {terminalShown && <TerminalPanel covered={sideCovered} />}
           {/* 채널 카드의 미리보기 패널(④) — 오른쪽 줄. 스레드 카드의 것은 스레드의 옆 칸이 그린다(`ThreadSide`). */}
           <ArtifactPanel place="channel" />
         </div>
