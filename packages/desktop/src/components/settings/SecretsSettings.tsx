@@ -837,7 +837,7 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
   // [다시 허락] 확인창. `again` 은 창을 연 사이 또 바뀌어 서버가 409 changed_since·state_changed 를 준 뒤 새 목록으로 다시 연 것.
   const [reapproving, setReapproving] = useState<{ grant: SecretGrantView; again: boolean; error: string | null } | null>(null);
   const [reapproved, setReapproved] = useState<string | null>(null);
-  // 다시 허락했더니 서버가 처음에 준 기기가 아닌 기기로 묶은 줄(기기를 옮기던 옛 서버). 주인이 알아야 해서 저절로 사라지지 않는다.
+  // 다시 허락했더니 서버의 답에 적힌 기기가 허락의 기기와 다른 줄. 주인이 알아야 해서 저절로 사라지지 않는다.
   const [movedTo, setMovedTo] = useState<Record<string, { name: string | null }>>({});
   const explain = useExplain();
 
