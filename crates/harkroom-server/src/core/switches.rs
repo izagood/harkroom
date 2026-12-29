@@ -446,8 +446,8 @@ pub const PR_LINK: Switch = Switch {
     grade: Grade::Card,
 };
 
-/// `on` 이면 완료 보고가 「확인하지 못한 것」·「원인과 과정」·소식 번호 칸을 받아 적는다(`report_fields`). 읽는 곳이 없어 깨움·글은 그대로지만
-/// 모든 에이전트의 도구 목록이 바뀌므로 시험으로 저절로 켜지 않는다 — 등급은 카드다.
+/// `on` 이면 완료 보고가 「확인하지 못한 것」·「원인과 과정」·소식 번호 칸을 받아 적고, 넘긴 에이전트에게 아직 안 알린 소식을 건넨다(`report_fields`·`untold_news`).
+/// 깨움·글은 그대로지만 모든 에이전트의 도구 목록과 프롬프트가 바뀌므로 시험으로 저절로 켜지 않는다 — 등급은 카드다.
 pub const REPORT_FIELDS: Switch = Switch {
     key: "HARKROOM_REPORT_FIELDS",
     values: &["off", "on"],

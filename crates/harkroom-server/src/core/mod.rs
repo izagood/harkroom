@@ -318,6 +318,7 @@ pub mod turn_stopped;
 pub mod typing;
 pub mod ui_action;
 pub mod ui_check;
+pub mod untold_news;
 pub mod use_grant_revoke;
 pub mod use_grant_write;
 pub mod use_relation;

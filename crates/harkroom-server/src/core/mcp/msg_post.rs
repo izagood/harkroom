@@ -282,8 +282,12 @@ pub async fn answer(
         Err(refused) => return Some(refused),
     };
     // EC7 — 「결정 없음」 처분 id(칸 검증은 `route` 가 글 앞에서 했다).
+    let told = match crate::core::report_fields::read_news(args, &me.id) {
+        Ok(t) => t,
+        Err(refused) => return Some(refused),
+    };
     super::disposal::put_meta(&mut meta, &super::disposal::parse(args).unwrap_or_default());
-    post(
+    post_with(
         st,
         me,
         a,
@@ -295,6 +299,10 @@ pub async fn answer(
         turn,
         operator,
         None,
+        &[],
+        None,
+        None,
+        told.as_ref().map(|h| h as &dyn msg_post::BeforeCommit),
     )
     .await
 }

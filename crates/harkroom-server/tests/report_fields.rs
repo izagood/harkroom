@@ -103,8 +103,8 @@ impl T {
         sqlx::query_scalar(
             "with m as (insert into message(channel_id, thread_root_id, author_id, body, kind, meta) \
                         values ($1::uuid, $2::uuid, $3::uuid, 'x', 'user', '{}') returning id), \
-                  d as (insert into team_delegation(message_id, lead_account_id, channel_id, thread_root_id) \
-                        select id, $3::uuid, $1::uuid, $2::uuid from m returning id), \
+                  d as (insert into team_delegation(message_id, lead_account_id, channel_id, thread_root_id, origin_channel_id, origin_root_id) \
+                        select id, $3::uuid, $1::uuid, $2::uuid, $1::uuid, $2::uuid from m returning id), \
                   r as (insert into report_duty(delegation_id) select id from d returning delegation_id) \
              insert into report_news(delegation_id, kind, subject) select delegation_id, 'reported', 'x' from r returning id::text",
         )
