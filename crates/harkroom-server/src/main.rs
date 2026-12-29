@@ -132,14 +132,10 @@ async fn main() {
     if let (Some(hash), false) = (&claim, claim_seeded) {
         seed_claim_with_write_pool(write.as_ref(), hash).await;
     }
-    // C5b — 서버 루프(예약 깨움). 여러 벌이 떠도 advisory lock 으로 한 tick 만 돈다(`loops.rs`).
     let embedder = spawn_embed();
     enable_memory_hybrid(&pool, embedder.as_ref()).await;
     harkroom_server::core::search_rest::warn_if_c_ctype(&pool).await;
     enable_search_table(&pool).await;
-    if write.is_some() {
-        spawn_loops(embedder).await;
-    }
     // 감사 `ip` 규칙 — TS `TRUST_PROXY` 와 같은 꼴. 모르는 값이면 기동하지 않는다(TS 와 같다).
     let trust =
         match harkroom_server::trust_proxy::parse(std::env::var("TRUST_PROXY").ok().as_deref()) {
@@ -158,6 +154,7 @@ async fn main() {
             harkroom_server::trust_proxy::TrustProxy::Cidrs(c) => format!("{} cidr(s)", c.len()),
         }
     );
+    let has_write = write.is_some();
     let state = routes::AppState {
         pool,
         write,
@@ -4119,6 +4116,7 @@ async fn main() {
     }
     // SW3 — 스위치 시험(`switch.trial` + 판정 루프). 장치 스위치(`HARKROOM_SWITCH_TRIAL=on`, 기본 꺼짐)가 켜져 있고 글 경로와
     // 시험 장치의 권한이 다 있을 때만. 없으면 도구는 거절만 하고 루프는 뜨지 않는다 — 스위치 읽기는 그대로다.
+    let mut switch_trial_loop = None;
     let switch_trial_write = {
         use harkroom_server::core::switch_trial as trial;
         let dev = trial::device();
@@ -4137,14 +4135,15 @@ async fn main() {
                             dev.openers.len(),
                             trial::SPECS.len()
                         );
-                        harkroom_server::loops::switch_trial::spawn(
+                        // 띄우는 것은 다른 서버 루프와 함께 아래에서 한다.
+                        switch_trial_loop = Some((
                             w.clone(),
                             std::sync::Arc::new(harkroom_server::core::msg_post::PostState {
                                 read: state.pool.clone(),
                                 write: w.clone(),
                                 implicit_ok,
                             }),
-                        );
+                        ));
                         Some(w.clone())
                     }
                     Ok(m) => {
@@ -6973,6 +6972,14 @@ async fn main() {
     let app = app.layer(axum::middleware::from_fn(
         harkroom_server::http_metrics::observe,
     ));
+    // C5b — 서버 루프(예약 깨움 등). 여러 벌이 떠도 advisory lock 으로 한 tick 만 돈다(`loops.rs`).
+    // 스위치와 프로세스 허브를 모두 맞춘 뒤, 요청을 받기 전에 띄운다. 위에서 새로 켜는 것은 이 줄보다 앞에 둔다(`startup_order_tests`).
+    if has_write {
+        spawn_loops(embedder).await;
+    }
+    if let Some((gate, post)) = switch_trial_loop {
+        harkroom_server::loops::switch_trial::spawn(gate, post);
+    }
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port)))
         .await
         .expect("bind");
@@ -8987,5 +8994,67 @@ mod grant_tests {
         assert!(!super::require_grants(Some("")));
         assert!(super::require_grants(Some("1")));
         assert!(super::require_grants(Some("true")));
+    }
+}
+
+/// `main` 이 스위치를 다 맞춘 뒤에 서버 루프를 띄우는지 소스 순서로 본다(실제로 뜨는 모습은 `tests/startup_order.rs`).
+#[cfg(test)]
+mod startup_order_tests {
+    /// 이 이름은 상태 보기용이라 루프 뒤에 와도 된다.
+    const AFTER_LOOPS_OK: &[&str] = &["direct::set_process_info("];
+
+    fn sets_switch(line: &str) -> bool {
+        (line.contains("enable(") || line.contains("enable_") || line.contains("::set_"))
+            && !AFTER_LOOPS_OK.iter().any(|ok| line.contains(ok))
+    }
+
+    fn starts_loop(line: &str) -> bool {
+        line.contains("spawn_loops(") || (line.contains("loops::") && line.contains("::spawn("))
+    }
+
+    /// `main` 본문의 (줄 번호, 줄) — 주석은 뺀다.
+    fn main_body(source: &str) -> Vec<(usize, &str)> {
+        source
+            .lines()
+            .enumerate()
+            .skip_while(|(_, l)| *l != "async fn main() {")
+            .take_while(|(_, l)| *l != "}")
+            .map(|(i, l)| (i + 1, l.trim()))
+            .filter(|(_, l)| !l.starts_with("//"))
+            .collect()
+    }
+
+    /// 첫 루프보다 뒤에서 켜는 줄.
+    fn late(source: &str) -> Vec<(usize, &str)> {
+        let body = main_body(source);
+        let first = body
+            .iter()
+            .position(|(_, l)| starts_loop(l))
+            .expect("main starts no loop");
+        body[first..]
+            .iter()
+            .filter(|(_, l)| sets_switch(l))
+            .copied()
+            .collect()
+    }
+
+    #[test]
+    fn loops_start_after_every_switch_is_set() {
+        let source = include_str!("main.rs");
+        let body = main_body(source);
+        // 훑기가 망가져 아무것도 못 찾는 것을 통과로 읽지 않는다.
+        assert!(body.iter().filter(|(_, l)| sets_switch(l)).count() > 40);
+        assert_eq!(body.iter().filter(|(_, l)| starts_loop(l)).count(), 2);
+        let late = late(source);
+        assert!(
+            late.is_empty(),
+            "set these before the loops start: {late:?}"
+        );
+    }
+
+    #[test]
+    fn a_switch_after_the_loops_is_found() {
+        let source = "async fn main() {\n    a::enable();\n    spawn_loops(e).await;\n    Ok(m) => b::enable(),\n    // c::enable()\n    direct::set_process_info(i);\n}\n";
+        assert_eq!(late(source), [(4, "Ok(m) => b::enable(),")]);
     }
 }

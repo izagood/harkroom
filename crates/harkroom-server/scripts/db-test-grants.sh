@@ -385,6 +385,7 @@ TESTS=(
   ui_action
   automation_grant
   claim_seed
+  startup_order
   auth_signup
   automation_sweep
   hook_debounce
