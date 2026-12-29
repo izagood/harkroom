@@ -2698,7 +2698,7 @@ async fn main() {
             }
         }
     };
-    // `GET /threads/{rootId}/progress`(처음 요청한 스레드의 진행) — 읽기 풀 SELECT 가 다 있을 때만. 켜고 끄는 것은 스위치 `HARKROOM_THREAD_PROGRESS`.
+    // `GET /threads/{rootId}/progress`·`GET /channels/{channelId}/progress`(처음 요청한 스레드의 진행) — 읽기 풀 SELECT 가 다 있을 때만. 켜고 끄는 것은 스위치 `HARKROOM_THREAD_PROGRESS`.
     let thread_progress_read_on = {
         use harkroom_server::core::thread_progress as t;
         match write::missing_in(&state.pool, t::PRIVILEGES, &[]).await {

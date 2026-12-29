@@ -314,6 +314,14 @@ export function displayBody(
 }
 
 /**
+ * 한 줄로 줄여 적는 글(제목·하는 일)의 멘션을 이름으로 바꾼다. 백틱을 먼저 걷는다 — 이런 줄은 코드로 그리지 않고 표만 지우므로,
+ * 코드 구간을 비껴가는 `bodyWithHandles` 를 그대로 지나면 계정 id 가 글자로 남는다.
+ */
+export function lineWithHandles(...[body, ...names]: Parameters<typeof bodyWithHandles>): string {
+  return bodyWithHandles(body.replace(/`/g, ''), ...names);
+}
+
+/**
  * 저장된 본문의 `<@id>` 를 **지금의** handle 로 바꾼다(#271).
  *
  * `splitMentions` 도 같은 치환을 하지만 그것은 `MessageBody` 안에서만 일어난다 — 본문을

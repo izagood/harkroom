@@ -104,3 +104,26 @@ export function elsewhereLines(work: ElsewhereWork): ElsewhereLine[] {
     ...(work.hidden ? [{ kind: 'hidden' } as const] : []),
   ];
 }
+
+export type ElsewhereStates = Readonly<Record<string, ElsewhereState>>;
+
+const STATES: ReadonlySet<unknown> = new Set<ElsewhereState>(['stuck', 'working', 'waiting']);
+
+/** `GET /channels/{channelId}/progress` 의 답 — 스레드 머리마다 상태 하나. 모르는 상태는 버린다. */
+export function readElsewhereStates(raw: unknown): ElsewhereStates {
+  const threads = (raw as { threads?: unknown } | null)?.threads;
+  if (typeof threads !== 'object' || threads === null) return {};
+  return Object.fromEntries(Object.entries(threads).filter((e): e is [string, ElsewhereState] => STATES.has(e[1])));
+}
+
+/**
+ * 목록이 말할 상태 — 이 스레드의 상태에 다른 스레드에 남은 일을 얹는다. 차례는 머리 칩(`headChip`)과 같다:
+ * 내 차례 → 막힘 → 일하는 중 → 기다림 → 끝남. 얹을 것이 없으면 `null` 이다.
+ */
+export function overriddenBy(own: 'my-turn' | 'stuck' | 'running' | 'received' | 'waiting' | 'done' | 'stopped', elsewhere: ElsewhereState | undefined): 'stuck' | 'running' | 'waiting' | null {
+  if (!elsewhere || own === 'my-turn' || own === 'stuck') return null;
+  if (elsewhere === 'stuck') return 'stuck';
+  if (own === 'running' || own === 'received') return null;
+  if (elsewhere === 'working') return 'running';
+  return own === 'waiting' ? null : 'waiting';
+}

@@ -8,7 +8,7 @@ import { clearSend, leaveSends, pruneSends, queueSend, undoSend, useSends, type 
 import { MyTurnPermit, permitSummary, permitTitleKey } from './MyTurnPermit';
 import { useMarkSeen } from './useMarkSeen';
 import { useSteadyCards } from './useSteadyCards';
-import { bodyWithHandles } from '../lib/mention';
+import { bodyWithHandles, lineWithHandles } from '../lib/mention';
 import { effectiveThreadTitle, ruleTitleFromText } from '../lib/threadTitle';
 import { shortStampLabel, stampLabel } from '../lib/day';
 import { plainText } from '../lib/plainText';
@@ -187,7 +187,7 @@ function Card({ community, cardKey, item, send, gone, expanded, otherOpen, onExp
   const who = agent ?? t('common.someone');
   const place = channel ? `${channel.visibility === 'private' ? '🔒' : '#'}${channel.name}` : null;
   const named = effectiveThreadTitle({
-    manual: item.threadTitle?.manual, agent: item.threadTitle?.agent, rule: item.threadExcerpt ? ruleTitleFromText(handles(item.threadExcerpt)) : null,
+    manual: item.threadTitle?.manual, agent: item.threadTitle?.agent, rule: item.threadExcerpt ? ruleTitleFromText(plainText(lineWithHandles(item.threadExcerpt, accounts, groups, teams ?? undefined))) : null,
   })?.text;
   // 에이전트나 사람이 단 제목도 거른다 — 서버는 방향 문자를 지우지 않는다.
   const thread = named ? plainText(named) : null;

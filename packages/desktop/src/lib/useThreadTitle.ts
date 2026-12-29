@@ -16,7 +16,7 @@ export function useThreadTitle(
     if (!channelId || !rootId) return '';
     const root = (s.messages[channelId] ?? []).find((m) => m.id === rootId);
     const goal = s.threadPlans[rootId]?.doc.goal ?? null;
-    const rule = root ? ruleTitleFromText(displayBody(root, s.accounts, s.groups, s.teams ?? []), max) : null;
+    const rule = root ? ruleTitleFromText(displayBody({ ...root, body: root.body.replace(/`/g, '') }, s.accounts, s.groups, s.teams ?? []), max) : null;
     const picked = effectiveThreadTitle({
       manual: root?.threadTitle?.manual, goal, agent: root?.threadTitle?.agent, rule,
     }, max);

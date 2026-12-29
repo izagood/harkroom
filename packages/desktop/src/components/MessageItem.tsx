@@ -28,7 +28,9 @@ import { MessageBody } from './MessageBody';
 import { AutomationPill } from './AutomationPill';
 import { serverCardUi } from './CardUi';
 import { A2uiView } from './A2uiView';
-import { Reactions, statusForViewer, statusLabelKey } from './Reactions';
+import { Reactions, statusForViewer, statusLabelKey, statusWithElsewhere } from './Reactions';
+import { useElsewhereState } from '../lib/elsewhereStates';
+import { overriddenBy } from '../lib/elsewhereWork';
 import { MessageToolbar } from './MessageToolbar';
 import { Identity, StatusMark } from './Identity';
 import { TerminalChip } from './TerminalChip';
@@ -372,12 +374,15 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    *
    * 생존은 `connected` 가 false 면 '모른다'다 — `ThreadPanel` 과 같은 규약.
    */
-  const summaryState = useMemo(() => threadStateFromFacts({
+  const elsewhere = useElsewhereState(message.id);
+  const ownState = useMemo(() => threadStateFromFacts({
     row: message,
     myAccountId: myId,
     isAgent: (id) => accounts[id]?.kind === 'agent',
     live: connected ? new Set(online) : null,
   }), [message, myId, accounts, connected, online]);
+  // 다른 스레드에 남은 일이 있으면 「끝남」이라 하지 않는다 — 스레드 머리의 칩과 같은 차례다.
+  const summaryState = ownState && (overriddenBy(ownState, elsewhere) ?? ownState);
 
   /**
    * **말 슬롯**(identity 문서 Task 13) — "누가 누구를 기다린다".
@@ -418,8 +423,9 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    * 고른다.
    */
   // 상태 리액션이 있으면 칩과 같은 값을 읽는다 — 집계(`summaryState`)는 목록을 다시 받아야 바뀌어 칩과 다른 말을 한다.
-  const chipStatus = message.statusReaction && !message.threadRootId
+  const ownStatus = message.statusReaction && !message.threadRootId
     ? statusForViewer(message.statusReaction, message, myId, (id) => accounts[id]?.kind === 'agent') : null;
+  const chipStatus = ownStatus && (statusWithElsewhere(ownStatus, elsewhere) ?? ownStatus);
   const summaryBlocks = chipStatus ? chipStatus.status === 'my-turn' || chipStatus.status === 'stuck' : summaryState !== null && isBlocking(summaryState);
   const summaryText = ((): string => {
     const count = t('message.summary.replies', { count: message.replyCount ?? 0 });

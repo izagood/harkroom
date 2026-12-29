@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { MessageKey } from '../i18n';
 import { elsewhereLines, type ElsewhereLine, type ElsewhereWait, type ElsewhereWork } from '../lib/elsewhereWork';
-import { bodyWithHandles } from '../lib/mention';
+import { lineWithHandles } from '../lib/mention';
 import { elapsedMs } from '../lib/progressGroup';
 import { ruleTitleFromText } from '../lib/threadTitle';
 import { durationLabel, runningLabel } from '../lib/time';
@@ -87,9 +87,8 @@ function Line({ line, onOpen }: { line: ElsewhereLine; onOpen: (threadRootId: st
   const ms = at === null ? null : elapsedMs(at, Date.now());
   const said = [turn ? t('elsewhere.working') : t(waitKey(wait!)), ...(ms === null ? [] : [turn ? runningLabel(ms, locale, t) : t('elsewhere.for', { duration: durationLabel(ms, locale, 'coarse') })])].join(' · ');
   // 하는 일은 진행 글의 첫 줄 원문이다 — 멘션은 이름으로 바꾸고 마크다운을 걷는다. 서버가 자른 끝에 걸린 토큰 조각은 버린다.
-  // 백틱은 먼저 걷는다: `bodyWithHandles` 는 코드 구간의 멘션을 바꾸지 않아 계정 id 가 그대로 남는다.
   const what = turn
-    ? turn.doing && ruleTitleFromText(bodyWithHandles(turn.doing.replace(/`/g, '').replace(/<@[^>\s]*$/, ''), accounts, groups, teams ?? undefined))
+    ? turn.doing && ruleTitleFromText(lineWithHandles(turn.doing.replace(/<@[^>\s]*`*$/, ''), accounts, groups, teams ?? undefined))
     : wait!.title;
   const { threadRootId, channelId } = turn ?? wait!;
   return (

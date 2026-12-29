@@ -392,7 +392,7 @@ pub const REGISTRY: &[Switch] = &[
     THREAD_PROGRESS,
 ];
 
-/// `on` 이면 처음 요청한 스레드에서 다른 스레드의 도는 턴과 기다리는 것을 읽는 길(`GET /threads/{rootId}/progress`)이 답한다(`thread_progress`).
+/// `on` 이면 처음 요청한 스레드에서 다른 스레드의 도는 턴과 기다리는 것을 읽는 길(`GET /threads/{rootId}/progress`·목록용 `GET /channels/{channelId}/progress`)이 답한다(`thread_progress`).
 /// 다른 채널의 일을 보이는 길이라 시험으로 저절로 켜지 않는다 — 등급은 카드다.
 pub const THREAD_PROGRESS: Switch = Switch {
     key: "HARKROOM_THREAD_PROGRESS",
