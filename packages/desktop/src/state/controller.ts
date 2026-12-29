@@ -1247,7 +1247,8 @@ export class Controller {
           && 지금.threadRootId === e.threadRootId;
         // 이미 보고 있으면 아무것도 안 한다. 같은 자리를 다시 세우면 xterm 이 다시 붙어
         // 화면이 깜빡이고, 사람이 치고 있던 입력이 끊긴다.
-        if (같은자리) break;
+        // 다른 화면이 그 터미널을 덮고 있으면 보고 있는 것이 아니다 — 아래에서 카드를 세운다.
+        if (같은자리 && !store.sideCovered) break;
         // 실패 토스트가 아니라 **관문 카드**로 세운다(2026-10-09 A안). 아래에서 터미널을
         // 자동으로 열면 `set({ terminalTarget })` 이 이 카드를 곧바로 내린다 — 이미 열린
         // 터미널 위에 "터미널에서 기다립니다"를 겹쳐 말하지 않는다.
@@ -1415,13 +1416,13 @@ export class Controller {
    * 배지를 올린다. 보고 있는 채널과 내가 쓴 것은 올리지 않는다 — 열려 있는 채널에 배지가
    * 뜨면 배지가 "가봐야 할 곳"이라는 뜻을 잃고, 자기 발화에 배지가 뜨면 더 무의미하다.
    *
-   * 채널 칸이 접혀 있으면(`channelFolded`) 활성 채널도 보고 있는 것이 아니다 — 올린다. 열려 있는 그 스레드의 답글만 뺀다.
+   * 채널 칸이 접혀 있으면(`channelFolded`) 활성 채널도 보고 있는 것이 아니다 — 올린다. 열려서 **보이는** 그 스레드의 답글만 뺀다.
    */
   private bumpUnread({ channelId, authorId, threadRootId }: MessageRow): void {
     const store = this.store.getState();
     if (authorId === store.me?.id) return;
     if (channelId === store.activeChannelId) {
-      if (!store.channelFolded || (threadRootId && threadRootId === store.threadRootId)) return;
+      if (!store.channelFolded || (threadRootId && threadRootId === store.threadRootId && !store.sideCovered)) return;
       this.foldedUnread = { channelId, navGen: this.navGen };
     }
     const cur = store.reads[channelId] ?? { lastReadSeq: 0, unread: 0 };

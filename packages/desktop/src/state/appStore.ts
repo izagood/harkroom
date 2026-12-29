@@ -457,6 +457,8 @@ export interface AppState {
   threadOpenSeq: number;
   /** 좁은 창에서 메인 창의 채널 칸이 접혔다 — 보고 있는 채널의 새 글도 안 읽은 수로 센다(`Controller.setChannelFolded`). */
   channelFolded: boolean;
+  /** 좁은 창에서 메인 창의 스레드·터미널을 다른 화면이 덮었다(`Workspace`) — 열려 있어도 보고 있는 것이 아니다. */
+  sideCovered: boolean;
   /** 에이전트별 러너 실행 상태. agentId → state */
   runnerStates: Record<string, RunnerState>;
   /**
@@ -630,7 +632,7 @@ const initial = {
   channelPrefs: {}, channelSections: null, pins: {}, channelDocs: {}, channelMembers: {}, channelAutoMentions: {}, threadAgentModels: {}, threadPlans: {}, threadPlanDenied: {}, planAsks: {}, planFocus: null, drafts: {}, stickyMentions: {}, uploads: {},
   history: [], historyIndex: -1, notices: [], attachmentSaving: {}, saveToast: null, gates: [], openedGates: [], notifiedGaps: {}, projectionBannerDismissed: null, serverCompatBannerDismissed: null, operatorStartupIssue: null, operatorStartupBannerDismissed: null,
   ownSendIds: {}, sendsInFlight: {},
-  highlightedMessageId: null, highlightIn: null, channelRevealSeq: 0, threadOpenSeq: 0, channelFolded: false,
+  highlightedMessageId: null, highlightIn: null, channelRevealSeq: 0, threadOpenSeq: 0, channelFolded: false, sideCovered: false,
   runnerStates: {}, daemonRunners: {}, appVersion: null, savedIds: [], savedCount: 0, savedChange: null, goneMessageIds: [] as string[], savedEdit: null,
   linkPreviewReadyAt: {}, skillsRevision: 0, operatorsRevision: 0,
 };

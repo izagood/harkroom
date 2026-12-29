@@ -172,6 +172,83 @@ describe('좁은 창에서 연 스레드', () => {
     expect(screen.queryByTestId('saved-reader')).toBeNull();
   });
 
+  it.each(PANES)('창 폭 900 에서 「%s」이 덮은 뒤 「홈」을 누르면 쓰던 답글이 든 스레드로 돌아온다', (_name, button, pane) => {
+    show(900);
+    openThread();
+    const box = within(thread()).getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: '쓰던 답글' } });
+    fireEvent.click(screen.getByTestId(button));
+    expect(covered()).toBe(true);
+
+    fireEvent.click(screen.getByTestId('rail-home'));
+    expect(screen.queryByTestId(pane)).toBeNull();
+    expect(covered()).toBe(false);
+    expect(within(thread()).getByRole('textbox')).toBe(box);
+    expect(box.value).toBe('쓰던 답글');
+  });
+
+  describe('덮은 화면과 터미널', () => {
+    const terminal = () => screen.getByTestId('terminal-panel');
+    const hidden = () => terminal().closest('[inert]') !== null;
+    const attention = (threadRootId: string) => act(() => {
+      (ctl as unknown as { handleEvent(e: unknown): void }).handleEvent({
+        type: 'agent.attention', sessionId: 's1', channelId: 'c1', threadRootId, agentAccountId: 'a1', agentHandle: 'bot',
+      });
+    });
+    beforeEach(() => {
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+      useAppStore.getState().set({ accounts: { u1: acc('u1', 'me'), a1: { ...acc('a1', 'bot'), kind: 'agent' } } });
+    });
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    // m1 은 열어 둔 그 스레드(옆 칸 안에 선다), m9 는 다른 스레드(형제로 선다).
+    it.each(['m1', 'm9'])('앱이 터미널을 자동으로 열면 덮은 화면이 비킨다 (%s)', (root) => {
+      show(900);
+      openThread();
+      fireEvent.click(screen.getByTestId('rail-agents'));
+      attention(root);
+      expect(screen.queryByTestId('agent-tower')).toBeNull();
+      expect(hidden()).toBe(false);
+    });
+
+    it.each(['m1', 'm9'])('카드의 「열기」로 열면 덮은 화면이 비킨다 (%s)', (root) => {
+      vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+      show(900);
+      openThread();
+      fireEvent.click(screen.getByTestId('rail-agents'));
+      attention(root);
+      expect(screen.getByTestId('agent-tower')).toBeTruthy();
+      fireEvent.click(screen.getByTestId('gate-card-open'));
+      expect(screen.queryByTestId('agent-tower')).toBeNull();
+      expect(hidden()).toBe(false);
+    });
+
+    it.each(['m1', 'm9'])('이미 열린 터미널이 덮인 채 확인을 기다리면 화면을 빼앗지 않고 카드를 세우고, 「열기」로 다시 보인다 (%s)', (root) => {
+      show(900);
+      openThread();
+      act(() => useAppStore.getState().set({ terminalTarget: { agentAccountId: 'a1', channelId: 'c1', threadRootId: root } }));
+      fireEvent.click(screen.getByTestId('rail-saved'));
+      expect(hidden()).toBe(true);
+      const el = terminal();
+      attention(root);
+      expect(screen.getByTestId('saved-reader')).toBeTruthy();
+      fireEvent.click(screen.getByTestId('gate-card-open'));
+      expect(screen.queryByTestId('saved-reader')).toBeNull();
+      expect(screen.queryByTestId('gate-card')).toBeNull();
+      expect(hidden()).toBe(false);
+      expect(terminal()).toBe(el);
+    });
+
+    it('나란히 설 폭이 있으면 터미널을 열어도 누른 화면이 그대로다', () => {
+      show(1600);
+      openThread();
+      fireEvent.click(screen.getByTestId('rail-agents'));
+      attention('m9');
+      expect(screen.getByTestId('agent-tower')).toBeTruthy();
+      expect(hidden()).toBe(false);
+    });
+  });
+
   it('접혔을 때만 스레드 제목 아래에 채널 이름이 선다', () => {
     show(1000);
     openThread();
@@ -199,6 +276,17 @@ describe('좁은 창에서 연 스레드', () => {
       await act(async () => { fireEvent.click(screen.getByTestId('thread-close')); });
       expect(unread()).toBe(0);
       expect(markChannelRead).toHaveBeenCalledWith('c1', 11);
+    });
+
+    it('스레드가 덮인 동안에는 그 스레드의 답글도 센다', () => {
+      show(900);
+      openThread();
+      fireEvent.click(screen.getByTestId('rail-saved'));
+      arrive('n1', 10, { threadRootId: 'm1' });
+      expect(unread()).toBe(1);
+      fireEvent.click(screen.getByTestId('rail-home'));
+      arrive('n2', 11, { threadRootId: 'm1' });
+      expect(unread()).toBe(1);
     });
 
     it('덮은 화면을 창이 넓어진 채 보고 있으면 아직 지우지 않는다 — 채널은 안 보인다', async () => {

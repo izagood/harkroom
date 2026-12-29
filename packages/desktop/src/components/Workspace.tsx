@@ -126,8 +126,9 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
   useEffect(leavePane, [channelRevealSeq, leavePane]);
 
   /**
-   * 같은 규칙의 스레드 쪽. 넓은 창에서는 스레드가 옆에 서므로 본문을 그대로 두지만, 이 화면이 스레드를 **덮고 있으면**
-   * 새로 연 스레드가 안 보인다 — 그때만 비켜 준다.
+   * 같은 규칙의 옆 칸(스레드·터미널) 쪽. 넓은 창에서는 옆에 서므로 본문을 그대로 두지만, 이 화면이 옆 칸을 **덮고 있으면**
+   * 새로 연 것이 안 보인다 — 그때만 비켜 준다. 터미널은 문이 여럿이고(카드·DM 줄·타워·자동 열기) 모두 새
+   * `terminalTarget` 객체를 넣으므로, 이미 열린 자리를 다시 열어도 여기로 온다. 닫을 때(null)는 비킬 것이 없다.
    */
   const threadOpenSeq = useActiveStore((s) => s.threadOpenSeq);
   useEffect(() => {
@@ -135,6 +136,13 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
     // 덮인 채로 있는 것은 정상이다 — **열었을 때만** 본다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadOpenSeq]);
+  useEffect(() => {
+    if (terminalTarget && sideCovered) leavePane();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [terminalTarget]);
+
+  // 덮인 옆 칸은 보고 있는 것이 아니다 — 컨트롤러가 관문 카드와 안 읽은 수를 그렇게 다룬다.
+  useEffect(() => { useActiveStore.getState().set({ sideCovered }); }, [sideCovered, activeEntry?.id]);
 
   /**
    * 접힌 채널에 온 새 글은 안 읽은 수로 센다. 채널이 **다시 보일 때** 지운다 — 접힌 채 다른 화면이 덮으면
@@ -151,6 +159,8 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
    * 그 동작만은 지킨다. 다른 칸은 예전처럼 접힘을 건드리지 않는다.
    */
   const handleRailPanel = useCallback((next: RailPanel) => {
+    // 「내 차례」·「변경 제안」은 홈 칸 안에서 열려 칸만 바꾸면 그대로 남는다 — 홈을 누르면 네 화면 모두 내려놓는다.
+    if (next === 'home') leavePane();
     setRailPanel(next);
     // 스레드에서 연 미리보기는 본문을 접는다(`hideMain`) — 두면 읽기 칸이 안 서고, 글을 골라도 아무 일도 안 일어난다.
     if (next === 'saved' && useActiveStore.getState().artifactPreview) getController().closeArtifactPreview();
@@ -158,7 +168,7 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
       setSidebarCollapsed(false);
       sidebarStorage.saveCollapsed(false);
     }
-  }, [sidebarCollapsed]);
+  }, [sidebarCollapsed, leavePane]);
 
   const canGoBack = historyIndex > 0;
   const canGoForward = historyIndex < history.length - 1;
