@@ -164,6 +164,7 @@ fn build_plan<L: AgentLink + Send + Sync + 'static>(
         turn_id: turn_id.clone(),
         cause: Some(format!("bg:{}", job.id)),
         keys,
+        workspace: None,
     };
     let built = clients
         .rest()

@@ -3,9 +3,9 @@
 //! `hook_cli.rs`(#1883)에 있고, 여기는 인자·stdin·env·기록 파일·종료 코드만 다룬다.
 //!
 //! 끝나는 길은 셋이다(TS 와 같다):
-//! - **조용히(0)** — pretool·posttool·notify·look. 판단하지 않은 것으로 읽히므로 어떤 길로 끝나도 넓어지지 않는다.
+//! - **조용히(0)** — pretool·posttool·notify·look(적기만). 판단하지 않은 것으로 읽히므로 어떤 길로 끝나도 넓어지지 않는다.
 //! - **기록하고 0** — permission. 결정은 deny 뿐이고 오류·시간 초과는 `hook_error` 한 줄을 남긴다.
-//! - **막기(2)** — `--lane`·`--tail`·`--codex`. 하네스는 종료 2 만 막으므로 결정 없음 말고는 어떤 길로 끝나도 2 다.
+//! - **막기(2)** — `--lane`·`--tail`·`--codex`·`look --guard`. 하네스는 종료 2 만 막으므로 결정 없음 말고는 어떤 길로 끝나도 2 다.
 //!
 //! `--codex` 판정은 `codex_hook.rs`(3d-3b-2b)에 있다. 턴 env `HARKROOM_CODEX_HOOK` 을 못 풀면 막는다(fail-closed).
 
@@ -22,15 +22,16 @@ use crate::codex_hook::{
     CODEX_TRANSCRIPT_TAIL_BYTES, codex_spec_from_env, decide_codex_hook_logged,
 };
 use crate::hook_cli::{
-    HOOK_STDIN_MAX, LANE_HOOK_DENY_REASON, count_turn_denials, decide_hook, decide_lane_hook,
-    decide_permission_hook, decide_tail_hook, lane_deny, note_look, notify_gate_line,
-    post_tool_output,
+    HOOK_STDIN_MAX, LANE_HOOK_DENY_REASON, LOOK_GUARD_FAILED_REASON, count_turn_denials,
+    decide_hook, decide_lane_hook, decide_permission_hook, decide_tail_hook, guard_look, lane_deny,
+    note_look, notify_gate_line, post_tool_output,
 };
 use crate::local_merge::iso_from_ms;
 use crate::merge::ToolReply;
 use crate::turn_peek::{PeekPost, THREAD_PEEK_TOOL};
 
-/// 되돌리기 어려운 명령의 기록 hook(`hook look`) — 어떤 길로 끝나도 조용히 0 이다.
+/// 되돌리기 어려운 명령의 hook. `hook look` 은 적기만 해 어떤 길로 끝나도 조용히 0 이고, `hook look --guard` 는 판정을 듣지 못하면
+/// 막는다(2). 러너는 아직 앞의 것만 깐다.
 pub const LOOK_EVENT: &str = "look";
 
 /// shared `RUNNER_TURN_ID_ENV`·`RUNNER_TURN_CAUSE_ENV`·`RUNNER_GATE_FILE_ENV`·`RUNNER_LINK_ENV.socketPath`.
@@ -51,6 +52,8 @@ pub struct HookArgs {
     pub event: String,
     pub lane: Option<(String, LaneMode)>,
     pub codex: bool,
+    /// `look` 이 막는 hook 인가.
+    pub guard: bool,
     pub since: Option<i64>,
 }
 
@@ -81,6 +84,8 @@ pub fn parse_hook_args(argv: &[String]) -> HookArgs {
         event: event.clone(),
         lane: None,
         codex: false,
+        // 모르는 옵션이면 막는 쪽이다.
+        guard: event == LOOK_EVENT && flag.is_some(),
         since: None,
     };
     if flag == Some("--lane") {
@@ -434,6 +439,7 @@ pub fn hook_fallback(
     match args.event.as_str() {
         "posttool" | "notify" => quiet(),
         "permission" => permission_incident(env, temp_dir, now_ms, error),
+        LOOK_EVENT if args.guard => block(Some(lane_deny(LOOK_GUARD_FAILED_REASON))),
         "pretool" if args.codex || args.lane.is_some() => block(None),
         crate::codex_permission::EVENT if args.codex => codex_permission_out(
             crate::codex_permission::decision(false, Some(crate::codex_permission::DENY_TIMEOUT)),
@@ -457,6 +463,14 @@ pub fn run_hook(args: &HookArgs, io: &mut HookIo) -> HookOutcome {
         }
         "permission" => permission_main(io),
         "notify" => notify_main(io),
+        LOOK_EVENT if args.guard => {
+            // 입력을 다 읽지 못한 것도 판정하지 못한 것이다.
+            let raw = read_capped(io.stdin, HOOK_STDIN_MAX).unwrap_or_default();
+            match guard_look(&raw, |n, a| (io.ask)(n, a)) {
+                Some(d) => block(Some(d)),
+                None => quiet(),
+            }
+        }
         LOOK_EVENT => {
             if let Some(raw) = read_capped(io.stdin, HOOK_STDIN_MAX) {
                 note_look(&raw, |n, a| (io.ask)(n, a));

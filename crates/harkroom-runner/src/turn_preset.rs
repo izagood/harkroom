@@ -179,7 +179,11 @@ pub mod claude {
         let pre = if a.provider_lane {
             pre
         } else {
-            Some(turn_rules::with_look_hook(pre.as_deref(), bin)?)
+            Some(turn_rules::with_look_hook(
+                pre.as_deref(),
+                bin,
+                turn_rules::LookHook::Record,
+            )?)
         };
         out.extend(turn_rules::settings_args(
             pre.as_deref(),

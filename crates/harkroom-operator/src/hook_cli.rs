@@ -161,6 +161,29 @@ pub fn note_look(raw: &str, ask: impl FnOnce(&str, Value) -> Option<ToolReply>) 
     let _ = ask(COMMAND_LOOK_TOOL, args);
 }
 
+pub const LOOK_GUARD_FAILED_REASON: &str = "harkroom: this command could not be checked before running, so it was not run. Try it again once. If it is blocked again, report it with the harkroom message.fail tool.";
+pub const LOOK_GUARD_ASK_REASON: &str = "harkroom: this command may be hard to undo and needs a person's approval, so it was not run. Do not rewrite it to get around this check.";
+
+/// `hook look --guard` — 오퍼레이터가 판정을 마치고 「묻지 않는다」고 분명히 답했을 때만 결정 없음(`None`)이고, 그 밖은 모두 deny 다.
+/// allow 는 내지 않는다.
+pub fn guard_look(raw: &str, ask: impl FnOnce(&str, Value) -> Option<ToolReply>) -> Option<Value> {
+    let pass = || {
+        let input = serde_json::from_str::<Value>(raw).ok()?;
+        if str_field(&input, "tool_name")? != "Bash" {
+            return Some("none".to_owned());
+        }
+        let args = json!({ "command": command_of(&input)?, "cwd": str_field(&input, "cwd"), "guard": true });
+        let reply = ask(COMMAND_LOOK_TOOL, args).filter(|r| r.ok)?;
+        let out: Value = serde_json::from_str(&reply.text).ok()?;
+        str_field(&out, "pass").map(str::to_owned)
+    };
+    match pass().as_deref() {
+        Some("none" | "off") => None,
+        Some("ask") => Some(lane_deny(LOOK_GUARD_ASK_REASON)),
+        _ => Some(lane_deny(LOOK_GUARD_FAILED_REASON)),
+    }
+}
+
 /// TS `laneBashAllowed` — claude 판정보다 **좁다**.
 pub fn lane_bash_allowed(rules: &[String], command: Option<&str>) -> bool {
     let cmd = command.map(js_trim).unwrap_or("");
