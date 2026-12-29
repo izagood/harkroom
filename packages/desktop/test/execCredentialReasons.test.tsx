@@ -231,6 +231,47 @@ describe('실패 문구 — 누른 줄 아래에 진짜 까닭', () => {
     expect(screen.queryByTestId('exec-credentials-save-failed')).toBeNull();
   });
 
+  it.each(['저장 요청을 기다리는 동안', '저장이 실패해 목록을 다시 읽는 동안', '「확인 못 함」이 그려진 바로 뒤'])('다시 연결된 신호가 일찍 와도 목록을 새로 읽어 답을 낸다 — %s', async (when) => {
+    let down = false;
+    let saved = false;
+    const online = () => { down = false; window.dispatchEvent(new Event('online')); };
+    let failSave = () => {};
+    let failRead = () => {};
+    const saving = new Promise<void>((_, no) => { failSave = () => no(new ApiError(500, 'x', '')); });
+    const reading = new Promise<never>((_, no) => { failRead = () => no(new ApiError(500, 'x', '')); });
+    const api = mount({
+      ...unknownPlace,
+      allowAgentExecCredential: vi.fn(async () => { try { await saving; } finally { saved = true; down = true; } }),
+      // 저장이 실패한 뒤 처음 읽기만 붙잡았다가 떨어뜨린다. 그 뒤로는 연결돼 있으면 읽힌다.
+      agentExecCredentials: vi.fn(async () => {
+        if (saved) { saved = false; return reading; }
+        if (down) throw new ApiError(500, 'x', '');
+        return { configured: true, credentials: [] };
+      }),
+    });
+    fireEvent.click(await addBtn());
+    await waitFor(() => expect(api.allowAgentExecCredential).toHaveBeenCalled());
+    const seen = vi.fn();
+    // 화면이 바뀐 직후(그린 뒤에 도는 effect 보다 앞)에 신호를 쏜다.
+    const watch = new MutationObserver(() => {
+      if (seen.mock.calls.length > 0 || !document.body.textContent!.includes('더했는지 확인 못 함')) return;
+      seen();
+      if (when === '「확인 못 함」이 그려진 바로 뒤') online();
+    });
+    watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+    try {
+      if (when === '저장 요청을 기다리는 동안') online();
+      const reads = vi.mocked(api.agentExecCredentials).mock.calls.length;
+      failSave();
+      await waitFor(() => expect(vi.mocked(api.agentExecCredentials).mock.calls.length).toBeGreaterThan(reads));
+      if (when === '저장 요청을 기다리는 동안') down = false;
+      if (when === '저장이 실패해 목록을 다시 읽는 동안') online();
+      failRead();
+      await waitFor(async () => expect((await failure()).textContent).toContain('더하지 못함 · 서버 오류'));
+      expect(seen).toHaveBeenCalled();
+    } finally { watch.disconnect(); }
+  });
+
   it('빼기의 403 은 「바꾸지 못함」이고, 문구는 영어도 있다', async () => {
     usePrefsStore.getState().setLocale('en');
     mount({
