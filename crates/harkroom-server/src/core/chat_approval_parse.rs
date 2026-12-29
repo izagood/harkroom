@@ -122,18 +122,73 @@ static ONCE_WORD: LazyLock<Regex> = LazyLock::new(|| {
         r"이번\s*(?:만|에는|에만|엔|은|턴|실행|(?:한|1)\s*(?:번|건|턴|회)|일\s*회)|[이요]번에도?\s*(?:(?:그냥|바로|다|모두|나는|내가|저는|제가)\s+|[이그저요](?:거|건|걸|것)[은는을를도]?\s*|(?:[이그저]|해당)\s+[^\t\n\r .,;:!~…]+\s+){{0,3}}(?:승인|허락|머지|진행|approve)|이\s*턴|한\s*번(?:[^에]|에만|에\s*한|$)|1\s*번만|(?:1|일)\s*회|(?:한|1)\s*(?:턴|차례)|(?:하나|한\s*[개건]|1\s*[개건])만|(?:지금|오늘)만|오늘\s*(?:하루|까지)|(?:하루|이틀|사흘|(?:^|[^0-9])[1-6]\s*일|(?:[0-9]|한|두|세|몇)\s*(?:분|시간))\s*(?:만|동안|승인|허락)|임시(?:로|\s*(?:승인|허락))|(?:^|{NW})(?:once|one[\s-]*(?:time|off)|single[\s-]*use|(?:this|one|single)\s+(?:time|turn|run)|for\s+now|temporarily|(?:for|just|only)\s+today|today\s+only)(?:$|{NW})"
     ))
 });
-/// 읽기만 허락한다는 말 — 「읽기 + 만·전용·까지·에 한해·로」, 「쓰기 + 빼고」, 영어의 read-only. 권한 카드의 선택지는 읽기와 쓰기를 가르지 못한다.
+/// 읽는 일을 가리키는 말. 뒤에 좁히는 말이 붙으면 읽기만 허락한 것이다.
+const READ: &str = "(?:읽기|읽는|읽을|읽어\\s*보는|조회|열람|보기|보는|(?:^|[^가-힣])(?:리드|리딩|겟)|(?:^|[^A-Za-z0-9_])(?:read(?:ing|s)?|view(?:ing|s)?|gets?|list|select))(?:\\s*하는)?";
+/// 읽는 일을 뜻할 때도 있고 사람이 살펴본 일을 뜻할 때도 있는 말 — 「확인까지 승인」은 좁히는 말로 읽지 않는다.
+const LOOK: &str = r"(?:확인|체크|로그)(?:\s*하는)?";
+/// 읽는 말과 「만」 사이에 끼는 말.
+const OBJECT: &str = r"(?:\s*(?:권한|명령어|명령|작업|접근|용도|용|요청|허용|기능|도구|범위|부분|단계|동작|호출|실행|쿼리|스크립트|api|것|거|건|걸|들|쪽|정도|수준|선|계열|류|성|관련|에\s*(?:대|관)(?:해서|해|한)))*";
+/// 조사 「만」 — 「만료」·「만들기」의 첫 글자가 아니다.
+const ONLY: &str = "만(?:$|[^료들약기족나])";
+
+/// 일부만 허락한다는 말 — 읽기만이라는 말과 무엇을 빼는 말. 권한 카드에는 일부만 여는 선택지가 없다. 보기 전에 [`PLAIN`] 을 지운다.
 /// 「읽기 권한 승인」처럼 좁히는 말이 없으면 카드를 가리킨 말로 보고 읽지 않는다.
-static READ_ONLY: LazyLock<Regex> = LazyLock::new(|| {
-    const READ: &str =
-        r"(?:읽기|읽는|읽을|읽어\s*보는|조회|열람|보기|보는|볼|확인|로그)(?:\s*하는)?";
-    const OBJECT: &str =
-        r"(?:\s*(?:권한|명령어|명령|작업|접근|용도|용|요청|허용|기능|도구|범위|부분|것|거|건|걸))*";
-    const PARTICLE: &str = r"[은는을를도]?";
+static PARTIAL: LazyLock<Regex> = LazyLock::new(|| {
+    const EN_READ: &str = r"(?:read|view)(?:s|ing)?";
+    const EN_LINK: &str = r"(?:(?:allow|approve|permit|grant|give|let|limit|access|permissions?|for|to|the|a|any|it|them|this|that|you|do|run|use)\s+){0,4}";
+    let parts = [
+        // 읽기 + 만·전용·까지·로·에 한해.
+        format!(
+            r"{READ}{OBJECT}\s*(?:전용|온리|(?:까지|으로|로|에)?\s*{ONLY}|(?:까지|으로|로)\s*(?:승인|허락|머지|진행|approve)|에\s*한(?:해|하|정)|(?:으로|로|까지)?\s*한정|(?:으로|로|까지)\s*제한)"
+        ),
+        format!(
+            r"{LOOK}{OBJECT}\s*(?:전용|(?:까지|으로|로|에)?\s*{ONLY}|에\s*한(?:해|하|정)|(?:으로|로|까지)?\s*한정|(?:으로|로|까지)\s*제한)|{LOOK}\s*용(?:도로|으로)\s*(?:승인|허락|머지|진행|approve)"
+        ),
+        format!(
+            r"볼\s*(?:수\s*(?:있게|있도록|있는\s*(?:권한|정도|것|거|건))?|권한|명령어?|용도)\s*(?:으로|로)?\s*{ONLY}"
+        ),
+        // 무엇을 빼는 말. 무엇을 빼든 같다.
+        format!(
+            r"빼\s*(?:고|곤|면|자|세요|시고|줘|주|라|야|요|두고|놓고|[.,;:!~…]|승인|허락|$)|빼\s|뺀|뺄[게께]|[은는]\s*[뺄뺐]|제외|(?:^|[^가-힣]|[^해의과야대소예제국시])외(?:에는|엔|에|는)|(?:^|[{WS}이])외(?:$|[{WS}.,]|승인|허락)|예외로?\s*(?:하고|두고|치고)|[은는]\s*예외(?:야|이고|고|입니다|예요|다|$|[{WS}]*[.,])"
+        ),
+        r"[은는]\s*(?:일단\s*)?(?:생략하고|스킵하고|건너뛰고|패스하고|막고|남기고|남겨\s*두고|제하고)|(?:쓰기|쓰는|수정|변경|삭제)\S*\s*(?:막고|제한하고)|일부(?:분)?\s*(?:만|승인|허락)|(?:절반|반)만\s*(?:승인|허락)".to_string(),
+        format!(
+            r"(?:^|{NW})(?:except|exclud(?:e|es|ing)|without|minus|(?:other|rather)\s+than|(?:apart|aside)\s+from|(?:all|everything|anything)\s+but|exception\s+of|skip(?:ping)?|leav(?:e|ing)\s+out)(?:$|{NW})"
+        ),
+        // 영어의 read-only.
+        format!(
+            r"리드\s*온리|(?:^|{NW}){EN_READ}(?:[\s-]+(?:access|permissions?|commands?))?[\s-]*only(?:$|{NW})|(?:^|{NW})(?:only|just|solely|purely|strictly|exclusively)\s+{EN_LINK}{EN_READ}(?:$|{NW})|(?:^|{NW})(?:limit|restrict|confin)[a-z]*\s+(?:only\s+)?{EN_LINK}{EN_READ}(?:$|{NW})|(?:^|{NW})nothing\s+(?:but|beyond|more\s+than)\s+(?:the\s+)?{EN_READ}(?:$|{NW})|(?:^|{NW}){EN_READ}\s+(?:and\s+)?nothing\s+else(?:$|{NW})"
+        ),
+    ];
+    re(&parts.join("|"))
+});
+/// 좁히는 말처럼 보이지만 허락의 범위를 말하지 않는 말 — 「확인만 했어」처럼 이미 한 일, 「빼먹은 거 없네」처럼 빠진 것이 없다는 말.
+static PLAIN: LazyLock<Regex> = LazyLock::new(|| {
     re(&format!(
-        r"{READ}{OBJECT}\s*(?:전용|온리|(?:까지|으로|로|에)?\s*만(?:$|[^료들약기족나])|(?:까지|으로|로)\s*(?:승인|허락|머지|진행|approve)|에\s*한(?:해|하|정)|한정)|(?:쓰기|쓰는|수정|변경|삭제)(?:\s*하는)?{OBJECT}{PARTICLE}(?:만|까지)?{PARTICLE}\s*(?:빼|뺀|제외)|리드\s*온리|(?:^|{NW})(?:read(?:ing|s)?|view(?:ing|s)?)(?:[\s-]+(?:access|permissions?|commands?))?[\s-]*only(?:$|{NW})|(?:^|{NW})(?:only|just)\s+(?:for\s+|to\s+|the\s+)?(?:read|view)(?:s|ing)?(?:$|{NW})|(?:^|{NW})(?:except|excluding|without|minus)\s+(?:for\s+)?(?:any\s+|the\s+)?(?:writ|edit|delet|modif|chang)"
+        r"(?:{READ}|{LOOK}){OBJECT}\s*만\s*(?:(?:대충|잠깐|간단히|빨리|쭉|슬쩍|일단|한\s*번)\s*)?(?:확인|체크|조회|훑어|살펴|열어|읽어|돌려|해)?\s*(?:했|봤|보았|읽었|훑었|돌렸)(?:어|네|고|는데|다|음|지만|습니다|으니까?|지|거든)요?(?:$|[{WS}.,;:!~…])|빼\s*먹|빼놓은|빼놓지|(?:뺀|뺄|제외(?:한|된|할))\s*(?:거|것|건|게|내용|부분)[은는이가도]?\s*(?:하나도\s*)?없|제외\s*(?:목록|규칙|패턴|조건|옵션)|(?:확인|검토|리뷰|설명)[은는]\s*(?:일단\s*)?(?:생략|스킵|건너뛰|패스)|[해써려]\s*보기(?:로|까지)|(?:^|{NW})without\s+(?:any\s+|further\s+|a\s+)?(?:issues?|problems?|errors?|doubts?|questions?|hesitation|delay|ado)(?:$|{NW})|(?:^|{NW})exclude\s+(?:lists?|patterns?|rules?|filters?)(?:$|{NW})|(?:^|{NW})i(?:\s*ve|\s+have)?\s+(?:just\s+|only\s+)?read(?:$|{NW})"
     ))
 });
+/// 「just read it」 — 방금 읽었다는 말. 뒤에 「only」가 오면 읽기만이라는 말이라 `read` 는 남긴다.
+static JUST_READ_IT: LazyLock<Regex> = LazyLock::new(|| {
+    re(&format!(
+        r"(^|{NW})just\s+(?:read|viewed)\s+(?:it|this|that|them|through|over)($|{NW})"
+    ))
+});
+/// 낱말 사이에 끼는 따옴표·굵게 표시.
+static MARKS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"[*"'“”‘’「」『』\x{200B}]|__"#).expect("marks"));
+/// 코드로 적은 말에 「만」이 바로 붙은 꼴. 코드는 지우고 읽지만 이때는 그 말이 허락의 대상이다.
+static CODE_ONLY: LazyLock<Regex> =
+    LazyLock::new(|| re(r"`([^`\n]{1,40})`(\s*(?:[가-힣]+\s*){0,2}만)"));
+
+/// 일부만 허락한다는 말이 있는가. `rest` 는 [`read_chat_body`] 가 다듬은 글이다.
+fn says_partial(rest: &str) -> bool {
+    let s = MARKS.replace_all(rest, "");
+    let s = PLAIN.replace_all(&s, " ");
+    let s = JUST_READ_IT.replace_all(&s, "${1} read ${2}");
+    PARTIAL.is_match(&s)
+}
+
 /// 오래 가는 허락을 그대로 가리키는 말 — 있으면 「이 …만」은 기간이 아니라 대상을 좁힌 말로 읽는다.
 static LONG_WORD: LazyLock<Regex> = LazyLock::new(|| {
     re(
@@ -301,8 +356,8 @@ pub struct ChatApprovalParse {
     pub ci_word: bool,
     /// 한 번만 허락한다는 말이 있다.
     pub once_word: bool,
-    /// 읽기만 허락한다는 말이 있다.
-    pub read_only: bool,
+    /// 일부만 허락한다는 말이 있다.
+    pub partial: bool,
 }
 
 struct ChatBody {
@@ -395,6 +450,10 @@ fn dedupe(ids: Vec<String>) -> Vec<String> {
 /// TS `parseChatApproval`.
 pub fn parse_chat_approval(body: &str) -> Option<ChatApprovalParse> {
     let ChatBody { ids, rest } = read_chat_body(body)?;
+    let partial = says_partial(&rest)
+        || CODE_ONLY.is_match(body)
+            && read_chat_body(&CODE_ONLY.replace_all(body, "${1}${2}"))
+                .is_some_and(|b| says_partial(&b.rest));
     let approve = approve_ko(&rest) || APPROVE_EN.is_match(&rest);
     let deny = DENY.is_match(&rest);
     let bypass = BYPASS.is_match(&rest);
@@ -440,7 +499,7 @@ pub fn parse_chat_approval(body: &str) -> Option<ChatApprovalParse> {
         block,
         ci_word: CI_WORD.is_match(&rest),
         once_word: says_once(&rest),
-        read_only: READ_ONLY.is_match(&rest),
+        partial,
     })
 }
 
@@ -786,8 +845,9 @@ mod tests {
         }
     }
     #[test]
-    fn read_only_words() {
-        let read = |s: &str| parse_chat_approval(s).unwrap().read_only;
+    fn partial_words() {
+        let partial = |s: &str| parse_chat_approval(s).unwrap().partial;
+        let mut wrong = Vec::new();
         for s in [
             "읽기만 승인",
             "읽기만승인",
@@ -818,8 +878,69 @@ mod tests {
             "only reads, approve",
             "just for reading, approve",
             "except writes, approve",
+            "read만 승인",
+            "read 권한만 승인",
+            "리드만 승인",
+            "get만 승인",
+            "읽기 명령들만 승인",
+            "읽기 쪽만 승인",
+            "읽기 정도만 승인",
+            "읽기에 대해서만 승인",
+            "조회성 명령만 승인",
+            "읽기로 한정해서 승인",
+            "읽기로 제한해서 승인",
+            "\"읽기\"만 승인",
+            "「읽기」만 승인",
+            "**읽기**만 승인",
+            "`읽기`만 승인",
+            "`read` 권한만 승인",
+            "지우는 건 빼고 승인",
+            "푸시 빼고 승인",
+            "배포는 빼고 승인",
+            "배포는 빼고 머지해",
+            "배포는 빼 줘. 승인",
+            "배포는 뺄게 승인",
+            "배포 뺀 나머지 승인",
+            "배포 제외 승인",
+            "배포는 제외하고 허락해",
+            "write 빼고 승인",
+            "쓰기 외에는 승인",
+            "배포 외에 승인",
+            "배포 이외 승인",
+            "배포는 예외로 하고 승인",
+            "배포는 건너뛰고 승인",
+            "쓰기는 막고 승인",
+            "일부만 승인",
+            "승인. 배포는 빼고",
+            "빼먹은 거 없네, 배포는 빼고 승인",
+            "확인만 승인",
+            "확인까지만 승인",
+            "확인용으로 승인",
+            "로그만 허락",
+            "로그 보는 것만 승인",
+            "볼 수 있게만 승인",
+            "읽기만 승인했어",
+            "확인만 했고 읽기만 승인",
+            "읽기만 했으면 좋겠어 승인",
+            "only allow read, approve",
+            "allow only reads, approve",
+            "just allow reads, approve",
+            "limited to reading, approve",
+            "restrict it to read, approve",
+            "nothing but reads, approve",
+            "just read it only, approve",
+            "everything but deploy, approve",
+            "without the deploy, approve",
+            "excluding push, approve",
+            // 뜻이 갈리는 말은 정하지 않는다.
+            "확인만 하고 승인",
+            "로그만 보고 승인",
+            "그 외엔 문제없네 승인",
+            "other than that looks good, approve",
         ] {
-            assert!(read(s), "{s}");
+            if !partial(s) {
+                wrong.push(s);
+            }
         }
         for s in [
             "승인",
@@ -851,9 +972,36 @@ mod tests {
             "i read it, approve",
             "already read this, approve",
             "`읽기만` 승인",
+            "확인만 했어 승인",
+            "확인만 해봤어요. 승인",
+            "배포 확인까지 승인",
+            "로그만 봤는데 괜찮네 승인",
+            "로그만 대충 훑어봤어 승인",
+            "볼만하네 승인",
+            "머지하고 확인까지 진행해",
+            "변경 빼먹은 거 없네 승인",
+            "뺀 거 없네 승인",
+            "제외한 거 없지 승인",
+            "빼는 거 승인",
+            "제외 목록 수정 승인",
+            "예외 처리 승인",
+            "예외적으로 승인",
+            "해외 배포 승인",
+            "외부 배포 승인",
+            "의외로 괜찮네 승인",
+            "확인은 생략하고 승인",
+            "한번 해보기로 진행해",
+            "이 `psql`만 승인",
+            "just read it, approve",
+            "i just read the log, approve",
+            "ran without issues, approve",
+            "exception handling looks good, approve",
         ] {
-            assert!(!read(s), "{s}");
+            if partial(s) {
+                wrong.push(s);
+            }
         }
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
     #[test]
     fn quotes_code_links() {

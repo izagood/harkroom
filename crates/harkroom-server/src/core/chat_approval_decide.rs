@@ -169,8 +169,8 @@ pub async fn decide_one(
             Ok(DenyOutcome::HandToTs) | Err(_) => no(c, Refusal::Failed),
         });
     }
-    // 어느 선택지도 읽기만 열지 못한다 — 쓴 말보다 넓게 정하지 않고 카드를 기다리는 채로 둔다.
-    if parsed.read_only {
+    // 어느 선택지도 일부만 열지 못한다 — 쓴 말보다 넓게 정하지 않고 카드를 기다리는 채로 둔다.
+    if parsed.partial {
         return Ok(no(c, Refusal::ReadOnly));
     }
     let (option, once) = if c.denial_id.is_some() {
