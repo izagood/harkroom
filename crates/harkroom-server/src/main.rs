@@ -4505,6 +4505,23 @@ async fn main() {
                 db_trace::kind(&e)
             ),
         }
+        // 부르기(318) — 모자라면 `on` 이어도 세기만 한다. 글은 자동화 sweep 이 세우므로 그 권한도 함께 본다.
+        use harkroom_server::core::{failure_call, msg_post};
+        let needed = [
+            failure_repeat::PRIVILEGES,
+            failure_call::PRIVILEGES,
+            msg_post::MESSAGE_POST_PRIVILEGES,
+            harkroom_server::loops::automation::AUTOMATION_SWEEP_PRIVILEGES,
+        ]
+        .concat();
+        match write::missing_in(w, &needed, msg_post::MESSAGE_POST_SEQUENCE_PRIVILEGES).await {
+            Ok(m) if m.is_empty() => failure_call::enable(),
+            Ok(m) => eprintln!("front: failure call not ready — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: failure call not ready — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
     }
     // 막힌 지 30분에 서버가 세우는 카드(313) — 표·권한이 없으면 스위치 `HARKROOM_STUCK_CARD` 를 켜도 세우지 않는다.
     if let Some(w) = &state.write {
@@ -4626,6 +4643,41 @@ async fn main() {
                             "front: requester stop (pr watch) off — privilege check failed ({})",
                             db_trace::kind(&e)
                         ),
+                    }
+                }
+                // 일이 안 적힌 머지 카드의 허락에서 원래 일을 찾는 데 드는 권한 — 없으면 그 답의 일만 빈다.
+                {
+                    use harkroom_server::core::card_resume;
+                    match write::missing_in(w, card_resume::RESUME_PRIVILEGES, &[]).await {
+                        Ok(m) if m.is_empty() => card_resume::enable(),
+                        Ok(m) => eprintln!(
+                            "front: wake work link (card resume) off — missing privileges {m:?}"
+                        ),
+                        Err(e) => eprintln!(
+                            "front: wake work link (card resume) off — privilege check failed ({})",
+                            db_trace::kind(&e)
+                        ),
+                    }
+                }
+                // 계획 단계 담당의 일을 잇는 데 드는 권한 — 없으면 그 깨움의 일만 빈다. 도는 턴을 채우는 권한은 또 따로 본다.
+                {
+                    use harkroom_server::core::step_work;
+                    let sets = [
+                        (step_work::STEP_WORK_PRIVILEGES, "step answer"),
+                        (step_work::FILL_PRIVILEGES, "step fill"),
+                    ];
+                    for (i, (need, what)) in sets.into_iter().enumerate() {
+                        match write::missing_in(w, need, &[]).await {
+                            Ok(m) if m.is_empty() && i == 0 => step_work::enable(),
+                            Ok(m) if m.is_empty() => step_work::enable_fill(),
+                            Ok(m) => eprintln!(
+                                "front: wake work link ({what}) off — missing privileges {m:?}"
+                            ),
+                            Err(e) => eprintln!(
+                                "front: wake work link ({what}) off — privilege check failed ({})",
+                                db_trace::kind(&e)
+                            ),
+                        }
                     }
                 }
                 // PR 감시의 갈래(283)는 따로 본다 — 없으면 감시로 깬 턴의 일만 비운다.
@@ -5647,11 +5699,14 @@ async fn main() {
         }
         if let Some(st) = mcp_login {
             use harkroom_server::core::mcp_login_routes as m;
-            m::spawn_loop(st.ctx.clone());
-            let x = m::routes(st, auth.clone(), state.cors.clone());
-            core_routes.router = core_routes.router.merge(x.router);
-            core_routes.http.extend(x.http);
-            core_routes.sockets.extend(x.sockets);
+            m::spawn_loop(st.ctx.clone(), st.mode);
+            // 비우는 중에는 길을 붙이지 않는다.
+            if st.mode == m::Mode::On {
+                let x = m::routes(st, auth.clone(), state.cors.clone());
+                core_routes.router = core_routes.router.merge(x.router);
+                core_routes.http.extend(x.http);
+                core_routes.sockets.extend(x.sockets);
+            }
         }
         // K1 — 키 넣기 한 동작. 권한·키링이 다 있을 때만.
         if let Some(st) = exec_key_enter {

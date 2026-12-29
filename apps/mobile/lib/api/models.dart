@@ -634,6 +634,10 @@ class MessageRow {
     );
   }
 
+  /// 서버가 에이전트 이름으로 세운 알림 한 줄인가 — 조용할 때 한 줄과 「막힌 곳이 풀렸습니다」(데스크톱 `isServerLine`). 종류는 `progress` 지만
+  /// 글쓴이가 일하는 중이라는 뜻이 아니다.
+  bool get isServerLine => kind == MessageKind.progress && (meta['quietLine'] is Map || meta['stuckResolved'] is Map);
+
   /// 화면이 **말풍선으로 그릴 말**인가. `progress`·`wake` 는 아니다.
   bool get isSpeech => kind == MessageKind.user || kind == MessageKind.system;
 
@@ -1225,6 +1229,7 @@ enum ElsewhereState {
 /// 에이전트가 스스로 걸어 둔 다음 깨움(`GET /agent-wakes?scope=visible`).
 class AgentWake {
   const AgentWake({
+    required this.id,
     required this.agentAccountId,
     required this.channelId,
     required this.threadRootId,
@@ -1232,6 +1237,8 @@ class AgentWake {
     required this.reason,
   });
 
+  /// 예약 id. 한 에이전트가 같은 스레드에 여럿 걸 수 있어 줄은 이것으로 가린다.
+  final String id;
   final String agentAccountId;
   final String channelId;
   final String threadRootId;
@@ -1241,6 +1248,7 @@ class AgentWake {
   final String? reason;
 
   static AgentWake fromJson(Map<String, Object?> j) => AgentWake(
+        id: _str(j['id']),
         agentAccountId: _str(j['agentAccountId']),
         channelId: _str(j['channelId']),
         threadRootId: _str(j['threadRootId']),

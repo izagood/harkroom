@@ -55,28 +55,52 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct ServerManaged {
     path: PathBuf,
     set: Mutex<BTreeSet<(String, String)>>,
+    /// 파일을 못 읽었다 — 서버가 맡지 않는다고 답한 것(`released`)만 빼고 모두 맡은 것으로 본다.
+    unread: bool,
+    released: Mutex<BTreeSet<(String, String)>>,
 }
 
 impl ServerManaged {
     pub fn load(path: PathBuf) -> Self {
-        let set = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+        let read = match std::fs::read_to_string(&path) {
+            Ok(t) => serde_json::from_str(&t).map_err(|_| "깨졌다".to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+            Err(e) => Err(e.to_string()),
+        };
+        let unread = read.is_err();
+        if let Err(e) = &read {
+            eprintln!(
+                "turn-mcp: 서버가 맡은 도구 목록을 읽지 못했다 — {e}. 서버가 답할 때까지 맡은 것으로 본다"
+            );
+        }
         Self {
             path,
-            set: Mutex::new(set),
+            set: Mutex::new(read.unwrap_or_default()),
+            unread,
+            released: Mutex::default(),
         }
     }
 
     pub fn has(&self, agent_id: &str, name: &str) -> bool {
-        lock(&self.set).contains(&(agent_id.to_string(), name.to_string()))
+        let k = (agent_id.to_string(), name.to_string());
+        lock(&self.set).contains(&k)
+            || self.unread
+                && SERVER_LOGIN_NAMES.contains(&name)
+                && !lock(&self.released).contains(&k)
     }
 
     /// 바뀌었으면 참. 파일에 못 써도 이 프로세스에서는 지킨다.
     fn put(&self, agent_id: &str, name: &str, on: bool) -> bool {
         let mut set = lock(&self.set);
         let k = (agent_id.to_string(), name.to_string());
+        if self.unread {
+            let mut r = lock(&self.released);
+            if on {
+                r.remove(&k)
+            } else {
+                r.insert(k.clone())
+            };
+        }
         let changed = if on { set.insert(k) } else { set.remove(&k) };
         if changed {
             let text = serde_json::to_string(&*set).unwrap_or_default();
@@ -326,6 +350,22 @@ impl TurnMcpTokens {
         }
     }
 
+    /// 이 기기의 모든 에이전트에서 뺀다 — 기기의 로그인을 지운 뒤에 부른다. 서버가 맡지 않는 에이전트는 다음 턴의 답에 되돌아온다.
+    pub fn take_everywhere(&self, name: &str) {
+        for e in std::fs::read_dir(&self.mcp_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let p = e.path();
+            if p.extension().is_some_and(|x| x == "json")
+                && let Some(agent) = p.file_stem().and_then(|s| s.to_str())
+            {
+                self.take(agent, name);
+            }
+        }
+    }
+
     /// 서버가 더는 맡지 않는다 — 기기의 정의와 토큰을 공용 설정에 돌려 둔다.
     fn give_back(&self, agent_id: &str, name: &str) {
         if !self.managed.has(agent_id, name) {
@@ -340,7 +380,10 @@ impl TurnMcpTokens {
             .unwrap_or_default();
         let _g = config_lock();
         self.managed.put(agent_id, name, false);
-        let mut built = build_mcp_config("", &names, &defs, &auth.tokens, &auth.expired);
+        // 기다리는 사이 다시 인증했거나 지웠으면 들고 있는 것은 옛 토큰이다 — 새 토큰은 밀어 넣기가 넣는다.
+        let mut tokens = auth.tokens;
+        tokens.retain(|n, t| self.oauth.is_current(n, t));
+        let mut built = build_mcp_config("", &names, &defs, &tokens, &auth.expired);
         let Some(entry) = built.mcp_servers.shift_remove(name) else {
             return;
         };

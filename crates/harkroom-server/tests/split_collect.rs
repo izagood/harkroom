@@ -155,6 +155,7 @@ async fn quietly_closed_pieces_wake_the_parent_once() {
                 &args,
                 false,
                 None,
+                None,
             )
             .await
             .flatten()

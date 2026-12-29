@@ -359,7 +359,7 @@ export function ToolAllowForm({ agent, off, run, onCancel }: {
       {confirmNone && (
         <ConfirmDialog
           title={t('toolAllow.confirmNoneTitle', { handle: agent.handle })}
-          detail={t('toolAllow.confirmNoneDetail', { n: String(good.length * picked.length) })}
+          detail={t('toolAllow.confirmNoneDetail', { count: good.length * picked.length })}
           confirmLabel={t('toolAllow.confirmNoneButton')}
           cancelLabel={t('agents.grants.cancel')}
           detailKind="note"

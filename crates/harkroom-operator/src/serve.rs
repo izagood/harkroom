@@ -924,6 +924,11 @@ pub fn spawn_server_link(
             },
             |m| m.oauth(),
         );
+        // 갱신이 돌기 전에 단다 — 서버로 옮긴 도구인지 듣기 전에는 갱신하지 않는다.
+        let login_gate = std::sync::Arc::new(crate::mcp_login_move::Gate::default());
+        let held = std::sync::Arc::clone(&login_gate);
+        oauth.set_held(Box::new(move |name: &str| held.holds(name)));
+        let move_oauth = std::sync::Arc::clone(&oauth);
         crate::mcp_token_push::start(std::sync::Arc::clone(&oauth), operator_dir.join("mcp"));
         let reject_oauth = std::sync::Arc::clone(&oauth);
         let server_managed = std::sync::Arc::new(crate::turn_mcp_tokens::ServerManaged::load(
@@ -995,15 +1000,21 @@ pub fn spawn_server_link(
             Box::new(move |agent_id: &str| names.mcp_names_of(agent_id)),
         ));
         let names = std::sync::Arc::clone(&frames);
-        let _ = bridge.turn_mcp.set(std::sync::Arc::new(
-            crate::turn_mcp_tokens::TurnMcpTokens::new(
-                turn_managed,
-                Box::new(move |agent_id: &str| names.mcp_names_of(agent_id)),
-                turn_oauth,
-                operator_dir.join("mcp-servers.json"),
-                turn_claude,
-                operator_dir.join("mcp"),
-            ),
+        let turn_mcp = std::sync::Arc::new(crate::turn_mcp_tokens::TurnMcpTokens::new(
+            turn_managed,
+            Box::new(move |agent_id: &str| names.mcp_names_of(agent_id)),
+            turn_oauth,
+            operator_dir.join("mcp-servers.json"),
+            turn_claude,
+            operator_dir.join("mcp"),
+        ));
+        let _ = bridge.turn_mcp.set(std::sync::Arc::clone(&turn_mcp));
+        crate::mcp_login_move::start(crate::mcp_login_move::Mover::new(
+            login_gate,
+            move_oauth,
+            turn_mcp,
+            crate::mcp_login_move::http(to_server.clone(), base_url.clone(), token.clone()),
+            Box::new(crate::mcp_oauth::revoke_login),
         ));
         frames
     };

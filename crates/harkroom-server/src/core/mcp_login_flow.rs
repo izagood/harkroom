@@ -13,6 +13,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::time::Duration;
 use url::Url;
 
 /// 시작한 로그인을 끝낼 수 있는 시간.
@@ -230,15 +231,46 @@ async fn exchange(
         Grant::Refused => return Err(FlowError::Refused),
         Grant::Unsure => return Err(FlowError::Upstream),
     };
-    save(
-        ctx,
-        who,
-        p,
-        (&login_id, &owner_id, &client_id),
-        secret.as_ref(),
-        &issued,
-    )
-    .await
+    let row = (login_id.as_str(), owner_id.as_str(), client_id.as_str());
+    keep(ctx, who, p, row, secret.as_ref(), &issued).await
+}
+
+/// 받은 토큰을 적는다. 잠깐 안 되거나 다른 로그인과 겹치면 다시 해 보고, 그래도 안 되면 취소 목록에 넣는다 — 아무도 모르는 산 토큰을 남기지 않는다.
+async fn keep(
+    ctx: &Ctx,
+    who: &Person,
+    p: &Provider,
+    row: (&str, &str, &str),
+    secret: Option<&Token>,
+    issued: &Issued,
+) -> Result<store::Login, FlowError> {
+    let mut wait = Duration::from_millis(200);
+    let failed = loop {
+        match save(ctx, who, p, row, secret, issued).await {
+            Err(FlowError::Store(StoreError::Db(_) | StoreError::AlreadyConnected))
+                if wait < Duration::from_secs(10) => {}
+            Err(e @ FlowError::Store(_)) => break e,
+            r => return r,
+        }
+        tokio::time::sleep(wait).await;
+        wait *= 3;
+    };
+    let late = async {
+        let mut c = ctx.pool.acquire().await?;
+        revoke::queue_late(&mut c, &ctx.b, (row.0, row.1, p.key, row.2), secret, issued).await
+    };
+    if let Err(e) = late.await {
+        eprintln!("mcp login: a token could neither be stored nor queued for revoke: {e}");
+    }
+    Err(failed)
+}
+
+/// 시간이 지난 시작 줄을 지운다.
+pub async fn prune(c: &mut sqlx::PgConnection) -> Result<(), StoreError> {
+    sqlx::query("delete from mcp_login_pending where expires_at <= now()")
+        .execute(c)
+        .await?;
+    Ok(())
 }
 
 async fn save(
@@ -263,7 +295,7 @@ async fn save(
     .await?;
     if alive.is_none() {
         let late = (login_id, owner_id, p.key, client_id);
-        revoke::queue_late(&mut tx, &ctx.b, late, issued).await?;
+        revoke::queue_late(&mut tx, &ctx.b, late, secret, issued).await?;
         tx.commit().await?;
         return Err(FlowError::BadState);
     }

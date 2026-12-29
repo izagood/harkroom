@@ -1832,6 +1832,14 @@ class StringsKo implements Strings {
   @override
   String get stuckResolvedLine => '✓ 막힌 곳이 풀렸습니다';
   @override
+  String quietWorking(String? who, String span) => '⏱ ${who == null ? '' : '$who · '}$span째 작업 중 · 막힌 곳 없음';
+  @override
+  String get quietHidden => '다른 채널에서 하는 일이라 내용은 싣지 않았습니다';
+  @override
+  String get quietCi => 'PR의 CI가 도는 중';
+  @override
+  String quietLast(String ago, String text) => '마지막 진행($ago 전): $text';
+  @override
   String stuckStage(String stage, String? why) => switch ((stage, why)) {
         ('checks', _) => 'PR 체크 실패',
         ('conflict', _) => 'main 과 충돌',

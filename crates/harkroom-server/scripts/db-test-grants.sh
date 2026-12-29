@@ -51,6 +51,10 @@ OUTBOX_PRUNE_GRANTS=('delete on event_outbox')
 MEMORY_EMBED_GRANTS=('select, insert, delete on agent_memory_chunk')
 # 「또 적음」 지표 — 조각 권한 + 검수 표(`REDUP_TABLE_*`). 판 표 읽기는 pg_read_all_data 로 이미 있다.
 MEMORY_REDUP_GRANTS=('select, insert, delete on agent_memory_chunk' 'insert, delete on memory_new_nearest' 'usage on sequence memory_new_nearest_id_seq')
+# 기억 쓰기 — `mem_writes::MEMORY_WRITE_PRIVILEGES` · `mem_body::MEMORY_BODY_PRIVILEGES` · 「언제」 칸(192) · 화면의 고침이 남기는 감사.
+MEMORY_GUARD_GRANTS=('insert, delete on agent_memory'
+  'update (value, description, kind, flagged_at, flag_reason, when_hint, archived_at, updated_at, read_count, last_read_at) on agent_memory'
+  'insert, delete on agent_memory_revision' 'usage on sequence agent_memory_revision_id_seq' 'insert on audit_log')
 MEASURE_GRANTS=('insert on measure_event')
 # EC5 결정 장부 — `thread_decision::THREAD_DECISION_PRIVILEGES`.
 THREAD_DECISION_GRANTS=('select, insert, update on thread_decision')
@@ -131,6 +135,11 @@ BG_WRITE_GRANTS=(
   'update (writes) on bg_job'
   'insert on bg_job_change'
   'usage on sequence bg_job_change_id_seq'
+)
+# 정리 회차 재시도(마이그 320) — 집기·닫기·sweep·회차 쓰기 역할. 재시도 줄은 트리거가 넣으므로 bg_job INSERT 가 없다.
+BG_RETRY_GRANTS=("${BG_GRANTS[@]}" "${BG_WRITE_GRANTS[@]}"
+  'update (claimed_at, summary, tokens, duration_ms) on bg_job'
+  'update (archived_at, archived_by_run) on thread_note'
 )
 TURN_LEASE_GRANTS=(
   'insert on secret_turn_lease'
@@ -282,11 +291,13 @@ grants_for() {
     bg) echo BG_GRANTS ;;
     bg_produce) echo BG_PRODUCE_GRANTS ;;
     bg_write) echo BG_WRITE_GRANTS ;;
+    bg_retry) echo BG_RETRY_GRANTS ;;
     memory_daily) echo MEMORY_DAILY_GRANTS ;;
     outbox_prune) echo OUTBOX_PRUNE_GRANTS ;;
     message_search) echo MESSAGE_SEARCH_GRANTS ;;
     memory_embed) echo MEMORY_EMBED_GRANTS ;;
     memory_redup) echo MEMORY_REDUP_GRANTS ;;
+    memory_guard) echo MEMORY_GUARD_GRANTS ;;
     measure) echo MEASURE_GRANTS ;;
     thread_decision_db) echo THREAD_DECISION_GRANTS ;;
     disposal_db) echo THREAD_DECISION_GRANTS ;;
@@ -354,6 +365,7 @@ TESTS=(
   bg
   bg_produce
   bg_write
+  bg_retry
   memory_daily
   outbox_prune
   memory_embed
@@ -383,7 +395,7 @@ TESTS=(
   delegation_deadline
   report_ack
   ui_action
-  automation_failure
+  automation_failure automation_propose_failure
   automation_grant
   claim_seed
   startup_order
@@ -426,6 +438,7 @@ TESTS=(
   pr_link
   pr_usable
   delegation_stuck
+  failure_call
   failure_repeat
   stuck_card
   report_post
@@ -461,6 +474,7 @@ TESTS=(
   work_claim
   claim_basis
   memory_when
+  memory_guard
   memory_recall_event
   memory_set_similar
   thread_stat
@@ -527,6 +541,7 @@ TESTS=(
   exec_key_guard
   mcp_login_store
   mcp_login_flow
+  mcp_login_hand
   grant_keep
   grant_pause
   bg_round

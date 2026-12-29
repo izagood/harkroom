@@ -420,6 +420,69 @@ fn token_request_typed(
     ))
 }
 
+/// 공급자에 이 로그인의 취소를 부탁한다. 주소는 아래 표에서만 나온다. 받았으면 참, 답이 없거나 잠깐 안 되는 것이면 `None`(다시 해 본다).
+/// jira(RFC 7009)는 모르는 토큰에도 200 을 준다 — 참이어도 토큰이 죽었다고 말하지 않는다.
+pub fn revoke_login(name: &str, rec: &Map<String, Value>) -> Option<bool> {
+    let s = |k: &str| rec.get(k).and_then(Value::as_str).filter(|v| !v.is_empty());
+    let at = |prefix: &str| s("url").is_some_and(|u| u.starts_with(prefix));
+    let a = agent();
+    match name {
+        "slack" if at("https://mcp.slack.com/") => {
+            let mut r = a
+                .post("https://slack.com/api/auth.revoke")
+                .header("authorization", format!("Bearer {}", s("accessToken")?))
+                .send_empty()
+                .ok()?;
+            let status = r.status().as_u16();
+            slack_revoked(status, object(r.body_mut().read_json::<Value>().ok()))
+        }
+        "jira" if at("https://mcp.atlassian.com/") => {
+            // 하나가 안 돼도 나머지는 보낸다.
+            let mut all = Some(true);
+            for t in ["refreshToken", "accessToken"].into_iter().filter_map(s) {
+                let mut form = vec![("token", t), ("client_id", s("clientId").unwrap_or(""))];
+                if let Some(sec) = s("clientSecret") {
+                    form.push(("client_secret", sec));
+                }
+                let body: Vec<String> = form
+                    .iter()
+                    .map(|(k, v)| format!("{}={}", form_encode(k), form_encode(v)))
+                    .collect();
+                let r = a
+                    .post("https://auth.atlassian.com/oauth/revoke")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .send(body.join("&"))
+                    .ok()
+                    .and_then(|r| jira_revoked(r.status().as_u16()));
+                all = all.zip(r).map(|(a, b)| a && b);
+            }
+            all
+        }
+        _ => Some(false),
+    }
+}
+
+fn try_later(status: u16) -> bool {
+    status == 429 || status >= 500
+}
+
+fn slack_revoked(status: u16, body: Option<Map<String, Value>>) -> Option<bool> {
+    let b = body.filter(|_| !try_later(status))?;
+    if b.get("ok") == Some(&json!(true)) {
+        // `revoked:false` 는 취소하지 않았다는 답이다.
+        return Some(b.get("revoked") != Some(&json!(false)));
+    }
+    match b.get("error").and_then(Value::as_str)? {
+        "token_revoked" | "token_expired" => Some(true),
+        "ratelimited" | "internal_error" | "fatal_error" | "service_unavailable" => None,
+        _ => Some(false),
+    }
+}
+
+fn jira_revoked(status: u16) -> Option<bool> {
+    (!try_later(status)).then_some((200..300).contains(&status))
+}
+
 // ── 흐름 ─────────────────────────────────────────────────────────────────────────────────────────────
 
 enum FlowState {
@@ -450,6 +513,21 @@ pub struct McpOAuth {
     current_client_id: Option<ClientIdLookup>,
     /// 새 토큰이 생겼을 때(인증 완료) 부른다 — 이미 쓴 러너 설정에 넣는 자리(TS `deps.onToken`). serve 가 건다.
     on_token: std::sync::OnceLock<OnToken>,
+    /// 참이면 그 이름은 갱신하지 않는다 — 서버 로그인으로 옮겼거나 옮겼는지 아직 모른다(`mcp_login_move`).
+    held: std::sync::OnceLock<Held>,
+}
+
+pub type Held = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// [`McpOAuth::move_away`] 가 한 일.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Moved {
+    /// 기록이 없었다.
+    Nothing,
+    /// 취소를 보내지 못해 남겨 뒀다.
+    Kept,
+    /// 지웠다. `accepted` 는 공급자가 취소 요청을 받았는가.
+    Gone { accepted: bool },
 }
 
 /// (이름, url, access token) — 새 토큰이 저장된 뒤 부른다. 값을 로그에 찍지 않는다.
@@ -634,12 +712,51 @@ impl McpOAuth {
             last_reject_refresh: Mutex::new(HashMap::new()),
             current_client_id: None,
             on_token: std::sync::OnceLock::new(),
+            held: std::sync::OnceLock::new(),
         }
     }
 
     /// 새 토큰 통지를 단다(한 번만 — 두 번째는 무시). TS `deps.onToken`.
     pub fn set_on_token(&self, f: OnToken) {
         let _ = self.on_token.set(f);
+    }
+
+    pub fn set_held(&self, f: Held) {
+        let _ = self.held.set(f);
+    }
+
+    /// 이름마다 하나 — 갱신과 옮기기가 겹치지 않는다.
+    fn name_gate(&self, name: &str) -> Arc<Mutex<()>> {
+        self.refreshing
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(name.to_string())
+            .or_default()
+            .clone()
+    }
+
+    /// 서버 로그인으로 옮긴 이름의 로그인을 끊고 지운다. 도는 갱신을 기다린 뒤 `revoke` 로 취소를 부탁한다.
+    /// 답을 못 받았으면(`None`) 남겨 두고, `last` 면 그래도 지운다.
+    pub fn move_away(
+        &self,
+        name: &str,
+        revoke: &dyn Fn(&Map<String, Value>) -> Option<bool>,
+        last: bool,
+    ) -> Result<Moved, DaemonError> {
+        self.close_flow(name);
+        let gate = self.name_gate(name);
+        let _g = gate.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(rec) = self.record(name)? else {
+            return Ok(Moved::Nothing);
+        };
+        let answer = revoke(&rec);
+        if answer.is_none() && !last {
+            return Ok(Moved::Kept);
+        }
+        self.forget(name)?;
+        Ok(Moved::Gone {
+            accepted: answer == Some(true),
+        })
     }
 
     /// 지금 정의의 clientId 를 묻는 길을 단다(TS `deps.currentClientId`).
@@ -1015,13 +1132,7 @@ impl McpOAuth {
         rec: &Map<String, Value>,
         on_reject: bool,
     ) -> Result<Refresh, DaemonError> {
-        let gate = self
-            .refreshing
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .entry(name.to_string())
-            .or_default()
-            .clone();
+        let gate = self.name_gate(name);
         let _g = gate.lock().unwrap_or_else(|p| p.into_inner());
         // 앞선 refresh 가 이미 새 토큰을 받았으면 그것을 쓴다(TS 는 같은 약속을 돌려준다).
         match self.record(name)? {
@@ -1034,6 +1145,17 @@ impl McpOAuth {
                 return Ok(Refresh::Usable(cur));
             }
             Some(_) => {}
+        }
+        if self.held.get().is_some_and(|f| f(name)) {
+            let gone = rec
+                .get("expiresAt")
+                .and_then(Value::as_f64)
+                .is_some_and(|e| e <= now_ms());
+            return Ok(if gone {
+                Refresh::Unusable
+            } else {
+                Refresh::Usable(rec.clone())
+            });
         }
         let s = |k: &str| rec.get(k).and_then(Value::as_str);
         let Some(refresh) = s("refreshToken") else {
@@ -1315,6 +1437,42 @@ impl McpOAuth {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 잠깐 안 되는 것을 거절로 읽으면 다시 해 보지 않고 지운다.
+    #[test]
+    fn a_passing_failure_is_not_a_refusal() {
+        let slack = |st, b: Value| slack_revoked(st, object(Some(b)));
+        assert_eq!(slack(200, json!({"ok": true, "revoked": true})), Some(true));
+        assert_eq!(
+            slack(200, json!({"ok": true, "revoked": false})),
+            Some(false)
+        );
+        assert_eq!(
+            slack(200, json!({"ok": false, "error": "token_revoked"})),
+            Some(true)
+        );
+        assert_eq!(
+            slack(200, json!({"ok": false, "error": "invalid_auth"})),
+            Some(false)
+        );
+        for e in [
+            "ratelimited",
+            "internal_error",
+            "fatal_error",
+            "service_unavailable",
+        ] {
+            assert_eq!(slack(200, json!({"ok": false, "error": e})), None, "{e}");
+        }
+        for st in [429, 500, 503] {
+            assert_eq!(slack(st, json!({"ok": true})), None);
+            assert_eq!(jira_revoked(st), None);
+        }
+        assert_eq!(slack_revoked(200, None), None);
+        assert_eq!(
+            (jira_revoked(200), jira_revoked(400)),
+            (Some(true), Some(false))
+        );
+    }
 
     #[test]
     fn url_pieces() {

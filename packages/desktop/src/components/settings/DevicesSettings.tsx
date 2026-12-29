@@ -22,6 +22,7 @@ import { serviceName } from './serviceName';
 import { Button, SettingsPage } from './primitives';
 import { ChevronGlyph, ChoiceSeg, Mark, SettingBox, SettingRow, Tag } from './rows';
 import { navKey, type DevicesTab, type SectionId } from './sections';
+import { useMcpLogins } from './McpServerLogin';
 import { DeviceWaitNote } from './DeviceWaitNote';
 import { ThisDeviceRows } from './ThisDeviceRows';
 import { WorkspaceCleanupPanel, useCleanupWarnCount } from './WorkspaceCleanupSettings';
@@ -95,6 +96,7 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
 }) {
   const t = useT();
   const me = useActiveStore((s) => s.me);
+  const logins = useMcpLogins();
   // 앱 기동 때 오퍼레이터를 못 세웠거나 등록하지 못한 사유(`controller.ts::ensureOperatorAndRegister`).
   const startupIssue = useActiveStore((s) => s.operatorStartupIssue);
   const operatorsRevision = useActiveStore((s) => s.operatorsRevision);
@@ -248,6 +250,12 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
       : prev));
   };
 
+  /** 이 기기에 토큰을 줬을 수 있는 서버 로그인 — 토큰은 주인의 기기에만 간다. */
+  const loginTools = (op: OperatorView) => (op.ownerAccountId === me?.id ? (logins.view?.logins ?? []).map((l) => l.provider) : []);
+
+  /** 상태를 못 읽어 어느 도구인지 모른다 — 지우기는 막지 않고 다시 로그인할 수 있다고만 말한다. */
+  const loginsUnknown = (op: OperatorView) => op.ownerAccountId === me?.id && logins.stale && !logins.view;
+
   const hereId = local.kind === 'registered' ? local.operatorId : null;
   const here = list?.find((o) => o.id === hereId) ?? null;
   const others = list?.filter((o) => o.id !== here?.id) ?? [];
@@ -282,7 +290,7 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
       )}
       {done && done.kind !== 'kept' && (
         <p role="status" data-testid="device-registered" className="mb-3.5 text-fg">
-          <Mark kind="ok">{done.kind === 'replaced' ? t('devices.replaced', { n: done.moved }) : t('devices.registered', { name: done.name })}</Mark>
+          <Mark kind="ok">{done.kind === 'replaced' ? t('devices.replaced', { count: done.moved }) : t('devices.registered', { name: done.name })}</Mark>
         </p>
       )}
       {done?.kind === 'kept' && <ErrorBand testId="device-kept" title={t('devices.kept')} note={t('devices.keptNote')} />}
@@ -344,7 +352,7 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
           detail={(() => {
             if (!isRegistered) return t('devices.register.body');
             const n = here ? assigned(here.id)?.length : undefined;
-            return n === undefined ? t('devices.again.body') : t('devices.again.bodyCount', { n });
+            return n === undefined ? t('devices.again.body') : t('devices.again.bodyCount', { count: n });
           })()}
           detailKind="note"
           confirmLabel={t(busy ? 'devices.registering' : isRegistered ? 'devices.again' : 'devices.register')}
@@ -357,7 +365,14 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
       {removing && (
         <ConfirmDialog
           title={'op' in removing ? t('devices.remove.title', { name: operatorFullName(removing.op) }) : t('devices.lines.confirmTitle', { name: deviceLineLabel(removing.line, t) })}
-          detail={t('op' in removing ? 'devices.remove.body' : 'devices.lines.confirmBody')}
+          detail={!('op' in removing) ? t('devices.lines.confirmBody') : (
+            <span className="flex flex-col gap-2">
+              <span>{t('devices.remove.body')}</span>
+              {loginTools(removing.op).length > 0 && <span data-testid="device-remove-logins">{t('mcpLogin.deviceRemove', { tools: loginTools(removing.op).join(' · ') })}</span>}
+              {loginsUnknown(removing.op) && <span data-testid="device-remove-logins">{t('mcpLogin.deviceRemoveUnknown')}</span>}
+              {removing.op.ownerAccountId === me?.id && (logins.view || logins.stale) && <span data-testid="device-remove-own-logins">{t('mcpLogin.deviceRemoveOwn')}</span>}
+            </span>
+          )}
           detailKind="note"
           confirmLabel={t('devices.remove')}
           cancelLabel={t('devices.keep')}
@@ -502,7 +517,7 @@ function DeviceRow({ op, caps, agents, seesAll, siblings, isHere = false, lines,
             )}
           </div>
           <div className="text-meta text-fg-muted" data-testid={`device-note-${op.id}`}>
-            {agents && t(isHere ? 'devices.assignedHere' : 'devices.assigned', { n: agents.length })}
+            {agents && t(isHere ? 'devices.assignedHere' : 'devices.assigned', { count: agents.length })}
             {agents && disk && ' · '}
             {disk && (diskPlain ? diskText : (
               <span data-testid={`operator-disk-${op.id}`} data-level={disk.level}>
@@ -514,7 +529,7 @@ function DeviceRow({ op, caps, agents, seesAll, siblings, isHere = false, lines,
           {!op.online && (
             <div className="text-meta text-fg-muted" data-testid={`device-offline-${op.id}`}>
               {op.lastSeenAt && <span title={dateTimeText(op.lastSeenAt, locale)}>{t('devices.lastSeen', { at: ago(new Date(op.lastSeenAt).getTime()) })} · </span>}
-              {agents && agents.length > 0 && `${t('devices.offlineAgents', { n: agents.length })} `}
+              {agents && agents.length > 0 && `${t('devices.offlineAgents', { count: agents.length })} `}
               {t('devices.offlineNote')}
             </div>
           )}

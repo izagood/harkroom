@@ -264,6 +264,32 @@ pub(super) async fn withdraw_from_removed(
     })
 }
 
+/// 재접속 묶음의 끝 — 보낸 것(`sent`) 가운데 그 사이 이 기기에서 빠진 에이전트를 거두고, 남은 것으로 `assign.synced` 를 보낸다.
+/// [`withdraw_from_removed`] 와 같은 까닭으로 [`in_order`] 안에서 한다. 다시 읽지 못하면 둘 다 보내지 않는다(기기는 회수하지 않는다).
+pub(super) async fn finish_resync(
+    pool: &PgPool,
+    hub: &OperatorHub,
+    operator: &str,
+    mut sent: Vec<String>,
+) -> sqlx::Result<()> {
+    in_order(async {
+        let now = super::gate_shadow::still_on(pool, operator, &sent).await?;
+        sent.retain(|a| {
+            let stays = now.contains(a);
+            if !stays {
+                hub.send(operator, &super::device_allow::withdraw_frame(a));
+            }
+            stays
+        });
+        hub.send(
+            operator,
+            &json!({ "type": "assign.synced", "agentIds": sent }),
+        );
+        Ok(())
+    })
+    .await
+}
+
 /// 커밋과 그 뒷일을 한 일로 따로 띄워 기다린다 — 요청이 끊겨 이 기다림이 버려져도 시작한 일은 끝까지 간다. 일이 죽었으면 `None`.
 pub(super) async fn detached<T: Send + 'static>(
     job: impl Future<Output = T> + Send + 'static,

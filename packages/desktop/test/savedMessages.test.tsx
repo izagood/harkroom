@@ -559,7 +559,8 @@ describe('담아 둔 메시지 — Workspace 배선 (#219)', () => {
     expect(within(screen.getByTestId('saved-reader')).getByText('body of m9')).toBeTruthy();
 
     fireEvent.click(screen.getByTestId('saved-reader-open'));
-    expect(openMessage).toHaveBeenCalledWith('m9');
+    // 첫 글이어도 스레드까지 연다(`thread: true`).
+    expect(openMessage).toHaveBeenCalledWith('m9', undefined, { thread: true });
     // 읽기 칸이 본문을 쥔 채면 채널이 가려진다.
     expect(screen.queryByTestId('saved-reader')).toBeNull();
   });

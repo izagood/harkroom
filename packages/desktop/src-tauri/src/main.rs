@@ -18,6 +18,7 @@ mod external_link;
 mod fda_probe;
 mod login_item;
 mod login_path;
+mod mcp_login_callback;
 mod mcp_stdio_confirm;
 mod notification;
 #[cfg(target_os = "macos")]
@@ -959,6 +960,32 @@ async fn operator_mcp_auth(
     .await
 }
 
+/// 서버가 맡는 MCP 로그인의 돌아올 자리를 연다. 웹뷰는 도구 이름만 고르고 포트는 여기서 정한다(`mcp_login_callback.rs`).
+#[tauri::command]
+async fn mcp_login_listen(app: tauri::AppHandle, provider: String) -> Result<u16, String> {
+    // 앞 흐름이 포트를 놓기를 기다릴 수 있다 — 화면 스레드를 막지 않는다.
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<mcp_login_callback::Callbacks>().listen(&provider)
+    })
+    .await
+    .map_err(|_| "failed".to_string())?
+}
+
+/// 브라우저가 돌아오기를 기다려 코드를 준다. `state` 가 맞는 것만.
+#[tauri::command]
+async fn mcp_login_wait(app: tauri::AppHandle, port: u16, state: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<mcp_login_callback::Callbacks>().wait(port, &state, mcp_login_callback::WAIT)
+    })
+    .await
+    .map_err(|_| "failed".to_string())?
+}
+
+#[tauri::command]
+fn mcp_login_cancel(app: tauri::AppHandle, port: u16) {
+    app.state::<mcp_login_callback::Callbacks>().cancel(port);
+}
+
 #[tauri::command]
 async fn claude_account_move(
     app: tauri::AppHandle,
@@ -1184,6 +1211,7 @@ fn main() {
         .manage(attachment_save::SavedFiles::default())
         // 채널(Stable/Ludicrous)을 고르는 확인·설치. 엔드포인트는 JS 가 못 바꿔서 Rust 명령이다(`update_channel.rs`).
         .manage(update_channel::PendingUpdate::default())
+        .manage(mcp_login_callback::Callbacks::default())
         .manage(daemon_client::DaemonState::new())
         // 알림 클릭을 받는 델리게이트를 세운다(`notification::install`). **기동 때 한 번**
         // 이어야 한다 — 첫 알림을 보낼 때 세우면 그 알림의 클릭을 놓칠 수 있다.
@@ -1309,6 +1337,9 @@ fn main() {
             workspace_cleanup_act,
             workspace_cleanup_sweep,
             operator_mcp_auth,
+            mcp_login_listen,
+            mcp_login_wait,
+            mcp_login_cancel,
             operator_agent_remove,
             tray::tray_attach,
             tray::tray_update,

@@ -4,6 +4,8 @@ import { dumpEnterTrace, enterTraceSnapshot, isEnterTraceDumpShortcut } from '..
 import { copyText } from '../lib/clipboard';
 import { getController } from '../state/controller';
 import { sidebarStorage, MIN_CHANNEL_WIDTH } from '../lib/prefs';
+import { foldsChannel } from '../lib/channelFold';
+import { useElementWidth } from '../lib/useElementWidth';
 import { usePrefsStore } from '../state/prefsStore';
 import { DEFAULT_ZOOM, stepZoom } from '../lib/zoom';
 // `isMacOS`·`MAC_TRAFFIC_LIGHT_PL` 이 여기 있었다 — 좌상단은 이제 늘 레일이다(아래 주석).
@@ -89,6 +91,13 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
    */
   const myTurnOpen = useActiveStore((s) => s.myTurnOpen);
   const proposalsOpen = useActiveStore((s) => s.proposalsOpen);
+  const threadShown = !!threadRootId && !hideThread;
+  const terminalShown = !!terminalTarget && !hideTerminal && !terminalInThread(terminalTarget, threadRootId);
+  // 좁은 창에서 스레드를 열면 채널 칸만 접는다. 관제탑·저장·내 차례·변경 제안은 레일에서 **누른 것**이라 접지 않는다.
+  const [bodyRow, setBodyRow] = useState<HTMLElement | null>(null);
+  const bodyWidth = useElementWidth(bodyRow);
+  const channelFolded = foldsChannel({ rowWidth: bodyWidth, threadShown, terminalShown })
+    && railPanel !== 'agents' && railPanel !== 'saved' && !myTurnOpen && !proposalsOpen;
   const setMyTurnOpen = useCallback((open: boolean) => useActiveStore.getState().set({ myTurnOpen: open }), []);
 
   /**
@@ -441,7 +450,7 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
         <FullDiskAccessHost onDialogChange={setFdaDialogOpen} />
         {/* 로그인할 때 자동으로 시작 — 첫 등록 뒤 한 번 묻는 띠와, 승인 대기·켜지 못함일 때만 서는 주의 띠(`LoginItemHost`). */}
         <LoginItemHost fdaDialogOpen={fdaDialogOpen} onOpenSettings={onOpenSettings} />
-        <div className="relative flex flex-1 overflow-hidden">
+        <div ref={setBodyRow} className="relative flex flex-1 overflow-hidden">
           {/* 관문 카드·실패 토스트는 본문 위에 **겹쳐** 그린다(2026-10-09 A안). 전에는 헤더 아래
               흐름 안의 띠라 뜰 때마다 화면 전체가 한 줄 내려갔다. 채널 안이 아니라 여기인 이유는
               그대로다 — 채널을 못 연 실패를 보여 줄 자리가 채널 안에는 없다. */}
@@ -478,7 +487,7 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
               onOpenThread={(messageId) => {
                 // 관제탑과 같은 까닭으로 칸을 먼저 되돌린다 — 이 칸이 본문을 쥔 채면 채널이 가려진다.
                 setRailPanel('home');
-                void getController().openMessage(messageId);
+                void getController().openMessage(messageId, undefined, { thread: true });
               }}
               onOpenProfile={handleOpenProfile}
               onOpenSettings={onOpenSettings}
@@ -495,23 +504,29 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
           ) : proposalsOpen ? (
             <ProposalsPane onOpenConnection={() => onOpenSettings(PROJECTION_SECTION)} />
           ) : (
-            <ChannelPane
-              onOpenSearch={handleOpenSearch}
-              onOpenProfile={handleOpenProfile}
-              onOpenSettings={onOpenSettings}
-            />
+            /* 접어도 **내리지 않고** 줄 전체 폭으로 뒤에 둔다 — 쓰던 글과 읽던 자리가 그대로 남고, 스레드를 닫으면
+               다시 줄을 바꿀 것이 없어 자리가 밀리지 않는다. `inert` 라 접힌 동안 포커스를 받지 않는다. */
+            <div data-testid="channel-slot" inert={channelFolded} aria-hidden={channelFolded || undefined}
+              className={channelFolded ? 'invisible absolute inset-0 flex' : 'flex min-w-0 flex-1'}>
+              <ChannelPane
+                onOpenSearch={handleOpenSearch}
+                onOpenProfile={handleOpenProfile}
+                onOpenSettings={onOpenSettings}
+              />
+            </div>
           )}
-          {threadRootId && !hideThread && (
+          {threadShown && (
             <ThreadPanel
               onOpenProfile={handleOpenProfile}
               onOpenSettings={onOpenSettings}
               reserveLeft={MIN_CHANNEL_WIDTH}
+              solo={channelFolded}
             />
           )}
           {/* #141: 터미널은 스레드 패널과 **같은 자리**를 쓰고 둘이 나란히 열린다.
               채널 레이아웃 안에 심지 않는다 — `#189`(앱 안 터미널 패널이 어디서 도는가)가
               열려 있어서, 지금 심으면 그 결정이 코드로 먼저 굳는다. */}
-          {terminalTarget && !hideTerminal && !terminalInThread(terminalTarget, threadRootId) && <TerminalPanel />}
+          {terminalShown && <TerminalPanel />}
           {/* 채널 카드의 미리보기 패널(④) — 오른쪽 줄. 스레드 카드의 것은 스레드의 옆 칸이 그린다(`ThreadSide`). */}
           <ArtifactPanel place="channel" />
         </div>

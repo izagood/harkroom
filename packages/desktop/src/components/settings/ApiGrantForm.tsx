@@ -173,7 +173,7 @@ export function ApiGrantForm({ agentId, connectors, initial, existing = null, al
             : changes.map((x) => <div key={x.key} data-testid={`api-grant-change-${x.key}`}>{x.label}: <span className={x.mono ? 'font-mono' : ''}>{x.from}</span> → <span className={x.mono ? 'font-mono' : ''}>{x.to}</span></div>)}
           {/* 멈춘 부여를 고치면 다시 켜진다(서버 upsert 가 정지를 푼다) — 만료만 만지다 되살리지 않게 눈에 띄게(security 조건 3). */}
           {existing.suspendedAt && <div className="text-warning" data-testid="api-grant-resume-warning">⚠ {t('apiGrant.resumeWarn')}</div>}
-          {narrowing && delegatedCount > 0 && <div className="text-warning" data-testid="api-grant-children-warning">⚠ {t('apiGrant.childrenWarn', { n: String(delegatedCount) })}</div>}
+          {narrowing && delegatedCount > 0 && <div className="text-warning" data-testid="api-grant-children-warning">⚠ {t('apiGrant.childrenWarn', { count: delegatedCount })}</div>}
           {existing.expiresAt !== null && Date.parse(existing.expiresAt) <= Date.now() && <div data-testid="api-grant-expired">{t('apiGrant.expiredRenew')}</div>}
         </div>
       )}

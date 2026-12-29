@@ -577,3 +577,105 @@ async fn a_rejection_report_refreshes_only_the_current_token_that_device_holds()
         None
     );
 }
+
+#[tokio::test]
+async fn a_refresh_that_errors_does_not_stop_the_revoke_or_the_other_logins() {
+    let log = Log::default();
+    let Some(ctx) = setup(provider(&log, "", REVOKED)).await else {
+        return;
+    };
+    let l = connected(&ctx).await;
+    hand(&ctx, &l, 1, DEVICE).await;
+    revoke_device(&ctx, DEVICE).await;
+    // 갱신용 봉투가 열리지 않는 연결.
+    let spoil = "update mcp_login set refresh_sealed = replace(refresh_sealed, 'm1.k1.', 'm1.k0.')";
+    run(&ctx.pool, spoil).await;
+    assert!(refresh::refresh(&ctx, &l.id, 1).await.is_err());
+    assert_eq!(revoke::run_due(&ctx).await.unwrap(), 1);
+    assert_eq!(*log.lock().unwrap(), ["/api/auth.revoke A1"]);
+    // 오래 안 쓴 연결 둘 — 앞의 것이 오류여도 뒤의 것은 갱신하고, 오류 난 것은 미룬다.
+    let other = "00000000-0000-4000-8000-0000000000a9";
+    let issued = Issued {
+        access: tok("B1"),
+        access_life_sec: Some(43_200),
+        refresh: Some(tok("S1")),
+        refresh_life_sec: None,
+    };
+    let mut c = ctx.pool.acquire().await.unwrap();
+    store::connect(&mut c, &ctx.b, other, "slack", ("cid", None), &issued)
+        .await
+        .unwrap();
+    run(
+        &ctx.pool,
+        &format!(
+            "update mcp_login set refreshed_at = now() - interval '9 days'; \
+             update mcp_login set refreshed_at = now() - interval '8 days' where owner_account_id = '{other}'"
+        ),
+    )
+    .await;
+    assert_eq!(refresh::run_idle(&ctx).await.unwrap(), 1);
+    assert_eq!(refresh::run_idle(&ctx).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_login_that_cannot_be_stored_is_retried_and_the_client_secret_goes_with_the_revoke() {
+    let log = Log::default();
+    let Some(ctx) = setup(provider(&log, "", "")).await else {
+        return;
+    };
+    let s = flow::start(&ctx, &who("s1"), "slack", 3118, Some("cid"))
+        .await
+        .unwrap();
+    // 잠깐 저장이 안 된다 — 풀리면 그 토큰이 저장된다.
+    run(
+        &ctx.pool,
+        "alter table mcp_login add constraint t_no check (client_id <> 'cid')",
+    )
+    .await;
+    let pool = ctx.pool.clone();
+    let heal = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        run(&pool, "alter table mcp_login drop constraint t_no").await;
+    });
+    flow::finish(&ctx, &who("s1"), "slack", s.state, tok("CODE"))
+        .await
+        .unwrap();
+    heal.await.unwrap();
+    assert_eq!(log.lock().unwrap().len(), 1);
+
+    // jira 는 취소에 client secret 을 싣고, 끝나면 목록에서 지운다.
+    let issued = Issued {
+        access: tok("J1"),
+        access_life_sec: Some(3_600),
+        refresh: None,
+        refresh_life_sec: None,
+    };
+    let mut c = ctx.pool.acquire().await.unwrap();
+    let secret = tok("SHH");
+    store::connect(
+        &mut c,
+        &ctx.b,
+        OWNER,
+        "jira",
+        ("jc", Some(&secret)),
+        &issued,
+    )
+    .await
+    .unwrap();
+    revoke::end_login(&mut c, OWNER, "jira", "disconnect")
+        .await
+        .unwrap();
+    assert_eq!(revoke::run_due(&ctx).await.unwrap(), 1);
+    let sent = log.lock().unwrap().last().unwrap().clone();
+    assert!(
+        sent.contains("token=J1") && sent.contains("client_secret=SHH"),
+        "{sent}"
+    );
+    let left: i64 = sqlx::query_scalar(
+        "select count(*) from mcp_login_revoke where client_secret_sealed is not null",
+    )
+    .fetch_one(&ctx.pool)
+    .await
+    .unwrap();
+    assert_eq!(left, 0);
+}

@@ -1776,6 +1776,42 @@ export function readStuckCard(meta: Record<string, unknown> | null | undefined):
   };
 }
 
+/** 조용할 때 한 줄(`meta.quietLine`) — 맡긴 일이 막히지 않고 도는데 스레드가 조용하면 서버가 세운다(`core/report_post.rs`). */
+export interface QuietLine {
+  /** 도는 분. */
+  minutes: number;
+  /** 작업 채널을 못 보는 사람이 있을 수 있어 아래 칸을 뺐다. */
+  hidden: boolean;
+  /** 담당 에이전트의 계정 id. */
+  agentId?: string;
+  /** 도는 까닭 — `turn` 턴이 돈다 · `ci` PR 의 CI 가 돈다. */
+  why?: 'turn' | 'ci';
+  /** 담당의 마지막 진행 줄과 그때부터 줄이 설 때까지의 분. */
+  last?: { text: string; minutes: number };
+}
+
+/** 조용할 때 한 줄의 표지를 읽는다. 분이 없으면 `null` — 그때 화면은 서버 본문을 그린다. 가린 줄의 나머지 칸은 실려 와도 읽지 않는다. */
+export function readQuietLine(meta: Record<string, unknown> | null | undefined): QuietLine | null {
+  const q = meta?.quietLine as Record<string, unknown> | undefined;
+  if (!q || typeof q !== 'object' || !positiveInt(q.minutes)) return null;
+  if (q.hidden === true) return { minutes: q.minutes, hidden: true };
+  const last = q.last as { text?: unknown; minutes?: unknown } | undefined;
+  return {
+    minutes: q.minutes, hidden: false,
+    ...(typeof q.agentId === 'string' ? { agentId: q.agentId } : {}),
+    ...(q.why === 'turn' || q.why === 'ci' ? { why: q.why } : {}),
+    ...(last && typeof last.text === 'string' && positiveInt(last.minutes) ? { last: { text: last.text, minutes: last.minutes } } : {}),
+  };
+}
+
+/**
+ * 서버가 에이전트 이름으로 세운 알림 한 줄인가 — 조용할 때 한 줄과 「막힌 곳이 풀렸습니다」. 종류는 `progress` 지만 글쓴이가 일하는 중이라는
+ * 뜻이 아니다. 진행 묶음과 작업 로그에 넣지 않고 본문만 한 줄로 그린다.
+ */
+export function isServerLine(m: Pick<MessageRow, 'kind' | 'meta'>): boolean {
+  return m.kind === 'progress' && (!!m.meta?.quietLine || !!m.meta?.stuckResolved);
+}
+
 /** 대기 줄의 「확인함 · 새로 없음」 표시. 러너가 달고, 서버가 그 시각을 적고, 화면이 그린다 — 줄 주인이 단 것만 뜻이 있다. */
 export const WAKE_CHECKED_EMOJI = '✅';
 

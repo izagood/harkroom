@@ -396,7 +396,7 @@ pub const REGISTRY: &[Switch] = &[
 ];
 
 /// 같은 원인의 실패가 되풀이되면 자동화가 에이전트를 부르는 장치. `off` 면 그 시작 조건을 새로 저장하지 못한다(`automation_failure`).
-/// `shadow` 는 세기만([`super::failure_repeat`]), `on` 은 부르기까지다 — 부르는 코드는 뒤 PR 이 더한다. 에이전트를 저절로 부르게 되므로 등급은 카드다.
+/// `shadow` 는 세기만([`super::failure_repeat`]), `on` 은 부르기까지다([`super::failure_call`]). 에이전트를 저절로 부르게 되므로 등급은 카드다.
 pub const FAILURE_REPEAT: Switch = Switch {
     key: "HARKROOM_FAILURE_REPEAT",
     values: &["off", "shadow", "on"],
@@ -439,7 +439,8 @@ pub const STUCK_CARD: Switch = Switch {
     grade: Grade::Card,
 };
 
-/// 넘긴 에이전트가 10분 안에 알리지 않은 끝 소식을 서버가 처음 요청한 스레드에 쓴다(`report_post`). `shadow` 는 쓸 글을 세기만 한다.
+/// 넘긴 에이전트가 10분 안에 알리지 않은 끝 소식을 서버가 그 에이전트를 한 번 깨우고, 그래도 알리지 않으면 처음 요청한
+/// 스레드에 쓴다(`report_post`). 깨우기는 [`REPORT_FIELDS`] 도 켜져야 한다. `shadow` 는 쓸 글을 세기만 하고 깨우지 않는다.
 /// 사람에게 알림이 가므로 등급은 카드다.
 pub const END_NOTE: Switch = Switch {
     key: "HARKROOM_END_NOTE",

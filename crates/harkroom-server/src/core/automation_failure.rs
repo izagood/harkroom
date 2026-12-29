@@ -4,7 +4,8 @@
 //!   켜진 것처럼 서면 안 된다. 이미 저장된 줄을 끄거나 지우는 것은 막지 않는다.
 //! - 실패를 셀 채널은 **적은 것만**이고, 자동화 주인이 지금 볼 수 있는 채널이어야 한다. DM 은 받지 않는다.
 //!   채널에서 나가는 일은 저장한 뒤에도 생기므로, 세는 쪽([`super::failure_repeat`])이 그때의 권한을 다시 본다.
-//! - MCP `automation.propose` 는 이 조건을 받지 않는다(스키마가 그대로다) — 사람이 설정에서 만든다.
+//! - 에이전트는 MCP `automation.propose` 로 **제안만** 한다. 채널은 에이전트가 아니라 승인할 사람(주인)의 눈으로 보고, 승인할 때
+//!   ([`super::automation_approve`]) 다시 본다 — 제안과 승인 사이에 스위치나 권한이 바뀔 수 있다. 승인 전에는 세지도 부르지도 않는다.
 use crate::core::mcp::automation_propose::zod_trigger_order;
 use crate::core::msg_read::is_uuid;
 use crate::directory::{internal, json_err};
@@ -25,9 +26,9 @@ pub fn available() -> bool {
     super::switches::read(&super::switches::FAILURE_REPEAT) != "off"
 }
 
-/// 되풀이되면 실제로 부르나 — `on` 일 때만. `shadow` 는 세기만 한다(앱은 그렇게 적는다).
+/// 되풀이되면 실제로 부르나 — `on` 이고 부를 권한이 있을 때만. `shadow` 는 세기만 한다(앱은 그렇게 적는다).
 pub fn calls() -> bool {
-    super::switches::read(&super::switches::FAILURE_REPEAT) == "on"
+    super::failure_call::on()
 }
 
 /// 목록 응답에 싣는 두 칸.
@@ -56,34 +57,60 @@ pub(crate) fn parse(o: &Map<String, Value>) -> Option<Value> {
     Some(serde_json::json!({ "kind": "failure", "channelIds": ids }))
 }
 
-/// 저장 앞의 판정 — 통과면 `None`. 이 조건이 아닌 트리거는 늘 통과다.
-pub async fn refuse(read: &PgPool, owner: &str, trigger: &Value) -> Option<Response> {
-    if !is_failure(trigger) {
-        return None;
-    }
-    if !available() {
-        return Some(json_err(
-            StatusCode::CONFLICT,
-            "failure_trigger_off",
-            "this server does not watch for repeated failures",
-        ));
-    }
-    let ids = trigger.get("channelIds").and_then(Value::as_array)?;
-    for id in ids.iter().filter_map(Value::as_str) {
-        match sees_channel(read, owner, id).await {
-            Ok(true) => {}
-            // 없는 채널과 못 보는 채널을 가르지 않는다.
-            Ok(false) => {
-                return Some(json_err(
-                    StatusCode::FORBIDDEN,
-                    "forbidden",
-                    "a watched channel is not visible to you",
-                ));
-            }
-            Err(e) => return Some(internal(e)),
+/// 저장하지 못하는 까닭.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// 스위치가 `off` 다.
+    Off,
+    /// 없거나, DM 이거나, 주인이 지금 못 보는 채널이 있다 — 셋을 가르지 않는다.
+    Hidden,
+}
+
+impl Refusal {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Off => "failure_trigger_off",
+            Self::Hidden => "watch_channel_hidden",
         }
     }
-    None
+}
+
+/// 저장·제안·승인 앞의 판정 — 통과면 `None`. 이 조건이 아닌 트리거는 늘 통과다.
+pub async fn check(
+    read: &PgPool,
+    owner: &str,
+    trigger: &Value,
+) -> Result<Option<Refusal>, sqlx::Error> {
+    if !is_failure(trigger) {
+        return Ok(None);
+    }
+    if !available() {
+        return Ok(Some(Refusal::Off));
+    }
+    let ids = trigger.get("channelIds").and_then(Value::as_array);
+    for id in ids.into_iter().flatten().filter_map(Value::as_str) {
+        if !sees_channel(read, owner, id).await? {
+            return Ok(Some(Refusal::Hidden));
+        }
+    }
+    Ok(None)
+}
+
+/// [`check`] 의 REST 답.
+pub async fn refuse(read: &PgPool, owner: &str, trigger: &Value) -> Option<Response> {
+    let (status, message) = match check(read, owner, trigger).await {
+        Ok(None) => return None,
+        Ok(Some(r @ Refusal::Off)) => (
+            (StatusCode::CONFLICT, r.code()),
+            "this server does not watch for repeated failures",
+        ),
+        Ok(Some(r @ Refusal::Hidden)) => (
+            (StatusCode::FORBIDDEN, r.code()),
+            "a watched channel is not visible to you",
+        ),
+        Err(e) => return Some(internal(e)),
+    };
+    Some(json_err(status.0, status.1, message))
 }
 
 /// 그 사람이 지금 그 채널(DM 아님)을 볼 수 있나.

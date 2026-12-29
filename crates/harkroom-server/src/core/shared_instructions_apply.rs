@@ -309,6 +309,8 @@ pub async fn apply(
     let mut stopped = Vec::new();
     for r in rows.iter().filter(|r| r.affected) {
         let s = super::grant_keep::suspend_others(&mut *conn, &r.id, &who.me.id).await?;
+        // 이 길은 사람의 로그인 세션만 온다.
+        super::mcp_login_hand::halt(conn, &r.id, &who.me.id, true).await?;
         let fields = &["sharedInstructions"];
         suspended_audit(conn, who, &r.id, Some(revision), fields, s.n).await?;
         stopped.extend(s.ids);

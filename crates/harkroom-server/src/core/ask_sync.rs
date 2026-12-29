@@ -65,12 +65,15 @@ pub async fn wake_asker(
         .bind(reason)
         .execute(&mut *sp)
         .await?;
-        // 답이면 답한 사람을 본다 — 그 일을 시킨 사람의 답일 때만 카드를 세운 턴의 일을 잇는다. 닫힘·단계 담당은 비운다.
+        // 답이면 답한 사람을 본다 — 그 일을 시킨 사람의 답일 때만 카드를 세운 턴의 일(단계 담당이면 그 단계로 맡은 자기 일)을 잇는다. 닫힘은 비운다.
         let stamp = match origin {
             AskWake::Answered => {
                 super::wake_origin::card_answer(&mut sp, message_id, asker, actor_id).await
             }
-            AskWake::Closed | AskWake::Step => Stamp::unknown(origin.origin()),
+            AskWake::Step => {
+                super::wake_origin::step_answer(&mut sp, message_id, asker, actor_id).await
+            }
+            AskWake::Closed => Stamp::unknown(origin.origin()),
         };
         super::wake_write::along_one(&mut sp, message_id, asker, &stamp).await?;
         emit_event(

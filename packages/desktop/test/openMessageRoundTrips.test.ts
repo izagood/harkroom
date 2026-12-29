@@ -70,6 +70,20 @@ describe('openMessage 의 왕복', () => {
     expect(useAppStore.getState().messages.c2!.map((m) => m.id)).toContain('old');
     expect(useAppStore.getState().highlightedMessageId).toBe('old');
   });
+
+  // 저장한 글의 [스레드에서 열기] — 스레드의 첫 글이면 채널로만 가고 스레드는 안 열리던 것.
+  it('`thread` 를 주면 스레드의 첫 글도 그 스레드까지 연다', async () => {
+    const root = msg('root', 'c2', 5, '첫 글');
+    const { c, gate } = await loadedController(root, { cacheTarget: false });
+    gate.resolve({ messages: [], hasMore: false });
+
+    await c.openMessage('root', undefined, { thread: true });
+    expect(useAppStore.getState()).toMatchObject({ activeChannelId: 'c2', threadRootId: 'root', highlightedMessageId: 'root' });
+
+    // 링크·검색처럼 주지 않은 자리는 채널의 그 자리로만 간다.
+    await c.openMessage('root');
+    expect(useAppStore.getState()).toMatchObject({ activeChannelId: 'c2', threadRootId: null, highlightedMessageId: 'root' });
+  });
 });
 
 /**

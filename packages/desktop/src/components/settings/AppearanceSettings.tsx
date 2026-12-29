@@ -51,7 +51,7 @@ export function AppearanceSettings() {
             배율을 되돌리러 온 자리가 배율 때문에 깨져 있으면 빠져나올 길이 없다. */}
         <SettingRow label={t('appearance.zoom')} note={t('appearance.zoomHint')} noteId={zoomNote}
           below={(
-            <ChoiceSeg label={t('appearance.zoom')} describedBy={zoomNote} value={zoom} onChange={setZoom}
+            <ChoiceSeg dense label={t('appearance.zoom')} describedBy={zoomNote} value={zoom} onChange={setZoom}
               options={ZOOM_STEPS.map((step) => ({
                 value: step,
                 label: step === DEFAULT_ZOOM ? `${step}% ${t('appearance.zoomDefault')}` : `${step}%`,

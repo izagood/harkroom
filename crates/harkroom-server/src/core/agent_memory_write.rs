@@ -14,7 +14,7 @@
 use super::agent_memory_read::{access, agent_target, bad, max_param_length};
 use super::content_scan::scan_write;
 use super::mcp::mem_body::{
-    MAX_CORE, MAX_DESCRIPTION, MAX_ITEMS, MAX_VALUE, Restored, SetOutcome, delete, js_len,
+    Guard, MAX_CORE, MAX_DESCRIPTION, MAX_ITEMS, MAX_VALUE, Restored, SetOutcome, delete, js_len,
     restore_one, upsert,
 };
 use super::mcp::mem_writes::{
@@ -136,7 +136,7 @@ pub async fn remove(
     if let Err(r) = agent_target(&st.write, &id, false).await {
         return r;
     }
-    if let Err(e) = delete(&st.write, &owner(&id), None.into(), &slug, None).await {
+    if let Err(e) = delete(&st.write, &owner(&id), None.into(), &slug, Guard::Any).await {
         return internal(e);
     }
     audit(
@@ -220,7 +220,12 @@ pub async fn put(
     if slug == "core" && js_len(&b.value) > MAX_CORE {
         return unprocessable("core_too_long", &format!("core 는 {MAX_CORE}자까지다"));
     }
-    let expect = b.expect.as_ref().map(|e| e.as_deref());
+    // 판 없는 고침도 받는다(화면은 늘 판을 준다) — 밀려난 값은 이전 판에 남는다.
+    let guard = match &b.expect {
+        None => Guard::Any,
+        Some(None) => Guard::Absent,
+        Some(Some(at)) => Guard::At(at),
+    };
     let r = upsert(
         &st.write,
         &owner(&id),
@@ -229,7 +234,7 @@ pub async fn put(
         &b.value,
         b.description.as_deref(),
         b.kind.as_deref(),
-        expect,
+        guard,
         None,
         None,
     )
@@ -243,10 +248,13 @@ pub async fn put(
                     axum::http::header::CONTENT_TYPE,
                     "application/json; charset=utf-8",
                 )],
-                json!({ "error": { "code": "conflict", "updatedAt": now } }).to_string(),
+                json!({ "error": { "code": "conflict", "updatedAt": now.map(|c| c.updated_at) } })
+                    .to_string(),
             )
                 .into_response();
         }
+        // MCP 만 받는 답이다(`Guard::Missing`) — 이 길은 쓰지 않는다.
+        Ok(SetOutcome::Required(_)) => return bad("body"),
         Ok(SetOutcome::TooMany) => {
             return unprocessable("too_many", &format!("at most {MAX_ITEMS}"));
         }
