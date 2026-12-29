@@ -520,3 +520,35 @@ fn claude_every_turn_disables_builtin_plan_plugin() {
     let a = build(&o).unwrap().args;
     assert!(!a.iter().any(|x| x.contains("cc-plugin-plan")), "{a:?}");
 }
+
+/// 기기 안 자동 메모리를 끄는 스위치 — claude 를 띄우는 모든 모드·권한·첫 턴/이어받기·로그인/lane 에 있고, 다른 하네스에는 없다.
+#[test]
+fn claude_every_turn_disables_auto_memory() {
+    const NAME: &str = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
+    let lane = BTreeMap::from([("ANTHROPIC_AUTH_TOKEN".to_string(), "t".to_string())]);
+    // 러너 env 에 켜는 값이 남아 있어도 끈다.
+    let mut parent = env0();
+    parent.insert(NAME.into(), "0".into());
+    for mode in [TurnMode::Mention, TurnMode::Interactive] {
+        for permission in [Auto, Readonly] {
+            for first in [true, false] {
+                for provider_env in [None, Some(&lane)] {
+                    let mut o = TurnCommandOptions::new(ClaudeCode, mode, permission, "/op");
+                    o.session_id = Some("sid");
+                    o.is_first_turn = first;
+                    o.provider_env = provider_env;
+                    let p = build_turn_command(&o, &parent, Path::new("/h")).unwrap();
+                    assert_eq!(
+                        p.env.get(NAME).map(String::as_str),
+                        Some("1"),
+                        "{mode:?} {permission:?} first={first} lane={}",
+                        provider_env.is_some()
+                    );
+                }
+            }
+        }
+    }
+    let mut o = TurnCommandOptions::new(Codex, TurnMode::Mention, Auto, "/op");
+    o.codex_home = Some(Path::new("/codex"));
+    assert!(!build(&o).unwrap().env.contains_key(NAME));
+}
