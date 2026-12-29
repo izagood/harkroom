@@ -4,7 +4,7 @@ import type { DeviceRunner } from './deviceRunner';
 import type { AgentActivityView as VisibleTurn } from '@harkroom/shared';
 import type { AgentActivityView, AgentStateView } from './agentStates';
 import type {
-  AutomationIngressIssued, AutomationRunView, AutomationTrigger, AutomationView,
+  AutomationEditView, AutomationIngressIssued, AutomationRunView, AutomationTrigger, AutomationView,
   McpServerRow, AccountStatus, AddTeamToChannelResult, AgentConfig, AgentDefaults, AgentSessionView,
   AgentModelOptions, AgentModelPick, ThreadAgentModelView, ThreadPlanView, ThreadResultsPage, ThreadTitle,
   AgentWakeView, AgentTeamMemberRow, AgentTeamRow, AgentView, AgentAssignmentView, AccountView, MeView, OperatorView, OperatorCapabilities, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelFileRow, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, CollabProposalsView, DmView, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, LeaseRow, MentionEditSkipReason, LinkPreviewView, MessageRow, MessagePreviewsResponse, AttachmentMetaResponse, NotifyLevel, PatView, PinRow, ProjectionConfigView, ProjectionStatus, ServerHealth, ServerVersion, SavedMessageRow, ScheduledMessageView, WorkspaceSkillView } from '@harkroom/shared';
@@ -2019,11 +2019,14 @@ export class ApiClient {
   failureTrigger = false;
   /** 되풀이되면 실제로 부르는가. 거짓이면 세기만 한다. */
   failureTriggerCalls = false;
+  /** 승인을 기다리는 수정 제안. [`listAutomations`] 가 채우고, 옛 서버는 싣지 않아 비어 있다. */
+  automationEdits: AutomationEditView[] = [];
 
   async listAutomations(): Promise<AutomationView[]> {
-    const got = await this.req<{ automations: AutomationView[]; failureTrigger?: boolean; failureTriggerCalls?: boolean }>('GET', '/automations');
+    const got = await this.req<{ automations: AutomationView[]; edits?: AutomationEditView[]; failureTrigger?: boolean; failureTriggerCalls?: boolean }>('GET', '/automations');
     this.failureTrigger = got.failureTrigger === true;
     this.failureTriggerCalls = got.failureTriggerCalls === true;
+    this.automationEdits = got.edits ?? [];
     return got.automations;
   }
 
@@ -2048,6 +2051,16 @@ export class ApiClient {
   /** 에이전트 제안 승인(072). 승인하면 내 이름으로 글이 나가기 시작한다. */
   async approveAutomation(id: string): Promise<AutomationView> {
     return (await this.req<{ automation: AutomationView }>('POST', `/automations/${id}/approve`)).automation;
+  }
+
+  /** 수정 제안 승인 — 본 제안(`editId`)이 그 사이 바뀌었으면 409 `edit_changed`. */
+  async approveAutomationEdit(id: string, editId: string): Promise<AutomationView> {
+    return (await this.req<{ automation: AutomationView }>('POST', `/automations/${id}/edits/${editId}/approve`)).automation;
+  }
+
+  /** 수정 제안 거절 — 자동화는 그대로다. */
+  declineAutomationEdit(id: string, editId: string): Promise<void> {
+    return this.req('DELETE', `/automations/${id}/edits/${editId}`);
   }
 
   deleteAutomation(id: string): Promise<void> {
