@@ -60,12 +60,12 @@ pub const LINE_STATUS_PRIVILEGES: &[(&str, &str)] = &[
 pub const LINE_LIMIT_PRIVILEGES: &[(&str, &str)] = &[("exec_credential_limit", "SELECT")];
 
 /// 한 에이전트(`$1`)의 허용 줄에 선 **살아 있는** 한도 표지 — 줄 id · 까닭 · 풀리는 때(ms). 지난 표지는 읽지 않는다
-/// (단계 고르기의 읽기 [`super::cred_tier::TIER_SQL`] 와 같은 조건 `until > now()`). 허용 목록 밖 줄의 표지는 안 나온다.
+/// (단계 고르기의 읽기 [`super::cred_tier::TIER_SQL`] 와 같은 조건 `until > now()`, 옛 서버가 남긴 `key_cap` 은 뺀다). 허용 목록 밖 줄의 표지는 안 나온다.
 /// 보는 사람 조건은 여기 없다 — [`read`] 가 [`material`] 로 먼저 가린 뒤에만 부른다.
 pub const LIMITS_SQL: &str = "select lm.credential_id::text, lm.reason, \
           (extract(epoch from lm.until) * 1000)::bigint, lm.operator_id::text \
      from exec_credential_limit lm \
-    where lm.until > now() \
+    where lm.until > now() and lm.reason <> 'key_cap' \
       and exists (select 1 from agent_exec_credential a \
                    where a.agent_id = $1::uuid and a.credential_id = lm.credential_id)";
 
