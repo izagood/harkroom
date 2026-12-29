@@ -161,6 +161,25 @@ describe('threadState — 실패는 다시 움직이면 풀린다', () => {
     expect(state([fail('f1'), msg('u1', 'c1', 2, '왜 안 돼?', ME)])).toBe('stuck');
   });
 
+  // 두 줄은 실패를 낸 에이전트 이름으로 서므로 「진행」과 「같은 작성자」 두 조건에 다 걸린다.
+  it.each([['조용할 때 한 줄', { quietLine: { minutes: 40, hidden: true } }], ['막힘 풀림 줄', { stuckResolved: { cardId: 'k' } }]])(
+    '서버가 에이전트 이름으로 세운 %s은 실패·멈춤·관문을 풀지 않는다 — 에이전트가 실제로 말하면 풀린다',
+    (_, meta) => {
+      const line = msg('m2', 'c1', 2, '알림', FORGE, { kind: 'progress', threadRootId: 'root', meta });
+      const failed = (code?: string, extra: object = {}) => msg('m1', 'c1', 1, '못 끝냈다', FORGE, {
+        meta: { kind: 'failure', failure: { reason: 'x', retryable: true, ...(code ? { code } : {}), ...extra } },
+      });
+      const gate = failed('account_gate', { awaitingAccountId: ME });
+      expect(state([failed(), line])).toBe('stuck');
+      expect(state([gate, line])).toBe('my-turn');
+      expect(state([failed('slow_start'), line])).toBe('waiting');
+      expect(state([failed('canceled'), line])).toBe('stopped');
+      for (const f of [failed(), gate, failed('slow_start'), failed('canceled')]) {
+        expect(state([f, line, msg('m3', 'c1', 3, '이어서 했다', FORGE)])).toBe('done');
+      }
+    },
+  );
+
   it('다시 실패하면 다시 막힘이다', () => {
     expect(state([fail('f1'), progress('p1', FORGE), fail('f2')])).toBe('stuck');
   });

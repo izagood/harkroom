@@ -186,7 +186,8 @@ fn open_ctes(counts: bool) -> String {
        and not exists (
          select 1 from message x
           where (x.id = r.root or x.thread_root_id = r.root) and x.deleted_at is null and x.seq > r.seq
-            and (x.kind in ('progress', 'wake') or x.meta->>'kind' = 'report' or x.author_id = r.author_id))
+            and (x.kind in ('progress', 'wake') or x.meta->>'kind' = 'report' or x.author_id = r.author_id)
+            and not (x.kind = 'progress' and (x.meta ? 'quietLine' or x.meta ? 'stuckResolved')))
   ), perms as (
     select pr.id, pr.card_message_id, pr.thread_root_id, pr.channel_id, pr.agent_id, pr.kind, pr.target, pr.reason, pr.created_at
       from permission_request pr

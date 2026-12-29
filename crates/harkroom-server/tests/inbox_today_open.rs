@@ -231,6 +231,45 @@ async fn random_threads_match_the_old_query() {
     }
 }
 
+/// 서버가 에이전트 이름으로 세운 알림 줄(조용할 때 한 줄·막힘 풀림)은 막힌 줄을 내리지 않는다 — 그 에이전트가 실제로 말하면 내려간다.
+#[tokio::test]
+async fn server_lines_keep_a_failure_listed() {
+    let Some(pool) = pool().await else { return };
+    exec(&pool, PEOPLE).await;
+    exec(&pool, "
+      insert into message(id, channel_id, author_id, body, kind)
+        select ('00000000-0000-0000-0001-00000000000' || g)::uuid, '00000000-0000-0000-0000-0000000000c1',
+               '00000000-0000-0000-0000-0000000000a1', 'root', 'user' from generate_series(1, 3) g;
+      insert into message(channel_id, thread_root_id, author_id, body, kind, meta)
+        select channel_id, id, '00000000-0000-0000-0000-0000000000b1', 'f', 'user', '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\"}}'
+          from message order by id;
+      insert into inbox(account_id, message_id, reason)
+        select '00000000-0000-0000-0000-0000000000a1', id, 'mention' from message where thread_root_id is not null;
+      insert into message(channel_id, thread_root_id, author_id, body, kind, meta) values
+        ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0001-000000000001', '00000000-0000-0000-0000-0000000000b1', 'l', 'progress',
+         '{\"quietLine\":{\"minutes\":40,\"hidden\":true}}'),
+        ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0001-000000000002', '00000000-0000-0000-0000-0000000000b1', 'l', 'progress',
+         '{\"stuckResolved\":{\"cardId\":\"k\"}}'),
+        ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0001-000000000003', '00000000-0000-0000-0000-0000000000b1', 'l', 'progress', '{}');").await;
+    let blocked = async || {
+        let body = open_body(&pool, ME, true, false).await.unwrap();
+        let mut roots: Vec<String> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["kind"] == "blocked")
+            .map(|i| i["threadRootId"].as_str().unwrap()[35..].to_owned())
+            .collect();
+        roots.sort();
+        roots
+    };
+    assert_eq!(blocked().await, ["1", "2"]);
+    exec(&pool, "
+      insert into message(channel_id, thread_root_id, author_id, body, kind)
+        select channel_id, id, '00000000-0000-0000-0000-0000000000b1', 'done', 'user' from message where thread_root_id is null;").await;
+    assert!(blocked().await.is_empty());
+}
+
 /// 화면이 스레드를 열지 않고 그릴 값 — 제목·추천·실패 표지·부를 수 있나·막힌 부름·권한 카드.
 #[tokio::test]
 async fn items_carry_the_values_the_list_draws() {
