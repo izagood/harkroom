@@ -71,11 +71,16 @@ impl TurnError for Err {
             },
             Err::Credential => TurnEnd::Other {
                 err_text: "credential".into(),
+                rate_limited: false,
             },
             Err::Waiting => TurnEnd::Other {
                 err_text: "waiting".into(),
+                rate_limited: false,
             },
-            Err::Other(t) => TurnEnd::Other { err_text: t.into() },
+            Err::Other(t) => TurnEnd::Other {
+                err_text: t.into(),
+                rate_limited: false,
+            },
         }
     }
 }
@@ -145,6 +150,9 @@ impl SettleDeps for Fake {
     fn fail(&mut self, notice: &FailNotice) -> Result<(), String> {
         self.order.push("fail");
         self.fails.push(notice.clone());
+        Ok(())
+    }
+    fn waiting(&mut self, _body: &FailBody) -> Result<(), String> {
         Ok(())
     }
     fn mark_read(&mut self, ids: &[i64]) -> Result<(), String> {

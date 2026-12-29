@@ -33,6 +33,7 @@
 // `…/permission-requests/:p/work`(어느 일에 더하는 카드인지)도 같다 — 새 서버가 표지를 단 카드에서만 묻고, 실패하면 이름과 더하기 버튼을 그리지 않는다(`mandateLineCard.test.tsx`).
 // `/exec/keys…` 여섯(한곳에서 다루는 API 키)도 같다 — 읽기가 404 면 에이전트를 골라 넣는 옛 길로 물러나고, 나머지는 읽기가 답한 뒤에만 부른다(`execKeysSection.test.tsx`).
 // `…/agents/:p/devices`(그 키를 쓸 기기 고르기)도 같다 — 줄 상태가 `keyDevices` 를 실을 때만 버튼이 선다(`keyDevicesForm.test.tsx`). `0.5.999` 의 뜻은 아래와 같다.
+// `PUT /exec/keys/:p/models`(등록하며 받은 모델 목록 적기)도 같다 — 404 면 `false` 로 물러나고 목록은 다음 턴에 온다(`keyModelsFetch.test.ts`). `0.5.999` 의 뜻도 아래와 같다.
 // `PUT /inbox/today/seen`(「내 차례」 카드별 봤음)도 같다 — 새로 온 카드가 화면에 머물 때만 부르고, 옛 서버의 400·404 면 그 세션은 다시 보내지 않는다(`myTurn.test.tsx`).
 // `…/use-grants` 다섯(사용 허용)도 같다 — 읽기가 404 면 옛 「누가 부를 수 있나」로 서고, 나머지는 읽은 뒤에만 부른다(`useGrants.test.tsx`).
 // `DELETE …/grants/by-id/:p` 는 새 서버만 싣는 칸(`principal`·`hidden`)이 있는 줄에서만 부른다. 여섯의 `0.5.999` 는 아직 서버에 없다는 뜻이다 —

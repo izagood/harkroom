@@ -153,7 +153,7 @@ pub fn attempt_outcome(
         }
         Attempted::SetupFailed { step, code } => {
             let message = match setup_failure_end(step, &code) {
-                TurnEnd::Other { err_text } => err_text,
+                TurnEnd::Other { err_text, .. } => err_text,
                 _ => format!("API 키 연결을 준비하지 못했다({code})"),
             };
             Err(AttemptError {

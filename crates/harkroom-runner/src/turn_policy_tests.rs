@@ -231,6 +231,53 @@ fn thread_model_rejected_needs_both_facts() {
     assert!(matches!(e.into_turn_end(), TurnEnd::Other { .. }));
 }
 
+/// 스레드에서 고른 모델이어도 429 글의 `model` 낱말은 모델 거절이 아니다 — 같은 모델로 기다렸다 다시 한다. 진짜 거절은 그대로다.
+#[test]
+fn a_429_on_a_thread_model_waits_instead_of_blaming_the_model() {
+    let end = |s: &str| {
+        let mut e = err(Some(s));
+        e.marks.thread_model = Some(thread_model());
+        e.into_turn_end()
+    };
+    for s in [
+        "API Error: Request rejected (429) · RPM limit reached for model example-model",
+        r#"API Error: 429 {"error":{"type":"rate_limit_error","message":"model example-model is busy"}}"#,
+        "429 Too Many Requests: model example-model",
+        "rate limit reached for model example-model with reasoning effort max",
+    ] {
+        assert!(
+            matches!(
+                end(s),
+                TurnEnd::Other {
+                    rate_limited: true,
+                    ..
+                }
+            ),
+            "{s}"
+        );
+    }
+    assert!(matches!(
+        end(r#"API Error: 503 {"error":{"message":"no channel for model example-model"}}"#),
+        TurnEnd::Other {
+            rate_limited: false,
+            ..
+        }
+    ));
+    for s in [
+        r#"API Error: 404 {"error":{"type":"not_found_error","message":"model: example-model"}}"#,
+        "There's an issue with the selected model (example-model). It may not exist or you may not have access to it.",
+        "API Error: 400 invalid model: example-429",
+        "API Error: 400 reasoning effort max is not supported",
+    ] {
+        assert!(matches!(end(s), TurnEnd::ThreadModelRejected { .. }), "{s}");
+    }
+    // 구독 사용량 한도는 429 기다림이 아니라 한도다.
+    assert!(matches!(
+        end("You've hit your session limit · resets 3pm (Asia/Seoul)"),
+        TurnEnd::Quota { .. }
+    ));
+}
+
 #[test]
 fn stall_folds_with_screen() {
     let mut e = err(None);
@@ -585,4 +632,15 @@ fn a_relay_cap_wins_over_the_account_refusal_code() {
             .account_failure()
             .is_none()
     );
+}
+
+/// 모델 회사의 429 — claude 가 안에서 재시도를 다 쓰고 남기는 줄(실측)은 기다렸다 다시 띄우는 실패다. 한도·로그인·모델 문제로 읽지
+/// 않으니 계정·연결·모델을 바꾸지 않는다.
+#[test]
+fn a_model_429_is_retried_on_the_same_account_and_model() {
+    let line = "API Error: Request rejected (429) · RPM limit reached";
+    let e = err(Some(line));
+    assert!(e.account_failure().is_none());
+    assert_eq!(e.attempt_end(), AttemptEnd::OtherErr);
+    assert!(matches!(e.into_turn_end(), TurnEnd::Other { .. }));
 }
