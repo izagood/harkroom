@@ -67,6 +67,11 @@ impl T {
             .one("insert into team_delegation(message_id, lead_account_id, channel_id, thread_root_id, deadline_at) \
                  values ($1::uuid, $2::uuid, $3::uuid, $1::uuid, now() + interval '1 hour') returning id::text", &[&msg, &t.other, &channel])
             .await;
+        t.run(
+            "insert into report_duty(delegation_id) values ($1::uuid)",
+            &[&d],
+        )
+        .await;
         for (n, scope) in [(7, "repo:o/r"), (8, "repo:o/none")] {
             sqlx::query("insert into delegation_pr(delegation_id, agent_account_id, requester_account_id, scope, number, branch, head_sha, state, ended_at) \
                          values ($1::uuid, $2::uuid, $3::uuid, $4, $5, 'feat/x', repeat('a', 40), 'merged', now())")
@@ -175,6 +180,8 @@ async fn usable_only_when_every_place_has_the_merge() {
     )
     .await;
     assert_eq!(t.states().await, (s("usable"), s("waiting"), false));
+    let none = "select count(*)::text from report_news";
+    assert_eq!(t.one(none, &[]).await, "0", "한 곳만 되면 소식이 없다");
     // 다음 확인이 실패해도 된 것은 남고, 릴리스는 모름이다.
     t.say(&id, Answer::default()).await;
     assert_eq!(t.states().await, (s("usable"), s("unknown"), false));
@@ -198,6 +205,8 @@ async fn usable_only_when_every_place_has_the_merge() {
         t.row().await,
         (s("usable"), s("usable"), Some(sha('c')), s("v2"), true)
     );
+    let news = "select string_agg(kind || ' ' || subject, ',') from report_news";
+    assert_eq!(t.one(news, &[]).await, "pr_usable o/r#7");
     t.run("update pr_usable set polled_at = null", &[]).await;
     assert!(due(&t.pool, &t.bot).await.is_empty(), "끝난 것은 안 묻는다");
 }

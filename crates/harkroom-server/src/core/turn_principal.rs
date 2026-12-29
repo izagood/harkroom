@@ -258,7 +258,13 @@ pub async fn filter_work_facts(
     side: &Side,
     mut facts: Value,
 ) -> Option<Value> {
-    const BY_MESSAGE: &[&str] = &["delegatedIn", "delegatedOut", "cards", "wakes"];
+    const BY_MESSAGE: &[&str] = &[
+        "delegatedIn",
+        "delegatedOut",
+        "cards",
+        "wakes",
+        "untoldNews",
+    ];
     if !side.splits() {
         return Some(facts);
     }

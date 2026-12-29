@@ -176,6 +176,8 @@ pub const TOOLS: &[ToolSpec] = &[
     // C7b — 스레드 이어 가기: 이 스레드의 앞 스레드를 한 번 적는다.
     t("thread.continue", W, false),
     t("switch.trial", W, false),
+    // 이미 올린 글에 소식 번호를 붙인다. 스위치 `HARKROOM_REPORT_FIELDS` 가 켜졌을 때만 목록에 실리고 답한다([`crate::core::untold_news`]).
+    t("news.told", W, false),
 ];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {

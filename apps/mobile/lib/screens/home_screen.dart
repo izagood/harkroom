@@ -35,7 +35,7 @@ class _HomeScreenState extends State<HomeScreen> {
   /// 다른 커뮤니티의 수를 받는 시계(D5). 홈이 떠 있는 동안만 돈다.
   Timer? _others;
 
-  /// 일하는 에이전트 수를 맞추는 느린 확인. 평소에는 신호([AppState.threadTurnsChanged])가 먼저 알린다.
+  /// 돌고 있는 일의 수를 맞추는 느린 확인. 평소에는 신호([AppState.threadTurnsChanged])가 먼저 알린다.
   static const _workingPoll = Duration(seconds: 30);
 
   /// 줄지어 오는 신호를 한 번의 읽기로 묶는 창.
@@ -194,8 +194,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       TabItem(key: const Key('tab-home'), icon: Icons.home_outlined, selectedIcon: Icons.home, label: t.tabHome),
                       TabItem(key: const Key('tab-dms'), icon: Icons.mail_outline, selectedIcon: Icons.mail, label: t.tabDms, badge: dmUnread),
                       TabItem(key: const Key('tab-agents'), icon: Icons.smart_toy_outlined, selectedIcon: Icons.smart_toy, label: t.tabAgents,
-                          working: WorkingChip(count: app.workingAgentCount, unknown: app.workingAgentsUnknown),
-                          semanticsLabel: switch (app.workingAgentCount) {
+                          working: WorkingChip(count: app.workingTaskCount, unknown: app.workingAgentsUnknown),
+                          semanticsLabel: switch (app.workingTaskCount) {
                             final int n => t.tabAgentsWorking(n),
                             null => app.workingAgentsUnknown ? t.tabAgentsUnknown : null,
                           }),
@@ -223,7 +223,7 @@ class TabItem {
   final String label;
   final int badge;
 
-  /// 아이콘 옆에 늘 서는 것(일하는 에이전트 수). 안 읽음 배지와 자리·모양·색이 모두 다르다.
+  /// 아이콘 옆에 늘 서는 것(돌고 있는 일의 수). 안 읽음 배지와 자리·모양·색이 모두 다르다.
   final Widget? working;
 
   /// 화면 읽기 이름. 없으면 [label].
@@ -451,7 +451,7 @@ class AgentsScreen extends StatelessWidget {
             head(
               [
                 t.agentsRunning,
-                if (app.workingAgentCount case final int n when n > 0) t.agentsRunningCount(n, app.agentActivity.length),
+                if (app.workingTaskCount case final int n when n > 0) t.agentsRunningCount(app.workingAgentCount ?? 0, n),
               ].join(' · '),
               'agents-running',
             ),

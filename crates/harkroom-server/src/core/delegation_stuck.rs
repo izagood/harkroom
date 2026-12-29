@@ -96,6 +96,10 @@ macro_rules! owner_sql {
     };
 }
 
+/// 두 주 안에 머지된 PR 들의 주인 위임.
+pub(crate) const MERGED_OWNER_SQL: &str =
+    owner_sql!("p.state = 'merged' and p.ended_at > now() - interval '14 days'");
+
 /// 자리를 연다 — `$1` 위임, `$2` 자리, `$3` 단계, `$4` 까닭. 이미 열려 있으면 시계는 그대로 두고 위임과 까닭만 맞춘다. 풀린 지 30분
 /// 안이면 앞 줄을 잇는다(풀려 있던 시간은 빼고 잰다). 담당의 자리는 이 위임보다 먼저 끝난 같은 스레드·같은 담당의 위임 것도 잇는다.
 const OPEN_SQL: &str = "with again as ( \

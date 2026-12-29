@@ -1146,6 +1146,13 @@ class ElsewhereWork {
   /// 못 보는 채널에 안 끝난 일이 있다. 무엇인지는 서버가 싣지 않는다.
   final bool hidden;
 
+  /// 첫 글의 상태 칸이 말할 상태 하나 — 줄의 차례와 같다. 남은 일이 없으면 null.
+  ElsewhereState? get state {
+    if (lines.any((l) => l.blocked)) return ElsewhereState.stuck;
+    if (lines.any((l) => l.kind == 'turn')) return ElsewhereState.working;
+    return lines.isNotEmpty || hidden ? ElsewhereState.waiting : null;
+  }
+
   static const _kinds = {'agent', 'checks', 'queue', 'merge', 'deploy', 'release'};
 
   static ElsewhereWork fromJson(Map<String, Object?> j) {
