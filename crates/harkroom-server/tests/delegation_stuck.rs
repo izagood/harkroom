@@ -1,7 +1,7 @@
 //! 막힘·오래 걸림·기다림 기록(310, `core/delegation_stuck.rs`)을 실제 스키마에서 본다: 다시 돌림과 새 커밋에 시계가 안 돌아감 · 실패 없이 오래 도는 CI ·
 //! 풀림과 다시 막힘 · 같은 자리는 한 줄 · 담당의 멈춤 · 검토의 막음 · 브랜치가 안 맞는 위임 · 하루 카드 수 조회문 · 꺼짐과 실패.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
-use harkroom_server::core::delegation_stuck::{self, sweep};
+use harkroom_server::core::delegation_stuck::{self, ItemRow, sweep};
 use harkroom_server::core::pr_link;
 use harkroom_server::core::pr_watch_status::{Check, Status};
 use sqlx::{AssertSqlSafe, PgPool};
@@ -470,24 +470,12 @@ async fn two_jobs_of_one_agent_in_a_thread_have_their_own_clocks() {
     );
 }
 
-type Row = (
-    String,
-    String,
-    bool,
-    bool,
-    bool,
-    bool,
-    bool,
-    bool,
-    bool,
-    bool,
-);
 /// (칸 이름, 그 칸의 값)
-type Column = (&'static str, fn(&Row) -> bool);
+type Column = (&'static str, fn(&ItemRow) -> bool);
 
-/// 열린 카드를 스레드마다 한 번만 찾는 지금 문장은, 위임·담당마다 다시 찾던 앞 문장과 같은 줄을 같은 차례로 낸다.
+/// 나눠 읽는 지금 길은, 한 문장으로 위임·담당마다 다시 찾던 앞 문장과 같은 줄을 같은 차례로 낸다.
 #[tokio::test]
-async fn reading_each_thread_once_finds_the_same_rows() {
+async fn reading_in_parts_finds_the_same_rows() {
     let Some(t) = T::new("on").await else { return };
     let mut tx = t.pool.begin().await.unwrap();
     sqlx::raw_sql(include_str!("delegation_stuck_items/mixed.sql"))
@@ -495,14 +483,11 @@ async fn reading_each_thread_once_finds_the_same_rows() {
         .await
         .unwrap();
     // 두 문장이 같은 트랜잭션(같은 now())에서 같은 표를 본다.
-    let before: Vec<Row> = sqlx::query_as(include_str!("delegation_stuck_items/before.sql"))
+    let before: Vec<ItemRow> = sqlx::query_as(include_str!("delegation_stuck_items/before.sql"))
         .fetch_all(&mut *tx)
         .await
         .unwrap();
-    let now: Vec<Row> = sqlx::query_as(delegation_stuck::ITEMS_SQL)
-        .fetch_all(&mut *tx)
-        .await
-        .unwrap();
+    let now = delegation_stuck::items(&mut tx).await.unwrap();
     assert!(before.len() > 100, "{}", before.len());
     let columns: [Column; 8] = [
         ("open", |r| r.2),
@@ -522,28 +507,35 @@ async fn reading_each_thread_once_finds_the_same_rows() {
     assert_eq!(before, now);
 }
 
-/// 훑기는 JIT 을 끄고 읽고, 그 설정은 연결에 남지 않는다.
+/// 나눠 읽는 사이에 카드가 답을 받고 의무가 끝나도, 한 번의 훑기는 처음 본 시점의 값만 본다.
 #[tokio::test]
-async fn the_sweep_reads_without_jit_and_leaves_the_connection_alone() {
+async fn one_sweep_reads_one_moment() {
     let Some(t) = T::new("on").await else { return };
-    let jit = "select current_setting('jit')";
-    let one = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect_with((*t.pool.connect_options()).clone())
+    let (root, d) = t.call().await;
+    let card = t.post(Some(&root), &t.bot, r#"{"ask":{}}"#).await;
+    let mut tx = t
+        .pool
+        .begin_with(delegation_stuck::LOAD_BEGIN)
         .await
         .unwrap();
-    sqlx::query("set jit = on").execute(&one).await.unwrap();
-    let mut tx = one.begin().await.unwrap();
-    sqlx::query(delegation_stuck::LOAD_SETUP)
-        .execute(&mut *tx)
+    let first = delegation_stuck::items(&mut tx).await.unwrap();
+    assert_eq!(first.len(), 1);
+    assert!(first[0].2 && first[0].9, "{first:?}");
+    t.run(
+        "update message set meta = '{\"ask\":{\"answeredWith\":\"x\"}}' where id = $1::uuid",
+        &[&card],
+    )
+    .await;
+    let after = delegation_stuck::items(&mut t.pool.acquire().await.unwrap())
         .await
         .unwrap();
-    let inside: String = sqlx::query_scalar(jit).fetch_one(&mut *tx).await.unwrap();
-    tx.commit().await.unwrap();
-    assert_eq!(inside, "off");
-    sweep(&one).await.unwrap();
-    let after: String = sqlx::query_scalar(jit).fetch_one(&one).await.unwrap();
-    assert_eq!(after, "on");
+    assert!(after[0].2 && !after[0].9, "{after:?}");
+    t.run(
+        "update team_delegation_item set outcome = 'reported', closed_at = now() where delegation_id = $1::uuid",
+        &[&d],
+    )
+    .await;
+    assert_eq!(delegation_stuck::items(&mut tx).await.unwrap(), first);
 }
 
 /// 꺼져 있으면 아무것도 적지 않고, 표가 없어도 PR 기록은 그대로 된다.
