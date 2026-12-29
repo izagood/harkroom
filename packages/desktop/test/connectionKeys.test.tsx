@@ -285,6 +285,8 @@ describe('넣은 키 고치기', () => {
   const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
   const save = () => screen.getByTestId('key-edit-save') as HTMLButtonElement;
   const [URL_, MODEL, ENV, KEY] = ['주소', '모델 (선택)', '추가 설정 (선택)', '새 키 (선택)'];
+  /** 키를 꼭 넣어야 할 때의 라벨. */
+  const KEY_NEEDED = '새 키';
 
   it('지금 값이 채워진 채 열리고, 바뀐 칸만 보낸다 — 키를 비우면 키는 보내지 않는다', async () => {
     const api = await open();
@@ -315,7 +317,9 @@ describe('넣은 키 고치기', () => {
     type(ENV, 'MAX_THINKING_TOKENS=••••••');
     expect(screen.getByTestId('key-edit-k1').textContent).toContain('주소를 바꾸려면 그 주소에서 쓸 키를');
     expect(save().disabled).toBe(true);
-    type(KEY, VALUE);
+    type(KEY_NEEDED, VALUE);
+    expect(val(KEY_NEEDED)).toBe(VALUE);
+    expect(screen.getByTestId('key-edit-k1').textContent).not.toContain('비워 두면 지금 키');
     fireEvent.click(save());
     await waitFor(() => expect(api.editExecKey).toHaveBeenCalledWith('k1', { baseUrl: 'https://new.example.com', env: { MAX_THINKING_TOKENS: null }, value: VALUE }));
   });
@@ -325,8 +329,33 @@ describe('넣은 키 고치기', () => {
     type(ENV, 'MAX_THINKING_TOKENS=••••••\nMY_SETTING=new');
     expect(screen.getByTestId('key-edit-k1').textContent).toContain('MY_SETTING 값을 적으려면 키도');
     expect(save().disabled).toBe(true);
-    type(KEY, VALUE);
+    type(KEY_NEEDED, VALUE);
+    expect(val(KEY_NEEDED)).toBe(VALUE);
     expect(save().disabled).toBe(false);
+  });
+
+  it.each([['뒤에 이어 적기', '••••••16000'], ['점 하나 지우기', '•••••'], ['점 하나 더하기', '•••••••'], ['앞에 적기', '16000••••••']])('가려진 값을 일부만 고치면 저장을 막는다: %s', async (_, bad) => {
+    const api = await open();
+    type(ENV, `MAX_THINKING_TOKENS=${bad}\nMY_SETTING=••••••`);
+    expect(screen.getByTestId('key-edit-k1').textContent).toContain('✗ MAX_THINKING_TOKENS — 가려진 점을 모두 지우고');
+    expect(screen.getByLabelText(ENV).getAttribute('aria-invalid')).toBe('true');
+    expect(save().disabled).toBe(true);
+    fireEvent.submit(screen.getByTestId('key-edit-k1'));
+    expect(api.editExecKey).not.toHaveBeenCalled();
+    type(ENV, 'MAX_THINKING_TOKENS=16000\nMY_SETTING=••••••');
+    fireEvent.click(save());
+    await waitFor(() => expect(api.editExecKey).toHaveBeenCalledWith('k1', { env: { MAX_THINKING_TOKENS: '16000', MY_SETTING: null } }));
+  });
+
+  it('주소를 바꿔 값을 이어 쓸 수 없으면 「그대로 두면 지금 값을 쓴다」고 말하지 않는다', async () => {
+    await open();
+    const text = () => screen.getByTestId('key-edit-k1').textContent;
+    expect(text()).toContain('그대로 두면 지금 값을 쓴다');
+    type(URL_, 'https://new.example.com');
+    expect(text()).toContain('이 값은 이어 쓰지 않는다');
+    expect(text()).not.toContain('그대로 두면 지금 값을 쓴다');
+    type(ENV, 'MAX_THINKING_TOKENS=••••••\nMY_SETTING=new');
+    expect(text()).toContain('그대로 두면 지금 값을 쓴다');
   });
 
   it.each(['has space', 'two\tparts'])('키에 빈칸이 있으면 보내기 전에 말한다: %j', async (bad) => {

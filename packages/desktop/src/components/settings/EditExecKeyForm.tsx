@@ -4,7 +4,8 @@
  * - 열 때 서버에서 지금 설정을 읽어 채운다(`GET /exec/keys/{id}/settings`). 그 길이 없는 서버(null)에서는 키만 바꾼다(`replaceOnly`).
  * - 키는 다시 보여 주지 않는다. 비워 두면 지금 키 그대로다. 주소를 바꾸거나 [`KEYLESS_ENV`] 밖의 추가 설정을 적을 때만 키를 다시
  *   넣어야 한다. 주소를 바꿀 때 그 밖의 추가 설정은 값도 새로 적는다(서버도 같은 것을 거절한다).
- * - 추가 설정은 이름만 온다. 값 자리에 [`ENV_MASK`] 를 적어 두고, 그대로 두면 저장된 값을 쓴다(`null` 로 보낸다).
+ * - 추가 설정은 이름만 온다. 값 자리에 [`ENV_MASK`] 를 적어 두고, 그대로 두면 저장된 값을 쓴다(`null` 로 보낸다). 가려진 점이
+ *   일부만 남은 값은 막는다 — 보내면 점까지 값으로 저장되고, 값을 다시 볼 수 없어 알아채지 못한다.
  * - 실패하면 적은 것을 지우지 않는다. 키도 가려진 칸에 남아 고친 칸만 다시 보내면 된다. 닫으면 사라진다.
  */
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
@@ -20,6 +21,7 @@ import { RowNote } from './rows';
 
 /** 저장된 추가 설정 값의 자리 — 값은 서버가 주지 않는다. */
 export const ENV_MASK = '••••••';
+const MASK_DOT = '•';
 
 type Loaded = { kind: 'loading' } | { kind: 'error' } | { kind: 'ready'; now: ExecKeySettings | null };
 
@@ -68,6 +70,7 @@ export function EditExecKeyForm({ credentialId, title, replaceOnly, onClose, onS
   const stored = now?.envNames ?? [];
   // 가려진 값은 저장된 이름에서만 뜻이 있다 — 이름을 바꾸면 값을 새로 적어야 한다.
   const orphan = Object.keys(typed).find((n) => typed[n] === ENV_MASK && !stored.includes(n));
+  const partial = Object.keys(typed).find((n) => typed[n] !== ENV_MASK && typed[n]!.includes(MASK_DOT));
   const env = Object.fromEntries(Object.entries(typed).map(([n, v]) => [n, v === ENV_MASK ? null : v]));
   const envChanged = Object.keys(env).length !== stored.length || Object.values(env).some((v) => v !== null);
   const urlChanged = custom && baseUrl.trim() !== now.baseUrl;
@@ -77,8 +80,10 @@ export function EditExecKeyForm({ credentialId, title, replaceOnly, onClose, onS
   const free = (n: string) => !KEYLESS_ENV.includes(n);
   const stale = urlChanged ? Object.keys(env).find((n) => env[n] === null && free(n)) : undefined;
   const envNeedsKey = Object.keys(env).find((n) => env[n] !== null && free(n));
-  const envBad = problems.length > 0 || orphan !== undefined || stale !== undefined;
+  const envBad = problems.length > 0 || partial !== undefined || orphan !== undefined || stale !== undefined;
   const keyBad = !keyValueOk(value);
+  // 라벨은 키를 적은 뒤에도 그대로 둔다 — 적는 순간 「선택」으로 돌아가면 지워도 되는 줄 안다.
+  const keyNeeded = urlChanged || envNeedsKey !== undefined;
   const keyMissing = ((urlChanged && !urlBad) || (envNeedsKey !== undefined && !envBad)) && value.trim() === '';
   const keyMissingText = urlChanged || envNeedsKey === undefined ? t('execKey.edit.keyMissing') : t('execKey.edit.keyForEnv', { name: envNeedsKey });
   const changed = urlChanged || modelChanged || (custom && envChanged) || value.trim() !== '';
@@ -154,18 +159,19 @@ export function EditExecKeyForm({ credentialId, title, replaceOnly, onClose, onS
                 <label htmlFor={id('env')} className={label}>{t('execKey.custom.env')}</label>
                 <textarea id={id('env')} rows={Math.min(8, Math.max(3, stored.length + 1))} className={`mt-1 font-mono ${field}`} value={envText} disabled={busy} placeholder={t('aiKeys.envPlaceholder')} spellCheck={false}
                   aria-invalid={envBad} aria-describedby={id('env-note')} onChange={(e) => setEnvText(e.target.value)} />
-                {orphan !== undefined && <p className={note(true)}><BadMark />{t('execKey.edit.envMasked', { name: orphan })}</p>}
-                {orphan === undefined && stale !== undefined && <p className={note(true)}><BadMark />{t('execKey.edit.envStale', { name: stale })}</p>}
-                <EnvNote id={id('env-note')} problems={problems} hint={t(stored.length > 0 ? 'execKey.edit.envNote' : 'aiKeys.envNote')} hintClass="text-fg-muted" />
+                {partial !== undefined && <p className={note(true)}><BadMark />{t('execKey.edit.envPartial', { name: partial })}</p>}
+                {partial === undefined && orphan !== undefined && <p className={note(true)}><BadMark />{t('execKey.edit.envMasked', { name: orphan })}</p>}
+                {partial === undefined && orphan === undefined && stale !== undefined && <p className={note(true)}><BadMark />{t('execKey.edit.envStale', { name: stale })}</p>}
+                <EnvNote id={id('env-note')} problems={problems} hint={t(stored.length > 0 && stale === undefined ? 'execKey.edit.envNote' : 'aiKeys.envNote')} hintClass="text-fg-muted" />
               </div>
             </>
           )}
           <div>
-            <label htmlFor={id('value')} className={label}>{t(now ? 'execKey.edit.key' : 'execKey.replace.label')}</label>
+            <label htmlFor={id('value')} className={label}>{t(now ? (keyNeeded ? 'execKey.edit.keyNew' : 'execKey.edit.key') : 'execKey.replace.label')}</label>
             <KeyInput id={id('value')} value={value} onChange={setValue} disabled={busy} invalid={keyBad || keyMissing} describedBy={id('value-note')} />
             <p id={id('value-note')} className={note(keyBad || keyMissing)}>
               {(keyBad || keyMissing) && <BadMark />}
-              {keyBad ? t('execKey.keyBad') : keyMissing ? keyMissingText : t(now ? 'execKey.edit.keyNote' : 'aiKeys.replace.note')}
+              {keyBad ? t('execKey.keyBad') : keyNeeded ? keyMissingText : t(now ? 'execKey.edit.keyNote' : 'aiKeys.replace.note')}
             </p>
           </div>
           <p className="break-keep text-meta text-fg-muted">{t('execKey.edit.applies')}</p>
