@@ -920,6 +920,27 @@ async fn main() {
         }
         None => false,
     };
+    // 회사/개인 표시 바꾸기(`PUT /exec/credentials/{id}/account-side`, 323) — 그 칸의 UPDATE 가 있을 때만. 없어도 나머지 자격 길은 돈다.
+    let account_side = match &exec_credential {
+        Some(w) => {
+            let needed = harkroom_server::core::account_side::PRIVILEGES;
+            match write::missing_in(w, needed, &[]).await {
+                Ok(m) if m.is_empty() => true,
+                Ok(m) => {
+                    eprintln!("front: account side off — missing privileges {m:?}");
+                    false
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: account side off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    );
+                    false
+                }
+            }
+        }
+        None => false,
+    };
     // 서버가 맡는 MCP 로그인(`HARKROOM_MCP_LOGIN=on`, 기본 꺼짐). 권한·키링이 다 있을 때만.
     let mcp_login =
         harkroom_server::core::mcp_login_routes::load(state.write.as_ref(), &state.trust).await;
@@ -5688,6 +5709,7 @@ async fn main() {
                 state.cors.clone(),
                 exec_credential_rename,
                 exec_line_status,
+                account_side,
             );
             core_routes.router = core_routes.router.merge(xc.router);
             core_routes.http.extend(xc.http);

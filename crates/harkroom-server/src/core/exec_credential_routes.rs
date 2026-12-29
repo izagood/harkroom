@@ -5,6 +5,7 @@
 //! | `GET /exec/credentials` | 사람 |
 //! | `POST /exec/credentials` | `key` = 소유자·관리자이면서 그 비밀의 소유자 · `pool` = 그 오퍼레이터의 소유자 |
 //! | `PATCH /exec/credentials/{id}` (`{ "name" }`) | `pool` 줄만 · 그 오퍼레이터의 소유자(관리자도 못 함) · `name` 칸 UPDATE GRANT 가 있을 때만 붙는다 |
+//! | `PUT /exec/credentials/{id}/account-side` | 그 줄의 주인이 로그인한 앱에서만(관리자도 못 함) · `account_side` 칸 UPDATE GRANT 가 있을 때만 붙는다 · [`super::account_side`] |
 //! | `DELETE /exec/credentials/{id}` | `key` = 그 비밀의 소유자 · `pool` = 그 오퍼레이터의 소유자나 관리자 |
 //! | `GET /exec/agents/{agentId}/credentials` | 사람 |
 //! | `PUT`·`DELETE /exec/agents/{agentId}/credentials/{credentialId}` · `PUT …/default` | 그 에이전트의 소유자 |
@@ -412,12 +413,14 @@ pub async fn line_status(
 
 /// `rename` = 쓰기 풀에 [`xc::EXEC_CREDENTIAL_RENAME_PRIVILEGES`] 가 있나. 없으면 이름 바꾸기 길만 붙이지 않는다(405).
 /// `lines` = [`super::exec_line_status::LINE_STATUS_PRIVILEGES`] 가 있나. 없으면 줄 상태 길만 붙이지 않는다(404).
+/// `side` = [`super::account_side::PRIVILEGES`] 가 있나. 없으면 회사/개인 표시를 바꾸는 길만 붙이지 않는다(404).
 pub fn routes(
     st: ExecComboState,
     auth: crate::auth::AuthPools,
     cors: Arc<crate::cors::Cors>,
     rename: bool,
     lines: bool,
+    side: bool,
 ) -> crate::route_table::Routes<()> {
     use crate::route_table::Table;
     let mut t = Table::<Arc<ExecComboState>>::new()
@@ -426,6 +429,12 @@ pub fn routes(
         .delete("/exec/credentials/{id}", delete_credential);
     if rename {
         t = t.patch("/exec/credentials/{id}", rename_credential);
+    }
+    if side {
+        t = t.put(
+            "/exec/credentials/{id}/account-side",
+            super::account_side::set_route,
+        );
     }
     if lines {
         t = t.get("/exec/agents/{agentId}/lines", line_status);

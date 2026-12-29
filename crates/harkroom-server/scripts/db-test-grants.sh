@@ -276,6 +276,9 @@ REMOVED_POOL_GRANTS=(
   "update on agent_exec_credential"
 )
 
+# 회사/개인 표시(323, `account_side::PRIVILEGES`) — 자격 길의 나머지 권한은 읽기다.
+ACCOUNT_SIDE_GRANTS=('update (account_side) on exec_credential' 'insert on audit_log')
+
 # 시험 → 쓰기 역할 표(없으면 쓰기 풀 없이 돈다).
 grants_for() {
   case "$1" in
@@ -338,6 +341,7 @@ grants_for() {
     turn_end_judge | late_judge | light_work) echo TURN_END_JUDGE_GRANTS ;;
     use_grant_revoke) echo USE_GRANT_REVOKE_GRANTS ;;
     use_grant_write) echo USE_GRANT_WRITE_GRANTS ;;
+    account_side) echo ACCOUNT_SIDE_GRANTS ;;
     bg_round) echo BG_ROUND_GRANTS ;;
     *) echo '' ;;
   esac
@@ -465,6 +469,7 @@ TESTS=(
   piece_verdict
   exec_combo
   exec_credential
+  account_side
   agent_exec_credential
   relay_others
   relay_usage
