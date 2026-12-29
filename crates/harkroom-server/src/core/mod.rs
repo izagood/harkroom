@@ -16,6 +16,7 @@ pub mod account_reset_code_issue;
 pub mod account_reset_code_revoke;
 pub mod account_role;
 pub mod account_self;
+pub mod account_side;
 pub mod agent_activity;
 pub mod agent_combo_credential;
 pub mod agent_config_read;
