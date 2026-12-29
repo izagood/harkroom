@@ -1766,7 +1766,7 @@ export class ApiClient {
    * API 키 한 칸 넣기(K1) — 비밀 저장 → 이 에이전트에게 줌 → 실행 줄 → 목록 끝을 서버가 한 tx 로 세운다. 그 에이전트의 주인만.
    * 값은 이 요청 본문으로만 간다 — 답·오류에 돌아오지 않는다.
    */
-  enterAgentExecKey(agentId: string, provider: string | ExecKeyCustom, value: string, harness?: string): Promise<{ id: string }> {
+  enterAgentExecKey(agentId: string, provider: string | ExecKeyCustom, value: string, harness?: string, operatorId?: string): Promise<{ id: string; deviceRecorded?: boolean }> {
     // 커스텀(직접 주소) — 모델·추가 env 는 있을 때만 싣는다. 서버가 관리자이면서 주인일 때만 받는다.
     const body: Record<string, unknown> = typeof provider === 'string'
       ? { provider, value }
@@ -1777,7 +1777,20 @@ export class ApiClient {
     }
     // H7 — 그 키 줄로 돌 하네스(줄 하네스 서버만 기본 하네스 밖을 받는다). 없으면 서버가 기본 하네스로 본다.
     if (harness) body.harness = harness;
-    return this.req('POST', `/exec/agents/${encodeURIComponent(agentId)}/keys`, body);
+    return this.withKeyDevice(operatorId, (device) => this.req('POST', `/exec/agents/${encodeURIComponent(agentId)}/keys`, { ...body, ...device }));
+  }
+  /**
+   * 키 요청에 이 컴퓨터의 기기 id 를 싣는다. 서버가 그 기기를 받지 않으면(다른 계정이 등록했거나 폐기됨) 기기 없이 한 번 더 보낸다 —
+   * 그 거절은 아무것도 저장하지 않으므로 키가 둘 생기지 않고, 기기 때문에 키 넣기가 막히지 않는다. 줄은 「기기 모름」으로 남는다.
+   */
+  private async withKeyDevice<T>(operatorId: string | undefined, send: (device?: { operatorId: string }) => Promise<T>): Promise<T> {
+    if (!operatorId) return send();
+    try {
+      return await send({ operatorId });
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 400 && e.message.startsWith('operatorId:')) return send();
+      throw e;
+    }
   }
   /** 키 바꾸기(K2b) — 「키 넣기」로 만든 줄의 값만 새 판으로. 줄 id·순서·범위는 그대로다. */
   replaceAgentExecKey(agentId: string, credentialId: string, value: string): Promise<{ id: string }> {
@@ -1803,18 +1816,18 @@ export class ApiClient {
     return (await this.req<{ agents: ExecKeyImpact[] }>('GET', `/exec/keys/impact?credentialId=${encodeURIComponent(credentialId)}`)).agents;
   }
   /** 키 저장. `agentIds` 가 비면 저장만 한다. 값은 이 요청 본문으로만 간다 — 답·오류에 돌아오지 않는다. */
-  enterExecKey(provider: string | ExecKeyCustom, value: string, agentIds: string[]): Promise<{ id: string; agents: ExecKeyGiven[] }> {
+  enterExecKey(provider: string | ExecKeyCustom, value: string, agentIds: string[], operatorId?: string): Promise<{ id: string; agents: ExecKeyGiven[] }> {
     const body: Record<string, unknown> = typeof provider === 'string' ? { provider, value } : { baseUrl: provider.baseUrl, value };
     if (typeof provider !== 'string') {
       if (provider.model) body.model = provider.model;
       if (provider.env && Object.keys(provider.env).length > 0) body.env = provider.env;
     }
     if (agentIds.length > 0) body.agentIds = agentIds;
-    return this.req('POST', '/exec/keys', body);
+    return this.withKeyDevice(operatorId, (device) => this.req('POST', '/exec/keys', { ...body, ...device }));
   }
   /** 저장된 내 키를 내 에이전트에게 준다. */
-  giveExecKey(credentialId: string, agentId: string): Promise<ExecKeyGiven> {
-    return this.req('PUT', `/exec/keys/${encodeURIComponent(credentialId)}/agents/${encodeURIComponent(agentId)}`);
+  giveExecKey(credentialId: string, agentId: string, operatorId?: string): Promise<ExecKeyGiven> {
+    return this.withKeyDevice(operatorId, (device) => this.req('PUT', `/exec/keys/${encodeURIComponent(credentialId)}/agents/${encodeURIComponent(agentId)}`, device));
   }
   /** 값만 새 판으로. */
   replaceExecKey(credentialId: string, value: string): Promise<{ id: string }> {
@@ -2292,6 +2305,10 @@ export interface ExecKeyRow {
   secretId: string; agentIds: string[];
 }
 export interface ExecKeyImpact { agentId: string; has: boolean; newHarness: string | null; grantsToSuspend: number; secretsToSuspend: number }
-export interface ExecKeyGiven { agentId: string; already: boolean; newHarness: string | null; grantsSuspended: number }
+export interface ExecKeyGiven {
+  agentId: string; already: boolean; newHarness: string | null; grantsSuspended: number;
+  /** 보낸 기기가 그 줄에 적혀 있나(서버 0.5.710~). 200·201 만으로는 모른다 — 없거나 거짓이면 적혔다고 말하지 않는다. */
+  deviceRecorded?: boolean;
+}
 export interface ExecKeyCustom { baseUrl: string; model?: string; env?: Record<string, string> }
 
