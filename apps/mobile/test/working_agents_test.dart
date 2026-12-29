@@ -15,7 +15,7 @@ import 'package:harkroom/ui/working_chip.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
-/// 탭 바의 일하는 에이전트 수 — 세는 법·모름·신호·커뮤니티 전환·큰 글자.
+/// 탭 바의 돌고 있는 일의 수 — 세는 법·모름·신호·커뮤니티 전환·큰 글자.
 class _Socket implements WsConnection {
   final _in = StreamController<String>();
   void drop() => unawaited(_in.close());
@@ -93,12 +93,12 @@ final _chip = find.descendant(of: find.byKey(const Key('tab-agents')), matching:
 Finder _says(String s) => find.descendant(of: _chip, matching: find.text(s));
 
 void main() {
-  testWidgets('한 에이전트가 세 곳에서 일해도 하나 — 탭과 화면의 수가 같고, 화면 읽기 이름이 말한다', (tester) async {
+  testWidgets('한 에이전트가 여러 일을 돌리면 그 수만큼 센다 — 채널 최상위의 일도 세고, 탭과 화면의 수가 같고, 화면 읽기 이름이 말한다', (tester) async {
     final semantics = tester.ensureSemantics();
     final w = _World()..turns['a.example.com'] = [_turn('x', 'r1'), _turn('x', 'r2'), _turn('x'), _turn('y', 'r1')];
     await w.open(tester);
-    expect(_says('2'), findsOneWidget);
-    expect(find.bySemanticsLabel('에이전트 — 2개 일하는 중'), findsOneWidget);
+    expect(_says('4'), findsOneWidget);
+    expect(find.bySemanticsLabel('에이전트 — 4건 일하는 중'), findsOneWidget);
     await tester.tap(find.byKey(const Key('tab-agents')));
     await tester.pumpAndSettle();
     expect(find.text('지금 일하는 중 · 에이전트 2개 · 4건'), findsOneWidget);
@@ -158,8 +158,10 @@ void main() {
     expect(find.text(unknown), findsNothing);
   });
 
-  testWidgets('영어도 「0개」와 「모름」이 다른 말이다', (tester) async {
+  testWidgets('영어도 「0개」와 「모름」이 다른 말이고, 화면 읽기 이름은 일의 수라고 말한다', (tester) async {
     const en = StringsEn();
+    expect(en.tabAgentsWorking(1), 'Agents — 1 task running');
+    expect(en.tabAgentsWorking(4), 'Agents — 4 tasks running');
     expect(en.agentsNoneRunning, 'No agents are working right now.');
     expect(en.agentsRunningUnknown, "Couldn't check which agents are working right now.");
   });

@@ -918,7 +918,7 @@ class StringsEn implements Strings {
   @override
   String agentsRunningCount(int agents, int turns) => 'Agents: $agents · Tasks: $turns';
   @override
-  String tabAgentsWorking(int count) => 'Agents — $count working';
+  String tabAgentsWorking(int count) => count == 1 ? 'Agents — 1 task running' : 'Agents — $count tasks running';
   @override
   String get tabAgentsUnknown => 'Agents — number working unknown';
   @override

@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'status_bar_scroll.dart';
 import 'tokens.dart';
 
-/// 일하는 에이전트 수 — 움직이는 점 셋 + 숫자. 데스크톱 왼쪽 메뉴의 칩과 같은 표시다.
+/// 돌고 있는 일의 수 — 움직이는 점 셋 + 숫자. 데스크톱 왼쪽 메뉴의 칩과 같은 표시다.
 ///
 /// 0 과 「모름」을 가른다: 0 은 빈 점과 「0」, 못 읽었거나 끊기면 점선 「?」, 첫 답 전에는 자리만 비운다.
 /// 높이는 늘 같다.

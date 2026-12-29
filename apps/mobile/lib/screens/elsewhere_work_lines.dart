@@ -1,8 +1,6 @@
-import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../api/api_error.dart';
 import '../api/models.dart';
 import '../i18n/i18n.dart';
 import '../mention/render.dart';
@@ -11,19 +9,15 @@ import '../state/app_state.dart';
 import '../time.dart';
 import '../ui/tokens.dart';
 import '../ui/working_chip.dart';
+import 'channel_elsewhere.dart';
 import 'message_link.dart';
 
 /// 작성칸 위의 「다른 스레드에서 하는 일」 — 이 스레드에서 시작해 다른 스레드에서 도는 일과 기다리는 것.
 ///
-/// 도는 턴이 없어도 일이 멈춘 것이 아님을 말한다. 데스크톱 `components/ElsewhereLines.tsx` 와 같은 규칙과 말이다.
+/// 읽는 것은 위의 [ThreadElsewhere] 다. 도는 턴이 없어도 일이 멈춘 것이 아님을 말한다. 데스크톱 `components/ElsewhereLines.tsx` 와 같은 규칙과 말이다.
 /// 상태는 모양과 낱말로 가른다: 움직이는 점(일하는 중) · 모래시계(기다림) · ✕ 와 「막힘」.
 class ElsewhereWorkLines extends StatefulWidget {
-  const ElsewhereWorkLines({super.key, required this.rootId});
-
-  final String rootId;
-
-  /// 바뀌었다는 신호가 없어 이 주기로 다시 읽는다.
-  static const poll = Duration(seconds: 30);
+  const ElsewhereWorkLines({super.key});
 
   /// 좁은 화면이라 이만큼만 보이고 나머지는 접는다.
   static const shown = 2;
@@ -33,44 +27,11 @@ class ElsewhereWorkLines extends StatefulWidget {
 }
 
 class _ElsewhereWorkLinesState extends State<ElsewhereWorkLines> {
-  late final AppState _app = AppScope.read(context);
-  Timer? _poll;
-  int _round = 0;
-  ElsewhereWork? _work;
   bool _all = false;
 
   @override
-  void initState() {
-    super.initState();
-    _poll = Timer.periodic(ElsewhereWorkLines.poll, (_) {
-      if (!_app.isHidden) unawaited(_read());
-    });
-    unawaited(_read());
-  }
-
-  @override
-  void dispose() {
-    _poll?.cancel();
-    super.dispose();
-  }
-
-  Future<void> _read() async {
-    final mine = ++_round;
-    ElsewhereWork? got;
-    try {
-      got = await _app.threadElsewhere(widget.rootId);
-    } on ApiError catch (e) {
-      // 꺼져 있거나 이 길이 없는 서버 — 다시 묻지 않는다.
-      if (e.status == 404) _poll?.cancel();
-    } on Object {
-      // 못 읽었다. 낡은 진행을 세워 두지 않고 다음 주기에 다시 읽는다.
-    }
-    if (mounted && mine == _round) setState(() => _work = got);
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final work = _work;
+    final work = ThreadElsewhere.of(context);
     if (work == null || (work.lines.isEmpty && !work.hidden)) return const SizedBox.shrink();
     final t = context.t;
     final k = context.tokens;
