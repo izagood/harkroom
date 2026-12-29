@@ -132,6 +132,11 @@ BG_WRITE_GRANTS=(
   'insert on bg_job_change'
   'usage on sequence bg_job_change_id_seq'
 )
+# 정리 회차 재시도(마이그 320) — 집기·닫기·sweep·회차 쓰기 역할. 재시도 줄은 트리거가 넣으므로 bg_job INSERT 가 없다.
+BG_RETRY_GRANTS=("${BG_GRANTS[@]}" "${BG_WRITE_GRANTS[@]}"
+  'update (claimed_at, summary, tokens, duration_ms) on bg_job'
+  'update (archived_at, archived_by_run) on thread_note'
+)
 TURN_LEASE_GRANTS=(
   'insert on secret_turn_lease'
   'update (ended_at, expires_at, last_renewed_at) on secret_turn_lease'
@@ -282,6 +287,7 @@ grants_for() {
     bg) echo BG_GRANTS ;;
     bg_produce) echo BG_PRODUCE_GRANTS ;;
     bg_write) echo BG_WRITE_GRANTS ;;
+    bg_retry) echo BG_RETRY_GRANTS ;;
     memory_daily) echo MEMORY_DAILY_GRANTS ;;
     outbox_prune) echo OUTBOX_PRUNE_GRANTS ;;
     message_search) echo MESSAGE_SEARCH_GRANTS ;;
@@ -354,6 +360,7 @@ TESTS=(
   bg
   bg_produce
   bg_write
+  bg_retry
   memory_daily
   outbox_prune
   memory_embed
