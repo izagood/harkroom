@@ -421,15 +421,14 @@ mod tests {
             status(l.maybe_handle("r", &fwd(TURN_KEYS_PATH, body), from))
         };
         let relay = RunnerLinkKind::Relay;
-        assert_eq!(
-            put("t1", [K1, K2], json!("/w/t1"), RunnerLinkKind::Hook),
-            403
-        );
-        assert_eq!(put("t1", [K1, K2], json!("/w/t1"), relay), 200);
+        // 절대 경로의 꼴은 OS 마다 다르다.
+        let told = if cfg!(windows) { r"C:\w\t1" } else { "/w/t1" };
+        assert_eq!(put("t1", [K1, K2], json!(told), RunnerLinkKind::Hook), 403);
+        assert_eq!(put("t1", [K1, K2], json!(told), relay), 200);
         // 틀린 꼴이어도 턴은 뜬다 — 작업 폴더만 모른다.
         let k4 = "4".repeat(64);
         assert_eq!(put("t2", [K3, &k4], json!("w/t2"), relay), 200);
-        assert_eq!(l.workspace("r", "t1"), Some("/w/t1"));
+        assert_eq!(l.workspace("r", "t1"), Some(told));
         for (runner, turn) in [("r", "t2"), ("other", "t1"), ("r", "t3")] {
             assert_eq!(l.workspace(runner, turn), None);
         }
