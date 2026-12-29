@@ -236,7 +236,7 @@ export const CRED_ROUTE_META_ARGS: Readonly<Record<string, readonly string[]>> =
   'system.credRoute.tierUp': ['toTier', 'to'],
 });
 const CRED_ROUTE_MISS = ['not_listed', 'no_harness', 'limited', 'not_here', 'busy'] as const;
-const CRED_ROUTE_REASON = ['quota', 'key_cap'] as const;
+const CRED_ROUTE_REASON = ['quota', 'key_cap', 'unreachable'] as const;
 /** 서버 `plain_label` 은 UTF-16 80 단위로 자른다 — 여기서도 상한을 둔다(넘으면 버림). */
 const CRED_ROUTE_TEXT_MAX = 200;
 

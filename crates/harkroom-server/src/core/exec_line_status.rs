@@ -73,7 +73,7 @@ pub const LIMITS_SQL: &str = "select lm.credential_id::text, lm.reason, \
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LimitRow {
     pub credential_id: String,
-    /// `exec_credential_limit.reason` 글자 그대로(`quota` | `key_cap`).
+    /// `exec_credential_limit.reason` 글자 그대로(`quota` | `key_cap` | `unreachable`).
     pub reason: String,
     pub until_ms: i64,
     /// 표지에 적힌 기기(`exec_credential_limit.operator_id`). 어느 기기에 걸리는지는 [`limit_hits`] 가 정한다.
@@ -101,6 +101,14 @@ pub fn limit_hits(
     device: &str,
 ) -> bool {
     mark_operator.is_none() || line_unbound(kind, line_operator) || mark_operator == Some(device)
+}
+
+/// [`limit_hits`] 에 까닭까지 본 판 — `unreachable`(그 기기에서 모델 서버에 닿지 못함)은 키 줄이라도 그 기기에만 걸린다.
+pub fn mark_hits(kind: &str, reason: &str, mark_operator: Option<&str>, device: &str) -> bool {
+    if reason == super::cred_limit::Limit::Unreachable.tag() {
+        return mark_operator == Some(device);
+    }
+    limit_hits(kind, None, mark_operator, device)
 }
 
 static LIMITS: std::sync::OnceLock<()> = std::sync::OnceLock::new();
@@ -690,12 +698,12 @@ pub fn pool_devices(m: &Material, wide: bool) -> Value {
 /// 판정된 기기 가운데 하나에 걸리는([`limit_hits`]) 표지만 싣는다.
 fn mark_shows(line: &Value, mark: &LimitRow) -> bool {
     let kind = line["kind"].as_str().unwrap_or_default();
-    line_unbound(kind, None)
+    (line_unbound(kind, None) && mark.reason != super::cred_limit::Limit::Unreachable.tag())
         || line["devices"].as_array().is_some_and(|ds| {
             ds.iter()
                 .filter(|d| d["usable"] == true)
                 .filter_map(|d| d["operatorId"].as_str())
-                .any(|d| limit_hits(kind, None, mark.operator_id.as_deref(), d))
+                .any(|d| mark_hits(kind, &mark.reason, mark.operator_id.as_deref(), d))
         })
 }
 
@@ -1284,6 +1292,10 @@ mod tests {
         // 키·기기 없는 로컬: 표지의 기기와 상관없이 모든 기기에 걸린다(D11 — 키 줄 기기 표지를 예전 고르기가 못 읽던 것).
         assert!(limit_hits("key", None, Some("op-1"), "op-2"));
         assert!(limit_hits("key", None, None, "op-2"));
+        // 닿지 못함은 키라도 그 기기에만 걸린다.
+        assert!(mark_hits("key", "unreachable", Some("op-1"), "op-1"));
+        assert!(!mark_hits("key", "unreachable", Some("op-1"), "op-2"));
+        assert!(mark_hits("key", "key_cap", Some("op-1"), "op-2"));
         // 기기 없는 로컬(H12-A): 그 기기 표지만 걸린다 — 공유 줄이라 다른 기기의 로컬을 막지 않는다.
         assert!(!limit_hits("local", None, Some("op-1"), "op-2"));
         assert!(limit_hits("local", None, Some("op-2"), "op-2"));

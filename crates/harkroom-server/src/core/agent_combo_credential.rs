@@ -680,6 +680,12 @@ pub fn parse_limit(v: &Value) -> Option<(i64, LimitOn)> {
     Some((o.get("untilMs")?.as_i64()?, on))
 }
 
+/// 한도 알림의 다른 갈래(순수) — 「이 기기에서 그 임대의 키 줄이 가리키는 모델 서버에 닿지 못했다」. 다른 칸은 읽지 않는다: 줄과
+/// 기기는 임대에서, 비켜 둘 시간은 서버가 정한다([`super::cred_limit::report_unreachable`]).
+pub fn is_unreachable(v: &Value) -> bool {
+    v.get("reason").and_then(Value::as_str) == Some(super::cred_limit::Limit::Unreachable.tag())
+}
+
 /// `POST /agent/exec-combo/credential/limit` `{leaseId, token, reason: "quota", untilMs, pool | local: true}` → `{ok: true, marked}`.
 ///
 /// 러너가 「이 턴이 쓴 구독(풀) 줄이 `untilMs` 까지 한도다」고 알린다. 인증은 턴 답 길과 같다(오퍼레이터를 거친 에이전트 +
@@ -695,17 +701,27 @@ pub async fn limit(State(st): State<Arc<AgentSecretRevealState>>, req: Request) 
     let Some((lease_id, token)) = parse_body(&json) else {
         return bad("leaseId and token are required");
     };
-    let Some((until_ms, on)) = parse_limit(&json) else {
+    let unreachable = is_unreachable(&json);
+    let limit = parse_limit(&json);
+    if !unreachable && limit.is_none() {
         return bad(
-            "reason must be \"quota\", untilMs an integer and exactly one of pool (a pool name) or local: true",
+            "reason must be \"unreachable\", or \"quota\" with untilMs an integer and exactly one of pool (a pool name) or local: true",
         );
-    };
+    }
     let now_ms = super::msg_post::now_ms();
     let now = super::msg_post::iso_ms(now_ms);
     let lease = match read_lease(&st, &me, &op, &lease_id, &token, &now).await {
         Err(e) => return internal(e),
         Ok(None) => return lease_invalid(),
         Ok(Some(l)) => l,
+    };
+    let marked_json =
+        |marked: bool| no_store(json_ok(json!({"ok": true, "marked": marked}).to_string()));
+    let Some((until_ms, on)) = limit else {
+        return match super::cred_limit::report_unreachable(&st.write, &lease.id).await {
+            Err(e) => internal(e),
+            Ok(marked) => marked_json(marked),
+        };
     };
     let Some(until_ms) = super::cred_limit::quota_until(now_ms, until_ms) else {
         return no_store(bad("untilMs must be in the future"));
@@ -716,7 +732,7 @@ pub async fn limit(State(st): State<Arc<AgentSecretRevealState>>, req: Request) 
     };
     match super::cred_limit::report_quota(&st.write, &lease.id, ran_on, until_ms).await {
         Err(e) => internal(e),
-        Ok(marked) => no_store(json_ok(json!({"ok": true, "marked": marked}).to_string())),
+        Ok(marked) => marked_json(marked),
     }
 }
 

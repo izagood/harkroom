@@ -2460,6 +2460,7 @@ class StringsEn implements Strings {
         'system.sharedInstructions.receiveOff': '{actorId} turned off shared instructions for your agents ({agents}) · secret grants suspended: {suspended} · you can turn shared instructions back on in the desktop app: Settings › Agents › Shared instructions',
         'system.credFailover.quota': '{agentId}: “{from}” hit its usage limit → this turn runs on “{to}”',
         'system.credFailover.keyCap': '{agentId}: “{from}” hit its key budget cap → this turn runs on “{to}”',
+        'system.credFailover.unreachable': '{agentId}: “{from}” couldn\'t reach its model server → this turn runs on “{to}”',
         'system.credRoute.prefMiss': '{agentId}: runs on “{to}” instead of the preference ({pref}) — because {why}',
         'system.credRoute.prefBack': '{agentId}: back on the preferred “{to}”',
         'system.credRoute.tierDown': '{agentId}: runs on Tier {toTier} · “{to}” instead of Tier {fromTier} — every Tier {fromTier} line {why}',
@@ -2513,6 +2514,7 @@ class StringsEn implements Strings {
         'miss.busy': 'the preferred connection is busy',
         'reason.quota': 'is out of quota or logged out',
         'reason.key_cap': 'hit its key budget cap',
+        'reason.unreachable': 'couldn\'t reach the model server',
       };
 
   @override

@@ -983,3 +983,82 @@ async fn a_pool_only_agent_keeps_its_limited_pool_on_a_device_sharing_it() {
     let cause = x.call(&bot).await;
     assert_eq!(startup(&st, &bot, &x.l1, &cause).await, "combo_unusable");
 }
+
+/// 키만 쓰는 두 기기 에이전트 — 한 기기가 모델 서버에 닿지 못하면 그 기기는 비키고 다른 기기가 같은 키로 받는다. 두 기기가 모두
+/// 닿지 못하면 다음 단계로 간다. 같은 부름은 새 임대를 한 번 더 받는다.
+#[tokio::test]
+async fn an_unreachable_device_hands_the_key_turn_over() {
+    let Some(x) = Shared::new().await else { return };
+    let bot = x.bot("sp-bot-reach", &[&x.l1, &x.l2]).await;
+    key_first(&x, &bot).await;
+    let cause = x.call(&bot).await;
+    let (on_l1, got) = x.turn(&bot, &x.l1, &cause).await.unwrap();
+    assert_eq!(got, x.key);
+    let other = x.call(&bot).await;
+    let (on_l2, got) = x.turn(&bot, &x.l2, &other).await.unwrap();
+    assert_eq!(got, x.key);
+    assert!(cl::report_unreachable(&x.pool, &on_l1).await.unwrap());
+    assert_eq!(
+        one(
+            &x.pool,
+            "select string_agg(reason || ':' || (operator_id = $2::uuid)::text || ':' || (until <= now() + interval '10 minutes')::text, ',') \
+               from exec_credential_limit where credential_id = $1::uuid",
+            &[&x.key, &x.l1],
+        )
+        .await,
+        "unreachable:true:true",
+        "표지는 알린 기기에만, 짧게 선다"
+    );
+    // 닿지 못한 기기는 기다리고(다음 단계로 새지 않는다), 다른 기기는 같은 키를 쓴다.
+    assert_eq!(x.next(&bot, &x.l1).await, Err(2));
+    assert_eq!(x.next(&bot, &x.l2).await, Ok(x.key.clone()));
+    // 두 기기 모두 닿지 못하면 다음 단계다 — 앞서 끝난 같은 부름도 새 임대를 받는다.
+    assert!(cl::report_unreachable(&x.pool, &on_l2).await.unwrap());
+    run(
+        &x.pool,
+        "update secret_turn_lease set ended_at = now() where id = $1::uuid",
+        &[&on_l1],
+    )
+    .await;
+    assert_eq!(x.turn(&bot, &x.l1, &cause).await.unwrap().1, x.line);
+    assert_eq!(x.next(&bot, &x.l2).await, Ok(x.line.clone()));
+    // 풀 줄을 받은 임대로는 적지 않는다.
+    let c = x.call(&bot).await;
+    let (on_pool, _) = x.turn(&bot, &x.l1, &c).await.unwrap();
+    assert!(!cl::report_unreachable(&x.pool, &on_pool).await.unwrap());
+    // 시간이 지나면 키로 돌아온다.
+    run(
+        &x.pool,
+        "update exec_credential_limit set noted_at = now() - interval '1 hour', until = now() - interval '1 second' \
+          where credential_id = $1::uuid",
+        &[&x.key],
+    )
+    .await;
+    assert_eq!(x.next(&bot, &x.l1).await, Ok(x.key.clone()));
+}
+
+/// 한 기기에서만 도는 에이전트는 기다리지 않고 바로 다음 단계로 간다. 그 표지가 다른 기기에서 도는 에이전트의 키를 막지 않는다.
+#[tokio::test]
+async fn an_unreachable_only_device_moves_on_to_the_next_tier() {
+    let Some(x) = Shared::new().await else { return };
+    let bot = x.bot("sp-bot-one", &[&x.l1]).await;
+    let elsewhere = x.bot("sp-bot-else", &[&x.l2]).await;
+    key_first(&x, &bot).await;
+    key_first(&x, &elsewhere).await;
+    let cause = x.call(&bot).await;
+    let (lease, got) = x.turn(&bot, &x.l1, &cause).await.unwrap();
+    assert_eq!(got, x.key);
+    assert!(cl::report_unreachable(&x.pool, &lease).await.unwrap());
+    assert_eq!(x.next(&bot, &x.l1).await, Ok(x.line.clone()));
+    assert_eq!(x.next(&elsewhere, &x.l2).await, Ok(x.key.clone()));
+}
+
+/// 키를 구독 풀보다 앞 단계로 둔다.
+async fn key_first(x: &Shared, bot: &str) {
+    run(
+        &x.pool,
+        "update agent_exec_credential set tier = 3 where agent_id = $1::uuid and credential_id = $2::uuid",
+        &[bot, &x.line],
+    )
+    .await;
+}

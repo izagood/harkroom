@@ -6159,6 +6159,7 @@ export const en = {
   'system.sharedInstructions.receiveOff': '{actorId} turned off shared instructions for your agents ({agents}) · secret grants suspended: {suspended} · you can turn shared instructions back on in Settings › Agents › Shared instructions',
   'system.credFailover.quota': '{agentId}: “{from}” hit its usage limit → this turn runs on “{to}”',
   'system.credFailover.keyCap': '{agentId}: “{from}” hit its key budget cap → this turn runs on “{to}”',
+  'system.credFailover.unreachable': '{agentId}: “{from}” couldn\'t reach its model server → this turn runs on “{to}”',
   // Credential route lines (P2 s47) — the icon (↪↩⤵⤴) sits in the gutter, so it is not in the sentence. Parts come from meta.credRoute (`credRouteArgs`).
   'system.credRoute.prefMiss': '{agentId}: runs on “{to}” instead of the preference ({pref}) — because {why}',
   'credRoute.prefUnnamed': 'the chosen model',
@@ -6172,6 +6173,7 @@ export const en = {
   'credRoute.miss.busy': 'the preferred connection is busy',
   'credRoute.reason.quota': 'is out of quota or logged out',
   'credRoute.reason.key_cap': 'hit its key budget cap',
+  'credRoute.reason.unreachable': 'couldn\'t reach the model server',
   'system.skill.proposed': 'Skill proposed: {slug} — waiting for approval.',
   'system.skill.proposedFlagged': 'Skill proposed: {slug} — waiting for approval.\n⚠️ It was flagged by the write check ({reason}). Check the body before approving.',
   'system.chatApproval.negated': '⚠️ Not approved: the message says no, wait or cancel, so nothing was decided.',

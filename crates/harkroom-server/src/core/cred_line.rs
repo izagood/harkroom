@@ -93,6 +93,7 @@ pub fn failover_line(
     let (key, why) = match reason {
         Limit::Quota => ("system.credFailover.quota", "사용 한도 도달"),
         Limit::KeyCap => ("system.credFailover.keyCap", "키 예산 상한 도달"),
+        Limit::Unreachable => ("system.credFailover.unreachable", "모델 서버에 닿지 못함"),
     };
     let mut meta = serde_json::Map::new();
     meta.insert("accountId".into(), json!(agent));
