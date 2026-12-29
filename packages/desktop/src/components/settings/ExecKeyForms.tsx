@@ -1,5 +1,5 @@
 /**
- * 실행 줄 「API 키 한 칸 넣기」·「키 바꾸기」(재설계 AG6, 시안 부록 K v3 — K1·K3·K5).
+ * 실행 줄 「API 키 한 칸 넣기」(재설계 AG6, 시안 부록 K v3 — K1·K3). 넣은 키 고치기는 `EditExecKeyForm` 이다.
  *
  * - 넣기는 서버 한 동작이다(`POST /exec/agents/{id}/keys`): 비밀 저장 → 이 에이전트에게 줌 → 실행 줄 → 목록 끝이 한 tx 라
  *   실패하면 아무것도 남지 않는다. 화면은 공급자와 키 값만 묻는다 — 「키 연결」「부여」라는 말은 나오지 않는다.
@@ -131,7 +131,7 @@ export function keyFailReason(err: unknown, t: Translate): string {
 }
 
 // 칸은 라벨(`text-fg-muted`) 안에 있어 글자색을 물려받는다 — 넣은 값은 본문 색(`text-fg`), 안내(placeholder)만 흐리게.
-const field = 'w-full min-w-0 rounded-row border border-border-strong bg-field px-2.5 py-1.5 text-body text-fg placeholder:text-fg-subtle aria-invalid:border-danger';
+export const field = 'w-full min-w-0 rounded-row border border-border-strong bg-field px-2.5 py-1.5 text-body text-fg placeholder:text-fg-subtle aria-invalid:border-danger';
 const primary = 'rounded-row bg-fg px-3 py-1 text-meta font-medium text-surface hover:opacity-90 disabled:opacity-50';
 const secondary = 'rounded-row border border-border-strong px-3 py-1 text-meta';
 /** 고르기 단추(눌린 것·안 눌린 것) — 실행 단추(primary)와 모양을 가른다. 설정의 다른 고르기(MessageSettings)와 같은 꼴이다. */
@@ -361,54 +361,6 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
       <div className="flex justify-end gap-2">
         <button type="button" className={secondary} disabled={busy} onClick={() => onDone(false)}>{t('execKey.cancel')}</button>
         {providers.length > 0 && <button type="submit" disabled={!ready} className={primary}>{t('execKey.add.submit')}</button>}
-      </div>
-    </form>
-  );
-}
-
-/** 키 바꾸기(K5) — 같은 키의 값만 새 판으로. 줄·순서·범위는 그대로라 확인을 묻지 않는다. */
-export function ReplaceExecKeyForm({ agentId, credentialId, lineNumber, onDone }: {
-  agentId: string; credentialId: string; lineNumber: number; onDone: (replaced: boolean) => void;
-}) {
-  const t = useT();
-  const formRef = useOpenFocus();
-  const [value, setValue] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<string | null>(null);
-  const tail = keyTail(value);
-  const ready = value.trim() !== '' && !busy;
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    if (!ready) return;
-    const sent = value.trim();
-    setBusy(true);
-    setFailed(null);
-    setValue('');
-    void (async () => {
-      try {
-        await getController().api.replaceAgentExecKey(agentId, credentialId, sent);
-        onDone(true);
-      } catch (err) {
-        setFailed(keyFailReason(err, t));
-        setBusy(false);
-      }
-    })();
-  };
-  return (
-    <form ref={formRef} data-testid={`exec-key-replace-${credentialId}`} className="basis-full space-y-2 rounded-row border border-border bg-surface px-3 py-2" onSubmit={submit} onKeyDown={escCancels(busy, () => onDone(false))}>
-      <div className="text-meta font-semibold text-fg">{t('execKey.replace.title', { n: String(lineNumber) })}</div>
-      <div className="text-meta text-fg-muted">
-        <label htmlFor={`exec-key-new-${credentialId}`}>{t('execKey.replace.label')}</label>
-        <KeyInput id={`exec-key-new-${credentialId}`} value={value} onChange={setValue} disabled={busy} describedBy={`exec-key-new-hint-${credentialId}`} />
-        <span id={`exec-key-new-hint-${credentialId}`} className="mt-1 block text-fg-subtle">
-          {tail ? t('execKey.masked', { tail }) : t('execKey.maskedHint')}
-        </span>
-      </div>
-      <p className="text-meta text-fg-muted [overflow-wrap:anywhere]">{t('execKey.replace.preview')}</p>
-      {failed && <p role="alert" data-testid="exec-key-replace-failed" className="text-meta text-danger">{t('execKey.replace.failed', { reason: failed })}</p>}
-      <div className="flex justify-end gap-2">
-        <button type="button" className={secondary} disabled={busy} onClick={() => onDone(false)}>{t('execKey.cancel')}</button>
-        <button type="submit" disabled={!ready} className={primary}>{t('execKey.replace.submit')}</button>
       </div>
     </form>
   );

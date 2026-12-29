@@ -18,6 +18,7 @@ import { useKeyDevice } from '../../lib/useKeyDevice';
 import { useActiveStore } from '../../state/communities';
 import { getController } from '../../state/controller';
 import { useNames } from './accountNames';
+import { EditExecKeyForm } from './EditExecKeyForm';
 import { BadMark, CUSTOM_KEY_HARNESSES, customUrlOk, EnvNote, EXEC_KEY_PROVIDERS, KeyInput, keyFailReason, providerLabel, providersFor } from './ExecKeyForms';
 import { Button } from './primitives';
 import { ChoiceSeg, ConfirmBand, Mark, RowActions, RowNote, SettingRow, Tag } from './rows';
@@ -315,7 +316,7 @@ export function AddKeyPanel({ central, onClose, onUnsure, onAdded }: { central: 
 function KeyLine({ k, title, onChanged, onDeleting }: { k: ExecKeyRow; title: string; onChanged(): Promise<void>; onDeleting(id: string, title: string | null): void }) {
   const t = useT();
   const nameOf = useNames();
-  const [open, setOpen] = useState<'agents' | 'replace' | 'delete' | null>(null);
+  const [open, setOpen] = useState<'agents' | 'edit' | 'delete' | null>(null);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const show = (next: typeof open) => { setNote(null); setOpen((cur) => (cur === next ? null : next)); };
@@ -339,7 +340,8 @@ function KeyLine({ k, title, onChanged, onDeleting }: { k: ExecKeyRow; title: st
   const below = open || note ? (
     <div className="space-y-2">
       {open === 'agents' && <EditAgents k={k} title={title} onClose={close} onDone={(text, ok) => { setNote({ ok, text }); if (ok) close(); return onChanged(); }} />}
-      {open === 'replace' && <ReplaceValue k={k} title={title} onClose={close} onDone={() => { close(); setNote({ ok: true, text: t('aiKeys.replace.done') }); }} />}
+      {open === 'edit' && <EditExecKeyForm credentialId={k.id} title={title} replaceOnly={(v) => getController().api.replaceExecKey(k.id, v)} onClose={close}
+        onUnsure={() => void onChanged()} onSaved={() => { close(); setNote({ ok: true, text: t('execKey.edit.done') }); void onChanged(); }} />}
       {open === 'delete' && (
         <ConfirmBand label={t('aiKeys.delete.title', { name: title })} testId={`ai-key-delete-${k.id}`} actions={<>
           <Button disabled={busy} onClick={() => setOpen(null)}>{t('claudeAccounts.removeDialog.keep')}</Button>
@@ -362,7 +364,7 @@ function KeyLine({ k, title, onChanged, onDeleting }: { k: ExecKeyRow; title: st
         <span data-opens="agents" className="contents"><Button variant={users.length === 0 ? 'solid' : 'secondary'} ariaLabel={`${title} — ${t(users.length === 0 ? 'aiKeys.give' : 'aiKeys.edit')}`} onClick={() => show('agents')}>
           {t(users.length === 0 ? 'aiKeys.give' : 'aiKeys.edit')}
         </Button></span>
-        <span data-opens="replace" className="contents"><Button ariaLabel={t('execKey.replace.aria', { name: title })} onClick={() => show('replace')}>{t('execKey.replace.open')}</Button></span>
+        <span data-opens="edit" className="contents"><Button ariaLabel={t('execKey.edit.title', { name: title })} onClick={() => show('edit')}>{t('execKey.edit.open')}</Button></span>
         </span>
         <Button variant="danger" ariaLabel={`${title} — ${t('aiKeys.delete')}`} onClick={() => show('delete')}>{t('aiKeys.delete')}</Button>
       </RowActions>
@@ -421,35 +423,6 @@ function EditAgents({ k, title, onClose, onDone }: { k: ExecKeyRow; title: strin
         </Button>
       </div>
     </div>
-  );
-}
-
-function ReplaceValue({ k, title, onClose, onDone }: { k: ExecKeyRow; title: string; onClose(): void; onDone(): void }) {
-  const t = useT();
-  const [value, setValue] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<string | null>(null);
-  const id = `ai-key-new-${k.id}`;
-  const root = useFocusIn<HTMLFormElement>();
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (busy || value.trim() === '') return;
-    const sent = value.trim();
-    setValue(''); setBusy(true); setFailed(null);
-    try { await getController().api.replaceExecKey(k.id, sent); onDone(); }
-    catch (err) { setFailed(unsure(err) ? t('aiKeys.replace.unsure') : t('execKey.replace.failed', { reason: centralFail(err, t) })); setBusy(false); }
-  };
-  return (
-    <form ref={root} data-testid={`ai-key-replace-${k.id}`} onKeyDown={(e) => { if (e.key === 'Escape' && !busy) { e.preventDefault(); e.stopPropagation(); onClose(); } }} onSubmit={(e) => void submit(e)} className="rounded-row bg-surface-sunken px-3 py-2.5">
-      <label htmlFor={id} className="font-medium text-fg">{t('aiKeys.replace.label', { name: title })}</label>
-      <KeyInput id={id} value={value} onChange={setValue} disabled={busy} describedBy={`${id}-note`} />
-      <p id={`${id}-note`} className="mt-1 break-keep text-meta text-fg-muted">{t('aiKeys.replace.note')}</p>
-      {failed && <RowNote>{failed}</RowNote>}
-      <div className="mt-2.5 flex justify-end gap-2">
-        <Button disabled={busy} onClick={onClose}>{t('execKey.cancel')}</Button>
-        <Button type="submit" variant="solid" ariaBusy={busy} disabled={busy || value.trim() === ''}>{t('execKey.replace.submit')}</Button>
-      </div>
-    </form>
   );
 }
 

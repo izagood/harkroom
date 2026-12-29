@@ -1099,6 +1099,44 @@ async fn main() {
         }
         None => None,
     };
+    // 넣은 키의 설정 고치기(`/exec/keys/{credentialId}/settings`). 권한·키링이 다 있을 때만 — 없으면 이 길만 안 붙는다(404).
+    let exec_key_edit = match &exec_credential {
+        Some(w) => {
+            use harkroom_server::core::exec_key_edit as k;
+            match write::missing_in(w, &k::privileges(), &[]).await {
+                Ok(m) if m.is_empty() => {
+                    match harkroom_server::core::exec_key_enter::load_state(
+                        w.clone(),
+                        state.trust.clone(),
+                    )
+                    .await
+                    {
+                        Ok(Some(st)) => Some(st),
+                        Ok(None) => {
+                            eprintln!("front: exec key edit off — secret store has no usable key");
+                            None
+                        }
+                        Err(e) => {
+                            eprintln!("front: exec key edit off — {e}");
+                            None
+                        }
+                    }
+                }
+                Ok(m) => {
+                    eprintln!("front: exec key edit off — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: exec key edit off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    );
+                    None
+                }
+            }
+        }
+        None => None,
+    };
     // 키 주소가 주는 모델 목록(326). 표 권한이 없으면 목록만 꺼진다 — 키를 넣고 쓰는 길은 그대로다.
     if let Some(w) = &exec_credential {
         use harkroom_server::core::exec_key_models as k;
@@ -5782,6 +5820,14 @@ async fn main() {
                 auth.clone(),
                 state.cors.clone(),
             );
+            core_routes.router = core_routes.router.merge(xc.router);
+            core_routes.http.extend(xc.http);
+            core_routes.sockets.extend(xc.sockets);
+        }
+        // 넣은 키의 설정 고치기. 권한·키링이 다 있을 때만.
+        if let Some(st) = exec_key_edit {
+            let xc =
+                harkroom_server::core::exec_key_edit::routes(st, auth.clone(), state.cors.clone());
             core_routes.router = core_routes.router.merge(xc.router);
             core_routes.http.extend(xc.http);
             core_routes.sockets.extend(xc.sockets);

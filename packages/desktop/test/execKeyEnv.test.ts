@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { ENV_TOTAL_MAX, ENV_VALUE_MAX, keyValueOk, MODEL_MAX, modelOk, parseEnvLines } from '../src/lib/execKeyEnv';
+import { ENV_TOTAL_MAX, ENV_VALUE_MAX, KEYLESS_ENV, keyValueOk, MODEL_MAX, modelOk, parseEnvLines } from '../src/lib/execKeyEnv';
 
 const RS = readFileSync(path.resolve(import.meta.dirname, '../../../crates/harkroom-proto/src/exec_key_env.rs'), 'utf8');
 const num = (name: string): number => {
@@ -16,6 +16,12 @@ const num = (name: string): number => {
 it('상한과 막는 이름이 서버 정본과 같다', () => {
   expect([ENV_TOTAL_MAX, ENV_VALUE_MAX, MODEL_MAX]).toEqual([num('ENV_TOTAL_MAX'), num('ENV_VALUE_MAX'), num('MODEL_MAX')]);
   expect(RS).toContain('name == "CLAUDE_CONFIG_DIR" || name.starts_with("HARKROOM_")');
+});
+
+it('키 없이 고칠 수 있는 이름이 서버와 같다', () => {
+  const rs = readFileSync(path.resolve(import.meta.dirname, '../../../crates/harkroom-server/src/core/exec_key_edit.rs'), 'utf8');
+  const list = /pub const KEYLESS_ENV: &\[&str\] = &\[([^\]]+)\];/.exec(rs)?.[1] ?? '';
+  expect([...list.matchAll(/"(\w+)"/g)].map((m) => m[1])).toEqual(KEYLESS_ENV);
 });
 
 describe('parseEnvLines', () => {
