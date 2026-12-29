@@ -188,7 +188,7 @@ enum Sent {
 async fn send_restart(core: &OperatorCore, agent_id: &str, pick: &Pick) -> sqlx::Result<Sent> {
     super::agent_disable::in_order(async {
         // MO5 — 배정 기기(맨 앞)와, 문지기 켬이면 허용 표에 유효한 기기. `?operatorId=` 로 그중 하나만 고를 수 있다.
-        let devices = super::gate_shadow::devices_for(&core.pool, agent_id).await?;
+        let devices = super::gate_shadow::devices_in_turn(&core.pool, agent_id).await?;
         if devices.is_empty() {
             return Ok(Sent::NotAssigned);
         }
@@ -201,10 +201,12 @@ async fn send_restart(core: &OperatorCore, agent_id: &str, pick: &Pick) -> sqlx:
             return Ok(Sent::NotAllowed);
         }
         // 새 정의를 먼저 보낸다 — 오퍼레이터는 마지막으로 받은 정의로 다시 띄운다(TS 주석).
+        let mut tx = super::agent_disable::read_tx(&core.pool).await?;
         let definition: Option<String> = sqlx::query_scalar(DEFINITION_SQL)
             .bind(agent_id)
-            .fetch_optional(&core.pool)
+            .fetch_optional(&mut *tx)
             .await?;
+        tx.commit().await?;
         let definition =
             definition.and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok());
         let mut frames = Vec::with_capacity(targets.len());
@@ -212,7 +214,7 @@ async fn send_restart(core: &OperatorCore, agent_id: &str, pick: &Pick) -> sqlx:
             let frame = match &definition {
                 Some(def) => {
                     let def = super::operator_assign::mark_pool(def.clone(), i > 0);
-                    let def = super::device_allow::with_line_pools(def, agent_id, &op).await;
+                    let def = super::device_allow::with_line_pools(def, agent_id, &op).await?;
                     Some(super::agent_disable::assign_frame(agent_id, &def))
                 }
                 None => None,

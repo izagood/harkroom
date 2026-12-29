@@ -44,11 +44,13 @@ const VIEWS: readonly { view: LaneView; label: MessageKey; detail: MessageKey }[
  * 스레드 머리 한 줄(시안 6판) — 제목 · 상태 · 어디의 스레드인지 · 얼굴 · 상세 · 계획 · ⋯ · ✕.
  * 폭이 줄면 덜 급한 것부터 빠진다: ≤820 채널·글 수와 칩의 이름 → ≤700 「상세」는 메뉴 안으로 → ≤600 얼굴.
  */
-export function ThreadHeader({ title, chip, place, faces, detail, detailInMenu, plan, menu, onClose }: {
+export function ThreadHeader({ title, chip, place, under, faces, detail, detailInMenu, plan, menu, onClose }: {
   title: ReactNode;
   chip: { state: ChipState; label: string; hint?: string; /** 이름이 든 말일 때만 — 이름 앞·이름·이름 뒤. */ parts?: readonly [string, string, string] } | null;
   /** 「# 채널 · 답글 n개」. */
   place: string;
+  /** 채널 칸이 접혀 어느 채널인지 안 보일 때 제목 아래에 세울 이름. 이때는 `place` 를 되풀이하지 않는다. */
+  under?: string | null;
   faces: ReactNode;
   detail: { open: boolean; onToggle: () => void };
   detailInMenu: boolean;
@@ -76,17 +78,22 @@ export function ThreadHeader({ title, chip, place, faces, detail, detailInMenu, 
   ];
   return (
     <header data-testid="thread-header" className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-border pl-5 pr-3.5 @max-[470px]:gap-1.5 @max-[470px]:pl-3">
-      {title}
+      {under ? (
+        <div className="flex min-w-[64px] shrink-[99999] flex-col has-[[data-testid=thread-title-edit]]:flex-1">
+          {title}
+          <span data-testid="thread-under" title={under} className="truncate text-meta text-fg-muted">{under}</span>
+        </div>
+      ) : title}
       {chip && (
         // 이름이 든 칩(`parts`)은 길어질 수 있다 — 줄의 1/4 을 넘으면 이름이 말줄임한다. 제목이 알아볼 만큼 남고 ✕ 를 밀어내지 않는다.
         // 온전한 이름은 도움말에 남는다. 짧은 칩은 줄지 않는다 — 줄이면 글자가 사라지고 표식만 남는다.
         <span className={`flex ${chip.parts ? 'min-w-32 max-w-1/4' : 'max-w-1/2 shrink-0'}`}><StateChip state={chip.state} label={chip.label} parts={chip.parts} hint={chip.hint} testId="thread-state" /></span>
       )}
       {/* 다 들어가지 않으면 잘린 채 두지 않고 통째로 숨긴다 — 폭이 0 인 첫 조각 뒤에서 둘째 줄로 밀려 상자 밖으로 나간다. */}
-      <span className="flex h-5 min-w-0 flex-1 flex-wrap overflow-hidden text-sub text-fg-muted @max-[820px]:hidden">
+      {!under && <span className="flex h-5 min-w-0 flex-1 flex-wrap overflow-hidden text-sub text-fg-muted @max-[820px]:hidden">
         <span aria-hidden="true" className="h-5 w-px" />
         <span data-testid="thread-place" className="h-5 whitespace-nowrap leading-5">{place}</span>
-      </span>
+      </span>}
       <div className="ml-auto flex shrink-0 items-center gap-1">
         <span className="mr-1 flex @max-[600px]:hidden">{faces}</span>
         {!detailInMenu && (

@@ -98,17 +98,21 @@ pub(super) fn spawn_resync(core: Arc<OperatorCore>) {
 /// 이 오퍼레이터가 받을 정의 전부를 읽어 `assign` 으로 보낸다. 보낸 에이전트를 돌려준다. 하나라도 못 읽으면 아무것도 보내지 않는다.
 async fn send_definitions(core: &OperatorCore, operator_id: &str) -> sqlx::Result<Vec<String>> {
     super::agent_disable::in_order(async {
+        let mut tx = super::agent_disable::read_tx(&core.pool).await?;
         let mut rows: Vec<(String, String)> = sqlx::query_as(RESYNC_SQL)
             .bind(operator_id)
-            .fetch_all(&core.pool)
+            .fetch_all(&mut *tx)
             .await?;
+        tx.commit().await?;
         // MO2b 켬: 허용 표에만 있는 에이전트도 보낸다.
         let ids = super::gate_shadow::extra_agents(operator_id).await?;
         if !ids.is_empty() {
+            let mut tx = super::agent_disable::read_tx(&core.pool).await?;
             let extra: Vec<(String, String)> = sqlx::query_as(RESYNC_EXTRA_SQL)
                 .bind(&ids)
-                .fetch_all(&core.pool)
+                .fetch_all(&mut *tx)
                 .await?;
+            tx.commit().await?;
             rows.extend(extra);
         }
         let mut defs = Vec::with_capacity(rows.len());
@@ -117,7 +121,7 @@ async fn send_definitions(core: &OperatorCore, operator_id: &str) -> sqlx::Resul
                 continue;
             };
             let definition =
-                super::device_allow::with_line_pools(definition, &agent_id, operator_id).await;
+                super::device_allow::with_line_pools(definition, &agent_id, operator_id).await?;
             defs.push((agent_id, definition));
         }
         for (agent_id, definition) in &defs {
@@ -246,13 +250,16 @@ async fn assignment_of(pool: &sqlx::PgPool, agent_id: &str) -> Result<Option<Str
 }
 
 /// 밀지 않는 에이전트인가 — 쉬게 해 뒀거나 사용 중지됐다.
-pub(super) async fn held_back(pool: &sqlx::PgPool, agent_id: &str) -> Result<bool, sqlx::Error> {
+pub(super) async fn held_back(
+    db: impl sqlx::PgExecutor<'_>,
+    agent_id: &str,
+) -> Result<bool, sqlx::Error> {
     let hit: Option<i32> = sqlx::query_scalar(
         "select 1 from account a left join agent_config c on c.account_id = a.id \
           where a.id = $1::uuid and (c.stop_requested_at is not null or a.disabled_at is not null)",
     )
     .bind(agent_id)
-    .fetch_optional(pool)
+    .fetch_optional(db)
     .await?;
     Ok(hit.is_some())
 }
@@ -419,45 +426,50 @@ pub async fn put_assignment(
     };
     let moved = previous.as_deref() != Some(operator_id.as_str());
     pause::device_audit(&mut tx, who, &agent_id, reason, moved).await;
-    db!(tx.commit().await);
     let session = super::decide_routes::human_session(&me, &auth);
-    pause::notify_device(&me.id, session, stopped);
-    // H1 허용 표(기록만) — 커밋 뒤, 요청 밖에서 맞춘다. 실패해도 배정은 그대로다.
-    super::device_allow::sync(Some(&agent_id));
+    // 커밋부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 두 기기에 보내기와 감사까지 간다.
+    super::agent_disable::detached(async move {
+        db!(tx.commit().await);
+        pause::notify_device(&me.id, session, stopped);
+        // H1 허용 표(기록만) — 커밋 뒤, 요청 밖에서 맞춘다. 실패해도 배정은 그대로다.
+        super::device_allow::sync(Some(&agent_id));
 
-    // 순서가 계약이다: 이전 곳이 먼저 놓고(drain), 새 곳이 잡는다.
-    if let Some(prev) = previous.as_deref()
-        && prev != operator_id
-    {
-        core.hub.send(
-            prev,
-            &json!({ "type": "unassign", "agentId": agent_id, "drain": true }),
+        // 순서가 계약이다: 이전 곳이 먼저 놓고(drain), 새 곳이 잡는다.
+        if let Some(prev) = previous.as_deref()
+            && prev != operator_id
+        {
+            core.hub.send(
+                prev,
+                &json!({ "type": "unassign", "agentId": agent_id, "drain": true }),
+            );
+        }
+        // 멈춰 뒀거나 사용 중지된 에이전트는 자리만 옮기고 띄우지 않는다 — 되돌리기·다시 켜기가 새 자리에 민다.
+        db!(
+            super::agent_disable::push_lines(&core.pool, &core.hub, &agent_id, Some(&operator_id))
+                .await
         );
-    }
-    // 멈춰 뒀거나 사용 중지된 에이전트는 자리만 옮기고 띄우지 않는다 — 되돌리기·다시 켜기가 새 자리에 민다.
-    db!(
-        super::agent_disable::push_lines(&core.pool, &core.hub, &agent_id, Some(&operator_id))
-            .await
-    );
-    record_audit(
-        &core.write,
-        AuditEntry {
-            action: "agent.assigned",
-            actor_id: Some(&me.id),
-            actor_handle: Some(&me.handle),
-            target: Some(&agent_id),
-            ip: ip_of(&parts, &core.trust).as_deref(),
-            detail: json!({ "operatorId": operator_id, "previous": previous }),
-        },
-    )
-    .await;
-    core.events.emit(
-        json!({ "type": "agent_assignment.changed", "agentId": agent_id, "audience": "all" }),
-    );
-    match db!(assignment_of(&core.write, &agent_id).await) {
-        Some(row) => json_text(row),
-        None => json_text("null".to_string()),
-    }
+        record_audit(
+            &core.write,
+            AuditEntry {
+                action: "agent.assigned",
+                actor_id: Some(&me.id),
+                actor_handle: Some(&me.handle),
+                target: Some(&agent_id),
+                ip: ip.as_deref(),
+                detail: json!({ "operatorId": operator_id, "previous": previous }),
+            },
+        )
+        .await;
+        core.events.emit(
+            json!({ "type": "agent_assignment.changed", "agentId": agent_id, "audience": "all" }),
+        );
+        match db!(assignment_of(&core.write, &agent_id).await) {
+            Some(row) => json_text(row),
+            None => json_text("null".to_string()),
+        }
+    })
+    .await
+    .unwrap_or_else(|| internal(sqlx::Error::WorkerCrashed))
 }
 
 /// `DELETE /accounts/agents/{id}/assignment` — `agent.manage`(대상 에이전트).
@@ -476,46 +488,52 @@ pub async fn delete_assignment(
     if !is_zod_uuid(&agent_id) {
         return err(StatusCode::BAD_REQUEST, "invalid_request", "id: invalid");
     }
-    let previous: Option<String> = db!(sqlx::query_scalar(
-        "delete from agent_assignment where agent_id = $1::uuid returning operator_id::text"
-    )
-    .bind(&agent_id)
-    .fetch_optional(&core.write)
-    .await);
-    let Some(previous) = previous else {
-        return err(StatusCode::NOT_FOUND, "not_found", "배정이 없다");
-    };
-    // MO5(security m2): 문지기 켬이면 허용으로만 정의를 받은 기기에서도 거둔다 — 허용 줄 정리(`sync`)보다 먼저 읽는다.
-    // 못 읽어도 막지 않는다: 배정이 없으니 인증·깨움은 이미 닫혔다(m1), 남은 정의는 다음 hello 가 뺀다.
-    match super::gate_shadow::allowed_devices(&agent_id).await {
-        Ok(devices) => {
-            for op in devices.iter().filter(|op| **op != previous) {
-                super::device_allow::withdraw_from(op, &agent_id);
+    let ip = ip_of(&parts, &core.trust);
+    // 지우기부터 답까지 한 일이다 — 요청이 끊겨도, 지워졌으면 기기에서 거두기와 감사까지 간다.
+    super::agent_disable::detached(async move {
+        let previous: Option<String> = db!(sqlx::query_scalar(
+            "delete from agent_assignment where agent_id = $1::uuid returning operator_id::text"
+        )
+        .bind(&agent_id)
+        .fetch_optional(&core.write)
+        .await);
+        let Some(previous) = previous else {
+            return err(StatusCode::NOT_FOUND, "not_found", "배정이 없다");
+        };
+        // MO5(security m2): 문지기 켬이면 허용으로만 정의를 받은 기기에서도 거둔다 — 허용 줄 정리(`sync`)보다 먼저 읽는다.
+        // 못 읽어도 막지 않는다: 배정이 없으니 인증·깨움은 이미 닫혔다(m1), 남은 정의는 다음 hello 가 뺀다.
+        match super::gate_shadow::allowed_devices(&agent_id).await {
+            Ok(devices) => {
+                for op in devices.iter().filter(|op| **op != previous) {
+                    super::device_allow::withdraw_from(op, &agent_id);
+                }
             }
+            Err(_) => eprintln!("core: allowed-device withdraw read failed"),
         }
-        Err(_) => eprintln!("core: allowed-device withdraw read failed"),
-    }
-    super::device_allow::sync(Some(&agent_id));
-    core.hub.send(
-        &previous,
-        &json!({ "type": "unassign", "agentId": agent_id, "drain": true }),
-    );
-    record_audit(
-        &core.write,
-        AuditEntry {
-            action: "agent.unassigned",
-            actor_id: Some(&me.id),
-            actor_handle: Some(&me.handle),
-            target: Some(&agent_id),
-            ip: ip_of(&parts, &core.trust).as_deref(),
-            detail: json!({ "operatorId": previous }),
-        },
-    )
-    .await;
-    core.events.emit(
-        json!({ "type": "agent_assignment.changed", "agentId": agent_id, "audience": "all" }),
-    );
-    StatusCode::NO_CONTENT.into_response()
+        super::device_allow::sync(Some(&agent_id));
+        core.hub.send(
+            &previous,
+            &json!({ "type": "unassign", "agentId": agent_id, "drain": true }),
+        );
+        record_audit(
+            &core.write,
+            AuditEntry {
+                action: "agent.unassigned",
+                actor_id: Some(&me.id),
+                actor_handle: Some(&me.handle),
+                target: Some(&agent_id),
+                ip: ip.as_deref(),
+                detail: json!({ "operatorId": previous }),
+            },
+        )
+        .await;
+        core.events.emit(
+            json!({ "type": "agent_assignment.changed", "agentId": agent_id, "audience": "all" }),
+        );
+        StatusCode::NO_CONTENT.into_response()
+    })
+    .await
+    .unwrap_or_else(|| internal(sqlx::Error::WorkerCrashed))
 }
 
 /// MO5 — 허용으로만 받은 기기(`extra`)에 보내는 정의에 풀 표지(`runnerPool: true`)를 단다. 배정 기기 것은 그대로.
