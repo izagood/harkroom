@@ -13,6 +13,8 @@ use serde_json::json;
 #[derive(Clone, Debug, PartialEq)]
 enum Err {
     Quota,
+    /// 풀리는 때가 적힌 한도.
+    QuotaUntil(&'static str),
     Credential,
     Waiting,
     Gate,
@@ -22,14 +24,17 @@ enum Err {
 impl AccountFailureClass for Err {
     fn account_failure(&self) -> Option<FailureOf> {
         let kind = match self {
-            Err::Quota => AccountFailureKind::Quota,
+            Err::Quota | Err::QuotaUntil(_) => AccountFailureKind::Quota,
             Err::Credential => AccountFailureKind::Credential,
             Err::Waiting => AccountFailureKind::Gate,
             _ => return None,
         };
         Some(FailureOf {
             kind,
-            resets_at: None,
+            resets_at: match self {
+                Err::QuotaUntil(at) => Some((*at).into()),
+                _ => None,
+            },
         })
     }
 }
@@ -43,7 +48,7 @@ impl TurnError for Err {
         }
     }
     fn harness_api_error(&self) -> bool {
-        matches!(self, Err::Quota)
+        matches!(self, Err::Quota | Err::QuotaUntil(_))
     }
     fn is_gate_requeue(&self) -> bool {
         matches!(self, Err::Gate)
@@ -52,6 +57,11 @@ impl TurnError for Err {
         match self {
             Err::Quota => TurnEnd::Quota {
                 resets_at: None,
+                api_line: None,
+                marked: false,
+            },
+            Err::QuotaUntil(at) => TurnEnd::Quota {
+                resets_at: Some(at.into()),
                 api_line: None,
                 marked: false,
             },
@@ -1071,21 +1081,71 @@ fn a_refused_account_hands_the_same_turn_to_the_next_one() {
     assert_eq!(d.read, vec![vec![7]]);
 }
 
-/// 모든 계정이 거절되면 한 번 알리고 끝낸다 — 다시 띄우지 않는다. 한도가 섞여도 같다.
+/// 모든 계정이 거절되면 한 번 알리고 끝낸다 — 다시 띄우지 않는다.
 #[test]
 fn all_accounts_refused_notifies_once_and_ends() {
-    for first in [Err::Credential, Err::Quota] {
+    let s = setup();
+    let mut d = Fake {
+        lane: vec![acc("a"), acc("b")],
+        ..Fake::default()
+    };
+    let mut t = turn(vec![
+        (Err(Err::Credential), true),
+        (Err(Err::Credential), true),
+    ]);
+    run_one(&s.ledger, &mut d, &mut t, s.launch);
+    assert_eq!(d.fails.len(), 1);
+    assert!(matches!(d.fails[0].body, FailBody::LoginRefused { .. }));
+    assert_eq!(d.trails[0].len(), 2);
+    assert_eq!(d.read, vec![vec![7]], "읽음 처리해야 다시 뜨지 않는다");
+}
+
+/// 마지막 계정이 거절됐어도 앞에 한도가 섞였으면 한도로 끝낸다 — 가장 먼저 풀리는 때를 싣는다.
+#[test]
+fn a_quota_before_the_refused_account_ends_as_quota_with_the_earliest_reset() {
+    let (late, early) = ("2099-01-02T00:00:00Z", "2099-01-01T00:00:00Z");
+    for (first, second, at, wait) in [
+        (
+            Err::QuotaUntil(late),
+            Err::QuotaUntil(early),
+            Some(early),
+            Some(early),
+        ),
+        (
+            Err::QuotaUntil(early),
+            Err::QuotaUntil(late),
+            Some(early),
+            Some(early),
+        ),
+        (
+            Err::QuotaUntil("곧"),
+            Err::QuotaUntil(late),
+            Some(late),
+            Some(late),
+        ),
+        (Err::QuotaUntil("곧"), Err::Credential, Some("곧"), None),
+        (Err::Credential, Err::Quota, None, None),
+    ] {
         let s = setup();
         let mut d = Fake {
-            lane: vec![acc("a"), acc("b")],
+            lane: vec![acc("a"), acc("b"), acc("c")],
             ..Fake::default()
         };
-        let mut t = turn(vec![(Err(first), true), (Err(Err::Credential), true)]);
+        let mut t = turn(vec![
+            (Err(first), true),
+            (Err(second), true),
+            (Err(Err::Credential), true),
+        ]);
         run_one(&s.ledger, &mut d, &mut t, s.launch);
         assert_eq!(d.fails.len(), 1);
-        assert!(matches!(d.fails[0].body, FailBody::LoginRefused { .. }));
-        assert_eq!(d.trails[0].len(), 2);
-        assert_eq!(d.read, vec![vec![7]], "읽음 처리해야 다시 뜨지 않는다");
+        assert_eq!(
+            d.fails[0].body,
+            FailBody::Quota {
+                resets_at: at.map(str::to_string),
+                wait_until: wait.map(str::to_string),
+            }
+        );
+        assert_eq!(d.read, vec![vec![7]]);
     }
 }
 
