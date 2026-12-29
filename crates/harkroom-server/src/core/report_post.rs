@@ -4,8 +4,9 @@
 //! 일은 결과가 나왔을 때 한 번. 넘긴 에이전트가 [`GRACE`] 안에 알리지 않으면 그 에이전트의 이름으로 쓴다.
 //! - 재료는 소식(`report_news`)이다. 소식마다 한 번만 다룬다(`report_post_news` 의 열쇠). PR 이 여럿이면 열린 것이 없을 때 하나로 쓴다. 머지와 함께
 //!   쓸 수 있게 된 일도 글 하나다.
-//! - 알렸다고 적힌 소식([`super::untold_news::TOLD_OK`])뿐이면 쓰지 않는다. 쓰는 트랜잭션에서 소식 줄을 잠그고 사실을 통째로 다시 읽어, 계획한 글과
-//!   다르면 쓰지 않고 다음 훑기에 맡긴다([`Commit`]).
+//! - 알렸다고 적힌 소식([`told_sql`])뿐이면 쓰지 않는다. 그 판단은 적어 두지 않고 훑을 때마다 다시 한다 — 알린 글이 지워지면 다시 쓴다.
+//! - 글이 서는 트랜잭션의 커밋 직전에 소식 줄을 잠그고, **다른 문장으로** 사실을 통째로 다시 읽어 계획한 글과 다르면 되돌린다([`Commit`]).
+//!   잠금 순서는 에이전트의 글과 같이 채널 다음 소식 줄이다.
 //! - 번호 없이 알린 글은 알린 것으로 치지 않는다 — 겹치는 편이 빠지는 것보다 낫다. 그런 건수는 `untagged` 로 남는다.
 //! - 하루가 지난 소식은 다루지 않는다 — 처음 켤 때 밀린 일의 글이 쏟아지지 않게.
 //! - 칸은 담당의 보고에서 옮긴다: 결과 · 확인한 것 · 확인하지 못한 것 · 남은 일 · 원인과 과정. 담당이 적지 않은 칸은 적지 않았다고 쓴다.
@@ -103,13 +104,22 @@ const TREE_SQL: &str = "tree as (select d.id, d.origin_root_id as origin, 0 as n
        union all select c.id, t.origin, t.n + 1 from tree t join team_delegation c on c.origin_root_id = t.origin \
          and c.parent_delegation_id = t.id where t.n < 16)";
 
+/// 소식 `n`(위임 `d`)을 넘긴 에이전트가 요청한 사람에게 알렸나. 다른 사람이 시킨 턴의 글은 이 사람에게 한 답이 아니다.
+fn told_sql() -> String {
+    format!(
+        "({TOLD_OK} and not exists (select 1 from message t where t.id = n.told_message_id \
+            and (t.principal_account_id <> d.origin_requester_id or t.shadow_principal_id <> d.origin_requester_id)))"
+    )
+}
+
 /// 일 하나의 사실을 한 문장으로 읽는다 — `$1` 맨 처음 위임. 자리(사람·스레드·에이전트)가 하나라도 없으면 줄이 없다.
 fn job_sql() -> &'static str {
     static S: OnceLock<String> = OnceLock::new();
     S.get_or_init(|| {
+        let told = told_sql();
         let news = |filter: &str| {
             format!(
-                "(select coalesce(jsonb_agg(jsonb_build_object('id', n.id, 'kind', n.kind, 'told', {TOLD_OK}, \
+                "(select coalesce(jsonb_agg(jsonb_build_object('id', n.id, 'kind', n.kind, 'told', {told}, \
                     'covered', exists (select 1 from report_post_news x where x.news_id = n.id), \
                     'due', n.created_at <= now() - {GRACE}, 'fresh', n.created_at > now() - interval '1 day', \
                     'untagged', exists (select 1 from message m where m.thread_root_id = d.origin_root_id and m.author_id = a.id \
@@ -225,8 +235,6 @@ struct Plan {
     stage: &'static str,
     /// 이 글이 다루는 소식.
     news: Vec<String>,
-    /// 그 소식을 모두 알렸다고 적었다 — 글을 쓰지 않는다.
-    told: bool,
     untagged: bool,
     body: String,
     pr_refs: Vec<(String, i32)>,
@@ -238,29 +246,38 @@ fn plan(j: &Job, hide: bool) -> Option<Plan> {
     if j.open {
         return None;
     }
-    let of = |kind: &str| -> Vec<&News> {
-        j.prs
-            .iter()
-            .flat_map(|p| &p.news)
-            .filter(|n| n.kind == kind && !n.covered)
-            .collect()
+    // 다룰 소식. 모두 알렸으면 없는 것과 같다.
+    let open = |all: Vec<&'_ News>| -> Vec<News> {
+        let left: Vec<News> = all.into_iter().filter(|n| !n.covered).cloned().collect();
+        if left.iter().all(|n| n.told) {
+            Vec::new()
+        } else {
+            left
+        }
     };
-    let ready = |n: &[&News]| !n.is_empty() && n.iter().all(|x| x.due) && n.iter().any(|x| x.fresh);
+    let of = |kind: &str| {
+        open(
+            j.prs
+                .iter()
+                .flat_map(|p| &p.news)
+                .filter(|n| n.kind == kind)
+                .collect(),
+        )
+    };
+    let ready = |n: &[News]| !n.is_empty() && n.iter().all(|x| x.due) && n.iter().any(|x| x.fresh);
     let (merged, usable) = (of("pr_merged"), of("pr_usable"));
     let all_usable = !j.prs.is_empty() && j.prs.iter().all(Pr::usable);
     let (stage, news) = if !j.any_pr {
-        let news: Vec<&News> = j.news.iter().filter(|n| !n.covered).collect();
+        let news = open(j.news.iter().collect());
         if !j.settled || !ready(&news) {
             return None;
         }
         ("result", news)
     } else if !merged.is_empty() {
-        // 머지를 이미 알렸고 쓸 수 있게 된 것은 아직이면, 머지 소식만 다룬 것으로 적고 둘째 글은 제 시간에 쓴다.
-        let both = all_usable && !merged.iter().all(|n| n.told);
         if !ready(&merged) {
             return None;
         }
-        if both {
+        if all_usable {
             ("merged_usable", [merged, usable].concat())
         } else {
             ("merged", merged)
@@ -279,7 +296,6 @@ fn plan(j: &Job, hide: bool) -> Option<Plan> {
     let failed = stage == "result" && news.iter().all(|n| n.kind == "failed");
     Some(Plan {
         stage,
-        told: news.iter().all(|n| n.told),
         untagged: news.iter().any(|n| n.untagged && !n.told),
         body: body_of(stage, failed, j, &prs, hide),
         pr_refs: if hide {
@@ -559,10 +575,9 @@ async fn end_note(pool: &PgPool, top: &str) -> sqlx::Result<Result<(), &'static 
     let Some(want) = plan(&j, hide) else {
         return Ok(Err("not_yet"));
     };
-    if want.told || end_mode() != "on" {
+    if end_mode() != "on" {
         let mut tx = pool.begin().await?;
-        let outcome = if want.told { "told" } else { "counted" };
-        let kept = record(&mut tx, top, &want, hide, outcome, None).await?;
+        let kept = record(&mut tx, top, &want, hide, "counted", None).await?;
         tx.commit().await?;
         return Ok(if kept { Ok(()) } else { Err("changed") });
     }

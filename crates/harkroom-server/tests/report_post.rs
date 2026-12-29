@@ -1,7 +1,9 @@
 //! 서버가 대신 쓰는 끝 글과 조용할 때 한 줄(317, `core/report_post.rs`)을 실제 스키마에서 본다: 넘긴 에이전트가 알리지 않은 소식에 한 번만 ·
 //! 처음 요청한 스레드에 · 쓰기 직전의 확인 · 못 보는 채널의 글은 싣지 않음 · 조용하고 도는 일에만 한 줄.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다. 스위치는 프로세스에서 한 번만 읽힌다 — nextest 가 시험마다 프로세스를 따로 띄운다.
-use harkroom_server::core::{delegation_stuck, report_post};
+use harkroom_server::auth::Account;
+use harkroom_server::core::msg_post::PostState;
+use harkroom_server::core::{delegation_stuck, mcp, report_fields, report_post};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool};
 
@@ -25,9 +27,12 @@ impl T {
             std::env::set_var("HARKROOM_END_NOTE", end);
             std::env::set_var("HARKROOM_QUIET_LINE", quiet);
             std::env::set_var("HARKROOM_DELEGATION_STUCK", "on");
+            std::env::set_var("HARKROOM_REPORT_FIELDS", "on");
+            std::env::set_var("HARKROOM_DELEGATION_IMPLICIT", "off");
         }
         let pool = PgPool::connect(&url).await.unwrap();
         delegation_stuck::enable();
+        report_fields::enable();
         report_post::enable(pool.clone());
         let mut t = T {
             pool,
@@ -93,8 +98,8 @@ impl T {
         meta: Value,
     ) -> String {
         sqlx::query_scalar(
-            "insert into message(channel_id, thread_root_id, author_id, body, kind, meta) \
-             values ($1::uuid, $2::uuid, $3::uuid, $4, 'user', $5::jsonb) returning id::text",
+            "insert into message(channel_id, thread_root_id, author_id, body, kind, meta, lane) \
+             values ($1::uuid, $2::uuid, $3::uuid, $4, 'user', $5::jsonb, 'human') returning id::text",
         )
         .bind(channel)
         .bind(root)
@@ -233,9 +238,9 @@ async fn an_untold_merge_gets_one_note_after_ten_minutes() {
     );
 }
 
-/// (a)(c)(d) 처음 요청한 스레드의 글에 번호를 달았으면 쓰지 않는다. 그 글을 지웠으면 쓴다. 다른 사람의 글은 알린 것이 아니다.
+/// (a)(c)(d) 처음 요청한 스레드의 글에 번호를 달았으면 쓰지 않고, 그 판단을 적어 두지도 않는다 — 그 글을 지우면 쓴다.
 #[tokio::test]
-async fn a_told_merge_gets_no_note() {
+async fn a_told_merge_gets_no_note_until_the_post_is_deleted() {
     let Some(t) = T::new("on", "off").await else {
         return;
     };
@@ -246,31 +251,159 @@ async fn a_told_merge_gets_no_note() {
         .await;
     t.tell(&n, &m).await;
     assert!(t.notes().await.is_empty());
-    assert_eq!(
-        t.outcomes().await,
-        [("merged".into(), "told".into(), false)]
-    );
-
-    let (_, d) = t.hand(&t.lead, &t.bot, None).await;
-    let n = t.merged(&d, 8, 11).await;
-    let m = t
-        .post(&t.channel, Some(&t.root), &t.lead, "머지됨", json!({}))
-        .await;
-    t.tell(&n, &m).await;
+    assert!(t.outcomes().await.is_empty());
     t.run(
         "update message set deleted_at = now() where id = $1::uuid",
         &[&m],
     )
     .await;
-    assert_eq!(t.notes().await.len(), 1, "지운 글");
+    assert_eq!(t.notes().await.len(), 1);
+}
 
+/// 머지를 알렸어도 쓸 수 있게 된 소식은 따로다.
+#[tokio::test]
+async fn a_told_merge_still_gets_the_second_note() {
+    let Some(t) = T::new("on", "off").await else {
+        return;
+    };
     let (_, d) = t.hand(&t.lead, &t.bot, None).await;
-    let n = t.merged(&d, 9, 11).await;
+    let n = t.merged(&d, 7, 11).await;
     let m = t
-        .post(&t.channel, Some(&t.root), &t.human, "머지됨", json!({}))
+        .post(&t.channel, Some(&t.root), &t.lead, "머지됨", json!({}))
         .await;
     t.tell(&n, &m).await;
-    assert_eq!(t.notes().await.len(), 2, "다른 사람의 글");
+    t.news(&d, "pr_usable", "o/r#7", 11).await;
+    let notes = t.notes().await;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].0, "usable");
+}
+
+/// 다른 사람이 쓴 글·다른 사람이 시킨 턴의 글·작업 칸의 글·일을 넘기기 전의 글이면 생략하지 않는다.
+#[tokio::test]
+async fn a_post_that_is_no_answer_to_the_person_does_not_count() {
+    let Some(t) = T::new("on", "off").await else {
+        return;
+    };
+    let other = t.one("insert into account(handle, display_name, kind, login_id) values ('rp-other', 'o', 'human', 'rp-other') returning id::text", &[]).await;
+    let (_, d) = t.hand(&t.lead, &t.bot, None).await;
+    let n = t.merged(&d, 7, 11).await;
+    let m = t
+        .post(&t.channel, Some(&t.root), &t.lead, "머지됨", json!({}))
+        .await;
+    t.tell(&n, &m).await;
+    for column in [
+        "principal_account_id = $2::uuid",
+        "shadow_principal_id = $2::uuid",
+        "author_id = $2::uuid",
+        "lane = 'work', author_id = (select id from account where handle = 'rp-lead' and $2 <> '')",
+        "created_at = now() - interval '1 day', author_id = (select id from account where handle = 'rp-lead' and $2 <> '')",
+    ] {
+        // 시킨 사람이 처음 요청한 사람이면 알린 글이다.
+        t.run("update message set principal_account_id = $2::uuid, shadow_principal_id = $2::uuid where id = $1::uuid", &[&m, &t.human]).await;
+        assert!(t.notes().await.is_empty(), "{column}");
+        sqlx::query(AssertSqlSafe(format!(
+            "update message set {column} where id = $1::uuid"
+        )))
+        .bind(&m)
+        .bind(&other)
+        .execute(&t.pool)
+        .await
+        .unwrap();
+        assert_eq!(t.notes().await.len(), 1, "{column}");
+        t.run("delete from report_post", &[]).await;
+        t.run("delete from push_job", &[]).await;
+        t.run(
+            "update message set deleted_at = now(), meta = '{}' where meta ? 'endNote'",
+            &[],
+        )
+        .await;
+        t.run("update message set author_id = $2::uuid, lane = 'human', created_at = now() where id = $1::uuid", &[&m, &t.lead]).await;
+    }
+}
+
+/// 에이전트의 글이 소식 줄을 쥔 채 커밋 전이면 서버는 기다렸다가 다시 보고, 쓰지 않는다.
+#[tokio::test]
+async fn the_server_waits_for_a_post_in_flight() {
+    let Some(t) = T::new("on", "off").await else {
+        return;
+    };
+    let (_, d) = t.hand(&t.lead, &t.bot, None).await;
+    let n = t.merged(&d, 7, 11).await;
+    let m = t
+        .post(&t.channel, Some(&t.root), &t.lead, "머지됨", json!({}))
+        .await;
+    let mut tx = t.pool.begin().await.unwrap();
+    sqlx::query(
+        "update report_news set told_message_id = $2::uuid, told_at = now() where id = $1::uuid",
+    )
+    .bind(&n)
+    .bind(&m)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let pool = t.pool.clone();
+    let sweep = tokio::spawn(async move { report_post::sweep(&pool).await.unwrap() });
+    // 서버의 글이 소식 줄에서 기다릴 때까지.
+    for _ in 0..100 {
+        if t.count("select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'").await > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(!sweep.is_finished());
+    tx.commit().await.unwrap();
+    sweep.await.unwrap();
+    assert!(t.notes().await.is_empty());
+}
+
+/// 에이전트의 글과 서버의 끝 글이 겹쳐도 교착이 없고, 에이전트가 먼저 알린 소식을 서버가 또 쓰지 않는다.
+#[tokio::test]
+async fn a_post_and_a_note_at_once_neither_deadlock_nor_repeat() {
+    let Some(t) = T::new("on", "off").await else {
+        return;
+    };
+    let st = PostState {
+        read: t.pool.clone(),
+        write: t.pool.clone(),
+        implicit_ok: true,
+    };
+    let lead = Account {
+        id: t.lead.clone(),
+        handle: "rp-lead".into(),
+        display_name: "rp-lead".into(),
+        kind: "agent".into(),
+        is_admin: false,
+        role: "member".into(),
+        status: "online".into(),
+        status_text: None,
+        avatar_attachment_id: None,
+    };
+    for number in 1..=12 {
+        let (_, d) = t.hand(&t.lead, &t.bot, None).await;
+        let n = t.merged(&d, number, 11).await;
+        let args = json!({ "channelId": t.channel, "threadRootId": t.root, "body": "머지됨", "news": [n] });
+        let post = async {
+            tokio::time::sleep(std::time::Duration::from_millis(number as u64 * 2)).await;
+            mcp::msg_post::answer(&st, &lead, &args, None, None, false).await
+        };
+        let (out, ()) = tokio::join!(post, t.sweep());
+        assert!(!out.unwrap().contains("\\\"error\\\""), "{number}");
+    }
+    t.sweep().await;
+    assert_eq!(t.count("select count(*) from report_news n where not exists (select 1 from report_post_news x where x.news_id = n.id) and n.told_message_id is null").await, 0);
+    let after = "select count(*) from report_news n join report_post_news x on x.news_id = n.id join report_post p on p.id = x.post_id \
+        join message s on s.id = p.message_id join message a on a.id = n.told_message_id where s.seq > a.seq";
+    assert_eq!(
+        t.count(after).await,
+        0,
+        "에이전트가 알린 뒤에 서버가 또 썼다"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    assert_eq!(
+        t.count("select deadlocks from pg_stat_database where datname = current_database()")
+            .await,
+        0
+    );
 }
 
 /// 번호 없이 알린 글은 알린 것으로 치지 않고, 건수로 남는다.

@@ -1,9 +1,9 @@
 -- 서버가 처음 요청한 스레드에 대신 쓰는 글(`core/report_post.rs`) — 끝 글(스위치 `HARKROOM_END_NOTE`)과 조용할 때 한 줄(`HARKROOM_QUIET_LINE`).
 --
--- - `report_post`: 글 하나 또는 쓰지 않기로 한 판단 하나에 한 줄. `delegation_id` 는 그 일의 맨 처음 위임이다.
+-- - `report_post`: 글 하나에 한 줄(스위치 `shadow` 면 썼을 글 하나에 한 줄). `delegation_id` 는 그 일의 맨 처음 위임이다.
 --   - `stage`: `merged` 머지됨 · `usable` 쓸 수 있게 됨 · `merged_usable` 머지와 함께 쓸 수 있음 · `result` PR 없는 일의 결과 · `quiet` 조용할 때 한 줄.
---   - `outcome`: `posted` 서버가 썼다 · `told` 넘긴 에이전트가 알렸다고 적어 쓰지 않았다(요청한 사람에게 닿았다는 뜻은 아니다) ·
---     `counted` 세기만 했다(스위치 `shadow`).
+--   - `outcome`: `posted` 서버가 썼다 · `counted` 세기만 했다(스위치 `shadow`). 넘긴 에이전트가 알려서 쓰지 않은 것은 적지 않는다 —
+--     그 글이 지워지면 다시 써야 한다.
 --   - `untagged`: 소식이 난 뒤 넘긴 에이전트가 그 스레드에 글을 썼지만 소식 번호가 없었다 — 같은 소식이 두 번 섰을 수 있는 건수다.
 -- - `report_post_news`: 그 글이 다룬 소식. 소식마다 한 줄뿐이라 같은 소식으로 두 번 쓰지 않는다.
 -- 글 본문·이름은 담지 않는다. 위임이나 소식이 지워지면 줄도 지워진다.
@@ -17,7 +17,7 @@ create table report_post (
   id            uuid primary key default gen_random_uuid(),
   delegation_id uuid not null references team_delegation(id) on delete cascade,
   stage         text not null check (stage in ('merged', 'usable', 'merged_usable', 'result', 'quiet')),
-  outcome       text not null check (outcome in ('posted', 'told', 'counted')),
+  outcome       text not null check (outcome in ('posted', 'counted')),
   message_id    uuid unique,
   untagged      boolean not null default false,
   created_at    timestamptz not null default now(),
