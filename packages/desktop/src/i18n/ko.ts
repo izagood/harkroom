@@ -5236,7 +5236,7 @@ export const ko = {
   'connectors.keyBearer': '· 키 {name} (Bearer)',
   'connectors.keyHeader': '· 키 {name} ({header})',
   'connectors.noKey': "키 없음 · 부를 수 없다",
-  'connectors.grantCount': '· 권한 받은 에이전트 {n}',
+  'connectors.grantCount': '· 권한 받은 에이전트 {count}',
   'connectors.edit': '고치기',
   'connectors.delete': '지우기',
   'connectors.deleteAria': 'API 연결 {name} 지우기',

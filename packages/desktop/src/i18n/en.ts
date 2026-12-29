@@ -6978,7 +6978,7 @@ export const en = {
   'connectors.keyBearer': '· key {name} (Bearer)',
   'connectors.keyHeader': '· key {name} ({header})',
   'connectors.noKey': "No key · can’t be called",
-  'connectors.grantCount': '· agents with permission: {n}',
+  'connectors.grantCount': '· agents with permission: {count}',
   'connectors.edit': 'Edit',
   'connectors.delete': 'Delete',
   'connectors.deleteAria': 'Delete API connection {name}',

@@ -97,6 +97,14 @@ describe('ConnectorsSection', () => {
     expect((name as HTMLInputElement).value).toBe('lab-api');
   });
 
+  it.each([['ko', '권한 받은 에이전트 2'], ['en', 'agents with permission: 2']] as const)('연결 줄에 권한 받은 에이전트 수가 숫자로 나온다(%s)', async (locale, text) => {
+    usePrefsStore.getState().setLocale(locale);
+    setup({}, [conn({ grantCount: 2 })]);
+    const { container } = render(<ConnectorsSection secrets={[secret]} enabled onChanged={async () => {}} />);
+    await waitFor(() => expect(container.textContent).toContain(text));
+    expect(container.textContent).not.toMatch(/\{\w+\}/);
+  });
+
   it('권한이 있는 연결의 주소를 바꾸면 확인창을 거치고, 멈춘 수를 알린다', async () => {
     const c = setup({}, [conn({ grantCount: 2 })]);
     render(<ConnectorsSection secrets={[secret]} enabled onChanged={async () => {}} />);
