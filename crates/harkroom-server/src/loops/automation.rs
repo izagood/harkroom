@@ -48,6 +48,7 @@
 //! 필요해 이 모듈에서 정하지 않는다.
 use super::{GateResult, run_gated};
 use crate::core::audience::audience_for;
+use crate::core::failure_call;
 use crate::core::msg_post::{Origin, Outcome, PostBody, PostState, gate_sql, post_in_tx};
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
@@ -398,7 +399,30 @@ pub async fn deliver_one(
         tx.commit().await?;
         return Ok(Delivered::Failed(code.into()));
     }
-    let text = render_body(&body, &body_vars(&payload));
+    let mut text = render_body(&body, &body_vars(&payload));
+    let mut thread_root = None;
+    if trigger_kind == failure_call::KIND {
+        match failure_call::prepare(
+            &mut tx,
+            &st.read,
+            &automation_id,
+            &owner,
+            &channel,
+            &payload,
+        )
+        .await?
+        {
+            Ok(ready) => {
+                text = format!("{text}\n\n{}", ready.facts);
+                thread_root = ready.root;
+            }
+            Err(why) => {
+                finish(&mut tx, &id, "skipped", Some(why), None).await?;
+                tx.commit().await?;
+                return Ok(Delivered::Skipped);
+            }
+        }
+    }
 
     let kind: Option<String> = sqlx::query_scalar("select kind from account where id = $1::uuid")
         .bind(&owner)
@@ -427,7 +451,7 @@ pub async fn deliver_one(
     let input = PostBody {
         body: text,
         attachment_ids: Vec::new(),
-        thread_root: None,
+        thread_root: thread_root.clone(),
         also_in_channel: false,
     };
     let key = format!("automation:{id}");
@@ -470,6 +494,10 @@ pub async fn deliver_one(
         return unsupported(tx, &id, "no_message_id").await;
     };
     finish(&mut tx, &id, "sent", None, Some(&msg)).await?;
+    if trigger_kind == failure_call::KIND {
+        let root = thread_root.as_deref().unwrap_or(&msg);
+        failure_call::posted(&mut tx, &automation_id, &payload, root).await?;
+    }
     crate::core::automation_work::note(&mut tx, &id, &msg, &body, &channel).await;
     sqlx::query("update automation set consecutive_failures = 0 where id = $1::uuid")
         .bind(&automation_id)

@@ -25,9 +25,9 @@ pub fn available() -> bool {
     super::switches::read(&super::switches::FAILURE_REPEAT) != "off"
 }
 
-/// 되풀이되면 실제로 부르나 — `on` 일 때만. `shadow` 는 세기만 한다(앱은 그렇게 적는다).
+/// 되풀이되면 실제로 부르나 — `on` 이고 부를 권한이 있을 때만. `shadow` 는 세기만 한다(앱은 그렇게 적는다).
 pub fn calls() -> bool {
-    super::switches::read(&super::switches::FAILURE_REPEAT) == "on"
+    super::failure_call::on()
 }
 
 /// 목록 응답에 싣는 두 칸.
