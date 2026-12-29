@@ -17,6 +17,8 @@ struct Fake {
     server: Option<u32>,
     rejects: Vec<bool>,
     why: Option<NoLeaseWhy>,
+    unreachable_reports: u32,
+    marks_unreachable: bool,
 }
 
 impl SettleDeps for Fake {
@@ -44,6 +46,10 @@ impl SettleDeps for Fake {
         let n = self.server.as_mut()?;
         *n = if rejected { *n + 1 } else { 0 };
         Some(*n)
+    }
+    fn report_unreachable(&mut self) -> bool {
+        self.unreachable_reports += 1;
+        self.marks_unreachable
     }
     fn no_lease_why(&self) -> NoLeaseWhy {
         self.why.unwrap_or(NoLeaseWhy::Unknown)
@@ -427,6 +433,61 @@ fn bundled_quota_requeue_is_inherited() {
     let tried2 = l.start(&[5, 6], "c:t");
     settle(&mut l, &mut d, 6, tried2, q, false, false);
     assert_eq!(d.fails.len(), 1, "대표(6)가 5 의 1회를 물려받아 실패 글");
+}
+
+fn unreachable() -> TurnEnd {
+    TurnEnd::ProviderLane {
+        code: "model_unreachable".into(),
+        recallable: false,
+    }
+}
+
+/// 서버가 받아 적었으면 실패 글 없이 임대를 놓고 바로 다시 청한다 — 한 부름에 한 번만.
+#[test]
+fn unreachable_model_hands_the_call_over_once_when_the_server_marked_it() {
+    let (mut l, tried) = started(&[2]);
+    let mut d = Fake {
+        now: 100,
+        marks_unreachable: true,
+        ..Fake::default()
+    };
+    settle(&mut l, &mut d, 2, tried, unreachable(), false, false);
+    assert!(d.fails.is_empty() && d.read.is_empty());
+    assert_eq!((d.unreachable_reports, d.lease_released), (1, 1));
+    // 다시 받은 임대로도 닿지 못하면 임대를 쥔 채 조용히 기다렸다 본다.
+    settle(&mut l, &mut d, 2, tried, unreachable(), false, false);
+    assert!(d.fails.is_empty());
+    assert_eq!(d.lease_released, 1);
+    assert!(l.attempt(2).unwrap().not_before > 100);
+}
+
+/// 옛 서버(적지 않음)면 조용히 몇 번 더 보고, 그래도 안 되면 기기 문제라고 알린다 — 키를 확인하라고 하지 않는다.
+#[test]
+fn unreachable_model_fails_as_a_device_problem_after_a_few_looks() {
+    let (mut l, tried) = started(&[2]);
+    let mut d = Fake {
+        now: 100,
+        ..Fake::default()
+    };
+    for t in tried..MODEL_UNREACHABLE_TRIES {
+        settle(&mut l, &mut d, 2, t, unreachable(), false, false);
+        assert!(d.fails.is_empty(), "{t}");
+    }
+    settle(
+        &mut l,
+        &mut d,
+        2,
+        MODEL_UNREACHABLE_TRIES,
+        unreachable(),
+        false,
+        false,
+    );
+    let f = &d.fails[0];
+    assert_eq!(f.lane_code.as_deref(), Some("model_unreachable"));
+    assert!(f.what.contains("이 기기에서 모델 서버에 닿지 못해"));
+    let body = crate::fail_text::fail_body_text(&f.body);
+    assert!(body.contains("이 기기에서 모델 서버에 닿지 못해"), "{body}");
+    assert!(!body.contains("비밀 허락"), "{body}");
 }
 
 #[test]

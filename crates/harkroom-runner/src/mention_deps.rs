@@ -51,6 +51,10 @@ pub trait MentionIo {
     fn server_pool(&mut self) -> Option<String> {
         None
     }
+    /// 이 기기에서 모델 서버에 닿지 못했다고 알린다 — 서버가 적었으면 참. 모르는 오퍼레이터·서버면 거짓.
+    fn report_unreachable(&mut self, _cause: &str) -> bool {
+        false
+    }
     /// 풀 한도 알림(R4) — 한 번 보내고 다시 시도하지 않는다. `pool` 은 이 턴이 실제로 쓴 풀 이름이고, `None` 이면 서버 풀
     /// 없이 기기 로그인으로 돈 턴이다(H12-A — 서버가 임대 줄이 로컬일 때만 (줄, 기기)에 적는다). `Ok(marked)` 또는 접힌 코드.
     fn report_pool_limit(
@@ -137,6 +141,9 @@ impl<L: RunnerLink> MentionIo for LinkIo<'_, L> {
     }
     fn server_pool(&mut self) -> Option<String> {
         self.thread_key.and_then(|k| self.rest.slot_pool(k))
+    }
+    fn report_unreachable(&mut self, cause: &str) -> bool {
+        self.rest.report_model_unreachable(cause)
     }
     fn report_pool_limit(
         &mut self,
@@ -269,6 +276,9 @@ impl<I: MentionIo, H: MentionHooks> SettleDeps for MentionDeps<'_, I, H> {
     }
     fn note_model_reject(&mut self, rejected: bool) -> Option<u32> {
         self.io.note_model_reject(&self.mention_id, rejected)
+    }
+    fn report_unreachable(&mut self) -> bool {
+        self.io.report_unreachable(&self.mention_id)
     }
     fn no_lease_why(&self) -> NoLeaseWhy {
         self.hooks.no_lease_why(&self.mention_id)

@@ -25,6 +25,8 @@ pub const TURN_KEYS_END_PATH: &str = "/agent/turn-keys/end";
 pub const PROVIDER_LANE_MOUNT_PATH: &str = "/agent/provider-lane/mount";
 /// 서버가 맡은 MCP 로그인의 턴 토큰 — 오퍼레이터가 직접 답한다.
 pub const TURN_MCP_PATH: &str = "/agent/turn-mcp";
+/// 오퍼레이터 `provider_lane_mount::MODEL_UNREACHABLE_PATH` 와 같은 글자다.
+pub const MODEL_UNREACHABLE_PATH: &str = "/agent/model-unreachable";
 pub const CLEANUP_REPORT_PATH: &str = "/agent/cleanup-report";
 /// 풀 한도 알림 길(R4) — 오퍼레이터가 가로채 그 턴 임대로 서버의 같은 길에 알린다(러너에게는 임대가 없다).
 pub const COMBO_CREDENTIAL_LIMIT_PATH: &str = "/agent/exec-combo/credential/limit";
@@ -1012,6 +1014,15 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
             None => json!({ "cause": cause, "untilMs": until_ms, "local": true }),
         };
         self.forward("POST", COMBO_CREDENTIAL_LIMIT_PATH, Some(&body))
+    }
+
+    /// 이 기기에서 모델 서버에 닿지 못했다고 오퍼레이터를 거쳐 서버에 알린다. 서버가 적었을 때만 참이다.
+    pub fn report_model_unreachable(&self, cause: &str) -> bool {
+        let body = json!({ "cause": cause });
+        let r = self.forward("POST", MODEL_UNREACHABLE_PATH, Some(&body));
+        r.status == 200
+            && serde_json::from_str::<Value>(&r.body)
+                .is_ok_and(|v| v.get("marked") == Some(&Value::Bool(true)))
     }
 
     fn post_turn_keys(&self, turn: &OpenTurn) -> Result<(), TurnKeyRegisterError> {

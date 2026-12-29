@@ -193,6 +193,10 @@ pub trait SettleDeps {
     fn mark_read(&mut self, ids: &[i64]) -> Result<(), String>;
     /// 이 부름의 턴이 모델 거절로 끝났는지를 서버에 적고 이어진 횟수를 받는다. 모르면 `None` — 러너 안의 수로 센다.
     fn note_model_reject(&mut self, rejected: bool) -> Option<u32>;
+    /// 이 기기에서 모델 서버에 닿지 못했다고 서버에 알린다. 서버가 그 키 줄을 이 기기에서 잠시 비켜 두었으면 참이다.
+    fn report_unreachable(&mut self) -> bool {
+        false
+    }
     /// 이 부름에 임대가 없는 까닭.
     fn no_lease_why(&self) -> NoLeaseWhy;
     /// 턴 임대 놓기(정본 `secretLeases.release`, 실패는 삼킨다).
@@ -248,6 +252,9 @@ fn fail_and_finish(
     ledger.settle(lead);
     deps.release_lease();
 }
+
+/// 모델 서버에 닿지 못한 부름을 실패로 알리기 전에 보는 횟수.
+pub const MODEL_UNREACHABLE_TRIES: u32 = 3;
 
 /// 턴 임대 판정(정본 runOne 머리). `tried` 는 이번 시도 번호.
 pub fn lease_gate(
@@ -511,6 +518,23 @@ pub fn settle(
             };
             fail_and_finish(ledger, deps, lead, &notice, "임대 없음");
         }
+        // 잠깐 끊긴 것일 수 있어 바로 실패로 닫지 않는다. 서버가 받아 적었으면 임대를 놓고 새로 청한다 — 다른 기기나 다음 자격으로
+        // 간다. 아니면 이 기기에서 조용히 몇 번 더 본다(한 번에 몇 초다).
+        TurnEnd::ProviderLane { code, .. }
+            if code == crate::fail_text::MODEL_UNREACHABLE_CODE
+                && tried < MODEL_UNREACHABLE_TRIES =>
+        {
+            if deps.report_unreachable() && ledger.quota_requeue(lead, tried) {
+                deps.release_lease();
+                deps.log("이 기기에서 모델 서버에 닿지 못했다 — 다른 자격·기기로 다시 청한다");
+                return;
+            }
+            deps.log(&format!(
+                "이 기기에서 모델 서버에 닿지 못했다 ({tried}/{MODEL_UNREACHABLE_TRIES}) — 잠시 뒤 다시 본다"
+            ));
+            let now = deps.now();
+            ledger.retry_quietly(lead, tried, now);
+        }
         TurnEnd::ProviderLane { code, recallable } => {
             deps.log(&format!("API 키 연결 실패 — 재시도하지 않는다: {code}"));
             let (retryable, what, reason) = if code == crate::fail_text::KEY_CAP_CODE {
@@ -526,6 +550,12 @@ pub fn settle(
                     false,
                     "이 기기에 bubblewrap(bwrap)이 없어 API 키 턴을 격리할 수 없어 띄우지 않았다",
                     "이 기기에서 sudo apt-get install -y bubblewrap 을 실행한 뒤 다시 불러야 한다 — 키 설정은 고칠 것이 없다",
+                )
+            } else if code == crate::fail_text::MODEL_UNREACHABLE_CODE {
+                (
+                    false,
+                    "이 기기에서 모델 서버에 닿지 못해 API 키 턴을 띄우지 않았다",
+                    "이 기기의 네트워크나 VPN 연결을 확인한 뒤 다시 불러야 한다 — 키 설정은 고칠 것이 없다",
                 )
             } else if code == crate::fail_text::RELAY_UNAVAILABLE_CODE {
                 (

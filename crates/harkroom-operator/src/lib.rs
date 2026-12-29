@@ -73,6 +73,7 @@ pub mod mcp_oauth;
 pub mod mcp_status;
 pub mod mcp_token_push;
 pub mod merge;
+pub mod model_reach;
 pub mod model_relay;
 pub mod op_token;
 pub mod open_files;
