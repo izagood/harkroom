@@ -909,3 +909,23 @@ fn no_lease_names_the_reason_only_when_known() {
         assert_eq!(d.read, vec![vec![9]]);
     }
 }
+
+/// 만료 뒤 새 임대를 상한까지 못 받으면 「만료」라고 알린다 — 다른 까닭의 409 문구와 섞지 않는다.
+#[test]
+fn lease_gate_names_the_expiry_when_no_new_lease_came() {
+    let (mut l, tried) = started(&[2]);
+    let mut d = Fake {
+        now: 100,
+        why: Some(NoLeaseWhy::Expired),
+        ..Fake::default()
+    };
+    lease_gate(&mut l, &mut d, 2, tried, LeaseState::LeaseUsed);
+    assert!(d.fails.is_empty(), "상한 전에는 조용히 다시 묻는다");
+    d.now = 100 + LEASE_WAIT_MAX_MS;
+    assert_eq!(
+        lease_gate(&mut l, &mut d, 2, 1, LeaseState::LeaseUsed),
+        LeaseGate::GaveUp
+    );
+    assert_eq!(d.fails[0].body, FailBody::LeaseExpired);
+    assert!(d.fails[0].retryable);
+}
