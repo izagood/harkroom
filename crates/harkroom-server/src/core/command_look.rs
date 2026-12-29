@@ -2,11 +2,12 @@
 //! 명령의 허락·거절과 카드는 바꾸지 않는다. 적힌 줄은 세는 데만 쓰고 **허락의 근거로 읽지 않는다**.
 //!
 //! - `GET /agent/undo-table?version=1` — 표의 글자 그대로. 오퍼레이터가 읽을 수 있는 판을 물어 오고, 없는 판이면 404 다.
+//!   꺼져 있을 때의 404 는 `error.code` 가 [`OFF_CODE`] 다 — 오퍼레이터는 이 낱말이 있을 때만 꺼졌다고 믿는다.
 //! - `POST /agent/command-looks` — `{leaseId, token, answer, why, rules, spared, micros}`. 명령의 글자를 받을 칸이 없다. `answer`·`why` 는
 //!   정해 둔 낱말만, `rules` 는 지금 표에 있는 줄 이름만 적는다(모르는 이름은 수만 센다) — 남이 무엇을 보내도 그 글자는 남지 않는다.
 //! - 걸린 줄이 있거나 묻는 답은 한 건에 한 줄([`KIND_LOOK`])이다. 걸린 것 없는 `clear`·`unread` 는 아주 많아 [`REST_BATCH`] 건을 모아 한
 //!   줄([`KIND_LOOK_REST`])로 적는다 — 서버가 다시 뜨면 모으던 것(많아야 그만큼)은 사라진다.
-//! - 스위치 [`switches::COMMAND_LOOK`](기본 꺼짐)이 `on` 일 때만 적는다. 꺼져 있으면 표가 404 라 오퍼레이터가 10분 안에 보내기를 멈추고, 받은 것도 적지 않는다.
+//! - 스위치 [`switches::COMMAND_LOOK`](기본 꺼짐)이 `on` 일 때만 적는다. 꺼져 있으면 오퍼레이터가 10분 안에 보내기를 멈추고, 받은 것도 적지 않는다.
 //! - 읽는 법은 `docs/work-model.md`.
 use super::grant_reads::through_operator;
 use super::hard_to_undo::{TABLE_JSON, table};
@@ -34,6 +35,8 @@ pub const REST_BATCH: i64 = 50;
 
 pub const LOOK_PRIVILEGES: &[(&str, &str)] = &[("secret_turn_lease", "SELECT")];
 
+/// 기록이 꺼졌다는 답. 오퍼레이터(`turn_command_look`)가 같은 글자를 견준다. 상태는 옛 앱이 읽는 404 그대로다.
+const OFF_CODE: &str = "command_look_off";
 const FORBIDDEN: &str = "only an agent through its operator can do this";
 const BAD: &str = "leaseId, token, answer, why, rules, spared and micros are required";
 const RULES_MAX: usize = 16;
@@ -176,6 +179,23 @@ fn no_table() -> Response {
     json_err(StatusCode::NOT_FOUND, "not_found", "no such table version")
 }
 
+fn turned_off() -> Response {
+    json_err(
+        StatusCode::NOT_FOUND,
+        OFF_CODE,
+        "command look is turned off",
+    )
+}
+
+/// 지금 스위치에서 이 물음에 주는 표.
+fn table_answer(on: bool, query: Option<&str>) -> Response {
+    match (on, query) {
+        (false, _) => turned_off(),
+        (true, Some("version=1")) => json_ok(StatusCode::OK, TABLE_JSON.to_owned()),
+        (true, _) => no_table(),
+    }
+}
+
 /// `GET /agent/undo-table`.
 pub async fn table_route(
     RequireAccount(me, auth): RequireAccount,
@@ -184,10 +204,7 @@ pub async fn table_route(
     if !through_operator(&me, &auth) {
         return json_err(StatusCode::FORBIDDEN, "forbidden", FORBIDDEN);
     }
-    if !on() || query.as_deref() != Some("version=1") {
-        return no_table();
-    }
-    json_ok(StatusCode::OK, TABLE_JSON.to_owned())
+    table_answer(on(), query.as_deref())
 }
 
 /// `POST /agent/command-looks`.
@@ -209,7 +226,7 @@ pub async fn look_route(
         return json_err(StatusCode::BAD_REQUEST, "bad_request", BAD);
     };
     if !on() {
-        return no_table();
+        return turned_off();
     }
     let operator = auth
         .operator
@@ -301,6 +318,24 @@ mod tests {
             bad[key] = value;
             assert_eq!(parse_body(Some(&bad)), None, "{key}");
         }
+    }
+
+    #[tokio::test]
+    async fn off_is_said_by_name() {
+        let ask = async |on, query| {
+            let r = table_answer(on, query);
+            let status = r.status().as_u16();
+            let body = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            (status, v["error"]["code"].as_str().map(str::to_owned))
+        };
+        let off = (404, Some("command_look_off".to_owned()));
+        assert_eq!(ask(false, Some("version=1")).await, off);
+        assert_eq!(ask(false, None).await, off);
+        // 모르는 판은 꺼진 것이 아니다.
+        let unknown = (404, Some("not_found".to_owned()));
+        assert_eq!(ask(true, Some("version=2")).await, unknown);
+        assert_eq!(ask(true, Some("version=1")).await, (200, None));
     }
 
     #[test]

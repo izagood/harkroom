@@ -181,7 +181,8 @@ head 만의 1회 승인은 따로 남는다. 판정과 줄 쓰기는 위임장�
   `select r, count(*) from measure_event, jsonb_array_elements_text(detail->'rules') r where kind = 'command.look' and detail->>'branch' like 'ask%' group by 1 order by 2 desc`.
 - 실제 카드 수보다 많게 나오는 쪽: 시험용 DB·컨테이너를 확인하지 않아 모두 걸리고, 앞 턴이 만든 폴더도 걸린다. 적게 나오는 쪽: 오퍼레이터가 막 떠 표를 받기 전의
   명령과, 1.5초 안에 답을 못 받은 명령은 빠질 수 있다. `clear` 는 안전하다는 뜻이 아니다.
-- 켜기: 서버의 `HARKROOM_COMMAND_LOOK=on`(기본은 꺼짐). 켜고 끈 것은 오퍼레이터가 표를 다시 묻는 10분 안에 먹는다. 꺼져 있어도 hook 은 돌지만 보내는 것이 없다.
+- 켜기: 서버의 `HARKROOM_COMMAND_LOOK=on`(기본은 꺼짐). 켠 것은 1분, 끈 것은 10분 안에 오퍼레이터에 먹는다. 꺼져 있어도 hook 은 돌지만 보내는 것이 없다.
+  꺼졌다는 답은 404 의 `error.code` 가 `command_look_off` 인 것뿐이다. 셸 명령은 `Bash` 와 `Monitor` 도구의 것을 본다.
 
 **멈춤과 취소의 견줌.** 측정 `auth_work.cancel_unmarked` 가 0건이어도 모든 멈춤이 적혔다는 뜻은 아니다. `crates/harkroom-server/scripts/auth-work-stops.sql`
 에 기간을 넣어 감사 줄 `agent.turn.canceled` 를 하나씩 견준다. `missing`·`unknown_mode` 가 0이고 `unmarked:not_owner`·`unmarked:not_asker` 밖의 `unmarked:*` 를 하나씩

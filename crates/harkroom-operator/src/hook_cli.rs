@@ -146,12 +146,19 @@ pub fn decide_hook(raw: &str, ask: impl FnOnce(&str, Value) -> Option<ToolReply>
     ))
 }
 
+/// 되돌리기 어려운 명령의 hook 이 판정하는 도구 — 둘 다 `tool_input.command` 를 셸로 돌린다. 러너의 matcher 와 같은 목록이다.
+const LOOK_TOOLS: [&str; 2] = ["Bash", "Monitor"];
+
+fn looked_at(input: &Value) -> bool {
+    str_field(input, "tool_name").is_some_and(|t| LOOK_TOOLS.contains(&t))
+}
+
 /// `hook look` — 이 명령을 되돌리기 어려운 명령의 기록에 넘긴다. 답은 읽지 않고, 결정도 내지 않는다.
 pub fn note_look(raw: &str, ask: impl FnOnce(&str, Value) -> Option<ToolReply>) {
     let Ok(input) = serde_json::from_str::<Value>(raw) else {
         return;
     };
-    if str_field(&input, "tool_name") != Some("Bash") {
+    if !looked_at(&input) {
         return;
     }
     let Some(command) = command_of(&input) else {
@@ -165,12 +172,12 @@ pub const LOOK_GUARD_FAILED_REASON: &str = "harkroom: this command could not be 
 pub const LOOK_GUARD_ASK_REASON: &str = "harkroom: this command may be hard to undo and needs a person's approval, so it was not run. Do not rewrite it to get around this check.";
 
 /// `hook look --guard` — 오퍼레이터가 판정을 마치고 「묻지 않는다」고 분명히 답했을 때만 결정 없음(`None`)이고, 그 밖은 모두 deny 다.
-/// allow 는 내지 않는다.
+/// 판정할 줄 모르는 도구나 명령이 없는 입력도 deny 다. allow 는 내지 않는다.
 pub fn guard_look(raw: &str, ask: impl FnOnce(&str, Value) -> Option<ToolReply>) -> Option<Value> {
     let pass = || {
         let input = serde_json::from_str::<Value>(raw).ok()?;
-        if str_field(&input, "tool_name")? != "Bash" {
-            return Some("none".to_owned());
+        if !looked_at(&input) {
+            return None;
         }
         let args = json!({ "command": command_of(&input)?, "cwd": str_field(&input, "cwd"), "guard": true });
         let reply = ask(COMMAND_LOOK_TOOL, args).filter(|r| r.ok)?;
