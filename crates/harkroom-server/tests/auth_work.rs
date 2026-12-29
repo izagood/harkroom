@@ -7592,9 +7592,38 @@ async fn an_answer_stays_within_what_the_card_offers() {
     let (card, _) = x.tool_card(&head, &head).await;
     assert!(options(&x.meta(&card).await).contains(&"approve_mandate"));
     x.end(&l).await;
+    // 읽기만 여는 선택지는 없다 — 아무것도 허락하지 않고 카드가 기다린다.
+    for word in ["읽기만 승인", "읽기 전용으로 허락", "이번만 조회만 승인"] {
+        x.say(&x.a, Some(&head), word).await;
+        assert_eq!(x.count(pending).await, 1, "{word}");
+        assert_eq!(x.count(lasting).await, 0, "{word}");
+        assert_eq!(x.count(turns).await, 12, "{word}");
+    }
+    assert_eq!(
+        x.count("select count(*) from message where meta->'chatApproval'->>'reason' = 'readOnly'")
+            .await,
+        3
+    );
     x.say(&x.a, Some(&head), "이번에 올린 거 승인").await;
     assert_eq!(x.count(pending).await, 0);
     assert_eq!(x.count(lasting).await, 2);
+
+    // 평범한 승인은 카드 한 장으로 끝난다. 앞의 허락이 남아 있으면 새 카드가 서지 않아 말마다 비운다.
+    for word in ["승인", "허락해", "읽기 권한 승인"] {
+        x.run("delete from mandate_line where cap = 'tool'", &[])
+            .await;
+        x.run(
+            "delete from account_grant where capability = 'tool.allow'",
+            &[],
+        )
+        .await;
+        let (head, _, l) = x.started(&x.a, None).await;
+        x.tool_card(&head, &head).await;
+        x.end(&l).await;
+        x.say(&x.a, Some(&head), word).await;
+        assert_eq!(x.count(pending).await, 0, "{word}");
+        assert_eq!(x.count(lasting).await, 2, "{word}");
+    }
 }
 
 /// 거절 기록 없이 청한 머지 카드에는 [이번 턴만]이 없다 — 글이 한 번만 허락하면 정하지 않고 카드로 돌려보내고, 그냥 「승인」은 그대로 정한다.
@@ -7627,9 +7656,11 @@ async fn a_once_only_answer_leaves_a_plain_merge_card_open() {
     let given = "select (select count(*) from account_grant where capability like '%merge%') \
          + (select count(*) from mandate_line where cap = 'merge')";
     let before = x.count(given).await;
-    x.say(&x.a, Some(&head), "이번 머지 승인").await;
-    assert_eq!(x.count(pending).await, 1);
-    assert_eq!(x.count(given).await, before);
+    for word in ["이번 머지 승인", "읽기만 승인"] {
+        x.say(&x.a, Some(&head), word).await;
+        assert_eq!(x.count(pending).await, 1, "{word}");
+        assert_eq!(x.count(given).await, before, "{word}");
+    }
     x.say(&x.a, Some(&head), "승인").await;
     let said: Vec<String> =
         sqlx::query_scalar("select body from message where meta ? 'chatApproval' order by seq")

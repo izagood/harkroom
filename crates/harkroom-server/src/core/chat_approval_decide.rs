@@ -169,6 +169,10 @@ pub async fn decide_one(
             Ok(DenyOutcome::HandToTs) | Err(_) => no(c, Refusal::Failed),
         });
     }
+    // 어느 선택지도 읽기만 열지 못한다 — 쓴 말보다 넓게 정하지 않고 카드를 기다리는 채로 둔다.
+    if parsed.read_only {
+        return Ok(no(c, Refusal::ReadOnly));
+    }
     let (option, once) = if c.denial_id.is_some() {
         // 머지 거절 카드 — 이번 한 번. 맨 글(T3)은 카드에서.
         if target == ChatTarget::T3 {
