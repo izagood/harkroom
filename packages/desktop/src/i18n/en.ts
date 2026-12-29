@@ -3245,7 +3245,7 @@ export const en = {
   'execKey.edit.oldServer': "This server can only replace the key.",
   'execKey.edit.urlNote': "Changing the address needs the key again.",
   'execKey.edit.modelNote': "The model used with this key. Leave it empty to use the one picked for the agent or thread.",
-  'execKey.edit.envNote': "Leave a hidden value (••••••) as it is to keep it. Type after = to change it, or delete the line to remove it.",
+  'execKey.edit.envNote': "Leave a hidden value (••••••) as it is to keep it. Type after = to change it, or delete the line to remove it. Commands the agent runs can read these values.",
   'execKey.edit.envMasked': "{name} — a hidden value can't be moved. Type the value again.",
   'execKey.edit.key': "New key (optional)",
   'execKey.edit.keyNote': "Leave empty to keep the current key. The current key can't be shown again.",

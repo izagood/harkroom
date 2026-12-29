@@ -2315,7 +2315,7 @@ export const ko = {
   'execKey.edit.oldServer': "이 서버에서는 키만 바꿀 수 있다.",
   'execKey.edit.urlNote': "주소를 바꾸면 키도 다시 넣어야 한다.",
   'execKey.edit.modelNote': "이 키로 일할 때 쓸 모델이다. 비우면 에이전트나 스레드에서 고른 모델을 쓴다.",
-  'execKey.edit.envNote': "가려진 값(••••••)은 그대로 두면 지금 값을 쓴다. 바꾸려면 = 뒤를 새로 적고, 빼려면 줄을 지운다.",
+  'execKey.edit.envNote': "가려진 값(••••••)은 그대로 두면 지금 값을 쓴다. 바꾸려면 = 뒤를 새로 적고, 빼려면 줄을 지운다. 여기 값은 에이전트가 실행하는 명령에서 읽을 수 있다.",
   'execKey.edit.envMasked': "{name} — 가려진 값은 옮길 수 없다. 값을 새로 적는다.",
   'execKey.edit.key': "새 키 (선택)",
   'execKey.edit.keyNote': "비워 두면 지금 키를 그대로 쓴다. 지금 키는 다시 볼 수 없다.",
