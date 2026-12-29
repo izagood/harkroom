@@ -287,7 +287,8 @@ static REMARK: LazyLock<Regex> = LazyLock::new(|| {
         r"(?:do\s+(?:it|this|that)|go(?:\s+(?:ahead|on|for\s+it))?)(?:\s+now)?(?:$|\s*,)",
         r"to\s+(?:be\s+(?:clear|safe|sure)|confirm|clarify|note|recap|make\s+sure|double[\s-]*check|let\s+you\s+know)(?:$|[\s,])",
         // 살펴본 느낌.
-        r"(?:(?:an?|some|few|very|tiny|minor|small|cosmetic|quick|little)\s+)*(?:nits?|typos?|comments?|notes?|questions?|concerns?|suggestions?|remarks?|thoughts?|look|glance|formality|reminder|heads[\s-]*up)(?:$|\s*,)",
+        r"(?:(?:an?|some|few|very|tiny|minor|small|cosmetic|quick|little)\s+)*(?:nits?|typos?)(?:$|\s*,)",
+        r"(?:an?|minor|small|cosmetic)\s+(?:(?:an?|some|few|very|tiny|minor|small|cosmetic|quick|little)\s+)*(?:comments?|notes?|questions?|concerns?|suggestions?|remarks?|thoughts?|look|glance|formality|reminder|heads[\s-]*up)(?:$|\s*,)",
         r"(?:minor|small|cosmetic|lgtm|good|fine|(?:looks?|seems?)\s+(?:[a-z]+\s+)?(?:good|fine|ok|okay|great|right|correct|clean))(?:$|\s*,)",
     ];
     re(&format!(
@@ -1392,6 +1393,11 @@ mod tests {
             "only cosmetic changes, approve",
             "only good commits, approve",
             "only checked commands, approve",
+            "only comments, approve",
+            "just notes, approve",
+            "only questions, approve",
+            "only some comments, approve",
+            "only comments 승인",
             "only to push, approve",
             "only push, looks good, approve",
             "only 확인했던 명령 승인",
@@ -1545,6 +1551,9 @@ mod tests {
             "just go ahead, approve",
             "just a nit, approve",
             "just a quick look, approve",
+            "just a few comments, approve",
+            "only minor comments, approve",
+            "just nits, approve",
             "just checked, approve",
             "just tested it locally, approve",
             "just to confirm, approve",
