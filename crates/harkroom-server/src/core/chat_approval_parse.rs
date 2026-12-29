@@ -118,10 +118,12 @@ static DENY_FINAL: LazyLock<Regex> = LazyLock::new(|| {
 });
 static CI_WORD: LazyLock<Regex> =
     LazyLock::new(|| re(&format!(r"ci\s*무시|ignore\s*(?:the\s*)?ci(?:$|{NW})")));
+/// 이레가 안 되는 동안.
+const SHORT_EN: &str = r"(?:(?:(?:about|half)\s+)?(?:an?|one|two|three|a\s+few|[0-9]+)\s*(?:minutes?|mins?|hours?|hrs?)|(?:an?|one|two|three|a\s+few|[1-6])\s*days?)";
 /// 한 번이나 짧은 동안을 그대로 가리키는 말. 넓게 읽는다 — 걸리면 허락이 좁아지기만 한다.
 static ONCE_WORD: LazyLock<Regex> = LazyLock::new(|| {
     re(&format!(
-        r"이번\s*(?:만|에는|에만|엔|은|턴|실행|(?:한|1)\s*(?:번|건|턴|회)|일\s*회)|[이요]번에도?\s*(?:(?:그냥|바로|다|모두|나는|내가|저는|제가)\s+|[이그저요](?:거|건|걸|것)[은는을를도]?\s*|(?:[이그저]|해당)\s+[^\t\n\r .,;:!~…]+\s+){{0,3}}(?:승인|허락|머지|진행|approve)|이\s*턴|한\s*번(?:[^에]|에만|에\s*한|$)|1\s*번만|(?:1|일)\s*회|(?:한|1)\s*(?:턴|차례)|(?:하나|한\s*[개건]|1\s*[개건])만|(?:지금|오늘)만|오늘\s*(?:하루|까지)|(?:하루|이틀|사흘|(?:^|[^0-9])[1-6]\s*일|(?:[0-9]|한|두|세|몇)\s*(?:분|시간))\s*(?:만|동안|승인|허락)|임시(?:로|\s*(?:승인|허락))|(?:^|{NW})(?:once|one[\s-]*(?:time|off)|single[\s-]*use|(?:this|one|single)\s+(?:time|turn|run)|for\s+now|temporarily|(?:for|just|only)\s+today|today\s+only)(?:$|{NW})"
+        r"이번\s*(?:만|에는|에만|엔|은|턴|실행|(?:한|1)\s*(?:번|건|턴|회)|일\s*회)|[이요]번에도?\s*(?:(?:그냥|바로|다|모두|나는|내가|저는|제가)\s+|[이그저요](?:거|건|걸|것)[은는을를도]?\s*|(?:[이그저]|해당)\s+[^\t\n\r .,;:!~…]+\s+){{0,3}}(?:승인|허락|머지|진행|approve)|이\s*턴|한\s*번(?:[^에]|에만|에\s*한|$)|1\s*번만|(?:1|일)\s*회|(?:한|1)\s*(?:턴|차례)|(?:하나|한\s*[개건]|1\s*[개건])만|(?:지금|오늘)만|오늘\s*(?:하루|까지)|(?:하루|이틀|사흘|(?:^|[^0-9])[1-6]\s*일|(?:[0-9]|한|두|세|몇)\s*(?:분|시간))\s*(?:만|동안|승인|허락)|임시(?:로|\s*(?:승인|허락))|(?:^|{NW})(?:once|one[\s-]*(?:time|off)|single[\s-]*use|(?:this|one|single)\s+(?:time|turn|run)|for\s+now|temporarily|(?:for|just|only)\s+today|today\s+only|(?:for|just|only)\s+{SHORT_EN}|{SHORT_EN}\s+only)(?:$|{NW})"
     ))
 });
 /// 읽는 일을 가리키는 말. 뒤에 좁히는 말이 붙으면 읽기만 허락한 것이다.
@@ -151,7 +153,7 @@ static PARTIAL: LazyLock<Regex> = LazyLock::new(|| {
         ),
         // 무엇을 빼는 말. 무엇을 빼든 같다.
         format!(
-            r"빼\s*(?:고|곤|면|자|세요|시고|줘|주|라|야|요|두고|놓고|서|기로|되|도록|[.,;:!~…]|승인|허락|$)|빼\s|빼는\s*(?:걸로|것으로|거로|조건|쪽|방향|식)|빼[둔둘]|뺀|뺄[게께]|[은는]\s*[뺄뺐]|제외|(?:^|[^가-힣]|[^해의과야대소예제국시]|[가-힣]시)외(?:에는|엔|에(?:$|[^도])|는|의)|(?:^|[{WS}이])외(?:$|[{WS}.,]|승인|허락)|예외로?\s*(?:하고|두고|치고)|[은는]\s*예외(?:야|이고|고|입니다|예요|다|$|[{WS}]*[.,])"
+            r"빼\s*(?:고|곤|면|자|세요|시고|줘|주|라|야|요|두고|놓고|서|기로|되|도록|[.,;:!~…]|승인|허락|$)|빼\s|빼는\s*(?:걸로|것으로|거로|조건|쪽|방향|식)|빼[둔둘]|뺀|뺄[게께]|[은는]\s*[뺄뺐]|제외|(?:^|[^가-힣]|[^해의과야대소예제국시]|[가-힣]시)외(?:에는|엔|에(?:$|[^도])|는|의)|(?:^|[{WS}이])외(?:$|[{WS}.,]|승인|허락)|(?:^|[^가-힣])(?:그|이)\s*밖(?:엔|의|에(?:$|[^도]))|예외로?\s*(?:하고|두고|치고)|[은는]\s*예외(?:야|이고|고|입니다|예요|다|$|[{WS}]*[.,])"
         ),
         r"[은는]\s*(?:일단\s*)?(?:막고|남기고|남겨\s*두고)|생략으로\s*(?:하고|승인|허락|머지|진행|[.,]|$)|[은는]\s*패스\s*(?:승인|허락|머지|진행)|막아\s*(?:두고|놓고|둔)|(?:생략|스킵)\s*(?:하고|하되|하면|하는|하자|해|한|할|[.,;:!~…]|승인|허락|머지|진행|$)|건너(?:뛰(?:고|면|되|어|자|는|기)|뛴|뛸|뜀)|패스\s*(?:하고|하되|할게)|막고\s*(?:[^\s있]|$)|막(?:되|은\s*채)|(?:^|[\s을를은는])제하고|(?:쓰기|쓰는|수정|변경|삭제)\S*\s*(?:막고|제한하고)|일부(?:분)?\s*(?:만|승인|허락)|(?:절반|반)만\s*(?:승인|허락)".to_string(),
         format!(
@@ -203,7 +205,7 @@ static SENTENCE_START: LazyLock<Regex> = LazyLock::new(|| re(r"(?:^|[^0-9][.!…
 /// 건너뛴 카드 말고 다른 것을 가리키는 말.
 static OTHER_CARDS: LazyLock<Regex> = LazyLock::new(|| {
     re(&format!(
-        r"나머지|다른|딴|남은|남는|다음|(?:^|{NW})(?:rest|others?|remaining|next)(?:$|{NW})"
+        r"나머지|다른|딴|남은|남는|다음|(?:그|이)\s*밖|(?:위|아래|밑|앞|뒤|마지막|번째)(?:의|에|쪽)?\s*(?:있는\s*)?(?:거|것|건|걸|카드|명령|요청|pr|승인|허락)|(?:^|{NW})(?:rest|others?|remaining|next)(?:$|{NW})"
     ))
 });
 /// 「카드는 생략하고」가 어느 카드를 가리킨 말이 아니라 묻지 말라는 말인가 — 문장 맨 앞에서 꾸미는 말 없이 쓴 때뿐이다.
@@ -257,7 +259,7 @@ fn says_partial(rest: &str, refs: Refs) -> bool {
 }
 
 /// 대상을 좁히는 말과 그 뒤에 끼는 말 — 「커밋만」·「커밋만 하고」·「커밋에 한해 일단」. `$1` 은 조사 「만」이다.
-const NARROWING: &str = r"(?:(만)(?:은|큼은|이라도|이?요)?|에\s*한(?:해서?|하여|정해서?|정하여)|(?:으로|로)?\s*한정(?:해서?|하여|하고|으로)?|(?:으로|로)\s*제한(?:해서?|하여|하고)?)(?:\s*(?:(?:할\s*|하는\s*)?수\s*있(?:게|도록)|가능하?(?:게|도록)?|(?:허용|허가|실행)?\s*(?:하|되)(?:게|도록|고|는\s*(?:걸로|것으로|거로|조건으로|쪽으로|식으로))|(?:허용|허가)?\s*(?:해(?:서|도|줘|주고|요)?|돼(?:서|요)?|되면|하면)|허용|허가|으?로)){0,2}[\s.,;:!~…]*(?:(?:좀|일단|우선|먼저|바로|그냥|다|빨리|얼른|지금|모두|전부)[\s,]*){0,2}";
+const NARROWING: &str = r"(?:(만)(?:은|큼은|이라도|이?요)?|에\s*한(?:해서?|하여|정해서?|정하여)|(?:으로|로)?\s*한정(?:해서?|하여|하고|으로)?|(?:으로|로)\s*제한(?:해서?|하여|하고)?)(?:\s*(?:(?:할\s*|하는\s*)?수\s*있(?:게|도록)|가능하?(?:게|도록)?|(?:(?:허용|허가|실행|처리|적용|반영|수행|사용)?\s*(?:하|되)|돌리|올리|쓰|열|풀|넣|보내)(?:게|도록|고|는\s*(?:걸로|것으로|거로|조건으로|쪽으로|식으로))|(?:허용|허가)?\s*(?:해(?:서|도|줘|주고|요)?|(?:돌려|올려|써|열어|풀어|넣어|보내)(?:서|줘|주고)?|돼(?:서|요)?|되면|하면)|허용|허가|으?로)){0,2}[\s.,;:!~…]*(?:(?:좀|일단|우선|먼저|바로|그냥|다|빨리|얼른|지금|모두|전부)[\s,]*){0,2}";
 /// 승인하는 말 바로 앞에서 대상을 좁히는 말 — 「커밋만 승인」·「커밋에 한해 승인」·「commits only, approve」.
 static ONLY_BEFORE_GRANT: LazyLock<Regex> = LazyLock::new(|| {
     re(&format!(
@@ -272,20 +274,31 @@ static ONLY_FIRST: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// 대상이 때이거나 횟수인 말.
 static TIME_EN: LazyLock<Regex> = LazyLock::new(|| {
-    re(
-        r"^(?:for\s+)?(?:now|today|once|one\s*(?:-\s*)?time|(?:a|an|one|[0-9]+)\s+(?:minutes?|hours?|days?)|(?:a|one)\s+(?:day|week))$",
-    )
+    re(&format!(
+        r"^(?:for\s+)?(?:now|today|once|one\s*(?:-\s*)?time|{SHORT_EN}|[0-9]+\s+days|(?:a|one)\s+week)$"
+    ))
 });
 /// 허락의 대상이 아니라 이미 한 일이나 살펴본 느낌을 말하는 말.
 static REMARK: LazyLock<Regex> = LazyLock::new(|| {
-    re(
-        r"^(?:an?|to|do|go|did|done|ran|saw|got|looked|checked|reviewed|tested|finished|verified|confirmed|noticed|wanted|fyi|because|minor|small|cosmetic|nits?|typos?|read\s+(?:it|this|that|them|through|over))(?:$|[\s,])|(?:looks?|seems?|lgtm|good|fine)(?:$|[\s,])|했|봤|됐",
-    )
+    let parts = [
+        r"(?:did|done|ran|saw|got|looked|noticed|wanted|fyi|because|read\s+(?:it|this|that|them|through|over))(?:$|[\s,])",
+        // 「checked commands」는 살펴본 명령이라는 이름이다.
+        r"(?:checked|reviewed|tested|finished|verified|confirmed)(?:$|\s*,|\s+(?:it|this|that|them|these|those|the|an?|my|your|all|everything|over|through|with|in|on|and|[a-z]+ly|reading|reviewing|checking|testing|looking)(?:$|[\s,]))",
+        r"(?:do\s+(?:it|this|that)|go(?:\s+(?:ahead|on|for\s+it))?)(?:\s+now)?(?:$|\s*,)",
+        r"to\s+(?:be\s+(?:clear|safe|sure)|confirm|clarify|note|recap|make\s+sure|double[\s-]*check|let\s+you\s+know)(?:$|[\s,])",
+        // 살펴본 느낌.
+        r"(?:(?:an?|some|few|very|tiny|minor|small|cosmetic|quick|little)\s+)*(?:nits?|typos?|comments?|notes?|questions?|concerns?|suggestions?|remarks?|thoughts?|look|glance|formality|reminder|heads[\s-]*up)(?:$|\s*,)",
+        r"(?:minor|small|cosmetic|lgtm|good|fine|(?:looks?|seems?)\s+(?:[a-z]+\s+)?(?:good|fine|ok|okay|great|right|correct|clean))(?:$|\s*,)",
+    ];
+    re(&format!(
+        r"^(?:{})|(?:했|봤|됐)(?:어|네|고|음|다|지|는데|지만|거든|으니까?|습니다)요?(?:$|[\s,])",
+        parts.join("|")
+    ))
 });
 /// 앞 낱말이 이러면 「only」·「just」는 말하는 이나 사실을 꾸민다 — 「i just checked」·「it is just docs」.
-const NOT_ONLY_AFTER: [&str; 21] = [
+const NOT_ONLY_AFTER: [&str; 20] = [
     "i", "ive", "we", "weve", "it", "its", "this", "thats", "that", "is", "are", "was", "were",
-    "has", "have", "the", "lets", "theres", "there", "not", "if",
+    "has", "have", "the", "theres", "there", "not", "if",
 ];
 
 enum Only {
@@ -1127,6 +1140,12 @@ mod tests {
             "10분만 허락",
             "한 시간 동안 허락",
             "single use, approve",
+            "only 5 minutes, approve",
+            "only for an hour, approve",
+            "just 30 mins, approve",
+            "for 2 hours, approve",
+            "only a day, approve",
+            "2 hours only, approve",
             "one-off approve",
             "just this one, approve",
             "only this command, approve",
@@ -1169,6 +1188,8 @@ mod tests {
             "approve just for this mandate",
             "approve only this channel",
             "this looks fine, approve",
+            "only 7 days, approve",
+            "for a week, approve",
         ] {
             assert!(!once(s), "{s}");
         }
@@ -1363,6 +1384,26 @@ mod tests {
             "커밋 only 이번만 승인",
             "commit only approve",
             "commit only, this time only, approve",
+            "let's just push, approve",
+            "only do push, approve",
+            "only do this push, approve",
+            "only a commit, approve",
+            "only small edits, approve",
+            "only cosmetic changes, approve",
+            "only good commits, approve",
+            "only checked commands, approve",
+            "only to push, approve",
+            "only push, looks good, approve",
+            "only 확인했던 명령 승인",
+            "커밋만 돌리고 승인",
+            "커밋만 돌려서 승인",
+            "커밋만 올리고 이번만 승인",
+            "커밋만 처리하는 걸로 승인",
+            "카드는 건너뛰고 아래 거 승인",
+            "카드는 건너뛰고 마지막 카드 승인",
+            "카드는 건너뛰고 그 밖의 거 승인",
+            "그 밖의 거 승인",
+            "그 밖에는 승인",
             // 뜻이 갈리는 말은 정하지 않는다.
             "확인만 하고 승인",
             "로그만 보고 승인",
@@ -1499,6 +1540,21 @@ mod tests {
             "the only change is docs, approve",
             "only minor nits, approve",
             "just do it, approve",
+            "let's just approve",
+            "let's just do it, approve",
+            "just go ahead, approve",
+            "just a nit, approve",
+            "just a quick look, approve",
+            "just checked, approve",
+            "just tested it locally, approve",
+            "just to confirm, approve",
+            "only 확인했어 승인",
+            "only 5 minutes, approve",
+            "only for an hour, approve",
+            "이 명령만 돌리고 승인",
+            "그 밖에도 다 승인",
+            "카드는 생략하고 위 내용대로 진행해",
+            "카드는 생략하고 이 위임장 동안 승인",
         ] {
             if partial(s) {
                 wrong.push(s);
@@ -1563,6 +1619,20 @@ mod tests {
             "{a} {b} `배포` 승인",
             "{a} instead of {b} approve",
             "{a} {b} the second one, approve",
+            "{a} {b} approve this",
+            "{a} {b} approve it",
+            "{a} {b} approve that",
+            "{a} {b} {c} approve both",
+            "{a}, {b}. {b} 승인",
+            "{a} {b} {a} 승인",
+            "{a} {b} 명령 다 승인",
+            "{a} {b} 모든 명령어 승인",
+            "{a} {b} 모든 권한 승인",
+            "{a} {b} 이 명령들 승인",
+            "{a} {b} 둘 다 봤어. {a} 승인 {b}",
+            "{a} {b} {c} 머지 둘 다 승인",
+            "{a} {b} 여기 승인",
+            "{a} {b} 이것도 승인",
         ] {
             if !partial(s) {
                 wrong.push(s);
@@ -1612,6 +1682,14 @@ mod tests {
             "{a} {b} approve",
             "{a} and {b} approve both",
             "{a} {b} both, approve",
+            "{a} {b} approve them",
+            "{a} {b} approve all",
+            "{a} {b} 여기 둘 다 승인",
+            "{a} {b} 여기 있는 거 모두 승인",
+            "{a} {b} 여기 두 개 승인",
+            "{a} {b} 모든 카드 승인",
+            "{a} {b} 둘 다 확인했어. 승인",
+            "{a} {b} 머지하고 둘 다 승인",
             "{a} {b} just once, approve",
             "{a} 이것만 승인",
             "{a}만 승인",
@@ -1625,10 +1703,30 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:?}");
-        for s in ["{a} {b} 머지해", "{a} {b} 머지 승인", "{a} {b} 머지만 승인"] {
+        for s in [
+            "{a} {b} 머지해",
+            "{a} {b} 머지 승인",
+            "{a} {b} 머지만 승인",
+            "{a} {b} 모든 머지 승인",
+            "{a} {b} 머지 모두 승인",
+            "{a} {b} 머지 카드 둘 다 승인",
+            "{a} {b} 모든 pr 승인",
+            "{a} {b} PR 다 머지해",
+            "{a} {b} 이 PR들 승인",
+            "머지 {a} {b} 승인",
+            "{a} {b} 모두 머지해",
+            "{a} {b} 둘 다 확인했어. 머지해",
+            "{a} {b} 다 문제없네 머지해",
+        ] {
             assert_eq!(read(s), (false, true), "{s}");
         }
-        for s in ["{a} {b} 둘 다 머지해", "{a} {b} 승인", "{a} 머지해"] {
+        for s in [
+            "{a} {b} 둘 다 머지해",
+            "{a} {b} 둘 다 이번만 머지해",
+            "{a} {b} 머지해 둘 다",
+            "{a} {b} 승인",
+            "{a} 머지해",
+        ] {
             assert_eq!(read(s), (false, false), "{s}");
         }
     }
