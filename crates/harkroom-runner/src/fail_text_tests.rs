@@ -257,3 +257,22 @@ fn workspace_protected_notice_points_to_folder_not_settings() {
             .contains("API 주소")
     );
 }
+
+#[test]
+fn login_refused_says_it_stopped_and_names_each_account_by_order() {
+    let trail: Vec<AccountFailure> = ["x", "y"]
+        .iter()
+        .map(|n| AccountFailure {
+            account: Some((*n).into()),
+            kind: AccountFailureKind::Credential,
+            resets_at: None,
+        })
+        .collect();
+    let body = fail_body_text(&FailBody::LoginRefused {
+        reason: Some("까닭".into()),
+    });
+    assert_eq!(
+        with_account_trail(&body, &trail),
+        "(답하지 못하고 끝났습니다 — 다시 시도하지 않습니다. 원인: 까닭)\n계정별 이유:\n- 계정 1: 로그인이 풀림\n- 계정 2: 로그인이 풀림"
+    );
+}

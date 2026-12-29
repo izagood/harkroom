@@ -27,8 +27,8 @@ impl ProbeRecords for Rec {
     fn recorded_api_error(&mut self) -> Option<String> {
         None
     }
-    fn api_error(&mut self) -> Option<String> {
-        self.api.clone()
+    fn api_error(&mut self) -> Option<crate::harness_errors::HarnessApiError> {
+        self.api.as_deref().map(Into::into)
     }
 }
 

@@ -484,6 +484,21 @@ pub fn is_attention_active(a: Option<&Attention>, now: f64) -> bool {
     a.is_some_and(|a| a.at_ms <= now + 60_000.0)
 }
 
+/// 로그인 풀림 표식을 세운 뒤 이만큼은 사용량이 읽혀도 다시 고르지 않는다 — 사용량은 읽히는데 턴은 거절되는 계정이 잴 때마다
+/// 되살아나지 않게 한다.
+pub const CREDENTIAL_RECHECK_MS: f64 = 30.0 * 60.0 * 1000.0;
+
+/// 새 배정에서 뺄 계정인가. 관문 표식은 사람이 풀 때까지다. 로그인 풀림 표식은 **그 뒤에 그 계정의 사용량이 다시 읽혔으면**
+/// 풀린 것으로 본다 — 다시 로그인하지 않고 결제·조직 설정만 풀린 계정은 표식을 지울 사람이 없다. 틀렸으면 다음 턴이 거절되며
+/// 표식을 새로 세우고, 그 턴은 다음 계정으로 이어진다.
+pub fn is_account_blocked(a: Option<&Attention>, usage_read_at_ms: Option<f64>, now: f64) -> bool {
+    let Some(a) = a.filter(|a| is_attention_active(Some(a), now)) else {
+        return false;
+    };
+    a.kind == AttentionKind::Gate
+        || usage_read_at_ms.is_none_or(|read| read < a.at_ms + CREDENTIAL_RECHECK_MS)
+}
+
 // ── 세션 파일(claudeSessions.ts) ─────────────────────────────────────────
 
 /// `claudeSessionFileExists(id, { configDir })`: `<configDir>/projects/*/<id>.jsonl` 가 있나.
