@@ -1864,6 +1864,8 @@ pub(crate) async fn post_tx(
     drop((channel_lock, reply_lock));
     // D1 그림자 — 위임마다 하위 작업 행. 같은 tx 에서 서지 않았을 때만 커밋 뒤에 부른다(작업 행의 FK 가 글·위임 행을 본다).
     if let Some(d) = &delegation_id {
+        // 같은 단계 카드의 답으로 먼저 깨어 일이 빈 담당의 턴에도 이 위임의 일을 적는다. 실패해도 위임은 그대로다.
+        super::step_work::fill(&st.write, d).await;
         if delegation_work_after_commit {
             super::work_shadow::delegation_created(d);
         }

@@ -4641,6 +4641,41 @@ async fn main() {
                         ),
                     }
                 }
+                // 일이 안 적힌 머지 카드의 허락에서 원래 일을 찾는 데 드는 권한 — 없으면 그 답의 일만 빈다.
+                {
+                    use harkroom_server::core::card_resume;
+                    match write::missing_in(w, card_resume::RESUME_PRIVILEGES, &[]).await {
+                        Ok(m) if m.is_empty() => card_resume::enable(),
+                        Ok(m) => eprintln!(
+                            "front: wake work link (card resume) off — missing privileges {m:?}"
+                        ),
+                        Err(e) => eprintln!(
+                            "front: wake work link (card resume) off — privilege check failed ({})",
+                            db_trace::kind(&e)
+                        ),
+                    }
+                }
+                // 계획 단계 담당의 일을 잇는 데 드는 권한 — 없으면 그 깨움의 일만 빈다. 도는 턴을 채우는 권한은 또 따로 본다.
+                {
+                    use harkroom_server::core::step_work;
+                    let sets = [
+                        (step_work::STEP_WORK_PRIVILEGES, "step answer"),
+                        (step_work::FILL_PRIVILEGES, "step fill"),
+                    ];
+                    for (i, (need, what)) in sets.into_iter().enumerate() {
+                        match write::missing_in(w, need, &[]).await {
+                            Ok(m) if m.is_empty() && i == 0 => step_work::enable(),
+                            Ok(m) if m.is_empty() => step_work::enable_fill(),
+                            Ok(m) => eprintln!(
+                                "front: wake work link ({what}) off — missing privileges {m:?}"
+                            ),
+                            Err(e) => eprintln!(
+                                "front: wake work link ({what}) off — privilege check failed ({})",
+                                db_trace::kind(&e)
+                            ),
+                        }
+                    }
+                }
                 // PR 감시의 갈래(283)는 따로 본다 — 없으면 감시로 깬 턴의 일만 비운다.
                 match write::missing_in(w, wake_origin::WATCH_WORK_PRIVILEGES, &[]).await {
                     Ok(m) if m.is_empty() => wake_origin::enable_watch(),
