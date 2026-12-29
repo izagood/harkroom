@@ -470,6 +470,82 @@ async fn two_jobs_of_one_agent_in_a_thread_have_their_own_clocks() {
     );
 }
 
+type Row = (
+    String,
+    String,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+);
+/// (칸 이름, 그 칸의 값)
+type Column = (&'static str, fn(&Row) -> bool);
+
+/// 열린 카드를 스레드마다 한 번만 찾는 지금 문장은, 위임·담당마다 다시 찾던 앞 문장과 같은 줄을 같은 차례로 낸다.
+#[tokio::test]
+async fn reading_each_thread_once_finds_the_same_rows() {
+    let Some(t) = T::new("on").await else { return };
+    let mut tx = t.pool.begin().await.unwrap();
+    sqlx::raw_sql(include_str!("delegation_stuck_items/mixed.sql"))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    // 두 문장이 같은 트랜잭션(같은 now())에서 같은 표를 본다.
+    let before: Vec<Row> = sqlx::query_as(include_str!("delegation_stuck_items/before.sql"))
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    let now: Vec<Row> = sqlx::query_as(delegation_stuck::ITEMS_SQL)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    assert!(before.len() > 100, "{}", before.len());
+    let columns: [Column; 8] = [
+        ("open", |r| r.2),
+        ("failed", |r| r.3),
+        ("live", |r| r.4),
+        ("fresh", |r| r.5),
+        ("quota", |r| r.6),
+        ("booked", |r| r.7),
+        ("child", |r| r.8),
+        ("card", |r| r.9),
+    ];
+    for (name, of) in columns {
+        let yes = before.iter().filter(|r| of(r)).count();
+        assert!(yes > 0 && yes < before.len(), "{name}: {yes}");
+    }
+    assert!(before.iter().any(|r| !r.2 && !r.3), "PR 만으로 보는 줄");
+    assert_eq!(before, now);
+}
+
+/// 훑기는 JIT 을 끄고 읽고, 그 설정은 연결에 남지 않는다.
+#[tokio::test]
+async fn the_sweep_reads_without_jit_and_leaves_the_connection_alone() {
+    let Some(t) = T::new("on").await else { return };
+    let jit = "select current_setting('jit')";
+    let one = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*t.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    sqlx::query("set jit = on").execute(&one).await.unwrap();
+    let mut tx = one.begin().await.unwrap();
+    sqlx::query(delegation_stuck::LOAD_SETUP)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let inside: String = sqlx::query_scalar(jit).fetch_one(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(inside, "off");
+    sweep(&one).await.unwrap();
+    let after: String = sqlx::query_scalar(jit).fetch_one(&one).await.unwrap();
+    assert_eq!(after, "on");
+}
+
 /// 꺼져 있으면 아무것도 적지 않고, 표가 없어도 PR 기록은 그대로 된다.
 #[tokio::test]
 async fn off_or_broken_leaves_the_rest_alone() {

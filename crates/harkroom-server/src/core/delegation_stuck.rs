@@ -57,14 +57,33 @@ pub fn on() -> bool {
         && super::switches::read(&super::switches::DELEGATION_STUCK) == "on"
 }
 
-/// 위임 `d` 에서 담당이나 넘긴 쪽이 사람 앞에 세운 열린 카드(권한 카드도 든다). 막혀서 서버가 세운 카드([`super::stuck_card`])는 뺀다 — 그 카드는
-/// 막힘을 알릴 뿐이라 막힌 상태와 시계를 바꾸지 않는다.
+/// 글 `q` 가 사람 앞에 열린 카드인가(권한 카드도 든다). 막혀서 서버가 세운 카드([`super::stuck_card`])는 뺀다 — 그 카드는 막힘을 알릴 뿐이라
+/// 막힌 상태와 시계를 바꾸지 않는다.
+macro_rules! ask_open {
+    () => {
+        "q.deleted_at is null and q.meta ? 'ask' and not (q.meta ? 'stuckCard') \
+            and q.meta->'ask'->>'answeredWith' is null and q.meta->'ask'->>'closedAt' is null"
+    };
+}
+
+/// 카드 `q` 를 위임 `d` 의 담당이나 넘긴 쪽이 세웠나.
+macro_rules! asked_here {
+    () => {
+        "(q.author_id = d.lead_account_id or exists (select 1 from team_delegation_item qi \
+                   where qi.delegation_id = d.id and qi.delegate_account_id = q.author_id))"
+    };
+}
+
+/// 위임 `d` 에서 담당이나 넘긴 쪽이 사람 앞에 세운 열린 카드가 있나.
 macro_rules! open_card {
     () => {
-        "exists (select 1 from message q where q.thread_root_id = d.thread_root_id and q.deleted_at is null and q.meta ? 'ask' \
-            and not (q.meta ? 'stuckCard') and q.meta->'ask'->>'answeredWith' is null and q.meta->'ask'->>'closedAt' is null \
-            and (q.author_id = d.lead_account_id or exists (select 1 from team_delegation_item qi \
-                   where qi.delegation_id = d.id and qi.delegate_account_id = q.author_id)))"
+        concat!(
+            "exists (select 1 from message q where q.thread_root_id = d.thread_root_id and ",
+            ask_open!(),
+            " and ",
+            asked_here!(),
+            ")"
+        )
     };
 }
 
@@ -151,7 +170,9 @@ const OPENER_SQL: &str = concat!(
 
 /// 보는 위임의 담당마다 한 줄. 살아 있는 의무 · 못 했다고 끝났는데 뒤이은 것이 없는 의무 · 열린 PR 의 주인 위임의 의무.
 /// 돌려주는 칸: 위임, 담당, 결말 전인가, 못 했나, 턴이 도나, 곧 깨나(5분 안의 깨움), 한도 대기, 예약, 하위 위임, 카드.
-const ITEMS_SQL: &str = concat!(
+/// 열린 카드는 스레드마다 한 번만 찾는다(`asks`) — 글이 수천 개인 스레드를 위임·담당마다 다시 읽지 않는다. `lateral` 안의 `distinct` 는
+/// 계획이 글 표를 통째로 읽는 조인으로 바뀌지 않게 한다.
+pub const ITEMS_SQL: &str = concat!(
     "with own as (",
     owner_sql!("p.state = 'open'"),
     "), it as ( \
@@ -165,7 +186,13 @@ const ITEMS_SQL: &str = concat!(
          join team_delegation_item i on i.delegation_id = d.id \
         where d.created_at > now() - interval '30 days' and not ",
     dropped!(),
-    ") select d.id::text, d.who::text, d.open, d.failed, \
+    "), seen as materialized ( \
+       select * from it where it.open or it.failed or exists (select 1 from own where own.id = it.id) \
+     ), asks as materialized ( \
+       select t.thread_root_id, c.author_id from (select distinct thread_root_id from seen) t cross join lateral ( \
+          select distinct q.author_id from message q where q.thread_root_id = t.thread_root_id and ",
+    ask_open!(),
+    ") c) select d.id::text, d.who::text, d.open, d.failed, \
           exists (select 1 from secret_turn_lease l where l.agent_id = d.who and l.thread_root_id = d.thread_root_id \
                     and l.ended_at is null and l.expires_at > now()), \
           exists (select 1 from wake w join message m on m.id = w.message_id \
@@ -174,15 +201,15 @@ const ITEMS_SQL: &str = concat!(
           coalesce(k.quota, false), coalesce(k.booked, false), \
           exists (select 1 from team_delegation c join team_delegation_item ci on ci.delegation_id = c.id and ci.outcome is null \
                    where c.lead_account_id = d.who and c.id <> d.id \
-                     and (c.thread_root_id = d.thread_root_id or c.parent_delegation_id = d.id)), ",
-    open_card!(),
-    " from it d left join lateral ( \
+                     and (c.thread_root_id = d.thread_root_id or c.parent_delegation_id = d.id)), \
+          exists (select 1 from asks q where q.thread_root_id = d.thread_root_id and ",
+    asked_here!(),
+    ") from seen d left join lateral ( \
          select bool_or(m.meta->'wake' ? 'quotaWait') as quota, \
                 bool_or(not (m.meta->'wake' ? 'quotaWait') and not (m.meta->'wake' ? 'loop')) as booked \
            from agent_wake a join message m on m.id = a.message_id \
           where a.account_id = d.who and a.fired_at is null and a.canceled_at is null \
             and coalesce(m.thread_root_id, m.id) = d.thread_root_id) k on true \
-      where d.open or d.failed or exists (select 1 from own where own.id = d.id) \
       order by d.id, d.who"
 );
 
@@ -468,9 +495,15 @@ struct Job {
     prs: Vec<Pr>,
 }
 
+/// 훑기의 읽기 트랜잭션 머리에서 한 번 거는 설정(그 트랜잭션 안에서만). 이 문장들은 줄이 몇 안 돼도 예상 비용이 커서, 켜 두면 DB 가 실행보다
+/// JIT 컴파일에 훨씬 오래 쓴다.
+pub const LOAD_SETUP: &str = "select set_config('jit', 'off', true)";
+
 async fn load(pool: &PgPool) -> sqlx::Result<BTreeMap<String, Job>> {
     let mut jobs: BTreeMap<String, Job> = BTreeMap::new();
-    let rows: Vec<ItemRow> = sqlx::query_as(ITEMS_SQL).fetch_all(pool).await?;
+    let mut tx = pool.begin().await?;
+    sqlx::query(LOAD_SETUP).execute(&mut *tx).await?;
+    let rows: Vec<ItemRow> = sqlx::query_as(ITEMS_SQL).fetch_all(&mut *tx).await?;
     for (d, who, open, failed, live, fresh, quota, booked, child, card) in rows {
         jobs.entry(d).or_default().items.push(Item {
             who,
@@ -485,7 +518,8 @@ async fn load(pool: &PgPool) -> sqlx::Result<BTreeMap<String, Job>> {
         });
     }
     let rows: Vec<(String, String, i32, String, bool, bool, bool)> =
-        sqlx::query_as(PRS_SQL).fetch_all(pool).await?;
+        sqlx::query_as(PRS_SQL).fetch_all(&mut *tx).await?;
+    tx.commit().await?;
     for (d, scope, number, checks, in_queue, review_block, denied) in rows {
         // 30일이 넘은 위임의 PR 은 담당 줄이 없다 — 새로 보지 않는다.
         if let Some(j) = jobs.get_mut(&d) {
