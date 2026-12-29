@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState } from 'react';
-import { parseSystemI18n, readDelegationMeta, readReportMeta, type MessageRow } from '@harkroom/shared';
+import { isServerLine, parseSystemI18n, readDelegationMeta, readReportMeta, type MessageRow } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import { selectAccountNames, shownHandle } from '../lib/accountNames';
 import { displayBody } from '../lib/mention';
@@ -10,6 +10,7 @@ import { useT, useLocale } from '../i18n/useT';
 import { Identity } from './Identity';
 import { MessageItem } from './MessageItem';
 import { ProgressRow } from './ProgressRow';
+import { useServerLineText } from './ServerLineRow';
 import type { SectionId } from './settings/sections';
 import { useWindowKey } from '../state/windowView';
 
@@ -108,6 +109,7 @@ export function LaneLogList({ items, inThread, viewAll = false, look = 'thread',
   const locale = useLocale();
   const accounts = useActiveStore((s) => s.accounts);
   const names = useActiveStore(selectAccountNames);
+  const serverLine = useServerLineText();
   const groups = useActiveStore((s) => s.groups);
   const teams = useActiveStore((s) => s.teams) ?? NO_TEAMS_FALLBACK;
   const rows = items.map((it) => (it.kind === 'message' ? it.message : it.messages[0]!));
@@ -176,7 +178,7 @@ export function LaneLogList({ items, inThread, viewAll = false, look = 'thread',
                 ? t('speech.lane.systemAuthor')
                 : <>{shownHandle(accounts[m.authorId], t)}{to.length > 0 ? ` → ${to.join('·')}` : ''}</>}
             </span>
-            <span className="min-w-0 truncate text-fg-subtle">{firstLine(displayBody(m, names, groups, teams))}</span>
+            <span className="min-w-0 truncate text-fg-subtle">{isServerLine(m) ? serverLine(m) : firstLine(displayBody(m, names, groups, teams))}</span>
           </button>
         ) : (
           <button

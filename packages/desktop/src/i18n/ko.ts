@@ -3253,6 +3253,11 @@ export const ko = {
   'speech.progress.expand': { other: '{count}줄 펼치기' },
   'speech.progress.expandLog': { other: '진행 기록 {count}줄 펼치기' },
   'speech.progress.collapse': '접기',
+  'speech.quiet.working': '⏱ {span}째 작업 중 · 막힌 곳 없음',
+  'speech.quiet.workingBy': '⏱ {who} · {span}째 작업 중 · 막힌 곳 없음',
+  'speech.quiet.hidden': '다른 채널에서 하는 일이라 내용은 싣지 않았습니다',
+  'speech.quiet.ci': 'PR의 CI가 도는 중',
+  'speech.quiet.last': '마지막 진행({ago} 전): {text}',
 
   'speech.ask.permission': '허락 요청',
   'speech.ask.permissionHint': '허락해야 이어서 할 수 있어',

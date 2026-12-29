@@ -1831,6 +1831,14 @@ class StringsEn implements Strings {
   @override
   String get stuckResolvedLine => '✓ No longer blocked';
   @override
+  String quietWorking(String? who, String span) => '⏱ ${who == null ? 'Working' : '$who · working'} for $span · nothing is blocked';
+  @override
+  String get quietHidden => 'details are left out because the work is in another channel';
+  @override
+  String get quietCi => 'pull request CI is running';
+  @override
+  String quietLast(String ago, String text) => 'last update ($ago ago): $text';
+  @override
   String stuckStage(String stage, String? why) => switch ((stage, why)) {
         ('checks', _) => 'pull request checks failed',
         ('conflict', _) => 'conflict with main',

@@ -1,4 +1,4 @@
-import { LOOP_ROUND_MAX, UNKNOWN_ACCOUNT_LABEL, parseSystemI18n, readLoopStall, readStuckCard, type MessageRow } from '@harkroom/shared';
+import { LOOP_ROUND_MAX, UNKNOWN_ACCOUNT_LABEL, parseSystemI18n, readLoopStall, readQuietLine, readStuckCard, type MessageRow } from '@harkroom/shared';
 import { en } from '../i18n/en';
 import { detectLocale, isLocale, translator, type MessageKey, type Translate } from '../i18n';
 import { usePrefsStore } from '../state/prefsStore';
@@ -124,6 +124,25 @@ export function stuckCardText(message: Pick<MessageRow, 'meta'>, t: Translate, l
     lines.push(s.quotaUntil ? t('ask.stuck.quotaUntil', { at: stallClockLabel(Date.parse(s.quotaUntil), Date.now(), locale) }) : t('ask.stuck.quota'));
   }
   return lines.join('\n');
+}
+
+/**
+ * 조용할 때 한 줄(`meta.quietLine`)을 앱 언어로 적는다. 담당은 지금 이름으로 찾고, 진행 글의 멘션은 `plain` 이 이름으로 바꾼다.
+ * 담당이 실려 왔는데 모르는 계정이거나 표지 모양이 틀리면 `null`(서버 본문). 글로만 그린다.
+ */
+export function quietLineText(
+  message: Pick<MessageRow, 'meta'>, accounts: Record<string, { handle: string }>, t: Translate, locale: string, plain: (text: string) => string,
+): string | null {
+  const q = readQuietLine(message.meta);
+  if (!q) return null;
+  const who = q.agentId && Object.hasOwn(accounts, q.agentId) ? accounts[q.agentId]?.handle : undefined;
+  if (q.agentId && !who) return null;
+  const span = blockedSpanLabel(q.minutes, locale);
+  const parts = [who ? t('speech.quiet.workingBy', { who: clean(who), span }) : t('speech.quiet.working', { span })];
+  if (q.hidden) parts.push(t('speech.quiet.hidden'));
+  else if (q.why === 'ci') parts.push(t('speech.quiet.ci'));
+  else if (q.last) parts.push(t('speech.quiet.last', { ago: blockedSpanLabel(q.last.minutes, locale), text: clean(plain(q.last.text)) }));
+  return parts.join(' · ');
 }
 
 const STALL_STEP_ID = /^s[1-9][0-9]{0,3}$/;

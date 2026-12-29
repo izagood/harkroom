@@ -863,6 +863,13 @@ async fn a_quiet_thread_gets_a_line_every_thirty_minutes() {
         ),
         "{body}"
     );
+    let mark = "select (meta->'quietLine')::text from message where meta ? 'quietLine' order by seq desc limit 1";
+    let v: serde_json::Value = serde_json::from_str(&t.one(mark, &[]).await).unwrap();
+    assert_eq!(
+        v,
+        serde_json::json!({ "minutes": 40, "hidden": false, "agentId": t.bot, "why": "turn",
+            "last": { "text": "시험을 돌리는 중", "minutes": 31 } })
+    );
     // 같은 담당이 그 스레드에서 맡은 다른 일이 열려 있으면 누구의 진행 글인지 모른다.
     let other = t.hand_in(&thread, &t.lead, &t.bot, None).await;
     t.run(
@@ -879,9 +886,18 @@ async fn a_quiet_thread_gets_a_line_every_thirty_minutes() {
         )
         .await;
     assert!(last.ends_with("막힌 곳 없음"), "{last}");
+    assert!(!t.one(mark, &[]).await.contains("last"));
+    // 작업 채널을 못 보는 사람이 있을 수 있으면 표지에도 도는 분만 남는다.
+    t.run(
+        "update channel set visibility = 'private' where id = $1::uuid",
+        &[&t.work],
+    )
+    .await;
     t.run(older, &[]).await;
     t.sweep().await;
     assert_eq!(t.count(lines).await, 3);
+    let v: serde_json::Value = serde_json::from_str(&t.one(mark, &[]).await).unwrap();
+    assert_eq!(v, serde_json::json!({ "minutes": 40, "hidden": true }));
     assert_eq!(t.count("select (select count(*) from push_job) + (select count(*) from inbox) + (select count(*) from wake)").await, 0);
 }
 
