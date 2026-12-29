@@ -1,7 +1,12 @@
 //! 「쓰는 차례」의 줄에서 셈한 도는 기기(`core/run_device_shadow.rs`)를 실제 스키마에서 본다: 줄 종류마다 어느 기기가 나오고,
 //! 지금 문지기와 어떻게 갈리는지. 셈은 읽기뿐이다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
+use harkroom_server::core::run_device;
 use harkroom_server::core::run_device_shadow::{Verdict, pairs, verdict};
+use harkroom_server::{
+    auth::{Resolved, hash_token, resolve},
+    core::relay_link::db_assign_check,
+};
 use sqlx::PgPool;
 
 async fn one(pool: &PgPool, sql: &str, args: &[&str]) -> String {
@@ -167,6 +172,18 @@ async fn ran(pool: &PgPool, agent: &str, device: &str, owner: &str, tag: &str) {
 /// 그 에이전트의 (기기, 판정) — 준 기기 순서로.
 async fn got(pool: &PgPool, agent: &str, allow: bool, devices: &[&str]) -> Vec<Option<Verdict>> {
     let rows = pairs(pool, allow, Some(agent)).await.unwrap();
+    // 켰을 때의 판정은 견주는 기록의 「돈다」와 늘 같다.
+    let runs: Vec<_> = rows
+        .iter()
+        .filter(|p| p.runs)
+        .map(|p| (p.agent.clone(), p.device.clone()))
+        .collect();
+    let on = run_device::devices_for(pool, &[agent.to_owned()]).await;
+    assert_eq!(on.unwrap(), runs);
+    for d in devices {
+        let want = runs.iter().any(|(_, x)| x == d);
+        assert_eq!(run_device::admits(pool, agent, d).await.unwrap(), want);
+    }
     devices
         .iter()
         .map(|d| rows.iter().find(|p| p.device == *d).map(verdict))
@@ -357,4 +374,61 @@ async fn each_line_kind_names_its_devices() {
     )
     .await;
     assert!(pairs(&pool, true, Some(&ag)).await.unwrap().is_empty());
+}
+
+/// 인증과 중계가 그 짝을 받는가 — 둘은 늘 같아야 한다.
+async fn passes(pool: &PgPool, agent: &str, device: &str, token: &str) -> bool {
+    let mut h = axum::http::HeaderMap::new();
+    h.insert("authorization", format!("Bearer {token}").parse().unwrap());
+    h.insert("x-harkroom-agent", agent.parse().unwrap());
+    let auth = match resolve(pool, &h).await.unwrap() {
+        Resolved::Ok(a) => a.account.is_some_and(|a| a.id == agent),
+        _ => false,
+    };
+    let relay = db_assign_check(pool.clone())(device.to_owned(), agent.to_owned()).await;
+    assert_eq!(relay.ok(), Some(auth), "auth and relay disagree");
+    auth
+}
+
+/// 꺼져 있으면 배정이 정하고, 켜면 줄만 본다 — 배정은 있어도 없어도 답을 바꾸지 않는다.
+#[tokio::test]
+async fn turned_on_the_lines_alone_open_auth_and_relay() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let me = human(&pool, "rdg-me").await;
+    let (a, b) = (
+        device(&pool, &me, "rdg-a").await,
+        device(&pool, &me, "rdg-b").await,
+    );
+    for (d, t) in [(&a, "hkop_rdg-a"), (&b, "hkop_rdg-b")] {
+        let sql = "update operator set token_hash = $2 where id = $1::uuid";
+        run(&pool, sql, &[d, &hash_token(t)]).await;
+    }
+    let ag = agent(&pool, "rdg-agent", &me).await;
+    let set = "insert into agent_exec_credential_set(agent_id) values ($1::uuid)";
+    run(&pool, set, &[&ag]).await;
+    // 배정은 a, 풀은 b 에만 있다.
+    assign(&pool, &ag, &a, &me).await;
+    let p = pool_line(&pool, &b, "claude-code", "rdg-work").await;
+    put_line(&pool, &ag, &p, &me).await;
+    let both = async || {
+        (
+            passes(&pool, &ag, &a, "hkop_rdg-a").await,
+            passes(&pool, &ag, &b, "hkop_rdg-b").await,
+        )
+    };
+    assert_eq!(both().await, (true, false));
+
+    run_device::enable(pool.clone());
+    assert_eq!(both().await, (false, true));
+    // 풀이 a 에도 생기면 둘 다, 로그인이 풀리거나 줄을 빼면 바로 닫힌다.
+    present(&pool, &p, &a, "1").await;
+    assert_eq!(both().await, (true, true));
+    present(&pool, &p, &b, "0").await;
+    assert_eq!(both().await, (true, false));
+    drop_line(&pool, &ag, &p).await;
+    assert_eq!(both().await, (false, false));
 }
