@@ -824,6 +824,7 @@ export const ko = {
   'automations.err.attachment': '첨부를 붙이지 못했다',
   'automations.err.unknown': '알 수 없는 이유',
   'automations.proposal.pending': '승인하기 전에는 아무것도 돌지 않는다. 승인하면 내 이름으로 글이 나간다.',
+  'automations.proposal.pendingCountOnly': '승인하기 전에는 아무것도 돌지 않는다. 승인해도 지금은 실패를 세기만 한다. 서버에서 부르기를 켜면 그때부터 내 이름으로 글이 나간다.',
   'automations.proposal.approve': '승인',
   'automations.proposal.approveFailed': '제안을 승인하지 못했다',
   'automations.form.kind': '언제',

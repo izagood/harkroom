@@ -430,13 +430,31 @@ describe('같은 실패가 되풀이될 때', () => {
     }
   });
 
-  it('제안 줄은 펼치지 않아도 지켜볼 채널 이름과 「세기만」을 보인다', async () => {
+  it('제안 줄은 펼치지 않아도 지켜볼 채널 이름을 승인 버튼보다 먼저 보인다', async () => {
     const proposal = { ...saved([C2, C1]), enabled: false, approvedAt: null, proposedBy: 'g1' };
     show({ listAutomations: vi.fn(async () => [proposal]) });
     const row = await screen.findByTestId('automation-proposals');
     expect(row.textContent).toContain('같은 실패가 되풀이될 때');
     expect(screen.queryByTestId('automation-details')).toBeNull();
-    expect(screen.getByTestId('automation-watched').textContent).toBe('지켜볼 채널#dev, #task지금은 세기만 하고 부르지 않는다.');
+    const watched = screen.getByTestId('automation-watched');
+    expect(watched.textContent).toBe('지켜볼 채널#dev, #task');
+    expect(watched.compareDocumentPosition(screen.getByRole('button', { name: '승인' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('제안 줄의 안내는 세기만 하는 서버에서만 「세기만 한다」고 적는다', async () => {
+    const proposal = { ...saved([C2]), enabled: false, approvedAt: null, proposedBy: 'g1' };
+    const plain = '승인하기 전에는 아무것도 돌지 않는다. 승인하면 내 이름으로 글이 나간다.';
+    const counting = '승인하기 전에는 아무것도 돌지 않는다. 승인해도 지금은 실패를 세기만 한다. 서버에서 부르기를 켜면 그때부터 내 이름으로 글이 나간다.';
+    for (const [api, text] of [
+      [{}, counting],
+      [{ failureTriggerCalls: true }, plain],
+      [{ failureTrigger: false }, plain],
+      [{ listAutomations: vi.fn(async () => [{ ...proposal, trigger: { kind: 'schedule', cron: '0 9 * * 1', tz: 'Asia/Seoul' } }]) }, plain],
+    ] as const) {
+      show({ listAutomations: vi.fn(async () => [proposal]), ...api });
+      await waitFor(() => expect(screen.getByTestId('automation-proposal-note').textContent).toBe(text));
+      cleanup();
+    }
   });
 
   it('승인이 거절되면 까닭을 앱 언어로 적는다', async () => {

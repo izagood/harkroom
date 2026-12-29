@@ -1176,6 +1176,7 @@ export const en = {
   'automations.err.attachment': 'Attachments could not be added',
   'automations.err.unknown': 'Unknown reason',
   'automations.proposal.pending': 'Nothing runs until you approve it. Once approved, posts go out under your name.',
+  'automations.proposal.pendingCountOnly': 'Nothing runs until you approve it. For now, approving only starts counting failures. Once calling is turned on for this server, posts go out under your name.',
   'automations.proposal.approve': 'Approve',
   'automations.proposal.approveFailed': 'The proposal was not approved',
   'automations.form.kind': 'When',

@@ -509,12 +509,12 @@ export function AutomationsSettings({ onOpenMessage }: {
 
   const bodyText = (a: AutomationView) => <pre className="whitespace-pre-wrap break-words rounded-row bg-surface-sunken p-2.5 text-body text-fg">{a.body}</pre>;
 
-  /** 지켜볼 채널의 이름. 「세기만」은 켜져 있거나 이제 켤지 정하는 줄(제안)에만 적는다. */
+  /** 지켜볼 채널의 이름. 「세기만」은 켜져 있는 줄에만 적는다 — 제안 줄은 안내 문구가 대신 말한다. */
   const watched = (a: AutomationView) => (a.trigger.kind !== 'failure' ? null : (
     <div data-testid="automation-watched">
       <div className={heading}>{t('automations.form.watch')}</div>
       <p className="text-body text-fg [overflow-wrap:anywhere]">{a.trigger.channelIds.map(watchLabel).join(', ')}</p>
-      {failureOn && (a.enabled || !a.approvedAt) && !failureCalls && <p data-testid="automation-count-only" className="break-keep text-meta font-semibold text-fg">{t('automations.form.failureCountOnly')}</p>}
+      {failureOn && a.enabled && !failureCalls && <p data-testid="automation-count-only" className="break-keep text-meta font-semibold text-fg">{t('automations.form.failureCountOnly')}</p>}
     </div>
   ));
 
@@ -530,7 +530,10 @@ export function AutomationsSettings({ onOpenMessage }: {
             <div data-testid="automation-summary" className="text-meta text-fg-muted">
               {t('automations.proposal.by', { who: `@${who ?? '…'}` })} · {summary(a)}
             </div>
-            <div className="text-meta text-fg-muted">{t('automations.proposal.pending')}</div>
+            <div data-testid="automation-proposal-note" className="text-meta text-fg-muted">
+              {t(a.trigger.kind === 'failure' && failureOn && !failureCalls ? 'automations.proposal.pendingCountOnly' : 'automations.proposal.pending')}
+            </div>
+            {a.trigger.kind === 'failure' && <div className="mt-2.5">{watched(a)}</div>}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" aria-expanded={open} data-testid="automation-toggle-details"
@@ -545,7 +548,6 @@ export function AutomationsSettings({ onOpenMessage }: {
             </Button>
           </div>
         </div>
-        {watched(a)}
         {deleteConfirm(a)}
         {rowError(a)}
         {open && <div data-testid="automation-details">{bodyText(a)}</div>}
