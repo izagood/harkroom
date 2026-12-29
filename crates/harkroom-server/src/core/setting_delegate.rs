@@ -86,7 +86,7 @@ const OWNER_SQL: &str = "select c.owner_account_id::text from account a join age
 
 /// 소유자가 바뀌기 전에 남이 준 줄 — 새 소유자가 지정할 때 닫는다.
 const CLOSE_STALE_SQL: &str = "update setting_delegate set revoked_at = now(), revoked_by = $2::uuid \
-      where agent_id = $1::uuid and revoked_at is null and granted_by <> $2::uuid";
+      where agent_id = $1::uuid and revoked_at is null and granted_by <> $2::uuid returning id::text";
 
 const GIVE_SQL: &str = "insert into setting_delegate (agent_id, granted_by) values ($1::uuid, $2::uuid) \
       on conflict (agent_id) where revoked_at is null do nothing returning id::text";
@@ -135,11 +135,14 @@ async fn list(
 
 async fn give_tx(pool: &PgPool, agent: &str, me: &str) -> sqlx::Result<Option<String>> {
     let mut tx = pool.begin().await?;
-    sqlx::query(CLOSE_STALE_SQL)
+    let stale: Vec<String> = sqlx::query_scalar(CLOSE_STALE_SQL)
         .bind(agent)
         .bind(me)
-        .execute(&mut *tx)
+        .fetch_all(&mut *tx)
         .await?;
+    for d in &stale {
+        super::setting_card::close_of_delegate(&mut tx, d, me).await?;
+    }
     let id = sqlx::query_scalar(GIVE_SQL)
         .bind(agent)
         .bind(me)
@@ -147,6 +150,22 @@ async fn give_tx(pool: &PgPool, agent: &str, me: &str) -> sqlx::Result<Option<St
         .await?;
     tx.commit().await?;
     Ok(id)
+}
+
+/// 지정을 거두고, 그 지정으로 기다리던 승인 카드를 닫는다.
+async fn revoke_tx(pool: &PgPool, agent: &str, me: &Account) -> sqlx::Result<Option<String>> {
+    let mut tx = pool.begin().await?;
+    let gone: Option<String> = sqlx::query_scalar(REVOKE_SQL)
+        .bind(agent)
+        .bind(&me.id)
+        .bind(admin(me))
+        .fetch_optional(&mut *tx)
+        .await?;
+    if let Some(d) = &gone {
+        super::setting_card::close_of_delegate(&mut tx, d, &me.id).await?;
+    }
+    tx.commit().await?;
+    Ok(gone)
 }
 
 async fn audit(st: &DelegateState, me: &Account, ip: Option<&str>, action: &str, agent: &str) {
@@ -226,13 +245,7 @@ async fn revoke(
     if !is_zod_uuid(&agent) {
         return not_an_agent();
     }
-    let gone: Option<String> = match sqlx::query_scalar(REVOKE_SQL)
-        .bind(&agent)
-        .bind(&me.id)
-        .bind(admin(&me))
-        .fetch_optional(&st.write)
-        .await
-    {
+    let gone = match revoke_tx(&st.write, &agent, &me).await {
         Ok(g) => g,
         Err(e) => return internal(e),
     };

@@ -452,6 +452,7 @@ TESTS=(
   delegation_stuck
   failure_call
   failure_repeat
+  setting_card
   setting_delegate
   setting_tool
   stuck_card

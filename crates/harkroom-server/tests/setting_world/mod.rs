@@ -1,14 +1,19 @@
 //! 설정 지정·도구 시험이 함께 쓰는 작은 워크스페이스 — 사람 셋, 에이전트 넷, 기기 하나, 채널 하나.
 #![allow(dead_code)]
 use crate::common;
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::Method;
-use harkroom_server::auth::{Account, AuthPools};
+use harkroom_server::auth::{Account, Auth, AuthPools, Via};
+use harkroom_server::core::ask::AskState;
+use harkroom_server::core::attachment_store::LocalStorage;
+use harkroom_server::core::leak_guard::LeakGuard;
 use harkroom_server::core::mcp::msg_post::answer_call;
 use harkroom_server::core::msg_post::{PostState, RestState, routes};
+use harkroom_server::core::setting_card;
 use harkroom_server::core::setting_delegate::{self, DelegateState};
 use harkroom_server::core::setting_judge::{Action, Basis, CardWhy, Turn, Verdict, judge};
 use harkroom_server::core::turn_lease::{Issue, issue};
-use harkroom_server::core::wake_origin;
+use harkroom_server::core::{secret_writes, wake_origin};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -55,6 +60,10 @@ pub struct World {
 }
 
 pub async fn build(url: &str) -> World {
+    build_with(url, None).await
+}
+
+pub async fn build_with(url: &str, guard: Option<Arc<LeakGuard>>) -> World {
     // 시험 하나가 프로세스 하나다(nextest) — env 를 나눠 쓰지 않는다.
     unsafe { std::env::set_var("HARKROOM_SETTING_CHANGE", "on") };
     let pool = PgPool::connect(url).await.unwrap();
@@ -144,10 +153,30 @@ pub async fn build(url: &str) -> World {
         auth(),
         cors(),
     );
-    let base = format!(
-        "http://{}",
-        common::serve(posts.router.merge(ours.router)).await
+    let asks = AskState {
+        read: pool.clone(),
+        write: pool.clone(),
+        deny: Some(pool.clone()),
+        approve: Some(pool.clone()),
+        owner_notice: None,
+    };
+    let cards = setting_card::routes(
+        setting_card::CardState {
+            ask: asks.clone(),
+            post: state(),
+            storage: LocalStorage::new(std::env::temp_dir()).unwrap(),
+            guard: guard.clone(),
+        },
+        auth(),
+        cors(),
     );
+    let answers = harkroom_server::core::ask::routes(asks, auth(), cors());
+    let app = posts
+        .router
+        .merge(ours.router)
+        .merge(cards.router)
+        .merge(answers.router);
+    let base = format!("http://{}", common::serve(app).await);
     let st = state();
     World {
         pool,
@@ -307,4 +336,43 @@ pub fn applied(v: Verdict) -> Basis {
         Verdict::Apply(b) => b,
         other => panic!("not applied: {other:?}"),
     }
+}
+
+/// 비밀 하나를 진짜 길로 봉인해 `agent` 에게 준다.
+pub async fn secret(x: &World, name: &str, value: &str, agent: Option<&str>) {
+    let trust = Arc::new(harkroom_server::trust_proxy::TrustProxy::None);
+    let st = secret_writes::load_state(x.pool.clone(), x.pool.clone(), trust)
+        .await
+        .unwrap();
+    let body = json!({ "name": name, "kind": "text", "value": value }).to_string();
+    let mut req = Request::builder()
+        .method(Method::POST)
+        .uri("/secrets")
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body))
+        .unwrap();
+    let from = std::net::SocketAddr::from(([127, 0, 0, 1], 1));
+    req.extensions_mut().insert(ConnectInfo(from));
+    req.extensions_mut().insert(Auth {
+        account: Some(x.a.0.clone()),
+        via: Some(Via::Session),
+        ..Auth::default()
+    });
+    let made = secret_writes::create(State(Arc::new(st)), req).await;
+    assert!(made.status().is_success(), "{}", made.status());
+    if let Some(agent) = agent {
+        x.run(
+            "insert into secret_grant(secret_id, agent_id, granted_by) select id, $2::uuid, $3::uuid from secret where name = $1",
+            &[name, agent, &x.a.0.id],
+        )
+        .await;
+    }
+}
+
+pub fn keys() {
+    let dir = std::env::temp_dir().join(format!("setting-tool-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("k1"), "11".repeat(32)).unwrap();
+    // SAFETY: 시험마다 프로세스가 따로이고 아직 다른 스레드가 env 를 읽지 않는다.
+    unsafe { std::env::set_var("HARKROOM_SECRET_KEYS_DIR", &dir) };
 }

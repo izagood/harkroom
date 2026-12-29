@@ -2782,4 +2782,175 @@ class StringsEn implements Strings {
 
   @override
   String get ownerAskRanOut => 'The 1-hour approval ran out · never used · the agent has to ask again';
+
+  @override
+  String settingAskTitle(String agent) => '$agent wants to change Harkroom settings';
+
+  @override
+  String settingAskCaption(String owner) => 'Changes settings · only $owner can decide';
+
+  @override
+  String settingAskWaiting(String owner) => 'Waiting for $owner · only $owner can see what would change';
+
+  @override
+  String get settingAskChangedHands => 'You can no longer decide this card · the person in charge or the permissions changed';
+
+  @override
+  String get settingAskLoading => 'Loading the changes…';
+
+  @override
+  String get settingAskLoadFailed => 'Couldn\'t load the changes';
+
+  @override
+  String get settingAskLocked => 'You can approve once the changes are shown';
+
+  @override
+  String get settingAskWhyLabel => 'Why it asks';
+
+  @override
+  String get settingAskWhyDelete => 'Deleting can\'t be undone';
+
+  @override
+  String get settingAskWhySelfChange => 'It changes its own settings';
+
+  @override
+  String get settingAskWhyOtherDelegate => 'It changes another agent that is allowed to change settings';
+
+  @override
+  String get settingAskWhyPoolCrosses => 'The agent would run on another account or billing';
+
+  @override
+  String get settingAskWhyModelCrosses => 'The new model may run on another account or billing';
+
+  @override
+  String get settingAskWhyAdminAgent => 'It changes an admin agent';
+
+  @override
+  String get settingAskWhyNotAsked => 'The person in charge didn\'t ask for this directly';
+
+  @override
+  String get settingAskWhyOthersSpoke => 'Other people wrote in this thread';
+
+  @override
+  String get settingAskActionAgentCreated => 'create';
+
+  @override
+  String get settingAskActionAgentUpdated => 'change settings';
+
+  @override
+  String get settingAskActionAgentDeleted => 'delete';
+
+  @override
+  String get settingAskFieldHandle => 'Handle';
+
+  @override
+  String get settingAskFieldDisplayName => 'Display name';
+
+  @override
+  String get settingAskFieldInstructions => 'Instructions';
+
+  @override
+  String get settingAskFieldModel => 'Model';
+
+  @override
+  String get settingAskEmpty => '(none)';
+
+  @override
+  String get settingAskTo => 'to';
+
+  @override
+  String get settingAskWithheld => 'hidden (contains a stored secret)';
+
+  @override
+  String get settingAskUnknownChannel => 'a channel you can\'t see';
+
+  @override
+  String settingAskSameLines(int count) => 'Unchanged lines left out: $count';
+
+  @override
+  String get settingAskIrreversible => 'Deleting can\'t be undone. This goes away or stops with it:';
+
+  @override
+  String get settingAskLossMemories => 'Memories';
+
+  @override
+  String get settingAskLossTokens => 'Tokens';
+
+  @override
+  String get settingAskLossSecretGrants => 'Secret access';
+
+  @override
+  String get settingAskLossReservations => 'Reservations';
+
+  @override
+  String get settingAskLossAutomations => 'Automations that call this agent';
+
+  @override
+  String settingAskCount(int count) => '$count';
+
+  @override
+  String get settingAskUnknown => 'unknown (couldn\'t count)';
+
+  @override
+  String settingAskOthersAutomations(int count) => 'other people\'s: $count';
+
+  @override
+  String get settingAskAutomationNote => 'The automations stay, but have no one to call. Automations that call a team are not counted.';
+
+  @override
+  String settingAskPauses(int count) => 'Approving pauses secret access until it is approved again: $count';
+
+  @override
+  String get settingAskApprove => 'Approve and change';
+
+  @override
+  String get settingAskApproveDelete => 'Approve and delete';
+
+  @override
+  String get settingAskDeny => 'Deny';
+
+  @override
+  String get settingAskSending => 'Sending…';
+
+  @override
+  String get settingAskContentChanged => 'Nothing was changed. The details were reloaded — check them and press again.';
+
+  @override
+  String settingAskSendFailed(String why) => 'Couldn\'t save · $why · you can press again';
+
+  @override
+  String get settingAskFailOffline => 'you\'re offline';
+
+  @override
+  String get settingAskFailServer => 'the server didn\'t answer';
+
+  @override
+  String get settingAskFailOff => 'changing settings is turned off';
+
+  @override
+  String settingAskFailUnknown(String code) => 'unknown reason ($code)';
+
+  @override
+  String settingAskApproved(String who, String time) => 'Approved and changed · $who · $time';
+
+  @override
+  String settingAskDenied(String who, String time) => 'Denied · $who · $time · nothing was changed';
+
+  @override
+  String get settingAskExpired => 'Expired · closed without an answer · nothing was changed';
+
+  @override
+  String get settingAskClosedChanged => 'Closed · settings or permissions changed in the meantime, so nothing was applied · the agent has to ask again';
+
+  @override
+  String get settingAskClosedRevoked => 'Closed · the agent is no longer allowed to change settings · nothing was changed';
+
+  @override
+  String get settingAskFieldChannels => 'Channel';
+
+  @override
+  String get settingAskActionChannelMemberAdded => 'add to channel';
+
+  @override
+  String get settingAskActionChannelMemberRemoved => 'remove from channel';
 }

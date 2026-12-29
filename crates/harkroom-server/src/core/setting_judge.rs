@@ -393,6 +393,33 @@ struct Stand {
     work: Option<String>,
 }
 
+/// 이 에이전트의 살아 있는 지정과 지정한 사람. 지정 줄을 잠근다.
+async fn delegated(
+    conn: &mut PgConnection,
+    agent: &str,
+) -> sqlx::Result<Option<(String, Account)>> {
+    let row: Option<DelegateRow> = sqlx::query_as(DELEGATE_SQL)
+        .bind(agent)
+        .fetch_optional(conn)
+        .await?;
+    Ok(
+        row.map(|(delegate, id, handle, display_name, role, is_admin)| {
+            let grantor = Account {
+                id,
+                handle,
+                display_name,
+                kind: "human".into(),
+                is_admin,
+                role,
+                status: String::new(),
+                status_text: None,
+                avatar_attachment_id: None,
+            };
+            (delegate, grantor)
+        }),
+    )
+}
+
 async fn stand(conn: &mut PgConnection, turn: &Turn<'_>) -> sqlx::Result<Result<Stand, DenyWhy>> {
     if !on() {
         return Ok(Err(DenyWhy::Off));
@@ -412,23 +439,8 @@ async fn stand(conn: &mut PgConnection, turn: &Turn<'_>) -> sqlx::Result<Result<
     let Some((lease, channel, thread, work)) = lease else {
         return Ok(Err(DenyWhy::NoTurn));
     };
-    let row: Option<DelegateRow> = sqlx::query_as(DELEGATE_SQL)
-        .bind(turn.agent)
-        .fetch_optional(&mut *conn)
-        .await?;
-    let Some((delegate, id, handle, display_name, role, is_admin)) = row else {
+    let Some((delegate, grantor)) = delegated(conn, turn.agent).await? else {
         return Ok(Err(DenyWhy::NotDelegate));
-    };
-    let grantor = Account {
-        id,
-        handle,
-        display_name,
-        kind: "human".into(),
-        is_admin,
-        role,
-        status: String::new(),
-        status_text: None,
-        avatar_attachment_id: None,
     };
     let basis = Basis {
         agent: turn.agent.to_owned(),
@@ -491,6 +503,46 @@ pub async fn judge(
         Some(w) => Verdict::Card(s.basis, w),
         None => Verdict::Apply(s.basis),
     })
+}
+
+/// 카드에서 승인한 변경의 판정. 턴은 이미 끝났을 수 있으므로 보지 않고, 나머지는 지금 값으로 다시 본다: 켜져 있나, 카드를 세울 때의
+/// **그** 지정이 살아 있나, 대상이 있나, 지정한 사람이 지금도 할 수 있나. 되면 이 일 자체가 카드감인 까닭을 준다.
+/// `basis` 는 카드에 적어 둔 것이고, 승인한 사람이 `basis.granted_by` 인지는 부르는 쪽이 먼저 본다.
+pub(crate) async fn approved(
+    conn: &mut PgConnection,
+    basis: &Basis,
+    action: &Action<'_>,
+) -> sqlx::Result<Result<Option<CardWhy>, DenyWhy>> {
+    if !on() {
+        return Ok(Err(DenyWhy::Off));
+    }
+    match delegated(conn, &basis.agent).await? {
+        Some((id, grantor)) if id == basis.delegate && grantor.id == basis.granted_by => {
+            check(conn, &basis.agent, &grantor, action).await
+        }
+        _ => Ok(Err(DenyWhy::NotDelegate)),
+    }
+}
+
+/// 지금 턴의 근거 — 지정과 지정한 사람. 무엇을 할 수 있는지는 보지 않는다.
+pub(crate) async fn ground(
+    conn: &mut PgConnection,
+    turn: &Turn<'_>,
+) -> sqlx::Result<Result<Basis, DenyWhy>> {
+    Ok(stand(conn, turn).await?.map(|s| s.basis))
+}
+
+/// 카드를 세울 때의 지정이 아직 살아 있나. 지정 줄을 잠근다.
+pub(crate) async fn still(conn: &mut PgConnection, basis: &Basis) -> sqlx::Result<bool> {
+    let now = delegated(conn, &basis.agent).await?;
+    Ok(now.is_some_and(|(id, g)| id == basis.delegate && g.id == basis.granted_by))
+}
+
+impl CardWhy {
+    /// 변경 자체가 아니라 부른 턴 때문에 카드로 갔나. 승인할 때는 턴을 다시 보지 않는다.
+    pub(crate) const fn is_about_turn(self) -> bool {
+        matches!(self, CardWhy::NotAsked | CardWhy::OthersSpoke)
+    }
 }
 
 /// 설정을 읽어도 되나 — 바꿀 때와 같이 지정·살아 있는 턴·지정한 사람의 요청을 본다. 되면 지정한 사람을 준다.

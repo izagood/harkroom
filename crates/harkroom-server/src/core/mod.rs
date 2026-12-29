@@ -294,6 +294,7 @@ pub mod sections_write;
 pub mod self_serve;
 pub mod session_device_key;
 pub mod setting_apply;
+pub mod setting_card;
 pub mod setting_change;
 pub mod setting_delegate;
 pub mod setting_guard;

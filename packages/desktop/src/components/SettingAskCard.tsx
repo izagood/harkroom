@@ -1,0 +1,270 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import type { MessageRow } from '@harkroom/shared';
+import { ApiError, type SettingApprovalChange, type SettingApprovalView } from '../lib/api';
+import { getController } from '../state/controller';
+import { useActiveStore } from '../state/communities';
+import { useLocale, useT } from '../i18n/useT';
+import type { Translate } from '../i18n';
+import type { MessageKey } from '../i18n';
+import { CardFrame } from './CardUi';
+
+/**
+ * 설정 변경의 승인 카드 — 맡긴 에이전트의 변경 가운데 사람이 정해야 하는 것에 선다.
+ *
+ * 카드 데이터에는 값이 없다. 정하는 사람(설정 변경을 맡긴 사람)의 화면만 서버에서 따로 받아 그리고, 받은 내용은 이 컴포넌트 밖에 두지 않는다.
+ * 승인은 **보인 내용의 해시**와 함께만 보낸다 — 내용이 보인 뒤 0.5초 지나야 눌린다. 거절은 언제나 된다.
+ */
+export interface SettingAsk {
+  agentId: string; ownerId: string; status: string; closeReason: string | null;
+  decidedBy: string | null; decidedAt: string | null;
+}
+
+export function readSettingAsk(meta: Record<string, unknown> | undefined): SettingAsk | null {
+  const p = meta?.permissionRequest as Record<string, unknown> | undefined;
+  if (p?.kind !== 'setting') return null;
+  const s = (k: string) => (typeof p[k] === 'string' && p[k] ? (p[k] as string) : null);
+  return {
+    agentId: s('agentId') ?? '', ownerId: s('ownerAccountId') ?? '', status: s('status') ?? 'pending',
+    closeReason: s('obsoleteReason'), decidedBy: s('decidedBy'), decidedAt: s('decidedAt'),
+  };
+}
+
+const WHY = ['delete', 'self_change', 'other_delegate', 'pool_crosses', 'model_crosses', 'admin_agent', 'not_asked', 'others_spoke'] as const;
+const FIELDS = ['handle', 'displayName', 'instructions', 'model', 'channels'] as const;
+const ACTIONS = ['agent.created', 'agent.updated', 'agent.deleted', 'channel.member.added', 'channel.member.removed'] as const;
+/** 아는 값이면 그 글, 모르면 서버가 준 이름 그대로 — 새 종류가 먼저 와도 빈칸이 되지 않는다. */
+function known(list: readonly string[], prefix: string, k: string, t: Translate): string {
+  return list.includes(k) ? t(`${prefix}.${k}` as MessageKey) : k;
+}
+
+type Names = Record<string, { displayName?: string | null; handle?: string } | undefined>;
+function nameOf(accounts: Names, id: string | null, t: Translate): string {
+  const a = id && Object.hasOwn(accounts, id) ? accounts[id] : undefined;
+  return a?.displayName || a?.handle || t('common.someone');
+}
+
+const UNLOCK_MS = 500;
+/** 끝난 것으로 읽는 거절 — 카드의 상태가 곧 바뀌어 온다. */
+const SETTLED = ['already_decided', 'already_answered', 'request_expired', 'superseded'];
+
+type Load = { state: 'loading' } | { state: 'ready'; view: SettingApprovalView } | { state: 'failed'; status: number; code: string };
+
+function whyText(status: number, code: string, t: Translate): string {
+  if (status === 0 && typeof navigator !== 'undefined' && navigator.onLine === false) return t('settingAsk.fail.offline');
+  if (status === 0 || (status >= 502 && status <= 504)) return t('settingAsk.fail.server');
+  if (code === 'setting_change_off') return t('settingAsk.fail.off');
+  return t('settingAsk.fail.unknown', { code });
+}
+
+export function SettingAskCard({ message, ask }: { message: MessageRow; ask: SettingAsk }) {
+  const t = useT();
+  const accounts = useActiveStore((s) => s.accounts);
+  const mine = useActiveStore((s) => s.me?.id === ask.ownerId && s.me?.kind === 'human');
+  const [gone, setGone] = useState(false);
+  const decides = mine && !gone;
+  const pending = ask.status === 'pending';
+  const agent = nameOf(accounts, ask.agentId, t);
+  const owner = nameOf(accounts, ask.ownerId, t);
+  return (
+    <CardFrame origin="server_grant" grantCaption={t('settingAsk.caption', { owner })}>
+      <section data-testid="setting-ask-card" data-status={ask.status} data-decides={decides}>
+        <h4 className="text-body font-semibold text-fg [overflow-wrap:anywhere]">{t('settingAsk.title', { agent })}</h4>
+        {decides
+          ? <DeciderPart message={message} pending={pending} onGone={() => setGone(true)} />
+          : pending && (
+            <p role={gone ? 'status' : undefined} data-testid="setting-ask-waiting" className="mt-1.5 text-meta text-fg-muted">
+              {gone ? t('settingAsk.changedHands') : t('settingAsk.waiting', { owner })}
+            </p>
+          )}
+        {!pending && <Result ask={ask} who={nameOf(accounts, ask.decidedBy, t)} />}
+      </section>
+    </CardFrame>
+  );
+}
+
+const LONG = 160;
+type Line = { mark: '−' | '+' | ' '; text: string };
+/** 긴 글은 앞뒤로 같은 줄을 빼고 바뀐 줄만 보인다. 뺀 줄 수도 적는다. */
+export function changedLines(before: string, after: string): { lines: Line[]; same: number } {
+  const a = before === '' ? [] : before.split('\n');
+  const b = after === '' ? [] : after.split('\n');
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+  return {
+    lines: [
+      ...a.slice(head, a.length - tail).map((text): Line => ({ mark: '−', text })),
+      ...b.slice(head, b.length - tail).map((text): Line => ({ mark: '+', text })),
+    ],
+    same: head + tail,
+  };
+}
+
+function Value({ v, name }: { v: unknown; name: string }) {
+  const t = useT();
+  const channels = useActiveStore((s) => s.channels);
+  if (v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0)) return <span className="text-fg-muted">{t('settingAsk.empty')}</span>;
+  if (name === 'channels' && Array.isArray(v)) {
+    return <>{v.map((id) => channels.find((c) => c.id === id)).map((c) => (c ? `#${c.name}` : t('settingAsk.unknownChannel'))).join(', ')}</>;
+  }
+  return <>{typeof v === 'string' ? v : JSON.stringify(v)}</>;
+}
+
+function FieldRow({ name, change }: { name: string; change: SettingApprovalChange['fields'][string] }) {
+  const t = useT();
+  const { before, after, beforeWithheld } = change;
+  const label = known(FIELDS, 'settingAsk.field', name, t);
+  const long = [before, after].some((v) => typeof v === 'string' && (v.length > LONG || v.includes('\n')));
+  let body: ReactNode;
+  if (long || name === 'instructions') {
+    const { lines, same } = changedLines(typeof before === 'string' ? before : '', typeof after === 'string' ? after : '');
+    body = (
+      <>
+        {beforeWithheld && <p className="text-meta text-fg-muted">− {t('settingAsk.withheld')}</p>}
+        <pre className="mt-0.5 max-h-60 overflow-y-auto whitespace-pre-wrap rounded border border-border bg-surface-sunken px-2 py-1 font-mono text-meta text-fg [overflow-wrap:anywhere]" tabIndex={0} aria-label={label}>
+          {lines.map((l, i) => <span key={i} className={`block ${l.mark === '−' ? 'text-fg-muted' : ''}`}>{l.mark} {l.text}</span>)}
+        </pre>
+        {same > 0 && <p className="text-meta text-fg-muted">{t('settingAsk.sameLines', { count: same })}</p>}
+      </>
+    );
+  } else {
+    body = (
+      <span>
+        {beforeWithheld ? <span className="text-fg-muted">{t('settingAsk.withheld')}</span> : <Value v={before} name={name} />}
+        <span aria-hidden> → </span><span className="sr-only">{t('settingAsk.to')}</span>
+        <strong className="font-semibold"><Value v={after} name={name} /></strong>
+      </span>
+    );
+  }
+  return (
+    <div data-testid={`setting-ask-field-${name}`} className="mt-1 [overflow-wrap:anywhere]">
+      <dt className="text-meta text-fg-muted">{label}</dt>
+      <dd className="min-w-0 text-body text-fg">{body}</dd>
+    </div>
+  );
+}
+
+function Losses({ losses }: { losses: NonNullable<SettingApprovalView['losses']> }) {
+  const t = useT();
+  const n = (v: number | null | undefined) => (typeof v === 'number' ? t('settingAsk.count', { count: v }) : t('settingAsk.unknown'));
+  const auto = losses.automations;
+  return (
+    <div data-testid="setting-ask-losses" className="mt-2 rounded border border-border px-2 py-1.5">
+      <p className="text-body font-medium text-fg">▲ {t('settingAsk.irreversible')}</p>
+      <dl className="mt-1 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-body">
+        {(['memories', 'tokens', 'secretGrants', 'reservations'] as const).map((k) => (
+          <div key={k} className="contents"><dt className="text-fg-muted">{t(`settingAsk.loss.${k}`)}</dt><dd className="text-fg">{n(losses[k])}</dd></div>
+        ))}
+        <dt className="text-fg-muted">{t('settingAsk.loss.automations')}</dt>
+        <dd className="min-w-0 text-fg [overflow-wrap:anywhere]">
+          {!auto ? t('settingAsk.unknown') : auto.names.length + auto.others === 0 ? n(0) : [...auto.names, ...(auto.others > 0 ? [t('settingAsk.othersAutomations', { count: auto.others })] : [])].join(', ')}
+        </dd>
+      </dl>
+      <p className="mt-1 text-meta text-fg-muted">{t('settingAsk.automationNote')}</p>
+    </div>
+  );
+}
+
+function DeciderPart({ message, pending, onGone }: { message: MessageRow; pending: boolean; onGone: () => void }) {
+  const t = useT();
+  const [load, setLoad] = useState<Load>({ state: 'loading' });
+  const [unlocked, setUnlocked] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [round, setRound] = useState(0);
+  const goneRef = useRef(onGone);
+  goneRef.current = onGone;
+  const reload = useCallback(() => setRound((n) => n + 1), []);
+
+  useEffect(() => {
+    let alive = true;
+    setLoad({ state: 'loading' });
+    getController().settingApproval(message.id).then(
+      (view) => { if (alive) setLoad({ state: 'ready', view }); },
+      (e: unknown) => {
+        if (!alive) return;
+        if (e instanceof ApiError && e.status === 403) goneRef.current();
+        else setLoad({ state: 'failed', status: e instanceof ApiError ? e.status : 0, code: e instanceof ApiError ? e.code : 'failed' });
+      },
+    );
+    return () => { alive = false; };
+  }, [message.id, round]);
+
+  const view = load.state === 'ready' ? load.view : null;
+  const digest = view?.digest ?? null;
+  useEffect(() => {
+    if (!digest) return;
+    const timer = setTimeout(() => setUnlocked(digest), UNLOCK_MS);
+    return () => { clearTimeout(timer); setUnlocked(null); };
+  }, [digest, round]);
+
+  const press = async (send: () => Promise<{ status: number; code: string } | null>) => {
+    setBusy(true);
+    setNote(null);
+    const err = await send();
+    setBusy(false);
+    if (!err || SETTLED.includes(err.code)) return;
+    if (err.code === 'content_changed') { setNote(t('settingAsk.contentChanged')); reload(); return; }
+    if (err.code === 'settings_changed') { setNote(t('settingAsk.closed.changed')); return; }
+    if (err.code === 'not_delegate') { setNote(t('settingAsk.closed.revoked')); return; }
+    if (err.status === 403) { onGone(); return; }
+    setNote(t('settingAsk.sendFailed', { why: whyText(err.status, err.code, t) }));
+  };
+
+  const canApprove = !busy && digest !== null && unlocked === digest;
+  const deletes = view?.changes.some((c) => c.action === 'agent.deleted') ?? false;
+  return (
+    <>
+      {load.state === 'loading' && <p className="mt-1.5 text-meta text-fg-muted">{t('settingAsk.loading')}</p>}
+      {load.state === 'failed' && (
+        <p role="alert" data-testid="setting-ask-load-failed" className="mt-1.5 text-meta text-fg">
+          ▲ {t('settingAsk.loadFailed')} · {whyText(load.status, load.code, t)}{' '}
+          <button type="button" data-testid="setting-ask-retry" onClick={reload} className="rounded-sm px-1 underline underline-offset-2 hover:bg-surface-hover">{t('common.retry')}</button>
+        </p>
+      )}
+      {view && (
+        <>
+          <p data-testid="setting-ask-why" className="mt-1 text-meta text-fg-muted">{t('settingAsk.whyLabel')} · {view.why.map((w) => known(WHY, 'settingAsk.why', w, t)).join(' · ')}</p>
+          {view.changes.map((c, i) => (
+            <div key={i} data-testid="setting-ask-change" className="mt-2 border-t border-border pt-1.5">
+              <p className="text-body font-medium text-fg [overflow-wrap:anywhere]">{c.name} · {known(ACTIONS, 'settingAsk.action', c.action, t)}</p>
+              {c.action !== 'agent.deleted' && <dl>{Object.entries(c.fields).map(([k, f]) => <FieldRow key={k} name={k} change={f} />)}</dl>}
+            </div>
+          ))}
+          {view.losses && <Losses losses={view.losses} />}
+          {view.pausedSecretGrants > 0 && <p className="mt-1.5 text-meta text-fg">▲ {t('settingAsk.pauses', { count: view.pausedSecretGrants })}</p>}
+        </>
+      )}
+      {pending && (
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-body">
+          <button
+            type="button" data-testid="setting-ask-approve" disabled={!canApprove}
+            onClick={() => { if (digest) void press(() => getController().approveSettingApproval(message.id, message.channelId, digest)); }}
+            className={`rounded px-2 py-1 font-medium ${canApprove ? 'bg-accent text-fg-on-strong' : 'border border-dashed border-fg-subtle bg-surface-sunken text-fg-muted'}`}
+          >{busy ? t('settingAsk.sending') : deletes ? t('settingAsk.approveDelete') : t('settingAsk.approve')}</button>
+          <button
+            type="button" data-testid="setting-ask-deny" disabled={busy}
+            onClick={() => void press(() => getController().answerAsk(message.id, 'deny', message.channelId))}
+            className="rounded border border-fg-subtle bg-surface-raised px-2 py-1 font-medium text-fg hover:bg-surface-hover disabled:opacity-60"
+          >{t('settingAsk.deny')}</button>
+          {!view && <span className="text-meta text-fg-muted">{t('settingAsk.locked')}</span>}
+        </div>
+      )}
+      {note && <p role="alert" data-testid="setting-ask-note" className="mt-1.5 text-meta text-fg">▲ {note}</p>}
+    </>
+  );
+}
+
+function Result({ ask, who }: { ask: SettingAsk; who: string }) {
+  const t = useT();
+  const locale = useLocale();
+  const d = new Date(ask.decidedAt ?? '');
+  const time = Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+  const [mark, text] =
+    ask.status === 'granted' ? ['✓', t('settingAsk.approved', { who, time })]
+    : ask.status === 'denied' ? ['✗', t('settingAsk.denied', { who, time })]
+    : ask.status === 'obsolete' ? ['▲', t(ask.closeReason === 'revoked' ? 'settingAsk.closed.revoked' : 'settingAsk.closed.changed')]
+    : ['▲', t('settingAsk.expired')];
+  return <p role="status" data-testid="setting-ask-result" className="mt-1.5 text-meta text-fg">{mark} {text}</p>;
+}
