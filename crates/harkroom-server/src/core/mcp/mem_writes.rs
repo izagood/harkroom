@@ -155,6 +155,23 @@ pub async fn answer(
     })
 }
 
+/// 쓰기 검사에 걸리기 전 마지막 판의 본문·요약 — 걸린 판 대신 보여 준다.
+pub(super) async fn clean_revision<'e, E: sqlx::PgExecutor<'e>>(
+    e: E,
+    owner: &str,
+    slug: &str,
+) -> Result<Option<(String, Option<String>)>, sqlx::Error> {
+    sqlx::query_as(
+        "select value, description from agent_memory_revision \
+         where account_id = $1::uuid and slug = $2 and not flagged \
+         order by replaced_at desc, id desc limit 1",
+    )
+    .bind(owner)
+    .bind(slug)
+    .fetch_optional(e)
+    .await
+}
+
 /// `memory.get` — `readMemoryCounted`(읽은 횟수를 세며 읽기) + 걸린 판이면 `lastCleanRevision`.
 async fn get(read: &PgPool, write: &PgPool, me: &Account, args: &Value) -> Option<String> {
     let slug = match slug_arg(args, "slug")? {
@@ -201,16 +218,7 @@ async fn get(read: &PgPool, write: &PgPool, me: &Account, args: &Value) -> Optio
     }
     let desc = description.filter(|d| !d.is_empty());
     if let Some(at) = flagged_at {
-        let clean: Option<(String, Option<String>)> = match sqlx::query_as(
-            "select value, description from agent_memory_revision \
-             where account_id = $1::uuid and slug = $2 and not flagged \
-             order by replaced_at desc, id desc limit 1",
-        )
-        .bind(&me.id)
-        .bind(&slug)
-        .fetch_optional(read)
-        .await
-        {
+        let clean = match clean_revision(read, &me.id, &slug).await {
             Ok(r) => r,
             Err(_) => return Some(internal()),
         };
@@ -491,7 +499,7 @@ async fn lease(write: &PgPool, me: &Account, args: &Value) -> Option<String> {
 }
 
 /// 잠근 한 줄 — `lockRows` 의 `updated_at`(ISO)·`archived_at is not null`. ifUpdatedAt 비교는 ms 로 자른 값끼리(`sameMs`).
-async fn lock_row(
+pub(super) async fn lock_row(
     c: &mut sqlx::PgConnection,
     owner: &str,
     slug: &str,
@@ -569,7 +577,7 @@ pub(crate) async fn archive_one(
     }
     if !archived {
         sqlx::query(
-            "update agent_memory set archived_at = now(), updated_at = now() \
+            "update agent_memory set archived_at = now(), updated_at = greatest(now(), updated_at + interval '1 millisecond') \
              where account_id = $1::uuid and slug = $2",
         )
         .bind(owner)
@@ -644,7 +652,7 @@ pub(crate) async fn unarchive_one(
         return Ok(Unarchived::TooMany);
     }
     sqlx::query(
-        "update agent_memory set archived_at = null, updated_at = now() \
+        "update agent_memory set archived_at = null, updated_at = greatest(now(), updated_at + interval '1 millisecond') \
          where account_id = $1::uuid and slug = $2",
     )
     .bind(owner)

@@ -32,7 +32,24 @@ fn body(r: Option<Option<String>>) -> Value {
     serde_json::from_str(t["content"][0]["text"].as_str().unwrap()).unwrap()
 }
 
-async fn set(pool: &PgPool, me: &Account, args: Value) -> Value {
+/// 이 시험은 판(ifUpdatedAt)을 보지 않는다 — 안 준 호출에 지금 판을 채운다(판 규칙은 `memory_guard.rs`).
+async fn at(pool: &PgPool, me: &Account, slug: &str) -> Value {
+    let v: Option<String> = sqlx::query_scalar(
+        "select to_char(updated_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') \
+         from agent_memory where account_id = $1::uuid and slug = $2",
+    )
+    .bind(&me.id)
+    .bind(slug)
+    .fetch_optional(pool)
+    .await
+    .unwrap();
+    v.map_or(Value::Null, Value::from)
+}
+
+async fn set(pool: &PgPool, me: &Account, mut args: Value) -> Value {
+    if args.get("ifUpdatedAt").is_none() {
+        args["ifUpdatedAt"] = at(pool, me, args["slug"].as_str().unwrap()).await;
+    }
     body(mem_body::answer(pool, Some(pool), me, None.into(), "memory.set", &args).await)
 }
 
