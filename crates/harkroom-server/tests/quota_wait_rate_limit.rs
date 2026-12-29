@@ -394,6 +394,13 @@ async fn a_stopped_call_is_not_woken_again() {
             stopped,
             "{out}"
         );
+        if stopped {
+            // 카드에 [다시 부르기]가 남는다 — 글이 「이어서 하려면 다시 불러 주세요」라고 한다.
+            assert_eq!(
+                out["message"]["meta"]["failure"]["retryable"], true,
+                "{out}"
+            );
+        }
         assert_eq!(e.pending().await, i64::from(!stopped));
         e.fire().await;
     }

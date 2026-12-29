@@ -848,7 +848,7 @@ pub async fn answer_fail(
         .await
     {
         f.code = Some("canceled");
-        f.retryable = false;
+        f.retryable = true;
         f.what = None;
         f.reason = None;
         f.wait_until_ms = None;
