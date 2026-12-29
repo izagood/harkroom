@@ -189,7 +189,7 @@ pub(crate) fn lease_body(lease: &TurnLease, body: Map<String, Value>) -> String 
     with_lease(lease, body)
 }
 
-fn with_lease(lease: &TurnLease, mut body: Map<String, Value>) -> String {
+pub(crate) fn with_lease(lease: &TurnLease, mut body: Map<String, Value>) -> String {
     let mut out = Map::new();
     out.insert("leaseId".into(), Value::String(lease.lease_id.clone()));
     out.insert("token".into(), Value::String(lease.token.clone()));
@@ -198,9 +198,11 @@ fn with_lease(lease: &TurnLease, mut body: Map<String, Value>) -> String {
 }
 
 /// 이 오퍼레이터는 서버가 청하면 그 임대를 모델 중계로만 보낸다 — 서버는 이 칸이 없는 물음에 그런 임대의 키를 내주지 않는다.
-/// 청하지 않는 서버·옛 서버는 읽지 않는다.
+/// 모델 목록을 받아 올 수 있다는 칸([`crate::key_models`])도 싣는다. 청하지 않는 서버·옛 서버는 읽지 않는다.
 fn combo_ask() -> Map<String, Value> {
-    Map::from_iter([("relayReady".to_string(), Value::Bool(true))])
+    Map::from_iter(
+        ["relayReady", crate::key_models::READY_FIELD].map(|k| (k.to_string(), Value::Bool(true))),
+    )
 }
 
 /// 서버가 준 값(`valueBase64`)을 그 임대 폴더에 `<secret id>` 이름의 0600 파일로 쓴다. 값은 쓰고 나서 지운다.
@@ -1273,7 +1275,7 @@ mod tests {
         assert_eq!(p, COMBO_CREDENTIAL_PATH);
         assert_eq!(
             serde_json::from_str::<Value>(&body).unwrap(),
-            json!({"leaseId": "L1", "token": "T1", "relayReady": true})
+            json!({"leaseId": "L1", "token": "T1", "relayReady": true, "modelsReady": true})
         );
         let _ = std::fs::remove_dir_all(&b);
     }

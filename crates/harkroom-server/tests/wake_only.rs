@@ -327,3 +327,122 @@ async fn judge_statements_read_the_wake_shape() {
         .unwrap();
     assert_eq!(order, vec![h.clone(), a.clone()]);
 }
+
+/// 그 (에이전트, 글)의 임대 하나를 지금부터 `ago` 초 앞에 만든 것으로 넣는다.
+async fn leased(admin: &PgPool, op: &str, who: &str, msg: &str, ago: f64) {
+    sqlx::query(
+        "insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, \
+                                       created_at, expires_at, ended_at) \
+         select 'h', $1::uuid, $2::uuid, m.id, m.channel_id, m.id, now() - make_interval(secs => $4), now() + interval '5 minutes', now() \
+           from message m where m.id = $3::uuid",
+    )
+    .bind(who)
+    .bind(op)
+    .bind(msg)
+    .bind(ago)
+    .execute(admin)
+    .await
+    .unwrap();
+}
+
+/// 깨움 행 하나를 지금부터 `ago` 초 앞에 선 것으로 넣는다(inbox 줄 없이).
+async fn woken(admin: &PgPool, who: &str, msg: &str, reason: &str, ago: f64) -> i64 {
+    let mut tx = admin.begin().await.unwrap();
+    let wire = write_alone(
+        &mut tx,
+        who,
+        msg,
+        reason,
+        None,
+        false,
+        &Stamp::unknown(WakeOrigin::HumanReply),
+    )
+    .await
+    .unwrap()
+    .expect("agent row");
+    tx.commit().await.unwrap();
+    sqlx::query(
+        "update wake set created_at = now() - make_interval(secs => $2) where wire_id = $1",
+    )
+    .bind(wire)
+    .bind(ago)
+    .execute(admin)
+    .await
+    .unwrap();
+    wire
+}
+
+/// 한 글에 깨움이 여럿 — 처리하고 닫으면 그 턴의 임대보다 먼저 선 깨움도 닫히고, 처리하는 중에 새로 선 깨움은 남는다.
+#[tokio::test]
+async fn reading_a_handled_wake_closes_the_wakes_its_lease_already_spent() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let write_url =
+        std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL").unwrap_or_else(|_| url.clone());
+    let admin = PgPool::connect(&url).await.unwrap();
+    let w = PgPool::connect(&write_url).await.unwrap();
+    let a = account(&admin, "ws-a", "agent").await;
+    let b = account(&admin, "ws-b", "agent").await;
+    let h = account(&admin, "ws-h", "human").await;
+    let ch = channel(&admin, "ws-open", "public").await;
+    let op: String = sqlx::query_scalar(
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, 'ws', 'ws-hash') returning id::text",
+    )
+    .bind(&h)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+
+    // ── 1. 깨움 둘이 임대보다 먼저 섰다 → 하나를 처리해 닫으면 남은 하나도 닫힌다.
+    let m1 = message(&admin, &ch, &h).await;
+    let first = woken(&admin, &a, &m1, "delegation_update", 60.0).await;
+    let second = woken(&admin, &a, &m1, "delegation_done", 40.0).await;
+    // 같은 글로 부른 다른 에이전트의 깨움과, 같은 에이전트의 다른 글 깨움.
+    let other_agent = woken(&admin, &b, &m1, "mention", 60.0).await;
+    let m_other = message(&admin, &ch, &h).await;
+    let other_message = woken(&admin, &a, &m_other, "mention", 60.0).await;
+    leased(&admin, &op, &a, &m1, 30.0).await;
+    // 처리하는 중에 새로 선 깨움.
+    let during = woken(&admin, &a, &m1, "delegation_done", 10.0).await;
+    // 접기(처리하지 않은 읽음)는 준 번호만 닫는다.
+    let folded = woken(&admin, &a, &m1, "delegation_update", 50.0).await;
+    assert_eq!(
+        wake_only::mark_read_only(&w, &a, &[folded]).await.unwrap(),
+        1
+    );
+    assert_eq!(wake_state(&admin, second).await.0, "pending");
+
+    // 읽음 수는 준 번호만 센다.
+    assert_eq!(wake_only::mark_read(&w, &a, &[first]).await.unwrap(), 1);
+    assert_eq!(wake_state(&admin, first).await.0, "done");
+    assert_eq!(
+        wake_state(&admin, second).await.0,
+        "done",
+        "임대보다 먼저 선 같은 부름의 깨움은 같이 닫힌다"
+    );
+    assert_eq!(
+        wake_state(&admin, during).await.0,
+        "pending",
+        "처리하는 중에 새로 선 깨움은 남는다"
+    );
+    assert_eq!(wake_state(&admin, other_agent).await.0, "pending");
+    assert_eq!(wake_state(&admin, other_message).await.0, "pending");
+
+    // ── 2. 임대가 없던 부름 — 견줄 것이 없으니 준 번호만 닫는다.
+    let m2 = message(&admin, &ch, &h).await;
+    let x = woken(&admin, &a, &m2, "mention", 60.0).await;
+    let y = woken(&admin, &a, &m2, "delegation_done", 40.0).await;
+    assert_eq!(wake_only::mark_read(&w, &a, &[x]).await.unwrap(), 1);
+    assert_eq!(wake_state(&admin, y).await.0, "pending");
+
+    // ── 3. 남의 계정 번호로는 아무것도 닫히지 않는다.
+    let m3 = message(&admin, &ch, &h).await;
+    let p = woken(&admin, &a, &m3, "mention", 60.0).await;
+    let q = woken(&admin, &a, &m3, "delegation_done", 40.0).await;
+    leased(&admin, &op, &a, &m3, 30.0).await;
+    assert_eq!(wake_only::mark_read(&w, &b, &[p]).await.unwrap(), 0);
+    assert_eq!(wake_state(&admin, p).await.0, "pending");
+    assert_eq!(wake_state(&admin, q).await.0, "pending");
+}

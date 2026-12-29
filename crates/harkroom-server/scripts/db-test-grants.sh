@@ -536,6 +536,7 @@ TESTS=(
   exec_line_status
   exec_key_enter
   exec_key_central
+  exec_key_models
   exec_key_remove
   exec_key_replace
   exec_key_guard
@@ -578,4 +579,5 @@ TESTS=(
   use_grant_write
   use_relation
   skill_approve_db
+  tx_begin_cancel
 )

@@ -1078,6 +1078,18 @@ async fn main() {
         }
         None => None,
     };
+    // 키 주소가 주는 모델 목록(326). 표 권한이 없으면 목록만 꺼진다 — 키를 넣고 쓰는 길은 그대로다.
+    if let Some(w) = &exec_credential {
+        use harkroom_server::core::exec_key_models as k;
+        match write::missing_in(w, k::PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => k::enable(),
+            Ok(m) => eprintln!("front: exec key models off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: exec key models off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // 비밀 목록의 `connections` 칸 — 읽기 풀이 연결 표를 읽을 수 있을 때만. 없으면 그 칸만 빠진다.
     {
         use harkroom_server::core::exec_key_central as k;
@@ -7664,6 +7676,12 @@ async fn enable_cred_limit(pool: &sqlx::PgPool) {
         Ok(m) if m.is_empty() => cl::enable_limit_report(),
         Ok(m) => eprintln!("front: credential limit report off — missing privileges {m:?}"),
         Err(_) => eprintln!("front: credential limit report off — privilege check failed"),
+    }
+    // 한도에 닿은 때를 임대 줄에도 적는다(마이그레이션 323) — 없으면 다시 주기 판정이 표지의 시각을 본다(앞 판 그대로).
+    match write::missing_in(pool, cl::LEASE_LIMIT_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => cl::enable_lease_limit(),
+        Ok(m) => eprintln!("front: per-lease limit note off — missing privileges {m:?}"),
+        Err(_) => eprintln!("front: per-lease limit note off — privilege check failed"),
     }
 }
 
