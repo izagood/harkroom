@@ -4320,6 +4320,7 @@ export const ko = {
   'plan.stall.card': '멈춤 카드',
   'plan.stall.hiddenByQuota': '멈춤? {n}회째 진전 없음 — 한도 대기 중이라 숨김',
   'plan.quota.quota': '구독 한도 대기',
+  'plan.quota.rate_limit': '모델 요청 몰림 대기',
   'plan.quota.key_cap': 'API 키 하루 상한',
   'plan.quota.at': '{at}에 다시',
   'plan.quota.past': '{at}에 풀림',

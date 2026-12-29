@@ -520,6 +520,7 @@ TESTS=(
   quota_wait
   quota_wait_line_only
   quota_wait_backoff
+  quota_wait_rate_limit
   stop_record
   cred_limit
   cred_key_cap

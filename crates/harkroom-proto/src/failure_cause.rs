@@ -58,6 +58,10 @@ const BY_WHAT: &[(&str, &str)] = &[
     ),
     ("사용량 한도로 답하지 못했다", "quota_exhausted"),
     (
+        "모델 회사가 요청을 받지 않아(429) 답하지 못했다",
+        "service_busy",
+    ),
+    (
         "하네스 세션 상태가 어긋나 답하지 못했다",
         "session_conflict",
     ),

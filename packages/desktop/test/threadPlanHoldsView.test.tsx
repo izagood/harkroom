@@ -63,6 +63,9 @@ describe('계획판 멈춤?·한도 대기', () => {
   it('구독 한도 대기 문구', () => {
     render(<PlanBody plan={view({ holds: { s2: { quotaWait: { wakeAt: at(H), wait: 'quota' } } } })} />);
     expect(row('s2').getByTestId('plan-quota').textContent).toContain('Plan limit');
+    cleanup();
+    render(<PlanBody plan={view({ holds: { s2: { quotaWait: { wakeAt: at(H), wait: 'rate_limit' } } } })} />);
+    expect(row('s2').getByTestId('plan-quota').textContent).toContain('Model busy');
   });
 
   it('시각이 지나면 흐린 「풀림」으로 내려앉고 멈춤?이 다시 선다', () => {

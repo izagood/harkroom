@@ -429,7 +429,7 @@ function StepRow({ step, actions, indent = false }: { step: PlanStep; actions: R
             // 한도 대기(시각 전) — 사람이 손댈 일이 아니라 시계를 기다린다: 진행과 같은 파랑, 실선.
             quota && quotaAhead && (
               <span data-testid="plan-quota" data-wait={quota.wait} className="inline-flex items-center gap-x-0.5 whitespace-nowrap rounded-row border border-state-active bg-state-active-surface px-1 font-semibold text-state-active">
-                <ClockIcon />{quota.wait === 'key_cap' ? t('plan.quota.key_cap') : t('plan.quota.quota')}
+                <ClockIcon />{t(QUOTA_LABEL[quota.wait])}
               </span>
             ),
             quota && quotaAhead && <span data-testid="plan-quota-at" className="text-state-active">{t('plan.quota.at', { at: stallClockLabel(Date.parse(quota.wakeAt), now, locale) })}</span>,
@@ -555,6 +555,10 @@ function WhyBox({ step, actions }: { step: PlanStep; actions: RowActions }) {
 }
 
 /** 판이 그대로여도 「손볼 곳」 표시를 다시 받는 간격. */
+/** 한도 대기 갈래마다의 이름표. */
+const QUOTA_LABEL = {
+  key_cap: 'plan.quota.key_cap', quota: 'plan.quota.quota', rate_limit: 'plan.quota.rate_limit',
+} as const;
 const ATTN_REFRESH_MS = 5 * 60_000;
 
 const ATTN_SIGNALS = ['delegation', 'turn', 'card', 'watch', 'dep'] as const;

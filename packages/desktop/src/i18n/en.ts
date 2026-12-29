@@ -5982,6 +5982,7 @@ export const en = {
   'plan.stall.card': 'Stall card',
   'plan.stall.hiddenByQuota': 'Stalled? ×{n} — hidden while waiting on a limit',
   'plan.quota.quota': 'Plan limit',
+  'plan.quota.rate_limit': 'Model busy',
   'plan.quota.key_cap': 'API key daily cap',
   'plan.quota.at': 'resumes {at}',
   'plan.quota.past': 'freed at {at}',

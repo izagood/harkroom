@@ -275,7 +275,7 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/turn_lease.rs", 2, 0, 2),
         // 예약 넣기 — 목적 다시 알림(끝난 턴의 일)·한도 대기(멈춘 턴의 일).
         ("src/core/objective_loop.rs", 1, 0, 1),
-        ("src/core/quota_wait.rs", 1, 0, 1),
+        ("src/core/quota_wait.rs", 2, 0, 1),
         // 시험 행에 연 턴의 일을 적고, 읽어서 결과 알림의 예약에 옮긴다.
         ("src/core/switch_trial.rs", 3, 0, 2),
         // 머지 판정의 그림자 — 임대의 일을 읽기만 한다.

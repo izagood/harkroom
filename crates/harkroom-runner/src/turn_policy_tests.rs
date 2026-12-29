@@ -271,6 +271,28 @@ fn a_429_on_a_thread_model_waits_instead_of_blaming_the_model() {
     ] {
         assert!(matches!(end(s), TurnEnd::ThreadModelRejected { .. }), "{s}");
     }
+    // 이름에 rate-limit 이 든 모델의 거절은 거절이다.
+    assert!(matches!(
+        end("API Error: 400 model example-rate-limit is not available"),
+        TurnEnd::ThreadModelRejected { .. }
+    ));
+    // 결제·요금제를 고쳐야 풀리는 429 는 기다리지 않고 실패로 알린다 — 모델 탓도 아니다.
+    for s in [
+        r#"API Error: 429 {"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#,
+        "API Error: Request rejected (429) · Extra usage is required for long context requests",
+        "429 Too Many Requests: check your plan and billing details for model example-model",
+    ] {
+        assert!(
+            matches!(
+                end(s),
+                TurnEnd::Other {
+                    rate_limited: false,
+                    ..
+                }
+            ),
+            "{s}"
+        );
+    }
     // 구독 사용량 한도는 429 기다림이 아니라 한도다.
     assert!(matches!(
         end("You've hit your session limit · resets 3pm (Asia/Seoul)"),

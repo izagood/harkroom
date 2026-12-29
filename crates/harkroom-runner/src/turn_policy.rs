@@ -141,7 +141,7 @@ pub fn thread_model_rejected(marks: &FailureMarks) -> bool {
         return false;
     };
     // 게이트웨이의 요청 한도 글은 모델 이름을 같이 싣는다 — 모델을 바꿀 일이 아니라 기다리면 풀린다.
-    if rate_limited_text(api) || MODEL_TRANSIENT.is_match(api) {
+    if passing_text(api) {
         return false;
     }
     let l = api.to_lowercase();
@@ -176,25 +176,45 @@ static RATE_LIMITED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::ne
     .expect("rate limited pattern")
 });
 
+/// 429 가 아닌 4xx — 이름에 `rate-limit` 이 든 모델의 거절 같은 것은 기다려도 안 풀린다.
+static OTHER_4XX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?i)\b(?:api error|status|http)\b\D{0,10}4(?:[013-9]\d|2[0-8])\b")
+        .expect("other 4xx pattern")
+});
+
+/// 기다려도 안 풀리는 429 — 결제·요금제를 사람이 고쳐야 한다.
+static NEEDS_PAYMENT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)insufficient[ _]quota|exceeded your current quota|extra usage is required|credit balance|billing|payment",
+    )
+    .expect("needs payment pattern")
+});
+
 fn rate_limited_text(s: &str) -> bool {
-    RATE_LIMITED.is_match(s)
+    RATE_LIMITED.is_match(s) && !OTHER_4XX.is_match(s)
 }
 
-/// 429 로 끝난 턴인가 — 하네스 기록의 오류만 본다. 러너가 기다렸다 같은 모델로 다시 띄운다.
+/// 기다리면 풀릴 수 있는 답인가 — 모델 이름이 섞여 있어도 모델을 바꿀 일이 아니다.
+fn passing_text(s: &str) -> bool {
+    rate_limited_text(s) || (MODEL_TRANSIENT.is_match(s) && !OTHER_4XX.is_match(s))
+}
+
+/// 기다리면 풀리는 429 로 끝난 턴인가 — 하네스 기록의 오류만 본다. 기다렸다 같은 모델로 다시 띄운다.
 pub fn rate_limited(marks: &FailureMarks) -> bool {
     if let Some(e) = &marks.harness_turn_error {
         return e.kind == HarnessErrorKind::Other
-            && (e.info == "rate_limit_exceeded" || rate_limited_text(&e.message));
+            && (e.info == "rate_limit_exceeded" || rate_limited_text(&e.message))
+            && !NEEDS_PAYMENT.is_match(&e.message);
     }
     marks
         .harness_api_error
         .as_deref()
-        .is_some_and(rate_limited_text)
+        .is_some_and(|s| rate_limited_text(s) && !NEEDS_PAYMENT.is_match(s))
 }
 
 /// 그 글이 모델 거절을 말하는가.
 fn model_rejected_text(s: &str) -> bool {
-    MODEL_REJECTED.is_match(s) && !MODEL_TRANSIENT.is_match(s) && !rate_limited_text(s)
+    MODEL_REJECTED.is_match(s) && !passing_text(s)
 }
 
 /// 모델을 하네스가 받지 않았는가(누가 정한 모델인지는 [`thread_model_rejected`] 가 가른다) — 하네스 기록의 오류만 본다(화면 꼬리에는 사람 글이 섞인다).

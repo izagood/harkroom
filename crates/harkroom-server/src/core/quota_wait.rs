@@ -9,6 +9,12 @@
 //! 풀리는 때는 서버가 정한다 — 러너가 실은 값은 [`MIN_WAIT_MS`]~[`MAX_WAIT_MS`] 안으로 자른다(턴이 스스로 건 예약의 상한과 같다).
 //! 풀리는 때가 이미 지난 실패는 하한(1분 뒤)으로 잘린다 — 깨어난 턴이 같은 지난 시각으로 또 실패하면 1분마다 턴이 돈다.
 //! [`super::switches::QUOTA_WAIT_BACKOFF`] 가 켜지면 그런 줄은 그 스레드의 최근 같은 줄 수만큼 벌려 세운다([`stale_wait_ms`]).
+//!
+//! 모델 회사의 429([`Wait::RateLimit`])는 풀리는 때를 아무도 모른다 — 때는 러너의 값을 읽지 않고 서버가 정한다: 1분에서 두 배씩 한 시간까지
+//! ([`RATE_LIMIT_PRIOR_SQL`], 위 스위치와 상관없이). 줄과 예약이 먼저 서고, 못 서면 보통 실패로 닫는다. 구독 한도 표지(`limit_noted_at`)는
+//! 적지 않는다 — 깨어난 턴은 대기 줄이라는 새 원인으로 새 허가를 받는다.
+//! 시킨 사람이 빈 줄(두 사람의 일이 섞였거나 모름)은 구독 한도 대기와 같이 시킨 사람의 멈추기로 닫지 않는다 — 다른 사람의 일을 멈출 수 있다.
+//! 소유자의 멈추기는 닫는다.
 
 use super::audience::audience_for;
 use super::msg_post::{
@@ -25,6 +31,28 @@ pub const MAX_WAIT_MS: i64 = 86_400_000;
 
 /// 지난 시각 물러서기의 가장 긴 간격 — 한 시간. 풀리는 때를 모르는 채로 다시 해 보는 간격이라 하루 상한보다 짧게 둔다.
 pub const STALE_MAX_WAIT_MS: i64 = 3_600_000;
+
+/// 429 대기가 이 번째에 이르면 사람에게 한 번 알린다 — 1+2+4+8+16+32분을 기다린 뒤라 한 시간이 넘었다.
+pub const RATE_LIMIT_TELL_AT: i64 = 7;
+/// 그때 사람이 보는 글.
+pub const RATE_LIMIT_TOLD_BODY: &str = "(모델 회사가 요청이 많다며 받지 않는 상태(429)가 한 시간 넘게 이어지고 있습니다 — 한 시간 안쪽 간격으로 계속 다시 시도합니다. \
+     기다리지 않으려면 이 에이전트를 멈추거나 다른 모델로 바꿔 주세요. 이 알림은 한 번만 올립니다.)";
+
+/// 이어진 429 대기의 앞 번호 — `$1` 에이전트, `$2` 스레드 뿌리, `$3` 멈춘 턴의 일. 같은 일의 줄만 본다(다른 사람의 대기가 간격을 벌리지 않게).
+/// 앞 줄이 깨운 지 30분이 넘었으면 깨어난 턴이 그동안 일을 한 것이라 이어진 것으로 치지 않는다 — 다시 1분부터다.
+pub const RATE_LIMIT_PRIOR_SQL: &str = "select coalesce(max((m.meta->'wake'->>'quotaRetry')::int8), 0) \
+     from message m join agent_wake k on k.message_id = m.id \
+     where m.author_id = $1::uuid and coalesce(m.thread_root_id, m.id) = $2::uuid and k.account_id = $1::uuid \
+       and m.meta->'wake'->>'quotaWait' = 'rate_limit' and k.auth_work_id is not distinct from $3::uuid \
+       and k.canceled_at is null and k.wake_at > now() - interval '30 minutes'";
+
+/// 세운 대기 줄(행 JSON)이 몇 번째 이어진 대기인가.
+pub fn retry_of(row: &str) -> Option<i64> {
+    serde_json::from_str::<Value>(row)
+        .ok()?
+        .pointer("/meta/wake/quotaRetry")?
+        .as_i64()
+}
 
 /// 풀리는 때가 이미 지난 실패인가(순수) — 러너가 실은 시각이 지금 이하일 때만. 키 하루 상한은 서버가 아는 다음 자정이라 아니다.
 pub fn is_stale(w: Wait, now: i64) -> bool {
@@ -252,13 +280,19 @@ pub enum Wait {
     KeyCap,
     /// 러너가 풀리는 때(`waitUntil`)를 실은 실패 — 구독 한도.
     Until(i64),
+    /// 모델 회사의 429 — 풀리는 때를 모른다. 간격은 서버가 벌린다([`stale_wait_ms`]).
+    RateLimit,
 }
+
+/// `message.fail` 의 표지 — 429 로 이 부름을 접는다.
+pub const RATE_LIMITED_CODE: &str = "rate_limited";
 
 impl Wait {
     fn tag(self) -> &'static str {
         match self {
             Wait::KeyCap => "key_cap",
             Wait::Until(_) => "quota",
+            Wait::RateLimit => "rate_limit",
         }
     }
 }
@@ -273,6 +307,9 @@ pub fn classify(
     if code == Some("provider_lane") && lane == Some("key_cap") {
         return Some(Wait::KeyCap);
     }
+    if code == Some(RATE_LIMITED_CODE) {
+        return Some(Wait::RateLimit);
+    }
     wait_until_ms.map(Wait::Until)
 }
 
@@ -281,6 +318,7 @@ pub fn wake_at_ms(w: Wait, now: i64) -> i64 {
     let at = match w {
         Wait::KeyCap => super::key_budget::next_reset_ms(now),
         Wait::Until(ms) => ms,
+        Wait::RateLimit => now,
     };
     at.clamp(now + MIN_WAIT_MS, now + MAX_WAIT_MS)
 }
@@ -290,6 +328,9 @@ pub fn line_body(w: Wait) -> &'static str {
     match w {
         Wait::KeyCap => "API 키 하루 상한에 닿아 기다린다 — 상한이 풀리는 때 하던 일을 이어서 한다",
         Wait::Until(_) => "사용 한도에 닿아 기다린다 — 한도가 풀리는 때 하던 일을 이어서 한다",
+        Wait::RateLimit => {
+            "모델 회사가 요청이 많다며 받지 않아(429) 기다린다 — 잠시 뒤 같은 모델로 하던 일을 이어서 한다"
+        }
     }
 }
 
@@ -407,7 +448,15 @@ pub async fn schedule_line(
     let now = now_ms();
     // 풀리는 때가 이미 지났으면 하한으로 잘려 1분 뒤다 — 물러서기가 켜져 있으면 최근 같은 줄 수만큼 벌린다.
     let (backoff, backoff_trial) = backoff_for(Some(agent));
-    let retry = if backoff && is_stale(w, now) {
+    let retry = if w == Wait::RateLimit {
+        let prior: i64 = sqlx::query_scalar(RATE_LIMIT_PRIOR_SQL)
+            .bind(agent)
+            .bind(thread)
+            .bind(work.as_deref())
+            .fetch_one(&st.write)
+            .await?;
+        Some((prior + 1, stale_wait_ms(prior)))
+    } else if backoff && is_stale(w, now) {
         let prior: i64 = sqlx::query_scalar(STALE_COUNT_SQL)
             .bind(agent)
             .bind(thread)
@@ -452,7 +501,7 @@ pub async fn schedule_line(
     let Outcome::Posted { row, .. } = posted else {
         return Ok(Scheduled::NotPosted);
     };
-    if let Some((n, wait_ms)) = retry {
+    if let Some((n, wait_ms)) = retry.filter(|_| w != Wait::RateLimit) {
         super::measure::record(backoff_event(
             agent,
             channel,
@@ -585,6 +634,22 @@ mod tests {
             classify(Some("provider_lane"), Some("forbidden"), None),
             None
         );
+    }
+
+    /// 429 는 러너가 실은 때를 읽지 않는다. 사람에게 알리는 번째는 한 시간을 기다린 뒤다.
+    #[test]
+    fn a_rate_limit_waits_on_the_servers_clock() {
+        let w = classify(Some(RATE_LIMITED_CODE), None, Some(i64::MAX));
+        assert_eq!(w, Some(Wait::RateLimit));
+        let now = 1_796_358_008_000;
+        assert_eq!(wake_at_ms(Wait::RateLimit, now), now + MIN_WAIT_MS);
+        assert!(!is_stale(Wait::RateLimit, now));
+        let meta = Value::Object(line_meta_retry(Wait::RateLimit, "x", Some(3)));
+        assert_eq!(meta["wake"]["quotaWait"], "rate_limit");
+        assert_eq!(retry_of(&json!({ "meta": meta }).to_string()), Some(3));
+        assert_eq!(retry_of("{}"), None);
+        let waited: i64 = (0..RATE_LIMIT_TELL_AT - 1).map(stale_wait_ms).sum();
+        assert!(waited > 3_600_000 && waited < 2 * 3_600_000, "{waited}");
     }
 
     #[test]
