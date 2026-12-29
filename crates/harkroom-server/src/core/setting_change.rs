@@ -1,4 +1,4 @@
-//! 설정 변경 기록(`setting_change`, 322) — 적용한 변경 한 건에 줄 하나. 칸마다 바꾸기 전과 뒤의 값을 남겨 칸별로 되돌릴 수 있게 한다.
+//! 설정 변경 기록(`setting_change`, 324) — 적용한 변경 한 건에 줄 하나. 칸마다 바꾸기 전과 뒤의 값을 남겨 칸별로 되돌릴 수 있게 한다.
 //!
 //! - [`record`] 는 설정을 바꾸는 **그 트랜잭션**에서 부른다. 실패하면 변경도 함께 되돌아가야 하므로 오류를 삼키지 않는다.
 //! - 적는 칸은 대상마다 정해져 있다([`allowed`]). 목록에 없는 칸(비밀·토큰·env 값 등)은 [`RecordError::Field`] 로 거절한다.
@@ -64,6 +64,8 @@ pub struct Field<'a> {
 }
 
 pub struct Change<'a> {
+    /// 한 번의 부름으로 함께 바꾼 줄들이 나눠 갖는 id(uuid). 스레드 줄은 묶음마다 하나다.
+    pub batch: &'a str,
     pub action: &'a str,
     pub kind: Kind,
     pub target: &'a str,
@@ -131,8 +133,8 @@ fn fields_json(kind: Kind, fields: Vec<Field<'_>>) -> Result<Value, RecordError>
 
 const INSERT_SQL: &str = "insert into setting_change \
         (how, agent_id, delegate_id, granted_by, decided_by, reverts, action, target_kind, target_id, fields, \
-         channel_id, thread_root_id, cause_message_id) \
-     values ($1, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7, $8, $9, $10, $11::uuid, $12::uuid, $13::uuid) \
+         channel_id, thread_root_id, cause_message_id, batch_id) \
+     values ($1, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7, $8, $9, $10, $11::uuid, $12::uuid, $13::uuid, $14::uuid) \
      returning id::text";
 
 /// 변경 한 건을 적고 그 id 를 준다.
@@ -161,6 +163,7 @@ pub async fn record(
         .bind(basis.map(|b| &b.channel))
         .bind(basis.map(|b| &b.thread))
         .bind(basis.map(|b| &b.cause))
+        .bind(change.batch)
         .fetch_one(conn)
         .await?)
 }

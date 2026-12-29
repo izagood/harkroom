@@ -9,6 +9,7 @@
 --   - `fields`: 칸 이름 → `{"before": …, "after": …}`. 되돌릴 때 칸마다 지금 값과 견준다. 비밀로 보이는 값이 든 칸은 값 없이
 --     `{"withheld": true}` 만 남고, 그 칸은 되돌릴 수 없다.
 --   - `how`: `direct` 바로 적용 · `approved` 카드로 승인(`decided_by` 가 승인한 사람) · `reverted` 사람이 되돌림(`reverts` 가 되돌린 줄).
+--   - `batch_id`: 한 번의 부름으로 함께 바꾼 줄들의 묶음. 하나만 바꿔도 있다. 스레드 줄은 묶음마다 하나다.
 --   - `target_id` 는 에이전트·자동화의 id 나 스킬의 slug 다. FK 는 없다: 대상이 지워져도 기록은 남는다.
 --
 -- 롤링 배포: 새 표 둘이라 옛 서버는 모른 채 그대로 돈다. 잠금: FK 를 거는 짧은 잠금.
@@ -31,6 +32,7 @@ create index setting_delegate_granted_by_idx on setting_delegate (granted_by);
 
 create table setting_change (
   id               uuid primary key default gen_random_uuid(),
+  batch_id         uuid not null,
   created_at       timestamptz not null default now(),
   how              text not null check (how in ('direct', 'approved', 'reverted')),
   agent_id         uuid,
@@ -51,4 +53,5 @@ create table setting_change (
 );
 create index setting_change_recent_idx on setting_change (created_at desc, id);
 create index setting_change_target_idx on setting_change (target_kind, target_id, created_at desc);
+create index setting_change_batch_idx on setting_change (batch_id);
 create index setting_change_reverts_idx on setting_change (reverts) where reverts is not null;

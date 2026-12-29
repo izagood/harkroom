@@ -5,7 +5,8 @@
 //! - 카드([`CardWhy`]): 지우기, 지정된 에이전트(자기 포함)의 지시문·모델·풀, 회사·개인을 넘는 풀, 관리자 역할을 가진 에이전트, 그리고
 //!   **지정한 사람의 요청에서 이어진 턴이 아닐 때**. 예약·자동화로 깬 턴은 뒤의 것이다.
 //! - 적용: 나머지.
-//! - 요청에서 이어졌나는 둘 다 맞아야 한다: ① 턴의 권한용 일을 시킨 사람이 지정한 사람이다([`rooted`]) ② 이 턴부터 처음 글까지 턴을 깨운
+//! - 요청에서 이어졌나는 둘 다 맞아야 한다: ① 턴의 권한용 일을 시킨 사람이 지정한 사람이고, 사슬에 낀 에이전트도
+//!   모두 그 사람 소유다([`rooted`]) ② 이 턴부터 처음 글까지 턴을 깨운
 //!   까닭이 사람 글, 넘긴 일, 카드 답뿐이고 끝에 있는 글이 지정한 사람의 것이다([`asked`]). 모르면 카드다.
 //! - 지정을 주거나 거두는 일, 이 기준, 비밀 값은 [`Action`] 에 없다 — 도구가 청할 길이 없다.
 //! - 부르는 쪽은 설정을 쓰는 트랜잭션에서 부르고, 적용이면 같은 트랜잭션에서 쓰고 기록한다([`super::setting_change`]). 지정 줄을 잠그므로
@@ -435,7 +436,9 @@ pub async fn judge(
         None => false,
         Some(w) => rooted(conn, &w, turn.agent, &mut Seen::default())
             .await?
-            .is_ok_and(|r| r.requester == basis.granted_by),
+            .is_ok_and(|r| {
+                r.requester == basis.granted_by && r.owners.iter().all(|o| *o == basis.granted_by)
+            }),
     };
     if !by_work || !asked(conn, turn, &basis.granted_by).await? {
         return Ok(Verdict::Card(basis, CardWhy::NotAsked));

@@ -276,7 +276,7 @@ REMOVED_POOL_GRANTS=(
   "update on agent_exec_credential"
 )
 
-# 설정을 바꿔도 되는 에이전트의 지정·판정·기록(322, `setting_delegate::PRIVILEGES`).
+# 설정을 바꿔도 되는 에이전트의 지정·판정·기록(324, `setting_delegate::PRIVILEGES`).
 SETTING_DELEGATE_GRANTS=(
   'select, insert, update (revoked_at, revoked_by) on setting_delegate'
   'select, insert on setting_change'

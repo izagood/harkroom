@@ -1,4 +1,4 @@
-//! 설정을 바꿔도 되는 에이전트의 지정·판정·기록(322)을 실제 Postgres 로 본다. 사람 글은 `POST /channels/{id}/messages`, 넘기기·예약은 MCP
+//! 설정을 바꿔도 되는 에이전트의 지정·판정·기록(324)을 실제 Postgres 로 본다. 사람 글은 `POST /channels/{id}/messages`, 넘기기·예약은 MCP
 //! 도구, 자동화는 sweep 으로 낸다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
 use axum::http::Method;
 use harkroom_server::auth::{Account, AuthPools};
@@ -294,6 +294,13 @@ impl World {
     }
 }
 
+async fn uuid(pool: &PgPool) -> String {
+    sqlx::query_scalar("select gen_random_uuid()::text")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
 fn card(v: &Verdict) -> Option<CardWhy> {
     match v {
         Verdict::Card(_, w) => Some(*w),
@@ -441,6 +448,13 @@ async fn only_work_that_started_with_the_grantor_is_applied() {
     let passed = x.call(&x.second, &head, &head, "sd-bot").await;
     x.turn(&x.bot, &passed).await;
     applied(x.plain(&passed).await);
+
+    // 지정한 사람이 시켰어도 남의 에이전트가 사이에 끼면 카드다.
+    let head = x.say(&x.a, None, "@sd-foreign how is it going").await;
+    x.turn(&x.foreign, &head).await;
+    let passed = x.call(&x.foreign, &head, &head, "sd-bot").await;
+    x.turn(&x.bot, &passed).await;
+    assert_eq!(card(&x.plain(&passed).await), Some(CardWhy::NotAsked));
 
     // 다른 사람이 부른 턴, 그리고 다른 사람의 일이 넘어온 턴.
     let theirs = x.say(&x.b, None, "@sd-bot change it for me").await;
@@ -644,7 +658,9 @@ async fn a_change_is_recorded_with_both_values_and_without_secrets() {
         .await
         .unwrap(),
     );
-    let change = |name, before, after| Change {
+    let (one, two) = (uuid(&x.pool).await, uuid(&x.pool).await);
+    let change = |batch, name, before, after| Change {
+        batch,
         action: "agent.update",
         kind: Kind::Agent,
         target: &x.second.id,
@@ -664,14 +680,19 @@ async fn a_change_is_recorded_with_both_values_and_without_secrets() {
     let id = record(
         &mut tx,
         How::Direct(&basis),
-        change("instructions", json!("old"), json!(format!("use {token}"))),
+        change(
+            &one,
+            "instructions",
+            json!("old"),
+            json!(format!("use {token}")),
+        ),
     )
     .await
     .unwrap();
     record(
         &mut tx,
         How::Approved(&basis, &x.a.0.id),
-        change("handle", json!("x"), json!("y")),
+        change(&one, "handle", json!("x"), json!("y")),
     )
     .await
     .unwrap();
@@ -681,7 +702,7 @@ async fn a_change_is_recorded_with_both_values_and_without_secrets() {
             by: &x.a.0.id,
             change: &id,
         },
-        change("handle", json!("y"), json!("x")),
+        change(&two, "handle", json!("y"), json!("x")),
     )
     .await
     .unwrap();
@@ -689,7 +710,7 @@ async fn a_change_is_recorded_with_both_values_and_without_secrets() {
         record(
             &mut tx,
             How::Direct(&basis),
-            change("env", json!(1), json!(2))
+            change(&two, "env", json!(1), json!(2))
         )
         .await,
         Err(RecordError::Field(_))
@@ -722,6 +743,14 @@ async fn a_change_is_recorded_with_both_values_and_without_secrets() {
         .await
         .unwrap();
     assert!(!whole.contains(&token));
+    // 한 부름에서 바꾼 줄은 같은 묶음이다.
+    let batches: Vec<(String, i64)> = sqlx::query_as(
+        "select batch_id::text, count(*) from setting_change group by 1 order by 2 desc",
+    )
+    .fetch_all(&x.pool)
+    .await
+    .unwrap();
+    assert_eq!(batches, [(one, 2), (two, 1)]);
 }
 
 /// 거두기는 도는 판정·쓰기가 끝난 뒤에 선다.
@@ -792,7 +821,9 @@ async fn the_write_role_grants_are_enough() {
         .await
         .unwrap(),
     );
+    let batch = uuid(&x.pool).await;
     let c = Change {
+        batch: &batch,
         action: "agent.update",
         kind: Kind::Agent,
         target: &x.second.id,

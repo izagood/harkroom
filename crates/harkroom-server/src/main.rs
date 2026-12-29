@@ -2867,7 +2867,7 @@ async fn main() {
         }
         _ => None,
     };
-    // 설정을 바꿔도 되는 에이전트의 지정(322) — 표·권한이 없으면 줄을 붙이지 않고, 스위치 `HARKROOM_SETTING_CHANGE` 를 켜도 모든 변경이 거절된다.
+    // 설정을 바꿔도 되는 에이전트의 지정(324) — 표·권한이 없으면 줄을 붙이지 않고, 스위치 `HARKROOM_SETTING_CHANGE` 를 켜도 모든 변경이 거절된다.
     let setting_delegate_write = match &state.write {
         Some(w) => {
             use harkroom_server::core::{auth_work_shadow, setting_delegate};
@@ -6484,7 +6484,7 @@ async fn main() {
             core_routes.http.extend(ai.http);
             core_routes.sockets.extend(ai.sockets);
         }
-        // 설정을 바꿔도 되는 에이전트의 지정 3줄(322).
+        // 설정을 바꿔도 되는 에이전트의 지정 3줄(324).
         if let Some(write) = setting_delegate_write {
             let sd = harkroom_server::core::setting_delegate::routes(
                 harkroom_server::core::setting_delegate::DelegateState {
