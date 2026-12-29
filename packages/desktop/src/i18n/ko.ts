@@ -1563,6 +1563,7 @@ export const ko = {
   'lane.code.device_key_owner_only': '이 기기에만 설정된 API 키는 다른 사람이 시킨 일에 쓰지 않아 턴을 띄우지 않았다(누가 시켰는지 모르는 일도 같다) — 에이전트 책임자가 직접 부르거나, 책임자가 에이전트 설정에서 서버에 저장한 키로 바꾼 뒤 다시 불러라',
   'lane.code.key_owner_only': '다른 사람이 시킨 일에는 이 에이전트의 API 키를 쓰지 않아 턴을 띄우지 않았다(누가 시켰는지 모르는 일도 같다) — 에이전트 책임자가 직접 부르거나, 책임자가 에이전트 설정에서 구독 로그인을 먼저 쓰게 바꾼 뒤 다시 불러라',
   'lane.code.call_too_old': '요청이 오래돼 실행하지 않았다 — 아직 필요하면 새로 불러 달라',
+  'lane.code.model_unreachable': '이 기기에서 모델 서버에 닿지 못해 API 키 턴을 띄우지 않았다 — 이 기기의 네트워크나 VPN 연결을 확인한 뒤 다시 불러라. 키 설정은 고칠 것이 없다',
   'lane.code.combo_refused': '실행 기기가 이 스레드의 연결을 받지 않아 일을 시작하지 않았다 — 스레드의 연결과 에이전트 설정을 확인한 뒤 다시 불러라',
   'lane.code.harness_version.join': '·',
   'lane.code.bad_model': '모델 이름이 비었거나 쓸 수 없는 글자가 있다 — [이 에이전트만 따로]에서 gateway 가 받는 모델 이름을 그대로 넣어라(예: ExampleOrg/example-model)',
