@@ -492,14 +492,28 @@ async fn agents_cannot_go_around_through_rest() {
             (403, &json!("use_settings_change"))
         );
     }
-    let assign = format!("/accounts/agents/{}/assignment", x.third.id);
-    let (s, b) = call("Bearer sd-bot", Method::PUT, &assign).await;
-    assert_eq!(
-        (s, &b["error"]["code"]),
-        (403, &json!("use_settings_change"))
-    );
-    // 러너가 턴마다 에이전트 계정으로 부르는 길은 열려 있다.
-    for path in ["/mcp", "/uploads", "/agent/activity", "/skills/usage"] {
+    let agent = format!("/accounts/agents/{}", x.third.id);
+    for (method, path) in [
+        (Method::PUT, format!("{agent}/assignment")),
+        (Method::PUT, format!("{agent}/background")),
+        (Method::PUT, format!("{agent}/memory-cleanup")),
+        (Method::POST, "/operators/register-codes".to_owned()),
+    ] {
+        let (s, b) = call("Bearer sd-bot", method, &path).await;
+        assert_eq!(
+            (s, &b["error"]["code"]),
+            (403, &json!("use_settings_change")),
+            "{path}"
+        );
+    }
+    // 러너가 턴마다 에이전트 계정으로 부르는 길과 기기가 스스로 쓰는 길은 열려 있다.
+    for path in [
+        "/mcp",
+        "/uploads",
+        "/agent/activity",
+        "/skills/usage",
+        "/operators/claim",
+    ] {
         let got = call("Bearer sd-bot", Method::POST, path).await;
         assert_eq!(got, (200, json!("open")), "{path}");
     }

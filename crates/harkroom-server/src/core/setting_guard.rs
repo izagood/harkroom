@@ -33,6 +33,11 @@ fn is_setting(method: &Method, path: &str, me: &str) -> bool {
             "invokers" | "delegates" | "assignment" | "allowed-operators",
             ..,
         ] => true,
+        // 기억의 내용이 아니라 에이전트 설정 값이다. 그 아래의 되돌리기는 기억을 고치는 일이라 열어 둔다.
+        ["accounts", "agents", _, "background" | "memory-cleanup"] => true,
+        // 기기가 스스로 쓰는 길(claim·self)은 열어 둔다.
+        ["operators", "claim" | "self", ..] => false,
+        ["operators", ..] => true,
         [
             "accounts",
             _,
@@ -72,10 +77,12 @@ mod tests {
         "PUT /accounts/agents/{id}/allowed-operators/{operatorId}",
         "DELETE /accounts/agents/{id}/assignment",
         "PUT /accounts/agents/{id}/assignment",
+        "PUT /accounts/agents/{id}/background",
         "DELETE /accounts/agents/{id}/delegates/{agentId}",
         "PUT /accounts/agents/{id}/delegates/{agentId}",
         "DELETE /accounts/agents/{id}/invokers/{accountId}",
         "PUT /accounts/agents/{id}/invokers/{accountId}",
+        "PUT /accounts/agents/{id}/memory-cleanup",
         "PATCH /accounts/me/handle",
         "DELETE /accounts/{id}/expired-grants",
         "PUT /accounts/{id}/grants",
@@ -124,6 +131,10 @@ mod tests {
         "POST /handle-groups/{id}/members",
         "DELETE /mcp-servers/{name}",
         "PUT /mcp-servers/{name}",
+        "POST /operators/register-codes",
+        "DELETE /operators/{id}",
+        "PATCH /operators/{id}",
+        "DELETE /operators/{id}/device-key",
         "PUT /settings/agent-defaults",
         "PUT /settings/agent-limits",
         "PUT /settings/memory-cleanup",
@@ -185,11 +196,9 @@ mod tests {
             ],
         ),
         (
-            "에이전트의 기억과 그 정리. 에이전트가 스스로 쓰는 것이다.",
+            "에이전트의 기억. 에이전트가 스스로 쓰는 것이고, 정리를 켜고 끄는 값은 막는다.",
             &[
-                "PUT /accounts/agents/{id}/background",
                 "POST /accounts/agents/{id}/background/runs/{runId}/revert",
-                "PUT /accounts/agents/{id}/memory-cleanup",
                 "POST /accounts/agents/{id}/memory/archive",
                 "POST /accounts/agents/{id}/memory/unarchive",
                 "DELETE /accounts/agents/{id}/memory/{slug}",
@@ -376,7 +385,7 @@ mod tests {
             ],
         ),
         (
-            "초대·비밀번호 재설정·기기·신고 처리. settings.change 가 아직 다루지 않고, 관리자이거나 그 권한을 따로 받은 계정만 된다.",
+            "초대·비밀번호 재설정·신고 처리. settings.change 가 아직 다루지 않고, 관리자이거나 그 권한을 따로 받은 계정만 된다.",
             &[
                 "DELETE /accounts/{id}/password-reset-code",
                 "POST /accounts/{id}/password-reset-code",
@@ -384,10 +393,6 @@ mod tests {
                 "POST /invites",
                 "DELETE /invites/{id}",
                 "POST /invites/{id}/resend",
-                "POST /operators/register-codes",
-                "DELETE /operators/{id}",
-                "PATCH /operators/{id}",
-                "DELETE /operators/{id}/device-key",
             ],
         ),
     ];
@@ -433,13 +438,39 @@ mod tests {
         }
     }
 
+    /// 인자가 둘 이상인 호출의 첫 인자. `text` 는 여는 괄호 바로 뒤부터다.
+    fn first_of_many(text: &str) -> Option<&str> {
+        let (mut depth, mut quoted, mut escaped) = (0, false, false);
+        for (i, ch) in text.char_indices() {
+            match ch {
+                _ if escaped => escaped = false,
+                '\\' if quoted => escaped = true,
+                '"' => quoted = !quoted,
+                _ if quoted => {}
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' if depth == 0 => return None,
+                ')' | ']' | '}' => depth -= 1,
+                ',' if depth == 0 => {
+                    let one = text[i + 1..].trim_start().starts_with(')');
+                    return (!one).then(|| text[..i].trim());
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// 파일 하나가 붙이는 쓰기 라우트. 경로를 알 수 없는 줄은 두 번째 값에 담는다.
     fn writes_in(file: &str, text: &str) -> (Vec<String>, Vec<String>) {
-        let call = Regex::new(r#"\.(post|put|patch|delete)\(\s*([^\s,()]+)\s*,"#).unwrap();
+        let call = Regex::new(r"\.(post|put|patch|delete)\(").unwrap();
         let moved = Regex::new(r#"key:\s*"((?:POST|PUT|PATCH|DELETE) [^"]+)""#).unwrap();
         let (mut found, mut unknown) = (vec![], vec![]);
         for c in call.captures_iter(text) {
-            let (method, arg) = (c[1].to_uppercase(), &c[2]);
+            // 인자가 하나뿐이면 라우트가 아니라 HTTP 요청이나 표 조회다.
+            let Some(arg) = first_of_many(&text[c.get(0).unwrap().end()..]) else {
+                continue;
+            };
+            let method = c[1].to_uppercase();
             if let Some(path) = arg.strip_prefix('"').and_then(|a| a.strip_suffix('"')) {
                 if path.starts_with('/') {
                     found.push(format!("{method} {path}"));
@@ -520,6 +551,19 @@ mod tests {
         let (found, unknown) = writes_in("core/new.rs", text);
         assert_eq!(found, ["POST /new/{id}", "DELETE /old"]);
         assert_eq!(unknown, ["core/new.rs: PUT NEW"]);
+
+        let text = r#"route_table .post(concat!("/a", "/b"), h) .put(&format!("/{x}"), h) .delete(url(a, b)).send() .post(
+            format!("{a}/b,c", 1),
+        )"#;
+        let (found, unknown) = writes_in("core/new.rs", text);
+        assert!(found.is_empty(), "{found:?}");
+        assert_eq!(
+            unknown,
+            [
+                r#"core/new.rs: POST concat!("/a", "/b")"#,
+                r#"core/new.rs: PUT &format!("/{x}")"#,
+            ]
+        );
     }
 
     #[test]
