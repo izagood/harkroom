@@ -6,6 +6,7 @@
 //! 2. 글 종류로 정해지는 것:
 //!    - 진행 줄(`kind = progress`)·대기 줄(`kind = wake`) → `work`(누가 썼든).
 //!    - 실패(`meta.kind = failure`) → `human`(위임받은 쪽의 실패도 — 막힘은 숨기지 않는다).
+//!    - 오래 이어지는 기다림의 알림(`meta.kind = waitNote`) → `human`(사람에게 한 번 알리려고 세운 글이다).
 //!    - 카드 → 받는 쪽이 사람이면 `human`, 에이전트면 `work`. 묶음 카드(`askBundle`)·서버 권한 카드([`HUMAN_CARD_KEYS`])는 사람 카드다.
 //!    - 위임 글(`meta.kind = delegation`) → `work`.
 //!    - 시스템 줄(`kind = system`) → `work`. 사람이 누르거나 고칠 것이 달린 줄([`ACTIONABLE_SYSTEM_KEYS`])만 `human`.
@@ -72,6 +73,8 @@ pub enum Meta {
     Failure,
     /// `meta.kind = delegation`.
     Delegation,
+    /// `meta.kind = waitNote` — 오래 이어지는 기다림을 사람에게 알린다([`super::quota_wait::tell_rate_limit`]).
+    WaitNote,
 }
 
 /// 사람에게 가는 카드로 보는 meta 칸 — 묶음 카드와 서버만 쓰는 카드(권한 요청·거울·머지 거절·API 막힘·맡긴 일이 막힘).
@@ -135,6 +138,7 @@ pub fn meta_of(meta: &Map<String, Value>) -> Meta {
     match meta.get("kind").and_then(Value::as_str) {
         Some("failure") => Meta::Failure,
         Some("delegation") => Meta::Delegation,
+        Some(super::quota_wait::WAIT_NOTE_KIND) => Meta::WaitNote,
         _ => Meta::Plain,
     }
 }
@@ -145,7 +149,9 @@ pub fn by_kind(kind: Kind, meta: Meta, author_human: bool, actionable: bool) -> 
         return Some(Lane::Work);
     }
     match meta {
-        Meta::Failure | Meta::Card { to_human: true } => return Some(Lane::Human),
+        Meta::Failure | Meta::WaitNote | Meta::Card { to_human: true } => {
+            return Some(Lane::Human);
+        }
         Meta::Card { to_human: false } | Meta::Delegation => return Some(Lane::Work),
         Meta::Plain => {}
     }

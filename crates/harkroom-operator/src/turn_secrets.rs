@@ -462,6 +462,18 @@ pub fn report_combo_limit(
         // H12-A — 서버 풀 없이 기기 로그인으로 돈 턴. 서버가 임대 줄이 로컬일 때만 (줄, 이 기기)에 적는다.
         None => body.insert("local".into(), Value::Bool(true)),
     };
+    post_limit(lease, post, body)
+}
+
+/// 이 기기에서 그 임대의 키 줄이 가리키는 모델 서버에 닿지 못한다고 알린다 — 줄은 서버가 임대에서 읽고, 비켜 둘 시간도 서버가
+/// 정한다. 이 까닭을 모르는 옛 서버는 400 이라 `Err` 다.
+pub fn report_unreachable(lease: &TurnLease, post: Post<'_>) -> Result<bool, String> {
+    let mut body = Map::new();
+    body.insert("reason".into(), Value::String("unreachable".into()));
+    post_limit(lease, post, body)
+}
+
+fn post_limit(lease: &TurnLease, post: Post<'_>, body: Map<String, Value>) -> Result<bool, String> {
     let (status, text) = match post(COMBO_CREDENTIAL_LIMIT_PATH, with_lease(lease, body)) {
         Ok(r) if r.0 != 0 => r,
         _ => return Err("unavailable".into()),

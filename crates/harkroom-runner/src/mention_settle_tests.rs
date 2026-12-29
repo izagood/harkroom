@@ -18,6 +18,8 @@ struct Fake {
     server: Option<u32>,
     rejects: Vec<bool>,
     why: Option<NoLeaseWhy>,
+    unreachable_reports: u32,
+    marks_unreachable: bool,
 }
 
 impl SettleDeps for Fake {
@@ -49,6 +51,10 @@ impl SettleDeps for Fake {
         let n = self.server.as_mut()?;
         *n = if rejected { *n + 1 } else { 0 };
         Some(*n)
+    }
+    fn report_unreachable(&mut self) -> bool {
+        self.unreachable_reports += 1;
+        self.marks_unreachable
     }
     fn no_lease_why(&self) -> NoLeaseWhy {
         self.why.unwrap_or(NoLeaseWhy::Unknown)
@@ -90,7 +96,7 @@ fn rate_limit_waits_with_one_progress_line_and_keeps_the_real_failure_notice() {
     let (mut l, _) = started(&[9]);
     let mut d = Fake::default();
     for tried in 1..=40 {
-        d.now = u64::from(tried) * 1_000_000;
+        d.now = u64::from(tried) * 1_000;
         let end = TurnEnd::Other {
             err_text: "API Error: Request rejected (429) · RPM limit reached".into(),
             rate_limited: true,
@@ -106,6 +112,58 @@ fn rate_limit_waits_with_one_progress_line_and_keeps_the_real_failure_notice() {
     settle(&mut l, &mut d, 9, 41, other("boom"), false, false);
     settle(&mut l, &mut d, 9, 42, other("boom"), false, false);
     assert_eq!(d.fails.len(), 1);
+}
+
+fn busy() -> TurnEnd {
+    TurnEnd::Other {
+        err_text: "API Error: Request rejected (429)".into(),
+        rate_limited: true,
+    }
+}
+
+/// 429 로 몇 분을 쥐었으면 서버의 예약에 넘기고 접는다 — 서버가 받은 뒤에만 읽음·임대 놓기. 받지 않으면 둘 다 하지 않고 계속한다.
+#[test]
+fn a_long_rate_limit_is_handed_to_the_server_and_only_then_let_go() {
+    let (mut l, _) = started(&[8, 9]);
+    let mut d = Fake::default();
+    l.began(9, 1_000);
+    d.now = 1_000 + RATE_LIMIT_FOLD_MS - 1;
+    settle(&mut l, &mut d, 9, 1, busy(), false, true);
+    assert!(d.fails.is_empty());
+    assert_eq!(d.waits.len(), 1);
+
+    d.now = 1_000 + RATE_LIMIT_FOLD_MS;
+    d.fail_err = true;
+    settle(&mut l, &mut d, 9, 2, busy(), false, true);
+    assert_eq!(d.fails[0].code, Some("rate_limited"));
+    assert!(d.read.is_empty());
+    assert_eq!(d.lease_released, 0);
+    assert!(l.attempt(9).unwrap().not_before > d.now);
+
+    d.fail_err = false;
+    settle(&mut l, &mut d, 9, 3, busy(), false, true);
+    assert_eq!(d.fails.len(), 2);
+    assert_eq!(d.read, vec![vec![8, 9]]);
+    assert_eq!(d.lease_released, 1);
+    assert!(l.attempt(9).is_none());
+    // 다음 부름은 처음부터 다시 잰다.
+    assert_eq!(l.began(9, 5), 5);
+}
+
+/// 오래 일하다 429 로 끝난 턴은 첫 429 에서 넘긴다. 다른 까닭의 실패는 넘기지 않는다.
+#[test]
+fn a_turn_that_ran_long_hands_over_at_its_first_rate_limit() {
+    let (mut l, _) = started(&[9]);
+    let mut d = Fake::default();
+    l.began(9, 0);
+    d.now = 60 * 60_000;
+    settle(&mut l, &mut d, 9, 1, other("boom"), false, false);
+    assert_eq!(d.fails[0].code, None);
+    assert!(d.read.is_empty());
+    settle(&mut l, &mut d, 9, 2, busy(), false, true);
+    assert_eq!(d.fails[1].code, Some("rate_limited"));
+    assert!(d.waits.is_empty());
+    assert_eq!(d.read, vec![vec![9]]);
 }
 
 #[test]
@@ -458,6 +516,61 @@ fn bundled_quota_requeue_is_inherited() {
     let tried2 = l.start(&[5, 6], "c:t");
     settle(&mut l, &mut d, 6, tried2, q, false, false);
     assert_eq!(d.fails.len(), 1, "대표(6)가 5 의 1회를 물려받아 실패 글");
+}
+
+fn unreachable() -> TurnEnd {
+    TurnEnd::ProviderLane {
+        code: "model_unreachable".into(),
+        recallable: false,
+    }
+}
+
+/// 서버가 받아 적었으면 실패 글 없이 임대를 놓고 바로 다시 청한다 — 한 부름에 한 번만.
+#[test]
+fn unreachable_model_hands_the_call_over_once_when_the_server_marked_it() {
+    let (mut l, tried) = started(&[2]);
+    let mut d = Fake {
+        now: 100,
+        marks_unreachable: true,
+        ..Fake::default()
+    };
+    settle(&mut l, &mut d, 2, tried, unreachable(), false, false);
+    assert!(d.fails.is_empty() && d.read.is_empty());
+    assert_eq!((d.unreachable_reports, d.lease_released), (1, 1));
+    // 다시 받은 임대로도 닿지 못하면 임대를 쥔 채 조용히 기다렸다 본다.
+    settle(&mut l, &mut d, 2, tried, unreachable(), false, false);
+    assert!(d.fails.is_empty());
+    assert_eq!(d.lease_released, 1);
+    assert!(l.attempt(2).unwrap().not_before > 100);
+}
+
+/// 옛 서버(적지 않음)면 조용히 몇 번 더 보고, 그래도 안 되면 기기 문제라고 알린다 — 키를 확인하라고 하지 않는다.
+#[test]
+fn unreachable_model_fails_as_a_device_problem_after_a_few_looks() {
+    let (mut l, tried) = started(&[2]);
+    let mut d = Fake {
+        now: 100,
+        ..Fake::default()
+    };
+    for t in tried..MODEL_UNREACHABLE_TRIES {
+        settle(&mut l, &mut d, 2, t, unreachable(), false, false);
+        assert!(d.fails.is_empty(), "{t}");
+    }
+    settle(
+        &mut l,
+        &mut d,
+        2,
+        MODEL_UNREACHABLE_TRIES,
+        unreachable(),
+        false,
+        false,
+    );
+    let f = &d.fails[0];
+    assert_eq!(f.lane_code.as_deref(), Some("model_unreachable"));
+    assert!(f.what.contains("이 기기에서 모델 서버에 닿지 못해"));
+    let body = crate::fail_text::fail_body_text(&f.body);
+    assert!(body.contains("이 기기에서 모델 서버에 닿지 못해"), "{body}");
+    assert!(!body.contains("비밀 허락"), "{body}");
 }
 
 #[test]
