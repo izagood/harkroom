@@ -429,6 +429,7 @@ TESTS=(
   stuck_card
   thread_progress
   report_fields
+  untold_news
   call_parent
   cancel_down
   report_to_superseded
