@@ -61,6 +61,18 @@ async fn read(conn: &mut PgConnection, agent: &str, cause: &str) -> Result<bool,
     Ok(stopped)
 }
 
+/// 원인 글 `cause` 로 돈 턴이 멈췄나 — 못 읽으면(잠금 오류도) `None` 이고, 저장점까지만 되돌아가 부르는 쪽의 글은 남는다. 임대가 있는지는
+/// 부르는 쪽이 먼저 본다.
+pub(crate) async fn known(conn: &mut PgConnection, agent: &str, cause: &str) -> Option<bool> {
+    if !super::wake_origin::ready() || !super::msg_read::is_uuid(cause) {
+        return None;
+    }
+    read(conn, agent, cause)
+        .await
+        .inspect_err(|e| eprintln!("turn stopped: unknown ({})", crate::db_trace::kind(e)))
+        .ok()
+}
+
 /// 이 부름을 세우는 턴이 멈췄나. 채널 잠금 뒤, 글을 넣기 전에 부른다.
 pub(crate) async fn stopped(
     conn: &mut PgConnection,

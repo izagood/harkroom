@@ -417,6 +417,9 @@ pub(crate) struct Origin<'a> {
     /// 의무 고르기에만 쓰는 원인(s362) — 러너가 스스로 올리는 `message.fail` 은 원인 헤더 없이 `mentionId` 만 싣는다. 헤더가 없을 때
     /// 그 글이 닫힌 의무의 위임 글인지 보는 데만 쓰고([`cause_blocks_only`] — 닫기를 **막는** 쪽으로만), 사슬 고리·principal 에는 쓰지 않는다.
     pub(crate) duty_cause: Option<&'a str>,
+    /// 러너가 스스로 올린 실패 글이 가리킨, 실패한 턴의 원인 글 — 원인 헤더도 턴 표지도 없는 `message.fail` 만 싣는다. 스레드 머리 주인을
+    /// `thread_reply` 로 깨울 때 그 자신의 일을 찾는 데만 쓴다([`super::wake_origin::failed_turn`]). 부름·DM 의 도장에는 쓰지 않는다.
+    pub(crate) failed_turn: Option<&'a str>,
     /// 자기 조각(F1a, `agent.call` 의 `to` 가 나 하나) — 게이트를 지난 위임. 있으면 같은 tx 에서
     /// 의무를 만든다([`delegate_write`]). 위임 스위치 값이 없으면 v0 이다.
     pub(crate) delegation: Option<delegate_write::Plan<'a>>,
@@ -741,6 +744,28 @@ pub(crate) async fn lock_results(
         .execute(&mut *conn)
         .await?;
     Ok(())
+}
+
+/// `author` 가 이 스레드에서 담당인 열린 위임들을 결과 글이 닫을 때와 같은 문장으로 잠근다 — 잠금은 그 트랜잭션이 끝날 때까지 남는다. 못 잠그면
+/// `false` 이고, 저장점까지만 되돌아가 부르는 쪽의 글은 남는다.
+pub(crate) async fn hold_open_duties(
+    conn: &mut sqlx::PgConnection,
+    author: &str,
+    thread_root: &str,
+) -> bool {
+    use sqlx::Connection;
+    let held = async {
+        let mut sp = conn.begin().await?;
+        sqlx::query(sql().close_open.as_str())
+            .bind(author)
+            .bind(thread_root)
+            .execute(&mut *sp)
+            .await?;
+        sp.commit().await
+    };
+    held.await
+        .inspect_err(|e| eprintln!("open duties: not held ({})", crate::db_trace::kind(e)))
+        .is_ok()
 }
 
 /// 글 하나를 올린다. 사슬 상한·백스톱 카드(TS `raiseChainBackstop`)는 없다(O1) — [`post_tx`] 를 그대로 부른다.
@@ -1305,6 +1330,7 @@ pub(crate) async fn post_tx(
                 ask_to,
                 &mut notified_set,
                 &stamp,
+                origin.failed_turn,
             )
             .await?
         }
@@ -1956,6 +1982,7 @@ async fn thread_reply(
     ask_to: Option<&str>,
     notified: &mut HashSet<String>,
     stamp: &Stamp,
+    failed_turn: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
     let row: Option<(Option<String>, bool)> = sqlx::query_as(sql().root_author.as_str())
         .bind(root)
@@ -2001,7 +2028,12 @@ async fn thread_reply(
             return Ok(deleted);
         }
     }
-    let stamp = stamp.back_to(conn, &owner, author, root).await;
+    let stamp = match failed_turn {
+        Some(cause) if stamp.origin() == WakeOrigin::AgentCall => {
+            super::wake_origin::failed_turn(conn, &owner, author, root, message_id, cause).await
+        }
+        _ => stamp.back_to(conn, &owner, author, root).await,
+    };
     mention_fanout::insert_inbox_many(
         conn,
         &[owner],

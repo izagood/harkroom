@@ -762,6 +762,19 @@ pub const STOPPED_WORK_SQL: &str = "select x.work::text \
               order by l.created_at desc limit 1) x \
       where least(coalesce(x.ended_at, x.expires_at), x.expires_at) > now() - interval '10 minutes'";
 
+/// 실패한 턴(에이전트 `$1`, 원인 글 `$2`, 스레드 `$3`)의 일과 그 위임 — `<일>:<위임>`. 그 원인 글로 받은 임대가 다시 받은 것까지 **모두** 그
+/// 스레드의 같은 일이고, 그 일의 담당이 `$1`, 그 위임의 스레드가 `$3` 이며, 가장 새 임대가 살아 있거나 끝난 지 10분 안일 때만이다.
+pub const FAILED_TURN_SQL: &str = "select k.id::text || ':' || k.delegation_id::text \
+       from (select min(l.auth_work_id::text)::uuid as work, \
+                    count(*) = count(l.auth_work_id) and count(distinct l.auth_work_id) = 1 \
+                      and bool_and(l.thread_root_id is not distinct from $3::uuid) as one, \
+                    (array_agg(least(coalesce(l.ended_at, l.expires_at), l.expires_at) \
+                       order by l.created_at desc, l.id desc))[1] as until \
+               from secret_turn_lease l where l.agent_id = $1::uuid and l.cause_message_id = $2::uuid) x \
+       join auth_work k on k.id = x.work and k.assignee_account_id = $1::uuid \
+       join team_delegation d on d.id = k.delegation_id and d.thread_root_id = $3::uuid \
+      where x.one and x.until > now() - interval '10 minutes'";
+
 /// 에이전트 `$1` 이 스레드 `$2` 에 걸어 둔 한도 대기 예약마다 하나 — 그 일(모름이면 null).
 pub const WAITING_WORKS_SQL: &str = "select k.auth_work_id::text from agent_wake k join message m on m.id = k.message_id \
       where k.account_id = $1::uuid and k.fired_at is null and k.canceled_at is null \
@@ -1237,6 +1250,55 @@ pub async fn delegation_news(
         origin: WakeOrigin::DelegationUpdate,
         work,
     }
+}
+
+/// 러너가 스스로 올린 실패 글 `message_id` 로 스레드 머리 주인 `lead` 를 깨울 때 — 실패한 턴(담당 `delegate`, 원인 글 `cause`)의 일을
+/// `lead` 가 직접 맡겼으면 `lead` 자신의 일이다. 하나라도 어긋나거나 못 읽으면 비우고, 담당의 일로 채우지 않는다.
+pub async fn failed_turn(
+    conn: &mut PgConnection,
+    lead: &str,
+    delegate: &str,
+    thread: &str,
+    message_id: &str,
+    cause: &str,
+) -> Stamp {
+    Stamp {
+        origin: WakeOrigin::AgentCall,
+        work: failed_turn_work(conn, lead, delegate, thread, message_id, cause).await,
+    }
+}
+
+/// [`failed_turn`] 의 일 — 같은 글이 소식으로 깨울 때의 판정([`NEWS_WORK_SQL`])과 사슬 위쪽 판정([`ABOVE_WORK_SQL`])이 같은 일을 가리키고,
+/// 그 턴이 멈추지 않았으며, 위임이 열려 있어도 [`resumable`] 까지 맞을 때만이다.
+async fn failed_turn_work(
+    conn: &mut PgConnection,
+    lead: &str,
+    delegate: &str,
+    thread: &str,
+    message_id: &str,
+    cause: &str,
+) -> Option<String> {
+    let cause = Some(cause).filter(|c| super::msg_read::is_uuid(c))?;
+    let binds = [delegate, cause, thread];
+    let turn = read(conn, "failed turn", FAILED_TURN_SQL, &binds).await?;
+    let (work, call) = turn.split_once(':')?;
+    // 멈춤을 볼 때 의무 줄을 잠근다. 의무를 닫는 길은 모두 위임을 먼저 잠그므로 여기서도 이 글이 닫을 때와 같은 위임들을 먼저 잠근다.
+    if !super::msg_post::hold_open_duties(conn, delegate, thread).await {
+        return None;
+    }
+    if super::turn_stopped::known(conn, delegate, cause).await != Some(false) {
+        return None;
+    }
+    let news = [lead, call, delegate, message_id];
+    let news = read(conn, "failed turn news", NEWS_WORK_SQL, &news).await?;
+    let above = [work, delegate, lead, thread];
+    let above = read_unjitted(conn, "failed turn above", ABOVE_WORK_SQL, &above).await?;
+    if news.split(':').next() != Some(above.as_str()) {
+        return None;
+    }
+    resumable(conn, lead, delegate, thread, call, work)
+        .await
+        .then_some(above)
 }
 
 /// 서버가 위임 글로 위임자를 재촉할 때([`NOTICE_WORK_SQL`]).
