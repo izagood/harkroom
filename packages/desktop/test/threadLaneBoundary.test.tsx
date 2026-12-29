@@ -46,7 +46,7 @@ describe('옛/새 경계 줄 (s350 ③)', () => {
     render(<ThreadPanel />);
     const lines = screen.getAllByTestId('lane-boundary');
     expect(lines).toHaveLength(1);
-    expect(lines[0]!.textContent).toContain('여기부터 작업 로그를 따로 접는다');
+    expect(lines[0]!.textContent).toContain('여기부터 작업 기록을 따로 접는다');
     const next = lines[0]!.nextElementSibling as HTMLElement;
     expect(next.textContent).toContain('글 n1');
   });

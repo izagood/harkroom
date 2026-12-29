@@ -210,6 +210,46 @@ pub fn command_hook_settings(operator_bin: &str) -> Result<String, TurnRulesErro
     Ok(json!({ "hooks": { "PreToolUse": [hook_entry("Bash", command)] } }).to_string())
 }
 
+/// 되돌리기 어려운 명령의 hook 이 하는 일.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LookHook {
+    /// 적기만 한다 — 결정도 막기도 없고, 짧게 끊는다. 어디서 실패해도 명령은 실행된다.
+    Record,
+    /// 판정을 듣지 못하면 막는다. hook 이 뜨지 못하거나 죽어도 차단 종료 2 다. 아직 아무 턴도 쓰지 않는다.
+    Guard,
+}
+
+/// 셸 명령을 돌리는 도구 — 오퍼레이터의 `hook_cli::LOOK_TOOLS` 와 같은 목록이다.
+const LOOK_MATCHER: &str = "Bash|Monitor";
+/// 막는 hook 은 판정할 줄 모르는 셸 도구에도 걸어, 그 도구를 막는다.
+const GUARD_MATCHER: &str = "Bash|Monitor|PowerShell";
+
+/// PreToolUse 에 되돌리기 어려운 명령의 hook 을 더한다(셸 명령만). 있던 hook 은 그대로 앞에 둔다.
+pub fn with_look_hook(
+    pre_settings: Option<&str>,
+    operator_bin: &str,
+    mode: LookHook,
+) -> Result<String, TurnRulesError> {
+    let base = parse_object(pre_settings)?;
+    let mut pre = match base.get("hooks").and_then(|h| h.get("PreToolUse")) {
+        Some(Value::Array(a)) => a.clone(),
+        _ => Vec::new(),
+    };
+    let bin = quoted_operator(operator_bin)?;
+    pre.push(match mode {
+        LookHook::Record => json!({ "matcher": LOOK_MATCHER, "hooks": [{ "type": "command", "command": format!("{bin} hook look"), "timeout": LOOK_HOOK_TIMEOUT_SEC }] }),
+        // 하네스가 시한으로 끊으면 막지 않고 넘어간다 — hook 은 그보다 먼저(10초) 스스로 막고 끝난다.
+        LookHook::Guard => hook_entry(
+            GUARD_MATCHER,
+            format!("{bin} hook look --guard || exit 2"),
+        ),
+    });
+    merge_hooks(base, vec![("PreToolUse", Value::Array(pre))])
+}
+
+/// 오퍼레이터의 `hook_cli::LOOK_TIMEOUT_MS`(1.5초)보다 조금 길다.
+const LOOK_HOOK_TIMEOUT_SEC: u64 = 3;
+
 /// `laneHookSettings` — API 키 연결 턴의 PreToolUse hook(모든 도구). hook 이 죽으면 차단 종료 2.
 pub fn lane_hook_settings<S: AsRef<str>>(
     operator_bin: &str,
@@ -323,6 +363,41 @@ pub fn settings_args(
         ],
     )?;
     Ok(vec!["--settings".into(), out])
+}
+
+/// 러너가 띄우는 Claude Code 에서 끄는 내장 플러그인. 이 플러그인은 프롬프트에 낱말 `plan` 이 있으면 「계획은 로컬 파일에
+/// 쓰고 답은 한 문장으로」라는 지시를 끼워 넣는다 — 하크룸 프롬프트의 `<thread-plan>`·`thread.plan` 이 늘 걸려, 계획과
+/// 상관없는 턴의 답까지 스레드에 오르지 않을 수 있었다.
+pub const PLAN_PLUGIN_ID: &str = "cc-plugin-plan@builtin";
+
+/// `--settings` 값에 [`PLAN_PLUGIN_ID`] 끄기를 합친다. 다른 키와 다른 플러그인 칸은 그대로 둔다.
+fn with_plan_plugin_off(settings: Option<&str>) -> Result<String, TurnRulesError> {
+    let mut base = parse_object(settings)?;
+    let mut plugins = match base.get("enabledPlugins") {
+        Some(Value::Object(p)) => p.clone(),
+        _ => Map::new(),
+    };
+    plugins.insert(PLAN_PLUGIN_ID.into(), Value::Bool(false));
+    base.insert("enabledPlugins".into(), Value::Object(plugins));
+    Ok(Value::Object(base).to_string())
+}
+
+/// 내장 계획 플러그인만 끄는 `--settings` 한 벌 — 원 턴의 설정을 버리는 길(리뷰 포크·백그라운드 회차)이 쓴다.
+pub fn plan_plugin_off_args() -> Vec<String> {
+    let off = json!({ "enabledPlugins": { PLAN_PLUGIN_ID: false } });
+    vec!["--settings".into(), off.to_string()]
+}
+
+/// claude argv 조각에 내장 계획 플러그인 끄기를 싣는다. `--settings` 는 되풀이하면 마지막 것만 살므로, 이미 있으면 그
+/// 값에 합치고 없을 때만 새로 붙인다.
+pub fn turn_off_plan_plugin(mut args: Vec<String>) -> Result<Vec<String>, TurnRulesError> {
+    match args.iter().rposition(|a| a == "--settings") {
+        Some(i) if i + 1 < args.len() => {
+            args[i + 1] = with_plan_plugin_off(Some(&args[i + 1]))?;
+        }
+        _ => args.extend(plan_plugin_off_args()),
+    }
+    Ok(args)
 }
 
 #[cfg(test)]

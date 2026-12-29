@@ -18,8 +18,10 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::error_mask::{mask_error_details, mask_url_logins};
 use crate::harness_errors::{MacPermissionState, MacPermissionWait, PermissionDenial};
 use crate::prompt_system::BODY_LIMIT;
+use crate::secret_mask::mask_secret_shapes_as;
 
 /// 정본 `TAIL_NOTICE_MAX_CHARS` — 꼬리 통지에 남기는 뒤쪽 글자 수.
 pub const TAIL_NOTICE_MAX_CHARS: usize = 1_000;
@@ -30,7 +32,7 @@ pub const RETRY_REASON_MAX_CHARS: usize = 160;
 /// 정본 `TAIL_FRAGMENT_CHARS` — 비밀 조각 판정 길이.
 pub const TAIL_FRAGMENT_CHARS: usize = 12;
 
-const MASK: &str = "(가림)";
+pub(crate) const MASK: &str = "(가림)";
 /// 비밀 조각이 보여 출력을 통째로 뺄 때의 문장(정본과 같다).
 pub const TAIL_WITHHELD: &str = "(마지막 출력에 비밀 값이 섞여 있어 싣지 않았다)";
 
@@ -47,13 +49,9 @@ static HARKROOM_TOKEN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:hrkp|murp)_[A-Za-z0-9_-]+").expect("hrkp"));
 static BEARER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(Bearer\s+)\S+").expect("bearer"));
-// 정본 `COMMON_TOKEN`. `\b` 는 정본(JS)처럼 ASCII 낱말 경계로 둔다 — 유니코드 경계면 `토큰sk-…` 처럼 한글에 붙은 값을 놓친다.
-static COMMON_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?-u:\b)(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[a-z]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})",
-    )
-    .expect("common token")
-});
+/// 이 길이 전부터 보던 AWS 키 꼴 — 공통 표와 함께 건다.
+static AWS_KEY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?-u:\b)AKIA[0-9A-Z]{16,}").expect("aws key"));
 static WS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").expect("ws"));
 static TAIL_FLATTEN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\s│⎿╭╮╰╯─]").expect("flatten"));
@@ -85,11 +83,18 @@ pub(crate) fn mask_whole(text: &str, secrets: &[String]) -> String {
     t
 }
 
-/// 정본 `maskTokens` — 값을 모르는 토큰을 꼴로 가린다.
+/// 정본 `maskTokens` — 값을 모르는 토큰을 꼴로 가린다. 꼴은 공통 표([`crate::secret_mask`])를 쓰고, 이 길이 더 넓게 보던 것
+/// (짧은 Harkroom 토큰·`Bearer` 뒤 아무 값·AWS 키)은 그대로 둔다.
 pub(crate) fn mask_tokens(text: &str) -> String {
     let t = HARKROOM_TOKEN.replace_all(text, MASK);
     let t = BEARER.replace_all(&t, format!("${{1}}{MASK}").as_str());
-    COMMON_TOKEN.replace_all(&t, MASK).into_owned()
+    let t = AWS_KEY.replace_all(&t, MASK);
+    mask_secret_shapes_as(&t, MASK).into_owned()
+}
+
+/// 오류 문장용 가림 — 토큰 꼴에 주소·메일·조직 id·키 이름 뒤의 값을 더한다([`mask_error_details`]).
+fn mask_error_text(text: &str) -> String {
+    mask_error_details(&mask_tokens(&mask_url_logins(text)))
 }
 
 fn char_tail(text: &str, max: usize) -> Option<&str> {
@@ -134,7 +139,7 @@ pub fn tail_has_secret_fragment(text: &str, secrets: &[String]) -> bool {
 }
 
 /// 정본 `harnessTailNotice` — 화면 꼬리를 사람이 읽을 글로 만든다. 이스케이프·제어문자를 걷고, 러너 비밀(`pat`)·마운트한
-/// 비밀·토큰 꼴을 가린다. 비밀 조각이 보이면 출력을 통째로 빼고([`TAIL_WITHHELD`]), 남길 것이 없으면 `None`.
+/// 비밀·토큰 꼴·주소·메일·조직 id 를 가린다(이 꼬리는 오류 줄을 고르는 데만 쓴다). 비밀 조각이 보이면 출력을 통째로 빼고([`TAIL_WITHHELD`]), 남길 것이 없으면 `None`.
 pub fn harness_tail_notice(tail: &str, pat: &str, secrets: &[String]) -> Option<String> {
     let t = OSC.replace_all(tail, "");
     let t = CSI.replace_all(&t, "");
@@ -150,8 +155,8 @@ pub fn harness_tail_notice(tail: &str, pat: &str, secrets: &[String]) -> Option<
             return Some(TAIL_WITHHELD.to_owned());
         }
     }
-    let t = HARKROOM_TOKEN.replace_all(&text, MASK);
-    let t = BEARER.replace_all(&t, format!("${{1}}{MASK}").as_str());
+    // 자르기 전에 가린다.
+    let t = mask_error_text(&text);
     let text = t.trim();
     if text.is_empty() {
         return None;
@@ -171,7 +176,7 @@ pub const EARLY_EXIT_MAX_CHARS: usize = 600;
 /// B2 — 프롬프트를 넣기 **전에** 끝난 하네스(시작 거부)의 출력 끝 몇 줄을 실패 글·러너 로그용으로 만든다.
 ///
 /// 가림은 [`harness_tail_notice`] 와 같다(이스케이프·제어문자 걷기 → 러너 비밀 → 마운트한 비밀 통째 + 12자 조각이 보이면
-/// 통째로 뺌 → 토큰 꼴) 그리고 [`mask_tokens`](`sk-…`·`ghp_…` 같은 꼴)를 한 번 더 거친다. 빈 줄은 빼고 끝 줄부터
+/// 통째로 뺌 → 토큰 꼴·주소·메일·조직 id). 빈 줄은 빼고 끝 줄부터
 /// [`EARLY_EXIT_MAX_LINES`] 줄을 ` / ` 로 이어 한 줄로 만든다. 남길 것이 없으면 `None`.
 pub fn early_exit_lines(tail: &str, pat: &str, secrets: &[String]) -> Option<String> {
     let screen = harness_tail_notice(tail, pat, secrets)?;
@@ -184,7 +189,7 @@ pub fn early_exit_lines(tail: &str, pat: &str, secrets: &[String]) -> Option<Str
         .filter(|l| !l.is_empty() && l != "…")
         .collect();
     let start = lines.len().saturating_sub(EARLY_EXIT_MAX_LINES);
-    let joined = mask_tokens(&lines[start..].join(" / ")).replace('`', "'");
+    let joined = lines[start..].join(" / ").replace('`', "'");
     if joined.is_empty() {
         return None;
     }
@@ -196,9 +201,19 @@ pub fn early_exit_lines(tail: &str, pat: &str, secrets: &[String]) -> Option<Str
 
 /// 정본 `oneLine` — 통째 가림을 **자르기 전에** 하고, 한 줄로 접어 앞을 남긴다.
 pub(crate) fn one_line(text: &str, pat: &str, max: usize, secrets: &[String]) -> String {
+    fold_line(text, pat, max, secrets, mask_tokens)
+}
+
+fn fold_line(
+    text: &str,
+    pat: &str,
+    max: usize,
+    secrets: &[String],
+    mask: fn(&str) -> String,
+) -> String {
     let t = mask_whole(text, secrets);
     let t = replace_all_literal(&t, pat);
-    let t = mask_tokens(&t).replace('`', "'");
+    let t = mask(&t).replace('`', "'");
     let t = WS.replace_all(&t, " ");
     let t = t.trim();
     match char_head(t, max) {
@@ -208,14 +223,23 @@ pub(crate) fn one_line(text: &str, pat: &str, max: usize, secrets: &[String]) ->
 }
 
 /// 정본 `quotedLine` — 통지에 인용할 한 줄. 통째로 가린 뒤에도 비밀 조각이 보이면 인용을 통째로 뺀다(빈 문자열).
+///
+/// 모델·하네스가 낸 **오류 문장**에는 이것 말고 [`error_line`] 을 쓴다.
 pub fn quoted_line(last_said: Option<&str>, pat: &str, secrets: &[String]) -> String {
-    let Some(said) = last_said else {
-        return String::new();
-    };
-    if !secrets.is_empty() && tail_has_secret_fragment(&mask_whole(said, secrets), secrets) {
+    last_said.map_or_else(String::new, |t| quote(t, pat, secrets, mask_tokens))
+}
+
+/// 모델·하네스가 낸 오류 문장을 스레드에 실을 한 줄로 — [`quoted_line`] 의 가림에 주소·메일·조직 id 를 더한다.
+/// 오류 원문이 글로 나가는 길은 모두 이것을 거친다. 가린 뒤 남길 수 없으면 빈 문자열.
+pub fn error_line(raw: &str, pat: &str, secrets: &[String]) -> String {
+    quote(raw, pat, secrets, mask_error_text)
+}
+
+fn quote(text: &str, pat: &str, secrets: &[String], mask: fn(&str) -> String) -> String {
+    if !secrets.is_empty() && tail_has_secret_fragment(&mask_whole(text, secrets), secrets) {
         return String::new();
     }
-    one_line(said, pat, NOTICE_LINE_MAX_CHARS, secrets)
+    fold_line(text, pat, NOTICE_LINE_MAX_CHARS, secrets, mask)
 }
 
 /// 정본 `DENIAL_NOTICE_MAX_PER_TURN` — 한 턴에 권한 거부 통지를 몇 번까지 올리나(거부는 줄줄이 번진다, 09-30 실측 4건).
@@ -379,14 +403,13 @@ fn looks_like_error(line: &str) -> bool {
 pub fn stall_screen_line(tail: &str, pat: &str, secrets: &[String]) -> Option<String> {
     let screen = harness_tail_notice(tail, pat, secrets);
     let line = stall_screen_error_line(screen.as_deref())?;
-    let quoted = quoted_line(Some(&line), pat, secrets);
+    let quoted = error_line(&line, pat, secrets);
     (!quoted.is_empty()).then_some(quoted)
 }
 
-/// 정본 `retryReason` — 실패 사유를 통지에 실을 한 줄로 줄인다(앞을 남긴다). 토큰 꼴은 여기서도 가린다.
+/// 정본 `retryReason` — 실패 사유를 통지에 실을 한 줄로 줄인다(앞을 남긴다). 토큰 꼴·주소·메일·조직 id 는 여기서도 가린다.
 pub fn retry_reason(message: &str) -> Option<String> {
-    let t = HARKROOM_TOKEN.replace_all(message, MASK);
-    let t = BEARER.replace_all(&t, format!("${{1}}{MASK}").as_str());
+    let t = mask_error_text(message);
     let t = WS.replace_all(&t, " ");
     let t = t.trim();
     if t.is_empty() {
@@ -553,7 +576,7 @@ pub enum TurnFailure {
     FencedOut,
     /// 턴 도중 관측한 API 오류(이미 한 줄로 가린 값).
     ApiError(String),
-    /// 하네스 기록의 API 오류([`quoted_line`] 을 거친 값, 비면 가렸다는 문장).
+    /// 하네스 기록의 API 오류([`error_line`] 을 거친 값, 비면 가렸다는 문장).
     RecordedApiError(String),
     /// 기록이 자라지 않아 접었다.
     Stalled { idle_ms: u64, limit_ms: u64 },

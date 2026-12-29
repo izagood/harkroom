@@ -4,13 +4,16 @@
 //! - 순서(TS 와 같다): 본문 읽기(fastify 는 preHandler 앞에서 읽는다 — 415·400) → 인증(401) → 경로·본문 검사(400) →
 //!   채널을 볼 수 있는가(403) → **쓰기 트랜잭션 하나**: 행 잠그고 찾기(404) → 작성자·`user` 글만(403) → 누구를 부르나
 //!   ([`super::mention_calls::resolve`]) → 부름 meta 갈아 끼우기 → 고치기 → (부를 때만) 호출함 쓰기([`super::mention_fanout`])·
-//!   `via_edit` 찍기 → 이벤트(`message.updated`·새로 받은 사람마다 `inbox.updated`)를 outbox 에 → 커밋.
+//!   `via_edit` 찍기 → 사람이 세션으로 고쳤으면 새로 부른 자기 에이전트의 위임장([`super::mandate_stamp::stamp_edit`])과 새로 부른
+//!   에이전트의 일([`super::wake_origin::open_edit_roots`]) → 이벤트(`message.updated`·새로 받은 사람마다 `inbox.updated`)를 outbox 에 →
+//!   커밋 → (새 위임이면) `mandate.created` 감사.
 //! - **판정·쓰기·이벤트 어느 것이든 `Err` 면 트랜잭션을 버리고 500** — 글도 inbox 도 바뀌지 않는다(TS 가 던져 롤백하는 것과 같다).
 //!   `Err` 를 「부를 수 있음」으로 읽는 자리가 없다.
 //! - 부르지 않는 수정: 에이전트 글이거나 만든 지 24시간(`MENTION_EDIT_WINDOW_MS`)이 지나면 부르지 않고, 새 멘션을 넣었으면
 //!   그 까닭을 `x-harkroom-mention-edit-skipped` 로 알린다. 그때 meta 는 지칭 표시(`mentionRefs`)만 새 본문 기준이다.
 //! - 문장은 TS 상수를 골든으로 받는다(`edit_*`). 쓰기 권한은 [`MESSAGE_EDIT_PRIVILEGES`] — 없으면 `main.rs` 가 이 줄을 붙이지 않는다.
 use super::audience::audience_for;
+use super::mandate_stamp;
 use super::mention_calls::{self, Input, Resolved};
 use super::mention_fanout::{self, Post};
 use super::msg_read::{channel_visible, is_uuid, message_by_id};
@@ -45,6 +48,11 @@ pub const MESSAGE_EDIT_PRIVILEGES: &[(&str, &str)] = &[
     ("push_job", "INSERT"),
     ("channel_pref.hidden_at", "UPDATE"),
     ("event_outbox", "INSERT"),
+    // 새로 부른 자기 에이전트의 위임장(`mandate_stamp`)과 그 감사 — 글 쓰기와 같은 권한이다.
+    ("mandate", "INSERT"),
+    ("mandate.last_activity_at", "UPDATE"),
+    ("message.mandate_id", "UPDATE"),
+    ("audit_log", "INSERT"),
 ];
 pub const MESSAGE_EDIT_SEQUENCE_PRIVILEGES: &[(&str, &str)] = &[("event_outbox_id_seq", "USAGE")];
 
@@ -190,6 +198,7 @@ enum Outcome {
         row: String,
         fresh: Vec<String>,
         skipped: Option<&'static str>,
+        mandate: Option<mandate_stamp::Created>,
     },
 }
 
@@ -200,6 +209,7 @@ async fn edit_in_tx(
     message: &str,
     actor: &str,
     body: &str,
+    human_session: bool,
     audience: &Value,
     now_ms: i64,
 ) -> Result<Outcome, sqlx::Error> {
@@ -262,6 +272,7 @@ async fn edit_in_tx(
         .execute(&mut *tx)
         .await?;
     let mut fresh: Vec<String> = vec![];
+    let mut mandate = None;
     if invoke {
         let already: Vec<String> = sqlx::query_scalar(s.already.as_str())
             .bind(message)
@@ -277,6 +288,7 @@ async fn edit_in_tx(
                 stamp: &super::wake_origin::Stamp::unknown(
                     super::wake_origin::WakeOrigin::MessageEdit,
                 ),
+                told: &[],
             },
             &calls,
             &mut notified,
@@ -306,6 +318,14 @@ async fn edit_in_tx(
                 .bind(&fresh)
                 .execute(&mut *tx)
                 .await?;
+            if human_session {
+                mandate =
+                    mandate_stamp::stamp_edit(&mut tx, message, actor, channel, &fresh).await?;
+            }
+            // 권한용 일(281) — 깨움을 다 넣은 뒤. 글쓴이 본인인지는 위에서 봤다(`author != actor` 면 거절).
+            if human_session {
+                super::wake_origin::open_edit_roots(&mut tx, message, actor, &fresh).await;
+            }
         }
     }
     let Some(row) = message_by_id(&mut *tx, message).await? else {
@@ -329,6 +349,7 @@ async fn edit_in_tx(
         row,
         fresh,
         skipped: if !invoke && added { skip } else { None },
+        mandate,
     })
 }
 
@@ -338,7 +359,7 @@ pub async fn patch(
     Path((id, message)): Path<(String, String)>,
     req: Request,
 ) -> Response {
-    let (body, RequireAccount(me, _), _parts) =
+    let (body, RequireAccount(me, auth), _parts) =
         match crate::writes_settings::body_then::<RequireAccount>(req).await {
             Ok(v) => v,
             Err(r) => return r,
@@ -368,7 +389,12 @@ pub async fn patch(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or_default();
-    match edit_in_tx(&st, &id, &message, &me.id, &text, &audience, now_ms).await {
+    let session = super::decide_routes::human_session(&me, &auth);
+    match edit_in_tx(
+        &st, &id, &message, &me.id, &text, session, &audience, now_ms,
+    )
+    .await
+    {
         Err(e) => internal(e),
         Ok(Outcome::NotFound) => json_err(StatusCode::NOT_FOUND, "not_found", "no such message"),
         Ok(Outcome::Forbidden) => json_err(
@@ -380,7 +406,23 @@ pub async fn patch(
             row,
             fresh,
             skipped,
+            mandate,
         }) => {
+            // 새로 만든 위임의 감사 — 글 쓰기처럼 커밋 뒤.
+            if let Some(c) = &mandate {
+                crate::write::record_audit(
+                    &st.write,
+                    crate::write::AuditEntry {
+                        action: "mandate.created",
+                        actor_id: Some(c.actor_id()),
+                        actor_handle: None,
+                        target: Some(&c.mandate_id),
+                        ip: None,
+                        detail: c.audit_detail(),
+                    },
+                )
+                .await;
+            }
             let mut res = (
                 StatusCode::OK,
                 [(header::CONTENT_TYPE, "application/json; charset=utf-8")],

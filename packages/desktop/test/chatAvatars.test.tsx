@@ -114,7 +114,7 @@ describe('#161 2단계 작성자 아바타 거터', () => {
     const owned = screen.getByTestId('author-gutter').innerHTML;
     // 소유자가 있어도 거터·이름줄 어디에도 소유자가 없다.
     expect(withOwner.container.textContent).not.toContain('@owner');
-    expect(withOwner.container.textContent).not.toContain('소유자');
+    expect(withOwner.container.textContent).not.toContain('책임자');
     cleanup();
 
     render(<MessageItem message={msg('m2', 'c1', 2, '안녕', 'a2')} />);

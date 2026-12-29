@@ -1,10 +1,10 @@
 //! 백그라운드 회차의 배선(정본 `main.ts` 의 `bgExecutor` 자리) — 실물 plan 조립과 주기 스레드. 실행기는 [`crate::bg_tick`].
 //!
-//! 물어볼 때인지는 서버가 정한다(`bg.claim`) — 러너는 5분마다 묻기만 한다. API 키 lane 러너와 claude-code 가 아닌 하네스는 돌리지 않는다.
+//! 물어볼 때인지는 서버가 정한다(`bg.claim`) — 러너는 5분마다 묻기만 한다. 5분을 못 채우는 「작업 하나」 러너는 물러나기 전에
+//! 한 번 묻고, 도는 회차가 끝난 뒤에 물러난다([`may_leave`]). API 키 lane 러너와 claude-code 가 아닌 하네스는 돌리지 않는다.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
@@ -74,6 +74,7 @@ fn mcp_plan(c: &MakerConfig, turn_id: &str, cwd: &Path) -> Result<TurnMcpPlan, S
         mcp_config_path: &bg,
         turn_id,
         runner_env: &c.runner_env,
+        server_mcp: None,
     })
     .map_err(|_| "턴 MCP 설정을 쓰지 못했다")?;
     Ok(p)
@@ -164,6 +165,7 @@ fn build_plan<L: AgentLink + Send + Sync + 'static>(
         turn_id: turn_id.clone(),
         cause: Some(format!("bg:{}", job.id)),
         keys,
+        workspace: None,
     };
     let built = clients
         .rest()
@@ -208,16 +210,76 @@ pub fn sweep_bg_dirs(state_dir: &Path, now: SystemTime) -> usize {
     n
 }
 
+/// 물러나려는 러너가 회차 하나를 기다리는 상한. 회차 시한([`BG_TIMEOUT`])에 준비·결과 보고의 몫을 더했다 — 시한이 닿지 않는
+/// 자리(서버 답·자식 stdin)에서 멈춰도 러너가 끝없이 남지 않는다.
+const LEAVE_WAIT: Duration = Duration::from_secs(BG_TIMEOUT.as_secs() + 2 * 60);
+
+/// 주기 스레드와 물러남 판정이 함께 보는 상태. 한 잠금 안에서 바꾼다 — 물러나기로 정한 뒤에 새 회차가 시작될 틈이 없다.
+#[derive(Default)]
+struct Gate {
+    /// 더는 묻지 않는다(되돌리지 않는다).
+    closed: bool,
+    /// 물러나는 판정이 끝날 때까지 새로 묻지 않는다.
+    held: bool,
+    /// 이 러너가 일감을 한 번이라도 물었다.
+    asked: bool,
+    /// 주기를 기다리지 말고 지금 물어라.
+    wanted: bool,
+    /// 지금 물음(잡았으면 그 회차까지)이 시작된 때.
+    since: Option<Instant>,
+}
+
 /// 도는 주기 스레드의 손잡이 — 러너가 물러날 때 쓴다.
 pub struct BgLoop {
     ex: Arc<BgExecutor>,
-    closed: Arc<AtomicBool>,
+    gate: Arc<Mutex<Gate>>,
+    leave_wait: Duration,
+}
+
+fn lock(gate: &Mutex<Gate>) -> MutexGuard<'_, Gate> {
+    gate.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// 「작업 하나」 러너가 지금 물러나도 되는가 — 회차를 먼저 보고, `close_rest`(되돌릴 수 없는 닫기)는 맨 끝에 부른다.
+/// 거짓이면 러너는 폴을 계속 돌린다: 회차를 기다리는 동안에도 새 멘션을 평소대로 받는다.
+pub fn may_leave(bg: Option<&BgLoop>, close_rest: impl FnOnce() -> bool) -> bool {
+    if bg.is_some_and(|b| !b.hold_if_idle()) {
+        return false;
+    }
+    let left = close_rest();
+    if !left && let Some(b) = bg {
+        lock(&b.gate).held = false;
+    }
+    left
 }
 
 impl BgLoop {
     /// 새 회차를 집지 않는다(폴이 멈출 때). 도는 회차는 둔다.
     pub fn close(&self) {
-        self.closed.store(true, Ordering::SeqCst);
+        lock(&self.gate).closed = true;
+    }
+
+    /// 회차가 돌지 않고 일감도 이미 물어봤으면 새 물음을 막고 참. 아직 안 물었으면 지금 묻게 하고 거짓.
+    fn hold_if_idle(&self) -> bool {
+        let mut g = lock(&self.gate);
+        if g.closed || g.held {
+            return true;
+        }
+        match g.since {
+            Some(t) if t.elapsed() < self.leave_wait => return false,
+            Some(_) => {
+                eprintln!("[bg] 회차가 시한이 지나도 끝나지 않는다 — 기다리지 않고 물러난다")
+            }
+            None if !g.asked => {
+                eprintln!("[bg] 물러나기 전에 일감을 한 번 묻는다");
+                g.wanted = true;
+                g.since = Some(Instant::now());
+                return false;
+            }
+            None => {}
+        }
+        g.held = true;
+        true
     }
 
     /// 도는 회차를 죽이고 보고·정리가 끝나기를 기다린다. 끝났으면 참.
@@ -259,16 +321,28 @@ pub fn start<L: AgentLink + Send + Sync + 'static>(
     spawn_loop(ex, BG_POLL_INTERVAL)
 }
 
-/// 첫 틱도 한 간격 뒤다 — 기동 직후의 멘션 턴을 먼저 받는다.
+/// 첫 틱도 한 간격 뒤다 — 기동 직후의 멘션 턴을 먼저 받는다. 그 전에 물러나려는 러너만 앞당겨 묻는다([`may_leave`]).
 fn spawn_loop(ex: Arc<BgExecutor>, every: Duration) -> std::io::Result<BgLoop> {
-    let closed = Arc::new(AtomicBool::new(false));
-    let (e, c) = (Arc::clone(&ex), Arc::clone(&closed));
+    let gate = Arc::new(Mutex::new(Gate::default()));
+    let (e, shared) = (Arc::clone(&ex), Arc::clone(&gate));
     std::thread::Builder::new()
         .name("bg-tick".into())
         .spawn(move || {
             let mut next = Instant::now() + every;
-            while !c.load(Ordering::SeqCst) {
-                if Instant::now() < next {
+            loop {
+                let start = {
+                    let mut g = lock(&shared);
+                    if g.closed {
+                        break;
+                    }
+                    let start = !g.held && (g.wanted || Instant::now() >= next);
+                    if start {
+                        g.wanted = false;
+                        g.since = Some(Instant::now());
+                    }
+                    start
+                };
+                if !start {
                     std::thread::sleep(every.min(Duration::from_millis(500)));
                     continue;
                 }
@@ -276,10 +350,17 @@ fn spawn_loop(ex: Arc<BgExecutor>, every: Duration) -> std::io::Result<BgLoop> {
                 if std::panic::catch_unwind(tick).is_err() {
                     eprintln!("[bg] tick 이 패닉으로 끝났다");
                 }
+                let mut g = lock(&shared);
+                g.asked = true;
+                g.since = None;
                 next = Instant::now() + every;
             }
         })?;
-    Ok(BgLoop { ex, closed })
+    Ok(BgLoop {
+        ex,
+        gate,
+        leave_wait: LEAVE_WAIT,
+    })
 }
 
 #[cfg(test)]

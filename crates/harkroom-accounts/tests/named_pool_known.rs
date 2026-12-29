@@ -304,3 +304,32 @@ fn codex_scan_is_incomplete_when_the_active_account_cannot_be_read() {
     assert_eq!(scan(), (0, false));
     let _ = fs::remove_dir_all(&root);
 }
+
+/// 사람이 지운 풀만 「지움」으로 읽는다 — 다시 생기면 표식을 거두고, 계정이 남아 모르면 싣지 않는다.
+#[test]
+fn removed_pools_follow_the_marker_not_the_missing_folder() {
+    use harkroom_accounts::{AccountHarness, mark_pool_removed, removed_pools};
+    let home = std::env::temp_dir().join(format!("hk-removed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let root = home.join("accts");
+    std::fs::create_dir_all(root.join("team/acct-a")).unwrap();
+    std::fs::write(root.join("pools.json"), "{}").unwrap();
+    let dir = root.to_string_lossy().into_owned();
+    let get = move |k: &str| (k == "HARKROOM_CLAUDE_ACCOUNTS_DIR").then(|| dir.clone());
+    let read = || removed_pools(AccountHarness::Claude, &get, &home);
+    // 폴더만 사라진 것은 지운 것이 아니다.
+    std::fs::remove_dir_all(root.join("team")).unwrap();
+    assert!(read().is_empty());
+    // 지웠다고 적으면 되풀이해 읽힌다. 설정이 빈 폴더를 다시 만들어도 그대로다.
+    mark_pool_removed(&root, "team").unwrap();
+    assert_eq!(read(), vec!["team".to_string()]);
+    std::fs::create_dir_all(root.join("team")).unwrap();
+    assert_eq!(read(), vec!["team".to_string()]);
+    // 같은 이름의 풀이 다시 생기면 거둔다 — 그 뒤 폴더가 사라져도 지운 것이 아니다.
+    std::fs::create_dir_all(root.join("team/acct-b")).unwrap();
+    assert!(read().is_empty());
+    std::fs::remove_dir_all(root.join("team")).unwrap();
+    assert!(read().is_empty());
+    assert!(mark_pool_removed(&root, "../x").is_err());
+    let _ = std::fs::remove_dir_all(&home);
+}

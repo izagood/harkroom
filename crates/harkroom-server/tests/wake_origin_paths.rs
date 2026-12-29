@@ -280,6 +280,8 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/switch_trial.rs", 3, 0, 2),
         // 머지 판정의 그림자 — 임대의 일을 읽기만 한다.
         ("src/core/auth_work_shadow.rs", 2, 0, 0),
+        // 일이 비었거나 담당이 다른 임대의 까닭 기록 — 읽기만 한다.
+        ("src/core/lease_work_gap.rs", 13, 0, 0),
         // 카드에 적힌 일을 읽기만 한다 — 머지 권한 카드의 [이 일에 더하기].
         ("src/core/card_work.rs", 1, 0, 0),
         // 카드에 적힌 일의 시킨 사람을 읽기만 한다 — 단계별로 누를 사람을 정하는 판정.
@@ -287,18 +289,22 @@ fn every_place_that_touches_the_work_column_is_counted() {
         // 끝난 임대의 일을 읽기만 한다 — 시킨 사람을 찾아 다른 사람의 글을 센다(+ 권한 목록).
         ("src/core/others_spoke.rs", 2, 0, 0),
         // 읽기만 한다 — 7일 허가를 시킨 사람별로 가를 때: 턴의 일을 시킨 사람, 일이 비었는지(도구만), 머지 허가(임대 id 로), 권한 목록.
-        ("src/core/grant_key.rs", 4, 0, 0),
+        ("src/core/grant_key.rs", 5, 0, 0),
+        // 읽기만 한다 — 시킨 본인이 멈춘 뒤 예약·감시·깨움에 적힌 일이 그 사람이 시킨 것인지 견준다.
+        ("src/core/requester_wakes.rs", 5, 0, 0),
         // 턴이 사람의 일에서 이어졌는지(채널 도구 허가를 실을지)와 일이 비었는지(「이번 턴만」 예외) 읽기만 한다.
-        ("src/core/tool_work_judge.rs", 3, 0, 0),
+        ("src/core/tool_work_judge.rs", 4, 0, 0),
         // 읽기만 한다 — 같은 감시의 앞 깨움을 닫을 때 같은 일의 것인지 견주기 하나, 감시를 시킨 사람 찾기 하나.
         ("src/core/pr_watch_status.rs", 2, 0, 0),
         // 같은 글의 깨움에 합칠 때(`MERGE_SQL`) + 권한 목록.
         ("src/core/wake_only.rs", 2, 1, 0),
         // 뿌리 일을 깨움에 적기(`OPEN_ROOTS_SQL`) 하나, 카드의 일(`NOTE_CARD_SQL`) 하나, 감시의 갈래(`ARM_WATCH_SQL`) 넣기·바꾸기, 한도 대기의 일 비우기
-        // (`CLEAR_WAIT_SQL`) 하나. 나머지는 읽기·권한 목록.
-        ("src/core/wake_origin.rs", 30, 3, 2),
+        // (`CLEAR_WAIT_SQL`) 하나. 감시로 깨우기 직전에 몫이 남았는지 보는 읽기(`WATCH_SHARE_SQL`) 넷. 나머지는 읽기(깨움에 적힌 일의 시킨 사람 견주기 둘을 넣어)·권한 목록.
+        ("src/core/wake_origin.rs", 40, 3, 2),
         // 같이 넣기·단독 넣기, 사유 바꾸기.
         ("src/core/wake_write.rs", 3, 1, 2),
+        // 임대의 일을 읽기만 한다 — 멈춘 턴의 부름을 거절할 때.
+        ("src/core/turn_stopped.rs", 1, 0, 0),
         // push 기록 — 임대의 일을 읽기만 한다.
         ("src/core/work_push.rs", 1, 0, 0),
     ];
@@ -350,9 +356,9 @@ fn only_wake_origin_writes_the_work_ledger() {
     }
 }
 
-/// 뿌리 일은 글 쓰기 라우트가 인증한 사람 세션 글만 세운다 — 다른 길이 그 표지를 켜면 실패한다. 고친 글은 사람의 부름으로 치지 않는다.
+/// 뿌리 일은 글 쓰기·고치기 라우트가 인증한 사람 세션 글만 세운다 — 다른 길이 그 표지를 켜면 실패한다. 고치기는 새로 깬 에이전트만 본다.
 #[test]
-fn only_the_post_route_opens_roots() {
+fn only_the_post_and_edit_routes_open_roots() {
     let src = src_flat();
     let places = |needle: &str| -> BTreeMap<String, usize> {
         src.iter()
@@ -377,6 +383,19 @@ fn only_the_post_route_opens_roots() {
     let roots = harkroom_server::core::wake_origin::OPEN_ROOTS_SQL;
     assert!(roots.contains("w.origin in ('human_post', 'human_reply')"));
     assert!(!roots.contains("message_edit"));
+    let edit = "src/core/msg_edit.rs";
+    assert_eq!(places("open_edit_roots(&mut"), table(&[(edit, 1)]));
+    for needle in [
+        "let session = super::decide_routes::human_session(&me, &auth);",
+        "if human_session { super::wake_origin::open_edit_roots(&mut tx, message, actor, &fresh).await; }",
+    ] {
+        assert_eq!(src[edit].matches(needle).count(), 1, "{needle}");
+    }
+    let roots = harkroom_server::core::wake_origin::OPEN_EDIT_ROOTS_SQL;
+    assert!(roots.contains(
+        "w.origin = 'message_edit' and w.account_id = any(string_to_array($3, ',')::uuid[])"
+    ));
+    assert!(!roots.contains("human_post"));
 }
 
 /// 위임 사슬의 일은 정해진 자리에서만 얻는다 — 하위 일은 의무를 세우는 곳 하나, 위임자의 일로 돌아가는 것은 결말·소식·재촉 하나씩.

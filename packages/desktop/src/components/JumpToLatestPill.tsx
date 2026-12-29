@@ -7,6 +7,7 @@ import { useT } from '../i18n/useT';
  * 같은 일을 두 번 배워야 한다). 그래서 문구는 부르는 쪽이 고른다: 스레드는 「답글」, 채널은 「글」.
  *
  * 평소엔 떠 있는 면(`surface-raised` + `shadow-float`)이고, **새 글이 있다는 사건**일 때만 강조 면이다.
+ * 칸이 20rem 보다 좁으면 화살표만 남긴다(새 글 수는 남긴다) — 좁은 칸에서 글을 덮지 않게.
  * 받는 중(`loading`)이면 누름을 막는다 — 같은 페이지를 두 번 받지 않는다.
  */
 export function JumpToLatestPill({ label, newLabel, ariaLabel, ariaNewLabel, count, loading = false, onClick, testId }: {
@@ -31,6 +32,7 @@ export function JumpToLatestPill({ label, newLabel, ariaLabel, ariaNewLabel, cou
       ? 'bg-accent text-fg-on-strong hover:bg-accent-hover'
       : 'bg-surface-raised text-fg hover:bg-surface-sunken';
   return (
+    <div className="@container pointer-events-none absolute inset-x-0 bottom-0 h-0">
     <button
       type="button"
       data-testid={testId}
@@ -38,7 +40,7 @@ export function JumpToLatestPill({ label, newLabel, ariaLabel, ariaNewLabel, cou
       aria-busy={loading || undefined}
       disabled={loading}
       onClick={onClick}
-      className={`absolute bottom-3 right-4 inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full pl-2.5 pr-3 text-meta font-semibold shadow-float ${tone}`}
+      className={`pointer-events-auto absolute bottom-3 right-4 inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full pl-2.5 pr-3 @max-[20rem]:right-2 @max-[20rem]:gap-0 @max-[20rem]:px-[7px] text-meta font-semibold shadow-float ${tone}`}
     >
       {loading
         ? <span aria-hidden="true" className="h-3 w-3 animate-spin rounded-full border-2 border-border border-t-fg-muted" />
@@ -49,8 +51,9 @@ export function JumpToLatestPill({ label, newLabel, ariaLabel, ariaNewLabel, cou
           </svg>
         )}
       {/* 수가 바뀌면 화면 낭독기가 한 번 읽는다(시안 접근성 줄). */}
-      <span role="status">{loading ? t('jumpLatest.loading') : fresh ? newLabel(shown) : label}</span>
+      <span role="status" className={fresh ? '@max-[20rem]:pl-1' : '@max-[20rem]:sr-only'}>{loading ? t('jumpLatest.loading') : fresh ? newLabel(shown) : label}</span>
     </button>
+    </div>
   );
 }
 

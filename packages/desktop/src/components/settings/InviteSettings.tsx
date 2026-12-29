@@ -6,8 +6,7 @@ import { useT } from '../../i18n/useT';
 import { errorText } from '../../lib/errorText';
 import { hasCapability } from '../../lib/capabilities';
 import { presenceView, PRESENCE_LABEL } from '../../lib/presenceView';
-import { initialOf } from '../CommunitySwitcher';
-import { StatusMark } from '../Identity';
+import { Identity, StatusMark } from '../Identity';
 import { canIssueResetCode, loginIdsSupported, ResetCodeButton, resetSupported } from '../PasswordReset';
 import { SettingsPage } from './primitives';
 import { Chevron, ChoiceSeg, LoadError, Mark, SettingBox, SettingRow, Skeleton, Tag } from './rows';
@@ -154,7 +153,7 @@ function PersonRow({ person: a, me, loginId, canReset, open, onToggle }: {
     <li data-testid={`directory-row-${a.id}`} className={a.disabled ? 'opacity-60' : ''}>
       <div className="flex items-start gap-x-2.5 px-3.5 py-3">
         <span className="mt-1.5 flex"><Chevron testId={`member-toggle-${a.id}`} open={open} controls={panelId} label={t(open ? 'devices.collapse' : 'devices.expand', { name })} onToggle={onToggle} /></span>
-        <span aria-hidden="true" className="flex size-9 shrink-0 items-center justify-center rounded-card bg-surface-hover font-semibold text-fg">{initialOf(name)}</span>
+        <span aria-hidden="true" className="flex shrink-0"><Identity account={a} variant="avatar" className="h-9 w-9 text-body" /></span>
         <div className="flex min-h-9 min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1.5">
           <div className="min-w-0 flex-[1_1_200px] break-keep [overflow-wrap:anywhere]">
             <div className="flex flex-wrap items-center gap-x-2 font-medium text-fg">

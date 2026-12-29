@@ -32,6 +32,11 @@
 //!   안 적히는 보통의 경우(작업 쪼개기가 꺼짐)에 멈춘 일이 담당의 예약으로 되살아나는 것을 막는다. 원인 글이 없는 예약과
 //!   다른 글(같은 스레드의 답글 등)로 깬 턴이 건 예약은 그대로 산다 — 좁은 쪽으로 떨어진다. 닫은 수는 측정 줄
 //!   [`KIND_CANCEL_DOWN_WAKE`] 로 남는다.
+//! - **시킨 본인의 멈춤**([`By::requester`])은 그 사람이 시킨 것에만 닿는다([`super::cancel_requester`]): 위임(뿌리에서 닫힌 것과 그 아래)은 그
+//!   사람이 시킨 것만 따라가고, 담당의 세션은 작업이 맞아도 멈추기 문과 같은 판정이 「그 사람이 시킨 턴」일 때만 끊고(아니면
+//!   `not_asked` 로 센다), 예약도 그 사람이 시킨 턴이 건 것만 닫는다. 시킨 사람을 모르거나 못 읽으면 건드리지 않는다.
+//!   덧붙임 스위치가 켜져 있으면 서버가 그 위임의 일로 건 예약과 PR 감시도 닫는다([`super::requester_wakes`]). 소유자·admin 의 멈춤도 멘션
+//!   턴이면 같다 — 그 위임이 낳은 일을 시킨 사람의 것만이다.
 //! - 던지지 않는다. 읽기·쓰기가 실패하면 그 자리에서 멈추고 종류만 로그에 남긴다 — 사람의 멈춤 답은 바뀌지 않는다.
 use super::relay::{CancelOutcome, RelayHub, Session};
 use super::wake_preempt::{Preempted, announce};
@@ -97,6 +102,17 @@ pub struct By<'a> {
     pub id: &'a str,
     pub handle: &'a str,
     pub ip: Option<&'a str>,
+    /// 소유자·admin 이 아니라 그 턴을 시킨 본인으로 멈췄다 — 그 사람이 시킨 것에만 닿는다.
+    pub requester: bool,
+    /// 멈춘 세션이 멘션 턴인가 — 그때만 서버가 담당에게 건 예약과 PR 감시까지 닫는다(사람이 연 터미널은 아니다).
+    pub mention: bool,
+}
+
+impl<'a> By<'a> {
+    /// 이 사람이 시킨 것에만 닿아야 하면 그 사람.
+    fn only(&self) -> Option<&'a str> {
+        self.requester.then_some(self.id)
+    }
 }
 
 /// 정리 전에 읽어 둔 것 — `scoped` 가 거짓이면 멈춘 세션이 작업을 밝히지 않은 것이라 세기만 한다.
@@ -116,10 +132,10 @@ pub const TARGETS_SQL: &str = "select w.id::text, w.assignee_account_id::text, d
       where d.id = any($1::uuid[]) and d.notified_at is not null \
       order by d.created_at, w.id limit $2";
 
-/// 끊긴 담당이 그 위임을 하다가 넘긴 미결 위임 — 부모 칸으로만 잇는다.
+/// 끊긴 담당이 그 위임을 하다가 넘긴 미결 위임 — 부모 칸으로만 잇는다. 그 위임을 부모로 적는 새 위임은 막지 않는다(`no key`).
 pub const CHILDREN_SQL: &str = "select id::text from team_delegation \
       where parent_delegation_id = $1::uuid and lead_account_id = $2::uuid and notified_at is null \
-      order by created_at limit $3 for update";
+      order by created_at limit $3 for no key update";
 
 /// 작업 행 한 줄 — (작업 id, 담당, 위임 id, 작업의 스레드).
 pub type Target = (String, String, String, String);
@@ -163,6 +179,8 @@ pub enum Outcome {
     NotSent,
     /// 작업을 밝히지 않은 세션이라 끊지 않았다.
     NoWork,
+    /// 시킨 본인의 멈춤인데 그 사람이 시킨 턴인지 알 수 없거나 아니라 끊지 않았다.
+    NotAsked,
     /// 멈춘 세션이 작업을 밝히지 않아, 그 멈춤으로 닫힌 위임 아래로는 아무것도 하지 않았다.
     RootNoWork,
 }
@@ -174,6 +192,7 @@ impl Outcome {
             Outcome::Gone => "gone",
             Outcome::NotSent => "not_sent",
             Outcome::NoWork => "no_work",
+            Outcome::NotAsked => "not_asked",
             Outcome::RootNoWork => "root_no_work",
         }
     }
@@ -358,14 +377,38 @@ pub async fn lease_work(write: &PgPool, s: &Session, targets: &[Target]) -> Opti
 }
 
 /// 아래로 끊은 턴의 감사 줄(순수) — 채널·스레드·세션은 **담당 세션의 값**이다(턴 끝 판정이 그 값으로 그 턴을 찾는다).
-pub fn audit_detail(session: &Session, delegation: &str) -> Value {
-    json!({
+/// 시킨 본인의 멈춤이면 그 표지와 담당 턴의 원인 글을 더한다 — 읽는 쪽이 그 사람이 시킨 턴에만 취소로 읽는다.
+pub fn audit_detail(session: &Session, delegation: &str, requester: bool) -> Value {
+    let mut d = json!({
         "sessionId": session.get("sessionId").cloned().unwrap_or(Value::Null),
         "channelId": session.get("channelId").cloned().unwrap_or(Value::Null),
         "threadRootId": session.get("threadRootId").cloned().unwrap_or(Value::Null),
         "via": VIA,
         "delegationId": delegation,
-    })
+    });
+    if requester {
+        d[super::cancel_requester::MARK] = Value::from(super::cancel_requester::VIA);
+        d["causeMessageId"] = session
+            .get("causeMessageId")
+            .cloned()
+            .unwrap_or(Value::Null);
+    }
+    d
+}
+
+/// 위임 `ids` 가운데 이 멈춤이 닿아도 되는 것 — `only` 가 있으면 그 사람이 시킨 것만.
+async fn reachable(
+    write: &PgPool,
+    ids: Vec<String>,
+    only: Option<&str>,
+) -> Result<Vec<String>, sqlx::Error> {
+    match only {
+        Some(who) => {
+            let mut conn = write.acquire().await?;
+            super::cancel_requester::only_theirs(&mut conn, ids, who).await
+        }
+        None => Ok(ids),
+    }
 }
 
 fn log_err(what: &str, e: &sqlx::Error) {
@@ -381,11 +424,14 @@ fn field(s: &Session, k: &str) -> String {
 }
 
 /// 닫힌 위임의 작업 행 하나 아래를 닫는다(한 트랜잭션) — 담당이 그 위임을 하다가 넘긴 미결 위임과, 담당이 그 작업으로 건 예약.
-/// `cause_wakes` 가 참이면 작업 없는 예약 가운데 원인 글이 그 위임을 가리키는 것도 닫는다. (닫은 위임 id, 그렇게 닫은 예약 수).
+/// `cause_wakes` 가 참이면 작업 없는 예약 가운데 원인 글이 그 위임을 가리키는 것도 닫는다. `only` 가 있으면 그 사람이 시킨 위임·예약만
+/// 닫는다. (닫은 위임 id, 그렇게 닫은 예약 수).
 pub async fn close_below(
     write: &PgPool,
     t: &Target,
     cause_wakes: bool,
+    only: Option<&str>,
+    mention: bool,
 ) -> Result<(Vec<String>, usize), sqlx::Error> {
     let (work, lead, delegation, thread) = (&t.0, &t.1, &t.2, &t.3);
     let mut tx = write.begin().await?;
@@ -395,19 +441,46 @@ pub async fn close_below(
         .bind(MAX_ROWS)
         .fetch_all(&mut *tx)
         .await?;
+    let ids = match only {
+        Some(who) => super::cancel_requester::only_theirs(&mut tx, ids, who).await?,
+        None => ids,
+    };
     let mut out = Preempted::default();
     for d in &ids {
         super::turn_settle::close_led(&mut tx, d, &mut out).await?;
     }
-    super::turn_settle::close_work_wakes(&mut tx, thread, lead, work, &mut out).await?;
+    super::turn_settle::close_work_wakes(&mut tx, thread, lead, work, only, &mut out).await?;
     let by_cause = if cause_wakes {
-        super::turn_settle::close_cause_wakes(&mut tx, thread, lead, delegation, work, &mut out)
-            .await?
+        super::turn_settle::close_cause_wakes(
+            &mut tx, thread, lead, delegation, work, only, &mut out,
+        )
+        .await?
     } else {
         0
     };
     announce(&mut tx, &out).await?;
     tx.commit().await?;
+    // 서버가 그 위임의 일로 건 예약과 PR 감시 — 작업 없는 예약까지 닫는 스위치가 켜져 있을 때만. 소유자·admin 이 멈췄으면 그 위임이 낳은
+    // 일을 시킨 사람의 것이다. 모르면 남긴다.
+    let asker = match only {
+        Some(who) => Some(who.to_owned()),
+        None if cause_wakes && mention => {
+            super::wake_origin::call_asker(write, delegation, lead).await
+        }
+        None => None,
+    };
+    if let (true, Some(who)) = (cause_wakes, asker.as_deref()) {
+        super::requester_wakes::close(
+            write,
+            super::requester_wakes::Scope {
+                agent: lead,
+                thread,
+                who,
+                delegation: Some(delegation),
+            },
+        )
+        .await;
+    }
     Ok((ids, by_cause))
 }
 
@@ -422,11 +495,29 @@ pub async fn run(
     led: Led,
 ) -> usize {
     let (on, trial) = on_for(agent);
-    if !on || led.ids.is_empty() {
+    if !on {
+        return 0;
+    }
+    let wakes = cause_wakes_for(agent);
+    cut(hub, write, by, agent, thread_root, led, trial, wakes).await
+}
+
+/// [`run`] 의 몸통 — 스위치는 부르는 쪽이 본다. `wakes` 는 (원인 글로 예약도 닫나, 그 값이 시험 범위에서 왔나).
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn cut(
+    hub: &RelayHub,
+    write: &PgPool,
+    by: By<'_>,
+    agent: &str,
+    thread_root: &str,
+    led: Led,
+    trial: bool,
+    (cause_wakes, wakes_trial): (bool, bool),
+) -> usize {
+    if led.ids.is_empty() {
         return 0;
     }
     let root_by_lease = led.by_lease;
-    let (cause_wakes, wakes_trial) = cause_wakes_for(agent);
     // `lease` — 그 줄의 작업을 세션이 아니라 턴 임대로 찾았다(뿌리든 담당이든).
     let note = |d: &str, o: Outcome, depth: usize, lease: bool| {
         let mut e = event(agent, thread_root, d, o, depth, trial);
@@ -444,9 +535,17 @@ pub async fn run(
             .fetch_all(write)
             .await
     };
+    let only = by.only();
+    let ids = match reachable(write, led.ids, only).await {
+        Ok(v) => v,
+        Err(e) => {
+            log_err("read", &e);
+            return 0;
+        }
+    };
     if !led.scoped {
         // 멈춘 세션이 작업을 밝히지 않았다 — 어느 위임이 그 턴의 것인지 모른다. 끊지도 아래를 닫지도 않고 센다.
-        match read(led.ids).await {
+        match read(ids).await {
             Ok(targets) => {
                 for t in &targets {
                     note(&t.2, Outcome::RootNoWork, 1, false);
@@ -456,7 +555,7 @@ pub async fn run(
         }
         return 0;
     }
-    let mut frontier = led.ids;
+    let mut frontier = ids;
     let mut sent = 0;
     for depth in 1..=MAX_DEPTH {
         if frontier.is_empty() {
@@ -476,16 +575,17 @@ pub async fn run(
         agents.sort();
         agents.dedup();
         // 신호와 감사 줄이 먼저다 — 아래 닫기는 그 뒤(도는 담당이 그 사이 새로 넘기는 일을 줄인다).
-        for s in hub.list_sessions(Some(&agents)) {
+        let running = hub.list_sessions(Some(&agents));
+        for s in &running {
             let (sid, who, mut work) = (
-                field(&s, "sessionId"),
-                field(&s, "agentAccountId"),
-                field(&s, "workId"),
+                field(s, "sessionId"),
+                field(s, "agentAccountId"),
+                field(s, "workId"),
             );
             // 세션이 작업을 밝히지 않았으면 그 턴의 임대로 찾는다 — 하나로 안 정해지면 아래에서 세기만 한다.
             let mut lease = false;
             if pick(&who, &work, &targets) == Pick::NoWork
-                && let Some(w) = lease_work(write, &s, &targets).await
+                && let Some(w) = lease_work(write, s, &targets).await
             {
                 work = w;
                 lease = true;
@@ -499,6 +599,24 @@ pub async fn run(
                     }
                 }
                 Pick::Cut(d) => {
+                    // 작업이 같아도 다른 사람이 시킨 턴일 수 있다 — 시킨 본인의 멈춤은 멈추기 문과 같은 판정을 세션마다 한다.
+                    if let Some(me) = only {
+                        let peers: Vec<Session> = running
+                            .iter()
+                            .filter(|p| field(p, "agentAccountId") == who)
+                            .cloned()
+                            .collect();
+                        let theirs = super::cancel_requester::is_requester(write, me, s, &peers)
+                            .await
+                            .unwrap_or_else(|e| {
+                                log_err("asker", &e);
+                                false
+                            });
+                        if !theirs {
+                            note(&d, Outcome::NotAsked, depth, lease);
+                            continue;
+                        }
+                    }
                     let o = Outcome::of(&hub.cancel_session(&sid, by.handle));
                     if o == Outcome::Sent {
                         sent += 1;
@@ -510,7 +628,7 @@ pub async fn run(
                                 actor_handle: Some(by.handle),
                                 target: Some(&who),
                                 ip: by.ip,
-                                detail: audit_detail(&s, &d),
+                                detail: audit_detail(s, &d, by.requester),
                             },
                         )
                         .await;
@@ -522,7 +640,7 @@ pub async fn run(
         // 담당의 턴이 돌든 안 돌든 작업 행마다 아래를 닫는다 — 손자 턴은 돌고 있을 수 있다.
         let mut next = Vec::new();
         for t in &targets {
-            match close_below(write, t, cause_wakes).await {
+            match close_below(write, t, cause_wakes, only, by.mention).await {
                 Ok((ids, by_cause)) => {
                     next.extend(ids);
                     if by_cause > 0 {
@@ -600,12 +718,22 @@ mod tests {
             .as_object()
             .unwrap()
             .clone();
-        let d = audit_detail(&s, D1);
+        let d = audit_detail(&s, D1, false);
         assert_eq!(d["sessionId"], "s9");
         assert_eq!(d["channelId"], B);
         assert_eq!(d["threadRootId"], W2);
         assert_eq!(d["via"], VIA);
         assert_eq!(d["delegationId"], D1);
+        // 표지는 시킨 본인의 멈춤에만 붙는다.
+        assert!(d.get("stoppedBy").is_none() && d.get("causeMessageId").is_none());
+        let mut s = s;
+        s.insert("causeMessageId".into(), json!(D1));
+        let d = audit_detail(&s, D1, true);
+        assert_eq!(
+            (&d["via"], &d["stoppedBy"]),
+            (&json!(VIA), &json!("requester"))
+        );
+        assert_eq!(d["causeMessageId"], D1);
         assert!(CANCEL_DOWN_PRIVILEGES.contains(&("audit_log", "INSERT")));
     }
 

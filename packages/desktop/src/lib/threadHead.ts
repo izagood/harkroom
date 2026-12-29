@@ -1,3 +1,4 @@
+import type { ElsewhereState } from './elsewhereWork';
 import type { ThreadProgress } from './threadProgress';
 import type { ThreadState } from './threadState';
 import type { DrawerItem } from './threadWork';
@@ -16,19 +17,23 @@ export function headChip(input: {
   planBlocked: number;
   /** 답글이 하나도 없다 — 시작도 안 한 일을 「끝남」이라 하지 않는다. */
   noReplies: boolean;
+  /** 이 스레드에서 시작해 다른 스레드에 남은 일. 막힌 것은 여기서 도는 일보다 먼저, 나머지는 여기에 할 말이 없을 때만 말한다 — 맡긴 일이 도는데 「끝남」이라 하지 않는다. */
+  elsewhere?: ElsewhereState | null;
 }): ChipState | null {
-  const { progress: p, state, unsure, unfetched, planBlocked, noReplies } = input;
+  const { progress: p, state, unsure, unfetched, planBlocked, noReplies, elsewhere } = input;
   const done = noReplies ? null : p?.stopped ? 'stopped' : 'done';
   if (unfetched) return 'unknown';
   if (p) {
     if (p.myTurn > 0) return 'my-turn';
     // 실패 글로 막힌 것은 도는 일보다 먼저다. 계획 단계만 막혔으면 도는 일이 먼저고, 막힘은 「확인할 것」 줄이 말한다.
-    if (p.blocked > planBlocked) return 'stuck';
+    if (p.blocked > planBlocked || elsewhere === 'stuck') return 'stuck';
     if (p.running !== null && p.running > 0) return 'working';
     if (p.blocked > 0) return 'stuck';
     if (p.running === null) return 'unknown';
+    if (elsewhere === 'working') return 'working';
     if (p.waiting > 0) return 'waiting';
-    return p.waitingUnknown ? 'unknown' : done;
+    if (p.waitingUnknown) return 'unknown';
+    return elsewhere ?? done;
   }
   if (state === null) return null;
   if ((state === 'done' || state === 'stopped') && unsure) return 'unknown';

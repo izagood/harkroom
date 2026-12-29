@@ -252,6 +252,7 @@ impl World {
                         write: pool.clone(),
                         trust: trust.clone(),
                         clear_expired: false,
+                        by_id: true,
                     },
                     auth(),
                     cors.clone(),
@@ -577,6 +578,20 @@ async fn removing_api_grants_drops_the_connector() {
     ))
     .await;
     all([c2.clone(), c2.clone(), c2.clone(), both.clone()]).await;
+
+    // 줄 id 로 거둬도 같다 — 항목이 빠지고, 다시 거두면 404.
+    let again = api_grant(p, &bots[0], &c1, a, "", "").await;
+    run(
+        p,
+        "update agent_use_grant set api_connector_ids = array[$1::uuid, $2::uuid] where id = $3::uuid",
+        &[&c1, &c2, &rows[0]],
+    )
+    .await;
+    let by_id = format!("/accounts/{}/grants/by-id/{again}", bots[0]);
+    w.delete(&by_id).await;
+    all([c2.clone(), c2.clone(), c2.clone(), both.clone()]).await;
+    let (s, t) = w.call(Method::DELETE, &by_id, "").await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{t}");
 
     // 연결 지우기 — 모든 줄에서.
     w.delete(&format!("/connectors/{c2}")).await;

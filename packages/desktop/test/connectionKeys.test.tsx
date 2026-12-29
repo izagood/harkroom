@@ -60,7 +60,7 @@ describe('키 넣기', () => {
     typeKey();
     expect(screen.getByTestId('ai-key-submit').textContent).toBe('키만 넣기');
     fireEvent.click(screen.getByTestId('ai-key-submit'));
-    await waitFor(() => expect(api.enterExecKey).toHaveBeenCalledWith('anthropic', VALUE, []));
+    await waitFor(() => expect(api.enterExecKey).toHaveBeenCalledWith('anthropic', VALUE, [], undefined));
     expect((await screen.findByTestId('ai-key-added')).textContent).toContain('아직 쓰는 에이전트가 없다');
     expect(api.execKeys).toHaveBeenCalledTimes(2);
   });
@@ -76,7 +76,7 @@ describe('키 넣기', () => {
     typeKey();
     expect(screen.getByTestId('ai-key-submit').textContent).toBe('넣고 1명에게 주기');
     fireEvent.click(screen.getByTestId('ai-key-submit'));
-    await waitFor(() => expect(api.enterExecKey).toHaveBeenCalledWith('anthropic', VALUE, ['a2']));
+    await waitFor(() => expect(api.enterExecKey).toHaveBeenCalledWith('anthropic', VALUE, ['a2'], undefined));
     expect((await screen.findByTestId('ai-key-added')).textContent).toContain('비밀 허락 4개가 멈췄다');
   });
 
@@ -101,7 +101,7 @@ describe('키 넣기', () => {
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
     typeKey();
     fireEvent.click(screen.getByTestId('ai-key-submit'));
-    await waitFor(() => expect(api.enterExecKey).toHaveBeenCalledWith('anthropic', VALUE, []));
+    await waitFor(() => expect(api.enterExecKey).toHaveBeenCalledWith('anthropic', VALUE, [], undefined));
   });
 
   it('거절되면 값을 비우고, 화면에도 까닭에도 값과 서버 문장이 없다', async () => {
@@ -130,7 +130,7 @@ describe('키 넣기', () => {
     expect((screen.getByTestId('ai-key-submit') as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(screen.getByLabelText('주소'), { target: { value: 'https://gw.example.com' } });
     fireEvent.click(screen.getByTestId('ai-key-submit'));
-    await waitFor(() => expect(api.enterExecKey).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: 'https://gw.example.com' }), VALUE, []));
+    await waitFor(() => expect(api.enterExecKey).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: 'https://gw.example.com' }), VALUE, [], undefined));
   });
 });
 
@@ -225,7 +225,7 @@ describe('서버와 사람에 따라', () => {
     expect((screen.getByTestId('ai-key-submit') as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(pick, { target: { value: 'a1' } });
     fireEvent.click(screen.getByTestId('ai-key-submit'));
-    await waitFor(() => expect(api.enterAgentExecKey).toHaveBeenCalledWith('a1', 'anthropic', VALUE));
+    await waitFor(() => expect(api.enterAgentExecKey).toHaveBeenCalledWith('a1', 'anthropic', VALUE, undefined, undefined));
     expect(api.enterExecKey).not.toHaveBeenCalled();
     expect(api.execKeyImpactOfProvider).not.toHaveBeenCalled();
   });

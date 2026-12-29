@@ -213,7 +213,7 @@ class _OwnerAskCardState extends State<OwnerAskCard> {
                 decoration: BoxDecoration(color: tok.surfaceSunken, borderRadius: BorderRadius.circular(HarkroomRadius.sm)),
                 child: Text(t.cardGradeGrant, style: TextStyle(fontSize: 12, color: tok.fgMuted)),
               ),
-              Text(t.cardCaptionGrant(owner), key: const Key('card-caption'), style: TextStyle(fontSize: 12, color: tok.fgMuted)),
+              Text(t.ownerAskCaption(owner), key: const Key('card-caption'), style: TextStyle(fontSize: 12, color: tok.fgMuted)),
             ],
           ),
           const SizedBox(height: 8),

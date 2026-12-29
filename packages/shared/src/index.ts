@@ -1189,6 +1189,14 @@ export function countsAsReply(kind: MessageRow['kind']): boolean {
   return kind !== 'progress' && kind !== 'wake';
 }
 
+/**
+ * 뿌리의 **답글 수**(`replyCount`)에 드는 글인가 — 서버 `thread_stat.human_reply_count`(마이그 239)와 같은 기준이다:
+ * 결과 발화이고 작업 로그 칸(`work`)이 아닌 글. 칸을 모르는 글(옛 서버)은 센다.
+ */
+export function countsInReplyTotal(m: Pick<MessageRow, 'kind' | 'lane'>): boolean {
+  return countsAsReply(m.kind) && m.lane !== 'work';
+}
+
 /** 글의 칸 표지 값(`message.lane`, 마이그레이션 224의 check 와 같은 목록). */
 export type MessageLane = 'human' | 'work';
 
@@ -1721,6 +1729,50 @@ export function readLoopStall(meta: Record<string, unknown> | null | undefined):
     workId: s.workId, round: s.round, idle: s.idle, ...((s as { cap?: unknown }).cap === true ? { cap: true as const } : {}),
     ...(reason ? { reason } : {}), ...(since ? { since } : {}),
     ...(typeof s.leadId === 'string' && /^[0-9a-fA-F-]{36}$/.test(s.leadId) ? { leadId: s.leadId } : {}),
+  };
+}
+
+/** 맡긴 일이 막힌 곳 — 서버 `stuck_card.rs`(마이그레이션 310 의 단계). */
+export const STUCK_STAGES = ['checks', 'conflict', 'queue', 'review', 'merge', 'agent'] as const;
+export type StuckStage = (typeof STUCK_STAGES)[number];
+
+/** 맡긴 일이 30분 막히면 서버가 세우는 카드의 표지(`meta.stuckCard`). 서버만 싣는다. */
+export interface StuckCard {
+  stage: StuckStage;
+  /** 담당이 멈춘 까닭 — `stage` 가 `agent` 일 때만. */
+  why?: 'silent' | 'failed' | 'quota';
+  /** 카드를 세울 때까지 막힌 분. */
+  minutes: number;
+  /** 같은 막힘으로 다시 묻는 카드다. */
+  again: boolean;
+  /** 카드의 에이전트가 사용 한도에 걸려 있다. `quotaUntil` 은 풀리는 때(ISO). */
+  quota: boolean;
+  quotaUntil?: string;
+  pr?: { repo: string; number: number };
+  /** 작업 스레드의 머리 글. */
+  threadId?: string;
+  /** 작업 채널을 못 보는 사람이 있을 수 있어 PR·작업 스레드를 뺐다. */
+  hidden: boolean;
+  /** 답하기 전에 서버가 닫았다 — `resolved` 막힌 곳이 풀림 · `over` 일이나 PR 이 끝남. */
+  ended?: 'resolved' | 'over';
+}
+
+/** 막힌 분·PR 번호 — 회차가 아니라 천을 쉽게 넘는다([`loopCount`]의 상한을 쓰지 않는다). */
+const positiveInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 1;
+
+/** 막힘 카드의 표지를 읽는다. 모양이 틀리면 `null` — 그때 화면은 서버 글자 그대로 그린다. */
+export function readStuckCard(meta: Record<string, unknown> | null | undefined): StuckCard | null {
+  const s = meta?.stuckCard as Record<string, unknown> | undefined;
+  if (!s || typeof s !== 'object') return null;
+  if (!(STUCK_STAGES as readonly unknown[]).includes(s.stage) || !positiveInt(s.minutes)) return null;
+  const pr = s.pr as { repo?: unknown; number?: unknown } | undefined;
+  return {
+    stage: s.stage as StuckStage, minutes: s.minutes, again: s.again === true, quota: s.quota === true, hidden: s.hidden === true,
+    ...(s.why === 'silent' || s.why === 'failed' || s.why === 'quota' ? { why: s.why } : {}),
+    ...(typeof s.quotaUntil === 'string' && Number.isFinite(Date.parse(s.quotaUntil)) ? { quotaUntil: s.quotaUntil } : {}),
+    ...(pr && typeof pr.repo === 'string' && positiveInt(pr.number) ? { pr: { repo: pr.repo, number: pr.number } } : {}),
+    ...(typeof s.threadId === 'string' && /^[0-9a-fA-F-]{36}$/.test(s.threadId) ? { threadId: s.threadId } : {}),
+    ...(s.ended === 'resolved' || s.ended === 'over' ? { ended: s.ended } : {}),
   };
 }
 
@@ -3184,7 +3236,13 @@ export interface AutomationGithubTrigger {
 /** 범용 hook(065) — GitHub Actions 의 curl 한 줄, CI, Jira 등. 필터 없이 들어오면 돈다. */
 export interface AutomationWebhookTrigger { kind: 'webhook' }
 
-export type AutomationTrigger = AutomationSchedule | AutomationGithubTrigger | AutomationWebhookTrigger;
+/**
+ * 같은 원인의 실패가 `channelIds` 에서 되풀이되면. 적은 채널만 센다. 부를 에이전트는 본문 맨 앞의 `@handle` 이다.
+ * 서버가 `GET /automations` 에 `failureTrigger: true` 를 실을 때만 새로 저장할 수 있고, `failureTriggerCalls: true` 가 없으면 세기만 하고 부르지 않는다.
+ */
+export interface AutomationFailureTrigger { kind: 'failure'; channelIds: string[] }
+
+export type AutomationTrigger = AutomationSchedule | AutomationGithubTrigger | AutomationWebhookTrigger | AutomationFailureTrigger;
 export type AutomationTriggerKind = AutomationTrigger['kind'] | 'manual';
 
 export interface AutomationView {

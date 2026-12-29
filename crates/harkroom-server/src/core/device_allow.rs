@@ -364,6 +364,8 @@ pub enum Refusal {
     LineRefused,
     /// 같이 넣으려던 줄이 「키 넣기」 줄인데 부여를 세울 수 없는 서버 상태다(기기 판정 꺼짐). 기기도 들어가지 않는다.
     KeyGateOff,
+    /// 같이 넣으려던 줄이 「키 넣기」 줄인데 그 비밀의 부여가 멈춰 있다. 기기도 들어가지 않는다.
+    GrantSuspended,
 }
 
 impl Refusal {
@@ -401,6 +403,11 @@ impl Refusal {
                 S::CONFLICT,
                 "device_gate_off",
                 "giving a key to an agent needs the device check to be on",
+            ),
+            Self::GrantSuspended => (
+                S::CONFLICT,
+                super::grant_keep::PAUSED_CODE,
+                super::grant_keep::PAUSED_MESSAGE,
             ),
         }
     }
@@ -502,6 +509,9 @@ pub async fn add_judged_harness(
                 .bind(agent)
                 .execute(&mut *tx)
                 .await?;
+            if credential.is_some() {
+                super::grant_keep::lock(&mut tx, agent).await?;
+            }
             Some(device_gate)
         }
     };
@@ -531,6 +541,7 @@ pub async fn add_judged_harness(
             .await?
             {
                 Err(AddRefused::KeyGateOff) => return Ok(Err(Refusal::KeyGateOff)),
+                Err(AddRefused::GrantSuspended) => return Ok(Err(Refusal::GrantSuspended)),
                 Err(_) => return Ok(Err(Refusal::LineRefused)),
                 Ok(a) => added = a,
             }
@@ -595,6 +606,20 @@ pub async fn remove_with(
     operator: &str,
     lines: bool,
 ) -> Result<Result<(), Refusal>, sqlx::Error> {
+    Ok(remove_by(pool, agent, operator, lines, None)
+        .await?
+        .map(|_| ()))
+}
+
+/// [`remove_with`] 와 같고, 이 일로 멈춘 비밀 허락의 id 를 돌려준다. `by` 가 있으면 그 정지의 기록도 같은 tx 로 남긴다.
+async fn remove_by(
+    pool: &PgPool,
+    agent: &str,
+    operator: &str,
+    lines: bool,
+    by: Option<&crate::auth::Account>,
+) -> Result<Result<Vec<String>, Refusal>, sqlx::Error> {
+    let mut stopped = Vec::new();
     let mut tx = pool.begin().await?;
     if lines {
         sqlx::query(super::exec_credential::ALLOW_LOCK_SQL)
@@ -618,6 +643,17 @@ pub async fn remove_with(
             .bind(operator)
             .execute(&mut *tx)
             .await?;
+        if let Some(me) = by {
+            let reason = "allow_removed";
+            stopped = super::grant_pause::stopped_in(&mut tx, agent, reason).await;
+            let who = super::grant_pause::DeviceActor {
+                id: &me.id,
+                handle: Some(&me.handle),
+                ip: None,
+            };
+            // 배정 기기는 그대로다 — 이번에 멈춘 것이 있을 때만 남긴다.
+            super::grant_pause::device_audit(&mut tx, who, agent, reason, false).await;
+        }
     }
     if done.rows_affected() > 0 && lines {
         let gone = sqlx::query(if super::exec_credential::tier_on() {
@@ -649,7 +685,7 @@ pub async fn remove_with(
             return Ok(Err(Refusal::AssignedOperator));
         }
     }
-    Ok(Ok(()))
+    Ok(Ok(stopped))
 }
 
 type PairPath = axum::extract::Path<(String, String)>;
@@ -752,6 +788,8 @@ pub async fn add_route(
         if added.key_granted {
             audit_key_granted(pool, &me, &agent, cred).await;
         }
+        let session = super::decide_routes::human_session(&me, &auth);
+        super::grant_pause::notify_line(&me, session, added.stopped.clone());
     }
     if matches!(out, Ok(Ok(_))) {
         // 더한 기기가 이미 붙어 있으면 정의를 바로 보낸다 — 안 보내면 다음에 다시 붙을 때까지 그 기기는 이 에이전트를 모른다.
@@ -792,20 +830,23 @@ async fn push_to(pool: &PgPool, operator: &str, agent: &str) {
 
 /// `DELETE /accounts/agents/{id}/allowed-operators/{operatorId}` — 관리자만. 스위치가 꺼져 있으면 404. 없는 줄도 204.
 pub async fn remove_route(
-    _admin: crate::auth::RequireAdmin,
+    crate::auth::RequireAdmin(me): crate::auth::RequireAdmin,
+    crate::auth::RequireAccount(_, auth): crate::auth::RequireAccount,
     axum::extract::Path((agent, operator)): PairPath,
 ) -> axum::response::Response {
     let pool = match manage_gate(&agent, &operator) {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let out = remove(pool, &agent, &operator).await;
-    if matches!(out, Ok(Ok(()))) {
+    let out = remove_by(pool, &agent, &operator, lines_on(), Some(&me)).await;
+    if let Ok(Ok(stopped)) = &out {
+        let session = super::decide_routes::human_session(&me, &auth);
+        super::grant_pause::notify_device(&me.id, session, stopped.clone());
         // MO5(security m2): 문지기 켬이면 그 기기에 이미 내려간 정의를 바로 거둔다 — 다음 hello 까지 기다리지 않는다.
         // 배정된 기기는 `remove` 가 거절하므로 여기 오는 기기는 허용으로만 받은 곳이다(없던 정의면 오퍼레이터가 무시한다).
         withdraw_from(&operator, &agent);
     }
-    manage_answer(out)
+    manage_answer(out.map(|r| r.map(|_| ())))
 }
 
 /// MO5(security m2) — 문지기 켬일 때 허용으로만 받은 기기에서 그 에이전트 정의를 거둔다(`unassign`, drain).

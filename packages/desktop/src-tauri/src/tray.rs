@@ -55,7 +55,7 @@ impl Default for TrayLabels {
             tooltip: "Harkroom".into(),
             attention: false,
             notice_title: "Harkroom is still running".into(),
-            notice_body: "Closing the window keeps runners and notifications going. Use the tray icon to reopen or quit.".into(),
+            notice_body: "Closing the window keeps agents and notifications going. Use the tray icon to reopen or quit.".into(),
             stay_on_close: true,
         }
     }

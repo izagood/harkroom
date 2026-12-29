@@ -407,3 +407,177 @@ fn exited_message_carries_only_early_lines() {
     );
     assert!(!format!("{f:?}").contains("bubblewrap"));
 }
+
+fn cat(parts: &[&str]) -> String {
+    parts.concat()
+}
+
+const LEAKS: [&str; 5] = ["example", "192.0", "alex", "Ab12", "8443"];
+
+/// 오류 문장이 글로 나가는 네 함수가 같은 규칙을 건다.
+#[test]
+fn error_text_paths_share_the_same_masks() {
+    let raw = "Error: 404 model claude-opus-4-1 not found at https://gw.example.com:8443/v1 (192.0.2.7) for alex@example.com in org-Ab12Cd34Ef56 model_not_found";
+    let lines = [
+        error_line(raw, "", &[]),
+        stall_screen_line(raw, "", &[]).unwrap(),
+        early_exit_lines(raw, "", &[]).unwrap(),
+        retry_reason(raw).unwrap(),
+    ];
+    for got in lines {
+        for leak in LEAKS {
+            assert!(!got.contains(leak), "{leak}: {got}");
+        }
+        assert!(
+            got.starts_with("Error: 404 model claude-opus-4-1 not found at (주소 가림)"),
+            "{got}"
+        );
+    }
+    assert!(error_line(raw, "", &[]).ends_with("model_not_found"));
+}
+
+/// 토큰 꼴은 공통 표를 쓴다 — 표의 꼴은 인용 줄·오류 줄 어디에도 남지 않는다.
+#[test]
+fn token_shapes_come_from_the_shared_table() {
+    let a = "A".repeat(40);
+    for token in [
+        cat(&["ey", "J", &a, ".", &a, ".", &a]),
+        cat(&["AI", "za", &"B".repeat(35)]),
+        cat(&["ya", "29.", &a]),
+        cat(&["gl", "pat-", &a]),
+        cat(&["np", "m_", &a[..36]]),
+        cat(&["AK", "IA", &a]),
+        cat(&["sk", "-", &a]),
+    ] {
+        let raw = format!("401 invalid key {token} given");
+        for got in [
+            error_line(&raw, "", &[]),
+            quoted_line(Some(&raw), "", &[]),
+            retry_reason(&raw).unwrap(),
+        ] {
+            assert_eq!(got, "401 invalid key (가림) given");
+        }
+    }
+}
+
+/// 자르는 자리(200자·160자)를 어디에 걸쳐도 값의 앞 조각이 남지 않는다.
+#[test]
+fn values_across_the_cut_leave_no_piece() {
+    let token = cat(&[
+        "ey",
+        "J",
+        &"Q".repeat(20),
+        ".",
+        &"Q".repeat(20),
+        ".",
+        &"Q".repeat(20),
+    ]);
+    for value in [
+        "https://qqqq.example.com/qqqq/qqqq",
+        "qqqq.qqqq@qqqq.example.com",
+        "org-qqqq1234qqqq5678",
+        "2001:db8:1111:2222::9",
+        "qqqq-gateway.qqqq.example:8443",
+        token.as_str(),
+    ] {
+        for at in 120..=NOTICE_LINE_MAX_CHARS {
+            let raw = format!("{} {value} end", "가".repeat(at));
+            // 실제 길과 같다: 오류 줄(200자) → 재시도 까닭(160자).
+            let line = error_line(&raw, "", &[]);
+            let reason = retry_reason(&format!("harness API 에러: {line}")).unwrap();
+            let direct = retry_reason(&raw).unwrap();
+            for got in [line, reason, direct] {
+                let rest = got.trim_start_matches("harness API 에러: ");
+                assert!(
+                    !rest.contains(['q', 'Q', ':', '1']) && !rest.contains("eyJ"),
+                    "{at}: {got}"
+                );
+            }
+        }
+    }
+}
+
+/// 에이전트가 쓴 말의 링크는 내용이라 그대로 둔다.
+#[test]
+fn quoted_words_keep_links() {
+    let said = "PR https://example.com/pull/1 을 열었다";
+    assert_eq!(quoted_line(Some(said), "", &[]), said);
+}
+
+/// 로그인 정보가 든 URL 은 호스트·경로까지 한 덩어리로 가리고, 이어지는 토큰도 그대로 가린다.
+#[test]
+fn login_urls_are_masked_whole() {
+    for (raw, want) in [
+        (
+            "503 http://user:pw12@gateway/v1/chat end",
+            "503 (주소 가림) end",
+        ),
+        (
+            "503 http://user:p\"w<1@gateway/v1/chat end",
+            "503 (주소 가림) end",
+        ),
+        (
+            r"503 http:\/\/user:pw12@gateway\/v1 end",
+            "503 (주소 가림) end",
+        ),
+        ("503 ://user:pw12@gateway/v1 end", "503 (주소 가림) end"),
+        (
+            "http://user:pw12@gateway/Bearer qq11 end",
+            "(주소 가림) (가림) end",
+        ),
+        (
+            "Bearer http://user:pw12@gateway/v1 end",
+            "Bearer (가림) end",
+        ),
+    ] {
+        assert_eq!(error_line(raw, "", &[]), want);
+        assert_eq!(retry_reason(raw).unwrap(), want);
+    }
+}
+
+/// 토큰만 가리는 길에서 가려지는 값은 오류 문장에서도 어느 자리에 붙어 있든 가려진다.
+#[test]
+fn error_text_hides_every_token_shape_near_urls() {
+    let q = "Q".repeat(40);
+    let tokens = [
+        cat(&["ey", "J", &q, ".", &q, ".", &q]),
+        cat(&["AI", "za", &q[..35]]),
+        cat(&["ya", "29.", &q]),
+        cat(&["gl", "pat-", &q]),
+        cat(&["np", "m_", &q[..36]]),
+        cat(&["AK", "IA", &q]),
+        cat(&["sk", "-", &q]),
+        cat(&["gh", "p_", &q]),
+        cat(&["xo", "xb-", &q]),
+        cat(&["hr", "kp_", &q]),
+        cat(&["Bearer ", &q]),
+        cat(&["Basic ", &q]),
+        cat(&[
+            "-----BEGIN ",
+            "PRIVATE KEY-----\n",
+            &q,
+            "\n",
+            &q,
+            "\n-----END ",
+            "PRIVATE KEY-----",
+        ]),
+    ];
+    for token in &tokens {
+        for (before, after) in [
+            ("", " end"),
+            ("http://gateway/", " end"),
+            ("http://user:pw@gateway/", " end"),
+            ("http://user:pw@gateway/?a=", "&b=1 end"),
+            ("http://user:", "@gateway/v1 end"),
+            ("x-api-key: ", " end"),
+            ("{\"api_key\":\"", "\"} end"),
+            ("토큰", "입니다 end"),
+        ] {
+            let got = error_line(&format!("{before}{token}{after}"), "", &[]);
+            assert!(
+                !got.contains("QQ") && got.ends_with("end"),
+                "{before}: {got}"
+            );
+        }
+    }
+}

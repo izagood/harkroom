@@ -12,8 +12,8 @@
 //! - 스크립트는 그 폴더 **밖**(`.terminal/` 바로 밑)에 둔다. 뿌리의 점 디렉터리라 풀·계정 문법에 안 걸린다.
 //! - `.command` 파일은 `open -a Terminal` 로 연다 — AppleScript 권한(자동화 승인)이 필요 없다.
 use crate::claude_accounts::under;
-use crate::claude_login::{ATTENTION_FILE, GLOBAL_CONFIG_FILE, mark_account_gates};
-use serde_json::{Map, Value};
+use crate::claude_login::{ATTENTION_FILE, edit_global_config, mark_account_gates};
+use serde_json::Value;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -56,44 +56,28 @@ pub fn terminal_script(config_dir: &Path, work_dir: &Path, label: &str) -> Strin
 }
 
 /// TS `markClaudeWorkspaceTrusted` — 이 디렉터리를 그 계정이 **신뢰한 작업 폴더**로 적는다(없을 때만). 썼으면 참.
-/// 깨졌거나 객체가 아니면 **쓰지 않는다**(하네스 상태를 덮지 않는다, `mark_account_gates` 와 같은 규율).
+/// 쓰는 길과 쓰지 않는 때는 [`edit_global_config`] 와 같다.
 pub fn mark_workspace_trusted(config_dir: &Path, workspace_dir: &Path) -> Result<bool, String> {
-    let path = config_dir.join(GLOBAL_CONFIG_FILE);
-    let mut doc = match fs::read_to_string(&path) {
-        Ok(text) => match serde_json::from_str::<Value>(&text) {
-            Ok(Value::Object(m)) => m,
-            Ok(_) => {
-                return Err(format!(
-                    "{GLOBAL_CONFIG_FILE} 가 객체가 아니다 — 덮어쓰지 않는다"
-                ));
-            }
-            Err(_) => return Err(format!("{GLOBAL_CONFIG_FILE} 가 깨졌다 — 덮어쓰지 않는다")),
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
-        Err(e) => return Err(e.to_string()),
-    };
     let key = workspace_dir.to_string_lossy().into_owned();
-    let mut projects = doc
-        .get("projects")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let mut entry = projects
-        .get(&key)
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    if entry.get("hasTrustDialogAccepted") == Some(&Value::Bool(true)) {
-        return Ok(false);
-    }
-    entry.insert("hasTrustDialogAccepted".into(), Value::Bool(true));
-    projects.insert(key, Value::Object(entry));
-    doc.insert("projects".into(), Value::Object(projects));
-    harkroom_os::privfs::create_dir_all_private(config_dir).map_err(|e| e.to_string())?;
-    let text = serde_json::to_string_pretty(&Value::Object(doc)).map_err(|e| e.to_string())?;
-    let mut f = harkroom_os::privfs::open_truncate_private(&path).map_err(|e| e.to_string())?;
-    f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-    Ok(true)
+    edit_global_config(config_dir, |doc| {
+        let mut projects = doc
+            .get("projects")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let mut entry = projects
+            .get(&key)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        if entry.get("hasTrustDialogAccepted") == Some(&Value::Bool(true)) {
+            return false;
+        }
+        entry.insert("hasTrustDialogAccepted".into(), Value::Bool(true));
+        projects.insert(key.clone(), Value::Object(entry));
+        doc.insert("projects".into(), Value::Object(projects));
+        true
+    })
 }
 
 /// `base` 아래 `session-<무작위>` 빈 폴더를 0700 으로 새로 만든다(TS `mkdtemp`). 있던 폴더는 쓰지 않는다 — `create_dir`

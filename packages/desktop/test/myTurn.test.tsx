@@ -3,10 +3,11 @@ import { act, render, screen, fireEvent, cleanup, waitFor, within } from '@testi
 import type { InboxTodayOpen, InboxTodayOpenItem } from '@harkroom/shared';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { Controller, setController } from '../src/state/controller';
+import { SearchPalette } from '../src/components/SearchPalette';
 import { Workspace } from '../src/components/Workspace';
 import { ApiError } from '../src/lib/api';
 import { callState, canAnswerInline, groupByDay, permitOf, shownItems } from '../src/lib/myTurn';
-import { chan, fakeApi } from './helpers/fakeApi';
+import { acc, chan, fakeApi } from './helpers/fakeApi';
 import { usePrefsStore } from '../src/state/prefsStore';
 
 /**
@@ -102,6 +103,15 @@ describe('내 차례 — Workspace 배선', () => {
     useAppStore.getState().set({ channels: [chan('c1', 'task')], connected: true, myTurnOpen: false });
   });
 
+  it('찾기 창의 허락 줄은 규칙 대신 누가 무엇을 하려는지 적는다', async () => {
+    useAppStore.getState().set({ accounts: { bot: acc('bot', 'reviewer', 'agent') } });
+    setController(new Controller(fakeApi({ inboxTodayOpen: vi.fn(async () => open([perm('command')])) })));
+    render(<SearchPalette open onClose={vi.fn()} onOpenChannelDirectory={vi.fn()} />);
+    const row = await screen.findByTestId('search-waiting-c1');
+    expect(row.textContent).toContain('허락 1개 · reviewer 가 명령을 한 번 돌리려고 한다');
+    expect(row.textContent).not.toContain('Bash(');
+  });
+
   it('사이드바 줄에 수가 서고, 누르면 가운데에 카드가 선다 — 옛 서버의 허락 카드는 스레드로만 간다', async () => {
     const api = fakeApi({
       inboxTodayOpen: vi.fn(async () => open([
@@ -140,6 +150,19 @@ describe('내 차례 — Workspace 배선', () => {
     fireEvent.click(await screen.findByRole('button', { name: '스레드 열기 →' }));
     expect(openMessage).toHaveBeenCalledWith('m-fail');
     await waitFor(() => expect(screen.queryByTestId('my-turn-pane')).toBeNull());
+  });
+
+  it('막힌 줄의 AI 서비스 오류는 까닭과 할 일로 적고 원문은 접는다', async () => {
+    setController(new Controller(fakeApi({ inboxTodayOpen: vi.fn(async () => open([item({
+      kind: 'blocked', messageId: 'm-fail', options: undefined, failure: { code: null, retryable: true },
+      question: "harness API 에러: Claude Code can't use your Claude subscription, usually because…",
+    })])) })));
+    render(<Workspace onLogout={vi.fn()} onOpenSettings={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('sidebar-my-turn'));
+    const box = await screen.findByTestId('harness-error');
+    expect(box.textContent).toContain('AI 구독을 쓸 수 없다');
+    expect(within(box).getByTestId('harness-error-raw').hasAttribute('open')).toBe(false);
+    expect(screen.getByTestId('my-turn-pane').textContent).not.toContain('harness API');
   });
 
   it('옛 서버(404)면 줄을 그리지 않는다', async () => {

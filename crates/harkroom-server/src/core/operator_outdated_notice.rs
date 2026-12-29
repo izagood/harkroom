@@ -79,14 +79,14 @@ pub fn notice_line(operator: &str, name: &str, r: &Refused) -> (String, Map<Stri
         Some(v) => (
             "system.operator.outdated",
             format!(
-                "⬆️ 기기 「{name}」의 오퍼레이터({v})가 이 서버의 최소 판({})보다 낮아 새 턴을 맡지 못한다 — 그 기기에서 앱을 업데이트하면 다시 맡는다.",
+                "⬆️ 기기 「{name}」의 하크룸({v})이 이 서버의 최소 버전({})보다 낮아 새 턴을 맡지 못한다 — 그 기기에서 앱을 업데이트하면 다시 맡는다.",
                 r.min
             ),
         ),
         None => (
             "system.operator.outdatedUnknown",
             format!(
-                "⬆️ 기기 「{name}」의 오퍼레이터가 판을 알리지 않아 새 턴을 맡지 못한다(최소 판 {}) — 그 기기에서 앱을 업데이트하면 다시 맡는다.",
+                "⬆️ 기기 「{name}」의 하크룸이 버전을 알리지 않아 새 턴을 맡지 못한다(최소 버전 {}) — 그 기기에서 앱을 업데이트하면 다시 맡는다.",
                 r.min
             ),
         ),
@@ -208,7 +208,7 @@ mod tests {
         let (body, meta) = notice_line("op", "작업실 맥", &refused(Some("0.5.100")));
         assert_eq!(
             body,
-            "⬆️ 기기 「작업실 맥」의 오퍼레이터(0.5.100)가 이 서버의 최소 판(0.5.290)보다 낮아 새 턴을 맡지 못한다 — 그 기기에서 앱을 업데이트하면 다시 맡는다."
+            "⬆️ 기기 「작업실 맥」의 하크룸(0.5.100)이 이 서버의 최소 버전(0.5.290)보다 낮아 새 턴을 맡지 못한다 — 그 기기에서 앱을 업데이트하면 다시 맡는다."
         );
         assert_eq!(meta["i18n"]["key"], "system.operator.outdated");
         assert_eq!(meta["i18n"]["args"]["operatorName"], "작업실 맥");
@@ -222,7 +222,7 @@ mod tests {
     fn unknown_version_uses_its_own_key() {
         for v in [None, Some("  ")] {
             let (body, meta) = notice_line("op", "mac", &refused(v));
-            assert!(body.contains("판을 알리지 않아"));
+            assert!(body.contains("버전을 알리지 않아"));
             assert_eq!(meta["i18n"]["key"], "system.operator.outdatedUnknown");
             assert!(meta["i18n"]["args"].get("version").is_none());
         }

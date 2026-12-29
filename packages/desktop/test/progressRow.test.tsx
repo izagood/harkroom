@@ -184,6 +184,15 @@ describe('ProgressRow — 상태 한 줄', () => {
     expect(screen.getByText('테스트를 돌린다')).toBeTruthy();
   });
 
+  it('지운 에이전트는 이름줄과 터미널 설명 모두 난수 이름을 보이지 않는다', () => {
+    const { accounts } = useAppStore.getState();
+    useAppStore.getState().set({ accounts: { ...accounts, [FORGE]: { ...accounts[FORGE]!, handle: 'deleted-6e73a89f', deleted: true } } });
+    const { container } = render(<ProgressRow messages={[prog('p1', 'a')]} />);
+    expect(screen.getByText('지운 에이전트')).toBeTruthy();
+    expect(screen.getByText('터미널 보기').title).toContain('지운 에이전트의 터미널을 연다');
+    expect(container.innerHTML).not.toContain('deleted-');
+  });
+
   it('한 줄뿐이면 펼치기를 그리지 않는다 — 접힌 것이 없다', () => {
     render(<ProgressRow messages={[prog('p1', '혼자')]} />);
     expect(screen.queryByTestId('progress-expand')).toBeNull();
@@ -352,5 +361,29 @@ describe('ProgressRow — 도는 경과는 1분마다 다시 그린다(#1188 후
     expect(rows()[2]).not.toContain('4분');
     unmount();
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('끝줄이 이미 「일하는 중」을 말할 때', () => {
+  it('펼칠 기록이 없으면 줄째 빠지고, 있으면 상태 없이 기록만 남는다', () => {
+    const { container, unmount } = render(<ProgressRow messages={[prog('p1', 'a')]} saidBelow />);
+    expect(container.textContent).toBe('');
+    unmount();
+    render(<ProgressRow messages={[prog('p1', 'a'), prog('p2', 'b')]} saidBelow />);
+    expect(screen.getByTestId('progress-row').textContent).not.toContain('일하는 중');
+    expect(screen.getByTestId('progress-expand').textContent).toBe('진행 기록 2줄 펼치기');
+    fireEvent.click(screen.getByTestId('progress-expand'));
+    expect(screen.getByTestId('progress-detail').textContent).toContain('b');
+  });
+
+  it('펼친 띠 안에서는 되풀이할 말이 없어도 이름을 남긴다', () => {
+    render(<ProgressRow messages={[prog('p1', 'a')]} saidBelow keepLine />);
+    expect(screen.getByTestId('progress-row').textContent).not.toContain('일하는 중');
+    expect(screen.getByTestId('progress-row').textContent).not.toBe('');
+  });
+
+  it('끝난 진행은 그대로 과거로 적는다', () => {
+    render(<ProgressRow messages={[prog('p1', 'a')]} endedAt={new Date().toISOString()} saidBelow />);
+    expect(screen.getByTestId('progress-row').textContent).toContain('forge');
   });
 });

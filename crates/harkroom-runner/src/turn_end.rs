@@ -6,8 +6,9 @@
 //! 읽는 일은 부르는 쪽(턴 루프)이 돌려받은 [`EndAction`]·[`StallVerdict`] 대로 한다.
 //! 정본은 `await` 뒤에 끝 조건을 다시 보지만, 여기서는 읽은 값을 받아 한 번에 판정하므로 그 재확인이 같은 자리에 있다.
 
+use crate::harness_errors::HarnessApiError;
 use crate::harness_records::HarnessTurnError;
-use crate::turn_notice::quoted_line;
+use crate::turn_notice::error_line;
 
 /// 가린 뒤 남는 것이 없는 API 오류 줄 자리(정본 `'(오류 줄은 가려졌다)'`).
 pub const MASKED_API_ERROR: &str = "(오류 줄은 가려졌다)";
@@ -65,7 +66,9 @@ pub struct EndState {
     /// 하네스가 낸 API 오류 줄 원문(정본 `end.apiError`). **판정(한도·자격증명)용이고 글에 그대로 싣지 않는다** —
     /// 통지는 [`EndState::api_error_notice`] 를 거친다.
     pub api_error: Option<String>,
-    /// 하네스가 자기 기록에 남긴 API 오류 — 이미 [`quoted_line`] 을 거친 값(정본 `end.recordedApiError`). 실패 글로만 쓴다.
+    /// 같은 오류의 계정 거절 코드(`harness_errors::CREDENTIAL_CODES`) — 판정용.
+    pub api_credential_code: Option<&'static str>,
+    /// 하네스가 자기 기록에 남긴 API 오류 — 이미 [`error_line`] 을 거친 값(정본 `end.recordedApiError`). 실패 글로만 쓴다.
     pub recorded_api_error: Option<String>,
     /// 하네스가 자기 기록에 구조값으로 남긴 이 턴의 오류(C1a) — 한도·로그인 판정 재료. 문장은 [`Self::recorded_api_error`] 에
     /// 가려서 따로 든다.
@@ -112,6 +115,7 @@ impl std::fmt::Debug for EndState {
             .field("silence_deferred", &self.silence_deferred)
             .field("reclaimed", &self.reclaimed)
             .field("api_error", &len(&self.api_error))
+            .field("api_credential_code", &self.api_credential_code)
             .field("recorded_api_error", &len(&self.recorded_api_error))
             .field("harness_turn_error", &self.harness_turn_error)
             .field("stalled", &self.stalled)
@@ -181,7 +185,7 @@ impl EndState {
         if self.exited || self.spoke {
             return None;
         }
-        let line = quoted_line(Some(recorded), pat, secrets);
+        let line = error_line(recorded, pat, secrets);
         self.recorded_api_error = Some(if line.is_empty() {
             MASKED_API_ERROR.to_owned()
         } else {
@@ -201,7 +205,7 @@ impl EndState {
         if self.exited || self.spoke {
             return None;
         }
-        let line = quoted_line(Some(&err.message), pat, secrets);
+        let line = error_line(&err.message, pat, secrets);
         self.recorded_api_error = Some(if line.is_empty() {
             MASKED_API_ERROR.to_owned()
         } else {
@@ -212,22 +216,24 @@ impl EndState {
     }
 
     /// 정본 `probeApiError` 의 오류 줄 갈래 — 원문은 판정용으로만 쥐고 회수한다. `Some(true)` 면 SIGTERM.
-    pub fn on_api_error(&mut self, text: &str) -> Option<bool> {
+    pub fn on_api_error(&mut self, err: impl Into<HarnessApiError>) -> Option<bool> {
         if self.exited || self.spoke {
             return None;
         }
-        self.api_error = Some(text.to_owned());
+        let err = err.into();
+        self.api_error = Some(err.text);
+        self.api_credential_code = err.credential_code;
         Some(self.reclaim())
     }
 
-    /// 실패 통지에 싣는 API 오류 한 줄 — 기록 갈래(이미 가림)가 먼저, 아니면 오류 줄 원문을 [`quoted_line`] 으로 가린다
+    /// 실패 통지에 싣는 API 오류 한 줄 — 기록 갈래(이미 가림)가 먼저, 아니면 오류 줄 원문을 [`error_line`] 으로 가린다
     /// (security #1971 낮음: 정본은 `apiError` 원문을 그대로 실었다). 가린 뒤 남는 것이 없으면 자리표시 문구.
     pub fn api_error_notice(&self, pat: &str, secrets: &[String]) -> Option<String> {
         if let Some(r) = &self.recorded_api_error {
             return Some(r.clone());
         }
         let raw = self.api_error.as_deref()?;
-        let line = quoted_line(Some(raw), pat, secrets);
+        let line = error_line(raw, pat, secrets);
         Some(if line.is_empty() {
             MASKED_API_ERROR.to_owned()
         } else {

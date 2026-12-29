@@ -184,6 +184,8 @@ fn main() {
     }
     // 지난 러너가 남긴 lane 턴 파일을 기동 때 걷는다(정본 `main.ts` 655 `sweepLaneTurnDir`).
     harkroom_runner::provider_lane::sweep_lane_turn_dir(std::path::Path::new(&config.state_dir));
+    // 턴 도중 죽은 러너가 남긴 턴 MCP 설정(다리 열쇠·서버 MCP 토큰)을 지운다.
+    harkroom_runner::turn_server_mcp::sweep_on_start(std::path::Path::new(&config.state_dir));
     // 옛 lane 대체 길이 남긴 `lane-mcp.json`(그때의 러너 링크 secret)을 지운다(정본 `sweepLaneMcpConfig`, L3c-3c).
     harkroom_runner::provider_lane::sweep_lane_mcp_config(std::path::Path::new(&config.state_dir));
     // 중계 세션 장부(정본 `relay.ts` 세션 절반)를 링크 고리 셋에 꽂는다 — 빠지면 `interactive.open`·`replay.request`·
@@ -581,9 +583,14 @@ fn main() {
         // 터미널·중계 세션이 열려 있으면 물러나지 않는다(사람이 보고 있다).
         // 둘 다 비었으면 그 자리에서 새 터미널 턴 받기를 닫는다 — 물러나기로 정한 뒤에 열린 턴이 곧바로 회수되지 않게.
         // 이 물음은 물러남 판정의 맨 끝에서만 불린다(빈 폴·빈 스케줄러를 본 뒤) — 닫았으면 반드시 물러난다.
+        // 백그라운드 회차는 그 앞에서 본다: 일감을 아직 안 물었으면 한 번 묻고, 도는 회차는 끝난 뒤에 물러난다.
         let (busy_relay, busy_maker) = (Arc::clone(&relay), Arc::clone(&maker));
+        let busy_bg = bg.clone();
         poll.with_one_job(Box::new(move || {
-            !busy_relay.is_empty() || !busy_maker.close_interactive_if_idle()
+            !busy_relay.is_empty()
+                || !harkroom_runner::bg_wire::may_leave(busy_bg.as_deref(), || {
+                    busy_maker.close_interactive_if_idle()
+                })
         }))
     } else {
         poll

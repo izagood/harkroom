@@ -4,6 +4,7 @@ import { useActiveStore } from '../state/communities';
 import { useWindowTerminal } from '../state/windowView';
 import { useT } from '../i18n/useT';
 import { useLocalLane } from '../lib/localLanes';
+import { shownHandle } from '../lib/accountNames';
 
 /**
  * 진행 중인 에이전트 터미널로 들어가는 진입점(#141 Phase 2, 스펙 §5 "소유자").
@@ -54,7 +55,7 @@ export function TerminalChip({ account, message, variant = 'chip' }: {
           aria-disabled="true"
           aria-describedby={reasonId}
           data-testid="terminal-chip-lane-blocked"
-          className="cursor-not-allowed rounded-row bg-surface-raised px-1.5 py-0.5 text-meta text-fg-subtle opacity-60"
+          className="shrink-0 cursor-not-allowed whitespace-nowrap rounded-row bg-surface-raised px-1.5 py-0.5 text-meta text-fg-subtle opacity-60"
           title={t('agents.lane.terminalBlocked')}
           onClick={(e) => e.preventDefault()}
         >
@@ -80,8 +81,8 @@ export function TerminalChip({ account, message, variant = 'chip' }: {
         ? 'rounded-row bg-accent px-2 py-0.5 text-meta font-medium text-fg-on-strong hover:bg-accent-hover'
         : variant === 'secondary'
           ? 'rounded-row border border-border bg-surface px-1.5 py-0.5 text-meta text-fg hover:bg-surface-hover'
-          : 'rounded-row bg-surface-raised px-1.5 py-0.5 text-meta text-fg hover:bg-surface-hover'}
-      title={t('terminal.chip.open', { handle: account.handle })}
+          : 'shrink-0 whitespace-nowrap rounded-row bg-surface-raised px-1.5 py-0.5 text-meta text-fg hover:bg-surface-hover'}
+      title={t('terminal.chip.open', { handle: shownHandle(account, t) })}
     >
       {t(variant === 'primary' ? 'gate.terminal.open' : 'terminal.chip.label')}
     </button>

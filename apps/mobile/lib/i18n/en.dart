@@ -435,11 +435,35 @@ class StringsEn implements Strings {
   @override
   String get permWeekScopeAnyone => 'The 7-day approval works no matter who asked';
   @override
+  String get permPlaceHead => 'The 7-day approval works in this folder only';
+  @override
+  String get permPlaceRepo => 'Repository';
+  @override
+  String get permPlacePath => 'Folder';
+  @override
+  String get permPlaceTop => 'Top folder of the repository';
+  @override
+  String get permPlaceRepoUnknown => 'Unknown';
+  @override
+  String get permPlaceBranchHead => 'Works on other branches too';
+  @override
+  String get permPlaceBranchWhy => 'it also runs without a card on other people’s branches checked out in this repository';
+  @override
+  String get permPlaceCodeHead => 'Works on downloaded code too';
+  @override
+  String get permPlaceCodeWhy => 'other people’s code placed in this folder also runs without a card';
+  @override
+  String get permUntilThisRun => 'until this run ends, 1 hour at most';
+  @override
+  String get permUntilWeek => '7 days from when you allow it';
+  @override
   String get permNoWeekHead => 'No 7-day option';
   @override
   String permWeekScopeAsker(String name) => 'The 7-day approval only works for tasks $name asked for';
   @override
   String permNoWeekWhy(String code) => switch (code) {
+        'place_unknown' => 'the folder it runs in couldn’t be confirmed',
+        'moves_folder' => 'this command can use files from another folder',
         'asker_unknown' => 'it isn’t known who asked for this task',
         'piped' => 'this line joins several commands',
         'not_listed' => 'this command can download new code after you approve',
@@ -858,6 +882,10 @@ class StringsEn implements Strings {
   String get mentionUnknown => '@unknown';
 
   @override
+  String get threadModelHarnessDefault => 'the AI tool\'s default model';
+  @override
+  String get threadModelSettingsModel => 'the model in settings';
+  @override
   String get systemAccountUnknown => 'unknown';
   @override
   String get systemAuthor => 'Harkroom';
@@ -888,15 +916,75 @@ class StringsEn implements Strings {
   @override
   String get agentsRunning => 'Working now';
   @override
+  String agentsRunningCount(int agents, int turns) => 'Agents: $agents · Tasks: $turns';
+  @override
+  String tabAgentsWorking(int count) => 'Agents — $count working';
+  @override
+  String get tabAgentsUnknown => 'Agents — number working unknown';
+  @override
   String get agentsWaiting => 'Scheduled';
   @override
   String get agentsAll => 'All agents';
   @override
-  String get agentsNoneRunning => 'No agent is working right now.';
+  String get agentsNoneRunning => 'No agents are working right now.';
+  @override
+  String get agentsRunningUnknown => "Couldn't check which agents are working right now.";
   @override
   String get agentsLoadFailed => "Couldn't load what agents are doing.";
   @override
   String get agentsMine => 'Mine';
+  @override
+  String get elsewhereWorking => 'Working in another thread';
+  @override
+  String get elsewhereBlocked => 'Blocked:';
+  @override
+  String get elsewhereHidden => 'There is unfinished work in a channel you can’t see';
+  @override
+  String elsewhereOpenAria(String name) => 'Open the work thread for $name';
+  @override
+  String elsewhereMore(String n) => 'Show $n more';
+  @override
+  String get elsewhereLess => 'Show less';
+  @override
+  String get elsewhereStuck => 'Work in another thread is blocked';
+  @override
+  String get elsewhereWaiting => 'Waiting on work in another thread';
+  @override
+  String get elsewhereWaitAgent => 'Idle, with assigned work left';
+  @override
+  String get elsewhereWaitChecks => 'Waiting for CI';
+  @override
+  String get elsewhereWaitChecksFailed => 'CI failed, waiting for a fix';
+  @override
+  String get elsewhereWaitQueue => 'Waiting in the merge queue';
+  @override
+  String get elsewhereWaitMerge => 'Waiting to be merged';
+  @override
+  String get elsewhereWaitDeploy => 'Merged, waiting for the server update';
+  @override
+  String get elsewhereWaitDeployUnknown => 'Merged, checking the server update';
+  @override
+  String get elsewhereWaitRelease => 'Merged, waiting for a new version';
+  @override
+  String get elsewhereWaitReleaseUnknown => 'Merged, checking for a new version';
+  @override
+  String get elsewhereBlockSilent => 'the agent has stopped';
+  @override
+  String get elsewhereBlockFailed => 'the agent’s work failed';
+  @override
+  String get elsewhereBlockQuota => 'the agent reached its usage limit';
+  @override
+  String get elsewhereBlockChecks => 'CI failed';
+  @override
+  String get elsewhereBlockConflict => 'conflicts with main';
+  @override
+  String get elsewhereBlockQueue => 'removed from the merge queue';
+  @override
+  String get elsewhereBlockReview => 'review asked for changes';
+  @override
+  String get elsewhereBlockMerge => 'merge was refused';
+  @override
+  String get elsewhereBlockUnknown => 'checking why';
   @override
   String get requestedTag => 'You asked';
   @override
@@ -1709,6 +1797,63 @@ class StringsEn implements Strings {
   @override
   String get wakeLoopLast => 'last';
   @override
+  String stuckHead(String span) => '⏳ The requested task has been blocked for $span';
+  @override
+  String stuckHeadAgain(String span) => '⏳ The requested task is still blocked ($span)';
+  @override
+  String stuckHeadEnded(String span) => 'This was asked because the task had been blocked for $span';
+  @override
+  String stuckWhere(String where) => 'Blocked by: $where';
+  @override
+  String get stuckHidden => 'Details are left out because some people in this channel may not have access to the work channel.';
+  @override
+  String get stuckQuota => 'If you pick "Find another way", the agent that would look for it can only start after its usage limit resets.';
+  @override
+  String stuckQuotaUntil(String at) => 'If you pick "Find another way", the agent that would look for it can only start after its usage limit resets around $at.';
+  @override
+  String get stuckWait => 'Keep waiting';
+  @override
+  String get stuckWaitHint => 'Asks again if it is still blocked in 1 hour';
+  @override
+  String get stuckDetour => 'Find another way';
+  @override
+  String get stuckDetourHint => 'Wakes the agent to look for a different approach. Asks again if nothing changes in 30 minutes';
+  @override
+  String get stuckStop => 'Stop';
+  @override
+  String get stuckStopHint => 'Closes this task and ends any work in progress';
+  @override
+  String get stuckThread => 'Open the work thread';
+  @override
+  String get stuckEndedResolved => '✓ No longer blocked';
+  @override
+  String get stuckEndedOver => 'Closed — the task ended';
+  @override
+  String get stuckResolvedLine => '✓ No longer blocked';
+  @override
+  String stuckStage(String stage, String? why) => switch ((stage, why)) {
+        ('checks', _) => 'pull request checks failed',
+        ('conflict', _) => 'conflict with main',
+        ('queue', _) => 'dropped from the merge queue',
+        ('review', _) => 'blocked in review',
+        ('merge', _) => 'merge refused',
+        (_, 'failed') => 'the agent reported it could not finish',
+        (_, 'quota') => 'the agent hit its usage limit',
+        _ => 'the agent stopped without a word',
+      };
+  @override
+  String stuckSpan(int minutes) {
+    String unit(int n, String u) => '$n $u${n == 1 ? '' : 's'}';
+    if (minutes < 60) return unit(minutes, 'minute');
+    final hours = minutes ~/ 60;
+    final (big, rest) = hours < 24
+        ? (unit(hours, 'hour'), minutes % 60 == 0 ? '' : unit(minutes % 60, 'minute'))
+        : (unit(hours ~/ 24, 'day'), hours % 24 == 0 ? '' : unit(hours % 24, 'hour'));
+    return '$big $rest'.trimRight();
+  }
+  @override
+  String askPickedBy(String name) => '$name picks';
+  @override
   String get loopStallHead => '⏸ Objective checks paused';
   @override
   String loopStallBody(String handle, int idle, int round, int max) =>
@@ -2307,8 +2452,8 @@ class StringsEn implements Strings {
         'system.sharedInstructions.receiveOff': '{actorId} turned off shared instructions for your agents ({agents}) · secret grants suspended: {suspended} · you can turn shared instructions back on in the desktop app: Settings › Agents › Shared instructions',
         'system.credFailover.quota': '{agentId}: “{from}” hit its usage limit → this turn runs on “{to}”',
         'system.credFailover.keyCap': '{agentId}: “{from}” hit its key budget cap → this turn runs on “{to}”',
-        'system.credRoute.prefMiss': '{agentId}: runs on “{to}” · {harness} instead of the preference ({pref}) — because {why}',
-        'system.credRoute.prefBack': '{agentId}: back on the preferred “{to}” · {harness}',
+        'system.credRoute.prefMiss': '{agentId}: runs on “{to}” instead of the preference ({pref}) — because {why}',
+        'system.credRoute.prefBack': '{agentId}: back on the preferred “{to}”',
         'system.credRoute.tierDown': '{agentId}: runs on Tier {toTier} · “{to}” instead of Tier {fromTier} — every Tier {fromTier} line {why}',
         'system.credRoute.tierUp': '{agentId}: back on Tier {toTier} · “{to}”',
         'system.skill.proposed': 'Skill proposed: {slug} — waiting for approval.',
@@ -2339,21 +2484,25 @@ class StringsEn implements Strings {
         'system.chatApproval.decided': '⚠️ Not approved: that card is already decided.',
         'system.chatApproval.expired': '⚠️ Not approved: that card has expired.',
         'system.chatApproval.onceOnCard': '⚠️ Not approved: decide this merge card in its thread or with its link.',
+        'system.chatApproval.readOnly': '⚠️ Not approved: the card has no option to allow only part of it, so nothing was decided. To allow exactly what the card says, pick on the card or write "approve" again.',
         'system.chatApproval.mergeNoMandate': '⚠️ Not approved: no mandate can be started on this thread, so a merge is not approved for 7 days. Use "once" on the merge refusal card, or approve with the card link from a thread you started.',
         'system.chatApproval.failed': '⚠️ Not approved: it could not be decided. Try again on the card.',
         'system.runner.blockedByTurn': '{agentId}\'s previous turn is still running in this thread — {agentId} will read the message above when that turn ends. To stop it now, press Stop in the running-turn list or in that turn\'s terminal window.',
         'system.runner.fenced': 'Another run of {agentId} took over this thread and folded this turn — its hold on the thread expired while it was disconnected from the server. The run that took over continues the rest.',
-        'system.runner.controlled': '{handle} is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control in the Agents tab.',
-        'system.runner.controlledByOwner': 'The owner is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control in the Agents tab.',
+        'system.runner.controlled': '{handle} is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control on the Agents screen.',
+        'system.runner.controlledByOwner': 'The owner is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control on the Agents screen.',
       };
 
   @override
+  String get credRoutePrefUnnamed => 'the chosen model';
+
+  @override
   Map<String, String> get credRouteWhy => const {
-        'miss.not_listed': 'the preferred credential is no longer listed',
+        'miss.not_listed': 'the preferred connection is no longer listed',
         'miss.no_harness': 'the preferred AI tool is not available',
-        'miss.limited': 'the preferred credential is out of quota or logged out',
+        'miss.limited': 'the preferred connection is out of quota or logged out',
         'miss.not_here': "it can't be used on this device",
-        'miss.busy': 'the preferred credential is busy',
+        'miss.busy': 'the preferred connection is busy',
         'reason.quota': 'is out of quota or logged out',
         'reason.key_cap': 'hit its key budget cap',
       };
@@ -2426,6 +2575,9 @@ class StringsEn implements Strings {
 
   @override
   String get cardTextSend => 'Send';
+
+  @override
+  String get cardReply => 'Write a reply';
 
   @override
   String get cardPressFailed => 'Could not send. Try again.';
@@ -2526,6 +2678,8 @@ class StringsEn implements Strings {
   @override
   String ownerAskOwnerTitleApi(String agent) => '$agent wants to call an external API with your connection';
 
+  @override
+  String ownerAskCaption(String owner) => 'Opens a permission · owner $owner only';
   @override
   String ownerAskWaiting(String owner) => 'Waiting for the owner $owner to decide';
 

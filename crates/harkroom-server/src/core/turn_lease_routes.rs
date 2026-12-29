@@ -151,6 +151,22 @@ pub fn no_claim_body(refused: &super::claim_basis::Refused) -> Value {
     v
 }
 
+/// `not_invoked` 답의 칸 — 부름은 있으나 너무 오래돼 임대를 주지 않는다. 러너 `rest.rs` 가 같은 글자로 읽는다. 코드·상태는 그대로라
+/// 옛 러너는 이 칸을 버리고 지금처럼 돈다.
+pub const CALL_TOO_OLD_FIELD: &str = "callTooOld";
+
+/// `not_invoked` 답의 몸(순수) — 나이 때문일 때만 칸을 더한다.
+pub fn not_invoked_body(too_old: bool) -> Value {
+    let mut v = json!({ "error": {
+        "code": "not_invoked",
+        "message": "this agent was not recently invoked by that message",
+    } });
+    if too_old {
+        v[CALL_TOO_OLD_FIELD] = json!(true);
+    }
+    v
+}
+
 /// 단계 기다림의 오류 코드 — 러너 `rest.rs` 가 같은 글자로 읽는다.
 pub const TIER_WAIT_CODE: &str = "credential_tier_wait";
 
@@ -310,11 +326,11 @@ pub async fn issue(
             *r.status_mut() = StatusCode::CONFLICT;
             r
         }
-        Issue::NotInvoked => json_err(
-            StatusCode::FORBIDDEN,
-            "not_invoked",
-            "this agent was not recently invoked by that message",
-        ),
+        Issue::NotInvoked | Issue::CallTooOld => {
+            let mut r = ok_json(&not_invoked_body(issued == Issue::CallTooOld));
+            *r.status_mut() = StatusCode::FORBIDDEN;
+            r
+        }
         Issue::Ok(i) => {
             // V10d 측정 — 다른 기기에게 넘겨 준 임대.
             if let Some(r) = i.reissue.as_ref().filter(|r| r.via == "device_handover") {
@@ -448,6 +464,39 @@ pub async fn issue(
     }
 }
 
+/// `POST /agent/model-rejects` 본문 — (causeMessageId, rejected). 틀리면 None.
+fn parse_model_reject(v: &Value) -> Option<(String, bool)> {
+    let o = v.as_object()?;
+    let cause = o.get("causeMessageId")?.as_str().filter(|s| is_uuid(s))?;
+    Some((cause.to_string(), o.get("rejected")?.as_bool()?))
+}
+
+/// `POST /agent/model-rejects` `{causeMessageId, rejected}` → `{count}` — 그 부름에서 「모델이 없거나 쓸 수 없다」가 이어진 횟수.
+/// `rejected: false` 는 다른 까닭으로 끝나 이어짐이 끊긴 것이다(0 으로). 러너가 다시 뜨거나 다른 기기가 이어받아도 세던 수를 잇는다.
+/// 오래된 부름은 임대 없이도 돌므로 임대를 요구하지 않는다 — 고치는 것은 자기 계정의 열린 깨움 행의 이 칸뿐이다.
+pub async fn model_rejects(
+    State(st): State<Arc<LeaseState>>,
+    RequireAccount(me, auth): RequireAccount,
+    req: Request,
+) -> Response {
+    let (agent_id, _) = match via_operator(&me, &auth) {
+        Ok(w) => w,
+        Err(r) => return r,
+    };
+    let (parts, body) = req.into_parts();
+    let (_, v) = match read_body(&parts.headers, body).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let Some((cause, rejected)) = v.as_ref().and_then(parse_model_reject) else {
+        return bad_request("body: invalid");
+    };
+    match lease::note_model_reject(&st.write, &agent_id, &cause, rejected).await {
+        Ok(count) => no_store(ok_json(&json!({ "count": count }))),
+        Err(e) => internal(e),
+    }
+}
+
 /// `/end`·`/renew` 공통 — 거르기와 (lease id, token, 작업 폴더가 달라졌는가). 셋째 칸(N2)은 끝내기만 읽는다 — 없거나 참·거짓이
 /// 아니면 `None`(모름)이고 거절하지 않는다(옛 오퍼레이터는 싣지 않는다).
 #[allow(clippy::result_large_err)] // 거절이 곧 axum 응답이다(CI clippy).
@@ -544,6 +593,7 @@ pub fn routes(
         .post("/agent/turn-leases", issue)
         .post("/agent/turn-leases/{id}/end", end)
         .post("/agent/turn-leases/{id}/renew", renew)
+        .post("/agent/model-rejects", model_rejects)
         .map(|r| {
             r.route_layer(axum::middleware::from_fn_with_state(
                 auth,
@@ -600,6 +650,33 @@ mod tests {
     }
 
     use super::*;
+
+    /// 나이 때문에 막힌 부름만 칸을 싣는다 — 코드·글은 어느 쪽도 옛 모양 그대로다.
+    #[test]
+    fn not_invoked_marks_only_calls_that_are_too_old() {
+        let plain = not_invoked_body(false);
+        assert_eq!(plain["error"]["code"], "not_invoked");
+        assert!(plain.get(CALL_TOO_OLD_FIELD).is_none());
+        let old = not_invoked_body(true);
+        assert_eq!(old["error"], plain["error"]);
+        assert_eq!(old[CALL_TOO_OLD_FIELD], true);
+    }
+
+    #[test]
+    fn model_reject_body_needs_a_uuid_and_a_bool() {
+        assert_eq!(
+            parse_model_reject(&json!({ "causeMessageId": U, "rejected": true })),
+            Some((U.into(), true))
+        );
+        for bad in [
+            json!({}),
+            json!({ "causeMessageId": U }),
+            json!({ "causeMessageId": "x", "rejected": true }),
+            json!({ "causeMessageId": U, "rejected": "true" }),
+        ] {
+            assert!(parse_model_reject(&bad).is_none(), "{bad}");
+        }
+    }
 
     /// C3 — 잡은 줄 거절은 러너가 아는 `lease_used` 로 나간다. 다른 기기가 쥔 경우에만 「물러나 기다림」 칸이 붙는다.
     #[test]

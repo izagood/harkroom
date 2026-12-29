@@ -316,6 +316,9 @@ fn supersede_refusal(
     if truthy(meta.get("permissionRequest")) || truthy(meta.get("chainBackstop")) {
         return Some("supersedes_permission_card");
     }
+    if meta.get(crate::core::stuck_card::META_KEY).is_some() {
+        return Some("supersedes_stuck_card");
+    }
     let old_root = root.as_deref().unwrap_or(old);
     if ch != channel || thread.is_none_or(|t| t != old_root) {
         return Some("supersedes_other_thread");
@@ -344,6 +347,9 @@ fn supersede_message(code: &str) -> &'static str {
         }
         "supersedes_permission_card" => {
             "a permission-request card ends only by the owner approving or denying it"
+        }
+        "supersedes_stuck_card" => {
+            "the server raised this card for a blocked task — only the person it is addressed to can answer or close it"
         }
         _ => "that card is already answered, declined, or replaced",
     }
@@ -812,10 +818,12 @@ fn full_mirror_render(
     if let Some(c) = chip {
         m.insert("mandate".into(), c);
     }
-    // 시킨 사람과 7일 칸은 원본을 볼 수 있는 거울에만 — 7일 단추만 있고 경고가 없는 거울이 서지 않게 함께 옮긴다.
+    // 시킨 사람과 7일 칸, 7일이 통하는 위치나 7일이 없는 까닭은 원본을 볼 수 있는 거울에만 — 7일 단추만 있고 경고가 없는 거울이 서지 않게 함께 옮긴다.
     for k in [
         crate::core::grant_key::ASKER_KEY,
         crate::core::approval_line::META_KEY,
+        crate::core::grant_place::META_KEY,
+        crate::core::grant_place::NO_WEEK_KEY,
     ] {
         if let Some(v) = pr.get(k) {
             m.insert(k.into(), v.clone());
@@ -857,6 +865,7 @@ pub const OPEN_CARD_SQL: &str = "select id::text from message
         and meta->'ask'->'to'->>'kind' = 'human'
         and meta->'ask'->>'mirrorOf' is null
         and not (meta ? 'permissionRequest') and not (meta ? 'chainBackstop') and not (meta ? 'mergeDenial')
+        and not (meta ? 'stuckCard')
       order by seq";
 
 /// [`OPEN_CARD_SQL`] 이 읽는 칸 — 읽기 풀의 기존 `message` SELECT 뿐이다(새 GRANT 없음).
@@ -1546,6 +1555,7 @@ pub const SUPERSEDE_ASK_SQL: &str = "update message
         and meta->'ask'->>'answeredWith' is null
         and (meta->'ask'->>'closedAt' is null or meta->'ask'->>'closedReason' in ('replied', 'held'))
         and not (meta ? 'permissionRequest')
+        and not (meta ? 'stuckCard')
       returning id::text";
 
 /// TS `supersedeAsk` — 옛 카드를 닫고, `message.updated` 를 알리고, 거울을 따라 닫는다(`syncAskMirrors`, [`crate::core::ask_sync`]).
@@ -1624,6 +1634,29 @@ mod tests {
         let n = neutral_mirror_render(C, &meta, Some("bot")).unwrap();
         assert_eq!(n.mirror, json!({ "rootId": C, "neutral": true }));
         assert!(!n.body.contains(C) || n.body.matches(C).count() == 1);
+    }
+
+    #[test]
+    fn place_and_no_week_go_only_to_mirrors_that_see_the_root() {
+        let place = json!({ "repo": "acme/app", "path": "sub" });
+        for (kind, target, key, value) in [
+            ("tool", "Bash(make a)", "place", place.clone()),
+            ("command", "make a", "place", place),
+            ("tool", "Bash(make a)", "noWeek", json!("place_unknown")),
+        ] {
+            let mut meta = json!({
+                "permissionRequest": { "kind": kind, "target": target, "reason": "r", "line": { "cap": "x" } },
+                "ask": { "options": [{ "id": "a", "label": "A" }] }
+            });
+            let plain = full_mirror_render(C, &meta, None, None, None).unwrap();
+            assert_eq!(plain.mirror.get(key), None);
+            meta["permissionRequest"][key] = value.clone();
+            let full = full_mirror_render(C, &meta, None, None, None).unwrap();
+            assert_eq!(full.mirror[key], value, "{kind}");
+            assert_eq!(full.body, plain.body);
+            let n = neutral_mirror_render(C, &meta, None).unwrap();
+            assert_eq!(n.mirror, json!({ "rootId": C, "neutral": true }));
+        }
     }
 
     #[test]
@@ -2073,6 +2106,7 @@ mod tests {
             "'{ask,repliedBy}', to_jsonb(coalesce(meta->'ask'->>'closedBy', ''))",
             "meta->'ask'->>'closedReason' in ('replied', 'held')",
             "not (meta ? 'permissionRequest')",
+            "not (meta ? 'stuckCard')",
         ] {
             assert!(SUPERSEDE_ASK_SQL.contains(frag), "{frag}");
         }
@@ -2113,6 +2147,12 @@ mod tests {
         assert_eq!(
             r(row(perm, me, None), Some(D)),
             Some("supersedes_permission_card")
+        );
+        let mut stuck = card(json!({}));
+        stuck["stuckCard"] = json!({ "id": "c" });
+        assert_eq!(
+            r(row(stuck, me, None), Some(D)),
+            Some("supersedes_stuck_card")
         );
         assert_eq!(
             r(row(card(json!({})), me, None), None),

@@ -310,7 +310,7 @@ impl ProbeRecords for AttemptRecords {
     fn recorded_api_error(&mut self) -> Option<String> {
         self.view().recorded_api_error()
     }
-    fn api_error(&mut self) -> Option<String> {
+    fn api_error(&mut self) -> Option<crate::harness_errors::HarnessApiError> {
         self.view().api_error()
     }
     fn harness_turn_error(&mut self) -> Option<HarnessTurnError> {

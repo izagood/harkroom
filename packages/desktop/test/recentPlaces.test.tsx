@@ -116,6 +116,35 @@ describe('빈칸의 찾기 창', () => {
     expect(openMessage).toHaveBeenCalledWith('q1', undefined);
   });
 
+  it('제목을 달아 둔 스레드는 첫 글 대신 그 제목으로 선다', async () => {
+    recentPlacesStorage.push(SCOPE, { c: 'c2', t: 'm-titled' });
+    setup({ message: vi.fn(async () => ({ ...msg('m-titled', 'c2', 7, '첫 글', 'u1'), threadTitle: { agent: '달아 둔 제목', manual: null } })) as never });
+    open();
+    const row = await screen.findByTestId('search-recent-m-titled');
+    expect(row.textContent).toContain('달아 둔 제목');
+    expect(row.textContent).not.toContain('첫 글');
+  });
+
+  it('다른 스레드에 일이 남은 스레드는 「끝남」이라 하지 않는다 — 못 읽으면 서버가 적은 상태 그대로다', async () => {
+    const done = { ...msg('m-done', 'c2', 7, '첫 글', 'u1'), statusReaction: { status: 'done', emoji: '✅', accountId: 'u2', reason: null, updatedAt: '' } };
+    for (const [answer, word] of [
+      [async () => ({ threads: { 'm-done': 'stuck' } }), '막힘'],
+      [async () => ({ threads: { 'm-done': 'waiting' } }), '기다림'],
+      [async () => ({ threads: { other: 'stuck' } }), '끝남'],
+      [async () => { throw Object.assign(new Error('x'), { status: 404 }); }, '끝남'],
+    ] as const) {
+      recentPlacesStorage.push(SCOPE, { c: 'c1' });
+      recentPlacesStorage.push(SCOPE, { c: 'c2', t: 'm-done' });
+      const channelElsewhere = vi.fn(answer);
+      setup({ message: vi.fn(async () => done) as never, channelElsewhere: channelElsewhere as never });
+      open();
+      await waitFor(() => expect(screen.getByTestId('search-recent-m-done').textContent).toContain(`· ${word}`));
+      // 스레드가 있는 채널만, 열 때 한 번 묻는다.
+      expect(channelElsewhere.mock.calls).toEqual([['c2']]);
+      cleanup();
+    }
+  });
+
   it('간 스레드의 첫 글이 고쳐지면 새 제목으로, 지워지면 줄이 빠진다', async () => {
     recentPlacesStorage.push(SCOPE, { c: 'c2', t: 'm-live' });
     const { controller } = setup({ message: vi.fn(async () => msg('m-live', 'c2', 7, '옛 제목', 'u1')) as never });

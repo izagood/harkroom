@@ -25,6 +25,7 @@ import 'mention_button.dart';
 import 'message_feed.dart';
 import 'message_list_screen.dart';
 import 'message_tile.dart';
+import 'elsewhere_work_lines.dart';
 import 'requested_turns.dart';
 import 'search_screen.dart';
 import 'thread_plan_sheet.dart';
@@ -768,6 +769,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
               ],
               ),
             ),
+            // 쓰는 동안에는 걷는다 — 키보드 위에 남은 자리는 대화의 것이다.
+            Offstage(offstage: keyboardOpen, child: ElsewhereWorkLines(rootId: widget.rootId)),
             RequestedTurns(rootId: widget.rootId),
             // **스레드의 작성칸은 자기 키를 쓴다** — 채널에서 고른 사진이 답글에
             // 딸려 가지 않게.

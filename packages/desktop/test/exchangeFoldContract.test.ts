@@ -77,6 +77,10 @@ const CASES: Case[] = [
   { name: '답한 선택은 접히고 결론이 된다', messages: [F('m1'), C('m2', '고를까', { meta: ask({ kind: 'human' }, { answeredWith: 'b', answeredBy: HUMAN }) }), F('m3')] },
   { name: '닫힌 선택도 접힌다', messages: [F('m1'), C('m2', '고를까', { meta: ask({ kind: 'human' }, { closedAt: '2026-10-13T00:00:00.000Z' }) }), F('m3')] },
   { name: '에이전트에게 간 선택은 접힌다', messages: [F('m1'), C('m2', '고를까', { meta: ask({ kind: 'account', accountId: FORGE }) }), F('m3')] },
+  { name: '요청한 사람 계정 앞 막힘 카드는 접지 않는다', messages: [F('m1'), C('m2'), F('m3', '막혔다', { meta: { ...ask({ kind: 'account', accountId: HUMAN }), stuckCard: {
+    stage: 'checks', minutes: 31 } } }), C('m4'), F('m5')] },
+  { name: '칸 표지가 있어도 막힘 카드는 띠에 접히지 않는다', messages: [F('m1', '일', { lane: 'work' }), F('m2', '막혔다', { lane: 'human', meta: { ...ask({ kind: 'account', accountId: HUMAN }), stuckCard: {
+    stage: 'checks', minutes: 31 } } }), F('m3', '일', { lane: 'work' })] },
   { name: '선택지 하나짜리 ask 는 선택이 아니다', messages: [F('m1'), C('m2', '이거', { meta: ask({ kind: 'human' }, {}, 1) }), F('m3')] },
   { name: '수신자를 못 읽는 ask 는 선택이 아니다', messages: [F('m1'), C('m2', '이거', { meta: ask({ kind: 'team' }) }), F('m3')] },
   { name: '보고가 결론이 된다', messages: [F('m1'), C('m2', '끝', { meta: report(['테스트\n  통과', '둘째']) }), F('m3')] },

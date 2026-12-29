@@ -180,6 +180,7 @@ async fn post(
         author_id: author,
         message_id: &message_id,
         stamp: &Stamp::unknown(WakeOrigin::HumanPost),
+        told: &[],
     };
     fan_out_calls(&mut *conn, &post, &r, &mut HashSet::new()).await?;
     Ok(message_id)

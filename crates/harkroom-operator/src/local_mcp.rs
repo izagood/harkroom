@@ -552,11 +552,29 @@ impl LocalMcp {
     /// `root` 는 커뮤니티 뿌리(TS `appDataDir`).
     pub fn new(root: &str, claude_config_path: Option<PathBuf>) -> Self {
         let dir = Path::new(root).join("operator");
+        let registry_path = dir.join("mcp-servers.json");
+        // 지금 정의의 clientId — 클라이언트를 갈아탄 뒤 옛 토큰을 1분 refresh·거절 보고로 돌리지 않는다(security F2).
+        let (reg, claude) = (registry_path.clone(), claude_config_path.clone());
+        let current_client = move |name: &str| {
+            let (defs, unread) =
+                crate::mcp_config::read_local_mcp_definitions(&reg, claude.as_deref());
+            match defs.get(name) {
+                Some(d) => Ok(str_field(d.get("oauth"), "clientId")
+                    .filter(|c| !c.is_empty())
+                    .map(str::to_string)),
+                // 못 읽은 파일에 있을 수 있다 — 「정의가 없다」고 하지 않는다.
+                None if unread.is_some() => Err(crate::mcp_oauth::DefsUnread),
+                None => Ok(None),
+            }
+        };
         LocalMcp {
-            registry_path: dir.join("mcp-servers.json"),
+            registry_path,
             claude_config_path,
             oauth_store_path: dir.join("secrets").join("mcp-oauth.json"),
-            oauth: Arc::new(McpOAuth::new(dir.join("secrets").join("mcp-oauth.json"))),
+            oauth: Arc::new(
+                McpOAuth::new(dir.join("secrets").join("mcp-oauth.json"))
+                    .with_client_id_lookup(Box::new(current_client)),
+            ),
         }
     }
 

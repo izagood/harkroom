@@ -10,8 +10,9 @@
 //!   [`super::mandate_stamp::stamp_root`]. 받은 사람마다 `inbox.updated`, 응답 헤더에 받은 사람 수·id(TS 와 같은 순서).
 //! - **답글**(C1c-3a): 트랜잭션 첫 줄에서 머리가 이 채널의 최상위 글인지(아니면 400 `bad_thread`), seq 락 뒤에서 이 스레드가
 //!   아직 TS 몫인지([`TS_THREAD_SQL`] — 카드 답으로 읽힐 글이면 되돌리고 TS 로) 본다. 맡으면 머리·
-//!   `alsoInChannel` 을 넣고, 부름 뒤 머리의 위임을 잇고([`super::mandate_stamp::stamp_reply`]), 머리 주인에게 호출 게이트를 지난
-//!   `thread_reply` 를 넣는다(TS 와 같이 위임 판정 **뒤**).
+//!   `alsoInChannel` 을 넣고, 머리 주인에게 호출 게이트를 지난
+//!   `thread_reply` 를 넣는다. 깨움을 다 넣은 뒤 스레드의 위임을 잇거나 세운다
+//!   ([`super::mandate_stamp::stamp_reply`]).
 //! - **깨움 선점**(C1c-3b): 그 뒤 이 스레드의 남의 열린 깨움을 접거나(이 글이 부른 계정) 지금 깨운다([`super::wake_preempt`]).
 //!   신호(`inbox.updated`·`thread.reportWakes.changed`·대기 줄 `message.updated`)는 TS 처럼 `message.created` 앞에 outbox 로.
 //! - **에이전트 글**(C1c-4a): PAT·오퍼레이터로 선 에이전트의 REST 글도 맡는다(원인·턴 id 가 없는 판). 회신권 「결과 한 번」 락
@@ -416,6 +417,9 @@ pub(crate) struct Origin<'a> {
     /// 의무 고르기에만 쓰는 원인(s362) — 러너가 스스로 올리는 `message.fail` 은 원인 헤더 없이 `mentionId` 만 싣는다. 헤더가 없을 때
     /// 그 글이 닫힌 의무의 위임 글인지 보는 데만 쓰고([`cause_blocks_only`] — 닫기를 **막는** 쪽으로만), 사슬 고리·principal 에는 쓰지 않는다.
     pub(crate) duty_cause: Option<&'a str>,
+    /// 러너가 스스로 올린 실패 글이 가리킨, 실패한 턴의 원인 글 — 원인 헤더도 턴 표지도 없는 `message.fail` 만 싣는다. 스레드 머리 주인을
+    /// `thread_reply` 로 깨울 때 그 자신의 일을 찾는 데만 쓴다([`super::wake_origin::failed_turn`]). 부름·DM 의 도장에는 쓰지 않는다.
+    pub(crate) failed_turn: Option<&'a str>,
     /// 자기 조각(F1a, `agent.call` 의 `to` 가 나 하나) — 게이트를 지난 위임. 있으면 같은 tx 에서
     /// 의무를 만든다([`delegate_write`]). 위임 스위치 값이 없으면 v0 이다.
     pub(crate) delegation: Option<delegate_write::Plan<'a>>,
@@ -426,6 +430,9 @@ pub(crate) struct Origin<'a> {
     /// C2 — 「도구가 만든 호출」 표지. 서버가 `to` 인자로 머리 멘션을 지은 글(`agent.call`)에만 켠다 — 글자 멘션 깨움을 걷어도
     /// 이 글의 부름은 그대로 닿는다([`super::text_mention_wake`]). 라우트 입력·본문에서는 켜지 않는다.
     pub(crate) tool_call: bool,
+    /// 알리는 부름(`agent.call` 의 `expect: "none"`)의 `to` 가 handle·id 로 **바로 가리킨** 에이전트. 팀으로 펼친 팀원과 본문에 글자로 적은
+    /// 이름은 넣지 않는다. 불린 쪽 자신의 일로 이을지 재는 데만 쓴다([`super::wake_origin::told`]). 다른 글은 비어 있다.
+    pub(crate) told: &'a [String],
     /// TS `kind: 'system'`(S5.4 CH4b-2) — 서버가 사실을 남기는 줄(멤버 넣기·빼기). 라우트 입력에서는 켜지 않는다. TS `postMessage` 와 같이
     /// `kind` 칸이 `system` 이고 `meta`(`i18n` 포함)를 그대로 싣는다. 결과로는 센다(`countsAsReply`). 위임 키(`stampHumanMandate` 는
     /// `kind === 'user'` 만)와 암묵 위임(`kind !== 'system'`)은 하지 않는다. 스레드 안(머리 아래)에도 쓴다(S5.4 TM2) — 머리·DM 갈래
@@ -724,6 +731,43 @@ pub(crate) fn iso_ms(ms: i64) -> String {
     )
 }
 
+/// 같은 작성자·같은 스레드의 결과 글끼리 줄을 세우는 잠금. 트랜잭션에서 다른 줄을 잠그기 전에 잡는다.
+/// 멈춘 턴의 정리([`super::turn_settle`])도 같은 잠금을 먼저 잡아, 쓰는 중인 부름이 끝난 뒤에 닫을 것을 고른다.
+pub(crate) async fn lock_results(
+    conn: &mut sqlx::PgConnection,
+    author: &str,
+    thread_root: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("select pg_advisory_xact_lock($1, hashtext($2))")
+        .bind(sql().reply_lock_class)
+        .bind(format!("{author}:{thread_root}").to_ascii_lowercase())
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// `author` 가 이 스레드에서 담당인 열린 위임들을 결과 글이 닫을 때와 같은 문장으로 잠근다 — 잠금은 그 트랜잭션이 끝날 때까지 남는다. 못 잠그면
+/// `false` 이고, 저장점까지만 되돌아가 부르는 쪽의 글은 남는다.
+pub(crate) async fn hold_open_duties(
+    conn: &mut sqlx::PgConnection,
+    author: &str,
+    thread_root: &str,
+) -> bool {
+    use sqlx::Connection;
+    let held = async {
+        let mut sp = conn.begin().await?;
+        sqlx::query(sql().close_open.as_str())
+            .bind(author)
+            .bind(thread_root)
+            .execute(&mut *sp)
+            .await?;
+        sp.commit().await
+    };
+    held.await
+        .inspect_err(|e| eprintln!("open duties: not held ({})", crate::db_trace::kind(e)))
+        .is_ok()
+}
+
 /// 글 하나를 올린다. 사슬 상한·백스톱 카드(TS `raiseChainBackstop`)는 없다(O1) — [`post_tx`] 를 그대로 부른다.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn post_in_tx(
@@ -797,11 +841,7 @@ pub(crate) async fn post_tx(
     let mut reply_lock = None;
     if let (true, true, Some(r)) = (author_is_agent, is_result, root) {
         let span = reply_lock.insert(LockSpan::ask(db_trace::LOCK_REPLY));
-        sqlx::query("select pg_advisory_xact_lock($1, hashtext($2))")
-            .bind(s.reply_lock_class)
-            .bind(format!("{author}:{r}"))
-            .execute(&mut *tx)
-            .await?;
+        lock_results(&mut tx, author, r).await?;
         span.got();
     }
     // 위임 v2 는 언제나 켬(옛 스위치 `HARKROOM_DELEGATION_V2` 는 걷었다).
@@ -985,6 +1025,17 @@ pub(crate) async fn post_tx(
     // F1c-pw2 부모 위임 — 이 턴의 원인 한 단계로 정한다(같은 스레드만). 칸(232)이 없는 DB 에서는 비운다.
     let makes_duty =
         origin.delegation.is_some() || (origin.call_obligation.is_some() && call_open.is_some());
+    if author_is_agent
+        && makes_duty
+        && super::turn_stopped::stopped(&mut tx, author, origin.chain_cause).await?
+    {
+        tx.rollback().await?;
+        return Ok(Outcome::Rejected(Rejection {
+            status: 409,
+            code: super::turn_stopped::CODE.into(),
+            message: super::turn_stopped::MESSAGE.into(),
+        }));
+    }
     let call_parent: Option<String> = match root {
         Some(r) if author_is_agent && makes_duty => {
             let got = super::call_parent::decide(&mut tx, author, origin.chain_cause, r).await?;
@@ -1188,6 +1239,19 @@ pub(crate) async fn post_tx(
         WakeOrigin::PlanAuto => super::wake_origin::plan_auto(&mut tx, root, author).await,
         _ => Stamp::unknown(wake_origin),
     };
+    // 알리는 부름 — 이미 일을 주고받는 사이면 불린 쪽 자신의 일로 깨운다. 위임의 부모로 쓰는 값([`turn_work`])은 부른 턴의 것 그대로다.
+    let told = match root {
+        Some(r) => {
+            let agents: Vec<&str> = origin
+                .told
+                .iter()
+                .filter(|a| calls.called_ids.contains(a))
+                .map(String::as_str)
+                .collect();
+            super::wake_origin::told(&mut tx, &stamp, author, &agents, r).await
+        }
+        None => vec![],
+    };
     mention_fanout::fan_out_calls(
         &mut tx,
         &Post {
@@ -1195,21 +1259,16 @@ pub(crate) async fn post_tx(
             author_id: author,
             message_id: &id,
             stamp: &stamp,
+            told: &told,
         },
         &calls,
         &mut notified_set,
     )
     .await?;
-    // 위임은 부름만 본다 — TS 는 `thread_reply` 를 넣기 **앞에서** 판정한다.
-    let called = notified_in_order(&mut tx, &id, &notified_set, false).await?;
-    // 에이전트 글의 위임 키·principal 은 위 INSERT 가 이미 실었다. 아래는 사람·세션 글만이다.
-    // TS `stampHumanMandate` 는 `kind === 'user'` 인 사람 글만 — 시스템 줄은 위임 키를 만들지도 잇지도 않는다.
-    let mandate = match (author_is_agent || origin.system, root) {
-        (true, _) => None,
-        (false, None) => mandate_stamp::stamp_root(&mut tx, &id, author, channel, &called).await?,
-        (false, Some(r)) => {
-            mandate_stamp::stamp_reply(&mut tx, &id, author, channel, r, &called).await?
-        }
+    // 남의 에이전트로 서는 새 머리 위임은 부름만 본다 — 머리 주인·DM 상대를 넣기 **앞에서** 읽어 둔다.
+    let called = match root {
+        None => notified_in_order(&mut tx, &id, &notified_set, false).await?,
+        Some(_) => vec![],
     };
     // TS `openReplyGrants` — 실제로 inbox 가 간 상대에게만. 최상위 글이면 그 글이 머리다. 작성자가 게이트에 걸리는 에이전트가
     // 아니면(사람·community) 문장이 아무것도 넣지 않는다.
@@ -1271,6 +1330,7 @@ pub(crate) async fn post_tx(
                 ask_to,
                 &mut notified_set,
                 &stamp,
+                origin.failed_turn,
             )
             .await?
         }
@@ -1629,6 +1689,7 @@ pub(crate) async fn post_tx(
                     author,
                     &plan,
                     turn_work,
+                    origin.chain_cause,
                 )
                 .await?,
             )
@@ -1657,7 +1718,15 @@ pub(crate) async fn post_tx(
                 };
                 Some(
                     delegate_write::create(
-                        &mut tx, on, &id, channel, root, author, &plan, turn_work,
+                        &mut tx,
+                        on,
+                        &id,
+                        channel,
+                        root,
+                        author,
+                        &plan,
+                        turn_work,
+                        origin.chain_cause,
                     )
                     .await?,
                 )
@@ -1691,6 +1760,19 @@ pub(crate) async fn post_tx(
             row = r;
         }
     }
+    // 에이전트 글의 위임 키·principal 은 위 INSERT 가 이미 실었다. 아래는 사람 글만이다 — 이 글의 깨움을 다 넣은 뒤라, 부르지 않고 깨운
+    // 자기 에이전트(머리 주인·DM 상대)도 보인다. 시스템 줄은 위임 키를 만들지도 잇지도 않는다.
+    let mandate = match (author_is_agent || origin.system, root) {
+        (true, _) => None,
+        (false, None) => {
+            mandate_stamp::stamp_root(&mut tx, &id, author, channel, &called, origin.human_session)
+                .await?
+        }
+        (false, Some(r)) => {
+            mandate_stamp::stamp_reply(&mut tx, &id, author, channel, r, origin.human_session)
+                .await?
+        }
+    };
     // 권한용 일(281, 적기만) — 사람이 세션으로 쓴 글이면 깨움마다 새 뿌리 일, 에이전트가 세운 카드면 그 턴의 일.
     if origin.human_session && !author_is_agent {
         super::wake_origin::open_roots(&mut tx, &id, author).await;
@@ -1767,6 +1849,17 @@ pub(crate) async fn post_tx(
         ask_reply_close::close_by_reply(&mut tx, r, channel, seq, author, &id, body).await?;
     }
     tx.commit().await?;
+    for t in told
+        .iter()
+        .filter(|t| notified_set.iter().any(|n| n == t.agent()))
+    {
+        super::measure::record(super::wake_origin::told_event(
+            t,
+            channel,
+            root.unwrap_or(&id),
+            &id,
+        ));
+    }
     // 두 잠금은 커밋에서 풀린다 — 쥔 시간을 여기서 끝낸다.
     drop((channel_lock, reply_lock));
     // D1 그림자 — 위임마다 하위 작업 행. 같은 tx 에서 서지 않았을 때만 커밋 뒤에 부른다(작업 행의 FK 가 글·위임 행을 본다).
@@ -1889,6 +1982,7 @@ async fn thread_reply(
     ask_to: Option<&str>,
     notified: &mut HashSet<String>,
     stamp: &Stamp,
+    failed_turn: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
     let row: Option<(Option<String>, bool)> = sqlx::query_as(sql().root_author.as_str())
         .bind(root)
@@ -1934,7 +2028,12 @@ async fn thread_reply(
             return Ok(deleted);
         }
     }
-    let stamp = stamp.back_to(conn, &owner, author, root).await;
+    let stamp = match failed_turn {
+        Some(cause) if stamp.origin() == WakeOrigin::AgentCall => {
+            super::wake_origin::failed_turn(conn, &owner, author, root, message_id, cause).await
+        }
+        _ => stamp.back_to(conn, &owner, author, root).await,
+    };
     mention_fanout::insert_inbox_many(
         conn,
         &[owner],

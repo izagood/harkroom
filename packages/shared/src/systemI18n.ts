@@ -140,6 +140,7 @@ export const SYSTEM_I18N_ARGS = Object.freeze({
   'system.chatApproval.decided': [],
   'system.chatApproval.expired': [],
   'system.chatApproval.onceOnCard': [],
+  'system.chatApproval.readOnly': [],
   'system.chatApproval.mergeNoMandate': [],
   'system.chatApproval.failed': [],
   // 러너 알림 줄(2026-11-02, `server/src/services/runnerNotices.ts`). agentId 는 그 줄을 남긴 에이전트 — 시스템 줄은

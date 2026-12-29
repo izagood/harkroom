@@ -193,6 +193,22 @@ fn merge_denial_and_blocked() {
     assert_eq!(count(&b, "ScopeList"), 1);
 }
 
+/// 저장소와 위치가 적힌 카드와 그 거울은 앱의 카드가 그린다.
+#[test]
+fn cards_with_a_place_are_drawn_by_the_app() {
+    for key in ["permissionRequest", "permissionMirror"] {
+        let mut meta = perm_meta("r");
+        let mut rec = meta["permissionRequest"].take();
+        rec["kind"] = json!("tool");
+        rec["target"] = json!("Bash(make a)");
+        meta.as_object_mut().unwrap().remove("permissionRequest");
+        meta[key] = rec;
+        assert!(project_card_ui(&meta, Some(ORIGIN_SERVER_GRANT)).is_some());
+        meta[key]["place"] = json!({ "repo": "o/n", "path": "." });
+        assert!(project_card_ui(&meta, Some(ORIGIN_SERVER_GRANT)).is_none());
+    }
+}
+
 #[test]
 fn huge_reason_gives_null() {
     assert!(project_card_ui(&perm_meta(&"x".repeat(2001)), Some(ORIGIN_SERVER_GRANT)).is_none());

@@ -1,3 +1,4 @@
+import { timeZoneName } from './timeZoneName';
 import type { AutomationMessageMeta, AutomationTrigger } from '@harkroom/shared';
 import type { MessageKey, Translate } from '../i18n';
 
@@ -36,6 +37,7 @@ const GITHUB_CHANGE: Record<string, MessageKey> = {
  */
 export function describeTrigger(trigger: AutomationTrigger, locale: string, t: Translate, hereTz?: string): string {
   if (trigger.kind === 'webhook') return t('automations.trigger.webhook');
+  if (trigger.kind === 'failure') return t('automations.trigger.failure', { count: trigger.channelIds.length });
   if (trigger.kind === 'github') {
     const branch = trigger.branch ? ` · ${trigger.branch}` : '';
     const paths = trigger.paths?.length ? ` · ${trigger.paths.join(', ')}` : '';
@@ -44,7 +46,7 @@ export function describeTrigger(trigger: AutomationTrigger, locale: string, t: T
     const eventKey = GITHUB_EVENT[trigger.event];
     return t('automations.trigger.github', { repo: trigger.repo, event: eventKey ? t(eventKey) : trigger.event, rest: `${branch}${paths}${change}` });
   }
-  const tail = trigger.tz === hereTz ? trigger.time : `${trigger.time} (${trigger.tz})`;
+  const tail = trigger.tz === hereTz ? trigger.time : `${trigger.time} (${timeZoneName(trigger.tz, t)})`;
   if (trigger.freq === 'daily') return t('automations.trigger.daily', { at: tail });
   if (trigger.freq === 'weekly') {
     const days = trigger.weekdays.map((d) => weekdayName(d, locale)).join(', ');
@@ -66,6 +68,8 @@ export function insertableVars(kind: AutomationTrigger['kind'], event: string): 
     { name: 'lastWeek.end', label: 'automations.vars.lastWeekEnd' },
   ];
   if (kind === 'schedule') return dates;
+  // 원인·횟수·링크는 서버가 본문 아래에 붙인다 — 넣을 값이 없다.
+  if (kind === 'failure') return [];
   const grouped: { name: string; label: MessageKey }[] = [
     { name: 'events', label: 'automations.vars.events' },
     { name: 'events.count', label: 'automations.vars.count' },
@@ -79,6 +83,17 @@ export function insertableVars(kind: AutomationTrigger['kind'], event: string): 
         ? [{ name: 'release.tag', label: 'automations.vars.releaseTag' }, { name: 'release.url', label: 'automations.vars.releaseUrl' }, { name: 'author', label: 'automations.vars.author' }]
         : [{ name: 'workflow.name', label: 'automations.vars.workflowName' }, { name: 'workflow.conclusion', label: 'automations.vars.workflowResult' }];
   return [...dates, ...own, ...grouped];
+}
+
+/** 본문 맨 앞에서 부르는 이름(`@` 없이). 없으면 빈 글자. */
+export function leadingHandle(body: string): string {
+  return /^\s*@([\w.-]+)(?=\s|$)/.exec(body)?.[1] ?? '';
+}
+
+/** 본문 맨 앞의 부름을 `handle` 로 바꾼다. 없으면 앞에 붙인다. */
+export function withLeadingHandle(body: string, handle: string): string {
+  const rest = leadingHandle(body) ? body.replace(/^\s*@[\w.-]+\s*/, '') : body.trimStart();
+  return `@${handle} ${rest}`;
 }
 
 /** 이 기기의 tz. 만들기 폼의 기본값이다. */
@@ -143,6 +158,7 @@ export function runTriggerText(kind: string, t: Translate): string {
   if (kind === 'schedule') return t('automations.runTrigger.schedule');
   if (kind === 'github') return t('automations.runTrigger.github');
   if (kind === 'webhook') return t('automations.runTrigger.webhook');
+  if (kind === 'failure') return t('automations.runTrigger.failure');
   return kind;
 }
 

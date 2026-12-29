@@ -1,6 +1,7 @@
 import type { AccountView } from '@harkroom/shared';
 import type { Translate } from '../i18n';
 import type { SectionId } from '../components/settings/sections';
+import { shownHandle } from './accountNames';
 import { canSeeAgentConfig } from './agentConfigGate';
 
 /**
@@ -44,7 +45,7 @@ export interface AccountOpen {
  */
 export function accountOpen(
   // 이름 쪽 필드만 읽는다 — `lib/accountNames` 의 투영도 그대로 받도록.
-  account: Pick<AccountView, 'id' | 'handle' | 'kind' | 'ownerAccountId'> | undefined,
+  account: Pick<AccountView, 'id' | 'handle' | 'kind' | 'ownerAccountId' | 'deleted'> | undefined,
   viewer: Viewer,
   { onOpenProfile, onOpenSettings }: AccountOpeners,
   // 번역기를 **맨 뒤에 필수로** 받는다 — 기본값을 주면 부르는 화면이 안 넘겨도 컴파일이
@@ -69,13 +70,13 @@ export function accountOpen(
   if (canSeeAgentConfig(account, viewer) && onOpenSettings) {
     return {
       run: () => onOpenSettings('agents', account.id),
-      label: t('accountOpen.agentConfig', { handle: account.handle }),
+      label: t('accountOpen.agentConfig', { handle: shownHandle(account, t) }),
     };
   }
   if (onOpenProfile) {
     return {
       run: () => onOpenProfile(account.id),
-      label: t('accountOpen.profile', { handle: account.handle }),
+      label: t('accountOpen.profile', { handle: shownHandle(account, t) }),
     };
   }
   return null;

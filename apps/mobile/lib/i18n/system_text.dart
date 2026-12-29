@@ -113,6 +113,7 @@ const Map<String, List<String>> systemI18nArgs = {
   'system.chatApproval.decided': [],
   'system.chatApproval.expired': [],
   'system.chatApproval.onceOnCard': [],
+  'system.chatApproval.readOnly': [],
   'system.chatApproval.mergeNoMandate': [],
   'system.chatApproval.failed': [],
   'system.runner.blockedByTurn': ['agentId'],
@@ -162,9 +163,29 @@ String? systemText(MessageRow message, Map<String, AccountView> accounts, String
     if (extra == null) return null;
     out.addAll(extra);
   }
+  if (key.startsWith('system.threadModel.set')) {
+    final value = _threadModelValue(message, t);
+    if (value != null) out['value'] = value;
+  }
   // **한 번에** 바꾼다(security F1). 인자를 하나씩 차례로 바꾸면 앞에서 끼운 값 안의 `{뒤 인자}` 가
   // 뒤 차례에서 또 풀린다 — 에이전트가 보고한 path 에 `{granterId}` 를 넣어 남의 이름을 줄 중간에 지어낼 수 있다.
   return template.replaceAllMapped(_placeholder, (m) => out[m[1]] ?? m[0]!);
+}
+
+/// 스레드 모델 줄의 값 — 모델을 비우면 서버가 `value` 에 한국어 이름을 넣는다. 그때만 `meta.threadAgentModel` 로 앱 언어의
+/// 값을 다시 짓는다. 모델이 있거나 표지가 없거나 모양이 틀리면 `null`(서버 값 그대로). 원본은 데스크톱 `threadModelValue`.
+String? _threadModelValue(MessageRow message, Strings t) {
+  final m = message.meta['threadAgentModel'];
+  if (m is! Map || !m.containsKey('model') || (m['model'] != null && m['model'] != '')) return null;
+  bool given(Object? v) => v != null && v != '';
+  final harness = _routeText(m['harness']);
+  final effort = _routeText(m['effort']);
+  if ((given(m['harness']) && harness == null) || (given(m['effort']) && effort == null)) return null;
+  return [
+    ?harness,
+    harness != null ? t.threadModelHarnessDefault : t.threadModelSettingsModel,
+    ?effort,
+  ].join(' · ');
 }
 
 final RegExp _stallStepId = RegExp(r'^s[1-9][0-9]{0,3}$');
@@ -237,8 +258,8 @@ String? loopStallText(MessageRow message, Map<String, AccountView> accounts, Str
 
 /// 자격 길 줄 문장이 meta.credRoute 에서 더 받는 자리표시자(키 표의 agentId 밖). 데스크톱 `CRED_ROUTE_META_ARGS` 와 같다.
 const Map<String, List<String>> credRouteMetaArgs = {
-  'system.credRoute.prefMiss': ['pref', 'to', 'harness', 'why'],
-  'system.credRoute.prefBack': ['to', 'harness'],
+  'system.credRoute.prefMiss': ['pref', 'to', 'why'],
+  'system.credRoute.prefBack': ['to'],
   'system.credRoute.tierDown': ['fromTier', 'toTier', 'to', 'why'],
   'system.credRoute.tierUp': ['toTier', 'to'],
 };
@@ -280,22 +301,19 @@ Map<String, String>? credRouteArgs(MessageRow m, Strings t) {
   if (toName == null) return null;
   switch (route) {
     case 'pref_miss':
-      final harness = _routeText(to?['harness']);
       final pref = r['pref'];
       final why = r['miss'] is String ? t.credRouteWhy['miss.${r['miss']}'] : null;
-      if (harness == null || pref is! Map || why == null) return null;
-      final parts = <String>[];
-      for (final v in [pref['name'], pref['harness']]) {
-        if (v == null) continue;
-        final one = _routeText(v);
-        if (one == null) return null;
-        parts.add(one);
-      }
-      if (parts.isEmpty) return null;
-      return {'pref': parts.join(' · '), 'to': toName, 'harness': harness, 'why': why};
+      if (pref is! Map || why == null) return null;
+      // 하네스 이름(`claude-code`)은 화면에 적지 않는다. 연결 없이 하네스만 있으면 모델을 고를 때 함께 저장된 것이다.
+      final prefHarness = _routeText(pref['harness']);
+      final prefName = pref['name'] != null
+          ? _routeText(pref['name'])
+          : (prefHarness == null ? null : t.credRoutePrefUnnamed);
+      if (prefName == null) return null;
+      // 연결은 그대로고 하네스만 바뀌었으면 「A 대신 A」가 된다 — 이때도 고른 모델로 부른다.
+      return {'pref': prefHarness != null && prefName == toName ? t.credRoutePrefUnnamed : prefName, 'to': toName, 'why': why};
     case 'pref_back':
-      final harness = _routeText(to?['harness']);
-      return harness == null ? null : {'to': toName, 'harness': harness};
+      return {'to': toName};
     case 'tier_down':
       final fromTier = _routeTier(r['fromTier']);
       final toTier = _routeTier(r['toTier']);
@@ -307,4 +325,22 @@ Map<String, String>? credRouteArgs(MessageRow m, Strings t) {
       return toTier == null ? null : {'toTier': toTier, 'to': toName};
   }
   return null;
+}
+
+/// 막힘 카드(`meta.stuckCard`)와 풀림 줄(`meta.stuckResolved`)의 본문을 앱 언어로 적는다. 서버 본문에는 깨어난 에이전트에게 하는 말이 들어 있다.
+/// 원본은 데스크톱 `lib/systemText.ts` 의 `stuckCardText` 다. 표지 모양이 틀리면 `null`(본문으로 물러난다). 글로만 그린다.
+String? stuckCardText(MessageRow message, Strings t, {DateTime? now}) {
+  if (message.meta.containsKey('stuckResolved')) return t.stuckResolvedLine;
+  final s = StuckCard.read(message.meta);
+  if (s == null) return null;
+  final span = t.stuckSpan(s.minutes);
+  final where = t.stuckStage(s.stage, s.why);
+  final until = s.quotaUntil;
+  return [
+    s.ended != null ? t.stuckHeadEnded(span) : s.again ? t.stuckHeadAgain(span) : t.stuckHead(span),
+    t.stuckWhere(s.repo == null ? where : '$where · ${s.repo!.replaceAll(_unsafe, ' ')}#${s.number}'),
+    if (s.hidden) t.stuckHidden,
+    // 서버가 닫은 카드에는 고를 것이 없다.
+    if (s.quota && s.ended == null) until == null ? t.stuckQuota : t.stuckQuotaUntil(planStallClock(until, now ?? DateTime.now())),
+  ].join('\n');
 }

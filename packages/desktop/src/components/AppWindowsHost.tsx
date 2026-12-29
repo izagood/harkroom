@@ -23,6 +23,7 @@ import { paneStorage } from '../lib/prefs';
 import { isFileDrag } from '../lib/fileDrag';
 import { openInThreadWindow, openMessageInWindow, openThreadFromWindow } from '../lib/windowLinks';
 import { openWindow } from '../lib/windowActions';
+import { shownHandle } from '../lib/accountNames';
 
 /**
  * 열린 새 창마다 **포털을 단다**(채널·스레드 새 창). 메인 창의 React 트리 안에 있으므로 스토어·
@@ -246,11 +247,12 @@ function PlanWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; chann
 
 /** 창 제목의 「어디」 — 「#채널」, DM 이면 상대 이름. */
 function useWindowWhere(channelId: string): string {
+  const t = useT();
   return useActiveStore((s) => {
     const channel = s.channels.find((c) => c.id === channelId);
     if (channel) return `#${channel.name}`;
     const dm = s.dms.find((d) => d.id === channelId);
-    if (dm) return dm.memberIds.filter((id) => id !== s.me?.id).map((id) => s.accounts[id]?.handle ?? '…').join(', ');
+    if (dm) return dm.memberIds.filter((id) => id !== s.me?.id).map((id) => shownHandle(s.accounts[id], t)).join(', ');
     return 'Harkroom';
   });
 }

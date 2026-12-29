@@ -55,11 +55,13 @@ fn key_cap_notice_does_not_send_people_to_settings() {
 
 #[test]
 fn provider_lane_splits_on_recallable_codes() {
-    let r = provider_lane_notice("no_lease");
-    assert!(r.starts_with("(이 멘션의 턴 임대가 없어"));
-    assert!(r.contains("잃었습니다. 설정은 고칠 것이 없습니다."));
-    assert!(r.ends_with("까닭: no_lease)"));
-    assert!(provider_lane_recallable("lease_invalid"));
+    let r = provider_lane_notice("lease_invalid");
+    assert!(r.starts_with("(이 멘션의 실행 허가를 쓸 수 없어"));
+    assert!(r.contains("않았습니다. 설정은 고칠 것이 없습니다."));
+    assert!(r.ends_with("까닭: lease_invalid)"));
+    for code in ["no_lease", "lease_invalid", "call_too_old"] {
+        assert!(provider_lane_recallable(code), "{code}");
+    }
     let n = provider_lane_notice("secret_missing");
     assert!(n.starts_with("(API 키 연결을 준비하지 못해"));
     assert!(n.contains("않습니다. 데스크톱의"));
@@ -75,6 +77,38 @@ fn thread_model_rejected_joins_value_and_folds_reason() {
     let d = thread_model_rejected_notice(None, Some(""), &"x".repeat(300));
     assert!(d.contains("모델 설정 모델 을"));
     assert!(d.ends_with(&format!("하네스: {})", "x".repeat(160))));
+}
+
+/// 보여 줄 오류 줄이 없으면 「하네스: …」를 붙이지 않는다. 가린 줄이 있으면 붙인다.
+#[test]
+fn model_notices_drop_the_harness_tail_without_a_line_to_show() {
+    for none in ["", " \n", crate::turn_end::MASKED_API_ERROR] {
+        assert_eq!(
+            model_rejected_notice(none),
+            "(설정된 모델을 찾을 수 없거나 쓸 권한이 없어 답하지 못했습니다 — 같은 오류가 3번 이어져 다시 시도를 멈췄습니다. \
+             에이전트 설정에서 모델과 연결(로그인·API 키)을 확인한 뒤 새로 불러 주세요.)"
+        );
+        assert!(
+            thread_model_rejected_notice(Some("opus"), None, none)
+                .ends_with("다른 모델을 골라 다시 불러 주세요.)")
+        );
+    }
+    assert!(model_rejected_notice("bad\n model").ends_with("불러 주세요. 하네스: bad model)"));
+}
+
+/// 사람이 읽는 실패 글은 화면과 같은 말(「실행 허가」)을 쓴다.
+#[test]
+fn lease_failures_say_run_permit() {
+    use crate::mention_settle::NoLeaseWhy;
+    for t in [
+        LEASE_LOST_NOTICE.to_string(),
+        provider_lane_notice("lease_invalid"),
+        no_lease_notice(NoLeaseWhy::CallTooOld),
+        no_lease_notice(NoLeaseWhy::Lost),
+        no_lease_notice(NoLeaseWhy::Unknown),
+    ] {
+        assert!(t.contains("실행 허가") && !t.contains("임대"), "{t}");
+    }
 }
 
 #[test]
@@ -221,5 +255,24 @@ fn workspace_protected_notice_points_to_folder_not_settings() {
         crate::provider_lane::ProviderLaneError::new("bad_value")
             .to_string()
             .contains("API 주소")
+    );
+}
+
+#[test]
+fn login_refused_says_it_stopped_and_names_each_account_by_order() {
+    let trail: Vec<AccountFailure> = ["x", "y"]
+        .iter()
+        .map(|n| AccountFailure {
+            account: Some((*n).into()),
+            kind: AccountFailureKind::Credential,
+            resets_at: None,
+        })
+        .collect();
+    let body = fail_body_text(&FailBody::LoginRefused {
+        reason: Some("까닭".into()),
+    });
+    assert_eq!(
+        with_account_trail(&body, &trail),
+        "(답하지 못하고 끝났습니다 — 다시 시도하지 않습니다. 원인: 까닭)\n계정별 이유:\n- 계정 1: 로그인이 풀림\n- 계정 2: 로그인이 풀림"
     );
 }

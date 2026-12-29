@@ -13,11 +13,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::late_records::{self, LateRecord};
 use crate::link::LinkClient;
+use crate::link_secrets::{LinkSecrets, labeled_needles};
 use crate::mention_deps::MentionHooks;
-use crate::mention_settle::LeaseState;
+use crate::mention_settle::{LeaseState, NoLeaseWhy};
 use crate::rest::TurnLease;
-use crate::secret_scrub::{scrub_needles, scrub_path};
+use crate::secret_scrub::{merge_needles, scrub_needles, scrub_path};
 use crate::turn_io::Timer;
 
 /// 스케줄러가 쥔 일.
@@ -66,6 +68,8 @@ pub enum Booked {
     Held,
     /// 서버가 주지 않았다(정본 `leaseId: null` → `'none'`) — 재시도마다 다시 묻지 않는다.
     Declined,
+    /// 부름이 너무 오래돼 서버가 주지 않았다 — [`Booked::Declined`] 와 같고 까닭만 안다.
+    TooOld,
 }
 
 /// 받은 임대의 수명 재료(정본 `secretLeases` 의 `beat`·`turnSecretsDir`).
@@ -88,6 +92,8 @@ struct Entry {
     beat: Option<Timer>,
     lease_id: Option<String>,
     transcripts: BTreeSet<PathBuf>,
+    /// 턴이 끝난 뒤에 찾은 기록(codex·opencode·kilo) — 같은 길이로 가린다.
+    late: BTreeSet<LateRecord>,
     /// X5c·H6 — 서버가 이 임대에 고른 하네스·모델·effort(`lease.harness`·`lease.model`·`lease.effort`). 옛 서버·off 면 없다.
     pick: LeasePick,
     /// N2 — 턴 시작에 뜬 작업 폴더 지문. 놓을 때 다시 떠 견준다.
@@ -153,6 +159,7 @@ impl LeaseBook {
                 beat,
                 lease_id: lease_id.map(str::to_string),
                 transcripts: BTreeSet::new(),
+                late: BTreeSet::new(),
                 pick: LeasePick::default(),
                 workdir: None,
             },
@@ -186,6 +193,12 @@ impl LeaseBook {
     pub fn note_transcript(&self, cause: &str, path: PathBuf) {
         if let Some(e) = self.map().get_mut(cause) {
             e.transcripts.insert(path);
+        }
+    }
+    /// 턴이 끝난 뒤에 찾은 기록을 적는다 — 놓을 때 한 번 더 가린다.
+    pub fn note_late_record(&self, cause: &str, r: LateRecord) {
+        if let Some(e) = self.map().get_mut(cause) {
+            e.late.insert(r);
         }
     }
     /// 그 멘션이 받은 임대 id — 받은 임대(`Held`)일 때만. 턴 토큰 줄의 꼬리표(F1c-5)이지 토큰이 아니다.
@@ -240,7 +253,7 @@ impl LeaseBook {
         self.scrub(&e);
         (true, changed)
     }
-    /// 정본 `scrub` — 임대 폴더의 값으로 바늘을 짓고 적어 둔 기록을 가린다. 실패는 로컬 로그(경로·건수만)이고 끝 알림을 막지 않는다.
+    /// 정본 `scrub` — 임대 폴더의 값과 러너 링크 비밀로 바늘을 짓고 적어 둔 기록을 가린다. 실패는 로컬 로그(경로·건수만)이고 끝 알림을 막지 않는다.
     fn scrub(&self, e: &Entry) {
         let (Some(root), Some(id)) = (
             self.life.as_ref().and_then(|l| l.secrets_dir.as_ref()),
@@ -248,15 +261,32 @@ impl LeaseBook {
         ) else {
             return;
         };
-        if e.transcripts.is_empty() || id.is_empty() || id.contains('/') || id.contains("..") {
+        if (e.transcripts.is_empty() && e.late.is_empty())
+            || id.is_empty()
+            || id.contains('/')
+            || id.contains("..")
+        {
             return;
         }
-        let needles = lease_needles(&root.join(id));
+        // 러너 링크 비밀도 여기서 한 번 더 — 시도 끝 가리기 뒤에 하네스가 늦게 쓴 줄까지 받는다.
+        let paths: Vec<PathBuf> = e.transcripts.iter().cloned().collect();
+        let needles = merge_needles([
+            lease_needles(&root.join(id)),
+            LinkSecrets::read("", Some(root)).needles(),
+            labeled_needles(&paths),
+        ]);
+        let late: Vec<LateRecord> = e.late.iter().cloned().collect();
+        late_records::scrub("임대 끝", &late, &needles);
         if needles.is_empty() {
             return;
         }
         // 파일이면 그 파일, 폴더(claude 곁 `<sessionId>/` — tool-results·subagents)면 그 아래 일반 파일 전부(정본 `scrubPath`).
-        for path in &e.transcripts {
+        // codex rollout 은 위에서 같은 길이로 가렸다 — 여기서 길이를 바꾸지 않는다.
+        for path in e
+            .transcripts
+            .iter()
+            .filter(|p| !e.late.contains(&LateRecord::File((*p).clone())))
+        {
             let t = scrub_path(
                 path,
                 &needles,
@@ -376,7 +406,7 @@ impl<O: LeaseHandoff, S: SchedulerHooks> MentionHooks for LinkHooks<'_, O, S> {
         self.cause = Some(cause.to_string());
         Some(match b {
             Booked::Held => LeaseState::Ready,
-            Booked::Declined => LeaseState::Declined,
+            Booked::Declined | Booked::TooOld => LeaseState::Declined,
         })
     }
     fn lease_issued(&mut self, cause: &str, lease: TurnLease) {
@@ -403,9 +433,21 @@ impl<O: LeaseHandoff, S: SchedulerHooks> MentionHooks for LinkHooks<'_, O, S> {
     fn prior_pick(&self, cause: &str) -> LeasePick {
         self.book.pick(cause)
     }
-    fn lease_declined(&mut self, cause: &str) {
-        self.book.put(cause, Booked::Declined, None);
+    fn lease_declined(&mut self, cause: &str, too_old: bool) {
+        let b = if too_old {
+            Booked::TooOld
+        } else {
+            Booked::Declined
+        };
+        self.book.put(cause, b, None);
         self.cause = Some(cause.to_string());
+    }
+    fn no_lease_why(&self, cause: &str) -> NoLeaseWhy {
+        match self.book.get(cause) {
+            Some(Booked::TooOld) => NoLeaseWhy::CallTooOld,
+            Some(Booked::Held) => NoLeaseWhy::Lost,
+            Some(Booked::Declined) | None => NoLeaseWhy::Unknown,
+        }
     }
     fn release_lease(&mut self) {
         self.end();

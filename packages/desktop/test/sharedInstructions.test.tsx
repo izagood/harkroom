@@ -87,17 +87,17 @@ describe('저장', () => {
     render(<SharedInstructionsSettings />);
     await type('첫 줄\n새 줄');
     press('바뀐 곳 보고 저장');
-    const dlg = await screen.findByRole('dialog', { name: '에이전트 2명에게 적용할까요?' });
+    const dlg = await screen.findByRole('dialog', { name: '에이전트 2명에게 적용할까?' });
     expect(c.previewSharedInstructions).toHaveBeenCalledWith(2, { body: '첫 줄\n새 줄' });
     expect(c.saveSharedInstructions).not.toHaveBeenCalled();
     const lines = [...within(dlg).getByTestId('shared-diff').querySelectorAll('li')].map((l) => l.textContent);
     expect(lines).toEqual(['− 삭제둘째 줄', '+ 추가새 줄']);
-    expect(within(dlg).getByTestId('shared-grants-suspended').textContent).toContain('비밀 사용 허락 2개가 멈춥니다.');
+    expect(within(dlg).getByTestId('shared-grants-suspended').textContent).toContain('비밀 사용 허락 2개가 멈춘다.');
     expect(within(dlg).getByTestId('shared-grants-suspended').textContent).toContain('reviewer');
     expect(within(dlg).getByTestId('shared-grants-kept').textContent).toContain('1개');
     press('2명에게 적용');
     await waitFor(() => expect(c.saveSharedInstructions).toHaveBeenCalledWith('첫 줄\n새 줄', 2, 'tok-1'));
-    expect((await screen.findByTestId('shared-saved')).textContent).toContain('저장했습니다 (3판).');
+    expect((await screen.findByTestId('shared-saved')).textContent).toContain('저장했다 (3판).');
     expect(screen.queryByTestId('shared-save-bar')).toBeNull();
   });
 
@@ -137,7 +137,7 @@ describe('저장', () => {
     render(<SharedInstructionsSettings />);
     const el = await type('가'.repeat(4003));
     expect((screen.getByRole('button', { name: '바뀐 곳 보고 저장' }) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText(/상한을 3자 넘었습니다/)).toBeTruthy();
+    expect(screen.getByText(/상한을 3자 넘었다/)).toBeTruthy();
     expect(el.value.length).toBe(4003);
   });
 
@@ -154,14 +154,14 @@ describe('저장', () => {
     await screen.findByRole('dialog');
     press('2명에게 적용');
     const note = await screen.findByTestId('shared-conflict');
-    expect(note.textContent).toContain('도윤 님이 3판을 저장했습니다.');
+    expect(note.textContent).toContain('도윤 님이 3판을 저장했다.');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(el.value).toBe('첫 줄\n내 줄');
     // 저장을 눌러도 견주는 창이 먼저다.
     press('바뀐 곳 보고 저장');
     const dlg = await screen.findByRole('dialog', { name: '3판과 내 글 비교' });
     expect(within(dlg).getByTestId('shared-diff').textContent).toBe('− 삭제남의 줄+ 추가내 줄');
-    expect(dlg.textContent).toContain('이어서 고치면 내 글이 남습니다. 3판에서 살릴 줄(「삭제」로 표시된 줄)은 직접 옮겨 적으세요.');
+    expect(dlg.textContent).toContain('이어서 고치면 내 글이 남는다. 3판에서 살릴 줄(「삭제」로 표시된 줄)은 직접 옮겨 적는다.');
     press('내 글로 이어서 고치기');
     expect(el.value).toBe('첫 줄\n내 줄');
     press('바뀐 곳 보고 저장');
@@ -194,7 +194,7 @@ describe('저장', () => {
     await type('새 글');
     const go = vi.fn();
     act(() => guardedLeave(go));
-    await screen.findByRole('dialog', { name: /떠날까요/ });
+    await screen.findByRole('dialog', { name: /떠날까/ });
     expect(go).not.toHaveBeenCalled();
     press('버리고 나가기');
     expect(go).toHaveBeenCalledTimes(1);
@@ -208,7 +208,7 @@ describe('판 기록', () => {
     await box();
     expect((await screen.findByTestId('shared-revision-2')).textContent).toContain('+1줄 −0줄');
     press('1판으로 되돌리기');
-    const dlg = await screen.findByRole('dialog', { name: '1판으로 되돌릴까요?' });
+    const dlg = await screen.findByRole('dialog', { name: '1판으로 되돌릴까?' });
     expect(c.previewSharedInstructions).toHaveBeenCalledWith(2, { revision: 1 });
     expect(within(dlg).getByTestId('shared-diff').textContent).toBe('− 삭제둘째 줄');
     expect(c.revertSharedInstructions).not.toHaveBeenCalled();
@@ -289,11 +289,11 @@ describe('받는 에이전트 고르기', () => {
     press('모두 끄기');
     press('0명으로 저장');
     // 끄는 것은 둘이고, 그중 남의 것은 하나다.
-    expect((await screen.findByTestId('shared-pick-one-way')).textContent).toBe('! 저장하면 끄는 에이전트 가운데 1명은 책임자만 다시 켤 수 있습니다.');
+    expect((await screen.findByTestId('shared-pick-one-way')).textContent).toBe('! 저장하면 끄는 에이전트 가운데 1명은 책임자만 다시 켤 수 있다.');
     press('취소');
     fireEvent.click(screen.getByRole('switch', { name: /reviewer/ }));
     press('1명으로 저장');
-    await screen.findByRole('dialog', { name: '받는 에이전트를 바꿀까요?' });
+    await screen.findByRole('dialog', { name: '받는 에이전트를 바꿀까?' });
     expect(screen.queryByTestId('shared-pick-one-way')).toBeNull();
   });
 
@@ -312,7 +312,7 @@ describe('받는 에이전트 고르기', () => {
     press('고르기');
     fireEvent.click(screen.getByRole('switch', { name: /reviewer/ }));
     press('1명으로 저장');
-    expect((await screen.findByRole('alert')).textContent).toContain('3판이 저장됐습니다');
+    expect((await screen.findByRole('alert')).textContent).toContain('3판이 저장됐다');
     expect((screen.getByRole('switch', { name: /reviewer/ }) as HTMLInputElement).checked).toBe(false);
     expect(el.value).toBe('내 글');
     expect(screen.getByTestId('shared-conflict')).toBeTruthy();

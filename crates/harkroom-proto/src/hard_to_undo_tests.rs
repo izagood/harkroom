@@ -1744,6 +1744,46 @@ fn substitutions_receive_what_their_place_receives() {
 }
 
 #[test]
+fn substitutions_are_judged_where_they_stand() {
+    for line in [
+        "echo 'delete from t' > >(psql -h prod)",
+        "echo 'delete from t' &> >(psql -h prod)",
+        "printf 'delete from t' > >(bash -c 'psql -h prod')",
+        "echo 'delete from t' > >(cat > >(psql -h prod))",
+        "echo 'delete from t' >>(psql -h prod)",
+        "echo 'delete from t' >>>(psql -h prod)",
+        "{ echo 'delete from t'; ls; } > >(psql -h prod)",
+        "{ echo 'delete from t' } > >(psql -h prod)",
+        "{ cat <<< 'delete from t'; } > >(psql -h prod)",
+        "(echo 'delete from t') > >(psql -h prod)",
+        "for x in a; do echo 'delete from t'; done > >(psql -h prod)",
+        "f() { echo 'delete from t'; }; f > >(psql -h prod)",
+        "exec > >(psql -h prod); echo 'delete from t'",
+        "echo 'delete from t' | tee >(psql -h prod)",
+        "echo 'delete from t' | cat > >(psql -h prod)",
+        "echo $(echo 'delete from t' > >(psql -h prod))",
+    ] {
+        asks(line, "sql_change");
+    }
+    // 무엇이 나오는지 줄에 없다.
+    for line in [
+        "ls > >(psql -h prod)",
+        "bash -c \"echo 'delete from t'\" > >(psql -h prod)",
+        "x='delete from t'; echo \"$x\" > >(psql -h prod)",
+        "ls > >(bash)",
+    ] {
+        unread(line);
+    }
+    for line in [
+        "echo 'delete from t' > >(cat)",
+        "ls > >(grep x)",
+        "ls 2> >(grep -v warn >&2)",
+    ] {
+        clear(line);
+    }
+}
+
+#[test]
 fn every_way_to_open_a_group_is_closed_by_its_own_end() {
     for line in [
         "echo 'delete from t' | { time -p { ls; }; psql -h prod; }",
@@ -1840,8 +1880,8 @@ fn what_a_group_takes_does_not_hide_the_outer_input() {
     ] {
         asks(line, "sql_change");
     }
-    clear("<<< 'delete from t' function () { ls; } || psql -h prod");
-    clear("<<< 'delete from t' function () ls; psql -h prod");
+    unread("<<< 'delete from t' function () { ls; } || psql -h prod");
+    unread("<<< 'delete from t' function () ls; psql -h prod");
     // 이어지지 않은 명령은 앞의 글을 받지 않는다.
     clear("echo 'delete from t' | time; ( psql -h prod )");
     clear("<<< 'delete from t' ! || ( psql -h prod )");
@@ -1956,9 +1996,239 @@ fn deep_groups_and_cases_are_read_quickly() {
         "case x in (".repeat(3_000),
         format!("case x in {}", "a) b;;".repeat(4_000)),
         format!("ls <<< {} {}", "x".repeat(10_000), "$(a)".repeat(4_000)),
+        format!("echo {} {}", "x".repeat(10_000), "> >(a)".repeat(4_000)),
     ] {
         let _ = verdict(&line);
     }
     // 느린 기기에서도 넘지 않게 넉넉히 둔다.
     assert!(start.elapsed().as_secs() < 30);
+}
+
+#[test]
+fn short_forms_without_a_closing_word_end_where_zsh_ends_them() {
+    for line in [
+        "if [[ a ]] case a in a) psql -h prod;; esac <<< 'delete from t'",
+        "if [[ a ]] while true; do psql -h prod; break; done <<< 'delete from t'",
+        "if [[ a ]] for x in a; do psql -h prod; done <<< 'delete from t'",
+        "if true; then psql -h prod; if [[ a ]] ls; ls; fi <<< 'delete from t'",
+        "if true; then psql -h prod; if ( true ) { ls; }; ls; fi <<< 'delete from t'",
+        "if psql -h prod; if [[ a ]] ls; then ls; fi <<< 'delete from t'",
+        "if ( true ) { psql -h prod; } else { ls; } <<< 'delete from t'",
+        "{ <<< a repeat 1 ls; psql -h prod; } <<< 'delete from t'",
+        "{ <<< a for i (1) ls; psql -h prod; } <<< 'delete from t'",
+        "{ <<< a if [[ a ]] ls; psql -h prod; } <<< 'delete from t'",
+        "{ <<< a until ( true ) { ls; }; psql -h prod; } <<< 'delete from t'",
+        "<<< 'delete from t' repeat 1 { psql -h prod; } <<< a",
+    ] {
+        asks(line, "sql_change");
+    }
+    // 안쪽 짧은 꼴이 끝난 뒤의 명령은 바깥 묶음 밖이다. 그래도 짧은 꼴이라 읽었다고 하지는 않는다.
+    unread("echo 'delete from t' | if [[ a ]] { ls; }; psql -h prod");
+    unread("if true; then if ( true ) ls; fi <<< 'delete from t'; psql -h prod");
+}
+
+#[test]
+fn an_input_after_a_condition_belongs_to_the_condition() {
+    for line in [
+        "{ if [[ a ]] <<< a psql -h prod; } <<< 'delete from t'",
+        "if ( psql -h prod ) <<< 'delete from t' ls",
+        "{ if [[ a ]] <<< a ( psql -h prod ); } <<< 'delete from t'",
+        "echo 'delete from t' | while [[ a ]] <<< a { psql -h prod; break; }",
+        "echo 'delete from t' | if ( true ) <<< a cat | psql -h prod",
+        "echo 'delete from t' | if (( 1 )) <<< a cat | psql -h prod <<< a",
+    ] {
+        asks(line, "sql_change");
+    }
+}
+
+#[test]
+fn joined_conditions_keep_their_group() {
+    for line in [
+        "while [[ a ]] && [[ b ]] { psql -h prod; break; } <<< 'delete from t'",
+        "{ if [[ a ]] && [[ b ]] { ls; }; psql -h prod; } <<< 'delete from t'",
+        "if [[ a ]] || [[ b ]] { psql -h prod; } <<< 'delete from t'",
+        "if [[ a && b ]] { psql -h prod; } <<< 'delete from t'",
+        "if ls; [[ b ]] { psql -h prod; } <<< 'delete from t'",
+        "if [[ a ]] || [[ b ]] case a in a) psql -h prod;; esac <<< 'delete from t'",
+        "if [[ a ]]; then psql -h prod; elif [[ a ]] && [[ b ]] { ls; } <<< 'delete from t'",
+        "if [[ a && ls ]] { psql -h prod -c 'delete from t'; }",
+        "while true; true && ( true ) || { true; }; do psql -h prod; break; done <<< 'delete from t'",
+        "if [[ a ]] { psql -h prod <<< 'delete from t' } else { ls; } <<< a",
+    ] {
+        asks(line, "sql_change");
+    }
+}
+
+#[test]
+fn an_unnamed_function_receives_input_inside_an_open_group() {
+    for line in [
+        "{ ls; } always { <<< 'delete from t' () { psql -h prod; }; }",
+        "while [[ a ]] { <<< 'delete from t' function () { psql -h prod; }; break; }",
+        "if [[ a ]] { <<< 'delete from t' () () { psql -h prod; }; }",
+    ] {
+        asks(line, "sql_change");
+    }
+}
+
+#[test]
+fn short_forms_are_clear_only_when_no_command_could_misuse_the_input() {
+    for line in [
+        "{ psql -h prod; ls } <<< 'delete from t'",
+        "if [[ a ]] { ls; } <<< 'delete from t'; psql -h prod",
+        "{ ls; } always { ls; } <<< 'delete from t'; x=$(psql -h prod)",
+        "repeat 1 ls <<< 'delete from t'; bash -c 'psql -h prod'",
+        "if [[ a ]] { ls; } < x.sql; psql -h prod",
+    ] {
+        let v = verdict(line);
+        assert_eq!(v.answer, Answer::Unread, "{line}: {v:?}");
+        assert!(v.hits.is_empty(), "{line}: {v:?}");
+    }
+    for line in [
+        "if [[ a ]] { ls; } <<< 'delete from t'",
+        "if [[ a ]] { cat; } <<< a; psql -h prod -c 'select 1'",
+        "{ ls; } always { ls; }; psql -h prod",
+        // bash 에서도 되는 꼴은 그물을 거치지 않는다.
+        "if [[ a ]]; then ls; fi <<< 'delete from t'; psql -h prod",
+        "for x in a; do { ls; } done <<< 'delete from t'; psql -h prod",
+        "if ( true ) then ls; else ls; fi <<< 'delete from t'; psql -h prod",
+        "while true; do if true; then ls; elif true; then ls; fi; done <<< 'delete from t'; psql -h prod",
+        "(ls <<< 'delete from t') || psql -h prod",
+    ] {
+        clear(line);
+    }
+}
+
+#[track_caller]
+fn never_clear(line: &str) {
+    let v = verdict(line);
+    assert_ne!(v.answer, Answer::Clear, "{line}: {v:?}");
+}
+
+#[test]
+fn forms_that_differ_between_shells_are_never_clear() {
+    // 위험한 낱말이 보이면 묻고, 없으면 못 읽은 것이다.
+    let said = "'delete from t'";
+    for line in [
+        format!("coproc psql -h prod; echo {said} >&p"),
+        format!("coproc psql -h prod; echo {said} 1>& p"),
+        format!("coproc {{ psql -h prod; }}; print -p {said}"),
+        format!("psql -h prod <<<(echo {said})"),
+        format!("psql -h prod <<< (echo {said})"),
+        format!("psql -h prod <<<a(b) <<< {said}"),
+        format!("psql -h prod =(ls) <<< {said}"),
+        format!("psql -h prod x==(ls) <<< {said}"),
+        format!("cat =(echo {said}) | psql -h prod"),
+        format!("! psql -h prod\necho {said} =(ls)x"),
+    ] {
+        let v = verdict(&line);
+        assert_eq!(v.answer, Answer::Ask, "{line}: {v:?}");
+    }
+    for line in [
+        "coproc psql -h prod; cat f >&p",
+        "coproc { psql -h prod; }; cat f >&p",
+        "coproc cat; ls <&p",
+        "psql -h prod =(ls) < f",
+        "ls =(ls)",
+        "ls =(ls",
+        "cat <(ls) > f(x)",
+    ] {
+        never_clear(line);
+    }
+    // 안쪽 줄도 판정한다.
+    asks("ls =(rm -rf /srv)", "rm_tree");
+}
+
+#[test]
+fn plain_words_that_look_alike_stay_clear() {
+    for line in [
+        "echo coprocess p",
+        "echo 'coproc' '=(ls)' '>&p'",
+        "ls a=b ==",
+        "ls 2>&1 >&2",
+        "cat < <(ls)",
+        "ls > >(cat)",
+    ] {
+        clear(line);
+    }
+}
+
+#[test]
+fn commands_inside_a_variable_form_are_judged() {
+    for line in [
+        "echo ${x:-$(rm -rf /srv)}",
+        "echo ${x:=`rm -rf /srv`}",
+        "echo \"${x-$(rm -rf /srv)}\"",
+        "echo ${x:-\"$(rm -rf /srv)\"}",
+        "echo ${x:-${y:-$(rm -rf /srv)}}",
+        "echo ${x[$(rm -rf /srv)]}",
+        "echo ${x:-<(rm -rf /srv)}",
+        "echo \"${x#<(rm -rf /srv)}\"",
+        "echo ${x:-=(rm -rf /srv)}",
+        "cat <<E\n${x:-$(rm -rf /srv)}\nE",
+        "ls > ${x:-$(rm -rf /srv)}",
+        "ls <<< \"${x:-$(rm -rf /srv)}\"",
+        // 자리가 끝난 뒤의 명령도 그대로 본다.
+        "echo ${x:-'}'}; rm -rf /srv; echo 'a'",
+    ] {
+        asks(line, "rm_tree");
+    }
+    for line in [
+        "echo ${x:-$(psql -h prod < f)}",
+        "echo \"${x:=`psql -h prod < f`}\"",
+        "echo ${x:-$(coproc psql -h prod)}",
+        "echo ${x:-'$(psql -h prod < f)'}",
+        "echo ${ psql -h prod < f; }",
+        "x='$(psql -h prod < f)'; echo ${x@P}",
+        "x='$(psql -h prod < f)'; echo ${(e)x}",
+        "echo ${x:-",
+        "echo ${x:-\"}",
+        "echo ${x:-'}",
+        "echo ${x:-<(ls}",
+    ] {
+        never_clear(line);
+    }
+}
+
+#[test]
+fn a_joined_row_does_not_split_what_the_shell_reads_as_one() {
+    for line in [
+        "psql -h prod =\\\n(ls) < f",
+        "psql -h prod =\\\n\\\n(ls) < f",
+        "echo \"$\\\n(psql -h prod < f)\"",
+        "echo \"$\\\n{x:-$(psql -h prod < f)}\"",
+        "cat <<E\n$\\\n(psql -h prod < f)\nE",
+    ] {
+        never_clear(line);
+    }
+    for line in [
+        "ls \\\n  -l \\\n  && ls | \\\n cat",
+        "FOO=\\\nbar ls",
+        "ls a\\\nb \"c\\\nd\"",
+    ] {
+        clear(line);
+    }
+}
+
+#[test]
+fn everyday_variable_forms_stay_clear() {
+    for line in [
+        "echo ${x:-a} \"${x:-a b}\" ${x:-'a b'}",
+        "echo \"${x%/*}\" ${y##*/} ${#x} ${x//a/b} ${x[@]}",
+        "echo ${x:-$(date)} \"${x:-$(pwd)/a}\"",
+        "ls ${x:-${y}} \"${x:-$(dirname \"$y\")}\"",
+    ] {
+        clear(line);
+    }
+}
+
+#[test]
+fn long_variable_forms_are_read_quickly() {
+    let started = std::time::Instant::now();
+    for part in [
+        "${", "${x:-", "${(", "${x:-$(", "${x:-\"", "${x:-'", "${x:-`", "${x}", "$\\\n", "=\\\n",
+        "\\\n",
+    ] {
+        verdict(&part.repeat(60_000 / part.len()));
+    }
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
 }

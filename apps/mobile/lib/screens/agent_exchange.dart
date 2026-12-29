@@ -208,11 +208,15 @@ bool _addressesHuman(MessageRow m, bool Function(String) isAgent) {
     return true;
   }
   final ask = _readAsk(meta);
-  if (ask != null && ask['answeredWith'] == null && ask['closedAt'] == null && (ask['to']! as Map)['kind'] == 'human') {
+  if (ask != null && ask['answeredWith'] == null && ask['closedAt'] == null && _askToPerson(meta, ask)) {
     return true;
   }
   return _mentionedIds(mentionScanText(m.body)).any((id) => id != m.authorId && !isAgent(id));
 }
+
+/// 원본 `askToPerson` — 사람 아무나 앞 카드이거나, 요청한 사람 앞 막힘 카드(`stuckCard`)다.
+bool _askToPerson(Map<String, Object?> meta, Map<Object?, Object?> ask) =>
+    (ask['to']! as Map)['kind'] == 'human' || meta['stuckCard'] is Map;
 
 /// 원본 `readAskMeta` 의 판정 — 선택지 2~5개, 각 id·label 이 문자열, 수신자 human/account.
 Map<Object?, Object?>? _readAsk(Map<String, Object?> meta) {
@@ -459,7 +463,7 @@ bool isBandResult(MessageRow m) {
   if (_isFailure(m.meta)) return true;
   if (isMergeLine(m)) return true;
   final ask = _readAsk(m.meta);
-  return ask != null && (ask['to']! as Map)['kind'] == 'human';
+  return ask != null && _askToPerson(m.meta, ask);
 }
 
 /// 접힌 띠의 칩 — 띠 안에 든 미리보기·머지·카드 수(원본 `bandChips`).

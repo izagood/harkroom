@@ -177,7 +177,7 @@ fn declined_is_booked_and_release_sends_nothing() {
     let book = LeaseBook::default();
     {
         let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1);
-        h.lease_declined("men-4");
+        h.lease_declined("men-4", false);
     }
     let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1);
     assert_eq!(h.prior_lease("men-4"), Some(LeaseState::Declined));
@@ -238,7 +238,7 @@ fn declined_has_no_heartbeat_and_no_end() {
     let book = beating_book(n.clone(), None);
     let op = Operator::default();
     let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1);
-    h.lease_declined("m1");
+    h.lease_declined("m1", false);
     std::thread::sleep(Duration::from_millis(30));
     h.release_lease();
     assert_eq!(n.load(Ordering::SeqCst), 0);
@@ -339,6 +339,35 @@ fn conclusion_scrub_walks_the_session_side_folder() {
     assert!(
         !std::fs::read_to_string(&out).unwrap().contains(secret),
         "곁 폴더 안 파일도 가려졌다"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 결말 가리기는 러너 링크 비밀도 본다 — 장부의 값(값만 뽑은 출력)과 이름표가 붙은 값. 마운트한 비밀이 없어도 돈다.
+#[test]
+fn conclusion_scrub_masks_runner_link_secrets() {
+    let root = std::env::temp_dir().join(format!("hk-lease-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (listed, unlisted) = ("q".repeat(32), "r".repeat(32));
+    std::fs::create_dir_all(root.join("operator")).unwrap();
+    std::fs::write(
+        root.join("operator").join("runners-v1.json"),
+        serde_json::json!({"version": 1, "runners": [{"linkSecret": listed}]}).to_string(),
+    )
+    .unwrap();
+    let rec = root.join("s.jsonl");
+    std::fs::write(&rec, format!("{listed} \"linkSecret\":\"{unlisted}\"")).unwrap();
+
+    let n = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let book = beating_book(n, Some(root.join("turn-secrets")));
+    let op = Operator::default();
+    let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1);
+    h.lease_issued("m1", lease_of("l1"));
+    book.note_transcript("m1", rec.clone());
+    h.release_lease();
+    assert_eq!(
+        std::fs::read_to_string(&rec).unwrap(),
+        "*** \"linkSecret\":\"***\""
     );
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -454,7 +483,7 @@ fn work_folder_mark_is_kept_only_for_a_held_lease() {
     let book = LeaseBook::default();
     let op = MarkedOperator::default();
     let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1);
-    h.lease_declined("men-1");
+    h.lease_declined("men-1", false);
     let scope = crate::workdir_mark::Scope::default();
     book.set_workdir("men-1", Some(scope.start()));
     assert_eq!(book.release_marked("men-1"), (false, None));
@@ -489,4 +518,52 @@ fn the_work_folder_is_marked_only_when_the_lease_asks_for_it() {
     );
     assert_eq!(ASKED.load(Ordering::SeqCst), 1);
     h.release_lease();
+}
+
+/// 임대가 없는 까닭은 장부에 적힌 만큼만 안다 — 재시도로 다시 물어도 그대로이고, 장부에 없으면 모른다.
+#[test]
+fn no_lease_reason_comes_from_the_book() {
+    use crate::mention_settle::NoLeaseWhy;
+    let book = LeaseBook::default();
+    let op = MarkedOperator::default();
+    let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1);
+    h.lease_declined("old", true);
+    h.lease_declined("refused", false);
+    book.put("held", Booked::Held, Some("lease-1"));
+    assert_eq!(h.prior_lease("old"), Some(LeaseState::Declined));
+    for (cause, want) in [
+        ("old", NoLeaseWhy::CallTooOld),
+        ("refused", NoLeaseWhy::Unknown),
+        ("held", NoLeaseWhy::Lost),
+        ("nobody", NoLeaseWhy::Unknown),
+    ] {
+        assert_eq!(h.no_lease_why(cause), want, "{cause}");
+    }
+}
+
+/// 턴이 끝난 뒤에 찾은 기록(codex rollout)은 결말에서 한 번 더, 길이를 바꾸지 않고 가려진다 — 보통 기록 목록에도 있어도.
+#[test]
+fn conclusion_scrub_keeps_the_length_of_late_records() {
+    let root = std::env::temp_dir().join(format!("hk-lease-late-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let secret = "late-secret-value-0123456789";
+    let lease_dir = root.join("secrets").join("l1");
+    std::fs::create_dir_all(&lease_dir).unwrap();
+    std::fs::write(lease_dir.join("token"), secret).unwrap();
+    let rec = root.join("rollout.jsonl");
+    std::fs::write(&rec, format!("printed {secret}\n")).unwrap();
+
+    let n = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let book = beating_book(n, Some(root.join("secrets")));
+    let op = Operator::default();
+    let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1);
+    h.lease_issued("m1", lease_of("l1"));
+    book.note_transcript("m1", rec.clone());
+    book.note_late_record("m1", LateRecord::File(rec.clone()));
+    h.release_lease();
+    assert_eq!(
+        std::fs::read_to_string(&rec).unwrap(),
+        format!("printed {}\n", "*".repeat(secret.len()))
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }

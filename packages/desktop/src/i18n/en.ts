@@ -438,6 +438,8 @@ export const en = {
   'operatorStartup.banner.openSettings': "Open Devices",
   'operatorStartup.banner.dismiss': 'Later',
   'settings.back': 'Back to app',
+  'settings.menu.open': 'Open settings menu',
+  'settings.menu.title': 'Settings',
   'settings.group.me': 'You',
   'settings.group.app': 'This app',
   'settings.group.runtime': 'Where agents run',
@@ -571,6 +573,8 @@ export const en = {
   // providerUsage — 공급자 API 사용률 막대·토글(2단계). 2026-09-28.
   'providerUsage.session': '5-hour',
   'providerUsage.weekly': 'Weekly',
+  'providerUsage.modelWeekly': '{model} weekly',
+  'providerUsage.nearLimit': 'Close to the limit',
   'providerUsage.loading': 'Loading usage…',
   'providerAccounts.loading': 'Loading accounts…',
   'providerUsage.resetsAt': 'Resets {time}',
@@ -807,11 +811,10 @@ export const en = {
   // **눌린 것이 맞는지** 화면이 말하지 않는다(툴바의 스레드 칸이 상시 노출이 된 뒤로
   // 이 상태가 흔해졌다 — 전에는 답글이 있는 스레드만 열 수 있었다).
   'thread.empty': "No replies yet",
-  // 채널·스레드 새 창(designer 판 3). `window.limit` 의 {count} 는 `MAX_APP_WINDOWS`.
+  // 채널·스레드 새 창(designer 판 3).
   'window.openThread': 'Open thread in new window',
   'window.openArtifact': 'Open preview in new window',
   'window.popOut': 'Open in new window',
-  'window.limit': '{count} windows are already open. Close one, then try again.',
   'window.blocked': 'Could not open a new window.',
   'window.threadGone': 'This thread is gone — it was deleted, or you can no longer see it.',
   'window.loading': 'Loading…',
@@ -1158,6 +1161,7 @@ export const en = {
   'automations.runTrigger.schedule': 'On schedule',
   'automations.runTrigger.github': 'GitHub',
   'automations.runTrigger.webhook': 'Called by a service',
+  'automations.runTrigger.failure': 'Repeated failure',
   'automations.err.expired': 'Too late, so it was not sent',
   'automations.err.automationDeleted': 'The automation was deleted',
   'automations.err.ownerDeleted': 'The owner’s account was deleted',
@@ -1178,6 +1182,7 @@ export const en = {
   'automations.kind.schedule': 'On a schedule',
   'automations.kind.github': "On GitHub activity",
   'automations.kind.webhook': 'When another service calls',
+  'automations.kind.failure': 'When the same failure repeats',
   'automations.form.repo': 'Repository',
   'automations.form.event': 'What happened',
   'automations.event.push': 'Push',
@@ -1194,7 +1199,17 @@ export const en = {
   'automations.form.webhookHint': 'Any service that has the key can call it. After creating, expand this automation to get the key. Put values it sends into the body as {{payload.<name>}}.',
   'automations.form.debounce': 'Group into one post (seconds)',
   'automations.form.debounceHint': 'Events within this time after the first one go out as a single post. Leave empty to post once per event.',
+  'automations.form.watch': 'Channels to watch',
+  'automations.form.watchHint': 'Only failures in the selected channels are counted. {n} of {max} selected.',
+  'automations.form.callAgent': 'Agent to call',
+  'automations.form.callAgentHint': 'Its name is added at the start of the message.',
+  'automations.form.callAgentPick': 'Choose an agent',
+  'automations.form.failureWhen': 'When it calls',
+  'automations.form.failureCountOnly': 'Counting only for now. It does not call yet.',
+  'automations.form.failureBodyPlaceholder': 'Find the cause and suggest a fix',
+  'automations.form.failureWhenNote': 'Calls once when failures with the same cause happen 3 times in an hour or 5 times in 24 hours. Devices that are off and terminals waiting for an answer do not trigger a call. The cause, the count and links to the failed messages are added below your message.',
   'automations.trigger.webhook': 'When another service calls',
+  'automations.trigger.failure': 'When the same failure repeats · channels: {count}',
   'automations.trigger.github': '{repo} · {event}{rest}',
   'automations.ingress.off': 'Off. Nothing outside can call this automation.',
   'automations.ingress.on': 'On',
@@ -1400,7 +1415,7 @@ export const en = {
   'agentTurns.startUnknown': 'start time unknown',
   // 본문 머리글의 한 줄. 가장 오래된 턴을 함께 적는다 — 목록을 다 읽기 전에 "지금 급한가"를
   // 판단하게 하는 숫자가 그것이다.
-  'agentTurns.subline': 'Tasks: {n} · Threads: {threads}',
+  'agentTurns.subline': 'Agents: {agents} · Tasks: {n} · Threads: {threads}',
   'agentTurns.terminal': 'Watch',
   'agentTurns.waitingTitle': 'This turn is waiting for you in the terminal — click to open it',
   'gate.title': '{handle} is waiting in the terminal',
@@ -1740,7 +1755,20 @@ export const en = {
   'memoryCleanup.ws.toggleDesc': "Once a day, each agent merges and archives its own memories to keep the list lean.",
   'memoryCleanup.ws.time': "Start time",
   'memoryCleanup.ws.tz': "Time zone",
-  'memoryCleanup.ws.tzHint': "IANA name (e.g. Asia/Seoul)",
+  'tz.city.seoul': 'Seoul',
+  'tz.city.tokyo': 'Tokyo',
+  'tz.city.shanghai': 'Shanghai',
+  'tz.city.singapore': 'Singapore',
+  'tz.city.sydney': 'Sydney',
+  'tz.city.london': 'London',
+  'tz.city.paris': 'Paris',
+  'tz.city.berlin': 'Berlin',
+  'tz.city.newYork': 'New York',
+  'tz.city.chicago': 'Chicago',
+  'tz.city.losAngeles': 'Los Angeles',
+  'tz.name': '{city} time',
+  'tz.common': 'Common time zones',
+  'tz.all': 'All time zones',
   'memoryCleanup.ws.next': "Next cleanup: {when} ({tz})",
   'memoryCleanup.ws.nextOther': "Next cleanup: {when} · {local} your time",
   'memoryCleanup.f.spread': "Agents run at spread-out times within 2 hours of the start time.",
@@ -1752,7 +1780,6 @@ export const en = {
   'memoryCleanup.ws.loadFailed': "Couldn’t load the daily cleanup settings",
   'memoryCleanup.ws.adminOnly': "Only the owner and admins can see and change the daily cleanup.",
   'memoryCleanup.ws.timeBad': "Use HH:MM (e.g. 03:00).",
-  'memoryCleanup.ws.tzBad': "Unknown time zone. Pick one from the list (e.g. Asia/Seoul).",
   'memoryCleanup.ws.saveRejected': "The server rejected this time or time zone. Use HH:MM and a time zone from the list.",
   'memoryCleanup.ws.offFields': "Time and time zone apply again when turned on.",
   'memoryCleanup.loading': "Loading…",
@@ -1761,7 +1788,7 @@ export const en = {
   'memoryCleanup.saved': "Saved",
   'memoryCleanup.ag.archiveNear': "Archive {n}/{max} · the oldest will be deleted soon",
   'memoryCleanup.ag.title': "Automatic cleanup",
-  'memoryCleanup.ag.wsLine': "Workspace: daily {window} ({tz})",
+  'memoryCleanup.ag.wsLine': "Community: daily {window} ({tz})",
   'memoryCleanup.ag.daily': "Daily cleanup",
   'memoryCleanup.ag.dailyDesc': 'Merges similar memories and archives unused ones. Fills in missing summaries too.',
   'memoryCleanup.ag.dailyLast': "Last: {when} · {changes}",
@@ -1781,7 +1808,7 @@ export const en = {
   'memoryCleanup.ag.loadFailed': "Couldn’t load the automatic cleanup settings.",
   'memoryCleanup.ag.notHarness': "Runs on claude-code agents only. This agent ({harness}) is not included.",
   'memoryCleanup.ag.notApiKey': "Agents connected with an API key can’t run it yet.",
-  'memoryCleanup.ag.wsOff': "Off for the whole workspace, so it won’t run. An admin can turn it on in Settings › General.",
+  'memoryCleanup.ag.wsOff': "Off for the whole community, so it won’t run. An admin can turn it on in Settings › General.",
   'memoryCleanup.ag.offDesc': "Off for this agent only. Memories keep accumulating.",
   'memoryCleanup.ag.noRuns': "No cleanup history yet. Days with nothing to clean are skipped and leave no record.",
   'memoryCleanup.ag.saveFailed': "Couldn’t save — the switch was set back.",
@@ -1956,6 +1983,7 @@ export const en = {
   'agents.lane.createSecretYours': 'Yours · will give',
   'agents.lane.createSecretExpired': 'Expired',
   'agents.lane.createGiveNewAgent': 'the new agent',
+  'agents.lane.createValueByAgent': '{name} set this value, so that agent knows it. We recommend [Replace value] in Secrets & APIs before creating.',
   'agents.lane.createGive': 'Creating gives {who} this secret — on this Mac only, in every channel. Take it back anytime in Secrets & APIs.',
   'agents.lane.createSteps': 'Creates the agent, saves the API key settings, starts it on this Mac, then gives the secret.',
   'agents.lane.createIncomplete': 'Enter the API URL and pick an API key secret, or switch to Subscription connection.',
@@ -1992,7 +2020,7 @@ export const en = {
   'lane.code.not_found': 'The selected secret no longer exists',
   'lane.code.grant_suspended': 'This agent\'s secret grant is suspended',
   'lane.code.secret_expired': 'The key secret has expired',
-  'lane.code.no_lease': 'The agent restarted and can\'t continue this turn — call it again',
+  'lane.code.no_lease': 'Didn\'t start: this turn has no valid run permit — call the agent again',
   'lane.code.bg_unsupported': 'Background turns can\'t use an API key yet',
   'lane.code.harness_unsupported': 'This AI tool can’t use an API key',
   'lane.code.workspace_protected': 'Stopped: the work folder has files or folders that change the agent\'s instructions or tools (.claude, .opencode, .codex, CLAUDE.md, AGENTS.md, …) — remove them and call again',
@@ -2008,6 +2036,7 @@ export const en = {
   'lane.code.relay_unavailable': 'Didn\'t start the turn: the model relay on this device isn\'t available — restart Harkroom on this device and call again. If it stops again, check the API address and key in agent settings',
   'lane.code.device_key_owner_only': 'Didn\'t start the turn: an API key set up only on this device isn\'t used for work someone else asked for (or when it\'s unknown who asked) — have the agent\'s owner call it, or have the owner switch to a key saved on the server in agent settings, then call again',
   'lane.code.key_owner_only': 'Didn\'t start the turn: this agent\'s API key isn\'t used for work someone else asked for (or when it\'s unknown who asked) — have the agent\'s owner call it, or have the owner put a subscription login first in agent settings, then call again',
+  'lane.code.call_too_old': 'Didn\'t run: this request is too old — call the agent again if you still need it',
   'lane.code.combo_refused': 'Didn\'t start the turn: the device refused this thread\'s connection — check the thread\'s connection and the agent settings, then call again',
   'lane.code.harness_version.join': ' or ',
   'lane.code.bad_model': 'Model name is empty or has characters it can\'t use — under [Customize for this agent], enter the model name exactly as the gateway takes it (e.g. ExampleOrg/example-model)',
@@ -2573,6 +2602,9 @@ export const en = {
   'dm.loginNotice.detailUnknown': 'Its AI connection is signed out. You can still leave a message.',
   /** 상대가 없는 DM(나에게 보내는 메모 칸)의 이름. 사이드바·Inbox·Saved 가 같은 말을 쓴다. */
   'sidebar.dm.justMe': 'just me',
+  'sidebar.dm.deletedAgent': 'Deleted agent',
+  'sidebar.dm.deletedPerson': 'Deleted person',
+  'sidebar.dm.noMessage': 'No messages yet',
 
   'sidebar.edit.cancel': 'Cancel',
   'sidebar.edit.failed': 'The channel was not saved',
@@ -3144,6 +3176,7 @@ export const en = {
   'execCred.add': "Add",
   'execCred.addAria': "Add {name}",
   'execCred.runBand': 'Works on {device}',
+  'execCred.runBand.off': 'Works on {device} · disconnected now',
   'execCred.runBand.noDevice': 'No device is set for it to work on',
   'execCred.addTabs': "Connection kinds to add",
   'execCred.hidden.show': "{n} hidden — show",
@@ -3876,7 +3909,6 @@ export const en = {
   'profile.actions.agentSettings': 'Agent settings',
   'profile.actions.dm': 'Open a DM',
 
-  'profile.rows.harness': 'AI tool',
   'profile.rows.kind': 'Kind',
   'profile.rows.kindAgent': 'Agent',
   'profile.rows.kindHuman': 'Person',
@@ -3994,6 +4026,31 @@ export const en = {
   'ask.loopStall.why.delegated': 'No progress even after notifying {who}, who handed this off',
   'ask.loopStall.why.delegatedNoWho': 'No progress even after notifying whoever handed this off',
   'ask.loopStall.why.last': 'since {at} ({ago})',
+  'ask.stuck.head': '⏳ The requested task has been blocked for {span}',
+  'ask.stuck.headAgain': '⏳ The requested task is still blocked ({span})',
+  'ask.stuck.headEnded': 'This was asked because the task had been blocked for {span}',
+  'ask.stuck.where': 'Blocked by: {where}',
+  'ask.stuck.stage.checks': 'pull request checks failed',
+  'ask.stuck.stage.conflict': 'conflict with main',
+  'ask.stuck.stage.queue': 'dropped from the merge queue',
+  'ask.stuck.stage.review': 'blocked in review',
+  'ask.stuck.stage.merge': 'merge refused',
+  'ask.stuck.agent.silent': 'the agent stopped without a word',
+  'ask.stuck.agent.failed': 'the agent reported it could not finish',
+  'ask.stuck.agent.quota': 'the agent hit its usage limit',
+  'ask.stuck.hidden': 'Details are left out because some people in this channel may not have access to the work channel.',
+  'ask.stuck.quota': 'If you pick "Find another way", the agent that would look for it can only start after its usage limit resets.',
+  'ask.stuck.quotaUntil': 'If you pick "Find another way", the agent that would look for it can only start after its usage limit resets around {at}.',
+  'ask.stuck.wait': 'Keep waiting',
+  'ask.stuck.waitHint': 'Asks again if it is still blocked in 1 hour',
+  'ask.stuck.detour': 'Find another way',
+  'ask.stuck.detourHint': 'Wakes the agent to look for a different approach. Asks again if nothing changes in 30 minutes',
+  'ask.stuck.stop': 'Stop',
+  'ask.stuck.stopHint': 'Closes this task and ends any work in progress',
+  'ask.stuck.thread': 'Open the work thread',
+  'ask.stuck.ended.resolved': '✓ No longer blocked',
+  'ask.stuck.ended.over': 'Closed — the task ended',
+  'ask.stuck.resolvedLine': '✓ No longer blocked',
   /** 호출 범위 밖(스펙 2026-09-20 §6). 누가 부를 수 있는지는 그 에이전트의 소유자가 정한다. */
   'message.mentionDenied': 'Did not call {handles} — outside who may invoke them. Ask the owner of that agent.',
   /** 호출 권한 재설계 4단계 — 에이전트 글이 막힌 이유(`mentionDeniedPrincipal`). 상한 숫자는 서버 값이라 넣지 않는다. */
@@ -4249,6 +4306,7 @@ export const en = {
    */
   'message.summary.label': '{count}',
   'message.summary.labelWithState': '{state}, {count}',
+  'message.summary.labelWithPlanBlocked': '{label}, {n} blocked in plan',
   'message.summary.labelWithTime': '{count}, last reply {time}',
   'message.summary.labelWithStateAndTime': '{state}, {count}, last reply {time}',
   /**
@@ -4430,6 +4488,20 @@ export const en = {
   'speech.ask.unknownAgent': 'another agent',
 
   'speech.failure.title': 'Could not finish it',
+  'harnessError.subscription.cause': "The AI service said the subscription can’t be used. It didn’t say whether billing, the plan, or the login is the cause.",
+  'harnessError.subscription.todo': "Check billing and the plan, then check the login in Settings › AI connections.",
+  'harnessError.login.cause': "The login or API key of the AI connection was not accepted.",
+  'harnessError.login.todo': "Check the login and API key in Settings › AI connections.",
+  'harnessError.limit.cause': "The AI service’s usage limit was reached.",
+  'harnessError.limit.todo': "Call again after the limit resets, or use another AI connection.",
+  'harnessError.limit.todoRetrying': "If it’s urgent, use another AI connection.",
+  'harnessError.busy.cause': "The AI service is busy or temporarily down.",
+  'harnessError.busy.todo': "Call again in a little while.",
+  'harnessError.network.cause': "Could not reach the AI service.",
+  'harnessError.network.todo': "Check the network on the device this agent runs on.",
+  'harnessError.other.cause': "The AI service returned an error.",
+  'harnessError.other.todo': "Check the raw error for the cause. If it keeps happening, check Settings › AI connections.",
+  'harnessError.retrying': "It will retry on its own shortly.",
   'speech.stopped.title': 'Stopped',
   'speech.failure.callAgain': 'Call again',
   // claudeAccounts — 설정 › 제공업체 계정의 Claude 칸(i18n P3, 2026-10-10). 화면의 글을 한 이름공간에 모은다.
@@ -4608,7 +4680,7 @@ export const en = {
   'claudeAccounts.removeDialog.poolTitle': "Remove connection {pool}?",
   'claudeAccounts.removeDialog.accountDetailInPool': '{label} in connection {pool}. Its saved sign-in is deleted and you would have to sign in again.',
   'claudeAccounts.removeDialog.accountDetail': '{label}. Its saved sign-in is deleted and you would have to sign in again.',
-  'claudeAccounts.removeDialog.poolDetail': 'Every account in it and their saved sign-ins are deleted.',
+  'claudeAccounts.removeDialog.poolDetail': 'Every account in it and their saved sign-ins are deleted. If no other device has this connection, it is also removed from the agents that use it.',
   'claudeAccounts.removeDialog.remove': 'Remove',
   'claudeAccounts.removeDialog.removePool': "Remove connection",
   'claudeAccounts.removeDialog.keep': 'Keep',
@@ -4665,6 +4737,11 @@ export const en = {
   'speech.progress.expand': {
     one: 'Show {count} line',
     other: 'Show {count} lines',
+  },
+  /** 옆에 상태 낱말이 없을 때 — 무엇의 줄인지 여기서 말한다. */
+  'speech.progress.expandLog': {
+    one: '{count} progress line',
+    other: '{count} progress lines',
   },
   'speech.progress.collapse': 'Collapse',
 
@@ -4775,8 +4852,7 @@ export const en = {
 
   // ---------------------------------------------------------------------------
   // 스레드 상태 리액션(D안) — 루트에 하나, 서버가 단다(`shared/threadStatus.ts`).
-  // 칩의 글자는 🙋·🚨 둘만 받는다(강조 예산: 사람을 부르는 두 상태). 나머지는 이모지만이고
-  // 마우스를 올리면 아래 문장이 뜬다. `{who}` 는 그 상태의 주인 에이전트, `{reason}` 은
+  // 칩은 이모지 옆에 상태 낱말을 함께 적는다(승인된 화면 개편 시안). 마우스를 올리면 아래 문장이 뜬다. `{who}` 는 그 상태의 주인 에이전트, `{reason}` 은
   // ask 물음·fail 사유·기다리는 상대·깨움 시각이다.
   // ---------------------------------------------------------------------------
   'threadStatus.label.received': 'Received',
@@ -5625,6 +5701,36 @@ export const en = {
   'thread.noResponse.titleHeld': "Couldn't load new replies",
   'thread.noResponse.detail': 'The server is not responding.',
   'thread.noResponse.retry': 'Try again',
+  // 이 스레드에서 시작해 다른 스레드에서 도는 일과 기다리는 것(`ElsewhereLines`).
+  'elsewhere.label': "Work in other threads",
+  'elsewhere.working': "Working in another thread",
+  'elsewhere.waiting': "Waiting on work in another thread",
+  'elsewhere.stuck': "Work in another thread is blocked",
+  'elsewhere.for': "for {duration}",
+  'elsewhere.blocked': "Blocked:",
+  'elsewhere.hidden': "There is unfinished work in a channel you can’t see",
+  'elsewhere.open': "Open thread",
+  'elsewhere.openAria': "Open the work thread for {name}",
+  'elsewhere.more': "Show {n} more",
+  'elsewhere.less': "Show less",
+  'elsewhere.wait.agent': "Idle, with assigned work left",
+  'elsewhere.wait.checks': "Waiting for CI",
+  'elsewhere.wait.checksFailed': "CI failed, waiting for a fix",
+  'elsewhere.wait.queue': "Waiting in the merge queue",
+  'elsewhere.wait.merge': "Waiting to be merged",
+  'elsewhere.wait.deploy': "Merged, waiting for the server update",
+  'elsewhere.wait.deployUnknown': "Merged, checking the server update",
+  'elsewhere.wait.release': "Merged, waiting for a new version",
+  'elsewhere.wait.releaseUnknown': "Merged, checking for a new version",
+  'elsewhere.block.silent': "the agent has stopped",
+  'elsewhere.block.failed': "the agent’s work failed",
+  'elsewhere.block.quota': "the agent reached its usage limit",
+  'elsewhere.block.checks': "CI failed",
+  'elsewhere.block.conflict': "conflicts with main",
+  'elsewhere.block.queue': "removed from the merge queue",
+  'elsewhere.block.review': "review asked for changes",
+  'elsewhere.block.merge': "merge was refused",
+  'elsewhere.block.unknown': "checking why",
   'thread.running.detail': "Details",
   'thread.running.label': "Working",
   'thread.noResponse.safe': "The server isn’t responding. What you wrote is still there",
@@ -5984,6 +6090,8 @@ export const en = {
   'system.member.removed': '{accountId} was removed from the channel.',
   'system.member.addedBy': '{actorId} added {accountId} to the channel.',
   'system.member.removedBy': '{actorId} removed {accountId} from the channel.',
+  'threadModel.harnessDefault': 'the AI tool\'s default model',
+  'threadModel.settingsModel': 'the model in settings',
   'system.threadModel.set': '{accountId} set {agentId}\'s model in this thread to {value}. It applies from the next turn.',
   'system.threadModel.setByAgent': '{accountId} set {agentId}\'s model in this thread to {value} (set by an agent). It applies from the next turn.',
   'system.threadModel.cleared': '{accountId} cleared {agentId}\'s model in this thread. It runs on its default from the next turn.',
@@ -6045,8 +6153,9 @@ export const en = {
   'system.credFailover.quota': '{agentId}: “{from}” hit its usage limit → this turn runs on “{to}”',
   'system.credFailover.keyCap': '{agentId}: “{from}” hit its key budget cap → this turn runs on “{to}”',
   // Credential route lines (P2 s47) — the icon (↪↩⤵⤴) sits in the gutter, so it is not in the sentence. Parts come from meta.credRoute (`credRouteArgs`).
-  'system.credRoute.prefMiss': '{agentId}: runs on “{to}” · {harness} instead of the preference ({pref}) — because {why}',
-  'system.credRoute.prefBack': '{agentId}: back on the preferred “{to}” · {harness}',
+  'system.credRoute.prefMiss': '{agentId}: runs on “{to}” instead of the preference ({pref}) — because {why}',
+  'credRoute.prefUnnamed': 'the chosen model',
+  'system.credRoute.prefBack': '{agentId}: back on the preferred “{to}”',
   'system.credRoute.tierDown': '{agentId}: runs on Tier {toTier} · “{to}” instead of Tier {fromTier} — every Tier {fromTier} connection {why}',
   'system.credRoute.tierUp': '{agentId}: back on Tier {toTier} · “{to}”',
   'credRoute.miss.not_listed': 'the preferred connection is no longer listed',
@@ -6084,38 +6193,22 @@ export const en = {
   'system.chatApproval.decided': '⚠️ Not approved: that card is already decided.',
   'system.chatApproval.expired': '⚠️ Not approved: that card has expired.',
   'system.chatApproval.onceOnCard': '⚠️ Not approved: decide this merge card in its thread or with its link.',
+  'system.chatApproval.readOnly': '⚠️ Not approved: the card has no option to allow only part of it, so nothing was decided. To allow exactly what the card says, pick on the card or write "approve" again.',
   'system.chatApproval.mergeNoMandate': '⚠️ Not approved: no mandate can be started on this thread, so a merge is not approved for 7 days. Use "once" on the merge refusal card, or approve with the card link from a thread you started.',
   'system.chatApproval.failed': '⚠️ Not approved: it could not be decided. Try again on the card.',
   'system.runner.blockedByTurn': '{agentId}\'s previous turn is still running in this thread — {agentId} will read the message above when that turn ends. To stop it now, press Stop in the running-turn list or in that turn\'s terminal window.',
   'system.runner.fenced': 'Another run of {agentId} took over this thread and folded this turn — its hold on the thread expired while it was disconnected from the server. The run that took over continues the rest.',
-  'system.runner.controlled': '{handle} is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control in the Agents tab.',
-  'system.runner.controlledByOwner': 'The owner is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control in the Agents tab.',
-  'community.version.value': 'Server v{version}',
-  'community.version.unknown': 'Checking server version',
+  'system.runner.controlled': '{handle} is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control on the Agents screen.',
+  'system.runner.controlledByOwner': 'The owner is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control on the Agents screen.',
   'community.version.legacy': 'This server does not report its version',
   /** 버전을 안 싣는 서버에 대고 하는 말. **할 일을 적는다** — 사실만 적으면 사람이 다시 묻는다. */
-  'community.version.legacyDetail': 'It predates version reporting — redeploy it to see which build is running.',
+  'community.version.legacyDetail': 'It predates version reporting — redeploy it so this app can tell whether they work together.',
   /**
-   * **이 앱이 요구하는 하한보다 낮다** — 경고가 아니라 고장이다. `{version}` 이 문구 안에
-   * 다시 드는 이유: 이 줄은 `community.version.value` 를 대신하므로(같은 자리를 쓴다)
-   * 숫자가 여기 없으면 화면에서 서버 버전이 통째로 사라진다.
+   * **이 앱이 요구하는 하한보다 낮다** — 경고가 아니라 고장이다. 서버 버전은 이때만 화면에 나온다.
    */
   'community.version.incompatible': 'Server v{version} — older than this app requires',
   /** **할 일을 적는다.** `{minVersion}` 은 `MIN_SERVER_VERSION`. */
   'community.version.incompatibleDetail': 'This app needs server v{minVersion} or newer. Redeploy the server — some features do not work until you do.',
-  /**
-   * `{appVersion}` 은 이 앱의 릴리스 번호, `{minVersion}` 은 요구 하한이다.
-   *
-   * **"재배포해라"라고 하지 않는다** — 이 줄이 서는 것은 하한을 넘긴 서버뿐이라 사람이
-   * 지금 할 일이 없다. 그 자리에 무엇을 확인했는지를 적어야, 위의 고장 문구가 떴을 때
-   * 그것이 다른 사정이라는 것이 눈에 든다.
-   */
-  'community.version.behindDetail': 'Behind this app (v{appVersion}), but above the v{minVersion} this app needs.',
-  'community.version.aheadDetail': 'Ahead of this app (v{appVersion}).',
-  /** `{ago}` 에 `3 hours ago` 같은 말이 든다. */
-  'community.version.started': 'Started {ago}',
-  /** 빌드에 심긴 커밋. 짧은 sha 라 `git log` 로 그대로 따질 수 있다. */
-  'community.version.commit': 'Build {commit}',
   // 서버가 **호환 하한보다 낮을 때** 화면 위쪽에 서는 띠(#693 후속). 설정 안의 줄과
   // 문구가 다른 이유: 띠는 사람이 찾아오지 않은 자리에 먼저 나서는 말이라 **무엇이
   // 안 도는지**부터 적어야 하고, 줄은 이미 버전을 보고 있는 사람에게 하는 말이다.
@@ -6174,6 +6267,13 @@ export const en = {
    * 레일 다섯 칸. `…Name` 은 접근 이름·툴팁이고 나머지는 그림 아래 11px 한 줄이다.
    * 라벨 폭은 54px 안에 들어야 한다 — 새 언어를 더하면 가장 긴 라벨을 다시 잰다(`Rail.tsx`).
    */
+  /** 「에이전트」 칸의 수(이름 뒤에 붙는 조각)와 마우스 올림 창. */
+  'rail.agents.working': '{count} working',
+  'rail.agents.unknown': 'number working unknown',
+  'rail.agents.title': { one: '{count} agent working', other: '{count} agents working' },
+  'rail.agents.row': { one: '{places} place · {time}', other: '{places} places · {time}' },
+  'rail.agents.more': '{count} more',
+  'rail.agents.hint': 'Click to open Agents',
   'rail.cell.home': 'Home',
   'rail.cell.homeName': 'Home',
   'rail.cell.dm': 'DM',
@@ -6761,7 +6861,7 @@ export const en = {
   'secrets.byAgent': "Created by {name}",
   'secrets.valueByAgent': "Value set by an agent",
   'secrets.valueByAgentTitle': "{name} set this value, so that agent knows it. We recommend replacing the value before giving it to another agent.",
-  'secrets.widenWarn': "{name} set this value, so that agent knows it. We recommend [Replace value] before giving it to another agent.",
+  'secrets.widenWarn': "{name} set this value, so that agent knows it. We recommend [Replace value] before giving it to another agent.",
   'secrets.adoptNote': "Once you give it yourself, {name} can no longer change the value.",
   'secrets.notice.open': 'Open secrets',
   'agents.grants.secretCreateOn': 'Allowed',
@@ -7228,6 +7328,10 @@ export const en = {
   'mcpServers.remote.missingOn': 'missing — agents that turned it on ({agents}) run without it on this device',
   'mcpServers.remote.unknown': 'status unknown — this device hasn\'t reported its MCP status yet',
   'mcpServers.remote.offline': 'offline',
+  'mcpServers.remote.silent': 'No status from: {devices}',
+  'mcpServers.others.missing': 'not set up',
+  'mcpServers.others': 'Other devices: {n}',
+  'mcpServers.remote.silentAgents': { one: 'on for {count} agent', other: 'on for {count} agents' },
   'mcpServers.remote.offlineAt': 'offline · last seen {time}',
   'mcpServers.slots.title': '{name} is already signed in as you on {host}',
   'mcpServers.slots.why': 'Signing in on this Mac too with the same OAuth app (Client ID {tail}) makes two tokens. This service keeps only a few tokens alive per person and app, so on refresh they can push each other out and one side drops.',
@@ -7871,7 +7975,7 @@ export const en = {
   'deviceChip.run.refused': 'Refused to start',
   'deviceChip.run.running': 'Agent running',
   'deviceChip.run.ready': 'Starts when called',
-  'deviceChip.run.offline': 'Offline',
+  'deviceChip.run.offline': 'Disconnected',
   'deviceChip.run.unknown': 'Status unknown',
   'deviceChip.refused.consent': 'This agent is not in this device’s Harkroom settings, and it does not qualify for automatic start.',
   'deviceChip.refused.personal': "Uses personal credentials, but this device isn't the owner's.",
@@ -7901,6 +8005,7 @@ export const en = {
   'ownerAsk.title.api': "{agent} wants to call an external API",
   'ownerAsk.ownerTitle.secret': "{agent} wants to read the value of your secret",
   'ownerAsk.ownerTitle.api': "{agent} wants to call an external API with your connection",
+  'ownerAsk.caption': "Opens a permission · owner {owner} only",
   'ownerAsk.waiting': "Waiting for the owner {owner} to decide",
   'ownerAsk.askedBy': "Asked by",
   'ownerAsk.secret': "Secret",

@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from 'react';
 import { parseSystemI18n, readDelegationMeta, readReportMeta, type MessageRow } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
-import { selectAccountNames } from '../lib/accountNames';
+import { selectAccountNames, shownHandle } from '../lib/accountNames';
 import { displayBody } from '../lib/mention';
 import { firstLine } from '../lib/agentExchange';
 import type { Slot } from '../lib/progressGroup';
@@ -89,7 +89,7 @@ export function localHourKey(iso: string): string {
  * 첫 줄)이고, 줄을 누르면 그 자리에서 본문이 열린다(두 번째 펼침). 스크롤 자리는 바뀌지 않는다.
  * 진행 묶음은 첫 줄 하나로 선다.
  */
-export function LaneLogList({ items, inThread, viewAll = false, look = 'thread', onOpenProfile, onOpenSettings }: {
+export function LaneLogList({ items, inThread, viewAll = false, look = 'thread', runningBelow, onOpenProfile, onOpenSettings }: {
   items: Slot[];
   inThread?: boolean;
   /** 머리 「전체」 보기 — 시간 묶음도 펼치고 「N줄 더」도 걷는다(접힌 줄을 모두 펼친다는 약속, designer #2959 1). */
@@ -99,6 +99,8 @@ export function LaneLogList({ items, inThread, viewAll = false, look = 'thread',
    * `posts` 채널에 선 작업 글(얼굴 · 누가 · 첫 줄 · 시각), `record` 글 아래의 작업 기록(종류 · 누가 · 첫 줄 · 시각).
    */
   look?: 'thread' | 'posts' | 'record';
+  /** 목록 끝줄이 「일하는 중」을 말하는 에이전트들(`AgentExchange` 와 같은 값). */
+  runningBelow?: ReadonlySet<string>;
   onOpenProfile?: (accountId: string) => void;
   onOpenSettings?: (section?: SectionId, targetId?: string) => void;
 }) {
@@ -172,7 +174,7 @@ export function LaneLogList({ items, inThread, viewAll = false, look = 'thread',
                   그 계정이 머지를 말한 것처럼 읽힌다(designer #2954 n2, 시안 「02:11 머지 시스템 #2810 머지됨」). */}
               {kind === 'system' || kind === 'merge'
                 ? t('speech.lane.systemAuthor')
-                : <>{accounts[m.authorId]?.handle ?? '…'}{to.length > 0 ? ` → ${to.join('·')}` : ''}</>}
+                : <>{shownHandle(accounts[m.authorId], t)}{to.length > 0 ? ` → ${to.join('·')}` : ''}</>}
             </span>
             <span className="min-w-0 truncate text-fg-subtle">{firstLine(displayBody(m, names, groups, teams))}</span>
           </button>
@@ -195,7 +197,7 @@ export function LaneLogList({ items, inThread, viewAll = false, look = 'thread',
             )}
             {/* 이름과 첫 줄은 한 칸이다 — 이름 칸을 따로 두면 긴 이름 하나가 모든 줄의 글 자리를 먹는다. */}
             <span className="min-w-0 truncate">
-              <b className="font-semibold text-fg">{isSystem ? t('speech.lane.systemAuthor') : accounts[m.authorId]?.handle ?? '…'}</b>
+              <b className="font-semibold text-fg">{isSystem ? t('speech.lane.systemAuthor') : shownHandle(accounts[m.authorId], t)}</b>
               {!isSystem && to.length > 0 ? ` → ${to.join(' · ')}` : ''} {firstLine(displayBody(m, names, groups, teams))}
             </span>
             <span data-testid="lane-log-stamp" className="tabular-nums text-meta">{timeLabel(m.createdAt, locale)}</span>
@@ -204,7 +206,7 @@ export function LaneLogList({ items, inThread, viewAll = false, look = 'thread',
         {open && (
           <div className="col-span-full min-w-0">
             {slot.kind === 'progress'
-              ? <ProgressRow messages={slot.messages} endedAt={slot.endedAt} />
+              ? <ProgressRow messages={slot.messages} endedAt={slot.endedAt} saidBelow={runningBelow?.has(m.authorId)} keepLine />
               : <MessageItem message={m} inThread={inThread} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />}
           </div>
         )}

@@ -11,7 +11,7 @@
  */
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { AccountView, AgentActivityView } from '@harkroom/shared';
-import { groupTurnsByThread, type AgentTurnGroup, type VisibleTurnsSnapshot } from '../lib/agentTurns';
+import { groupTurnsByThread, workingAgents, type AgentTurnGroup, type VisibleTurnsSnapshot } from '../lib/agentTurns';
 import { useLocalLanes } from '../lib/localLanes';
 import { runningLabel } from '../lib/time';
 import { useLocale, useT } from '../i18n/useT';
@@ -83,11 +83,13 @@ export function AgentTurns({ snapshot, accounts, me, placeOf, titleOf, onOpenThr
 
   return (
     <section data-testid="agent-turns" aria-labelledby="agent-turns-title">
-      <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-5 py-3">
+      {/* 선은 화면 끝까지, 내용은 960px 까지(내 차례 화면과 같은 상한). */}
+      <header className="border-b border-border">
+      <div className="flex max-w-[960px] flex-wrap items-center gap-x-3 gap-y-2 px-5 py-3">
         <h2 id="agent-turns-title" className="text-name font-semibold text-fg">{t('agentTurns.title')}</h2>
         {turns.length > 0 && (
           <p data-testid="agent-turns-subline" className="text-sub text-fg-muted">
-            {t('agentTurns.subline', { n: turns.length, threads: groups.length })}
+            {t('agentTurns.subline', { agents: workingAgents(turns).length, n: turns.length, threads: groups.length })}
             {Number.isFinite(oldest) && ` · ${t('agentTurns.oldest', { oldest: runningLabel(Math.max(0, now - oldest), locale, t) })}`}
           </p>
         )}
@@ -98,8 +100,10 @@ export function AgentTurns({ snapshot, accounts, me, placeOf, titleOf, onOpenThr
             </ActionButton>
           </span>
         )}
+      </div>
       </header>
 
+      <div className="max-w-[960px]">
       {confirmAll && all.length > 0 && (
         <StopAllBox
           title={t(scope === 'all' ? 'agentTurns.cancelAllTitle' : 'agentTurns.cancelAllMineTitle', { n: all.length })}
@@ -216,6 +220,7 @@ export function AgentTurns({ snapshot, accounts, me, placeOf, titleOf, onOpenThr
             })}
           </ThreadCard>
         ))}
+      </div>
       </div>
     </section>
   );

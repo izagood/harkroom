@@ -15,8 +15,11 @@ use serde_json::{Value, json};
 use crate::merge::ToolReply;
 use crate::tool_rules::{ExactCommandVerdict, validate_exact_command};
 use crate::turn_command::COMMAND_CHECK_TOOL;
+use crate::turn_command_look::COMMAND_LOOK_TOOL;
 
 pub const HOOK_TIMEOUT_MS: u64 = 10_000;
+/// `hook look` 의 시한 — 적기만 하는 hook 이라, 오퍼레이터가 늦으면 명령을 기다리게 하지 않고 끝낸다.
+pub const LOOK_TIMEOUT_MS: u64 = 1_500;
 pub const HOOK_STDIN_MAX: usize = 256 * 1024;
 
 /// TS `LANE_HOOK_TOOLS`(`@harkroom/shared/providerLane`).
@@ -141,6 +144,51 @@ pub fn decide_hook(raw: &str, ask: impl FnOnce(&str, Value) -> Option<ToolReply>
         "allow",
         &format!("harkroom: owner-approved exact command (grant {short})"),
     ))
+}
+
+/// 되돌리기 어려운 명령의 hook 이 판정하는 도구 — 둘 다 `tool_input.command` 를 셸로 돌린다. 러너의 matcher 와 같은 목록이다.
+const LOOK_TOOLS: [&str; 2] = ["Bash", "Monitor"];
+
+fn looked_at(input: &Value) -> bool {
+    str_field(input, "tool_name").is_some_and(|t| LOOK_TOOLS.contains(&t))
+}
+
+/// `hook look` — 이 명령을 되돌리기 어려운 명령의 기록에 넘긴다. 답은 읽지 않고, 결정도 내지 않는다.
+pub fn note_look(raw: &str, ask: impl FnOnce(&str, Value) -> Option<ToolReply>) {
+    let Ok(input) = serde_json::from_str::<Value>(raw) else {
+        return;
+    };
+    if !looked_at(&input) {
+        return;
+    }
+    let Some(command) = command_of(&input) else {
+        return;
+    };
+    let args = json!({ "command": command, "cwd": str_field(&input, "cwd") });
+    let _ = ask(COMMAND_LOOK_TOOL, args);
+}
+
+pub const LOOK_GUARD_FAILED_REASON: &str = "harkroom: this command could not be checked before running, so it was not run. Try it again once. If it is blocked again, report it with the harkroom message.fail tool.";
+pub const LOOK_GUARD_ASK_REASON: &str = "harkroom: this command may be hard to undo and needs a person's approval, so it was not run. Do not rewrite it to get around this check.";
+
+/// `hook look --guard` — 오퍼레이터가 판정을 마치고 「묻지 않는다」고 분명히 답했을 때만 결정 없음(`None`)이고, 그 밖은 모두 deny 다.
+/// 판정할 줄 모르는 도구나 명령이 없는 입력도 deny 다. allow 는 내지 않는다.
+pub fn guard_look(raw: &str, ask: impl FnOnce(&str, Value) -> Option<ToolReply>) -> Option<Value> {
+    let pass = || {
+        let input = serde_json::from_str::<Value>(raw).ok()?;
+        if !looked_at(&input) {
+            return None;
+        }
+        let args = json!({ "command": command_of(&input)?, "cwd": str_field(&input, "cwd"), "guard": true });
+        let reply = ask(COMMAND_LOOK_TOOL, args).filter(|r| r.ok)?;
+        let out: Value = serde_json::from_str(&reply.text).ok()?;
+        str_field(&out, "pass").map(str::to_owned)
+    };
+    match pass().as_deref() {
+        Some("none" | "off") => None,
+        Some("ask") => Some(lane_deny(LOOK_GUARD_ASK_REASON)),
+        _ => Some(lane_deny(LOOK_GUARD_FAILED_REASON)),
+    }
 }
 
 /// TS `laneBashAllowed` — claude 판정보다 **좁다**.

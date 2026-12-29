@@ -98,13 +98,13 @@ describe('Profile — 사람과 에이전트가 같은 틀', () => {
  * (`GET /accounts/agents` 가 비admin 에게 자기 것만 준다).
  */
 describe('Profile — 권한', () => {
-  it('내 에이전트면 하네스와 마지막 활동까지 보인다', async () => {
+  it('내 에이전트면 작업 폴더까지 보이고, 하네스 이름은 보이지 않는다', async () => {
     fakeController([agentView(MINE, 'mine', { harness: 'codex', workingDir: '/repo' })]);
     // `onOpenSettings` 를 넘겨야 설정 진입점이 선다 — 갈 곳이 없으면 문을 그리지 않는다.
     render(<Profile accountId={MINE} onClose={vi.fn()} onOpenSettings={vi.fn()} />);
 
-    await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('codex'));
-    expect(screen.getByRole('dialog').textContent).toContain('/repo');
+    await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('/repo'));
+    expect(screen.getByRole('dialog').textContent).not.toContain('codex');
     expect(screen.getByTestId('profile-settings')).toBeTruthy();
   });
 

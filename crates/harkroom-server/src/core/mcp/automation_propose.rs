@@ -141,7 +141,7 @@ pub(crate) fn parse_rest(body: &Value) -> Option<Args> {
         // TS `input.debounceSec ?? null` — null 과 없음이 같다.
         o.remove("debounceSec");
     }
-    parse(&Value::Object(o))
+    parse_with(&Value::Object(o), parse_rest_trigger)
 }
 
 fn u16len(s: &str) -> usize {
@@ -282,6 +282,15 @@ fn parse_trigger(v: &Value) -> Option<Value> {
     Some(Value::Object(out))
 }
 
+/// REST 가 받는 트리거 — [`parse_trigger`] 에 「같은 실패가 되풀이되면」([`crate::core::automation_failure`])을 더한 것.
+/// MCP 제안은 이것을 받지 않는다(도구 스키마에 없다).
+fn parse_rest_trigger(v: &Value) -> Option<Value> {
+    if crate::core::automation_failure::is_failure(v) {
+        return crate::core::automation_failure::parse(v.as_object()?);
+    }
+    parse_trigger(v)
+}
+
 /// REST `PATCH /automations/:id` 의 zod(`.strict()` — 모르는 키는 거절). 값이 없는 칸은 `None`, `debounceSec` 은
 /// `Some(None)` 이 null(끄기). Rust 가 확신하지 못하면 `None` — TS 가 판정한다.
 #[derive(Debug, PartialEq, Default)]
@@ -322,7 +331,7 @@ pub(crate) fn parse_patch(v: &Value) -> Option<PatchArgs> {
         p.body = Some(str_len(o, "body", 1, MAX_MESSAGE_BODY_CHARS)?.to_owned());
     }
     if let Some(t) = optional(o, "trigger")? {
-        p.trigger = Some(parse_trigger(t)?);
+        p.trigger = Some(parse_rest_trigger(t)?);
     }
     if let Some(e) = optional(o, "enabled")? {
         p.enabled = Some(e.as_bool()?);
@@ -369,9 +378,19 @@ pub(crate) fn stringify_ordered(
 
 /// zod 가 내놓는 트리거 키 순서(스키마 순서).
 pub(crate) fn zod_trigger_order(a: &str, b: &str) -> std::cmp::Ordering {
-    const ORDER: [&str; 11] = [
-        "kind", "freq", "weekdays", "monthDay", "time", "tz", "repo", "event", "branch", "paths",
+    const ORDER: [&str; 12] = [
+        "kind",
+        "freq",
+        "weekdays",
+        "monthDay",
+        "time",
+        "tz",
+        "repo",
+        "event",
+        "branch",
+        "paths",
         "change",
+        "channelIds",
     ];
     let pos = |k: &str| ORDER.iter().position(|x| *x == k).unwrap_or(usize::MAX);
     pos(a).cmp(&pos(b)).then_with(|| a.cmp(b))
@@ -386,6 +405,10 @@ pub(crate) fn jsonb_order(a: &str, b: &str) -> std::cmp::Ordering {
 
 /// zod: `name` trim 1..100 · `channelId` uuid · `body` 1..MAX · `trigger` · `debounceSec` 0..3600 · `forHandle` 1..64(UTF-16).
 fn parse(args: &Value) -> Option<Args> {
+    parse_with(args, parse_trigger)
+}
+
+fn parse_with(args: &Value, trigger_of: fn(&Value) -> Option<Value>) -> Option<Args> {
     let o = args.as_object()?;
     let raw_name = o.get("name")?.as_str()?;
     let name = js_trim(raw_name);
@@ -394,7 +417,7 @@ fn parse(args: &Value) -> Option<Args> {
     }
     let channel = o.get("channelId")?.as_str().filter(|s| is_uuid(s))?;
     let body = str_len(o, "body", 1, MAX_MESSAGE_BODY_CHARS)?;
-    let trigger = parse_trigger(o.get("trigger")?)?;
+    let trigger = trigger_of(o.get("trigger")?)?;
     let debounce = match optional(o, "debounceSec")? {
         Some(v) => Some(int_in(v, 0, DEBOUNCE_MAX)? as i32),
         None => None,

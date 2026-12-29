@@ -126,6 +126,10 @@ pub struct LinkHandler {
     poll_stopped: Arc<OnceLock<PollStoppedHook>>,
     /// 작업 폴더 청소의 주인 장부(s21c5-4) — relay 의 정리 보고를 받는다. serve 가 건다.
     cleanup_owners: Arc<OnceLock<Arc<CleanupOwners>>>,
+    /// MCP 서버가 토큰을 거절했다는 러너 보고(`mcp.authRejected`)를 OAuth 쪽에 넘기는 자리. serve 가 건다.
+    mcp_rejected: Arc<OnceLock<McpRejectedHook>>,
+    /// 서버가 맡은 MCP 로그인의 턴 토큰. serve 가 건다.
+    turn_mcp: Arc<OnceLock<Arc<crate::turn_mcp_tokens::TurnMcpTokens>>>,
     /// API 키 연결(op-lane) 판정 재료 — serve 가 배정 조정기·로컬 설정에 건다. 비어 있으면 새 턴 자리를 막는다.
     lane: Arc<OnceLock<Arc<dyn LanePorts>>>,
     /// 잡기 장부(I2d) — 턴 칸 답에 쥔 줄의 작업 id 를 싣고, 칸을 놓으면 턴이 끝났다고 적는다. serve 가 건다(없으면 아무 일도 없다).
@@ -138,6 +142,23 @@ pub struct LinkHandler {
 
 /// (agent id, **링크 세션의 인증된** runner id, holding, done).
 pub type PollStoppedHook = Box<dyn Fn(&str, &str, &[i64], &[i64]) + Send + Sync>;
+
+/// `mcp.authRejected` 한 통 — `agent_id` 는 **링크 세션의 인증된** 값이다(러너가 적은 값이 아니다).
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpRejected {
+    pub agent_id: String,
+    pub servers: Vec<String>,
+    pub turn_started_at_ms: f64,
+}
+
+/// 링크를 읽는 스레드에서 불린다 — 기다리지 않아야 한다.
+pub type McpRejectedHook = Box<dyn Fn(McpRejected) + Send + Sync>;
+
+/// 한 통에서 볼 이름의 상한. 러너가 실제로 쓰는 원격 MCP 는 몇 개뿐이다.
+const MAX_REJECTED_PER_NOTICE: usize = 16;
+
+/// MCP 이름의 최대 길이 — 서버와 `local_mcp::read_mcp_name` 의 규칙([a-z0-9-] 1~32자). 넘는 이름은 켤 수 없다.
+const MAX_MCP_NAME: usize = 32;
 
 /// `runner.pollStopped` 의 숫자 목록. 꼴은 링크가 이미 걸렀다(`is_runner_link_notice`) — 여기서는 정수만 남긴다.
 fn notice_ids(notice: &Value, key: &str) -> Vec<i64> {
@@ -291,6 +312,31 @@ fn end_until_accepted(
 }
 
 impl LeaseIo {
+    /// 서버가 준 MCP 토큰이 거절됐다고 알린다. 다시 보내지 않는다 — 다음 턴이 다시 알린다.
+    fn report_mcp_rejected(&self, agent_id: &str, body: String) {
+        let path = crate::turn_mcp_tokens::REJECTED_PATH;
+        let url = format!("{}{path}", self.base_url.trim_end_matches('/'));
+        let headers = vec![
+            (
+                "authorization".to_string(),
+                format!("Bearer {}", self.token.get()),
+            ),
+            (
+                crate::forward::AGENT_HEADER.to_string(),
+                agent_id.to_string(),
+            ),
+            ("content-type".to_string(), "application/json".to_string()),
+        ];
+        match self
+            .transport
+            .send("POST", &url, &headers, Some(body.into_bytes()))
+        {
+            Ok(r) if r.status < 300 => {}
+            Ok(r) => eprintln!("turn-mcp: 거절 보고 응답 {}", r.status),
+            Err(_) => eprintln!("turn-mcp: 거절 보고를 보내지 못했다"),
+        }
+    }
+
     /// 장부가 돌려준 끝내기·늘리기를 이 커뮤니티 서버로 보낸다(오퍼레이터 자체 전달 — 러너 REST 허용 목록을 거치지 않는다).
     /// 늘리기면 새 만료 시각을 장부에 반영한다. 실패해도 임대는 서버에서 스스로 만료된다.
     fn run_lease_call(&self, runner_id: &str, cause: &str, c: &LeaseCall, renew: bool) {
@@ -391,6 +437,31 @@ impl LinkHandler {
 }
 
 impl LinkHandler {
+    /// 뒤 스레드가 들고 가는, 에이전트 자격으로 이 커뮤니티 서버에 닿는 길(`command.look` 의 표 받기·적기).
+    fn look_sender(&self, agent_id: &str) -> crate::turn_command_look::Send1 {
+        let transport = Arc::clone(&self.transport);
+        let base = self.base_url.trim_end_matches('/').to_string();
+        let (token, agent) = (self.token.clone(), agent_id.to_string());
+        Arc::new(move |method: &str, path: &str, body: Option<String>| {
+            let headers = vec![
+                (
+                    "authorization".to_string(),
+                    format!("Bearer {}", token.get()),
+                ),
+                (crate::forward::AGENT_HEADER.to_string(), agent.clone()),
+                ("content-type".to_string(), "application/json".to_string()),
+            ];
+            transport
+                .send(
+                    method,
+                    &format!("{base}{path}"),
+                    &headers,
+                    body.map(String::into_bytes),
+                )
+                .map(|r| (r.status, r.body))
+        })
+    }
+
     /// 그 스레드의 실행 조합 종류를 서버에 묻는다(J2c 「가」) — 에이전트 자격 GET. 스레드 id 는 uuid 꼴로 걸러진 것만 온다.
     /// 주소·머리말은 로그에 찍지 않는다. 안 닿으면 `unavailable`.
     pub(crate) fn combo_kind(
@@ -511,6 +582,52 @@ impl RunnerLinkHandler for LinkHandler {
             }
             return;
         }
+        // 하네스가 오퍼레이터가 구운 `Authorization` 을 MCP 서버에 거절당했다. 보고는 신호일 뿐이다 — 판단은
+        // `McpOAuth::report_rejected` 가 한다(모르는 이름·옛 토큰·쿨다운은 거기서 버린다). 꼴은 링크가 이미 걸렀다.
+        if notice.get("type").and_then(Value::as_str) == Some("mcp.authRejected") {
+            if let Some(at) = notice.get("turnStartedAtMs").and_then(Value::as_f64) {
+                let mut servers: Vec<String> = Vec::new();
+                for s in notice
+                    .get("servers")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter(|s| s.len() <= MAX_MCP_NAME)
+                    .take(MAX_REJECTED_PER_NOTICE)
+                {
+                    if !servers.iter().any(|x| x == s) {
+                        servers.push(s.to_string());
+                    }
+                }
+                // 서버가 맡은 로그인의 거절은 토큰 번호로 서버에 알린다. 링크를 읽는 스레드라 여기서 기다리지 않는다.
+                let to_server = self
+                    .turn_mcp
+                    .get()
+                    .map(|t| t.split_rejected(agent_id, &mut servers, at))
+                    .unwrap_or_default();
+                if !to_server.is_empty() {
+                    let (io, agent) = (self.clone_for_io(), agent_id.to_string());
+                    let _ = std::thread::Builder::new()
+                        .name("mcp-token-reject".into())
+                        .spawn(move || {
+                            for body in to_server {
+                                io.report_mcp_rejected(&agent, body);
+                            }
+                        });
+                }
+                if let Some(f) = self.mcp_rejected.get()
+                    && !servers.is_empty()
+                {
+                    f(McpRejected {
+                        agent_id: agent_id.to_string(),
+                        servers,
+                        turn_started_at_ms: at,
+                    });
+                }
+            }
+            return;
+        }
         // 러너가 알린 제 API 키 연결 모드(TS run.ts `providerLane.mode` → `noteRunnerLane`). 꼴은 링크가 이미 걸렀다.
         if notice.get("type").and_then(Value::as_str) == Some("providerLane.mode") {
             if let (Some(p), Some(on)) =
@@ -620,6 +737,39 @@ impl RunnerLinkHandler for LinkHandler {
             lease.as_ref(),
             &get,
             &|l| eprintln!("{l}"),
+        ) {
+            return Some(r);
+        }
+        // 되돌리기 어려운 명령의 기록 — 적기만 한다. 아래 「정확한 명령」의 답과 서로 모른다.
+        let since = lock(&self.leases)
+            .since_for(runner_id, agent_id, cause.as_deref())
+            .map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms));
+        let workspace = match &req {
+            RunnerLinkRequest::McpRequest {
+                turn_id: Some(t), ..
+            } => lock(&self.turn_keys)
+                .workspace(runner_id, t)
+                .map(str::to_owned),
+            _ => None,
+        };
+        if let Some(r) = crate::turn_command_look::maybe_handle(
+            crate::turn_command_look::Looks::process(),
+            &req,
+            kind,
+            &crate::turn_command_look::Turn {
+                agent_id,
+                lease: lease.as_ref(),
+                workspace: workspace.as_deref(),
+                since,
+                server: &self.base_url,
+            },
+            &|repo| {
+                self.merge.as_ref().is_some_and(|m| {
+                    (m.pr_status.tokens.gh_user_for)(repo)
+                        .is_some_and(|(_, scope)| crate::local_merge::is_merge_scope(&scope))
+                })
+            },
+            &|| self.look_sender(agent_id),
         ) {
             return Some(r);
         }
@@ -799,6 +949,23 @@ impl RunnerLinkHandler for LinkHandler {
         {
             return Some(r);
         }
+        // 서버가 맡은 MCP 로그인의 턴 토큰 — 값은 임대 폴더로만 나간다.
+        if let Some(t) = self.turn_mcp.get() {
+            let lease_of =
+                |cause: &str| lock(&self.leases).lookup_for(runner_id, agent_id, Some(cause));
+            let post = |p: &str, body: String| self.server_post(agent_id, p, body);
+            if let Some(r) = t.maybe_handle(
+                agent_id,
+                &req,
+                kind,
+                &self.base_url,
+                &lease_of,
+                self.secrets.as_ref(),
+                &post,
+            ) {
+                return Some(r);
+            }
+        }
         // 비밀 도구(TS turnSecrets — run.ts 순서: turnSlots → providerLaneMount → turnSecrets). 값은 임대 폴더로만 나간다.
         // 중계가 켜졌으면 줄에 쓰는 비밀은 이 길로 꺼내지 않는다.
         let secret_post = |p: &str, body: String| {
@@ -956,6 +1123,10 @@ pub struct Bridge {
     pub poll_stopped: Arc<OnceLock<PollStoppedHook>>,
     /// 작업 폴더 청소의 주인 장부를 걸 자리(s21c5-4) — serve 가 건다.
     pub cleanup_owners: Arc<OnceLock<Arc<CleanupOwners>>>,
+    /// `mcp.authRejected` 를 받을 자리 — serve 가 `mcp_token_push` 를 건다.
+    pub mcp_rejected: Arc<OnceLock<McpRejectedHook>>,
+    /// 턴 토큰을 걸 자리 — serve 가 배정이 선 뒤 건다.
+    pub turn_mcp: Arc<OnceLock<Arc<crate::turn_mcp_tokens::TurnMcpTokens>>>,
     /// 로컬 터미널 허브 — 소켓 서버(앱 구독)와 서버 프레임(`local.view`·`local.writer`)이 같은 것을 쓴다.
     pub hub: Arc<LocalTerminalHub>,
     /// API 키 연결 판정 재료를 걸 자리(op-lane) — serve 가 배정 조정기를 세운 뒤 건다. 걸기 전에는 새 턴 자리를 막는다.
@@ -1106,6 +1277,9 @@ pub fn build_bridge(
     );
     let poll_stopped: Arc<OnceLock<PollStoppedHook>> = Arc::new(OnceLock::new());
     let cleanup_owners: Arc<OnceLock<Arc<CleanupOwners>>> = Arc::new(OnceLock::new());
+    let mcp_rejected: Arc<OnceLock<McpRejectedHook>> = Arc::new(OnceLock::new());
+    let turn_mcp: Arc<OnceLock<Arc<crate::turn_mcp_tokens::TurnMcpTokens>>> =
+        Arc::new(OnceLock::new());
     let lane: Arc<OnceLock<Arc<dyn LanePorts>>> = Arc::new(OnceLock::new());
     let work_claims: Arc<OnceLock<WorkClaimsHandle>> = Arc::new(OnceLock::new());
     let leases = Arc::new(Mutex::new(TurnLeases::system()));
@@ -1133,6 +1307,8 @@ pub fn build_bridge(
         merge,
         poll_stopped: Arc::clone(&poll_stopped),
         cleanup_owners: Arc::clone(&cleanup_owners),
+        mcp_rejected: Arc::clone(&mcp_rejected),
+        turn_mcp: Arc::clone(&turn_mcp),
         lane: Arc::clone(&lane),
         work_claims: Arc::clone(&work_claims),
         lane_gate_log: GateLog::default(),
@@ -1157,6 +1333,8 @@ pub fn build_bridge(
         runner_link,
         poll_stopped,
         cleanup_owners,
+        mcp_rejected,
+        turn_mcp,
         hub,
         lane,
         work_claims,
@@ -1319,6 +1497,8 @@ mod tests {
             merge: None,
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
+            mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -1356,6 +1536,8 @@ mod tests {
             merge: None,
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
+            mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -1418,6 +1600,8 @@ mod tests {
             merge: None,
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
+            mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -1469,6 +1653,8 @@ mod tests {
             merge: None,
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
+            mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -1562,6 +1748,8 @@ mod tests {
             merge: None,
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
+            mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -1645,6 +1833,41 @@ mod tests {
     }
 
     /// security #1906 ③ — `runner.pollStopped` 은 링크 세션의 인증된 runner id 로만 러너 표에 간다. 서버로는 안 간다.
+    /// 러너의 `mcp.authRejected` 는 세션의 에이전트 id 로 OAuth 쪽에 간다 — 서버로는 나가지 않는다.
+    #[test]
+    fn mcp_auth_rejected_reaches_the_hook_with_the_session_agent() {
+        let (srv, tr, b) = bridge();
+        let got: Arc<Mutex<Vec<McpRejected>>> = Arc::default();
+        let g = Arc::clone(&got);
+        let _ = b
+            .mcp_rejected
+            .set(Box::new(move |r| g.lock().unwrap().push(r)));
+        let h = b.runner_link.handler();
+        let many: Vec<String> = (0..40).map(|i| format!("m{i}")).collect();
+        // 이름 규칙(32자)을 넘는 것은 대기열에 싣지 않는다 — 그런 이름만 있으면 부르지도 않는다.
+        let long = "x".repeat(33);
+        for servers in [json!([long]), json!([long, "s", "s", "t"]), json!(many)] {
+            h.on_notice(
+                "r1",
+                "a1",
+                json!({"type":"mcp.authRejected","servers":servers,"turnStartedAtMs":1234,"agentId":"a-other"}),
+            );
+        }
+        let got = got.lock().unwrap();
+        assert_eq!(
+            got[0],
+            McpRejected {
+                agent_id: "a1".into(),
+                servers: vec!["s".into(), "t".into()],
+                turn_started_at_ms: 1234.0,
+            }
+        );
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[1].servers.len(), MAX_REJECTED_PER_NOTICE);
+        assert!(srv.0.lock().unwrap().is_empty());
+        assert!(tr.0.lock().unwrap().is_empty());
+    }
+
     #[test]
     fn poll_stopped_goes_to_runner_table_with_session_runner_id_only() {
         let (srv, tr, b) = bridge();
@@ -1671,6 +1894,8 @@ mod tests {
             merge: None,
             poll_stopped: hook,
             cleanup_owners: Arc::new(OnceLock::new()),
+            mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -1708,6 +1933,8 @@ mod tests {
             merge: None,
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
+            mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -1833,6 +2060,8 @@ mod tests {
             merge: None,
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
+            mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -1977,6 +2206,8 @@ mod tests {
             merge: None,
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
+            mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: cell,
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -2112,6 +2343,8 @@ mod tests {
             merge: None,
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
+            mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: cell,
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -2268,6 +2501,8 @@ mod tests {
             merge: None,
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
+            mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: cell,
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -2376,6 +2611,8 @@ mod tests {
             merge: None,
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
+            mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: Arc::new(OnceLock::new()),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),

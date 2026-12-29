@@ -1,4 +1,4 @@
-import { isStoppedStatus, threadStatusEmoji, type MessageRow, type ThreadStatusReaction } from '@harkroom/shared';
+import { isStoppedStatus, THREAD_STATUS_EMOJI, threadStatusEmoji, type MessageRow, type ThreadStatusReaction } from '@harkroom/shared';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useActiveStore } from '../state/communities';
@@ -8,6 +8,8 @@ import { useLocale, useT } from '../i18n/useT';
 import type { Translate } from '../i18n';
 import type { AccountNames } from '../lib/accountNames';
 import { reactionSentence, reactorNames } from '../lib/reactionNames';
+import { ELSEWHERE_FACT, useElsewhereState } from '../lib/elsewhereStates';
+import { overriddenBy, type ElsewhereState } from '../lib/elsewhereWork';
 import { clipBounds, PLACEMENT_GAP } from './Menu';
 import { useHostDocument, viewOf } from '../lib/hostDocument';
 
@@ -219,8 +221,15 @@ export function Reactions({ message }: { message: MessageRow }) {
     return a.displayName || a.handle;
   };
 
-  const status = message.threadRootId === null ? message.statusReaction ?? null : null;
-  const chips = withStatusReaction(message.reactions, status);
+  const elsewhere = useElsewhereState(message.id);
+  const own = message.threadRootId === null ? message.statusReaction ?? null : null;
+  const isAgent = (id: string) => accounts[id]?.kind === 'agent';
+  // 다른 스레드에 일이 남았으면 그 상태의 칩으로 바꿔 그린다 — 서버가 단 ✅ 옆에 「기다림」이라 적으면 서로 다른 말이 된다.
+  const over = own && statusWithElsewhere(statusForViewer(own, message, myId, isAgent), elsewhere);
+  const status = over ?? own;
+  // 칩을 고를 때는 서버 상태로(이모지가 같아야 한다), 글자·색·말풍선은 보는 사람 기준으로 그린다.
+  const shown = status && (over ?? statusForViewer(status, message, myId, isAgent));
+  const chips = withStatusReaction(over ? withoutStatusReaction(message.reactions, own!) : message.reactions, status);
   if (!chips.length) return null;
 
   return (
@@ -233,7 +242,7 @@ export function Reactions({ message }: { message: MessageRow }) {
           nameOf={nameOf}
           myId={myId}
           onToggle={toggle}
-          status={isStatusChip(r, status) ? status : null}
+          status={isStatusChip(r, status) ? shown : null}
         />
       ))}
     </div>
@@ -264,6 +273,24 @@ export function withStatusReaction(
   return [{ emoji, accountIds: [status.accountId] }, ...reactions];
 }
 
+/** 서버가 단 상태 리액션을 걷는다 — 같은 이모지를 단 다른 사람은 남는다. */
+function withoutStatusReaction(reactions: MessageRow['reactions'], own: ThreadStatusReaction): MessageRow['reactions'] {
+  return reactions.flatMap((r) => {
+    if (!isStatusChip(r, own)) return [r];
+    const accountIds = r.accountIds.filter((id) => id !== own.accountId);
+    return accountIds.length ? [{ ...r, accountIds }] : [];
+  });
+}
+
+/** 다른 스레드에 남은 일로 바뀐 상태. `elsewhere` 가 있으면 말풍선은 주인·이유 대신 그 일을 말한다. */
+export type ShownStatus = ThreadStatusReaction & { elsewhere?: ElsewhereState };
+
+/** 이 스레드의 상태에 다른 스레드에 남은 일을 얹는다(`overriddenBy`). 바뀔 것이 없으면 `null`. */
+export function statusWithElsewhere(s: ThreadStatusReaction, elsewhere: ElsewhereState | undefined): ShownStatus | null {
+  const status = overriddenBy(s.status, elsewhere);
+  return status && { ...s, status, emoji: THREAD_STATUS_EMOJI[status], reason: null, elsewhere };
+}
+
 /** 이유는 80자에서 자른다 — 긴 물음이 말풍선을 화면만큼 키우지 않게(designer). */
 const REASON_MAX = 80;
 const clip = (x: string) => (x.length > REASON_MAX ? `${x.slice(0, REASON_MAX)}…` : x);
@@ -279,19 +306,39 @@ const STATUS_LABEL = {
 } as const;
 
 /**
+ * 보는 사람 기준의 상태. 서버의 `my-turn` 은 「어떤 사람이든 답할 차례」라, 다른 사람에게만 물은 스레드면
+ * 「기다림」으로 읽는다. 누구에게 물었는지 모르면(칸이 `null` 이거나 비었으면) 서버 값을 그대로 쓴다.
+ */
+export function statusForViewer(
+  s: ThreadStatusReaction,
+  row: Pick<MessageRow, 'openAskHumanCount' | 'openAskAccountIds' | 'openGateAccountIds'>,
+  myId: string | null,
+  isAgent: (id: string) => boolean = () => false,
+): ThreadStatusReaction {
+  if (s.status !== 'my-turn' || row.openAskHumanCount === null || row.openAskAccountIds === null) return s;
+  const asked = [...row.openAskAccountIds, ...(row.openGateAccountIds ?? [])];
+  if (row.openAskHumanCount > 0 || !asked.length || (myId !== null && asked.includes(myId))) return s;
+  return { ...s, status: 'waiting', reason: asked.find((id) => !isAgent(id)) ?? asked[0]! };
+}
+
+/** 칩의 글자와 말풍선 문장의 머리가 같은 낱말을 쓴다. */
+export const statusLabelKey = (s: ThreadStatusReaction) => (isStoppedStatus(s) ? 'threadStatus.label.stopped' : STATUS_LABEL[s.status]);
+
+/**
  * 마우스를 올리면 뜨는 한 줄 — **상태 낱말 · 누구 · 이유** 순(designer 확정 문구).
  * 예: "내 차례 · task_manager가 묻는다 · 수정안 둘 중 어느 것?", "기다림 · security 답을 기다림".
  * 순수 함수라 시험이 문장을 직접 잰다.
  */
 export function statusSentence(
-  s: ThreadStatusReaction, accounts: AccountNames, t: Translate, locale: string,
+  s: ShownStatus, accounts: AccountNames, t: Translate, locale: string,
 ): string {
   const nameOf = (id: string | null) => {
     const a = id ? accounts[id] : undefined;
     return a ? (a.displayName || a.handle) : null;
   };
   const who = nameOf(s.accountId) ?? t('threadStatus.someone');
-  const parts: string[] = [t(isStoppedStatus(s) ? 'threadStatus.label.stopped' : STATUS_LABEL[s.status])];
+  const parts: string[] = [t(statusLabelKey(s))];
+  if (s.elsewhere) return [...parts, t(ELSEWHERE_FACT[s.elsewhere])].join(' · ');
   switch (s.status) {
     case 'my-turn':
       parts.push(t('threadStatus.tip.myTurn', { who }));
@@ -329,15 +376,15 @@ function ReactionChip({ emoji, accountIds, nameOf, myId, onToggle, status }: {
   myId: string | null;
   onToggle: (emoji: string, on: boolean) => void;
   /**
-   * 서버가 단 **상태 리액션** 칩이면 그 상태(`isStatusChip`). 보통 칩과 같은 모양·숫자로 그린다 — 모바일·웹과
-   * 같게 보이려는 것이 이 모양의 이유다. 다른 셋:
+   * 서버가 단 **상태 리액션** 칩이면 그 상태(`isStatusChip`). 보통 칩과 같은 모양에 상태 낱말을 더해 그린다. 다른 넷:
+   * - 상태를 단 에이전트 혼자면 수를 적지 않는다 — 「일하는 중 1」이 일하는 에이전트 수로 읽힌다.
    * - 누르면 보통 칩처럼 **내 리액션**을 달고 뗀다(designer, B1) — 사람이 끝남 ✅ 를 누르는 칩이 이것이다.
    *   내 행은 `source=user` 로 따로 저장되고, 상태 행은 사람이 못 지운다(서버 `status_kept`).
    * - 말풍선 첫 줄은 **상태 문장**(`statusSentence`: 상태 · 누구 · 이유), 둘째 줄은 주인 말고 같이 단 사람
    *   (`reactionSentence`) — 소유자가 B1 을 받아들인 조건이 "hover 하면 누가 남겼는지 보인다"다.
    * - 🙋·🚨 만 색 테두리(사람을 부르는 둘 — 앞판의 강조 예산 그대로).
    */
-  status?: ThreadStatusReaction | null;
+  status?: ShownStatus | null;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -411,13 +458,15 @@ function ReactionChip({ emoji, accountIds, nameOf, myId, onToggle, status }: {
         */
         className={`flex items-center gap-1 rounded-full border px-1.5 text-meta ${
           mine
-            ? 'border-accent-brand bg-surface-sunken font-medium text-fg'
+            // 상태 칩의 테두리는 상태가 쓴다 — 내가 누른 표시는 면과 굵기로만 한다(강조 테두리가 「내 차례」와 닮았다).
+            ? `${status ? tone ?? 'border-border' : 'border-accent-brand'} bg-surface-sunken font-medium text-fg`
             : `${tone ?? 'border-border'} bg-surface text-fg-muted`
         }`}
         onClick={() => onToggle(emoji, !mine)}
       >
         <span>{emoji}</span>
-        <span>{accountIds.length}</span>
+        {status && <span data-testid="status-label">{t(statusLabelKey(status))}</span>}
+        {(!status || others.length > 0) && <span>{accountIds.length}</span>}
       </button>
       {anchor && (
         sentence

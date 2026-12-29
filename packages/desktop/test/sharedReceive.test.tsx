@@ -137,7 +137,7 @@ describe('에이전트 화면의 공통 지시문 받기', () => {
     await screen.findByTestId('shared-receive');
     fireEvent.click(sw());
     expect(screen.getByTestId('agent-save-bar')).toBeTruthy();
-    expect((await screen.findByTestId('shared-grants-suspended')).textContent).toContain('1개가 멈춥니다');
+    expect((await screen.findByTestId('shared-grants-suspended')).textContent).toContain('1개가 멈춘다');
     fireEvent.click(sw());
     expect(screen.queryByTestId('agent-save-bar')).toBeNull();
   });
@@ -176,7 +176,7 @@ describe('에이전트 화면의 공통 지시문 받기', () => {
     expect(sw().disabled).toBe(false);
     expect(screen.queryByTestId('shared-one-way')).toBeNull();
     fireEvent.click(sw());
-    expect(screen.getByTestId('shared-one-way').textContent).toContain('저장하면 책임자만 다시 켤 수 있습니다');
+    expect(screen.getByTestId('shared-one-way').textContent).toContain('저장하면 책임자만 다시 켤 수 있다');
     // 저장 전이면 다시 켜서 되돌릴 수 있다.
     expect(sw().checked).toBe(false);
     expect(sw().disabled).toBe(false);
@@ -212,7 +212,7 @@ describe('에이전트 화면의 공통 지시문 받기', () => {
     expect(saveButton().disabled).toBe(true);
     await act(async () => { fail(new Error('x')); });
     expect(saveButton().disabled).toBe(false);
-    expect(screen.getByTestId('shared-receive').textContent).toContain('세지 못했습니다');
+    expect(screen.getByTestId('shared-receive').textContent).toContain('세지 못했다');
   });
 
   it('세는 사이 새 판이 저장됐으면 새 글을 펴 보이고 그 판으로 다시 센다', async () => {
@@ -222,7 +222,7 @@ describe('에이전트 화면의 공통 지시문 받기', () => {
     await field();
     await screen.findByTestId('shared-receive');
     fireEvent.click(sw());
-    expect((await screen.findByTestId('shared-newer')).textContent).toContain('8판으로 바뀌었습니다');
+    expect((await screen.findByTestId('shared-newer')).textContent).toContain('8판으로 바뀌었다');
     expect(screen.getByTestId('shared-receive-body').textContent).toBe('새 규칙');
     expect(c.previewSharedInstructions).toHaveBeenLastCalledWith(8, expect.anything());
     await save();
@@ -242,7 +242,7 @@ describe('에이전트 화면의 공통 지시문 받기', () => {
     expect(screen.getByTestId('agent-save-blocked').textContent).toBe('비밀 허락 세는 중');
     await act(async () => { no(conflict8()); });
     expect(c.previewSharedInstructions).toHaveBeenLastCalledWith(8, expect.anything());
-    expect(screen.getByTestId('agent-save-blocked').textContent).toContain('확인하면 저장할 수 있습니다');
+    expect(screen.getByTestId('agent-save-blocked').textContent).toContain('확인하면 저장할 수 있다');
     expect(saveButton().disabled).toBe(true);
     expect(view.watched()).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: '새 글 보기' }));
@@ -256,6 +256,8 @@ describe('에이전트 화면의 공통 지시문 받기', () => {
     expect(view.watched()).toEqual([]);
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^저장/ }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    // 창이 닫힌 바로 뒤에는 아직 다시 지켜보기 전일 수 있다.
+    await waitFor(() => expect(view.watched()).toEqual(['새 규칙']));
     expect(c.updateAgent).not.toHaveBeenCalled();
     await view.show(1);
     expect(saveButton().disabled).toBe(false);
@@ -297,7 +299,7 @@ describe('에이전트 화면의 공통 지시문 받기', () => {
     await screen.findByTestId('shared-receive');
     fireEvent.click(sw());
     await save();
-    expect((await screen.findByTestId('shared-newer')).textContent).toBe('! 그 사이 공통 지시문이 8판으로 바뀌었습니다. 아래 새 글을 확인하고 저장하세요.');
+    expect((await screen.findByTestId('shared-newer')).textContent).toBe('! 그 사이 공통 지시문이 8판으로 바뀌었다. 아래 새 글을 확인하고 저장한다.');
     // 새 글이 보여 잠금이 풀려도 까닭은 남는다.
     await view.show(1);
     expect(saveButton().disabled).toBe(false);

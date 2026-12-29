@@ -9,7 +9,7 @@ library;
 
 import 'package:flutter/material.dart';
 
-import '../api/agent_meta.dart' show LoopStall;
+import '../api/agent_meta.dart' show LoopStall, StuckCard;
 import '../api/api_client.dart';
 import '../api/api_error.dart';
 import '../api/ask.dart';
@@ -20,6 +20,7 @@ import '../api/permission_card.dart'
 import '../i18n/i18n.dart';
 import '../screens/card_decision.dart';
 import '../screens/message_link.dart' show openMessageLink;
+import '../screens/stuck_thread_link.dart';
 import '../state/app_scope.dart';
 import '../state/app_state.dart' show AppState;
 import '../ui/ask_hold_row.dart';
@@ -34,12 +35,19 @@ import 'stall_choice.dart';
 
 const _serverOrigins = ['server_choice', 'server_grant'];
 
+/// 서버 그림에는 저장소·위치와 도구 카드에 7일이 없는 까닭을 적을 칸이 없다 — 그 값이 실린 카드는 앱의 카드가 그린다.
+bool _needsAppCard(Map<String, Object?> meta) {
+  final perm = PermissionCardInfo.read(meta);
+  return perm != null && (perm.place != null || perm.toolNoWeek != null);
+}
+
 /// 이 글을 B 틀의 서버 카드로 그리는가. 서버 출처가 아니거나 `cardUi` 가 그 층 검사를 못 지나면 false —
 /// 부르는 쪽은 옛 카드를 그린다(B6).
 bool showsServerCardUi(MessageRow m) =>
     m.kind != MessageKind.system &&
     _serverOrigins.contains(m.uiOrigin) &&
     m.cardUi != null &&
+    !_needsAppCard(m.meta) &&
     checkUiForTier(m.cardUi, m.uiOrigin!).ok;
 
 /// 글 목록·묶음 줄이 서버 카드를 그리는 자리 하나 — 언제나 새 입구 [A2uiTierView.server] 를 지난다(카드 통합 P4).
@@ -451,6 +459,15 @@ class _CardUiViewState extends State<CardUiView> with CardDecisionState<CardUiVi
         ask.isOpen &&
         meId != null &&
         (to is AskAnyHuman || (to is AskAccount && to.accountId == meId));
+    // 막힘 카드는 받는 사람만 답한다 — 다른 사람에게는 물음·선택지·답 칸 대신 누가 고르는지 적는다.
+    final pickerId = widget.origin == 'server_choice' &&
+            ask != null &&
+            ask.isOpen &&
+            !forMe &&
+            to is AskAccount &&
+            StuckCard.read(widget.message.meta) != null
+        ? to.accountId
+        : null;
     String? status;
     if (ask != null && ask.answeredWith != null) {
       final chose = ask.answeredWith!;
@@ -459,7 +476,7 @@ class _CardUiViewState extends State<CardUiView> with CardDecisionState<CardUiVi
           : chose == permOptApproveTurn
               ? t.cardGrantApproveTurn
               // 멈춤 카드는 고른 선택지 이름도 앱 사전에서 찾는다(선택지 목록과 같은 글자).
-              : stallChoiceText(t, LoopStall.read(widget.message.meta), chose)?.label ??
+              : stallChoiceText(t, widget.message.meta, chose)?.label ??
                   (isMergeCard(widget.message.meta) ? mergeOptionLabel(chose, t) : null) ??
                   ask.options.where((o) => o.id == chose).map((o) => o.label).firstOrNull ??
                   chose;
@@ -483,7 +500,9 @@ class _CardUiViewState extends State<CardUiView> with CardDecisionState<CardUiVi
       final by = ask.closedBy;
       status = forMe ? '$head · ${t.askHeldWhy}' : (by == null ? head : '$head · ${t.askHeldBy(nameOf(by))}');
     } else if (ask != null && !ask.isOpen && pressLabel == null) {
-      status = t.askClosed;
+      // 서버가 닫은 막힘 카드는 까닭(풀림·끝남)을 말한다.
+      final ended = stuckEndedText(t, widget.message.meta);
+      status = ended == null ? t.askClosed : '$ended ${_hm(ask.closedAt == null ? null : DateTime.tryParse(ask.closedAt!))}'.trim();
     } else if (pressLabel == null && permissionDecided(widget.message.meta)) {
       // 다른 길로 결정된 권한 요청 — 버튼만 꺼 두면 고장으로 읽힌다(designer #2801). 있는 상태 문구를 쓴다.
       final pr = widget.message.meta['permissionRequest'];
@@ -536,7 +555,9 @@ class _CardUiViewState extends State<CardUiView> with CardDecisionState<CardUiVi
                       ),
                       child: Text(badge, style: TextStyle(fontSize: 12, color: k.fgMuted)),
                     ),
-                    Text(caption, key: const Key('card-caption'), style: TextStyle(fontSize: 12, color: k.fgMuted)),
+                    // 더 고를 것이 없는 선택 카드에는 「고르면 답이 간다」를 남기지 않는다.
+                    if (widget.origin != 'server_choice' || !_closed)
+                      Text(pickerId == null ? caption : t.askPickedBy(nameOf(pickerId)), key: const Key('card-caption'), style: TextStyle(fontSize: 12, color: k.fgMuted)),
                     if (myTurn)
                       Text(t.cardMyTurn, key: const Key('card-my-turn'), style: TextStyle(fontSize: 12, color: k.accentText, fontWeight: FontWeight.w600)),
                   ],
@@ -544,7 +565,9 @@ class _CardUiViewState extends State<CardUiView> with CardDecisionState<CardUiVi
                 const SizedBox(height: 8),
                 ],
                 // 그림 속 글자는 길게 눌러 고르고 복사한다(s283). 버튼·선택지·입력 칸은 [_node] 가 고르기에서 뺀다.
-                if (root != null) A2uiSelectable(child: _safeNode(context, router, byId, root)),
+                if (widget.origin == 'server_choice') StuckThreadLink(meta: widget.message.meta),
+                // 서버가 닫은 막힘 카드에 남는 것은 물음뿐이다 — 더 물을 것이 없으니 까닭 한 줄만 둔다.
+                if (root != null && pickerId == null && (ask == null || ask.isOpen || stuckEndedText(t, widget.message.meta) == null)) A2uiSelectable(child: _safeNode(context, router, byId, root)),
                 // ① 그림의 꼬리 한 줄 — 머리의 배지·캡션·힌트 세 줄을 대신한다(선택지 A안 #4, C1 고정 문구는 그대로 뜻을 지킨다).
                 if (agent && pressLabel == null && sendsOutside)
                   Padding(
@@ -629,6 +652,11 @@ class _CardUiViewState extends State<CardUiView> with CardDecisionState<CardUiVi
       return const A2uiRejected();
     }
   }
+
+  /// 물음(`agent-prompt`)까지 서버가 쓴 카드(멈춤·막힘) — 한국어 고정이라 앱 언어로 바꾼다.
+  bool get _serverPrompt =>
+      widget.origin == 'server_choice' &&
+      (LoopStall.read(widget.message.meta) != null || StuckCard.read(widget.message.meta) != null);
 
   /// 답했거나 닫힌 물음에서 접는 컴포넌트 — 선택지와 Reply 칸. 답은 아래 「✓ 라벨 시각」 상태 줄이 말한다
   /// (옛 AskCard 의 `showOptions = ask.isOpen` 과 같다, 12-01 실기기: 끈 채 남아 있어 안 접힌 것으로 보였다).
@@ -903,7 +931,11 @@ class _CardUiViewState extends State<CardUiView> with CardDecisionState<CardUiVi
           // v10 — `{path}`·표시 함수는 이 그림의 데이터 모델로 푼 평문(링크·마크다운 없음).
           // 글자가 없는 Text(검사를 건너 들어온 틀린 트리)는 예외 — [_safeNode] 가 점선 상자로 바꾼다.
           // 머지 카드의 이유 글(서버 층)은 서버가 쓴 틀만 앱 언어로 바꾼다.
-          grant && isMergeCard(widget.message.meta) ? mergeReasonText(text, widget.message.meta, t) : text,
+          grant && isMergeCard(widget.message.meta)
+              ? mergeReasonText(text, widget.message.meta, t)
+              : id == 'agent-prompt' && _serverPrompt
+                  ? t.loopStallPrompt
+                  : text,
           key: Key('card-text-$id'),
           style: TextStyle(
             color: variant == 'caption' ? k.fgMuted : k.fg,
@@ -1045,12 +1077,11 @@ class _CardUiViewState extends State<CardUiView> with CardDecisionState<CardUiVi
         // (데스크톱 `choiceTexts`). 수가 어긋나면 서버 트리 그대로 그린다. 멈춤 카드는 이름·설명 모두 선택지 id 로 앱 사전에서 찾는다.
         final metaOpts = widget.origin == 'server_choice' ? AskMeta.read(widget.message.meta)?.options : null;
         final aligned = metaOpts != null && metaOpts.length == opts.length ? metaOpts : null;
-        final stall = aligned == null ? null : LoopStall.read(widget.message.meta);
         String labelAt(int i) =>
-            (aligned == null ? null : stallChoiceText(t, stall, aligned[i].id)?.label) ?? opts[i]['label'] as String;
+            (aligned == null ? null : stallChoiceText(t, widget.message.meta, aligned[i].id)?.label) ?? opts[i]['label'] as String;
         String? hintAt(int i) {
           if (aligned == null) return null;
-          final h = stallChoiceText(t, stall, aligned[i].id)?.hint ?? aligned[i].hint;
+          final h = stallChoiceText(t, widget.message.meta, aligned[i].id)?.hint ?? aligned[i].hint;
           return h == null || h.trim().isEmpty ? null : h;
         }
         return Column(
@@ -1099,7 +1130,8 @@ class _CardUiViewState extends State<CardUiView> with CardDecisionState<CardUiVi
       case 'TextField':
         return _CardTextField(
           key: Key('card-textfield-$id'),
-          label: c['label'] as String,
+          // ② 선택 카드의 답 칸 — 서버 글자는 영어 고정이다.
+          label: widget.origin == 'server_choice' ? t.cardReply : c['label'] as String,
           placeholder: c['placeholder'] as String?,
           send: _closed || _busy ? null : (text) => _run(() => router.press(c, text: text)),
         );

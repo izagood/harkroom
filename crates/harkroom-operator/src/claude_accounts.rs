@@ -817,11 +817,35 @@ impl ClaudeAccounts {
     }
 
     pub fn remove_pool(&self, pool: &str) -> Result<(), String> {
+        self.remove_pool_with(pool, |dir| fs::remove_dir_all(dir))
+    }
+
+    fn remove_pool_with(
+        &self,
+        pool: &str,
+        remove: impl FnOnce(&Path) -> std::io::Result<()>,
+    ) -> Result<(), String> {
         let dir = under_no_symlink(&self.root, &[pool])?;
         if !is_dir(&dir) {
             return Err(format!("풀이 없다: {pool}"));
         }
-        fs::remove_dir_all(&dir).map_err(|e| e.to_string())
+        let mark = || {
+            if let Err(e) = harkroom_accounts::mark_pool_removed(&self.root, pool) {
+                eprintln!(
+                    "풀 삭제 표식 실패({}) — 서버의 에이전트 할당이 남을 수 있다",
+                    e.kind()
+                );
+            }
+        };
+        // 서버는 보고에서 빠진 것만으로는 에이전트 할당을 거두지 않는다 — 사람이 지웠다는 표식을 먼저 남긴다.
+        mark();
+        remove(&dir).map_err(|e| {
+            harkroom_accounts::unmark_pool_removed(&self.root, pool);
+            e.to_string()
+        })?;
+        // 지우는 사이 풀 훑기가 끼면 아직 있는 풀로 보고 표식을 거둔다 — 다 지운 뒤 한 번 더 남긴다.
+        mark();
+        Ok(())
     }
 
     /// 평평한 계정을 풀로 옮긴다. 이름이 겹치면 거절한다. `order` 실패는 옮김을 되돌리지 않는다(TS 와 같다).

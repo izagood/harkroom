@@ -40,6 +40,7 @@ pub const REST_ALLOW: &[(&str, &str)] = &[
     ("POST", "/agent/activity"),
     ("POST", "/skills/usage"),
     ("POST", "/agent/turn-leases"),
+    ("POST", "/agent/model-rejects"),
     ("POST", "/agent/thread-claims"),
     ("POST", "/agent/thread-claims/release"),
 ];
@@ -51,6 +52,7 @@ pub const LOCAL_ONLY: &[(&str, &str)] = &[
     ("POST", "/agent/turn-slots"),
     ("POST", "/agent/turn-slots/release"),
     ("POST", "/agent/provider-lane/mount"),
+    ("POST", "/agent/turn-mcp"),
     ("POST", "/agent/turn-keys"),
     ("POST", "/agent/turn-keys/end"),
     ("POST", "/agent/turn-pool"),

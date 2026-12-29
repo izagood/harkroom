@@ -188,7 +188,7 @@ describe('FailureCard — 폴더 신뢰·늦은 시작·풀림', () => {
   it('폴더 신뢰: 터미널을 못 여는 사람에게는 소유자가 답한다고 말한다', () => {
     render(<MessageItem message={failMsg(failMeta({ retryable: false, code: 'folder_trust' }), CODEX)} />);
     expect(screen.queryByTestId('terminal-chip-primary')).toBeNull();
-    expect(screen.getByTestId('folder-trust-owner-answers').textContent).toBe('소유자가 이 에이전트를 돌리는 맥의 터미널에서 답해야 합니다');
+    expect(screen.getByTestId('folder-trust-owner-answers').textContent).toBe('책임자가 이 에이전트를 돌리는 맥의 터미널에서 답해야 합니다');
   });
   it('늦은 시작: 회색 조용한 카드, 제목·줄과 [터미널 보기] 하나뿐', () => {
     render(<MessageItem message={failMsg(failMeta({ retryable: true, code: 'slow_start', what: '러너 문구' }))} />);
@@ -270,6 +270,19 @@ describe('FailureCard — API 키 연결(designer v3 ④)', () => {
       expect(screen.getByTestId('lane-failure-line').textContent, laneCode).toContain('다시 불러 달라');
       unmount();
     }
+  });
+
+  it('오래된 부름(call_too_old)은 실제 까닭을 적고 [다시 부르기]를 세운다 — 임대 없음(no_lease)은 까닭을 단정하지 않는다', () => {
+    const line = (laneCode: 'call_too_old' | 'no_lease') => {
+      const { unmount } = render(<MessageItem message={failMsg(failMeta({ retryable: true, code: 'provider_lane', laneCode }))} onOpenSettings={vi.fn()} />);
+      expect(screen.queryByTestId('lane-open-settings'), laneCode).toBeNull();
+      expect(screen.getByTestId('failure-retry').className, laneCode).toContain('bg-accent');
+      const text = screen.getByTestId('lane-failure-line').textContent ?? '';
+      unmount();
+      return text;
+    };
+    expect(line('call_too_old')).toContain('요청이 오래돼 실행하지 않았다');
+    expect(line('no_lease')).not.toMatch(/오래돼|다시 시작/);
   });
 
   it('모르는 까닭 코드는 unknown 문장으로 접는다', () => {

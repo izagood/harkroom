@@ -5,7 +5,7 @@
  * - 만료된 줄은 아무것도 고르지 않은 채 연다. 단계·항목·만료를 모두 새로 골라야 줄 수 있다 — 옛 값은 위에 참고로만 보인다.
  * - 판정은 서버가 다시 한다. 실패해도 고른 것은 지우지 않는다.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AgentView, UseGrantList, UseGrantPreview, UseGrantView, UseGrantWrite, UseItems, UsePlaceWrite, UseStage, UseStopping, UseSubjectKind } from '@harkroom/shared';
 import { useItemCount } from '@harkroom/shared';
 import { useActiveStore } from '../../state/communities';
@@ -103,8 +103,8 @@ export function UseGrantForm({ agent, list, base, openedAt, onEditOther, onSaved
   useEffect(() => { if (counting) void count(); }, [counting, count]);
   const counted = typeof headcount === 'number';
 
-  // 3단계의 확인은 대상·단계·사람 수마다 새로 받는다.
-  useEffect(() => { setTrust(false); setLater(false); }, [kind, subjectId, stage, headcount]);
+  // 3단계의 확인은 대상·단계·사람 수마다 새로 받는다. 화면에 뜨기 전에 지운다 — 뜬 뒤에 지우면 그 사이 누른 확인까지 지워진다.
+  useLayoutEffect(() => { setTrust(false); setLater(false); }, [kind, subjectId, stage, headcount]);
 
   const placeWrite: UsePlaceWrite | null = place === 'all' ? { kind: 'all' } : place === 'keep' ? { kind: 'keep' } : channelId ? { kind: 'channel', channelId } : null;
   const expiryReady = expiry !== null && (expiry !== 'date' || (!!date && Date.parse(endOfDay(date)) > Date.now()));

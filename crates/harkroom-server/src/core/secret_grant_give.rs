@@ -1,12 +1,12 @@
 //! S5.4 SE2 — 비밀 부여(`PUT /secrets/:id/grants`). TS `routes/secretRoutes.ts` 의 같은 줄을 옮긴다. 값은 읽지 않는다.
 //!
-//! - 판정 순서는 TS 와 같다: `requireAccount`(401) → 사람만(403 `forbidden`) → 경로 id(400) → 소유자·admin 아니면 404 →
+//! - 판정 순서는 TS 와 같다: `requireAccount`(401) → 사람만(403 `forbidden`) → 로그인 세션만(403 `session_required`) → 경로 id(400) → 소유자·admin 아니면 404 →
 //!   소유자만 403 `owner_only` → 본문(400 `bad_request`) → 만료 409 `secret_expired` → 에이전트 없음 404 →
 //!   내 에이전트가 아님 403 `not_own_agent` → 채널 없음 404 → `operator: current` 인데 배정 없음 409 `not_assigned` →
-//!   upsert → 감사 `secret.grant.given` → 200 `{grantId, operatorId}`.
+//!   이 비밀의 멈춘 부여가 이 에이전트에 있음 409 `grant_suspended`(TS 에 없던 판정 — 푸는 길은 다시 승인뿐이다) → upsert → 감사 `secret.grant.given` → 200 `{grantId, operatorId}`.
 //! - 판정 읽기는 읽기 풀, upsert·감사는 쓰기 풀. 권한은 [`SECRET_GRANT_GIVE_PRIVILEGES`] — 없으면 TS 에 남는다.
 //! - 다시 승인 `POST /secrets/:id/grants/:grantId/reapprove`([`reapprove`])도 여기서 맡는다 — 같은 상태·같은 권한 묶음.
-use crate::auth::RequireAccount;
+use crate::auth::{Account, Auth, RequireAccount};
 use crate::core::secrets_read::{SecretsReadState, load};
 use crate::directory::{internal, json_err, json_ok};
 use crate::write::{AuditEntry, Body, record_audit};
@@ -73,7 +73,8 @@ const UPSERT_SQL: &str = "insert into secret_grant (secret_id, agent_id, channel
        values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid) \
        on conflict (secret_id, agent_id, coalesce(channel_id, '00000000-0000-0000-0000-000000000000'::uuid)) \
        do update set operator_id = excluded.operator_id, granted_by = excluded.granted_by, \
-                     granted_at = now(), suspended_at = null, suspend_reason = null \
+                     granted_at = now() \
+       where secret_grant.suspended_at is null \
        returning id::text";
 
 #[derive(Debug, PartialEq)]
@@ -117,17 +118,31 @@ fn parse(body: &Body) -> Option<Grant> {
     })
 }
 
+/// 허락을 주거나 다시 켜는 두 길은 사람의 로그인 세션만 받는다. 에이전트는 여기서 거르지 않는다 — `load` 가 403 `forbidden` 이다.
+fn session_required(me: &Account, auth: &Auth) -> Option<Response> {
+    (me.kind != "agent" && !super::decide_routes::human_session(me, auth)).then(|| {
+        json_err(
+            StatusCode::FORBIDDEN,
+            "session_required",
+            "only a signed-in session can grant a secret",
+        )
+    })
+}
+
 /// `PUT /secrets/:id/grants`.
 pub async fn give(
     State(st): State<Arc<SecretsReadState>>,
     Path(id): Path<String>,
     req: Request,
 ) -> Response {
-    let (body, RequireAccount(me, _), parts) =
+    let (body, RequireAccount(me, auth), parts) =
         match crate::writes_settings::body_then::<RequireAccount>(req).await {
             Ok(v) => v,
             Err(r) => return r,
         };
+    if let Some(r) = session_required(&me, &auth) {
+        return r;
+    }
     let s = match load(&st.read, &me, &id).await {
         Ok(s) => s,
         Err(r) => return r,
@@ -206,17 +221,32 @@ pub async fn give(
     } else {
         UPSERT_SQL
     };
-    let grant_id: String = match sqlx::query_scalar(sql)
-        .bind(&id)
-        .bind(&g.agent_id)
-        .bind(&g.channel_id)
-        .bind(&bound)
-        .bind(&me.id)
-        .fetch_optional(&st.write)
-        .await
-    {
-        Ok(Some(v)) => v,
-        Ok(None) => {
+    let written = async {
+        let mut tx = st.write.begin().await?;
+        super::grant_keep::lock(&mut tx, &g.agent_id).await?;
+        if super::grant_keep::paused(&mut tx, &id, &g.agent_id).await? {
+            return Ok(Err(paused()));
+        }
+        let grant: Option<String> = sqlx::query_scalar(sql)
+            .bind(&id)
+            .bind(&g.agent_id)
+            .bind(&g.channel_id)
+            .bind(&bound)
+            .bind(&me.id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        // 0줄 — 그 사이 멈췄거나, 고른 기기가 이 에이전트에 열리지 않는다.
+        if grant.is_none() && super::grant_keep::paused(&mut tx, &id, &g.agent_id).await? {
+            return Ok(Err(paused()));
+        }
+        tx.commit().await?;
+        Ok::<_, sqlx::Error>(Ok(grant))
+    }
+    .await;
+    let grant_id: String = match written {
+        Ok(Ok(Some(v))) => v,
+        Ok(Err(refused)) => return refused,
+        Ok(Ok(None)) => {
             return json_err(
                 StatusCode::CONFLICT,
                 "operator_not_allowed",
@@ -306,8 +336,14 @@ fn conflict(code: &str, msg: &str) -> Response {
     json_err(StatusCode::CONFLICT, code, msg)
 }
 
+/// 멈춘 부여에 온 주기 — [`reapprove`] 로 보낸다.
+fn paused() -> Response {
+    use super::grant_keep::{PAUSED_CODE, PAUSED_MESSAGE};
+    conflict(PAUSED_CODE, PAUSED_MESSAGE)
+}
+
 /// `POST /secrets/:id/grants/:grantId/reapprove` — 정지된 부여를 소유자가 다시 승인한다(TS 같은 줄).
-/// 순서: 401 → 사람·불러오기(`load`) → 소유자만 403 `owner_only` → grantId uuid 아니면 404 → 본문 400 →
+/// 순서: 401 → 로그인 세션만 403 `session_required` → 사람·불러오기(`load`) → 소유자만 403 `owner_only` → grantId uuid 아니면 404 → 본문 400 →
 /// 없거나 지운 에이전트 404 → 정지 아님 409 → 만료 409 → 내 에이전트 아님 403 → 꺼짐 409 → 배정 없음 409 →
 /// 본 뒤 바뀜 409 `changed_since` → 조건부 갱신 0 줄이면 409 `state_changed` → 감사 `secret.grant.reapproved` → 200.
 pub async fn reapprove(
@@ -315,11 +351,14 @@ pub async fn reapprove(
     Path((id, grant_id)): Path<(String, String)>,
     req: Request,
 ) -> Response {
-    let (body, RequireAccount(me, _), parts) =
+    let (body, RequireAccount(me, auth), parts) =
         match crate::writes_settings::body_then::<RequireAccount>(req).await {
             Ok(v) => v,
             Err(r) => return r,
         };
+    if let Some(r) = session_required(&me, &auth) {
+        return r;
+    }
     let s = match load(&st.read, &me, &id).await {
         Ok(s) => s,
         Err(r) => return r,
@@ -413,7 +452,7 @@ pub async fn reapprove(
     if bound && assigned.is_none() {
         return conflict(
             "not_assigned",
-            "the agent is not assigned to an operator; assign it first or grant again with operator: \"any\"",
+            "the agent is not assigned to an operator; assign it first, or revoke this grant and grant again with operator: \"any\"",
         );
     }
     let bound_operator = if bound { assigned } else { None };
@@ -432,16 +471,25 @@ pub async fn reapprove(
         Ok(None) => {}
         Err(e) => return internal(e),
     }
-    let n = match sqlx::query(RE_UPDATE_SQL)
-        .bind(&grant_id)
-        .bind(&id)
-        .bind(&bound_operator)
-        .bind(&me.id)
-        .bind(&seen)
-        .execute(&st.write)
-        .await
-    {
-        Ok(r) => r.rows_affected(),
+    // 정의 저장과 줄을 선다 — 저장 중이면 그 정지 기록이 커밋된 뒤에 「본 뒤 바뀌었나」를 본다.
+    let written = async {
+        let mut tx = st.write.begin().await?;
+        super::grant_keep::lock(&mut tx, &agent_id).await?;
+        let n = sqlx::query(RE_UPDATE_SQL)
+            .bind(&grant_id)
+            .bind(&id)
+            .bind(&bound_operator)
+            .bind(&me.id)
+            .bind(&seen)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        tx.commit().await?;
+        Ok::<_, sqlx::Error>(n)
+    }
+    .await;
+    let n = match written {
+        Ok(n) => n,
         Err(e) => return internal(e),
     };
     if n == 0 {
@@ -528,6 +576,30 @@ mod tests {
     }
 
     #[test]
+    fn only_a_signed_in_human_passes() {
+        use crate::auth::Via;
+        let who = |kind: &str| Account {
+            id: A.into(),
+            handle: "h".into(),
+            display_name: "H".into(),
+            kind: kind.into(),
+            is_admin: true,
+            role: "owner".into(),
+            status: "active".into(),
+            status_text: None,
+            avatar_attachment_id: None,
+        };
+        let via = |via| Auth {
+            via,
+            ..Auth::default()
+        };
+        assert!(session_required(&who("human"), &via(Some(Via::Session))).is_none());
+        for v in [Some(Via::Pat), Some(Via::Operator), None] {
+            assert!(session_required(&who("human"), &via(v)).is_some(), "{v:?}");
+        }
+    }
+
+    #[test]
     fn never_reads_values() {
         for q in [
             EXPIRED_SQL,
@@ -568,6 +640,14 @@ mod tests {
         assert!(RE_UPDATE_SQL.contains("a.disabled_at is null"));
         assert!(RE_UPDATE_SQL.contains("g.suspended_at is not null"));
         assert!(!RE_UPDATE_SQL.contains("$6"));
+    }
+
+    #[test]
+    fn giving_never_revives_a_paused_grant() {
+        for q in [UPSERT_SQL, super::super::secret_device::GIVE_ON_DEVICE_SQL] {
+            assert!(!q.contains("suspended_at = null"), "{q}");
+            assert!(q.contains("where secret_grant.suspended_at is null"), "{q}");
+        }
     }
 
     #[test]

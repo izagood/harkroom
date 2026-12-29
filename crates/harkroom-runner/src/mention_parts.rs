@@ -136,6 +136,8 @@ pub struct LoopCtx {
     pub turn_id: String,
     /// 이 시도가 이어 쓰는(또는 새로 여는) 하네스 세션 id. 첫 턴은 모를 수 있다.
     pub session_id: Option<String>,
+    /// 이 턴의 작업 폴더.
+    pub workspace_dir: Option<PathBuf>,
     /// 띄운 시각(정본 `turnStartedAtMs`) — 기록은 이 뒤 것만 본다.
     pub turn_started_at_ms: i64,
     /// 이 턴에 먹인 스레드의 마지막 seq(정본 `turnStartSeq`) — 내 발화는 이 뒤 글만 센다.
@@ -1554,6 +1556,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             self.codex_home.as_deref(),
         );
         let session_id = prepared.session.rec.session_id.clone();
+        let workspace_dir = PathBuf::from(&prepared.session.rec.workspace_dir);
         // lane 턴의 키 받기 전 판정 재료 — 시도 경로가 lane 일 때만 쓴다. pi 스레드 홈은 위에서 지은 것(lane 러너의 pi 만).
         let lane_pre = Some(crate::turn_attempt_run::LanePre {
             model: self
@@ -1599,6 +1602,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                 .or_else(|| self.lease_dir_of.as_ref().and_then(|f| f())),
             lease_id: self.lease_id_of.as_ref().and_then(|f| f()),
             session_id,
+            workspace_dir: Some(workspace_dir),
             // pi 기록은 이 시도의 홈(lane 이면 스레드 홈)의 `sessions/` 에서만 찾는다(정본 `piSessionFile(turnPiHome, ..)`).
             homes: OwnedHomes {
                 pi_home: turn_pi_home_for(
@@ -1607,6 +1611,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                     self.pi_home.as_deref(),
                     &self.key,
                 ),
+                opencode_home: self.opencode_home.clone(),
                 ..homes
             },
             lane_pre,
@@ -1754,6 +1759,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
         let ctx = LoopCtx {
             turn_id: args.turn_id.to_string(),
             session_id: c.prepared.session.rec.session_id.clone(),
+            workspace_dir: Some(PathBuf::from(&c.prepared.session.rec.workspace_dir)),
             turn_started_at_ms: now(),
             turn_start_seq: i64::try_from(crate::turn_prep::turn_start_seq(&c.prepared.fed.thread))
                 .unwrap_or(i64::MAX),

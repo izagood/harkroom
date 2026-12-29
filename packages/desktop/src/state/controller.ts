@@ -6,7 +6,7 @@ import { clearPlanOpenKeys } from '../lib/threadPlan';
 import { swapAskMention, type PlanAsk } from '../lib/planRef';
 import { planAskRecipient } from '@harkroom/shared';
 import type { MemoryEdit, MemoryEntry, MemoryRevision, MemoryAudit, MemoryBatchResult } from '../lib/memoryList';
-import { countsAsReply, isAccountRank, isPoolRank, notifyLevelOf, readFailureMeta } from '@harkroom/shared';
+import { countsAsReply, countsInReplyTotal, isAccountRank, isPoolRank, notifyLevelOf, readFailureMeta } from '@harkroom/shared';
 import { accountChipOf } from '../lib/accountChip';
 import { ApiClient, ApiError, type AvatarSourceRef, type BundleAcceptResult, type PlanStartDone, type PlanStartPreview, type PlanStartStep, type PreviewTicket } from '../lib/api';
 import type { AvatarSave } from '../lib/avatarCrop';
@@ -37,8 +37,9 @@ import { detectLocale, isLocale, translator, type MessageKey, type Translate } f
 import { errorText } from '../lib/errorText';
 import { notifyThreadTurnsChanged } from '../lib/threadTurns';
 import { keepUiState, readUiCheckEvent } from '../lib/uiChecklist';
-import { noteThreadRoot, refreshThreadRoots } from '../lib/agentTurns';
+import { noteThreadRoot, notifyVisibleTurnsChanged, refreshThreadRoots } from '../lib/agentTurns';
 import { clearRefPreviewsForSession, evictRefPreview, retryFailedRefPreviews } from '../lib/refPreviewCache';
+import { shownHandle, type AccountName } from '../lib/accountNames';
 
 /**
  * 오퍼레이터 기동·자동 등록이 실패했을 때 다시 해 보는 간격(ms). 첫 값은 짧게 — 앱 재시작 직후 서버의 몇 초짜리
@@ -311,7 +312,7 @@ export class Controller {
     const gone = this.store.getState().pruneMissing(channelId, keep, scope, page.asOf);
     for (const m of gone) {
       if (m.threadRootId && !keep.has(m.threadRootId)) {
-        this.store.getState().bumpThreadCounts(channelId, m.threadRootId, -1, countsAsReply(m.kind));
+        this.store.getState().bumpThreadCounts(channelId, m.threadRootId, -1, countsInReplyTotal(m));
       }
     }
     return gone;
@@ -1125,8 +1126,9 @@ export class Controller {
         this.swallow(this.announceNewMessage(e.message));
         if (e.message.threadRootId) {
           store.bumpThreadCounts(
-            e.message.channelId, e.message.threadRootId, 1, countsAsReply(e.message.kind),
+            e.message.channelId, e.message.threadRootId, 1, countsInReplyTotal(e.message),
           );
+          store.noteThreadAsk(e.message.channelId, e.message.threadRootId, e.message);
         }
         // 서버는 기동 시 투영용 system 계정을 만든다 — 그보다 먼저 부트스트랩한 클라이언트는
         // 그 계정을 모르고, 작성자가 '…'로 표시된다. 디렉터리는 정적이 아니다.
@@ -1168,7 +1170,7 @@ export class Controller {
         evictRefPreview(e.messageId);
         noteThreadRoot(sessionNumber(this), e.messageId, null);
         if (gone?.threadRootId) {
-          store.bumpThreadCounts(e.channelId, gone.threadRootId, -1, countsAsReply(gone.kind));
+          store.bumpThreadCounts(e.channelId, gone.threadRootId, -1, countsInReplyTotal(gone));
         }
         // 루트가 사라진 스레드를 계속 열어 두면 답글만 남은 빈 패널에 갇힌다.
         if (store.threadRootId === e.messageId) store.set({ threadRootId: null });
@@ -1371,8 +1373,9 @@ export class Controller {
         this.swallow(this.refreshAccounts({ force: true }));
         break;
       case 'thread.turns.changed':
-        // R1 — 값 없는 신호다. 그 스레드를 보고 있는 띠만 다시 읽는다(`useThreadTurns`).
+        // R1 — 값 없는 신호다. 그 스레드를 보고 있는 띠(`useThreadTurns`)와 일하는 에이전트 수(`useWorkingAgents`)가 다시 읽는다.
         notifyThreadTurnsChanged(e.rootId);
+        notifyVisibleTurnsChanged(this);
         break;
       case 'thread.agent_model.changed':
         this.applyThreadAgentModel(e.threadRootId, e.agentId, e.row);
@@ -1679,6 +1682,12 @@ export class Controller {
     return true;
   }
 
+  /** 알림 제목의 글쓴이. 지운 계정은 부를 수 없으니 `@` 없이 적는다. 모르는 계정이면 null. */
+  private notifyName(a: AccountName | undefined): string | null {
+    if (!a) return null;
+    return a.deleted ? shownHandle(a, this.t()) : `@${a.handle}`;
+  }
+
   private async announceNewMessage(message: MessageRow): Promise<void> {
     const store = this.store.getState();
     // 내가 쓴 것은 알리지 않는다. 보고 있는 창에도 띄우지 않는다 — 배지가 그 일을 한다.
@@ -1707,14 +1716,14 @@ export class Controller {
     const where = channel
       ? `#${channel.name}`
       : dm
-        ? dm.memberIds.filter((id) => id !== store.me?.id).map((id) => store.accounts[id]?.handle ?? '…').join(', ')
+        ? dm.memberIds.filter((id) => id !== store.me?.id).map((id) => shownHandle(store.accounts[id], this.t())).join(', ')
         : 'Harkroom';
     // 시스템 줄의 author 는 말한 사람이 아니다(시스템 줄 C안 c4) — 알림 제목에 그 이름을 달지 않는다.
-    const author = message.kind === 'system' ? null : store.accounts[message.authorId]?.handle;
+    const author = message.kind === 'system' ? null : this.notifyName(store.accounts[message.authorId]);
 
     this.notifiedMessages.add(message.id);
     await this.notifier.notify({
-      title: `${author ? `@${author} ` : ''}posted in ${where}`.trim() + this.communitySuffix(),
+      title: `${author ? `${author} ` : ''}posted in ${where}`.trim() + this.communitySuffix(),
       // 미리보기를 끄면 제목(누가·어디서)은 남기고 대화 내용만 뺀다 — 멘션 알림과 같은 규칙이다.
       // 본문은 `displayBody` 를 지난다(#329) — 시스템 메시지는 자리표시자를 갖고 있어
       // 원본을 그대로 실으면 OS 알림에만 그 글자가 뜬다.
@@ -1808,20 +1817,20 @@ export class Controller {
       if (!prefs.enabled || !wanted[e.reason]) continue;
 
       // 시스템 줄은 누구의 말도 아니다(C안 c4) — 「@jaebin 답글」 처럼 보이지 않게 이름을 빼고 Harkroom 으로.
-      const author = row && row.kind !== 'system' ? accounts[row.authorId]?.handle : null;
+      const author = row && row.kind !== 'system' ? this.notifyName(accounts[row.authorId]) : null;
       const channel = channels.find((c) => c.id === e.channelId);
       const dm = dms.find((d) => d.id === e.channelId);
       const where = channel
         ? `#${channel.name}`
         : dm
-          ? dm.memberIds.filter((id) => id !== me?.id).map((id) => accounts[id]?.handle ?? '…').join(', ')
+          ? dm.memberIds.filter((id) => id !== me?.id).map((id) => shownHandle(accounts[id], this.t())).join(', ')
           : 'Harkroom';
       // 본문이 스토어에 없으면(창 밖으로 밀려난 채널 등) 이유만으로도 알림은 성립한다.
       const generic = `New ${e.reason.replace('_', ' ')}`;
 
       this.notifiedMessages.add(e.messageId);
       await this.notifier.notify({
-        title: `${author ? `@${author} ` : ''}${label[e.reason]} ${where}`.trim() + this.communitySuffix(),
+        title: `${author ? `${author} ` : ''}${label[e.reason]} ${where}`.trim() + this.communitySuffix(),
         // 미리보기를 끄면 제목(누가·어디서)은 남기고 대화 내용만 뺀다.
         // `displayBody` 를 지나는 이유는 `announceNewMessage` 와 같다(#329) — 본문을
         // 사람에게 보여 주는 자리는 예외 없이 같은 함수를 지나야 자리표시자가 새지 않는다.

@@ -5,6 +5,7 @@ import {
   readAskBundleMeta,
   readAskMeta,
   readLoopStall,
+  readStuckCard,
   type MessageRow,
 } from '@harkroom/shared';
 import {
@@ -20,7 +21,7 @@ import {
 import { getController } from '../state/controller';
 import { askHoldable } from '../lib/askHold';
 import { HoldLine } from './HoldLine';
-import { LoopStallGoal, LoopStallWhy } from './LoopStallNote';
+import { LoopStallGoal, LoopStallWhy, StuckCardThread } from './LoopStallNote';
 import { stallChoiceText } from '../lib/stallChoice';
 import type { Translate } from '../i18n';
 import { optionLimits, standingLabel } from '../lib/mandateLabels';
@@ -325,8 +326,10 @@ export function ownerIdOf(meta: Record<string, unknown>): string | null {
  * 공통 골격 + 등급 배지 + 고정 캡션(C1). server_grant 는 첫 줄이 warning-surface 봉인이고, 에이전트 글(agent-*)은
  * 그 **아래**다(designer Q2-3). 노란 띠·채운 버튼도 server_grant 에만.
  */
-export function CardFrame({ origin, children, agentText, agentName, ownerName, viewerUpTo, mine = false, dimmed = false, status, foot, noCaption = false, size }: {
+export function CardFrame({ origin, children, agentText, agentName, ownerName, grantCaption, viewerUpTo, mine = false, dimmed = false, status, foot, noCaption = false, size }: {
   origin: A2uiOrigin; children: ReactNode; agentText?: ReactNode; agentName?: string; ownerName?: string; viewerUpTo?: DecideScopeCard['upTo'];
+  /** 정하는 사람이 에이전트 책임자가 아닌 카드(비밀·연결의 소유자)의 캡션. */
+  grantCaption?: string;
   /** v11 — 에이전트 그림의 createSurface `width`·`height`. 폭은 글 칸을 넘지 않고, 높이는 고정 틀이라 넘치면 안에서 세로 스크롤. */
   size?: { width?: number; height?: number };
   /** ② 선택 카드가 지금 나를 기다린다 — 주황(state-turn) 띠. 노랑(warning)은 ③ 봉인만 갖는다(designer Q4 B1). */
@@ -349,7 +352,7 @@ export function CardFrame({ origin, children, agentText, agentName, ownerName, v
       ? t('cardUi.caption.choice')
       : viewerUpTo === 'once' ? t('cardUi.caption.grantOnce')
         : viewerUpTo === 'week' ? t('cardUi.caption.grantWeek')
-          : t('cardUi.caption.grant', { owner: ownerName ?? '?' });
+          : grantCaption ?? t('cardUi.caption.grant', { owner: ownerName ?? '?' });
   return (
     <div
       data-testid="card-frame"
@@ -1102,6 +1105,8 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   const bodyGone = !!root && (ctx.folded || settled) && foldsAway(byId.get(A2UI_ROOT_ID) ?? root);
   const ownerId = ownerIdOf(message.meta);
   const mine = origin === 'server_choice' && !!ask && !answered && !closed && askIsForMe(ask.to, myId);
+  // 막힘 카드는 받는 사람만 답한다 — 다른 사람에게는 선택지·답 칸 대신 누가 고르는지 적는다.
+  const pickerId = origin === 'server_choice' && ask && !answered && !closed && !mine && ask.to.kind === 'account' && readStuckCard(message.meta) ? ask.to.accountId : null;
   const reopen = canReopen && !pickAnyway && ask
     ? (
       <button type="button" data-testid="card-pick-anyway" onClick={() => setPickAnyway(true)}
@@ -1128,7 +1133,9 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
         {/* 멈춤 카드(`meta.loopStall`) — 까닭 한 줄과 목적 글 링크. 서버 트리에는 없는 줄이라 같은 글의 meta·본문에서 그린다(옛 AskCard 와 같은 줄). */}
         {origin === 'server_choice' && ask?.closedReason !== 'superseded' && <LoopStallWhy message={message} className="mb-1.5" />}
         {origin === 'server_choice' && <LoopStallGoal message={message} className="mb-1.5" />}
-        {!bodyGone && (holding
+        {origin === 'server_choice' && <StuckCardThread message={message} className="mb-1.5" />}
+        {pickerId && <p data-testid="card-other-picks" className="text-meta text-fg-muted">{t('speech.ask.agentPicks', { name: nameOf(accounts, pickerId) })}</p>}
+        {!bodyGone && !pickerId && (holding
           ? <div data-testid="card-holding" aria-busy="true" className="pointer-events-none opacity-60"><Node id={A2UI_ROOT_ID} /></div>
           : <Node id={A2UI_ROOT_ID} />)}
       </CardFrame>
@@ -1237,9 +1244,11 @@ function CardStatus({ ask, meta, myId, nameOf: name }: { ask: AskState; meta: Re
       </p>
     );
   }
+  // 막힘 카드를 서버가 닫았으면 까닭(풀림·끝남)을 말한다.
+  const ended = readStuckCard(meta)?.ended;
   return (
     <p role="status" data-testid="card-status" data-state="closed" className="mt-2 first:mt-0 text-meta text-fg-muted">
-      {t('cardUi.status.closed', { time: timeOf(ask.closedAt) })}
+      {ended ? `${t(`ask.stuck.ended.${ended}` as const)} ${timeOf(ask.closedAt)}`.trim() : t('cardUi.status.closed', { time: timeOf(ask.closedAt) })}
       {by && <span data-testid="card-status-by"> · {t('cardUi.status.closedBy', { name: by })}</span>}
     </p>
   );

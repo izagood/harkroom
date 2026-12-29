@@ -455,14 +455,28 @@ pub struct McpOAuth {
 /// (이름, url, access token) — 새 토큰이 저장된 뒤 부른다. 값을 로그에 찍지 않는다.
 pub type OnToken = Box<dyn Fn(&str, &str, &str) + Send + Sync>;
 
-/// 이름 → 지금 정의의 clientId(모르면 None).
-pub type ClientIdLookup = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
+/// 이름 → 지금 정의의 clientId(정의에 없으면 `Ok(None)`). 정의 표를 못 읽어 답할 수 없으면 `Err`.
+pub type ClientIdLookup = Box<dyn Fn(&str) -> Result<Option<String>, DefsUnread> + Send + Sync>;
+
+/// 정의 표를 못 읽었다 — 「안 바뀜」이 아니라 「모른다」.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DefsUnread;
+
+/// `refresh_one` 이 한 일.
+enum Refresh {
+    /// 쓸 수 있는 기록 — 새로 받았거나, 앞선 refresh 가 받아 뒀거나, 네트워크 실패로 들고 있던 것.
+    Usable(Map<String, Value>),
+    /// 쓸 수 있는 토큰이 없다.
+    Unusable,
+    /// 요청하는 사이 기록이 바뀌었다(재인증·지움) — 받은 것을 버렸다. 저장소의 지금 기록이 맞다.
+    Superseded,
+}
 
 /// `reportRejected` 가 한 일. 토큰 값은 `Refreshed` 에만 있다.
 /// `Debug` 는 손으로 쓴다 — `{:?}` 로 찍어도 토큰 값이 나가지 않게(security #1887 낮음).
 #[derive(Clone, PartialEq)]
 pub enum RejectOutcome {
-    /// `unknown`·`not_ok`·`stale`·`cooldown`·`network`·`no_refresh_token`·`client_changed`
+    /// `unknown`·`not_ok`·`stale`·`future`·`cooldown`·`network`·`no_refresh_token`·`client_changed`·`defs_unread`·`superseded`
     Ignored(&'static str),
     Refreshed {
         url: String,
@@ -940,13 +954,14 @@ impl McpOAuth {
             .is_some_and(|e| e - now_ms() <= self.refresh_skew_ms)
     }
 
-    fn client_changed(&self, name: &str, rec: &Map<String, Value>) -> bool {
-        let Some(f) = &self.current_client_id else {
-            return false;
-        };
-        match f(name) {
-            Some(cur) => rec.get("clientId").and_then(Value::as_str) != Some(cur.as_str()),
-            None => false,
+    /// 이 토큰을 refresh 하면 안 되는 까닭. 정의를 못 읽었으면 클라이언트가 바뀌었는지 모르니 돌리지 않는다.
+    fn hold_refresh(&self, name: &str, rec: &Map<String, Value>) -> Option<&'static str> {
+        match self.current_client_id.as_ref()?(name) {
+            Ok(Some(cur)) if rec.get("clientId").and_then(Value::as_str) != Some(cur.as_str()) => {
+                Some("client_changed")
+            }
+            Ok(_) => None,
+            Err(DefsUnread) => Some("defs_unread"),
         }
     }
 
@@ -954,21 +969,52 @@ impl McpOAuth {
         Ok(self.load()?.get(name).and_then(Value::as_object).cloned())
     }
 
-    fn mark_expired(&self, name: &str) -> Result<(), DaemonError> {
-        self.update(|s| {
-            if let Some(Value::Object(r)) = s.get_mut(name) {
-                r.insert("status".into(), json!("expired"));
-            }
+    /// 이 토큰이 아직 그 이름의 쓸 수 있는 토큰인가 — 러너 설정에 넣기 직전에 묻는다. 못 읽으면 false.
+    pub fn is_current(&self, name: &str, access_token: &str) -> bool {
+        self.record(name).ok().flatten().is_some_and(|r| {
+            let s = |k: &str| r.get(k).and_then(Value::as_str);
+            s("status") == Some("ok") && s("accessToken") == Some(access_token)
         })
     }
 
-    /// TS `refreshOne`. 새 기록, 또는 쓸 수 없으면 None. 네트워크 실패는 들고 있던 기록(아직 안 지났으면).
+    /// 저장소의 기록이 아직 `rec` 의 토큰일 때만 `f` 로 고친다(잠금 안에서 견준다). 고쳤으면 true.
+    /// 사이에 사람이 재인증했거나 인증을 지웠으면 그쪽이 이긴다 — 옛 기록으로 덮거나 되살리지 않는다.
+    fn update_if_current(
+        &self,
+        name: &str,
+        rec: &Map<String, Value>,
+        f: impl FnOnce(&mut Map<String, Value>),
+    ) -> Result<bool, DaemonError> {
+        let mut same = false;
+        self.update(|s| {
+            if let Some(Value::Object(cur)) = s.get_mut(name)
+                && cur.get("accessToken") == rec.get("accessToken")
+            {
+                f(cur);
+                same = true;
+            }
+        })?;
+        Ok(same)
+    }
+
+    fn mark_expired(&self, name: &str, rec: &Map<String, Value>) -> Result<Refresh, DaemonError> {
+        let same = self.update_if_current(name, rec, |r| {
+            r.insert("status".into(), json!("expired"));
+        })?;
+        Ok(if same {
+            Refresh::Unusable
+        } else {
+            Refresh::Superseded
+        })
+    }
+
+    /// TS `refreshOne`. 네트워크 실패는 들고 있던 기록(아직 안 지났으면).
     fn refresh_one(
         &self,
         name: &str,
         rec: &Map<String, Value>,
         on_reject: bool,
-    ) -> Result<Option<Map<String, Value>>, DaemonError> {
+    ) -> Result<Refresh, DaemonError> {
         let gate = self
             .refreshing
             .lock()
@@ -980,17 +1026,18 @@ impl McpOAuth {
         // 앞선 refresh 가 이미 새 토큰을 받았으면 그것을 쓴다(TS 는 같은 약속을 돌려준다).
         match self.record(name)? {
             // 지워졌거나 앞선 refresh 가 거절돼 `expired` 가 됐다 — 같은 refresh 토큰을 또 보내지 않는다.
-            None => return Ok(None),
+            None => return Ok(Refresh::Unusable),
             Some(cur) if cur.get("status").and_then(Value::as_str) != Some("ok") => {
-                return Ok(None);
+                return Ok(Refresh::Unusable);
             }
-            Some(cur) if cur.get("accessToken") != rec.get("accessToken") => return Ok(Some(cur)),
+            Some(cur) if cur.get("accessToken") != rec.get("accessToken") => {
+                return Ok(Refresh::Usable(cur));
+            }
             Some(_) => {}
         }
         let s = |k: &str| rec.get(k).and_then(Value::as_str);
         let Some(refresh) = s("refreshToken") else {
-            self.mark_expired(name)?;
-            return Ok(None);
+            return self.mark_expired(name, rec);
         };
         let mut form: Vec<(&str, &str)> = vec![
             ("grant_type", "refresh_token"),
@@ -1009,14 +1056,26 @@ impl McpOAuth {
                     .get("expiresAt")
                     .and_then(Value::as_f64)
                     .is_some_and(|e| e <= now_ms());
-                Ok((!gone).then(|| rec.clone()))
+                // 기다리는 사이 바뀌었으면 들고 있던 것은 이제 그 이름의 토큰이 아니다.
+                if self
+                    .record(name)?
+                    .as_ref()
+                    .and_then(|c| c.get("accessToken"))
+                    != rec.get("accessToken")
+                {
+                    return Ok(Refresh::Superseded);
+                }
+                Ok(if gone {
+                    Refresh::Unusable
+                } else {
+                    Refresh::Usable(rec.clone())
+                })
             }
             Err(TokenError::Rejected(e)) => {
                 eprintln!(
                     "MCP OAuth: {name} refresh 거절({e}) — refresh 토큰이 만료됐거나 회수됐다. 데스크톱에서 다시 인증해야 한다"
                 );
-                self.mark_expired(name)?;
-                Ok(None)
+                self.mark_expired(name, rec)
             }
             Ok(body) => {
                 let now = now_ms();
@@ -1049,10 +1108,13 @@ impl McpOAuth {
                 next.insert("status".into(), json!("ok"));
                 next.insert("updatedAt".into(), num(now));
                 let v = next.clone();
-                self.update(|st| {
-                    st.insert(name.to_string(), Value::Object(v));
-                })?;
-                Ok(Some(next))
+                if !self.update_if_current(name, rec, |cur| *cur = v)? {
+                    eprintln!(
+                        "MCP OAuth: {name} refresh 하는 사이 인증이 바뀌었다 — 받은 토큰을 버린다"
+                    );
+                    return Ok(Refresh::Superseded);
+                }
+                Ok(Refresh::Usable(next))
             }
         }
     }
@@ -1087,7 +1149,22 @@ impl McpOAuth {
                 continue;
             }
             let live = if self.due(rec) {
-                self.refresh_one(name, rec, false)?
+                // 기다리는 사이 다시 인증했으면 그 토큰을 쓴다 — 이 정의(url·클라이언트)의 것일 때만.
+                match self.refresh_one(name, rec, false)? {
+                    Refresh::Usable(r) => Some(r),
+                    Refresh::Unusable => None,
+                    Refresh::Superseded => self.record(name)?,
+                }
+                .filter(|r| {
+                    let s = |k: &str| r.get(k).and_then(Value::as_str);
+                    s("status") == Some("ok")
+                        && s("url") == Some(url)
+                        && def
+                            .client_id
+                            .as_deref()
+                            .filter(|c| !c.is_empty())
+                            .is_none_or(|c| s("clientId") == Some(c))
+                })
             } else {
                 Some(rec.clone())
             };
@@ -1116,11 +1193,12 @@ impl McpOAuth {
             if rec.get("status").and_then(Value::as_str) != Some("ok") || !self.due(rec) {
                 continue;
             }
-            // 다른 클라이언트의 토큰은 돌리지 않는다(security F2).
-            if self.client_changed(name, rec) {
+            // 다른 클라이언트의 토큰은 돌리지 않는다(security F2). 정의를 못 읽었으면 다음 주기에 다시 본다.
+            if self.hold_refresh(name, rec).is_some() {
                 continue;
             }
-            if let Some(next) = self.refresh_one(name, rec, false)?
+            // `Superseded` 면 넣지 않는다 — 재인증은 제 토큰을 스스로 넣는다.
+            if let Refresh::Usable(next) = self.refresh_one(name, rec, false)?
                 && next.get("accessToken") != rec.get("accessToken")
                 && let (Some(u), Some(t)) = (
                     next.get("url").and_then(Value::as_str),
@@ -1146,8 +1224,12 @@ impl McpOAuth {
         if rec.get("status").and_then(Value::as_str) != Some("ok") {
             return Ok(RejectOutcome::Ignored("not_ok"));
         }
-        if self.client_changed(name, &rec) {
-            return Ok(RejectOutcome::Ignored("client_changed"));
+        if let Some(why) = self.hold_refresh(name, &rec) {
+            return Ok(RejectOutcome::Ignored(why));
+        }
+        // 러너는 같은 기기라 시계가 같다 — 미래 시각은 아래 「옛 턴」 검사를 지나가려는 값일 뿐이다.
+        if turn_started_at_ms > now_ms() {
+            return Ok(RejectOutcome::Ignored("future"));
         }
         let updated = rec.get("updatedAt").and_then(Value::as_f64);
         if !updated.is_some_and(|u| turn_started_at_ms >= u) {
@@ -1157,16 +1239,14 @@ impl McpOAuth {
         if flag("refreshedOnReject") || flag("rejectRefreshUsed") {
             // 거절로 당겨 받은 토큰도 거절됐거나, 이 인증에서 당길 한 번을 이미 썼다.
             let at = now_ms();
-            let token = rec.get("accessToken").cloned();
-            self.update(|s| {
-                if let Some(Value::Object(cur)) = s.get_mut(name)
-                    && cur.get("accessToken") == token.as_ref()
-                {
-                    cur.insert("status".into(), json!("rejected"));
-                    cur.insert("rejectedAt".into(), num(at));
-                    cur.insert("rejectedBy".into(), json!(agent_id));
-                }
+            let same = self.update_if_current(name, &rec, |cur| {
+                cur.insert("status".into(), json!("rejected"));
+                cur.insert("rejectedAt".into(), num(at));
+                cur.insert("rejectedBy".into(), json!(agent_id));
             })?;
+            if !same {
+                return Ok(RejectOutcome::Ignored("superseded"));
+            }
             eprintln!(
                 "MCP OAuth: {name} 새 토큰도 MCP 서버가 거절했다 — 데스크톱에서 다시 인증해야 한다 (agent={agent_id})"
             );
@@ -1189,8 +1269,10 @@ impl McpOAuth {
             }
             last.insert(name.to_string(), now);
         }
-        let Some(next) = self.refresh_one(name, &rec, true)? else {
-            return Ok(RejectOutcome::Expired);
+        let next = match self.refresh_one(name, &rec, true)? {
+            Refresh::Usable(r) => r,
+            Refresh::Unusable => return Ok(RejectOutcome::Expired),
+            Refresh::Superseded => return Ok(RejectOutcome::Ignored("superseded")),
         };
         // 네트워크 실패는 들고 있던 것을 그대로 돌려준다 — 바뀐 것이 없다.
         if next.get("accessToken") == rec.get("accessToken") {
@@ -1710,7 +1792,7 @@ mod tests {
             json!({"access_token":"NEW","refresh_token":"R2","expires_in":3600}).to_string(),
         )]);
         let (store, o) = seeded("dueall", base_rec(port, 60_000.0));
-        let o = o.with_client_id_lookup(Box::new(|_| Some("other".into())));
+        let o = o.with_client_id_lookup(Box::new(|_| Ok(Some("other".into()))));
         assert!(o.refresh_due().unwrap().is_empty());
         assert!(seen.lock().unwrap().is_empty());
         let o = McpOAuth::new(store.clone());
@@ -1718,6 +1800,145 @@ mod tests {
         assert_eq!(out["s"], ("https://m/mcp".to_string(), "NEW".to_string()));
         assert_eq!(rec_of(&store)["refreshToken"], "R2");
         assert!(o.refresh_due().unwrap().is_empty());
+    }
+
+    /// 토큰 요청에 답하기 **직전에** `during` 을 하는 인가 서버 — refresh 도중에 사람이 끼어든 것을 흉내 낸다.
+    fn interrupted_server(status: u16, out: Value, during: impl Fn() + Send + 'static) -> u16 {
+        use std::io::Read;
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { continue };
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut len = 0usize;
+                loop {
+                    let mut h = String::new();
+                    if r.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                }
+                let _ = r.read_exact(&mut vec![0u8; len]);
+                during();
+                // 0 은 답 없이 끊는다(네트워크 실패).
+                if status == 0 {
+                    continue;
+                }
+                let out = out.to_string();
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{out}",
+                    out.len()
+                );
+            }
+        });
+        port
+    }
+
+    /// refresh 하는 사이의 재인증·지움이 이긴다 — 성공·거절·네트워크 실패 어느 답이 와도 덮거나 되살리지 않는다.
+    #[test]
+    fn reauth_or_forget_during_refresh_wins() {
+        let replies = [
+            (200, json!({"access_token":"NEW","refresh_token":"R2"})),
+            (400, json!({"error":"invalid_grant"})),
+            (0, json!({})),
+        ];
+        for (i, (status, out)) in replies.into_iter().enumerate() {
+            for reauth in [true, false] {
+                let tag = format!("mid{i}{reauth}");
+                let (store, o) = seeded(&tag, base_rec(1, 60_000.0));
+                let o = Arc::new(o);
+                let o2 = Arc::clone(&o);
+                let port = interrupted_server(status, out.clone(), move || {
+                    if !reauth {
+                        return o2.forget("s").unwrap();
+                    }
+                    let mut r = base_rec(1, 3_600_000.0);
+                    r["accessToken"] = json!("REAUTH");
+                    r["refreshToken"] = json!("R9");
+                    o2.update(|s| {
+                        s.insert("s".into(), r);
+                    })
+                    .unwrap();
+                });
+                let reset = || {
+                    o.update(|s| {
+                        s.insert("s".into(), base_rec(port, 60_000.0));
+                    })
+                    .unwrap()
+                };
+                let check = |what: &str| {
+                    let now = o.record("s").unwrap();
+                    if reauth {
+                        let r = now.unwrap();
+                        assert_eq!(
+                            (&r["accessToken"], &r["refreshToken"], &r["status"]),
+                            (&json!("REAUTH"), &json!("R9"), &json!("ok")),
+                            "{what} {status}"
+                        );
+                    } else {
+                        assert!(now.is_none(), "{what} {status}");
+                    }
+                };
+                reset();
+                assert!(o.refresh_due().unwrap().is_empty(), "{status}");
+                check("주기");
+                reset();
+                let at = o.record("s").unwrap().unwrap()["updatedAt"]
+                    .as_f64()
+                    .unwrap();
+                assert_eq!(
+                    o.report_rejected("s", at, "a").unwrap(),
+                    RejectOutcome::Ignored("superseded")
+                );
+                check("거절 보고");
+                reset();
+                let t = o.tokens_for(&defs("https://m/mcp", None)).unwrap();
+                assert_eq!(
+                    t.tokens.get("s").map(String::as_str),
+                    reauth.then_some("REAUTH")
+                );
+                check("스폰");
+                let _ = std::fs::remove_dir_all(store.parent().unwrap().parent().unwrap());
+            }
+        }
+    }
+
+    /// 앞선 갱신을 기다리는 사이 다른 주소·다른 클라이언트로 다시 인증했으면 그 토큰을 이 정의에 싣지 않는다.
+    #[test]
+    fn token_of_another_definition_is_not_used_after_waiting() {
+        for (key, other) in [("url", "https://x/mcp"), ("clientId", "c2"), ("", "")] {
+            let (store, o) = seeded(&format!("wait{key}"), base_rec(1, 60_000.0));
+            let gate = o
+                .refreshing
+                .lock()
+                .unwrap()
+                .entry("s".into())
+                .or_default()
+                .clone();
+            let held = gate.lock().unwrap();
+            let t = std::thread::scope(|sc| {
+                let h = sc.spawn(|| o.tokens_for(&defs("https://m/mcp", Some("c1"))).unwrap());
+                std::thread::sleep(Duration::from_millis(200));
+                let mut r = base_rec(1, 3_600_000.0);
+                r["accessToken"] = json!("REAUTH");
+                if !key.is_empty() {
+                    r[key] = json!(other);
+                }
+                o.update(|s| {
+                    s.insert("s".into(), r);
+                })
+                .unwrap();
+                drop(held);
+                h.join().unwrap()
+            });
+            let want = key.is_empty().then_some("REAUTH");
+            assert_eq!(t.tokens.get("s").map(String::as_str), want, "{key}");
+            let _ = std::fs::remove_dir_all(store.parent().unwrap().parent().unwrap());
+        }
     }
 
     #[test]
@@ -1737,6 +1958,10 @@ mod tests {
         assert_eq!(
             o.report_rejected("s", at - 1.0, "a").unwrap(),
             RejectOutcome::Ignored("stale")
+        );
+        assert_eq!(
+            o.report_rejected("s", now_ms() + 60_000.0, "a").unwrap(),
+            RejectOutcome::Ignored("future")
         );
         assert_eq!(
             o.report_rejected("s", at, "a").unwrap(),
@@ -1806,7 +2031,7 @@ mod tests {
             o.report_rejected("s", at, "a").unwrap(),
             RejectOutcome::Ignored("no_refresh_token")
         );
-        let o = o.with_client_id_lookup(Box::new(|_| Some("c2".into())));
+        let o = o.with_client_id_lookup(Box::new(|_| Ok(Some("c2".into()))));
         assert_eq!(
             o.report_rejected("s", at, "a").unwrap(),
             RejectOutcome::Ignored("client_changed")

@@ -21,12 +21,16 @@ pub const TURN_START_SQL: &str = "select (extract(epoch from coalesce(\
      from secret_turn_lease where agent_id = $1::uuid and thread_root_id = $2::uuid";
 
 /// 감사 줄에 그 턴의 멈춤이 있는가 — `$1` 에이전트, `$2` 채널, `$3` 스레드, `$4` 턴의 시작(ms), `$5` 띄운 글(없으면 null).
-/// 시킨 본인이 멈춘 줄(`via` = `requester`)은 그 글로 뜬 턴에만 읽는다. 스레드가 없는 옛 줄은 채널까지만 가른다.
-pub const RECORDED_SQL: &str = "select exists (select 1 from audit_log a \
+/// 시킨 본인이 멈춘 줄(`via` 나 `stoppedBy` 가 `requester`)은 그 글로 뜬 턴에만 읽는다. 스레드가 없는 옛 줄은 채널까지만 가른다.
+pub const RECORDED_SQL: &str = concat!(
+    "select exists (select 1 from audit_log a \
       where a.action = 'agent.turn.canceled' and a.target = $1 \
         and a.at >= to_timestamp($4::bigint / 1000.0) and a.detail->>'channelId' = $2 \
         and coalesce(a.detail->>'threadRootId', $3) = $3 \
-        and (a.detail->>'via' is distinct from 'requester' or a.detail->>'causeMessageId' = $5))";
+        and (",
+    super::cancel_requester::not_by_requester!(),
+    " or a.detail->>'causeMessageId' = $5))"
+);
 
 /// 이 턴이 정말 멈춰졌는가. `cause` 는 그 턴을 띄운 글. 못 읽으면 기록이 없는 것으로 친다 — 글은 보통 실패로 선다.
 pub async fn stopped(

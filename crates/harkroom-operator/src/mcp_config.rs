@@ -135,7 +135,7 @@ fn truthy(v: Option<&Value>) -> bool {
 }
 
 /// 없으면 `None`, 있는데 JSON 이 아니면 오류(TS `readJsonIfExists`). 객체가 아닌 JSON 은 빈 표로 본다(TS `isRecord`).
-fn read_json_if_exists(path: &Path) -> Result<Option<Value>, String> {
+pub(crate) fn read_json_if_exists(path: &Path) -> Result<Option<Value>, String> {
     let raw = match fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -227,6 +227,59 @@ pub fn write_agent_mcp_config(
         return Err(format!("MCP 설정을 쓰지 못했다: {e}"));
     }
     Ok(path)
+}
+
+/// 에이전트 공용 설정을 고치는 일은 한 번에 하나 — 「아직 지금 토큰인가」와 쓰기 사이에 다른 쓰기가 끼면 옛 토큰이 남는다.
+static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 토큰을 읽어(또는 지금 것인지 보고) 공용 설정을 쓰는 동안 쥔다. HTTP 를 부르는 동안에는 쥐지 않는다.
+pub fn config_lock() -> std::sync::MutexGuard<'static, ()> {
+    WRITING.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// 이미 쓴 공용 설정 하나의 `mcpServers` 를 고친다. `f` 가 참이면 다시 쓴다. 파일이 없으면 할 일이 없다. [`config_lock`] 을 쥐고 부른다.
+pub fn edit_agent_mcp_config(
+    dir: &Path,
+    agent_id: &str,
+    f: impl FnOnce(&mut Map<String, Value>) -> bool,
+) -> Result<(), String> {
+    let Some(mut doc) = read_json_if_exists(&dir.join(format!("{agent_id}.json")))? else {
+        return Ok(());
+    };
+    let Some(servers) = doc.get_mut("mcpServers").and_then(Value::as_object_mut) else {
+        return Err("mcpServers 가 없다".into());
+    };
+    if f(servers) {
+        write_agent_mcp_config(dir, agent_id, servers)?;
+    }
+    Ok(())
+}
+
+/// 켠 이름 가운데 이 기기에 원격 정의가 있는 것 — 토큰을 찾을 때 쓴다.
+pub fn remote_def_refs(
+    names: &[String],
+    definitions: &Map<String, Value>,
+) -> BTreeMap<String, crate::mcp_oauth::DefRef> {
+    let mut remote = BTreeMap::new();
+    for n in names {
+        if let Some(d) = definitions.get(n)
+            && let Some(url) = d.get("url").and_then(Value::as_str)
+        {
+            remote.insert(
+                n.clone(),
+                crate::mcp_oauth::DefRef {
+                    url: Some(url.to_string()),
+                    client_id: d
+                        .get("oauth")
+                        .and_then(|o| o.get("clientId"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                },
+            );
+        }
+    }
+    remote
 }
 
 /// TS `rewriteMcpConfigTokens` — 이미 쓴 러너 설정들(`<dir>/<agentId>.json`)에 **새 토큰을 넣는다**. 인증·refresh 뒤 러너를

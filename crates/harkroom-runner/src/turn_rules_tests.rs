@@ -199,3 +199,49 @@ fn bad_pre_settings_refused() {
         Err(TurnRulesError::BadPreSettings)
     );
 }
+
+#[test]
+fn the_look_hook_is_added_after_the_hooks_already_there() {
+    let pre = command_hook_settings("/op").unwrap();
+    for (pre, n) in [(None, 0), (Some(pre.as_str()), 1)] {
+        let v: Value =
+            serde_json::from_str(&with_look_hook(pre, "/op", LookHook::Record).unwrap()).unwrap();
+        let hooks = v["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(hooks.len(), n + 1);
+        assert_eq!(hooks[n]["matcher"], "Bash|Monitor");
+        assert_eq!(hooks[n]["hooks"][0]["command"], "\"/op\" hook look");
+        if n == 1 {
+            assert_eq!(hooks[0]["hooks"][0]["command"], "\"/op\" hook pretool");
+        }
+    }
+    assert!(with_look_hook(None, "/x/$SECRET", LookHook::Record).is_err());
+    // 막는 hook 은 뜨지 못해도 차단 종료 2 이고, 하네스의 시한이 hook 의 것보다 길다.
+    let v: Value =
+        serde_json::from_str(&with_look_hook(None, "/op", LookHook::Guard).unwrap()).unwrap();
+    let entry = &v["hooks"]["PreToolUse"][0];
+    assert_eq!(entry["matcher"], "Bash|Monitor|PowerShell");
+    let hook = &entry["hooks"][0];
+    assert_eq!(hook["command"], "\"/op\" hook look --guard || exit 2");
+    assert_eq!(hook["timeout"], 15);
+}
+
+#[test]
+fn plan_plugin_off_keeps_existing_settings() {
+    let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    // 이미 있는 설정: 다른 키·hook·다른 플러그인 칸은 그대로, `--settings` 는 하나.
+    let before = r#"{"x":1,"hooks":{"PreToolUse":[{"matcher":"Bash"}]},"enabledPlugins":{"other@m":true,"cc-plugin-plan@builtin":true},"y":2}"#;
+    let out = turn_off_plan_plugin(v(&["--allowedTools", "A", "--settings", before])).unwrap();
+    assert_eq!(out[..3], v(&["--allowedTools", "A", "--settings"])[..]);
+    assert_eq!(out.len(), 4);
+    let mut want: Value = serde_json::from_str(before).unwrap();
+    want["enabledPlugins"][PLAN_PLUGIN_ID] = json!(false);
+    assert_eq!(serde_json::from_str::<Value>(&out[3]).unwrap(), want);
+
+    // 없으면 새로 하나.
+    let only = r#"{"enabledPlugins":{"cc-plugin-plan@builtin":false}}"#;
+    assert_eq!(
+        turn_off_plan_plugin(Vec::new()).unwrap(),
+        v(&["--settings", only])
+    );
+    assert!(turn_off_plan_plugin(v(&["--settings", "[1]"])).is_err());
+}

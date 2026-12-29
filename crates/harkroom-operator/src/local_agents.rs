@@ -1136,6 +1136,8 @@ mod tests {
         assert_eq!(fs::read_to_string(la.config_path()).unwrap(), "{broken");
     }
 
+    /// 저장은 잠금을 쥔 채 디스크에 내려쓴다(`sync_all`) — 디스크가 느리면 뒤에 선 저장은 잠금 시한을 넘겨 **거절될 수 있다**. 거절은
+    /// 잃은 것이 아니다: 됐다고 답한 저장은 남고, 거절한 저장은 파일을 건드리지 않으며, 혼자 다시 하면 된다.
     #[test]
     fn concurrent_sets_do_not_lose_updates() {
         let r = root();
@@ -1144,21 +1146,35 @@ mod tests {
             .map(|i| {
                 let la = la.clone();
                 std::thread::spawn(move || {
-                    la.set(URL, &format!("a{i}"), &AgentSetConfig::default())
-                        .unwrap()
+                    let id = format!("a{i}");
+                    let saved = la.set(URL, &id, &AgentSetConfig::default());
+                    (id, saved)
                 })
             })
             .collect();
-        for h in hs {
-            h.join().unwrap();
-        }
-        assert_eq!(
-            read(&la)["communities"][URL]["agents"]
+        let (saved, refused): (Vec<_>, Vec<_>) = hs
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .partition(|(_, saved)| saved.is_ok());
+        let ids = || {
+            let mut ids: Vec<String> = read(&la)["communities"][URL]["agents"]
                 .as_object()
                 .unwrap()
-                .len(),
-            8
-        );
+                .keys()
+                .cloned()
+                .collect();
+            ids.sort();
+            ids
+        };
+        let mut want: Vec<String> = saved.into_iter().map(|(id, _)| id).collect();
+        want.sort();
+        assert_eq!(ids(), want);
+        for (id, e) in refused {
+            let e = e.unwrap_err();
+            assert!(e.message.contains("잠금을 못 잡았다"), "{}", e.message);
+            la.set(URL, &id, &AgentSetConfig::default()).unwrap();
+        }
+        assert_eq!(ids(), (0..8).map(|i| format!("a{i}")).collect::<Vec<_>>());
     }
 
     #[test]

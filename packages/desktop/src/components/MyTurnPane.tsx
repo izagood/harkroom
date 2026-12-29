@@ -8,12 +8,14 @@ import { clearSend, leaveSends, pruneSends, queueSend, undoSend, useSends, type 
 import { MyTurnPermit, permitSummary, permitTitleKey } from './MyTurnPermit';
 import { useMarkSeen } from './useMarkSeen';
 import { useSteadyCards } from './useSteadyCards';
-import { bodyWithHandles } from '../lib/mention';
+import { bodyWithHandles, lineWithHandles } from '../lib/mention';
 import { effectiveThreadTitle, ruleTitleFromText } from '../lib/threadTitle';
 import { shortStampLabel, stampLabel } from '../lib/day';
 import { plainText } from '../lib/plainText';
 import { useLocale, useT } from '../i18n/useT';
 import type { MessageKey } from '../i18n';
+import { readHarnessError } from '../lib/harnessError';
+import { HarnessErrorText } from './HarnessErrorText';
 import { ActionButton } from './ui/ActionButton';
 import { EmptyState, ErrorState, LoadingState } from './ui/PaneState';
 import { CheckGlyph, CrossGlyph, LockGlyph, QuestionGlyph, StopGlyph } from './ui/glyphs';
@@ -88,8 +90,8 @@ function Pane({ community, onOpenThread }: { community: string; onOpenThread: (m
   const notices = !!open && (!!failed || shown.waiting > 0);
 
   return (
-    <main data-testid="my-turn-pane" className="flex min-w-0 flex-1 flex-col bg-surface-raised">
-      <header className="flex min-h-[47px] flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-5 py-2">
+    <main data-testid="my-turn-pane" className="@container flex min-w-0 flex-1 flex-col bg-surface-raised">
+      <header className="flex min-h-[47px] flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-5 py-2 @max-[20rem]:px-3">
         <h1 className="shrink-0 whitespace-nowrap text-name font-semibold">{t('myTurn.title')}</h1>
         {open && shown.items.length > 0 && (
           <>
@@ -102,6 +104,7 @@ function Pane({ community, onOpenThread }: { community: string; onOpenThread: (m
                   onClick={() => { setFilter(f); setOpenKey(null); }}
                   className={`whitespace-nowrap rounded-full border px-2.5 py-0.5 text-sub ${filter === f
                     ? 'border-link bg-state-active-surface font-semibold text-fg' : 'border-border-strong text-fg-muted hover:bg-surface-hover'}`}>
+                  {filter === f && <span aria-hidden="true">✓ </span>}
                   {t(f === 'all' ? 'myTurn.filterAll' : KIND[f].label)} {f === 'all' ? pending.length : counts[f]}
                 </button>
               ))}
@@ -112,7 +115,7 @@ function Pane({ community, onOpenThread }: { community: string; onOpenThread: (m
       <div className="relative flex min-h-0 flex-1 flex-col">
       {/* 아래 여백은 늘 같다 — 겹쳐 뜬 알림에 끝 카드가 가려도 더 내려 볼 수 있고, 알림이 오가도 스크롤이 튀지 않는다.
           알림이 떠 있으면 스크롤 여백도 준다 — 키보드로 옮겨 간 버튼이 알림 뒤에 서지 않게. */}
-      <div ref={list} className={`min-h-0 flex-1 overflow-y-auto px-5 pb-72 pt-3 [overflow-anchor:none] ${notices ? 'scroll-pb-72' : ''}`}>
+      <div ref={list} className={`min-h-0 flex-1 overflow-y-auto px-5 @max-[20rem]:px-2 pb-72 pt-3 [overflow-anchor:none] ${notices ? 'scroll-pb-72' : ''}`}>
         <div className="flex max-w-[960px] flex-col gap-2.5">
           {snapshot.kind === 'checking' && <LoadingState shape="cards" label={t('myTurn.loading')} />}
           {!open && failed}
@@ -142,7 +145,7 @@ function Pane({ community, onOpenThread }: { community: string; onOpenThread: (m
         </div>
       </div>
       {notices && (
-        <div data-testid="my-turn-notices" className="@container absolute inset-x-5 bottom-3 flex max-w-[960px] flex-col gap-2 [&>*]:shadow-float">
+        <div data-testid="my-turn-notices" className="@container absolute inset-x-5 @max-[20rem]:inset-x-2 bottom-3 flex max-w-[960px] flex-col gap-2 [&>*]:shadow-float">
           {shown.waiting > 0 && (
             <p role="status" data-testid="my-turn-held" className="rounded-row border border-border-strong bg-surface-raised px-3 py-2 text-sub text-fg-muted">
               {t('myTurn.held', { count: shown.waiting })}
@@ -177,12 +180,14 @@ function Card({ community, cardKey, item, send, gone, expanded, otherOpen, onExp
 
   const handles = (text: string) => plainText(bodyWithHandles(text, accounts, groups, teams ?? undefined));
   const call = item.kind === 'blocked' ? callState(item) : null;
+  // 원문은 `<…>` 안까지 남이 쓴 글이라 `handles` 와 같은 거르개를 지난 뒤에 읽는다.
+  const harnessError = item.kind === 'blocked' && item.failure ? readHarnessError(handles(item.question)) : null;
   // 막힌 스레드 줄의 쓴 이는 스레드를 연 사람이다 — 멈춘 에이전트라고 적지 않는다.
   const agent = call === 'no_agent' || !item.authorId ? null : accounts[item.authorId]?.handle ?? null;
   const who = agent ?? t('common.someone');
   const place = channel ? `${channel.visibility === 'private' ? '🔒' : '#'}${channel.name}` : null;
   const named = effectiveThreadTitle({
-    manual: item.threadTitle?.manual, agent: item.threadTitle?.agent, rule: item.threadExcerpt ? ruleTitleFromText(handles(item.threadExcerpt)) : null,
+    manual: item.threadTitle?.manual, agent: item.threadTitle?.agent, rule: item.threadExcerpt ? ruleTitleFromText(plainText(lineWithHandles(item.threadExcerpt, accounts, groups, teams ?? undefined))) : null,
   })?.text;
   // 에이전트나 사람이 단 제목도 거른다 — 서버는 방향 문자를 지우지 않는다.
   const thread = named ? plainText(named) : null;
@@ -268,7 +273,7 @@ function Card({ community, cardKey, item, send, gone, expanded, otherOpen, onExp
     const why = call === 'useless' ? 'myTurn.blocked.useless' : call === 'no_agent' ? 'myTurn.blocked.noAgent' : call === 'thread' ? 'myTurn.blocked.thread' : null;
     return (
       <>
-        {item.question && <Note>{handles(item.question)}</Note>}
+        {harnessError ? <Note><HarnessErrorText error={harnessError} /></Note> : item.question && <Note>{handles(item.question)}</Note>}
         {call === 'not_allowed' && item.callDeniedAt ? <Failed title={t('myTurn.nocall')} detail={t('myTurn.nocallDetail', { who })} />
           : call === 'not_allowed' ? <Small>{t('myTurn.blocked.notAllowed', { who })}</Small> : why && <Small>{t(why)}</Small>}
         <Buttons>
@@ -281,7 +286,7 @@ function Card({ community, cardKey, item, send, gone, expanded, otherOpen, onExp
 
   return (
     <li ref={card} tabIndex={-1} data-card={cardKey} data-testid={`my-turn-card-${item.kind}`} data-new={item.isNew || undefined} data-stale={item.staleHint ?? undefined} data-send={send?.k}
-      className={`rounded-card border px-4 pb-3.5 pt-3 [overflow-wrap:anywhere] ${sent || gone ? 'bg-surface' : 'bg-surface-raised'} ${
+      className={`rounded-card border px-4 @max-[20rem]:px-2.5 pb-3.5 pt-3 [overflow-wrap:anywhere] ${sent || gone ? 'bg-surface' : 'bg-surface-raised'} ${
         item.isNew && !sent ? 'border-border-strong shadow-[inset_3px_0_0_var(--color-accent)]' : 'border-border'}`}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sub text-fg-muted">
         <span className="inline-flex items-center gap-1.5 font-semibold text-fg">
@@ -371,7 +376,7 @@ function Buttons({ children }: { children: ReactNode }) {
 }
 const Small = ({ children }: { children: ReactNode }) => <p className="mt-2 text-sub text-fg-muted">{children}</p>;
 const Note = ({ children, mono = false }: { children: ReactNode; mono?: boolean }) => (
-  <p className={`mt-2 whitespace-pre-wrap rounded-row bg-surface-sunken px-2.5 py-1.5 text-sub ${mono ? 'font-mono' : ''}`}>{children}</p>
+  <div className={`mt-2 whitespace-pre-wrap rounded-row bg-surface-sunken px-2.5 py-1.5 text-sub ${mono ? 'font-mono' : ''}`}>{children}</div>
 );
 function Failed({ title, detail, action }: { title: string; detail: ReactNode; action?: ReactNode }) {
   return (
