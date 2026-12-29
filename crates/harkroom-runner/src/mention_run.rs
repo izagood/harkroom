@@ -271,6 +271,7 @@ fn run_body<T, D>(
             (
                 TurnEnd::Other {
                     err_text: "계정 축이 비었다".into(),
+                    rate_limited: false,
                 },
                 false,
             )
@@ -344,7 +345,7 @@ where
     };
     if last.is_some_and(|f| f.kind == AccountFailureKind::Credential)
         && trail.iter().all(|f| refused(f.kind))
-        && let TurnEnd::Other { err_text } = end
+        && let TurnEnd::Other { err_text, .. } = end
     {
         end = if trail.iter().any(|f| f.kind == AccountFailureKind::Quota) {
             TurnEnd::Quota {

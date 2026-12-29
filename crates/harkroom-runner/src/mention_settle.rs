@@ -13,6 +13,7 @@
 //! - 모델 거절(에이전트 설정의 모델이 없거나 쓸 권한이 없음): 알림 없이 백오프로 다시 띄우다가 같은 부름에서
 //!   [`MODEL_REJECT_MAX`](crate::mention_scheduler::MODEL_REJECT_MAX) 번 이어지면 실패 통지 하나로 닫는다. 횟수는 서버의 깨움 행에도
 //!   적어, 러너가 다시 뜨거나 다른 기기가 이어받아도 잇는다.
+//! - 모델 회사의 429: 진행 글 한 번(넘겨받은 일을 닫지 않는다)과 백오프. 횟수로 포기하지 않는다.
 //! - 그 밖: 재시도 통지(entry 당 1회)와 백오프. 횟수로 포기하지 않는다 — 백오프 간격으로 계속 다시 띄운다.
 //!
 //! 통지 실패는 관측의 실패라 판정을 바꾸지 않는다(로그 한 줄). 읽음 처리 실패는 장부의 「읽음 남음」으로 간다
@@ -107,8 +108,10 @@ pub enum TurnEnd {
         err_text: String,
     },
     /// 그 밖의 실패. `err_text` 는 사람이 보는 자리에 실을 문장(준비 실패면 종류만).
+    /// `rate_limited` 는 모델 회사의 429 로 끝났다는 표지 — 기다리면 풀리므로 실패 글 대신 진행 글로 알린다.
     Other {
         err_text: String,
+        rate_limited: bool,
     },
 }
 
@@ -119,6 +122,8 @@ pub enum NoLeaseWhy {
     CallTooOld,
     /// 이 러너가 받았는데 오퍼레이터가 찾지 못한다.
     Lost,
+    /// 이 러너가 받은 허가가 만료됐고 새로 받지 못했다.
+    Expired,
     /// 모른다 — 다른 까닭의 거절, 옛 서버, 서버에 안 닿음.
     Unknown,
 }
@@ -127,6 +132,8 @@ pub enum NoLeaseWhy {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FailBody {
     LeaseLost,
+    /// 재시도하는 사이 실행 허가가 만료됐고 새로 받지 못했다.
+    LeaseExpired,
     /// 이 기기에서 쓸 자격 단계를 긴 상한까지 받지 못했다.
     TierWaitCap,
     Quota {
@@ -190,6 +197,8 @@ pub trait SettleDeps {
     fn now(&self) -> u64;
     /// 실패 통지. 계정 축 흔적(`withAccountTrail`)은 받는 쪽이 붙인다.
     fn fail(&mut self, notice: &FailNotice) -> Result<(), String>;
+    /// 다시 시도하는 중이라는 알림 — 진행 글이다. 실패 글(`fail`)과 달리 넘겨받은 일을 닫지 않는다.
+    fn waiting(&mut self, body: &FailBody) -> Result<(), String>;
     fn mark_read(&mut self, ids: &[i64]) -> Result<(), String>;
     /// 이 부름의 턴이 모델 거절로 끝났는지를 서버에 적고 이어진 횟수를 받는다. 모르면 `None` — 러너 안의 수로 센다.
     fn note_model_reject(&mut self, rejected: bool) -> Option<u32>;
@@ -323,10 +332,20 @@ pub fn lease_gate(
             "턴 임대를 {}분 동안 다시 받지 못했다(409 lease_used) — 돌리지 않고 실패로 알린다",
             crate::mention_scheduler::LEASE_WAIT_MAX_MS / 60_000
         ));
+        let expired = deps.no_lease_why() == NoLeaseWhy::Expired;
         let notice = FailNotice {
-            body: FailBody::LeaseLost,
+            body: if expired {
+                FailBody::LeaseExpired
+            } else {
+                FailBody::LeaseLost
+            },
             retryable: true,
-            what: "이 부름의 실행 허가를 다시 받지 못했다".into(),
+            what: if expired {
+                "실행 허가가 만료됐고 새로 받지 못했다"
+            } else {
+                "이 부름의 실행 허가를 다시 받지 못했다"
+            }
+            .into(),
             reason: Some(
                 "비밀·API 연결·머지를 쓸 수 없는 턴이라 시작하지 않았다 — 다시 부르면 새 허가로 돈다"
                     .into(),
@@ -493,6 +512,11 @@ pub fn settle(
                 NoLeaseWhy::Lost => (
                     "실행 허가가 없어 턴을 띄우지 않았다",
                     "앞서 받은 허가를 이 기기의 오퍼레이터에서 찾지 못했다 — 다시 부르면 새 허가로 뜬다",
+                    crate::fail_text::NO_LEASE_CODE,
+                ),
+                NoLeaseWhy::Expired => (
+                    "실행 허가가 만료됐고 새로 받지 못했다",
+                    "재시도하는 사이 허가 시간이 지났고 서버가 새 허가를 주지 않았다 — 다시 부르면 새 허가를 청한다",
                     crate::fail_text::NO_LEASE_CODE,
                 ),
                 NoLeaseWhy::Unknown => (
@@ -721,7 +745,10 @@ pub fn settle(
             };
             fail_and_finish(ledger, deps, lead, &notice, "로그인 거절");
         }
-        TurnEnd::Other { err_text } => {
+        TurnEnd::Other {
+            err_text,
+            rate_limited,
+        } => {
             // 다른 까닭이 끼면 모델 거절은 이어진 것이 아니다.
             // 이 러너의 첫 시도면 앞 러너·다른 기기가 세던 수가 서버에 있을 수 있어 같이 되돌린다. 그 뒤로는 센 것이 있을 때만 보낸다.
             if ledger.model_reject_broken(lead) || tried == 1 {
@@ -731,6 +758,17 @@ pub fn settle(
             let reason = retry_reason(&err_text);
             // 횟수 상한 없이 백오프 뒤 다시 띄운다 — 재시도 통지는 entry 당 1회. 통지가 실패해도 재시도 회계는 그대로 간다.
             let now = deps.now();
+            // 429 는 같은 모델로 기다렸다 다시 한다. 실패 글을 올리면 러너는 계속하는데 넘겨받은 일이 실패로 닫힌다. 실패 통지를
+            // 쓴 것으로 치지 않으므로, 뒤에 다른 까닭으로 실패하면 그때는 실패 글이 선다.
+            if rate_limited {
+                ledger.retry_quietly(lead, tried, now);
+                if ledger.rate_limit_first(lead)
+                    && let Err(e) = deps.waiting(&FailBody::Retry { tried, reason })
+                {
+                    deps.log(&format!("429 대기 알림 발화 실패(재시도는 계속된다): {e}"));
+                }
+                return;
+            }
             if ledger.retry_later(lead, tried, now) {
                 let notice = FailNotice {
                     body: FailBody::Retry {

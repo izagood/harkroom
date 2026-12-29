@@ -221,6 +221,8 @@ pub enum Answer {
         base_url: String,
         model: Option<String>,
         env: Vec<(String, String)>,
+        /// 내준 키의 판.
+        version: i32,
         reveal: zeroize::Zeroizing<String>,
     },
     /// 고른 줄이 키인데 소유자가 시키지 않은 턴에는 내주지 않는다(`relay_others`, 스위치 `refuse`) — 값 사슬에 들어가지 않았다.
@@ -362,6 +364,7 @@ async fn turn_leased(
                 base_url,
                 model,
                 env,
+                version,
                 reveal: zeroize::Zeroizing::new(reveal_body(
                     &secret.id,
                     &secret.name,
@@ -486,6 +489,7 @@ async fn turn_chosen(
                 base_url,
                 model,
                 env,
+                version,
                 reveal: zeroize::Zeroizing::new(reveal_body(
                     &secret.id,
                     &secret.name,
@@ -657,13 +661,26 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
             base_url,
             model,
             env,
+            version,
             reveal,
-        }) => no_store(json_ok(ro::mark(
-            &gate,
-            xc::key_body(&credential_id, &base_url, model.as_deref(), &env, &reveal)
+        }) => {
+            // 이 키의 모델 목록을 받을 때인가 — 못 적으면 청하지 않을 뿐 턴은 그대로다.
+            use super::exec_key_models as km;
+            let ask = if km::enabled() && km::ready(&json) {
+                km::claim(&st.write, &credential_id, &lease_id, &base_url, version)
+                    .await
+                    .unwrap_or_else(|e| {
+                        eprintln!("exec key models: not asked ({})", crate::db_trace::kind(&e));
+                        None
+                    })
+            } else {
+                None
+            };
+            let body = xc::key_body(&credential_id, &base_url, model.as_deref(), &env, &reveal)
                 .as_str()
-                .to_owned(),
-        ))),
+                .to_owned();
+            no_store(json_ok(ro::mark(&gate, km::mark(ask.as_deref(), body))))
+        }
     }
 }
 
@@ -712,12 +729,16 @@ pub fn table_off() -> crate::route_table::Table<Arc<AgentSecretRevealState>> {
     crate::route_table::Table::new().post("/agent/exec-combo/credential", credential_off)
 }
 
-/// 네 길 — `agent_secret_reveal::routes` 가 같은 상태·같은 층(auth·cors)으로 붙인다.
+/// 다섯 길 — `agent_secret_reveal::routes` 가 같은 상태·같은 층(auth·cors)으로 붙인다.
 pub fn table() -> crate::route_table::Table<Arc<AgentSecretRevealState>> {
     crate::route_table::Table::new()
         .get("/agent/exec-combo", startup)
         .post("/agent/exec-combo/credential", credential)
         .post("/agent/exec-combo/credential/limit", limit)
+        .post(
+            super::exec_key_models::REPORT_PATH,
+            super::exec_key_models::receive,
+        )
         .post(super::relay_usage::PATH, super::relay_usage::receive)
 }
 

@@ -134,6 +134,20 @@ pub const READ_SQL: &str = "with c as (\
        returning id) \
      select count(*)::int8 from (select wire_id from c union select id from r) x";
 
+/// 다 쓴 깨움 닫기 — 막 닫은 깨움(계정 `$1`·번호 `$2`)과 **같은 글**의 열린 깨움 가운데, 그 글의 가장 새 임대보다 먼저 선 것을 같이 닫는다.
+///
+/// 임대 하나는 자기보다 먼저 선 깨움을 모두 쓴 것으로 친다([`super::turn_lease`] 의 `REWAKE_SQL`). 그래서 남은 깨움은 그 턴이 이미
+/// 다룬 부름이고, 열어 두면 러너가 허가를 또 청하다 `lease_used` 로 거절돼 「허가를 다시 받지 못했다」는 헛경보가 선다.
+/// - 임대보다 **뒤에** 선 깨움(처리하는 중에 새로 온 부름)은 남긴다. 경계는 `REWAKE_SQL` 과 정확히 맞물린다 — 거기서 새 부름으로
+///   치는 깨움(`>= 임대 + 1ms`)은 하나도 닫지 않는다.
+/// - 임대가 없던 부름은 비교할 것이 없어(null) 아무것도 닫지 않는다.
+pub const CLOSE_SPENT_SQL: &str = "update wake w set state = 'done', closed_at = now() \
+      where w.account_id = $1::uuid and w.state in ('pending', 'delivered') \
+        and w.message_id in (select r.message_id from wake r \
+                              where r.account_id = $1::uuid and r.wire_id = any($2::bigint[]) and r.state = 'done') \
+        and w.created_at < (select max(l.created_at) from secret_turn_lease l \
+                             where l.agent_id = w.account_id and l.cause_message_id = w.message_id) + interval '1 millisecond'";
+
 /// 임대 첫 문장 — 이 러너가 쥐었다가 이제 안 쥔(열린) 깨움을 푼다.
 pub const UNLEASE_SQL: &str = "update wake set claimed_by = null, claimed_until = null \
      where account_id = $1::uuid and claimed_by = $2 and state in ('pending', 'delivered') and not (wire_id = any($3::bigint[]))";
@@ -179,8 +193,9 @@ pub const NOTIFIED_ORDER_SQL: &str = "select x.account_id::text from (\
 pub const STALE_MARK_SQL: &str = "update wake set stale_notified_at = now() \
       where wire_id = any($1::bigint[]) and stale_notified_at is null and state in ('pending', 'delivered')";
 
-/// 깨움 행 읽음 — [`READ_SQL`].
-pub async fn mark_read(
+/// 깨움 행 읽음 — [`READ_SQL`] 만. 옛 러너 접기(`inbox.poll`)가 쓴다: 처리하지 않고 닫는 줄이라 같은 글의 다른 깨움은 건드리지 않는다
+/// (그 깨움은 지금 도는 턴의 것일 수 있다 — 닫으면 턴이 죽었을 때 부름을 잃는다).
+pub async fn mark_read_only(
     pool: &sqlx::PgPool,
     account: &str,
     ids: &[i64],
@@ -191,6 +206,29 @@ pub async fn mark_read(
         .fetch_one(pool)
         .await?;
     Ok(u64::try_from(n).unwrap_or(0))
+}
+
+/// 처리한 깨움 읽음 — [`READ_SQL`] 뒤에 같은 글의 다 쓴 깨움도 닫는다([`CLOSE_SPENT_SQL`]).
+pub async fn mark_read(
+    pool: &sqlx::PgPool,
+    account: &str,
+    ids: &[i64],
+) -> Result<u64, sqlx::Error> {
+    let n = mark_read_only(pool, account, ids).await?;
+    // 읽음은 이미 됐다 — 못 닫으면(임대 표를 읽을 권한이 없는 곳 포함) 앞 동작 그대로이고 답은 바뀌지 않는다.
+    // 읽음 수에 넣지 않는다: 부른 쪽이 준 번호 가운데 닫힌 수라는 뜻이 그대로다.
+    if let Err(e) = sqlx::query(CLOSE_SPENT_SQL)
+        .bind(account)
+        .bind(ids)
+        .execute(pool)
+        .await
+    {
+        eprintln!(
+            "wake: spent wakes not closed ({})",
+            crate::db_trace::kind(&e)
+        );
+    }
+    Ok(n)
 }
 
 /// 읽음 — 이 계정이 깨움 행에서 읽으면 [`mark_read`], 아니면 지금 길([`crate::core::wake_write::mark_read`]).

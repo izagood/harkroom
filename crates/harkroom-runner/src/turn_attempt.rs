@@ -74,9 +74,11 @@ pub fn setup_failure_end(step: LaunchStep, code: &str) -> TurnEnd {
         },
         LaunchStep::TurnKeys => TurnEnd::Other {
             err_text: "턴 자격을 오퍼레이터에 맡기지 못했다 — 오퍼레이터가 이 판을 모르면 앱을 업데이트하라".to_string(),
+            rate_limited: false,
         },
         LaunchStep::Secrets => TurnEnd::Other {
             err_text: "이 턴의 비밀을 받지 못했다".to_string(),
+            rate_limited: false,
         },
     }
 }
