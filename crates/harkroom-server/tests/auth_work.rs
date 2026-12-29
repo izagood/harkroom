@@ -7111,6 +7111,30 @@ async fn a_merge_is_also_recorded_as_asked_work() {
         (&d["closed"], &d["automation"]),
         (&json!("no_work"), &json!(true))
     );
+
+    // 계획 단계 카드의 답으로 깬 턴은 근거로 치지 않는다 — 그 턴의 머지도, 그 턴이 올린 head 를 본 다른 턴의 머지도.
+    let step = async |cause: &str, origin: &str| {
+        x.run(
+            "update wake set origin = $2 where message_id = $1::uuid and state <> 'canceled'",
+            &[cause, origin],
+        )
+        .await;
+    };
+    let (h3, _, l5) = x.started(&x.a, None).await;
+    pushed(&l5, "feat/step", HEAD).await;
+    let at = (Some("feat/step"), Some(false));
+    assert_eq!(ask(&l5, &h3, at.0, at.1).await["closed"], Value::Null);
+    step(&h3, "ask_step").await;
+    let d = ask(&l5, &h3, at.0, at.1).await;
+    assert_eq!(
+        (&d["closed"], &d["pushed"], &d["pushedElsewhere"]),
+        (&json!("step_answer"), &json!(false), &json!(false))
+    );
+    x.end(&l5).await;
+    let (m6, _, l6) = x.started(&x.a, Some(&h3)).await;
+    assert_eq!(ask(&l6, &m6, at.0, at.1).await["closed"], "not_ours");
+    step(&h3, "human_post").await;
+    assert_eq!(ask(&l6, &m6, at.0, at.1).await["closed"], Value::Null);
 }
 
 /// 채널 도구 허가(`tool.allow`)를 어느 턴에 싣는지 볼 때의 도우미.
@@ -13256,6 +13280,56 @@ async fn a_stop_of_a_turn_on_the_path_in_a_side_thread_blanks_the_card() {
     }
 }
 
+/// 중간 턴이 다른 채널의 옆 스레드에서 돌았으면 채널만·스레드만 적힌 멈춤도 그 턴의 멈춤으로 센다. 다른 채널의 멈춤은 세지 않는다.
+#[tokio::test]
+async fn a_loosely_recorded_stop_in_another_channel_still_blanks_the_card() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let third = agent(&x.pool, "aw-third", &x.a.0).await;
+    let (head, root, _, piece) = x.cut_by_a_notice(&second).await;
+    for empty in [true, false] {
+        for place in ["channel", "thread", "elsewhere"] {
+            let mut far = vec![];
+            for n in 0..2 {
+                let id: String = sqlx::query_scalar(
+                    "insert into channel(name, kind, visibility, created_by) values ($1, 'standard', 'public', $2::uuid) returning id::text",
+                )
+                .bind(format!("aw-{place}-{empty}-{n}"))
+                .bind(&x.a.0.id)
+                .fetch_one(&x.pool)
+                .await
+                .unwrap();
+                far.push(id);
+            }
+            let side = x.say(&x.a, None, "side").await;
+            let note = x
+                .through(&second, &third, &piece, &side, &head, empty)
+                .await;
+            x.run(
+                "update message set channel_id = $2::uuid where id = $1::uuid",
+                &[&side, &far[0]],
+            )
+            .await;
+            let card = x.stuck_merge(&head, &note).await;
+            let at = match place {
+                "channel" => json!({ "channelId": far[0] }),
+                "thread" => json!({ "threadRootId": side }),
+                _ => json!({ "channelId": far[1] }),
+            };
+            x.person_stop_line(&third, at, "0 seconds").await;
+            let stopped = place != "elsewhere";
+            let want = (!stopped).then(|| root.clone());
+            assert_eq!(
+                x.allow_once(&card, &x.a, None).await,
+                want,
+                "{place} {empty}"
+            );
+            let why = if stopped { "path_stopped" } else { "" };
+            assert_eq!(x.left_empty(&card).await, why, "{place} {empty}");
+        }
+    }
+}
+
 /// 다른 스레드의 턴이 이 스레드로 건 감시 — 그때 이 스레드에도 턴이 돌고 있었으면 누가 걸었는지 모르므로 비운다. 하나뿐이었으면 그 턴으로
 /// 올라가고, 다른 사람이 깨운 턴이면 거기서 멈춘다.
 #[tokio::test]
@@ -13307,4 +13381,491 @@ async fn another_branch_closed_without_a_post_does_not_blank_the_card() {
     .await;
     let card = x.stuck_merge(&head, &note).await;
     assert_eq!(x.allow_once(&card, &x.a, None).await, Some(root));
+}
+
+/// 계획 단계 카드의 답으로 깬 담당이 잇는 일(`step_work`)을 보는 도우미. 카드는 bot 이 세우고 담당은 second 다.
+struct Step {
+    second: Account,
+    /// 카드의 스레드 · bot 의 일 · 카드.
+    head: String,
+    root: String,
+    card: String,
+}
+
+impl World {
+    /// A 가 bot 에게 시키고 bot 이 단계 `s1`(담당 second)에 이은 카드를 세운다. bot 의 턴은 계속 돈다.
+    async fn step_card(&self) -> Step {
+        harkroom_server::core::step_work::enable();
+        harkroom_server::core::step_work::enable_fill();
+        harkroom_server::core::measure::enable(self.pool.clone());
+        let second = self.agent_named("aw-second").await;
+        let (head, root, _) = self.started(&self.a, None).await;
+        let card = self.ask(&head, &head).await;
+        self.link(&head, &[("s1", &second, &card)]).await;
+        Step {
+            second,
+            head,
+            root,
+            card,
+        }
+    }
+
+    async fn link(&self, head: &str, steps: &[(&str, &Account, &str)]) {
+        let steps: Vec<Value> = steps
+            .iter()
+            .map(|(id, who, card)| {
+                json!({ "id": id, "title": id, "state": "active", "assigneeId": who.id, "dependsOn": [],
+                    "links": [{ "kind": "card", "messageId": card }] })
+            })
+            .collect();
+        self.run("delete from thread_plan where root_id = $1::uuid", &[head])
+            .await;
+        self.run(
+            "insert into thread_plan(root_id, channel_id, doc) values ($1::uuid, $2::uuid, $3::jsonb)",
+            &[
+                head,
+                &self.ch,
+                &json!({ "goal": "g", "groups": [], "steps": steps }).to_string(),
+            ],
+        )
+        .await;
+    }
+
+    /// `who` 가 단계 `step` 으로 `to` 에게 맡긴다 — 위임 글.
+    async fn hand(
+        &self,
+        who: &Account,
+        cause: &str,
+        head: &str,
+        to: &Account,
+        step: &str,
+        expect: &str,
+    ) -> String {
+        let args = json!({ "channelId": self.ch, "threadRootId": head, "body": "please", "to": [to.handle],
+            "expect": expect, "planStepId": step });
+        let out = answer_call(&self.st, who, &args, Some(cause), None, true, true)
+            .await
+            .expect("call not posted");
+        self.last_post(who, head, &out).await
+    }
+
+    /// `actor` 가 카드에 답하고 담당이 깬다 — 그 깨움의 일.
+    async fn step_wakes(&self, s: &Step, actor: &Account) -> Option<String> {
+        self.answer(&s.card, &actor.id).await;
+        self.step_wake(&s.card, &s.second, actor).await
+    }
+
+    async fn step_wake(&self, card: &str, who: &Account, actor: &Account) -> Option<String> {
+        use harkroom_server::core::ask_sync::{AskWake, wake_asker};
+        let mut c = self.pool.acquire().await.unwrap();
+        wake_asker(
+            &mut c,
+            "test",
+            Some(&who.id),
+            &actor.id,
+            card,
+            AskWake::Step,
+        )
+        .await;
+        self.stamped(card, who, "ask_answered").await
+    }
+
+    /// 카드의 답이 비운 까닭 — `way` 는 `answer`·`call`. 이었으면 빈 글자다.
+    async fn step_why(&self, card: &str, way: &str) -> String {
+        for _ in 0..100 {
+            let got: Option<Option<String>> = sqlx::query_scalar(
+                "select detail->>'why' from measure_event where kind = 'auth_work.step_answer' and ref_id = $1 \
+                    and detail->>'way' = $2",
+            )
+            .bind(card)
+            .bind(way)
+            .fetch_optional(&self.pool)
+            .await
+            .unwrap();
+            if let Some(why) = got {
+                return why.unwrap_or_default();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        panic!("no {way} measurement for the card");
+    }
+
+    async fn lease_work_of(&self, lease: &str) -> Option<String> {
+        sqlx::query_scalar("select auth_work_id::text from secret_turn_lease where id = $1::uuid")
+            .bind(lease)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+}
+
+/// 답 → 빈 담당 턴 → 같은 단계로 온 위임 → 머지 판정. 이미 도는 턴이 위임의 일을 얻고, 같은 원인으로 다시 받은 임대도 잇는다. 두 턴이 일 하나를
+/// 가지므로 한쪽을 멈추면 다른 쪽의 판정도 닫힌다.
+#[tokio::test]
+async fn a_piece_handed_after_the_answer_reaches_the_running_step_turn() {
+    let Some(x) = world().await else { return };
+    let s = x.step_card().await;
+    x.grant(&s.second).await;
+    assert_eq!(x.step_wakes(&s, &x.a.0).await, None);
+    assert_eq!(x.step_why(&s.card, "answer").await, "no_piece");
+    let l = x.lease_of(&s.second, &s.card).await;
+    assert_eq!(x.judged(&s.second, &l).await.0, Some("no_work"));
+
+    let piece = x
+        .hand(&x.bot, &s.head, &s.head, &s.second, "s1", "report")
+        .await;
+    let work = x.stamped(&piece, &s.second, "team_delegated").await;
+    assert!(work.is_some() && work != Some(s.root.clone()));
+    assert_eq!(x.lease_work_of(&l).await, work);
+    assert_eq!(x.step_why(&s.card, "call").await, "");
+    assert_eq!(x.judged(&s.second, &l).await.0, None);
+    // 소식이 끊긴 임대를 같은 원인으로 다시 받는다.
+    x.run(
+        "update secret_turn_lease set created_at = now() - interval '2 hours', last_renewed_at = now() - interval '1 hour', \
+            expires_at = now() - interval '1 minute' where id = $1::uuid",
+        &[&l],
+    )
+    .await;
+    let again = x.lease_of(&s.second, &s.card).await;
+    assert_eq!(x.lease_work_of(&again).await, work);
+
+    let beside = x.lease_of(&s.second, &piece).await;
+    assert_eq!(x.judged(&s.second, &beside).await.0, None);
+    assert_eq!(x.stop(&s.second, &s.head, &piece).await, None);
+    assert_eq!(x.judged(&s.second, &again).await.0, Some("canceled"));
+}
+
+/// 아직 시작하지 않은 턴은 깨움에 적혀, 받는 임대가 잇는다.
+#[tokio::test]
+async fn a_step_turn_not_yet_started_takes_the_piece_from_its_wake() {
+    let Some(x) = world().await else { return };
+    let s = x.step_card().await;
+    assert_eq!(x.step_wakes(&s, &x.a.0).await, None);
+    let piece = x
+        .hand(&x.bot, &s.head, &s.head, &s.second, "s1", "report")
+        .await;
+    let work = x.stamped(&piece, &s.second, "team_delegated").await;
+    assert!(work.is_some());
+    let l = x.lease_of(&s.second, &s.card).await;
+    assert_eq!(x.lease_work_of(&l).await, work);
+}
+
+/// 답할 때 이미 그 단계로 맡긴 위임이 있으면 담당 자신의 일로 깬다 — 열려 있든 보고했든.
+#[tokio::test]
+async fn an_answer_returns_the_assignee_to_the_piece_it_already_has() {
+    let Some(x) = world().await else { return };
+    for reported in [false, true] {
+        let s = x.step_card().await;
+        let piece = x
+            .hand(&x.bot, &s.head, &s.head, &s.second, "s1", "report")
+            .await;
+        let work = x.stamped(&piece, &s.second, "team_delegated").await;
+        assert!(work.is_some());
+        if reported {
+            let l = x.lease_of(&s.second, &piece).await;
+            x.report(&s.second, &piece, &x.ch, &s.head).await;
+            x.end(&l).await;
+        }
+        assert_eq!(x.step_wakes(&s, &x.a.0).await, work, "{reported}");
+    }
+}
+
+/// 답할 때: 답한 사람이 다르거나, 카드에 일이 없거나, 다른 단계·`reply` 위임뿐이거나, 새 위임을 멈춘 뒤 옛 위임만 남았거나, 자동화가 끼었거나, 멈춘
+/// 기록이 있으면 빈다.
+#[tokio::test]
+async fn an_answer_leaves_the_assignee_blank_when_anything_is_unclear() {
+    let Some(x) = world().await else { return };
+    for case in [
+        "other_person",
+        "no_card_work",
+        "other_step",
+        "reply",
+        "later_stopped",
+        "automation",
+        "person_stopped",
+        "delegator_stopped",
+        "permission",
+        "by_text",
+        "mirror",
+    ] {
+        let s = x.step_card().await;
+        let (step, expect) = match case {
+            "other_step" => ("s2", "report"),
+            "reply" => ("s1", "reply"),
+            _ => ("s1", "report"),
+        };
+        x.link(
+            &s.head,
+            &[("s1", &s.second, &s.card), ("s2", &s.second, &s.head)],
+        )
+        .await;
+        x.hand(&x.bot, &s.head, &s.head, &s.second, step, expect)
+            .await;
+        let mut actor = &x.a.0;
+        let meta = async |patch: Value| {
+            x.run(
+                "update message set meta = meta || $2::jsonb where id = $1::uuid",
+                &[&s.card, &patch.to_string()],
+            )
+            .await;
+        };
+        let stopped = json!({ "channelId": x.ch, "threadRootId": s.head });
+        let mut want = case;
+        match case {
+            "other_person" => (actor, want) = (&x.b.0, "card_work"),
+            "no_card_work" => {
+                x.run(
+                    "delete from auth_work_card where message_id = $1::uuid",
+                    &[&s.card],
+                )
+                .await;
+                want = "card_work";
+            }
+            "other_step" | "reply" => want = "no_piece",
+            "later_stopped" => {
+                // 둘째 위임을 다른 단계로 세우고 멈춘다 — 첫 위임은 열린 채 남는다.
+                let next = x
+                    .hand(&x.bot, &s.head, &s.head, &s.second, "s2", "report")
+                    .await;
+                x.run(
+                    "update team_delegation_item set outcome = null, closed_at = null, closed_reason = null \
+                      where delegation_id in (select d.id from team_delegation d join team_delegation n on n.thread_root_id = d.thread_root_id \
+                               and n.id <> d.id where n.message_id = $1::uuid)",
+                    &[&next],
+                )
+                .await;
+                let w = x.stamped(&next, &s.second, "team_delegated").await.unwrap();
+                x.run(
+                    "update auth_work set canceled_at = now(), canceled_by_account_id = $2::uuid, canceled_via = 'turn_stop' where id = $1::uuid",
+                    &[&w, &x.a.0.id],
+                )
+                .await;
+            }
+            "automation" => {
+                x.run(
+                    "update message set meta = coalesce(meta, '{}') || '{\"automation\": {}}' where id = $1::uuid",
+                    &[&s.head],
+                )
+                .await;
+            }
+            "person_stopped" => x.person_stop_line(&x.bot, stopped, "0 seconds").await,
+            "delegator_stopped" => {
+                let mut d = stopped;
+                d["via"] = json!("delegator");
+                x.person_stop_line(&s.second, d, "0 seconds").await;
+                want = "person_stopped";
+            }
+            "permission" => {
+                meta(json!({ "permissionRequest": {} })).await;
+                want = "card";
+            }
+            _ => want = "card",
+        }
+        x.answer_raw(&s.card, &actor.id, case).await;
+        assert_eq!(x.step_wake(&s.card, &s.second, actor).await, None, "{case}");
+        assert_eq!(x.step_why(&s.card, "answer").await, want, "{case}");
+    }
+}
+
+impl World {
+    /// 카드에 답을 모양대로 적는다 — `by_text` 는 글로 한 답, `mirror` 는 거울 카드다.
+    async fn answer_raw(&self, card: &str, actor: &str, shape: &str) {
+        self.run(
+            "update message set meta = jsonb_set(meta, '{ask}', meta->'ask' || jsonb_build_object('answeredWith', 'a', \
+                'answeredBy', $2::text, 'answeredAt', now()::text) \
+                || case $3 when 'by_text' then '{\"answeredVia\": \"reply\"}'::jsonb \
+                           when 'mirror' then jsonb_build_object('mirrorOf', $1::text) else '{}'::jsonb end) where id = $1::uuid",
+            &[card, actor, shape],
+        )
+        .await;
+    }
+}
+
+/// 답 뒤의 위임이 도는 턴을 채우지 않는 때 — 다른 단계·`reply`·다른 에이전트의 위임, 답과 위임 사이의 멈춤(처음 시킨 스레드가 다른 채널이어도),
+/// 권한 카드, 맞는 턴이 둘, 섞인 출처, 끝난 임대, 잠긴 임대, 권한이 없을 때. 위임과 그 깨움은 언제나 그대로 선다.
+#[tokio::test]
+async fn a_later_piece_leaves_the_step_turn_blank_when_anything_is_unclear() {
+    let Some(x) = world().await else { return };
+    for case in [
+        "other_step",
+        "reply",
+        "other_lead",
+        "person_stopped",
+        "delegator_stopped",
+        "two_turns",
+        "mixed",
+        "ended",
+        "locked",
+        "permission",
+        "other_owner",
+    ] {
+        let s = x.step_card().await;
+        x.link(
+            &s.head,
+            &[("s1", &s.second, &s.card), ("s2", &s.second, &s.head)],
+        )
+        .await;
+        x.step_wakes(&s, &x.a.0).await;
+        let l = x.lease_of(&s.second, &s.card).await;
+        let (step, expect) = match case {
+            "other_step" => ("s2", "report"),
+            "reply" => ("s1", "reply"),
+            _ => ("s1", "report"),
+        };
+        let at = json!({ "channelId": x.ch, "threadRootId": s.head });
+        let (mut lead, mut cause, mut why) = (x.bot.clone(), s.head.clone(), None);
+        let mut hold = None;
+        match case {
+            "other_lead" => {
+                lead = agent(&x.pool, "aw-third", &x.a.0).await;
+                cause = x.say(&x.a, Some(&s.head), "@aw-third go").await;
+                x.lease_of(&lead, &cause).await;
+            }
+            "person_stopped" => {
+                x.person_stop_line(&s.second, at, "0 seconds").await;
+                why = Some("person_stopped");
+            }
+            "delegator_stopped" => {
+                let mut d = at;
+                d["via"] = json!("delegator");
+                x.person_stop_line(&s.second, d, "0 seconds").await;
+                why = Some("person_stopped");
+            }
+            "two_turns" => {
+                let more = x.ask(&s.head, &s.head).await;
+                assert_ne!(more, s.card);
+                x.link(
+                    &s.head,
+                    &[("s1", &s.second, &s.card), ("s1", &s.second, &more)],
+                )
+                .await;
+                x.answer(&more, &x.a.0.id).await;
+                x.step_wake(&more, &s.second, &x.a.0).await;
+                x.lease_of(&s.second, &more).await;
+                why = Some("many");
+            }
+            "mixed" => {
+                x.run("update wake set origin = 'agent_call' where message_id = $1::uuid and account_id = $2::uuid", &[&s.card, &s.second.id]).await;
+            }
+            "ended" => x.end(&l).await,
+            "locked" => {
+                let mut t = x.pool.begin().await.unwrap();
+                sqlx::query("select 1 from secret_turn_lease where id = $1::uuid for update")
+                    .bind(&l)
+                    .execute(&mut *t)
+                    .await
+                    .unwrap();
+                hold = Some(t);
+                why = Some("busy");
+            }
+            "permission" => {
+                x.run(
+                    "update message set meta = meta || '{\"permissionRequest\": {}}' where id = $1::uuid",
+                    &[&s.card],
+                )
+                .await;
+                why = Some("card");
+            }
+            "other_owner" => {
+                x.run(
+                    "update agent_config set owner_account_id = $2::uuid where account_id = $1::uuid",
+                    &[&s.second.id, &x.b.0.id],
+                )
+                .await;
+                why = Some("other_bundle");
+            }
+            _ => {}
+        }
+        let piece = x
+            .hand(&lead, &cause, &s.head, &s.second, step, expect)
+            .await;
+        drop(hold);
+        assert!(
+            x.stamped(&piece, &s.second, "team_delegated")
+                .await
+                .is_some(),
+            "{case}"
+        );
+        assert_eq!(x.lease_work_of(&l).await, None, "{case}");
+        assert_eq!(
+            x.stamped(&s.card, &s.second, "ask_answered").await,
+            None,
+            "{case}"
+        );
+        if let Some(w) = why {
+            assert_eq!(x.step_why(&s.card, "call").await, w, "{case}");
+        }
+    }
+}
+
+/// 이미 적힌 일은 새 위임이 덮지 않는다. 채우는 권한이 없으면(켜지지 않으면) 도는 턴만 비고 위임의 일은 그대로 선다.
+#[tokio::test]
+async fn a_later_piece_never_replaces_a_work_and_needs_its_own_switch() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::step_work::enable();
+    let second = x.agent_named("aw-second").await;
+    let (head, _, _) = x.started(&x.a, None).await;
+    let card = x.ask(&head, &head).await;
+    x.link(&head, &[("s1", &second, &card)]).await;
+    x.answer(&card, &x.a.0.id).await;
+    assert_eq!(x.step_wake(&card, &second, &x.a.0).await, None);
+    let l = x.lease_of(&second, &card).await;
+    let piece = x.hand(&x.bot, &head, &head, &second, "s1", "report").await;
+    let first = x.stamped(&piece, &second, "team_delegated").await;
+    assert!(first.is_some());
+    assert_eq!(x.lease_work_of(&l).await, None);
+
+    harkroom_server::core::step_work::enable_fill();
+    x.run(
+        "update secret_turn_lease set auth_work_id = $2::uuid where id = $1::uuid",
+        &[&l, first.as_ref().unwrap()],
+    )
+    .await;
+    let next = x.hand(&x.bot, &head, &head, &second, "s1", "report").await;
+    assert_ne!(x.stamped(&next, &second, "team_delegated").await, first);
+    assert_eq!(x.lease_work_of(&l).await, first);
+}
+
+/// 처음 시킨 스레드가 다른 채널에 있으면 그 스레드의 멈춤도 본다 — 채널은 그 스레드의 것과 견준다.
+#[tokio::test]
+async fn a_stop_in_the_first_threads_channel_leaves_the_step_turn_blank() {
+    let Some(x) = world().await else { return };
+    for stopped in [false, true] {
+        let s = x.step_card().await;
+        // 뿌리 일을 다른 채널의 스레드에서 시킨 것으로 옮긴다.
+        let other: String = sqlx::query_scalar(
+            "insert into channel(name, kind, visibility, created_by) values ($1, 'standard', 'public', $2::uuid) returning id::text",
+        )
+        .bind(format!("aw-far-{stopped}"))
+        .bind(&x.a.0.id)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+        let far: String = sqlx::query_scalar(
+            "insert into message(channel_id, author_id, kind, body) values ($1::uuid, $2::uuid, 'user', 'far') returning id::text",
+        )
+        .bind(&other)
+        .bind(&x.a.0.id)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+        x.run(
+            "update auth_work set thread_root_id = $2::uuid, channel_id = $3::uuid where id = $1::uuid",
+            &[&s.root, &far, &other],
+        )
+        .await;
+        x.step_wakes(&s, &x.a.0).await;
+        let l = x.lease_of(&s.second, &s.card).await;
+        if stopped {
+            let d = json!({ "channelId": other, "threadRootId": far });
+            x.person_stop_line(&x.bot, d, "0 seconds").await;
+        }
+        let piece = x
+            .hand(&x.bot, &s.head, &s.head, &s.second, "s1", "report")
+            .await;
+        let work = x.stamped(&piece, &s.second, "team_delegated").await;
+        assert!(work.is_some());
+        let want = if stopped { None } else { work };
+        assert_eq!(x.lease_work_of(&l).await, want, "{stopped}");
+    }
 }

@@ -11,7 +11,9 @@
 //!   서버가 쓴 글·예약 글·자동화 글은 뿌리를 세우지 않는다(일은 빈다).
 //! - 카드 답([`card_answer`]): 답한 사람이 그 카드를 세운 턴의 뿌리를 시킨 사람일 때만 그 일을 잇는다. 아니면 비우고, 그 턴의 임대가
 //!   비므로 거기서 나간 부름·예약도 빈다. 일이 안 적힌 머지 권한 카드를 직접 허락한 것만은 그 턴이 원래 하던 일을 찾아 잇는다
-//!   ([`super::card_resume`]). 답 없이 닫힌 카드와 계획 단계 담당 깨움은 잇지 않는다.
+//!   ([`super::card_resume`]). 답 없이 닫힌 카드는 잇지 않는다.
+//! - 계획 단계 담당([`step_answer`]): 카드의 일이 아니라, 카드를 세운 에이전트가 그 단계로 맡긴 담당 자신의 일을 잇는다. 답 뒤에 맡기면 이미 깬
+//!   빈 턴의 임대와 깨움에 그 일을 적는다([`super::step_work::fill`]).
 //! - 에이전트가 쓴 글·카드·예약·감시·한도 대기·목적 다시 알림·스위치 시험은 그 턴의 에이전트가 그 일의 담당일 때만 일을 넘긴다([`handed_work`]).
 //! - 위임([`delegated`], 282): 위임을 건 턴의 일 아래에 담당마다 새 하위 일을 세운다. 채널이 달라도 같다. 턴의 일을 모르면 세우지 않는다.
 //!   그 일의 담당이 넘긴 에이전트가 아니어도(글로 불려 남의 일을 이은 턴) 세우지 않는다 — 세우면 사이에 낀 에이전트가 사슬에서 빠진다.
@@ -1019,7 +1021,7 @@ pub(super) async fn read(
 
 /// JIT 를 끄고 [`read`] — 멈춤을 줄마다 보는 문장은 도는 조각이 많아 계획 비용이 크게 잡히고, 그러면 읽기(수십 ms)보다 JIT 컴파일(1초 남짓)이
 /// 길다. 끄는 것은 이 읽기에서만이다.
-async fn read_unjitted(
+pub(super) async fn read_unjitted(
     conn: &mut PgConnection,
     what: &str,
     sql: &'static str,
@@ -1196,6 +1198,26 @@ pub async fn card_answer(
     }
 }
 
+/// 계획 단계에 이은 카드의 답으로 그 단계의 담당 `agent` 를 깨울 때 — 카드를 세운 에이전트가 그 단계로 맡긴 담당 자신의 일을 잇는다
+/// ([`super::step_work`]). `actor` 는 서버가 확인한, 답한 계정이다.
+pub async fn step_answer(
+    conn: &mut PgConnection,
+    message_id: &str,
+    agent: &str,
+    actor: &str,
+) -> Stamp {
+    let known = [message_id, agent, actor]
+        .iter()
+        .all(|id| super::msg_read::is_uuid(id));
+    Stamp {
+        origin: WakeOrigin::AskStep,
+        work: match known {
+            true => super::step_work::at_answer(conn, message_id, agent, actor).await,
+            false => None,
+        },
+    }
+}
+
 /// 위임 `delegation` 으로 담당 `delegate` 를 깨울 때 — 위임을 건 턴의 일 `turn` 아래에 하위 일을 세우고 그것을 적는다([`OPEN_CHILD_SQL`]).
 /// `turn` 은 [`Stamp::of_turn`] 이 검증된 임대에서 읽은 값만 준다. 담당 항목을 넣은 뒤, 위임 글과 같은 트랜잭션에서 부른다.
 pub async fn delegated(
@@ -1340,7 +1362,7 @@ pub async fn delegation_notice(conn: &mut PgConnection, lead: &str, message_id: 
 }
 
 /// 여러 줄 읽기 — 저장점 안에서. 실패하면 `None`(로그 한 줄).
-async fn read_all(
+pub(super) async fn read_all(
     conn: &mut PgConnection,
     what: &str,
     sql: &'static str,
@@ -1685,7 +1707,7 @@ pub fn told_event(t: &Told, channel: &str, thread: &str, message: &str) -> super
 }
 
 /// `<일>:<위임>` 을 가른다.
-fn work_and_call(v: &str) -> Option<(String, String)> {
+pub(super) fn work_and_call(v: &str) -> Option<(String, String)> {
     let (w, d) = v.split_once(':')?;
     Some((w.to_owned(), d.to_owned()))
 }
