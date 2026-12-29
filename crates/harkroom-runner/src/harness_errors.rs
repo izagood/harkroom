@@ -49,7 +49,7 @@ impl From<&str> for HarnessApiError {
 }
 
 /// 하네스가 기록의 `error` 칸에 적는 코드 중 **이 계정으로는 못 쓴다**는 것. 문구는 판마다 바뀌어 코드로 먼저 가른다.
-/// HTTP 상태로는 가르지 않는다 — 계정과 상관없는 거절(중계의 하루 상한)도 403 이다.
+/// HTTP 상태로는 가르지 않는다 — 계정과 상관없는 거절도 403 이다.
 pub const CREDENTIAL_CODES: [&str; 2] = ["oauth_org_not_allowed", "authentication_failed"];
 
 /// 정본 `textOf` — `message.content` 가 문자열이면 그대로, 배열이면 `text` 칸을 이어 붙인다. 비면 `None`.

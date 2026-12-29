@@ -410,14 +410,18 @@ async fn line_status_reads_the_real_schema_and_judges_like_the_turn_does() {
          select v.id, case when v.reason = 'key_cap' then null else c.operator_id end, v.reason, v.until, v.noted \
            from (values \
              ($1::uuid, 'quota', now() + interval '2 hours', now()), \
-             ($2::uuid, 'key_cap', now() - interval '1 minute', now() - interval '1 hour'), \
+             ($2::uuid, 'key_cap', now() + interval '2 hours', now()), \
              ($3::uuid, 'quota', now() + interval '2 hours', now())) v(id, reason, until, noted) \
            join exec_credential c on c.id = v.id",
         &[&pool_line, &key_line, &stray],
     )
     .await;
     let marks = ls::limits(&pool, &bot).await.unwrap();
-    assert_eq!(marks.len(), 1, "지난 표지·목록 밖 줄의 표지는 안 읽는다");
+    assert_eq!(
+        marks.len(),
+        1,
+        "옛 서버의 key_cap 표지·목록 밖 줄의 표지는 안 읽는다"
+    );
     assert_eq!(marks[0].credential_id, pool_line);
     assert_eq!(marks[0].reason, "quota");
     let plain = read(true).await;

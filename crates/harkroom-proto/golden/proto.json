@@ -57,6 +57,7 @@
    "operatorMcpAuthStart",
    "operatorMcpAuthStatus",
    "operatorMcpAuthForget",
+   "operatorKeyModelsFetch",
    "operatorMergeGet",
    "operatorMergeSet",
    "operatorMergeCheck",
