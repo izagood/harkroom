@@ -243,6 +243,7 @@ pub async fn sweep(pool: &PgPool) -> Result<(), sqlx::Error> {
         tx.commit().await?;
         if calls {
             failure_call::tell_held(pool, automation).await?;
+            failure_call::tell_failed(pool, automation).await?;
             failure_call::note_open(pool, automation).await?;
         }
     }
