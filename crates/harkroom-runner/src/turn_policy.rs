@@ -140,6 +140,10 @@ pub fn thread_model_rejected(marks: &FailureMarks) -> bool {
     let Some(api) = marks.harness_api_error.as_deref() else {
         return false;
     };
+    // 게이트웨이의 요청 한도 글은 모델 이름을 같이 싣는다 — 모델을 바꿀 일이 아니라 기다리면 풀린다.
+    if rate_limited_text(api) || MODEL_TRANSIENT.is_match(api) {
+        return false;
+    }
     let l = api.to_lowercase();
     l.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .any(|w| w == "model")
@@ -163,9 +167,34 @@ static MODEL_TRANSIENT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock:
     .expect("transient pattern")
 });
 
+/// 모델 회사가 요청이 몰려 받지 않았다(429). `Request rejected (429)` 는 claude 가 안에서 재시도를 다 쓰고 남기는 줄이다(실측).
+/// 구독 사용량 한도(`hit your … limit`)는 [`quota_exhausted`] 가 먼저 가져간다.
+static RATE_LIMITED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)rate[ _-]?limit|too many requests|\brequest rejected \(429\)|^\s*429\b|\b(?:api error|status|http)\b\D{0,10}429\b",
+    )
+    .expect("rate limited pattern")
+});
+
+fn rate_limited_text(s: &str) -> bool {
+    RATE_LIMITED.is_match(s)
+}
+
+/// 429 로 끝난 턴인가 — 하네스 기록의 오류만 본다. 러너가 기다렸다 같은 모델로 다시 띄운다.
+pub fn rate_limited(marks: &FailureMarks) -> bool {
+    if let Some(e) = &marks.harness_turn_error {
+        return e.kind == HarnessErrorKind::Other
+            && (e.info == "rate_limit_exceeded" || rate_limited_text(&e.message));
+    }
+    marks
+        .harness_api_error
+        .as_deref()
+        .is_some_and(rate_limited_text)
+}
+
 /// 그 글이 모델 거절을 말하는가.
 fn model_rejected_text(s: &str) -> bool {
-    MODEL_REJECTED.is_match(s) && !MODEL_TRANSIENT.is_match(s)
+    MODEL_REJECTED.is_match(s) && !MODEL_TRANSIENT.is_match(s) && !rate_limited_text(s)
 }
 
 /// 모델을 하네스가 받지 않았는가(누가 정한 모델인지는 [`thread_model_rejected`] 가 가른다) — 하네스 기록의 오류만 본다(화면 꼬리에는 사람 글이 섞인다).
@@ -331,6 +360,7 @@ impl TurnError for AttemptError {
             };
         }
         TurnEnd::Other {
+            rate_limited: rate_limited(&self.marks),
             err_text: self.message,
         }
     }

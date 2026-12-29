@@ -142,6 +142,8 @@ pub struct Ledger {
     bundles: HashMap<i64, Vec<i64>>,
     /// H12-B″ — 한도 표지 뒤 다시 띄우기를 이미 한 항목(항목당 1회). 결말([`Self::settle`])에서 지운다.
     quota_requeues: HashSet<i64>,
+    /// 429 로 기다린다고 이미 알린 항목 — 항목마다 한 번만 알린다.
+    rate_limit_told: HashSet<i64>,
     /// 이어진 모델 거절 횟수(항목별) — 서버가 세어 주지 못할 때의 수. 다른 실패가 끼거나 결말이 나면 지운다.
     model_rejects: HashMap<i64, u32>,
 }
@@ -380,6 +382,9 @@ impl Ledger {
             if group.iter().any(|id| self.quota_requeues.remove(id)) {
                 self.quota_requeues.insert(lead);
             }
+            if group.iter().any(|id| self.rate_limit_told.remove(id)) {
+                self.rate_limit_told.insert(lead);
+            }
         }
         for &id in group {
             self.in_flight_entries.insert(id);
@@ -442,6 +447,7 @@ impl Ledger {
         self.gate_requeues.remove(&lead);
         self.rebuilds.remove(&lead);
         self.quota_requeues.remove(&lead);
+        self.rate_limit_told.remove(&lead);
         self.model_rejects.remove(&lead);
     }
 
@@ -468,6 +474,11 @@ impl Ledger {
                 noticed,
             },
         );
+    }
+
+    /// 429 로 기다린다는 알림을 이 항목에서 처음 하는가.
+    pub fn rate_limit_first(&mut self, lead: i64) -> bool {
+        self.rate_limit_told.insert(lead)
     }
 
     /// H12-B″ — 사용량 한도로 끝났고 서버가 그 임대 줄에 표지를 적었다. 이 항목에서 처음이면 시도를 세지 않고 바로 다시 띄울 수
