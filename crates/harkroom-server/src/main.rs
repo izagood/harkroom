@@ -4487,6 +4487,18 @@ async fn main() {
             ),
         }
     }
+    // 되풀이 실패 세기(315) — 표·권한이 없으면 스위치 `HARKROOM_FAILURE_REPEAT` 를 켜도 세지 않는다.
+    if let Some(w) = &state.write {
+        use harkroom_server::core::failure_repeat;
+        match write::missing_in(w, failure_repeat::PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => failure_repeat::enable(),
+            Ok(m) => eprintln!("front: failure repeat not ready — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: failure repeat not ready — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // 막힌 지 30분에 서버가 세우는 카드(313) — 표·권한이 없으면 스위치 `HARKROOM_STUCK_CARD` 를 켜도 세우지 않는다.
     if let Some(w) = &state.write {
         use harkroom_server::core::stuck_card;
@@ -8615,6 +8627,8 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
     }
     // 막힘 훑기 — 권한과 스위치는 돌 때마다 `core::delegation_stuck::on` 이 본다. 꺼져 있으면 아무 문장도 돌지 않는다.
     delegation_stuck::spawn(gate.clone(), pool.clone());
+    // 되풀이 실패 훑기 — 권한과 스위치는 돌 때마다 `core::failure_repeat::on` 이 본다.
+    harkroom_server::loops::failure_repeat::spawn(gate.clone(), pool.clone());
     // C5c-4 — event_outbox 정리(보존 5분이 지난 줄, 1분마다). 문지기 이름 `outbox.prune`.
     match write::missing_in(&pool, outbox_prune::OUTBOX_PRUNE_PRIVILEGES, &[]).await {
         Ok(m) if m.is_empty() => {
@@ -8868,10 +8882,10 @@ async fn push_sweeper(
 }
 
 /// Rust 로 옮긴 루프 수(wake·retention·mandate.idle·permission.expire·delegation.deadline·outbox.prune·projection·scheduled·
-/// automation·bg·push·stale·thread.status·thread.plan·bg.produce·plan.progress·memory.embed·delegation.stuck = 18, `spawn_loops` 가 띄우는 순서) — 문지기 풀 크기. 한 루프는
+/// automation·bg·push·stale·thread.status·thread.plan·bg.produce·plan.progress·memory.embed·delegation.stuck·failure.repeat = 19, `spawn_loops` 가 띄우는 순서) — 문지기 풀 크기. 한 루프는
 /// tick 동안 잠금 연결 하나를 쥐고(`projection` 은 저장소마다 long-poll 이라 오래 쥔다), 쉬는 연결은 [`LOOP_POOL_IDLE`] 뒤 닫힌다.
 /// 루프를 더하면 같이 올린다.
-const LOOP_GATE_CONNECTIONS: u32 = 18;
+const LOOP_GATE_CONNECTIONS: u32 = 19;
 /// sweep 풀 크기.
 const LOOP_SWEEP_CONNECTIONS: u32 = 3;
 /// 루프 풀에서 쉬는 연결을 닫기까지 — 가장 긴 루프 주기(retention 1시간)보다 길게 둔다. 짧으면(옛 30초) 주기가 그보다 긴
@@ -8956,6 +8970,7 @@ mod loop_pool_tests {
             permission_expire::PERMISSION_EXPIRE_SWEEP_INTERVAL,
             delegation_deadline::DELEGATION_SWEEP_INTERVAL,
             delegation_stuck::DELEGATION_STUCK_INTERVAL,
+            failure_repeat::FAILURE_REPEAT_INTERVAL,
             outbox_prune::OUTBOX_PRUNE_INTERVAL,
             projection::POLL,
             scheduled::SWEEP_INTERVAL,

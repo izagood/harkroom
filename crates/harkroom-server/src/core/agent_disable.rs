@@ -227,15 +227,30 @@ async fn push_targets(
 /// 먼저 나갔으면 그 기기는 뺀 에이전트를 도로 받은 채 남는다. 이보다 늦게 빠지면 빼는 쪽의 신호가 뒤에 간다.
 ///
 /// 읽기와 보내기를 [`PUSH_ORDER`] 안에서 한다: 그 사이 도로 넣은 기기에는 넣은 쪽의 `assign` 이 이 `unassign` 뒤에 간다.
-async fn withdraw_from_removed(pool: &PgPool, hub: &OperatorHub, agent: &str, devices: &[String]) {
+/// 거둔 기기를 돌려준다(다시 읽지 못하면 거두지 않고 빈 목록).
+pub(super) async fn withdraw_from_removed(
+    pool: &PgPool,
+    hub: &OperatorHub,
+    agent: &str,
+    devices: &[String],
+) -> Vec<String> {
     let _order = PUSH_ORDER.lock().await;
     match super::gate_shadow::devices_for(pool, agent).await {
         Ok(now) => {
-            for op in devices.iter().filter(|d| !now.contains(d)) {
+            let gone: Vec<String> = devices
+                .iter()
+                .filter(|d| !now.contains(d))
+                .cloned()
+                .collect();
+            for op in &gone {
                 hub.send(op, &super::device_allow::withdraw_frame(agent));
             }
+            gone
         }
-        Err(e) => log("device re-read", &e),
+        Err(e) => {
+            log("device re-read", &e);
+            vec![]
+        }
     }
 }
 

@@ -140,6 +140,7 @@ pub mod exec_key_replace;
 pub mod exec_line_device;
 pub mod exec_line_status;
 pub mod extra_harness;
+pub mod failure_repeat;
 pub mod gate_shadow;
 pub mod grant_decide;
 pub mod grant_keep;
