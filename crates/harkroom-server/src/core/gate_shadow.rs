@@ -277,6 +277,23 @@ pub async fn extra_devices(agent: &str) -> sqlx::Result<Vec<String>> {
         .await
 }
 
+/// [`extra_devices`] 를 정의 보내기 차례 안에서 — 읽기에 시한이 있다([`super::agent_disable::read_tx`]).
+pub(super) async fn extra_devices_in_turn(agent: &str) -> sqlx::Result<Vec<String>> {
+    let Some(pool) = gate_pool() else {
+        return Ok(vec![]);
+    };
+    if !is_uuid(agent) {
+        return Ok(vec![]);
+    }
+    let mut tx = super::agent_disable::read_tx(pool).await?;
+    let out = sqlx::query_scalar(EXTRA_DEVICES_SQL)
+        .bind(agent)
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(out)
+}
+
 /// [`EXTRA_DEVICES_SQL`] 을 에이전트 여럿(`$1`)에 한 번에 — (에이전트, 기기).
 pub const EXTRA_DEVICES_MANY_SQL: &str = concat!(
     "select al.agent_id::text, al.operator_id::text from agent_operator_allow al \
@@ -301,22 +318,42 @@ pub async fn extra_devices_many(agents: &[String]) -> sqlx::Result<Vec<(String, 
 /// MO5 — 그 에이전트의 턴을 받을 수 있는 기기 전부: 배정된 기기(있으면 맨 앞) 다음에 [`extra_devices`].
 /// 멈춤·재시작·모델 목록·머지 줄·stale 이 「배정 기기 하나」 대신 이것을 본다. 꺼져 있으면 배정 하나뿐이다.
 pub async fn devices_for(pool: &PgPool, agent: &str) -> sqlx::Result<Vec<String>> {
-    let assigned: Option<String> = sqlx::query_scalar(
-        "select operator_id::text from agent_assignment where agent_id = $1::uuid",
-    )
-    .bind(agent)
-    .fetch_optional(pool)
-    .await?;
+    let assigned = assigned_device(pool, agent).await?;
+    Ok(assigned_first(assigned, extra_devices(agent).await?))
+}
+
+/// [`devices_for`] 를 정의 보내기 차례 안에서 — 읽기에 시한이 있다([`super::agent_disable::read_tx`]).
+pub(super) async fn devices_in_turn(pool: &PgPool, agent: &str) -> sqlx::Result<Vec<String>> {
+    let mut tx = super::agent_disable::read_tx(pool).await?;
+    let assigned = assigned_device(&mut *tx, agent).await?;
+    tx.commit().await?;
+    Ok(assigned_first(
+        assigned,
+        extra_devices_in_turn(agent).await?,
+    ))
+}
+
+pub(super) async fn assigned_device(
+    db: impl sqlx::PgExecutor<'_>,
+    agent: &str,
+) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("select operator_id::text from agent_assignment where agent_id = $1::uuid")
+        .bind(agent)
+        .fetch_optional(db)
+        .await
+}
+
+fn assigned_first(assigned: Option<String>, extra: Vec<String>) -> Vec<String> {
     let mut out: Vec<String> = assigned.into_iter().collect();
-    for op in extra_devices(agent).await? {
+    for op in extra {
         if !out.contains(&op) {
             out.push(op);
         }
     }
-    Ok(out)
+    out
 }
 
-/// MO2b — 정의 재전송이 배정 말고 더 보낼 에이전트. 켜져 있지 않으면 빈 목록.
+/// MO2b — 정의 재전송이 배정 말고 더 보낼 에이전트. 켜져 있지 않으면 빈 목록. 정의 보내기 차례 안에서 읽는다(시한이 있다).
 pub async fn extra_agents(operator: &str) -> sqlx::Result<Vec<String>> {
     let Some(pool) = gate_pool() else {
         return Ok(vec![]);
@@ -324,10 +361,48 @@ pub async fn extra_agents(operator: &str) -> sqlx::Result<Vec<String>> {
     if !is_uuid(operator) {
         return Ok(vec![]);
     }
-    sqlx::query_scalar(EXTRA_AGENTS_SQL)
+    let mut tx = super::agent_disable::read_tx(pool).await?;
+    let out = sqlx::query_scalar(EXTRA_AGENTS_SQL)
         .bind(operator)
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(out)
+}
+
+/// 이 에이전트들(`$2`) 가운데 이 기기(`$1`)에 배정된 것.
+const ASSIGNED_AMONG_SQL: &str = "select agent_id::text from agent_assignment \
+      where operator_id = $1::uuid and agent_id = any($2::uuid[])";
+
+/// 이 에이전트들(`$2`) 가운데 이 기기(`$1`)가 허용 표에 유효한 것.
+pub const ALLOWED_AMONG_SQL: &str = concat!(
+    "select x.id::text from unnest($2::uuid[]) as x(id) where ",
+    allowed!("x.id", "$1::uuid")
+);
+
+/// 이 에이전트들 가운데 아직 이 기기에서 돌 수 있는 것(배정 ∪ 유효한 허용). 쉬는지·꺼졌는지는 보지 않는다.
+pub async fn still_on(
+    pool: &PgPool,
+    operator: &str,
+    agents: &[String],
+) -> sqlx::Result<Vec<String>> {
+    if agents.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut out: Vec<String> = sqlx::query_scalar(ASSIGNED_AMONG_SQL)
+        .bind(operator)
+        .bind(agents)
         .fetch_all(pool)
-        .await
+        .await?;
+    if let Some(gate) = gate_pool() {
+        let more: Vec<String> = sqlx::query_scalar(ALLOWED_AMONG_SQL)
+            .bind(operator)
+            .bind(agents)
+            .fetch_all(gate)
+            .await?;
+        out.extend(more);
+    }
+    Ok(out)
 }
 
 /// 한 쌍의 판정(순수). 에이전트가 없으면 적지 않는다(허용 표로 판정해도 거절이다).
@@ -618,6 +693,7 @@ mod tests {
             EXTRA_DEVICES_SQL,
             PENDING_ON_SQL,
             BOUND_OFF_ASSIGNMENT_SQL,
+            ALLOWED_AMONG_SQL,
         ] {
             let low = sql.to_ascii_lowercase();
             assert!(low.starts_with("select "), "{sql}");
@@ -630,6 +706,7 @@ mod tests {
             EXTRA_DEVICES_SQL,
             PENDING_ON_SQL,
             ACK_ON_SQL,
+            ALLOWED_AMONG_SQL,
         ] {
             assert!(sql.contains("gao.revoked_at is null"), "{sql}");
             assert!(

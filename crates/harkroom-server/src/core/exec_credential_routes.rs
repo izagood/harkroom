@@ -110,14 +110,19 @@ pub async fn delete_credential(
     } else {
         vec![]
     };
-    match xc::delete_credential(&st.write, &me, &auth, &id).await {
-        Ok(()) => {
-            super::agent_disable::spawn_push_lines(&st.write, agents, None);
-            audit(&st, &parts, &me, "exec.credential.deleted", &id, json!({})).await;
-            StatusCode::NO_CONTENT.into_response()
+    // 지우기와 보내기는 한 일이다 — 요청이 끊겨도, 지워졌으면 그 줄을 쓰던 기기에 보내기와 감사까지 간다.
+    super::agent_disable::detached(async move {
+        match xc::delete_credential(&st.write, &me, &auth, &id).await {
+            Ok(()) => {
+                super::agent_disable::spawn_push_lines(&st.write, agents, None);
+                audit(&st, &parts, &me, "exec.credential.deleted", &id, json!({})).await;
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Err(e) => fail(e),
         }
-        Err(e) => fail(e),
-    }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
 }
 
 pub async fn list_allowed(

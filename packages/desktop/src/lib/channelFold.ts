@@ -10,9 +10,22 @@ import { MIN_CHANNEL_WIDTH, MIN_TERMINAL_WIDTH, MIN_THREAD_WIDTH } from './prefs
  *
  * `rowWidth` 를 모르면(첫 그리기) 접지 않는다.
  */
-export function foldsChannel({ rowWidth, threadShown, terminalShown }: {
-  rowWidth: number | null; threadShown: boolean; terminalShown: boolean;
-}): boolean {
-  if (!rowWidth || !threadShown) return false;
-  return rowWidth < MIN_CHANNEL_WIDTH + MIN_THREAD_WIDTH + (terminalShown ? MIN_TERMINAL_WIDTH : 0);
+export function foldsChannel(row: BodyRow): boolean {
+  return row.threadShown && squeezesMain(row);
+}
+
+/**
+ * 레일·사이드바에서 연 화면(저장·에이전트·내 차례·변경 제안)이 옆 칸(스레드·터미널)을 **덮는가**. 누른 것이 보여야
+ * 하므로 접히는 쪽은 채널 때와 반대로 옆 칸이다. 기준 폭은 같다.
+ */
+export function coversSide(row: BodyRow): boolean {
+  return (row.threadShown || row.terminalShown) && squeezesMain(row);
+}
+
+interface BodyRow { rowWidth: number | null; threadShown: boolean; terminalShown: boolean }
+
+/** 옆 칸들이 최소 폭을 지키면 본문에 `MIN_CHANNEL_WIDTH` 가 안 남는가. */
+function squeezesMain({ rowWidth, threadShown, terminalShown }: BodyRow): boolean {
+  if (!rowWidth) return false;
+  return rowWidth < MIN_CHANNEL_WIDTH + (threadShown ? MIN_THREAD_WIDTH : 0) + (terminalShown ? MIN_TERMINAL_WIDTH : 0);
 }

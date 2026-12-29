@@ -9,6 +9,9 @@
 //! - 커밋 앞에서 요청이 끊기면 아무것도 바뀌지 않고 가지도 않는다. 커밋된 켬은 요청이 끊겨도 간다.
 //! - 커밋의 답을 기다리는 중에 끊겨도, 저장됐으면 간다.
 //! - 정의 읽기 하나가 멈춰도 다른 보내기는 상한 뒤에 나간다. 차례를 기다리는 사이 빠진 기기에는 아무것도 가지 않는다.
+//! - 멈춘 정의 읽기는 DB 에서도 끊긴다 — 버려진 읽기가 연결을 쥐고 남지 않는다.
+//! - 정의를 보낸 뒤 빠진 기기를 다시 읽지 못하면 조금 뒤 다시 읽어 거둔다.
+//! - 배정을 바꾸거나 지우는 요청이 저장 도중 끊겨도, 저장됐으면 기기에 간다.
 //! - 잇단 켬·끔에서 마지막에 받은 정의가 DB 와 같다.
 mod common;
 
@@ -491,20 +494,30 @@ async fn hold(pool: &PgPool) -> sqlx::Transaction<'static, sqlx::Postgres> {
     tx
 }
 
+/// `trigger`(커밋할 때 `hold_commit()` 을 부르는 것)를 단다 — 그 표를 쓴 커밋이 잠금 77 을 기다린다.
+async fn hold_commits(pool: &PgPool, trigger: &'static str) {
+    run(
+        pool,
+        "create function hold_commit() returns trigger language plpgsql as $$ begin \
+           perform pg_advisory_xact_lock_shared(77); return null; end $$",
+        &[],
+    )
+    .await;
+    run(pool, trigger, &[]).await;
+}
+
 #[tokio::test]
 async fn a_toggle_is_sent_even_if_the_request_is_dropped_during_the_commit() {
     let Some(w) = world().await else { return };
     let mut one = hello(&w.base, &w.ops[0].1).await;
     assert_eq!(moves(&mut one).await, [OFF]);
     // 커밋할 때 도는 트리거로 커밋을 세운다.
-    for sql in [
-        "create function hold_commit() returns trigger language plpgsql as $$ begin \
-           perform pg_advisory_xact_lock_shared(77); return null; end $$",
+    hold_commits(
+        &w.pool,
         "create constraint trigger hold_commit after insert on agent_mcp_server \
            deferrable initially deferred for each row execute function hold_commit()",
-    ] {
-        run(&w.pool, sql, &[]).await;
-    }
+    )
+    .await;
     let tx = hold(&w.pool).await;
     let job = w.patch_later(json!({ "mcpServers": ["jira"] }));
     wait_true(&w.pool, ADVISORY_WAIT).await;
@@ -579,4 +592,149 @@ async fn a_device_removed_while_waiting_for_its_turn_gets_nothing() {
     second.await.unwrap().unwrap();
     assert_eq!(moves(&mut one).await, [OFF, OFF]);
     assert!(moves(&mut two).await.is_empty(), "빠진 기기에 갔다");
+}
+
+/// 표 하나를 통째로 잠근다 — 그 표를 읽는 문장은 풀 때까지 멈춘다.
+async fn lock_table(
+    pool: &PgPool,
+    lock: &'static str,
+) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(lock).execute(&mut *tx).await.unwrap();
+    tx
+}
+
+const LOCK_WAIT: &str = "select exists (select 1 from pg_locks where not granted \
+      and database = (select oid from pg_database where datname = current_database()))";
+
+#[tokio::test]
+async fn a_stuck_read_is_ended_in_the_database_too() {
+    let Some(w) = world().await else { return };
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    assert_eq!(moves(&mut one).await, [OFF]);
+    // 배정·허용·정의를 읽는 자리 하나씩.
+    for lock in [
+        "lock table agent_assignment in access exclusive mode",
+        "lock table agent_operator_allow in access exclusive mode",
+        "lock table agent_mcp_server in access exclusive mode",
+    ] {
+        let tx = lock_table(&w.pool, lock).await;
+        let stuck = push(&w, None);
+        wait_true(&w.pool, LOCK_WAIT).await;
+        assert!(stuck.await.unwrap().is_err(), "{lock}");
+        let left: bool = sqlx::query_scalar(LOCK_WAIT)
+            .fetch_one(&w.pool)
+            .await
+            .unwrap();
+        assert!(!left, "버려진 읽기가 DB 에 남았다: {lock}");
+        tx.rollback().await.unwrap();
+    }
+    assert!(moves(&mut one).await.is_empty());
+    // 시한은 그 읽기에만 걸린다 — 풀에 돌아온 연결에 남지 않는다.
+    let mut all = Vec::new();
+    while let Some(c) = w.pool.try_acquire() {
+        all.push(c);
+    }
+    assert!(!all.is_empty());
+    for c in &mut all {
+        let t: String = sqlx::query_scalar("select current_setting('statement_timeout')")
+            .fetch_one(&mut **c)
+            .await
+            .unwrap();
+        assert_eq!(t, "0");
+    }
+}
+
+#[tokio::test]
+async fn a_removed_device_is_withdrawn_even_if_the_first_re_read_is_stuck() {
+    let Some(w) = world().await else { return };
+    let mut two = hello(&w.base, &w.ops[1].1).await;
+    assert_eq!(moves(&mut two).await, [OFF]);
+    // 받을 기기를 읽은 뒤, 정의를 읽는 자리에 세운다.
+    let def = lock_table(
+        &w.pool,
+        "lock table agent_mcp_server in access exclusive mode",
+    )
+    .await;
+    let job = push(&w, None);
+    wait_true(&w.pool, LOCK_WAIT).await;
+    // 그 사이 기기를 빼는 커밋이 오래 걸린다 — 정의는 나가고, 기기를 다시 읽는 일은 시한까지 멈춘다.
+    let mut gone = lock_table(
+        &w.pool,
+        "lock table agent_operator_allow in access exclusive mode",
+    )
+    .await;
+    sqlx::query(
+        "delete from agent_operator_allow where agent_id = $1::uuid and operator_id = $2::uuid",
+    )
+    .bind(&w.bot)
+    .bind(&w.ops[1].0)
+    .execute(&mut *gone)
+    .await
+    .unwrap();
+    def.rollback().await.unwrap();
+    next_assign(&mut two).await;
+    job.await.unwrap().unwrap();
+    gone.commit().await.unwrap();
+    let m = tokio::time::timeout(Duration::from_secs(10), two.next())
+        .await
+        .expect("거두지 않았다");
+    let v: Value = serde_json::from_str(m.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(v["type"], "unassign", "{v}");
+    assert_eq!(v["agentId"], json!(w.bot));
+    assert_eq!(v["drain"], json!(true), "도는 턴은 마친다");
+}
+
+#[tokio::test]
+async fn an_assignment_change_reaches_devices_even_if_the_request_is_dropped() {
+    let Some(w) = world().await else { return };
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    let mut two = hello(&w.base, &w.ops[1].1).await;
+    say(
+        &mut two,
+        json!({ "type": "hello", "capabilities": { "agentIds": [w.bot] } }),
+    )
+    .await;
+    assert_eq!(moves(&mut one).await, [OFF]);
+    moves(&mut two).await;
+    hold_commits(
+        &w.pool,
+        "create constraint trigger hold_commit after insert or update or delete on agent_assignment \
+           deferrable initially deferred for each row execute function hold_commit()",
+    )
+    .await;
+    let path = format!("/accounts/agents/{}/assignment", w.bot);
+    let to_two = json!({ "operatorId": w.ops[1].0 }).to_string();
+    // 첫째에서 둘째로 옮긴다 → 첫째는 놓고 둘째가 받는다. 이어서 배정을 지운다 → 둘째가 놓는다.
+    for (m, body, first, second) in [
+        (Method::PUT, to_two.as_str(), vec!["unassign"], vec![OFF]),
+        (Method::DELETE, "", vec![], vec!["unassign"]),
+    ] {
+        let tx = hold(&w.pool).await;
+        let (base, sess, path, body) = (
+            w.base.clone(),
+            w.sess.clone(),
+            path.clone(),
+            body.to_owned(),
+        );
+        let how = m.clone();
+        let job = tokio::spawn(async move { req(&base, how, &path, &sess, &body).await });
+        wait_true(&w.pool, ADVISORY_WAIT).await;
+        job.abort();
+        let _ = job.await;
+        assert!(moves(&mut one).await.is_empty());
+        assert!(moves(&mut two).await.is_empty());
+        tx.rollback().await.unwrap();
+        assert_eq!(moves(&mut one).await, first, "{m}");
+        assert_eq!(moves(&mut two).await, second, "{m}");
+    }
+    // 끊긴 요청도 감사가 남는다.
+    let n: i64 = sqlx::query_scalar(
+        "select count(*) from audit_log where target = $1 and action in ('agent.assigned', 'agent.unassigned')",
+    )
+    .bind(&w.bot)
+    .fetch_one(&w.pool)
+    .await
+    .unwrap();
+    assert_eq!(n, 2);
 }
