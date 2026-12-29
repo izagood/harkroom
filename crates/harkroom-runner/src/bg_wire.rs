@@ -74,6 +74,7 @@ fn mcp_plan(c: &MakerConfig, turn_id: &str, cwd: &Path) -> Result<TurnMcpPlan, S
         mcp_config_path: &bg,
         turn_id,
         runner_env: &c.runner_env,
+        server_mcp: None,
     })
     .map_err(|_| "턴 MCP 설정을 쓰지 못했다")?;
     Ok(p)

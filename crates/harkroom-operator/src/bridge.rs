@@ -128,6 +128,8 @@ pub struct LinkHandler {
     cleanup_owners: Arc<OnceLock<Arc<CleanupOwners>>>,
     /// MCP 서버가 토큰을 거절했다는 러너 보고(`mcp.authRejected`)를 OAuth 쪽에 넘기는 자리. serve 가 건다.
     mcp_rejected: Arc<OnceLock<McpRejectedHook>>,
+    /// 서버가 맡은 MCP 로그인의 턴 토큰. serve 가 건다.
+    turn_mcp: Arc<OnceLock<Arc<crate::turn_mcp_tokens::TurnMcpTokens>>>,
     /// API 키 연결(op-lane) 판정 재료 — serve 가 배정 조정기·로컬 설정에 건다. 비어 있으면 새 턴 자리를 막는다.
     lane: Arc<OnceLock<Arc<dyn LanePorts>>>,
     /// 잡기 장부(I2d) — 턴 칸 답에 쥔 줄의 작업 id 를 싣고, 칸을 놓으면 턴이 끝났다고 적는다. serve 가 건다(없으면 아무 일도 없다).
@@ -310,6 +312,31 @@ fn end_until_accepted(
 }
 
 impl LeaseIo {
+    /// 서버가 준 MCP 토큰이 거절됐다고 알린다. 다시 보내지 않는다 — 다음 턴이 다시 알린다.
+    fn report_mcp_rejected(&self, agent_id: &str, body: String) {
+        let path = crate::turn_mcp_tokens::REJECTED_PATH;
+        let url = format!("{}{path}", self.base_url.trim_end_matches('/'));
+        let headers = vec![
+            (
+                "authorization".to_string(),
+                format!("Bearer {}", self.token.get()),
+            ),
+            (
+                crate::forward::AGENT_HEADER.to_string(),
+                agent_id.to_string(),
+            ),
+            ("content-type".to_string(), "application/json".to_string()),
+        ];
+        match self
+            .transport
+            .send("POST", &url, &headers, Some(body.into_bytes()))
+        {
+            Ok(r) if r.status < 300 => {}
+            Ok(r) => eprintln!("turn-mcp: 거절 보고 응답 {}", r.status),
+            Err(_) => eprintln!("turn-mcp: 거절 보고를 보내지 못했다"),
+        }
+    }
+
     /// 장부가 돌려준 끝내기·늘리기를 이 커뮤니티 서버로 보낸다(오퍼레이터 자체 전달 — 러너 REST 허용 목록을 거치지 않는다).
     /// 늘리기면 새 만료 시각을 장부에 반영한다. 실패해도 임대는 서버에서 스스로 만료된다.
     fn run_lease_call(&self, runner_id: &str, cause: &str, c: &LeaseCall, renew: bool) {
@@ -558,10 +585,7 @@ impl RunnerLinkHandler for LinkHandler {
         // 하네스가 오퍼레이터가 구운 `Authorization` 을 MCP 서버에 거절당했다. 보고는 신호일 뿐이다 — 판단은
         // `McpOAuth::report_rejected` 가 한다(모르는 이름·옛 토큰·쿨다운은 거기서 버린다). 꼴은 링크가 이미 걸렀다.
         if notice.get("type").and_then(Value::as_str) == Some("mcp.authRejected") {
-            if let (Some(f), Some(at)) = (
-                self.mcp_rejected.get(),
-                notice.get("turnStartedAtMs").and_then(Value::as_f64),
-            ) {
+            if let Some(at) = notice.get("turnStartedAtMs").and_then(Value::as_f64) {
                 let mut servers: Vec<String> = Vec::new();
                 for s in notice
                     .get("servers")
@@ -576,7 +600,25 @@ impl RunnerLinkHandler for LinkHandler {
                         servers.push(s.to_string());
                     }
                 }
-                if !servers.is_empty() {
+                // 서버가 맡은 로그인의 거절은 토큰 번호로 서버에 알린다. 링크를 읽는 스레드라 여기서 기다리지 않는다.
+                let to_server = self
+                    .turn_mcp
+                    .get()
+                    .map(|t| t.split_rejected(agent_id, &mut servers, at))
+                    .unwrap_or_default();
+                if !to_server.is_empty() {
+                    let (io, agent) = (self.clone_for_io(), agent_id.to_string());
+                    let _ = std::thread::Builder::new()
+                        .name("mcp-token-reject".into())
+                        .spawn(move || {
+                            for body in to_server {
+                                io.report_mcp_rejected(&agent, body);
+                            }
+                        });
+                }
+                if let Some(f) = self.mcp_rejected.get()
+                    && !servers.is_empty()
+                {
                     f(McpRejected {
                         agent_id: agent_id.to_string(),
                         servers,
@@ -907,6 +949,23 @@ impl RunnerLinkHandler for LinkHandler {
         {
             return Some(r);
         }
+        // 서버가 맡은 MCP 로그인의 턴 토큰 — 값은 임대 폴더로만 나간다.
+        if let Some(t) = self.turn_mcp.get() {
+            let lease_of =
+                |cause: &str| lock(&self.leases).lookup_for(runner_id, agent_id, Some(cause));
+            let post = |p: &str, body: String| self.server_post(agent_id, p, body);
+            if let Some(r) = t.maybe_handle(
+                agent_id,
+                &req,
+                kind,
+                &self.base_url,
+                &lease_of,
+                self.secrets.as_ref(),
+                &post,
+            ) {
+                return Some(r);
+            }
+        }
         // 비밀 도구(TS turnSecrets — run.ts 순서: turnSlots → providerLaneMount → turnSecrets). 값은 임대 폴더로만 나간다.
         // 중계가 켜졌으면 줄에 쓰는 비밀은 이 길로 꺼내지 않는다.
         let secret_post = |p: &str, body: String| {
@@ -1066,6 +1125,8 @@ pub struct Bridge {
     pub cleanup_owners: Arc<OnceLock<Arc<CleanupOwners>>>,
     /// `mcp.authRejected` 를 받을 자리 — serve 가 `mcp_token_push` 를 건다.
     pub mcp_rejected: Arc<OnceLock<McpRejectedHook>>,
+    /// 턴 토큰을 걸 자리 — serve 가 배정이 선 뒤 건다.
+    pub turn_mcp: Arc<OnceLock<Arc<crate::turn_mcp_tokens::TurnMcpTokens>>>,
     /// 로컬 터미널 허브 — 소켓 서버(앱 구독)와 서버 프레임(`local.view`·`local.writer`)이 같은 것을 쓴다.
     pub hub: Arc<LocalTerminalHub>,
     /// API 키 연결 판정 재료를 걸 자리(op-lane) — serve 가 배정 조정기를 세운 뒤 건다. 걸기 전에는 새 턴 자리를 막는다.
@@ -1217,6 +1278,8 @@ pub fn build_bridge(
     let poll_stopped: Arc<OnceLock<PollStoppedHook>> = Arc::new(OnceLock::new());
     let cleanup_owners: Arc<OnceLock<Arc<CleanupOwners>>> = Arc::new(OnceLock::new());
     let mcp_rejected: Arc<OnceLock<McpRejectedHook>> = Arc::new(OnceLock::new());
+    let turn_mcp: Arc<OnceLock<Arc<crate::turn_mcp_tokens::TurnMcpTokens>>> =
+        Arc::new(OnceLock::new());
     let lane: Arc<OnceLock<Arc<dyn LanePorts>>> = Arc::new(OnceLock::new());
     let work_claims: Arc<OnceLock<WorkClaimsHandle>> = Arc::new(OnceLock::new());
     let leases = Arc::new(Mutex::new(TurnLeases::system()));
@@ -1245,6 +1308,7 @@ pub fn build_bridge(
         poll_stopped: Arc::clone(&poll_stopped),
         cleanup_owners: Arc::clone(&cleanup_owners),
         mcp_rejected: Arc::clone(&mcp_rejected),
+        turn_mcp: Arc::clone(&turn_mcp),
         lane: Arc::clone(&lane),
         work_claims: Arc::clone(&work_claims),
         lane_gate_log: GateLog::default(),
@@ -1270,6 +1334,7 @@ pub fn build_bridge(
         poll_stopped,
         cleanup_owners,
         mcp_rejected,
+        turn_mcp,
         hub,
         lane,
         work_claims,
@@ -1433,6 +1498,7 @@ mod tests {
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -1471,6 +1537,7 @@ mod tests {
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -1534,6 +1601,7 @@ mod tests {
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -1586,6 +1654,7 @@ mod tests {
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -1680,6 +1749,7 @@ mod tests {
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -1825,6 +1895,7 @@ mod tests {
             poll_stopped: hook,
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -1863,6 +1934,7 @@ mod tests {
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -1989,6 +2061,7 @@ mod tests {
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -2134,6 +2207,7 @@ mod tests {
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: cell,
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -2270,6 +2344,7 @@ mod tests {
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: cell,
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -2427,6 +2502,7 @@ mod tests {
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: cell,
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -2536,6 +2612,7 @@ mod tests {
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: Arc::new(OnceLock::new()),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),

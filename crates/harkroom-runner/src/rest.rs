@@ -23,6 +23,8 @@ pub const TURN_CAPS: [&str; 1] = ["objective"];
 pub const TURN_KEYS_PATH: &str = "/agent/turn-keys";
 pub const TURN_KEYS_END_PATH: &str = "/agent/turn-keys/end";
 pub const PROVIDER_LANE_MOUNT_PATH: &str = "/agent/provider-lane/mount";
+/// 서버가 맡은 MCP 로그인의 턴 토큰 — 오퍼레이터가 직접 답한다.
+pub const TURN_MCP_PATH: &str = "/agent/turn-mcp";
 pub const CLEANUP_REPORT_PATH: &str = "/agent/cleanup-report";
 /// 풀 한도 알림 길(R4) — 오퍼레이터가 가로채 그 턴 임대로 서버의 같은 길에 알린다(러너에게는 임대가 없다).
 pub const COMBO_CREDENTIAL_LIMIT_PATH: &str = "/agent/exec-combo/credential/limit";
@@ -993,6 +995,11 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
             PROVIDER_LANE_MOUNT_PATH,
             Some(&json!({ "cause": cause })),
         )
+    }
+
+    /// 이 턴에 쓸 서버 MCP 토큰을 묻는다(답에는 값이 아니라 경로만 있다). 못 받아도 턴은 뜬다.
+    pub fn turn_mcp(&self, cause: &str) -> HttpReply {
+        self.forward("POST", TURN_MCP_PATH, Some(&json!({ "cause": cause })))
     }
 
     /// 풀 한도 알림(R4) — 이 턴(`cause`)이 쓴 풀 `pool` 이 `until_ms`(epoch ms)까지 전부 한도임을 한 번 알린다. 다시 시도하지 않는다.

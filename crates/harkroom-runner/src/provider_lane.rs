@@ -434,6 +434,7 @@ pub fn write_turn_mcp_config(
     turn_id: &str,
     bridge_key: &str,
     always_load: bool,
+    server_mcp: Option<&crate::turn_server_mcp::ServerMcp>,
 ) -> Result<PathBuf, LaneFileError> {
     if !name_ok(turn_id) {
         return Err(LaneFileError::BadName {
@@ -453,7 +454,13 @@ pub fn write_turn_mcp_config(
         Value::String(bridge_key.into()),
     );
     harkroom.insert("env".into(), Value::Object(bridge_env));
-    let out = with_harkroom_in_place(doc, harkroom);
+    let mut out = with_harkroom_in_place(doc, harkroom);
+    if let (Some(m), Some(servers)) = (
+        server_mcp,
+        out.get_mut("mcpServers").and_then(Value::as_object_mut),
+    ) {
+        m.apply(servers);
+    }
     let dir = state_dir.join(TURN_MCP_DIR);
     mkdir_private(&dir)?;
     let path = dir.join(format!("{turn_id}.json"));

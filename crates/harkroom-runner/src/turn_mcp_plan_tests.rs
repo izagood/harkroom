@@ -72,6 +72,7 @@ fn input<'a>(
         mcp_config_path: src,
         turn_id: "turn-1",
         runner_env: env,
+        server_mcp: None,
     }
 }
 

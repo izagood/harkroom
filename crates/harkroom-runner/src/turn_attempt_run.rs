@@ -349,6 +349,12 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
         let parts = &self.parts;
         // 임대 끝 알림은 이 시도에서 한 번 — 띄우기 정리와 lane 가드가 이 자리를 같이 쓴다.
         let lease_once = OnceLease::new(self.notice);
+        // 서버가 맡은 MCP 토큰을 먼저 묻는다 — 오퍼레이터가 이때 공용 설정에서 옛 기기 로그인을 빼므로, 공용 설정을 읽는
+        // 준비(codex·opencode·pi)보다 앞이어야 한다. 이미 멈춘 턴이면 묻지 않는다.
+        let server_mcp = live
+            .gate()
+            .is_ok()
+            .then(|| crate::turn_server_mcp::read_reply(&self.client.turn_mcp(&target.mention_id)));
         // 준비 실패(스레드를 못 읽음·지시문 파일을 못 씀 등)는 아무것도 받기 전이라 그대로 접는다.
         let prep = parts
             .borrow_mut()
@@ -400,6 +406,7 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
             mcp_config_path: self.mcp_config_path,
             turn_id,
             runner_env: self.runner_env,
+            server_mcp: server_mcp.as_ref(),
         };
         let mut assembled =
             match assemble_attempt(&mcp, Some(&prep.cause), self.pat, prep.lease_dir.clone()) {

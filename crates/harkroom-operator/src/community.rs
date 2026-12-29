@@ -12,10 +12,14 @@ use crate::assignments::{
 };
 use crate::forward::Transport;
 use crate::local_agents::LocalAgents;
-use crate::mcp_config::{build_mcp_config, read_local_mcp_definitions, write_agent_mcp_config};
-use crate::mcp_oauth::{DefRef, McpOAuth};
+use crate::mcp_config::{
+    build_mcp_config, config_lock, read_local_mcp_definitions, remote_def_refs,
+    write_agent_mcp_config,
+};
+use crate::mcp_oauth::McpOAuth;
 use crate::runner_link::RunnerLinkServer;
 use crate::runners::{RunnerTable, SpawnOutcome, pid_alive};
+use crate::turn_mcp_tokens::{ServerManaged, device_names};
 use harkroom_proto::p2::{AgentDefinition, OperatorToServerFrame, ServerToOperatorFrame};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -118,6 +122,8 @@ pub struct SystemDeps {
     pub mcp_registry: PathBuf,
     pub claude_config: Option<PathBuf>,
     pub oauth: Arc<McpOAuth>,
+    /// 서버가 로그인을 맡은 도구 — 공용 설정에 싣지 않는다(턴마다 따로 받는다).
+    pub server_managed: Arc<ServerManaged>,
     /// 에이전트마다 마지막 기동에서 정의가 없어 뺀 MCP 이름 — `on_started` 가 읽는다.
     pub missing_mcp: MissingMcp,
     /// 하네스 MCP 설정 파일을 쓸 폴더(`<root>/operator/mcp`).
@@ -349,36 +355,48 @@ impl AssignmentDeps for SystemDeps {
         if let Some(e) = unread {
             eprintln!("MCP 정의를 읽지 못했다(읽은 것만으로 띄운다): {e}");
         }
-        let mut remote = BTreeMap::new();
-        for n in &definition.mcp_servers {
-            if let Some(d) = definitions.get(n)
-                && let Some(url) = d.get("url").and_then(Value::as_str)
-            {
-                remote.insert(
-                    n.clone(),
-                    DefRef {
-                        url: Some(url.to_string()),
-                        client_id: d
-                            .get("oauth")
-                            .and_then(|o| o.get("clientId"))
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string),
-                    },
-                );
+        // 토큰을 읽은 뒤 쓰기 전에 다시 인증했으면 다시 읽는다 — 옛 토큰이 파일에 남지 않게.
+        let mut tries = 0;
+        let (mut built, _writing) = loop {
+            let mut names = device_names(
+                &self.server_managed,
+                &definition.agent_id,
+                &definition.mcp_servers,
+            );
+            let mut auth = self
+                .oauth
+                .tokens_for(&remote_def_refs(&names, &definitions))
+                .unwrap_or_else(|e| {
+                    eprintln!("MCP OAuth 토큰을 읽지 못했다(토큰 없이 띄운다): {e:?}");
+                    Default::default()
+                });
+            let writing = config_lock();
+            tries += 1;
+            let moved = auth
+                .tokens
+                .iter()
+                .any(|(n, t)| !self.oauth.is_current(n, t))
+                || names
+                    != device_names(
+                        &self.server_managed,
+                        &definition.agent_id,
+                        &definition.mcp_servers,
+                    );
+            if moved && tries < 4 {
+                continue;
             }
-        }
-        let auth = self.oauth.tokens_for(&remote).unwrap_or_else(|e| {
-            eprintln!("MCP OAuth 토큰을 읽지 못했다(토큰 없이 띄운다): {e:?}");
-            Default::default()
-        });
-        let mut built = build_mcp_config(
-            &self.operator_bin,
-            &definition.mcp_servers,
-            &definitions,
-            &auth.tokens,
-            &auth.expired,
-        );
+            // 그래도 계속 바뀌면 지금 것이 아닌 토큰과 그 사이 서버가 맡은 도구는 싣지 않는다.
+            auth.tokens.retain(|n, t| self.oauth.is_current(n, t));
+            names = device_names(&self.server_managed, &definition.agent_id, &names);
+            let built = build_mcp_config(
+                &self.operator_bin,
+                &names,
+                &definitions,
+                &auth.tokens,
+                &auth.expired,
+            );
+            break (built, writing);
+        };
         // 없는 것만 빼고 띄운다 — MCP 하나 때문에 에이전트 전체가 답을 못 하면 안 된다. 빠진 이름은 `runner.started` 가 서버에 싣는다.
         if !built.missing.is_empty() {
             eprintln!(
