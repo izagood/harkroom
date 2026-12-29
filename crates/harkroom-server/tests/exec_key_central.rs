@@ -7,6 +7,7 @@ use harkroom_server::core::device_allow as da;
 use harkroom_server::core::exec_combo::ComboError;
 use harkroom_server::core::exec_credential as xc;
 use harkroom_server::core::exec_key_central as kc;
+use harkroom_server::core::exec_key_edit as ed;
 use harkroom_server::core::exec_key_enter as ke;
 use harkroom_server::core::exec_key_remove as rm;
 use harkroom_server::core::exec_key_replace as rp;
@@ -1044,4 +1045,160 @@ async fn giving_a_key_lines_up_with_definition_saves() {
         assert!(as_expected, "{way}");
         assert_eq!(count(&pool, GRANT_OF, &[&secret, &bot]).await, 0, "{way}");
     }
+}
+
+type Seal = fn(&str, i32) -> rp::SealedVersion;
+const KEEP_KEY: Option<Seal> = None;
+
+fn new_key(_: &str, v: i32) -> rp::SealedVersion {
+    rp::SealedVersion {
+        sealed: format!("edited:{v}"),
+        size_bytes: 6,
+    }
+}
+
+/// 그 비밀의 살아 있는 봉인.
+const LIVE_SEAL: &str =
+    "select sealed from secret_version where secret_id = $1::uuid and revoked_at is null";
+/// 그 에이전트의 연결 순서.
+const ORDER: &str = "select string_agg(credential_id::text, ',' order by position) from agent_exec_credential where agent_id = $1::uuid";
+
+#[tokio::test]
+async fn settings_of_a_saved_key_can_be_edited_in_place() {
+    let Some(pool) = db().await else { return };
+    harness_on();
+    kc::enable();
+    let owner = human(&pool, "ed-owner").await;
+    let other = human(&pool, "ed-other").await;
+    let bot = agent(&pool, "ed-bot", &owner, "claude-code").await;
+    let (me, them, s) = (person(&owner, "admin"), person(&other, "admin"), session());
+    let custom = json!({"baseUrl": "https://old.example.com", "value": "k", "model": "m-1",
+        "env": {"MAX_THINKING_TOKENS": "1000", "DISABLE_TELEMETRY": "1"}, "agentIds": [bot.clone()]});
+    let (e, secret) = enter(&pool, &me, custom).await.unwrap();
+    let id = e.credential_id.as_str();
+    // 뒤에 줄 하나를 더 둔다 — 고친 줄이 맨 뒤로 밀리지 않는지 본다.
+    enter(
+        &pool,
+        &me,
+        json!({"provider": "anthropic", "value": "k", "agentIds": [bot.clone()]}),
+    )
+    .await
+    .unwrap();
+    let order = one(&pool, ORDER, &[&bot]).await;
+    let edit = |b: Value| ed::parse(&b).unwrap();
+    // 턴이 읽는 것과 같은 판정 — 고친 값이 다음 턴에 실린다.
+    let turn = || async {
+        use harkroom_server::core::agent_exec_credential as aec;
+        let mut c = pool.acquire().await.unwrap();
+        let root = "00000000-0000-4000-8000-0000000000ff";
+        let r = aec::resolve_id_on(&mut c, &bot, root, root, id)
+            .await
+            .unwrap();
+        let env: Value = serde_json::from_str(r.key_env.as_deref().unwrap()).unwrap();
+        (r.base_url.unwrap(), r.key_model, env)
+    };
+
+    // 읽기 — env 는 이름만.
+    let got = ed::read(&pool, &me, &s, id).await.unwrap();
+    assert_eq!(
+        got,
+        json!({"provider": "custom", "custom": true, "baseUrl": "https://old.example.com",
+               "model": "m-1", "envNames": ["DISABLE_TELEMETRY", "MAX_THINKING_TOKENS"]})
+    );
+
+    // 모델·env 만 — 키는 그대로다. null 은 저장된 값을 지키고, 빠진 이름은 지워진다.
+    let b =
+        json!({"model": "m-2", "env": {"MAX_THINKING_TOKENS": null, "DISABLE_AUTOUPDATER": "1"}});
+    let done = ed::edit(&pool, &me, &s, id, &edit(b), KEEP_KEY)
+        .await
+        .unwrap();
+    assert_eq!((done.fields, done.version), (vec!["model", "env"], None));
+    assert_eq!(one(&pool, LIVE_SEAL, &[&secret]).await, "kc-sealed-marker");
+    let env = json!({"MAX_THINKING_TOKENS": "1000", "DISABLE_AUTOUPDATER": "1"});
+    assert_eq!(
+        turn().await,
+        (
+            "https://old.example.com".into(),
+            Some("m-2".into()),
+            env.clone()
+        )
+    );
+
+    // 주소는 키를 같이 넣어야 바뀐다. 거절되면 다른 칸도 그대로다.
+    let b = json!({"baseUrl": "https://new.example.com", "model": "m-3"});
+    assert!(matches!(
+        ed::edit(&pool, &me, &s, id, &edit(b.clone()), KEEP_KEY).await,
+        Err(ed::EditError::ValueRequired)
+    ));
+    assert_eq!(turn().await.1.as_deref(), Some("m-2"));
+    let done = ed::edit(&pool, &me, &s, id, &edit(b), Some(new_key))
+        .await
+        .unwrap();
+    assert_eq!(done.version, Some(2));
+    assert_eq!(one(&pool, LIVE_SEAL, &[&secret]).await, "edited:2");
+    assert_eq!(
+        turn().await,
+        ("https://new.example.com".into(), Some("m-3".into()), env)
+    );
+    let name = one(
+        &pool,
+        "select name from exec_credential where id = $1::uuid",
+        &[id],
+    )
+    .await;
+    assert!(name.contains("new.example.com"), "{name}");
+
+    // 공식 주소로는 못 바꾼다 — 종류가 달라진다.
+    let b = json!({"baseUrl": "https://api.anthropic.com"});
+    assert!(matches!(
+        ed::edit(&pool, &me, &s, id, &edit(b), Some(new_key)).await,
+        Err(ed::EditError::Combo(ComboError::Invalid("baseUrl")))
+    ));
+
+    // 남의 키는 관리자도 못 읽고 못 고친다. 관리자가 아니게 된 주인은 설정을 못 고친다. 에이전트가 쥔 토큰도 안 된다.
+    let pat = Auth {
+        via: Some(Via::Pat),
+        ..Auth::default()
+    };
+    let member = person(&owner, "member");
+    assert!(matches!(
+        ed::read(&pool, &them, &s, id).await,
+        Err(ComboError::Forbidden)
+    ));
+    for (who, auth) in [(&them, &s), (&member, &s), (&me, &pat)] {
+        assert!(matches!(
+            ed::edit(&pool, who, auth, id, &edit(json!({"model": "x"})), KEEP_KEY).await,
+            Err(ed::EditError::Combo(ComboError::Forbidden))
+        ));
+    }
+    assert_eq!(turn().await.1.as_deref(), Some("m-3"));
+
+    // 연결·순서·부여는 처음 그대로다.
+    assert_eq!(one(&pool, ORDER, &[&bot]).await, order);
+    assert_eq!(count(&pool, GRANT_OF, &[&secret, &bot]).await, 1);
+}
+
+#[tokio::test]
+async fn a_provider_key_has_only_its_value_to_change() {
+    let Some(pool) = db().await else { return };
+    let owner = human(&pool, "ed-prov").await;
+    let (me, s) = (person(&owner, "admin"), session());
+    let (e, secret) = enter(&pool, &me, json!({"provider": "openai", "value": "k"}))
+        .await
+        .unwrap();
+    let id = e.credential_id.as_str();
+    assert_eq!(
+        ed::read(&pool, &me, &s, id).await.unwrap()["custom"],
+        json!(false)
+    );
+    let b = ed::parse(&json!({"model": "m"})).unwrap();
+    assert!(matches!(
+        ed::edit(&pool, &me, &s, id, &b, Some(new_key)).await,
+        Err(ed::EditError::Combo(ComboError::Invalid("provider")))
+    ));
+    assert_eq!(one(&pool, LIVE_SEAL, &[&secret]).await, "kc-sealed-marker");
+    let done = ed::edit(&pool, &me, &s, id, &ed::Edit::default(), Some(new_key))
+        .await
+        .unwrap();
+    assert_eq!((done.fields, done.version), (vec!["value"], Some(2)));
 }
