@@ -4501,6 +4501,23 @@ async fn main() {
                 db_trace::kind(&e)
             ),
         }
+        // 부르기(318) — 모자라면 `on` 이어도 세기만 한다. 글은 자동화 sweep 이 세우므로 그 권한도 함께 본다.
+        use harkroom_server::core::{failure_call, msg_post};
+        let needed = [
+            failure_repeat::PRIVILEGES,
+            failure_call::PRIVILEGES,
+            msg_post::MESSAGE_POST_PRIVILEGES,
+            harkroom_server::loops::automation::AUTOMATION_SWEEP_PRIVILEGES,
+        ]
+        .concat();
+        match write::missing_in(w, &needed, msg_post::MESSAGE_POST_SEQUENCE_PRIVILEGES).await {
+            Ok(m) if m.is_empty() => failure_call::enable(),
+            Ok(m) => eprintln!("front: failure call not ready — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: failure call not ready — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
     }
     // 막힌 지 30분에 서버가 세우는 카드(313) — 표·권한이 없으면 스위치 `HARKROOM_STUCK_CARD` 를 켜도 세우지 않는다.
     if let Some(w) = &state.write {

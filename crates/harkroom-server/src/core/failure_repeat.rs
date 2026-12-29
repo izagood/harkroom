@@ -1,5 +1,5 @@
 //! 같은 원인의 실패가 되풀이되는지 센다(마이그레이션 315) — 스위치 `HARKROOM_FAILURE_REPEAT`([`super::switches::FAILURE_REPEAT`], 기본 꺼짐).
-//! **적기만** 한다: 에이전트를 부르거나 글을 쓰지 않는다(`shadow`·`on` 이 여기서는 같다).
+//! `shadow` 는 **적기만** 한다. `on` 이면 문제를 여는 그 트랜잭션에서 에이전트를 부른다([`super::failure_call`]).
 //!
 //! - 1분마다([`sweep`]) 최근 24시간을 다시 본다. 글 id 가 열쇠라 두 번 세지 않고, 서버가 꺼졌다 켜져도 빠지지 않는다.
 //! - **셀 때마다 다시 본다**: 스위치, 자동화가 켜져 있고 승인됐나, 주인이 살아 있나, 주인이 그 채널을 지금 볼 수 있나([`watched`]).
@@ -10,6 +10,7 @@
 //! - 기준은 1시간에 3번 또는 24시간에 5번이다([`reached`]). 같은 스레드에서 같은 1분에 난 것은 1번이다 — 한 글이 에이전트 여럿을 부른 경우다.
 //! - 열린 문제가 스스로 낳은 실패가 새 문제가 되지 않게, 문제 스레드(`failure_incident.thread_root_id`) 안의 실패는 세지 않는다.
 use super::automation_failure::sees_channel;
+use super::failure_call;
 use harkroom_proto::failure_cause::cause_of;
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -114,7 +115,8 @@ const GROW_SQL: &str = "update failure_incident set last_at = greatest(last_at, 
 const OPEN_SQL: &str = "insert into failure_incident as i (automation_id, cause, calls, first_at, last_at, reached_at, hits) \
      values ($1::uuid, $2, $3, to_timestamp($4::bigint), to_timestamp($5::bigint), to_timestamp($6::bigint), $7) \
      on conflict (automation_id, cause) do update set calls = excluded.calls, round = i.round + 1, first_at = excluded.first_at, \
-       last_at = excluded.last_at, reached_at = excluded.reached_at, hits = excluded.hits, closed_at = null \
+       last_at = excluded.last_at, reached_at = excluded.reached_at, hits = excluded.hits, closed_at = null, \
+       held_at = null, noted_at = null \
      where i.closed_at is not null \
      returning round";
 
@@ -198,7 +200,7 @@ async fn count(
             .await?;
         if let Some(round) = round {
             eprintln!(
-                "failure repeat: counted only automation={automation} cause={cause} round={round} hits={hits} calls={calls}"
+                "failure repeat: opened automation={automation} cause={cause} round={round} hits={hits} calls={calls}"
             );
         }
     }
@@ -229,9 +231,20 @@ pub async fn sweep(pool: &PgPool) -> Result<(), sqlx::Error> {
         }
     }
     for (automation, channels) in &watched {
+        let calls = failure_call::on();
         let mut tx = pool.begin().await?;
+        if calls {
+            failure_call::lock(&mut tx).await?;
+        }
         count(&mut tx, automation, channels).await?;
+        if calls {
+            failure_call::call_due(&mut tx, automation).await?;
+        }
         tx.commit().await?;
+        if calls {
+            failure_call::tell_held(pool, automation).await?;
+            failure_call::note_open(pool, automation).await?;
+        }
     }
     sqlx::query(PRUNE_SQL).execute(pool).await?;
     Ok(())
