@@ -79,7 +79,7 @@ const NO_WAKES: AgentWakeView[] = [];
 /** 답글을 이만큼 기다려도 안 오면 「읽는 중」을 접는다. */
 const THREAD_LOADING_MAX_MS = 10_000;
 
-export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_CHANNEL_WIDTH, solo = false }: {
+export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_CHANNEL_WIDTH, solo = false, covered: paneCovered = false }: {
   /** 멘션 이동(#279). 스레드의 멘션도 대화의 멘션과 같게 동작해야 한다. */
   onOpenProfile?: (accountId: string) => void;
   onOpenSettings?: (section?: SectionId, targetId?: string) => void;
@@ -92,6 +92,8 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
    * 창이 넓어지면 그 폭으로 돌아온다. 나란히 설 이웃이 없으니 구분선도 없다.
    */
   solo?: boolean;
+  /** 좁은 창에서 다른 화면이 이 패널을 덮었다(`lib/channelFold`) — 크기는 그대로 두고 감춰 쓰던 답글과 읽던 자리를 지킨다. */
+  covered?: boolean;
 } = {}) {
   const t = useT();
   // 스토어 전체(`useActiveStore()`)를 구독하면 입력 중 표시·접속 상태·**다른 채널**의 메시지마다
@@ -650,8 +652,9 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     elsewhere: elsewhereState });
   const awaitedHandle = chipState === 'waiting' && stripShown ? accounts[awaitedAccount(workItems) ?? '']?.handle : undefined;
   const chipFull = chipState ? (awaitedHandle ? t('thread.chip.awaiting', { handle: awaitedHandle }) : t(CHIP_LABEL[chipState])) : undefined;
+  const where = alsoChannel ? `# ${alsoChannel.name}` : alsoDm ? t('thread.alsoDmTarget') : null;
   const place = [
-    alsoChannel ? `# ${alsoChannel.name}` : alsoDm ? t('thread.alsoDmTarget') : null,
+    where,
     // 받아 둔 글을 세지 않는다 — 긴 스레드는 최신 쪽만 받아 채널의 「답글 N개」와 어긋난다. 채널과 같은 서버 값이다.
     rootRow?.replyCount ? t('message.summary.replies', { count: rootRow.replyCount }) : null,
   ].filter(Boolean).join(' · ');
@@ -732,7 +735,9 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
          한 줄의 형제가 셋이 되었고, 그 순서를 재는 회귀선이 생겼다. */
       data-testid="thread-pane"
       ref={setPaneEl}
-      className={`relative flex bg-surface-raised ${fill ? 'min-h-0 min-w-0 flex-1' : solo ? 'min-w-0 flex-1' : 'border-l border-border'}`}
+      inert={paneCovered}
+      aria-hidden={paneCovered || undefined}
+      className={`relative flex bg-surface-raised ${fill ? 'min-h-0 min-w-0 flex-1' : solo ? 'min-w-0 flex-1' : 'border-l border-border'} ${paneCovered ? 'invisible' : ''}`}
       /* 상한은 `paneMaxWidth` 가 적는다(그 함수의 주석) — 터미널과 **같은 결함**을 여기서도
          막는다: 넓은 창에서 고른 폭이 좁은 창에서 그대로 서면 대화가 폭 0 으로 밀린다. */
       style={fill || solo ? undefined : { width: paneWidth, minWidth: paneMin, maxWidth: paneMaxWidth(paneMin, paneReserve) }}
@@ -760,6 +765,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
           parts: awaitedHandle && !bareChip ? awaitingParts(t, awaitedHandle) : undefined,
         }}
         place={place}
+        under={solo ? where : null}
         faces={<ThreadParticipants messages={thread} live={live} onMore={() => { setDetailOpen(true); setAgentsPanelOpen(true); }} />}
         detail={{ open: detailOpen, onToggle: () => setDetailOpen((v) => !v) }}
         detailInMenu={narrowHead}

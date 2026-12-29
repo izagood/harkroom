@@ -1122,7 +1122,7 @@ export class Controller {
     switch (e.type) {
       case 'message.created':
         store.upsertMessages(e.message.channelId, [e.message]);
-        this.bumpUnread(e.message.channelId, e.message.authorId);
+        this.bumpUnread(e.message);
         this.swallow(this.announceNewMessage(e.message));
         if (e.message.threadRootId) {
           store.bumpThreadCounts(
@@ -1414,12 +1414,31 @@ export class Controller {
   /**
    * 배지를 올린다. 보고 있는 채널과 내가 쓴 것은 올리지 않는다 — 열려 있는 채널에 배지가
    * 뜨면 배지가 "가봐야 할 곳"이라는 뜻을 잃고, 자기 발화에 배지가 뜨면 더 무의미하다.
+   *
+   * 채널 칸이 접혀 있으면(`channelFolded`) 활성 채널도 보고 있는 것이 아니다 — 올린다. 열려 있는 그 스레드의 답글만 뺀다.
    */
-  private bumpUnread(channelId: string, authorId: string): void {
+  private bumpUnread({ channelId, authorId, threadRootId }: MessageRow): void {
     const store = this.store.getState();
-    if (channelId === store.activeChannelId || authorId === store.me?.id) return;
+    if (authorId === store.me?.id) return;
+    if (channelId === store.activeChannelId) {
+      if (!store.channelFolded || (threadRootId && threadRootId === store.threadRootId)) return;
+      this.foldedUnread = { channelId, navGen: this.navGen };
+    }
     const cur = store.reads[channelId] ?? { lastReadSeq: 0, unread: 0 };
     store.set({ reads: { ...store.reads, [channelId]: { ...cur, unread: cur.unread + 1 } } });
+  }
+
+  /** 접힌 동안 활성 채널에 안 읽은 수를 올렸다 — 채널이 다시 보이면 읽음으로 한다. */
+  private foldedUnread: { channelId: string; navGen: number } | null = null;
+
+  /** 메인 창의 채널 칸이 접히거나 다시 보인다(`Workspace`). */
+  setChannelFolded(folded: boolean): void {
+    this.store.getState().set({ channelFolded: folded });
+    if (folded) return;
+    const held = this.foldedUnread;
+    this.foldedUnread = null;
+    // 그사이 채널을 열었으면(`navGen`) 그 열기가 구분선을 얼리고 읽음 처리한다 — 먼저 지우면 구분선이 사라진다.
+    if (held && held.navGen === this.navGen) this.markWindowRead(held.channelId);
   }
 
   /**
@@ -2067,7 +2086,7 @@ export class Controller {
     }
     this.store.getState().pushHistory({ channelId, threadRootId: rootId });
     this.rememberPlace(channelId, rootId);
-    this.store.getState().set({ threadRootId: rootId, threadFetch: null });
+    this.store.getState().set({ threadRootId: rootId, threadFetch: null, threadOpenSeq: this.store.getState().threadOpenSeq + 1 });
     let page;
     try {
       page = await pagePromise;
@@ -4025,7 +4044,7 @@ export class Controller {
       // 뒤로·앞으로도 이동이다 — 목적지가 본문이면 본문을 되찾는다(`openChannel` 의 `reveal`).
       if (!entry.threadRootId) st.set({ channelRevealSeq: st.channelRevealSeq + 1 });
       await this.openChannelWithoutHistory(entry.channelId);
-      if (entry.threadRootId) this.store.getState().set({ threadRootId: entry.threadRootId });
+      if (entry.threadRootId) this.store.getState().set({ threadRootId: entry.threadRootId, threadOpenSeq: this.store.getState().threadOpenSeq + 1 });
       return true;
     }
     return false;

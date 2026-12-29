@@ -1951,7 +1951,7 @@ class StringsEn implements Strings {
   @override
   String get threadStatusMyTurn => 'Your turn';
   @override
-  String get threadStatusStuck => 'Stuck';
+  String get threadStatusStuck => 'Blocked';
   @override
   String get threadStatusDone => 'Done';
   @override

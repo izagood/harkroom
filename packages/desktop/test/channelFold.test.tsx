@@ -5,7 +5,7 @@ import { useActiveStore as useAppStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { Controller, setController } from '../src/state/controller';
 import { Workspace } from '../src/components/Workspace';
-import { foldsChannel } from '../src/lib/channelFold';
+import { coversSide, foldsChannel } from '../src/lib/channelFold';
 import { MIN_CHANNEL_WIDTH, MIN_TERMINAL_WIDTH, MIN_THREAD_WIDTH, paneStorage } from '../src/lib/prefs';
 import { acc, chan, fakeApi, fakeWsFactory, msg } from './helpers/fakeApi';
 
@@ -14,6 +14,8 @@ const EDGE = MIN_CHANNEL_WIDTH + MIN_THREAD_WIDTH;
 const LEFT = 62 + 240;
 
 let rowWidth = 0;
+let ctl: Controller;
+const markChannelRead = vi.fn(async () => undefined);
 const observers = new Set<() => void>();
 const resizeWindow = (win: number, zoom = 1) => {
   rowWidth = Math.round(win / zoom) - LEFT;
@@ -33,6 +35,13 @@ describe('foldsChannel', () => {
     expect(at(null)).toBe(false);
     expect(foldsChannel({ rowWidth: 100, threadShown: false, terminalShown: false })).toBe(false);
   });
+
+  it('누른 화면은 옆 칸이 스레드든 터미널이든 같은 폭에서 덮는다', () => {
+    expect(coversSide({ rowWidth: EDGE - 1, threadShown: true, terminalShown: false })).toBe(true);
+    expect(coversSide({ rowWidth: EDGE, threadShown: true, terminalShown: false })).toBe(false);
+    expect(coversSide({ rowWidth: MIN_CHANNEL_WIDTH + MIN_TERMINAL_WIDTH - 1, threadShown: false, terminalShown: true })).toBe(true);
+    expect(coversSide({ rowWidth: 100, threadShown: false, terminalShown: false })).toBe(false);
+  });
 });
 
 describe('좁은 창에서 연 스레드', () => {
@@ -48,7 +57,10 @@ describe('좁은 창에서 연 스레드', () => {
       unobserve() {}
       disconnect() { observers.delete(this.fire); }
     });
-    setController(new Controller(fakeApi(), fakeWsFactory().makeWs));
+    markChannelRead.mockClear();
+    const ws = fakeWsFactory();
+    ctl = new Controller(fakeApi({ markChannelRead }), ws.makeWs);
+    setController(ctl);
     useAppStore.getState().reset();
     useAppStore.getState().set({
       me: acc('u1', 'me'), accounts: { u1: acc('u1', 'me') }, channels: [chan('c1', 'general')],
@@ -113,12 +125,101 @@ describe('좁은 창에서 연 스레드', () => {
     expect(folded()).toBe(false);
   });
 
-  it('레일에서 연 화면은 접지 않는다 — 누른 것이 보여야 한다', () => {
+  const PANES = [
+    ['저장', 'rail-saved', 'saved-reader'], ['에이전트', 'rail-agents', 'agent-tower'],
+    ['내 차례', 'sidebar-my-turn', 'my-turn-pane'], ['변경 제안', 'sidebar-proposals', 'proposals-pane'],
+  ] as const;
+  const covered = () => thread().hasAttribute('inert') && thread().className.includes('invisible');
+
+  it.each(PANES)('창 폭 900 에서 「%s」을 누르면 그 화면이 스레드를 덮고, 돌아오면 쓰던 답글이 든 같은 칸이다', (_name, button, pane) => {
+    show(900);
+    openThread();
+    const box = within(thread()).getByRole('textbox') as HTMLTextAreaElement;
+    const el = thread();
+    fireEvent.change(box, { target: { value: '쓰던 답글' } });
+
+    fireEvent.click(screen.getByTestId(button));
+    expect(screen.getByTestId(pane).closest('[inert]')).toBeNull();
+    expect(screen.getByTestId('pane-slot').className).toContain('absolute inset-0');
+    expect(covered()).toBe(true);
+    // 덮는 동안에도 폭이 그대로여야 읽던 자리가 밀리지 않는다.
+    expect(el.style.width).toBe('');
+
+    act(() => useAppStore.getState().set({ threadOpenSeq: useAppStore.getState().threadOpenSeq + 1 }));
+    expect(screen.queryByTestId(pane)).toBeNull();
+    expect(covered()).toBe(false);
+    expect(thread()).toBe(el);
+    expect(within(thread()).getByRole('textbox')).toBe(box);
+    expect(box.value).toBe('쓰던 답글');
+  });
+
+  it.each(PANES)('창 폭 1000 이면 「%s」과 스레드가 나란히 선다', (_name, button, pane) => {
+    show(1000);
+    openThread();
+    fireEvent.click(screen.getByTestId(button));
+    expect(screen.getByTestId(pane)).toBeTruthy();
+    expect(screen.getByTestId('pane-slot').className).not.toContain('absolute');
+    expect(covered()).toBe(false);
+    act(() => useAppStore.getState().set({ threadOpenSeq: useAppStore.getState().threadOpenSeq + 1 }));
+    expect(screen.getByTestId(pane)).toBeTruthy();
+  });
+
+  it('컨트롤러로 스레드를 다시 열면 덮고 있던 화면이 비킨다', async () => {
     show(900);
     openThread();
     fireEvent.click(screen.getByTestId('rail-saved'));
-    expect(screen.queryByTestId('channel-slot')).toBeNull();
-    expect(screen.getByTestId('saved-reader').closest('[inert]')).toBeNull();
-    expect(screen.getByRole('separator', { name: '스레드 너비 조절' })).toBeTruthy();
+    await act(async () => { await ctl.openThread('m1'); });
+    expect(screen.queryByTestId('saved-reader')).toBeNull();
+  });
+
+  it('접혔을 때만 스레드 제목 아래에 채널 이름이 선다', () => {
+    show(1000);
+    openThread();
+    expect(screen.queryByTestId('thread-under')).toBeNull();
+    resizeWindow(900);
+    expect(screen.getByTestId('thread-under').textContent).toBe('# general');
+  });
+
+  describe('안 읽은 수', () => {
+    const arrive = (id: string, seq: number, extra = {}) => act(() => {
+      (ctl as unknown as { handleEvent(e: unknown): void }).handleEvent({ type: 'message.created', message: msg(id, 'c1', seq, '새 글', 'u2', extra) });
+    });
+    const unread = () => useAppStore.getState().reads.c1?.unread ?? 0;
+
+    it('접힌 동안 온 글은 올리고, 채널이 다시 보이면 지우고 읽음으로 알린다', async () => {
+      show(900);
+      openThread();
+      arrive('n1', 10);
+      expect(unread()).toBe(1);
+      expect(screen.getByTestId('unread-count-c1').textContent).toBe('1');
+      // 보고 있는 그 스레드의 답글은 세지 않는다.
+      arrive('n2', 11, { threadRootId: 'm1' });
+      expect(unread()).toBe(1);
+
+      await act(async () => { fireEvent.click(screen.getByTestId('thread-close')); });
+      expect(unread()).toBe(0);
+      expect(markChannelRead).toHaveBeenCalledWith('c1', 11);
+    });
+
+    it('덮은 화면을 창이 넓어진 채 보고 있으면 아직 지우지 않는다 — 채널은 안 보인다', async () => {
+      show(900);
+      openThread();
+      arrive('n1', 10);
+      fireEvent.click(screen.getByTestId('rail-saved'));
+      await act(async () => { resizeWindow(1200); });
+      expect(unread()).toBe(1);
+      await act(async () => { fireEvent.click(screen.getByTestId('rail-home')); });
+      expect(unread()).toBe(0);
+    });
+
+    it('나란히 서 있으면 올리지 않고, 접혔다 펴져도 새 글이 없었으면 읽음을 보내지 않는다', async () => {
+      show(1000);
+      openThread();
+      arrive('n1', 10);
+      expect(unread()).toBe(0);
+      await act(async () => { resizeWindow(900); });
+      await act(async () => { resizeWindow(1000); });
+      expect(markChannelRead).not.toHaveBeenCalled();
+    });
   });
 });

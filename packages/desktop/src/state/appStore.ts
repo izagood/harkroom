@@ -453,6 +453,10 @@ export interface AppState {
    * 없다 — 인박스를 훑으며 스레드를 여는 기본 동작이 그것으로 산다(#783).
    */
   channelRevealSeq: number;
+  /** 스레드를 열 때마다 오른다(이미 열린 스레드를 다시 열어도). 스레드를 덮고 있던 화면이 비켜 준다(`Workspace`). */
+  threadOpenSeq: number;
+  /** 좁은 창에서 메인 창의 채널 칸이 접혔다 — 보고 있는 채널의 새 글도 안 읽은 수로 센다(`Controller.setChannelFolded`). */
+  channelFolded: boolean;
   /** 에이전트별 러너 실행 상태. agentId → state */
   runnerStates: Record<string, RunnerState>;
   /**
@@ -626,7 +630,7 @@ const initial = {
   channelPrefs: {}, channelSections: null, pins: {}, channelDocs: {}, channelMembers: {}, channelAutoMentions: {}, threadAgentModels: {}, threadPlans: {}, threadPlanDenied: {}, planAsks: {}, planFocus: null, drafts: {}, stickyMentions: {}, uploads: {},
   history: [], historyIndex: -1, notices: [], attachmentSaving: {}, saveToast: null, gates: [], openedGates: [], notifiedGaps: {}, projectionBannerDismissed: null, serverCompatBannerDismissed: null, operatorStartupIssue: null, operatorStartupBannerDismissed: null,
   ownSendIds: {}, sendsInFlight: {},
-  highlightedMessageId: null, highlightIn: null, channelRevealSeq: 0,
+  highlightedMessageId: null, highlightIn: null, channelRevealSeq: 0, threadOpenSeq: 0, channelFolded: false,
   runnerStates: {}, daemonRunners: {}, appVersion: null, savedIds: [], savedCount: 0, savedChange: null, goneMessageIds: [] as string[], savedEdit: null,
   linkPreviewReadyAt: {}, skillsRevision: 0, operatorsRevision: 0,
 };
