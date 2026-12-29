@@ -11,6 +11,9 @@ use std::time::Duration;
 
 const BEGIN_WITH: &str = "begin isolation level repeatable read read write";
 
+/// 바쁜 기계에서는 `BEGIN` 의 답이 첫 poll 안에 와서 버릴 틈이 없을 때가 있다 — 그때는 되돌리고 다시 해 본다.
+const MAX_TRIES: usize = 100;
+
 /// `fut` 이 `n` 번째로 기다리게 된 자리에서 버린다. 그 전에 끝나면 결과를 준다.
 async fn cancel_at<F: Future>(fut: F, n: usize) -> Option<F::Output> {
     let mut fut = pin!(fut);
@@ -81,12 +84,23 @@ async fn write_after_begin_cancelled_before_reply_is_saved() {
             return;
         };
         let mut conn = pool.acquire().await.unwrap();
-        let cancelled = if label == "begin" {
-            cancel_at(conn.begin(), 1).await.is_none()
-        } else {
-            cancel_at(conn.begin_with(BEGIN_WITH), 1).await.is_none()
-        };
-        assert!(cancelled, "{label}: dropped while waiting for the reply");
+        let mut cancelled = false;
+        for _ in 0..MAX_TRIES {
+            let finished = if label == "begin" {
+                cancel_at(conn.begin(), 1).await
+            } else {
+                cancel_at(conn.begin_with(BEGIN_WITH), 1).await
+            };
+            let Some(tx) = finished else {
+                cancelled = true;
+                break;
+            };
+            tx.unwrap().rollback().await.unwrap();
+        }
+        assert!(
+            cancelled,
+            "{label}: never dropped while waiting for the reply"
+        );
         drop(conn);
         if !next_write_is_saved(&pool, &mut outside, label).await {
             lost.push(label);
@@ -103,16 +117,22 @@ async fn write_after_pool_begin_cancelled_at_any_wait_is_saved() {
     };
     let mut lost = Vec::new();
     let mut n = 1;
+    let mut tries = 1;
     loop {
         let finished = cancel_at(pool.begin(), n).await;
         let end = finished.is_some();
         if let Some(tx) = finished {
             tx.unwrap().rollback().await.unwrap();
         }
-        if !next_write_is_saved(&pool, &mut outside, &format!("wait {n}")).await {
+        if !next_write_is_saved(&pool, &mut outside, &format!("wait {n} try {tries}")).await {
             lost.push(n);
         }
         if end {
+            // 한 번도 버리지 못하고 끝났으면 본 것이 없다 — 처음부터 다시.
+            if n == 1 && tries < MAX_TRIES {
+                tries += 1;
+                continue;
+            }
             break;
         }
         n += 1;
