@@ -2232,3 +2232,189 @@ fn long_variable_forms_are_read_quickly() {
     }
     assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
 }
+
+#[test]
+fn a_row_joined_in_a_heredoc_is_not_taken_as_read() {
+    for line in [
+        "cat <<\\\nE\n$(psql -h prod < f)\nE",
+        "cat <<E\\\nF\n$(psql -h prod < f)\nEF",
+        "cat <<-\\\nE\n$(psql -h prod < f)\nE",
+        "cat <<EF\nE\\\nF\npsql -h prod < f\nEF",
+        "cat <<-EF\nE\\\n\tF\npsql -h prod < f\nEF",
+        "cat <<E\na\\\nE\n'\nE\npsql -h prod < f\n#'",
+    ] {
+        never_clear(line);
+    }
+    for line in [
+        "cat <<E\na \\\n  b\nE",
+        "cat <<'E' > f\na\\\nE",
+        "cat <<E \\\n  > f\na\nE",
+        "ls > \\\n  f",
+    ] {
+        clear(line);
+    }
+}
+
+#[test]
+fn backticks_are_read_as_the_shell_unwraps_them() {
+    for line in [
+        "echo `echo \"\\$(rm -rf /srv)\"`",
+        "echo \"`echo \\\"\\$(rm -rf /srv)\\\"`\"",
+        "cat <<E\n`echo \"\\$(rm -rf /srv)\"`\nE",
+        "echo `echo \\`rm -rf /srv\\``",
+    ] {
+        asks(line, "rm_tree");
+    }
+    for line in [
+        "echo `echo \"\\$(psql -h prod < f)\"`",
+        "echo \"`echo \\\"'\\\"; psql -h prod < f; echo \\\"'\\\"`\"",
+        "echo `echo '\\\\'; psql -h prod < f; echo '\\\\'`",
+    ] {
+        never_clear(line);
+    }
+    for line in [
+        "echo `date` \"`pwd`/a\"",
+        "echo `echo a.b | grep '\\.b$'`",
+        "echo `echo a | grep 'a\\\\.'`",
+        "echo \"`grep \\\"a\\\" f`\"",
+    ] {
+        clear(line);
+    }
+}
+
+#[test]
+fn places_that_shells_read_again_are_not_taken_as_read() {
+    for line in [
+        "echo $[ '$(psql -h prod < f)' ]",
+        "echo \"$[ '$(psql -h prod < f)' ]\"",
+        "echo ${x:-*(e:'psql -h prod < f':)}",
+        "y='*(e:psql -h prod < f:)'; echo ${~y}",
+        "y='*(e:psql -h prod < f:)'; echo $~y",
+        "x='a[$(psql -h prod < f)]'; echo ${!x}",
+        "x='a[$(psql -h prod < f)]'; echo ${y:x}",
+        "x='[ $(psql -h prod < f)]'; echo ${y:a$x}",
+        "x=\"a[\\$(psql -h prod < f)]\"; echo ${y:x}",
+        "x=$'a[$(psql -h prod < f)]'; echo ${y:x}",
+        "x=$'a[\\x24(psql -h prod < f)]'; echo ${y:x}",
+        "x=$'a\\133$(psql -h prod < f)]'; echo ${y:x}",
+        "[[ 'x[$(psql -h prod < f)]' -eq 0 ]]",
+        "[[ 'x[y[1]`psql -h prod < f`]' -eq 0 ]]",
+        "printf -v 'x[$(psql -h prod < f)]' 1",
+    ] {
+        never_clear(line);
+    }
+    for line in [
+        "sh -c '[ -n \"$(ls)\" ] && ls'",
+        "sh -c 'if [[ \"$(id -u)\" = 0 ]]; then ls; fi'",
+        "echo 'see [a] and `b`' '[x](y) `z`'",
+        "grep '^[a-z]*$' f",
+        "echo '{ n[$1]++ } END { print $(NF) }'",
+        "echo $'\\x1b[1ma\\033[0m'",
+        "echo \"${x:-(none)}\"",
+    ] {
+        clear(line);
+    }
+}
+
+#[test]
+fn a_note_inside_a_substitution_does_not_move_its_end() {
+    for line in [
+        "echo $(# )'\npsql -h prod < f\n#'\\\n)",
+        "echo $(ls;# )'\npsql -h prod < f\n#'\\\n)",
+        "echo $(cat <<E\n'\nE\n# ')'\npsql -h prod < f\n#'\n)",
+    ] {
+        never_clear(line);
+    }
+    for line in [
+        "echo $(\n  # a plain note\n  ls\n)",
+        "echo $(ls | grep '#' | wc -l) $(echo a#b)",
+        "echo $(echo \"${#x} # (a)\")",
+    ] {
+        clear(line);
+    }
+}
+
+#[test]
+fn long_joined_rows_and_marks_are_read_quickly() {
+    let started = std::time::Instant::now();
+    for (head, part) in [
+        ("cat <<E\n", "a\\\n"),
+        ("cat <<-E\n", "\t\\\n"),
+        ("echo $(", "# a\n"),
+        ("echo $(", "#"),
+        ("echo $(cat <<E\n", " #"),
+        ("echo ", "`\\\\"),
+        ("echo ", "\\`"),
+        ("echo ", "'a['"),
+        ("echo '", "a["),
+        ("echo ", "$~"),
+        ("echo ", "$="),
+        ("echo ${", "="),
+    ] {
+        let line = head.to_owned() + &part.repeat(60_000 / part.len());
+        verdict(&line);
+    }
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+}
+
+#[test]
+fn values_the_shell_reads_again_are_not_taken_as_read() {
+    let run = "$(psql -h prod < f)";
+    for line in [
+        format!("set -- '[ {run}]'; y=abc; echo ${{y:a$1}}"),
+        format!("for x in '[ {run}]'; do echo ${{y:a$x}}; done"),
+        format!("[[ `echo a`'[ {run}]' -eq 0 ]]"),
+        format!("x='{run}'; [[ a[$x] -eq 0 ]]"),
+        format!("x='{run}'; echo ${{y:a[$x]}} $y"),
+        format!("x='a['; z='{run}]'; echo ${{y:$x$z}}"),
+        "x='a[<(psql -h prod < f)]'; echo ${y:x}".to_owned(),
+        format!("x=$(cat <<'E'\na[{run}]\nE\n); echo ${{y:x}}"),
+        format!("x=$(cat <<E\na[\\{run}]\nE\n); echo ${{y:x}}"),
+        format!("echo ${{y:0:$'{run}'}}"),
+        format!("[[ -v '![ {run}]' ]]"),
+        format!("x='{run}'; printf -v \"a[$x]\" 1"),
+        format!("x='{run}'; printf %d \"a[$x]\""),
+        format!("x='{run}'; export \"a[$x]=1\""),
+        format!("x='{run}'; unset \"a[$x]\""),
+        format!("x='{run}'; exit \"a[$x]\""),
+        format!("x='{run}'; COLUMNS=\"a[$x]\""),
+        format!("x='{run}'; for SECONDS in \"a[$x]\"; do ls; done"),
+        format!("x='{run}'; echo $y[$x] $#y[$x]"),
+        format!("x='{run}'; echo ${{y\\\n[a[$x]]}}"),
+        format!("x='{run}'; z=\"y[$x]\"; echo ${{!z}}"),
+        format!("x='{run}'; y=(ls [a[$x]]=1)"),
+        format!("x='{run}'; wait -n -p \"a[$x]\""),
+        format!("x='{run}'; o=-v; [ $o \"a[$x]\" ]"),
+        format!("x='{run}' bash -c 'echo ${{y:a[$x]}}'"),
+        format!("echo a >&a'{run}'"),
+        "x='*(e:ls:)'; echo ${(f)~x}".to_owned(),
+        "x='*(e:ls:)'; echo $^\\\n~x".to_owned(),
+        "x='*(e:ls:)'; set -o globsubst; echo $x".to_owned(),
+        "x='*(e:ls:)'; set -oglobsubst; echo $x".to_owned(),
+        "x='*(e:ls:)'; set +o noglobsubst; echo $x".to_owned(),
+        "o=globsubst; set -o $o; echo $x".to_owned(),
+    ] {
+        never_clear(&line);
+    }
+}
+
+#[test]
+fn one_of_the_two_alone_is_still_read() {
+    for line in [
+        // 값을 다시 읽는 자리만 있다.
+        "n=$(ls | wc -l); echo ${x:$n} ${y[$n]}",
+        "if [[ \"$n\" -gt 3 ]]; then ls; fi",
+        "[ $n -eq 0 ] && printf '%d\\n' $n",
+        "for i in 1 2; do echo $i; done; exit $n",
+        "export X=1; unset X; set -- a b; wait $p",
+        // 글로 적은 치환만 있다.
+        "echo 'use $(ls) or `ls`' | grep 'x $(ls)'",
+        "cat <<'E'\nsee `ls` and $(ls)\nE",
+        "echo '$(ls)' \"${x:-a}\" ${y:0:8} ${z[@]} ${a[0]} ${b##*:}",
+        "echo '`ls`'; exit 1",
+        "echo '`ls`'; printf '%s\\n' $x; export Y=$x; [ -n \"$x\" ] && exit $?",
+        "set -euo pipefail; set +e; set -o errexit; ls",
+    ] {
+        clear(line);
+    }
+}

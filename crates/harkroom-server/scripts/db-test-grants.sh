@@ -426,9 +426,13 @@ TESTS=(
   pr_link
   pr_usable
   delegation_stuck
+  failure_call
+  failure_repeat
   stuck_card
+  report_post
   thread_progress
   report_fields
+  untold_news
   call_parent
   cancel_down
   report_to_superseded
@@ -522,6 +526,8 @@ TESTS=(
   exec_key_remove
   exec_key_replace
   exec_key_guard
+  mcp_login_store
+  mcp_login_flow
   grant_keep
   grant_pause
   bg_round
@@ -547,6 +553,7 @@ TESTS=(
   credential_presence_report
   run_device_shadow
   pool_change_push
+  mcp_change_push
   device_login_lines
   agent_harness
   runner_device

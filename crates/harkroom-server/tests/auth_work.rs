@@ -7567,6 +7567,46 @@ async fn a_tool_card_offers_only_what_reaches_the_turn() {
     assert_eq!(options(&x.meta(&card).await), all);
 }
 
+/// 카드 두 장을 링크하고 하나를 건너뛰라고 한 글은 어느 카드도 정하지 않는다.
+#[tokio::test]
+async fn a_skipped_card_is_not_approved() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    x.switch_on().await;
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    let pending = "select count(*) from permission_request where status = 'pending'";
+    let mut cards = Vec::new();
+    for _ in 0..2 {
+        let (head, _, l) = x.started(&x.a, None).await;
+        let (card, _) = x.tool_card(&head, &head).await;
+        x.end(&l).await;
+        cards.push((head, format!("harkroom://message/{card}")));
+    }
+    let (head, a, b) = (&cards[0].0, &cards[0].1, &cards[1].1);
+    assert_eq!(x.count(pending).await, 2);
+    for word in [
+        format!("{a} 카드는 건너뛰고 {b} 승인해"),
+        format!("{a} {b} 두 번째 카드는 건너뛰고 승인"),
+        format!("{a} {b} 이 중 하나만 승인"),
+        format!("{a} {b} skip this card, approve"),
+        format!("{a}는 놔두고 {b} 승인"),
+        format!("{a} 대신 {b} 승인"),
+        format!("{a} {b} 두 번째 승인"),
+        format!("{a} {b} 머지해"),
+        format!("{a} {b} 모든 머지 승인"),
+        format!("{a} {b} 명령 다 승인"),
+        format!("{a} {b} 둘 다 확인했어. 머지해"),
+        format!("{a} {b} approve this"),
+        format!("{a}, {b}. {b} 승인"),
+    ] {
+        x.say(&x.a, Some(head), &word).await;
+        assert_eq!(x.count(pending).await, 2, "{word}");
+    }
+    x.say(&x.a, Some(head), &format!("{a} {b} 여기 둘 다 승인"))
+        .await;
+    assert_eq!(x.count(pending).await, 0);
+}
+
 /// [이번 턴만]만 있는 카드는 글로 답해도 그 턴에만 통하고, 카드에 없는 오래 가는 승인은 어느 자리에서 와도 쓰기 없이 거절한다. 오래 가는
 /// 선택지가 있는 카드의 글 답은 그대로다.
 #[tokio::test]
@@ -7650,6 +7690,8 @@ async fn an_answer_stays_within_what_the_card_offers() {
         "이번만 조회만 승인",
         "배포는 빼고 승인",
         "`읽기`만 승인",
+        "커밋만 승인",
+        "머지만 승인",
     ] {
         x.say(&x.a, Some(&head), word).await;
         assert_eq!(x.count(pending).await, 1, "{word}");
@@ -7659,7 +7701,7 @@ async fn an_answer_stays_within_what_the_card_offers() {
     assert_eq!(
         x.count("select count(*) from message where meta->'chatApproval'->>'reason' = 'readOnly'")
             .await,
-        5
+        7
     );
     x.say(&x.a, Some(&head), "이번에 올린 거 승인").await;
     assert_eq!(x.count(pending).await, 0);
@@ -7672,6 +7714,7 @@ async fn an_answer_stays_within_what_the_card_offers() {
         "읽기 권한 승인",
         "확인만 했어 승인",
         "변경 빼먹은 거 없네 승인",
+        "질문은 생략하고 승인",
     ] {
         x.run("delete from mandate_line where cap = 'tool'", &[])
             .await;
@@ -7719,7 +7762,12 @@ async fn a_once_only_answer_leaves_a_plain_merge_card_open() {
     let given = "select (select count(*) from account_grant where capability like '%merge%') \
          + (select count(*) from mandate_line where cap = 'merge')";
     let before = x.count(given).await;
-    for word in ["이번 머지 승인", "읽기만 승인", "테스트 빼고 승인"] {
+    for word in [
+        "이번 머지 승인",
+        "읽기만 승인",
+        "테스트 빼고 승인",
+        "커밋만 승인",
+    ] {
         x.say(&x.a, Some(&head), word).await;
         assert_eq!(x.count(pending).await, 1, "{word}");
         assert_eq!(x.count(given).await, before, "{word}");
@@ -11522,10 +11570,14 @@ impl World {
     }
 
     /// 이 DB 에서 잠금을 기다리는 연결이 `n` 개가 될 때까지.
+    ///
+    /// 알림(NOTIFY)을 보내는 커밋이 서로 기다리는 잠금은 뺀다 — Postgres 하나에 하나뿐이라, 나란히 도는 다른 시험 DB 의 커밋도 기다린다.
     async fn blocked(&self, n: i64) {
         for _ in 0..400 {
             let now: i64 = sqlx::query_scalar(
-                "select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'",
+                "select count(distinct l.pid) from pg_locks l join pg_stat_activity a on a.pid = l.pid \
+                  where a.datname = current_database() and not l.granted \
+                    and not (l.locktype = 'object' and l.database = 0 and l.classid = 'pg_database'::regclass and l.objid = 0)",
             )
             .fetch_one(&self.pool)
             .await

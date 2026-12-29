@@ -404,7 +404,30 @@ describe('같은 실패가 되풀이될 때', () => {
   it('펼친 칸에 지켜볼 채널 이름이 보인다', async () => {
     show({});
     fireEvent.click(await screen.findByTestId('automation-toggle-details'));
+    expect(screen.getByTestId('automation-watched').textContent).toContain('지켜볼 채널#dev');
+  });
+
+  it('서버가 세기만 하면 펼친 칸에도 적고, 부르기 시작하면 적지 않는다', async () => {
+    show({});
+    fireEvent.click(await screen.findByTestId('automation-toggle-details'));
+    expect(screen.getByTestId('automation-count-only').textContent).toBe('지금은 세기만 하고 부르지 않는다.');
+    cleanup();
+    show({ failureTriggerCalls: true });
+    fireEvent.click(await screen.findByTestId('automation-toggle-details'));
     expect(screen.getByTestId('automation-watched').textContent).toBe('지켜볼 채널#dev');
+    expect(screen.queryByTestId('automation-count-only')).toBeNull();
+  });
+
+  it('서버가 세지 않거나 자동화가 꺼져 있으면 「세기만」을 적지 않는다', async () => {
+    for (const api of [
+      { failureTrigger: false },
+      { listAutomations: vi.fn(async () => [{ ...saved([C2]), enabled: false }]) },
+    ]) {
+      show(api);
+      fireEvent.click(await screen.findByTestId('automation-toggle-details'));
+      expect(screen.getByTestId('automation-watched').textContent).toBe('지켜볼 채널#dev');
+      cleanup();
+    }
   });
 
   it('부를 에이전트를 바꾸면 맨 앞 이름만 바뀐다', () => {

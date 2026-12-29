@@ -1,9 +1,11 @@
-//! 완료 보고(`message.report`)의 새 칸 셋 — 스위치 `HARKROOM_REPORT_FIELDS`(기본 꺼짐). **적기만** 한다: 이 값을 읽어 깨우거나 글을 쓰는 곳은 없다.
+//! 완료 보고(`message.report`)의 새 칸 셋 — 스위치 `HARKROOM_REPORT_FIELDS`(기본 꺼짐). 소식 번호 칸 `news` 는 보통 글(`message.post`)에도 있다.
 //!
-//! - `unverified`(확인하지 못한 것)·`process`(원인과 과정)는 글의 `meta.report` 에 남는다. 안 채운 보고도 그대로 받는다.
-//! - `news`(소식 번호)는 이 보고가 알린 소식(`report_news`, 307)의 id 다. 글과 같은 트랜잭션의 저장점 안에서 소식 줄에 이 글을 적는다(309).
-//!   - 그 소식의 위임을 **넘긴 에이전트**의 보고만 적힌다. 남의 소식·모르는 id 는 말없이 건너뛴다 — 답으로 알리면 있는 id 인지가 샌다.
-//!   - 먼저 적힌 글이 이긴다. 글이 선 자리(처음 요청한 스레드인가)는 보지 않는다 — 읽는 쪽이 글의 스레드로 본다.
+//! - `unverified`(확인하지 못한 것)·`process`(원인과 과정)는 글의 `meta.report` 에 남는다. 전부터 있던 칸 `result`(결과 한 줄)도 켜져 있으면
+//!   함께 남긴다. 안 채운 보고도 그대로 받는다.
+//! - `news`(소식 번호)는 이 글이 알린 소식(`report_news`, 307)의 id 다. 글과 같은 트랜잭션의 저장점 안에서 소식 줄에 이 글을 적는다(309).
+//!   - 그 일을 **넘긴 에이전트**가 **처음 요청한 스레드**에 쓴 글만 적힌다([`super::untold_news::TELL_SQL`]). 남의 소식·모르는 id·다른 스레드의
+//!     글은 말없이 건너뛴다 — 답으로 알리면 있는 id 인지가 샌다.
+//!   - 먼저 적힌 글이 이긴다. 그 글이 지워졌으면 새 글로 바꿔 적는다.
 //!   - 실패는 저장점까지만 되돌리고 로그 한 줄로 삼킨다. 보고는 그대로 선다.
 //! - 꺼져 있으면 도구 목록·저장하는 meta·답이 전과 글자까지 같고, 보내온 칸은 모르는 키로 버린다.
 use super::mcp::tool_error;
@@ -18,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub const PRIVILEGES: &[(&str, &str)] = &[
     ("team_delegation", "SELECT"),
     ("report_news", "SELECT"),
+    ("message", "SELECT"),
     ("report_news.told_message_id", "UPDATE"),
     ("report_news.told_at", "UPDATE"),
 ];
@@ -44,6 +47,8 @@ pub fn on() -> bool {
 pub(crate) struct Fields {
     unverified: Vec<String>,
     process: Option<String>,
+    /// 결과 한 줄. 꼴은 `message.report` 가 이미 봤다.
+    result: Option<String>,
     news: Vec<String>,
 }
 
@@ -83,6 +88,11 @@ fn parse(args: &Value) -> Result<Fields, String> {
     Ok(Fields {
         unverified,
         process,
+        result: args
+            .get("result")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty()),
         news,
     })
 }
@@ -97,7 +107,7 @@ pub(crate) fn read(args: &Value) -> Result<Fields, String> {
 }
 
 impl Fields {
-    /// `meta.report` 에 글 칸 둘을 싣는다. 빈 칸은 싣지 않는다.
+    /// `meta.report` 에 글 칸들을 싣는다. 빈 칸은 싣지 않는다.
     pub(crate) fn put_meta(&self, meta: &mut Map<String, Value>) {
         let Some(report) = meta.get_mut("report").and_then(Value::as_object_mut) else {
             return;
@@ -107,6 +117,9 @@ impl Fields {
         }
         if let Some(p) = &self.process {
             report.insert("process".into(), Value::from(p.as_str()));
+        }
+        if let Some(r) = &self.result {
+            report.insert("result".into(), Value::from(r.as_str()));
         }
     }
 
@@ -118,13 +131,6 @@ impl Fields {
         })
     }
 }
-
-/// `$1` 글쓴이 · `$2` 소식들 · `$3` 이 글. 여러 줄을 늘 id 순서로 잠근다 — 두 보고가 같은 소식을 다른 순서로 적어도 교착하지 않게.
-const TOLD_SQL: &str = "with mine as (select n.id from report_news n join team_delegation d on d.id = n.delegation_id \
-              where n.id = any($2::uuid[]) and d.lead_account_id = $1::uuid and n.told_message_id is null \
-              order by n.id for update of n) \
-     update report_news n set told_message_id = $3::uuid, told_at = now() from mine \
-      where n.id = mine.id and n.told_message_id is null";
 
 /// 이 보고가 알린 소식에 글을 적는 훅.
 #[derive(Debug)]
@@ -145,7 +151,7 @@ impl BeforeCommit for Told {
                 eprintln!("report fields: told skipped (savepoint)");
                 return Ok(None);
             };
-            let done = sqlx::query(TOLD_SQL)
+            let done = sqlx::query(super::untold_news::TELL_SQL)
                 .bind(&self.me)
                 .bind(&self.news)
                 .bind(message_id)
@@ -158,25 +164,80 @@ impl BeforeCommit for Told {
     }
 }
 
+/// `news` 칸만 — 틀린 꼴이면 `None`.
+pub(crate) fn news_arg(args: &Value) -> Option<Vec<String>> {
+    list(args, "news", is_uuid)
+}
+
+/// 보통 글(`message.post`)의 `news` 칸. 꺼져 있으면 읽지 않는다. 틀린 꼴이면 `Err(답)` — 글을 올리지 않는다.
+pub(crate) fn read_news(args: &Value, me: &str) -> Result<Option<Told>, String> {
+    if !on() {
+        return Ok(None);
+    }
+    let news = news_arg(args).ok_or_else(|| {
+        tool_error(
+            "bad_request",
+            &format!("news takes at most {MAX_ITEMS} uuids"),
+        )
+        .to_string()
+    })?;
+    let fields = Fields {
+        news,
+        ..Fields::default()
+    };
+    Ok(fields.told(me))
+}
+
 /// 도구 목록에서 `message.report` 의 마지막 칸. 이 바로 뒤에 새 칸을 끼운다.
 const TOOL: &str = "\"name\":\"message.report\"";
 const LAST_FIELD: &str = "\"result\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":160}";
 
+const POST_TOOL: &str = "\"name\":\"message.post\"";
+const POST_FIRST_FIELD: &str = "\"properties\":{";
+
+/// 소식 번호 칸 하나의 스키마.
+fn news_field(what: &str) -> String {
+    format!(
+        "\"news\":{{\"type\":\"array\",\"items\":{{\"type\":\"string\",\"format\":\"uuid\"}},\"maxItems\":{MAX_ITEMS},\"description\":\"{what}\"}}"
+    )
+}
+
+/// `tool` 뒤 첫 `mark` 바로 뒤에 `text` 를 끼운다.
+fn insert(list: &str, tool: &str, mark: &str, text: &str) -> Option<String> {
+    let at = list.find(tool)?;
+    let at = at + list[at..].find(mark)? + mark.len();
+    Some(format!("{}{text}{}", &list[..at], &list[at..]))
+}
+
 fn with_fields(list: &str) -> Option<String> {
-    let tool = list.find(TOOL)?;
-    let at = tool + list[tool..].find(LAST_FIELD)? + LAST_FIELD.len();
     let fields = format!(
         ",\"unverified\":{{\"type\":\"array\",\"items\":{{\"type\":\"string\",\"minLength\":1,\"maxLength\":{MAX_LINE}}},\"maxItems\":{MAX_ITEMS},\
          \"description\":\"확인하지 못한 것 — 한 줄에 하나. 모두 확인했으면 「없음」 한 줄\"}},\
          \"process\":{{\"type\":\"string\",\"minLength\":1,\"maxLength\":{MAX_PROCESS},\
-         \"description\":\"원인과 과정 — 왜 그랬고 어떻게 풀었는지\"}},\
-         \"news\":{{\"type\":\"array\",\"items\":{{\"type\":\"string\",\"format\":\"uuid\"}},\"maxItems\":{MAX_ITEMS},\
-         \"description\":\"이 보고로 알리는 소식의 id(내가 넘긴 일의 소식). 받은 id 가 있을 때만 적는다\"}}"
+         \"description\":\"원인과 과정 — 왜 그랬고 어떻게 풀었는지\"}},{}",
+        news_field(
+            "이 보고로 알리는 소식의 id — 처음 요청한 스레드에 올릴 때만 적힌다. 받은 id 가 있을 때만 적는다"
+        )
     );
-    Some(format!("{}{fields}{}", &list[..at], &list[at..]))
+    let list = insert(list, TOOL, LAST_FIELD, &fields)?;
+    let post = format!(
+        "{},",
+        news_field(
+            "이 글로 알리는 소식의 id(작업 사실 줄·untoldNews 가 준 것) — 처음 요청한 스레드에 올릴 때만 적힌다"
+        )
+    );
+    let list = insert(&list, POST_TOOL, POST_FIRST_FIELD, &post)?;
+    let told = format!(
+        "{{\"name\":\"news.told\",\"description\":\"이미 올린 내 글에 소식 번호를 붙인다 — 그 글이 처음 요청한 스레드에서 그 소식을 알렸을 때만. 답의 told 가 적힌 번호다\",\
+         \"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"messageId\":{{\"type\":\"string\",\"format\":\"uuid\"}},{}}},\
+         \"required\":[\"messageId\",\"news\"],\"additionalProperties\":false,\"$schema\":\"http://json-schema.org/draft-07/schema#\"}},\
+         \"execution\":{{\"taskSupport\":\"forbidden\"}}}},",
+        news_field("그 글이 알린 소식의 id")
+    );
+    insert(&list, "\"tools\"", "[", &told)
 }
 
-/// `tools/list` 의 글자 — 켜져 있으면 `message.report` 에 새 칸을 더한 것, 꺼져 있으면 받은 그대로.
+/// `tools/list` 의 글자 — 켜져 있으면 `message.report`·`message.post` 에 새 칸을, 목록에 `news.told` 를 더한 것, 꺼져 있으면 받은 그대로.
 pub fn tools_list(list: Option<&'static str>) -> Option<&'static str> {
     static WITH: OnceLock<Option<String>> = OnceLock::new();
     if !on() {
@@ -196,12 +257,14 @@ mod tests {
     fn fields_are_bounded() {
         let id = "11111111-2222-4333-8444-555555555555";
         assert_eq!(parse(&json!({ "checks": ["c"] })), Ok(Fields::default()));
-        let f = parse(&json!({ "unverified": ["u"], "process": "p", "news": [id] })).unwrap();
+        let f =
+            parse(&json!({ "unverified": ["u"], "process": "p", "result": " r ", "news": [id] }))
+                .unwrap();
         let mut meta = Map::from_iter([("report".to_owned(), json!({ "checks": ["c"] }))]);
         f.put_meta(&mut meta);
         assert_eq!(
             meta["report"],
-            json!({ "checks": ["c"], "unverified": ["u"], "process": "p" })
+            json!({ "checks": ["c"], "unverified": ["u"], "process": "p", "result": "r" })
         );
         assert_eq!(f.told("me").unwrap().news, [id]);
         assert!(
@@ -223,21 +286,27 @@ mod tests {
         }
     }
 
-    /// 끼운 목록은 `message.report` 의 칸 셋만 다르다.
+    /// 끼운 목록은 `message.report` 의 칸 셋·`message.post` 의 `news`·도구 `news.told` 만 다르다.
     #[test]
-    fn only_the_report_tool_gets_the_fields() {
+    fn only_the_new_fields_and_the_told_tool_are_added() {
         let base = super::super::mcp::lifecycle::tools_list(Some(true)).unwrap();
         let mut with: Value = serde_json::from_str(&with_fields(base).unwrap()).unwrap();
-        let tool = with["tools"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|t| t["name"] == "message.report")
-            .unwrap();
-        let props = tool["inputSchema"]["properties"].as_object_mut().unwrap();
-        assert_eq!(props["unverified"]["maxItems"], json!(MAX_ITEMS));
-        for k in ["unverified", "process", "news"] {
-            assert!(props.remove(k).is_some(), "{k}");
+        let tools = with["tools"].as_array_mut().unwrap();
+        assert_eq!(tools.remove(0)["name"], "news.told");
+        for (name, keys) in [
+            ("message.report", &["unverified", "process", "news"][..]),
+            ("message.post", &["news"]),
+        ] {
+            let tool = tools.iter_mut().find(|t| t["name"] == name).unwrap();
+            let props = tool["inputSchema"]["properties"].as_object_mut().unwrap();
+            for k in keys {
+                assert!(
+                    props
+                        .remove(*k)
+                        .is_some_and(|v| v["description"].is_string()),
+                    "{name}.{k}"
+                );
+            }
         }
         assert_eq!(with, serde_json::from_str::<Value>(base).unwrap());
         // 꺼져 있으면(시험 기본값) 같은 글자다.

@@ -282,8 +282,12 @@ pub async fn answer(
         Err(refused) => return Some(refused),
     };
     // EC7 — 「결정 없음」 처분 id(칸 검증은 `route` 가 글 앞에서 했다).
+    let told = match crate::core::report_fields::read_news(args, &me.id) {
+        Ok(t) => t,
+        Err(refused) => return Some(refused),
+    };
     super::disposal::put_meta(&mut meta, &super::disposal::parse(args).unwrap_or_default());
-    post(
+    post_with(
         st,
         me,
         a,
@@ -295,6 +299,10 @@ pub async fn answer(
         turn,
         operator,
         None,
+        &[],
+        None,
+        None,
+        told.as_ref().map(|h| h as &dyn msg_post::BeforeCommit),
     )
     .await
 }
@@ -867,6 +875,10 @@ pub async fn answer_fail(
         _ => None,
     };
     let mut meta = failure_meta(&f, keep_code, awaiting.as_deref());
+    // 러너가 턴 밖에서 스스로 올린 통지에만 표지를 적는다 — 턴의 요청에는 오퍼레이터가 원인과 턴 id 를 붙인다.
+    if me.kind == "agent" && operator && cause.is_none() && turn.is_none() {
+        crate::core::failure_repeat::mark(&mut meta, crate::core::failure_repeat::RUNNER);
+    }
     // s307 ③: 자격 때문에 막힌 실패면 화면이 [자격 고치기]로 바로 갈 수 있게 그 턴이 고른 자격 줄 id 를 싣는다(C3 — 임대
     // 값이 먼저, 없으면 스레드 고정). 못 읽으면 싣지 않고 실패 글은 그대로 올린다 — 이 칸 때문에 실패 보고가 막히면 안 된다.
     if wants_credential(&f, keep_code)

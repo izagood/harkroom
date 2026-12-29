@@ -15,6 +15,8 @@ pub struct Word {
     pub quoted: bool,
     /// 따옴표 밖에 명령 치환(`$( )`·백틱)이 들었다 — 낱말이 여럿으로 나뉠 수 있다.
     pub subst: bool,
+    /// 글자로 둔 `$` 나 백틱이 들었다.
+    pub inert: bool,
 }
 
 impl Word {
@@ -78,6 +80,10 @@ pub struct Scan {
     pub nested_takes: Vec<bool>,
     /// 닫히지 않은 따옴표·괄호나, 읽지 못하는 꼴이 있다.
     pub broken: bool,
+    /// 실행되지 않는 글로 적은 치환(`'$( )'`·`<<'E'` 의 본문)이 있다.
+    pub held: bool,
+    /// 셸이 값을 셈·첨자·이름으로 다시 읽는 자리가 있다.
+    pub again: bool,
 }
 
 /// `coproc` 으로 띄운 것과 주고받는 자리의 이름(zsh 의 `p`).
@@ -92,6 +98,19 @@ impl Scan {
         self.nested_at.push(self.pieces.len());
         self.nested_takes.push(takes);
     }
+}
+
+/// 글에 치환의 꼴이 들었는가.
+fn shows_subst(text: &str) -> bool {
+    text.contains('`')
+        || ["$(", "<(", ">(", "${ ", "${|"]
+            .iter()
+            .any(|x| text.contains(x))
+}
+
+/// 글자로 둔 치환이 든 낱말인가.
+fn holds_subst(w: &Word) -> bool {
+    (w.inert || w.quoted) && shows_subst(&w.text)
 }
 
 struct Heredoc {
@@ -125,6 +144,8 @@ struct Cur {
     cases: Vec<Case>,
     /// 읽지 못하는 문법이 나왔다.
     odd: bool,
+    /// [`Scan::held`]
+    held: bool,
     join: Join,
     words: Vec<Word>,
     stdin: Option<String>,
@@ -145,6 +166,7 @@ impl Cur {
             lead: 0,
             cases: Vec::new(),
             odd: false,
+            held: false,
             join,
             words: Vec::new(),
             stdin: None,
@@ -168,13 +190,40 @@ impl Cur {
     }
 }
 
-/// `$(` 바로 뒤에서 시작해 짝이 되는 `)` 까지. 돌려주는 자리는 `)` 다음이다.
-fn until_close(c: &[char], mut i: usize) -> Option<(String, usize)> {
+/// `i` 의 `#` 가 주석을 열 수 있으면, 그 줄의 끝과 그 줄에 짝을 맞추는 글자가 있는지.
+fn noted(c: &[char], i: usize) -> Option<(usize, bool)> {
+    let opens = c[i] == '#'
+        && c[i - 1..i]
+            .iter()
+            .all(|x| x.is_whitespace() || "();&|<>`".contains(*x));
+    let row = c[i..].iter().take_while(|x| **x != '\n');
+    opens.then(|| {
+        row.fold((i, false), |(end, pairs), x| {
+            (end + 1, pairs || "'\"\\()`".contains(*x))
+        })
+    })
+}
+
+/// `$(` 바로 뒤에서 시작해 짝이 되는 `)` 까지. 돌려주는 자리는 `)` 다음이다. 주석 때문에 짝을 틀리게 맞췄을 수 있으면 읽은 것으로
+/// 치지 않는다.
+fn until_close(c: &[char], mut i: usize, out: &mut Scan) -> Option<(String, usize)> {
     let start = i;
+    // `<<` 본문의 따옴표는 짝이 없을 수 있어, 그 뒤로는 따옴표 안팎을 가리지 않는다.
+    let mut doc = false;
+    // 여기까지는 이미 본 주석 줄이다.
+    let mut seen = 0;
     let mut depth = 1;
     let mut quote: Option<char> = None;
     while i < c.len() {
         let x = c[i];
+        doc |= x == '<' && c.get(i + 1) == Some(&'<');
+        if i >= seen
+            && (doc || quote.is_none())
+            && let Some((end, pairs)) = noted(c, i)
+        {
+            seen = end;
+            out.broken |= pairs;
+        }
         match quote {
             Some('\'') => {
                 if x == '\'' {
@@ -214,13 +263,37 @@ fn is_name(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
+/// `$'…'` 의 `\\` 뒤가, 셸이 다시 읽을 수 있는 글자(`$`·백틱·`[`)를 숫자로 적은 것인가.
+fn coded(c: &[char]) -> bool {
+    let (skip, most, radix) = match c.first() {
+        Some('x') => (1, 2, 16),
+        Some('u') => (1, 4, 16),
+        Some('U') => (1, 8, 16),
+        _ => (0, 4, 8),
+    };
+    let mut n = 0;
+    for x in c.iter().skip(skip).take(most) {
+        let Some(digit) = x.to_digit(radix) else {
+            break;
+        };
+        n = n * radix + digit;
+        // 몇 자리까지 읽는지는 셸마다 다르다.
+        if [0x24, 0x5b, 0x60].contains(&n) {
+            return true;
+        }
+    }
+    false
+}
+
 /// `$` 자리를 읽어 낱말에 붙인다. 돌려주는 값은 다음 자리다. `quoted` 는 큰따옴표나 `<<` 본문 안 — 거기서 `$'`·`$"` 의 `$` 는 글자다.
 fn dollar(c: &[char], i: usize, quoted: bool, w: &mut Word, out: &mut Scan) -> usize {
+    out.again |= indexed(c, i + 1);
     match c.get(i + 1) {
         Some('(') => {
+            out.again |= c.get(i + 2) == Some(&'(');
             w.open = true;
             w.subst |= !quoted;
-            match until_close(c, i + 2) {
+            match until_close(c, i + 2, out) {
                 Some((inner, next)) => {
                     w.text.push_str("$(");
                     w.text.push_str(&inner);
@@ -236,6 +309,7 @@ fn dollar(c: &[char], i: usize, quoted: bool, w: &mut Word, out: &mut Scan) -> u
         }
         Some('{') => {
             w.open = true;
+            out.again |= rereads(c, i + 2);
             let next = braced(c, i, quoted, out);
             let text = &c[i..next];
             w.subst |= !quoted && text.iter().any(|x| matches!(x, '(' | '`'));
@@ -255,10 +329,13 @@ fn dollar(c: &[char], i: usize, quoted: bool, w: &mut Word, out: &mut Scan) -> u
                     }
                     Some('\'') => return j + 1,
                     Some('\\') => {
+                        w.inert = true;
+                        out.broken |= coded(&c[j + 1..]);
                         w.text.extend(c.get(j + 1));
                         j += 2;
                     }
                     Some(x) => {
+                        w.inert |= "$`<>".contains(*x);
                         w.text.push(*x);
                         j += 1;
                     }
@@ -284,7 +361,10 @@ fn dollar(c: &[char], i: usize, quoted: bool, w: &mut Word, out: &mut Scan) -> u
             }
             j
         }
-        _ => {
+        next => {
+            // 옛 셈 자리다. 안의 따옴표를 여느 자리와 다르게 읽는다.
+            out.broken |= next == Some(&'[') || !quoted && spreads(&c[i + 1..]);
+            w.inert = true;
             w.text.push('$');
             i + 1
         }
@@ -350,6 +430,7 @@ fn braced(c: &[char], i: usize, quoted: bool, out: &mut Scan) -> usize {
                 stack.pop();
                 j += 1;
                 if stack.is_empty() {
+                    out.held |= sink.inert && shows_subst(&sink.text);
                     // 첫 `}` 뒤에 따옴표·치환·이음이 더 있으면 어디까지가 이 자리인지 틀리게 읽기 쉽다.
                     let rest = c[i..j].iter().skip_while(|x| **x != '}');
                     out.broken |= rest
@@ -378,17 +459,23 @@ fn braced(c: &[char], i: usize, quoted: bool, out: &mut Scan) -> usize {
             '$' if c.get(j + 1) == Some(&'{') => {
                 j += 2;
                 out.broken |= special(c, j);
+                out.again |= rereads(c, j);
                 stack.push(open(!plain));
             }
             '$' => j = dollar(c, j, !plain, &mut sink, out),
-            '`' => j = backtick(c, j, &mut sink, out),
+            '`' => j = backtick(c, j, !plain, &mut sink, out),
+            // 맨 앞의 표지는 `special` 이 보았다. 그 밖의 묶음은 뜻이 셸마다 다르다.
+            '(' if plain && c[j - 1] != '{' => {
+                out.broken = true;
+                j += 1;
+            }
             '{' => {
                 out.broken = true;
                 j += 1;
             }
             '<' | '>' | '=' if c.get(j + 1) == Some(&'(') => {
                 out.broken = true;
-                match until_close(c, j + 2) {
+                match until_close(c, j + 2, out) {
                     Some((inner, next)) => {
                         out.nest(inner, x == '>');
                         j = next;
@@ -403,6 +490,109 @@ fn braced(c: &[char], i: usize, quoted: bool, out: &mut Scan) -> usize {
     c.len()
 }
 
+/// 값을 파일 이름 꼴로 다시 읽으라는 표지(`~`)로 시작하는가.
+fn spreads(c: &[char]) -> bool {
+    let mut i = 0;
+    loop {
+        match c.get(i) {
+            Some('=' | '^') => i += 1,
+            Some('\\') if c.get(i + 1) == Some(&'\n') => i += 2,
+            next => return next == Some(&'~'),
+        }
+    }
+}
+
+/// `i` 의 `[` 가 숫자나 `@`·`*` 만 든 첨자이면 그 다음 자리.
+fn plain_index(c: &[char], i: usize) -> Option<usize> {
+    let n = c[i + 1..]
+        .iter()
+        .take_while(|x| x.is_ascii_digit() || "@*-".contains(**x))
+        .count();
+    (c.get(i + 1 + n) == Some(&']')).then_some(i + n + 2)
+}
+
+/// 줄을 잇는 `\\`+줄바꿈을 건너뛴 자리.
+fn unjoined(c: &[char], mut i: usize) -> usize {
+    while c.get(i) == Some(&'\\') && c.get(i + 1) == Some(&'\n') {
+        i += 2;
+    }
+    i
+}
+
+/// `i` 에서 시작하는 변수 이름 뒤의 자리. 이름이 아니면 `None`.
+fn past_name(c: &[char], i: usize) -> Option<usize> {
+    let mut j = i;
+    while c.get(j).is_some_and(|x| is_name(*x)) {
+        j = unjoined(c, j + 1);
+    }
+    (j > i).then_some(j)
+}
+
+/// `$` 바로 뒤(`i`)가 zsh 의 `$이름[…]` 꼴인가 — 숫자만 적은 첨자는 아니다.
+fn indexed(c: &[char], i: usize) -> bool {
+    let start = unjoined(c, i);
+    let mut j = start;
+    while c.get(j).is_some_and(|x| "#=^~+".contains(*x)) {
+        j = unjoined(c, j + 1);
+    }
+    let end = past_name(c, j).or_else(|| {
+        let named = c.get(j).is_some_and(|x| "@*?$!-".contains(*x));
+        // `$#[…]` 의 `#` 는 이름이다.
+        named
+            .then(|| unjoined(c, j + 1))
+            .or((j > start).then_some(j))
+    });
+    end.is_some_and(|j| c.get(j) == Some(&'[') && plain_index(c, j).is_none())
+}
+
+/// `${` 바로 뒤(`j`)가 값을 셈·첨자·이름으로 다시 읽는 꼴인가. 숫자만 적은 것은 아니다.
+fn rereads(c: &[char], j: usize) -> bool {
+    let mut j = unjoined(c, j);
+    if c.get(j) == Some(&'(') {
+        // 표지가 길면 `special` 이 못 읽은 것으로 둔다.
+        let head = &c[j..c.len().min(j + 32)];
+        let Some(n) = head.iter().position(|x| *x == ')') else {
+            return true;
+        };
+        if head[..n].iter().any(|x| "PlrI".contains(*x)) {
+            return true;
+        }
+        j += n + 1;
+    }
+    let mut j = unjoined(c, j);
+    let mut pointed = false;
+    while let Some(x) = c.get(j).filter(|x| "#=^~+!".contains(**x)) {
+        pointed |= *x == '!';
+        j = unjoined(c, j + 1);
+    }
+    if let Some(next) = past_name(c, j) {
+        if pointed {
+            return true;
+        }
+        j = next;
+    } else if c.get(j).is_some_and(|x| "@*?$-".contains(*x)) {
+        // `${${…}…}`·`${$(…)…}` 의 뒤에 무엇이 붙는지는 따라가지 않는다.
+        if c[j] == '$' && c.get(j + 1).is_some_and(|x| "{(".contains(*x)) {
+            return true;
+        }
+        j = unjoined(c, j + 1);
+    } else if matches!(c.get(j), Some('"' | '`' | '\\')) {
+        return true;
+    }
+    if c.get(j) == Some(&'[') {
+        match plain_index(c, j) {
+            Some(next) => j = unjoined(c, next),
+            None => return true,
+        }
+    }
+    c.get(j) == Some(&':')
+        && c.get(j + 1).is_some_and(|x| !"-=+?".contains(*x))
+        && c[j..]
+            .iter()
+            .take_while(|x| **x != '}')
+            .any(|x| !(x.is_ascii_digit() || ": -".contains(*x)))
+}
+
 /// `${` 바로 뒤(`j`)가 이름이 아니라 명령이거나, 값을 다시 풀라는 표지인가.
 fn special(c: &[char], j: usize) -> bool {
     match c.get(j) {
@@ -410,25 +600,94 @@ fn special(c: &[char], j: usize) -> bool {
             // 표지가 길면 끝까지 찾지 않고 그렇다고 본다.
             let head = &c[j..c.len().min(j + 32)];
             let end = head.iter().position(|x| *x == ')');
-            end.is_none_or(|n| head[..n].contains(&'e'))
+            end.is_none_or(|n| head[..n].contains(&'e') || spreads(&c[j + n + 1..]))
         }
-        Some(x) => x.is_whitespace() || "|\\".contains(*x),
+        Some(x) => x.is_whitespace() || "|\\".contains(*x) || spreads(&c[j..]),
         None => false,
     }
 }
 
-fn backtick(c: &[char], i: usize, w: &mut Word, out: &mut Scan) -> usize {
-    w.open = true;
-    match c[i + 1..].iter().position(|x| *x == '`') {
-        Some(n) => {
-            out.nest(c[i + 1..i + 1 + n].iter().collect(), false);
-            i + n + 2
-        }
-        None => {
-            out.broken = true;
-            c.len()
+/// 백틱 안의 줄에서 `set` 글자 앞의 `\\` 를 한 겹 푼다.
+fn unescaped(text: &[char], set: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while let Some(&x) = text.get(i) {
+        let next = text.get(i + 1).filter(|_| x == '\\');
+        match next {
+            Some(n) => {
+                if !set.contains(*n) {
+                    out.push(x);
+                }
+                out.push(*n);
+                i += 2;
+            }
+            None => {
+                out.push(x);
+                i += 1;
+            }
         }
     }
+    out
+}
+
+/// 백틱 하나를 읽는다. `quoted` 는 큰따옴표나 `<<` 본문 안 — 거기서는 `\"` 도 풀릴 수 있어 두 가지로 다 읽는다.
+fn backtick(c: &[char], i: usize, quoted: bool, w: &mut Word, out: &mut Scan) -> usize {
+    w.open = true;
+    let mut j = i + 1;
+    while let Some(&x) = c.get(j) {
+        match x {
+            '`' => {
+                let text = &c[i + 1..j];
+                let mut lines = vec![text.iter().collect::<String>()];
+                if text.contains(&'\\') {
+                    lines.push(unescaped(text, "$`\\"));
+                    if quoted {
+                        lines.push(unescaped(text, "$`\\\""));
+                    }
+                    lines.dedup();
+                }
+                for line in lines {
+                    out.nest(line, false);
+                }
+                return j + 1;
+            }
+            '\\' => {
+                // 겹쳐 적은 백틱은 어디까지가 안쪽인지 틀리게 읽기 쉽다.
+                out.broken |= c.get(j + 1) == Some(&'`');
+                j += 2;
+            }
+            _ => j += 1,
+        }
+    }
+    out.broken = true;
+    c.len()
+}
+
+/// 글자로 둔 치환이 첨자(`이름[ ]`) 안에 있는가 — 값을 셈으로 다시 읽는 자리에서는 그 치환이 돈다.
+fn subscripted(text: &str) -> bool {
+    let c: Vec<char> = text.chars().collect();
+    let (mut depth, mut unsure) = (0usize, false);
+    for (i, x) in c.iter().enumerate() {
+        match x {
+            '[' if depth > 0 => depth += 1,
+            '[' => {
+                // 빈칸이나 이음 글자 뒤의 `[` 는 첨자가 아니라 조건이다. 맨 앞이면 이름이 다른 데 적혔을 수 있다.
+                let blank = |n: usize| c.get(n).is_some_and(|x| x.is_whitespace());
+                let test = match i.checked_sub(1).map(|n| c[n]) {
+                    Some('[') => blank(i + 1),
+                    Some(before) => before.is_whitespace() || ";&|(!".contains(before),
+                    None => blank(1) || c.get(1) == Some(&'[') && blank(2),
+                };
+                depth += usize::from(!test);
+            }
+            ']' if !unsure => depth = depth.saturating_sub(1),
+            '\'' | '"' | '\\' => unsure |= depth > 0,
+            '`' if depth > 0 => return true,
+            '$' if depth > 0 && c.get(i + 1) == Some(&'(') => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// 따옴표를 풀며 낱말 하나를 읽는다(보낼 곳·`<<` 의 끝 표지에 쓴다).
@@ -443,6 +702,11 @@ fn one_word(c: &[char], mut i: usize, out: &mut Scan) -> (Word, bool, usize) {
             break;
         }
         i = match x {
+            // 줄을 잇는 것은 따옴표가 아니다.
+            '\\' if c.get(i + 1) == Some(&'\n') => {
+                out.broken |= cuts(c, i);
+                i + 2
+            }
             '\'' | '"' | '\\' | '$' | '`' => {
                 quoted |= x != '$' && x != '`';
                 in_word(c, i, &mut w, out)
@@ -456,6 +720,8 @@ fn one_word(c: &[char], mut i: usize, out: &mut Scan) -> (Word, bool, usize) {
         };
     }
     w.open |= w.text.contains('\u{1}');
+    out.broken |= w.inert && subscripted(&w.text);
+    out.held |= holds_subst(&w);
     // 보낼 곳에 괄호가 붙으면 어디까지가 그 낱말인지 셸마다 다르다.
     out.broken |= c.get(i) == Some(&'(');
     (w, quoted, i)
@@ -487,13 +753,16 @@ fn in_word(c: &[char], i: usize, w: &mut Word, out: &mut Scan) -> usize {
             if let Some(n) = c.get(i + 1)
                 && *n != '\n'
             {
+                w.inert |= "$`".contains(*n);
                 w.text.push(*n);
             }
             i + 2
         }
         '\'' => match c[i + 1..].iter().position(|x| *x == '\'') {
             Some(n) => {
-                w.text.extend(&c[i + 1..i + 1 + n]);
+                let text = &c[i + 1..i + 1 + n];
+                w.inert |= text.iter().any(|x| "$`".contains(*x));
+                w.text.extend(text);
                 i + n + 2
             }
             None => {
@@ -512,12 +781,15 @@ fn in_word(c: &[char], i: usize, w: &mut Word, out: &mut Scan) -> usize {
                     }
                     Some('"') => return j + 1,
                     Some('$') => j = dollar(c, j, true, w, out),
-                    Some('`') => j = backtick(c, j, w, out),
+                    Some('`') => j = backtick(c, j, true, w, out),
                     Some('\\') => {
                         out.broken |= c[j - 1] == '$' && cuts(c, j);
                         match c.get(j + 1) {
                             Some('\n') | None => {}
-                            Some(n) if "\"\\$`".contains(*n) => w.text.push(*n),
+                            Some(n) if "\"\\$`".contains(*n) => {
+                                w.inert |= "$`".contains(*n);
+                                w.text.push(*n);
+                            }
                             Some(n) => w.text.extend(['\\', *n]),
                         }
                         j += 2;
@@ -532,7 +804,7 @@ fn in_word(c: &[char], i: usize, w: &mut Word, out: &mut Scan) -> usize {
         '$' => dollar(c, i, false, w, out),
         _ => {
             w.subst = true;
-            backtick(c, i, w, out)
+            backtick(c, i, false, w, out)
         }
     }
 }
@@ -558,6 +830,8 @@ pub fn scan(line: &str) -> Scan {
         if let Some(mut w) = cur.word.take() {
             // 부르는 쪽이 「줄에 없는 글」 자리에 넣는 표지다. 따옴표 안에 있어도 모르는 글이다.
             w.open |= w.text.contains('\u{1}');
+            cur.odd |= w.inert && subscripted(&w.text);
+            cur.held |= holds_subst(&w);
             // 어느 명령이 그것과 이어지는지는 따라가지 않는다.
             cur.odd |= w.is("coproc");
             cur.words.push(w);
@@ -599,6 +873,7 @@ pub fn scan(line: &str) -> Scan {
         end_word(cur);
         let mut done = std::mem::replace(cur, Cur::new(join, depth));
         out.broken |= done.odd;
+        out.held |= done.held;
         cur.cases = std::mem::take(&mut done.cases);
         cur.floor = depth.min(done.depth);
         if done.words.is_empty()
@@ -654,6 +929,8 @@ pub fn scan(line: &str) -> Scan {
                 for doc in std::mem::take(&mut docs) {
                     let mut body = String::new();
                     let mut closed = false;
+                    // `\\` 로 이어진 앞줄들. 표지를 따옴표로 묶지 않으면 셸은 이은 뒤에 표지와 견준다.
+                    let mut ahead: Option<String> = None;
                     while i < c.len() {
                         let end = c[i..]
                             .iter()
@@ -666,6 +943,16 @@ pub fn scan(line: &str) -> Scan {
                         } else {
                             row.as_str()
                         };
+                        if !doc.literal {
+                            let more = row.strip_suffix('\\');
+                            let part = more.unwrap_or(&row);
+                            let joined = ahead.is_some();
+                            let mut all = ahead.take().unwrap_or_default();
+                            // 이어진 줄의 탭을 떼는지는 셸마다 다르다.
+                            all.extend(part.chars().filter(|x| !doc.strip_tabs || *x != '\t'));
+                            out.broken |= joined && (all == doc.end || bare == doc.end);
+                            ahead = more.map(|_| all);
+                        }
                         if bare == doc.end {
                             closed = true;
                             break;
@@ -685,15 +972,19 @@ pub fn scan(line: &str) -> Scan {
                             j = match b[j] {
                                 '\\' => {
                                     out.broken |= j > 0 && b[j - 1] == '$' && cuts(&b, j);
+                                    let rest: String = b[j + 1..].iter().take(3).collect();
+                                    out.held |= shows_subst(&rest);
                                     j + 2
                                 }
                                 '$' => dollar(&b, j, true, &mut sink, &mut out),
-                                '`' => backtick(&b, j, &mut sink, &mut out),
+                                '`' => backtick(&b, j, true, &mut sink, &mut out),
                                 _ => j + 1,
                             };
                         }
                         filled = sink.open;
+                        out.held |= body.contains("<(") || body.contains(">(");
                     }
+                    out.held |= doc.literal && shows_subst(&body);
                     out.nested_at[from..].fill(doc.piece);
                     if let Some(p) = out.pieces.get_mut(doc.piece) {
                         add_input(&mut p.stdin, &body);
@@ -761,6 +1052,7 @@ pub fn scan(line: &str) -> Scan {
                 i += 1;
             }
             '(' => {
+                out.again |= c.get(i + 1) == Some(&'(');
                 let d = cur.depth + 1;
                 let before = out.pieces.len();
                 let closed = cur.closed && cur.words.is_empty() && cur.word.is_none();
@@ -803,7 +1095,7 @@ pub fn scan(line: &str) -> Scan {
                 // `<( )`·`>( )` — 안쪽 줄도 실행된다.
                 let mut w = cur.word.take().unwrap_or_default();
                 w.open = true;
-                match until_close(&c, i + 2) {
+                match until_close(&c, i + 2, &mut out) {
                     Some((inner, next)) => {
                         out.nest(inner, x == '>');
                         i = next;
@@ -835,6 +1127,8 @@ pub fn scan(line: &str) -> Scan {
                 if x == '<' && run == 2 {
                     let strip_tabs = c.get(i) == Some(&'-');
                     let (w, literal, next) = one_word(&c, i + usize::from(strip_tabs), &mut out);
+                    // 끝 표지가 줄을 넘으면 무엇이 표지인지 틀리게 읽기 쉽다.
+                    out.broken |= c[i..next].contains(&'\n');
                     docs.push(Heredoc {
                         piece: out.pieces.len(),
                         end: w.text,
@@ -851,6 +1145,8 @@ pub fn scan(line: &str) -> Scan {
                     let (w, quoted, next) = one_word(&c, i, &mut out);
                     i = next;
                     out.broken |= dup && w.text == COPROC_FD;
+                    // 이 자리의 글을 한 번 더 푸는 셸이 있다.
+                    out.again |= dup && (w.open || w.inert || w.text.contains('['));
                     if x == '>' {
                         forced(&c, next, &w, quoted, &mut cur.writes);
                     }
@@ -871,7 +1167,7 @@ pub fn scan(line: &str) -> Scan {
                 out.broken = true;
                 let mut w = cur.word.take().unwrap_or_default();
                 w.open = true;
-                match until_close(&c, i + 2) {
+                match until_close(&c, i + 2, &mut out) {
                     Some((inner, next)) => {
                         out.nest(inner, false);
                         i = next;

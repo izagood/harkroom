@@ -1,4 +1,5 @@
-//! 머지된 PR 이 나가는 곳에 닿았나(마이그레이션 311) — 스위치 `HARKROOM_PR_USABLE`(기본 꺼짐). **적기만** 한다: 깨움·글·허락은 이 기록을 읽지 않는다.
+//! 머지된 PR 이 나가는 곳에 닿았나(마이그레이션 311) — 스위치 `HARKROOM_PR_USABLE`(기본 꺼짐). **적기만** 한다: 이 기록으로 깨우거나 허락하지 않는다.
+//! 나가는 곳 모두에 닿으면 이어진 위임마다 소식 `pr_usable`(316)을 한 번 적는다.
 //!
 //! - 어느 폴더가 어디로 나가는지는 저장소마다 [`RULES_ENV`] 에 적는다([`Rules`]). 적지 않은 저장소의 PR 은 보지 않는다.
 //! - 나가는 곳은 둘이다.
@@ -34,6 +35,9 @@ pub const PRIVILEGES: &[(&str, &str)] = &[
     ("pr_usable", "UPDATE"),
     ("delegation_pr", "SELECT"),
     ("team_delegation", "SELECT"),
+    ("report_duty", "SELECT"),
+    ("report_news", "SELECT"),
+    ("report_news", "INSERT"),
 ];
 
 static READY: AtomicBool = AtomicBool::new(false);
@@ -264,6 +268,14 @@ fn next(was: Option<&str>, known: bool, has: Option<bool>) -> Option<&'static st
     }
 }
 
+/// 「쓸 수 있게 됨」 소식(316) — `$1` 이 PR 이 이어진, 보고 의무가 있는 위임마다 한 번.
+const NEWS_SQL: &str = "insert into report_news (delegation_id, kind, subject) \
+     select p.delegation_id, 'pr_usable', substr(p.scope, 6) || '#' || p.number \
+       from pr_usable u join delegation_pr p on p.scope = u.scope and p.number = u.number and p.state = 'merged' \
+       join report_duty r on r.delegation_id = p.delegation_id \
+      where u.id = $1::uuid and u.usable_at is not null \
+     on conflict on constraint report_news_once do nothing";
+
 /// 답을 적는다. `commit` 은 이 서버의 지금 커밋이고, 다른 커밋과 견준 답은 모름으로 친다. 내가 올린 PR 이 아니면 거짓.
 pub async fn answer(
     pool: &PgPool,
@@ -344,6 +356,9 @@ pub async fn answer(
     .bind(all)
     .execute(&mut *tx)
     .await?;
+    if all {
+        sqlx::query(NEWS_SQL).bind(id).execute(&mut *tx).await?;
+    }
     tx.commit().await?;
     Ok(Ok(()))
 }

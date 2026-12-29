@@ -3,7 +3,7 @@
 //! - 스위치 `HARKROOM_FAILURE_REPEAT`([`super::switches::FAILURE_REPEAT`])가 `off` 면 새로 저장하지 못한다 — 세는 쪽이 없는데
 //!   켜진 것처럼 서면 안 된다. 이미 저장된 줄을 끄거나 지우는 것은 막지 않는다.
 //! - 실패를 셀 채널은 **적은 것만**이고, 자동화 주인이 지금 볼 수 있는 채널이어야 한다. DM 은 받지 않는다.
-//!   채널에서 나가는 일은 저장한 뒤에도 생기므로, 세는 쪽도 그때의 권한을 다시 봐야 한다.
+//!   채널에서 나가는 일은 저장한 뒤에도 생기므로, 세는 쪽([`super::failure_repeat`])이 그때의 권한을 다시 본다.
 //! - MCP `automation.propose` 는 이 조건을 받지 않는다(스키마가 그대로다) — 사람이 설정에서 만든다.
 use crate::core::mcp::automation_propose::zod_trigger_order;
 use crate::core::msg_read::is_uuid;
@@ -25,9 +25,9 @@ pub fn available() -> bool {
     super::switches::read(&super::switches::FAILURE_REPEAT) != "off"
 }
 
-/// 되풀이되면 실제로 부르나 — `on` 일 때만. `shadow` 는 세기만 한다(앱은 그렇게 적는다).
+/// 되풀이되면 실제로 부르나 — `on` 이고 부를 권한이 있을 때만. `shadow` 는 세기만 한다(앱은 그렇게 적는다).
 pub fn calls() -> bool {
-    super::switches::read(&super::switches::FAILURE_REPEAT) == "on"
+    super::failure_call::on()
 }
 
 /// 목록 응답에 싣는 두 칸.
@@ -87,7 +87,11 @@ pub async fn refuse(read: &PgPool, owner: &str, trigger: &Value) -> Option<Respo
 }
 
 /// 그 사람이 지금 그 채널(DM 아님)을 볼 수 있나.
-async fn sees_channel(read: &PgPool, owner: &str, id: &str) -> Result<bool, sqlx::Error> {
+pub(crate) async fn sees_channel(
+    read: &PgPool,
+    owner: &str,
+    id: &str,
+) -> Result<bool, sqlx::Error> {
     let standard: Option<bool> =
         sqlx::query_scalar("select kind <> 'dm' from channel where id = $1::uuid")
             .bind(id)

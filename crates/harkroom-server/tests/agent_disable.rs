@@ -1231,3 +1231,43 @@ async fn restart_finishes_after_the_request_is_dropped() {
     .unwrap();
     assert_eq!(to, json!([op1]));
 }
+
+/// 다시 붙기·다시 시작·정의 밀기가 겹쳐도 보내기 차례를 서로 물고 멈추지 않는다. 차례의 시간 상한(10초)에 기대지 않고 끝나야 한다.
+#[tokio::test]
+async fn resync_and_restart_do_not_block_each_other() {
+    use harkroom_server::core::{agent_disable, operator_hub::process_hub};
+    let Some(url) = db_url() else { return };
+    let w = world(&url).await;
+    let pool = &w.pool;
+    enable_lines(pool);
+    let bot = &w.agents[0];
+    let ((op1, tok1), (op2, tok2)) = (&w.ops[0], &w.ops[1]);
+    let path = format!("/accounts/agents/{bot}/restart");
+    let hub = process_hub().unwrap();
+
+    tokio::time::timeout(Duration::from_secs(8), async {
+        // 하나씩: 자기 안에서 멈추지 않는다.
+        let (_w1, f) = hello(&w.base, tok1).await;
+        assert!(ids(&f, "assign").contains(bot), "{f:?}");
+        let (_w2, f) = hello(&w.base, tok2).await;
+        assert_eq!(ids(&f, "assign"), vec![bot.clone()], "{f:?}");
+        let (s, b) = req(&w.base, Method::POST, &path, Some(&w.sess), "{}").await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+        assert_eq!(b["operatorIds"], json!([op1, op2]));
+
+        // 한꺼번에: 서로 물지 않는다. 다시 붙는 기기는 소켓이 바뀌는 중일 수 있어 다시 시작은 붙어 있는 op1 로만 한다.
+        let one = format!("{path}?operatorId={op1}");
+        for _ in 0..3 {
+            let (again, restarted, pushed) = tokio::join!(
+                hello(&w.base, tok2),
+                req(&w.base, Method::POST, &one, Some(&w.sess), "{}"),
+                agent_disable::push_lines(pool, &hub, bot, None),
+            );
+            assert_eq!(again.1.last().unwrap()["agentIds"], json!([bot]));
+            assert_eq!(restarted.0, StatusCode::ACCEPTED, "{}", restarted.1);
+            pushed.unwrap();
+        }
+    })
+    .await
+    .expect("보내기 차례에서 멈췄다");
+}
