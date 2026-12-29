@@ -516,13 +516,12 @@ TESTS=(
   root_cascade
   wake_only
   wake_only_on
-  key_budget
   quota_wait
   quota_wait_line_only
   quota_wait_backoff
   stop_record
   cred_limit
-  cred_key_cap
+  no_key_daily_cap
   cred_tier
   run_resolve
   grant_delegate_daily_cap

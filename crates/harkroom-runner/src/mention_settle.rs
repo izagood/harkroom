@@ -564,7 +564,7 @@ pub fn settle(
         TurnEnd::ProviderLane { code, recallable } => {
             deps.log(&format!("API 키 연결 실패 — 재시도하지 않는다: {code}"));
             let (retryable, what, reason) = if code == crate::fail_text::KEY_CAP_CODE {
-                // 다시 불러도 자정 전에는 같은 자리에서 막힌다 — 풀린 뒤에는 서버의 한도 대기 줄이 이어 준다.
+                // 하루 상한이 남아 있는 옛 서버의 답이다. 다시 불러도 자정 전에는 같은 자리에서 막힌다.
                 (
                     false,
                     "API 키 하루 상한에 닿아 턴을 진행하지 못했다",

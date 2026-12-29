@@ -28,7 +28,7 @@ pub const STALLS_SQL: &str = "select d.plan_step_id, w.assignee_account_id::text
       from work w join team_delegation d on d.id = w.delegation_id \
      where w.thread_root_id = $1::uuid and w.closed_at is null and d.plan_step_id is not null and w.loop_idle >= 1";
 
-/// 걸린 한도 대기 예약 — `$1` 스레드 뿌리. 돌려주는 칸: 계정, 깨울 시각(epoch ms), 갈래(`key_cap` | `quota`).
+/// 걸린 한도 대기 예약 — `$1` 스레드 뿌리. 돌려주는 칸: 계정, 깨울 시각(epoch ms), 갈래(`quota` | 옛 줄의 `key_cap`).
 pub const QUOTA_SQL: &str = "select k.account_id::text, (extract(epoch from k.wake_at) * 1000)::int8, \
        m.meta->'wake'->>'quotaWait' \
       from agent_wake k join message m on m.id = k.message_id \

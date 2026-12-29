@@ -260,7 +260,6 @@ pub fn route_line(
             let (to_name, to_kind) = label(to)?;
             let why = match reason {
                 Limit::Quota => "사용 한도 소진·로그인 끊김",
-                Limit::KeyCap => "키 예산 상한 도달",
             };
             (
                 format!(

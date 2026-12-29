@@ -27,7 +27,7 @@ pub const CALL_TOO_OLD_CODE: &str = "call_too_old";
 /// 정본 `RETRY_REASON_MAX_CHARS`(모델 거절 사유 자르기).
 const RETRY_REASON_MAX_CHARS: usize = 160;
 
-/// API 키 하루 상한으로 서버가 그 턴의 키를 내주지 않았거나(`key_budget`) 도는 중에 모델 중계가 거절했다 — 설정 문제가 아니라 기다리면 풀린다.
+/// **옛 서버만 낸다** — 키 하루 상한은 없앴다. 새 앱이 아직 안 올린 서버에 붙었을 때 「주소·키를 확인하라」고 잘못 안내하지 않게 문구만 남긴다.
 pub const KEY_CAP_CODE: &str = "key_cap";
 /// 이 기기에 lane 턴 격리 도구(linux bubblewrap)가 없어 띄우지 않았다(B1) — 키 설정이 아니라 기기에 설치할 것.
 pub use crate::lane_sandbox::SANDBOX_MISSING_CODE;

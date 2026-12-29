@@ -9,9 +9,8 @@
 //!   오퍼레이터는 0 부터 세기 시작할 때마다 새 셈 번호(`counterId`)를 붙인다. 번호가 다른 값은 서로 덮지 않고 다 더해진다.
 //!   (임대, 비밀) 하나에 받는 셈 번호는 [`COUNTERS_MAX`] 개까지다. 이미 센 줄의 자격 줄은 바꾸지 않는다.
 //! - 답 `{"received": [참·거짓, …]}` 는 보낸 줄과 같은 순서다. 거짓은 서버가 내준 적 없거나 셈 번호가 넘친 줄이라 다시 보내도 같다.
-//!   같은 순서의 `left` 는 그 값이 적힌 자격 줄이 오늘 남긴 가중 토큰([`super::key_budget::left`])이고, 상한이 없거나 안 받은 줄이면 `null` 이다.
 //! - 러너 코어 소켓의 전달 목록(오퍼레이터 `forward::REST_ALLOW`)에는 없다 — 오퍼레이터가 직접 부른다.
-//! - 하루 합에 넣는 것은 [`super::key_budget`] 이 한다. **비용 상한이지 보안 경계가 아니다** — 값은 오퍼레이터가 센 것이다.
+//! - 기록만 한다 — 이 값으로 턴을 막지 않는다.
 use super::agent_combo_credential::through_operator_json;
 use super::agent_secret_reveal::{AgentSecretRevealState, no_store};
 use crate::directory::{internal, json_err, json_ok};
@@ -20,7 +19,6 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// 받는 길.
@@ -107,55 +105,6 @@ const REPORT_SQL: &str = "with today as (select (now() at time zone 'Asia/Seoul'
        cache_write = greatest(u.cache_write, excluded.cache_write), \
        reported_at = coalesce(u.reported_at, excluded.reported_at) \
      returning u.credential_id::text";
-
-/// 그 (임대, 비밀)의 오늘 센 값이 적힌 자격 줄들.
-const TODAY_LINES_SQL: &str = "select distinct credential_id::text from model_relay_usage \
-     where lease_id = $1::uuid and secret_id = $2::uuid and counter_id <> '00000000-0000-0000-0000-000000000000' \
-       and day = (now() at time zone 'Asia/Seoul')::date";
-
-/// 키를 내줄 때 싣는 오늘 남은 양 — 내주는 자격 줄과, 그 (임대, 비밀)의 오늘 센 값이 적힌 줄 가운데 가장 적은 값.
-/// 상한이 없으면 `None`.
-pub async fn left_on_open(
-    pool: &PgPool,
-    lease_id: &str,
-    secret_id: &str,
-    credential_id: &str,
-) -> sqlx::Result<Option<i64>> {
-    let Some(mut least) = super::key_budget::left(credential_id).await? else {
-        return Ok(None);
-    };
-    let lines: Vec<String> = sqlx::query_scalar(TODAY_LINES_SQL)
-        .bind(lease_id)
-        .bind(secret_id)
-        .fetch_all(pool)
-        .await?;
-    for id in lines.iter().filter(|id| *id != credential_id) {
-        if let Some(n) = super::key_budget::left(id).await? {
-            least = least.min(n);
-        }
-    }
-    Ok(Some(least))
-}
-
-/// 보고마다 그 값이 적힌 자격 줄([`report`] 의 답)의 오늘 남은 양 — 몸의 줄을 다 적은 뒤에 읽는다. 같은 자격 줄은 한 번만 읽는다.
-async fn lefts(lines: &[Option<String>]) -> sqlx::Result<Vec<Option<i64>>> {
-    let mut seen: HashMap<&str, Option<i64>> = HashMap::new();
-    let mut out = Vec::with_capacity(lines.len());
-    for line in lines {
-        out.push(match line.as_deref() {
-            None => None,
-            Some(id) => match seen.get(id) {
-                Some(n) => *n,
-                None => {
-                    let n = super::key_budget::left(id).await?;
-                    seen.insert(id, n);
-                    n
-                }
-            },
-        });
-    }
-    Ok(out)
-}
 
 /// 보고 한 줄.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,12 +198,7 @@ pub async fn receive(State(st): State<Arc<AgentSecretRevealState>>, req: Request
         }
     }
     let received: Vec<bool> = lines.iter().map(Option::is_some).collect();
-    match lefts(&lines).await {
-        Ok(left) => no_store(json_ok(
-            json!({ "received": received, "left": left }).to_string(),
-        )),
-        Err(e) => internal(e),
-    }
+    no_store(json_ok(json!({ "received": received }).to_string()))
 }
 
 #[cfg(test)]
