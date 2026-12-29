@@ -176,20 +176,24 @@ fn extra_env_of_any_name_reaches_the_harness_process() {
     let env = crate::turn_env::child_env(&i, &parent, std::path::Path::new("/h")).unwrap();
     assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "tok-123");
     // 진짜 프로세스를 띄워 받은 값을 본다.
+    let out = print_env_command().env_clear().envs(&env).output().unwrap();
+    assert!(out.status.success(), "{:?}", out.status);
+    let printed = String::from_utf8(out.stdout).unwrap();
     for (k, v) in extra.as_object().unwrap() {
-        let out = std::process::Command::new("/usr/bin/env")
-            .env_clear()
-            .envs(&env)
-            .output()
-            .unwrap();
         let line = format!("{k}={}", v.as_str().unwrap());
-        assert!(
-            String::from_utf8(out.stdout)
-                .unwrap()
-                .lines()
-                .any(|l| l == line),
-            "{k}"
-        );
+        assert!(printed.lines().any(|l| l == line), "{k}");
+    }
+}
+
+/// 받은 env 를 `이름=값` 줄로 찍는 프로그램 — Windows 에는 `/usr/bin/env` 가 없어 cmd 의 `set` 을 쓴다.
+fn print_env_command() -> std::process::Command {
+    if cfg!(windows) {
+        let sys = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let mut c = std::process::Command::new(format!(r"{sys}\System32\cmd.exe"));
+        c.args(["/D", "/C", "set"]);
+        c
+    } else {
+        std::process::Command::new("/usr/bin/env")
     }
 }
 
