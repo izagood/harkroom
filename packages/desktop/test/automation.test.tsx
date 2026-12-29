@@ -12,7 +12,7 @@ import { useActiveStore as useAppStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { MessageItem } from '../src/components/MessageItem';
 import { translator } from '../src/i18n';
-import { describeTrigger, readAutomationMeta } from '../src/lib/automation';
+import { describeTrigger, leadingHandle, readAutomationMeta, withLeadingHandle } from '../src/lib/automation';
 import { acc, msg } from './helpers/fakeApi';
 
 beforeEach(() => {
@@ -317,5 +317,50 @@ describe('설정 › 자동화 — 승인을 기다리는 제안', () => {
     expect(api.deleteAutomation).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '삭제 확인' }));
     await waitFor(() => expect(api.deleteAutomation).toHaveBeenCalledWith('p1'));
+  });
+});
+
+describe('같은 실패가 되풀이될 때', () => {
+  const C1 = '11111111-1111-4111-8111-111111111111';
+  const C2 = '22222222-2222-4222-8222-222222222222';
+  const setup = (failureTrigger: boolean) => {
+    const createAutomation = vi.fn(async (_input: unknown) => ({}));
+    useAppStore.getState().set({
+      accounts: { u1: acc('u1', 'alice'), g1: acc('g1', 'fixer', 'agent') },
+      channels: [{ id: C1, name: 'task', kind: 'standard' }, { id: C2, name: 'dev', kind: 'standard' }] as never,
+    });
+    setController({ api: { baseUrl: 'https://c.example.com', failureTrigger, listAutomations: vi.fn(async () => []), createAutomation } } as unknown as Controller);
+    render(<AutomationsSettings />);
+    return createAutomation;
+  };
+
+  it('서버가 받지 않으면 고르는 칸이 없다', async () => {
+    setup(false);
+    fireEvent.click(await screen.findByText(/새 자동화|\+ /));
+    expect(screen.queryByText('같은 실패가 되풀이될 때')).toBeNull();
+  });
+
+  it('채널과 부를 에이전트를 고르면 그 둘만 담아 저장한다', async () => {
+    const create = setup(true);
+    fireEvent.click(await screen.findByText(/새 자동화|\+ /));
+    fireEvent.click(await screen.findByText('같은 실패가 되풀이될 때'));
+    fireEvent.change(screen.getByLabelText('이름'), { target: { value: '실패 살피기' } });
+    fireEvent.change(document.querySelector('textarea')!, { target: { value: '원인을 찾아 줘' } });
+    const save = screen.getByText('만들기').closest('button')!;
+    fireEvent.click(screen.getByText('#dev', { selector: '[data-testid="automation-watch"]' }));
+    expect(save.disabled).toBe(true); // 부를 에이전트가 없으면 저장할 수 없다
+    fireEvent.change(screen.getByLabelText('부를 에이전트'), { target: { value: 'fixer' } });
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await waitFor(() => expect(create).toHaveBeenCalled());
+    expect(create.mock.calls[0]![0]).toMatchObject({
+      body: '@fixer 원인을 찾아 줘', trigger: { kind: 'failure', channelIds: [C2] }, debounceSec: null,
+    });
+  });
+
+  it('부를 에이전트를 바꾸면 맨 앞 이름만 바뀐다', () => {
+    expect(withLeadingHandle('@fixer 봐 줘 @alice', 'debug')).toBe('@debug 봐 줘 @alice');
+    expect(withLeadingHandle('봐 줘', 'debug')).toBe('@debug 봐 줘');
+    expect(leadingHandle('봐 줘 @fixer')).toBe('');
   });
 });

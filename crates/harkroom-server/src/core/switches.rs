@@ -390,7 +390,17 @@ pub const REGISTRY: &[Switch] = &[
     DELEGATION_STUCK,
     STUCK_CARD,
     THREAD_PROGRESS,
+    FAILURE_REPEAT,
 ];
+
+/// 같은 원인의 실패가 되풀이되면 자동화가 에이전트를 부르는 장치. `off` 면 그 시작 조건을 새로 저장하지 못한다(`automation_failure`).
+/// `shadow` 는 세기만, `on` 은 부르기까지다 — 세고 부르는 코드는 뒤 PR 이 더한다. 에이전트를 저절로 부르게 되므로 등급은 카드다.
+pub const FAILURE_REPEAT: Switch = Switch {
+    key: "HARKROOM_FAILURE_REPEAT",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
 
 /// `on` 이면 처음 요청한 스레드에서 다른 스레드의 도는 턴과 기다리는 것을 읽는 길(`GET /threads/{rootId}/progress`)이 답한다(`thread_progress`).
 /// 다른 채널의 일을 보이는 길이라 시험으로 저절로 켜지 않는다 — 등급은 카드다.
@@ -808,7 +818,10 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 45);
+        assert_eq!(REGISTRY.len(), 46);
+        assert_eq!(FAILURE_REPEAT.key, "HARKROOM_FAILURE_REPEAT");
+        assert_eq!(FAILURE_REPEAT.default, "off");
+        assert_eq!(FAILURE_REPEAT.grade, Grade::Card);
         assert_eq!(THREAD_PROGRESS.key, "HARKROOM_THREAD_PROGRESS");
         assert_eq!(THREAD_PROGRESS.default, "off");
         assert_eq!(THREAD_PROGRESS.grade, Grade::Card);
