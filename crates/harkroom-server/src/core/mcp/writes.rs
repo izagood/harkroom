@@ -78,6 +78,8 @@ pub const SERVED: &[&str] = &[
     "thread.continue",
     // SW3 — 스위치 시험 열기. 쓰기는 [`McpWrites::switch_trial`] 이 있을 때만(장치가 꺼져 있으면 `trial_off`, 권한이 없으면 `unavailable`).
     "switch.trial",
+    // 소식 번호 붙이기 — 글 쓰기 풀([`McpWrites::post`])이 있을 때만.
+    "news.told",
 ];
 
 /// TS 가 조건부로 싣는 도구 — `/mcp/admit` 이 `registered: true` 라고 답했을 때만 Rust 가 답한다([`super::route::serve`]).

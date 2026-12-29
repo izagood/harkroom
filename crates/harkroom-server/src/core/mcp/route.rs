@@ -398,18 +398,25 @@ pub async fn handle(
                     r,
                 )
                 .await;
+                let r = super::disposal::after(
+                    &pool,
+                    writes.decision.as_ref(),
+                    &me,
+                    disposal_root.as_deref(),
+                    &disposal,
+                    &side,
+                    r,
+                )
+                .await;
+                // 턴 도중에 생긴 소식 — 아직 안 알린 것을 답에 싣는다.
                 return Some(
-                    super::disposal::after(
-                        &pool,
-                        writes.decision.as_ref(),
-                        &me,
-                        disposal_root.as_deref(),
-                        &disposal,
-                        &side,
-                        r,
-                    )
-                    .await,
+                    crate::core::untold_news::after(&pool, &me, disposal_root.as_deref(), &side, r)
+                        .await,
                 );
+            }
+            if tool == "news.told" {
+                let st = writes.post.as_ref()?;
+                return crate::core::untold_news::answer_told(&st.write, &me, &args).await;
             }
             if tool == "message.askBundle"
                 && args.get("bundleId").is_none()
