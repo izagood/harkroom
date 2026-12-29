@@ -30,6 +30,10 @@ pub const REFUSALS: &[(&str, &str)] = &[
         "a person decides a permission request or merge-denial card on its card or bundle row — an agent cannot close it",
     ),
     (
+        "bundle_item_stuck",
+        "the server raised this card for a blocked task — only the person it is addressed to can answer or close it",
+    ),
+    (
         "bundle_item_resolved",
         "that row is already answered or closed",
     ),
@@ -134,6 +138,15 @@ async fn check(
     {
         return Ok(Err(Refused("bundle_item_link")));
     }
+    // 막혀서 서버가 세운 카드는 받는 사람이 직접 답하거나 닫는다.
+    let stuck: Option<i32> =
+        sqlx::query_scalar("select 1 from message where id = $1::uuid and meta ? 'stuckCard'")
+            .bind(root_id)
+            .fetch_optional(read)
+            .await?;
+    if stuck.is_some() {
+        return Ok(Err(Refused("bundle_item_stuck")));
+    }
     let bundle_root = thread_root.unwrap_or_else(|| bundle_id.to_owned());
     // id 는 DB 에서 읽은 것을 쓴다 — 대문자 uuid 가 와도 TS(`reply.id`)처럼 소문자로 적힌다.
     let reply: Option<(String, String)> = sqlx::query_as(
@@ -208,6 +221,7 @@ pub async fn resolve(
                 and meta->'ask'->>'closedAt' is null \
                 and not (meta ? 'permissionRequest') \
                 and not (meta ? 'mergeDenial') \
+                and not (meta ? 'stuckCard') \
               returning author_id::text",
         )
         .bind(root_id)

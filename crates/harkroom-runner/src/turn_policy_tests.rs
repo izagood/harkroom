@@ -551,3 +551,38 @@ fn model_rejection_shows_only_the_masked_line() {
     };
     assert_eq!(api_error, crate::turn_end::MASKED_API_ERROR);
 }
+
+/// 조직이 구독을 막은 계정·로그인 시한이 끝난 계정은 다음 계정으로 넘기고 표식을 세운다. 글에는 로그인 실패 문구가 없어도 된다.
+#[test]
+fn an_account_refusal_code_switches_the_account_whatever_the_text_says() {
+    for code in crate::harness_errors::CREDENTIAL_CODES {
+        let mut e = err(Some("some wording that may change"));
+        assert!(e.account_failure().is_none());
+        e.marks.harness_credential_code = Some(code);
+        assert_eq!(
+            e.account_failure().map(|f| f.kind),
+            Some(AccountFailureKind::Credential),
+            "{code}"
+        );
+        assert_eq!(e.attempt_end(), AttemptEnd::Credential, "{code}");
+    }
+    // 코드를 적지 않는 판의 로그인 시한 문구.
+    let e = err(Some("Login reached its time limit · Please run /login"));
+    assert_eq!(e.attempt_end(), AttemptEnd::Credential);
+}
+
+/// 하루 상한은 하네스가 계정 거절 코드를 적어도 계정 문제가 아니다 — 넘기지도 표식을 세우지도 않는다.
+#[test]
+fn a_relay_cap_wins_over_the_account_refusal_code() {
+    let mut e = err(Some("API Error: 403 relay_key_cap"));
+    e.marks.harness_credential_code = Some("authentication_failed");
+    assert!(e.account_failure().is_none());
+    assert_eq!(e.attempt_end(), AttemptEnd::OtherErr);
+    assert!(matches!(e.into_turn_end(), TurnEnd::ProviderLane { .. }));
+    // 상태 숫자만으로는 계정 문제로 보지 않는다.
+    assert!(
+        err(Some("API Error: 403 forbidden"))
+            .account_failure()
+            .is_none()
+    );
+}

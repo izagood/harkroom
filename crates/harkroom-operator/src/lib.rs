@@ -78,6 +78,7 @@ pub mod op_token;
 pub mod open_files;
 pub mod pr_diff_id;
 pub mod pr_gate;
+pub mod pr_usable;
 pub mod pr_watch_poller;
 pub mod provider_lane_mount;
 pub mod provider_usage;

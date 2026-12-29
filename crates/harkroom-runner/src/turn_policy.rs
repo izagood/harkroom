@@ -70,24 +70,27 @@ fn axis_owns(marks: &FailureMarks) -> bool {
 }
 
 /// 정본 `HARNESS_CREDENTIAL_PATTERNS` — 공백을 **전부** 지운 뒤 맞춘다(화면 폭 랩과 무관하게).
-const HARNESS_CREDENTIAL_PATTERNS: [&str; 6] = [
+const HARNESS_CREDENTIAL_PATTERNS: [&str; 7] = [
     "couldnotresolveauthentication",
     "x-api-key",
     "authentication_error",
     "failedtoauthenticate",
     "oauthsessionexpired",
     "notloggedin",
+    "loginreacheditstimelimit",
 ];
 
-/// 정본 `isCredentialFailure` 의 하네스 갈래 — 하네스 기록의 API 오류 줄만 본다.
+/// 정본 `isCredentialFailure` 의 하네스 갈래 — 하네스 기록의 API 오류만 본다. 하네스가 적은 코드가 먼저이고, 코드가 없는
+/// 기록은 글로 가른다. 계정과 상관없는 403([`relay_key_cap`])은 부르는 쪽이 먼저 뺀다.
 pub fn harness_credential(marks: &FailureMarks) -> bool {
     if let Some(e) = &marks.harness_turn_error {
         return e.kind == HarnessErrorKind::Credential;
     }
-    marks
-        .harness_api_error
-        .as_deref()
-        .is_some_and(credential_from_text)
+    marks.harness_credential_code.is_some()
+        || marks
+            .harness_api_error
+            .as_deref()
+            .is_some_and(credential_from_text)
 }
 
 /// 그 글이 자격증명 실패를 말하는가([`HARNESS_CREDENTIAL_PATTERNS`]).

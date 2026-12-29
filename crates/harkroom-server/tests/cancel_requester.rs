@@ -1,7 +1,9 @@
 //! 턴을 시킨 본인의 멈추기(`core/cancel_requester.rs`)를 라우트(`POST /agent-sessions/{id}/cancel`)로 실제 스키마에서 본다:
 //! 시킨 본인은 되고, 다른 사람·시킨 사람이 빈 턴·섞인 스레드·사람이 연 터미널은 403, 소유자·admin 은 그대로 된다.
 //! 시킨 본인이 멈추면 그 사람이 시킨 위임과 예약만 닫히고, 소유자가 시킨 것과 시킨 사람이 빈 것은 남는다.
-//! 세션은 실제 러너처럼 임대보다 먼저 시작했고, 임대와는 원인 글 id 로 잇는다. 그 id 가 없거나 깨졌거나 산 임대의 것이 아니면 403. 아래로 전하는 멈춤(스위치 둘을 켠 채)은 소유자·admin 의 멈춤에만 돈다.
+//! 세션은 실제 러너처럼 임대보다 먼저 시작했고, 임대와는 원인 글 id 로 잇는다. 그 id 가 없거나 깨졌거나 산 임대의 것이 아니면 403.
+//! 카드 답·예약·버튼으로 깬 턴은 실제 임대 발급(`turn_lease::issue`)으로 낸 값을 읽는다 — 시킨 사람 스위치를 켠 때와 끈 때 둘 다.
+//! 아래로 전하는 멈춤(스위치 둘을 켠 채)은 시킨 본인의 멈춤이면 담당 쪽에서도 그 사람이 시킨 턴·예약·위임에만 닿는다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
 use axum::extract::{Path, Request, State};
 use harkroom_server::auth::{Account, Auth};
@@ -9,6 +11,7 @@ use harkroom_server::core::operator_hub::OperatorHub;
 use harkroom_server::core::relay::RelayHub;
 use harkroom_server::core::relay_link::{LinkHooks, RelayLink, db_assign_check};
 use harkroom_server::core::relay_routes::{self, RelayCore};
+use harkroom_server::core::turn_lease::{Issue, issue};
 use harkroom_server::core::turn_settle::settle_hook;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -82,11 +85,12 @@ fn cancels(frames: &Mutex<Vec<Value>>) -> usize {
 }
 
 impl Env {
-    /// 글 하나 — 시킨 사람 칸은 `by`(없으면 비운다).
+    /// 글 하나 — 시킨 사람 두 칸은 `by`(없으면 비운다).
     async fn post(&self, author: &str, root: Option<&str>, by: Option<&str>) -> String {
         sqlx::query_scalar(
-            "insert into message(channel_id, thread_root_id, author_id, body, kind, principal_account_id) \
-             values ($1::uuid, $2::uuid, $3::uuid, 'x', 'user', $4::uuid) returning id::text",
+            "insert into message(channel_id, thread_root_id, author_id, body, kind, principal_account_id, \
+                                 shadow_principal_id, shadow_principal_branch) \
+             values ($1::uuid, $2::uuid, $3::uuid, 'x', 'user', $4::uuid, $4::uuid, 'same') returning id::text",
         )
         .bind(&self.channel)
         .bind(root)
@@ -105,9 +109,9 @@ impl Env {
         let cause = self.post(&self.helper, Some(root), None).await;
         sqlx::query_scalar(
             "insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, \
-                                           created_at, expires_at, principal_account_id) \
+                                           created_at, expires_at, principal_account_id, shadow_principal_id, shadow_principal_branch) \
              values (gen_random_uuid()::text, $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, \
-                     now(), now() + interval '5 minutes', $6::uuid) returning id::text",
+                     now(), now() + interval '5 minutes', $6::uuid, $6::uuid, 'same') returning id::text",
         )
         .bind(agent)
         .bind(&self.operator)
@@ -172,6 +176,63 @@ impl Env {
         let msg = self.post(agent, Some(root), by).await;
         self.wake_row(agent, &msg, work).await;
         msg
+    }
+
+    /// 스레드 `root` 의 글 하나로 에이전트를 깨우고 실제로 임대를 받는다. `noted` 는 글에 적힌 (지금 값, 계산한 값)이다.
+    /// 그 스레드의 앞 임대는 끝낸다. 돌려주는 것은 임대 id 와 그 (지금 값, 계산한 값).
+    async fn turn(
+        &self,
+        root: &str,
+        author: &str,
+        kind: &str,
+        meta: Value,
+        noted: (Option<&str>, Option<&str>),
+        reason: &str,
+    ) -> (String, Option<String>, Option<String>) {
+        let m: String = sqlx::query_scalar(
+            "insert into message(channel_id, thread_root_id, author_id, body, kind, meta, principal_account_id, \
+                                 shadow_principal_id, shadow_principal_branch) \
+             values ($1::uuid, $2::uuid, $3::uuid, 'x', $4, $5, $6::uuid, $7::uuid, 'same') returning id::text",
+        )
+        .bind(&self.channel)
+        .bind(root)
+        .bind(author)
+        .bind(kind)
+        .bind(meta)
+        .bind(noted.0)
+        .bind(noted.1)
+        .fetch_one(&self.admin)
+        .await
+        .unwrap();
+        sqlx::query(
+            "insert into wake(origin, account_id, message_id, reason, wire_id, state) \
+             values ('human_post', $1::uuid, $2::uuid, $3, nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
+        )
+        .bind(&self.agent)
+        .bind(&m)
+        .bind(reason)
+        .execute(&self.admin)
+        .await
+        .unwrap();
+        sqlx::query("update secret_turn_lease set ended_at = now() where thread_root_id = $1::uuid and ended_at is null")
+            .bind(root)
+            .execute(&self.admin)
+            .await
+            .unwrap();
+        let Issue::Ok(i) = issue(&self.admin, &self.agent, &self.operator, &m, None)
+            .await
+            .unwrap()
+        else {
+            panic!("lease not issued");
+        };
+        let (now, new) = sqlx::query_as(
+            "select principal_account_id::text, shadow_principal_id::text from secret_turn_lease where id = $1::uuid",
+        )
+        .bind(&i.lease_id)
+        .fetch_one(&self.admin)
+        .await
+        .unwrap();
+        (i.lease_id, now, new)
     }
 
     async fn wake_row(&self, agent: &str, msg: &str, work: &str) {
@@ -258,8 +319,8 @@ impl Env {
         .unwrap()
     }
 
-    /// `asker` 가 시킨 턴이 담당에게 일을 넘겼고, 담당은 그 작업으로 **소유자가 시킨** 턴을 돌리며 예약도 걸어 둔 스레드.
-    async fn handed(&self, root: &str, asker: &str, owner: &str) -> Handed {
+    /// `asker` 가 시킨 턴이 담당에게 일을 넘겼고, 담당은 그 작업으로 `owner` 가 시킨 턴을 돌리며 예약도 걸어 둔 스레드.
+    async fn handed(&self, root: &str, asker: &str, owner: Option<&str>) -> Handed {
         let asked = self.lease(root, Some(asker)).await;
         let top = self.work(root, &self.agent, None, None).await;
         let delegation = self
@@ -268,17 +329,23 @@ impl Env {
         let below = self
             .work(root, &self.helper, Some(&delegation), Some(&top))
             .await;
-        let lease = self.lease_of(&self.helper, root, Some(owner)).await;
-        let wake = self.wake_of(&self.helper, root, Some(owner), &below).await;
+        let lease = self.lease_of(&self.helper, root, owner).await;
+        let wake = self.wake_of(&self.helper, root, owner, &below).await;
         // 작업 없이 위임 글을 원인으로 건 예약 — 덧붙임 스위치가 닫는 꼴.
-        let bare = one(
-            &self.admin,
-            "insert into message(channel_id, thread_root_id, author_id, body, kind, principal_account_id, cause_message_id) \
-             select $1::uuid, $2::uuid, $3::uuid, 'x', 'wake', $4::uuid, message_id \
+        let bare: String = sqlx::query_scalar(
+            "insert into message(channel_id, thread_root_id, author_id, body, kind, principal_account_id, \
+                                 shadow_principal_id, cause_message_id) \
+             select $1::uuid, $2::uuid, $3::uuid, 'x', 'wake', $4::uuid, $4::uuid, message_id \
                from team_delegation where id = $5::uuid returning id::text",
-            &[&self.channel, root, &self.helper, owner, &delegation],
         )
-        .await;
+        .bind(&self.channel)
+        .bind(root)
+        .bind(&self.helper)
+        .bind(owner)
+        .bind(&delegation)
+        .fetch_one(&self.admin)
+        .await
+        .unwrap();
         self.wake_row(&self.helper, &bare, "").await;
         Handed {
             asked,
@@ -345,18 +412,15 @@ impl Env {
     }
 }
 
-#[tokio::test]
-async fn the_requester_stops_only_their_own_turn_and_work() {
-    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
-        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
-        return;
-    };
-    // 스위치는 처음 읽힐 때 한 번만 읽힌다 — 이 바이너리의 시험은 이것 하나다.
-    unsafe {
-        std::env::set_var("HARKROOM_CANCEL_DOWN", "on");
-        std::env::set_var("HARKROOM_CANCEL_DOWN_CAUSE_WAKES", "on");
-    }
-    let admin = PgPool::connect(&url).await.unwrap();
+struct People {
+    owner: String,
+    asker: String,
+    other: String,
+}
+
+/// 소유자가 있는 에이전트 하나와 담당 하나가 붙은 서버.
+async fn setup(url: &str) -> (Env, People) {
+    let admin = PgPool::connect(url).await.unwrap();
     let write = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
         Ok(w) => PgPool::connect(&w).await.unwrap(),
         Err(_) => admin.clone(),
@@ -428,7 +492,7 @@ async fn the_requester_stops_only_their_own_turn_and_work() {
         &[],
     )
     .await;
-    let e = Env {
+    let env = Env {
         admin,
         core,
         hub,
@@ -440,6 +504,36 @@ async fn the_requester_stops_only_their_own_turn_and_work() {
         frames,
         helper_frames,
     };
+    (
+        env,
+        People {
+            owner,
+            asker,
+            other,
+        },
+    )
+}
+
+#[tokio::test]
+async fn the_requester_stops_only_their_own_turn_and_work() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    // 스위치는 처음 읽힐 때 한 번만 읽힌다 — 시험마다 프로세스가 따로다(nextest).
+    unsafe {
+        std::env::set_var("HARKROOM_CANCEL_DOWN", "on");
+        std::env::set_var("HARKROOM_CANCEL_DOWN_CAUSE_WAKES", "on");
+    }
+    let (
+        e,
+        People {
+            owner,
+            asker,
+            other,
+        },
+    ) = setup(&url).await;
+    let (agent, helper) = (e.agent.clone(), e.helper.clone());
     let (own, ask, oth, adm) = (
         who(&owner, false),
         who(&asker, false),
@@ -453,8 +547,8 @@ async fn the_requester_stops_only_their_own_turn_and_work() {
     // s1 시킨 본인 · s2 시킨 사람이 빔 · s3 두 사람이 섞임 · s4 임대 하나에 터미널 하나 · s5 멘션 둘에 임대 하나
     // s6 끝난 임대의 원인 글 · s7 원인 글 없음(옛 러너) · s8 원인 글이 깨짐 · s9·s10 담당에게 일을 넘긴 턴
     let at = |sid: &str, i: usize, mode: &str| e.session(sid, &agent, &roots[i], mode);
-    let by_asker = e.handed(&roots[8], &asker, &owner).await;
-    let by_owner = e.handed(&roots[9], &asker, &owner).await;
+    let by_asker = e.handed(&roots[8], &asker, Some(&owner)).await;
+    let by_owner = e.handed(&roots[9], &asker, Some(&owner)).await;
     let mut below = [
         e.session("h9", &helper, &roots[8], "mention"),
         e.session("h10", &helper, &roots[9], "mention"),
@@ -620,7 +714,7 @@ async fn the_requester_stops_only_their_own_turn_and_work() {
     assert!(e.judged_canceled(&agent, &mine).await);
     assert!(!e.judged_canceled(&agent, &owners_old).await);
 
-    // ── 시킨 본인의 멈춤은 담당에게 전하지 않는다: 위임만 닫히고 담당의 턴·예약·판정은 그대로다 ──
+    // ── 담당이 그 작업으로 돌리는 것이 소유자가 시킨 턴이면: 위임만 닫히고 담당의 턴·예약·판정은 그대로다 ──
     assert_eq!(e.cancel(&ask, "s9").await, 202);
     assert!(!e.open(&by_asker.delegation).await);
     assert_eq!(cancels(&e.helper_frames), 0);
@@ -674,4 +768,797 @@ async fn the_requester_stops_only_their_own_turn_and_work() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     assert_eq!(unmarked().await, want);
+}
+
+impl Env {
+    /// 임대와 예약 줄의 계산한 시킨 사람을 바꾼다 — 지금 값은 그대로다.
+    async fn computed(&self, h: &Handed, by: Option<&str>) {
+        sqlx::query(
+            "with l as (update secret_turn_lease set shadow_principal_id = $1::uuid where id = $2::uuid) \
+             update message set shadow_principal_id = $1::uuid where id = any($3::uuid[])",
+        )
+        .bind(by)
+        .bind(&h.lease)
+        .bind(h.wakes.to_vec())
+        .execute(&self.admin)
+        .await
+        .unwrap();
+    }
+
+    /// 담당이 그 위임을 하다가 다시 넘긴 위임 — 위임 글의 시킨 사람은 `by`.
+    async fn passed_on(&self, root: &str, h: &Handed, by: &str) -> String {
+        let d = self.given(root, &self.helper, &self.agent, Some(by)).await;
+        sqlx::query(
+            "update team_delegation set parent_delegation_id = $2::uuid where id = $1::uuid",
+        )
+        .bind(&d)
+        .bind(&h.delegation)
+        .execute(&self.admin)
+        .await
+        .unwrap();
+        d
+    }
+
+    /// 담당의 멈춤 신호가 간 세션.
+    fn helper_stops(&self) -> Vec<String> {
+        let f = self.helper_frames.lock().unwrap();
+        f.iter()
+            .filter(|f| f["type"] == "session.cancel")
+            .map(|f| f["sessionId"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// 감사 줄로만 읽는 멈춤 기록이 이 임대의 턴을 멈춘 것으로 보는가.
+    async fn recorded(&self, agent: &str, root: &str, lease: &str) -> bool {
+        sqlx::query_scalar(harkroom_server::core::stop_record::RECORDED_SQL)
+            .bind(agent)
+            .bind(&self.channel)
+            .bind(root)
+            .bind(0_i64)
+            .bind(
+                one(
+                    &self.admin,
+                    "select cause_message_id::text from secret_turn_lease where id = $1::uuid",
+                    &[lease],
+                )
+                .await,
+            )
+            .fetch_one(&self.admin)
+            .await
+            .unwrap()
+    }
+}
+
+/// 시킨 본인이 멈추면 담당 쪽에서도 그 사람이 시킨 턴·예약·위임에만 닿는다. 소유자와 admin 의 멈춤은 시킨 사람과 상관없이 다 닿는다.
+#[tokio::test]
+async fn the_requesters_stop_reaches_only_their_own_work_below() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    // SAFETY: 시험마다 프로세스가 하나이고, 스위치를 읽기 전에 적는다.
+    unsafe {
+        std::env::set_var("HARKROOM_CANCEL_DOWN", "on");
+        std::env::set_var("HARKROOM_CANCEL_DOWN_CAUSE_WAKES", "on");
+    }
+    harkroom_server::core::wake_origin::enable();
+    let (e, p) = setup(&url).await;
+    let (a, b) = (p.owner.as_str(), p.asker.as_str());
+    let (agent, helper) = (e.agent.as_str(), e.helper.as_str());
+    let (own, ask, adm) = (who(a, false), who(b, false), who(&p.other, true));
+
+    // (이름, 담당 임대의 지금 값, 계산한 값, 멈추는 사람, 담당까지 닿는가)
+    let cases = [
+        ("mine", Some(b), Some(b), &ask, true),
+        ("owners", Some(a), Some(a), &ask, false),
+        ("blank", None, None, &ask, false),
+        ("not_computed", Some(b), None, &ask, false),
+        ("differs", Some(b), Some(a), &ask, false),
+        ("differs_now", Some(a), Some(b), &ask, false),
+        ("by_owner", Some(a), Some(a), &own, true),
+        ("by_admin", None, None, &adm, true),
+    ];
+    for (name, now, computed, me, reaches) in cases {
+        let root = e.post(a, None, None).await;
+        let h = e.handed(&root, b, now).await;
+        e.computed(&h, computed).await;
+        // 같은 스레드·같은 작업에 소유자가 시킨 것 — 이미 만료된 턴과 그 일, 예약, 담당이 다시 넘긴 위임.
+        let old = e.lease_of(helper, &root, Some(a)).await;
+        let old_work = e.with_work(&old).await;
+        sqlx::query("update secret_turn_lease set expires_at = now() - interval '1 second' where id = $1::uuid")
+            .bind(&old)
+            .execute(&e.admin)
+            .await
+            .unwrap();
+        let old_wake = e.wake_of(helper, &root, Some(a), &h.below).await;
+        let theirs = e.passed_on(&root, &h, a).await;
+        let mine = e.passed_on(&root, &h, b).await;
+
+        let mut top = e
+            .caused(e.session(name, agent, &root, "mention"), &h.asked)
+            .await;
+        top["workId"] = json!(h.top);
+        e.running(agent, vec![top]);
+        let mut low = e
+            .caused(
+                e.session(&format!("h-{name}"), helper, &root, "mention"),
+                &h.lease,
+            )
+            .await;
+        low["workId"] = json!(h.below);
+        e.running(helper, vec![low]);
+
+        let before = e.helper_stops().len();
+        assert_eq!(e.cancel(me, name).await, 202, "{name}");
+        assert!(!e.open(&h.delegation).await, "{name}");
+        assert_eq!(
+            e.helper_stops().len() - before,
+            usize::from(reaches),
+            "{name}"
+        );
+        for w in &h.wakes {
+            assert_eq!(e.waiting(w).await, !reaches, "{name}");
+        }
+        let all = me.id != b;
+        assert!(!e.open(&mine).await, "{name}: 멈춘 사람이 시킨 아래 위임");
+        assert_eq!(e.open(&theirs).await, !all, "{name}");
+        assert_eq!(e.waiting(&old_wake).await, !all, "{name}");
+        assert_eq!(e.canceled_by(&old_work).await, "", "{name}");
+        assert_eq!(e.recorded(helper, &root, &h.lease).await, reaches, "{name}");
+        assert_eq!(e.recorded(helper, &root, &old).await, all, "{name}");
+        assert_eq!(e.judged_canceled(helper, &h.lease).await, reaches, "{name}");
+        assert_eq!(e.judged_canceled(helper, &old).await, all, "{name}");
+        if reaches {
+            let mark = one(
+                &e.admin,
+                "select coalesce(detail->>'via', '') || ':' || coalesce(detail->>'stoppedBy', '') from audit_log \
+                  where action = 'agent.turn.canceled' and target = $1 and detail->>'threadRootId' = $2",
+                &[helper, &root],
+            )
+            .await;
+            let want = if all {
+                "cancel_down:"
+            } else {
+                "cancel_down:requester"
+            };
+            assert_eq!(mark, want, "{name}");
+        }
+    }
+
+    // 한 스레드에서 담당이 두 사람의 턴을 같이 돌리면 가를 수 없어 둘 다 그대로 둔다(멈추기 문과 같은 판정).
+    // 원인 글이 없는 세션과, 작업을 밝히지 않아 임대로 찾은 세션도 본다.
+    for (name, second, cause, work, cut) in [
+        ("mixed", true, true, true, false),
+        ("no_cause", false, false, true, false),
+        ("by_lease", false, true, false, true),
+    ] {
+        let root = e.post(a, None, None).await;
+        let h = e.handed(&root, b, Some(b)).await;
+        sqlx::query("update secret_turn_lease set delegation_id = $2::uuid where id = $1::uuid")
+            .bind(&h.lease)
+            .bind(&h.delegation)
+            .execute(&e.admin)
+            .await
+            .unwrap();
+        let mut top = e
+            .caused(e.session(name, agent, &root, "mention"), &h.asked)
+            .await;
+        top["workId"] = json!(h.top);
+        e.running(agent, vec![top]);
+        let mut low = e.session(&format!("h-{name}"), helper, &root, "mention");
+        if cause {
+            low = e.caused(low, &h.lease).await;
+        }
+        if work {
+            low["workId"] = json!(h.below);
+        }
+        let mut sessions = vec![low];
+        if second {
+            let l = e.lease_of(helper, &root, Some(a)).await;
+            let mut s = e
+                .caused(e.session("mixed_a", helper, &root, "mention"), &l)
+                .await;
+            s["workId"] = json!(h.below);
+            sessions.push(s);
+        }
+        e.running(helper, sessions);
+        let before = e.helper_stops().len();
+        assert_eq!(e.cancel(&ask, name).await, 202, "{name}");
+        assert_eq!(e.helper_stops().len() - before, usize::from(cut), "{name}");
+    }
+
+    // 멈춘 턴에 이어진 일을 다른 사람이 시켰으면 시킨 본인의 멈춤은 그 일을 취소로 적지 않는다.
+    let root = e.post(a, None, None).await;
+    let l = e.lease(&root, Some(b)).await;
+    let work = e.with_work(&l).await;
+    sqlx::query("update auth_work set requester_account_id = $2::uuid where id = $1::uuid")
+        .bind(&work)
+        .bind(a)
+        .execute(&e.admin)
+        .await
+        .unwrap();
+    e.running(
+        agent,
+        vec![e.caused(e.session("w", agent, &root, "mention"), &l).await],
+    );
+    assert_eq!(e.cancel(&ask, "w").await, 202);
+    assert_eq!(e.canceled_by(&work).await, "");
+    assert_eq!(e.cancel(&own, "w").await, 202);
+    assert_eq!(e.canceled_by(&work).await, a);
+}
+
+/// 실제로 낸 임대에서: 문과 목록은 계산한 시킨 사람을 따른다. `on` 은 시킨 사람 스위치 둘.
+async fn the_door_follows_the_computed_asker(on: bool) {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let value = if on { "on" } else { "off" };
+    // SAFETY: 시험마다 프로세스가 하나이고, 스위치를 읽기 전에 적는다.
+    unsafe {
+        std::env::set_var("HARKROOM_PRINCIPAL_ASK", value);
+        std::env::set_var("HARKROOM_PRINCIPAL_WAKE", value);
+    }
+    harkroom_server::core::switches::force_all();
+    harkroom_server::core::principal_shadow::enable();
+    let (e, p) = setup(&url).await;
+    let (a, b) = (p.owner.as_str(), p.asker.as_str());
+    let me = who(b, false);
+    let answered = |by: &str| json!({ "ask": { "answeredWith": "x", "answeredBy": by } });
+    let both = |by| (Some(by), Some(by));
+    let some = |v: &str| Some(v.to_owned());
+    let agent = e.agent.as_str();
+
+    // (이름, 글쓴이, 종류, meta, 글에 적힌 두 값, 깨운 사유, 켰을 때의 두 값, 껐을 때의 두 값)
+    let cases = [
+        (
+            "b_asked",
+            b,
+            "user",
+            json!({}),
+            (None, None),
+            "mention",
+            (some(b), some(b)),
+            (some(b), some(b)),
+        ),
+        (
+            "a_asked_b_answered",
+            agent,
+            "user",
+            answered(b),
+            both(a),
+            "ask_answered",
+            (None, None),
+            (some(b), None),
+        ),
+        (
+            "b_asked_a_answered",
+            agent,
+            "user",
+            answered(a),
+            both(b),
+            "ask_answered",
+            (some(b), some(b)),
+            (some(a), some(b)),
+        ),
+        (
+            "b_asked_rewoken",
+            agent,
+            "wake",
+            json!({ "kind": "wake", "wake": {} }),
+            both(b),
+            "wake",
+            (some(b), some(b)),
+            (None, some(b)),
+        ),
+        (
+            "unknown_b_answered",
+            agent,
+            "user",
+            answered(b),
+            (Some(b), None),
+            "ask_answered",
+            (None, None),
+            (some(b), None),
+        ),
+        (
+            "a_asked_b_pressed",
+            b,
+            "system",
+            json!({ "uiAction": {} }),
+            (Some(b), None),
+            "ui_action",
+            (some(b), None),
+            (some(b), None),
+        ),
+    ];
+    for (name, author, kind, meta, noted, reason, when_on, when_off) in cases {
+        let root = e.post(a, None, None).await;
+        let (lease, now, new) = e.turn(&root, author, kind, meta, noted, reason).await;
+        assert_eq!(
+            (now, new),
+            if on {
+                when_on.clone()
+            } else {
+                when_off.clone()
+            },
+            "{name}"
+        );
+        let (now, new) = if on { when_on } else { when_off };
+        let mine = now.as_deref() == Some(b) && new.as_deref() == Some(b);
+        // 켜면 시킨 본인의 턴 셋이 다 열리고, 끄면 직접 부른 턴만 열린다. 꺼서 더 열리는 턴은 없다.
+        let opens =
+            name == "b_asked" || on && ["b_asked_a_answered", "b_asked_rewoken"].contains(&name);
+        assert_eq!(mine, opens, "{name}");
+
+        e.running(
+            agent,
+            vec![
+                e.caused(e.session(name, agent, &root, "mention"), &lease)
+                    .await,
+            ],
+        );
+        let rows = e.seen(&me).await;
+        assert_eq!(rows.len(), 1, "{name}");
+        let want = opens.then_some(&json!(true)).cloned();
+        assert_eq!(rows[0].get("requested").cloned(), want, "{name}");
+        assert_eq!(rows[0].get("canStop").cloned(), want, "{name}");
+        assert_eq!(rows[0].get("sessionId").is_some(), opens, "{name}");
+
+        // 계산한 값이 비었거나 다른 줄 — 지금 값이 나여도 내 멈춤이 닫거나 취소로 만들지 않는다.
+        let mut kept = Vec::new();
+        for new in [None, Some(a)] {
+            let d = e.given(&root, agent, &e.helper, Some(b)).await;
+            let w = e.wake(&root, Some(b)).await;
+            let old = e.lease(&root, Some(b)).await;
+            sqlx::query(
+                "with d as (select message_id from team_delegation where id = $2::uuid), \
+                      l as (update secret_turn_lease set shadow_principal_id = $1::uuid, \
+                                   expires_at = now() - interval '1 second' where id = $4::uuid) \
+                 update message set shadow_principal_id = $1::uuid \
+                  where id = $3::uuid or id in (select message_id from d)",
+            )
+            .bind(new)
+            .bind(&d)
+            .bind(&w)
+            .bind(&old)
+            .execute(&e.admin)
+            .await
+            .unwrap();
+            kept.push((d, w, old));
+        }
+        let mine = e.given(&root, agent, &e.helper, Some(b)).await;
+        let before = e.stops();
+        let status = e.cancel(&me, name).await;
+        assert_eq!(status, if opens { 202 } else { 403 }, "{name}");
+        assert_eq!(e.stops() - before, usize::from(opens), "{name}");
+        assert_eq!(e.open(&mine).await, !opens, "{name}");
+        for (d, w, old) in &kept {
+            assert!(e.open(d).await && e.waiting(w).await, "{name}");
+            assert!(!e.judged_canceled(agent, old).await, "{name}");
+        }
+        // 터미널 붙기는 그대로 소유자만이고, 소유자와 admin 의 멈춤은 값과 상관없다.
+        let st = relay_routes::attach(State(e.core.clone()), Path(name.into()), Env::req(&me))
+            .await
+            .status();
+        assert_eq!(st.as_u16(), 403, "{name}");
+        assert_eq!(e.cancel(&who(a, false), name).await, 202, "{name}");
+        assert_eq!(e.cancel(&who(&p.other, true), name).await, 202, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn the_door_opens_to_who_asked_not_who_answered() {
+    the_door_follows_the_computed_asker(true).await;
+}
+
+#[tokio::test]
+async fn turning_the_asker_switches_off_never_opens_the_door_wider() {
+    the_door_follows_the_computed_asker(false).await;
+}
+
+/// 한 자리(에이전트, 스레드)에 서버가 건 것 하나씩 — 한도 대기, 목적 다시 알림, PR 감시, 울렸지만 턴이 안 뜬 깨움 둘.
+struct Served {
+    waits: [String; 2],
+    watch: String,
+    fired: [String; 2],
+}
+
+impl Env {
+    /// `who` 가 시킨 `agent` 의 일. `delegation` 이 있으면 그 위임이 낳은 하위 일이다. `who` 가 없으면 적히지 않은 일의 id 다.
+    async fn duty(
+        &self,
+        agent: &str,
+        root: &str,
+        who: Option<&str>,
+        delegation: Option<&str>,
+    ) -> String {
+        let id = one(&self.admin, "select gen_random_uuid()::text", &[]).await;
+        let Some(who) = who else { return id };
+        sqlx::query(
+            "insert into auth_work(id, root_id, parent_id, delegation_id, requester_account_id, source_message_id, channel_id, \
+                                   thread_root_id, assignee_account_id) \
+             select $1::uuid, coalesce(p.id, $1::uuid), p.id, $6::uuid, $2::uuid, gen_random_uuid(), $3::uuid, $4::uuid, $5::uuid \
+               from (select case when $6::uuid is not null then gen_random_uuid() end as id) p",
+        )
+        .bind(&id)
+        .bind(who)
+        .bind(&self.channel)
+        .bind(root)
+        .bind(agent)
+        .bind(delegation)
+        .execute(&self.admin)
+        .await
+        .unwrap();
+        id
+    }
+
+    /// 일 `work` 로 서버가 건 것 하나씩. `by` 는 줄·구독에 계산돼 있는 시킨 사람이다.
+    async fn served(&self, agent: &str, root: &str, work: &str, by: Option<&str>) -> Served {
+        let line = async |meta: Value, by: Option<&str>, kind: &str| -> String {
+            sqlx::query_scalar(
+                "insert into message(channel_id, thread_root_id, author_id, body, kind, meta, shadow_principal_id) \
+                 values ($1::uuid, $2::uuid, $3::uuid, 'x', $4, $5, $6::uuid) returning id::text",
+            )
+            .bind(&self.channel)
+            .bind(root)
+            .bind(agent)
+            .bind(kind)
+            .bind(meta)
+            .bind(by)
+            .fetch_one(&self.admin)
+            .await
+            .unwrap()
+        };
+        let quota = line(json!({ "wake": { "quotaWait": {} } }), by, "wake").await;
+        let again = line(json!({ "wake": { "loop": {} } }), None, "wake").await;
+        for m in [&quota, &again] {
+            self.wake_row(agent, m, "").await;
+            sqlx::query(
+                "update agent_wake set auth_work_id = $2::uuid where message_id = $1::uuid",
+            )
+            .bind(m)
+            .bind(work)
+            .execute(&self.admin)
+            .await
+            .unwrap();
+        }
+        let watch = one(
+            &self.admin,
+            "insert into pr_watch(repo, number, head, until, expires_at) \
+             values ('o/' || gen_random_uuid()::text, 1, repeat('a', 40), 'merged', now() + interval '1 hour') returning id::text",
+            &[],
+        )
+        .await;
+        sqlx::query(
+            "insert into pr_watch_subscriber(watch_id, account_id, channel_id, thread_root_id, shadow_principal_id) \
+             values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid)",
+        )
+        .bind(&watch)
+        .bind(agent)
+        .bind(&self.channel)
+        .bind(root)
+        .bind(by)
+        .execute(&self.admin)
+        .await
+        .unwrap();
+        sqlx::query(
+            "insert into pr_watch_work(watch_id, account_id, thread_root_id, lane, auth_work_id) \
+             values ($1::uuid, $2::uuid, $3::uuid, 'x', $4::uuid)",
+        )
+        .bind(&watch)
+        .bind(agent)
+        .bind(root)
+        .bind(work)
+        .execute(&self.admin)
+        .await
+        .unwrap();
+        let mut fired = Vec::new();
+        for origin in ["quota_wait", "pr_watch_lead"] {
+            let m = line(json!({}), by, "system").await;
+            sqlx::query(
+                "insert into wake(origin, account_id, message_id, reason, wire_id, state, auth_work_id) \
+                 values ($1, $2::uuid, $3::uuid, 'wake', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', $4::uuid)",
+            )
+            .bind(origin)
+            .bind(agent)
+            .bind(&m)
+            .bind(work)
+            .execute(&self.admin)
+            .await
+            .unwrap();
+            fired.push(m);
+        }
+        Served {
+            waits: [quota, again],
+            watch,
+            fired: fired.try_into().unwrap(),
+        }
+    }
+
+    /// 아직 남아 있는가 — (한도 대기, 목적 다시 알림, 감시, 울린 깨움 둘).
+    async fn standing(&self, s: &Served) -> [bool; 5] {
+        let watch: bool = sqlx::query_scalar(
+            "select exists(select 1 from pr_watch_subscriber where watch_id = $1::uuid)",
+        )
+        .bind(&s.watch)
+        .fetch_one(&self.admin)
+        .await
+        .unwrap();
+        let mut fired = [false; 2];
+        for (i, m) in s.fired.iter().enumerate() {
+            fired[i] = sqlx::query_scalar(
+                "select state <> 'canceled' from wake where message_id = $1::uuid",
+            )
+            .bind(m)
+            .fetch_one(&self.admin)
+            .await
+            .unwrap();
+        }
+        [
+            self.waiting(&s.waits[0]).await,
+            self.waiting(&s.waits[1]).await,
+            watch,
+            fired[0],
+            fired[1],
+        ]
+    }
+}
+
+/// 서버가 건 예약과 PR 감시: 시킨 본인이 멈추면 멈춘 에이전트와 담당 양쪽에서 그 사람이 시킨 것만 닫힌다. 소유자·admin 이 멈추면 담당 쪽은
+/// 같고, 멈춘 에이전트 쪽은 그 턴의 일을 모르면(여기서는 임대에 일이 없다) 예약만 모두 닫힌다.
+#[tokio::test]
+async fn the_requesters_stop_closes_what_the_server_set_for_them() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    // SAFETY: 시험마다 프로세스가 하나이고, 스위치를 읽기 전에 적는다.
+    unsafe {
+        std::env::set_var("HARKROOM_CANCEL_DOWN", "on");
+        std::env::set_var("HARKROOM_CANCEL_DOWN_CAUSE_WAKES", "on");
+    }
+    harkroom_server::core::wake_origin::enable();
+    let (e, p) = setup(&url).await;
+    if let Ok(w) = std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        let pool = PgPool::connect(&w).await.unwrap();
+        let need = harkroom_server::core::requester_wakes::WATCH_CLOSE_PRIVILEGES;
+        let missing = harkroom_server::write::missing_in(&pool, need, &[])
+            .await
+            .unwrap();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+    let (a, b) = (p.owner.as_str(), p.asker.as_str());
+    let (agent, helper) = (e.agent.as_str(), e.helper.as_str());
+    let (own, ask, adm) = (who(a, false), who(b, false), who(&p.other, true));
+    const ALL: [bool; 5] = [true; 5];
+    const NONE: [bool; 5] = [false; 5];
+
+    // 권한이 없어 감시 닫기가 꺼져 있으면 감시만 남는다. 켠 뒤로는 감시도 닫힌다.
+    for (name, me, watches) in [
+        ("off", &ask, false),
+        ("requester", &ask, true),
+        ("owner", &own, true),
+        ("admin", &adm, true),
+    ] {
+        if watches {
+            harkroom_server::core::requester_wakes::enable_watch();
+        }
+        let root = e.post(a, None, None).await;
+        let h = e.handed(&root, b, Some(b)).await;
+        let d = Some(h.delegation.as_str());
+        // 담당이 다른 위임으로 하는 B 의 일 — 이번에 닫힌 위임이 아니다.
+        let other = e.given(&root, &p.other, helper, Some(a)).await;
+        let mut sets = Vec::new();
+        for (who_, from, by, top, low) in [
+            ("mine", Some(b), Some(b), NONE, NONE),
+            ("owners", Some(a), Some(a), ALL, ALL),
+            ("unknown", None, Some(b), ALL, ALL),
+            // 일은 B 의 것인데 줄에 계산된 사람이 다르다 — 그 칸이 안 적히는 다시 알림만 닫힌다.
+            (
+                "differs",
+                Some(b),
+                Some(a),
+                [true, false, true, true, true],
+                [true, false, true, true, true],
+            ),
+            // 줄이 비었다 — 한도 대기와, 다른 몫이 없는 감시는 남는다.
+            (
+                "blank",
+                Some(b),
+                None,
+                [true, false, true, true, false],
+                [true, false, true, true, false],
+            ),
+        ] {
+            let w = e.duty(agent, &root, from, None).await;
+            sets.push((
+                format!("{who_} top"),
+                e.served(agent, &root, &w, by).await,
+                top,
+                true,
+            ));
+            if from == Some(b) && who_ != "mine" {
+                // 한 위임에 담당의 일은 하나뿐이다 — 같은 일에 얹는다.
+                continue;
+            }
+            let w = e
+                .duty(
+                    helper,
+                    &root,
+                    from,
+                    if from == Some(b) { d } else { Some(&other) },
+                )
+                .await;
+            sets.push((
+                format!("{who_} low"),
+                e.served(helper, &root, &w, by).await,
+                low,
+                false,
+            ));
+            if who_ == "mine" {
+                for (n, by, low) in [
+                    ("differs", Some(a), [true, false, true, true, true]),
+                    ("blank", None, [true, false, true, true, false]),
+                ] {
+                    sets.push((
+                        format!("{n} low"),
+                        e.served(helper, &root, &w, by).await,
+                        low,
+                        false,
+                    ));
+                }
+                // B 의 일이지만 이번에 닫힌 위임의 것이 아니다.
+                let far = one(&e.admin, "select gen_random_uuid()::text", &[]).await;
+                let w = e.duty(helper, &root, Some(b), Some(&far)).await;
+                sets.push((
+                    "far low".into(),
+                    e.served(helper, &root, &w, by).await,
+                    ALL,
+                    false,
+                ));
+            }
+        }
+        // 다른 스레드의 B 의 것은 남는다.
+        let away = e.post(a, None, None).await;
+        let w = e.duty(agent, &away, Some(b), None).await;
+        let elsewhere = e.served(agent, &away, &w, Some(b)).await;
+
+        let mut top = e
+            .caused(e.session(name, agent, &root, "mention"), &h.asked)
+            .await;
+        top["workId"] = json!(h.top);
+        e.running(agent, vec![top]);
+        let mut low = e
+            .caused(
+                e.session(&format!("h-{name}"), helper, &root, "mention"),
+                &h.lease,
+            )
+            .await;
+        low["workId"] = json!(h.below);
+        e.running(helper, vec![low]);
+        assert_eq!(e.cancel(me, name).await, 202, "{name}");
+        assert!(!e.open(&h.delegation).await, "{name}");
+
+        for (what, s, want, at_top) in &sets {
+            let want = if me.id != b {
+                if *at_top {
+                    // 멈춘 턴의 일을 모른다 — 멈춘 에이전트의 예약만 모두 닫힌다.
+                    [false, false, true, true, true]
+                } else {
+                    // 담당 쪽은 닫힌 위임이 낳은 일을 시킨 사람(B)의 것이 닫힌다.
+                    *want
+                }
+            } else if watches {
+                *want
+            } else {
+                [want[0], want[1], true, want[3], want[4]]
+            };
+            assert_eq!(e.standing(s).await, want, "{name}: {what}");
+        }
+        assert_eq!(e.standing(&elsewhere).await, ALL, "{name}: 다른 스레드");
+    }
+}
+
+/// 감시를 지우지 못해도(권한 없음) 앞서 닫은 위임·예약은 그대로 닫혀 있고 깨움도 닫힌다.
+#[tokio::test]
+async fn a_failed_watch_close_keeps_the_rest_closed() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    harkroom_server::core::wake_origin::enable();
+    harkroom_server::core::requester_wakes::enable_watch();
+    let (e, p) = setup(&url).await;
+    let b = p.asker.as_str();
+    let agent = e.agent.as_str();
+    sqlx::raw_sql(
+        "create function no_delete() returns trigger language plpgsql as $$ begin raise exception 'no'; end $$; \
+         create trigger no_delete before delete on pr_watch_work for each row execute function no_delete();",
+    )
+    .execute(&e.admin)
+    .await
+    .unwrap();
+    let root = e.post(&p.owner, None, None).await;
+    let l = e.lease(&root, Some(b)).await;
+    let d = e.given(&root, agent, &e.helper, Some(b)).await;
+    let own = e.wake(&root, Some(b)).await;
+    let w = e.duty(agent, &root, Some(b), None).await;
+    let s = e.served(agent, &root, &w, Some(b)).await;
+    e.running(
+        agent,
+        vec![e.caused(e.session("f", agent, &root, "mention"), &l).await],
+    );
+    assert_eq!(e.cancel(&who(b, false), "f").await, 202);
+    assert!(!e.open(&d).await);
+    assert!(!e.waiting(&own).await);
+    assert_eq!(e.standing(&s).await, [false, false, true, false, false]);
+}
+
+/// 소유자·admin 의 멈추기 — 서버가 건 PR 감시와 울린 깨움은 **멈춘 턴을 시킨 사람의 것만** 닫힌다. 턴이 스스로 건 예약과 위임은 전처럼 누가 시켰든
+/// 닫힌다. 시킨 사람을 모르는 턴, 사람이 연 터미널, 에이전트 끄기와 `turn.cancel` 의 정리는 감시를 건드리지 않는다.
+#[tokio::test]
+async fn the_owners_stop_closes_what_the_stopped_turns_asker_left() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    use harkroom_server::core::turn_settle::{settle_canceled_turn, settle_canceled_turn_before};
+    harkroom_server::core::wake_origin::enable();
+    harkroom_server::core::requester_wakes::enable_watch();
+    let (e, p) = setup(&url).await;
+    let (a, b, agent) = (p.owner.as_str(), p.asker.as_str(), e.agent.as_str());
+    const KEPT: [bool; 5] = [false, false, true, true, true];
+    const GONE: [bool; 5] = [false; 5];
+    for (who_, me) in [("owner", who(a, false)), ("admin", who(&p.other, true))] {
+        for (turn, by, known, mode) in [
+            ("a", a, true, "mention"),
+            ("b", b, true, "mention"),
+            ("unknown", b, false, "mention"),
+            ("terminal", b, true, "interactive"),
+        ] {
+            let name = format!("{who_}-{turn}");
+            let root = e.post(a, None, None).await;
+            let l = e.lease(&root, Some(by)).await;
+            if known {
+                e.with_work(&l).await;
+            }
+            let mut sets = Vec::new();
+            for x in [a, b] {
+                let w = e.duty(agent, &root, Some(x), None).await;
+                sets.push((x, e.served(agent, &root, &w, Some(x)).await));
+            }
+            let calls = [
+                e.given(&root, agent, &e.helper, Some(a)).await,
+                e.given(&root, agent, &e.helper, Some(b)).await,
+            ];
+            e.running(
+                agent,
+                vec![e.caused(e.session(&name, agent, &root, mode), &l).await],
+            );
+            assert_eq!(e.cancel(&me, &name).await, 202, "{name}");
+            for d in &calls {
+                assert!(!e.open(d).await, "{name}: 위임은 누가 시켰든 닫힌다");
+            }
+            for (x, s) in &sets {
+                let gone = known && mode == "mention" && *x == by;
+                let want = if gone { GONE } else { KEPT };
+                assert_eq!(e.standing(s).await, want, "{name}: {}", *x == a);
+            }
+        }
+    }
+    // 사람의 멈추기가 아닌 정리는 그대로다.
+    for before in [false, true] {
+        let root = e.post(a, None, None).await;
+        let l = e.lease(&root, Some(a)).await;
+        e.with_work(&l).await;
+        let w = e.duty(agent, &root, Some(a), None).await;
+        let s = e.served(agent, &root, &w, Some(a)).await;
+        if before {
+            settle_canceled_turn_before(&e.admin, &root, agent, "", Some("infinity")).await;
+        } else {
+            settle_canceled_turn(&e.admin, &root, agent, "").await;
+        }
+        assert_eq!(e.standing(&s).await, KEPT, "before {before}");
+    }
 }

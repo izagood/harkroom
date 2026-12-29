@@ -188,6 +188,7 @@ impl AttemptParts for Parts {
         self.homes_dir = homes.claude_config_dir.clone();
         self.cur = Some(a);
         Ok(AttemptPrep {
+            workspace_dir: None,
             key: "k".into(),
             cause: "m1".into(),
             secrets: false,

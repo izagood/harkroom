@@ -148,6 +148,8 @@ pub struct OpenTurn {
     pub turn_id: String,
     pub cause: Option<String>,
     pub keys: TurnKeys,
+    /// 이 턴이 도는 작업 폴더. 오퍼레이터가 하네스의 말 대신 이것을 믿는다. 모르면 싣지 않는다.
+    pub workspace: Option<String>,
 }
 
 /// 맡기지 못했다 — 그 턴은 띄우지 않는다. 문장에 열쇠 값을 싣지 않는다. `status: None` 은 링크(끊김).
@@ -1013,7 +1015,10 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
     }
 
     fn post_turn_keys(&self, turn: &OpenTurn) -> Result<(), TurnKeyRegisterError> {
-        let body = json!({ "turnId": turn.turn_id, "cause": turn.cause, "keys": turn.keys });
+        let mut body = json!({ "turnId": turn.turn_id, "cause": turn.cause, "keys": turn.keys });
+        if let Some(w) = &turn.workspace {
+            body["workspace"] = json!(w);
+        }
         match self.forward("POST", TURN_KEYS_PATH, Some(&body)).status {
             200 => Ok(()),
             0 => Err(TurnKeyRegisterError { status: None }),
@@ -1839,6 +1844,7 @@ mod tests {
             turn_id: id.into(),
             cause: None,
             keys: keys.clone(),
+            workspace: (id == "t2").then(|| "/w/t2".into()),
         };
         c.register_turn_keys(t("t1")).unwrap();
         assert_eq!(
@@ -1852,6 +1858,8 @@ mod tests {
             )
         );
         c.register_turn_keys(t("t2")).unwrap();
+        let sent = last(&f).2.unwrap();
+        assert_eq!(sent["workspace"], "/w/t2");
         let e = c.register_turn_keys(t("t3")).unwrap_err();
         assert_eq!(e.status, Some(500));
         assert!(!e.to_string().contains(&keys.bridge));

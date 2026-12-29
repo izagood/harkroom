@@ -33,6 +33,8 @@ pub const PR_WATCH_STATUS_PRIVILEGES: &[(&str, &str)] = &[
     ("pr_watch.state", "UPDATE"),
     ("pr_watch.ended_at", "UPDATE"),
     ("pr_watch_subscriber", "SELECT"),
+    // 깨울 때 구독을 잠근다([`super::wake_origin::watch_still`]) — `pr.watch` 묶음에서 이미 받은 칸이다.
+    ("pr_watch_subscriber.delegation_id", "UPDATE"),
     ("account_grant", "SELECT"),
     ("agent_config", "SELECT"),
     ("agent_invoker", "SELECT"),
@@ -162,7 +164,7 @@ const MERGE_STATES: &[&str] = &[
 ];
 
 /// 필수 체크가 모두 통과해 머지할 수 있는 상태인가(`UNSTABLE` 은 필수가 아닌 체크만 안 끝났거나 실패한 것이다).
-fn mergeable(state: &str) -> bool {
+pub(crate) fn mergeable(state: &str) -> bool {
     matches!(state, "CLEAN" | "HAS_HOOKS" | "UNSTABLE")
 }
 
@@ -381,7 +383,7 @@ pub fn next_state(until: &str, head: &str, sum: &Status) -> Option<&'static str>
 }
 
 /// 실패로 끝난 결론인가 — 줄의 「실패」 수([`line`])와 같은 기준이다.
-fn failed(conclusion: &str) -> bool {
+pub(crate) fn failed(conclusion: &str) -> bool {
     CONCLUDED.contains(&conclusion) && !matches!(conclusion, "SUCCESS" | "NEUTRAL" | "SKIPPED")
 }
 
@@ -500,23 +502,12 @@ async fn holds_grant(
     channel: &str,
     (watch, thread): (&str, Option<&str>),
 ) -> sqlx::Result<bool> {
-    let (scope, org) = scopes(repo);
     let keyed = match super::grant_key::gate(account) {
         Gate::Waiting => return Ok(false),
         g => g == Gate::Open,
     };
-    let sql = super::grant_key::merge_read(account, grant_sql(), keyed);
-    let ask = |asker: Option<String>| {
-        let q = sqlx::query(sql)
-            .bind(account.to_owned())
-            .bind(vec![scope.clone(), org.clone()])
-            .bind(scope.clone())
-            .bind(channel.to_owned())
-            .bind("repo.merge");
-        if keyed { q.bind(asker) } else { q }
-    };
     if !keyed {
-        return Ok(ask(None).fetch_optional(pool).await?.is_some());
+        return granted_to(pool, account, repo, channel, None).await;
     }
     let askers: Vec<String> = sqlx::query_scalar(WATCH_ASKERS_SQL)
         .bind(watch)
@@ -525,11 +516,69 @@ async fn holds_grant(
         .fetch_all(pool)
         .await?;
     for a in askers {
-        if ask(Some(a)).fetch_optional(pool).await?.is_some() {
+        if granted_to(pool, account, repo, channel, Some(a)).await? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// 허가 하나를 본다. `asker` 가 있으면 그 사람이 시킨 일의 허가만이다.
+async fn granted_to(
+    pool: &sqlx::PgPool,
+    account: &str,
+    repo: &str,
+    channel: &str,
+    asker: Option<String>,
+) -> sqlx::Result<bool> {
+    let (scope, org) = scopes(repo);
+    let keyed = asker.is_some();
+    let sql = super::grant_key::merge_read(account, grant_sql(), keyed);
+    let q = sqlx::query(sql)
+        .bind(account.to_owned())
+        .bind(vec![scope.clone(), org])
+        .bind(scope)
+        .bind(channel.to_owned())
+        .bind("repo.merge");
+    let q = if keyed { q.bind(asker) } else { q };
+    Ok(q.fetch_optional(pool).await?.is_some())
+}
+
+/// 감시 없이 이 저장소의 PR 을 읽어도 되나([`super::pr_link`]) — 감시와 같은 허가다. 시킨 사람별로 가르는데 시킨 사람을 모르면 안 된다.
+pub(crate) async fn repo_readable(
+    pool: &sqlx::PgPool,
+    account: &str,
+    repo: &str,
+    channel: &str,
+    asker: Option<String>,
+) -> sqlx::Result<bool> {
+    match super::grant_key::gate(account) {
+        Gate::Waiting => Ok(false),
+        Gate::Open if asker.is_none() => Ok(false),
+        Gate::Open => granted_to(pool, account, repo, channel, asker).await,
+        _ => granted_to(pool, account, repo, channel, None).await,
+    }
+}
+
+/// 체크를 한 낱말로 — 하나라도 실패로 끝났으면 `failed`, 다 끝났으면 `passed`, 도는 것이 있으면 `running`, 없으면 `unknown`.
+/// 새 실행에 밀려 취소된 것(같은 이름의 취소되지 않은 실행이 있다)은 보지 않는다.
+pub(crate) fn checks_state(s: &Status) -> &'static str {
+    let gone = |c: &Check| matches!(c.conclusion.as_str(), "CANCELLED" | "STALE");
+    let kept: Vec<&str> = s
+        .checks
+        .iter()
+        .filter(|c| !(gone(c) && s.checks.iter().any(|o| o.name == c.name && !gone(o))))
+        .map(|c| c.conclusion.as_str())
+        .collect();
+    if kept.iter().any(|c| failed(c)) {
+        "failed"
+    } else if kept.is_empty() {
+        "unknown"
+    } else if kept.iter().all(|c| CONCLUDED.contains(c)) {
+        "passed"
+    } else {
+        "running"
+    }
 }
 
 enum Done {
@@ -556,6 +605,12 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
         .fetch_optional(w)
         .await?;
     let Some((id, repo, number, head, until, last, channel, source)) = row else {
+        // 감시가 아니면 위임에 이은 PR 일 수 있다 — 적기만 하고 줄·깨움은 없다.
+        match super::pr_link::report(w, agent, watch, &summarize(status)).await? {
+            Some(Ok(state)) => return Ok(Done::Ok(false, state)),
+            Some(Err(code)) => return Ok(Done::Refused(StatusCode::FORBIDDEN, code)),
+            None => {}
+        }
         return Ok(Done::Refused(StatusCode::NOT_FOUND, "not_found"));
     };
     // 큐 감시는 서버가 머지 판정(1회 승인·위임장 줄·grant)을 통과시킨 바로 그 PR·head 에 건 것이다 — `account_grant` 가 없는
@@ -589,6 +644,8 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
         .bind(last.as_deref())
         .execute(w)
         .await?;
+    // 이 PR 을 올린 위임에도 적는다(스위치 `HARKROOM_PR_LINK`). 줄과 깨움에는 닿지 않는다.
+    super::pr_link::seen(w, &repo, number, &sum).await;
     if upd.rows_affected() == 0 || (!changed && end.is_none()) {
         return Ok(Done::Ok(false, "open"));
     }
@@ -629,22 +686,36 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
         } else {
             Vec::new()
         };
+        // 채널 판정은 잠그기 전에 끝낸다 — 아래 트랜잭션은 다른 연결을 빌리지 않는다.
+        let mut seen = Vec::with_capacity(leads.len());
+        for lead in leads {
+            if super::msg_read::channel_visible(w, &lead, &ch).await? {
+                seen.push(lead);
+            }
+        }
+        let leads = seen;
         // 감시를 건 사람별로 줄과 깨움을 가른다 — 한 줄에는 한 사람의 일만 실린다. 같은 사람이 여러 번 걸었어도 하나다.
-        let (stamps, lead_stamps) = {
+        // 위임자마다 모든 줄을 모아 어느 줄에서 깨울지 먼저 정한다([`super::wake_origin::lead_lines`]).
+        let (stamps, lead_plan) = {
             let mut c = w.acquire().await?;
             let stamps = super::wake_origin::watch_stamps(&mut c, &id, &account, &thread).await;
-            let mut lead_stamps = Vec::with_capacity(stamps.len());
-            for s in &stamps {
-                let mut row = Vec::with_capacity(leads.len());
-                for lead in &leads {
-                    row.push(
+            let mut plan = Vec::with_capacity(leads.len());
+            for lead in &leads {
+                let mut lines = Vec::with_capacity(stamps.len());
+                for s in &stamps {
+                    lines.push(
                         super::wake_origin::watch_lead(&mut c, s, &account, lead, &thread).await,
                     );
                 }
-                lead_stamps.push(row);
+                plan.push(super::wake_origin::lead_lines(&lines));
             }
-            (stamps, lead_stamps)
+            (stamps, plan)
         };
+        // 위임자마다 (취소라 막았나, 깨웠나).
+        let mut lead_done: Vec<(bool, bool)> = lead_plan
+            .iter()
+            .map(|p| (!p.contains(&true), false))
+            .collect();
         let body = queue_end.unwrap_or_else(|| watch_line.clone());
         for (nth, stamp) in stamps.iter().enumerate() {
             let mut meta = Map::new();
@@ -689,6 +760,27 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
             if let Some(mid) = message.get("id").and_then(Value::as_str) {
                 // 한 트랜잭션 — inbox 줄과 깨움 행(스위치가 켜져 있을 때)이 같이 선다.
                 let mut tx = w.begin().await?;
+                // 구독을 읽은 뒤에 감시가 닫혔으면 깨우지 않는다.
+                let armed = stamp;
+                let Some(stamp) =
+                    super::wake_origin::watch_still(&mut tx, &id, &account, &thread, armed).await?
+                else {
+                    continue;
+                };
+                // 깨움 행을 만지기 전에 위임과 위쪽 일을 잠근다 — 멈춤의 정리와 같은 순서다. 다시 보는 것은 뒤의 다른 문장들이다.
+                let open: Vec<String> = if leads.is_empty() {
+                    Vec::new()
+                } else {
+                    let works: Vec<&str> =
+                        [armed.work(), stamp.work()].into_iter().flatten().collect();
+                    super::wake_origin::hold_leads(&mut tx, &leads, &thread, &account, &works)
+                        .await;
+                    sqlx::query_scalar(LEADS_SQL)
+                        .bind(&thread)
+                        .bind(&account)
+                        .fetch_all(&mut *tx)
+                        .await?
+                };
                 // 시킨 사람 잇기 — 감시를 걸 때 구독에 적어 둔 값을 줄로 옮긴다(실패해도 깨움은 선다).
                 super::principal_shadow::stamp_watch_line(&mut tx, mid, &id, &account, &thread)
                     .await;
@@ -697,7 +789,7 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
                     .bind(mid)
                     .execute(&mut *tx)
                     .await?;
-                super::wake_write::along_one(&mut tx, mid, &account, stamp).await?;
+                super::wake_write::along_one(&mut tx, mid, &account, &stamp).await?;
                 sqlx::query(SUPERSEDE_SQL)
                     .bind(&account)
                     .bind(mid)
@@ -706,28 +798,69 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
                     .bind(stamp.work())
                     .execute(&mut *tx)
                     .await?;
+                let mut now_done = lead_done.clone();
                 for (l, lead) in leads.iter().enumerate() {
-                    let lead_stamp = &lead_stamps[nth][l];
-                    // 위임자는 자기가 넘긴 일의 줄에서만 깬다. 어느 줄도 그 일이 아니면 첫 줄에서 한 번.
-                    let any = lead_stamps.iter().any(|row| row[l].work().is_some());
-                    if lead_stamp.work().is_none() && (any || nth > 0) {
+                    // 그 사이 위임이 닫혔다.
+                    if !open.contains(lead) {
                         continue;
                     }
-                    if !super::msg_read::channel_visible(w, lead, &ch).await? {
+                    let Some(lead_stamp) = lead_wake(
+                        &mut tx,
+                        (armed, &stamp),
+                        (&account, lead, &thread),
+                        lead_plan[l][nth],
+                        &mut now_done[l].0,
+                    )
+                    .await
+                    else {
                         continue;
-                    }
+                    };
                     sqlx::query(WAKE_SQL)
                         .bind(lead)
                         .bind(mid)
                         .execute(&mut *tx)
                         .await?;
-                    super::wake_write::along_one(&mut tx, mid, lead, lead_stamp).await?;
+                    super::wake_write::along_one(&mut tx, mid, lead, &lead_stamp).await?;
+                    now_done[l].1 = true;
                 }
                 tx.commit().await?;
+                lead_done = now_done;
+            }
+        }
+        for (lead, (held, woke)) in leads.iter().zip(&lead_done) {
+            if *held && !woke {
+                super::measure::record(super::wake_origin::lead_held_event(lead, &thread, &id));
             }
         }
     }
     Ok(Done::Ok(changed, end.unwrap_or("open")))
+}
+
+/// 잠근 뒤에 다시 본 이 줄로 위임자를 깨울 도장 — 없으면 이 줄에서는 깨우지 않는다. `armed` 는 처음 읽은 도장, `now` 는 지금 적힌 도장(같은
+/// 갈래가 다시 걸었으면 다른 일이다), `planned` 는 처음에 이 줄로 정했나. 취소라 막았으면 `held` 를 켠다.
+async fn lead_wake(
+    conn: &mut sqlx::PgConnection,
+    (armed, now): (&super::wake_origin::Stamp, &super::wake_origin::Stamp),
+    (agent, lead, thread): (&str, &str, &str),
+    planned: bool,
+    held: &mut bool,
+) -> Option<super::wake_origin::Stamp> {
+    use super::wake_origin::{LeadLine, Stamp, WakeOrigin, watch_lead};
+    let line = watch_lead(conn, now, agent, lead, thread).await;
+    if let LeadLine::Live(s) = line {
+        return Some(s);
+    }
+    if !planned {
+        return None;
+    }
+    if line == LeadLine::Canceled
+        || (armed.work() != now.work()
+            && watch_lead(conn, armed, agent, lead, thread).await == LeadLine::Canceled)
+    {
+        *held = true;
+        return None;
+    }
+    Some(Stamp::unknown(WakeOrigin::PrWatchLead))
 }
 
 /// [`report`] 를 스위치·라우트 없이 부른다(DB 시험용) — `Ok((changed, state))` 또는 거절 코드.

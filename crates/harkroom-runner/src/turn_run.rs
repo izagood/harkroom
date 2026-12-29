@@ -10,6 +10,9 @@
 //!
 //! 세 자리(결과 접기·턴 뒤 글·기록 가리기)가 **같은 `&TurnSecrets` 하나**를 받는다(#2031 security).
 
+use std::path::Path;
+
+use crate::late_records::{self, TurnWindow};
 use crate::mention_run::TurnOk;
 use crate::pty_turn::{PtyTurnError, TurnResult};
 use crate::rest::RunnerLink;
@@ -29,6 +32,8 @@ pub type PtyOut = Result<TurnResult, PtyTurnError>;
 pub struct RecordScrub<'a> {
     pub key: &'a str,
     pub session_id: Option<&'a str>,
+    /// 이 턴의 작업 폴더 — 세션 id 를 모르면 여기서 이 시도 뒤에 생긴 세션을 찾는다.
+    pub cwd: Option<&'a Path>,
     pub homes: TranscriptHomes<'a>,
     /// 이 턴의 임대 id — 활동 보고의 토큰 줄에 꼬리표로 싣는다(F1c-5).
     pub lease_id: Option<&'a str>,
@@ -41,6 +46,8 @@ pub struct SecretsSource<'a> {
     pub turn_key_values: Vec<String>,
     /// 이 턴의 임대 디렉터리(비밀 마운트가 쓰는 자리).
     pub lease_dir: Option<std::path::PathBuf>,
+    /// 턴 시작에 읽은 러너 링크 비밀 — 목록을 지을 때 장부를 다시 읽어 합친다.
+    pub link: crate::link_secrets::LinkSecrets,
 }
 
 impl SecretsSource<'_> {
@@ -51,7 +58,7 @@ impl SecretsSource<'_> {
         } else {
             None
         };
-        TurnSecrets::build(self.pat, &keys, lease)
+        TurnSecrets::build(self.pat, &keys, lease).with_link(&self.link)
     }
 }
 
@@ -98,13 +105,23 @@ pub fn run_attempt<'a, L: RunnerLink>(
         }
         let s = src.build(true);
         let (transcript, _) = transcript_record_paths(harness, scrub.session_id, scrub.homes);
-        let t = scrub_after_run(
-            scrub.key,
-            harness,
-            transcript.as_deref(),
-            scrub.session_id,
-            &s,
-        );
+        let t = if late_records::handles(harness) {
+            let window = TurnWindow {
+                session_id: scrub.session_id,
+                cwd: scrub.cwd,
+                since_ms: started_at_ms.unwrap_or(i64::MAX),
+            };
+            let records = late_records::find(scrub.key, harness, scrub.homes, window);
+            late_records::scrub(scrub.key, &records, s.needles())
+        } else {
+            scrub_after_run(
+                scrub.key,
+                harness,
+                transcript.as_deref(),
+                scrub.session_id,
+                &s,
+            )
+        };
         *slot.borrow_mut() = Some(s);
         if t.failed > 0 {
             eprintln!(

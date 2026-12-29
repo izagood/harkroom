@@ -316,6 +316,8 @@ pub struct Entered {
     pub harness: String,
     /// H7 — 이 넣기로 에이전트 하네스 집합에 새로 든 하네스(있으면 비밀 부여가 정지됐다).
     pub new_harness: Option<String>,
+    /// 그래서 멈춘 비밀 허락의 id(정지 알림이 켜져 있을 때만).
+    pub stopped: Vec<String>,
     /// 이 줄에 적은 기기(오퍼레이터 id) — 안 보냈거나 기록이 꺼졌으면 `None`.
     pub device: Option<String>,
 }
@@ -338,7 +340,7 @@ impl From<sqlx::Error> for EnterError {
     }
 }
 
-/// 한 tx 로 세운다: 목록 잠금 → 주인·하네스 다시 읽기 → 입력 풀기 → 줄 상한 → 비밀(주인 다시 봄) → 봉인 1판 → 키 연결 →
+/// 한 tx 로 세운다: 목록 잠금 → 정의 잠금 → 주인·하네스 다시 읽기 → 입력 풀기 → 줄 상한 → 비밀(주인 다시 봄) → 봉인 1판 → 키 연결 →
 /// 키 줄 → 부여 → 허용 목록 끝(한 번도 설정 안 했으면 로컬 줄 먼저, 기본이 없으면 맨 앞이 기본) → 「설정함」 표지.
 /// 어디서든 실패하면 아무것도 남지 않는다. 주인이 아닌 것·에이전트가 없는 것·지워진 것은 전부 `Forbidden` 이다.
 pub async fn enter(
@@ -360,6 +362,7 @@ pub async fn enter(
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
+    super::grant_keep::lock(&mut tx, agent_id).await?;
     let harness: String = sqlx::query_scalar(AGENT_HARNESS_SQL)
         .bind(actor)
         .bind(agent_id)
@@ -457,8 +460,11 @@ pub async fn enter(
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
+    let reason = super::agent_harness::SUSPEND_REASON;
+    let stopped = super::grant_pause::stopped_in(&mut tx, agent_id, reason).await;
     tx.commit().await?;
     Ok(Entered {
+        stopped,
         credential_id,
         provider: input.provider,
         harness,
@@ -562,6 +568,8 @@ pub async fn enter_route(
                 },
             )
             .await;
+            // 「키 넣기」는 로그인 세션만 받는다.
+            super::grant_pause::notify_line(&me, true, done.stopped.clone());
             if let Some(h) = &done.new_harness {
                 // H1(D3)·X5b 와 같은 감사 — 하네스 집합이 저절로 늘었고 부여가 정지됐다.
                 for (action, detail) in [

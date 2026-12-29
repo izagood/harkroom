@@ -396,6 +396,14 @@ describe('AgentExchange — 접힌 한 줄', () => {
    * 2026-10-06(designer 판정 ②): 「아직 정해진 것 없음」 대신 **마지막 말의 첫 줄**을
    * `handle: 첫 줄` 로 싣는다. 거의 모든 접힌 줄이 그 문구였다 — "열어야 하나"에 답하지 못했다.
    */
+  it('지운 에이전트는 접힌 줄에서 난수 이름을 보이지 않는다', () => {
+    const { accounts } = useAppStore.getState();
+    useAppStore.getState().set({ accounts: { ...accounts, [CODEX]: { ...accounts[CODEX]!, handle: 'deleted-91bc04de', deleted: true } } });
+    const { container } = render(<AgentExchange messages={three} />);
+    expect(screen.getByTestId('exchange-participants').textContent).toContain('지운 에이전트');
+    expect(container.innerHTML).not.toContain('deleted-');
+  });
+
   it('결론이 없으면 마지막 말의 첫 줄을 handle 과 함께 싣는다', () => {
     render(<AgentExchange messages={three} />);
     expect(screen.queryByTestId('exchange-conclusion')).toBeNull();

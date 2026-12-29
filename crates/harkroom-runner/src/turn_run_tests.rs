@@ -143,10 +143,12 @@ fn setup(w: &World) -> AttemptSetup<'_> {
             pat: PAT,
             turn_key_values: vec![w.key.clone()],
             lease_dir: Some(w.lease.clone()),
+            link: crate::link_secrets::LinkSecrets::default(),
         },
         scrub: RecordScrub {
             key: "k",
             session_id: Some(SID),
+            cwd: None,
             homes: TranscriptHomes {
                 claude_config_dir: Some(&w.cfg),
                 ..TranscriptHomes::default()
@@ -177,6 +179,7 @@ fn input<'a>(
             turn_id: "t1".into(),
             cause: Some("m1".into()),
             keys: issue_turn_keys(),
+            workspace: None,
         },
         mount_secrets: Some(Box::new(move || {
             ops.push("mount");
@@ -315,6 +318,47 @@ fn mounted_secret_is_masked_in_records_outcome_and_after_turn() {
     );
     // PX0: 기록에 usage 가 없으면 본문 없이 — 예전과 같은 요청이다(0 을 보내지 않는다).
     assert_eq!(*link.activity_bodies.lock().unwrap(), [None]);
+}
+
+/// 러너 링크 비밀(턴 시작에 읽은 목록)이 이름표 없이 기록에 남아도 시도 끝 가리기가 지우고, 턴 열쇠·마운트한 비밀도 그대로 지운다.
+#[test]
+fn link_secrets_are_masked_in_the_record_after_the_run() {
+    let w = world("link");
+    let link = link();
+    let client = HarkroomRestClient::new(&link);
+    let ops = Ops {
+        log: RefCell::default(),
+        lease: w.lease.clone(),
+    };
+    let (end, live) = (Mutex::new(EndState::default()), LiveTurn::default());
+    let masked = Cell::new(false);
+    let value = "v".repeat(32);
+    let mut st = setup(&w);
+    st.secrets.link = crate::link_secrets::LinkSecrets::read(&value, None);
+    let mut i = input(&client, &w, &ops, 0);
+    let (w2, v2) = (&w, value.clone());
+    i.spawn = Box::new(move |_| {
+        std::fs::write(&w2.record, format!("{} {} {v2} keep", w2.key, w2.secret)).unwrap();
+        Ok(TurnResult {
+            exit_code: 0,
+            timed_out: false,
+            tail: String::new(),
+            injected: true,
+        })
+    });
+    let r = run_attempt(
+        st,
+        i,
+        &ops,
+        &live,
+        outcome_with(&end, &live, &w, &masked),
+        |_| Ok(()),
+    );
+    assert!(r.is_ok());
+    assert_eq!(
+        std::fs::read_to_string(&w.record).unwrap(),
+        "*** *** *** keep"
+    );
 }
 
 /// PX0: 이 시도의 기록에 usage 가 있으면 활동 보고가 `tokens` 를 싣는다 — 수와 이름만.
@@ -563,4 +607,87 @@ fn live_turn_reaped_excludes_cancel_and_fence_loss() {
     f.note_reaped();
     f.fence_lost();
     assert!(!f.reaped());
+}
+
+/// 세션 id 를 모르는 codex 첫 턴·opencode 턴 — 하네스가 도는 동안 생긴 기록도 임대가 끝나기 전에 가려진다.
+#[test]
+#[allow(clippy::result_large_err)]
+fn records_of_a_session_known_only_after_the_turn_are_masked() {
+    for harness in [AgentHarness::Codex, AgentHarness::Opencode] {
+        let w = world(harness.as_str());
+        let link = link();
+        let client = HarkroomRestClient::new(&link);
+        let ops = Ops {
+            log: RefCell::default(),
+            lease: w.lease.clone(),
+        };
+        let work = w.root.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let home = w.root.join("home");
+        let rollout = crate::codex_home::codex_sessions_dir(&home)
+            .join(format!("rollout-2026-01-02T00-00-00-{SID}.jsonl"));
+        let db = home.join("data").join("opencode").join("opencode.db");
+        let label = format!("\"linkSecret\":\"{}\"", "L".repeat(32));
+        let mut s = setup(&w);
+        s.scrub.session_id = None;
+        s.scrub.cwd = Some(&work);
+        s.scrub.homes = TranscriptHomes {
+            codex_home: Some(&home),
+            opencode_home: Some(&home),
+            ..TranscriptHomes::default()
+        };
+        let mut i = input(&client, &w, &ops, 0);
+        i.harness = harness;
+        i.spawn = Box::new(|_| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap();
+            let said = format!("{} {} {label}", w.key, w.secret);
+            if harness == AgentHarness::Codex {
+                std::fs::create_dir_all(rollout.parent().unwrap()).unwrap();
+                let at = crate::pty_record::iso_utc(now.as_millis() + 1);
+                let meta = serde_json::json!({"type": "session_meta", "payload": {"id": SID, "timestamp": at, "cwd": work}});
+                std::fs::write(
+                    &rollout,
+                    format!("{meta}\n{}\n", serde_json::json!({"o": said})),
+                )
+                .unwrap();
+            } else {
+                std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+                let c = rusqlite::Connection::open(&db).unwrap();
+                c.execute_batch("CREATE TABLE session (id text PRIMARY KEY, parent_id text, directory text, time_created integer); CREATE TABLE part (id text PRIMARY KEY, session_id text, data text);").unwrap();
+                let at = i64::try_from(now.as_millis()).unwrap();
+                c.execute(
+                    "INSERT INTO session VALUES ('ses_1', NULL, ?1, ?2)",
+                    rusqlite::params![work.to_str().unwrap(), at],
+                )
+                .unwrap();
+                c.execute("INSERT INTO part VALUES ('p', 'ses_1', ?1)", [said])
+                    .unwrap();
+            }
+            Ok(TurnResult {
+                exit_code: 0,
+                timed_out: false,
+                tail: String::new(),
+                injected: true,
+            })
+        });
+        let live = LiveTurn::default();
+        let r = run_attempt(s, i, &ops, &live, |_, _| Ok(TurnOk::default()), |_| Ok(()));
+        assert!(r.is_ok());
+        assert!(!w.lease.exists());
+        let file = if harness == AgentHarness::Codex {
+            &rollout
+        } else {
+            &db
+        };
+        let bytes = std::fs::read(file).unwrap();
+        for v in [w.key.as_str(), w.secret.as_str(), &"L".repeat(32)] {
+            assert!(
+                memchr::memmem::find(&bytes, v.as_bytes()).is_none(),
+                "{} 기록에 값이 남았다",
+                harness.as_str()
+            );
+        }
+    }
 }

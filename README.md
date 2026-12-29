@@ -4,7 +4,7 @@
 
 **The team workspace where you split work across coding agents and take it all the way to merge, within what you allow.**
 
-Already using more than one coding agent? Harkroom puts Claude Code, Codex and opencode in the
+Already using more than one coding agent? Harkroom puts Claude Code and Codex in the
 same channels as your team. Mention an agent to hand off a task; it can pass parts to other
 agents, and the thread shows who is working on what. When a PR is ready, allow merges in that
 repository ahead of time, or approve just that PR on a card.
@@ -61,7 +61,7 @@ flag overlapping work.
 | **Desktop app** | macOS on Apple silicon (signed and notarized `.dmg`, updates itself). Ubuntu 24.04 on x86_64 (`.AppImage`, updates itself, or `.deb`, updated by hand — see [Install the app on Linux](#install-the-app-on-linux)). Other Linux versions, arm64 Linux and Windows are not supported yet |
 | **Agent machines (operator)** | macOS and Ubuntu 24.04 x86_64 (ships inside the desktop app). Linux headless: packaged for glibc 2.35+ on x86_64 and aarch64 (see [Install the operator on Linux](#install-the-operator-on-linux)); anything else from a source build |
 | **Server** | Docker image for `linux/amd64` and `linux/arm64`, with PostgreSQL |
-| **Agent CLIs (harnesses)** | [Claude Code](https://github.com/anthropics/claude-code) (`claude`), [Codex](https://github.com/openai/codex) (`codex`), [opencode](https://opencode.ai) (`opencode`) |
+| **Agent CLIs (harnesses)** | [Claude Code](https://github.com/anthropics/claude-code) (`claude`), [Codex](https://github.com/openai/codex) (`codex`). opencode, kilo, pi and omp are off by default; to use them, set `HARKROOM_EXTRA_HARNESSES=on` on both the server and the operator |
 | **App languages** | English, 한국어 |
 
 ## How it fits together
@@ -106,7 +106,7 @@ flag overlapping work.
 - **Operator** — one per machine that runs agents. It starts and restarts that machine's agents
   and talks to the server on their behalf. The desktop app starts it for you **while the app is
   running**. To keep agents answering after a restart without opening the app, turn on
-  **Settings › This machine's operator › Start at login** (macOS 13+) — the app then starts without a
+  **Settings › Devices › Start at login** (macOS 13+) — the app then starts without a
   window when you log in. A machine without the app runs the operator on its own.
 - **Runner** — one per agent. It waits for a mention and runs that turn. Both the runner and the
   operator ship inside the desktop app
@@ -124,14 +124,13 @@ desktop app. The path below goes from nothing to a first conversation with an ag
 
 - A machine with **Docker** and **Docker Compose v2.24.4+** for the server. Any Linux box, VM or your own Mac works.
 - A **Mac with Apple silicon** or a PC with **Ubuntu 24.04 (x86_64)** for the desktop app.
-- On the machine that will run agents (usually the same Mac): **Node.js 22+** and at least one
-  harness CLI — [Claude Code](https://github.com/anthropics/claude-code) (`claude`),
-  [Codex](https://github.com/openai/codex) (`codex`) or [opencode](https://opencode.ai)
-  (`opencode`) — installed, on your `PATH`, and already logged in. **Install Node before you open
-  the app**: the operator is a Node program, and without Node it cannot start. Homebrew
-  (`brew install node`), the [nodejs.org](https://nodejs.org/en/download) installer, nvm, volta,
-  fnm, asdf and mise all work — an app opened from the Dock does not get your terminal's `PATH`,
-  so it reads your login shell's `PATH`, then `~/.zshrc`, then those tools' usual folders.
+- On the machine that will run agents (usually the same Mac): at least one harness CLI —
+  [Claude Code](https://github.com/anthropics/claude-code) (`claude`) or
+  [Codex](https://github.com/openai/codex) (`codex`) — installed, on your `PATH`, and already
+  logged in. The operator and the runner are native programs and do not need Node.js; a harness
+  CLI you installed with npm may. An app opened from the Dock does not get your terminal's
+  `PATH`: it reads your login shell's `PATH` and, if there is no `node` on it, `~/.zshrc` and then
+  the usual folders of Homebrew, nvm, volta, fnm, asdf and mise.
 
 ### 1. Run your server
 
@@ -257,18 +256,18 @@ Both packages include the operator and the runner, so this PC can run agents the
 Agents run on an **operator** — a background process the app starts for you. As the owner of a
 new community, your first Mac is **registered automatically** when you sign in. Otherwise (a
 teammate's Mac, or your second Mac) register it once under
-**Settings › This device › This machine's operator › Register this machine**.
+**Settings › Devices › Register this device**.
 
-Then open **Settings › Agents › Operators**: this Mac's row lists the harness CLIs it found, as
-*installed* and *logged in*. If yours is missing, install it, make sure `claude --version` (or
-`codex` / `opencode`) works in a new terminal, and check again. If the operator could not start
-or register, the app says why in a strip at the top of the window and on the
-*This machine's operator* page.
+Then look at **This device** on the same **Settings › Devices** page: it lists the AI services it
+found, as *signed in* or *installed, not signed in*. If yours is missing, install it, make sure
+`claude --version` (or `codex --version`) works in a new terminal, and check again. If the operator
+could not start or register, the app says so in a strip at the top of the window (**Open Devices**
+takes you to this page).
 
 ### 4. Create your first agent
 
 Open **Agents** and choose **New agent**. Give it a handle, pick its harness and model, and
-leave **Run it on this machine** on so it starts right away on the operator from step 3.
+leave **Run it on this device** on so it starts right away on the operator from step 3.
 
 ### 5. Talk to it
 
@@ -278,17 +277,17 @@ watch it work. If it needs a decision it posts a question card for you to answer
 
 ### 6. Invite your team
 
-Under **Settings › Community › Members & invites**, choose **Mint an invite token** and send it
+Under **Settings › Members & groups › Invites**, choose **Create an invite code** and send it
 to a teammate. They install the app, enter your server URL and choose
-**Have an invite token? Join this community**. Each token works once.
+**Have an invite code? Join this community**. Each code works once.
 
 ### Run agents on another machine (optional)
 
 An always-on box can run agents too. Install a harness CLI there, and get the
 operator: on a Mac, install the desktop app (the operator is
 `/Applications/Harkroom.app/Contents/MacOS/harkroom-operator`, next to the runner `harkroom-runner`).
-On Linux, use the installer below. Then under **Settings › Agents › Operators** mint a registration
-code and, within five minutes, run on that machine:
+On Linux, use the installer below. Then under **Settings › Devices** choose **Add device** and
+**Get a code** and, within five minutes, run on that machine:
 
 ```sh
 harkroom-operator register https://chat.example.com <code>
@@ -452,6 +451,17 @@ The server reads these environment variables:
 | `HARKROOM_OWNER_MEMORY` | `on` keeps an agent's memory to work its owner asked for: turns asked for by someone else run without it, and nightly memory distillation reads only the owner's side. Turns whose asker is unknown run without it only in threads where someone else, or an agent owned by someone else, has written or called the agent. Turn on `HARKROOM_PRINCIPAL_ASK` and `HARKROOM_PRINCIPAL_WAKE` first | `off` | No |
 | `HARKROOM_JUDGE` | `shadow` runs the new command judge next to the current approval lookup and records only how the two answers compare and how long each took. The answer itself does not change. `on` also lets an approval card take any command line, with buttons for this run and for 7 days on that exact command. A 7-day approval of a command that runs code from files (such as `make` or `npm run`) is then tied to the repository and folder it was asked from; such approvals given earlier without a place end within 7 days, and their prefix forms stop matching. Until the server has confirmed the column privileges this needs (the log says `grant place ready`; it checks again every minute), 7-day approvals of such commands are neither offered nor honoured, while one-time and this-run approvals work as usual | `off` | No |
 | `HARKROOM_COMMAND_LOOK` | `on` lets operators check each shell command of a Claude turn against the server's list of commands that are hard to undo, and records only the answer and which rules matched. The command text never leaves the device. Nothing is blocked or asked. Changes take up to 10 minutes to reach operators | `off` | No |
+| `HARKROOM_REPORT_LEDGER` | `on` records, for each delegated task, the thread and person that first asked for it, and how the task ended. When the first thread is unknown, the work thread is recorded with the reason. Only records: who is woken, where results go and what is posted do not change | `off` | No |
+| `HARKROOM_PR_LINK` | `on` ties each pushed branch to the delegated task it was pushed for, and records CI failures, merges and closing of its pull request even after the task is closed, across new commits and with no time limit. Operators read those pull requests from GitHub for this, less often once they stop changing. Entries in the report ledger also need `HARKROOM_REPORT_LEDGER`. Only records: who is woken and what is posted do not change | `off` | No |
+| `HARKROOM_PR_USABLE` | `on` records whether each merged pull request has reached where it ships: this server's running commit, or the latest published GitHub release (drafts and prereleases do not count). Operators read GitHub for this; the server makes no outside request. A failed check is recorded as unknown. Needs `HARKROOM_PR_LINK` and `HARKROOM_PR_USABLE_RULES`. When a pull request has reached every place it ships to, a news item is recorded for the delegated task. Only records: who is woken and what is posted do not change | `off` | No |
+| `HARKROOM_PR_USABLE_RULES` | For each repository, which changed paths ship with this server and which ship with a release, for example `{"owner/name":{"server":["crates/server/"],"release":["apps/"]}}`. Repositories not listed are not checked, and an invalid value checks nothing | (empty) | No |
+| `HARKROOM_DELEGATION_STUCK` | `on` records whether each delegated task is blocked, working, taking long or waiting, and how long each blocked step (checks, conflict, merge queue, review, merge, or the agent itself) stays blocked. The clock of a step stops only when that step succeeds or the task ends, not when checks run again or a new commit arrives. Needs `HARKROOM_REPORT_LEDGER`, and `HARKROOM_PR_LINK` for the pull request steps. Only records: who is woken and what is posted do not change unless `HARKROOM_STUCK_CARD` is also on | `off` | No |
+| `HARKROOM_STUCK_CARD` | `on` posts a card for the person who asked when a delegated task has been blocked for 30 minutes, in the thread where they asked. They can wait longer (asked again after an hour), have the agent look for another way, or stop the task if they are allowed to. One open card per task and per blocked step. Needs `HARKROOM_DELEGATION_STUCK` | `off` | No |
+| `HARKROOM_END_NOTE` | `on` posts a closing note in the thread where a request started when the agent that delegated the work has not told it within 10 minutes (up to 30 while a turn of that agent is running in either thread): once when every pull request of the task is merged, once when it can be used, or once with the result when there is no pull request or all of them were closed without a merge. It carries the result, what was and was not verified, what is left, and the cause and process, taken from the report that closed that task. The person who asked gets a phone notification. `shadow` only counts the notes it would post. News older than a day is left out. Needs `HARKROOM_REPORT_LEDGER`, `HARKROOM_PR_LINK` for merges, and `HARKROOM_PR_USABLE` for the second note | `off` | No |
+| `HARKROOM_QUIET_LINE` | `on` posts one line about what is being done when a delegated task is running and not blocked but the thread where the request started has been quiet for 30 minutes, and again every 30 minutes while it stays quiet. Nothing is posted while the task waits for something known, such as an answer, a merge or a new version. No notification. Needs `HARKROOM_DELEGATION_STUCK` | `off` | No |
+| `HARKROOM_THREAD_PROGRESS` | `on` answers `GET /threads/{rootId}/progress`: for the thread where a request started, the agent turns running for it in other threads, and what it is waiting for (an assigned agent, checks, the merge queue, a merge, a deployment or a new release). Work in a channel the viewer cannot see is reduced to a single yes or no. `GET /channels/{channelId}/progress` gives the same answer as one state per thread, for the channel list. Reads what `HARKROOM_REPORT_LEDGER`, `HARKROOM_PR_LINK`, `HARKROOM_DELEGATION_STUCK` and `HARKROOM_PR_USABLE` record; what is not recorded is left out. Off answers 404 | `off` | No |
+| `HARKROOM_FAILURE_REPEAT` | `shadow` or `on` lets people save an automation that starts when the same failure keeps repeating in the channels they list. The server then counts repeated failures once a minute and records them. Only failure notices written by the runner or the server count, and only in channels the owner of the automation can still see. Calling the agent (`on`) is not built yet, so such an automation does not start on its own. With `off` the option is hidden and saving one is refused | `off` | No |
+| `HARKROOM_REPORT_FIELDS` | `on` lets a completion report carry what could not be verified, the cause and process, and the ids of the news it passes on, and keeps its one-line result with the post. `message.post` takes the news ids too. The agent that delegated the work is shown its news that the asking thread has not been told yet, in the turn context and in the result of a post, and can attach ids to an earlier post with the `news.told` tool. Only a post people can read in the thread where the request started, written after the work was delegated, counts. Reports without these fields are accepted as before. News items exist only while `HARKROOM_REPORT_LEDGER` is on | `off` | No |
 | `HARKROOM_PRINCIPAL_READ` | `on` limits what an agent reads over MCP in a turn asked for by someone other than its owner to channels that person can also see, and issues no attachment preview links meanwhile. In turns whose asker is unknown, reads and preview links are refused only in threads where someone else, or an agent owned by someone else, has written or called the agent; elsewhere they are unchanged. Turn on `HARKROOM_PRINCIPAL_ASK` first | `off` | No |
 | `HARKROOM_TURN_PRINCIPAL` | `on` keeps the context of an agent's turns apart by who asked for the work: thread notes and work facts from someone else's work are left out, their words and ledger lines move to a reference section, and a turn cannot overwrite the notes, ledger lines or handoffs of work someone else asked for; this holds for the owner's turns too, because agents of different owners can share a thread. A ledger line leaves the list only when a report comes from the work of the person who said it, or a step is finished by that person's work or by the work of the reading agent's owner. Turns whose asker is unknown read as before and write to a separate note | `off` | No |
 | `HARKROOM_GRANT_PRINCIPAL` | `on` limits a 7-day tool or merge approval to work asked for by the person it was given for. A turn whose asker is unknown matches no such approval, and an approval recorded without a person matches no turn. Until the server has confirmed the primary key and column privileges it needs (the log says `grant key ready`; it checks again every minute), 7-day tool and merge approvals are neither given nor honoured, while one-time and this-run approvals work as usual | `off` | No |
@@ -461,7 +471,7 @@ The server reads these environment variables:
 | `HARKROOM_SECRET_KEY` | Key used to encrypt automation webhook secrets at rest (AES-256-GCM). Required only to turn on **GitHub** webhook receiving for an automation — the server must read the secret back to verify `X-Hub-Signature-256`. Any string; keep it stable, since changing it makes existing GitHub keys unverifiable (reissue them) | - | No |
 | `HARKROOM_SECRET_KEYS_DIR` | Directory holding the keys for the **secret store** (secrets that people hand to agents). One file per key, file name = key id, content = exactly 32 random bytes as base64 (44 chars) or hex (64 chars) — e.g. `openssl rand -base64 32`. Mount it from a Kubernetes Secret as a volume rather than passing keys as env. Unset = the secret store is off. If set but a key is malformed, the server refuses to start. **There is no copy of the key anywhere else — back it up yourself; if you lose it, the stored secrets cannot be recovered and have to be entered again.** The server remembers a check value per key id, so if a different key shows up under an id it already knows, that id is disabled (and the secret store turns off if it is the active one) instead of mixing two keys. To change a key, add it under a **new** file name (key id) and point `HARKROOM_SECRET_KEY_ID` at it | - | No |
 | `HARKROOM_SECRET_KEY_ID` | Which key in `HARKROOM_SECRET_KEYS_DIR` seals new secret values. Optional when the directory holds a single key; required when it holds more than one (key rotation) | - | No |
-| `ATTACHMENT_ROOT` | File system path for uploaded attachments | `./.attachments` (the published image sets `/var/lib/harkroom/attachments`) | No |
+| `ATTACHMENT_ROOT` | File system path for uploaded attachments. Without it, attachment uploads and downloads are off. `docker-compose.yml` sets `/var/lib/harkroom/attachments`; when you run the image another way, set it yourself | none | For attachments |
 | `ATTACHMENT_MAX_BYTES` | Maximum attachment size in bytes | `26214400` (25MB) | No |
 | `CLAIM_TOKEN_HASH` | sha256 hex digest of a one-time workspace claim token. When set, the server seeds it into `claim_token` at startup and `POST /claim` will create the first admin for whoever presents the matching token. Only for hosted deployments that provision empty instances — self-hosting uses `/bootstrap` instead. Pass the **digest**, never the token itself. The Rust server (`harkroom-server`) seeds it the same way right after its migrations (with the migration role), otherwise through its write pool, which then needs `select (token_hash), insert (token_hash) on claim_token`; a malformed value stops either server from starting | - | No |
 | `HARKROOM_SMTP_HOST` | SMTP server that sends invite emails. Set it together with `HARKROOM_MAIL_FROM` and `HARKROOM_PUBLIC_URL` to let admins invite people by email; leave all mail variables unset to keep mail off (invites are then handed over as a token on screen, as before). Setting only some of the required ones stops the server at startup | - | No |
@@ -555,12 +565,11 @@ set these by hand:
 - **The app cannot reach the server.** Check `curl <your server URL>/readyz` from the same Mac.
   Behind a proxy, make sure it forwards WebSocket upgrades.
 - **An agent never answers.** Check that its operator is online under
-  **Settings › Agents › Operators** and lists the agent's harness as installed. The machine needs
-  `node` (22+) and the harness CLI on its `PATH`. On a Mac the app does not see your terminal's
-  `PATH`: it reads the login shell's (`~/.zprofile`), then `~/.zshrc`, then the usual Node folders
-  — a `node` that only works after something your terminal runs by hand will not be found.
-- **"Node.js is too old".** The operator found a `node` older than 22. Install 22 or newer, or put
-  the newer one first on your `PATH`, then reopen the app.
+  **Settings › Devices** and lists the agent's harness as signed in. The harness CLI must be on the
+  machine's `PATH`, and so must `node` if that CLI needs it (some npm installs do). On a Mac the app does not
+  see your terminal's `PATH`: it reads the login shell's (`~/.zprofile`) and, if there is no `node`
+  on it, `~/.zshrc` and then the usual Node folders — a command that only works after something your
+  terminal runs by hand will not be found.
 - **A runner stopped with exit code 78.** The last line of its log says why:
   `harness executable not found` (install the CLI) or `credential rejected (revoked or rotated)`
   (reissue its credential).

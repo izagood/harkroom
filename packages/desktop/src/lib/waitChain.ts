@@ -65,6 +65,8 @@ export interface WaitChainInput {
    * 위임 글의 `to` 는 handle 이라 이 풀이 없이는 누구에게 다시 넘겼는지 알 수 없다. 안 주면 그 판정만 건너뛴다.
    */
   handleOf?: (accountId: string) => string | undefined;
+  /** 이 계정이 사람인가. 사람에게는 러너가 없으니 `live` 에 없다고 죽은 것이 아니다. */
+  isPerson?: (accountId: string) => boolean;
 }
 
 /**
@@ -161,7 +163,7 @@ export function waitChain(input: WaitChainInput): WaitChain {
     }
   }
 
-  return walk(links, myAccountId, live);
+  return walk(links, myAccountId, live, input.isPerson);
 }
 
 /**
@@ -182,19 +184,21 @@ export function waitChainFromLinks(input: {
   links: OpenAskLink[] | null;
   myAccountId: string | null;
   live: Liveness;
+  isPerson?: (accountId: string) => boolean;
 }): WaitChain | null {
   if (input.links === null) return null;
   return walk(
     input.links.map((l) => ({ waiter: l.waiter, blockedBy: l.blockedBy, askedAt: l.askedAt })),
     input.myAccountId,
     input.live,
+    input.isPerson,
   );
 }
 
 /**
  * 마디들을 이어 사슬 하나를 낸다. **두 진입점이 공유하는 유일한 판정**이다.
  */
-function walk(links: WaitLink[], myAccountId: string | null, live: Liveness): WaitChain {
+function walk(links: WaitLink[], myAccountId: string | null, live: Liveness, isPerson?: (accountId: string) => boolean): WaitChain {
   /**
    * 계정 → 그 계정이 지금 내고 답을 못 받은 마디들. **배열이다**(2026-09-14).
    *
@@ -244,6 +248,8 @@ function walk(links: WaitLink[], myAccountId: string | null, live: Liveness): Wa
     // 사람 아무나를 기다린다 — 내가 사람이면 여기가 내 차례다.
     if (next === null) return { end: myAccountId ? 'me' : 'other', path: [link] };
     if (next === myAccountId) return { end: 'me', path: [link] };
+    // 지목된 다른 사람의 차례다.
+    if (isPerson?.(next)) return { end: 'other', path: [link] };
     // 답해야 하는 쪽이 죽었다고 **알면** 이 갈래는 아무 데도 닿지 않는다.
     if (live !== null && !live.has(next)) return { end: 'deadlock', reason: 'dead-runner', path: [link] };
 

@@ -820,6 +820,70 @@ fn assigner_puts_marked_account_last_until_cleared() {
     assert_eq!(lane_names(&a2.lane_for("t3", None))[0], "a");
 }
 
+/// 로그인이 거절된 계정은 새로 고르지 않고 붙어 있던 스레드도 옮긴다. 표식 뒤에 사용량이 다시 읽히면(결제·조직 설정만 풀린
+/// 계정) 다시 고른다. 사용량만 못 읽는 정상 계정은 빠지지 않는다. 풀 하나·풀 순서 두 길이 같다.
+#[test]
+fn a_refused_account_is_skipped_until_its_usage_reads_again() {
+    let first = |mark_age_ms: Option<f64>, read_ago_ms: Option<f64>, chained: bool| {
+        let mut list = vec![(entry("b", wk(50.0)), "work")];
+        if let Some(ago) = read_ago_ms {
+            let e = E {
+                read_ago_ms: Some(ago),
+                ..wkr(0.0, 10.0)
+            };
+            list.push((entry("a", e), "work"));
+        }
+        let root = root_with(
+            &format!("refused-{mark_age_ms:?}-{read_ago_ms:?}-{chained}"),
+            Some(&list),
+        );
+        let lane = vec![Some(acct("a")), Some(acct("b"))];
+        let mut d = with_test_deps(
+            AccountAssignerDeps::new(lane.clone(), Some("work".into()), root, |_| {
+                Some("a".into())
+            }),
+            None,
+        );
+        d.read_attention = Some(Box::new(move |dir: &Path| {
+            mark_age_ms
+                .filter(|_| dir == Path::new("/x/a"))
+                .map(|age| Attention {
+                    kind: shared::AttentionKind::Credential,
+                    at_ms: NOW - age,
+                })
+        }));
+        d.current = Some(Box::new(move || CurrentLane {
+            pool: Some("work".into()),
+            lane: lane.clone(),
+            chain: chained.then(|| {
+                let of = |pool: &str, names: &[&str]| ClaudePoolLane {
+                    pool: pool.into(),
+                    accounts: names.iter().map(|n| acct(n)).collect(),
+                };
+                vec![of("work", &["a", "b"]), of("other", &["c"])]
+            }),
+        }));
+        lane_names(&create_account_assigner(d).lane_for("t", None))[0].clone()
+    };
+    for chained in [false, true] {
+        // 표식 뒤로 읽힌 적이 없다 — 한 번도, 또는 표식 앞에만.
+        assert_eq!(first(Some(H), None, chained), "b");
+        assert_eq!(first(Some(H), Some(2.0 * H), chained), "b");
+        // 표식 바로 뒤(30분 안)에 읽힌 것으로는 풀지 않는다.
+        assert_eq!(first(Some(H), Some(0.75 * H), chained), "b");
+        // 표식 30분 뒤에 다시 읽혔다 — 풀렸다.
+        assert_eq!(first(Some(H), Some(60_000.0), chained), "a");
+        // 표식이 없으면 사용량을 못 읽어도 그대로 쓴다.
+        assert_eq!(first(None, None, chained), "a");
+    }
+    // 관문 표식은 사용량이 읽혀도 사람이 풀 때까지다.
+    let gate = Attention {
+        kind: shared::AttentionKind::Gate,
+        at_ms: NOW - H,
+    };
+    assert!(is_account_blocked(Some(&gate), Some(NOW), NOW));
+}
+
 #[test]
 fn default_read_attention_reads_marker_files() {
     let dir = tmp_root("marker");
@@ -840,12 +904,12 @@ fn default_read_attention_reads_marker_files() {
     .unwrap();
     let a = read_account_blocked(&dir).unwrap();
     assert_eq!((a.kind, a.at_ms), (shared::AttentionKind::Gate, 7.0));
-    assert!(is_attention_active(Some(&a), 0.0));
+    assert!(shared::is_attention_active(Some(&a), 0.0));
     let future = Attention {
         kind: shared::AttentionKind::Gate,
         at_ms: 60_001.0,
     };
-    assert!(!is_attention_active(Some(&future), 0.0));
+    assert!(!shared::is_attention_active(Some(&future), 0.0));
 }
 
 #[test]

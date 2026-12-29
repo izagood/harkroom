@@ -572,6 +572,7 @@ async fn write(
         closes_delegation: false,
         result_step: None,
         duty_cause: None,
+        failed_turn: None,
         call_obligation: None,
         delegation: Some(delegate_write::Plan {
             delegate_ids: &delegate_ids,
@@ -614,7 +615,7 @@ async fn write(
         // `ToTs` 의 갈래 이름은 [`msg_post::post_in_tx`] 가 이미 남겼다.
         Outcome::ToTs => to_ts("post_to_ts"),
         Outcome::Replayed(_) => to_ts("replayed"),
-        Outcome::Rejected(_) => to_ts("rejected"),
+        Outcome::Rejected(r) => Some(err(&r.code, &r.message)),
         // 아무것도 쓰지 않았다 — `{ code: 'post_failed', message: 'bad_thread' }`(`message.post` 의 400 bad_thread 와 다르다).
         Outcome::BadThread => Some(err("post_failed", "bad_thread")),
         Outcome::BadAttachment => to_ts("bad_attachment"),

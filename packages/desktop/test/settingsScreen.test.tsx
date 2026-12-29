@@ -4,6 +4,7 @@ import { useActiveStore as useAppStore, useCommunityRegistry, resetCommunityRegi
 import { setController, type Controller } from '../src/state/controller';
 import { SettingsScreen } from '../src/screens/SettingsScreen';
 import { SETTINGS_GROUPS, navKey } from '../src/components/settings/sections';
+import { setLeaveGuard } from '../src/components/settings/pendingEdits';
 import { en } from '../src/i18n/en';
 import { acc } from './helpers/fakeApi';
 import { usePrefsStore } from '../src/state/prefsStore';
@@ -117,6 +118,83 @@ describe('SettingsScreen', () => {
       expect(main.textContent!.length, id).toBeGreaterThan(0);
       if (id !== 'agents') expect(within(main).getAllByRole('heading', { name: en[navKey(id)] as string }), id).toHaveLength(1);
     }
+  });
+
+  /**
+   * 좁은 창의 목차 패널. jsdom 은 CSS 를 계산하지 않으므로 여기서는 여닫는 상태·초점·`inert` 를 본다 —
+   * 768px 에서 실제로 접히는지는 캡처로 확인한다.
+   */
+  describe('좁은 창의 목차 패널', () => {
+    const open = () => {
+      const toggle = screen.getByTestId('settings-menu-toggle');
+      fireEvent.click(toggle);
+      return toggle;
+    };
+    const state = () => ({
+      expanded: screen.getByTestId('settings-menu-toggle').getAttribute('aria-expanded'),
+      hidden: document.getElementById('settings-menu')!.classList.contains('max-md:hidden'),
+      scrim: screen.queryByTestId('settings-menu-scrim') !== null,
+      mainInert: document.querySelector('main')!.hasAttribute('inert'),
+    });
+    const CLOSED = { expanded: 'false', hidden: true, scrim: false, mainInert: false };
+    const OPEN = { expanded: 'true', hidden: false, scrim: true, mainInert: true };
+
+    it('☰ 로 열면 지금 메뉴에 초점이 가고, 고르면 닫히며 그 화면이 열린다', () => {
+      setController(silentController());
+      render(<SettingsScreen onBack={vi.fn()} onSignOut={vi.fn()} onCommunitiesEmpty={vi.fn()} />);
+      const main = document.querySelector('main');
+      expect(state()).toEqual(CLOSED);
+      const toggle = open();
+      expect(state()).toEqual(OPEN);
+      expect(document.activeElement).toBe(screen.getByTestId('settings-nav-profile'));
+
+      fireEvent.click(screen.getByTestId('settings-nav-notifications'));
+      expect(state()).toEqual(CLOSED);
+      expect(document.activeElement).toBe(toggle);
+      expect(screen.getByRole('heading', { name: 'Notifications' })).toBeTruthy();
+      expect(document.querySelector('main')).toBe(main);
+    });
+
+    it.each([
+      ['Esc', () => fireEvent.keyDown(document.body, { key: 'Escape' })],
+      ['바깥 누르기', () => fireEvent.click(screen.getByTestId('settings-menu-scrim'))],
+    ])('%s 는 패널만 닫고 화면은 그대로 둔다', (_, close) => {
+      const onBack = vi.fn();
+      render(<SettingsScreen onBack={onBack} onSignOut={vi.fn()} onCommunitiesEmpty={vi.fn()} />);
+      const toggle = open();
+      close();
+      expect(state()).toEqual(CLOSED);
+      expect(document.activeElement).toBe(toggle);
+      expect(onBack).not.toHaveBeenCalled();
+      expect(screen.getByRole('heading', { name: 'Profile' })).toBeTruthy();
+    });
+
+    it('저장 안 한 변경이 있으면 패널을 먼저 닫고 묻는다 — 취소하면 화면이 그대로다', () => {
+      let asked: { inert: boolean; focus: Element | null } | null = null;
+      const off = setLeaveGuard(() => { asked = { inert: state().mainInert, focus: document.activeElement }; });
+      try {
+        render(<SettingsScreen onBack={vi.fn()} onSignOut={vi.fn()} onCommunitiesEmpty={vi.fn()} />);
+        const toggle = open();
+        fireEvent.click(screen.getByTestId('settings-nav-notifications'));
+        expect(asked).toEqual({ inert: false, focus: toggle });
+        expect(state()).toEqual(CLOSED);
+        expect(screen.getByRole('heading', { name: 'Profile' })).toBeTruthy();
+      } finally { off(); }
+    });
+
+    it('창을 넓히면 닫힌다', () => {
+      const real = window.matchMedia;
+      let change = () => {};
+      const mql = { matches: false, addEventListener: (_: string, f: () => void) => { change = f; }, removeEventListener: vi.fn() };
+      window.matchMedia = ((q: string) => (q === '(min-width: 48rem)' ? mql : real(q))) as typeof window.matchMedia;
+      try {
+        render(<SettingsScreen onBack={vi.fn()} onSignOut={vi.fn()} onCommunitiesEmpty={vi.fn()} />);
+        open();
+        mql.matches = true;
+        act(() => change());
+        expect(state()).toEqual(CLOSED);
+      } finally { window.matchMedia = real; }
+    });
   });
 
   /** 앱의 다른 자리(카드·배너·메뉴·딥링크)가 부르는 섹션 id 전부. 하나라도 목차에서 빠지면 프로필이 대신 열린다. */

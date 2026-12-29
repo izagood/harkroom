@@ -56,6 +56,21 @@ const mergeOnceMeta = {
   },
 };
 
+describe('막힘 카드', () => {
+  it('받는 사람에게만 선택지를 그리고, 다른 사람에게는 누가 고르는지 적는다', () => {
+    useActiveStore.setState({ me: { id: 'me', kind: 'human' }, accounts: { bob: { handle: 'bob' } } } as never);
+    const show = (accountId: string) => render(<CardUi ui={askTree} origin="server_choice" deps={deps()} fallback={null}
+      message={msg({ meta: { ...askMeta, ask: { ...askMeta.ask, to: { kind: 'account', accountId } }, stuckCard: { stage: 'checks', minutes: 31 } } })} />);
+    const { unmount } = show('me');
+    expect(screen.getAllByTestId('card-choice')).toHaveLength(2);
+    unmount();
+    show('bob');
+    expect(screen.queryByTestId('card-choice')).toBeNull();
+    expect(screen.getByTestId('card-other-picks').textContent).toContain('bob');
+    expect(screen.getByTestId('card-frame').dataset.mine).toBeUndefined();
+  });
+});
+
 describe('agent tier (m.ui)', () => {
   it('GrantButton in m.ui → whole-tree refusal box', () => {
     const ui = tree([

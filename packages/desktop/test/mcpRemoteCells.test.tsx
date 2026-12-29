@@ -72,6 +72,11 @@ function setup(opts: {
   return { calls, c };
 }
 
+/** 접어 둔 다른 기기들을 편다. */
+async function openOthers(name: string) {
+  fireEvent.click(await screen.findByTestId(`mcp-others-${name}`));
+}
+
 beforeEach(() => {
   usePrefsStore.getState().setLocale('ko');
   resetCommunityRegistry();
@@ -122,7 +127,7 @@ describe('연동 — 원격 operator 칸', () => {
     const vm = (online: boolean) => op('op-vm', 'dev-vm-01', { online, status: { turns: { running: 0, max: null }, mcp: [slack], receivedAt: '' } });
     const { c } = setup({ local: [slackLocal({ state: 'none' }, 'local-app-0002')], operators: [op('op-mac', 'mac'), vm(true)] });
     render(<McpServersSection />);
-    await screen.findByTestId('mcp-cell-slack-op-vm');
+    await openOthers('slack');
     const before = screen.getByTestId('mcp-server-local-slack');
     c.operators.mockResolvedValue([op('op-mac', 'mac'), vm(false)]);
     act(() => { useActiveStore.setState((s) => ({ operatorsRevision: s.operatorsRevision + 1 })); });
@@ -140,7 +145,11 @@ describe('연동 — 원격 operator 칸', () => {
       ],
     });
     render(<McpServersSection />);
-    expect(await screen.findByTestId('mcp-cell-slack-op-vm')).toBeTruthy();
+    // 이 기기 한 줄만 먼저 보인다. 손볼 것이 없는 기기는 수만 적는다.
+    expect((await screen.findByTestId('mcp-others-slack')).textContent).toBe('›다른 기기 1대');
+    expect(screen.queryByTestId('mcp-cell-slack-op-vm')).toBeNull();
+    await openOthers('slack');
+    expect(screen.getByTestId('mcp-cell-slack-op-vm')).toBeTruthy();
     expect(screen.getByTestId('mcp-cell-slack-local')).toBeTruthy();
     expect(screen.queryByTestId('mcp-cell-slack-op-other')).toBeNull();
     expect(screen.queryByTestId('mcp-cell-slack-op-old')).toBeNull();
@@ -163,7 +172,10 @@ describe('연동 — 원격 operator 칸', () => {
       ],
     });
     render(<McpServersSection />);
-    const jira = await screen.findByTestId('mcp-cell-jira-op-vm');
+    // 접혀 있어도 어느 기기를 손볼지 보인다.
+    expect((await screen.findByTestId('mcp-others-trouble-jira')).textContent).toBe('! dev-vm-01: 설정 없음');
+    await openOthers('jira');
+    const jira = screen.getByTestId('mcp-cell-jira-op-vm');
     expect(jira.textContent).toContain('infra_bot');
     expect(jira.textContent).toContain('이 MCP만 빼고 돈다');
     expect(jira.querySelector('.text-danger')).toBeNull();
@@ -189,7 +201,7 @@ describe('D11 — 토큰 칸 상한 경고', () => {
       operators: [op('op-mac', 'mac'), vm([{ name: 'slack', defined: true, oauth: true, auth: 'ok', clientIdFp: fp(OWN_ID) }])],
     });
     render(<McpServersSection />);
-    await screen.findByTestId('mcp-cell-slack-op-vm');
+    await screen.findByTestId('mcp-others-slack');
     await new Promise((r) => setTimeout(r, 30));
     fireEvent.click(screen.getByTestId('agent-mcp-auth-start-slack'));
     expect(await screen.findByTestId('mcp-slot-clash-slack')).toBeTruthy();
@@ -204,7 +216,7 @@ describe('D11 — 토큰 칸 상한 경고', () => {
       operators: [op('op-mac', 'mac'), vm([{ name: 'slack', defined: true, oauth: true, auth: 'ok', clientIdFp: fp('another-app') }])],
     });
     render(<McpServersSection />);
-    await screen.findByTestId('mcp-cell-slack-op-vm');
+    await screen.findByTestId('mcp-others-slack');
     await new Promise((r) => setTimeout(r, 30));
     fireEvent.click(screen.getByTestId('agent-mcp-auth-start-slack'));
     await waitFor(() => expect(calls.some((x) => x.cmd === 'operator_mcp_auth' && x.args?.action === 'start')).toBe(true));
@@ -219,7 +231,7 @@ describe('D11 — 토큰 칸 상한 경고', () => {
       operators: [op('op-mac', 'mac'), vm([{ name: 'github', defined: true, oauth: true, auth: 'ok', clientIdFp: fp(OWN_ID) }])],
     });
     render(<McpServersSection />);
-    await screen.findByTestId('mcp-cell-github-op-vm');
+    await screen.findByTestId('mcp-others-github');
     await new Promise((r) => setTimeout(r, 30));
     fireEvent.click(screen.getByTestId('agent-mcp-auth-start-github'));
     await waitFor(() => expect(calls.some((x) => x.cmd === 'operator_mcp_auth' && x.args?.action === 'start')).toBe(true));

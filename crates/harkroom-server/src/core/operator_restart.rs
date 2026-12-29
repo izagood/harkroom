@@ -6,7 +6,7 @@
 //!
 //! 순서(TS 와 같다): 권한(`agent.manage`, 대상 에이전트) → 경로 id 400 → 에이전트 404 → 멈춤 409 `stopped`
 //! → 배정 409 `not_assigned` → (MO5) `?operatorId=` 가 돌 수 있는 기기가 아니면 409 `not_allowed_device` → 정의 `assign` 다시 밀기
-//! → `agent.restart` → 하나도 못 보내면 409 `operator_offline` → 감사 → 202 `{ operatorId, operatorIds }`.
+//! → `agent.restart` → 보내는 사이 꺼졌거나 기기가 빠졌으면 다시 거두기 → 하나도 못 보내면 409 `operator_offline` → 감사 → 202 `{ operatorId, operatorIds }`.
 use super::operator::OperatorCore;
 use super::operator_assign::DEFINITION_SQL;
 use crate::auth::Auth;
@@ -35,6 +35,14 @@ fn disabled_first() -> Response {
         StatusCode::CONFLICT,
         "disabled",
         "사용 중지된 에이전트다 — 먼저 다시 켠다",
+    )
+}
+
+fn not_allowed_device() -> Response {
+    json_err(
+        StatusCode::CONFLICT,
+        "not_allowed_device",
+        "그 기기에서는 이 에이전트가 돌지 않는다",
     )
 }
 
@@ -92,13 +100,7 @@ pub async fn restart(
         Pick::All => devices.iter().cloned().enumerate().collect(),
         Pick::One(op) => match devices.iter().position(|d| *d == op) {
             Some(i) => vec![(i, op)],
-            None => {
-                return json_err(
-                    StatusCode::CONFLICT,
-                    "not_allowed_device",
-                    "그 기기에서는 이 에이전트가 돌지 않는다",
-                );
-            }
+            None => return not_allowed_device(),
         },
         Pick::Bad => {
             return json_err(
@@ -146,6 +148,17 @@ pub async fn restart(
             core.hub.forget_restart(op, &agent_id);
         }
         return disabled_first();
+    }
+    // 보내는 사이 빠진 기기에서도 거둔다. 그 기기는 다시 띄운 기기로 세지 않는다.
+    let asked: Vec<String> = targets.into_iter().map(|(_, op)| op).collect();
+    let gone =
+        super::agent_disable::withdraw_from_removed(&core.pool, &core.hub, &agent_id, &asked).await;
+    for op in &gone {
+        core.hub.forget_restart(op, &agent_id);
+    }
+    sent_to.retain(|op| !gone.contains(op));
+    if gone.len() == asked.len() {
+        return not_allowed_device();
     }
     let Some(op) = sent_to.first().cloned() else {
         return json_err(

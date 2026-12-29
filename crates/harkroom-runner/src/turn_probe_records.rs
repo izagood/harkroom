@@ -19,8 +19,8 @@ use std::path::Path;
 
 use crate::adapter::{AgentHarness, uses_omp_home};
 use crate::harness_errors::{
-    MAC_PERMISSION_PENDING_MS, MacPermissionWait, PermissionDenial, TranscriptDirs,
-    read_last_api_error, read_mac_permission_waits, read_mcp_auth_rejections,
+    HarnessApiError, MAC_PERMISSION_PENDING_MS, MacPermissionWait, PermissionDenial,
+    TranscriptDirs, read_last_api_error, read_mac_permission_waits, read_mcp_auth_rejections,
     read_permission_denials,
 };
 use crate::harness_records::HarnessTurnError;
@@ -50,8 +50,8 @@ pub trait ProbeRecords {
     fn mcp_auth_rejections(&mut self) -> Vec<String>;
     /// omp 처럼 하네스가 **자기 기록**에 남긴 API 오류(원문). 그런 기록이 없는 하네스는 `None`.
     fn recorded_api_error(&mut self) -> Option<String>;
-    /// claude 기록의 마지막 API 오류 줄(원문).
-    fn api_error(&mut self) -> Option<String>;
+    /// claude 기록의 마지막 API 오류(원문 + 계정 거절 코드).
+    fn api_error(&mut self) -> Option<HarnessApiError>;
     /// 하네스가 자기 기록에 **구조값으로** 남긴 이 턴의 오류(C1a — codex rollout 의 `task_complete.error`). 그런 기록이
     /// 없는 하네스·못 읽음은 `None`.
     fn harness_turn_error(&mut self) -> Option<HarnessTurnError> {
@@ -265,8 +265,8 @@ pub fn probe_api_error(
         sink.log("하네스가 기록에 API 오류를 남겼다 — 회수한다");
         return Some(kill);
     }
-    let text = records.api_error()?;
-    let kill = end.on_api_error(&text)?;
+    let err = records.api_error()?;
+    let kill = end.on_api_error(err)?;
     sink.log("하네스가 API 에러를 냈다 — 회수한다");
     Some(kill)
 }
@@ -347,14 +347,13 @@ impl ProbeRecords for TranscriptRecords<'_> {
         }
         read_omp_recorded_api_error(self.omp_home?, self.session_id, self.since_ms)
     }
-    fn api_error(&mut self) -> Option<String> {
+    fn api_error(&mut self) -> Option<HarnessApiError> {
         read_last_api_error(
             self.harness,
             self.session_id,
             self.dirs,
             Some(self.since_ms),
         )
-        .map(|e| e.text)
     }
 }
 

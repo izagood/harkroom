@@ -19,6 +19,7 @@
 use std::fmt;
 
 use crate::adapter::AgentHarness;
+use crate::harness_errors::HarnessApiError;
 use crate::harness_records::HarnessTurnError;
 use crate::mention_turn_parts::{StallScreen, StallSignal, stall_screen_of};
 use crate::thread_model::{TurnModel, uses_thread_model};
@@ -135,6 +136,8 @@ pub struct FailureMarks {
     /// 판정용 API 오류 줄(정본 `harnessApiError`) — 턴 도중 관측이 우선, 없으면 종료 뒤 기록 읽기.
     /// **스레드에 싣지 않는다** — 한도·자격증명·모델 거절 판정 재료다.
     pub harness_api_error: Option<String>,
+    /// 같은 오류의 계정 거절 코드(`harness_errors::CREDENTIAL_CODES`) — 자격증명 판정 재료.
+    pub harness_credential_code: Option<&'static str>,
     /// 같은 줄을 **보이는 글용으로 가린 것**(`error_line` — 통째 가림·조각 검사·토큰 가림; 가린 뒤 비면
     /// `MASKED_API_ERROR`). 스레드 모델 거절 실패 글은 이것만 싣는다(#2028 security 낮음).
     pub harness_api_error_shown: Option<String>,
@@ -160,6 +163,7 @@ impl fmt::Debug for FailureMarks {
                 "harness_api_error_shown_len",
                 &self.harness_api_error_shown.as_ref().map(String::len),
             )
+            .field("harness_credential_code", &self.harness_credential_code)
             .field("harness_turn_error", &self.harness_turn_error)
             .field("stalled_ms", &self.stalled_ms)
             .field("stalled_screen", &self.stalled_screen)
@@ -185,19 +189,22 @@ pub struct StallInputs<'a> {
 pub fn failure_marks(
     f: &FailFacts<'_>,
     stall: &StallInputs<'_>,
-    recorded_after: Option<&str>,
+    recorded_after: Option<&HarnessApiError>,
     turn_model: Option<&TurnModel>,
     pat: &str,
     secrets: &[String],
 ) -> FailureMarks {
     let end = f.end;
+    // 턴 도중 관측이 우선이다 — 종료 뒤 읽기는 앞 턴의 오류를 집을 수 있다. 글과 코드는 같은 오류에서 온다.
+    let (api_error, credential_code) = match (&end.api_error, recorded_after) {
+        (Some(text), _) => (Some(text.clone()), end.api_credential_code),
+        (None, Some(e)) => (Some(e.text.clone()), e.credential_code),
+        (None, None) => (None, None),
+    };
     let mut m = FailureMarks {
         fenced_out: f.fenced_out,
-        // 턴 도중 관측이 우선이다 — 종료 뒤 읽기는 앞 턴의 오류를 집을 수 있다.
-        harness_api_error: end
-            .api_error
-            .clone()
-            .or_else(|| recorded_after.map(str::to_owned)),
+        harness_api_error: api_error,
+        harness_credential_code: credential_code,
         harness_turn_error: end.harness_turn_error.clone(),
         thread_model: uses_thread_model(turn_model)
             .then(|| turn_model.cloned())

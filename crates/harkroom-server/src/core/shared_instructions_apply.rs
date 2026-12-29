@@ -5,7 +5,7 @@
 //!   섞이면 화면에서 저장할 때 공통 글이 에이전트 지시문 안에 들어간다.
 //! - 「실리는 글이 바뀐 에이전트」는 저장·되돌리기·받기 바꾸기를 같은 식으로 센다([`Row::affected`]): 바꾸기 전에 실리던 글과 뒤에
 //!   실릴 글을 견준다.
-//! - 그 에이전트의 비밀 허락은 **비밀 주인이 바꾼 사람 본인인 것만** 남기고 정지한다([`super::grant_keep::SUSPEND_OTHERS_SQL`]). 부르는 길은 전부 사람의
+//! - 그 에이전트의 비밀 허락은 **비밀 주인이 바꾼 사람 본인인 것만** 남기고 정지한다([`super::grant_keep::suspend_others`]). 부르는 길은 전부 사람의
 //!   로그인 세션만 받는다. 에이전트 지시문 등 정의 칸이 함께 바뀌면 정의 저장의 규칙([`super::grant_keep`])이다.
 //! - 정지하거나 이미 정지된 허락이 있으면 에이전트마다 `secret.grant.suspended` 를 남긴다 — 다시 승인할 때 「본 뒤에 또
 //!   바뀌었나」를 이 줄로 본다. 새 판·받기·정지·감사는 부르는 쪽의 한 트랜잭션이다.
@@ -217,18 +217,44 @@ pub fn preview_json(revision: i64, new: &str, rows: &[Row], me: &Account) -> Val
     })
 }
 
-/// 받기 칸 쓰기 — 저장이면 받게 된 null 을 true 로 굳힌다.
+/// 이 변경이 받기 칸에 새로 쓸 값 — 저장이면 받게 된 null 을 true 로 굳힌다. 그대로 둘 줄이면 `None`.
+fn new_setting(r: &Row, change: &Change<'_>) -> Option<bool> {
+    match change {
+        Change::Save => (r.after && r.setting.is_none()).then_some(true),
+        Change::Receive(m) => m.get(&r.id).copied().filter(|on| r.setting != Some(*on)),
+    }
+}
+
+/// [`plan`] 과 같고, 이 변경이 닿는 에이전트를 id 순으로 잠근 뒤 **다시** 센 것을 돌려준다([`super::grant_keep::lock`]). 기다리는 사이
+/// 달라진 허락은 화면이 본 계획의 지문([`token`])과 어긋나 저장이 거절된다. 부르는 쪽이 [`super::shared_instructions::LOCK_SQL`] 을
+/// 쥐고, 표에 쓰기 앞에 부른다.
+pub async fn plan_locked(
+    conn: &mut PgConnection,
+    actor: &str,
+    author: Option<&str>,
+    old: &str,
+    new: &str,
+    change: &Change<'_>,
+) -> sqlx::Result<Vec<Row>> {
+    let rows = plan(conn, actor, author, old, new, change).await?;
+    for r in &rows {
+        if r.affected || new_setting(r, change).is_some() {
+            super::grant_keep::lock(conn, &r.id).await?;
+        }
+    }
+    plan(conn, actor, author, old, new, change).await
+}
+
+/// 받기 칸 쓰기([`new_setting`]).
 pub(crate) async fn write_settings(
     conn: &mut PgConnection,
     rows: &[Row],
     change: &Change<'_>,
 ) -> sqlx::Result<()> {
     for r in rows {
-        let to = match change {
-            Change::Save => (r.after && r.setting.is_none()).then_some(true),
-            Change::Receive(m) => m.get(&r.id).copied().filter(|on| r.setting != Some(*on)),
+        let Some(on) = new_setting(r, change) else {
+            continue;
         };
-        let Some(on) = to else { continue };
         sqlx::query(
             "insert into agent_config (account_id, shared_instructions) values ($1::uuid, $2) \
              on conflict (account_id) do update set shared_instructions = excluded.shared_instructions, updated_at = now()",
@@ -271,27 +297,25 @@ pub struct Actor<'a> {
     pub ip: Option<&'a str>,
 }
 
-/// 계획을 적용한다 — 받기 칸, 허락 정지, 에이전트마다 감사. 부르는 쪽이 커밋한다.
+/// 계획을 적용한다 — 받기 칸, 허락 정지, 에이전트마다 감사. 부르는 쪽이 에이전트를 잠그고([`plan_locked`]) 커밋하고, 돌려받은 멈춘 허락을 알린다([`super::grant_pause`]).
 pub async fn apply(
     conn: &mut PgConnection,
     who: Actor<'_>,
     revision: i64,
     rows: &[Row],
     change: &Change<'_>,
-) -> sqlx::Result<()> {
+) -> sqlx::Result<Vec<String>> {
     write_settings(conn, rows, change).await?;
+    let mut stopped = Vec::new();
     for r in rows.iter().filter(|r| r.affected) {
-        let n = sqlx::query(super::grant_keep::SUSPEND_OTHERS_SQL)
-            .bind(&r.id)
-            .bind(&who.me.id)
-            .execute(&mut *conn)
-            .await?
-            .rows_affected();
+        let s = super::grant_keep::suspend_others(&mut *conn, &r.id, &who.me.id).await?;
         // 이 길은 사람의 로그인 세션만 온다.
         super::mcp_login_hand::halt(conn, &r.id, &who.me.id, true).await?;
-        suspended_audit(conn, who, &r.id, Some(revision), &["sharedInstructions"], n).await?;
+        let fields = &["sharedInstructions"];
+        suspended_audit(conn, who, &r.id, Some(revision), fields, s.n).await?;
+        stopped.extend(s.ids);
     }
-    Ok(())
+    Ok(stopped)
 }
 
 /// `secret.grant.suspended` 한 줄(공통 지시문이 함께 바뀌었으면 그 판도) — 이번에 멈춘 것이 0 이어도 멈춰 있는 허락이 있으면 남긴다.
@@ -328,6 +352,14 @@ pub async fn suspended_audit(
         },
     )
     .await
+}
+
+/// 공통 지시문이 바뀌어 멈춘 허락을 비밀 주인에게 알린다 — 이 길은 사람의 로그인 세션만 받는다.
+pub fn notify_stopped(me: &Account, stopped: Vec<String>) {
+    use super::grant_pause as pause;
+    let fields = &["sharedInstructions"];
+    let cause = pause::Cause::Definition;
+    pause::notify(pause::Stop::new(&me.id, true, cause, fields, stopped));
 }
 
 static POST: OnceLock<PostState> = OnceLock::new();

@@ -61,6 +61,8 @@ pub enum Refusal {
     Decided,
     Expired,
     OnceOnCard,
+    /// 일부만 허락한다는 글(읽기만·무엇을 빼고) — 카드에 그 선택지가 없다.
+    ReadOnly,
     MergeNoMandate,
     Failed,
 }
@@ -97,6 +99,7 @@ impl Refusal {
             Refusal::Decided => "decided",
             Refusal::Expired => "expired",
             Refusal::OnceOnCard => "onceOnCard",
+            Refusal::ReadOnly => "readOnly",
             Refusal::MergeNoMandate => "mergeNoMandate",
             Refusal::Failed => "failed",
         }

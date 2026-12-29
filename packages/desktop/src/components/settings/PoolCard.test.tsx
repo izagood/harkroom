@@ -182,12 +182,12 @@ describe('DeviceChipRow — 그 기기의 러너 상태', () => {
   it('꺼진 기기·상태를 모르는 기기는 쓸 수 있는 기기처럼 보이지 않는다', () => {
     render(<DeviceChipRow devices={[...on({ state: 'offline' }), { operatorId: 'op-b', name: 'mac-b', state: 'present', runner: { state: 'unknown' } }]} />);
     const [off, unknown] = screen.getAllByTestId('device-chip');
-    expect(off!.textContent).toBe('○mac-a· Offline');
+    expect(off!.textContent).toBe('○mac-a· Disconnected');
     expect(unknown!.textContent).toBe('?mac-b· Status unknown');
     expect(unknown!.className).toContain('border-dashed');
     expect(off!.className).not.toContain('border-dashed');
     for (const c of [off!, unknown!]) expect(c.className).not.toContain('text-state-active');
-    expect(off!.getAttribute('aria-label')).toContain('Offline');
+    expect(off!.getAttribute('aria-label')).toContain('Disconnected');
   });
 
   it('옛 서버(칸 없음)·풀이 없는 기기는 전과 같다', () => {

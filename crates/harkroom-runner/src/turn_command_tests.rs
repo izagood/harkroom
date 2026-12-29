@@ -472,3 +472,51 @@ fn turn_marker_files_reach_child_env() {
             .any(|x| x.contains("gate-signal") || x.contains("mcp-ready"))
     );
 }
+
+/// claude 턴은 모드·권한·연결과 상관없이 `--settings` 가 정확히 하나이고, 거기서 내장 계획 플러그인이 꺼져 있다.
+/// auto 턴의 hook 은 그대로 남는다. 다른 하네스에는 싣지 않는다.
+#[test]
+fn claude_every_turn_disables_builtin_plan_plugin() {
+    let lane = BTreeMap::new();
+    for (mode, p, lane_on, hooks) in [
+        (
+            TurnMode::Mention,
+            Auto,
+            false,
+            &[
+                "PreToolUse",
+                "PostToolUse",
+                "PermissionRequest",
+                "Notification",
+            ][..],
+        ),
+        (
+            TurnMode::Mention,
+            Auto,
+            true,
+            &["PreToolUse", "PostToolUse"][..],
+        ),
+        (TurnMode::Mention, Readonly, false, &[][..]),
+        (TurnMode::Interactive, Auto, false, &[][..]),
+    ] {
+        let mut o = TurnCommandOptions::new(ClaudeCode, mode, p, "/op");
+        o.session_id = Some("sid");
+        o.command_hook = true;
+        o.post_tool_since_seq = Some(7);
+        o.provider_env = lane_on.then_some(&lane);
+        let a = build(&o).unwrap().args;
+        assert_eq!(a.iter().filter(|x| *x == "--settings").count(), 1, "{a:?}");
+        let v: serde_json::Value = serde_json::from_str(&a[pos(&a, "--settings") + 1]).unwrap();
+        assert_eq!(v["enabledPlugins"]["cc-plugin-plan@builtin"], false);
+        let got: Vec<&str> = v["hooks"]
+            .as_object()
+            .map(|h| h.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        assert_eq!(got, hooks, "{mode:?} {p:?} lane={lane_on}");
+    }
+
+    let mut o = TurnCommandOptions::new(Codex, TurnMode::Mention, Auto, "/op");
+    o.codex_home = Some(Path::new("/codex"));
+    let a = build(&o).unwrap().args;
+    assert!(!a.iter().any(|x| x.contains("cc-plugin-plan")), "{a:?}");
+}

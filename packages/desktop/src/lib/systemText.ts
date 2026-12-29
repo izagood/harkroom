@@ -1,8 +1,8 @@
-import { LOOP_ROUND_MAX, UNKNOWN_ACCOUNT_LABEL, parseSystemI18n, readLoopStall, type MessageRow } from '@harkroom/shared';
+import { LOOP_ROUND_MAX, UNKNOWN_ACCOUNT_LABEL, parseSystemI18n, readLoopStall, readStuckCard, type MessageRow } from '@harkroom/shared';
 import { en } from '../i18n/en';
 import { detectLocale, isLocale, translator, type MessageKey, type Translate } from '../i18n';
 import { usePrefsStore } from '../state/prefsStore';
-import { stallClockLabel } from './threadPlan';
+import { blockedSpanLabel, stallClockLabel } from './threadPlan';
 
 /**
  * 시스템 줄을 **앱 언어로** 적는다(i18n P5 ②, 소유자 결정 D1-B).
@@ -44,11 +44,29 @@ export function systemText(
     if (!extra) return null;
     Object.assign(args, extra);
   }
+  if (parsed.key.startsWith('system.threadModel.set')) {
+    const value = threadModelValue(message, t);
+    if (value) args.value = value;
+  }
   if (typeof args.code === 'string') {
     const why = `blocked.why.${args.code}`;
     if (Object.hasOwn(en, why)) args.code = t(why as MessageKey);
   }
   return t(parsed.key as MessageKey, args);
+}
+
+/**
+ * 스레드 모델 줄의 값 — 모델을 비우면 서버가 `value` 에 한국어 이름(「AI 도구 기본 모델」·「설정 모델」)을 넣는다. 그때만
+ * `meta.threadAgentModel` 로 앱 언어의 값을 다시 짓는다. 모델이 있거나 표지가 없거나 모양이 틀리면 `null` — 서버 값을 그대로 쓴다.
+ */
+function threadModelValue(message: Pick<MessageRow, 'meta'>, t: Translate): string | null {
+  const m = (message.meta as Record<string, unknown> | undefined)?.threadAgentModel as Record<string, unknown> | undefined;
+  if (!m || typeof m !== 'object' || (m.model !== null && m.model !== '')) return null;
+  const given = (v: unknown) => v !== null && v !== undefined && v !== '';
+  const harness = routeText(m.harness);
+  const effort = routeText(m.effort);
+  if ((given(m.harness) && !harness) || (given(m.effort) && !effort)) return null;
+  return [harness, t(harness ? 'threadModel.harnessDefault' : 'threadModel.settingsModel'), effort].filter(Boolean).join(' · ');
 }
 
 /**
@@ -85,6 +103,27 @@ export function loopStallText(
   if (s.cap) return `${t('ask.loopStall.capHead')}\n${t('ask.loopStall.capBody', { handle: name, max: LOOP_ROUND_MAX })}`;
   const body = t('ask.loopStall.body', { handle: name, idle: s.idle, round: s.round, max: LOOP_ROUND_MAX });
   return `${t('ask.loopStall.head')}\n${body}`;
+}
+
+/**
+ * 막힘 카드(`meta.stuckCard`)와 풀림 줄(`meta.stuckResolved`)의 본문을 앱 언어로 적는다. 표지 모양이 틀리면 `null`(서버 본문). 글로만 그린다.
+ */
+export function stuckCardText(message: Pick<MessageRow, 'meta'>, t: Translate, locale: string): string | null {
+  if (message.meta?.stuckResolved !== undefined) return t('ask.stuck.resolvedLine');
+  const s = readStuckCard(message.meta);
+  if (!s) return null;
+  const span = blockedSpanLabel(s.minutes, locale);
+  const where = s.stage === 'agent' ? t(`ask.stuck.agent.${s.why ?? 'silent'}` as const) : t(`ask.stuck.stage.${s.stage}` as const);
+  const lines = [
+    t(s.ended ? 'ask.stuck.headEnded' : s.again ? 'ask.stuck.headAgain' : 'ask.stuck.head', { span }),
+    t('ask.stuck.where', { where: s.pr ? `${where} · ${clean(s.pr.repo)}#${s.pr.number}` : where }),
+  ];
+  if (s.hidden) lines.push(t('ask.stuck.hidden'));
+  // 서버가 닫은 카드에는 고를 것이 없다.
+  if (s.quota && !s.ended) {
+    lines.push(s.quotaUntil ? t('ask.stuck.quotaUntil', { at: stallClockLabel(Date.parse(s.quotaUntil), Date.now(), locale) }) : t('ask.stuck.quota'));
+  }
+  return lines.join('\n');
 }
 
 const STALL_STEP_ID = /^s[1-9][0-9]{0,3}$/;

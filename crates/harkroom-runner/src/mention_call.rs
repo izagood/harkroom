@@ -356,17 +356,24 @@ pub fn noting_outcome<'a>(
     mut fold: crate::mention_parts::OutcomeFn<'a>,
 ) -> crate::mention_parts::OutcomeFn<'a> {
     Box::new(move |attempted, secrets, live, end, o| {
-        let (_, paths) = crate::turn_launch::transcript_record_paths(
-            h.harness,
-            o.ctx.session_id.as_deref(),
-            crate::turn_launch::TranscriptHomes {
-                claude_config_dir: o.ctx.claude_config_dir.as_deref(),
-                home: Some(&h.home),
-                omp_home: h.omp_home.as_deref(),
-                codex_home: h.codex_home.as_deref(),
-                pi_home: h.pi_home.as_deref(),
-            },
-        );
+        let homes = crate::turn_launch::TranscriptHomes {
+            claude_config_dir: o.ctx.claude_config_dir.as_deref(),
+            home: Some(&h.home),
+            omp_home: h.omp_home.as_deref(),
+            codex_home: h.codex_home.as_deref(),
+            pi_home: h.pi_home.as_deref(),
+            opencode_home: o.ctx.opencode_home.as_deref(),
+        };
+        let sid = o.ctx.session_id.as_deref();
+        let window = crate::late_records::TurnWindow {
+            session_id: sid,
+            cwd: o.ctx.workspace_dir.as_deref(),
+            since_ms: o.ctx.turn_started_at_ms,
+        };
+        for r in crate::late_records::find(&cause, h.harness, homes, window) {
+            book.note_late_record(&cause, r);
+        }
+        let (_, paths) = crate::turn_launch::transcript_record_paths(h.harness, sid, homes);
         for p in paths {
             crate::cleanup_report::on_transcript(&cause, &p);
             book.note_transcript(&cause, p);

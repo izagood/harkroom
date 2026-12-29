@@ -62,6 +62,7 @@ abstract class Strings {
   String ownerAskTitleApi(String agent);
   String ownerAskOwnerTitleSecret(String agent);
   String ownerAskOwnerTitleApi(String agent);
+  String ownerAskCaption(String owner);
   String ownerAskWaiting(String owner);
   String get ownerAskAskedBy;
   String get ownerAskSecret;
@@ -762,6 +763,33 @@ abstract class Strings {
   String get loopStallRedirectHint;
   String get loopStallWrapUp;
   String get loopStallWrapUpHint;
+  /// 막힘 카드(`meta.stuckCard`) — 서버 본문은 에이전트에게 하는 말까지 든 한국어 고정 문장이라 앱 언어로 바꿔 적는다
+  /// (데스크톱 `ask.stuck.*`).
+  String stuckHead(String span);
+  String stuckHeadAgain(String span);
+  String stuckHeadEnded(String span);
+  String stuckWhere(String where);
+  String get stuckHidden;
+  String get stuckQuota;
+  String stuckQuotaUntil(String at);
+  String get stuckWait;
+  String get stuckWaitHint;
+  String get stuckDetour;
+  String get stuckDetourHint;
+  String get stuckStop;
+  String get stuckStopHint;
+  String get stuckThread;
+  String get stuckEndedResolved;
+  String get stuckEndedOver;
+  String get stuckResolvedLine;
+  /// 막힌 곳 한 마디. [why] 는 [stage] 가 `agent` 일 때만 읽는다.
+  String stuckStage(String stage, String? why);
+
+  /// 막힌 길이(`1시간 35분`). 둘째 칸이 0 이면 뺀다.
+  String stuckSpan(int minutes);
+
+  /// 내가 답할 사람이 아닌 카드 — 누가 고르는지.
+  String askPickedBy(String name);
   String get pastRunSummary;
   String get pastRunExpand;
   String get pastRunCollapse;
@@ -814,7 +842,7 @@ abstract class Strings {
   /// 그 묶음 머리에 붙는 수: 에이전트 수 · 건수.
   String agentsRunningCount(int agents, int turns);
 
-  /// 에이전트 탭의 화면 읽기 이름 — 일하는 에이전트 수를 함께 말한다.
+  /// 에이전트 탭의 화면 읽기 이름 — 돌고 있는 일의 수를 함께 말한다(에이전트 수가 아니다).
   String tabAgentsWorking(int count);
 
   /// 수를 못 읽었거나 끊겼을 때의 화면 읽기 이름.
@@ -837,6 +865,35 @@ abstract class Strings {
 
   /// 내 에이전트 표시(owned).
   String get agentsMine;
+
+  /// 이 스레드에서 시작해 다른 스레드에서 도는 일과 기다리는 것(`ElsewhereWorkLines`). 데스크톱 `elsewhere.*` 와 같은 말.
+  String get elsewhereWorking;
+  String get elsewhereBlocked;
+  String get elsewhereHidden;
+  String elsewhereOpenAria(String name);
+  String elsewhereMore(String n);
+  String get elsewhereLess;
+  /// 채널 목록의 상태 칸 문장 — 다른 스레드에 남은 일(데스크톱 `elsewhere.stuck`·`elsewhere.waiting`).
+  String get elsewhereStuck;
+  String get elsewhereWaiting;
+  String get elsewhereWaitAgent;
+  String get elsewhereWaitChecks;
+  String get elsewhereWaitChecksFailed;
+  String get elsewhereWaitQueue;
+  String get elsewhereWaitMerge;
+  String get elsewhereWaitDeploy;
+  String get elsewhereWaitDeployUnknown;
+  String get elsewhereWaitRelease;
+  String get elsewhereWaitReleaseUnknown;
+  String get elsewhereBlockSilent;
+  String get elsewhereBlockFailed;
+  String get elsewhereBlockQuota;
+  String get elsewhereBlockChecks;
+  String get elsewhereBlockConflict;
+  String get elsewhereBlockQueue;
+  String get elsewhereBlockReview;
+  String get elsewhereBlockMerge;
+  String get elsewhereBlockUnknown;
 
   /// 「내가 시킨 일」 줄(`RequestedTurns`)과 에이전트 탭의 「내가 시킴」.
   String get requestedTag;
@@ -1214,6 +1271,8 @@ abstract class Strings {
   String cardAnswered(String label, String time);
   String cardAnsweredBy(String label, String time, String who);
   String get cardTextSend;
+  /// ② 선택 카드의 답 칸 이름 — 서버가 준 `label` 은 영어 고정이라 앱 문구를 쓴다(데스크톱 `cardUi.reply`).
+  String get cardReply;
   /// 묶음 카드의 n번째 줄(1부터) — 원본 카드로 간다.
   String cardBundleRow(int n);
   /// ScopeList 칸 이름(repo·pr·head·rule·account·channel·expires).
@@ -1650,6 +1709,10 @@ abstract class Strings {
 
   /// 연결 이름으로 부를 수 없는 선호(모델만 골랐거나 같은 연결에서 AI 도구만 바뀜)를 부르는 말. 데스크톱 `credRoute.prefUnnamed` 와 같다.
   String get credRoutePrefUnnamed;
+
+  /// 스레드 모델 줄에서 모델을 비웠을 때의 값. 데스크톱 `threadModel.harnessDefault`·`threadModel.settingsModel` 과 같다.
+  String get threadModelHarnessDefault;
+  String get threadModelSettingsModel;
 
   /// 시스템 줄은 부르는 말이 아니다(`fillSystemAccount`).
   String get systemAccountUnknown;
@@ -2306,6 +2369,33 @@ Map<String, String> stringsToMap(Strings s) => {
       'wakeLoopQuiet': s.wakeLoopQuiet,
       'wakeLoopChanged': s.wakeLoopChanged,
       'wakeLoopLast': s.wakeLoopLast,
+      'stuckHead': s.stuckHead('{span}'),
+      'stuckHeadAgain': s.stuckHeadAgain('{span}'),
+      'stuckHeadEnded': s.stuckHeadEnded('{span}'),
+      'stuckWhere': s.stuckWhere('{where}'),
+      'stuckHidden': s.stuckHidden,
+      'stuckQuota': s.stuckQuota,
+      'stuckQuotaUntil': s.stuckQuotaUntil('{at}'),
+      'stuckWait': s.stuckWait,
+      'stuckWaitHint': s.stuckWaitHint,
+      'stuckDetour': s.stuckDetour,
+      'stuckDetourHint': s.stuckDetourHint,
+      'stuckStop': s.stuckStop,
+      'stuckStopHint': s.stuckStopHint,
+      'stuckThread': s.stuckThread,
+      'stuckEndedResolved': s.stuckEndedResolved,
+      'stuckEndedOver': s.stuckEndedOver,
+      'stuckResolvedLine': s.stuckResolvedLine,
+      'stuckStage.checks': s.stuckStage('checks', null),
+      'stuckStage.conflict': s.stuckStage('conflict', null),
+      'stuckStage.queue': s.stuckStage('queue', null),
+      'stuckStage.review': s.stuckStage('review', null),
+      'stuckStage.merge': s.stuckStage('merge', null),
+      'stuckStage.silent': s.stuckStage('agent', 'silent'),
+      'stuckStage.failed': s.stuckStage('agent', 'failed'),
+      'stuckStage.quota': s.stuckStage('agent', 'quota'),
+      'stuckSpan': s.stuckSpan(95),
+      'askPickedBy': s.askPickedBy('{name}'),
       'loopStallHead': s.loopStallHead,
       'loopStallBody': s.loopStallBody('{handle}', 3, 5, 20),
       'loopStallCapHead': s.loopStallCapHead,
@@ -2348,6 +2438,32 @@ Map<String, String> stringsToMap(Strings s) => {
       'agentsRunningUnknown': s.agentsRunningUnknown,
       'agentsLoadFailed': s.agentsLoadFailed,
       'agentsMine': s.agentsMine,
+      'elsewhereWorking': s.elsewhereWorking,
+      'elsewhereBlocked': s.elsewhereBlocked,
+      'elsewhereHidden': s.elsewhereHidden,
+      'elsewhereOpenAria': s.elsewhereOpenAria('{name}'),
+      'elsewhereMore': s.elsewhereMore('{n}'),
+      'elsewhereLess': s.elsewhereLess,
+      'elsewhereStuck': s.elsewhereStuck,
+      'elsewhereWaiting': s.elsewhereWaiting,
+      'elsewhereWaitAgent': s.elsewhereWaitAgent,
+      'elsewhereWaitChecks': s.elsewhereWaitChecks,
+      'elsewhereWaitChecksFailed': s.elsewhereWaitChecksFailed,
+      'elsewhereWaitQueue': s.elsewhereWaitQueue,
+      'elsewhereWaitMerge': s.elsewhereWaitMerge,
+      'elsewhereWaitDeploy': s.elsewhereWaitDeploy,
+      'elsewhereWaitDeployUnknown': s.elsewhereWaitDeployUnknown,
+      'elsewhereWaitRelease': s.elsewhereWaitRelease,
+      'elsewhereWaitReleaseUnknown': s.elsewhereWaitReleaseUnknown,
+      'elsewhereBlockSilent': s.elsewhereBlockSilent,
+      'elsewhereBlockFailed': s.elsewhereBlockFailed,
+      'elsewhereBlockQuota': s.elsewhereBlockQuota,
+      'elsewhereBlockChecks': s.elsewhereBlockChecks,
+      'elsewhereBlockConflict': s.elsewhereBlockConflict,
+      'elsewhereBlockQueue': s.elsewhereBlockQueue,
+      'elsewhereBlockReview': s.elsewhereBlockReview,
+      'elsewhereBlockMerge': s.elsewhereBlockMerge,
+      'elsewhereBlockUnknown': s.elsewhereBlockUnknown,
       'requestedTag': s.requestedTag,
       'requestedMine': s.requestedMine,
       'requestedWorking': s.requestedWorking,
@@ -2525,6 +2641,8 @@ Map<String, String> stringsToMap(Strings s) => {
       'threadRepliesMany': s.threadRepliesMany,
       'mentionPickerEmpty': s.mentionPickerEmpty,
       'mentionUnknown': s.mentionUnknown,
+      'threadModelHarnessDefault': s.threadModelHarnessDefault,
+      'threadModelSettingsModel': s.threadModelSettingsModel,
       'systemAccountUnknown': s.systemAccountUnknown,
       'systemAuthor': s.systemAuthor,
       'systemBadge': s.systemBadge,
@@ -2872,6 +2990,7 @@ Map<String, String> stringsToMap(Strings s) => {
       'cardAnswered': s.cardAnswered('l', '10:00'),
       'cardAnsweredBy': s.cardAnsweredBy('l', '10:00', 'w'),
       'cardTextSend': s.cardTextSend,
+      'cardReply': s.cardReply,
       'cardBundleRow': s.cardBundleRow(2),
       'cardScopeRepo': s.cardScopeField('repo'),
       'cardScopeExpires': s.cardScopeField('expires'),
@@ -2882,6 +3001,7 @@ Map<String, String> stringsToMap(Strings s) => {
       'ownerAskTitleApi': s.ownerAskTitleApi('a'),
       'ownerAskOwnerTitleSecret': s.ownerAskOwnerTitleSecret('a'),
       'ownerAskOwnerTitleApi': s.ownerAskOwnerTitleApi('a'),
+      'ownerAskCaption': s.ownerAskCaption('o'),
       'ownerAskWaiting': s.ownerAskWaiting('o'),
       'ownerAskAskedBy': s.ownerAskAskedBy,
       'permApproveWeek': s.permApproveWeek,

@@ -34,7 +34,23 @@ pub struct TranscriptDirs<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HarnessApiError {
     pub text: String,
+    /// 기록의 `error` 칸이 계정 거절을 말하면 그 코드([`CREDENTIAL_CODES`] 의 글자). 그 밖의 값은 `None` 이다.
+    pub credential_code: Option<&'static str>,
 }
+
+impl From<&str> for HarnessApiError {
+    /// 코드 없이 글만 있는 오류.
+    fn from(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            credential_code: None,
+        }
+    }
+}
+
+/// 하네스가 기록의 `error` 칸에 적는 코드 중 **이 계정으로는 못 쓴다**는 것. 문구는 판마다 바뀌어 코드로 먼저 가른다.
+/// HTTP 상태로는 가르지 않는다 — 계정과 상관없는 거절(중계의 하루 상한)도 403 이다.
+pub const CREDENTIAL_CODES: [&str; 2] = ["oauth_org_not_allowed", "authentication_failed"];
 
 /// 정본 `textOf` — `message.content` 가 문자열이면 그대로, 배열이면 `text` 칸을 이어 붙인다. 비면 `None`.
 pub(crate) fn text_of(record: &Value) -> Option<String> {
@@ -80,7 +96,7 @@ pub fn read_last_api_error(
     let path = session_file(harness, session_id, dirs)?;
     let raw = fs::read(&path).ok()?;
     let raw = String::from_utf8_lossy(&raw);
-    let mut last: Option<String> = None;
+    let mut last: Option<HarnessApiError> = None;
     for line in raw.split('\n') {
         // 값싼 사전 거르기(정본) — 대부분의 줄에는 이 필드가 없다.
         if !line.contains("isApiErrorMessage") {
@@ -102,11 +118,15 @@ pub fn read_last_api_error(
                 _ => continue,
             }
         }
-        if let Some(t) = text_of(&record) {
-            last = Some(t);
+        if let Some(text) = text_of(&record) {
+            let code = record.get("error").and_then(Value::as_str);
+            last = Some(HarnessApiError {
+                text,
+                credential_code: CREDENTIAL_CODES.into_iter().find(|c| Some(*c) == code),
+            });
         }
     }
-    last.map(|text| HarnessApiError { text })
+    last
 }
 
 /// 정본 `sessionTranscriptMtimeMs` — 기록 파일이 마지막으로 자란 시각(ms). 못 읽으면 `None`(판정하지 않는다).

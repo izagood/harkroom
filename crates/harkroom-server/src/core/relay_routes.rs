@@ -625,7 +625,11 @@ pub async fn cancel(
                 str_of(&session, "threadRootId").unwrap_or(""),
                 str_of(&session, "causeMessageId").unwrap_or(""),
                 &me.id,
-                super::wake_origin::StopVia::Person,
+                if requester {
+                    super::wake_origin::StopVia::Requester
+                } else {
+                    super::wake_origin::StopVia::Person
+                },
             )
             .await;
         }
@@ -633,33 +637,52 @@ pub async fn cancel(
     if let Some(thread) = str_of(&session, "threadRootId") {
         // P2a D1 — 러너가 세션에 작업을 실었으면(C) 그 작업 범위로만 정리한다. 없으면 '' = 옛 동작.
         let work = str_of(&session, "workId").unwrap_or("").to_owned();
-        if requester {
-            // 시킨 본인의 멈춤은 이 턴에서 끝난다 — 담당의 턴까지 전하지 않는다.
-            mark.await;
-            (core.settle)(thread.to_owned(), agent, work, Some(me.id.clone())).await;
+        // 신호 E — 켜져 있으면 닫히기 전에 넘긴 미결 위임을 읽어 두고, 정리 뒤 그 담당의 턴까지 멈춤을 전한다.
+        // 세션에 작업이 없으면 서버가 살아 있는 턴 임대로 찾는다 — 정리 **전**이어야 임대와 작업이 열려 있다.
+        let ch = str_of(&session, "channelId").unwrap_or("");
+        let led = super::cancel_down::led_open(&core.write, &agent, ch, thread, &work).await;
+        // 소유자·admin 이 멘션 턴을 멈췄으면 그 턴의 일을 시킨 사람 — 정리 앞에 읽어 둔다. 정리의 범위와 감사 줄에는 쓰지 않는다.
+        let mention = str_of(&session, "mode") == Some("mention");
+        let asker = if mention && !requester {
+            let cause = str_of(&session, "causeMessageId").unwrap_or("");
+            super::wake_origin::stopped_asker(&core.write, &agent, ch, thread, cause).await
         } else {
-            // 신호 E — 켜져 있으면 닫히기 전에 넘긴 미결 위임을 읽어 두고, 정리 뒤 그 담당의 턴까지 멈춤을 전한다.
-            // 세션에 작업이 없으면 서버가 살아 있는 턴 임대로 찾는다 — 정리 **전**이어야 임대와 작업이 열려 있다.
-            let ch = str_of(&session, "channelId").unwrap_or("");
-            let led = super::cancel_down::led_open(&core.write, &agent, ch, thread, &work).await;
-            // 넘긴 위임을 읽은 뒤에 적는다.
-            mark.await;
-            (core.settle)(thread.to_owned(), agent.clone(), work, None).await;
-            let ip = ip_of(&parts, &core.trust);
-            super::cancel_down::run(
-                core.link.relay(),
+            None
+        };
+        // 넘긴 위임을 읽은 뒤에 적는다.
+        mark.await;
+        // 시킨 본인의 멈춤이면 정리도 아래로 전하기도 그 사람이 시킨 것만이다.
+        let only = requester.then(|| me.id.clone());
+        (core.settle)(thread.to_owned(), agent.clone(), work, only).await;
+        // 서버가 그 사람의 일로 건 예약과 PR 감시도 닫는다 — 시킨 본인의 멈춤은 정리가 이미 했다. 시킨 사람을 모르면 남긴다.
+        if let Some(who) = &asker {
+            super::requester_wakes::close(
                 &core.write,
-                super::cancel_down::By {
-                    id: &me.id,
-                    handle: &me.handle,
-                    ip: ip.as_deref(),
+                super::requester_wakes::Scope {
+                    agent: &agent,
+                    thread,
+                    who,
+                    delegation: None,
                 },
-                &agent,
-                thread,
-                led,
             )
             .await;
         }
+        let ip = ip_of(&parts, &core.trust);
+        super::cancel_down::run(
+            core.link.relay(),
+            &core.write,
+            super::cancel_down::By {
+                id: &me.id,
+                handle: &me.handle,
+                ip: ip.as_deref(),
+                requester,
+                mention,
+            },
+            &agent,
+            thread,
+            led,
+        )
+        .await;
     } else {
         mark.await;
     }

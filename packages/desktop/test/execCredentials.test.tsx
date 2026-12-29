@@ -93,8 +93,14 @@ describe('AgentExecCredentials', () => {
     setController(new Controller(api));
     const { unmount } = render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit runsOnOperatorId="op-1" />);
     await screen.findByTestId('exec-credentials-unset');
-    expect(screen.getByTestId('exec-run-band').textContent).toBe('mac-a에서 일한다');
+    expect(screen.getByTestId('exec-run-band').textContent).toBe('✓mac-a에서 일한다');
     unmount();
+    api.operators = vi.fn(async () => [{ id: 'op-1', name: 'mac-a', label: null, ownerAccountId: 'u1', online: false, lastSeenAt: null }] as unknown as OperatorView[]);
+    const off = render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit runsOnOperatorId="op-1" />);
+    await screen.findByTestId('exec-credentials-unset');
+    expect(screen.getByTestId('exec-run-band').textContent).toBe('mac-a에서 일한다 · 지금 연결 끊김');
+    expect(screen.getByTestId('exec-run-band').className).not.toContain('state-active');
+    off.unmount();
     render(<AgentExecCredentials agentId="a1" harness="codex" canEdit />);
     await screen.findByTestId('exec-credentials-unset');
     expect(screen.getByTestId('exec-run-band').textContent).toBe('일할 기기가 정해지지 않았다');
@@ -148,6 +154,28 @@ describe('AgentExecCredentials', () => {
     expect(names('login a')).toEqual(['○mac-a이 기기', '●linux-b']);
     expect(card('login a').getAllByTestId('device-chip-why').map((x) => x.textContent)).toEqual(['mac-a: 다른 기기의 연결이다']);
     expect(names('team key')).toEqual(['✓mac-a· 에이전트 도는 중이 기기']);
+    // 기기가 꺼지면 끊기기 전에 받은 「도는 중」을 그대로 두지 않는다.
+    cleanup();
+    api.operators = vi.fn(async () => [
+      { id: 'op-1', name: 'mac-a', label: null, ownerAccountId: 'u1', online: false, lastSeenAt: null },
+      { id: 'op-2', name: 'linux-b', label: null, ownerAccountId: 'u1', online: true },
+    ] as unknown as OperatorView[]);
+    render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit />);
+    await screen.findAllByTestId('pool-card');
+    expect(names('team key')).toEqual(['○mac-a· 연결 끊김']);
+    // 방금 끊긴 기기는 띠가 아직 켜진 것으로 본다 — 서버가 끊김을 먼저 말해도 칩이 어긋나지 않는다.
+    const lines = await api.agentExecLines('a1');
+    api.agentExecLines = vi.fn(async (): Promise<ExecLinesView> => ({ ...lines!, devices: [{ operatorId: 'op-1', assigned: true, usable: true, newThread: {}, runner: { state: 'offline' } }] }));
+    for (const [ago, chip, band] of [[30_000, '●mac-a이 기기', 'mac-a에서 일한다'], [180_000, '○mac-a· 연결 끊김이 기기', 'mac-a에서 일한다 · 지금 연결 끊김']] as const) {
+      cleanup();
+      api.operators = vi.fn(async () => [
+        { id: 'op-1', name: 'mac-a', label: null, ownerAccountId: 'u1', online: false, lastSeenAt: new Date(Date.now() - ago).toISOString() },
+      ] as unknown as OperatorView[]);
+      render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit runsOnOperatorId="op-1" />);
+      await screen.findAllByTestId('pool-card');
+      expect(names('team key')).toEqual([chip]);
+      expect(screen.getByTestId('exec-run-band').textContent).toContain(band);
+    }
   });
 
   it('P3 — 기기 상태를 싣는 서버면 풀 줄을 접힌 풀 카드로 그리고, 「이 기기」는 에이전트가 도는 기기, 로그아웃 까닭은 한 줄로 보인다', async () => {

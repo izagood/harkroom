@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { MessageRow } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
-import { selectAccountNames } from '../lib/accountNames';
+import { selectAccountNames, shownHandle } from '../lib/accountNames';
 import { displayBody } from '../lib/mention';
 import { elapsedMs } from '../lib/progressGroup';
 import { runningLabel, tookLabel } from '../lib/time';
@@ -90,7 +90,7 @@ export function ProgressRow({ messages, endedAt = null, saidBelow = false, keepL
   // `elapsed.replace(/째$/, '')` 는 한국어 어미를 정규식으로 자르던 것이라 다른 언어에서
   // 아무것도 안 잘렸다 — 영어 화면이 "끝난 진행"과 "도는 진행"을 같은 글자로 말했다.
   const elapsed = ms === null ? null : 끝났다 ? tookLabel(ms, locale, t) : runningLabel(ms, locale, t);
-  const name = author?.handle ?? '…';
+  const name = shownHandle(author, t);
   const quiet = saidBelow && !끝났다;
   // 펼칠 것도 없으면 줄째 뺀다. 찾아온 줄(강조)이면 남긴다.
   if (quiet && messages.length === 1 && !open && !keepLine) return null;

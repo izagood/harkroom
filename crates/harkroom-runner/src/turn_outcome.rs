@@ -37,7 +37,7 @@ pub struct OutcomeFacts<'a> {
     pub harness_stall_ms: u64,
     pub stall: StallInputs<'a>,
     /// 종료 뒤 하네스 기록에서 읽은 API 오류(정본 `readLastApiError`).
-    pub recorded_after: Option<&'a str>,
+    pub recorded_after: Option<&'a crate::harness_errors::HarnessApiError>,
     pub turn_model: Option<&'a TurnModel>,
     pub pat: &'a str,
     pub secrets: &'a [String],
@@ -126,6 +126,7 @@ pub fn attempt_outcome(
         )
         .map_err(|mut e| {
             e.marks.harness_api_error = None;
+            e.marks.harness_credential_code = None;
             e.marks.harness_api_error_shown = None;
             e
         }),

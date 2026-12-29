@@ -9,6 +9,7 @@ import { focusOperatorLinkCard, linkPhaseFor, useOperatorLinkStore } from '../st
 import { requestClaudeReauth } from '../lib/claudeAccounts';
 import { openChannelFrom } from '../lib/windowActions';
 import { useAppWindows } from '../lib/appWindows';
+import { shownHandle } from '../lib/accountNames';
 import { dayLabel, localDayKey, monthDayLabel, stampLabel } from '../lib/day';
 import { dmLast, dmPreview, isSystemLine, isWorkLine, lastAuthorId, type DmLast } from '../lib/dmList';
 import { errorText } from '../lib/errorText';
@@ -68,7 +69,7 @@ export function DmList({ onOpenClaudeReauth }: { onOpenClaudeReauth?: () => void
     const peers = dm.memberIds.filter((id) => id !== me?.id);
     return {
       id: dm.id, peers,
-      label: peers.map((id) => accounts[id]?.handle ?? '…').join(', ') || t('sidebar.dm.justMe'),
+      label: peers.map((id) => shownHandle(accounts[id], t)).join(', ') || t('sidebar.dm.justMe'),
       ...dmLast(dm, live[dm.id] ?? null),
     };
   }).sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity) || a.id.localeCompare(b.id)), [dms, accounts, me, live, t]);
@@ -241,10 +242,12 @@ function DmRow({ entry, onOpenClaudeReauth }: { entry: DmEntry; onOpenClaudeReau
     isSystemLine(last) || self ? body
       : isWorkLine(last) ? t('sidebar.dm.previewWork', { text: body })
         : mine ? t('sidebar.dm.previewMine', { text: body })
-          : peers.length > 1 ? t('sidebar.dm.previewFrom', { who: accounts[lastAuthorId(last)]?.handle ?? '…', text: body })
+          : peers.length > 1 ? t('sidebar.dm.previewFrom', { who: shownHandle(accounts[lastAuthorId(last)], t), text: body })
             : body);
   const tag = self ? t('sidebar.dm.tagSelf')
     : peers.length > 1 ? t('sidebar.dm.tagGroup', { count: peers.length }) : agentId && t('sidebar.dm.tagAgent');
+  // 시각은 있는데 글이 없는 것은 옛 서버이거나 방금 지운 글이다 — 그때는 비었다고 말하지 않는다.
+  const empty = !last && at === null;
   const iso = at === null ? null : new Date(at).toISOString();
 
   return (
@@ -271,11 +274,11 @@ function DmRow({ entry, onOpenClaudeReauth }: { entry: DmEntry; onOpenClaudeReau
             <span title={label} className={`min-w-0 truncate text-fg ${unread ? 'font-bold' : 'font-semibold'}`}>{label}</span>
             {iso && <span className="ml-auto shrink-0 whitespace-nowrap text-meta text-fg-muted" title={stampLabel(iso, locale)}>{whenLabel(iso, locale)}</span>}
           </span>
-          {(tag || preview || popped || unread > 0) && (
+          {(tag || preview || popped || unread > 0 || empty) && (
             <span className="flex min-w-0 items-center gap-1.5">
               {/* 꼬리표가 이름 줄에 있으면 좁은 목록에서 이름이 먼저 잘린다. */}
               {tag && <Tag>{tag}</Tag>}
-              <span data-testid={`dm-preview-${id}`} className={`min-w-0 flex-1 truncate text-sub ${unread ? 'text-fg' : 'text-fg-muted'}`}>{preview}</span>
+              <span data-testid={`dm-preview-${id}`} className={`min-w-0 flex-1 truncate text-sub ${unread ? 'text-fg' : 'text-fg-muted'}`}>{empty ? t('sidebar.dm.noMessage') : preview}</span>
               {popped && (
                 <span data-testid={`channel-popped-${id}`} className="shrink-0 whitespace-nowrap text-meta text-fg-muted" title={t('window.inWindow')}>
                   <span aria-hidden="true">⧉</span>

@@ -232,6 +232,7 @@ fn definition_changed(before: &Value, after: &Value) -> Vec<&'static str> {
         "workingDir",
         "chromeEnabled",
         "codexSandbox",
+        "mentionPermission",
     ] {
         if before.get(k) != after.get(k) {
             out.push(k);
@@ -992,6 +993,7 @@ async fn save_definition(
     names: Option<&[String]>,
 ) -> sqlx::Result<Result<String, Response>> {
     use super::grant_keep as keep;
+    use super::grant_pause as pause;
     use super::mcp_login_hand as hand;
     use super::operator_stop::agent_view;
     use super::shared_instructions as si;
@@ -1052,14 +1054,17 @@ async fn save_definition(
     let Some((after, _)) = agent_view(&mut *tx, id).await? else {
         return Ok(Err(not_found()));
     };
-    let mut fields = definition_changed(&before, &parse_view(&after)?);
+    let after = parse_view(&after)?;
+    let mut fields = definition_changed(&before, &after);
     let mcp_changed = fields.contains(&"mcpServers");
     if fields.contains(&"ownerAccountId") {
         old_turns = hand::owner_changed(&mut tx, id).await?;
     }
+    let mut stopped = Vec::new();
     if fields.is_empty() {
         if let Some((revision, rows, change)) = &shared {
-            ap::apply(&mut tx, who, *revision, rows, change).await?;
+            stopped = ap::apply(&mut tx, who, *revision, rows, change).await?;
+            fields.push("sharedInstructions");
         }
     } else {
         let edit = keep::Edit {
@@ -1068,8 +1073,9 @@ async fn save_definition(
             owner,
             fields: &fields,
         };
-        let n = keep::suspend(&mut tx, id, &edit).await?;
+        let keep::Stopped { n, ids } = keep::suspend(&mut tx, id, &edit).await?;
         hand::halt(&mut tx, id, &who.me.id, human_session).await?;
+        stopped = ids;
         if let Some((_, rows, change)) = &mut shared {
             ap::write_settings(&mut tx, rows, change).await?;
             // 주인 알림에는 실제로 멈춘 수를 적는다.
@@ -1085,25 +1091,34 @@ async fn save_definition(
     let Some((updated, _)) = agent_view(&mut *tx, id).await? else {
         return Ok(Err(not_found()));
     };
-    let stops = !old_turns.is_empty();
+    // 커밋과 뒷일은 한 일이다 — 커밋의 답을 기다리다 요청이 끊겨도, 저장됐으면 옛 책임자의 턴을 멈추고 켬·끔이 다시 시작 없이 기기에 닿는다.
     let (pool, agent, by) = (write.clone(), id.to_owned(), who.me.handle.clone());
-    let finish = async move {
+    super::agent_disable::detached(async move {
         tx.commit().await?;
         hand::stop(&old_turns, &by);
         if mcp_changed {
-            // 켬·끔은 다시 시작 없이 기기에 닿는다. 커밋 바로 뒤라 요청이 끊겨도 나간다.
             super::agent_disable::spawn_push_lines(&pool, vec![agent], None);
         }
         Ok(())
-    };
-    // 멈출 턴이 있으면 커밋과 멈춤을 한 일로 — 요청이 끊겨도 멈춤까지 간다.
-    if stops {
-        super::agent_disable::detached(finish)
-            .await
-            .unwrap_or(Err(sqlx::Error::WorkerCrashed))?;
+    })
+    .await
+    .unwrap_or(Err(sqlx::Error::WorkerCrashed))?;
+    let new_owner = after["ownerAccountId"].as_str();
+    let cause = if fields.contains(&"ownerAccountId") {
+        pause::Cause::Owner {
+            from: owner.map(str::to_owned),
+            to: new_owner.map(str::to_owned),
+        }
     } else {
-        finish.await?;
-    }
+        pause::Cause::Definition
+    };
+    pause::notify(pause::Stop::new(
+        &who.me.id,
+        human_session,
+        cause,
+        &fields,
+        stopped,
+    ));
     if let Some((revision, rows, _)) = &shared {
         ap::notify(ap::NoticeKind::ReceiveOff, rows, who.me, *revision);
     }

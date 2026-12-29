@@ -12,7 +12,7 @@ import { useActiveStore as useAppStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { MessageItem } from '../src/components/MessageItem';
 import { translator } from '../src/i18n';
-import { describeTrigger, readAutomationMeta } from '../src/lib/automation';
+import { describeTrigger, leadingHandle, readAutomationMeta, withLeadingHandle } from '../src/lib/automation';
 import { acc, msg } from './helpers/fakeApi';
 
 beforeEach(() => {
@@ -317,5 +317,122 @@ describe('설정 › 자동화 — 승인을 기다리는 제안', () => {
     expect(api.deleteAutomation).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '삭제 확인' }));
     await waitFor(() => expect(api.deleteAutomation).toHaveBeenCalledWith('p1'));
+  });
+});
+
+describe('같은 실패가 되풀이될 때', () => {
+  const C1 = '11111111-1111-4111-8111-111111111111';
+  const C2 = '22222222-2222-4222-8222-222222222222';
+  const setup = (failureTrigger: boolean) => {
+    const createAutomation = vi.fn(async (_input: unknown) => ({}));
+    useAppStore.getState().set({
+      accounts: { u1: acc('u1', 'alice'), g1: acc('g1', 'fixer', 'agent') },
+      channels: [{ id: C1, name: 'task', kind: 'standard' }, { id: C2, name: 'dev', kind: 'standard' }] as never,
+    });
+    setController({ api: { baseUrl: 'https://c.example.com', failureTrigger, listAutomations: vi.fn(async () => []), createAutomation } } as unknown as Controller);
+    render(<AutomationsSettings />);
+    return createAutomation;
+  };
+
+  it('서버가 받지 않으면 고르는 칸이 없다', async () => {
+    setup(false);
+    fireEvent.click(await screen.findByText(/새 자동화|\+ /));
+    expect(screen.queryByText('같은 실패가 되풀이될 때')).toBeNull();
+  });
+
+  it('채널과 부를 에이전트를 고르면 그 둘만 담아 저장한다', async () => {
+    const create = setup(true);
+    fireEvent.click(await screen.findByText(/새 자동화|\+ /));
+    fireEvent.click(await screen.findByText('같은 실패가 되풀이될 때'));
+    fireEvent.change(screen.getByLabelText('이름'), { target: { value: '실패 살피기' } });
+    fireEvent.change(document.querySelector('textarea')!, { target: { value: '원인을 찾아 줘' } });
+    const save = screen.getByText('만들기').closest('button')!;
+    fireEvent.click(screen.getByText('#dev', { selector: '[data-testid="automation-watch"]' }));
+    expect(save.disabled).toBe(true); // 부를 에이전트가 없으면 저장할 수 없다
+    fireEvent.change(screen.getByLabelText('부를 에이전트'), { target: { value: 'fixer' } });
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await waitFor(() => expect(create).toHaveBeenCalled());
+    expect(create.mock.calls[0]![0]).toMatchObject({
+      body: '@fixer 원인을 찾아 줘', trigger: { kind: 'failure', channelIds: [C2] }, debounceSec: null,
+    });
+  });
+
+  const saved = (channelIds: string[]) => ({
+    id: 'f1', ownerId: 'u1', name: '실패 살피기', channelId: C1, body: '@fixer 봐 줘', trigger: { kind: 'failure', channelIds },
+    enabled: true, nextAt: null, debounceSec: null, approvedAt: '2026-12-01T00:00:00Z', proposedBy: null, ingressEnabledAt: null, lastRun: null,
+    createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z',
+  });
+  const show = (api: object) => {
+    setup(true);
+    cleanup();
+    setController({ api: {
+      baseUrl: 'https://c.example.com', failureTrigger: true, listAutomations: vi.fn(async () => [saved([C2])]), getAutomation: vi.fn(async () => ({ runs: [] })), ...api,
+    } } as unknown as Controller);
+    render(<AutomationsSettings />);
+  };
+  const edit = async () => {
+    fireEvent.click(await screen.findByTestId('automation-more'));
+    fireEvent.click(screen.getByText('고치기'));
+  };
+
+  it('서버가 세기만 하면 부르지 않는다고 먼저 적는다', async () => {
+    show({});
+    await edit();
+    expect(screen.getByText('지금은 세기만 하고 부르지 않는다.')).toBeTruthy();
+    cleanup();
+    show({ failureTriggerCalls: true });
+    await edit();
+    expect(screen.getByText(/1시간에 3번/)).toBeTruthy();
+    expect(screen.queryByText('지금은 세기만 하고 부르지 않는다.')).toBeNull();
+  });
+
+  it('이미 고른 채널이 맨 앞이고, 누르는 동안 자리가 그대로이며, 고른 수가 보인다', async () => {
+    show({});
+    await edit();
+    const order = () => screen.getAllByTestId('automation-watch').map((b) => b.textContent!.replace('✓ ', ''));
+    expect(order()).toEqual(['#dev', '#task']);
+    expect(screen.getByText(/20개 중 1개 고름/)).toBeTruthy();
+    fireEvent.click(screen.getByText('#task', { selector: '[data-testid="automation-watch"]' }));
+    fireEvent.click(screen.getAllByTestId('automation-watch')[0]!);
+    fireEvent.click(screen.getByText('#dev', { selector: '[data-testid="automation-watch"]' }));
+    expect(order()).toEqual(['#dev', '#task']);
+    expect(screen.getByText(/20개 중 2개 고름/)).toBeTruthy();
+    expect(document.querySelector('textarea')!.placeholder).toBe('원인을 찾아 고칠 방법을 알려 줘');
+  });
+
+  it('펼친 칸에 지켜볼 채널 이름이 보인다', async () => {
+    show({});
+    fireEvent.click(await screen.findByTestId('automation-toggle-details'));
+    expect(screen.getByTestId('automation-watched').textContent).toContain('지켜볼 채널#dev');
+  });
+
+  it('서버가 세기만 하면 펼친 칸에도 적고, 부르기 시작하면 적지 않는다', async () => {
+    show({});
+    fireEvent.click(await screen.findByTestId('automation-toggle-details'));
+    expect(screen.getByTestId('automation-count-only').textContent).toBe('지금은 세기만 하고 부르지 않는다.');
+    cleanup();
+    show({ failureTriggerCalls: true });
+    fireEvent.click(await screen.findByTestId('automation-toggle-details'));
+    expect(screen.getByTestId('automation-watched').textContent).toBe('지켜볼 채널#dev');
+    expect(screen.queryByTestId('automation-count-only')).toBeNull();
+  });
+
+  it('서버가 세지 않거나 자동화가 꺼져 있으면 「세기만」을 적지 않는다', async () => {
+    for (const api of [
+      { failureTrigger: false },
+      { listAutomations: vi.fn(async () => [{ ...saved([C2]), enabled: false }]) },
+    ]) {
+      show(api);
+      fireEvent.click(await screen.findByTestId('automation-toggle-details'));
+      expect(screen.getByTestId('automation-watched').textContent).toBe('지켜볼 채널#dev');
+      cleanup();
+    }
+  });
+
+  it('부를 에이전트를 바꾸면 맨 앞 이름만 바뀐다', () => {
+    expect(withLeadingHandle('@fixer 봐 줘 @alice', 'debug')).toBe('@debug 봐 줘 @alice');
+    expect(withLeadingHandle('봐 줘', 'debug')).toBe('@debug 봐 줘');
+    expect(leadingHandle('봐 줘 @fixer')).toBe('');
   });
 });

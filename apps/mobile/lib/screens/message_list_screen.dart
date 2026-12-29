@@ -28,6 +28,7 @@ import 'message_feed.dart';
 import 'message_tile.dart';
 import 'search_screen.dart';
 import 'thread_screen.dart';
+import 'channel_elsewhere.dart';
 import 'attachments.dart';
 
 /// 한 채널의 말들 + 작성칸. P0 의 마지막 화면이다.
@@ -207,7 +208,7 @@ class _MessageListScreenState extends State<MessageListScreen> {
     }
 
     final label = channelLabel(channel);
-    return StatusBarScroll(controller: _scroll, child: GallerySource(
+    return ChannelElsewhere(channelId: widget.channelId, child: StatusBarScroll(controller: _scroll, child: GallerySource(
       // 크게 보기에서 넘겨 볼 그림의 범위(그림 넘겨 보기 사양 1·5).
       messages: () => (app.messages[widget.channelId] ?? const <MessageRow>[]).where((m) => m.inChannelFeed).toList(),
       child: Scaffold(
@@ -348,7 +349,7 @@ class _MessageListScreenState extends State<MessageListScreen> {
           ],
         ),
       )),
-    )));
+    ))));
   }
 }
 

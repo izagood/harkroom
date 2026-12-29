@@ -41,6 +41,7 @@ pub fn status_of(e: &ComboError) -> (StatusCode, &'static str) {
         ComboError::PoolNotOnDevice => (StatusCode::FORBIDDEN, "pool_not_on_agent_device"),
         // 키 넣기 길(`exec_key_enter::enter_route`)과 같은 코드다.
         ComboError::DeviceGateOff => (StatusCode::CONFLICT, "device_gate_off"),
+        ComboError::GrantSuspended => (StatusCode::CONFLICT, super::grant_keep::PAUSED_CODE),
         ComboError::Invalid(_) => (StatusCode::BAD_REQUEST, "invalid_request"),
         ComboError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
         ComboError::Conflict => (StatusCode::CONFLICT, "conflict"),
@@ -64,6 +65,7 @@ pub(crate) fn fail(e: ComboError) -> Response {
             code,
             "giving a key to an agent needs the device check to be on",
         ),
+        ComboError::GrantSuspended => json_err(status, code, super::grant_keep::PAUSED_MESSAGE),
         ComboError::NotFound => json_err(status, code, "no such item"),
         ComboError::Conflict => json_err(status, code, "name taken or still in use"),
     }

@@ -22,6 +22,8 @@ type Props = { size?: number; width?: number };
 
 export const CheckGlyph = ({ size = 12, width = 2.5 }: Props) => <Glyph size={size} width={width}><path d="M5 12.5l4.5 4.5L19 7.5" /></Glyph>;
 export const CrossGlyph = ({ size = 12, width = 2.5 }: Props) => <Glyph size={size} width={width}><path d="M6 6l12 12M18 6L6 18" /></Glyph>;
+/** ☰ — 목차를 여는 단추. */
+export const MenuGlyph = ({ size = 16, width = 2 }: Props) => <Glyph size={size} width={width}><path d="M4 7h16M4 12h16M4 17h16" /></Glyph>;
 export const DashGlyph = ({ size = 12, width = 2.5 }: Props) => <Glyph size={size} width={width}><path d="M6 12h12" /></Glyph>;
 export const StopGlyph = ({ size = 12 }: Props) => <Glyph size={size}><rect x="6.5" y="6.5" width="11" height="11" rx="1.5" fill="currentColor" /></Glyph>;
 export const BangGlyph = ({ size = 12, width = 3 }: Props) => <Glyph size={size} width={width}><path d="M12 5v8.5M12 18.5h.01" /></Glyph>;

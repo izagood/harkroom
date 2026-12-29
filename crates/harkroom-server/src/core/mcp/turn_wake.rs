@@ -502,6 +502,7 @@ pub async fn answer(
         closes_delegation: false,
         result_step: None,
         duty_cause: None,
+        failed_turn: None,
         call_obligation: None,
         delegation: None,
         system: false,

@@ -170,3 +170,21 @@ fn folder_trust_is_gate() {
     });
     assert_eq!(got, PushKind::Gate);
 }
+
+/// 서버가 대신 쓴 끝 글은 완료로, 못 끝낸 일이 있으면 실패로 울린다. 사람이 쓴 글의 같은 표지는 보지 않는다.
+#[test]
+fn closing_notes_ring_as_done_or_failed() {
+    use harkroom_server::core::report_post::{END_FAILED_KIND, END_KEY};
+    let kind = |meta_kind, author_is_agent| {
+        classify_push(&ClassifyInput {
+            reason: PushReason::ThreadReply,
+            author_is_agent,
+            meta_kind: Some(meta_kind),
+            failure_code: None,
+            mine_thread: true,
+        })
+    };
+    assert_eq!(kind(END_KEY, true), PushKind::Done);
+    assert_eq!(kind(END_FAILED_KIND, true), PushKind::Fail);
+    assert_eq!(kind(END_FAILED_KIND, false), PushKind::ThreadReply);
+}

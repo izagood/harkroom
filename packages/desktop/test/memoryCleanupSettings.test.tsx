@@ -101,7 +101,7 @@ describe('에이전트 카드', () => {
     cleanup();
     fake({ agentBackground: vi.fn(async () => { throw new ApiError(500, 'internal', 'x'); }) });
     card();
-    expect((await screen.findByRole('alert')).textContent).toBe('자동 정리 설정을 불러오지 못했습니다.');
+    expect((await screen.findByRole('alert')).textContent).toBe('자동 정리 설정을 불러오지 못했다.');
     expect(screen.getByRole('button', { name: '다시 불러오기' })).toBeTruthy();
   });
   it('workspace 칸이 없는 서버에서는 그 줄만 빠진다', async () => {
@@ -117,7 +117,7 @@ describe('에이전트 카드', () => {
     expect(screen.queryByTestId('memory-archive-near')).toBeNull();
     rerender(<AgentMemoryCleanup agentId="a1" harness="claude-code" apiKey={false} archived={271} onReverted={vi.fn()} />);
     const near = screen.getByTestId('memory-archive-near');
-    expect(near.textContent).toBe('보관 271/300 · 곧 오래된 것부터 지워집니다');
+    expect(near.textContent).toBe('보관 271/300 · 곧 오래된 것부터 지워진다');
     expect(near.querySelector('b')?.textContent).toBe('271/300');
   });
   it('기록의 시각은 24시간제이고, 해가 다를 때만 연도를 적는다', async () => {

@@ -114,6 +114,14 @@ impl CloseOn {
     }
 }
 
+/// 새 위임 `$3` 이 대체할 수 있는 앞 위임(위임자 `$2` 가 스레드 `$1` 에서 담당들 `$4` 가운데 하나에게 넘겨 아직 열린 것)을 만든 순서로 한 번에
+/// 잠근다 — 위임을 닫는 다른 길과 같은 순서이고, 위임 다음에 의무를 만지는 순서도 같다. 무엇을 대체할지는 대체하는 문장이 정한다.
+pub const HOLD_SUPERSEDED_SQL: &str = "select d.id::text from team_delegation d \
+      where d.thread_root_id = $1::uuid and d.lead_account_id = $2::uuid and d.id <> $3::uuid \
+        and exists (select 1 from team_delegation_item i where i.delegation_id = d.id \
+                       and i.delegate_account_id = any($4::uuid[]) and i.outcome is null) \
+      order by d.created_at, d.id for no key update of d";
+
 struct Sql {
     insert: String,
     insert_close_on: String,
@@ -237,7 +245,7 @@ pub(crate) async fn insert_row(
 }
 
 /// 의무 하나와 담당별 항목·부름을 만든다(`kind = 'delegate'`, `team_id` 는 비운다). `v2` 는 위임 스위치(알 때만 이 갈래가 돈다). 돌려주는 것은 위임 id.
-/// `turn_work` 는 이 위임을 건 턴의 권한용 일([`super::wake_origin::turn_work`]) — 모르면 `None`.
+/// `turn_work` 는 이 위임을 건 턴의 권한용 일([`super::wake_origin::turn_work`]) — 모르면 `None`. `cause` 는 그 턴의 원인 글(보고 장부에만 쓴다).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn create(
     conn: &mut PgConnection,
@@ -248,6 +256,7 @@ pub(crate) async fn create(
     lead_id: &str,
     plan: &Plan<'_>,
     turn_work: Option<&str>,
+    cause: Option<&str>,
 ) -> Result<String, sqlx::Error> {
     let s = sql();
     let id = insert_row(
@@ -265,6 +274,24 @@ pub(crate) async fn create(
         plan.parent,
     )
     .await?;
+    // 처음 요청한 스레드와 보고 의무(307, 적기만) — 실패해도 위임은 선다.
+    super::report_ledger::opened(conn, &id, lead_id, cause, channel_id, thread_root_id).await;
+    // 자기 조각은 대체하지 않으므로 뺀다.
+    let others: Vec<&str> = plan
+        .delegate_ids
+        .iter()
+        .map(String::as_str)
+        .filter(|d| *d != lead_id)
+        .collect();
+    if v2 && !others.is_empty() {
+        sqlx::query(HOLD_SUPERSEDED_SQL)
+            .bind(thread_root_id)
+            .bind(lead_id)
+            .bind(&id)
+            .bind(&others)
+            .execute(&mut *conn)
+            .await?;
+    }
     for d in plan.delegate_ids {
         // TS `supersedePrevious` — v1 에서 같은 스레드·같은 담당의 앞 의무(열린·보고된)는 대체된다. 깨우지 않는다.
         // U1: **같은 넘긴 쪽**이 세운 앞 의무만 대체한다 — 남이 그 담당에게 넘긴 의무는 내 새 부름으로 닫히지 않는다.
@@ -297,6 +324,7 @@ pub(crate) async fn create(
                     .await?;
                 // 대체된 앞 위임 글의 열린 목록에서 이 담당을 빼고 화면에 알린다.
                 super::turn_settle::sync_open_announce(conn, &closed).await?;
+                super::report_ledger::superseded(conn, &closed, d, &id).await;
             }
         }
         sqlx::query(s.item.as_str())

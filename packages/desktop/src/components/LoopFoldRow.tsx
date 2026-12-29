@@ -4,6 +4,7 @@ import { useActiveStore } from '../state/communities';
 import { useT } from '../i18n/useT';
 import { loopFoldSummary } from '../lib/loopWake';
 import { WakeRow } from './WakeRow';
+import { shownHandle } from '../lib/accountNames';
 
 /**
  * 지난 목적 확인 줄의 접힌 묶음(`lib/loopWake.ts::foldLoopWakes`). 누르면 줄마다 펼친다.
@@ -30,7 +31,7 @@ export function LoopFoldRow({ messages }: { messages: MessageRow[] }) {
         >
           <span aria-hidden="true" className="w-2.5 shrink-0 text-fg-subtle">{open ? '▾' : '▸'}</span>
           <span aria-hidden="true" className="shrink-0">🔁</span>
-          <span className="shrink-0 font-medium text-fg-agent">{author?.handle ?? '…'}</span>
+          <span className="shrink-0 font-medium text-fg-agent">{shownHandle(author, t)}</span>
           <span className="shrink-0 whitespace-nowrap">{t('chat.wake.loop.fold', { count: s.count, from: s.from, to: s.to, max: s.max })}</span>
           {tail.length > 0 && <span className="min-w-0 truncate text-fg-subtle">· {tail.join(' · ')}</span>}
         </button>

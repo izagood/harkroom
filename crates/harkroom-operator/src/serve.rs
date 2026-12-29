@@ -1034,6 +1034,7 @@ pub fn spawn_server_link(
         log: std::sync::Arc::new(|line: &str| eprintln!("{line}")),
         hello: hello_gen.clone(),
         denied: std::sync::Arc::default(),
+        compared: std::sync::Arc::default(),
     }
     .start();
     let local_of = {
@@ -1339,6 +1340,7 @@ pub fn spawn_server_link(
             account_pools,
             account_pool_sizes,
             account_pools_complete,
+            account_pools_removed,
             pool_harnesses,
             ..
         } = &mut hello
@@ -1359,6 +1361,7 @@ pub fn spawn_server_link(
             *account_pools = Some(report.0);
             *account_pool_sizes = Some(Box::new(report.1));
             *account_pools_complete = Some(report.2);
+            *account_pools_removed = Some(report.3).filter(|r| !r.is_empty()).map(Box::new);
         }
         hello
     });

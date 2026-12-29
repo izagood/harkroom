@@ -744,6 +744,14 @@ impl RunnerLinkHandler for LinkHandler {
         let since = lock(&self.leases)
             .since_for(runner_id, agent_id, cause.as_deref())
             .map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms));
+        let workspace = match &req {
+            RunnerLinkRequest::McpRequest {
+                turn_id: Some(t), ..
+            } => lock(&self.turn_keys)
+                .workspace(runner_id, t)
+                .map(str::to_owned),
+            _ => None,
+        };
         if let Some(r) = crate::turn_command_look::maybe_handle(
             crate::turn_command_look::Looks::process(),
             &req,
@@ -751,6 +759,7 @@ impl RunnerLinkHandler for LinkHandler {
             &crate::turn_command_look::Turn {
                 agent_id,
                 lease: lease.as_ref(),
+                workspace: workspace.as_deref(),
                 since,
                 server: &self.base_url,
             },
