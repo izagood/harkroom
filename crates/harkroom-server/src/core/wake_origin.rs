@@ -1287,7 +1287,7 @@ async fn resumable(
 }
 
 /// [`PAIR_STOPPED_SQL`] — 못 읽으면 멈춘 것으로 본다.
-async fn pair_stopped(conn: &mut PgConnection, call: &str, delegate: &str) -> bool {
+pub(super) async fn pair_stopped(conn: &mut PgConnection, call: &str, delegate: &str) -> bool {
     let binds = [call, delegate];
     let v = read(conn, "pair stopped", PAIR_STOPPED_SQL, &binds).await;
     v.as_deref() != Some("false")
