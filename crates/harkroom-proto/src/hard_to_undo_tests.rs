@@ -2151,3 +2151,84 @@ fn plain_words_that_look_alike_stay_clear() {
         clear(line);
     }
 }
+
+#[test]
+fn commands_inside_a_variable_form_are_judged() {
+    for line in [
+        "echo ${x:-$(rm -rf /srv)}",
+        "echo ${x:=`rm -rf /srv`}",
+        "echo \"${x-$(rm -rf /srv)}\"",
+        "echo ${x:-\"$(rm -rf /srv)\"}",
+        "echo ${x:-${y:-$(rm -rf /srv)}}",
+        "echo ${x[$(rm -rf /srv)]}",
+        "echo ${x:-<(rm -rf /srv)}",
+        "echo \"${x#<(rm -rf /srv)}\"",
+        "echo ${x:-=(rm -rf /srv)}",
+        "cat <<E\n${x:-$(rm -rf /srv)}\nE",
+        "ls > ${x:-$(rm -rf /srv)}",
+        "ls <<< \"${x:-$(rm -rf /srv)}\"",
+        // 자리가 끝난 뒤의 명령도 그대로 본다.
+        "echo ${x:-'}'}; rm -rf /srv; echo 'a'",
+    ] {
+        asks(line, "rm_tree");
+    }
+    for line in [
+        "echo ${x:-$(psql -h prod < f)}",
+        "echo \"${x:=`psql -h prod < f`}\"",
+        "echo ${x:-$(coproc psql -h prod)}",
+        "echo ${x:-'$(psql -h prod < f)'}",
+        "echo ${ psql -h prod < f; }",
+        "x='$(psql -h prod < f)'; echo ${x@P}",
+        "x='$(psql -h prod < f)'; echo ${(e)x}",
+        "echo ${x:-",
+        "echo ${x:-\"}",
+        "echo ${x:-'}",
+        "echo ${x:-<(ls}",
+    ] {
+        never_clear(line);
+    }
+}
+
+#[test]
+fn a_joined_row_does_not_split_what_the_shell_reads_as_one() {
+    for line in [
+        "psql -h prod =\\\n(ls) < f",
+        "psql -h prod =\\\n\\\n(ls) < f",
+        "echo \"$\\\n(psql -h prod < f)\"",
+        "echo \"$\\\n{x:-$(psql -h prod < f)}\"",
+        "cat <<E\n$\\\n(psql -h prod < f)\nE",
+    ] {
+        never_clear(line);
+    }
+    for line in [
+        "ls \\\n  -l \\\n  && ls | \\\n cat",
+        "FOO=\\\nbar ls",
+        "ls a\\\nb \"c\\\nd\"",
+    ] {
+        clear(line);
+    }
+}
+
+#[test]
+fn everyday_variable_forms_stay_clear() {
+    for line in [
+        "echo ${x:-a} \"${x:-a b}\" ${x:-'a b'}",
+        "echo \"${x%/*}\" ${y##*/} ${#x} ${x//a/b} ${x[@]}",
+        "echo ${x:-$(date)} \"${x:-$(pwd)/a}\"",
+        "ls ${x:-${y}} \"${x:-$(dirname \"$y\")}\"",
+    ] {
+        clear(line);
+    }
+}
+
+#[test]
+fn long_variable_forms_are_read_quickly() {
+    let started = std::time::Instant::now();
+    for part in [
+        "${", "${x:-", "${(", "${x:-$(", "${x:-\"", "${x:-'", "${x:-`", "${x}", "$\\\n", "=\\\n",
+        "\\\n",
+    ] {
+        verdict(&part.repeat(60_000 / part.len()));
+    }
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+}
