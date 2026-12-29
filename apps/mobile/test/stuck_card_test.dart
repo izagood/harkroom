@@ -104,6 +104,9 @@ void main() {
         expect(text, contains('내 차례'));
         expect(find.byKey(wait), findsOneWidget);
         expect(find.byType(TextField), findsOneWidget);
+        // 새 틀의 답 칸 이름은 서버가 준 영어 「Reply」 가 아니라 앱 문구다.
+        expect(text, isNot(contains('Reply')));
+        if (frame) expect(text, contains('답 쓰기'));
         expect(find.byKey(const Key('ask-stuck-thread')), findsOneWidget);
         expect(tester.getSize(find.byKey(const Key('ask-stuck-thread'))).height, greaterThanOrEqualTo(44));
       });
@@ -116,6 +119,7 @@ void main() {
           expect(text, contains(s));
         }
         expect(text, isNot(matches(RegExp('[가-힣]'))));
+        if (frame) expect(text, contains('Write a reply'));
       });
 
       testWidgets('받는 사람이 아니면 누가 고르는지만 — 선택지·답 칸·닫기 줄이 없다', (tester) async {
@@ -137,7 +141,7 @@ void main() {
             final text = await show(tester, m);
             expect(text, contains(ko));
             expect(text, contains('맡긴 일이 1시간 35분째 막혀 물었습니다'));
-            for (final no in ['만료됨', '다시 청해야', '답 없이 닫혔다', '사용 한도', '어떻게 할까요?', '⏳']) {
+            for (final no in ['고르면 답이 간다', '만료됨', '다시 청해야', '답 없이 닫혔다', '사용 한도', '어떻게 할까요?', '⏳']) {
               expect(text, isNot(contains(no)));
             }
             expect(find.byKey(wait), findsNothing);

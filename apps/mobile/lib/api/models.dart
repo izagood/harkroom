@@ -178,7 +178,7 @@ class ReactionRow {
 /// 주인 에이전트 이름으로, 끝남(done) ✅ 까지(server 108, 2026-10-06, 소유자 B1). 화면은 이것으로 그 리액션 칸이
 /// 상태 칸인지 알아볼 뿐이다 — 따로 그리지 않는다.
 class ThreadStatusMark {
-  const ThreadStatusMark({required this.status, required this.emoji, required this.accountId, required this.reason});
+  const ThreadStatusMark({required this.status, required this.emoji, required this.accountId, required this.reason, this.elsewhere});
 
   /// `received`·`running`·`waiting`·`my-turn`·`stuck`·`done`.
   final String status;
@@ -186,12 +186,46 @@ class ThreadStatusMark {
   final String? accountId;
   final String? reason;
 
+  /// 다른 스레드에 남은 일로 바뀐 상태면 그 일. 문장은 주인·이유 대신 이것을 말한다.
+  final ElsewhereState? elsewhere;
+
   /// 사람이 멈춘 스레드 — `done` 에 사유 `stopped` 로 온다(shared `THREAD_STATUS_STOPPED`).
   bool get stopped => status == 'done' && reason == 'stopped';
 
   /// 이 리액션 칸이 서버가 단 상태 칸인가 — 상태 이모지이고 주인 에이전트가 들어 있다.
   bool marks(ReactionRow r) =>
       accountId != null && r.emoji == emoji && r.accountIds.contains(accountId);
+
+  /// 다른 스레드에 남은 일을 얹은 상태 — 얹을 것이 없으면 null. 차례는 데스크톱 `overriddenBy` 와 같다:
+  /// 내 차례 → 막힘 → 일하는 중 → 기다림 → 끝남.
+  ThreadStatusMark? withElsewhere(ElsewhereState? elsewhere) {
+    if (elsewhere == null || status == 'my-turn' || status == 'stuck') return null;
+    final working = status == 'running' || status == 'received';
+    final (String, String)? over = switch (elsewhere) {
+      ElsewhereState.stuck => ('stuck', '🚨'),
+      ElsewhereState.working => working ? null : ('running', '💬'),
+      ElsewhereState.waiting => working || status == 'waiting' ? null : ('waiting', '⏳'),
+    };
+    if (over == null) return null;
+    return ThreadStatusMark(status: over.$1, emoji: over.$2, accountId: accountId, reason: null, elsewhere: elsewhere);
+  }
+
+  /// 서버가 단 상태 칸([own])을 이 상태의 칸으로 바꾼 리액션들. 같은 이모지를 단 다른 사람은 남는다.
+  List<ReactionRow> replacing(ThreadStatusMark own, List<ReactionRow> reactions) {
+    final id = accountId;
+    if (id == null) return reactions;
+    final rest = [
+      for (final r in reactions)
+        if (!own.marks(r))
+          r
+        else if (r.accountIds.length > 1)
+          ReactionRow(emoji: r.emoji, accountIds: [for (final a in r.accountIds) if (a != id) a]),
+    ];
+    final at = rest.indexWhere((r) => r.emoji == emoji);
+    if (at < 0) return [ReactionRow(emoji: emoji, accountIds: [id]), ...rest];
+    if (!marks(rest[at])) rest[at] = ReactionRow(emoji: emoji, accountIds: [id, ...rest[at].accountIds]);
+    return rest;
+  }
 
   static ThreadStatusMark? fromJson(Object? j) {
     if (j is! Map) return null;
@@ -1159,6 +1193,25 @@ class ElsewhereWork {
       ],
       hidden: j['elsewhere'] == true,
     );
+  }
+}
+
+/// 다른 스레드에 남은 일의 상태 — `GET /channels/{channelId}/progress` 가 스레드마다 하나씩 준다.
+enum ElsewhereState {
+  stuck,
+  working,
+  waiting;
+
+  /// 스레드 머리 id → 상태. 모르는 상태는 버린다 — 틀린 말을 세우느니 말하지 않는다.
+  static Map<String, ElsewhereState> readAll(Map<String, Object?> j) {
+    final threads = j['threads'];
+    return {
+      if (threads is Map)
+        for (final MapEntry(:key, :value) in threads.entries)
+          if (key is String)
+            for (final s in values)
+              if (s.name == value) key: s,
+    };
   }
 }
 

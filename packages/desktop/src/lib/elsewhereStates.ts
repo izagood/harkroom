@@ -1,6 +1,7 @@
-import { createContext, useCallback, useContext, useRef } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { MessageKey } from '../i18n';
 import { getCommunityController } from '../state/communities';
+import { getController } from '../state/controller';
 import { readElsewhereStates, type ElsewhereState, type ElsewhereStates } from './elsewhereWork';
 import { useThreadRead } from './threadTurns';
 
@@ -25,4 +26,23 @@ export function useChannelElsewhere(channelId: string | null, communityId: strin
   const next = read.kind === 'known' ? read.value : NONE;
   if (JSON.stringify(next) !== JSON.stringify(last.current)) last.current = next;
   return last.current;
+}
+
+/** 여러 채널의 상태들을 **열 때 한 번** 읽는다 — 잠깐 떴다 닫히는 빠른 찾기 창의 것이다. 못 읽은 채널은 빠진다(그 줄은 서버가 적은 상태를 말한다). */
+export function useElsewhereOnce(channelIds: readonly string[]): ElsewhereStates {
+  const [states, setStates] = useState(NONE);
+  const key = [...new Set(channelIds)].sort().join(',');
+  useEffect(() => {
+    setStates(NONE);
+    if (!key) return;
+    let alive = true;
+    for (const id of key.split(',')) {
+      getController().api.channelElsewhere(id).then(
+        (raw) => { if (alive) setStates((prev) => ({ ...prev, ...readElsewhereStates(raw) })); },
+        () => {},
+      );
+    }
+    return () => { alive = false; };
+  }, [key]);
+  return states;
 }

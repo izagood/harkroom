@@ -873,6 +873,9 @@ abstract class Strings {
   String elsewhereOpenAria(String name);
   String elsewhereMore(String n);
   String get elsewhereLess;
+  /// 채널 목록의 상태 칸 문장 — 다른 스레드에 남은 일(데스크톱 `elsewhere.stuck`·`elsewhere.waiting`).
+  String get elsewhereStuck;
+  String get elsewhereWaiting;
   String get elsewhereWaitAgent;
   String get elsewhereWaitChecks;
   String get elsewhereWaitChecksFailed;
@@ -1268,6 +1271,8 @@ abstract class Strings {
   String cardAnswered(String label, String time);
   String cardAnsweredBy(String label, String time, String who);
   String get cardTextSend;
+  /// ② 선택 카드의 답 칸 이름 — 서버가 준 `label` 은 영어 고정이라 앱 문구를 쓴다(데스크톱 `cardUi.reply`).
+  String get cardReply;
   /// 묶음 카드의 n번째 줄(1부터) — 원본 카드로 간다.
   String cardBundleRow(int n);
   /// ScopeList 칸 이름(repo·pr·head·rule·account·channel·expires).
@@ -2439,6 +2444,8 @@ Map<String, String> stringsToMap(Strings s) => {
       'elsewhereOpenAria': s.elsewhereOpenAria('{name}'),
       'elsewhereMore': s.elsewhereMore('{n}'),
       'elsewhereLess': s.elsewhereLess,
+      'elsewhereStuck': s.elsewhereStuck,
+      'elsewhereWaiting': s.elsewhereWaiting,
       'elsewhereWaitAgent': s.elsewhereWaitAgent,
       'elsewhereWaitChecks': s.elsewhereWaitChecks,
       'elsewhereWaitChecksFailed': s.elsewhereWaitChecksFailed,
@@ -2983,6 +2990,7 @@ Map<String, String> stringsToMap(Strings s) => {
       'cardAnswered': s.cardAnswered('l', '10:00'),
       'cardAnsweredBy': s.cardAnsweredBy('l', '10:00', 'w'),
       'cardTextSend': s.cardTextSend,
+      'cardReply': s.cardReply,
       'cardBundleRow': s.cardBundleRow(2),
       'cardScopeRepo': s.cardScopeField('repo'),
       'cardScopeExpires': s.cardScopeField('expires'),

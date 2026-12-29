@@ -1859,6 +1859,13 @@ class AppState extends ChangeNotifier {
     return gen == _generation ? got : null;
   }
 
+  /// 채널의 스레드마다 다른 스레드에 남은 일. 실패는 [threadElsewhere] 처럼 그대로 던진다.
+  Future<Map<String, ElsewhereState>?> channelElsewhere(String channelId) async {
+    final gen = _generation;
+    final got = await _api?.channelElsewhere(channelId);
+    return gen == _generation ? got : null;
+  }
+
   /// 내가 시킨 턴을 멈추게 한다. 실패는 그대로 던진다 — 까닭은 줄이 말한다.
   Future<void> stopRequestedTurn(String sessionId) async {
     final api = _api;

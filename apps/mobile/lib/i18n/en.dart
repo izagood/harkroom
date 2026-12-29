@@ -946,6 +946,10 @@ class StringsEn implements Strings {
   @override
   String get elsewhereLess => 'Show less';
   @override
+  String get elsewhereStuck => 'Work in another thread is blocked';
+  @override
+  String get elsewhereWaiting => 'Waiting on work in another thread';
+  @override
   String get elsewhereWaitAgent => 'Idle, with assigned work left';
   @override
   String get elsewhereWaitChecks => 'Waiting for CI';
@@ -2571,6 +2575,9 @@ class StringsEn implements Strings {
 
   @override
   String get cardTextSend => 'Send';
+
+  @override
+  String get cardReply => 'Write a reply';
 
   @override
   String get cardPressFailed => 'Could not send. Try again.';
