@@ -147,6 +147,22 @@ it('여는 동안 다른 곳에서 목록이 바뀌었으면 보내지 않고 �
   await waitFor(() => expect(api.setExecKeyDevices).toHaveBeenCalledWith('k1', 'a1', ['op-1', 'op-3']));
 });
 
+it.each([
+  ['줄 상태가 없다(404)', () => null],
+  ['그 키 줄이 없다', (was: ExecLinesView) => ({ ...was, lines: [] })],
+  ['줄에 기기 목록이 없다', (was: ExecLinesView) => ({ ...was, lines: [{ ...was.lines[0]!, keyDevices: undefined }] })],
+] as const)('저장 직전에 지금 목록을 확인하지 못하면 보내지 않고 까닭을 적는다: %s', async (_name, reread) => {
+  const api = show({ keyDevices: null, keyDevicesEnforced: true });
+  await open();
+  const was = await api.agentExecLines('a1');
+  vi.mocked(api.agentExecLines).mockResolvedValue(reread(was!) as ExecLinesView | null);
+  fireEvent.click(box('op-2'));
+  fireEvent.click(save());
+  expect((await screen.findByTestId('exec-key-devices-failed')).textContent).toContain('지금 고른 기기를 확인하지 못했다');
+  expect(api.setExecKeyDevices).not.toHaveBeenCalled();
+  expect(box('op-2').checked).toBe(true);
+});
+
 it('저장이 거절되면 고른 것을 남기고 까닭을 적는다', async () => {
   show({ keyDevices: null, keyDevicesEnforced: true }, { api: { setExecKeyDevices: vi.fn(async () => { throw new ApiError(400, 'invalid', 'operatorId: invalid'); }) } });
   await open();

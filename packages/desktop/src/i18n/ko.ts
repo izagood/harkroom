@@ -2335,6 +2335,7 @@ export const ko = {
   'execKey.devices.failed': "저장하지 못했다: {reason}",
   'execKey.devices.fail.device': "고른 기기 중에 내 기기가 아니거나 지워진 것이 있다",
   'execKey.devices.fail.server': "서버 오류",
+  'execKey.devices.fail.recheck': "이 키에 지금 고른 기기를 확인하지 못했다. 설정을 닫았다가 다시 열어 본다",
   'execKey.fail.device': "이 컴퓨터는 내 기기로 등록돼 있지 않다(다른 계정이 등록했거나 지워졌다)",
   'execKey.remove.devices': "이 연결에서 고른 기기 제한도 없어진다. 비밀 허락이 남아 있으면 에이전트가 다른 기기에서도 그 비밀을 꺼낼 수 있으니, 막으려면 「비밀과 API」에서 허락도 거둔다.",
   'execCred.why.keyDeviceOff': "이 키를 쓸 기기로 고르지 않았다",

@@ -6,6 +6,7 @@
  * - 서버가 아직 막지 않으면(`keyDevicesEnforced` 가 참이 아님) 「고른 기기에서만」이라고 적지 않는다.
  * - 저장은 목록을 통째로 바꾼다. 서버는 하나라도 내 기기가 아니면 아무것도 바꾸지 않는다.
  *   그래서 저장 직전에 목록을 다시 읽어, 여는 동안 바뀌었으면 보내지 않고 새 목록에서 다시 고르게 한다.
+ *   다시 읽은 답에서 이 키의 목록을 찾지 못하면 견줄 것이 없으니 역시 보내지 않는다.
  */
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { getController } from '../../state/controller';
@@ -111,8 +112,13 @@ export function KeyDevicesForm({ agentId, credentialId, name, status, choices, o
       try {
         const { api } = getController();
         const line = (await api.agentExecLines(agentId))?.lines.find((l) => l.id === credentialId);
-        const now = line?.keyDevices ?? null;
-        if (line && !sameDevices(now, before)) {
+        const now = line?.keyDevices;
+        if (now === undefined) {
+          setFailed(t('execKey.devices.fail.recheck'));
+          setBusy(false);
+          return;
+        }
+        if (!sameDevices(now, before)) {
           setBefore(now);
           setPicked(new Set(now ?? []));
           setStale(true);

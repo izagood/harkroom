@@ -3265,6 +3265,7 @@ export const en = {
   'execKey.devices.failed': "Couldn't save: {reason}",
   'execKey.devices.fail.device': "a chosen device is not yours or was removed",
   'execKey.devices.fail.server': "server error",
+  'execKey.devices.fail.recheck': "couldn't check which devices this key has now. Close settings and open them again",
   'execKey.fail.device': "this computer isn't registered as your device (another account registered it, or it was removed)",
   'execKey.remove.devices': "The device limit you set on this connection goes away too. If the secret's grant stays, the agent can read that secret on other devices — to stop that, revoke the grant in Secrets and APIs.",
   'execCred.why.keyDeviceOff': "This device is not chosen for the key",
