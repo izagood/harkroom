@@ -51,6 +51,10 @@ OUTBOX_PRUNE_GRANTS=('delete on event_outbox')
 MEMORY_EMBED_GRANTS=('select, insert, delete on agent_memory_chunk')
 # 「또 적음」 지표 — 조각 권한 + 검수 표(`REDUP_TABLE_*`). 판 표 읽기는 pg_read_all_data 로 이미 있다.
 MEMORY_REDUP_GRANTS=('select, insert, delete on agent_memory_chunk' 'insert, delete on memory_new_nearest' 'usage on sequence memory_new_nearest_id_seq')
+# 기억 쓰기 — `mem_writes::MEMORY_WRITE_PRIVILEGES` · `mem_body::MEMORY_BODY_PRIVILEGES` · 「언제」 칸(192) · 화면의 고침이 남기는 감사.
+MEMORY_GUARD_GRANTS=('insert, delete on agent_memory'
+  'update (value, description, kind, flagged_at, flag_reason, when_hint, archived_at, updated_at, read_count, last_read_at) on agent_memory'
+  'insert, delete on agent_memory_revision' 'usage on sequence agent_memory_revision_id_seq' 'insert on audit_log')
 MEASURE_GRANTS=('insert on measure_event')
 # EC5 결정 장부 — `thread_decision::THREAD_DECISION_PRIVILEGES`.
 THREAD_DECISION_GRANTS=('select, insert, update on thread_decision')
@@ -293,6 +297,7 @@ grants_for() {
     message_search) echo MESSAGE_SEARCH_GRANTS ;;
     memory_embed) echo MEMORY_EMBED_GRANTS ;;
     memory_redup) echo MEMORY_REDUP_GRANTS ;;
+    memory_guard) echo MEMORY_GUARD_GRANTS ;;
     measure) echo MEASURE_GRANTS ;;
     thread_decision_db) echo THREAD_DECISION_GRANTS ;;
     disposal_db) echo THREAD_DECISION_GRANTS ;;
@@ -469,6 +474,7 @@ TESTS=(
   work_claim
   claim_basis
   memory_when
+  memory_guard
   memory_recall_event
   memory_set_similar
   thread_stat

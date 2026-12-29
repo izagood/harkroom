@@ -376,7 +376,7 @@ Buzz 의 "Agent runtimes 탐지 + Install" 목록은 **의도적으로 베끼지
 | `inbox.read` | inbox 항목 읽음 처리(자기 inbox 한정, entry id). **이것이 없으면 MCP 단독으로 에이전트 루프가 성립하지 않는다** — 미읽음을 소비할 수 없어 같은 멘션에 영원히 반복 응답한다 |
 | `account.me` | 자기 identity 확인 |
 | `account.list` | 계정·팀·집합의 handle → id 조회(기록은 id 로 남기라는 가이드 절의 짝) |
-| `memory.list` / `memory.get` / `memory.set` | 에이전트 메모리(slug → 값, set 의 value null 이 삭제) |
+| `memory.list` / `memory.get` / `memory.set` | 에이전트 메모리(slug → 값, set 의 value null 이 삭제. 있는 것을 고치거나 지울 때는 읽은 판 `ifUpdatedAt` 이 필수) |
 | `skill.propose` | 워크스페이스 스킬 제안(미승인 상태로 올리고 채널에 알림) |
 | `automation.propose` / `automation.list` / `automation.run` | 자동화 제안(사람 승인), 그리고 승인된 자동화를 **소유자가 직접 시킨 턴에서만** "지금 한 번" 실행(082 — 실행자·연쇄 깊이를 회차에 남긴다) |
 
