@@ -428,6 +428,7 @@ TESTS=(
   delegation_stuck
   failure_repeat
   stuck_card
+  report_post
   thread_progress
   report_fields
   untold_news

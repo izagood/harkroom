@@ -4521,6 +4521,24 @@ async fn main() {
             ),
         }
     }
+    // 서버가 대신 쓰는 끝 글과 조용할 때 한 줄(317) — 표·권한이 없으면 스위치 `HARKROOM_END_NOTE`·`HARKROOM_QUIET_LINE` 을 켜도 쓰지 않는다.
+    if let Some(w) = &state.write {
+        use harkroom_server::core::report_post;
+        let needed = [
+            report_post::PRIVILEGES,
+            harkroom_server::core::msg_post::MESSAGE_POST_PRIVILEGES,
+            harkroom_server::core::permission_card::LINK_PUSH_PRIVILEGES,
+        ]
+        .concat();
+        match write::missing_in(w, &needed, &[]).await {
+            Ok(m) if m.is_empty() => report_post::enable(w.clone()),
+            Ok(m) => eprintln!("front: report post not ready — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: report post not ready — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // 완료 보고의 새 칸(309) — 칸·권한이 없으면 스위치 `HARKROOM_REPORT_FIELDS` 를 켜도 받지 않는다.
     if let Some(w) = &post_write {
         use harkroom_server::core::report_fields;
