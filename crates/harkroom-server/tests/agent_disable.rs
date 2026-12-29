@@ -1087,6 +1087,82 @@ async fn resync_withdraws_agents_removed_meanwhile() {
     }
 }
 
+/// 정의를 읽고 보내는 사이 사람이 쉬게 하면(쉬기 신호가 정의보다 먼저 나간다) 정의를 보낸 길이 다시 거둔다 — 세 길 모두.
+#[tokio::test]
+async fn resting_meanwhile_wins_over_a_definition_push() {
+    use harkroom_server::core::{agent_disable, operator_hub::process_hub};
+    let Some(url) = db_url() else { return };
+    let w = world(&url).await;
+    let pool = &w.pool;
+    enable_lines(pool);
+    let bot = &w.agents[0];
+    let (op, tok) = &w.ops[0];
+    let (mut ws, _) = hello(&w.base, tok).await;
+    let last = |f: &[Value]| {
+        let mine = f.iter().rev().find(|x| x["agentId"] == json!(bot));
+        mine.map(|x| (x["type"].as_str().unwrap().to_owned(), x["drain"].clone()))
+    };
+    let rested = Some(("unassign".to_owned(), json!(true)));
+    // 쉬게 하기(`operator_stop::stop`)와 같은 순서 — 표지를 커밋하고 거두는 신호를 보낸다.
+    let rest = async || {
+        let sql = "update agent_config set stop_requested_at = now(), stop_acked_at = null where account_id = $1::uuid";
+        run(pool, sql, &[bot]).await;
+        let off = json!({ "type": "unassign", "agentId": bot, "drain": true });
+        process_hub().unwrap().send(op, &off);
+    };
+    let wake = async || {
+        let sql = "update agent_config set stop_requested_at = null where account_id = $1::uuid";
+        run(pool, sql, &[bot]).await;
+    };
+    const MCP: &str = "lock table agent_mcp_server in access exclusive mode";
+    const LINES: &str = "lock table agent_exec_credential in access exclusive mode";
+    let mut got = Vec::new();
+
+    let hold = lock(pool, MCP).await;
+    let (pl, a) = (pool.clone(), bot.clone());
+    let job = tokio::spawn(async move {
+        let hub = process_hub().unwrap();
+        agent_disable::push_lines(&pl, &hub, &a, None).await
+    });
+    wait_true(pool, WAITING, "agent_mcp_server").await;
+    rest().await;
+    hold.rollback().await.unwrap();
+    job.await.unwrap().unwrap();
+    got.push(("push", last(&quiet(&mut ws).await)));
+
+    wake().await;
+    let hold = lock(pool, MCP).await;
+    let (base, sess) = (w.base.clone(), w.sess.clone());
+    let path = format!("/accounts/agents/{bot}/restart");
+    let job = tokio::spawn(async move { req(&base, Method::POST, &path, Some(&sess), "{}").await });
+    wait_true(pool, WAITING, "agent_mcp_server").await;
+    rest().await;
+    hold.rollback().await.unwrap();
+    let (status, body) = job.await.unwrap();
+    got.push(("restart", last(&quiet(&mut ws).await)));
+
+    wake().await;
+    let hold = lock(pool, LINES).await;
+    ws.send(Message::Text(json!({ "type": "hello" }).to_string().into()))
+        .await
+        .unwrap();
+    wait_true(pool, WAITING, "agent_exec_credential").await;
+    rest().await;
+    hold.rollback().await.unwrap();
+    let f = until(&mut ws, "assign.synced").await;
+    got.push(("resync", last(&f)));
+
+    let want: Vec<_> = ["push", "restart", "resync"]
+        .into_iter()
+        .map(|p| (p, rested.clone()))
+        .collect();
+    assert_eq!(got, want);
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("stopped"), "{body}");
+    let synced = f.iter().find(|x| x["type"] == "assign.synced").unwrap();
+    assert!(!synced["agentIds"].as_array().unwrap().contains(&json!(bot)));
+}
+
 /// 풀 목록이 바뀌는 중에 [다시 시작]하거나 다시 붙어도 기기에 마지막으로 닿는 것은 새 목록이다.
 #[tokio::test]
 async fn newest_line_pools_arrive_last() {

@@ -81,11 +81,7 @@ pub async fn restart(
         return disabled_first();
     }
     if stopped {
-        return json_err(
-            StatusCode::CONFLICT,
-            "stopped",
-            "멈춰 둔 에이전트다 — 먼저 실행(되돌리기)을 누른다",
-        );
+        return stopped_first();
     }
     let pick = picked_operator(parts.uri.query());
     if pick == Pick::Bad {
@@ -107,6 +103,14 @@ pub async fn restart(
                 "internal error",
             )
         })
+}
+
+fn stopped_first() -> Response {
+    json_err(
+        StatusCode::CONFLICT,
+        "stopped",
+        "멈춰 둔 에이전트다 — 먼저 실행(되돌리기)을 누른다",
+    )
 }
 
 /// 고른 기기에 정의와 `agent.restart` 를 보내고([`send_restart`]), 그 사이 꺼졌거나 빠졌으면 거두고, 감사를 남긴다.
@@ -144,6 +148,10 @@ async fn send_and_record(
     }
     sent_to.retain(|op| !gone.contains(op));
     if gone.len() == asked.len() {
+        // 보내는 사이 쉬게 했으면 처음부터 쉬던 에이전트와 같은 답을 준다.
+        if db!(super::operator_assign::held_back(&core.pool, &agent_id).await) {
+            return stopped_first();
+        }
         return not_allowed_device();
     }
     let Some(op) = sent_to.first().cloned() else {
