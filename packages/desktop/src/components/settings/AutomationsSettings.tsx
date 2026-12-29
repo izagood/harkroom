@@ -598,7 +598,7 @@ export function AutomationsSettings({ onOpenMessage }: {
               <div data-testid="automation-watched">
                 <div className={heading}>{t('automations.form.watch')}</div>
                 <p className="text-body text-fg [overflow-wrap:anywhere]">{a.trigger.channelIds.map(watchLabel).join(', ')}</p>
-                {!failureCalls && <p data-testid="automation-count-only" className="break-keep text-meta font-semibold text-fg">{t('automations.form.failureCountOnly')}</p>}
+                {failureOn && a.enabled && !failureCalls && <p data-testid="automation-count-only" className="break-keep text-meta font-semibold text-fg">{t('automations.form.failureCountOnly')}</p>}
               </div>
             )}
             <div><div className={heading}>{t('automations.form.body')}</div>{bodyText(a)}</div>
