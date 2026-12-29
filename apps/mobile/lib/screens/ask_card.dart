@@ -373,7 +373,11 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
                     child: OutlinedButton(
                       key: Key('ask-option-${widget.message.id}-${o.id}'),
                       // 옅은 주황 면 위에서 테두리만 있는 버튼은 묻힌다 — 바탕색으로 채워 띄운다.
-                      style: OutlinedButton.styleFrom(backgroundColor: context.tokens.surface),
+                      // 설명이 두 줄로 접혀도 글자가 테두리에 닿지 않게 위아래를 띄운다.
+                      style: OutlinedButton.styleFrom(
+                        backgroundColor: context.tokens.surface,
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                      ),
                       onPressed: _busy
                           ? null
                           : () => _run(() =>

@@ -293,6 +293,10 @@ class ApiClient {
   Future<ElsewhereWork> threadElsewhere(String rootId) async =>
       ElsewhereWork.fromJson(_obj(await _send('GET', '/threads/${Uri.encodeComponent(rootId)}/progress')));
 
+  /// 채널의 스레드마다 다른 스레드에 남은 일의 상태 하나. 꺼져 있거나 이 길이 없는 서버는 404 다.
+  Future<Map<String, ElsewhereState>> channelElsewhere(String channelId) async =>
+      ElsewhereState.readAll(_obj(await _send('GET', '/channels/${Uri.encodeComponent(channelId)}/progress')));
+
   /// 내가 시킨 턴 하나를 멈추게 한다. 202 는 접수일 뿐이고, 끝은 목록에서 사라지는 것으로 안다.
   Future<void> stopAgentSession(String sessionId) async {
     await _send('POST', '/agent-sessions/${Uri.encodeComponent(sessionId)}/cancel');

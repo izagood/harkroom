@@ -28,6 +28,7 @@ import 'saved_screen.dart';
 import '../i18n/system_text.dart';
 import 'system_line.dart';
 import 'thread_plan_sheet.dart';
+import 'channel_elsewhere.dart';
 
 /// 말풍선 한 줄. **채널 화면과 스레드 화면이 같은 것을 쓴다.**
 ///
@@ -333,12 +334,17 @@ class _Reactions extends StatelessWidget {
     final app = context.app;
     final mine = app.me?.id;
     final theme = Theme.of(context);
+    // 다른 스레드에 일이 남았으면 서버가 단 ✅ 대신 그 상태의 칸을 그린다 — 이모지와 문장이 서로 다른 말을 하지 않게.
+    final own = message.threadRootId == null ? message.status : null;
+    final over = own?.withElsewhere(ChannelElsewhere.of(context, message.id));
+    final status = over ?? message.status;
+    final reactions = over == null ? message.reactions : over.replacing(own!, message.reactions);
 
     return Wrap(
       spacing: 6,
       runSpacing: 4,
       children: [
-        for (final r in message.reactions)
+        for (final r in reactions)
           ActionChip(
             key: Key('reaction-${message.id}-${r.emoji}'),
             visualDensity: VisualDensity.compact,
@@ -347,8 +353,8 @@ class _Reactions extends StatelessWidget {
             label: Text('${r.emoji} ${r.accountIds.length}'),
             // 서버가 단 스레드 상태 칸(👀💬⏳🙋🚨✅)이면 길게 눌러 "상태 · 누구 · 이유"를 본다(데스크톱과 같은 문장).
             // 누르기는 보통 칸과 같다 — 내 리액션은 따로 저장되고 상태 행은 서버가 지킨다(status_kept, designer B1).
-            tooltip: message.status?.marks(r) == true
-                ? threadStatusSentence(message.status!, context.t, (id) {
+            tooltip: status?.marks(r) == true
+                ? threadStatusSentence(status!, context.t, (id) {
                     final a = app.accounts[id];
                     return a == null ? null : (a.displayName.isNotEmpty ? a.displayName : a.handle);
                   })
@@ -1133,6 +1139,16 @@ String threadStatusSentence(ThreadStatusMark s, Strings t, String? Function(Stri
     'done' => t.threadStatusDone,
     _ => s.emoji,
   };
+  if (s.elsewhere case final e?) {
+    return [
+      label,
+      switch (e) {
+        ElsewhereState.stuck => t.elsewhereStuck,
+        ElsewhereState.working => t.elsewhereWorking,
+        ElsewhereState.waiting => t.elsewhereWaiting,
+      },
+    ].join(' · ');
+  }
   final who = (s.accountId == null ? null : nameOf(s.accountId!)) ?? t.threadStatusSomeone;
   final parts = [label, who];
   final reason = s.reason;

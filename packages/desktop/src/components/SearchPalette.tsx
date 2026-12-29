@@ -10,6 +10,8 @@ import { stampLabel } from '../lib/day';
 import { highlightParts, searchExcerpt } from '../lib/highlight';
 import { errorText } from '../lib/errorText';
 import { threadTitle, useThreadRoots } from '../lib/agentTurns';
+import { useElsewhereOnce } from '../lib/elsewhereStates';
+import { overriddenBy } from '../lib/elsewhereWork';
 import { effectiveThreadTitle } from '../lib/threadTitle';
 import { MY_TURN_GROUPS, refreshMyTurn, useMyTurn } from '../lib/myTurn';
 import { recentPlacesStorage, type RecentPlace } from '../lib/prefs';
@@ -123,6 +125,7 @@ function OpenPalette({ onClose, initialScope = 'all', onOpenChannelDirectory }: 
     return key ? recentPlacesStorage.load(key) : NO_PLACES;
   });
   const roots = useThreadRoots(places.map((p) => p.t ?? null));
+  const elsewhere = useElsewhereOnce(places.flatMap((p) => (p.t ? [p.c] : [])));
 
   const dmPeer = useCallback((dm: DmView): AccountView | undefined => {
     const other = dm.memberIds.find((id) => id !== me?.id) ?? me?.id;
@@ -256,13 +259,16 @@ function OpenPalette({ onClose, initialScope = 'all', onOpenChannelDirectory }: 
         manual: written?.manual, goal: threadPlans[p.t]?.doc.goal, agent: written?.agent, rule: threadTitle(root, accounts, groups, teams),
       })?.text;
       if (!title) return [];
-      const state = root.statusReaction?.status;
+      const own = root.statusReaction?.status;
+      // 다른 스레드에 일이 남았으면 「끝남」이라 하지 않는다 — 채널 목록의 칩과 같은 규칙이다.
+      const over = own && overriddenBy(own, elsewhere[p.t]);
+      const state = over ?? own;
       return [{
         key: `thread:${p.t}`,
         testId: `search-recent-${p.t}`,
         icon: <Tile><ThreadGlyph /></Tile>,
         title,
-        detail: [t('search.palette.threadIn', { name: placeName(p.c) }), state && t(isStoppedStatus(root.statusReaction) ? 'threadStatus.label.stopped' : THREAD_STATE_KEY[state])].filter(Boolean).join(' · '),
+        detail: [t('search.palette.threadIn', { name: placeName(p.c) }), state && t(!over && isStoppedStatus(root.statusReaction) ? 'threadStatus.label.stopped' : THREAD_STATE_KEY[state])].filter(Boolean).join(' · '),
         open: () => { void getController().openThread(p.t!, { channelId: p.c }); },
         openInWindow: () => openWindow({ kind: 'thread', channelId: p.c, rootId: p.t! }),
       }];

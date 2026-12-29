@@ -555,7 +555,9 @@ class _CardUiViewState extends State<CardUiView> with CardDecisionState<CardUiVi
                       ),
                       child: Text(badge, style: TextStyle(fontSize: 12, color: k.fgMuted)),
                     ),
-                    Text(pickerId == null ? caption : t.askPickedBy(nameOf(pickerId)), key: const Key('card-caption'), style: TextStyle(fontSize: 12, color: k.fgMuted)),
+                    // 더 고를 것이 없는 선택 카드에는 「고르면 답이 간다」를 남기지 않는다.
+                    if (widget.origin != 'server_choice' || !_closed)
+                      Text(pickerId == null ? caption : t.askPickedBy(nameOf(pickerId)), key: const Key('card-caption'), style: TextStyle(fontSize: 12, color: k.fgMuted)),
                     if (myTurn)
                       Text(t.cardMyTurn, key: const Key('card-my-turn'), style: TextStyle(fontSize: 12, color: k.accentText, fontWeight: FontWeight.w600)),
                   ],
@@ -1128,7 +1130,8 @@ class _CardUiViewState extends State<CardUiView> with CardDecisionState<CardUiVi
       case 'TextField':
         return _CardTextField(
           key: Key('card-textfield-$id'),
-          label: c['label'] as String,
+          // ② 선택 카드의 답 칸 — 서버 글자는 영어 고정이다.
+          label: widget.origin == 'server_choice' ? t.cardReply : c['label'] as String,
           placeholder: c['placeholder'] as String?,
           send: _closed || _busy ? null : (text) => _run(() => router.press(c, text: text)),
         );
