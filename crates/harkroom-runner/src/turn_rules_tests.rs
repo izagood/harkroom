@@ -215,14 +215,46 @@ fn the_look_hook_is_added_after_the_hooks_already_there() {
         }
     }
     assert!(with_look_hook(None, "/x/$SECRET", LookHook::Record).is_err());
+    let checked = crate::turn_guard::Checked {
+        skills: vec!["demo".into()],
+        agents: true,
+    };
     // 막는 hook 은 뜨지 못해도 차단 종료 2 이고, 하네스의 시한이 hook 의 것보다 길다.
-    let v: Value =
-        serde_json::from_str(&with_look_hook(None, "/op", LookHook::Guard).unwrap()).unwrap();
+    let v: Value = serde_json::from_str(
+        &with_look_hook(
+            Some(r#"{"disableAllHooks":true}"#),
+            "/op",
+            LookHook::Guard(&checked),
+        )
+        .unwrap(),
+    )
+    .unwrap();
     let entry = &v["hooks"]["PreToolUse"][0];
-    assert_eq!(entry["matcher"], "Bash|Monitor|PowerShell");
+    assert_eq!(entry["matcher"], "Bash|Monitor|PowerShell|Skill");
     let hook = &entry["hooks"][0];
-    assert_eq!(hook["command"], "\"/op\" hook look --guard || exit 2");
+    assert_eq!(
+        hook["command"],
+        "\"/op\" hook look --guard --skills WyJkZW1vIl0 || exit 2"
+    );
     assert_eq!(hook["timeout"], 15);
+    assert_eq!(v["disableAllHooks"], false);
+    assert_eq!(v["disableSkillShellExecution"], true);
+    let change = &v["hooks"]["ConfigChange"][0];
+    assert_eq!(change["matcher"], "");
+    assert_eq!(change["hooks"][0]["command"], "exit 2");
+    let none = crate::turn_guard::Checked::default();
+    let v: Value =
+        serde_json::from_str(&with_look_hook(None, "/op", LookHook::Guard(&none)).unwrap())
+            .unwrap();
+    assert_eq!(
+        v["hooks"]["PreToolUse"][0]["matcher"],
+        "Bash|Monitor|PowerShell|Skill|Agent|Task"
+    );
+    // 적기만 하는 hook 은 설정을 건드리지 않는다.
+    let v: Value =
+        serde_json::from_str(&with_look_hook(None, "/op", LookHook::Record).unwrap()).unwrap();
+    assert_eq!(v.as_object().unwrap().len(), 1);
+    assert_eq!(v["hooks"].as_object().unwrap().len(), 1);
 }
 
 #[test]

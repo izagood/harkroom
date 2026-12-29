@@ -1,5 +1,5 @@
 use super::*;
-use crate::hook_cli::LOOK_GUARD_ASK_REASON;
+use crate::hook_cli::{LOOK_GUARD_ASK_REASON, LOOK_GUARD_SKILL_REASON};
 use std::cell::RefCell;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -823,6 +823,34 @@ fn the_guarding_look_hook_blocks_whatever_goes_wrong() {
         let fine = reply(true, r#"{"pass":"none"}"#);
         blocked(go(input, fine), LOOK_GUARD_FAILED_REASON);
     }
+    // 스킬은 러너가 적은 이름만 지나가고, 하위 에이전트는 막는다. 오퍼레이터에는 묻지 않는다.
+    let tool = |name: &str, input: Value| {
+        json!({ "tool_name": name, "cwd": "/w", "tool_input": input }).to_string()
+    };
+    // `["demo"]`
+    let named = ["look", "--guard", "--skills", "WyJkZW1vIl0"];
+    let demo = tool("Skill", json!({ "skill": "demo" }));
+    let asked = RefCell::new(vec![]);
+    assert_eq!(run(&named, &demo, &env, None, &asked), quiet());
+    let fine = || reply(true, r#"{"pass":"none"}"#);
+    for (argv, input) in [
+        (&guard[..], &demo),
+        (&["look", "--guard", "--skills", "?"][..], &demo),
+        (&["look", "--guard", "--skills"][..], &demo),
+        (&named[..], &tool("Skill", json!({ "skill": "sub:demo" }))),
+        (&named[..], &tool("Skill", json!({}))),
+        (
+            &named[..],
+            &tool("Agent", json!({ "subagent_type": "demo" })),
+        ),
+        (&named[..], &tool("Task", json!({}))),
+    ] {
+        blocked(
+            run(argv, input, &env, fine(), &asked),
+            LOOK_GUARD_SKILL_REASON,
+        );
+    }
+    assert!(asked.borrow().is_empty());
     // 시한·패닉도 막는다. 모르는 옵션도 막는 쪽이다.
     for argv in [&["look", "--guard"][..], &["look", "--gaurd"][..]] {
         let args = parse_hook_args(&a(argv));

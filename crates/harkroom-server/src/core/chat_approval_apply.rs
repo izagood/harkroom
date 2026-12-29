@@ -93,7 +93,7 @@ pub async fn apply(ask: &AskState, post: &PostState, msg: &PostedMsg, body: &str
         {
             return Ok(());
         }
-        let Some(parsed) = parsed else {
+        let Some(mut parsed) = parsed else {
             return Ok(());
         };
         let sel = {
@@ -115,6 +115,9 @@ pub async fn apply(ask: &AskState, post: &PostState, msg: &PostedMsg, body: &str
                 post_line(post, msg, actor, b, m).await
             }
             Selection::Decide { targets, target } => {
+                if targets.len() > 1 {
+                    parsed.for_several();
+                }
                 let mut outs = Vec::with_capacity(targets.len());
                 for c in &targets {
                     outs.push(decide_one(ask, msg, actor, c, target, &parsed).await?);

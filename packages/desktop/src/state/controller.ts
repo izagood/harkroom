@@ -1373,7 +1373,7 @@ export class Controller {
         this.swallow(this.refreshAccounts({ force: true }));
         break;
       case 'thread.turns.changed':
-        // R1 — 값 없는 신호다. 그 스레드를 보고 있는 띠(`useThreadTurns`)와 일하는 에이전트 수(`useWorkingAgents`)가 다시 읽는다.
+        // R1 — 값 없는 신호다. 그 스레드를 보고 있는 띠(`useThreadTurns`)와 돌고 있는 일의 수(`useWorkingAgents`)가 다시 읽는다.
         notifyThreadTurnsChanged(e.rootId);
         notifyVisibleTurnsChanged(this);
         break;
