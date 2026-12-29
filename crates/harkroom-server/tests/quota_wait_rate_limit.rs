@@ -374,32 +374,28 @@ async fn a_line_with_no_known_asker_is_closed_by_the_owner_only() {
     assert_eq!(e.pending().await, 0);
 }
 
-/// 멈춘 부름이 뒤늦게 접으면 예약이 서지 않고 「멈춤」으로 닫힌다. 멈춤 뒤에 새로 뜬 턴은 그대로 기다린다.
+/// 멈춘 부름이 뒤늦게 접으면 예약이 서지 않고 「멈춤」으로 닫힌다. 그 턴이 뜨기 전의 멈춤은 지난 턴의 것이라 그대로 기다린다.
 #[tokio::test]
 async fn a_stopped_call_is_not_woken_again() {
     let e = env(&url!(), "on").await;
     let (cause, _) = e.turn(&e.alice).await;
-    exec(
-        &e.pool,
-        "insert into audit_log(actor_id, action, target, detail) values ($1::uuid, 'agent.turn.canceled', $2, \
-           jsonb_build_object('channelId', $3::text, 'threadRootId', $4::text))",
-        &[&e.alice, &e.mate.id, &e.ch, &e.root],
-    )
-    .await;
-    let out = e.fold(Some(&cause)).await;
-    assert_eq!(
-        out["message"]["meta"]["failure"]["code"], "canceled",
-        "{out}"
-    );
-    assert!(e.lines().await.is_empty());
-    assert_eq!(e.pending().await, 0);
-    exec(
-        &e.pool,
-        "update audit_log set at = now() - interval '1 minute' where target = $1",
-        &[&e.mate.id],
-    )
-    .await;
-    let (next, _) = e.turn(&e.alice).await;
-    assert_eq!(e.fold(Some(&next)).await["waiting"], true);
-    assert_eq!(e.pending().await, 1);
+    for (ago, stopped) in [("1 minute", false), ("0", true)] {
+        exec(
+            &e.pool,
+            "insert into audit_log(actor_id, action, target, detail, at) values ($1::uuid, 'agent.turn.canceled', $2, \
+               jsonb_build_object('channelId', $3::text, 'threadRootId', $4::text), now() - $5::text::interval)",
+            &[&e.alice, &e.mate.id, &e.ch, &e.root, ago],
+        )
+        .await;
+        let out = e.fold(Some(&cause)).await;
+        assert_eq!(out["waiting"] == true, !stopped, "{out}");
+        assert_eq!(
+            out["message"]["meta"]["failure"]["code"] == "canceled",
+            stopped,
+            "{out}"
+        );
+        assert_eq!(e.pending().await, i64::from(!stopped));
+        e.fire().await;
+    }
+    assert_eq!(e.lines().await.len(), 1);
 }
