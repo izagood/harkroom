@@ -382,6 +382,7 @@ pub const REGISTRY: &[Switch] = &[
     DECIDE_STAGE,
     OWNER_ASK,
     RELAY_OTHERS,
+    KEY_DEVICES,
     COMMAND_LOOK,
     REPORT_LEDGER,
     PR_LINK,
@@ -521,6 +522,15 @@ pub const OWNER_MEMORY: Switch = Switch {
 pub const RELAY_OTHERS: Switch = Switch {
     key: "HARKROOM_RELAY_OTHERS",
     values: &["off", "refuse", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// API 키 줄을 사람이 고른 기기에서만 쓴다(`exec_line_device`). `shadow` 이면 막았을 것만 적고 그대로 두며, `on` 이면 고르기·꺼내기에서
+/// 막는다. 고르지 않은 기기의 턴이 멈출 수 있으므로 등급은 카드다. 서버 전체에 하나로 읽는다.
+pub const KEY_DEVICES: Switch = Switch {
+    key: "HARKROOM_KEY_DEVICES",
+    values: &["off", "shadow", "on"],
     default: "off",
     grade: Grade::Card,
 };
@@ -839,7 +849,7 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 48);
+        assert_eq!(REGISTRY.len(), 49);
         assert_eq!(FAILURE_REPEAT.key, "HARKROOM_FAILURE_REPEAT");
         assert_eq!(FAILURE_REPEAT.default, "off");
         assert_eq!(FAILURE_REPEAT.grade, Grade::Card);
@@ -892,6 +902,10 @@ mod tests {
         assert_eq!(RELAY_OTHERS.key, "HARKROOM_RELAY_OTHERS");
         assert_eq!(RELAY_OTHERS.default, "off");
         assert_eq!(RELAY_OTHERS.grade, Grade::Card);
+        assert_eq!(KEY_DEVICES.key, "HARKROOM_KEY_DEVICES");
+        assert_eq!(KEY_DEVICES.values, ["off", "shadow", "on"]);
+        assert_eq!(KEY_DEVICES.default, "off");
+        assert_eq!(KEY_DEVICES.grade, Grade::Card);
         assert_eq!(OWNER_MEMORY.key, "HARKROOM_OWNER_MEMORY");
         assert_eq!(OWNER_MEMORY.default, "off");
         assert_eq!(OWNER_MEMORY.grade, Grade::Card);

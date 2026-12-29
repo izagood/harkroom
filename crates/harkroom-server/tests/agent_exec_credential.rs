@@ -81,12 +81,12 @@ async fn allow(pool: &PgPool, agent: &str, credential: &str, default: bool) {
     run(
         pool,
         if default {
-            "insert into agent_exec_credential(agent_id, credential_id, is_default, added_by) \
-             select $1::uuid, c.id, true, (select o.owner_account_id from operator o where o.id = c.operator_id) \
+            "insert into agent_exec_credential(agent_id, credential_id, is_default, added_by, devices_open) \
+             select $1::uuid, c.id, true, (select o.owner_account_id from operator o where o.id = c.operator_id), true \
                from exec_credential c where c.id = $2::uuid"
         } else {
-            "insert into agent_exec_credential(agent_id, credential_id, added_by) \
-             select $1::uuid, c.id, (select o.owner_account_id from operator o where o.id = c.operator_id) \
+            "insert into agent_exec_credential(agent_id, credential_id, added_by, devices_open) \
+             select $1::uuid, c.id, (select o.owner_account_id from operator o where o.id = c.operator_id), true \
                from exec_credential c where c.id = $2::uuid"
         },
         &[agent, credential],

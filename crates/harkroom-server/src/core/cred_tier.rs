@@ -422,16 +422,20 @@ pub fn event(
     }
 }
 
-/// 두 판이 같이 쓰는 몸통 — `a`(하네스 후보: harness·h_here·h_ops·h_agent)와 `live` 를 앞에서 정한다.
+/// 두 판이 같이 쓰는 몸통 — `a`(하네스 후보: harness·h_here·h_ops·h_run)와 `live` 를 앞에서 정한다.
 /// 「어디서든」(`anywhere`)은 (h, c) **짝**으로 본다(security X5b 막음 1) — 그 자격을 실제로 쓰는 기기에 h 가 깔렸나:
 /// - `h_ops`: h 가 깔린 살아 있는 기기 id 들. `null` 이면 가리지 않음(첫 하네스·집합 판이 아님).
-/// - `h_agent`: 그 에이전트를 **잡을 수 있는** 살아 있는 기기 중 h 가 깔린 곳이 있나 — 잡기 `work_claim::entitled!` 와 같은 조건:
+/// - `h_run`: 그 에이전트를 **잡을 수 있는** 살아 있는 기기 중 h 가 깔린 것들(`null` 이면 가리지 않음) — 잡기 `work_claim::entitled!` 와 같은 조건:
 ///   허용 줄이 있고, personal 이면 주인 기기, 여러 기기 잡기가 꺼져 있으면 그 기기가 배정이어야 한다
 ///   (켜지면 [`super::work_claim::multi_sql`] 로 `ASSIGNED_HERE` 한 조각만 빠진다 — [`load_with_devices`]).
 ///   배정 ∪ 허용 표로 넓게 보면 「허용 표에만 있는 기기에 h」가 anywhere=참을 만들어, 아무도 못 잡는데 다음 단계로 안 넘긴다.
 ///
 /// 기기 로그인 줄은 `c.operator_id`, 풀 줄은 있음 줄의 `p.operator_id`, 기기를 적은 키 부여는 `sg.operator_id` 가 `h_ops` 안에
-/// 있어야 한다. 키(기기 안 적은 부여)·기기 없는 로컬은 `h_agent`.
+/// 있어야 한다. 키(기기 안 적은 부여)·기기 없는 로컬은 `h_run` 에 기기가 하나라도 있어야 한다.
+///
+/// 키 줄은 사람이 고른 기기(`kd.ids`, `exec_key_devices` — migration 326)로 한 번 더 좁힌다: `here` 는 이 턴의 기기가, `anywhere` 는
+/// 살아 있고 이 에이전트를 잡을 수 있는 기기 하나가 그 안에 있어야 한다. 고른 기기가 다 꺼지면 그 단계는 「쓸 줄 없음」이라 다음
+/// 단계로 넘긴다. `kd.ids` 가 `null` 이면 아직 안 고른 옛 줄이거나 스위치(`$5`)가 꺼져 있다(전처럼).
 ///
 /// 한도 표지(L1, [`super::exec_line_status::limit_hits`]): 키는 어느 기기 표지든 걸린다. 기기 없는 로컬(공유 줄)은
 /// **이 턴의 기기(`$3`) 표지만** 걸린다(H12-A) — 그 줄은 기기마다 다른 로그인이라 한 기기의 한도로 다른 기기·에이전트의
@@ -451,6 +455,7 @@ macro_rules! tier_body {
                      where sg.secret_id = l.secret_id and sg.agent_id = $1::uuid and sg.suspended_at is null \
                        and (sg.operator_id is null or sg.operator_id = $3::uuid) \
                        and (sg.channel_id is null or sg.channel_id = $4::uuid)) and a.h_here \
+                     and coalesce($3::uuid = any (kd.ids), true) \
                    when c.kind = 'local' and c.operator_id is null then a.h_here \
                    when c.kind = 'local' then c.operator_id = $3::uuid and a.h_here \
                      and exists (select 1 from live o where o.id = c.operator_id and o.owner_account_id = c.owner_account_id) \
@@ -463,12 +468,15 @@ macro_rules! tier_body {
               case when c.kind = 'key' then exists (select 1 from secret_grant sg \
                        where sg.secret_id = l.secret_id and sg.agent_id = $1::uuid and sg.suspended_at is null \
                          and (sg.channel_id is null or sg.channel_id = $4::uuid) \
-                         and (case when sg.operator_id is null then a.h_agent \
-                              else exists (select 1 from live o where o.id = sg.operator_id) \
-                                and (a.h_ops is null or sg.operator_id = any (a.h_ops)) end)) \
+                         and (case when sg.operator_id is not null then exists (select 1 from live o where o.id = sg.operator_id) \
+                                and (a.h_ops is null or sg.operator_id = any (a.h_ops)) \
+                                and coalesce(sg.operator_id = any (kd.ids), true) \
+                              when kd.ids is null then (a.h_run is null or cardinality(a.h_run) > 0) \
+                              else exists (select 1 from live o where o.id = any (kd.ids) \
+                                and (a.h_run is null or o.id = any (a.h_run))) end)) \
                      and not exists (select 1 from exec_credential_limit lm \
                        where lm.credential_id = c.id and lm.until > now()) \
-                   when c.kind = 'local' and c.operator_id is null then a.h_agent and not exists (select 1 from exec_credential_limit lm \
+                   when c.kind = 'local' and c.operator_id is null then (a.h_run is null or cardinality(a.h_run) > 0) and not exists (select 1 from exec_credential_limit lm \
                        where lm.credential_id = c.id and lm.until > now() \
                          and (lm.operator_id is null or lm.operator_id = $3::uuid)) \
                    when c.kind = 'local' then exists (select 1 from live o \
@@ -503,6 +511,7 @@ macro_rules! tier_body {
          from agent_exec_credential x \
          join exec_credential c on c.id = x.credential_id ", $join, " \
          left join exec_key_link l on l.id = c.key_link_id \
+         left join lateral (select exec_key_devices(x.agent_id, c.id) as ids where c.kind = 'key' and $5::boolean) kd on true \
         where x.agent_id = $1::uuid \
         order by x.tier, x.position, x.is_default desc, x.added_at, x.credential_id \
         limit 256")
@@ -517,7 +526,7 @@ pub const TIER_SQL: &str = concat!(
           where o.revoked_at is null and o.last_seen_at > now() - make_interval(secs => 120) \
        ), a as ( \
          select coalesce((select g.harness from agent_config g where g.account_id = $1::uuid), 'claude-code') as harness, \
-                true as h_here, null::uuid[] as h_ops, true as h_agent, true as in_set, null::text as last_harness \
+                true as h_here, null::uuid[] as h_ops, null::uuid[] as h_run, true as in_set, null::text as last_harness \
        ) ",
     tier_body!("cross join a")
 );
@@ -529,7 +538,7 @@ pub const TIER_SQL: &str = concat!(
 ///   (`harness_ok` 거짓) — 247 옮기기가 기본 하네스 밖으로 채운 옛 키 줄이 배포만으로 열리지 않는다(security #3).
 /// - D9: 기기의 「그 하네스 있음」은 **모든 하네스**를 hello 의 `harnesses[h].installed` 로 본다(X5b 의 자리 1 면제 없앰).
 ///   하네스 보고가 아예 없는 옛 기기는 기본 하네스만 있다고 본다.
-/// - `T*` 재료(`anywhere`)는 (h, c) 짝으로 본다 — `h_ops`(h 가 깔린 살아 있는 기기)·`h_agent`(그 에이전트를 잡을 수 있는
+/// - `T*` 재료(`anywhere`)는 (h, c) 짝으로 본다 — `h_ops`(h 가 깔린 살아 있는 기기)·`h_run`(그 에이전트를 잡을 수 있는
 ///   기기에 h, [`tier_body!`] 머리말).
 /// - D8′: `last_harness` = 그 (에이전트, 스레드)의 가장 최근 임대 하네스 — [`pick_in`] 이 `T*` 안 점수 차가
 ///   [`STICKY_SCORE`] 안이면 그 하네스 줄을 먼저 본다.
@@ -554,12 +563,12 @@ pub const TIER_SQL_MULTI: &str = concat!(
                    and (i.hs -> lh.harness ->> 'installed' = 'true' or (i.hs is null and lh.harness = d.harness))) as h_here, \
                 array(select i.id from inst i \
                    where i.hs -> lh.harness ->> 'installed' = 'true' or (i.hs is null and lh.harness = d.harness)) as h_ops, \
-                exists (select 1 from inst i \
+                array(select i.id from inst i \
                      join agent_operator_allow al on al.agent_id = $1::uuid and al.operator_id = i.id \
                    where (i.hs -> lh.harness ->> 'installed' = 'true' or (i.hs is null and lh.harness = d.harness)) \
                      and exists (select 1 from agent_assignment aa where aa.agent_id = al.agent_id and aa.operator_id = al.operator_id) \
                      and not exists (select 1 from agent_config g where g.account_id = $1::uuid \
-                       and g.credential_scope = 'personal' and g.owner_account_id is distinct from i.owner_account_id)) as h_agent, \
+                       and g.credential_scope = 'personal' and g.owner_account_id is distinct from i.owner_account_id)) as h_run, \
                 (exists (select 1 from agent_harness ah where ah.agent_id = $1::uuid and ah.harness = lh.harness) \
                    or (not d.has_set and lh.harness = d.harness)) as in_set, \
                 d.last_harness \
@@ -608,9 +617,9 @@ pub async fn load_with(
     .await
 }
 
-/// [`load_with`] — 여러 기기 잡기(`multi_device`, X4a-2)를 부르는 쪽이 정한다(시험용). 켜져 있으면 집합 판의 `h_agent` 가
+/// [`load_with`] — 여러 기기 잡기(`multi_device`, X4a-2)를 부르는 쪽이 정한다(시험용). 켜져 있으면 집합 판의 `h_run` 가
 /// 잡기 문장처럼 「이 기기가 배정」 조각([`super::work_claim::ASSIGNED_HERE`])을 뺀 판을 쓴다. 단일 판(`multi` 거짓)은
-/// `h_agent` 가 늘 참이라 바뀌지 않는다.
+/// `h_run` 이 늘 `null` 이라 바뀌지 않는다.
 pub async fn load_with_devices(
     conn: &mut sqlx::PgConnection,
     agent_id: &str,
@@ -654,6 +663,7 @@ async fn load_rows(
         .bind(thread_root_id)
         .bind(operator_id)
         .bind(lease_channel)
+        .bind(super::exec_line_device::enforced())
         .fetch_all(&mut *conn)
         .await?;
     let Some(first) = rows.first() else {
@@ -681,6 +691,8 @@ async fn load_rows(
                 secret_id: r.try_get(9)?,
                 key_model: r.try_get("key_model")?,
                 key_env: r.try_get("key_env")?,
+                // 이 기기에서 쓰나는 `here` 가, 고른 기기가 살아 있나는 `anywhere` 가 본다.
+                key_device: true,
                 channel: r.try_get(10)?,
             },
             tier: r.try_get("tier")?,
@@ -1377,6 +1389,7 @@ mod tests {
                 base_url: None,
                 secret_id: None,
                 key_model: None,
+                key_device: true,
                 key_env: None,
                 channel: None,
             },
@@ -1829,7 +1842,7 @@ mod tests {
     fn local_limit_is_read_per_device_so_a_shared_local_line_only_blocks_the_marked_device() {
         // H12-A — 기기 없는 로컬 줄의 표지는 이 턴의 기기(`$3`) 것만 본다: `limited`·`anywhere` 둘 다.
         assert!(TIER_SQL.contains(
-            "when c.kind = 'local' and c.operator_id is null then a.h_agent and not exists (select 1 from exec_credential_limit lm \
+            "when c.kind = 'local' and c.operator_id is null then (a.h_run is null or cardinality(a.h_run) > 0) and not exists (select 1 from exec_credential_limit lm \
                        where lm.credential_id = c.id and lm.until > now() \
                          and (lm.operator_id is null or lm.operator_id = $3::uuid))"
         ));
@@ -1909,7 +1922,7 @@ mod tests {
         assert!(!TIER_SQL_MULTI.contains("position from agent_harness"));
         // D8′ — 지난 하네스.
         assert!(TIER_SQL_MULTI.contains("as last_harness"));
-        // h_agent 는 잡기 entitled! 와 같다 — 허용 줄 필수 · 「이 기기가 배정」 조각은 h_agent 에 한 번만(여러 기기 판은 그것만 뺀다).
+        // h_run 는 잡기 entitled! 와 같다 — 허용 줄 필수 · 「이 기기가 배정」 조각은 h_run 에 한 번만(여러 기기 판은 그것만 뺀다).
         use super::super::work_claim::{ASSIGNED_HERE, multi_text};
         assert_eq!(TIER_SQL_MULTI.matches(ASSIGNED_HERE).count(), 1);
         assert!(TIER_SQL_MULTI.contains("join agent_operator_allow al on al.agent_id = $1::uuid"));

@@ -557,6 +557,8 @@ pub async fn add_judged_harness(
                 Err(_) => return Ok(Err(Refusal::LineRefused)),
                 Ok(a) => added = a,
             }
+            // 이 기기에서 쓰려고 함께 넣는 줄이다 — 키 줄이면 쓸 기기에도 더한다.
+            super::exec_line_device::add_in(&mut tx, by, agent, cred, operator).await?;
         }
         // 배정된 기기 자신은 줄을 묻지 않는다(이미 도는 기기다).
         if c.base.as_deref() != Some(operator) {
@@ -1038,6 +1040,7 @@ mod tests {
             installed: None,
         };
         let line = |kind: &str, op: Option<&str>, owner_added: bool| LineRow {
+            key_devices: None,
             id: format!("l-{kind}"),
             kind: kind.into(),
             position: 0,

@@ -171,7 +171,7 @@ async fn round_lease_alone_opens_channel_bound_grant_on_exec_path() {
         .await;
         run(
             &pool,
-            "insert into agent_exec_credential(agent_id, credential_id, is_default, added_by) values ($1::uuid, $2::uuid, true, $3::uuid)",
+            "insert into agent_exec_credential(agent_id, credential_id, is_default, added_by, devices_open) values ($1::uuid, $2::uuid, true, $3::uuid, true)",
             &[a, &key, &owner],
         )
         .await;

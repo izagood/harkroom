@@ -4,6 +4,7 @@
 
 OPERATOR_GRANTS=(
   'insert, update on operator'
+  'select, insert on agent_exec_credential_device'
   'insert, delete on operator_upgrade'
   'usage on sequence operator_upgrade_id_seq'
   'insert, update on operator_gh_report'
@@ -539,6 +540,7 @@ TESTS=(
   exec_key_remove
   exec_key_replace
   exec_key_guard
+  exec_key_devices
   mcp_login_store
   mcp_login_flow
   mcp_login_hand

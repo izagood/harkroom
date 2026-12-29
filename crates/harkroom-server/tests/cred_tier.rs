@@ -95,8 +95,8 @@ async fn allow(
     .await;
     run(
         pool,
-        "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by) \
-         values ($1::uuid, $2::uuid, $3::int = 0, $3::int, $4::smallint, $5::uuid)",
+        "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by, devices_open) \
+         values ($1::uuid, $2::uuid, $3::int = 0, $3::int, $4::smallint, $5::uuid, true)",
         &[agent, credential, position, tier, added_by],
     )
     .await;

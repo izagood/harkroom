@@ -140,6 +140,7 @@ pub const STATUS_SQL: &str = "select json_build_object(\
           'operatorLive', coalesce((select w.revoked_at is null from operator w where w.id = c.operator_id), false), \
           'ownerAdded', exists (select 1 from operator w where w.id = c.operator_id and w.owner_account_id = a.added_by), \
           'poolHarness', c.pool_harness, 'poolName', c.pool_name, \
+          'keyDevices', case when c.kind = 'key' then to_json(exec_key_devices(a.agent_id, c.id)) end, \
           'baseUrl', l.base_url, 'secretId', l.secret_id, \
           'secretOwner', (select x.owner_account_id from secret x where x.id = l.secret_id), \
           'secretExpired', coalesce((select x.expires_at <= now() from secret x where x.id = l.secret_id), false), \
@@ -210,6 +211,9 @@ pub struct LineRow {
     #[serde(default)]
     pub grants: Vec<GrantRow>,
     pub human_pins: i64,
+    /// 키 줄을 쓸 기기로 고른 것(`exec_key_devices`). `None` = 아직 안 고른 옛 줄 — 고를 때까지 전처럼 돈다.
+    #[serde(default)]
+    pub key_devices: Option<Vec<String>>,
     /// 있음 판([`presence_sql`])만 — 줄의 주인(`exec_credential.owner_account_id`).
     #[serde(default)]
     pub cred_owner: Option<String>,
@@ -279,6 +283,8 @@ pub enum Why {
     GrantSuspended,
     /// 키 줄 — 부여는 살아 있으나 이 기기에서는 열리지 않는다(기기 판정).
     DeviceNotAllowed,
+    /// 키 줄 — 그 키를 쓸 기기로 고르지 않았다.
+    KeyDeviceOff,
     /// 풀 줄(있음 판) — 그 기기가 그 풀이 있다고 보고하지 않았다.
     NoPool,
     /// 풀 줄(있음 판) — 그 기기에 풀은 있으나 쓸 수 있는 계정이 0 이다(로그아웃).
@@ -303,6 +309,7 @@ impl Why {
             Why::GrantOtherDevice => "grant_other_device",
             Why::GrantSuspended => "grant_suspended",
             Why::DeviceNotAllowed => "device_not_allowed",
+            Why::KeyDeviceOff => "key_device_off",
             Why::NoPool => "no_pool",
             Why::LoggedOut => "logged_out",
         }
@@ -481,6 +488,12 @@ pub fn usable_on(
             if !url_ok || line.secret_id.is_none() {
                 return Err(Why::NoKey);
             }
+            if super::exec_line_device::enforced()
+                && let Some(ids) = &line.key_devices
+                && !ids.contains(&d.id)
+            {
+                return Err(Why::KeyDeviceOff);
+            }
             // 값 꺼내기 사슬과 같은 순서: 만료 → 주인 비활성 → 부여 → 기기 → 지금 판.
             if line.secret_expired {
                 return Err(Why::SecretExpired);
@@ -550,7 +563,7 @@ fn pool_content_ok(line: &LineRow, want: &str) -> Result<(), Why> {
 pub fn state_of(r: Result<(), Why>) -> &'static str {
     match r {
         Ok(()) => "present",
-        Err(Why::NoPool | Why::OtherDevice) => "absent",
+        Err(Why::NoPool | Why::OtherDevice | Why::KeyDeviceOff) => "absent",
         Err(Why::LoggedOut) => "loggedOut",
         Err(_) => "error",
     }
@@ -639,6 +652,10 @@ pub fn answer(m: &Material, device_gate: bool) -> Value {
             });
             if let Some((scope, reason)) = grant_scope(l) {
                 v["grant"] = json!({ "scope": scope, "suspendReason": reason });
+                // 고른 기기. `null` 이면 「기기를 골라 주세요」다 — 「모든 기기」로 읽지 않는다.
+                v["keyDevices"] = json!(l.key_devices);
+                // 거짓이면 아직 막지 않는다 — 화면은 「고른 기기에서만 씀」이라고 쓰지 않는다.
+                v["keyDevicesEnforced"] = json!(super::exec_line_device::enforced());
             }
             v
         })
@@ -843,6 +860,7 @@ mod tests {
             has_value: false,
             grants: vec![],
             human_pins: 0,
+            key_devices: None,
             cred_owner: None,
             cred_owner_added: false,
             presence: None,

@@ -1071,6 +1071,52 @@ pub async fn give_route(
     }
 }
 
+/// `PUT /exec/keys/{credentialId}/agents/{agentId}/devices` — `{ operatorIds }` → 200 `{ agentId, operatorIds }`. 그 에이전트가 이 키를
+/// 쓸 기기를 통째로 바꾼다. 키 값·부여는 건드리지 않는다. 권한이 없는 서버는 404.
+pub async fn devices_route(
+    State(st): St,
+    RequireAccount(me, auth): RequireAccount,
+    Path((credential_id, agent_id)): Path<(String, String)>,
+    parts: Parts,
+    raw: Bytes,
+) -> Response {
+    use super::exec_line_device as ld;
+    if !ld::set_on() {
+        return crate::directory::json_err(StatusCode::NOT_FOUND, "not_found", "not found");
+    }
+    if !may_enter(&me, &auth) {
+        return fail(ComboError::Forbidden.into());
+    }
+    let out = async {
+        uuid(&credential_id, "credentialId")?;
+        uuid(&agent_id, "agentId")?;
+        let devices = ld::devices_of(&super::exec_combo_routes::body_json(&raw)?)?;
+        ld::set(
+            &st.write,
+            actor(&me, &auth)?,
+            &agent_id,
+            &credential_id,
+            &devices,
+        )
+        .await
+    }
+    .await;
+    match out {
+        Ok(c) => {
+            if !c.added.is_empty() || !c.removed.is_empty() {
+                let detail = json!({ "credentialId": credential_id, "added": c.added, "removed": c.removed });
+                let action = "exec.credential.devices_changed";
+                audit(&st, &parts, &me, action, &agent_id, detail).await;
+            }
+            super::exec_combo_routes::json_ok(
+                StatusCode::OK,
+                json!({ "agentId": agent_id, "operatorIds": c.devices }),
+            )
+        }
+        Err(e) => fail(e.into()),
+    }
+}
+
 /// `PUT /exec/keys/{credentialId}/value` — `{ value }` → 200 `{ id }`.
 pub async fn replace_route(
     State(st): St,
@@ -1138,6 +1184,10 @@ pub fn routes(
         .post("/exec/keys", enter_route)
         .get("/exec/keys/impact", impact_route)
         .put("/exec/keys/{credentialId}/agents/{agentId}", give_route)
+        .put(
+            "/exec/keys/{credentialId}/agents/{agentId}/devices",
+            devices_route,
+        )
         .put("/exec/keys/{credentialId}/value", replace_route)
         .delete("/exec/keys/{credentialId}", delete_route)
         .map(|r| {
