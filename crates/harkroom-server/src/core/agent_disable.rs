@@ -191,6 +191,17 @@ pub(super) fn spawn_push_lines(pool: &PgPool, agents: Vec<String>, only: Option<
 /// 풀 목록 읽기와 보내기, 빠진 기기 다시 거두기([`withdraw_from_removed`])를 한 번에 하나씩 — 잇단 두 변경에서 먼저 읽은 옛 목록이 새 목록보다 늦게 나가지 않게.
 static PUSH_ORDER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// 정의 하나를 그 기기의 풀 목록(`linePools`)을 달아 보낸다. 정의를 보내는 길은 모두 이것을 부른다 — 읽기와 보내기가 [`PUSH_ORDER`]
+/// 안에서 한 번에 되어, 기기에 마지막으로 닿는 것이 가장 새 목록이다. 못 보냈으면 `false`.
+pub(super) async fn send_definition(hub: &OperatorHub, agent: &str, op: &str, def: Value) -> bool {
+    let _order = PUSH_ORDER.lock().await;
+    let def = with_line_pools(def, agent, op).await;
+    hub.send(
+        op,
+        &json!({ "type": "assign", "agentId": agent, "definition": def }),
+    )
+}
+
 async fn push_targets(
     pool: &PgPool,
     hub: &OperatorHub,
@@ -207,15 +218,9 @@ async fn push_targets(
     let Some(def) = def.and_then(|d| serde_json::from_str::<Value>(&d).ok()) else {
         return Ok(());
     };
-    let order = PUSH_ORDER.lock().await;
     for (op, extra) in targets {
-        let def = with_line_pools(mark_pool(def.clone(), *extra), agent, op).await;
-        hub.send(
-            op,
-            &json!({ "type": "assign", "agentId": agent, "definition": def }),
-        );
+        send_definition(hub, agent, op, mark_pool(def.clone(), *extra)).await;
     }
-    drop(order);
     let devices: Vec<String> = targets.iter().map(|(d, _)| (*d).clone()).collect();
     if !withdraw_if_off(pool, hub, agent, &devices).await {
         withdraw_from_removed(pool, hub, agent, &devices).await;
@@ -252,6 +257,30 @@ pub(super) async fn withdraw_from_removed(
             vec![]
         }
     }
+}
+
+/// 재접속 묶음의 끝 — 보낸 것(`sent`) 가운데 그 사이 이 기기에서 빠진 에이전트를 거두고, 남은 것으로 `assign.synced` 를 보낸다.
+/// [`withdraw_from_removed`] 와 같은 까닭으로 [`PUSH_ORDER`] 안에서 한다. 다시 읽지 못하면 둘 다 보내지 않는다(기기는 회수하지 않는다).
+pub(super) async fn finish_resync(
+    pool: &PgPool,
+    hub: &OperatorHub,
+    operator: &str,
+    mut sent: Vec<String>,
+) -> sqlx::Result<()> {
+    let _order = PUSH_ORDER.lock().await;
+    let now = super::gate_shadow::still_on(pool, operator, &sent).await?;
+    sent.retain(|a| {
+        let stays = now.contains(a);
+        if !stays {
+            hub.send(operator, &super::device_allow::withdraw_frame(a));
+        }
+        stays
+    });
+    hub.send(
+        operator,
+        &json!({ "type": "assign.synced", "agentIds": sent }),
+    );
+    Ok(())
 }
 
 /// 커밋과 그 뒷일을 한 일로 따로 띄워 기다린다 — 요청이 끊겨 이 기다림이 버려져도 시작한 일은 끝까지 간다. 일이 죽었으면 `None`.

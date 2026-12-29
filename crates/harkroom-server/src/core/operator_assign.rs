@@ -6,7 +6,7 @@
 //! - 종료 요청(`agent_config.stop_requested_at`)이 걸린 에이전트는 밀지 않는다 — 밀면 붙을 때마다 멈춘 러너가 살아난다.
 //! - 사용 중지된 에이전트(`account.disabled_at`)도 밀지 않고, 묶음마다 `unassign{drain:false}` 를 함께 보낸다 — 끌 때 붙어 있지
 //!   않던 기기에 러너가 남아 있으면 여기서 거둔다. 지운 에이전트도 같다(기기가 hello 에 알린 것으로 가린다).
-//! - 묶음 끝의 `assign.synced{agentIds}` 에는 실제로 보낸 것만 싣는다. 오퍼레이터는 이 목록에 없는 **채택한** 러너만 회수한다.
+//! - 묶음 끝의 `assign.synced{agentIds}` 에는 실제로 보냈고 아직 이 기기에서 도는 것만 싣는다. 오퍼레이터는 이 목록에 없는 **채택한** 러너만 회수한다.
 //!   조회가 실패하면 `assign.synced` 를 보내지 않는다 — 오퍼레이터는 회수하지 않는다(안 죽이는 쪽, TS 와 같음).
 //! - hello 를 놓친 경우: 프레임 구독(broadcast)이 밀려 `Lagged` 가 나면 어느 hello 가 빠졌는지 알 수 없다. 그래서 그때는 **지금
 //!   붙어 있는 오퍼레이터 전부**에 다시 민다. 재전송은 같은 목록을 다시 보내는 것이라 겹쳐도 해가 없다(assign 은 같은 정의로
@@ -133,12 +133,7 @@ async fn resync(core: Arc<OperatorCore>, operator_id: String) {
         let Ok(definition) = serde_json::from_str::<Value>(&definition) else {
             continue;
         };
-        let definition =
-            super::device_allow::with_line_pools(definition, &agent_id, &operator_id).await;
-        core.hub.send(
-            &operator_id,
-            &json!({ "type": "assign", "agentId": agent_id, "definition": definition }),
-        );
+        super::agent_disable::send_definition(&core.hub, &agent_id, &operator_id, definition).await;
         sent.push(agent_id);
     }
     // 정의를 보낸 **뒤에** 읽는다: 그 사이 꺼진 에이전트도 여기서 걸리고, 이보다 늦게 꺼지면 끄는 쪽의 신호가 뒤에 간다.
@@ -165,10 +160,14 @@ async fn resync(core: Arc<OperatorCore>, operator_id: String) {
             return;
         }
     }
-    core.hub.send(
-        &operator_id,
-        &json!({ "type": "assign.synced", "agentIds": sent }),
-    );
+    // 그 사이 이 기기에서 빠진 것도 거두고 묶음을 닫는다.
+    if super::agent_disable::finish_resync(&core.pool, &core.hub, &operator_id, sent)
+        .await
+        .is_err()
+    {
+        eprintln!("core: operator removed-agent resync failed");
+        return;
+    }
     // MO2a 그림자: 허용 표로 골랐다면 무엇을 더 보내고 덜 보냈을지 잰다(보낸 것은 그대로).
     super::gate_shadow::note_resync(&operator_id);
 }

@@ -9,7 +9,7 @@
 //! → `agent.restart` → 보내는 사이 꺼졌거나 기기가 빠졌으면 다시 거두기 → 하나도 못 보내면 409 `operator_offline` → 감사 → 202 `{ operatorId, operatorIds }`.
 use super::operator::OperatorCore;
 use super::operator_assign::DEFINITION_SQL;
-use crate::auth::Auth;
+use crate::auth::{Account, Auth};
 use crate::directory::{internal, json_err, json_ok};
 use crate::lists::is_zod_uuid;
 use crate::perm::{Target, TargetKind, require_cap};
@@ -110,6 +110,29 @@ pub async fn restart(
             );
         }
     };
+    // 정의 보내기부터 감사까지 한 일이다 — 요청이 끊겨도 보낸 것을 거두는 데까지 간다.
+    let ip = ip_of(&parts, &core.trust);
+    let job = send_and_record(core, agent_id, handle, me, ip, targets);
+    super::agent_disable::detached(job)
+        .await
+        .unwrap_or_else(|| {
+            json_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "internal error",
+            )
+        })
+}
+
+/// 고른 기기(`targets`: 허용 순서, 기기)에 정의와 `agent.restart` 를 보내고, 그 사이 꺼졌거나 빠졌으면 거두고, 감사를 남긴다.
+async fn send_and_record(
+    core: Arc<OperatorCore>,
+    agent_id: String,
+    handle: String,
+    me: Account,
+    ip: Option<String>,
+    targets: Vec<(usize, String)>,
+) -> Response {
     // 새 정의를 먼저 보낸다 — 오퍼레이터는 마지막으로 받은 정의로 다시 띄운다(TS 주석).
     let definition: Option<String> = db!(sqlx::query_scalar(DEFINITION_SQL)
         .bind(&agent_id)
@@ -121,11 +144,7 @@ pub async fn restart(
         let pushed = match &definition {
             Some(def) => {
                 let def = super::operator_assign::mark_pool(def.clone(), *i > 0);
-                let def = super::device_allow::with_line_pools(def, &agent_id, op).await;
-                core.hub.send(
-                    op,
-                    &json!({ "type": "assign", "agentId": agent_id, "definition": def }),
-                )
+                super::agent_disable::send_definition(&core.hub, &agent_id, op, def).await
             }
             None => true,
         };
@@ -172,7 +191,7 @@ pub async fn restart(
             actor_id: Some(&me.id),
             actor_handle: Some(&me.handle),
             target: Some(&agent_id),
-            ip: ip_of(&parts, &core.trust).as_deref(),
+            ip: ip.as_deref(),
             detail: json!({ "handle": handle, "operatorId": op, "operatorIds": sent_to }),
         },
     )
