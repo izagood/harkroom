@@ -5660,11 +5660,14 @@ async fn main() {
         }
         if let Some(st) = mcp_login {
             use harkroom_server::core::mcp_login_routes as m;
-            m::spawn_loop(st.ctx.clone());
-            let x = m::routes(st, auth.clone(), state.cors.clone());
-            core_routes.router = core_routes.router.merge(x.router);
-            core_routes.http.extend(x.http);
-            core_routes.sockets.extend(x.sockets);
+            m::spawn_loop(st.ctx.clone(), st.mode);
+            // 비우는 중에는 길을 붙이지 않는다.
+            if st.mode == m::Mode::On {
+                let x = m::routes(st, auth.clone(), state.cors.clone());
+                core_routes.router = core_routes.router.merge(x.router);
+                core_routes.http.extend(x.http);
+                core_routes.sockets.extend(x.sockets);
+            }
         }
         // K1 — 키 넣기 한 동작. 권한·키링이 다 있을 때만.
         if let Some(st) = exec_key_enter {

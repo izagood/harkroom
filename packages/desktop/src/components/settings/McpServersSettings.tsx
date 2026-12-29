@@ -18,6 +18,8 @@ import type { AgentView, McpServerRow, OperatorView } from '@harkroom/shared';
 import type { OperatorMcpEntry } from '@harkroom/shared/daemonProtocol';
 import { hasOperatorLocalSurface, listLocalMcpServers, removeLocalMcpServer } from '../../lib/operatorLocal';
 import { useMcpSignIn } from './McpLocalAuth';
+import { McpServerLogin, useMcpLogins } from './McpServerLogin';
+import { isServerLoginTool } from '../../lib/mcpServerLogin';
 import { Button } from './primitives';
 import { Tag } from './rows';
 import { McpServerDialog, clientIdTail, type McpDialogMode } from './McpServerDialog';
@@ -422,6 +424,18 @@ export function McpServersSection() {
   const owned = useOwnedOperators();
   const baseUrl = useActiveBaseUrl();
   const remotes: OperatorView[] = owned && localOperatorId !== 'unknown' ? owned.filter((o) => o.id !== localOperatorId) : [];
+  /** 서버가 맡는 로그인(slack·jira) — 이 서버가 하지 않으면 `view` 가 없고 화면은 기기 칸 그대로다. */
+  const logins = useMcpLogins();
+  // 이 기기의 옛 로그인은 화면이 열린 뒤에 지워진다(늦으면 그만둔 뒤에). 지웠다는 기록이나 쓰는 도구가 바뀌면 칸을 다시 읽는다.
+  const loginKey = logins.view ? JSON.stringify([logins.view.uses, logins.view.cleared.map((c) => [c.provider, c.operatorId, c.at])]) : null;
+  const seenKey = useRef<string | null>(null);
+  useEffect(() => {
+    if (seenKey.current !== null && loginKey !== null && seenKey.current !== loginKey) reloadLocal();
+    seenKey.current = loginKey;
+  }, [loginKey, reloadLocal]);
+  /** 내가 책임자인 것만 — 서버 로그인 토큰은 그 에이전트에만 간다. */
+  const mineOn = (name: string) =>
+    agents ? agents.filter((a) => a.ownerAccountId === me?.id && (a.mcpServers ?? []).includes(name)).map((a) => ({ id: a.id, name: a.displayName || a.handle })) : null;
   /** 이름을 켠 에이전트 전부(어느 operator 든) — 커뮤니티 삭제는 모든 operator 에서 이름이 빠진다. */
   const onAnywhere = (name: string): string[] | null =>
     agents ? agents.filter((a) => (a.mcpServers ?? []).includes(name)).map((a) => a.displayName || a.handle) : null;
@@ -482,6 +496,12 @@ export function McpServersSection() {
   };
 
   const registry = Array.isArray(rows) ? rows : [];
+  /** 앱에서만 로그인을 받을 수 있다. */
+  const loginView = hasOperatorLocalSurface() ? logins.view : null;
+  /** 서버 로그인을 쓰기로 한 도구. 아직 안 쓰는 slack·jira 는 기기 칸을 그대로 두고 「연결」 줄을 더한다. */
+  const byServer = (name: string) => isServerLoginTool(name) && loginView?.uses.includes(name) === true;
+  /** 기기 칸을 세우는 도구. */
+  const onDevices = registry.filter((row) => !byServer(row.name));
   const cellsOf = (row: McpServerRow): McpOperatorCell[] => [
     ...(local ? [{ key: 'local', label: t('mcpServers.cell.thisMac'), local: true, entry: localEntry(row.name), agents: onHere(row.name) }] : []),
     ...remotes.map((op) => ({ key: op.id, label: operatorDisplayName(op), local: false, op, entry: undefined, agents: onAt(op.id, row.name) })),
@@ -493,8 +513,8 @@ export function McpServersSection() {
   /** 원격 칸 안내는 원격 칸이 처음 나오는 줄에 한 번만(시안 D10). */
   const isSilent = (op: OperatorView, name: string) => ['unknown', 'offline'].includes(remoteMcpState(op, name).kind);
   /** 어느 도구의 상태도 모르는 기기 — 도구마다 되풀이하지 않고 목록 아래에 한 번만 적는다. */
-  const allSilent = registry.length > 0 ? remotes.filter((op) => registry.every((row) => isSilent(op, row.name))) : [];
-  const firstRemoteRow = registry.find((row) => remotes.some((op) => !isSilent(op, row.name)))?.name;
+  const allSilent = onDevices.length > 0 ? remotes.filter((op) => onDevices.every((row) => isSilent(op, row.name))) : [];
+  const firstRemoteRow = onDevices.find((row) => remotes.some((op) => !isSilent(op, row.name)))?.name;
   const canAdd = canEdit || (hasOperatorLocalSurface() && registry.length > 0);
 
   return (
@@ -506,20 +526,21 @@ export function McpServersSection() {
             <Button testId="mcp-server-add-open" onClick={() => { setError(null); setDialog({ kind: 'add' }); }}>{t('mcpServers.addOpen')}</Button>
           )}
         </div>
-        <p className="mb-2 break-keep text-meta text-fg-muted" data-testid="mcp-servers-description">{remotes.length > 0 ? t('mcpServers.descriptionOperators') : t('mcpServers.descriptionHere')}</p>
+        <p className="mb-2 break-keep text-meta text-fg-muted" data-testid="mcp-servers-description">{registry.some((r) => byServer(r.name)) ? t(onDevices.length > 0 ? 'mcpLogin.descriptionMixed' : 'mcpLogin.description') : remotes.length > 0 ? t('mcpServers.descriptionOperators') : t('mcpServers.descriptionHere')}</p>
         <div className="divide-y divide-border rounded-card border border-border bg-surface-raised">
           {rows === null && <p className="px-4 py-3 text-meta text-fg-muted">{t('mcpServers.loading')}</p>}
           {rows === 'error' && <p role="alert" className="px-4 py-3 text-meta text-danger">{t('mcpServers.listFailed')}</p>}
           {Array.isArray(rows) && rows.length === 0 && <p className="px-4 py-3 text-meta text-fg-subtle">{t('mcpServers.none')}</p>}
           {registry.map((row) => {
-            const all = cellsOf(row);
+            const tool = loginView && isServerLoginTool(row.name) ? row.name : null;
+            const all = byServer(row.name) ? [] : cellsOf(row);
             // 상태를 모르는 기기는 칸을 세우지 않는다. 링크로 찾아온 칸은 그대로 세운다.
             const hidden = all.filter((c) => c.op && !(flash === row.name && flashOp === c.key) && isSilent(c.op, row.name));
             const cells = all.filter((c) => !hidden.includes(c));
             const silent = hidden.filter((c) => !allSilent.includes(c.op!));
             // operator 칸으로 왔으면 칸만 칠한다 — 줄까지 칠하면 칸 강조가 줄 바탕에 묻힌다.
-            const rowLit = flash === row.name && !flashOp;
-            const collapsed = cells.length === 1 && cells[0]!.local;
+            const rowLit = flash === row.name && (!flashOp || byServer(row.name));
+            const collapsed = !tool && cells.length === 1 && cells[0]!.local;
             const headItems: MenuItem[] = canEdit
               ? [{ label: t('mcpServers.removeCommunity'), tone: 'danger', onSelect: () => { setError(null); setAlsoLocal(false); setConfirming(row); } }]
               : [];
@@ -529,10 +550,12 @@ export function McpServersSection() {
                 <div className="flex items-center justify-between gap-2">
                   <span className="min-w-0">
                     <span className="font-medium text-fg">{row.name}</span>{' '}
-                    <Tag>{t(`mcpServers.kind.${row.credentialKind}`)}</Tag>
+                    {!byServer(row.name) && <Tag>{t(`mcpServers.kind.${row.credentialKind}`)}</Tag>}
                   </span>
-                  {!collapsed && <MenuButton items={headItems} label={t('mcpServers.removeAction', { name: row.name })} testid={`mcp-server-menu-${row.name}`} />}
+                  {!collapsed && !tool && <MenuButton items={headItems} label={t('mcpServers.removeAction', { name: row.name })} testid={`mcp-server-menu-${row.name}`} />}
                 </div>
+                {tool && loginView && <McpServerLogin tool={tool} logins={logins} view={loginView} devices={owned}
+                  localOperatorId={localOperatorId === 'unknown' ? null : localOperatorId} agents={mineOn(tool)} headItems={headItems} onEnded={reloadLocal} />}
                 {(() => {
                 const drawCell = (cell: McpOperatorCell) => {
                   const body = !cell.local ? (
@@ -586,7 +609,7 @@ export function McpServersSection() {
               </div>
             );
           })}
-          {allSilent.length > 0 && <div className="px-4 py-3"><SilentDevices testId="mcp-silent" devices={allSilent} agentsOn={(op) => agents?.filter((a) => a.assignment?.operatorId === op.id && registry.some((r) => (a.mcpServers ?? []).includes(r.name))).length ?? 0} /></div>}
+          {allSilent.length > 0 && <div className="px-4 py-3"><SilentDevices testId="mcp-silent" devices={allSilent} agentsOn={(op) => agents?.filter((a) => a.assignment?.operatorId === op.id && onDevices.some((r) => (a.mcpServers ?? []).includes(r.name))).length ?? 0} /></div>}
         </div>
       </section>
 

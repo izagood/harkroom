@@ -528,6 +528,7 @@ TESTS=(
   exec_key_guard
   mcp_login_store
   mcp_login_flow
+  mcp_login_hand
   grant_keep
   grant_pause
   bg_round

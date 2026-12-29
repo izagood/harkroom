@@ -110,7 +110,7 @@ impl LoginBox {
             "select distinct split_part(v, '.', 2) from ( \
                select unnest(array[refresh_sealed, client_secret_sealed]) as v from mcp_login where ended_at is null \
                union all select sealed from mcp_login_token where expires_at > now() - interval '5 minutes' \
-               union all select sealed from mcp_login_revoke where state = 'wait') x where v is not null order by 1",
+               union all select unnest(array[sealed, client_secret_sealed]) from mcp_login_revoke where state = 'wait') x where v is not null order by 1",
         )
         .fetch_all(c)
         .await?;

@@ -187,6 +187,7 @@ pub mod mandate_lines_read;
 pub mod mandate_stamp;
 pub mod mcp;
 pub mod mcp_login_flow;
+pub mod mcp_login_hand;
 pub mod mcp_login_provider;
 pub mod mcp_login_refresh;
 pub mod mcp_login_revoke;

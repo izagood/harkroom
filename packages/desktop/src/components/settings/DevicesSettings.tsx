@@ -22,6 +22,7 @@ import { serviceName } from './serviceName';
 import { Button, SettingsPage } from './primitives';
 import { ChevronGlyph, ChoiceSeg, Mark, SettingBox, SettingRow, Tag } from './rows';
 import { navKey, type DevicesTab, type SectionId } from './sections';
+import { useMcpLogins } from './McpServerLogin';
 import { DeviceWaitNote } from './DeviceWaitNote';
 import { ThisDeviceRows } from './ThisDeviceRows';
 import { WorkspaceCleanupPanel, useCleanupWarnCount } from './WorkspaceCleanupSettings';
@@ -95,6 +96,7 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
 }) {
   const t = useT();
   const me = useActiveStore((s) => s.me);
+  const logins = useMcpLogins();
   // 앱 기동 때 오퍼레이터를 못 세웠거나 등록하지 못한 사유(`controller.ts::ensureOperatorAndRegister`).
   const startupIssue = useActiveStore((s) => s.operatorStartupIssue);
   const operatorsRevision = useActiveStore((s) => s.operatorsRevision);
@@ -248,6 +250,12 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
       : prev));
   };
 
+  /** 이 기기에 토큰을 줬을 수 있는 서버 로그인 — 토큰은 주인의 기기에만 간다. */
+  const loginTools = (op: OperatorView) => (op.ownerAccountId === me?.id ? (logins.view?.logins ?? []).map((l) => l.provider) : []);
+
+  /** 상태를 못 읽어 어느 도구인지 모른다 — 지우기는 막지 않고 다시 로그인할 수 있다고만 말한다. */
+  const loginsUnknown = (op: OperatorView) => op.ownerAccountId === me?.id && logins.stale && !logins.view;
+
   const hereId = local.kind === 'registered' ? local.operatorId : null;
   const here = list?.find((o) => o.id === hereId) ?? null;
   const others = list?.filter((o) => o.id !== here?.id) ?? [];
@@ -357,7 +365,14 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
       {removing && (
         <ConfirmDialog
           title={'op' in removing ? t('devices.remove.title', { name: operatorFullName(removing.op) }) : t('devices.lines.confirmTitle', { name: deviceLineLabel(removing.line, t) })}
-          detail={t('op' in removing ? 'devices.remove.body' : 'devices.lines.confirmBody')}
+          detail={!('op' in removing) ? t('devices.lines.confirmBody') : (
+            <span className="flex flex-col gap-2">
+              <span>{t('devices.remove.body')}</span>
+              {loginTools(removing.op).length > 0 && <span data-testid="device-remove-logins">{t('mcpLogin.deviceRemove', { tools: loginTools(removing.op).join(' · ') })}</span>}
+              {loginsUnknown(removing.op) && <span data-testid="device-remove-logins">{t('mcpLogin.deviceRemoveUnknown')}</span>}
+              {removing.op.ownerAccountId === me?.id && (logins.view || logins.stale) && <span data-testid="device-remove-own-logins">{t('mcpLogin.deviceRemoveOwn')}</span>}
+            </span>
+          )}
           detailKind="note"
           confirmLabel={t('devices.remove')}
           cancelLabel={t('devices.keep')}
