@@ -4419,6 +4419,8 @@ export const ko = {
   'apiError.session_required': '이 앱에 로그인한 사람만 할 수 있다.',
   'apiError.last_admin': '먼저 다른 사람을 관리자로 만들어라.',
   'apiError.owns_agents': '먼저 내가 가진 에이전트를 넘기거나 지워라.',
+  'apiError.failure_trigger_off': '이 서버는 되풀이된 실패를 세지 않는다.',
+  'apiError.watch_channel_hidden': '지켜볼 채널 가운데 볼 수 없는 채널이 있다.',
   'apiError.repo_link_admin_only': '채널에 연결된 저장소는 관리자만 바꿀 수 있다.',
   // 서버 시스템 줄의 번역(i18n P5 ②). 키는 shared SYSTEM_I18N_ARGS 와 같은 글자이고 자리표시자는 그 키의 인자 이름이다
   // (...Id 는 앱이 handle 로 바꿔 끼운다, lib/systemText.ts). 본문(한국어)은 옛 앱·푸시·검색이 그대로 읽는다.

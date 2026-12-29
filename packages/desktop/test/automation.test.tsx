@@ -430,6 +430,28 @@ describe('같은 실패가 되풀이될 때', () => {
     }
   });
 
+  it('제안 줄은 펼치지 않아도 지켜볼 채널 이름과 「세기만」을 보인다', async () => {
+    const proposal = { ...saved([C2, C1]), enabled: false, approvedAt: null, proposedBy: 'g1' };
+    show({ listAutomations: vi.fn(async () => [proposal]) });
+    const row = await screen.findByTestId('automation-proposals');
+    expect(row.textContent).toContain('같은 실패가 되풀이될 때');
+    expect(screen.queryByTestId('automation-details')).toBeNull();
+    expect(screen.getByTestId('automation-watched').textContent).toBe('지켜볼 채널#dev, #task지금은 세기만 하고 부르지 않는다.');
+  });
+
+  it('승인이 거절되면 까닭을 앱 언어로 적는다', async () => {
+    const proposal = { ...saved([C2]), enabled: false, approvedAt: null, proposedBy: 'g1' };
+    for (const [status, code, text] of [
+      [403, 'watch_channel_hidden', '지켜볼 채널 가운데 볼 수 없는 채널이 있다.'],
+      [409, 'failure_trigger_off', '이 서버는 되풀이된 실패를 세지 않는다.'],
+    ] as const) {
+      show({ listAutomations: vi.fn(async () => [proposal]), approveAutomation: vi.fn(async () => { throw new ApiError(status, code, 'raw english'); }) });
+      fireEvent.click(await screen.findByRole('button', { name: '승인' }));
+      expect((await screen.findByRole('alert')).textContent).toBe(text);
+      cleanup();
+    }
+  });
+
   it('부를 에이전트를 바꾸면 맨 앞 이름만 바뀐다', () => {
     expect(withLeadingHandle('@fixer 봐 줘 @alice', 'debug')).toBe('@debug 봐 줘 @alice');
     expect(withLeadingHandle('봐 줘', 'debug')).toBe('@debug 봐 줘');

@@ -509,7 +509,16 @@ export function AutomationsSettings({ onOpenMessage }: {
 
   const bodyText = (a: AutomationView) => <pre className="whitespace-pre-wrap break-words rounded-row bg-surface-sunken p-2.5 text-body text-fg">{a.body}</pre>;
 
-  /** 제안 한 줄. 승인은 **한 번 누름**이고 본문은 승인 전에 펼쳐 볼 수 있다. 돌리기·고치기는 승인한 뒤의 일이다. */
+  /** 지켜볼 채널의 이름. 「세기만」은 켜져 있거나 이제 켤지 정하는 줄(제안)에만 적는다. */
+  const watched = (a: AutomationView) => (a.trigger.kind !== 'failure' ? null : (
+    <div data-testid="automation-watched">
+      <div className={heading}>{t('automations.form.watch')}</div>
+      <p className="text-body text-fg [overflow-wrap:anywhere]">{a.trigger.channelIds.map(watchLabel).join(', ')}</p>
+      {failureOn && (a.enabled || !a.approvedAt) && !failureCalls && <p data-testid="automation-count-only" className="break-keep text-meta font-semibold text-fg">{t('automations.form.failureCountOnly')}</p>}
+    </div>
+  ));
+
+  /** 제안 한 줄. 승인은 **한 번 누름**이고 본문은 승인 전에 펼쳐 볼 수 있다. 지켜볼 채널은 펼치지 않아도 보인다 — 수만 보고 승인하지 않게. 돌리기·고치기는 승인한 뒤의 일이다. */
   const proposalRow = (a: AutomationView) => {
     const open = expanded.has(a.id);
     const who = accounts[a.proposedBy ?? '']?.handle;
@@ -536,6 +545,7 @@ export function AutomationsSettings({ onOpenMessage }: {
             </Button>
           </div>
         </div>
+        {watched(a)}
         {deleteConfirm(a)}
         {rowError(a)}
         {open && <div data-testid="automation-details">{bodyText(a)}</div>}
@@ -594,13 +604,7 @@ export function AutomationsSettings({ onOpenMessage }: {
         {runResult(a)}
         {open && (
           <div id={`automation-details-${a.id}`} data-testid="automation-details" className="space-y-3 pl-8">
-            {a.trigger.kind === 'failure' && (
-              <div data-testid="automation-watched">
-                <div className={heading}>{t('automations.form.watch')}</div>
-                <p className="text-body text-fg [overflow-wrap:anywhere]">{a.trigger.channelIds.map(watchLabel).join(', ')}</p>
-                {failureOn && a.enabled && !failureCalls && <p data-testid="automation-count-only" className="break-keep text-meta font-semibold text-fg">{t('automations.form.failureCountOnly')}</p>}
-              </div>
-            )}
+            {watched(a)}
             <div><div className={heading}>{t('automations.form.body')}</div>{bodyText(a)}</div>
             {ingress(a)}
             {history(a)}
