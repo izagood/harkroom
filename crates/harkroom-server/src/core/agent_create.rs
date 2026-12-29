@@ -1084,11 +1084,17 @@ async fn save_definition(
     let Some((updated, _)) = agent_view(&mut *tx, id).await? else {
         return Ok(Err(not_found()));
     };
-    tx.commit().await?;
-    if mcp_changed {
-        // 켬·끔은 다시 시작 없이 기기에 닿는다. 커밋 바로 뒤라 요청이 끊겨도 나간다.
-        super::agent_disable::spawn_push_lines(write, vec![id.to_owned()], None);
-    }
+    // 커밋과 보내기는 한 일이다 — 커밋의 답을 기다리다 요청이 끊겨도, 저장됐으면 켬·끔이 다시 시작 없이 기기에 닿는다.
+    let (pool, agent) = (write.clone(), id.to_owned());
+    super::agent_disable::detached(async move {
+        tx.commit().await?;
+        if mcp_changed {
+            super::agent_disable::spawn_push_lines(&pool, vec![agent], None);
+        }
+        Ok(())
+    })
+    .await
+    .unwrap_or(Err(sqlx::Error::WorkerCrashed))?;
     let new_owner = after["ownerAccountId"].as_str();
     let cause = if fields.contains(&"ownerAccountId") {
         pause::Cause::Owner {
