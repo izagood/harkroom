@@ -22,6 +22,8 @@ use crate::link::{LinkClient, LinkRequest};
 pub const TURN_CAPS: [&str; 1] = ["objective"];
 pub const TURN_KEYS_PATH: &str = "/agent/turn-keys";
 pub const TURN_KEYS_END_PATH: &str = "/agent/turn-keys/end";
+/// 오퍼레이터 장부에 그 부름의 임대가 만료됐는지 묻는 길 — `turn_leases::STATE_PATH` 와 같은 글자다.
+pub const LEASE_STATE_PATH: &str = "/agent/turn-lease-state";
 pub const PROVIDER_LANE_MOUNT_PATH: &str = "/agent/provider-lane/mount";
 /// 서버가 맡은 MCP 로그인의 턴 토큰 — 오퍼레이터가 직접 답한다.
 pub const TURN_MCP_PATH: &str = "/agent/turn-mcp";
@@ -1000,6 +1002,14 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
     /// 이 턴에 쓸 서버 MCP 토큰을 묻는다(답에는 값이 아니라 경로만 있다). 못 받아도 턴은 뜬다.
     pub fn turn_mcp(&self, cause: &str) -> HttpReply {
         self.forward("POST", TURN_MCP_PATH, Some(&json!({ "cause": cause })))
+    }
+
+    /// 받아 둔 이 부름의 턴 임대가 만료됐나 — 늘린 만료 시각은 오퍼레이터 장부만 안다. 옛 오퍼레이터·끊김이면 거짓(지금 길 그대로).
+    pub fn lease_expired(&self, cause: &str) -> bool {
+        let r = self.forward("POST", LEASE_STATE_PATH, Some(&json!({ "cause": cause })));
+        r.status == 200
+            && serde_json::from_str::<Value>(&r.body)
+                .is_ok_and(|v| v.get("expired") == Some(&Value::Bool(true)))
     }
 
     /// 풀 한도 알림(R4) — 이 턴(`cause`)이 쓴 풀 `pool` 이 `until_ms`(epoch ms)까지 전부 한도임을 한 번 알린다. 다시 시도하지 않는다.
