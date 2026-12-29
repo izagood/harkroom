@@ -326,7 +326,7 @@ pub async fn uuid(pool: &PgPool) -> String {
 
 pub fn card(v: &Verdict) -> Option<CardWhy> {
     match v {
-        Verdict::Card(_, w) => Some(*w),
+        Verdict::Card(_, w) => w.first().copied(),
         _ => None,
     }
 }

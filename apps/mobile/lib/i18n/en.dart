@@ -2465,6 +2465,7 @@ class StringsEn implements Strings {
         'system.credRoute.tierDown': '{agentId}: runs on Tier {toTier} · “{to}” instead of Tier {fromTier} — every Tier {fromTier} line {why}',
         'system.credRoute.tierUp': '{agentId}: back on Tier {toTier} · “{to}”',
         'system.setting.changed': '{agentId} changed settings ({n}): {names}',
+        'system.setting.deleted': '{agentId} deleted an agent: {names}',
         'system.skill.proposed': 'Skill proposed: {slug} — waiting for approval.',
         'system.skill.proposedFlagged': 'Skill proposed: {slug} — waiting for approval.\n⚠️ It was flagged by the write check ({reason}). Check the body before approving.',
         'system.chatApproval.negated': '⚠️ Not approved: the message says no, wait or cancel, so nothing was decided.',
@@ -2787,6 +2788,9 @@ class StringsEn implements Strings {
   String settingAskTitle(String agent) => '$agent wants to change Harkroom settings';
 
   @override
+  String settingAskTitleDelete(String agent, String name) => '$agent wants to delete “$name”';
+
+  @override
   String settingAskCaption(String owner) => 'Changes settings · only $owner can decide';
 
   @override
@@ -2826,7 +2830,7 @@ class StringsEn implements Strings {
   String get settingAskWhyAdminAgent => 'It changes an admin agent';
 
   @override
-  String get settingAskWhyNotAsked => 'The person in charge didn\'t ask for this directly';
+  String get settingAskWhyNotAsked => 'You didn\'t ask for this directly';
 
   @override
   String get settingAskWhyOthersSpoke => 'Other people wrote in this thread';
@@ -2865,7 +2869,13 @@ class StringsEn implements Strings {
   String get settingAskUnknownChannel => 'a channel you can\'t see';
 
   @override
-  String settingAskSameLines(int count) => 'Unchanged lines left out: $count';
+  String settingAskSameLines(int count) => '$count unchanged';
+
+  @override
+  String settingAskDiffCount(int total, int added, int removed) => 'Lines: $total · added $added · removed $removed';
+
+  @override
+  String settingAskDiffNew(int added) => 'Lines added: $added';
 
   @override
   String get settingAskIrreversible => 'Deleting can\'t be undone. This goes away or stops with it:';
@@ -2880,7 +2890,7 @@ class StringsEn implements Strings {
   String get settingAskLossSecretGrants => 'Secret access';
 
   @override
-  String get settingAskLossReservations => 'Reservations';
+  String get settingAskLossReservations => 'Scheduled check-ins';
 
   @override
   String get settingAskLossAutomations => 'Automations that call this agent';
@@ -2896,6 +2906,9 @@ class StringsEn implements Strings {
 
   @override
   String get settingAskAutomationNote => 'The automations stay, but have no one to call. Automations that call a team are not counted.';
+
+  @override
+  String get settingAskDeleteNote => 'What it has written stays. To pause it instead, deny this and disable the agent in the desktop app settings.';
 
   @override
   String settingAskPauses(int count) => 'Approving pauses secret access until it is approved again: $count';
@@ -2919,6 +2932,9 @@ class StringsEn implements Strings {
   String settingAskSendFailed(String why) => 'Couldn\'t save · $why · you can press again';
 
   @override
+  String settingAskSendUnsure(String why) => 'Couldn\'t confirm it was saved · $why · you can press again';
+
+  @override
   String get settingAskFailOffline => 'you\'re offline';
 
   @override
@@ -2932,6 +2948,9 @@ class StringsEn implements Strings {
 
   @override
   String settingAskApproved(String who, String time) => 'Approved and changed · $who · $time';
+
+  @override
+  String settingAskApprovedDelete(String who, String time) => 'Approved and deleted · $who · $time';
 
   @override
   String settingAskDenied(String who, String time) => 'Denied · $who · $time · nothing was changed';

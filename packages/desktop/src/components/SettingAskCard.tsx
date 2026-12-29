@@ -61,6 +61,8 @@ export function SettingAskCard({ message, ask }: { message: MessageRow; ask: Set
   const accounts = useActiveStore((s) => s.accounts);
   const mine = useActiveStore((s) => s.me?.id === ask.ownerId && s.me?.kind === 'human');
   const [gone, setGone] = useState(false);
+  // 지우는 카드면 지울 에이전트의 이름. 정하는 사람의 화면만 안다.
+  const [deletes, setDeletes] = useState<string | null>(null);
   const decides = mine && !gone;
   const pending = ask.status === 'pending';
   const agent = nameOf(accounts, ask.agentId, t);
@@ -68,37 +70,63 @@ export function SettingAskCard({ message, ask }: { message: MessageRow; ask: Set
   return (
     <CardFrame origin="server_grant" grantCaption={t('settingAsk.caption', { owner })}>
       <section data-testid="setting-ask-card" data-status={ask.status} data-decides={decides}>
-        <h4 className="text-body font-semibold text-fg [overflow-wrap:anywhere]">{t('settingAsk.title', { agent })}</h4>
+        <h4 className="text-body font-semibold text-fg [overflow-wrap:anywhere]">{decides && deletes !== null ? t('settingAsk.titleDelete', { agent, name: deletes }) : t('settingAsk.title', { agent })}</h4>
         {decides
-          ? <DeciderPart message={message} pending={pending} onGone={() => setGone(true)} />
+          ? <DeciderPart message={message} pending={pending} onGone={() => setGone(true)} onDeletes={setDeletes} />
           : pending && (
             <p role={gone ? 'status' : undefined} data-testid="setting-ask-waiting" className="mt-1.5 text-meta text-fg-muted">
               {gone ? t('settingAsk.changedHands') : t('settingAsk.waiting', { owner })}
             </p>
           )}
-        {!pending && <Result ask={ask} who={nameOf(accounts, ask.decidedBy, t)} />}
+        {!pending && <Result ask={ask} deleted={decides && deletes !== null} who={nameOf(accounts, ask.decidedBy, t)} />}
       </section>
     </CardFrame>
   );
 }
 
 const LONG = 160;
-type Line = { mark: '−' | '+' | ' '; text: string };
-/** 긴 글은 앞뒤로 같은 줄을 빼고 바뀐 줄만 보인다. 뺀 줄 수도 적는다. */
-export function changedLines(before: string, after: string): { lines: Line[]; same: number } {
+type Line = { mark: '−' | '+'; text: string } | { same: number };
+/** 이보다 큰 비교는 하지 않고 사이를 통째로 지움·더함으로 적는다. */
+const MAX_CELLS = 1_000_000;
+/** 줄 단위로 견줘 바뀐 줄만 낸다. 안 바뀐 줄은 이어진 만큼 수로 접는다. */
+export function changedLines(before: string, after: string): { lines: Line[]; total: number; added: number; removed: number } {
   const a = before === '' ? [] : before.split('\n');
   const b = after === '' ? [] : after.split('\n');
   let head = 0;
   while (head < a.length && head < b.length && a[head] === b[head]) head++;
   let tail = 0;
   while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
-  return {
-    lines: [
-      ...a.slice(head, a.length - tail).map((text): Line => ({ mark: '−', text })),
-      ...b.slice(head, b.length - tail).map((text): Line => ({ mark: '+', text })),
-    ],
-    same: head + tail,
+  const x = a.slice(head, a.length - tail);
+  const y = b.slice(head, b.length - tail);
+  const w = y.length + 1;
+  const small = x.length * y.length <= MAX_CELLS;
+  // left[i * w + j]: x[i..] 와 y[j..] 에 차례대로 함께 있는 줄 수.
+  const left = new Uint32Array(small ? (x.length + 1) * w : 0);
+  if (small) {
+    for (let i = x.length - 1; i >= 0; i--) {
+      for (let j = y.length - 1; j >= 0; j--) {
+        left[i * w + j] = x[i] === y[j] ? left[(i + 1) * w + j + 1]! + 1 : Math.max(left[(i + 1) * w + j]!, left[i * w + j + 1]!);
+      }
+    }
+  }
+  const lines: Line[] = [];
+  const same = (n: number) => {
+    const last = lines.at(-1);
+    if (n === 0) return;
+    if (last && 'same' in last) last.same += n;
+    else lines.push({ same: n });
   };
+  same(head);
+  let i = 0;
+  let j = 0;
+  while (i < x.length || j < y.length) {
+    if (small && i < x.length && j < y.length && x[i] === y[j]) { same(1); i++; j++; }
+    else if (i < x.length && (!small || j >= y.length || left[(i + 1) * w + j]! >= left[i * w + j + 1]!)) lines.push({ mark: '−', text: x[i++]! });
+    else lines.push({ mark: '+', text: y[j++]! });
+  }
+  same(tail);
+  const count = (m: string) => lines.filter((l) => 'mark' in l && l.mark === m).length;
+  return { lines, total: a.length, added: count('+'), removed: count('−') };
 }
 
 function Value({ v, name }: { v: unknown; name: string }) {
@@ -118,14 +146,18 @@ function FieldRow({ name, change }: { name: string; change: SettingApprovalChang
   const long = [before, after].some((v) => typeof v === 'string' && (v.length > LONG || v.includes('\n')));
   let body: ReactNode;
   if (long || name === 'instructions') {
-    const { lines, same } = changedLines(typeof before === 'string' ? before : '', typeof after === 'string' ? after : '');
+    const { lines, total, added, removed } = changedLines(typeof before === 'string' ? before : '', typeof after === 'string' ? after : '');
     body = (
       <>
         {beforeWithheld && <p className="text-meta text-fg-muted">− {t('settingAsk.withheld')}</p>}
+        <p data-testid="setting-ask-diff-count" className="text-meta text-fg-muted">
+          {total > 0 ? t('settingAsk.diffCount', { total, added, removed }) : t('settingAsk.diffNew', { added })}
+        </p>
         <pre className="mt-0.5 max-h-60 overflow-y-auto whitespace-pre-wrap rounded border border-border bg-surface-sunken px-2 py-1 font-mono text-meta text-fg [overflow-wrap:anywhere]" tabIndex={0} aria-label={label}>
-          {lines.map((l, i) => <span key={i} className={`block ${l.mark === '−' ? 'text-fg-muted' : ''}`}>{l.mark} {l.text}</span>)}
+          {lines.map((l, i) => ('same' in l
+            ? <span key={i} className="block text-fg-muted">… {t('settingAsk.sameLines', { count: l.same })}</span>
+            : <span key={i} className={`block ${l.mark === '−' ? 'text-fg-muted' : ''}`}>{l.mark} {l.text}</span>))}
         </pre>
-        {same > 0 && <p className="text-meta text-fg-muted">{t('settingAsk.sameLines', { count: same })}</p>}
       </>
     );
   } else {
@@ -145,7 +177,7 @@ function FieldRow({ name, change }: { name: string; change: SettingApprovalChang
   );
 }
 
-function Losses({ losses }: { losses: NonNullable<SettingApprovalView['losses']> }) {
+function Losses({ losses, pending }: { losses: NonNullable<SettingApprovalView['losses']>; pending: boolean }) {
   const t = useT();
   const n = (v: number | null | undefined) => (typeof v === 'number' ? t('settingAsk.count', { count: v }) : t('settingAsk.unknown'));
   const auto = losses.automations;
@@ -162,11 +194,14 @@ function Losses({ losses }: { losses: NonNullable<SettingApprovalView['losses']>
         </dd>
       </dl>
       <p className="mt-1 text-meta text-fg-muted">{t('settingAsk.automationNote')}</p>
+      {pending && <p className="mt-1 text-meta text-fg-muted">{t('settingAsk.deleteNote')}</p>}
     </div>
   );
 }
 
-function DeciderPart({ message, pending, onGone }: { message: MessageRow; pending: boolean; onGone: () => void }) {
+function DeciderPart({ message, pending, onGone, onDeletes }: {
+  message: MessageRow; pending: boolean; onGone: () => void; onDeletes: (name: string | null) => void;
+}) {
   const t = useT();
   const [load, setLoad] = useState<Load>({ state: 'loading' });
   const [unlocked, setUnlocked] = useState<string | null>(null);
@@ -193,6 +228,8 @@ function DeciderPart({ message, pending, onGone }: { message: MessageRow; pendin
 
   const view = load.state === 'ready' ? load.view : null;
   const digest = view?.digest ?? null;
+  const deletes = view?.changes.find((c) => c.action === 'agent.deleted')?.name ?? null;
+  useEffect(() => onDeletes(deletes), [deletes, onDeletes]);
   useEffect(() => {
     if (!digest) return;
     const timer = setTimeout(() => setUnlocked(digest), UNLOCK_MS);
@@ -209,11 +246,12 @@ function DeciderPart({ message, pending, onGone }: { message: MessageRow; pendin
     if (err.code === 'settings_changed') { setNote(t('settingAsk.closed.changed')); return; }
     if (err.code === 'not_delegate') { setNote(t('settingAsk.closed.revoked')); return; }
     if (err.status === 403) { onGone(); return; }
-    setNote(t('settingAsk.sendFailed', { why: whyText(err.status, err.code, t) }));
+    // 답을 못 받았으면 서버는 끝까지 적용했을 수 있다.
+    const unsure = err.status === 0 || err.status >= 500;
+    setNote(t(unsure ? 'settingAsk.sendUnsure' : 'settingAsk.sendFailed', { why: whyText(err.status, err.code, t) }));
   };
 
   const canApprove = !busy && digest !== null && unlocked === digest;
-  const deletes = view?.changes.some((c) => c.action === 'agent.deleted') ?? false;
   return (
     <>
       {load.state === 'loading' && <p className="mt-1.5 text-meta text-fg-muted">{t('settingAsk.loading')}</p>}
@@ -232,8 +270,8 @@ function DeciderPart({ message, pending, onGone }: { message: MessageRow; pendin
               {c.action !== 'agent.deleted' && <dl>{Object.entries(c.fields).map(([k, f]) => <FieldRow key={k} name={k} change={f} />)}</dl>}
             </div>
           ))}
-          {view.losses && <Losses losses={view.losses} />}
-          {view.pausedSecretGrants > 0 && <p className="mt-1.5 text-meta text-fg">▲ {t('settingAsk.pauses', { count: view.pausedSecretGrants })}</p>}
+          {view.losses && <Losses losses={view.losses} pending={pending} />}
+          {pending && view.pausedSecretGrants > 0 && <p className="mt-1.5 text-meta text-fg">▲ {t('settingAsk.pauses', { count: view.pausedSecretGrants })}</p>}
         </>
       )}
       {pending && (
@@ -242,7 +280,7 @@ function DeciderPart({ message, pending, onGone }: { message: MessageRow; pendin
             type="button" data-testid="setting-ask-approve" disabled={!canApprove}
             onClick={() => { if (digest) void press(() => getController().approveSettingApproval(message.id, message.channelId, digest)); }}
             className={`rounded px-2 py-1 font-medium ${canApprove ? 'bg-accent text-fg-on-strong' : 'border border-dashed border-fg-subtle bg-surface-sunken text-fg-muted'}`}
-          >{busy ? t('settingAsk.sending') : deletes ? t('settingAsk.approveDelete') : t('settingAsk.approve')}</button>
+          >{busy ? t('settingAsk.sending') : deletes !== null ? t('settingAsk.approveDelete') : t('settingAsk.approve')}</button>
           <button
             type="button" data-testid="setting-ask-deny" disabled={busy}
             onClick={() => void press(() => getController().answerAsk(message.id, 'deny', message.channelId))}
@@ -251,18 +289,18 @@ function DeciderPart({ message, pending, onGone }: { message: MessageRow; pendin
           {!view && <span className="text-meta text-fg-muted">{t('settingAsk.locked')}</span>}
         </div>
       )}
-      {note && <p role="alert" data-testid="setting-ask-note" className="mt-1.5 text-meta text-fg">▲ {note}</p>}
+      {pending && note && <p role="alert" data-testid="setting-ask-note" className="mt-1.5 text-meta text-fg">▲ {note}</p>}
     </>
   );
 }
 
-function Result({ ask, who }: { ask: SettingAsk; who: string }) {
+function Result({ ask, who, deleted }: { ask: SettingAsk; who: string; deleted: boolean }) {
   const t = useT();
   const locale = useLocale();
   const d = new Date(ask.decidedAt ?? '');
   const time = Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
   const [mark, text] =
-    ask.status === 'granted' ? ['✓', t('settingAsk.approved', { who, time })]
+    ask.status === 'granted' ? ['✓', t(deleted ? 'settingAsk.approvedDelete' : 'settingAsk.approved', { who, time })]
     : ask.status === 'denied' ? ['✗', t('settingAsk.denied', { who, time })]
     : ask.status === 'obsolete' ? ['▲', t(ask.closeReason === 'revoked' ? 'settingAsk.closed.revoked' : 'settingAsk.closed.changed')]
     : ['▲', t('settingAsk.expired')];

@@ -2469,6 +2469,7 @@ class StringsKo implements Strings {
         'system.credRoute.tierDown': '{agentId}: {fromTier}단계 대신 {toTier}단계 · 「{to}」(으)로 돎 — 까닭: {fromTier}단계 모두 {why}',
         'system.credRoute.tierUp': '{agentId}: 다시 {toTier}단계 · 「{to}」(으)로 돎',
         'system.setting.changed': '{agentId}: 설정 {n}건을 바꿨다 — {names}',
+        'system.setting.deleted': '{agentId}: 에이전트를 지웠다 — {names}',
         'system.skill.proposed': '스킬이 제안됐다: {slug} — 승인을 기다린다.',
         'system.skill.proposedFlagged': '스킬이 제안됐다: {slug} — 승인을 기다린다.\n⚠️ 쓰기 검사에 걸렸다({reason}). 승인 전에 본문을 확인해라.',
         'system.chatApproval.negated': '⚠️ 승인 안 됨: 부정·보류하는 말이 있어 아무것도 정하지 않았다.',
@@ -2789,6 +2790,9 @@ class StringsKo implements Strings {
   String settingAskTitle(String agent) => '${_iga(agent)} 하크룸 설정을 바꾸려 한다';
 
   @override
+  String settingAskTitleDelete(String agent, String name) => '${_iga(agent)} 「$name」 에이전트를 지우려 한다';
+
+  @override
   String settingAskCaption(String owner) => '설정을 바꾼다 · $owner만 정할 수 있다';
 
   @override
@@ -2828,7 +2832,7 @@ class StringsKo implements Strings {
   String get settingAskWhyAdminAgent => '관리자 에이전트를 바꾼다';
 
   @override
-  String get settingAskWhyNotAsked => '맡긴 사람이 직접 시킨 일이 아니다';
+  String get settingAskWhyNotAsked => '내가 직접 시킨 일이 아니다';
 
   @override
   String get settingAskWhyOthersSpoke => '이 스레드에 다른 사람의 글이 있다';
@@ -2867,7 +2871,13 @@ class StringsKo implements Strings {
   String get settingAskUnknownChannel => '내가 볼 수 없는 채널';
 
   @override
-  String settingAskSameLines(int count) => '안 바뀐 $count줄은 뺐다';
+  String settingAskSameLines(int count) => '$count줄은 그대로다';
+
+  @override
+  String settingAskDiffCount(int total, int added, int removed) => '$total줄 가운데 $added줄 추가, $removed줄 삭제';
+
+  @override
+  String settingAskDiffNew(int added) => '$added줄 추가';
 
   @override
   String get settingAskIrreversible => '지우면 되돌릴 수 없다. 함께 사라지거나 멈추는 것:';
@@ -2900,6 +2910,9 @@ class StringsKo implements Strings {
   String get settingAskAutomationNote => '자동화는 지워지지 않지만 부를 상대가 없어진다. 팀으로 부르는 자동화는 세지 않았다.';
 
   @override
+  String get settingAskDeleteNote => '지금까지 쓴 글은 남는다. 잠시 멈추려면 거절하고 데스크톱 앱 설정에서 이 에이전트를 사용 중지한다.';
+
+  @override
   String settingAskPauses(int count) => '승인하면 비밀 허락 $count건이 멈추고, 다시 승인해야 이어진다';
 
   @override
@@ -2921,6 +2934,9 @@ class StringsKo implements Strings {
   String settingAskSendFailed(String why) => '저장하지 못했다 · $why · 다시 누를 수 있다';
 
   @override
+  String settingAskSendUnsure(String why) => '저장됐는지 확인하지 못했다 · $why · 다시 누를 수 있다';
+
+  @override
   String get settingAskFailOffline => '인터넷 연결이 끊겼다';
 
   @override
@@ -2934,6 +2950,9 @@ class StringsKo implements Strings {
 
   @override
   String settingAskApproved(String who, String time) => '승인하고 바꿨다 · $who · $time';
+
+  @override
+  String settingAskApprovedDelete(String who, String time) => '승인하고 지웠다 · $who · $time';
 
   @override
   String settingAskDenied(String who, String time) => '거절함 · $who · $time · 아무것도 바꾸지 않았다';

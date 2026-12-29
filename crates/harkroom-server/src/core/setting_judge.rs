@@ -151,7 +151,8 @@ impl DenyWhy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Apply(Basis),
-    Card(Basis, CardWhy),
+    /// 까닭은 하나 이상 — 변경 자체의 것이 먼저, 부른 턴의 것이 다음.
+    Card(Basis, Vec<CardWhy>),
     Deny(DenyWhy),
 }
 
@@ -494,14 +495,18 @@ pub async fn judge(
         Err(d) => return Ok(Verdict::Deny(d)),
         Ok(s) => s,
     };
-    let why = match check(conn, turn.agent, &s.grantor, action).await? {
+    let own = match check(conn, turn.agent, &s.grantor, action).await? {
         Err(d) => return Ok(Verdict::Deny(d)),
-        Ok(Some(w)) => Some(w),
-        Ok(None) => unasked(conn, turn, &s).await?,
+        Ok(w) => w,
     };
-    Ok(match why {
-        Some(w) => Verdict::Card(s.basis, w),
-        None => Verdict::Apply(s.basis),
+    // 변경 자체가 카드감이어도 누가 시킨 일인지는 따로 본다 — 승인하는 사람이 알아야 한다.
+    let whys: Vec<CardWhy> = own
+        .into_iter()
+        .chain(unasked(conn, turn, &s).await?)
+        .collect();
+    Ok(match whys.is_empty() {
+        true => Verdict::Apply(s.basis),
+        false => Verdict::Card(s.basis, whys),
     })
 }
 

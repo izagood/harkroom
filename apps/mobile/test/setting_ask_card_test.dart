@@ -124,7 +124,8 @@ void main() {
 
   testWidgets('바뀐 줄이 보이고 0.5초 뒤에 풀리고 보인 내용의 해시를 보낸다', (tester) async {
     await show(tester, {});
-    expect(find.text('− two\n+ 2'), findsOneWidget);
+    expect(find.text('… 1줄은 그대로다\n− two\n+ 2\n… 1줄은 그대로다'), findsOneWidget);
+    expect(find.text('3줄 가운데 1줄 추가, 1줄 삭제'), findsOneWidget);
     expect(find.textContaining('가린 값', findRichText: true), findsOneWidget);
     expect(allowed(tester), isFalse);
     await tester.pump(const Duration(milliseconds: 600));
@@ -142,6 +143,11 @@ void main() {
     expect(find.text('토큰 · 모름(세지 못했다)'), findsOneWidget);
     expect(find.text('이 에이전트를 부르는 자동화 · weekly, 다른 사람의 것 2개'), findsOneWidget);
     expect(find.text('승인하고 지우기'), findsOneWidget);
+    expect(find.text('builder가 「old-bot」 에이전트를 지우려 한다'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpWidget(const SizedBox());
+    await show(tester, {'status': 'granted', 'decidedBy': 'me-1'});
+    expect(find.textContaining('✓ 승인하고 지웠다'), findsOneWidget);
     await tester.pump(const Duration(milliseconds: 600));
   });
 
@@ -152,8 +158,13 @@ void main() {
     await tester.ensureVisible(find.byKey(const Key('setting-ask-approve-m1')));
     await tester.tap(find.byKey(const Key('setting-ask-approve-m1')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('setting-ask-note-m1')), findsOneWidget);
+    expect(find.textContaining('저장됐는지 확인하지 못했다'), findsOneWidget);
     expect(allowed(tester), isTrue);
+    // 서버가 거절한 것은 저장되지 않은 것이다.
+    approve = () => _json({'error': {'code': 'setting_change_off', 'message': 'x'}}, 409);
+    await tester.tap(find.byKey(const Key('setting-ask-approve-m1')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('저장하지 못했다'), findsOneWidget);
   });
 
   testWidgets('끝난 카드의 결과', (tester) async {
@@ -182,9 +193,22 @@ void main() {
     await tester.pump(const Duration(milliseconds: 600));
   });
 
-  test('앞뒤로 같은 줄은 빼고 바뀐 줄만 낸다', () {
-    final (lines, same) = changedLines('a\nb', 'a\nc');
-    expect(lines, ['− b', '+ c']);
-    expect(same, 1);
+  testWidgets('끝난 카드에는 정하기 전의 안내가 남지 않는다', (tester) async {
+    detail = () => _json({..._edit, 'pausedSecretGrants': 2});
+    await show(tester, {});
+    expect(find.textContaining('비밀 허락 2건이 멈추고'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpWidget(const SizedBox());
+    await show(tester, {'status': 'obsolete', 'obsoleteReason': 'changed'});
+    expect(find.textContaining('비밀 허락'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 600));
+  });
+
+  test('떨어진 두 곳을 바꾸면 그 사이의 안 바뀐 줄은 수로 접는다', () {
+    final a = [for (var i = 1; i <= 40; i++) 'line $i'];
+    final b = [...a]..[2] = 'third'..[36] = 'late';
+    final d = changedLines(a.join('\n'), b.join('\n'), (n) => '$n');
+    expect(d.lines, ['… 2', '− line 3', '+ third', '… 33', '− line 37', '+ late', '… 3']);
+    expect((d.total, d.added, d.removed), (40, 2, 2));
   });
 }

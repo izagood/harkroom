@@ -2,6 +2,9 @@
 /// 카드 데이터에는 값이 없다. 정하는 사람의 앱만 [SettingApprovalView] 를 따로 받는다.
 library;
 
+import 'dart:math';
+import 'dart:typed_data';
+
 class SettingAsk {
   const SettingAsk({
     required this.agentId,
@@ -114,8 +117,20 @@ class SettingApprovalView {
       );
 }
 
-/// 앞뒤로 같은 줄을 빼고 바뀐 줄만 낸다. 둘째 값은 뺀 줄 수다.
-(List<String>, int) changedLines(String before, String after) {
+/// 줄 단위로 견준 결과. [lines] 는 바뀐 줄(`− `·`+ `)이고, 이어진 안 바뀐 줄은 수만 적은 한 줄로 접는다.
+class LineDiff {
+  const LineDiff({required this.lines, required this.total, required this.added, required this.removed});
+
+  final List<String> lines;
+  final int total;
+  final int added;
+  final int removed;
+}
+
+/// 이보다 큰 비교는 하지 않고 사이를 통째로 지움·더함으로 적는다.
+const _maxCells = 1000000;
+
+LineDiff changedLines(String before, String after, String Function(int count) same) {
   final a = before.isEmpty ? const <String>[] : before.split('\n');
   final b = after.isEmpty ? const <String>[] : after.split('\n');
   var head = 0;
@@ -126,11 +141,46 @@ class SettingApprovalView {
   while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] == b[b.length - 1 - tail]) {
     tail++;
   }
-  return (
-    [
-      for (final l in a.sublist(head, a.length - tail)) '− $l',
-      for (final l in b.sublist(head, b.length - tail)) '+ $l',
-    ],
-    head + tail,
-  );
+  final x = a.sublist(head, a.length - tail);
+  final y = b.sublist(head, b.length - tail);
+  final w = y.length + 1;
+  final small = x.length * y.length <= _maxCells;
+  // left[i * w + j]: x[i..] 와 y[j..] 에 차례대로 함께 있는 줄 수.
+  final left = Uint32List(small ? (x.length + 1) * w : 0);
+  if (small) {
+    for (var i = x.length - 1; i >= 0; i--) {
+      for (var j = y.length - 1; j >= 0; j--) {
+        left[i * w + j] = x[i] == y[j] ? left[(i + 1) * w + j + 1] + 1 : max(left[(i + 1) * w + j], left[i * w + j + 1]);
+      }
+    }
+  }
+  final lines = <String>[];
+  var run = head;
+  void fold() {
+    if (run > 0) lines.add('… ${same(run)}');
+    run = 0;
+  }
+
+  var i = 0;
+  var j = 0;
+  var added = 0;
+  var removed = 0;
+  while (i < x.length || j < y.length) {
+    if (small && i < x.length && j < y.length && x[i] == y[j]) {
+      run++;
+      i++;
+      j++;
+    } else if (i < x.length && (!small || j >= y.length || left[(i + 1) * w + j] >= left[i * w + j + 1])) {
+      fold();
+      lines.add('− ${x[i++]}');
+      removed++;
+    } else {
+      fold();
+      lines.add('+ ${y[j++]}');
+      added++;
+    }
+  }
+  run += tail;
+  fold();
+  return LineDiff(lines: lines, total: a.length, added: added, removed: removed);
 }

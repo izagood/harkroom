@@ -61,6 +61,7 @@ class SettingAskCard extends StatefulWidget {
 
 class _SettingAskCardState extends State<SettingAskCard> {
   static const _unlockAfter = Duration(milliseconds: 500);
+  static const _settled = {'already_decided', 'already_answered', 'request_expired', 'superseded'};
 
   SettingApprovalView? _view;
   Object? _failed;
@@ -149,6 +150,11 @@ class _SettingAskCardState extends State<SettingAskCard> {
           _note = t.settingAskClosedRevoked;
         } else if (e is ApiError && e.status == 403) {
           _gone = true;
+        } else if (_settled.contains(code)) {
+          // 끝난 카드다 — 상태가 곧 바뀌어 온다.
+        } else if (e is! ApiError || e.status == 0 || e.status >= 500) {
+          // 답을 못 받았으면 서버는 끝까지 적용했을 수 있다.
+          _note = t.settingAskSendUnsure(_failWhy(t, e));
         } else {
           _note = t.settingAskSendFailed(_failWhy(t, e));
         }
@@ -158,14 +164,14 @@ class _SettingAskCardState extends State<SettingAskCard> {
     }
   }
 
-  String _result(BuildContext context, Strings t, String who) {
+  String _result(BuildContext context, Strings t, String who, {required bool deleted}) {
     final ask = widget.ask;
     final d = ask.decidedAt;
     final time = d == null
         ? ''
         : MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(d.toLocal()), alwaysUse24HourFormat: true);
     return switch (ask.status) {
-      'granted' => '✓ ${t.settingAskApproved(who, time)}',
+      'granted' => '✓ ${deleted ? t.settingAskApprovedDelete(who, time) : t.settingAskApproved(who, time)}',
       'denied' => '✗ ${t.settingAskDenied(who, time)}',
       'obsolete' => '▲ ${ask.closeReason == 'revoked' ? t.settingAskClosedRevoked : t.settingAskClosedChanged}',
       _ => '▲ ${t.settingAskExpired}',
@@ -188,7 +194,7 @@ class _SettingAskCardState extends State<SettingAskCard> {
     final theme = Theme.of(context);
     final muted = theme.textTheme.bodySmall?.copyWith(color: tok.fgMuted);
     final long = f.name == 'instructions' || '${f.before ?? ''}${f.after ?? ''}'.contains('\n');
-    final (lines, same) = changedLines('${f.before ?? ''}', '${f.after ?? ''}');
+    final diff = changedLines('${f.before ?? ''}', '${f.after ?? ''}', t.settingAskSameLines);
     return Padding(
       padding: const EdgeInsets.only(top: 6),
       child: Column(
@@ -197,6 +203,7 @@ class _SettingAskCardState extends State<SettingAskCard> {
           Text(_field(t, f.name), style: muted),
           if (long) ...[
             if (f.beforeWithheld) Text('− ${t.settingAskWithheld}', style: muted),
+            Text(diff.total > 0 ? t.settingAskDiffCount(diff.total, diff.added, diff.removed) : t.settingAskDiffNew(diff.added), style: muted),
             Container(
               width: double.infinity,
               constraints: const BoxConstraints(maxHeight: 240),
@@ -205,12 +212,11 @@ class _SettingAskCardState extends State<SettingAskCard> {
                 primary: false,
                 padding: const EdgeInsets.all(8),
                 child: Text(
-                  lines.join('\n'),
+                  diff.lines.join('\n'),
                   style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'Menlo', fontFamilyFallback: const ['Courier']),
                 ),
               ),
             ),
-            if (same > 0) Text(t.settingAskSameLines(same), style: muted),
           ] else
             Text.rich(
               TextSpan(children: [
@@ -254,6 +260,7 @@ class _SettingAskCardState extends State<SettingAskCard> {
           ])
             Text('$label · $value', style: theme.textTheme.bodyMedium),
           Text(t.settingAskAutomationNote, style: theme.textTheme.bodySmall?.copyWith(color: tok.fgMuted)),
+          if (widget.ask.pending) Text(t.settingAskDeleteNote, style: theme.textTheme.bodySmall?.copyWith(color: tok.fgMuted)),
         ],
       ),
     );
@@ -272,6 +279,9 @@ class _SettingAskCardState extends State<SettingAskCard> {
     final small = theme.textTheme.bodySmall;
     final muted = small?.copyWith(color: tok.fgMuted);
     final v = _view;
+    // 지우는 카드면 지울 에이전트의 이름. 정하는 사람의 화면만 안다.
+    final deletes = decides ? v?.changes.where((c) => c.deletes).firstOrNull?.name : null;
+    final agent = _name(app, t, ask.agentId);
     final canApprove = !_busy && v != null && _unlocked;
 
     return Container(
@@ -314,7 +324,7 @@ class _SettingAskCardState extends State<SettingAskCard> {
                   ],
                 ),
                 const SizedBox(height: 8),
-                Text(t.settingAskTitle(_name(app, t, ask.agentId)), style: theme.textTheme.titleSmall),
+                Text(deletes == null ? t.settingAskTitle(agent) : t.settingAskTitleDelete(agent, deletes), style: theme.textTheme.titleSmall),
                 if (decides) ...[
                   if (v == null && _failed == null) Text(t.settingAskLoading, style: muted),
                   if (_failed case final e?) ...[
@@ -336,7 +346,7 @@ class _SettingAskCardState extends State<SettingAskCard> {
                         for (final f in c.fields) _fieldRow(context, app, t, f),
                     ],
                     if (v.losses case final l?) _losses(context, t, l),
-                    if (v.paused > 0) ...[const SizedBox(height: 6), Text('▲ ${t.settingAskPauses(v.paused)}', style: small)],
+                    if (ask.pending && v.paused > 0) ...[const SizedBox(height: 6), Text('▲ ${t.settingAskPauses(v.paused)}', style: small)],
                   ],
                   if (ask.pending) ...[
                     const SizedBox(height: 10),
@@ -349,7 +359,7 @@ class _SettingAskCardState extends State<SettingAskCard> {
                         onPressed: canApprove ? () => _press((app) => app.approveSettingApproval(id, v.digest)) : null,
                         child: Text(_busy
                             ? t.settingAskSending
-                            : v != null && v.changes.any((c) => c.deletes)
+                            : deletes != null
                                 ? t.settingAskApproveDelete
                                 : t.settingAskApprove),
                       ),
@@ -365,7 +375,7 @@ class _SettingAskCardState extends State<SettingAskCard> {
                       ),
                     ),
                   ],
-                  if (_note case final n?) ...[
+                  if (_note case final n? when ask.pending) ...[
                     const SizedBox(height: 6),
                     Text('▲ $n', key: Key('setting-ask-note-$id'), style: small),
                   ],
@@ -375,7 +385,7 @@ class _SettingAskCardState extends State<SettingAskCard> {
                 ],
                 if (!ask.pending) ...[
                   const SizedBox(height: 6),
-                  Text(_result(context, t, _name(app, t, ask.decidedBy)), key: Key('setting-ask-result-$id'), style: small),
+                  Text(_result(context, t, _name(app, t, ask.decidedBy), deleted: deletes != null), key: Key('setting-ask-result-$id'), style: small),
                 ],
               ],
             ),

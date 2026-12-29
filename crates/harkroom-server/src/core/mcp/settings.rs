@@ -100,7 +100,7 @@ fn refused(r: &Refused) -> String {
         "denied" => "nothing was applied: the person denied this same change less than an hour ago",
         "too_many_cards" => "nothing was applied: too many approval cards are already waiting",
         "secret_in_value" => {
-            "nothing was applied: a new value holds a stored secret or could not be checked, so it cannot be shown for approval"
+            "nothing was applied: a new value or the name of the agent holds a stored secret or could not be checked, so it cannot be shown for approval"
         }
         "cannot_delete_self" => "nothing was applied: an agent cannot delete itself",
         "needs_approval" => {

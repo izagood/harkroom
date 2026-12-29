@@ -127,6 +127,14 @@ async fn approving_applies_once_and_says_so() {
         v["changes"][0]["fields"]["instructions"],
         json!({ "before": "", "after": "be brief" })
     );
+    // 가리지 않은 값으로 만든 해시는 요청 줄 밖에 남기지 않는다.
+    let left = "select (select string_agg(p::text, ' ') from permission_request p) || (select string_agg(a::text, ' ') from audit_log a) \
+                where $1 <> ''";
+    assert!(
+        !one(&x, left, &card)
+            .await
+            .contains(v["digest"].as_str().unwrap())
+    );
     // 채널의 누구나 읽는 글에는 값이 없다.
     let seen = one(
         &x,
@@ -372,7 +380,9 @@ async fn deleting_always_asks_and_tells_what_goes_with_it() {
     assert_eq!(one(&x, gone, &x.second.id).await, "0");
     let said =
         "select body from message where thread_root_id = $1::uuid and meta ? 'settingChange'";
-    assert_eq!(one(&x, said, &m).await, "설정 1건을 바꿨습니다: sd-second");
+    assert_eq!(one(&x, said, &m).await, "에이전트를 지웠습니다: sd-second");
+    let key = "select meta->'i18n'->>'key' from message where thread_root_id = $1::uuid and meta ? 'settingChange'";
+    assert_eq!(one(&x, key, &m).await, "system.setting.deleted");
     let audit =
         "select count(*)::text from audit_log where action = 'agent.deleted' and target = $1";
     assert_eq!(one(&x, audit, &x.second.id).await, "1");
@@ -418,6 +428,68 @@ async fn someone_elses_request_asks_the_person_who_chose_the_agent() {
     .await;
     assert_eq!(approve(&x, &card).await.0, 200);
     assert_eq!(text(&x, &x.second).await, "asked");
+}
+
+#[tokio::test]
+async fn a_change_that_always_asks_still_says_who_asked_for_it() {
+    let Some(x) = world().await else { return };
+    assert_eq!(x.give(&x.a.1, &x.bot.id).await, 200);
+    let m = x.say(&x.b, None, "@sd-bot delete it for me").await;
+    x.turn(&x.bot, &m).await;
+    for (what, why) in [(delete(&x.second), "delete"), (own(&x, "z"), "self_change")] {
+        let card = raise(&x, &m, what).await;
+        let (_, v) = show(&x, &x.a.1, &card).await;
+        assert_eq!(v["why"], json!([why, "not_asked"]));
+        // 부른 턴 때문인 까닭은 해시에 들지 않는다 — 승인은 된다.
+        assert_eq!(approve(&x, &card).await.0, 200);
+    }
+}
+
+#[tokio::test]
+async fn a_former_owner_no_longer_reads_the_card() {
+    let Some(x) = world().await else { return };
+    let m = x.ready().await;
+    let card = raise(&x, &m, own(&x, "x")).await;
+    assert_eq!(show(&x, &x.a.1, &card).await.0, 200);
+    let own_sql = "update agent_config set owner_account_id = $2::uuid where account_id = $1::uuid";
+    x.run(own_sql, &[&x.bot.id, &x.b.0.id]).await;
+    assert_eq!(show(&x, &x.a.1, &card).await.0, 403);
+    assert_eq!(show(&x, &x.b.1, &card).await.0, 403);
+}
+
+#[tokio::test]
+async fn no_card_stands_when_the_name_of_the_agent_is_hidden() {
+    keys();
+    let Some(x) = world().await else { return };
+    // 채널에서 빼기는 관리자가 지정한 에이전트만 한다.
+    x.run(
+        "update account set role = 'admin', is_admin = true where id = $1::uuid",
+        &[&x.a.0.id],
+    )
+    .await;
+    assert_eq!(x.give(&x.a.1, &x.bot.id).await, 200);
+    let m = x.say(&x.b, None, "@sd-bot tidy up").await;
+    x.turn(&x.bot, &m).await;
+    x.run(
+        "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid) on conflict do nothing",
+        &[&x.ch, &x.second.id],
+    )
+    .await;
+    let leave = json!({ "op": "leave", "agentId": x.second.id, "channelId": x.ch });
+    // 가릴 것이 없으면 둘 다 카드가 선다.
+    raise(&x, &m, delete(&x.second)).await;
+    raise(&x, &m, leave.clone()).await;
+    let cards = "select count(*)::text from permission_request where agent_id = $1::uuid";
+    assert_eq!(one(&x, cards, &x.bot.id).await, "2");
+    // 저장된 비밀을 열지 못하면 모든 글자를 가린다 — 무엇을 지우는지 보이지 않는다.
+    secret(&x, "login", "correct-horse-battery-staple-9471", None).await;
+    x.run("update secret_version set sealed = 'x'", &[]).await;
+    let guard = Arc::new(LeakGuard::load(x.pool.clone()).await.unwrap());
+    for what in [delete(&x.second), leave] {
+        let got = guarded(&x, Some(guard.clone()), &m, json!([what])).await;
+        assert_eq!(got["error"]["code"], "secret_in_value", "{got}");
+    }
+    assert_eq!(one(&x, cards, &x.bot.id).await, "2");
 }
 
 #[tokio::test]

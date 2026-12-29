@@ -97,6 +97,7 @@ abstract class Strings {
 
   // ── 설정 변경 승인 카드 ──
   String settingAskTitle(String agent);
+  String settingAskTitleDelete(String agent, String name);
   String settingAskCaption(String owner);
   String settingAskWaiting(String owner);
   String get settingAskChangedHands;
@@ -124,6 +125,8 @@ abstract class Strings {
   String get settingAskWithheld;
   String get settingAskUnknownChannel;
   String settingAskSameLines(int count);
+  String settingAskDiffCount(int total, int added, int removed);
+  String settingAskDiffNew(int added);
   String get settingAskIrreversible;
   String get settingAskLossMemories;
   String get settingAskLossTokens;
@@ -134,6 +137,7 @@ abstract class Strings {
   String get settingAskUnknown;
   String settingAskOthersAutomations(int count);
   String get settingAskAutomationNote;
+  String get settingAskDeleteNote;
   String settingAskPauses(int count);
   String get settingAskApprove;
   String get settingAskApproveDelete;
@@ -141,11 +145,13 @@ abstract class Strings {
   String get settingAskSending;
   String get settingAskContentChanged;
   String settingAskSendFailed(String why);
+  String settingAskSendUnsure(String why);
   String get settingAskFailOffline;
   String get settingAskFailServer;
   String get settingAskFailOff;
   String settingAskFailUnknown(String code);
   String settingAskApproved(String who, String time);
+  String settingAskApprovedDelete(String who, String time);
   String settingAskDenied(String who, String time);
   String get settingAskExpired;
   String get settingAskClosedChanged;
@@ -3135,6 +3141,7 @@ Map<String, String> stringsToMap(Strings s) => {
       'ownerAskExpired': s.ownerAskExpired,
       'ownerAskRanOut': s.ownerAskRanOut,
       'settingAskTitle': s.settingAskTitle('a'),
+      'settingAskTitleDelete': s.settingAskTitleDelete('a', 'n'),
       'settingAskCaption': s.settingAskCaption('o'),
       'settingAskWaiting': s.settingAskWaiting('o'),
       'settingAskChangedHands': s.settingAskChangedHands,
@@ -3162,6 +3169,8 @@ Map<String, String> stringsToMap(Strings s) => {
       'settingAskWithheld': s.settingAskWithheld,
       'settingAskUnknownChannel': s.settingAskUnknownChannel,
       'settingAskSameLines': s.settingAskSameLines(1),
+      'settingAskDiffCount': s.settingAskDiffCount(3, 2, 1),
+      'settingAskDiffNew': s.settingAskDiffNew(1),
       'settingAskIrreversible': s.settingAskIrreversible,
       'settingAskLossMemories': s.settingAskLossMemories,
       'settingAskLossTokens': s.settingAskLossTokens,
@@ -3172,6 +3181,7 @@ Map<String, String> stringsToMap(Strings s) => {
       'settingAskUnknown': s.settingAskUnknown,
       'settingAskOthersAutomations': s.settingAskOthersAutomations(1),
       'settingAskAutomationNote': s.settingAskAutomationNote,
+      'settingAskDeleteNote': s.settingAskDeleteNote,
       'settingAskPauses': s.settingAskPauses(1),
       'settingAskApprove': s.settingAskApprove,
       'settingAskApproveDelete': s.settingAskApproveDelete,
@@ -3179,11 +3189,13 @@ Map<String, String> stringsToMap(Strings s) => {
       'settingAskSending': s.settingAskSending,
       'settingAskContentChanged': s.settingAskContentChanged,
       'settingAskSendFailed': s.settingAskSendFailed('w'),
+      'settingAskSendUnsure': s.settingAskSendUnsure('w'),
       'settingAskFailOffline': s.settingAskFailOffline,
       'settingAskFailServer': s.settingAskFailServer,
       'settingAskFailOff': s.settingAskFailOff,
       'settingAskFailUnknown': s.settingAskFailUnknown('c'),
       'settingAskApproved': s.settingAskApproved('w', 't'),
+      'settingAskApprovedDelete': s.settingAskApprovedDelete('w', 't'),
       'settingAskDenied': s.settingAskDenied('w', 't'),
       'settingAskExpired': s.settingAskExpired,
       'settingAskClosedChanged': s.settingAskClosedChanged,

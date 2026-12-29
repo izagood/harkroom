@@ -77,7 +77,8 @@ describe('SettingAskCard', () => {
     expect(text).toContain('− two');
     expect(text).toContain('+ 2');
     expect(text).not.toContain('three');
-    expect(text).toContain('안 바뀐 2줄은 뺐다');
+    expect(text).toContain('… 1줄은 그대로다');
+    expect(text).toContain('3줄 가운데 1줄 추가, 1줄 삭제');
     expect(screen.getByTestId('setting-ask-field-model').textContent).toContain('가린 값');
     await act(async () => { await vi.advanceTimersByTimeAsync(400); });
     expect(approve().disabled).toBe(true);
@@ -101,8 +102,14 @@ describe('SettingAskCard', () => {
     expect(box.textContent).toContain('되돌릴 수 없다');
     expect(box.textContent).toContain('기억3개');
     expect(box.textContent).toContain('토큰모름');
+    expect(box.textContent).toContain('지금까지 쓴 글은 남는다');
     expect(box.textContent).toContain('weekly, 다른 사람의 것 2개');
     expect(approve().textContent).toBe('승인하고 지우기');
+    expect(screen.getByRole('heading').textContent).toBe('builder 가 「old-bot」 에이전트를 지우려 한다');
+    cleanup();
+    show(card({ status: 'granted', decidedBy: 'own' }));
+    expect((await screen.findByTestId('setting-ask-losses')).textContent).not.toContain('거절하고');
+    expect(screen.getByTestId('setting-ask-result').textContent).toContain('✓ 승인하고 지웠다');
   });
 
   it('저장하지 못하면 까닭을 적고 다시 누를 수 있다', async () => {
@@ -110,9 +117,25 @@ describe('SettingAskCard', () => {
     show(card());
     await waitFor(() => expect(approve().disabled).toBe(false), { timeout: 2000 });
     fireEvent.click(approve());
-    expect((await screen.findByTestId('setting-ask-note')).textContent).toContain('저장하지 못했다 · 서버가 답하지 않았다');
+    expect((await screen.findByTestId('setting-ask-note')).textContent).toContain('저장됐는지 확인하지 못했다 · 서버가 답하지 않았다');
     expect(approve().disabled).toBe(false);
     expect(c.settingApproval).toHaveBeenCalledTimes(1);
+  });
+
+  it('서버가 거절했으면 저장하지 못했다고 말하고, 끝난 카드에는 그 안내가 남지 않는다', async () => {
+    setup({
+      settingApproval: vi.fn(async () => ({ ...EDIT, pausedSecretGrants: 2 })),
+      approveSettingApproval: vi.fn(async () => ({ status: 409, code: 'setting_change_off', message: '' })),
+    });
+    const { rerender, container } = show(card());
+    await waitFor(() => expect(approve().disabled).toBe(false), { timeout: 2000 });
+    fireEvent.click(approve());
+    expect((await screen.findByTestId('setting-ask-note')).textContent).toContain('저장하지 못했다 · 설정 변경 기능이 꺼져 있다');
+    expect(container.textContent).toContain('비밀 허락 2건이 멈추고');
+    const done = card({ status: 'granted', decidedBy: 'own' });
+    rerender(<SettingAskCard message={done} ask={readSettingAsk(done.meta)!} />);
+    expect(screen.queryByTestId('setting-ask-note')).toBeNull();
+    expect(container.textContent).not.toContain('비밀 허락');
   });
 
   it('그 사이 설정이 바뀌었으면 적용하지 않았다고 말한다', async () => {
@@ -148,8 +171,20 @@ describe('SettingAskCard', () => {
     }
   });
 
-  it('앞뒤로 같은 줄은 빼고 바뀐 줄만 낸다', () => {
-    expect(changedLines('', 'a')).toEqual({ lines: [{ mark: '+', text: 'a' }], same: 0 });
-    expect(changedLines('a\na', 'a').lines).toEqual([{ mark: '−', text: 'a' }]);
+  it('바뀐 줄만 내고, 떨어진 두 곳 사이의 안 바뀐 줄은 수로 접는다', () => {
+    expect(changedLines('', 'a')).toEqual({ lines: [{ mark: '+', text: 'a' }], total: 0, added: 1, removed: 0 });
+    expect(changedLines('a\na', 'a').lines).toEqual([{ same: 1 }, { mark: '−', text: 'a' }]);
+    const a = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`);
+    const b = a.map((l, i) => (i === 2 ? 'third' : i === 36 ? 'late' : l));
+    expect(changedLines(a.join('\n'), b.join('\n'))).toEqual({
+      lines: [
+        { same: 2 }, { mark: '−', text: 'line 3' }, { mark: '+', text: 'third' },
+        { same: 33 }, { mark: '−', text: 'line 37' }, { mark: '+', text: 'late' }, { same: 3 },
+      ],
+      total: 40, added: 2, removed: 2,
+    });
+    // 너무 크면 견주지 않고 통째로 적는다.
+    const big = (p: string) => Array.from({ length: 1100 }, (_, i) => (i === 500 ? 'x' : `${p}${i}`)).join('\n');
+    expect(changedLines(big('a'), big('b'))).toMatchObject({ added: 1100, removed: 1100 });
   });
 });

@@ -310,7 +310,7 @@ pub(super) struct Job<'a> {
     made: Vec<String>,
     /// 카드에 보일 변경들. 가린 값만 싣는다.
     pub(super) shown: Vec<Value>,
-    /// 새 값에 비밀이 보인다 — 승인하는 사람이 볼 수 없으므로 카드를 세우지 않는다.
+    /// 새 값이나 대상 이름을 가려야 한다 — 승인하는 사람이 무엇을 정하는지 볼 수 없으므로 카드를 세우지 않는다.
     pub(super) hidden: bool,
     /// 다음 감사 줄에 함께 적을 것.
     extra: Map<String, Value>,
@@ -380,7 +380,8 @@ impl<'a> Job<'a> {
         message: &str,
     ) -> sqlx::Result<()> {
         let n = self.done.applied.len();
-        let (body, meta) = line(&self.who.me.id, &self.batch, n, &self.names);
+        let deleted = self.done.removed.is_some();
+        let (body, meta) = line(&self.who.me.id, &self.batch, n, &self.names, deleted);
         sqlx::query("update message set body = $2, meta = meta || $3::jsonb where id = $1::uuid")
             .bind(message)
             .bind(body)
@@ -391,29 +392,29 @@ impl<'a> Job<'a> {
     }
 
     async fn may(&mut self, conn: &mut PgConnection, action: Action<'_>) -> Result<Basis, Stop> {
-        let (basis, why) = match &self.mode {
+        let (basis, whys) = match &self.mode {
             Mode::Approved(basis) => match approved(conn, basis, &action).await? {
-                Ok(why) => (basis.clone(), why),
+                Ok(why) => (basis.clone(), Vec::from_iter(why)),
                 Err(d) => return Err(no(d.code())),
             },
             mode => match judge(conn, &self.who.turn(), &action).await? {
-                Verdict::Apply(b) => (b, None),
-                Verdict::Card(b, w) if matches!(mode, Mode::Preview) => (b, Some(w)),
+                Verdict::Apply(b) => (b, Vec::new()),
+                Verdict::Card(b, w) if matches!(mode, Mode::Preview) => (b, w),
                 Verdict::Card(_, w) => {
                     return Err(Stop::No(Refused {
-                        why: Some(w.code()),
+                        why: w.first().map(|w| w.code()),
                         ..Refused::new("needs_approval")
                     }));
                 }
                 Verdict::Deny(d) => return Err(no(d.code())),
             },
         };
-        let own = why.filter(|w| !w.is_about_turn()).map(CardWhy::code);
+        let own = whys.iter().find(|w| !w.is_about_turn()).map(|w| w.code());
         self.seen.push(json!(["why", own]));
-        if let Some(w) = why
-            && !self.whys.contains(&w)
-        {
-            self.whys.push(w);
+        for w in whys {
+            if !self.whys.contains(&w) {
+                self.whys.push(w);
+            }
         }
         self.basis = Some(basis.clone());
         Ok(basis)
@@ -472,7 +473,9 @@ impl<'a> Job<'a> {
                     .await?
             }
         };
-        let name = self.veiled(&handle.unwrap_or_default());
+        let handle = handle.unwrap_or_default();
+        self.hidden |= self.veil.hides(&json!(handle));
+        let name = self.veiled(&handle);
         self.keep(action, agent, &name, &fields);
         let how = match &self.mode {
             Mode::Approved(b) => How::Approved(b, &b.granted_by),
@@ -666,8 +669,8 @@ impl<'a> Job<'a> {
     }
 }
 
-/// 스레드 줄의 본문과 번역 표지. 이름은 가린 것만 받는다.
-fn line(me: &str, batch: &str, n: usize, names: &[String]) -> (String, Value) {
+/// 스레드 줄의 본문과 번역 표지. 이름은 가린 것만 받는다. 되돌릴 수 없는 지우기는 다른 문장으로 적는다.
+fn line(me: &str, batch: &str, n: usize, names: &[String], deleted: bool) -> (String, Value) {
     let mut list = String::new();
     for name in names {
         let sep = if list.is_empty() { "" } else { ", " };
@@ -679,11 +682,20 @@ fn line(me: &str, batch: &str, n: usize, names: &[String]) -> (String, Value) {
         list.push_str(sep);
         list.push_str(name);
     }
-    let meta = json!({
-        "settingChange": { "batchId": batch },
-        "i18n": { "key": "system.setting.changed", "args": { "agentId": me, "n": n, "names": list } },
-    });
-    (format!("설정 {n}건을 바꿨습니다: {list}"), meta)
+    let (body, i18n) = match deleted {
+        true => (
+            format!("에이전트를 지웠습니다: {list}"),
+            json!({ "key": "system.setting.deleted", "args": { "agentId": me, "names": list } }),
+        ),
+        false => (
+            format!("설정 {n}건을 바꿨습니다: {list}"),
+            json!({ "key": "system.setting.changed", "args": { "agentId": me, "n": n, "names": list } }),
+        ),
+    };
+    (
+        body,
+        json!({ "settingChange": { "batchId": batch }, "i18n": i18n }),
+    )
 }
 
 /// 두 변경이 같은 에이전트들을 다른 순서로 잡아 맞물리지 않게, 고칠 에이전트를 id 순으로 먼저 잠근다(순서는 [`grant_keep::lock`]).
@@ -937,7 +949,7 @@ mod tests {
     #[test]
     fn the_name_list_fits_the_apps_limit() {
         let names: Vec<String> = (0..30).map(|i| format!("agent-number-{i}")).collect();
-        let (body, meta) = line("me", "b", 30, &names);
+        let (body, meta) = line("me", "b", 30, &names, false);
         let list = meta["i18n"]["args"]["names"].as_str().unwrap();
         assert!(list.len() <= MAX_NAMES && list.ends_with('…'), "{list}");
         assert!(body.ends_with(list));

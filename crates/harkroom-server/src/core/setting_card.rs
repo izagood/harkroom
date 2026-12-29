@@ -6,7 +6,8 @@
 //! - 승인하면 한 트랜잭션에서: 지정이 살아 있나 → 요청 줄 잠금(기다리는 중일 때만) → 지금 값으로 다시 판정하며 적용 → 해시가 카드의 것과
 //!   같나 → 기록·스레드 줄·카드 상태. 하나라도 다르면 모두 되돌리고 카드를 닫는다. 그래서 두 번 눌러도 한 번만 적용된다.
 //! - 카드 글과 카드 데이터에는 값을 싣지 않는다. 지정한 사람의 앱만 [`detail_route`] 로 가린 값을 읽는다.
-//! - 새 값에 저장된 비밀이 보이면 카드를 세우지 않는다 — 승인하는 사람이 볼 수 없는 값을 묻지 않는다.
+//! - 새 값이나 대상 이름을 가려야 하면 카드를 세우지 않는다 — 승인하는 사람이 볼 수 없는 것을 묻지 않는다.
+//! - 해시는 가리지 않은 값으로 만든다. 요청 줄에만 두고, 허락 요청의 `target` 과 감사에는 적지 않는다(짧은 값을 맞혀 볼 수 있다).
 //! - 지정을 거두면 [`close_of_delegate`] 가 같은 트랜잭션에서 그 지정의 카드를 닫는다.
 //! - 다른 설정(풀·자동화·스킬)은 [`Ask`] 에 더하면 이 카드 길을 그대로 탄다.
 use super::ask::{AskState, ok_json};
@@ -262,7 +263,7 @@ impl Raise {
         if here >= OPEN_IN_THREAD || total >= OPEN_TOTAL {
             return Err(no("too_many_cards"));
         }
-        let target = format!("{KIND}:{digest}");
+        let target = format!("{KIND}:{}", job.done.batch);
         let id: String = sqlx::query_scalar(pc::REQUEST_INSERT_SQL)
             .bind(&basis.agent)
             .bind(KIND)
@@ -502,7 +503,18 @@ fn not_yours() -> Response {
     )
 }
 
-/// `GET /setting-approvals/{messageId}` — 카드의 내용(가린 값). 지정한 사람의 로그인 세션에만 답한다.
+/// 지정한 사람이 지금도 그 에이전트의 소유자인가.
+async fn still_owner(pool: &PgPool, basis: &Basis) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "select exists (select 1 from agent_config where account_id = $1::uuid and owner_account_id = $2::uuid)",
+    )
+    .bind(&basis.agent)
+    .bind(&basis.granted_by)
+    .fetch_one(pool)
+    .await
+}
+
+/// `GET /setting-approvals/{messageId}` — 카드의 내용(가린 값). 지정한 사람의 로그인 세션에만, 아직 그 에이전트의 소유자일 때만 답한다.
 async fn detail_route(
     State(st): State<Arc<CardState>>,
     RequireAccount(me, auth): RequireAccount,
@@ -515,6 +527,11 @@ async fn detail_route(
         Err(e) => internal(e),
         Ok(None) => not_yours(),
         Ok(Some(r)) => {
+            match still_owner(&st.post.write, &r.basis).await {
+                Ok(true) => {}
+                Ok(false) => return not_yours(),
+                Err(e) => return internal(e),
+            }
             let mut v = r.detail;
             v["requestId"] = json!(r.request);
             v["digest"] = json!(r.digest);
@@ -594,10 +611,10 @@ impl Approve {
             .bind(&self.actor)
             .bind(&basis.agent)
             .bind(
-                json!({
+                crate::direct::audit_detail(json!({
                     "requestId": self.row.request, "kind": KIND, "channelId": basis.channel,
                     "batchId": job.done.batch, "asOwner": true,
-                })
+                }))
                 .to_string(),
             )
             .execute(&mut *conn)
