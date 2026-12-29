@@ -70,8 +70,10 @@ export function SwitchRow({ label, suffix, note, describedBy = [], checked, disa
  * 몇 개 중 하나. 고른 칸은 **✓ 와 테두리**로도 갈린다 — 색만으로 말하지 않는다.
  * 라디오 묶음이라 Tab 은 고른 칸 하나에만 서고, 화살표로 옮기면 바로 골라진다.
  */
-export function ChoiceSeg<T extends string | number>({ label, describedBy, value, options, onChange }: {
+export function ChoiceSeg<T extends string | number>({ label, describedBy, value, options, dense = false, onChange }: {
   label: string; describedBy?: string; value: T;
+  /** 칸이 많은 묶음 — 옆 여백을 줄여 한 줄에 들어가게 한다. */
+  dense?: boolean;
   options: { value: T; label: string; ariaLabel?: string }[];
   onChange(next: T): void;
 }) {
@@ -97,7 +99,7 @@ export function ChoiceSeg<T extends string | number>({ label, describedBy, value
             aria-checked={on}
             aria-label={o.ariaLabel}
             tabIndex={on || (at < 0 && i === 0) ? 0 : -1}
-            className={`flex-auto whitespace-nowrap px-3.5 py-1.5 ${on
+            className={`flex-auto whitespace-nowrap ${dense ? 'px-2.5' : 'px-3.5'} py-1.5 ${on
               ? 'bg-state-active-surface font-semibold text-fg ring-2 ring-inset ring-state-active'
               : 'bg-surface-raised text-fg hover:bg-surface-hover'}`}
             onClick={() => onChange(o.value)}

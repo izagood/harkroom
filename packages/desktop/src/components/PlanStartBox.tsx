@@ -136,7 +136,7 @@ export function PlanStartBox({ plan, stepIds, bulk = false, onClose, onStarted }
       {preview?.managerSkipped && <div data-testid="plan-start-manager-skipped" className="text-warning">{t(MANAGER_KEY[preview.managerSkipped])}</div>}
       {notice && <div data-testid="plan-start-changed" className="text-warning">{t('plan.start.changed')}</div>}
       {refreshing && <div data-testid="plan-start-refreshing" className="text-fg-muted">{t('plan.start.refreshing')}</div>}
-      {bulk && preview && <div data-testid="plan-start-turns" className="text-fg-muted">{t('plan.start.bulkTurns', { n: preview.posts.length })}</div>}
+      {bulk && preview && <div data-testid="plan-start-turns" className="text-fg-muted">{t('plan.start.bulkTurns', { count: preview.posts.length })}</div>}
       {bulk && (
         <ul data-testid="plan-start-list" className="py-1">
           {stepIds.map((id) => {

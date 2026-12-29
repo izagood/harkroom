@@ -557,7 +557,7 @@ export function McpServersSection() {
                         </span>
                         {cell.agents && (
                           <span className="font-normal text-fg-subtle" title={cell.agents.join(', ')} data-testid={`mcp-cell-agents-${row.name}`}>
-                            {t('mcpServers.cell.agentCount', { n: cell.agents.length })}
+                            {t('mcpServers.cell.agentCount', { count: cell.agents.length })}
                           </span>
                         )}
                       </span>

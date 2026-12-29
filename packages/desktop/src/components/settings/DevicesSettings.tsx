@@ -282,7 +282,7 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
       )}
       {done && done.kind !== 'kept' && (
         <p role="status" data-testid="device-registered" className="mb-3.5 text-fg">
-          <Mark kind="ok">{done.kind === 'replaced' ? t('devices.replaced', { n: done.moved }) : t('devices.registered', { name: done.name })}</Mark>
+          <Mark kind="ok">{done.kind === 'replaced' ? t('devices.replaced', { count: done.moved }) : t('devices.registered', { name: done.name })}</Mark>
         </p>
       )}
       {done?.kind === 'kept' && <ErrorBand testId="device-kept" title={t('devices.kept')} note={t('devices.keptNote')} />}
@@ -344,7 +344,7 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
           detail={(() => {
             if (!isRegistered) return t('devices.register.body');
             const n = here ? assigned(here.id)?.length : undefined;
-            return n === undefined ? t('devices.again.body') : t('devices.again.bodyCount', { n });
+            return n === undefined ? t('devices.again.body') : t('devices.again.bodyCount', { count: n });
           })()}
           detailKind="note"
           confirmLabel={t(busy ? 'devices.registering' : isRegistered ? 'devices.again' : 'devices.register')}
@@ -502,7 +502,7 @@ function DeviceRow({ op, caps, agents, seesAll, siblings, isHere = false, lines,
             )}
           </div>
           <div className="text-meta text-fg-muted" data-testid={`device-note-${op.id}`}>
-            {agents && t(isHere ? 'devices.assignedHere' : 'devices.assigned', { n: agents.length })}
+            {agents && t(isHere ? 'devices.assignedHere' : 'devices.assigned', { count: agents.length })}
             {agents && disk && ' · '}
             {disk && (diskPlain ? diskText : (
               <span data-testid={`operator-disk-${op.id}`} data-level={disk.level}>
@@ -514,7 +514,7 @@ function DeviceRow({ op, caps, agents, seesAll, siblings, isHere = false, lines,
           {!op.online && (
             <div className="text-meta text-fg-muted" data-testid={`device-offline-${op.id}`}>
               {op.lastSeenAt && <span title={dateTimeText(op.lastSeenAt, locale)}>{t('devices.lastSeen', { at: ago(new Date(op.lastSeenAt).getTime()) })} · </span>}
-              {agents && agents.length > 0 && `${t('devices.offlineAgents', { n: agents.length })} `}
+              {agents && agents.length > 0 && `${t('devices.offlineAgents', { count: agents.length })} `}
               {t('devices.offlineNote')}
             </div>
           )}

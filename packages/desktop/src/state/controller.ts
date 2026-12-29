@@ -2187,8 +2187,10 @@ export class Controller {
    *  - 병합 순서는 응답이 오는 순서와 상관없이 늘 **첫 페이지 → 창**이다(창은 채널 열기를 기다린 뒤 넣는다).
    *  - 기다리는 사이 사람이 다른 채널로 갔으면(`navGen`) 창·스레드·강조를 버린다.
    *  - 뒤채움·자동 이어 받기는 강조 **뒤로** 미룬다(`afterJump`) — 대상 창과 경쟁하지 않게.
+   *
+   * `opts.thread` 는 「스레드에서 열기」다 — 대상이 스레드의 첫 글이어도 그 스레드까지 연다. 없으면 채널의 그 자리로만 간다.
    */
-  async openMessage(messageId: string, known?: MessageRow): Promise<void> {
+  async openMessage(messageId: string, known?: MessageRow, opts: { thread?: boolean } = {}): Promise<void> {
     let target: MessageRow;
     // 부르는 쪽이 그 행을 이미 들고 있으면(검색 결과) 선조회를 건너뛴다 — 왕복 하나가 준다. 쓰는
     // 것은 id·채널·seq·스레드 뿌리·alsoInChannel 뿐이고, 모두 메시지가 사는 동안 바뀌지 않는다.
@@ -2235,7 +2237,7 @@ export class Controller {
     earlyThread?.catch(() => undefined);
     const finishJump = this.beginJump(target.channelId);
     try {
-      await this.jumpInto(target, wantsChannelWindow, covered, earlyAround, earlyThread);
+      await this.jumpInto(target, wantsChannelWindow, covered, earlyAround, earlyThread, opts.thread === true);
     } finally {
       finishJump();
     }
@@ -2248,6 +2250,7 @@ export class Controller {
     covered: () => boolean,
     earlyAround: Promise<MessagePage> | null,
     earlyThread: Promise<MessagePage> | null,
+    rootThread: boolean,
   ): Promise<void> {
     const opening = this.openChannel(target.channelId, { reveal: !target.threadRootId });
     // `openChannel` 은 동기 구간에서 `navGen` 을 올린다 — 그 값이 이 점프의 세대다.
@@ -2294,6 +2297,10 @@ export class Controller {
       await this.openThread(target.threadRootId, {
         channelId: target.channelId, aroundSeq: target.seq, prefetched: earlyThread ?? undefined,
       });
+      if (!stillHere()) return;
+    } else if (rootThread) {
+      // 스레드의 첫 글이다 — 채널의 그 자리로 간 뒤 그 글의 스레드도 연다.
+      await this.openThread(target.id, { channelId: target.channelId });
       if (!stillHere()) return;
     }
     // 강조는 openChannel 이 지운 **뒤에** 건다. 순서가 뒤바뀌면 방금 건 강조를 스스로 지운다.

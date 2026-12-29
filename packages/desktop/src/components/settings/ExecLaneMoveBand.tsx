@@ -124,7 +124,7 @@ export function ExecLaneMoveBand({ agentId, harness, lane, canEdit, onMoved, use
       {use !== 'idle' && use !== 'blocked' && stdioServers.length > 0 && (
         <p data-testid="exec-lane-stdio-warn" className="rounded-row bg-warning-surface px-3 py-2 text-meta text-warning">
           {t('agents.lane.stdioWarn')}{' '}
-          {t('agents.lane.stdioAttached', { n: stdioServers.length, names: stdioServers.join(', ') })}
+          {t('agents.lane.stdioAttached', { count: stdioServers.length, names: stdioServers.join(', ') })}
           {onOpenPermissions && (
             <>{' '}<button type="button" className="underline" onClick={onOpenPermissions}>{t('agents.lane.detachInPermissions')}</button></>
           )}

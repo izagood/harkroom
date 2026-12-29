@@ -701,7 +701,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               ? lineNames.get(row.id)?.base !== row.poolName && <span>{t('execCred.poolMeta', { pool: row.poolName })}</span>
               : <span>{t('execCred.poolHidden')}</span>)}
             {row.kind === 'pool' && typeof row.presenceDevices === 'number' && (
-              <span data-testid={`exec-credential-presence-${row.id}`}>{t('execCred.presenceDevices', { n: row.presenceDevices })}</span>
+              <span data-testid={`exec-credential-presence-${row.id}`}>{t('execCred.presenceDevices', { count: row.presenceDevices })}</span>
             )}
             {!row.usable && <span>{row.kind === 'key' ? t('execCred.unusable.key') : t('execCred.unusable.pool')}</span>}
           </>
@@ -900,7 +900,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               )}
               {status && status.humanPins > 0 && (
                 <div data-testid={`exec-credential-pins-${row.id}`} className="text-meta text-fg-muted">
-                  {t('execCred.humanPins', { n: status.humanPins })}
+                  {t('execCred.humanPins', { count: status.humanPins })}
                 </div>
               )}
             </>
@@ -1125,7 +1125,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
             {!laneWins && stdioServers.length > 0 && execHeadKind(data.allowed, harness) === 'key' && (
               <div data-testid="exec-credentials-stdio-warn" className="rounded-row bg-warning-surface px-3 py-2 text-meta text-warning [overflow-wrap:anywhere]">
                 {t('agents.lane.stdioWarn')}{' '}
-                {t('agents.lane.stdioAttached', { n: stdioServers.length, names: stdioServers.join(', ') })}
+                {t('agents.lane.stdioAttached', { count: stdioServers.length, names: stdioServers.join(', ') })}
                 {onOpenPermissions && (
                   <>{' '}<button type="button" className="underline" onClick={onOpenPermissions}>{t('agents.lane.detachInPermissions')}</button></>
                 )}
