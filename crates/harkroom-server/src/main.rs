@@ -4498,7 +4498,7 @@ async fn main() {
                 db_trace::kind(&e)
             ),
         }
-        // 부르기(317) — 모자라면 `on` 이어도 세기만 한다. 글은 자동화 sweep 이 세우므로 그 권한도 함께 본다.
+        // 부르기(318) — 모자라면 `on` 이어도 세기만 한다. 글은 자동화 sweep 이 세우므로 그 권한도 함께 본다.
         use harkroom_server::core::{failure_call, msg_post};
         let needed = [
             failure_repeat::PRIVILEGES,
