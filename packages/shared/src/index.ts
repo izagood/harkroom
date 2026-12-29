@@ -3236,7 +3236,13 @@ export interface AutomationGithubTrigger {
 /** 범용 hook(065) — GitHub Actions 의 curl 한 줄, CI, Jira 등. 필터 없이 들어오면 돈다. */
 export interface AutomationWebhookTrigger { kind: 'webhook' }
 
-export type AutomationTrigger = AutomationSchedule | AutomationGithubTrigger | AutomationWebhookTrigger;
+/**
+ * 같은 원인의 실패가 `channelIds` 에서 되풀이되면. 적은 채널만 센다. 부를 에이전트는 본문 맨 앞의 `@handle` 이다.
+ * 서버가 `GET /automations` 에 `failureTrigger: true` 를 실을 때만 새로 저장할 수 있고, `failureTriggerCalls: true` 가 없으면 세기만 하고 부르지 않는다.
+ */
+export interface AutomationFailureTrigger { kind: 'failure'; channelIds: string[] }
+
+export type AutomationTrigger = AutomationSchedule | AutomationGithubTrigger | AutomationWebhookTrigger | AutomationFailureTrigger;
 export type AutomationTriggerKind = AutomationTrigger['kind'] | 'manual';
 
 export interface AutomationView {
