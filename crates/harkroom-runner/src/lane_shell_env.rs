@@ -6,7 +6,7 @@
 //!
 //! - 값은 턴 파일(0600, 러너 상태 폴더의 턴 MCP 자리) 하나에만 있고 턴이 끝나면 지워진다. argv·claude 설정 폴더에는 그 파일의
 //!   **경로만** 간다.
-//! - 모델 인증에 쓰는 이름([`shell_visible`]·[`AWS_SIGNING_ENV`])과 그 값이 든 다른 이름은 싣지 않는다.
+//! - 모델 인증에 쓰는 이름([`shell_visible`]·[`CLOUD_MODEL_SECRETS`])과 그 값이 든 다른 이름은 싣지 않는다.
 //! - 셸에 이미 있는 이름은 건드리지 않는다 — 걷힌 것만 채운다.
 //! - 셸 변수 이름이 될 수 없는 이름(`npm_config_//…` 따위)은 이 길로 실을 수 없다.
 
@@ -34,27 +34,50 @@ const MODEL_AUTH_ENV: &[&str] = &[
     "AWS_BEARER_TOKEN_BEDROCK",
 ];
 
-/// claude 가 AWS 자격으로 모델에 붙게 하는 스위치.
-const AWS_MODEL_SWITCHES: &[&str] = &[
-    "CLAUDE_CODE_USE_BEDROCK",
-    "CLAUDE_CODE_USE_MANTLE",
-    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+/// 켜지면 클라우드 자격으로 모델에 붙는 스위치와, 그때 모델 인증 비밀이 되는 이름의 짝. 꺼져 있으면 보통의 클라우드 키다.
+/// 파일 경로·식별자만 받는 쪽(Vertex 의 `GOOGLE_APPLICATION_CREDENTIALS` 따위)은 비밀값이 아니라 적지 않는다.
+const CLOUD_MODEL_SECRETS: &[(&[&str], &[&str])] = &[
+    (
+        &[
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_MANTLE",
+            "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+        ],
+        &[
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SESSION_TOKEN",
+            "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+        ],
+    ),
+    (
+        &["CLAUDE_CODE_USE_FOUNDRY"],
+        &[
+            "AZURE_CLIENT_SECRET",
+            "AZURE_CLIENT_CERTIFICATE_PASSWORD",
+            "AZURE_PASSWORD",
+        ],
+    ),
 ];
 
-/// 위 스위치가 켜진 연결에서는 모델 인증 비밀이 되는 이름. 꺼져 있으면 보통의 클라우드 키다.
-const AWS_SIGNING_ENV: &[&str] = &["AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"];
+/// 켜진 스위치인가. 끄는 값으로 분명히 읽히는 것만 꺼짐으로 본다.
+fn switch_on(v: &str) -> bool {
+    !matches!(
+        v.trim().to_ascii_lowercase().as_str(),
+        "" | "0" | "false" | "no" | "off"
+    )
+}
 
-/// AWS 자격으로 모델에 붙는 연결인가. 끄는 값으로 분명히 읽히는 것만 꺼짐으로 본다.
-fn aws_signs_model(lane: &BTreeMap<String, String>) -> bool {
-    AWS_MODEL_SWITCHES
+/// 이 연결에서 모델 인증 비밀이 되는 클라우드 자격 이름.
+fn cloud_model_secrets(lane: &BTreeMap<String, String>) -> Vec<&'static str> {
+    CLOUD_MODEL_SECRETS
         .iter()
-        .filter_map(|k| lane.get(*k))
-        .any(|v| {
-            !matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "" | "0" | "false" | "no" | "off"
-            )
+        .filter(|(switches, _)| {
+            switches
+                .iter()
+                .any(|k| lane.get(*k).is_some_and(|v| switch_on(v)))
         })
+        .flat_map(|(_, names)| names.iter().copied())
+        .collect()
 }
 
 /// 셸에 되돌려도 되는 이름인가 — 셸 변수 이름 꼴이고, claude 자신의 설정·모델 인증 이름이 아닐 때.
@@ -76,14 +99,10 @@ fn sh_quote(s: &str) -> String {
 
 /// 턴 파일의 내용. 되돌릴 것이 없으면 `None`.
 pub fn shell_env_script(lane: &BTreeMap<String, String>) -> Option<String> {
-    let signing: &[&str] = if aws_signs_model(lane) {
-        AWS_SIGNING_ENV
-    } else {
-        &[]
-    };
+    let cloud = cloud_model_secrets(lane);
     let secrets: Vec<&str> = MODEL_AUTH_ENV
         .iter()
-        .chain(signing)
+        .chain(&cloud)
         .filter_map(|k| lane.get(*k))
         .map(|v| v.trim())
         .filter(|v| !v.is_empty())
@@ -92,7 +111,7 @@ pub fn shell_env_script(lane: &BTreeMap<String, String>) -> Option<String> {
         .iter()
         .filter(|(k, v)| {
             shell_visible(k)
-                && !signing.contains(&k.as_str())
+                && !cloud.contains(&k.as_str())
                 && !secrets.iter().any(|s| v.contains(s))
         })
         .map(|(k, v)| format!("[ -n \"${{{k}+x}}\" ] || export {k}={}\n", sh_quote(v)))

@@ -70,20 +70,35 @@ fn copies_of_any_model_auth_value_stay_hidden() {
     }
 }
 
-/// AWS 자격으로 모델에 붙는 연결에서만 AWS 비밀이 모델 인증 비밀이다.
+/// 클라우드 자격은 그 자격으로 모델에 붙는 연결에서만 모델 인증 비밀이다 — 값을 옮겨 적은 이름도 함께 가린다.
 #[test]
-fn aws_secrets_stay_hidden_only_when_they_authenticate_the_model() {
-    let names = |switch: Option<(&str, &str)>| -> Vec<String> {
-        let mut extra = vec![
+fn cloud_secrets_stay_hidden_only_when_they_authenticate_the_model() {
+    let aws = [
+        "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+    ];
+    let azure = [
+        "AZURE_CLIENT_CERTIFICATE_PASSWORD",
+        "AZURE_CLIENT_SECRET",
+        "AZURE_PASSWORD",
+    ];
+    // 비밀마다 `COPY_<이름>` 으로 값을 옮겨 적어 둔다.
+    let env = |switch: Option<(&str, &str)>| {
+        let mut m = lane(&[
             ("AWS_ACCESS_KEY_ID", "aws-id"),
-            ("AWS_SECRET_ACCESS_KEY", "aws-secret"),
-            ("AWS_SESSION_TOKEN", "aws-session"),
-            ("COPY_SECRET", "x:aws-secret"),
-            ("COPY_SESSION", "x:aws-session"),
+            ("AZURE_CLIENT_ID", "azure-id"),
             ("FOO_API_KEY", "v"),
-        ];
-        extra.extend(switch);
-        shell_env_script(&lane(&extra))
+        ]);
+        for n in aws.iter().chain(&azure) {
+            m.insert((*n).to_owned(), format!("<{n}>"));
+            m.insert(format!("COPY_{n}"), format!("x:<{n}>"));
+        }
+        m.extend(switch.map(|(k, v)| (k.to_owned(), v.to_owned())));
+        m
+    };
+    let names = |switch: Option<(&str, &str)>| -> Vec<String> {
+        shell_env_script(&env(switch))
             .unwrap()
             .lines()
             .map(|l| {
@@ -92,22 +107,26 @@ fn aws_secrets_stay_hidden_only_when_they_authenticate_the_model() {
             })
             .collect()
     };
-    let all = [
-        "AWS_ACCESS_KEY_ID",
-        "AWS_SECRET_ACCESS_KEY",
-        "AWS_SESSION_TOKEN",
-        "COPY_SECRET",
-        "COPY_SESSION",
-        "FOO_API_KEY",
-    ];
+    let without = |hidden: &[&str]| -> Vec<String> {
+        env(None)
+            .into_keys()
+            .filter(|k| !k.starts_with("ANTHROPIC_"))
+            .filter(|k| !hidden.contains(&k.strip_prefix("COPY_").unwrap_or(k)))
+            .collect()
+    };
+    let all = without(&[]);
+    assert_eq!(all.len(), 15);
     assert_eq!(names(None), all);
-    for switch in AWS_MODEL_SWITCHES {
+    for (switch, hidden) in [
+        ("CLAUDE_CODE_USE_BEDROCK", &aws),
+        ("CLAUDE_CODE_USE_MANTLE", &aws),
+        ("CLAUDE_CODE_USE_ANTHROPIC_AWS", &aws),
+        ("CLAUDE_CODE_USE_FOUNDRY", &azure),
+    ] {
+        let rest = without(hidden);
+        assert_eq!(rest.len(), 9);
         for on in ["1", "true", "YES", "on", "2"] {
-            assert_eq!(
-                names(Some((switch, on))),
-                ["AWS_ACCESS_KEY_ID", "FOO_API_KEY"],
-                "{switch}={on}"
-            );
+            assert_eq!(names(Some((switch, on))), rest, "{switch}={on}");
         }
         for off in ["0", "false", "No", "off", " "] {
             assert_eq!(names(Some((switch, off))), all, "{switch}={off}");
