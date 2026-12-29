@@ -182,7 +182,7 @@ fn add_local_no_proxy(env: &mut BTreeMap<String, String>) {
     }
 }
 
-/// 정본 `PROVIDER_LANE_FIXED_ENV` — lane 턴에 늘 얹는 동작 스위치.
+/// 정본 `PROVIDER_LANE_FIXED_ENV` — lane 턴에 기본으로 얹는 동작 스위치. 키의 추가 설정에 같은 이름이 있으면 그 값이 이긴다.
 pub fn provider_lane_fixed_env(h: AgentHarness) -> &'static [(&'static str, &'static str)] {
     use AgentHarness::*;
     match h {

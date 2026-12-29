@@ -68,7 +68,7 @@ pub fn provider_lane_notice(code: &str) -> String {
     }
     if code == RELAY_UNAVAILABLE_CODE {
         return "(이 기기의 모델 중계를 쓸 수 없어 API 키 턴을 띄우지 않았습니다 — 오퍼레이터를 다시 띄운 뒤 다시 불러 주세요. \
-                또 멈추면 데스크톱의 에이전트 설정 › 모델 연결에서 API 주소와 키를 확인해 주세요. 까닭: relay_unavailable)"
+                또 멈추면 데스크톱의 에이전트 설정 › 모델 연결에서 API 주소·키·추가 설정을 확인해 주세요. 까닭: relay_unavailable)"
             .into();
     }
     if code == DEVICE_KEY_OWNER_ONLY_CODE {

@@ -167,7 +167,7 @@ pub fn lane_unmeasured_notice(
     )
 }
 
-/// 정본 `laneScrubsSubprocessEnv` — 이 하네스가 lane 턴에서 하위 프로세스 env 를 걷는가.
+/// 정본 `laneScrubsSubprocessEnv` — 이 하네스가 lane 턴에서 기본으로 하위 프로세스 env 를 걷는가(키의 추가 설정은 보지 않는다).
 pub fn lane_scrubs_subprocess_env(harness: AgentHarness) -> bool {
     provider_lane_fixed_env(harness).contains(&("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "1"))
 }
