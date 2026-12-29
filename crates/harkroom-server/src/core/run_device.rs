@@ -211,16 +211,34 @@ pub async fn devices_now(agents: &[String]) -> Result<Option<Vec<(String, String
     }
 }
 
-/// 기기에서 돌 수 있는 에이전트. 꺼져 있으면 `None`.
+/// [`devices_now`] 를 정의 보내기 차례 안에서 에이전트 하나만 — 읽기에 시한이 있다([`super::agent_disable::read_tx`]).
+pub(super) async fn devices_in_turn(
+    agent: &str,
+) -> Result<Option<Vec<(String, String)>>, sqlx::Error> {
+    let Some(db) = POOL.get() else {
+        return Ok(None);
+    };
+    let mut tx = super::agent_disable::read_tx(db).await?;
+    let rows = sqlx::query_as(DEVICES_SQL)
+        .bind([agent.to_owned()])
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Some(rows))
+}
+
+/// 기기에서 돌 수 있는 에이전트. 꺼져 있으면 `None`. 정의 보내기 차례 안에서 읽는다(시한이 있다).
 pub async fn agents_now(device: &str) -> Result<Option<Vec<String>>, sqlx::Error> {
-    match POOL.get() {
-        Some(db) => sqlx::query_scalar(AGENTS_SQL)
-            .bind(device)
-            .fetch_all(db)
-            .await
-            .map(Some),
-        None => Ok(None),
-    }
+    let Some(db) = POOL.get() else {
+        return Ok(None);
+    };
+    let mut tx = super::agent_disable::read_tx(db).await?;
+    let runs = sqlx::query_scalar(AGENTS_SQL)
+        .bind(device)
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Some(runs))
 }
 
 /// 거둘 후보([`REACH_SQL`]). 꺼져 있으면 `None`.

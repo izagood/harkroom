@@ -104,24 +104,35 @@ pub const LINE_POOLS_SQL: &str = "select distinct e.pool_harness, e.pool_name \
       order by 1, 2";
 
 pub async fn line_pools_with(
-    pool: &PgPool,
+    db: impl sqlx::PgExecutor<'_>,
     agent: &str,
     operator: &str,
 ) -> Result<Vec<(String, String)>, sqlx::Error> {
     sqlx::query_as(LINE_POOLS_SQL)
         .bind(agent)
         .bind(operator)
-        .fetch_all(pool)
+        .fetch_all(db)
         .await
 }
 
 /// 그 기기로 보낼 정의에 `linePools` 를 단다. 줄 상태 읽기 권한([`enable_lines`])이 없거나 못 읽으면 달지 않는다 —
-/// 그러면 오퍼레이터는 지금처럼 로컬 설정에 있는 것만 받는다.
-pub async fn with_line_pools(mut def: Value, agent: &str, operator: &str) -> Value {
+/// 그러면 오퍼레이터는 지금처럼 로컬 설정에 있는 것만 받는다. 시한에 걸린 읽기만 오류다: 풀이 빠진 정의를 보내지 않고 부른 쪽이
+/// 다시 해 본다. 차례([`super::agent_disable::in_order`]) 안에서 부른다.
+pub(super) async fn with_line_pools(
+    mut def: Value,
+    agent: &str,
+    operator: &str,
+) -> sqlx::Result<Value> {
     let (Some(pool), true) = (POOL.get(), LINES.get().is_some()) else {
-        return def;
+        return Ok(def);
     };
-    match line_pools_with(pool, agent, operator).await {
+    let read = async {
+        let mut tx = super::agent_disable::read_tx(pool).await?;
+        let rows = line_pools_with(&mut *tx, agent, operator).await?;
+        tx.commit().await?;
+        Ok(rows)
+    };
+    match read.await {
         Ok(rows) if rows.is_empty() => {}
         Ok(rows) => {
             if let Some(o) = def.as_object_mut() {
@@ -132,12 +143,13 @@ pub async fn with_line_pools(mut def: Value, agent: &str, operator: &str) -> Val
                 o.insert("linePools".into(), Value::Array(v));
             }
         }
+        Err(e) if super::mcp::search::is_statement_timeout(&e) => return Err(e),
         Err(e) => eprintln!(
             "core: line pools read failed ({})",
             crate::db_trace::kind(&e)
         ),
     }
-    def
+    Ok(def)
 }
 
 /// `linePools` 를 달 수 있나([`with_line_pools`]) — 아니면 풀이 바뀌어도 정의가 그대로라 다시 보낼 까닭이 없다.
