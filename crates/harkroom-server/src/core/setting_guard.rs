@@ -499,6 +499,8 @@ mod tests {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = vec![];
         sources(&src, &mut files);
+        // 붙여 적으면 이 줄이 `tests/lints.rs` 의 같은 검사에 걸린다.
+        const RAW_ROUTE: &str = concat!(".route", "(");
         let (mut real, mut unknown) = (BTreeSet::new(), vec![]);
         for f in files {
             let name = f.strip_prefix(&src).unwrap().to_str().unwrap().to_owned();
@@ -508,7 +510,7 @@ mod tests {
             let text = std::fs::read_to_string(&f).unwrap();
             // 표를 거치지 않고 붙인 줄은 여기서 보이지 않는다.
             assert!(
-                !text.contains(".route(")
+                !text.contains(RAW_ROUTE)
                     || ["routes.rs", "proxy.rs", "direct.rs"].contains(&&*name),
                 "{name}: 라우트는 route_table 의 Table 로 붙인다"
             );
