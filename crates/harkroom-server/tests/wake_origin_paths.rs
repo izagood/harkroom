@@ -284,6 +284,8 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/lease_work_gap.rs", 13, 0, 0),
         // 카드에 적힌 일을 읽기만 한다 — 머지 권한 카드의 [이 일에 더하기].
         ("src/core/card_work.rs", 1, 0, 0),
+        // 읽기만 한다 — 일이 안 적힌 머지 카드의 허락에서, 카드를 세운 턴부터 거슬러 올라가 원래 일을 찾는다.
+        ("src/core/card_resume.rs", 8, 0, 0),
         // 카드에 적힌 일의 시킨 사람을 읽기만 한다 — 단계별로 누를 사람을 정하는 판정.
         ("src/core/decide_stage.rs", 1, 0, 0),
         // 끝난 임대의 일을 읽기만 한다 — 시킨 사람을 찾아 다른 사람의 글을 센다(+ 권한 목록).
