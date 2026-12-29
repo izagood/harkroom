@@ -266,6 +266,9 @@ WAKE_ORIGIN_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WAKE_ONLY_ON_GRANTS[@]}" 'inser
 
 # 턴 끝 판정은 임대를 내고 끝내며(`turn_lease`) 작업 판을 쓴다(`work`).
 TURN_END_JUDGE_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WORK_GRANTS[@]}")
+# 회사/개인 표시(325, `account_side::PRIVILEGES`) — 자격 길의 나머지 권한은 읽기다.
+ACCOUNT_SIDE_GRANTS=('update (account_side) on exec_credential' 'insert on audit_log')
+
 # 정리 회차를 보통 턴으로(마이그 233): 임대를 내고 끝내는 역할·글 쓰는 역할·sweep 역할이 bg_job 에 새 GRANT 없이 회차를 옮기는지 본다.
 BG_ROUND_GRANTS=("${BG_GRANTS[@]}" "${TURN_LEASE_GRANTS[@]}" 'insert on message')
 
@@ -276,15 +279,13 @@ REMOVED_POOL_GRANTS=(
   "update on agent_exec_credential"
 )
 
-# 회사/개인 표시(323, `account_side::PRIVILEGES`) — 자격 길의 나머지 권한은 읽기다.
-ACCOUNT_SIDE_GRANTS=('update (account_side) on exec_credential' 'insert on audit_log')
-
 # 시험 → 쓰기 역할 표(없으면 쓰기 풀 없이 돈다).
 grants_for() {
   case "$1" in
     operator|relay_live|turn_settle|turn_cancel) echo OPERATOR_GRANTS ;;
     cancel_requester) echo CANCEL_REQUESTER_GRANTS ;;
     credential_presence_report) echo REMOVED_POOL_GRANTS ;;
+    account_side) echo ACCOUNT_SIDE_GRANTS ;;
     operator_device_key|direct_entrance) echo OPERATOR_DEVICE_KEY_GRANTS ;;
     session_device_key) echo SESSION_DEVICE_KEY_GRANTS ;;
     wake) echo WAKE_GRANTS ;;
@@ -341,7 +342,6 @@ grants_for() {
     turn_end_judge | late_judge | light_work) echo TURN_END_JUDGE_GRANTS ;;
     use_grant_revoke) echo USE_GRANT_REVOKE_GRANTS ;;
     use_grant_write) echo USE_GRANT_WRITE_GRANTS ;;
-    account_side) echo ACCOUNT_SIDE_GRANTS ;;
     bg_round) echo BG_ROUND_GRANTS ;;
     *) echo '' ;;
   esac

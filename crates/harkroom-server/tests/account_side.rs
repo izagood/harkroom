@@ -1,4 +1,4 @@
-//! 실행 자격 줄의 회사/개인 표시(`core/account_side.rs`, 323)를 실제 스키마와 HTTP 길에서 본다: 누가 바꿀 수 있나, 누구에게 보이나,
+//! 실행 자격 줄의 회사/개인 표시(`core/account_side.rs`, 325)를 실제 스키마와 HTTP 길에서 본다: 누가 바꿀 수 있나, 누구에게 보이나,
 //! 에이전트의 차례를 바꿀 때 회사와 개인을 넘나드는지의 판정. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 mod common;
 

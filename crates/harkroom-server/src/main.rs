@@ -920,7 +920,7 @@ async fn main() {
         }
         None => false,
     };
-    // 회사/개인 표시 바꾸기(`PUT /exec/credentials/{id}/account-side`, 323) — 그 칸의 UPDATE 가 있을 때만. 없어도 나머지 자격 길은 돈다.
+    // 회사/개인 표시 바꾸기(`PUT /exec/credentials/{id}/account-side`, 325) — 그 칸의 UPDATE 가 있을 때만. 없어도 나머지 자격 길은 돈다.
     let account_side = match &exec_credential {
         Some(w) => {
             let needed = harkroom_server::core::account_side::PRIVILEGES;
