@@ -1225,6 +1225,7 @@ enum ElsewhereState {
 /// 에이전트가 스스로 걸어 둔 다음 깨움(`GET /agent-wakes?scope=visible`).
 class AgentWake {
   const AgentWake({
+    required this.id,
     required this.agentAccountId,
     required this.channelId,
     required this.threadRootId,
@@ -1232,6 +1233,8 @@ class AgentWake {
     required this.reason,
   });
 
+  /// 예약 id. 한 에이전트가 같은 스레드에 여럿 걸 수 있어 줄은 이것으로 가린다.
+  final String id;
   final String agentAccountId;
   final String channelId;
   final String threadRootId;
@@ -1241,6 +1244,7 @@ class AgentWake {
   final String? reason;
 
   static AgentWake fromJson(Map<String, Object?> j) => AgentWake(
+        id: _str(j['id']),
         agentAccountId: _str(j['agentAccountId']),
         channelId: _str(j['channelId']),
         threadRootId: _str(j['threadRootId']),
