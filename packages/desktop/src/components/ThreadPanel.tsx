@@ -8,6 +8,7 @@ import { useLaneView } from '../lib/laneView';
 import { getCommunityController, useActiveStore, useCommunityRegistry } from '../state/communities';
 import { getController } from '../state/controller';
 import { useHighlightedId, useWindowView } from '../state/windowView';
+import { openThreadFromWindow } from '../lib/windowLinks';
 import { openWindow } from '../lib/windowActions';
 import { MessageItem } from './MessageItem';
 import { useThreadTitle } from '../lib/useThreadTitle';
@@ -331,6 +332,11 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     (id: string) => { void view.openMessage(id).catch(() => {}); },
     [view],
   );
+  // 스레드의 머리 글로 `openMessage` 하면 채널에서 그 글만 강조하고 스레드는 열지 않는다 — 채널을 알므로 스레드를 바로 연다.
+  const openWorkThread = useCallback((rootId: string, channelId: string) => {
+    if (view.windowKey === null) view.openThread(rootId, { channelId });
+    else openThreadFromWindow(view, rootId, channelId);
+  }, [view]);
   const exceptions = headExceptions(progress, workItems, (id) => isPermissionCardMeta(thread.find((m) => m.id === id)?.meta ?? {}));
   const terminals = useThreadTerminals(thread);
   // 이 스레드에 올라온 가장 최근 미리보기 — 옆 칸의 「미리보기」 탭과 ⋯ 메뉴가 연다.
@@ -894,7 +900,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         {stripShown && (
           <ThreadRunningLines items={workItems} onDetail={(id) => openTerminals.find((x) => x.id === id)?.open ?? null} />
         )}
-        {stripShown && elsewhere && <ElsewhereLines key={threadRootId} work={elsewhere} onOpen={openWorkMessage} />}
+        {stripShown && elsewhere && <ElsewhereLines key={threadRootId} work={elsewhere} onOpen={openWorkThread} />}
         {/* ② 받아 둔 답글의 끝. 그 아래는 비어 있는 것이 아니라 **모른다.** */}
         {replies > 0 && stale && fetchHere !== 'noResponse' && (
           <div data-testid="thread-held-boundary" role="note"

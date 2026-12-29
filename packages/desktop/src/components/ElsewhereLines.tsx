@@ -21,7 +21,7 @@ const SHOWN = 3;
 export function ElsewhereLines({ work, onOpen }: {
   work: ElsewhereWork;
   /** 그 일의 스레드로 간다. */
-  onOpen: (threadRootId: string) => void;
+  onOpen: (threadRootId: string, channelId: string) => void;
 }) {
   const t = useT();
   const [all, setAll] = useState(false);
@@ -61,7 +61,7 @@ function waitKey(w: ElsewhereWait): MessageKey {
   return WAIT[w.kind];
 }
 
-function Line({ line, onOpen }: { line: ElsewhereLine; onOpen: (threadRootId: string) => void }) {
+function Line({ line, onOpen }: { line: ElsewhereLine; onOpen: (threadRootId: string, channelId: string) => void }) {
   const t = useT();
   const locale = useLocale();
   const accounts = useActiveStore((s) => s.accounts);
@@ -87,10 +87,11 @@ function Line({ line, onOpen }: { line: ElsewhereLine; onOpen: (threadRootId: st
   const ms = at === null ? null : elapsedMs(at, Date.now());
   const said = [turn ? t('elsewhere.working') : t(waitKey(wait!)), ...(ms === null ? [] : [turn ? runningLabel(ms, locale, t) : t('elsewhere.for', { duration: durationLabel(ms, locale, 'coarse') })])].join(' · ');
   // 하는 일은 진행 글의 첫 줄 원문이다 — 멘션은 이름으로 바꾸고 마크다운을 걷는다. 서버가 자른 끝에 걸린 토큰 조각은 버린다.
+  // 백틱은 먼저 걷는다: `bodyWithHandles` 는 코드 구간의 멘션을 바꾸지 않아 계정 id 가 그대로 남는다.
   const what = turn
-    ? turn.doing && ruleTitleFromText(bodyWithHandles(turn.doing.replace(/<@[^>\s]*$/, ''), accounts, groups, teams ?? undefined))
+    ? turn.doing && ruleTitleFromText(bodyWithHandles(turn.doing.replace(/`/g, '').replace(/<@[^>\s]*$/, ''), accounts, groups, teams ?? undefined))
     : wait!.title;
-  const root = (turn ?? wait!).threadRootId;
+  const { threadRootId, channelId } = turn ?? wait!;
   return (
     <li data-kind={turn ? 'turn' : blocked ? 'blocked' : 'wait'} className="flex min-w-0 items-start gap-2.5">
       <span className={`flex h-lh w-4 shrink-0 items-center justify-center ${turn ? 'text-state-active' : blocked ? 'text-danger' : ''}`}>
@@ -104,7 +105,7 @@ function Line({ line, onOpen }: { line: ElsewhereLine; onOpen: (threadRootId: st
         {what && ` — ${what}`}
       </span>
       <button type="button" data-testid="thread-elsewhere-open" aria-label={t('elsewhere.openAria', { name })}
-        className="ml-auto shrink-0 rounded-row text-link hover:underline" onClick={() => onOpen(root)}>
+        className="ml-auto shrink-0 rounded-row text-link hover:underline" onClick={() => onOpen(threadRootId, channelId)}>
         {t('elsewhere.open')}
       </button>
     </li>

@@ -1149,8 +1149,14 @@ class ElsewhereWork {
         reason: text(block?['why']) ?? text(block?['stage']),
       ));
     }
+    // 같은 작업 스레드의 PR 줄이 있으면 쉬는 담당 줄은 같은 일을 두 번 말한다 — 막힌 담당만 남긴다.
+    final withPr = {for (final w in waits) if (w.kind != 'agent') w.threadRootId};
     return ElsewhereWork(
-      lines: [...waits.where((w) => w.blocked), ...turns, ...waits.where((w) => !w.blocked)],
+      lines: [
+        ...waits.where((w) => w.blocked),
+        ...turns,
+        ...waits.where((w) => !w.blocked && !(w.kind == 'agent' && withPr.contains(w.threadRootId))),
+      ],
       hidden: j['elsewhere'] == true,
     );
   }

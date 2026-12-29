@@ -45,8 +45,11 @@ String _ago(int minutes) => DateTime.now().toUtc().subtract(Duration(minutes: mi
 Map<String, Object?> _turn([String doing = '시험 고치는 중']) =>
     {'agentAccountId': _builder, 'startedAt': _ago(3), 'doing': doing, 'channelId': 'c2', 'threadRootId': 'w1'};
 
-Map<String, Object?> _pr(String kind, {int number = 7, Object? blocked, bool? known}) => {
-      'kind': kind, 'repo': 'o/app', 'number': number, 'checks': blocked == null ? 'running' : 'failed', 'since': _ago(12),
+Map<String, Object?> _idle(String root, {Object? blocked}) =>
+    {'kind': 'agent', 'agentAccountId': _builder, 'title': null, 'since': _ago(5), 'blocked': blocked, 'channelId': 'c2', 'threadRootId': root};
+
+Map<String, Object?> _pr(String kind, {int number = 7, Object? blocked, bool? known, String? checks}) => {
+      'kind': kind, 'repo': 'o/app', 'number': number, 'checks': checks ?? (blocked == null ? 'running' : 'failed'), 'since': _ago(12),
       'blocked': blocked, 'channelId': 'c2', 'threadRootId': 'w2', 'known': ?known,
     };
 
@@ -100,12 +103,32 @@ void main() {
     await tester.tap(find.byKey(const Key('elsewhere-more')));
     await tester.pump();
     expect(find.textContaining(RegExp('^app #7 머지를 기다리는 중')), findsOneWidget);
+    // 편 뒤에는 같은 자리에서 다시 접는다.
+    await tester.ensureVisible(find.text(ko.elsewhereLess));
+    await tester.tap(find.text(ko.elsewhereLess));
+    await tester.pump();
+    expect(find.textContaining('app #7'), findsNothing);
+    expect(find.text(ko.elsewhereMore('2')), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('하는 일의 멘션은 이름으로, 굵은 글씨 표는 걷고 적는다', (tester) async {
-    await open(tester, _Server()..progress = {'turns': [_turn('**화면** 고치고 <@$_builder>에게 보냄')], 'waits': <Object>[], 'elsewhere': false});
+    await open(tester, _Server()..progress = {'turns': [_turn('**화면** 고치고 `<@$_builder>`에게 보냄')], 'waits': <Object>[], 'elsewhere': false});
     expect(find.textContaining(RegExp(r' — 화면 고치고 @builder에게 보냄$')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('같은 작업 스레드에 PR 줄이 있으면 쉬는 담당 줄은 빼고, 막힌 담당과 다른 스레드의 담당은 남긴다', (tester) async {
+    await open(tester, _Server()..progress = {'turns': <Object>[], 'waits': [_idle('w2'), _pr('checks', checks: 'failed')], 'elsewhere': false});
+    expect(find.textContaining('builder'), findsNothing);
+    expect(find.textContaining(RegExp('^app #7 CI 실패, 고치기를 기다리는 중 · 12분')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    final silent = {'stage': 'agent', 'why': 'silent', 'since': _ago(40)};
+    await open(tester, _Server()..progress = {'turns': <Object>[], 'waits': [_idle('w2', blocked: silent), _pr('checks')], 'elsewhere': false});
+    expect(find.textContaining(RegExp('^builder 막힘: 담당이 멈춰 있음')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await open(tester, _Server()..progress = {'turns': <Object>[], 'waits': [_idle('w3'), _pr('checks')], 'elsewhere': false});
+    expect(find.textContaining(RegExp('^builder 맡은 일이 남음')), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 

@@ -11,12 +11,14 @@ export interface ElsewhereTurn {
   agentAccountId: string;
   startedAt: string | null;
   doing: string | null;
+  channelId: string;
   threadRootId: string;
 }
 
 export interface ElsewhereWait {
   kind: WaitKind;
   since: string | null;
+  channelId: string;
   threadRootId: string;
   /** `agent` 일 때만. */
   agentAccountId: string | null;
@@ -49,17 +51,20 @@ export function readElsewhereWork(raw: unknown): ElsewhereWork {
   const turns = rows(r.turns).flatMap((x): ElsewhereTurn[] => {
     const agentAccountId = text(x.agentAccountId);
     const threadRootId = text(x.threadRootId);
-    return agentAccountId && threadRootId ? [{ agentAccountId, threadRootId, startedAt: text(x.startedAt), doing: text(x.doing) }] : [];
+    const channelId = text(x.channelId);
+    return agentAccountId && threadRootId && channelId ? [{ agentAccountId, channelId, threadRootId, startedAt: text(x.startedAt), doing: text(x.doing) }] : [];
   });
   const waits = rows(r.waits).flatMap((x): ElsewhereWait[] => {
     const threadRootId = text(x.threadRootId);
-    if (!threadRootId || typeof x.kind !== 'string' || !KINDS.has(x.kind)) return [];
+    const channelId = text(x.channelId);
+    if (!threadRootId || !channelId || typeof x.kind !== 'string' || !KINDS.has(x.kind)) return [];
     const b = typeof x.blocked === 'object' && x.blocked !== null ? (x.blocked as Raw) : null;
     // 담당에서 막혔으면 까닭이, PR 에서 막혔으면 단계가 곧 까닭이다.
     const reason = b ? text(b.why) ?? text(b.stage) : null;
     return [{
       kind: x.kind as WaitKind,
       since: text(x.since),
+      channelId,
       threadRootId,
       agentAccountId: text(x.agentAccountId),
       title: text(x.title),
@@ -90,10 +95,12 @@ export function elsewhereState(work: ElsewhereWork): ElsewhereState | null {
 
 export function elsewhereLines(work: ElsewhereWork): ElsewhereLine[] {
   const wait = (w: ElsewhereWait): ElsewhereLine => ({ kind: 'wait', wait: w });
+  // 같은 작업 스레드의 PR 줄이 있으면 쉬는 담당 줄은 같은 일을 두 번 말한다 — 막힌 담당만 남긴다.
+  const withPr = new Set(work.waits.filter((w) => w.kind !== 'agent').map((w) => w.threadRootId));
   return [
     ...work.waits.filter((w) => w.blocked).map(wait),
     ...work.turns.map((turn): ElsewhereLine => ({ kind: 'turn', turn })),
-    ...work.waits.filter((w) => !w.blocked).map(wait),
+    ...work.waits.filter((w) => !w.blocked && !(w.kind === 'agent' && withPr.has(w.threadRootId))).map(wait),
     ...(work.hidden ? [{ kind: 'hidden' } as const] : []),
   ];
 }

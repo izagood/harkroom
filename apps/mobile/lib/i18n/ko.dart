@@ -948,11 +948,13 @@ class StringsKo implements Strings {
   @override
   String elsewhereMore(String n) => '$n개 더 보기';
   @override
+  String get elsewhereLess => '접기';
+  @override
   String get elsewhereWaitAgent => '맡은 일이 남음, 지금은 쉬는 중';
   @override
   String get elsewhereWaitChecks => 'CI를 기다리는 중';
   @override
-  String get elsewhereWaitChecksFailed => 'CI 실패';
+  String get elsewhereWaitChecksFailed => 'CI 실패, 고치기를 기다리는 중';
   @override
   String get elsewhereWaitQueue => '머지 차례를 기다리는 중';
   @override

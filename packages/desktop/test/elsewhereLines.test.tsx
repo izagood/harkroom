@@ -37,7 +37,7 @@ describe('다른 스레드에서 하는 일', () => {
       expect.stringMatching(/^app #7 CI를 기다리는 중 · 12분/),
     ]);
     fireEvent.click(screen.getAllByTestId('thread-elsewhere-open')[1]!);
-    expect(onOpen).toHaveBeenCalledWith('w2');
+    expect(onOpen).toHaveBeenCalledWith('w2', 'c2');
   });
 
   it('막힌 것이 맨 위에 서고, 낱말로도 「막힘」이라 말한다', () => {
@@ -55,7 +55,22 @@ describe('다른 스레드에서 하는 일', () => {
     const doing = (text: string) => { show({ turns: [{ ...turn, doing: text }], waits: [], elsewhere: false }); const said = lines()[0]; cleanup(); return said; };
     expect(doing(`**화면** 고치고 <@${REVIEWER}>에게 보냄`)).toMatch(/ — 화면 고치고 @reviewer에게 보냄$/);
     expect(doing('검토 맡김 <@0a1b2c')).toMatch(/ — 검토 맡김$/);
+    expect(doing(`화면을 \`<@${REVIEWER}>\`에게 \`검토\` 맡김`)).toMatch(/ — 화면을 @reviewer에게 검토 맡김$/);
     expect(doing('**')).not.toContain('—');
+  });
+
+  it('같은 작업 스레드에 PR 줄이 있으면 쉬는 담당 줄은 빼고, 막힌 담당과 다른 스레드의 담당은 남긴다', () => {
+    const idle = (threadRootId: string, blocked: unknown = null) => ({ kind: 'agent', agentAccountId: 'a1', title: null, since: ago(5), blocked, channelId: 'c2', threadRootId });
+    show({ turns: [], waits: [idle('w2'), idle('w3'), pr('checks')], elsewhere: false });
+    expect(lines()).toEqual([expect.stringMatching(/^builder 맡은 일이 남음/), expect.stringMatching(/^app #7 /)]);
+    cleanup();
+    show({ turns: [], waits: [idle('w2', { stage: 'agent', why: 'silent', since: ago(40) }), pr('checks')], elsewhere: false });
+    expect(lines()).toEqual([expect.stringMatching(/^builder 막힘: 담당이 멈춰 있음/), expect.stringMatching(/^app #7 /)]);
+  });
+
+  it('막힘으로 적히기 전의 CI 실패는 고치기를 기다린다고 말한다', () => {
+    show({ turns: [], waits: [pr('checks', { checks: 'failed' })], elsewhere: false });
+    expect(lines()[0]).toMatch(/^app #7 CI 실패, 고치기를 기다리는 중 · 12분/);
   });
 
   it('못 보는 채널의 일은 있다는 것만 말하고 갈 길도 없다', () => {
@@ -85,11 +100,12 @@ describe('다른 스레드에서 하는 일', () => {
 });
 
 describe('스레드 머리와 함께', () => {
+  const openThread = vi.fn(async () => undefined);
   const open = (threadElsewhere: () => Promise<unknown>) => {
     const ask = vi.fn(threadElsewhere);
     setController({
       api: { threadTurns: vi.fn(async () => []), agentWakes: vi.fn(async () => []), threadWork: vi.fn(async () => []), threadWorkAll: vi.fn(async () => []), threadElsewhere: ask },
-      openMessage: vi.fn(async () => undefined), reply: vi.fn(async () => undefined), closeThread: vi.fn(), openThread: vi.fn(), retryThread: vi.fn(async () => undefined),
+      openMessage: vi.fn(async () => undefined), reply: vi.fn(async () => undefined), closeThread: vi.fn(), openThread, retryThread: vi.fn(async () => undefined),
     } as unknown as Controller);
     useActiveStore.getState().set({
       me: acc('u1', 'me'), activeChannelId: 'c1', threadRootId: 'm1', connected: true,
@@ -106,6 +122,12 @@ describe('스레드 머리와 함께', () => {
     cleanup();
     open(async () => ({ turns: [], waits: [], elsewhere: true }));
     await waitFor(() => expect(chip()).toBe('waiting'));
+  });
+
+  it('「스레드 열기」는 채널의 글이 아니라 그 스레드를 연다', async () => {
+    open(async () => ({ turns: [turn], waits: [], elsewhere: false }));
+    fireEvent.click(await screen.findByTestId('thread-elsewhere-open'));
+    expect(openThread).toHaveBeenCalledWith('w1', { channelId: 'c2' });
   });
 
   it('다른 스레드에 막힌 일이 있으면 도는 일이 있어도 「막힘」이다', async () => {
