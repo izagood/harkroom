@@ -176,6 +176,8 @@ pub fn spawn_outbox_listener(pool: PgPool, listen_url: String, hub: Hub) {
                     continue;
                 }
             };
+            // 끊기면 sqlx 안에서 다시 붙지 않고 이 바깥 고리로 나온다 — sqlx 0.9.1 의 다시 붙기는 연결이 끊김으로 실패하는 동안 쉬지 않고 되풀이한다.
+            listener.eager_reconnect(false);
             if listener.listen(EVENT_OUTBOX_CHANNEL).await.is_err() {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 continue;
@@ -186,9 +188,9 @@ pub fn spawn_outbox_listener(pool: PgPool, listen_url: String, hub: Hub) {
             // 다시 붙은 사이에 놓친 알림이 있을 수 있다.
             let _ = super::switches::reload(&pool).await;
             loop {
-                let n = match listener.recv().await {
-                    Ok(n) => n,
-                    Err(_) => break,
+                let n = match listener.try_recv().await {
+                    Ok(Some(n)) => n,
+                    Ok(None) | Err(_) => break,
                 };
                 if n.channel() == super::switches::SWITCH_CHANNEL {
                     let _ = super::switches::reload(&pool).await;

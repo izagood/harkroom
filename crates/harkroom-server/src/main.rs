@@ -7687,6 +7687,12 @@ async fn enable_cred_limit(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: credential limit report off — missing privileges {m:?}"),
         Err(_) => eprintln!("front: credential limit report off — privilege check failed"),
     }
+    // 한도에 닿은 때를 임대 줄에도 적는다(마이그레이션 323) — 없으면 다시 주기 판정이 표지의 시각을 본다(앞 판 그대로).
+    match write::missing_in(pool, cl::LEASE_LIMIT_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => cl::enable_lease_limit(),
+        Ok(m) => eprintln!("front: per-lease limit note off — missing privileges {m:?}"),
+        Err(_) => eprintln!("front: per-lease limit note off — privilege check failed"),
+    }
 }
 
 /// X3a(D10) — 임대 발급 때 자격을 한 번 골라 임대에 적는다. 자격 고르기가 켜졌고 임대 자격 칸을 읽고 적을 권한이 있을 때만.
