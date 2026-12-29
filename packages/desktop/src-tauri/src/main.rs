@@ -960,6 +960,21 @@ async fn operator_mcp_auth(
     .await
 }
 
+/// 등록 중인 API 키로 그 주소의 모델 이름 목록을 받는다. 부르는 것도 주소 검사도 오퍼레이터가 한다. 키를 로그에 적지 않는다.
+#[tauri::command]
+async fn operator_key_models_fetch(
+    app: tauri::AppHandle,
+    base_url: String,
+    key: String,
+    community: Option<String>,
+) -> Result<serde_json::Value, String> {
+    on_daemon_pool(app, move |app, state| {
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
+        conn.operator_key_models_fetch(&base_url, &key)
+    })
+    .await
+}
+
 /// 서버가 맡는 MCP 로그인의 돌아올 자리를 연다. 웹뷰는 도구 이름만 고르고 포트는 여기서 정한다(`mcp_login_callback.rs`).
 #[tauri::command]
 async fn mcp_login_listen(app: tauri::AppHandle, provider: String) -> Result<u16, String> {
@@ -1337,6 +1352,7 @@ fn main() {
             workspace_cleanup_act,
             workspace_cleanup_sweep,
             operator_mcp_auth,
+            operator_key_models_fetch,
             mcp_login_listen,
             mcp_login_wait,
             mcp_login_cancel,

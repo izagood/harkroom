@@ -654,7 +654,7 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
       ]);
     });
 
-    it('`#[tauri::command]` 중 웹뷰가 채울 수 있는 파라미터를 받는 것은 시크릿 3종·daemon 2종·로컬 설정 10종(operator_*)·작업 폴더 정리 2종·로그인 항목 켜기 1종뿐이다', () => {
+    it('`#[tauri::command]` 중 웹뷰가 채울 수 있는 파라미터를 받는 것은 시크릿 3종·daemon 2종·로컬 설정 11종(operator_*)·작업 폴더 정리 2종·로그인 항목 켜기 1종뿐이다', () => {
       const commands = [...mainRs.matchAll(
         /#\[tauri::command\]\s*\n\s*(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*\(([^)]*)\)/g,
       )].map((m) => {
@@ -691,7 +691,7 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
           'harness_accounts_request',
           'login_item_set',
           'mcp_login_cancel', 'mcp_login_listen', 'mcp_login_wait',
-          'operator_agent_provider_lane_set', 'operator_agent_remove', 'operator_agent_set', 'operator_mcp_auth', 'operator_mcp_remove', 'operator_mcp_set', 'operator_mcp_set_stdio', 'operator_merge_check', 'operator_merge_set', 'operator_register',
+          'operator_agent_provider_lane_set', 'operator_agent_remove', 'operator_agent_set', 'operator_key_models_fetch', 'operator_mcp_auth', 'operator_mcp_remove', 'operator_mcp_set', 'operator_mcp_set_stdio', 'operator_merge_check', 'operator_merge_set', 'operator_register',
           'pick_save_target', 'reveal_saved_attachment',
           'secret_delete', 'secret_get', 'secret_set',
           'workspace_cleanup_act', 'workspace_cleanup_settings_set',
@@ -714,6 +714,9 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
       // 등록: 서버 URL·코드·이름 문자열뿐 — claim 은 데몬이 한다.
       const reg = commands.find((c) => c.fn === 'operator_register')!;
       expect(reg.webviewParams.sort()).toEqual(['base_url: String', 'code: String', 'name: Option<String>']);
+      // 등록 중인 키로 모델 목록 받기: 주소와 키 **문자열**뿐이다. 주소는 오퍼레이터가 다시 보고(https, 정해진 경로 하나), 답은 이름 목록이나
+      // 정해진 코드뿐이다(`key_models.rs`).
+      expect(commands.find((c) => c.fn === 'operator_key_models_fetch')!.webviewParams.sort()).toEqual(['base_url: String', 'key: String']);
       // 오퍼레이터 로컬 설정(스펙 2026-09-20 §3): 웹뷰가 넘기는 것은 서버 URL·에이전트 id 와
       // 작업 디렉터리 **문자열**뿐이다. 파일은 데몬이 쓰고, 프로그램·인자를 고를 자리가 없다.
       const setLocal = commands.find((c) => c.fn === 'operator_agent_set')!;
