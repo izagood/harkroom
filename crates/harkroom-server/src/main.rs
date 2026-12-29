@@ -7727,60 +7727,6 @@ async fn enable_cred_tier(pool: &sqlx::PgPool) {
     }
 }
 
-/// 키 하루 상한(KB3·KB4) — 스위치(`HARKROOM_KEY_BUDGET`, 기본 off)가 켜져 있고 읽기 권한이 다 있을 때만. `shadow` 는 기록만,
-/// `on` 은 상한에 닿은 키의 턴을 거절한다 — 임대에 자격을 적는 권한이 없으면 그림자로 내려간다(합이 비어 거절이 안 걸리므로).
-/// 상한(`HARKROOM_KEY_DAILY_TOKEN_CAP`)이 없으면 켜져 있어도 판정하지 않는다.
-async fn enable_key_budget(pool: &sqlx::PgPool) {
-    use harkroom_server::core::key_budget;
-    let Some(mut mode) = key_budget::mode_from_env() else {
-        return;
-    };
-    if mode == key_budget::Mode::On {
-        match write::missing_in(pool, key_budget::KEY_REFUSE_PRIVILEGES, &[]).await {
-            Ok(m) if m.is_empty() => {}
-            Ok(m) => {
-                eprintln!("front: key budget refusal off (shadow only) — missing privileges {m:?}");
-                mode = key_budget::Mode::Shadow;
-            }
-            Err(_) => {
-                eprintln!("front: key budget refusal off (shadow only) — privilege check failed");
-                mode = key_budget::Mode::Shadow;
-            }
-        }
-    }
-    match write::missing_in(pool, key_budget::KEY_BUDGET_PRIVILEGES, &[]).await {
-        Ok(m) if m.is_empty() => {
-            eprintln!(
-                "front: key budget on ({}, cap {})",
-                if mode == key_budget::Mode::On {
-                    "refusing"
-                } else {
-                    "shadow"
-                },
-                if key_budget::cap_from_env().is_some() {
-                    "set"
-                } else {
-                    "unset"
-                }
-            );
-            // 중계가 센 값(290)은 표 권한이 있을 때만 합에 넣는다 — 없다고 상한 판정이 꺼지지 않게 따로 본다.
-            use harkroom_server::core::relay_usage::RELAY_USAGE_PRIVILEGES;
-            match write::missing_in(pool, RELAY_USAGE_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => key_budget::enable_relay_sum(),
-                Ok(m) => {
-                    eprintln!("front: key budget without relay usage — missing privileges {m:?}")
-                }
-                Err(_) => {
-                    eprintln!("front: key budget without relay usage — privilege check failed")
-                }
-            }
-            key_budget::enable(pool.clone(), mode);
-        }
-        Ok(m) => eprintln!("front: key budget off — missing privileges {m:?}"),
-        Err(_) => eprintln!("front: key budget off — privilege check failed"),
-    }
-}
-
 /// LP0 목적 루프 그림자 측정 — 턴 끝 판정 뒤에 「루프였다면」 건수를 측정에 적는다(기록만). 읽기 권한이 모자라면 켜지 않는다.
 async fn enable_loop_shadow(pool: &sqlx::PgPool) {
     use harkroom_server::core::loop_shadow;
@@ -7829,7 +7775,6 @@ async fn enable_turn_end_judge(pool: &sqlx::PgPool) {
             enable_others_spoke(pool).await;
             enable_loop_shadow(pool).await;
             enable_root_budget(pool).await;
-            enable_key_budget(pool).await;
             enable_objective_loop(pool).await;
             // FX2b 늦은 판정 — 스위치(`HARKROOM_LATE_JUDGE`, 기본 off). 읽는 것은 판정 권한 안이다. 위임 기한 루프가 돈다.
             let late = turn_end_judge::late_from_env();

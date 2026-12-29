@@ -81,7 +81,7 @@ const HARNESS_CREDENTIAL_PATTERNS: [&str; 7] = [
 ];
 
 /// 정본 `isCredentialFailure` 의 하네스 갈래 — 하네스 기록의 API 오류만 본다. 하네스가 적은 코드가 먼저이고, 코드가 없는
-/// 기록은 글로 가른다. 계정과 상관없는 403([`relay_key_cap`])은 부르는 쪽이 먼저 뺀다.
+/// 기록은 글로 가른다.
 pub fn harness_credential(marks: &FailureMarks) -> bool {
     if let Some(e) = &marks.harness_turn_error {
         return e.kind == HarnessErrorKind::Credential;
@@ -103,19 +103,6 @@ pub fn credential_from_text(s: &str) -> bool {
     HARNESS_CREDENTIAL_PATTERNS
         .iter()
         .any(|p| squashed.contains(p))
-}
-
-/// 오퍼레이터의 모델 중계가 그 키의 하루 상한으로 요청을 거절할 때의 코드(오퍼레이터 `model_relay::KEY_CAP_CODE`).
-pub const RELAY_KEY_CAP: &str = "relay_key_cap";
-
-/// 도는 중에 하루 상한에 닿았는가 — 하네스가 남긴 API 오류에 중계의 거절 코드가 있다. 설정도 로그인도 고칠 것이 없다.
-pub fn relay_key_cap(marks: &FailureMarks) -> bool {
-    let said = |s: &str| s.contains(RELAY_KEY_CAP);
-    marks.harness_api_error.as_deref().is_some_and(said)
-        || marks
-            .harness_turn_error
-            .as_ref()
-            .is_some_and(|e| said(&e.message))
 }
 
 /// 정본 `isSessionIdConflict` — `Session ID … is already in use`(꼬리 앞이 잘려도 맞게 뒤 문구만).
@@ -224,10 +211,6 @@ impl std::fmt::Debug for AttemptError {
 impl AccountFailureClass for AttemptError {
     /// 정본 `accountFailureOf` — 한도 → 프롬프트 미전달(관문·시한) → 하네스 자격증명.
     fn account_failure(&self) -> Option<FailureOf> {
-        // 하네스가 403 을 로그인 실패로 적어도 계정 문제가 아니다.
-        if relay_key_cap(&self.marks) {
-            return None;
-        }
         let owns = axis_owns(&self.marks);
         if owns && let Some(resets_at) = quota_exhausted(&self.marks) {
             return Some(FailureOf {
@@ -256,8 +239,7 @@ impl TurnError for AttemptError {
         if self.not_delivered == Some(NotDelivered::Waiting) {
             return AttemptEnd::Waiting;
         }
-        if axis_owns(&self.marks) && harness_credential(&self.marks) && !relay_key_cap(&self.marks)
-        {
+        if axis_owns(&self.marks) && harness_credential(&self.marks) {
             return AttemptEnd::Credential;
         }
         AttemptEnd::OtherErr
@@ -277,12 +259,6 @@ impl TurnError for AttemptError {
         // 하네스를 띄우지도 않았으니 다른 판정 재료가 없다.
         if let Some(harness) = self.harness_off {
             return TurnEnd::HarnessOff { harness };
-        }
-        if relay_key_cap(&self.marks) {
-            return TurnEnd::ProviderLane {
-                code: crate::fail_text::KEY_CAP_CODE.to_owned(),
-                recallable: false,
-            };
         }
         if let Some(resets_at) = quota_exhausted(&self.marks) {
             return TurnEnd::Quota {
