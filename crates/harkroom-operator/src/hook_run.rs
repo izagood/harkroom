@@ -23,8 +23,8 @@ use crate::codex_hook::{
 };
 use crate::hook_cli::{
     HOOK_STDIN_MAX, LANE_HOOK_DENY_REASON, LOOK_GUARD_FAILED_REASON, count_turn_denials,
-    decide_hook, decide_lane_hook, decide_permission_hook, decide_tail_hook, guard_look, lane_deny,
-    note_look, notify_gate_line, post_tool_output,
+    decide_hook, decide_lane_hook, decide_permission_hook, decide_tail_hook, decode_guard_skills,
+    guard_look, lane_deny, note_look, notify_gate_line, post_tool_output,
 };
 use crate::local_merge::iso_from_ms;
 use crate::merge::ToolReply;
@@ -54,6 +54,8 @@ pub struct HookArgs {
     pub codex: bool,
     /// `look` 이 막는 hook 인가.
     pub guard: bool,
+    /// 막는 hook 이 부르게 두는 스킬 이름. 러너가 적지 않았거나 읽지 못하면 비어 있다(모두 막는다).
+    pub skills: Vec<String>,
     pub since: Option<i64>,
 }
 
@@ -86,6 +88,10 @@ pub fn parse_hook_args(argv: &[String]) -> HookArgs {
         codex: false,
         // 모르는 옵션이면 막는 쪽이다.
         guard: event == LOOK_EVENT && flag.is_some(),
+        skills: match argv.get(2).map(String::as_str) {
+            Some("--skills") if event == LOOK_EVENT => decode_guard_skills(&at(3)),
+            _ => Vec::new(),
+        },
         since: None,
     };
     if flag == Some("--lane") {
@@ -466,7 +472,7 @@ pub fn run_hook(args: &HookArgs, io: &mut HookIo) -> HookOutcome {
         LOOK_EVENT if args.guard => {
             // 입력을 다 읽지 못한 것도 판정하지 못한 것이다.
             let raw = read_capped(io.stdin, HOOK_STDIN_MAX).unwrap_or_default();
-            match guard_look(&raw, |n, a| (io.ask)(n, a)) {
+            match guard_look(&raw, &args.skills, |n, a| (io.ask)(n, a)) {
                 Some(d) => block(Some(d)),
                 None => quiet(),
             }
