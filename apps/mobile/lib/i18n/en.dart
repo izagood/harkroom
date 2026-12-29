@@ -1793,6 +1793,63 @@ class StringsEn implements Strings {
   @override
   String get wakeLoopLast => 'last';
   @override
+  String stuckHead(String span) => '⏳ The requested task has been blocked for $span';
+  @override
+  String stuckHeadAgain(String span) => '⏳ The requested task is still blocked ($span)';
+  @override
+  String stuckHeadEnded(String span) => 'This was asked because the task had been blocked for $span';
+  @override
+  String stuckWhere(String where) => 'Blocked by: $where';
+  @override
+  String get stuckHidden => 'Details are left out because some people in this channel may not have access to the work channel.';
+  @override
+  String get stuckQuota => 'If you pick "Find another way", the agent that would look for it can only start after its usage limit resets.';
+  @override
+  String stuckQuotaUntil(String at) => 'If you pick "Find another way", the agent that would look for it can only start after its usage limit resets around $at.';
+  @override
+  String get stuckWait => 'Keep waiting';
+  @override
+  String get stuckWaitHint => 'Asks again if it is still blocked in 1 hour';
+  @override
+  String get stuckDetour => 'Find another way';
+  @override
+  String get stuckDetourHint => 'Wakes the agent to look for a different approach. Asks again if nothing changes in 30 minutes';
+  @override
+  String get stuckStop => 'Stop';
+  @override
+  String get stuckStopHint => 'Closes this task and ends any work in progress';
+  @override
+  String get stuckThread => 'Open the work thread';
+  @override
+  String get stuckEndedResolved => '✓ No longer blocked';
+  @override
+  String get stuckEndedOver => 'Closed — the task ended';
+  @override
+  String get stuckResolvedLine => '✓ No longer blocked';
+  @override
+  String stuckStage(String stage, String? why) => switch ((stage, why)) {
+        ('checks', _) => 'pull request checks failed',
+        ('conflict', _) => 'conflict with main',
+        ('queue', _) => 'dropped from the merge queue',
+        ('review', _) => 'blocked in review',
+        ('merge', _) => 'merge refused',
+        (_, 'failed') => 'the agent reported it could not finish',
+        (_, 'quota') => 'the agent hit its usage limit',
+        _ => 'the agent stopped without a word',
+      };
+  @override
+  String stuckSpan(int minutes) {
+    String unit(int n, String u) => '$n $u${n == 1 ? '' : 's'}';
+    if (minutes < 60) return unit(minutes, 'minute');
+    final hours = minutes ~/ 60;
+    final (big, rest) = hours < 24
+        ? (unit(hours, 'hour'), minutes % 60 == 0 ? '' : unit(minutes % 60, 'minute'))
+        : (unit(hours ~/ 24, 'day'), hours % 24 == 0 ? '' : unit(hours % 24, 'hour'));
+    return '$big $rest'.trimRight();
+  }
+  @override
+  String askPickedBy(String name) => '$name picks';
+  @override
   String get loopStallHead => '⏸ Objective checks paused';
   @override
   String loopStallBody(String handle, int idle, int round, int max) =>

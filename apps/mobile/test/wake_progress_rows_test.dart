@@ -410,7 +410,7 @@ void main() {
         ),
       );
       final header = find.byKey(const Key('past-run-m1'));
-      expect(_text(tester, header), contains('지난 예약·확인 2줄 · ${clockLabel(_ago(20))}–${clockLabel(_ago(15))}'));
+      expect(_text(tester, header), contains('지난 예약·확인 2줄 · ${stampLabel(_ago(20), _now)}–${clockLabel(_ago(15))}'));
       expect(find.byKey(const Key('wake-m1')), findsNothing);
 
       await tester.tap(header);
