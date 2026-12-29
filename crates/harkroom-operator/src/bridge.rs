@@ -312,9 +312,8 @@ fn end_until_accepted(
 }
 
 impl LeaseIo {
-    /// 서버가 준 MCP 토큰이 거절됐다고 알린다. 다시 보내지 않는다 — 다음 턴이 다시 알린다.
-    fn report_mcp_rejected(&self, agent_id: &str, body: String) {
-        let path = crate::turn_mcp_tokens::REJECTED_PATH;
+    /// 에이전트 자격으로 JSON POST 한 번 — 상태만 돌려준다. 다시 보내지 않는다.
+    fn post(&self, agent_id: &str, path: &str, body: String) -> Result<u16, String> {
         let url = format!("{}{path}", self.base_url.trim_end_matches('/'));
         let headers = vec![
             (
@@ -327,12 +326,16 @@ impl LeaseIo {
             ),
             ("content-type".to_string(), "application/json".to_string()),
         ];
-        match self
-            .transport
+        self.transport
             .send("POST", &url, &headers, Some(body.into_bytes()))
-        {
-            Ok(r) if r.status < 300 => {}
-            Ok(r) => eprintln!("turn-mcp: 거절 보고 응답 {}", r.status),
+            .map(|r| r.status)
+    }
+
+    /// 서버가 준 MCP 토큰이 거절됐다고 알린다. 다시 보내지 않는다 — 다음 턴이 다시 알린다.
+    fn report_mcp_rejected(&self, agent_id: &str, body: String) {
+        match self.post(agent_id, crate::turn_mcp_tokens::REJECTED_PATH, body) {
+            Ok(s) if s < 300 => {}
+            Ok(s) => eprintln!("turn-mcp: 거절 보고 응답 {s}"),
             Err(_) => eprintln!("turn-mcp: 거절 보고를 보내지 못했다"),
         }
     }
@@ -549,6 +552,27 @@ impl LinkHandler {
         ];
         let r = self.transport.send("POST", &url, &headers, Some(body))?;
         Ok((r.status, r.body))
+    }
+
+    /// 서버가 자격 답에 모델 목록을 청했으면 따로 받아 알린다. 턴은 기다리지 않고, 실패도 턴에 알리지 않는다.
+    fn fetch_key_models(
+        &self,
+        agent_id: &str,
+        lease: &crate::turn_leases::TurnLease,
+        answer: &(u16, String),
+    ) {
+        let Some(ask) = crate::key_models::Ask::read(answer.0, &answer.1) else {
+            return;
+        };
+        let (io, agent, lease) = (self.clone_for_io(), agent_id.to_string(), lease.clone());
+        let _ = std::thread::Builder::new()
+            .name("key-models".into())
+            .spawn(move || {
+                let body = crate::turn_secrets::with_lease(&lease, ask.run());
+                if io.post(&agent, crate::key_models::REPORT_PATH, body) != Ok(200) {
+                    eprintln!("key-models: 서버에 알리지 못했다");
+                }
+            });
     }
 
     /// 서버로 넘긴다. agent_id 는 `expect` 가 적어 둔 값이다(러너의 주장이 아님). `req` 는 이미 링크 전용 칸을 지운 것이다.
@@ -890,6 +914,7 @@ impl RunnerLinkHandler for LinkHandler {
                         .revoke_leases(std::slice::from_ref(&lease.lease_id));
                     return Ok((409, crate::model_relay::LEASE_GONE_BODY.to_string()));
                 }
+                self.fetch_key_models(agent_id, &lease, &r);
                 *chosen.borrow_mut() = Some((lease.lease_id.clone(), mode.clone()));
                 *through.borrow_mut() = mode.relay().cloned();
                 let grant = asked
