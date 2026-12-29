@@ -835,6 +835,25 @@ pub async fn answer_fail(
     operator: bool,
 ) -> Option<String> {
     let mut f = parse_fail(args)?;
+    // 멈춘 부름이 뒤늦게 429 로 접으면 예약을 세우지 않는다 — 사람이 멈춘 일이 다시 깨어난다. 「멈춤」 글로 닫는다.
+    if f.code == Some(crate::core::quota_wait::RATE_LIMITED_CODE)
+        && let Some(root) = &f.args.post.thread_root
+        && crate::core::stop_record::stopped(
+            &st.write,
+            &me.id,
+            &f.args.channel,
+            root,
+            f.mention_id.as_deref().or(cause),
+        )
+        .await
+    {
+        f.code = Some("canceled");
+        f.retryable = false;
+        f.what = None;
+        f.reason = None;
+        f.wait_until_ms = None;
+        f.args.post.body = crate::core::quota_wait::STOPPED_BODY.to_owned();
+    }
     let keep_code = match f.code {
         Some("thread_model_rejected") => match &f.args.post.thread_root {
             None => false,
@@ -944,7 +963,6 @@ pub async fn answer_fail(
     // 429 로 접은 부름 — 줄과 예약을 먼저 세우고, 섰을 때만 기다린다고 답한다. 러너는 이 답을 받은 뒤에야 읽음 처리하고 허가를 놓는다.
     // 못 세웠으면 아래로 내려가 보통 실패 글로 의무를 닫는다(조용히 사라지지 않게).
     let mut wait = wait;
-    let mut line_stood = false;
     let mut line_failed = false;
     if f.code == Some(crate::core::quota_wait::RATE_LIMITED_CODE) {
         use crate::core::quota_wait::{self, Handled, Scheduled, on_event, schedule_line};
@@ -963,12 +981,17 @@ pub async fn answer_fail(
         match schedule_line(st, &channel, &root, &me.id, w, wait_cause.as_deref()).await {
             Ok(Scheduled::Posted(row)) => {
                 note(Handled::LineOnly);
-                if quota_wait::retry_of(&row) != Some(quota_wait::RATE_LIMIT_TELL_AT) {
-                    return Some(waiting_result(false));
+                // 오래 이어졌다 — 대기는 그대로 두고 사람에게 한 번 알린다. 알림이 막혀도 줄은 섰으므로 기다린다는 답을 낸다.
+                if quota_wait::retry_of(&row) == Some(quota_wait::RATE_LIMIT_TELL_AT) {
+                    match quota_wait::tell_rate_limit(st, &channel, &root, &me.id).await {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            eprintln!("message.fail: rate limit note for {root} not posted")
+                        }
+                        Err(e) => eprintln!("message.fail: rate limit note for {root} failed: {e}"),
+                    }
                 }
-                // 오래 이어졌다 — 대기는 그대로 두고, 의무를 닫지 않는 실패 글로 사람에게 한 번 알린다.
-                f.args.post.body = quota_wait::RATE_LIMIT_TOLD_BODY.to_owned();
-                line_stood = true;
+                return Some(waiting_result(false));
             }
             Ok(Scheduled::AlreadyWaiting) => {
                 note(Handled::AlreadyWaiting);
@@ -991,7 +1014,7 @@ pub async fn answer_fail(
     if crate::core::quota_wait::skips_failure_post(
         wait_mode,
         line_only,
-        wait.is_some() && !line_stood,
+        wait.is_some(),
         f.wait_only,
         hook.is_some(),
     ) && let Some((w, root)) = wait.as_ref()
@@ -1047,10 +1070,6 @@ pub async fn answer_fail(
     .await?;
     // 거절 답(`{"error":…}`)이면 글이 서지 않았다 — 대기 줄도 세우지 않는다. 대기 줄을 못 세워도 실패 글의 답은 그대로 낸다.
     // 켜진 길은 글이 선 실패마다 판정 한 줄을 남긴다(`quota.wait`) — 기다림이 아닌 실패가 지금처럼 닫혔는지도 여기서 보인다.
-    if line_stood {
-        // 줄은 이미 섰다 — 알림 글이 거절됐어도 기다린다는 답을 낸다.
-        return Some(waiting_result(false));
-    }
     if wait_mode == crate::core::quota_wait::Switch::On
         && !line_failed
         && let Some(root) = wait_root

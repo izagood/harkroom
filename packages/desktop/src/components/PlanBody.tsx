@@ -452,7 +452,7 @@ function StepRow({ step, actions, indent = false }: { step: PlanStep; actions: R
             // 시각이 지난 한도 대기 — 흐린 점선으로 내려앉는다(서버가 예약을 거두면 사라진다).
             quota && !quotaAhead && (
               <span data-testid="plan-quota-past" className="inline-flex items-center gap-x-0.5 whitespace-nowrap rounded-row border border-dotted border-state-waiting px-1 text-fg-muted">
-                <ClockIcon />{t('plan.quota.past', { at: stallClockLabel(Date.parse(quota.wakeAt), now, locale) })}
+                <ClockIcon />{t(quota.wait === 'rate_limit' ? 'plan.quota.pastRetry' : 'plan.quota.past', { at: stallClockLabel(Date.parse(quota.wakeAt), now, locale) })}
               </span>
             ),
             // 판정이라 실선이다. 경고색 하나만 쓴다 — 단계 상태색(진행 파랑·막힘 빨강)은 그대로 둔다.
@@ -554,11 +554,12 @@ function WhyBox({ step, actions }: { step: PlanStep; actions: RowActions }) {
   );
 }
 
-/** 판이 그대로여도 「손볼 곳」 표시를 다시 받는 간격. */
 /** 한도 대기 갈래마다의 이름표. */
 const QUOTA_LABEL = {
   key_cap: 'plan.quota.key_cap', quota: 'plan.quota.quota', rate_limit: 'plan.quota.rate_limit',
 } as const;
+
+/** 판이 그대로여도 「손볼 곳」 표시를 다시 받는 간격. */
 const ATTN_REFRESH_MS = 5 * 60_000;
 
 const ATTN_SIGNALS = ['delegation', 'turn', 'card', 'watch', 'dep'] as const;

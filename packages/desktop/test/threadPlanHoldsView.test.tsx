@@ -77,6 +77,14 @@ describe('계획판 멈춤?·한도 대기', () => {
     expect(r.getByTestId('plan-stall')).toBeTruthy();
   });
 
+  it('429 는 시각이 지나도 풀렸다고 하지 않는다 — 다시 시도하는 때일 뿐이다', () => {
+    render(<PlanBody plan={view({ holds: { s2: { quotaWait: { wakeAt: at(-H), wait: 'rate_limit' } } } })} />);
+    const past = row('s2').getByTestId('plan-quota-past');
+    expect(past.textContent).toContain('retry due ');
+    expect(past.textContent).not.toContain('freed');
+    expect(past.className).toContain('border-dotted');
+  });
+
   it('끝·막힘이 이긴다 — 값이 와도 그리지 않는다', () => {
     const hold = { stall: { idle: 3, since: at(-H) }, quotaWait: { wakeAt: at(H), wait: 'quota' } };
     render(<PlanBody plan={view({ holds: { s1: hold, s3: hold } })} />);

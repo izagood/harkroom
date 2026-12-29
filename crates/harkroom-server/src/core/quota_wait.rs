@@ -35,7 +35,7 @@ pub const STALE_MAX_WAIT_MS: i64 = 3_600_000;
 /// 429 대기가 이 번째에 이르면 사람에게 한 번 알린다 — 1+2+4+8+16+32분을 기다린 뒤라 한 시간이 넘었다.
 pub const RATE_LIMIT_TELL_AT: i64 = 7;
 /// 그때 사람이 보는 글.
-pub const RATE_LIMIT_TOLD_BODY: &str = "(모델 회사가 요청이 많다며 받지 않는 상태(429)가 한 시간 넘게 이어지고 있습니다 — 한 시간 안쪽 간격으로 계속 다시 시도합니다. \
+pub const RATE_LIMIT_TOLD_BODY: &str = "(AI 서비스가 요청이 많다며 받지 않는 상태(429)가 한 시간 넘게 이어지고 있습니다 — 한 시간 안쪽 간격으로 계속 다시 시도합니다. \
      기다리지 않으려면 이 에이전트를 멈추거나 다른 모델로 바꿔 주세요. 이 알림은 한 번만 올립니다.)";
 
 /// 이어진 429 대기의 앞 번호 — `$1` 에이전트, `$2` 스레드 뿌리, `$3` 멈춘 턴의 일. 같은 일의 줄만 본다(다른 사람의 대기가 간격을 벌리지 않게).
@@ -45,6 +45,43 @@ pub const RATE_LIMIT_PRIOR_SQL: &str = "select coalesce(max((m.meta->'wake'->>'q
      where m.author_id = $1::uuid and coalesce(m.thread_root_id, m.id) = $2::uuid and k.account_id = $1::uuid \
        and m.meta->'wake'->>'quotaWait' = 'rate_limit' and k.auth_work_id is not distinct from $3::uuid \
        and k.canceled_at is null and k.wake_at > now() - interval '30 minutes'";
+
+/// 멈춘 부름이 429 로 접으려 할 때 서는 글 — 러너의 멈춤 통지(`CANCELED_NOTICE`)와 같은 글이다.
+pub const STOPPED_BODY: &str = "(중단 요청을 받아 이 턴을 멈췄습니다 — 다시 시도하지 않습니다. 이어서 하려면 다시 불러 주세요.)";
+
+/// 그 알림 글의 `meta.kind` — 실패가 아니라 기다림의 소식이다(실패 카드·[다시 부르기] 없음). 칸은 사람 채팅이다([`super::chat_lane`]).
+pub const WAIT_NOTE_KIND: &str = "waitNote";
+
+/// 429 가 오래 이어진다고 사람에게 알리는 보통 글 — 머리 주인(DM 이면 상대)이 받는다. 서버 알림이라 넘겨받은 일을 닫지도 밀지도 않는다.
+/// 돌려주는 값은 글이 섰는가.
+pub async fn tell_rate_limit(
+    st: &PostState,
+    channel: &str,
+    thread: &str,
+    agent: &str,
+) -> sqlx::Result<bool> {
+    let audience = audience_for(&st.write, channel).await?.to_json();
+    let is_dm = channel_is_dm(&st.write, channel).await?;
+    let input = PostBody {
+        body: RATE_LIMIT_TOLD_BODY.to_owned(),
+        attachment_ids: Vec::new(),
+        thread_root: Some(thread.to_owned()),
+        also_in_channel: false,
+    };
+    let mut meta = Map::new();
+    meta.insert("kind".into(), Value::from(WAIT_NOTE_KIND));
+    let origin = Origin {
+        meta,
+        server_notice: true,
+        no_mentions: true,
+        ..Origin::default()
+    };
+    let out = post_in_tx(
+        st, channel, agent, true, &input, None, &audience, is_dm, &origin,
+    )
+    .await?;
+    Ok(matches!(out, Outcome::Posted { .. }))
+}
 
 /// 세운 대기 줄(행 JSON)이 몇 번째 이어진 대기인가.
 pub fn retry_of(row: &str) -> Option<i64> {
@@ -329,7 +366,7 @@ pub fn line_body(w: Wait) -> &'static str {
         Wait::KeyCap => "API 키 하루 상한에 닿아 기다린다 — 상한이 풀리는 때 하던 일을 이어서 한다",
         Wait::Until(_) => "사용 한도에 닿아 기다린다 — 한도가 풀리는 때 하던 일을 이어서 한다",
         Wait::RateLimit => {
-            "모델 회사가 요청이 많다며 받지 않아(429) 기다린다 — 잠시 뒤 같은 모델로 하던 일을 이어서 한다"
+            "AI 서비스가 요청이 많다며 받지 않아(429) 기다린다 — 잠시 뒤 같은 모델로 하던 일을 이어서 한다"
         }
     }
 }

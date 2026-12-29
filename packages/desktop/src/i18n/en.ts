@@ -5986,6 +5986,7 @@ export const en = {
   'plan.quota.key_cap': 'API key daily cap',
   'plan.quota.at': 'resumes {at}',
   'plan.quota.past': 'freed at {at}',
+  'plan.quota.pastRetry': 'retry due {at}',
   'plan.dispose.since': 'for {ago}',
   'plan.dispose.tag.idle': 'Idle',
   'plan.dispose.tag.startable': 'Not handed',

@@ -213,7 +213,7 @@ pub const CANCELED_NOTICE: &str = "(중단 요청을 받아 이 턴을 멈췄습
 /// 429 로 접은 부름의 `message.fail` 코드 — 서버가 대기 줄과 예약을 세운다. 이 코드를 모르는 서버는 입력을 거절하고 글을 세우지 않는다.
 pub const RATE_LIMITED_CODE: &str = "rate_limited";
 /// 서버가 그 예약을 세우지 못했을 때 서는 글.
-pub const RATE_LIMITED_NOTICE: &str = "(모델 회사가 요청이 많다며 받지 않아(429) 답하지 못했습니다 — 다시 시도하는 예약도 걸지 못해 여기서 멈췄습니다. 잠시 뒤 다시 불러 주세요)";
+pub const RATE_LIMITED_NOTICE: &str = "(AI 서비스가 요청이 많다며 받지 않아(429) 답하지 못했습니다 — 다시 시도하는 예약도 걸지 못해 여기서 멈췄습니다. 잠시 뒤 다시 불러 주세요)";
 
 /// 꺼진 하네스 통지의 할 일 한 줄.
 pub const HARNESS_OFF_REASON: &str = "에이전트 설정에서 다른 하네스를 고르거나, 이 하네스를 다시 쓰려면 서버와 이 기기의 오퍼레이터에 HARKROOM_EXTRA_HARNESSES=on 을 준 뒤 다시 띄운다";

@@ -723,7 +723,7 @@ pub fn settle(
                     let notice = FailNotice {
                         body: FailBody::RateLimited,
                         retryable: true,
-                        what: "모델 회사가 요청을 받지 않아(429) 답하지 못했다".into(),
+                        what: "AI 서비스가 요청을 받지 않아(429) 답하지 못했다".into(),
                         reason: reason.clone(),
                         code: Some(crate::fail_text::RATE_LIMITED_CODE),
                         lane_code: None,

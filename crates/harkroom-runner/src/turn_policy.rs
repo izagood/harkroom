@@ -167,7 +167,7 @@ static MODEL_TRANSIENT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock:
     .expect("transient pattern")
 });
 
-/// 모델 회사가 요청이 몰려 받지 않았다(429). `Request rejected (429)` 는 claude 가 안에서 재시도를 다 쓰고 남기는 줄이다(실측).
+/// AI 서비스가 요청이 몰려 받지 않았다(429). `Request rejected (429)` 는 claude 가 안에서 재시도를 다 쓰고 남기는 줄이다(실측).
 /// 구독 사용량 한도(`hit your … limit`)는 [`quota_exhausted`] 가 먼저 가져간다.
 static RATE_LIMITED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
     regex::Regex::new(

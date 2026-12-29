@@ -1,5 +1,5 @@
 [
-  {"cause": "service_busy", "calls": true, "meta": {"kind": "failure", "failure": {"what": "모델 회사가 요청을 받지 않아(429) 답하지 못했다", "reason": "harness API 에러: API Error: Request rejected (429)", "retryable": true}}},
+  {"cause": "service_busy", "calls": true, "meta": {"kind": "failure", "failure": {"what": "AI 서비스가 요청을 받지 않아(429) 답하지 못했다", "reason": "harness API 에러: API Error: Request rejected (429)", "retryable": true}}},
   {"cause": "subscription_refused", "calls": true, "meta": {"kind": "failure", "failure": {"what": "멘션에 답하지 못하고 턴이 끝났다", "reason": "harness API 에러: Claude Code can't use your Claude subscription, usually because your organization's payment is past due, its plan has ended, or you don't have a…", "retryable": true}}},
   {"cause": "login_expired", "calls": true, "meta": {"kind": "failure", "failure": {"what": "멘션에 답하지 못하고 턴이 끝났다", "reason": "harness API 에러: Login reached its time limit · Please run /login", "retryable": true}}},
   {"cause": "model_rejected", "calls": true, "meta": {"kind": "failure", "failure": {"what": "멘션에 답하지 못하고 턴이 끝났다", "reason": "harness API 에러: There's an issue with the selected model (example/model-1). It may not exist or you may not have access to it. Run /model to pick a diffe…", "retryable": true}}},

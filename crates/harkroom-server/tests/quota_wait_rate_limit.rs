@@ -102,7 +102,7 @@ impl Env {
     /// 러너가 429 로 접는다 — 도구 답의 JSON.
     async fn fold(&self, cause: Option<&str>) -> Value {
         let mut args = json!({ "channelId": self.ch, "threadRootId": self.root, "body": "429", "retryable": true,
-            "code": "rate_limited", "what": "모델 회사가 요청을 받지 않아(429) 답하지 못했다" });
+            "code": "rate_limited", "what": "AI 서비스가 요청을 받지 않아(429) 답하지 못했다" });
         if let Some(c) = cause {
             args["mentionId"] = json!(c);
         }
@@ -234,7 +234,7 @@ macro_rules! url {
     };
 }
 
-/// 접을 때마다 1분 → 2분 → … → 한 시간으로 벌어지고, 넘겨받은 일은 열린 채이며 실패 글은 한 시간을 넘긴 뒤 한 번뿐이다.
+/// 접을 때마다 1분 → 2분 → … → 한 시간으로 벌어지고, 넘겨받은 일은 열린 채이며 실패 글은 서지 않는다. 한 시간을 넘긴 뒤 머리 주인에게 알림 글이 한 번 간다.
 #[tokio::test]
 async fn each_fold_waits_longer_and_tells_a_person_once() {
     let e = env(&url!(), "on").await;
@@ -249,7 +249,18 @@ async fn each_fold_waits_longer_and_tells_a_person_once() {
         // 이미 걸려 있으면 하나 더 세우지 않는다.
         assert_eq!(e.fold(Some(&cause)).await["already"], true, "{n}");
         assert_eq!(e.pending().await, 1, "{n}");
-        assert_eq!(e.failures().await, i64::from(n >= 7), "{n}");
+        assert_eq!(e.failures().await, 0, "{n}");
+        // 담당의 일이 열려 있어도 알림은 사람 칸에 서고, 머리 주인의 알림함에 들어간다.
+        assert_eq!(
+            e.count(
+                "select count(*) from message m join inbox i on i.message_id = m.id \
+                   join message r on r.id = m.thread_root_id and r.author_id = i.account_id \
+                  where m.thread_root_id = $1::uuid and m.meta->>'kind' = 'waitNote' and m.lane = 'human'"
+            )
+            .await,
+            i64::from(n >= 7),
+            "{n}"
+        );
         assert_eq!(e.outcome(&d).await, None, "{n}");
         e.fire().await;
     }
@@ -361,4 +372,34 @@ async fn a_line_with_no_known_asker_is_closed_by_the_owner_only() {
     assert_eq!(e.pending().await, 1);
     settle_canceled_turn(&e.pool, &e.root, &e.mate.id, "").await;
     assert_eq!(e.pending().await, 0);
+}
+
+/// 멈춘 부름이 뒤늦게 접으면 예약이 서지 않고 「멈춤」으로 닫힌다. 멈춤 뒤에 새로 뜬 턴은 그대로 기다린다.
+#[tokio::test]
+async fn a_stopped_call_is_not_woken_again() {
+    let e = env(&url!(), "on").await;
+    let (cause, _) = e.turn(&e.alice).await;
+    exec(
+        &e.pool,
+        "insert into audit_log(actor_id, action, target, detail) values ($1::uuid, 'agent.turn.canceled', $2, \
+           jsonb_build_object('channelId', $3::text, 'threadRootId', $4::text))",
+        &[&e.alice, &e.mate.id, &e.ch, &e.root],
+    )
+    .await;
+    let out = e.fold(Some(&cause)).await;
+    assert_eq!(
+        out["message"]["meta"]["failure"]["code"], "canceled",
+        "{out}"
+    );
+    assert!(e.lines().await.is_empty());
+    assert_eq!(e.pending().await, 0);
+    exec(
+        &e.pool,
+        "update audit_log set at = now() - interval '1 minute' where target = $1",
+        &[&e.mate.id],
+    )
+    .await;
+    let (next, _) = e.turn(&e.alice).await;
+    assert_eq!(e.fold(Some(&next)).await["waiting"], true);
+    assert_eq!(e.pending().await, 1);
 }

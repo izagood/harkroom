@@ -4324,6 +4324,7 @@ export const ko = {
   'plan.quota.key_cap': 'API 키 하루 상한',
   'plan.quota.at': '{at}에 다시',
   'plan.quota.past': '{at}에 풀림',
+  'plan.quota.pastRetry': '{at}에 다시 시도',
   'plan.dispose.since': '{ago}째',
   'plan.dispose.tag.idle': '멈춤',
   'plan.dispose.tag.startable': '안 넘김',
