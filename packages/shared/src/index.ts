@@ -1757,17 +1757,20 @@ export interface StuckCard {
   ended?: 'resolved' | 'over';
 }
 
+/** 막힌 분·PR 번호 — 회차가 아니라 천을 쉽게 넘는다([`loopCount`]의 상한을 쓰지 않는다). */
+const positiveInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 1;
+
 /** 막힘 카드의 표지를 읽는다. 모양이 틀리면 `null` — 그때 화면은 서버 글자 그대로 그린다. */
 export function readStuckCard(meta: Record<string, unknown> | null | undefined): StuckCard | null {
   const s = meta?.stuckCard as Record<string, unknown> | undefined;
   if (!s || typeof s !== 'object') return null;
-  if (!(STUCK_STAGES as readonly unknown[]).includes(s.stage) || !loopCount(s.minutes)) return null;
+  if (!(STUCK_STAGES as readonly unknown[]).includes(s.stage) || !positiveInt(s.minutes)) return null;
   const pr = s.pr as { repo?: unknown; number?: unknown } | undefined;
   return {
     stage: s.stage as StuckStage, minutes: s.minutes, again: s.again === true, quota: s.quota === true, hidden: s.hidden === true,
     ...(s.why === 'silent' || s.why === 'failed' || s.why === 'quota' ? { why: s.why } : {}),
     ...(typeof s.quotaUntil === 'string' && Number.isFinite(Date.parse(s.quotaUntil)) ? { quotaUntil: s.quotaUntil } : {}),
-    ...(pr && typeof pr.repo === 'string' && loopCount(pr.number) ? { pr: { repo: pr.repo, number: pr.number } } : {}),
+    ...(pr && typeof pr.repo === 'string' && positiveInt(pr.number) ? { pr: { repo: pr.repo, number: pr.number } } : {}),
     ...(typeof s.threadId === 'string' && /^[0-9a-fA-F-]{36}$/.test(s.threadId) ? { threadId: s.threadId } : {}),
     ...(s.ended === 'resolved' || s.ended === 'over' ? { ended: s.ended } : {}),
   };

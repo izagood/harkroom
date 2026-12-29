@@ -172,7 +172,7 @@ class MessageTile extends StatelessWidget {
                       // 작은 마크다운(코드·목록·인용·굵게·링크). 모르는 것은 글자 그대로 둔다.
                       // 번역된 시스템 줄은 **글로만** 그린다 — 인자에 바깥 글자(경로·저장소 이름)가 들어가므로
                       // 마크다운·링크를 지나지 않는다(security C4, i18n P5 ③).
-                      if (body.isNotEmpty && (systemText(message, app.accounts, t) != null || LoopStall.read(message.meta) != null))
+                      if (body.isNotEmpty && (systemText(message, app.accounts, t) != null || LoopStall.read(message.meta) != null || stuckCardText(message, t) != null))
                         Text(body, key: Key('system-i18n-${message.id}'))
                       else if (body.isNotEmpty && automationName(message.meta) != null)
                         // 자동화 글(시안 v2) — 「⚡ 이름 ›」 알약 한 줄로 접는다. 누르면 같은 본문이 그 자리에 펼쳐진다.

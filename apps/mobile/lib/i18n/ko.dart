@@ -1794,6 +1794,67 @@ class StringsKo implements Strings {
   @override
   String get wakeLoopLast => '마지막';
   @override
+  String stuckHead(String span) => '⏳ 맡긴 일이 $span째 막혀 있습니다';
+  @override
+  String stuckHeadAgain(String span) => '⏳ 맡긴 일이 아직 막혀 있습니다 ($span째)';
+  @override
+  String stuckHeadEnded(String span) => '맡긴 일이 $span째 막혀 물었습니다';
+  @override
+  String stuckWhere(String where) => '막힌 곳: $where';
+  @override
+  String get stuckHidden => '이 채널에 작업 채널을 못 보는 사람이 있을 수 있어 자세한 내용은 싣지 않았습니다.';
+  @override
+  String get stuckQuota => '「돌아가는 방법 찾기」를 골라도, 방법을 찾을 에이전트의 사용 한도가 풀린 뒤에야 시작합니다.';
+  @override
+  String stuckQuotaUntil(String at) => '「돌아가는 방법 찾기」를 골라도, 방법을 찾을 에이전트의 사용 한도가 풀리는 $at쯤에야 시작합니다.';
+  @override
+  String get stuckWait => '더 기다리기';
+  @override
+  String get stuckWaitHint => '1시간 뒤에도 막혀 있으면 다시 묻습니다';
+  @override
+  String get stuckDetour => '돌아가는 방법 찾기';
+  @override
+  String get stuckDetourHint => '에이전트를 깨워 다른 방법을 찾게 합니다. 30분 뒤에도 그대로면 다시 묻습니다';
+  @override
+  String get stuckStop => '멈추기';
+  @override
+  String get stuckStopHint => '이 일을 닫고, 도는 작업이 있으면 끊습니다';
+  @override
+  String get stuckThread => '작업 스레드 보기';
+  @override
+  String get stuckEndedResolved => '✓ 막힌 곳이 풀림';
+  @override
+  String get stuckEndedOver => '일이 끝나 닫힘';
+  @override
+  String get stuckResolvedLine => '✓ 막힌 곳이 풀렸습니다';
+  @override
+  String stuckStage(String stage, String? why) => switch ((stage, why)) {
+        ('checks', _) => 'PR 체크 실패',
+        ('conflict', _) => 'main 과 충돌',
+        ('queue', _) => '머지 큐에서 빠짐',
+        ('review', _) => '검토에서 막힘',
+        ('merge', _) => '머지 거절',
+        (_, 'failed') => '담당 에이전트가 못 했다고 알림',
+        (_, 'quota') => '담당 에이전트가 사용 한도에 걸림',
+        _ => '담당 에이전트가 말없이 멈춤',
+      };
+  @override
+  String stuckSpan(int minutes) {
+    String unit(int n, String u) => '$n$u';
+    if (minutes < 60) return unit(minutes, '분');
+    final hours = minutes ~/ 60;
+    final (big, rest) = hours < 24
+        ? (unit(hours, '시간'), minutes % 60 == 0 ? '' : unit(minutes % 60, '분'))
+        : (unit(hours ~/ 24, '일'), hours % 24 == 0 ? '' : unit(hours % 24, '시간'));
+    return '$big $rest'.trimRight();
+  }
+  @override
+  String askPickedBy(String name) {
+    final last = name.isEmpty ? 0 : name.codeUnitAt(name.length - 1);
+    if (last < 0xac00 || last > 0xd7a3) return '$name 가 고른다';
+    return '$name${(last - 0xac00) % 28 != 0 ? '이' : '가'} 고른다';
+  }
+  @override
   String get loopStallHead => '⏸ 목적 확인 멈춤';
   @override
   String loopStallBody(String handle, int idle, int round, int max) =>

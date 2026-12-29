@@ -441,13 +441,15 @@ describe('AskCard — 직접 쓴 답', () => {
     const BOB = 'u-bob';
     useAppStore.getState().set({ accounts: { ...useAppStore.getState().accounts, [BOB]: acc(BOB, 'bob') } });
     const options = [{ id: 'wait', label: 'w' }, { id: 'detour', label: 'd' }];
-    render(<MessageItem message={askMessage({ ...askMeta({ options, to: { kind: 'account', accountId: BOB } }), stuckCard: { stage: 'checks', minutes: 95 } })} />);
+    render(<MessageItem message={askMessage({ ...askMeta({ options, to: { kind: 'account', accountId: BOB } }), stuckCard: { stage: 'checks', minutes: 1500, pr: { repo: 'acme/app', number: 3612 } } })} />);
     const card = screen.getByTestId('ask-card');
     expect(card.dataset.forMe).toBe('false');
     expect(card.textContent).toContain('bob 가 고른다');
     expect(card.querySelectorAll('button, textarea')).toHaveLength(0);
     expect(screen.getByTestId('audience-badge').textContent).toBe('→ bob');
-    expect(screen.getByTestId('system-i18n-line').textContent).toContain('1시간 35분째');
+    // 천을 넘는 분·PR 번호도 읽는다.
+    expect(screen.getByTestId('system-i18n-line').textContent).toContain('1일 1시간째');
+    expect(screen.getByTestId('system-i18n-line').textContent).toContain('acme/app#3612');
   });
 
   it('거울에는 글이 없다 — 직접 답했다는 머리와 원본 카드 링크만 선다', () => {

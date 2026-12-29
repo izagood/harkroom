@@ -763,6 +763,33 @@ abstract class Strings {
   String get loopStallRedirectHint;
   String get loopStallWrapUp;
   String get loopStallWrapUpHint;
+  /// 막힘 카드(`meta.stuckCard`) — 서버 본문은 에이전트에게 하는 말까지 든 한국어 고정 문장이라 앱 언어로 바꿔 적는다
+  /// (데스크톱 `ask.stuck.*`).
+  String stuckHead(String span);
+  String stuckHeadAgain(String span);
+  String stuckHeadEnded(String span);
+  String stuckWhere(String where);
+  String get stuckHidden;
+  String get stuckQuota;
+  String stuckQuotaUntil(String at);
+  String get stuckWait;
+  String get stuckWaitHint;
+  String get stuckDetour;
+  String get stuckDetourHint;
+  String get stuckStop;
+  String get stuckStopHint;
+  String get stuckThread;
+  String get stuckEndedResolved;
+  String get stuckEndedOver;
+  String get stuckResolvedLine;
+  /// 막힌 곳 한 마디. [why] 는 [stage] 가 `agent` 일 때만 읽는다.
+  String stuckStage(String stage, String? why);
+
+  /// 막힌 길이(`1시간 35분`). 둘째 칸이 0 이면 뺀다.
+  String stuckSpan(int minutes);
+
+  /// 내가 답할 사람이 아닌 카드 — 누가 고르는지.
+  String askPickedBy(String name);
   String get pastRunSummary;
   String get pastRunExpand;
   String get pastRunCollapse;
@@ -2337,6 +2364,33 @@ Map<String, String> stringsToMap(Strings s) => {
       'wakeLoopQuiet': s.wakeLoopQuiet,
       'wakeLoopChanged': s.wakeLoopChanged,
       'wakeLoopLast': s.wakeLoopLast,
+      'stuckHead': s.stuckHead('{span}'),
+      'stuckHeadAgain': s.stuckHeadAgain('{span}'),
+      'stuckHeadEnded': s.stuckHeadEnded('{span}'),
+      'stuckWhere': s.stuckWhere('{where}'),
+      'stuckHidden': s.stuckHidden,
+      'stuckQuota': s.stuckQuota,
+      'stuckQuotaUntil': s.stuckQuotaUntil('{at}'),
+      'stuckWait': s.stuckWait,
+      'stuckWaitHint': s.stuckWaitHint,
+      'stuckDetour': s.stuckDetour,
+      'stuckDetourHint': s.stuckDetourHint,
+      'stuckStop': s.stuckStop,
+      'stuckStopHint': s.stuckStopHint,
+      'stuckThread': s.stuckThread,
+      'stuckEndedResolved': s.stuckEndedResolved,
+      'stuckEndedOver': s.stuckEndedOver,
+      'stuckResolvedLine': s.stuckResolvedLine,
+      'stuckStage.checks': s.stuckStage('checks', null),
+      'stuckStage.conflict': s.stuckStage('conflict', null),
+      'stuckStage.queue': s.stuckStage('queue', null),
+      'stuckStage.review': s.stuckStage('review', null),
+      'stuckStage.merge': s.stuckStage('merge', null),
+      'stuckStage.silent': s.stuckStage('agent', 'silent'),
+      'stuckStage.failed': s.stuckStage('agent', 'failed'),
+      'stuckStage.quota': s.stuckStage('agent', 'quota'),
+      'stuckSpan': s.stuckSpan(95),
+      'askPickedBy': s.askPickedBy('{name}'),
       'loopStallHead': s.loopStallHead,
       'loopStallBody': s.loopStallBody('{handle}', 3, 5, 20),
       'loopStallCapHead': s.loopStallCapHead,
