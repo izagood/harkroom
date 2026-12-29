@@ -1,6 +1,7 @@
 //! 실행 자격 줄의 **한도 표지**(`exec_credential_limit`) — 갈래와 적기.
 //!
-//! 표지는 「기다리면 풀리는」 한도인 구독 사용 한도([`Limit::Quota`])뿐이다. 옛 서버가 적은 `key_cap`(키 하루 상한, 없앰)은 읽지 않는다. 읽는 쪽은 단계
+//! 표지는 「기다리면 풀리는」 것 둘이다 — 구독 사용 한도([`Limit::Quota`])와, 그 기기에서 키 줄의 모델 서버에 닿지 못함
+//! ([`Limit::Unreachable`]). 옛 서버가 적은 `key_cap`(키 하루 상한, 없앰)은 읽지 않는다. 읽는 쪽은 단계
 //! 고르기([`super::cred_tier`])이고, 표지가 선 줄을 건너뛴다. 그래서 **단계 고르기가 `on` 이고** 표지 쓰기 권한이 있을 때만 적는다
 //! ([`marks_on`]) — 읽을 곳이 없는 서버에는 표지가 쌓이지 않는다.
 
@@ -9,12 +10,15 @@
 pub enum Limit {
     /// 구독 사용 한도.
     Quota,
+    /// 그 기기에서 키 줄의 모델 서버에 닿지 못함 — 한도는 아니지만 기다리면(또는 다른 기기에서) 풀린다. 기기마다 선다.
+    Unreachable,
 }
 
 impl Limit {
     pub fn tag(self) -> &'static str {
         match self {
             Limit::Quota => "quota",
+            Limit::Unreachable => "unreachable",
         }
     }
 
@@ -22,6 +26,7 @@ impl Limit {
     pub fn from_tag(s: &str) -> Option<Self> {
         match s {
             "quota" => Some(Limit::Quota),
+            "unreachable" => Some(Limit::Unreachable),
             _ => None,
         }
     }
@@ -191,13 +196,53 @@ pub async fn report_quota(
     Ok(marked)
 }
 
+/// 「닿지 못함」 표지가 서는 시간 — 다른 기기가 그 부름을 받거나 다음 단계로 넘어가기에 넉넉하고, 끊김이 풀리면 곧 돌아온다.
+pub const UNREACHABLE_SECS: i32 = 600;
+
+/// 그 임대(`$1`)가 실제로 받은 **키** 줄을 그 임대의 기기에서만 잠시(`$2` 초) 비켜 둔다. 줄·기기는 서버가 임대에서 읽는다 —
+/// 부르는 쪽은 고르지 못한다. 풀·로컬 줄, 자격이 안 적힌 임대면 적지 않는다.
+pub const MARK_UNREACHABLE_SQL: &str = "insert into exec_credential_limit as t (credential_id, operator_id, reason, until, noted_at) \
+       select c.id, l.operator_id, 'unreachable', now() + make_interval(secs => $2::int), now() \
+         from secret_turn_lease l join exec_credential c on c.id = l.credential_id \
+        where l.id = $1::uuid and c.kind = 'key' and l.operator_id is not null \
+       on conflict (credential_id, operator_id) do update \
+         set reason = case when t.until > excluded.until then t.reason else excluded.reason end, \
+             until = greatest(t.until, excluded.until), \
+             noted_at = now()";
+
+/// 「이 기기에서 모델 서버에 닿지 못했다」는 알림을 받는다 — 그 임대의 키 줄에 표지를 적었으면 `true`. 켜는 조건과 임대 줄에 때를
+/// 적는 것은 [`report_quota`] 와 같다(그래야 끝난 임대 뒤 새 임대 하나를 준다).
+pub async fn report_unreachable(pool: &sqlx::PgPool, lease_id: &str) -> sqlx::Result<bool> {
+    if !limit_report_enabled() || !marks_on() {
+        return Ok(false);
+    }
+    let mut tx = pool.begin().await?;
+    let marked = sqlx::query(MARK_UNREACHABLE_SQL)
+        .bind(lease_id)
+        .bind(UNREACHABLE_SECS)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+        > 0;
+    if marked && lease_limit_enabled() {
+        sqlx::query(NOTE_LEASE_LIMIT_SQL)
+            .bind(lease_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(marked)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn limit_tags_round_trip_and_unknown_is_none() {
-        assert_eq!(Limit::from_tag(Limit::Quota.tag()), Some(Limit::Quota));
+        for l in [Limit::Quota, Limit::Unreachable] {
+            assert_eq!(Limit::from_tag(l.tag()), Some(l));
+        }
         assert_eq!(Limit::from_tag("key_cap"), None);
         assert_eq!(Limit::from_tag("auth"), None);
         assert_eq!(Limit::from_tag(""), None);

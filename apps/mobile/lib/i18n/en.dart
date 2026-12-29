@@ -2514,6 +2514,7 @@ class StringsEn implements Strings {
         'miss.busy': 'the preferred connection is busy',
         'reason.quota': 'is out of quota or logged out',
         'reason.key_cap': 'hit its key budget cap',
+        'reason.unreachable': 'couldn\'t reach the model server',
       };
 
   @override

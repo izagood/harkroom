@@ -260,6 +260,7 @@ pub fn route_line(
             let (to_name, to_kind) = label(to)?;
             let why = match reason {
                 Limit::Quota => "사용 한도 소진·로그인 끊김",
+                Limit::Unreachable => "모델 서버에 닿지 못함",
             };
             (
                 format!(

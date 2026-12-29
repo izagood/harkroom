@@ -544,6 +544,77 @@ fn unreachable_model_hands_the_call_over_once_when_the_server_marked_it() {
     assert!(l.attempt(2).unwrap().not_before > 100);
 }
 
+fn lane_rate_limited() -> TurnEnd {
+    TurnEnd::ProviderLane {
+        code: "rate_limited".into(),
+        recallable: true,
+    }
+}
+
+/// 키를 꺼내는 요청이 두 번 막힌 뒤 처음 닿지 못한 것이면 실패로 닫지 않고 서버에 알려 넘긴다.
+#[test]
+fn unreachable_after_two_rate_limits_is_still_reported_and_handed_over() {
+    let (mut l, mut tried) = started(&[2]);
+    let mut d = Fake {
+        now: 100,
+        marks_unreachable: true,
+        ..Fake::default()
+    };
+    for _ in 0..2 {
+        settle(&mut l, &mut d, 2, tried, lane_rate_limited(), false, false);
+        l.release(2, "c:t");
+        tried = l.start(&[2], "c:t");
+    }
+    assert_eq!(tried, 3);
+    settle(&mut l, &mut d, 2, tried, unreachable(), false, false);
+    assert!(d.fails.is_empty() && d.read.is_empty());
+    assert_eq!((d.unreachable_reports, d.lease_released), (1, 1));
+}
+
+/// 넘기지 못하는 서버면 같은 순서에서도 닿지 못한 횟수만으로 몫을 다 쓴 뒤에 알린다.
+#[test]
+fn rate_limits_do_not_use_up_the_unreachable_looks() {
+    let (mut l, mut tried) = started(&[2]);
+    let mut d = Fake {
+        now: 100,
+        ..Fake::default()
+    };
+    let mut ends = vec![lane_rate_limited(), lane_rate_limited()];
+    ends.extend((1..MODEL_UNREACHABLE_TRIES).map(|_| unreachable()));
+    for end in ends {
+        settle(&mut l, &mut d, 2, tried, end, false, false);
+        assert!(d.fails.is_empty(), "{tried}");
+        l.release(2, "c:t");
+        tried = l.start(&[2], "c:t");
+    }
+    settle(&mut l, &mut d, 2, tried, unreachable(), false, false);
+    assert_eq!(d.fails.len(), 1);
+    assert_eq!(d.fails[0].lane_code.as_deref(), Some("model_unreachable"));
+    assert_eq!(l.unreachable_count(2), 0, "결말로 횟수를 지운다");
+}
+
+/// 구독 한도로 키에 넘어온 부름도 그 키의 서버에 닿지 못하면 한 번 더 넘긴다 — 두 1회는 따로다.
+#[test]
+fn a_call_moved_by_a_quota_can_still_leave_an_unreachable_key() {
+    let (mut l, tried) = started(&[2]);
+    let mut d = Fake {
+        now: 100,
+        marks_unreachable: true,
+        ..Fake::default()
+    };
+    let quota = TurnEnd::Quota {
+        resets_at: None,
+        api_line: None,
+        marked: true,
+    };
+    settle(&mut l, &mut d, 2, tried, quota, false, false);
+    l.release(2, "c:t");
+    let tried = l.start(&[2], "c:t");
+    settle(&mut l, &mut d, 2, tried, unreachable(), false, false);
+    assert!(d.fails.is_empty());
+    assert_eq!((d.unreachable_reports, d.lease_released), (1, 2));
+}
+
 /// 옛 서버(적지 않음)면 조용히 몇 번 더 보고, 그래도 안 되면 기기 문제라고 알린다 — 키를 확인하라고 하지 않는다.
 #[test]
 fn unreachable_model_fails_as_a_device_problem_after_a_few_looks() {

@@ -142,6 +142,11 @@ pub struct Ledger {
     bundles: HashMap<i64, Vec<i64>>,
     /// H12-B″ — 한도 표지 뒤 다시 띄우기를 이미 한 항목(항목당 1회). 결말([`Self::settle`])에서 지운다.
     quota_requeues: HashSet<i64>,
+    /// 모델 서버에 닿지 못해 다른 자격·기기로 이미 넘긴 항목(항목당 1회). 한도 뒤 다시 띄우기([`Self::quota_requeues`])와 따로 둔다 —
+    /// 구독 한도로 키에 넘어온 부름도 그 키의 서버에 닿지 못하면 한 번 더 넘길 수 있어야 한다.
+    unreachable_requeues: HashSet<i64>,
+    /// 모델 서버에 닿지 못한 횟수(항목별) — 다른 까닭의 시도(`Attempt::tried`)와 섞지 않는다.
+    unreachable_seen: HashMap<i64, u32>,
     /// 429 로 기다린다고 이미 알린 항목 — 항목마다 한 번만 알린다.
     rate_limit_told: HashSet<i64>,
     /// 이 항목의 첫 턴이 뜬 때 — 429 로 얼마나 쥐었는지 잰다.
@@ -384,6 +389,16 @@ impl Ledger {
             if group.iter().any(|id| self.quota_requeues.remove(id)) {
                 self.quota_requeues.insert(lead);
             }
+            if group.iter().any(|id| self.unreachable_requeues.remove(id)) {
+                self.unreachable_requeues.insert(lead);
+            }
+            if let Some(n) = group
+                .iter()
+                .filter_map(|id| self.unreachable_seen.remove(id))
+                .max()
+            {
+                self.unreachable_seen.insert(lead, n);
+            }
             if group.iter().any(|id| self.rate_limit_told.remove(id)) {
                 self.rate_limit_told.insert(lead);
             }
@@ -452,6 +467,8 @@ impl Ledger {
         self.gate_requeues.remove(&lead);
         self.rebuilds.remove(&lead);
         self.quota_requeues.remove(&lead);
+        self.unreachable_requeues.remove(&lead);
+        self.unreachable_seen.remove(&lead);
         self.rate_limit_told.remove(&lead);
         self.began.remove(&lead);
         self.model_rejects.remove(&lead);
@@ -501,6 +518,29 @@ impl Ledger {
         }
         self.uncount(lead, tried);
         true
+    }
+
+    /// 모델 서버에 닿지 못했고 서버가 그 키 줄을 이 기기에서 비켜 두었다. 이 항목에서 처음이면 [`Self::quota_requeue`] 처럼 바로 다시
+    /// 띄울 수 있게 두고 `true` — 새 자격으로 가니 닿지 못한 횟수도 처음부터 센다.
+    pub fn unreachable_requeue(&mut self, lead: i64, tried: u32) -> bool {
+        if !self.unreachable_requeues.insert(lead) {
+            return false;
+        }
+        self.unreachable_seen.remove(&lead);
+        self.uncount(lead, tried);
+        true
+    }
+
+    /// 지금까지 모델 서버에 닿지 못한 횟수.
+    pub fn unreachable_count(&self, lead: i64) -> u32 {
+        self.unreachable_seen.get(&lead).copied().unwrap_or(0)
+    }
+
+    /// 모델 서버에 또 닿지 못했다 — 센 뒤의 횟수.
+    pub fn note_unreachable(&mut self, lead: i64) -> u32 {
+        let n = self.unreachable_seen.entry(lead).or_insert(0);
+        *n = n.saturating_add(1);
+        *n
     }
 
     /// 턴 임대가 아직 정해지지 않았다(409 `lease_used`·무응답). 상한 안이면 `true` — 조용히 미뤘다 다시 묻는다(시도로 세지 않는다).

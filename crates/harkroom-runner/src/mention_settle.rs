@@ -546,18 +546,19 @@ pub fn settle(
             fail_and_finish(ledger, deps, lead, &notice, "임대 없음");
         }
         // 잠깐 끊긴 것일 수 있어 바로 실패로 닫지 않는다. 서버가 받아 적었으면 임대를 놓고 새로 청한다 — 다른 기기나 다음 자격으로
-        // 간다. 아니면 이 기기에서 조용히 몇 번 더 본다(한 번에 몇 초다).
+        // 간다. 아니면 이 기기에서 조용히 몇 번 더 본다(한 번에 몇 초다). 횟수는 이 까닭만 센다 — 다른 까닭으로 쉰 시도가 몫을 줄이지 않는다.
         TurnEnd::ProviderLane { code, .. }
             if code == crate::fail_text::MODEL_UNREACHABLE_CODE
-                && tried < MODEL_UNREACHABLE_TRIES =>
+                && ledger.unreachable_count(lead) + 1 < MODEL_UNREACHABLE_TRIES =>
         {
-            if deps.report_unreachable() && ledger.quota_requeue(lead, tried) {
+            let seen = ledger.note_unreachable(lead);
+            if deps.report_unreachable() && ledger.unreachable_requeue(lead, tried) {
                 deps.release_lease();
                 deps.log("이 기기에서 모델 서버에 닿지 못했다 — 다른 자격·기기로 다시 청한다");
                 return;
             }
             deps.log(&format!(
-                "이 기기에서 모델 서버에 닿지 못했다 ({tried}/{MODEL_UNREACHABLE_TRIES}) — 잠시 뒤 다시 본다"
+                "이 기기에서 모델 서버에 닿지 못했다 ({seen}/{MODEL_UNREACHABLE_TRIES}) — 잠시 뒤 다시 본다"
             ));
             let now = deps.now();
             ledger.retry_quietly(lead, tried, now);

@@ -2518,6 +2518,7 @@ class StringsKo implements Strings {
         'miss.busy': '선호한 연결이 바쁨',
         'reason.quota': '사용 한도 소진·로그인 끊김',
         'reason.key_cap': '키 예산 상한 도달',
+        'reason.unreachable': '모델 서버에 닿지 못함',
       };
 
   @override

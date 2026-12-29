@@ -4540,6 +4540,7 @@ export const ko = {
   'credRoute.miss.busy': '선호한 연결이 바쁨',
   'credRoute.reason.quota': '사용 한도 소진·로그인 끊김',
   'credRoute.reason.key_cap': '키 예산 상한 도달',
+  'credRoute.reason.unreachable': '모델 서버에 닿지 못함',
   'system.setting.changed': '{agentId}: 설정 {n}건을 바꿨다 — {names}',
   'system.skill.proposed': '스킬이 제안됐다: {slug} — 승인을 기다린다.',
   'system.skill.proposedFlagged': '스킬이 제안됐다: {slug} — 승인을 기다린다.\n⚠️ 쓰기 검사에 걸렸다({reason}). 승인 전에 본문을 확인해라.',

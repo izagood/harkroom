@@ -933,3 +933,211 @@ async fn a_pool_only_agent_keeps_its_limited_pool_on_a_device_sharing_it() {
     let cause = x.call(&bot).await;
     assert_eq!(startup(&st, &bot, &x.l1, &cause).await, "combo_unusable");
 }
+
+/// 키만 쓰는 두 기기 에이전트 — 한 기기가 모델 서버에 닿지 못하면 그 기기는 비키고 다른 기기가 같은 키로 받는다. 두 기기가 모두
+/// 닿지 못하면 다음 단계로 간다. 같은 부름은 새 임대를 한 번 더 받는다.
+#[tokio::test]
+async fn an_unreachable_device_hands_the_key_turn_over() {
+    let Some(x) = Shared::new().await else { return };
+    let bot = x.bot("sp-bot-reach", &[&x.l1, &x.l2]).await;
+    key_first(&x, &bot).await;
+    let cause = x.call(&bot).await;
+    let (on_l1, got) = x.turn(&bot, &x.l1, &cause).await.unwrap();
+    assert_eq!(got, x.key);
+    let other = x.call(&bot).await;
+    let (on_l2, got) = x.turn(&bot, &x.l2, &other).await.unwrap();
+    assert_eq!(got, x.key);
+    assert!(cl::report_unreachable(&x.pool, &on_l1).await.unwrap());
+    assert_eq!(
+        one(
+            &x.pool,
+            "select string_agg(reason || ':' || (operator_id = $2::uuid)::text || ':' || (until <= now() + interval '10 minutes')::text, ',') \
+               from exec_credential_limit where credential_id = $1::uuid",
+            &[&x.key, &x.l1],
+        )
+        .await,
+        "unreachable:true:true",
+        "표지는 알린 기기에만, 짧게 선다"
+    );
+    // 닿지 못한 기기는 기다리고(다음 단계로 새지 않는다), 다른 기기는 같은 키를 쓴다.
+    assert_eq!(x.next(&bot, &x.l1).await, Err(2));
+    assert_eq!(x.next(&bot, &x.l2).await, Ok(x.key.clone()));
+    // 두 기기 모두 닿지 못하면 다음 단계다 — 앞서 끝난 같은 부름도 새 임대를 받는다.
+    assert!(cl::report_unreachable(&x.pool, &on_l2).await.unwrap());
+    run(
+        &x.pool,
+        "update secret_turn_lease set ended_at = now() where id = $1::uuid",
+        &[&on_l1],
+    )
+    .await;
+    assert_eq!(x.turn(&bot, &x.l1, &cause).await.unwrap().1, x.line);
+    assert_eq!(x.next(&bot, &x.l2).await, Ok(x.line.clone()));
+    // 풀 줄을 받은 임대로는 적지 않는다.
+    let c = x.call(&bot).await;
+    let (on_pool, _) = x.turn(&bot, &x.l1, &c).await.unwrap();
+    assert!(!cl::report_unreachable(&x.pool, &on_pool).await.unwrap());
+    // 시간이 지나면 키로 돌아온다.
+    run(
+        &x.pool,
+        "update exec_credential_limit set noted_at = now() - interval '1 hour', until = now() - interval '1 second' \
+          where credential_id = $1::uuid",
+        &[&x.key],
+    )
+    .await;
+    assert_eq!(x.next(&bot, &x.l1).await, Ok(x.key.clone()));
+}
+
+/// 한 기기에서만 도는 에이전트는 기다리지 않고 바로 다음 단계로 간다. 그 표지가 다른 기기에서 도는 에이전트의 키를 막지 않는다.
+#[tokio::test]
+async fn an_unreachable_only_device_moves_on_to_the_next_tier() {
+    let Some(x) = Shared::new().await else { return };
+    let bot = x.bot("sp-bot-one", &[&x.l1]).await;
+    let elsewhere = x.bot("sp-bot-else", &[&x.l2]).await;
+    key_first(&x, &bot).await;
+    key_first(&x, &elsewhere).await;
+    let cause = x.call(&bot).await;
+    let (lease, got) = x.turn(&bot, &x.l1, &cause).await.unwrap();
+    assert_eq!(got, x.key);
+    assert!(cl::report_unreachable(&x.pool, &lease).await.unwrap());
+    assert_eq!(x.next(&bot, &x.l1).await, Ok(x.line.clone()));
+    assert_eq!(x.next(&elsewhere, &x.l2).await, Ok(x.key.clone()));
+}
+
+/// 기기의 오퍼레이터가 보내는 몸 그대로 `POST /agent/exec-combo/credential/limit` 를 부른다 — (상태, 답).
+async fn post_limit(
+    x: &Shared,
+    agent: &str,
+    op: &str,
+    body: serde_json::Value,
+) -> (u16, serde_json::Value) {
+    use harkroom_server::auth::{Account, Auth, Operator, Via};
+    let st = reveal::load_state(x.pool.clone())
+        .await
+        .unwrap()
+        .with_credential(true);
+    let mut req = axum::extract::Request::builder()
+        .method("POST")
+        .uri("/agent/exec-combo/credential/limit")
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    req.extensions_mut().insert(Auth {
+        account: Some(Account {
+            id: agent.into(),
+            handle: "sp-bot".into(),
+            display_name: "sp-bot".into(),
+            kind: "agent".into(),
+            is_admin: false,
+            role: "member".into(),
+            status: "active".into(),
+            status_text: None,
+            avatar_attachment_id: None,
+        }),
+        operator: Some(Operator {
+            id: op.into(),
+            owner_account_id: x.owner.clone(),
+            name: "sp".into(),
+        }),
+        via: Some(Via::Operator),
+        ..Auth::default()
+    });
+    let res = cc::limit(axum::extract::State(std::sync::Arc::new(st)), req).await;
+    let status = res.status().as_u16();
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+/// 기기가 실제로 보내는 알림(`{leaseId, token, reason: "unreachable"}`)을 받아 다음 턴이 다른 기기, 그다음 단계로 간다. 몸에 줄·기기·때를
+/// 적어도 읽지 않고, 토큰이 틀리거나 다른 기기·끝난 임대면 표지를 적지 않는다.
+#[tokio::test]
+async fn the_unreachable_notice_a_device_sends_moves_the_next_turn() {
+    use serde_json::json;
+    let Some(x) = Shared::new().await else { return };
+    let bot = x.bot("sp-bot-http", &[&x.l1, &x.l2]).await;
+    key_first(&x, &bot).await;
+    let issued = |op: String| {
+        let (x, bot) = (&x, &bot);
+        async move {
+            let cause = x.call(bot).await;
+            match issue(&x.pool, bot, &op, &cause, None).await.unwrap() {
+                Issue::Ok(i) => (i.lease_id.clone(), i.token.clone()),
+                other => panic!("{other:?}"),
+            }
+        }
+    };
+    let marks = || {
+        one(
+            &x.pool,
+            "select count(*)::text from exec_credential_limit where $1 <> ''",
+            &["x"],
+        )
+    };
+    let (lease, token) = issued(x.l1.clone()).await;
+    let (lease2, token2) = issued(x.l2.clone()).await;
+    let notice = |l: &str, t: &str| json!({"leaseId": l, "token": t, "reason": "unreachable"});
+
+    // 틀린 토큰 · 다른 기기 · 모르는 까닭은 아무것도 적지 않는다.
+    let (s, v) = post_limit(&x, &bot, &x.l1, notice(&lease, "nope")).await;
+    assert_eq!((s, &v["error"]["code"]), (403, &json!("lease_invalid")));
+    let (s, _) = post_limit(&x, &bot, &x.l2, notice(&lease, &token)).await;
+    assert_eq!(s, 403);
+    let (s, _) = post_limit(
+        &x,
+        &bot,
+        &x.l1,
+        json!({"leaseId": lease, "token": token, "reason": "auth"}),
+    )
+    .await;
+    assert_eq!(s, 400);
+    assert_eq!(marks().await, "0");
+
+    // 몸의 줄·기기·때는 읽지 않는다 — 임대의 키 줄과 기기에, 서버가 정한 짧은 때까지만 선다.
+    let mut body = notice(&lease, &token);
+    body["credentialId"] = json!(x.line);
+    body["operatorId"] = json!(x.l2);
+    body["untilMs"] = json!(now_ms() + 20 * 60 * 60 * 1000);
+    let (s, v) = post_limit(&x, &bot, &x.l1, body).await;
+    assert_eq!((s, v), (200, json!({"ok": true, "marked": true})));
+    assert_eq!(
+        one(
+            &x.pool,
+            "select string_agg(concat_ws('|', credential_id, operator_id, reason, until <= now() + interval '10 minutes'), ',') \
+               from exec_credential_limit where $1 <> ''",
+            &["x"],
+        )
+        .await,
+        format!("{}|{}|unreachable|t", x.key, x.l1)
+    );
+    assert_eq!(x.next(&bot, &x.l1).await, Err(2), "이 기기는 비킨다");
+    assert_eq!(
+        x.next(&bot, &x.l2).await,
+        Ok(x.key.clone()),
+        "다른 기기가 받는다"
+    );
+
+    // 끝난 임대의 알림은 받지 않는다. 살아 있는 임대로 다른 기기도 알리면 다음 단계다.
+    run(
+        &x.pool,
+        "update secret_turn_lease set ended_at = now() where id = $1::uuid",
+        &[&lease],
+    )
+    .await;
+    let (s, _) = post_limit(&x, &bot, &x.l1, notice(&lease, &token)).await;
+    assert_eq!(s, 403);
+    let (s, v) = post_limit(&x, &bot, &x.l2, notice(&lease2, &token2)).await;
+    assert_eq!((s, v), (200, json!({"ok": true, "marked": true})));
+    assert_eq!(x.next(&bot, &x.l1).await, Ok(x.line.clone()));
+    assert_eq!(x.next(&bot, &x.l2).await, Ok(x.line.clone()));
+}
+
+/// 키를 구독 풀보다 앞 단계로 둔다.
+async fn key_first(x: &Shared, bot: &str) {
+    run(
+        &x.pool,
+        "update agent_exec_credential set tier = 3 where agent_id = $1::uuid and credential_id = $2::uuid",
+        &[bot, &x.line],
+    )
+    .await;
+}
