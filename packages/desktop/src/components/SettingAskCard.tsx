@@ -5,7 +5,6 @@ import { getController } from '../state/controller';
 import { useActiveStore } from '../state/communities';
 import { useLocale, useT } from '../i18n/useT';
 import type { Translate } from '../i18n';
-import type { MessageKey } from '../i18n';
 import { CardFrame } from './CardUi';
 
 /**
@@ -32,10 +31,11 @@ export function readSettingAsk(meta: Record<string, unknown> | undefined): Setti
 const WHY = ['delete', 'self_change', 'other_delegate', 'pool_crosses', 'model_crosses', 'admin_agent', 'not_asked', 'others_spoke'] as const;
 const FIELDS = ['handle', 'displayName', 'instructions', 'model', 'channels'] as const;
 const ACTIONS = ['agent.created', 'agent.updated', 'agent.deleted', 'channel.member.added', 'channel.member.removed'] as const;
-/** 아는 값이면 그 글, 모르면 서버가 준 이름 그대로 — 새 종류가 먼저 와도 빈칸이 되지 않는다. */
-function known(list: readonly string[], prefix: string, k: string, t: Translate): string {
-  return list.includes(k) ? t(`${prefix}.${k}` as MessageKey) : k;
-}
+/** 모르는 종류는 서버가 준 이름 그대로 — 새 종류가 먼저 와도 빈칸이 되지 않는다. */
+const known = <K extends string>(list: readonly K[], k: string): k is K => (list as readonly string[]).includes(k);
+const whyOf = (k: string, t: Translate) => (known(WHY, k) ? t(`settingAsk.why.${k}`) : k);
+const fieldOf = (k: string, t: Translate) => (known(FIELDS, k) ? t(`settingAsk.field.${k}`) : k);
+const actionOf = (k: string, t: Translate) => (known(ACTIONS, k) ? t(`settingAsk.action.${k}`) : k);
 
 type Names = Record<string, { displayName?: string | null; handle?: string } | undefined>;
 function nameOf(accounts: Names, id: string | null, t: Translate): string {
@@ -114,7 +114,7 @@ function Value({ v, name }: { v: unknown; name: string }) {
 function FieldRow({ name, change }: { name: string; change: SettingApprovalChange['fields'][string] }) {
   const t = useT();
   const { before, after, beforeWithheld } = change;
-  const label = known(FIELDS, 'settingAsk.field', name, t);
+  const label = fieldOf(name, t);
   const long = [before, after].some((v) => typeof v === 'string' && (v.length > LONG || v.includes('\n')));
   let body: ReactNode;
   if (long || name === 'instructions') {
@@ -225,10 +225,10 @@ function DeciderPart({ message, pending, onGone }: { message: MessageRow; pendin
       )}
       {view && (
         <>
-          <p data-testid="setting-ask-why" className="mt-1 text-meta text-fg-muted">{t('settingAsk.whyLabel')} · {view.why.map((w) => known(WHY, 'settingAsk.why', w, t)).join(' · ')}</p>
+          <p data-testid="setting-ask-why" className="mt-1 text-meta text-fg-muted">{t('settingAsk.whyLabel')} · {view.why.map((w) => whyOf(w, t)).join(' · ')}</p>
           {view.changes.map((c, i) => (
             <div key={i} data-testid="setting-ask-change" className="mt-2 border-t border-border pt-1.5">
-              <p className="text-body font-medium text-fg [overflow-wrap:anywhere]">{c.name} · {known(ACTIONS, 'settingAsk.action', c.action, t)}</p>
+              <p className="text-body font-medium text-fg [overflow-wrap:anywhere]">{c.name} · {actionOf(c.action, t)}</p>
               {c.action !== 'agent.deleted' && <dl>{Object.entries(c.fields).map(([k, f]) => <FieldRow key={k} name={k} change={f} />)}</dl>}
             </div>
           ))}
