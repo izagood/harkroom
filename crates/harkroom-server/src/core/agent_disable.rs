@@ -135,18 +135,10 @@ pub async fn push_lines(
         if held_back(pool, agent).await? {
             return Ok(vec![]);
         }
-        let assigned: Option<String> = sqlx::query_scalar(
-            "select operator_id::text from agent_assignment where agent_id = $1::uuid",
-        )
-        .bind(agent)
-        .fetch_optional(pool)
-        .await?;
-        let extra = super::gate_shadow::extra_devices(agent).await?;
-        // 허용으로만 받은 기기에는 풀 표지를 단다.
-        let targets: Vec<(String, bool)> = assigned
+        // 배정이 아닌 기기에는 풀 표지를 단다.
+        let targets: Vec<(String, bool)> = super::gate_shadow::targets_for(pool, agent)
+            .await?
             .into_iter()
-            .map(|d| (d, false))
-            .chain(extra.into_iter().map(|d| (d, true)))
             .filter(|(d, _)| only.is_none_or(|o| o.eq_ignore_ascii_case(d)))
             .collect();
         if targets.is_empty() {
@@ -171,8 +163,14 @@ pub async fn push_lines(
         Ok(out.into_iter().map(|(op, _)| op).collect::<Vec<_>>())
     })
     .await?;
-    if !sent.is_empty() && !withdraw_if_off(pool, hub, agent, &sent).await {
-        withdraw_from_removed(pool, hub, agent, &sent).await;
+    // 도는 기기를 줄에서 정하면 셈에서 빠진 기기도 여기서 거둔다 — 줄·풀·로그인이 바뀐 뒤가 모두 이 길로 온다.
+    let mut seen = super::run_device::reach_now(agent)
+        .await?
+        .unwrap_or_default();
+    seen.retain(|d| only.is_none_or(|o| o.eq_ignore_ascii_case(d)) && !sent.contains(d));
+    seen.extend(sent.iter().cloned());
+    if !seen.is_empty() && !withdraw_if_off(pool, hub, agent, &sent).await {
+        withdraw_from_removed(pool, hub, agent, &seen).await;
     }
     Ok(())
 }

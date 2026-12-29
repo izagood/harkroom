@@ -5,6 +5,7 @@
 //! - 켜려면 문지기 켬(`HARKROOM_MULTI_DEVICE=on`)·비밀 기기 판정 켬(`HARKROOM_SECRET_DEVICE=on`)·단계 고르기 켬(`HARKROOM_CRED_TIER=on`)이
 //!   먼저다([`refusal`]). 단계 고르기가 없으면 뒤 차례 풀만 있는 기기가 앞 차례 풀이 있는 기기보다 먼저 일을 잡는다.
 //! - 켜면 인증·중계는 [`gate`], 깨움은 [`PENDING_SQL`]·[`ACK_SQL`], 일 잡기·갱신·양보·반납 알림은 [`lines_text`] 로 바꾼 문장을 쓴다.
+//! - 정의를 보낼 기기와 거둘 기기도 이 셈을 따른다([`devices_now`]·[`agents_now`]·[`reach_now`], 쓰는 곳은 `gate_shadow`·`agent_disable`).
 //! - 기기를 정할 수 없는 줄은 근거가 아니다(모름 = 돌 수 없음). 로그인이 모두 풀린 기기도 돌 기기가 아니다.
 //! - 읽지 못하면 오류를 그대로 돌려준다 — 부르는 쪽은 통과로 읽지 않는다.
 use sqlx::PgPool;
@@ -76,6 +77,22 @@ pub const DEVICES_SQL: &str = concat!(
     run_device_ctes!("a.id = any($1::text[]::uuid[])"),
     " select distinct b.agent_id::text, b.operator_id::text from basis b where b.awake order by 1, 2"
 );
+
+/// 기기(`$1`)에서 돌 수 있는 에이전트 — 근거는 늘 기기 주인의 에이전트에만 서므로 그 안에서만 셈한다.
+pub const AGENTS_SQL: &str = concat!(
+    run_device_ctes!(
+        "g.owner_account_id = (select d.owner_account_id from operator d where d.id = $1::uuid)"
+    ),
+    " select distinct b.agent_id::text from basis b where b.awake and b.operator_id = $1::uuid order by 1"
+);
+
+/// 에이전트(`$1`)의 정의를 받은 적이 있을 만한 기기 — 주인의 기기 전부와 배정·허용 줄이 가리키는 기기. 거둘 곳을 찾는 데만 쓴다.
+pub const REACH_SQL: &str = "select o.id::text from operator o \
+      where o.revoked_at is null \
+        and (o.owner_account_id = (select g.owner_account_id from agent_config g where g.account_id = $1::uuid) \
+             or exists (select 1 from agent_assignment s where s.agent_id = $1::uuid and s.operator_id = o.id) \
+             or exists (select 1 from agent_operator_allow w where w.agent_id = $1::uuid and w.operator_id = o.id)) \
+      order by 1";
 
 /// 허용 표(`agent_operator_allow al`) 자리에 끼우는 하위 질의 — 칸 이름이 같다(`agent_id`·`operator_id`).
 macro_rules! runs {
@@ -186,6 +203,38 @@ pub async fn devices_for(
     sqlx::query_as(DEVICES_SQL).bind(agents).fetch_all(db).await
 }
 
+/// 에이전트들이 돌 수 있는 (에이전트, 기기). 꺼져 있으면 `None` — 부르는 쪽이 배정·허용 표를 본다.
+pub async fn devices_now(agents: &[String]) -> Result<Option<Vec<(String, String)>>, sqlx::Error> {
+    match POOL.get() {
+        Some(db) => devices_for(db, agents).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+/// 기기에서 돌 수 있는 에이전트. 꺼져 있으면 `None`.
+pub async fn agents_now(device: &str) -> Result<Option<Vec<String>>, sqlx::Error> {
+    match POOL.get() {
+        Some(db) => sqlx::query_scalar(AGENTS_SQL)
+            .bind(device)
+            .fetch_all(db)
+            .await
+            .map(Some),
+        None => Ok(None),
+    }
+}
+
+/// 거둘 후보([`REACH_SQL`]). 꺼져 있으면 `None`.
+pub async fn reach_now(agent: &str) -> Result<Option<Vec<String>>, sqlx::Error> {
+    match POOL.get() {
+        Some(db) => sqlx::query_scalar(REACH_SQL)
+            .bind(agent)
+            .fetch_all(db)
+            .await
+            .map(Some),
+        None => Ok(None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::cred_tier::{Mode as Tier, TIER_SQL_MULTI};
@@ -268,6 +317,7 @@ mod tests {
         let shadow = basis(super::super::run_device_shadow::PAIRS_SQL);
         assert_eq!(basis(ADMITS_SQL), shadow);
         assert_eq!(basis(DEVICES_SQL), shadow);
+        assert_eq!(basis(AGENTS_SQL), shadow);
         assert!(!shadow.contains("agent_operator_allow"));
     }
 }

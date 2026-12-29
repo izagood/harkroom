@@ -247,6 +247,9 @@ pub async fn allowed_devices(agent: &str) -> sqlx::Result<Vec<String>> {
     if !is_uuid(agent) {
         return Ok(vec![]);
     }
+    if let Some(reach) = super::run_device::reach_now(agent).await? {
+        return Ok(reach);
+    }
     sqlx::query_scalar(ALLOWED_DEVICES_SQL)
         .bind(agent)
         .fetch_all(pool)
@@ -301,16 +304,37 @@ pub async fn extra_devices_many(agents: &[String]) -> sqlx::Result<Vec<(String, 
 /// MO5 — 그 에이전트의 턴을 받을 수 있는 기기 전부: 배정된 기기(있으면 맨 앞) 다음에 [`extra_devices`].
 /// 멈춤·재시작·모델 목록·머지 줄·stale 이 「배정 기기 하나」 대신 이것을 본다. 꺼져 있으면 배정 하나뿐이다.
 pub async fn devices_for(pool: &PgPool, agent: &str) -> sqlx::Result<Vec<String>> {
+    Ok(targets_for(pool, agent)
+        .await?
+        .into_iter()
+        .map(|(d, _)| d)
+        .collect())
+}
+
+/// [`devices_for`] 와 같은 기기에 「배정이 아닌 기기인가」를 붙인 것 — 정의에 풀 표지를 달지 가른다.
+/// 도는 기기를 줄에서 정하면([`super::run_device`]) 줄에서 셈한 기기뿐이다. 배정 기기라도 셈에 없으면 빠진다.
+pub async fn targets_for(pool: &PgPool, agent: &str) -> sqlx::Result<Vec<(String, bool)>> {
     let assigned: Option<String> = sqlx::query_scalar(
         "select operator_id::text from agent_assignment where agent_id = $1::uuid",
     )
     .bind(agent)
     .fetch_optional(pool)
     .await?;
-    let mut out: Vec<String> = assigned.into_iter().collect();
+    if let Some(rows) = super::run_device::devices_now(&[agent.to_owned()]).await? {
+        let mut out: Vec<(String, bool)> = rows
+            .into_iter()
+            .map(|(_, d)| {
+                let extra = assigned.as_ref() != Some(&d);
+                (d, extra)
+            })
+            .collect();
+        out.sort_by_key(|(_, extra)| *extra);
+        return Ok(out);
+    }
+    let mut out: Vec<(String, bool)> = assigned.into_iter().map(|d| (d, false)).collect();
     for op in extra_devices(agent).await? {
-        if !out.contains(&op) {
-            out.push(op);
+        if !out.iter().any(|(d, _)| *d == op) {
+            out.push((op, true));
         }
     }
     Ok(out)
@@ -348,6 +372,9 @@ pub async fn still_on(
 ) -> sqlx::Result<Vec<String>> {
     if agents.is_empty() {
         return Ok(vec![]);
+    }
+    if let Some(runs) = super::run_device::agents_now(operator).await? {
+        return Ok(runs.into_iter().filter(|a| agents.contains(a)).collect());
     }
     let mut out: Vec<String> = sqlx::query_scalar(ASSIGNED_AMONG_SQL)
         .bind(operator)
