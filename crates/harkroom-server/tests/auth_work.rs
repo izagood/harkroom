@@ -11522,10 +11522,14 @@ impl World {
     }
 
     /// 이 DB 에서 잠금을 기다리는 연결이 `n` 개가 될 때까지.
+    ///
+    /// 알림(NOTIFY)을 보내는 커밋이 서로 기다리는 잠금은 뺀다 — Postgres 하나에 하나뿐이라, 나란히 도는 다른 시험 DB 의 커밋도 기다린다.
     async fn blocked(&self, n: i64) {
         for _ in 0..400 {
             let now: i64 = sqlx::query_scalar(
-                "select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'",
+                "select count(distinct l.pid) from pg_locks l join pg_stat_activity a on a.pid = l.pid \
+                  where a.datname = current_database() and not l.granted \
+                    and not (l.locktype = 'object' and l.database = 0 and l.classid = 'pg_database'::regclass and l.objid = 0)",
             )
             .fetch_one(&self.pool)
             .await
