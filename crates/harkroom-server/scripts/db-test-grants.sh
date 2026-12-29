@@ -276,6 +276,13 @@ REMOVED_POOL_GRANTS=(
   "update on agent_exec_credential"
 )
 
+# 설정을 바꿔도 되는 에이전트의 지정·판정·기록(322, `setting_delegate::PRIVILEGES`).
+SETTING_DELEGATE_GRANTS=(
+  'select, insert, update (revoked_at, revoked_by) on setting_delegate'
+  'select, insert on setting_change'
+  'insert on audit_log'
+)
+
 # 시험 → 쓰기 역할 표(없으면 쓰기 풀 없이 돈다).
 grants_for() {
   case "$1" in
@@ -339,6 +346,7 @@ grants_for() {
     use_grant_revoke) echo USE_GRANT_REVOKE_GRANTS ;;
     use_grant_write) echo USE_GRANT_WRITE_GRANTS ;;
     bg_round) echo BG_ROUND_GRANTS ;;
+    setting_delegate) echo SETTING_DELEGATE_GRANTS ;;
     *) echo '' ;;
   esac
 }
@@ -440,6 +448,7 @@ TESTS=(
   delegation_stuck
   failure_call
   failure_repeat
+  setting_delegate
   stuck_card
   report_post
   thread_progress
