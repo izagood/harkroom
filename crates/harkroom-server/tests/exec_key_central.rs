@@ -1232,10 +1232,24 @@ async fn settings_of_a_saved_key_can_be_edited_in_place() {
         ("https://old.example.com", Some("m-2"))
     );
     assert!(got == env && key == "key-one");
+    // 옛 주소에서 모델 목록을 못 받은 까닭은 주소를 바꿀 때만 지운다.
+    harkroom_server::core::exec_key_models::enable();
+    run(
+        &pool,
+        "insert into exec_key_models (credential_id, failed_code, failed_at) values ($1::uuid, 'timeout', now())",
+        &[id],
+    )
+    .await;
+    let failed = "select count(*) from exec_key_models where credential_id = $1::uuid and failed_code is not null and failed_at is not null";
+    ed::edit(&st, &me, &s, id, &edit(json!({"model": "m-2b"})), None)
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, failed, &[id]).await, 1);
     let b = json!({"baseUrl": "https://new.example.com", "model": null, "env": {"MAX_THINKING_TOKENS": null}});
     ed::edit(&st, &me, &s, id, &edit(b), Some(b"key-two"))
         .await
         .unwrap();
+    assert_eq!(count(&pool, failed, &[id]).await, 0);
     for (tok, leased) in [("ed-t4", id), ("ed-t4b", "")] {
         let (url, model, got, key) = turns.run(tok, leased).await;
         assert_eq!((url.as_str(), model), ("https://new.example.com", None));

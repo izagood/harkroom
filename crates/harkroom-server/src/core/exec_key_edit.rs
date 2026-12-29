@@ -94,6 +94,9 @@ pub const LINK_UPDATE_SQL: &str = "update exec_key_link set base_url = $2, model
 pub const LINE_NAME_SQL: &str =
     "update exec_credential set name = $3 where id = $1::uuid and name = $2";
 
+/// 모델 목록(`exec_key_models`)을 못 받은 까닭은 옛 주소의 것이다 — 주소가 바뀌면 지운다. 목록은 주소를 함께 적어 두어 저절로 가려진다.
+pub const FAILED_CLEAR_SQL: &str = "update exec_key_models set failed_code = null, failed_at = null where credential_id = $1::uuid";
+
 type Settings = (String, String, String, Option<String>, String);
 
 #[derive(Debug)]
@@ -342,6 +345,13 @@ pub async fn edit(
                 .bind(new_url)
                 .bind(new_model.as_deref())
                 .bind(env_text)
+                .execute(&mut *tx)
+                .await?;
+        }
+        // 목록이 꺼져 있으면 그 표의 권한을 확인하지 않은 것이다 — 건드리지 않는다.
+        if url_changed && super::exec_key_models::enabled() {
+            sqlx::query(FAILED_CLEAR_SQL)
+                .bind(credential_id)
                 .execute(&mut *tx)
                 .await?;
         }
