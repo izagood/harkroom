@@ -53,6 +53,7 @@ pub const LOCAL_ONLY: &[(&str, &str)] = &[
     ("POST", "/agent/turn-slots/release"),
     ("POST", "/agent/provider-lane/mount"),
     ("POST", "/agent/turn-mcp"),
+    ("POST", crate::turn_leases::STATE_PATH),
     ("POST", "/agent/turn-keys"),
     ("POST", "/agent/turn-keys/end"),
 ];

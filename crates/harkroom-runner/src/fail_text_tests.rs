@@ -15,6 +15,9 @@ fn fail(
 #[test]
 fn fixed_notices_match_canon() {
     assert_eq!(fail_body_text(&FailBody::LeaseLost), LEASE_LOST_NOTICE);
+    let expired = fail_body_text(&FailBody::LeaseExpired);
+    assert!(expired.contains("실행 허가 만료"), "{expired}");
+    assert!(!expired.contains("확인한 뒤"), "{expired}");
     // 중단 통지에는 누른 사람의 이름을 싣지 않는다(본문의 `@이름` 은 그 사람을 다시 부른다).
     let canceled = fail_body_text(&FailBody::Canceled);
     assert!(canceled.contains("중단") && canceled.contains("다시 시도하지 않습니다"));
@@ -105,6 +108,7 @@ fn lease_failures_say_run_permit() {
         provider_lane_notice("lease_invalid"),
         no_lease_notice(NoLeaseWhy::CallTooOld),
         no_lease_notice(NoLeaseWhy::Lost),
+        no_lease_notice(NoLeaseWhy::Expired),
         no_lease_notice(NoLeaseWhy::Unknown),
     ] {
         assert!(t.contains("실행 허가") && !t.contains("임대"), "{t}");

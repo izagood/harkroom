@@ -705,6 +705,12 @@ impl RunnerLinkHandler for LinkHandler {
         if let Some(r) = lock(&self.turn_keys).maybe_handle(runner_id, &req, kind) {
             return Some(r);
         }
+        // 재시도 전 임대 만료 물음 — 이 장부의 답이라 서버로 나가지 않는다.
+        if let Some(r) =
+            crate::turn_leases::state_reply(&self.leases, runner_id, agent_id, &req, kind)
+        {
+            return Some(r);
+        }
         // `thread.peek` 은 hook 소켓 가드보다 먼저(TS run.ts 순서: turnKeys → turnPeek → turnCommand).
         let cause = match &req {
             RunnerLinkRequest::McpRequest { cause, .. } => cause.clone(),
@@ -2580,20 +2586,72 @@ mod tests {
                 "{keys:?}"
             );
         }
-        // 물러난 옛 러너(다른 러너 id)는 그 임대로 경로를 받지 못한다 — 임대도 로컬 설정도 없어 `{lane:null}` 이다.
-        match h.on_request("r1", "a1", m, relay) {
-            Some(RunnerLinkResponse::HttpResponse {
-                status: 200, body, ..
-            }) => assert_eq!(body, r#"{"lane":null}"#),
-            other => panic!("{other:?}"),
-        }
+        // 물러난 옛 러너(다른 러너 id)는 그 임대로 경로를 받지 못한다 — 임대가 없어 `no_lease` 다.
+        assert_eq!(status_of(h.on_request("r1", "a1", m, relay)), 409);
         // 턴 끝 — 임대 폴더째 지운다.
         h.on_notice("r2", "a1", json!({"type":"secret.leaseEnded","cause":"c1"}));
         assert!(!dir.join("L1").exists(), "턴 끝에 조합 키 파일이 남았다");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 판정 재료가 걸리기 전(serve 배선 전)에는 새 턴 자리를 막고, 마운트는 `{lane:null}` 이다.
+    /// 재시도 전 만료 물음 — 장부로만 답하고(서버로 안 나감) relay 밖은 거절한다. 답에 임대 id·토큰이 없다.
+    #[test]
+    fn lease_state_is_answered_from_the_ledger_only() {
+        let (_srv, tr, b) = bridge();
+        let clock = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let c = Arc::clone(&clock);
+        let h = LinkHandler {
+            mux: Arc::clone(&b.mux),
+            hub: Arc::clone(&b.hub),
+            transport: Arc::new(FakeTransport::default()),
+            base_url: "https://h.example".into(),
+            token: "op".into(),
+            turn_keys: Arc::new(Mutex::new(TurnKeyLedger::new(|| 0, |_| {}))),
+            slots: Arc::new(Mutex::new(TurnSlots::new(Some(1), || 0, |_| {}))),
+            leases: Arc::new(Mutex::new(TurnLeases::new(move || {
+                c.load(std::sync::atomic::Ordering::SeqCst)
+            }))),
+            secrets: None,
+            peek: Arc::new(TurnPeek::new(|| 0)),
+            merge: None,
+            poll_stopped: Arc::new(OnceLock::new()),
+            cleanup_owners: Arc::new(OnceLock::new()),
+            mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
+            lane: Arc::new(OnceLock::new()),
+            work_claims: Arc::new(OnceLock::new()),
+            lane_gate_log: GateLog::default(),
+            relay: RelayMode::Off,
+        };
+        let ask = |body: Value, kind| match h.on_request(
+            "r1",
+            "a1",
+            fwd(crate::turn_leases::STATE_PATH, body),
+            kind,
+        ) {
+            Some(RunnerLinkResponse::HttpResponse { status, body, .. }) => (status, body),
+            other => panic!("{other:?}"),
+        };
+        let relay = RunnerLinkKind::Relay;
+        h.on_notice(
+            "r1",
+            "a1",
+            json!({"type":"secret.lease","cause":"c1","leaseId":"L1","token":"tk","expiresAt":"1970-01-01T01:10:00.000Z"}),
+        );
+        let live = (200, r#"{"expired":false}"#.to_string());
+        assert_eq!(ask(json!({"cause":"c1"}), relay), live);
+        assert_eq!(ask(json!({"cause":"nope"}), relay), live);
+        clock.store(70 * 60_000, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            ask(json!({"cause":"c1"}), relay),
+            (200, r#"{"expired":true}"#.to_string())
+        );
+        assert_eq!(ask(json!({"cause":""}), relay).0, 400);
+        assert_eq!(ask(json!({"cause":"c1"}), RunnerLinkKind::Bridge).0, 403);
+        drop(tr);
+    }
+
+    /// 판정 재료가 걸리기 전(serve 배선 전)에는 새 턴 자리를 막고, 임대 없는 마운트는 `no_lease` 다.
     #[test]
     fn unwired_lane_blocks_new_slots_fail_closed() {
         let (_srv, _tr, b) = bridge();
@@ -2622,14 +2680,7 @@ mod tests {
         let take = fwd("/agent/turn-slots", json!({"key":"k1"}));
         assert_eq!(status_of(h.on_request("r1", "a1", take, relay)), 409);
         let m = fwd("/agent/provider-lane/mount", json!({"cause":"c1"}));
-        match h.on_request("r1", "a1", m, relay) {
-            Some(RunnerLinkResponse::HttpResponse {
-                status: 200, body, ..
-            }) => {
-                assert_eq!(body, r#"{"lane":null}"#)
-            }
-            other => panic!("{other:?}"),
-        }
+        assert_eq!(status_of(h.on_request("r1", "a1", m, relay)), 409);
     }
 
     #[test]
