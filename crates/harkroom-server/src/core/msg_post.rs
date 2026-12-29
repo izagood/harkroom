@@ -746,6 +746,28 @@ pub(crate) async fn lock_results(
     Ok(())
 }
 
+/// `author` 가 이 스레드에서 담당인 열린 위임들을 결과 글이 닫을 때와 같은 문장으로 잠근다 — 잠금은 그 트랜잭션이 끝날 때까지 남는다. 못 잠그면
+/// `false` 이고, 저장점까지만 되돌아가 부르는 쪽의 글은 남는다.
+pub(crate) async fn hold_open_duties(
+    conn: &mut sqlx::PgConnection,
+    author: &str,
+    thread_root: &str,
+) -> bool {
+    use sqlx::Connection;
+    let held = async {
+        let mut sp = conn.begin().await?;
+        sqlx::query(sql().close_open.as_str())
+            .bind(author)
+            .bind(thread_root)
+            .execute(&mut *sp)
+            .await?;
+        sp.commit().await
+    };
+    held.await
+        .inspect_err(|e| eprintln!("open duties: not held ({})", crate::db_trace::kind(e)))
+        .is_ok()
+}
+
 /// 글 하나를 올린다. 사슬 상한·백스톱 카드(TS `raiseChainBackstop`)는 없다(O1) — [`post_tx`] 를 그대로 부른다.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn post_in_tx(

@@ -12581,3 +12581,94 @@ async fn a_failure_post_stands_when_its_work_cannot_be_read() {
         .await;
     assert_eq!(x.stamped(&f, &x.bot, "thread_reply").await, None, "unread");
 }
+
+/// 실패 글이 위임자의 닫기나 위임자를 멈춘 뒤의 정리와 겹쳐도 셋 다 선다 — 실패가 먼저면 위임자의 일을 적고, 나중이면 비운다.
+#[tokio::test]
+async fn a_failure_post_takes_turns_with_closing_and_stopping() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let quick = x.quick().await;
+    let st = PostState {
+        read: quick.clone(),
+        write: quick.clone(),
+        implicit_ok: true,
+    };
+    for (stop, failure_first) in [(false, true), (false, false), (true, true), (true, false)] {
+        let (head, root, m) = x.led(&x.a, None).await;
+        let l = x.lease_of(&second, &m).await;
+        let d = x.delegation_of(&m).await;
+        let tells = x.tells_failure(&st, &second, &head, &m, None, BY_RUNNER);
+        let other = async {
+            if stop {
+                settle_canceled_turn(&x.pool, &head, &x.bot.id, "").await;
+            } else {
+                let out = x.close_all(&x.bot, &head).await;
+                assert!(out.contains("closed"), "{out}");
+            }
+        };
+        let f = if failure_first {
+            x.cross(HOLD_ITEM, &d, tells, other).await.0
+        } else {
+            x.cross(HOLD_ITEM, &d, other, tells).await.1
+        };
+        x.end(&l).await;
+        let name = format!("stop {stop}, failure first {failure_first}");
+        let ended = match (failure_first, stop) {
+            (true, _) => "failed",
+            (false, true) => "canceled",
+            (false, false) => "closed",
+        };
+        assert_eq!(x.outcomes(&d).await, [ended], "{name}");
+        assert_eq!(
+            x.stamped(&f, &x.bot, "thread_reply").await,
+            failure_first.then_some(root),
+            "{name}"
+        );
+    }
+}
+
+/// 담당에게 열린 위임이 여럿이어도 실패 글은 만든 순서로 잠근다 — 여럿을 한 번에 닫는 위임자와 겹쳐도 둘 다 선다.
+#[tokio::test]
+async fn a_failure_post_locks_every_open_duty_in_the_order_they_were_made() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let quick = x.quick().await;
+    let st = PostState {
+        read: quick.clone(),
+        write: quick.clone(),
+        implicit_ok: true,
+    };
+    let (head, _, m) = x.led(&x.a, None).await;
+    let l = x.lease_of(&second, &m).await;
+    let d = x.delegation_of(&m).await;
+    // 앞서 만든, 같은 담당의 열린 위임 하나 더.
+    let note = x.say(&x.a, Some(&head), "an earlier note").await;
+    let earlier: String = sqlx::query_scalar(
+        "insert into team_delegation (message_id, lead_account_id, channel_id, thread_root_id, kind, deadline_at, created_at) \
+         select $2::uuid, lead_account_id, channel_id, thread_root_id, kind, deadline_at, created_at - interval '1 minute' \
+           from team_delegation where id = $1::uuid returning id::text",
+    )
+    .bind(&d)
+    .bind(&note)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    x.run(
+        "insert into team_delegation_item (delegation_id, delegate_account_id) values ($1::uuid, $2::uuid)",
+        &[&earlier, &second.id],
+    )
+    .await;
+    let (_, out) = x
+        .cross(
+            HOLD_ITEM,
+            &d,
+            x.tells_failure(&st, &second, &head, &m, None, BY_RUNNER),
+            x.close_all(&x.bot, &head),
+        )
+        .await;
+    x.end(&l).await;
+    assert!(out.contains("closed"), "{out}");
+    for d in [&earlier, &d] {
+        assert_ne!(x.outcomes(d).await, ["-"]);
+    }
+}
