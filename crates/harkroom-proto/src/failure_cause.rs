@@ -176,7 +176,7 @@ fn by_code(code: &str, lane: Option<&str>) -> Option<Option<Cause>> {
 /// 실패 글이 아님 · 사람이 멈춤 · 에이전트가 제 턴에서 직접 쓴 실패(`meta.turnId` 가 있다).
 ///
 /// 에이전트가 쓴 실패를 빼는 까닭: 문장에 하던 일의 내용이 들어 있고, 러너의 문구를 흉내 내 수를 부풀릴 수도 있다.
-/// `turnId` 는 서버가 붙인다 — 오퍼레이터를 거친 턴의 요청에만 있고, 러너와 서버의 통지에는 없다.
+/// `turnId` 는 서버가 턴의 요청에 붙인다. 러너나 서버가 쓴 통지인지는 부르는 쪽이 서버의 표지(`failureFrom`)로 먼저 가린다.
 pub fn cause_of(meta: &Value) -> Option<Cause> {
     if meta.get("kind").and_then(Value::as_str) != Some("failure") || meta.get("turnId").is_some() {
         return None;

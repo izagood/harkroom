@@ -31,26 +31,49 @@ macro_rules! leads {
     };
 }
 
+/// 글 `$m` 이 소식 `n`(위임 `d`)을 알릴 수 있는 글인가: 지워지지 않았고, 처음 요청한 스레드의 사람 칸에 선 보통 글이고, 그 일을 넘긴 에이전트가
+/// 그 일을 넘긴 뒤에 썼다. 작업 칸의 글·진행 줄·대기 줄은 요청한 사람에게 보이는 답이 아니다. PR 소식이면 서버가 알아챈 때보다 30분 넘게 앞선
+/// 글도 아니다 — 30분은 서버가 늦게 알아챈 만큼을 봐주는 것이다.
+macro_rules! tells {
+    ($m:literal) => {
+        concat!(
+            $m,
+            ".deleted_at is null and ",
+            $m,
+            ".thread_root_id = d.origin_root_id and ",
+            $m,
+            ".kind = 'user' and ",
+            $m,
+            ".lane = 'human' and ",
+            $m,
+            ".created_at >= d.created_at and (n.kind not in ('pr_merged', 'pr_usable') or ",
+            $m,
+            ".created_at >= n.created_at - interval '30 minutes') and ",
+            $m,
+            ".author_id in ",
+            leads!()
+        )
+    };
+}
+
 /// 소식 `n`(위임 `d`)을 알렸다고 적은 글이 지금도 유효한가.
 macro_rules! told_ok {
     () => {
         concat!(
-            "exists (select 1 from message t where t.id = n.told_message_id and t.deleted_at is null \
-                and t.thread_root_id = d.origin_root_id and t.author_id in ",
-            leads!(),
+            "exists (select 1 from message t where t.id = n.told_message_id and ",
+            tells!("t"),
             ")"
         )
     };
 }
 pub(crate) const TOLD_OK: &str = told_ok!();
 
-/// 소식에 알린 글을 적는다 — `$1` 글쓴이 · `$2` 소식들 · `$3` 글. 글쓴이가 그 일을 넘겼고, 글이 지금 처음 요청한 스레드에 있고, 먼저 적힌
-/// 유효한 글이 없을 때만. 여러 줄을 늘 id 순서로 잠근다 — 두 글이 같은 소식을 다른 순서로 적어도 교착하지 않게.
+/// 소식에 알린 글을 적는다 — `$1` 글쓴이 · `$2` 소식들 · `$3` 글. 알릴 수 있는 글([`tells`])이고 먼저 적힌 유효한 글이 없을 때만. 여러 줄을 늘
+/// id 순서로 잠근다 — 두 글이 같은 소식을 다른 순서로 적어도 교착하지 않게.
 pub(crate) const TELL_SQL: &str = concat!(
     "with mine as (select n.id from report_news n join team_delegation d on d.id = n.delegation_id join message m on m.id = $3::uuid \
-        where n.id = any($2::uuid[]) and m.author_id = $1::uuid and m.deleted_at is null and m.thread_root_id = d.origin_root_id \
-          and $1::uuid in ",
-    leads!(),
+        where n.id = any($2::uuid[]) and m.author_id = $1::uuid and ",
+    tells!("m"),
     " and not ",
     told_ok!(),
     " order by n.id for update of n) \

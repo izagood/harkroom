@@ -396,7 +396,7 @@ pub const REGISTRY: &[Switch] = &[
 ];
 
 /// 같은 원인의 실패가 되풀이되면 자동화가 에이전트를 부르는 장치. `off` 면 그 시작 조건을 새로 저장하지 못한다(`automation_failure`).
-/// `shadow` 는 세기만, `on` 은 부르기까지다 — 세고 부르는 코드는 뒤 PR 이 더한다. 에이전트를 저절로 부르게 되므로 등급은 카드다.
+/// `shadow` 는 세기만([`super::failure_repeat`]), `on` 은 부르기까지다 — 부르는 코드는 뒤 PR 이 더한다. 에이전트를 저절로 부르게 되므로 등급은 카드다.
 pub const FAILURE_REPEAT: Switch = Switch {
     key: "HARKROOM_FAILURE_REPEAT",
     values: &["off", "shadow", "on"],
