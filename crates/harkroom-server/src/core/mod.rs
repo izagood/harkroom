@@ -137,6 +137,7 @@ pub mod exec_credential_routes;
 pub mod exec_key_central;
 pub mod exec_key_enter;
 pub mod exec_key_guard;
+pub mod exec_key_models;
 pub mod exec_key_remove;
 pub mod exec_key_replace;
 pub mod exec_line_device;

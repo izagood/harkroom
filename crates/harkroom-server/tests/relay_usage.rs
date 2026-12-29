@@ -2,6 +2,7 @@
 //!
 //! - 소유자가 시키지 않은 턴에 키를 내주면 0 인 줄이 서고, 그 줄을 못 만들면 키도 안 나간다. 소유자 턴은 줄 없이 그대로다.
 //! - 보고는 누적값이다: 다시 보내도 큰 값만 남고, 자정을 넘기면 앞날을 뺀 만큼만 오늘 줄에 선다. 내준 적 없는 줄은 받지 않는다.
+//! - 턴이 쓰는 AI 키는 꺼내기 횟수를 세지 않고, 이름으로 꺼내는 비밀은 10분에 30번까지다.
 //! - 하루 합은 임대마다 중계 값과 러너 줄 가운데 큰 쪽이다.
 //!
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
@@ -639,4 +640,54 @@ async fn a_count_and_what_is_left_use_the_same_line() {
     assert_eq!(ask(&second).await, 1000);
     assert_eq!(left(COUNTER, 1250).await, 950);
     assert_eq!(ask(&second).await, 950);
+}
+
+/// 턴이 쓰는 AI 키는 몇 번을 꺼내도 막히지 않고, 이름으로 꺼내는 비밀은 31번째에 막힌다. 두 길은 서로의 셈에 닿지 않는다.
+#[tokio::test]
+async fn ai_key_pulls_are_not_counted_but_named_secrets_stop_at_thirty() {
+    let Some(e) = setup().await else { return };
+    // AI 키가 아닌 비밀 — 이 에이전트에게 부여돼 있다. 막히는 자리만 보므로 값(판)은 두지 않는다.
+    let other = one(
+        &e.pool,
+        "insert into secret(name, kind, owner_account_id) values ('ru-other', 'text', $1::uuid) returning id::text",
+        &[&e.owner],
+    )
+    .await;
+    run(
+        &e.pool,
+        "insert into secret_grant(secret_id, agent_id, granted_by) values ($1::uuid, $2::uuid, $3::uuid)",
+        &[&other, &e.bot, &e.owner],
+    )
+    .await;
+    let lease = e.lease("t-many", &e.owner).await;
+    for n in 1..=40 {
+        // 본문으로 다른 비밀을 가리켜도 읽지 않는다 — 늘 임대가 고른 AI 키다.
+        let (s, b) = e
+            .call(
+                &e.bot,
+                "/agent/exec-combo/credential",
+                json!({"leaseId": lease, "token": "t-many", "relayReady": true, "name": "ru-other", "secretId": other}),
+            )
+            .await;
+        assert_eq!((s, &b["kind"]), (200, &json!("key")), "{n}: {b}");
+        assert_eq!(b["secret"]["name"], "ru-key", "{n}");
+    }
+    let named = async |name: &str| {
+        let (s, b) = e
+            .call(
+                &e.bot,
+                "/agent/secrets/reveal",
+                json!({"leaseId": lease, "token": "t-many", "name": name}),
+            )
+            .await;
+        (s, b["error"]["code"].as_str().unwrap_or("").to_owned())
+    };
+    for n in 1..=30 {
+        assert_eq!(named("ru-other").await, (403, "no_value".into()), "{n}");
+    }
+    assert_eq!(named("ru-other").await, (429, "rate_limited".into()));
+    // AI 키라도 이름으로 꺼내는 길은 같은 셈에 막힌다.
+    assert_eq!(named("ru-key").await, (429, "rate_limited".into()));
+    let (s, b) = e.credential(&lease, "t-many").await;
+    assert_eq!((s, &b["kind"]), (200, &json!("key")), "{b}");
 }

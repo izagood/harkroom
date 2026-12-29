@@ -43,6 +43,15 @@ pub const WORKSPACE_PROTECTED_CODE: &str = "workspace_protected";
 /// 이 기기에서 모델 서버까지 연결이 열리지 않아 오퍼레이터가 막았다 — 키 설정이 아니라 기기의 네트워크다.
 pub const MODEL_UNREACHABLE_CODE: &str = "model_unreachable";
 
+/// 키를 꺼내는 요청이 잠깐 몰려 거절됐다 — 키·주소 문제가 아니고 기다리면 풀린다. 러너가 부름을 쥔 채 백오프 뒤 다시 띄운다.
+pub const RATE_LIMITED_CODE: &str = "rate_limited";
+/// 이만큼 이어지면 스레드에 한 번 알린다(그 뒤에도 계속 다시 시도한다) — 백오프로 10분 남짓이다. 실패 글은 넘겨받은 일을 닫으므로
+/// 곧 풀릴 막힘에는 올리지 않는다.
+pub const RATE_LIMITED_NOTICE_AT: u32 = 12;
+/// 그 통지에 싣는 까닭.
+pub const RATE_LIMITED_REASON: &str =
+    "API 키를 꺼내는 요청이 잠깐 막혔다(rate_limited) — 설정은 고칠 것이 없다";
+
 pub fn provider_lane_recallable(code: &str) -> bool {
     PROVIDER_LANE_RECALLABLE_CODES.contains(&code)
 }

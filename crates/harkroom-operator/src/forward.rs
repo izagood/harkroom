@@ -642,6 +642,15 @@ mod tests {
         assert_eq!(f.calls.lock().unwrap()[0].3.as_deref(), Some(&b"hi"[..]));
     }
 
+    /// 모델 목록을 알리는 길은 오퍼레이터만 부른다 — 러너가 가짜 목록을 올리지 못한다.
+    #[test]
+    fn the_model_list_report_is_not_open_to_runners() {
+        for m in ["GET", "POST", "PUT"] {
+            assert!(!rest_allowed(m, crate::key_models::REPORT_PATH));
+            assert!(!rest_allowed(m, "/exec/keys/k1/models"));
+        }
+    }
+
     /// 로컬 전용 길은 처리기가 비켜 가도 서버로 넘어가지 않는다(security 67974 b).
     #[test]
     fn local_only_paths_never_forward() {
