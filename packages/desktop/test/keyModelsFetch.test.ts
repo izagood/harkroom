@@ -1,10 +1,11 @@
 /** 키를 등록하며 모델 목록 받기 — 이 기기의 오퍼레이터에 청하고, 받은 목록을 서버의 그 키에 적는다. 모르는 상대 앞에서는 물러난다. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiClient } from '../src/lib/api';
+import { setActiveCommunityResolver } from '../src/lib/operatorCommunity';
 import { fetchKeyModels } from '../src/lib/operatorLocal';
 
 const g = globalThis as unknown as { __TAURI_INTERNALS__?: unknown };
-afterEach(() => { delete g.__TAURI_INTERNALS__; vi.unstubAllGlobals(); });
+afterEach(() => { delete g.__TAURI_INTERNALS__; vi.unstubAllGlobals(); setActiveCommunityResolver(() => null); });
 
 const BASE = 'https://gw.example.com';
 const tauri = (invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>) => {
@@ -19,7 +20,16 @@ describe('fetchKeyModels', () => {
     expect(await fetchKeyModels(BASE, 'k')).toEqual({ models: ['m-1'] });
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(invoke.mock.calls[0]![0]).toBe('operator_key_models_fetch');
-    expect(invoke.mock.calls[0]![1]).toMatchObject({ baseUrl: BASE, key: 'k' });
+    expect(invoke.mock.calls[0]![1]).toEqual({ providerUrl: BASE, key: 'k' });
+  });
+
+  it('커뮤니티는 활성인 것이나 호출자가 준 것이다 — 제공사 주소가 아니다', async () => {
+    setActiveCommunityResolver(() => 'https://active.example.com');
+    const invoke = tauri(async () => ({ models: [] }));
+    await fetchKeyModels(BASE, 'k');
+    expect(invoke.mock.calls[0]![1]).toEqual({ providerUrl: BASE, key: 'k', community: 'https://active.example.com' });
+    await fetchKeyModels(BASE, 'k', 'https://bound.example.com');
+    expect(invoke.mock.calls[1]![1]).toEqual({ providerUrl: BASE, key: 'k', community: 'https://bound.example.com' });
   });
 
   it('이 요청을 모르는 오퍼레이터는 unsupported, 다른 실패는 그대로 던진다', async () => {

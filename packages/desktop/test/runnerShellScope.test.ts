@@ -716,7 +716,7 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
       expect(reg.webviewParams.sort()).toEqual(['base_url: String', 'code: String', 'name: Option<String>']);
       // 등록 중인 키로 모델 목록 받기: 주소와 키 **문자열**뿐이다. 주소는 오퍼레이터가 다시 보고(https, 정해진 경로 하나), 답은 이름 목록이나
       // 정해진 코드뿐이다(`key_models.rs`).
-      expect(commands.find((c) => c.fn === 'operator_key_models_fetch')!.webviewParams.sort()).toEqual(['base_url: String', 'key: String']);
+      expect(commands.find((c) => c.fn === 'operator_key_models_fetch')!.webviewParams.sort()).toEqual(['key: String', 'provider_url: String']);
       // 오퍼레이터 로컬 설정(스펙 2026-09-20 §3): 웹뷰가 넘기는 것은 서버 URL·에이전트 id 와
       // 작업 디렉터리 **문자열**뿐이다. 파일은 데몬이 쓰고, 프로그램·인자를 고를 자리가 없다.
       const setLocal = commands.find((c) => c.fn === 'operator_agent_set')!;

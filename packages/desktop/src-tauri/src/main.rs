@@ -964,13 +964,13 @@ async fn operator_mcp_auth(
 #[tauri::command]
 async fn operator_key_models_fetch(
     app: tauri::AppHandle,
-    base_url: String,
+    provider_url: String,
     key: String,
     community: Option<String>,
 ) -> Result<serde_json::Value, String> {
     on_daemon_pool(app, move |app, state| {
         let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
-        conn.operator_key_models_fetch(&base_url, &key)
+        conn.operator_key_models_fetch(&provider_url, &key)
     })
     .await
 }
