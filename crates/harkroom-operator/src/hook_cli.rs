@@ -171,9 +171,37 @@ pub fn note_look(raw: &str, ask: impl FnOnce(&str, Value) -> Option<ToolReply>) 
 pub const LOOK_GUARD_FAILED_REASON: &str = "harkroom: this command could not be checked before running, so it was not run. Try it again once. If it is blocked again, report it with the harkroom message.fail tool.";
 pub const LOOK_GUARD_ASK_REASON: &str = "harkroom: this command may be hard to undo and needs a person's approval, so it was not run. Do not rewrite it to get around this check.";
 
+pub const LOOK_GUARD_SKILL_REASON: &str = "harkroom: this skill or subagent was not checked when this turn started, so it was not used. Do the work without it, or report it with the harkroom message.fail tool.";
+
+/// `hook look --guard --skills <값>` 의 이름들 — 러너의 `turn_guard::encode_names` 가 만든다(JSON 배열, base64url 패딩 없음).
+pub fn decode_guard_skills(value: &str) -> Vec<String> {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(value)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
 /// `hook look --guard` — 오퍼레이터가 판정을 마치고 「묻지 않는다」고 분명히 답했을 때만 결정 없음(`None`)이고, 그 밖은 모두 deny 다.
+/// 스킬은 `skills` 에 이름이 있는 것만 지나가고, 하위 에이전트는 이 hook 이 걸렸으면 막는다(러너가 막을 턴에만 건다).
 /// 판정할 줄 모르는 도구나 명령이 없는 입력도 deny 다. allow 는 내지 않는다.
-pub fn guard_look(raw: &str, ask: impl FnOnce(&str, Value) -> Option<ToolReply>) -> Option<Value> {
+pub fn guard_look(
+    raw: &str,
+    skills: &[String],
+    ask: impl FnOnce(&str, Value) -> Option<ToolReply>,
+) -> Option<Value> {
+    if let Ok(input) = serde_json::from_str::<Value>(raw) {
+        match str_field(&input, "tool_name") {
+            Some("Skill") => {
+                let name = input.pointer("/tool_input/skill").and_then(Value::as_str);
+                return (!name.is_some_and(|n| skills.iter().any(|s| s == n)))
+                    .then(|| lane_deny(LOOK_GUARD_SKILL_REASON));
+            }
+            Some("Agent" | "Task") => return Some(lane_deny(LOOK_GUARD_SKILL_REASON)),
+            _ => {}
+        }
+    }
     let pass = || {
         let input = serde_json::from_str::<Value>(raw).ok()?;
         if !looked_at(&input) {

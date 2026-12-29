@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/i18n/i18n.dart';
+import 'package:harkroom/screens/channel_elsewhere.dart';
 import 'package:harkroom/screens/elsewhere_work_lines.dart';
 import 'package:harkroom/session/session_store.dart';
 import 'package:harkroom/state/app_scope.dart';
@@ -81,7 +82,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       theme: harkroomTheme(Brightness.light),
       builder: (context, child) => I18n(strings: ko, child: AppScope(state: app!, child: child!)),
-      home: const Scaffold(body: Column(children: [Spacer(), ElsewhereWorkLines(rootId: 'root')])),
+      home: const ThreadElsewhere(rootId: 'root', child: Scaffold(body: Column(children: [Spacer(), ElsewhereWorkLines()]))),
     ));
     await settle(tester);
   }
@@ -160,7 +161,7 @@ void main() {
     await open(tester, server);
     expect(find.textContaining('머지됨, 새 버전을 확인하는 중'), findsOneWidget);
     server.progress = {'turns': <Object>[], 'waits': <Object>[], 'elsewhere': false};
-    await tester.pump(ElsewhereWorkLines.poll);
+    await tester.pump(ChannelElsewhere.poll);
     await settle(tester);
     expect(find.byKey(const Key('elsewhere-work')), findsNothing);
     await tester.pumpWidget(const SizedBox());
@@ -172,7 +173,7 @@ void main() {
       await open(tester, server);
       expect(find.byKey(const Key('elsewhere-work')), findsNothing);
       final before = server.asked;
-      await tester.pump(ElsewhereWorkLines.poll);
+      await tester.pump(ChannelElsewhere.poll);
       await settle(tester);
       expect(server.asked - before, more);
       await tester.pumpWidget(const SizedBox());
