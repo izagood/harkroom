@@ -4,7 +4,7 @@ import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/re
 import { usePrefsStore } from '../src/state/prefsStore';
 import { Controller, setController } from '../src/state/controller';
 import { AgentExecCredentials } from '../src/components/settings/AgentExecCredentials';
-import { AddExecKeyForm, keyTail, providersFor, parseEnvLines, customUrlOk } from '../src/components/settings/ExecKeyForms';
+import { AddExecKeyForm, keyTail, providersFor, customUrlOk } from '../src/components/settings/ExecKeyForms';
 import { ApiError, type ExecCredentialRow, type SecretView } from '../src/lib/api';
 import { fakeApi } from './helpers/fakeApi';
 
@@ -299,16 +299,12 @@ describe('키 줄 빼기 확인(K6)', () => {
 });
 
 describe('커스텀 키(직접 주소·모델·추가 env)', () => {
-  it('이름=값 줄을 env 로 읽고, 꼴이 어긋난 첫 줄 번호만 돌려준다', () => {
-    expect(parseEnvLines('MAX_THINKING_TOKENS=16000\n\n# note\nCLAUDE_CODE_AUTO_MODE_SERVER="0"')).toEqual({
-      env: { MAX_THINKING_TOKENS: '16000', CLAUDE_CODE_AUTO_MODE_SERVER: '0' },
-    });
-    expect(parseEnvLines('MAX_THINKING_TOKENS=1\nnope')).toEqual({ badLine: 2 });
-    expect(parseEnvLines('lower=1')).toEqual({ badLine: 1 });
-    expect(parseEnvLines('=1')).toEqual({ badLine: 1 });
+  it('주소는 https 만, 로그인 이름·질의·조각 없이', () => {
     expect(customUrlOk('https://gateway.example.com')).toBe(true);
     expect(customUrlOk('http://gateway.example.com')).toBe(false);
     expect(customUrlOk('nope')).toBe(false);
+    for (const tail of ['?a=1', '#x']) expect(customUrlOk(`https://gateway.example.com/${tail}`)).toBe(false);
+    expect(customUrlOk('https://user@gateway.example.com')).toBe(false);
   });
 
   it('claude-code 는 「커스텀」으로 주소·모델·추가 env 를 함께 넣는다', async () => {
@@ -339,6 +335,31 @@ describe('커스텀 키(직접 주소·모델·추가 env)', () => {
       expect(cls).toContain('text-fg');
       expect(cls).toContain('placeholder:text-fg-subtle');
     }
+  });
+
+  it('받지 않는 추가 설정은 보내지 않고 줄·이름·고칠 곳을 말하며, 키 칸은 그대로 둔다', async () => {
+    const api = setup();
+    fireEvent.click(await screen.findByTestId('exec-key-add-open'));
+    fireEvent.click(screen.getByTestId('exec-key-mode-custom'));
+    fireEvent.change(screen.getByLabelText('주소'), { target: { value: 'https://gateway.example.com' } });
+    fireEvent.change(screen.getByLabelText('키'), { target: { value: KEY } });
+    fireEvent.change(screen.getByLabelText('추가 설정 (선택)'), { target: { value: 'CLAUDE_CONFIG_DIR=/x' } });
+    expect(screen.getByTestId('exec-key-env-hint').textContent).toMatch(/1번째 줄: CLAUDE_CONFIG_DIR.*하크룸이/);
+    fireEvent.submit(screen.getByTestId('exec-key-add'));
+    expect(api.enterAgentExecKey).not.toHaveBeenCalled();
+    expect((screen.getByLabelText('키') as HTMLInputElement).value).toBe(KEY);
+  });
+
+  it('공식과 커스텀을 바꾸면 적어 둔 키를 비우고, 틀린 칸마다 ✗ 로 말한다', async () => {
+    setup();
+    fireEvent.click(await screen.findByTestId('exec-key-add-open'));
+    fireEvent.change(screen.getByLabelText('키'), { target: { value: KEY } });
+    fireEvent.click(screen.getByTestId('exec-key-mode-custom'));
+    expect((screen.getByLabelText('키') as HTMLInputElement).value).toBe('');
+    fireEvent.change(screen.getByLabelText('주소'), { target: { value: 'http://gateway.example.com' } });
+    fireEvent.change(screen.getByLabelText('모델 (선택)'), { target: { value: 'two words' } });
+    fireEvent.change(screen.getByLabelText('키'), { target: { value: 'two words' } });
+    for (const re of [/https:\/\/ 주소를 넣는다/, /모델은 빈칸 없는/, /키 안에 빈칸/]) expect(screen.getByText(re).textContent).toContain('✗');
   });
 
   it('커스텀 거절(403)은 관리자 제한으로 말한다', async () => {

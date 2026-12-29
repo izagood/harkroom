@@ -117,6 +117,63 @@ describe('키 넣기', () => {
     expect(document.body.textContent).not.toContain('boom');
   });
 
+  const openCustom = async (over: Record<string, unknown> = {}) => {
+    const api = setup(over, { isAdmin: true });
+    await openAdd();
+    fireEvent.click(screen.getByRole('radio', { name: /직접 정한 주소/ }));
+    fireEvent.change(screen.getByLabelText('주소'), { target: { value: 'https://gw.example.com' } });
+    typeKey();
+    return api;
+  };
+  const typeEnv = (value: string) => fireEvent.change(screen.getByLabelText('추가 설정 (선택)'), { target: { value } });
+
+  it('이름이 무엇이든 추가 설정과 함께 저장한다 — 셸에서 옮긴 export 줄도', async () => {
+    const api = await openCustom();
+    typeEnv('export API_TIMEOUT_MS=600000\nhttps_proxy="http://proxy.example.com"\nMY_CUSTOM_KEY=v');
+    fireEvent.click(screen.getByTestId('ai-key-submit'));
+    await waitFor(() => expect(api.enterExecKey).toHaveBeenCalledWith(
+      expect.objectContaining({ env: { API_TIMEOUT_MS: '600000', https_proxy: 'http://proxy.example.com', MY_CUSTOM_KEY: 'v' } }), VALUE, [], undefined));
+  });
+
+  it('성립하지 않는 줄은 보내기 전에 줄마다 까닭과 고칠 곳을 말하고, 키 칸을 비우지 않는다', async () => {
+    const api = await openCustom();
+    typeEnv('MAX_THINKING_TOKENS=1\nHARKROOM_TURN_ID=hidden-value\nhidden-word');
+    const note = screen.getByTestId('ai-key-env-note').textContent;
+    expect(note).toMatch(/2번째 줄: HARKROOM_TURN_ID.*하크룸이/);
+    expect(note).toMatch(/3번째 줄이 이름=값 꼴이 아니다/);
+    expect(note).not.toContain('hidden-');
+    expect((screen.getByTestId('ai-key-submit') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.submit(screen.getByTestId('ai-key-add'));
+    expect(api.enterExecKey).not.toHaveBeenCalled();
+    expect((screen.getByLabelText('키') as HTMLInputElement).value).toBe(VALUE);
+    typeEnv('MAX_THINKING_TOKENS=1');
+    expect((screen.getByTestId('ai-key-submit') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it.each([
+    ['env: invalid', '추가 설정'], ['baseUrl: invalid', '「주소」 칸'], ['model: invalid', '「모델」 칸'], ['value: invalid', '키는 빈칸 없는'],
+    ['agentIds: invalid', '고른 에이전트'], ['operatorId: invalid', '버전이 다를 수 있다'],
+  ])('서버가 %s 로 거절하면 그 칸을 짚는다 — 서버 문장은 그리지 않는다', async (message, says) => {
+    await openCustom({ enterExecKey: vi.fn(async () => { throw new ApiError(400, 'invalid_request', message); }) });
+    fireEvent.click(screen.getByTestId('ai-key-submit'));
+    const text = (await screen.findByTestId('ai-key-add-failed')).textContent;
+    expect(text).toContain(says);
+    expect(text).not.toContain('invalid');
+  });
+
+  it('모델이나 키에 빈칸이 있으면 보내기 전에 그 칸에서 말한다', async () => {
+    await openCustom();
+    fireEvent.change(screen.getByLabelText('모델 (선택)'), { target: { value: 'two words' } });
+    expect(screen.getByText(/모델은 빈칸 없는/).textContent).toContain('✗');
+    expect((screen.getByTestId('ai-key-submit') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('모델 (선택)'), { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText('키'), { target: { value: 'two words' } });
+    expect(screen.getByText(/키 안에 빈칸/).textContent).toContain('✗');
+    fireEvent.change(screen.getByLabelText('주소'), { target: { value: 'http://gw.example.com' } });
+    expect(screen.getByText(/https:\/\/ 주소를 넣는다/).textContent).toContain('✗');
+    expect((screen.getByTestId('ai-key-submit') as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('직접 정한 주소는 관리자에게만 보인다', async () => {
     setup();
     await openAdd();

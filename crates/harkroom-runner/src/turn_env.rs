@@ -182,7 +182,7 @@ fn add_local_no_proxy(env: &mut BTreeMap<String, String>) {
     }
 }
 
-/// 정본 `PROVIDER_LANE_FIXED_ENV` — lane 턴에 늘 얹는 동작 스위치.
+/// 정본 `PROVIDER_LANE_FIXED_ENV` — lane 턴에 기본으로 얹는 동작 스위치. 키의 추가 설정에 같은 이름이 있으면 그 값이 이긴다.
 pub fn provider_lane_fixed_env(h: AgentHarness) -> &'static [(&'static str, &'static str)] {
     use AgentHarness::*;
     match h {
@@ -458,7 +458,7 @@ pub fn child_env(
         env.retain(|k, _| lane_env_allowed(k));
         let allowed = provider_lane_keys(h).unwrap_or(&[]);
         for (k, v) in lane.iter().filter(|(k, _)| *k != LANE_LOCAL_ENV) {
-            // 커스텀 키 줄의 모델·추가 env 는 공용 규칙(`harkroom_proto::exec_key_env`)을 지난 이름만 — claude-code 만 싣는다.
+            // 커스텀 키 줄의 모델·추가 env 는 이름이 자유다(공용 규칙 `harkroom_proto::exec_key_env`) — claude-code 만 싣는다.
             let custom = h == AgentHarness::ClaudeCode
                 && harkroom_proto::exec_key_env::env_name_ok(k)
                 && harkroom_proto::exec_key_env::env_value_ok(v);
@@ -474,15 +474,20 @@ pub fn child_env(
             env.remove(*k);
         }
         for (k, v) in provider_lane_fixed_env(h) {
-            env.insert((*k).to_owned(), (*v).to_owned());
+            // 키 줄의 추가 env 에 같은 이름이 있으면 그 값을 따른다(부모 env 의 값은 따르지 않는다).
+            if !lane.contains_key(*k) {
+                env.insert((*k).to_owned(), (*v).to_owned());
+            }
         }
         if lane.contains_key(LANE_LOCAL_ENV) {
             add_local_no_proxy(&mut env);
         }
     }
-    // lane 이 얹은 값보다 뒤 — 커스텀 키 줄의 추가 env 가 이 스위치를 되돌리지 못한다.
+    // 커스텀 키 줄의 추가 env 에 같은 이름이 있으면 그 값을 따른다 — 사용자가 적은 값을 조용히 덮지 않는다.
     for (k, v) in harness_fixed_env(h) {
-        env.insert((*k).to_owned(), (*v).to_owned());
+        if !input.provider_env.is_some_and(|lane| lane.contains_key(*k)) {
+            env.insert((*k).to_owned(), (*v).to_owned());
+        }
     }
     if let Some(p) = input.codex_home {
         set(&mut env, "CODEX_HOME", p);

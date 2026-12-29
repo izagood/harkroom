@@ -220,7 +220,7 @@ pub enum Answer {
         secret_id: String,
         base_url: String,
         model: Option<String>,
-        env: Vec<(String, String)>,
+        env: harkroom_proto::exec_key_env::ExtraEnv,
         /// 내준 키의 판.
         version: i32,
         reveal: zeroize::Zeroizing<String>,
@@ -355,6 +355,10 @@ async fn turn_leased(
             version,
             value,
         } => {
+            // 추가 env 를 못 열면 그 줄을 쓰지 않는다 — 빠진 채로 돌리지 않는다.
+            let Some(env) = env.open(st.keyring.as_ref(), &secret_id) else {
+                return Ok(Answer::Refused(xc::Denial::Unusable));
+            };
             if others {
                 super::relay_usage::open(&st.write, &lease_id, &secret_id, &credential_id).await?;
             }
@@ -479,6 +483,9 @@ async fn turn_chosen(
             version,
             value,
         } => {
+            let Some(env) = env.open(st.keyring.as_ref(), &secret_id) else {
+                return Ok(Answer::Refused(xc::Denial::Unusable));
+            };
             if others {
                 super::relay_usage::open(&st.write, &lease_id, &secret_id, &credential_id).await?;
             }
