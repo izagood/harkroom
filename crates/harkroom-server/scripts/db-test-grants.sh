@@ -525,6 +525,8 @@ TESTS=(
   exec_key_remove
   exec_key_replace
   exec_key_guard
+  mcp_login_store
+  mcp_login_flow
   grant_keep
   grant_pause
   bg_round

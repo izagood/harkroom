@@ -920,6 +920,9 @@ async fn main() {
         }
         None => false,
     };
+    // 서버가 맡는 MCP 로그인(`HARKROOM_MCP_LOGIN=on`, 기본 꺼짐). 권한·키링이 다 있을 때만.
+    let mcp_login =
+        harkroom_server::core::mcp_login_routes::load(state.write.as_ref(), &state.trust).await;
     // K1 — 키 넣기 한 동작(`POST /exec/agents/{agentId}/keys`). 권한·키링이 다 있을 때만. 없어도 나머지 자격 길은 돈다.
     let exec_key_enter = match &exec_credential {
         Some(w) => {
@@ -5637,6 +5640,14 @@ async fn main() {
             core_routes.router = core_routes.router.merge(xc.router);
             core_routes.http.extend(xc.http);
             core_routes.sockets.extend(xc.sockets);
+        }
+        if let Some(st) = mcp_login {
+            use harkroom_server::core::mcp_login_routes as m;
+            m::spawn_loop(st.ctx.clone());
+            let x = m::routes(st, auth.clone(), state.cors.clone());
+            core_routes.router = core_routes.router.merge(x.router);
+            core_routes.http.extend(x.http);
+            core_routes.sockets.extend(x.sockets);
         }
         // K1 — 키 넣기 한 동작. 권한·키링이 다 있을 때만.
         if let Some(st) = exec_key_enter {
