@@ -903,7 +903,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
                     /* 계획판 ready 줄(P6) — 제목이 있으면 「단계 n개:」 머리 + 제목만(id 는 제목이 없을 때만 대신, designer 2).
                        제목은 남이 쓴 글이라 meta 에만 온다. React 텍스트로만 그린다(멘션·링크·마크다운으로 풀지 않음). */
                     ? <>
-                        {t('plan.readyHead', { n: planReady.length })}{' '}
+                        {t('plan.readyHead', { count: planReady.length })}{' '}
                         {planReady.map(({ id, label }, i) => (
                           <span key={id} data-testid="plan-ready-title">{i > 0 && ' · '}{label}</span>
                         ))}

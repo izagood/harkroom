@@ -47,7 +47,7 @@ const VIEWS: readonly { view: LaneView; label: MessageKey; detail: MessageKey }[
 export function ThreadHeader({ title, chip, place, faces, detail, detailInMenu, plan, menu, onClose }: {
   title: ReactNode;
   chip: { state: ChipState; label: string; hint?: string; /** 이름이 든 말일 때만 — 이름 앞·이름·이름 뒤. */ parts?: readonly [string, string, string] } | null;
-  /** 「# 채널 · 글 n개」. */
+  /** 「# 채널 · 답글 n개」. */
   place: string;
   faces: ReactNode;
   detail: { open: boolean; onToggle: () => void };
