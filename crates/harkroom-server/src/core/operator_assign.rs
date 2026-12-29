@@ -97,6 +97,7 @@ pub(super) fn spawn_resync(core: Arc<OperatorCore>) {
 
 /// 한 오퍼레이터의 배정 전부 → `assign` 여러 개 → `assign.synced`.
 async fn resync(core: Arc<OperatorCore>, operator_id: String) {
+    let order = super::agent_disable::push_order().await;
     let mut rows: Vec<(String, String)> = match sqlx::query_as(RESYNC_SQL)
         .bind(&operator_id)
         .fetch_all(&core.pool)
@@ -141,6 +142,7 @@ async fn resync(core: Arc<OperatorCore>, operator_id: String) {
         );
         sent.push(agent_id);
     }
+    drop(order);
     // 정의를 보낸 **뒤에** 읽는다: 그 사이 꺼진 에이전트도 여기서 걸리고, 이보다 늦게 꺼지면 끄는 쪽의 신호가 뒤에 간다.
     // 보낸 것과 기기가 돌린다고 알린 것도 본다 — 지운 에이전트는 배정·허용 줄이 없어 그 둘로만 보인다.
     let mut seen = core.hub.announced_agents(&operator_id);

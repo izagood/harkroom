@@ -262,6 +262,7 @@ pub mod release_nudge;
 pub mod report_ack;
 pub mod report_fields;
 pub mod report_ledger;
+pub mod report_post;
 pub mod requester_wakes;
 pub mod review_verdict;
 pub mod root_budget;

@@ -1053,6 +1053,7 @@ async fn save_definition(
     };
     let after = parse_view(&after)?;
     let mut fields = definition_changed(&before, &after);
+    let mcp_changed = fields.contains(&"mcpServers");
     let mut stopped = Vec::new();
     if fields.is_empty() {
         if let Some((revision, rows, change)) = &shared {
@@ -1084,6 +1085,10 @@ async fn save_definition(
         return Ok(Err(not_found()));
     };
     tx.commit().await?;
+    if mcp_changed {
+        // 켬·끔은 다시 시작 없이 기기에 닿는다. 커밋 바로 뒤라 요청이 끊겨도 나간다.
+        super::agent_disable::spawn_push_lines(write, vec![id.to_owned()], None);
+    }
     let new_owner = after["ownerAccountId"].as_str();
     let cause = if fields.contains(&"ownerAccountId") {
         pause::Cause::Owner {

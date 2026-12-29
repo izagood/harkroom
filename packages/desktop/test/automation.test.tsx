@@ -418,6 +418,18 @@ describe('같은 실패가 되풀이될 때', () => {
     expect(screen.queryByTestId('automation-count-only')).toBeNull();
   });
 
+  it('서버가 세지 않거나 자동화가 꺼져 있으면 「세기만」을 적지 않는다', async () => {
+    for (const api of [
+      { failureTrigger: false },
+      { listAutomations: vi.fn(async () => [{ ...saved([C2]), enabled: false }]) },
+    ]) {
+      show(api);
+      fireEvent.click(await screen.findByTestId('automation-toggle-details'));
+      expect(screen.getByTestId('automation-watched').textContent).toBe('지켜볼 채널#dev');
+      cleanup();
+    }
+  });
+
   it('부를 에이전트를 바꾸면 맨 앞 이름만 바뀐다', () => {
     expect(withLeadingHandle('@fixer 봐 줘 @alice', 'debug')).toBe('@debug 봐 줘 @alice');
     expect(withLeadingHandle('봐 줘', 'debug')).toBe('@debug 봐 줘');
