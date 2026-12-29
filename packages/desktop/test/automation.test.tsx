@@ -358,6 +358,55 @@ describe('같은 실패가 되풀이될 때', () => {
     });
   });
 
+  const saved = (channelIds: string[]) => ({
+    id: 'f1', ownerId: 'u1', name: '실패 살피기', channelId: C1, body: '@fixer 봐 줘', trigger: { kind: 'failure', channelIds },
+    enabled: true, nextAt: null, debounceSec: null, approvedAt: '2026-12-01T00:00:00Z', proposedBy: null, ingressEnabledAt: null, lastRun: null,
+    createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z',
+  });
+  const show = (api: object) => {
+    setup(true);
+    cleanup();
+    setController({ api: {
+      baseUrl: 'https://c.example.com', failureTrigger: true, listAutomations: vi.fn(async () => [saved([C2])]), getAutomation: vi.fn(async () => ({ runs: [] })), ...api,
+    } } as unknown as Controller);
+    render(<AutomationsSettings />);
+  };
+  const edit = async () => {
+    fireEvent.click(await screen.findByTestId('automation-more'));
+    fireEvent.click(screen.getByText('고치기'));
+  };
+
+  it('서버가 세기만 하면 부르지 않는다고 먼저 적는다', async () => {
+    show({});
+    await edit();
+    expect(screen.getByText('지금은 세기만 하고 부르지 않는다.')).toBeTruthy();
+    cleanup();
+    show({ failureTriggerCalls: true });
+    await edit();
+    expect(screen.getByText(/1시간에 3번/)).toBeTruthy();
+    expect(screen.queryByText('지금은 세기만 하고 부르지 않는다.')).toBeNull();
+  });
+
+  it('이미 고른 채널이 맨 앞이고, 누르는 동안 자리가 그대로이며, 고른 수가 보인다', async () => {
+    show({});
+    await edit();
+    const order = () => screen.getAllByTestId('automation-watch').map((b) => b.textContent!.replace('✓ ', ''));
+    expect(order()).toEqual(['#dev', '#task']);
+    expect(screen.getByText(/20개 중 1개 고름/)).toBeTruthy();
+    fireEvent.click(screen.getByText('#task', { selector: '[data-testid="automation-watch"]' }));
+    fireEvent.click(screen.getAllByTestId('automation-watch')[0]!);
+    fireEvent.click(screen.getByText('#dev', { selector: '[data-testid="automation-watch"]' }));
+    expect(order()).toEqual(['#dev', '#task']);
+    expect(screen.getByText(/20개 중 2개 고름/)).toBeTruthy();
+    expect(document.querySelector('textarea')!.placeholder).toBe('원인을 찾아 고칠 방법을 알려 줘');
+  });
+
+  it('펼친 칸에 지켜볼 채널 이름이 보인다', async () => {
+    show({});
+    fireEvent.click(await screen.findByTestId('automation-toggle-details'));
+    expect(screen.getByTestId('automation-watched').textContent).toBe('지켜볼 채널#dev');
+  });
+
   it('부를 에이전트를 바꾸면 맨 앞 이름만 바뀐다', () => {
     expect(withLeadingHandle('@fixer 봐 줘 @alice', 'debug')).toBe('@debug 봐 줘 @alice');
     expect(withLeadingHandle('봐 줘', 'debug')).toBe('@debug 봐 줘');

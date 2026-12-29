@@ -3238,7 +3238,7 @@ export interface AutomationWebhookTrigger { kind: 'webhook' }
 
 /**
  * 같은 원인의 실패가 `channelIds` 에서 되풀이되면. 적은 채널만 센다. 부를 에이전트는 본문 맨 앞의 `@handle` 이다.
- * 서버가 `GET /automations` 에 `failureTrigger: true` 를 실을 때만 새로 저장할 수 있다.
+ * 서버가 `GET /automations` 에 `failureTrigger: true` 를 실을 때만 새로 저장할 수 있고, `failureTriggerCalls: true` 가 없으면 세기만 하고 부르지 않는다.
  */
 export interface AutomationFailureTrigger { kind: 'failure'; channelIds: string[] }
 

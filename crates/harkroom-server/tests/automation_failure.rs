@@ -1,6 +1,6 @@
 //! 「같은 실패가 되풀이되면」 저장 판정(`automation_failure::refuse`)을 실제 Postgres 로 본다 — 주인이 못 보는 채널은 셀 수 없다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
-use harkroom_server::core::automation_failure::refuse;
+use harkroom_server::core::automation_failure::{available, calls, refuse};
 use serde_json::json;
 use sqlx::PgPool;
 
@@ -16,8 +16,9 @@ async fn watches_only_channels_the_owner_can_see() {
     };
     // 이 파일의 시험은 하나라 다른 시험과 env 를 다투지 않는다.
     unsafe { std::env::set_var("HARKROOM_FAILURE_REPEAT", "shadow") };
+    assert!(available() && !calls(), "shadow 는 세기만 한다");
     let pool = PgPool::connect(&url).await.unwrap();
-    let owner = id(&pool, "insert into account(handle, display_name, kind) values ('af_owner', 'af_owner', 'human') returning id::text").await;
+    let owner = id(&pool, "insert into account(handle, display_name, kind, login_id) values ('af_owner', 'af_owner', 'human', 'af_owner') returning id::text").await;
     let open = id(
         &pool,
         "insert into channel(name, kind, visibility) values ('af-open', 'standard', 'public') returning id::text",

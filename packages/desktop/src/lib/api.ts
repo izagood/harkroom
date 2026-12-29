@@ -1981,10 +1981,13 @@ export class ApiClient {
   /** 내가 만든 자동화(064). 만든 사람에게만 보인다. */
   /** 이 서버가 「같은 실패가 되풀이되면」을 받는가. [`listAutomations`] 가 채우고, 옛 서버는 싣지 않아 거짓이다. */
   failureTrigger = false;
+  /** 되풀이되면 실제로 부르는가. 거짓이면 세기만 한다. */
+  failureTriggerCalls = false;
 
   async listAutomations(): Promise<AutomationView[]> {
-    const got = await this.req<{ automations: AutomationView[]; failureTrigger?: boolean }>('GET', '/automations');
+    const got = await this.req<{ automations: AutomationView[]; failureTrigger?: boolean; failureTriggerCalls?: boolean }>('GET', '/automations');
     this.failureTrigger = got.failureTrigger === true;
+    this.failureTriggerCalls = got.failureTriggerCalls === true;
     return got.automations;
   }
 

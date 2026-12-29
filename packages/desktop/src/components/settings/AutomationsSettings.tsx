@@ -119,6 +119,8 @@ export function AutomationsSettings({ onOpenMessage }: {
   const [items, setItems] = useState<AutomationView[] | 'error' | null>(null);
   /** 서버가 받는다고 할 때만 새로 고를 수 있다. 이미 그 조건인 자동화는 고치는 동안 보인다. */
   const [failureOn, setFailureOn] = useState(false);
+  /** 거짓이면 서버가 세기만 한다 — 「부른다」고만 적으면 거짓말이 된다. */
+  const [failureCalls, setFailureCalls] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   /** 폼을 열 때의 값 — 이것과 달라졌을 때만 떠나기 전에 묻는다. */
   const [opened, setOpened] = useState<Draft | null>(null);
@@ -157,7 +159,7 @@ export function AutomationsSettings({ onOpenMessage }: {
 
   const reload = useCallback(() => {
     const { api } = getController();
-    void api.listAutomations().then((got) => { setItems(got); setFailureOn(api.failureTrigger === true); }).catch(() => setItems('error'));
+    void api.listAutomations().then((got) => { setItems(got); setFailureOn(api.failureTrigger === true); setFailureCalls(api.failureTriggerCalls === true); }).catch(() => setItems('error'));
   }, []);
   useEffect(() => { reload(); }, [reload]);
 
@@ -174,9 +176,10 @@ export function AutomationsSettings({ onOpenMessage }: {
   /** 실패를 셀 수 있는 채널 — DM 은 받지 않는다. 이미 고른 채널은 보관됐거나 못 보게 됐어도 뺄 수 있게 남긴다. */
   const watchable = useMemo(() => channels.filter((c) => c.kind !== 'dm' && !c.archivedAt)
     .map((c) => ({ value: c.id, label: `#${c.name ?? c.id}` })), [channels]);
-  const watchOptions = draft
-    ? [...watchable, ...draft.watch.filter((id) => !watchable.some((c) => c.value === id)).map((id) => ({ value: id, label: t('automations.row.unknownTarget') }))]
-    : watchable;
+  const watchLabel = (id: string) => watchable.find((c) => c.value === id)?.label ?? t('automations.row.unknownTarget');
+  /** 폼을 열 때 이미 고른 채널이 맨 앞이다. 누르는 동안에는 자리를 바꾸지 않는다 — 그래서 `draft` 가 아니라 `opened` 를 본다. */
+  const pinned = opened?.watch ?? [];
+  const watchOptions = [...pinned.map((id) => ({ value: id, label: watchLabel(id) })), ...watchable.filter((c) => !pinned.includes(c.value))];
   const agents = useMemo(() => Object.values(accounts).filter((a) => a.kind === 'agent' && !a.disabled)
     .map((a) => a.handle).sort((x, y) => x.localeCompare(y)), [accounts]);
   const targetLabel = (id: string) => targets.find((x) => x.value === id)?.label ?? t('automations.row.unknownTarget');
@@ -591,6 +594,12 @@ export function AutomationsSettings({ onOpenMessage }: {
         {runResult(a)}
         {open && (
           <div id={`automation-details-${a.id}`} data-testid="automation-details" className="space-y-3 pl-8">
+            {a.trigger.kind === 'failure' && (
+              <div data-testid="automation-watched">
+                <div className={heading}>{t('automations.form.watch')}</div>
+                <p className="text-body text-fg [overflow-wrap:anywhere]">{a.trigger.channelIds.map(watchLabel).join(', ')}</p>
+              </div>
+            )}
             <div><div className={heading}>{t('automations.form.body')}</div>{bodyText(a)}</div>
             {ingress(a)}
             {history(a)}
@@ -619,7 +628,7 @@ export function AutomationsSettings({ onOpenMessage }: {
           </FormRow>
           <FormRow label={t('automations.form.body')}>
             <textarea ref={bodyRef} aria-label={t('automations.form.body')} className={AREA}
-              rows={3} value={draft.body} placeholder={t('automations.form.bodyPlaceholder')}
+              rows={3} value={draft.body} placeholder={t(draft.kind === 'failure' ? 'automations.form.failureBodyPlaceholder' : 'automations.form.bodyPlaceholder')}
               onChange={(e) => setDraft({ ...draft, body: e.target.value })}
             />
             {draft.kind !== 'failure' && (
@@ -738,7 +747,7 @@ export function AutomationsSettings({ onOpenMessage }: {
           )}
           {draft.kind === 'failure' && (
             <>
-              <FormRow label={t('automations.form.watch')} hint={t('automations.form.watchHint', { max: WATCH_MAX })}>
+              <FormRow label={t('automations.form.watch')} hint={t('automations.form.watchHint', { max: WATCH_MAX, n: draft.watch.length })}>
                 <div className="flex max-h-48 flex-wrap gap-1.5 overflow-y-auto" role="group" aria-label={t('automations.form.watch')}>
                   {watchOptions.map((c) => {
                     const on = draft.watch.includes(c.value);
@@ -757,7 +766,9 @@ export function AutomationsSettings({ onOpenMessage }: {
                   onChange={(h) => { if (h) setDraft({ ...draft, body: withLeadingHandle(draft.body, h) }); }}
                   options={[{ value: '', label: t('automations.form.callAgentPick') }, ...agents.map((h) => ({ value: h, label: `@${h}` }))]} />
               </FormRow>
-              <FormRow label={t('automations.form.failureWhen')}><p className="break-keep text-meta text-fg-muted">{t('automations.form.failureWhenNote')}</p></FormRow>
+              <FormRow label={t('automations.form.failureWhen')}><p className="break-keep text-meta text-fg-muted">
+                {!failureCalls && <><strong className="font-semibold text-fg">{t('automations.form.failureCountOnly')}</strong> </>}{t('automations.form.failureWhenNote')}
+              </p></FormRow>
             </>
           )}
           {draft.kind !== 'schedule' && draft.kind !== 'failure' && (

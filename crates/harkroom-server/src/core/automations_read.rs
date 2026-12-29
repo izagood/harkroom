@@ -140,7 +140,8 @@ const RUNS_SQL: &str = concat!(
     "select * from automation_run where automation_id = $1::uuid order by created_at desc limit 50) r"
 );
 
-/// `GET /automations` — `failureTrigger` 는 이 서버가 「같은 실패가 되풀이되면」을 새로 받는가다(앱은 참일 때만 그 칸을 보인다).
+/// `GET /automations` — `failureTrigger` 는 이 서버가 「같은 실패가 되풀이되면」을 새로 받는가다(앱은 참일 때만 그 칸을 보인다),
+/// `failureTriggerCalls` 는 되풀이되면 실제로 부르는가다(거짓이면 세기만 한다).
 pub async fn list_automations(
     State(read): State<Arc<PgPool>>,
     RequireAccount(me, _): RequireAccount,
@@ -151,8 +152,8 @@ pub async fn list_automations(
         .await
     {
         Ok(rows) => json_ok(format!(
-            "{{\"automations\":{rows},\"failureTrigger\":{}}}",
-            super::automation_failure::available()
+            "{{\"automations\":{rows},{}}}",
+            super::automation_failure::list_fields()
         )),
         Err(e) => internal(e),
     }

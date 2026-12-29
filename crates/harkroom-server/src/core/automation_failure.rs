@@ -25,6 +25,20 @@ pub fn available() -> bool {
     super::switches::read(&super::switches::FAILURE_REPEAT) != "off"
 }
 
+/// 되풀이되면 실제로 부르나 — `on` 일 때만. `shadow` 는 세기만 한다(앱은 그렇게 적는다).
+pub fn calls() -> bool {
+    super::switches::read(&super::switches::FAILURE_REPEAT) == "on"
+}
+
+/// 목록 응답에 싣는 두 칸.
+pub(crate) fn list_fields() -> String {
+    format!(
+        "\"failureTrigger\":{},\"failureTriggerCalls\":{}",
+        available(),
+        calls()
+    )
+}
+
 /// `{kind:'failure', channelIds}` — 1~20개, 겹친 것은 한 번만. 못 읽으면 `None`.
 pub(crate) fn parse(o: &Map<String, Value>) -> Option<Value> {
     let list = o.get("channelIds")?.as_array()?;
