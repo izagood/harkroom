@@ -5,7 +5,7 @@ import { PermissionOncePanel } from './PermissionOncePanel';
 import { OwnerAskCard, readOwnerAsk } from './OwnerAskCard';
 import { readCardSource } from './MandateLineBody';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { UNKNOWN_ACCOUNT_LABEL, countsAsReply, isAskOpen, messagePermalink, readAskMeta, readModelMeta, type MessageRow } from '@harkroom/shared';
+import { UNKNOWN_ACCOUNT_LABEL, countsAsReply, isAskOpen, isServerLine, messagePermalink, readAskMeta, readModelMeta, type MessageRow } from '@harkroom/shared';
 import { readAutomationMeta } from '../lib/automation';
 import { planTone } from '../lib/threadPlan';
 import { useActiveStore } from '../state/communities';
@@ -35,6 +35,7 @@ import { MessageToolbar } from './MessageToolbar';
 import { Identity, StatusMark } from './Identity';
 import { TerminalChip } from './TerminalChip';
 import { WakeRow } from './WakeRow';
+import { ServerLineRow } from './ServerLineRow';
 import { NotifiedGapRow } from './NotifiedGapRow';
 import { CallGapRow } from './CallGapRow';
 import { SavedIcon } from './RailIcons';
@@ -582,6 +583,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    * "에이전트끼리는 접는다"(규칙 04)가 이기고, 사람을 막는 말이 아니므로 그대로 둔다.
    */
   if (message.kind === 'wake') return <WakeRow message={message} />;
+  if (isServerLine(message)) return <ServerLineRow message={message} />;
 
   const menuItems = [
     // 링크 복사와 담기는 **툴바로 올라갔다**(2026-09-09) — 같은 일에 문을 둘 두면

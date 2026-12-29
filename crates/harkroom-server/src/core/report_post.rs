@@ -914,7 +914,7 @@ async fn end_note(pool: &PgPool, top: &str) -> sqlx::Result<Result<(), &'static 
 }
 
 /// 조용한 스레드 — `$1` 이 있으면 그 스레드만. 스레드마다 하나: 막힌 일도 사람 앞 카드도 없고, 도는 일이 있고, 마지막 글이 오래됐다.
-/// 돌려주는 칸: 스레드, 채널, 넘긴 에이전트, 맨 처음 위임, 도는 분, 담당 이름, 도는 까닭, 담당의 마지막 진행 줄과 그 뒤로 지난 분, 작업 채널을 모두 보나.
+/// 돌려주는 칸: 스레드, 채널, 넘긴 에이전트, 맨 처음 위임, 도는 분, 담당 이름, 도는 까닭, 담당의 마지막 진행 줄과 그 뒤로 지난 분, 작업 채널을 모두 보나, 담당 id.
 /// 진행 줄은 이 위임의 것인지 알 수 있을 때만 싣는다 — 그때 같은 스레드에서 그 담당이 맡은 다른 일이 열려 있었거나 다른 사람이 시킨 턴의 줄이면 뺀다.
 fn quiet_sql() -> &'static str {
     static S: OnceLock<String> = OnceLock::new();
@@ -927,7 +927,7 @@ fn quiet_sql() -> &'static str {
                    and ($1::uuid is null or d.origin_root_id = $1::uuid)) \
              select distinct on (j.root) j.root::text, j.channel::text, a.id::text, t.id::text, \
                     (extract(epoch from now() - j.run_since) / 60)::int8, w.handle, j.why, p.line, p.ago, \
-                    (c.id = j.channel or (c.kind = 'standard' and c.visibility = 'public')) \
+                    (c.id = j.channel or (c.kind = 'standard' and c.visibility = 'public')), w.id::text \
                from job j join channel c on c.id = j.channel_id \
                join channel o on o.id = j.channel and o.archived_at is null \
                join message r on r.id = j.root and r.channel_id = j.channel and r.deleted_at is null \
@@ -966,7 +966,35 @@ type QuietRow = (
     Option<String>,
     Option<i64>,
     bool,
+    Option<String>,
 );
+
+/// 마지막 진행 줄로 실을 것 — CI 를 기다리는 중이거나 빈 줄이면 없다.
+fn last_line(why: &str, line: Option<(&str, i64)>) -> Option<(String, i64)> {
+    line.filter(|(l, _)| why != "ci" && !l.trim().is_empty())
+        .map(|(l, ago)| (piece(l, 200), ago.max(1)))
+}
+
+/// `meta.quietLine` — 앱이 이것으로 앱 언어의 한 줄을 짓는다. 작업 채널을 못 보는 사람이 있을 수 있으면 도는 분만 싣는다.
+fn quiet_meta(
+    minutes: i64,
+    who: Option<&str>,
+    why: &str,
+    line: Option<(&str, i64)>,
+    wide: bool,
+) -> Value {
+    let mut out = json!({ "minutes": minutes.max(1), "hidden": !wide });
+    if wide {
+        out["why"] = json!(why);
+        if let Some(id) = who {
+            out["agentId"] = json!(id);
+        }
+        if let Some((text, ago)) = last_line(why, line) {
+            out["last"] = json!({ "text": text, "minutes": ago });
+        }
+    }
+    out
+}
 
 fn quiet_body(
     minutes: i64,
@@ -982,13 +1010,9 @@ fn quiet_body(
         );
     }
     let who = who.map_or(String::new(), |w| format!("{w} · "));
-    let doing = match (why, line.filter(|(l, _)| !l.trim().is_empty())) {
+    let doing = match (why, last_line(why, line)) {
         ("ci", _) => " · PR의 CI가 도는 중".to_owned(),
-        (_, Some((l, ago))) => format!(
-            " · 마지막 진행({} 전): {}",
-            span_text(ago.max(1)),
-            piece(l, 200)
-        ),
+        (_, Some((l, ago))) => format!(" · 마지막 진행({} 전): {l}", span_text(ago)),
         _ => String::new(),
     };
     format!("⏱ {who}{long}째 작업 중 · 막힌 곳 없음{doing}")
@@ -1036,7 +1060,7 @@ impl BeforeCommit for QuietCommit<'_> {
 }
 
 async fn quiet_line(pool: &PgPool, row: &QuietRow) -> sqlx::Result<Result<(), &'static str>> {
-    let (root, channel, lead, top, minutes, who, why, line, ago, wide) = row;
+    let (root, channel, lead, top, minutes, who, why, line, ago, wide, who_id) = row;
     if !sees(pool, lead, channel).await? {
         return Ok(Err("no_access"));
     }
@@ -1044,7 +1068,7 @@ async fn quiet_line(pool: &PgPool, row: &QuietRow) -> sqlx::Result<Result<(), &'
     let body = quiet_body(*minutes, who.as_deref(), why, line, *wide);
     let meta = Map::from_iter([(
         QUIET_KEY.to_owned(),
-        json!({ "minutes": minutes, "hidden": !wide }),
+        quiet_meta(*minutes, who_id.as_deref(), why, line, *wide),
     )]);
     let hook = QuietCommit { root, top };
     let posted = post(pool, channel, root, lead, body, meta, true, Some(&hook)).await?;

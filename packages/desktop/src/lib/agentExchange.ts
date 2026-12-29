@@ -1,5 +1,5 @@
 import { ASK_TEXT_OPTION_ID, parseSystemI18n,
-  isAskOpen, mentionedIds, mentionScanText, readAskMeta, readDelegationMeta, readFailureMeta, readReportMeta, readStuckCard,
+  isAskOpen, isServerLine, mentionedIds, mentionScanText, readAskMeta, readDelegationMeta, readFailureMeta, readReportMeta, readStuckCard,
   type AskMeta, type MessageRow,
 } from '@harkroom/shared';
 import type { Slot } from './progressGroup';
@@ -191,6 +191,9 @@ export function groupAgentExchanges(
       out.push(slot);
       continue;
     }
+
+    // 서버가 세운 알림 줄은 사람이 읽을 소식이다 — 접지 않고, 누구의 답으로도 세지 않는다.
+    if (isServerLine(m)) { flush(); out.push(slot); continue; }
 
     /**
      * **결과는 언제나 채팅 칸에 선다**(s127 A). 미리보기·사람에게 온 카드·머지 줄·실패는 작업 칸

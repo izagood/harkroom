@@ -371,6 +371,8 @@ Widget buildFeedItem(
   Widget row;
   if (wake != null) {
     row = WakeRow(message: m, wake: wake);
+  } else if (m.isServerLine) {
+    row = ServerLineRow(message: m);
   } else {
     // 판정 순서가 있다: `meta` 가 아는 모양이면 카드를 **덧붙이고**, 아니면 본문만.
     // 카드는 줄을 대신하지 않는다 — 대신하면 무엇을 묻는지와 누가 묻는지가 사라졌다.

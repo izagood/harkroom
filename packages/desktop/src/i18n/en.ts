@@ -4744,6 +4744,11 @@ export const en = {
     other: '{count} progress lines',
   },
   'speech.progress.collapse': 'Collapse',
+  'speech.quiet.working': '⏱ Working for {span} · nothing is blocked',
+  'speech.quiet.workingBy': '⏱ {who} · working for {span} · nothing is blocked',
+  'speech.quiet.hidden': 'details are left out because the work is in another channel',
+  'speech.quiet.ci': 'pull request CI is running',
+  'speech.quiet.last': 'last update ({ago} ago): {text}',
 
   /** 보고의 세 구획. **한 축에 선다** — 무엇을 했나 · 무엇이 바뀌었나 · 무엇이 남았나. */
   'speech.ask.permission': 'Permission request',

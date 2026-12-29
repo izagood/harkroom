@@ -782,6 +782,12 @@ abstract class Strings {
   String get stuckEndedResolved;
   String get stuckEndedOver;
   String get stuckResolvedLine;
+
+  /// 조용할 때 한 줄(`meta.quietLine`, 데스크톱 `speech.quiet.*`). [who] 는 담당 이름 — 모르거나 가렸으면 null.
+  String quietWorking(String? who, String span);
+  String get quietHidden;
+  String get quietCi;
+  String quietLast(String ago, String text);
   /// 막힌 곳 한 마디. [why] 는 [stage] 가 `agent` 일 때만 읽는다.
   String stuckStage(String stage, String? why);
 
@@ -2386,6 +2392,11 @@ Map<String, String> stringsToMap(Strings s) => {
       'stuckEndedResolved': s.stuckEndedResolved,
       'stuckEndedOver': s.stuckEndedOver,
       'stuckResolvedLine': s.stuckResolvedLine,
+      'quietWorking': s.quietWorking(null, '{span}'),
+      'quietWorkingBy': s.quietWorking('{who}', '{span}'),
+      'quietHidden': s.quietHidden,
+      'quietCi': s.quietCi,
+      'quietLast': s.quietLast('{ago}', '{text}'),
       'stuckStage.checks': s.stuckStage('checks', null),
       'stuckStage.conflict': s.stuckStage('conflict', null),
       'stuckStage.queue': s.stuckStage('queue', null),

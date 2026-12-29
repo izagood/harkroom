@@ -634,6 +634,10 @@ class MessageRow {
     );
   }
 
+  /// 서버가 에이전트 이름으로 세운 알림 한 줄인가 — 조용할 때 한 줄과 「막힌 곳이 풀렸습니다」(데스크톱 `isServerLine`). 종류는 `progress` 지만
+  /// 글쓴이가 일하는 중이라는 뜻이 아니다.
+  bool get isServerLine => kind == MessageKind.progress && (meta['quietLine'] is Map || meta['stuckResolved'] is Map);
+
   /// 화면이 **말풍선으로 그릴 말**인가. `progress`·`wake` 는 아니다.
   bool get isSpeech => kind == MessageKind.user || kind == MessageKind.system;
 

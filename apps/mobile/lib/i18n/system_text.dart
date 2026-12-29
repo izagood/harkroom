@@ -327,6 +327,29 @@ Map<String, String>? credRouteArgs(MessageRow m, Strings t) {
   return null;
 }
 
+/// 조용할 때 한 줄(`meta.quietLine`)을 앱 언어로 적는다. 원본은 데스크톱 `lib/systemText.ts` 의 `quietLineText` 다. 담당은 지금 이름으로 찾고,
+/// 진행 글의 멘션은 [plain] 이 이름으로 바꾼다. 담당이 실려 왔는데 모르는 계정이거나 표지 모양이 틀리면 `null`(서버 본문). 글로만 그린다.
+String? quietLineText(MessageRow message, Map<String, AccountView> accounts, Strings t, String Function(String) plain) {
+  final q = message.meta['quietLine'];
+  bool positive(Object? v) => v is int && v >= 1;
+  if (q is! Map || !positive(q['minutes'])) return null;
+  final hidden = q['hidden'] == true;
+  // 가린 줄의 나머지 칸은 실려 와도 읽지 않는다.
+  final id = hidden ? null : q['agentId'];
+  final who = id is String ? accounts[id]?.handle : null;
+  if (id is String && who == null) return null;
+  final last = q['last'];
+  return [
+    t.quietWorking(who?.replaceAll(_unsafe, ' '), t.stuckSpan(q['minutes'] as int)),
+    if (hidden)
+      t.quietHidden
+    else if (q['why'] == 'ci')
+      t.quietCi
+    else if (last is Map && last['text'] is String && positive(last['minutes']))
+      t.quietLast(t.stuckSpan(last['minutes'] as int), plain(last['text'] as String).replaceAll(_unsafe, ' ')),
+  ].join(' · ');
+}
+
 /// 막힘 카드(`meta.stuckCard`)와 풀림 줄(`meta.stuckResolved`)의 본문을 앱 언어로 적는다. 서버 본문에는 깨어난 에이전트에게 하는 말이 들어 있다.
 /// 원본은 데스크톱 `lib/systemText.ts` 의 `stuckCardText` 다. 표지 모양이 틀리면 `null`(본문으로 물러난다). 글로만 그린다.
 String? stuckCardText(MessageRow message, Strings t, {DateTime? now}) {
