@@ -6,6 +6,9 @@ import { useActiveStore as useAppStore } from '../src/state/communities';
 import { MessageItem } from '../src/components/MessageItem';
 import { groupProgress } from '../src/lib/progressGroup';
 import { groupAgentExchanges } from '../src/lib/agentExchange';
+import { threadState } from '../src/lib/threadState';
+import { stampLabel } from '../src/lib/day';
+import { LaneLogList } from '../src/components/LaneLogList';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { acc, msg } from './helpers/fakeApi';
 
@@ -23,7 +26,10 @@ const shown = (m: MessageRow, locale: 'ko' | 'en' = 'ko'): string => {
   const text = screen.getByTestId('server-line').textContent!;
   expect(screen.queryByTestId('progress-row')).toBeNull();
   cleanup();
-  return text;
+  // 줄이 선 시각은 기호 바로 뒤에 눈에 보이게 선다.
+  const stamp = `${stampLabel(m.createdAt, locale)} · `;
+  expect(text.indexOf(stamp)).toBe(2);
+  return text.replace(stamp, '');
 };
 
 beforeEach(() => {
@@ -66,5 +72,26 @@ describe('서버 알림 줄', () => {
   it('표지를 못 읽거나 모르는 담당이면 서버 본문이다', () => {
     expect(shown(quiet({ minutes: '95' }))).toBe('⏱ 서버 본문');
     expect(shown(quiet({ agentId: 'gone' }))).toBe('⏱ 서버 본문');
+  });
+
+  it('채널의 작업 기록 줄도 앱 언어로 적는다', () => {
+    usePrefsStore.getState().setLocale('en');
+    for (const look of ['thread', 'posts', 'record'] as const) {
+      render(<LaneLogList items={[{ kind: 'message', message: resolved }]} look={look} />);
+      expect(screen.getByTestId('lane-log-row').textContent).toContain('✓ No longer blocked');
+      cleanup();
+    }
+  });
+
+  it('스레드 상태의 마지막 말로 세지 않는다', () => {
+    const said = msg('u1', 'c1', 1, '맡겼습니다', LEAD);
+    const state = (messages: MessageRow[], live: Set<string>) =>
+      threadState({ messages, myAccountId: 'u-me', isAgent: (id) => id !== 'u-me', live });
+    for (const l of [quiet(), resolved]) {
+      expect(state([said, l], new Set())).toBe('done');
+      expect(state([said, l], new Set([LEAD]))).toBe('done');
+      expect(state([prog('p1'), l], new Set([LEAD]))).toBe('running');
+      expect(state([prog('p1'), l], new Set())).toBe('stuck');
+    }
   });
 });

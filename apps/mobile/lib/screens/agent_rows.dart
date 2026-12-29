@@ -44,6 +44,7 @@ class _MinuteTickerState extends State<_MinuteTicker> {
 
 /// 조용할 때 한 줄·「막힌 곳이 풀렸습니다」 — 본문만 그린다(데스크톱 `ServerLineRow`). 서버가 넘긴 에이전트 이름으로 세우지만 그 에이전트가
 /// 일하는 중이라는 뜻이 아니라, 이름도 도는 표시도 붙이지 않는다. 뜻은 글과 맨 앞의 기호(⏱·✓)가 말하고 색은 쓰지 않는다.
+/// 「40분째」는 줄이 선 때의 값이라, 나중에 열어도 지금 일로 읽히지 않게 선 시각을 기호 바로 뒤에 적는다.
 class ServerLineRow extends StatelessWidget {
   const ServerLineRow({super.key, required this.message});
 
@@ -52,11 +53,13 @@ class ServerLineRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.t;
+    final line = displayBody(message, context.app.accounts, unknownMention: t.mentionUnknown, unknownAccount: t.mentionUnknown, t: t);
+    final mark = RegExp('^[⏱✓] ').stringMatch(line) ?? '';
     return Padding(
       key: Key('server-line-${message.id}'),
       padding: const EdgeInsets.fromLTRB(HarkroomSize.gutter + HarkroomSize.avatar + 10, 4, HarkroomSize.gutter, 6),
       child: Text(
-        displayBody(message, context.app.accounts, unknownMention: t.mentionUnknown, unknownAccount: t.mentionUnknown, t: t),
+        '$mark${stampLabel(message.createdAt, DateTime.now())} · ${line.substring(mark.length)}',
         style: TextStyle(fontSize: 12, height: 1.35, color: context.tokens.fgMuted),
         maxLines: 3,
         overflow: TextOverflow.ellipsis,

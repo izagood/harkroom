@@ -1,10 +1,20 @@
 // 서버가 에이전트 이름으로 세운 알림 한 줄(`meta.quietLine`·`meta.stuckResolved`) — 진행 줄이 아니라 본문 한 줄로 선다(데스크톱 serverLine.test.tsx).
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/api/models.dart';
 import 'package:harkroom/i18n/i18n.dart';
 import 'package:harkroom/i18n/system_text.dart';
 import 'package:harkroom/screens/agent_exchange.dart';
 import 'package:harkroom/screens/message_feed.dart';
+import 'package:harkroom/screens/message_list_screen.dart';
+import 'package:harkroom/session/session_store.dart';
+import 'package:harkroom/state/app_scope.dart';
+import 'package:harkroom/state/app_state.dart';
+import 'package:harkroom/theme.dart';
+import 'package:harkroom/time.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 MessageRow _row(String id, {String author = 'lead', String kind = 'progress', Map<String, Object?> meta = const {}}) => MessageRow.fromJson({
       'id': id, 'seq': 1, 'channelId': 'c1', 'threadRootId': 'r', 'authorId': author, 'kind': kind, 'lane': 'work',
@@ -46,5 +56,31 @@ void main() {
     expect(text(_quiet({'hidden': true}), ko), '⏱ 1시간 35분째 작업 중 · 막힌 곳 없음 · 다른 채널에서 하는 일이라 내용은 싣지 않았습니다');
     expect(text(_quiet({'minutes': '95'}), ko), isNull);
     expect(text(_quiet({'agentId': 'gone'}), ko), isNull);
+  });
+
+  testWidgets('줄이 선 시각을 기호 바로 뒤에 보인다', (tester) async {
+    final state = AppState(
+      sessions: SessionStore.inMemory(),
+      apiFactory: (b, t) => ApiClient(baseUrl: b, token: t, httpClient: MockClient((_) async => http.Response('{}', 404))),
+      connector: (Uri _) async => throw StateError('소켓을 열지 않는다'),
+    );
+    addTearDown(state.dispose);
+    final stamp = stampLabel(resolved.createdAt, DateTime.now());
+    Future<String> shown(MessageRow m, String locale) async {
+      await tester.pumpWidget(MaterialApp(
+        theme: harkroomTheme(Brightness.light),
+        home: I18n(
+          strings: stringsFor(locale),
+          child: AppScope(state: state, child: Scaffold(body: Builder(builder: (c) => buildFeedItem(c, FeedMessage(m))))),
+        ),
+      ));
+      return tester.widget<Text>(find.descendant(of: find.byKey(Key('server-line-${m.id}')), matching: find.byType(Text))).data!;
+    }
+
+    expect(await shown(resolved, 'ko'), '✓ $stamp · 막힌 곳이 풀렸습니다');
+    expect(await shown(resolved, 'en'), '✓ $stamp · No longer blocked');
+    expect(await shown(_quiet({'hidden': true}), 'ko'), startsWith('⏱ $stamp · 1시간 35분째 작업 중 · 막힌 곳 없음'));
+    // 표지를 못 읽어 서버 본문으로 물러난 줄도 같다.
+    expect(await shown(_quiet({'agentId': 'gone'}), 'ko'), '⏱ $stamp · 서버 본문');
   });
 }
