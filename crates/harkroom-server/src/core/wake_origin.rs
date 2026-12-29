@@ -1315,6 +1315,18 @@ pub async fn delegation_notice(conn: &mut PgConnection, lead: &str, message_id: 
     }
 }
 
+/// 끝 글을 쓰기 전에 위임 글 `message_id` 로 위임자 `lead` 를 깨울 때 — [`delegation_notice`] 와 같은 일이다. 그 일이 멈췄거나 멈췄는지 읽지
+/// 못하면 `None` 이고, 그때는 깨우지 않는다.
+pub async fn end_news(conn: &mut PgConnection, lead: &str, message_id: &str) -> Option<Stamp> {
+    let stamp = delegation_notice(conn, lead, message_id).await;
+    if let Some(work) = stamp.work()
+        && canceled(conn, work).await != Some(false)
+    {
+        return None;
+    }
+    Some(stamp)
+}
+
 /// 여러 줄 읽기 — 저장점 안에서. 실패하면 `None`(로그 한 줄).
 async fn read_all(
     conn: &mut PgConnection,

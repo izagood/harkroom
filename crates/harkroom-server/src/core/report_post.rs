@@ -5,11 +5,15 @@
 //!   그 에이전트의 턴이 처음 요청한 스레드나 작업 스레드에서 돌고 있으면 소식이 난 때부터 [`HOLD`] 까지 기다린다.
 //! - 재료는 소식(`report_news`)이다. 소식마다 한 번만 다룬다(`report_post_news` 의 열쇠). PR 이 여럿이면 열린 것이 없을 때 하나로 쓴다. 머지와 함께
 //!   쓸 수 있게 된 일도 글 하나다.
+//! - **쓰기 전에 넘긴 에이전트를 먼저 깨운다**([`nudge`], `on` 이고 `HARKROOM_REPORT_FIELDS` 도 켜졌을 때만 — 꺼져 있으면 소식을 건넬 길이 없다).
+//!   소식마다 한 번이고([`report_nudge`](318)), 이미 도는 턴이 있거나 기다리는 깨움이 있으면 새로 깨우지 않는다. 깨운 뒤 [`WAIT`] 안에 알리면 쓰지 않는다.
+//! - 머지된 일에 못 끝낸 것이 섞였으면(다시 넘긴 일 포함) 첫 줄에 그렇게 적고 그 담당의 글을 결과의 앞에 싣는다. 못 한 뒤 다시 맡겼거나 그 일의 PR 이
+//!   그 뒤에 머지됐으면 치지 않는다.
 //! - 알렸다고 적힌 소식([`told_sql`])뿐이면 쓰지 않는다. 그 판단은 적어 두지 않고 훑을 때마다 다시 한다 — 알린 글이 지워지면 다시 쓴다.
 //! - 글이 서는 트랜잭션의 커밋 직전에 소식 줄을 잠그고, **다른 문장으로** 사실을 통째로 다시 읽어 계획한 글과 다르면 되돌린다([`Commit`]).
 //!   잠금 순서는 에이전트의 글과 같이 채널 다음 소식 줄이다.
 //! - 번호 없이 알린 글은 알린 것으로 치지 않는다 — 겹치는 편이 빠지는 것보다 낫다. 그런 건수는 `untagged` 로 남는다.
-//! - 하루가 지난 소식은 다루지 않는다 — 처음 켤 때 밀린 일의 글이 쏟아지지 않게.
+//! - 하루가 지난 소식은 다루지 않는다 — 처음 켤 때 밀린 일의 글이 쏟아지지 않게. 그래서 보고하고 하루가 지나 PR 이 머지 없이 닫히면 끝 글이 서지 않는다.
 //! - PR 이 모두 머지 없이 닫혔으면 PR 이 없는 일처럼 결과를 쓰고 닫힌 PR 을 적는다. 방금 닫혔으면 다른 PR 이 이어질 수 있어 [`GRACE`] 만큼 기다린다.
 //! - 칸은 담당의 보고에서 옮긴다: 결과 · 확인한 것 · 확인하지 못한 것 · 남은 일 · 원인과 과정. **그 위임을 닫은 글**만 쓴다 — 같은 스레드의
 //!   다른 일에 쓴 보고를 싣지 않는다. 담당이 적지 않은 칸은 맨 아래 한 줄에 모은다.
@@ -36,6 +40,8 @@ use std::sync::OnceLock;
 pub const GRACE: &str = "interval '10 minutes'";
 /// 넘긴 에이전트의 턴이 돌고 있을 때 소식이 난 때부터 기다리는 시간.
 pub const HOLD: &str = "interval '30 minutes'";
+/// 넘긴 에이전트를 깨운 뒤 글을 쓰기까지 기다리는 시간.
+pub const WAIT: &str = "interval '5 minutes'";
 /// 이만큼 새 글이 없으면 조용한 것이다.
 pub const QUIET: &str = "interval '30 minutes'";
 
@@ -51,6 +57,8 @@ pub const PRIVILEGES: &[(&str, &str)] = &[
     ("report_post", "INSERT"),
     ("report_post_news", "SELECT"),
     ("report_post_news", "INSERT"),
+    ("report_nudge", "SELECT"),
+    ("report_nudge", "INSERT"),
     ("report_news", "SELECT"),
     // 소식 줄을 잠근다.
     ("report_news.told_message_id", "UPDATE"),
@@ -142,7 +150,9 @@ fn job_sql() -> &'static str {
                     'covered', exists (select 1 from report_post_news x where x.news_id = n.id), \
                     'due', n.created_at <= now() - {HOLD} or (n.created_at <= now() - {GRACE} and not exists (select 1 from secret_turn_lease l \
                         where l.agent_id = a.id and l.thread_root_id in (d0.origin_root_id, d0.thread_root_id) \
-                          and l.ended_at is null and l.expires_at > now())), \
+                          and l.ended_at is null and l.expires_at > now()) \
+                        and not exists (select 1 from report_nudge u where u.news_id = n.id and u.created_at > now() - {WAIT})), \
+                    'nudge', n.created_at > now() - {HOLD} and not exists (select 1 from report_nudge u where u.news_id = n.id), \
                     'fresh', n.created_at > now() - interval '1 day', \
                     'untagged', exists (select 1 from message m where m.thread_root_id = d.origin_root_id and m.author_id = a.id \
                         and m.kind = 'user' and m.deleted_at is null and m.created_at > n.created_at \
@@ -157,10 +167,15 @@ fn job_sql() -> &'static str {
             "n.delegation_id = d0.id and (n.kind = 'reported' or (n.kind = 'failed' and not exists (select 1 from team_delegation l \
                where l.thread_root_id = d0.thread_root_id and l.lead_account_id = d0.lead_account_id and l.created_at > d0.created_at)))",
         );
+        // 못 끝낸 것인가 — 그 뒤 다시 맡겼거나 그 일의 PR 이 머지됐으면 아니다.
+        let failed = "(i.outcome = 'failed' and not exists (select 1 from team_delegation l where l.thread_root_id = d.thread_root_id \
+                and l.lead_account_id = d.lead_account_id and l.id <> d.id and l.created_at > i.closed_at) \
+              and not exists (select 1 from own o join delegation_pr p on p.delegation_id = o.id and p.scope = o.scope and p.number = o.number \
+                where o.id = d.id and p.state = 'merged' and p.ended_at > i.closed_at))";
         format!(
             "with recursive {TREE_SQL}, own as ({JOB_OWNER_SQL}), shut as ({JOB_CLOSED_SQL}) \
              select jsonb_build_object( \
-               'channel', c.id, 'root', r.id, 'person', h.id, 'lead', a.id, \
+               'channel', c.id, 'root', r.id, 'person', h.id, 'lead', a.id, 'work', d0.channel_id, 'handed', d0.message_id, \
                'wide', not exists (select 1 from tree t join team_delegation d on d.id = t.id join channel w on w.id = d.channel_id \
                     where w.id <> c.id and not (w.kind = 'standard' and w.visibility = 'public')), \
                'open', exists (select 1 from tree t join delegation_pr p on p.delegation_id = t.id \
@@ -179,11 +194,15 @@ fn job_sql() -> &'static str {
                     from own o join delegation_pr p on p.delegation_id = o.id and p.scope = o.scope and p.number = o.number and p.state = 'merged' \
                     join team_delegation w on w.id = o.id left join pr_usable u on u.scope = o.scope and u.number = o.number \
                    where o.id in (select id from tree)), \
-               'reports', (select coalesce(jsonb_agg(jsonb_build_object('delegation', d.id, 'message', m.id, 'body', left(m.body, 2000), \
+               'failed', (select count(*) from tree t join team_delegation d on d.id = t.id \
+                    join team_delegation_item i on i.delegation_id = d.id where {failed}), \
+               'reports', (select coalesce(jsonb_agg(jsonb_build_object('delegation', d.id, 'message', m.id, 'failed', {failed}, 'body', left(m.body, 2000), \
                       'report', m.meta->'report') order by m.seq, d.id), '[]') \
                     from tree t join team_delegation d on d.id = t.id join team_delegation_item i on i.delegation_id = d.id \
                     join message m on m.id = i.closed_by_message_id and m.author_id = i.delegate_account_id \
-                         and m.thread_root_id = d.thread_root_id and m.deleted_at is null) \
+                         and m.thread_root_id = d.thread_root_id and m.deleted_at is null \
+                         and (m.principal_account_id is null or m.principal_account_id = h.id) \
+                         and (m.shadow_principal_id is null or m.shadow_principal_id = h.id)) \
              )::text \
              from team_delegation d0 \
              join account h on h.id = d0.origin_requester_id and h.kind = 'human' and h.deleted_at is null and h.disabled_at is null \
@@ -203,6 +222,8 @@ struct News {
     covered: bool,
     due: bool,
     fresh: bool,
+    /// 이 소식으로 넘긴 에이전트를 아직 깨우지 않았고, 깨우고 기다릴 시간이 남았다.
+    nudge: bool,
     untagged: bool,
 }
 
@@ -246,6 +267,7 @@ struct Closed {
 struct Report {
     delegation: String,
     message: String,
+    failed: bool,
     body: String,
     report: Option<Value>,
 }
@@ -256,6 +278,9 @@ struct Job {
     root: String,
     person: String,
     lead: String,
+    /// 맨 처음 위임의 채널과 위임 글.
+    work: String,
+    handed: String,
     wide: bool,
     open: bool,
     any_pr: bool,
@@ -263,6 +288,8 @@ struct Job {
     settled: bool,
     news: Vec<News>,
     prs: Vec<Pr>,
+    /// 다시 넘긴 일까지 쳐서 못 끝낸 담당의 수.
+    failed: usize,
     reports: Vec<Report>,
 }
 
@@ -274,12 +301,14 @@ struct Plan {
     failed: bool,
     /// 이 글이 다루는 소식.
     news: Vec<String>,
+    /// 쓰기 전에 넘긴 에이전트를 깨울 소식.
+    nudge: Vec<String>,
     untagged: bool,
     body: String,
     pr_refs: Vec<(String, i32)>,
 }
 
-/// 다룬 소식 가운데 못 했다는 것이 있나.
+/// 못 끝낸 것이 있나 — PR 이 없는 일은 다룬 소식에서, 머지된 일은 [`Job::failed`] 에서 안다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum End {
     Fine,
@@ -342,6 +371,7 @@ fn plan(j: &Job, hide: bool) -> Option<Plan> {
         .collect();
     let count = news.iter().filter(|n| n.kind == "failed").count();
     let end = match count {
+        _ if stage != "result" && j.failed > 0 => End::Partly,
         0 => End::Fine,
         n if n == news.len() => End::Failed,
         _ => End::Partly,
@@ -349,6 +379,11 @@ fn plan(j: &Job, hide: bool) -> Option<Plan> {
     Some(Plan {
         stage,
         untagged: news.iter().any(|n| n.untagged && !n.told),
+        nudge: news
+            .iter()
+            .filter(|n| n.nudge && !n.told)
+            .map(|n| n.id.clone())
+            .collect(),
         failed: end != End::Fine,
         body: body_of(stage, end, j, &prs, hide),
         pr_refs: if hide {
@@ -427,6 +462,15 @@ fn result_of(r: &Report) -> Option<String> {
         .map(|l| piece(l, LINE_MAX))
 }
 
+/// 끝 글을 폰 알림에 실을 때 — 굵은 글씨 표시를 떼고 PR 링크는 이름(`o/r#7`)만 남긴다.
+pub fn plain(body: &str) -> String {
+    static LINK: OnceLock<regex::Regex> = OnceLock::new();
+    let link = LINK.get_or_init(|| {
+        regex::Regex::new(r"\[([^\[\]]+#\d+)\]\(https://github\.com/[^)\s]+\)").expect("link regex")
+    });
+    link.replace_all(&body.replace("**", ""), "$1").into_owned()
+}
+
 fn pr_link(repo: &str, number: i32) -> String {
     format!("[{repo}#{number}](https://github.com/{repo}/pull/{number})")
 }
@@ -453,6 +497,11 @@ fn shipping(prs: &[&Pr]) -> Vec<String> {
 
 fn body_of(stage: &str, end: End, j: &Job, prs: &[&Pr], hide: bool) -> String {
     let mut out = match (stage, end) {
+        ("merged", End::Partly) => "⚠️ 머지됐지만, 맡긴 일의 일부는 끝내지 못했습니다",
+        ("usable", End::Partly) => "⚠️ 이제 쓸 수 있지만, 맡긴 일의 일부는 끝내지 못했습니다",
+        ("merged_usable", End::Partly) => {
+            "⚠️ 머지됐고 바로 쓸 수 있지만, 맡긴 일의 일부는 끝내지 못했습니다"
+        }
         ("merged", _) => "✅ 맡긴 일이 머지됐습니다",
         ("usable", _) => "🚀 맡긴 일을 이제 쓸 수 있습니다",
         ("merged_usable", _) => "🚀 맡긴 일이 머지됐고, 바로 쓸 수 있습니다",
@@ -468,7 +517,7 @@ fn body_of(stage: &str, end: End, j: &Job, prs: &[&Pr], hide: bool) -> String {
         );
         return out;
     }
-    // PR 을 올린 일의 보고가 먼저다. 없으면 맨 처음 넘긴 일을 포함한 모든 보고.
+    // PR 을 올린 일의 보고다. 없으면 맨 처음 넘긴 일을 포함한 모든 보고. 못 끝낸 일의 글은 늘 싣고 맨 앞에 둔다.
     let mut reports: Vec<&Report> = j
         .reports
         .iter()
@@ -477,10 +526,28 @@ fn body_of(stage: &str, end: End, j: &Job, prs: &[&Pr], hide: bool) -> String {
     if reports.is_empty() {
         reports = j.reports.iter().collect();
     }
+    let mixed = stage != "result" && end == End::Partly;
+    if mixed {
+        reports.extend(j.reports.iter().filter(|r| r.failed));
+        reports.sort_by_key(|r| !r.failed);
+    }
     // 한 글이 두 일을 함께 닫았을 수 있다.
     let mut seen = std::collections::HashSet::new();
     reports.retain(|r| seen.insert(r.message.as_str()));
-    let mut result: Vec<String> = reports.iter().filter_map(|r| result_of(r)).collect();
+    let mut result: Vec<String> = Vec::new();
+    // 서버가 닫았거나 글이 지워졌거나 다른 사람이 시킨 글이라 옮길 것이 없는 실패도 줄은 선다.
+    let silent = j.failed > j.reports.iter().filter(|r| r.failed).count();
+    if mixed && silent {
+        result.push("끝내지 못함 — 여기에 옮길 담당의 글이 없습니다".into());
+    }
+    result.extend(reports.iter().filter_map(|r| {
+        let line = result_of(r)?;
+        Some(if mixed && r.failed {
+            format!("끝내지 못함 — {line}")
+        } else {
+            line
+        })
+    }));
     for p in prs {
         let mut line = format!("PR {} 머지됨", pr_link(&p.repo, p.number));
         if stage != "merged" {
@@ -553,6 +620,21 @@ async fn read_job(conn: &mut PgConnection, top: &str) -> sqlx::Result<Option<Job
         .transpose()
 }
 
+/// 소식 줄을 잠그고 사실을 다시 읽는다. 계획이 그대로인가.
+async fn unchanged(
+    conn: &mut PgConnection,
+    top: &str,
+    want: &Plan,
+    hide: bool,
+) -> sqlx::Result<bool> {
+    sqlx::query("select 1 from report_news where id = any($1::uuid[]) order by id for update")
+        .bind(&want.news)
+        .execute(&mut *conn)
+        .await?;
+    let now = read_job(conn, top).await?.and_then(|j| plan(&j, hide));
+    Ok(now.as_ref() == Some(want))
+}
+
 /// 글이 서는 트랜잭션에서 소식 줄을 잠그고 사실을 다시 읽는다 — 계획이 그대로일 때만 적는다. 참이면 적었다.
 async fn record(
     conn: &mut PgConnection,
@@ -562,12 +644,7 @@ async fn record(
     outcome: &str,
     message: Option<&str>,
 ) -> sqlx::Result<bool> {
-    sqlx::query("select 1 from report_news where id = any($1::uuid[]) order by id for update")
-        .bind(&want.news)
-        .execute(&mut *conn)
-        .await?;
-    let now = read_job(conn, top).await?.and_then(|j| plan(&j, hide));
-    if now.as_ref() != Some(want) {
+    if !unchanged(conn, top, want, hide).await? {
         return Ok(false);
     }
     sqlx::query(
@@ -624,6 +701,57 @@ fn changed() -> Rejection {
     }
 }
 
+/// 쓰기 전에 넘긴 에이전트를 깨운다 — 맨 처음 위임 글로, 소식마다 한 번. 참이면 이번에는 쓰지 않고 기다린다.
+///
+/// 글을 쓸 때와 같이 소식 줄을 잠그고 사실을 다시 읽어, 그 사이 알렸거나 턴이 돌기 시작했으면 깨우지 않는다. 그 두 스레드에 이 에이전트의 기다리는
+/// 깨움이 이미 있으면 새로 깨우지 않고 적기만 한다. 깨움 행의 출처와 일은 위임자를 재촉하는 다른 알림과 같다([`super::wake_origin::end_news`]).
+async fn nudge(pool: &PgPool, top: &str, j: &Job, want: &Plan, hide: bool) -> sqlx::Result<bool> {
+    if want.nudge.is_empty() || !super::report_fields::on() || !sees(pool, &j.lead, &j.work).await?
+    {
+        return Ok(false);
+    }
+    let mut tx = pool.begin().await?;
+    if !unchanged(&mut tx, top, want, hide).await? {
+        return Ok(true);
+    }
+    let Some(stamp) = super::wake_origin::end_news(&mut tx, &j.lead, &j.handed).await else {
+        return Ok(false);
+    };
+    // 두 서버가 함께 훑어도 소식 줄의 잠금이 한 줄로 세운다.
+    sqlx::query(
+        "insert into report_nudge (news_id) select unnest($1::uuid[]) on conflict do nothing",
+    )
+    .bind(&want.nudge)
+    .execute(&mut *tx)
+    .await?;
+    let coming: bool = sqlx::query_scalar(COMING_SQL)
+        .bind(&j.lead)
+        .bind(top)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !coming {
+        sqlx::query(super::delegation_recall::NOTICE_SQL)
+            .bind(&j.lead)
+            .bind(&j.handed)
+            .execute(&mut *tx)
+            .await?;
+        super::wake_write::along_fresh(&mut tx, &j.handed, &j.lead, &stamp).await?;
+        super::delegation_thread::stamp_wake(&mut tx, &j.handed, &j.lead, top).await;
+        let out = super::wake_preempt::Preempted {
+            woke: vec![j.lead.clone()],
+            ..Default::default()
+        };
+        super::wake_preempt::announce(&mut tx, &out).await?;
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// 넘긴 에이전트 `$1` 에게 위임 `$2` 의 두 스레드에서 곧 설 턴이 있나. 건넨 지 오래된 깨움은 턴이 되지 못한 것으로 본다.
+const COMING_SQL: &str = "select exists (select 1 from wake w join team_delegation d on d.id = $2::uuid \
+      where w.account_id = $1::uuid and w.thread_root_id in (d.origin_root_id, d.thread_root_id) \
+        and (w.state = 'pending' or (w.state = 'delivered' and w.created_at > now() - interval '30 minutes')))";
+
 /// 받는 사람의 폰으로 — 글로 이미 알림을 받지 않았을 때만. 알림 설정은 스레드 답글의 것을 따른다.
 const PUSH_SQL: &str = "insert into push_job (account_id, message_id, reason) select $1::uuid, $2::uuid, 'thread_reply' \
       where exists (select 1 from account where id = $1::uuid and kind = 'human') \
@@ -668,6 +796,9 @@ async fn end_note(pool: &PgPool, top: &str) -> sqlx::Result<Result<(), &'static 
         let kept = record(&mut tx, top, &want, hide, "counted", None).await?;
         tx.commit().await?;
         return Ok(if kept { Ok(()) } else { Err("changed") });
+    }
+    if nudge(pool, top, &j, &want, hide).await? {
+        return Ok(Err("not_yet"));
     }
     let prs: Vec<Value> = want
         .pr_refs

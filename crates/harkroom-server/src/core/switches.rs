@@ -439,7 +439,8 @@ pub const STUCK_CARD: Switch = Switch {
     grade: Grade::Card,
 };
 
-/// 넘긴 에이전트가 10분 안에 알리지 않은 끝 소식을 서버가 처음 요청한 스레드에 쓴다(`report_post`). `shadow` 는 쓸 글을 세기만 한다.
+/// 넘긴 에이전트가 10분 안에 알리지 않은 끝 소식을 서버가 그 에이전트를 한 번 깨우고, 그래도 알리지 않으면 처음 요청한
+/// 스레드에 쓴다(`report_post`). 깨우기는 [`REPORT_FIELDS`] 도 켜져야 한다. `shadow` 는 쓸 글을 세기만 하고 깨우지 않는다.
 /// 사람에게 알림이 가므로 등급은 카드다.
 pub const END_NOTE: Switch = Switch {
     key: "HARKROOM_END_NOTE",

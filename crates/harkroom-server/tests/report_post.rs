@@ -193,8 +193,24 @@ impl T {
         .await;
     }
 
-    async fn sweep(&self) {
+    async fn once(&self) {
         report_post::sweep(&self.pool).await.unwrap();
+    }
+
+    /// 넘긴 에이전트를 깨운 지 6분이 지났다.
+    async fn waited(&self) {
+        self.run(
+            "update report_nudge set created_at = created_at - interval '6 minutes'",
+            &[],
+        )
+        .await;
+    }
+
+    /// 먼저 깨우고, 알리지 않은 채 기다릴 시간이 지나 다시 훑는다.
+    async fn sweep(&self) {
+        self.once().await;
+        self.waited().await;
+        self.once().await;
     }
 
     /// 선 글들 — (단계, 본문).
@@ -936,6 +952,9 @@ async fn the_checked_privileges_are_enough() {
     .await;
     t.run("insert into delegation_state(delegation_id, state, why, run_since) values ($1::uuid, 'long', 'turn', now() - interval '40 minutes')", &[&d]).await;
     report_post::sweep(&narrow).await.unwrap();
+    assert_eq!(t.count("select count(*) from wake").await, 1);
+    t.waited().await;
+    report_post::sweep(&narrow).await.unwrap();
     assert_eq!(
         t.count("select count(*) from report_post where stage = 'merged' and outcome = 'posted'")
             .await,
@@ -951,6 +970,193 @@ async fn the_checked_privileges_are_enough() {
     assert_eq!(
         t.count("select count(*) from report_post where stage = 'quiet'")
             .await,
+        2,
+        "위임자를 깨우고 기다리는 사이에 한 줄, 끝 글 뒤 다시 조용해져 한 줄"
+    );
+}
+
+const WAKES: &str = "select count(*) from wake where reason = 'delegation_update' and origin = 'delegation_update' and state = 'pending'";
+
+/// 글을 쓰기 전에 넘긴 에이전트를 맨 처음 위임 글로 한 번 깨운다. 5분 안에 알리면 쓰지 않고, 알리지 않으면 쓴다.
+#[tokio::test]
+async fn the_lead_is_woken_once_before_the_note() {
+    let Some(t) = T::new("on", "off").await else {
+        return;
+    };
+    let (_, d) = t.hand(&t.lead, &t.bot, None).await;
+    let n = t.merged(&d, 7, 9).await;
+    t.once().await;
+    assert_eq!(t.count(WAKES).await, 0, "먼저 알릴 10분 안이다");
+    t.run(
+        "update report_news set created_at = now() - interval '11 minutes'",
+        &[],
+    )
+    .await;
+    t.once().await;
+    t.once().await;
+    assert_eq!(t.count(WAKES).await, 1);
+    let who = "select account_id::text || ' ' || message_id from wake";
+    let handed = t
+        .one("select message_id::text from team_delegation", &[])
+        .await;
+    assert_eq!(t.one(who, &[]).await, format!("{} {handed}", t.lead));
+    assert!(t.outcomes().await.is_empty(), "알릴 시간을 준다");
+
+    let m = t
+        .post(&t.channel, Some(&t.root), &t.lead, "머지됨", json!({}))
+        .await;
+    t.tell(&n, &m).await;
+    t.waited().await;
+    t.once().await;
+    assert!(t.outcomes().await.is_empty(), "알렸다");
+    t.run(
+        "update report_news set told_message_id = null, told_at = null",
+        &[],
+    )
+    .await;
+    t.once().await;
+    assert_eq!(t.outcomes().await.len(), 1);
+    assert_eq!(
+        t.count("select count(*) from wake").await,
+        1,
+        "소식마다 한 번"
+    );
+}
+
+/// 앞 깨움이 이미 닫힌 위임 글로도 깨어난다. 기다리는 깨움이나 도는 턴이 있으면 새로 깨우지 않는다.
+#[tokio::test]
+async fn a_lead_already_on_the_way_is_not_woken_again() {
+    let Some(t) = T::new("on", "off").await else {
+        return;
+    };
+    let (thread, d) = t.hand(&t.lead, &t.bot, None).await;
+    t.merged(&d, 7, 11).await;
+    t.turn(&t.lead, &thread).await;
+    t.once().await;
+    assert_eq!(t.count("select count(*) from wake").await, 0, "도는 턴");
+    assert_eq!(t.count("select count(*) from report_nudge").await, 0);
+    t.run("update secret_turn_lease set ended_at = now()", &[])
+        .await;
+    t.once().await;
+    assert_eq!(t.count(WAKES).await, 1, "턴이 알리지 않고 끝났다");
+
+    t.run("delete from report_nudge", &[]).await;
+    t.once().await;
+    assert_eq!(
+        t.count("select count(*) from wake").await,
+        1,
+        "기다리는 깨움"
+    );
+    assert_eq!(t.count("select count(*) from report_nudge").await, 1);
+
+    t.run("delete from report_nudge", &[]).await;
+    t.run("update wake set state = 'done', closed_at = now()", &[])
+        .await;
+    t.once().await;
+    assert_eq!(t.count(WAKES).await, 1, "닫힌 깨움에 합쳐지지 않는다");
+}
+
+/// 두 서버가 함께 훑어도 깨움은 하나다.
+#[tokio::test]
+async fn two_sweeps_at_once_wake_once() {
+    let Some(t) = T::new("on", "off").await else {
+        return;
+    };
+    let (_, d) = t.hand(&t.lead, &t.bot, None).await;
+    t.merged(&d, 7, 11).await;
+    tokio::join!(t.once(), t.once(), t.once());
+    assert_eq!(t.count("select count(*) from wake").await, 1);
+    assert!(t.outcomes().await.is_empty());
+}
+
+/// 깨울 길이 없거나(작업 채널을 못 봄) 30분이 지났거나 세기만 할 때는 깨우지 않는다.
+#[tokio::test]
+async fn the_note_goes_up_without_a_wake_when_waking_is_no_use() {
+    let Some(t) = T::new("on", "off").await else {
+        return;
+    };
+    let (_, d) = t.hand(&t.lead, &t.bot, None).await;
+    t.merged(&d, 7, 31).await;
+    t.once().await;
+    assert_eq!(t.outcomes().await.len(), 1);
+    let (_, d) = t.hand(&t.lead, &t.bot, None).await;
+    t.merged(&d, 8, 11).await;
+    t.run(
+        "update channel set visibility = 'private' where id = $1::uuid",
+        &[&t.work],
+    )
+    .await;
+    t.once().await;
+    assert_eq!(t.outcomes().await.len(), 2);
+    assert_eq!(t.count("select count(*) from wake").await, 0);
+}
+
+/// 머지된 일에 못 끝낸 것이 섞였으면 첫 줄과 결과에 적고 「실패」로 알린다. 다시 넘긴 아래 일도 친다.
+#[tokio::test]
+async fn a_merge_with_a_failed_part_says_so() {
+    let Some(t) = T::new("on", "off").await else {
+        return;
+    };
+    let (thread, d) = t.hand(&t.lead, &t.bot, None).await;
+    let helper = t.one("insert into account(handle, display_name, kind) values ('rp-helper', 'h', 'agent') returning id::text", &[]).await;
+    let (below, child) = t.hand(&t.bot, &helper, Some(&d)).await;
+    let m = t
+        .post(
+            &t.work,
+            Some(&below),
+            &helper,
+            "폰 화면은 못 고쳤습니다",
+            json!({}),
+        )
+        .await;
+    t.run("update team_delegation_item set outcome = 'failed', closed_at = now() - interval '20 minutes', closed_by_message_id = $1::uuid where delegation_id = $2::uuid", &[&m, &child]).await;
+    t.report(&thread, "서버를 고쳤습니다", json!({ "checks": ["시험"] }))
+        .await;
+    t.merged(&d, 7, 11).await;
+    let again = |t: &T| {
+        let pool = t.pool.clone();
+        async move {
+            for sql in [
+                "delete from report_post",
+                "update message set deleted_at = now(), meta = '{}' where meta ? 'endNote'",
+            ] {
+                sqlx::query(sql).execute(&pool).await.unwrap();
+            }
+        }
+    };
+    let notes = t.notes().await;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].0, "merged");
+    assert!(
+        notes[0].1.starts_with(
+            "⚠️ 머지됐지만, 맡긴 일의 일부는 끝내지 못했습니다\n\n**결과**\n- 끝내지 못함 — 폰 화면은 못 고쳤습니다\n- 서버를 고쳤습니다\n- PR "
+        ),
+        "{}",
+        notes[0].1
+    );
+    assert_eq!(
+        t.count("select count(*) from message where meta->>'kind' = 'endNoteFailed'")
+            .await,
         1
+    );
+    // 다른 사람이 시킨 턴의 글이면 옮기지 않지만, 못 끝냈다는 것은 남는다.
+    again(&t).await;
+    let other = t.one("insert into account(handle, display_name, kind, login_id) values ('rp-other', 'o', 'human', 'rp-other') returning id::text", &[]).await;
+    t.run(
+        "update message set principal_account_id = $2::uuid where id = $1::uuid",
+        &[&m, &other],
+    )
+    .await;
+    let notes = t.notes().await;
+    assert!(notes[0].1.starts_with("⚠️ 머지됐지만"));
+    assert!(!notes[0].1.contains("폰 화면"), "{}", notes[0].1);
+    // 못 한 뒤 다시 맡겼으면 못 끝낸 것이 아니다.
+    again(&t).await;
+    t.hand_in(&below, &t.bot, &helper, Some(&d)).await;
+    let notes = t.notes().await;
+    assert!(
+        notes[0].1.starts_with("✅ 맡긴 일이 머지됐습니다"),
+        "{}",
+        notes[0].1
     );
 }
