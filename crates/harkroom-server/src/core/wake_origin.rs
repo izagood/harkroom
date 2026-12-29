@@ -686,6 +686,24 @@ pub const NOTICE_WORK_SQL: &str = "select case when count(*) = count(k.parent_id
        left join auth_work k on k.delegation_id = d.id and k.assignee_account_id = i.delegate_account_id \
       where d.lead_account_id = $1::uuid and d.message_id = $2::uuid";
 
+/// 위임 글 `$2` 의 소식으로 위임자 `$1` 을 깨워도 되나 — 담당마다 아직 열려 있거나 **담당 자신의 글**로 닫혔고(멈춤을 알린 글은 아니다),
+/// 위임을 건 뒤 담당의 턴이나(작업 스레드) 위임자의 턴을(작업 스레드와 처음 요청한 스레드) 멈춘 감사 줄이 없을 때만 `true`. 누가
+/// 멈췄는지는 가리지 않고, 채널·스레드가 안 적힌 줄도 센다. 위임이 없으면 거짓이다.
+pub const NEWS_WAKE_OK_SQL: &str = "select (count(*) > 0 and bool_and( \
+            (i.outcome is null or (i.outcome in ('reported', 'done', 'failed', 'closed') and exists (select 1 from message m \
+                 where m.id = i.closed_by_message_id and m.author_id = i.delegate_account_id \
+                   and m.meta->'failure'->>'code' is distinct from 'canceled'))) \
+            and not exists (select 1 from audit_log a \
+                 where a.action = 'agent.turn.canceled' and a.at >= d.created_at \
+                   and ((a.target in (i.delegate_account_id::text, d.lead_account_id::text) \
+                         and coalesce(a.detail->>'channelId', d.channel_id::text) = d.channel_id::text \
+                         and coalesce(a.detail->>'threadRootId', d.thread_root_id::text) = d.thread_root_id::text) \
+                     or (a.target = d.lead_account_id::text \
+                         and coalesce(a.detail->>'channelId', d.origin_channel_id::text) = d.origin_channel_id::text \
+                         and coalesce(a.detail->>'threadRootId', d.origin_root_id::text) = d.origin_root_id::text)))))::text \
+       from team_delegation d join team_delegation_item i on i.delegation_id = d.id \
+      where d.lead_account_id = $1::uuid and d.message_id = $2::uuid";
+
 /// 일 `$1` 의 갈래 — 시킨 사람과, 그 일에서 뿌리까지 든 담당 소유자들(만들 때의 값, 모르면 `?`). 뿌리까지 닿지 못하면 비운다.
 /// 시킨 사람이 같아도 다른 소유자가 낀 사슬은 다른 갈래다 — 한 줄에 얹으면 낀 소유자가 사라진다.
 pub const LANE_SQL: &str = "with recursive up as (\
@@ -1315,9 +1333,13 @@ pub async fn delegation_notice(conn: &mut PgConnection, lead: &str, message_id: 
     }
 }
 
-/// 끝 글을 쓰기 전에 위임 글 `message_id` 로 위임자 `lead` 를 깨울 때 — [`delegation_notice`] 와 같은 일이다. 그 일이 멈췄거나 멈췄는지 읽지
-/// 못하면 `None` 이고, 그때는 깨우지 않는다.
+/// 끝 글을 쓰기 전에 위임 글 `message_id` 로 위임자 `lead` 를 깨울 때 — [`delegation_notice`] 와 같은 일이다. 그 위임이나 두 사람의 턴이
+/// 멈췄거나([`NEWS_WAKE_OK_SQL`]) 그 일이 멈췄으면, 또는 그것을 읽지 못하면 `None` 이고, 그때는 깨우지 않는다.
 pub async fn end_news(conn: &mut PgConnection, lead: &str, message_id: &str) -> Option<Stamp> {
+    let ok = read(conn, "end news", NEWS_WAKE_OK_SQL, &[lead, message_id]).await;
+    if ok.as_deref() != Some("true") {
+        return None;
+    }
     let stamp = delegation_notice(conn, lead, message_id).await;
     if let Some(work) = stamp.work()
         && canceled(conn, work).await != Some(false)

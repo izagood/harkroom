@@ -6,9 +6,10 @@
 //! - 재료는 소식(`report_news`)이다. 소식마다 한 번만 다룬다(`report_post_news` 의 열쇠). PR 이 여럿이면 열린 것이 없을 때 하나로 쓴다. 머지와 함께
 //!   쓸 수 있게 된 일도 글 하나다.
 //! - **쓰기 전에 넘긴 에이전트를 먼저 깨운다**([`nudge`], `on` 이고 `HARKROOM_REPORT_FIELDS` 도 켜졌을 때만 — 꺼져 있으면 소식을 건넬 길이 없다).
-//!   소식마다 한 번이고([`report_nudge`](318)), 이미 도는 턴이 있거나 기다리는 깨움이 있으면 새로 깨우지 않는다. 깨운 뒤 [`WAIT`] 안에 알리면 쓰지 않는다.
-//! - 머지된 일에 못 끝낸 것이 섞였으면(다시 넘긴 일 포함) 첫 줄에 그렇게 적고 그 담당의 글을 결과의 앞에 싣는다. 못 한 뒤 다시 맡겼거나 그 일의 PR 이
-//!   그 뒤에 머지됐으면 치지 않는다.
+//!   소식마다 한 번이고([`report_nudge`](319)), 이미 도는 턴이 있거나 기다리는 깨움이 있으면 새로 깨우지 않는다. 깨운 뒤 [`WAIT`] 안에 알리면 쓰지 않는다.
+//!   사람이 멈춘 일이면 깨우지 않고 바로 쓴다.
+//! - 머지된 일에 못 끝낸 것이 섞였으면(다시 넘긴 일 포함) 첫 줄에 그렇게 적고 그 담당의 글을 결과의 앞에 싣는다. 못 한 뒤 같은 요청으로 다시 맡겼거나
+//!   그 일의 PR 이 그 뒤에 머지됐으면 치지 않는다. 앞선 끝 글이 이미 알린 실패는 첫 줄과 폰 알림을 바꾸지 않고 결과의 뒤에만 남는다.
 //! - 알렸다고 적힌 소식([`told_sql`])뿐이면 쓰지 않는다. 그 판단은 적어 두지 않고 훑을 때마다 다시 한다 — 알린 글이 지워지면 다시 쓴다.
 //! - 글이 서는 트랜잭션의 커밋 직전에 소식 줄을 잠그고, **다른 문장으로** 사실을 통째로 다시 읽어 계획한 글과 다르면 되돌린다([`Commit`]).
 //!   잠금 순서는 에이전트의 글과 같이 채널 다음 소식 줄이다.
@@ -165,11 +166,13 @@ fn job_sql() -> &'static str {
         );
         let top_news = news(
             "n.delegation_id = d0.id and (n.kind = 'reported' or (n.kind = 'failed' and not exists (select 1 from team_delegation l \
-               where l.thread_root_id = d0.thread_root_id and l.lead_account_id = d0.lead_account_id and l.created_at > d0.created_at)))",
+               where l.thread_root_id = d0.thread_root_id and l.lead_account_id = d0.lead_account_id and l.created_at > d0.created_at \
+                 and l.origin_root_id = d0.origin_root_id and l.origin_requester_id = d0.origin_requester_id)))",
         );
-        // 못 끝낸 것인가 — 그 뒤 다시 맡겼거나 그 일의 PR 이 머지됐으면 아니다.
+        // 못 끝낸 것인가 — 그 뒤 같은 사람의 같은 요청으로 다시 맡겼거나 그 일의 PR 이 머지됐으면 아니다.
         let failed = "(i.outcome = 'failed' and not exists (select 1 from team_delegation l where l.thread_root_id = d.thread_root_id \
-                and l.lead_account_id = d.lead_account_id and l.id <> d.id and l.created_at > i.closed_at) \
+                and l.lead_account_id = d.lead_account_id and l.id <> d.id and l.created_at > i.closed_at \
+                and l.origin_root_id = d.origin_root_id and l.origin_requester_id = d.origin_requester_id) \
               and not exists (select 1 from own o join delegation_pr p on p.delegation_id = o.id and p.scope = o.scope and p.number = o.number \
                 where o.id = d.id and p.state = 'merged' and p.ended_at > i.closed_at))";
         format!(
@@ -194,9 +197,13 @@ fn job_sql() -> &'static str {
                     from own o join delegation_pr p on p.delegation_id = o.id and p.scope = o.scope and p.number = o.number and p.state = 'merged' \
                     join team_delegation w on w.id = o.id left join pr_usable u on u.scope = o.scope and u.number = o.number \
                    where o.id in (select id from tree)), \
-               'failed', (select count(*) from tree t join team_delegation d on d.id = t.id \
-                    join team_delegation_item i on i.delegation_id = d.id where {failed}), \
-               'reports', (select coalesce(jsonb_agg(jsonb_build_object('delegation', d.id, 'message', m.id, 'failed', {failed}, 'body', left(m.body, 2000), \
+               'fails', (select coalesce(jsonb_agg(jsonb_build_object('who', x.handle, 'message', i.closed_by_message_id, \
+                      'told', exists (select 1 from report_post q join message s on s.id = q.message_id where q.delegation_id = d0.id \
+                           and q.stage <> 'quiet' and q.created_at >= i.closed_at and s.deleted_at is null \
+                           and s.meta->>'kind' = '{END_FAILED_KIND}')) order by i.closed_at, d.id, i.delegate_account_id), '[]') \
+                    from tree t join team_delegation d on d.id = t.id join team_delegation_item i on i.delegation_id = d.id \
+                    left join account x on x.id = i.delegate_account_id and x.deleted_at is null where {failed}), \
+               'reports', (select coalesce(jsonb_agg(jsonb_build_object('delegation', d.id, 'message', m.id, 'body', left(m.body, 2000), \
                       'report', m.meta->'report') order by m.seq, d.id), '[]') \
                     from tree t join team_delegation d on d.id = t.id join team_delegation_item i on i.delegation_id = d.id \
                     join message m on m.id = i.closed_by_message_id and m.author_id = i.delegate_account_id \
@@ -267,9 +274,18 @@ struct Closed {
 struct Report {
     delegation: String,
     message: String,
-    failed: bool,
     body: String,
     report: Option<Value>,
+}
+
+/// 못 끝낸 담당 하나.
+#[derive(Debug, Clone, Deserialize)]
+struct Fail {
+    who: Option<String>,
+    /// 그 의무를 닫은 글. 옮길 수 있는 글이면 [`Job::reports`] 에도 있다.
+    message: Option<String>,
+    /// 앞선 끝 글이 이미 알렸다.
+    told: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -288,8 +304,8 @@ struct Job {
     settled: bool,
     news: Vec<News>,
     prs: Vec<Pr>,
-    /// 다시 넘긴 일까지 쳐서 못 끝낸 담당의 수.
-    failed: usize,
+    /// 다시 넘긴 일까지 쳐서 못 끝낸 담당들.
+    fails: Vec<Fail>,
     reports: Vec<Report>,
 }
 
@@ -308,7 +324,7 @@ struct Plan {
     pr_refs: Vec<(String, i32)>,
 }
 
-/// 못 끝낸 것이 있나 — PR 이 없는 일은 다룬 소식에서, 머지된 일은 [`Job::failed`] 에서 안다.
+/// 못 끝낸 것이 있나 — PR 이 없는 일은 다룬 소식에서, 머지된 일은 아직 알리지 않은 [`Job::fails`] 에서 안다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum End {
     Fine,
@@ -371,7 +387,7 @@ fn plan(j: &Job, hide: bool) -> Option<Plan> {
         .collect();
     let count = news.iter().filter(|n| n.kind == "failed").count();
     let end = match count {
-        _ if stage != "result" && j.failed > 0 => End::Partly,
+        _ if stage != "result" && j.fails.iter().any(|f| !f.told) => End::Partly,
         0 => End::Fine,
         n if n == news.len() => End::Failed,
         _ => End::Partly,
@@ -424,15 +440,49 @@ fn gather(reports: &[&Report], key: &str) -> Option<Vec<String>> {
     (!lines.is_empty()).then_some(lines)
 }
 
+/// [`LINES_MAX`] 줄까지만 두고 나머지는 수로 적는다.
+fn cut(mut lines: Vec<String>, what: &str) -> Vec<String> {
+    let more = lines.len().saturating_sub(LINES_MAX);
+    if more > 0 {
+        lines.truncate(LINES_MAX);
+        lines.push(format!("{what}외 {more}개"));
+    }
+    lines
+}
+
 fn section(out: &mut String, title: &str, lines: Vec<String>) {
     out.push_str(&format!("\n\n**{title}**"));
-    let more = lines.len().saturating_sub(LINES_MAX);
-    for l in lines.into_iter().take(LINES_MAX) {
+    for l in lines {
         out.push_str(&format!("\n- {l}"));
     }
-    if more > 0 {
-        out.push_str(&format!("\n- 외 {more}개"));
+}
+
+/// 못 끝낸 담당마다 한 줄 — 까닭을 옮길 수 있는 것, 글은 있지만 옮길 줄이 없는 것, 옮길 글이 없는 것의 차례. 둘째 것의 보고도 함께 돌려준다.
+fn fail_lines(j: &Job, told: bool) -> (Vec<String>, Vec<&str>) {
+    let mut lines: Vec<(u8, String)> = Vec::new();
+    let mut unread = Vec::new();
+    for f in j.fails.iter().filter(|f| f.told == told) {
+        let who = f.who.as_ref().map_or(String::new(), |w| format!("({w})"));
+        let report = j
+            .reports
+            .iter()
+            .find(|r| Some(&r.message) == f.message.as_ref());
+        let (at, why) = match report.map(|r| (r, result_of(r))) {
+            Some((_, Some(line))) => (0, line),
+            Some((r, None)) => {
+                unread.push(r.message.as_str());
+                (1, "자세한 내용은 아래 담당 보고에 있습니다".to_owned())
+            }
+            None => (2, "여기에 옮길 담당의 글이 없습니다".to_owned()),
+        };
+        let line = (at, format!("끝내지 못함{who} — {why}"));
+        // 한 글이 두 일을 함께 닫았을 수 있다.
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
     }
+    lines.sort_by_key(|(at, _)| *at);
+    (lines.into_iter().map(|(_, l)| l).collect(), unread)
 }
 
 /// 보고 본문에서 결과로 옮길 줄 — 제목·구분선·표·코드 울타리는 건너뛰고 목록 표지를 뗀다. 굵은 글씨뿐인 짧은 줄도 제목으로 본다.
@@ -517,7 +567,7 @@ fn body_of(stage: &str, end: End, j: &Job, prs: &[&Pr], hide: bool) -> String {
         );
         return out;
     }
-    // PR 을 올린 일의 보고다. 없으면 맨 처음 넘긴 일을 포함한 모든 보고. 못 끝낸 일의 글은 늘 싣고 맨 앞에 둔다.
+    // PR 을 올린 일의 보고다. 없으면 맨 처음 넘긴 일을 포함한 모든 보고. 못 끝낸 일의 글은 늘 싣는다.
     let mut reports: Vec<&Report> = j
         .reports
         .iter()
@@ -526,28 +576,37 @@ fn body_of(stage: &str, end: End, j: &Job, prs: &[&Pr], hide: bool) -> String {
     if reports.is_empty() {
         reports = j.reports.iter().collect();
     }
-    let mixed = stage != "result" && end == End::Partly;
-    if mixed {
-        reports.extend(j.reports.iter().filter(|r| r.failed));
-        reports.sort_by_key(|r| !r.failed);
-    }
+    // 아직 알리지 않은 실패의 보고가 맨 앞, 앞선 끝 글이 알린 실패의 보고가 맨 뒤다.
+    let failed = |r: &Report| {
+        let mine = |f: &&Fail| f.message.as_ref() == Some(&r.message);
+        j.fails.iter().find(mine).map(|f| f.told)
+    };
+    let mixed = stage != "result";
+    let ((fresh, mut unread), (told, more)) = if mixed {
+        reports.extend(j.reports.iter().filter(|r| failed(r).is_some()));
+        reports.sort_by_key(|r| match failed(r) {
+            Some(false) => 0,
+            None => 1,
+            Some(true) => 2,
+        });
+        (fail_lines(j, false), fail_lines(j, true))
+    } else {
+        Default::default()
+    };
+    unread.extend(more);
     // 한 글이 두 일을 함께 닫았을 수 있다.
     let mut seen = std::collections::HashSet::new();
     reports.retain(|r| seen.insert(r.message.as_str()));
-    let mut result: Vec<String> = Vec::new();
-    // 서버가 닫았거나 글이 지워졌거나 다른 사람이 시킨 글이라 옮길 것이 없는 실패도 줄은 선다.
-    let silent = j.failed > j.reports.iter().filter(|r| r.failed).count();
-    if mixed && silent {
-        result.push("끝내지 못함 — 여기에 옮길 담당의 글이 없습니다".into());
-    }
-    result.extend(reports.iter().filter_map(|r| {
-        let line = result_of(r)?;
-        Some(if mixed && r.failed {
-            format!("끝내지 못함 — {line}")
-        } else {
-            line
-        })
-    }));
+    let mut result = fresh;
+    result.extend(
+        reports
+            .iter()
+            .filter(|r| !mixed || failed(r).is_none())
+            .filter_map(|r| result_of(r)),
+    );
+    // PR 줄과 이미 알린 실패는 보고가 많아도 가려지지 않게 따로 센다.
+    let mut result = cut(result, "");
+    let mut merged = Vec::new();
     for p in prs {
         let mut line = format!("PR {} 머지됨", pr_link(&p.repo, p.number));
         if stage != "merged" {
@@ -561,15 +620,17 @@ fn body_of(stage: &str, end: End, j: &Job, prs: &[&Pr], hide: bool) -> String {
                 line.push_str(&format!(" · 앱 {t}부터"));
             }
         }
-        result.push(line);
+        merged.push(line);
     }
     if stage == "result" {
-        result.extend(
+        merged.extend(
             j.closed
                 .iter()
                 .map(|p| format!("PR {} 머지하지 않고 닫힘", pr_link(&p.repo, p.number))),
         );
     }
+    result.extend(cut(merged, "PR "));
+    result.extend(cut(told, "끝내지 못함 "));
     let mut checks = gather(&reports, "checks").unwrap_or_default();
     if !prs.is_empty() && prs.iter().all(|p| p.checks == "passed") {
         checks.insert(0, "CI 통과".into());
@@ -584,13 +645,13 @@ fn body_of(stage: &str, end: End, j: &Job, prs: &[&Pr], hide: bool) -> String {
     let mut blank = Vec::new();
     for (title, lines) in [
         ("결과", result),
-        ("확인한 것", checks),
+        ("확인한 것", cut(checks, "")),
         (
             "확인하지 못한 것",
-            gather(&reports, "unverified").unwrap_or_default(),
+            cut(gather(&reports, "unverified").unwrap_or_default(), ""),
         ),
-        ("남은 일", left),
-        ("원인과 과정", process),
+        ("남은 일", cut(left, "")),
+        ("원인과 과정", cut(process, "")),
     ] {
         if lines.is_empty() {
             blank.push(title);
@@ -601,7 +662,11 @@ fn body_of(stage: &str, end: End, j: &Job, prs: &[&Pr], hide: bool) -> String {
     if !blank.is_empty() {
         out.push_str(&format!("\n\n담당이 적지 않은 것: {}", blank.join(", ")));
     }
-    for r in reports.iter().take(3) {
+    let linked = reports
+        .iter()
+        .enumerate()
+        .filter(|(at, r)| *at < 3 || unread.contains(&r.message.as_str()));
+    for (_, r) in linked {
         out.push_str(&format!("\n\n담당 보고: harkroom://message/{}", r.message));
     }
     out

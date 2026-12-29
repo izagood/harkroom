@@ -3,7 +3,7 @@
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다. 스위치는 프로세스에서 한 번만 읽힌다 — nextest 가 시험마다 프로세스를 따로 띄운다.
 use harkroom_server::auth::Account;
 use harkroom_server::core::msg_post::PostState;
-use harkroom_server::core::{delegation_stuck, mcp, report_fields, report_post};
+use harkroom_server::core::{delegation_stuck, mcp, report_fields, report_post, wake_origin};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool};
 
@@ -34,6 +34,7 @@ impl T {
         delegation_stuck::enable();
         report_fields::enable();
         report_post::enable(pool.clone());
+        wake_origin::enable();
         let mut t = T {
             pool,
             channel: String::new(),
@@ -1129,7 +1130,7 @@ async fn a_merge_with_a_failed_part_says_so() {
     assert_eq!(notes[0].0, "merged");
     assert!(
         notes[0].1.starts_with(
-            "⚠️ 머지됐지만, 맡긴 일의 일부는 끝내지 못했습니다\n\n**결과**\n- 끝내지 못함 — 폰 화면은 못 고쳤습니다\n- 서버를 고쳤습니다\n- PR "
+            "⚠️ 머지됐지만, 맡긴 일의 일부는 끝내지 못했습니다\n\n**결과**\n- 끝내지 못함(rp-helper) — 폰 화면은 못 고쳤습니다\n- 서버를 고쳤습니다\n- PR "
         ),
         "{}",
         notes[0].1
@@ -1150,7 +1151,36 @@ async fn a_merge_with_a_failed_part_says_so() {
     let notes = t.notes().await;
     assert!(notes[0].1.starts_with("⚠️ 머지됐지만"));
     assert!(!notes[0].1.contains("폰 화면"), "{}", notes[0].1);
-    // 못 한 뒤 다시 맡겼으면 못 끝낸 것이 아니다.
+    assert!(
+        notes[0]
+            .1
+            .contains("- 끝내지 못함(rp-helper) — 여기에 옮길 담당의 글이 없습니다\n"),
+        "{}",
+        notes[0].1
+    );
+    // 같은 스레드의 다른 사람이나 다른 스레드의 요청으로 맡긴 일은 다시 맡긴 것이 아니다.
+    let later = t.hand_in(&below, &t.bot, &helper, None).await;
+    for (what, sql) in [
+        (
+            "다른 사람",
+            "update team_delegation set origin_requester_id = $2::uuid where id = $1::uuid",
+        ),
+        (
+            "다른 요청",
+            "update team_delegation set origin_requester_id = (select id from account where handle = 'rp-human' and $2 <> ''), \
+                    origin_root_id = thread_root_id where id = $1::uuid",
+        ),
+    ] {
+        again(&t).await;
+        t.run(sql, &[&later, &other]).await;
+        let notes = t.notes().await;
+        assert!(
+            notes[0].1.starts_with("⚠️ 머지됐지만"),
+            "{what}: {}",
+            notes[0].1
+        );
+    }
+    // 못 한 뒤 같은 요청으로 다시 맡겼으면 못 끝낸 것이 아니다.
     again(&t).await;
     t.hand_in(&below, &t.bot, &helper, Some(&d)).await;
     let notes = t.notes().await;
@@ -1159,4 +1189,226 @@ async fn a_merge_with_a_failed_part_says_so() {
         "{}",
         notes[0].1
     );
+}
+
+impl T {
+    /// `who` 가 새 스레드에서 맡아 `minutes` 분 전에 못 끝낸, `parent` 아래의 일.
+    async fn fail(&self, parent: &str, who: &str, body: &str, minutes: i32) {
+        let who = self.one("insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text", &[who]).await;
+        let (thread, d) = self.hand(&self.bot, &who, Some(parent)).await;
+        let m = match body {
+            "" => None,
+            _ => Some(
+                self.post(&self.work, Some(&thread), &who, body, json!({}))
+                    .await,
+            ),
+        };
+        sqlx::query("update team_delegation_item set outcome = 'failed', closed_at = now() - make_interval(mins => $1), closed_by_message_id = $2::uuid where delegation_id = $3::uuid")
+            .bind(minutes).bind(&m).bind(&d).execute(&self.pool).await.unwrap();
+    }
+
+    async fn kinds(&self) -> Vec<String> {
+        sqlx::query_scalar(
+            "select meta->>'kind' from message where meta ? 'endNote' and deleted_at is null order by seq",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .unwrap()
+    }
+}
+
+/// 머지 글이 알린 실패는 쓸 수 있게 됐을 때 다시 「실패」로 울리지 않고 결과의 뒤에만 남는다. 그 뒤 새로 실패했거나 알린 글이 없으면 울린다.
+#[tokio::test]
+async fn the_same_failure_rings_once() {
+    let Some(t) = T::new("on", "off").await else {
+        return;
+    };
+    let (thread, d) = t.hand(&t.lead, &t.bot, None).await;
+    t.report(&thread, "서버를 고쳤습니다", json!({ "checks": ["시험"] }))
+        .await;
+    t.fail(&d, "rp-one", "폰 화면은 못 고쳤습니다", 20).await;
+    t.merged(&d, 7, 11).await;
+    assert_eq!(t.notes().await.len(), 1);
+    t.news(&d, "pr_usable", "o/r#7", 11).await;
+    let notes = t.notes().await;
+    assert_eq!(notes.len(), 2);
+    assert!(
+        notes[1].1.starts_with(
+            "🚀 맡긴 일을 이제 쓸 수 있습니다\n\n**결과**\n- 서버를 고쳤습니다\n- PR "
+        ) && notes[1]
+            .1
+            .contains("머지됨\n- 끝내지 못함(rp-one) — 폰 화면은 못 고쳤습니다\n\n"),
+        "{}",
+        notes[1].1
+    );
+    assert_eq!(t.kinds().await, ["endNoteFailed", "endNote"]);
+
+    let forget = "with x as (delete from report_post where stage = 'usable' returning message_id) \
+        update message set deleted_at = now(), meta = '{}' where id in (select message_id from x)";
+    // 앞선 글 뒤에 새로 실패한 것이 있다 — 새 실패가 앞, 알린 실패가 뒤.
+    t.run(forget, &[]).await;
+    t.fail(&d, "rp-two", "문서는 못 썼습니다", 0).await;
+    let notes = t.notes().await;
+    assert!(
+        notes[1].1.starts_with(
+            "⚠️ 이제 쓸 수 있지만, 맡긴 일의 일부는 끝내지 못했습니다\n\n**결과**\n- 끝내지 못함(rp-two) — 문서는 못 썼습니다\n- 서버를"
+        ) && notes[1].1.contains("머지됨\n- 끝내지 못함(rp-one)"),
+        "{}",
+        notes[1].1
+    );
+    assert_eq!(t.kinds().await, ["endNoteFailed", "endNoteFailed"]);
+
+    // 알린 글이 지워졌으면 알리지 않은 것이다.
+    t.run(forget, &[]).await;
+    t.run("delete from team_delegation_item i using account a where a.id = i.delegate_account_id and a.handle = 'rp-two'", &[]).await;
+    t.run(
+        "update message set deleted_at = now() where meta ? 'endNote'",
+        &[],
+    )
+    .await;
+    t.sweep().await;
+    assert_eq!(t.kinds().await, ["endNoteFailed"]);
+}
+
+/// 까닭이 있는 실패가 먼저, 옮길 줄이 없는 글, 글이 없는 실패의 차례다. 보고가 많아도 PR 줄은 숨지 않는다.
+#[tokio::test]
+async fn failures_come_in_order_and_never_hide_the_pull_request() {
+    let Some(t) = T::new("on", "off").await else {
+        return;
+    };
+    let (_, d) = t.hand(&t.lead, &t.bot, None).await;
+    t.fail(&d, "rp-silent", "", 60).await;
+    t.fail(&d, "rp-table", "## 결과\n| a | b |\n|---|---|", 50)
+        .await;
+    for (n, who) in ["rp-a", "rp-b", "rp-c"].into_iter().enumerate() {
+        t.fail(&d, who, "까닭", 40 - n as i32).await;
+    }
+    t.merged(&d, 7, 11).await;
+    let notes = t.notes().await;
+    assert!(
+        notes[0].1.contains(
+            "**결과**\n- 끝내지 못함(rp-a) — 까닭\n- 끝내지 못함(rp-b) — 까닭\n- 끝내지 못함(rp-c) — 까닭\n\
+             - 끝내지 못함(rp-table) — 자세한 내용은 아래 담당 보고에 있습니다\n\
+             - 끝내지 못함(rp-silent) — 여기에 옮길 담당의 글이 없습니다\n- PR [o/r#7]"
+        ),
+        "{}",
+        notes[0].1
+    );
+    let table = t
+        .one(
+            "select m.id::text from message m join account a on a.id = m.author_id where a.handle = 'rp-table'",
+            &[],
+        )
+        .await;
+    assert!(
+        notes[0].1.contains(&format!("harkroom://message/{table}")),
+        "{}",
+        notes[0].1
+    );
+
+    t.fail(&d, "rp-d", "까닭", 30).await;
+    t.run("delete from report_post", &[]).await;
+    t.run(
+        "update message set deleted_at = now(), meta = '{}' where meta ? 'endNote'",
+        &[],
+    )
+    .await;
+    let notes = t.notes().await;
+    assert!(
+        notes[0].1.contains("- 외 1개\n- PR [o/r#7]"),
+        "{}",
+        notes[0].1
+    );
+}
+
+/// 사람이 멈춘 일로는 위임자를 깨우지 않고 바로 쓴다. 담당이 모두 멈춘 위임의 PR 은 주인이 없어 글도 서지 않는다. 담당의 글로 닫혔거나 다른
+/// 스레드에서 멈춘 것이면 깨운다.
+#[tokio::test]
+async fn stopped_work_does_not_wake_the_lead() {
+    let Some(t) = T::new("on", "off").await else {
+        return;
+    };
+    let mut number = 0;
+    for (what, sql, wakes, notes) in [
+        (
+            "담당을 멈췄다",
+            "update team_delegation_item i set outcome = 'canceled', closed_at = now() from team_delegation d \
+              where d.id = i.delegation_id and d.id = $1::uuid and $2 <> ''",
+            0,
+            0,
+        ),
+        (
+            "담당 둘 가운데 하나를 멈췄다",
+            "insert into team_delegation_item(delegation_id, delegate_account_id, outcome, closed_at) \
+              select $1::uuid, id, 'canceled', now() from account where handle = 'rp-human' and $2 <> ''",
+            0,
+            1,
+        ),
+        (
+            "멈췄다고 알린 글로 닫혔다",
+            "with m as (insert into message(channel_id, thread_root_id, author_id, body, kind, meta) \
+                select d.channel_id, d.thread_root_id, i.delegate_account_id, '멈춤', 'user', '{\"failure\":{\"code\":\"canceled\"}}' \
+                  from team_delegation d join team_delegation_item i on i.delegation_id = d.id where d.id = $1::uuid and $2 <> '' returning id) \
+              update team_delegation_item i set outcome = 'failed', closed_at = now(), closed_by_message_id = m.id from m where delegation_id = $1::uuid",
+            0,
+            1,
+        ),
+        (
+            "기한이 지났다",
+            "update team_delegation_item i set outcome = 'timeout', closed_at = now() where delegation_id = $1::uuid and $2 <> ''",
+            0,
+            1,
+        ),
+        (
+            "글 없이 닫혔다",
+            "update team_delegation_item i set outcome = 'closed', closed_reason = 'delegator_close', closed_at = now() where delegation_id = $1::uuid and $2 <> ''",
+            0,
+            0,
+        ),
+        (
+            "일이 빈 위임자의 턴을 작업 스레드에서 멈췄다",
+            "insert into audit_log(action, target, detail) select 'agent.turn.canceled', $2, \
+                jsonb_build_object('channelId', channel_id, 'threadRootId', thread_root_id) from team_delegation where id = $1::uuid",
+            0,
+            1,
+        ),
+        (
+            "일이 빈 위임자의 턴을 처음 요청한 스레드에서 멈췄다",
+            "insert into audit_log(action, target, detail) select 'agent.turn.canceled', $2, \
+                jsonb_build_object('channelId', origin_channel_id, 'threadRootId', origin_root_id) from team_delegation where id = $1::uuid",
+            0,
+            1,
+        ),
+        (
+            "다른 스레드에서 멈췄다",
+            "insert into audit_log(action, target, detail) select 'agent.turn.canceled', $2, \
+                jsonb_build_object('channelId', channel_id, 'threadRootId', gen_random_uuid()) from team_delegation where id = $1::uuid",
+            1,
+            0,
+        ),
+    ] {
+        number += 1;
+        let (_, d) = t.hand(&t.lead, &t.bot, None).await;
+        t.run(sql, &[&d, &t.lead]).await;
+        t.merged(&d, number, 11).await;
+        t.once().await;
+        let woken: i64 = sqlx::query_scalar("select count(*) from wake w join team_delegation d on d.message_id = w.message_id where d.id = $1::uuid")
+            .bind(&d).fetch_one(&t.pool).await.unwrap();
+        assert_eq!(woken, wakes, "{what}");
+        let posted: i64 =
+            sqlx::query_scalar("select count(*) from report_post where delegation_id = $1::uuid")
+                .bind(&d)
+                .fetch_one(&t.pool)
+                .await
+                .unwrap();
+        assert_eq!(posted, notes, "{what}");
+    }
+
+    // 담당이 자기 글로 닫은 일이면 깨운다.
+    t.run("delete from wake", &[]).await;
+    let (thread, d) = t.hand(&t.lead, &t.bot, None).await;
+    t.report(&thread, "끝", json!({ "checks": ["시험"] })).await;
+    t.merged(&d, 99, 11).await;
+    t.once().await;
+    assert_eq!(t.count(WAKES).await, 1);
 }
