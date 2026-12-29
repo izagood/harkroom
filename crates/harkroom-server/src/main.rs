@@ -2879,6 +2879,35 @@ async fn main() {
         }
         _ => None,
     };
+    // 설정을 바꿔도 되는 에이전트의 지정(324) — 표·권한이 없으면 줄을 붙이지 않고, 스위치 `HARKROOM_SETTING_CHANGE` 를 켜도 모든 변경이 거절된다.
+    let setting_delegate_write = match &state.write {
+        Some(w) => {
+            use harkroom_server::core::{auth_work_shadow, setting_delegate};
+            let needed = [
+                setting_delegate::PRIVILEGES,
+                auth_work_shadow::SHADOW_PRIVILEGES,
+            ]
+            .concat();
+            match write::missing_in(w, &needed, &[]).await {
+                Ok(m) if m.is_empty() => {
+                    setting_delegate::enable();
+                    Some(w.clone())
+                }
+                Ok(m) => {
+                    eprintln!("front: setting delegate not ready — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: setting delegate not ready — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    );
+                    None
+                }
+            }
+        }
+        None => None,
+    };
     // S5.4 — grant 거두기(`DELETE /accounts/{id}/grants/{capability}`). 쓰기 풀에 그 권한이 다 있을 때만 — 아니면 TS 에 남는다.
     let account_grant_revoke_write = match &state.write {
         Some(w) => {
@@ -6466,6 +6495,20 @@ async fn main() {
             core_routes.router = core_routes.router.merge(ai.router);
             core_routes.http.extend(ai.http);
             core_routes.sockets.extend(ai.sockets);
+        }
+        // 설정을 바꿔도 되는 에이전트의 지정 3줄(324).
+        if let Some(write) = setting_delegate_write {
+            let sd = harkroom_server::core::setting_delegate::routes(
+                harkroom_server::core::setting_delegate::DelegateState {
+                    write,
+                    trust: state.trust.clone(),
+                },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(sd.router);
+            core_routes.http.extend(sd.http);
+            core_routes.sockets.extend(sd.sockets);
         }
         // S5.4 — 역할 바꾸기 1줄. 권한이 있을 때만 — 아니면 TS 에 남는다.
         if let Some(write) = account_role_write {
