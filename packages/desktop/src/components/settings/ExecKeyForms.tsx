@@ -20,6 +20,7 @@ import { ApiError } from '../../lib/api';
 import { useT } from '../../i18n/useT';
 import type { Translate } from '../../i18n';
 import type { ExecKeyCustom } from '../../lib/api';
+import { ChevronGlyph } from './rows';
 import { ENV_ALLOWED, keyValueOk, modelOk, parseEnvLines, type EnvProblem } from '../../lib/execKeyEnv';
 
 /** 커스텀 줄을 열 수 있는 하네스 — 턴에 모델·추가 env 를 실제로 붙이는 하네스만. */
@@ -83,25 +84,29 @@ function envProblemText(p: EnvProblem, t: Translate): string {
   }
 }
 
+/** 오류 줄 앞의 표시 — 색만으로 안내와 가르지 않는다. */
+export const BadMark = () => <span aria-hidden="true">✗ </span>;
+
 /** 한 번에 보일 문제 줄 수 — 셸 설정을 통째로 붙이면 칸 아래가 끝없이 길어진다. */
 const ENV_PROBLEMS_SHOWN = 5;
 
 /** 추가 설정 칸 아래 — 받지 않는 줄마다 까닭, 없으면 안내. 받는 이름 전부는 접어 둔다. */
 export function EnvNote({ id, problems, hint, hintClass }: { id: string; problems: readonly EnvProblem[]; hint: string; hintClass: string }) {
   const t = useT();
+  const [open, setOpen] = useState(false);
   const rest = problems.length - ENV_PROBLEMS_SHOWN;
   return (
     <div className="mt-1 text-meta">
       <div id={id} data-testid={id}>
         {problems.length === 0 ? <p className={hintClass}>{hint}</p> : (
           <ul className="space-y-0.5 text-danger [overflow-wrap:anywhere]">
-            {problems.slice(0, ENV_PROBLEMS_SHOWN).map((p, i) => <li key={i}><span aria-hidden="true">✗ </span>{envProblemText(p, t)}</li>)}
+            {problems.slice(0, ENV_PROBLEMS_SHOWN).map((p, i) => <li key={i}><BadMark />{envProblemText(p, t)}</li>)}
             {rest > 0 && <li>{t('execKey.custom.envMore', { count: rest })}</li>}
           </ul>
         )}
       </div>
-      <details className="mt-1 text-fg-muted">
-        <summary className="cursor-pointer">{t('execKey.custom.envAllowed', { count: ENV_ALLOWED.length })}</summary>
+      <details className="mt-1 text-fg-muted" onToggle={(e) => setOpen(e.currentTarget.open)}>
+        <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden"><ChevronGlyph open={open} />{' '}{t('execKey.custom.envAllowed', { count: ENV_ALLOWED.length })}</summary>
         <ul className="mt-1 select-text font-mono [overflow-wrap:anywhere]">{ENV_ALLOWED.map((n) => <li key={n}>{n}</li>)}</ul>
       </details>
     </div>
@@ -137,7 +142,7 @@ export function keyFailReason(err: unknown, t: Translate): string {
 }
 
 // 칸은 라벨(`text-fg-muted`) 안에 있어 글자색을 물려받는다 — 넣은 값은 본문 색(`text-fg`), 안내(placeholder)만 흐리게.
-const field = 'w-full min-w-0 rounded-row border border-border-strong bg-field px-2.5 py-1.5 text-body text-fg placeholder:text-fg-subtle';
+const field = 'w-full min-w-0 rounded-row border border-border-strong bg-field px-2.5 py-1.5 text-body text-fg placeholder:text-fg-subtle aria-invalid:border-danger';
 const primary = 'rounded-row bg-fg px-3 py-1 text-meta font-medium text-surface hover:opacity-90 disabled:opacity-50';
 const secondary = 'rounded-row border border-border-strong px-3 py-1 text-meta';
 /** 고르기 단추(눌린 것·안 눌린 것) — 실행 단추(primary)와 모양을 가른다. 설정의 다른 고르기(MessageSettings)와 같은 꼴이다. */
@@ -171,8 +176,8 @@ function escCancels(busy: boolean, cancel: () => void) {
 }
 
 /** 키 칸 — 붙여 넣는 순간 가려진다. 브라우저·비밀번호 관리자가 채우거나 기억하지 않게 한다. */
-export function KeyInput({ id, value, onChange, disabled, describedBy }: {
-  id: string; value: string; onChange: (v: string) => void; disabled: boolean; describedBy: string;
+export function KeyInput({ id, value, onChange, disabled, describedBy, invalid = false }: {
+  invalid?: boolean; id: string; value: string; onChange: (v: string) => void; disabled: boolean; describedBy: string;
 }) {
   const t = useT();
   return (
@@ -189,6 +194,7 @@ export function KeyInput({ id, value, onChange, disabled, describedBy }: {
       spellCheck={false}
       data-1p-ignore
       data-lpignore="true"
+      aria-invalid={invalid}
       aria-describedby={describedBy}
       onChange={(e) => onChange(e.target.value)}
     />
@@ -240,6 +246,8 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
   const keyBad = !keyValueOk(value);
   const urlBad = custom && baseUrl.trim() !== '' && !customUrlOk(baseUrl);
   const ready = (custom ? customUrlOk(baseUrl) && !modelBad && !envBad : provider !== '') && value.trim() !== '' && !keyBad && !busy;
+  // 가려진 칸이라 앞에 적은 키가 남은 줄 모른다 — 보낼 곳이 바뀌면 비운다.
+  const pickCustom = (next: boolean) => { if (next !== custom) { setCustom(next); setValue(''); } };
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!ready) return;
@@ -276,10 +284,10 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
             <div>
               <div className="flex gap-2" role="group" aria-label={t('execKey.custom.mode')}>
                 <button type="button" data-testid="exec-key-mode-official" aria-pressed={!custom} disabled={busy}
-                  className={!custom ? choiceOn : choiceOff} onClick={() => setCustom(false)}>{t('execKey.custom.official')}</button>
+                  className={!custom ? choiceOn : choiceOff} onClick={() => pickCustom(false)}>{t('execKey.custom.official')}</button>
                 <button type="button" data-testid="exec-key-mode-custom" aria-pressed={custom} disabled={busy || !canCustomAddress}
                   aria-describedby={canCustomAddress ? undefined : 'exec-key-custom-locked'}
-                  className={custom ? choiceOn : choiceOff} onClick={() => setCustom(true)}>{t('execKey.custom.custom')}</button>
+                  className={custom ? choiceOn : choiceOff} onClick={() => pickCustom(true)}>{t('execKey.custom.custom')}</button>
               </div>
               {!canCustomAddress && (
                 <p id="exec-key-custom-locked" data-testid="exec-key-custom-locked" className="mt-1 text-meta text-fg-subtle">{t('execKey.custom.fail.forbidden')}</p>
@@ -294,7 +302,7 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
                   placeholder="https://gateway.example.com" autoComplete="off" spellCheck={false}
                   aria-invalid={urlBad} onChange={(e) => setBaseUrl(e.target.value)} />
                 <span className={`mt-1 block ${urlBad ? 'text-danger' : 'text-fg-subtle'}`}>
-                  {urlBad ? t('execKey.custom.baseUrlBad') : t('execKey.custom.baseUrlHint')}
+                  {urlBad && <BadMark />}{urlBad ? t('execKey.custom.baseUrlBad') : t('execKey.custom.baseUrlHint')}
                 </span>
               </div>
               <div className="text-meta text-fg-muted">
@@ -302,7 +310,7 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
                 <input id="exec-key-model" className={`mt-1 ${field}`} value={model} disabled={busy}
                   placeholder="vendor/model-name" autoComplete="off" spellCheck={false}
                   aria-invalid={modelBad} aria-describedby="exec-key-model-note" onChange={(e) => setModel(e.target.value)} />
-                <span id="exec-key-model-note" className={`mt-1 block ${modelBad ? 'text-danger' : 'text-fg-subtle'}`}>{t(modelBad ? 'execKey.custom.modelBad' : 'execKey.custom.modelHint')}</span>
+                <span id="exec-key-model-note" className={`mt-1 block ${modelBad ? 'text-danger' : 'text-fg-subtle'}`}>{modelBad && <BadMark />}{t(modelBad ? 'execKey.custom.modelBad' : 'execKey.custom.modelHint')}</span>
               </div>
               <div className="text-meta text-fg-muted">
                 <label htmlFor="exec-key-env">{t('execKey.custom.env')}</label>
@@ -350,9 +358,9 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
           )}
           <div className="text-meta text-fg-muted">
             <label htmlFor="exec-key-value">{t('execKey.key')}</label>
-            <KeyInput id="exec-key-value" value={value} onChange={setValue} disabled={busy} describedBy="exec-key-masked" />
+            <KeyInput id="exec-key-value" value={value} onChange={setValue} disabled={busy} invalid={keyBad} describedBy="exec-key-masked" />
             <span id="exec-key-masked" data-testid="exec-key-masked" className={`mt-1 block ${keyBad ? 'text-danger' : 'text-fg-subtle'}`}>
-              {keyBad ? t('execKey.keyBad') : tail ? t('execKey.masked', { tail }) : t('execKey.maskedHint')}
+              {keyBad && <BadMark />}{keyBad ? t('execKey.keyBad') : tail ? t('execKey.masked', { tail }) : t('execKey.maskedHint')}
             </span>
           </div>
           <p data-testid="exec-key-preview" className="rounded-row bg-surface-sunken px-3 py-2 text-meta text-fg-muted [overflow-wrap:anywhere]">

@@ -350,6 +350,18 @@ describe('커스텀 키(직접 주소·모델·추가 env)', () => {
     expect((screen.getByLabelText('키') as HTMLInputElement).value).toBe(KEY);
   });
 
+  it('공식과 커스텀을 바꾸면 적어 둔 키를 비우고, 틀린 칸마다 ✗ 로 말한다', async () => {
+    setup();
+    fireEvent.click(await screen.findByTestId('exec-key-add-open'));
+    fireEvent.change(screen.getByLabelText('키'), { target: { value: KEY } });
+    fireEvent.click(screen.getByTestId('exec-key-mode-custom'));
+    expect((screen.getByLabelText('키') as HTMLInputElement).value).toBe('');
+    fireEvent.change(screen.getByLabelText('주소'), { target: { value: 'http://gateway.example.com' } });
+    fireEvent.change(screen.getByLabelText('모델 (선택)'), { target: { value: 'two words' } });
+    fireEvent.change(screen.getByLabelText('키'), { target: { value: 'two words' } });
+    for (const re of [/https:\/\/ 주소를 넣는다/, /모델은 빈칸 없는/, /키 안에 빈칸/]) expect(screen.getByText(re).textContent).toContain('✗');
+  });
+
   it('커스텀 거절(403)은 관리자 제한으로 말한다', async () => {
     setup({ enterAgentExecKey: vi.fn(async () => { throw new ApiError(403, 'forbidden', 'forbidden'); }) });
     fireEvent.click(await screen.findByTestId('exec-key-add-open'));

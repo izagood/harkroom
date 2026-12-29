@@ -3224,7 +3224,7 @@ export const en = {
   'execKey.custom.envValue': "Line {n}: the value of {name} is too long or has a tab in it. Use one line of up to 256 bytes.",
   'execKey.custom.envTooMany': "Too many extra settings. Use 16 or fewer.",
   'execKey.custom.envMore': { one: "{count} more line isn't accepted", other: "{count} more lines aren't accepted" },
-  'execKey.custom.envAllowed': { one: "{count} accepted name", other: "{count} accepted names" },
+  'execKey.custom.envAllowed': { one: "Show {count} accepted name", other: "Show {count} accepted names" },
   'execKey.custom.fail.baseUrl': "the server didn't accept the address — check the Address field",
   'execKey.custom.fail.model': "the server didn't accept the model — check the Model field",
   'execKey.custom.fail.env': "the server didn't accept a name or value in Extra settings — clear that field or keep only accepted names",

@@ -18,7 +18,7 @@ import { useKeyDevice } from '../../lib/useKeyDevice';
 import { useActiveStore } from '../../state/communities';
 import { getController } from '../../state/controller';
 import { useNames } from './accountNames';
-import { CUSTOM_KEY_HARNESSES, customUrlOk, EnvNote, EXEC_KEY_PROVIDERS, KeyInput, keyFailReason, providerLabel, providersFor } from './ExecKeyForms';
+import { BadMark, CUSTOM_KEY_HARNESSES, customUrlOk, EnvNote, EXEC_KEY_PROVIDERS, KeyInput, keyFailReason, providerLabel, providersFor } from './ExecKeyForms';
 import { Button } from './primitives';
 import { ChoiceSeg, ConfirmBand, Mark, RowActions, RowNote, SettingRow, Tag } from './rows';
 
@@ -152,7 +152,7 @@ function AgentChecks({ impact, picked, onToggle, onRetry, disabled, label, curre
   );
 }
 
-const field = 'mt-1 w-full min-h-9 min-w-0 rounded-row border border-border-strong bg-field px-2.5 py-1.5 text-body text-fg placeholder:text-fg-subtle';
+const field = 'mt-1 w-full min-h-9 min-w-0 rounded-row border border-border-strong bg-field px-2.5 py-1.5 text-body text-fg placeholder:text-fg-subtle aria-invalid:border-danger';
 
 function FormRow({ label, htmlFor, children }: { label: string; htmlFor?: string; children: ReactNode }) {
   return (
@@ -264,12 +264,12 @@ export function AddKeyPanel({ central, onClose, onUnsure, onAdded }: { central: 
           <FormRow label={t('execKey.custom.baseUrl')} htmlFor="ai-key-url">
             <input id="ai-key-url" type="url" className={field} value={baseUrl} disabled={busy} placeholder="https://" autoComplete="off" spellCheck={false}
               aria-invalid={urlBad} aria-describedby="ai-key-url-note" onChange={(e) => setBaseUrl(e.target.value)} />
-            <p id="ai-key-url-note" className={`mt-1 text-meta ${urlBad ? 'text-danger' : 'text-fg-muted'}`}>{t(urlBad ? 'execKey.custom.baseUrlBad' : 'aiKeys.customUrlNote')}</p>
+            <p id="ai-key-url-note" className={`mt-1 text-meta ${urlBad ? 'text-danger' : 'text-fg-muted'}`}>{urlBad && <BadMark />}{t(urlBad ? 'execKey.custom.baseUrlBad' : 'aiKeys.customUrlNote')}</p>
           </FormRow>
           <FormRow label={t('execKey.custom.model')} htmlFor="ai-key-model">
             <input id="ai-key-model" className={field} value={model} disabled={busy} autoComplete="off" spellCheck={false}
               aria-invalid={modelBad} aria-describedby="ai-key-model-note" onChange={(e) => setModel(e.target.value)} />
-            <p id="ai-key-model-note" className={`mt-1 text-meta ${modelBad ? 'text-danger' : 'text-fg-muted'}`}>{t(modelBad ? 'execKey.custom.modelBad' : 'execKey.custom.modelHint')}</p>
+            <p id="ai-key-model-note" className={`mt-1 text-meta ${modelBad ? 'text-danger' : 'text-fg-muted'}`}>{modelBad && <BadMark />}{t(modelBad ? 'execKey.custom.modelBad' : 'execKey.custom.modelHint')}</p>
           </FormRow>
           <FormRow label={t('execKey.custom.env')} htmlFor="ai-key-env">
             <textarea id="ai-key-env" rows={3} className={`font-mono ${field}`} value={envText} disabled={busy} placeholder={t('aiKeys.envPlaceholder')} spellCheck={false}
@@ -279,8 +279,8 @@ export function AddKeyPanel({ central, onClose, onUnsure, onAdded }: { central: 
         </>
       )}
       <FormRow label={t('execKey.key')} htmlFor="ai-key-value">
-        <KeyInput id="ai-key-value" value={value} onChange={setValue} disabled={busy} describedBy="ai-key-value-note" />
-        <p id="ai-key-value-note" className={`mt-1 text-meta ${keyBad ? 'text-danger' : 'text-fg-muted'}`}>{t(keyBad ? 'execKey.keyBad' : 'aiKeys.valueNote')}</p>
+        <KeyInput id="ai-key-value" value={value} onChange={setValue} disabled={busy} invalid={keyBad} describedBy="ai-key-value-note" />
+        <p id="ai-key-value-note" className={`mt-1 text-meta ${keyBad ? 'text-danger' : 'text-fg-muted'}`}>{keyBad && <BadMark />}{t(keyBad ? 'execKey.keyBad' : 'aiKeys.valueNote')}</p>
       </FormRow>
       {central ? (
         <FormRow label={t('aiKeys.agents')}>

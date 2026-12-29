@@ -164,11 +164,13 @@ describe('키 넣기', () => {
   it('모델이나 키에 빈칸이 있으면 보내기 전에 그 칸에서 말한다', async () => {
     await openCustom();
     fireEvent.change(screen.getByLabelText('모델 (선택)'), { target: { value: 'two words' } });
-    expect(screen.getByText(/모델은 빈칸 없는/)).toBeTruthy();
+    expect(screen.getByText(/모델은 빈칸 없는/).textContent).toContain('✗');
     expect((screen.getByTestId('ai-key-submit') as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(screen.getByLabelText('모델 (선택)'), { target: { value: '' } });
     fireEvent.change(screen.getByLabelText('키'), { target: { value: 'two words' } });
-    expect(screen.getByText(/키 안에 빈칸/)).toBeTruthy();
+    expect(screen.getByText(/키 안에 빈칸/).textContent).toContain('✗');
+    fireEvent.change(screen.getByLabelText('주소'), { target: { value: 'http://gw.example.com' } });
+    expect(screen.getByText(/https:\/\/ 주소를 넣는다/).textContent).toContain('✗');
     expect((screen.getByTestId('ai-key-submit') as HTMLButtonElement).disabled).toBe(true);
   });
 
