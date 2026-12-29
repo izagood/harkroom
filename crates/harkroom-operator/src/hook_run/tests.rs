@@ -733,16 +733,22 @@ fn the_look_hook_never_decides() {
         tmp: tmpdir("look"),
     };
     let input =
-        json!({ "tool_name": "Bash", "cwd": "/w", "tool_input": { "command": "rm -rf x" } })
+        json!({ "tool_name": "Monitor", "cwd": "/w", "tool_input": { "command": "rm -rf x" } })
             .to_string();
+    let bash = input.replace("Monitor", "Bash");
     let allow = ToolReply {
         ok: true,
         text: r#"{"allow":true,"grantId":"g"}"#.into(),
     };
     // 오퍼레이터가 무엇이라 답하든(닿지 못해도) 아무 말 없이 0 으로 끝난다.
-    for reply in [None, Some(allow)] {
+    for (input, reply) in [
+        (&input, None),
+        (&bash, None),
+        (&input, Some(allow.clone())),
+        (&bash, Some(allow)),
+    ] {
         let asked = RefCell::new(vec![]);
-        assert_eq!(run(&["look"], &input, &env, reply, &asked), quiet());
+        assert_eq!(run(&["look"], input, &env, reply, &asked), quiet());
         assert_eq!(
             asked.into_inner(),
             [(
@@ -805,7 +811,15 @@ fn the_guarding_look_hook_blocks_whatever_goes_wrong() {
         blocked(go(&input, r), LOOK_GUARD_FAILED_REASON);
     }
     let no_command = json!({ "tool_name": "Bash", "tool_input": {} }).to_string();
-    for input in ["", "{", "[]", &no_command] {
+    // 판정할 줄 모르는 도구는 오퍼레이터가 무엇이라 답하든 막는다.
+    let other = input.replace("Bash", "PowerShell");
+    let monitor = input.replace("Bash", "Monitor");
+    assert_eq!(go(&monitor, reply(true, r#"{"pass":"none"}"#)), quiet());
+    blocked(
+        go(&monitor, reply(true, r#"{"pass":"ask"}"#)),
+        LOOK_GUARD_ASK_REASON,
+    );
+    for input in ["", "{", "[]", &no_command, &other] {
         let fine = reply(true, r#"{"pass":"none"}"#);
         blocked(go(input, fine), LOOK_GUARD_FAILED_REASON);
     }

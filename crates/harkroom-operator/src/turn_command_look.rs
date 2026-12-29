@@ -28,10 +28,12 @@ pub const COMMAND_LOOK_TOOL: &str = "command.look";
 /// 이 앱이 읽는 표의 판. 서버에 그 판이 없으면 아무것도 적지 않는다.
 pub const TABLE_PATH: &str = "/agent/undo-table?version=1";
 pub const LOOKS_PATH: &str = "/agent/command-looks";
+/// 기록이 꺼진 서버가 404 의 `error.code` 에 적는 낱말. 이 낱말이 없는 404 는 받지 못한 것으로 본다.
+const OFF_CODE: &str = "command_look_off";
 
 /// 받은 표를 이만큼 쓰고 다시 받는다(그동안은 옛 표를 쓴다).
 const TABLE_TTL: Duration = Duration::from_secs(600);
-/// 받지 못했으면 이만큼 뒤에 다시 받는다.
+/// 받지 못했으면 이만큼 뒤에 다시 받는다. 「꺼졌다」는 답도 이만큼만 믿는다.
 const TABLE_RETRY: Duration = Duration::from_secs(60);
 /// 명령 하나에서 폴더를 훑는 상한(폴더가 여럿이어도 합쳐서) — 넘으면 이 턴이 만든 것으로 치지 않는다.
 const WALK_MAX: usize = 20_000;
@@ -50,8 +52,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 enum Got {
     /// 서버가 표를 주었다. 읽지 못한 표는 `None` 이고, 판정은 모두 묻는 쪽이 된다.
     Table(Option<Arc<Table>>),
-    /// 옛 서버이거나 기록이 꺼졌다.
+    /// 서버가 기록이 꺼졌다고 답했다.
     Off,
+}
+
+/// 서버가 꺼졌다고 **이름을 대어** 답했나.
+fn says_off(text: &str) -> bool {
+    serde_json::from_str::<Value>(text).is_ok_and(|v| v["error"]["code"] == OFF_CODE)
 }
 
 struct Slot {
@@ -84,7 +91,10 @@ impl Looks {
         });
         let fetch = !slot.fetching && slot.next <= Instant::now();
         slot.fetching |= fetch;
-        (slot.got.clone(), fetch)
+        // 꺼졌다는 답은 때가 지나면 믿지 않는다. 표는 새것을 받을 때까지 쓴다.
+        let old = slot.next <= Instant::now();
+        let got = slot.got.clone();
+        (got.filter(|g| !(old && matches!(g, Got::Off))), fetch)
     }
 
     fn store(&self, server: &str, answer: Result<(u16, String), String>) {
@@ -95,14 +105,15 @@ impl Looks {
                     .ok();
                 (Some(Got::Table(table.map(Arc::new))), TABLE_TTL)
             }
-            Ok((404, _)) => (Some(Got::Off), TABLE_TTL),
+            Ok((404, text)) if says_off(&text) => (Some(Got::Off), TABLE_RETRY),
             _ => (None, TABLE_RETRY),
         };
         let mut t = lock(&self.tables);
         if let Some(slot) = t.get_mut(server) {
             slot.fetching = false;
             slot.next = Instant::now() + wait;
-            if got.is_some() {
+            // 받지 못했으면 있던 표는 두고, 꺼졌다는 답은 버린다.
+            if got.is_some() || matches!(slot.got, Some(Got::Off)) {
                 slot.got = got;
             }
         }
@@ -402,7 +413,7 @@ pub enum Pass {
     None,
     /// 묻는다.
     Ask,
-    /// 서버가 표를 주지 않는다(꺼졌거나 옛 서버).
+    /// 서버가 기록이 꺼졌다고 방금(1분 안에) 답했다.
     Off,
 }
 
@@ -519,8 +530,8 @@ fn run(
         return (false, None);
     };
     let (mut got, fetch) = looks.table(turn.server);
-    if fetch && guard && got.is_none() {
-        // 막는 hook 은 표 없이 지나가지 못한다 — 처음 한 번은 여기서 받는다.
+    if guard && got.is_none() {
+        // 막는 hook 은 답 없이 지나가지 못한다 — 다른 명령이 받는 중이어도 기다리지 않고 여기서 받는다.
         looks.store(turn.server, send("GET", TABLE_PATH, None));
         got = looks.table(turn.server).0;
     } else if fetch {
@@ -558,6 +569,7 @@ mod tests {
     const AGENT: &str = "a1";
     const TABLE: &str = include_str!("../../harkroom-server/src/core/hard_to_undo.json");
     const SECRET: &str = "s3cr3t-value";
+    const OFF: &str = r#"{"error":{"code":"command_look_off","message":"off"}}"#;
 
     fn table() -> Table {
         Table::parse(TABLE).unwrap()
@@ -860,11 +872,15 @@ mod tests {
         assert_eq!(guarded(&looks, " ", hook, &send), Value::Null);
         let bridge = RunnerLinkKind::Bridge;
         assert_eq!(guarded(&looks, "ls", bridge, &send), Value::Null);
-        // 표를 못 받았으면 답이 없고, 읽지 못한 표면 묻는다. 꺼진 서버는 꺼졌다고 한다.
+        // 표를 못 받았으면 답이 없고, 읽지 못한 표면 묻는다. 꺼졌다는 답은 이름이 있을 때만 듣는다.
         for (status, table, want) in [
             (500, "", Value::Null),
             (200, "{}", json!("ask")),
-            (404, "", json!("off")),
+            (404, OFF, json!("off")),
+            (404, "", Value::Null),
+            (404, r#"{"error":{"code":"not_found"}}"#, Value::Null),
+            (404, "<html>command_look_off</html>", Value::Null),
+            (503, OFF, Value::Null),
         ] {
             let (send, _rx) = server(status, table);
             assert_eq!(
@@ -872,6 +888,55 @@ mod tests {
                 want,
                 "{status}"
             );
+        }
+    }
+
+    /// 다음 명령이 다시 묻게 한다.
+    fn expire(looks: &Arc<Looks>) {
+        for s in lock(&looks.tables).values_mut() {
+            s.next = Instant::now();
+        }
+    }
+
+    #[test]
+    fn a_failed_answer_never_replaces_the_table() {
+        let looks: Arc<Looks> = Arc::default();
+        looks.table("https://s");
+        looks.store("https://s", Ok((200, TABLE.into())));
+        for (status, text) in [
+            (404, ""),
+            (404, r#"{"error":{"code":"not_found"}}"#),
+            (503, OFF),
+        ] {
+            looks.store("https://s", Ok((status, text.into())));
+            let (send, _rx) = server(status, "");
+            let answer = guarded(&looks, "rm -rf /srv/x", RunnerLinkKind::Hook, &send);
+            assert_eq!(answer, "ask", "{status} {text}");
+        }
+        looks.store("https://s", Ok((404, OFF.into())));
+        assert!(matches!(looks.table("https://s").0, Some(Got::Off)));
+        let slots = lock(&looks.tables);
+        let left = slots["https://s"].next - Instant::now();
+        assert!(left <= Duration::from_secs(60), "{left:?}");
+    }
+
+    #[test]
+    fn an_old_off_is_asked_again_and_dropped_when_unanswered() {
+        let hook = RunnerLinkKind::Hook;
+        let looks: Arc<Looks> = Arc::default();
+        let (off, _rx) = server(404, OFF);
+        assert_eq!(guarded(&looks, "ls", hook, &off), "off");
+        // 때가 지난 답으로 지나가지 않는다 — 다른 명령이 받는 중이어도 스스로 묻는다.
+        expire(&looks);
+        assert!(looks.table("https://s").1, "이 부름이 받는 중으로 바꾼다");
+        let (on, _rx) = server(200, TABLE);
+        assert_eq!(guarded(&looks, "rm -rf /srv/x", hook, &on), "ask");
+        // 다시 물었는데 답이 없으면 꺼졌다고 하지 않는다.
+        looks.store("https://s", Ok((404, OFF.into())));
+        expire(&looks);
+        let (down, _rx) = server(503, "");
+        for _ in 0..2 {
+            assert_eq!(guarded(&looks, "ls", hook, &down), Value::Null);
         }
     }
 
@@ -919,9 +984,9 @@ mod tests {
     }
 
     #[test]
-    fn only_the_hook_link_is_looked_at_and_an_old_server_gets_nothing() {
+    fn only_the_hook_link_is_looked_at_and_a_server_that_is_off_gets_nothing() {
         let looks: Arc<Looks> = Arc::default();
-        let (send, rx) = server(404, "");
+        let (send, rx) = server(404, OFF);
         assert!(!call(&looks, "ls", RunnerLinkKind::Bridge, &send));
         assert!(rx.try_recv().is_err());
         assert!(!call(&looks, "ls", RunnerLinkKind::Hook, &send));
