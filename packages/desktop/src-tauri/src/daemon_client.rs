@@ -2738,6 +2738,11 @@ impl DaemonConnection {
         self.request(method, json!({ "name": name }))
     }
 
+    // 등록 중인 키로 그 주소의 모델 이름 목록을 받는다. 키는 이 payload 로만 간다 — 오류 글은 오퍼레이터의 고정 글자다.
+    pub fn operator_key_models_fetch(&self, base_url: &str, key: &str) -> Result<Value, String> {
+        self.request("operatorKeyModelsFetch", json!({ "baseUrl": base_url, "key": key }))
+    }
+
     pub fn claude_account_move(&self, account: &str, to_pool: &str) -> Result<Value, String> {
         self.request(
             "claudeAccountMove",
