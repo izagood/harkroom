@@ -385,7 +385,11 @@ pub fn mount_combo(
             .pointer("/error/code")
             .and_then(Value::as_str)
             .map(str::to_string)
-            .unwrap_or_else(|| format!("http_{status}")));
+            .unwrap_or_else(|| match status {
+                // 서버 앞단이 코드 없이 막은 것 — 러너가 기다렸다 다시 띄울 수 있게 아는 코드로 준다.
+                429 => "rate_limited".to_owned(),
+                _ => format!("http_{status}"),
+            }));
     }
     match parsed.get("kind").and_then(Value::as_str) {
         Some("none") => Ok(ComboMount::None),
@@ -1354,6 +1358,7 @@ mod tests {
             assert_eq!(run(status, body), Err(code.to_string()));
         }
         assert_eq!(run(500, "oops".into()), Err("http_500".into()));
+        assert_eq!(run(429, "slow".into()), Err("rate_limited".into()));
         assert_eq!(run(0, String::new()), Err("unavailable".into()));
         let down = |_: &str, _: String| Err("down".to_string());
         assert_eq!(

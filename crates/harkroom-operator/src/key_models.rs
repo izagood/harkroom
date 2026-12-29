@@ -2,6 +2,7 @@
 //!
 //! - 서버가 턴의 자격 답에 `modelsAsk` 를 실었을 때만 부른다([`Ask::read`]). 키마다 하루 한 번은 서버가 지킨다. 턴은 기다리지 않는다.
 //! - 부르는 곳은 「저장된 주소 + `/v1/models`」 하나다. `https` 만, 리다이렉트는 따라가지 않고, 다음 쪽도 따라가지 않는다. 전체 10초·1 MiB.
+//! - 부르는 때는 둘이다: 서버가 턴에 청할 때([`Ask`])와, 사람이 앱에서 키를 등록하며 누를 때([`Register`]). 앞의 결과는 서버로, 뒤의 결과는 앱으로만 간다.
 //! - 키는 턴이 쓰는 것과 같은 인증 머리 하나에만 싣는다. 줄의 추가 env 는 읽지 않는다. 키는 메모리에만 있다.
 //! - 밖으로 나가는 것은 이름 목록이나 정해진 코드뿐이다. 주소·키·응답 본문은 로그·오류에 없다. 키가 든 이름은 버린다.
 use base64::Engine;
@@ -54,11 +55,51 @@ impl Ask {
     }
 
     fn report(&self, got: Result<Vec<String>, &'static str>) -> serde_json::Map<String, Value> {
-        let (k, v) = match got {
-            Ok(models) => ("models", json!(models)),
-            Err(code) => ("failed", json!(code)),
-        };
+        let (k, v) = outcome(got);
         serde_json::Map::from_iter([("askId".to_string(), json!(self.id)), (k.to_string(), v)])
+    }
+}
+
+/// 밖으로 나가는 칸 하나 — 이름 목록이거나 정해진 코드다.
+fn outcome(got: Result<Vec<String>, &'static str>) -> (&'static str, Value) {
+    match got {
+        Ok(models) => ("models", json!(models)),
+        Err(code) => ("failed", json!(code)),
+    }
+}
+
+/// 앱 소켓의 요청 이름. 앱 role 접속만 닿는다 — 러너·브릿지·CLI 에는 이 일을 하는 길이 없다.
+pub const REGISTER_REQUEST: &str = "operatorKeyModelsFetch";
+/// 앱이 보낼 수 있는 키의 길이(바이트).
+const REGISTER_KEY_MAX: usize = 8 * 1024;
+
+/// 등록 중인 키로 한 번 — 사람이 앱에서 눌렀을 때만 온다. 키는 저장하지 않는다. `Debug` 를 두지 않는다 — 키가 들어 있다.
+pub struct Register {
+    base_url: String,
+    key: String,
+}
+
+impl Register {
+    /// `{baseUrl, key}`. 주소는 앱을 믿지 않고 여기서 다시 본다. 까닭은 고정 글자다 — 받은 값을 되풀이하지 않는다.
+    pub fn read(payload: Option<&Value>) -> Result<Self, &'static str> {
+        let text = |k: &str| payload.and_then(|p| p.get(k)).and_then(Value::as_str);
+        let base_url = text("baseUrl")
+            .and_then(crate::turn_secrets::combo_base_url_ok)
+            .ok_or("baseUrl 이 https 주소가 아니다")?;
+        let key = text("key").map(str::trim).unwrap_or_default();
+        if key.is_empty() || key.len() > REGISTER_KEY_MAX {
+            return Err("key 가 없거나 너무 길다");
+        }
+        Ok(Self {
+            base_url,
+            key: key.to_string(),
+        })
+    }
+
+    /// 부르고, 앱에 줄 답(`{models}` 또는 `{failed}`)을 짓는다.
+    pub fn run(self) -> Value {
+        let (k, v) = outcome(fetch(&self.base_url, &self.key));
+        json!({ k: v })
     }
 }
 
@@ -246,6 +287,31 @@ mod tests {
         let (base, _) = serve(reply("200 OK", "", "{}"), Duration::from_secs(3));
         let a = agent(false, Duration::from_millis(200));
         assert_eq!(fetch_with(&a, &base, KEY), Err(TIMEOUT));
+    }
+
+    #[test]
+    fn a_register_ask_rechecks_the_address_and_never_echoes_input() {
+        let ok = json!({"baseUrl": "https://gw.example.com/a/", "key": format!(" {KEY}\n")});
+        let r = Register::read(Some(&ok)).ok().unwrap();
+        assert_eq!(
+            (r.base_url.as_str(), r.key.as_str()),
+            ("https://gw.example.com/a", KEY)
+        );
+        for (k, bad) in [
+            ("baseUrl", json!("http://gw.example.com")),
+            ("baseUrl", json!("https://u:pw@gw.example.com")),
+            ("baseUrl", json!("https://gw.example.com/?q=1")),
+            ("baseUrl", Value::Null),
+            ("key", json!("  ")),
+            ("key", json!(7)),
+            ("key", json!("k".repeat(REGISTER_KEY_MAX + 1))),
+        ] {
+            let mut v = ok.clone();
+            v[k] = bad;
+            let e = Register::read(Some(&v)).err().expect(k);
+            assert!(!e.contains(KEY) && !e.contains("example.com"), "{e}");
+        }
+        assert!(Register::read(None).is_err());
     }
 
     #[test]

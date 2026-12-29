@@ -81,7 +81,7 @@ const HARNESS_CREDENTIAL_PATTERNS: [&str; 7] = [
 ];
 
 /// 정본 `isCredentialFailure` 의 하네스 갈래 — 하네스 기록의 API 오류만 본다. 하네스가 적은 코드가 먼저이고, 코드가 없는
-/// 기록은 글로 가른다. 계정과 상관없는 403([`relay_key_cap`])은 부르는 쪽이 먼저 뺀다.
+/// 기록은 글로 가른다.
 pub fn harness_credential(marks: &FailureMarks) -> bool {
     if let Some(e) = &marks.harness_turn_error {
         return e.kind == HarnessErrorKind::Credential;
@@ -103,19 +103,6 @@ pub fn credential_from_text(s: &str) -> bool {
     HARNESS_CREDENTIAL_PATTERNS
         .iter()
         .any(|p| squashed.contains(p))
-}
-
-/// 오퍼레이터의 모델 중계가 그 키의 하루 상한으로 요청을 거절할 때의 코드(오퍼레이터 `model_relay::KEY_CAP_CODE`).
-pub const RELAY_KEY_CAP: &str = "relay_key_cap";
-
-/// 도는 중에 하루 상한에 닿았는가 — 하네스가 남긴 API 오류에 중계의 거절 코드가 있다. 설정도 로그인도 고칠 것이 없다.
-pub fn relay_key_cap(marks: &FailureMarks) -> bool {
-    let said = |s: &str| s.contains(RELAY_KEY_CAP);
-    marks.harness_api_error.as_deref().is_some_and(said)
-        || marks
-            .harness_turn_error
-            .as_ref()
-            .is_some_and(|e| said(&e.message))
 }
 
 /// 정본 `isSessionIdConflict` — `Session ID … is already in use`(꼬리 앞이 잘려도 맞게 뒤 문구만).
@@ -140,6 +127,10 @@ pub fn thread_model_rejected(marks: &FailureMarks) -> bool {
     let Some(api) = marks.harness_api_error.as_deref() else {
         return false;
     };
+    // 게이트웨이의 요청 한도 글은 모델 이름을 같이 싣는다 — 모델을 바꿀 일이 아니라 기다리면 풀린다.
+    if rate_limited_text(api) || MODEL_TRANSIENT.is_match(api) {
+        return false;
+    }
     let l = api.to_lowercase();
     l.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .any(|w| w == "model")
@@ -163,9 +154,34 @@ static MODEL_TRANSIENT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock:
     .expect("transient pattern")
 });
 
+/// 모델 회사가 요청이 몰려 받지 않았다(429). `Request rejected (429)` 는 claude 가 안에서 재시도를 다 쓰고 남기는 줄이다(실측).
+/// 구독 사용량 한도(`hit your … limit`)는 [`quota_exhausted`] 가 먼저 가져간다.
+static RATE_LIMITED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)rate[ _-]?limit|too many requests|\brequest rejected \(429\)|^\s*429\b|\b(?:api error|status|http)\b\D{0,10}429\b",
+    )
+    .expect("rate limited pattern")
+});
+
+fn rate_limited_text(s: &str) -> bool {
+    RATE_LIMITED.is_match(s)
+}
+
+/// 429 로 끝난 턴인가 — 하네스 기록의 오류만 본다. 러너가 기다렸다 같은 모델로 다시 띄운다.
+pub fn rate_limited(marks: &FailureMarks) -> bool {
+    if let Some(e) = &marks.harness_turn_error {
+        return e.kind == HarnessErrorKind::Other
+            && (e.info == "rate_limit_exceeded" || rate_limited_text(&e.message));
+    }
+    marks
+        .harness_api_error
+        .as_deref()
+        .is_some_and(rate_limited_text)
+}
+
 /// 그 글이 모델 거절을 말하는가.
 fn model_rejected_text(s: &str) -> bool {
-    MODEL_REJECTED.is_match(s) && !MODEL_TRANSIENT.is_match(s)
+    MODEL_REJECTED.is_match(s) && !MODEL_TRANSIENT.is_match(s) && !rate_limited_text(s)
 }
 
 /// 모델을 하네스가 받지 않았는가(누가 정한 모델인지는 [`thread_model_rejected`] 가 가른다) — 하네스 기록의 오류만 본다(화면 꼬리에는 사람 글이 섞인다).
@@ -224,10 +240,6 @@ impl std::fmt::Debug for AttemptError {
 impl AccountFailureClass for AttemptError {
     /// 정본 `accountFailureOf` — 한도 → 프롬프트 미전달(관문·시한) → 하네스 자격증명.
     fn account_failure(&self) -> Option<FailureOf> {
-        // 하네스가 403 을 로그인 실패로 적어도 계정 문제가 아니다.
-        if relay_key_cap(&self.marks) {
-            return None;
-        }
         let owns = axis_owns(&self.marks);
         if owns && let Some(resets_at) = quota_exhausted(&self.marks) {
             return Some(FailureOf {
@@ -256,8 +268,7 @@ impl TurnError for AttemptError {
         if self.not_delivered == Some(NotDelivered::Waiting) {
             return AttemptEnd::Waiting;
         }
-        if axis_owns(&self.marks) && harness_credential(&self.marks) && !relay_key_cap(&self.marks)
-        {
+        if axis_owns(&self.marks) && harness_credential(&self.marks) {
             return AttemptEnd::Credential;
         }
         AttemptEnd::OtherErr
@@ -277,12 +288,6 @@ impl TurnError for AttemptError {
         // 하네스를 띄우지도 않았으니 다른 판정 재료가 없다.
         if let Some(harness) = self.harness_off {
             return TurnEnd::HarnessOff { harness };
-        }
-        if relay_key_cap(&self.marks) {
-            return TurnEnd::ProviderLane {
-                code: crate::fail_text::KEY_CAP_CODE.to_owned(),
-                recallable: false,
-            };
         }
         if let Some(resets_at) = quota_exhausted(&self.marks) {
             return TurnEnd::Quota {
@@ -331,6 +336,7 @@ impl TurnError for AttemptError {
             };
         }
         TurnEnd::Other {
+            rate_limited: rate_limited(&self.marks),
             err_text: self.message,
         }
     }

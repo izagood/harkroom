@@ -27,7 +27,7 @@ pub const CALL_TOO_OLD_CODE: &str = "call_too_old";
 /// 정본 `RETRY_REASON_MAX_CHARS`(모델 거절 사유 자르기).
 const RETRY_REASON_MAX_CHARS: usize = 160;
 
-/// API 키 하루 상한으로 서버가 그 턴의 키를 내주지 않았거나(`key_budget`) 도는 중에 모델 중계가 거절했다 — 설정 문제가 아니라 기다리면 풀린다.
+/// **옛 서버만 낸다** — 키 하루 상한은 없앴다. 새 앱이 아직 안 올린 서버에 붙었을 때 「주소·키를 확인하라」고 잘못 안내하지 않게 문구만 남긴다.
 pub const KEY_CAP_CODE: &str = "key_cap";
 /// 이 기기에 lane 턴 격리 도구(linux bubblewrap)가 없어 띄우지 않았다(B1) — 키 설정이 아니라 기기에 설치할 것.
 pub use crate::lane_sandbox::SANDBOX_MISSING_CODE;
@@ -39,6 +39,15 @@ pub const DEVICE_KEY_OWNER_ONLY_CODE: &str = "device_key_owner_only";
 pub const KEY_OWNER_ONLY_CODE: &str = "key_owner_only";
 /// 작업 폴더(또는 그 위)에 다음 턴의 지시를 바꾸는 이름이 있어 띄우지 않았다 — 키 설정이 아니라 폴더를 봐야 한다. 경로는 싣지 않는다.
 pub const WORKSPACE_PROTECTED_CODE: &str = "workspace_protected";
+
+/// 키를 꺼내는 요청이 잠깐 몰려 거절됐다 — 키·주소 문제가 아니고 기다리면 풀린다. 러너가 부름을 쥔 채 백오프 뒤 다시 띄운다.
+pub const RATE_LIMITED_CODE: &str = "rate_limited";
+/// 이만큼 이어지면 스레드에 한 번 알린다(그 뒤에도 계속 다시 시도한다) — 백오프로 10분 남짓이다. 실패 글은 넘겨받은 일을 닫으므로
+/// 곧 풀릴 막힘에는 올리지 않는다.
+pub const RATE_LIMITED_NOTICE_AT: u32 = 12;
+/// 그 통지에 싣는 까닭.
+pub const RATE_LIMITED_REASON: &str =
+    "API 키를 꺼내는 요청이 잠깐 막혔다(rate_limited) — 설정은 고칠 것이 없다";
 
 pub fn provider_lane_recallable(code: &str) -> bool {
     PROVIDER_LANE_RECALLABLE_CODES.contains(&code)

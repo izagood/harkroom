@@ -6,6 +6,7 @@ struct Fake {
     now: u64,
     fails: Vec<FailNotice>,
     fail_err: bool,
+    waits: Vec<FailBody>,
     read: Vec<Vec<i64>>,
     read_err: bool,
     lease_released: u32,
@@ -30,6 +31,10 @@ impl SettleDeps for Fake {
         } else {
             Ok(())
         }
+    }
+    fn waiting(&mut self, body: &FailBody) -> Result<(), String> {
+        self.waits.push(body.clone());
+        Ok(())
     }
     fn mark_read(&mut self, ids: &[i64]) -> Result<(), String> {
         self.read.push(ids.to_vec());
@@ -74,7 +79,33 @@ fn started(group: &[i64]) -> (Ledger, u32) {
 fn other(text: &str) -> TurnEnd {
     TurnEnd::Other {
         err_text: text.into(),
+        rate_limited: false,
     }
+}
+
+/// 429 는 실패 글 없이 진행 글 한 번으로 알리고 계속 다시 띄운다 — 실패 글은 넘겨받은 일을 닫는다. 뒤에 다른 까닭으로 실패하면
+/// 그때는 실패 글이 한 번 선다.
+#[test]
+fn rate_limit_waits_with_one_progress_line_and_keeps_the_real_failure_notice() {
+    let (mut l, _) = started(&[9]);
+    let mut d = Fake::default();
+    for tried in 1..=40 {
+        d.now = u64::from(tried) * 1_000_000;
+        let end = TurnEnd::Other {
+            err_text: "API Error: Request rejected (429) · RPM limit reached".into(),
+            rate_limited: true,
+        };
+        settle(&mut l, &mut d, 9, tried, end, false, true);
+        assert!(d.fails.is_empty(), "{tried}번째");
+        assert_eq!(d.waits.len(), 1, "{tried}번째");
+        assert!(l.attempt(9).unwrap().not_before > d.now, "{tried}번째");
+    }
+    assert!(matches!(d.waits[0], FailBody::Retry { tried: 1, .. }));
+    assert!(d.read.is_empty());
+    assert_eq!(d.lease_released, 0);
+    settle(&mut l, &mut d, 9, 41, other("boom"), false, false);
+    settle(&mut l, &mut d, 9, 42, other("boom"), false, false);
+    assert_eq!(d.fails.len(), 1);
 }
 
 #[test]
@@ -847,6 +878,51 @@ fn no_lease_names_the_reason_only_when_known() {
         assert!(!card.contains("임대"), "{card}");
         assert_eq!(d.read, vec![vec![9]]);
     }
+}
+
+/// 키 꺼내기가 몰려 막히면(`rate_limited`) 부름을 끝내지 않는다 — 읽음 처리·임대 놓기 없이 백오프 뒤 다시 띄우고, 오래 이어질 때만
+/// 한 번 알린다.
+#[test]
+fn rate_limited_key_mount_keeps_the_call_and_retries() {
+    use crate::fail_text::RATE_LIMITED_NOTICE_AT;
+    let mut l = Ledger::new(&[], 0);
+    let mut d = Fake::default();
+    for n in 1..=RATE_LIMITED_NOTICE_AT + 5 {
+        d.now = u64::from(n) * 1_000_000;
+        run_once(
+            &mut l,
+            &mut d,
+            9,
+            TurnEnd::ProviderLane {
+                code: "rate_limited".into(),
+                recallable: false,
+            },
+        );
+        assert!(d.read.is_empty(), "{n}번째도 부름을 닫지 않는다");
+        assert_eq!(d.lease_released, 0, "{n}번째도 실행 허가를 쥔다");
+        let wait = if n == 1 { 30_000 } else { 60_000 };
+        assert_eq!(l.attempt(9).unwrap().not_before, d.now + wait, "{n}번째");
+        let told = usize::from(n >= RATE_LIMITED_NOTICE_AT);
+        assert_eq!(d.fails.len(), told, "{n}번째");
+    }
+    assert!(d.fails[0].retryable);
+    let reason = d.fails[0].reason.as_deref().unwrap();
+    assert!(reason.contains("설정은 고칠 것이 없다"), "{reason}");
+}
+
+/// 모델 회사의 429 는 횟수 상한 없이 같은 부름을 다시 띄운다 — 모델 거절로 세지 않고 닫지도 않는다.
+#[test]
+fn model_429_retries_the_same_call_without_a_cap() {
+    let mut l = Ledger::new(&[], 0);
+    let mut d = Fake::default();
+    for n in 1..=40_u64 {
+        d.now = n * 1_000_000;
+        run_once(&mut l, &mut d, 9, other("API Error: 429 rate limited"));
+        let wait = if n == 1 { 30_000 } else { 60_000 };
+        assert_eq!(l.attempt(9).unwrap().not_before, d.now + wait, "{n}번째");
+    }
+    assert!(d.read.is_empty());
+    assert_eq!(d.fails.len(), 1);
 }
 
 /// 만료 뒤 새 임대를 상한까지 못 받으면 「만료」라고 알린다 — 다른 까닭의 409 문구와 섞지 않는다.

@@ -47,6 +47,9 @@ impl SettleDeps for Deps {
         self.fails.push(notice.clone());
         Ok(())
     }
+    fn waiting(&mut self, _body: &FailBody) -> Result<(), String> {
+        Ok(())
+    }
     fn mark_read(&mut self, ids: &[i64]) -> Result<(), String> {
         self.read.push(ids.to_vec());
         Ok(())

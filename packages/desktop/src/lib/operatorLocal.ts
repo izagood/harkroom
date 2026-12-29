@@ -6,7 +6,7 @@
  */
 import type { ProviderLaneConfig } from '@harkroom/shared/providerLane';
 import type { CleanupLedger, CleanupLive, CleanupSettings } from '@harkroom/shared/workspaceCleanup';
-import type { OperatorAgentsListResult, OperatorLocalAgent, OperatorMcpAuthStartResult, OperatorMcpAuthState, OperatorMcpListResult, OperatorMcpRemoteDefinition, OperatorMergeCheckResult, OperatorMergeState, OperatorRegisterResult } from '@harkroom/shared/daemonProtocol';
+import type { OperatorAgentsListResult, OperatorKeyModelsResult, OperatorLocalAgent, OperatorMcpAuthStartResult, OperatorMcpAuthState, OperatorMcpListResult, OperatorMcpRemoteDefinition, OperatorMergeCheckResult, OperatorMergeState, OperatorRegisterResult } from '@harkroom/shared/daemonProtocol';
 import { withCommunity } from './operatorCommunity';
 
 interface TauriInternals { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> }
@@ -122,6 +122,21 @@ export function localMcpAuthStatus(name: string, community?: string | null): Pro
 
 export async function forgetLocalMcpAuth(name: string, community?: string | null): Promise<void> {
   await call('operator_mcp_auth', { action: 'forget', name, ...(community ? { community } : {}) });
+}
+
+/**
+ * 등록 중인 API 키로 그 주소의 모델 이름 목록을 받는다 — 이 기기의 오퍼레이터가 부른다. **사람이 누른 자리에서만** 부른다(입력 도중에
+ * 부르면 덜 친 주소로 키가 간다). `unsupported` 는 이 요청을 모르는 옛 오퍼레이터다. 못 받으면 사람이 직접 적는다.
+ *
+ * 제공사 주소를 `baseUrl` 로 싣지 않는다 — `withCommunity` 가 그 이름을 커뮤니티 주소로 읽어, 제공사 주소로 오퍼레이터를 하나 더 띄운다.
+ */
+export async function fetchKeyModels(providerUrl: string, key: string, community?: string | null): Promise<OperatorKeyModelsResult | { failed: 'unsupported' }> {
+  try {
+    return await call('operator_key_models_fetch', { providerUrl, key, ...(community ? { community } : {}) }) as OperatorKeyModelsResult;
+  } catch (e) {
+    if (String(e).includes('unknown-request')) return { failed: 'unsupported' };
+    throw e;
+  }
 }
 
 /**

@@ -432,7 +432,8 @@ fn a_turn_the_server_asked_for_only_gets_a_temporary_key() {
             };
             assert!(h.relay.for_lease(Some("L2")).is_off());
             assert_eq!(probe(relay.port(), &key), "HTTP/1.1 404");
-            // 서버가 고른 키만 남은 양을 알고(0 이면 곧바로 다시 묻는다) 그 에이전트 이름으로 이 서버에 알린다.
+            // 서버가 고른 키의 사용량만 그 에이전트 이름으로 이 서버에 알린다.
+            relay.count_for_test("L1");
             let rows = relay.usage_pending(&h.base_url);
             assert_eq!(rows.contains_key("a1"), combo);
             h.report_usage(true);
