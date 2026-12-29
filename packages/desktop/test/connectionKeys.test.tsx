@@ -511,17 +511,17 @@ describe('답을 못 받았을 때와 생길 일을 모를 때', () => {
     await waitFor(() => expect(document.activeElement).toBe(edit));
   });
 
-  it('키 바꾸기는 키 칸에 포커스가 가고 Esc 로 닫히며, 답을 못 받으면 옛 키가 그대로라고 하지 않는다', async () => {
+  it('설정 고치기는 첫 칸에 포커스가 가고 Esc 로 닫히며, 답을 못 받으면 옛 키가 그대로라고 하지 않는다', async () => {
     setup({ execKeys: vi.fn(async () => [key()]), replaceExecKey: vi.fn(async () => { throw new Error('down'); }) });
-    const open = within(await screen.findByTestId('ai-key-k1')).getByRole('button', { name: /키 바꾸기/ });
+    const open = within(await screen.findByTestId('ai-key-k1')).getByRole('button', { name: /설정 고치기$/ });
     fireEvent.click(open);
-    const input = within(screen.getByTestId('ai-key-replace-k1')).getByLabelText(/새 키/);
-    expect(document.activeElement).toBe(input);
+    const input = await screen.findByLabelText('새 키');
+    await waitFor(() => expect(document.activeElement).toBe(input));
     fireEvent.change(input, { target: { value: VALUE } });
-    fireEvent.submit(screen.getByTestId('ai-key-replace-k1'));
-    await waitFor(() => expect(screen.getByTestId('ai-key-replace-k1').textContent).toContain('바뀌었는지 모른다'));
+    fireEvent.submit(screen.getByTestId('key-edit-k1'));
+    await waitFor(() => expect(screen.getByTestId('key-edit-k1').textContent).toContain('고쳐졌는지 모른다'));
     fireEvent.keyDown(input, { key: 'Escape' });
-    expect(screen.queryByTestId('ai-key-replace-k1')).toBeNull();
+    expect(screen.queryByTestId('key-edit-k1')).toBeNull();
     expect(document.activeElement).toBe(open);
   });
 });

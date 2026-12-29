@@ -1073,6 +1073,10 @@ struct Turns {
 
 impl Turns {
     async fn new(pool: &PgPool, owner: &str, bot: &str, tag: &str) -> Self {
+        // 임대에 적힌 줄로 답하는 길을 켜고, 키 줄만 남긴다(맨 앞 로컬 줄이 먼저 골리지 않게).
+        harkroom_server::core::lease_pick::enable_lease_pick();
+        let keys_only = "delete from agent_exec_credential a using exec_credential c where a.agent_id = $1::uuid and c.id = a.credential_id and c.kind <> 'key'";
+        run(pool, keys_only, &[bot]).await;
         let op = "insert into operator(owner_account_id, name, token_hash, last_seen_at) values ($1::uuid, $2, $2, now()) returning id::text";
         let ch = "insert into channel(name, kind) values ($1, 'standard') returning id::text";
         Self {
@@ -1117,6 +1121,7 @@ impl Turns {
             } => (base_url, model, env.to_json(), reveal.to_string()),
             Answer::Refused(d) => panic!("refused: {}", d.code()),
             Answer::Secret(d) => panic!("secret: {}", d.code()),
+            Answer::Chosen(c) => panic!("chose another line: {:?}", c.id()),
             _ => panic!("not a key answer"),
         }
     }
@@ -1143,8 +1148,8 @@ async fn settings_of_a_saved_key_can_be_edited_in_place() {
     )
     .await
     .unwrap();
-    let order = one(&pool, ORDER, &[&bot]).await;
     let turns = Turns::new(&pool, &owner, &bot, "ed-turn").await;
+    let order = one(&pool, ORDER, &[&bot]).await;
     let edit = |b: Value| ed::parse(&b).unwrap();
 
     // 모르는 이름의 env 는 키를 같이 넣어야 더해진다. 거절되면 아무것도 바뀌지 않는다.
