@@ -204,7 +204,8 @@ fn bad_pre_settings_refused() {
 fn the_look_hook_is_added_after_the_hooks_already_there() {
     let pre = command_hook_settings("/op").unwrap();
     for (pre, n) in [(None, 0), (Some(pre.as_str()), 1)] {
-        let v: Value = serde_json::from_str(&with_look_hook(pre, "/op").unwrap()).unwrap();
+        let v: Value =
+            serde_json::from_str(&with_look_hook(pre, "/op", LookHook::Record).unwrap()).unwrap();
         let hooks = v["hooks"]["PreToolUse"].as_array().unwrap();
         assert_eq!(hooks.len(), n + 1);
         assert_eq!(hooks[n]["matcher"], "Bash");
@@ -213,7 +214,13 @@ fn the_look_hook_is_added_after_the_hooks_already_there() {
             assert_eq!(hooks[0]["hooks"][0]["command"], "\"/op\" hook pretool");
         }
     }
-    assert!(with_look_hook(None, "/x/$SECRET").is_err());
+    assert!(with_look_hook(None, "/x/$SECRET", LookHook::Record).is_err());
+    // 막는 hook 은 뜨지 못해도 차단 종료 2 이고, 하네스의 시한이 hook 의 것보다 길다.
+    let v: Value =
+        serde_json::from_str(&with_look_hook(None, "/op", LookHook::Guard).unwrap()).unwrap();
+    let hook = &v["hooks"]["PreToolUse"][0]["hooks"][0];
+    assert_eq!(hook["command"], "\"/op\" hook look --guard || exit 2");
+    assert_eq!(hook["timeout"], 15);
 }
 
 #[test]

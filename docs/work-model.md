@@ -172,7 +172,7 @@ head 만의 1회 승인은 따로 남는다. 판정과 줄 쓰기는 위임장�
 
 **되돌리기 어려운 명령의 기록**(`core/command_look.rs`). Claude 턴의 셸 명령마다 hook(`harkroom-operator hook look`)이 오퍼레이터에 알리고, 오퍼레이터가 서버의
 표(`core/hard_to_undo.json`)로 판정해 답과 걸린 줄의 이름만 보낸다. 명령의 글자·폴더는 보내지 않는다. 적기만 하므로 명령은 막히지도 묻지도 않고, 어디서 실패해도
-그대로 실행된다. API 키로 도는 턴, 읽기 전용 턴, 다른 하네스의 턴은 적지 않는다.
+그대로 실행된다. API 키로 도는 턴, 읽기 전용 턴, 다른 하네스의 턴은 적지 않는다. 기록은 세는 데만 쓴다 — 허락하거나 묻지 않을 근거로 쓰지 않는다.
 
 - 측정 `command.look`: 묻거나 줄에 걸린 명령 한 건. `detail.branch` 는 `ask_listed`(표에 걸림)·`ask_undecided`(물을지 안 정한 줄)·`ask_danger_word`(다 못 읽었고
   위험한 낱말이 보임)·`ask_too_much`·`ask_no_table`·`clear`·`unread`, `detail.rules` 는 걸린 줄, `detail.kinds` 는 그 갈래다. `value` 는 판정에 걸린 µs 다.

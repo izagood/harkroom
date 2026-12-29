@@ -210,19 +210,32 @@ pub fn command_hook_settings(operator_bin: &str) -> Result<String, TurnRulesErro
     Ok(json!({ "hooks": { "PreToolUse": [hook_entry("Bash", command)] } }).to_string())
 }
 
-/// PreToolUse 에 되돌리기 어려운 명령의 기록 hook 을 더한다(셸 명령만). 적기만 하는 hook 이라 결정도 막기도 없고, 짧게 끊는다.
-/// 있던 hook 은 그대로 앞에 둔다.
+/// 되돌리기 어려운 명령의 hook 이 하는 일.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LookHook {
+    /// 적기만 한다 — 결정도 막기도 없고, 짧게 끊는다. 어디서 실패해도 명령은 실행된다.
+    Record,
+    /// 판정을 듣지 못하면 막는다. hook 이 뜨지 못하거나 죽어도 차단 종료 2 다. 아직 아무 턴도 쓰지 않는다.
+    Guard,
+}
+
+/// PreToolUse 에 되돌리기 어려운 명령의 hook 을 더한다(셸 명령만). 있던 hook 은 그대로 앞에 둔다.
 pub fn with_look_hook(
     pre_settings: Option<&str>,
     operator_bin: &str,
+    mode: LookHook,
 ) -> Result<String, TurnRulesError> {
     let base = parse_object(pre_settings)?;
     let mut pre = match base.get("hooks").and_then(|h| h.get("PreToolUse")) {
         Some(Value::Array(a)) => a.clone(),
         _ => Vec::new(),
     };
-    let command = format!("{} hook look", quoted_operator(operator_bin)?);
-    pre.push(json!({ "matcher": "Bash", "hooks": [{ "type": "command", "command": command, "timeout": LOOK_HOOK_TIMEOUT_SEC }] }));
+    let bin = quoted_operator(operator_bin)?;
+    pre.push(match mode {
+        LookHook::Record => json!({ "matcher": "Bash", "hooks": [{ "type": "command", "command": format!("{bin} hook look"), "timeout": LOOK_HOOK_TIMEOUT_SEC }] }),
+        // 하네스가 시한으로 끊으면 막지 않고 넘어간다 — hook 은 그보다 먼저(10초) 스스로 막고 끝난다.
+        LookHook::Guard => hook_entry("Bash", format!("{bin} hook look --guard || exit 2")),
+    });
     merge_hooks(base, vec![("PreToolUse", Value::Array(pre))])
 }
 

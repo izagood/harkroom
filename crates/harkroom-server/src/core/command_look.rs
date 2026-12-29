@@ -1,5 +1,5 @@
 //! 되돌리기 어려운 명령의 기록 — 오퍼레이터가 에이전트의 셸 명령을 [`super::hard_to_undo`] 의 표로 판정한 결과를 받아 **적기만** 한다.
-//! 명령의 허락·거절과 카드는 바꾸지 않는다.
+//! 명령의 허락·거절과 카드는 바꾸지 않는다. 적힌 줄은 세는 데만 쓰고 **허락의 근거로 읽지 않는다**.
 //!
 //! - `GET /agent/undo-table?version=1` — 표의 글자 그대로. 오퍼레이터가 읽을 수 있는 판을 물어 오고, 없는 판이면 404 다.
 //! - `POST /agent/command-looks` — `{leaseId, token, answer, why, rules, spared, micros}`. 명령의 글자를 받을 칸이 없다. `answer`·`why` 는
@@ -301,6 +301,30 @@ mod tests {
             bad[key] = value;
             assert_eq!(parse_body(Some(&bad)), None, "{key}");
         }
+    }
+
+    #[test]
+    fn no_other_code_reads_the_record() {
+        fn walk(dir: &std::path::Path, found: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    walk(&p, found);
+                } else if !p.ends_with("core/command_look.rs") {
+                    let text = std::fs::read(&p).unwrap();
+                    let text = String::from_utf8_lossy(&text);
+                    if text.contains(KIND_LOOK) || text.contains("KIND_LOOK") {
+                        found.push(p.display().to_string());
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut found,
+        );
+        assert_eq!(found, Vec::<String>::new());
     }
 
     #[test]

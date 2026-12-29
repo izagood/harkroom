@@ -1,4 +1,5 @@
 use super::*;
+use crate::hook_cli::LOOK_GUARD_ASK_REASON;
 use std::cell::RefCell;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -759,5 +760,63 @@ fn the_look_hook_never_decides() {
     let args = parse_hook_args(&a(&["look"]));
     for why in ["timeout", "uncaught"] {
         assert_eq!(hook_fallback(&args, &|_| None, &env.tmp, 0, why), quiet());
+    }
+}
+
+#[test]
+fn the_guarding_look_hook_blocks_whatever_goes_wrong() {
+    let env = Env {
+        vars: vec![],
+        tmp: tmpdir("guard"),
+    };
+    let input =
+        json!({ "tool_name": "Bash", "cwd": "/w", "tool_input": { "command": "ls" } }).to_string();
+    let reply = |ok: bool, text: &str| {
+        Some(ToolReply {
+            ok,
+            text: text.into(),
+        })
+    };
+    let guard = ["look", "--guard"];
+    let go = |input: &str, r| run(&guard, input, &env, r, &RefCell::new(vec![]));
+    for text in [r#"{"seen":true,"pass":"none"}"#, r#"{"pass":"off"}"#] {
+        assert_eq!(go(&input, reply(true, text)), quiet(), "{text}");
+    }
+    let blocked = |o: HookOutcome, reason: &str| {
+        assert_eq!(o.exit, 2);
+        let d: Value = serde_json::from_str(&o.stdout.unwrap()).unwrap();
+        let out = &d["hookSpecificOutput"];
+        assert_eq!(out["permissionDecision"], "deny");
+        assert_eq!(out["permissionDecisionReason"], reason);
+    };
+    blocked(
+        go(&input, reply(true, r#"{"seen":true,"pass":"ask"}"#)),
+        LOOK_GUARD_ASK_REASON,
+    );
+    for r in [
+        None,
+        reply(false, r#"{"pass":"none"}"#),
+        reply(true, ""),
+        reply(true, r#"{"seen":true}"#),
+        reply(true, r#"{"seen":false}"#),
+        reply(true, r#"{"pass":"allow"}"#),
+        reply(true, r#"{"pass":true}"#),
+    ] {
+        blocked(go(&input, r), LOOK_GUARD_FAILED_REASON);
+    }
+    let no_command = json!({ "tool_name": "Bash", "tool_input": {} }).to_string();
+    for input in ["", "{", "[]", &no_command] {
+        let fine = reply(true, r#"{"pass":"none"}"#);
+        blocked(go(input, fine), LOOK_GUARD_FAILED_REASON);
+    }
+    // 시한·패닉도 막는다. 모르는 옵션도 막는 쪽이다.
+    for argv in [&["look", "--guard"][..], &["look", "--gaurd"][..]] {
+        let args = parse_hook_args(&a(argv));
+        for why in ["timeout", "uncaught"] {
+            blocked(
+                hook_fallback(&args, &|_| None, &env.tmp, 0, why),
+                LOOK_GUARD_FAILED_REASON,
+            );
+        }
     }
 }

@@ -23,6 +23,7 @@ pub const TURN_KEYS_END_PATH: &str = "/agent/turn-keys/end";
 pub const MERGE_TOOL: &str = "repo.merge";
 pub const API_TOOL: &str = "api.call";
 const ID_MAX: usize = 200;
+const WORKSPACE_MAX: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnKeyScope {
@@ -51,6 +52,8 @@ pub struct TurnKeyEntry {
 
 struct Stored {
     entry: TurnKeyEntry,
+    /// 러너가 알린 그 턴의 작업 폴더. 옛 러너는 싣지 않는다.
+    workspace: Option<String>,
     digest: [u8; 32],
     at: u64,
 }
@@ -227,6 +230,11 @@ impl TurnKeyLedger {
                 None => return Some(answer(req, 400, json!({ "error": "bad_request" }))),
             },
         };
+        // 틀린 꼴은 없는 것으로 둔다 — 이 값은 봐주는 데만 쓰여, 없으면 좁은 쪽이다.
+        let workspace = obj
+            .get("workspace")
+            .and_then(Value::as_str)
+            .filter(|w| w.len() <= WORKSPACE_MAX && std::path::Path::new(w).is_absolute());
         let keys = obj.get("keys").and_then(Value::as_object);
         let bridge = keys.and_then(|k| k.get("bridge")).and_then(Value::as_str);
         let shell = keys.and_then(|k| k.get("shell")).and_then(Value::as_str);
@@ -269,6 +277,7 @@ impl TurnKeyLedger {
                         turn_id: turn_id.clone(),
                         cause: cause.clone(),
                     },
+                    workspace: workspace.map(str::to_owned),
                     digest: d,
                     at,
                 },
@@ -297,6 +306,14 @@ impl TurnKeyLedger {
             return None;
         }
         Some(hit.entry.clone())
+    }
+
+    /// 그 턴의 작업 폴더 — 러너가 relay 로 알린 값이다. 모르면 `None`.
+    pub fn workspace(&self, runner_id: &str, turn_id: &str) -> Option<&str> {
+        let digest = self.by_runner.get(runner_id)?.get(turn_id)?.first()?;
+        let s = self.by_digest.get(digest)?;
+        let fresh = (self.now)().saturating_sub(s.at) <= TURN_KEY_MAX_AGE_MS;
+        s.workspace.as_deref().filter(|_| fresh)
     }
 
     /// 러너가 잊혔다 — 그 러너의 열쇠를 전부 지운다.
@@ -394,6 +411,30 @@ mod tests {
             ),
             RunnerLinkKind::Relay,
         ))
+    }
+
+    #[test]
+    fn the_workspace_is_what_the_runner_said() {
+        let (mut l, clock) = ledger();
+        let mut put = |turn: &str, keys: [&str; 2], w: Value, from| {
+            let body = json!({"turnId": turn, "keys": {"bridge": keys[0], "shell": keys[1]}, "workspace": w});
+            status(l.maybe_handle("r", &fwd(TURN_KEYS_PATH, body), from))
+        };
+        let relay = RunnerLinkKind::Relay;
+        assert_eq!(
+            put("t1", [K1, K2], json!("/w/t1"), RunnerLinkKind::Hook),
+            403
+        );
+        assert_eq!(put("t1", [K1, K2], json!("/w/t1"), relay), 200);
+        // 틀린 꼴이어도 턴은 뜬다 — 작업 폴더만 모른다.
+        let k4 = "4".repeat(64);
+        assert_eq!(put("t2", [K3, &k4], json!("w/t2"), relay), 200);
+        assert_eq!(l.workspace("r", "t1"), Some("/w/t1"));
+        for (runner, turn) in [("r", "t2"), ("other", "t1"), ("r", "t3")] {
+            assert_eq!(l.workspace(runner, turn), None);
+        }
+        clock.store(2_000 + TURN_KEY_MAX_AGE_MS, Ordering::SeqCst);
+        assert_eq!(l.workspace("r", "t1"), None);
     }
 
     #[test]

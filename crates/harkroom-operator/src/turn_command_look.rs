@@ -3,7 +3,10 @@
 //! 흐름: ① hook 소켓만 ② 턴 임대 ③ 서버의 표(`GET /agent/undo-table`) ④ [`harkroom_proto::hard_to_undo::judge`] ⑤ 답과 걸린 줄의
 //! 이름만 서버로(`POST /agent/command-looks`).
 //!
-//! - hook 에 돌려주는 것은 언제나 `{"seen": …}` 뿐이다. 명령을 막거나 묻거나 허락하지 않고, 어디서 실패해도 명령은 그대로 실행된다.
+//! - 적기만 하는 hook(`hook look`)에 돌려주는 것은 언제나 `{"seen": …}` 뿐이다. 명령을 막거나 묻거나 허락하지 않고, 어디서 실패해도
+//!   명령은 그대로 실행된다. **지금 러너가 까는 것은 이것뿐이다.**
+//! - 막는 hook(`hook look --guard`)에는 판정까지 마쳤을 때만 [`Pass`] 를 더해 준다. 없으면 hook 이 막는다. 허락하는 값은 없다.
+//! - 적은 줄은 세는 데만 쓴다. **허락하거나 묻지 않을 근거로 쓰지 않는다**.
 //! - **명령의 글자·폴더·이름은 이 프로세스 밖으로 나가지 않는다.** 서버로 가는 것은 [`body`] 의 칸뿐이고, 로그에도 싣지 않는다.
 //! - 표를 받기 전(오퍼레이터가 막 떴을 때)의 명령은 적지 않는다 — 명령이 네트워크를 기다리지 않게, 표는 뒤에서 받는다.
 //! - [`Scene`] 에는 이 프로세스가 파일 시스템에서 본 것만 넣는다. 만든 폴더는 [`born_in_turn`] 이 가린다. 시험용 DB·컨테이너(`trial`)는
@@ -30,7 +33,7 @@ pub const LOOKS_PATH: &str = "/agent/command-looks";
 const TABLE_TTL: Duration = Duration::from_secs(600);
 /// 받지 못했으면 이만큼 뒤에 다시 받는다.
 const TABLE_RETRY: Duration = Duration::from_secs(60);
-/// 한 폴더를 훑는 상한 — 넘으면 이 턴이 만든 것으로 치지 않는다.
+/// 명령 하나에서 폴더를 훑는 상한(폴더가 여럿이어도 합쳐서) — 넘으면 이 턴이 만든 것으로 치지 않는다.
 const WALK_MAX: usize = 20_000;
 const WALK_TIME: Duration = Duration::from_millis(300);
 /// 한꺼번에 떠 있는 전송. 넘으면 그 명령은 적지 않는다.
@@ -170,71 +173,122 @@ fn root(dir: &str) -> Option<String> {
         .and_then(|d| d.to_str().map(str::to_owned))
 }
 
-/// 그 폴더가 든 이 에이전트의 턴 작업 폴더(심링크를 푼 것).
-fn workspace_of(cwd: &str, agent_id: &str) -> Option<PathBuf> {
-    let real = std::fs::canonicalize(cwd).ok()?;
-    real.ancestors()
-        .find(|d| is_agent_turn_workspace(d, agent_id))
-        .map(Path::to_path_buf)
+/// 이 턴의 작업 폴더(심링크를 푼 것) — 러너가 알린 것만 믿고, 지금 폴더가 그 안일 때만이다. 같은 에이전트의 다른 스레드 폴더는 아니다.
+fn workspace_of(cwd: &str, told: &str, agent_id: &str) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(told).ok()?;
+    let here = std::fs::canonicalize(cwd).ok()?;
+    (is_agent_turn_workspace(&real, agent_id) && here.starts_with(&real)).then_some(real)
 }
 
+/// 이름이 여럿인 파일이면 그 이름의 수와 파일의 번호.
 #[cfg(unix)]
-fn links(m: &std::fs::Metadata) -> u64 {
-    std::os::unix::fs::MetadataExt::nlink(m)
+fn shared(m: &std::fs::Metadata) -> Option<(u64, (u64, u64))> {
+    use std::os::unix::fs::MetadataExt;
+    (m.is_file() && m.nlink() > 1).then(|| (m.nlink(), (m.dev(), m.ino())))
 }
 #[cfg(not(unix))]
-fn links(_: &std::fs::Metadata) -> u64 {
-    1
+fn shared(_: &std::fs::Metadata) -> Option<(u64, (u64, u64))> {
+    None
 }
 
-/// `path` 와 그 아래가 모두 `since` 뒤에 생겼나. 같은 파일 시스템에서 옮겨 온 것은 생긴 때가 옛것이라 여기서 걸린다.
-/// 다른 이름이 남아 있는 파일(하드 링크)은 지워도 내용이 남으니 보지 않는다. 다 보지 못하면 거짓이다.
-fn born_in_turn(path: &Path, since: SystemTime) -> bool {
-    let start = Instant::now();
-    let mut left = WALK_MAX;
-    let mut todo = vec![path.to_path_buf()];
-    while let Some(p) = todo.pop() {
-        if left == 0 || start.elapsed() > WALK_TIME {
-            return false;
+/// 명령 하나가 폴더를 훑는 동안의 셈.
+struct Walk {
+    since: SystemTime,
+    start: Instant,
+    left: usize,
+    /// 이 턴 전부터 있던, 이름이 여럿인 파일 — 번호마다 이름의 수와 훑은 이름들.
+    old: HashMap<(u64, u64), (u64, HashSet<PathBuf>)>,
+}
+
+impl Walk {
+    fn new(since: SystemTime) -> Self {
+        Self {
+            since,
+            start: Instant::now(),
+            left: WALK_MAX,
+            old: HashMap::new(),
         }
-        left -= 1;
-        let Ok(m) = std::fs::symlink_metadata(&p) else {
-            return false;
-        };
-        let shared = m.is_file() && links(&m) > 1;
-        if !shared && !m.created().is_ok_and(|at| at >= since) {
-            return false;
-        }
-        if m.is_dir() {
-            let Ok(entries) = std::fs::read_dir(&p) else {
+    }
+
+    /// 이 턴에 생겼나. 같은 파일 시스템에서 옮겨 온 것은 생긴 때가 옛것이고, 다른 파일 시스템에서 옮겨 온 것은 고친 때가 옛것이다.
+    fn fresh(&self, m: &std::fs::Metadata) -> bool {
+        [m.created(), m.modified()]
+            .into_iter()
+            .all(|at| at.is_ok_and(|at| at >= self.since))
+    }
+
+    /// `path` 와 그 아래가 모두 이 턴에 생겼나. 다른 이름이 남아 있는 파일(하드 링크)은 지워도 내용이 남으니 이름만 세어 둔다
+    /// ([`Walk::loses`]). 다 보지 못하면 거짓이다.
+    fn born(&mut self, path: &Path) -> bool {
+        let mut todo = vec![path.to_path_buf()];
+        while let Some(p) = todo.pop() {
+            if self.left == 0 || self.start.elapsed() > WALK_TIME {
+                return false;
+            }
+            self.left -= 1;
+            let Ok(m) = std::fs::symlink_metadata(&p) else {
                 return false;
             };
-            for e in entries {
-                match e {
-                    // 훑을 것이 상한을 넘으면 다 모으지 않는다.
-                    Ok(e) if todo.len() < left => todo.push(e.path()),
-                    _ => return false,
+            if !self.fresh(&m) {
+                let Some((names, id)) = shared(&m) else {
+                    return false;
+                };
+                let seen = self.old.entry(id).or_default();
+                seen.0 = names;
+                seen.1.insert(p);
+                continue;
+            }
+            if m.is_dir() {
+                let Ok(entries) = std::fs::read_dir(&p) else {
+                    return false;
+                };
+                for e in entries {
+                    match e {
+                        // 훑을 것이 상한을 넘으면 다 모으지 않는다.
+                        Ok(e) if todo.len() < self.left => todo.push(e.path()),
+                        _ => return false,
+                    }
                 }
             }
         }
+        true
     }
-    true
+
+    /// 전부터 있던 파일의 이름이 모두 훑은 자리에 있다 — 지우면 내용까지 사라진다.
+    fn loses(&self) -> bool {
+        self.old
+            .values()
+            .any(|(names, seen)| seen.len() as u64 >= *names)
+    }
 }
 
 /// 판정이 물은 자리들 가운데 이 턴이 만든 것. 작업 폴더 안만 보고, 없는 이름이면 그것이 들어갈 폴더를 본다.
 fn made(asked: &HashSet<String>, workspace: &Path, since: SystemTime) -> Vec<String> {
-    asked
+    let mut places: Vec<&Path> = asked
         .iter()
         .filter_map(|p| {
-            let p = Path::new(p);
-            let real = p
+            Path::new(p)
                 .ancestors()
-                .find(|d| std::fs::symlink_metadata(d).is_ok())?;
-            let inside = real != workspace && real.starts_with(workspace);
-            (inside && born_in_turn(real, since))
-                .then(|| real.to_str().map(str::to_owned))
-                .flatten()
+                .find(|d| std::fs::symlink_metadata(d).is_ok())
         })
+        .filter(|real| *real != workspace && real.starts_with(workspace))
+        .collect();
+    // 바깥 폴더부터 — 그것이 이 턴의 것이면 안쪽은 다시 훑지 않는다.
+    places.sort_unstable();
+    places.dedup();
+    let mut walk = Walk::new(since);
+    let mut found: Vec<&Path> = Vec::new();
+    for p in places {
+        if found.iter().any(|f| p.starts_with(f)) || walk.born(p) {
+            found.push(p);
+        }
+    }
+    if walk.loses() {
+        return Vec::new();
+    }
+    found
+        .into_iter()
+        .filter_map(|p| p.to_str().map(str::to_owned))
         .collect()
 }
 
@@ -244,12 +298,13 @@ pub struct Look {
     pub spared: bool,
 }
 
-/// 명령 한 줄을 본다. 폴더를 훑는 일은 묻게 된 명령에만 한다.
+/// 명령 한 줄을 본다. 폴더를 훑는 일은 묻게 된 명령에만 한다. `workspace` 는 러너가 알린 이 턴의 작업 폴더다.
 pub fn look(
     table: Option<&Table>,
     line: &str,
     cwd: Option<&str>,
     agent_id: &str,
+    workspace: Option<&str>,
     since: Option<SystemTime>,
     ours: &dyn Fn(&str) -> bool,
 ) -> Look {
@@ -288,7 +343,7 @@ pub fn look(
         if v.answer != Answer::Ask {
             return None;
         }
-        let ws = workspace_of(cwd?, agent_id)?;
+        let ws = workspace_of(cwd?, workspace?, agent_id)?;
         let found = asked.borrow().clone();
         let made = made(&found, &ws, since?);
         (!made.is_empty()).then(|| run(&made))
@@ -340,6 +395,60 @@ fn body(lease: &TurnLease, l: &Look, took: Duration) -> Value {
     })
 }
 
+/// 막는 hook 이 읽는 답.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pass {
+    /// 물을 명령이 아니다. **허락이 아니다** — 하네스의 검사는 그대로 한다.
+    None,
+    /// 묻는다.
+    Ask,
+    /// 서버가 표를 주지 않는다(꺼졌거나 옛 서버).
+    Off,
+}
+
+impl Pass {
+    pub fn name(self) -> &'static str {
+        match self {
+            Pass::None => "none",
+            Pass::Ask => "ask",
+            Pass::Off => "off",
+        }
+    }
+}
+
+thread_local! {
+    static JUDGING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 패닉하면 `None`. 기본 패닉 글에는 다루던 글(명령 조각)이 섞일 수 있어, 이 안의 패닉은 자리만 로그에 남긴다.
+fn quietly<T>(f: impl FnOnce() -> T) -> Option<T> {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if JUDGING.get() {
+                eprintln!("{}", panic_line(info.location()));
+            } else {
+                before(info);
+            }
+        }));
+    });
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            JUDGING.set(false);
+        }
+    }
+    JUDGING.set(true);
+    let _reset = Reset;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok()
+}
+
+fn panic_line(at: Option<&std::panic::Location>) -> String {
+    let at = at.map_or_else(String::new, |l| format!(" ({}:{})", l.file(), l.line()));
+    format!("command.look: 판정이 멈췄다{at}")
+}
+
 fn is_look(req: &RunnerLinkRequest) -> bool {
     matches!(req, RunnerLinkRequest::McpRequest { payload, .. }
         if tool_call(payload).and_then(|c| c.pointer("/params/name")).and_then(Value::as_str) == Some(COMMAND_LOOK_TOOL))
@@ -349,6 +458,8 @@ fn is_look(req: &RunnerLinkRequest) -> bool {
 pub struct Turn<'a> {
     pub agent_id: &'a str,
     pub lease: Option<&'a TurnLease>,
+    /// 러너가 알린 이 턴의 작업 폴더.
+    pub workspace: Option<&'a str>,
     /// 이 턴의 임대를 처음 받은 때.
     pub since: Option<SystemTime>,
     /// 서버 주소 — 표를 서버마다 따로 둔다.
@@ -370,25 +481,31 @@ pub fn maybe_handle(
     let RunnerLinkRequest::McpRequest { id, payload, .. } = req else {
         return None;
     };
-    let seen = kind == RunnerLinkKind::Hook
-        && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run(looks, payload, turn, ours, &send())
-        }))
-        .unwrap_or(false);
+    let guard = payload.pointer("/params/arguments/guard") == Some(&Value::Bool(true));
+    let (seen, pass) = Some(kind)
+        .filter(|k| *k == RunnerLinkKind::Hook)
+        .and_then(|_| quietly(|| run(looks, payload, turn, ours, &send(), guard)))
+        .unwrap_or((false, None));
+    let mut out = json!({ "seen": seen });
+    if let Some(p) = pass.filter(|_| guard) {
+        out["pass"] = json!(p.name());
+    }
     let rpc = payload.get("id").cloned().unwrap_or(Value::Null);
     Some(RunnerLinkResponse::McpResponse {
         id: id.clone(),
-        messages: vec![tool_result(rpc, &json!({ "seen": seen }))],
+        messages: vec![tool_result(rpc, &out)],
     })
 }
 
+/// (적었는가, 막는 hook 의 답). 판정하지 못했으면 뒤의 것이 없다.
 fn run(
     looks: &Arc<Looks>,
     payload: &Value,
     turn: &Turn<'_>,
     ours: &dyn Fn(&str) -> bool,
     send: &Send1,
-) -> bool {
+    guard: bool,
+) -> (bool, Option<Pass>) {
     let arg = |k: &str| {
         payload
             .pointer("/params/arguments")
@@ -399,14 +516,20 @@ fn run(
         arg("command").filter(|c| !c.trim().is_empty()),
         turn.lease.filter(|l| l.agent_id == turn.agent_id),
     ) else {
-        return false;
+        return (false, None);
     };
-    let (got, fetch) = looks.table(turn.server);
-    if fetch {
+    let (mut got, fetch) = looks.table(turn.server);
+    if fetch && guard && got.is_none() {
+        // 막는 hook 은 표 없이 지나가지 못한다 — 처음 한 번은 여기서 받는다.
+        looks.store(turn.server, send("GET", TABLE_PATH, None));
+        got = looks.table(turn.server).0;
+    } else if fetch {
         refresh(looks, turn.server, send);
     }
-    let Some(Got::Table(table)) = got else {
-        return false;
+    let table = match got {
+        Some(Got::Table(table)) => table,
+        Some(Got::Off) => return (false, Some(Pass::Off)),
+        None => return (false, None),
     };
     let t = Instant::now();
     let l = look(
@@ -414,10 +537,17 @@ fn run(
         line,
         arg("cwd"),
         turn.agent_id,
+        turn.workspace,
         turn.since,
         ours,
     );
-    post(looks, send, body(lease, &l, t.elapsed()).to_string())
+    let pass = match l.verdict.answer {
+        Answer::Ask => Pass::Ask,
+        // 못 읽은 것도 허락이 아니라 「여기서는 묻지 않는다」이다.
+        Answer::Clear | Answer::Unread => Pass::None,
+    };
+    let sent = post(looks, send, body(lease, &l, t.elapsed()).to_string());
+    (sent, Some(pass))
 }
 
 #[cfg(test)]
@@ -447,7 +577,8 @@ mod tests {
 
     fn at(ws: &Path, line: &str, since: SystemTime) -> Look {
         let t = table();
-        look(Some(&t), line, ws.to_str(), AGENT, Some(since), &|_| false)
+        let ws = ws.to_str();
+        look(Some(&t), line, ws, AGENT, ws, Some(since), &|_| false)
     }
 
     /// 파일의 생긴 때는 시계보다 조금 거칠다 — 앞뒤로 틈을 둔다.
@@ -488,14 +619,105 @@ mod tests {
         // 턴이 언제 시작했는지 모르거나 이 에이전트의 작업 폴더가 아니면 봐주지 않는다.
         let t = table();
         let cwd = ws.to_str();
-        assert!(!look(Some(&t), "rm -rf new", cwd, AGENT, None, &|_| false).spared);
-        assert!(
-            !look(Some(&t), "rm -rf new", cwd, "other", Some(since), &|_| {
-                false
-            })
-            .spared
-        );
+        for (agent, told, since) in [
+            (AGENT, cwd, None),
+            ("other", cwd, Some(since)),
+            (AGENT, None, Some(since)),
+        ] {
+            let l = look(Some(&t), "rm -rf new", cwd, agent, told, since, &|_| false);
+            assert!(!l.spared, "{agent} {told:?}");
+        }
         let _ = std::fs::remove_dir_all(ws);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_of_another_thread_is_not_ours() {
+        let ws = workspace("threads");
+        let other = ws.with_file_name("harkroom-other");
+        let _ = std::fs::remove_dir_all(&other);
+        let since = tick();
+        std::fs::create_dir_all(other.join("new")).unwrap();
+        std::fs::create_dir(ws.join("new")).unwrap();
+        let t = table();
+        let go = |line: &str, cwd: &Path| {
+            let (cwd, told) = (cwd.to_str(), ws.to_str());
+            look(Some(&t), line, cwd, AGENT, told, Some(since), &|_| false).spared
+        };
+        assert!(go("rm -rf new", &ws));
+        // 다른 스레드의 폴더로 옮겨 가도, 그 폴더를 가리켜도 봐주지 않는다.
+        assert!(!go("rm -rf new", &other));
+        assert!(!go("rm -rf ../harkroom-other/new", &ws));
+        let _ = std::fs::remove_dir_all(ws.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_was_there_before_the_turn_is_not_made_by_it() {
+        let ws = workspace("before");
+        std::fs::write(ws.join("both"), "x").unwrap();
+        std::fs::write(ws.join("kept"), "x").unwrap();
+        let since = tick();
+        // 다른 파일 시스템에서 옮겨 온 것 — 새로 생기지만 고친 때는 옛것이다.
+        let day_ago = since - Duration::from_secs(86_400);
+        let stamp = |p: &Path| {
+            let f = std::fs::File::open(p).unwrap();
+            f.set_modified(day_ago).unwrap();
+        };
+        std::fs::create_dir_all(ws.join("file")).unwrap();
+        std::fs::write(ws.join("file/old"), "x").unwrap();
+        stamp(&ws.join("file/old"));
+        std::fs::create_dir_all(ws.join("dir/sub")).unwrap();
+        stamp(&ws.join("dir/sub"));
+        // 이름이 둘인 옛 파일 — 하나라도 남으면 내용이 남는다.
+        for d in ["l1", "l2", "l3"] {
+            std::fs::create_dir(ws.join(d)).unwrap();
+        }
+        std::fs::hard_link(ws.join("both"), ws.join("l1/a")).unwrap();
+        std::fs::rename(ws.join("both"), ws.join("l2/b")).unwrap();
+        std::fs::hard_link(ws.join("kept"), ws.join("l3/c")).unwrap();
+        for (line, spared) in [
+            ("rm -rf file", false),
+            ("rm -rf dir", false),
+            ("rm -rf l1", true),
+            ("rm -rf l2", true),
+            ("rm -rf l1 l2", false),
+            ("rm -rf l3 l3/", true),
+        ] {
+            assert_eq!(at(&ws, line, since).spared, spared, "{line}");
+        }
+        let _ = std::fs::remove_dir_all(ws);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_command_has_one_budget_for_walking() {
+        let ws = workspace("budget");
+        let since = tick();
+        for d in ["a", "b"] {
+            std::fs::create_dir(ws.join(d)).unwrap();
+            for n in 0..20 {
+                std::fs::write(ws.join(d).join(n.to_string()), "").unwrap();
+            }
+        }
+        let mut walk = Walk::new(since);
+        walk.left = 30;
+        assert!(walk.born(&ws.join("a")));
+        assert!(!walk.born(&ws.join("b")));
+        let mut late = Walk::new(since);
+        late.start = Instant::now().checked_sub(WALK_TIME * 2).unwrap();
+        assert!(!late.born(&ws.join("a")));
+        let _ = std::fs::remove_dir_all(ws);
+    }
+
+    #[test]
+    fn a_panic_leaves_only_its_place() {
+        assert_eq!(quietly(|| 1), Some(1));
+        let r = quietly(|| -> u8 { panic!("{SECRET}") });
+        assert_eq!(r, None);
+        assert!(!JUDGING.get());
+        let line = panic_line(Some(std::panic::Location::caller()));
+        assert!(line.contains("turn_command_look.rs:"), "{line}");
     }
 
     #[cfg(unix)]
@@ -534,7 +756,7 @@ mod tests {
     fn only_a_repository_we_merge_counts_as_ours() {
         let t = table();
         let ids = |line: &str| -> Vec<String> {
-            let l = look(Some(&t), line, None, AGENT, None, &|r| r == "o/ours");
+            let l = look(Some(&t), line, None, AGENT, None, None, &|r| r == "o/ours");
             l.verdict.hits.into_iter().map(|h| h.id).collect()
         };
         let ours = ids("gh pr create -R o/ours --title x");
@@ -580,6 +802,7 @@ mod tests {
         let turn = Turn {
             agent_id: AGENT,
             lease: Some(&lease),
+            workspace: None,
             since: None,
             server: "https://s",
         };
@@ -596,6 +819,60 @@ mod tests {
         // hook 이 읽을 수 있는 것은 이것뿐이다 — 허락도 거절도 없다.
         assert_eq!(v.as_object().unwrap().len(), 1);
         v["seen"].as_bool().unwrap()
+    }
+
+    /// 막는 hook 이 묻는 꼴 — 답의 `pass`.
+    fn guarded(looks: &Arc<Looks>, line: &str, kind: RunnerLinkKind, send: &Send1) -> Value {
+        let mut req = request(line);
+        if let RunnerLinkRequest::McpRequest { payload, .. } = &mut req {
+            payload["params"]["arguments"]["guard"] = json!(true);
+        }
+        let lease = TurnLease {
+            lease_id: "L".into(),
+            token: "T".into(),
+            agent_id: AGENT.into(),
+        };
+        let turn = Turn {
+            agent_id: AGENT,
+            lease: Some(&lease),
+            workspace: None,
+            since: None,
+            server: "https://s",
+        };
+        let out = maybe_handle(looks, &req, kind, &turn, &|_| false, &|| Arc::clone(send));
+        let Some(RunnerLinkResponse::McpResponse { messages, .. }) = out else {
+            panic!("no answer");
+        };
+        let text = &messages[0]["result"]["content"][0]["text"];
+        let v: Value = serde_json::from_str(text.as_str().unwrap()).unwrap();
+        v["pass"].clone()
+    }
+
+    #[test]
+    fn a_guard_hears_an_answer_only_when_the_command_was_judged() {
+        let hook = RunnerLinkKind::Hook;
+        // 첫 명령도 표를 받아 판정한다.
+        let (send, _rx) = server(200, TABLE);
+        let looks = Arc::default();
+        assert_eq!(guarded(&looks, "rm -rf /srv", hook, &send), "ask");
+        assert_eq!(guarded(&looks, "ls", hook, &send), "none");
+        assert_eq!(guarded(&looks, "some-tool x", hook, &send), "none");
+        assert_eq!(guarded(&looks, " ", hook, &send), Value::Null);
+        let bridge = RunnerLinkKind::Bridge;
+        assert_eq!(guarded(&looks, "ls", bridge, &send), Value::Null);
+        // 표를 못 받았으면 답이 없고, 읽지 못한 표면 묻는다. 꺼진 서버는 꺼졌다고 한다.
+        for (status, table, want) in [
+            (500, "", Value::Null),
+            (200, "{}", json!("ask")),
+            (404, "", json!("off")),
+        ] {
+            let (send, _rx) = server(status, table);
+            assert_eq!(
+                guarded(&Arc::default(), "ls", hook, &send),
+                want,
+                "{status}"
+            );
+        }
     }
 
     fn wait(rx: &Receiver<Sent>) -> Sent {

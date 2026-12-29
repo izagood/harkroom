@@ -401,7 +401,7 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
             turn_id,
             runner_env: self.runner_env,
         };
-        let assembled =
+        let mut assembled =
             match assemble_attempt(&mcp, Some(&prep.cause), self.pat, prep.lease_dir.clone()) {
                 Ok(a) => a,
                 Err(e) => {
@@ -416,6 +416,10 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
                     });
                 }
             };
+        if let Some(t) = assembled.turn.as_mut() {
+            let dir = prep.workspace_dir.as_deref();
+            t.workspace = dir.and_then(|d| d.to_str().map(str::to_owned));
+        }
         // 읽기 전용 pi — 띄우기 전에 그 턴의 열쇠를 잠깐 맡겨 도구 이름을 묻는다(정본 `mentionTurn.ts` 1588). 열쇠가 없는 턴은
         // 묻지 않는다(내장 읽기 도구만).
         if parts.borrow().needs_readonly_tool_query() {
@@ -455,6 +459,7 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
                 bridge: String::new(),
                 shell: String::new(),
             },
+            workspace: None,
         });
         let cause = prep.cause.clone();
         let spawn_turn_id = turn_id.to_string();

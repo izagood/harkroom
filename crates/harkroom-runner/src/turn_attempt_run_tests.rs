@@ -36,6 +36,9 @@ impl RunnerLink for &Link {
             "/agent/activity" => "activity",
             _ => "other",
         };
+        if tag == "keys" {
+            assert_eq!(turn["workspace"], "/w/k", "맡길 때마다 작업 폴더를 싣는다");
+        }
         if tag == "activity" {
             push(&self.0, tag.to_string());
         } else {
@@ -154,7 +157,7 @@ impl AttemptParts for Parts {
             ..Seen::default()
         });
         Ok(AttemptPrep {
-            workspace_dir: None,
+            workspace_dir: Some("/w/k".into()),
             key: "k".into(),
             cause: "m1".into(),
             secrets: self.secrets,
