@@ -1047,33 +1047,92 @@ async fn giving_a_key_lines_up_with_definition_saves() {
     }
 }
 
-type Seal = fn(&str, i32) -> rp::SealedVersion;
-const KEEP_KEY: Option<Seal> = None;
-
-fn new_key(_: &str, v: i32) -> rp::SealedVersion {
-    rp::SealedVersion {
-        sealed: format!("edited:{v}"),
-        size_bytes: 6,
-    }
+/// 시험용 키 파일로 여는 봉인 상태.
+async fn edit_state(pool: &PgPool) -> ke::KeyEnterState {
+    let dir = std::env::temp_dir().join(format!("exec-key-edit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("k1"), "11".repeat(32)).unwrap();
+    // SAFETY: 시험마다 프로세스가 따로이고 아직 다른 스레드가 env 를 읽지 않는다.
+    unsafe { std::env::set_var("HARKROOM_SECRET_KEYS_DIR", &dir) };
+    let trust = std::sync::Arc::new(harkroom_server::trust_proxy::TrustProxy::None);
+    ke::load_state(pool.clone(), trust).await.unwrap().unwrap()
 }
 
-/// 그 비밀의 살아 있는 봉인.
-const LIVE_SEAL: &str =
-    "select sealed from secret_version where secret_id = $1::uuid and revoked_at is null";
 /// 그 에이전트의 연결 순서.
 const ORDER: &str = "select string_agg(credential_id::text, ',' order by position) from agent_exec_credential where agent_id = $1::uuid";
+const LINK_ENV: &str = "select k.env::text from exec_credential c join exec_key_link k on k.id = c.key_link_id where c.id = $1::uuid";
+
+/// 그 에이전트의 턴 하나 — 임대를 만들고 실제 턴 답을 받는다.
+struct Turns {
+    pool: PgPool,
+    st: harkroom_server::core::agent_secret_reveal::AgentSecretRevealState,
+    bot: String,
+    op: String,
+    channel: String,
+}
+
+impl Turns {
+    async fn new(pool: &PgPool, owner: &str, bot: &str, tag: &str) -> Self {
+        let op = "insert into operator(owner_account_id, name, token_hash, last_seen_at) values ($1::uuid, $2, $2, now()) returning id::text";
+        let ch = "insert into channel(name, kind) values ($1, 'standard') returning id::text";
+        Self {
+            pool: pool.clone(),
+            st: harkroom_server::core::agent_secret_reveal::load_state(pool.clone())
+                .await
+                .unwrap()
+                .with_credential(true),
+            bot: bot.into(),
+            op: one(pool, op, &[owner, tag]).await,
+            channel: one(pool, ch, &[tag]).await,
+        }
+    }
+
+    /// `leased` 가 비면 턴 답이 줄을 고르고, 있으면 임대에 적힌 그 줄로 답한다. (주소, 모델, env, 꺼낸 값 몸).
+    async fn run(&self, tok: &str, leased: &str) -> (String, Option<String>, Value, String) {
+        use harkroom_server::core::agent_combo_credential::{self as cc, Answer};
+        let root = one(
+            &self.pool,
+            "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'x', 'user') returning id::text",
+            &[&self.channel, &self.bot],
+        )
+        .await;
+        let lease = one(
+            &self.pool,
+            "insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, credential_id, expires_at) \
+             values (encode(sha256(convert_to($1, 'UTF8')), 'hex'), $2::uuid, $3::uuid, $4::uuid, $5::uuid, $4::uuid, nullif($6, '')::uuid, now() + interval '5 minutes') \
+             returning id::text",
+            &[tok, &self.bot, &self.op, &root, &self.channel, leased],
+        )
+        .await;
+        match cc::turn_credential_as_owner(&self.st, &self.bot, &self.op, &lease, tok)
+            .await
+            .unwrap()
+        {
+            Answer::CredentialKey {
+                base_url,
+                model,
+                env,
+                reveal,
+                ..
+            } => (base_url, model, env.to_json(), reveal.to_string()),
+            Answer::Refused(d) => panic!("refused: {}", d.code()),
+            Answer::Secret(d) => panic!("secret: {}", d.code()),
+            _ => panic!("not a key answer"),
+        }
+    }
+}
 
 #[tokio::test]
 async fn settings_of_a_saved_key_can_be_edited_in_place() {
     let Some(pool) = db().await else { return };
     harness_on();
     kc::enable();
+    let st = edit_state(&pool).await;
     let owner = human(&pool, "ed-owner").await;
     let other = human(&pool, "ed-other").await;
     let bot = agent(&pool, "ed-bot", &owner, "claude-code").await;
     let (me, them, s) = (person(&owner, "admin"), person(&other, "admin"), session());
-    let custom = json!({"baseUrl": "https://old.example.com", "value": "k", "model": "m-1",
-        "env": {"MAX_THINKING_TOKENS": "1000", "DISABLE_TELEMETRY": "1"}, "agentIds": [bot.clone()]});
+    let custom = json!({"baseUrl": "https://old.example.com", "value": "k", "model": "m-1", "agentIds": [bot.clone()]});
     let (e, secret) = enter(&pool, &me, custom).await.unwrap();
     let id = e.credential_id.as_str();
     // 뒤에 줄 하나를 더 둔다 — 고친 줄이 맨 뒤로 밀리지 않는지 본다.
@@ -1085,61 +1144,81 @@ async fn settings_of_a_saved_key_can_be_edited_in_place() {
     .await
     .unwrap();
     let order = one(&pool, ORDER, &[&bot]).await;
+    let turns = Turns::new(&pool, &owner, &bot, "ed-turn").await;
     let edit = |b: Value| ed::parse(&b).unwrap();
-    // 턴이 읽는 것과 같은 판정 — 고친 값이 다음 턴에 실린다.
-    let turn = || async {
-        use harkroom_server::core::agent_exec_credential as aec;
-        let mut c = pool.acquire().await.unwrap();
-        let root = "00000000-0000-4000-8000-0000000000ff";
-        let r = aec::resolve_id_on(&mut c, &bot, root, root, id)
-            .await
-            .unwrap();
-        let env: Value = serde_json::from_str(r.key_env.as_deref().unwrap()).unwrap();
-        (r.base_url.unwrap(), r.key_model, env)
-    };
 
-    // 읽기 — env 는 이름만.
-    let got = ed::read(&pool, &me, &s, id).await.unwrap();
-    assert_eq!(
-        got,
-        json!({"provider": "custom", "custom": true, "baseUrl": "https://old.example.com",
-               "model": "m-1", "envNames": ["DISABLE_TELEMETRY", "MAX_THINKING_TOKENS"]})
-    );
-
-    // 모델·env 만 — 키는 그대로다. null 은 저장된 값을 지키고, 빠진 이름은 지워진다.
-    let b =
-        json!({"model": "m-2", "env": {"MAX_THINKING_TOKENS": null, "DISABLE_AUTOUPDATER": "1"}});
-    let done = ed::edit(&pool, &me, &s, id, &edit(b), KEEP_KEY)
-        .await
-        .unwrap();
-    assert_eq!((done.fields, done.version), (vec!["model", "env"], None));
-    assert_eq!(one(&pool, LIVE_SEAL, &[&secret]).await, "kc-sealed-marker");
-    let env = json!({"MAX_THINKING_TOKENS": "1000", "DISABLE_AUTOUPDATER": "1"});
-    assert_eq!(
-        turn().await,
-        (
-            "https://old.example.com".into(),
-            Some("m-2".into()),
-            env.clone()
-        )
-    );
-
-    // 주소는 키를 같이 넣어야 바뀐다. 거절되면 다른 칸도 그대로다.
-    let b = json!({"baseUrl": "https://new.example.com", "model": "m-3"});
+    // 모르는 이름의 env 는 키를 같이 넣어야 더해진다. 거절되면 아무것도 바뀌지 않는다.
+    let b = json!({"env": {"MAX_THINKING_TOKENS": "1000", "MY_SETTING": "hidden-value"}});
     assert!(matches!(
-        ed::edit(&pool, &me, &s, id, &edit(b.clone()), KEEP_KEY).await,
+        ed::edit(&st, &me, &s, id, &edit(b.clone()), None).await,
         Err(ed::EditError::ValueRequired)
     ));
-    assert_eq!(turn().await.1.as_deref(), Some("m-2"));
-    let done = ed::edit(&pool, &me, &s, id, &edit(b), Some(new_key))
+    assert_eq!(one(&pool, LINK_ENV, &[id]).await, "{}");
+    let done = ed::edit(&st, &me, &s, id, &edit(b), Some(b"key-one"))
         .await
         .unwrap();
-    assert_eq!(done.version, Some(2));
-    assert_eq!(one(&pool, LIVE_SEAL, &[&secret]).await, "edited:2");
-    assert_eq!(
-        turn().await,
-        ("https://new.example.com".into(), Some("m-3".into()), env)
+    assert_eq!((done.fields, done.version), (vec!["env", "value"], Some(2)));
+    // DB 에는 봉인 글만, 읽기에는 이름만.
+    let stored = one(&pool, LINK_ENV, &[id]).await;
+    assert!(
+        stored.contains("$sealed")
+            && !stored.contains("hidden-value")
+            && !stored.contains("MY_SETTING"),
+        "{stored}"
     );
+    assert_eq!(
+        ed::read(&st, &me, &s, id).await.unwrap(),
+        json!({"provider": "custom", "custom": true, "baseUrl": "https://old.example.com",
+               "model": "m-1", "envNames": ["MAX_THINKING_TOKENS", "MY_SETTING"]})
+    );
+
+    // 모델과 아는 이름만 — 키를 안 보내면 지금 키 그대로다. null 은 저장된 값을 지킨다. 다음 턴이 새 값을 받는다.
+    let b = json!({"model": "m-2", "env": {"MAX_THINKING_TOKENS": "2000", "MY_SETTING": null}});
+    let done = ed::edit(&st, &me, &s, id, &edit(b), None).await.unwrap();
+    assert_eq!((done.fields, done.version), (vec!["model", "env"], None));
+    let env = json!({"MAX_THINKING_TOKENS": "2000", "MY_SETTING": "hidden-value"});
+    for (tok, leased) in [("ed-t1", id), ("ed-t2", "")] {
+        let (url, model, got, key) = turns.run(tok, leased).await;
+        assert_eq!(url, "https://old.example.com");
+        assert_eq!((model.as_deref(), got), (Some("m-2"), env.clone()));
+        assert!(key.contains("key-one"));
+    }
+
+    // 주소는 키를 같이 넣어야 바뀌고(경로만 달라도), 모르는 이름의 옛 값은 따라가지 않는다. 거절되면 다른 칸도 그대로다.
+    for (b, key) in [
+        (
+            json!({"baseUrl": "https://new.example.com", "model": "m-3"}),
+            None,
+        ),
+        (
+            json!({"baseUrl": "https://old.example.com/v2", "env": {}}),
+            None,
+        ),
+        (
+            json!({"baseUrl": "https://new.example.com", "model": "m-3"}),
+            Some(&b"key-two"[..]),
+        ),
+    ] {
+        let got = ed::edit(&st, &me, &s, id, &edit(b), key).await;
+        match key {
+            None => assert!(matches!(got, Err(ed::EditError::ValueRequired))),
+            Some(_) => assert!(matches!(got, Err(ed::EditError::EnvValueRequired))),
+        }
+    }
+    let (url, model, got, key) = turns.run("ed-t3", id).await;
+    assert_eq!(
+        (url.as_str(), model.as_deref()),
+        ("https://old.example.com", Some("m-2"))
+    );
+    assert!(got == env && key.contains("key-one"));
+    let b = json!({"baseUrl": "https://new.example.com", "model": null, "env": {"MAX_THINKING_TOKENS": null}});
+    ed::edit(&st, &me, &s, id, &edit(b), Some(b"key-two"))
+        .await
+        .unwrap();
+    let (url, model, got, key) = turns.run("ed-t4", id).await;
+    assert_eq!((url.as_str(), model), ("https://new.example.com", None));
+    assert_eq!(got, json!({"MAX_THINKING_TOKENS": "2000"}));
+    assert!(key.contains("key-two"));
     let name = one(
         &pool,
         "select name from exec_credential where id = $1::uuid",
@@ -1151,53 +1230,201 @@ async fn settings_of_a_saved_key_can_be_edited_in_place() {
     // 공식 주소로는 못 바꾼다 — 종류가 달라진다.
     let b = json!({"baseUrl": "https://api.anthropic.com"});
     assert!(matches!(
-        ed::edit(&pool, &me, &s, id, &edit(b), Some(new_key)).await,
+        ed::edit(&st, &me, &s, id, &edit(b), Some(b"k")).await,
         Err(ed::EditError::Combo(ComboError::Invalid("baseUrl")))
     ));
 
-    // 남의 키는 관리자도 못 읽고 못 고친다. 관리자가 아니게 된 주인은 설정을 못 고친다. 에이전트가 쥔 토큰도 안 된다.
+    // 남의 키는 관리자도 못 읽고 못 고친다. 관리자가 아니게 된 주인은 설정을 못 고친다. PAT 도 안 된다.
     let pat = Auth {
         via: Some(Via::Pat),
         ..Auth::default()
     };
     let member = person(&owner, "member");
     assert!(matches!(
-        ed::read(&pool, &them, &s, id).await,
+        ed::read(&st, &them, &s, id).await,
         Err(ComboError::Forbidden)
     ));
     for (who, auth) in [(&them, &s), (&member, &s), (&me, &pat)] {
+        for b in [
+            json!({"model": "x"}),
+            json!({"baseUrl": "https://x.example.com"}),
+            json!({"env": {"DISABLE_TELEMETRY": "1"}}),
+        ] {
+            assert!(matches!(
+                ed::edit(&st, who, auth, id, &edit(b), Some(b"k")).await,
+                Err(ed::EditError::Combo(ComboError::Forbidden))
+            ));
+        }
+    }
+    assert!(turns.run("ed-t5", id).await.3.contains("key-two"));
+
+    // 넣은 키의 연결은 이 길로만 고친다 — 키 연결 길은 만들지도 고치지도 못한다.
+    use harkroom_server::core::exec_combo as ec;
+    let link = one(
+        &pool,
+        "select key_link_id::text from exec_credential where id = $1::uuid",
+        &[id],
+    )
+    .await;
+    let plain = one(
+        &pool,
+        "insert into secret(name, kind, owner_account_id) values ('ed-plain', 'text', $1::uuid) returning id::text",
+        &[&owner],
+    )
+    .await;
+    let input = |sid: &str| {
+        ec::KeyLinkInput::parse(
+            &json!({"name": "ed-l", "baseUrl": "https://x.example.com", "secretId": sid}),
+        )
+        .unwrap()
+    };
+    assert!(matches!(
+        ec::create_key_link(&pool, &me, &s, &input(&secret)).await,
+        Err(ComboError::Forbidden)
+    ));
+    let own = ec::create_key_link(&pool, &me, &s, &input(&plain))
+        .await
+        .unwrap();
+    for (link, sid) in [(&link, &secret), (&link, &plain), (&own, &secret)] {
         assert!(matches!(
-            ed::edit(&pool, who, auth, id, &edit(json!({"model": "x"})), KEEP_KEY).await,
-            Err(ed::EditError::Combo(ComboError::Forbidden))
+            ec::update_key_link(&pool, &me, &s, link, &input(sid)).await,
+            Err(ComboError::Forbidden)
         ));
     }
-    assert_eq!(turn().await.1.as_deref(), Some("m-3"));
+    ec::update_key_link(&pool, &me, &s, &own, &input(&plain))
+        .await
+        .unwrap();
 
     // 연결·순서·부여는 처음 그대로다.
     assert_eq!(one(&pool, ORDER, &[&bot]).await, order);
     assert_eq!(count(&pool, GRANT_OF, &[&secret, &bot]).await, 1);
 }
 
+/// 턴이 주소를 읽은 뒤 키를 꺼내기 전에 둘이 함께 바뀌어도, 새 키가 옛 주소와 짝지어 나가지 않는다 — 두 턴 길 모두.
+#[tokio::test]
+async fn a_turn_never_pairs_a_new_key_with_the_old_address() {
+    let Some(pool) = db().await else { return };
+    harness_on();
+    kc::enable();
+    let st = edit_state(&pool).await;
+    let owner = human(&pool, "er-owner").await;
+    let bot = agent(&pool, "er-bot", &owner, "claude-code").await;
+    let (me, s) = (person(&owner, "admin"), session());
+    let custom =
+        json!({"baseUrl": "https://a.example.com", "value": "k", "agentIds": [bot.clone()]});
+    let (e, secret) = enter(&pool, &me, custom).await.unwrap();
+    let id = e.credential_id.as_str();
+    let turns = std::sync::Arc::new(Turns::new(&pool, &owner, &bot, "er-turn").await);
+    const SEAL_OF: &str =
+        "select sealed from secret_version where secret_id = $1::uuid and version = $2::int";
+    let to = |url: &str| ed::parse(&json!({ "baseUrl": url })).unwrap();
+    for (n, leased) in [("chosen", ""), ("leased", id)] {
+        // 두 상태를 진짜로 만들어 둔다: (a, 키 하나) → (b, 키 둘). 그 뒤 앞 상태로 되돌려 놓고 턴 도중에 뒤 상태로 넘긴다.
+        ed::edit(
+            &st,
+            &me,
+            &s,
+            id,
+            &to("https://a.example.com/x"),
+            Some(b"key-a"),
+        )
+        .await
+        .unwrap();
+        let a = ed::edit(
+            &st,
+            &me,
+            &s,
+            id,
+            &to("https://a.example.com"),
+            Some(b"key-a"),
+        )
+        .await
+        .unwrap()
+        .version
+        .unwrap()
+        .to_string();
+        let seal_a = one(&pool, SEAL_OF, &[&secret, &a]).await;
+        let b = ed::edit(
+            &st,
+            &me,
+            &s,
+            id,
+            &to("https://b.example.com"),
+            Some(b"key-b"),
+        )
+        .await
+        .unwrap()
+        .version
+        .unwrap()
+        .to_string();
+        let set = "update exec_key_link set base_url = $2 where secret_id = $1::uuid";
+        let live = "update secret_version set sealed = $3, revoked_at = null where secret_id = $1::uuid and version = $2::int";
+        let off = "update secret_version set revoked_at = now() where secret_id = $1::uuid and version = $2::int";
+        let on = "update secret_version set revoked_at = null where secret_id = $1::uuid and version = $2::int";
+        run(&pool, set, &[&secret, "https://a.example.com"]).await;
+        run(&pool, off, &[&secret, &b]).await;
+        run(&pool, live, &[&secret, &a, &seal_a]).await;
+
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("lock table secret_version in access exclusive mode")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let (t, tok, line) = (turns.clone(), format!("er-{n}"), leased.to_owned());
+        let turn = tokio::spawn(async move { t.run(&tok, &line).await });
+        // 턴이 주소를 읽고 키를 꺼내려고 기다릴 때까지.
+        let waiting = "select count(*) from pg_locks where relation = 'secret_version'::regclass and not granted";
+        for i in 0.. {
+            let w: i64 = sqlx::query_scalar(waiting).fetch_one(&pool).await.unwrap();
+            if w > 0 {
+                break;
+            }
+            assert!(i < 200, "{n}: the turn never reached the key");
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        for (sql, arg) in [
+            (set, "https://b.example.com"),
+            (off, a.as_str()),
+            (on, b.as_str()),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(&secret)
+                .bind(arg)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
+        let (url, _, _, key) = turn.await.unwrap();
+        assert_eq!(url, "https://b.example.com", "{n}");
+        assert!(key.contains("key-b"), "{n}");
+    }
+}
+
 #[tokio::test]
 async fn a_provider_key_has_only_its_value_to_change() {
     let Some(pool) = db().await else { return };
+    let st = edit_state(&pool).await;
     let owner = human(&pool, "ed-prov").await;
     let (me, s) = (person(&owner, "admin"), session());
-    let (e, secret) = enter(&pool, &me, json!({"provider": "openai", "value": "k"}))
+    let (e, _) = enter(&pool, &me, json!({"provider": "openai", "value": "k"}))
         .await
         .unwrap();
     let id = e.credential_id.as_str();
     assert_eq!(
-        ed::read(&pool, &me, &s, id).await.unwrap()["custom"],
+        ed::read(&st, &me, &s, id).await.unwrap()["custom"],
         json!(false)
     );
-    let b = ed::parse(&json!({"model": "m"})).unwrap();
-    assert!(matches!(
-        ed::edit(&pool, &me, &s, id, &b, Some(new_key)).await,
-        Err(ed::EditError::Combo(ComboError::Invalid("provider")))
-    ));
-    assert_eq!(one(&pool, LIVE_SEAL, &[&secret]).await, "kc-sealed-marker");
-    let done = ed::edit(&pool, &me, &s, id, &ed::Edit::default(), Some(new_key))
+    for b in [
+        json!({"model": "m"}),
+        json!({"baseUrl": "https://x.example.com"}),
+    ] {
+        assert!(matches!(
+            ed::edit(&st, &me, &s, id, &ed::parse(&b).unwrap(), Some(b"k")).await,
+            Err(ed::EditError::Combo(ComboError::Invalid("provider")))
+        ));
+    }
+    let done = ed::edit(&st, &me, &s, id, &ed::Edit::default(), Some(b"k2"))
         .await
         .unwrap();
     assert_eq!((done.fields, done.version), (vec!["value"], Some(2)));

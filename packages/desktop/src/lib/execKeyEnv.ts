@@ -12,6 +12,27 @@ export const ENV_TOTAL_MAX = 256 * 1024;
 export const ENV_VALUE_MAX = 64 * 1024;
 export const MODEL_MAX = 120;
 
+/**
+ * 넣은 키를 고칠 때 키를 다시 넣지 않고 더하거나 바꿀 수 있는 이름. 서버 `core/exec_key_edit.rs` 의 `KEYLESS_ENV` 와 같다(시험이 견준다).
+ */
+export const KEYLESS_ENV: readonly string[] = [
+  'ANTHROPIC_MODEL',
+  'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+  'ANTHROPIC_DEFAULT_SONNET_MODEL',
+  'ANTHROPIC_DEFAULT_OPUS_MODEL',
+  'CLAUDE_CODE_AUTO_MODE_MODEL',
+  'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
+  'CLAUDE_CODE_AUTO_MODE_SERVER',
+  'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
+  'CLAUDE_CODE_MAX_OUTPUT_TOKENS',
+  'CLAUDE_CODE_SUBAGENT_MODEL',
+  'MAX_THINKING_TOKENS',
+  'DISABLE_TELEMETRY',
+  'DISABLE_ERROR_REPORTING',
+  'DISABLE_AUTOUPDATER',
+  'DISABLE_PROMPT_CACHING',
+];
+
 /** harkroom 이 턴마다 직접 채우는 이름 — 덮으면 턴이 서지 않는다. */
 export const envNameReserved = (name: string): boolean => name === 'CLAUDE_CONFIG_DIR' || name.startsWith('HARKROOM_');
 

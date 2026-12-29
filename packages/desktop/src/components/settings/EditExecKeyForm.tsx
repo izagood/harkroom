@@ -2,7 +2,8 @@
  * 넣은 API 키 고치기 — 「AI 연결」과 에이전트별 연결 목록이 같이 쓴다. 지우고 다시 넣지 않고 주소·모델·추가 설정·키를 고친다.
  *
  * - 열 때 서버에서 지금 설정을 읽어 채운다(`GET /exec/keys/{id}/settings`). 그 길이 없는 서버(null)에서는 키만 바꾼다(`replaceOnly`).
- * - 키는 다시 보여 주지 않는다. 비워 두면 지금 키 그대로다. 주소를 바꿀 때만 키를 다시 넣어야 한다(서버도 거절한다).
+ * - 키는 다시 보여 주지 않는다. 비워 두면 지금 키 그대로다. 주소를 바꾸거나 [`KEYLESS_ENV`] 밖의 추가 설정을 적을 때만 키를 다시
+ *   넣어야 한다. 주소를 바꿀 때 그 밖의 추가 설정은 값도 새로 적는다(서버도 같은 것을 거절한다).
  * - 추가 설정은 이름만 온다. 값 자리에 [`ENV_MASK`] 를 적어 두고, 그대로 두면 저장된 값을 쓴다(`null` 로 보낸다).
  * - 실패하면 적은 것을 지우지 않는다. 키도 가려진 칸에 남아 고친 칸만 다시 보내면 된다. 닫으면 사라진다.
  */
@@ -10,7 +11,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 
 import { useT } from '../../i18n/useT';
 import { ApiError, type ExecKeyEdit, type ExecKeySettings } from '../../lib/api';
-import { keyValueOk, modelOk, parseEnvLines } from '../../lib/execKeyEnv';
+import { KEYLESS_ENV, keyValueOk, modelOk, parseEnvLines } from '../../lib/execKeyEnv';
 import { useActiveStore } from '../../state/communities';
 import { getController } from '../../state/controller';
 import { BadMark, customUrlOk, EnvNote, field, KeyInput, keyFailReason, providerLabel } from './ExecKeyForms';
@@ -73,9 +74,13 @@ export function EditExecKeyForm({ credentialId, title, replaceOnly, onClose, onS
   const modelChanged = custom && model.trim() !== (now.model ?? '');
   const urlBad = custom && !customUrlOk(baseUrl);
   const modelBad = custom && !modelOk(model);
-  const envBad = problems.length > 0 || orphan !== undefined;
+  const free = (n: string) => !KEYLESS_ENV.includes(n);
+  const stale = urlChanged ? Object.keys(env).find((n) => env[n] === null && free(n)) : undefined;
+  const envNeedsKey = Object.keys(env).find((n) => env[n] !== null && free(n));
+  const envBad = problems.length > 0 || orphan !== undefined || stale !== undefined;
   const keyBad = !keyValueOk(value);
-  const keyMissing = urlChanged && !urlBad && value.trim() === '';
+  const keyMissing = ((urlChanged && !urlBad) || (envNeedsKey !== undefined && !envBad)) && value.trim() === '';
+  const keyMissingText = urlChanged || envNeedsKey === undefined ? t('execKey.edit.keyMissing') : t('execKey.edit.keyForEnv', { name: envNeedsKey });
   const changed = urlChanged || modelChanged || (custom && envChanged) || value.trim() !== '';
   const ready = loaded.kind === 'ready' && !busy && changed && !urlBad && !modelBad && !envBad && !keyBad && !keyMissing;
 
@@ -98,7 +103,8 @@ export function EditExecKeyForm({ credentialId, title, replaceOnly, onClose, onS
       const refused = err instanceof ApiError && err.status < 500;
       if (!refused) { setFailed(t('execKey.edit.unsure')); onUnsure?.(); }
       else {
-        const reason = err.code === 'key_required' ? t('execKey.edit.keyMissing')
+        const reason = err.code === 'key_required' ? t('execKey.edit.keyRequired')
+          : err.code === 'env_required' ? t('execKey.edit.envRequired')
           : err.status === 403 ? t('execKey.edit.forbidden') : keyFailReason(err, t);
         setFailed(t('execKey.edit.failed', { reason }));
       }
@@ -149,6 +155,7 @@ export function EditExecKeyForm({ credentialId, title, replaceOnly, onClose, onS
                 <textarea id={id('env')} rows={Math.min(8, Math.max(3, stored.length + 1))} className={`mt-1 font-mono ${field}`} value={envText} disabled={busy} placeholder={t('aiKeys.envPlaceholder')} spellCheck={false}
                   aria-invalid={envBad} aria-describedby={id('env-note')} onChange={(e) => setEnvText(e.target.value)} />
                 {orphan !== undefined && <p className={note(true)}><BadMark />{t('execKey.edit.envMasked', { name: orphan })}</p>}
+                {orphan === undefined && stale !== undefined && <p className={note(true)}><BadMark />{t('execKey.edit.envStale', { name: stale })}</p>}
                 <EnvNote id={id('env-note')} problems={problems} hint={t(stored.length > 0 ? 'execKey.edit.envNote' : 'aiKeys.envNote')} hintClass="text-fg-muted" />
               </div>
             </>
@@ -158,7 +165,7 @@ export function EditExecKeyForm({ credentialId, title, replaceOnly, onClose, onS
             <KeyInput id={id('value')} value={value} onChange={setValue} disabled={busy} invalid={keyBad || keyMissing} describedBy={id('value-note')} />
             <p id={id('value-note')} className={note(keyBad || keyMissing)}>
               {(keyBad || keyMissing) && <BadMark />}
-              {t(keyBad ? 'execKey.keyBad' : keyMissing ? 'execKey.edit.keyMissing' : now ? 'execKey.edit.keyNote' : 'aiKeys.replace.note')}
+              {keyBad ? t('execKey.keyBad') : keyMissing ? keyMissingText : t(now ? 'execKey.edit.keyNote' : 'aiKeys.replace.note')}
             </p>
           </div>
           <p className="break-keep text-meta text-fg-muted">{t('execKey.edit.applies')}</p>

@@ -12,12 +12,14 @@
 //!   연결이 깨진다.
 //! - 빠진 칸은 그대로 둔다. `model: null`·빈 글은 비운다. `env` 는 통째로 바꾸되, 값이 `null` 인 이름은 저장된 값을 그대로 쓴다 —
 //!   읽기는 이름만 준다.
-//! - 주소가 바뀌면 `value` 도 있어야 한다([`EditError::ValueRequired`]).
+//! - 주소를 바꾸거나 [`KEYLESS_ENV`] 밖의 env 를 더하고 바꿀 때는 `value` 도 있어야 한다([`EditError::ValueRequired`]). 지우기는 없어도 된다.
+//! - 주소를 바꿀 때 [`KEYLESS_ENV`] 밖의 저장된 값은 이어 쓰지 않는다 — 다시 넣거나 지운다([`EditError::EnvValueRequired`]).
+//! - env 는 봉인해 저장한다(`exec_key_enter::StoredEnv`). 여기서도 이름만 내준다.
 //! - 턴은 임대마다 이 줄을 새로 읽는다 — 고친 값은 다음 턴부터 쓰이고 도는 턴은 그대로다.
 //! - 값과 env 값은 답·감사·오류·로그 어디에도 싣지 않는다.
 use super::exec_combo::{ComboError, base_url_ok, can_manage, human, uuid};
 use super::exec_key_central::{self as kc, provider_of};
-use super::exec_key_enter::{self as ke, KeyEnterState};
+use super::exec_key_enter::{self as ke, KeyEnterState, StoredEnv};
 use super::exec_key_replace as rp;
 use crate::auth::{Account, Auth, RequireAccount};
 use axum::body::Bytes;
@@ -25,9 +27,33 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::Response;
+use harkroom_proto::exec_key_env::{ExtraEnv, parse_env};
 use serde_json::{Map, Value, json};
-use sqlx::PgPool;
 use std::sync::Arc;
+
+/// 키를 다시 넣지 않고 더하거나 바꿀 수 있는 env 이름 — 모델과 동작만 정한다. 그 밖의 이름은 무엇을 하는지 모르므로 키를 다시 받는다.
+/// 데스크톱 `lib/execKeyEnv.ts` 의 같은 목록과 맞춘다.
+pub const KEYLESS_ENV: &[&str] = &[
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "CLAUDE_CODE_AUTO_MODE_MODEL",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+    "CLAUDE_CODE_AUTO_MODE_SERVER",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+    "MAX_THINKING_TOKENS",
+    "DISABLE_TELEMETRY",
+    "DISABLE_ERROR_REPORTING",
+    "DISABLE_AUTOUPDATER",
+    "DISABLE_PROMPT_CACHING",
+];
+
+fn keyless(name: &str) -> bool {
+    KEYLESS_ENV.contains(&name)
+}
 
 /// 한곳에서 다루는 길의 권한에 더해 쓰는 것. 키 연결 고치기·줄 이름 바꾸기 길이 이미 쓰는 권한이다(새 GRANT 없음).
 pub const EDIT_PRIVILEGES: &[(&str, &str)] = &[
@@ -73,8 +99,10 @@ type Settings = (String, String, String, Option<String>, String);
 #[derive(Debug)]
 pub enum EditError {
     Combo(ComboError),
-    /// 주소가 바뀌는데 키 값이 없다.
+    /// 키 값을 같이 넣어야 하는 고치기인데 없다.
     ValueRequired,
+    /// 주소가 바뀌는데 이어 쓰지 않는 env 값이 비었다.
+    EnvValueRequired,
 }
 
 impl From<ComboError> for EditError {
@@ -89,13 +117,28 @@ impl From<sqlx::Error> for EditError {
 }
 
 /// 받은 고치기. 키 값은 싣지 않는다(따로 `Zeroizing` 으로 든다).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, PartialEq, Eq, Default)]
 pub struct Edit {
     pub base_url: Option<String>,
     /// `Some(None)` = 비운다.
     pub model: Option<Option<String>>,
     /// 이름 → 새 값, `None` = 저장된 값 그대로.
     pub env: Option<Vec<(String, Option<String>)>>,
+}
+
+/// env 값은 싣지 않는다.
+impl std::fmt::Debug for Edit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env: Option<Vec<&String>> = self
+            .env
+            .as_ref()
+            .map(|e| e.iter().map(|(k, _)| k).collect());
+        f.debug_struct("Edit")
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("env", &env)
+            .finish()
+    }
 }
 
 impl Edit {
@@ -150,26 +193,57 @@ pub fn parse(body: &Value) -> Result<Edit, ComboError> {
 }
 
 /// 저장된 env 위에 고친 env 를 얹는다. 합친 결과를 넣을 때와 같은 규칙으로 본다. 저장된 적 없는 이름에 `None` 이 오면 거절한다.
-fn merge_env(stored: &Value, edit: &[(String, Option<String>)]) -> Result<Value, ComboError> {
+fn merge_env(stored: &ExtraEnv, edit: &[(String, Option<String>)]) -> Result<ExtraEnv, ComboError> {
     const BAD: ComboError = ComboError::Invalid("env");
     let mut out = Map::new();
     for (k, v) in edit {
         let v = match v {
-            Some(v) => Value::String(v.clone()),
-            None => stored.get(k).cloned().ok_or(BAD)?,
+            Some(v) => v.clone(),
+            None => stored
+                .iter()
+                .find_map(|(n, v)| (n == k).then(|| v.clone()))
+                .ok_or(BAD)?,
         };
-        out.insert(k.clone(), v);
+        out.insert(k.clone(), Value::String(v));
     }
-    let out = Value::Object(out);
-    harkroom_proto::exec_key_env::parse_env(&out).ok_or(BAD)?;
-    Ok(out)
+    parse_env(&Value::Object(out)).ok_or(BAD)
+}
+
+/// 키를 다시 받아야 하는 고치기인가, 이어 쓰면 안 되는 env 를 이어 쓰려 하나. 적은 값이 저장된 값과 같은지는 말하지 않는다.
+fn check_key(
+    stored: &ExtraEnv,
+    edit: &Edit,
+    url_changed: bool,
+    has_value: bool,
+) -> Result<(), EditError> {
+    let sets_env = edit
+        .env
+        .iter()
+        .flatten()
+        .any(|(k, v)| v.is_some() && !keyless(k));
+    if (url_changed || sets_env) && !has_value {
+        return Err(EditError::ValueRequired);
+    }
+    let keeps_env = match &edit.env {
+        Some(e) => e.iter().any(|(k, v)| v.is_none() && !keyless(k)),
+        None => stored.iter().any(|(k, _)| !keyless(k)),
+    };
+    if url_changed && keeps_env {
+        return Err(EditError::EnvValueRequired);
+    }
+    Ok(())
 }
 
 /// 커스텀 줄인가 — 주소가 공급자 표에 없거나, 커스텀만 가질 수 있는 설정이 있다.
-fn is_custom(base_url: &str, model: Option<&str>, env: &Value) -> bool {
-    provider_of(base_url) == "custom"
-        || model.is_some()
-        || env.as_object().is_some_and(|e| !e.is_empty())
+fn is_custom(base_url: &str, model: Option<&str>, env: &ExtraEnv) -> bool {
+    provider_of(base_url) == "custom" || model.is_some() || !env.is_empty()
+}
+
+/// 저장된 env 를 연다. 못 열면 그 칸을 이름으로 댄다.
+fn open_env(st: &KeyEnterState, secret_id: &str, text: &str) -> Result<ExtraEnv, ComboError> {
+    StoredEnv::read(Some(text))
+        .and_then(|e| e.open(Some(&st.keyring), secret_id))
+        .ok_or(ComboError::Invalid("env"))
 }
 
 fn actor<'a>(account: &'a Account, auth: &Auth) -> Result<&'a str, ComboError> {
@@ -181,24 +255,21 @@ fn actor<'a>(account: &'a Account, auth: &Auth) -> Result<&'a str, ComboError> {
 
 /// 지금 설정. env 는 이름만 준다.
 pub async fn read(
-    pool: &PgPool,
+    st: &KeyEnterState,
     account: &Account,
     auth: &Auth,
     credential_id: &str,
 ) -> Result<Value, ComboError> {
     let actor = actor(account, auth)?;
     uuid(credential_id, "credentialId")?;
-    let (_, _, base_url, model, env): Settings = sqlx::query_as(SETTINGS_SQL)
+    let (secret_id, _, base_url, model, env): Settings = sqlx::query_as(SETTINGS_SQL)
         .bind(actor)
         .bind(credential_id)
-        .fetch_optional(pool)
+        .fetch_optional(&st.write)
         .await?
         .ok_or(ComboError::Forbidden)?;
-    let env: Value = serde_json::from_str(&env).unwrap_or_else(|_| json!({}));
-    let names: Vec<&String> = env
-        .as_object()
-        .map(|e| e.keys().collect())
-        .unwrap_or_default();
+    let env = open_env(st, &secret_id, &env)?;
+    let names: Vec<&String> = env.iter().map(|(k, _)| k).collect();
     Ok(json!({
         "provider": provider_of(&base_url),
         "custom": is_custom(&base_url, model.as_deref(), &env),
@@ -213,31 +284,28 @@ pub struct Edited {
     pub version: Option<i32>,
 }
 
-/// 한 tx 로 고친다. `seal` 이 있으면 값도 새 판으로 바꾼다. 어디서든 실패하면 아무것도 바뀌지 않는다.
-pub async fn edit<F>(
-    pool: &PgPool,
+/// 한 tx 로 고친다. `value` 가 있으면 키도 새 판으로 바꾼다. 어디서든 실패하면 아무것도 바뀌지 않는다.
+pub async fn edit(
+    st: &KeyEnterState,
     account: &Account,
     auth: &Auth,
     credential_id: &str,
     edit: &Edit,
-    seal: Option<F>,
-) -> Result<Edited, EditError>
-where
-    F: FnOnce(&str, i32) -> rp::SealedVersion + Send,
-{
+    value: Option<&[u8]>,
+) -> Result<Edited, EditError> {
     let actor = actor(account, auth)?;
     uuid(credential_id, "credentialId")?;
-    let mut tx = pool.begin().await?;
-    let (secret_id, link_id, base_url, model, env): Settings =
+    let mut tx = st.write.begin().await?;
+    let (secret_id, link_id, base_url, model, env_text): Settings =
         sqlx::query_as(SETTINGS_FOR_UPDATE_SQL)
             .bind(actor)
             .bind(credential_id)
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(ComboError::Forbidden)?;
-    let env: Value = serde_json::from_str(&env).unwrap_or_else(|_| json!({}));
     let mut fields = Vec::new();
     if !edit.is_empty() {
+        let env = open_env(st, &secret_id, &env_text)?;
         if !is_custom(&base_url, model.as_deref(), &env) {
             return Err(ComboError::Invalid("provider").into());
         }
@@ -246,31 +314,34 @@ where
         }
         let new_url = edit.base_url.as_ref().unwrap_or(&base_url);
         let new_model = edit.model.as_ref().unwrap_or(&model);
-        let new_env = match &edit.env {
-            Some(e) => merge_env(&env, e)?,
-            None => env.clone(),
-        };
-        if *new_url != base_url {
+        let url_changed = *new_url != base_url;
+        if url_changed {
             if provider_of(new_url) != "custom" {
                 return Err(ComboError::Invalid("baseUrl").into());
             }
-            if seal.is_none() {
-                return Err(EditError::ValueRequired);
-            }
             fields.push("baseUrl");
         }
+        check_key(&env, edit, url_changed, value.is_some())?;
         if *new_model != model {
             fields.push("model");
         }
-        if new_env != env {
-            fields.push("env");
-        }
+        let new_env = match &edit.env {
+            Some(e) => Some(merge_env(&env, e)?).filter(|e| *e != env),
+            None => None,
+        };
+        let env_text = match &new_env {
+            Some(e) => {
+                fields.push("env");
+                ke::env_column(e, ke::seal_env(&st.keyring, &secret_id, e).as_deref())?
+            }
+            None => env_text,
+        };
         if !fields.is_empty() {
             sqlx::query(LINK_UPDATE_SQL)
                 .bind(&link_id)
                 .bind(new_url)
                 .bind(new_model.as_deref())
-                .bind(new_env.to_string())
+                .bind(env_text)
                 .execute(&mut *tx)
                 .await?;
         }
@@ -284,9 +355,10 @@ where
                 .await?;
         }
     }
-    let version = match seal {
-        Some(seal) => {
+    let version = match value {
+        Some(v) => {
             fields.push("value");
+            let seal = |id: &str, version: i32| rp::seal_text(&st.keyring, v, id, version);
             Some(rp::bump(&mut tx, actor, &secret_id, seal).await?.version)
         }
         None => None,
@@ -307,7 +379,12 @@ fn fail(e: EditError) -> Response {
         EditError::ValueRequired => crate::directory::json_err(
             StatusCode::BAD_REQUEST,
             "key_required",
-            "changing the address needs the key again",
+            "this change needs the key again",
+        ),
+        EditError::EnvValueRequired => crate::directory::json_err(
+            StatusCode::BAD_REQUEST,
+            "env_required",
+            "changing the address needs the extra settings again",
         ),
     }
 }
@@ -317,7 +394,7 @@ pub async fn read_route(
     RequireAccount(me, auth): RequireAccount,
     Path(credential_id): Path<String>,
 ) -> Response {
-    match read(&st.write, &me, &auth, &credential_id).await {
+    match read(&st, &me, &auth, &credential_id).await {
         Ok(v) => super::exec_combo_routes::json_ok(StatusCode::OK, v),
         Err(e) => fail(e.into()),
     }
@@ -358,10 +435,8 @@ pub async fn edit_route(
         Ok(v) => v,
         Err(e) => return fail(e.into()),
     };
-    let seal = value
-        .as_ref()
-        .map(|v| |secret_id: &str, version: i32| rp::seal_text(&st.keyring, v, secret_id, version));
-    match edit(&st.write, &me, &auth, &credential_id, &input, seal).await {
+    let value = value.as_ref().map(|v| -> &[u8] { v });
+    match edit(&st, &me, &auth, &credential_id, &input, value).await {
         Ok(done) => {
             let ip = crate::writes_settings::ip_of(&parts, &st.trust);
             crate::write::record_audit(
@@ -442,9 +517,13 @@ mod tests {
         }
     }
 
+    fn env(v: Value) -> ExtraEnv {
+        parse_env(&v).unwrap()
+    }
+
     #[test]
     fn a_null_env_value_keeps_what_is_stored() {
-        let stored = json!({"MAX_THINKING_TOKENS": "1", "DISABLE_TELEMETRY": "1"});
+        let stored = env(json!({"MAX_THINKING_TOKENS": "1", "DISABLE_TELEMETRY": "1"}));
         let keep = |n: &str| (n.to_owned(), None);
         let got = merge_env(
             &stored,
@@ -452,13 +531,58 @@ mod tests {
                 keep("MAX_THINKING_TOKENS"),
                 ("ANTHROPIC_MODEL".into(), Some("m".into())),
             ],
-        )
-        .unwrap();
-        assert_eq!(
-            got,
-            json!({"MAX_THINKING_TOKENS": "1", "ANTHROPIC_MODEL": "m"})
         );
+        let want = env(json!({"MAX_THINKING_TOKENS": "1", "ANTHROPIC_MODEL": "m"}));
+        assert_eq!(got.unwrap(), want);
         assert!(merge_env(&stored, &[keep("ANTHROPIC_MODEL")]).is_err());
+    }
+
+    #[test]
+    fn unknown_env_names_need_the_key_and_do_not_follow_a_new_address() {
+        let stored = env(json!({"MAX_THINKING_TOKENS": "1", "MY_SETTING": "a"}));
+        let verdict = |e: Value, url_changed, has_value| match check_key(
+            &stored,
+            &parse(&json!({ "env": e })).unwrap(),
+            url_changed,
+            has_value,
+        ) {
+            Ok(()) => "ok",
+            Err(EditError::ValueRequired) => "key",
+            Err(EditError::EnvValueRequired) => "env",
+            Err(EditError::Combo(_)) => "other",
+        };
+        // 그대로 두기·지우기·아는 이름 바꾸기는 키 없이 된다.
+        for e in [
+            json!({"MAX_THINKING_TOKENS": null, "MY_SETTING": null}),
+            json!({"MAX_THINKING_TOKENS": "2"}),
+        ] {
+            assert_eq!(verdict(e, false, false), "ok");
+        }
+        // 모르는 이름을 더하거나 값을 적으면(같은 값이어도) 키를 받는다.
+        for e in [json!({"MY_SETTING": "a"}), json!({"OTHER": ""})] {
+            assert_eq!(verdict(e.clone(), false, false), "key");
+            assert_eq!(verdict(e, false, true), "ok");
+        }
+        // 주소를 바꿀 때는 모르는 이름의 옛 값을 잇지 않는다.
+        assert_eq!(verdict(json!({"MY_SETTING": null}), true, true), "env");
+        assert_eq!(verdict(json!({"MY_SETTING": "a"}), true, true), "ok");
+        assert_eq!(
+            verdict(json!({"MAX_THINKING_TOKENS": null}), true, true),
+            "ok"
+        );
+        assert_eq!(verdict(json!({}), true, false), "key");
+        let url_only = Edit::default();
+        assert!(matches!(
+            check_key(&stored, &url_only, true, true),
+            Err(EditError::EnvValueRequired)
+        ));
+    }
+
+    #[test]
+    fn debug_shows_env_names_only() {
+        let e = parse(&json!({"env": {"MY_SETTING": "hidden-value"}})).unwrap();
+        let shown = format!("{e:?}");
+        assert!(shown.contains("MY_SETTING") && !shown.contains("hidden-value"));
     }
 
     #[test]
