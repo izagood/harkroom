@@ -203,6 +203,18 @@ pub fn provider_lane_fixed_env(h: AgentHarness) -> &'static [(&'static str, &'st
     }
 }
 
+/// 러너가 띄우는 하네스에 **늘** 얹는 스위치 — 계정 로그인이든 lane 이든, 어느 모드든 같다.
+///
+/// claude 의 자동 메모리(`<CLAUDE_CONFIG_DIR>/projects/<cwd>/memory/`)를 끈다. 거기 적힌 기억은 그 기기·계정·작업 폴더에서만
+/// 보이므로, 기억을 쓰는 자리를 서버(`memory.set`) 하나로 둔다(소유자 결정 2026-12-29). 설정(`autoMemoryEnabled`)이 아니라
+/// env 인 까닭: 모든 claude 턴이 [`child_env`] 를 지나고, `--settings` 는 모드·권한마다 따로 지어져 빠지는 길이 생기기 쉽다.
+pub fn harness_fixed_env(h: AgentHarness) -> &'static [(&'static str, &'static str)] {
+    match h {
+        AgentHarness::ClaudeCode => &[("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")],
+        _ => &[],
+    }
+}
+
 /// 정본 `LANE_TEST_HOME_ENV` — lane 턴의 홈 표지 자리 이름.
 pub fn lane_test_home_env(h: AgentHarness) -> Option<&'static str> {
     match h {
@@ -467,6 +479,10 @@ pub fn child_env(
         if lane.contains_key(LANE_LOCAL_ENV) {
             add_local_no_proxy(&mut env);
         }
+    }
+    // lane 이 얹은 값보다 뒤 — 커스텀 키 줄의 추가 env 가 이 스위치를 되돌리지 못한다.
+    for (k, v) in harness_fixed_env(h) {
+        env.insert((*k).to_owned(), (*v).to_owned());
     }
     if let Some(p) = input.codex_home {
         set(&mut env, "CODEX_HOME", p);
