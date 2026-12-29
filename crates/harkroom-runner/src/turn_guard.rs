@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -22,9 +23,51 @@ pub struct Checked {
 const SEEN_MAX: usize = 4_000;
 const DEPTH_MAX: usize = 16;
 const FILE_MAX: u64 = 1024 * 1024;
+/// hook 명령에 싣는 이름([`encode_names`])의 상한(바이트).
+const NAMES_MAX: usize = 16 * 1024;
 
-/// 작업 폴더와 그 위의 `.claude`, 계정 설정 폴더의 정의를 본다. 하나라도 받을 수 없으면 아무것도 부르게 두지 않는다.
-pub fn check(workspace: &Path, config_dir: &Path) -> Checked {
+/// 이 폴더로는 막는 턴을 띄우지 않는다. 폴더는 지우거나 옮기지 않는다 — 사람이 둔 것일 수 있고, 계정 폴더는 다른 턴도 쓴다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    /// 받을 수 없는 스킬 폴더.
+    pub at: PathBuf,
+}
+
+/// 작업 폴더와 그 위의 `.claude`, 계정 설정 폴더의 정의를 본다. 하나라도 받을 수 없으면 아무것도 부르게 두지 않고,
+/// 턴을 띄우면 안 되는 폴더가 있으면 거절한다.
+pub fn check(workspace: &Path, config_dir: &Path) -> Result<Checked, Refused> {
+    // 하네스가 플러그인으로도 읽는 곳은 이 둘뿐이다(위 폴더의 것은 스킬로만 읽는다).
+    for root in [&workspace.join(".claude"), config_dir] {
+        only_skills(&root.join("skills"))?;
+    }
+    Ok(definitions(workspace, config_dir))
+}
+
+/// 바로 아래 폴더가 모두 플러그인이 아닌 보통 스킬인가. 확인하지 못한 것도 거절한다.
+fn only_skills(dir: &Path) -> Result<(), Refused> {
+    let refused = |at: &Path| Refused {
+        at: at.to_path_buf(),
+    };
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(refused(dir)),
+    };
+    for (seen, entry) in entries.enumerate() {
+        let path = entry.map_err(|_| refused(dir))?.path();
+        if seen >= SEEN_MAX {
+            return Err(refused(dir));
+        }
+        match fs::symlink_metadata(path.join(".claude-plugin")) {
+            // 없거나, 폴더가 아닌 것.
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            _ => return Err(refused(&path)),
+        }
+    }
+    Ok(())
+}
+
+fn definitions(workspace: &Path, config_dir: &Path) -> Checked {
     let mut roots: Vec<PathBuf> = workspace.ancestors().map(|d| d.join(".claude")).collect();
     roots.push(config_dir.to_path_buf());
     let mut left = SEEN_MAX;
@@ -42,8 +85,12 @@ pub fn check(workspace: &Path, config_dir: &Path) -> Checked {
             (p.extension()? == "md" && p.is_file()).then(|| p.file_stem())?
         }));
     }
+    let skills: Vec<String> = skills.into_iter().collect();
+    if encode_names(&skills).len() > NAMES_MAX {
+        return Checked::default();
+    }
     Checked {
-        skills: skills.into_iter().collect(),
+        skills,
         agents: true,
     }
 }
@@ -63,7 +110,7 @@ fn all_plain(path: &Path, skills: bool, depth: usize, left: &mut usize) -> bool 
     let meta = match fs::metadata(path) {
         Ok(m) => m,
         // 없는 것과 끊긴 링크는 하네스도 읽지 못한다.
-        Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
+        Err(e) => return e.kind() == ErrorKind::NotFound,
     };
     if *left == 0 || depth > DEPTH_MAX {
         return false;

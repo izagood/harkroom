@@ -524,9 +524,13 @@ impl<S: PushSender> PushSweeper<S> {
         {
             return Ok(None);
         }
-        Ok(Some(
-            crate::core::stuck_card::people_text(&live.body).into_owned(),
-        ))
+        let text = crate::core::stuck_card::people_text(&live.body).into_owned();
+        // 서버가 대신 쓴 끝 글은 칸 이름이 굵은 글씨다 — 알림에는 표시만 뗀다.
+        use crate::core::report_post::{END_FAILED_KIND, END_KEY};
+        Ok(Some(match live.meta_kind.as_deref() {
+            Some(END_KEY | END_FAILED_KIND) => text.replace("**", ""),
+            _ => text,
+        }))
     }
 
     /// TS `settle` — 기기 하나의 결과 정리.

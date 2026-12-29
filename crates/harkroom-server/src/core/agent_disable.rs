@@ -145,7 +145,7 @@ pub(super) async fn push_extra(
     push_targets(pool, hub, agent, &[(&operator.to_owned(), true)]).await
 }
 
-/// 실행 줄의 계정 풀이 바뀐 뒤 — 정의(`linePools`)를 그 에이전트를 돌릴 수 있는 기기 전부에(`only` 가 있으면 그 기기에만) 다시
+/// 실행 줄의 계정 풀이나 MCP 켬·끔이 바뀐 뒤 — 정의(`linePools`·`mcpServers`)를 그 에이전트를 돌릴 수 있는 기기 전부에(`only` 가 있으면 그 기기에만) 다시
 /// 보낸다. 안 보내면 기기는 [다시 시작]이나 재접속 때까지 옛 풀 목록으로 받을지를 정한다. 배정도 유효한 허용도 없는 기기에는 가지 않는다.
 pub async fn push_lines(
     pool: &PgPool,
@@ -188,8 +188,13 @@ pub(super) fn spawn_push_lines(pool: &PgPool, agents: Vec<String>, only: Option<
     ));
 }
 
-/// 풀 목록 읽기와 보내기, 빠진 기기 다시 거두기([`withdraw_from_removed`])를 한 번에 하나씩 — 잇단 두 변경에서 먼저 읽은 옛 목록이 새 목록보다 늦게 나가지 않게.
+/// 정의 읽기와 보내기, 빠진 기기 다시 거두기([`withdraw_from_removed`])를 한 번에 하나씩 — 잇단 두 변경에서 먼저 읽은 옛 정의가 새 정의보다 늦게 나가지 않게.
+/// 정의를 보내는 길(여기·재접속·재시작)은 모두 읽기 **앞에서** 잡고 다 보낸 뒤 놓는다.
 static PUSH_ORDER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub(super) async fn push_order() -> tokio::sync::MutexGuard<'static, ()> {
+    PUSH_ORDER.lock().await
+}
 
 async fn push_targets(
     pool: &PgPool,
@@ -197,7 +202,11 @@ async fn push_targets(
     agent: &str,
     targets: &[(&String, bool)],
 ) -> sqlx::Result<()> {
-    if targets.is_empty() || held_back(pool, agent).await? {
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let order = push_order().await;
+    if held_back(pool, agent).await? {
         return Ok(());
     }
     let def: Option<String> = sqlx::query_scalar(DEFINITION_SQL)
@@ -207,7 +216,6 @@ async fn push_targets(
     let Some(def) = def.and_then(|d| serde_json::from_str::<Value>(&d).ok()) else {
         return Ok(());
     };
-    let order = PUSH_ORDER.lock().await;
     for (op, extra) in targets {
         let def = with_line_pools(mark_pool(def.clone(), *extra), agent, op).await;
         hub.send(

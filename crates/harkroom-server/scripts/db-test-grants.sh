@@ -429,6 +429,7 @@ TESTS=(
   failure_call
   failure_repeat
   stuck_card
+  report_post
   thread_progress
   report_fields
   untold_news
@@ -550,6 +551,7 @@ TESTS=(
   credential_presence_report
   run_device_shadow
   pool_change_push
+  mcp_change_push
   device_login_lines
   agent_harness
   runner_device

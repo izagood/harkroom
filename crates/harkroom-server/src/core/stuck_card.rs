@@ -20,7 +20,7 @@ use super::ask_sync::{announce_updated, sync_ask_mirrors};
 use super::audience::audience_for;
 use super::delegation_stuck::{self, Held, Now};
 use super::msg_post::{
-    Origin, Outcome, PostBody, PostState, channel_is_dm, iso_ms, now_ms, post_in_tx,
+    BeforeCommit, Origin, Outcome, PostBody, PostState, channel_is_dm, iso_ms, now_ms, post_in_tx,
 };
 use super::msg_read::visible_sql;
 use serde_json::{Map, Value, json};
@@ -250,7 +250,7 @@ fn stage_text(stage: &str, why: Option<&str>) -> &'static str {
 }
 
 /// 막힌 길이 — 60분부터 「1시간 35분」, 24시간부터 「1일 1시간」. 둘째 칸이 0 이면 뺀다.
-fn span_text(minutes: i64) -> String {
+pub(super) fn span_text(minutes: i64) -> String {
     let (big, small) = match minutes {
         ..60 => return format!("{minutes}분"),
         60..1440 => ((minutes / 60, "시간"), (minutes % 60, "분")),
@@ -363,7 +363,7 @@ fn meta_of(f: &Facts) -> Map<String, Value> {
     meta
 }
 
-async fn sees(pool: &PgPool, who: &str, channel: &str) -> sqlx::Result<bool> {
+pub(super) async fn sees(pool: &PgPool, who: &str, channel: &str) -> sqlx::Result<bool> {
     let v: Option<bool> = sqlx::query_scalar(visible_sql())
         .bind(who)
         .bind(channel)
@@ -383,8 +383,9 @@ fn state(pool: &PgPool) -> PostState {
     }
 }
 
-/// 처음 요청한 스레드에 글 하나. 올라간 글의 id 와 이미 알림을 받은 사람들.
-async fn post(
+/// 처음 요청한 스레드에 글 하나. 올라간 글의 id 와 이미 알림을 받은 사람들. `hook` 이 거절하면 글도 없다.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn post(
     pool: &PgPool,
     channel: &str,
     root: &str,
@@ -392,6 +393,7 @@ async fn post(
     body: String,
     meta: Map<String, Value>,
     quiet: bool,
+    hook: Option<&dyn BeforeCommit>,
 ) -> sqlx::Result<Option<(String, Vec<String>)>> {
     let audience = audience_for(pool, channel).await?.to_json();
     let is_dm = channel_is_dm(pool, channel).await?;
@@ -408,6 +410,7 @@ async fn post(
         // 진행 줄은 머리 주인에게 알리지 않는다.
         progress: quiet,
         lane_cause: Some(root.to_owned()),
+        before_commit: hook,
         ..Origin::default()
     };
     let st = state(pool);
@@ -502,6 +505,7 @@ async fn raise(pool: &PgPool, due: &Due) -> sqlx::Result<Result<(), &'static str
         body_of(&facts),
         meta_of(&facts),
         false,
+        None,
     )
     .await;
     let (message, notified) = match posted {
@@ -616,7 +620,7 @@ async fn settle(pool: &PgPool, now: &Now, c: &OpenCard) -> sqlx::Result<()> {
             let mut meta = Map::new();
             meta.insert("stuckResolved".into(), json!({ "cardId": message }));
             let body = format!("✓ 막힌 곳이 풀렸습니다 — harkroom://message/{message}");
-            post(pool, &channel, &root, &author, body, meta, true).await?;
+            post(pool, &channel, &root, &author, body, meta, true, None).await?;
         }
     }
     Ok(())

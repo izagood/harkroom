@@ -1199,6 +1199,8 @@ mod tests {
         now: Mutex<u64>,
         owner: Mutex<Option<String>>,
         mcp_unwritable: Mutex<bool>,
+        /// 러너의 MCP 설정 파일에 차례로 쓴 이름 목록.
+        mcp_written: Mutex<Vec<Vec<String>>>,
         spawn_err: Mutex<Option<SpawnError>>,
         existing: Mutex<bool>,
         chrome: Mutex<bool>,
@@ -1328,10 +1330,11 @@ mod tests {
             *self.owner_asked.lock().unwrap() += 1;
             self.owner.lock().unwrap().clone()
         }
-        fn mcp_config(&self, _d: &AgentDefinition) -> Result<String, String> {
+        fn mcp_config(&self, d: &AgentDefinition) -> Result<String, String> {
             if *self.mcp_unwritable.lock().unwrap() {
                 Err("disk full".into())
             } else {
+                self.mcp_written.lock().unwrap().push(d.mcp_servers.clone());
                 Ok("/cfg/mcp.json".into())
             }
         }
@@ -1677,6 +1680,51 @@ mod tests {
             .unwrap();
         assert_eq!(out, AssignOutcome::Already);
         assert_eq!(*f.forgets.lock().unwrap(), vec!["runner-1".to_string()]);
+    }
+
+    fn with_mcp(names: &[&str]) -> AgentDefinition {
+        AgentDefinition {
+            mcp_servers: names.iter().map(|n| n.to_string()).collect(),
+            ..def(CredentialScope::Community, None)
+        }
+    }
+
+    /// 서버가 MCP 켬·끔 뒤에 보내는 새 정의 — 떠 있는 러너는 건드리지 않고 설정 파일만 바꾼다(러너는 턴마다 그 파일을 읽는다).
+    #[test]
+    fn mcp_toggle_rewrites_the_config_without_touching_the_running_runner() {
+        let (f, r) = setup();
+        r.on_assign("u", with_mcp(&[]), None).unwrap();
+        *f.existing.lock().unwrap() = true;
+        for names in [&["jira"][..], &[]] {
+            assert_eq!(
+                r.on_assign("u", with_mcp(names), None),
+                Ok(AssignOutcome::Already)
+            );
+            assert_eq!(*f.mcp_written.lock().unwrap().last().unwrap(), names);
+        }
+        assert!(f.signals.lock().unwrap().is_empty());
+        assert_eq!(f.spawns.lock().unwrap().len(), 1);
+    }
+
+    /// 쉬던(반납된) 풀 러너는 새 정의를 받으면 한 번 뜬다. 할 일이 없으면 다시 반납하고 되풀이하지 않는다.
+    #[test]
+    fn mcp_toggle_starts_a_parked_pool_runner_once_and_it_parks_again() {
+        let (f, r) = parked();
+        // 턴 칸이 다 차 있어도 뜬다 — 러너가 제 차례를 기다린다.
+        *f.pool_full.lock().unwrap() = true;
+        assert_eq!(
+            r.on_assign("https://srv", with_mcp(&["jira"]), Some(pool())),
+            Ok(AssignOutcome::Spawned)
+        );
+        assert_eq!(spawn_count(&f), 2);
+        park_again(&f, &r);
+        f.advance(60_000);
+        assert_eq!(spawn_count(&f), 2);
+        assert!(f.signals.lock().unwrap().is_empty());
+        // 다음 깨움도 새 정의로 뜬다.
+        *f.pool_full.lock().unwrap() = false;
+        assert_eq!(r.on_wake("a1"), PoolWake::Borrowed);
+        assert_eq!(*f.mcp_written.lock().unwrap().last().unwrap(), ["jira"]);
     }
 
     #[test]
