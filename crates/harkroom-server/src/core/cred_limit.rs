@@ -87,6 +87,29 @@ pub const LIMIT_REPORT_PRIVILEGES: &[(&str, &str)] = &[
     ("exec_credential", "SELECT"),
 ];
 
+/// 한도에 닿은 때를 그 임대 줄에도 적는 권한(마이그레이션 323). 없으면 알림은 표지만 적고, 다시 주기 판정은 표지의 시각을 본다.
+pub const LEASE_LIMIT_PRIVILEGES: &[(&str, &str)] = &[
+    ("secret_turn_lease.id", "SELECT"),
+    ("secret_turn_lease.ended_at", "SELECT"),
+    ("secret_turn_lease.limit_noted_at", "SELECT"),
+    ("secret_turn_lease.limit_noted_at", "UPDATE"),
+];
+
+/// 그 임대(`$1`)가 한도에 닿은 때 — 살아 있는 임대에만, 처음 한 번만. 표지를 적은 트랜잭션에서만 부른다([`report_quota`]).
+pub const NOTE_LEASE_LIMIT_SQL: &str = "update secret_turn_lease set limit_noted_at = now() \
+      where id = $1::uuid and ended_at is null and limit_noted_at is null";
+
+static LEASE_LIMIT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+/// 임대 줄에 적기를 켠다(프로세스에 한 번) — `main.rs` 가 [`LEASE_LIMIT_PRIVILEGES`] 를 본 뒤 부른다.
+pub fn enable_lease_limit() {
+    let _ = LEASE_LIMIT.set(());
+}
+
+pub fn lease_limit_enabled() -> bool {
+    LEASE_LIMIT.get().is_some()
+}
+
 /// 알림이 세울 수 있는 표지의 가장 긴 길이 — 표의 검사(`until <= noted_at + 25h`)보다 짧다.
 pub const QUOTA_MAX_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -151,6 +174,9 @@ pub fn limit_report_enabled() -> bool {
 /// 안 적혔거나 그 줄이 풀이 아니거나, 그 줄의 풀 이름이(러너가 그 턴에 실제로 쓴 풀)과 다르면 적지 않는다. [`RanOn::Local`] 이면
 /// 그 줄이 로컬(기기 없는 로컬 또는 그 임대 기기의 로그인 줄)일 때만 (줄, 임대 기기)에 적는다.
 ///
+/// 표지를 적었으면 같은 트랜잭션에서 그 임대 줄에도 때를 적는다([`NOTE_LEASE_LIMIT_SQL`]) — 표지는 이웃 턴의 한도가 덮지만 임대 줄은
+/// 제 것만 남는다. 표지가 안 섰으면(줄이 어긋난 알림) 임대 줄에도 적지 않는다.
+///
 /// `until_ms` 는 [`quota_until`] 을 지난 값이어야 한다.
 pub async fn report_quota(
     pool: &sqlx::PgPool,
@@ -161,24 +187,33 @@ pub async fn report_quota(
     if !limit_report_enabled() || !marks_on() {
         return Ok(false);
     }
+    let mut tx = pool.begin().await?;
     let done = match ran_on {
         RanOn::Pool(name) => {
             sqlx::query(sqlx::AssertSqlSafe(mark_quota_sql()))
                 .bind(lease_id)
                 .bind(until_ms)
                 .bind(name)
-                .execute(pool)
+                .execute(&mut *tx)
                 .await?
         }
         RanOn::Local => {
             sqlx::query(sqlx::AssertSqlSafe(mark_local_quota_sql()))
                 .bind(lease_id)
                 .bind(until_ms)
-                .execute(pool)
+                .execute(&mut *tx)
                 .await?
         }
     };
-    Ok(done.rows_affected() > 0)
+    let marked = done.rows_affected() > 0;
+    if marked && lease_limit_enabled() {
+        sqlx::query(NOTE_LEASE_LIMIT_SQL)
+            .bind(lease_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(marked)
 }
 
 #[cfg(test)]
