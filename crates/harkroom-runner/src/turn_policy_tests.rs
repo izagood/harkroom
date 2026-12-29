@@ -586,3 +586,14 @@ fn a_relay_cap_wins_over_the_account_refusal_code() {
             .is_none()
     );
 }
+
+/// 모델 회사의 429 — claude 가 안에서 재시도를 다 쓰고 남기는 줄(실측)은 기다렸다 다시 띄우는 실패다. 한도·로그인·모델 문제로 읽지
+/// 않으니 계정·연결·모델을 바꾸지 않는다.
+#[test]
+fn a_model_429_is_retried_on_the_same_account_and_model() {
+    let line = "API Error: Request rejected (429) · RPM limit reached";
+    let e = err(Some(line));
+    assert!(e.account_failure().is_none());
+    assert_eq!(e.attempt_end(), AttemptEnd::OtherErr);
+    assert!(matches!(e.into_turn_end(), TurnEnd::Other { .. }));
+}

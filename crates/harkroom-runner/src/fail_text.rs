@@ -37,6 +37,15 @@ pub const KEY_OWNER_ONLY_CODE: &str = "key_owner_only";
 /// 작업 폴더(또는 그 위)에 다음 턴의 지시를 바꾸는 이름이 있어 띄우지 않았다 — 키 설정이 아니라 폴더를 봐야 한다. 경로는 싣지 않는다.
 pub const WORKSPACE_PROTECTED_CODE: &str = "workspace_protected";
 
+/// 키를 꺼내는 요청이 잠깐 몰려 거절됐다 — 키·주소 문제가 아니고 기다리면 풀린다. 러너가 부름을 쥔 채 백오프 뒤 다시 띄운다.
+pub const RATE_LIMITED_CODE: &str = "rate_limited";
+/// 이만큼 이어지면 스레드에 한 번 알린다(그 뒤에도 계속 다시 시도한다) — 백오프로 10분 남짓이다. 실패 글은 넘겨받은 일을 닫으므로
+/// 곧 풀릴 막힘에는 올리지 않는다.
+pub const RATE_LIMITED_NOTICE_AT: u32 = 12;
+/// 그 통지에 싣는 까닭.
+pub const RATE_LIMITED_REASON: &str =
+    "API 키를 꺼내는 요청이 잠깐 막혔다(rate_limited) — 설정은 고칠 것이 없다";
+
 pub fn provider_lane_recallable(code: &str) -> bool {
     PROVIDER_LANE_RECALLABLE_CODES.contains(&code)
 }

@@ -17,7 +17,7 @@
 //! - 고르는 순서는 스레드 고정 → 에이전트 기본 → 로컬(`kind: none`)이다. 답의 `comboId` 칸은 늘 `null` 이다(오퍼레이터와의
 //!   답 꼴 약속이라 칸은 남긴다).
 //! - 키 줄의 값은 `agent_secret_reveal` 의 거절 사슬(만료 → 소유자 비활성 → `not_granted` → `not_own_agent` → `wrong_channel` →
-//!   `wrong_operator` → `grant_suspended` → `no_value`)을 **그대로** 지나야 열린다. 속도 제한도 그 길과 같은 통이다.
+//!   `wrong_operator` → `grant_suspended` → `no_value`)을 **그대로** 지나야 열린다. 속도 제한만 없다 — 꺼낼 비밀을 부르는 쪽이 고를 수 없고, 턴마다 한 번씩 꼭 꺼내야 한다.
 //! - 값을 준 것·막은 것은 `secret_access_log` 한 줄로 남는다(그 길과 같다). 답은 전부 `cache-control: no-store`.
 //! - 오퍼레이터를 거친 에이전트만(403 `forbidden`). 키링이 없으면 턴 답은 409(`secret_store_disabled`·`secret_key_mismatch`).
 //! - 칸 권한은 [`super::agent_exec_credential::AGENT_EXEC_CREDENTIAL_PRIVILEGES`] — 쓰기 풀에 하나라도 없으면 `main.rs` 가
@@ -550,7 +550,7 @@ async fn turn_chosen(
         return Ok(match revealed {
             // 판정과 읽기 사이에 비밀이 지워졌다 — 이름으로 다시 찾지 않는다.
             Revealed::Denied(RevealDenial::NotFound) => Answer::Refused(xc::Denial::Unusable),
-            // 부여·채널·속도 제한 등으로 막혔다 — 그 턴은 막힌다. 다른 줄·로컬로 넘어가지 않는다.
+            // 부여·채널 등으로 막혔다 — 그 턴은 막힌다. 다른 줄·로컬로 넘어가지 않는다.
             Revealed::Denied(d) => Answer::Secret(d),
             Revealed::Ok {
                 secret,

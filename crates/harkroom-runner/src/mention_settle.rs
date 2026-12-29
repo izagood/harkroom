@@ -511,6 +511,32 @@ pub fn settle(
             };
             fail_and_finish(ledger, deps, lead, &notice, "임대 없음");
         }
+        // 요청이 몰려 키를 못 꺼냈을 뿐이다 — 부름을 끝내지 않고 아래 「그 밖의 실패」처럼 쉬었다 다시 띄운다. 곧 풀리는 일이라 오래 이어질 때만 한 번 알린다.
+        TurnEnd::ProviderLane { code, .. } if code == crate::fail_text::RATE_LIMITED_CODE => {
+            deps.log(&format!(
+                "API 키를 꺼내는 요청이 잠깐 막혔다 ({tried}회째) — 쉬었다 다시 시도한다: {code}"
+            ));
+            let now = deps.now();
+            if tried < crate::fail_text::RATE_LIMITED_NOTICE_AT {
+                ledger.retry_quietly(lead, tried, now);
+            } else if ledger.retry_later(lead, tried, now) {
+                let reason = Some(crate::fail_text::RATE_LIMITED_REASON.to_owned());
+                let notice = FailNotice {
+                    body: FailBody::Retry {
+                        tried,
+                        reason: reason.clone(),
+                    },
+                    retryable: true,
+                    what: "API 키를 꺼내는 요청이 몰려 턴을 아직 띄우지 못했다".into(),
+                    reason,
+                    code: None,
+                    lane_code: None,
+                };
+                if let Err(e) = deps.fail(&notice) {
+                    deps.log(&format!("재시도 통지 발화 실패(재시도는 계속된다): {e}"));
+                }
+            }
+        }
         TurnEnd::ProviderLane { code, recallable } => {
             deps.log(&format!("API 키 연결 실패 — 재시도하지 않는다: {code}"));
             let (retryable, what, reason) = if code == crate::fail_text::KEY_CAP_CODE {
