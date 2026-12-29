@@ -179,15 +179,20 @@ const REWAKE_SQL: &str = "select 1 from wake w \
                              where l.agent_id = $1::uuid and l.cause_message_id = $2::uuid) + interval '1 millisecond' \
      limit 1";
 
-/// H12-B″ — 끝난 앞 임대(`$1`)가 **살아 있는 동안** 그 임대가 받은 줄·그 임대 기기에 구독 한도 표지가 적혔나.
+/// H12-B″ — 끝난 앞 임대(`$1`)로 돈 턴이 구독 한도에 닿았나. 그 임대 줄의 `limit_noted_at`(마이그레이션 323)만 본다.
 ///
-/// - 표지는 서버만 쓴다(오퍼레이터의 한도 알림 → [`super::cred_limit::report_quota`] — 줄은 임대에서 읽고 부르는 쪽은 못 고른다).
-///   그래서 러너가 「다시 달라」고 우겨서는 이 길이 열리지 않는다.
-/// - 창은 그 임대의 `[created_at, ended_at]` 이다. 새 임대를 받으면 그 임대가 가장 새 임대가 되므로, 앞 임대에 적힌 표지 하나로
-///   받는 새 임대는 많아야 하나다(두 번째 한도는 새 임대에 새로 적혀야 한다 — 러너 장부는 1회로 더 좁힌다).
-/// - 읽는 칸: 임대의 `id`·`credential_id`·`operator_id`·`created_at`·`ended_at`, 표지 행 — 한도 알림([`super::cred_limit::LIMIT_REPORT_PRIVILEGES`])
-///   과 표지 적기([`super::cred_limit::LIMIT_MARK_PRIVILEGES`])이 이미 쓰는 칸뿐이라 새 GRANT 없음. 그 둘이 켜졌을 때만 묻는다.
+/// - 칸은 서버만 쓴다(오퍼레이터의 한도 알림 → [`super::cred_limit::report_quota`] — 그 임대의 토큰으로 온 알림이 **그 임대의** 자격 줄에
+///   표지를 세웠을 때, 임대가 살아 있는 동안만). 그래서 러너가 「다시 달라」고 우겨서는 이 길이 열리지 않는다.
+/// - (자격 줄, 기기)마다 한 줄인 표지의 시각은 보지 않는다 — 같은 풀의 다른 턴이 뒤이어 한도에 닿으면 덮이고, 한도에 안 닿은 턴에게도
+///   이웃의 표지가 제 창 안으로 보인다.
+/// - 새 임대를 받으면 그 임대가 가장 새 임대가 되고 그 칸은 비어 있으므로, 한도 하나로 받는 새 임대는 많아야 하나다
+///   (두 번째 한도는 새 임대에 새로 적혀야 한다 — 러너 장부는 1회로 더 좁힌다).
 pub const QUOTA_REWAKE_SQL: &str = "select 1 from secret_turn_lease l \
+      where l.id = $1::uuid and l.ended_at is not null and l.limit_noted_at is not null";
+
+/// 임대 줄에 적을 권한([`super::cred_limit::LEASE_LIMIT_PRIVILEGES`])이 없는 서버의 [`QUOTA_REWAKE_SQL`] — 앞 판의 규칙이다: 앞 임대의
+/// `[created_at, ended_at]` 안에 그 줄·그 기기의 표지가 적혔나. 이웃 턴의 한도가 표지를 덮으면 놓친다.
+pub const QUOTA_REWAKE_BY_MARK_SQL: &str = "select 1 from secret_turn_lease l \
        join exec_credential_limit lm on lm.credential_id = l.credential_id and lm.operator_id = l.operator_id \
       where l.id = $1::uuid and l.ended_at is not null and lm.reason = 'quota' \
         and lm.noted_at >= l.created_at and lm.noted_at <= l.ended_at \
@@ -353,7 +358,7 @@ pub enum Issue {
     NotInvoked,
     /// 열린 부름은 있으나 6시간보다 오래됐다 — [`Issue::NotInvoked`] 와 같이 임대를 주지 않고, 까닭만 가른다.
     CallTooOld,
-    /// TS `lease_used` — 그 부름에 이미 임대를 줬고 다시 주기 조건도, 새 부름([`REWAKE_SQL`])도, 앞 임대의 한도 표지([`QUOTA_REWAKE_SQL`])도 아니다.
+    /// TS `lease_used` — 그 부름에 이미 임대를 줬고 다시 주기 조건도, 새 부름([`REWAKE_SQL`])도, 앞 임대의 한도([`QUOTA_REWAKE_SQL`])도 아니다.
     LeaseUsed,
     /// X4a·security C2 — 단계 고르기(`HARKROOM_CRED_TIER=on`)가 「기다림」을 냈다: `T*` 단계 줄이 이 기기에서 다 바쁘거나 없다.
     /// 임대를 **만들지 않는다**(발급 tx 를 통째로 되돌린다) — 턴이 시작되지 않고 부름은 그대로 남는다.
@@ -437,15 +442,19 @@ async fn woken_again(
         .fetch_optional(&mut *conn)
         .await?
         .is_some();
-    // H12-B″ — 새 깨움 행이 없어도, 끝난 앞 임대가 살아 있는 동안 한도 표지가 적혔으면 같은 부름을 한 번 더 돌린다
+    // H12-B″ — 새 깨움 행이 없어도, 끝난 앞 임대로 돈 턴이 한도에 닿았으면 같은 부름을 한 번 더 돌린다
     // (러너가 한도로 끝난 턴을 실패 글 대신 다시 줄 세운 것). 새 임대의 자격은 아래 고르기가 표지를 보고 다시 고른다.
     Ok(rewoken
         || (quota_rewake_enabled()
-            && sqlx::query(QUOTA_REWAKE_SQL)
-                .bind(prior_id)
-                .fetch_optional(&mut *conn)
-                .await?
-                .is_some()))
+            && sqlx::query(if super::cred_limit::lease_limit_enabled() {
+                QUOTA_REWAKE_SQL
+            } else {
+                QUOTA_REWAKE_BY_MARK_SQL
+            })
+            .bind(prior_id)
+            .fetch_optional(&mut *conn)
+            .await?
+            .is_some()))
 }
 
 /// 이어진 모델 거절 횟수를 적는 문장 — `$3` 이 참이면 하나 올리고, 거짓이면 0 으로 돌린다(이미 0 이면 고치지 않는다).
