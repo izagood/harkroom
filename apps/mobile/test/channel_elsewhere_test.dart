@@ -9,6 +9,7 @@ import 'package:harkroom/i18n/i18n.dart';
 import 'package:harkroom/screens/channel_elsewhere.dart';
 import 'package:harkroom/screens/message_list_screen.dart';
 import 'package:harkroom/screens/message_tile.dart';
+import 'package:harkroom/screens/thread_screen.dart';
 import 'package:harkroom/session/session_store.dart';
 import 'package:harkroom/state/app_scope.dart';
 import 'package:harkroom/state/app_state.dart';
@@ -23,6 +24,10 @@ class _Server {
   Object? threads = <String, Object?>{};
   int status = 200;
   int asked = 0;
+
+  /// `/threads/m1/progress` 의 답.
+  Map<String, Object?> thread = {};
+  int threadAsked = 0;
   List<Object?> reactions = [
     {'emoji': '✅', 'accountIds': ['bot']},
   ];
@@ -35,6 +40,10 @@ class _Server {
         if (path == '/channels/c1/progress') {
           asked += 1;
           return status == 200 ? _json({'threads': threads}) : _json({'error': {'code': 'x', 'message': 'x'}}, status);
+        }
+        if (path == '/threads/m1/progress') {
+          threadAsked += 1;
+          return status == 200 ? _json(thread) : _json({'error': {'code': 'x', 'message': 'x'}}, status);
         }
         if (path == '/channels/c1/messages') {
           return _json({
@@ -57,7 +66,7 @@ void main() {
     await tester.pump();
   }
 
-  Future<void> open(WidgetTester tester, _Server server) async {
+  Future<void> open(WidgetTester tester, _Server server, {Widget home = const MessageListScreen(channelId: 'c1'), bool channel = true}) async {
     final app = await tester.runAsync(() async {
       final app = AppState(
         sessions: SessionStore.inMemory(
@@ -72,14 +81,14 @@ void main() {
         connector: (_) async => throw StateError('소켓 없음'),
       );
       await app.boot();
-      await app.openChannel('c1');
+      if (channel) await app.openChannel('c1');
       return app;
     });
     await tester.pumpWidget(MaterialApp(
       key: UniqueKey(),
       theme: harkroomTheme(Brightness.light),
       builder: (context, child) => I18n(strings: stringsFor('ko'), child: AppScope(state: app!, child: child!)),
-      home: const MessageListScreen(channelId: 'c1'),
+      home: home,
     ));
     await settle(tester);
   }
@@ -140,6 +149,68 @@ void main() {
     await settle(tester);
     expect(server.asked, 4);
     expect(chip('✅'), findsOneWidget);
+  });
+
+  Map<String, Object?> wait({Object? blocked}) =>
+      {'kind': 'merge', 'repo': 'o/app', 'number': 7, 'channelId': 'c2', 'threadRootId': 'w1', 'blocked': blocked};
+  const turn = {'agentAccountId': 'bot', 'channelId': 'c2', 'threadRootId': 'w1'};
+  const thread = ThreadScreen(channelId: 'c1', rootId: 'm1');
+
+  testWidgets('스레드를 열어도 첫 글이 목록과 같은 상태를 말한다 — 채널을 거치지 않고 바로 열어도', (tester) async {
+    for (final channel in [true, false]) {
+      for (final (progress, emoji, words) in [
+        ({'turns': [turn], 'waits': [wait(blocked: {'stage': 'merge'})]}, '🚨', '막힘 · 다른 스레드의 일이 막힘'),
+        ({'turns': [turn], 'waits': [wait()]}, '💬', '일하는 중 · 다른 스레드에서 일하는 중'),
+        ({'waits': [wait()]}, '⏳', '기다림 · 다른 스레드의 일을 기다리는 중'),
+        ({'elsewhere': true}, '⏳', '기다림 · 다른 스레드의 일을 기다리는 중'),
+        (<String, Object?>{}, '✅', '끝남 · builder'),
+      ]) {
+        await open(tester, _Server()..thread = progress, home: thread, channel: channel);
+        await settle(tester);
+        expect(said(tester, emoji), words);
+        if (emoji != '✅') expect(chip('✅'), findsNothing);
+      }
+    }
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('앱이 앞으로 돌아오면 주기를 기다리지 않고 바로 읽는다 — 꺼진 서버에는 묻지 않는다', (tester) async {
+    Future<void> away() async {
+      for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
+        tester.binding.handleAppLifecycleStateChanged(s);
+      }
+    }
+
+    Future<void> back() async {
+      for (final s in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+        tester.binding.handleAppLifecycleStateChanged(s);
+      }
+      await settle(tester);
+    }
+
+    for (final home in [const MessageListScreen(channelId: 'c1'), thread]) {
+      final server = _Server();
+      int asked() => server.asked + server.threadAsked;
+      await open(tester, server, home: home);
+      expect(chip('✅'), findsOneWidget);
+      final before = asked();
+      server
+        ..threads = {'m1': 'stuck'}
+        ..thread = {'waits': [wait(blocked: {'stage': 'merge'})]};
+      await away();
+      expect(asked(), before);
+      await back();
+      expect(asked(), before + 1);
+      expect(chip('🚨'), findsOneWidget);
+      server.status = 404;
+      await away();
+      await back();
+      expect(asked(), before + 2);
+      await away();
+      await back();
+      expect(asked(), before + 2);
+    }
+    await tester.pumpWidget(const SizedBox());
   });
 
   test('상태를 얹는 차례 — 내 차례 → 막힘 → 일하는 중 → 기다림 → 끝남', () {

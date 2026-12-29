@@ -842,7 +842,7 @@ abstract class Strings {
   /// 그 묶음 머리에 붙는 수: 에이전트 수 · 건수.
   String agentsRunningCount(int agents, int turns);
 
-  /// 에이전트 탭의 화면 읽기 이름 — 일하는 에이전트 수를 함께 말한다.
+  /// 에이전트 탭의 화면 읽기 이름 — 돌고 있는 일의 수를 함께 말한다(에이전트 수가 아니다).
   String tabAgentsWorking(int count);
 
   /// 수를 못 읽었거나 끊겼을 때의 화면 읽기 이름.
