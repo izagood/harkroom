@@ -808,6 +808,20 @@ pub fn guide_with_harness(
     }
 }
 
+/// 이 기기에 있지만 한도 표지가 선 **구독 줄**(풀·로컬) 중 목록의 첫 줄과 그 하네스(순수). 어느 단계도 못 쓰고 정한 줄이 다른
+/// 기기의 것([`super::agent_exec_credential::Denial::WrongOperator`])일 때만 부르는 쪽이 쓴다: 풀 하나를 여러 기기가 같이 쓰면
+/// 줄에는 한 기기만 적혀 있어, 한도에 닿은 다른 기기의 턴이 한도 대기가 아니라 「쓸 수 없는 줄」로 끝난다. 허용·하네스·있음은
+/// 고를 때와 같은 판정([`fits`]·`here`)이다. 키 줄은 내지 않는다.
+pub fn limited_line(
+    rows: &[TierRow],
+    operator_id: &str,
+    lease_channel: Option<&str>,
+) -> Option<(Chosen, String)> {
+    rows.iter()
+        .filter(|r| r.here && r.limited_here.is_some() && r.row.kind.as_deref() != Some("key"))
+        .find_map(|r| fits(r, operator_id, lease_channel).map(|c| (c, r.row.harness.clone())))
+}
+
 /// 기다림인데 `T*` 의 줄이 **이 기기에 하나도 없는가**(순수) — 그러면 그 단계. [`guide_with_harness`] 가 줄을 못 내는 기다림이
 /// 이것이다(`T*` 줄이 다른 기기에만 있다). 임대 발급([`gate_with`])은 같은 고르기로 기다림(409)을 낸다 — 기동 답이 여기서
 /// 다른 줄을 판정해 거절하면 러너는 그 기다림까지 가지 못한다.
@@ -1032,6 +1046,8 @@ pub enum StartupGuide {
     Line(Chosen, Option<String>),
     /// 기다림인데 `T*` 의 줄이 이 기기에 없다([`waits_off_device`]).
     WaitOffDevice { t_star: i16 },
+    /// 어느 단계도 못 쓴다 — 정한 줄이 다른 기기의 것이면 대신 쓸 이 기기의 한도 줄([`limited_line`])과 그 하네스.
+    Limited(Chosen, Option<String>),
 }
 
 /// 기동 답의 채널 — 스레드 뿌리 글의 채널(임대 발급은 임대의 채널을 쓴다. 키 부여의 채널 조건이 같아야 둘이 맞는다).
@@ -1039,7 +1055,8 @@ pub const ROOT_CHANNEL_SQL: &str =
     "select channel_id::text from message where id = $1::uuid and deleted_at is null";
 
 /// P1(s45) — 기동 답의 단계 고르기(P2: 선호 ⓪ 포함). 스위치가 `on` 이 아니거나, 스레드가 없거나, 빈 목록이거나, 어느
-/// 단계도 못 쓰면 `None` — 부르는 쪽이 정한 줄(고정 줄·기본 줄)로 간다. 읽기만 한다.
+/// 단계도 못 쓰면 `None`(이 기기에 한도 줄이 있으면 [`StartupGuide::Limited`]) — 부르는 쪽이 정한 줄(고정 줄·기본 줄)로 간다.
+/// 읽기만 한다.
 /// 턴 답은 임대의 채널(`lease_channel`)을 준다 — 기동 답은 뿌리 글의 채널로 본다.
 /// 줄을 못 낸 까닭 중 「기다림인데 이 기기에 `T*` 줄이 없음」은 [`StartupGuide::WaitOffDevice`] 로 따로 알린다 — 부르는 쪽(기동 답)이
 /// 그때 무엇을 답할지 정한다.
@@ -1075,8 +1092,11 @@ pub async fn startup_guide(
     if let Some((c, h)) = guide_with_harness(&rows, &pref, operator_id, Some(&channel)) {
         return Ok(Some(StartupGuide::Line(c, multi.then_some(h))));
     }
-    Ok(waits_off_device(&rows, &pref, operator_id, Some(&channel))
-        .map(|t_star| StartupGuide::WaitOffDevice { t_star }))
+    if let Some(t_star) = waits_off_device(&rows, &pref, operator_id, Some(&channel)) {
+        return Ok(Some(StartupGuide::WaitOffDevice { t_star }));
+    }
+    Ok(limited_line(&rows, operator_id, Some(&channel))
+        .map(|(c, h)| StartupGuide::Limited(c, multi.then_some(h))))
 }
 
 /// 에이전트의 기본 하네스 — [`TIER_SQL`] 의 `a.harness` 와 같은 값.
@@ -1094,11 +1114,12 @@ pub fn threadless_rows(rows: Vec<TierRow>, base_harness: &str) -> Vec<TierRow> {
 /// 스레드 없는 물음(정리 회차·러너 기동)의 고르기 — [`threadless_rows`] 를 스레드 턴과 같은 단계 규칙([`guide_with_harness`])으로
 /// 고른다. 기본 표지(`is_default`)는 보지 않는다. 스위치가 `on` 이 아니거나 이 기기에서 쓸 줄이 없으면 `None` 이다 — 스레드 턴과 달리
 /// 「이 기기에 없는 기다림」을 따로 알리지 않는다: 정리 회차에는 기다림을 낼 임대가 없어, 그 답(로컬)이면 이 기기 로그인으로 돌아 버린다.
+/// 둘째 값은 이 기기에서 쓸 줄이 없을 때의 한도 줄([`limited_line`])인가 — 부르는 쪽이 정한 줄이 다른 기기의 것일 때만 쓴다.
 pub async fn threadless_guide(
     pool: &sqlx::PgPool,
     agent_id: &str,
     operator_id: &str,
-) -> sqlx::Result<Option<(Chosen, Option<String>)>> {
+) -> sqlx::Result<Option<((Chosen, Option<String>), bool)>> {
     if mode() != Some(Mode::On) {
         return Ok(None);
     }
@@ -1116,7 +1137,9 @@ pub async fn threadless_guide(
     let rows = threadless_rows(rows, &base);
     Ok(
         guide_with_harness(&rows, &Pref::default(), operator_id, None)
-            .map(|(c, h)| (c, multi.then_some(h))),
+            .map(|l| (l, false))
+            .or_else(|| limited_line(&rows, operator_id, None).map(|l| (l, true)))
+            .map(|((c, h), limited)| ((c, multi.then_some(h)), limited)),
     )
 }
 

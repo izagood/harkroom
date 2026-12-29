@@ -919,3 +919,67 @@ async fn a_free_pool_on_another_device_the_agent_can_run_on_is_used_before_the_k
     assert_eq!(x.next(&bot, &x.l1).await, Ok(x.key.clone()));
     assert_eq!(x.next(&bot, &x.l2).await, Ok(x.key.clone()));
 }
+
+/// 뒤 단계에 쓸 줄이 없는 에이전트(풀 하나뿐)가 L1 에서 한도에 닿았다 — 「설정이 잘못됨」(`wrong_operator`)으로 거절하지 않고 그 풀을
+/// 그대로 준다(그 턴이 한도에 닿아 한도 대기 길이 받는다). 기동 답·임대·스레드 없는 물음이 같은 줄이고, 줄에 적힌 기기(L2)와 같다.
+/// 그 기기에 풀이 없으면 지금처럼 막힌다.
+#[tokio::test]
+async fn a_pool_only_agent_keeps_its_limited_pool_on_a_device_sharing_it() {
+    let Some(x) = Shared::new().await else { return };
+    let st = reveal::load_state(x.pool.clone())
+        .await
+        .unwrap()
+        .with_credential(true);
+    let bot = x.bot("sp-bot-only", &[&x.l1, &x.l2]).await;
+    run(
+        &x.pool,
+        "delete from agent_exec_credential where agent_id = $1::uuid and credential_id = $2::uuid",
+        &[&bot, &x.key],
+    )
+    .await;
+    for op in [&x.l1, &x.l2] {
+        let cause = x.call(&bot).await;
+        let (lease, got) = x.turn(&bot, op, &cause).await.unwrap();
+        assert_eq!(got, x.line);
+        assert!(x.hit_limit(&lease).await);
+    }
+    let mut got = Vec::new();
+    for (name, op) in [("L2", &x.l2), ("L1", &x.l1)] {
+        let cause = x.call(&bot).await;
+        got.push(format!(
+            "{name} 기동 {}",
+            startup(&st, &bot, op, &cause).await
+        ));
+        let Issue::Ok(i) = issue(&x.pool, &bot, op, &cause, None).await.unwrap() else {
+            panic!("임대를 받는다")
+        };
+        let line = lease_credential(&x.pool, &i.lease_id).await;
+        got.push(format!("{name} 임대 {}", line.as_ref() == Some(&x.line)));
+        let Startup::Chosen(v) = cc::startup_credential(&st, &bot, op, None).await.unwrap();
+        got.push(match v {
+            Ok(Chosen::Pool { name: n, .. }) => format!("{name} 스레드 없음 pool:{n}"),
+            Ok(_) => format!("{name} 스레드 없음 other"),
+            Err(d) => format!("{name} 스레드 없음 {}", d.code()),
+        });
+    }
+    assert_eq!(
+        got,
+        [
+            "L2 기동 pool:sp-main",
+            "L2 임대 true",
+            "L2 스레드 없음 pool:sp-main",
+            "L1 기동 pool:sp-main",
+            "L1 임대 true",
+            "L1 스레드 없음 pool:sp-main",
+        ]
+    );
+    // L1 에 풀이 없으면 한도 줄로 낮춰 주지 않는다.
+    run(
+        &x.pool,
+        "delete from credential_presence where credential_id = $1::uuid and operator_id = $2::uuid",
+        &[&x.line, &x.l1],
+    )
+    .await;
+    let cause = x.call(&bot).await;
+    assert_eq!(startup(&st, &bot, &x.l1, &cause).await, "combo_unusable");
+}
