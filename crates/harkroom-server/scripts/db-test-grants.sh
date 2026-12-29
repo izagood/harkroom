@@ -572,4 +572,5 @@ TESTS=(
   use_grant_write
   use_relation
   skill_approve_db
+  tx_begin_cancel
 )
