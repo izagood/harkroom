@@ -9,6 +9,8 @@
 //! - **보내기 직전에 다시 본다**([`prepare`]): 스위치, 자동화의 켜짐·승인·시작 조건, 주인이 지금 볼 수 있는 채널. 아니면 보내지 않는다.
 //! - 글에 싣는 것은 원인 이름·횟수·시각·실패 글 링크뿐이다([`facts`]). 링크는 주인이 지금 볼 수 있는 채널의 것만이다. 실패 글의 문장은 읽지 않는다.
 //! - 닫힌 문제가 다시 되풀이되면 같은 스레드에 「다시 남」으로 잇는다.
+//! - **부른 턴이 뜨지 못하면** 회차마다 한 번 주인에게 알린다([`tell_failed`]): 부른 지 [`START_MIN`]분이 지나도 시작하지 못했거나, 실패로 끝나고 다시
+//!   시도하는 턴도 없을 때다. 같은 고장으로 부른 에이전트까지 멈추면 아무도 모르게 되기 때문이다.
 //! - **위임장을 주지 않는다**: 이 회차로 뜬 턴은 자동화의 위임장(일정과 주인이 직접 돌린 회차에만 선다 — `turn_lease_automation_run`)을 받지 않는다.
 //!   실패는 시계나 주인이 아니라 에이전트의 턴에서도 나오는 신호라, 주인이 시계에 준 권한을 잇게 하지 않는다. 머지 권한도 그대로다.
 use super::audience::audience_for;
@@ -27,6 +29,13 @@ pub const PRIVILEGES: &[(&str, &str)] = &[
     ("failure_call", "SELECT"),
     ("failure_call", "INSERT"),
     ("failure_call", "UPDATE"),
+    ("wake.message_id", "SELECT"),
+    ("wake.account_id", "SELECT"),
+    ("secret_turn_lease.agent_id", "SELECT"),
+    ("secret_turn_lease.cause_message_id", "SELECT"),
+    ("secret_turn_lease.thread_root_id", "SELECT"),
+    ("secret_turn_lease.ended_at", "SELECT"),
+    ("secret_turn_lease.expires_at", "SELECT"),
 ];
 
 static READY: AtomicBool = AtomicBool::new(false);
@@ -45,6 +54,8 @@ pub fn on() -> bool {
 const GAP_MIN: i32 = 10;
 /// 24시간에 부르는 수.
 const PER_DAY: i64 = 6;
+/// 부른 턴이 이 시간(분) 안에 시작하지 않으면 주인에게 알린다.
+const START_MIN: i32 = 10;
 /// 글에 싣는 실패 글 링크의 수(새것부터).
 const LINKS: i64 = 5;
 
@@ -99,6 +110,29 @@ const NOTE_SQL: &str = "update failure_incident i set noted_at = clock_timestamp
        and c.automation_id = i.automation_id and c.cause = i.cause and c.round = i.round \
        and greatest(c.at, i.noted_at) < now() - interval '24 hours' and i.last_at > greatest(c.at, i.noted_at) \
      returning i.cause, i.hits, i.thread_root_id::text, i.round";
+
+/// 뜨지 못했거나 실패로 끝난 부름 — 회차마다 한 번만 잡힌다(`alerted_at`). 돌려주는 칸: 원인, 회차, 스레드, 시작은 했나.
+/// - 시작: 그 글이 원인인 실행 허가(`secret_turn_lease`)가 한 번이라도 나갔나. 글이 서지 못한 회차도 시작하지 못한 것이다.
+/// - 실패: 불린 에이전트가 그 스레드에 마지막으로 쓴 글이 실패 글이고, 그 스레드에 살아 있는 허가가 없다. 다시 시도하는 턴은 허가를 이어 쥐므로
+///   걸리지 않는다. 사람이 멈춘 턴은 알리지 않는다.
+/// - 보내기 직전의 판정에서 건너뛴 회차(`skipped`)는 주인이 끄거나 고친 것이라 알리지 않는다.
+const FAILED_SQL: &str = "update failure_call u set alerted_at = clock_timestamp() from ( \
+       select c.automation_id, c.cause, c.round, p.id is not null and l.started as started, coalesce(p.thread_root_id, p.id)::text as root \
+         from failure_call c left join automation_run r on r.id = c.run_id left join message p on p.id = r.message_id \
+         cross join lateral (select exists (select 1 from secret_turn_lease s where s.cause_message_id = p.id) as started) l \
+        where c.automation_id = $1::uuid and c.alerted_at is null and c.at > now() - interval '24 hours' \
+          and coalesce(r.status, '') <> 'skipped' \
+          and ((not l.started and c.at <= clock_timestamp() - make_interval(mins => $2)) \
+            or exists (select 1 from wake w join lateral (select m.meta, m.created_at from message m \
+                    where m.thread_root_id = coalesce(p.thread_root_id, p.id) and m.author_id = w.account_id and m.kind = 'user' \
+                      and m.seq > p.seq and m.deleted_at is null order by m.seq desc limit 1) z on true \
+                 where w.message_id = p.id and z.meta->>'kind' = 'failure' and coalesce(z.meta->'failure'->>'code', '') <> 'canceled' \
+                   and z.created_at < clock_timestamp() - interval '1 minute' \
+                   and not exists (select 1 from secret_turn_lease s where s.agent_id = w.account_id \
+                         and s.thread_root_id = coalesce(p.thread_root_id, p.id) and s.ended_at is null and s.expires_at > now()))) \
+        for update of c) f \
+     where u.automation_id = f.automation_id and u.cause = f.cause and u.round = f.round and u.alerted_at is null \
+     returning u.cause, u.round, f.root, f.started";
 
 /// 알림을 세울 자리: 자동화의 채널, 주인, 글쓴이가 될 에이전트. 본문이 부르는 에이전트가 먼저고, 이름이 바뀌었거나 없으면 그 채널을 보는
 /// 주인의 에이전트다 — 사람은 제 이름의 글로는 알림을 받지 않는다.
@@ -397,6 +431,33 @@ pub(super) async fn note_open(pool: &PgPool, automation: &str) -> sqlx::Result<(
         let key = format!("failure-note:{automation}:{cause}:{round}:{hits}");
         let text = format!("아직 이어지고 있다: `{cause}`, 이 회차에 모두 {hits}번");
         say(pool, automation, Some(&root), &text, false, &key).await?;
+    }
+    tx.commit().await
+}
+
+/// 부른 턴이 뜨지 못했거나 실패로 끝났다고 주인에게 알린다. 문제의 스레드에 세우고, 글이 서지 못했으면 자동화의 채널에 세운다.
+pub(super) async fn tell_failed(pool: &PgPool, automation: &str) -> sqlx::Result<()> {
+    let mut tx = pool.begin().await?;
+    let rows: Vec<(String, i32, Option<String>, bool)> = sqlx::query_as(FAILED_SQL)
+        .bind(automation)
+        .bind(START_MIN)
+        .fetch_all(&mut *tx)
+        .await?;
+    for (cause, round, root, started) in rows {
+        let key = format!("failure-alert:{automation}:{cause}:{round}");
+        let what = if started {
+            "부른 턴이 실패로 끝났다".to_owned()
+        } else {
+            format!("부른 턴이 {START_MIN}분 안에 시작하지 못했다")
+        };
+        let text = format!(
+            "🔕 되풀이된 실패 `{cause}` 때문에 {what}. 에이전트와 실행 기기를 확인해야 한다. 이 회차는 다시 부르지 않는다"
+        );
+        if !say(pool, automation, root.as_deref(), &text, true, &key).await? {
+            eprintln!(
+                "failure repeat: called turn did not run automation={automation} cause={cause} round={round}, nobody was told"
+            );
+        }
     }
     tx.commit().await
 }
