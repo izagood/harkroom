@@ -1,4 +1,4 @@
-//! s245 W-B — 한도 대기 길. 「기다리면 풀리는」 실패(API 키 하루 상한 `key_cap`, 러너가 풀리는 때를 실은 구독 한도)는
+//! s245 W-B — 한도 대기 길. 「기다리면 풀리는」 실패(러너가 풀리는 때를 실은 구독 한도)는
 //! 실패로 닫지 않고 기다림으로 남긴다: 실패 글은 그대로 서되 위임 의무를 닫지 않고, 풀리는 때에 대기 줄 + 예약 행
 //! (`turn.wake` 와 같은 꼴)을 세운다. 턴 끝 판정은 걸린 예약을 기다림으로 읽는다(`turn_end_judge`).
 //!
@@ -26,10 +26,10 @@ use std::collections::HashSet;
 
 /// 가장 이른 깨움 — `turn.wake` 의 하한과 같다.
 pub const MIN_WAIT_MS: i64 = 60_000;
-/// 가장 늦은 깨움 — 하루. 키 상한은 다음 KST 자정이라 늘 이 안이다.
+/// 가장 늦은 깨움 — 하루.
 pub const MAX_WAIT_MS: i64 = 86_400_000;
 
-/// 지난 시각 물러서기의 가장 긴 간격 — 한 시간. 풀리는 때를 모르는 채로 다시 해 보는 간격이라 하루 상한보다 짧게 둔다.
+/// 지난 시각 물러서기의 가장 긴 간격 — 한 시간. 풀리는 때를 모르는 채로 다시 해 보는 간격이다.
 pub const STALE_MAX_WAIT_MS: i64 = 3_600_000;
 
 /// 429 대기가 이 번째에 이르면 사람에게 한 번 알린다 — 1+2+4+8+16+32분을 기다린 뒤라 한 시간이 넘었다.
@@ -91,7 +91,7 @@ pub fn retry_of(row: &str) -> Option<i64> {
         .as_i64()
 }
 
-/// 풀리는 때가 이미 지난 실패인가(순수) — 러너가 실은 시각이 지금 이하일 때만. 키 하루 상한은 서버가 아는 다음 자정이라 아니다.
+/// 풀리는 때가 이미 지난 실패인가(순수) — 러너가 실은 시각이 지금 이하일 때만.
 pub fn is_stale(w: Wait, now: i64) -> bool {
     matches!(w, Wait::Until(ms) if ms <= now)
 }
@@ -153,7 +153,7 @@ pub const STALE_COUNT_SQL: &str = "select count(*) from message m \
        and m.meta->'wake' ? 'quotaRetry' and m.created_at > now() - interval '6 hours'";
 
 /// 측정 종류 — 스위치가 `shadow` 일 때, 켜져 있었다면 기다림이 됐을 실패 글 한 건.
-/// `detail.wait` 는 갈래(`key_cap` | `quota`), `detail.verdict` 는 `would_wait`(대기 줄을 세웠을 것),
+/// `detail.wait` 는 갈래(`quota` | `rate_limit`), `detail.verdict` 는 `would_wait`(대기 줄을 세웠을 것),
 /// `detail.wakeAt` 은 깨웠을 시각. 켜졌을 때는 한 스레드에 대기 줄이 하나지만 이 줄은 실패 글마다 선다.
 pub const KIND_QUOTA_WAIT_SHADOW: &str = "quota.wait_shadow";
 
@@ -313,8 +313,6 @@ pub enum Scheduled {
 /// 기다림의 갈래.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wait {
-    /// API 키 하루 상한 — 다음 KST 자정에 풀린다(`key_budget::next_reset_ms`).
-    KeyCap,
     /// 러너가 풀리는 때(`waitUntil`)를 실은 실패 — 구독 한도.
     Until(i64),
     /// 모델 회사의 429 — 풀리는 때를 모른다. 간격은 서버가 벌린다([`stale_wait_ms`]).
@@ -327,22 +325,21 @@ pub const RATE_LIMITED_CODE: &str = "rate_limited";
 impl Wait {
     fn tag(self) -> &'static str {
         match self {
-            Wait::KeyCap => "key_cap",
             Wait::Until(_) => "quota",
             Wait::RateLimit => "rate_limit",
         }
     }
 }
 
-/// 이 실패가 기다림인가(순수) — 살아 있는 표지가 `provider_lane` + `key_cap` 이거나, 러너가 풀리는 때를 실었을 때.
-/// 키 상한이 먼저다(그때는 서버가 아는 자정이 정본이다).
+/// 이 실패가 기다림인가(순수) — 러너가 풀리는 때를 실었을 때. `provider_lane` + `key_cap` 은 없앤 키 하루 상한에 막힌 턴이다
+/// (판올림 사이에 옛 서버의 답을 받은 러너) — 이제 막는 것이 없으니 이미 풀린 것으로 보고 곧 다시 띄운다.
 pub fn classify(
     code: Option<&str>,
     lane: Option<&str>,
     wait_until_ms: Option<i64>,
 ) -> Option<Wait> {
     if code == Some("provider_lane") && lane == Some("key_cap") {
-        return Some(Wait::KeyCap);
+        return Some(Wait::Until(0));
     }
     if code == Some(RATE_LIMITED_CODE) {
         return Some(Wait::RateLimit);
@@ -353,7 +350,6 @@ pub fn classify(
 /// 깨울 시각(ms, 순수) — 하한·상한 안으로 자른다.
 pub fn wake_at_ms(w: Wait, now: i64) -> i64 {
     let at = match w {
-        Wait::KeyCap => super::key_budget::next_reset_ms(now),
         Wait::Until(ms) => ms,
         Wait::RateLimit => now,
     };
@@ -363,7 +359,6 @@ pub fn wake_at_ms(w: Wait, now: i64) -> i64 {
 /// 대기 줄 본문(순수) — 에이전트가 깨어나 읽는 사유다.
 pub fn line_body(w: Wait) -> &'static str {
     match w {
-        Wait::KeyCap => "API 키 하루 상한에 닿아 기다린다 — 상한이 풀리는 때 하던 일을 이어서 한다",
         Wait::Until(_) => "사용 한도에 닿아 기다린다 — 한도가 풀리는 때 하던 일을 이어서 한다",
         Wait::RateLimit => {
             "AI 서비스가 요청이 많다며 받지 않아(429) 기다린다 — 잠시 뒤 같은 모델로 하던 일을 이어서 한다"
@@ -640,15 +635,15 @@ mod tests {
     #[test]
     fn shadow_line_carries_the_verdict_and_no_text() {
         let now = 1_796_358_008_000;
-        let e = shadow_event("a", "c", "t", Wait::KeyCap, now);
+        let e = shadow_event("a", "c", "t", Wait::Until(0), now);
         assert_eq!(e.kind, KIND_QUOTA_WAIT_SHADOW);
         assert_eq!(e.account_id.as_deref(), Some("a"));
         assert_eq!(e.channel_id.as_deref(), Some("c"));
         assert_eq!(e.thread_root_id.as_deref(), Some("t"));
         let d = e.detail.unwrap();
-        assert_eq!(d["wait"], "key_cap");
+        assert_eq!(d["wait"], "quota");
         assert_eq!(d["verdict"], "would_wait");
-        assert_eq!(d["wakeAt"], iso_ms(1_796_396_400_000));
+        assert_eq!(d["wakeAt"], iso_ms(now + MIN_WAIT_MS));
         let d = shadow_event("a", "c", "t", Wait::Until(now + 120_000), now)
             .detail
             .unwrap();
@@ -658,10 +653,10 @@ mod tests {
     }
 
     #[test]
-    fn key_cap_wins_and_plain_failures_do_not_wait() {
+    fn an_old_key_cap_is_already_released_and_plain_failures_do_not_wait() {
         assert_eq!(
             classify(Some("provider_lane"), Some("key_cap"), Some(5)),
-            Some(Wait::KeyCap)
+            Some(Wait::Until(0))
         );
         assert_eq!(classify(None, None, Some(5)), Some(Wait::Until(5)));
         // 표지가 죽었거나 다른 표지에 붙은 key_cap 은 기다림이 아니다.
@@ -692,27 +687,19 @@ mod tests {
     #[test]
     fn wake_time_is_clamped() {
         let now = 1_796_358_008_000;
-        // 키 상한 — 다음 KST 자정.
-        assert_eq!(wake_at_ms(Wait::KeyCap, now), 1_796_396_400_000);
         // 지난 시각·너무 먼 시각은 하한·상한으로.
         assert_eq!(wake_at_ms(Wait::Until(0), now), now + MIN_WAIT_MS);
         assert_eq!(wake_at_ms(Wait::Until(i64::MAX), now), now + MAX_WAIT_MS);
         assert_eq!(wake_at_ms(Wait::Until(now + 120_000), now), now + 120_000);
-        // 자정 직전의 키 상한도 하한은 지킨다.
-        assert_eq!(
-            wake_at_ms(Wait::KeyCap, 1_796_396_399_999),
-            1_796_396_399_999 + MIN_WAIT_MS
-        );
     }
 
-    /// 지난 시각만 물러선다 — 앞날의 시각·키 상한은 아니다. 간격은 1분에서 두 배씩, 한 시간에서 멈춘다.
+    /// 지난 시각만 물러선다 — 앞날의 시각은 아니다. 간격은 1분에서 두 배씩, 한 시간에서 멈춘다.
     #[test]
     fn a_past_release_time_backs_off_and_stops_at_an_hour() {
         let now = 1_796_358_008_000;
         assert!(is_stale(Wait::Until(now), now));
         assert!(is_stale(Wait::Until(0), now));
         assert!(!is_stale(Wait::Until(now + 1), now));
-        assert!(!is_stale(Wait::KeyCap, now));
         let steps: Vec<_> = (0..8).map(stale_wait_ms).collect();
         assert_eq!(
             steps,
@@ -754,10 +741,10 @@ mod tests {
 
     #[test]
     fn line_meta_is_a_wake_line_with_a_tag() {
-        let m = Value::Object(line_meta(Wait::KeyCap, "2026-12-04T15:00:00.000Z"));
+        let m = Value::Object(line_meta(Wait::Until(1), "2026-12-04T15:00:00.000Z"));
         assert_eq!(m["kind"], "wake");
         assert_eq!(m["wake"]["wakeAt"], "2026-12-04T15:00:00.000Z");
-        assert_eq!(m["wake"]["quotaWait"], "key_cap");
+        assert_eq!(m["wake"]["quotaWait"], "quota");
         assert_eq!(
             Value::Object(line_meta(Wait::Until(1), "x"))["wake"]["quotaWait"],
             "quota"

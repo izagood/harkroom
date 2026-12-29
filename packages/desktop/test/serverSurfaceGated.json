@@ -86,6 +86,7 @@
   "PUT /exec/agents/:p/credentials/order": "0.5.294",
   "PUT /exec/agents/:p/keys/:p/value": "0.5.327",
   "PUT /exec/keys/:p/agents/:p": "0.5.616",
+  "PUT /exec/keys/:p/models": "0.5.999",
   "PUT /exec/keys/:p/value": "0.5.616",
   "PUT /inbox/today/seen": "0.5.631",
   "PUT /mcp-logins/:p/use": "0.5.999",
