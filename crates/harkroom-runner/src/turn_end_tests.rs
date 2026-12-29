@@ -323,7 +323,7 @@ fn api_error_after_speech_or_exit_is_ignored() {
 fn api_error_raw_kept_for_judging_but_notice_is_quoted() {
     let mut e = live();
     let raw = format!("429 rate limit `x` Bearer {PAT}");
-    assert_eq!(e.on_api_error(&raw), Some(true));
+    assert_eq!(e.on_api_error(raw.as_str()), Some(true));
     assert_eq!(e.api_error.as_deref(), Some(raw.as_str()));
     let n = e.api_error_notice(PAT, &[]).unwrap();
     assert!(!n.contains(PAT) && !n.contains('`'), "{n}");

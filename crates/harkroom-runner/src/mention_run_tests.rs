@@ -1047,3 +1047,61 @@ fn handed_over_turn_folds_without_failure_path() {
     assert!(d.before_fail.is_empty() && d.fails.is_empty() && d.read.is_empty());
     assert_eq!((d.fenced_notices, d.lease_released), (1, 1));
 }
+
+/// 거절된 계정 다음 계정이 같은 턴에서 답한다 — 거절된 쪽에만 표식이 서고, 넘긴 기록이 로그에 남고, 실패 글은 없다.
+#[test]
+fn a_refused_account_hands_the_same_turn_to_the_next_one() {
+    let s = setup();
+    let mut d = Fake {
+        lane: vec![acc("a"), acc("b")],
+        ..Fake::default()
+    };
+    let mut t = turn(vec![(Err(Err::Credential), true), (ok(None), true)]);
+    run_one(&s.ledger, &mut d, &mut t, s.launch);
+    assert_eq!(
+        t.seen,
+        vec![(Some("a".into()), false), (Some("b".into()), true)]
+    );
+    assert!(
+        d.logs
+            .iter()
+            .any(|l| l == "  m7 계정 전환: a → b (이유: credential)")
+    );
+    assert!(d.fails.is_empty());
+    assert_eq!(d.read, vec![vec![7]]);
+}
+
+/// 모든 계정이 거절되면 한 번 알리고 끝낸다 — 다시 띄우지 않는다. 한도가 섞여도 같다.
+#[test]
+fn all_accounts_refused_notifies_once_and_ends() {
+    for first in [Err::Credential, Err::Quota] {
+        let s = setup();
+        let mut d = Fake {
+            lane: vec![acc("a"), acc("b")],
+            ..Fake::default()
+        };
+        let mut t = turn(vec![(Err(first), true), (Err(Err::Credential), true)]);
+        run_one(&s.ledger, &mut d, &mut t, s.launch);
+        assert_eq!(d.fails.len(), 1);
+        assert!(matches!(d.fails[0].body, FailBody::LoginRefused { .. }));
+        assert_eq!(d.trails[0].len(), 2);
+        assert_eq!(d.read, vec![vec![7]], "읽음 처리해야 다시 뜨지 않는다");
+    }
+}
+
+/// 입력창을 못 본 계정이 섞였으면 그 계정이 다음에 될 수 있다 — 전처럼 다시 띄운다.
+#[test]
+fn a_waiting_account_in_the_trail_keeps_the_retry() {
+    let s = setup();
+    let mut d = Fake {
+        lane: vec![acc("a"), acc("b")],
+        ..Fake::default()
+    };
+    let mut t = turn(vec![
+        (Err(Err::Waiting), false),
+        (Err(Err::Credential), true),
+    ]);
+    run_one(&s.ledger, &mut d, &mut t, s.launch);
+    assert!(matches!(d.fails[0].body, FailBody::Retry { .. }));
+    assert!(d.read.is_empty());
+}

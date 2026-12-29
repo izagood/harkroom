@@ -14,8 +14,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::account_assign::ClaudeAccount;
 use crate::account_failover::{
-    AccountFailure, AccountFailureClass, AttemptEnd, FailureOf, Mark, marks_after, switch_log_line,
-    with_account_failover,
+    AccountFailure, AccountFailureClass, AccountFailureKind, AttemptEnd, FailureOf, Mark,
+    marks_after, switch_log_line, with_account_failover,
 };
 use crate::mention_admit::Launch;
 use crate::mention_ledger::Ledger;
@@ -329,8 +329,23 @@ where
     }
     deps.account_trail(trail);
     // 풀 한도 알림(R4) — 축이 끝난 바로 이 자리에서 한 번. 판정은 `pool_limit_until_ms`, 실패해도 결말은 그대로다.
-    let marked = deps.pool_exhausted(trail, err.account_failure().as_ref(), mention_id);
+    let last = err.account_failure();
+    let marked = deps.pool_exhausted(trail, last.as_ref(), mention_id);
     let mut end = err.into_turn_end();
+    // 마지막 계정까지 로그인이 거절됐고, 앞 계정들도 기다린다고 곧 풀리지 않는 까닭(로그인·한도)이면 되풀이하지 않는다. 입력창을
+    // 못 본 계정이 섞였으면 다음 시도에서 그 계정이 될 수 있으니 전처럼 다시 띄운다.
+    let refused = |k| {
+        matches!(
+            k,
+            AccountFailureKind::Credential | AccountFailureKind::Quota
+        )
+    };
+    if last.is_some_and(|f| f.kind == AccountFailureKind::Credential)
+        && trail.iter().all(|f| refused(f.kind))
+        && let TurnEnd::Other { err_text } = end
+    {
+        end = TurnEnd::LoginRefused { err_text };
+    }
     if let TurnEnd::Quota { marked: m, .. } = &mut end {
         *m = marked;
     }
