@@ -422,3 +422,24 @@ pub fn turn_off_plan_plugin(mut args: Vec<String>) -> Result<Vec<String>, TurnRu
 #[cfg(test)]
 #[path = "turn_rules_tests.rs"]
 mod tests;
+
+/// `--settings` 값에 셸 env 파일을 읽히는 `SessionStart` hook 을 합친다([`crate::lane_shell_env`]). 파일이 없는 턴은 그대로다.
+/// [`turn_off_plan_plugin`] 뒤에 부른다 — 그때는 `--settings` 가 늘 하나 있다.
+pub fn with_lane_shell_env(
+    mut args: Vec<String>,
+    file: Option<&str>,
+) -> Result<Vec<String>, TurnRulesError> {
+    let at = args.iter().rposition(|a| a == "--settings");
+    if let (Some(file), Some(i)) = (file, at)
+        && i + 1 < args.len()
+    {
+        args[i + 1] = merge_hooks(
+            parse_object(Some(&args[i + 1]))?,
+            vec![(
+                "SessionStart",
+                crate::lane_shell_env::session_start_hook(file),
+            )],
+        )?;
+    }
+    Ok(args)
+}

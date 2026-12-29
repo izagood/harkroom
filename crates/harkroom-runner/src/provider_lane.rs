@@ -299,7 +299,7 @@ fn io_err(path: &Path) -> impl FnOnce(io::Error) -> LaneFileError + '_ {
 }
 
 /// 정본 `/^[A-Za-z0-9-]{1,64}$/`.
-fn name_ok(s: &str) -> bool {
+pub(crate) fn name_ok(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
@@ -308,11 +308,11 @@ fn has_brace_or_newline(s: &str) -> bool {
 }
 
 /// `mkdir(dir, { recursive: true, mode: 0o700 })` — 새로 만드는 폴더만 0700(이미 있으면 그대로).
-fn mkdir_private(dir: &Path) -> Result<(), LaneFileError> {
+pub(crate) fn mkdir_private(dir: &Path) -> Result<(), LaneFileError> {
     harkroom_os::privfs::create_dir_all_private(dir).map_err(io_err(dir))
 }
 
-fn write_atomic(path: &Path, body: &str) -> Result<(), LaneFileError> {
+pub(crate) fn write_atomic(path: &Path, body: &str) -> Result<(), LaneFileError> {
     write_private(path, body).map_err(io_err(path))
 }
 
