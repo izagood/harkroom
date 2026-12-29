@@ -6268,11 +6268,11 @@ export const en = {
    * 라벨 폭은 54px 안에 들어야 한다 — 새 언어를 더하면 가장 긴 라벨을 다시 잰다(`Rail.tsx`).
    */
   /** 「에이전트」 칸의 수(이름 뒤에 붙는 조각)와 마우스 올림 창. */
-  'rail.agents.working': '{count} working',
+  'rail.agents.working': { one: '{count} task running', other: '{count} tasks running' },
   'rail.agents.unknown': 'number working unknown',
-  'rail.agents.title': { one: '{count} agent working', other: '{count} agents working' },
-  'rail.agents.row': { one: '{places} place · {time}', other: '{places} places · {time}' },
-  'rail.agents.more': '{count} more',
+  'rail.agents.title': 'Working now · Agents: {agents} · Tasks: {n}',
+  'rail.agents.row': { one: '{count} task · {time}', other: '{count} tasks · {time}' },
+  'rail.agents.more': { one: '{count} more agent · Tasks: {n}', other: '{count} more agents · Tasks: {n}' },
   'rail.agents.hint': 'Click to open Agents',
   'rail.cell.home': 'Home',
   'rail.cell.homeName': 'Home',
