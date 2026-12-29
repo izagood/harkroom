@@ -1,0 +1,14 @@
+-- 그 임대로 돈 턴이 구독 한도에 닿은 때(`core/cred_limit.rs` 가 한도 알림을 받을 때 적는다).
+--
+-- 한도 표지(`exec_credential_limit`)는 (자격 줄, 기기)마다 한 줄이라, 같은 풀의 다른 턴이 뒤이어 한도에 닿으면 `noted_at` 이 덮인다.
+-- 그래서 「이 임대가 한도로 끝났나」를 표지의 시각으로 물으면 먼저 끝난 부름이 새 임대를 받지 못했다. 임대마다 제 칸에 적는다.
+--
+-- - 살아 있는 임대에만, 처음 한 번만 적는다. 옛 줄은 채우지 않는다(null = 한도 알림 없음).
+-- - 다시 주기 판정(`core/turn_lease.rs`)만 읽는다. 자격 고르기는 지금처럼 표지를 읽는다.
+--
+-- 롤링 배포: null 칸 하나라 옛 서버는 모른 채 그대로 돈다. 잠금: ACCESS EXCLUSIVE 를 잠깐(기본값 없는 칸 더하기).
+-- GRANT(쓰기 역할) — 이 마이그레이션 뒤, 새 서버가 뜨기 전에 넣는다(기동 때 한 번 본다):
+--   grant select (limit_noted_at), update (limit_noted_at) on secret_turn_lease to <쓰기 역할>;
+--   없으면 기동은 되고, 다시 주기 판정이 앞 판의 규칙(표지의 시각)으로 돈다. 늦게 넣었으면 서버를 다시 띄워야 켜진다.
+-- 되돌리기: 서버를 앞 판으로 돌린 뒤 alter table secret_turn_lease drop column limit_noted_at;
+alter table secret_turn_lease add column limit_noted_at timestamptz null;
