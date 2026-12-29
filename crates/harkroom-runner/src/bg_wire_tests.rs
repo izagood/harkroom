@@ -91,6 +91,13 @@ fn real_plan_passes_the_executor_checks() {
         acct.to_str()
     );
     assert!(p.env.values().any(|v| v == &format!("bg:{}", job.id)));
+    // 정리 회차도 기기 안 자동 메모리를 끄고 뜬다.
+    assert_eq!(
+        p.env
+            .get("CLAUDE_CODE_DISABLE_AUTO_MEMORY")
+            .map(String::as_str),
+        Some("1")
+    );
     // 열쇠가 든 설정은 턴 끝에 지운다.
     let path = mcp.mcp_config_path.clone();
     assert_eq!(TurnFiles::of(&mcp, &c.state_dir, "t-1").remove_now(), 1);
