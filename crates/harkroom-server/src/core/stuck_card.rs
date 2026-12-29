@@ -25,6 +25,7 @@ use super::msg_post::{
 use super::msg_read::visible_sql;
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool};
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 /// 카드 글 meta 의 표지 칸.
@@ -283,6 +284,11 @@ struct Facts {
     can_stop: bool,
 }
 
+/// 본문 끝에 붙는, 깨어난 에이전트에게 하는 말.
+const AGENT_NOTE: &str = "\n「돌아가는 방법 찾기」로 깨어난 에이전트는 막힌 곳을 피해 끝낼 방법을 찾아 진행하고, 사람이 정할 것이 있으면 카드(message.ask)로 묻는다. \
+     이 카드의 답은 머지나 명령의 허락이 아니다.";
+const THREAD_LINE: &str = "작업 스레드: harkroom://message/";
+
 fn body_of(f: &Facts) -> String {
     let mut at = stage_text(&f.stage, f.why.as_deref()).to_owned();
     if let Some((repo, n)) = &f.pr {
@@ -293,7 +299,7 @@ fn body_of(f: &Facts) -> String {
         span_text(f.minutes)
     );
     if let Some(t) = &f.thread {
-        out.push_str(&format!("\n작업 스레드: harkroom://message/{t}"));
+        out.push_str(&format!("\n{THREAD_LINE}{t}"));
     }
     if f.hidden {
         out.push_str(
@@ -303,11 +309,20 @@ fn body_of(f: &Facts) -> String {
     if f.quota {
         out.push_str("\n「돌아가는 방법 찾기」를 골라도, 방법을 찾을 에이전트의 사용 한도가 풀린 뒤에야 시작합니다.");
     }
-    out.push_str(
-        "\n「돌아가는 방법 찾기」로 깨어난 에이전트는 막힌 곳을 피해 끝낼 방법을 찾아 진행하고, 사람이 정할 것이 있으면 카드(message.ask)로 묻는다. \
-         이 카드의 답은 머지나 명령의 허락이 아니다.",
-    );
+    out.push_str(AGENT_NOTE);
     out
+}
+
+/// 본문에서 사람이 읽을 것만 — 푸시 미리보기용(앱은 표지로 다시 적는다). 이 카드의 본문이 아니면 그대로 돌려준다.
+pub fn people_text(body: &str) -> Cow<'_, str> {
+    let Some(rest) = body.strip_suffix(AGENT_NOTE) else {
+        return Cow::Borrowed(body);
+    };
+    let lines: Vec<&str> = rest
+        .split('\n')
+        .filter(|l| !l.starts_with(THREAD_LINE))
+        .collect();
+    Cow::Owned(lines.join("\n"))
 }
 
 fn meta_of(f: &Facts) -> Map<String, Value> {
@@ -756,6 +771,25 @@ mod tests {
             can_stop: true,
             ..Facts::default()
         }
+    }
+
+    #[test]
+    fn the_push_preview_has_only_what_people_read() {
+        let f = Facts {
+            thread: Some("00000000-0000-4000-8000-000000000001".into()),
+            ..facts()
+        };
+        let text = people_text(&body_of(&f)).into_owned();
+        assert!(body_of(&f).contains("message.ask") && body_of(&f).contains("harkroom://"));
+        assert!(
+            text.starts_with('⏳') && text.contains("막힌 곳: ") && text.contains("o/r#7"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("message.ask") && !text.contains("harkroom://"),
+            "{text}"
+        );
+        assert_eq!(people_text("그냥 글"), "그냥 글");
     }
 
     #[test]

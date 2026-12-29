@@ -513,7 +513,7 @@ impl<S: PushSender> PushSweeper<S> {
         }))
     }
 
-    /// TS `safePreview` — 에이전트의 글에 그 에이전트의 비밀 값이 있으면 미리보기를 뺀다.
+    /// TS `safePreview` — 에이전트의 글에 그 에이전트의 비밀 값이 있으면 미리보기를 뺀다. 막힘 카드는 사람이 읽을 것만 싣는다.
     async fn safe_preview(&self, live: &Live) -> sqlx::Result<Option<String>> {
         if live.author_is_agent
             && !self
@@ -524,7 +524,9 @@ impl<S: PushSender> PushSweeper<S> {
         {
             return Ok(None);
         }
-        Ok(Some(live.body.clone()))
+        Ok(Some(
+            crate::core::stuck_card::people_text(&live.body).into_owned(),
+        ))
     }
 
     /// TS `settle` — 기기 하나의 결과 정리.
