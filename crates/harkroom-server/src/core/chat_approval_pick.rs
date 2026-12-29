@@ -61,7 +61,7 @@ pub enum Refusal {
     Decided,
     Expired,
     OnceOnCard,
-    /// 읽기만 허락한다는 글 — 카드에 그 선택지가 없다.
+    /// 일부만 허락한다는 글(읽기만·무엇을 빼고) — 카드에 그 선택지가 없다.
     ReadOnly,
     MergeNoMandate,
     Failed,

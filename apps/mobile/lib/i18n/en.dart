@@ -2480,7 +2480,7 @@ class StringsEn implements Strings {
         'system.chatApproval.decided': '⚠️ Not approved: that card is already decided.',
         'system.chatApproval.expired': '⚠️ Not approved: that card has expired.',
         'system.chatApproval.onceOnCard': '⚠️ Not approved: decide this merge card in its thread or with its link.',
-        'system.chatApproval.readOnly': '⚠️ Not approved: the card has no read-only option, so nothing was decided. To allow exactly what the card says, pick on the card or write "approve" again.',
+        'system.chatApproval.readOnly': '⚠️ Not approved: the card has no option to allow only part of it, so nothing was decided. To allow exactly what the card says, pick on the card or write "approve" again.',
         'system.chatApproval.mergeNoMandate': '⚠️ Not approved: no mandate can be started on this thread, so a merge is not approved for 7 days. Use "once" on the merge refusal card, or approve with the card link from a thread you started.',
         'system.chatApproval.failed': '⚠️ Not approved: it could not be decided. Try again on the card.',
         'system.runner.blockedByTurn': '{agentId}\'s previous turn is still running in this thread — {agentId} will read the message above when that turn ends. To stop it now, press Stop in the running-turn list or in that turn\'s terminal window.',
