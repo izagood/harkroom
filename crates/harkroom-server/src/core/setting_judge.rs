@@ -2,7 +2,7 @@
 //!
 //! - 거절: 꺼져 있다, 살아 있는 턴이 아니다, 지정되지 않았거나 거뒀다, 대상이 없다, **지정한 사람이 지금 그 일을 할 수 없다**.
 //!   지정한 사람의 권한은 부를 때마다 다시 본다 — 역할이 내려가거나 소유자가 바뀌면 그때부터 거절이다.
-//! - 카드([`CardWhy`]): 지우기, 지정된 에이전트(자기 포함)의 지시문·모델·풀, 회사·개인을 넘는 풀, 관리자 역할을 가진 에이전트, 그리고
+//! - 카드([`CardWhy`]): 지우기, 지정된 에이전트(자기 포함)의 지시문·모델·풀, 회사·개인을 넘는 풀·모델, 관리자 역할을 가진 에이전트, 그리고
 //!   **지정한 사람의 요청에서 이어진 턴이 아닐 때**. 예약·자동화로 깬 턴은 뒤의 것이다.
 //! - 적용: 나머지.
 //! - 요청에서 이어졌나는 둘 다 맞아야 한다: ① 턴의 권한용 일을 시킨 사람이 지정한 사람이고, 사슬에 낀 에이전트도
@@ -35,9 +35,14 @@ pub enum Action<'a> {
     AgentRename {
         agent: &'a str,
     },
-    /// 지시문·모델.
+    /// 지시문.
     AgentBehavior {
         agent: &'a str,
+    },
+    /// `crosses`: 모델을 바꾸면 도는 계정이 회사와 개인을 넘나들 수 있나. 모르면 `None`.
+    AgentModel {
+        agent: &'a str,
+        crosses: Option<bool>,
     },
     /// `crosses`: 회사와 개인을 넘나드나. 표시가 없어 모르면 `None`.
     AgentPool {
@@ -96,6 +101,8 @@ pub enum CardWhy {
     OtherDelegate,
     /// 회사·개인을 넘거나 표시가 없는 풀.
     PoolCrosses,
+    /// 회사·개인을 넘을 수 있거나, 넘는지 모르는 모델.
+    ModelCrosses,
     /// 관리자 역할을 가진 에이전트.
     AdminAgent,
     /// 지정한 사람의 요청에서 이어진 턴이 아니다.
@@ -111,6 +118,7 @@ impl CardWhy {
             CardWhy::SelfChange => "self_change",
             CardWhy::OtherDelegate => "other_delegate",
             CardWhy::PoolCrosses => "pool_crosses",
+            CardWhy::ModelCrosses => "model_crosses",
             CardWhy::AdminAgent => "admin_agent",
             CardWhy::NotAsked => "not_asked",
             CardWhy::OthersSpoke => "others_spoke",
@@ -339,6 +347,7 @@ async fn check(
         }
         Action::AgentRename { agent }
         | Action::AgentBehavior { agent }
+        | Action::AgentModel { agent, .. }
         | Action::AgentPool { agent, .. }
         | Action::AgentJoin { agent, .. }
         | Action::AgentLeave { agent, .. }
@@ -363,7 +372,7 @@ async fn check(
     }
     let behavior = matches!(
         action,
-        Action::AgentBehavior { .. } | Action::AgentPool { .. }
+        Action::AgentBehavior { .. } | Action::AgentModel { .. } | Action::AgentPool { .. }
     );
     Ok(Ok(match *action {
         Action::AgentDelete { .. } => Some(CardWhy::Delete),
@@ -371,24 +380,28 @@ async fn check(
         _ if t.admin => Some(CardWhy::AdminAgent),
         _ if behavior && t.delegate => Some(CardWhy::OtherDelegate),
         Action::AgentPool { crosses, .. } if crosses != Some(false) => Some(CardWhy::PoolCrosses),
+        Action::AgentModel { crosses, .. } if crosses != Some(false) => Some(CardWhy::ModelCrosses),
         _ => None,
     }))
 }
 
-/// 판정. 설정을 쓰는 트랜잭션의 연결로 부른다.
-pub async fn judge(
-    conn: &mut PgConnection,
-    turn: &Turn<'_>,
-    action: &Action<'_>,
-) -> sqlx::Result<Verdict> {
+/// 살아 있는 턴과 지정 — 판정의 앞 절반.
+struct Stand {
+    grantor: Account,
+    basis: Basis,
+    lease: String,
+    work: Option<String>,
+}
+
+async fn stand(conn: &mut PgConnection, turn: &Turn<'_>) -> sqlx::Result<Result<Stand, DenyWhy>> {
     if !on() {
-        return Ok(Verdict::Deny(DenyWhy::Off));
+        return Ok(Err(DenyWhy::Off));
     }
     if ![turn.agent, turn.operator, turn.cause]
         .iter()
         .all(|v| is_zod_uuid(v))
     {
-        return Ok(Verdict::Deny(DenyWhy::NoTurn));
+        return Ok(Err(DenyWhy::NoTurn));
     }
     let lease: Option<(String, String, String, Option<String>)> = sqlx::query_as(LEASE_SQL)
         .bind(turn.agent)
@@ -397,14 +410,14 @@ pub async fn judge(
         .fetch_optional(&mut *conn)
         .await?;
     let Some((lease, channel, thread, work)) = lease else {
-        return Ok(Verdict::Deny(DenyWhy::NoTurn));
+        return Ok(Err(DenyWhy::NoTurn));
     };
     let row: Option<DelegateRow> = sqlx::query_as(DELEGATE_SQL)
         .bind(turn.agent)
         .fetch_optional(&mut *conn)
         .await?;
     let Some((delegate, id, handle, display_name, role, is_admin)) = row else {
-        return Ok(Verdict::Deny(DenyWhy::NotDelegate));
+        return Ok(Err(DenyWhy::NotDelegate));
     };
     let grantor = Account {
         id,
@@ -417,41 +430,102 @@ pub async fn judge(
         status_text: None,
         avatar_attachment_id: None,
     };
-    let why = match check(conn, turn.agent, &grantor, action).await? {
-        Err(d) => return Ok(Verdict::Deny(d)),
-        Ok(w) => w,
-    };
     let basis = Basis {
         agent: turn.agent.to_owned(),
         delegate,
-        granted_by: grantor.id,
+        granted_by: grantor.id.clone(),
         channel,
         thread,
         cause: turn.cause.to_owned(),
     };
-    if let Some(w) = why {
-        return Ok(Verdict::Card(basis, w));
-    }
-    let by_work = match work {
+    Ok(Ok(Stand {
+        grantor,
+        basis,
+        lease,
+        work,
+    }))
+}
+
+/// 지정한 사람의 요청에서 이어진 턴이 아니면 그 까닭.
+async fn unasked(
+    conn: &mut PgConnection,
+    turn: &Turn<'_>,
+    s: &Stand,
+) -> sqlx::Result<Option<CardWhy>> {
+    let basis = &s.basis;
+    let by_work = match &s.work {
         None => false,
-        Some(w) => rooted(conn, &w, turn.agent, &mut Seen::default())
+        Some(w) => rooted(conn, w, turn.agent, &mut Seen::default())
             .await?
             .is_ok_and(|r| {
                 r.requester == basis.granted_by && r.owners.iter().all(|o| *o == basis.granted_by)
             }),
     };
     if !by_work || !asked(conn, turn, &basis.granted_by).await? {
-        return Ok(Verdict::Card(basis, CardWhy::NotAsked));
+        return Ok(Some(CardWhy::NotAsked));
     }
     let others: Option<Option<bool>> = sqlx::query_scalar(OTHERS_SQL)
-        .bind(&lease)
+        .bind(&s.lease)
         .bind(&basis.granted_by)
         .fetch_optional(&mut *conn)
         .await?;
-    if others.flatten() != Some(false) {
-        return Ok(Verdict::Card(basis, CardWhy::OthersSpoke));
+    Ok((others.flatten() != Some(false)).then_some(CardWhy::OthersSpoke))
+}
+
+/// 판정. 설정을 쓰는 트랜잭션의 연결로 부른다.
+pub async fn judge(
+    conn: &mut PgConnection,
+    turn: &Turn<'_>,
+    action: &Action<'_>,
+) -> sqlx::Result<Verdict> {
+    let s = match stand(conn, turn).await? {
+        Err(d) => return Ok(Verdict::Deny(d)),
+        Ok(s) => s,
+    };
+    let why = match check(conn, turn.agent, &s.grantor, action).await? {
+        Err(d) => return Ok(Verdict::Deny(d)),
+        Ok(Some(w)) => Some(w),
+        Ok(None) => unasked(conn, turn, &s).await?,
+    };
+    Ok(match why {
+        Some(w) => Verdict::Card(s.basis, w),
+        None => Verdict::Apply(s.basis),
+    })
+}
+
+/// 설정을 읽어도 되나 — 바꿀 때와 같이 지정·살아 있는 턴·지정한 사람의 요청을 본다. 되면 지정한 사람을 준다.
+pub(crate) async fn reader(
+    conn: &mut PgConnection,
+    turn: &Turn<'_>,
+) -> sqlx::Result<Result<Account, &'static str>> {
+    let s = match stand(conn, turn).await? {
+        Err(d) => return Ok(Err(d.code())),
+        Ok(s) => s,
+    };
+    Ok(match unasked(conn, turn, &s).await? {
+        Some(w) => Err(w.code()),
+        None => Ok(s.grantor),
+    })
+}
+
+/// 지금 턴이 선 채널과 스레드 머리. 살아 있는 임대가 없으면 `None`.
+pub(crate) async fn place(
+    conn: &mut PgConnection,
+    turn: &Turn<'_>,
+) -> sqlx::Result<Option<(String, String)>> {
+    if ![turn.agent, turn.operator, turn.cause]
+        .iter()
+        .all(|v| is_zod_uuid(v))
+    {
+        return Ok(None);
     }
-    Ok(Verdict::Apply(basis))
+    let row: Option<(String, String, String, Option<String>)> = sqlx::query_as(LEASE_SQL)
+        .bind(turn.agent)
+        .bind(turn.cause)
+        .bind(turn.operator)
+        .fetch_optional(conn)
+        .await?;
+    Ok(row.map(|(_, channel, thread, _)| (channel, thread)))
 }
 
 #[cfg(test)]

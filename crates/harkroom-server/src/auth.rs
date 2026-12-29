@@ -331,6 +331,9 @@ const INTERNAL: &str = r#"{"error":{"code":"internal","message":"internal error"
 pub async fn layer(State(pools): State<AuthPools>, mut req: Request, next: Next) -> Response {
     match resolve_with(&pools.read, pools.write.as_ref(), req.headers(), true).await {
         Ok(Resolved::Ok(auth)) => {
+            if crate::core::setting_guard::closed(req.method(), req.uri().path(), &auth) {
+                return error(StatusCode::FORBIDDEN, crate::core::setting_guard::CLOSED);
+            }
             req.extensions_mut().insert(*auth);
             next.run(req).await
         }

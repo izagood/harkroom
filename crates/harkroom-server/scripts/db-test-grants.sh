@@ -453,6 +453,7 @@ TESTS=(
   failure_call
   failure_repeat
   setting_delegate
+  setting_tool
   stuck_card
   report_post
   thread_progress

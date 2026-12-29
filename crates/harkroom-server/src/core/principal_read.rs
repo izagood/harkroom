@@ -514,6 +514,8 @@ mod tests {
             "workitem.list",
             "secret.list",
             "turn.context",
+            // 글이 아니라 에이전트 설정이다. 지정한 사람의 요청인지는 `setting_judge::reader` 가 본다.
+            "settings.get",
         ];
         for t in TOOLS {
             if matches!(t.access, Access::Read | Access::ReadSide) && !t.name.starts_with("memory.")

@@ -2,9 +2,12 @@
 //!
 //! - [`record`] 는 설정을 바꾸는 **그 트랜잭션**에서 부른다. 실패하면 변경도 함께 되돌아가야 하므로 오류를 삼키지 않는다.
 //! - 적는 칸은 대상마다 정해져 있다([`allowed`]). 목록에 없는 칸(비밀·토큰·env 값 등)은 [`RecordError::Field`] 로 거절한다.
-//! - 목록에 있는 칸이라도 값에 비밀로 보이는 글자가 있으면 값 대신 [`WITHHELD`] 만 남긴다. 그런 칸은 되돌릴 수 없다.
+//! - 목록에 있는 칸이라도 값에 비밀로 보이는 글자나 보관소에 저장된 비밀 값([`Veil`])이 있으면 값 대신 [`WITHHELD`] 만 남긴다. 그런 칸은
+//!   되돌릴 수 없다. 남에게 보이는 글도 적힌 값([`Recorded::fields`])으로 만든다.
 use super::content_scan::scan_write;
+use super::leak_guard::LeakGuard;
 use super::setting_judge::Basis;
+use crate::secrets::leak::{LeakSecret, find_in_texts};
 use serde_json::{Map, Value, json};
 use sqlx::PgConnection;
 
@@ -108,8 +111,32 @@ fn looks_secret(v: &Value) -> bool {
         .any(|s| scan_write(&[Some(s)]).is_some_and(|h| h.rules.contains(&"secret")))
 }
 
+/// 보관소에 저장된 비밀 전부와 견준다 — 누구에게 준 것인지는 가리지 않는다. 견줄 수 없으면(키가 없거나 하나라도 열리지 않으면) 모든 값을
+/// 가린다. 저장된 비밀이 없을 때만 모양([`looks_secret`])으로만 본다.
+#[derive(Debug)]
+pub struct Veil(Option<Vec<LeakSecret>>);
+
+impl Veil {
+    pub async fn load(conn: &mut PgConnection, guard: Option<&LeakGuard>) -> sqlx::Result<Self> {
+        Ok(Veil(super::leak_guard::every_secret(conn, guard).await?))
+    }
+
+    /// 기록과 글에 그대로 적으면 안 되는 값인가.
+    pub fn hides(&self, v: &Value) -> bool {
+        let mut t = Vec::new();
+        texts(v, &mut t);
+        if t.is_empty() {
+            return false;
+        }
+        match &self.0 {
+            None => true,
+            Some(s) => looks_secret(v) || !find_in_texts(s, &t).is_empty(),
+        }
+    }
+}
+
 /// `fields` 칸에 적을 값. 전과 뒤가 같은 칸은 뺀다.
-fn fields_json(kind: Kind, fields: Vec<Field<'_>>) -> Result<Value, RecordError> {
+fn fields_json(veil: &Veil, kind: Kind, fields: Vec<Field<'_>>) -> Result<Value, RecordError> {
     let mut out = Map::new();
     for f in fields {
         if !allowed(kind).contains(&f.name) {
@@ -118,7 +145,7 @@ fn fields_json(kind: Kind, fields: Vec<Field<'_>>) -> Result<Value, RecordError>
         if f.before == f.after {
             continue;
         }
-        let v = if looks_secret(&f.before) || looks_secret(&f.after) {
+        let v = if veil.hides(&f.before) || veil.hides(&f.after) {
             json!({ WITHHELD: true })
         } else {
             json!({ "before": f.before, "after": f.after })
@@ -137,19 +164,27 @@ const INSERT_SQL: &str = "insert into setting_change \
      values ($1, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7, $8, $9, $10, $11::uuid, $12::uuid, $13::uuid, $14::uuid) \
      returning id::text";
 
-/// 변경 한 건을 적고 그 id 를 준다.
+/// 적힌 줄. `fields` 는 가린 뒤의 값이다.
+#[derive(Debug)]
+pub struct Recorded {
+    pub id: String,
+    pub fields: Value,
+}
+
+/// 변경 한 건을 적는다.
 pub async fn record(
     conn: &mut PgConnection,
+    veil: &Veil,
     how: How<'_>,
     change: Change<'_>,
-) -> Result<String, RecordError> {
-    let fields = fields_json(change.kind, change.fields)?;
+) -> Result<Recorded, RecordError> {
+    let fields = fields_json(veil, change.kind, change.fields)?;
     let (name, basis, decided, reverts) = match how {
         How::Direct(b) => ("direct", Some(b), None, None),
         How::Approved(b, by) => ("approved", Some(b), Some(by), None),
         How::Reverted { by, change } => ("reverted", None, Some(by), Some(change)),
     };
-    Ok(sqlx::query_scalar(INSERT_SQL)
+    let id = sqlx::query_scalar(INSERT_SQL)
         .bind(name)
         .bind(basis.map(|b| &b.agent))
         .bind(basis.map(|b| &b.delegate))
@@ -159,18 +194,21 @@ pub async fn record(
         .bind(change.action)
         .bind(change.kind.as_str())
         .bind(change.target)
-        .bind(fields)
+        .bind(&fields)
         .bind(basis.map(|b| &b.channel))
         .bind(basis.map(|b| &b.thread))
         .bind(basis.map(|b| &b.cause))
         .bind(change.batch)
         .fetch_one(conn)
-        .await?)
+        .await?;
+    Ok(Recorded { id, fields })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const NONE: Veil = Veil(Some(Vec::new()));
 
     fn one(name: &str, before: Value, after: Value) -> Vec<Field<'_>> {
         vec![Field {
@@ -185,11 +223,11 @@ mod tests {
         let mut f = one("instructions", json!("old"), json!("new"));
         f.extend(one("model", json!("m"), json!("m")));
         assert_eq!(
-            fields_json(Kind::Agent, f).unwrap(),
+            fields_json(&NONE, Kind::Agent, f).unwrap(),
             json!({ "instructions": { "before": "old", "after": "new" } })
         );
         assert!(matches!(
-            fields_json(Kind::Agent, one("model", json!("m"), json!("m"))),
+            fields_json(&NONE, Kind::Agent, one("model", json!("m"), json!("m"))),
             Err(RecordError::Empty)
         ));
     }
@@ -203,7 +241,7 @@ mod tests {
             json!({ token.clone(): 1 }),
         ] {
             for (b, a) in [(v.clone(), Value::Null), (Value::Null, v.clone())] {
-                let got = fields_json(Kind::Automation, one("body", b, a)).unwrap();
+                let got = fields_json(&NONE, Kind::Automation, one("body", b, a)).unwrap();
                 assert_eq!(got, json!({ "body": { "withheld": true } }));
             }
         }
@@ -213,9 +251,17 @@ mod tests {
     fn a_field_outside_the_list_is_refused() {
         for name in ["env", "token", "secrets"] {
             assert!(matches!(
-                fields_json(Kind::Agent, one(name, json!(1), json!(2))),
+                fields_json(&NONE, Kind::Agent, one(name, json!(1), json!(2))),
                 Err(RecordError::Field(f)) if f == name
             ));
         }
+    }
+
+    #[test]
+    fn without_a_way_to_compare_every_text_is_withheld() {
+        let blind = Veil(None);
+        let got = fields_json(&blind, Kind::Agent, one("model", json!("a"), json!("b"))).unwrap();
+        assert_eq!(got, json!({ "model": { "withheld": true } }));
+        assert!(!blind.hides(&json!(true)) && !blind.hides(&Value::Null));
     }
 }

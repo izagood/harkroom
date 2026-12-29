@@ -6202,6 +6202,7 @@ export const en = {
   'credRoute.miss.busy': 'the preferred connection is busy',
   'credRoute.reason.quota': 'is out of quota or logged out',
   'credRoute.reason.key_cap': 'hit its key budget cap',
+  'system.setting.changed': '{agentId} changed settings ({n}): {names}',
   'system.skill.proposed': 'Skill proposed: {slug} — waiting for approval.',
   'system.skill.proposedFlagged': 'Skill proposed: {slug} — waiting for approval.\n⚠️ It was flagged by the write check ({reason}). Check the body before approving.',
   'system.chatApproval.negated': '⚠️ Not approved: the message says no, wait or cancel, so nothing was decided.',
