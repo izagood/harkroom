@@ -5,7 +5,7 @@ use harkroom_server::core::leak_guard::LeakGuard;
 use harkroom_server::core::mcp::settings::{CHANGE, enable, handle};
 use harkroom_server::core::setting_card;
 use serde_json::{Value, json};
-use setting_world::{World, build, keys, secret};
+use setting_world::{World, agent_edits, build, hand_over, keys, secret};
 use std::sync::Arc;
 
 mod common;
@@ -255,6 +255,33 @@ async fn taking_the_delegation_back_closes_its_cards() {
     assert_eq!(x.revoke(&x.a.1, &x.bot.id).await, 200);
     assert_eq!(status(&x, &card).await, "obsolete");
     // 다시 맡겨도 옛 카드는 살아나지 않는다.
+    assert_eq!(x.give(&x.a.1, &x.bot.id).await, 200);
+    assert_eq!(approve(&x, &card).await.0, 409);
+    assert_eq!(
+        (text(&x, &x.bot).await.as_str(), records(&x).await),
+        ("", 0)
+    );
+}
+
+#[tokio::test]
+async fn a_new_owner_closes_the_cards_of_the_old_choice() {
+    let Some(x) = world().await else { return };
+    for who in [&x.a.0.id, &x.b.0.id] {
+        let sql = "update account set role = 'admin', is_admin = true where id = $1::uuid";
+        x.run(sql, &[who]).await;
+    }
+    let base = agent_edits(&x).await;
+    let m = x.ready().await;
+    let card = raise(&x, &m, own(&x, "late")).await;
+    // 같은 소유자를 다시 보내는 것은 바꾸기가 아니다.
+    assert_eq!(hand_over(&x, &base, &x.a.1, &x.a.0.id).await, 200);
+    assert_eq!(status(&x, &card).await, "pending");
+    assert_eq!(hand_over(&x, &base, &x.a.1, &x.b.0.id).await, 200);
+    assert_eq!(status(&x, &card).await, "obsolete");
+    let shown = "select meta->'permissionRequest'->>'status' from message where id = $1::uuid";
+    assert_eq!(one(&x, shown, &card).await, "obsolete");
+    // 소유자가 돌아와 다시 맡겨도 옛 카드는 살아나지 않는다.
+    assert_eq!(hand_over(&x, &base, &x.b.1, &x.a.0.id).await, 200);
     assert_eq!(x.give(&x.a.1, &x.bot.id).await, 200);
     assert_eq!(approve(&x, &card).await.0, 409);
     assert_eq!(

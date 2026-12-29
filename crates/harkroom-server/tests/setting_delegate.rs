@@ -1,12 +1,12 @@
 //! 설정을 바꿔도 되는 에이전트의 지정·판정·기록(324)을 실제 Postgres 로 본다. 사람 글은 `POST /channels/{id}/messages`, 넘기기·예약은 MCP
 //! 도구, 자동화는 sweep 으로 낸다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
 use axum::http::Method;
-use harkroom_server::core::auth_work_shadow;
 use harkroom_server::core::setting_change::{Change, Field, How, Kind, RecordError, Veil, record};
 use harkroom_server::core::setting_delegate::PRIVILEGES;
 use harkroom_server::core::setting_judge::{Action, CardWhy, DenyWhy, Turn, Verdict, judge};
+use harkroom_server::core::{auth_work_shadow, grant_keep};
 use serde_json::{Value, json};
-use setting_world::{World, applied, build, card, uuid};
+use setting_world::{World, agent_edits, applied, build, card, hand_over, uuid};
 use sqlx::PgPool;
 
 mod common;
@@ -264,6 +264,111 @@ async fn never_goes_past_what_the_grantor_can_do_now() {
     );
     x.run(owner, &[&x.bot.id, &x.a.0.id]).await;
     assert_eq!(x.plain(&m).await, Verdict::Deny(DenyWhy::NotDelegate));
+}
+
+/// 소유자를 바꿀 수 있게 둘을 관리자로 올리고, `a` 가 지정한 글을 돌려준다.
+async fn ready_to_hand_over(x: &World) -> String {
+    for who in [&x.a.0.id, &x.b.0.id] {
+        x.run(
+            "update account set role = 'admin', is_admin = true where id = $1::uuid",
+            &[who],
+        )
+        .await;
+    }
+    let m = x.ready().await;
+    applied(x.plain(&m).await);
+    m
+}
+
+async fn live(x: &World) -> i64 {
+    sqlx::query_scalar(
+        "select count(*) from setting_delegate where agent_id = $1::uuid and revoked_at is null",
+    )
+    .bind(&x.bot.id)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_choice_does_not_come_back_with_its_owner() {
+    let Some(x) = world().await else { return };
+    let base = agent_edits(&x).await;
+    ready_to_hand_over(&x).await;
+    let (a, b) = (&x.a, &x.b);
+    // 같은 소유자를 다시 보내는 것은 바꾸기가 아니다.
+    assert_eq!(hand_over(&x, &base, &a.1, &a.0.id).await, 200);
+    assert_eq!(live(&x).await, 1);
+
+    // 스위치를 꺼 둔 사이에 바뀌어도 닫힌다.
+    unsafe { std::env::set_var("HARKROOM_SETTING_CHANGE", "off") };
+    assert_eq!(hand_over(&x, &base, &a.1, &b.0.id).await, 200);
+    unsafe { std::env::set_var("HARKROOM_SETTING_CHANGE", "on") };
+    assert_eq!(live(&x).await, 0);
+    let (by, detail): (String, Value) = sqlx::query_as(
+        "select actor_id::text, detail from audit_log where action = 'setting_delegate.revoked'",
+    )
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    assert_eq!(by, a.0.id);
+    assert_eq!(
+        detail,
+        json!({ "reason": "owner_changed", "grantedBy": a.0.id })
+    );
+
+    assert_eq!(hand_over(&x, &base, &b.1, &a.0.id).await, 200);
+    let m = x.say(a, None, "@sd-bot tidy up again").await;
+    x.turn(&x.bot, &m).await;
+    assert_eq!(x.plain(&m).await, Verdict::Deny(DenyWhy::NotDelegate));
+    assert_eq!(x.give(&a.1, &x.bot.id).await, 200);
+    applied(x.plain(&m).await);
+}
+
+#[tokio::test]
+async fn a_failed_hand_over_leaves_the_choice_alone() {
+    let Some(x) = world().await else { return };
+    let base = agent_edits(&x).await;
+    let m = ready_to_hand_over(&x).await;
+    // 커밋할 때 터진다 — 그 앞의 쓰기는 모두 끝난 뒤다.
+    for sql in [
+        "create function sd_refuse() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$",
+        "create constraint trigger sd_refuse after update of owner_account_id on agent_config \
+         deferrable initially deferred for each row execute function sd_refuse()",
+    ] {
+        x.run(sql, &[]).await;
+    }
+    assert_eq!(hand_over(&x, &base, &x.a.1, &x.b.0.id).await, 500);
+    assert_eq!(live(&x).await, 1);
+    applied(x.plain(&m).await);
+    let audits: i64 = sqlx::query_scalar(
+        "select count(*) from audit_log where action = 'setting_delegate.revoked'",
+    )
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    assert_eq!(audits, 0);
+}
+
+#[tokio::test]
+async fn an_owner_who_is_being_replaced_cannot_choose_the_agent() {
+    let Some(x) = world().await else { return };
+    // 소유자를 바꾸는 저장이 잠금을 쥔 채 아직 커밋하지 않았다.
+    let mut tx = x.pool.begin().await.unwrap();
+    grant_keep::lock(&mut tx, &x.bot.id).await.unwrap();
+    sqlx::query("update agent_config set owner_account_id = $2::uuid where account_id = $1::uuid")
+        .bind(&x.bot.id)
+        .bind(&x.b.0.id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let commit = async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        tx.commit().await.unwrap();
+    };
+    let (given, ()) = tokio::join!(x.give(&x.a.1, &x.bot.id), commit);
+    assert_eq!(given, 403);
+    assert_eq!(live(&x).await, 0);
 }
 
 #[tokio::test]

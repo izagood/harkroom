@@ -13,7 +13,7 @@ use harkroom_server::core::setting_card;
 use harkroom_server::core::setting_delegate::{self, DelegateState};
 use harkroom_server::core::setting_judge::{Action, Basis, CardWhy, Turn, Verdict, judge};
 use harkroom_server::core::turn_lease::{Issue, issue};
-use harkroom_server::core::{secret_writes, wake_origin};
+use harkroom_server::core::{agent_create, secret_writes, wake_origin};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -375,4 +375,35 @@ pub fn keys() {
     std::fs::write(dir.join("k1"), "11".repeat(32)).unwrap();
     // SAFETY: 시험마다 프로세스가 따로이고 아직 다른 스레드가 env 를 읽지 않는다.
     unsafe { std::env::set_var("HARKROOM_SECRET_KEYS_DIR", &dir) };
+}
+
+/// 에이전트를 고치는 줄(`PATCH /accounts/agents/{id}`)만 띄운 서버. 소유자를 바꾸는 길은 이것 하나다.
+pub async fn agent_edits(x: &World) -> String {
+    let st = agent_create::AgentCreateState {
+        pool: x.pool.clone(),
+        write: Some(x.pool.clone()),
+        patch_write: Some(x.pool.clone()),
+        patch_rename: false,
+        patch_disable: false,
+        patch_codex_sandbox: false,
+        trust: Arc::default(),
+    };
+    let auth = AuthPools {
+        read: x.pool.clone(),
+        write: Some(x.pool.clone()),
+    };
+    let cors = Arc::new(harkroom_server::cors::Cors::from_env_value(None));
+    let app = agent_create::routes(st, auth, cors).router;
+    format!("http://{}", common::serve(app).await)
+}
+
+pub async fn hand_over(x: &World, base: &str, token: &str, to: &str) -> u16 {
+    let headers = [
+        ("authorization", token),
+        ("content-type", "application/json"),
+    ];
+    let path = format!("/accounts/agents/{}", x.bot.id);
+    let body = json!({ "ownerAccountId": to }).to_string();
+    let (s, _, _) = common::send(base, Method::PATCH, &path, &headers, &body).await;
+    s.as_u16()
 }

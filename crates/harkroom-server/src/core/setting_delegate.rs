@@ -2,9 +2,10 @@
 //!
 //! - 지정은 그 에이전트의 **소유자**가 로그인한 앱에서만 준다. 에이전트와 API 토큰은 이 길에 닿지 못하고, MCP 도구는 없다.
 //! - 거두기는 소유자, 지정한 사람, 관리자가 한다. 스위치가 꺼져 있어도 거둘 수 있다.
+//! - 소유자가 바뀌면 그 트랜잭션에서 지정을 닫는다([`close_on_new_owner`]). 소유자가 돌아와도 되살아나지 않고 새로 지정해야 한다.
 //! - 지정된 에이전트가 무엇을 바꿀 수 있나는 [`super::setting_judge`] 가, 바꾼 기록은 [`super::setting_change`] 가 맡는다.
 //! - 표나 권한이 없으면 `main.rs` 가 이 줄들을 붙이지 않고 [`enable`] 도 부르지 않는다 — 그러면 [`on`] 은 늘 거짓이다.
-use super::shared_instructions::human_session;
+use super::shared_instructions::{audit_in, human_session};
 use crate::auth::{Account, RequireAccount};
 use crate::directory::{internal, json_err, json_ok};
 use crate::lists::is_zod_uuid;
@@ -14,7 +15,7 @@ use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -84,7 +85,12 @@ fn not_an_agent() -> Response {
 const OWNER_SQL: &str = "select c.owner_account_id::text from account a join agent_config c on c.account_id = a.id \
       where a.id = $1::uuid and a.kind = 'agent' and a.deleted_at is null";
 
-/// 소유자가 바뀌기 전에 남이 준 줄 — 새 소유자가 지정할 때 닫는다.
+const LIVE_SQL: &str = "select exists (select 1 from setting_delegate where agent_id = $1::uuid and revoked_at is null)";
+
+const CLOSE_SQL: &str = "update setting_delegate set revoked_at = now(), revoked_by = $2::uuid \
+      where agent_id = $1::uuid and revoked_at is null returning id::text, granted_by::text";
+
+/// 남이 준 줄 — 소유자가 바뀔 때 닫지만([`close_on_new_owner`]), 이 서버를 거치지 않고 바뀐 소유자의 것은 새 소유자가 지정할 때 닫는다.
 const CLOSE_STALE_SQL: &str = "update setting_delegate set revoked_at = now(), revoked_by = $2::uuid \
       where agent_id = $1::uuid and revoked_at is null and granted_by <> $2::uuid returning id::text";
 
@@ -133,23 +139,83 @@ async fn list(
     }
 }
 
-async fn give_tx(pool: &PgPool, agent: &str, me: &str) -> sqlx::Result<Option<String>> {
+/// 소유자가 바뀐 에이전트의 살아 있는 지정과 그 지정으로 기다리던 승인 카드를 닫고 감사에 남긴다. 소유자를 바꾸는 트랜잭션 안에서, [`super::grant_keep::lock`] 을 쥐고
+/// 부른다. 스위치와 상관없이 닫는다 — 꺼 둔 사이에 바뀐 소유자도 바뀐 것이다.
+///
+/// 닫을 줄이 있는지 먼저 읽는다: 없으면 이 표의 쓰기 권한이 없는 서버에서도 소유자 바꾸기가 되고, 있는데 못 닫으면 소유자 바꾸기까지 되돌아간다.
+pub(super) async fn close_on_new_owner(
+    conn: &mut PgConnection,
+    who: super::shared_instructions_apply::Actor<'_>,
+    agent: &str,
+) -> sqlx::Result<()> {
+    let live: bool = sqlx::query_scalar(LIVE_SQL)
+        .bind(agent)
+        .fetch_one(&mut *conn)
+        .await?;
+    if !live {
+        return Ok(());
+    }
+    let closed: Vec<(String, String)> = sqlx::query_as(CLOSE_SQL)
+        .bind(agent)
+        .bind(&who.me.id)
+        .fetch_all(&mut *conn)
+        .await?;
+    for (delegate, by) in closed {
+        super::setting_card::close_of_delegate(&mut *conn, &delegate, &who.me.id).await?;
+        audit_in(
+            &mut *conn,
+            AuditEntry {
+                action: "setting_delegate.revoked",
+                actor_id: Some(&who.me.id),
+                actor_handle: Some(&who.me.handle),
+                target: Some(agent),
+                ip: who.ip,
+                detail: json!({ "reason": "owner_changed", "grantedBy": by }),
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// 소유자인지는 잠근 뒤에 본다 — 소유자 바꾸기와 겹치면 앞사람이 커밋한 소유자로 판정해, 바뀐 뒤에 옛 소유자의 지정이 남지 않는다.
+async fn give_tx(
+    pool: &PgPool,
+    agent: &str,
+    me: &Account,
+) -> sqlx::Result<Result<Option<String>, Response>> {
     let mut tx = pool.begin().await?;
+    super::grant_keep::lock(&mut tx, agent).await?;
+    let owner: Option<Option<String>> = sqlx::query_scalar(OWNER_SQL)
+        .bind(agent)
+        .fetch_optional(&mut *tx)
+        .await?;
+    match owner {
+        None => return Ok(Err(not_an_agent())),
+        Some(o) if o.as_deref() != Some(me.id.as_str()) || me.role == "guest" => {
+            return Ok(Err(refuse(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "only the agent's owner can let it change settings",
+            )));
+        }
+        Some(_) => {}
+    }
     let stale: Vec<String> = sqlx::query_scalar(CLOSE_STALE_SQL)
         .bind(agent)
-        .bind(me)
+        .bind(&me.id)
         .fetch_all(&mut *tx)
         .await?;
     for d in &stale {
-        super::setting_card::close_of_delegate(&mut tx, d, me).await?;
+        super::setting_card::close_of_delegate(&mut tx, d, &me.id).await?;
     }
     let id = sqlx::query_scalar(GIVE_SQL)
         .bind(agent)
-        .bind(me)
+        .bind(&me.id)
         .fetch_optional(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(id)
+    Ok(Ok(id))
 }
 
 /// 지정을 거두고, 그 지정으로 기다리던 승인 카드를 닫는다.
@@ -202,27 +268,9 @@ async fn give(
     if !is_zod_uuid(&agent) {
         return not_an_agent();
     }
-    let owner: Option<Option<String>> = match sqlx::query_scalar(OWNER_SQL)
-        .bind(&agent)
-        .fetch_optional(&st.write)
-        .await
-    {
-        Ok(o) => o,
-        Err(e) => return internal(e),
-    };
-    match owner {
-        None => return not_an_agent(),
-        Some(o) if o.as_deref() != Some(me.id.as_str()) || me.role == "guest" => {
-            return refuse(
-                StatusCode::FORBIDDEN,
-                "forbidden",
-                "only the agent's owner can let it change settings",
-            );
-        }
-        Some(_) => {}
-    }
-    let given = match give_tx(&st.write, &agent, &me.id).await {
-        Ok(g) => g,
+    let given = match give_tx(&st.write, &agent, &me).await {
+        Ok(Ok(g)) => g,
+        Ok(Err(r)) => return r,
         Err(e) => return internal(e),
     };
     if given.is_some() {
