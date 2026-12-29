@@ -1081,6 +1081,9 @@ pub fn spawn_server_link(
                     .get("providerLane")
                     .and_then(crate::local_agents::read_provider_lane_config)
             }
+            fn model_reachable(&self, base_url: &str, env: &[(String, String)]) -> bool {
+                crate::model_reach::reachable(base_url, env)
+            }
         }
         let _ = bridge.lane.set(std::sync::Arc::new(Lane {
             frames: std::sync::Arc::clone(&frames),

@@ -50,9 +50,11 @@ pub const REST_ALLOW: &[(&str, &str)] = &[
 pub const LOCAL_ONLY: &[(&str, &str)] = &[
     ("POST", "/agent/cleanup-report"),
     ("POST", "/agent/turn-slots"),
+    ("POST", crate::provider_lane_mount::MODEL_UNREACHABLE_PATH),
     ("POST", "/agent/turn-slots/release"),
     ("POST", "/agent/provider-lane/mount"),
     ("POST", "/agent/turn-mcp"),
+    ("POST", crate::turn_leases::STATE_PATH),
     ("POST", "/agent/turn-keys"),
     ("POST", "/agent/turn-keys/end"),
 ];
@@ -638,6 +640,15 @@ mod tests {
         };
         forward(&f, &target(), req, RunnerLinkKind::Relay);
         assert_eq!(f.calls.lock().unwrap()[0].3.as_deref(), Some(&b"hi"[..]));
+    }
+
+    /// 모델 목록을 알리는 길은 오퍼레이터만 부른다 — 러너가 가짜 목록을 올리지 못한다.
+    #[test]
+    fn the_model_list_report_is_not_open_to_runners() {
+        for m in ["GET", "POST", "PUT"] {
+            assert!(!rest_allowed(m, crate::key_models::REPORT_PATH));
+            assert!(!rest_allowed(m, "/exec/keys/k1/models"));
+        }
     }
 
     /// 로컬 전용 길은 처리기가 비켜 가도 서버로 넘어가지 않는다(security 67974 b).

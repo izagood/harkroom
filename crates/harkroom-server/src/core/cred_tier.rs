@@ -470,7 +470,7 @@ macro_rules! tier_body {
                               else exists (select 1 from live o where o.id = sg.operator_id) \
                                 and (a.h_ops is null or sg.operator_id = any (a.h_ops)) end)) \
                      and not exists (select 1 from exec_credential_limit lm \
-                       where lm.credential_id = c.id and lm.until > now()) \
+                       where lm.credential_id = c.id and lm.until > now() and lm.reason <> 'key_cap') \
                    when c.kind = 'local' and c.operator_id is null then a.h_agent and not exists (select 1 from exec_credential_limit lm \
                        where lm.credential_id = c.id and lm.until > now() \
                          and (lm.operator_id is null or lm.operator_id = $3::uuid)) \
@@ -491,7 +491,7 @@ macro_rules! tier_body {
                            and (lm.operator_id is null or lm.operator_id = p.operator_id))) \
               end as anywhere, \
               (select lm.reason from exec_credential_limit lm \
-                where lm.credential_id = c.id and lm.until > now() \
+                where lm.credential_id = c.id and lm.until > now() and lm.reason <> 'key_cap' \
                   and (lm.operator_id is null or lm.operator_id = $3::uuid \
                        or (c.kind = 'key')) \
                 order by lm.until desc limit 1) as limited, \
@@ -694,7 +694,7 @@ async fn load_rows(
             tier: r.try_get("tier")?,
             here: r.try_get("here")?,
             anywhere: r.try_get("anywhere")?,
-            // `auth`(로그인 끊김) 표지도 넘김 까닭이다 — 줄에는 구독 한도로 적는다(`Limit` 은 두 갈래뿐).
+            // `auth`(로그인 끊김) 표지도 넘김 까닭이다 — 줄에는 구독 한도로 적는다(`Limit` 은 한 갈래뿐). 옛 서버가 적은 `key_cap` 은 읽기에서 뺐다.
             limited_here: limited
                 .as_deref()
                 .map(|t| Limit::from_tag(t).unwrap_or(Limit::Quota)),
@@ -2074,7 +2074,7 @@ mod tests {
                 {
                     let mut k = key_row("k", 1);
                     k.anywhere = false;
-                    k.limited_here = Some(Limit::KeyCap);
+                    k.limited_here = Some(Limit::Quota);
                     vec![k, row("l", "local", 2)]
                 },
                 "l",

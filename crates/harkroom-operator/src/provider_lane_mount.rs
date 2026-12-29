@@ -52,6 +52,10 @@ pub trait LanePorts: Send + Sync {
     fn note_mode(&self, runner_id: &str, on: bool);
     /// 그 에이전트의 로컬 lane 설정 — 부를 때마다 `operator.json` 에서 읽는다. 없거나 틀리면 None.
     fn lane_of(&self, agent_id: &str) -> Option<ProviderLane>;
+    /// 이 기기에서 모델 서버(`base_url`)까지 연결이 열리나. 실물은 [`crate::model_reach::reachable`]. 기본은 보지 않음(닿는다).
+    fn model_reachable(&self, _base_url: &str, _env: &[(String, String)]) -> bool {
+        true
+    }
 }
 
 fn answer(req: &RunnerLinkRequest, status: u16, body: Value) -> RunnerLinkResponse {
@@ -429,10 +433,7 @@ pub fn mount_rebased(
             return Some(answer(req, 200, json!({ "lane": lane })));
         }
         Ok(ComboMount::None) => {}
-        // 임대가 없으면 조합을 물을 수 없다 — 로컬 설정도 없으면 지금까지처럼 `{lane: null}` 이다.
-        Err(raw) if raw == "no_lease" && lane_of().is_none() => {
-            return Some(answer(req, 200, json!({"lane": null})));
-        }
+        // 임대가 없으면(만료 포함) 조합을 물을 수 없다 — 로컬 설정이 없어도 「설정 없음」(`{lane: null}`)으로 바꿔 말하지 않는다.
         Err(raw) => return failed(&raw),
     }
     let Some(lane) = lane_of() else {
@@ -517,6 +518,52 @@ pub fn limit_report(
             Some(refuse(req, status, &code))
         }
     }
+}
+
+/// 러너가 「이 기기에서 모델 서버에 닿지 못했다」를 서버에 알려 달라고 하는 길(relay 만).
+pub const MODEL_UNREACHABLE_PATH: &str = "/agent/model-unreachable";
+
+/// [`MODEL_UNREACHABLE_PATH`] `{cause}` — 오퍼레이터가 그 턴 임대로 서버에 한 번 알린다. 답은 `{ok, marked}`. `marked` 면 서버가
+/// 이 기기에서 그 키 줄을 잠시 비켜 두었다 — 러너는 임대를 놓고 새로 청한다. 옛 서버는 거절하고, 그때는 코드 답이다.
+pub fn unreachable_report(
+    agent_id: &str,
+    req: &RunnerLinkRequest,
+    from: RunnerLinkKind,
+    report_for: &dyn Fn(&str) -> Result<bool, String>,
+    log: &dyn Fn(&str),
+) -> Option<RunnerLinkResponse> {
+    if !is_post_to(req, MODEL_UNREACHABLE_PATH) {
+        return None;
+    }
+    if from != RunnerLinkKind::Relay {
+        return Some(refuse(req, 403, "forbidden"));
+    }
+    let RunnerLinkRequest::HttpForward { body, .. } = req else {
+        return None;
+    };
+    let cause = body
+        .as_deref()
+        .and_then(|b| serde_json::from_str::<Value>(b).ok())
+        .and_then(|v| v.get("cause").and_then(Value::as_str).map(str::to_string))
+        .filter(|c| !c.is_empty() && c.chars().count() <= CAUSE_MAX);
+    let Some(cause) = cause else {
+        return Some(refuse(req, 400, "bad_request"));
+    };
+    Some(match report_for(&cause) {
+        Ok(marked) => {
+            log(&format!(
+                "provider-lane: agent={agent_id} 모델 서버에 닿지 못함을 서버에 알렸다 (marked={marked})"
+            ));
+            answer(req, 200, json!({"ok": true, "marked": marked}))
+        }
+        Err(raw) => {
+            let code = mount_failure_code(&raw);
+            log(&format!(
+                "provider-lane: agent={agent_id} 모델 서버에 닿지 못함을 알리지 못했다 — {code}"
+            ));
+            refuse(req, if code == "no_lease" { 409 } else { 502 }, &code)
+        }
+    })
 }
 
 /// 마운트 실패 코드는 `^[a-z0-9_]{1,64}$` 만 그대로 싣고, 그 밖은 `unavailable` 로 접는다.
@@ -1372,7 +1419,7 @@ mod tests {
             let l = lines.borrow().join("\n");
             assert!(!l.contains("example.com") && !l.contains("lane-key"), "{l}");
         }
-        // 임대도 로컬 설정도 없으면 지금까지처럼 `{lane: null}`.
+        // 임대도 로컬 설정도 없으면 `no_lease` — 「설정 없음」으로 답하면 러너가 주소·키를 확인하라고 안내한다.
         let combo = |_: &str| -> Result<ComboMount, String> { Err("no_lease".into()) };
         let (s, b) = parts(mount(
             "a",
@@ -1383,6 +1430,6 @@ mod tests {
             &never,
             &|_| {},
         ));
-        assert_eq!((s, b), (200, json!({"lane": null})));
+        assert_eq!((s, b), (409, json!({"error": {"code": "no_lease"}})));
     }
 }

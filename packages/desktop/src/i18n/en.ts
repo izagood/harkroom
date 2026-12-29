@@ -2038,6 +2038,7 @@ export const en = {
   'lane.code.device_key_owner_only': 'Didn\'t start the turn: an API key set up only on this device isn\'t used for work someone else asked for (or when it\'s unknown who asked) — have the agent\'s owner call it, or have the owner switch to a key saved on the server in agent settings, then call again',
   'lane.code.key_owner_only': 'Didn\'t start the turn: this agent\'s API key isn\'t used for work someone else asked for (or when it\'s unknown who asked) — have the agent\'s owner call it, or have the owner put a subscription login first in agent settings, then call again',
   'lane.code.call_too_old': 'Didn\'t run: this request is too old — call the agent again if you still need it',
+  'lane.code.model_unreachable': 'Didn\'t start the turn: this device can\'t reach the model server — check this device\'s network or VPN connection, then call again. The key settings are fine',
   'lane.code.combo_refused': 'Didn\'t start the turn: the device refused this thread\'s connection — check the thread\'s connection and the agent settings, then call again',
   'lane.code.harness_version.join': ' or ',
   'lane.code.bad_model': 'Model name is empty or has characters it can\'t use — under [Customize for this agent], enter the model name exactly as the gateway takes it (e.g. ExampleOrg/example-model)',

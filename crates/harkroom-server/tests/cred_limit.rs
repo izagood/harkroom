@@ -597,56 +597,6 @@ async fn a_pool_turn_gets_its_row_at_lease_time() {
     );
 }
 
-/// 키 상한 표지 — 다음 KST 자정까지, 적은 때는 서버 시각. 기기 quota 표지와 어디서나 key_cap 표지는 (자격, 기기) 단위로 따로 선다.
-#[tokio::test]
-async fn a_key_cap_mark_stands_beside_a_device_quota_mark() {
-    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
-        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
-        return;
-    };
-    let pool = PgPool::connect(&url).await.unwrap();
-    let owner = one(
-        &pool,
-        "insert into account(handle, display_name, kind, login_id, role, is_admin) \
-         values ('kc-owner', 'kc-owner', 'human', 'kc-owner', 'member', false) returning id::text",
-        &[],
-    )
-    .await;
-    let op = one(
-        &pool,
-        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, 'kc', 'kc-op-hash') returning id::text",
-        &[&owner],
-    )
-    .await;
-    let b = pool_line(&pool, &op, "kc-beta").await;
-    cl::mark_key_cap(&pool, &b, now_ms()).await.unwrap();
-    let (reason, live, fresh): (String, bool, bool) = sqlx::query_as(
-        "select reason, until > now() and until <= now() + interval '24 hours', noted_at > now() - interval '1 minute' \
-           from exec_credential_limit where credential_id = $1::uuid",
-    )
-    .bind(&b)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!((reason.as_str(), live, fresh), ("key_cap", true, true));
-    run(
-        &pool,
-        "update exec_credential_limit set reason = 'quota', until = now() + interval '24 hours 30 minutes', noted_at = now(), \
-                operator_id = $2::uuid where credential_id = $1::uuid",
-        &[&b, &op],
-    )
-    .await;
-    cl::mark_key_cap(&pool, &b, now_ms()).await.unwrap();
-    let kinds = one(
-        &pool,
-        "select string_agg(reason || ':' || (operator_id is null), ',' order by reason) \
-           from exec_credential_limit where credential_id = $1::uuid",
-        &[&b],
-    )
-    .await;
-    assert_eq!(kinds, "key_cap:true,quota:false");
-}
-
 /// 풀 줄 하나를 기기 둘(L1·L2)이 같이 쓰고 줄에는 L2 가 적힌 판. 1단계 = 그 풀, 2단계 = 키. 운영처럼 하네스 집합 고르기와
 /// 여러 기기 잡기를 켠다.
 struct Shared {

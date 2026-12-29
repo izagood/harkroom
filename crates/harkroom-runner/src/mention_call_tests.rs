@@ -468,7 +468,12 @@ fn retries_reuse_one_lease_and_never_end_it() {
         1,
         "모델 거절 수 되돌리기도 첫 실패에 한 번"
     );
-    assert_eq!(http.len(), 2 + count("POST /agent/turn-mcp"), "{http:?}");
+    assert_eq!(
+        count("POST /agent/turn-lease-state"),
+        2,
+        "만료됐는지는 재시도마다 오퍼레이터에 한 번 묻는다"
+    );
+    assert_eq!(http.len(), 4 + count("POST /agent/turn-mcp"), "{http:?}");
     assert_eq!(got(&mine.leased), ["m7"], "오퍼레이터 맡김도 한 번");
     assert_eq!(n(&mine.lease_ended), 0, "셋째 실패에도 임대 끝 없음");
     assert_eq!(book.get("m7"), Some(Booked::Held), "장부가 계속 쥔다");
