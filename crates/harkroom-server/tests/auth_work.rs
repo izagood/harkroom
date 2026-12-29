@@ -7593,11 +7593,16 @@ async fn a_skipped_card_is_not_approved() {
         format!("{a} 대신 {b} 승인"),
         format!("{a} {b} 두 번째 승인"),
         format!("{a} {b} 머지해"),
+        format!("{a} {b} 모든 머지 승인"),
+        format!("{a} {b} 명령 다 승인"),
+        format!("{a} {b} 둘 다 확인했어. 머지해"),
+        format!("{a} {b} approve this"),
+        format!("{a}, {b}. {b} 승인"),
     ] {
         x.say(&x.a, Some(head), &word).await;
         assert_eq!(x.count(pending).await, 2, "{word}");
     }
-    x.say(&x.a, Some(head), &format!("{a} {b} 둘 다 승인"))
+    x.say(&x.a, Some(head), &format!("{a} {b} 여기 둘 다 승인"))
         .await;
     assert_eq!(x.count(pending).await, 0);
 }

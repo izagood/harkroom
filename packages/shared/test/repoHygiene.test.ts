@@ -115,6 +115,8 @@ describe('repo hygiene', () => {
       /^(?:a2ui|json-schema)\.org$/i,
       // MCP 프리셋(`desktop/src/lib/mcpPresets.ts`) — 공식 Claude 플러그인이 쓰는 공개 엔드포인트.
       /^mcp\.(?:slack|atlassian)\.com$/i,
+      // 서버가 맡는 MCP 로그인의 공급자 주소 표(`crates/harkroom-server/src/core/mcp_login_provider.rs`) — 공개 메타데이터의 주소다.
+      /^(?:slack|auth\.atlassian)\.com$/i,
       /^developers\.openai\.com$/i,
       // `codex login` 이 찍는 OAuth 인증 페이지와 id_token 클레임 네임스페이스(2026-09-28,
       // `operator/src/codexAccounts.ts`). 둘 다 공개 주소다.

@@ -87,61 +87,25 @@ pub async fn restart(
             "멈춰 둔 에이전트다 — 먼저 실행(되돌리기)을 누른다",
         );
     }
-    // MO5 — 배정 기기(맨 앞)와, 문지기 켬이면 허용 표에 유효한 기기. `?operatorId=` 로 그중 하나만 고를 수 있다.
-    let devices = db!(super::gate_shadow::devices_for(&core.pool, &agent_id).await);
-    if devices.is_empty() {
+    let pick = picked_operator(parts.uri.query());
+    if pick == Pick::Bad {
         return json_err(
-            StatusCode::CONFLICT,
-            "not_assigned",
-            "배정된 오퍼레이터가 없다",
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "operatorId: invalid",
         );
     }
-    let targets: Vec<(usize, String)> = match picked_operator(parts.uri.query()) {
-        Pick::All => devices.iter().cloned().enumerate().collect(),
-        Pick::One(op) => match devices.iter().position(|d| *d == op) {
-            Some(i) => vec![(i, op)],
-            None => return not_allowed_device(),
-        },
-        Pick::Bad => {
+    let (asked, mut sent_to) = match db!(send_restart(&core, &agent_id, &pick).await) {
+        Sent::NotAssigned => {
             return json_err(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "operatorId: invalid",
+                StatusCode::CONFLICT,
+                "not_assigned",
+                "배정된 오퍼레이터가 없다",
             );
         }
+        Sent::NotAllowed => return not_allowed_device(),
+        Sent::To { asked, online } => (asked, online),
     };
-    // 새 정의를 먼저 보낸다 — 오퍼레이터는 마지막으로 받은 정의로 다시 띄운다(TS 주석).
-    let order = super::agent_disable::push_order().await;
-    let definition: Option<String> = db!(sqlx::query_scalar(DEFINITION_SQL)
-        .bind(&agent_id)
-        .fetch_optional(&core.pool)
-        .await);
-    let definition = definition.and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok());
-    let mut sent_to: Vec<String> = Vec::new();
-    for (i, op) in &targets {
-        let pushed = match &definition {
-            Some(def) => {
-                let def = super::operator_assign::mark_pool(def.clone(), *i > 0);
-                let def = super::device_allow::with_line_pools(def, &agent_id, op).await;
-                core.hub.send(
-                    op,
-                    &json!({ "type": "assign", "agentId": agent_id, "definition": def }),
-                )
-            }
-            None => true,
-        };
-        core.hub.note_restart(op, &agent_id);
-        if pushed
-            && core
-                .hub
-                .send(op, &json!({ "type": "agent.restart", "agentId": agent_id }))
-        {
-            sent_to.push(op.clone());
-        } else {
-            core.hub.forget_restart(op, &agent_id);
-        }
-    }
-    drop(order);
     // 보내는 사이 꺼졌으면 거두고, 꺼진 에이전트와 같은 답을 준다.
     if super::agent_disable::withdraw_if_off(&core.pool, &core.hub, &agent_id, &sent_to).await {
         for op in &sent_to {
@@ -150,7 +114,6 @@ pub async fn restart(
         return disabled_first();
     }
     // 보내는 사이 빠진 기기에서도 거둔다. 그 기기는 다시 띄운 기기로 세지 않는다.
-    let asked: Vec<String> = targets.into_iter().map(|(_, op)| op).collect();
     let gone =
         super::agent_disable::withdraw_from_removed(&core.pool, &core.hub, &agent_id, &asked).await;
     for op in &gone {
@@ -183,6 +146,75 @@ pub async fn restart(
     let mut r = json_ok(json!({ "operatorId": op, "operatorIds": sent_to }).to_string());
     *r.status_mut() = StatusCode::ACCEPTED;
     r
+}
+
+/// [`send_restart`] 의 결과.
+enum Sent {
+    NotAssigned,
+    NotAllowed,
+    /// 보내려던 기기와, 그중 붙어 있어 실제로 받은 기기.
+    To {
+        asked: Vec<String>,
+        online: Vec<String>,
+    },
+}
+
+/// 고른 기기마다 지금 정의(`assign`)를 먼저, 이어서 `agent.restart` 를 보낸다. 받을 기기와 정의는 차례([`in_order`]) 안에서 읽는다.
+///
+/// [`in_order`]: super::agent_disable::in_order
+async fn send_restart(core: &OperatorCore, agent_id: &str, pick: &Pick) -> sqlx::Result<Sent> {
+    super::agent_disable::in_order(async {
+        // MO5 — 배정 기기(맨 앞)와, 문지기 켬이면 허용 표에 유효한 기기. `?operatorId=` 로 그중 하나만 고를 수 있다.
+        let devices = super::gate_shadow::devices_for(&core.pool, agent_id).await?;
+        if devices.is_empty() {
+            return Ok(Sent::NotAssigned);
+        }
+        let targets: Vec<(usize, String)> = devices
+            .into_iter()
+            .enumerate()
+            .filter(|(_, d)| !matches!(pick, Pick::One(op) if op != d))
+            .collect();
+        if targets.is_empty() {
+            return Ok(Sent::NotAllowed);
+        }
+        // 새 정의를 먼저 보낸다 — 오퍼레이터는 마지막으로 받은 정의로 다시 띄운다(TS 주석).
+        let definition: Option<String> = sqlx::query_scalar(DEFINITION_SQL)
+            .bind(agent_id)
+            .fetch_optional(&core.pool)
+            .await?;
+        let definition =
+            definition.and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok());
+        let mut frames = Vec::with_capacity(targets.len());
+        for (i, op) in targets {
+            let frame = match &definition {
+                Some(def) => {
+                    let def = super::operator_assign::mark_pool(def.clone(), i > 0);
+                    let def = super::device_allow::with_line_pools(def, agent_id, &op).await;
+                    Some(super::agent_disable::assign_frame(agent_id, &def))
+                }
+                None => None,
+            };
+            frames.push((op, frame));
+        }
+        // 여기부터는 기다림이 없다.
+        let mut online = Vec::new();
+        for (op, frame) in &frames {
+            let pushed = frame.as_ref().is_none_or(|f| core.hub.send(op, f));
+            core.hub.note_restart(op, agent_id);
+            if pushed
+                && core
+                    .hub
+                    .send(op, &json!({ "type": "agent.restart", "agentId": agent_id }))
+            {
+                online.push(op.clone());
+            } else {
+                core.hub.forget_restart(op, agent_id);
+            }
+        }
+        let asked = frames.into_iter().map(|(op, _)| op).collect();
+        Ok(Sent::To { asked, online })
+    })
+    .await
 }
 
 /// `?operatorId=` — 없으면 전부, uuid 면 그 기기 하나, 그 밖이면 400.
