@@ -32,6 +32,13 @@ pub trait MentionIo {
         anchor: Option<&str>,
         opts: &FailOpts,
     ) -> Result<(), String>;
+    /// 진행 글(`message.progress`) — 넘겨받은 일을 닫지 않는다.
+    fn progress(
+        &mut self,
+        channel_id: &str,
+        body: &str,
+        anchor: Option<&str>,
+    ) -> Result<(), String>;
     fn mark_read(&mut self, ids: &[i64]) -> Result<(), String>;
     fn issue_lease(&mut self, cause: &str) -> LeaseOutcome;
     /// 이 부름에서 모델 거절이 이어졌는지를 서버에 적고 이어진 횟수를 받는다. 서버가 모르거나 안 닿으면 `None`.
@@ -102,6 +109,17 @@ impl<L: RunnerLink> MentionIo for LinkIo<'_, L> {
     ) -> Result<(), String> {
         self.mcp
             .fail_or_plain(channel_id, body, anchor, opts)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    fn progress(
+        &mut self,
+        channel_id: &str,
+        body: &str,
+        anchor: Option<&str>,
+    ) -> Result<(), String> {
+        self.mcp
+            .progress(channel_id, body, anchor)
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
@@ -263,6 +281,11 @@ impl<I: MentionIo, H: MentionHooks> SettleDeps for MentionDeps<'_, I, H> {
         };
         self.io
             .fail(&self.channel_id, &body, self.anchor.as_deref(), &opts)
+    }
+    fn waiting(&mut self, body: &FailBody) -> Result<(), String> {
+        let body = with_account_trail(&fail_body_text(body), &self.trail);
+        self.io
+            .progress(&self.channel_id, &body, self.anchor.as_deref())
     }
     fn mark_read(&mut self, ids: &[i64]) -> Result<(), String> {
         self.io.mark_read(ids)

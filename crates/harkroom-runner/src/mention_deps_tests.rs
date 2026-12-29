@@ -13,6 +13,7 @@ use crate::mention_settle::FailBody;
 struct Io {
     fails: Vec<(String, String, Option<String>, FailOpts)>,
     read: Vec<Vec<i64>>,
+    progress: Vec<(String, String, Option<String>)>,
     lease: Option<LeaseOutcome>,
     pool: Option<String>,
     limits: Vec<(String, i64, Option<String>)>,
@@ -30,6 +31,11 @@ impl MentionIo for &mut Io {
     fn fail(&mut self, c: &str, b: &str, a: Option<&str>, o: &FailOpts) -> Result<(), String> {
         self.fails
             .push((c.into(), b.into(), a.map(str::to_string), o.clone()));
+        Ok(())
+    }
+    fn progress(&mut self, c: &str, b: &str, a: Option<&str>) -> Result<(), String> {
+        self.progress
+            .push((c.into(), b.into(), a.map(str::to_string)));
         Ok(())
     }
     fn mark_read(&mut self, ids: &[i64]) -> Result<(), String> {
@@ -664,4 +670,20 @@ fn lease_answer_harness_is_parsed_or_none() {
     let (h, logs) = lease(r#"{"lease":{"id":"L","token":"t","expiresAt":"x","harness":"nope"}}"#);
     assert_eq!(h, None);
     assert!(logs.iter().any(|l| l.contains("임대 하네스를 모른다")));
+}
+
+/// 429 대기 알림은 진행 글로 나간다 — 실패 글이면 서버가 넘겨받은 일을 닫는다.
+#[test]
+fn waiting_posts_progress_not_a_failure() {
+    let (mut io, mut h) = (Io::default(), Hooks::default());
+    deps(&mut io, &mut h)
+        .waiting(&FailBody::Retry {
+            tried: 1,
+            reason: Some("429".into()),
+        })
+        .unwrap();
+    assert!(io.fails.is_empty());
+    let (channel, body, anchor) = &io.progress[0];
+    assert_eq!((channel.as_str(), anchor.as_deref()), ("c1", Some("root")));
+    assert!(body.contains("다시 시도합니다"), "{body}");
 }
