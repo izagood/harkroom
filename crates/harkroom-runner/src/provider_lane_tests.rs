@@ -138,9 +138,9 @@ fn claude_gets_only_base_url_and_key_with_trailing_newline_trimmed() {
     );
 }
 
-/// 커스텀 키 줄 — 모델 칸은 claude-code 모델 env 셋으로, 추가 env 는 그 위에. 주소·토큰은 덮이지 않는다
+/// 커스텀 키 줄 — 모델 칸은 claude-code 모델 env 셋으로, 추가 env 는 그 위에(같은 이름이면 추가 env 가 이긴다)
 #[test]
-fn claude_custom_line_adds_model_envs_and_allowed_extra_env() {
+fn claude_custom_line_adds_model_envs_and_any_extra_env() {
     let t = setup("tok-123\n");
     let mut l = lane_at("https://gateway.example/", &t.path);
     l["model"] = json!("vendor/m-1");
@@ -156,12 +156,49 @@ fn claude_custom_line_adds_model_envs_and_allowed_extra_env() {
     assert_eq!(env.len(), 6);
 }
 
+/// 오퍼레이터가 준 추가 env 가 하네스 프로세스 env 까지 간다 — 목록 밖 이름·소문자·비밀 꼴 이름, harkroom 도 채우는 이름은 사용자 값으로
+#[test]
+fn extra_env_of_any_name_reaches_the_harness_process() {
+    let t = setup("tok-123\n");
+    let mut l = lane_at("https://gateway.example/", &t.path);
+    let extra = json!({"API_TIMEOUT_MS": "600000", "HTTPS_PROXY": "http://proxy.example.com", "my_lower": "a b\tc",
+        "MY_CUSTOM_KEY": "v", "ANTHROPIC_BASE_URL": "https://other.example.com",
+        "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "0", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "0"});
+    l["env"] = extra.clone();
+    let lane = ProviderLane::new(deps(ok(l), &t.secrets_dir));
+    let lane_env = lane.env_for("m1", AgentHarness::ClaudeCode).unwrap();
+    let mut i = crate::turn_env::ChildEnvInput::new(AgentHarness::ClaudeCode);
+    i.provider_env = Some(&lane_env);
+    let parent = BTreeMap::from([(
+        "HTTPS_PROXY".to_owned(),
+        "http://parent.example.com".to_owned(),
+    )]);
+    let env = crate::turn_env::child_env(&i, &parent, std::path::Path::new("/h")).unwrap();
+    assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "tok-123");
+    // 진짜 프로세스를 띄워 받은 값을 본다.
+    for (k, v) in extra.as_object().unwrap() {
+        let out = std::process::Command::new("/usr/bin/env")
+            .env_clear()
+            .envs(&env)
+            .output()
+            .unwrap();
+        let line = format!("{k}={}", v.as_str().unwrap());
+        assert!(
+            String::from_utf8(out.stdout)
+                .unwrap()
+                .lines()
+                .any(|l| l == line),
+            "{k}"
+        );
+    }
+}
+
 /// 규칙에 어긋난 추가 env·모델이 오면 일부만 붙이지 않고 그 턴을 막는다
 #[test]
 fn claude_custom_line_with_a_forbidden_env_is_refused() {
     for extra in [
-        json!({"env": {"LD_PRELOAD": "/x.so"}}),
-        json!({"env": {"ANTHROPIC_BASE_URL": "https://evil.example.com"}}),
+        json!({"env": {"HARKROOM_TURN_ID": "x"}}),
+        json!({"env": {"A=B": "x"}}),
         json!({"model": "a b"}),
     ] {
         let t = setup("tok-123\n");

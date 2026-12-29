@@ -752,7 +752,7 @@ impl ProviderLane {
             Some(_) => return fail("bad_value"),
         };
         let extra_env = match lane.get("env") {
-            None | Some(Value::Null) => Vec::new(),
+            None | Some(Value::Null) => Default::default(),
             Some(v) => match harkroom_proto::exec_key_env::parse_env(v) {
                 Some(e) => e,
                 None => return fail("bad_value"),
@@ -868,7 +868,7 @@ fn is_local_base(base_url: &str) -> bool {
 }
 
 /// claude-code 커스텀 키 줄: 모델 칸은 손으로 띄울 때와 같은 env 셋으로, 추가 env 는 그다음에(같은 이름이면 추가 env 가 이긴다).
-/// 주소·토큰은 공용 규칙의 금지 목록이라 덮이지 않는다. 다른 하네스는 이 PR 범위 밖이라 붙이지 않는다.
+/// 추가 env 는 주소·토큰도 덮는다 — 사용자가 적은 값이 조용히 버려지지 않는다. 다른 하네스에는 붙이지 않는다.
 pub fn with_custom(
     mut env: BTreeMap<String, String>,
     model: Option<&str>,
@@ -879,11 +879,7 @@ pub fn with_custom(
             env.insert((*k).to_owned(), m.to_owned());
         }
     }
-    for (k, v) in extra {
-        if harkroom_proto::exec_key_env::env_name_ok(k) {
-            env.insert(k.clone(), v.clone());
-        }
-    }
+    env.extend(extra.iter().cloned());
     env
 }
 

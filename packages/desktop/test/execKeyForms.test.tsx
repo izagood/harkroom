@@ -343,8 +343,8 @@ describe('커스텀 키(직접 주소·모델·추가 env)', () => {
     fireEvent.click(screen.getByTestId('exec-key-mode-custom'));
     fireEvent.change(screen.getByLabelText('주소'), { target: { value: 'https://gateway.example.com' } });
     fireEvent.change(screen.getByLabelText('키'), { target: { value: KEY } });
-    fireEvent.change(screen.getByLabelText('추가 설정 (선택)'), { target: { value: 'ANTHROPIC_BASE_URL=https://gateway.example.com' } });
-    expect(screen.getByTestId('exec-key-env-hint').textContent).toMatch(/1번째 줄: ANTHROPIC_BASE_URL.*「주소」 칸/);
+    fireEvent.change(screen.getByLabelText('추가 설정 (선택)'), { target: { value: 'CLAUDE_CONFIG_DIR=/x' } });
+    expect(screen.getByTestId('exec-key-env-hint').textContent).toMatch(/1번째 줄: CLAUDE_CONFIG_DIR.*하크룸이/);
     fireEvent.submit(screen.getByTestId('exec-key-add'));
     expect(api.enterAgentExecKey).not.toHaveBeenCalled();
     expect((screen.getByLabelText('키') as HTMLInputElement).value).toBe(KEY);

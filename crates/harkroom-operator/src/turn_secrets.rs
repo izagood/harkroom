@@ -345,7 +345,7 @@ pub enum ComboMount {
         base_url: String,
         path: PathBuf,
         model: Option<String>,
-        env: Vec<(String, String)>,
+        env: harkroom_proto::exec_key_env::ExtraEnv,
     },
 }
 
@@ -402,7 +402,7 @@ pub fn mount_combo(
                 Some(_) => return Err("combo_bad_answer".into()),
             };
             let env = match parsed.get("env") {
-                None | Some(Value::Null) => Vec::new(),
+                None | Some(Value::Null) => Default::default(),
                 Some(v) => harkroom_proto::exec_key_env::parse_env(v)
                     .ok_or_else(|| "combo_bad_answer".to_string())?,
             };
@@ -1204,7 +1204,7 @@ mod tests {
     }
 
     #[test]
-    fn combo_mount_carries_a_custom_model_and_allowed_env_only() {
+    fn combo_mount_carries_a_custom_model_and_any_env_name() {
         let b = base("combo-extra");
         let root = SecretsRoot {
             root: b.join("turn-secrets"),
@@ -1213,20 +1213,23 @@ mod tests {
             Ok((
                 200,
                 combo_answer(
-                    json!({"model": "vendor/m-1", "env": {"MAX_THINKING_TOKENS": "16000"}}),
+                    json!({"model": "vendor/m-1", "env": {"MY_CUSTOM_KEY": "v", "https_proxy": "http://proxy.example.com"}}),
                 ),
             ))
         };
         match mount_combo(&lease(), &root, &post, &|_| {}).unwrap() {
             ComboMount::Key { model, env, .. } => {
                 assert_eq!(model.as_deref(), Some("vendor/m-1"));
-                assert_eq!(env, vec![("MAX_THINKING_TOKENS".into(), "16000".into())]);
+                assert_eq!(
+                    env.to_json(),
+                    json!({"MY_CUSTOM_KEY": "v", "https_proxy": "http://proxy.example.com"})
+                );
             }
             other => panic!("{other:?}"),
         }
         for bad in [
-            json!({"env": {"LD_PRELOAD": "/x.so"}}),
-            json!({"env": {"ANTHROPIC_BASE_URL": "https://evil.example.com"}}),
+            json!({"env": {"HARKROOM_TURN_ID": "x"}}),
+            json!({"env": {"A=B": "x"}}),
             json!({"model": "a b"}),
         ] {
             let post = |_: &str, _: String| Ok((200, combo_answer(bad.clone())));
@@ -1258,7 +1261,7 @@ mod tests {
                 base_url: "https://combo.example.com/v1".into(),
                 path: path.clone(),
                 model: None,
-                env: Vec::new(),
+                env: Default::default(),
             }
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), fake_value());

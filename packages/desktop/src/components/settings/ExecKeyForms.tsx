@@ -8,9 +8,9 @@
  * - 공급자 표는 서버의 `PROVIDERS`(exec_key_enter.rs)와 같아야 한다 — 서버에 목록 길이 없어 여기에 옮겨 적었다.
  *   모르는 공급자를 보내면 서버가 400 으로 거절한다.
  * - 커스텀(직접 주소): 공식 공급자 옆에 「커스텀」을 둔다 — 주소(https)·모델·추가 설정 env(`이름=값` 한 줄씩). 지금은
- *   claude-code 만 턴에 모델·env 까지 붙인다(다른 하네스는 서버가 받기만 한다). env 이름 규칙은 서버·러너가 정본
- *   (`harkroom-proto::exec_key_env`)이고, 보내기 전에 같은 규칙(`lib/execKeyEnv`)으로 먼저 본다 — 보낸 뒤에는 키 칸이
- *   비어 있어, 다른 칸 탓에 거절되면 키부터 다시 붙여 넣어야 한다. 비밀은 env 칸이 아니라 키 칸으로.
+ *   claude-code 만 턴에 모델·env 까지 붙인다(다른 하네스는 서버가 받기만 한다). env 이름은 자유다(규칙은 서버·러너가 정본
+ *   `harkroom-proto::exec_key_env`). 보내기 전에 같은 규칙(`lib/execKeyEnv`)으로 먼저 본다 — 보낸 뒤에는 키 칸이
+ *   비어 있어, 다른 칸 탓에 거절되면 키부터 다시 붙여 넣어야 한다. env 값도 서버가 키처럼 봉인해 둔다.
  */
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
@@ -20,8 +20,7 @@ import { ApiError } from '../../lib/api';
 import { useT } from '../../i18n/useT';
 import type { Translate } from '../../i18n';
 import type { ExecKeyCustom } from '../../lib/api';
-import { ChevronGlyph } from './rows';
-import { ENV_ALLOWED, keyValueOk, modelOk, parseEnvLines, type EnvProblem } from '../../lib/execKeyEnv';
+import { keyValueOk, modelOk, parseEnvLines, type EnvProblem } from '../../lib/execKeyEnv';
 
 /** 커스텀 줄을 열 수 있는 하네스 — 턴에 모델·추가 env 를 실제로 붙이는 하네스만. */
 export const CUSTOM_KEY_HARNESSES: readonly string[] = ['claude-code'];
@@ -75,12 +74,9 @@ export function keyTail(value: string): string {
 function envProblemText(p: EnvProblem, t: Translate): string {
   switch (p.kind) {
     case 'format': return t('execKey.custom.envBad', { n: String(p.line) });
-    case 'address': return t('execKey.custom.envAddress', { n: String(p.line), name: p.name });
-    case 'key': return t('execKey.custom.envKey', { n: String(p.line), name: p.name });
-    case 'secret': return t('execKey.custom.envSecret', { n: String(p.line), name: p.name });
-    case 'unknown': return t('execKey.custom.envUnknown', { n: String(p.line), name: p.name });
+    case 'reserved': return t('execKey.custom.envReserved', { n: String(p.line), name: p.name });
     case 'value': return t('execKey.custom.envValue', { n: String(p.line), name: p.name });
-    case 'tooMany': return t('execKey.custom.envTooMany');
+    case 'tooBig': return t('execKey.custom.envTooBig');
   }
 }
 
@@ -90,25 +86,18 @@ export const BadMark = () => <span aria-hidden="true">✗ </span>;
 /** 한 번에 보일 문제 줄 수 — 셸 설정을 통째로 붙이면 칸 아래가 끝없이 길어진다. */
 const ENV_PROBLEMS_SHOWN = 5;
 
-/** 추가 설정 칸 아래 — 받지 않는 줄마다 까닭, 없으면 안내. 받는 이름 전부는 접어 둔다. */
+/** 추가 설정 칸 아래 — 받지 않는 줄마다 까닭, 없으면 안내. */
 export function EnvNote({ id, problems, hint, hintClass }: { id: string; problems: readonly EnvProblem[]; hint: string; hintClass: string }) {
   const t = useT();
-  const [open, setOpen] = useState(false);
   const rest = problems.length - ENV_PROBLEMS_SHOWN;
   return (
-    <div className="mt-1 text-meta">
-      <div id={id} data-testid={id}>
-        {problems.length === 0 ? <p className={hintClass}>{hint}</p> : (
-          <ul className="space-y-0.5 text-danger [overflow-wrap:anywhere]">
-            {problems.slice(0, ENV_PROBLEMS_SHOWN).map((p, i) => <li key={i}><BadMark />{envProblemText(p, t)}</li>)}
-            {rest > 0 && <li>{t('execKey.custom.envMore', { count: rest })}</li>}
-          </ul>
-        )}
-      </div>
-      <details className="mt-1 text-fg-muted" onToggle={(e) => setOpen(e.currentTarget.open)}>
-        <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden"><ChevronGlyph open={open} />{' '}{t('execKey.custom.envAllowed', { count: ENV_ALLOWED.length })}</summary>
-        <ul className="mt-1 select-text font-mono [overflow-wrap:anywhere]">{ENV_ALLOWED.map((n) => <li key={n}>{n}</li>)}</ul>
-      </details>
+    <div id={id} data-testid={id} className="mt-1 text-meta">
+      {problems.length === 0 ? <p className={hintClass}>{hint}</p> : (
+        <ul className="space-y-0.5 text-danger [overflow-wrap:anywhere]">
+          {problems.slice(0, ENV_PROBLEMS_SHOWN).map((p, i) => <li key={i}><BadMark />{envProblemText(p, t)}</li>)}
+          {rest > 0 && <li>{t('execKey.custom.envMore', { count: rest })}</li>}
+        </ul>
+      )}
     </div>
   );
 }

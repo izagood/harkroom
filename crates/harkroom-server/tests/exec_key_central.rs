@@ -108,6 +108,7 @@ async fn enter(
         secret_id: &secret_id,
         sealed: "kc-sealed-marker",
         size_bytes: 6,
+        env: None,
     };
     kc::enter(pool, who, &session(), &input, &agents, s)
         .await
@@ -270,6 +271,7 @@ async fn a_key_entered_on_an_agent_still_goes_with_its_last_list() {
         secret_id: &secret,
         sealed: "m",
         size_bytes: 1,
+        env: None,
     };
     let body = json!({"provider": "anthropic", "value": "sk-x"});
     let e = ke::enter(&pool, &me, &session(), &bot, &body, s)
@@ -523,6 +525,7 @@ async fn enter_on(pool: &PgPool, who: &Account, bot: &str) -> (String, String) {
         secret_id: &secret,
         sealed: "m",
         size_bytes: 1,
+        env: None,
     };
     let body = json!({"provider": "anthropic", "value": "sk-x"});
     let e = ke::enter(pool, who, &session(), bot, &body, s)

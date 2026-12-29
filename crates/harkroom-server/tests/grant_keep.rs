@@ -1099,6 +1099,7 @@ async fn saves_grants_and_keys_never_deadlock() {
                 secret_id: &secret,
                 sealed: "m",
                 size_bytes: 1,
+                env: None,
             };
             if round < 6 {
                 kc::enter(&w.pool, &me, &auth, &input, &agents, s)

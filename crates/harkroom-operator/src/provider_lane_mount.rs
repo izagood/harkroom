@@ -418,13 +418,18 @@ pub fn mount_rebased(
             model,
             env,
         }) => {
-            // 커스텀 줄의 모델·추가 env 는 있을 때만 싣는다(값이 아니라 설정이다 — 비밀은 path 의 파일에만 있다).
-            let mut lane = json!({"baseUrl": rebase(&base_url), "path": path.to_string_lossy()});
+            // 커스텀 줄의 모델·추가 env 는 있을 때만 싣는다. 추가 env 에는 비밀이 들 수 있다 — 로그에 찍지 않는다.
+            let to = rebase(&base_url);
+            // 중계로 도는 턴은 주소·열쇠가 중계의 것이어야 한다. 추가 env 가 그 둘을 덮으면 중계를 지나치므로 띄우지 않는다.
+            if to != base_url && env.overrides_connection() {
+                return failed("relay_unavailable");
+            }
+            let mut lane = json!({"baseUrl": to, "path": path.to_string_lossy()});
             if let Some(m) = model {
                 lane["model"] = json!(m);
             }
             if !env.is_empty() {
-                lane["env"] = Value::Object(env.into_iter().map(|(k, v)| (k, json!(v))).collect());
+                lane["env"] = env.to_json();
             }
             return Some(answer(req, 200, json!({ "lane": lane })));
         }
@@ -1313,7 +1318,7 @@ mod tests {
                 base_url: "https://combo.example.com/v1".into(),
                 path: PathBuf::from("/state/turn-secrets/lease-1/sec-9"),
                 model: None,
-                env: Vec::new(),
+                env: Default::default(),
             })
         };
         // 본문의 다른 칸(조합 id·주소·이름)은 읽지 않는다 — 조합 물음에는 cause 만 간다.
@@ -1337,6 +1342,46 @@ mod tests {
             json!({"lane": {"baseUrl": "https://combo.example.com/v1", "path": "/state/turn-secrets/lease-1/sec-9"}})
         );
         assert_eq!(*seen.borrow(), vec!["c1".to_string()]);
+    }
+
+    /// 추가 env 는 이름과 상관없이 러너까지 간다. 중계로 도는 턴만, 주소·열쇠를 덮는 이름이 있으면 띄우지 않는다.
+    #[test]
+    fn extra_env_reaches_the_runner_and_never_bypasses_the_relay() {
+        let never = |_: &str, _: &str| -> Result<PathBuf, String> { panic!("로컬 길") };
+        let ask = |env: Value, rebase: &dyn Fn(&str) -> String| {
+            let combo = |_: &str| {
+                Ok(ComboMount::Key {
+                    base_url: "https://combo.example.com/v1".into(),
+                    path: PathBuf::from("/state/turn-secrets/lease-1/sec-9"),
+                    model: None,
+                    env: harkroom_proto::exec_key_env::parse_env(&env).unwrap(),
+                })
+            };
+            let req = fwd("POST", PROVIDER_LANE_MOUNT_PATH, r#"{"cause":"c1"}"#);
+            let lines = RefCell::new(String::new());
+            let log = |l: &str| lines.borrow_mut().push_str(l);
+            let kind = RunnerLinkKind::Relay;
+            let r = mount_rebased("a", &req, kind, &combo, &|| None, &never, rebase, &log);
+            assert!(!lines.borrow().contains("hidden-value"));
+            parts(r)
+        };
+        let same = |u: &str| u.to_string();
+        let relay = |_: &str| "http://127.0.0.1:9/v1".to_string();
+        let free = json!({"MY_CUSTOM_KEY": "hidden-value", "https_proxy": "x"});
+        let over = json!({"ANTHROPIC_BASE_URL": "https://other.example.com"});
+        for (env, rebase) in [
+            (&free, &same as &dyn Fn(&str) -> String),
+            (&free, &relay),
+            (&over, &same),
+        ] {
+            let (s, b) = ask(env.clone(), rebase);
+            assert_eq!((s, &b["lane"]["env"]), (200, env));
+        }
+        let (s, b) = ask(over, &relay);
+        assert_eq!(
+            (s, b["error"]["code"].as_str()),
+            (502, Some("relay_unavailable"))
+        );
     }
 
     #[test]
