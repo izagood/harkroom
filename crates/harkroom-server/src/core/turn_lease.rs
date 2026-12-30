@@ -194,7 +194,7 @@ pub const QUOTA_REWAKE_SQL: &str = "select 1 from secret_turn_lease l \
 /// `[created_at, ended_at]` 안에 그 줄·그 기기의 표지가 적혔나. 이웃 턴의 한도가 표지를 덮으면 놓친다.
 pub const QUOTA_REWAKE_BY_MARK_SQL: &str = "select 1 from secret_turn_lease l \
        join exec_credential_limit lm on lm.credential_id = l.credential_id and lm.operator_id = l.operator_id \
-      where l.id = $1::uuid and l.ended_at is not null and lm.reason in ('quota', 'auth') \
+      where l.id = $1::uuid and l.ended_at is not null and lm.reason = 'quota' \
         and lm.noted_at >= l.created_at and lm.noted_at <= l.ended_at \
       limit 1";
 

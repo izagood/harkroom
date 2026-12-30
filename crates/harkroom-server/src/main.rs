@@ -7818,6 +7818,12 @@ async fn enable_cred_limit(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: per-lease limit note off — missing privileges {m:?}"),
         Err(_) => eprintln!("front: per-lease limit note off — privilege check failed"),
     }
+    // 로그인 없음 표지는 알린 에이전트에만 건다 — 누가 알렸나를 임대에서 못 읽으면 적지도 읽지도 않는다.
+    match write::missing_in(pool, cl::LOGIN_MISSING_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => cl::enable_login_missing(),
+        Ok(m) => eprintln!("front: login missing mark off — missing privileges {m:?}"),
+        Err(_) => eprintln!("front: login missing mark off — privilege check failed"),
+    }
 }
 
 /// X3a(D10) — 임대 발급 때 자격을 한 번 골라 임대에 적는다. 자격 고르기가 켜졌고 임대 자격 칸을 읽고 적을 권한이 있을 때만.
