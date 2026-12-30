@@ -95,6 +95,71 @@ abstract class Strings {
   String get ownerAskExpired;
   String get ownerAskRanOut;
 
+  // ── 설정 변경 승인 카드 ──
+  String settingAskTitle(String agent);
+  String settingAskTitleDelete(String agent, String name);
+  String settingAskCaption(String owner);
+  String settingAskWaiting(String owner);
+  String get settingAskChangedHands;
+  String get settingAskLoading;
+  String get settingAskLoadFailed;
+  String get settingAskLocked;
+  String get settingAskWhyLabel;
+  String get settingAskWhyDelete;
+  String get settingAskWhySelfChange;
+  String get settingAskWhyOtherDelegate;
+  String get settingAskWhyPoolCrosses;
+  String get settingAskWhyModelCrosses;
+  String get settingAskWhyAdminAgent;
+  String get settingAskWhyNotAsked;
+  String get settingAskWhyOthersSpoke;
+  String get settingAskActionAgentCreated;
+  String get settingAskActionAgentUpdated;
+  String get settingAskActionAgentDeleted;
+  String get settingAskFieldHandle;
+  String get settingAskFieldDisplayName;
+  String get settingAskFieldInstructions;
+  String get settingAskFieldModel;
+  String get settingAskEmpty;
+  String get settingAskTo;
+  String get settingAskWithheld;
+  String get settingAskUnknownChannel;
+  String settingAskSameLines(int count);
+  String settingAskDiffCount(int total, int added, int removed);
+  String settingAskDiffNew(int added);
+  String get settingAskIrreversible;
+  String get settingAskLossMemories;
+  String get settingAskLossTokens;
+  String get settingAskLossSecretGrants;
+  String get settingAskLossReservations;
+  String get settingAskLossAutomations;
+  String settingAskCount(int count);
+  String get settingAskUnknown;
+  String settingAskOthersAutomations(int count);
+  String get settingAskAutomationNote;
+  String get settingAskDeleteNote;
+  String settingAskPauses(int count);
+  String get settingAskApprove;
+  String get settingAskApproveDelete;
+  String get settingAskDeny;
+  String get settingAskSending;
+  String get settingAskContentChanged;
+  String settingAskSendFailed(String why);
+  String settingAskSendUnsure(String why);
+  String get settingAskFailOffline;
+  String get settingAskFailServer;
+  String get settingAskFailOff;
+  String settingAskFailUnknown(String code);
+  String settingAskApproved(String who, String time);
+  String settingAskApprovedDelete(String who, String time);
+  String settingAskDenied(String who, String time);
+  String get settingAskExpired;
+  String get settingAskClosedChanged;
+  String get settingAskClosedRevoked;
+  String get settingAskFieldChannels;
+  String get settingAskActionChannelMemberAdded;
+  String get settingAskActionChannelMemberRemoved;
+
   // ── P2 ───────────────────────────────────────────────────────────────
   /// 파일 고르기 버튼의 접근성 이름.
   String get attachmentAdd;
@@ -3075,4 +3140,67 @@ Map<String, String> stringsToMap(Strings s) => {
       'ownerAskDeniedApi': s.ownerAskDeniedApi('w', 't'),
       'ownerAskExpired': s.ownerAskExpired,
       'ownerAskRanOut': s.ownerAskRanOut,
+      'settingAskTitle': s.settingAskTitle('a'),
+      'settingAskTitleDelete': s.settingAskTitleDelete('a', 'n'),
+      'settingAskCaption': s.settingAskCaption('o'),
+      'settingAskWaiting': s.settingAskWaiting('o'),
+      'settingAskChangedHands': s.settingAskChangedHands,
+      'settingAskLoading': s.settingAskLoading,
+      'settingAskLoadFailed': s.settingAskLoadFailed,
+      'settingAskLocked': s.settingAskLocked,
+      'settingAskWhyLabel': s.settingAskWhyLabel,
+      'settingAskWhyDelete': s.settingAskWhyDelete,
+      'settingAskWhySelfChange': s.settingAskWhySelfChange,
+      'settingAskWhyOtherDelegate': s.settingAskWhyOtherDelegate,
+      'settingAskWhyPoolCrosses': s.settingAskWhyPoolCrosses,
+      'settingAskWhyModelCrosses': s.settingAskWhyModelCrosses,
+      'settingAskWhyAdminAgent': s.settingAskWhyAdminAgent,
+      'settingAskWhyNotAsked': s.settingAskWhyNotAsked,
+      'settingAskWhyOthersSpoke': s.settingAskWhyOthersSpoke,
+      'settingAskActionAgentCreated': s.settingAskActionAgentCreated,
+      'settingAskActionAgentUpdated': s.settingAskActionAgentUpdated,
+      'settingAskActionAgentDeleted': s.settingAskActionAgentDeleted,
+      'settingAskFieldHandle': s.settingAskFieldHandle,
+      'settingAskFieldDisplayName': s.settingAskFieldDisplayName,
+      'settingAskFieldInstructions': s.settingAskFieldInstructions,
+      'settingAskFieldModel': s.settingAskFieldModel,
+      'settingAskEmpty': s.settingAskEmpty,
+      'settingAskTo': s.settingAskTo,
+      'settingAskWithheld': s.settingAskWithheld,
+      'settingAskUnknownChannel': s.settingAskUnknownChannel,
+      'settingAskSameLines': s.settingAskSameLines(1),
+      'settingAskDiffCount': s.settingAskDiffCount(3, 2, 1),
+      'settingAskDiffNew': s.settingAskDiffNew(1),
+      'settingAskIrreversible': s.settingAskIrreversible,
+      'settingAskLossMemories': s.settingAskLossMemories,
+      'settingAskLossTokens': s.settingAskLossTokens,
+      'settingAskLossSecretGrants': s.settingAskLossSecretGrants,
+      'settingAskLossReservations': s.settingAskLossReservations,
+      'settingAskLossAutomations': s.settingAskLossAutomations,
+      'settingAskCount': s.settingAskCount(1),
+      'settingAskUnknown': s.settingAskUnknown,
+      'settingAskOthersAutomations': s.settingAskOthersAutomations(1),
+      'settingAskAutomationNote': s.settingAskAutomationNote,
+      'settingAskDeleteNote': s.settingAskDeleteNote,
+      'settingAskPauses': s.settingAskPauses(1),
+      'settingAskApprove': s.settingAskApprove,
+      'settingAskApproveDelete': s.settingAskApproveDelete,
+      'settingAskDeny': s.settingAskDeny,
+      'settingAskSending': s.settingAskSending,
+      'settingAskContentChanged': s.settingAskContentChanged,
+      'settingAskSendFailed': s.settingAskSendFailed('w'),
+      'settingAskSendUnsure': s.settingAskSendUnsure('w'),
+      'settingAskFailOffline': s.settingAskFailOffline,
+      'settingAskFailServer': s.settingAskFailServer,
+      'settingAskFailOff': s.settingAskFailOff,
+      'settingAskFailUnknown': s.settingAskFailUnknown('c'),
+      'settingAskApproved': s.settingAskApproved('w', 't'),
+      'settingAskApprovedDelete': s.settingAskApprovedDelete('w', 't'),
+      'settingAskDenied': s.settingAskDenied('w', 't'),
+      'settingAskExpired': s.settingAskExpired,
+      'settingAskClosedChanged': s.settingAskClosedChanged,
+      'settingAskClosedRevoked': s.settingAskClosedRevoked,
+      'settingAskFieldChannels': s.settingAskFieldChannels,
+      'settingAskActionChannelMemberAdded': s.settingAskActionChannelMemberAdded,
+      'settingAskActionChannelMemberRemoved': s.settingAskActionChannelMemberRemoved,
     };

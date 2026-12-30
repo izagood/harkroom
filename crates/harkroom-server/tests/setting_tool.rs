@@ -1,13 +1,11 @@
 //! MCP `settings.get`·`settings.change` 를 실제 Postgres 로 본다 — 부르는 길은 `/mcp` 가 부르는 함수 그대로다. `HARKROOM_TEST_DATABASE_URL` 이
 //! 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
-use axum::extract::{ConnectInfo, Request, State};
 use axum::http::Method;
-use harkroom_server::auth::{Account, Auth, AuthPools, Via, hash_token};
+use harkroom_server::auth::{Account, AuthPools, hash_token};
 use harkroom_server::core::leak_guard::LeakGuard;
 use harkroom_server::core::mcp::settings::{CHANGE, GET, enable, handle};
-use harkroom_server::core::secret_writes;
 use serde_json::{Value, json};
-use setting_world::{World, build, uuid};
+use setting_world::{World, build, keys, secret, uuid};
 use std::sync::Arc;
 
 mod common;
@@ -95,45 +93,6 @@ async fn one_pool(x: &World, agent: &str) {
         &[&x.operator, agent],
     )
     .await;
-}
-
-/// 비밀 하나를 진짜 길로 봉인해 `agent` 에게 준다.
-async fn secret(x: &World, name: &str, value: &str, agent: Option<&str>) {
-    let trust = Arc::new(harkroom_server::trust_proxy::TrustProxy::None);
-    let st = secret_writes::load_state(x.pool.clone(), x.pool.clone(), trust)
-        .await
-        .unwrap();
-    let body = json!({ "name": name, "kind": "text", "value": value }).to_string();
-    let mut req = Request::builder()
-        .method(Method::POST)
-        .uri("/secrets")
-        .header("content-type", "application/json")
-        .body(axum::body::Body::from(body))
-        .unwrap();
-    let from = std::net::SocketAddr::from(([127, 0, 0, 1], 1));
-    req.extensions_mut().insert(ConnectInfo(from));
-    req.extensions_mut().insert(Auth {
-        account: Some(x.a.0.clone()),
-        via: Some(Via::Session),
-        ..Auth::default()
-    });
-    let made = secret_writes::create(State(Arc::new(st)), req).await;
-    assert!(made.status().is_success(), "{}", made.status());
-    if let Some(agent) = agent {
-        x.run(
-            "insert into secret_grant(secret_id, agent_id, granted_by) select id, $2::uuid, $3::uuid from secret where name = $1",
-            &[name, agent, &x.a.0.id],
-        )
-        .await;
-    }
-}
-
-fn keys() {
-    let dir = std::env::temp_dir().join(format!("setting-tool-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("k1"), "11".repeat(32)).unwrap();
-    // SAFETY: 시험마다 프로세스가 따로이고 아직 다른 스레드가 env 를 읽지 않는다.
-    unsafe { std::env::set_var("HARKROOM_SECRET_KEYS_DIR", &dir) };
 }
 
 #[tokio::test]

@@ -100,6 +100,19 @@ export interface OwnerApprovalView {
   method?: string; url?: string; query?: (string | null)[];
 }
 
+/** 설정 변경 승인 카드의 내용(`GET /setting-approvals/:id`). 서버가 비밀을 가린 값만 온다. 세지 못한 수는 null 이다. */
+export interface SettingApprovalChange {
+  action: string; agentId: string | null; name: string;
+  fields: Record<string, { before?: unknown; after?: unknown; beforeWithheld?: boolean }>;
+}
+export interface SettingApprovalView {
+  requestId: string; digest: string; why: string[]; changes: SettingApprovalChange[]; pausedSecretGrants: number;
+  losses: {
+    memories: number | null; tokens: number | null; secretGrants: number | null; reservations: number | null;
+    automations: { names: string[]; others: number } | null;
+  } | null;
+}
+
 /** `GET /agents/:id/decide-check` 응답(P1 #1662). 스위치가 꺼졌으면 범위와 관계없이 `switchOff`. */
 export type DecideScope = 'owner' | 'list' | 'channel' | 'community' | 'switchOff';
 export type DecideCheck = {
@@ -1305,6 +1318,14 @@ export class ApiClient {
   /** 이번 한 번 허락. `digest` 는 화면에 보인 내용의 것이다 — 그 사이 바뀌었으면 409 `content_changed`. */
   approveOwnerApproval(messageId: string, digest: string): Promise<MessageRow> {
     return this.req('POST', `/owner-approvals/${messageId}/approve`, { digest });
+  }
+  /** 설정 변경 승인 카드의 내용 — 설정 변경을 맡긴 사람의 세션에만 온다. 화면은 저장하지 않는다. */
+  settingApproval(messageId: string): Promise<SettingApprovalView> {
+    return this.req('GET', `/setting-approvals/${messageId}`);
+  }
+  /** 보인 변경을 승인한다 — 그 사이 설정이 바뀌었으면 409 이고 아무것도 적용되지 않는다. */
+  approveSettingApproval(messageId: string, digest: string): Promise<MessageRow> {
+    return this.req('POST', `/setting-approvals/${messageId}/approve`, { digest });
   }
   getMergeAccounts(agentId: string, operatorId?: string): Promise<import('@harkroom/shared/operatorProtocol').MergeAccountsView & { operatorIds?: string[] }> {
     const q = operatorId ? `?operatorId=${encodeURIComponent(operatorId)}` : '';

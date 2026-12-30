@@ -4208,6 +4208,11 @@ export class Controller {
   approveOwnerApproval(messageId: string, channelId: string, digest: string) {
     return this.sendAskAnswer(messageId, channelId, () => this.api.approveOwnerApproval(messageId, digest));
   }
+  settingApproval(messageId: string) { return this.api.settingApproval(messageId); }
+  /** 설정 변경의 승인 — 거절 까닭을 돌려준다(null 이면 적용됐다). */
+  approveSettingApproval(messageId: string, channelId: string, digest: string) {
+    return this.sendAskAnswer(messageId, channelId, () => this.api.approveSettingApproval(messageId, digest));
+  }
   approvePermissionOnce(agentId: string, requestId: string, body: { ghUser?: string; relaxChecks: boolean; number: number; headSha: string; failedChecks?: string[] }) {
     return this.api.approvePermissionOnce(agentId, requestId, body);
   }
