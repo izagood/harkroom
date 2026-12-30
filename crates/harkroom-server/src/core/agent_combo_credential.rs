@@ -11,6 +11,7 @@
 //!   인자는 임대뿐이다. 어느 스레드·자격·비밀인지는 **서버가 임대에서** 고른다 — 본문의 다른 칸(`secretId`·`comboId`·
 //!   `threadRootId`·`baseUrl`·`name`)은 읽지 않는다.
 //! - `POST /agent/exec-combo/credential/limit` `{leaseId, token, reason: "quota", untilMs, pool | local: true}` (한도 알림) → `{ok, marked}`.
+//!   `{leaseId, token, reason: "login"}` 이면 그 임대의 기기 로그인 줄을 잠시 빼 둔다(로그인이 없는 기기).
 //!   러너가 그 턴이 쓴 구독(풀) 줄 또는 로컬 줄(H12-A, 서버 풀 없이 기기 로그인으로 돈 턴)의 사용 한도를 알린다. 줄은 **서버가 임대에서** 읽는다([`limit`]) — 몸에 줄 id 칸은 없다.
 //!
 //! 약속:
@@ -647,6 +648,8 @@ pub enum LimitOn {
     Pool(String),
     /// 서버 풀 없이 기기 로그인으로(H12-A) — 임대 줄이 로컬일 때만 표지가 선다.
     Local,
+    /// 기기 로그인으로 띄웠는데 로그인이 없었다(`reason: "login"`).
+    NoLogin,
 }
 
 /// 한도 알림의 몸에서 임대 밖의 칸(순수) — `reason` 은 `"quota"` 뿐이고 `untilMs` 는 정수(epoch ms). 그 턴이 무엇으로
@@ -654,8 +657,13 @@ pub enum LimitOn {
 /// 서버 풀 없이 기기 로그인으로). 자격 줄을 가리키는 칸은 없다 — 있어도 읽지 않는다. 둘 다 줄을 고르지 않고 임대에 적힌
 /// 줄과 **대조만** 한다([`super::cred_limit::mark_quota_sql`]·[`super::cred_limit::mark_local_quota_sql`]).
 /// 둘 다 없거나 둘 다 있으면 거절이다 — 무엇으로 돌았는지 모르는 알림은 적지 않는다.
+///
+/// `reason: "login"` 은 다른 칸을 읽지 않는다 — 줄은 임대에서, 빼 둘 시간은 서버가 정한다.
 pub fn parse_limit(v: &Value) -> Option<(i64, LimitOn)> {
     let o = v.as_object()?;
+    if o.get("reason")?.as_str()? == "login" {
+        return Some((0, LimitOn::NoLogin));
+    }
     if o.get("reason")?.as_str()? != super::cred_limit::Limit::Quota.tag() {
         return None;
     }
@@ -698,7 +706,7 @@ pub async fn limit(State(st): State<Arc<AgentSecretRevealState>>, req: Request) 
     let limit = parse_limit(&json);
     if !unreachable && limit.is_none() {
         return bad(
-            "reason must be \"unreachable\", or \"quota\" with untilMs an integer and exactly one of pool (a pool name) or local: true",
+            "reason must be \"unreachable\", \"login\", or \"quota\" with an integer untilMs and exactly one of pool (a pool name) or local: true",
         );
     }
     let now_ms = super::msg_post::now_ms();
@@ -716,12 +724,17 @@ pub async fn limit(State(st): State<Arc<AgentSecretRevealState>>, req: Request) 
             Ok(marked) => marked_json(marked),
         };
     };
-    let Some(until_ms) = super::cred_limit::quota_until(now_ms, until_ms) else {
-        return no_store(bad("untilMs must be in the future"));
+    let until_ms = match &on {
+        LimitOn::NoLogin => until_ms,
+        _ => match super::cred_limit::quota_until(now_ms, until_ms) {
+            Some(ms) => ms,
+            None => return no_store(bad("untilMs must be in the future")),
+        },
     };
     let ran_on = match &on {
         LimitOn::Pool(name) => super::cred_limit::RanOn::Pool(name),
         LimitOn::Local => super::cred_limit::RanOn::Local,
+        LimitOn::NoLogin => super::cred_limit::RanOn::NoLogin,
     };
     match super::cred_limit::report_quota(&st.write, &lease.id, ran_on, until_ms).await {
         Err(e) => internal(e),

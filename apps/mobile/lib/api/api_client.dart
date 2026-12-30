@@ -10,6 +10,7 @@ import 'content_type.dart';
 import 'ask.dart';
 import 'models.dart';
 import 'owner_ask.dart';
+import 'setting_ask.dart';
 import 'thread_plan.dart';
 import 'thread_title.dart';
 import 'thread_results.dart';
@@ -723,6 +724,14 @@ class ApiClient {
   /// 이번 한 번 허락. [digest] 는 화면에 보인 내용의 것이다 — 그 사이 바뀌었으면 409 `content_changed`.
   Future<MessageRow> approveOwnerApproval(String messageId, String digest) async =>
       MessageRow.fromJson(_obj(await _send('POST', '/owner-approvals/$messageId/approve', body: {'digest': digest})));
+
+  /// 설정 변경 승인 카드의 내용 — 설정 변경을 맡긴 사람에게만 온다.
+  Future<SettingApprovalView> settingApproval(String messageId) async =>
+      SettingApprovalView.fromJson(_obj(await _send('GET', '/setting-approvals/$messageId')));
+
+  /// 보인 변경을 승인한다 — 그 사이 설정이 바뀌었으면 409 이고 아무것도 적용되지 않는다.
+  Future<MessageRow> approveSettingApproval(String messageId, String digest) async =>
+      MessageRow.fromJson(_obj(await _send('POST', '/setting-approvals/$messageId/approve', body: {'digest': digest})));
 
   Future<MessageRow> answerAsk(String channelId, String messageId, String optionId) async {
     final res = await _send(

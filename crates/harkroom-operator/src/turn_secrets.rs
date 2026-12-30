@@ -473,6 +473,14 @@ pub fn report_unreachable(lease: &TurnLease, post: Post<'_>) -> Result<bool, Str
     post_limit(lease, post, body)
 }
 
+/// 이 기기에 하네스 로그인이 없다고 알린다 — 줄(그 임대가 받은 기기 로그인 줄)도 빼 둘 시간도 서버가 정한다. 이 까닭을 모르는
+/// 옛 서버는 400 이라 `Err` 다.
+pub fn report_login_missing(lease: &TurnLease, post: Post<'_>) -> Result<bool, String> {
+    let mut body = Map::new();
+    body.insert("reason".into(), Value::String("login".into()));
+    post_limit(lease, post, body)
+}
+
 fn post_limit(lease: &TurnLease, post: Post<'_>, body: Map<String, Value>) -> Result<bool, String> {
     let (status, text) = match post(COMBO_CREDENTIAL_LIMIT_PATH, with_lease(lease, body)) {
         Ok(r) if r.0 != 0 => r,

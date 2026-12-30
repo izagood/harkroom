@@ -104,9 +104,11 @@ pub enum TurnEnd {
     /// 사람이 [중단] 해 답 없이 끝났다 — 실패 글 한 번·읽음 처리로 끝내고 다시 띄우지 않는다.
     Canceled,
     /// 쓸 수 있는 계정이 남지 않았다 — 마지막 계정까지 로그인이 거절됐다. 다시 띄워도 같은 자리라 한 번 알리고 끝낸다.
-    /// `err_text` 는 [`Self::Other`] 와 같은 문장.
+    /// `err_text` 는 [`Self::Other`] 와 같은 문장. `marked` 는 로그인이 없다는 알림을 받은 서버가 이 기기의 로그인 줄을 잠시 빼
+    /// 두었다는 답 — 그러면 실패 글 대신 한 번 다시 띄운다(다음 자격으로 간다).
     LoginRefused {
         err_text: String,
+        marked: bool,
     },
     /// 그 밖의 실패. `err_text` 는 사람이 보는 자리에 실을 문장(준비 실패면 종류만).
     /// `rate_limited` 는 모델 회사의 429 로 끝났다는 표지 — 기다리면 풀리므로 실패 글 대신 진행 글로 알린다.
@@ -762,7 +764,13 @@ pub fn settle(
             };
             fail_and_finish(ledger, deps, lead, &notice, "모델 거절");
         }
-        TurnEnd::LoginRefused { err_text } => {
+        TurnEnd::LoginRefused { err_text, marked } => {
+            // 임대를 먼저 놓아야 서버가 새 임대를 준다. 두 번째로 오면(다음 자격이 없다) 아래 실패 글로 간다.
+            if marked && ledger.quota_requeue(lead, tried) {
+                deps.release_lease();
+                deps.log("이 기기에 로그인이 없다 — 서버가 표지를 적었다, 다른 자격으로 한 번 다시 띄운다");
+                return;
+            }
             deps.log(&format!(
                 "모든 계정의 로그인이 거절됐다 — 재시도하지 않는다: {err_text}"
             ));

@@ -54,6 +54,8 @@ pub enum NotDeliveredKind {
     Waiting,
     /// 준비 상한에 닿았다.
     Timeout,
+    /// 하네스가 첫 설정·로그인 화면을 그렸고, 하네스 스스로도 로그인이 없다고 답했다.
+    LoginMissing,
 }
 
 impl NotDeliveredKind {
@@ -61,6 +63,7 @@ impl NotDeliveredKind {
         match self {
             Self::Waiting => "waiting",
             Self::Timeout => "timeout",
+            Self::LoginMissing => "login_missing",
         }
     }
 }
@@ -77,6 +80,9 @@ impl std::fmt::Debug for PromptNotDelivered {
 
 impl std::fmt::Display for PromptNotDelivered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.kind == NotDeliveredKind::LoginMissing {
+            return f.write_str(crate::fail_text::LOGIN_MISSING_REASON);
+        }
         write!(
             f,
             "TUI 준비 신호를 {}ms 안에 못 봤다 — 프롬프트를 넣지 못했다({})",
@@ -143,6 +149,23 @@ pub fn looks_like_gate(raw: &str, gate: Option<&Regex>, ready: Option<&Regex>) -
         Some(ready_at) => gate_at > ready_at,
         None => true,
     }
+}
+
+/// claude 가 로그인 전에 그리는 화면(첫 설정의 글자 모양 고르기 · 로그인 방법 고르기)의 글 — 공백을 걷고 맞춘다.
+const LOGIN_SCREEN_MARKS: [&str; 3] = [
+    "Choosethetextstyle",
+    "Selectloginmethod",
+    "Claudeaccountwithsubscription",
+];
+
+/// 이 출력에 로그인 전 화면이 있나. **로그인이 없다는 근거가 아니다** — 로그인된 기기도 첫 설정을 안 마쳤으면 같은 화면이 뜬다.
+/// 하네스에게 물어볼 때인지만 가른다(`pty_turn::login_missing`).
+pub fn looks_like_login_screen(raw: &str) -> bool {
+    let squashed: String = strip_ansi(raw)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    LOGIN_SCREEN_MARKS.iter().any(|m| squashed.contains(m))
 }
 
 /// 사람을 부른 자리(정본 `AttentionKind`) — startup 은 계정으로 묶고, gate 는 명령 하나라 묶지 않는다.

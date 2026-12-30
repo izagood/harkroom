@@ -66,6 +66,10 @@ pub trait MentionIo {
     fn report_unreachable(&mut self, _cause: &str) -> bool {
         false
     }
+    /// 이 기기에 하네스 로그인이 없다고 알린다 — 서버가 적었으면 참. 모르는 오퍼레이터·서버면 거짓.
+    fn report_login_missing(&mut self, _cause: &str) -> bool {
+        false
+    }
     /// 풀 한도 알림(R4) — 한 번 보내고 다시 시도하지 않는다. `pool` 은 이 턴이 실제로 쓴 풀 이름이고, `None` 이면 서버 풀
     /// 없이 기기 로그인으로 돈 턴이다(H12-A — 서버가 임대 줄이 로컬일 때만 (줄, 기기)에 적는다). `Ok(marked)` 또는 접힌 코드.
     fn report_pool_limit(
@@ -169,6 +173,9 @@ impl<L: RunnerLink> MentionIo for LinkIo<'_, L> {
     }
     fn report_unreachable(&mut self, cause: &str) -> bool {
         self.rest.report_model_unreachable(cause)
+    }
+    fn report_login_missing(&mut self, cause: &str) -> bool {
+        self.rest.report_login_missing(cause)
     }
     fn report_pool_limit(
         &mut self,
@@ -485,6 +492,17 @@ impl<I: MentionIo, H: MentionHooks> RunDeps<AttemptError> for MentionDeps<'_, I,
             ),
         };
         self.hooks.log(&line);
+        marked
+    }
+    fn login_missing(&mut self, mention_id: &str) -> bool {
+        // 서버가 고른 계정 풀로 돈 턴이면 기기 로그인 줄의 일이 아니다.
+        if self.io.server_pool().is_some() {
+            return false;
+        }
+        let marked = self.io.report_login_missing(mention_id);
+        self.hooks.log(&format!(
+            "  {mention_id} 로그인 없음을 서버에 알렸다 (marked={marked})"
+        ));
         marked
     }
     fn before_fail(&mut self, err: &AttemptError, _mention_id: &str) {

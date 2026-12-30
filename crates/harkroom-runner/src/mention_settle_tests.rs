@@ -615,6 +615,38 @@ fn a_call_moved_by_a_quota_can_still_leave_an_unreachable_key() {
     assert_eq!((d.unreachable_reports, d.lease_released), (1, 2));
 }
 
+/// 로그인이 없어 키로 넘어온 부름도 그 키의 서버에 닿지 못하면 한 번 더 넘긴다. 또 닿지 못하면 더 넘기지 않고 기기 문제로 닫는다.
+#[test]
+fn a_call_moved_by_a_missing_login_can_still_leave_an_unreachable_key_once() {
+    let (mut l, mut tried) = started(&[2]);
+    let mut d = Fake {
+        now: 100,
+        marks_unreachable: true,
+        ..Fake::default()
+    };
+    let no_login = TurnEnd::LoginRefused {
+        err_text: "로그인 없음".into(),
+        marked: true,
+    };
+    for end in [no_login, unreachable()] {
+        settle(&mut l, &mut d, 2, tried, end, false, false);
+        assert!(d.fails.is_empty() && d.read.is_empty());
+        l.release(2, "c:t");
+        tried = l.start(&[2], "c:t");
+    }
+    assert_eq!((d.unreachable_reports, d.lease_released), (1, 2));
+    for _ in 1..MODEL_UNREACHABLE_TRIES {
+        settle(&mut l, &mut d, 2, tried, unreachable(), false, false);
+        assert!(d.fails.is_empty());
+        assert_eq!(d.lease_released, 2, "닿지 못해 넘기기는 한 번뿐이다");
+        l.release(2, "c:t");
+        tried = l.start(&[2], "c:t");
+    }
+    settle(&mut l, &mut d, 2, tried, unreachable(), false, false);
+    assert_eq!(d.fails.len(), 1);
+    assert_eq!(d.fails[0].lane_code.as_deref(), Some("model_unreachable"));
+}
+
 /// 옛 서버(적지 않음)면 조용히 몇 번 더 보고, 그래도 안 되면 기기 문제라고 알린다 — 키를 확인하라고 하지 않는다.
 #[test]
 fn unreachable_model_fails_as_a_device_problem_after_a_few_looks() {

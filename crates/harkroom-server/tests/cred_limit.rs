@@ -16,6 +16,7 @@ fn switches_on() {
     ct::enable(ct::Mode::On);
     cl::enable_marks();
     cl::enable_limit_report();
+    cl::enable_lease_limit();
 }
 
 async fn one(pool: &PgPool, sql: &str, args: &[&str]) -> String {
@@ -1138,6 +1139,364 @@ async fn key_first(x: &Shared, bot: &str) {
         &x.pool,
         "update agent_exec_credential set tier = 3 where agent_id = $1::uuid and credential_id = $2::uuid",
         &[bot, &x.line],
+    )
+    .await;
+}
+
+/// 로그인이 없는 기기 — 1단계가 기기 로그인, 2단계가 키다. 알림이 그 기기의 로그인 줄만 짧게 빼 두고, 같은 부름을 다시 띄우면 키로
+/// 돈다. 시간이 지나면 로그인으로 돌아온다. 알림이 없으면(로그인이 있는 기기) 늘 로그인이다.
+#[tokio::test]
+async fn a_device_without_a_login_moves_on_to_the_key_for_a_short_while() {
+    let Some(x) = Shared::new().await else { return };
+    cl::enable_login_missing();
+    let bot = x.bot("sp-bot-nologin", &[&x.l1]).await;
+    let local = one(
+        &x.pool,
+        "select id::text from exec_credential where kind = 'local' and operator_id is null",
+        &[],
+    )
+    .await;
+    run(
+        &x.pool,
+        "update agent_exec_credential set credential_id = $3::uuid where agent_id = $1::uuid and credential_id = $2::uuid",
+        &[&bot, &x.line, &local],
+    )
+    .await;
+    assert_eq!(x.next(&bot, &x.l1).await, Ok(local.clone()));
+    let cause = x.call(&bot).await;
+    let (lease, got) = x.turn(&bot, &x.l1, &cause).await.unwrap();
+    assert_eq!(got, local);
+    assert!(
+        cl::report_quota(&x.pool, &lease, cl::RanOn::NoLogin, 0)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        one(
+            &x.pool,
+            "select string_agg(reason || ' ' || (operator_id = $2::uuid)::text || ' ' || \
+                    (until between now() + interval '14 minutes' and now() + interval '15 minutes')::text, ',') \
+               from exec_credential_limit where credential_id = $1::uuid",
+            &[&local, &x.l1],
+        )
+        .await,
+        "auth true true"
+    );
+    // 같은 부름을 다시 띄운다 — 사람이 다시 부르지 않아도 새 임대가 키를 고른다.
+    run(
+        &x.pool,
+        "update secret_turn_lease set ended_at = now() where id = $1::uuid",
+        &[&lease],
+    )
+    .await;
+    let (again, got) = x.turn(&bot, &x.l1, &cause).await.unwrap();
+    assert_eq!(got, x.key);
+    // 키로 돈 턴의 알림은 아무 줄도 빼지 않는다.
+    assert!(
+        !cl::report_quota(&x.pool, &again, cl::RanOn::NoLogin, 0)
+            .await
+            .unwrap()
+    );
+    run(
+        &x.pool,
+        "update exec_credential_limit set noted_at = now() - interval '1 hour', until = now() - interval '1 second' \
+          where credential_id = $1::uuid",
+        &[&local],
+    )
+    .await;
+    assert_eq!(x.next(&bot, &x.l1).await, Ok(local));
+}
+
+/// 기기 로그인 줄 하나뿐인 에이전트 — 알림 뒤 같은 부름을 다시 띄워도 기다리거나 「설정이 잘못됨」으로 막히지 않고 로그인 줄을 그대로
+/// 받는다. 그 턴이 또 로그인이 없다고 알려 러너가 까닭을 적은 실패 글로 끝낸다.
+#[tokio::test]
+async fn a_login_only_agent_gets_its_login_line_again_so_the_turn_can_say_why() {
+    let Some(x) = Shared::new().await else { return };
+    cl::enable_login_missing();
+    let bot = x.bot("sp-bot-loginonly", &[&x.l1]).await;
+    let local = one(
+        &x.pool,
+        "select id::text from exec_credential where kind = 'local' and operator_id is null",
+        &[],
+    )
+    .await;
+    run(
+        &x.pool,
+        "delete from agent_exec_credential where agent_id = $1::uuid and credential_id = $2::uuid",
+        &[&bot, &x.key],
+    )
+    .await;
+    run(
+        &x.pool,
+        "update agent_exec_credential set credential_id = $3::uuid where agent_id = $1::uuid and credential_id = $2::uuid",
+        &[&bot, &x.line, &local],
+    )
+    .await;
+    let cause = x.call(&bot).await;
+    let (lease, got) = x.turn(&bot, &x.l1, &cause).await.unwrap();
+    assert_eq!(got, local);
+    assert!(
+        cl::report_quota(&x.pool, &lease, cl::RanOn::NoLogin, 0)
+            .await
+            .unwrap()
+    );
+    run(
+        &x.pool,
+        "update secret_turn_lease set ended_at = now() where id = $1::uuid",
+        &[&lease],
+    )
+    .await;
+    let (_, got) = x.turn(&bot, &x.l1, &cause).await.unwrap();
+    assert_eq!(got, local);
+    // 표지가 서 있는 동안의 새 부름도 같다.
+    assert_eq!(x.next(&bot, &x.l1).await, Ok(local));
+}
+
+/// 로그인 없음 표지는 알린 에이전트와 그 하네스에만 걸린다 — 같은 기기에서 같은 로컬 줄을 쓰는 다른 Claude 에이전트와 Codex 에이전트는
+/// 로그인이 멀쩡할 수 있으므로 요금이 드는 키로 넘어가지 않는다. 기기 없는 로컬 줄과 기기 로그인 줄이 같다.
+#[tokio::test]
+async fn a_missing_login_moves_only_the_agent_and_harness_that_reported_it() {
+    let Some(x) = Shared::new().await else { return };
+    cl::enable_login_missing();
+    let shared = one(
+        &x.pool,
+        "select id::text from exec_credential where kind = 'local' and operator_id is null",
+        &[],
+    )
+    .await;
+    let device = one(
+        &x.pool,
+        "insert into exec_credential(name, kind, harnesses, operator_id, owner_account_id) \
+         values ('sp-device', 'local', '{}', $1::uuid, $2::uuid) returning id::text",
+        &[&x.l1, &x.owner],
+    )
+    .await;
+    // 키를 두 하네스가 다 쓴다 — Codex 가 키로 넘어갈 수 있는 판이어야 넘어가지 않는 것을 볼 수 있다.
+    run(
+        &x.pool,
+        "update exec_credential set harnesses = array['claude-code', 'codex'] where id = $1::uuid",
+        &[&x.key],
+    )
+    .await;
+    let codex = async |bot: &str| {
+        run(
+            &x.pool,
+            "update agent_config set harness = 'codex' where account_id = $1::uuid",
+            &[bot],
+        )
+        .await;
+        run(
+            &x.pool,
+            "update agent_exec_credential set harness = 'codex' where agent_id = $1::uuid",
+            &[bot],
+        )
+        .await;
+    };
+    for (n, local) in [("shared", &shared), ("device", &device)] {
+        let mut bots = Vec::new();
+        for who in ["a", "b", "c"] {
+            let bot = x.bot(&format!("sp-{n}-{who}"), &[&x.l1]).await;
+            run(
+                &x.pool,
+                "update agent_exec_credential set credential_id = $3::uuid, added_by = $4::uuid \
+                  where agent_id = $1::uuid and credential_id = $2::uuid",
+                &[&bot, &x.line, local, &x.owner],
+            )
+            .await;
+            bots.push(bot);
+        }
+        let (a, b, c) = (&bots[0], &bots[1], &bots[2]);
+        codex(c).await;
+        for bot in [a, b, c] {
+            assert_eq!(x.next(bot, &x.l1).await, Ok(local.clone()), "{n} 알림 전");
+        }
+        let cause = x.call(a).await;
+        let (lease, _) = x.turn(a, &x.l1, &cause).await.unwrap();
+        let cause = x.call(b).await;
+        let (neighbour, _) = x.turn(b, &x.l1, &cause).await.unwrap();
+        assert!(
+            cl::report_quota(&x.pool, &lease, cl::RanOn::NoLogin, 0)
+                .await
+                .unwrap()
+        );
+        assert_eq!(x.next(a, &x.l1).await, Ok(x.key.clone()), "{n} 알린 Claude");
+        assert_eq!(x.next(b, &x.l1).await, Ok(local.clone()), "{n} 다른 Claude");
+        assert_eq!(x.next(c, &x.l1).await, Ok(local.clone()), "{n} Codex");
+        // 다른 에이전트의 사용 한도는 로그인 없음 표지에 가려지지 않는다 — 더 일찍 풀려도 그 줄을 쓰는 모두에 걸린다.
+        assert!(
+            cl::report_quota(
+                &x.pool,
+                &neighbour,
+                cl::RanOn::Local,
+                now_ms() + 5 * 60 * 1000
+            )
+            .await
+            .unwrap()
+        );
+        assert_eq!(x.next(b, &x.l1).await, Ok(x.key.clone()), "{n} 한도");
+        // 거꾸로 로그인 없음이 살아 있는 한도를 지우지도 않는다.
+        assert!(
+            cl::report_quota(&x.pool, &lease, cl::RanOn::NoLogin, 0)
+                .await
+                .unwrap()
+        );
+        assert_eq!(x.next(b, &x.l1).await, Ok(x.key.clone()), "{n} 한도가 남음");
+        // 한도가 걷힌 뒤 로그인 없음만 남은 판에서, 알린 에이전트도 하네스를 Codex 로 바꾸면 로그인 줄로 돈다.
+        run(
+            &x.pool,
+            "delete from exec_credential_limit where credential_id = $1::uuid",
+            &[local],
+        )
+        .await;
+        assert!(
+            cl::report_quota(&x.pool, &lease, cl::RanOn::NoLogin, 0)
+                .await
+                .unwrap()
+        );
+        assert_eq!(x.next(a, &x.l1).await, Ok(x.key.clone()), "{n} 알린 Claude");
+        codex(a).await;
+        assert_eq!(x.next(a, &x.l1).await, Ok(local.clone()), "{n} 하네스 바꿈");
+    }
+}
+
+/// 누가 알렸나를 임대에서 읽을 권한이 없는 서버 — 로그인 없음 표지를 적지 않고, 다른 서버가 적은 것이 있어도 걸지 않는다. 키로 넘어가지 않는다.
+#[tokio::test]
+async fn without_the_lease_grants_a_missing_login_never_moves_to_the_key() {
+    let Some(x) = Shared::new().await else { return };
+    let bot = x.bot("sp-bot-nogrant", &[&x.l1]).await;
+    let local = one(
+        &x.pool,
+        "select id::text from exec_credential where kind = 'local' and operator_id is null",
+        &[],
+    )
+    .await;
+    run(
+        &x.pool,
+        "update agent_exec_credential set credential_id = $3::uuid where agent_id = $1::uuid and credential_id = $2::uuid",
+        &[&bot, &x.line, &local],
+    )
+    .await;
+    let cause = x.call(&bot).await;
+    let (lease, _) = x.turn(&bot, &x.l1, &cause).await.unwrap();
+    assert!(
+        !cl::report_quota(&x.pool, &lease, cl::RanOn::NoLogin, 0)
+            .await
+            .unwrap()
+    );
+    run(
+        &x.pool,
+        "insert into exec_credential_limit(credential_id, operator_id, reason, until, noted_at) \
+         values ($1::uuid, $2::uuid, 'auth', now() + interval '15 minutes', now())",
+        &[&local, &x.l1],
+    )
+    .await;
+    assert_eq!(x.next(&bot, &x.l1).await, Ok(local));
+}
+
+/// 두 넘김이 한 부름에서 잇따른다 — 로그인이 없는 기기의 부름이 키로 넘어가고, 그 키의 모델 서버에도 닿지 못하면 다음 단계(풀)로 간다.
+/// 두 표지는 서로 지우지 않고, 알린 기기의 제 줄에만 선다.
+#[tokio::test]
+async fn a_missing_login_then_an_unreachable_key_moves_one_call_through_both() {
+    use serde_json::json;
+    let Some(x) = Shared::new().await else { return };
+    cl::enable_login_missing();
+    let bot = x.bot("sp-bot-both", &[&x.l1, &x.l2]).await;
+    let local = login_first(&x, &bot).await;
+    allow(&x.pool, &bot, &x.line, "2").await;
+    key_first(&x, &bot).await;
+    let cause = x.call(&bot).await;
+    let mut got = Vec::new();
+    for (op, reason) in [(&x.l1, "login"), (&x.l1, "unreachable")] {
+        let Issue::Ok(i) = issue(&x.pool, &bot, op, &cause, None).await.unwrap() else {
+            panic!("임대를 못 받았다: {reason}")
+        };
+        got.push(lease_credential(&x.pool, &i.lease_id).await.unwrap());
+        let body = json!({"leaseId": i.lease_id, "token": i.token, "reason": reason});
+        let (s, v) = post_limit(&x, &bot, op, body).await;
+        assert_eq!(
+            (s, v),
+            (200, json!({"ok": true, "marked": true})),
+            "{reason} {got:?} 로그인 줄 {local} · 키 줄 {}",
+            x.key
+        );
+        end(&x, &i.lease_id).await;
+    }
+    assert_eq!(got, [local.clone(), x.key.clone()]);
+    assert_eq!(
+        one(
+            &x.pool,
+            "select string_agg(concat_ws('|', credential_id, operator_id, reason), ',' order by reason) \
+               from exec_credential_limit where $1 <> ''",
+            &["x"],
+        )
+        .await,
+        format!("{local}|{l1}|auth,{key}|{l1}|unreachable", l1 = x.l1, key = x.key)
+    );
+    // 다른 기기가 그 키에 닿을 수 있으니 이 기기는 비키고, 다른 기기는 제 로그인으로 받는다.
+    assert_eq!(x.next(&bot, &x.l1).await, Err(2));
+    assert_eq!(x.next(&bot, &x.l2).await, Ok(local.clone()));
+    // 다른 기기도 로그인이 없고 닿지 못하면 같은 부름이 세 번째 자격(풀)으로 간다.
+    let other = x.call(&bot).await;
+    let (l, c) = x.turn(&bot, &x.l2, &other).await.unwrap();
+    assert_eq!(c, local);
+    assert!(
+        cl::report_quota(&x.pool, &l, cl::RanOn::NoLogin, 0)
+            .await
+            .unwrap()
+    );
+    end(&x, &l).await;
+    let (l, c) = x.turn(&bot, &x.l2, &other).await.unwrap();
+    assert_eq!(c, x.key);
+    assert!(cl::report_unreachable(&x.pool, &l).await.unwrap());
+    end(&x, &l).await;
+    assert_eq!(x.turn(&bot, &x.l1, &cause).await.unwrap().1, x.line);
+}
+
+/// 자격이 기기 로그인과 키뿐인 한 기기 에이전트 — 둘 다 막히면 남은 단계를 기다리며 매달리지 않고 줄 하나를 받아 까닭을 알릴 수 있다.
+#[tokio::test]
+async fn a_single_device_with_both_marks_still_gets_a_line_to_fail_with() {
+    let Some(x) = Shared::new().await else { return };
+    cl::enable_login_missing();
+    let bot = x.bot("sp-bot-stuck", &[&x.l1]).await;
+    let local = login_first(&x, &bot).await;
+    let cause = x.call(&bot).await;
+    let (l, _) = x.turn(&bot, &x.l1, &cause).await.unwrap();
+    assert!(
+        cl::report_quota(&x.pool, &l, cl::RanOn::NoLogin, 0)
+            .await
+            .unwrap()
+    );
+    end(&x, &l).await;
+    let (l, c) = x.turn(&bot, &x.l1, &cause).await.unwrap();
+    assert_eq!(c, x.key);
+    assert!(cl::report_unreachable(&x.pool, &l).await.unwrap());
+    end(&x, &l).await;
+    let (_, c) = x.turn(&bot, &x.l1, &cause).await.unwrap();
+    assert!(c == local || c == x.key, "{c}");
+}
+
+/// 풀 줄을 기기 로그인 줄로 바꾼다 — 1단계 로그인, 2단계 키. 로그인 줄의 id 를 돌려준다.
+async fn login_first(x: &Shared, bot: &str) -> String {
+    let local = one(
+        &x.pool,
+        "select id::text from exec_credential where kind = 'local' and operator_id is null",
+        &[],
+    )
+    .await;
+    run(
+        &x.pool,
+        "update agent_exec_credential set credential_id = $3::uuid where agent_id = $1::uuid and credential_id = $2::uuid",
+        &[bot, &x.line, &local],
+    )
+    .await;
+    local
+}
+
+async fn end(x: &Shared, lease: &str) {
+    run(
+        &x.pool,
+        "update secret_turn_lease set ended_at = now() where id = $1::uuid",
+        &[lease],
     )
     .await;
 }

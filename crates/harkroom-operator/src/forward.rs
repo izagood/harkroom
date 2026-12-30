@@ -51,6 +51,7 @@ pub const LOCAL_ONLY: &[(&str, &str)] = &[
     ("POST", "/agent/cleanup-report"),
     ("POST", "/agent/turn-slots"),
     ("POST", crate::provider_lane_mount::MODEL_UNREACHABLE_PATH),
+    ("POST", crate::provider_lane_mount::LOGIN_MISSING_PATH),
     ("POST", "/agent/turn-slots/release"),
     ("POST", "/agent/provider-lane/mount"),
     ("POST", "/agent/turn-mcp"),

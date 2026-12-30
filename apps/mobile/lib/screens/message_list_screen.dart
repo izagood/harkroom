@@ -7,6 +7,7 @@ import '../api/agent_meta.dart';
 import '../api/ask.dart';
 import '../api/models.dart';
 import '../api/owner_ask.dart';
+import '../api/setting_ask.dart';
 import '../i18n/i18n.dart';
 import '../mention/sticky.dart';
 import '../state/app_scope.dart';
@@ -21,6 +22,7 @@ import 'agent_rows.dart';
 import 'ask_bundle_card.dart';
 import 'ask_card.dart';
 import 'owner_ask_card.dart';
+import 'setting_ask_card.dart';
 import 'composer_attachments.dart';
 import 'feed_pin.dart';
 import 'mention_button.dart';
@@ -382,8 +384,11 @@ Widget buildFeedItem(
     final failure = ask == null && bundle == null && report == null ? FailureMeta.read(m.meta) : null;
     // R5 카드 통합 B: 서버 카드 그림이 그 층 검사를 지나면 B 틀, 아니면 아래 옛 카드(B6).
     final ownerAsk = OwnerAsk.read(m.meta);
+    final settingAsk = SettingAsk.read(m.meta);
     final Widget? card = ownerAsk != null
         ? OwnerAskCard(message: m, ask: ownerAsk)
+        : settingAsk != null
+        ? SettingAskCard(message: m, ask: settingAsk)
         : serverCardEntry(m) ??
         (ask != null
         ? AskCard(message: m, ask: ask)

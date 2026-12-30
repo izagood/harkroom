@@ -1,15 +1,13 @@
 //! 설정을 바꿔도 되는 에이전트의 지정·판정·기록(324)을 실제 Postgres 로 본다. 사람 글은 `POST /channels/{id}/messages`, 넘기기·예약은 MCP
 //! 도구, 자동화는 sweep 으로 낸다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
 use axum::http::Method;
-use harkroom_server::auth::AuthPools;
 use harkroom_server::core::setting_change::{Change, Field, How, Kind, RecordError, Veil, record};
 use harkroom_server::core::setting_delegate::PRIVILEGES;
 use harkroom_server::core::setting_judge::{Action, CardWhy, DenyWhy, Turn, Verdict, judge};
-use harkroom_server::core::{agent_create, auth_work_shadow, grant_keep};
+use harkroom_server::core::{auth_work_shadow, grant_keep};
 use serde_json::{Value, json};
-use setting_world::{World, applied, build, card, uuid};
+use setting_world::{World, agent_edits, applied, build, card, hand_over, uuid};
 use sqlx::PgPool;
-use std::sync::Arc;
 
 mod common;
 mod setting_world;
@@ -266,37 +264,6 @@ async fn never_goes_past_what_the_grantor_can_do_now() {
     );
     x.run(owner, &[&x.bot.id, &x.a.0.id]).await;
     assert_eq!(x.plain(&m).await, Verdict::Deny(DenyWhy::NotDelegate));
-}
-
-/// 에이전트를 고치는 줄(`PATCH /accounts/agents/{id}`)만 띄운 서버. 소유자를 바꾸는 길은 이것 하나다.
-async fn agent_edits(x: &World) -> String {
-    let st = agent_create::AgentCreateState {
-        pool: x.pool.clone(),
-        write: Some(x.pool.clone()),
-        patch_write: Some(x.pool.clone()),
-        patch_rename: false,
-        patch_disable: false,
-        patch_codex_sandbox: false,
-        trust: Arc::default(),
-    };
-    let auth = AuthPools {
-        read: x.pool.clone(),
-        write: Some(x.pool.clone()),
-    };
-    let cors = Arc::new(harkroom_server::cors::Cors::from_env_value(None));
-    let app = agent_create::routes(st, auth, cors).router;
-    format!("http://{}", common::serve(app).await)
-}
-
-async fn hand_over(x: &World, base: &str, token: &str, to: &str) -> u16 {
-    let headers = [
-        ("authorization", token),
-        ("content-type", "application/json"),
-    ];
-    let path = format!("/accounts/agents/{}", x.bot.id);
-    let body = json!({ "ownerAccountId": to }).to_string();
-    let (s, _, _) = common::send(base, Method::PATCH, &path, &headers, &body).await;
-    s.as_u16()
 }
 
 /// 소유자를 바꿀 수 있게 둘을 관리자로 올리고, `a` 가 지정한 글을 돌려준다.

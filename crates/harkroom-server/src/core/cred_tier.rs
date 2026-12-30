@@ -441,6 +441,9 @@ pub fn event(
 /// **이 턴의 기기(`$3`) 표지만** 걸린다(H12-A) — 그 줄은 기기마다 다른 로그인이라 한 기기의 한도로 다른 기기·에이전트의
 /// 로컬을 막지 않는다. `anywhere` 도 같은 기기로 본다: 이 기기에서 로컬이 한도면 그 단계의 다른 줄로, 단계에 남은 줄이
 /// 없으면 다음 단계로 넘긴다(전에 표지가 줄 전체에 걸리던 때와 같은 넘김).
+///
+/// 로그인 없음 표지(`auth`)는 (줄, 기기)만으로 걸지 않는다 — 로컬 줄은 다른 에이전트·하네스도 같이 쓰고 그 로그인은 멀쩡할 수 있다.
+/// 여기서는 빼고 읽고, 알린 에이전트와 하네스에만 거는 조건은 [`with_login_missing`] 이 넣는다.
 macro_rules! tier_body {
     ($join:literal) => {
         concat!("select c.id::text, c.kind, a.harness, \
@@ -480,7 +483,7 @@ macro_rules! tier_body {
                      and not exists (select 1 from exec_credential_limit lm \
                        where lm.credential_id = c.id and lm.until > now() and lm.reason not in ('key_cap', 'unreachable')) \
                    when c.kind = 'local' and c.operator_id is null then a.h_agent and not exists (select 1 from exec_credential_limit lm \
-                       where lm.credential_id = c.id and lm.until > now() \
+                       where lm.credential_id = c.id and lm.until > now() and lm.reason <> 'auth' \
                          and (lm.operator_id is null or lm.operator_id = $3::uuid)) \
                    when c.kind = 'local' then exists (select 1 from live o \
                        where o.id = c.operator_id and o.owner_account_id = c.owner_account_id) \
@@ -488,7 +491,7 @@ macro_rules! tier_body {
                      and coalesce((select p.usable from credential_presence p \
                        where p.credential_id = c.id and p.operator_id = c.operator_id), 1) > 0 \
                      and not exists (select 1 from exec_credential_limit lm \
-                       where lm.credential_id = c.id and lm.until > now() \
+                       where lm.credential_id = c.id and lm.until > now() and lm.reason <> 'auth' \
                          and (lm.operator_id is null or lm.operator_id = c.operator_id)) \
                    else exists (select 1 from credential_presence p join live o on o.id = p.operator_id \
                      where p.credential_id = c.id and o.owner_account_id = c.owner_account_id \
@@ -499,7 +502,7 @@ macro_rules! tier_body {
                            and (lm.operator_id is null or lm.operator_id = p.operator_id))) \
               end as anywhere, \
               (select lm.reason from exec_credential_limit lm \
-                where lm.credential_id = c.id and lm.until > now() and lm.reason <> 'key_cap' \
+                where lm.credential_id = c.id and lm.until > now() and lm.reason <> 'key_cap' and lm.reason <> 'auth' \
                   and (lm.operator_id is null or lm.operator_id = $3::uuid \
                        or ((c.kind = 'key') and lm.reason <> 'unreachable')) \
                 order by lm.until desc limit 1) as limited, \
@@ -584,6 +587,40 @@ pub const TIER_SQL_MULTI: &str = concat!(
     )
 );
 
+/// [`tier_body!`] 가 로그인 없음 표지를 빼는 조각.
+const NO_AUTH_MARK: &str = "lm.reason <> 'auth'";
+
+/// 로그인 없음 표지를 **알린 에이전트와 그 하네스**에만 거는 판 — 그 에이전트가 같은 줄·기기의 임대에서
+/// [`super::cred_limit::LOGIN_MISSING_MINUTES`] 안에 알렸을 때만 걸린다. 알리는 하네스는 Claude Code 뿐이라, 하네스가 안 적힌 임대는
+/// 그것으로 읽는다. [`super::cred_limit::login_missing_on`] 일 때만 쓴다(임대의 칸을 더 읽는다).
+///
+/// 임대의 때(`limit_noted_at`)는 사용 한도 알림도 적는다. 그래서 15분 안에 한도를 알렸고 그 한도가 이미 풀린 에이전트는, 이웃의 로그인
+/// 없음 표지가 그 사이 서면 남은 몇 분을 같이 비켜 간다.
+fn with_login_missing(sql: &str) -> String {
+    sql.replace(
+        NO_AUTH_MARK,
+        &format!(
+            "({NO_AUTH_MARK} or exists (select 1 from secret_turn_lease n \
+                where n.agent_id = $1::uuid and n.credential_id = lm.credential_id and n.operator_id = lm.operator_id \
+                  and coalesce(n.harness, 'claude-code') = a.harness \
+                  and n.limit_noted_at > now() - interval '{} minutes'))",
+            super::cred_limit::LOGIN_MISSING_MINUTES
+        ),
+    )
+}
+
+/// 고르기 문장(단일 판·집합 판) — 로그인 없음 표지를 쓰는 서버면 그것을 거는 판이다.
+fn tier_sql(multi: bool) -> &'static str {
+    static SINGLE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static MULTI: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    match (super::cred_limit::login_missing_on(), multi) {
+        (false, false) => TIER_SQL,
+        (false, true) => TIER_SQL_MULTI,
+        (true, false) => SINGLE.get_or_init(|| with_login_missing(TIER_SQL)),
+        (true, true) => MULTI.get_or_init(|| with_login_missing(TIER_SQL_MULTI)),
+    }
+}
+
 /// 재료를 읽는다. 목록이 비면 `None`(지금 고르기로 답한다). P2 부터 사람·에이전트 고정도 `None` 이 아니다 — 선호로 읽는다.
 pub async fn load(
     conn: &mut sqlx::PgConnection,
@@ -661,9 +698,8 @@ async fn load_rows(
 ) -> sqlx::Result<Option<Vec<TierRow>>> {
     use sqlx::Row as _;
     let sql = match (multi, multi_device) {
-        (false, _) => TIER_SQL,
-        (true, false) => TIER_SQL_MULTI,
-        (true, true) => super::work_claim::multi_sql(TIER_SQL_MULTI),
+        (true, true) => super::work_claim::multi_sql(tier_sql(true)),
+        (multi, _) => tier_sql(multi),
     };
     let rows = sqlx::query(sql)
         .bind(agent_id)
@@ -1869,7 +1905,7 @@ mod tests {
         // H12-A — 기기 없는 로컬 줄의 표지는 이 턴의 기기(`$3`) 것만 본다: `limited`·`anywhere` 둘 다.
         assert!(TIER_SQL.contains(
             "when c.kind = 'local' and c.operator_id is null then a.h_agent and not exists (select 1 from exec_credential_limit lm \
-                       where lm.credential_id = c.id and lm.until > now() \
+                       where lm.credential_id = c.id and lm.until > now() and lm.reason <> 'auth' \
                          and (lm.operator_id is null or lm.operator_id = $3::uuid))"
         ));
         assert!(TIER_SQL.contains(
@@ -1881,6 +1917,23 @@ mod tests {
             "or ((c.kind = 'key') and lm.reason <> 'unreachable')) \
                 order by lm.until desc limit 1) as limited"
         ));
+    }
+
+    #[test]
+    fn a_login_missing_mark_counts_only_for_the_agent_and_harness_that_reported_it() {
+        for sql in [TIER_SQL, TIER_SQL_MULTI] {
+            // 켜지 않은 서버는 표지를 보지 않고, 더 읽는 칸도 없다.
+            assert_eq!(sql.matches(NO_AUTH_MARK).count(), 3);
+            assert!(!sql.contains("limit_noted_at"));
+            let on = with_login_missing(sql);
+            assert_eq!(on.matches("n.agent_id = $1::uuid").count(), 3);
+            assert_eq!(
+                on.matches("coalesce(n.harness, 'claude-code') = a.harness")
+                    .count(),
+                3
+            );
+            assert!(on.contains("n.limit_noted_at > now() - interval '15 minutes'"));
+        }
     }
 
     #[test]

@@ -147,9 +147,11 @@ pub struct PtyTurnArgs<'x> {
 pub fn spawn_pty_turn<S: PtyTurnSink>(
     base: &TurnCommandOptions<'_>,
     a: PtyTurnArgs<'_>,
-    opts: PtyTurnOptions,
+    mut opts: PtyTurnOptions,
     sink: &mut S,
 ) -> PtyOut {
+    opts.login_probe =
+        base.harness == crate::adapter::AgentHarness::ClaudeCode && a.lane_env.is_empty();
     let plan = pty_turn_plan(
         base,
         a.lane_env,
