@@ -7,7 +7,7 @@
 //! - 사용 중지된 에이전트(`account.disabled_at`)도 밀지 않고, 묶음마다 `unassign{drain:false}` 를 함께 보낸다 — 끌 때 붙어 있지
 //!   않던 기기에 러너가 남아 있으면 여기서 거둔다. 지운 에이전트도 같다(기기가 hello 에 알린 것으로 가린다).
 //! - 묶음 끝의 `assign.synced{agentIds}` 에는 실제로 보냈고 아직 이 기기에서 도는 것만 싣는다. 오퍼레이터는 이 목록에 없는 **채택한** 러너만 회수한다.
-//!   조회가 실패하면 `assign.synced` 를 보내지 않는다 — 오퍼레이터는 회수하지 않는다(안 죽이는 쪽, TS 와 같음).
+//!   조회가 실패하면 몇 번 다시 해 보고, 끝내 안 되면 `assign.synced` 를 보내지 않는다 — 오퍼레이터는 회수하지 않는다(안 죽이는 쪽).
 //! - hello 를 놓친 경우: 프레임 구독(broadcast)이 밀려 `Lagged` 가 나면 어느 hello 가 빠졌는지 알 수 없다. 그래서 그때는 **지금
 //!   붙어 있는 오퍼레이터 전부**에 다시 민다. 재전송은 같은 목록을 다시 보내는 것이라 겹쳐도 해가 없다(assign 은 같은 정의로
 //!   덮어쓰고, synced 는 매번 전체 목록이다).
@@ -135,44 +135,74 @@ async fn send_definitions(core: &OperatorCore, operator_id: &str) -> sqlx::Resul
     .await
 }
 
-/// 한 오퍼레이터의 배정 전부 → `assign` 여러 개 → `assign.synced`.
-async fn resync(core: Arc<OperatorCore>, operator_id: String) {
-    let sent = super::agent_disable::with_retry(|| send_definitions(&core, &operator_id)).await;
-    let Ok(mut sent) = sent else {
-        // 다음 hello 가 다시 한다. synced 를 보내지 않으므로 오퍼레이터는 회수하지 않는다(안 죽이는 쪽).
-        eprintln!("core: operator assignment resync failed");
-        return;
-    };
+/// 다시 밀기의 한 단계가 실패했다 — 어느 기기의 어느 단계가 왜 실패했는지 남긴다.
+fn log_resync(step: &str, operator_id: &str, e: &sqlx::Error) {
+    let code = e.as_database_error().and_then(|d| d.code());
+    eprintln!(
+        "core: operator {step} resync failed: operator={operator_id} cause={}{}",
+        crate::db_trace::kind(e),
+        code.map(|c| format!(":{c}")).unwrap_or_default()
+    );
+}
+
+/// 정의를 보낸 **뒤** 묶음을 닫는다 — 꺼졌거나 이 기기에서 빠진 것을 거두고 `assign.synced` 를 보낸다.
+/// 다시 불러도 된다: 읽기를 처음부터 다시 하고, `assign.synced` 는 다 읽은 뒤에만 나간다.
+///
+/// `conn` 은 정의를 보낸 연결이다. 다시 해 보는 사이 기기가 다시 붙었으면 그만둔다 — 새 연결의 묶음은 그 hello 가 보내고,
+/// 옛 목록이 새 연결에 가면 그 사이 더해진 에이전트의 러너가 회수된다.
+async fn close_bundle(
+    core: &OperatorCore,
+    operator_id: &str,
+    conn: u64,
+    sent: &[String],
+) -> sqlx::Result<()> {
+    if core.hub.conn_of(operator_id) != Some(conn) {
+        return Ok(());
+    }
     // 정의를 보낸 **뒤에** 읽는다: 그 사이 꺼진 에이전트도 여기서 걸리고, 이보다 늦게 꺼지면 끄는 쪽의 신호가 뒤에 간다.
     // 보낸 것과 기기가 돌린다고 알린 것도 본다 — 지운 에이전트는 배정·허용 줄이 없어 그 둘로만 보인다.
-    let mut seen = core.hub.announced_agents(&operator_id);
+    let mut seen = core.hub.announced_agents(operator_id);
     seen.extend(sent.iter().cloned());
     let off = async {
-        let mut ids = disabled_here(&core.pool, &operator_id).await?;
+        let mut ids = disabled_here(&core.pool, operator_id).await?;
         ids.extend(super::agent_disable::off_among(&core.pool, &seen).await?);
         ids.sort();
         ids.dedup();
         Ok::<_, sqlx::Error>(ids)
+    }
+    .await
+    .inspect_err(|e| log_resync("disabled-agent", operator_id, e))?;
+    for id in &off {
+        core.hub
+            .send_on(operator_id, conn, &super::agent_disable::unassign_frame(id));
+    }
+    let left = sent.iter().filter(|s| !off.contains(s)).cloned().collect();
+    // 그 사이 이 기기에서 빠진 것도 거두고 묶음을 닫는다.
+    super::agent_disable::finish_resync(&core.pool, &core.hub, operator_id, conn, left)
+        .await
+        .inspect_err(|e| log_resync("removed-agent", operator_id, e))
+}
+
+/// 한 오퍼레이터의 배정 전부 → `assign` 여러 개 → `assign.synced`.
+async fn resync(core: Arc<OperatorCore>, operator_id: String) {
+    use super::agent_disable::with_retry;
+    // 그 사이 끊겼으면 보낼 곳이 없다 — 다음 hello 가 다시 한다.
+    let Some(conn) = core.hub.conn_of(&operator_id) else {
+        return;
     };
-    match off.await {
-        Ok(ids) => {
-            for id in ids {
-                core.hub
-                    .send(&operator_id, &super::agent_disable::unassign_frame(&id));
-                sent.retain(|s| *s != id);
-            }
-        }
-        Err(_) => {
-            eprintln!("core: operator disabled-agent resync failed");
+    let sent = match with_retry(|| send_definitions(&core, &operator_id)).await {
+        Ok(sent) => sent,
+        Err(e) => {
+            // 다음 hello 가 다시 한다. synced 를 보내지 않으므로 오퍼레이터는 회수하지 않는다(안 죽이는 쪽).
+            log_resync("assignment", &operator_id, &e);
             return;
         }
-    }
-    // 그 사이 이 기기에서 빠진 것도 거두고 묶음을 닫는다.
-    if super::agent_disable::finish_resync(&core.pool, &core.hub, &operator_id, sent)
+    };
+    if with_retry(|| close_bundle(&core, &operator_id, conn, &sent))
         .await
         .is_err()
     {
-        eprintln!("core: operator removed-agent resync failed");
+        eprintln!("core: operator resync gave up without assign.synced: operator={operator_id}");
         return;
     }
     // MO2a 그림자: 허용 표로 골랐다면 무엇을 더 보내고 덜 보냈을지 잰다(보낸 것은 그대로).
