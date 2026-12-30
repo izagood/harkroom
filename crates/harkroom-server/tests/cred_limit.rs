@@ -933,3 +933,66 @@ async fn a_pool_only_agent_keeps_its_limited_pool_on_a_device_sharing_it() {
     let cause = x.call(&bot).await;
     assert_eq!(startup(&st, &bot, &x.l1, &cause).await, "combo_unusable");
 }
+
+/// 로그인이 없는 기기 — 1단계가 기기 로그인, 2단계가 키다. 알림이 그 기기의 로그인 줄만 짧게 빼 두고, 같은 부름을 다시 띄우면 키로
+/// 돈다. 시간이 지나면 로그인으로 돌아온다. 알림이 없으면(로그인이 있는 기기) 늘 로그인이다.
+#[tokio::test]
+async fn a_device_without_a_login_moves_on_to_the_key_for_a_short_while() {
+    let Some(x) = Shared::new().await else { return };
+    let bot = x.bot("sp-bot-nologin", &[&x.l1]).await;
+    let local = one(
+        &x.pool,
+        "select id::text from exec_credential where kind = 'local' and operator_id is null",
+        &[],
+    )
+    .await;
+    run(
+        &x.pool,
+        "update agent_exec_credential set credential_id = $3::uuid where agent_id = $1::uuid and credential_id = $2::uuid",
+        &[&bot, &x.line, &local],
+    )
+    .await;
+    assert_eq!(x.next(&bot, &x.l1).await, Ok(local.clone()));
+    let cause = x.call(&bot).await;
+    let (lease, got) = x.turn(&bot, &x.l1, &cause).await.unwrap();
+    assert_eq!(got, local);
+    assert!(
+        cl::report_quota(&x.pool, &lease, cl::RanOn::NoLogin, 0)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        one(
+            &x.pool,
+            "select string_agg(reason || ' ' || (operator_id = $2::uuid)::text || ' ' || \
+                    (until between now() + interval '14 minutes' and now() + interval '15 minutes')::text, ',') \
+               from exec_credential_limit where credential_id = $1::uuid",
+            &[&local, &x.l1],
+        )
+        .await,
+        "auth true true"
+    );
+    // 같은 부름을 다시 띄운다 — 사람이 다시 부르지 않아도 새 임대가 키를 고른다.
+    run(
+        &x.pool,
+        "update secret_turn_lease set ended_at = now() where id = $1::uuid",
+        &[&lease],
+    )
+    .await;
+    let (again, got) = x.turn(&bot, &x.l1, &cause).await.unwrap();
+    assert_eq!(got, x.key);
+    // 키로 돈 턴의 알림은 아무 줄도 빼지 않는다.
+    assert!(
+        !cl::report_quota(&x.pool, &again, cl::RanOn::NoLogin, 0)
+            .await
+            .unwrap()
+    );
+    run(
+        &x.pool,
+        "update exec_credential_limit set noted_at = now() - interval '1 hour', until = now() - interval '1 second' \
+          where credential_id = $1::uuid",
+        &[&local],
+    )
+    .await;
+    assert_eq!(x.next(&bot, &x.l1).await, Ok(local));
+}

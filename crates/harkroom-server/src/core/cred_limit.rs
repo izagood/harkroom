@@ -123,6 +123,20 @@ pub fn mark_local_quota_sql() -> String {
     )
 }
 
+/// 로그인이 없는 기기의 로그인 줄을 빼 두는 시간(분). 짧게 둔다 — 그동안 턴은 다음 줄(요금이 드는 키일 수 있다)로 가고, 사람이
+/// 로그인하면 곧 돌아와야 한다.
+pub const LOGIN_MISSING_MINUTES: i64 = 15;
+
+/// 로그인 없음 표지 — `$1` 임대 하나만 받는다. 줄은 [`mark_local_quota_sql`] 과 같이 임대에서 읽고(로컬 줄만), 표지는 임대의 기기에만
+/// 선다. 까닭은 `auth`(마이그레이션 238 이 받는 값)이고 풀리는 때는 서버가 정한다.
+pub fn mark_login_missing_sql() -> String {
+    format!(
+        "insert into exec_credential_limit as t (credential_id, operator_id, reason, until, noted_at) \
+         select c.id, l.operator_id, 'auth', now() + interval '{LOGIN_MISSING_MINUTES} minutes', now() \
+           {LEASE_LOCAL_ROW} {MARK_QUOTA_UPSERT}"
+    )
+}
+
 /// 알림이 가리키는 줄 갈래 — 러너가 그 턴에 무엇으로 돌았나.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RanOn<'a> {
@@ -130,6 +144,8 @@ pub enum RanOn<'a> {
     Pool(&'a str),
     /// 서버 풀 없이 기기 로그인으로(H12-A) — 임대 줄이 로컬일 때만 적는다.
     Local,
+    /// 기기 로그인으로 띄웠는데 로그인이 없었다 — 임대 줄이 로컬일 때만 적는다. `until_ms` 는 보지 않는다.
+    NoLogin,
 }
 
 static LIMIT_REPORT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
@@ -164,6 +180,12 @@ pub async fn report_quota(
     }
     let mut tx = pool.begin().await?;
     let done = match ran_on {
+        RanOn::NoLogin => {
+            sqlx::query(sqlx::AssertSqlSafe(mark_login_missing_sql()))
+                .bind(lease_id)
+                .execute(&mut *tx)
+                .await?
+        }
         RanOn::Pool(name) => {
             sqlx::query(sqlx::AssertSqlSafe(mark_quota_sql()))
                 .bind(lease_id)
@@ -249,6 +271,18 @@ mod tests {
                 .chain(LIMIT_MARK_PRIVILEGES)
                 .all(|(_, p)| ["SELECT", "INSERT", "UPDATE"].contains(p))
         );
+    }
+
+    #[test]
+    fn login_missing_mark_takes_only_the_lease_and_is_short() {
+        let sql = mark_login_missing_sql();
+        assert!(sql.contains("l.id = $1::uuid and c.kind = 'local' and l.operator_id is not null"));
+        assert!(
+            sql.contains(
+                "select c.id, l.operator_id, 'auth', now() + interval '15 minutes', now()"
+            )
+        );
+        assert!(!sql.contains("$2"));
     }
 
     #[test]

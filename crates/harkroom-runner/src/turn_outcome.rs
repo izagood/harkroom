@@ -136,6 +136,7 @@ pub fn attempt_outcome(
             not_delivered: Some(match p.kind {
                 NotDeliveredKind::Waiting => NotDelivered::Waiting,
                 NotDeliveredKind::Timeout => NotDelivered::Timeout,
+                NotDeliveredKind::LoginMissing => NotDelivered::LoginMissing,
             }),
             ..AttemptError::default()
         }),
