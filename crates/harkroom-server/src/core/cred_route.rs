@@ -288,8 +288,13 @@ pub fn route_line(
             let (to_name, to_kind) = label(to)?;
             let model = model.as_deref().map(plain_label);
             let why = match (&model, reason) {
-                (Some(m), _) => format!("{m} 모델을 쓸 수 없음"),
-                (None, Limit::Quota) => "사용 한도 소진·로그인 끊김".to_owned(),
+                // 그 단계에 다른 까닭으로 못 쓰는 줄이 섞여 있어도 맞는 말이어야 한다 — 「모두」라고 하지 않는다.
+                (Some(m), _) => {
+                    format!("{from_tier}단계에 지금 {m} 모델로 돌 수 있는 연결이 없음")
+                }
+                (None, Limit::Quota) => {
+                    format!("{from_tier}단계 모두 사용 한도 소진·로그인 끊김")
+                }
             };
             let tag = model.as_ref().map_or(reason.tag(), |_| Miss::Model.tag());
             let mut detail = json!({ "fromTier": from_tier, "toTier": to_tier, "reason": tag,
@@ -299,7 +304,7 @@ pub fn route_line(
             }
             (
                 format!(
-                    "⤵ {who}: {from_tier}단계 대신 {to_tier}단계 · 「{to_name}」(으)로 돎 — 까닭: {from_tier}단계 모두 {why}"
+                    "⤵ {who}: {from_tier}단계 대신 {to_tier}단계 · 「{to_name}」(으)로 돎 — 까닭: {why}"
                 ),
                 detail,
                 "system.credRoute.tierDown",
@@ -592,7 +597,7 @@ mod tests {
         let (body, meta) = route_line("agent-1", "bot", &m, &name).unwrap();
         assert_eq!(
             body,
-            "⤵ bot: 1단계 대신 2단계 · 「api key」(으)로 돎 — 까닭: 1단계 모두 glm-4.6 모델을 쓸 수 없음"
+            "⤵ bot: 1단계 대신 2단계 · 「api key」(으)로 돎 — 까닭: 1단계에 지금 glm-4.6 모델로 돌 수 있는 연결이 없음"
         );
         assert_eq!(meta["credRoute"]["reason"], "model");
         assert_eq!(meta["credRoute"]["model"], "glm-4.6");

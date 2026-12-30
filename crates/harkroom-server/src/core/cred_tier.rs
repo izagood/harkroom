@@ -189,6 +189,11 @@ fn fits(r: &TierRow, operator_id: &str, lease_channel: Option<&str>) -> Option<C
     if r.misfit.is_some() {
         return None;
     }
+    judged(r, operator_id, lease_channel)
+}
+
+/// [`fits`] 에서 모델과의 짝만 뺀 판정.
+fn judged(r: &TierRow, operator_id: &str, lease_channel: Option<&str>) -> Option<Chosen> {
     let mut row = r.row.clone();
     match row.kind.as_deref() {
         Some("pool") => {
@@ -209,10 +214,38 @@ fn fits(r: &TierRow, operator_id: &str, lease_channel: Option<&str>) -> Option<C
 /// 줄은 B 의 턴에서도 1단계를 살아 있게 한다(B 는 그 줄을 못 쓰니 기다린다, 2단계로 넘기지 않는다). 그 기기가 살아
 /// 있는지·로그인이 살아 있는지는 SQL 의 `anywhere` 가 본다. 풀·키는 기기를 가리지 않으니 [`fits`] 와 같다.
 fn fits_anywhere(r: &TierRow, operator_id: &str, lease_channel: Option<&str>) -> Option<Chosen> {
+    fits(r, device_of(r, operator_id), lease_channel)
+}
+
+/// 기기와 무관한 판정이 볼 기기 — 기기 로그인 줄은 그 줄 자신의 기기다.
+fn device_of<'a>(r: &'a TierRow, operator_id: &'a str) -> &'a str {
     match (r.row.kind.as_deref(), r.row.operator_id.as_deref()) {
-        (Some("local"), Some(own)) => fits(r, own, lease_channel),
-        _ => fits(r, operator_id, lease_channel),
+        (Some("local"), Some(own)) => own,
+        _ => operator_id,
     }
+}
+
+/// `T*`(순수) — 어디서든 쓸 수 있는 줄이 있는 가장 앞 단계.
+///
+/// 에이전트 주인이 아닌 사람이 고른 스레드 모델 때문에만 못 쓰는 줄([`super::model_pair::Misfit::holds_tier`])도 그 단계를 살아 있게
+/// 한다: 1단계 밖 연결은 주인만 고를 수 있으므로(X3b) 모델 고르기로도 뒤 단계에 갈 수 없어야 한다. 그 단계에 모델과 맞는 줄이
+/// 하나도 없으면 `Err` 다 — 풀릴 것이 없으니 기다리지 않고 거절한다([`settle_exhausted`]).
+fn t_star_of(
+    rows: &[TierRow],
+    operator_id: &str,
+    lease_channel: Option<&str>,
+) -> Option<Result<i16, i16>> {
+    let usable = |r: &&TierRow| {
+        r.anywhere
+            && r.misfit.as_ref().is_none_or(|m| m.holds_tier)
+            && judged(r, device_of(r, operator_id), lease_channel).is_some()
+    };
+    let t = rows.iter().filter(usable).map(|r| r.tier).min()?;
+    let fitting = rows
+        .iter()
+        .filter(usable)
+        .any(|r| r.tier == t && r.misfit.is_none());
+    Some(if fitting { Ok(t) } else { Err(t) })
 }
 
 /// N3 — 「바쁨」 규칙을 걷는 스위치. `on` 이면 「그 풀로 도는 턴 수 ≥ 그 풀의 계정 수」를 바쁨으로 보지 않는다
@@ -277,13 +310,10 @@ pub fn pick_in(
     harness: Option<&str>,
 ) -> (Tier, Option<Result<(), Miss>>) {
     // `T*` 는 기기와 무관하게 정한다(security B1) — 이 기기 판정(`fit`)은 아래 고르기 반복에만 쓴다.
-    let Some(t_star) = rows
-        .iter()
-        .filter(|r| r.anywhere && fits_anywhere(r, operator_id, lease_channel).is_some())
-        .map(|r| r.tier)
-        .min()
-    else {
-        return (Tier::Exhausted, harness.map(|_| Err(Miss::NoHarness)));
+    let t_star = match t_star_of(rows, operator_id, lease_channel) {
+        Some(Ok(t)) => t,
+        Some(Err(_)) => return (Tier::Exhausted, harness.map(|_| Err(Miss::Model))),
+        None => return (Tier::Exhausted, harness.map(|_| Err(Miss::NoHarness))),
     };
     let fit: Vec<Option<Chosen>> = rows
         .iter()
@@ -886,6 +916,8 @@ pub fn limited_line(
 /// - 정한 줄이 다른 기기의 것인데 이 기기에 한도에 닿은 구독이 있으면 그 줄([`limited_line`]).
 /// - 정한 줄이 모델과 안 맞거나, 정한 줄도 못 쓰는데 남은 줄이 모델 때문에 빠졌으면: 모델과 맞는 이 기기의 한도 줄(키 포함)이 있으면
 ///   그 줄로 한도를 기다리고, 없으면 [`Denial::ModelMismatch`] 다 — 돌 수 없는 턴을 띄우지 않는다.
+/// - 주인이 아닌 사람의 스레드 모델이 단계를 붙들었으면([`t_star_of`] 의 `Err`) 정한 줄과 상관없이 그 단계까지의 한도 줄만 보고,
+///   없으면 [`Denial::ModelMismatch`] 다. 뒤 단계 줄은 고르지 않는다.
 /// - 그 밖에는 판정 그대로다.
 pub fn settle_exhausted(
     rows: &[TierRow],
@@ -893,7 +925,12 @@ pub fn settle_exhausted(
     lease_channel: Option<&str>,
     verdict: Result<Chosen, Denial>,
 ) -> (Result<Chosen, Denial>, Option<String>) {
-    if verdict == Err(Denial::WrongOperator)
+    let held = match t_star_of(rows, operator_id, lease_channel) {
+        Some(Err(t)) => Some(t),
+        _ => None,
+    };
+    if held.is_none()
+        && verdict == Err(Denial::WrongOperator)
         && let Some((c, h)) = limited_line(rows, operator_id, lease_channel)
     {
         return (Ok(c), Some(h));
@@ -904,19 +941,19 @@ pub fn settle_exhausted(
             .any(|r| r.misfit.is_some() && r.row.id.as_deref() == c.id()),
         Err(_) => rows.iter().any(|r| r.misfit.is_some() && r.anywhere),
     };
-    if !mismatch {
+    if held.is_none() && !mismatch {
         return (verdict, None);
     }
     rows.iter()
-        .filter(|r| r.here && r.limited_here.is_some())
+        .filter(|r| r.here && r.limited_here.is_some() && held.is_none_or(|t| r.tier <= t))
         .find_map(|r| fits(r, operator_id, lease_channel).map(|c| (c, r.row.harness.clone())))
         .map_or((Err(Denial::ModelMismatch), None), |(c, h)| {
             (Ok(c), Some(h))
         })
 }
 
-/// 실패 글에 적을 안 맞는 짝 — 목록의 첫 줄 id 와 그 모델. 모델과 맞는 줄이 어느 기기에서든 쓸 수 있으면 그 실패는 짝 때문이
-/// 아니므로 `None` 이다. 스위치가 `on` 이 아니면 읽지 않는다.
+/// 실패 글에 적을 안 맞는 짝 — 목록의 첫 줄 id 와 그 모델. 고르기가 갈 단계에 모델과 맞는 줄이 있으면 그 실패는 짝 때문이
+/// 아니므로 `None` 이다. 스레드 모델이 단계를 붙들었으면 그 단계의 안 맞는 줄을 적는다. 스위치가 `on` 이 아니면 읽지 않는다.
 pub async fn mismatch_now(
     pool: &sqlx::PgPool,
     agent_id: &str,
@@ -949,14 +986,16 @@ pub fn mismatch_of(
     rows: &[TierRow],
     channel_id: &str,
 ) -> Option<(String, super::model_pair::Misfit)> {
-    if rows
-        .iter()
-        .any(|r| r.anywhere && fits_anywhere(r, NO_DEVICE, Some(channel_id)).is_some())
-    {
-        return None;
-    }
+    let held = match t_star_of(rows, NO_DEVICE, Some(channel_id)) {
+        Some(Ok(_)) => return None,
+        Some(Err(t)) => Some(t),
+        None => None,
+    };
     rows.iter()
         .filter(|r| r.row.allowed && r.row.harness_ok)
+        .filter(|r| {
+            held.is_none_or(|t| r.tier == t && r.misfit.as_ref().is_some_and(|m| m.holds_tier))
+        })
         .find_map(|r| Some((r.row.id.clone()?, r.misfit.clone()?)))
 }
 
@@ -2216,8 +2255,69 @@ mod tests {
         r.misfit = Some(crate::core::model_pair::Misfit {
             model: "glm-4.6".into(),
             from: crate::core::model_pair::From::Agent,
+            holds_tier: false,
         });
         r
+    }
+
+    /// 에이전트 주인이 아닌 사람이 고른 스레드 모델과 안 맞는 줄.
+    fn held(r: TierRow) -> TierRow {
+        let mut r = unfit(r);
+        let m = r.misfit.as_mut().unwrap();
+        m.from = crate::core::model_pair::From::Thread;
+        m.holds_tier = true;
+        r
+    }
+
+    fn limited(mut r: TierRow) -> TierRow {
+        r.limited_here = Some(Limit::Quota);
+        r.anywhere = false;
+        r
+    }
+
+    #[test]
+    fn a_thread_model_picked_by_someone_else_does_not_leave_the_tier() {
+        const CH: &str = "00000000-0000-4000-8000-0000000000dd";
+        let settle = |rows: &[TierRow], v| settle_exhausted(rows, OP, None, v).0;
+        // 줄은 모두 그 채널의 것이다.
+        let in_ch = |mut r: TierRow| {
+            r.row.channel = Some(CH.into());
+            r
+        };
+        let row = |id: &str, kind: &str, tier| in_ch(row(id, kind, tier));
+        let key_row = |id: &str, tier| in_ch(key_row(id, tier));
+        let refused = Err(Denial::ModelMismatch);
+        // 뒤 단계에 맞는 키가 있어도 가지 않고, 기다리지도 않는다. 정한 줄이 무엇이든 거절이다.
+        let rows = vec![held(row("p", "pool", 1)), key_row("k", 2)];
+        assert_eq!(pick(&rows, OP, None), Tier::Exhausted);
+        assert_eq!(waits_off_device(&rows, &Pref::default(), OP, None), None);
+        let key = fits(&rows[1], OP, None).unwrap();
+        for v in [Ok(key.clone()), Err(Denial::WrongOperator)] {
+            assert_eq!(settle(&rows, v), refused);
+        }
+        let (id, m) = mismatch_of(&rows, CH).unwrap();
+        assert_eq!((id.as_str(), m.model.as_str()), ("p", "glm-4.6"));
+        // 한도에 걸린 뒤 단계 줄도 고르지 않는다. 같은 단계의 한도 줄로는 기다린다.
+        let rows = vec![held(row("p", "pool", 1)), limited(key_row("k", 2))];
+        assert_eq!(settle(&rows, Ok(key.clone())), refused);
+        let rows = vec![held(row("p", "pool", 1)), limited(row("l", "pool", 2))];
+        assert_eq!(settle(&rows, Err(Denial::WrongOperator)), refused);
+        let rows = vec![held(row("p", "pool", 1)), limited(key_row("k", 1))];
+        assert_eq!(settle(&rows, Err(Denial::WrongOperator)), Ok(key));
+        // 같은 단계의 맞는 줄로는 가고, 그 줄이 다른 기기에만 있으면 기다린다.
+        let mut rows = vec![held(row("p", "pool", 1)), key_row("k", 1), key_row("z", 2)];
+        assert_eq!(picked(&pick(&rows, OP, None)).as_deref(), Some("k"));
+        assert_eq!(mismatch_of(&rows, CH), None);
+        rows[1].here = false;
+        assert_eq!(pick(&rows, OP, None), Tier::Wait { t_star: 1 });
+        // 앞 단계가 정말 한도면 전처럼 뒤 단계로 간다. 주인이 고른 모델이면 뒤 단계로 간다.
+        for first in [
+            limited(held(row("p", "pool", 1))),
+            unfit(row("p", "pool", 1)),
+        ] {
+            let t = pick(&[first, key_row("k", 2)], OP, None);
+            assert_eq!(picked(&t).as_deref(), Some("k"));
+        }
     }
 
     #[test]
@@ -2228,6 +2328,20 @@ mod tests {
         assert_eq!(picked(&t).as_deref(), Some("k"));
         let now = crate::core::cred_route::now_of(&rows, &t, &Pref::default(), PrefOut::Unset);
         assert_eq!(now.unwrap().model.as_deref(), Some("glm-4.6"));
+        // 앞 단계에 안 맞는 줄과 다른 까닭으로 못 쓰는 줄이 섞여도 넘어간다. ⤵ 줄은 「모두」라고 하지 않는다(`cred_route`).
+        let mut off = key_row("off", 1);
+        (off.here, off.anywhere) = (false, false);
+        let rows = vec![off, unfit(row("p", "pool", 1)), key_row("k", 2)];
+        let t = pick(&rows, OP, None);
+        assert_eq!(picked(&t).as_deref(), Some("k"));
+        let now = crate::core::cred_route::now_of(&rows, &t, &Pref::default(), PrefOut::Unset);
+        let route = crate::core::cred_route::route_of(&now.unwrap(), None).unwrap();
+        let name = |_: &str| Some(("team key".to_owned(), "key".to_owned()));
+        let (body, _) = crate::core::cred_route::route_line("a", "bot", &route, &name).unwrap();
+        assert!(
+            body.ends_with("까닭: 1단계에 지금 glm-4.6 모델로 돌 수 있는 연결이 없음"),
+            "{body}"
+        );
         let rows = vec![unfit(row("p", "pool", 1)), key_row("k", 1)];
         assert_eq!(picked(&pick(&rows, OP, None)).as_deref(), Some("k"));
         // 사람이 고른 줄이 안 맞아도 다음 줄로 가고 까닭을 돌려준다.

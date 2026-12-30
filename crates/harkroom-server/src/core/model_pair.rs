@@ -32,6 +32,8 @@ pub enum From {
 pub struct Misfit {
     pub model: String,
     pub from: From,
+    /// 에이전트 주인이 아닌 사람이 고른 스레드 모델이다 — 이 안 맞음으로는 다음 단계로 넘어가지 않는다([`super::cred_tier`]).
+    pub holds_tier: bool,
 }
 
 /// Claude Code 가 받는 별칭.
@@ -107,6 +109,8 @@ pub struct Picks {
     pub agent_model: Option<String>,
     /// (하네스, 모델).
     pub thread: Option<(String, String)>,
+    /// 스레드 모델을 에이전트 주인이 골랐나. 모르면 거짓이다.
+    pub thread_by_owner: bool,
 }
 
 /// 그 줄로 돌면 쓸 모델(순수) — 키 → 같은 하네스의 스레드 모델 → 기본 하네스면 에이전트 모델([`super::lease_model::choose`] 의 차례).
@@ -129,10 +133,12 @@ pub fn misfit(row: &Row, picks: &Picks) -> Option<Misfit> {
     (family(model)? != accepts(row)?).then(|| Misfit {
         model: model.to_owned(),
         from,
+        holds_tier: from == From::Thread && !picks.thread_by_owner,
     })
 }
 
-const PICKS_SQL: &str = "select c.harness, c.model, t.harness, t.model from agent_config c \
+const PICKS_SQL: &str = "select c.harness, c.model, t.harness, t.model, \
+       coalesce(t.set_by = c.owner_account_id, false) from agent_config c \
      left join thread_agent_model t on t.agent_id = c.account_id and t.thread_root_id = $2::uuid \
      where c.account_id = $1::uuid";
 
@@ -141,6 +147,7 @@ type PicksRow = (
     Option<String>,
     Option<String>,
     Option<String>,
+    bool,
 );
 
 /// 정한 모델을 안쪽 저장점에서 읽는다. 못 읽으면 `None` — 짝을 모르는 것이라 아무 줄도 막지 않는다.
@@ -159,10 +166,11 @@ pub async fn load(
     match read {
         Ok(r) => {
             sp.commit().await?;
-            Ok(r.map(|(h, m, th, tm)| Picks {
+            Ok(r.map(|(h, m, th, tm, by_owner)| Picks {
                 agent_harness: h.unwrap_or_else(|| "claude-code".to_owned()),
                 agent_model: m,
                 thread: th.zip(tm),
+                thread_by_owner: by_owner,
             }))
         }
         Err(e) => {
@@ -184,7 +192,7 @@ pub fn fail_body(connection: &str, m: &Misfit) -> String {
         From::Agent => "에이전트 설정의 모델을",
     };
     format!(
-        "(시작하지 않았습니다 — 「{}」 연결은 {} 모델을 쓸 수 없고, 대신 쓸 연결도 없습니다. \
+        "(시작하지 않았습니다 — 「{}」 연결은 {} 모델을 쓸 수 없고, 지금 대신 쓸 연결도 없습니다. \
          {fix} 이 연결에 맞는 것으로 바꾸거나, 그 모델을 쓸 수 있는 연결을 더한 뒤 다시 불러 주세요.)",
         super::cred_line::plain_label(connection),
         super::cred_line::plain_label(&m.model),
@@ -228,6 +236,7 @@ mod tests {
             agent_harness: harness.into(),
             agent_model: Some(model.into()),
             thread: None,
+            thread_by_owner: false,
         }
     }
 
@@ -298,12 +307,19 @@ mod tests {
             None,
             "스레드 모델이 에이전트 모델을 이긴다"
         );
+        // 주인이 아닌 사람의 스레드 모델만 단계를 붙든다.
+        p.thread = Some(("claude-code".into(), "glm-4.6".into()));
+        assert!(misfit(&pool, &p).unwrap().holds_tier);
+        p.thread_by_owner = true;
+        assert!(!misfit(&pool, &p).unwrap().holds_tier);
+        p.thread_by_owner = false;
         p.thread = Some(("codex".into(), "gpt-5".into()));
         assert_eq!(
             misfit(&pool, &p).unwrap().from,
             From::Agent,
             "다른 하네스의 스레드 모델은 안 본다"
         );
+        assert!(!misfit(&pool, &p).unwrap().holds_tier);
         // 기본 하네스가 아닌 줄에는 에이전트 모델이 안 실린다.
         assert_eq!(
             misfit(&row("pool", "codex"), &agent("claude-code", "opus")),

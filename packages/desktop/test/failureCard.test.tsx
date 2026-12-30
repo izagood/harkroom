@@ -293,7 +293,7 @@ describe('FailureCard — API 키 연결(designer v3 ④)', () => {
       return text;
     };
     const agent = line({ connection: 'team pool', model: 'glm-4.6', from: 'agent' });
-    expect(agent).toContain('「team pool」 연결은 glm-4.6 모델을 쓸 수 없');
+    expect(agent).toContain('「team pool」 연결은 glm-4.6 모델을 쓸 수 없고 지금 대신 쓸 연결도 없어');
     expect(agent).toContain('에이전트 설정의 모델을 바꾸거나');
     expect(line({ connection: 'team pool', model: 'glm-4.6', from: 'thread' })).toContain('이 스레드에서 고른 모델을 바꾸거나');
     expect(line({ connection: 7, model: 'glm-4.6', from: 'agent' })).toContain('실행 기기가 이 스레드의 연결을 받지 않아');

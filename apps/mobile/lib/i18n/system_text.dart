@@ -293,10 +293,10 @@ String? _routeText(Object? v) {
 
 String? _routeTier(Object? v) => v is int && v >= 0 && v <= 32767 ? '$v' : null;
 
-/// 까닭 한 마디. 모델이 안 맞는 까닭(`model`)은 모델 이름이 있어야 문장이 된다 — 없으면 `null`.
-String? _routeWhy(String kind, Object? tag, Object? rawModel, Strings t) {
+/// 까닭 한 마디([tier] 는 단계 넘어감의 앞 단계). 모델이 안 맞는 까닭(`model`)은 모델 이름이 있어야 문장이 된다 — 없으면 `null`.
+String? _routeWhy(String kind, Object? tag, Object? rawModel, Strings t, [String tier = '']) {
   if (tag is! String) return null;
-  final why = t.credRouteWhy['$kind.$tag'];
+  final why = t.credRouteWhy['$kind.$tag']?.replaceFirst('{fromTier}', tier);
   if (tag != 'model') return why;
   final model = _routeText(rawModel);
   return model == null ? null : why?.replaceFirst('{model}', model);
@@ -328,8 +328,9 @@ Map<String, String>? credRouteArgs(MessageRow m, Strings t) {
     case 'tier_down':
       final fromTier = _routeTier(r['fromTier']);
       final toTier = _routeTier(r['toTier']);
-      final why = _routeWhy('reason', r['reason'], r['model'], t);
-      if (fromTier == null || toTier == null || why == null) return null;
+      if (fromTier == null || toTier == null) return null;
+      final why = _routeWhy('reason', r['reason'], r['model'], t, fromTier);
+      if (why == null) return null;
       return {'fromTier': fromTier, 'toTier': toTier, 'to': toName, 'why': why};
     case 'tier_up':
       final toTier = _routeTier(r['toTier']);

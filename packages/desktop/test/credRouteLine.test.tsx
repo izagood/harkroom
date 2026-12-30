@@ -59,8 +59,8 @@ describe('자격 길 줄 문장', () => {
 
   it('모델이 안 맞아 비켜 간 까닭에 모델 이름을 적는다', () => {
     const d = line('tier_down', { fromTier: 1, toTier: 2, reason: 'model', model: 'glm-4.6', to: { name: 'team key', kind: 'key' } });
-    expect(systemText(d, accounts, ko)).toBe('qa-cc-sub: 1단계 대신 2단계 · 「team key」(으)로 돎 — 까닭: 1단계 모두 glm-4.6 모델을 쓸 수 없음');
-    expect(systemText(d, accounts, en)).toBe('qa-cc-sub: runs on Tier 2 · “team key” instead of Tier 1 — every Tier 1 connection can\'t use the model glm-4.6');
+    expect(systemText(d, accounts, ko)).toBe('qa-cc-sub: 1단계 대신 2단계 · 「team key」(으)로 돎 — 까닭: 1단계에 지금 glm-4.6 모델로 돌 수 있는 연결이 없음');
+    expect(systemText(d, accounts, en)).toBe('qa-cc-sub: runs on Tier 2 · “team key” instead of Tier 1 — no Tier 1 connection can run the model glm-4.6 right now');
     const p = line('pref_miss', { miss: 'model', model: 'glm-4.6', pref: { name: 'pool', harness: null }, to: { name: 'team key', kind: 'key', harness: 'claude-code' } });
     expect(systemText(p, accounts, ko)).toBe('qa-cc-sub: 선호(pool) 대신 「team key」(으)로 돎 — 까닭: 선호한 연결은 glm-4.6 모델을 쓸 수 없음');
   });

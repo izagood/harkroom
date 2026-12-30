@@ -264,12 +264,13 @@ function routeTier(v: unknown): number | null {
   return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 32767 ? v : null;
 }
 
-/** 까닭 한 마디. 모델이 안 맞는 까닭(`model`)은 모델 이름이 있어야 문장이 된다 — 없으면 `null`. */
-function credRouteWhy(kind: 'miss' | 'reason', tag: string, rawModel: unknown, t: Translate): string | null {
+/** 까닭 한 마디(`tier` 는 단계 넘어감의 앞 단계). 모델이 안 맞는 까닭(`model`)은 모델 이름이 있어야 문장이 된다 — 없으면 `null`. */
+function credRouteWhy(kind: 'miss' | 'reason', tag: string, rawModel: unknown, t: Translate, tier?: number): string | null {
   const key = `credRoute.${kind}.${tag}` as MessageKey;
-  if (tag !== 'model') return t(key);
+  const args: Record<string, string | number> = tier === undefined ? {} : { fromTier: tier };
+  if (tag !== 'model') return t(key, args);
   const model = routeText(rawModel);
-  return model && t(key, { model });
+  return model && t(key, { ...args, model });
 }
 
 /**
@@ -304,7 +305,7 @@ export function credRouteArgs(message: Pick<MessageRow, 'kind' | 'meta'>, t: Tra
       const toTier = routeTier(r.toTier);
       if (fromTier === null || toTier === null || typeof r.reason !== 'string'
         || !(CRED_ROUTE_REASON as readonly string[]).includes(r.reason)) return null;
-      const why = credRouteWhy('reason', r.reason, r.model, t);
+      const why = credRouteWhy('reason', r.reason, r.model, t, fromTier);
       return why ? { fromTier, toTier, to: toName, why } : null;
     }
     case 'tier_up': {

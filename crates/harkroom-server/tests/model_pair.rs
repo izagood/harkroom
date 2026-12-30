@@ -297,6 +297,39 @@ async fn a_line_that_cannot_use_the_model_is_skipped_or_refused_with_names() {
     let (body, failure) = fx.fail(&bot, &root).await;
     assert_eq!(body, "러너 글");
     assert!(failure.get("modelMismatch").is_none());
+
+    // ⑥ 주인이 아닌 사람이 고른 스레드 모델로는 다음 단계로 가지 않는다. 같은 모델을 주인이 고르면 간다.
+    let other = one(
+        &fx.pool,
+        "insert into account(handle, display_name, kind, login_id, role, is_admin) \
+         values ('mp-member', 'mp-member', 'human', 'mp-member', 'member', false) returning id::text",
+        &[],
+    )
+    .await;
+    let (bot, root) = fx.agent("mp-held", "opus", &[&fx.sub, &fx.key]).await;
+    run(
+        &fx.pool,
+        "insert into thread_agent_model(thread_root_id, agent_id, harness, model, set_by, set_by_kind) \
+         values ($1::uuid, $2::uuid, 'claude-code', 'glm-4.6', $3::uuid, 'human')",
+        &[&root, &bot, &other],
+    )
+    .await;
+    assert_eq!(
+        fx.asks(&bot, &root).await,
+        (Err("model_mismatch"), "combo_unusable".to_owned())
+    );
+    let (_, failure) = fx.fail(&bot, &root).await;
+    assert_eq!(
+        failure["modelMismatch"],
+        json!({ "connection": "team pool", "model": "glm-4.6", "from": "thread" })
+    );
+    run(
+        &fx.pool,
+        "update thread_agent_model set set_by = $1::uuid where agent_id = $2::uuid",
+        &[&fx.owner, &bot],
+    )
+    .await;
+    assert_eq!(fx.asks(&bot, &root).await, same(&fx.key));
 }
 
 #[tokio::test]

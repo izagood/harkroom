@@ -68,7 +68,8 @@ void main() {
           'model': model,
           'to': {'name': 'team key', 'kind': 'key'},
         });
-    expect(systemText(down('glm-4.6'), accounts, ko), 'qa-cc-sub: 1단계 대신 2단계 · 「team key」(으)로 돎 — 까닭: 1단계 모두 glm-4.6 모델을 쓸 수 없음');
+    expect(systemText(down('glm-4.6'), accounts, ko), 'qa-cc-sub: 1단계 대신 2단계 · 「team key」(으)로 돎 — 까닭: 1단계에 지금 glm-4.6 모델로 돌 수 있는 연결이 없음');
+    expect(systemText(down('glm-4.6'), accounts, en), 'qa-cc-sub: runs on Tier 2 · “team key” instead of Tier 1 — no Tier 1 connection can run the model glm-4.6 right now');
     expect(systemText(down(null), accounts, ko), isNull);
   });
 
