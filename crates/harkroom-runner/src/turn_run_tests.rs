@@ -145,6 +145,7 @@ fn setup(w: &World) -> AttemptSetup<'_> {
             turn_key_values: vec![w.key.clone()],
             lease_dir: Some(w.lease.clone()),
             link: crate::link_secrets::LinkSecrets::default(),
+            lane_values: vec![],
         },
         scrub: RecordScrub {
             key: "k",

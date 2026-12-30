@@ -537,7 +537,47 @@ pub fn unreachable_report(
     report_for: &dyn Fn(&str) -> Result<bool, String>,
     log: &dyn Fn(&str),
 ) -> Option<RunnerLinkResponse> {
-    if !is_post_to(req, MODEL_UNREACHABLE_PATH) {
+    cause_report(
+        (MODEL_UNREACHABLE_PATH, "모델 서버에 닿지 못함"),
+        agent_id,
+        req,
+        from,
+        report_for,
+        log,
+    )
+}
+
+/// 러너가 「이 기기에 하네스 로그인이 없다」를 서버에 알려 달라고 하는 길(relay 만).
+pub const LOGIN_MISSING_PATH: &str = "/agent/login-missing";
+
+/// [`LOGIN_MISSING_PATH`] `{cause}` — 꼴은 [`unreachable_report`] 와 같다. `marked` 면 서버가 이 기기의 로그인 줄을 잠시 빼 두었다.
+pub fn login_missing_report(
+    agent_id: &str,
+    req: &RunnerLinkRequest,
+    from: RunnerLinkKind,
+    report_for: &dyn Fn(&str) -> Result<bool, String>,
+    log: &dyn Fn(&str),
+) -> Option<RunnerLinkResponse> {
+    cause_report(
+        (LOGIN_MISSING_PATH, "로그인 없음"),
+        agent_id,
+        req,
+        from,
+        report_for,
+        log,
+    )
+}
+
+/// `{cause}` 하나를 받아 그 턴 임대로 서버에 한 번 알리는 길의 몸통. `what` 은 로그에 적는 이름이다.
+fn cause_report(
+    (path, what): (&str, &str),
+    agent_id: &str,
+    req: &RunnerLinkRequest,
+    from: RunnerLinkKind,
+    report_for: &dyn Fn(&str) -> Result<bool, String>,
+    log: &dyn Fn(&str),
+) -> Option<RunnerLinkResponse> {
+    if !is_post_to(req, path) {
         return None;
     }
     if from != RunnerLinkKind::Relay {
@@ -557,14 +597,14 @@ pub fn unreachable_report(
     Some(match report_for(&cause) {
         Ok(marked) => {
             log(&format!(
-                "provider-lane: agent={agent_id} 모델 서버에 닿지 못함을 서버에 알렸다 (marked={marked})"
+                "provider-lane: agent={agent_id} {what} — 서버에 알렸다 (marked={marked})"
             ));
             answer(req, 200, json!({"ok": true, "marked": marked}))
         }
         Err(raw) => {
             let code = mount_failure_code(&raw);
             log(&format!(
-                "provider-lane: agent={agent_id} 모델 서버에 닿지 못함을 알리지 못했다 — {code}"
+                "provider-lane: agent={agent_id} {what} — 서버에 알리지 못했다: {code}"
             ));
             refuse(req, if code == "no_lease" { 409 } else { 502 }, &code)
         }

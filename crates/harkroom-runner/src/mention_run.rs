@@ -78,6 +78,10 @@ pub trait RunDeps<E>: SettleDeps {
     ) -> bool {
         false
     }
+    /// 이 기기에 하네스 로그인이 없다고 서버에 알린다. 서버가 이 기기의 로그인 줄을 잠시 빼 두었으면 참이다 — 그때만 다시 띄운다.
+    fn login_missing(&mut self, _mention_id: &str) -> bool {
+        false
+    }
     /// 계정 축 소진 뒤, 통지보다 먼저(정본 `noticeHarnessLogin` → `exitIfUnrecoverable` — 물러날 수 있다).
     fn before_fail(&mut self, err: &E, mention_id: &str);
     /// 정본 `.finally` 의 자리 놓기와 감시 끝.
@@ -342,11 +346,17 @@ where
     let refused = |k| {
         matches!(
             k,
-            AccountFailureKind::Credential | AccountFailureKind::Quota
+            AccountFailureKind::Credential
+                | AccountFailureKind::LoginMissing
+                | AccountFailureKind::Quota
         )
     };
-    if last.is_some_and(|f| f.kind == AccountFailureKind::Credential)
-        && trail.iter().all(|f| refused(f.kind))
+    if last.as_ref().is_some_and(|f| {
+        matches!(
+            f.kind,
+            AccountFailureKind::Credential | AccountFailureKind::LoginMissing
+        )
+    }) && trail.iter().all(|f| refused(f.kind))
         && let TurnEnd::Other { err_text, .. } = end
     {
         end = if trail.iter().any(|f| f.kind == AccountFailureKind::Quota) {
@@ -356,7 +366,16 @@ where
                 marked: false,
             }
         } else {
-            TurnEnd::LoginRefused { err_text }
+            // 모든 계정에 로그인이 없을 때만 알린다 — 풀린 로그인·한도가 섞였으면 지금처럼 끝낸다.
+            let missing = last
+                .iter()
+                .map(|f| f.kind)
+                .chain(trail.iter().map(|f| f.kind))
+                .all(|k| k == AccountFailureKind::LoginMissing);
+            TurnEnd::LoginRefused {
+                err_text,
+                marked: missing && deps.login_missing(mention_id),
+            }
         };
     }
     if let TurnEnd::Quota { marked: m, .. } = &mut end {

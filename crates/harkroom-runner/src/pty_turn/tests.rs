@@ -708,3 +708,94 @@ fn ready_timeout_splits_question_from_quiet() {
         AttentionKind::StartupQuiet
     );
 }
+
+/// `auth status` 에는 `answer` 를, 그 밖에는 화면 `screen` 을 그리고 기다리는 가짜 claude.
+#[cfg(unix)]
+fn fake_claude(tag: &str, answer: &str, screen: &str) -> (PathBuf, PtyPlan) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let d = std::env::temp_dir().join(format!("hk-login-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("screen"), screen).unwrap();
+    std::fs::write(d.join("answer"), answer).unwrap();
+    let bin = d.join("claude");
+    std::fs::write(
+        &bin,
+        "#!/bin/sh\nd=$(dirname \"$0\")\nif [ \"$1 $2 $3\" = 'auth status --json' ]; then echo x >> \"$d/asked\"; cat \"$d/answer\"; exit 1; fi\ncat \"$d/screen\"\nexec sleep 30\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut plan = sh("");
+    plan.command = bin.to_string_lossy().into_owned();
+    plan.args = vec![];
+    (d, plan)
+}
+
+/// 로그인 전 화면에서 하네스가 로그인이 없다고 답하면 사람을 부르지 않고 곧 접는다. 로그인이 있거나 답을 모르거나 묻지 않는 턴이면
+/// 지금처럼 화면 앞에서 기다린다(접지 않는다).
+#[cfg(unix)]
+#[test]
+fn a_login_screen_folds_only_when_the_harness_says_there_is_no_login() {
+    let none = r#"{"loggedIn": false, "authMethod": "none"}"#;
+    let theme =
+        include_str!("../../../fixtures/harness-tui/claude-tui-onboarding-theme-2.1.286.txt");
+    let trust = include_str!("../../../fixtures/harness-tui/claude-tui-trust-modal.txt");
+    for (tag, answer, screen, probe, want, asked) in [
+        (
+            "none",
+            none,
+            theme,
+            true,
+            NotDeliveredKind::LoginMissing,
+            true,
+        ),
+        (
+            "has",
+            r#"{"loggedIn": true, "authMethod": "claude.ai"}"#,
+            theme,
+            true,
+            NotDeliveredKind::Waiting,
+            true,
+        ),
+        (
+            "odd",
+            r#"{"loggedIn": false}"#,
+            theme,
+            true,
+            NotDeliveredKind::Waiting,
+            true,
+        ),
+        (
+            "junk",
+            "unknown command",
+            theme,
+            true,
+            NotDeliveredKind::Waiting,
+            true,
+        ),
+        ("off", none, theme, false, NotDeliveredKind::Waiting, false),
+        ("trust", none, trust, true, NotDeliveredKind::Waiting, false),
+    ] {
+        let (d, plan) = fake_claude(tag, answer, screen);
+        let mut o = opts("x");
+        o.waiting_quiet_ms = 400;
+        let mut sink = Sink::default();
+        let r = run_pty_turn(
+            &plan,
+            PtyTurnOptions {
+                inject: Some(o),
+                login_probe: probe,
+                ..PtyTurnOptions::at(d.clone())
+            },
+            &mut sink,
+        );
+        match r {
+            Err(PtyTurnError::NotDelivered(e)) => assert_eq!(e.kind, want, "{tag}"),
+            other => panic!("{tag}: {other:?}"),
+        }
+        assert!(!sink.injected, "{tag}");
+        let n = std::fs::read_to_string(d.join("asked")).map_or(0, |s| s.lines().count());
+        assert_eq!(n, usize::from(asked), "{tag}: 묻는 것은 한 번뿐이다");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

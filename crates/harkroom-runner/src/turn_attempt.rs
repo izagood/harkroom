@@ -286,6 +286,18 @@ impl TurnSecrets {
         self
     }
 
+    /// 키의 추가 설정에서 비밀로 본 값([`lane_secret_values`](crate::secret_mask::lane_secret_values))의 바늘을 더한다.
+    pub fn with_values(mut self, values: &[String]) -> Self {
+        let mut lists = vec![self.needles];
+        lists.extend(
+            values
+                .iter()
+                .map(|v| crate::secret_scrub::scrub_needles(v.as_bytes())),
+        );
+        self.needles = crate::secret_scrub::merge_needles(lists);
+        self
+    }
+
     /// 임대 폴더를 못 읽어 무엇을 가릴지 모른다 — 결과 글·턴 뒤 글은 화면·꼬리 인용을 빼야 한다.
     pub fn lease_unreadable(&self) -> bool {
         self.lease_unreadable

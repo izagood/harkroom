@@ -355,3 +355,20 @@ fn lane_turn_child_env_is_lane_allow_list_plus_lane_dir() {
     assert!(!off.contains_key("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"));
     assert!(!off.contains_key("ANTHROPIC_AUTH_TOKEN"));
 }
+
+/// 키의 추가 설정에서 비밀로 본 값이 가림 재료에 실린다.
+#[test]
+fn assemble_carries_secret_values_of_the_lane_env() {
+    let t = tmp("lane-values");
+    let src = source(&t.0);
+    let env = BTreeMap::new();
+    let lane: BTreeMap<String, String> = [("MY_TOKEN", "opaque-value"), ("DEBUG", "true")]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .into();
+    let input = TurnMcpInput {
+        provider_env: Some(&lane),
+        ..mcp(&t.0, &src, &env, true)
+    };
+    let a = assemble_attempt(&input, Some("m1"), "pat-1", None).unwrap();
+    assert_eq!(a.secrets.lane_values, ["opaque-value"]);
+}

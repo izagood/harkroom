@@ -1019,6 +1019,23 @@ impl RunnerLinkHandler for LinkHandler {
         ) {
             return Some(r);
         }
+        let login_missing = |cause: &str| -> Result<bool, String> {
+            let Some(lease) = lock(&self.leases).lookup_for(runner_id, agent_id, Some(cause))
+            else {
+                return Err("no_lease".into());
+            };
+            let post = |p: &str, body: String| self.server_post(agent_id, p, body);
+            crate::turn_secrets::report_login_missing(&lease, &post)
+        };
+        if let Some(r) = crate::provider_lane_mount::login_missing_report(
+            agent_id,
+            &req,
+            kind,
+            &login_missing,
+            &|l| eprintln!("{l}"),
+        ) {
+            return Some(r);
+        }
         // 서버가 맡은 MCP 로그인의 턴 토큰 — 값은 임대 폴더로만 나간다.
         if let Some(t) = self.turn_mcp.get() {
             let lease_of =
@@ -2386,31 +2403,33 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(!path.exists(), "띄우지 않을 턴의 키 파일이 남았다");
-        // 닿지 못함 알림 — relay 만, 임대가 있는 부름만. 서버가 적었다고 하지 않으면 marked=false 다.
-        let tell = |cause: &str| fwd("/agent/model-unreachable", json!({ "cause": cause }));
-        assert_eq!(
-            status_of(h.on_request("r1", "a1", tell("c1"), RunnerLinkKind::Bridge)),
-            403
-        );
-        assert_eq!(status_of(h.on_request("r1", "a2", tell("c1"), relay)), 409);
-        let before = tr.0.lock().unwrap().len();
-        match h.on_request("r1", "a1", tell("c1"), relay) {
-            Some(RunnerLinkResponse::HttpResponse {
-                status: 200, body, ..
-            }) => {
-                let v: Value = serde_json::from_str(&body).unwrap();
-                assert_eq!(v, json!({"ok": true, "marked": false}));
+        // 닿지 못함·로그인 없음 알림 — relay 만, 임대가 있는 부름만. 서버가 적었다고 하지 않으면 marked=false 다.
+        for path in ["/agent/model-unreachable", "/agent/login-missing"] {
+            let tell = |cause: &str| fwd(path, json!({ "cause": cause }));
+            assert_eq!(
+                status_of(h.on_request("r1", "a1", tell("c1"), RunnerLinkKind::Bridge)),
+                403
+            );
+            assert_eq!(status_of(h.on_request("r1", "a2", tell("c1"), relay)), 409);
+            let before = tr.0.lock().unwrap().len();
+            match h.on_request("r1", "a1", tell("c1"), relay) {
+                Some(RunnerLinkResponse::HttpResponse {
+                    status: 200, body, ..
+                }) => {
+                    let v: Value = serde_json::from_str(&body).unwrap();
+                    assert_eq!(v, json!({"ok": true, "marked": false}));
+                }
+                other => panic!("{other:?}"),
             }
-            other => panic!("{other:?}"),
+            let urls = tr.0.lock().unwrap().clone();
+            assert_eq!(
+                urls[before..],
+                [format!(
+                    "https://h.example{}",
+                    crate::turn_secrets::COMBO_CREDENTIAL_LIMIT_PATH
+                )]
+            );
         }
-        let urls = tr.0.lock().unwrap().clone();
-        assert_eq!(
-            urls[before..],
-            [format!(
-                "https://h.example{}",
-                crate::turn_secrets::COMBO_CREDENTIAL_LIMIT_PATH
-            )]
-        );
         // 턴 끝 — 임대 폴더째 지운다.
         h.on_notice("r1", "a1", json!({"type":"secret.leaseEnded","cause":"c1"}));
         assert!(!dir.join("L1").exists(), "턴 끝에 키 파일이 남았다");

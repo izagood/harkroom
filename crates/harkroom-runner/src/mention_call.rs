@@ -373,6 +373,7 @@ pub fn noting_outcome<'a>(
         for r in crate::late_records::find(&cause, h.harness, homes, window) {
             book.note_late_record(&cause, r);
         }
+        book.note_needles(&cause, secrets.needles());
         let (_, paths) = crate::turn_launch::transcript_record_paths(h.harness, sid, homes);
         for p in paths {
             crate::cleanup_report::on_transcript(&cause, &p);

@@ -6,7 +6,6 @@
 //! - 한곳에서 넣은 키(`exec_key_link.kept`, 272)는 마지막 목록에서 빠져도 남는다 — 지우기는 [`super::exec_key_central`] 이 한다.
 //! - 비밀 주인이 빼는 사람일 때만 지운다(에이전트 주인 = 비밀 주인이 「키 넣기」의 불변식이다).
 //! - 켜는 곳은 `main.rs` — [`KEY_REMOVE_PRIVILEGES`] 가 다 있을 때만. 꺼져 있으면 빼기는 옛 동작(목록에서만)이다.
-use sqlx::{Postgres, Transaction};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 이 묶음이 더 쓰는 권한 — homelab GRANT 와 같아야 한다. 줄 지우기(`exec_credential` DELETE)는 자격 길이 이미 가진다.
@@ -58,7 +57,7 @@ pub const SECRET_DELETE_SQL: &str =
 /// 목록에서 뺀 **뒤**, 같은 tx 에서 부른다. 지웠으면 `true`. 꺼져 있거나 대상이 아니면 아무것도 안 하고 `false`.
 /// 세 문장 중 하나라도 0줄이면 오류로 끝낸다 — tx 가 되돌려져 목록 빼기도 남지 않는다(반쪽 지움 없음).
 pub async fn drop_if_orphan(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut sqlx::PgConnection,
     actor: &str,
     credential_id: &str,
 ) -> Result<bool, sqlx::Error> {
@@ -68,7 +67,7 @@ pub async fn drop_if_orphan(
     let Some((link_id, secret_id)) = sqlx::query_as::<_, (String, String)>(ORPHAN_SQL)
         .bind(actor)
         .bind(credential_id)
-        .fetch_optional(&mut **tx)
+        .fetch_optional(&mut *tx)
         .await?
     else {
         return Ok(false);
@@ -82,7 +81,7 @@ pub async fn drop_if_orphan(
         let n = sqlx::query(sql)
             .bind(a)
             .bind(b)
-            .execute(&mut **tx)
+            .execute(&mut *tx)
             .await?
             .rows_affected();
         if n != 1 {
@@ -131,16 +130,13 @@ const AGENT_UNLIST_SQL: &str =
 
 /// 에이전트 지우기 tx 의 **맨 앞**에서 부른다 — 계정 행을 잠그기 전에 목록 잠금을 잡아야 넣기(목록 잠금 → 계정 FK)와
 /// 순서가 엇갈리지 않는다. 꺼져 있으면 아무것도 안 한다.
-pub async fn lock_agent(
-    tx: &mut Transaction<'_, Postgres>,
-    agent_id: &str,
-) -> Result<(), sqlx::Error> {
+pub async fn lock_agent(tx: &mut sqlx::PgConnection, agent_id: &str) -> Result<(), sqlx::Error> {
     if !agent_drop_enabled() {
         return Ok(());
     }
     sqlx::query(AGENT_LOCK_SQL)
         .bind(agent_id)
-        .execute(&mut **tx)
+        .execute(&mut *tx)
         .await?;
     Ok(())
 }
@@ -149,7 +145,7 @@ pub async fn lock_agent(
 /// [`lock_agent`] 를 먼저 부른 tx 에서만 부른다. 지운 키 수를 돌려준다. 주인이 다른 「키 넣기」 줄은 목록에서만 빠지고
 /// 그 비밀은 남는다. 옛 키 줄·풀·로컬 줄은 안 건드린다.
 pub async fn drop_for_agent(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut sqlx::PgConnection,
     agent_id: &str,
 ) -> Result<u64, sqlx::Error> {
     if !agent_drop_enabled() {
@@ -157,7 +153,7 @@ pub async fn drop_for_agent(
     }
     let Some(owner) = sqlx::query_scalar::<_, Option<String>>(AGENT_OWNER_SQL)
         .bind(agent_id)
-        .fetch_optional(&mut **tx)
+        .fetch_optional(&mut *tx)
         .await?
         .flatten()
     else {
@@ -166,18 +162,18 @@ pub async fn drop_for_agent(
     let ids: Vec<(String, bool)> = sqlx::query_as(AGENT_ENTERED_SQL)
         .bind(agent_id)
         .bind(&owner)
-        .fetch_all(&mut **tx)
+        .fetch_all(&mut *tx)
         .await?;
     let mut dropped = 0;
     for (id, own) in &ids {
         sqlx::query(CREDENTIAL_LOCK_SQL)
             .bind(id)
-            .execute(&mut **tx)
+            .execute(&mut *tx)
             .await?;
         sqlx::query(AGENT_UNLIST_SQL)
             .bind(agent_id)
             .bind(id)
-            .execute(&mut **tx)
+            .execute(&mut *tx)
             .await?;
         if *own && drop_if_orphan(tx, &owner, id).await? {
             dropped += 1;

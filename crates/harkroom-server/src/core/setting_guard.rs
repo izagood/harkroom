@@ -316,6 +316,7 @@ mod tests {
                 "DELETE /mandates/{id}/lines/{lineId}",
                 "POST /owner-approvals/{messageId}/approve",
                 "DELETE /permission-requests/{request}/line",
+                "POST /setting-approvals/{messageId}/approve",
             ],
         ),
         (

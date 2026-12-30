@@ -3093,6 +3093,34 @@ async fn main() {
         }
         _ => None,
     };
+    // 설정 변경의 승인 카드(328) — 표·권한이 다 있을 때만. 없으면 승인이 필요한 변경은 카드 없이 거절된다.
+    let setting_card_storage = match (&setting_delegate_write, &agent_delete_write) {
+        (Some(w), Some((_, storage))) => {
+            use harkroom_server::core::{decide_approve, permission_card, setting_card};
+            let needed = [
+                setting_card::PRIVILEGES,
+                permission_card::REQUEST_WRITE_PRIVILEGES,
+                permission_card::LINK_PUSH_PRIVILEGES,
+                decide_approve::APPROVE_PRIVILEGES,
+            ]
+            .concat();
+            match write::missing_in(w, &needed, &[]).await {
+                Ok(m) if m.is_empty() => Some(storage.clone()),
+                Ok(m) => {
+                    eprintln!("front: setting approval cards off — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: setting approval cards off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
     // S5.4 — 에이전트 고치기(PATCH) 성공 길(설정·스위치 칸만). 쓰기 풀에 그 권한이 다 있을 때만 — 아니면 TS.
     let agent_patch_write = match &state.write {
         Some(w) => match write::missing_in(
@@ -6951,6 +6979,29 @@ async fn main() {
             core_routes.http.extend(ask.http);
             core_routes.sockets.extend(ask.sockets);
         }
+        // 설정 변경의 승인 카드 2줄(328).
+        if let (Some(ask), Some(storage)) = (chat_ask.clone(), setting_card_storage) {
+            use harkroom_server::core::setting_card;
+            let post = harkroom_server::core::msg_post::PostState {
+                read: state.pool.clone(),
+                write: ask.write.clone(),
+                implicit_ok,
+            };
+            let cards = setting_card::routes(
+                setting_card::CardState {
+                    ask,
+                    post,
+                    storage,
+                    guard: leak_guard_any.clone(),
+                },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            setting_card::enable();
+            core_routes.router = core_routes.router.merge(cards.router);
+            core_routes.http.extend(cards.http);
+            core_routes.sockets.extend(cards.sockets);
+        }
         // C1c-1 — 글 올리기(`POST /channels/{id}/messages`). 맡지 않는 글은 핸들러가 읽은 바이트 그대로 TS 로 넘긴다.
         // C1c-4c — MCP `message.post` 는 같은 쓰기 풀에 principal 옮겨 적기 칸까지 있을 때만(위 `mcp_post_ok`).
         let mcp_post = post_write.clone().filter(|_| mcp_post_ok).map(|w| {
@@ -7828,6 +7879,12 @@ async fn enable_cred_limit(pool: &sqlx::PgPool) {
         Ok(m) if m.is_empty() => cl::enable_lease_limit(),
         Ok(m) => eprintln!("front: per-lease limit note off — missing privileges {m:?}"),
         Err(_) => eprintln!("front: per-lease limit note off — privilege check failed"),
+    }
+    // 로그인 없음 표지는 알린 에이전트에만 건다 — 누가 알렸나를 임대에서 못 읽으면 적지도 읽지도 않는다.
+    match write::missing_in(pool, cl::LOGIN_MISSING_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => cl::enable_login_missing(),
+        Ok(m) => eprintln!("front: login missing mark off — missing privileges {m:?}"),
+        Err(_) => eprintln!("front: login missing mark off — privilege check failed"),
     }
 }
 

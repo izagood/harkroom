@@ -94,6 +94,8 @@ struct Entry {
     transcripts: BTreeSet<PathBuf>,
     /// 턴이 끝난 뒤에 찾은 기록(codex·opencode·kilo) — 같은 길이로 가린다.
     late: BTreeSet<LateRecord>,
+    /// 시도가 쓴 가림 바늘 — 임대 폴더에 없는 값(키의 추가 설정)도 놓을 때 가리게.
+    needles: Vec<String>,
     /// X5c·H6 — 서버가 이 임대에 고른 하네스·모델·effort(`lease.harness`·`lease.model`·`lease.effort`). 옛 서버·off 면 없다.
     pick: LeasePick,
     /// N2 — 턴 시작에 뜬 작업 폴더 지문. 놓을 때 다시 떠 견준다.
@@ -179,6 +181,7 @@ impl LeaseBook {
                 lease_id: lease_id.map(str::to_string),
                 transcripts: BTreeSet::new(),
                 late: BTreeSet::new(),
+                needles: Vec::new(),
                 pick: LeasePick::default(),
                 workdir: None,
             },
@@ -218,6 +221,13 @@ impl LeaseBook {
     pub fn note_late_record(&self, cause: &str, r: LateRecord) {
         if let Some(e) = self.map().get_mut(cause) {
             e.late.insert(r);
+        }
+    }
+    /// 이 멘션의 시도가 쓴 가림 바늘을 더한다 — 놓을 때 늦게 쓰인 줄까지 같은 값으로 가린다.
+    pub fn note_needles(&self, cause: &str, needles: &[String]) {
+        if let Some(e) = self.map().get_mut(cause) {
+            let had = std::mem::take(&mut e.needles);
+            e.needles = merge_needles([had, needles.to_vec()]);
         }
     }
     /// 그 멘션이 받은 임대 id — 받은 임대(`Held`)일 때만. 턴 토큰 줄의 꼬리표(F1c-5)이지 토큰이 아니다.
@@ -294,6 +304,7 @@ impl LeaseBook {
             lease_needles(&root.join(id)),
             LinkSecrets::read("", Some(root)).needles(),
             labeled_needles(&paths),
+            e.needles.clone(),
         ]);
         let late: Vec<LateRecord> = e.late.iter().cloned().collect();
         late_records::scrub("임대 끝", &late, &needles);
