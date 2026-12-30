@@ -197,21 +197,32 @@ impl CredentialInput {
 // SQL
 // ---------------------------------------------------------------------------------------------
 
+/// 보는 사람(`$1`)이 키 줄(`k`)이 가리키는 비밀의 주인인가.
+macro_rules! owns_key {
+    () => {
+        "exists (select 1 from secret ks where ks.id = k.secret_id and ks.owner_account_id = $1::uuid)"
+    };
+}
+
 /// 자격 줄 JSON. `$1` = 보는 사람, `$2` = 관리자인가. 풀 이름·오퍼레이터 id 는 그 오퍼레이터의 소유자·관리자에게만 싣는다.
+/// `accountSide`(회사/개인 표시, [`super::account_side`])는 그 줄의 주인·관리자에게만 싣는다.
 /// `usable` — 키 줄은 연결의 비밀이 살아 있을 때, 풀 줄은 오퍼레이터가 폐기되지 않았고 줄의 하네스가 풀 답을 받는 하네스
 /// ([`POOL_HARNESSES`], 아래 글자와 같아야 한다 — 시험이 본다)일 때, 로컬은 언제나.
 macro_rules! credential_json {
     () => {
-        "json_build_object(\
+        concat!("json_build_object(\
        'id', c.id, 'name', c.name, 'kind', c.kind, 'harnesses', c.harnesses, \
        'keyLinkId', c.key_link_id, \
        'operatorId', case when $2::boolean or o.owner_account_id = $1::uuid then c.operator_id end, \
        'poolName', case when $2::boolean or o.owner_account_id = $1::uuid then c.pool_name end, \
+       'accountSide', case when $2::boolean or o.owner_account_id = $1::uuid or ",
+        owns_key!(),
+        " then c.account_side end, \
        'usable', case c.kind \
            when 'key' then k.secret_id is not null \
            when 'pool' then o.id is not null and o.revoked_at is null \
                 and coalesce(c.pool_harness in ('claude-code', 'codex', 'opencode', 'kilo', 'pi'), false) \
-           else true end)"
+           else true end)")
     };
 }
 
@@ -227,11 +238,14 @@ macro_rules! credential_json {
 /// 꺼짐·그림자는 [`credential_json`] 그대로다(`owner_account_id` 읽기 권한은 [`super::cred_tier::CRED_TIER_PRIVILEGES`] 에만 있다).
 macro_rules! credential_json_tier {
     () => {
-        "json_build_object(\
+        concat!("json_build_object(\
        'id', c.id, 'name', c.name, 'kind', c.kind, 'harnesses', c.harnesses, \
        'keyLinkId', c.key_link_id, \
        'operatorId', case when $2::boolean or c.owner_account_id = $1::uuid then c.operator_id end, \
        'poolName', case when $2::boolean or c.owner_account_id = $1::uuid then c.pool_name end, \
+       'accountSide', case when $2::boolean or c.owner_account_id = $1::uuid or ",
+        owns_key!(),
+        " then c.account_side end, \
        'mine', coalesce(c.owner_account_id = $1::uuid, false), \
        'presenceDevices', case when c.kind = 'pool' and ($2::boolean or c.owner_account_id = $1::uuid) \
             then (select count(*) from credential_presence pp \
@@ -245,7 +259,7 @@ macro_rules! credential_json_tier {
            when 'pool' then exists (select 1 from credential_presence pp \
                 join operator po on po.id = pp.operator_id and po.revoked_at is null where pp.credential_id = c.id) \
                 and coalesce(c.pool_harness in ('claude-code', 'codex', 'opencode', 'kilo', 'pi'), false) \
-           else true end)"
+           else true end)")
     };
 }
 
@@ -633,7 +647,7 @@ pub fn allow_add_refusal_sql(wide: bool, tier: bool) -> &'static str {
 
 /// 거절된 넣기의 까닭을 읽어 서버 로그에 남기고 답할 오류를 고른다. 로그에는 까닭과 id 셋만 싣는다(이름·풀 이름·기기 없음).
 /// 까닭을 못 읽으면 `Forbidden` 이다. 거절된 tx 안에서 부른다 — 부른 쪽이 그 tx 를 버린다.
-async fn allow_add_refused(
+pub(super) async fn allow_add_refused(
     tx: &mut sqlx::PgConnection,
     actor: &str,
     agent_id: &str,

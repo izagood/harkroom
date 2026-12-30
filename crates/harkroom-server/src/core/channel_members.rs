@@ -136,10 +136,10 @@ enum Gate {
     Dm,
 }
 
-async fn gate(pool: &PgPool, channel: &str) -> sqlx::Result<Gate> {
+async fn gate<'e>(db: impl sqlx::PgExecutor<'e>, channel: &str) -> sqlx::Result<Gate> {
     let row: Option<(String, bool)> = sqlx::query_as(frag("channel_membership_gate"))
         .bind(channel)
-        .fetch_optional(pool)
+        .fetch_optional(db)
         .await?;
     Ok(match row {
         None => Gate::NotFound,
@@ -196,14 +196,14 @@ async fn publish(pool: &PgPool, event: Value) -> Result<(), sqlx::Error> {
 
 /// 시스템 글 — TS `postMessage(kind: 'system')` 다음 `emitPosted(audienceFor)`. `message.created` 는 글 경로가 같은 tx 의 outbox 로 낸다.
 async fn post_system(
-    st: &MembersState,
+    post: &PostState,
     channel: &str,
     me: &Account,
     event: Event,
     account: &str,
 ) -> sqlx::Result<()> {
     let (body, meta) = system_message(event, account, &me.id);
-    let audience = audience_for(&st.post.write, channel).await?.to_json();
+    let audience = audience_for(&post.write, channel).await?.to_json();
     let input = PostBody {
         body,
         attachment_ids: Vec::new(),
@@ -217,7 +217,7 @@ async fn post_system(
         ..Origin::default()
     };
     match post_in_tx(
-        &st.post,
+        post,
         channel,
         &me.id,
         me.kind == "agent",
@@ -247,6 +247,101 @@ async fn post_system(
             Ok(())
         }
     }
+}
+
+/// 넣은 뒤(커밋한 뒤)의 알림 — 목록 수신자, 들어온 계정, 채널의 시스템 글.
+pub(super) async fn tell_added(
+    post: &PostState,
+    me: &Account,
+    channel: &str,
+    account: &str,
+) -> sqlx::Result<()> {
+    let w = &post.write;
+    let list_aud = channel_list_audience(w, channel).await?.to_json();
+    publish(
+        w,
+        json!({ "type": "channel.member_added", "channelId": channel, "accountId": account, "audience": list_aud }),
+    )
+    .await?;
+    let rows: String = sqlx::query_scalar(sql().row.as_str())
+        .bind(channel)
+        .fetch_one(w)
+        .await?;
+    let row: Value = serde_json::from_str(&rows).unwrap_or(Value::Null);
+    if let Some(row) = row.get(0) {
+        publish(
+            w,
+            json!({ "type": "channel.created", "channel": row, "audience": [account] }),
+        )
+        .await?;
+    }
+    post_system(post, channel, me, Event::Added, account).await
+}
+
+/// 남을 뺀 뒤(커밋한 뒤)의 알림.
+pub(super) async fn tell_dropped(
+    post: &PostState,
+    me: &Account,
+    channel: &str,
+    account: &str,
+) -> sqlx::Result<()> {
+    tell_removed(post, me, channel, account, Some(Event::Removed)).await
+}
+
+async fn tell_removed(
+    post: &PostState,
+    me: &Account,
+    channel: &str,
+    account: &str,
+    line: Option<Event>,
+) -> sqlx::Result<()> {
+    let w = &post.write;
+    let list_aud = channel_list_audience(w, channel).await?.to_json();
+    publish(
+        w,
+        json!({ "type": "channel.member_removed", "channelId": channel, "accountId": account, "audience": list_aud }),
+    )
+    .await?;
+    if channel_list_lost_audience(w, channel)
+        .await?
+        .iter()
+        .any(|l| l == account)
+    {
+        publish(
+            w,
+            json!({ "type": "channel.deleted", "channelId": channel, "audience": [account] }),
+        )
+        .await?;
+    }
+    match line {
+        Some(event) => post_system(post, channel, me, event, account).await,
+        None => Ok(()),
+    }
+}
+
+/// 부르는 쪽 트랜잭션에서 멤버를 넣거나 뺀다. 바뀌었으면 `true`, 고칠 수 없는 채널이면 거절 코드. 알림은 커밋한 뒤 따로 낸다.
+pub(super) async fn set_member(
+    conn: &mut sqlx::PgConnection,
+    channel: &str,
+    account: &str,
+    add: bool,
+) -> sqlx::Result<Result<bool, &'static str>> {
+    match gate(&mut *conn, channel).await? {
+        Gate::Ok => {}
+        Gate::NotFound => return Ok(Err("not_found")),
+        Gate::Archived => return Ok(Err("channel_archived")),
+        Gate::Dm => return Ok(Err("channel_is_dm")),
+    }
+    let q = match add {
+        true => frag("add_channel_member"),
+        false => frag("remove_channel_member"),
+    };
+    let done = sqlx::query(q)
+        .bind(channel)
+        .bind(account)
+        .execute(conn)
+        .await?;
+    Ok(Ok(done.rows_affected() > 0))
 }
 
 async fn members_list(st: &MembersState, channel: &str) -> Response {
@@ -305,37 +400,7 @@ pub async fn add(
         return internal(e);
     }
     audit(&st, &parts, &me, "channel.member.added", &id, &account).await;
-    let list_aud = match channel_list_audience(w, &id).await {
-        Ok(a) => a.to_json(),
-        Err(e) => return internal(e),
-    };
-    if let Err(e) = publish(
-        w,
-        json!({ "type": "channel.member_added", "channelId": id, "accountId": account, "audience": list_aud }),
-    )
-    .await
-    {
-        return internal(e);
-    }
-    let rows: String = match sqlx::query_scalar(sql().row.as_str())
-        .bind(&id)
-        .fetch_one(w)
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => return internal(e),
-    };
-    let row: Value = serde_json::from_str(&rows).unwrap_or(Value::Null);
-    if let Some(channel) = row.get(0)
-        && let Err(e) = publish(
-            w,
-            json!({ "type": "channel.created", "channel": channel, "audience": [account] }),
-        )
-        .await
-    {
-        return internal(e);
-    }
-    if let Err(e) = post_system(&st, &id, &me, Event::Added, &account).await {
+    if let Err(e) = tell_added(&st.post, &me, &id, &account).await {
         return internal(e);
     }
     members_list(&st, &id).await
@@ -387,37 +452,11 @@ pub async fn remove(
     };
     if removed {
         audit(&st, &parts, &me, "channel.member.removed", &id, &account).await;
-        let list_aud = match channel_list_audience(w, &id).await {
-            Ok(a) => a.to_json(),
-            Err(e) => return internal(e),
-        };
-        if let Err(e) = publish(
-            w,
-            json!({ "type": "channel.member_removed", "channelId": id, "accountId": account, "audience": list_aud }),
-        )
-        .await
-        {
-            return internal(e);
-        }
-        let lost = match channel_list_lost_audience(w, &id).await {
-            Ok(l) => l,
-            Err(e) => return internal(e),
-        };
-        if lost.contains(&account)
-            && let Err(e) = publish(
-                w,
-                json!({ "type": "channel.deleted", "channelId": id, "audience": [account] }),
-            )
-            .await
-        {
-            return internal(e);
-        }
+        let event = if is_self { Event::Left } else { Event::Removed };
         // 보관 채널에는 시스템 글을 남기지 않는다(#344) — 판정은 위 게이트 그대로.
-        if g != Gate::Archived {
-            let event = if is_self { Event::Left } else { Event::Removed };
-            if let Err(e) = post_system(&st, &id, &me, event, &account).await {
-                return internal(e);
-            }
+        let line = (g != Gate::Archived).then_some(event);
+        if let Err(e) = tell_removed(&st.post, &me, &id, &account, line).await {
+            return internal(e);
         }
     }
     members_list(&st, &id).await

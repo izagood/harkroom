@@ -1550,6 +1550,13 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             self.codex_home.as_deref(),
             &self.home,
         );
+        // API 키 턴의 전용 폴더에는 로그인이 없어 첫 실행 표시를 적어 줄 곳이 여기뿐이다. 풀 계정·기본 로그인은 건드리지 않는다.
+        if self.harness == crate::adapter::AgentHarness::ClaudeCode {
+            let lane = crate::account_lane::provider_lane_account(&self.state_dir);
+            if acc.pool.is_none() && acc.config_dir.as_ref() == Some(&lane.config_dir) {
+                crate::workspace_trust::ensure_lane_onboarding_done(&lane.config_dir);
+            }
+        }
         let homes = acc.homes(
             Some(&self.home),
             self.omp_home.as_deref(),

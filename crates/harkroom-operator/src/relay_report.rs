@@ -1,7 +1,7 @@
 //! 모델 중계가 센 사용량을 서버에 알린다 — `POST /agent/model-relay/usage`.
 //!
 //! - 보내는 것은 셈 번호마다의 누적값이다. 못 보냈거나 답을 못 읽었으면 다음에 다시 보낸다(서버는 큰 값만 남긴다).
-//! - 답의 `left` 는 그 키의 오늘 남은 양이다 — 중계는 그 뒤로 쓴 양을 스스로 빼다가 다 쓰면 거절한다.
+//! - 옛 서버가 답에 싣는 `left`(없앤 하루 상한의 남은 양)는 읽지 않는다.
 //! - 서버가 자격을 줄 때 「중계로만」이라 한 임대만 알린다.
 //! - 장부는 메모리에만 있다. 오퍼레이터가 끝나면 마지막 알림 뒤에 쓴 양은 서버가 모른다.
 use crate::model_relay::ModelRelay;
@@ -44,29 +44,22 @@ pub fn send(relay: &ModelRelay, server: &str, all: bool, post: Send<'_>) -> bool
                 ok = false;
                 break;
             };
-            for (c, (received, left)) in part.iter().zip(got) {
-                relay.usage_received(c, received, left);
+            for (c, received) in part.iter().zip(got) {
+                relay.usage_received(c, received);
             }
         }
     }
     ok
 }
 
-/// 답 `{received: [..], left: [..]}` — 보낸 줄 수와 맞지 않으면 `None`. `left` 가 없으면(옛 서버) 상한을 모르는 것이다.
-fn read(status: u16, text: &str, n: usize) -> Option<Vec<(bool, Option<u64>)>> {
+/// 답 `{received: [..]}` — 보낸 줄 수와 맞지 않으면 `None`.
+fn read(status: u16, text: &str, n: usize) -> Option<Vec<bool>> {
     if status != 200 {
         return None;
     }
     let v: Value = serde_json::from_str(text).ok()?;
     let received = v.get("received")?.as_array().filter(|a| a.len() == n)?;
-    received
-        .iter()
-        .enumerate()
-        .map(|(i, r)| {
-            let left = v.get("left").and_then(|l| l.get(i));
-            Some((r.as_bool()?, left.and_then(Value::as_u64)))
-        })
-        .collect()
+    received.iter().map(Value::as_bool).collect()
 }
 
 #[cfg(test)]

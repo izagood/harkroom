@@ -100,6 +100,19 @@ export interface OwnerApprovalView {
   method?: string; url?: string; query?: (string | null)[];
 }
 
+/** 설정 변경 승인 카드의 내용(`GET /setting-approvals/:id`). 서버가 비밀을 가린 값만 온다. 세지 못한 수는 null 이다. */
+export interface SettingApprovalChange {
+  action: string; agentId: string | null; name: string;
+  fields: Record<string, { before?: unknown; after?: unknown; beforeWithheld?: boolean }>;
+}
+export interface SettingApprovalView {
+  requestId: string; digest: string; why: string[]; changes: SettingApprovalChange[]; pausedSecretGrants: number;
+  losses: {
+    memories: number | null; tokens: number | null; secretGrants: number | null; reservations: number | null;
+    automations: { names: string[]; others: number } | null;
+  } | null;
+}
+
 /** `GET /agents/:id/decide-check` 응답(P1 #1662). 스위치가 꺼졌으면 범위와 관계없이 `switchOff`. */
 export type DecideScope = 'owner' | 'list' | 'channel' | 'community' | 'switchOff';
 export type DecideCheck = {
@@ -1306,6 +1319,14 @@ export class ApiClient {
   approveOwnerApproval(messageId: string, digest: string): Promise<MessageRow> {
     return this.req('POST', `/owner-approvals/${messageId}/approve`, { digest });
   }
+  /** 설정 변경 승인 카드의 내용 — 설정 변경을 맡긴 사람의 세션에만 온다. 화면은 저장하지 않는다. */
+  settingApproval(messageId: string): Promise<SettingApprovalView> {
+    return this.req('GET', `/setting-approvals/${messageId}`);
+  }
+  /** 보인 변경을 승인한다 — 그 사이 설정이 바뀌었으면 409 이고 아무것도 적용되지 않는다. */
+  approveSettingApproval(messageId: string, digest: string): Promise<MessageRow> {
+    return this.req('POST', `/setting-approvals/${messageId}/approve`, { digest });
+  }
   getMergeAccounts(agentId: string, operatorId?: string): Promise<import('@harkroom/shared/operatorProtocol').MergeAccountsView & { operatorIds?: string[] }> {
     const q = operatorId ? `?operatorId=${encodeURIComponent(operatorId)}` : '';
     return this.req('GET', `/agents/${encodeURIComponent(agentId)}/merge-accounts${q}`);
@@ -1851,6 +1872,32 @@ export class ApiClient {
   replaceExecKey(credentialId: string, value: string): Promise<{ id: string }> {
     return this.req('PUT', `/exec/keys/${encodeURIComponent(credentialId)}/value`, { value });
   }
+  /** 넣은 키의 지금 설정 — 키 주인만. 값은 오지 않고 추가 설정도 이름만 온다. 길이 없는 서버(404)는 null 이다. */
+  async execKeySettings(credentialId: string): Promise<ExecKeySettings | null> {
+    try {
+      return await this.req<ExecKeySettings>('GET', `/exec/keys/${encodeURIComponent(credentialId)}/settings`);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return null;
+      throw e;
+    }
+  }
+  /** 넣은 키 고치기 — 보낸 칸만 바뀐다. 줄·순서·쓰는 에이전트는 그대로다. */
+  editExecKey(credentialId: string, edit: ExecKeyEdit): Promise<{ id: string }> {
+    return this.req('PUT', `/exec/keys/${encodeURIComponent(credentialId)}/settings`, edit);
+  }
+  /**
+   * 등록하며 받은 모델 이름 목록을 그 키에 적는다(`fetchKeyModels`). `baseUrl` 은 목록을 받은 주소다 — 저장된 주소와 다르면 서버가 버린다.
+   * 이 길이 없는 서버(404)면 `false` 이고, 목록은 다음 턴을 기다린다.
+   */
+  async saveExecKeyModels(credentialId: string, baseUrl: string, models: string[]): Promise<boolean> {
+    try {
+      await this.req('PUT', `/exec/keys/${encodeURIComponent(credentialId)}/models`, { baseUrl, models });
+      return true;
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return false;
+      throw e;
+    }
+  }
   /** 키를 지운다 — 쓰던 에이전트 목록에서도 빠진다. */
   async deleteExecKey(credentialId: string): Promise<void> {
     await this.req('DELETE', `/exec/keys/${encodeURIComponent(credentialId)}`);
@@ -2341,5 +2388,9 @@ export interface ExecKeyGiven {
   /** 보낸 기기가 그 줄에 적혀 있나(서버 0.5.710~). 200·201 만으로는 모른다 — 없거나 거짓이면 적혔다고 말하지 않는다. */
   deviceRecorded?: boolean;
 }
+/** `GET /exec/keys/{id}/settings`. `custom` 이 거짓이면(회사 키) 고칠 것은 키 값뿐이다. */
+export interface ExecKeySettings { provider: string; custom: boolean; baseUrl: string; model: string | null; envNames: string[] }
+/** 빠진 칸은 그대로 둔다. `model: null` = 비운다 · `env` 는 통째로 바꾸되 값이 null 인 이름은 저장된 값 그대로 · 주소를 바꾸면 `value` 가 있어야 한다. */
+export interface ExecKeyEdit { baseUrl?: string; model?: string | null; env?: Record<string, string | null>; value?: string }
 export interface ExecKeyCustom { baseUrl: string; model?: string; env?: Record<string, string> }
 

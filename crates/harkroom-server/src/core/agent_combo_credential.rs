@@ -11,13 +11,14 @@
 //!   인자는 임대뿐이다. 어느 스레드·자격·비밀인지는 **서버가 임대에서** 고른다 — 본문의 다른 칸(`secretId`·`comboId`·
 //!   `threadRootId`·`baseUrl`·`name`)은 읽지 않는다.
 //! - `POST /agent/exec-combo/credential/limit` `{leaseId, token, reason: "quota", untilMs, pool | local: true}` (한도 알림) → `{ok, marked}`.
+//!   `{leaseId, token, reason: "login"}` 이면 그 임대의 기기 로그인 줄을 잠시 빼 둔다(로그인이 없는 기기).
 //!   러너가 그 턴이 쓴 구독(풀) 줄 또는 로컬 줄(H12-A, 서버 풀 없이 기기 로그인으로 돈 턴)의 사용 한도를 알린다. 줄은 **서버가 임대에서** 읽는다([`limit`]) — 몸에 줄 id 칸은 없다.
 //!
 //! 약속:
 //! - 고르는 순서는 스레드 고정 → 에이전트 기본 → 로컬(`kind: none`)이다. 답의 `comboId` 칸은 늘 `null` 이다(오퍼레이터와의
 //!   답 꼴 약속이라 칸은 남긴다).
 //! - 키 줄의 값은 `agent_secret_reveal` 의 거절 사슬(만료 → 소유자 비활성 → `not_granted` → `not_own_agent` → `wrong_channel` →
-//!   `wrong_operator` → `grant_suspended` → `no_value`)을 **그대로** 지나야 열린다. 속도 제한도 그 길과 같은 통이다.
+//!   `wrong_operator` → `grant_suspended` → `no_value`)을 **그대로** 지나야 열린다. 속도 제한만 없다 — 꺼낼 비밀을 부르는 쪽이 고를 수 없고, 턴마다 한 번씩 꼭 꺼내야 한다.
 //! - 값을 준 것·막은 것은 `secret_access_log` 한 줄로 남는다(그 길과 같다). 답은 전부 `cache-control: no-store`.
 //! - 오퍼레이터를 거친 에이전트만(403 `forbidden`). 키링이 없으면 턴 답은 409(`secret_store_disabled`·`secret_key_mismatch`).
 //! - 칸 권한은 [`super::agent_exec_credential::AGENT_EXEC_CREDENTIAL_PRIVILEGES`] — 쓰기 풀에 하나라도 없으면 `main.rs` 가
@@ -157,6 +158,7 @@ async fn choose_line(
     wait_off_device: bool,
 ) -> sqlx::Result<(Result<xc::Chosen, xc::Denial>, Option<String>, bool)> {
     use super::cred_tier::StartupGuide;
+    let mut limited = None;
     match super::cred_tier::startup_guide(&st.write, agent_id, root, operator_id, lease_channel)
         .await?
     {
@@ -164,6 +166,7 @@ async fn choose_line(
         Some(StartupGuide::WaitOffDevice { .. }) if wait_off_device => {
             return Ok((Ok(wait_off_device_answer()), None, true));
         }
+        Some(StartupGuide::Limited(c, h)) => limited = Some((c, h)),
         _ => {}
     }
     let judged =
@@ -172,9 +175,16 @@ async fn choose_line(
     // 없어도 이 기기에서 쓸 구독이 목록에 있으면 그 줄이다. 없으면 기본 줄의 판정(거절 포함) 그대로다. 기본이 키 줄이면 바꾸지 않는다.
     if root.is_none()
         && !matches!(judged.verdict, Ok(xc::Chosen::Key { .. }))
-        && let Some((c, h)) =
+        && let Some((line, is_limited)) =
             super::cred_tier::threadless_guide(&st.write, agent_id, operator_id).await?
     {
+        if !is_limited {
+            return Ok((Ok(line.0), line.1, false));
+        }
+        limited = Some(line);
+    }
+    // 정한 줄이 다른 기기의 것인데 이 기기에 한도에 닿은 구독이 있으면 그 줄이다 — 임대 발급과 같다. 턴이 한도에 닿아 기다린다.
+    if let (Err(xc::Denial::WrongOperator), Some((c, h))) = (&judged.verdict, limited) {
         return Ok((Ok(c), h, false));
     }
     Ok((judged.verdict, None, false))
@@ -220,13 +230,13 @@ pub enum Answer {
         secret_id: String,
         base_url: String,
         model: Option<String>,
-        env: Vec<(String, String)>,
+        env: harkroom_proto::exec_key_env::ExtraEnv,
+        /// 내준 키의 판.
+        version: i32,
         reveal: zeroize::Zeroizing<String>,
     },
-    /// 고른 줄이 키인데 소유자가 시키지 않은 턴에는 내주지 않는다(`relay_others`, 스위치 `refuse`) — 상한 판정·값 사슬에 들어가지 않았다.
+    /// 고른 줄이 키인데 소유자가 시키지 않은 턴에는 내주지 않는다(`relay_others`, 스위치 `refuse`) — 값 사슬에 들어가지 않았다.
     KeyOwnerOnly,
-    /// 그 키가 오늘 상한에 닿았다(`key_budget`, 스위치 `on`) — 값 사슬에 들어가지 않았다.
-    KeyCap,
 }
 
 /// 소유자가 시킨 턴의 답([`turn_credential_for`] 에 `Asker::Owner`). 시험이 쓴다 — 요청 길은 누가 시켰는지 보고
@@ -242,7 +252,7 @@ pub async fn turn_credential_as_owner(
 }
 
 /// 턴 답 — 임대에서 스레드를 찾고 자격 줄을 고른다. 키 줄이면 값 사슬을 지난다. `asker` 는 누가 시킨 턴인가 —
-/// 키 줄을 내줄지 정하고, 키 하루 상한을 보고([`super::key_budget::Turn`]), 키를 내주기 전에 사용량 줄을 만든다([`super::relay_usage::open`]).
+/// 키 줄을 내줄지 정하고, 키를 내주기 전에 사용량 줄을 만든다([`super::relay_usage::open`]).
 pub async fn turn_credential_for(
     st: &AgentSecretRevealState,
     agent_id: &str,
@@ -272,7 +282,7 @@ pub async fn turn_credential_for(
     };
     let answer = match leased.as_deref() {
         Some(id) => turn_leased(st, agent_id, operator_id, lease, id, asker, now_ms, &now).await?,
-        None => turn_chosen(st, agent_id, operator_id, lease, None, asker, now_ms, &now).await?,
+        None => turn_chosen(st, agent_id, operator_id, lease, asker, now_ms, &now).await?,
     };
     // 임대 값이 있으면 칸은 비지 않았다 — 셈은 빈 칸 길만 센다.
     if leased.is_none() {
@@ -295,13 +305,70 @@ async fn lease_credential(w: &PgPool, lease_id: &str) -> sqlx::Result<Option<Str
     )
 }
 
+/// 키 줄의 지금 주소·모델·env 와 살아 있는 키 판 — 한 문장이라 한 순간의 짝이다. `$1` 자격 줄 · `$2` 비밀.
+const LINE_NOW_SQL: &str = "select k.base_url, k.model, k.env::text, \
+            (select max(v.version) from secret_version v \
+              where v.secret_id = k.secret_id and v.revoked_at is null and v.sealed is not null) \
+       from exec_credential c join exec_key_link k on k.id = c.key_link_id \
+      where c.id = $1::uuid and k.secret_id = $2::uuid";
+
+/// [`LINE_NOW_SQL`] 의 (주소, 모델, env, 키 판).
+type LineNow = (String, Option<String>, Option<String>, Option<i32>);
+
+/// 고른 키 줄의 값을 꺼낸다. 줄을 읽은 뒤 그 설정이나 키가 바뀌었으면 꺼낸 값을 버리고 `None` — 주소와 키는 늘 같은 때의 짝으로
+/// 나간다. `line` 은 읽어 둔 (주소, 비밀, 모델, env).
+#[allow(clippy::too_many_arguments)]
+async fn reveal_line(
+    st: &AgentSecretRevealState,
+    agent_id: &str,
+    operator_id: &str,
+    lease: &super::agent_secret_reveal::Lease,
+    credential_id: &str,
+    line: (
+        &str,
+        &str,
+        &Option<String>,
+        &super::exec_key_enter::StoredEnv,
+    ),
+    now_ms: i64,
+    now: &str,
+) -> sqlx::Result<Option<Revealed>> {
+    let (base_url, secret_id, model, env) = line;
+    let revealed = reveal_with(
+        st,
+        st.keyring.as_ref(),
+        agent_id,
+        operator_id,
+        Some(lease.clone()),
+        Sel::Id(secret_id),
+        true,
+        now_ms,
+        now,
+    )
+    .await?;
+    let Revealed::Ok { version, .. } = &revealed else {
+        return Ok(Some(revealed));
+    };
+    let cur: Option<LineNow> = sqlx::query_as(LINE_NOW_SQL)
+        .bind(credential_id)
+        .bind(secret_id)
+        .fetch_optional(&st.write)
+        .await?;
+    let same = cur.is_some_and(|(url, m, e, v)| {
+        // 읽어 둔 주소는 판정이 정규화한 것이다 — 같은 꼴로 견준다.
+        super::exec_combo::base_url_ok(&url).as_deref() == Some(base_url)
+            && m == *model
+            && v == Some(*version)
+            && super::exec_key_enter::StoredEnv::read(e.as_deref()).as_ref() == Some(env)
+    });
+    Ok(same.then_some(revealed))
+}
+
 /// 임대 값의 줄로 답한다(X3a) — 고르지 않고, 그 줄을 지금 조건(허용 목록·기기 주인·폐기·하네스·채널)으로 다시 판정만 한다.
 ///
 /// - 임대 줄이 정본이다(P1 s45). 사람·에이전트가 고른 스레드 자격은 발급 때 이미 봤고, 발급 뒤 바꾼 것은 다음 턴부터 따른다.
 /// - 판정에서 막히면 `Refused` — 임대 값은 그대로 둔다(지우지 않는다).
 /// - 키는 그 줄로 값 사슬을 지난다.
-/// - 키가 오늘 상한에 닿았으면 표지를 적고 [`turn_chosen`] 으로 다음 키 줄을 고른다 — 그때만 임대 값이 새 줄로 바뀐다(상한
-///   표지가 그 까닭으로 남는다). 표지를 적지 않는 서버(`cred_limit::marks_on` 거짓)는 상한 답이다.
 #[allow(clippy::too_many_arguments)]
 async fn turn_leased(
     st: &AgentSecretRevealState,
@@ -317,92 +384,83 @@ async fn turn_leased(
     let root = lease.thread_root_id.clone();
     let channel = lease.channel_id.clone();
     let lease_id = lease.id.clone();
-    let row = {
-        let mut c = st.write.acquire().await?;
-        xc::resolve_id_on(&mut c, agent_id, &root, operator_id, credential_id).await?
-    };
-    let (base_url, secret_id, model, env) = match xc::judge(&row, operator_id, Some(&channel)) {
-        Err(d) => return Ok(Answer::Refused(d)),
-        Ok(xc::Chosen::Key {
-            base_url,
-            secret_id,
-            model,
-            env,
-            ..
-        }) => (base_url, secret_id, model, env),
-        Ok(c) => return Ok(Answer::Chosen(c)),
-    };
-    if asker == Asker::OthersNoKey {
-        return Ok(Answer::KeyOwnerOnly);
-    }
-    let others = asker == Asker::Others;
     let credential_id = credential_id.to_owned();
-    if super::key_budget::gate(super::key_budget::Turn {
-        lease_id: &lease_id,
-        agent_id,
-        channel_id: &channel,
-        thread_root_id: &root,
-        credential_id: &credential_id,
-        others,
-    })
-    .await?
-        == super::key_budget::Gate::Refuse
-    {
-        if super::cred_limit::marks_on() {
-            super::cred_limit::mark_key_cap(&st.write, &credential_id, now_ms).await?;
-            let capped = Some(credential_id);
-            return turn_chosen(st, agent_id, operator_id, lease, capped, asker, now_ms, now).await;
-        }
-        return Ok(Answer::KeyCap);
-    }
-    let revealed = reveal_with(
-        st,
-        st.keyring.as_ref(),
-        agent_id,
-        operator_id,
-        Some(lease.clone()),
-        Sel::Id(&secret_id),
-        true,
-        now_ms,
-        now,
-    )
-    .await?;
-    Ok(match revealed {
-        Revealed::Denied(RevealDenial::NotFound) => Answer::Refused(xc::Denial::Unusable),
-        Revealed::Denied(d) => Answer::Secret(d),
-        Revealed::Ok {
-            secret,
-            version,
-            value,
-        } => {
-            if others {
-                super::relay_usage::open(&st.write, &lease_id, &secret_id, &credential_id).await?;
-            }
-            super::key_budget::turn_key(super::key_budget::Turn {
-                lease_id: &lease_id,
-                agent_id,
-                channel_id: &channel,
-                thread_root_id: &root,
-                credential_id: &credential_id,
-                others,
-            });
-            Answer::CredentialKey {
-                credential_id,
-                secret_id,
+    let mut edited = false;
+    loop {
+        let row = {
+            let mut c = st.write.acquire().await?;
+            xc::resolve_id_on(&mut c, agent_id, &root, operator_id, &credential_id).await?
+        };
+        let (base_url, secret_id, model, env) = match xc::judge(&row, operator_id, Some(&channel)) {
+            Err(d) => return Ok(Answer::Refused(d)),
+            Ok(xc::Chosen::Key {
                 base_url,
+                secret_id,
                 model,
                 env,
-                reveal: zeroize::Zeroizing::new(reveal_body(
-                    &secret.id,
-                    &secret.name,
-                    &secret.kind,
-                    secret.filename.as_deref(),
-                    version,
-                    value.as_bytes(),
-                )),
-            }
+                ..
+            }) => (base_url, secret_id, model, env),
+            Ok(c) => return Ok(Answer::Chosen(c)),
+        };
+        if asker == Asker::OthersNoKey {
+            return Ok(Answer::KeyOwnerOnly);
         }
-    })
+        let others = asker == Asker::Others;
+        let line = (base_url.as_str(), secret_id.as_str(), &model, &env);
+        let revealed = reveal_line(
+            st,
+            agent_id,
+            operator_id,
+            &lease,
+            &credential_id,
+            line,
+            now_ms,
+            now,
+        )
+        .await?;
+        let Some(revealed) = revealed else {
+            // 꺼내는 사이에 줄이 고쳐졌다 — 꺼낸 키를 버리고 한 번만 처음부터 다시 한다.
+            if edited {
+                return Ok(Answer::Refused(xc::Denial::Unusable));
+            }
+            edited = true;
+            continue;
+        };
+        return Ok(match revealed {
+            Revealed::Denied(RevealDenial::NotFound) => Answer::Refused(xc::Denial::Unusable),
+            Revealed::Denied(d) => Answer::Secret(d),
+            Revealed::Ok {
+                secret,
+                version,
+                value,
+            } => {
+                // 추가 env 를 못 열면 그 줄을 쓰지 않는다 — 빠진 채로 돌리지 않는다.
+                let Some(env) = env.open(st.keyring.as_ref(), &secret_id) else {
+                    return Ok(Answer::Refused(xc::Denial::Unusable));
+                };
+                if others {
+                    super::relay_usage::open(&st.write, &lease_id, &secret_id, &credential_id)
+                        .await?;
+                }
+                Answer::CredentialKey {
+                    credential_id,
+                    secret_id,
+                    base_url,
+                    model,
+                    env,
+                    version,
+                    reveal: zeroize::Zeroizing::new(reveal_body(
+                        &secret.id,
+                        &secret.name,
+                        &secret.kind,
+                        secret.filename.as_deref(),
+                        version,
+                        value.as_bytes(),
+                    )),
+                }
+            }
+        });
+    }
 }
 
 /// 이 턴이 실제 쓴 자격 줄 id 를 그 임대에 적는다(s307 ②, 마이그레이션 217). 표시용 칸이라 실패해도 턴을 막지 않는다 —
@@ -414,7 +472,6 @@ pub(crate) const RECORD_LEASE_CREDENTIAL_SQL: &str =
 fn count_gap(agent_id: &str, lease_id: &str, answer: &Answer) {
     use super::measure::{LeaseGap, lease_gap};
     let (cause, sub) = match answer {
-        Answer::KeyCap => (LeaseGap::KeyNotRevealed, "key_cap"),
         Answer::KeyOwnerOnly => (LeaseGap::KeyNotRevealed, super::relay_others::KEY_CODE),
         Answer::Secret(d) => (LeaseGap::KeyNotRevealed, d.code()),
         Answer::Refused(d) => (LeaseGap::Refused, d.code()),
@@ -441,35 +498,25 @@ async fn record_lease_credential(w: &PgPool, agent_id: &str, lease_id: &str, cre
     }
 }
 
-/// 지금 임대에 적힌 하네스(X5b) — 하네스 집합 고르기가 켜졌을 때만 읽는다(그 칸 권한을 그때만 확인했다).
-const LEASE_HARNESS_SQL: &str = "select harness from secret_turn_lease where id = $1::uuid";
-
 /// 임대의 스레드·채널로 자격 줄을 고른다([`choose_line`]). 키는 값 사슬을 지난 뒤에만 값을 내준다.
-///
-/// 키가 오늘 상한에 닿아 거절되면 그 줄에 표지를 적고 **같은 물음에서** 다시 고른다(줄마다 한 번). `capped` 는 부르는 쪽이 이미
-/// 상한으로 거절한 키 줄(임대 값의 키)이다. 다시 고른 줄이 키가 아니거나 이 턴과 하네스가 다르면 상한 답 그대로다 — 이 물음은
-/// 키 방식으로 이미 뜬 러너의 것이라 그 줄로는 돌 수 없다. 표지가 남았으니 다음 턴의 기동 답이 그 줄을 고른다.
 #[allow(clippy::too_many_arguments)]
 async fn turn_chosen(
     st: &AgentSecretRevealState,
     agent_id: &str,
     operator_id: &str,
     lease: super::agent_secret_reveal::Lease,
-    capped: Option<String>,
     asker: Asker,
     now_ms: i64,
     now: &str,
 ) -> sqlx::Result<Answer> {
     use super::agent_secret_reveal::RevealDenial;
-    use super::{cred_limit, cred_line};
     let root = lease.thread_root_id.clone();
     let channel = lease.channel_id.clone();
     let lease_id = lease.id.clone();
-    // 이 물음에서 상한으로 거절된 키 줄 — 맨 앞이 처음 고른 줄이다.
-    let mut capped: Vec<String> = capped.into_iter().collect();
     let others = asker == Asker::Others;
+    let mut edited = false;
     loop {
-        let (verdict, harness, _) = choose_line(
+        let (verdict, _, _) = choose_line(
             st,
             agent_id,
             operator_id,
@@ -487,7 +534,6 @@ async fn turn_chosen(
                 model,
                 env,
             }) => (id, base_url, secret_id, model, env),
-            Ok(_) if !capped.is_empty() => return Ok(Answer::KeyCap),
             Ok(c) => {
                 if let Some(id) = c.id() {
                     record_lease_credential(&st.write, agent_id, &lease_id, id).await;
@@ -498,94 +544,51 @@ async fn turn_chosen(
         if asker == Asker::OthersNoKey {
             return Ok(Answer::KeyOwnerOnly);
         }
-        // 이미 거절된 줄로 돌아왔다(다른 줄이 없다) — 상한 답이다.
-        if capped.contains(&credential_id) {
-            return Ok(Answer::KeyCap);
-        }
-        // 다시 고른 줄의 하네스가 이 턴이 이미 도는 하네스와 다르면 그 줄로는 못 돈다.
-        if !capped.is_empty()
-            && let Some(h) = &harness
-        {
-            let running: Option<String> = sqlx::query_scalar(LEASE_HARNESS_SQL)
-                .bind(&lease_id)
-                .fetch_one(&st.write)
-                .await?;
-            if running.is_some_and(|r| r != *h) {
-                return Ok(Answer::KeyCap);
-            }
-        }
-        // KB4 — 스위치가 `on` 이고 이 키가 오늘 상한에 닿았으면 값 사슬 앞에서 거절한다(사람이 직접 부른 턴은 제외. 소유자가
-        // 시키지 않은 턴이면 직접 불렀어도 제외하지 않는다).
-        // 꺼짐·그림자·상한 없음은 바로 통과한다.
-        if super::key_budget::gate(super::key_budget::Turn {
-            lease_id: &lease_id,
-            agent_id,
-            channel_id: &channel,
-            thread_root_id: &root,
-            credential_id: &credential_id,
-            others,
-        })
-        .await?
-            == super::key_budget::Gate::Refuse
-        {
-            if cred_limit::marks_on() && capped.len() < super::exec_credential::ORDER_MAX {
-                cred_limit::mark_key_cap(&st.write, &credential_id, now_ms).await?;
-                capped.push(credential_id);
-                continue;
-            }
-            return Ok(Answer::KeyCap);
-        }
-        let revealed = reveal_with(
+        let line = (base_url.as_str(), secret_id.as_str(), &model, &env);
+        let revealed = reveal_line(
             st,
-            st.keyring.as_ref(),
             agent_id,
             operator_id,
-            Some(lease.clone()),
-            Sel::Id(&secret_id),
-            true,
+            &lease,
+            &credential_id,
+            line,
             now_ms,
             now,
         )
         .await?;
+        let Some(revealed) = revealed else {
+            // 꺼내는 사이에 줄이 고쳐졌다 — 꺼낸 키를 버리고 한 번만 처음부터 다시 한다.
+            if edited {
+                return Ok(Answer::Refused(xc::Denial::Unusable));
+            }
+            edited = true;
+            continue;
+        };
         return Ok(match revealed {
             // 판정과 읽기 사이에 비밀이 지워졌다 — 이름으로 다시 찾지 않는다.
             Revealed::Denied(RevealDenial::NotFound) => Answer::Refused(xc::Denial::Unusable),
-            // 부여·채널·속도 제한 등으로 막혔다 — 그 턴은 막힌다. 다른 줄·로컬로 넘어가지 않는다.
+            // 부여·채널 등으로 막혔다 — 그 턴은 막힌다. 다른 줄·로컬로 넘어가지 않는다.
             Revealed::Denied(d) => Answer::Secret(d),
             Revealed::Ok {
                 secret,
                 version,
                 value,
             } => {
+                let Some(env) = env.open(st.keyring.as_ref(), &secret_id) else {
+                    return Ok(Answer::Refused(xc::Denial::Unusable));
+                };
                 if others {
                     super::relay_usage::open(&st.write, &lease_id, &secret_id, &credential_id)
                         .await?;
                 }
                 record_lease_credential(&st.write, agent_id, &lease_id, &credential_id).await;
-                // 상한에 닿은 키 대신 고른 키다(값 사슬을 지났다) — 그 스레드에 한 줄 남긴다. 실패해도 답은 그대로다.
-                if let Some(from) = capped.first() {
-                    let over = cred_line::Over {
-                        from: from.clone(),
-                        to: credential_id.clone(),
-                        reason: cred_limit::Limit::KeyCap,
-                    };
-                    cred_line::announce(agent_id, &lease_id, &channel, &root, &over).await;
-                }
-                // KB3 — 이 키의 오늘 쓴 양을 상한과 견준 그림자 한 줄. 기록만 한다(꺼져 있거나 `on` 이거나 상한이 없으면 아무것도 안 한다) — 답은 그대로다.
-                super::key_budget::turn_key(super::key_budget::Turn {
-                    lease_id: &lease_id,
-                    agent_id,
-                    channel_id: &channel,
-                    thread_root_id: &root,
-                    credential_id: &credential_id,
-                    others,
-                });
                 Answer::CredentialKey {
                     credential_id,
                     secret_id,
                     base_url,
                     model,
                     env,
+                    version,
                     reveal: zeroize::Zeroizing::new(reveal_body(
                         &secret.id,
                         &secret.name,
@@ -645,6 +648,8 @@ pub enum LimitOn {
     Pool(String),
     /// 서버 풀 없이 기기 로그인으로(H12-A) — 임대 줄이 로컬일 때만 표지가 선다.
     Local,
+    /// 기기 로그인으로 띄웠는데 로그인이 없었다(`reason: "login"`).
+    NoLogin,
 }
 
 /// 한도 알림의 몸에서 임대 밖의 칸(순수) — `reason` 은 `"quota"` 뿐이고 `untilMs` 는 정수(epoch ms). 그 턴이 무엇으로
@@ -652,8 +657,13 @@ pub enum LimitOn {
 /// 서버 풀 없이 기기 로그인으로). 자격 줄을 가리키는 칸은 없다 — 있어도 읽지 않는다. 둘 다 줄을 고르지 않고 임대에 적힌
 /// 줄과 **대조만** 한다([`super::cred_limit::mark_quota_sql`]·[`super::cred_limit::mark_local_quota_sql`]).
 /// 둘 다 없거나 둘 다 있으면 거절이다 — 무엇으로 돌았는지 모르는 알림은 적지 않는다.
+///
+/// `reason: "login"` 은 다른 칸을 읽지 않는다 — 줄은 임대에서, 빼 둘 시간은 서버가 정한다.
 pub fn parse_limit(v: &Value) -> Option<(i64, LimitOn)> {
     let o = v.as_object()?;
+    if o.get("reason")?.as_str()? == "login" {
+        return Some((0, LimitOn::NoLogin));
+    }
     if o.get("reason")?.as_str()? != super::cred_limit::Limit::Quota.tag() {
         return None;
     }
@@ -688,7 +698,7 @@ pub async fn limit(State(st): State<Arc<AgentSecretRevealState>>, req: Request) 
     };
     let Some((until_ms, on)) = parse_limit(&json) else {
         return bad(
-            "reason must be \"quota\", untilMs an integer and exactly one of pool (a pool name) or local: true",
+            "reason must be \"login\", or \"quota\" with an integer untilMs and exactly one of pool (a pool name) or local: true",
         );
     };
     let now_ms = super::msg_post::now_ms();
@@ -698,12 +708,17 @@ pub async fn limit(State(st): State<Arc<AgentSecretRevealState>>, req: Request) 
         Ok(None) => return lease_invalid(),
         Ok(Some(l)) => l,
     };
-    let Some(until_ms) = super::cred_limit::quota_until(now_ms, until_ms) else {
-        return no_store(bad("untilMs must be in the future"));
+    let until_ms = match &on {
+        LimitOn::NoLogin => until_ms,
+        _ => match super::cred_limit::quota_until(now_ms, until_ms) {
+            Some(ms) => ms,
+            None => return no_store(bad("untilMs must be in the future")),
+        },
     };
     let ran_on = match &on {
         LimitOn::Pool(name) => super::cred_limit::RanOn::Pool(name),
         LimitOn::Local => super::cred_limit::RanOn::Local,
+        LimitOn::NoLogin => super::cred_limit::RanOn::NoLogin,
     };
     match super::cred_limit::report_quota(&st.write, &lease.id, ran_on, until_ms).await {
         Err(e) => internal(e),
@@ -748,42 +763,35 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
         )),
         Ok(Answer::Chosen(c)) => match ro::device_key_refused(&gate, &c) {
             Some(code) => denied_code(code),
-            None => no_store(json_ok(ro::mark(&gate, None, xc::kind_body(&c)))),
+            None => no_store(json_ok(ro::mark(&gate, xc::kind_body(&c)))),
         },
         Ok(Answer::KeyOwnerOnly) => denied_code(ro::KEY_CODE),
         Ok(Answer::Refused(d)) => denied_code(d.code()),
-        Ok(Answer::KeyCap) => denied_code(super::key_budget::KEY_CAP_CODE),
         Ok(Answer::CredentialKey {
             credential_id,
-            secret_id,
+            secret_id: _,
             base_url,
             model,
             env,
+            version,
             reveal,
         }) => {
-            // 남은 양을 못 읽으면 값을 내주지 않는다(소유자가 시킨 턴은 읽지 않는다).
-            let left = if asker == Asker::Others {
-                match super::relay_usage::left_on_open(
-                    &st.write,
-                    &lease_id,
-                    &secret_id,
-                    &credential_id,
-                )
-                .await
-                {
-                    Ok(n) => n,
-                    Err(e) => return internal(e),
-                }
+            // 이 키의 모델 목록을 받을 때인가 — 못 적으면 청하지 않을 뿐 턴은 그대로다.
+            use super::exec_key_models as km;
+            let ask = if km::enabled() && km::ready(&json) {
+                km::claim(&st.write, &credential_id, &lease_id, &base_url, version)
+                    .await
+                    .unwrap_or_else(|e| {
+                        eprintln!("exec key models: not asked ({})", crate::db_trace::kind(&e));
+                        None
+                    })
             } else {
                 None
             };
-            no_store(json_ok(ro::mark(
-                &gate,
-                left,
-                xc::key_body(&credential_id, &base_url, model.as_deref(), &env, &reveal)
-                    .as_str()
-                    .to_owned(),
-            )))
+            let body = xc::key_body(&credential_id, &base_url, model.as_deref(), &env, &reveal)
+                .as_str()
+                .to_owned();
+            no_store(json_ok(ro::mark(&gate, km::mark(ask.as_deref(), body))))
         }
     }
 }
@@ -833,12 +841,16 @@ pub fn table_off() -> crate::route_table::Table<Arc<AgentSecretRevealState>> {
     crate::route_table::Table::new().post("/agent/exec-combo/credential", credential_off)
 }
 
-/// 네 길 — `agent_secret_reveal::routes` 가 같은 상태·같은 층(auth·cors)으로 붙인다.
+/// 다섯 길 — `agent_secret_reveal::routes` 가 같은 상태·같은 층(auth·cors)으로 붙인다.
 pub fn table() -> crate::route_table::Table<Arc<AgentSecretRevealState>> {
     crate::route_table::Table::new()
         .get("/agent/exec-combo", startup)
         .post("/agent/exec-combo/credential", credential)
         .post("/agent/exec-combo/credential/limit", limit)
+        .post(
+            super::exec_key_models::REPORT_PATH,
+            super::exec_key_models::receive,
+        )
         .post(super::relay_usage::PATH, super::relay_usage::receive)
 }
 

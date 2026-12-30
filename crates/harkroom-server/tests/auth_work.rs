@@ -1170,9 +1170,16 @@ impl World {
     /// `who` 가 원인 글 `cause` 로 돌다 사용 한도로 멈췄다 — 새 대기 줄이 섰나.
     async fn stalled(&self, who: &Account, root: &str, cause: &str) -> bool {
         use harkroom_server::core::quota_wait::{Scheduled, Wait, schedule_line};
-        let got = schedule_line(&self.st, &self.ch, root, &who.id, Wait::KeyCap, Some(cause))
-            .await
-            .unwrap();
+        let got = schedule_line(
+            &self.st,
+            &self.ch,
+            root,
+            &who.id,
+            Wait::Until(0),
+            Some(cause),
+        )
+        .await
+        .unwrap();
         matches!(got, Scheduled::Posted(_))
     }
 
@@ -1309,7 +1316,7 @@ async fn a_quota_wait_is_kept_apart_by_who_asked() {
             &x.ch,
             &head,
             &x.bot.id,
-            Wait::KeyCap,
+            Wait::Until(0),
             cause.map(String::as_str),
         )
         .await

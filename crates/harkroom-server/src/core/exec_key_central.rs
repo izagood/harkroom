@@ -498,18 +498,14 @@ pub async fn enter(
         .bind(actor)
         .execute(&mut *tx)
         .await?;
-    let env: serde_json::Map<String, Value> = input
-        .env
-        .iter()
-        .map(|(k, v)| (k.clone(), Value::String(v.clone())))
-        .collect();
+    let env = ke::env_column(&input.env, s.env)?;
     let link_id: String = sqlx::query_scalar(KEPT_LINK_INSERT_SQL)
         .bind(actor)
         .bind(&link_name)
         .bind(&input.base_url)
         .bind(s.secret_id)
         .bind(input.model.as_deref())
-        .bind(Value::Object(env).to_string())
+        .bind(env)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(ComboError::Forbidden)?;
@@ -999,10 +995,12 @@ pub async fn enter_route(
             kind: crate::secrets::keyring::SecretKind::Text,
         },
     );
+    let env = ke::seal_env(&st.keyring, &secret_id, &input.env);
     let s = Sealed {
         secret_id: &secret_id,
         sealed: &sealed,
         size_bytes: value.len() as i32,
+        env: env.as_deref(),
     };
     match enter(&st.write, &me, &auth, &input, &agents, s).await {
         Ok(done) => {
@@ -1132,8 +1130,15 @@ pub fn routes(
     auth: crate::auth::AuthPools,
     cors: Arc<crate::cors::Cors>,
 ) -> crate::route_table::Routes<()> {
+    use super::exec_key_models as km;
     use crate::route_table::Table;
-    let t = Table::<Arc<KeyEnterState>>::new()
+    let mut t = Table::<Arc<KeyEnterState>>::new();
+    if km::enabled() {
+        t = t
+            .get("/exec/keys/{credentialId}/models", km::read_route)
+            .put("/exec/keys/{credentialId}/models", km::save_route);
+    }
+    let t = t
         .get("/exec/keys", list_route)
         .post("/exec/keys", enter_route)
         .get("/exec/keys/impact", impact_route)

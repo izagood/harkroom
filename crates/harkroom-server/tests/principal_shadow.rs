@@ -844,7 +844,7 @@ async fn a_rewoken_turn_keeps_who_asked_for_the_work() {
     // 사용 한도 대기 줄 — 한도에 걸린 턴의 사람. 그 턴을 모르면 비운다.
     for (cause, want) in [(Some(by_bob.as_str()), b), (None, None)] {
         let Scheduled::Posted(row) =
-            schedule_line(&st, &env.ch, &env.root, &env.agent, Wait::KeyCap, cause)
+            schedule_line(&st, &env.ch, &env.root, &env.agent, Wait::Until(0), cause)
                 .await
                 .unwrap()
         else {
@@ -952,7 +952,7 @@ async fn a_line_or_work_shared_by_two_askers_names_neither() {
     ] {
         let t = thread(&env, first).await;
         let Scheduled::Posted(row) =
-            schedule_line(&st, &t.ch, &t.root, &t.agent, Wait::KeyCap, Some(&t.root))
+            schedule_line(&st, &t.ch, &t.root, &t.agent, Wait::Until(0), Some(&t.root))
                 .await
                 .unwrap()
         else {
@@ -973,7 +973,7 @@ async fn a_line_or_work_shared_by_two_askers_names_neither() {
             &t.ch,
             &t.root,
             &t.agent,
-            Wait::KeyCap,
+            Wait::Until(0),
             cause.as_deref(),
         )
         .await

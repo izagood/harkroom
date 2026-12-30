@@ -22,6 +22,7 @@ import '../api/api_error.dart';
 import '../api/ask.dart';
 import '../api/models.dart';
 import '../api/owner_ask.dart';
+import '../api/setting_ask.dart';
 import '../api/thread_plan.dart';
 import '../api/thread_title.dart';
 import '../api/permission_card.dart' show DecideLoad, CardWork, DecideCheck;
@@ -3203,6 +3204,17 @@ class AppState extends ChangeNotifier {
   Future<CardWork> cardWork(String agentId, String requestId) => _api!.cardWork(agentId, requestId);
 
   Future<OwnerApprovalView> ownerApproval(String messageId) => _api!.ownerApproval(messageId);
+
+  Future<SettingApprovalView> settingApproval(String messageId) => _api!.settingApproval(messageId);
+
+  /// 설정 변경의 승인. 거절된 까닭은 그대로 던진다 — 카드가 한 줄로 적는다.
+  Future<void> approveSettingApproval(String messageId, String digest) async {
+    try {
+      _upsertMessage(await _api!.approveSettingApproval(messageId, digest));
+    } on ApiError catch (e) {
+      if (!await _settleAsk(e, messageId)) rethrow;
+    }
+  }
 
   /// 소유자 확인 카드의 허락. 거절된 까닭은 그대로 던진다 — 카드가 한 줄로 적는다.
   Future<void> approveOwnerApproval(String messageId, String digest) async {

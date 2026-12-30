@@ -6,6 +6,7 @@ struct Fake {
     now: u64,
     fails: Vec<FailNotice>,
     fail_err: bool,
+    waits: Vec<FailBody>,
     read: Vec<Vec<i64>>,
     read_err: bool,
     lease_released: u32,
@@ -17,6 +18,8 @@ struct Fake {
     server: Option<u32>,
     rejects: Vec<bool>,
     why: Option<NoLeaseWhy>,
+    unreachable_reports: u32,
+    marks_unreachable: bool,
 }
 
 impl SettleDeps for Fake {
@@ -31,6 +34,10 @@ impl SettleDeps for Fake {
             Ok(())
         }
     }
+    fn waiting(&mut self, body: &FailBody) -> Result<(), String> {
+        self.waits.push(body.clone());
+        Ok(())
+    }
     fn mark_read(&mut self, ids: &[i64]) -> Result<(), String> {
         self.read.push(ids.to_vec());
         if self.read_err {
@@ -44,6 +51,10 @@ impl SettleDeps for Fake {
         let n = self.server.as_mut()?;
         *n = if rejected { *n + 1 } else { 0 };
         Some(*n)
+    }
+    fn report_unreachable(&mut self) -> bool {
+        self.unreachable_reports += 1;
+        self.marks_unreachable
     }
     fn no_lease_why(&self) -> NoLeaseWhy {
         self.why.unwrap_or(NoLeaseWhy::Unknown)
@@ -74,7 +85,85 @@ fn started(group: &[i64]) -> (Ledger, u32) {
 fn other(text: &str) -> TurnEnd {
     TurnEnd::Other {
         err_text: text.into(),
+        rate_limited: false,
     }
+}
+
+/// 429 는 실패 글 없이 진행 글 한 번으로 알리고 계속 다시 띄운다 — 실패 글은 넘겨받은 일을 닫는다. 뒤에 다른 까닭으로 실패하면
+/// 그때는 실패 글이 한 번 선다.
+#[test]
+fn rate_limit_waits_with_one_progress_line_and_keeps_the_real_failure_notice() {
+    let (mut l, _) = started(&[9]);
+    let mut d = Fake::default();
+    for tried in 1..=40 {
+        d.now = u64::from(tried) * 1_000;
+        let end = TurnEnd::Other {
+            err_text: "API Error: Request rejected (429) · RPM limit reached".into(),
+            rate_limited: true,
+        };
+        settle(&mut l, &mut d, 9, tried, end, false, true);
+        assert!(d.fails.is_empty(), "{tried}번째");
+        assert_eq!(d.waits.len(), 1, "{tried}번째");
+        assert!(l.attempt(9).unwrap().not_before > d.now, "{tried}번째");
+    }
+    assert!(matches!(d.waits[0], FailBody::Retry { tried: 1, .. }));
+    assert!(d.read.is_empty());
+    assert_eq!(d.lease_released, 0);
+    settle(&mut l, &mut d, 9, 41, other("boom"), false, false);
+    settle(&mut l, &mut d, 9, 42, other("boom"), false, false);
+    assert_eq!(d.fails.len(), 1);
+}
+
+fn busy() -> TurnEnd {
+    TurnEnd::Other {
+        err_text: "API Error: Request rejected (429)".into(),
+        rate_limited: true,
+    }
+}
+
+/// 429 로 몇 분을 쥐었으면 서버의 예약에 넘기고 접는다 — 서버가 받은 뒤에만 읽음·임대 놓기. 받지 않으면 둘 다 하지 않고 계속한다.
+#[test]
+fn a_long_rate_limit_is_handed_to_the_server_and_only_then_let_go() {
+    let (mut l, _) = started(&[8, 9]);
+    let mut d = Fake::default();
+    l.began(9, 1_000);
+    d.now = 1_000 + RATE_LIMIT_FOLD_MS - 1;
+    settle(&mut l, &mut d, 9, 1, busy(), false, true);
+    assert!(d.fails.is_empty());
+    assert_eq!(d.waits.len(), 1);
+
+    d.now = 1_000 + RATE_LIMIT_FOLD_MS;
+    d.fail_err = true;
+    settle(&mut l, &mut d, 9, 2, busy(), false, true);
+    assert_eq!(d.fails[0].code, Some("rate_limited"));
+    assert!(d.read.is_empty());
+    assert_eq!(d.lease_released, 0);
+    assert!(l.attempt(9).unwrap().not_before > d.now);
+
+    d.fail_err = false;
+    settle(&mut l, &mut d, 9, 3, busy(), false, true);
+    assert_eq!(d.fails.len(), 2);
+    assert_eq!(d.read, vec![vec![8, 9]]);
+    assert_eq!(d.lease_released, 1);
+    assert!(l.attempt(9).is_none());
+    // 다음 부름은 처음부터 다시 잰다.
+    assert_eq!(l.began(9, 5), 5);
+}
+
+/// 오래 일하다 429 로 끝난 턴은 첫 429 에서 넘긴다. 다른 까닭의 실패는 넘기지 않는다.
+#[test]
+fn a_turn_that_ran_long_hands_over_at_its_first_rate_limit() {
+    let (mut l, _) = started(&[9]);
+    let mut d = Fake::default();
+    l.began(9, 0);
+    d.now = 60 * 60_000;
+    settle(&mut l, &mut d, 9, 1, other("boom"), false, false);
+    assert_eq!(d.fails[0].code, None);
+    assert!(d.read.is_empty());
+    settle(&mut l, &mut d, 9, 2, busy(), false, true);
+    assert_eq!(d.fails[1].code, Some("rate_limited"));
+    assert!(d.waits.is_empty());
+    assert_eq!(d.read, vec![vec![9]]);
 }
 
 #[test]
@@ -429,6 +518,61 @@ fn bundled_quota_requeue_is_inherited() {
     assert_eq!(d.fails.len(), 1, "대표(6)가 5 의 1회를 물려받아 실패 글");
 }
 
+fn unreachable() -> TurnEnd {
+    TurnEnd::ProviderLane {
+        code: "model_unreachable".into(),
+        recallable: false,
+    }
+}
+
+/// 서버가 받아 적었으면 실패 글 없이 임대를 놓고 바로 다시 청한다 — 한 부름에 한 번만.
+#[test]
+fn unreachable_model_hands_the_call_over_once_when_the_server_marked_it() {
+    let (mut l, tried) = started(&[2]);
+    let mut d = Fake {
+        now: 100,
+        marks_unreachable: true,
+        ..Fake::default()
+    };
+    settle(&mut l, &mut d, 2, tried, unreachable(), false, false);
+    assert!(d.fails.is_empty() && d.read.is_empty());
+    assert_eq!((d.unreachable_reports, d.lease_released), (1, 1));
+    // 다시 받은 임대로도 닿지 못하면 임대를 쥔 채 조용히 기다렸다 본다.
+    settle(&mut l, &mut d, 2, tried, unreachable(), false, false);
+    assert!(d.fails.is_empty());
+    assert_eq!(d.lease_released, 1);
+    assert!(l.attempt(2).unwrap().not_before > 100);
+}
+
+/// 옛 서버(적지 않음)면 조용히 몇 번 더 보고, 그래도 안 되면 기기 문제라고 알린다 — 키를 확인하라고 하지 않는다.
+#[test]
+fn unreachable_model_fails_as_a_device_problem_after_a_few_looks() {
+    let (mut l, tried) = started(&[2]);
+    let mut d = Fake {
+        now: 100,
+        ..Fake::default()
+    };
+    for t in tried..MODEL_UNREACHABLE_TRIES {
+        settle(&mut l, &mut d, 2, t, unreachable(), false, false);
+        assert!(d.fails.is_empty(), "{t}");
+    }
+    settle(
+        &mut l,
+        &mut d,
+        2,
+        MODEL_UNREACHABLE_TRIES,
+        unreachable(),
+        false,
+        false,
+    );
+    let f = &d.fails[0];
+    assert_eq!(f.lane_code.as_deref(), Some("model_unreachable"));
+    assert!(f.what.contains("이 기기에서 모델 서버에 닿지 못해"));
+    let body = crate::fail_text::fail_body_text(&f.body);
+    assert!(body.contains("이 기기에서 모델 서버에 닿지 못해"), "{body}");
+    assert!(!body.contains("비밀 허락"), "{body}");
+}
+
 #[test]
 fn gate_requeue_uncounts_until_cap_then_reads() {
     let (mut l, _) = started(&[6]);
@@ -648,7 +792,7 @@ fn workspace_protected_points_to_folder_not_key_settings() {
     assert!(!f.what.contains("API 주소") && !reason.contains("API 주소"));
 }
 
-/// H6: 어긋남(Rebuild)의 앞 두 번은 바로 다시 띄울 수 있게(not_before = 지금) 두고, 그 뒤로는 15초씩 미룬다 · 맞으면 셈을 지운다.
+/// H6: 어긋남(Rebuild)의 앞 두 번은 놓지 않고 그 자리에서 다시 짓고(시도 수·장부 그대로), 그 뒤로는 15초씩 미룬다 · 맞으면 셈을 지운다.
 #[test]
 fn lease_gate_rebuild_is_fast_then_slow() {
     let (mut l, tried) = started(&[2]);
@@ -656,12 +800,14 @@ fn lease_gate_rebuild_is_fast_then_slow() {
         now: 100,
         ..Fake::default()
     };
+    let before = l.attempt(2).unwrap();
     for _ in 0..crate::mention_ledger::REBUILD_FAST_MAX {
         assert_eq!(
             lease_gate(&mut l, &mut d, 2, tried, LeaseState::Rebuild),
-            LeaseGate::Deferred
+            LeaseGate::Rebuild
         );
-        assert_eq!(l.attempt(2).unwrap().not_before, 100);
+        assert_eq!(l.attempt(2), Some(before));
+        assert_eq!(l.holding_entries(), vec![2]);
     }
     assert_eq!(
         lease_gate(&mut l, &mut d, 2, tried, LeaseState::Rebuild),
@@ -678,13 +824,12 @@ fn lease_gate_rebuild_is_fast_then_slow() {
     );
     assert_eq!(
         lease_gate(&mut l, &mut d, 2, tried, LeaseState::Rebuild),
-        LeaseGate::Deferred
+        LeaseGate::Rebuild
     );
-    assert_eq!(l.attempt(2).unwrap().not_before, 100);
     assert!(d.fails.is_empty());
 }
 
-/// X5c: 하네스 어긋남(Rebuild)은 조용히 미뤘다가(다음 준비가 그 하네스로 다시 짓는다) 상한이면 돌리지 않고 실패로 알린다.
+/// X5c: 하네스 어긋남(Rebuild)은 조용히 다시 짓다가 상한이면 돌리지 않고 실패로 알린다.
 #[test]
 fn lease_gate_rebuild_defers_then_gives_up_without_running() {
     let (mut l, tried) = started(&[2]);
@@ -694,7 +839,7 @@ fn lease_gate_rebuild_defers_then_gives_up_without_running() {
     };
     assert_eq!(
         lease_gate(&mut l, &mut d, 2, tried, LeaseState::Rebuild),
-        LeaseGate::Deferred
+        LeaseGate::Rebuild
     );
     assert!(d.fails.is_empty() && d.read.is_empty());
     d.now = 100 + LEASE_WAIT_MAX_MS;
@@ -847,4 +992,69 @@ fn no_lease_names_the_reason_only_when_known() {
         assert!(!card.contains("임대"), "{card}");
         assert_eq!(d.read, vec![vec![9]]);
     }
+}
+
+/// 키 꺼내기가 몰려 막히면(`rate_limited`) 부름을 끝내지 않는다 — 읽음 처리·임대 놓기 없이 백오프 뒤 다시 띄우고, 오래 이어질 때만
+/// 한 번 알린다.
+#[test]
+fn rate_limited_key_mount_keeps_the_call_and_retries() {
+    use crate::fail_text::RATE_LIMITED_NOTICE_AT;
+    let mut l = Ledger::new(&[], 0);
+    let mut d = Fake::default();
+    for n in 1..=RATE_LIMITED_NOTICE_AT + 5 {
+        d.now = u64::from(n) * 1_000_000;
+        run_once(
+            &mut l,
+            &mut d,
+            9,
+            TurnEnd::ProviderLane {
+                code: "rate_limited".into(),
+                recallable: false,
+            },
+        );
+        assert!(d.read.is_empty(), "{n}번째도 부름을 닫지 않는다");
+        assert_eq!(d.lease_released, 0, "{n}번째도 실행 허가를 쥔다");
+        let wait = if n == 1 { 30_000 } else { 60_000 };
+        assert_eq!(l.attempt(9).unwrap().not_before, d.now + wait, "{n}번째");
+        let told = usize::from(n >= RATE_LIMITED_NOTICE_AT);
+        assert_eq!(d.fails.len(), told, "{n}번째");
+    }
+    assert!(d.fails[0].retryable);
+    let reason = d.fails[0].reason.as_deref().unwrap();
+    assert!(reason.contains("설정은 고칠 것이 없다"), "{reason}");
+}
+
+/// 모델 회사의 429 는 횟수 상한 없이 같은 부름을 다시 띄운다 — 모델 거절로 세지 않고 닫지도 않는다.
+#[test]
+fn model_429_retries_the_same_call_without_a_cap() {
+    let mut l = Ledger::new(&[], 0);
+    let mut d = Fake::default();
+    for n in 1..=40_u64 {
+        d.now = n * 1_000_000;
+        run_once(&mut l, &mut d, 9, other("API Error: 429 rate limited"));
+        let wait = if n == 1 { 30_000 } else { 60_000 };
+        assert_eq!(l.attempt(9).unwrap().not_before, d.now + wait, "{n}번째");
+    }
+    assert!(d.read.is_empty());
+    assert_eq!(d.fails.len(), 1);
+}
+
+/// 만료 뒤 새 임대를 상한까지 못 받으면 「만료」라고 알린다 — 다른 까닭의 409 문구와 섞지 않는다.
+#[test]
+fn lease_gate_names_the_expiry_when_no_new_lease_came() {
+    let (mut l, tried) = started(&[2]);
+    let mut d = Fake {
+        now: 100,
+        why: Some(NoLeaseWhy::Expired),
+        ..Fake::default()
+    };
+    lease_gate(&mut l, &mut d, 2, tried, LeaseState::LeaseUsed);
+    assert!(d.fails.is_empty(), "상한 전에는 조용히 다시 묻는다");
+    d.now = 100 + LEASE_WAIT_MAX_MS;
+    assert_eq!(
+        lease_gate(&mut l, &mut d, 2, 1, LeaseState::LeaseUsed),
+        LeaseGate::GaveUp
+    );
+    assert_eq!(d.fails[0].body, FailBody::LeaseExpired);
+    assert!(d.fails[0].retryable);
 }

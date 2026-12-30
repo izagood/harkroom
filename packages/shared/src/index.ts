@@ -1912,6 +1912,8 @@ export interface FailureMeta {
      * - `slow_start`: 1분 넘게 입력 칸이 뜨지 않았지만 보이는 물음은 없다. **알림일 뿐** — 사람이 할 일이 없어
      *   🚨 가 아니라 ⏳ 다. 보통 기다리면 이어진다.
      * - `canceled`: 사람이 그 턴을 멈췄다. 고장이 아니라 사람이 정한 끝이다 — 🚨 가 아니라 「멈춤」으로 센다.
+     * - `rate_limited`: 입력에만 있는 표지 — 모델 회사의 429 로 러너가 이 부름을 접었다. 서버가 대기 줄·예약을 세우고, 글의 meta 에는
+     *   싣지 않는다.
      */
     code?: FailureCode;
     /** `provider_lane` 때만: 허용 목록의 까닭 코드(`PROVIDER_LANE_FAILURE_CODES`). 주소·비밀 이름·경로는 싣지 않는다. */
@@ -1940,7 +1942,7 @@ export interface FailureMeta {
 }
 
 /** `FailureMeta.failure.code` 의 값들. 서버 `message.fail` 입력이 이 목록으로 받는다. */
-export const FAILURE_CODES = ['thread_model_rejected', 'account_gate', 'provider_lane', 'inject_unconfirmed', 'folder_trust', 'slow_start', 'canceled'] as const;
+export const FAILURE_CODES = ['thread_model_rejected', 'account_gate', 'provider_lane', 'inject_unconfirmed', 'folder_trust', 'slow_start', 'canceled', 'rate_limited'] as const;
 export type FailureCode = (typeof FAILURE_CODES)[number];
 
 
@@ -3593,8 +3595,8 @@ export interface ThreadPlanView {
   holds?: Record<string, ThreadPlanHold>;
 }
 
-/** 한도 대기의 갈래 — `key_cap`(API 키 하루 상한) · `quota`(구독 사용 한도). */
-export const PLAN_QUOTA_WAITS = ['key_cap', 'quota'] as const;
+/** 한도 대기의 갈래 — `key_cap`(API 키 하루 상한) · `quota`(구독 사용 한도) · `rate_limit`(모델 회사의 429). */
+export const PLAN_QUOTA_WAITS = ['key_cap', 'quota', 'rate_limit'] as const;
 export type PlanQuotaWait = (typeof PLAN_QUOTA_WAITS)[number];
 
 export interface ThreadPlanHold {

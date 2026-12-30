@@ -120,6 +120,8 @@ const Map<String, List<String>> systemI18nArgs = {
   'system.runner.fenced': ['agentId'],
   'system.runner.controlled': ['agentId', 'handle', 'pending'],
   'system.runner.controlledByOwner': ['agentId', 'pending'],
+  'system.setting.changed': ['agentId', 'n', 'names'],
+  'system.setting.deleted': ['agentId', 'names'],
 };
 
 const int _maxArgLength = 200;
