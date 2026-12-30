@@ -47,6 +47,8 @@ export function SettingWithholdDialog({ onClose }: { onClose(changed: boolean): 
   const rotate = <p className="mt-3 text-fg">{t('settingChanges.withhold.rotate')}</p>;
   const skillsSkipped = !isAdmin && <Notice testId="setting-withhold-no-skills">{t('settingChanges.withhold.noSkills')}</Notice>;
 
+  const wide = value.trim().includes('\n') && <Notice testId="setting-withhold-lines">{t('settingChanges.withhold.lines')}</Notice>;
+
   if (found?.applied) {
     return (
       <Dialog testId="setting-withhold-dialog" title={t('settingChanges.withhold.open')} onClose={() => onClose(true)}
@@ -64,6 +66,7 @@ export function SettingWithholdDialog({ onClose }: { onClose(changed: boolean): 
         <Button testId="setting-withhold-apply" variant="solid" disabled={busy} ariaBusy={busy} onClick={() => void send(true)}>{t('settingChanges.withhold.apply', { count: places(found) })}</Button>
       </>}>
         <p className="text-fg">{list}</p>
+        {wide}
         {skillsSkipped}
         <Notice testId="setting-withhold-live">{t('settingChanges.withhold.live')}</Notice>
         <p className="mt-3 font-semibold text-fg">{t('settingChanges.withhold.lost')}</p>
@@ -98,6 +101,7 @@ export function SettingWithholdDialog({ onClose }: { onClose(changed: boolean): 
           onKeyDown={(e) => { if (e.key !== 'Enter' || e.shiftKey) return; e.preventDefault(); if (!e.nativeEvent.isComposing && !short && !busy) void send(false); }} />
         <Button ariaLabel={t(show ? 'settingChanges.withhold.hideValue' : 'settingChanges.withhold.showValue')} onClick={() => setShow(!show)}>{t(show ? 'settingChanges.withhold.hide' : 'settingChanges.withhold.show')}</Button>
       </div>
+      {wide}
       {value !== '' && short && <p className="mt-1.5 text-meta text-fg">! {t('settingChanges.withhold.short')}</p>}
       {error && <RowNote testId="setting-withhold-error" className="mt-1.5">✕ {error}</RowNote>}
     </Dialog>

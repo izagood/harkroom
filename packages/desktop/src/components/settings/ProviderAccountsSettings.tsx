@@ -23,20 +23,23 @@ import { getController } from '../../state/controller';
 import { Menu } from '../Menu';
 import { HarnessAccountsSection, type AccountsPage, type AccountsSummary } from './ClaudeAccountsSettings';
 import { useNames } from './accountNames';
-import { AddKeyPanel, KeyLines, useExecKeys, type KeyAdded } from './ConnectionKeys';
+import { DeviceLogins, SideBand, SidePanel, SideTag, sideLines } from './AccountSide';
+import { AddKeyPanel, KeyLines, keyTitles, useExecKeys, type KeyAdded } from './ConnectionKeys';
 import { CopyButton } from './DevicesSettings';
 import { OpenCodeAccountsCard } from './ProviderInfoCards';
 import { Button, SettingsPage } from './primitives';
 import { ConfirmBand, EmptyBox, LoadError, Mark, RowActions, RowNote, SettingRow, Skeleton, Tag } from './rows';
 import { serviceName } from './serviceName';
+import { useSettingDelegates } from './SkillConfirm';
 import { UsageRefreshControl } from './ProviderUsageBars';
 import { deviceNames, usePoolDevices, type PoolDeviceIndex } from './usePoolDevices';
 
 /** 원격 로그인 명령(`account login`)이 다루는 서비스. 명령에 서비스 칸이 없다. */
 const REMOTE_LOGIN_HARNESS = 'claude-code';
 const KEYS = 'key';
+const LOCAL = 'local';
 
-type Panel = { kind: 'login' } | { kind: 'key'; central: boolean } | { kind: 'device'; pool?: string } | null;
+type Panel = { kind: 'login' } | { kind: 'key'; central: boolean } | { kind: 'device'; pool?: string } | { kind: 'sides' } | null;
 
 export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agentId: string) => void } = {}) {
   const t = useT();
@@ -55,7 +58,9 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
   const local = hasClaudeAccountsSurface();
 
   const devices = usePoolDevices();
-  const { state: keys, reload: reloadKeys } = useExecKeys();
+  const { state: keys, reload: readKeys, refresh: refreshKeys } = useExecKeys();
+  // 키를 넣거나 주소를 바꾸면 자격 줄의 표시도 달라진다.
+  const reloadKeys = async () => { devices.reload(); await readKeys(); };
   const [sums, setSums] = useState<Record<string, AccountsSummary>>({});
   const onSummary = useCallback((harness: string, next: AccountsSummary) => setSums((cur) => ({ ...cur, [harness]: next })), []);
   const [slot, setSlot] = useState<HTMLElement | null>(null);
@@ -75,7 +80,11 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
     setDeleted(d.title);
   }, [keys]);
   useEffect(() => { if (deleted !== null) deletedRef.current?.focus(); }, [deleted]);
-  const open = (next: Panel) => { setAdded(null); setDeleted(null); setPanel(next); };
+  const [sidesSaved, setSidesSaved] = useState(false);
+  const savedRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { if (sidesSaved) savedRef.current?.focus(); }, [sidesSaved]);
+  const addRef = useRef<HTMLDivElement>(null);
+  const open = (next: Panel) => { setAdded(null); setDeleted(null); setSidesSaved(false); setPanel(next); };
 
   // 이 기기의 목록을 읽기 전·못 읽었을 때는 「다른 기기에만 있다」고 말할 수 없다.
   const remote = (devices.rows ?? []).filter((row) => {
@@ -87,11 +96,40 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
     return !!pools && !pools.includes(row.poolName);
   });
   const keyRows = keys.kind === 'ready' ? keys.keys : [];
+  // 회사·개인 표시는 설정 변경 기능이 켜진 서버에서만. 못 읽었으면 내지 않는다.
+  const sidesOn = useSettingDelegates(true)?.enabled === true;
+  // 다른 기기에서 로그인하거나 앱 밖에서 바뀌면 서버가 표시를 지운다 — 옛 표시를 보고 고르지 않게 다시 읽는다.
+  // 키도 함께 읽는다: 주소가 바뀌어 지워진 줄을 옛 주소로 부르지 않게.
+  const rereadAll = () => { devices.reload(); void refreshKeys(); };
+  const reread = useRef(rereadAll);
+  useEffect(() => { reread.current = rereadAll; });
+  useEffect(() => {
+    if (!sidesOn) return;
+    const back = () => reread.current();
+    window.addEventListener('focus', back);
+    return () => window.removeEventListener('focus', back);
+  }, [sidesOn]);
+  const panelKind = panel?.kind;
+  useEffect(() => {
+    if (!sidesOn) return;
+    if (panelKind === 'sides') reread.current();
+    if (panelKind === 'device') return () => reread.current();
+  }, [sidesOn, panelKind]);
+  const titles = keyTitles(keyRows, t);
+  const sides = sidesOn ? sideLines(devices, keyRows.map((k, i) => ({ id: k.id, title: titles[i]! })), (h) => harnessOpen(h, extraOn), t) : null;
+  const tagOf = (id: string | undefined) => {
+    const line = sides?.find((l) => l.row.id === id);
+    return line && <SideTag row={line.row} name={line.name} devices={devices} />;
+  };
+  const poolTag = (harness: string, pool: string) => tagOf(sides?.find((l) => l.group === 'pool' && l.name === pool && l.row.harnesses.includes(harness))?.row.id);
+  const locals = sides?.filter((l) => l.group === 'local').length ?? 0;
+  const marking = panel?.kind === 'sides' && sides !== null;
   const counts = new Map<string, number>();
   for (const h of harnesses) counts.set(h.runnerHarness, sums[h.harness]?.pools?.length ?? 0);
   for (const row of remote) for (const h of row.harnesses) if (harnessOpen(h, extraOn)) counts.set(h, (counts.get(h) ?? 0) + 1);
   const chips = [...counts].filter(([, n]) => n > 0).map(([id, n]) => ({ id, label: serviceName(id), n }));
   if (keyRows.length > 0) chips.push({ id: KEYS, label: t('credKind.key'), n: keyRows.length });
+  if (locals > 0) chips.push({ id: LOCAL, label: t('credKind.local'), n: locals });
   const total = chips.reduce((n, c) => n + c.n, 0);
   // 고른 것이 사라졌으면(마지막 키를 지움) 전체로 돌아간다.
   const only = filter !== null && chips.some((c) => c.id === filter) ? filter : null;
@@ -113,7 +151,7 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
   return (
     <SettingsPage section="claude-accounts" description={t('aiConn.subtitle')} layout="page" action={(
       <div className="flex flex-wrap items-start justify-end gap-2">
-        {local && usages.length > 0 && total > keyRows.length + remote.length && (
+        {local && usages.length > 0 && total > keyRows.length + remote.length + locals && (
           <UsageRefreshControl
             testId="ai-usage-refresh"
             refreshing={usages.some((u) => u.refreshing)}
@@ -123,7 +161,7 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
             onRefresh={() => { for (const u of usages) u.refresh(); }}
           />
         )}
-        <div className="relative">
+        <div ref={addRef} className="relative">
           <Menu placement="bottom" className="right-0" items={items} renderTrigger={(p) => (
             <button {...p} type="button" data-testid="ai-add" className="rounded-row border border-fg bg-fg px-3 py-1.5 font-medium text-surface hover:opacity-90">+ {t('aiConn.add')}</button>
           )} />
@@ -140,9 +178,14 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
           // 거르던 중이면 풀어 새 키가 보이게 한다.
           onAdded={(done) => { setPanel(null); setAdded(done); setFilter(null); void reloadKeys(); }} />
       )}
-      {panel?.kind === 'device' && <OtherDevicePanel key={panel.pool ?? ''} pool={panel.pool} onClose={() => setPanel(null)} />}
+      {panel?.kind === 'device' && <OtherDevicePanel key={panel.pool ?? ''} pool={panel.pool} marked={(pool) => !!sides?.some((l) => l.group === 'pool' && l.name === pool && l.row.harnesses.includes(REMOTE_LOGIN_HARNESS) && l.row.accountSide)} onClose={() => { setPanel(null); addRef.current?.querySelector('button')?.focus(); }} />}
       {added && <Added done={added} onOpenAgent={onOpenAgent} />}
       <div ref={setSlot} />
+      {marking && <SidePanel lines={sides} devices={devices} onClose={(saved) => { setPanel(null); setSidesSaved(saved); }} />}
+      {sidesSaved && <p ref={savedRef} tabIndex={-1} role="status" data-testid="ai-side-saved" className="mb-4 outline-none"><Mark kind="ok">{t('aiSide.saved')}</Mark></p>}
+      {!marking && sides && <SideBand lines={sides} devices={devices} onOpen={() => open({ kind: 'sides' })} />}
+      {/* 표시하는 동안 목록은 가리기만 한다 — 떼면 로그인 진행과 읽은 값이 사라진다. */}
+      <div hidden={marking}>
 
       {chips.length > 1 && (
         <div role="group" aria-label={t('aiConn.filter')} className="mb-4 flex flex-wrap gap-2">
@@ -157,10 +200,10 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
 
       {!local && <p className="mb-4 break-keep text-meta text-fg-muted" data-testid="ai-no-local">{t('aiConn.noLocal')}</p>}
       {harnesses.map((h) => (
-        <HarnessAccountsSection key={h.harness} spec={h} page={{ loginSlot: slot, request, hidden: !shows(h.runnerHarness), devices, onSummary }} />
+        <HarnessAccountsSection key={h.harness} spec={h} page={{ loginSlot: slot, request, hidden: !shows(h.runnerHarness), devices, onSummary, poolTag }} />
       ))}
       {remote.filter((r) => only === null || r.harnesses.includes(only)).map((row) => (
-        <RemotePool key={row.id} row={row} devices={devices} onLogin={() => open({ kind: 'device', pool: row.poolName ?? undefined })} />
+        <RemotePool key={row.id} row={row} tag={tagOf(row.id)} devices={devices} onLogin={() => open({ kind: 'device', pool: row.poolName ?? undefined })} />
       ))}
 
       {keys.kind === 'loading' && <Skeleton label={t('aiKeys.loading')} rows={1} />}
@@ -171,10 +214,11 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
           <Mark kind="ok">{t('aiKeys.delete.done', { name: deleted })}</Mark>
         </p>
       )}
-      {keyRows.length > 0 && shows(KEYS) && <KeyLines keys={keyRows} onChanged={reloadKeys} onDeleting={(id, title) => {
+      {keyRows.length > 0 && shows(KEYS) && <KeyLines keys={keyRows} tagOf={tagOf} marked={(id) => !!sides?.find((l) => l.row.id === id)?.row.accountSide} onChanged={reloadKeys} onDeleting={(id, title) => {
         if (title === null) { if (deleting.current?.id === id) deleting.current = null; return; }
         setDeleted(null); deleting.current = { id, title };
       }} />}
+      {sides && shows(LOCAL) && <DeviceLogins lines={sides} devices={devices} />}
       {openCodeInfo && only === null && <OpenCodeAccountsCard />}
 
       {empty && (
@@ -184,7 +228,8 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
           </div>
         </EmptyBox>
       )}
-      <p className="mt-2 break-keep px-0.5 text-meta text-fg-muted">{t('aiConn.applies')} {t('aiConn.perAgent')}</p>
+      <p className="mt-2 break-keep px-0.5 text-meta text-fg-muted">{t('aiConn.applies')} {t('aiConn.perAgent')}{sides && sides.length > 0 && ` ${t('aiSide.footnote')}`}</p>
+      </div>
     </SettingsPage>
   );
 }
@@ -276,7 +321,7 @@ function LoginChooser({ harnesses, sums, onStart, onClose }: {
   );
 }
 
-function OtherDevicePanel({ pool: given, onClose }: { pool?: string; onClose(): void }) {
+function OtherDevicePanel({ pool: given, marked, onClose }: { pool?: string; /** 회사·개인 표시가 있는 연결인가 — 새 기기가 붙으면 서버가 표시를 지운다. */ marked(pool: string): boolean; onClose(): void }) {
   const t = useT();
   const id = useId();
   const [pool, setPool] = useState(given ?? '');
@@ -295,13 +340,14 @@ function OtherDevicePanel({ pool: given, onClose }: { pool?: string; onClose(): 
       <div className="px-3.5 py-3">
         <p className="text-fg">{t('aiConn.device.how')}</p>
         {ok && <code data-testid="ai-device-command" className="mt-2 block break-all rounded-row bg-surface-sunken px-2.5 py-2 font-mono text-meta text-fg">{command}</code>}
+        {marked(pool) && <p data-testid="ai-device-side" className="mt-2 text-meta text-fg"><span aria-hidden="true">! </span>{t('aiSide.deviceClears')}</p>}
         <p className="mt-2 text-meta text-fg-muted">{t('aiConn.device.claudeOnly')}</p>
       </div>
     </PanelBox>
   );
 }
 
-function RemotePool({ row, devices, onLogin }: { row: ExecCredentialRow; devices: PoolDeviceIndex; onLogin(): void }) {
+function RemotePool({ row, tag, devices, onLogin }: { row: ExecCredentialRow; tag?: ReactNode; devices: PoolDeviceIndex; onLogin(): void }) {
   const t = useT();
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -318,7 +364,7 @@ function RemotePool({ row, devices, onLogin }: { row: ExecCredentialRow; devices
   return (
     <div className="mb-4 rounded-card border border-border bg-surface-raised">
       <SettingRow testId={`ai-remote-${row.id}`}
-        label={<span className="flex flex-wrap items-center gap-1.5"><span>{name}</span><Tag>{t('aiConn.subscription', { service: row.harnesses.map(serviceName).join(', ') })}</Tag></span>}
+        label={<span className="flex flex-wrap items-center gap-1.5"><span>{name}</span>{tag}<Tag>{t('aiConn.subscription', { service: row.harnesses.map(serviceName).join(', ') })}</Tag></span>}
         note={<>{t('aiConn.remote')}{on && ` ${on.length > 0 ? t('aiConn.devices', { names: deviceNames(on, devices.thisDeviceId, t) }) : t('aiConn.remoteNone')}`}</>}
         below={asking || error ? (
           <div className="space-y-2">

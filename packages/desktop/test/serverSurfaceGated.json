@@ -98,6 +98,7 @@
   "PUT /exec/agents/:p/credentials/:p/default": "0.5.143",
   "PUT /exec/agents/:p/credentials/order": "0.5.294",
   "PUT /exec/agents/:p/keys/:p/value": "0.5.327",
+  "PUT /exec/credentials/:p/account-side": "0.5.999",
   "PUT /exec/keys/:p/agents/:p": "0.5.616",
   "PUT /exec/keys/:p/models": "0.5.999",
   "PUT /exec/keys/:p/settings": "0.5.999",

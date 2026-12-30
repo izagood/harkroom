@@ -1858,6 +1858,10 @@ export class ApiClient {
   async execCredentials(): Promise<ExecCredentialRow[]> {
     return (await this.req<{ credentials: ExecCredentialRow[] }>('GET', '/exec/credentials')).credentials;
   }
+  /** 「회사 / 개인」 표시. 그 줄의 주인이 로그인한 앱에서만 된다. null 이면 지운다. */
+  async setAccountSide(id: string, accountSide: AccountSide | null): Promise<void> {
+    await this.req('PUT', `/exec/credentials/${encodeURIComponent(id)}/account-side`, { accountSide });
+  }
   /** 키 자격 줄 만들기 — 그 키 연결이 가리키는 비밀의 주인이면서 소유자·관리자만. */
   createExecKeyCredential(name: string, keyLinkId: string, harnesses: string[]): Promise<{ id: string }> {
     return this.req('POST', '/exec/credentials', { name, kind: 'key', keyLinkId, harnesses });
@@ -2366,9 +2370,12 @@ export class ApiClient {
   }
 }
 
+export type AccountSide = 'company' | 'personal';
 /** 실행 자격 줄(CR1). `operatorId`·`poolName` 은 그 오퍼레이터의 주인·관리자에게만 온다. `isDefault` 는 허용 목록에서만. */
 export interface ExecCredentialRow {
   id: string; name: string; kind: 'key' | 'pool' | 'local'; harnesses: string[];
+  /** 「회사 / 개인」 표시. 주인·관리자에게만 온다. null = 표시 없음 또는 볼 수 없음, 옛 서버는 없다. */
+  accountSide?: AccountSide | null;
   keyLinkId: string | null; operatorId: string | null; poolName: string | null; usable: boolean; isDefault?: boolean;
   /** 허용 목록 안의 자리(0 이 맨 앞 = 기본). 서버 0.5.294~ — 없으면 옛 서버다. */
   position?: number;
