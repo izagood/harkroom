@@ -295,7 +295,7 @@ pub async fn resolve_with(
     .await?;
     if let Some(a) = pat {
         if let Some(w) = write {
-            record(w, TOUCH_PAT, &hash, defer).await;
+            record(crate::lossy::pool_or(w), TOUCH_PAT, &hash, defer).await;
         }
         return Ok(Resolved::Ok(Box::new(Auth {
             account: Some(a.into()),
