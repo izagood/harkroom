@@ -48,6 +48,8 @@ pub struct SecretsSource<'a> {
     pub lease_dir: Option<std::path::PathBuf>,
     /// 턴 시작에 읽은 러너 링크 비밀 — 목록을 지을 때 장부를 다시 읽어 합친다.
     pub link: crate::link_secrets::LinkSecrets,
+    /// 키의 추가 설정에서 비밀로 본 값 — 임대 폴더에는 없다.
+    pub lane_values: Vec<String>,
 }
 
 impl SecretsSource<'_> {
@@ -58,7 +60,9 @@ impl SecretsSource<'_> {
         } else {
             None
         };
-        TurnSecrets::build(self.pat, &keys, lease).with_link(&self.link)
+        TurnSecrets::build(self.pat, &keys, lease)
+            .with_link(&self.link)
+            .with_values(&self.lane_values)
     }
 }
 

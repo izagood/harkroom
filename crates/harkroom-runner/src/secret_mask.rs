@@ -121,6 +121,22 @@ pub fn mask_secret_shapes_as<'a>(text: &'a str, mask: &str) -> Cow<'a, str> {
     replace_shapes(text, Some(mask))
 }
 
+/// 글에서 알려진 비밀 꼴에 걸린 조각들.
+pub fn secret_shapes(text: &str) -> Vec<String> {
+    COMPILED
+        .iter()
+        .flat_map(|(re, _)| re.find_iter(text).map(|m| m.as_str().to_owned()))
+        .collect()
+}
+
+/// lane 턴 env 에서 비밀로 볼 값들 — 사람이 키의 추가 설정에 적은 것이 여기 든다. 기준은 서버의 글 검사와 같다.
+pub fn lane_secret_values(lane: &std::collections::BTreeMap<String, String>) -> Vec<String> {
+    harkroom_proto::exec_key_env_secret::secret_values(
+        lane.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+        &secret_shapes,
+    )
+}
+
 fn replace_shapes<'a>(text: &'a str, mask: Option<&str>) -> Cow<'a, str> {
     let mut out: Cow<'a, str> = Cow::Borrowed(text);
     for (re, named) in COMPILED.iter() {

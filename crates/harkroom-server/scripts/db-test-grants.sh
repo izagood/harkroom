@@ -452,8 +452,10 @@ TESTS=(
   delegation_stuck
   failure_call
   failure_repeat
+  setting_card
   setting_delegate
   setting_tool
+  extra_setting_leak
   stuck_card
   report_post
   thread_progress

@@ -43,7 +43,7 @@ fn tools() -> String {
     );
     let change = tool(
         CHANGE,
-        "에이전트를 만들고(create), 이름·지시문·모델을 고치고(update), 채널에 넣고(join) 뺀다(leave). 사람이 지정한 에이전트만 쓴다. changes 는 전부 적용되거나 하나도 적용되지 않는다. 적용하면 이 스레드에 한 줄이 남으니 같은 내용을 따로 알리지 않는다. needs_approval 은 사람의 승인이 있어야 하는 변경이라 적용되지 않은 것이다. 비밀을 가진 에이전트의 지시문을 바꾸면 비밀 주인이 다시 승인할 때까지 그 비밀이 멈춘다. 비밀 값은 적지 않는다",
+        "에이전트를 만들고(create), 이름·지시문·모델을 고치고(update), 채널에 넣고(join) 뺀다(leave). 지우기(delete)는 언제나 승인 카드로 가고 한 부름에 하나만 된다. 사람이 지정한 에이전트만 쓴다. changes 는 전부 적용되거나 하나도 적용되지 않는다. 적용하면 이 스레드에 한 줄이 남으니 같은 내용을 따로 알리지 않는다. needs_approval 은 사람의 승인이 있어야 하는 변경이다 — cardMessageId 가 있으면 이 스레드에 카드가 섰고, 승인하면 서버가 적용하므로 다시 부르지 않는다. 비밀을 가진 에이전트의 지시문을 바꾸면 비밀 주인이 다시 승인할 때까지 그 비밀이 멈춘다. 비밀 값은 적지 않는다",
         json!({
             "type": "object",
             "properties": { "changes": {
@@ -51,8 +51,8 @@ fn tools() -> String {
                 "items": {
                     "type": "object",
                     "properties": {
-                        "op": { "type": "string", "enum": ["create", "update", "join", "leave"] },
-                        "agentId": id("update·join·leave 의 대상"),
+                        "op": { "type": "string", "enum": ["create", "update", "join", "leave", "delete"] },
+                        "agentId": id("update·join·leave·delete 의 대상"),
                         "channelId": id("join·leave 의 채널"),
                         "handle": text(64, "create 에 필수"),
                         "displayName": text(64, "create 에 필수"),
@@ -94,6 +94,15 @@ fn answer(v: &Value) -> String {
 
 fn refused(r: &Refused) -> String {
     let message = match r.code {
+        "needs_approval" if r.card.is_some() => {
+            "nothing was applied yet: an approval card is waiting in this thread, and approving it applies the change. Do not call again; you are woken when the card is answered"
+        }
+        "denied" => "nothing was applied: the person denied this same change less than an hour ago",
+        "too_many_cards" => "nothing was applied: too many approval cards are already waiting",
+        "secret_in_value" => {
+            "nothing was applied: a new value or the name of the agent holds a stored secret or could not be checked, so it cannot be shown for approval"
+        }
+        "cannot_delete_self" => "nothing was applied: an agent cannot delete itself",
         "needs_approval" => {
             "nothing was applied: this change needs the approval of the person who chose this agent"
         }
@@ -110,6 +119,9 @@ fn refused(r: &Refused) -> String {
     }
     if let Some(why) = r.why {
         e["why"] = json!(why);
+    }
+    if let Some(card) = &r.card {
+        e["cardMessageId"] = json!(card);
     }
     answer(&json!({ "error": e }))
 }
@@ -159,6 +171,7 @@ async fn read(
                 at: None,
                 code: if asked { "needs_approval" } else { code },
                 why: asked.then_some(code),
+                card: None,
             }));
         }
     };
@@ -210,6 +223,7 @@ pub async fn handle(
             at: None,
             code: "setting_change_off",
             why: None,
+            card: None,
         }));
     }
     let (Some(operator), Some(cause), "agent") = (operator, cause, me.kind.as_str()) else {
@@ -217,6 +231,7 @@ pub async fn handle(
             at: None,
             code: "no_live_turn",
             why: None,
+            card: None,
         }));
     };
     let who = Caller {

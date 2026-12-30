@@ -249,7 +249,7 @@ fn open_rows_sql(counts: bool) -> &'static str {
          from fails f join message m on m.id = f.id
        union all
        select 'perm', p.card_message_id, p.thread_root_id, p.channel_id, p.agent_id, p.created_at, pm.meta,
-              left(coalesce(case when p.kind in ('secret', 'api') then
+              left(coalesce(case when p.kind in ('secret', 'api', 'setting') then
                 (select split_part(m.body, chr(10), 1) from message m where m.id = p.card_message_id) end, p.target), {TEXT_MAX}),
               p.kind, p.reason, p.id
          from perms p
