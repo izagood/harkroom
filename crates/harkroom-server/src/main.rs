@@ -1567,6 +1567,10 @@ async fn main() {
         }
         _ => None,
     };
+    // 문지기·비밀 기기 판정·단계 고르기가 모두 정해진 뒤에 부른다.
+    if let Some(w) = &state.write {
+        enable_run_device(w).await;
+    }
     // `POST /agent/secrets`·`/agent/secrets/rotate` — 두 줄이 닿는 칸이 다 있을 때만(`agent_secret_create.rs` 머리말).
     let agent_secret_write_ok = match (&agent_secret_create, &state.write) {
         (Some(_), Some(w)) => {
@@ -8255,6 +8259,46 @@ async fn enable_gate_shadow(pool: &sqlx::PgPool) {
             "front: gate shadow off — privilege check failed ({})",
             db_trace::kind(&e)
         ),
+    }
+}
+
+/// 도는 기기를 「쓰는 차례」의 줄에서 정하기(`core/run_device.rs`) — `HARKROOM_RUN_DEVICE=on` 이고 앞 스위치들이 실제로 켜졌을 때만.
+/// 하나라도 아니면 켜지 않고 크게 적는다(지금 판정 그대로).
+async fn enable_run_device(pool: &sqlx::PgPool) {
+    use harkroom_server::core::{
+        cred_tier, gate_shadow, run_device, run_device_shadow, secret_device,
+    };
+    if !run_device::switch_from_env() {
+        return;
+    }
+    let need = run_device_shadow::RUN_SHADOW_PRIVILEGES;
+    let privileges_ok = match write::missing_in(pool, need, &[]).await {
+        Ok(m) if m.is_empty() => true,
+        Ok(m) => {
+            eprintln!("front: !!! run device — missing privileges {m:?}");
+            false
+        }
+        Err(e) => {
+            eprintln!(
+                "front: !!! run device — privilege check failed ({})",
+                db_trace::kind(&e)
+            );
+            false
+        }
+    };
+    match run_device::refusal(
+        gate_shadow::gate_on(),
+        secret_device::mode(),
+        cred_tier::mode(),
+        privileges_ok,
+    ) {
+        Some(why) => {
+            eprintln!("front: !!! run device ON refused — {why}; devices stay as assigned")
+        }
+        None => {
+            run_device::enable(pool.clone());
+            eprintln!("front: run device on (devices come from the credential lines)");
+        }
     }
 }
 

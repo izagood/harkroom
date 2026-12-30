@@ -104,8 +104,16 @@ async fn send_definitions(core: &OperatorCore, operator_id: &str) -> sqlx::Resul
             .fetch_all(&mut *tx)
             .await?;
         tx.commit().await?;
-        // MO2b 켬: 허용 표에만 있는 에이전트도 보낸다.
-        let ids = super::gate_shadow::extra_agents(operator_id).await?;
+        let ids = match super::run_device::agents_now(operator_id).await? {
+            // 도는 기기를 줄에서 정하면 그 셈에 든 에이전트만 보낸다 — 배정돼 있어도 셈에 없으면 뺀다.
+            Some(mut runs) => {
+                rows.retain(|(a, _)| runs.contains(a));
+                runs.retain(|a| !rows.iter().any(|(r, _)| r == a));
+                runs
+            }
+            // MO2b 켬: 허용 표에만 있는 에이전트도 보낸다.
+            None => super::gate_shadow::extra_agents(operator_id).await?,
+        };
         if !ids.is_empty() {
             let mut tx = super::agent_disable::read_tx(&core.pool).await?;
             let extra: Vec<(String, String)> = sqlx::query_as(RESYNC_EXTRA_SQL)
@@ -465,19 +473,32 @@ pub async fn put_assignment(
         super::device_allow::sync(Some(&agent_id));
 
         // 순서가 계약이다: 이전 곳이 먼저 놓고(drain), 새 곳이 잡는다.
+        // 도는 기기를 줄에서 정하면 이전 곳도 계속 돌 수 있다 — 셈에서 빠졌을 때만 놓는다.
+        let by_lines = super::run_device::on();
         if let Some(prev) = previous.as_deref()
             && prev != operator_id
         {
-            core.hub.send(
-                prev,
-                &json!({ "type": "unassign", "agentId": agent_id, "drain": true }),
-            );
+            if by_lines {
+                let prev = [prev.to_owned()];
+                super::agent_disable::withdraw_from_removed(
+                    &core.pool, &core.hub, &agent_id, &prev,
+                )
+                .await;
+            } else {
+                core.hub.send(
+                    prev,
+                    &json!({ "type": "unassign", "agentId": agent_id, "drain": true }),
+                );
+            }
         }
         // 멈춰 뒀거나 사용 중지된 에이전트는 자리만 옮기고 띄우지 않는다 — 되돌리기·다시 켜기가 새 자리에 민다.
-        db!(
-            super::agent_disable::push_lines(&core.pool, &core.hub, &agent_id, Some(&operator_id))
-                .await
-        );
+        db!(super::agent_disable::push_lines(
+            &core.pool,
+            &core.hub,
+            &agent_id,
+            (!by_lines).then_some(operator_id.as_str())
+        )
+        .await);
         record_audit(
             &core.write,
             AuditEntry {
@@ -532,7 +553,16 @@ pub async fn delete_assignment(
         };
         // MO5(security m2): 문지기 켬이면 허용으로만 정의를 받은 기기에서도 거둔다 — 허용 줄 정리(`sync`)보다 먼저 읽는다.
         // 못 읽어도 막지 않는다: 배정이 없으니 인증·깨움은 이미 닫혔다(m1), 남은 정의는 다음 hello 가 뺀다.
+        let by_lines = super::run_device::on();
         match super::gate_shadow::allowed_devices(&agent_id).await {
+            Ok(mut devices) if by_lines => {
+                // 배정을 빼도 줄이 가리키는 기기에서는 그대로 돈다 — 셈에서 빠진 기기만 거둔다.
+                devices.push(previous.clone());
+                super::agent_disable::withdraw_from_removed(
+                    &core.pool, &core.hub, &agent_id, &devices,
+                )
+                .await;
+            }
             Ok(devices) => {
                 for op in devices.iter().filter(|op| **op != previous) {
                     super::device_allow::withdraw_from(op, &agent_id);
@@ -541,10 +571,12 @@ pub async fn delete_assignment(
             Err(_) => eprintln!("core: allowed-device withdraw read failed"),
         }
         super::device_allow::sync(Some(&agent_id));
-        core.hub.send(
-            &previous,
-            &json!({ "type": "unassign", "agentId": agent_id, "drain": true }),
-        );
+        if !by_lines {
+            core.hub.send(
+                &previous,
+                &json!({ "type": "unassign", "agentId": agent_id, "drain": true }),
+            );
+        }
         record_audit(
             &core.write,
             AuditEntry {

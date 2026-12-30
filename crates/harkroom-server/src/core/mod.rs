@@ -283,6 +283,7 @@ pub mod requester_wakes;
 pub mod review_verdict;
 pub mod root_budget;
 pub mod root_cascade;
+pub mod run_device;
 pub mod run_device_shadow;
 pub mod run_resolve;
 pub mod runner_device;
