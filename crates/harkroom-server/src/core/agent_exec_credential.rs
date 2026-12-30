@@ -673,6 +673,13 @@ pub const PICK_ALLOWED_SQL: &str = "select (cardinality(c.harnesses) = 0 \
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_unchosen_key_default_is_rewritten_in_every_resolve() {
+        for sql in [RESOLVE_SQL, resolve_id_sql(), resolve_id_line_sql()] {
+            assert_eq!(sql.matches(KEY_OPEN).count(), 1, "{sql}");
+        }
+    }
+
     const OP: &str = "op-1";
 
     fn key() -> Row {

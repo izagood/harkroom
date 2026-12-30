@@ -14,7 +14,8 @@ use harkroom_server::core::operator::{OpTiming, OperatorCore, router};
 use harkroom_server::core::operator_hub::{OperatorHub, process_hub, set_process_hub};
 use harkroom_server::core::{
     agent_disable, device_allow, exec_credential_routes, exec_key_central, exec_key_enter,
-    exec_line_device, gate_shadow, run_device, secret_device,
+    exec_line_device, gate_shadow, msg_post::PostState, run_device, run_device_notice,
+    secret_device,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -438,6 +439,22 @@ async fn turned_on_definitions_follow_the_lines() {
         return;
     };
     run_device::enable(pool.clone());
+    run_device_notice::enable(PostState {
+        read: pool.clone(),
+        write: pool.clone(),
+        implicit_ok: true,
+    })
+    .await
+    .unwrap();
+    // 새로 돌 수 있게 된 기기의 알림 수 — 줄을 바꾸는 요청과 기기의 보고가 저마다 부른다.
+    let heard = async || {
+        id(
+            &pool,
+            "select count(*)::text from message where author_id = $1::uuid and meta ? 'runDevice'",
+            &[&bot],
+        )
+        .await
+    };
     let mut one = hello(&base, &ops[0].1, json!([])).await;
     let mut two = hello(&base, &ops[1].1, json!(["team"])).await;
     let mut three = hello(&base, &ops[2].1, json!(["team"])).await;
@@ -465,6 +482,7 @@ async fn turned_on_definitions_follow_the_lines() {
     let pushed = vec!["assign+pool"];
     // 배정됐지만 풀이 없는 기기는 받지 않는다(남아 있던 것이 있으면 거둔다).
     assert_eq!(all!(), (vec!["unassign"], pushed.clone(), pushed.clone()));
+    assert_eq!(heard().await, "2");
 
     // 배정 기기에 풀이 생기고, 둘째 기기의 로그인이 모두 풀린다 — 각각 그 기기에만 간다.
     say(
@@ -479,6 +497,7 @@ async fn turned_on_definitions_follow_the_lines() {
     )
     .await;
     assert_eq!(all!(), (vec!["assign"], vec!["unassign"], vec![]));
+    assert_eq!(heard().await, "3");
 
     // 배정을 풀어도 풀이 있는 기기는 계속 돈다.
     let assignment = format!("/accounts/agents/{bot}/assignment");
