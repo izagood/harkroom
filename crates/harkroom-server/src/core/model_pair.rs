@@ -213,7 +213,7 @@ pub fn fail_body(connection: &str, m: &Misfit) -> String {
     if m.from == From::Missing {
         return format!(
             "(시작하지 않았습니다 — 「{}」 연결은 쓸 모델을 아직 고르지 않았고, 지금 대신 쓸 연결도 없습니다. \
-             이 연결의 모델을 고른 뒤 다시 불러 주세요.)",
+             에이전트 설정의 「모델과 연결」에서 이 연결의 모델을 정한 뒤 다시 불러 주세요.)",
             super::cred_line::plain_label(connection),
         );
     }
@@ -393,7 +393,9 @@ mod tests {
         // 모델을 골라야 하는 줄은 이 연결용 모델이 있어야 산다. 주소를 모르는 키라도 비켜 간다.
         let mut n = key("claude-code", "https://llm.example.com");
         n.needs_model = true;
-        assert_eq!(misfit(&n, &p).unwrap().from, From::Missing);
+        let m = misfit(&n, &p).unwrap();
+        assert_eq!(m.from, From::Missing);
+        assert!(fail_body("k", &m).contains("에이전트 설정의 「모델과 연결」에서"));
         n.line_model = Some("m".into());
         assert_eq!(misfit(&n, &p), None);
     }
