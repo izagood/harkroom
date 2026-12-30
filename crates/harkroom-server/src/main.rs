@@ -981,7 +981,18 @@ async fn main() {
     if let Some(w) = &exec_credential {
         use harkroom_server::core::exec_line_device as d;
         match write::missing_in(w, d::LINE_DEVICE_PRIVILEGES, &[]).await {
-            Ok(m) if m.is_empty() => d::enable(),
+            Ok(m) if m.is_empty() => {
+                d::enable();
+                // 기기 목록 바꾸기는 지우기 권한이 더 있어야 한다.
+                match write::missing_in(w, d::DEVICE_SET_PRIVILEGES, &[]).await {
+                    Ok(m) if m.is_empty() => d::enable_set(),
+                    Ok(m) => eprintln!("front: exec key devices off — missing privileges {m:?}"),
+                    Err(e) => eprintln!(
+                        "front: exec key devices off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    ),
+                }
+            }
             Ok(m) => eprintln!("front: exec line device off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: exec line device off — privilege check failed ({})",
@@ -7919,6 +7930,11 @@ async fn enable_cred_tier(pool: &sqlx::PgPool) {
                 if ct::no_busy() { "dropped" } else { "kept" },
                 ct::NO_BUSY_ENV
             );
+            match write::missing_in(pool, ct::KEY_RUN_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => ct::enable_key_run(),
+                Ok(m) => eprintln!("front: key device run check off — missing privileges {m:?}"),
+                Err(_) => eprintln!("front: key device run check off — privilege check failed"),
+            }
             // X5b — 하네스 집합으로 고르기(`on` 일 때만 쓰인다). 권한이 없으면 첫 하네스 하나로 고른다(지금 그대로) — 기동은 막지 않는다.
             match write::missing_in(pool, ct::HARNESS_PICK_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => {

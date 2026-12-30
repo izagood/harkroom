@@ -178,9 +178,7 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
             )
             .await
             .map(|j| match (j.verdict, limited) {
-                (Err(super::agent_exec_credential::Denial::WrongOperator), Some((c, h)))
-                    if exhausted.is_some() =>
-                {
+                (Err(d), Some((c, h))) if exhausted.is_some() && d.off_device() => {
                     picked_harness = multi.then_some(h);
                     Ok(c)
                 }

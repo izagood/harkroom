@@ -1115,6 +1115,8 @@ pub struct Added {
     pub new_harness: Option<String>,
     /// 「키 넣기」 줄이 새로 들어 그 비밀의 부여도 세웠다.
     pub key_granted: bool,
+    /// 기기를 더하며 그 기기를 키 줄의 쓸 기기에도 새로 적었다([`super::device_allow`] 만 채운다).
+    pub key_device_added: bool,
     /// 새 하네스가 들어 트리거가 멈춘 비밀 허락의 id(정지 알림이 켜져 있을 때만).
     pub stopped: Vec<String>,
 }
@@ -1257,6 +1259,7 @@ pub async fn allow_add_in_harness(
     Ok(Ok(Added {
         new_harness,
         key_granted: key.is_some(),
+        key_device_added: false,
         stopped,
     }))
 }

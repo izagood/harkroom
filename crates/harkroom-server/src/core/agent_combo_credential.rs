@@ -184,7 +184,9 @@ async fn choose_line(
         limited = Some(line);
     }
     // 정한 줄이 다른 기기의 것인데 이 기기에 한도에 닿은 구독이 있으면 그 줄이다 — 임대 발급과 같다. 턴이 한도에 닿아 기다린다.
-    if let (Err(xc::Denial::WrongOperator), Some((c, h))) = (&judged.verdict, limited) {
+    if let (Err(d), Some((c, h))) = (&judged.verdict, limited)
+        && d.off_device()
+    {
         return Ok((Ok(c), h, false));
     }
     Ok((judged.verdict, None, false))
