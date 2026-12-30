@@ -2968,6 +2968,18 @@ class StringsKo implements Strings {
 
   @override
   String get settingAskFieldChannels => '채널';
+  @override
+  String get settingAskFieldPool => '쓰는 차례';
+  @override
+  String get settingAskNow => '지금';
+  @override
+  String get settingAskNext => '바꾼 뒤';
+  @override
+  String get settingAskSideCompany => '회사';
+  @override
+  String get settingAskSidePersonal => '개인';
+  @override
+  String get settingAskSideNone => '회사/개인 표시 없음';
 
   @override
   String get settingAskActionChannelMemberAdded => '채널에 넣는다';

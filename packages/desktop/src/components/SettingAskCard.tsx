@@ -29,7 +29,7 @@ export function readSettingAsk(meta: Record<string, unknown> | undefined): Setti
 }
 
 const WHY = ['delete', 'self_change', 'other_delegate', 'pool_crosses', 'model_crosses', 'admin_agent', 'not_asked', 'others_spoke'] as const;
-const FIELDS = ['handle', 'displayName', 'instructions', 'model', 'channels'] as const;
+const FIELDS = ['handle', 'displayName', 'instructions', 'model', 'pool', 'channels'] as const;
 const ACTIONS = ['agent.created', 'agent.updated', 'agent.deleted', 'channel.member.added', 'channel.member.removed'] as const;
 /** 모르는 종류는 서버가 준 이름 그대로 — 새 종류가 먼저 와도 빈칸이 되지 않는다. */
 const known = <K extends string>(list: readonly K[], k: string): k is K => (list as readonly string[]).includes(k);
@@ -136,7 +136,15 @@ function Value({ v, name }: { v: unknown; name: string }) {
   if (name === 'channels' && Array.isArray(v)) {
     return <>{v.map((id) => channels.find((c) => c.id === id)).map((c) => (c ? `#${c.name}` : t('settingAsk.unknownChannel'))).join(', ')}</>;
   }
+  if (name === 'pool' && Array.isArray(v)) return <ol className="list-none">{v.map((l, i) => <li key={i}>{lineText(l as PoolLine, t)}</li>)}</ol>;
   return <>{typeof v === 'string' ? v : JSON.stringify(v)}</>;
+}
+
+/** 쓰는 차례의 한 줄. `side` 가 없으면 정하는 사람의 줄이 아니라 표시를 모르는 것이다. */
+interface PoolLine { order: number; name: string; pool?: string; side?: 'company' | 'personal' | null }
+function lineText(l: PoolLine, t: Translate): string {
+  const side = l.side === 'company' || l.side === 'personal' ? t(`settingAsk.side.${l.side}`) : t('settingAsk.side.none');
+  return `${l.order}. ${l.pool ? `${l.pool} (${l.name})` : l.name} · ${side}`;
 }
 
 function FieldRow({ name, change }: { name: string; change: SettingApprovalChange['fields'][string] }) {
@@ -158,6 +166,15 @@ function FieldRow({ name, change }: { name: string; change: SettingApprovalChang
             ? <span key={i} className="block text-fg-muted">… {t('settingAsk.sameLines', { count: l.same })}</span>
             : <span key={i} className={`block ${l.mark === '−' ? 'text-fg-muted' : ''}`}>{l.mark} {l.text}</span>))}
         </pre>
+      </>
+    );
+  } else if (name === 'pool') {
+    body = (
+      <>
+        <p className="text-meta text-fg-muted">{t('settingAsk.now')}</p>
+        {beforeWithheld ? <p className="text-fg-muted">{t('settingAsk.withheld')}</p> : <Value v={before} name={name} />}
+        <p className="mt-1 text-meta text-fg-muted">{t('settingAsk.next')}</p>
+        <div className="font-semibold"><Value v={after} name={name} /></div>
       </>
     );
   } else {

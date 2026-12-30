@@ -647,7 +647,7 @@ pub fn allow_add_refusal_sql(wide: bool, tier: bool) -> &'static str {
 
 /// 거절된 넣기의 까닭을 읽어 서버 로그에 남기고 답할 오류를 고른다. 로그에는 까닭과 id 셋만 싣는다(이름·풀 이름·기기 없음).
 /// 까닭을 못 읽으면 `Forbidden` 이다. 거절된 tx 안에서 부른다 — 부른 쪽이 그 tx 를 버린다.
-async fn allow_add_refused(
+pub(super) async fn allow_add_refused(
     tx: &mut sqlx::PgConnection,
     actor: &str,
     agent_id: &str,

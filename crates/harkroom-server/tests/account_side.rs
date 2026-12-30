@@ -9,6 +9,7 @@ use harkroom_server::core::exec_combo::ComboError;
 use harkroom_server::core::exec_combo_routes::ExecComboState;
 use harkroom_server::core::exec_credential as xc;
 use harkroom_server::core::exec_credential_routes;
+use harkroom_server::core::operator_pools::PRESENCE_UPSERT_SQL;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -433,4 +434,77 @@ async fn pointing_a_key_line_elsewhere_clears_its_mark() {
     .await;
     assert_eq!(x.side(&line).await, None);
     assert_eq!(x.side(&kept).await.as_deref(), Some("personal"));
+}
+
+#[tokio::test]
+async fn a_new_device_on_a_marked_pool_clears_the_mark() {
+    let Some(x) = setup().await else { return };
+    let owner = x.human("ap-owner", "member").await;
+    let (first, second) = (
+        x.device("ap-first", &owner).await,
+        x.device("ap-second", &owner).await,
+    );
+    let line = x.pool_line(&first, "ap-pool").await;
+    let other = x.pool_line(&first, "ap-other").await;
+    // 표시 칸의 GRANT 가 없는 자리에서도 지워지는지는 트리거가 맡는다 — 기기 보고가 쓰는 문장 그대로 쓴다.
+    let report = async |device: &str, usable: i32| {
+        sqlx::query(PRESENCE_UPSERT_SQL)
+            .bind(device)
+            .bind("claude-code")
+            .bind("ap-pool")
+            .bind(usable)
+            .bind(4)
+            .execute(&x.pool)
+            .await
+            .unwrap();
+    };
+    report(&first, 1).await;
+    for l in [&line, &other] {
+        x.mark("ap-owner", l, json!("personal")).await;
+    }
+    report(&first, 2).await;
+    assert_eq!(x.side(&line).await.as_deref(), Some("personal"));
+    report(&second, 1).await;
+    assert_eq!(x.side(&line).await, None);
+    assert_eq!(x.side(&other).await.as_deref(), Some("personal"));
+    // 다시 적으면 두 기기가 수를 보고해도 남는다.
+    x.mark("ap-owner", &line, json!("company")).await;
+    report(&first, 3).await;
+    report(&second, 3).await;
+    assert_eq!(x.side(&line).await.as_deref(), Some("company"));
+}
+
+#[tokio::test]
+async fn a_key_value_from_someone_else_clears_the_mark() {
+    let Some(x) = setup().await else { return };
+    let owner = x.human("an-owner", "member").await;
+    let bot = x.agent("an-bot", &owner).await;
+    let (line, link) = x.key_line(&owner, "an-key").await;
+    let (kept, _) = x.key_line(&owner, "an-kept").await;
+    let secret = x
+        .id(
+            "select secret_id::text from exec_key_link where id = $1::uuid",
+            &[&link],
+        )
+        .await;
+    for l in [&line, &kept] {
+        x.mark("an-owner", l, json!("company")).await;
+    }
+    let put = async |version: i32, by: Option<&str>| {
+        sqlx::query("insert into secret_version(secret_id, version, sealed, size_bytes, created_by) values ($1::uuid, $2, 'x', 1, $3::uuid)")
+            .bind(&secret)
+            .bind(version)
+            .bind(by)
+            .execute(&x.write)
+            .await
+            .unwrap();
+    };
+    put(1, Some(&owner)).await;
+    assert_eq!(x.side(&line).await.as_deref(), Some("company"));
+    for (version, by) in [(2, Some(bot.as_str())), (3, None)] {
+        x.mark("an-owner", &line, json!("company")).await;
+        put(version, by).await;
+        assert_eq!(x.side(&line).await, None, "{by:?}");
+    }
+    assert_eq!(x.side(&kept).await.as_deref(), Some("company"));
 }

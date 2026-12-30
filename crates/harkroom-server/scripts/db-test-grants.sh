@@ -267,7 +267,7 @@ WAKE_ORIGIN_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WAKE_ONLY_ON_GRANTS[@]}" 'inser
 # 턴 끝 판정은 임대를 내고 끝내며(`turn_lease`) 작업 판을 쓴다(`work`).
 TURN_END_JUDGE_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WORK_GRANTS[@]}")
 # 회사/개인 표시(325, `account_side::PRIVILEGES`) — 자격 길의 나머지 권한은 읽기다.
-ACCOUNT_SIDE_GRANTS=('update (account_side) on exec_credential' 'insert on audit_log')
+ACCOUNT_SIDE_GRANTS=('update (account_side) on exec_credential' 'insert on audit_log' 'insert on credential_presence' 'insert on secret_version')
 
 # 정리 회차를 보통 턴으로(마이그 233): 임대를 내고 끝내는 역할·글 쓰는 역할·sweep 역할이 bg_job 에 새 GRANT 없이 회차를 옮기는지 본다.
 BG_ROUND_GRANTS=("${BG_GRANTS[@]}" "${TURN_LEASE_GRANTS[@]}" 'insert on message')
@@ -454,6 +454,7 @@ TESTS=(
   failure_repeat
   setting_card
   setting_delegate
+  setting_pool
   setting_tool
   extra_setting_leak
   stuck_card

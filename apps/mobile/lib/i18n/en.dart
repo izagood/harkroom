@@ -2966,6 +2966,18 @@ class StringsEn implements Strings {
 
   @override
   String get settingAskFieldChannels => 'Channel';
+  @override
+  String get settingAskFieldPool => 'Accounts, in order';
+  @override
+  String get settingAskNow => 'Now';
+  @override
+  String get settingAskNext => 'After';
+  @override
+  String get settingAskSideCompany => 'Company';
+  @override
+  String get settingAskSidePersonal => 'Personal';
+  @override
+  String get settingAskSideNone => 'Not marked company or personal';
 
   @override
   String get settingAskActionChannelMemberAdded => 'add to channel';

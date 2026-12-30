@@ -11,6 +11,7 @@ use crate::core::msg_post::PostState;
 use crate::core::setting_apply::{Caller, Done, Refused, apply, parse};
 use crate::core::setting_change::Veil;
 use crate::core::setting_judge::reader;
+use crate::core::setting_pool;
 use crate::lists::is_zod_uuid;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -38,12 +39,12 @@ fn tools() -> String {
     let tool = |name: &str, about: &str, schema: Value| json!({ "name": name, "description": about, "inputSchema": schema, "execution": { "taskSupport": "forbidden" } });
     let get = tool(
         GET,
-        "설정을 바꿀 수 있는 에이전트를 읽는다 — 사람이 지정한 에이전트가, 그 사람의 요청으로 도는 턴에서만. agentId 를 주면 그 에이전트의 지시문까지 준다. 비밀로 보이는 값은 withheld 로 가린다",
+        "설정을 바꿀 수 있는 에이전트를 읽는다 — 사람이 지정한 에이전트가, 그 사람의 요청으로 도는 턴에서만. agentId 를 주면 그 에이전트의 지시문과 쓰는 차례(pool), 넣을 수 있는 줄(lines)까지 준다. side 는 회사(company)·개인(personal) 표시이고 null 은 표시 없음이다. 비밀로 보이는 값은 withheld 로 가린다",
         json!({ "type": "object", "properties": { "agentId": id("하나만 자세히 볼 에이전트") }, "additionalProperties": false }),
     );
     let change = tool(
         CHANGE,
-        "에이전트를 만들고(create), 이름·지시문·모델을 고치고(update), 채널에 넣고(join) 뺀다(leave). 지우기(delete)는 언제나 승인 카드로 가고 한 부름에 하나만 된다. 사람이 지정한 에이전트만 쓴다. changes 는 전부 적용되거나 하나도 적용되지 않는다. 적용하면 이 스레드에 한 줄이 남으니 같은 내용을 따로 알리지 않는다. needs_approval 은 사람의 승인이 있어야 하는 변경이다 — cardMessageId 가 있으면 이 스레드에 카드가 섰고, 승인하면 서버가 적용하므로 다시 부르지 않는다. 비밀을 가진 에이전트의 지시문을 바꾸면 비밀 주인이 다시 승인할 때까지 그 비밀이 멈춘다. 비밀 값은 적지 않는다",
+        "에이전트를 만들고(create), 이름·지시문·모델을 고치고(update), 채널에 넣고(join) 뺀다(leave). 쓰는 차례(pool)는 groups 로 통째로 바꾼다 — 빠진 줄은 목록에서 빠진다. 회사와 개인을 넘거나 표시가 없으면 승인 카드로 간다. 지우기(delete)는 언제나 승인 카드로 가고 한 부름에 하나만 된다. 사람이 지정한 에이전트만 쓴다. changes 는 전부 적용되거나 하나도 적용되지 않는다. 적용하면 이 스레드에 한 줄이 남으니 같은 내용을 따로 알리지 않는다. needs_approval 은 사람의 승인이 있어야 하는 변경이다 — cardMessageId 가 있으면 이 스레드에 카드가 섰고, 승인하면 서버가 적용하므로 다시 부르지 않는다. 비밀을 가진 에이전트의 지시문을 바꾸면 비밀 주인이 다시 승인할 때까지 그 비밀이 멈춘다. 비밀 값은 적지 않는다",
         json!({
             "type": "object",
             "properties": { "changes": {
@@ -51,13 +52,14 @@ fn tools() -> String {
                 "items": {
                     "type": "object",
                     "properties": {
-                        "op": { "type": "string", "enum": ["create", "update", "join", "leave", "delete"] },
-                        "agentId": id("update·join·leave·delete 의 대상"),
+                        "op": { "type": "string", "enum": ["create", "update", "join", "leave", "pool", "delete"] },
+                        "agentId": id("update·join·leave·pool·delete 의 대상"),
                         "channelId": id("join·leave 의 채널"),
                         "handle": text(64, "create 에 필수"),
                         "displayName": text(64, "create 에 필수"),
                         "instructions": text(8000, "지시문 전체 — 있던 글을 덮는다"),
                         "model": { "type": ["string", "null"], "maxLength": 64, "description": "null 이면 하네스의 기본 모델" },
+                        "groups": { "type": "array", "maxItems": 64, "description": "pool 에 필수 — 줄 id 의 묶음들. 앞 묶음부터 쓰고, 한 묶음 안에서는 서버가 고른다", "items": { "type": "array", "items": { "type": "string", "format": "uuid" } } },
                         "channels": { "type": "array", "items": { "type": "string", "format": "uuid" }, "maxItems": 20, "description": "create 에서 바로 넣을 채널" },
                     },
                     "required": ["op"], "additionalProperties": false,
@@ -101,6 +103,15 @@ fn refused(r: &Refused) -> String {
         "too_many_cards" => "nothing was applied: too many approval cards are already waiting",
         "secret_in_value" => {
             "nothing was applied: a new value or the name of the agent holds a stored secret or could not be checked, so it cannot be shown for approval"
+        }
+        "key_needs_person" => {
+            "nothing was applied: a key entered in the app can only be added or removed there by its owner; its order can be changed here"
+        }
+        "pool_not_on_device" => {
+            "nothing was applied: that pool is not on a device this agent runs on"
+        }
+        "line_not_allowed" => {
+            "nothing was applied: no such line, or the person who chose this agent may not add it"
         }
         "cannot_delete_self" => "nothing was applied: an agent cannot delete itself",
         "needs_approval" => {
@@ -184,6 +195,13 @@ async fn read(
         .bind(only)
         .fetch_all(&mut *tx)
         .await?;
+    let detail = match only {
+        Some(agent) if !rows.is_empty() => Some((
+            setting_pool::chain_json(&mut tx, agent, &grantor.id).await?,
+            setting_pool::offers(&mut tx, &grantor.id).await?,
+        )),
+        _ => None,
+    };
     tx.rollback().await?;
     if only.is_some() && rows.is_empty() {
         return Ok(err("not_found", "no such agent"));
@@ -192,7 +210,8 @@ async fn read(
         true => json!({ "withheld": true }),
         false => v,
     };
-    let agents: Vec<Value> = rows
+    let each = |v: Vec<Value>| Value::from(v.into_iter().map(show).collect::<Vec<_>>());
+    let mut agents: Vec<Value> = rows
         .into_iter()
         .map(|(id, handle, name, model, instructions, channels)| {
             let mut v = json!({
@@ -205,7 +224,13 @@ async fn read(
             v
         })
         .collect();
-    Ok(answer(&json!({ "agents": agents })))
+    let Some((pool, lines)) = detail else {
+        return Ok(answer(&json!({ "agents": agents })));
+    };
+    if let (Some(a), Value::Array(pool)) = (agents.first_mut(), pool) {
+        a["pool"] = each(pool);
+    }
+    Ok(answer(&json!({ "agents": agents, "lines": each(lines) })))
 }
 
 /// 두 도구의 답. `operator`·`cause` 는 오퍼레이터를 거친 요청의 것만 넘긴다. `None` 은 DB 오류다.
