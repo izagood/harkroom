@@ -13,9 +13,9 @@
 use super::automation_approve::{broken, invalid_body};
 use super::automation_delete::end_automation_mandates;
 use super::mcp::automation_propose::{
-    jsonb_order, parse_patch, stringify_ordered, zod_trigger_order,
+    PatchArgs, jsonb_order, parse_patch, stringify_ordered, zod_trigger_order,
 };
-use crate::auth::{RequireAccount, Via};
+use crate::auth::{Account, RequireAccount, Via};
 use crate::directory::{internal, json_err};
 use crate::write::Body;
 use axum::body::to_bytes;
@@ -134,6 +134,20 @@ pub async fn patch(
     let Some(p) = parsed else {
         return invalid_body();
     };
+    let by_session = me.kind == "human" && auth.via == Some(Via::Session);
+    apply(&st, &me, by_session, &id, p, None).await
+}
+
+/// 판정하고 쓴다 — 사람이 고치기와 수정 제안 승인([`super::automation_edit::approve`])이 같이 지난다.
+/// `edit` 가 있으면 그 제안을 같은 트랜잭션에서 거둔다. 그 사이 바뀌었으면 아무것도 쓰지 않는다.
+pub(crate) async fn apply(
+    st: &PatchState,
+    me: &Account,
+    by_session: bool,
+    id: &str,
+    p: PatchArgs,
+    edit: Option<&str>,
+) -> Response {
     if let Some(ch) = &p.channel {
         let exists: Option<i32> =
             match sqlx::query_scalar("select 1 from channel where id = $1::uuid")
@@ -178,7 +192,7 @@ pub async fn patch(
         }
     }
     let cur: Option<(String, String, String, bool, bool)> = match sqlx::query_as(CUR_SQL)
-        .bind(&id)
+        .bind(id)
         .bind(&me.id)
         .fetch_optional(&st.write)
         .await
@@ -235,9 +249,22 @@ pub async fn patch(
         Ok(t) => t,
         Err(e) => return internal(e),
     };
+    if let Some(edit) = edit {
+        match sqlx::query(super::automation_edit::TAKE_SQL)
+            .bind(id)
+            .bind(edit)
+            .execute(&mut *tx)
+            .await
+        {
+            // tx 는 버려지며 되돌린다.
+            Ok(r) if r.rows_affected() == 0 => return super::automation_edit::edit_changed(),
+            Ok(_) => {}
+            Err(e) => return internal(e),
+        }
+    }
     if no_ingress
         && let Err(e) = sqlx::query(CLEAR_INGRESS_SQL)
-            .bind(&id)
+            .bind(id)
             .bind(&me.id)
             .execute(&mut *tx)
             .await
@@ -245,7 +272,7 @@ pub async fn patch(
         return internal(e);
     }
     let view: Option<String> = match sqlx::query_scalar(super::automations_read::PATCH_SQL)
-        .bind(&id)
+        .bind(id)
         .bind(&me.id)
         .bind(&p.name)
         .bind(&p.body)
@@ -274,22 +301,21 @@ pub async fn patch(
         || p.trigger
             .as_ref()
             .is_some_and(|t| trigger_changed(t, &cur_trigger));
-    let by_session = me.kind == "human" && auth.via == Some(Via::Session);
     if changed {
         if let Err(e) = sqlx::query(SESSION_SQL)
-            .bind(&id)
+            .bind(id)
             .bind(by_session)
             .execute(&st.write)
             .await
         {
             return internal(e);
         }
-        if let Err(e) = end_automation_mandates(&st.write, &id, "automation_changed").await {
+        if let Err(e) = end_automation_mandates(&st.write, id, "automation_changed").await {
             return internal(e);
         }
     } else if p.enabled == Some(false)
         && cur_enabled
-        && let Err(e) = end_automation_mandates(&st.write, &id, "automation_off").await
+        && let Err(e) = end_automation_mandates(&st.write, id, "automation_off").await
     {
         return internal(e);
     }
@@ -309,6 +335,14 @@ pub fn routes(
     use crate::route_table::Table;
     let t = Table::<Arc<PatchState>>::new()
         .patch("/automations/{id}", patch)
+        .post(
+            "/automations/{id}/edits/{editId}/approve",
+            super::automation_edit::approve,
+        )
+        .delete(
+            "/automations/{id}/edits/{editId}",
+            super::automation_edit::decline,
+        )
         .map(|r| {
             r.route_layer(axum::middleware::from_fn_with_state(
                 auth,

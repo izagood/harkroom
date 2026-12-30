@@ -97,6 +97,17 @@ pub struct GateRequeue {
     pub since: u64,
 }
 
+/// 임대와 어긋난 부품을 다시 짓는 판정([`Ledger::rebuild_wait`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RebuildWait {
+    /// 지금 이 몸통 안에서 바로 다시 짓는다 — 장부의 「도는 중」과 시도 수를 그대로 둔다.
+    Now,
+    /// 바로 짓기를 다 썼다 — 미뤘다가 다시 띄운다.
+    Later,
+    /// 시간 상한을 넘었다 — 호출자가 실패로 알린다.
+    GiveUp,
+}
+
 /// admit 앞쪽 관문(스레드를 보기 전)의 판정.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreGate {
@@ -603,32 +614,28 @@ impl Ledger {
         true
     }
 
-    /// X5c·H6 — 임대의 하네스·모델과 지은 부품이 어긋나 다시 짓는다. 앞 [`REBUILD_FAST_MAX`] 번은 **바로** 다시 띄울 수 있게 두고
-    /// (다시 지은 부품은 임대 값으로 지어지므로 보통 한 번이면 맞는다 — 매 턴 15초를 물지 않는다), 그 뒤로는 [`Self::lease_wait`]
-    /// 처럼 미룬다. 시간 상한(`LEASE_WAIT_MAX_MS`)은 첫 어긋남부터 같이 센다 — 넘으면 `false`(호출자가 실패로 알린다).
-    pub fn rebuild_wait(&mut self, lead: i64, tried: u32, now: u64) -> bool {
+    /// X5c·H6 — 임대의 하네스·모델과 지은 부품이 어긋나 다시 짓는다. 앞 [`REBUILD_FAST_MAX`] 번은 **놓지 않고 그 자리에서**
+    /// 다시 짓는다(다시 지은 부품은 임대 값으로 지어지므로 보통 한 번이면 맞는다). 놓고 다음 폴을 기다리면 그 사이 물러나는 러너가
+    /// 이 부름을 「도는 턴」으로 보지 않고 임대를 놓는다. 그 뒤로는 [`Self::lease_wait`] 처럼 미룬다.
+    /// 시간 상한(`LEASE_WAIT_MAX_MS`)은 첫 어긋남부터 같이 센다.
+    pub fn rebuild_wait(&mut self, lead: i64, tried: u32, now: u64) -> RebuildWait {
         let since = self.lease_waits.get(&lead).copied().unwrap_or(now);
         if now.saturating_sub(since) >= LEASE_WAIT_MAX_MS {
             self.lease_waits.remove(&lead);
             self.rebuilds.remove(&lead);
-            return false;
+            return RebuildWait::GiveUp;
         }
         let n = self.rebuilds.entry(lead).or_insert(0);
         if *n >= REBUILD_FAST_MAX {
-            return self.lease_wait(lead, tried, now);
+            return if self.lease_wait(lead, tried, now) {
+                RebuildWait::Later
+            } else {
+                RebuildWait::GiveUp
+            };
         }
         *n += 1;
         self.lease_waits.insert(lead, since);
-        let noticed = self.attempts.get(&lead).is_some_and(|a| a.noticed);
-        self.attempts.insert(
-            lead,
-            Attempt {
-                tried: tried.saturating_sub(1),
-                not_before: now,
-                noticed,
-            },
-        );
-        true
+        RebuildWait::Now
     }
 
     /// 임대가 정해졌다(받았든 상한을 넘겼든) — 대기 표에서 지운다.

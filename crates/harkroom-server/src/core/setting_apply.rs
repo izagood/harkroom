@@ -1,4 +1,4 @@
-//! 에이전트가 청한 설정 변경을 적용한다 — 만들기, 이름·지시문·모델 고치기, 채널에 넣기·빼기.
+//! 에이전트가 청한 설정 변경을 적용한다 — 만들기, 이름·지시문·모델 고치기, 쓰는 차례(풀) 바꾸기, 채널에 넣기·빼기.
 //!
 //! - 한 번의 부름은 **한 트랜잭션**이다: 판정([`super::setting_judge::judge`]) → 쓰기 → 기록([`super::setting_change::record`]) → 스레드 한 줄.
 //!   하나라도 카드·거절·실패면 앞의 변경과 기록과 글이 모두 되돌아간다. 그래서 글을 세우는 트랜잭션의 훅([`BeforeCommit`]) 안에서 한다.
@@ -6,6 +6,7 @@
 //!   [`Job`] 이 돈다: 세울 때는 저장점 안에서 돌려 보고 되돌려([`Mode::Preview`]) 앞뒤 값을 얻고, 승인하면 처음부터 다시 돌린다([`Mode::Approved`]).
 //! - 기록과 스레드 줄에는 가린 값만 쓴다([`Veil`]). 줄의 이름도 기록을 거르는 것과 같은 판정을 지난다.
 //! - 커밋한 뒤의 일(비밀 허락의 다시 승인 알림, 채널 들고남 알림)은 요청이 끊겨도 끝까지 간다.
+use super::account_side;
 use super::agent_create::{Created, Edited, check_body, check_patch, create_in, edit_in};
 use super::audience::audience_for;
 use super::channel_members::{set_member, tell_added, tell_dropped};
@@ -16,10 +17,13 @@ use super::msg_post::{
 };
 use super::setting_change::{Change, Field, How, Kind, RecordError, Recorded, Veil, record};
 use super::setting_judge::{
-    Action, Basis, CardWhy, DenyWhy, Turn, Verdict, approved, judge, place,
+    Action, Basis, CardWhy, DenyWhy, Turn, Verdict, approved, ground, judge, place,
 };
 use super::shared_instructions::audit_in;
-use super::{agent_delete, exec_credential, grant_keep, grant_pause, setting_card};
+use super::{
+    agent_delete, exec_credential, exec_credential_push, exec_key_remove, grant_keep, grant_pause,
+    setting_card, setting_pool,
+};
 use crate::auth::Account;
 use crate::lists::is_zod_uuid;
 use crate::write::AuditEntry;
@@ -62,6 +66,12 @@ pub enum Ask {
         agent: String,
         channel: String,
     },
+    /// 쓰는 차례를 통째로. `tiers` 는 같은 자리 줄의 묶음 번호(1 부터).
+    Pool {
+        agent: String,
+        ids: Vec<String>,
+        tiers: Vec<i16>,
+    },
     /// 언제나 카드로 간다. 한 부름에 이것 하나만.
     Delete {
         agent: String,
@@ -93,6 +103,16 @@ impl Ask {
             Ask::Leave { agent, channel } => {
                 json!({ "op": "leave", "agentId": agent, "channelId": channel })
             }
+            Ask::Pool { agent, ids, tiers } => {
+                let mut groups: Vec<Vec<&String>> = Vec::new();
+                for (i, id) in ids.iter().enumerate() {
+                    match groups.last_mut() {
+                        Some(g) if tiers[i] == tiers[i - 1] => g.push(id),
+                        _ => groups.push(vec![id]),
+                    }
+                }
+                json!({ "op": "pool", "agentId": agent, "groups": groups })
+            }
             Ask::Delete { agent } => json!({ "op": "delete", "agentId": agent }),
         }
     }
@@ -106,8 +126,9 @@ fn one(v: &Value) -> Result<Ask, String> {
         "create" => &["handle", "displayName", "instructions", "model", "channels"],
         "update" => &["agentId", "handle", "displayName", "instructions", "model"],
         "join" | "leave" => &["agentId", "channelId"],
+        "pool" => &["agentId", "groups"],
         "delete" => &["agentId"],
-        _ => return Err("op must be create, update, join, leave or delete".into()),
+        _ => return Err("op must be create, update, join, leave, pool or delete".into()),
     };
     if let Some(k) = o.keys().find(|k| *k != "op" && !open.contains(&k.as_str())) {
         // 모르는 칸 이름은 부른 쪽의 글자다 — 길면 자른다.
@@ -156,6 +177,17 @@ fn one(v: &Value) -> Result<Ask, String> {
             agent: id("agentId")?,
             channel: id("channelId")?,
         },
+        "pool" => {
+            let groups = json!({ "groups": o.get("groups") });
+            let (ids, tiers) = exec_credential::parse_groups(&groups).map_err(|_| {
+                "groups must be lists of distinct line ids, in the order to use them".to_owned()
+            })?;
+            Ask::Pool {
+                agent: id("agentId")?,
+                ids,
+                tiers,
+            }
+        }
         _ => Ask::Delete {
             agent: id("agentId")?,
         },
@@ -240,6 +272,10 @@ pub struct Done {
     /// 이번에 멈춘 비밀 허락 수.
     pub paused: u64,
     pauses: Vec<Paused>,
+    /// 쓰는 차례에 새 하네스가 들어 멈춘 비밀 허락.
+    line_stops: Vec<String>,
+    /// 쓰는 차례에 넣거나 뺀 (에이전트, 줄).
+    lines: Vec<(String, String)>,
     /// 채널·에이전트·넣었나.
     moves: Vec<(String, String, bool)>,
     /// 지우면 함께 사라지는 것(카드에 보일 것).
@@ -264,22 +300,6 @@ impl Caller {
             cause: &self.cause,
         }
     }
-}
-
-/// 모델을 바꾸면 도는 계정이 달라질 수 있나. 쓸 수 있는 자격 줄이 구독 풀이나 키 하나뿐이면 모델이 무엇이든 그 줄로 돈다. 줄이 여럿이면 모델에 맞는
-/// 줄로 옮겨 갈 수 있고, 기기 로그인 줄은 모델에 따라 다른 로그인을 쓸 수 있다 — 어느 쪽 계정인지 모르므로 `None` 이다.
-async fn model_crosses(conn: &mut PgConnection, agent: &str) -> sqlx::Result<Option<bool>> {
-    let kinds: Vec<String> = sqlx::query_scalar(
-        "select c.kind from agent_exec_credential a join exec_credential c on c.id = a.credential_id \
-          where a.agent_id = $1::uuid",
-    )
-    .bind(agent)
-    .fetch_all(conn)
-    .await?;
-    Ok(match &kinds[..] {
-        [k] if k == "pool" || k == "key" => Some(false),
-        _ => None,
-    })
 }
 
 /// 어떻게 돌리나.
@@ -389,6 +409,17 @@ impl<'a> Job<'a> {
             .execute(conn)
             .await?;
         Ok(())
+    }
+
+    /// 지정한 사람 — 판정([`Self::may`])에 넣을 값을 먼저 구할 때 쓴다. 지정 줄이 잠겨 판정까지 같은 사람이다.
+    async fn person(&self, conn: &mut PgConnection) -> Result<String, Stop> {
+        match &self.mode {
+            Mode::Approved(b) => Ok(b.granted_by.clone()),
+            _ => match ground(conn, &self.who.turn()).await? {
+                Ok(b) => Ok(b.granted_by),
+                Err(d) => Err(no(d.code())),
+            },
+        }
     }
 
     async fn may(&mut self, conn: &mut PgConnection, action: Action<'_>) -> Result<Basis, Stop> {
@@ -595,6 +626,35 @@ impl<'a> Job<'a> {
                 self.done.removed = Some((agent.clone(), Arc::new(removed)));
                 Ok(())
             }
+            Ask::Pool { agent, ids, tiers } => {
+                // 판정과 쓰기가 한 트랜잭션이고, 견준 줄은 끝까지 잠긴다 — 그 사이 표시가 바뀌지 않는다.
+                let person = self.person(conn).await?;
+                let crosses = account_side::crosses(conn, agent, &person, ids).await?;
+                let basis = self.may(conn, Action::AgentPool { agent, crosses }).await?;
+                let person = &basis.granted_by;
+                let before = setting_pool::chain(conn, agent, person).await?;
+                let wrote = setting_pool::write(conn, person, agent, &before, ids, tiers);
+                let Some(wrote) = wrote.await?.map_err(no)? else {
+                    return Ok(());
+                };
+                let after = setting_pool::chain(conn, agent, person).await?;
+                if !wrote.harnesses.is_empty() {
+                    self.extra
+                        .insert("harnessesAdded".into(), json!(wrote.harnesses));
+                }
+                let field = Field {
+                    name: "pool",
+                    before: before.json,
+                    after: after.json,
+                };
+                self.note(conn, &basis, "agent.updated", agent, vec![field])
+                    .await?;
+                self.done.paused += wrote.paused;
+                self.done.line_stops.extend(wrote.stopped);
+                let moved = wrote.moved.into_iter().map(|id| (agent.clone(), id));
+                self.done.lines.extend(moved);
+                Ok(())
+            }
             Ask::Create { body, channels } => {
                 let basis = self.may(conn, Action::AgentCreate).await?;
                 let id = match create_in(conn, body, &basis.granted_by).await? {
@@ -616,6 +676,15 @@ impl<'a> Job<'a> {
                     .collect();
                 self.note(conn, &basis, "agent.created", &id, fields)
                     .await?;
+                // 만들며 고른 모델도 고칠 때와 같은 기준으로 본다.
+                if body.contains_key("model") {
+                    let crosses = setting_pool::model_crosses(conn, &id, &basis.granted_by).await?;
+                    let act = Action::AgentModel {
+                        agent: &id,
+                        crosses,
+                    };
+                    self.may(conn, act).await?;
+                }
                 for c in channels {
                     self.moved(conn, &id, c, true).await?;
                 }
@@ -630,7 +699,8 @@ impl<'a> Job<'a> {
                     basis = Some(self.may(conn, Action::AgentBehavior { agent }).await?);
                 }
                 if body.contains_key("model") {
-                    let crosses = model_crosses(conn, agent).await?;
+                    let person = self.person(conn).await?;
+                    let crosses = setting_pool::model_crosses(conn, agent, &person).await?;
                     basis = Some(
                         self.may(conn, Action::AgentModel { agent, crosses })
                             .await?,
@@ -704,6 +774,7 @@ pub(super) async fn lock_all(conn: &mut PgConnection, asks: &[Ask]) -> sqlx::Res
         .iter()
         .filter_map(|a| match a {
             Ask::Update { agent, body } => Some((agent.as_str(), body.contains_key("model"))),
+            Ask::Pool { agent, .. } => Some((agent.as_str(), true)),
             _ => None,
         })
         .collect();
@@ -716,6 +787,22 @@ pub(super) async fn lock_all(conn: &mut PgConnection, asks: &[Ask]) -> sqlx::Res
     }
     for (agent, _) in &edits {
         grant_keep::lock(conn, agent).await?;
+    }
+    // 넣기가 잡는 줄 잠금도 id 순으로 먼저 잡는다.
+    let mut lines: Vec<&String> = asks
+        .iter()
+        .flat_map(|a| match a {
+            Ask::Pool { ids, .. } => ids.as_slice(),
+            _ => &[],
+        })
+        .collect();
+    lines.sort_unstable();
+    lines.dedup();
+    for id in lines {
+        sqlx::query(exec_key_remove::CREDENTIAL_LOCK_SQL)
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
     }
     // 지우기는 부름에 하나뿐이다. 지정 줄보다 먼저 잡는다.
     for ask in asks {
@@ -790,6 +877,12 @@ pub(super) async fn after(st: &PostState, me: &Account, done: &Done) {
             &p.fields,
             p.stopped.clone(),
         ));
+    }
+    if !done.line_stops.is_empty() {
+        grant_pause::notify_line(me, false, done.line_stops.clone());
+    }
+    for (agent, line) in &done.lines {
+        exec_credential_push::line_changed(&st.write, agent, line);
     }
     for (channel, agent, add) in &done.moves {
         let told = match add {
@@ -879,6 +972,8 @@ mod tests {
     use super::*;
 
     const ID: &str = "0b5c2a1e-7d34-4f6a-9e81-3c2d4b5a6f70";
+    const OTHER: &str = "0b5c2a1e-7d34-4f6a-9e81-3c2d4b5a6f71";
+    const THIRD: &str = "0b5c2a1e-7d34-4f6a-9e81-3c2d4b5a6f72";
 
     #[test]
     fn takes_only_the_listed_fields() {
@@ -919,6 +1014,10 @@ mod tests {
             json!({ "op": "update", "agentId": ID, "instructions": null }),
             json!({ "op": "create", "handle": "new-bot" }),
             json!({ "op": "join", "agentId": ID }),
+            json!({ "op": "pool", "agentId": ID }),
+            json!({ "op": "pool", "agentId": ID, "groups": [] }),
+            json!({ "op": "pool", "agentId": ID, "groups": [[ID], [ID]] }),
+            json!({ "op": "pool", "agentId": ID, "groups": [["me"]] }),
             json!("x"),
         ] {
             assert!(ask(v.clone()).is_err(), "{v}");
@@ -936,6 +1035,7 @@ mod tests {
             { "op": "update", "agentId": ID, "instructions": "x" },
             { "op": "join", "agentId": ID, "channelId": ID },
             { "op": "leave", "agentId": ID, "channelId": ID },
+            { "op": "pool", "agentId": ID, "groups": [[ID, OTHER], [THIRD]] },
         ]);
         let asks = parse(&json!({ "changes": all })).unwrap();
         let again: Vec<Value> = asks.iter().map(Ask::to_json).collect();

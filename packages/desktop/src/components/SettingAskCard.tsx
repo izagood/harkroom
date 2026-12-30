@@ -29,7 +29,7 @@ export function readSettingAsk(meta: Record<string, unknown> | undefined): Setti
 }
 
 const WHY = ['delete', 'self_change', 'other_delegate', 'pool_crosses', 'model_crosses', 'admin_agent', 'not_asked', 'others_spoke'] as const;
-const FIELDS = ['handle', 'displayName', 'instructions', 'model', 'channels'] as const;
+const FIELDS = ['handle', 'displayName', 'instructions', 'model', 'pool', 'channels'] as const;
 const ACTIONS = ['agent.created', 'agent.updated', 'agent.deleted', 'channel.member.added', 'channel.member.removed'] as const;
 /** 모르는 종류는 서버가 준 이름 그대로 — 새 종류가 먼저 와도 빈칸이 되지 않는다. */
 const known = <K extends string>(list: readonly K[], k: string): k is K => (list as readonly string[]).includes(k);
@@ -129,15 +129,26 @@ export function changedLines(before: string, after: string): { lines: Line[]; to
   return { lines, total: a.length, added: count('+'), removed: count('−') };
 }
 
-function Value({ v, name }: { v: unknown; name: string }) {
+function Value({ v, name, tiered = false }: { v: unknown; name: string; tiered?: boolean }) {
   const t = useT();
   const channels = useActiveStore((s) => s.channels);
   if (v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0)) return <span className="text-fg-muted">{t('settingAsk.empty')}</span>;
   if (name === 'channels' && Array.isArray(v)) {
     return <>{v.map((id) => channels.find((c) => c.id === id)).map((c) => (c ? `#${c.name}` : t('settingAsk.unknownChannel'))).join(', ')}</>;
   }
+  if (name === 'pool' && Array.isArray(v)) return <ol className="list-none">{v.map((l, i) => <li key={i}>{lineText(l as PoolLine, tiered, t)}</li>)}</ol>;
   return <>{typeof v === 'string' ? v : JSON.stringify(v)}</>;
 }
+
+/** 쓰는 차례의 한 줄. `anyDevice` 는 기기를 정하지 않은 로그인 줄이고, 그 밖의 줄에 `side` 칸이 없으면 정하는 사람의 줄이 아니라 표시를 모르는 것이다. */
+interface PoolLine { order: number; name: string; kind?: string; pool?: string; anyDevice?: boolean; side?: 'company' | 'personal' | null }
+function lineText(l: PoolLine, tiered: boolean, t: Translate): string {
+  const side = l.side === 'company' || l.side === 'personal' ? l.side : l.side === undefined && !l.anyDevice ? 'unknown' : 'none';
+  const name = l.anyDevice ? t('execCred.localName') : l.kind === 'local' ? t('settingAsk.deviceLogin', { name: l.name }) : l.pool ? `${l.pool} (${l.name})` : l.name;
+  return `${tiered ? `${t('execCred.tier.n', { n: l.order })} ·` : `${l.order}.`} ${name} · ${t(`settingAsk.side.${side}`)}`;
+}
+/** 한 묶음에 줄이 둘 이상인가 — 그러면 번호가 되풀이되므로 단계로 적는다. */
+const sharesTier = (v: unknown) => Array.isArray(v) && new Set(v.map((l: PoolLine) => l.order)).size < v.length;
 
 function FieldRow({ name, change }: { name: string; change: SettingApprovalChange['fields'][string] }) {
   const t = useT();
@@ -158,6 +169,16 @@ function FieldRow({ name, change }: { name: string; change: SettingApprovalChang
             ? <span key={i} className="block text-fg-muted">… {t('settingAsk.sameLines', { count: l.same })}</span>
             : <span key={i} className={`block ${l.mark === '−' ? 'text-fg-muted' : ''}`}>{l.mark} {l.text}</span>))}
         </pre>
+      </>
+    );
+  } else if (name === 'pool') {
+    const tiered = sharesTier(before) || sharesTier(after);
+    body = (
+      <>
+        <p className="text-meta text-fg-muted">{t('settingAsk.now')}</p>
+        {beforeWithheld ? <p className="text-fg-muted">{t('settingAsk.withheld')}</p> : <Value v={before} name={name} tiered={tiered} />}
+        <p className="mt-1 text-meta text-fg-muted">{t('settingAsk.next')}</p>
+        <div className="font-semibold"><Value v={after} name={name} tiered={tiered} /></div>
       </>
     );
   } else {

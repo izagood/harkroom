@@ -155,8 +155,11 @@ pub fn judge(before: &[Option<Side>], after: &[Option<Side>]) -> Option<bool> {
     Some(crosses)
 }
 
-/// 에이전트 `$1` 이 지금 쓰는 줄과, 바꾼 뒤 쓸 줄 `$2`. 표시가 판정과 쓰기 사이에 바뀌지 않게 줄을 잠근다.
-const SIDES_SQL: &str = "select c.id::text, c.account_side, \
+/// 에이전트 `$1` 이 지금 쓰는 줄과, 바꾼 뒤 쓸 줄 `$2`. 표시는 `$3` 이 주인인 줄의 것만 준다. 표시가 판정과 쓰기 사이에 바뀌지 않게 줄을 잠근다.
+const SIDES_SQL: &str = "select c.id::text, \
+            case when (case when c.kind = 'key' then exists (select 1 from exec_key_link k join secret s on s.id = k.secret_id \
+                              where k.id = c.key_link_id and s.owner_account_id = $3::uuid) \
+                            else c.owner_account_id = $3::uuid end) then c.account_side end, \
             exists (select 1 from agent_exec_credential a where a.agent_id = $1::uuid and a.credential_id = c.id) \
        from exec_credential c \
       where c.id = any ($2::uuid[]) \
@@ -164,10 +167,12 @@ const SIDES_SQL: &str = "select c.id::text, c.account_side, \
       order by c.id for share of c";
 
 /// 에이전트의 「쓰는 차례」를 `after` 로 바꾸면 회사와 개인을 넘나드나. `Some(false)` 같은 쪽 · `Some(true)` 넘는다 · `None` 모른다.
+/// `person`(지정한 사람)이 주인이 아닌 줄은 표시 없음으로 센다 — 남이 적은 표시에 기대지 않고, 답으로 그 표시를 알려 주지도 않는다.
 /// 차례를 쓰는 트랜잭션에서 부른다 — 그 에이전트의 차례 쓰기를 트랜잭션 끝까지 줄 세운다. id 는 부르는 쪽이 uuid 인지 본 뒤 넘긴다.
 pub async fn crosses(
     conn: &mut PgConnection,
     agent: &str,
+    person: &str,
     after: &[String],
 ) -> sqlx::Result<Option<bool>> {
     sqlx::query(ALLOW_LOCK_SQL)
@@ -177,6 +182,7 @@ pub async fn crosses(
     let rows: Vec<(String, Option<String>, bool)> = sqlx::query_as(SIDES_SQL)
         .bind(agent)
         .bind(after)
+        .bind(person)
         .fetch_all(&mut *conn)
         .await?;
     let side = |s: &Option<String>| s.as_deref().and_then(Side::parse);

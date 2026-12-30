@@ -4,9 +4,11 @@
 use harkroom_server::auth::Account;
 use harkroom_server::core::mcp::msg_post::answer_fail;
 use harkroom_server::core::msg_post::PostState;
+use harkroom_server::core::relay::{CancelOutcome, RelayHub, set_process_relay};
 use harkroom_server::core::turn_settle::{settle_canceled_turn, settle_canceled_turn_of};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use std::sync::Arc;
 
 async fn one(pool: &PgPool, sql: &'static str, binds: &[&str]) -> String {
     let mut q = sqlx::query_scalar::<_, String>(sql);
@@ -405,4 +407,73 @@ async fn a_stopped_call_is_not_woken_again() {
         e.fire().await;
     }
     assert_eq!(e.lines().await.len(), 1);
+}
+
+/// 멈춘 직후(2초 안) 다시 부른 턴은 앞 턴의 멈춤을 제 것으로 읽지 않는다 — 429 면 예약이 선다. 정말 멈춘 턴은 DB 시계가 서버보다
+/// 앞서거나 뒤처져도 「멈춤」으로 닫힌다. 멈춤은 허브가 보낸 신호의 기억으로만 안다(감사 줄은 아직 없다).
+#[tokio::test]
+async fn a_call_made_right_after_a_stop_is_not_closed_by_it() {
+    let e = env(&url!(), "on").await;
+    let hub = RelayHub::new(None);
+    set_process_relay(hub.clone());
+    let _runner = hub.add_runner_as(&e.mate.id, "op/r", Arc::new(|_: &Value| true));
+    let shift = async |cause: &str, by: &str| {
+        exec(
+            &e.pool,
+            "update secret_turn_lease set created_at = now() + $2::text::interval where cause_message_id = $1::uuid",
+            &[cause, by],
+        )
+        .await;
+    };
+    let (old, _) = e.turn(&e.alice).await;
+    let frame = json!({ "type": "announce", "caps": ["cancel"], "sessions": [{
+        "sessionId": "s1", "agentAccountId": e.mate.id, "channelId": e.ch, "threadRootId": e.root,
+        "mode": "mention", "causeMessageId": old,
+        "harness": "claude", "startedAt": "2026-11-16T00:00:00Z", "acceptsInput": true }] });
+    hub.on_runner_frame(&e.mate.id, frame.as_object().unwrap());
+    assert_eq!(hub.cancel_session("s1", "h"), CancelOutcome::Ok);
+
+    // 새 턴의 임대 — 멈춘 지 1.5초 뒤, 그리고 DB 시계가 뒤처져 멈춤보다 앞선 것처럼 적힌 때.
+    let (new, _) = e.turn(&e.alice).await;
+    for by in ["1.5 seconds", "-1 seconds"] {
+        shift(&new, by).await;
+        let out = e.fold(Some(&new)).await;
+        assert_eq!(out["waiting"], true, "{by}: {out}");
+        assert_eq!((e.pending().await, e.failures().await), (1, 0), "{by}");
+        e.fire().await;
+    }
+
+    // 멈춘 턴 — 임대가 멈춤보다 앞선 보통 때, 그리고 DB 시계가 앞서 멈춤보다 늦은 것처럼 적힌 때.
+    for by in ["-1 minute", "1.5 seconds", "5 seconds"] {
+        shift(&old, by).await;
+        let out = e.fold(Some(&old)).await;
+        assert_eq!(
+            out["message"]["meta"]["failure"]["code"], "canceled",
+            "{by}: {out}"
+        );
+        assert_eq!(e.pending().await, 0, "{by}");
+    }
+}
+
+/// 앞 턴의 감사 줄이 새 턴의 임대보다 늦게 적혀도(위임자의 멈추기는 확인을 기다린 뒤에 적는다) 원인 글이 다르면 새 턴의 멈춤이 아니다.
+#[tokio::test]
+async fn a_late_audit_row_of_the_last_turn_does_not_close_the_next() {
+    let e = env(&url!(), "on").await;
+    let (old, _) = e.turn(&e.alice).await;
+    let (new, _) = e.turn(&e.alice).await;
+    exec(
+        &e.pool,
+        "insert into audit_log(actor_id, action, target, detail) values ($1::uuid, 'agent.turn.canceled', $2, \
+           jsonb_build_object('channelId', $3::text, 'threadRootId', $4::text, 'via', 'delegator', 'causeMessageId', $5::text))",
+        &[&e.alice, &e.mate.id, &e.ch, &e.root, &old],
+    )
+    .await;
+    assert_eq!(e.fold(Some(&new)).await["waiting"], true);
+    e.fire().await;
+    let out = e.fold(Some(&old)).await;
+    assert_eq!(
+        out["message"]["meta"]["failure"]["code"], "canceled",
+        "{out}"
+    );
+    assert_eq!(e.pending().await, 0);
 }

@@ -43,6 +43,7 @@ String _field(Strings t, String name) => switch (name) {
       'displayName' => t.settingAskFieldDisplayName,
       'instructions' => t.settingAskFieldInstructions,
       'model' => t.settingAskFieldModel,
+      'pool' => t.settingAskFieldPool,
       'channels' => t.settingAskFieldChannels,
       _ => name,
     };
@@ -186,14 +187,39 @@ class _SettingAskCardState extends State<SettingAskCard> {
         return c == null ? t.settingAskUnknownChannel : '#${c.name}';
       }).join(', ');
     }
+    if (f.name == 'pool' && v is List) return v.whereType<Map<String, dynamic>>().map((l) => _line(t, l, tiered: _sharesTier(f.before) || _sharesTier(f.after))).join('\n');
     return '$v';
+  }
+
+  /// 한 묶음에 줄이 둘 이상인가 — 그러면 번호가 되풀이되므로 단계로 적는다.
+  static bool _sharesTier(Object? v) => v is List && v.whereType<Map<String, dynamic>>().map((l) => l['order']).toSet().length < v.length;
+
+  /// 쓰는 차례의 한 줄. `anyDevice` 는 기기를 정하지 않은 로그인 줄이고, 그 밖의 줄에 `side` 칸이 없으면 표시를 모르는 것이다.
+  String _line(Strings t, Map<String, dynamic> l, {required bool tiered}) {
+    final anyDevice = l['anyDevice'] == true;
+    final side = switch (l['side']) {
+      'company' => t.settingAskSideCompany,
+      'personal' => t.settingAskSidePersonal,
+      _ => l.containsKey('side') || anyDevice ? t.settingAskSideNone : t.settingAskSideUnknown,
+    };
+    final pool = l['pool'];
+    final name = anyDevice
+        ? t.settingAskAnyDevice
+        : l['kind'] == 'local'
+            ? t.settingAskDeviceLogin('${l['name']}')
+            : pool == null
+                ? '${l['name']}'
+                : '$pool (${l['name']})';
+    final order = l['order'];
+    return '${tiered && order is int ? '${t.settingAskTier(order)} ·' : '$order.'} $name · $side';
   }
 
   Widget _fieldRow(BuildContext context, AppState app, Strings t, SettingField f) {
     final tok = context.tokens;
     final theme = Theme.of(context);
     final muted = theme.textTheme.bodySmall?.copyWith(color: tok.fgMuted);
-    final long = f.name == 'instructions' || '${f.before ?? ''}${f.after ?? ''}'.contains('\n');
+    final pool = f.name == 'pool';
+    final long = f.name == 'instructions' || !pool && '${f.before ?? ''}${f.after ?? ''}'.contains('\n');
     final diff = changedLines('${f.before ?? ''}', '${f.after ?? ''}', t.settingAskSameLines);
     return Padding(
       padding: const EdgeInsets.only(top: 6),
@@ -217,6 +243,12 @@ class _SettingAskCardState extends State<SettingAskCard> {
                 ),
               ),
             ),
+          ] else if (pool) ...[
+            Text(t.settingAskNow, style: muted),
+            Text(f.beforeWithheld ? t.settingAskWithheld : _value(app, t, f, f.before), style: theme.textTheme.bodyMedium),
+            const SizedBox(height: 4),
+            Text(t.settingAskNext, style: muted),
+            Text(_value(app, t, f, f.after), style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700)),
           ] else
             Text.rich(
               TextSpan(children: [

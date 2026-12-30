@@ -3312,6 +3312,21 @@ export interface AutomationView {
   lastRun?: AutomationLastRun | null;
 }
 
+/**
+ * 이미 있는 자동화의 수정 제안(`GET /automations` 의 `edits`). null 인 칸은 「그대로」다. 다시 제안하면 `id` 가 바뀌고, 승인·거절은 본 `id` 에만 듣는다.
+ */
+export interface AutomationEditView {
+  id: string;
+  automationId: string;
+  proposedBy: string;
+  name: string | null;
+  body: string | null;
+  channelId: string | null;
+  trigger: AutomationTrigger | null;
+  debounceSec: number | null;
+  createdAt: string;
+}
+
 export interface AutomationLastRun {
   id: string;
   status: AutomationRunView['status'];

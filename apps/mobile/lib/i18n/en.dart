@@ -2822,7 +2822,7 @@ class StringsEn implements Strings {
   String get settingAskWhyOtherDelegate => 'It changes another agent that is allowed to change settings';
 
   @override
-  String get settingAskWhyPoolCrosses => 'The agent would run on another account or billing';
+  String get settingAskWhyPoolCrosses => 'The agent could run on another account or billing';
 
   @override
   String get settingAskWhyModelCrosses => 'The new model may run on another account or billing';
@@ -2967,6 +2967,26 @@ class StringsEn implements Strings {
 
   @override
   String get settingAskFieldChannels => 'Channel';
+  @override
+  String get settingAskFieldPool => 'Order of use';
+  @override
+  String get settingAskNow => 'Now';
+  @override
+  String get settingAskNext => 'After';
+  @override
+  String get settingAskSideCompany => 'Company';
+  @override
+  String get settingAskSidePersonal => 'Personal';
+  @override
+  String get settingAskSideNone => 'Not marked company or personal';
+  @override
+  String get settingAskSideUnknown => 'Company or personal unknown';
+  @override
+  String get settingAskAnyDevice => 'Account signed in on the agent’s device';
+  @override
+  String settingAskDeviceLogin(String name) => 'Device login ($name)';
+  @override
+  String settingAskTier(int n) => 'Tier $n';
 
   @override
   String get settingAskActionChannelMemberAdded => 'add to channel';

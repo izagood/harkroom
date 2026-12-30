@@ -105,7 +105,8 @@ pub const RESOLVE_SQL: &str = "with a as ( \
               coalesce((select o.revoked_at is null from operator o where o.id = c.operator_id), false) as operator_live, \
               c.pool_harness, c.pool_name, l.base_url, l.secret_id::text, \
               (select m.channel_id::text from message m where m.id = $2::uuid) as channel, \
-              l.model as key_model, l.env::text as key_env \
+              l.model as key_model, l.env::text as key_env, \
+              (c.kind is distinct from 'key' or coalesce($3::text = any (exec_key_devices($1::uuid, c.id)::text[]), true)) as key_device \
          from a \
          left join pick k on true \
          left join exec_credential c on c.id = k.credential_id \
@@ -149,6 +150,8 @@ pub struct Row {
     pub key_model: Option<String>,
     /// 키 연결의 추가 env — jsonb 글 그대로(판정 때 다시 본다).
     pub key_env: Option<String>,
+    /// 키 줄이면 이 물음을 보낸 기기가 그 키를 쓸 기기인가(`exec_key_devices`, migration 327). 그 밖의 줄은 참.
+    pub key_device: bool,
     /// 그 스레드 뿌리 글의 채널.
     pub channel: Option<String>,
 }
@@ -196,6 +199,8 @@ pub enum Denial {
     HarnessMismatch,
     /// 풀 줄이 이 턴의 오퍼레이터 것이 아니다(또는 그 오퍼레이터가 폐기됐다).
     WrongOperator,
+    /// 키 줄을 쓸 기기로 고르지 않은 기기다.
+    KeyDevice,
     /// 오퍼레이터가 아직 읽지 못하는 종류다 — 낮춰 보내지 않고 막는다.
     Unsupported,
     /// 줄의 내용이 쓸 수 없다(비밀이 지워짐·주소 꼴·이름 꼴·모르는 종류).
@@ -203,6 +208,11 @@ pub enum Denial {
 }
 
 impl Denial {
+    /// 그 줄은 이 기기의 것이 아니다 — 다른 기기의 구독이거나, 쓸 기기로 고르지 않은 키다.
+    pub fn off_device(self) -> bool {
+        matches!(self, Denial::WrongOperator | Denial::KeyDevice)
+    }
+
     /// 오퍼레이터·러너에 나가는 코드. 러너가 사람에게 실패로 보이는 고정 목록의 코드만 쓴다
     /// (`harkroom-runner` 의 `SLOT_REFUSAL_CODES` · `harkroom-proto` 의 `PROVIDER_LANE_FAILURE_CODES`).
     /// 키 줄의 `not_granted`·`wrong_channel` 은 여기가 아니라 값 사슬(`RevealDenial`)이 그 코드 그대로 낸다.
@@ -215,6 +225,7 @@ impl Denial {
             Denial::Blocked | Denial::Gone => "credential_blocked",
             Denial::HarnessMismatch
             | Denial::WrongOperator
+            | Denial::KeyDevice
             | Denial::Unsupported
             | Denial::Unusable => "combo_unusable",
         }
@@ -230,6 +241,7 @@ impl Denial {
             Denial::NotAllowed => "not_allowed",
             Denial::HarnessMismatch => "harness_mismatch",
             Denial::WrongOperator => "wrong_operator",
+            Denial::KeyDevice => "key_device",
             Denial::Unsupported => "unsupported",
             Denial::Unusable => "unusable",
         }
@@ -294,6 +306,10 @@ pub fn judge(row: &Row, operator_id: &str, lease_channel: Option<&str>) -> Resul
             }
         }
         "key" => {
+            // 사람이 고른 기기에서만 — 발급 뒤에 목록에서 뺐으면 여기서 막힌다.
+            if !row.key_device {
+                return Err(Denial::KeyDevice);
+            }
             // 주소는 저장할 때 본 규칙을 내줄 때 한 번 더 본다(DB 를 직접 고친 값이 나가지 않게).
             let url = row
                 .base_url
@@ -387,6 +403,15 @@ fn source_of(s: Option<&str>) -> Option<Source> {
     }
 }
 
+/// 스위치(`HARKROOM_KEY_DEVICES`)가 막는 값이 아니면 고르지 않은 기기도 그대로 두고, `shadow` 면 막았을 것을 적는다.
+fn on_device(mut row: Row, agent_id: &str, operator_id: &str) -> Row {
+    if !row.key_device && !super::exec_line_device::enforced() {
+        super::exec_line_device::note_would_deny(agent_id, operator_id, row.id.as_deref(), "turn");
+        row.key_device = true;
+    }
+    row
+}
+
 /// [`RESOLVE_SQL`] 을 읽는다.
 pub async fn resolve(
     pool: &PgPool,
@@ -411,7 +436,7 @@ pub async fn resolve_on(
         .bind(operator_id)
         .fetch_one(&mut *conn)
         .await?;
-    row_of(&r)
+    Ok(on_device(row_of(&r)?, agent_id, operator_id))
 }
 
 /// X3a — 임대에 적힌 자격 줄(`$4`) 하나를 [`RESOLVE_SQL`] 과 같은 판정 재료로 읽는다(고르지 않는다 — 읽기만).
@@ -440,7 +465,7 @@ pub async fn resolve_id_on(
         .bind(credential_id)
         .fetch_one(&mut *conn)
         .await?;
-    row_of(&r)
+    Ok(on_device(row_of(&r)?, agent_id, operator_id))
 }
 
 /// 기본 하네스 식 — [`RESOLVE_SQL`]·[`PICK_ALLOWED_SQL`] 의 `a.harness`.
@@ -555,6 +580,7 @@ fn row_of(r: &sqlx::postgres::PgRow) -> sqlx::Result<Row> {
         secret_id: r.try_get(12)?,
         key_model: r.try_get("key_model")?,
         key_env: r.try_get("key_env")?,
+        key_device: r.try_get("key_device")?,
         channel: r.try_get(13)?,
     })
 }
@@ -624,6 +650,7 @@ mod tests {
             base_url: Some("https://llm.example.com/v1".into()),
             secret_id: Some("s".into()),
             key_model: None,
+            key_device: true,
             key_env: None,
             channel: Some("ch".into()),
         }
@@ -639,6 +666,7 @@ mod tests {
             base_url: None,
             secret_id: None,
             key_model: None,
+            key_device: true,
             key_env: None,
             ..key()
         }
@@ -655,6 +683,7 @@ mod tests {
             base_url: None,
             secret_id: None,
             key_model: None,
+            key_device: true,
             key_env: None,
             ..key()
         }
@@ -670,6 +699,7 @@ mod tests {
             base_url: None,
             secret_id: None,
             key_model: None,
+            key_device: true,
             key_env: None,
             ..key()
         };
@@ -812,6 +842,7 @@ mod tests {
         let no_secret = Row {
             secret_id: None,
             key_model: None,
+            key_device: true,
             key_env: None,
             ..key()
         };

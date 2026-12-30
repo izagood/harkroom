@@ -155,8 +155,8 @@ async fn setup() -> Option<Env> {
     .await;
     run(
         p,
-        "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by) \
-         values ($1::uuid, $2::uuid, true, 0, 1, $3::uuid)",
+        "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by, devices_open) \
+         values ($1::uuid, $2::uuid, true, 0, 1, $3::uuid, true)",
         &[&bot, &line, &owner],
     )
     .await;
