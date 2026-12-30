@@ -332,18 +332,23 @@ impl Env {
         .await
     }
 
-    async fn status(&self, device: &str) -> (Value, Value) {
+    async fn line(&self) -> Value {
         let m = exec_line_status::material(&self.pool, &self.bot, &self.owner, false)
             .await
             .unwrap()
             .unwrap();
         let v = exec_line_status::answer(&m, true);
-        let line = v["lines"]
+        v["lines"]
             .as_array()
             .unwrap()
             .iter()
             .find(|l| l["id"] == json!(self.key))
-            .unwrap();
+            .unwrap()
+            .clone()
+    }
+
+    async fn status(&self, device: &str) -> (Value, Value) {
+        let line = self.line().await;
         let d = line["devices"]
             .as_array()
             .unwrap()
@@ -809,13 +814,24 @@ async fn turned_on_a_key_opens_only_on_a_device_it_was_given() {
     assert_eq!(e.pick(&e.a).await, "key");
     assert_eq!(e.key_on("kd-a", &e.a).await.0, 200);
     assert_eq!(named("kd-a", &e.a).await, 200);
-    assert!(e.status(&e.a).await.0.get("keyDevicesRun").is_none());
+    assert!(e.line().await.get("keyDevicesRun").is_none());
 
     run_device::enable(e.pool.clone());
     // 앱은 이 칸으로 「고를 때까지 돌지 않는다」와 「고르면 그 기기에서 돈다」를 안다.
-    let line = e.status(&e.a).await.0;
+    let line = e.line().await;
     assert_eq!(line["keyDevices"], Value::Null);
     assert_eq!(line["keyDevicesRun"], json!(true));
+    // 책임자가 넣지 않은 줄은 기기를 골라도 돌지 않는다.
+    let by = "update agent_exec_credential set added_by = $2::uuid where credential_id = $1::uuid";
+    let other: String =
+        sqlx::query_scalar("select id::text from account where id <> $1::uuid limit 1")
+            .bind(&e.owner)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap();
+    run(&e.pool, by, &[&e.key, &other]).await;
+    assert_eq!(e.line().await["keyDevicesRun"], json!(false));
+    run(&e.pool, by, &[&e.key, &e.owner]).await;
     // 구독 풀이 있어 두 기기 모두 이 에이전트를 돌리지만, 키는 기기를 고를 때까지 닫힌다.
     for (name, d) in [("kd-a", &e.a), ("kd-b", &e.b)] {
         assert_eq!(e.pick(d).await, "sub", "{name}");
