@@ -131,6 +131,8 @@ fn ui_arg(args: &Value) -> Result<Option<Value>, String> {
         }
         Some(v) => v.clone(),
     };
+    // 받은 것의 크기를 먼저 본다 — 상한을 넘으면 펴지 않는다.
+    a2ui_check::check_size(&v).map_err(|r| ui_err(&r, None))?;
     // 컴포넌트를 겹쳐 적었으면 편 것을 보고 싣는다 — 아래 검사는 편 것 전체를 처음부터 본다.
     let v = a2ui_hint::flatten_nested(&v).unwrap_or(v);
     // 체크 목록(카탈로그 v5)은 스위치가 켜져 있을 때만 받는다 — 꺼져 있으면 검증기가 알든 모르든 여기서 거절한다.
@@ -3723,6 +3725,14 @@ mod tests {
             got[1]["updateComponents"]["components"][0]["children"],
             json!(["auto-1"])
         );
+        // 겹쳐 적은 것도 펴기 전에 크기로 거절한다. 펴면 `duplicate_id` 가 될 것이 `too_large` 로 끝난다.
+        let mut wide = inline.clone();
+        let twins = vec![json!({"id": "root", "component": "Text", "text": "x"}); 2_000];
+        wide[1]["updateComponents"]["components"][0]["children"] = json!(twins);
+        assert!(wide.to_string().len() > a2ui_check::UI_MAX_BYTES);
+        for ui in [json!(wide.to_string()), wide] {
+            assert_eq!(reason(ui_arg(&json!({ "ui": ui })))["reason"], "too_large");
+        }
         // R5 카드 B(Q1, security 712d9104): `answer` 입구(에이전트 층)는 서버 층 컴포넌트를 `unsupported` 로 거절한다.
         let server = crate::core::card_ui::project_card_ui(
             &json!({ "kind": "ask", "ask": { "options": [{ "id": "a", "label": "A" }, { "id": "b", "label": "B" }], "to": { "kind": "human" } } }),

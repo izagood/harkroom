@@ -261,9 +261,13 @@ pub fn flatten_nested(ui: &Value) -> Option<Value> {
         .filter(|cs| cs.iter().any(has_nested))?;
     let mut used = HashSet::new();
     comps.iter().for_each(|c| collect_ids(c, &mut used));
+    // 안 쓰인 번호는 앞에서 멈춘 곳부터 찾는다 — 컴포넌트마다 처음부터 다시 세지 않는다.
+    let mut fresh = (1usize..)
+        .map(|i| format!("auto-{i}"))
+        .filter(|id| !used.contains(id));
     let mut out = Vec::new();
     for c in comps {
-        hoist(c.clone(), &mut used, &mut out);
+        hoist(c.clone(), &mut fresh, &mut out);
     }
     let mut flat = ui.clone();
     *flat.pointer_mut("/1/updateComponents/components")? = Value::Array(out);
@@ -295,7 +299,7 @@ fn collect_ids(c: &Value, used: &mut HashSet<String>) {
     nested(c).for_each(|n| collect_ids(n, used));
 }
 
-fn hoist(mut c: Value, used: &mut HashSet<String>, out: &mut Vec<Value>) {
+fn hoist(mut c: Value, fresh: &mut impl Iterator<Item = String>, out: &mut Vec<Value>) {
     let mut below = Vec::new();
     let mut lift = |slot: &mut Value| {
         if !is_component(slot) {
@@ -303,12 +307,7 @@ fn hoist(mut c: Value, used: &mut HashSet<String>, out: &mut Vec<Value>) {
         }
         let mut n = slot.take();
         if n.get("id").is_none() {
-            let id = (1..)
-                .map(|i| format!("auto-{i}"))
-                .find(|id| !used.contains(id))
-                .unwrap_or_default();
-            used.insert(id.clone());
-            n["id"] = json!(id);
+            n["id"] = json!(fresh.next().unwrap_or_default());
         }
         *slot = n["id"].clone();
         below.push(n);
@@ -321,7 +320,7 @@ fn hoist(mut c: Value, used: &mut HashSet<String>, out: &mut Vec<Value>) {
     }
     out.push(c);
     for n in below {
-        hoist(n, used, out);
+        hoist(n, fresh, out);
     }
 }
 
@@ -416,6 +415,21 @@ mod tests {
             ])
         );
         assert_eq!(check_ui(&flat), Ok(()));
+        // 이미 쓰인 번호는 건너뛴다.
+        let f = flatten_nested(&ui(json!([
+            {"id": "root", "component": "Column", "children": [
+                {"component": "Text", "text": "a"},
+                {"component": "Text", "text": "b"},
+                "auto-1"
+            ]},
+            {"id": "auto-1", "component": "Text", "text": "c"}
+        ])))
+        .unwrap();
+        assert_eq!(
+            f[1]["updateComponents"]["components"][0]["children"],
+            json!(["auto-2", "auto-3", "auto-1"])
+        );
+        assert_eq!(check_ui(&f), Ok(()));
         // 이미 평평하면 손대지 않고, 이름 없는 객체는 펴지 않는다.
         assert_eq!(flatten_nested(&flat), None);
         assert_eq!(

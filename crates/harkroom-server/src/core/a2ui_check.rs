@@ -526,14 +526,20 @@ pub fn check_ui(ui: &Value) -> Result<(), UiReject> {
     check_ui_tier(ui, UiTier::Agent)
 }
 
-/// 층을 정해 본다: 크기 → 층(`unsupported`) → 스키마 → 구조. 서버가 지은 트리(Q1 투영)의 단언에 쓴다.
-pub fn check_ui_tier(ui: &Value, tier: UiTier) -> Result<(), UiReject> {
+/// 간격 없는 JSON 의 크기가 상한 안인가.
+pub fn check_size(ui: &Value) -> Result<(), UiReject> {
     let bytes = serde_json::to_vec(ui)
         .map(|v| v.len())
         .unwrap_or(usize::MAX);
     if bytes > UI_MAX_BYTES {
         return Err(reject("too_large"));
     }
+    Ok(())
+}
+
+/// 층을 정해 본다: 크기 → 층(`unsupported`) → 스키마 → 구조. 서버가 지은 트리(Q1 투영)의 단언에 쓴다.
+pub fn check_ui_tier(ui: &Value, tier: UiTier) -> Result<(), UiReject> {
+    check_size(ui)?;
     check_tier(ui, tier)?;
     if !schema_ok(ui) || (tier == UiTier::Agent && !agent_option_labels_ok(ui)) {
         return Err(reject("schema"));
