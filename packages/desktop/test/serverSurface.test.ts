@@ -43,6 +43,8 @@
 // (`mcpServerLogin.test.tsx`). `0.5.999` 의 뜻도 같다.
 // `/automations/:p/edits/:p…` 둘(수정 제안 승인·거절)도 같다 — 새 서버만 싣는 `edits` 의 줄에서만 부른다(`automation.test.tsx`).
 // `/setting-approvals/:p` 둘(설정 변경의 승인 카드)은 새 서버만 세우는 카드(`permissionRequest.kind: 'setting'`)에서만 부른다.
+// `/setting-delegates`·`/setting-changes…` 여섯(설정 변경 화면)도 같다 — 읽기가 404 면 목차에 줄을 세우지 않고, 나머지는 그 화면에서만 부른다
+// (`settingChanges.test.tsx`). `0.5.999` 의 뜻도 같다.
 //
 // **못 잡는 것:** 있던 라우트에 필드를 더하는 것(#797 `PATCH /channels/:id` 의 `name` —
 // 낡은 서버는 zod strip 으로 조용한 200 을 준다). 그건 여전히 PR 작성자 몫이다.
