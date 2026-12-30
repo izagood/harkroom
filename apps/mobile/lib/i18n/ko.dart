@@ -2517,8 +2517,10 @@ class StringsKo implements Strings {
         'miss.limited': '선호한 연결이 한도 소진·로그인 끊김',
         'miss.not_here': '이 기기에서 쓸 수 없음',
         'miss.busy': '선호한 연결이 바쁨',
+        'miss.model': '선호한 연결은 {model} 모델을 쓸 수 없음',
         'reason.quota': '사용 한도 소진·로그인 끊김',
         'reason.key_cap': '키 예산 상한 도달',
+        'reason.model': '{model} 모델을 쓸 수 없음',
       };
 
   @override

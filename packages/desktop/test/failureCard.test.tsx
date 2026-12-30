@@ -285,6 +285,20 @@ describe('FailureCard — API 키 연결(designer v3 ④)', () => {
     expect(line('no_lease')).not.toMatch(/오래돼|다시 시작/);
   });
 
+  it('모델과 연결이 안 맞으면 둘의 이름과 고칠 곳을 적고, 재료가 틀리면 코드 문장으로 물러난다', () => {
+    const line = (modelMismatch: unknown) => {
+      const { unmount } = render(<MessageItem message={failMsg(failMeta({ retryable: false, code: 'provider_lane', laneCode: 'combo_unusable', modelMismatch: modelMismatch as never }))} />);
+      const text = screen.getByTestId('lane-failure-line').textContent ?? '';
+      unmount();
+      return text;
+    };
+    const agent = line({ connection: 'team pool', model: 'glm-4.6', from: 'agent' });
+    expect(agent).toContain('「team pool」 연결은 glm-4.6 모델을 쓸 수 없');
+    expect(agent).toContain('에이전트 설정의 모델을 바꾸거나');
+    expect(line({ connection: 'team pool', model: 'glm-4.6', from: 'thread' })).toContain('이 스레드에서 고른 모델을 바꾸거나');
+    expect(line({ connection: 7, model: 'glm-4.6', from: 'agent' })).toContain('실행 기기가 이 스레드의 연결을 받지 않아');
+  });
+
   it('모르는 까닭 코드는 unknown 문장으로 접는다', () => {
     const m = failMsg(failMeta({ retryable: false, code: 'provider_lane', laneCode: 'https://x.example' as never }));
     render(<MessageItem message={m} />);

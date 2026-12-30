@@ -158,7 +158,7 @@ async fn choose_line(
     wait_off_device: bool,
 ) -> sqlx::Result<(Result<xc::Chosen, xc::Denial>, Option<String>, bool)> {
     use super::cred_tier::StartupGuide;
-    let mut limited = None;
+    let mut exhausted = None;
     match super::cred_tier::startup_guide(&st.write, agent_id, root, operator_id, lease_channel)
         .await?
     {
@@ -166,7 +166,7 @@ async fn choose_line(
         Some(StartupGuide::WaitOffDevice { .. }) if wait_off_device => {
             return Ok((Ok(wait_off_device_answer()), None, true));
         }
-        Some(StartupGuide::Limited(c, h)) => limited = Some((c, h)),
+        Some(StartupGuide::Exhausted(rows, multi, ch)) => exhausted = Some((rows, multi, ch)),
         _ => {}
     }
     let judged =
@@ -181,13 +181,18 @@ async fn choose_line(
         if !is_limited {
             return Ok((Ok(line.0), line.1, false));
         }
-        limited = Some(line);
+        // 정한 줄이 다른 기기의 것인데 이 기기에 한도에 닿은 구독이 있으면 그 줄이다. 턴이 한도에 닿아 기다린다.
+        if matches!(judged.verdict, Err(xc::Denial::WrongOperator)) {
+            return Ok((Ok(line.0), line.1, false));
+        }
     }
-    // 정한 줄이 다른 기기의 것인데 이 기기에 한도에 닿은 구독이 있으면 그 줄이다 — 임대 발급과 같다. 턴이 한도에 닿아 기다린다.
-    if let (Err(xc::Denial::WrongOperator), Some((c, h))) = (&judged.verdict, limited) {
-        return Ok((Ok(c), h, false));
-    }
-    Ok((judged.verdict, None, false))
+    // 어느 단계도 못 쓴 스레드 턴의 마무리는 임대 발급과 같다(한도 줄로 기다리기·모델과 안 맞으면 거절).
+    let Some((rows, multi, channel)) = exhausted else {
+        return Ok((judged.verdict, None, false));
+    };
+    let (verdict, h) =
+        super::cred_tier::settle_exhausted(&rows, operator_id, Some(&channel), judged.verdict);
+    Ok((verdict, h.filter(|_| multi), false))
 }
 
 /// 기동 답의 측정 줄(`startup_pick`)에서 「이 기기에 그 단계 줄이 없는 기다림」을 가리키는 글자.

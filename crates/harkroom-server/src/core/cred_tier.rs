@@ -34,7 +34,7 @@
 //! - 기기 로그인 줄(`local` + `operator_id`)은 그 기기에 묶여 있다(security C3): `here` = 줄의 기기 = 이 턴의 기기 ∧ 그 기기
 //!   살아 있음 ∧ 기기 주인 = 자격 주인. 있음 줄은 **없어도 된다** — 줄 자체가 그 기기의 로그인이라 있음 줄이 겹치는 정보이고,
 //!   238 뒤에 만든 로그인 줄에는 있음 줄이 서지 않는다(`PRESENCE_UPSERT_SQL` 은 풀만). 있음 줄이 있으면 `usable` 만 따른다.
-use super::agent_exec_credential::{Chosen, Row, Source, judge};
+use super::agent_exec_credential::{Chosen, Denial, Row, Source, judge};
 use super::cred_limit::Limit;
 use super::cred_line::Over;
 
@@ -149,6 +149,8 @@ pub struct TierRow {
     pub leases: i64,
     /// H2 D8′ — 그 (에이전트, 스레드)의 가장 최근 임대 하네스(모든 줄에 같다). 줄 하네스 판에서만 찬다.
     pub last_harness: Option<String>,
+    /// 이 줄에서 쓸 수 없다고 아는 모델([`super::model_pair`]). 있으면 이 줄은 못 쓴다([`fits`]). 스레드 없는 물음에서는 늘 비어 있다.
+    pub misfit: Option<super::model_pair::Misfit>,
 }
 
 /// 고른 결과.
@@ -184,6 +186,9 @@ impl Tier {
 /// 기기 로그인 줄(`local` + `operator_id`)은 **그 기기에 묶인 줄**이라 덮지 않는다 — 다른 기기의 턴이면 `judge` 가
 /// `WrongOperator` 로 떨군다(security C3). 기기 생존은 SQL 의 `live` 가 이미 봤다.
 fn fits(r: &TierRow, operator_id: &str, lease_channel: Option<&str>) -> Option<Chosen> {
+    if r.misfit.is_some() {
+        return None;
+    }
     let mut row = r.row.clone();
     match row.kind.as_deref() {
         Some("pool") => {
@@ -315,7 +320,16 @@ pub fn pick_in(
     }
     let h_out = harness.map(|_| match best_h {
         Some(_) => Ok(()),
-        None if !h_seen => Err(Miss::NoHarness),
+        None if !h_seen => Err(
+            if harness.is_some_and(|h| {
+                rows.iter()
+                    .any(|r| r.row.harness == h && r.misfit.is_some())
+            }) {
+                Miss::Model
+            } else {
+                Miss::NoHarness
+            },
+        ),
         None if h_limited => Err(Miss::Limited),
         None if h_busy => Err(Miss::Busy),
         None => Err(Miss::NotHere),
@@ -738,7 +752,16 @@ async fn load_rows(
             capacity: r.try_get("capacity")?,
             leases: r.try_get("leases")?,
             last_harness: r.try_get("last_harness")?,
+            misfit: None,
         });
+    }
+    // 모델과 안 맞는 줄을 표시한다. 고르기·문지기·기동 답·임대 발급이 모두 이 재료를 쓰므로 넷의 답이 같다.
+    if let Some(root) = thread_root_id
+        && let Some(picks) = super::model_pair::load(conn, agent_id, root).await?
+    {
+        for r in &mut out {
+            r.misfit = super::model_pair::misfit(&r.row, &picks);
+        }
     }
     Ok(Some(out))
 }
@@ -856,6 +879,85 @@ pub fn limited_line(
     rows.iter()
         .filter(|r| r.here && r.limited_here.is_some() && r.row.kind.as_deref() != Some("key"))
         .find_map(|r| fits(r, operator_id, lease_channel).map(|c| (c, r.row.harness.clone())))
+}
+
+/// 어느 단계도 못 쓸 때 정한 줄 하나의 판정(`verdict`)을 마무리한다(순수) — 임대 발급과 기동 답이 같이 쓴다. 둘째 값은 정한 줄이
+/// 아닌 줄로 바꿨을 때 그 줄의 하네스다.
+/// - 정한 줄이 다른 기기의 것인데 이 기기에 한도에 닿은 구독이 있으면 그 줄([`limited_line`]).
+/// - 정한 줄이 모델과 안 맞거나, 정한 줄도 못 쓰는데 남은 줄이 모델 때문에 빠졌으면: 모델과 맞는 이 기기의 한도 줄(키 포함)이 있으면
+///   그 줄로 한도를 기다리고, 없으면 [`Denial::ModelMismatch`] 다 — 돌 수 없는 턴을 띄우지 않는다.
+/// - 그 밖에는 판정 그대로다.
+pub fn settle_exhausted(
+    rows: &[TierRow],
+    operator_id: &str,
+    lease_channel: Option<&str>,
+    verdict: Result<Chosen, Denial>,
+) -> (Result<Chosen, Denial>, Option<String>) {
+    if verdict == Err(Denial::WrongOperator)
+        && let Some((c, h)) = limited_line(rows, operator_id, lease_channel)
+    {
+        return (Ok(c), Some(h));
+    }
+    let mismatch = match &verdict {
+        Ok(c) => rows
+            .iter()
+            .any(|r| r.misfit.is_some() && r.row.id.as_deref() == c.id()),
+        Err(_) => rows.iter().any(|r| r.misfit.is_some() && r.anywhere),
+    };
+    if !mismatch {
+        return (verdict, None);
+    }
+    rows.iter()
+        .filter(|r| r.here && r.limited_here.is_some())
+        .find_map(|r| fits(r, operator_id, lease_channel).map(|c| (c, r.row.harness.clone())))
+        .map_or((Err(Denial::ModelMismatch), None), |(c, h)| {
+            (Ok(c), Some(h))
+        })
+}
+
+/// 실패 글에 적을 안 맞는 짝 — 목록의 첫 줄 id 와 그 모델. 모델과 맞는 줄이 어느 기기에서든 쓸 수 있으면 그 실패는 짝 때문이
+/// 아니므로 `None` 이다. 스위치가 `on` 이 아니면 읽지 않는다.
+pub async fn mismatch_now(
+    pool: &sqlx::PgPool,
+    agent_id: &str,
+    thread_root_id: &str,
+    channel_id: &str,
+) -> sqlx::Result<Option<(String, super::model_pair::Misfit)>> {
+    if mode() != Some(Mode::On) {
+        return Ok(None);
+    }
+    let multi = multi_of(mode(), harness_pick_enabled());
+    let mut c = pool.acquire().await?;
+    // 기기를 가리지 않는 물음이라 없는 기기 id 로 읽는다 — `anywhere` 와 짝 판정만 본다.
+    let rows = load_with(
+        &mut c,
+        agent_id,
+        thread_root_id,
+        NO_DEVICE,
+        channel_id,
+        multi,
+    )
+    .await?
+    .unwrap_or_default();
+    Ok(mismatch_of(&rows, channel_id))
+}
+
+const NO_DEVICE: &str = "00000000-0000-0000-0000-000000000000";
+
+/// [`mismatch_now`] 의 판정(순수).
+pub fn mismatch_of(
+    rows: &[TierRow],
+    channel_id: &str,
+) -> Option<(String, super::model_pair::Misfit)> {
+    if rows
+        .iter()
+        .any(|r| r.anywhere && fits_anywhere(r, NO_DEVICE, Some(channel_id)).is_some())
+    {
+        return None;
+    }
+    rows.iter()
+        .filter(|r| r.row.allowed && r.row.harness_ok)
+        .find_map(|r| Some((r.row.id.clone()?, r.misfit.clone()?)))
 }
 
 /// 기다림인데 `T*` 의 줄이 **이 기기에 하나도 없는가**(순수) — 그러면 그 단계. [`guide_with_harness`] 가 줄을 못 내는 기다림이
@@ -1082,8 +1184,8 @@ pub enum StartupGuide {
     Line(Chosen, Option<String>),
     /// 기다림인데 `T*` 의 줄이 이 기기에 없다([`waits_off_device`]).
     WaitOffDevice { t_star: i16 },
-    /// 어느 단계도 못 쓴다 — 정한 줄이 다른 기기의 것이면 대신 쓸 이 기기의 한도 줄([`limited_line`])과 그 하네스.
-    Limited(Chosen, Option<String>),
+    /// 어느 단계도 못 쓴다 — 부르는 쪽이 정한 줄을 판정한 뒤 이 재료로 마무리한다([`settle_exhausted`]). 둘째 값은 줄 하네스 판인가.
+    Exhausted(Vec<TierRow>, bool, String),
 }
 
 /// 기동 답의 채널 — 스레드 뿌리 글의 채널(임대 발급은 임대의 채널을 쓴다. 키 부여의 채널 조건이 같아야 둘이 맞는다).
@@ -1091,7 +1193,7 @@ pub const ROOT_CHANNEL_SQL: &str =
     "select channel_id::text from message where id = $1::uuid and deleted_at is null";
 
 /// P1(s45) — 기동 답의 단계 고르기(P2: 선호 ⓪ 포함). 스위치가 `on` 이 아니거나, 스레드가 없거나, 빈 목록이거나, 어느
-/// 단계도 못 쓰면 `None`(이 기기에 한도 줄이 있으면 [`StartupGuide::Limited`]) — 부르는 쪽이 정한 줄(고정 줄·기본 줄)로 간다.
+/// 줄도 고르지 못하면 `None`(어느 단계도 못 쓰면 [`StartupGuide::Exhausted`]) — 부르는 쪽이 정한 줄(고정 줄·기본 줄)로 간다.
 /// 읽기만 한다.
 /// 턴 답은 임대의 채널(`lease_channel`)을 준다 — 기동 답은 뿌리 글의 채널로 본다.
 /// 줄을 못 낸 까닭 중 「기다림인데 이 기기에 `T*` 줄이 없음」은 [`StartupGuide::WaitOffDevice`] 로 따로 알린다 — 부르는 쪽(기동 답)이
@@ -1131,8 +1233,7 @@ pub async fn startup_guide(
     if let Some(t_star) = waits_off_device(&rows, &pref, operator_id, Some(&channel)) {
         return Ok(Some(StartupGuide::WaitOffDevice { t_star }));
     }
-    Ok(limited_line(&rows, operator_id, Some(&channel))
-        .map(|(c, h)| StartupGuide::Limited(c, multi.then_some(h))))
+    Ok(Some(StartupGuide::Exhausted(rows, multi, channel)))
 }
 
 /// 에이전트의 기본 하네스 — [`TIER_SQL`] 의 `a.harness` 와 같은 값.
@@ -1209,6 +1310,8 @@ pub enum Miss {
     NotHere,
     /// 쓸 수 있지만 바쁘다(D5 — 기다리지 않는다).
     Busy,
+    /// 그 줄에서 쓸 수 없다고 아는 모델이다.
+    Model,
 }
 
 impl Miss {
@@ -1219,6 +1322,7 @@ impl Miss {
             Miss::Limited => "limited",
             Miss::NotHere => "not_here",
             Miss::Busy => "busy",
+            Miss::Model => "model",
         }
     }
 }
@@ -1281,6 +1385,9 @@ pub fn prefer(
     }
     if let Some((i, _)) = best {
         return Ok(i);
+    }
+    if cands.iter().all(|&i| rows[i].misfit.is_some()) {
+        return Err(Miss::Model);
     }
     // 한도 표지는 「이 기기에서 쓸 수 있음」 판정 전에도 보인다 — 키·기기 없는 로컬의 한도는 `here` 와 무관하다.
     if limited || cands.iter().any(|&i| rows[i].limited_here.is_some()) {
@@ -1455,6 +1562,7 @@ mod tests {
             capacity: Some(2),
             leases: 0,
             last_harness: None,
+            misfit: None,
         }
     }
 
@@ -2102,6 +2210,71 @@ mod tests {
         r.row.base_url = Some("https://api.example.com".into());
         r.row.secret_id = Some("00000000-0000-4000-8000-0000000000cc".into());
         r
+    }
+
+    fn unfit(mut r: TierRow) -> TierRow {
+        r.misfit = Some(crate::core::model_pair::Misfit {
+            model: "glm-4.6".into(),
+            from: crate::core::model_pair::From::Agent,
+        });
+        r
+    }
+
+    #[test]
+    fn a_line_that_cannot_use_the_model_is_passed_over() {
+        // 앞 단계가 안 맞으면 다음 단계로, 같은 단계면 옆 줄로 간다.
+        let rows = vec![unfit(row("p", "pool", 1)), key_row("k", 2)];
+        let t = pick(&rows, OP, None);
+        assert_eq!(picked(&t).as_deref(), Some("k"));
+        let now = crate::core::cred_route::now_of(&rows, &t, &Pref::default(), PrefOut::Unset);
+        assert_eq!(now.unwrap().model.as_deref(), Some("glm-4.6"));
+        let rows = vec![unfit(row("p", "pool", 1)), key_row("k", 1)];
+        assert_eq!(picked(&pick(&rows, OP, None)).as_deref(), Some("k"));
+        // 사람이 고른 줄이 안 맞아도 다음 줄로 가고 까닭을 돌려준다.
+        let pref = Pref {
+            credential_id: Some("p".into()),
+            harness: None,
+        };
+        let (t, out) = pick_with(&rows, &pref, OP, None);
+        assert_eq!(picked(&t).as_deref(), Some("k"));
+        assert_eq!(out, PrefOut::Miss(Miss::Model));
+        // 하네스 선호가 안 맞는 줄뿐이면 까닭은 하네스가 아니라 모델이다.
+        let mut other = key_row("k", 1);
+        other.row.harness = "codex".into();
+        let pref = Pref {
+            credential_id: None,
+            harness: Some("claude-code".into()),
+        };
+        let (_, out) = pick_with(&[unfit(row("p", "pool", 1)), other], &pref, OP, None);
+        assert_eq!(out, PrefOut::Miss(Miss::Model));
+    }
+
+    #[test]
+    fn no_line_left_for_the_model_is_refused_unless_a_fitting_line_is_only_limited() {
+        let pool = || Chosen::Pool {
+            id: "p".into(),
+            name: "default".into(),
+        };
+        let settle = |rows: &[TierRow], v| settle_exhausted(rows, OP, None, v).0;
+        let rows = vec![unfit(row("p", "pool", 1))];
+        assert_eq!(pick(&rows, OP, None), Tier::Exhausted);
+        assert_eq!(settle(&rows, Ok(pool())), Err(Denial::ModelMismatch));
+        assert_eq!(
+            settle(&rows, Err(Denial::WrongOperator)),
+            Err(Denial::ModelMismatch)
+        );
+        // 맞는 키가 한도에 걸렸을 뿐이면 그 키로 기다린다.
+        let mut k = key_row("k", 2);
+        k.limited_here = Some(Limit::Quota);
+        k.anywhere = false;
+        let rows = vec![unfit(row("p", "pool", 1)), k];
+        assert_eq!(settle(&rows, Ok(pool())).unwrap().id(), Some("k"));
+        // 짝 문제가 없으면 정한 줄의 판정 그대로다.
+        let mut p = row("p", "pool", 1);
+        p.limited_here = Some(Limit::Quota);
+        p.anywhere = false;
+        assert_eq!(settle(&[p], Ok(pool())), Ok(pool()));
+        assert_eq!(settle(&[], Err(Denial::Blocked)), Err(Denial::Blocked));
     }
 
     fn kind_of(c: &Chosen) -> &'static str {

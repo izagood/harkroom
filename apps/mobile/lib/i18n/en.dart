@@ -2513,8 +2513,10 @@ class StringsEn implements Strings {
         'miss.limited': 'the preferred connection is out of quota or logged out',
         'miss.not_here': "it can't be used on this device",
         'miss.busy': 'the preferred connection is busy',
+        'miss.model': 'the preferred connection can\'t use the model {model}',
         'reason.quota': 'is out of quota or logged out',
         'reason.key_cap': 'hit its key budget cap',
+        'reason.model': 'can\'t use the model {model}',
       };
 
   @override
