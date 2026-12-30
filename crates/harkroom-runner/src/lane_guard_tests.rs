@@ -484,3 +484,179 @@ fn reported_sub_names_are_escaped_and_bounded() {
     );
     assert!(got.iter().all(|n| !n.chars().any(char::is_control)));
 }
+
+/// 부모 사슬의 세 폴더(에이전트 상태 뿌리·에이전트 폴더·workspaces).
+#[cfg(unix)]
+fn parents(t: &Tree) -> [PathBuf; 3] {
+    let root = t.home.join(".harkroom-agent");
+    let agent = root.join("agent-1");
+    let workspaces = agent.join("workspaces");
+    [root, agent, workspaces]
+}
+
+#[cfg(unix)]
+fn empty(p: &Path) {
+    fs::write(p, "").unwrap();
+}
+
+/// 이 목록은 claude 2.1.358 을 linux 에서 돌려 뜬 것이다 — 상수를 그대로 돌려 쓰면 이름이 빠져도 초록이라 따로 적는다.
+#[cfg(unix)]
+const SEEN_IN_PARENT_CLAUDE: [&str; 12] = [
+    "agents",
+    "commands",
+    "hooks",
+    "launch.json",
+    "loop.md",
+    "output-styles",
+    "routines",
+    "scheduled_tasks.json",
+    "settings.json",
+    "settings.local.json",
+    "skills",
+    "workflows",
+];
+
+/// 다른 키 턴의 명령이 도는 동안(또는 claude 가 SIGKILL 로 죽은 뒤) 위 폴더에 있는 빈 자리는 넘긴다 — 명령 하나·겹친 명령 둘 다.
+#[cfg(unix)]
+#[test]
+fn sandbox_placeholders_in_parents_are_passed() {
+    let t = tree();
+    for d in parents(&t) {
+        mkdirp(&d.join(".claude"));
+        empty(&d.join(".mcp.json"));
+    }
+    assert!(lane_parent_violations(&t.ws, &t.home).is_empty());
+    for d in parents(&t) {
+        for n in SEEN_IN_PARENT_CLAUDE {
+            empty(&d.join(".claude").join(n));
+        }
+    }
+    assert!(lane_parent_violations(&t.ws, &t.home).is_empty());
+}
+
+/// 내용·링크·모르는 이름·폴더·대소문자만 바꾼 이름이 하나라도 있으면 지금처럼 걸린다 — 어느 부모든.
+#[cfg(unix)]
+#[test]
+fn anything_but_sandbox_placeholders_in_parents_is_caught() {
+    type Make = fn(&Path);
+    let cases: [(&str, &str, Make); 14] = [
+        ("mcp content", ".mcp.json", |d| write(&d.join(".mcp.json"))),
+        ("mcp dir", ".mcp.json", |d| mkdirp(&d.join(".mcp.json"))),
+        ("mcp link to empty", ".mcp.json", |d| {
+            empty(&d.join("target"));
+            symlink(d.join("target"), d.join(".mcp.json")).unwrap();
+        }),
+        ("mcp dangling link", ".mcp.json", |d| {
+            symlink(d.join("no-such"), d.join(".mcp.json")).unwrap();
+        }),
+        ("mcp hard link", ".mcp.json", |d| {
+            empty(&d.join("target"));
+            fs::hard_link(d.join("target"), d.join(".mcp.json")).unwrap();
+        }),
+        ("mcp case", ".MCP.json", |d| empty(&d.join(".MCP.json"))),
+        ("claude file", ".claude", |d| empty(&d.join(".claude"))),
+        ("claude link to empty dir", ".claude", |d| {
+            mkdirp(&d.join("target"));
+            symlink(d.join("target"), d.join(".claude")).unwrap();
+        }),
+        ("claude case", ".Claude", |d| mkdirp(&d.join(".Claude"))),
+        ("settings content", ".claude", |d| {
+            mkdirp(&d.join(".claude"));
+            for n in SEEN_IN_PARENT_CLAUDE {
+                empty(&d.join(".claude").join(n));
+            }
+            write(&d.join(".claude").join("settings.json"));
+        }),
+        ("settings link", ".claude", |d| {
+            mkdirp(&d.join(".claude"));
+            empty(&d.join("target"));
+            symlink(d.join("target"), d.join(".claude").join("settings.json")).unwrap();
+        }),
+        ("unknown empty file", ".claude", |d| {
+            mkdirp(&d.join(".claude"));
+            empty(&d.join(".claude").join("CLAUDE.md"));
+        }),
+        ("dir inside", ".claude", |d| {
+            mkdirp(&d.join(".claude").join("skills"));
+        }),
+        ("other protected name", "CLAUDE.md", |d| {
+            empty(&d.join("CLAUDE.md"));
+        }),
+    ];
+    for (what, name, make) in cases {
+        for i in 0..3 {
+            let t = tree();
+            let d = parents(&t)[i].clone();
+            make(&d);
+            let want = d.strip_prefix(&t.home).unwrap().join(name);
+            assert_eq!(
+                lane_parent_violations(&t.ws, &t.home),
+                [want.to_string_lossy().into_owned()],
+                "{what} at {i}"
+            );
+        }
+    }
+}
+
+/// 못 읽는 `.claude` 는 걸린다(fail-closed).
+#[cfg(unix)]
+#[test]
+fn unreadable_parent_claude_is_caught() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tree();
+    let c = t.home.join(".harkroom-agent").join(".claude");
+    mkdirp(&c);
+    fs::set_permissions(&c, fs::Permissions::from_mode(0o000)).unwrap();
+    // root 로 돌면 0o000 도 읽힌다 — 그때는 이 사례가 성립하지 않아 넘어간다.
+    let readable = fs::read_dir(&c).is_ok();
+    let got = lane_parent_violations(&t.ws, &t.home);
+    fs::set_permissions(&c, fs::Permissions::from_mode(0o755)).unwrap();
+    if !readable {
+        assert_eq!(got, [j(&[".harkroom-agent", ".claude"])]);
+    }
+}
+
+/// 작업 폴더에서는 0바이트 `.mcp.json` 만 더 넘긴다 — 그 폴더의 `.claude` 에 든 0바이트 파일은 지금처럼 걸린다.
+#[cfg(unix)]
+#[test]
+fn only_empty_mcp_json_is_passed_in_workspace() {
+    let d = dirs();
+    empty(&d.ws.join(".mcp.json"));
+    for n in ["agents", "commands", ".cc-writes"] {
+        mkdirp(&d.ws.join(".claude").join(n));
+    }
+    assert!(lane_workspace_violations(&d.ws, &d.skills).is_empty());
+
+    write(&d.ws.join(".mcp.json"));
+    assert_eq!(lane_workspace_violations(&d.ws, &d.skills), [".mcp.json"]);
+
+    let l = dirs();
+    let target = l.ws.parent().unwrap().join("target");
+    empty(&target);
+    symlink(&target, l.ws.join(".mcp.json")).unwrap();
+    assert_eq!(lane_workspace_violations(&l.ws, &l.skills), [".mcp.json"]);
+
+    let h = dirs();
+    let target = h.ws.parent().unwrap().join("target");
+    empty(&target);
+    fs::hard_link(&target, h.ws.join(".mcp.json")).unwrap();
+    assert_eq!(lane_workspace_violations(&h.ws, &h.skills), [".mcp.json"]);
+
+    let s = dirs();
+    mkdirp(&s.ws.join(".claude"));
+    empty(&s.ws.join(".claude").join("settings.json"));
+    empty(&s.ws.join("CLAUDE.md"));
+    assert_eq!(
+        lane_workspace_violations(&s.ws, &s.skills),
+        [".claude/settings.json", "CLAUDE.md"]
+    );
+}
+
+/// 목록을 읽은 뒤 사라진 이름은 없는 것이다 — 짧은 명령이 끝나는 순간과 겹쳐도 막지 않는다.
+#[test]
+fn placeholder_gone_after_listing_is_absent() {
+    let d = tmp("gone");
+    assert!(is_empty_file_or_gone(&d.join(".mcp.json")));
+    assert!(is_sandbox_placeholder_in_parent(&d, ".claude"));
+    assert!(!is_sandbox_placeholder_in_parent(&d, ".codex"));
+}

@@ -42,6 +42,27 @@ const RUNNER_SKILL_DIRS: &[&str] = &[".claude", ".agents"];
 /// `.cc-writes` 는 API 키 턴이 Bash 를 실행할 때 claude 가 남기는 빈 폴더다(2.1.358 실측) — 없으면 그 스레드의 다음 API 키 턴이 계속 막힌다.
 const SANDBOX_EMPTY_DIRS: &[&str] = &["agents", "commands", "hooks", ".cc-writes"];
 
+/// claude 의 linux 키 격리(bwrap)가 Bash 를 돌리는 동안 읽기 금지 자리로 만드는 **0바이트 파일**(글자 그대로, 2.1.358 실측). 작업 폴더와
+/// 그 위 폴더마다 생기고 명령이 끝나면 사라지지만, claude 가 SIGKILL 로 죽으면 남는다. 위 폴더는 다른 턴·다른 에이전트와 함께
+/// 써서, 막으면 명령 하나가 그 기기의 API 키 턴을 모두 세운다. 0바이트 파일은 없는 것과 같다 — 다음 턴의 지시·도구를 바꾸지 못한다.
+const SANDBOX_EMPTY_FILE: &str = ".mcp.json";
+
+/// 명령이 겹치면 **위 폴더**의 `.claude` 안에 생기는 0바이트 파일(글자 그대로, 2.1.358 실측). 작업 폴더의 `.claude` 에는 생기지 않는다.
+const SANDBOX_PARENT_CLAUDE_FILES: &[&str] = &[
+    "agents",
+    "commands",
+    "hooks",
+    "launch.json",
+    "loop.md",
+    "output-styles",
+    "routines",
+    "scheduled_tasks.json",
+    "settings.json",
+    "settings.local.json",
+    "skills",
+    "workflows",
+];
+
 /// 로그에 싣는 하위 이름의 상한 — 이름은 턴이 지을 수 있는 글자라 개수·길이를 묶는다.
 const MAX_LOGGED_NAMES: usize = 5;
 const MAX_LOGGED_NAME_CHARS: usize = 64;
@@ -87,6 +108,48 @@ fn is_protected(lower: &str) -> bool {
 /// 링크가 아닌 폴더이고 안이 비었다(못 읽으면 아니다).
 fn is_empty_real_dir(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) && names_of(p).is_some_and(|n| n.is_empty())
+}
+
+/// 링크가 아닌 0바이트 일반 파일이다. 다른 이름과 이어진 것(하드 링크)은 그쪽으로 내용이 들어올 수 있어 아니라고 본다.
+/// 목록을 읽은 뒤 사라졌으면 없는 것이니 참이다(격리 장치는 명령이 끝나면 지운다). 그 밖에 못 읽으면 거짓이다.
+fn is_empty_file_or_gone(p: &Path) -> bool {
+    match fs::symlink_metadata(p) {
+        Ok(m) => m.is_file() && m.len() == 0 && has_one_link(&m),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+#[cfg(unix)]
+fn has_one_link(m: &fs::Metadata) -> bool {
+    std::os::unix::fs::MetadataExt::nlink(m) == 1
+}
+
+/// 격리 장치(bwrap)는 linux 에만 있다 — 링크 수를 못 재는 OS 에서는 넘기지 않는다.
+#[cfg(not(unix))]
+fn has_one_link(_: &fs::Metadata) -> bool {
+    false
+}
+
+/// 위 폴더의 `name` 이 claude 격리 장치가 만든 빈 자리인가 — 0바이트 `.mcp.json`, 또는 비었거나 [`SANDBOX_PARENT_CLAUDE_FILES`] 의
+/// 0바이트 파일만 든 진짜 `.claude` 폴더. 이름은 글자 그대로 맞춘다.
+fn is_sandbox_placeholder_in_parent(dir: &Path, name: &str) -> bool {
+    let p = dir.join(name);
+    if name == SANDBOX_EMPTY_FILE {
+        return is_empty_file_or_gone(&p);
+    }
+    if name != ".claude" {
+        return false;
+    }
+    match fs::symlink_metadata(&p) {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => return false,
+        Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
+    }
+    names_of(&p).is_some_and(|inside| {
+        inside.iter().all(|n| {
+            SANDBOX_PARENT_CLAUDE_FILES.contains(&n.as_str()) && is_empty_file_or_gone(&p.join(n))
+        })
+    })
 }
 
 /// 로그 한 줄에 실을 이름 — 줄바꿈·제어 글자는 풀어 적어 로그 줄을 꾸며 내지 못하게 하고, 길면 자른다.
@@ -178,6 +241,9 @@ pub fn lane_workspace_violations(workspace_dir: &Path, skills_dir: &Path) -> Vec
     let mut out: Vec<String> = names
         .into_iter()
         .filter(|name| is_protected(&name.to_lowercase()))
+        .filter(|name| {
+            !(name == SANDBOX_EMPTY_FILE && is_empty_file_or_gone(&workspace_dir.join(name)))
+        })
         .flat_map(|name| {
             if !RUNNER_SKILL_DIRS.contains(&name.as_str()) {
                 return vec![name];
@@ -203,6 +269,7 @@ fn label_join(label: &Path, parts: &[&str]) -> String {
 ///
 /// 하네스 판과 무관한 검사다 — 프로젝트 설정 끄기 스위치가 새 판에서 조용히 안 먹어도 위 폴더에 심은 것이 없으면 구멍이 열리지 않는다.
 /// 하네스는 실제 경로로 거슬러 오르므로 두 경로 다 `canonicalize` 로 풀고 시작한다. `home` 밖의 작업 폴더는 보지 않는다.
+/// claude 격리 장치가 만든 빈 자리는 넘긴다([`is_sandbox_placeholder_in_parent`]).
 /// 못 읽은 것은 걸린 것으로 본다(fail-closed). 찾은 것은 `home` 기준 상대 경로(홈 자리는 `~/…`)로, 정렬해 돌려준다.
 pub fn lane_parent_violations(workspace_dir: &Path, home: &Path) -> Vec<String> {
     let (Ok(real_ws), Ok(real_home)) = (fs::canonicalize(workspace_dir), fs::canonicalize(home))
@@ -228,7 +295,7 @@ pub fn lane_parent_violations(workspace_dir: &Path, home: &Path) -> Vec<String> 
         for name in &names {
             let lower = name.to_lowercase();
             if !at_home {
-                if is_protected(&lower) {
+                if is_protected(&lower) && !is_sandbox_placeholder_in_parent(&d, name) {
                     out.push(label_join(&label, &[name]));
                 }
             } else if HOME_PROJECT_NAMES.contains(&lower.as_str()) {
