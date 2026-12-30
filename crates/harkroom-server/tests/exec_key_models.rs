@@ -55,6 +55,13 @@ async fn setup() -> Option<Env> {
     // SAFETY: 시험마다 프로세스가 따로이고 아직 다른 스레드가 env 를 읽지 않는다.
     unsafe { std::env::set_var("HARKROOM_SECRET_KEYS_DIR", &dir) };
     let pool = PgPool::connect(&url).await.unwrap();
+    // 준비물의 줄은 335 앞부터 있던 줄로 둔다 — 새 줄이면 모델을 골라야 돈다.
+    sqlx::query(
+        "alter table agent_exec_credential disable trigger agent_exec_credential_model_fill",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let p = &pool;
     const HUMAN: &str = "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text";
     const AGENT: &str = "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text";

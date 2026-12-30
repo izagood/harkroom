@@ -96,6 +96,13 @@ async fn a_key_is_given_no_matter_how_much_it_was_used_today() {
         std::env::set_var("HARKROOM_KEY_BUDGET", "on");
     }
     let pool = PgPool::connect(&url).await.unwrap();
+    // 준비물의 줄은 335 앞부터 있던 줄로 둔다 — 새 줄이면 모델을 골라야 돈다.
+    sqlx::query(
+        "alter table agent_exec_credential disable trigger agent_exec_credential_model_fill",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let p = &pool;
     lp::enable_lease_pick();
     ct::enable(ct::Mode::On);

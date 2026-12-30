@@ -658,9 +658,9 @@ async fn a_thread_pick_belongs_to_its_connection() {
     // 막히면 다음 연결로 — 고정이 아니다. 그 연결은 제 모델로 돈다.
     run(
         &fx.pool,
-        "insert into exec_credential_limit(credential_id, reason, until, noted_at) \
-         values ($1::uuid, 'quota', now() + interval '10 minutes', now())",
-        &[&fx.key],
+        "insert into exec_credential_limit(credential_id, operator_id, reason, until, noted_at) \
+         values ($1::uuid, $2::uuid, 'quota', now() + interval '10 minutes', now())",
+        &[&fx.key, &fx.op],
     )
     .await;
     assert_eq!(

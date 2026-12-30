@@ -106,6 +106,13 @@ async fn round_lease_alone_opens_channel_bound_grant_on_exec_path() {
         return;
     };
     let pool = PgPool::connect(&url).await.unwrap();
+    // 준비물의 줄은 335 앞부터 있던 줄로 둔다 — 새 줄이면 모델을 골라야 돈다.
+    sqlx::query(
+        "alter table agent_exec_credential disable trigger agent_exec_credential_model_fill",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let st = reveal::load_state(pool.clone())
         .await
         .unwrap()

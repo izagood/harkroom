@@ -92,6 +92,13 @@ async fn allow(pool: &PgPool, agent: &str, credential: &str, default: bool) {
         &[agent, credential],
     )
     .await;
+    // 전부터 있던 줄 — 335 뒤에 새로 준 줄과 달리 모델이 없어도 돈다.
+    run(
+        pool,
+        "update agent_exec_credential set needs_model = false where agent_id = $1::uuid",
+        &[agent],
+    )
+    .await;
 }
 
 /// 그 에이전트의 기본 자격을 바꾼다(허용 목록에 이미 있는 줄로).
