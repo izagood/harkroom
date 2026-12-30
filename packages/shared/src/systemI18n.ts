@@ -155,6 +155,8 @@ export const SYSTEM_I18N_ARGS = Object.freeze({
   'system.setting.deleted': ['agentId', 'names'],
   'system.setting.automationDeleted': ['agentId', 'names'],
   'system.setting.skillDeleted': ['agentId', 'names'],
+  // 사람이 그 변경을 되돌렸다(`setting_revert.rs`).
+  'system.setting.reverted': ['actorId', 'names'],
 } as const satisfies Record<string, readonly string[]>);
 
 export type SystemI18nKey = keyof typeof SYSTEM_I18N_ARGS;

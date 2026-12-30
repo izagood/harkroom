@@ -458,6 +458,7 @@ TESTS=(
   setting_delegate
   setting_log
   setting_pool
+  setting_revert
   setting_skill
   setting_tool
   extra_setting_leak

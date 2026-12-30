@@ -306,6 +306,7 @@ pub mod setting_guard;
 pub mod setting_judge;
 pub mod setting_log;
 pub mod setting_pool;
+pub mod setting_revert;
 pub mod setting_skill;
 pub mod settings_rest;
 pub mod shared_instructions;

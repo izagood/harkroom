@@ -28,8 +28,13 @@ pub fn enable() {
     READY.store(true, Ordering::Release);
 }
 
+/// 설정을 쓰는 권한이 다 있나. 스위치는 보지 않는다.
+pub(crate) fn ready() -> bool {
+    READY.load(Ordering::Acquire)
+}
+
 fn on() -> bool {
-    READY.load(Ordering::Acquire) && crate::core::setting_delegate::on()
+    ready() && crate::core::setting_delegate::on()
 }
 
 fn tools() -> String {

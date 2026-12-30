@@ -401,6 +401,15 @@ async fn check(
     Ok(Ok(Vec::from_iter(why)))
 }
 
+/// 이 사람이 지금 이 일을 직접 할 수 있나 — 지정과 스위치는 보지 않는다.
+pub(crate) async fn person_may(
+    conn: &mut PgConnection,
+    who: &Account,
+    action: &Action<'_>,
+) -> sqlx::Result<Result<(), DenyWhy>> {
+    Ok(check(conn, "", who, action).await?.map(|_| ()))
+}
+
 /// 살아 있는 턴과 지정 — 판정의 앞 절반.
 struct Stand {
     grantor: Account,

@@ -13,6 +13,7 @@ use harkroom_server::core::setting_card;
 use harkroom_server::core::setting_delegate::{self, DelegateState};
 use harkroom_server::core::setting_judge::{Action, Basis, CardWhy, Turn, Verdict, judge};
 use harkroom_server::core::setting_log;
+use harkroom_server::core::setting_revert;
 use harkroom_server::core::turn_lease::{Issue, issue};
 use harkroom_server::core::{agent_create, secret_writes, wake_origin};
 use serde_json::{Value, json};
@@ -179,12 +180,22 @@ pub async fn build_with(url: &str, guard: Option<Arc<LeakGuard>>) -> World {
         auth(),
         cors(),
     );
+    let back = setting_revert::routes(
+        setting_revert::RevertState {
+            post: state(),
+            guard: guard.clone(),
+            trust: Arc::default(),
+        },
+        auth(),
+        cors(),
+    );
     let answers = harkroom_server::core::ask::routes(asks, auth(), cors());
     let app = posts
         .router
         .merge(ours.router)
         .merge(cards.router)
         .merge(log.router)
+        .merge(back.router)
         .merge(answers.router);
     let base = format!("http://{}", common::serve(app).await);
     let st = state();
