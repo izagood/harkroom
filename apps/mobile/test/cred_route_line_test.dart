@@ -60,6 +60,17 @@ void main() {
     expect(systemText(_down(), accounts, en), 'qa-cc-sub: runs on Tier 2 · “Local login” instead of Tier 1 — every Tier 1 line is out of quota or logged out');
   });
 
+  test('모델 서버에 닿지 못해 넘어간 까닭을 적는다', () {
+    final m = _line('tier_down', {
+      'fromTier': 1,
+      'toTier': 2,
+      'reason': 'unreachable',
+      'to': {'name': 'Local login', 'kind': 'local'},
+    });
+    expect(systemText(m, accounts, ko), 'qa-cc-sub: 1단계 대신 2단계 · 「Local login」(으)로 돎 — 까닭: 1단계 모두 모델 서버에 닿지 못함');
+    expect(systemText(m, accounts, en), 'qa-cc-sub: runs on Tier 2 · “Local login” instead of Tier 1 — every Tier 1 line couldn\'t reach the model server');
+  });
+
   test('연결은 그대로고 하네스만 바뀌면 같은 이름을 두 번 적지 않는다', () {
     final m = _line('pref_miss', {
       'miss': 'no_harness',

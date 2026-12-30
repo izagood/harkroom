@@ -437,10 +437,11 @@ pub fn event(
 /// 아무도 못 쓰는 줄을 기다리며 다음 단계로 안 넘어간다. 키(기기 안 적은 부여)·기기 없는 로컬은 `h_run` 에 기기가 하나라도 있어야 한다.
 ///
 /// 키 줄은 사람이 고른 기기(`kd.ids`, `exec_key_devices` — migration 327)로 한 번 더 좁힌다: `here` 는 이 턴의 기기가, `anywhere` 는
-/// 살아 있고 이 에이전트를 잡을 수 있는 기기 하나가 그 안에 있어야 한다. 고른 기기가 다 꺼지면 그 단계는 「쓸 줄 없음」이라 다음
+/// 살아 있고 이 에이전트를 잡을 수 있고 모델 서버에 닿는 기기 하나가 그 안에 있어야 한다. 고른 기기가 다 꺼지면 그 단계는 「쓸 줄 없음」이라 다음
 /// 단계로 넘긴다. `kd.ids` 가 `null` 이면 아직 안 고른 옛 줄이거나 스위치(`$5`)가 꺼져 있다(전처럼).
 ///
-/// 한도 표지(L1, [`super::exec_line_status::limit_hits`]): 키는 어느 기기 표지든 걸린다. 기기 없는 로컬(공유 줄)은
+/// 한도 표지(L1, [`super::exec_line_status::mark_hits`]): 키는 어느 기기 표지든 걸린다 — 다만 `unreachable`(그 기기에서 모델
+/// 서버에 닿지 못함)은 그 기기에만 걸린다. 그 에이전트가 돌 수 있는 기기가 모두 닿지 못해야 다음 단계로 간다. 기기 없는 로컬(공유 줄)은
 /// **이 턴의 기기(`$3`) 표지만** 걸린다(H12-A) — 그 줄은 기기마다 다른 로그인이라 한 기기의 한도로 다른 기기·에이전트의
 /// 로컬을 막지 않는다. `anywhere` 도 같은 기기로 본다: 이 기기에서 로컬이 한도면 그 단계의 다른 줄로, 단계에 남은 줄이
 /// 없으면 다음 단계로 넘긴다(전에 표지가 줄 전체에 걸리던 때와 같은 넘김).
@@ -478,11 +479,21 @@ macro_rules! tier_body {
                                 and (a.h_ops is null or sg.operator_id = any (a.h_ops)) \
                                 and (kd.ids is null or (sg.operator_id = any (kd.ids) \
                                   and (coalesce(a.h_run, a.k_run) is null or sg.operator_id = any (coalesce(a.h_run, a.k_run))))) \
-                              when kd.ids is null then (a.h_run is null or cardinality(a.h_run) > 0) \
+                                and not exists (select 1 from exec_credential_limit lm \
+                                  where lm.credential_id = c.id and lm.until > now() \
+                                    and lm.reason = 'unreachable' and lm.operator_id = sg.operator_id) \
+                              when kd.ids is null then (a.h_run is null or cardinality(a.h_run) > 0) and exists ( \
+                                select 1 from unnest(coalesce(a.run_ops, array[$3::uuid])) as d(id) \
+                                 where not exists (select 1 from exec_credential_limit lm \
+                                   where lm.credential_id = c.id and lm.until > now() \
+                                     and lm.reason = 'unreachable' and lm.operator_id = d.id)) \
                               else exists (select 1 from live o where o.id = any (kd.ids) \
-                                and (coalesce(a.h_run, a.k_run) is null or o.id = any (coalesce(a.h_run, a.k_run)))) end)) \
+                                and (coalesce(a.h_run, a.k_run) is null or o.id = any (coalesce(a.h_run, a.k_run))) \
+                                and not exists (select 1 from exec_credential_limit lm \
+                                  where lm.credential_id = c.id and lm.until > now() \
+                                    and lm.reason = 'unreachable' and lm.operator_id = o.id)) end)) \
                      and not exists (select 1 from exec_credential_limit lm \
-                       where lm.credential_id = c.id and lm.until > now() and lm.reason <> 'key_cap') \
+                       where lm.credential_id = c.id and lm.until > now() and lm.reason not in ('key_cap', 'unreachable')) \
                    when c.kind = 'local' and c.operator_id is null then (a.h_run is null or cardinality(a.h_run) > 0) and not exists (select 1 from exec_credential_limit lm \
                        where lm.credential_id = c.id and lm.until > now() and lm.reason <> 'auth' \
                          and (lm.operator_id is null or lm.operator_id = $3::uuid)) \
@@ -505,7 +516,7 @@ macro_rules! tier_body {
               (select lm.reason from exec_credential_limit lm \
                 where lm.credential_id = c.id and lm.until > now() and lm.reason <> 'key_cap' and lm.reason <> 'auth' \
                   and (lm.operator_id is null or lm.operator_id = $3::uuid \
-                       or (c.kind = 'key')) \
+                       or ((c.kind = 'key') and lm.reason <> 'unreachable')) \
                 order by lm.until desc limit 1) as limited, \
               (select p.usable from credential_presence p where p.credential_id = c.id and p.operator_id = $3::uuid) as usable, \
               (select p.capacity from credential_presence p where p.credential_id = c.id and p.operator_id = $3::uuid) as capacity, \
@@ -1959,11 +1970,11 @@ mod tests {
         ));
         assert!(TIER_SQL.contains(
             "or lm.operator_id = $3::uuid \
-                       or (c.kind = 'key')) \
+                       or ((c.kind = 'key') and lm.reason <> 'unreachable')) \
                 order by lm.until desc limit 1) as limited"
         ));
         assert!(TIER_SQL_MULTI.contains(
-            "or (c.kind = 'key')) \
+            "or ((c.kind = 'key') and lm.reason <> 'unreachable')) \
                 order by lm.until desc limit 1) as limited"
         ));
     }

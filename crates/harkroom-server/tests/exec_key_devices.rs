@@ -715,3 +715,34 @@ async fn editing_the_key_keeps_the_chosen_devices() {
     );
     assert_eq!(e.key_on("kd-b", &e.b).await.0, 403);
 }
+
+/// 고른 기기가 모델 서버에 닿지 못하면 고른 다른 기기가 받고, 고른 기기가 모두 닿지 못하면 다음 단계로 간다 — 고르지 않은 기기로 넓히지 않는다.
+#[tokio::test]
+async fn an_unreachable_device_hands_the_key_only_to_another_chosen_device() {
+    let Some(e) = setup().await else { return };
+    let unreachable = async |d: &str| {
+        run(
+            &e.pool,
+            "insert into exec_credential_limit(credential_id, operator_id, reason, until) \
+             values ($1::uuid, $2::uuid, 'unreachable', now() + interval '5 minutes')",
+            &[&e.key, d],
+        )
+        .await;
+    };
+    e.choose(&[&e.a]).await.unwrap();
+    unreachable(&e.a).await;
+    // 부여가 기기에 묶여 있어도 같다.
+    for bound in ["", e.a.as_str()] {
+        let bind = "update secret_grant set operator_id = nullif($1, '')::uuid";
+        run(&e.pool, bind, &[bound]).await;
+        assert_eq!((e.pick(&e.a).await, e.pick(&e.b).await), ("sub", "sub"));
+        assert_eq!(e.key_on("kd-b", &e.b).await.0, 403);
+    }
+    run(&e.pool, "update secret_grant set operator_id = null", &[]).await;
+    // B 도 고르면 B 가 받는다. B 가 그 에이전트를 못 잡으면 A 는 기다리지 않는다.
+    e.choose(&[&e.a, &e.b]).await.unwrap();
+    assert_eq!((e.pick(&e.a).await, e.pick(&e.b).await), ("wait", "key"));
+    assert_eq!(e.pick_as(&e.a, false).await, "sub");
+    unreachable(&e.b).await;
+    assert_eq!((e.pick(&e.a).await, e.pick(&e.b).await), ("sub", "sub"));
+}

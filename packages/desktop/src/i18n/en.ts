@@ -6217,6 +6217,7 @@ export const en = {
   'credRoute.miss.busy': 'the preferred connection is busy',
   'credRoute.reason.quota': 'is out of quota or logged out',
   'credRoute.reason.key_cap': 'hit its key budget cap',
+  'credRoute.reason.unreachable': 'couldn\'t reach the model server',
   'system.setting.changed': '{agentId} changed settings ({n}): {names}',
   'system.setting.deleted': '{agentId} deleted an agent: {names}',
   'system.setting.automationDeleted': '{agentId} deleted an automation: {names}',
