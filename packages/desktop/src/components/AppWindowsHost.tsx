@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useActiveStore, useCommunityRegistry } from '../state/communities';
 import { getController } from '../state/controller';
@@ -24,6 +24,9 @@ import { isFileDrag } from '../lib/fileDrag';
 import { openInThreadWindow, openMessageInWindow, openThreadFromWindow } from '../lib/windowLinks';
 import { openWindow } from '../lib/windowActions';
 import { shownHandle } from '../lib/accountNames';
+import { startWindowLoad, type WindowLoad, type WindowLoadState } from '../lib/windowLoad';
+import { ActionButton } from './ui/ActionButton';
+import { EmptyState, ErrorState } from './ui/PaneState';
 
 /**
  * 열린 새 창마다 **포털을 단다**(채널·스레드 새 창). 메인 창의 React 트리 안에 있으므로 스토어·
@@ -100,7 +103,49 @@ function AppWindowPortal({ entry }: { entry: AppWindowEntry }) {
   );
 }
 
-type LoadState = 'loading' | 'ok' | 'gone';
+/**
+ * 창의 글을 받는다(`lib/windowLoad.ts`). 창의 정체(채널·뿌리)가 그대로면 다시 받지 않는다 — `read` 는 처음 것을 쓴다.
+ * 복원 목록에서 빼는 것은 서버가 **없다고 답했을 때만**이다. 일시적인 실패나 권한 없음으로 빼면 다음에 켤 때 창이 사라진다.
+ */
+function useWindowLoad(entry: AppWindowEntry, channelId: string, rootId: string, read: () => Promise<boolean>): { load: WindowLoadState; retry: () => void } {
+  const [load, setLoad] = useState<WindowLoadState>({ kind: 'loading' });
+  const current = useRef<WindowLoad | null>(null);
+  useEffect(() => {
+    setLoad({ kind: 'loading' });
+    const job = startWindowLoad({
+      load: read,
+      inLine: entry.restored === true,
+      onState: (s) => { setLoad(s); if (s.kind === 'gone') markAppWindowGone(entry.key); },
+    });
+    current.current = job;
+    return () => { job.stop(); current.current = null; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 위 주석
+  }, [channelId, rootId]);
+
+  const connected = useActiveStore((s) => s.connected);
+  const was = useRef(connected);
+  useEffect(() => {
+    if (connected && !was.current) current.current?.reconnected();
+    was.current = connected;
+  }, [connected]);
+
+  return { load, retry: () => current.current?.retry() };
+}
+
+/** 글을 아직 못 보이는 창의 한 화면 — 받는 중 · 없음 · 볼 수 없음 · 못 받음. */
+function WindowLoadNotice({ load, onRetry, goneAction }: { load: Exclude<WindowLoadState, { kind: 'ok' }>; onRetry: () => void; goneAction?: ReactNode }) {
+  const t = useT();
+  const retryButton = (trying: boolean) => <ActionButton size="sm" busy={trying} data-testid="window-retry" onClick={onRetry}>{t('common.retry')}</ActionButton>;
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center gap-2 break-keep p-6 text-center text-fg-subtle" data-testid="window-empty">
+      {load.kind === 'loading' ? <div>{t('window.loading')}</div>
+        : load.kind === 'gone' ? <><div>{t('window.threadGone')}</div>{goneAction}</>
+          : load.kind === 'forbidden'
+            ? <EmptyState testId="window-forbidden" title={t('window.forbidden')} detail={t('window.forbiddenDetail')} action={retryButton(load.trying)} />
+            : <ErrorState testId="window-load-failed" title={t('window.loadFailed')} detail={t(load.auto ? 'window.loadFailedAuto' : 'window.loadFailedStopped')} action={retryButton(load.trying)} />}
+    </div>
+  );
+}
 
 /**
  * 미리보기 창(900×720): 패널과 같은 화면이 창을 채운다. **연 판에 머문다** — 새 판이 올라와도 바꾸지 않는다
@@ -122,14 +167,7 @@ function ArtifactWindow({ entry }: { entry: AppWindowEntry }) {
 /** 스레드 창(420×680): 패널과 같은 화면·입력창이 창을 채운다(판 3). */
 function ThreadWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; channelId: string; rootId: string }) {
   const t = useT();
-  const [state, setState] = useState<LoadState>('loading');
-  useEffect(() => {
-    let live = true;
-    getController().loadThreadForWindow(channelId, rootId)
-      .then((ok) => { if (live) setState(ok ? 'ok' : 'gone'); if (!ok) markAppWindowGone(entry.key); })
-      .catch(() => { if (live) setState('gone'); });
-    return () => { live = false; };
-  }, [channelId, rootId]);
+  const { load, retry } = useWindowLoad(entry, channelId, rootId, () => getController().loadThreadForWindow(channelId, rootId));
 
   useWindowTitle(entry, channelId, rootId);
   useReadWhenFocused(entry, channelId, rootId);
@@ -156,13 +194,7 @@ function ThreadWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; cha
     return v;
   }, [channelId, rootId, entry.key, entry.target, preview, terminal]);
 
-  if (state !== 'ok') {
-    return (
-      <div className="flex flex-1 items-center justify-center p-6 text-center text-fg-subtle" data-testid="window-empty">
-        {state === 'loading' ? t('window.loading') : t('window.threadGone')}
-      </div>
-    );
-  }
+  if (load.kind !== 'ok') return <WindowLoadNotice load={load} onRetry={retry} />;
   // 터미널·미리보기는 스레드 패널의 옆 칸이 그린다(`ThreadSide`) — 이 창은 좁아서 대개 대화를 덮고, ✕ 로 돌아온다.
   return (
     <WindowViewProvider value={view}>
@@ -179,24 +211,24 @@ function ThreadWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; cha
  */
 function PlanWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; channelId: string; rootId: string }) {
   const t = useT();
-  const [state, setState] = useState<LoadState>('loading');
-  useEffect(() => {
-    let live = true;
-    getController().loadThreadForWindow(channelId, rootId)
-      .then((ok) => { if (live) setState(ok ? 'ok' : 'gone'); if (!ok) markAppWindowGone(entry.key); })
-      .catch(() => { if (live) setState('gone'); });
-    return () => { live = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 창의 정체(채널·뿌리)가 그대로면 다시 받지 않는다
-  }, [channelId, rootId]);
+  const { load, retry } = useWindowLoad(entry, channelId, rootId, async () => {
+    if (!(await getController().loadThreadForWindow(channelId, rootId))) return false;
+    // 처음 받는 판도 여기서 받는다 — `usePlanSync` 는 실패를 삼켜서, 판만 실패하면 창이 「불러오는 중」에 멈춘다.
+    const s = useActiveStore.getState();
+    const row = (s.messages[channelId] ?? []).find((m) => m.id === rootId);
+    if (planTone(row?.planProgress) !== 'empty' && !s.threadPlans[rootId]) await getController().loadThreadPlan(rootId);
+    return true;
+  });
+  const ok = load.kind === 'ok';
 
   const progress = useActiveStore((s) => (s.messages[channelId] ?? []).find((m) => m.id === rootId)?.planProgress);
   const plan = useActiveStore((s) => s.threadPlans[rootId]);
-  usePlanSync(rootId, progress);
-  const planGone = state === 'ok' && (planTone(progress) === 'empty' || plan === null);
+  usePlanSync(rootId, ok ? progress : null);
+  const planGone = ok && (planTone(progress) === 'empty' || plan === null);
 
   const where = useWindowWhere(channelId);
   // 볼 수 없게 된 스레드·지워진 계획의 목표는 창 제목에 남기지 않는다 — 스토어에 옛 판이 남아 있어도.
-  const goal = state !== 'ok' || planGone ? '' : (plan?.doc.goal.split('\n')[0]?.trim() ?? '');
+  const goal = !ok || planGone ? '' : (plan?.doc.goal.split('\n')[0]?.trim() ?? '');
   useEffect(() => {
     const short = goal.length > 60 ? `${goal.slice(0, 60)}…` : goal;
     entry.win.document.title = [t('plan.panel.title'), where, ...(short ? [short] : [])].join(' · ');
@@ -219,22 +251,23 @@ function PlanWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; chann
   /** 묻는 작성칸은 그 스레드에 있다 — 그 스레드 창을 연다(있으면 앞으로). 메인은 그대로다. */
   const toComposer = () => { openWindow({ kind: 'thread', channelId, rootId }); };
 
-  if (state !== 'ok' || planGone || !plan) {
-    const close = state === 'gone' || planGone;
+  const closeButton = (
+    <button type="button" data-testid="plan-window-close" onClick={() => closeAppWindow(entry.target)}
+      className="rounded-row border border-border px-2 py-0.5 text-fg-muted hover:bg-surface-sunken">
+      {t('plan.window.close')}
+    </button>
+  );
+  if (load.kind !== 'ok') return <WindowLoadNotice load={load} onRetry={retry} goneAction={closeButton} />;
+  if (planGone || !plan) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-fg-subtle" data-testid="window-empty">
-        {state === 'gone' ? <div>{t('window.threadGone')}</div> : planGone ? (
+        {planGone ? (
           <>
             <div className="font-semibold text-fg-muted">{t('plan.window.gone')}</div>
             <div>{t('plan.window.goneHint')}</div>
           </>
         ) : <div>{t('window.loading')}</div>}
-        {close && (
-          <button type="button" data-testid="plan-window-close" onClick={() => closeAppWindow(entry.target)}
-            className="rounded-row border border-border px-2 py-0.5 text-fg-muted hover:bg-surface-sunken">
-            {t('plan.window.close')}
-          </button>
-        )}
+        {planGone && closeButton}
       </div>
     );
   }
